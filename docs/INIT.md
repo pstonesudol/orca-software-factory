@@ -38,7 +38,7 @@ Edit `~/.orca/software-factory/intake-policy.json`, using `policy/intake-policy.
 - `merge.mode`: keep `onApproval` and `merge.allowBotMerge` false. Bots then open and review the PR and you merge it. Set `merge.requiredCheckCount` to how many matching checks exist.
 - `limits.maxConcurrentImplementations`: start at 1.
 - `models.<role>` and `ideas.models`: exact ids from `opencode models`, first choice then failover. `scoring` is only for `bin/score-pr.sh`.
-- Replace or delete every remaining `<...>` placeholder: `approvedByUser`, `linear.excludedProjects`, `linear.excludedTitlePrefixes` (a prefix such as `[TEST]` that marks throwaway tickets) and `forbiddenProviders`.
+- Replace or delete every remaining `<...>` placeholder: `approvedByUser` (it appears twice: at the top and under `merge`), `linear.excludedProjects`, `linear.excludedTitlePrefixes` (a prefix such as `[TEST]` that marks throwaway tickets) and `forbiddenProviders`. The `scoring` block is optional and only needed for `bin/score-pr.sh`.
 - Leave `"enabled": false` for now.
 
 ## 4. Create the bots and automations
