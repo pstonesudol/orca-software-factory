@@ -50,7 +50,9 @@ Edit `~/.orca/software-factory/intake-policy.json`, using `policy/intake-policy.
 
 ## 5. Dry run and checks
 
-From `~/.orca/software-factory/`:
+First let the doctor look at everything, from the root of this clone. `setup/doctor.sh --offline` checks the installed files and the policy on this machine. `setup/doctor.sh` also reads your checkout, GitHub (check names, permission), Linear (team, project, labels, states) and Orca (repo, bots, automations). It changes nothing and never asks for a token. Fix every FAIL line; each WARN says what to look at. `setup/validate-policy.sh` checks the policy alone.
+
+Then, from `~/.orca/software-factory/`:
 
 ```bash
 bin/watchdog.sh --dry; bin/recover.sh --dry; bin/approvals.sh --dry
