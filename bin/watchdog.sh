@@ -1,0 +1,29 @@
+#!/bin/bash
+# watchdog.sh [--dry]   any active claim with no progress in one stage for longer than limits.stageTimeoutMinutes
+# (default 45) gets: live worker stopped, needs-human label, Linear comment, issue back to $RESET_STATE (default Todo), claim released.
+# The stage awaiting-approval never times out: the factory is waiting for the owner, not stuck.
+# Progress means a stage change or a heartbeat (the merge queue heartbeats while it waits on CI).
+. "$(dirname "$0")/lib.sh"
+DRY=0; [ "$1" = "--dry" ] && DRY=1
+LIMIT=$(policy '.limits.stageTimeoutMinutes // 45')
+release_needs_human() { # KEY REASON
+  local K=$1 REASON=$2 D
+  D=$(jq -r '.dispatchId // empty' "$CLAIMS/$K/state.json")
+  [ -n "$D" ] && orca orchestration worker-stop --dispatch "$D" --json >/dev/null 2>&1
+  retry orca linear label add "$K" --label needs-human >/dev/null 2>&1
+  retry orca linear comment add "$K" --body "Factory watchdog: $REASON. The claim is released and the issue is back in $RESET_STATE with needs-human for a person to look at. Authored by AI" >/dev/null 2>&1
+  [ "$(jq -r '.kind // "impl"' "$CLAIMS/$K/state.json")" = idea ] || retry orca linear status set "$K" --to "$RESET_STATE" >/dev/null 2>&1   # idea tickets keep their state
+  "$SF/bin/claimctl.sh" release "$K" released
+  log "$K" watchdog "released with needs-human: $REASON"
+}
+for K in $("$SF/bin/claimctl.sh" active all); do
+  F="$CLAIMS/$K/state.json"
+  SINCE=$(jq -r '.heartbeatAt // .stageStartedAt // .updatedAt // .startedAt' "$F")
+  AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
+  STAGE=$(jq -r .stage "$F")
+  if [ "$STAGE" = "awaiting-approval" ]; then echo "ok $K: awaiting owner merge approval (no timeout)"; continue; fi
+  if [ "$AGE" -gt "$LIMIT" ]; then
+    if [ $DRY = 1 ]; then echo "WOULD release $K: stage $STAGE idle ${AGE}m (limit ${LIMIT}m)"
+    else release_needs_human "$K" "stage $STAGE made no progress for ${AGE} minutes (limit ${LIMIT})"; echo "released $K: stage $STAGE idle ${AGE}m"; fi
+  else echo "ok $K: stage $STAGE, ${AGE}m of ${LIMIT}m"; fi
+done

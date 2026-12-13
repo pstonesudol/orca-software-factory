@@ -1,0 +1,6 @@
+#!/bin/bash
+# Shim for orca: finds the real binary outside this folder and runs it through nodash.sh (no em dashes in posted text).
+SHIM="$(cd "$(dirname "$0")" && pwd)"; REAL=""
+IFS=: read -ra P <<< "$PATH"; for d in "${P[@]}"; do [ "$d" = "$SHIM" ] && continue; [ -x "$d/orca" ] && { REAL="$d/orca"; break; }; done
+[ -n "$REAL" ] || { echo "real orca not found" >&2; exit 127; }
+REALNAME=orca exec "$HOME/.orca/software-factory/bin/nodash.sh" "$REAL" "$@"

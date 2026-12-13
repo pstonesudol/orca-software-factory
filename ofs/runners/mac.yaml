@@ -1,0 +1,15 @@
+description: >-
+  This Mac, where Orca runs every worker today (not a cloud sandbox). Apple
+  silicon, 10 cores, 32 GB, macOS 27.2.
+instanceShape:
+  vcpus: 10
+  memoryGb: 32
+platform:
+  os: macos
+  arch: aarch64
+  mac:
+    version: "27.2"
+setupCommands:
+  - export PATH="$HOME/.orca/software-factory/shim:/opt/homebrew/bin:$PATH"
+x-orca:
+  note: Local machine, shared by all worktrees, so fixed-port suites run one at a time through bin/with-lock.sh e2e.

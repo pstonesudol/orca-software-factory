@@ -1,0 +1,159 @@
+#!/bin/bash
+# merge.sh ISSUE PR "squash subject"
+# Merge mode per ticket (see effective_mode in lib.sh): auto, or onApproval.
+#   auto        : merge queue, then squash merge once every merge.requires condition holds.
+#   onApproval  : do everything up to a green, reviewed, conflict-free PR, then STOP: PR label awaiting-merge-approval,
+#                 comments on the PR and the Linear issue, claim stage "awaiting-approval" (exit 5). The owner approves with the PR
+#                 label merge-approved or a PR comment that is exactly /merge. bin/approvals.sh sees the signal and reruns this
+#                 script, which then re-verifies every condition on the latest head, updates the branch, re-tests and merges.
+# Merge queue: one PR at a time under the global merge-queue lock; per-PR lock so only one remediator or merger touches a PR.
+# Exit: 0 merged, 2 needs human, 3 PR locked by someone else, 4 conflicts, 5 awaiting approval, 6 GitHub API error (retried next sweep).
+# Test hooks: DRY_MERGE=1 stops just before the real gh pr merge (exit 0, prints DRY_MERGE).
+. "$(dirname "$0")/lib.sh"
+K=$1; PR=$2; SUBJ=$3; R=$REPO_GH; B="$SF/bin"
+"$B/lock.sh" acquire "pr-$PR" "merge-$K" 90 || { echo "PR $PR is locked: $(cat $LOCKS/pr-$PR/owner.json)"; exit 3; }
+HAVE_Q=0
+cleanup() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err"; "$B/lock.sh" release "pr-$PR"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue; }
+trap cleanup EXIT
+fail() { echo "$1"; log "$K" merge "NEEDS HUMAN: $1"; exit ${2:-2}; }
+req() { retry gh pr view "$PR" -R "$R" --json statusCheckRollup --jq "[.statusCheckRollup[]|select(.name|test(\"$CHECKS_RE\"))|(.conclusion//.status)]|join(\",\")"; }
+checks_ok() { # all matching required checks succeeded and at least merge.requiredCheckCount (default 2) of them exist
+  local s=$1 need; need=$(jq -r '.merge.requiredCheckCount // 2' "$POL")
+  if [ -z "$s" ]; then [ "$FACTORY_ALLOW_NO_CHECKS" = 1 ]; return; fi
+  [ "$(echo "$s" | tr ',' '\n' | wc -l | tr -d ' ')" -ge "$need" ] || [ "$FACTORY_ALLOW_NO_CHECKS" = 1 ] || return 1
+  ! echo "$s" | tr ',' '\n' | grep -qv '^SUCCESS$'
+}
+wait_ci() { local s; for i in $(seq 1 80); do s=$(req); "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
+  case "$s" in *FAILURE*|*CANCELLED*|*TIMED_OUT*) echo "CI failed: $s"; return 1;; esac
+  checks_ok "$s" && return 0; sleep 30; done; echo "CI timeout: $s"; return 1; }
+# merge.requires code-reviewer-approved: the PR must carry the factory review comment (bin/review-comment.sh) with verdict
+# APPROVED for the latest head. update-branch only adds a merge commit, so a comment whose reviewed diff hash still equals the
+# PR diff hash is carried over to the new head with a short comment instead of being rejected.
+# gh_try CMD...: run a GitHub call up to 3 times (backoff 2s, then 5s). Stdout goes to the file $GH_TRY_FILE; the stderr of every
+# failed attempt is printed to the merge log (this script's output) instead of being discarded. Returns 1 only after the last attempt.
+# Test hook: GH_TRY_FAST=1 skips the sleeps.
+GH_TRY_FILE="$TMP/ghtry-$$.out"
+gh_try() {
+  local n=0 err="$TMP/ghtry-$$.err" d
+  while :; do
+    if "$@" >"$GH_TRY_FILE" 2>"$err"; then rm -f "$err"; return 0; fi
+    n=$((n+1)); echo "gh call failed (attempt $n of 3): ${*:1:4} :: $(head -c 300 "$err" | tr '\n' ' ')"
+    if [ $n -ge 3 ]; then rm -f "$err"; return 1; fi
+    d=2; [ $n -ge 2 ] && d=5; [ "${GH_TRY_FAST:-0}" = 1 ] || sleep $d
+  done
+}
+# diff_sha_checked: sets DIFF_SHA to the hash of the PR diff (same hash as review-comment.sh). Retries like gh_try. If the diff cannot
+# be read it returns 1 and leaves DIFF_SHA empty: callers must treat that as "unknown" (api_error), never as an empty or changed diff.
+# Not run in a subshell on purpose: the retry messages go to the merge log.
+DIFF_SHA=""
+diff_sha_checked() {
+  DIFF_SHA=""
+  gh_try gh pr diff "$PR" -R "$R" || return 1
+  DIFF_SHA=$(shasum -a 256 < "$GH_TRY_FILE" | cut -c1-16)
+  [ -n "$DIFF_SHA" ]
+}
+# review_comment_ok returns 0 (approved review for the latest head), 1 (review comment missing, not APPROVED, or stale: a real
+# failure) or 3 (GitHub API or network error after 3 attempts: not a verdict on the review, retried by the next sweep).
+review_comment_ok() {
+  local head ds line chead cdiff cverdict
+  gh_try gh pr view "$PR" -R "$R" --json headRefOid --jq .headRefOid || return 3
+  head=$(cat "$GH_TRY_FILE"); [ -n "$head" ] || { echo "gh pr view returned an empty head"; return 3; }
+  diff_sha_checked || return 3
+  ds=$DIFF_SHA
+  gh_try gh api "repos/$R/issues/$PR/comments" --paginate --jq '.[]|select(.body|startswith("<!-- factory-review:v1 "))|.body|split("\n")[0]' || return 3
+  line=$(tail -1 "$GH_TRY_FILE")
+  [ -n "$line" ] || return 1
+  chead=$(echo "$line" | sed -n 's/.*head=\([0-9a-f]*\).*/\1/p'); cdiff=$(echo "$line" | sed -n 's/.*diff=\([0-9a-f]*\).*/\1/p'); cverdict=$(echo "$line" | sed -n 's/.*verdict=\([A-Z_]*\).*/\1/p')
+  [ "$cverdict" = "APPROVED" ] || return 1
+  [ "$chead" = "$head" ] && return 0
+  if [ "$cdiff" = "$ds" ]; then
+    gh_try gh pr comment "$PR" -R "$R" --body "<!-- factory-review:v1 head=$head diff=$cdiff verdict=APPROVED -->
+Review carried over to head \`${head:0:12}\`: the PR diff is unchanged since the approved review of \`${chead:0:12}\` (only a branch update was added). Authored by AI" && return 0
+    return 3
+  fi
+  return 1
+}
+# An API or network error is not a failed merge rule: log it without NEEDS HUMAN, release the locks (EXIT trap) and exit 6. The
+# claim keeps its stage, so approvals.sh (stage awaiting-approval) or recover.sh (stage merging) runs merge.sh again on the next sweep.
+api_error() { echo "api error, will retry on next sweep: $1"; log "$K" merge "api error, will retry on next sweep: $1"; exit 6; }
+# Conditions that do not depend on the branch being up to date (merge.requires, minus CI and merge state).
+verify_common() {
+  local un=""
+  gh_try gh api graphql -f query='query{repository(owner:"'${R%%/*}'",name:"'${R##*/}'"){pullRequest(number:'$PR'){reviewThreads(first:100){nodes{isResolved}}}}}' --jq '[.data.repository.pullRequest.reviewThreads.nodes[]|select(.isResolved|not)]|length' \
+    || api_error "could not read the review threads of PR $PR from GitHub after 3 attempts"
+  un=$(cat "$GH_TRY_FILE")
+  [ -n "$un" ] || api_error "GitHub returned no review thread count for PR $PR"
+  [ "$un" = "0" ] || fail "unresolved review threads: $un"
+  retry orca linear issue "$K" --json | jq -r '[.result.issue.labels[].name]|join(",")' | grep -q -E 'needs-human|security' && fail "blocking label on $K"
+  jq -e '.enabled==true and .merge.allowBotMerge==true' "$POL" >/dev/null || fail "policy forbids merge"
+  review_comment_ok; rc=$?
+  case $rc in
+    0) ;;
+    3) api_error "could not read PR $PR or its review comment from GitHub after 3 attempts";;
+    *) fail "no factory review comment with verdict APPROVED for the latest head on PR $PR (bin/review-comment.sh)";;
+  esac
+}
+MODE=$(effective_mode "$K"); echo "merge mode for $K: $MODE"
+APPROVED_HOW=""
+
+if [ "$MODE" = "onApproval" ]; then
+  [ "$(jq -r '.reviewApproved // false' "$CLAIMS/$K/state.json")" = "true" ] || fail "code review approval is not recorded on the claim (claimctl.sh set-field $K reviewApproved true)"
+  wait_ci || fail "CI not green: $(req)"
+  PRST=$(retry gh pr view "$PR" -R "$R" --json mergeStateStatus --jq .mergeStateStatus); [ "$PRST" != "DIRTY" ] || fail "merge conflicts with main, remediation needed" 4
+  verify_common
+  if APPROVED_HOW=$("$B/approval.sh" "$K" "$PR"); then echo "approval signal: $APPROVED_HOW"
+  else
+    STAGE=$(jq -r .stage "$CLAIMS/$K/state.json"); AL=$(awaiting_label); AP=$(approval_label); CMD=$(approval_cmd)
+    # Read the diff hash BEFORE anything changes (label, stage, comments): if GitHub cannot be read, nothing is half done.
+    if [ "$STAGE" != "awaiting-approval" ]; then diff_sha_checked || api_error "could not read the diff of PR $PR from GitHub after 3 attempts"; fi
+    ensure_label "$R" "$AL" FBCA04 "Software Factory: PR is green and reviewed, waiting for the owner's merge approval"
+    ensure_label "$R" "$AP" 0E8A16 "Owner approval for the Software Factory to squash merge this PR"
+    gh pr edit "$PR" -R "$R" --add-label "$AL" >/dev/null 2>&1
+    if [ "$STAGE" != "awaiting-approval" ]; then
+      "$B/claimctl.sh" set-stage "$K" awaiting-approval
+      "$B/claimctl.sh" set-field "$K" awaitingSince "$(date -u +%FT%TZ)"
+      "$B/claimctl.sh" set-field "$K" prNumber "$PR"
+      "$B/claimctl.sh" set-field "$K" repo "$R"
+      "$B/claimctl.sh" set-field "$K" mergeSubject "$SUBJ"
+      "$B/claimctl.sh" set-field "$K" awaitingDiffSha "$DIFF_SHA"
+      MSG="This PR is green, reviewed and conflict free. The Software Factory is waiting for the owner's merge approval before it squash merges. To approve, add the label $AP or comment exactly $CMD on this PR. Authored by AI"
+      retry gh pr comment "$PR" -R "$R" --body "$MSG" >/dev/null 2>&1
+      retry orca linear comment add "$K" --body "Waiting for merge approval on https://github.com/$R/pull/$PR. Add the label $AP or comment exactly $CMD on the PR to approve. Authored by AI" >/dev/null 2>&1
+      log "$K" merge "awaiting merge approval, PR $PR"
+    fi
+    echo "awaiting approval for PR $PR"; exit 5
+  fi
+fi
+
+"$B/claimctl.sh" set-stage "$K" merge-queue
+end=$(( $(now_epoch) + 120*60 ))
+until "$B/lock.sh" acquire merge-queue "merge-$K-pr$PR" 60; do "$B/claimctl.sh" heartbeat "$K" 2>/dev/null; [ "$(now_epoch)" -ge "$end" ] && fail "merge queue wait timeout"; sleep 20; done
+HAVE_Q=1
+"$B/claimctl.sh" set-stage "$K" merging
+wait_ci || fail "CI not green before update: $(req)"
+UB=$(gh pr update-branch "$PR" -R "$R" 2>&1); echo "update-branch: $UB" | head -2
+if echo "$UB" | grep -qi "conflict"; then fail "merge conflicts with main, remediation needed" 4; fi
+sleep 60
+wait_ci || fail "CI not green after update-branch: $(req)"
+for t in 1 2 3 4 5 6; do st=$(retry gh pr view "$PR" -R "$R" --json mergeStateStatus,mergeable --jq '.mergeStateStatus+" "+.mergeable'); case "$st" in *UNKNOWN*) sleep 15;; *) break;; esac; done
+echo "state: $st"
+[ "$st" = "CLEAN MERGEABLE" ] || fail "not clean: $st" $([ "${st%% *}" = "DIRTY" ] && echo 4 || echo 2)
+verify_common
+if [ "$MODE" = "onApproval" ]; then
+  # Re-verify on the latest head: the approval must still hold and the code the owner approved must be what merges.
+  "$B/approval.sh" "$K" "$PR" >/dev/null || fail "approval signal disappeared, not merging"
+  WANT=$(jq -r '.awaitingDiffSha // empty' "$CLAIMS/$K/state.json")
+  # An unreadable diff is "unknown": exit 6 before touching the label, the stage or the merge. Only a diff that was read and differs voids.
+  [ -z "$WANT" ] || diff_sha_checked || api_error "could not read the diff of PR $PR from GitHub after 3 attempts, approval kept, not merging"
+  if [ -n "$WANT" ] && [ "$DIFF_SHA" != "$WANT" ]; then
+    gh pr edit "$PR" -R "$R" --remove-label "$(approval_label)" >/dev/null 2>&1
+    "$B/claimctl.sh" set-stage "$K" awaiting-approval; "$B/claimctl.sh" set-field "$K" awaitingSince "$(date -u +%FT%TZ)"; "$B/claimctl.sh" set-field "$K" awaitingDiffSha "$DIFF_SHA"
+    retry gh pr comment "$PR" -R "$R" --body "The code of this PR changed after it entered the approval queue, so the earlier approval is void. Approve again with the label $(approval_label) or a comment that is exactly $(approval_cmd). Authored by AI" >/dev/null 2>&1
+    log "$K" merge "approval voided: PR diff changed"; echo "approval voided, awaiting again"; exit 5
+  fi
+fi
+if [ "$DRY_MERGE" = 1 ]; then echo "DRY_MERGE: would squash merge PR $PR now (mode $MODE, approval ${APPROVED_HOW:-n/a})"; log "$K" merge "DRY_MERGE reached final step for PR $PR"; exit 0; fi
+gh pr merge "$PR" -R "$R" --squash --subject "$SUBJ" --body "Authored by AI" 2>&1 | tail -2
+for t in 1 2 3 4 5 6; do out=$(gh pr view "$PR" -R "$R" --json state,mergeCommit --jq '.state+" "+(.mergeCommit.oid//"")' 2>/dev/null); case "$out" in MERGED*) break;; esac; sleep 5; done
+echo "$out"
+case "$out" in MERGED*) log "$K" merge "PR $PR squash merged ${out#MERGED } (mode $MODE ${APPROVED_HOW:+approval: $APPROVED_HOW})"; exit 0;; *) fail "merge did not complete: $out";; esac

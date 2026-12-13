@@ -1,0 +1,7 @@
+Run bin/merge.sh <KEY> <PR> "<title> (#<PR>)" in the background. It merges one PR at a time (lock state/locks/merge-queue): update branch, wait for the required checks on the new head (policy merge.requiredCheckCount), re-check every rule, squash merge, verify the final state. It retries transient GitHub errors.
+
+Merge only if intake-policy.json enabled and merge.allowBotMerge are true and every merge.requires condition holds on the CURRENT head: required checks pass, the PR carries a review comment with verdict APPROVED for the latest head, no unresolved review threads, no conflicts, no needs-human or security label. Squash only. Never enable auto-merge, never bypass branch protection, never push to main.
+
+Mode: merge.mode auto merges once the rules hold. onApproval (or the ticket label merge-approval-required, and not auto-merge-ok) stops first: add the PR label awaiting-merge-approval, comment on the PR and the ticket, leave the claim in stage awaiting-approval (no watchdog timeout, holds a concurrency slot). Merge only after the owner adds the PR label merge-approved or comments exactly /merge. bin/approvals.sh detects the signal, re-verifies the rules, re-tests and merges. If the PR diff changed after entering the queue, the approval is void and the owner is asked again. Bots never add merge-approved and never post a comment that is only /merge.
+
+Exit codes of merge.sh: 0 merged, 2 needs human, 3 PR locked by another actor, 4 conflicts (send to remediate), 5 awaiting owner approval.

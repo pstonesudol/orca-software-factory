@@ -1,0 +1,175 @@
+{
+  "version": 1,
+  "enabled": false,
+  "mode": "hybrid",
+  "approvedByUser": "<yyyy-mm-dd the owner approved this policy>",
+  "linear": {
+    "workspace": "<linear-workspace-slug>",
+    "teams": [
+      "<TEAM>"
+    ],
+    "projects": [
+      "<Project Name>"
+    ],
+    "excludedProjects": [
+      "<Project the factory must never touch>"
+    ],
+    "eligibleStates": [
+      "Todo"
+    ],
+    "claimState": "In Progress",
+    "requiredLabels": [
+      "agent-ready"
+    ],
+    "excludedLabels": [
+      "needs-human",
+      "plan-approval-required",
+      "aspirational",
+      "security",
+      "idea",
+      "spec-ready"
+    ],
+    "assignee": "me",
+    "assigneeNote": "me means only issues assigned to the owner. Use unassigned to take unassigned issues.",
+    "minPriority": 0,
+    "order": [
+      "priority",
+      "dependencies",
+      "createdAt"
+    ],
+    "onlyIssues": [],
+    "excludedTitlePrefixes": [
+      "[TEST] or any prefix that marks throwaway tickets"
+    ]
+  },
+  "repositories": {
+    "<Project Name>": {
+      "path": "~/Code/<repo-checkout>",
+      "github": "<github-owner>/<repo>",
+      "baseBranch": "main"
+    }
+  },
+  "limits": {
+    "maxConcurrentImplementations": 3,
+    "hours": "24/7",
+    "maxRemediationAttempts": 3,
+    "stageTimeoutMinutes": 45
+  },
+  "reconciliation": {
+    "intakeEveryMinutes": 15,
+    "healthEveryMinutes": 60
+  },
+  "models": {
+    "factory-lead": [
+      "<provider>/<model-id>",
+      "<provider>/<fallback-model-id>"
+    ],
+    "architect": [
+      "<provider>/<model-id>",
+      "<provider>/<fallback-model-id>"
+    ],
+    "spec-validator": [
+      "<provider>/<model-id>",
+      "<provider>/<fallback-model-id>"
+    ],
+    "developer": [
+      "<provider>/<model-id>",
+      "<provider>/<fallback-model-id>"
+    ],
+    "qa-validator": [
+      "<provider>/<model-id>",
+      "<provider>/<fallback-model-id>"
+    ],
+    "code-reviewer": [
+      "<provider>/<model-id>",
+      "<provider>/<fallback-model-id>"
+    ],
+    "pr-maintenance": [
+      "<provider>/<model-id>",
+      "<provider>/<fallback-model-id>"
+    ],
+    "triage": [
+      "<provider>/<model-id>",
+      "<provider>/<fallback-model-id>"
+    ],
+    "escalation": [
+      "<provider>/<model-id>",
+      "<provider>/<fallback-model-id>"
+    ]
+  },
+  "forbiddenProviders": [
+    "<providers or harnesses the factory must never use>"
+  ],
+  "prComments": {
+    "signature": "Authored by AI",
+    "noEmDashes": true
+  },
+  "merge": {
+    "humanApprovalRequired": true,
+    "allowBotMerge": false,
+    "method": "squash",
+    "requires": [
+      "ci-passing",
+      "code-reviewer-approved",
+      "no-unresolved-review-comments",
+      "no-merge-conflicts",
+      "no-needs-human-or-security-label",
+      "approval-signal-when-mode-onApproval"
+    ],
+    "approvedByUser": "<yyyy-mm-dd, only when allowBotMerge is true>",
+    "mode": "onApproval",
+    "requiredCheckCount": 2,
+    "approval": {
+      "awaitingLabel": "awaiting-merge-approval",
+      "approvedLabel": "merge-approved",
+      "command": "/merge",
+      "ticketLabels": {
+        "forceApproval": "merge-approval-required",
+        "forceAuto": "auto-merge-ok"
+      }
+    }
+  },
+  "stageRouting": {
+    "codeReviewer": "worker",
+    "codeReviewerBot": "Code Reviewer",
+    "botReplyTimeoutMinutes": 10
+  },
+  "ideas": {
+    "enabled": false,
+    "labels": {
+      "idea": "idea",
+      "specReady": "spec-ready",
+      "approveSplit": "approve-split",
+      "childPlanLabel": "plan-approval-required"
+    },
+    "maxPerSweep": 2,
+    "childState": "Todo",
+    "models": {
+      "design": [
+        "<provider>/<architect-model-id>"
+      ],
+      "criteria": [
+        "<provider>/<spec-validator-model-id>"
+      ]
+    },
+    "output": "Linear comment for a non-engineer: problem, 2 to 3 options with a recommendation, risks, acceptance criteria, proposed split with size estimates. Children are created only after the owner adds approve-split."
+  },
+  "modelNotes": {
+    "architect": "Optional free text. Mark a model as a trial here and say how it will be judged before it is kept."
+  },
+  "scoring": {
+    "note": "Used by bin/score-pr.sh. families maps a family name to substrings of model ids; judgeFor maps the builder's family to the judge model, which must be from another family and listed in models.spec-validator.",
+    "families": {
+      "<family-a>": [
+        "<model-id-substring-a>"
+      ],
+      "<family-b>": [
+        "<model-id-substring-b>"
+      ]
+    },
+    "judgeFor": {
+      "<family-a>": "<provider>/<judge-model-from-family-b>",
+      "<family-b>": "<provider>/<judge-model-from-family-a>"
+    }
+  }
+}

@@ -1,0 +1,60 @@
+#!/bin/bash
+# recover.sh [--dry]   restart recovery. For every active claim with no live worker (no dispatch, or the dispatch is settled):
+#   stage claimed..review : relaunch that stage's worker (idempotent stages), attempts+1
+#   stage ci-wait/pr-maintenance/merge-queue/merging : PR merged -> finish.sh; PR open -> rerun merge.sh in background; no PR -> reset
+#   attempts >= limits.maxRemediationAttempts : released with needs-human
+# Reset = comment, issue back to $RESET_STATE, claim released (intake may claim it again and reuses the worktree).
+# The chat that relaunches a stage receives its worker_done mail and continues the pipeline per PLAYBOOK.md.
+. "$(dirname "$0")/lib.sh"
+DRY=0; [ "$1" = "--dry" ] && DRY=1
+MAXA=$(policy '.limits.maxRemediationAttempts // 3'); LIMIT=$(policy '.limits.stageTimeoutMinutes // 45')
+role_of() { case $1 in claimed|triage) echo triage;; architect) echo architect;; spec) echo spec-validator;; dev) echo developer;; qa) echo qa-validator;; review) echo code-reviewer;; esac; }
+stage_of_role() { case $1 in claimed|triage) echo triage;; *) echo $1;; esac; }
+live() { # DISPATCH -> 0 if worker is still running
+  [ -n "$1" ] || return 1
+  local o; o=$(orca orchestration worker-show --dispatch "$1" --json 2>/dev/null) || return 1
+  [ "$(echo "$o" | jq -r '.result.stage // "gone"')" != "settled" ] && [ "$(echo "$o" | jq -r '.ok')" = "true" ]
+}
+reset_claim() { # KEY REASON [needs-human]
+  local K=$1
+  [ "$3" = "needs-human" ] && retry orca linear label add "$K" --label needs-human >/dev/null 2>&1
+  retry orca linear comment add "$K" --body "Factory recovery: $2. The claim is released and the issue is back in $RESET_STATE. Authored by AI" >/dev/null 2>&1
+  retry orca linear status set "$K" --to "$RESET_STATE" >/dev/null 2>&1
+  "$SF/bin/claimctl.sh" release "$K" released
+  log "$K" recover "reset: $2"
+}
+for K in $("$SF/bin/claimctl.sh" active); do
+  F="$CLAIMS/$K/state.json"; STAGE=$(jq -r .stage "$F"); D=$(jq -r '.dispatchId // empty' "$F"); A=$(jq -r '.attempts // 0' "$F")
+  SINCE=$(jq -r '.heartbeatAt // .stageStartedAt // .updatedAt // .startedAt' "$F"); AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
+  if [ "$STAGE" = "awaiting-approval" ]; then echo "skip $K: awaiting owner merge approval (bin/approvals.sh handles it)"; continue; fi
+  if live "$D"; then echo "skip $K: worker $D alive in stage $STAGE"; continue; fi
+  if [ "$AGE" -gt "$LIMIT" ]; then echo "skip $K: idle ${AGE}m, the watchdog handles it"; continue; fi
+  if [ "$A" -ge "$MAXA" ]; then
+    if [ $DRY = 1 ]; then echo "WOULD release $K with needs-human: $A recovery attempts used"; else reset_claim "$K" "no live worker after $A recovery attempts" needs-human; echo "released $K (needs-human)"; fi; continue; fi
+  case $STAGE in
+   claimed|triage|architect|spec|dev|qa|review)
+     ROLE=$(role_of $STAGE); M=$(jq -r --arg r "$ROLE" '.models[$r][0]' "$POL"); NS=$(stage_of_role $STAGE); W=$(worktree_of "$K")
+     if [ $DRY = 1 ]; then echo "WOULD resume $K: relaunch stage $NS with $M (worktree ${W:-none, would create})"; continue; fi
+     if [ -z "$W" ]; then
+       git -C "<path-to-checkout>" fetch -q origin main
+       orca worktree create --repo name:<repo> --name "$(echo $K | tr A-Z a-z)-recovered" --base-branch origin/main --branch "factory/$K" --setup skip --json >/dev/null 2>&1
+       W=$(worktree_of "$K"); [ -n "$W" ] || { reset_claim "$K" "worktree missing and could not be created"; continue; }
+     fi
+     jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+     log "$K" recover "resuming stage $NS (attempt $((A+1)))"
+     "$SF/bin/run.sh" "$K" "$NS" "$M" && echo "resumed $K at $NS" || echo "resume of $K failed";;
+   ci-wait|pr-maintenance|merge-queue|merging)
+     PRJ=$(gh pr list -R "$REPO_GH" --head "factory/$K" --state all --json number,state,title --jq '.[0]//empty')
+     if [ -z "$PRJ" ]; then
+       if [ $DRY = 1 ]; then echo "WOULD reset $K: stage $STAGE but no PR exists"; else reset_claim "$K" "stage $STAGE but no pull request exists"; echo "reset $K"; fi; continue; fi
+     PR=$(echo "$PRJ" | jq -r .number); PS=$(echo "$PRJ" | jq -r .state); PT=$(echo "$PRJ" | jq -r .title)
+     if [ "$PS" = "MERGED" ]; then if [ $DRY = 1 ]; then echo "WOULD finish $K: PR $PR already merged"; else "$SF/bin/finish.sh" "$K" "$PR"; fi
+     elif [ "$PS" = "OPEN" ]; then
+       if [ $DRY = 1 ]; then echo "WOULD rerun merge queue for $K PR $PR"; else
+         jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+         nohup "$SF/bin/merge.sh" "$K" "$PR" "$PT (#$PR)" > "$SF/logs/merge-$K.log" 2>&1 &
+         log "$K" recover "merge queue restarted for PR $PR (log logs/merge-$K.log)"; echo "restarted merge for $K PR $PR"; fi
+     else if [ $DRY = 1 ]; then echo "WOULD reset $K: PR $PR is $PS"; else reset_claim "$K" "PR $PR was closed without merging" needs-human; fi; fi;;
+   *) echo "unknown stage $STAGE for $K";;
+  esac
+done

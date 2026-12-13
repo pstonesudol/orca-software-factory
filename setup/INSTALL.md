@@ -1,0 +1,65 @@
+# Install guide
+
+This installs the template into `~/.orca/software-factory/` for one project. Nothing here needs, stores or asks for a token: `gh` and `orca` keep their own sign-ins. Everything starts switched off.
+
+## 1. Prerequisites
+
+- macOS (the only platform it was used on), with `bash`, `jq`, `git`.
+- [Orca](https://github.com/stablyai/orca) installed and signed in, with the `orca` CLI on your PATH and the OpenCode harness working (`opencode models` lists the model ids you plan to use).
+- `gh` signed in as an account with push and PR rights on your repository (`gh auth login`, done by you).
+- Linear connected to Orca (`orca linear` works) and a Linear team and project for the tickets.
+- A local checkout of your repository, added to Orca as a repo, with dependencies installed once.
+- Your repository has CI with named checks, and ideally branch protection that requires them.
+
+## 2. Run the installer
+
+Dry run first. It prints the plan and writes nothing.
+
+```bash
+PROJECT_NAME="My App" GITHUB_REPO=acme/my-app TEAM=ENG \
+CHECKOUT_PATH="$HOME/Code/my-app" LINEAR_WORKSPACE=my-workspace \
+CHECKS_RE='^(build|test)' \
+setup/init.sh --dry-run
+```
+
+Then run it without `--dry-run`. If you leave a value out and run in a terminal, it prompts for it. It refuses any value that looks like a secret.
+
+- `CHECKS_RE` is required. It is the regex of the CI check names the merge queue waits for, and every matching check must be SUCCESS before a merge, so do not match optional or skippable checks. List your check names with `gh pr checks <a recent PR number>`. Also set `merge.requiredCheckCount` in the policy to how many matching checks must exist.
+- The installer will not overwrite an existing `intake-policy.json`. Use `--force` to replace an install; old files are moved to `backups/init-<timestamp>/`.
+- It never touches your Orca bot folders. Rendered SOUL.md files are in `~/.orca/software-factory/bots-rendered/`.
+
+## 3. Edit the policy
+
+Open `~/.orca/software-factory/intake-policy.json` and fill the rest by hand:
+
+- `approvedByUser`: the date you approved this policy.
+- `linear.excludedProjects`: projects the factory must never touch.
+- `models.<role>` and `ideas.models`: exact model ids, first choice then failover. Check each id against `opencode models`. Use full ids, never aliases. Only list providers you are willing to use and pay for.
+- `scoring` (only needed for `bin/score-pr.sh`): map each model family to id substrings, and each family to a judge model from the other family that is also listed in `models.spec-validator`. Until you fill it in, the script refuses to run.
+- Keep `"enabled": false`, `merge.mode` `onApproval` and `merge.allowBotMerge` false for now.
+
+## 4. Linear labels and GitHub labels
+
+Create in your Linear team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `merge-approval-required`, `auto-merge-ok`. The GitHub PR labels `awaiting-merge-approval` and `merge-approved` are created on first use.
+
+## 5. Bots
+
+Create nine Orca bots with the OpenCode harness: Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage and Complex Escalation. Copy each rendered `SOUL.md` into its bot folder, and set each bot's model in the Orca UI to the exact id in your policy. See `docs/GUIDE.md`, "Bot setup", for the pitfalls found in practice. Put the Factory Lead's bot id into the Architect SOUL.md where it says `<factory-lead-bot-id>` (or set `FACTORY_LEAD_BOT_ID` before running the installer).
+
+The default is that bots never merge, which needs nothing from you. If your global agent instructions also say agents must never merge a pull request, that stays true. Only add a narrow carve-out (see `docs/GUIDE.md`, "Merge mode choices") if you decide to let the factory merge.
+
+## 6. Automations
+
+Review `~/.orca/software-factory/prompts/create-automations.sh`, then run its commands from `~/.orca/software-factory/`. The three scheduled sweeps (intake, health, idea) were created from the CLI. The four event automations (CI failed, review comment, issue created, issue moved) were scoped in the Orca UI, and the exact CLI scope syntax is not verified, so create those in the UI.
+
+## 7. Dry runs, then one ticket
+
+1. From `~/.orca/software-factory/`: `bin/watchdog.sh --dry`, `bin/recover.sh --dry`, `bin/approvals.sh --dry`.
+2. Run each `precheck-*.sh` and read its exit code (0 work exists, 1 nothing to do, 2 broken). Test with a minimal PATH: `env -i HOME=$HOME PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin ./precheck-intake.sh`.
+3. Make a throwaway ticket whose title starts with `[FACTORY E2E TEST]` and list that prefix in `linear.excludedTitlePrefixes`.
+4. Pick one small, self-contained ticket, set `linear.onlyIssues` to it, set `enabled` to true, and watch it through. The PR will wait for you: add the PR label `merge-approved` or comment exactly `/merge` to let it merge.
+5. Clear `onlyIssues` only after that works. Consider `auto` merge mode much later, if ever.
+
+## 8. If something goes wrong
+
+Set `"enabled": false` in the policy: every sweep then only reports. Claims live in `state/claims/<KEY>/`; `bin/claimctl.sh` lists and releases them. Logs are in `logs/factory.jsonl`.
