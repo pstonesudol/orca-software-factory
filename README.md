@@ -51,7 +51,7 @@ It does **not** load in Warp Factories. Warp's validator rejects `schemaVersion:
 ## Quick start
 
 1. Read `setup/INSTALL.md`.
-2. Run `setup/init.sh` (use `--dry-run` first). It fills in your project values and installs into `~/.orca/software-factory/` without touching your Orca bots or tokens.
+2. Run `setup/init.sh` from the root of this clone (use `--dry-run` first). It needs six values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, `CHECKOUT_PATH`, `LINEAR_WORKSPACE`, `CHECKS_RE`), as environment variables or answers in a terminal; see `docs/INIT.md` section 2. It fills in your project values and installs into `~/.orca/software-factory/` without touching your Orca bots or tokens.
 3. Create the labels, bots and automations as described in the install guide, with the master switch off.
 4. Dry run every script, then drive one low-risk ticket by hand with `merge.mode` set to `onApproval`.
 

@@ -4,7 +4,7 @@
 
 A small, file-based control plane that turns Linear tickets into merged pull requests using Orca bots and OpenCode workers. A "Factory Lead" bot claims eligible tickets, runs one worker per stage (triage, architect, spec check, developer, QA, code review), opens the PR, drives CI, merges when every rule holds, and closes the ticket. Everything the factory knows lives in one policy file, one playbook, a few shell scripts and a state folder.
 
-It ran end to end for the first time on 2026-12-01: one test ticket and then four real tickets, all merged by the factory.
+It ran end to end for the first time on 2026-12-01: one test ticket and then real tickets, all merged by the factory. `docs/role-usage-notes.md` covers the whole first day (six small tickets); the other figures in this guide come from different windows of the same early use.
 
 ## Layout
 
@@ -104,7 +104,7 @@ Everything is written for GitHub through the `gh` CLI. To use GitLab or another 
 
 The merge gate depends on a few GitHub features: required status checks, the review thread API, `update-branch`, and PR labels. Branch protection is assumed to require the checks and never be bypassed. Linear is the ticket system and is separate from the Git host.
 
-See also `docs/role-usage-audit.md` for what each role contributed in the first real runs.
+See also `docs/role-usage-notes.md` for what each role contributed in the first real runs.
 
 ## How it runs
 
