@@ -33,9 +33,9 @@ CHECKS_RE='^(build|test)' setup/init.sh --dry-run
 Edit `~/.orca/software-factory/intake-policy.json`, using `policy/intake-policy.example.json` as the guide:
 
 - `linear.teams`, `linear.projects`: your team key and project name. `linear.workspace` is informational only; no script reads it.
-- Labels: create these in your Linear team first: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `merge-approval-required`, `auto-merge-ok`. They are spread over `linear.requiredLabels`, `linear.excludedLabels`, `ideas.labels` and `merge.approval.ticketLabels`; keep the example names unless you rename them everywhere. The GitHub PR labels `awaiting-merge-approval` and `merge-approved` are created on first use.
+- Labels: create these in your Linear team first: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `merge-approval-required`, `auto-merge-ok`. They are spread over `linear.excludedLabels`, `ideas.labels` and `merge.approval.ticketLabels`. `linear.requiredLabels` is informational: `precheck-intake.sh` hardcodes `--label agent-ready`, so renaming that label also means editing that script, the prompts and the docs. Keep the example names. The GitHub PR labels `awaiting-merge-approval` and `merge-approved` are created on first use.
 - `repositories`: the project maps to `path` (`<your-checkout>`), `github` (`<your-repo>`) and `baseBranch`.
-- `merge.mode`: keep `onApproval` and `merge.allowBotMerge` false. Bots then open and review the PR and you merge it. Set `merge.requiredCheckCount` to how many matching checks exist.
+- `merge.mode` and `merge.allowBotMerge`: the policy ships with `onApproval` and `allowBotMerge` false, so the factory never merges. It builds, checks and reviews the PR, then `bin/merge.sh` stops with "policy forbids merge" and leaves the PR open for you to merge on GitHub. If you wait longer than `limits.stageTimeoutMinutes`, the watchdog may release the claim and label the ticket `needs-human`; merge the PR anyway. To let the factory merge after your approval, set `allowBotMerge` to true (keep `onApproval`), and allow it in your global agent rules if they forbid agents to merge (see `docs/GUIDE.md`, "Merge mode choices"). Set `merge.requiredCheckCount` to how many matching checks exist.
 - `limits.maxConcurrentImplementations`: start at 1.
 - `models.<role>` and `ideas.models`: exact ids from `opencode models`, first choice then failover. `scoring` is only for `bin/score-pr.sh`.
 - Replace or delete every remaining `<...>` placeholder: `approvedByUser` (it appears twice: at the top and under `merge`), `linear.excludedProjects`, `linear.excludedTitlePrefixes` (a prefix such as `[TEST]` that marks throwaway tickets) and `forbiddenProviders`. The `scoring` block is optional and only needed for `bin/score-pr.sh`.
@@ -44,8 +44,8 @@ Edit `~/.orca/software-factory/intake-policy.json`, using `policy/intake-policy.
 ## 4. Create the bots and automations
 
 1. In the Orca app, create nine bots with the OpenCode agent: Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation. Keep the name Factory Lead exactly, the scripts address it.
-2. Set each bot's model in the Orca app to the id in your policy.
-3. Copy each `~/.orca/software-factory/bots-rendered/<name>/SOUL.md` into that bot's folder under `~/.orca/bots/` as its `SOUL.md`. Find the Factory Lead's id with `orca bot list`; set `FACTORY_LEAD_BOT_ID` when you run the installer, or replace `<factory-lead-bot-id>` in the Architect template by hand.
+2. Set each bot's model in the Orca app to the id in your policy. The policy keys are `factory-lead`, `architect`, `spec-validator`, `developer`, `qa-validator`, `code-reviewer`, `pr-maintenance`, `triage` (the Lightweight Triage bot) and `escalation` (the Complex Escalation bot).
+3. Copy each `~/.orca/software-factory/bots-rendered/<name>/SOUL.md` into that bot's folder under `~/.orca/bots/` as its `SOUL.md`. Then find the Factory Lead's id with `orca bot list` and replace `<factory-lead-bot-id>` in the copy of the Architect's `SOUL.md` that lives under `~/.orca/bots/` (the one the bot reads, not the one in `bots-rendered/`). Do not use `FACTORY_LEAD_BOT_ID` for this: it only works if you rerun the installer with `--force`, which resets the policy you just filled in.
 4. Read `~/.orca/software-factory/prompts/create-automations.sh`, then run its commands from `~/.orca/software-factory/`. The three sweeps (intake, health, idea) can be created from the CLI. Create the four event automations (CI failed, review comment, issue created, issue moved) in the Orca app.
 
 ## 5. Dry run and checks
@@ -57,25 +57,27 @@ bin/watchdog.sh --dry; bin/recover.sh --dry; bin/approvals.sh --dry
 orca linear list-issues --team <your-team> --project "<your-project>" --limit 1
 ./precheck-intake.sh; echo "exit $?"   # 0 = work exists, 1 = nothing to do, 2 = broken
 grep -rnE '<(Project Name|TEAM|repo|github-owner|path-to-checkout|linear-workspace|CHECKS_RE|project-slug)>' prompts bots-rendered
+grep -rn '<factory-lead-bot-id>' ~/.orca/bots/*/SOUL.md
 ```
 
-- The precheck exits 1 while `"enabled": false` or when no ticket is eligible. That is expected until section 6. Exit 2 or any error text means fix that first. Also test with a minimal PATH: `env -i HOME=$HOME PATH=/usr/bin:/bin ./precheck-intake.sh`. If it says `orca` or `jq` was not found, add the output of `dirname "$(command -v orca)"` to the PATH line near the top of `precheck-*.sh`.
-- The Linear command must print a ticket or nothing, not an error. The last command should print nothing; any hit is an installer placeholder that was not filled in.
+- The precheck exits 1 while `"enabled": false` or when no ticket is eligible. That is expected until section 6. Exit 2 or any error text means fix that first.
+- The Linear command must print a ticket or nothing, not an error. The last two commands should print nothing: the first finds installer placeholders that were not filled in, the second finds the Factory Lead id you still have to put into the Architect's `SOUL.md` by hand.
 - Orca creates worktrees under `~/orca/workspaces/<repo>/`, and `bin/lib.sh` (`worktree_of`) assumes that folder. After your first ticket, check `ls ~/orca/workspaces/` shows it; if yours differs, edit that function.
 
 ## 6. Release the first ticket
 
 1. Pick one small, self-contained ticket (copy or docs is ideal), assigned to you, in a state listed in `linear.eligibleStates`.
 2. In the policy set `"onlyIssues": ["<your-team>-123"]` (a JSON list of that one ticket key) and `"enabled": true`, then add the Linear label `agent-ready` to the ticket.
-3. Watch with `bin/claimctl.sh active` and `tail -F logs/factory.jsonl`. The factory plans, builds, checks and opens a PR.
-4. The PR waits for you. Read it, then add the GitHub PR label `merge-approved` (or comment exactly `/merge`) to let the factory merge it.
-5. Clear `onlyIssues` (`[]`) only after that works.
+3. Test the PATH the automation runner has (it can only fire now that `enabled` is true): `env -i HOME=$HOME PATH=/usr/bin:/bin ./precheck-intake.sh; echo "exit $?"`. 0 or 1 is fine. Exit 2 with a message means a tool is missing: add the folder printed by `dirname "$(command -v orca)"` to the `export PATH=` line near the top of `precheck-*.sh`. (The precheck already adds the usual Homebrew and Orca folders, which normally covers it.)
+4. Watch with `bin/claimctl.sh active` and `tail -F logs/factory.jsonl`. The factory plans, builds, checks and opens a PR.
+5. The PR waits for you. With the default policy (`allowBotMerge` false), read it and merge it yourself on GitHub; the next sweep closes the claim and marks the ticket Done. With `allowBotMerge` true and `onApproval`, the PR gets the label `awaiting-merge-approval`; add the GitHub label `merge-approved` (create it if GitHub says it does not exist) or comment exactly `/merge` to let the factory merge it.
+6. Clear `onlyIssues` (`[]`) only after that works.
 
 ## 7. Turn it off or undo it
 
-- Pause: set `"enabled": false`. The prechecks then exit 1, so every sweep is skipped: nothing runs and nothing is reported.
+- Pause: set `"enabled": false`. The three scheduled sweeps have prechecks that then exit 1, so they are skipped. The four event automations have no precheck, so they still start and report "report only and stop"; remove them (below) if you want silence.
 - Stop automations: `orca automations list`, then `orca automations remove <id>` for each.
-- Free a stuck ticket: `bin/claimctl.sh release <your-team>-<n> released`.
+- Free a stuck claim: `bin/claimctl.sh release <your-team>-<n> released`. It needs an existing `state/claims/<your-team>-<n>/` folder and only sets the claim's stage; it does not change Linear. Put the ticket's state back by hand in Linear, and remove `agent-ready` if you do not want it claimed again.
 - Remove everything: delete the nine bots in the Orca app, list leftover worktrees with `orca worktree list` and remove each with `orca worktree rm --worktree name:<name>`, then delete `~/.orca/software-factory/`.
 
 Authored by AI
