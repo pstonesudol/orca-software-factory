@@ -51,10 +51,10 @@ ask CHECKS_RE "Regex of the CI check names the merge queue must wait for (list t
 [ $MISSINGV = 0 ] || exit 1
 
 # refuse anything that looks like a credential, in any value
+# Only real secret SHAPES are refused (long token bodies, private key headers), never ordinary names such as task-manager or desk-app.
+SECRET_RE='(^|[^A-Za-z0-9])(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|lin_(api|oauth)_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})|-----BEGIN [A-Z ]*PRIVATE KEY-----|[Bb]earer [A-Za-z0-9._~+/=-]{16,}'
 for v in "$PROJECT_NAME" "$GITHUB_REPO" "$TEAM" "$CHECKOUT_PATH" "$LINEAR_WORKSPACE" "$CHECKS_RE" "${PROJECT_SLUG:-}" "${FACTORY_LEAD_BOT_ID:-}"; do
-  case "$v" in
-    *ghp_*|*github_pat_*|*gho_*|*xoxb-*|*xoxp-*|*lin_api_*|*sk-[A-Za-z0-9]*|*BEGIN*PRIVATE*|*Bearer\ *) echo "refusing: a value looks like a secret. This script never needs a token." >&2; exit 1;;
-  esac
+  if printf '%s' "$v" | grep -Eq "$SECRET_RE"; then echo "refusing: a value looks like a secret. This script never needs a token." >&2; exit 1; fi
 done
 echo "$GITHUB_REPO" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' || { echo "GITHUB_REPO must look like owner/repo" >&2; exit 1; }
 echo "$TEAM" | grep -Eq '^[A-Za-z0-9]+$' || { echo "TEAM must be a Linear team key such as ENG" >&2; exit 1; }
@@ -87,12 +87,18 @@ echo "Target:           $TARGET"
 echo "Project:          $PROJECT_NAME ($GITHUB_REPO, Linear team $TEAM, workspace $LINEAR_WORKSPACE)"
 echo "Checkout:         $CHECKOUT_PATH"
 echo "Required checks:  $CHECKS_RE"
+if [ $DRY = 1 ]; then   # a dry run changes nothing at all, also when an install already exists
+  if [ -f "$TARGET/intake-policy.json" ] && [ $FORCE = 1 ]; then
+    echo "dry run: an install exists. --force would move its files into $TARGET/backups/init-<timestamp>/ and install bin/ shim/ prechecks, PLAYBOOK.md, intake-policy.json (enabled false), prompts/, scorers/ and bots-rendered/. Nothing written."
+  elif [ -f "$TARGET/intake-policy.json" ]; then
+    echo "dry run: an install already exists, so a real run would refuse without --force. Nothing written."
+  else
+    echo "dry run: would install bin/ shim/ prechecks, PLAYBOOK.md, intake-policy.json (enabled false), prompts/, scorers/ and bots-rendered/ into $TARGET. Nothing written."
+  fi
+  exit 0
+fi
 if [ -f "$TARGET/intake-policy.json" ] && [ $FORCE = 0 ]; then
   echo "refusing: $TARGET/intake-policy.json already exists. Use --force to replace it (old files are moved to $TARGET/backups/)." >&2; exit 1
-fi
-if [ $DRY = 1 ]; then
-  echo "dry run: would install bin/ shim/ prechecks, PLAYBOOK.md, intake-policy.json (enabled false), prompts/, scorers/ and bots-rendered/ into $TARGET. Nothing written."
-  exit 0
 fi
 
 # ---- install ----
@@ -116,7 +122,7 @@ for d in "$HERE"/bots/*/; do n=$(basename "$d"); inst "bots/$n/SOUL.md" "bots-re
 BAD=0
 jq -e . "$TARGET/intake-policy.json" >/dev/null 2>&1 || { echo "installed policy is not valid JSON" >&2; BAD=1; }
 for f in "$TARGET"/bin/*.sh "$TARGET"/precheck-*.sh "$TARGET"/prompts/create-automations.sh; do bash -n "$f" 2>/dev/null || { echo "syntax error: $f" >&2; BAD=1; }; done
-LEFT=$(grep -rhoE '<(Project Name|TEAM|repo|github-owner|path-to-checkout|linear-workspace|CHECKS_RE|project-slug)>' "$TARGET/bin" "$TARGET"/precheck-*.sh "$TARGET/intake-policy.json" "$TARGET/PLAYBOOK.md" 2>/dev/null | sort -u | tr '\n' ' ')
+LEFT=$(grep -rhoE '<(Project Name|TEAM|repo|github-owner|path-to-checkout|linear-workspace|CHECKS_RE|project-slug)>' "$TARGET/bin" "$TARGET"/precheck-*.sh "$TARGET/intake-policy.json" "$TARGET/PLAYBOOK.md" "$TARGET/prompts" "$TARGET/scorers" "$TARGET/bots-rendered" 2>/dev/null | sort -u | tr '\n' ' ')
 [ -z "$LEFT" ] || { echo "unreplaced placeholders: $LEFT" >&2; BAD=1; }
 echo "policy: enabled=$(jq -r .enabled "$TARGET/intake-policy.json"), merge.mode=$(jq -r .merge.mode "$TARGET/intake-policy.json"), allowBotMerge=$(jq -r .merge.allowBotMerge "$TARGET/intake-policy.json")"
 echo "Remaining placeholders in the policy you must fill by hand (models, the owner approval date, excluded projects):"
