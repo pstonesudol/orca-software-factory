@@ -1,5 +1,7 @@
 # Orca Software Factory (template)
 
+**New here? Start with [docs/INIT.md](docs/INIT.md): it takes you from nothing to your first reviewed pull request, for your own repo and Linear team.**
+
 A small, file-based control plane that turns agent-ready Linear tickets into reviewed pull requests, using [Orca](https://github.com/stablyai/orca) bots and OpenCode workers. A Factory Lead bot claims a ticket, runs one worker per stage (triage, architect, spec check, developer, QA, code review), opens the PR, drives CI, and then waits for you. Everything it knows lives in one policy file, one playbook, a handful of shell scripts and a state folder.
 
 This is a template extracted from one working setup. Every project value is a placeholder. Nothing here is a product.
