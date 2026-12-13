@@ -46,7 +46,11 @@
     "<Project Name>": {
       "path": "~/Code/<repo-checkout>",
       "github": "<github-owner>/<repo>",
-      "baseBranch": "main"
+      "baseBranch": "main",
+      "slug": "<project-slug>",
+      "team": "<TEAM>",
+      "checksRe": "<CHECKS_RE>",
+      "requiredCheckCount": 2
     }
   },
   "limits": {

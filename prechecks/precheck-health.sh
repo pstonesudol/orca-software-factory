@@ -6,7 +6,7 @@
 # The automation runner has a minimal PATH, so add the places jq, gh and orca live (appended, so nothing already on PATH is overridden).
 # Test hook: PRECHECK_EXTRA_PATH replaces that list (set it empty in a test).
 export PATH="$PATH:${PRECHECK_EXTRA_PATH-/opt/homebrew/bin:/usr/local/bin:/Applications/Orca.app/Contents/Resources/bin}"
-SF="$HOME/.orca/software-factory"; P="$SF/intake-policy.json"
+SF="$HOME/.orca/software-factory"; P="${FACTORY_POLICY:-$SF/intake-policy.json}"; POL="$P"
 err() { echo "PRECHECK ERROR (precheck-health.sh): $1" >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || err "jq not found in PATH ($PATH)"
 [ -r "$P" ] || err "policy file not readable: $P"
@@ -14,12 +14,19 @@ jq -e . "$P" >/dev/null 2>&1 || err "policy file is not valid JSON: $P"
 [ "$(jq -r .enabled "$P")" = "true" ] || exit 1
 command -v gh >/dev/null 2>&1 || err "gh not found in PATH ($PATH)"
 [ -x "$SF/bin/claimctl.sh" ] || err "claimctl.sh not found or not executable: $SF/bin/claimctl.sh"
-ACTIVE=$("$SF/bin/claimctl.sh" active all 2>/dev/null | wc -l | tr -d ' ')
-[ "${ACTIVE:-0}" -gt 0 ] && exit 0
-REPO=$(jq -r '.repositories["<Project Name>"].github // empty' "$P")
-[ -n "$REPO" ] || err "policy has no repositories[\"<Project Name>\"].github"
+. "$SF/bin/projects.sh" || err "cannot load projects.sh"
+NAMES=$(projects) || err "cannot list repositories"
+[ -n "$NAMES" ] || exit 1
+ACTIVE=$(FACTORY_PROJECT= "$SF/bin/claimctl.sh" active all) || err "cannot list claims"
+[ -z "$ACTIVE" ] || exit 0
 ERRF=$(mktemp "${TMPDIR:-/tmp}/precheck-health.XXXXXX") || err "cannot create a temp file"
-N=$(gh pr list --repo "$REPO" --state open --json number --jq length 2>"$ERRF"); RC=$?
-if [ $RC -ne 0 ]; then MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); rm -f "$ERRF"; err "gh pr list failed for $REPO (exit $RC): $MSG"; fi
-rm -f "$ERRF"
-[ "${N:-0}" -gt 0 ]
+trap 'rm -f "$ERRF"' EXIT
+FOUND=1
+while IFS= read -r FACTORY_PROJECT; do
+  REPO=$(repo_value '.github // empty')
+  [ -n "$REPO" ] || err "missing github for $FACTORY_PROJECT"
+  N=$(gh pr list --repo "$REPO" --state open --json number --jq length 2>"$ERRF"); RC=$?
+  if [ $RC -ne 0 ]; then MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "gh pr list failed for $REPO (exit $RC): $MSG"; fi
+  [ "${N:-0}" -gt 0 ] && FOUND=0
+done < <(printf '%s\n' "$NAMES")
+exit "$FOUND"

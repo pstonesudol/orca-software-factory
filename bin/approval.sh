@@ -5,7 +5,7 @@
 #   2. a PR conversation comment whose whole body is exactly the command (/merge), written by the owner after the PR entered awaiting-approval.
 # Bots must never add the approved label and must never post a comment that is only the command.
 . "$(dirname "$0")/lib.sh"
-K=$1; PR=$2; F="$CLAIMS/$K/state.json"
+K=$1; PR=$2; F="$(claim_dir "$K")/state.json"
 LAB=$(approval_label); CMD=$(approval_cmd)
 if gh pr view "$PR" -R "$REPO_GH" --json labels --jq '.labels[].name' 2>/dev/null | grep -qx "$LAB"; then echo "label $LAB"; exit 0; fi
 ME=$(gh api user --jq .login 2>/dev/null)

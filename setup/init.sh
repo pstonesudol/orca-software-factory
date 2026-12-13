@@ -15,14 +15,16 @@
 #                     List your check names with: gh pr checks <a recent PR number>
 #   PROJECT_SLUG      optional, lowercase name used in file names (default: the repo name)
 #   FACTORY_LEAD_BOT_ID  optional, the Orca bot id of your Factory Lead (used in the Architect template)
+# add-repo: append one project in the same workspace to an existing policy.
 # Options: --dry-run (print the plan, write nothing), --force (replace an existing install, old files go to backups/).
 set -u
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET="${SF_TARGET:-$HOME/.orca/software-factory}"
-DRY=0; FORCE=0
-usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; }
+DRY=0; FORCE=0; ADD=0
+usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
+    add-repo) ADD=1;;
     --dry-run) DRY=1;; --force) FORCE=1;; -h|--help) usage; exit 0;;
     *) echo "unknown option: $1" >&2; usage >&2; exit 2;;
   esac; shift
@@ -64,6 +66,22 @@ OWNER="${GITHUB_REPO%%/*}"; REPO="${GITHUB_REPO##*/}"
 PROJECT_SLUG="${PROJECT_SLUG:-$(echo "$REPO" | tr 'A-Z' 'a-z')}"
 FACTORY_LEAD_BOT_ID="${FACTORY_LEAD_BOT_ID:-<factory-lead-bot-id>}"
 
+[[ "$PROJECT_SLUG" =~ ^[a-z0-9_][a-z0-9_.-]*$ ]] || { echo "invalid PROJECT_SLUG" >&2; exit 1; }
+jq -en --arg name "$PROJECT_NAME" --arg re "$CHECKS_RE" '
+  ($name|test("[[:cntrl:]]")|not) and ($re|length>0) and (""|test($re)|type=="boolean")
+' >/dev/null || { echo "invalid PROJECT_NAME or CHECKS_RE" >&2; exit 1; }
+
+# Pass data as JSON arguments, including regex backslashes and quoted names.
+POLICY="$TARGET/intake-policy.json"
+block=$(jq -nc --arg path "$CHECKOUT_PATH" --arg github "$GITHUB_REPO" --arg slug "$PROJECT_SLUG" \
+  --arg team "$TEAM" --arg checksRe "$CHECKS_RE" \
+  '{ $path, $github, $slug, $team, $checksRe, baseBranch:"main", requiredCheckCount:2 }') || exit 1
+write_policy() {
+  local file
+  file=$(mktemp "$TARGET/.policy.XXXXXX") || return 1
+  printf '%s\n' "$1" > "$file" && mv "$file" "$POLICY" || { rm -f "$file"; return 1; }
+}
+
 # ---- placeholder substitution (longest tokens first) ----
 esc() { printf '%s' "$1" | sed -e 's/[\\|&]/\\&/g'; }
 render() { # SRC DST
@@ -77,7 +95,6 @@ render() { # SRC DST
       -e "s|<TEAM>|$(esc "$TEAM")|g" \
       -e "s|<linear-workspace-slug>|$(esc "$LINEAR_WORKSPACE")|g" \
       -e "s|<linear-workspace>|$(esc "$LINEAR_WORKSPACE")|g" \
-      -e "s|<CHECKS_RE>|$(esc "$CHECKS_RE")|g" \
       -e "s|<factory-lead-bot-id>|$(esc "$FACTORY_LEAD_BOT_ID")|g" \
       "$1" > "$2"
 }
@@ -87,6 +104,24 @@ echo "Target:           $TARGET"
 echo "Project:          $PROJECT_NAME ($GITHUB_REPO, Linear team $TEAM, workspace $LINEAR_WORKSPACE)"
 echo "Checkout:         $CHECKOUT_PATH"
 echo "Required checks:  $CHECKS_RE"
+if [ "$ADD" = 1 ]; then
+  [ "$FORCE" = 0 ] || { echo "add-repo does not accept --force" >&2; exit 2; }
+  [ -f "$POLICY" ] || { echo "run setup/init.sh first" >&2; exit 1; }
+  updated=$(jq -e --arg p "$PROJECT_NAME" --arg w "$LINEAR_WORKSPACE" --argjson b "$block" '
+    if .linear.workspace != $w then error("Linear workspace does not match")
+    elif (.repositories|type!="object" or length==0) then error("invalid repositories")
+    elif (.repositories|has($p)) or (.linear.projects|index($p)) or (.linear.excludedProjects|index($p))
+      then error("project already exists or is excluded")
+    elif any(.repositories[]; (.slug // (.github|split("/")[-1]|ascii_downcase)) == $b.slug
+      or (.github|ascii_downcase) == ($b.github|ascii_downcase)) then error("duplicate repository or slug")
+    else .repositories[$p]=$b | .linear.projects += [$p]
+      | .linear.teams |= (if index($b.team) then . else . + [$b.team] end)
+    end' "$POLICY") || exit 1
+  if [ "$DRY" = 1 ]; then echo "dry run: would append to $POLICY. Nothing written."; exit 0; fi
+  write_policy "$updated" || exit 1
+  echo "Added $PROJECT_NAME to $POLICY"
+  exit 0
+fi
 if [ $DRY = 1 ]; then   # a dry run changes nothing at all, also when an install already exists
   if [ -f "$TARGET/intake-policy.json" ] && [ $FORCE = 1 ]; then
     echo "dry run: an install exists. --force would move its files into $TARGET/backups/init-<timestamp>/ and install bin/ shim/ prechecks, PLAYBOOK.md, intake-policy.json (enabled false), prompts/, scorers/ and bots-rendered/. Nothing written."
@@ -106,13 +141,22 @@ STAMP=$(date -u +%Y%m%dT%H%M%SZ); BK="$TARGET/backups/init-$STAMP"
 mkdir -p "$TARGET"/{bin,shim,state/claims,state/locks,logs,tmp,prompts,scorers,bots-rendered,backups}
 keep() { [ -e "$1" ] && { mkdir -p "$BK/$(dirname "${1#$TARGET/}")"; mv "$1" "$BK/${1#$TARGET/}"; }; return 0; }
 inst() { # SRC DST_RELATIVE_TO_TARGET [exe]
-  keep "$TARGET/$2"; mkdir -p "$(dirname "$TARGET/$2")"; render "$HERE/$1" "$TARGET/$2"; [ "${3:-}" = exe ] && chmod +x "$TARGET/$2"; return 0
+  keep "$TARGET/$2"; mkdir -p "$(dirname "$TARGET/$2")"
+  if [ "${3:-}" = exe ]; then
+    cp "$HERE/$1" "$TARGET/$2" && chmod +x "$TARGET/$2" || exit 1
+  else
+    render "$HERE/$1" "$TARGET/$2" || exit 1
+  fi
 }
 for f in "$HERE"/bin/*.sh; do inst "bin/$(basename "$f")" "bin/$(basename "$f")" exe; done
 for f in "$HERE"/shim/*; do inst "shim/$(basename "$f")" "shim/$(basename "$f")" exe; done
 for f in "$HERE"/prechecks/*.sh; do inst "prechecks/$(basename "$f")" "$(basename "$f")" exe; done
 inst docs/PLAYBOOK.md PLAYBOOK.md
-inst policy/intake-policy.example.json intake-policy.json
+initial=$(jq --arg p "$PROJECT_NAME" --arg w "$LINEAR_WORKSPACE" --argjson b "$block" '
+  .linear.workspace=$w | .linear.projects=[$p] | .linear.teams=[$b.team] | .repositories={($p):$b}
+' "$HERE/policy/intake-policy.example.json") || exit 1
+keep "$POLICY"
+write_policy "$initial" || exit 1
 for f in "$HERE"/automations/*.txt; do inst "automations/$(basename "$f")" "prompts/$(basename "$f")"; done
 inst automations/create-automations.sh prompts/create-automations.sh exe
 for d in "$HERE"/ofs/scorers/*/; do n=$(basename "$d"); inst "ofs/scorers/$n/scorer.md" "scorers/$n/scorer.md"; done

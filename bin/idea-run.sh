@@ -5,7 +5,7 @@
 . "$(dirname "$0")/lib.sh"
 K=$1; S=$2; DF=$3
 M=$(policy ".ideas.models.$([ "$S" = design ] && echo design || echo criteria)[0]")
-W=$(eval echo "$(policy '.repositories["<Project Name>"].path')")
+W="$CHECKOUT"
 for i in 1 2 3 4 5; do ISSUE=$(orca linear issue "$K" --json 2>/dev/null | jq -r '.result.issue|.title+"\n\n"+.description' 2>/dev/null); [ ${#ISSUE} -gt 20 ] && break; sleep 3; done
 [ ${#ISSUE} -gt 20 ] || { echo "issue text empty for $K" >&2; exit 1; }
 F="$TMP/$K-idea-$S.md"

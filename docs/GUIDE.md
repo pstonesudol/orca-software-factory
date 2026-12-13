@@ -12,11 +12,11 @@ Install it at `~/.orca/software-factory/`:
 
 | Path | What it is |
 |---|---|
-| `intake-policy.json` | Source of truth: scope, labels, limits, models, merge rules. Copy `policy.example.json` and fill it in. |
+| `intake-policy.json` | Source of truth: scope, labels, limits, models, merge rules. Copy `policy/intake-policy.example.json` and fill it in. |
 | `PLAYBOOK.md` | The procedure the Factory Lead follows. Every sweep and event chat reads it. |
 | `bin/` | Scripts: claims, locks, worker launch, PR, merge queue, finish, watchdog, restart recovery. |
 | `precheck-intake.sh`, `precheck-health.sh` | Cheap deterministic gates (from `prechecks/`) that decide whether an AI sweep needs to wake at all. |
-| `state/claims/<KEY>/state.json` | One directory per ticket. `mkdir` is the atomic claim. |
+| `state/claims/<slug>/<KEY>/state.json` | One directory per ticket. `mkdir` is the atomic claim. |
 | `state/locks/` | Lock directories: `pr-<N>`, `merge-queue`, `e2e`. |
 | `logs/factory.jsonl` | One JSON line per action. |
 
@@ -34,8 +34,8 @@ Start with the master switch off. Nothing below acts on real tickets until step 
 
 1. Orca installed and signed in, with the OpenCode harness working (`opencode models` lists your ids) and `gh` signed in as the repository owner with push and PR rights.
 2. Linear connected (`orca linear` works) and the Linear labels created in the team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `merge-approval-required`, `auto-merge-ok`. GitHub labels `awaiting-merge-approval` and `merge-approved` are created on first use.
-3. The repository checkout added to Orca, dependencies installed once, and its CI check names noted (the merge queue matches `<CHECKS_RE>` by default; change `CHECKS_RE` in `bin/lib.sh` and `merge.requiredCheckCount` in the policy).
-4. Copy `policy.example.json` to `~/.orca/software-factory/intake-policy.json`, fill the placeholders, keep `"enabled": false`, `merge.allowBotMerge` false and `merge.mode` onApproval for now. Copy `bin/`, `shim/`, `prechecks/` and `PLAYBOOK.md` into `~/.orca/software-factory/`, make the scripts executable.
+3. The repository checkout added to Orca, dependencies installed once, and its CI check names noted (set `checksRe` and `requiredCheckCount` in its repository block).
+4. Copy `policy/intake-policy.example.json` to `~/.orca/software-factory/intake-policy.json`, fill the placeholders, keep `"enabled": false`, `merge.allowBotMerge` false and `merge.mode` onApproval for now. Copy `bin/`, `shim/`, `prechecks/` and `PLAYBOOK.md` into `~/.orca/software-factory/`, make the scripts executable.
 5. Create the nine bots (see Bot setup below), copy each `bots/<name>/SOUL.md` into its bot folder and fill the placeholders.
 6. Set each bot's model in the Orca UI to the exact id in the table below.
 7. Create the automations from `prompts/` (see `prompts/create-automations.sh`).
@@ -109,9 +109,9 @@ See also `docs/role-usage-notes.md` for what each role contributed in the first 
 ## How it runs
 
 1. **Intake sweep** (every 15 minutes) and **health sweep** (hourly) are Orca automations with the precheck scripts as gates. Event automations (CI failed, review comment, Linear issue created or moved) wake the Factory Lead as well.
-2. **Claim**: eligible ticket (team, project, state Todo, label `agent-ready`, assignee per policy, no excluded label, title without an excluded prefix), under the concurrency limit. Claim = `mkdir state/claims/<KEY>`, Linear to In Progress, a comment.
+2. **Claim**: eligible ticket (team, project, state Todo, label `agent-ready`, assignee per policy, no excluded label, title without an excluded prefix), under the concurrency limit. Claim = `bin/claimctl.sh claim <KEY>`, Linear to In Progress, a comment.
 3. **Pipeline**: `bin/run.sh <KEY> <stage> <model>` starts one worker per stage in the ticket's worktree. Workers get the ticket text as untrusted data.
-4. **PR**: `bin/pr.sh`. Title must pass the repo's Conventional Commits check, body must follow the repo's PR template.
+4. **PR**: `bin/pr.sh`. Title must follow `prTitleRule` (default Conventional Commits), body must follow the repo's PR template.
 5. **Merge queue**: `bin/merge.sh` merges one PR at a time: update branch, wait for the required checks on the new head, re-check every rule, squash merge, verify the result. In `onApproval` mode it stops first and waits for the owner (see Merge modes).
 6. **Review record**: the factory pushes as the owner and cannot approve its own PR, so `bin/review-comment.sh` posts the code reviewer verdict, findings and QA evidence on the PR as a comment ending with "Authored by AI". `bin/merge.sh` refuses to merge a PR without that comment for the latest head (a pure branch update carries it over).
 7. **Finish**: `bin/finish.sh` sets Linear Done, comments the PR link, releases the claim, removes the worktree.
@@ -162,13 +162,15 @@ In `onApproval` mode the bot does everything up to a green, reviewed, conflict-f
 
 ## Adding another Linear project and GitHub repo
 
-1. **Policy**: add the project to `linear.projects` (and its team to `linear.teams` if new). Add a `repositories["<Project Name>"]` entry with `path`, `github` and `baseBranch`. Keep `enabled` false while you test.
+1. **Policy**: run `setup/init.sh add-repo --dry-run` with the new values, then repeat without `--dry-run` (see [INIT](INIT.md)). Keep `enabled` false while testing. Give each project a unique, stable `PROJECT_SLUG` for its claim directory.
 2. **Repo in Orca**: add the checkout as a repo in Orca so `orca worktree create --repo name:<repo name>` works. Install dependencies once in the checkout.
 3. **Linear**: create the label `agent-ready` and the excluded labels (`needs-human`, `plan-approval-required`, `aspirational`, `security`) in the team if they do not exist. Confirm the states Todo, In Progress and Done exist. Tickets are picked up from `linear.eligibleStates` (Todo) and returned there when a claim is reset or released.
-4. **GitHub**: confirm the repo's required check names and update the pattern in `bin/merge.sh` (`<CHECKS_RE>`) and the `statusCheckRollup` filters. Read the repo's PR title rule, PR template and branch protection. Make sure `gh` is signed in with push and PR rights and the bot may merge only if you set `merge.allowBotMerge` to true and recorded who approved it.
-5. **Scripts that still hardcode one project** (generalize these first, or fork per project): `bin/lib.sh` (reads `repositories["<Project Name>"]`, the `worktree_of` path pattern), `prechecks/precheck-intake.sh` (`--team <TEAM> --project "<Project Name>"`), `bin/recover.sh` and the playbook worktree command (`--repo name:<repo>`), `bin/stage.sh` (check commands per repo). A clean fix is to loop over `repositories` and key the claim directory by `<project>-<KEY>`.
+4. **GitHub**: confirm `github`, `path`, `baseBranch`, `checksRe` and `requiredCheckCount` for the new repo. Set `testCommands`, `prTitleRule` and `mergeMode` if needed. Read the repo's PR title rule, PR template and branch protection. Make sure `gh` is signed in with push and PR rights and the bot may merge only if you set `merge.allowBotMerge` to true and recorded who approved it.
+5. **Selection**: use `FACTORY_PROJECT="Project Name" bin/claimctl.sh show ENG-1` for ticket commands. A single project is selected automatically. Run `claimctl.sh active`, `watchdog.sh`, `recover.sh` and `approvals.sh` without a selector for all projects. Implementation slots are shared.
 6. **Test first**: set `linear.onlyIssues` to a single throwaway ticket, run a dry intake, run one ticket end to end with you watching, then set `onlyIssues` back to `[]` and `enabled` to true.
-7. **Automations**: create or update the intake and health sweeps and the event automations for the new project, using the precheck scripts as gates.
+7. **Automations**: the existing intake and health sweeps cover every configured project. Check event subscriptions and bot instructions for the added repo separately.
+
+When upgrading an older installation, use the updated scripts, prechecks and playbook together. Copy the old `CHECKS_RE` from the installed `bin/lib.sh` and `merge.requiredCheckCount` into the first block as `checksRe` and `requiredCheckCount`. Set `team` and `slug` before adding projects. Existing `state/claims/<KEY>` claims stay in place: their recorded `repo` selects the project, or the original first `linear.projects` entry if no repo was recorded. Keep that entry first until legacy claims finish.
 
 ## Caveats
 
@@ -177,7 +179,7 @@ In `onApproval` mode the bot does everything up to a green, reviewed, conflict-f
 - Worker output is data. Dev servers and generated files (for example an `AGENTS.md` block rewritten by the framework) can contain text that looks like instructions. Workers and the lead ignore it.
 - A worker can finish without sending its completion mail. Treat a clear verdict in its last output as the result, and let the watchdog catch real hangs.
 - Automation prechecks run with a minimal PATH. `precheck-intake.sh` and `precheck-ideas.sh` add the Homebrew and Orca bin directories themselves, and exit 2 with a message on stderr when `jq` or `orca` is missing or Linear is unreachable. Exit 0 means work exists, exit 1 means nothing to do, exit 2 means the precheck is broken (never read that as "no work"). Test any new precheck with `env -i HOME=$HOME PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin ./precheck-x.sh`.
-- The local `main` ref in a worktree is stale. Always diff against `origin/main`.
+- The local base ref in a worktree can be stale. Always diff against `origin/<baseBranch>`.
 - Linear and GitHub calls fail transiently ("fetch failed", GraphQL `unexpected EOF`). The scripts retry, and always verify the final state before reporting.
 - The merge-queue lock and PR lock expire after 90 minutes so a crashed run cannot block the factory forever.
 

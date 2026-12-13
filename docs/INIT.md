@@ -1,6 +1,6 @@
 # Setting up the factory for your own repo
 
-This takes you from nothing to one reviewed pull request, with the factory switched off until you decide otherwise. It works for one GitHub repo and one Linear team. This repo never holds a token or asks you to paste one into a policy or script.
+This takes you from nothing to one reviewed pull request, with the factory switched off until you decide otherwise. Start with one Linear project and GitHub repo, then add more in the same Linear workspace. This repo never holds a token or asks you to paste one into a policy or script.
 
 Placeholders used below, replace each with your own value: `<your-repo>` (owner/name on GitHub), `<your-team>` (Linear team key such as ENG), `<your-project>` (the Linear project name, spelled exactly as in Linear), `<your-checkout>` (absolute path of your local clone), `<workspace-slug>` (the slug in your Linear URL).
 
@@ -28,14 +28,26 @@ CHECKS_RE='^(build|test)' setup/init.sh --dry-run
 
 `PROJECT_NAME` must equal your Linear project name exactly: it is used to filter tickets, and a different spelling makes every sweep find nothing. `CHECKS_RE` is required: a regex of the CI check names the merge queue waits for (list them with `gh pr checks <a recent PR number>`). Every matching check must pass, so do not match optional checks. Then run the same command without `--dry-run`. It installs into `~/.orca/software-factory/`, leaves the master switch off, refuses values that look like tokens, and never touches your Orca bots. It will not overwrite an existing install (use `--force`, old files go to `backups/`).
 
+### Add another project to an existing install
+
+Use the same six values for the next project, or answer the prompts:
+
+```sh
+PROJECT_NAME="Web App" GITHUB_REPO=acme/web TEAM=WEB \
+CHECKOUT_PATH="$HOME/Code/web" LINEAR_WORKSPACE=acme \
+CHECKS_RE='^(lint|unit)$' setup/init.sh add-repo --dry-run
+```
+
+Review the plan and repeat without `--dry-run`. This appends the project, its team if new, and its repository block to the policy. It preserves the master switch, existing blocks and bots. Pause intake before editing an enabled policy. Register the checkout in Orca and check the team's states and labels. Run `setup/doctor.sh` for all projects before resuming.
+
 ## 3. Fill in the policy
 
 Edit `~/.orca/software-factory/intake-policy.json`, using `policy/intake-policy.example.json` as the guide:
 
-- `linear.teams`, `linear.projects`: your team key and project name. `linear.workspace` is informational only; no script reads it.
+- `linear.teams`, `linear.projects`: your team key and project name. `add-repo` checks that `linear.workspace` matches.
 - Labels: create these in your Linear team first: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `merge-approval-required`, `auto-merge-ok`. They are spread over `linear.excludedLabels`, `ideas.labels` and `merge.approval.ticketLabels`. `linear.requiredLabels` is informational: `precheck-intake.sh` hardcodes `--label agent-ready`, so renaming that label also means editing that script, the prompts and the docs. Keep the example names. The GitHub PR labels `awaiting-merge-approval` and `merge-approved` are created on first use.
-- `repositories`: the project maps to `path` (`<your-checkout>`), `github` (`<your-repo>`) and `baseBranch`.
-- `merge.mode` and `merge.allowBotMerge`: the policy ships with `onApproval` and `allowBotMerge` false, so the factory never merges. It builds, checks and reviews the PR, then `bin/merge.sh` stops with "policy forbids merge" and leaves the PR open for you to merge on GitHub. If you wait longer than `limits.stageTimeoutMinutes`, the watchdog may release the claim and label the ticket `needs-human`; merge the PR anyway. To let the factory merge after your approval, set `allowBotMerge` to true (keep `onApproval`), and allow it in your global agent rules if they forbid agents to merge (see `docs/GUIDE.md`, "Merge mode choices"). Set `merge.requiredCheckCount` to how many matching checks exist.
+- `repositories`: each project maps to `team`, `slug` (defaults to the lowercase repo name), `path`, `github`, `baseBranch` (default `main`), `checksRe` and `requiredCheckCount` (default 2). Optional `testCommands` is a list of strings and `prTitleRule` is text for the worker and lead. Optional `mergeMode` overrides `merge.mode` for that repo, subject to the same ticket labels and global merge gates.
+- `merge.mode` and `merge.allowBotMerge`: the policy ships with `onApproval` and `allowBotMerge` false, so the factory never merges. It builds, checks and reviews the PR, then `bin/merge.sh` stops with "policy forbids merge" and leaves the PR open for you to merge on GitHub. If you wait longer than `limits.stageTimeoutMinutes`, the watchdog may release the claim and label the ticket `needs-human`; merge the PR anyway. To let the factory merge after your approval, set `allowBotMerge` to true (keep `onApproval`), and allow it in your global agent rules if they forbid agents to merge (see `docs/GUIDE.md`, "Merge mode choices"). Set each repository’s `requiredCheckCount` to how many matching checks exist.
 - `limits.maxConcurrentImplementations`: start at 1.
 - `models.<role>` and `ideas.models`: exact ids from `opencode models`, first choice then failover. `scoring` is only for `bin/score-pr.sh`.
 - Replace or delete every remaining `<...>` placeholder: `approvedByUser` (it appears twice: at the top and under `merge`), `linear.excludedProjects`, `linear.excludedTitlePrefixes` (a prefix such as `[TEST]` that marks throwaway tickets) and `forbiddenProviders`. The `scoring` block is optional and only needed for `bin/score-pr.sh`.
@@ -79,7 +91,7 @@ grep -rn '<factory-lead-bot-id>' ~/.orca/bots/*/SOUL.md
 
 - Pause: set `"enabled": false`. The three scheduled sweeps have prechecks that then exit 1, so they are skipped. The four event automations have no precheck, so they still start and report "report only and stop"; remove them (below) if you want silence.
 - Stop automations: `orca automations list`, then `orca automations remove <id>` for each.
-- Free a stuck claim: `bin/claimctl.sh release <your-team>-<n> released`. It needs an existing `state/claims/<your-team>-<n>/` folder and only sets the claim's stage; it does not change Linear. Put the ticket's state back by hand in Linear, and remove `agent-ready` if you do not want it claimed again.
+- Free a stuck claim: `FACTORY_PROJECT="<your-project>" bin/claimctl.sh release <your-team>-<n> released`. It needs an existing `state/claims/<slug>/<your-team>-<n>/` folder and only sets the claim's stage; it does not change Linear. Put the ticket's state back by hand in Linear, and remove `agent-ready` if you do not want it claimed again.
 - Remove everything: delete the nine bots in the Orca app, list leftover worktrees with `orca worktree list` and remove each with `orca worktree rm --worktree name:<name>`, then delete `~/.orca/software-factory/`.
 
 Authored by AI

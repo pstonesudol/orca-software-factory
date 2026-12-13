@@ -92,4 +92,16 @@ ok "no install at all: FAIL with the init.sh hint, exit 1" "[ $rc = 1 ] && grep 
 mv "$T/sf.moved" "$SFT"
 mkdir -p "$HOME/.orca/bots/architect"; echo 'hand off to bot:<factory-lead-bot-id>' > "$HOME/.orca/bots/architect/SOUL.md"; rc=$(doc --offline)
 ok "an unfilled <factory-lead-bot-id> in a bot folder: WARN naming the file" "[ $rc = 0 ] && grep -q 'WARN  an installed SOUL.md still holds' '$T/log/doc.out'"
+P="$SFT/intake-policy.json"
+env PROJECT_NAME="Second App" GITHUB_REPO=acme/second TEAM=OPS LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^optional' "$D/setup/init.sh" add-repo >/dev/null
+rc=$(doc)
+ok "second repo checked with its own regex and team" "[ $rc = 1 ] && grep -q 'only 1 checks match' '$T/log/doc.out' && grep -q 'repo view acme/second' '$STUB_LOG' && grep -q 'team OPS --project Second App' '$STUB_LOG'"
+jq '.repositories["Second App"] += {requiredCheckCount:1,mergeMode:"onApproval",testCommands:["make test"],prTitleRule:"Conventional"}' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc)
+ok "doctor respects second repo count" "[ $rc = 0 ] && [ ! -e '$STUB_LOG.bad' ]"
+for expr in 'checksRe="["' 'requiredCheckCount=0' 'mergeMode="bad"' 'testCommands="bad"' 'prTitleRule=2' 'slug="test-app"'; do
+  jq ".repositories[\"Second App\"].$expr" "$P" > "$T/invalid"
+  "$V" "$T/invalid" >"$T/log/validation"; rc=$?
+  ok "rejects invalid second repo ${expr%%=*}" "[ $rc = 1 ] && grep -q '^FAIL' '$T/log/validation'"
+done
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

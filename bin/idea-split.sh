@@ -5,7 +5,7 @@
 . "$(dirname "$0")/lib.sh"
 K=$1
 AS=$(policy '.ideas.labels.approveSplit // "approve-split"'); SR=$(policy '.ideas.labels.specReady // "spec-ready"'); PL=$(policy '.ideas.labels.childPlanLabel // "plan-approval-required"')
-CS=$(policy '.ideas.childState // "Todo"'); TEAM=$(policy '.linear.teams[0]'); PROJ=$(policy '.linear.projects[0]')
+CS=$(policy '.ideas.childState // "Todo"'); PROJ="$FACTORY_PROJECT"
 mkdir -p "$SF/state/ideas"; SF_FILE="$SF/state/ideas/$K.split.json"; [ -f "$SF_FILE" ] || echo '{"children":[],"complete":false}' > "$SF_FILE"
 J=$(retry orca linear issue "$K" --comments --json) || exit 1
 LABELS=$(echo "$J" | jq -r '[.result.issue.labels[].name]|join(",")')

@@ -27,7 +27,7 @@ PR=""; DRY=0; ONLY=""
 while [ $# -gt 0 ]; do case "$1" in --dry) DRY=1;; --only) ONLY=$2; shift;; *) PR=$1;; esac; shift; done
 case "$PR" in ''|*[!0-9]*) echo "usage: score-pr.sh PR_NUMBER [--dry] [--only scorer-slug]" >&2; exit 1;; esac
 R=$REPO_GH; SC="$SF/scorers"; SCORES="$SF/logs/scores.jsonl"
-W=$(eval echo "$(policy '.repositories["<Project Name>"].path')")
+W="$CHECKOUT"
 die() { echo "score-pr: $*" >&2; exit 1; }
 
 # ---- read-only allow-list wrappers (enforced for this script's own calls) ----
@@ -60,7 +60,7 @@ FILES=$(echo "$META" | jq -r '[.files[]?|"- "+.path+" (+"+(.additions|tostring)+
 # builder models: from the factory log (stage workers) and the claim and review comment (code reviewer)
 stage_model() { jq -R 'fromjson?' "$SF/logs/factory.jsonl" | jq -rs --arg k "$K" --arg s "$1" '[.[]|select(.issue==$k and .stage==$s)|.result|capture("worker started (?<m>[^ ]+)")?|.m]|last // ""'; }
 DEVM=$(stage_model dev); QAM=$(stage_model qa); ARCHM=$(stage_model architect)
-REVM=$(jq -r '.botModel // ""' "$CLAIMS/$K/state.json" 2>/dev/null)
+REVM=$(jq -r '.botModel // ""' "$(claim_dir "$K")/state.json" 2>/dev/null)
 [ -n "$REVM" ] || REVM=$(sed -n 's/.*Code reviewer model: `\([^`]*\)`.*/\1/p' "$D/review-comment.txt" | tail -1)
 family() { # first family in policy scoring.families whose substring list matches the model id, else unknown
   local m="$1" f s

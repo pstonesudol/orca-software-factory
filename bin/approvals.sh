@@ -7,7 +7,7 @@
 DRY=0; [ "$1" = "--dry" ] && DRY=1
 FOUND=0
 for K in $("$SF/bin/claimctl.sh" active); do
-  F="$CLAIMS/$K/state.json"; [ "$(jq -r .stage "$F")" = "awaiting-approval" ] || continue
+  F="$(claim_dir "$K")/state.json"; [ "$(jq -r .stage "$F")" = "awaiting-approval" ] || continue
   FOUND=1; PR=$(jq -r '.prNumber // empty' "$F"); SUBJ=$(jq -r '.mergeSubject // empty' "$F"); SINCE=$(jq -r '.awaitingSince // "?"' "$F")
   [ -n "$PR" ] || { echo "$K: no prNumber on the claim"; continue; }
   CR=$(jq -r '.repo // empty' "$F"); if [ -n "$CR" ] && [ "$CR" != "$REPO_GH" ]; then echo "skip $K: claim is for repo $CR, not $REPO_GH"; continue; fi
