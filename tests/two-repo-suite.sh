@@ -17,6 +17,7 @@ case "$*" in
   "pr list --repo acme/two "*) echo 1;;
   "pr view 7 -R acme/two --json state "*) echo MERGED;;
   "pr view 7 -R acme/one --json state "*) echo CLOSED;;
+  "pr view 7 -R acme/two --json headRefName "*) echo factory/OPS-1;;
   *) exit 99;;
 esac
 EOF
@@ -63,6 +64,20 @@ mkdir -p "$HOME/orca/workspaces/"{one,two}/ops-1-test
   grep -q 'Use OPS prefix' "$spec"
 )
 echo "PASS  runtime CI settings, checkout, base, worktree and merge override"
+FACTORY_PROJECT="App One" "$B/lock.sh" acquire pr-7 first
+FACTORY_PROJECT="App Two" "$B/event-guard.sh" pr 7
+FACTORY_PROJECT="App Two" "$B/lock.sh" acquire pr-7 second
+FACTORY_PROJECT="App One" "$B/lock.sh" release pr-7
+rc=0; FACTORY_PROJECT="App Two" "$B/event-guard.sh" pr 7 > "$T/guard" || rc=$?
+[ "$rc" = 10 ] && grep -q 'held by second' "$T/guard" || exit 1
+FACTORY_PROJECT="App Two" "$B/lock.sh" release pr-7
+FACTORY_PROJECT="App Two" "$B/event-guard.sh" pr 7
+for name in merge-queue e2e; do
+  FACTORY_PROJECT="App One" "$B/lock.sh" acquire "$name" first
+  if FACTORY_PROJECT="App Two" "$B/lock.sh" acquire "$name" second; then exit 1; fi
+  "$B/lock.sh" release "$name"
+done
+echo "PASS  PR locks and event guards are isolated while merge and e2e locks remain global"
 C="$B/claimctl.sh"
 if "$C" claim ENG-1 2>/dev/null; then exit 1; fi
 for project in "App One" "App Two"; do

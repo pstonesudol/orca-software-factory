@@ -17,7 +17,7 @@ Install it at `~/.orca/software-factory/`:
 | `bin/` | Scripts: claims, locks, worker launch, PR, merge queue, finish, watchdog, restart recovery. |
 | `precheck-intake.sh`, `precheck-health.sh` | Cheap deterministic gates (from `prechecks/`) that decide whether an AI sweep needs to wake at all. |
 | `state/claims/<slug>/<KEY>/state.json` | One directory per ticket. `mkdir` is the atomic claim. |
-| `state/locks/` | Lock directories: `pr-<N>`, `merge-queue`, `e2e`. |
+| `state/locks/` | Lock directories: `pr-<slug>-<N>` (pass `pr-<N>` to `lock.sh`), global `merge-queue` and `e2e`. |
 | `logs/factory.jsonl` | One JSON line per action. |
 
 ## ofs/ folder

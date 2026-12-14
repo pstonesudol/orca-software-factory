@@ -15,10 +15,17 @@ log() { # log ISSUE STAGE RESULT
 now_epoch() { date -u +%s; }
 iso_to_epoch() { date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$1" +%s 2>/dev/null; }
 policy() { jq -r "$1" "$POL"; }
+lock_dir() {
+  if [[ "$1" =~ ^pr-[0-9]+$ ]]; then
+    printf '%s/pr-%s-%s\n' "$LOCKS" "$PROJECT_SLUG" "${1#pr-}"
+  else
+    printf '%s/%s\n' "$LOCKS" "$1"
+  fi
+}
 
 . "$(dirname "${BASH_SOURCE[0]}")/projects.sh" || exit 2
 case "${0##*/}" in
-  lock.sh) return 0;; # Locks, including the e2e wrapper, are global.
+  lock.sh) [[ "${2:-}" =~ ^pr-[0-9]+$ ]] || return 0;; # Global locks need no project.
   approvals.sh|recover.sh|watchdog.sh|idea-list.sh) sweep_projects "$@";;
   claimctl.sh) [ "${1:-}" != active ] || sweep_projects "$@";;
 esac

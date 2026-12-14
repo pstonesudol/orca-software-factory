@@ -12,7 +12,7 @@
 # Test hooks: DRY_MERGE=1 stops just before the real gh pr merge (exit 0, prints DRY_MERGE).
 . "$(dirname "$0")/lib.sh"
 K=$1; PR=$2; SUBJ=$3; R=$REPO_GH; B="$SF/bin"
-"$B/lock.sh" acquire "pr-$PR" "merge-$K" 90 || { echo "PR $PR is locked: $(cat $LOCKS/pr-$PR/owner.json)"; exit 3; }
+"$B/lock.sh" acquire "pr-$PR" "merge-$K" 90 || { echo "PR $PR is locked: $(cat "$(lock_dir "pr-$PR")/owner.json")"; exit 3; }
 HAVE_Q=0
 cleanup() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err"; "$B/lock.sh" release "pr-$PR"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue; }
 trap cleanup EXIT
