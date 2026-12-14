@@ -25,7 +25,11 @@ cat > "$T/stub/orca" <<'EOF'
 echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
   "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Recover the claim","description":"A worktree must exist before the review worker starts."},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}';;
-  "orchestration send") echo '{"ok":true,"result":{"messageId":"msg-1","chatId":"chat-1"}}';;
+  "orchestration send")
+    if [ -n "${REVIEW_RACE_KEY:-}" ]; then
+      "$HOME/.orca/software-factory/bin/review-stage.sh" check "$REVIEW_RACE_KEY" > "$STUB_LOG.check" 2>&1
+    fi
+    echo '{"ok":true,"result":{"messageId":"msg-1","chatId":"chat-1"}}';;
   "orchestration worker-show") echo '{"ok":true,"result":{"stage":"running"}}';;
   "orchestration worker-start") echo '{"ok":true,"result":{"dispatchId":"disp-1"}}';;
 esac
@@ -138,5 +142,19 @@ ok "worker route unchanged: recover exits 0" "[ $rc = 0 ]"
 ok "worker route unchanged: relaunches the worker once" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ]"
 ok "worker route unchanged: increments attempts by one" "[ \"\$(field ENG-6 attempts)\" = 1 ]"
 ok "worker route unchanged: leaves reviewRoute unset" "[ -z \"\$(field ENG-6 reviewRoute)\" ]"
+
+# 7. Renewed request with an expired previous request: no false fallback window.
+fresh_claim ENG-7
+"$SFT/bin/claimctl.sh" set-field ENG-7 reviewRoute bot
+OLD_SENT=$(date -u -v-20M +%FT%TZ)
+"$SFT/bin/claimctl.sh" set-field ENG-7 botSentAt "$OLD_SENT"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.check"
+REVIEW_RACE_KEY=ENG-7 "$SFT/bin/review-stage.sh" start ENG-7 12 > "$T/log/r7" 2>&1; rc=$?
+ok "renewed request: start exits 0" "[ $rc = 0 ]"
+ok "renewed request: check during send does not report FALLBACK" "[ -f '$STUB_LOG.check' ] && grep -q 'waiting:' '$STUB_LOG.check' && ! grep -q 'FALLBACK' '$STUB_LOG.check'"
+ok "renewed request: keeps the bot route and a fresh request time" "[ \"\$(field ENG-7 reviewRoute)\" = bot ] && [ \"\$(field ENG-7 botSentAt)\" != '$OLD_SENT' ]"
+"$SFT/bin/review-stage.sh" check ENG-7 > "$T/log/r7check" 2>&1; rc=$?
+ok "renewed request: check exits 0 after start" "[ $rc = 0 ]"
+ok "renewed request: check waits instead of reporting FALLBACK" "grep -q 'waiting:' '$T/log/r7check' && ! grep -q 'FALLBACK' '$T/log/r7check'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

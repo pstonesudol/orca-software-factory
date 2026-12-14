@@ -43,13 +43,19 @@ Line 2: HEAD: <the head commit you reviewed>
 Line 3: MODEL: <the exact model id you ran on>
 Then the findings, blocking issues first. Keep it short. Do not use em dashes.
 EOT
-  jq 'del(.botReplyAt, .botVerdict, .botModel)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  # Reset the reply state, mark the request in flight and stamp the fresh send time
+  # in one atomic update, before the send, so a concurrent check or recover never
+  # sees the previous request's bot route with an expired botSentAt.
+  NOW=$(date -u +%FT%TZ)
+  jq --arg n "$NOW" --arg h "$HEAD" '
+    del(.botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId)
+    | .reviewRoute="bot" | .botSentAt=$n | .botHead=$h
+  ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
   OUT=$(orca orchestration send --to "bot:$BOT" --chat new --type question --subject "Code review for $K PR $PR head ${HEAD:0:7}" --body-file "$BODY" --json 2>&1)
   MID=$(echo "$OUT" | jq -r '.result.messageId // empty'); CID=$(echo "$OUT" | jq -r '.result.chatId // .result.chat // empty')
   [ -n "$MID" ] || { echo "send failed: $OUT" | head -3; log "$K" review "bot review request FAILED to send"; exit 1; }
-  NOW=$(date -u +%FT%TZ)
   "$SF/bin/claimctl.sh" set-stage "$K" review
-  for kv in "reviewRoute=bot" "botMsgId=$MID" "botChatId=${CID:-unknown}" "botSentAt=$NOW" "botHead=$HEAD"; do "$SF/bin/claimctl.sh" set-field "$K" "${kv%%=*}" "${kv#*=}"; done
+  for kv in "botMsgId=$MID" "botChatId=${CID:-unknown}"; do "$SF/bin/claimctl.sh" set-field "$K" "${kv%%=*}" "${kv#*=}"; done
   log "$K" review "bot review requested from $BOT: message $MID chat ${CID:-unknown} head ${HEAD:0:7}"
   echo "sent $MID chat ${CID:-unknown} head $HEAD";;
  finish)
