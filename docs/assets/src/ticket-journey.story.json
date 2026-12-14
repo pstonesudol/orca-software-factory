@@ -1,0 +1,44 @@
+{
+  "type": "workflow",
+  "title": "A ticket's journey",
+  "subtitle": "Example: ENG-1 in acme/storefront",
+  "direction": "TB",
+  "nodes": [
+    { "id": "release", "label": "Release", "kind": "start", "detail": "ENG-1, agent-ready" },
+    { "id": "plan", "label": "Plan", "kind": "step", "detail": "Architect" },
+    { "id": "build", "label": "Build", "kind": "step", "detail": "Developer" },
+    { "id": "qa", "label": "QA", "kind": "step", "detail": "Checks pass" },
+    { "id": "review", "label": "Code review", "kind": "step", "detail": "Diff read" },
+    { "id": "pr", "label": "Pull request", "kind": "io", "detail": "acme/storefront" },
+    { "id": "approval", "label": "Owner approval", "kind": "decision", "detail": "merge-approved" },
+    { "id": "merge", "label": "Squash merge", "kind": "end", "detail": "Factory merges" }
+  ],
+  "edges": [
+    { "from": "release", "to": "plan" },
+    { "from": "plan", "to": "build" },
+    { "from": "build", "to": "qa" },
+    { "from": "qa", "to": "review" },
+    { "from": "review", "to": "pr" },
+    { "from": "pr", "to": "approval" },
+    { "from": "approval", "to": "merge" }
+  ],
+  "story": {
+    "steps": [
+      { "at": 0.4, "reveal": ["release"], "caption": "Owner releases ENG-1" },
+      { "pulse": "release->plan" },
+      { "reveal": ["plan"], "caption": "Architect plans the change" },
+      { "pulse": "plan->build" },
+      { "reveal": ["build"], "caption": "Developer writes the code" },
+      { "pulse": "build->qa" },
+      { "reveal": ["qa"], "caption": "QA checks the change" },
+      { "pulse": "qa->review" },
+      { "reveal": ["review"], "caption": "Code review reads the diff" },
+      { "pulse": "review->pr" },
+      { "reveal": ["pr"], "caption": "Pull request opened" },
+      { "pulse": "pr->approval" },
+      { "reveal": ["approval"], "caption": "Owner adds merge-approved" },
+      { "pulse": "approval->merge" },
+      { "reveal": ["merge"], "caption": "Factory squash merges it" }
+    ]
+  }
+}
