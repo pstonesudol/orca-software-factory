@@ -12,6 +12,8 @@ cat > "$T/stub/gh" <<'EOS'
 echo "gh $*" >> "$STUB_LOG"
 case "$*" in
   "pr merge"*) echo MERGE-CALLED >> "$STUB_LOG.merge"; exit 0;;
+  *"--json labels "*) [ "$STUB_APPROVED" = 1 ] && echo merge-approved; exit 0;;
+  *"--json state "*) echo OPEN; exit 0;;
   *"--json number,title,"*) echo '{"headRefName":"factory/ENG-1","headRefOid":"abc123","files":[]}'; exit 0;;
   *"--json statusCheckRollup"*) echo "SUCCESS,SUCCESS"; exit 0;;
   *"--json mergeStateStatus --jq"*) echo CLEAN; exit 0;;
@@ -27,7 +29,7 @@ EOS
 cat > "$T/stub/orca" <<'EOS'
 #!/bin/bash
 echo "orca $*" >> "$STUB_LOG"
-case "$1 $2" in "linear issue") echo '{"result":{"issue":{"labels":[]}}}';; esac
+case "$1 $2" in "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","labels":[]}}}';; esac
 exit 0
 EOS
 chmod +x "$T/stub/"*; export STUB_LOG="$T/calls"
@@ -45,7 +47,17 @@ rc=$(run)
 ok "bot merging off, green and reviewed: parks as ready, exit 5, no merge" "[ $rc = 5 ] && grep -q 'awaiting approval' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
 ok "it tells the owner to merge it by hand (not to approve a bot merge)" "grep -q 'ready for the owner to merge' '$STUB_LOG' && ! grep -q 'policy forbids' '$T/out'"
 ok "the claim is parked at awaiting-approval" "[ \"\$(jq -r .stage '$SF/state/claims/test-app/ENG-1/state.json')\" = awaiting-approval ]"
-jq '.merge.allowBotMerge=true' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
+ok "Linear asks for manual merge only" "grep -q 'linear comment add .*ready for manual merge' '$STUB_LOG' && ! grep -E 'linear comment add .*merge-approved|linear comment add .*/merge' '$STUB_LOG'"
+export STUB_APPROVED=1
+ok "approval signal exists" "'$SF/bin/approval.sh' ENG-1 5 | grep -q merge-approved"
+rc=$(run)
+ok "approval cannot unpark a manual PR" "[ $rc = 5 ] && ! grep -q 'pr update-branch' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$SF/state/claims/test-app/ENG-1/state.json' >/dev/null"
+ok "sweep ignores approval for manual PR" "'$SF/bin/approvals.sh' --dry | grep -q 'waiting for manual merge ENG-1'"
+jq '.merge.mode="auto"' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
+rc=$(run)
+ok "auto mode cannot override manual policy" "[ $rc = 5 ] && ! grep -q 'pr update-branch' '$STUB_LOG'"
+unset STUB_APPROVED
+jq '.merge.allowBotMerge=true | .merge.mode="onApproval"' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
 echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"
 rc=$(run)
 ok "bot merging on: same stop, but asks for the owner's merge approval" "[ $rc = 5 ] && grep -q 'waiting for the owner' '$STUB_LOG' && ! grep -q 'ready for the owner to merge' '$STUB_LOG'"

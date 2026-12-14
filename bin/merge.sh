@@ -104,12 +104,14 @@ MODE=$(effective_mode "$K"); echo "merge mode for $K: $MODE"
 case "$MODE" in auto|onApproval) ;; *) fail "invalid merge mode";; esac
 APPROVED_HOW=""
 
-if [ "$MODE" = "onApproval" ]; then
+BOT_MERGE=false
+jq -e '.merge.allowBotMerge==true' "$POL" >/dev/null && BOT_MERGE=true
+if [ "$BOT_MERGE" = false ] || [ "$MODE" = "onApproval" ]; then
   [ "$(jq -r '.reviewApproved // false' "$(claim_dir "$K")/state.json")" = "true" ] || fail "code review approval is not recorded on the claim (claimctl.sh set-field $K reviewApproved true)"
   wait_ci || fail "CI not green: $(req)"
   PRST=$(retry gh pr view "$PR" -R "$R" --json mergeStateStatus --jq .mergeStateStatus); [ "$PRST" != "DIRTY" ] || fail "merge conflicts with $BASE_BRANCH, remediation needed" 4
-  if jq -e '.merge.allowBotMerge==true' "$POL" >/dev/null; then verify_common; else verify_common ready; fi
-  if APPROVED_HOW=$("$B/approval.sh" "$K" "$PR"); then echo "approval signal: $APPROVED_HOW"
+  if [ "$BOT_MERGE" = true ]; then verify_common; else verify_common ready; fi
+  if [ "$BOT_MERGE" = true ] && APPROVED_HOW=$("$B/approval.sh" "$K" "$PR"); then echo "approval signal: $APPROVED_HOW"
   else
     STAGE=$(jq -r .stage "$(claim_dir "$K")/state.json"); AL=$(awaiting_label); AP=$(approval_label); CMD=$(approval_cmd)
     # Read the diff hash BEFORE anything changes (label, stage, comments): if GitHub cannot be read, nothing is half done.
@@ -124,11 +126,15 @@ if [ "$MODE" = "onApproval" ]; then
       "$B/claimctl.sh" set-field "$K" repo "$R"
       "$B/claimctl.sh" set-field "$K" mergeSubject "$SUBJ"
       "$B/claimctl.sh" set-field "$K" awaitingDiffSha "$DIFF_SHA"
-      if jq -e '.merge.allowBotMerge==true' "$POL" >/dev/null; then
-      MSG="This PR is green, reviewed and conflict free. The Software Factory is waiting for the owner's merge approval before it squash merges. To approve, add the label $AP or comment exactly $CMD on this PR. Authored by AI"
-      else MSG="This PR is green, reviewed and conflict free: it is ready for the owner to merge. Bot merging is switched off in the policy (merge.allowBotMerge is false), so the Software Factory will not merge it; please merge it yourself. Authored by AI"; fi
+      if [ "$BOT_MERGE" = true ]; then
+        MSG="This PR is green, reviewed and conflict free. The Software Factory is waiting for the owner's merge approval before it squash merges. To approve, add the label $AP or comment exactly $CMD on this PR. Authored by AI"
+        LINEAR_MSG="Waiting for merge approval on https://github.com/$R/pull/$PR. Add the label $AP or comment exactly $CMD on the PR to approve. Authored by AI"
+      else
+        MSG="This PR is green, reviewed and conflict free: it is ready for the owner to merge. Bot merging is switched off in the policy (merge.allowBotMerge is false), so the Software Factory will not merge it; please merge it yourself. Authored by AI"
+        LINEAR_MSG="https://github.com/$R/pull/$PR is ready for manual merge. Bot merging is switched off. Authored by AI"
+      fi
       retry gh pr comment "$PR" -R "$R" --body "$MSG" >/dev/null 2>&1
-      retry orca linear comment add "$K" --body "Waiting for merge approval on https://github.com/$R/pull/$PR. Add the label $AP or comment exactly $CMD on the PR to approve. Authored by AI" >/dev/null 2>&1
+      retry orca linear comment add "$K" --body "$LINEAR_MSG" >/dev/null 2>&1
       log "$K" merge "awaiting merge approval, PR $PR"
     fi
     echo "awaiting approval for PR $PR"; exit 5

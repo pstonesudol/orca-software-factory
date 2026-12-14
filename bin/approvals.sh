@@ -19,6 +19,10 @@ for K in $("$SF/bin/claimctl.sh" active); do
        retry orca linear comment add "$K" --body "Factory: PR $PR was closed without merging while waiting for approval. The claim is released. Authored by AI" >/dev/null 2>&1
        retry orca linear status set "$K" --to "$RESET_STATE" >/dev/null 2>&1; "$SF/bin/claimctl.sh" release "$K" released; log "$K" approvals "PR $PR closed, released"; fi; continue;;
   esac
+  if ! jq -e '.merge.allowBotMerge==true' "$POL" >/dev/null; then
+    echo "waiting for manual merge $K PR $PR since $SINCE"
+    continue
+  fi
   if HOW=$("$SF/bin/approval.sh" "$K" "$PR"); then
     if [ $DRY = 1 ]; then echo "WOULD merge $K PR $PR: approved via $HOW"; continue; fi
     echo "approved $K PR $PR via $HOW"; log "$K" approvals "approval signal ($HOW) on PR $PR, merging"
