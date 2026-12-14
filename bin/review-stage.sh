@@ -43,6 +43,8 @@ Line 2: HEAD: <the head commit you reviewed>
 Line 3: MODEL: <the exact model id you ran on>
 Then the findings, blocking issues first. Keep it short. Do not use em dashes.
 EOT
+  # Capture the previous review state so a failed send can restore it exactly.
+  PRIOR=$(jq -c '{reviewRoute, botReplyAt, botVerdict, botModel, botMsgId, botChatId, botSentAt, botHead} | with_entries(select(.value != null))' "$F")
   # Reset the reply state, mark the request in flight and stamp the fresh send time
   # in one atomic update, before the send, so a concurrent check or recover never
   # sees the previous request's bot route with an expired botSentAt.
@@ -53,7 +55,14 @@ EOT
   ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
   OUT=$(orca orchestration send --to "bot:$BOT" --chat new --type question --subject "Code review for $K PR $PR head ${HEAD:0:7}" --body-file "$BODY" --json 2>&1)
   MID=$(echo "$OUT" | jq -r '.result.messageId // empty'); CID=$(echo "$OUT" | jq -r '.result.chatId // .result.chat // empty')
-  [ -n "$MID" ] || { echo "send failed: $OUT" | head -3; log "$K" review "bot review request FAILED to send"; exit 1; }
+  if [ -z "$MID" ]; then
+    # Restore the captured state atomically: no request is in flight, and any
+    # earlier review metadata must not be lost to a transient send failure.
+    jq --argjson p "$PRIOR" '
+      del(.reviewRoute, .botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId, .botSentAt, .botHead) + $p
+    ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+    echo "send failed: $OUT" | head -3; log "$K" review "bot review request FAILED to send"; exit 1
+  fi
   "$SF/bin/claimctl.sh" set-stage "$K" review
   for kv in "botMsgId=$MID" "botChatId=${CID:-unknown}"; do "$SF/bin/claimctl.sh" set-field "$K" "${kv%%=*}" "${kv#*=}"; done
   log "$K" review "bot review requested from $BOT: message $MID chat ${CID:-unknown} head ${HEAD:0:7}"

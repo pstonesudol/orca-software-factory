@@ -26,6 +26,10 @@ echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
   "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Recover the claim","description":"A worktree must exist before the review worker starts."},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}';;
   "orchestration send")
+    if [ -n "${REVIEW_SEND_FAIL:-}" ]; then
+      echo '{"ok":false,"error":"stub send failure"}'
+      exit 0
+    fi
     if [ -n "${REVIEW_RACE_KEY:-}" ]; then
       "$HOME/.orca/software-factory/bin/review-stage.sh" check "$REVIEW_RACE_KEY" > "$STUB_LOG.check" 2>&1
     fi
@@ -156,5 +160,29 @@ ok "renewed request: keeps the bot route and a fresh request time" "[ \"\$(field
 "$SFT/bin/review-stage.sh" check ENG-7 > "$T/log/r7check" 2>&1; rc=$?
 ok "renewed request: check exits 0 after start" "[ $rc = 0 ]"
 ok "renewed request: check waits instead of reporting FALLBACK" "grep -q 'waiting:' '$T/log/r7check' && ! grep -q 'FALLBACK' '$T/log/r7check'"
+
+# 8. Failed send must restore the previous review state.
+fresh_claim ENG-8
+"$SFT/bin/claimctl.sh" set-field ENG-8 reviewRoute worker-fallback
+"$SFT/bin/claimctl.sh" set-field ENG-8 botReplyAt "2026-12-14T10:00:00Z"
+"$SFT/bin/claimctl.sh" set-field ENG-8 botVerdict APPROVED
+"$SFT/bin/claimctl.sh" set-field ENG-8 botModel stub/old-model
+"$SFT/bin/claimctl.sh" set-field ENG-8 botMsgId msg-old
+"$SFT/bin/claimctl.sh" set-field ENG-8 botChatId chat-old
+"$SFT/bin/claimctl.sh" set-field ENG-8 botSentAt "2026-12-14T09:00:00Z"
+"$SFT/bin/claimctl.sh" set-field ENG-8 botHead bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+: > "$STUB_LOG"
+REVIEW_SEND_FAIL=1 "$SFT/bin/review-stage.sh" start ENG-8 12 > "$T/log/r8" 2>&1; rc=$?
+ok "failed send: start exits 1" "[ $rc = 1 ]"
+ok "failed send: reports send failed" "grep -q 'send failed' '$T/log/r8'"
+ok "failed send: preserves reviewRoute" "[ \"\$(field ENG-8 reviewRoute)\" = worker-fallback ]"
+ok "failed send: preserves botReplyAt" "[ \"\$(field ENG-8 botReplyAt)\" = 2026-12-14T10:00:00Z ]"
+ok "failed send: preserves botVerdict" "[ \"\$(field ENG-8 botVerdict)\" = APPROVED ]"
+ok "failed send: preserves botModel" "[ \"\$(field ENG-8 botModel)\" = stub/old-model ]"
+ok "failed send: preserves botMsgId" "[ \"\$(field ENG-8 botMsgId)\" = msg-old ]"
+ok "failed send: preserves botChatId" "[ \"\$(field ENG-8 botChatId)\" = chat-old ]"
+ok "failed send: preserves botSentAt" "[ \"\$(field ENG-8 botSentAt)\" = 2026-12-14T09:00:00Z ]"
+ok "failed send: preserves botHead" "[ \"\$(field ENG-8 botHead)\" = bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ]"
+ok "failed send: logs the failed request" "grep -q 'bot review request FAILED to send' '$SFT/logs/factory.jsonl'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
