@@ -1,8 +1,46 @@
-# Orca Software Factory (template)
+![Orca Software Factory: a Linear ticket passes build, QA and code review. The GitHub PR is waiting for owner approval.](docs/assets/hero.png)
+
+# Orca Software Factory
+
+Turn a Linear ticket into a reviewed GitHub pull request on your Mac. [Orca](https://github.com/stablyai/orca) bots coordinate OpenCode workers in a separate git worktree for each ticket. You decide when to release the work and when to merge it.
+
+![Illustrative run of ENG-1 from Todo through build and review to owner approval and squash merge.](docs/assets/run-trace.gif)
+
+[Static view: awaiting approval](docs/assets/run-trace-poster.png)
+
+<details>
+<summary>Read the run step by step</summary>
+
+1. **Todo:** ENG-1: Add a kind column to media records.
+2. The owner removes `plan-approval-required` and adds `agent-ready` in Linear.
+3. The Factory Lead claims the ticket. The Architect plans the change and the Developer builds it.
+4. QA checks the implementation. Code Review examines the diff.
+5. The Factory Lead opens a PR in `acme/storefront`. Once checks pass, the run waits for approval.
+6. The owner adds `merge-approved`. With bot merges enabled, the factory rechecks the PR and squash merges it.
+
+</details>
 
 **New here? Start with [docs/INIT.md](docs/INIT.md): it takes you from nothing to your first reviewed pull request, for your own repo and Linear team.**
 
-A small, file-based control plane that turns agent-ready Linear tickets into reviewed pull requests, using [Orca](https://github.com/stablyai/orca) bots and OpenCode workers. A Factory Lead bot claims a ticket, runs one worker per stage (triage, architect, spec check, developer, QA, code review), opens the PR, drives CI, and then waits for you. Everything it knows lives in one policy file, one playbook, a handful of shell scripts and a state folder.
+## How it works
+
+![Linear intake feeds Orca bots and an isolated worktree. The reviewed head matches the GitHub PR head in this example. Owner approval follows checks.](docs/assets/architecture.png)
+
+Rebuild the images with `bash docs/assets/build.sh` (macOS, Swift from the Command Line Tools). It regenerates all four files from docs/assets/src/Artwork.swift.
+
+The template targets **macOS and GitHub only**. Keep Orca desktop open and the Mac awake. The factory and bot merges are both off by default. The preview shows an enabled factory with bot merges explicitly allowed in `onApproval` mode.
+
+- **Before work starts:** `plan-approval-required` blocks intake. In the optional idea lane, `approve-split` lets the factory create child tickets, not start building them. `needs-human` blocks intake and merge.
+- **Before merge:** The factory checks for an approved review comment on the latest PR head. A branch update can carry the review forward if the diff is unchanged.
+- **At the owner gate:** Add `merge-approved` or comment exactly `/merge` on the waiting PR. If the diff differs from the one recorded when the PR entered the queue, the final check voids approval and asks again.
+
+## Status
+
+| Scope | Evidence |
+|---|---|
+| Verified | One Linear ticket went through build, QA, code review, PR creation, owner approval by label and squash merge. |
+| Not yet proven | PR Maintenance on real review comments, five concurrent tickets, model failover and events from non-owners. Scorers are advisory and have no benchmarks. |
+| Planned | Multi-repo routing. The OFS v0.1 design is documentation only: Orca does not run it and Warp Factories cannot load it. |
 
 This is a template extracted from one working setup. Every project value is a placeholder. Nothing here is a product.
 
@@ -18,7 +56,7 @@ This is a template extracted from one working setup. Every project value is a pl
 
 - Any repository, language, CI setup or code forge other than the one it was built on. GitLab and other hosts are untested; the Git host adapter table in `docs/GUIDE.md` is a list of what to replace, not a tested port.
 - Any operating system other than macOS. The scripts use BSD `date` and macOS paths in places.
-- More than one project or more than a couple of tickets in parallel. The concurrency limit is configurable, but only low numbers were exercised.
+- Multiple projects in live use (two projects are covered by stub tests), or more than a couple of tickets in parallel. The concurrency limit is configurable, but only low numbers were exercised.
 - Long unattended runs. It has been supervised throughout. Machine sleep, Orca restarts and API outages were handled ad hoc (see the recovery and watchdog scripts), not tested systematically.
 - The Orca event automations. The event rules (CI failed, review comment, issue created or moved) were scoped in the Orca UI, and the exact scope syntax was never verified from the CLI.
 - Repos that do not use Conventional Commits or a pull request template. The stage prompts assume both and say so; edit `bin/stage.sh`, `docs/PLAYBOOK.md` and `ofs/stages/` if yours differ.
@@ -51,7 +89,7 @@ It does **not** load in Warp Factories. Warp's validator rejects `schemaVersion:
 ## Quick start
 
 1. Read `setup/INSTALL.md`.
-2. Run `setup/init.sh` from the root of this clone (use `--dry-run` first). It needs six values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, `CHECKOUT_PATH`, `LINEAR_WORKSPACE`, `CHECKS_RE`), as environment variables or answers in a terminal; see `docs/INIT.md` section 2. It fills in your project values and installs into `~/.orca/software-factory/` without touching your Orca bots or tokens.
+2. Run `setup/init.sh` from the root of this clone (use `--dry-run` first). It needs six values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, `CHECKOUT_PATH`, `LINEAR_WORKSPACE`, `CHECKS_RE`), as environment variables or answers in a terminal; see `docs/INIT.md` section 2. For another project in the same workspace, use `setup/init.sh add-repo --dry-run` with its six values, then repeat without `--dry-run`. See [per-repo settings and claims](docs/GUIDE.md#adding-another-linear-project-and-github-repo). The initial install fills in your project values and installs into `~/.orca/software-factory/` without touching your Orca bots or tokens.
 3. Create the labels, bots and automations as described in the install guide, with the master switch off.
 4. Dry run every script, then drive one low-risk ticket by hand with `merge.mode` set to `onApproval`.
 
