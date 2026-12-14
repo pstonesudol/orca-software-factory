@@ -105,3 +105,7 @@ FACTORY_PROJECT="App One" "$C" set-stage ENG-2 claimed
 FACTORY_PROJECT="App One" "$C" release ENG-2 released
 jq -e '.stage=="released"' "$SF/state/claims/ENG-2/state.json" >/dev/null
 echo "PASS  legacy claim handled once and released in place"
+jq '.repositories["App One"].stages.skip=["triage"]' "$P" > "$T/pol" && mv "$T/pol" "$P"
+[ "$(FACTORY_PROJECT="App One" "$B/skip.sh")" = triage ]
+[ -z "$(FACTORY_PROJECT="App Two" "$B/skip.sh")" ]
+echo "PASS  per-project skip override applies only to that project"
