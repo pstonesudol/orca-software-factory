@@ -7,6 +7,7 @@
 #                 label merge-approved or a PR comment that is exactly /merge. bin/approvals.sh sees the signal and reruns this
 #                 script, which then re-verifies every condition on the latest head, updates the branch, re-tests and merges.
 # Merge queue: one PR at a time under the global merge-queue lock; per-PR lock so only one remediator or merger touches a PR.
+# With merge.allowBotMerge false the onApproval stop still happens but says the PR is ready for the owner to merge by hand (nothing ever merges it).
 # Exit: 0 merged, 2 needs human, 3 PR locked by someone else, 4 conflicts, 5 awaiting approval, 6 GitHub API error (retried next sweep).
 # Test hooks: DRY_MERGE=1 stops just before the real gh pr merge (exit 0, prints DRY_MERGE).
 . "$(dirname "$0")/lib.sh"
@@ -79,7 +80,7 @@ Review carried over to head \`${head:0:12}\`: the PR diff is unchanged since the
 # claim keeps its stage, so approvals.sh (stage awaiting-approval) or recover.sh (stage merging) runs merge.sh again on the next sweep.
 api_error() { echo "api error, will retry on next sweep: $1"; log "$K" merge "api error, will retry on next sweep: $1"; exit 6; }
 # Conditions that do not depend on the branch being up to date (merge.requires, minus CI and merge state).
-verify_common() {
+verify_common() { # [ready]: "ready" skips only the allowBotMerge check, for the first pass that parks the PR as green and reviewed
   local un="" base
   gh_try gh pr view "$PR" -R "$R" --json baseRefName --jq .baseRefName || api_error "could not read PR base"
   base=$(cat "$GH_TRY_FILE")
@@ -90,7 +91,8 @@ verify_common() {
   [ -n "$un" ] || api_error "GitHub returned no review thread count for PR $PR"
   [ "$un" = "0" ] || fail "unresolved review threads: $un"
   retry orca linear issue "$K" --json | jq -r '[.result.issue.labels[].name]|join(",")' | grep -q -E 'needs-human|security' && fail "blocking label on $K"
-  jq -e '.enabled==true and .merge.allowBotMerge==true' "$POL" >/dev/null || fail "policy forbids merge"
+  if [ "$1" = ready ]; then jq -e '.enabled==true' "$POL" >/dev/null || fail "policy is disabled"
+  else jq -e '.enabled==true and .merge.allowBotMerge==true' "$POL" >/dev/null || fail "policy forbids merge"; fi
   review_comment_ok; rc=$?
   case $rc in
     0) ;;
@@ -106,7 +108,7 @@ if [ "$MODE" = "onApproval" ]; then
   [ "$(jq -r '.reviewApproved // false' "$(claim_dir "$K")/state.json")" = "true" ] || fail "code review approval is not recorded on the claim (claimctl.sh set-field $K reviewApproved true)"
   wait_ci || fail "CI not green: $(req)"
   PRST=$(retry gh pr view "$PR" -R "$R" --json mergeStateStatus --jq .mergeStateStatus); [ "$PRST" != "DIRTY" ] || fail "merge conflicts with $BASE_BRANCH, remediation needed" 4
-  verify_common
+  if jq -e '.merge.allowBotMerge==true' "$POL" >/dev/null; then verify_common; else verify_common ready; fi
   if APPROVED_HOW=$("$B/approval.sh" "$K" "$PR"); then echo "approval signal: $APPROVED_HOW"
   else
     STAGE=$(jq -r .stage "$(claim_dir "$K")/state.json"); AL=$(awaiting_label); AP=$(approval_label); CMD=$(approval_cmd)
@@ -122,7 +124,9 @@ if [ "$MODE" = "onApproval" ]; then
       "$B/claimctl.sh" set-field "$K" repo "$R"
       "$B/claimctl.sh" set-field "$K" mergeSubject "$SUBJ"
       "$B/claimctl.sh" set-field "$K" awaitingDiffSha "$DIFF_SHA"
+      if jq -e '.merge.allowBotMerge==true' "$POL" >/dev/null; then
       MSG="This PR is green, reviewed and conflict free. The Software Factory is waiting for the owner's merge approval before it squash merges. To approve, add the label $AP or comment exactly $CMD on this PR. Authored by AI"
+      else MSG="This PR is green, reviewed and conflict free: it is ready for the owner to merge. Bot merging is switched off in the policy (merge.allowBotMerge is false), so the Software Factory will not merge it; please merge it yourself. Authored by AI"; fi
       retry gh pr comment "$PR" -R "$R" --body "$MSG" >/dev/null 2>&1
       retry orca linear comment add "$K" --body "Waiting for merge approval on https://github.com/$R/pull/$PR. Add the label $AP or comment exactly $CMD on the PR to approve. Authored by AI" >/dev/null 2>&1
       log "$K" merge "awaiting merge approval, PR $PR"

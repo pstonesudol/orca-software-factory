@@ -1,0 +1,51 @@
+#!/bin/bash
+# tests/merge-suite.sh [REPO_DIR]
+# Runs bin/merge.sh against stub gh and orca in a fake HOME (deleted at the end). Checks the onApproval stop when bot merging is
+# off (it must park the PR as green, reviewed and ready, never merge), and that a missing review still fails. Real tools untouched.
+D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-merge-suite.XXXX") || exit 2
+T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/home" "$T/stub" "$T/co"; export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
+SF="$HOME/.orca/software-factory"; pass=0; fail=0
+ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+cat > "$T/stub/gh" <<'EOS'
+#!/bin/bash
+echo "gh $*" >> "$STUB_LOG"
+case "$*" in
+  "pr merge"*) echo MERGE-CALLED >> "$STUB_LOG.merge"; exit 0;;
+  *"--json statusCheckRollup"*) echo "SUCCESS,SUCCESS"; exit 0;;
+  *"--json mergeStateStatus --jq"*) echo CLEAN; exit 0;;
+  *"--json baseRefName"*) echo main; exit 0;;
+  *"--json headRefOid"*) echo abc123; exit 0;;
+  "pr diff"*) echo "diff --git a b"; exit 0;;
+  "api graphql"*) echo 0; exit 0;;
+  "api repos/"*"/comments"*) case "$*" in *factory-review*) ;; *) exit 0;; esac; [ "$STUB_NOREVIEW" = 1 ] && exit 0; echo "<!-- factory-review:v1 head=abc123 diff=$(echo 'diff --git a b' | shasum | cut -c1-40) verdict=APPROVED -->"; exit 0;;
+  "pr edit"*|"pr comment"*|"label create"*|"api"*) exit 0;;
+esac
+exit 0
+EOS
+cat > "$T/stub/orca" <<'EOS'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+case "$1 $2" in "linear issue") echo '{"result":{"issue":{"labels":[]}}}';; esac
+exit 0
+EOS
+chmod +x "$T/stub/"*; export STUB_LOG="$T/calls"
+git init -q -b main "$T/co"
+env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=w CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
+jq '.enabled=true' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
+# the stub diff hash must match what bin/lib.sh or merge.sh computes; the review comment line is rebuilt from the real hash below
+mkdir -p "$SF/state/claims/test-app/ENG-1"; echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"
+run() { : > "$STUB_LOG"; rm -f "$STUB_LOG.merge"; timeout 25 "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?; }
+rc=$(STUB_NOREVIEW=1 run)
+ok "no factory review comment: still fails (needs human)" "[ $rc = 2 ] && grep -q 'no factory review comment' '$T/out'"
+ok "bot merging off, no review: the failure is the review, not the policy" "! grep -q 'policy forbids merge' '$T/out'"
+ok "no merge call was made" "[ ! -e '$STUB_LOG.merge' ]"
+rc=$(run)
+ok "bot merging off, green and reviewed: parks as ready, exit 5, no merge" "[ $rc = 5 ] && grep -q 'awaiting approval' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+ok "it tells the owner to merge it by hand (not to approve a bot merge)" "grep -q 'ready for the owner to merge' '$STUB_LOG' && ! grep -q 'policy forbids' '$T/out'"
+ok "the claim is parked at awaiting-approval" "[ \"\$(jq -r .stage '$SF/state/claims/test-app/ENG-1/state.json')\" = awaiting-approval ]"
+jq '.merge.allowBotMerge=true' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
+echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"
+rc=$(run)
+ok "bot merging on: same stop, but asks for the owner's merge approval" "[ $rc = 5 ] && grep -q 'waiting for the owner' '$STUB_LOG' && ! grep -q 'ready for the owner to merge' '$STUB_LOG'"
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
