@@ -41,6 +41,7 @@ $ISSUE
 </issue>
 EOT
 else
+ # Verify claims across the repository, including files outside the proposed scope.
  cat > "$F" <<EOT
 Idea lane, stage CRITERIA for Linear issue $K. $RULES
 
@@ -49,10 +50,11 @@ You are checking a design written by another model. Read the issue and the desig
 5 to 10 plain, testable statements a non-engineer could check ("A visitor can..., and sees..."), covering the recommended option.
 ## Gaps and open questions
 Anything unclear, missing or contradictory in the issue or the design, and what the owner should decide.
+For every concrete technical claim in the design (a specific file or module, a count, a claim that something is the only place X is defined or done), search the repository and confirm it holds. List each claim that does not hold, with what you found instead.
 ## Split check
 For each ticket in the proposed split say OK, or what to change (too big, unclear, missing dependency).
 ## Project check
-For every ref check title, milestone, size, opsOnly, summary, scope, outOfScope, testable acceptanceCriteria, likelyFiles and blockedBy. Check coverage, dependencies and each milestone goal and exit criteria. Say OK per ref or give the exact fixes needed.
+For every ref check title, milestone, size, opsOnly, summary, scope, outOfScope, testable acceptanceCriteria, likelyFiles and blockedBy. Use the repository search above to flag missing files or incorrect scope. Check coverage, dependencies and each milestone goal and exit criteria. Say OK per ref or give the exact fixes needed.
 
 <issue>
 $ISSUE
