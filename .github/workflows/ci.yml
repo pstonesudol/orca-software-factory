@@ -31,5 +31,7 @@ jobs:
         run: bash tests/two-repo-suite.sh
       - name: Recover suite
         run: bash tests/recover-suite.sh
+      - name: Watchdog suite
+        run: bash tests/watchdog-suite.sh
       - name: Idea suite
         run: bash tests/idea-suite.sh

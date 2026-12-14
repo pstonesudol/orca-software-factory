@@ -18,7 +18,7 @@ release_needs_human() { # KEY REASON
 }
 for K in $("$SF/bin/claimctl.sh" active all); do
   F="$(claim_dir "$K")/state.json"
-  SINCE=$(jq -r '.heartbeatAt // .stageStartedAt // .updatedAt // .startedAt' "$F")
+  SINCE=$(progress_since "$F")
   AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
   STAGE=$(jq -r .stage "$F")
   if [ "$STAGE" = "awaiting-approval" ]; then echo "ok $K: awaiting owner merge approval (no timeout)"; continue; fi

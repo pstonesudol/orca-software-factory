@@ -25,7 +25,7 @@ reset_claim() { # KEY REASON [needs-human]
 }
 for K in $("$SF/bin/claimctl.sh" active); do
   F="$(claim_dir "$K")/state.json"; STAGE=$(jq -r .stage "$F"); D=$(jq -r '.dispatchId // empty' "$F"); A=$(jq -r '.attempts // 0' "$F")
-  SINCE=$(jq -r '.heartbeatAt // .stageStartedAt // .updatedAt // .startedAt' "$F"); AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
+  SINCE=$(progress_since "$F"); AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
   if [ "$STAGE" = "awaiting-approval" ]; then echo "skip $K: awaiting owner merge approval (bin/approvals.sh handles it)"; continue; fi
   if live "$D"; then echo "skip $K: worker $D alive in stage $STAGE"; continue; fi
   if [ "$AGE" -gt "$LIMIT" ]; then echo "skip $K: idle ${AGE}m, the watchdog handles it"; continue; fi
