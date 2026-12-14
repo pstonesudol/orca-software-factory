@@ -39,6 +39,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
        git -C "$CHECKOUT" fetch -q origin "$BASE_BRANCH"
        orca worktree create --repo "name:$REPO_NAME" --name "$(echo $K | tr A-Z a-z)-recovered" --base-branch "origin/$BASE_BRANCH" --branch "factory/$K" --setup skip --json >/dev/null 2>&1
        W=$(worktree_of "$K"); [ -n "$W" ] || { reset_claim "$K" "worktree missing and could not be created"; continue; }
+       orca worktree set --worktree "path:$W" --no-parent >/dev/null 2>&1
      fi
      jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
      log "$K" recover "resuming stage $NS (attempt $((A+1)))"
