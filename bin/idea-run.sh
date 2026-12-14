@@ -33,6 +33,8 @@ $ISSUE
 </issue>
 EOT
 else
+ # DEV-189: CRITERIA must verify concrete technical claims against the repo. DEV-181's design listed only
+ # backend/app/models.py, but six more tables live in backend/app/security_models.py and were missed until DEV-183.
  cat > "$F" <<EOT
 Idea lane, stage CRITERIA for Linear issue $K. $RULES
 
@@ -41,6 +43,7 @@ You are checking a design written by another model. Read the issue and the desig
 5 to 10 plain, testable statements a non-engineer could check ("A visitor can..., and sees..."), covering the recommended option.
 ## Gaps and open questions
 Anything unclear, missing or contradictory in the issue or the design, and what the owner should decide.
+For every concrete technical claim in the design (a specific file or module, a count, a claim that something is the only place X is defined or done), search the repository and confirm it holds. List each claim that does not hold, with what you found instead.
 ## Split check
 For each ticket in the proposed split say OK, or what to change (too big, unclear, missing dependency).
 
