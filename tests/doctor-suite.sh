@@ -56,6 +56,8 @@ ok "a filled policy passes validate-policy.sh (exit 0)" "[ $rc = 0 ] && ! grep -
 ok "scoring placeholders alone do not cause a failure or a placeholder warning" "! grep -q '^WARN  unfilled' '$T/log/v4' && grep -q '^PASS  no unfilled' '$T/log/v4'"
 jq 'del(.stages.skip, .repositories["Test App"].stages.skip)' "$SFT/intake-policy.json" > "$T/noskip.json"; "$V" "$T/noskip.json" >"$T/log/noskip" 2>&1; rc=$?
 ok "no stages.skip key validates and leaves both stages on (exit 0)" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/noskip'"
+jq 'del(.stages, .repositories[].stages)' "$SFT/intake-policy.json" > "$T/nostages.json"; "$V" "$T/nostages.json" >"$T/log/nostages" 2>&1; rc=$?
+ok "no stages object at all validates and leaves both stages on (exit 0)" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/nostages'"
 for sk in '.stages.skip=["triage"]' '.stages.skip=["spec"]' '.stages.skip=["triage","spec"]' '.repositories["Test App"].stages.skip=["spec"]' '.repositories["Test App"].stages.skip=[]'; do
   jq "$sk" "$SFT/intake-policy.json" > "$T/sk.json"; "$V" "$T/sk.json" >"$T/log/sk" 2>&1; rc=$?
   ok "skip setting validates: $sk" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/sk'"
