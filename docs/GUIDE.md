@@ -33,7 +33,7 @@ Install it at `~/.orca/software-factory/`:
 Start with the master switch off. Nothing below acts on real tickets until step 9.
 
 1. Orca installed and signed in, with the OpenCode harness working (`opencode models` lists your ids) and `gh` signed in as the repository owner with push and PR rights.
-2. Linear connected (`orca linear` works) and the Linear labels created in the team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `merge-approval-required`, `auto-merge-ok`. GitHub labels `awaiting-merge-approval` and `merge-approved` are created on first use.
+2. Linear connected (`orca linear` works) and the Linear labels created in the team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`. GitHub labels `awaiting-merge-approval` and `merge-approved` are created on first use.
 3. The repository checkout added to Orca, dependencies installed once, and its CI check names noted (set `checksRe` and `requiredCheckCount` in its repository block).
 4. Copy `policy/intake-policy.example.json` to `~/.orca/software-factory/intake-policy.json`, fill the placeholders, keep `"enabled": false`, `merge.allowBotMerge` false and `merge.mode` onApproval for now. Copy `bin/`, `shim/`, `prechecks/` and `PLAYBOOK.md` into `~/.orca/software-factory/`, make the scripts executable.
 5. Create the nine bots (see Bot setup below), copy each `bots/<name>/SOUL.md` into its bot folder and fill the placeholders.
@@ -143,7 +143,14 @@ Bots that follow a "change nothing until my owner says so" rule will stop and as
 
 Rough ideas get a spec and a proposed split before anyone builds them. An idea ticket has the Linear label `idea`, sits in the team and project, is assigned to the owner and has no `agent-ready`. It never enters implementation intake (`idea` and `spec-ready` are in `linear.excludedLabels`). The owner can also brainstorm with the Architect bot in chat and say "file this idea"; the bot asks Factory Lead by bot message to create the ticket (`bin/idea-create.sh`).
 
-The idea sweep (every 30 minutes, gated by `precheck-ideas.sh`, enabled by `ideas.enabled`) claims an idea (`bin/idea-claim.sh`), runs a read only design worker with the Architect model and a read only criteria worker with the Spec Validator model (`bin/idea-run.sh`), assembles a comment for a non-engineer (problem, options with a recommendation, risks, acceptance criteria) and a proposed split checklist with size estimates, posts both and swaps `idea` for `spec-ready` (`bin/idea-post.sh`). Nothing else happens until the owner adds `approve-split`; then `bin/idea-split.sh` creates the children as sub-issues in Todo with `plan-approval-required`, never `agent-ready`. The lane never writes code, opens PRs, creates branches or worktrees, or merges. Idea claims use no implementation slot, and the watchdog covers them. Create the labels `idea`, `spec-ready` and `approve-split` in the Linear team first.
+The idea sweep (every 30 minutes, gated by `precheck-ideas.sh`, enabled by `ideas.enabled`) claims an idea, runs read only design and criteria workers, posts a spec, a split checklist and a checked project plan, then swaps `idea` for `spec-ready`. It uses no implementation slot and writes no code. Create `approve-project` alongside the other team labels. Choose one:
+
+- `approve-split`: create the checklist as sub-issues in the current project.
+- `approve-project`: create a Linear project with 2 to 5 milestones and groomed tickets. Factory Lead verifies placement, labels and blockers and registers the project for the idea's repository. `bin/projects.sh` lists eligible names. Exclusions still win. Both approval labels together trigger `needs-human`.
+
+For project mode, connect Linear MCP to Factory Lead and authorize it in the owner's workspace. It acts as the owner. The connector can set projects to Canceled but cannot archive or delete them. Keep `state/ideas/` and `state/projects.json` across upgrades so retries reuse ids. Without the connector the lead flags the idea for help and creates nothing.
+
+To release either kind of ticket, remove `plan-approval-required` and add `agent-ready`. Manual tasks also carry `needs-human`. Intake logs and skips tickets until all incoming blockers are Done or Canceled.
 
 ## Merge modes and owner approval
 

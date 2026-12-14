@@ -33,10 +33,8 @@ if [ -z "${FACTORY_PROJECT:-}" ]; then
   FACTORY_PROJECT=$(jq -r '.repositories | select(length==1) | keys[0]' "$POL")
 fi
 export FACTORY_PROJECT
-if ! jq -e --arg p "$FACTORY_PROJECT" '
-  ($p|length>0 and (test("[[:cntrl:]]")|not)) and
-  (.repositories[$p]|type=="object") and
-  (.linear.excludedProjects // [] | index($p)==null)' "$POL" >/dev/null; then
+if ! REPOSITORY_KEY=$(repository_key) || ! jq -e --arg p "$REPOSITORY_KEY" \
+  '.repositories[$p]|type=="object"' "$POL" >/dev/null; then
   echo "Set FACTORY_PROJECT to an eligible Linear project name in the policy" >&2
   exit 2
 fi

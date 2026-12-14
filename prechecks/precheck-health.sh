@@ -15,9 +15,9 @@ jq -e . "$P" >/dev/null 2>&1 || err "policy file is not valid JSON: $P"
 command -v gh >/dev/null 2>&1 || err "gh not found in PATH ($PATH)"
 [ -x "$SF/bin/claimctl.sh" ] || err "claimctl.sh not found or not executable: $SF/bin/claimctl.sh"
 . "$SF/bin/projects.sh" || err "cannot load projects.sh"
-NAMES=$(projects) || err "cannot list repositories"
+NAMES=$(policy_projects) || err "cannot list repositories"
 [ -n "$NAMES" ] || exit 1
-ACTIVE=$(FACTORY_PROJECT= "$SF/bin/claimctl.sh" active all) || err "cannot list claims"
+ACTIVE=$(FACTORY_PROJECT='' "$SF/bin/claimctl.sh" active all) || err "cannot list claims"
 [ -z "$ACTIVE" ] || exit 0
 ERRF=$(mktemp "${TMPDIR:-/tmp}/precheck-health.XXXXXX") || err "cannot create a temp file"
 trap 'rm -f "$ERRF"' EXIT

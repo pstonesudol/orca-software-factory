@@ -29,3 +29,5 @@ jobs:
         run: bash tests/merge-suite.sh
       - name: Two-repo suite
         run: bash tests/two-repo-suite.sh
+      - name: Idea suite
+        run: bash tests/idea-suite.sh

@@ -144,6 +144,7 @@
       "idea": "idea",
       "specReady": "spec-ready",
       "approveSplit": "approve-split",
+      "approveProject": "approve-project",
       "childPlanLabel": "plan-approval-required"
     },
     "maxPerSweep": 2,
@@ -156,7 +157,7 @@
         "<provider>/<spec-validator-model-id>"
       ]
     },
-    "output": "Linear comment for a non-engineer: problem, 2 to 3 options with a recommendation, risks, acceptance criteria, proposed split with size estimates. Children are created only after the owner adds approve-split."
+    "output": "Linear comments: problem, options, recommendation, risks, acceptance criteria, split checklist and project plan. Owner chooses approve-split or approve-project."
   },
   "modelNotes": {
     "architect": "Optional free text. Mark a model as a trial here and say how it will be judged before it is kept."

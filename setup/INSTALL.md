@@ -40,7 +40,11 @@ Open `~/.orca/software-factory/intake-policy.json` and fill the rest by hand:
 
 ## 4. Linear labels and GitHub labels
 
-Create in your Linear team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `merge-approval-required`, `auto-merge-ok`. The GitHub PR labels `awaiting-merge-approval` and `merge-approved` are created on first use.
+Create in your Linear team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`. The GitHub PR labels `awaiting-merge-approval` and `merge-approved` are created on first use.
+
+For project mode, authorize the Linear MCP connector for Factory Lead in the owner's workspace. Check that it provides `save_project`, `save_milestone`, `save_issue`, `get_issue`, `list_projects`, `list_issues` and `list_milestones`. It acts as the owner. Projects can only be canceled through this connector, not archived or deleted. Without it, project requests stop with `needs-human`.
+
+Enable `ideas.enabled` for the idea sweep. On `spec-ready` choose `approve-split` for child tickets or `approve-project` for a new project with milestones and groomed tickets. Verification registers the project automatically under the same repository. Remove `plan-approval-required` and add `agent-ready` separately for each ticket. Intake waits for blockers to be Done or Canceled.
 
 ## 5. Bots
 

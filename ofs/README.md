@@ -52,7 +52,7 @@ Worker names and the bots behind them:
 
 - The root worker is the foreman, `factory-lead`. Stages it owns run inline in its session (claim, open-pr, merge-gate, finish, idea-claim, idea-post, idea-split). The other stages are child runs.
 - Implementation lane: `claim` > `triage` > `architect` > `spec-check` > `develop` > `qa` > `open-pr` > `code-review` > `merge-gate` > `finish`, with `remediate` and `escalate` as the repair loop.
-- Idea lane: `idea-claim` > `idea-design` > `idea-criteria` > `idea-post` > `idea-split`. These stages are not reachable from `start`. The idea sweep automation enters them directly, which the spec allows.
+- Idea lane: `idea-claim` > `idea-design` > `idea-criteria` > `idea-post`. The owner chooses `approve-split` for `idea-split` or `approve-project` for the playbook's PROJECT flow with milestones and groomed tickets. These stages are not reachable from `start`. The idea sweep automation enters them directly, which the spec allows.
 - Human gates: `merge_approval` (only when the effective merge mode is `onApproval`), `approve_split` (owner adds the Linear label `approve-split`), `plan_approval` (owner removes `plan-approval-required` and adds `agent-ready` per child).
 
 ## Things OFS 0.1 cannot say, and where we put them

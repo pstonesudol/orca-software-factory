@@ -27,7 +27,7 @@ echo "orca $*" >> "$CALLS"
 case "$*" in
   "linear list-issues --team ENG --project App One "*) echo '{"result":{"issues":[]}}';;
   "linear list-issues --team OPS --project App Two "*) echo '{"result":{"issues":[{"identifier":"OPS-1","labels":[],"title":"Work"}]}}';;
-  "linear issue "*) echo '{"result":{"issue":{"identifier":"OPS-1","labels":[],"title":"Second project","description":"Test repository settings in the worker spec."}}}';;
+  "linear issue "*) echo '{"result":{"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}},"issue":{"identifier":"OPS-1","labels":[],"title":"Second project","description":"Test repository settings in the worker spec."}}}';;
   *) exit 99;;
 esac
 EOF
