@@ -42,6 +42,7 @@ Line 2: HEAD: <the head commit you reviewed>
 Line 3: MODEL: <the exact model id you ran on>
 Then the findings, blocking issues first. Keep it short. Do not use em dashes.
 EOT
+  jq 'del(.botReplyAt, .botVerdict, .botModel)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
   OUT=$(orca orchestration send --to "bot:$BOT" --chat new --type question --subject "Code review for $K PR $PR head ${HEAD:0:7}" --body-file "$BODY" --json 2>&1)
   MID=$(echo "$OUT" | jq -r '.result.messageId // empty'); CID=$(echo "$OUT" | jq -r '.result.chatId // .result.chat // empty')
   [ -n "$MID" ] || { echo "send failed: $OUT" | head -3; log "$K" review "bot review request FAILED to send"; exit 1; }
@@ -54,9 +55,10 @@ EOT
   REPLY=$4; QA=$5; QAM=${6:-unknown}
   [ -s "$REPLY" ] || { echo "reply file missing" >&2; exit 2; }
   CH=$(retry gh pr view "$PR" -R "$REPO_GH" --json headRefOid --jq .headRefOid)
+  rej() { echo "REJECTED: $1"; log "$K" review "bot reply rejected: $1"; exit 2; }
+  [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] || rej "late bot reply ignored: fallback already started (reviewRoute $(jq -r '.reviewRoute // empty' "$F"))"
   RHEAD=$(sed -n 's/^HEAD: *\([0-9a-f]\{7,40\}\).*/\1/p' "$REPLY" | head -1); RMODEL=$(sed -n 's/^MODEL: *\([^ ]*\).*/\1/p' "$REPLY" | head -1)
   VERD=$(grep -m1 -E '^REVIEW: *(APPROVED|CHANGES REQUESTED)' "$REPLY" | sed -E 's/^REVIEW: *(APPROVED|CHANGES REQUESTED).*/\1/')
-  rej() { echo "REJECTED: $1"; log "$K" review "bot reply rejected: $1"; exit 2; }
   [ -n "$VERD" ] || rej "no verdict line"
   [ -n "$RHEAD" ] && [ "${CH#$RHEAD}" != "$CH" ] || rej "reply is for head ${RHEAD:-none}, current head is ${CH:0:7}"
   # The bot cannot see the provider prefix, so <model-name> counts as <provider>/<model-name> (owner decision).

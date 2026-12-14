@@ -23,6 +23,21 @@ reset_claim() { # KEY REASON [needs-human]
   "$SF/bin/claimctl.sh" release "$K" released
   log "$K" recover "reset: $2"
 }
+relaunch_worker() { # KEY STAGE ATTEMPTS
+  local K=$1 STAGE=$2 A=$3 F ROLE M NS W
+  F="$(claim_dir "$K")/state.json"
+  ROLE=$(role_of "$STAGE"); M=$(jq -r --arg r "$ROLE" '.models[$r][0]' "$POL"); NS=$(stage_of_role "$STAGE"); W=$(worktree_of "$K")
+  if [ $DRY = 1 ]; then echo "WOULD resume $K: relaunch stage $NS with $M (worktree ${W:-none, would create})"; return 0; fi
+  if [ -z "$W" ]; then
+    git -C "$CHECKOUT" fetch -q origin "$BASE_BRANCH"
+    orca worktree create --repo "name:$REPO_NAME" --name "$(echo "$K" | tr A-Z a-z)-recovered" --base-branch "origin/$BASE_BRANCH" --branch "factory/$K" --setup skip --json >/dev/null 2>&1
+    W=$(worktree_of "$K"); [ -n "$W" ] || { reset_claim "$K" "worktree missing and could not be created"; return 1; }
+    orca worktree set --worktree "path:$W" --no-parent >/dev/null 2>&1
+  fi
+  jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  log "$K" recover "resuming stage $NS (attempt $((A+1)))"
+  "$SF/bin/run.sh" "$K" "$NS" "$M" && echo "resumed $K at $NS" || echo "resume of $K failed"
+}
 for K in $("$SF/bin/claimctl.sh" active); do
   F="$(claim_dir "$K")/state.json"; STAGE=$(jq -r .stage "$F"); D=$(jq -r '.dispatchId // empty' "$F"); A=$(jq -r '.attempts // 0' "$F")
   SINCE=$(progress_since "$F"); AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
@@ -32,18 +47,21 @@ for K in $("$SF/bin/claimctl.sh" active); do
   if [ "$A" -ge "$MAXA" ]; then
     if [ $DRY = 1 ]; then echo "WOULD release $K with needs-human: $A recovery attempts used"; else reset_claim "$K" "no live worker after $A recovery attempts" needs-human; echo "released $K (needs-human)"; fi; continue; fi
   case $STAGE in
-   claimed|triage|architect|spec|dev|qa|review)
-     ROLE=$(role_of $STAGE); M=$(jq -r --arg r "$ROLE" '.models[$r][0]' "$POL"); NS=$(stage_of_role $STAGE); W=$(worktree_of "$K")
-     if [ $DRY = 1 ]; then echo "WOULD resume $K: relaunch stage $NS with $M (worktree ${W:-none, would create})"; continue; fi
-     if [ -z "$W" ]; then
-       git -C "$CHECKOUT" fetch -q origin "$BASE_BRANCH"
-       orca worktree create --repo "name:$REPO_NAME" --name "$(echo $K | tr A-Z a-z)-recovered" --base-branch "origin/$BASE_BRANCH" --branch "factory/$K" --setup skip --json >/dev/null 2>&1
-       W=$(worktree_of "$K"); [ -n "$W" ] || { reset_claim "$K" "worktree missing and could not be created"; continue; }
-       orca worktree set --worktree "path:$W" --no-parent >/dev/null 2>&1
+   claimed|triage|architect|spec|dev|qa)
+     relaunch_worker "$K" "$STAGE" "$A";;
+   review)
+     if [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] && [ -z "$(jq -r '.botReplyAt // empty' "$F")" ]; then
+       TO=$(jq -r '.stageRouting.botReplyTimeoutMinutes // 10' "$POL")
+       S=$(jq -r '.botSentAt // empty' "$F")
+       if [ -n "$S" ]; then BAGE=$(( ( $(now_epoch) - $(iso_to_epoch "$S") ) / 60 )); else BAGE=$TO; fi
+       if [ "$BAGE" -lt "$TO" ]; then echo "skip $K: bot review running (${BAGE} of $TO minutes)"; continue; fi
+       if [ $DRY = 1 ]; then echo "WOULD fall back $K: no bot reply in ${BAGE} minutes (limit $TO)"
+       else
+         "$SF/bin/claimctl.sh" set-field "$K" reviewRoute worker-fallback
+         log "$K" review "bot review got no reply in ${BAGE} minutes (limit $TO), falling back to the worker route"
+       fi
      fi
-     jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
-     log "$K" recover "resuming stage $NS (attempt $((A+1)))"
-     "$SF/bin/run.sh" "$K" "$NS" "$M" && echo "resumed $K at $NS" || echo "resume of $K failed";;
+     relaunch_worker "$K" "$STAGE" "$A";;
    ci-wait|pr-maintenance|merge-queue|merging)
      PRJ=$(gh pr list -R "$REPO_GH" --head "factory/$K" --state all --json number,state,title --jq '.[0]//empty')
      if [ -z "$PRJ" ]; then
