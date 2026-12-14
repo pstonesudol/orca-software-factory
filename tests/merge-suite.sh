@@ -12,6 +12,7 @@ cat > "$T/stub/gh" <<'EOS'
 echo "gh $*" >> "$STUB_LOG"
 case "$*" in
   "pr merge"*) echo MERGE-CALLED >> "$STUB_LOG.merge"; exit 0;;
+  *"--json number,title,"*) echo '{"headRefName":"factory/ENG-1","headRefOid":"abc123","files":[]}'; exit 0;;
   *"--json statusCheckRollup"*) echo "SUCCESS,SUCCESS"; exit 0;;
   *"--json mergeStateStatus --jq"*) echo CLEAN; exit 0;;
   *"--json baseRefName"*) echo main; exit 0;;
@@ -48,4 +49,12 @@ jq '.merge.allowBotMerge=true' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$
 echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"
 rc=$(run)
 ok "bot merging on: same stop, but asks for the owner's merge approval" "[ $rc = 5 ] && grep -q 'waiting for the owner' '$STUB_LOG' && ! grep -q 'ready for the owner to merge' '$STUB_LOG'"
+score() { FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --dry --only scope-adherence --builder-model "$1"; }
+jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{alpha:"vendor/beta-2"}} |
+    .models["spec-validator"]=["vendor/beta-2"]' "$SF/intake-policy.json" > "$T/scoring"
+ok "scoring selects the configured cross-family judge" "score vendor/alpha-1 | grep -q 'judge=vendor/beta-2'"
+jq '.models["spec-validator"]=[]' "$T/scoring" > "$T/p" && mv "$T/p" "$T/scoring"
+ok "scoring rejects an unlisted judge" "! score vendor/alpha-1 > '$T/out' 2>&1 && grep -q 'not in policy' '$T/out'"
+jq 'del(.scoring) | .models["spec-validator"]=["claude-agent/claude-sonnet-5"]' "$T/scoring" > "$T/p" && mv "$T/p" "$T/scoring"
+ok "legacy policy uses the default judge" "score deepseek-test | grep -q 'judge=claude-agent/claude-sonnet-5'"
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

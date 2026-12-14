@@ -17,8 +17,7 @@
 # Judge model rule: the judge must be a different model family from the builder of the thing it scores.
 #   scope-adherence and test-and-migration-quality score the Developer's work  -> builder = Developer model
 #   review-quality scores the Code Reviewer's comment                          -> builder = Code Reviewer model
-#   builder DeepSeek -> judge claude-agent/claude-sonnet-5;  builder Claude -> judge opencode-go/deepseek-v4.1-flash.
-# Both judges are in policy models["spec-validator"]. Unknown builder family: refuse, never guess.
+# Use scoring.families and scoring.judgeFor, with legacy defaults only for policies without mappings.
 #
 # NOTE ON "READ ONLY": the read-only rule in the judge prompt below is an INSTRUCTION to the judge model, NOT a permission that
 # Orca or OpenCode enforces; the judge runs with normal tools in the main checkout. What IS enforced is this script itself:
@@ -66,8 +65,18 @@ DEVM=$(stage_model dev); QAM=$(stage_model qa); ARCHM=$(stage_model architect)
 [ -z "$BMOVR" ] || DEVM="$BMOVR"
 REVM=$(jq -r '.botModel // ""' "$(claim_dir "$K")/state.json" 2>/dev/null)
 [ -n "$REVM" ] || REVM=$(sed -n 's/.*Code reviewer model: `\([^`]*\)`.*/\1/p' "$D/review-comment.txt" | tail -1)
-family() { case "$1" in claude-agent/*|claude-*) echo claude;; opencode-go/deepseek*|deepseek*) echo deepseek;; *) echo unknown;; esac; }
-judge_for() { case "$(family "$1")" in deepseek) echo claude-agent/claude-sonnet-5;; claude) echo opencode-go/deepseek-v4.1-flash;; *) echo "";; esac; }
+if jq -e '(.scoring.families|length)==0 and (.scoring.judgeFor|length)==0' "$POL" >/dev/null; then
+  family() { case "$1" in claude-agent/*|claude-*) echo claude;; opencode-go/deepseek*|deepseek*) echo deepseek;; esac; }
+  judge_for() { case "$1" in deepseek) echo claude-agent/claude-sonnet-5;; claude) echo opencode-go/deepseek-v4.1-flash;; esac; }
+else
+  family() {
+    jq -r --arg model "$1" '
+      [.scoring.families | to_entries[] | select(any(.value[];
+        . as $part | ($part|length)>0 and ($model|contains($part)))) | .key]
+      | select(length==1) | .[0]' "$POL"
+  }
+  judge_for() { jq -r --arg f "$1" '.scoring.judgeFor[$f] // empty' "$POL"; }
+fi
 BUILDERS=$(jq -nc --arg d "$DEVM" --arg q "$QAM" --arg a "$ARCHM" --arg r "$REVM" '{developer:$d,qa_validator:$q,architect:$a,code_reviewer:$r}')
 echo "PR $PR ticket $K head ${HEAD:0:7}: builders $BUILDERS"
 
@@ -118,8 +127,10 @@ for SF_DIR in "$SC"/*/; do
     tail -1 "$SCORES"; continue
   fi
   case "$SLUG" in review-quality) TGT=$REVM; TGTROLE="Code Reviewer";; *) TGT=$DEVM; TGTROLE="Developer";; esac
-  J=$(judge_for "$TGT"); [ -n "$J" ] || die "builder model for $SLUG is '$TGT' (family unknown): refusing to pick a judge"
-  jq -e --arg m "$J" '.models["spec-validator"]|index($m)' "$POL" >/dev/null || die "judge $J is not in policy models.spec-validator"
+  BF=$(family "$TGT"); [ -n "$BF" ] || die "unknown or ambiguous builder family for '$TGT'"
+  J=$(judge_for "$BF"); [ -n "$J" ] || die "no judge configured for $BF"
+  jq -e --arg m "$J" '.models["spec-validator"] | type=="array" and index($m)!=null' "$POL" >/dev/null || die "judge $J is not in policy models.spec-validator"
+  JF=$(family "$J"); [ -n "$JF" ] && [ "$JF" != "$BF" ] || die "judge $J must belong to a different known family from $BF"
   SPEC="$D/spec-$SLUG.md"
   cat > "$SPEC" <<EOF
 You are the Spec Validator acting as an independent JUDGE for the Software Factory (scorer: $SLUG). You score completed work that another model ($TGTROLE, model $TGT) produced. You are model $J, a different model family, on purpose.
@@ -166,7 +177,7 @@ EOF
   SCORE=$(echo "$LABELS" | awk -v l="$LAB" '$1==l{print $2}')
   if [ -z "$LAB" ] || [ -z "$SCORE" ] || [ -z "$EV" ]; then LAB="invalid"; SCORE="null"; EV="judge output missing a valid SCORE_JSON line (state $ST)"; fi
   jq -nc --arg ts "$(date -u +%FT%TZ)" --argjson pr "$PR" --arg tk "$K" --arg sc "$SLUG" --argjson score "${SCORE:-null}" --arg lab "$LAB" --arg ev "$EV" \
-     --arg bm "$TGT" --argjson bms "$BUILDERS" --arg jm "$J" --arg jf "$(family "$J")" --arg d "$DISP" \
+     --arg bm "$TGT" --argjson bms "$BUILDERS" --arg jm "$J" --arg jf "$JF" --arg d "$DISP" \
      '{ts:$ts,pr:$pr,ticket:$tk,scorer:$sc,score:$score,scale3:(if $score==null then null else ($score*3|round) end),label:$lab,evidence:$ev,builder_model:$bm,builder_models:$bms,judge_model:$jm,judge_family:$jf,dispatch:$d}' >> "$SCORES"
   tail -1 "$SCORES"
 done
