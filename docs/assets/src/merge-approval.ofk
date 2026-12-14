@@ -1,0 +1,18 @@
+%% ofk 1
+flowchart down
+title: What happens at merge approval
+
+"PR ready and waiting" [ellipse] -> "Owner approves"
+"Owner approves" -> "Updates branch"
+"Updates branch" -> "Checks review and diff" [diamond]
+"Checks review and diff" -> "Merge"
+"Checks review and diff" -> "Retry"
+
+animate build 8s loop {
+  step "PR ready and waiting"
+  step "Owner approves"
+  step "Updates branch"
+  step "Checks review and diff"
+  step "Merge"
+  step "Retry"
+}
