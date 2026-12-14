@@ -55,12 +55,14 @@ ok "starting the stage worker only reuses the worktree, no create flags" "grep -
 ok "PLAYBOOK tells the lead to clear the parent after the manual create" "grep -q 'orca worktree set --worktree path:' '$D/docs/PLAYBOOK.md'"
 ok "GUIDE explains why the set command is needed" "grep -q 'orca worktree set --worktree path:' '$D/docs/GUIDE.md'"
 
-jq '.stages.skip=["spec"]' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+jq '.stages.skip=["spec","review"]' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 "$SFT/bin/claimctl.sh" set-stage ENG-1 spec
-: > "$STUB_LOG"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 "$SFT/bin/recover.sh" > "$T/log/recover-skip" 2>&1; rc=$?
 ok "recover.sh resumes past the skipped spec stage" "[ $rc = 0 ] && grep -q 'resumed ENG-1 at dev' '$T/log/recover-skip'"
 ok "the resumed claim's stage is dev, never spec" "jq -e '.stage==\"dev\"' '$SFT/state/claims/test-app/ENG-1/state.json' >/dev/null"
 ok "the log says spec was skipped because the policy asked for it" "grep -q 'skipped: policy asked for it' '$SFT/logs/factory.jsonl'"
+ok "recover logs the skipped stage once" "[ \$(grep -c 'skipped: policy asked for it' '$SFT/logs/factory.jsonl') = 1 ]"
+ok "recover logs the ignored protected name" "grep -q 'ignored skip name: review' '$SFT/logs/factory.jsonl'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

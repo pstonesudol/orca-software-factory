@@ -34,7 +34,8 @@ for K in $("$SF/bin/claimctl.sh" active); do
   case $STAGE in
    claimed|triage|architect|spec|dev|qa|review)
      NS=$(stage_of_role $STAGE); W=$(worktree_of "$K")
-     if grep -qx "$NS" <<< "$(skip_list)"; then
+     resolve_skip_list
+     if grep -qx "$NS" <<< "$SF_SKIP_LIST"; then
        OLD=$NS; NS=$(next_stage "$OLD")
        if [ $DRY = 1 ]; then echo "WOULD advance $K past skipped stage $OLD to ${NS:-none}"; continue; fi
        "$SF/bin/claimctl.sh" set-stage "$K" "$NS"

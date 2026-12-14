@@ -62,6 +62,11 @@ update "$P" '.stages.skip=["architect","triage"]'
 ok "a mixed hand-edited list keeps only the allowed name" "[ \"\$(run skip_list)\" = triage ]"
 ok "the other ignored name is logged too" "grep -q 'ignored skip name: architect' '$SFT/logs/factory.jsonl'"
 
+# Repeated calls in one script run resolve the skip list once and log the ignored name once.
+: > "$SFT/logs/factory.jsonl"
+( . "$B/lib.sh"; skip_list >/dev/null; skip_list >/dev/null )
+ok "repeated skip_list calls in one run log an ignored name once" "[ \$(grep -c 'ignored skip name: architect' '$SFT/logs/factory.jsonl') = 1 ]"
+
 # first_stage and next_stage use the single stage order.
 update "$P" '.stages.skip=["spec"]'
 ok "next_stage architect is dev with spec skipped" "[ \"\$(run next_stage architect)\" = dev ]"
@@ -76,5 +81,25 @@ update "$P" '.stages.skip=["triage","spec"]'
 ok "the claim's skipped field is the effective skip list" "jq -e '.skipped==[\"triage\",\"spec\"]' '$SFT/state/claims/test-app/ENG-1/state.json' >/dev/null"
 ok "the claim's stage is unchanged" "jq -e '.stage==\"claimed\"' '$SFT/state/claims/test-app/ENG-1/state.json' >/dev/null"
 ok "the log says the stage was skipped because the policy asked for it" "grep -q 'skipped: policy asked for it' '$SFT/logs/factory.jsonl'"
+ok "each skipped stage is logged once" "[ \$(grep -c 'skipped: policy asked for it' '$SFT/logs/factory.jsonl') = 2 ]"
+
+# Re-running skip with the same effective list does not append duplicate log lines.
+: > "$SFT/logs/factory.jsonl"
+"$B/claimctl.sh" skip ENG-1
+ok "re-running claimctl skip does not duplicate the skipped log lines" "[ ! -s '$SFT/logs/factory.jsonl' ]"
+"$B/skip.sh" ENG-1 >/dev/null
+ok "re-running skip.sh KEY does not duplicate the skipped log lines" "[ ! -s '$SFT/logs/factory.jsonl' ]"
+
+# Changing the effective list writes and logs again.
+update "$P" '.stages.skip=["spec"]'
+: > "$SFT/logs/factory.jsonl"
+"$B/claimctl.sh" skip ENG-1
+ok "a changed skip list updates the claim and logs the current skipped stage" "jq -e '.skipped==[\"spec\"]' '$SFT/state/claims/test-app/ENG-1/state.json' >/dev/null && grep -q 'skipped: policy asked for it' '$SFT/logs/factory.jsonl' && [ \$(grep -c 'skipped: policy asked for it' '$SFT/logs/factory.jsonl') = 1 ]"
+
+# One skip.sh KEY command with a hand-edited protected name logs the ignored name once.
+update "$P" '.stages.skip=["review"]'
+: > "$SFT/logs/factory.jsonl"
+"$B/skip.sh" ENG-1 >/dev/null
+ok "skip.sh KEY logs an ignored protected name once" "[ \$(grep -c 'ignored skip name: review' '$SFT/logs/factory.jsonl') = 1 ]"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

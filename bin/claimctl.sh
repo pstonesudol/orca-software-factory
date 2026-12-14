@@ -38,11 +38,15 @@ case $cmd in
  show) cat "$(claim_dir "$K")/state.json";;
  skip)
   F="$(claim_dir "$K")/state.json"; [ -f "$F" ] || { echo "no claim $K" >&2; exit 1; }
-  SKIPPED=$(skip_list)
-  S_JSON=$(printf '%s\n' "$SKIPPED" | jq -R 'select(length>0)' | jq -s .)
-  jq --argjson s "$S_JSON" --arg n "$(date -u +%FT%TZ)" '.skipped=$s | .updatedAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
-  while IFS= read -r name; do
-    [ -n "$name" ] || continue
-    log "$K" "$name" "skipped: policy asked for it"
-  done <<< "$SKIPPED";;
+  resolve_skip_list
+  SKIPPED="$SF_SKIP_LIST"
+  S_JSON=$(printf '%s\n' "$SKIPPED" | jq -R 'select(length>0)' | jq -sc .)
+  OLD=$(jq -c '.skipped' "$F")
+  if [ "$OLD" != "$S_JSON" ]; then
+    jq --argjson s "$S_JSON" --arg n "$(date -u +%FT%TZ)" '.skipped=$s | .updatedAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+    while IFS= read -r name; do
+      [ -n "$name" ] || continue
+      log "$K" "$name" "skipped: policy asked for it"
+    done <<< "$SKIPPED"
+  fi;;
 esac
