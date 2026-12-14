@@ -122,8 +122,10 @@ printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL:
 echo "QA evidence" > "$T/qa5"
 : > "$STUB_LOG"
 "$SFT/bin/review-stage.sh" finish ENG-5 12 "$T/reply5" "$T/qa5" stub/qa-model > "$T/log/r5" 2>&1; rc=$?
-ok "late reply after fallback: finish exits 2" "[ $rc = 2 ]"
-ok "late reply after fallback: logs a rejection" "grep -q 'REJECTED: late bot reply ignored' '$T/log/r5' && grep -q 'bot reply rejected: late bot reply ignored' '$SFT/logs/factory.jsonl'"
+ok "late reply after fallback: finish exits 4" "[ $rc = 4 ]"
+ok "late reply after fallback: reports IGNORED instead of REJECTED" "grep -q '^IGNORED: late bot reply ignored' '$T/log/r5' && ! grep -q 'REJECTED' '$T/log/r5'"
+ok "late reply after fallback: logs an ignored reply, not a rejection" "grep -q 'late bot reply ignored: fallback already started' '$SFT/logs/factory.jsonl' && ! grep -q 'bot reply rejected: late bot reply ignored' '$SFT/logs/factory.jsonl'"
+ok "late reply after fallback: does not suggest starting another worker" "! grep -q 'run.sh' '$T/log/r5' && grep -q 'nothing to do' '$T/log/r5'"
 ok "late reply after fallback: posts no comment" "! grep -q '^gh pr comment ' '$STUB_LOG'"
 ok "late reply after fallback: records no botReplyAt" "[ -z \"\$(field ENG-5 botReplyAt)\" ]"
 ok "late reply after fallback: records no approval" "[ -z \"\$(field ENG-5 reviewApproved)\" ]"

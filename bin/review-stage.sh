@@ -7,7 +7,8 @@
 #                                 bot route: REPLY is the bot's reply text, QA the QA evidence file. Checks the reply is for the current head,
 #                                 has a verdict and reports a model from policy models.code-reviewer, then posts the PR comment through
 #                                 review-comment.sh (ends with Authored by AI) and records the verdict and the reply time on the claim.
-#                                 Exit 0 posted APPROVED, 3 posted CHANGES_REQUESTED, 2 rejected (stale head, no verdict, model not allowed).
+#                                 Exit 0 posted APPROVED, 3 posted CHANGES_REQUESTED, 2 rejected (stale head, no verdict, model not allowed),
+#                                 4 ignored (late reply after the fallback started; a worker reviewer is already running, do nothing).
 #   check  KEY                    prints FALLBACK and records it when the bot has not replied within stageRouting.botReplyTimeoutMinutes
 #                                 (default 10); the chat that sees FALLBACK then starts the worker route with run.sh KEY review.
 #
@@ -56,7 +57,12 @@ EOT
   [ -s "$REPLY" ] || { echo "reply file missing" >&2; exit 2; }
   CH=$(retry gh pr view "$PR" -R "$REPO_GH" --json headRefOid --jq .headRefOid)
   rej() { echo "REJECTED: $1"; log "$K" review "bot reply rejected: $1"; exit 2; }
-  [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] || rej "late bot reply ignored: fallback already started (reviewRoute $(jq -r '.reviewRoute // empty' "$F"))"
+  if [ "$(jq -r '.reviewRoute // empty' "$F")" != "bot" ]; then
+    RT=$(jq -r '.reviewRoute // empty' "$F")
+    echo "IGNORED: late bot reply ignored: fallback already started (reviewRoute ${RT:-unset}); nothing to do, a worker reviewer is already running"
+    log "$K" review "late bot reply ignored: fallback already started (reviewRoute ${RT:-unset})"
+    exit 4
+  fi
   RHEAD=$(sed -n 's/^HEAD: *\([0-9a-f]\{7,40\}\).*/\1/p' "$REPLY" | head -1); RMODEL=$(sed -n 's/^MODEL: *\([^ ]*\).*/\1/p' "$REPLY" | head -1)
   VERD=$(grep -m1 -E '^REVIEW: *(APPROVED|CHANGES REQUESTED)' "$REPLY" | sed -E 's/^REVIEW: *(APPROVED|CHANGES REQUESTED).*/\1/')
   [ -n "$VERD" ] || rej "no verdict line"
