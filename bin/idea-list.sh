@@ -29,7 +29,10 @@ q "$SR" | lines | while IFS=$'\t' read -r k st labels; do
       esac
       kind=PROJECT;;
     *",$AS,"*) kind=SPLIT;;
-    *) continue;;
+    *) # An interrupted finalization leaves a verified idea without its approval.
+      jq -e --arg p "$PROJ" '.source==$p and .posted==true and .complete==false and .finalizing' \
+        "$SF/state/ideas/$k.project.json" >/dev/null 2>&1 || continue
+      kind=PROJECT;;
   esac
   jq -e '.complete==true' "$SF/state/ideas/$k.split.json" >/dev/null 2>&1 && continue
   jq -e '.complete==true' "$SF/state/ideas/$k.project.json" >/dev/null 2>&1 && continue

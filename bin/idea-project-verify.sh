@@ -9,13 +9,43 @@ refuse() { echo "$K: $1" >&2; exit 1; }
 F="$SF/state/ideas/$K.project.json"; REG="$SF/state/projects.json"
 [ -s "$F" ] || refuse "missing project state; run idea-project-prepare.sh first"
 jq -e '.complete' "$F" >/dev/null && exit 0
+AP=$(policy '.ideas.labels.approveProject // "approve-project"')
+# Remove the approval only when it is still there; absence already confirms it.
+remove_approval() {
+  local present
+  present=$(orca linear issue "$K" --json | jq -r --arg k "$K" --arg ap "$AP" '
+    .result.issue | select(.identifier==$k) | .labels | .nodes? // .
+    | select(type=="array" and all(.[]; .name|type=="string")) | any(.[]; .name==$ap)') || return 1
+  case "$present" in
+    true) orca linear label remove "$K" --label "$AP" >/dev/null;;
+    false) return 0;;
+    *) return 1;;
+  esac
+}
+# Finish an idea whose project was verified, registered and posted. Refuse any
+# state that does not match the recorded registration, so a hand edit cannot win.
+finalize() {
+  [ "$(policy '.enabled and .ideas.enabled')" = true ] || refuse "idea lane disabled"
+  [ -f "$REG" ] || refuse "invalid finalization receipt"
+  jq -e --arg p "$FACTORY_PROJECT" --arg k "$K" --arg ap "$AP" --slurpfile reg "$REG" '
+    .source==$p and .posted==true and .finalizing==$ap and .registration.idea==$k and
+    (.registration as $row | $reg[0] | index($row)!=null)' "$F" >/dev/null || refuse "invalid finalization receipt"
+  retry remove_approval || refuse "could not confirm removal of $AP"
+  jq '.complete=true | del(.finalizing)' "$F" > "$F.$$"
+  mv "$F.$$" "$F"
+  log "$K" idea-project "verified and registered $(jq -r .registration.name "$F")"
+}
+# An interruption before completion leaves finalizing set: retry only this step.
+if jq -e .finalizing "$F" >/dev/null; then
+  finalize
+  exit 0
+fi
 "$SF/bin/idea-project-prepare.sh" "$K" >/dev/null
 jq -e '.projectId and .url and all(.milestones[]; .!=null) and
   all(.tickets[]; .key and .confirmed==true)' "$F" >/dev/null || refuse "missing project details, ticket keys or milestone confirmations"
 name=$(jq -r .plan.project.name "$F")
 PL=$(policy '.ideas.labels.childPlanLabel // "plan-approval-required"')
 CS=$(policy '.ideas.childState // "Todo"')
-AP=$(policy '.ideas.labels.approveProject // "approve-project"')
 retry orca linear list-issues --team "$TEAM" --project "$name" --json |
   jq -e --slurpfile f "$F" '$f[0] as $s | .result |
     select((.truncated or .meta.hasMore or .meta.partial or
@@ -61,10 +91,7 @@ if ! jq -e .posted "$F" >/dev/null; then
     (.plan.tickets[]|"- \($s.tickets[.ref].key): \(.title) (\(.milestone))"),
     "Remove plan-approval-required and add agent-ready per ticket. Authored by AI"' "$F")
   retry post_summary || refuse "could not post project summary"
-  jq '.posted=true' "$F" > "$F.$$"
-  mv "$F.$$" "$F"
 fi
-retry orca linear label remove "$K" --label "$AP" >/dev/null || refuse "could not remove $AP"
-jq '.complete=true' "$F" > "$F.$$"
+jq --arg ap "$AP" '.posted=true | .finalizing=$ap' "$F" > "$F.$$"
 mv "$F.$$" "$F"
-log "$K" idea-project "verified and registered $name"
+finalize

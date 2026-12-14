@@ -22,6 +22,9 @@ case "$*" in
   "linear list-issues "*"--label agent-ready "*) list_issues "$T/ready";;
   "linear list-issues "*) cat "$T/inventory";;
   "linear issue "*"--relations "*) cat "$T/$3";;
+  "linear issue ENG-1 --json")
+    if [ -n "$INTERRUPT_FINALIZE" ] && [ -f "$T/approval-removed" ]; then exit 1; fi
+    cat "$T/ENG-1";;
   "linear issue "*"--json") jq 'if .result.relations then {result:{issue:.result.issue}} else . end' "$T/$3";;
   "linear create "*) echo '{"result":{"issue":{"identifier":"ENG-6"}}}';;
   "linear comment add "*"--body-file "*|"linear comment add "*"--body "*)
@@ -39,6 +42,11 @@ case "$*" in
       touch "$T/lost-summary-reply"
       exit 1
     fi;;
+  "linear label remove ENG-1 --label approve-project")
+    jq '.result.issue.labels |= map(select(.name!="approve-project"))' "$T/ENG-1" > "$T/new" && mv "$T/new" "$T/ENG-1"
+    jq '(.result.issues[]|select(.identifier=="ENG-1").labels) |= map(select(.name!="approve-project"))' "$T/list" > "$T/new" && mv "$T/new" "$T/list"
+    touch "$T/approval-removed"
+    [ -z "$INTERRUPT_FINALIZE" ];;
   "linear label add ENG-9 --label needs-human")
     jq '(.result.issues[]|select(.identifier=="ENG-9").labels)+=[{name:"needs-human"}]' "$T/list" > "$T/new" && mv "$T/new" "$T/list";;
   "linear label add ENG-3 "*) [ -z "$FAIL_LABEL" ];;
@@ -223,12 +231,26 @@ echo '[{"name":"New App","idea":"ENG-9"}]' > "$SF/state/projects.json"
 if verify 2>"$T/reason"; then exit 1; fi
 grep -qx 'ENG-1: conflicting project registration' "$T/reason"
 rm "$SF/state/projects.json"
-LOSE_SUMMARY_REPLY=1 verify
+LOSE_SUMMARY_REPLY=1 INTERRUPT_FINALIZE=1 reject verify
 [ -f "$T/lost-summary-reply" ]
+[ -f "$T/approval-removed" ]
+jq -e '.posted and .finalizing=="approve-project" and .complete==false' "$SF/state/ideas/ENG-1.project.json" >/dev/null
+FACTORY_PROJECT=Base "$B/idea-list.sh" > "$T/pending"
+grep -qx 'PROJECT ENG-1' "$T/pending"
 [ ! -d "$SF/state/locks/project-registry" ]
+cp "$SF/state/ideas/ENG-1.project.json" "$T/finalizing"
+jq '.registration.name="Other"' "$T/finalizing" > "$SF/state/ideas/ENG-1.project.json"
+if verify 2>"$T/reason"; then exit 1; fi
+grep -qx 'ENG-1: invalid finalization receipt' "$T/reason"
+cp "$T/finalizing" "$SF/state/ideas/ENG-1.project.json"
 verify
+verify
+[ "$(grep -c '^linear label remove ENG-1 --label approve-project' "$T/calls")" = 1 ]
+[ "$(grep -c '^linear create ' "$T/calls")" = 1 ]
+FACTORY_PROJECT=Base "$B/idea-list.sh" > "$T/finished"
+reject grep -qx 'PROJECT ENG-1' "$T/finished"
 [ "$(grep -c '^Registered \[' "$T/comments-ENG-1")" = 1 ]
-jq -e '.posted and .complete' "$SF/state/ideas/ENG-1.project.json" >/dev/null
+jq -e '.posted and .complete and (.finalizing|not)' "$SF/state/ideas/ENG-1.project.json" >/dev/null
 [ "$("$B/projects.sh")" = $'Base\nNew App' ]
 FACTORY_PROJECT="New App" "$B/claimctl.sh" active
 echo "PASS  plan round trip, immutable ids, milestone and relation verification"
