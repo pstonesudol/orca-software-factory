@@ -10,26 +10,15 @@ IDEA=$(policy '.ideas.labels.idea // "idea"'); SR=$(policy '.ideas.labels.specRe
 AP=$(policy '.ideas.labels.approveProject // "approve-project"')
 PLAN="$TMP/$K-project.json"; PC="$TMP/$K-idea-project-comment.md"
 post_once() {
-  local issue found
-  # Reconcile before every write, including retries after a lost response.
-  if ! issue=$(retry orca linear issue "$K" --comments --json) ||
-     ! found=$(jq -r --rawfile body "$1" '
-       .result | select((.comments|type=="array" and all(.[]; .body|type=="string")) and
-         ((.meta.partial or (.meta.includeErrors // [] | length>0) or
-           .meta.sections.comments.hasMore or .meta.sections.comments.capReached)|not))
-       | any(.comments[]; .body==$body or .body==($body|rtrimstr("\n")))' <<< "$issue"); then
-    found=""
-  fi
-  case "$found" in
-    true) return 0;;
-    false) ;;
-    *) echo "$K: cannot read complete idea comments; stopping" >&2; exit 1;;
-  esac
+  local found body
+  body=$(cat "$1") || exit 1
+  found=$(idea_comment_present "$K" "$body") || { echo "$K: cannot read complete idea comments; stopping" >&2; exit 1; }
+  [ "$found" != true ] || return 0
   if [ "$use_body" = false ]; then
     use_body=true
     orca linear comment add "$K" --body-file "$1" >/dev/null
   else
-    orca linear comment add "$K" --body "$(cat "$1")" >/dev/null
+    orca linear comment add "$K" --body "$body" >/dev/null
   fi
 }
 post() {

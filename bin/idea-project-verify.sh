@@ -51,11 +51,16 @@ jq -e --slurpfile f "$F" '$f[0].registration as $row |
 mv "$REG.$$" "$REG"
 "$SF/bin/lock.sh" release project-registry
 trap - EXIT
+post_summary() {
+  local found
+  found=$(idea_comment_present "$K" "$body") || refuse "cannot read complete idea comments"
+  [ "$found" = true ] || orca linear comment add "$K" --body "$body" >/dev/null
+}
 if ! jq -e .posted "$F" >/dev/null; then
   body=$(jq -r '. as $s | "Registered [\(.registration.name)](\(.url)) for intake.",
     (.plan.tickets[]|"- \($s.tickets[.ref].key): \(.title) (\(.milestone))"),
     "Remove plan-approval-required and add agent-ready per ticket. Authored by AI"' "$F")
-  retry orca linear comment add "$K" --body "$body" >/dev/null || refuse "could not post project summary"
+  retry post_summary || refuse "could not post project summary"
   jq '.posted=true' "$F" > "$F.$$"
   mv "$F.$$" "$F"
 fi

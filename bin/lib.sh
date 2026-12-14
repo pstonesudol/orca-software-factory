@@ -68,6 +68,19 @@ RESET_STATE="$(jq -r '.linear.eligibleStates[0] // "Todo"' "$POL")"
 mkdir -p "$CLAIMS" || exit 2
 # Retry a command a few times, for transient GitHub or Linear network errors.
 retry() { local n=0; until "$@"; do n=$((n+1)); [ $n -ge 4 ] && return 1; sleep 5; done; }
+# Print true or false before each idea comment write, including retries after
+# a lost response. An incomplete read must never be treated as a missing comment.
+idea_comment_present() {
+  local issue found
+  issue=$(retry orca linear issue "$1" --comments --json) || return 1
+  found=$(jq -r --arg body "$2" '
+    .result | select((.comments|type=="array" and all(.[]; .body|type=="string")) and
+      ((.meta.partial or (.meta.includeErrors // [] | length>0) or
+        .meta.sections.comments.hasMore or .meta.sections.comments.capReached)|not))
+    | ($body|gsub("[\u2013\u2014]";"-")) as $sent
+    | any(.comments[]; .body==$sent or .body==($sent+"\n"))' <<< "$issue") || return 1
+  case "$found" in true|false) echo "$found";; *) return 1;; esac
+}
 worktree_of() { ls -d "$HOME"/orca/workspaces/"$REPO_NAME"/"$(echo "$1" | tr A-Z a-z)"-* 2>/dev/null | head -1; }
 
 # Merge mode for one ticket: policy merge.mode (auto or onApproval, default auto), overridden per ticket by the Linear

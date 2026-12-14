@@ -34,6 +34,10 @@ case "$*" in
     if [ -n "$LOSE_PROJECT_REPLY" ] && [[ "$body" == '<!-- factory-idea-project:v1 -->'* ]]; then
       touch "$T/lost-project-reply"
       exit 1
+    fi
+    if [ -n "$LOSE_SUMMARY_REPLY" ] && [[ "$body" == 'Registered ['* ]]; then
+      touch "$T/lost-summary-reply"
+      exit 1
     fi;;
   "linear label add ENG-9 --label needs-human")
     jq '(.result.issues[]|select(.identifier=="ENG-9").labels)+=[{name:"needs-human"}]' "$T/list" > "$T/new" && mv "$T/new" "$T/list";;
@@ -219,9 +223,12 @@ echo '[{"name":"New App","idea":"ENG-9"}]' > "$SF/state/projects.json"
 if verify 2>"$T/reason"; then exit 1; fi
 grep -qx 'ENG-1: conflicting project registration' "$T/reason"
 rm "$SF/state/projects.json"
-verify
+LOSE_SUMMARY_REPLY=1 verify
+[ -f "$T/lost-summary-reply" ]
 [ ! -d "$SF/state/locks/project-registry" ]
 verify
+[ "$(grep -c '^Registered \[' "$T/comments-ENG-1")" = 1 ]
+jq -e '.posted and .complete' "$SF/state/ideas/ENG-1.project.json" >/dev/null
 [ "$("$B/projects.sh")" = $'Base\nNew App' ]
 FACTORY_PROJECT="New App" "$B/claimctl.sh" active
 echo "PASS  plan round trip, immutable ids, milestone and relation verification"
