@@ -1,5 +1,9 @@
 #!/bin/bash
-# score-pr.sh PR [--dry] [--only SCORER_SLUG]
+# score-pr.sh PR [--dry] [--only SCORER_SLUG] [--builder-model MODEL_ID]
+# --builder-model: use MODEL_ID as the Developer (builder) model for scope-adherence and test-and-migration-quality instead of the one
+#   found in the factory log. For PRs the factory did not build, so no model is on record. It is logged as builder_model.
+# review-quality: when the PR has no factory review comment on record (no '<!-- factory-review:v1 ' marker; a backfill note does not count),
+#   a fail is logged for it WITHOUT calling a judge, marked no_review true.
 # Phase 1 scoring, manual only. Scores one factory pull request with every rubric in ~/.orca/software-factory/scorers/
 # (Open Factory Spec scorer.md files) and appends ONE JSON line per scorer to logs/scores.jsonl:
 #   {ts, pr, ticket, scorer, score, scale3, label, evidence, builder_model, builder_models, judge_model, judge_family, dispatch}
@@ -13,9 +17,8 @@
 # Judge model rule: the judge must be a different model family from the builder of the thing it scores.
 #   scope-adherence and test-and-migration-quality score the Developer's work  -> builder = Developer model
 #   review-quality scores the Code Reviewer's comment                          -> builder = Code Reviewer model
-#   The families and judges come from the policy block "scoring": families maps a family name to model-id substrings, judgeFor maps the
-#   builder's family to the judge model. The judge must be in policy models["spec-validator"] and from a different family than the builder.
-#   Unknown builder family, or a judge from the same family: refuse, never guess.
+#   builder DeepSeek -> judge claude-agent/claude-sonnet-5;  builder Claude -> judge opencode-go/deepseek-v4.1-flash.
+# Both judges are in policy models["spec-validator"]. Unknown builder family: refuse, never guess.
 #
 # NOTE ON "READ ONLY": the read-only rule in the judge prompt below is an INSTRUCTION to the judge model, NOT a permission that
 # Orca or OpenCode enforces; the judge runs with normal tools in the main checkout. What IS enforced is this script itself:
@@ -23,9 +26,9 @@
 # never comments on a PR or ticket, never changes labels or status, never merges.
 # Test hooks: --dry builds the evidence and judge specs and prints the plan, starting no worker and writing no score.
 . "$(dirname "$0")/lib.sh"
-PR=""; DRY=0; ONLY=""
-while [ $# -gt 0 ]; do case "$1" in --dry) DRY=1;; --only) ONLY=$2; shift;; *) PR=$1;; esac; shift; done
-case "$PR" in ''|*[!0-9]*) echo "usage: score-pr.sh PR_NUMBER [--dry] [--only scorer-slug]" >&2; exit 1;; esac
+PR=""; DRY=0; ONLY=""; BMOVR=""
+while [ $# -gt 0 ]; do case "$1" in --dry) DRY=1;; --only) ONLY=$2; shift;; --builder-model) BMOVR=$2; shift;; *) PR=$1;; esac; shift; done
+case "$PR" in ''|*[!0-9]*) echo "usage: score-pr.sh PR_NUMBER [--dry] [--only scorer-slug] [--builder-model model-id]" >&2; exit 1;; esac
 R=$REPO_GH; SC="$SF/scorers"; SCORES="$SF/logs/scores.jsonl"
 W="$CHECKOUT"
 die() { echo "score-pr: $*" >&2; exit 1; }
@@ -60,14 +63,11 @@ FILES=$(echo "$META" | jq -r '[.files[]?|"- "+.path+" (+"+(.additions|tostring)+
 # builder models: from the factory log (stage workers) and the claim and review comment (code reviewer)
 stage_model() { jq -R 'fromjson?' "$SF/logs/factory.jsonl" | jq -rs --arg k "$K" --arg s "$1" '[.[]|select(.issue==$k and .stage==$s)|.result|capture("worker started (?<m>[^ ]+)")?|.m]|last // ""'; }
 DEVM=$(stage_model dev); QAM=$(stage_model qa); ARCHM=$(stage_model architect)
+[ -z "$BMOVR" ] || DEVM="$BMOVR"
 REVM=$(jq -r '.botModel // ""' "$(claim_dir "$K")/state.json" 2>/dev/null)
 [ -n "$REVM" ] || REVM=$(sed -n 's/.*Code reviewer model: `\([^`]*\)`.*/\1/p' "$D/review-comment.txt" | tail -1)
-family() { # first family in policy scoring.families whose substring list matches the model id, else unknown
-  local m="$1" f s
-  for f in $(jq -r '.scoring.families // {} | keys[]' "$POL"); do
-    for s in $(jq -r --arg f "$f" '.scoring.families[$f][]' "$POL"); do case "$m" in *"$s"*) echo "$f"; return;; esac; done
-  done; echo unknown; }
-judge_for() { local fam; fam=$(family "$1"); [ "$fam" = unknown ] && return 0; jq -r --arg f "$fam" '.scoring.judgeFor[$f] // empty' "$POL"; }
+family() { case "$1" in claude-agent/*|claude-*) echo claude;; opencode-go/deepseek*|deepseek*) echo deepseek;; *) echo unknown;; esac; }
+judge_for() { case "$(family "$1")" in deepseek) echo claude-agent/claude-sonnet-5;; claude) echo opencode-go/deepseek-v4.1-flash;; *) echo "";; esac; }
 BUILDERS=$(jq -nc --arg d "$DEVM" --arg q "$QAM" --arg a "$ARCHM" --arg r "$REVM" '{developer:$d,qa_validator:$q,architect:$a,code_reviewer:$r}')
 echo "PR $PR ticket $K head ${HEAD:0:7}: builders $BUILDERS"
 
@@ -110,10 +110,16 @@ for SF_DIR in "$SC"/*/; do
   LABELS=$(awk 'NR>1 && /^---$/{exit} /^  - value:/{v=$3} /^    score:/{print v" "$2}' "$FILE")
   NAMES=$(echo "$LABELS" | awk '{print $1}' | paste -sd, -)
   RUBRIC=$(awk '{ if (c>=2) print; if ($0=="---") c++ }' "$FILE")
+  if [ "$SLUG" = review-quality ] && [ -z "$(tr -d '[:space:]' < "$D/review-comment.txt")" ]; then   # no factory review on record: fail, no judge
+    FS=$(echo "$LABELS" | awk '$1=="fail"{print $2}'); NRE="no factory review comment (factory-review:v1 marker) on PR $PR, so there is no review on record to judge"
+    if [ "$DRY" = 1 ]; then echo "DRY $SLUG: no review on record, would log fail (no_review), no worker"; continue; fi
+    jq -nc --arg ts "$(date -u +%FT%TZ)" --argjson pr "$PR" --arg tk "$K" --arg sc "$SLUG" --argjson score "${FS:-0}" --arg ev "$NRE" --argjson bms "$BUILDERS" \
+       '{ts:$ts,pr:$pr,ticket:$tk,scorer:$sc,score:$score,scale3:($score*3|round),label:"fail",evidence:$ev,no_review:true,builder_model:"",builder_models:$bms,judge_model:null,judge_family:null,dispatch:null}' >> "$SCORES"
+    tail -1 "$SCORES"; continue
+  fi
   case "$SLUG" in review-quality) TGT=$REVM; TGTROLE="Code Reviewer";; *) TGT=$DEVM; TGTROLE="Developer";; esac
   J=$(judge_for "$TGT"); [ -n "$J" ] || die "builder model for $SLUG is '$TGT' (family unknown): refusing to pick a judge"
   jq -e --arg m "$J" '.models["spec-validator"]|index($m)' "$POL" >/dev/null || die "judge $J is not in policy models.spec-validator"
-  [ "$(family "$J")" != "$(family "$TGT")" ] || die "judge $J is in the same model family as the builder $TGT: refusing"
   SPEC="$D/spec-$SLUG.md"
   cat > "$SPEC" <<EOF
 You are the Spec Validator acting as an independent JUDGE for the Software Factory (scorer: $SLUG). You score completed work that another model ($TGTROLE, model $TGT) produced. You are model $J, a different model family, on purpose.
