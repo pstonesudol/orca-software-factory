@@ -9,7 +9,7 @@ Turn a Linear ticket into a reviewed GitHub pull request on your Mac. [Orca](htt
   <img alt="An example ticket, ENG-1 in acme/storefront, moving through release, plan, build, QA, code review, pull request, owner approval by merge-approved label and squash merge." src="docs/assets/ticket-journey.light.svg" width="420">
 </picture>
 
-[Static view: a ticket's journey](docs/assets/ticket-journey.poster.png)
+[Static view: a ticket's journey](docs/assets/ticket-journey.still.svg)
 
 <details>
 <summary>Read the run step by step</summary>
