@@ -42,6 +42,7 @@ echo "--- validate-policy.sh"
 V="$D/setup/validate-policy.sh"
 "$V" "$D/policy/intake-policy.example.json" >"$T/log/v1" 2>&1; rc=$?
 ok "the unfilled example fails (team, project and repo placeholders)" "[ $rc = 1 ] && grep -q 'FAIL  linear.teams' '$T/log/v1'"
+ok "the example policy ships empty stages.skip lists" "jq -e '.stages.skip==[] and .repositories[\"<Project Name>\"].stages.skip==[]' '$D/policy/intake-policy.example.json'"
 echo '{ not json' > "$T/bad.json"; "$V" "$T/bad.json" >"$T/log/v2" 2>&1; rc=$?
 ok "invalid JSON: exit 2" "[ $rc = 2 ]"
 "$V" "$T/missing.json" >"$T/log/v3" 2>&1; rc=$?
@@ -53,11 +54,21 @@ jq '.approvedByUser="2026-01-01" | .merge.approvedByUser="2026-01-01" | .linear.
 "$V" "$SFT/intake-policy.json" >"$T/log/v4" 2>&1; rc=$?
 ok "a filled policy passes validate-policy.sh (exit 0)" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/v4'"
 ok "scoring placeholders alone do not cause a failure or a placeholder warning" "! grep -q '^WARN  unfilled' '$T/log/v4' && grep -q '^PASS  no unfilled' '$T/log/v4'"
-for pc in 'linear.onlyIssues="ENG-1"|onlyIssues as a string' '.linear.projects=["No Such"]|a project without a repository entry' '.merge.mode="maybe"|an invalid merge.mode' '.merge.requiredCheckCount=0|requiredCheckCount 0' '.repositories["Test App"].github="notarepo"|a bad owner/repo' '.limits.stageTimeoutMinutes="45"|a string limit'; do
+jq 'del(.stages.skip, .repositories["Test App"].stages.skip)' "$SFT/intake-policy.json" > "$T/noskip.json"; "$V" "$T/noskip.json" >"$T/log/noskip" 2>&1; rc=$?
+ok "no stages.skip key validates and leaves both stages on (exit 0)" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/noskip'"
+for sk in '.stages.skip=["triage"]' '.stages.skip=["spec"]' '.stages.skip=["triage","spec"]' '.repositories["Test App"].stages.skip=["spec"]' '.repositories["Test App"].stages.skip=[]'; do
+  jq "$sk" "$SFT/intake-policy.json" > "$T/sk.json"; "$V" "$T/sk.json" >"$T/log/sk" 2>&1; rc=$?
+  ok "skip setting validates: $sk" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/sk'"
+done
+for pc in 'linear.onlyIssues="ENG-1"|onlyIssues as a string' '.linear.projects=["No Such"]|a project without a repository entry' '.merge.mode="maybe"|an invalid merge.mode' '.merge.requiredCheckCount=0|requiredCheckCount 0' '.repositories["Test App"].github="notarepo"|a bad owner/repo' '.limits.stageTimeoutMinutes="45"|a string limit' '.stages.skip="triage"|stages.skip as a non-list' '.stages.skip=false|stages.skip false is a non-list' '.stages.skip=null|stages.skip null is a non-list' '.stages.skip=["architect"]|a protected stage name' '.stages.skip=["dev"]|another protected stage name' '.stages.skip=["qa"]|another protected stage name' '.stages.skip=["review"]|another protected stage name' '.stages.skip=["typo"]|a wrong stage name' '.repositories["Test App"].stages.skip=["review"]|a protected stage in a project list' '.repositories["Test App"].stages.skip=["nope"]|a wrong stage in a project list'; do
   expr="${pc%%|*}"; label="${pc#*|}"; case "$expr" in .*) ;; *) expr=".$expr";; esac
   jq "$expr" "$SFT/intake-policy.json" > "$T/p2.json"; "$V" "$T/p2.json" >"$T/log/v5" 2>&1; rc=$?
   ok "validate-policy fails on $label" "[ $rc = 1 ] && grep -q '^FAIL' '$T/log/v5'"
 done
+jq '.stages.skip=["architect"]' "$SFT/intake-policy.json" > "$T/sk2.json"; "$V" "$T/sk2.json" >"$T/log/sk2" 2>&1
+ok "a protected stage name names the protected stages" "grep -q 'protected stage' '$T/log/sk2'"
+jq '.stages.skip=["bogus"]' "$SFT/intake-policy.json" > "$T/sk3.json"; "$V" "$T/sk3.json" >"$T/log/sk3" 2>&1
+ok "a wrong stage name names the allowed values" "grep -q 'triage and spec' '$T/log/sk3'"
 jq '.merge.allowBotMerge=true | .merge.approvedByUser="<yyyy-mm-dd>"' "$SFT/intake-policy.json" > "$T/p3.json"; "$V" "$T/p3.json" >"$T/log/v6" 2>&1
 ok "bot merge on with a placeholder approval date: a WARN, not a FAIL" "grep -q '^WARN  if bots may merge' '$T/log/v6'"
 jq '.enabled=true | .models.developer=["<provider>/<model-id>"]' "$SFT/intake-policy.json" > "$T/p4.json"; "$V" "$T/p4.json" >"$T/log/v7" 2>&1; rc=$?

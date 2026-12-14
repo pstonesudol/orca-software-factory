@@ -17,6 +17,7 @@ chk() {
 }
 PH='(type=="string" and startswith("<"))'          # a string that is still a template placeholder
 STRS='(type=="array" and length>0 and all(.[]; type=="string" and length>0 and ('"$PH"'|not)))'
+SKIP_OK='(type=="array" and all(.[]; .=="triage" or .=="spec"))'
 
 echo "validate-policy: $P"
 chk FAIL "version is 1" '.version==1'
@@ -47,7 +48,11 @@ while IFS= read -r project; do
   chk FAIL "$project: optional mergeMode is auto or onApproval" "$prefix"'(has("mergeMode")|not) or .mergeMode=="auto" or .mergeMode=="onApproval"'
   chk FAIL "$project: optional testCommands is a list of strings" "$prefix"'(has("testCommands")|not) or (.testCommands|type=="array" and all(.[]; type=="string" and length>0))'
   chk FAIL "$project: optional prTitleRule is a string" "$prefix"'(has("prTitleRule")|not) or (.prTitleRule|type=="string" and length>0)'
+  chk FAIL "$project: stages.skip is a list of only triage and spec" "$prefix"'(.stages|has("skip")|not) or (.stages.skip|'"$SKIP_OK"')'
+  chk FAIL "$project: stages.skip names no protected stage" "$prefix"'(.stages|has("skip")|not) or (.stages.skip|all(.[]; (.=="architect" or .=="dev" or .=="qa" or .=="review" or .=="fix")|not))'
 done < <(jq -c '.repositories|keys_unsorted[]' "$P" 2>/dev/null)
+chk FAIL "stages.skip, when present, is a list of only triage and spec" '(.stages|has("skip")|not) or (.stages.skip|'"$SKIP_OK"')'
+chk FAIL "stages.skip names no protected stage (architect, dev, qa, review, fix)" '(.stages|has("skip")|not) or (.stages.skip|all(.[]; (.=="architect" or .=="dev" or .=="qa" or .=="review" or .=="fix")|not))'
 chk FAIL "merge.mode is auto or onApproval" '.merge.mode|(.=="auto" or .=="onApproval")'
 chk FAIL "merge.allowBotMerge is true or false" '.merge.allowBotMerge|type=="boolean"'
 chk FAIL "merge.method is squash (the only supported method)" '.merge.method=="squash"'
