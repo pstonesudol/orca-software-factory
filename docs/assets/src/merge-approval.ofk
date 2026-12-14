@@ -1,18 +1,23 @@
 %% ofk 1
 flowchart down
 title: What happens at merge approval
+icons: off
 
-"PR ready and waiting" [ellipse] -> "Owner approves"
+"PR green and reviewed" [ellipse] -> "Owner approves"
 "Owner approves" -> "Updates branch"
-"Updates branch" -> "Checks review and diff" [diamond]
-"Checks review and diff" -> "Merge"
-"Checks review and diff" -> "Retry"
+"Updates branch" -> "Checks CI, review, diff" [diamond]
+"Checks CI, review, diff" -> "Squash merge" [width: 120]
+"Checks CI, review, diff" -> "Diff changed"
+"Diff changed" -> "Voids approval"
+"Voids approval" -> "Ask owner again"
 
 animate build 8s loop {
-  step "PR ready and waiting"
+  step "PR green and reviewed"
   step "Owner approves"
   step "Updates branch"
-  step "Checks review and diff"
-  step "Merge"
-  step "Retry"
+  step checks-ci-review-diff
+  step "Squash merge"
+  step "Diff changed"
+  step "Voids approval"
+  step "Ask owner again"
 }
