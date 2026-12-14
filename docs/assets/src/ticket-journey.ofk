@@ -1,0 +1,22 @@
+%% ofk 1
+flowchart down
+title: Example ENG-1 in acme/storefront
+
+Release [ellipse] -> Plan
+Plan -> Build
+Build -> QA
+QA -> "Code review"
+"Code review" -> "Pull request"
+"Pull request" -> "Owner approval" [diamond]
+"Owner approval" -> "Squash merge" [ellipse]
+
+animate build 8s loop {
+  step Release
+  step Plan
+  step Build
+  step QA
+  step "Code review"
+  step "Pull request"
+  step "Owner approval"
+  step "Squash merge"
+}
