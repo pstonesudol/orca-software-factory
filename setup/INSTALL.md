@@ -40,7 +40,7 @@ Open `~/.orca/software-factory/intake-policy.json` and fill the rest by hand:
 
 ## 4. Linear labels and GitHub labels
 
-Create in your Linear team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`. The GitHub PR labels `awaiting-merge-approval` and `merge-approved` are created on first use.
+Create in your Linear team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`. The GitHub PR labels `awaiting-merge-approval` and `merge-approved` are created on first use. See [Labels](../README.md#labels) in the README for what each label means and who adds it.
 
 For project mode, authorize the Linear MCP connector for Factory Lead in the owner's workspace. Check that it provides `save_project`, `save_milestone`, `save_issue`, `get_issue`, `list_projects`, `list_issues` and `list_milestones`. It acts as the owner. Projects can only be canceled through this connector, not archived or deleted. Without it, project requests stop with `needs-human`.
 

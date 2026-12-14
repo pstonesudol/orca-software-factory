@@ -37,6 +37,46 @@ The template targets **macOS and GitHub only**. Keep Orca desktop open and the M
 - **Before merge:** The factory checks for an approved review comment on the latest PR head. A branch update can carry the review forward if the diff is unchanged.
 - **At the owner gate:** Add `merge-approved` or comment exactly `/merge` on the waiting PR. If the diff differs from the one recorded when the PR entered the queue, the final check voids approval and asks again.
 
+## Labels
+
+These are the default label names. Most can be changed in `intake-policy.json` under `linear.requiredLabels`, `linear.excludedLabels`, `ideas.labels.*`, `merge.approval.ticketLabels`, `merge.approval.awaitingLabel` and `merge.approval.approvedLabel`. Three names are used directly by scripts and must stay as they are: `agent-ready` (`prechecks/precheck-intake.sh`), `needs-human` and `security` (`bin/merge.sh`).
+
+### Linear labels, on tickets
+
+| Label | What it means | Who adds it |
+| -- | -- | -- |
+| `idea` | A rough idea that needs a spec | Owner, or Factory Lead when asked |
+| `spec-ready` | The spec is written and waits for approval | Factory |
+| `approve-split` | Create the proposed tickets | Owner |
+| `approve-project` | Create a Linear project with milestones and tickets instead | Owner |
+| `plan-approval-required` | New ticket, not approved yet. The factory skips it | Factory. The owner removes it |
+| `agent-ready` | The factory may build this | Owner |
+| `needs-human` | The factory stopped, or the work is for a person. Blocks start and merge | Factory or owner |
+| `merge-approval-required` | Always ask the owner before merging | Owner |
+| `auto-merge-ok` | May merge without asking, once every merge rule holds | Owner |
+| `security` | Sensitive. Blocks start and merge | Owner |
+| `aspirational` | For someday. The factory skips it | Owner |
+
+### GitHub labels, on pull requests
+
+| Label | What it means | Who adds it |
+| -- | -- | -- |
+| `awaiting-merge-approval` | Green, reviewed and waiting for the owner | Factory |
+| `merge-approved` | The owner approves the merge | Owner only, never a bot |
+
+### Common steps
+
+- Approve an idea: keep `spec-ready` and add `approve-split` or `approve-project`, not both.
+- Release a ticket: remove `plan-approval-required` and add `agent-ready`.
+- Approve a merge: add `merge-approved` to the pull request, or comment exactly `/merge`.
+
+### When labels conflict
+
+- `merge-approval-required` wins over `auto-merge-ok`.
+- With both `approve-split` and `approve-project`, the factory creates nothing, adds `needs-human` and asks for one choice.
+- A ticket with `agent-ready` and a blocking label such as `plan-approval-required` is not started.
+- With `allowBotMerge` off, which is the default, the factory never merges, whatever the labels say.
+
 ## Status
 
 | Scope | Evidence |
