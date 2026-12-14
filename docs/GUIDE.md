@@ -160,6 +160,20 @@ To release either kind of ticket, remove `plan-approval-required` and add `agent
 
 In `onApproval` mode the bot does everything up to a green, reviewed, conflict-free PR, then stops. It adds the PR label `awaiting-merge-approval`, comments on the PR and the Linear issue, and leaves the claim in stage `awaiting-approval` (no watchdog timeout; it holds a concurrency slot). Bots push as the owner, so a GitHub "Approve" cannot be used. The owner approves by adding the PR label `merge-approved` or by commenting exactly `/merge` on the PR. `bin/approvals.sh`, run at the start of every sweep, detects the signal, re-verifies every condition on the latest head, updates the branch, re-tests, squash merges, marks Linear Done and releases the claim. If the diff changed after the PR entered the queue, the approval is void and the owner is asked again. Bots never add `merge-approved` and never post a comment that is only `/merge`.
 
+## Claude pull request review
+
+`.github/workflows/claude-review.yml` gives every pull request one automatic, read-only Claude review under the check name `Claude review`. It runs on `pull_request` only (never `pull_request_target`), skips drafts, forks and bot authors, and may only read code and post review comments: it cannot edit, commit, push, merge or close a pull request. It is off by default, and with the gate unset the job is skipped, so no check fails.
+
+Set it up in the repository:
+
+1. Give the Claude GitHub app access to the repository.
+2. Run `claude setup-token` and save the result as the repository secret `CLAUDE_CODE_OAUTH_TOKEN`.
+3. Set the repository variable `CLAUDE_REVIEW_ENABLED` to `true`. Any other value, or leaving it unset, keeps the job skipped.
+
+Open review comments stop the factory from merging: `bin/merge.sh` requires no unresolved review threads on the latest head, so a Claude finding must be answered or fixed and the review run again before the pull request can merge.
+
+To make the review a required check, first turn it on and prove it with a small test pull request. Then, in the running policy for this repository, set `checksRe` to `^(tests|Claude review)$` and `requiredCheckCount` to `2`. Never make it required before it has run successfully at least once, or every pull request blocks.
+
 ## Shared versus per project
 
 | Shared by every project | Per project |
