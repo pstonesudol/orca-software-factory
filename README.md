@@ -30,7 +30,7 @@ Rebuild the images with `bash docs/assets/build.sh` (macOS, Swift from the Comma
 
 The template targets **macOS and GitHub only**. Keep Orca desktop open and the Mac awake. The factory and bot merges are both off by default. The preview shows an enabled factory with bot merges explicitly allowed in `onApproval` mode.
 
-- **Before work starts:** `plan-approval-required` blocks intake. In the optional idea lane, `approve-split` lets the factory create child tickets, not start building them. `needs-human` blocks intake and merge.
+- **Before work starts:** `plan-approval-required` blocks intake. In the optional idea lane, choose `approve-split` for child tickets or `approve-project` for a new project with milestones and tickets. Neither starts implementation. `needs-human` blocks intake and merge.
 - **Before merge:** The factory checks for an approved review comment on the latest PR head. A branch update can carry the review forward if the diff is unchanged.
 - **At the owner gate:** Add `merge-approved` or comment exactly `/merge` on the waiting PR. If the diff differs from the one recorded when the PR entered the queue, the final check voids approval and asks again.
 
@@ -39,7 +39,7 @@ The template targets **macOS and GitHub only**. Keep Orca desktop open and the M
 | Scope | Evidence |
 |---|---|
 | Verified | One Linear ticket went through build, QA, code review, PR creation, owner approval by label and squash merge. |
-| Not yet proven | PR Maintenance on real review comments, five concurrent tickets, model failover and events from non-owners. Scorers are advisory and have no benchmarks. |
+| Not yet proven | PR Maintenance on real review comments, five concurrent tickets, model failover and events from non-owners. Scorers are advisory and have no benchmarks. Idea to Linear project with milestones. |
 | Planned | Multi-repo routing. The OFS v0.1 design is documentation only: Orca does not run it and Warp Factories cannot load it. |
 
 This is a template extracted from one working setup. Every project value is a placeholder. Nothing here is a product.

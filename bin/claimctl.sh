@@ -1,10 +1,13 @@
 #!/bin/bash
-# claimctl.sh claim KEY | set-stage KEY STAGE [DISPATCH_ID] | heartbeat KEY | set-field KEY NAME VALUE | release KEY STAGE | active | show KEY
+# claimctl.sh unblocked KEY | claim KEY | set-stage KEY STAGE [DISPATCH_ID] | heartbeat KEY | set-field KEY NAME VALUE | release KEY STAGE | active [impl|idea|all] | show KEY
 . "$(dirname "$0")/lib.sh"
+. "$SF/bin/blockers.sh"
 cmd=$1; K=$2
 if [ "$cmd" != active ] && ! [[ "$K" =~ ^[A-Za-z0-9]+-[0-9]+$ ]]; then echo "invalid issue key" >&2; exit 2; fi
 case $cmd in
+ unblocked) check_blockers "$K";;
  claim)
+  check_blockers "$K" || exit $?
   D=$(claim_dir "$K")
   mkdir "$D" || exit 1
   jq -n --arg k "$K" --arg r "$REPO_GH" --arg n "$(date -u +%FT%TZ)" \

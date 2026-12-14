@@ -28,7 +28,9 @@ command -v jq >/dev/null 2>&1 || { echo "doctor: jq is required for the rest. St
 
 echo "== 2. Install files in $SF"
 if [ ! -d "$SF" ]; then bad "install folder does not exist"; hint "run setup/init.sh first"; echo "RESULT: $pass passed, $warn warnings, $fail failed"; exit 1; fi
-for f in bin/lib.sh bin/projects.sh bin/merge.sh bin/claimctl.sh bin/run.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh precheck-intake.sh precheck-health.sh precheck-ideas.sh PLAYBOOK.md intake-policy.json; do
+for f in bin/lib.sh bin/projects.sh bin/merge.sh bin/claimctl.sh bin/run.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh \
+  bin/blockers.sh bin/idea-plan-check.sh bin/idea-project-prepare.sh bin/idea-project-record.sh bin/idea-project-verify.sh \
+  precheck-intake.sh precheck-health.sh precheck-ideas.sh PLAYBOOK.md intake-policy.json; do
   [ -f "$SF/$f" ] && ok "$f exists" || bad "$f is missing"
 done
 nx=0; for f in "$SF"/bin/*.sh "$SF"/precheck-*.sh; do [ -x "$f" ] || { nx=$((nx+1)); bad "not executable: ${f#$SF/}"; hint "chmod +x $f"; }; done
@@ -98,8 +100,8 @@ if [ -n "${TEAM:-}" ]; then
   else bad "orca cannot read Linear team $TEAM project \"$PROJ\": $(echo "$LO" | head -c 160)"; hint "check the team key, the exact project name, and run: orca linear connect < keyfile"; fi
   LB=$(ro_orca linear team labels --team "$TEAM" --json 2>/dev/null | jq -r '.result.labels[]?.name' 2>/dev/null)
   if [ -n "$LB" ]; then
-    miss=""; for l in agent-ready needs-human plan-approval-required aspirational security idea spec-ready approve-split merge-approval-required auto-merge-ok; do echo "$LB" | grep -qxF "$l" || miss="$miss $l"; done
-    [ -z "$miss" ] && ok "all ten factory labels exist in team $TEAM" || { bad "missing Linear labels:$miss"; hint "create them in Linear (Team settings, Labels); the factory never creates labels itself"; }
+    miss=""; for l in agent-ready needs-human plan-approval-required aspirational security idea spec-ready approve-split approve-project merge-approval-required auto-merge-ok; do echo "$LB" | grep -qxF "$l" || miss="$miss $l"; done
+    [ -z "$miss" ] && ok "all eleven factory labels exist in team $TEAM" || { bad "missing Linear labels:$miss"; hint "create them in Linear (Team settings, Labels); the factory never creates labels itself"; }
   else wrn "could not list the labels of team $TEAM"; fi
   ST=$(ro_orca linear team states --team "$TEAM" --json 2>/dev/null | jq -r '.result.states[]?.name' 2>/dev/null)
   if [ -n "$ST" ]; then
