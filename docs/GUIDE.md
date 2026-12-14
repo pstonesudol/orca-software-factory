@@ -218,3 +218,5 @@ When upgrading an older installation, use the updated scripts, prechecks and pla
 - Keep a dry-run mode and a single-ticket allowlist (`onlyIssues`) for every new behavior.
 
 Authored by AI
+
+<!-- Claude review trial: safe to close without merging. -->
