@@ -109,6 +109,31 @@ BEGIN {
 {
   line = $0
   sub(/\r$/, "", line)
+
+  # Inside a fenced code block, Markdown treats everything (including <!--)
+  # as literal text; only a matching closing fence ends the block.
+  if (fence != "") {
+    s = line
+    sp = 0
+    while (sp < 3 && substr(s, 1, 1) == " ") {
+      s = substr(s, 2)
+      sp++
+    }
+    ch = substr(s, 1, 1)
+    n = 0
+    if (ch == "`" || ch == "~") {
+      while (substr(s, n + 1, 1) == ch) n++
+    }
+    rest = substr(s, n + 1)
+    if (n >= fence_len && ch == fence && rest ~ /^[ \t]*$/) {
+      fence = ""
+      fence_len = 0
+      next
+    }
+    if (current != "" && line_has_content(line)) good[current] = 1
+    next
+  }
+
   line = strip_comments(line)
 
   s = line
@@ -122,14 +147,8 @@ BEGIN {
     ch = substr(s, 1, 1)
     n = 0
     while (substr(s, n + 1, 1) == ch) n++
-    rest = substr(s, n + 1)
-    if (fence == "") {
-      fence = ch
-      fence_len = n
-    } else if (ch == fence && n >= fence_len && rest ~ /^[ \t]*$/) {
-      fence = ""
-      fence_len = 0
-    }
+    fence = ch
+    fence_len = n
     next
   }
   if (fence == "" && substr(s, 1, 1) == "#") {
