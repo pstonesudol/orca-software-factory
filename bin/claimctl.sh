@@ -15,7 +15,7 @@ case $cmd in
  set-stage)
   F="$(claim_dir "$K")/state.json"; [ -f "$F" ] || { echo "no claim $K" >&2; exit 1; }
   jq --arg s "$3" --arg d "${4:-}" --arg n "$(date -u +%FT%TZ)" \
-    '.stage=$s | .stageStartedAt=$n | .updatedAt=$n | (if $d!="" then .dispatchId=$d else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
+    '.stage=$s | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt) | (if $d!="" then .dispatchId=$d else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  release)
   F="$(claim_dir "$K")/state.json"
   jq --arg s "$3" --arg n "$(date -u +%FT%TZ)" '.stage=$s | .updatedAt=$n | .releasedAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;

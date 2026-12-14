@@ -14,6 +14,10 @@ log() { # log ISSUE STAGE RESULT
 }
 now_epoch() { date -u +%s; }
 iso_to_epoch() { date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$1" +%s 2>/dev/null; }
+# Newest of heartbeatAt, stageStartedAt, updatedAt, startedAt. A stage change is progress
+# by itself, and merge.sh writes heartbeatAt while it waits on CI, so count from whichever
+# is newer. ISO-8601 UTC timestamps sort chronologically as strings.
+progress_since() { jq -r '[.heartbeatAt, .stageStartedAt, .updatedAt, .startedAt] | map(select(. != null)) | sort | last // empty' "$1"; }
 policy() { jq -r "$1" "$POL"; }
 lock_dir() {
   if [[ "$1" =~ ^pr-[0-9]+$ ]]; then
