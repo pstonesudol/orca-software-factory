@@ -30,6 +30,10 @@ case "$*" in
     printf '%s\n' "$body" >> "$T/comments-$4"
     if [ -f "$T/$4" ]; then
       jq --arg body "$body" '.result.comments += [{body:$body}]' "$T/$4" > "$T/$4.tmp" && mv "$T/$4.tmp" "$T/$4"
+    fi
+    if [ -n "$LOSE_PROJECT_REPLY" ] && [[ "$body" == '<!-- factory-idea-project:v1 -->'* ]]; then
+      touch "$T/lost-project-reply"
+      exit 1
     fi;;
   "linear label add ENG-9 --label needs-human")
     jq '(.result.issues[]|select(.identifier=="ENG-9").labels)+=[{name:"needs-human"}]' "$T/list" > "$T/new" && mv "$T/new" "$T/list";;
@@ -89,7 +93,12 @@ grep -q 'factory-idea-spec:v1' "$T/comments-ENG-1"
 reject grep -E 'factory-idea-project|factory-idea-split' "$T/comments-ENG-1"
 reject grep -q 'linear label add ENG-1 ' "$T/calls"
 jq -e '.stage=="idea-criteria"' "$SF/state/claims/app/ENG-1/state.json" >/dev/null
-"$B/idea-post.sh" ENG-1 "$T/spec" "$T/split"
+# Lose the response after the shim has normalized and stored the project comment.
+update "$plan" '.project.summary="Show\u2014results\u2013now"'
+LOSE_PROJECT_REPLY=1 "$B/idea-post.sh" ENG-1 "$T/spec" "$T/split"
+[ -f "$T/lost-project-reply" ]
+grep -Fxq 'Show-results-now' "$T/comments-ENG-1"
+grep -Fq '"summary":"Show-results-now"' "$T/comments-ENG-1"
 for marker in spec project split; do
   [ "$(grep -c "^<!-- factory-idea-$marker:v1 -->" "$T/comments-ENG-1")" = 1 ]
 done

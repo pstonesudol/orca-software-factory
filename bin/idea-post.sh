@@ -3,6 +3,7 @@
 # SPEC_FILE: markdown for a non-engineer (problem, options and recommendation, risks, acceptance criteria). SPLIT_FILE: checklist lines
 # "- [ ] Title (size: S) :: what is done". Nothing is created from the split until the owner adds approve-split.
 . "$(dirname "$0")/lib.sh"
+set -o pipefail
 K=$1; SPEC=$2; SPLIT=$3
 [[ "$K" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] || exit 2
 IDEA=$(policy '.ideas.labels.idea // "idea"'); SR=$(policy '.ideas.labels.specReady // "spec-ready"'); AS=$(policy '.ideas.labels.approveSplit // "approve-split"')
@@ -50,20 +51,21 @@ project_comment() {
 }
 [ -s "$SPEC" ] && [ -s "$SPLIT" ] || { echo "spec and split files must exist" >&2; exit 1; }
 grep -qE '^- \[ \] .+ \(size: (XS|S|M|L)\)' "$SPLIT" || { echo "split has no valid checklist lines (- [ ] Title (size: S) :: what is done)" >&2; exit 1; }
-clean() { sed -e 's/\xe2\x80\x94/-/g' -e 's/\xe2\x80\x93/-/g' "$1"; }
+clean() { sed -e 's/\xe2\x80\x94/-/g' -e 's/\xe2\x80\x93/-/g' "$@"; }
 SB="$TMP/$K-idea-spec-comment.md"; PB="$TMP/$K-idea-split-comment.md"
 { echo "<!-- factory-idea-spec:v1 -->"; echo "## Spec for this idea"; echo; clean "$SPEC"; echo; echo "Authored by AI"; } > "$SB"
 post "$SB" || exit 1
 choice="Choose **$AS** for these child tickets"
 if [ -s "$PLAN" ] && "$SF/bin/idea-plan-check.sh" "$PLAN"; then
-  project_comment > "$PC" || exit 1
+  # Compare and send the same normalized Markdown and embedded JSON as the shim.
+  project_comment | clean > "$PC" || exit 1
   post "$PC"
   choice="$choice or **$AP** for the project plan"
   log "$K" idea-post "project plan posted"
 else
   log "$K" idea-post "project plan skipped: missing or invalid"
 fi
-{ echo "<!-- factory-idea-split:v1 -->"; echo "## Proposed split"; echo; echo "$choice. Nothing is created yet. To release each ticket, remove plan-approval-required and add agent-ready."; echo; grep -E '^- \[ \] ' "$SPLIT" | sed -e 's/\xe2\x80\x94/-/g' -e 's/\xe2\x80\x93/-/g'; echo; echo "Authored by AI"; } > "$PB"
+{ echo "<!-- factory-idea-split:v1 -->"; echo "## Proposed split"; echo; echo "$choice. Nothing is created yet. To release each ticket, remove plan-approval-required and add agent-ready."; echo; grep -E '^- \[ \] ' "$SPLIT" | clean; echo; echo "Authored by AI"; } > "$PB"
 post "$PB" || exit 1
 retry orca linear label add "$K" --label "$SR" >/dev/null || exit 1
 retry orca linear label remove "$K" --label "$IDEA" >/dev/null || exit 1
