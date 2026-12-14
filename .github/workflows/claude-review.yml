@@ -11,8 +11,10 @@ name: Claude PR review
 #
 # Trigger is `pull_request`, never `pull_request_target`: GitHub withholds
 # secrets from fork PRs, and this workflow never checks out untrusted code with
-# elevated credentials. The job `if:` additionally skips drafts, forks and
-# bots (Dependabot PRs are covered by CI and the action refuses bot authors).
+# elevated credentials. The job `if:` additionally skips drafts, forks and every
+# bot actor, not just Dependabot: the action's human-actor check throws for an
+# unlisted bot (Renovate, github-actions[bot] and so on), and a job that is
+# skipped is cleaner than a failed "Claude review" check.
 
 on:
   pull_request:
@@ -37,7 +39,8 @@ jobs:
     if: >-
       github.event.pull_request.draft == false &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.actor != 'dependabot[bot]' &&
+      endsWith(github.actor, '[bot]') == false &&
+      endsWith(github.event.pull_request.user.login, '[bot]') == false &&
       vars.CLAUDE_REVIEW_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
