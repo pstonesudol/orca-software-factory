@@ -41,10 +41,10 @@ The template targets **macOS and GitHub only**. Keep Orca desktop open and the M
 
 These are the default label names. Most can be changed in `intake-policy.json` under `linear.requiredLabels`, `linear.excludedLabels`, `ideas.labels.*`, `merge.approval.ticketLabels`, `merge.approval.awaitingLabel` and `merge.approval.approvedLabel`. `linear.requiredLabels` is informational only: no runtime script reads it. These names are hardcoded in scripts and must stay as they are unless those scripts are edited too:
 
-- `agent-ready`: `prechecks/precheck-intake.sh:43`, `bin/idea-list.sh:15,22`, `bin/idea-split.sh:17`, `bin/idea-project-prepare.sh:23`
-- `needs-human`: `bin/merge.sh:93`, `bin/idea-list.sh:15,22,27`, `bin/idea-split.sh:14,23`, `bin/idea-project-prepare.sh:23,37`, `bin/idea-project-verify.sh:63`, `bin/recover.sh:20`, `bin/watchdog.sh:13`, `bin/approvals.sh:18`
-- `security`: `bin/merge.sh:93`
-- `idea`, `spec-ready`, `approve-split`: `bin/event-guard.sh:26`
+- `agent-ready`: `prechecks/precheck-intake.sh`, `bin/idea-list.sh`, `bin/idea-split.sh`, `bin/idea-project-prepare.sh`
+- `needs-human`: `bin/merge.sh`, `bin/idea-list.sh`, `bin/idea-split.sh`, `bin/idea-project-prepare.sh`, `bin/idea-project-verify.sh`, `bin/recover.sh`, `bin/watchdog.sh`, `bin/approvals.sh`
+- `security`: `bin/merge.sh`
+- `idea`, `spec-ready`, `approve-split`: `bin/event-guard.sh`
 
 ### Linear labels, on tickets
 
