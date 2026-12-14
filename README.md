@@ -4,9 +4,12 @@
 
 Turn a Linear ticket into a reviewed GitHub pull request on your Mac. [Orca](https://github.com/stablyai/orca) bots coordinate OpenCode workers in a separate git worktree for each ticket. You decide when to release the work and when to merge it.
 
-![Illustrative run of ENG-1 from Todo through build and review to owner approval and squash merge.](docs/assets/run-trace.gif)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ticket-journey.dark.svg">
+  <img alt="An example ticket, ENG-1 in acme/storefront, moving through release, plan, build, QA, code review, pull request, owner approval by merge-approved label and squash merge." src="docs/assets/ticket-journey.light.svg" width="420">
+</picture>
 
-[Static view: awaiting approval](docs/assets/run-trace-poster.png)
+[Static view: a ticket's journey](docs/assets/ticket-journey.poster.png)
 
 <details>
 <summary>Read the run step by step</summary>
