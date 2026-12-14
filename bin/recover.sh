@@ -24,7 +24,7 @@ reset_claim() { # KEY REASON [needs-human]
   log "$K" recover "reset: $2"
 }
 for K in $("$SF/bin/claimctl.sh" active); do
-  F="$CLAIMS/$K/state.json"; STAGE=$(jq -r .stage "$F"); D=$(jq -r '.dispatchId // empty' "$F"); A=$(jq -r '.attempts // 0' "$F")
+  F="$(claim_dir "$K")/state.json"; STAGE=$(jq -r .stage "$F"); D=$(jq -r '.dispatchId // empty' "$F"); A=$(jq -r '.attempts // 0' "$F")
   SINCE=$(jq -r '.heartbeatAt // .stageStartedAt // .updatedAt // .startedAt' "$F"); AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
   if [ "$STAGE" = "awaiting-approval" ]; then echo "skip $K: awaiting owner merge approval (bin/approvals.sh handles it)"; continue; fi
   if live "$D"; then echo "skip $K: worker $D alive in stage $STAGE"; continue; fi
@@ -36,8 +36,8 @@ for K in $("$SF/bin/claimctl.sh" active); do
      ROLE=$(role_of $STAGE); M=$(jq -r --arg r "$ROLE" '.models[$r][0]' "$POL"); NS=$(stage_of_role $STAGE); W=$(worktree_of "$K")
      if [ $DRY = 1 ]; then echo "WOULD resume $K: relaunch stage $NS with $M (worktree ${W:-none, would create})"; continue; fi
      if [ -z "$W" ]; then
-       git -C "<path-to-checkout>" fetch -q origin main
-       orca worktree create --repo name:<repo> --name "$(echo $K | tr A-Z a-z)-recovered" --base-branch origin/main --branch "factory/$K" --setup skip --json >/dev/null 2>&1
+       git -C "$CHECKOUT" fetch -q origin "$BASE_BRANCH"
+       orca worktree create --repo "name:$REPO_NAME" --name "$(echo $K | tr A-Z a-z)-recovered" --base-branch "origin/$BASE_BRANCH" --branch "factory/$K" --setup skip --json >/dev/null 2>&1
        W=$(worktree_of "$K"); [ -n "$W" ] || { reset_claim "$K" "worktree missing and could not be created"; continue; }
      fi
      jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"

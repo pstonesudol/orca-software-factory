@@ -15,6 +15,6 @@ retry orca linear comment add "$K" --body-file "$SB" >/dev/null 2>&1 || retry or
 retry orca linear comment add "$K" --body-file "$PB" >/dev/null 2>&1 || retry orca linear comment add "$K" --body "$(cat "$PB")" >/dev/null || exit 1
 retry orca linear label add "$K" --label "$SR" >/dev/null 2>&1
 retry orca linear label remove "$K" --label "$IDEA" >/dev/null 2>&1
-[ -f "$CLAIMS/$K/state.json" ] && "$SF/bin/claimctl.sh" release "$K" done
+[ -f "$(claim_dir "$K")/state.json" ] && "$SF/bin/claimctl.sh" release "$K" done
 log "$K" idea-post "spec and proposed split posted; label $IDEA swapped for $SR; claim released"
 echo "posted $K"

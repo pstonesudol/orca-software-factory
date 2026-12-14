@@ -3,10 +3,12 @@
 # Idea claims never use an implementation concurrency slot (claimctl.sh active ignores kind idea) but the watchdog covers them.
 . "$(dirname "$0")/lib.sh"
 K=$1
-if [ -d "$CLAIMS/$K" ] && [ "$(jq -r .stage "$CLAIMS/$K/state.json" 2>/dev/null)" != "released" ] && [ "$(jq -r .stage "$CLAIMS/$K/state.json" 2>/dev/null)" != "done" ]; then echo "$K already claimed"; exit 1; fi
-rm -rf "$CLAIMS/$K"; mkdir "$CLAIMS/$K" || { echo "$K already claimed"; exit 1; }
+[[ "$K" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] || exit 2
+D=$(claim_dir "$K")
+if [ -d "$D" ] && [ "$(jq -r .stage "$D/state.json" 2>/dev/null)" != "released" ] && [ "$(jq -r .stage "$D/state.json" 2>/dev/null)" != "done" ]; then echo "$K already claimed"; exit 1; fi
+rm -rf "$D"; mkdir "$D" || { echo "$K already claimed"; exit 1; }
 N=$(date -u +%FT%TZ)
-jq -n --arg k "$K" --arg n "$N" '{issue:$k,kind:"idea",owner:"factory-lead",startedAt:$n,attempts:0,stage:"idea-design",stageStartedAt:$n,updatedAt:$n}' > "$CLAIMS/$K/state.json"
+jq -n --arg k "$K" --arg n "$N" '{issue:$k,kind:"idea",owner:"factory-lead",startedAt:$n,attempts:0,stage:"idea-design",stageStartedAt:$n,updatedAt:$n}' > "$D/state.json"
 retry orca linear comment add "$K" --body "Claimed by Software Factory (idea lane). I will post a spec and a proposed split here. I will not write code, open pull requests or create branches. Authored by AI" >/dev/null 2>&1
 log "$K" idea-claim "claimed by the idea sweep"
 echo "claimed $K"

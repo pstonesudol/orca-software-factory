@@ -1,25 +1,36 @@
 #!/bin/bash
-# claimctl.sh set-stage KEY STAGE [DISPATCH_ID] | heartbeat KEY | set-field KEY NAME VALUE | release KEY STAGE | active | show KEY
+# claimctl.sh claim KEY | set-stage KEY STAGE [DISPATCH_ID] | heartbeat KEY | set-field KEY NAME VALUE | release KEY STAGE | active | show KEY
 . "$(dirname "$0")/lib.sh"
 cmd=$1; K=$2
+if [ "$cmd" != active ] && ! [[ "$K" =~ ^[A-Za-z0-9]+-[0-9]+$ ]]; then echo "invalid issue key" >&2; exit 2; fi
 case $cmd in
+ claim)
+  D=$(claim_dir "$K")
+  mkdir "$D" || exit 1
+  jq -n --arg k "$K" --arg r "$REPO_GH" --arg n "$(date -u +%FT%TZ)" \
+    '{issue:$k,repo:$r,owner:"factory-lead",startedAt:$n,attempts:0,stage:"claimed",stageStartedAt:$n}' > "$D/state.json";;
  set-stage)
-  F="$CLAIMS/$K/state.json"; [ -f "$F" ] || { echo "no claim $K" >&2; exit 1; }
+  F="$(claim_dir "$K")/state.json"; [ -f "$F" ] || { echo "no claim $K" >&2; exit 1; }
   jq --arg s "$3" --arg d "${4:-}" --arg n "$(date -u +%FT%TZ)" \
     '.stage=$s | .stageStartedAt=$n | .updatedAt=$n | (if $d!="" then .dispatchId=$d else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  release)
-  F="$CLAIMS/$K/state.json"
+  F="$(claim_dir "$K")/state.json"
   jq --arg s "$3" --arg n "$(date -u +%FT%TZ)" '.stage=$s | .updatedAt=$n | .releasedAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  active) # active [impl|idea|all]  default impl: implementation claims only (these use the concurrency slots)
-  for d in "$CLAIMS"/*/; do k=$(basename "$d"); s=$(jq -r .stage "$d/state.json" 2>/dev/null); kd=$(jq -r '.kind // "impl"' "$d/state.json" 2>/dev/null)
+  for f in "$CLAIMS"/*/state.json "$CLAIM_ROOT"/*/state.json; do
+    [ -f "$f" ] || continue
+    d=${f%/*}; k=${d##*/}
+    [ "$d" = "$(claim_dir "$k")" ] || continue
+    s=$(jq -r .stage "$d/state.json" 2>/dev/null); kd=$(jq -r '.kind // "impl"' "$d/state.json" 2>/dev/null)
     case "$s" in done|released|"") continue;; esac
     case "${K:-impl}" in all) echo "$k";; idea) [ "$kd" = idea ] && echo "$k";; *) [ "$kd" != idea ] && echo "$k";; esac
-  done;;
+  done
+  exit 0;;
  heartbeat)
-  F="$CLAIMS/$K/state.json"
+  F="$(claim_dir "$K")/state.json"
   jq --arg n "$(date -u +%FT%TZ)" '.heartbeatAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  set-field)
-  F="$CLAIMS/$K/state.json"
+  F="$(claim_dir "$K")/state.json"
   jq --arg k "$3" --arg v "$4" '.[$k]=($v|if .=="true" then true elif .=="false" then false else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
- show) cat "$CLAIMS/$K/state.json";;
+ show) cat "$(claim_dir "$K")/state.json";;
 esac

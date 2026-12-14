@@ -4,26 +4,73 @@ SF="$HOME/.orca/software-factory"
 POL="${FACTORY_POLICY:-$SF/intake-policy.json}"
 # gh and orca run through shims that rewrite em dashes and en dashes in posted text (comments, PRs, tickets, bot messages).
 case ":$PATH:" in *":$SF/shim:"*) ;; *) export PATH="$SF/shim:$PATH";; esac
-CLAIMS="$SF/state/claims"
+CLAIM_ROOT="$SF/state/claims"
 LOCKS="$SF/state/locks"
 TMP="$SF/tmp"
-# Test hooks (never set in production): FACTORY_REPO_GH, FACTORY_CHECKS_RE, FACTORY_ALLOW_NO_CHECKS, DRY_MERGE, FACTORY_POLICY.
-REPO_GH="${FACTORY_REPO_GH:-$(jq -r '.repositories["<Project Name>"].github' "$POL")}"
-CHECKS_RE="${FACTORY_CHECKS_RE:-<CHECKS_RE>}"
-# State an issue returns to when a claim is reset or released (first eligible state, Todo).
-RESET_STATE="$(jq -r '.linear.eligibleStates[0] // "Todo"' "$POL")"
-mkdir -p "$CLAIMS" "$LOCKS" "$TMP" "$SF/logs"
-
+mkdir -p "$LOCKS" "$TMP" "$SF/logs"
 log() { # log ISSUE STAGE RESULT
-  jq -nc --arg t "$(date -u +%FT%TZ)" --arg i "$1" --arg s "$2" --arg r "$3" \
-    '{time:$t,issue:(if $i=="" then null else $i end),stage:$s,result:$r}' >> "$SF/logs/factory.jsonl"
+  jq -nc --arg t "$(date -u +%FT%TZ)" --arg i "$1" --arg s "$2" --arg r "$3" --arg p "${FACTORY_PROJECT:-}" \
+    '{time:$t,project:$p,issue:(if $i=="" then null else $i end),stage:$s,result:$r}' >> "$SF/logs/factory.jsonl"
 }
 now_epoch() { date -u +%s; }
 iso_to_epoch() { date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$1" +%s 2>/dev/null; }
 policy() { jq -r "$1" "$POL"; }
+lock_dir() {
+  if [[ "$1" =~ ^pr-[0-9]+$ ]]; then
+    printf '%s/pr-%s-%s\n' "$LOCKS" "$PROJECT_SLUG" "${1#pr-}"
+  else
+    printf '%s/%s\n' "$LOCKS" "$1"
+  fi
+}
+
+. "$(dirname "${BASH_SOURCE[0]}")/projects.sh" || exit 2
+case "${0##*/}" in
+  lock.sh) [[ "${2:-}" =~ ^pr-[0-9]+$ ]] || return 0;; # Global locks need no project.
+  approvals.sh|recover.sh|watchdog.sh|idea-list.sh) sweep_projects "$@";;
+  claimctl.sh) [ "${1:-}" != active ] || sweep_projects "$@";;
+esac
+if [ -z "${FACTORY_PROJECT:-}" ]; then
+  FACTORY_PROJECT=$(jq -r '.repositories | select(length==1) | keys[0]' "$POL")
+fi
+export FACTORY_PROJECT
+if ! jq -e --arg p "$FACTORY_PROJECT" '
+  ($p|length>0 and (test("[[:cntrl:]]")|not)) and
+  (.repositories[$p]|type=="object") and
+  (.linear.excludedProjects // [] | index($p)==null)' "$POL" >/dev/null; then
+  echo "Set FACTORY_PROJECT to an eligible Linear project name in the policy" >&2
+  exit 2
+fi
+# Test hooks (never set in production): FACTORY_REPO_GH, FACTORY_CHECKS_RE, FACTORY_ALLOW_NO_CHECKS, DRY_MERGE, FACTORY_POLICY.
+REPO_GH="${FACTORY_REPO_GH:-$(repo_value '.github')}"
+REPO_NAME=${REPO_GH##*/}
+CHECKS_RE="${FACTORY_CHECKS_RE:-$(repo_value '.checksRe // empty')}"
+REQUIRED_COUNT=$(repo_value '.requiredCheckCount // $policy.merge.requiredCheckCount // 2')
+BASE_BRANCH=$(repo_value '.baseBranch')
+CHECKOUT=$(repo_value '.path')
+CHECKOUT="${CHECKOUT/#\~/$HOME}"
+TEAM=$(repo_value '.team // $policy.linear.teams[0]')
+PROJECT_SLUG=$(repo_value '.slug // (.github | split("/")[-1] | ascii_downcase)')
+[[ "$PROJECT_SLUG" =~ ^[a-z0-9_][a-z0-9_.-]*$ ]] || { echo "Invalid project slug" >&2; exit 2; }
+CLAIMS="$CLAIM_ROOT/$PROJECT_SLUG"
+
+# A pre-upgrade claim belongs to its recorded repo, or to the original
+# project if it predates the repo field. Never copy or count it twice.
+claim_dir() {
+  local old="$CLAIM_ROOT/$1" new="$CLAIMS/$1" owner
+  if [ ! -d "$new" ] && [ -f "$old/state.json" ]; then
+    owner=$(jq -r '.repo // empty' "$old/state.json")
+    if [ "$owner" = "$REPO_GH" ] || { [ -z "$owner" ] && [ "$FACTORY_PROJECT" = "$(policy '.linear.projects[0]')" ]; }; then
+      printf '%s\n' "$old"; return
+    fi
+  fi
+  printf '%s\n' "$new"
+}
+# State an issue returns to when a claim is reset or released (first eligible state, Todo).
+RESET_STATE="$(jq -r '.linear.eligibleStates[0] // "Todo"' "$POL")"
+mkdir -p "$CLAIMS" || exit 2
 # Retry a command a few times, for transient GitHub or Linear network errors.
 retry() { local n=0; until "$@"; do n=$((n+1)); [ $n -ge 4 ] && return 1; sleep 5; done; }
-worktree_of() { ls -d "$HOME"/orca/workspaces/<repo>/"$(echo "$1" | tr A-Z a-z)"-* 2>/dev/null | head -1; }
+worktree_of() { ls -d "$HOME"/orca/workspaces/"$REPO_NAME"/"$(echo "$1" | tr A-Z a-z)"-* 2>/dev/null | head -1; }
 
 # Merge mode for one ticket: policy merge.mode (auto or onApproval, default auto), overridden per ticket by the Linear
 # labels merge.approval.ticketLabels.forceApproval (wins on conflict) and .forceAuto. If the labels cannot be read, fail safe to onApproval.
@@ -35,7 +82,7 @@ effective_mode() { # KEY
   labels=$(echo "$out" | jq -r '[.result.issue.labels[].name]|join(",")')
   case ",$labels," in *",$fa,"*) echo onApproval; return;; esac
   case ",$labels," in *",$fo,"*) echo auto; return;; esac
-  jq -r '.merge.mode // "auto"' "$POL"
+  repo_value '.mergeMode // $policy.merge.mode // "auto"'
 }
 ensure_label() { # REPO NAME COLOR DESCRIPTION
   gh label list -R "$1" --limit 200 --json name --jq '.[].name' 2>/dev/null | grep -qx "$2" || gh label create "$2" -R "$1" --color "$3" --description "$4" >/dev/null 2>&1

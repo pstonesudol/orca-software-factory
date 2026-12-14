@@ -7,7 +7,7 @@
 DRY=0; [ "$1" = "--dry" ] && DRY=1
 FOUND=0
 for K in $("$SF/bin/claimctl.sh" active); do
-  F="$CLAIMS/$K/state.json"; [ "$(jq -r .stage "$F")" = "awaiting-approval" ] || continue
+  F="$(claim_dir "$K")/state.json"; [ "$(jq -r .stage "$F")" = "awaiting-approval" ] || continue
   FOUND=1; PR=$(jq -r '.prNumber // empty' "$F"); SUBJ=$(jq -r '.mergeSubject // empty' "$F"); SINCE=$(jq -r '.awaitingSince // "?"' "$F")
   [ -n "$PR" ] || { echo "$K: no prNumber on the claim"; continue; }
   CR=$(jq -r '.repo // empty' "$F"); if [ -n "$CR" ] && [ "$CR" != "$REPO_GH" ]; then echo "skip $K: claim is for repo $CR, not $REPO_GH"; continue; fi
@@ -19,6 +19,10 @@ for K in $("$SF/bin/claimctl.sh" active); do
        retry orca linear comment add "$K" --body "Factory: PR $PR was closed without merging while waiting for approval. The claim is released. Authored by AI" >/dev/null 2>&1
        retry orca linear status set "$K" --to "$RESET_STATE" >/dev/null 2>&1; "$SF/bin/claimctl.sh" release "$K" released; log "$K" approvals "PR $PR closed, released"; fi; continue;;
   esac
+  if ! jq -e '.merge.allowBotMerge==true' "$POL" >/dev/null; then
+    echo "waiting for manual merge $K PR $PR since $SINCE"
+    continue
+  fi
   if HOW=$("$SF/bin/approval.sh" "$K" "$PR"); then
     if [ $DRY = 1 ]; then echo "WOULD merge $K PR $PR: approved via $HOW"; continue; fi
     echo "approved $K PR $PR via $HOW"; log "$K" approvals "approval signal ($HOW) on PR $PR, merging"

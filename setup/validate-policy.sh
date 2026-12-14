@@ -33,6 +33,21 @@ chk FAIL "every repository has github as owner/repo" '.repositories|(type=="obje
 chk WARN "repository github is not a placeholder" '.repositories|all(.[]; .github|('"$PH"'|not))'
 chk FAIL "every repository has a path and a baseBranch" '.repositories|all(.[]; (.path|(type=="string" and length>0)) and (.baseBranch|(type=="string" and length>0)))'
 chk WARN "repository path is not a placeholder" '.repositories|all(.[]; .path|('"$PH"'|not) and (contains("<")|not))'
+chk FAIL "repository projects match linear.projects" '(.repositories|keys)==(.linear.projects|sort)'
+chk FAIL "project names have no control characters" '.repositories|keys|all(.[]; test("[[:cntrl:]]")|not)'
+chk FAIL "unique repository slugs and GitHub names" '
+  [.repositories[] | .slug // (.github|split("/")[-1]|ascii_downcase)] as $s |
+  ($s|all(.[]; test("^[a-z0-9_][a-z0-9_.-]*$"))) and ($s|unique|length)==($s|length)
+  and ([.repositories[].github | ascii_downcase]|unique|length)==($s|length)'
+while IFS= read -r project; do
+  prefix=". as \$root | .repositories[$project] | "
+  chk FAIL "$project: valid team" "$prefix"'(.team // $root.linear.teams[0]) as $t | ($t|test("^[A-Za-z0-9]+$")) and ($root.linear.teams|index($t)!=null)'
+  chk FAIL "$project: checksRe is a non-empty regex" "$prefix"'.checksRe as $re | ($re|type=="string" and length>0 and (startswith("<")|not)) and (""|test($re)|type=="boolean")'
+  chk FAIL "$project: requiredCheckCount is a positive integer" "$prefix"'.requiredCheckCount | type=="number" and .>=1 and .==floor'
+  chk FAIL "$project: optional mergeMode is auto or onApproval" "$prefix"'(has("mergeMode")|not) or .mergeMode=="auto" or .mergeMode=="onApproval"'
+  chk FAIL "$project: optional testCommands is a list of strings" "$prefix"'(has("testCommands")|not) or (.testCommands|type=="array" and all(.[]; type=="string" and length>0))'
+  chk FAIL "$project: optional prTitleRule is a string" "$prefix"'(has("prTitleRule")|not) or (.prTitleRule|type=="string" and length>0)'
+done < <(jq -c '.repositories|keys_unsorted[]' "$P" 2>/dev/null)
 chk FAIL "merge.mode is auto or onApproval" '.merge.mode|(.=="auto" or .=="onApproval")'
 chk FAIL "merge.allowBotMerge is true or false" '.merge.allowBotMerge|type=="boolean"'
 chk FAIL "merge.method is squash (the only supported method)" '.merge.method=="squash"'
@@ -40,6 +55,7 @@ chk FAIL "merge.requiredCheckCount is a whole number of at least 1" '.merge.requ
 chk FAIL "merge.requires is a non-empty list" '.merge.requires|(type=="array" and length>0)'
 chk WARN "safe default: bots do not merge (merge.allowBotMerge false)" '.merge.allowBotMerge==false'
 chk WARN "safe default: merge.mode is onApproval" '.merge.mode=="onApproval"'
+chk WARN "no repository overrides approval with auto" '.repositories|all(.[]; .mergeMode!="auto")'
 chk WARN "if bots may merge, merge.approvedByUser holds a date, not a placeholder" '(.merge.allowBotMerge|not) or (.merge.approvedByUser|('"$PH"'|not))'
 chk FAIL "limits are whole numbers of at least 1" '[.limits.maxConcurrentImplementations,.limits.maxRemediationAttempts,.limits.stageTimeoutMinutes]|all(.[]; type=="number" and .>=1 and .==floor)'
 chk WARN "start small: limits.maxConcurrentImplementations is 2 or less while you test" '.limits.maxConcurrentImplementations<=2'

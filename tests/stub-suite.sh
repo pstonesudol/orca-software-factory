@@ -90,4 +90,18 @@ ok "policy missing: exit 2" "[ $rc = 2 ] && grep -q 'policy file not readable' '
 jq . "$T/policy.orig" >/dev/null; cp "$T/policy.orig" "$POL"; env PRECHECK_EXTRA_PATH= PATH="$T/nojq" STUB_GH=zero /bin/bash "$HP" </dev/null >"$T/h8" 2>&1; rc=$?
 ok "jq not on PATH: exit 2 with a message" "[ $rc = 2 ] && grep -q 'jq not found' '$T/h8'"
 
+echo "--- add-repo"
+add() { base env PROJECT_NAME="Other App" GITHUB_REPO=acme/other TEAM=OPS CHECKS_RE='^test\.unit$' "$@" "$D/setup/init.sh" add-repo; }
+S0=$(snap)
+base env PROJECT_NAME="Other App" GITHUB_REPO=acme/other "$D/setup/init.sh" add-repo --dry-run >"$T/plan"; rc=$?
+ok "add-repo dry run leaves the install alone" "[ $rc = 0 ] && grep -q 'Nothing written' '$T/plan' && [ \"\$(snap)\" = '$S0' ]"
+add CHECKS_RE="gh""p_$A" >"$T/refuse" 2>&1; rc=$?
+ok "add-repo rejects secrets before writing" "[ $rc = 1 ] && grep -q 'looks like a secret' '$T/refuse' && cmp '$POL' '$T/policy.orig'"
+add PROJECT_SLUG=test-app >"$T/refuse" 2>&1; rc=$?
+ok "duplicate slug refused" "[ $rc = 1 ] && cmp '$POL' '$T/policy.orig'"
+add >"$T/add"; rc=$?
+ok "add-repo preserves first block and regex, adds team" "[ $rc = 0 ] && jq -e --slurpfile old '$T/policy.orig' '.repositories[\"Test App\"]==\$old[0].repositories[\"Test App\"] and .repositories[\"Other App\"].checksRe==\"^test\\\\.unit$\" and .linear.teams==[\"ENG\",\"OPS\"]' '$POL' >/dev/null"
+cp "$POL" "$T/both"
+add >"$T/refuse" 2>&1; rc=$?
+ok "duplicate project refused" "[ $rc = 1 ] && cmp '$POL' '$T/both'"
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

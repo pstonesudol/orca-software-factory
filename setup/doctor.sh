@@ -28,7 +28,7 @@ command -v jq >/dev/null 2>&1 || { echo "doctor: jq is required for the rest. St
 
 echo "== 2. Install files in $SF"
 if [ ! -d "$SF" ]; then bad "install folder does not exist"; hint "run setup/init.sh first"; echo "RESULT: $pass passed, $warn warnings, $fail failed"; exit 1; fi
-for f in bin/lib.sh bin/merge.sh bin/claimctl.sh bin/run.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh precheck-intake.sh precheck-health.sh precheck-ideas.sh PLAYBOOK.md intake-policy.json; do
+for f in bin/lib.sh bin/projects.sh bin/merge.sh bin/claimctl.sh bin/run.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh precheck-intake.sh precheck-health.sh precheck-ideas.sh PLAYBOOK.md intake-policy.json; do
   [ -f "$SF/$f" ] && ok "$f exists" || bad "$f is missing"
 done
 nx=0; for f in "$SF"/bin/*.sh "$SF"/precheck-*.sh; do [ -x "$f" ] || { nx=$((nx+1)); bad "not executable: ${f#$SF/}"; hint "chmod +x $f"; }; done
@@ -49,12 +49,14 @@ else wrn "setup/validate-policy.sh not found next to doctor.sh; skipping the pol
 if jq -e . "$P" >/dev/null 2>&1; then
   ENABLED=$(jq -r .enabled "$P"); [ "$ENABLED" = "true" ] && wrn "the factory is ENABLED (master switch on)" || ok "the master switch is off (enabled false)"
   [ "$(jq -r .merge.allowBotMerge "$P")" = "false" ] && ok "bots cannot merge (allowBotMerge false)" || wrn "bots MAY merge (allowBotMerge true); make sure that is intended"
-  PROJ=$(jq -r '.linear.projects[0] // empty' "$P"); TEAM=$(jq -r '.linear.teams[0] // empty' "$P")
-  REPO=$(jq -r --arg p "$PROJ" '.repositories[$p].github // empty' "$P"); CO=$(jq -r --arg p "$PROJ" '.repositories[$p].path // empty' "$P"); BASE=$(jq -r --arg p "$PROJ" '.repositories[$p].baseBranch // empty' "$P")
-  CO="${CO/#\~/$HOME}"; REQN=$(jq -r '.merge.requiredCheckCount // 2' "$P")
-  CRE=$(sed -n 's/^CHECKS_RE="\${FACTORY_CHECKS_RE:-\(.*\)}"$/\1/p' "$SF/bin/lib.sh" | head -1)
 fi
-
+while IFS= read -r PROJ; do
+  echo "== Project: $PROJ"
+  field() { jq -r --arg p "$PROJ" ". as \$policy | .repositories[\$p] | $1" "$P"; }
+  TEAM=$(field '.team // $policy.linear.teams[0]')
+  REPO=$(field '.github // empty'); CO=$(field '.path // empty'); BASE=$(field '.baseBranch // empty')
+  CO="${CO/#\~/$HOME}"; REQN=$(field '.requiredCheckCount // $policy.merge.requiredCheckCount // 2')
+  CRE=$(field '.checksRe // empty')
 echo "== 4. Local checkout"
 if [ -n "${CO:-}" ]; then
   [ -d "$CO" ] && ok "checkout folder exists: $CO" || bad "checkout folder not found: $CO"
@@ -81,10 +83,10 @@ if [ -n "${REPO:-}" ]; then
   if [ -n "$NUMS" ]; then
     NAMES=""; for n in $NUMS; do C=$(ro_gh pr checks "$n" --repo "$REPO" --json name --jq '.[].name' 2>/dev/null); [ -n "$C" ] && { NAMES="$C"; break; }; done
     if [ -n "$NAMES" ]; then
-      M=$(echo "$NAMES" | grep -Ec "${CRE:-.}"); ALLN=$(echo "$NAMES" | wc -l | tr -d ' ')
+      M=$(echo "$NAMES" | jq -Rn --arg re "$CRE" '[inputs|select(test($re))]|length'); ALLN=$(echo "$NAMES" | wc -l | tr -d ' ')
       ok "found $ALLN CI checks on a recent PR; CHECKS_RE (${CRE:-?}) matches $M of them"
-      [ "$M" -ge "$REQN" ] && ok "at least merge.requiredCheckCount ($REQN) checks match" || bad "only $M checks match but merge.requiredCheckCount is $REQN"; [ "$M" -ge "$REQN" ] || hint "check names seen: $(echo "$NAMES" | tr '\n' ';')"
-      [ "$M" -lt "$ALLN" ] && hint "not matched (fine if optional): $(echo "$NAMES" | grep -Ev "${CRE:-.}" | tr '\n' ';')"
+      [ "$M" -ge "$REQN" ] && ok "at least requiredCheckCount ($REQN) checks match" || bad "only $M checks match but requiredCheckCount is $REQN"; [ "$M" -ge "$REQN" ] || hint "check names seen: $(echo "$NAMES" | tr '\n' ';')"
+      [ "$M" -lt "$ALLN" ] && hint "not matched (fine if optional): $(echo "$NAMES" | jq -Rr --arg re "$CRE" 'select(test($re)|not)' | tr '\n' ';')"
     else wrn "no CI checks found on the last 5 PRs, so CHECKS_RE could not be checked"; fi
   else wrn "no PRs found yet, so CHECKS_RE could not be checked against real check names"; fi
 fi
@@ -108,6 +110,9 @@ fi
 echo "== 7. Orca"
 RL=$(ro_orca repo list 2>/dev/null)
 if [ -n "$RL" ]; then echo "$RL" | grep -qF "$CO" && ok "the checkout is a registered Orca repo" || wrn "the checkout is not in 'orca repo list'; add it in Orca so worktrees can be created"; else wrn "could not read 'orca repo list'"; fi
+fi
+done < <(jq -r '.repositories|keys_unsorted[]' "$P" 2>/dev/null)
+if [ $OFFLINE = 0 ]; then
 BL=$(ro_orca bot list 2>/dev/null)
 if [ -n "$BL" ]; then
   miss=""; for b in "Factory Lead" "Architect" "Spec Validator" "Developer" "QA Validator" "PR Maintenance" "Code Reviewer" "Lightweight Triage" "Complex Escalation"; do echo "$BL" | grep -qE "^\"?bot:$b\"? \(" || miss="$miss [$b]"; done
