@@ -1,0 +1,31 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tests:
+    name: tests
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Syntax check every script
+        run: |
+          set -e
+          for f in setup/*.sh tests/*.sh prechecks/*.sh bin/*.sh shim/*; do bash -n "$f"; done
+      - name: Stub suite
+        run: bash tests/stub-suite.sh
+      - name: Doctor suite
+        run: bash tests/doctor-suite.sh
+      - name: Merge suite
+        run: bash tests/merge-suite.sh
+      - name: Two-repo suite
+        run: bash tests/two-repo-suite.sh
