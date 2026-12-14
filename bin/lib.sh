@@ -105,3 +105,45 @@ ensure_label() { # REPO NAME COLOR DESCRIPTION
 approval_label() { jq -r '.merge.approval.approvedLabel // "merge-approved"' "$POL"; }
 awaiting_label() { jq -r '.merge.approval.awaitingLabel // "awaiting-merge-approval"' "$POL"; }
 approval_cmd() { jq -r '.merge.approval.command // "/merge"' "$POL"; }
+
+# Single source of the implementation pipeline order. Only triage and spec are skippable;
+# architect, dev, qa, review and fix are protected and can never be skipped.
+STAGES=(triage architect spec dev qa review fix)
+# Effective skip list for the current project: its own stages.skip when present, otherwise
+# the global stages.skip, defaulting to none. Any name other than triage or spec is dropped
+# and logged, so a hand-edited policy cannot skip a protected stage.
+skip_list() {
+  local raw name
+  if jq -e --arg p "$REPOSITORY_KEY" '(.repositories[$p].stages // {})|has("skip")' "$POL" >/dev/null 2>&1; then
+    raw=$(jq -r --arg p "$REPOSITORY_KEY" '.repositories[$p].stages.skip[]?' "$POL")
+  else
+    raw=$(jq -r '.stages.skip[]?' "$POL")
+  fi
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    case "$name" in
+      triage|spec) echo "$name";;
+      *) log "" skip "ignored skip name: $name";;
+    esac
+  done <<< "$raw"
+}
+# The first STAGES entry that is not skipped.
+first_stage() {
+  local skip stage
+  skip=$(skip_list)
+  for stage in "${STAGES[@]}"; do
+    grep -qx "$stage" <<< "$skip" || { echo "$stage"; return; }
+  done
+}
+# The STAGES entry after CUR, skipping any name in the effective skip list. Empty after fix.
+next_stage() {
+  local cur=$1 skip stage after=0
+  skip=$(skip_list)
+  for stage in "${STAGES[@]}"; do
+    if [ "$after" = 1 ]; then
+      grep -qx "$stage" <<< "$skip" || { echo "$stage"; return; }
+    elif [ "$stage" = "$cur" ]; then
+      after=1
+    fi
+  done
+}
