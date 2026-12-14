@@ -81,6 +81,17 @@ The Complex Escalation bot has one narrow permission, in its own `SOUL.md` (`~/.
 | onApproval | `merge.mode` onApproval, `allowBotMerge` true | Stop at a green, reviewed PR (claim stage `awaiting-approval`). Merge only after the owner adds the PR label `merge-approved` or comments exactly `/merge`. Per ticket, the Linear label `merge-approval-required` forces this and `auto-merge-ok` forces auto. |
 | bots never merge | `allowBotMerge` false | The bots open and maintain the PR and report it ready. A human merges. This is the default and needs no carve-out. |
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/merge-approval.dark.svg">
+  <img alt="The PR is green, reviewed and waiting. The owner approves it. The factory updates the branch and checks CI, review and diff again, then either squash merges or, if the diff changed, asks for approval again." src="assets/merge-approval.light.svg" width="420">
+</picture>
+
+[Static view: what happens at merge approval](assets/merge-approval.still.svg)
+
+With `allowBotMerge` off, the factory never merges: `bin/merge.sh` checks the policy before every merge and stops at the ready-for-approval step instead.
+
+Rebuild it with `bash docs/assets/build-merge-approval.sh` (Node 20.11+, npm, jq; pins openflowkit 0.3.0). It regenerates the three SVGs from docs/assets/src/merge-approval.ofk.
+
 If your global agent instructions say agents must never merge, add a narrow carve-out for the first two choices. Wording used here:
 
 > Exception (approved by the owner on <date>): Software Factory. Bots run from ~/.orca/bots may merge a pull request in <github-owner>/<repo> only when ~/.orca/software-factory/intake-policy.json has merge.allowBotMerge true, the policy's enabled flag is true, and every condition in merge.requires holds. Squash merges only. When the policy sets merge.mode to onApproval, or the ticket carries the Linear label merge-approval-required (and not auto-merge-ok), a bot may merge only after the owner approves by adding the PR label merge-approved or by commenting exactly /merge on the PR. Auto-merge and bypassing branch protections remain forbidden. This exception applies to nothing else.
