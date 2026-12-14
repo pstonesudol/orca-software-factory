@@ -1,6 +1,6 @@
 %% ofk 1
 flowchart down
-title: Example ticket journey, ENG-1 in acme/storefront
+title: Example ENG-1 in acme/storefront
 
 Release [ellipse] -> Plan
 Plan -> Build

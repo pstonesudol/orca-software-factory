@@ -19,6 +19,8 @@ VERSION=0.3.0
 SPEC=src/ticket-journey.ofk
 BASE=ticket-journey
 MAX_BYTES=409600
+NARROW_COLUMN_PX=324
+MIN_TEXT_PX=11
 
 die() { printf 'build-ticket-journey: %s\n' "$1" >&2; exit 1; }
 
@@ -117,10 +119,28 @@ check_svg() {
   printf '  %s: %s bytes, no scripts, no external loads\n' "$f" "$bytes"
 }
 
+# GitHub's narrow phone layout leaves about a 324 px column at a 390 px viewport.
+check_readable() {
+  NARROW_COLUMN_PX="$NARROW_COLUMN_PX" MIN_TEXT_PX="$MIN_TEXT_PX" node -e '
+    const fs = require("fs");
+    const s = fs.readFileSync(process.argv[1], "utf8");
+    const vb = s.match(/viewBox="([^"]+)"/)[1].split(/\s+/).map(Number);
+    const fonts = [...s.matchAll(/font-size="([0-9.]+)"/g)].map((m) => Number(m[1]));
+    const smallest = Math.min(...fonts);
+    const px = smallest * Number(process.env.NARROW_COLUMN_PX) / vb[2];
+    if (!Number.isFinite(px) || px < Number(process.env.MIN_TEXT_PX)) {
+      console.error("too small: smallest text is " + px.toFixed(2) + " px at " + process.env.NARROW_COLUMN_PX + " px wide");
+      process.exit(1);
+    }
+    console.log("  " + process.argv[1] + ": smallest text " + px.toFixed(2) + " px at " + process.env.NARROW_COLUMN_PX + " px wide");
+  ' "$1" || die "$1 is not readable in a narrow column"
+}
+
 printf 'checking the generated SVGs\n'
-check_svg "$work/$BASE.light.svg"
-check_svg "$work/$BASE.dark.svg"
-check_svg "$work/$BASE.still.svg"
+for f in "$work/$BASE.light.svg" "$work/$BASE.dark.svg" "$work/$BASE.still.svg"; do
+  check_svg "$f"
+  check_readable "$f"
+done
 
 mv "$work/$BASE.light.svg" "$BASE.light.svg"
 mv "$work/$BASE.dark.svg" "$BASE.dark.svg"
