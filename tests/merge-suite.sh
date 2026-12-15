@@ -12,6 +12,7 @@ cat > "$T/stub/gh" <<'EOS'
 echo "gh $*" >> "$STUB_LOG"
 gh_head() { if [ -f "$STUB_HEAD_FILE" ]; then cat "$STUB_HEAD_FILE"; else echo abc123; fi; }
 gh_diff() { if [ "${1:-same}" = changed ]; then printf 'diff --git a c\n'; else printf 'diff --git a b\n'; fi; }
+gh_collide() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -%s,7 +%s,7 @@ %s\n context1\n context2\n context3\n-enabled = False\n+enabled = True\n context4\n context5\n context6\n' "$1" "$1" "$2"; }
 case "$*" in
   "pr merge"*) echo MERGE-CALLED >> "$STUB_LOG.merge"; exit 0;;
   "pr update-branch"*) echo "Updated branch"; if [ -n "$STUB_UPDATE_HEAD" ]; then echo "$STUB_UPDATE_HEAD" > "$STUB_HEAD_FILE"; fi; exit 0;;
@@ -26,8 +27,9 @@ case "$*" in
   *"--json headRefOid"*) gh_head; exit 0;;
   "api -H"*"compare/"*)
     c="${STUB_COMPARE:-same}"
+    if [ -n "$STUB_COMPARE_OLD" ] && [[ "$*" == *"...${STUB_REVIEW_HEAD:-abc123}"* ]]; then c="$STUB_COMPARE_OLD"; fi
     if [ -n "$STUB_UPDATE_HEAD" ] && [[ "$*" == *"...$STUB_UPDATE_HEAD"* ]]; then c="${STUB_COMPARE_NEW:-$c}"; fi
-    case "$c" in fail) exit 1;; empty) exit 0;; changed) gh_diff changed; exit 0;; *) gh_diff same; exit 0;; esac;;
+    case "$c" in fail) exit 1;; empty) exit 0;; changed) gh_diff changed; exit 0;; collide-a) gh_collide 1 'def one():'; exit 0;; collide-b) gh_collide 30 'def two():'; exit 0;; *) gh_diff same; exit 0;; esac;;
   "pr diff"*) gh_diff "${STUB_DIFF:-same}"; exit 0;;
   "api graphql"*) echo 0; exit 0;;
   "api repos/"*"/comments"*) case "$*" in *factory-review*) ;; *) exit 0;; esac; [ "$STUB_NOREVIEW" = 1 ] && exit 0; echo "<!-- factory-review:v1 head=${STUB_REVIEW_HEAD:-abc123} diff=$(gh_diff "${STUB_REVIEW_DIFF:-same}" | shasum -a 256 | cut -c1-16) verdict=${STUB_VERDICT:-APPROVED} -->"; exit 0;;
@@ -83,6 +85,7 @@ ST="$SF/state/claims/test-app/ENG-1/state.json"
 park() { echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST"; unset STUB_APPROVED; rm -f "$STUB_HEAD_FILE"; : > "$SF/logs/factory.jsonl"; rc=$(STUB_DIFF= STUB_COMPARE= run); }
 park
 ok "park records awaitingDiffSha and awaitingPatchId" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\" and (.awaitingDiffSha|length)==16 and (.awaitingPatchId|length)>0' '$ST' >/dev/null"
+ok "park records awaitingPatchShape" "jq -e '(.awaitingPatchShape|length)==16' '$ST' >/dev/null"
 export STUB_APPROVED=1
 rc=$(STUB_DIFF=changed STUB_COMPARE=same STUB_UPDATE_HEAD=def456 run)
 ok "case A: base-only update with a new head and changed diff keeps review and approval and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ]"
@@ -100,7 +103,7 @@ ok "case B: real code change voids approval, exit 5, no merge" "[ $rc = 5 ] && [
 park
 export STUB_APPROVED=1
 rc=$(STUB_DIFF=changed STUB_COMPARE=fail run)
-ok "case C: compare call fails, approval voided, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+ok "case C: transient compare failure keeps approval, exit 6, no merge" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q 'approval voided' '$T/out' && jq -e '.stage!=\"awaiting-approval\"' '$ST' >/dev/null && grep -q 'could not read the compare diff' '$T/out'"
 park
 export STUB_APPROVED=1
 rc=$(STUB_DIFF=changed STUB_COMPARE=empty run)
@@ -110,5 +113,24 @@ export STUB_APPROVED=1
 jq 'del(.awaitingPatchId)' "$ST" > "$T/p" && mv "$T/p" "$ST"
 rc=$(STUB_DIFF=changed STUB_COMPARE=same run)
 ok "case C: pre-change claim with no patch id, approval voided, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+# Old review head unreachable: compare of the old head fails, so the review is stale (needs human), not an API error retry.
+echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST"
+echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_APPROVED=1 STUB_DIFF=changed STUB_REVIEW_HEAD=abc123 STUB_COMPARE=same STUB_COMPARE_OLD=fail run)
+ok "case D: unreachable old review head is treated as a stale review (exit 2, not exit 6)" "[ $rc = 2 ] && ! grep -q 'api error' '$T/out' && grep -q 'no factory review comment' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+# Patch id collision: identical hunk text at a different line range has the same patch id but a different shape.
+echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST"
+echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_APPROVED=1 STUB_DIFF=changed STUB_REVIEW_HEAD=abc123 STUB_UPDATE_HEAD=def456 STUB_COMPARE_OLD=collide-a STUB_COMPARE_NEW=collide-b run)
+ok "case E: same patch id at a different hunk location does not carry a review over (exit 2, no merge)" "[ $rc = 2 ] && ! grep -q 'factory-review:v1 head=def456' '$STUB_LOG' && [ ! -e '$STUB_LOG.merge' ] && grep -q 'no factory review comment' '$T/out'"
+# Same collision on the approval re-check: new head already has a fresh factory review, but the owner approval was for the old hunk location.
+echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST"
+unset STUB_APPROVED; rm -f "$STUB_HEAD_FILE"; : > "$SF/logs/factory.jsonl"
+rc=$(STUB_DIFF= STUB_COMPARE=collide-a run)
+ok "park records the patch shape for collide-a" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\" and (.awaitingPatchShape|length)==16' '$ST' >/dev/null"
+export STUB_APPROVED=1
+echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_COMPARE=collide-b run)
+ok "case E: same patch id at a different hunk location voids owner approval (exit 5, no merge)" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null && grep -q 'approval voided' '$T/out'"
 unset STUB_APPROVED
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

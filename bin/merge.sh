@@ -57,21 +57,27 @@ diff_sha_checked() {
   [ -n "$DIFF_SHA" ]
 }
 # patch_id_for_head HEAD: sets PATCH_ID to the patch id of the PR's own change at HEAD (the compare diff of merge-base..HEAD),
-# which is unchanged when only the base branch moved. On an API failure it returns 3; if the diff is empty or has no patch id
-# it returns 1 and leaves PATCH_ID empty. Callers must never treat an unknown patch id as the same as a recorded one.
+# which is unchanged when only the base branch moved, and PATCH_SHAPE to a structural fingerprint of the same diff: its changed
+# file paths and hunk headers (line ranges and section context). git patch-id ignores line numbers, so two identical hunks at
+# different places can share a patch id; the shape keeps that collision from counting as the same change. On an API failure it
+# returns 3; if the diff is empty or has no patch id it returns 1 and leaves PATCH_ID and PATCH_SHAPE empty. Callers must never
+# treat an unknown patch id or shape as the same as a recorded one.
 PATCH_ID=""
+PATCH_SHAPE=""
 patch_id_for_head() {
   local head=$1
-  PATCH_ID=""
+  PATCH_ID=""; PATCH_SHAPE=""
   [ -n "$head" ] || return 1
   gh_try gh api -H "Accept: application/vnd.github.v3.diff" "repos/$R/compare/$BASE_BRANCH...$head" || return 3
   PATCH_ID=$(git patch-id --verbatim < "$GH_TRY_FILE" 2>/dev/null | cut -d' ' -f1)
-  [ -n "$PATCH_ID" ]
+  [ -n "$PATCH_ID" ] || return 1
+  PATCH_SHAPE=$(awk '/^diff --git / || /^@@ /' "$GH_TRY_FILE" | shasum -a 256 | cut -c1-16)
+  [ -n "$PATCH_SHAPE" ]
 }
 # patch_id_checked [HEAD]: same as patch_id_for_head, reading the current PR head when HEAD is not given.
 patch_id_checked() {
   local head=${1:-}
-  PATCH_ID=""
+  PATCH_ID=""; PATCH_SHAPE=""
   if [ -z "$head" ]; then
     gh_try gh pr view "$PR" -R "$R" --json headRefOid --jq .headRefOid || return 3
     head=$(cat "$GH_TRY_FILE"); [ -n "$head" ] || return 3
@@ -81,7 +87,7 @@ patch_id_checked() {
 # review_comment_ok returns 0 (approved review for the latest head), 1 (review comment missing, not APPROVED, or stale: a real
 # failure) or 3 (GitHub API or network error after 3 attempts: not a verdict on the review, retried by the next sweep).
 review_comment_ok() {
-  local head ds line chead cdiff cverdict hpid
+  local head ds line chead cdiff cverdict hpid hshape prc
   gh_try gh pr view "$PR" -R "$R" --json headRefOid --jq .headRefOid || return 3
   head=$(cat "$GH_TRY_FILE"); [ -n "$head" ] || { echo "gh pr view returned an empty head"; return 3; }
   diff_sha_checked || return 3
@@ -98,13 +104,16 @@ Review carried over to head \`${head:0:12}\`: the PR diff is unchanged since the
     return 3
   fi
   # The base branch may have moved since the review, changing the literal PR diff while the PR's own change is the same.
-  # Carry the review over only when the patch ids match and are known; unknown never counts as the same.
-  patch_id_checked "$head" || return $?
-  hpid=$PATCH_ID
-  patch_id_checked "$chead" || return $?
-  if [ -n "$hpid" ] && [ "$PATCH_ID" = "$hpid" ]; then
+  # Carry the review over only when the patch ids and structural shapes match and are known; unknown never counts as the same.
+  patch_id_checked "$head"; prc=$?
+  [ "$prc" = 3 ] && return 3
+  [ "$prc" = 0 ] || return 1
+  hpid=$PATCH_ID; hshape=$PATCH_SHAPE
+  # An unreachable old review head (force-push, rebase, 404) cannot be carried over: treat the review as stale, not an API retry.
+  patch_id_checked "$chead" || return 1
+  if [ -n "$hpid" ] && [ -n "$hshape" ] && [ "$PATCH_ID" = "$hpid" ] && [ "$PATCH_SHAPE" = "$hshape" ]; then
     gh_try gh pr comment "$PR" -R "$R" --body "<!-- factory-review:v1 head=$head diff=$ds verdict=APPROVED -->
-Review carried over to head \`${head:0:12}\`: the PR's own change has the same patch id as the approved review of \`${chead:0:12}\` (only the base branch moved). Authored by AI" && return 0
+Review carried over to head \`${head:0:12}\`: the PR's own change has the same patch id and hunk locations as the approved review of \`${chead:0:12}\` (only the base branch moved). Authored by AI" && return 0
     return 3
   fi
   return 1
@@ -163,6 +172,7 @@ if [ "$BOT_MERGE" = false ] || [ "$MODE" = "onApproval" ]; then
       "$B/claimctl.sh" set-field "$K" mergeSubject "$SUBJ"
       "$B/claimctl.sh" set-field "$K" awaitingDiffSha "$DIFF_SHA"
       "$B/claimctl.sh" set-field "$K" awaitingPatchId "$PATCH_ID"
+      "$B/claimctl.sh" set-field "$K" awaitingPatchShape "$PATCH_SHAPE"
       if [ "$BOT_MERGE" = true ]; then
         MSG="This PR is green, reviewed and conflict free. The Software Factory is waiting for the owner's merge approval before it squash merges. To approve, add the label $AP or comment exactly $CMD on this PR. Authored by AI"
         LINEAR_MSG="Waiting for merge approval on https://github.com/$R/pull/$PR. Add the label $AP or comment exactly $CMD on the PR to approve. Authored by AI"
@@ -197,15 +207,18 @@ if [ "$MODE" = "onApproval" ]; then
   "$B/approval.sh" "$K" "$PR" >/dev/null || fail "approval signal disappeared, not merging"
   WANT=$(jq -r '.awaitingDiffSha // empty' "$(claim_dir "$K")/state.json")
   WANT_PID=$(jq -r '.awaitingPatchId // empty' "$(claim_dir "$K")/state.json")
+  WANT_SHAPE=$(jq -r '.awaitingPatchShape // empty' "$(claim_dir "$K")/state.json")
   # An unreadable diff is "unknown": exit 6 before touching the label, the stage or the merge. Only a diff that was read and differs voids.
   [ -z "$WANT" ] || diff_sha_checked || api_error "could not read the diff of PR $PR from GitHub after 3 attempts, approval kept, not merging"
   if [ -n "$WANT" ] && [ "$DIFF_SHA" != "$WANT" ]; then
-    patch_id_checked || true
-    if [ -n "$WANT_PID" ] && [ "$PATCH_ID" = "$WANT_PID" ]; then
+    patch_id_checked; prc=$?
+    # A transient compare/API failure is "unknown", not a mismatch: keep the approval and retry next sweep.
+    [ "$prc" = 3 ] && api_error "could not read the compare diff of PR $PR from GitHub after 3 attempts, approval kept, not merging"
+    if [ "$prc" = 0 ] && [ -n "$WANT_PID" ] && [ -n "$WANT_SHAPE" ] && [ "$PATCH_ID" = "$WANT_PID" ] && [ "$PATCH_SHAPE" = "$WANT_SHAPE" ]; then
       log "$K" merge "approval kept: only base moved"; echo "approval kept: only base moved"
     else
       gh pr edit "$PR" -R "$R" --remove-label "$(approval_label)" >/dev/null 2>&1
-      "$B/claimctl.sh" set-stage "$K" awaiting-approval; "$B/claimctl.sh" set-field "$K" awaitingSince "$(date -u +%FT%TZ)"; "$B/claimctl.sh" set-field "$K" awaitingDiffSha "$DIFF_SHA"; "$B/claimctl.sh" set-field "$K" awaitingPatchId "$PATCH_ID"
+      "$B/claimctl.sh" set-stage "$K" awaiting-approval; "$B/claimctl.sh" set-field "$K" awaitingSince "$(date -u +%FT%TZ)"; "$B/claimctl.sh" set-field "$K" awaitingDiffSha "$DIFF_SHA"; "$B/claimctl.sh" set-field "$K" awaitingPatchId "$PATCH_ID"; "$B/claimctl.sh" set-field "$K" awaitingPatchShape "$PATCH_SHAPE"
       retry gh pr comment "$PR" -R "$R" --body "The code of this PR changed after it entered the approval queue, so the earlier approval is void. Approve again with the label $(approval_label) or a comment that is exactly $(approval_cmd). Authored by AI" >/dev/null 2>&1
       log "$K" merge "approval voided: PR diff changed"; echo "approval voided, awaiting again"; exit 5
     fi
