@@ -208,6 +208,21 @@ Low risk: CI only.
 EOF
 ok "literal HTML comment opener inside a fence does not hide later sections" "run_body 0"
 
+cat > "$T/body.md" <<'EOF'
+## Summary
+Add a diagnostic escape marker for the checker.
+
+## Related issues
+DEV-233
+
+## Verification
+Pass the marker `<!--` through the printf escape test.
+
+## Risks / rollout
+Low risk: CI only.
+EOF
+ok "literal HTML comment opener inside inline code does not hide later sections" "run_body 0"
+
 echo "--- headings in code blocks and comments"
 cat > "$T/body.md" <<'EOF'
 ## Summary

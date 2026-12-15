@@ -31,7 +31,7 @@ if ! LC_ALL=C grep -q '[^[:space:]]' "$T/body"; then
 fi
 
 LC_ALL=C awk '
-function strip_comments(line,    out, s, e) {
+function strip_comments(line,    out, s, e, b, blen, bt, rem, ci, cs, ce) {
   out = ""
   while (1) {
     if (in_comment) {
@@ -39,13 +39,34 @@ function strip_comments(line,    out, s, e) {
       if (e == 0) return out
       line = substr(line, e + 3)
       in_comment = 0
-    } else {
-      s = index(line, "<!--")
-      if (s == 0) return out line
-      out = out substr(line, 1, s - 1)
-      line = substr(line, s + 4)
-      in_comment = 1
+      continue
     }
+    # An inline code span (single backtick run) makes everything up to its
+    # matching closing run literal text, including a <!-- inside it.
+    b = index(line, "`")
+    s = index(line, "<!--")
+    if (b > 0 && (s == 0 || b < s)) {
+      blen = 0
+      while (substr(line, b + blen, 1) == "`") blen++
+      bt = substr(line, b, blen)
+      rem = substr(line, b + blen)
+      ci = index(rem, bt)
+      if (ci == 0) {
+        # No matching closing run: the backticks are plain text, not a span.
+        out = out substr(line, 1, b + blen - 1)
+        line = substr(line, b + blen)
+        continue
+      }
+      cs = b + blen + ci - 1
+      ce = cs + blen - 1
+      out = out substr(line, 1, ce)
+      line = substr(line, ce + 1)
+      continue
+    }
+    if (s == 0) return out line
+    out = out substr(line, 1, s - 1)
+    line = substr(line, s + 4)
+    in_comment = 1
   }
 }
 
