@@ -35,5 +35,7 @@ jobs:
         run: bash tests/watchdog-suite.sh
       - name: Idea suite
         run: bash tests/idea-suite.sh
+      - name: Skip suite
+        run: bash tests/skip-suite.sh
       - name: PR checks suite
         run: bash tests/pr-checks-suite.sh
