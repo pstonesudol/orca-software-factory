@@ -33,7 +33,15 @@ for K in $("$SF/bin/claimctl.sh" active); do
     if [ $DRY = 1 ]; then echo "WOULD release $K with needs-human: $A recovery attempts used"; else reset_claim "$K" "no live worker after $A recovery attempts" needs-human; echo "released $K (needs-human)"; fi; continue; fi
   case $STAGE in
    claimed|triage|architect|spec|dev|qa|review)
-     ROLE=$(role_of $STAGE); M=$(jq -r --arg r "$ROLE" '.models[$r][0]' "$POL"); NS=$(stage_of_role $STAGE); W=$(worktree_of "$K")
+     NS=$(stage_of_role $STAGE); W=$(worktree_of "$K")
+     resolve_skip_list
+     if grep -qx "$NS" <<< "$SF_SKIP_LIST"; then
+       OLD=$NS; NS=$(next_stage "$OLD")
+       if [ $DRY = 1 ]; then echo "WOULD advance $K past skipped stage $OLD to ${NS:-none}"; continue; fi
+       "$SF/bin/claimctl.sh" set-stage "$K" "$NS"
+       log "$K" "$OLD" "skipped: policy asked for it, resuming at $NS"
+     fi
+     ROLE=$(role_of $NS); M=$(jq -r --arg r "$ROLE" '.models[$r][0]' "$POL")
      if [ $DRY = 1 ]; then echo "WOULD resume $K: relaunch stage $NS with $M (worktree ${W:-none, would create})"; continue; fi
      if [ -z "$W" ]; then
        git -C "$CHECKOUT" fetch -q origin "$BASE_BRANCH"

@@ -51,6 +51,7 @@ case "$*" in
     jq '(.result.issues[]|select(.identifier=="ENG-9").labels)+=[{name:"needs-human"}]' "$T/list" > "$T/new" && mv "$T/new" "$T/list";;
   "linear label add ENG-3 "*) [ -z "$FAIL_LABEL" ];;
   "linear comment "*|"linear label "*) exit 0;;
+  "orchestration worker-start "*) echo '{"ok":true,"result":{"dispatchId":"disp-criteria"}}';;
   *) exit 99;;
 esac
 EOF
@@ -105,6 +106,16 @@ grep -q 'factory-idea-spec:v1' "$T/comments-ENG-1"
 reject grep -E 'factory-idea-project|factory-idea-split' "$T/comments-ENG-1"
 reject grep -q 'linear label add ENG-1 ' "$T/calls"
 jq -e '.stage=="idea-criteria"' "$SF/state/claims/app/ENG-1/state.json" >/dev/null
+update "$P" '.stages.skip=["spec"]'
+update "$T/ENG-1" '.result.issue.title="Idea title" | .result.issue.description="A description long enough for the idea-run.sh stub to accept."'
+echo 'Design' > "$T/design"
+: > "$T/calls"
+"$B/idea-run.sh" ENG-1 criteria "$T/design" >/dev/null
+jq -e '.stage=="idea-criteria"' "$SF/state/claims/app/ENG-1/state.json" >/dev/null
+jq -e '.dispatchId=="disp-criteria"' "$SF/state/claims/app/ENG-1/state.json" >/dev/null
+grep -q '^orchestration worker-start ' "$T/calls"
+echo "PASS  the idea lane criteria step still runs with spec switched off"
+update "$P" '.stages.skip=[]'
 # Lose the response after the shim has normalized and stored the project comment.
 update "$plan" '.project.summary="Show\u2014results\u2013now"'
 LOSE_PROJECT_REPLY=1 "$B/idea-post.sh" ENG-1 "$T/spec" "$T/split"
