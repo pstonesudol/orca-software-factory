@@ -33,7 +33,7 @@ Install it at `~/.orca/software-factory/`:
 Start with the master switch off. Nothing below acts on real tickets until step 9.
 
 1. Orca installed and signed in, with the OpenCode harness working (`opencode models` lists your ids) and `gh` signed in as the repository owner with push and PR rights.
-2. Linear connected (`orca linear` works) and the Linear labels created in the team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`. GitHub labels `awaiting-merge-approval` and `merge-approved` are created on first use.
+2. Linear connected (`orca linear` works) and the Linear labels created in the team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`. GitHub labels `awaiting-merge-approval` and `merge-approved` are created on first use. See [Labels](../README.md#labels) in the README for what each label means and who adds it.
 3. The repository checkout added to Orca, dependencies installed once, and its CI check names noted (set `checksRe` and `requiredCheckCount` in its repository block).
 4. Copy `policy/intake-policy.example.json` to `~/.orca/software-factory/intake-policy.json`, fill the placeholders, keep `"enabled": false`, `merge.allowBotMerge` false and `merge.mode` onApproval for now. Copy `bin/`, `shim/`, `prechecks/` and `PLAYBOOK.md` into `~/.orca/software-factory/`, make the scripts executable.
 5. Create the nine bots (see Bot setup below), copy each `bots/<name>/SOUL.md` into its bot folder and fill the placeholders.

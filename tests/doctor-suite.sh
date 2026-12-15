@@ -117,4 +117,25 @@ for expr in 'checksRe="["' 'requiredCheckCount=0' 'mergeMode="bad"' 'testCommand
   "$V" "$T/invalid" >"$T/log/validation"; rc=$?
   ok "rejects invalid second repo ${expr%%=*}" "[ $rc = 1 ] && grep -q '^FAIL' '$T/log/validation'"
 done
+echo "--- README label glossary"
+POL_LABELS=$(jq -r '[
+  ((.linear.requiredLabels // [])[]),
+  ((.linear.excludedLabels // [])[]),
+  .merge.approval.awaitingLabel,
+  .merge.approval.approvedLabel,
+  .merge.approval.ticketLabels.forceApproval,
+  .merge.approval.ticketLabels.forceAuto,
+  .ideas.labels.idea,
+  .ideas.labels.specReady,
+  .ideas.labels.approveSplit,
+  .ideas.labels.approveProject,
+  .ideas.labels.childPlanLabel
+] | map(select(type == "string" and length > 0)) | unique[]' "$D/policy/intake-policy.example.json")
+README_LABELS=$(awk '/^## Labels$/{f=1;next} f&&/^## /{exit} f' "$D/README.md" | sed -nE 's/^\| `([^`]+)` \|.*/\1/p')
+MISSING=""
+for l in $POL_LABELS; do
+  printf '%s\n' "$README_LABELS" | grep -Fxq -- "$l" || MISSING="$MISSING $l"
+done
+[ -z "$MISSING" ] || echo "  missing from the README Labels tables:$MISSING"
+ok "every label in the example policy is a row in the README Labels tables" "[ -z '$MISSING' ]"
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

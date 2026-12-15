@@ -48,7 +48,15 @@ for K in $("$SF/bin/claimctl.sh" active); do
     if [ $DRY = 1 ]; then echo "WOULD release $K with needs-human: $A recovery attempts used"; else reset_claim "$K" "no live worker after $A recovery attempts" needs-human; echo "released $K (needs-human)"; fi; continue; fi
   case $STAGE in
    claimed|triage|architect|spec|dev|qa)
-     relaunch_worker "$K" "$STAGE" "$A";;
+     NS=$(stage_of_role "$STAGE")
+     resolve_skip_list
+     if grep -qx "$NS" <<< "$SF_SKIP_LIST"; then
+       OLD=$NS; NS=$(next_stage "$OLD")
+       if [ $DRY = 1 ]; then echo "WOULD advance $K past skipped stage $OLD to ${NS:-none}"; continue; fi
+       "$SF/bin/claimctl.sh" set-stage "$K" "$NS"
+       log "$K" "$OLD" "skipped: policy asked for it, resuming at $NS"
+     fi
+     relaunch_worker "$K" "$NS" "$A";;
    review)
      if [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] && [ -z "$(jq -r '.botReplyAt // empty' "$F")" ]; then
        TO=$(jq -r '.stageRouting.botReplyTimeoutMinutes // 10' "$POL")

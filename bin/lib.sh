@@ -105,3 +105,54 @@ ensure_label() { # REPO NAME COLOR DESCRIPTION
 approval_label() { jq -r '.merge.approval.approvedLabel // "merge-approved"' "$POL"; }
 awaiting_label() { jq -r '.merge.approval.awaitingLabel // "awaiting-merge-approval"' "$POL"; }
 approval_cmd() { jq -r '.merge.approval.command // "/merge"' "$POL"; }
+
+# Single source of the implementation pipeline order. Only triage and spec are skippable;
+# architect, dev, qa, review and fix are protected and can never be skipped.
+STAGES=(triage architect spec dev qa review fix)
+# Effective skip list for the current project: its own stages.skip when present, otherwise
+# the global stages.skip, defaulting to none. Any name other than triage or spec is dropped
+# and logged, so a hand-edited policy cannot skip a protected stage. Resolve it once per
+# script run so repeated calls do not duplicate the ignored-name log lines. skip.sh passes
+# its resolved list to the claimctl child so one user command still logs once.
+resolve_skip_list() {
+  [ "${SF_SKIP_READY:-0}" = 1 ] && return 0
+  local raw name
+  SF_SKIP_LIST=""
+  if jq -e --arg p "$REPOSITORY_KEY" '(.repositories[$p].stages // {})|has("skip")' "$POL" >/dev/null 2>&1; then
+    raw=$(jq -r --arg p "$REPOSITORY_KEY" '.repositories[$p].stages.skip[]?' "$POL")
+  else
+    raw=$(jq -r '.stages.skip[]?' "$POL")
+  fi
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    case "$name" in
+      triage|spec) SF_SKIP_LIST+="$name"$'\n';;
+      *) log "" skip "ignored skip name: $name";;
+    esac
+  done <<< "$raw"
+  SF_SKIP_READY=1
+}
+skip_list() {
+  resolve_skip_list
+  printf '%s' "$SF_SKIP_LIST"
+}
+# The first STAGES entry that is not skipped.
+first_stage() {
+  local stage
+  resolve_skip_list
+  for stage in "${STAGES[@]}"; do
+    grep -qx "$stage" <<< "$SF_SKIP_LIST" || { echo "$stage"; return; }
+  done
+}
+# The STAGES entry after CUR, skipping any name in the effective skip list. Empty after fix.
+next_stage() {
+  local cur=$1 stage after=0
+  resolve_skip_list
+  for stage in "${STAGES[@]}"; do
+    if [ "$after" = 1 ]; then
+      grep -qx "$stage" <<< "$SF_SKIP_LIST" || { echo "$stage"; return; }
+    elif [ "$stage" = "$cur" ]; then
+      after=1
+    fi
+  done
+}
