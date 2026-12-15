@@ -55,6 +55,19 @@ diff_sha_checked() {
   DIFF_SHA=$(shasum -a 256 < "$GH_TRY_FILE" | cut -c1-16)
   [ -n "$DIFF_SHA" ]
 }
+# patch_id_checked: sets PATCH_ID to the patch id of the PR's own change (the compare diff of merge-base..head), which is
+# unchanged when only the base branch moved. On any failure it returns 1 and leaves PATCH_ID empty: callers must never treat an
+# unknown patch id as the same as a recorded one.
+PATCH_ID=""
+patch_id_checked() {
+  local head
+  PATCH_ID=""
+  gh_try gh pr view "$PR" -R "$R" --json headRefOid --jq .headRefOid || return 1
+  head=$(cat "$GH_TRY_FILE"); [ -n "$head" ] || return 1
+  gh_try gh api -H "Accept: application/vnd.github.v3.diff" "repos/$R/compare/$BASE_BRANCH...$head" || return 1
+  PATCH_ID=$(git patch-id --verbatim < "$GH_TRY_FILE" 2>/dev/null | cut -d' ' -f1)
+  [ -n "$PATCH_ID" ]
+}
 # review_comment_ok returns 0 (approved review for the latest head), 1 (review comment missing, not APPROVED, or stale: a real
 # failure) or 3 (GitHub API or network error after 3 attempts: not a verdict on the review, retried by the next sweep).
 review_comment_ok() {
@@ -115,7 +128,10 @@ if [ "$BOT_MERGE" = false ] || [ "$MODE" = "onApproval" ]; then
   else
     STAGE=$(jq -r .stage "$(claim_dir "$K")/state.json"); AL=$(awaiting_label); AP=$(approval_label); CMD=$(approval_cmd)
     # Read the diff hash BEFORE anything changes (label, stage, comments): if GitHub cannot be read, nothing is half done.
-    if [ "$STAGE" != "awaiting-approval" ]; then diff_sha_checked || api_error "could not read the diff of PR $PR from GitHub after 3 attempts"; fi
+    if [ "$STAGE" != "awaiting-approval" ]; then
+      diff_sha_checked || api_error "could not read the diff of PR $PR from GitHub after 3 attempts"
+      patch_id_checked || true
+    fi
     ensure_label "$R" "$AL" FBCA04 "Software Factory: PR is green and reviewed, waiting for the owner's merge approval"
     ensure_label "$R" "$AP" 0E8A16 "Owner approval for the Software Factory to squash merge this PR"
     gh pr edit "$PR" -R "$R" --add-label "$AL" >/dev/null 2>&1
@@ -126,6 +142,7 @@ if [ "$BOT_MERGE" = false ] || [ "$MODE" = "onApproval" ]; then
       "$B/claimctl.sh" set-field "$K" repo "$R"
       "$B/claimctl.sh" set-field "$K" mergeSubject "$SUBJ"
       "$B/claimctl.sh" set-field "$K" awaitingDiffSha "$DIFF_SHA"
+      "$B/claimctl.sh" set-field "$K" awaitingPatchId "$PATCH_ID"
       if [ "$BOT_MERGE" = true ]; then
         MSG="This PR is green, reviewed and conflict free. The Software Factory is waiting for the owner's merge approval before it squash merges. To approve, add the label $AP or comment exactly $CMD on this PR. Authored by AI"
         LINEAR_MSG="Waiting for merge approval on https://github.com/$R/pull/$PR. Add the label $AP or comment exactly $CMD on the PR to approve. Authored by AI"
@@ -159,13 +176,19 @@ if [ "$MODE" = "onApproval" ]; then
   # Re-verify on the latest head: the approval must still hold and the code the owner approved must be what merges.
   "$B/approval.sh" "$K" "$PR" >/dev/null || fail "approval signal disappeared, not merging"
   WANT=$(jq -r '.awaitingDiffSha // empty' "$(claim_dir "$K")/state.json")
+  WANT_PID=$(jq -r '.awaitingPatchId // empty' "$(claim_dir "$K")/state.json")
   # An unreadable diff is "unknown": exit 6 before touching the label, the stage or the merge. Only a diff that was read and differs voids.
   [ -z "$WANT" ] || diff_sha_checked || api_error "could not read the diff of PR $PR from GitHub after 3 attempts, approval kept, not merging"
   if [ -n "$WANT" ] && [ "$DIFF_SHA" != "$WANT" ]; then
-    gh pr edit "$PR" -R "$R" --remove-label "$(approval_label)" >/dev/null 2>&1
-    "$B/claimctl.sh" set-stage "$K" awaiting-approval; "$B/claimctl.sh" set-field "$K" awaitingSince "$(date -u +%FT%TZ)"; "$B/claimctl.sh" set-field "$K" awaitingDiffSha "$DIFF_SHA"
-    retry gh pr comment "$PR" -R "$R" --body "The code of this PR changed after it entered the approval queue, so the earlier approval is void. Approve again with the label $(approval_label) or a comment that is exactly $(approval_cmd). Authored by AI" >/dev/null 2>&1
-    log "$K" merge "approval voided: PR diff changed"; echo "approval voided, awaiting again"; exit 5
+    patch_id_checked || true
+    if [ -n "$WANT_PID" ] && [ "$PATCH_ID" = "$WANT_PID" ]; then
+      log "$K" merge "approval kept: only base moved"; echo "approval kept: only base moved"
+    else
+      gh pr edit "$PR" -R "$R" --remove-label "$(approval_label)" >/dev/null 2>&1
+      "$B/claimctl.sh" set-stage "$K" awaiting-approval; "$B/claimctl.sh" set-field "$K" awaitingSince "$(date -u +%FT%TZ)"; "$B/claimctl.sh" set-field "$K" awaitingDiffSha "$DIFF_SHA"; "$B/claimctl.sh" set-field "$K" awaitingPatchId "$PATCH_ID"
+      retry gh pr comment "$PR" -R "$R" --body "The code of this PR changed after it entered the approval queue, so the earlier approval is void. Approve again with the label $(approval_label) or a comment that is exactly $(approval_cmd). Authored by AI" >/dev/null 2>&1
+      log "$K" merge "approval voided: PR diff changed"; echo "approval voided, awaiting again"; exit 5
+    fi
   fi
 fi
 if [ "$DRY_MERGE" = 1 ]; then echo "DRY_MERGE: would squash merge PR $PR now (mode $MODE, approval ${APPROVED_HOW:-n/a})"; log "$K" merge "DRY_MERGE reached final step for PR $PR"; exit 0; fi

@@ -12,14 +12,18 @@ cat > "$T/stub/gh" <<'EOS'
 echo "gh $*" >> "$STUB_LOG"
 case "$*" in
   "pr merge"*) echo MERGE-CALLED >> "$STUB_LOG.merge"; exit 0;;
+  "pr update-branch"*) echo "Updated branch"; exit 0;;
   *"--json labels "*) [ "$STUB_APPROVED" = 1 ] && echo merge-approved; exit 0;;
   *"--json state "*) echo OPEN; exit 0;;
+  *"--json state,mergeCommit"*) echo "MERGED deadbeef"; exit 0;;
   *"--json number,title,"*) echo '{"headRefName":"factory/ENG-1","headRefOid":"abc123","files":[]}'; exit 0;;
   *"--json statusCheckRollup"*) echo "SUCCESS,SUCCESS"; exit 0;;
   *"--json mergeStateStatus --jq"*) echo CLEAN; exit 0;;
+  *"--json mergeStateStatus,mergeable"*) echo "CLEAN MERGEABLE"; exit 0;;
   *"--json baseRefName"*) echo main; exit 0;;
   *"--json headRefOid"*) echo abc123; exit 0;;
-  "pr diff"*) echo "diff --git a b"; exit 0;;
+  "api -H"*"compare/"*) case "${STUB_COMPARE:-same}" in fail) exit 1;; empty) exit 0;; changed) echo "diff --git a c"; exit 0;; *) echo "diff --git a b"; exit 0;; esac;;
+  "pr diff"*) if [ "${STUB_DIFF:-same}" = changed ]; then echo "diff --git a c"; else echo "diff --git a b"; fi; exit 0;;
   "api graphql"*) echo 0; exit 0;;
   "api repos/"*"/comments"*) case "$*" in *factory-review*) ;; *) exit 0;; esac; [ "$STUB_NOREVIEW" = 1 ] && exit 0; echo "<!-- factory-review:v1 head=abc123 diff=$(echo 'diff --git a b' | shasum | cut -c1-40) verdict=APPROVED -->"; exit 0;;
   "pr edit"*|"pr comment"*|"label create"*|"api"*) exit 0;;
@@ -32,7 +36,7 @@ echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","labels":[]}}}';; esac
 exit 0
 EOS
-chmod +x "$T/stub/"*; export STUB_LOG="$T/calls"
+chmod +x "$T/stub/"*; printf '#!/bin/bash\nexit 0\n' > "$T/stub/sleep"; chmod +x "$T/stub/sleep"; export STUB_LOG="$T/calls"
 git init -q -b main "$T/co"
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=w CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
 jq '.enabled=true' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
@@ -69,4 +73,32 @@ jq '.models["spec-validator"]=[]' "$T/scoring" > "$T/p" && mv "$T/p" "$T/scoring
 ok "scoring rejects an unlisted judge" "! score vendor/alpha-1 > '$T/out' 2>&1 && grep -q 'not in policy' '$T/out'"
 jq 'del(.scoring) | .models["spec-validator"]=["claude-agent/claude-sonnet-5"]' "$T/scoring" > "$T/p" && mv "$T/p" "$T/scoring"
 ok "legacy policy uses the default judge" "score deepseek-test | grep -q 'judge=claude-agent/claude-sonnet-5'"
+# Approval fingerprint cases: park a fresh claim, approve, then re-run with the stub diff and compare changed or failing.
+ST="$SF/state/claims/test-app/ENG-1/state.json"
+park() { echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST"; unset STUB_APPROVED; : > "$SF/logs/factory.jsonl"; rc=$(STUB_DIFF= STUB_COMPARE= run); }
+park
+ok "park records awaitingDiffSha and awaitingPatchId" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\" and (.awaitingDiffSha|length)==16 and (.awaitingPatchId|length)>0' '$ST' >/dev/null"
+export STUB_APPROVED=1
+rc=$(STUB_DIFF=changed STUB_COMPARE=same run)
+ok "case A: base-only update keeps approval and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ]"
+ok "case A: log says approval kept: only base moved" "grep -q 'approval kept: only base moved' '$SF/logs/factory.jsonl'"
+park
+export STUB_APPROVED=1
+rc=$(STUB_DIFF=changed STUB_COMPARE=changed run)
+newpid=$(printf 'diff --git a c\n' | git patch-id --verbatim | cut -d' ' -f1)
+ok "case B: real code change voids approval, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e --arg p \"\$newpid\" '.stage==\"awaiting-approval\" and .awaitingPatchId==\$p' '$ST' >/dev/null"
+park
+export STUB_APPROVED=1
+rc=$(STUB_DIFF=changed STUB_COMPARE=fail run)
+ok "case C: compare call fails, approval voided, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+park
+export STUB_APPROVED=1
+rc=$(STUB_DIFF=changed STUB_COMPARE=empty run)
+ok "case C: empty compare diff, approval voided, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+park
+export STUB_APPROVED=1
+jq 'del(.awaitingPatchId)' "$ST" > "$T/p" && mv "$T/p" "$ST"
+rc=$(STUB_DIFF=changed STUB_COMPARE=same run)
+ok "case C: pre-change claim with no patch id, approval voided, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+unset STUB_APPROVED
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
