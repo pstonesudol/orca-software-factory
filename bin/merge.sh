@@ -58,10 +58,11 @@ diff_sha_checked() {
 }
 # patch_id_for_head HEAD: sets PATCH_ID to the patch id of the PR's own change at HEAD (the compare diff of merge-base..HEAD),
 # which is unchanged when only the base branch moved, and PATCH_SHAPE to a structural fingerprint of the same diff: its changed
-# file paths and hunk headers (line ranges and section context). git patch-id ignores line numbers, so two identical hunks at
-# different places can share a patch id; the shape keeps that collision from counting as the same change. On an API failure it
-# returns 3; if the diff is empty or has no patch id it returns 1 and leaves PATCH_ID and PATCH_SHAPE empty. Callers must never
-# treat an unknown patch id or shape as the same as a recorded one.
+# file paths, hunk count and order, and section context (the numeric line ranges in @@ headers are ignored so base-only
+# renumbering does not change it). git patch-id ignores line numbers, so two identical hunks at different places can share a
+# patch id; the shape keeps that collision from counting as the same change. On an API failure it returns 3; if the diff is empty
+# or has no patch id it returns 1 and leaves PATCH_ID and PATCH_SHAPE empty. Callers must never treat an unknown patch id or shape
+# as the same as a recorded one.
 PATCH_ID=""
 PATCH_SHAPE=""
 patch_id_for_head() {
@@ -71,7 +72,12 @@ patch_id_for_head() {
   gh_try gh api -H "Accept: application/vnd.github.v3.diff" "repos/$R/compare/$BASE_BRANCH...$head" || return 3
   PATCH_ID=$(git patch-id --verbatim < "$GH_TRY_FILE" 2>/dev/null | cut -d' ' -f1)
   [ -n "$PATCH_ID" ] || return 1
-  PATCH_SHAPE=$(awk '/^diff --git / || /^@@ /' "$GH_TRY_FILE" | shasum -a 256 | cut -c1-16)
+  PATCH_SHAPE=$(awk '
+    /^diff --git / { print; next }
+    /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/ {
+      sub(/^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/, "@@ HUNK @@")
+      print
+    }' "$GH_TRY_FILE" | shasum -a 256 | cut -c1-16)
   [ -n "$PATCH_SHAPE" ]
 }
 # patch_id_checked [HEAD]: same as patch_id_for_head, reading the current PR head when HEAD is not given.
@@ -104,7 +110,8 @@ Review carried over to head \`${head:0:12}\`: the PR diff is unchanged since the
     return 3
   fi
   # The base branch may have moved since the review, changing the literal PR diff while the PR's own change is the same.
-  # Carry the review over only when the patch ids and structural shapes match and are known; unknown never counts as the same.
+  # Carry the review over only when the patch ids and structural shapes (files, hunk count/order, section context) match and are
+  # known; unknown never counts as the same.
   patch_id_checked "$head"; prc=$?
   [ "$prc" = 3 ] && return 3
   [ "$prc" = 0 ] || return 1
@@ -113,7 +120,7 @@ Review carried over to head \`${head:0:12}\`: the PR diff is unchanged since the
   patch_id_checked "$chead" || return 1
   if [ -n "$hpid" ] && [ -n "$hshape" ] && [ "$PATCH_ID" = "$hpid" ] && [ "$PATCH_SHAPE" = "$hshape" ]; then
     gh_try gh pr comment "$PR" -R "$R" --body "<!-- factory-review:v1 head=$head diff=$ds verdict=APPROVED -->
-Review carried over to head \`${head:0:12}\`: the PR's own change has the same patch id and hunk locations as the approved review of \`${chead:0:12}\` (only the base branch moved). Authored by AI" && return 0
+Review carried over to head \`${head:0:12}\`: the PR's own change has the same patch id, changed files, hunk order and section context as the approved review of \`${chead:0:12}\` (only the base branch moved). Authored by AI" && return 0
     return 3
   fi
   return 1
