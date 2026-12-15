@@ -7,7 +7,8 @@
 #                                 bot route: REPLY is the bot's reply text, QA the QA evidence file. Checks the reply is for the current head,
 #                                 has a verdict and reports a model from policy models.code-reviewer, then posts the PR comment through
 #                                 review-comment.sh (ends with Authored by AI) and records the verdict and the reply time on the claim.
-#                                 Exit 0 posted APPROVED, 3 posted CHANGES_REQUESTED, 2 rejected (stale head, no verdict, model not allowed).
+#                                 Exit 0 posted APPROVED, 3 posted CHANGES_REQUESTED, 2 rejected (stale head, no verdict, model not allowed),
+#                                 4 ignored (late reply after the fallback started; a worker reviewer is already running, do nothing).
 #   check  KEY                    prints FALLBACK and records it when the bot has not replied within stageRouting.botReplyTimeoutMinutes
 #                                 (default 10); the chat that sees FALLBACK then starts the worker route with run.sh KEY review.
 #
@@ -44,21 +45,43 @@ Line 2: HEAD: <the head commit you reviewed>
 Line 3: MODEL: <the exact model id you ran on>
 Then the findings, blocking issues first. Keep it short. Do not use em dashes.
 EOT
+  # Capture the previous review state so a failed send can restore it exactly.
+  PRIOR=$(jq -c '{reviewRoute, botReplyAt, botVerdict, botModel, botMsgId, botChatId, botSentAt, botHead} | with_entries(select(.value != null))' "$F")
+  # Reset the reply state, mark the request in flight and stamp the fresh send time
+  # in one atomic update, before the send, so a concurrent check or recover never
+  # sees the previous request's bot route with an expired botSentAt.
+  NOW=$(date -u +%FT%TZ)
+  jq --arg n "$NOW" --arg h "$HEAD" '
+    del(.botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId)
+    | .reviewRoute="bot" | .botSentAt=$n | .botHead=$h
+  ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
   OUT=$(orca orchestration send --to "bot:$BOT" --chat new --type question --subject "Code review for $K PR $PR head ${HEAD:0:7}" --body-file "$BODY" --json 2>&1)
   MID=$(echo "$OUT" | jq -r '.result.messageId // empty'); CID=$(echo "$OUT" | jq -r '.result.chatId // .result.chat // empty')
-  [ -n "$MID" ] || { echo "send failed: $OUT" | head -3; log "$K" review "bot review request FAILED to send"; exit 1; }
-  NOW=$(date -u +%FT%TZ)
+  if [ -z "$MID" ]; then
+    # Restore the captured state atomically: no request is in flight, and any
+    # earlier review metadata must not be lost to a transient send failure.
+    jq --argjson p "$PRIOR" '
+      del(.reviewRoute, .botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId, .botSentAt, .botHead) + $p
+    ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+    echo "send failed: $OUT" | head -3; log "$K" review "bot review request FAILED to send"; exit 1
+  fi
   "$SF/bin/claimctl.sh" set-stage "$K" review
-  for kv in "reviewRoute=bot" "botMsgId=$MID" "botChatId=${CID:-unknown}" "botSentAt=$NOW" "botHead=$HEAD"; do "$SF/bin/claimctl.sh" set-field "$K" "${kv%%=*}" "${kv#*=}"; done
+  for kv in "botMsgId=$MID" "botChatId=${CID:-unknown}"; do "$SF/bin/claimctl.sh" set-field "$K" "${kv%%=*}" "${kv#*=}"; done
   log "$K" review "bot review requested from $BOT: message $MID chat ${CID:-unknown} head ${HEAD:0:7}"
   echo "sent $MID chat ${CID:-unknown} head $HEAD";;
  finish)
   REPLY=$4; QA=$5; QAM=${6:-unknown}
   [ -s "$REPLY" ] || { echo "reply file missing" >&2; exit 2; }
   CH=$(retry cr_view "$REPO_GH" "$PR" headSha | jq -r .headSha)
+  rej() { echo "REJECTED: $1"; log "$K" review "bot reply rejected: $1"; exit 2; }
+  if [ "$(jq -r '.reviewRoute // empty' "$F")" != "bot" ]; then
+    RT=$(jq -r '.reviewRoute // empty' "$F")
+    echo "IGNORED: late bot reply ignored: fallback already started (reviewRoute ${RT:-unset}); nothing to do, a worker reviewer is already running"
+    log "$K" review "late bot reply ignored: fallback already started (reviewRoute ${RT:-unset})"
+    exit 4
+  fi
   RHEAD=$(sed -n 's/^HEAD: *\([0-9a-f]\{7,40\}\).*/\1/p' "$REPLY" | head -1); RMODEL=$(sed -n 's/^MODEL: *\([^ ]*\).*/\1/p' "$REPLY" | head -1)
   VERD=$(grep -m1 -E '^REVIEW: *(APPROVED|CHANGES REQUESTED)' "$REPLY" | sed -E 's/^REVIEW: *(APPROVED|CHANGES REQUESTED).*/\1/')
-  rej() { echo "REJECTED: $1"; log "$K" review "bot reply rejected: $1"; exit 2; }
   [ -n "$VERD" ] || rej "no verdict line"
   [ -n "$RHEAD" ] && [ "${CH#$RHEAD}" != "$CH" ] || rej "reply is for head ${RHEAD:-none}, current head is ${CH:0:7}"
   # The bot cannot see the provider prefix, so <model-name> counts as <provider>/<model-name> (owner decision).

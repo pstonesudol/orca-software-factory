@@ -20,7 +20,7 @@ jobs:
       - name: Syntax check every script
         run: |
           set -e
-          for f in setup/*.sh tests/*.sh prechecks/*.sh bin/*.sh shim/*; do bash -n "$f"; done
+          for f in setup/*.sh tests/*.sh prechecks/*.sh bin/*.sh shim/* scripts/*.sh; do bash -n "$f"; done
       - name: Stub suite
         run: bash tests/stub-suite.sh
       - name: Forge suite
@@ -29,6 +29,8 @@ jobs:
         run: bash tests/forge-gitlab-suite.sh
       - name: Forge GitLab flow suite
         run: bash tests/forge-gitlab-flow-suite.sh
+      - name: Forge GitLab cwd suite
+        run: bash tests/forge-gitlab-cwd-suite.sh
       - name: Doctor suite
         run: bash tests/doctor-suite.sh
       - name: Merge suite
@@ -37,5 +39,13 @@ jobs:
         run: bash tests/two-repo-suite.sh
       - name: Recover suite
         run: bash tests/recover-suite.sh
+      - name: Watchdog suite
+        run: bash tests/watchdog-suite.sh
       - name: Idea suite
         run: bash tests/idea-suite.sh
+      - name: Review suite
+        run: bash tests/review-suite.sh
+      - name: Skip suite
+        run: bash tests/skip-suite.sh
+      - name: PR checks suite
+        run: bash tests/pr-checks-suite.sh

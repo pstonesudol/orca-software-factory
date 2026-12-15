@@ -33,7 +33,7 @@ Install it at `~/.orca/software-factory/`:
 Start with the master switch off. Nothing below acts on real tickets until step 9.
 
 1. Orca installed and signed in, with the OpenCode harness working (`opencode models` lists your ids) and `gh` signed in as the repository owner with push and PR rights.
-2. Linear connected (`orca linear` works) and the Linear labels created in the team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`. GitHub labels `awaiting-merge-approval` and `merge-approved` are created on first use.
+2. Linear connected (`orca linear` works) and the Linear labels created in the team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`. GitHub labels `awaiting-merge-approval` and `merge-approved` are created on first use. See [Labels](../README.md#labels) in the README for what each label means and who adds it.
 3. The repository checkout added to Orca, dependencies installed once, and its CI check names noted (set `checksRe` and `requiredCheckCount` in its repository block).
 4. Copy `policy/intake-policy.example.json` to `~/.orca/software-factory/intake-policy.json`, fill the placeholders, keep `"enabled": false`, `merge.allowBotMerge` false and `merge.mode` onApproval for now. Copy `bin/`, `shim/`, `prechecks/` and `PLAYBOOK.md` into `~/.orca/software-factory/`, make the scripts executable.
 5. Create the nine bots (see Bot setup below), copy each `bots/<name>/SOUL.md` into its bot folder and fill the placeholders.
@@ -135,9 +135,11 @@ request themselves. Restrict who holds Reporter access (or above) on a project u
 `merge.approval.commandByForge.gitlab` (or a per-repository `approval.command`) to a comment-based signal instead if
 that is a tighter fit for the project's access model.
 
-The GitLab side was built against the real GitLab REST API (read-only calls to one live project) and against `glab`
-1.134.0's own output, and is covered by stub tests built from that real output, but it has never merged a real GitLab
-merge request; see the Status table in the README. Two choices worth knowing before that live test: "update from
+The GitLab side was built against the real GitLab REST API and against `glab` 1.134.0's own output, is covered by
+stub tests built from that real output, and was driven end to end against a real, disposable GitLab project: a merge
+request opened, commented on, labeled, rebased from its base branch (including a real conflict and its resolution),
+checked through a real pipeline, reviewed, approved and squash merged through `cr_squash_merge`, with `main` and an
+unrelated merge request on that project never touched; see the Status table in the README. Two choices worth knowing: "update from
 base" always rebases (`PUT .../merge_requests/:iid/rebase`), because GitLab's API has no endpoint that merges the
 target branch into the source branch the way GitHub's `update-branch` does, only the rebase endpoint. Because `rebase_in_progress` only
 reads back reliably with `include_rebase_in_progress=true`, and `detailed_merge_status`'s `need_rebase` value does
@@ -193,6 +195,14 @@ Factory worktrees are created from a bot chat, and Orca records such a worktree 
 ## Stage routing: code review by worker or by bot
 
 `stageRouting.codeReviewer` is `worker` (default) or `bot`. In bot mode `bin/review-stage.sh` messages the Code Reviewer bot, which replies with a verdict, the head it reviewed and the model it ran on; Factory Lead rejects a reply for another head, without a verdict, or from a model outside `models.code-reviewer`, and otherwise posts the PR comment itself. No reply within 10 minutes falls back to the worker route. The bot cannot see its provider prefix, so a reply model id matches a policy id exactly or on the part after the provider prefix (`<model-name>` for `<provider>/<model-name>`); the canonical policy id is recorded. Any other model is rejected and the worker route runs. Pilot it with the owner watching before relying on it.
+
+## Turning off triage and spec validation
+
+Two stages can be skipped per project: `triage` and `spec`. Triage judges whether a ticket is small, clear and in scope. The spec validator checks that the plan covers every acceptance criterion without exceeding scope. Every other stage is protected and can never be skipped.
+
+Skipping is sensible for small tickets the owner wrote or checked. Do not skip when the scope is unknown, for medium or large work, or for data or migration work. A project with mixed ticket sizes should leave both stages on.
+
+Set the effective list in `intake-policy.json`: `stages.skip` applies to every project, and `repositories.<project>.stages.skip` overrides it for one project. Only `triage` and `spec` are allowed; `setup/validate-policy.sh` refuses any other name and the factory drops it. Run `setup/doctor.sh` to confirm the effective on or off state for each project; it prints one `stages: triage ..., spec ...` line per project.
 
 ## Model roster
 

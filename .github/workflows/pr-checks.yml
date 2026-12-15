@@ -1,0 +1,37 @@
+name: PR checks
+
+# Trigger on pull_request, never pull_request_target: the token is read-only and
+# pull request title and body are read as data from the event JSON.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+
+# An edit supersedes a stale run for the same pull request.
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  title:
+    name: PR title
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate pull request title
+        run: bash scripts/pr-title.sh
+  description:
+    name: PR description
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate pull request description
+        run: bash scripts/pr-body.sh

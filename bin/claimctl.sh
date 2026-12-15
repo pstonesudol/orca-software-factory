@@ -1,5 +1,5 @@
 #!/bin/bash
-# claimctl.sh unblocked KEY | claim KEY | set-stage KEY STAGE [DISPATCH_ID] | heartbeat KEY | set-field KEY NAME VALUE | release KEY STAGE | active [impl|idea|all] | show KEY
+# claimctl.sh unblocked KEY | claim KEY | set-stage KEY STAGE [DISPATCH_ID] | heartbeat KEY | set-field KEY NAME VALUE | release KEY STAGE | active [impl|idea|all] | show KEY | skip KEY
 . "$(dirname "$0")/lib.sh"
 . "$SF/bin/blockers.sh"
 cmd=$1; K=$2
@@ -15,7 +15,7 @@ case $cmd in
  set-stage)
   F="$(claim_dir "$K")/state.json"; [ -f "$F" ] || { echo "no claim $K" >&2; exit 1; }
   jq --arg s "$3" --arg d "${4:-}" --arg n "$(date -u +%FT%TZ)" \
-    '.stage=$s | .stageStartedAt=$n | .updatedAt=$n | (if $d!="" then .dispatchId=$d else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
+    '.stage=$s | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt) | (if $d!="" then .dispatchId=$d else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  release)
   F="$(claim_dir "$K")/state.json"
   jq --arg s "$3" --arg n "$(date -u +%FT%TZ)" '.stage=$s | .updatedAt=$n | .releasedAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
@@ -36,4 +36,17 @@ case $cmd in
   F="$(claim_dir "$K")/state.json"
   jq --arg k "$3" --arg v "$4" '.[$k]=($v|if .=="true" then true elif .=="false" then false else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  show) cat "$(claim_dir "$K")/state.json";;
+ skip)
+  F="$(claim_dir "$K")/state.json"; [ -f "$F" ] || { echo "no claim $K" >&2; exit 1; }
+  resolve_skip_list
+  SKIPPED="$SF_SKIP_LIST"
+  S_JSON=$(printf '%s\n' "$SKIPPED" | jq -R 'select(length>0)' | jq -sc .)
+  OLD=$(jq -c '.skipped' "$F")
+  if [ "$OLD" != "$S_JSON" ]; then
+    jq --argjson s "$S_JSON" --arg n "$(date -u +%FT%TZ)" '.skipped=$s | .updatedAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+    while IFS= read -r name; do
+      [ -n "$name" ] || continue
+      log "$K" "$name" "skipped: policy asked for it"
+    done <<< "$SKIPPED"
+  fi;;
 esac

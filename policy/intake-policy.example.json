@@ -2,6 +2,9 @@
   "version": 1,
   "enabled": false,
   "mode": "hybrid",
+  "stages": {
+    "skip": []
+  },
   "approvedByUser": "<yyyy-mm-dd the owner approved this policy>",
   "linear": {
     "workspace": "<linear-workspace-slug>",
@@ -50,7 +53,10 @@
       "slug": "<project-slug>",
       "team": "<TEAM>",
       "checksRe": "<CHECKS_RE>",
-      "requiredCheckCount": 2
+      "requiredCheckCount": 2,
+      "stages": {
+        "skip": []
+      }
     }
   },
   "limits": {

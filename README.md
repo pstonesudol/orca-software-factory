@@ -31,18 +31,63 @@ Turn a Linear ticket into a reviewed GitHub pull request on your Mac. [Orca](htt
 
 Rebuild the images with `bash docs/assets/build.sh` (macOS, Swift from the Command Line Tools). It regenerates all four files from docs/assets/src/Artwork.swift.
 
-The template targets **macOS**, with a forge layer for **GitHub and GitLab** (`bin/forge.sh`; set `"forge": "gitlab"` per repository, GitHub stays the default). The GitLab side is built and unit-tested on stubs but has no live run yet; see Status below. Keep Orca desktop open and the Mac awake. The factory and bot merges are both off by default. The preview shows an enabled factory with bot merges explicitly allowed in `onApproval` mode.
+The template targets **macOS**, with a forge layer for **GitHub and GitLab** (`bin/forge.sh`; set `"forge": "gitlab"` per repository, GitHub stays the default). The GitLab side is unit-tested on stubs and was also driven end to end against a real, disposable GitLab project, through a real pipeline and a real squash merge; see Status below. Keep Orca desktop open and the Mac awake. The factory and bot merges are both off by default. The preview shows an enabled factory with bot merges explicitly allowed in `onApproval` mode.
 
 - **Before work starts:** `plan-approval-required` blocks intake. In the optional idea lane, choose `approve-split` for child tickets or `approve-project` for a new project with milestones and tickets. Neither starts implementation. `needs-human` blocks intake and merge.
 - **Before merge:** The factory checks for an approved review comment on the latest PR head. A branch update can carry the review forward if the diff is unchanged.
 - **At the owner gate:** Add `merge-approved` or comment exactly `/merge` on the waiting PR. If the diff differs from the one recorded when the PR entered the queue, the final check voids approval and asks again.
 
+## Labels
+
+These are the default label names. Most can be changed in `intake-policy.json` under `linear.requiredLabels`, `linear.excludedLabels`, `ideas.labels.*`, `merge.approval.ticketLabels`, `merge.approval.awaitingLabel` and `merge.approval.approvedLabel`. `linear.requiredLabels` is informational only: no runtime script reads it. These names are hardcoded in scripts and must stay as they are unless those scripts are edited too:
+
+- `agent-ready`: `prechecks/precheck-intake.sh`, `bin/idea-list.sh`, `bin/idea-split.sh`, `bin/idea-project-prepare.sh`
+- `needs-human`: `bin/merge.sh`, `bin/idea-list.sh`, `bin/idea-split.sh`, `bin/idea-project-prepare.sh`, `bin/idea-project-verify.sh`, `bin/recover.sh`, `bin/watchdog.sh`, `bin/approvals.sh`
+- `security`: `bin/merge.sh`
+- `idea`, `spec-ready`, `approve-split`: `bin/event-guard.sh`
+
+### Linear labels, on tickets
+
+| Label | What it means | Who adds it |
+| -- | -- | -- |
+| `idea` | A rough idea that needs a spec | Owner, or Factory Lead when asked |
+| `spec-ready` | The spec is written and waits for approval | Factory |
+| `approve-split` | Create the proposed tickets | Owner |
+| `approve-project` | Create a Linear project with milestones and tickets instead | Owner |
+| `plan-approval-required` | New ticket, not approved yet. The factory skips it | Factory. The owner removes it |
+| `agent-ready` | The factory may build this | Owner |
+| `needs-human` | The factory stopped, or the work is for a person. Blocks start and merge | Factory or owner |
+| `merge-approval-required` | Always ask the owner before merging | Owner |
+| `auto-merge-ok` | May merge without asking, once every merge rule holds | Owner |
+| `security` | Sensitive. Blocks start and merge | Owner |
+| `aspirational` | For someday. The factory skips it | Owner |
+
+### GitHub labels, on pull requests
+
+| Label | What it means | Who adds it |
+| -- | -- | -- |
+| `awaiting-merge-approval` | Green, reviewed and waiting for the owner | Factory |
+| `merge-approved` | The owner approves the merge | Owner only, never a bot |
+
+### Common steps
+
+- Approve an idea: keep `spec-ready` and add `approve-split` or `approve-project`, not both.
+- Release a ticket: remove `plan-approval-required` and add `agent-ready`.
+- Approve a merge: add `merge-approved` to the pull request, or comment exactly `/merge`.
+
+### When labels conflict
+
+- `merge-approval-required` wins over `auto-merge-ok`.
+- With both `approve-split` and `approve-project`, the factory creates nothing, adds `needs-human` and asks for one choice.
+- A ticket with `agent-ready` and a blocking label such as `plan-approval-required` is not started.
+- With `allowBotMerge` off, which is the default, the factory never merges, whatever the labels say.
+
 ## Status
 
 | Scope | Evidence |
 |---|---|
-| Verified | One Linear ticket went through build, QA, code review, PR creation, owner approval by label and squash merge. |
-| Not yet proven | PR Maintenance on real review comments, five concurrent tickets, model failover and events from non-owners. Scorers are advisory and have no benchmarks. Idea to Linear project with milestones. GitLab merge requests: built against the real GitLab API shapes and covered by stub tests, but never driven end to end against a live GitLab project. |
+| Verified | One Linear ticket went through build, QA, code review, PR creation, owner approval by label and squash merge. GitLab's forge layer separately drove a merge request on a real, disposable GitLab project end to end: comments, labels, a real rebase from its base branch (including a conflict and its resolution), a real pipeline, a posted review and approval, and a squash merge through `cr_squash_merge`, with `main` and an unrelated merge request on that project never touched. |
+| Not yet proven | PR Maintenance on real review comments, five concurrent tickets, model failover and events from non-owners. Scorers are advisory and have no benchmarks. Idea to Linear project with milestones. GitLab support has not yet carried a real Linear ticket through the factory end to end (only the forge layer's own write operations were driven live, outside a ticket run). |
 | Planned | Multi-repo routing. The OFS v0.1 design is documentation only: Orca does not run it and Warp Factories cannot load it. |
 
 This is a template extracted from one working setup. Every project value is a placeholder. Nothing here is a product.
@@ -57,7 +102,7 @@ This is a template extracted from one working setup. Every project value is a pl
 
 ## What is unproven
 
-- Any repository, language or CI setup other than the one it was built on. GitLab support (`bin/forge-gitlab.sh`) is built from the real GitLab API and `glab` 1.134.0 output, with read-only checks against a live project, but it has not yet merged a real GitLab pull request; see `docs/GUIDE.md`, "Forge layer", for what that live test still needs to confirm. Any forge other than GitHub and GitLab is untested.
+- Any repository, language or CI setup other than the one it was built on. GitLab support (`bin/forge-gitlab.sh`) is built from the real GitLab API and `glab` 1.134.0 output and was driven end to end against a real, disposable GitLab project (comments, labels, a rebase, a real pipeline, review, approval and a squash merge), but not yet through a real Linear ticket run; see `docs/GUIDE.md`, "Forge layer". Any forge other than GitHub and GitLab is untested.
 - Any operating system other than macOS. The scripts use BSD `date` and macOS paths in places.
 - Multiple projects in live use (two projects are covered by stub tests), or more than a couple of tickets in parallel. The concurrency limit is configurable, but only low numbers were exercised.
 - Long unattended runs. It has been supervised throughout. Machine sleep, Orca restarts and API outages were handled ad hoc (see the recovery and watchdog scripts), not tested systematically.
