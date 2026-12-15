@@ -54,6 +54,16 @@ if jq -e . "$P" >/dev/null 2>&1; then
 fi
 while IFS= read -r PROJ; do
   echo "== Project: $PROJ"
+  SKIP=$(jq -r --arg p "$PROJ" '
+    . as $policy |
+    if ((.repositories[$p].stages // {}) | has("skip"))
+    then .repositories[$p].stages.skip[]
+    else .stages.skip[]?
+    end |
+    select(. == "triage" or . == "spec")
+  ' "$P" 2>/dev/null)
+  stage_state() { printf '%s\n' "$SKIP" | grep -qx "$1" && echo off || echo on; }
+  echo "      stages: triage $(stage_state triage), spec $(stage_state spec)"
   field() { jq -r --arg p "$PROJ" ". as \$policy | .repositories[\$p] | $1" "$P"; }
   TEAM=$(field '.team // $policy.linear.teams[0]')
   REPO=$(field '.github // empty'); CO=$(field '.path // empty'); BASE=$(field '.baseBranch // empty')
