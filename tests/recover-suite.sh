@@ -15,6 +15,7 @@ cat > "$T/stub/gh" <<'EOF'
 echo "gh $*" >> "$STUB_LOG"
 case "$*" in
   "auth status") echo "Logged in"; exit 0;;
+  "pr list "*) echo '{"number":5,"state":"OPEN","title":"fix: recover"}'; exit 0;;
 esac
 exit 0
 EOF
@@ -64,5 +65,22 @@ ok "the resumed claim's stage is dev, never spec" "jq -e '.stage==\"dev\"' '$SFT
 ok "the log says spec was skipped because the policy asked for it" "grep -q 'skipped: policy asked for it' '$SFT/logs/factory.jsonl'"
 ok "recover logs the skipped stage once" "[ \$(grep -c 'skipped: policy asked for it' '$SFT/logs/factory.jsonl') = 1 ]"
 ok "recover logs the ignored protected name" "grep -q 'ignored skip name: review' '$SFT/logs/factory.jsonl'"
+
+# Race: claim at the attempts cap in stage merging while bin/merge.sh holds the per-PR lock.
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+"$SFT/bin/claimctl.sh" set-stage ENG-1 merging
+jq '.attempts=3' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/lock.sh" acquire pr-5 "merge-ENG-1" 90
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-merge" 2>&1; rc=$?
+ok "recover.sh skips a claim whose PR lock is held at the attempts cap" "[ $rc = 0 ] && grep -q 'skip ENG-1: PR 5 is held by a live merge or remediation' '$T/log/recover-merge'"
+ok "recover.sh does not release the held claim" "! grep -q 'released ENG-1' '$T/log/recover-merge'"
+ok "the held claim keeps its stage and attempts" "jq -e '.stage==\"merging\" and .attempts==3' '$F' >/dev/null"
+ok "no redundant merge is started while the lock is held" "! grep -q 'restarted merge' '$T/log/recover-merge' && ! grep -q 'merge.sh' '$STUB_LOG'"
+
+"$SFT/bin/lock.sh" release pr-5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-merge-free" 2>&1; rc=$?
+ok "once the lock is released, recover.sh releases at the cap" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-merge-free'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
