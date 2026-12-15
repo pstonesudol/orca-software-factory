@@ -123,6 +123,14 @@ Factory worktrees are created from a bot chat, and Orca records such a worktree 
 
 `stageRouting.codeReviewer` is `worker` (default) or `bot`. In bot mode `bin/review-stage.sh` messages the Code Reviewer bot, which replies with a verdict, the head it reviewed and the model it ran on; Factory Lead rejects a reply for another head, without a verdict, or from a model outside `models.code-reviewer`, and otherwise posts the PR comment itself. No reply within 10 minutes falls back to the worker route. The bot cannot see its provider prefix, so a reply model id matches a policy id exactly or on the part after the provider prefix (`<model-name>` for `<provider>/<model-name>`); the canonical policy id is recorded. Any other model is rejected and the worker route runs. Pilot it with the owner watching before relying on it.
 
+## Turning off triage and spec validation
+
+Two stages can be skipped per project: `triage` and `spec`. Triage judges whether a ticket is small, clear and in scope. The spec validator checks that the plan covers every acceptance criterion without exceeding scope. Every other stage is protected and can never be skipped.
+
+Skipping is sensible for small tickets the owner wrote or checked. Do not skip when the scope is unknown, for medium or large work, or for data or migration work. A project with mixed ticket sizes should leave both stages on.
+
+Set the effective list in `intake-policy.json`: `stages.skip` applies to every project, and `repositories.<project>.stages.skip` overrides it for one project. Only `triage` and `spec` are allowed; `setup/validate-policy.sh` refuses any other name and the factory drops it. Run `setup/doctor.sh` to confirm the effective on or off state for each project; it prints one `stages: triage ..., spec ...` line per project.
+
 ## Model roster
 
 `models.<role>` in the policy is an ordered list per role: first choice, then the failover used on failure, rate limit or timeout. Only ids from providers you allow in the policy are used; check every id against `opencode models` after any change. `ideas.models.design` follows the Architect list and `ideas.models.criteria` the Spec Validator list. A trial model can be marked in `modelNotes` with how it will be judged. The bots' own model settings (Orca UI) are separate from this list and should match it.
