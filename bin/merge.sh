@@ -31,7 +31,8 @@ wait_ci() { local s; for i in $(seq 1 80); do s=$(req); "$B/claimctl.sh" heartbe
   checks_ok "$s" && return 0; sleep 30; done; echo "CI timeout: $s"; return 1; }
 # merge.requires code-reviewer-approved: the PR must carry the factory review comment (bin/review-comment.sh) with verdict
 # APPROVED for the latest head. update-branch only adds a merge commit, so a comment whose reviewed diff hash still equals the
-# PR diff hash is carried over to the new head with a short comment instead of being rejected.
+# PR diff hash is carried over to the new head with a short comment instead of being rejected. When only the base branch moved
+# the literal PR diff hash changes, so a comment whose PR own-change patch id is still the same is carried over too.
 # gh_try CMD...: run a GitHub call up to 3 times (backoff 2s, then 5s). Stdout goes to the file $GH_TRY_FILE; the stderr of every
 # failed attempt is printed to the merge log (this script's output) instead of being discarded. Returns 1 only after the last attempt.
 # Test hook: GH_TRY_FAST=1 skips the sleeps.
@@ -55,23 +56,32 @@ diff_sha_checked() {
   DIFF_SHA=$(shasum -a 256 < "$GH_TRY_FILE" | cut -c1-16)
   [ -n "$DIFF_SHA" ]
 }
-# patch_id_checked: sets PATCH_ID to the patch id of the PR's own change (the compare diff of merge-base..head), which is
-# unchanged when only the base branch moved. On any failure it returns 1 and leaves PATCH_ID empty: callers must never treat an
-# unknown patch id as the same as a recorded one.
+# patch_id_for_head HEAD: sets PATCH_ID to the patch id of the PR's own change at HEAD (the compare diff of merge-base..HEAD),
+# which is unchanged when only the base branch moved. On an API failure it returns 3; if the diff is empty or has no patch id
+# it returns 1 and leaves PATCH_ID empty. Callers must never treat an unknown patch id as the same as a recorded one.
 PATCH_ID=""
-patch_id_checked() {
-  local head
+patch_id_for_head() {
+  local head=$1
   PATCH_ID=""
-  gh_try gh pr view "$PR" -R "$R" --json headRefOid --jq .headRefOid || return 1
-  head=$(cat "$GH_TRY_FILE"); [ -n "$head" ] || return 1
-  gh_try gh api -H "Accept: application/vnd.github.v3.diff" "repos/$R/compare/$BASE_BRANCH...$head" || return 1
+  [ -n "$head" ] || return 1
+  gh_try gh api -H "Accept: application/vnd.github.v3.diff" "repos/$R/compare/$BASE_BRANCH...$head" || return 3
   PATCH_ID=$(git patch-id --verbatim < "$GH_TRY_FILE" 2>/dev/null | cut -d' ' -f1)
   [ -n "$PATCH_ID" ]
+}
+# patch_id_checked [HEAD]: same as patch_id_for_head, reading the current PR head when HEAD is not given.
+patch_id_checked() {
+  local head=${1:-}
+  PATCH_ID=""
+  if [ -z "$head" ]; then
+    gh_try gh pr view "$PR" -R "$R" --json headRefOid --jq .headRefOid || return 3
+    head=$(cat "$GH_TRY_FILE"); [ -n "$head" ] || return 3
+  fi
+  patch_id_for_head "$head"
 }
 # review_comment_ok returns 0 (approved review for the latest head), 1 (review comment missing, not APPROVED, or stale: a real
 # failure) or 3 (GitHub API or network error after 3 attempts: not a verdict on the review, retried by the next sweep).
 review_comment_ok() {
-  local head ds line chead cdiff cverdict
+  local head ds line chead cdiff cverdict hpid
   gh_try gh pr view "$PR" -R "$R" --json headRefOid --jq .headRefOid || return 3
   head=$(cat "$GH_TRY_FILE"); [ -n "$head" ] || { echo "gh pr view returned an empty head"; return 3; }
   diff_sha_checked || return 3
@@ -85,6 +95,16 @@ review_comment_ok() {
   if [ "$cdiff" = "$ds" ]; then
     gh_try gh pr comment "$PR" -R "$R" --body "<!-- factory-review:v1 head=$head diff=$cdiff verdict=APPROVED -->
 Review carried over to head \`${head:0:12}\`: the PR diff is unchanged since the approved review of \`${chead:0:12}\` (only a branch update was added). Authored by AI" && return 0
+    return 3
+  fi
+  # The base branch may have moved since the review, changing the literal PR diff while the PR's own change is the same.
+  # Carry the review over only when the patch ids match and are known; unknown never counts as the same.
+  patch_id_checked "$head" || return $?
+  hpid=$PATCH_ID
+  patch_id_checked "$chead" || return $?
+  if [ -n "$hpid" ] && [ "$PATCH_ID" = "$hpid" ]; then
+    gh_try gh pr comment "$PR" -R "$R" --body "<!-- factory-review:v1 head=$head diff=$ds verdict=APPROVED -->
+Review carried over to head \`${head:0:12}\`: the PR's own change has the same patch id as the approved review of \`${chead:0:12}\` (only the base branch moved). Authored by AI" && return 0
     return 3
   fi
   return 1

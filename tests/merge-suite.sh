@@ -10,22 +10,27 @@ ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1
 cat > "$T/stub/gh" <<'EOS'
 #!/bin/bash
 echo "gh $*" >> "$STUB_LOG"
+gh_head() { if [ -f "$STUB_HEAD_FILE" ]; then cat "$STUB_HEAD_FILE"; else echo abc123; fi; }
+gh_diff() { if [ "${1:-same}" = changed ]; then printf 'diff --git a c\n'; else printf 'diff --git a b\n'; fi; }
 case "$*" in
   "pr merge"*) echo MERGE-CALLED >> "$STUB_LOG.merge"; exit 0;;
-  "pr update-branch"*) echo "Updated branch"; exit 0;;
+  "pr update-branch"*) echo "Updated branch"; if [ -n "$STUB_UPDATE_HEAD" ]; then echo "$STUB_UPDATE_HEAD" > "$STUB_HEAD_FILE"; fi; exit 0;;
   *"--json labels "*) [ "$STUB_APPROVED" = 1 ] && echo merge-approved; exit 0;;
   *"--json state "*) echo OPEN; exit 0;;
   *"--json state,mergeCommit"*) echo "MERGED deadbeef"; exit 0;;
-  *"--json number,title,"*) echo '{"headRefName":"factory/ENG-1","headRefOid":"abc123","files":[]}'; exit 0;;
+  *"--json number,title,"*) echo "{\"headRefName\":\"factory/ENG-1\",\"headRefOid\":\"$(gh_head)\",\"files\":[]}"; exit 0;;
   *"--json statusCheckRollup"*) echo "SUCCESS,SUCCESS"; exit 0;;
   *"--json mergeStateStatus --jq"*) echo CLEAN; exit 0;;
   *"--json mergeStateStatus,mergeable"*) echo "CLEAN MERGEABLE"; exit 0;;
   *"--json baseRefName"*) echo main; exit 0;;
-  *"--json headRefOid"*) echo abc123; exit 0;;
-  "api -H"*"compare/"*) case "${STUB_COMPARE:-same}" in fail) exit 1;; empty) exit 0;; changed) echo "diff --git a c"; exit 0;; *) echo "diff --git a b"; exit 0;; esac;;
-  "pr diff"*) if [ "${STUB_DIFF:-same}" = changed ]; then echo "diff --git a c"; else echo "diff --git a b"; fi; exit 0;;
+  *"--json headRefOid"*) gh_head; exit 0;;
+  "api -H"*"compare/"*)
+    c="${STUB_COMPARE:-same}"
+    if [ -n "$STUB_UPDATE_HEAD" ] && [[ "$*" == *"...$STUB_UPDATE_HEAD"* ]]; then c="${STUB_COMPARE_NEW:-$c}"; fi
+    case "$c" in fail) exit 1;; empty) exit 0;; changed) gh_diff changed; exit 0;; *) gh_diff same; exit 0;; esac;;
+  "pr diff"*) gh_diff "${STUB_DIFF:-same}"; exit 0;;
   "api graphql"*) echo 0; exit 0;;
-  "api repos/"*"/comments"*) case "$*" in *factory-review*) ;; *) exit 0;; esac; [ "$STUB_NOREVIEW" = 1 ] && exit 0; echo "<!-- factory-review:v1 head=abc123 diff=$(echo 'diff --git a b' | shasum | cut -c1-40) verdict=APPROVED -->"; exit 0;;
+  "api repos/"*"/comments"*) case "$*" in *factory-review*) ;; *) exit 0;; esac; [ "$STUB_NOREVIEW" = 1 ] && exit 0; echo "<!-- factory-review:v1 head=${STUB_REVIEW_HEAD:-abc123} diff=$(gh_diff "${STUB_REVIEW_DIFF:-same}" | shasum -a 256 | cut -c1-16) verdict=${STUB_VERDICT:-APPROVED} -->"; exit 0;;
   "pr edit"*|"pr comment"*|"label create"*|"api"*) exit 0;;
 esac
 exit 0
@@ -36,7 +41,7 @@ echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","labels":[]}}}';; esac
 exit 0
 EOS
-chmod +x "$T/stub/"*; printf '#!/bin/bash\nexit 0\n' > "$T/stub/sleep"; chmod +x "$T/stub/sleep"; export STUB_LOG="$T/calls"
+chmod +x "$T/stub/"*; printf '#!/bin/bash\nexit 0\n' > "$T/stub/sleep"; chmod +x "$T/stub/sleep"; export STUB_LOG="$T/calls" STUB_HEAD_FILE="$T/head"
 git init -q -b main "$T/co"
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=w CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
 jq '.enabled=true' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
@@ -73,15 +78,20 @@ jq '.models["spec-validator"]=[]' "$T/scoring" > "$T/p" && mv "$T/p" "$T/scoring
 ok "scoring rejects an unlisted judge" "! score vendor/alpha-1 > '$T/out' 2>&1 && grep -q 'not in policy' '$T/out'"
 jq 'del(.scoring) | .models["spec-validator"]=["claude-agent/claude-sonnet-5"]' "$T/scoring" > "$T/p" && mv "$T/p" "$T/scoring"
 ok "legacy policy uses the default judge" "score deepseek-test | grep -q 'judge=claude-agent/claude-sonnet-5'"
-# Approval fingerprint cases: park a fresh claim, approve, then re-run with the stub diff and compare changed or failing.
+# Approval fingerprint cases: park a fresh claim, approve, then re-run with the stub diff, compare diff and head changed or failing.
 ST="$SF/state/claims/test-app/ENG-1/state.json"
-park() { echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST"; unset STUB_APPROVED; : > "$SF/logs/factory.jsonl"; rc=$(STUB_DIFF= STUB_COMPARE= run); }
+park() { echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST"; unset STUB_APPROVED; rm -f "$STUB_HEAD_FILE"; : > "$SF/logs/factory.jsonl"; rc=$(STUB_DIFF= STUB_COMPARE= run); }
 park
 ok "park records awaitingDiffSha and awaitingPatchId" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\" and (.awaitingDiffSha|length)==16 and (.awaitingPatchId|length)>0' '$ST' >/dev/null"
 export STUB_APPROVED=1
-rc=$(STUB_DIFF=changed STUB_COMPARE=same run)
-ok "case A: base-only update keeps approval and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ]"
+rc=$(STUB_DIFF=changed STUB_COMPARE=same STUB_UPDATE_HEAD=def456 run)
+ok "case A: base-only update with a new head and changed diff keeps review and approval and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ]"
+ok "case A: review comment carried over to the new head via matching patch id" "grep -q 'factory-review:v1 head=def456' '$STUB_LOG' && grep -q 'same patch id' '$STUB_LOG' && ! grep -q 'the PR diff is unchanged' '$STUB_LOG'"
 ok "case A: log says approval kept: only base moved" "grep -q 'approval kept: only base moved' '$SF/logs/factory.jsonl'"
+park
+export STUB_APPROVED=1
+rc=$(STUB_DIFF=changed STUB_COMPARE=same STUB_COMPARE_NEW=changed STUB_UPDATE_HEAD=def456 run)
+ok "case A: new head with a different patch id is not carried over (needs human, no merge)" "[ $rc = 2 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'no factory review comment' '$T/out'"
 park
 export STUB_APPROVED=1
 rc=$(STUB_DIFF=changed STUB_COMPARE=changed run)
