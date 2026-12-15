@@ -20,7 +20,7 @@ jobs:
       - name: Syntax check every script
         run: |
           set -e
-          for f in setup/*.sh tests/*.sh prechecks/*.sh bin/*.sh shim/* automations/*.sh docs/assets/*.sh; do bash -n "$f"; done
+          for f in setup/*.sh tests/*.sh prechecks/*.sh bin/*.sh shim/* scripts/*.sh automations/*.sh docs/assets/*.sh; do bash -n "$f"; done
       - name: Test suites
         run: |
           shopt -s nullglob
@@ -50,7 +50,7 @@ jobs:
             koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d \
             -S warning \
             automations/*.sh bin/*.sh docs/assets/*.sh prechecks/*.sh setup/*.sh \
-            shim/gh shim/orca tests/*.sh tests/live/*.sh
+            scripts/*.sh shim/gh shim/orca tests/*.sh tests/live/*.sh
       - name: actionlint
         run: |
           docker run --rm -v "$GITHUB_WORKSPACE:/mnt:ro" -w /mnt \
