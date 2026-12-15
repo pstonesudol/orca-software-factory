@@ -28,6 +28,13 @@ run_title_env() { # EXPECTED TITLE
   [ "$rc" = "$expected" ]
 }
 
+run_title_login() { # EXPECTED TITLE LOGIN
+  local expected="$1" rc=0
+  event "$2" "$T/empty" "$3"
+  "$D/scripts/pr-title.sh" "$T/event.json" > "$T/out" 2>&1 || rc=$?
+  [ "$rc" = "$expected" ]
+}
+
 run_body() { # EXPECTED LOGIN
   local expected="$1" rc=0
   event "" "$T/body.md" "${2:-pstonesudol}"
@@ -75,6 +82,10 @@ ok "bad title: scope with whitespace" "run_title 1 'feat(api ui): add pull reque
 event $'feat: add pull request checks\nsecond line' "$T/empty" pstonesudol
 rc=0; "$D/scripts/pr-title.sh" "$T/event.json" > "$T/out" 2>&1 || rc=$?
 ok "bad title: multiline rejected" "[ $rc != 0 ]"
+ok "Dependabot title check is skipped" "run_title_login 0 'Bump actions/checkout from 4 to 5' 'dependabot[bot]'"
+ok "Dependabot title skip is reported" "grep -q 'Dependabot' '$T/out'"
+ok "dependency bump title from a human is still rejected" "run_title_login 1 'Bump actions/checkout from 4 to 5' 'pstonesudol'"
+ok "non-Dependabot bot title is still validated" "run_title_login 1 'Bump actions/checkout from 4 to 5' 'renovate[bot]'"
 
 echo "--- descriptions"
 valid_body
@@ -118,6 +129,46 @@ for placeholder in 'TODO: write this later' 'TBD' 'PLACEHOLDER' '<insert summary
   } > "$T/body.md"
   ok "placeholder-only section rejected: $placeholder" "run_body 1"
 done
+
+for placeholder in '**TODO**' '*TODO*' '__TODO__' '_TODO_' '**TODO: write this later**' '**TBD**' '__PLACEHOLDER__' '**<insert summary here>**' '**N/A**' '*Not run*' '**None**' '_not applicable_'; do
+  {
+    printf '## Summary\n%s\n\n' "$placeholder"
+    printf '## Related issues\nDEV-233\n\n## Verification\nRan the suite locally.\n\n'
+    printf '## Risks / rollout\nLow risk: CI only.\n'
+  } > "$T/body.md"
+  ok "emphasized placeholder-only section rejected: $placeholder" "run_body 1"
+done
+
+cat > "$T/body.md" <<'EOF'
+## Summary
+**TODO**
+
+## Related issues
+*N/A*
+
+## Verification
+__TODO__
+
+## Risks / rollout
+_None_
+EOF
+ok "all-emphasized placeholder body rejected" "run_body 1"
+ok "all four emphasized placeholder sections are named" "grep -q 'Empty or placeholder-only section: Summary' '$T/out' && grep -q 'Empty or placeholder-only section: Related issues' '$T/out' && grep -q 'Empty or placeholder-only section: Verification' '$T/out' && grep -q 'Empty or placeholder-only section: Risks / rollout' '$T/out'"
+
+cat > "$T/body.md" <<'EOF'
+## Summary
+**Added** deterministic pull request checks and _documented_ the behavior.
+
+## Related issues
+DEV-233
+
+## Verification
+Ran the *full* suite locally.
+
+## Risks / rollout
+Low risk: **CI only**.
+EOF
+ok "emphasized substantive content accepted" "run_body 0"
 
 for phrase in 'None' 'None.' 'N/A' 'not applicable' 'Not run'; do
   {

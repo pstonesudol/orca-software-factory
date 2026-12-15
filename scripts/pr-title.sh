@@ -12,9 +12,17 @@ fi
 T=$(mktemp -d "${TMPDIR:-/tmp}/pr-title.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 
-if ! jq -j '.pull_request.title // empty' "$event" > "$T/title"; then
-  echo "Could not read the pull request title from the event file." >&2
+if ! jq -j '.pull_request.title // empty' "$event" > "$T/title" ||
+   ! jq -r '.pull_request.user.login // empty' "$event" > "$T/login"; then
+  echo "Could not read the pull request title or author from the event file." >&2
   exit 1
+fi
+
+login=
+IFS= read -r login < "$T/login" || true
+if [ "$login" = "dependabot[bot]" ]; then
+  echo "Dependabot-authored PR: title check skipped."
+  exit 0
 fi
 
 title=

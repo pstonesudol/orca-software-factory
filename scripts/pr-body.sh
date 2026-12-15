@@ -91,7 +91,19 @@ function na_only(t,    low) {
          is_na_phrase(low, "none")
 }
 
-function line_has_content(line,    t, low, url) {
+function strip_emphasis(s) {
+  # Inline Markdown emphasis around placeholder text must not make it count
+  # as substantive content. Remove the common emphasis markers and re-trim.
+  gsub(/\*\*/, "", s)
+  gsub(/__/, "", s)
+  gsub(/\*/, "", s)
+  gsub(/_/, "", s)
+  sub(/^[ \t]+/, "", s)
+  sub(/[ \t]+$/, "", s)
+  return s
+}
+
+function line_has_content(line,    t, plain, low, url) {
   t = line
   sub(/^[ \t]+/, "", t)
   if (match(t, /^[-*+][ \t]+/)) {
@@ -106,13 +118,15 @@ function line_has_content(line,    t, low, url) {
   sub(/^[ \t]+/, "", t)
   sub(/[ \t]+$/, "", t)
   if (t == "") return 0
-  if (t !~ /[A-Za-z0-9]/ && t !~ /[\200-\377]/) return 0
   if (t ~ /^#{1,6}[ \t]/) return 0
-  low = tolower(t)
+  plain = strip_emphasis(t)
+  if (plain == "") return 0
+  if (plain !~ /[A-Za-z0-9]/ && plain !~ /[\200-\377]/) return 0
+  low = tolower(plain)
   url = (low ~ /^<https?:\/\/[^<> \t]+>$/)
-  if (toupper(t) ~ /^(TODO|TBD|PLACEHOLDER)([^A-Za-z0-9_]|$)/) return 0
-  if (t ~ /^<[^>]+>$/ && !url) return 0
-  if (na_only(t)) return 0
+  if (toupper(plain) ~ /^(TODO|TBD|PLACEHOLDER)([^A-Za-z0-9_]|$)/) return 0
+  if (plain ~ /^<[^>]+>$/ && !url) return 0
+  if (na_only(plain)) return 0
   return 1
 }
 
