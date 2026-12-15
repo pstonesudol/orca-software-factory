@@ -300,10 +300,10 @@ if [ "$MODE" = "onApproval" ]; then
       patch_id_checked "$CUR_HEAD"; prc=$?
       [ "$prc" = 0 ] && prc=1
     fi
-    # A transient compare/API failure is "unknown", not a mismatch: keep the approval and retry next sweep.
-    case $prc in
-      3|4) api_error "could not read the compare diff of PR $PR from GitHub after 3 attempts, approval kept, not merging";;
-    esac
+    # A transient compare/API failure is "unknown", not a mismatch: keep the approval and retry next sweep. An unreachable
+    # approved head (4, force-push or rebase) is not transient: it can never be read, so treat it as a mismatch (void)
+    # below, the same as the review path does, instead of retrying forever.
+    [ "$prc" = 3 ] && api_error "could not read the compare diff of PR $PR from GitHub after 3 attempts, approval kept, not merging"
     if [ "$prc" = 0 ] && [ -n "$WANT_PID" ] && [ -n "$WANT_SHAPE" ] && [ "$PATCH_ID" = "$WANT_PID" ] && [ "$PATCH_SHAPE" = "$WANT_SHAPE" ]; then
       log "$K" merge "approval kept: only base moved"; echo "approval kept: only base moved"
     else
