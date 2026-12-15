@@ -83,4 +83,38 @@ ok "no redundant merge is started while the lock is held" "! grep -q 'restarted 
 "$SFT/bin/recover.sh" > "$T/log/recover-merge-free" 2>&1; rc=$?
 ok "once the lock is released, recover.sh releases at the cap" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-merge-free'"
 
+# show() directly: missing lock, owned fresh/stale lock, and ownerless fresh/stale directory.
+out=$("$SFT/bin/lock.sh" show pr-7 2>&1); rc=$?
+ok "show reports a missing lock as not held" "[ $rc = 1 ] && [ -z \"\$out\" ]"
+"$SFT/bin/lock.sh" acquire pr-7 "merge-ENG-1" 90
+out=$("$SFT/bin/lock.sh" show pr-7 2>&1); rc=$?
+ok "show reports a fresh owned lock as held by its owner" "[ $rc = 0 ] && [ \"\$out\" = merge-ENG-1 ]"
+jq '.since="2000-01-01T00:00:00Z"' "$SFT/state/locks/pr-test-app-7/owner.json" > "$T/owner.tmp" && mv "$T/owner.tmp" "$SFT/state/locks/pr-test-app-7/owner.json"
+if "$SFT/bin/lock.sh" show pr-7 >/dev/null 2>&1; then ok "show reports a stale owned lock as not held" "false"; else ok "show reports a stale owned lock as not held" "true"; fi
+"$SFT/bin/lock.sh" release pr-7
+
+# Race: acquire has made the lock directory but has not written owner.json yet.
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 merging
+jq '.attempts=3' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/lock.sh" acquire pr-5 "merge-ENG-1" 90
+rm -f "$SFT/state/locks/pr-test-app-5/owner.json"
+out=$("$SFT/bin/lock.sh" show pr-5 2>&1); rc=$?
+ok "show reports an ownerless fresh lock directory as held by unknown" "[ $rc = 0 ] && [ \"\$out\" = unknown ]"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-ownerless" 2>&1; rc=$?
+ok "recover.sh skips a claim while its PR lock directory has no owner.json yet" "[ $rc = 0 ] && grep -q 'skip ENG-1: PR 5 is held by a live merge or remediation' '$T/log/recover-ownerless'"
+ok "recover.sh does not release the claim during the owner.json write window" "! grep -q 'released ENG-1' '$T/log/recover-ownerless' && jq -e '.stage==\"merging\" and .attempts==3' '$F' >/dev/null"
+if ACQUIRE_GRACE_SEC=0 "$SFT/bin/lock.sh" show pr-5 >/dev/null 2>&1; then ok "ACQUIRE_GRACE_SEC overrides the ownerless grace period" "false"; else ok "ACQUIRE_GRACE_SEC overrides the ownerless grace period" "true"; fi
+
+# A stale ownerless directory is an abandoned acquisition, not a live lock.
+touch -t 200001010000 "$SFT/state/locks/pr-test-app-5"
+out=$("$SFT/bin/lock.sh" show pr-5 2>&1); rc=$?
+ok "show reports a stale ownerless lock directory as not held" "[ $rc = 1 ] && [ -z \"\$out\" ]"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-abandoned" 2>&1; rc=$?
+ok "recover.sh releases at the cap when the ownerless lock directory is past its grace period" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-abandoned'"
+rm -rf "$SFT/state/locks/pr-test-app-5"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
