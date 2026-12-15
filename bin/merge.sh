@@ -14,7 +14,7 @@
 K=$1; PR=$2; SUBJ=$3; R=$REPO_GH; B="$SF/bin"
 "$B/lock.sh" acquire "pr-$PR" "merge-$K" 90 || { echo "PR $PR is locked: $(cat "$(lock_dir "pr-$PR")/owner.json")"; exit 3; }
 HAVE_Q=0
-cleanup() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err"; "$B/lock.sh" release "pr-$PR"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue; }
+cleanup() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt"; "$B/lock.sh" release "pr-$PR"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue; }
 trap cleanup EXIT
 fail() { echo "$1"; log "$K" merge "NEEDS HUMAN: $1"; exit ${2:-2}; }
 [ -n "$CHECKS_RE" ] && [[ "$REQUIRED_COUNT" =~ ^[1-9][0-9]*$ ]] || fail "missing or invalid repository CI configuration"
@@ -32,7 +32,8 @@ wait_ci() { local s; for i in $(seq 1 80); do s=$(req); "$B/claimctl.sh" heartbe
 # merge.requires code-reviewer-approved: the PR must carry the factory review comment (bin/review-comment.sh) with verdict
 # APPROVED for the latest head. update-branch only adds a merge commit, so a comment whose reviewed diff hash still equals the
 # PR diff hash is carried over to the new head with a short comment instead of being rejected. When only the base branch moved
-# the literal PR diff hash changes, so a comment whose PR own-change patch id is still the same is carried over too.
+# the literal PR diff hash changes, so a comment whose PR own-change patch id and shape still match, and whose hunk line shifts
+# are explained by the base branch's own history, is carried over too.
 # gh_try CMD...: run a GitHub call up to 3 times (backoff 2s, then 5s). Stdout goes to the file $GH_TRY_FILE; the stderr of every
 # failed attempt is printed to the merge log (this script's output) instead of being discarded. Returns 1 only after the last attempt.
 # Test hook: GH_TRY_FAST=1 skips the sleeps.
@@ -56,34 +57,103 @@ diff_sha_checked() {
   DIFF_SHA=$(shasum -a 256 < "$GH_TRY_FILE" | cut -c1-16)
   [ -n "$DIFF_SHA" ]
 }
-# patch_id_for_head HEAD: sets PATCH_ID to the patch id of the PR's own change at HEAD (the compare diff of merge-base..HEAD),
-# which is unchanged when only the base branch moved, and PATCH_SHAPE to a structural fingerprint of the same diff: its changed
-# file paths, hunk count and order, and section context (the numeric line ranges in @@ headers are ignored so base-only
-# renumbering does not change it). git patch-id ignores line numbers, so two identical hunks at different places can share a
-# patch id; the shape keeps that collision from counting as the same change. On an API failure it returns 3; if the diff is empty
-# or has no patch id it returns 1 and leaves PATCH_ID and PATCH_SHAPE empty. Callers must never treat an unknown patch id or shape
-# as the same as a recorded one.
-PATCH_ID=""
-PATCH_SHAPE=""
-patch_id_for_head() {
-  local head=$1
+# diff_fingerprints DIFF_FILE: sets PATCH_ID to git patch-id --verbatim of DIFF_FILE (which ignores line numbers by design) and
+# PATCH_SHAPE to a structural fingerprint of the same diff: its changed file paths, hunk count and order, and section context
+# (the numeric line ranges in @@ headers are ignored so base-only renumbering does not change it). Returns 1 and leaves them
+# empty if the diff is empty or has no patch id.
+diff_fingerprints() {
+  local f=$1
   PATCH_ID=""; PATCH_SHAPE=""
-  [ -n "$head" ] || return 1
-  gh_try gh api -H "Accept: application/vnd.github.v3.diff" "repos/$R/compare/$BASE_BRANCH...$head" || return 3
-  PATCH_ID=$(git patch-id --verbatim < "$GH_TRY_FILE" 2>/dev/null | cut -d' ' -f1)
+  PATCH_ID=$(git patch-id --verbatim < "$f" 2>/dev/null | cut -d' ' -f1)
   [ -n "$PATCH_ID" ] || return 1
   PATCH_SHAPE=$(awk '
     /^diff --git / { print; next }
     /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/ {
       sub(/^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/, "@@ HUNK @@")
       print
-    }' "$GH_TRY_FILE" | shasum -a 256 | cut -c1-16)
+    }' "$f" | shasum -a 256 | cut -c1-16)
   [ -n "$PATCH_SHAPE" ]
+}
+# raw_hunk_hash DIFF_FILE: hash of the unnormalized @@ hunk headers (line numbers and section context included).
+raw_hunk_hash() { awk '/^@@ / { print }' "$1" | shasum -a 256 | cut -c1-16; }
+# hunk_positions_ok OLD_DIFF NEW_DIFF BASE_FILES: for every file the PR diff touches, compare its raw @@ line ranges in hunk
+# order. A file whose ranges are unchanged is fine. If any range changed, the exact file path must appear in BASE_FILES (the
+# base branch's own changed files between OLD_MB and NEW_MB), otherwise the shift is not explained by the base and fails.
+hunk_positions_ok() {
+  awk -v oldf="$1" -v newf="$2" -v basef="$3" '
+    function file_of(line) { sub(/^diff --git a\/.* b\//, "", line); return line }
+    FILENAME == basef { base[$0] = 1; next }
+    FILENAME == oldf {
+      if ($0 ~ /^diff --git /) { cur = file_of($0); oldseen[cur] = 1; if (!(cur in oldseq)) oldseq[cur] = "" }
+      else if ($0 ~ /^@@ /) { h = $0; sub(/^@@ /, "", h); sub(/ @@.*/, "", h); oldseq[cur] = oldseq[cur] h ";" }
+      next
+    }
+    FILENAME == newf {
+      if ($0 ~ /^diff --git /) { cur = file_of($0); newseen[cur] = 1; if (!(cur in newseq)) newseq[cur] = "" }
+      else if ($0 ~ /^@@ /) { h = $0; sub(/^@@ /, "", h); sub(/ @@.*/, "", h); newseq[cur] = newseq[cur] h ";" }
+      next
+    }
+    END {
+      bad = 0
+      for (f in oldseen) if (oldseq[f] != newseq[f] && !(f in base)) bad = 1
+      for (f in newseen) if (!(f in oldseen) && !(f in base)) bad = 1
+      exit bad
+    }' "$1" "$2" "$3"
+}
+# base_only_carry_ok OLD_HEAD NEW_HEAD decides whether the PR's own change at NEW_HEAD is still the change approved at
+# OLD_HEAD because only the base branch moved. PATCH_ID and PATCH_SHAPE are left set for NEW_HEAD when its diff was read.
+# Returns 0 (match), 1 (mismatch: void the carry-over), 3 (GitHub API error fetching a merge-base or the base's changed files:
+# unknown, retry) or 4 (OLD_HEAD compare diff could not be read). PATCH_ID, PATCH_SHAPE and the base-window check must all
+# agree; unknown never counts as the same.
+base_only_carry_ok() {
+  local old_head=$1 new_head=$2
+  local old_diff="$TMP/cmp-old-$$.diff" new_diff="$TMP/cmp-new-$$.diff" base_files="$TMP/cmp-base-$$.txt"
+  local old_pid old_shape old_hunks new_hunks old_mb new_mb
+  PATCH_ID=""; PATCH_SHAPE=""
+  [ -n "$old_head" ] && [ -n "$new_head" ] || return 1
+  gh_try gh api -H "Accept: application/vnd.github.v3.diff" "repos/$R/compare/$BASE_BRANCH...$old_head" || return 4
+  cp "$GH_TRY_FILE" "$old_diff" || return 4
+  diff_fingerprints "$old_diff" || return 1
+  old_pid=$PATCH_ID; old_shape=$PATCH_SHAPE
+  old_hunks=$(raw_hunk_hash "$old_diff")
+  gh_try gh api -H "Accept: application/vnd.github.v3.diff" "repos/$R/compare/$BASE_BRANCH...$new_head" || return 3
+  cp "$GH_TRY_FILE" "$new_diff" || return 3
+  diff_fingerprints "$new_diff" || return 1
+  new_hunks=$(raw_hunk_hash "$new_diff")
+  [ -n "$old_pid" ] && [ -n "$old_shape" ] && [ "$PATCH_ID" = "$old_pid" ] && [ "$PATCH_SHAPE" = "$old_shape" ] || return 1
+  gh_try gh api "repos/$R/compare/$BASE_BRANCH...$old_head" --jq .merge_base_commit.sha || return 3
+  old_mb=$(tr -d '[:space:]' < "$GH_TRY_FILE")
+  gh_try gh api "repos/$R/compare/$BASE_BRANCH...$new_head" --jq .merge_base_commit.sha || return 3
+  new_mb=$(tr -d '[:space:]' < "$GH_TRY_FILE")
+  [ -n "$old_mb" ] && [ -n "$new_mb" ] || return 3
+  if [ "$old_mb" = "$new_mb" ]; then
+    # No base movement between the two checks: any hunk shift is not explained by the base, so require exact hunk headers too.
+    [ "$old_hunks" = "$new_hunks" ] || return 1
+    return 0
+  fi
+  # The base branch moved: its own changed files must explain every file whose hunk positions shifted.
+  gh_try gh api "repos/$R/compare/$old_mb...$new_mb" --jq '.files[].filename' || return 3
+  cp "$GH_TRY_FILE" "$base_files" || return 3
+  hunk_positions_ok "$old_diff" "$new_diff" "$base_files" || return 1
+  return 0
+}
+# patch_id_for_head HEAD: sets PATCH_ID and PATCH_SHAPE for the PR's own change at HEAD (the compare diff of merge-base..HEAD)
+# and records HEAD in PATCH_HEAD. On an API failure it returns 3; if the diff is empty or has no patch id it returns 1 and
+# leaves PATCH_ID and PATCH_SHAPE empty. Callers must never treat an unknown patch id or shape as the same as a recorded one.
+PATCH_ID=""
+PATCH_SHAPE=""
+PATCH_HEAD=""
+patch_id_for_head() {
+  local head=$1
+  PATCH_ID=""; PATCH_SHAPE=""; PATCH_HEAD=$head
+  [ -n "$head" ] || return 1
+  gh_try gh api -H "Accept: application/vnd.github.v3.diff" "repos/$R/compare/$BASE_BRANCH...$head" || return 3
+  diff_fingerprints "$GH_TRY_FILE"
 }
 # patch_id_checked [HEAD]: same as patch_id_for_head, reading the current PR head when HEAD is not given.
 patch_id_checked() {
   local head=${1:-}
-  PATCH_ID=""; PATCH_SHAPE=""
+  PATCH_ID=""; PATCH_SHAPE=""; PATCH_HEAD=""
   if [ -z "$head" ]; then
     gh_try gh pr view "$PR" -R "$R" --json headRefOid --jq .headRefOid || return 3
     head=$(cat "$GH_TRY_FILE"); [ -n "$head" ] || return 3
@@ -93,7 +163,7 @@ patch_id_checked() {
 # review_comment_ok returns 0 (approved review for the latest head), 1 (review comment missing, not APPROVED, or stale: a real
 # failure) or 3 (GitHub API or network error after 3 attempts: not a verdict on the review, retried by the next sweep).
 review_comment_ok() {
-  local head ds line chead cdiff cverdict hpid hshape prc
+  local head ds line chead cdiff cverdict prc
   gh_try gh pr view "$PR" -R "$R" --json headRefOid --jq .headRefOid || return 3
   head=$(cat "$GH_TRY_FILE"); [ -n "$head" ] || { echo "gh pr view returned an empty head"; return 3; }
   diff_sha_checked || return 3
@@ -110,17 +180,17 @@ Review carried over to head \`${head:0:12}\`: the PR diff is unchanged since the
     return 3
   fi
   # The base branch may have moved since the review, changing the literal PR diff while the PR's own change is the same.
-  # Carry the review over only when the patch ids and structural shapes (files, hunk count/order, section context) match and are
-  # known; unknown never counts as the same.
-  patch_id_checked "$head"; prc=$?
-  [ "$prc" = 3 ] && return 3
-  [ "$prc" = 0 ] || return 1
-  hpid=$PATCH_ID; hshape=$PATCH_SHAPE
-  # An unreachable old review head (force-push, rebase, 404) cannot be carried over: treat the review as stale, not an API retry.
-  patch_id_checked "$chead" || return 1
-  if [ -n "$hpid" ] && [ -n "$hshape" ] && [ "$PATCH_ID" = "$hpid" ] && [ "$PATCH_SHAPE" = "$hshape" ]; then
+  # Carry the review over only when the patch ids and shape (files, hunk count/order, section context) match, and the base
+  # branch's own history explains any hunk line shifts; unknown never counts as the same.
+  base_only_carry_ok "$chead" "$head"; prc=$?
+  case $prc in
+    0) ;;
+    3) return 3;;
+    *) return 1;; # mismatch or an unreachable old review head (force-push, rebase, 404): stale review, not an API retry
+  esac
+  if [ -n "$PATCH_ID" ] && [ -n "$PATCH_SHAPE" ]; then
     gh_try gh pr comment "$PR" -R "$R" --body "<!-- factory-review:v1 head=$head diff=$ds verdict=APPROVED -->
-Review carried over to head \`${head:0:12}\`: the PR's own change has the same patch id, changed files, hunk order and section context as the approved review of \`${chead:0:12}\` (only the base branch moved). Authored by AI" && return 0
+Review carried over to head \`${head:0:12}\`: the PR's own change has the same patch id, changed files, hunk order and section context, and base-window hunk positions, as the approved review of \`${chead:0:12}\` (only the base branch moved). Authored by AI" && return 0
     return 3
   fi
   return 1
@@ -178,6 +248,7 @@ if [ "$BOT_MERGE" = false ] || [ "$MODE" = "onApproval" ]; then
       "$B/claimctl.sh" set-field "$K" repo "$R"
       "$B/claimctl.sh" set-field "$K" mergeSubject "$SUBJ"
       "$B/claimctl.sh" set-field "$K" awaitingDiffSha "$DIFF_SHA"
+      "$B/claimctl.sh" set-field "$K" awaitingHead "$PATCH_HEAD"
       "$B/claimctl.sh" set-field "$K" awaitingPatchId "$PATCH_ID"
       "$B/claimctl.sh" set-field "$K" awaitingPatchShape "$PATCH_SHAPE"
       if [ "$BOT_MERGE" = true ]; then
@@ -212,20 +283,32 @@ verify_common
 if [ "$MODE" = "onApproval" ]; then
   # Re-verify on the latest head: the approval must still hold and the code the owner approved must be what merges.
   "$B/approval.sh" "$K" "$PR" >/dev/null || fail "approval signal disappeared, not merging"
-  WANT=$(jq -r '.awaitingDiffSha // empty' "$(claim_dir "$K")/state.json")
-  WANT_PID=$(jq -r '.awaitingPatchId // empty' "$(claim_dir "$K")/state.json")
-  WANT_SHAPE=$(jq -r '.awaitingPatchShape // empty' "$(claim_dir "$K")/state.json")
+  CLAIM_F="$(claim_dir "$K")/state.json"
+  WANT=$(jq -r '.awaitingDiffSha // empty' "$CLAIM_F")
+  WANT_PID=$(jq -r '.awaitingPatchId // empty' "$CLAIM_F")
+  WANT_SHAPE=$(jq -r '.awaitingPatchShape // empty' "$CLAIM_F")
+  WANT_HEAD=$(jq -r '.awaitingHead // empty' "$CLAIM_F")
   # An unreadable diff is "unknown": exit 6 before touching the label, the stage or the merge. Only a diff that was read and differs voids.
   [ -z "$WANT" ] || diff_sha_checked || api_error "could not read the diff of PR $PR from GitHub after 3 attempts, approval kept, not merging"
   if [ -n "$WANT" ] && [ "$DIFF_SHA" != "$WANT" ]; then
-    patch_id_checked; prc=$?
+    gh_try gh pr view "$PR" -R "$R" --json headRefOid --jq .headRefOid || api_error "could not read the compare diff of PR $PR from GitHub after 3 attempts, approval kept, not merging"
+    CUR_HEAD=$(cat "$GH_TRY_FILE"); [ -n "$CUR_HEAD" ] || api_error "could not read the compare diff of PR $PR from GitHub after 3 attempts, approval kept, not merging"
+    if [ -n "$WANT_HEAD" ]; then
+      base_only_carry_ok "$WANT_HEAD" "$CUR_HEAD"; prc=$?
+    else
+      # An older claim without its recorded head cannot prove the base moved: treat as a mismatch (void), never as a match.
+      patch_id_checked "$CUR_HEAD"; prc=$?
+      [ "$prc" = 0 ] && prc=1
+    fi
     # A transient compare/API failure is "unknown", not a mismatch: keep the approval and retry next sweep.
-    [ "$prc" = 3 ] && api_error "could not read the compare diff of PR $PR from GitHub after 3 attempts, approval kept, not merging"
+    case $prc in
+      3|4) api_error "could not read the compare diff of PR $PR from GitHub after 3 attempts, approval kept, not merging";;
+    esac
     if [ "$prc" = 0 ] && [ -n "$WANT_PID" ] && [ -n "$WANT_SHAPE" ] && [ "$PATCH_ID" = "$WANT_PID" ] && [ "$PATCH_SHAPE" = "$WANT_SHAPE" ]; then
       log "$K" merge "approval kept: only base moved"; echo "approval kept: only base moved"
     else
       gh pr edit "$PR" -R "$R" --remove-label "$(approval_label)" >/dev/null 2>&1
-      "$B/claimctl.sh" set-stage "$K" awaiting-approval; "$B/claimctl.sh" set-field "$K" awaitingSince "$(date -u +%FT%TZ)"; "$B/claimctl.sh" set-field "$K" awaitingDiffSha "$DIFF_SHA"; "$B/claimctl.sh" set-field "$K" awaitingPatchId "$PATCH_ID"; "$B/claimctl.sh" set-field "$K" awaitingPatchShape "$PATCH_SHAPE"
+      "$B/claimctl.sh" set-stage "$K" awaiting-approval; "$B/claimctl.sh" set-field "$K" awaitingSince "$(date -u +%FT%TZ)"; "$B/claimctl.sh" set-field "$K" awaitingDiffSha "$DIFF_SHA"; "$B/claimctl.sh" set-field "$K" awaitingHead "$CUR_HEAD"; "$B/claimctl.sh" set-field "$K" awaitingPatchId "$PATCH_ID"; "$B/claimctl.sh" set-field "$K" awaitingPatchShape "$PATCH_SHAPE"
       retry gh pr comment "$PR" -R "$R" --body "The code of this PR changed after it entered the approval queue, so the earlier approval is void. Approve again with the label $(approval_label) or a comment that is exactly $(approval_cmd). Authored by AI" >/dev/null 2>&1
       log "$K" merge "approval voided: PR diff changed"; echo "approval voided, awaiting again"; exit 5
     fi
