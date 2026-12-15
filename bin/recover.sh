@@ -2,6 +2,8 @@
 # recover.sh [--dry]   restart recovery. For every active claim with no live worker (no dispatch, or the dispatch is settled):
 #   stage claimed..review : relaunch that stage's worker (idempotent stages), attempts+1
 #   stage ci-wait/pr-maintenance/merge-queue/merging : PR merged -> finish.sh; PR open -> rerun merge.sh in background; no PR -> reset
+#   stage review, reviewRoute bot, no botReplyAt : bot review running inside stageRouting.botReplyTimeoutMinutes -> skip
+#     and use no attempt; past the timeout -> fall back to the worker route once. Decided before the attempt cap.
 #   attempts >= limits.maxRemediationAttempts : released with needs-human
 # Reset = comment, issue back to $RESET_STATE, claim released (intake may claim it again and reuses the worktree).
 # The chat that relaunches a stage receives its worker_done mail and continues the pipeline per PLAYBOOK.md.
@@ -23,17 +25,42 @@ reset_claim() { # KEY REASON [needs-human]
   "$SF/bin/claimctl.sh" release "$K" released
   log "$K" recover "reset: $2"
 }
+relaunch_worker() { # KEY STAGE ATTEMPTS
+  local K=$1 STAGE=$2 A=$3 F ROLE M NS W
+  F="$(claim_dir "$K")/state.json"
+  ROLE=$(role_of "$STAGE"); M=$(jq -r --arg r "$ROLE" '.models[$r][0]' "$POL"); NS=$(stage_of_role "$STAGE"); W=$(worktree_of "$K")
+  if [ $DRY = 1 ]; then echo "WOULD resume $K: relaunch stage $NS with $M (worktree ${W:-none, would create})"; return 0; fi
+  if [ -z "$W" ]; then
+    git -C "$CHECKOUT" fetch -q origin "$BASE_BRANCH"
+    orca worktree create --repo "name:$REPO_NAME" --name "$(echo "$K" | tr A-Z a-z)-recovered" --base-branch "origin/$BASE_BRANCH" --branch "factory/$K" --setup skip --json >/dev/null 2>&1
+    W=$(worktree_of "$K"); [ -n "$W" ] || { reset_claim "$K" "worktree missing and could not be created"; return 1; }
+    orca worktree set --worktree "path:$W" --no-parent >/dev/null 2>&1
+  fi
+  jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  log "$K" recover "resuming stage $NS (attempt $((A+1)))"
+  "$SF/bin/run.sh" "$K" "$NS" "$M" && echo "resumed $K at $NS" || echo "resume of $K failed"
+}
 for K in $("$SF/bin/claimctl.sh" active); do
   F="$(claim_dir "$K")/state.json"; STAGE=$(jq -r .stage "$F"); D=$(jq -r '.dispatchId // empty' "$F"); A=$(jq -r '.attempts // 0' "$F")
   SINCE=$(progress_since "$F"); AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
   if [ "$STAGE" = "awaiting-approval" ]; then echo "skip $K: awaiting owner merge approval (bin/approvals.sh handles it)"; continue; fi
   if live "$D"; then echo "skip $K: worker $D alive in stage $STAGE"; continue; fi
   if [ "$AGE" -gt "$LIMIT" ]; then echo "skip $K: idle ${AGE}m, the watchdog handles it"; continue; fi
+  # A bot review inside its reply window is healthy work in flight: the bot is running and no
+  # worker will start for it, so this is decided before the attempt cap. Otherwise a claim whose
+  # earlier stages used up the attempts is released as needs-human in the middle of a good review.
+  BOTWAIT=0 # 1 = bot review in flight and inside the window, 2 = past the window, 0 = not the bot-wait case
+  if [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] && [ -z "$(jq -r '.botReplyAt // empty' "$F")" ]; then
+    BOTTO=$(jq -r '.stageRouting.botReplyTimeoutMinutes // 10' "$POL"); BOTS=$(jq -r '.botSentAt // empty' "$F")
+    if [ -n "$BOTS" ]; then BOTAGE=$(( ( $(now_epoch) - $(iso_to_epoch "$BOTS") ) / 60 )); else BOTAGE=$BOTTO; fi
+    if [ "$BOTAGE" -lt "$BOTTO" ]; then BOTWAIT=1; else BOTWAIT=2; fi
+  fi
+  if [ "$BOTWAIT" = 1 ]; then echo "skip $K: bot review running (${BOTAGE} of ${BOTTO} minutes)"; continue; fi
   if [ "$A" -ge "$MAXA" ]; then
     if [ $DRY = 1 ]; then echo "WOULD release $K with needs-human: $A recovery attempts used"; else reset_claim "$K" "no live worker after $A recovery attempts" needs-human; echo "released $K (needs-human)"; fi; continue; fi
   case $STAGE in
-   claimed|triage|architect|spec|dev|qa|review)
-     NS=$(stage_of_role $STAGE); W=$(worktree_of "$K")
+   claimed|triage|architect|spec|dev|qa)
+     NS=$(stage_of_role "$STAGE")
      resolve_skip_list
      if grep -qx "$NS" <<< "$SF_SKIP_LIST"; then
        OLD=$NS; NS=$(next_stage "$OLD")
@@ -41,17 +68,16 @@ for K in $("$SF/bin/claimctl.sh" active); do
        "$SF/bin/claimctl.sh" set-stage "$K" "$NS"
        log "$K" "$OLD" "skipped: policy asked for it, resuming at $NS"
      fi
-     ROLE=$(role_of $NS); M=$(jq -r --arg r "$ROLE" '.models[$r][0]' "$POL")
-     if [ $DRY = 1 ]; then echo "WOULD resume $K: relaunch stage $NS with $M (worktree ${W:-none, would create})"; continue; fi
-     if [ -z "$W" ]; then
-       git -C "$CHECKOUT" fetch -q origin "$BASE_BRANCH"
-       orca worktree create --repo "name:$REPO_NAME" --name "$(echo $K | tr A-Z a-z)-recovered" --base-branch "origin/$BASE_BRANCH" --branch "factory/$K" --setup skip --json >/dev/null 2>&1
-       W=$(worktree_of "$K"); [ -n "$W" ] || { reset_claim "$K" "worktree missing and could not be created"; continue; }
-       orca worktree set --worktree "path:$W" --no-parent >/dev/null 2>&1
+     relaunch_worker "$K" "$NS" "$A";;
+   review)
+     if [ "$BOTWAIT" = 2 ]; then
+       if [ $DRY = 1 ]; then echo "WOULD fall back $K: no bot reply in ${BOTAGE} minutes (limit $BOTTO)"
+       else
+         "$SF/bin/claimctl.sh" set-field "$K" reviewRoute worker-fallback
+         log "$K" review "bot review got no reply in ${BOTAGE} minutes (limit $BOTTO), falling back to the worker route"
+       fi
      fi
-     jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
-     log "$K" recover "resuming stage $NS (attempt $((A+1)))"
-     "$SF/bin/run.sh" "$K" "$NS" "$M" && echo "resumed $K at $NS" || echo "resume of $K failed";;
+     relaunch_worker "$K" "$STAGE" "$A";;
    ci-wait|pr-maintenance|merge-queue|merging)
      PRJ=$(gh pr list -R "$REPO_GH" --head "factory/$K" --state all --json number,state,title --jq '.[0]//empty')
      if [ -z "$PRJ" ]; then
