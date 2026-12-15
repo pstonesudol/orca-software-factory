@@ -3,7 +3,8 @@
 . "$(dirname "$0")/lib.sh"
 K=$1; T=$2; B=$3
 W=$(worktree_of "$K"); [ -n "$W" ] || { echo "no worktree" >&2; exit 1; }
-SKIPPED=$("$SF/bin/claimctl.sh" show "$K" | jq -r '(.skipped // []) | join(", ")')
+STATE=$("$SF/bin/claimctl.sh" show "$K") || { echo "cannot read claim $K" >&2; exit 1; }
+SKIPPED=$(printf '%s' "$STATE" | jq -r '(.skipped // []) | join(", ")') || { echo "cannot parse claim $K" >&2; exit 1; }
 if [ -n "$SKIPPED" ]; then
   NF=$(mktemp "${TMPDIR:-/tmp}/pr-body.XXXXXX")
   trap '[ -n "${NF:-}" ] && rm -f "$NF"' EXIT

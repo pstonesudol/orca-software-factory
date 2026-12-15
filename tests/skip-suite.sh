@@ -155,6 +155,14 @@ jq '.skipped=[]' "$SFT/state/claims/test-app/ENG-1/state.json" > "$T/state" && m
 rc=0; "$B/pr.sh" ENG-1 "feat: x (ENG-1)" "$T/body2" > "$T/pr-out3" 2>&1 || rc=$?
 ok "with an empty skipped field, pr.sh adds no skip line and still ends in Authored by AI" "[ $rc = 0 ] && ! grep -q 'Skipped stages' '$STUB_PR_BODY' && [ \"\$(tail -1 '$STUB_PR_BODY')\" = 'Authored by AI' ]"
 
+# pr.sh must fail loudly, not silently drop the skip line, when the claim cannot be read.
+mkdir -p "$HOME/orca/workspaces/test-app/eng-404-test"
+BEFORE=$(grep -c '^gh pr create' "$STUB_LOG" 2>/dev/null || echo 0)
+rc=0; "$B/pr.sh" ENG-404 "feat: x (ENG-404)" "$T/body2" > "$T/pr-out4" 2> "$T/pr-err4" || rc=$?
+AFTER=$(grep -c '^gh pr create' "$STUB_LOG" 2>/dev/null || echo 0)
+ok "pr.sh fails loudly when the claim cannot be read" "[ $rc != 0 ] && grep -q 'cannot read claim ENG-404' '$T/pr-err4'"
+ok "pr.sh with an unreadable claim does not open a PR" "[ $BEFORE = $AFTER ]"
+
 cat > "$T/relations-blocked" <<'EOF'
 {"result":{"relations":[{"id":"r1","direction":"inbound","type":"blocks","relatedIssue":{"identifier":"ENG-9","state":{"name":"In Progress"}}}],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":1,"cap":100,"capReached":false,"hasMore":false}}}}}
 EOF
