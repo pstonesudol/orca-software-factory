@@ -1,0 +1,123 @@
+#!/bin/bash
+# forge-github.sh: the GitHub implementation of the cr_* functions in forge.sh. Uses exactly the gh commands and flags the
+# scripts used before the forge layer existed (same subcommands, same --json fields, same graphql query), so the only
+# difference a GitHub user sees is the field names in the JSON a function returns. Sourced by forge.sh; call cr_* instead
+# of these forge_github_* functions directly, so a FORGE_READONLY write guard and the forge dispatch stay in one place.
+# After this file, only this file, shim/gh and bin/nodash.sh (which the shim runs gh through) may run the gh command.
+
+# ---- field mapping shared by view and list: normalised name -> gh --json field name(s), and the jq expression that reads it ----
+_fg_gh_names() { case "$1" in
+  number) echo number;; url) echo url;; state) echo state;; title) echo title;; body) echo body;;
+  headSha) echo headRefOid;; headBranch) echo headRefName;; baseBranch) echo baseRefName;;
+  labels) echo labels;; mergedAt) echo mergedAt;; mergeCommitSha) echo mergeCommit;;
+  files) echo files;; mergeable) echo "mergeStateStatus mergeable";;
+  *) echo "";;
+esac; }
+_fg_gh_jq() { case "$1" in
+  number) echo ".number";; url) echo ".url";; state) echo "(.state|ascii_downcase)";;
+  title) echo ".title";; body) echo ".body";; headSha) echo ".headRefOid";; headBranch) echo ".headRefName";;
+  baseBranch) echo ".baseRefName";; labels) echo "[.labels[].name]";; mergedAt) echo ".mergedAt";;
+  # "// empty" inside an object value is the empty generator: when mergeCommit is null (every open, unmerged PR) the whole
+  # {...} object this expression sits in produces no output at all, not a null field. Use "// null" so the field is always
+  # present, just null when there is no merge commit yet.
+  mergeCommitSha) echo "(.mergeCommit.oid // null)";; files) echo "[.files[]? | {path,additions,deletions}]";;
+  # mergeStateStatus/mergeable: every documented GraphQL MergeStateStatus value gets its own normalised bucket so that only
+  # a genuine UNKNOWN (GitHub still computing mergeability) is reported as "unknown" (the only value merge.sh retries on).
+  # The else branch is the raw value lowercased, never a generic "unknown", so an unanticipated future value still shows
+  # up as itself in a "not clean: <value>" message instead of being hidden.
+  mergeable) echo '(if .mergeStateStatus=="UNKNOWN" or .mergeable=="UNKNOWN" then "unknown" elif .mergeStateStatus=="DIRTY" then "conflict" elif .mergeStateStatus=="BEHIND" then "behind" elif .mergeStateStatus=="BLOCKED" then "blocked" elif .mergeStateStatus=="CLEAN" and .mergeable=="MERGEABLE" then "clean" elif .mergeStateStatus=="UNSTABLE" then "unstable" elif .mergeStateStatus=="DRAFT" then "draft" elif .mergeStateStatus=="HAS_HOOKS" then "has_hooks" else (.mergeStateStatus|ascii_downcase) end)';;
+  *) echo "null";;
+esac; }
+# _fg_build FIELDS: sets FG_GHJSON (gh --json value) and FG_JQOBJ (the jq object-construction expression) for a comma list
+# of normalised field names.
+_fg_build() {
+  local f n names="" obj=""
+  IFS=',' read -ra parts <<< "$1"
+  for f in "${parts[@]}"; do
+    for n in $(_fg_gh_names "$f"); do case ",$names," in *",$n,"*) ;; *) names="${names:+$names,}$n";; esac; done
+    obj="${obj:+$obj,}\"$f\":$(_fg_gh_jq "$f")"
+  done
+  FG_GHJSON="$names"; FG_JQOBJ="{$obj}"
+}
+
+forge_github_view() { # REPO NUM FIELDS
+  _fg_build "$3"
+  gh pr view "$2" -R "$1" --json "$FG_GHJSON" --jq "$FG_JQOBJ"
+}
+
+forge_github_list() { # REPO FIELDS [--head B] [--state S] [--limit N]
+  local repo=$1 fields=$2; shift 2
+  _fg_build "$fields"
+  gh pr list --repo "$repo" --json "$FG_GHJSON" --jq "[.[] | $FG_JQOBJ]" "$@"
+}
+
+forge_github_checks() { # REPO NUM -> [{name,state: pass|fail|pending|other}]
+  # This is the merge gate (bin/merge.sh), so it uses exactly the call and the result list merge.sh used before this layer
+  # existed: gh pr view --json statusCheckRollup (not "gh pr checks", which removes older duplicate check runs for the
+  # same name that statusCheckRollup still lists, and buckets ACTION_REQUIRED as a failure instead of leaving it for
+  # wait_ci to wait out). pass: conclusion SUCCESS. fail: the three results that already made wait_ci fail fast (FAILURE,
+  # CANCELLED, TIMED_OUT). pending: no conclusion yet (still running or queued). other: every other terminal conclusion
+  # (ACTION_REQUIRED, NEUTRAL, SKIPPED, STALE, ...), which checks_ok treats the same as pending (not a pass, not a
+  # fail-fast), exactly like the old code's "loop until timeout" fallback for anything that was not literally SUCCESS.
+  gh pr view "$2" -R "$1" --json statusCheckRollup --jq \
+    '[.statusCheckRollup[] | {name: (.name // .context // "?"), state: ((.conclusion // .status) as $v |
+      if $v=="SUCCESS" then "pass"
+      elif ($v=="FAILURE" or $v=="CANCELLED" or $v=="TIMED_OUT") then "fail"
+      elif ($v==null or $v=="IN_PROGRESS" or $v=="QUEUED" or $v=="PENDING" or $v=="WAITING" or $v=="REQUESTED" or $v=="EXPECTED") then "pending"
+      else "other" end)}]'
+}
+
+forge_github_diff() { gh pr diff "$2" -R "$1"; }
+
+forge_github_list_comments() { # REPO NUM -> [{id,author,authorIsBot,body,createdAt}]
+  local out rc
+  out=$(gh api "repos/$1/issues/$2/comments" --paginate --jq '.[] | {id, author: .user.login, authorIsBot: (.user.type=="Bot"), body, createdAt: .created_at}')
+  rc=$?
+  # Do not let a failed gh call disappear into a successful, empty jq -s: a caller that only checks this function's own
+  # exit code (bin/merge.sh's gh_try) must see the same failure gh saw, not an empty array with exit 0.
+  [ $rc -eq 0 ] || return $rc
+  printf '%s\n' "$out" | jq -s '.'
+}
+
+forge_github_unresolved_threads() { # REPO NUM -> integer
+  local repo=$1 num=$2
+  gh api graphql -f query='query{repository(owner:"'${repo%%/*}'",name:"'${repo##*/}'"){pullRequest(number:'$num'){reviewThreads(first:100){nodes{isResolved}}}}}' \
+    --jq '[.data.repository.pullRequest.reviewThreads.nodes[]|select(.isResolved|not)]|length'
+}
+
+forge_github_label_list() { gh label list -R "$1" --limit 200 --json name --jq '.[].name'; }
+
+forge_github_repo_info() { # REPO -> {defaultBranch, permission, mergePipelines, ciEnabled, latestPipelineStatus, latestPipelineFailureReason}
+  # mergePipelines is always false here: GitHub's checks are matched by name against the latest commit's own status
+  # checks (forge_github_checks), never by comparing a pipeline's own sha to the head sha the way GitLab's head_pipeline
+  # does, so GitLab's "the pipeline's commit is a synthetic merge commit, not the branch head" failure mode does not
+  # apply to this forge. ciEnabled/latestPipelineStatus/latestPipelineFailureReason are always null: setup/doctor.sh's
+  # "CI switched off" and "newest pipeline failed because the account is not verified" warnings are GitLab-specific
+  # (that exact failure shape, a pipeline ended with zero jobs, is how GitLab signals it); GitHub behaviour here is
+  # unchanged.
+  gh repo view "$1" --json defaultBranchRef,viewerPermission --jq '{defaultBranch: .defaultBranchRef.name, permission: (.viewerPermission|ascii_downcase), mergePipelines: false, ciEnabled: null, latestPipelineStatus: null, latestPipelineFailureReason: null}'
+}
+
+forge_github_auth_check() { gh auth status >/dev/null 2>&1; }
+forge_github_whoami() { gh api user --jq .login; }
+
+# ---- writes ----
+forge_github_create() { gh pr create -R "$1" --base "$2" --head "$3" --title "$4" --body-file "$5"; }
+
+forge_github_comment() { # REPO NUM FLAG VALUE
+  local repo=$1 num=$2; shift 2
+  gh pr comment "$num" -R "$repo" "$@"
+}
+
+forge_github_label_create() { gh label create "$2" -R "$1" --color "$3" --description "$4"; }
+forge_github_label_add()    { gh pr edit "$2" -R "$1" --add-label "$3"; }
+forge_github_label_remove() { gh pr edit "$2" -R "$1" --remove-label "$3"; }
+
+forge_github_update_from_base() { # REPO NUM -> prints updated or conflict
+  local out; out=$(gh pr update-branch "$2" -R "$1" 2>&1)
+  if echo "$out" | grep -qi conflict; then echo conflict; else echo updated; fi
+}
+
+forge_github_squash_merge() { # REPO NUM SUBJECT BODY [EXPECTED_HEAD_SHA] (EXPECTED_HEAD_SHA: unused on GitHub today)
+  gh pr merge "$2" -R "$1" --squash --subject "$3" --body "$4" 2>&1 | tail -2
+}

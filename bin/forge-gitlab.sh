@@ -1,0 +1,679 @@
+#!/bin/bash
+# forge-gitlab.sh: the GitLab implementation of the cr_* functions in forge.sh, using glab 1.134.0. Sourced by forge.sh;
+# call cr_* instead of these forge_gitlab_* functions directly, so FORGE_READONLY and the forge dispatch stay in one place.
+# After this file, only this file, shim/glab and bin/nodash.sh (which the shim runs glab through) may run the glab command.
+#
+# Repository identifier: a full URL "https://<host>/<group[/sub]/project>". Every call in this file is "glab api",
+# never a "glab mr"/"glab label" subcommand: glab 1.134.0's own "mr create" was confirmed live to inspect the current
+# directory's own git remotes even when -R is given, and refuse with "none of the git remotes configured for this
+# repository point to a known GitLab host" when none of them do (exactly the folder the Software Factory runs its
+# scripts from: a GitHub checkout). "glab api ... --hostname" needs the host and the URL-encoded project path split
+# out by hand (it resolves :fullpath from the current git directory too, which this file never relies on).
+#
+# Live-verified against glab 1.134.0 (GitLab 19.7.0-pre):
+#   - "glab mr create -R <url>" refuses outright from a directory whose own git remotes do not include a GitLab one,
+#     even though -R names the project explicitly; every write in this file goes through "glab api" instead, which
+#     never consults local git state at all.
+#   - "glab mr note create" defaults --resolvable to true, turning every posted comment into an unresolved discussion
+#     thread; every comment in this file is posted through the notes endpoint directly ("glab api ... /notes"),
+#     which has no such concept, instead of through that subcommand.
+#   - read only, against the throwaway test project:
+#   - "glab api ... --jq ..." does not exist in this version ("unknown flag: --jq"); every call here pipes its own raw
+#     response into a separate jq instead, and checks glab's own exit status before doing so (never through a bare pipe,
+#     which would silently replace glab's exit code with jq's).
+#   - "glab api ... --paginate" with the default json output prints one complete JSON array literal per page, back to
+#     back with no separator ("[...][...]"), which is not valid as one JSON document; "--output ndjson" instead prints
+#     one array element per line across every page, which "jq -s" reassembles into a single array.
+#   - "glab api ... --paginate" ignores per_page as a result cap: it always fetches every page. A cr_list caller that
+#     passed --limit got that value used as the page size only, with every page still being fetched and returned.
+#   - merge_requests/:iid notes are returned newest first by default; sort=asc&order_by=created_at is required for the
+#     oldest-first order bin/merge.sh's "last approved review wins" logic depends on.
+#   - a merge request's rebase_in_progress field reads back as null, not false, unless the request is made with
+#     include_rebase_in_progress=true.
+# FG_CHECKS_FATAL: forge_gitlab_checks' own exit code for a permanent result (a pipeline that has definitively ended
+# with no jobs at all, most commonly an unverified account), never for a transient read failure. bin/lib.sh's retry()
+# does not repeat this one exit code; bin/merge.sh's wait_ci stops at once on it instead of waiting out its ~40 minute
+# budget, but keeps looping on every other nonzero exit (a dropped connection, a 403, and so on), the same as a
+# GitHub outage always has. Chosen as 3 since nothing else in this file or retry()'s other callers (grep confirmed
+# across bin/) ever returns or expects that exit code for anything else.
+FG_CHECKS_FATAL=3
+_gl_split() { # REPO -> sets GL_HOST, GL_PROJECT, GL_ENC
+  local rest="${1#https://}"; rest="${rest#http://}"
+  GL_HOST="${rest%%/*}"; GL_PROJECT="${rest#*/}"
+  GL_ENC=$(printf '%s' "$GL_PROJECT" | sed 's#/#%2F#g')
+}
+# _gl_get ENDPOINT -> the raw JSON body of one non-paginated GET, on stdout, on exit 0; glab's own combined stdout and
+# stderr (so a caller can grep it, e.g. for "HTTP 404") on any nonzero exit. On success, stdout and stderr are kept
+# strictly apart (stderr goes to a temp file, read only if glab failed): glab 1.134.0 can print a notice to stderr on
+# an otherwise successful call (an update-available check, for one), and merging the two streams would corrupt the
+# JSON on stdout on any call that happened to print one, silently, since nothing downstream would notice. Captures
+# glab's own exit status with no pipe in between (a pipe into jq would silently hide a glab failure behind jq's own,
+# usually successful, exit code). A caller must read this through its own command substitution, never a shared
+# variable: command substitution runs in a subshell, so a variable this function set would never be visible back in
+# the caller after it returns.
+_gl_get() {
+  local out rc errf err
+  errf=$(mktemp "${TMPDIR:-/tmp}/glab-err.XXXXXX")
+  out=$(glab api "$1" --hostname "$GL_HOST" 2>"$errf"); rc=$?
+  err=$(cat "$errf" 2>/dev/null); rm -f "$errf"
+  if [ $rc -ne 0 ]; then printf '%s\n%s\n' "$out" "$err"; return $rc; fi
+  printf '%s\n' "$out"
+}
+# _gl_get_all ENDPOINT -> one JSON array across every page of a paginated list endpoint, on stdout, on exit 0; the same
+# combined-output-on-failure, stdout/stderr-kept-apart-on-success contract as _gl_get above. See the ndjson note above:
+# --paginate's own default json output cannot be parsed as one document, so this always asks for ndjson and slurps the
+# lines back into a single array; a failure to parse that (never expected, but checked instead of assumed) is returned
+# as a failure too, never as an empty array.
+_gl_get_all() {
+  local out rc errf err res
+  errf=$(mktemp "${TMPDIR:-/tmp}/glab-err.XXXXXX")
+  out=$(glab api "$1" --hostname "$GL_HOST" --paginate --output ndjson 2>"$errf"); rc=$?
+  err=$(cat "$errf" 2>/dev/null); rm -f "$errf"
+  if [ $rc -ne 0 ]; then printf '%s\n%s\n' "$out" "$err"; return $rc; fi
+  [ -n "$out" ] || { printf '[]\n'; return 0; }
+  res=$(printf '%s' "$out" | jq -s '.'); rc=$?
+  [ $rc -eq 0 ] || { echo "_gl_get_all: could not parse the paginated ndjson response from $1"; return $rc; }
+  printf '%s\n' "$res"
+}
+# Every GitLab note (comment), merge request title/description and squash message this layer posts is scanned for a
+# line that starts with "/": GitLab normalises note bodies by running and then stripping quick actions before saving
+# them, and "/merge" is a built-in quick action that merges the merge request on its own. A leading space defeats the
+# parser (a quick action is only recognised as the very first character of a line) while leaving the text visually
+# unchanged. GitLab deletes every carriage return from a note before it looks for quick actions (extract_commands in
+# lib/gitlab/quick_actions/extractor.rb calls content.delete!("\r")), so a line that reads "\r/merge" does not start
+# with "/" as far as this sed is concerned, but GitLab itself sees a line starting with "/merge" and runs it. Quoted
+# text pasted from an outsider (a CI log, an issue, another comment) can carry a bare \r, so this strips every \r
+# first and only then adds the defeating leading space, on the now-plain text GitLab will actually see.
+#
+# Also rewrites em and en dashes to a plain hyphen. bin/nodash.sh used to do this, for every "glab mr"/"glab label"
+# subcommand that posts text; now that every write in this file is a raw "glab api" call with a JSON body instead
+# (see _gl_api below), nodash.sh never sees the subcommand names it used to match (api/user, not mr/create), so the
+# same cleaning happens here, on every piece of text this file sends, not only the ones nodash.sh used to recognise.
+_gl_safe_text() { # TEXT -> dash-cleaned, quick-action-neutralised copy on stdout
+  printf '%s' "$1" | tr -d '\r' | sed -e 's/\xe2\x80\x94/-/g' -e 's/\xe2\x80\x93/-/g' -e 's#^/# /#'
+}
+# _gl_api ENDPOINT METHOD JSON_BODY -> raw JSON response on stdout, on exit 0; glab's own combined stdout and stderr on
+# any nonzero exit (the same contract as _gl_get). Every write in this file goes through this, never through a
+# "glab mr"/"glab label" subcommand: glab 1.134.0's own "mr create" (confirmed live, running tests/live/gitlab-write.sh
+# from this checkout, whose own git remote is GitHub, not GitLab) inspects the current directory's git remotes even
+# when -R is given, and refuses outright with "none of the git remotes configured for this repository point to a known
+# GitLab host" when none of them do; the Software Factory runs its scripts from many different folders, so nothing in
+# this layer may depend on what directory the caller happens to be in. "glab api ... --hostname" never reads local git
+# state at all. The body is written to a temp file and sent with --input, never -f/-F: those are glab's own
+# placeholder-substitution syntax (:branch, :namespace, :repo, and so on, documented in "glab api --help"), expanded
+# inside field values including inside a JSON array or object value, which a title, description or comment body could
+# contain by coincidence; --input sends the body exactly as given, with no such substitution anywhere in it.
+_gl_api() {
+  local ep="$1" method="$2" body="$3" out rc errf err bodyfile
+  bodyfile=$(mktemp "${TMPDIR:-/tmp}/glab-body.XXXXXX")
+  printf '%s' "$body" > "$bodyfile"
+  errf=$(mktemp "${TMPDIR:-/tmp}/glab-err.XXXXXX")
+  out=$(glab api "$ep" -X "$method" -H 'Content-Type: application/json' --input "$bodyfile" --hostname "$GL_HOST" 2>"$errf"); rc=$?
+  err=$(cat "$errf" 2>/dev/null); rm -f "$errf" "$bodyfile"
+  if [ $rc -ne 0 ]; then printf '%s\n%s\n' "$out" "$err"; return $rc; fi
+  printf '%s\n' "$out"
+}
+
+# ---- field mapping shared by view and list: normalised name -> jq expression reading the raw glab/GitLab MR object ----
+_gl_jq() { case "$1" in
+  number) echo ".iid";; url) echo ".web_url";; title) echo ".title";; body) echo ".description";;
+  headSha) echo ".sha";; headBranch) echo ".source_branch";; baseBranch) echo ".target_branch";;
+  labels) echo ".labels";; mergedAt) echo ".merged_at";; mergeCommitSha) echo ".merge_commit_sha";;
+  state) echo '(if .state=="opened" then "open" elif .state=="locked" then "open" else .state end)';;
+  # detailed_merge_status: every value GitLab documents today (see docs/api/merge_requests.md#merge-status). Only a
+  # "still computing" value becomes "unknown", the one value bin/merge.sh retries and waits on; draft reuses the GitHub
+  # vocabulary; need_rebase reuses "behind"; everything else passes through as its own raw value, lowercased, so a
+  # value this layer does not yet know about is never silently hidden behind a generic bucket.
+  mergeable) echo '(.detailed_merge_status as $m |
+    if ($m=="checking" or $m=="unchecked" or $m=="preparing" or $m=="approvals_syncing") then "unknown"
+    elif $m=="mergeable" then "clean"
+    elif $m=="conflict" then "conflict"
+    elif $m=="need_rebase" then "behind"
+    elif $m=="draft_status" then "draft"
+    else ($m // "unknown") end)';;
+  *) echo "null";;
+esac; }
+_gl_build() { # FIELDS -> sets FG_JQOBJ (object-construction expression) for a comma list of normalised field names
+  local f obj=""
+  IFS=',' read -ra parts <<< "$1"
+  for f in "${parts[@]}"; do obj="${obj:+$obj,}\"$f\":$(_gl_jq "$f")"; done
+  FG_JQOBJ="{$obj}"
+}
+
+forge_gitlab_view() { # REPO NUM FIELDS
+  _gl_split "$1"; _gl_build "$3"
+  local raw rc out files
+  raw=$(_gl_get "projects/$GL_ENC/merge_requests/$2"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not read merge request $2: $raw" >&2; return 1; }
+  out=$(printf '%s' "$raw" | jq -c "$FG_JQOBJ"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not map merge request $2's fields" >&2; return 1; }
+  case ",$3," in *",files,"*)
+    files=$(_gl_files "$2"); rc=$?
+    [ $rc -eq 0 ] || return 1   # _gl_files already printed its own reason
+    out=$(printf '%s' "$out" | jq -c --argjson f "$files" '.files=$f'); rc=$?
+    [ $rc -eq 0 ] || { echo "forge-gitlab: could not attach the file list to merge request $2" >&2; return 1; }
+    ;;
+  esac
+  printf '%s\n' "$out"
+}
+# _gl_files NUM -> [{path,additions,deletions}]. The MR object has no file list (unlike GitHub's PR object), so this
+# reads the per-file diffs and counts added/removed lines itself (excluding the "+++"/"---" header lines of each hunk).
+# GitLab leaves "diff" empty (or short) for a file it marks collapsed or too_large, which would otherwise undercount
+# or report 0 additions/deletions for a file that was, in fact, changed a great deal; additions/deletions is null for
+# such a file instead, so a caller can tell "nothing changed" (0) apart from "GitLab would not say how much changed"
+# (null). score-pr.sh (the only caller that reads these fields) prints "size not available" for null rather than a
+# false "+0 -0".
+_gl_files() {
+  local raw rc out
+  raw=$(_gl_get_all "projects/$GL_ENC/merge_requests/$1/diffs?per_page=100"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the diffs of merge request $1: $raw" >&2; return 1; }
+  out=$(printf '%s' "$raw" | jq -c \
+    '[.[] | {path: (.new_path // .old_path), diff, collapsed: (.collapsed // false), too_large: (.too_large // false)}] |
+     [.[] | if (.collapsed or .too_large) then {path, additions: null, deletions: null}
+       else {path, additions: ([(.diff // "")|splits("\n")|select(test("^\\+(?!\\+\\+)"))]|length), deletions: ([(.diff // "")|splits("\n")|select(test("^-(?!--)"))]|length)} end]'); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the diffs of merge request $1" >&2; return 1; }
+  printf '%s\n' "$out"
+}
+
+forge_gitlab_list() { # REPO FIELDS [--head B] [--state S] [--limit N]
+  local repo=$1 fields=$2 head="" state="" limit=""
+  shift 2
+  while [ $# -gt 0 ]; do case "$1" in --head) head=$2; shift;; --state) state=$2; shift;; --limit) limit=$2; shift;; esac; shift; done
+  _gl_split "$repo"; _gl_build "$fields"
+  case "$state" in open) state=opened;; esac
+  local q="per_page=${limit:-100}"
+  [ -n "$head" ] && q="$q&source_branch=$(printf '%s' "$head" | sed 's/ /%20/g')"
+  [ -n "$state" ] && q="$q&state=$state"
+  local raw rc
+  # A caller-given --limit caps the total result count, not a page size: fetch exactly one page of that size instead of
+  # paginating through everything and only then truncating, which both wastes calls and (before this fix) returned every
+  # page's worth of results regardless of the limit the caller asked for.
+  if [ -n "$limit" ]; then raw=$(_gl_get "projects/$GL_ENC/merge_requests?$q"); rc=$?
+  else raw=$(_gl_get_all "projects/$GL_ENC/merge_requests?$q"); rc=$?
+  fi
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not list merge requests for $repo: $raw" >&2; return 1; }
+  local out; out=$(printf '%s' "$raw" | jq -c "[.[] | $FG_JQOBJ]"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not map the merge request list for $repo" >&2; return 1; }
+  printf '%s\n' "$out"
+}
+
+# _gl_raw_diff NUM -> the complete raw diff on stdout, exit 0; glab's own combined stdout and stderr on any nonzero
+# exit (never piped through jq: the raw_diffs endpoint returns plain text, not JSON, so this is _gl_get's own
+# contract with the jq step removed).
+_gl_raw_diff() {
+  local out rc errf err
+  errf=$(mktemp "${TMPDIR:-/tmp}/glab-err.XXXXXX")
+  out=$(glab api "projects/$GL_ENC/merge_requests/$1/raw_diffs" --hostname "$GL_HOST" 2>"$errf"); rc=$?
+  err=$(cat "$errf" 2>/dev/null); rm -f "$errf"
+  if [ $rc -ne 0 ]; then printf '%s\n%s\n' "$out" "$err"; return $rc; fi
+  printf '%s\n' "$out"
+}
+# SECURITY: bin/merge.sh and bin/review-comment.sh hash this function's own output to decide whether an earlier
+# review (and the owner's approval) still covers the current code. The merge_requests/:iid/diffs endpoint (what this
+# used to reconstruct a diff from, and what _gl_files above still uses for line counts) leaves "diff" empty for a
+# file GitLab marks collapsed or too_large, and never includes index lines at all; a change to a binary file, a mode
+# change, or a large file could then land after review with the hash unchanged, letting it merge unreviewed. GitLab's
+# own raw_diffs endpoint (GET .../merge_requests/:iid/raw_diffs, confirmed live) returns the complete diff, including
+# index lines, with none of those gaps, and is used here instead, read only, never reconstructed by hand, with the
+# "glab mr diff" subcommand not used either (not known to share "mr create"'s current-directory bug, but never relied
+# on to keep behaving that way). raw_diffs is recent enough that an older, self-hosted GitLab can still 404 on it: the
+# fallback below only reconstructs a diff from /diffs when no file in it is collapsed, too_large, binary, or a pure
+# mode change (every case /diffs itself is known not to represent completely), and refuses outright otherwise. Even
+# with raw_diffs, a file /diffs flags as collapsed or too_large must still appear somewhere in what raw_diffs
+# returned; a merge request with changed files must never produce an empty diff either. Any of these refusals is a
+# real error for the caller to handle (bin/merge.sh treats a failed cr_diff as "cannot read the diff", never as "no
+# changes"), not a silently approved review.
+forge_gitlab_diff() { # REPO NUM -> raw unified diff
+  _gl_split "$1"
+  local files rc raw out nfiles flagged n i oldp newp header
+  files=$(_gl_get_all "projects/$GL_ENC/merge_requests/$2/diffs?per_page=100"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the diffs of merge request $2: $files" >&2; return 1; }
+  raw=$(_gl_raw_diff "$2"); rc=$?
+  if [ $rc -eq 0 ]; then
+    out="$raw"
+  elif printf '%s' "$raw" | grep -qE 'HTTP 404|404 Not Found'; then
+    # Round 9 (item 5): collapsed/too_large exist only since GitLab 18.4; on an older instance that is missing both
+    # fields entirely, not false, so the check below them (mode change, binary marker) could not have caught a file
+    # GitLab silently truncated to an empty diff -- the exact same security gap all over again. Any file with an
+    # empty diff is refused too now, unless it is a pure rename (old_path != new_path, which legitimately carries no
+    # diff text when nothing inside the file itself changed). A new or deleted file's a_mode/b_mode reads "0" (not
+    # absent), which made the mode-change check below refuse every merge request that only adds or only deletes a
+    # file; mode is compared only for a file that is neither new nor deleted now.
+    if ! printf '%s' "$files" | jq -e '[.[] | select(
+        (.collapsed==true) or (.too_large==true) or
+        (((.new_file//false)|not) and ((.deleted_file//false)|not) and ((.a_mode//"")!=(.b_mode//""))) or
+        ((.diff//"")|test("^Binary files")) or
+        (((.diff//"")=="") and ((.old_path//"x")==(.new_path//"y")))
+      )] | length == 0' >/dev/null 2>&1; then
+      echo "forge-gitlab: cannot build a complete diff for merge request $2 on this GitLab version (raw_diffs is missing, 404, and a file is collapsed, too large, binary, a mode change, or has an empty diff without being a pure rename, none of which /diffs represents completely)" >&2
+      return 1
+    fi
+    out=$(printf '%s' "$files" | jq -r '
+      .[] |
+      (if .new_file then "/dev/null" else "a/" + .old_path end) as $a |
+      (if .deleted_file then "/dev/null" else "b/" + .new_path end) as $b |
+      "diff --git a/" + .old_path + " b/" + .new_path + "\n--- " + $a + "\n+++ " + $b + "\n" + .diff')
+  else
+    echo "forge-gitlab: could not read the raw diff of merge request $2: $raw" >&2
+    return 1
+  fi
+  # Round 9 (item 6): a flagged file's path alone could appear anywhere in the raw diff text, including inside the
+  # body of some other, unrelated file's own changes; only its own "diff --git a/OLD b/NEW" header line, matched in
+  # full and exactly (grep -xF, not a substring search), actually proves this diff carries that file's own entry.
+  flagged=$(printf '%s' "$files" | jq -c '[.[] | select(.collapsed==true or .too_large==true) | {old: (.old_path//""), new: (.new_path//"")}]')
+  n=$(printf '%s' "$flagged" | jq 'length')
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    oldp=$(printf '%s' "$flagged" | jq -r ".[$i].old"); newp=$(printf '%s' "$flagged" | jq -r ".[$i].new")
+    header="diff --git a/$oldp b/$newp"
+    printf '%s' "$out" | grep -qxF -- "$header" || { echo "forge-gitlab: merge request $2 has a collapsed or too-large file ($newp) missing from its own diff; refusing an incomplete diff" >&2; return 1; }
+    i=$((i+1))
+  done
+  if [ -z "$out" ]; then
+    nfiles=$(printf '%s' "$files" | jq 'length')
+    if [ "$nfiles" != 0 ]; then
+      echo "forge-gitlab: merge request $2 has $nfiles changed file(s) but an empty diff; refusing" >&2
+      return 1
+    fi
+  fi
+  printf '%s\n' "$out"
+}
+
+# Pipeline jobs for the merge request's current head only (bin/merge.sh is the merge gate): the detailed merge request's
+# head_pipeline, verified against the live head sha, its jobs (the "only the latest attempt" rule is the default of the
+# jobs endpoint, which excludes retried jobs unless include_retried=true is passed, so it is never passed), plus one
+# level of child pipelines reached through trigger (bridge) jobs. A missing or stale head_pipeline returns an empty
+# list: no pipeline for the current head must never look like a passed check.
+forge_gitlab_checks() { # REPO NUM -> [{name,state: pass|fail|pending|other}]; exits nonzero with a clear reason on
+  # stderr for a pipeline that has definitively ended (failed, canceled or skipped) without ever creating a single
+  # job, including one of its own child pipelines: GitLab can mark a pipeline failed in the same instant it is
+  # created, with no job and no runner ever involved, most commonly because the account that owns it has not been
+  # verified for CI minutes. An empty [] (this function's own signal for "no pipeline at all yet") would make
+  # bin/merge.sh's wait_ci wait out its full 40 minute budget for jobs that will never appear; this is a real,
+  # permanent error instead, so merge.sh stops immediately with the reason instead of waiting and then timing out.
+  _gl_split "$1"
+  local raw rc snap head pid psha pstatus jobs njobs reason
+  raw=$(_gl_get "projects/$GL_ENC/merge_requests/$2"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not read merge request $2: $raw" >&2; return 1; }
+  # One combined read (head sha, head_pipeline id, sha and status), checked once: separate jq calls on the same blob
+  # would each need their own check anyway, and a tab-separated single read is simpler to get right every time.
+  # Joined with "~", not @tsv's tab: bash 3.2's "read" (macOS's default /bin/bash) treats a lone tab in IFS as IFS
+  # whitespace and collapses consecutive delimiters, silently shifting every field once any one of them (commonly
+  # head_pipeline.id or .sha here) is empty; a control character such as \x01 does not split at all in bash 3.2's
+  # read, confirmed directly, so the delimiter must be an ordinary, non-whitespace, printable character. "~" never
+  # appears in a sha, a pipeline id, a pipeline status, or a GitLab web URL.
+  snap=$(printf '%s' "$raw" | jq -r '[(.sha//""), (.head_pipeline.id//""), (.head_pipeline.sha//""), (.head_pipeline.status//"")] | join("~")'); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse merge request $2's head pipeline fields" >&2; return 1; }
+  IFS='~' read -r head pid psha pstatus <<< "$snap"
+  if [ -z "$pid" ] || [ "$psha" != "$head" ]; then echo "[]"; return 0; fi
+  # _gl_pipeline_jobs already printed its own reason straight to stderr on a failure (it is a real stream, not a
+  # value this command substitution captures); re-printing $jobs here would only print an empty string after a colon,
+  # exactly the "the reason is lost" bug this round's item 2 is, for a different function than wait_ci.
+  jobs=$(_gl_pipeline_jobs "$GL_ENC" "$pid" 0); rc=$?
+  if [ $rc -ne 0 ]; then
+    # Confirmed live: once a project's CI is switched off, reading an existing pipeline's own jobs (one that ran
+    # before CI was switched off; the merge request's head_pipeline id never changes on its own) can 404, not only
+    # a brand-new pipeline failing instantly with zero jobs. Both are the same underlying cause from the caller's
+    # point of view (bin/merge.sh needs to stop, not wait out its own CI budget), so this is the same permanent
+    # result (FG_CHECKS_FATAL), with CI-off confirmed independently rather than guessed from the 404 alone.
+    local projraw ce
+    projraw=$(_gl_get "projects/$GL_ENC"); [ $? -eq 0 ] || projraw=""
+    ce=$(printf '%s' "$projraw" | jq -r '(.builds_access_level // "disabled") != "disabled"' 2>/dev/null)
+    if [ "$ce" = false ]; then
+      echo "forge-gitlab: CI is switched off in this project (builds_access_level is disabled); its own jobs for pipeline $pid could not be read as a result (reason above)" >&2
+      return $FG_CHECKS_FATAL
+    fi
+    echo "forge-gitlab: cr_checks for merge request $2 failed reading pipeline $pid's jobs (reason above)" >&2
+    return 1
+  fi
+  case "$pstatus" in
+    failed|canceled|skipped)
+      njobs=$(printf '%s' "$jobs" | jq 'length'); rc=$?
+      [ $rc -eq 0 ] || { echo "forge-gitlab: could not count the jobs of pipeline $pid for merge request $2" >&2; return 1; }
+      if [ "$njobs" = 0 ]; then
+        reason=$(_gl_pipeline_failure_reason "$2")
+        case "$reason" in
+          *"not being verified"*|*"not verified"*)
+            echo "forge-gitlab: the pipeline for merge request $2 failed ($pstatus) with no jobs because the GitLab account is not verified; the owner must verify it before CI can run" >&2;;
+          "") echo "forge-gitlab: the pipeline for merge request $2 ended ($pstatus) with no jobs at all" >&2;;
+          *) echo "forge-gitlab: the pipeline for merge request $2 ended ($pstatus) with no jobs at all: $reason" >&2;;
+        esac
+        return $FG_CHECKS_FATAL
+      fi
+      ;;
+  esac
+  printf '%s\n' "$jobs"
+}
+# _gl_graphql BODYFILE -> raw GraphQL JSON response on stdout, exit 0; glab's own combined stdout and stderr on any
+# nonzero exit (same contract as _gl_get). Sent as a plain JSON POST body via --input, the same as every other write
+# in this file, never through -f/-F's own query/variable fields (which would expose the usual placeholder
+# substitution risk for no benefit here).
+_gl_graphql() {
+  local out rc errf err
+  errf=$(mktemp "${TMPDIR:-/tmp}/glab-err.XXXXXX")
+  out=$(glab api graphql -X POST -H 'Content-Type: application/json' --input "$1" --hostname "$GL_HOST" 2>"$errf"); rc=$?
+  err=$(cat "$errf" 2>/dev/null); rm -f "$errf"
+  if [ $rc -ne 0 ]; then printf '%s\n%s\n' "$out" "$err"; return $rc; fi
+  printf '%s\n' "$out"
+}
+# _gl_pipeline_failure_reason NUM -> the head pipeline's own failureReason text on stdout, or empty. REST has no
+# pipeline-level failure reason field at all (only a per-job one, useless here since there are no jobs); GraphQL's
+# Pipeline.failureReason does ("The pipeline failed due to the user not being verified.", confirmed live). Best
+# effort only: never treated as fatal, since the GraphQL schema or this query's own shape could be wrong on a GitLab
+# version this layer has not seen, and the caller already has a correct, if less specific, message without it.
+_gl_pipeline_failure_reason() {
+  local num="$1" bodyfile raw rc reason
+  bodyfile=$(mktemp "${TMPDIR:-/tmp}/glab-gql.XXXXXX")
+  jq -nc --arg q 'query($fullPath: ID!, $iid: String!) { project(fullPath: $fullPath) { mergeRequest(iid: $iid) { headPipeline { failureReason } } } }' \
+    --arg fp "$GL_PROJECT" --arg i "$num" '{query:$q, variables:{fullPath:$fp, iid:$i}}' > "$bodyfile"
+  raw=$(_gl_graphql "$bodyfile" 2>/dev/null); rc=$?
+  rm -f "$bodyfile"
+  [ $rc -eq 0 ] || return 0
+  reason=$(printf '%s' "$raw" | jq -r '.data.project.mergeRequest.headPipeline.failureReason // empty' 2>/dev/null)
+  printf '%s' "$reason"
+}
+# The shape every job-like object (a real pipeline job, or a trigger/bridge job) maps through: success -> pass. failed,
+# canceled, canceling -> fail, with no allow_failure exception: a job matched by checksRe is a required check, and a
+# required check that failed is a fail regardless of whether GitLab's own pipeline treats it as blocking. manual,
+# skipped -> other (terminal, but neither a pass nor one of the fail-fast results; checks_ok treats this the same as
+# pending, so the gate waits rather than guessing). every other status (pending, running, created, preparing,
+# scheduled, waiting_for_callback, waiting_for_resource) -> pending.
+_GL_JOB_STATE_FILTER='[.[] | {name, state: (if .status=="success" then "pass" elif .status=="failed" or .status=="canceled" or .status=="canceling" then "fail" elif .status=="manual" or .status=="skipped" then "other" else "pending" end)}]'
+# _gl_pipeline_jobs PROJECT_REF PID DEPTH -> normalised [{name,state}] for that pipeline's own jobs, plus, at depth 0
+# only, one level of child (downstream) pipelines reached through trigger (bridge) jobs. PROJECT_REF is either the
+# current repository's URL-encoded path or a bare numeric project id (GitLab's :id placeholder accepts either); a
+# child pipeline can live in another project, read through its numeric id, never assumed to be the same project.
+# DEPTH is 0 on the merge request's own pipeline and 1 once inside a child: child pipelines are expanded exactly one
+# level deep, never recursively, so children are only looked for when called with depth 0. A trigger (bridge) job is
+# itself a check entry, by its own name and status, next to whatever jobs its child pipeline has: a trigger job can
+# fail, or still be waiting, before its child pipeline even exists, and that must show up on its own, not be silently
+# dropped in favour of only the child's (possibly nonexistent yet, possibly all-green) jobs.
+_gl_pipeline_jobs() {
+  local proj=$1 pid=$2 depth=$3 jobs rc out
+  jobs=$(_gl_get_all "projects/$proj/pipelines/$pid/jobs?per_page=100"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the jobs of pipeline $pid: $jobs" >&2; return 1; }
+  out=$(printf '%s' "$jobs" | jq -c "$_GL_JOB_STATE_FILTER"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the jobs of pipeline $pid" >&2; return 1; }
+  [ "$depth" = 0 ] || { printf '%s\n' "$out"; return 0; }
+  local bridges brc bjobs children n i cid cproj cjobs
+  bridges=$(_gl_trigger_jobs "$proj" "$pid"); brc=$?
+  [ $brc -eq 0 ] || return $brc   # _gl_trigger_jobs already prints its own reason on a real failure
+  bjobs=$(printf '%s' "$bridges" | jq -c "$_GL_JOB_STATE_FILTER"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the trigger jobs of pipeline $pid" >&2; return 1; }
+  out=$(jq -cn --argjson a "$out" --argjson b "$bjobs" '$a+$b'); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not combine the jobs of pipeline $pid with its trigger jobs" >&2; return 1; }
+  children=$(printf '%s' "$bridges" | jq -c '[.[] | select(.downstream_pipeline) | {id: .downstream_pipeline.id, project: (.downstream_pipeline.project_id // null)}]'); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the child pipelines of pipeline $pid" >&2; return 1; }
+  n=$(printf '%s' "$children" | jq 'length'); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not count the child pipelines of pipeline $pid" >&2; return 1; }
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    cid=$(printf '%s' "$children" | jq -r ".[$i].id"); rc=$?
+    [ $rc -eq 0 ] || { echo "forge-gitlab: could not read child pipeline $i of pipeline $pid" >&2; return 1; }
+    cproj=$(printf '%s' "$children" | jq -r ".[$i].project // empty"); rc=$?
+    [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the project of child pipeline $i of pipeline $pid" >&2; return 1; }
+    [ -n "$cproj" ] && [ "$cproj" != "null" ] || cproj="$proj"
+    cjobs=$(_gl_pipeline_jobs "$cproj" "$cid" 1); rc=$?
+    [ $rc -eq 0 ] || return 1   # the recursive call already printed its own reason
+    out=$(jq -cn --argjson a "$out" --argjson b "$cjobs" '$a+$b'); rc=$?
+    [ $rc -eq 0 ] || { echo "forge-gitlab: could not combine the jobs of pipeline $pid with child pipeline $cid" >&2; return 1; }
+    i=$((i+1))
+  done
+  printf '%s\n' "$out"
+}
+# _gl_trigger_jobs PROJECT_REF PID -> the raw bridge/trigger job objects for one pipeline (each one has its own
+# name/status/allow_failure, the same shape as a real job, plus a downstream_pipeline once its child pipeline exists).
+# trigger_jobs exists only since GitLab 19.2 (this instance is 19.7.0-pre); a 404 matched as the exact phrase GitLab's
+# own error text uses ("HTTP 404" on stderr, or "404 Not Found" in the JSON error body on stdout; never a bare "404",
+# which a pipeline id such as 24041 would also match) falls back to the pre-19.2 bridges route. Any other failure --
+# 403 (feature disabled), 5xx, a network error -- is a real API error, not "no trigger jobs", and is returned to the
+# caller instead of being swallowed into an empty list, which would hide a failing or still-waiting trigger job behind
+# a clean-looking result.
+_gl_trigger_jobs() {
+  local proj=$1 pid=$2 out rc
+  out=$(_gl_get_all "projects/$proj/pipelines/$pid/trigger_jobs?per_page=100"); rc=$?
+  if [ $rc -ne 0 ]; then
+    if printf '%s' "$out" | grep -qE 'HTTP 404|404 Not Found'; then
+      out=$(_gl_get_all "projects/$proj/pipelines/$pid/bridges?per_page=100"); rc=$?
+      [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the bridges of pipeline $pid (fallback from trigger_jobs 404): $out" >&2; return 1; }
+    else
+      echo "forge-gitlab: could not read the trigger jobs of pipeline $pid: $out" >&2
+      return 1
+    fi
+  fi
+  printf '%s\n' "$out"
+}
+
+forge_gitlab_list_comments() { # REPO NUM -> [{id,author,authorIsBot,body,createdAt}], oldest first
+  _gl_split "$1"
+  local raw rc out
+  raw=$(_gl_get_all "projects/$GL_ENC/merge_requests/$2/notes?per_page=100&sort=asc&order_by=created_at"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the comments of merge request $2: $raw" >&2; return 1; }
+  out=$(printf '%s' "$raw" | jq -c '[.[] | select(.system|not) | {id, author: .author.username, authorIsBot: (.author.username|test("^(project|group)_[0-9]+_bot_|-bot$")), body, createdAt: .created_at}]'); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the comments of merge request $2" >&2; return 1; }
+  printf '%s\n' "$out"
+}
+
+forge_gitlab_unresolved_threads() { # REPO NUM -> integer
+  _gl_split "$1"
+  local raw rc out
+  raw=$(_gl_get_all "projects/$GL_ENC/merge_requests/$2/discussions?per_page=100"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the discussions of merge request $2: $raw" >&2; return 1; }
+  out=$(printf '%s' "$raw" | jq '[.[] | select(any(.notes[]; .resolvable==true and .resolved==false))] | length'); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the discussions of merge request $2" >&2; return 1; }
+  printf '%s\n' "$out"
+}
+
+forge_gitlab_label_list() { # REPO -> newline-separated label names
+  _gl_split "$1"
+  local raw rc out
+  raw=$(_gl_get_all "projects/$GL_ENC/labels?per_page=100"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the labels of $GL_PROJECT: $raw" >&2; return 1; }
+  out=$(printf '%s' "$raw" | jq -r '.[].name'); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the labels of $GL_PROJECT" >&2; return 1; }
+  printf '%s\n' "$out"
+}
+
+forge_gitlab_repo_info() { # REPO -> {defaultBranch, permission, mergePipelines, ciEnabled, latestPipelineStatus, latestPipelineFailureReason}
+  _gl_split "$1"
+  local raw rc out ciEnabled pl plrc status piid reason
+  raw=$(_gl_get "projects/$GL_ENC"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not read project $GL_PROJECT: $raw" >&2; return 1; }
+  # mergePipelines: true when the project uses merged-results pipelines or merge trains, where the pipeline attached
+  # to a merge request runs against a synthetic merge commit, not the branch head; cr_checks compares head_pipeline's
+  # own sha to the merge request's head sha exactly, so that comparison never matches on such a project and the merge
+  # gate can never see a pipeline for the current head. setup/doctor.sh warns on this; see docs/GUIDE.md.
+  # ciEnabled/latestPipelineStatus/latestPipelineFailureReason: setup/doctor.sh's own two new GitLab warnings, CI
+  # switched off in the project, and the newest pipeline having failed because the account is not verified (not
+  # tied to any one merge request, unlike forge_gitlab_checks' own detection of the same failure shape).
+  #
+  # Round 9 (item 3): GitLab answers 403 on /pipelines for a project with CI switched off (confirmed live), so the
+  # pipelines read is only attempted when builds_access_level says CI is on; a 403 (or any other failure) there is
+  # printed but never allowed to fail the whole function -- defaultBranch and permission still come back, with the
+  # pipeline fields left null, instead of doctor.sh never being able to show its own "CI is switched off" warning at
+  # all because this whole call died first. Also: "glab api ... --paginate" ignores per_page as a result cap and
+  # always walks every page (confirmed live and in bin/forge-gitlab.sh's own header notes); _gl_get_all's own
+  # per_page=1 was fetching every pipeline in the project's history, one page at a time, for a single value this
+  # function only ever reads index [0] of. A single _gl_get (no --paginate) honours per_page=1 as an actual cap.
+  ciEnabled=$(printf '%s' "$raw" | jq -r '(.builds_access_level // "disabled") != "disabled"')
+  status=""; piid=""; reason=""
+  if [ "$ciEnabled" = true ]; then
+    pl=$(_gl_get "projects/$GL_ENC/pipelines?per_page=1&order_by=id&sort=desc"); plrc=$?
+    if [ $plrc -eq 0 ]; then
+      status=$(printf '%s' "$pl" | jq -r '.[0].status // empty')
+      piid=$(printf '%s' "$pl" | jq -r '.[0].iid // empty')
+      case "$status" in failed|canceled) [ -n "$piid" ] && reason=$(_gl_project_pipeline_failure_reason "$piid");; esac
+    else
+      echo "forge-gitlab: could not read the newest pipeline of $GL_PROJECT (CI is on): $pl" >&2
+    fi
+  fi
+  out=$(printf '%s' "$raw" | jq -c --argjson ce "$ciEnabled" --arg st "$status" --arg r "$reason" \
+    '{defaultBranch: .default_branch, permission: ((.permissions.project_access.access_level // .permissions.group_access.access_level // 0) as $a |
+      if $a>=50 then "admin" elif $a>=40 then "maintain" elif $a>=30 then "write" elif $a>=20 then "read" else "none" end),
+      mergePipelines: ((.merge_pipelines_enabled // false) or (.merge_trains_enabled // false)),
+      ciEnabled: $ce,
+      latestPipelineStatus: (if $st=="" then null else $st end),
+      latestPipelineFailureReason: (if $r=="" then null else $r end)}'); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not build the repo info for $GL_PROJECT" >&2; return 1; }
+  printf '%s\n' "$out"
+}
+# _gl_project_pipeline_failure_reason PIPELINE_IID -> failureReason text on stdout, or empty. Same best-effort
+# GraphQL lookup as _gl_pipeline_failure_reason above, but by the project's own pipeline iid directly (Project.pipeline),
+# not through a merge request, since setup/doctor.sh's check is not tied to any one merge request.
+_gl_project_pipeline_failure_reason() {
+  local piid="$1" bodyfile raw rc reason
+  bodyfile=$(mktemp "${TMPDIR:-/tmp}/glab-gql.XXXXXX")
+  jq -nc --arg q 'query($fullPath: ID!, $iid: ID!) { project(fullPath: $fullPath) { pipeline(iid: $iid) { failureReason } } }' \
+    --arg fp "$GL_PROJECT" --arg i "$piid" '{query:$q, variables:{fullPath:$fp, iid:$i}}' > "$bodyfile"
+  raw=$(_gl_graphql "$bodyfile" 2>/dev/null); rc=$?
+  rm -f "$bodyfile"
+  [ $rc -eq 0 ] || return 0
+  reason=$(printf '%s' "$raw" | jq -r '.data.project.pipeline.failureReason // empty' 2>/dev/null)
+  printf '%s' "$reason"
+}
+
+forge_gitlab_auth_check() { # REPO -> exit 0 if signed in to that repository's host
+  _gl_split "$1"
+  glab auth status --hostname "$GL_HOST" >/dev/null 2>&1
+}
+forge_gitlab_whoami() { # REPO -> the signed-in username on that host
+  _gl_split "$1"
+  local raw rc out
+  raw=$(_gl_get "user"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the signed-in user on $GL_HOST: $raw" >&2; return 1; }
+  out=$(printf '%s' "$raw" | jq -r .username); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the signed-in user on $GL_HOST" >&2; return 1; }
+  [ -n "$out" ] && [ "$out" != null ] || { echo "forge-gitlab: the signed-in user on $GL_HOST has no username" >&2; return 1; }
+  printf '%s\n' "$out"
+}
+
+# ---- writes ----
+forge_gitlab_create() { # REPO BASE HEAD TITLE BODYFILE -> the new merge request's web_url
+  _gl_split "$1"
+  local title body raw rc url
+  title=$(_gl_safe_text "$4")
+  body=$(_gl_safe_text "$(cat "$5")")
+  raw=$(_gl_api "projects/$GL_ENC/merge_requests" POST "$(jq -nc --arg s "$3" --arg t "$2" --arg ti "$title" --arg d "$body" '{source_branch:$s, target_branch:$t, title:$ti, description:$d}')"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not create a merge request on $GL_PROJECT: $raw" >&2; return 1; }
+  url=$(printf '%s' "$raw" | jq -r '.web_url // empty'); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the new merge request on $GL_PROJECT" >&2; return 1; }
+  [ -n "$url" ] || { echo "forge-gitlab: the new merge request on $GL_PROJECT has no web_url" >&2; return 1; }
+  printf '%s\n' "$url"
+}
+
+forge_gitlab_comment() { # REPO NUM --body TEXT | --body-file FILE
+  _gl_split "$1"
+  local num=$2 flag=$3 val=$4 text raw rc
+  case "$flag" in
+    --body) text=$(_gl_safe_text "$val");;
+    --body-file) text=$(_gl_safe_text "$(cat "$val")");;
+    *) echo "forge-gitlab: unsupported comment flag $flag" >&2; return 2;;
+  esac
+  # A plain note (POST .../notes), never a discussion (POST .../discussions): "glab mr note create" defaults
+  # --resolvable to true (confirmed in "glab mr note create --help"), which turns every factory comment into an
+  # unresolved discussion thread; cr_unresolved_threads then counts the factory's own review and waiting-for-approval
+  # comments, and bin/merge.sh's "unresolved review threads: 0" check would never pass again. The notes endpoint has
+  # no such concept: a note is never resolvable, so this cannot happen here regardless of what glab's own CLI default is.
+  raw=$(_gl_api "projects/$GL_ENC/merge_requests/$num/notes" POST "$(jq -nc --arg b "$text" '{body:$b}')"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not post a comment on merge request $num: $raw" >&2; return 1; }
+  printf '%s' "$raw" | jq -e '.id' >/dev/null || { echo "forge-gitlab: the comment posted on merge request $num has no id" >&2; return 1; }
+}
+
+forge_gitlab_label_create() { # REPO NAME COLOR DESCRIPTION
+  _gl_split "$1"
+  local color=$3; case "$color" in \#*) ;; *) color="#$color";; esac
+  local name desc raw rc
+  name=$(_gl_safe_text "$2"); desc=$(_gl_safe_text "$4")
+  raw=$(_gl_api "projects/$GL_ENC/labels" POST "$(jq -nc --arg n "$name" --arg c "$color" --arg d "$desc" '{name:$n, color:$c, description:$d}')"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not create label $name on $GL_PROJECT: $raw" >&2; return 1; }
+}
+# add_labels/remove_labels on the "edit merge request" endpoint: both take a comma-separated string of label names
+# (not a JSON array), documented as such in the GitLab REST API reference for merge requests.
+forge_gitlab_label_add() {
+  _gl_split "$1"; local raw rc
+  raw=$(_gl_api "projects/$GL_ENC/merge_requests/$2" PUT "$(jq -nc --arg l "$3" '{add_labels:$l}')"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not add label $3 to merge request $2: $raw" >&2; return 1; }
+}
+forge_gitlab_label_remove() {
+  _gl_split "$1"; local raw rc
+  raw=$(_gl_api "projects/$GL_ENC/merge_requests/$2" PUT "$(jq -nc --arg l "$3" '{remove_labels:$l}')"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not remove label $3 from merge request $2: $raw" >&2; return 1; }
+}
+
+# update from base: GitLab's REST API has no endpoint that merges the target branch into the source branch (the
+# counterpart of GitHub's update-branch); the only API mechanism to catch a merge request up with its target branch is
+# the rebase endpoint ("PUT .../rebase"), which is asynchronous. This rebases, then polls
+# the merge request (with include_rebase_in_progress=true: without it rebase_in_progress reads back as null, never
+# false, confirmed live, so the plain field can never be trusted) until rebase_in_progress clears, and only then calls
+# the result "updated" after independently confirming the source branch's diff base really is the target branch's
+# current head (detailed_merge_status's need_rebase value is documented to apply to only some merge methods, so it
+# cannot be relied on for this either). GitLab can also refresh diff_refs itself a little after rebase_in_progress
+# clears, so the base-sha confirmation is retried within the same overall time budget as the rebase wait, not read
+# just once. Every step that fails to produce a confirmed answer -- the rebase call itself, a status read, the wait
+# timing out, or the base-sha confirmation never matching within the budget -- exits nonzero instead of printing
+# "updated": the caller (bin/merge.sh) must treat that as an API error and retry on the next sweep, never as a
+# successful update.
+forge_gitlab_update_from_base() { # REPO NUM -> prints updated or conflict on exit 0; exits nonzero (retry later) otherwise
+  _gl_split "$1"
+  local num=$2 out rc i snap rip err base tb thead rip_seen=0
+  out=$(_gl_api "projects/$GL_ENC/merge_requests/$num/rebase" PUT '{}'); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: rebase of $num failed: $out" >&2; return 1; }
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    snap=$(_gl_get "projects/$GL_ENC/merge_requests/$num?include_rebase_in_progress=true"); rc=$?
+    [ $rc -eq 0 ] || { echo "forge-gitlab: could not read merge request $num after rebase: $snap" >&2; return 1; }
+    # Joined with "~", not @tsv's tab: see the matching note in forge_gitlab_checks above. merge_error is null/empty
+    # for most of this function's life, which is exactly the field "read" would otherwise shift away.
+    local fields; fields=$(printf '%s' "$snap" | jq -r '[(.rebase_in_progress|tostring), (.merge_error//""), (.diff_refs.base_sha//""), (.target_branch//"")] | join("~")'); rc=$?
+    [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse merge request $num status after rebase" >&2; return 1; }
+    IFS='~' read -r rip err base tb <<< "$fields"
+    if [ "$rip" != "false" ]; then
+      [ "${FORGE_GITLAB_POLL_FAST:-0}" = 1 ] || sleep 5   # test hook: skip the wait between polls
+      continue
+    fi
+    rip_seen=1
+    if printf '%s' "$err" | grep -qi 'conflict\|rebase'; then echo conflict; return 0; fi
+    if [ -n "$base" ] && [ -n "$tb" ]; then
+      thead=$(_gl_get "projects/$GL_ENC/repository/branches/$(printf '%s' "$tb" | sed 's#/#%2F#g')"); rc=$?
+      [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the $tb branch head: $thead" >&2; return 1; }
+      thead=$(printf '%s' "$thead" | jq -r '.commit.id // empty'); rc=$?
+      [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the $tb branch head" >&2; return 1; }
+      [ -n "$thead" ] && [ "$base" = "$thead" ] && { echo updated; return 0; }
+    fi
+    [ "${FORGE_GITLAB_POLL_FAST:-0}" = 1 ] || sleep 5   # diff_refs can refresh a little after rebase_in_progress clears: retry within the same budget
+  done
+  if [ "$rip_seen" = 1 ]; then
+    echo "forge-gitlab: $num is not yet based on the current $tb head after rebase (base=${base:-?}, $tb head=${thead:-?})" >&2
+  else
+    echo "forge-gitlab: rebase of $num did not finish within the wait window" >&2
+  fi
+  return 1
+}
+
+# squash merge: PUT .../merge with squash true and squash_commit_message, never the merge_when_pipeline_succeeds
+# field (its absence is what "no auto-merge" means on this endpoint; glab's own CLI "--auto-merge" flag, which
+# defaults on in 1.134.0, has no bearing here at all since this is no longer a "glab mr merge" call). EXPECTED_HEAD_SHA
+# is required, not optional: it must be the exact commit bin/merge.sh already verified clean, reviewed and approved
+# (never read fresh here, which would leave a gap for an unreviewed push to slip through), and it is validated as a
+# plain 40 or 64 character hex sha before any write is attempted, since passing an empty or malformed value to "sha"
+# would either be rejected in a confusing way or, worse, be silently ignored. Squash message carries both the subject
+# and body, since a squash merge has one resulting commit message, not GitHub's separate --subject/--body. GitLab's
+# own documented failure responses for this endpoint are 405 (not mergeable: closed, already merged, has conflicts),
+# 406 (the given sha no longer matches the source branch's actual head) and 401/403 (not authorized); _gl_api already
+# treats any nonzero glab exit as a failure and surfaces GitLab's own response text, so every one of those (405, 406,
+# and any other status GitLab might return, such as 409 or 422) is reported with GitLab's own message, never silently
+# taken as success.
+forge_gitlab_squash_merge() { # REPO NUM SUBJECT BODY EXPECTED_HEAD_SHA
+  _gl_split "$1"
+  local sha="${5:-}"
+  if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]] && ! [[ "$sha" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "forge-gitlab: refusing to squash merge $2: the expected head sha is missing or not a valid 40 or 64 character hex sha: '$sha'" >&2
+    return 2
+  fi
+  local subj body msg out rc
+  subj=$(_gl_safe_text "$3"); body=$(_gl_safe_text "$4")
+  msg=$(printf '%s\n\n%s' "$subj" "$body")
+  out=$(_gl_api "projects/$GL_ENC/merge_requests/$2/merge" PUT "$(jq -nc --arg m "$msg" --arg s "$sha" '{squash:true, squash_commit_message:$m, sha:$s}')"); rc=$?
+  if [ $rc -ne 0 ]; then echo "forge-gitlab: squash merge of $2 failed: $out" >&2; return $rc; fi
+  printf '%s' "$out" | jq -r '"state: \(.state), merge commit: \(.merge_commit_sha // "none")"'
+  return 0
+}

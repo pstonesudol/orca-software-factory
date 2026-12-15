@@ -31,7 +31,7 @@ Turn a Linear ticket into a reviewed GitHub pull request on your Mac. [Orca](htt
 
 Rebuild the images with `bash docs/assets/build.sh` (macOS, Swift from the Command Line Tools). It regenerates all four files from docs/assets/src/Artwork.swift.
 
-The template targets **macOS and GitHub only**. Keep Orca desktop open and the Mac awake. The factory and bot merges are both off by default. The preview shows an enabled factory with bot merges explicitly allowed in `onApproval` mode.
+The template targets **macOS**, with a forge layer for **GitHub and GitLab** (`bin/forge.sh`; set `"forge": "gitlab"` per repository, GitHub stays the default). The GitLab side is built and unit-tested on stubs but has no live run yet; see Status below. Keep Orca desktop open and the Mac awake. The factory and bot merges are both off by default. The preview shows an enabled factory with bot merges explicitly allowed in `onApproval` mode.
 
 - **Before work starts:** `plan-approval-required` blocks intake. In the optional idea lane, choose `approve-split` for child tickets or `approve-project` for a new project with milestones and tickets. Neither starts implementation. `needs-human` blocks intake and merge.
 - **Before merge:** The factory checks for an approved review comment on the latest PR head. A branch update can carry the review forward if the diff is unchanged.
@@ -42,14 +42,14 @@ The template targets **macOS and GitHub only**. Keep Orca desktop open and the M
 | Scope | Evidence |
 |---|---|
 | Verified | One Linear ticket went through build, QA, code review, PR creation, owner approval by label and squash merge. |
-| Not yet proven | PR Maintenance on real review comments, five concurrent tickets, model failover and events from non-owners. Scorers are advisory and have no benchmarks. Idea to Linear project with milestones. |
+| Not yet proven | PR Maintenance on real review comments, five concurrent tickets, model failover and events from non-owners. Scorers are advisory and have no benchmarks. Idea to Linear project with milestones. GitLab merge requests: built against the real GitLab API shapes and covered by stub tests, but never driven end to end against a live GitLab project. |
 | Planned | Multi-repo routing. The OFS v0.1 design is documentation only: Orca does not run it and Warp Factories cannot load it. |
 
 This is a template extracted from one working setup. Every project value is a placeholder. Nothing here is a product.
 
 ## Read this first
 
-- **It runs on Orca with OpenCode.** The scripts call the `orca` CLI (worktrees, workers, bots, automations, Linear) and the `gh` CLI. Without Orca and OpenCode, it does nothing.
+- **It runs on Orca with OpenCode.** The scripts call the `orca` CLI (worktrees, workers, bots, automations, Linear) and, through the forge layer, `gh` for GitHub repositories or `glab` for GitLab ones. Without Orca and OpenCode, it does nothing.
 - **Unaffiliated.** This project is not affiliated with, endorsed by or supported by Orca, OpenCode, Linear, GitHub, Anthropic, Warp or any model provider. Product names are used only to say what this works with.
 - **Tested on one project.** One repository, one Linear team, one macOS machine, about ten days of use, a handful of tickets. Treat it as a worked example, not a proven system.
 - **Safe defaults.** The policy ships with `enabled: false`, `merge.allowBotMerge: false` and `merge.mode: onApproval`. With those, the factory can open and review a PR but never merges it. A human merges. Turning on bot merges is an explicit choice (see `docs/GUIDE.md`, "Merge mode choices").
@@ -57,7 +57,7 @@ This is a template extracted from one working setup. Every project value is a pl
 
 ## What is unproven
 
-- Any repository, language, CI setup or code forge other than the one it was built on. GitLab and other hosts are untested; the Git host adapter table in `docs/GUIDE.md` is a list of what to replace, not a tested port.
+- Any repository, language or CI setup other than the one it was built on. GitLab support (`bin/forge-gitlab.sh`) is built from the real GitLab API and `glab` 1.134.0 output, with read-only checks against a live project, but it has not yet merged a real GitLab pull request; see `docs/GUIDE.md`, "Forge layer", for what that live test still needs to confirm. Any forge other than GitHub and GitLab is untested.
 - Any operating system other than macOS. The scripts use BSD `date` and macOS paths in places.
 - Multiple projects in live use (two projects are covered by stub tests), or more than a couple of tickets in parallel. The concurrency limit is configurable, but only low numbers were exercised.
 - Long unattended runs. It has been supervised throughout. Machine sleep, Orca restarts and API outages were handled ad hoc (see the recovery and watchdog scripts), not tested systematically.
@@ -84,8 +84,8 @@ It does **not** load in Warp Factories. Warp's validator rejects `schemaVersion:
 | `bots/<name>/SOUL.md` | Nine bot templates (Factory Lead plus eight roles). Copy each into its Orca bot folder |
 | `bin/` | Claims, locks, worker launch, PR, merge queue, finish, watchdog, recovery, idea lane, scoring |
 | `prechecks/` | Cheap gates that decide whether an AI sweep wakes at all (exit 0 work, 1 nothing, 2 broken) |
-| `shim/` | `gh` and `orca` wrappers that rewrite em and en dashes in posted text |
-| `automations/` | The seven Orca automation prompts as plain text, plus a script with the create commands |
+| `shim/` | `gh`, `glab` and `orca` wrappers that rewrite em and en dashes in posted text |
+| `automations/` | The Orca automation prompts as plain text, plus a script with the create commands |
 | `ofs/` | Open Factory Spec v0.1 description (see above), including three scorer rubrics |
 | `setup/` | `INSTALL.md` and `init.sh` |
 

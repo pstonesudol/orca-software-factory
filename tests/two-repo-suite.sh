@@ -13,11 +13,11 @@ cat > "$T/stub/gh" <<'EOF'
 echo "gh $*" >> "$CALLS"
 case "$*" in
   "auth status") exit 0;;
-  "pr list --repo acme/one "*) echo 0;;
-  "pr list --repo acme/two "*) echo 1;;
-  "pr view 7 -R acme/two --json state "*) echo MERGED;;
-  "pr view 7 -R acme/one --json state "*) echo CLOSED;;
-  "pr view 7 -R acme/two --json headRefName "*) echo factory/OPS-1;;
+  "pr list --repo acme/one "*) echo '[]';;
+  "pr list --repo acme/two "*) echo '[{"number":1}]';;
+  "pr view 7 -R acme/two --json state "*) echo '{"state":"merged"}';;
+  "pr view 7 -R acme/one --json state "*) echo '{"state":"closed"}';;
+  "pr view 7 -R acme/two --json headRefName "*) echo '{"headBranch":"factory/OPS-1"}';;
   *) exit 99;;
 esac
 EOF
