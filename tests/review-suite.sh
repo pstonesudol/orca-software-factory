@@ -185,4 +185,21 @@ ok "failed send: preserves botSentAt" "[ \"\$(field ENG-8 botSentAt)\" = 2026-12
 ok "failed send: preserves botHead" "[ \"\$(field ENG-8 botHead)\" = bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ]"
 ok "failed send: logs the failed request" "grep -q 'bot review request FAILED to send' '$SFT/logs/factory.jsonl'"
 
+# 9. Attempt cap must not release a claim whose bot review is healthy and still inside the window.
+# The cap release used to run before the bot-wait check, so a claim that used up its attempts in
+# earlier stages was released as needs-human while the bot was still reviewing.
+fresh_claim ENG-9
+MAXA=$(jq -r '.limits.maxRemediationAttempts // 3' "$SFT/intake-policy.json")
+"$SFT/bin/claimctl.sh" set-field ENG-9 reviewRoute bot
+"$SFT/bin/claimctl.sh" set-field ENG-9 botSentAt "$(date -u +%FT%TZ)"
+"$SFT/bin/claimctl.sh" set-field ENG-9 attempts "$MAXA"
+: > "$STUB_LOG"
+"$SFT/bin/recover.sh" > "$T/log/r9" 2>&1; rc=$?
+ok "attempt cap with a fresh bot review: recover exits 0" "[ $rc = 0 ]"
+ok "attempt cap with a fresh bot review: reports bot review running" "grep -q 'bot review running' '$T/log/r9'"
+ok "attempt cap with a fresh bot review: does not release with needs-human" "! grep -q 'released ENG-9 (needs-human)' '$T/log/r9' && ! grep -q 'label add ENG-9 --label needs-human' '$STUB_LOG'"
+ok "attempt cap with a fresh bot review: keeps the claim in review on the bot route" "[ \"\$(field ENG-9 stage)\" = review ] && [ \"\$(field ENG-9 reviewRoute)\" = bot ]"
+ok "attempt cap with a fresh bot review: uses no further attempt" "[ \"\$(field ENG-9 attempts)\" = $MAXA ]"
+ok "attempt cap with a fresh bot review: never starts a worker" "! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

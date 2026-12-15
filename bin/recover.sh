@@ -2,6 +2,8 @@
 # recover.sh [--dry]   restart recovery. For every active claim with no live worker (no dispatch, or the dispatch is settled):
 #   stage claimed..review : relaunch that stage's worker (idempotent stages), attempts+1
 #   stage ci-wait/pr-maintenance/merge-queue/merging : PR merged -> finish.sh; PR open -> rerun merge.sh in background; no PR -> reset
+#   stage review, reviewRoute bot, no botReplyAt : bot review running inside stageRouting.botReplyTimeoutMinutes -> skip
+#     and use no attempt; past the timeout -> fall back to the worker route once. Decided before the attempt cap.
 #   attempts >= limits.maxRemediationAttempts : released with needs-human
 # Reset = comment, issue back to $RESET_STATE, claim released (intake may claim it again and reuses the worktree).
 # The chat that relaunches a stage receives its worker_done mail and continues the pipeline per PLAYBOOK.md.
@@ -44,6 +46,16 @@ for K in $("$SF/bin/claimctl.sh" active); do
   if [ "$STAGE" = "awaiting-approval" ]; then echo "skip $K: awaiting owner merge approval (bin/approvals.sh handles it)"; continue; fi
   if live "$D"; then echo "skip $K: worker $D alive in stage $STAGE"; continue; fi
   if [ "$AGE" -gt "$LIMIT" ]; then echo "skip $K: idle ${AGE}m, the watchdog handles it"; continue; fi
+  # A bot review inside its reply window is healthy work in flight: the bot is running and no
+  # worker will start for it, so this is decided before the attempt cap. Otherwise a claim whose
+  # earlier stages used up the attempts is released as needs-human in the middle of a good review.
+  BOTWAIT=0 # 1 = bot review in flight and inside the window, 2 = past the window, 0 = not the bot-wait case
+  if [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] && [ -z "$(jq -r '.botReplyAt // empty' "$F")" ]; then
+    BOTTO=$(jq -r '.stageRouting.botReplyTimeoutMinutes // 10' "$POL"); BOTS=$(jq -r '.botSentAt // empty' "$F")
+    if [ -n "$BOTS" ]; then BOTAGE=$(( ( $(now_epoch) - $(iso_to_epoch "$BOTS") ) / 60 )); else BOTAGE=$BOTTO; fi
+    if [ "$BOTAGE" -lt "$BOTTO" ]; then BOTWAIT=1; else BOTWAIT=2; fi
+  fi
+  if [ "$BOTWAIT" = 1 ]; then echo "skip $K: bot review running (${BOTAGE} of ${BOTTO} minutes)"; continue; fi
   if [ "$A" -ge "$MAXA" ]; then
     if [ $DRY = 1 ]; then echo "WOULD release $K with needs-human: $A recovery attempts used"; else reset_claim "$K" "no live worker after $A recovery attempts" needs-human; echo "released $K (needs-human)"; fi; continue; fi
   case $STAGE in
@@ -58,15 +70,11 @@ for K in $("$SF/bin/claimctl.sh" active); do
      fi
      relaunch_worker "$K" "$NS" "$A";;
    review)
-     if [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] && [ -z "$(jq -r '.botReplyAt // empty' "$F")" ]; then
-       TO=$(jq -r '.stageRouting.botReplyTimeoutMinutes // 10' "$POL")
-       S=$(jq -r '.botSentAt // empty' "$F")
-       if [ -n "$S" ]; then BAGE=$(( ( $(now_epoch) - $(iso_to_epoch "$S") ) / 60 )); else BAGE=$TO; fi
-       if [ "$BAGE" -lt "$TO" ]; then echo "skip $K: bot review running (${BAGE} of $TO minutes)"; continue; fi
-       if [ $DRY = 1 ]; then echo "WOULD fall back $K: no bot reply in ${BAGE} minutes (limit $TO)"
+     if [ "$BOTWAIT" = 2 ]; then
+       if [ $DRY = 1 ]; then echo "WOULD fall back $K: no bot reply in ${BOTAGE} minutes (limit $BOTTO)"
        else
          "$SF/bin/claimctl.sh" set-field "$K" reviewRoute worker-fallback
-         log "$K" review "bot review got no reply in ${BAGE} minutes (limit $TO), falling back to the worker route"
+         log "$K" review "bot review got no reply in ${BOTAGE} minutes (limit $BOTTO), falling back to the worker route"
        fi
      fi
      relaunch_worker "$K" "$STAGE" "$A";;
