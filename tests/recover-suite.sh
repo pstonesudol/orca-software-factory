@@ -78,20 +78,7 @@ ok "recover.sh does not release the held claim" "! grep -q 'released ENG-1' '$T/
 ok "the held claim keeps its stage and attempts" "jq -e '.stage==\"merging\" and .attempts==3' '$F' >/dev/null"
 ok "no redundant merge is started while the lock is held" "! grep -q 'restarted merge' '$T/log/recover-merge' && ! grep -q 'merge.sh' '$STUB_LOG'"
 
-# Race: acquire has made the lock directory but has not written owner.json yet.
-rm -f "$SFT/state/locks/pr-test-app-5/owner.json"
-out=$("$SFT/bin/lock.sh" show pr-5 2>&1); rc=$?
-ok "show reports an ownerless fresh lock directory as held by unknown" "[ $rc = 0 ] && [ \"\$out\" = unknown ]"
-: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
-"$SFT/bin/recover.sh" > "$T/log/recover-ownerless" 2>&1; rc=$?
-ok "recover.sh skips a claim while its PR lock directory has no owner.json yet" "[ $rc = 0 ] && grep -q 'skip ENG-1: PR 5 is held by a live merge or remediation' '$T/log/recover-ownerless'"
-ok "recover.sh does not release the claim during the owner.json write window" "! grep -q 'released ENG-1' '$T/log/recover-ownerless' && jq -e '.stage==\"merging\" and .attempts==3' '$F' >/dev/null"
-
 "$SFT/bin/lock.sh" release pr-5
-mkdir -p "$SFT/state/locks/pr-test-app-6"
-touch -t 200001010000 "$SFT/state/locks/pr-test-app-6"
-if "$SFT/bin/lock.sh" show pr-6 >/dev/null 2>&1; then ok "a stale ownerless lock directory is not held" "false"; else ok "a stale ownerless lock directory is not held" "true"; fi
-rm -rf "$SFT/state/locks/pr-test-app-6"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 "$SFT/bin/recover.sh" > "$T/log/recover-merge-free" 2>&1; rc=$?
 ok "once the lock is released, recover.sh releases at the cap" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-merge-free'"

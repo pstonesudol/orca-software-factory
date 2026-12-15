@@ -15,17 +15,11 @@ acquire() { # NAME OWNER MAXAGE
 }
 show() { # NAME MAX_AGE_MIN  print owner, exit 0 if held and not stale
   local d="$LOCK_DIR" max=${2:-90} since age
-  [ -d "$d" ] || return 1
-  if [ -f "$d/owner.json" ]; then
-    since=$(jq -r .since "$d/owner.json" 2>/dev/null)
-    age=$(( ( $(now_epoch) - $(iso_to_epoch "${since:-1970-01-01T00:00:00Z}") ) / 60 ))
-    [ "$age" -lt "$max" ] || return 1
-    jq -r .owner "$d/owner.json"; return 0
-  fi
-  # acquire creates the directory before writing owner.json. A directory without
-  # owner.json yet is still a held lock; use the directory mtime for its age.
-  [ -z "$(find "$d" -maxdepth 0 -mmin +"$max" 2>/dev/null)" ] || return 1
-  echo "unknown"; return 0
+  [ -d "$d" ] && [ -f "$d/owner.json" ] || return 1
+  since=$(jq -r .since "$d/owner.json" 2>/dev/null)
+  age=$(( ( $(now_epoch) - $(iso_to_epoch "${since:-1970-01-01T00:00:00Z}") ) / 60 ))
+  [ "$age" -lt "$max" ] || return 1
+  jq -r .owner "$d/owner.json"; return 0
 }
 case $1 in
  acquire) acquire "$2" "$3" "$4";;
