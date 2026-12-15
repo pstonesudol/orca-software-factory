@@ -13,13 +13,26 @@ cat > "$T/stub/gh" <<'EOF'
 #!/bin/bash
 echo "gh $*" >> "$STUB_LOG"
 case "$*" in "auth status") echo "Logged in"; exit 0;; esac
+if [ "$1" = pr ] && [ "$2" = create ]; then
+  prev=""
+  for a in "$@"; do
+    [ "$prev" = --body-file ] && [ -n "${STUB_PR_BODY:-}" ] && cp "$a" "$STUB_PR_BODY"
+    prev=$a
+  done
+  echo "https://github.com/acme/test-app/pull/1"
+fi
 exit 0
 EOF
 cat > "$T/stub/orca" <<'EOF'
 #!/bin/bash
 echo "orca $*" >> "$STUB_LOG"
 case "$*" in
-  "linear issue "*"--relations --json") echo '{"result":{"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}';;
+  "linear issue "*"--relations --json")
+    if [ -n "${STUB_RELATIONS:-}" ] && [ -f "$STUB_RELATIONS" ]; then cat "$STUB_RELATIONS"
+    else echo '{"result":{"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}'; fi;;
+  "linear list-issues "*)
+    if [ -n "${STUB_ISSUES:-}" ] && [ -f "$STUB_ISSUES" ]; then cat "$STUB_ISSUES"
+    else echo '{"result":{"issues":[]}}'; fi;;
 esac
 exit 0
 EOF
@@ -101,5 +114,66 @@ update "$P" '.stages.skip=["review"]'
 : > "$SFT/logs/factory.jsonl"
 "$B/skip.sh" ENG-1 >/dev/null
 ok "skip.sh KEY logs an ignored protected name once" "[ \$(grep -c 'ignored skip name: review' '$SFT/logs/factory.jsonl') = 1 ]"
+
+# PR skip line and unchanged intake gates.
+cat > "$T/stub/git" <<'EOF'
+#!/bin/bash
+echo "git $*" >> "$STUB_LOG"
+case " $* " in *" push "*) exit 0;; esac
+exec /usr/bin/git "$@"
+EOF
+chmod +x "$T/stub/git"
+export STUB_PR_BODY="$T/log/pr-body"
+export STUB_RELATIONS="" STUB_ISSUES=""
+mkdir -p "$HOME/orca/workspaces/test-app/eng-1-test"
+
+skip_above_ai() {
+  awk '
+    BEGIN { s=0; a=0; t="Skipped stages: triage, spec (the policy asked for it)." }
+    $0==t { s=NR }
+    $0=="Authored by AI" { a=NR }
+    END { exit !(s>0 && a>0 && s<a) }
+  ' "$1"
+}
+
+update "$P" '.stages.skip=["triage","spec"]'
+"$B/claimctl.sh" skip ENG-1
+printf 'Summary\n\nAuthored by AI\n' > "$T/body"
+: > "$STUB_PR_BODY"
+rc=0; "$B/pr.sh" ENG-1 "feat: x (ENG-1)" "$T/body" > "$T/pr-out" 2>&1 || rc=$?
+ok "pr.sh adds the recorded skip line above Authored by AI" "[ $rc = 0 ] && grep -qxF 'Skipped stages: triage, spec (the policy asked for it).' '$STUB_PR_BODY' && skip_above_ai '$STUB_PR_BODY'"
+ok "pr.sh leaves the original body file unchanged" "grep -qxF 'Authored by AI' '$T/body' && ! grep -q 'Skipped stages' '$T/body'"
+
+jq 'del(.skipped)' "$SFT/state/claims/test-app/ENG-1/state.json" > "$T/state" && mv "$T/state" "$SFT/state/claims/test-app/ENG-1/state.json"
+printf 'Summary\n\nAuthored by AI\n' > "$T/body2"
+: > "$STUB_PR_BODY"
+rc=0; "$B/pr.sh" ENG-1 "feat: x (ENG-1)" "$T/body2" > "$T/pr-out2" 2>&1 || rc=$?
+ok "with no skipped field, pr.sh adds no skip line and still ends in Authored by AI" "[ $rc = 0 ] && ! grep -q 'Skipped stages' '$STUB_PR_BODY' && [ \"\$(tail -1 '$STUB_PR_BODY')\" = 'Authored by AI' ]"
+
+jq '.skipped=[]' "$SFT/state/claims/test-app/ENG-1/state.json" > "$T/state" && mv "$T/state" "$SFT/state/claims/test-app/ENG-1/state.json"
+: > "$STUB_PR_BODY"
+rc=0; "$B/pr.sh" ENG-1 "feat: x (ENG-1)" "$T/body2" > "$T/pr-out3" 2>&1 || rc=$?
+ok "with an empty skipped field, pr.sh adds no skip line and still ends in Authored by AI" "[ $rc = 0 ] && ! grep -q 'Skipped stages' '$STUB_PR_BODY' && [ \"\$(tail -1 '$STUB_PR_BODY')\" = 'Authored by AI' ]"
+
+cat > "$T/relations-blocked" <<'EOF'
+{"result":{"relations":[{"id":"r1","direction":"inbound","type":"blocks","relatedIssue":{"identifier":"ENG-9","state":{"name":"In Progress"}}}],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":1,"cap":100,"capReached":false,"hasMore":false}}}}}
+EOF
+cat > "$T/issues-none" <<'EOF'
+{"result":{"issues":[
+  {"identifier":"ENG-10","title":"Excluded label work","labels":[{"name":"needs-human"}]},
+  {"identifier":"ENG-11","title":"[TEST] throwaway","labels":[]},
+  {"identifier":"ENG-12","title":"Blocked work","labels":[]}
+]}}
+EOF
+update "$P" '.stages.skip=["triage"] | .linear.excludedLabels=["needs-human"] | .linear.excludedTitlePrefixes=["[TEST]"] | .linear.onlyIssues=[]'
+export STUB_RELATIONS="$T/relations-blocked"
+: > "$SFT/logs/factory.jsonl"
+rc=0; "$B/claimctl.sh" claim ENG-2 > "$T/claim-out" 2>&1 || rc=$?
+ok "with triage off, claim still refuses a blocked ticket" "[ $rc = 1 ] && [ ! -d '$SFT/state/claims/test-app/ENG-2' ] && grep -q 'skip: blocked by ENG-9 (In Progress)' '$SFT/logs/factory.jsonl'"
+
+export STUB_ISSUES="$T/issues-none"
+: > "$STUB_LOG"
+rc=0; "$SFT/precheck-intake.sh" > "$T/pre-out" 2> "$T/pre-err" || rc=$?
+ok "with triage off, precheck still exits 1 when no ticket passes the label, team, project, assignee and blocker filters" "[ $rc = 1 ] && grep -q 'orca linear list-issues --team ENG --project Test App --state Todo --label agent-ready --assignee me --json' '$STUB_LOG'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
