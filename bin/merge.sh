@@ -26,7 +26,7 @@ checks_ok() { # all matching required checks succeeded and at least requiredChec
   [ "$(echo "$s" | tr ',' '\n' | wc -l | tr -d ' ')" -ge "$need" ] || [ "$FACTORY_ALLOW_NO_CHECKS" = 1 ] || return 1
   ! echo "$s" | tr ',' '\n' | grep -qv '^SUCCESS$'
 }
-wait_ci() { local s; for i in $(seq 1 80); do s=$(req); "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
+wait_ci() { local s; for _ in $(seq 1 80); do s=$(req); "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
   case "$s" in *FAILURE*|*CANCELLED*|*TIMED_OUT*) echo "CI failed: $s"; return 1;; esac
   checks_ok "$s" && return 0; sleep 30; done; echo "CI timeout: $s"; return 1; }
 # merge.requires code-reviewer-approved: the PR must carry the factory review comment (bin/review-comment.sh) with verdict
@@ -151,9 +151,9 @@ UB=$(gh pr update-branch "$PR" -R "$R" 2>&1); echo "update-branch: $UB" | head -
 if echo "$UB" | grep -qi "conflict"; then fail "merge conflicts with $BASE_BRANCH, remediation needed" 4; fi
 sleep 60
 wait_ci || fail "CI not green after update-branch: $(req)"
-for t in 1 2 3 4 5 6; do st=$(retry gh pr view "$PR" -R "$R" --json mergeStateStatus,mergeable --jq '.mergeStateStatus+" "+.mergeable'); case "$st" in *UNKNOWN*) sleep 15;; *) break;; esac; done
+for _ in 1 2 3 4 5 6; do st=$(retry gh pr view "$PR" -R "$R" --json mergeStateStatus,mergeable --jq '.mergeStateStatus+" "+.mergeable'); case "$st" in *UNKNOWN*) sleep 15;; *) break;; esac; done
 echo "state: $st"
-[ "$st" = "CLEAN MERGEABLE" ] || fail "not clean: $st" $([ "${st%% *}" = "DIRTY" ] && echo 4 || echo 2)
+[ "$st" = "CLEAN MERGEABLE" ] || fail "not clean: $st" "$([ "${st%% *}" = "DIRTY" ] && echo 4 || echo 2)"
 verify_common
 if [ "$MODE" = "onApproval" ]; then
   # Re-verify on the latest head: the approval must still hold and the code the owner approved must be what merges.
@@ -170,6 +170,6 @@ if [ "$MODE" = "onApproval" ]; then
 fi
 if [ "$DRY_MERGE" = 1 ]; then echo "DRY_MERGE: would squash merge PR $PR now (mode $MODE, approval ${APPROVED_HOW:-n/a})"; log "$K" merge "DRY_MERGE reached final step for PR $PR"; exit 0; fi
 gh pr merge "$PR" -R "$R" --squash --subject "$SUBJ" --body "Authored by AI" 2>&1 | tail -2
-for t in 1 2 3 4 5 6; do out=$(gh pr view "$PR" -R "$R" --json state,mergeCommit --jq '.state+" "+(.mergeCommit.oid//"")' 2>/dev/null); case "$out" in MERGED*) break;; esac; sleep 5; done
+for _ in 1 2 3 4 5 6; do out=$(gh pr view "$PR" -R "$R" --json state,mergeCommit --jq '.state+" "+(.mergeCommit.oid//"")' 2>/dev/null); case "$out" in MERGED*) break;; esac; sleep 5; done
 echo "$out"
 case "$out" in MERGED*) log "$K" merge "PR $PR squash merged ${out#MERGED } (mode $MODE ${APPROVED_HOW:+approval: $APPROVED_HOW})"; exit 0;; *) fail "merge did not complete: $out";; esac

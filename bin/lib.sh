@@ -45,11 +45,15 @@ fi
 # Test hooks (never set in production): FACTORY_REPO_GH, FACTORY_CHECKS_RE, FACTORY_ALLOW_NO_CHECKS, DRY_MERGE, FACTORY_POLICY.
 REPO_GH="${FACTORY_REPO_GH:-$(repo_value '.github')}"
 REPO_NAME=${REPO_GH##*/}
+# shellcheck disable=SC2034 # read by other scripts that source lib.sh
 CHECKS_RE="${FACTORY_CHECKS_RE:-$(repo_value '.checksRe // empty')}"
+# shellcheck disable=SC2034 # read by other scripts that source lib.sh
 REQUIRED_COUNT=$(repo_value '.requiredCheckCount // $policy.merge.requiredCheckCount // 2')
+# shellcheck disable=SC2034 # read by other scripts that source lib.sh
 BASE_BRANCH=$(repo_value '.baseBranch')
 CHECKOUT=$(repo_value '.path')
 CHECKOUT="${CHECKOUT/#\~/$HOME}"
+# shellcheck disable=SC2034 # read by other scripts that source lib.sh
 TEAM=$(repo_value '.team // $policy.linear.teams[0]')
 PROJECT_SLUG=$(repo_value '.slug // (.github | split("/")[-1] | ascii_downcase)')
 [[ "$PROJECT_SLUG" =~ ^[a-z0-9_][a-z0-9_.-]*$ ]] || { echo "Invalid project slug" >&2; exit 2; }
@@ -68,6 +72,7 @@ claim_dir() {
   printf '%s\n' "$new"
 }
 # State an issue returns to when a claim is reset or released (first eligible state, Todo).
+# shellcheck disable=SC2034 # read by other scripts that source lib.sh
 RESET_STATE="$(jq -r '.linear.eligibleStates[0] // "Todo"' "$POL")"
 mkdir -p "$CLAIMS" || exit 2
 # Retry a command a few times, for transient GitHub or Linear network errors.
