@@ -117,6 +117,30 @@ for expr in 'checksRe="["' 'requiredCheckCount=0' 'mergeMode="bad"' 'testCommand
   "$V" "$T/invalid" >"$T/log/validation"; rc=$?
   ok "rejects invalid second repo ${expr%%=*}" "[ $rc = 1 ] && grep -q '^FAIL' '$T/log/validation'"
 done
+
+echo "--- doctor stages line"
+stage_line() { awk -v p="== Project: $1" '$0==p{f=1;next} f&&/^      stages: /{print;exit}' "$T/log/doc.out"; }
+rc=$(doc)
+ok "doctor prints the stages line for every project" "[ \$(grep -c '^      stages: triage \\(on\\|off\\), spec \\(on\\|off\\)\$' '$T/log/doc.out') = 2 ]"
+ok "doctor shows both stages on when nothing is skipped" "[ \"\$(stage_line 'Test App')\" = '      stages: triage on, spec on' ] && [ \"\$(stage_line 'Second App')\" = '      stages: triage on, spec on' ]"
+env PROJECT_NAME="Third App" GITHUB_REPO=acme/third TEAM=OPS LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^build' PROJECT_SLUG=third-app "$D/setup/init.sh" add-repo >/dev/null
+cp "$P" "$T/policy.before-stages"
+jq '.stages.skip=["triage"] | .repositories["Test App"].stages.skip=["spec"] | .repositories["Third App"].stages={"skip":[]}' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows the project override for Test App (triage on, spec off)" "[ \"\$(stage_line 'Test App')\" = '      stages: triage on, spec off' ]"
+ok "doctor shows the global fallback for Second App (triage off, spec on)" "[ \"\$(stage_line 'Second App')\" = '      stages: triage off, spec on' ]"
+ok "doctor shows an empty project override for Third App (both on)" "[ \"\$(stage_line 'Third App')\" = '      stages: triage on, spec on' ]"
+for p in 'Test App' 'Second App' 'Third App'; do
+  line=$(stage_line "$p")
+  tri=$(printf '%s\n' "$line" | sed -nE 's/^ *stages: triage (on|off), spec (on|off)$/\1/p')
+  spc=$(printf '%s\n' "$line" | sed -nE 's/^ *stages: triage (on|off), spec (on|off)$/\2/p')
+  fl=$(SFT="$SFT" FACTORY_PROJECT="$p" bash -c '. "$SFT/bin/lib.sh"; skip_list')
+  exp_tri=on; printf '%s\n' "$fl" | grep -qx triage && exp_tri=off
+  exp_spc=on; printf '%s\n' "$fl" | grep -qx spec && exp_spc=off
+  ok "doctor and the factory agree for $p (triage $exp_tri, spec $exp_spc)" "[ \"\$tri\" = '$exp_tri' ] && [ \"\$spc\" = '$exp_spc' ]"
+done
+cp "$T/policy.before-stages" "$P"
+
 echo "--- README label glossary"
 POL_LABELS=$(jq -r '[
   ((.linear.requiredLabels // [])[]),
