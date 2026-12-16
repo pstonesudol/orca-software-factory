@@ -1,0 +1,116 @@
+#!/bin/bash
+# forge.sh: the forge layer. One cr_* ("change request") function per operation the Software Factory scripts need from a
+# Git host. Every function dispatches on the repository's forge (policy field "forge", "github" or "gitlab"; default
+# "github"). Sourced by bin/lib.sh for the installed runtime, and directly (with bin/forge-github.sh and bin/forge-gitlab.sh)
+# by setup and precheck scripts that run before or outside a single-project context and so never source lib.sh.
+#
+# No function reads FACTORY_* globals: every repository is an explicit argument, a REPO identifier string:
+#   github: "owner/repo" (unchanged from phase A).
+#   gitlab: a full URL "https://<host>/<group[/sub...]/project>" (host defaults to gitlab.com; self-hosted and
+#     gitlab.com repositories can be used side by side because the host travels with every call, never a global).
+#     This is exactly the string glab's own -R/--repo flag accepts, so bin/forge-gitlab.sh never needs its own
+#     alternate repository syntax; it only needs to split the host out again for the handful of calls ("glab api")
+#     that take the host as a separate flag.
+# The dispatch target is the shell variable FORGE, read fresh on every call, defaulting to "github" when unset so
+# existing policies (no "forge" field) are unchanged.
+#
+# Normalised JSON shapes. Callers only ever see these field names, never a forge-specific one:
+#   cr_view REPO NUMBER FIELDS   -> one object holding only the FIELDS asked for (a comma list of):
+#     number, url, state (open|closed|merged), title, body, headSha, headBranch, baseBranch,
+#     labels (array of string), mergeable (clean|conflict|behind|blocked|unstable|draft|has_hooks|unknown, or the raw
+#     forge-reported value lowercased for any value not in that list; only "unknown" is a signal to retry and wait),
+#     mergedAt, mergeCommitSha (null until merged), files (array of {path, additions, deletions})
+#   cr_list REPO FIELDS [--head BRANCH] [--state STATE] [--limit N] -> an array of objects shaped like cr_view, same FIELDS
+#   cr_checks REPO NUMBER       -> array of {name, state}, state one of pass, fail, pending, other (a terminal result that
+#     is neither a pass nor one of the fail-fast conclusions; treated the same as pending by the merge gate). On GitLab
+#     these are the head pipeline's jobs (merge request pipeline or branch pipeline, whichever GitLab attached as the
+#     head_pipeline), matched by name against checksRe exactly like GitHub check names.
+#   cr_list_comments REPO NUMBER -> array of {id, author, authorIsBot, body, createdAt}. On GitLab these are the merge
+#     request's non-system notes (GitLab's own activity notes, such as "added 1 commit", are a different concept from a
+#     GitHub issue comment and are never included).
+#   cr_unresolved_threads REPO NUMBER -> a plain integer (GitLab calls the equivalent "unresolved discussions")
+#   cr_label_list REPO -> newline-separated label names
+#   cr_repo_info REPO -> {defaultBranch, permission, mergePipelines, ciEnabled, latestPipelineStatus,
+#     latestPipelineFailureReason} (permission: admin, maintain, write, read, none, or unknown; mergePipelines: true
+#     when the project uses merged-results pipelines or merge trains, which breaks cr_checks's sha comparison on
+#     GitLab, always false on GitHub; ciEnabled/latestPipelineStatus/latestPipelineFailureReason are GitLab-only,
+#     always null on GitHub, read by setup/doctor.sh for its "CI is off" and "newest pipeline failed because the
+#     account is not verified" warnings)
+#   cr_diff REPO NUMBER -> the raw unified diff on stdout
+#   cr_compare_diff REPO BASE HEAD -> the raw unified diff of BASE...HEAD on stdout (merge-base relative, the same
+#     semantics as GitHub's own three-dot compare); BASE and HEAD are any refs (branch names or shas), not tied to one
+#     change request. Used by bin/merge.sh to fingerprint a change request's own diff against the base branch directly.
+#   cr_merge_base REPO BASE HEAD -> the merge-base commit sha of BASE and HEAD on stdout
+#   cr_compare_files REPO FROM TO -> newline-separated changed file paths between FROM and TO (merge-base relative)
+#   cr_create REPO BASE HEAD TITLE BODYFILE -> the change request URL on stdout
+#   cr_comment REPO NUMBER --body TEXT | --body-file FILE -> posts a comment
+#   cr_label_create REPO NAME COLOR DESCRIPTION / cr_label_add REPO NUMBER NAME / cr_label_remove REPO NUMBER NAME
+#   cr_update_from_base REPO NUMBER -> prints "updated" or "conflict" on stdout after updating from the base branch
+#   cr_squash_merge REPO NUMBER SUBJECT BODY [EXPECTED_HEAD_SHA] -> squash merges. EXPECTED_HEAD_SHA pins the merge to the
+#     reviewed commit (the merge endpoint's own "sha" field); bin/merge.sh passes it only for GitLab (GitHub stays unchanged: forge-github.sh
+#     accepts and ignores it, so no extra call and no behaviour change there).
+#   cr_auth_check REPO -> exit 0 if signed in to that repository's forge and host, 1 otherwise
+#   cr_whoami REPO -> the signed-in account's login on that host, on stdout (needed by bin/approval.sh; not part of the
+#     set of operations named in the phase A brief, called out as a gap in that report)
+#
+# Approval quick actions differ per forge (GitHub has none; GitLab's "/merge" comment is a built-in quick action that merges
+# on its own), so the approval command stays a policy setting (merge.approval.command) with a per-forge default, never a
+# forge constant: bin/lib.sh's approval_cmd refuses a policy that sets "/merge" (or any command starting with "/") for a
+# GitLab repository, and bin/forge-gitlab.sh neutralises a leading "/" in every line of every comment and description it
+# posts, so quoted text can never be mistaken for a quick action either.
+#
+# Read only: cr_view, cr_list, cr_checks, cr_diff, cr_compare_diff, cr_merge_base, cr_compare_files, cr_list_comments,
+#   cr_unresolved_threads, cr_label_list, cr_repo_info, cr_auth_check, cr_whoami.
+# Write: cr_create, cr_comment, cr_label_create, cr_label_add, cr_label_remove, cr_update_from_base, cr_squash_merge.
+#   FORGE_READONLY=1 makes every write function print a message and return 99 instead of acting (bin/score-pr.sh,
+#   setup/doctor.sh and prechecks/precheck-health.sh set this).
+FORGE="${FORGE:-github}"
+
+# forge_check FORGE_VALUE: stop with a clear message for anything but a forge this layer implements. Called once when this
+# file loads (so an installed script that never changes FORGE fails fast) and again by every cr_* call (so a script that
+# loops over several repositories, each with its own forge, is checked on every call, not only the first).
+forge_check() {
+  case "$1" in
+    github|gitlab) return 0;;
+    *) echo "unknown forge: $1" >&2; exit 2;;
+  esac
+}
+forge_check "$FORGE"
+
+_fg_write_guard() { # OP
+  [ "${FORGE_READONLY:-0}" = 1 ] || return 0
+  echo "forge: blocked write ($1): this caller is read only" >&2
+  return 99
+}
+_fg_dispatch() { # OP ARGS...
+  forge_check "$FORGE"
+  "forge_${FORGE}_$1" "${@:2}"
+}
+_fg_dispatch_w() { # OP ARGS...
+  _fg_write_guard "$1" || return 99
+  _fg_dispatch "$@"
+}
+
+. "$(dirname "${BASH_SOURCE[0]}")/forge-github.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/forge-gitlab.sh"
+
+cr_view()                { _fg_dispatch view "$@"; }
+cr_list()                { _fg_dispatch list "$@"; }
+cr_checks()               { _fg_dispatch checks "$@"; }
+cr_diff()                { _fg_dispatch diff "$@"; }
+cr_compare_diff()        { _fg_dispatch compare_diff "$@"; }
+cr_merge_base()           { _fg_dispatch merge_base "$@"; }
+cr_compare_files()       { _fg_dispatch compare_files "$@"; }
+cr_list_comments()       { _fg_dispatch list_comments "$@"; }
+cr_unresolved_threads()  { _fg_dispatch unresolved_threads "$@"; }
+cr_label_list()           { _fg_dispatch label_list "$@"; }
+cr_repo_info()            { _fg_dispatch repo_info "$@"; }
+cr_auth_check()           { _fg_dispatch auth_check "$@"; }
+cr_whoami()               { _fg_dispatch whoami "$@"; }
+cr_create()               { _fg_dispatch_w create "$@"; }
+cr_comment()              { _fg_dispatch_w comment "$@"; }
+cr_label_create()        { _fg_dispatch_w label_create "$@"; }
+cr_label_add()            { _fg_dispatch_w label_add "$@"; }
+cr_label_remove()        { _fg_dispatch_w label_remove "$@"; }
+cr_update_from_base()    { _fg_dispatch_w update_from_base "$@"; }
+cr_squash_merge()        { _fg_dispatch_w squash_merge "$@"; }

@@ -18,15 +18,22 @@ gh_old_ref() { echo "${STUB_OLD_HEAD:-abc123}"; }
 case "$*" in
   "pr merge"*) echo MERGE-CALLED >> "$STUB_LOG.merge"; exit 0;;
   "pr update-branch"*) echo "Updated branch"; if [ -n "$STUB_UPDATE_HEAD" ]; then echo "$STUB_UPDATE_HEAD" > "$STUB_HEAD_FILE"; fi; exit 0;;
-  *"--json labels "*) [ "$STUB_APPROVED" = 1 ] && echo merge-approved; exit 0;;
-  *"--json state "*) echo OPEN; exit 0;;
-  *"--json state,mergeCommit"*) echo "MERGED deadbeef"; exit 0;;
-  *"--json number,title,"*) echo "{\"headRefName\":\"factory/ENG-1\",\"headRefOid\":\"$(gh_head)\",\"files\":[]}"; exit 0;;
-  *"--json statusCheckRollup"*) echo "SUCCESS,SUCCESS"; exit 0;;
-  *"--json mergeStateStatus --jq"*) echo CLEAN; exit 0;;
-  *"--json mergeStateStatus,mergeable"*) echo "CLEAN MERGEABLE"; exit 0;;
-  *"--json baseRefName"*) echo main; exit 0;;
-  *"--json headRefOid"*) gh_head; exit 0;;
+  *"--json labels "*) [ "$STUB_APPROVED" = 1 ] && echo '{"labels":["merge-approved"]}' || echo '{"labels":[]}'; exit 0;;
+  *"--json state "*) echo '{"state":"open"}'; exit 0;;
+  *"--json state,mergeCommit"*) echo '{"state":"merged","mergeCommitSha":"deadbeef"}'; exit 0;;
+  *"--json number,title,"*) echo '{"headBranch":"factory/ENG-1","headSha":"abc123","files":[]}'; exit 0;;
+  *"--json statusCheckRollup"*)
+    # item 1 (round 9): STUB_CI_FAIL_N simulates a transient outage that clears on its own: the call fails outright
+    # (no JSON at all, a real gh network/API error) for the first N calls (counted in a file, since each call is its
+    # own process), then succeeds from call N+1 onward. 0 or unset is the original, always-succeeds behaviour.
+    if [ -n "$STUB_CI_FAIL_N" ]; then
+      CNT=$(cat "$STUB_CI_FAIL_COUNTER" 2>/dev/null || echo 0); CNT=$((CNT+1)); echo "$CNT" > "$STUB_CI_FAIL_COUNTER"
+      if [ "$CNT" -le "$STUB_CI_FAIL_N" ]; then echo "gh: transient API error (simulated outage, call $CNT)" >&2; exit 1; fi
+    fi
+    CJSON="$STUB_CHECKS_JSON"; [ -n "$CJSON" ] || CJSON='[{"name":"build","state":"pass"},{"name":"test","state":"pass"}]'; echo "$CJSON"; exit 0;;
+  *"--json mergeStateStatus,mergeable"*) echo '{"mergeable":"clean"}'; exit 0;;
+  *"--json baseRefName"*) echo '{"baseBranch":"main"}'; exit 0;;
+  *"--json headRefOid"*) echo "{\"headSha\":\"$(gh_head)\"}"; exit 0;;
   "api -H"*"compare/"*)
     c="${STUB_COMPARE:-same}"
     if [ -n "$STUB_COMPARE_OLD" ] && [[ "$*" == *"...$(gh_old_ref)"* ]]; then c="$STUB_COMPARE_OLD"; fi
@@ -40,7 +47,11 @@ case "$*" in
     for f in ${STUB_BASE_FILES:-}; do echo "$f"; done; exit 0;;
   "pr diff"*) gh_diff "${STUB_DIFF:-same}"; exit 0;;
   "api graphql"*) echo 0; exit 0;;
-  "api repos/"*"/comments"*) case "$*" in *factory-review*) ;; *) exit 0;; esac; [ "$STUB_NOREVIEW" = 1 ] && exit 0; echo "<!-- factory-review:v1 head=${STUB_REVIEW_HEAD:-abc123} diff=$(gh_diff "${STUB_REVIEW_DIFF:-same}" | shasum -a 256 | cut -c1-16) verdict=${STUB_VERDICT:-APPROVED} -->"; exit 0;;
+  "api repos/"*"/comments"*)
+    [ "$STUB_COMMENTS_FAIL" = 1 ] && { echo "stub comments api failure" >&2; exit 1; }
+    [ "$STUB_NOREVIEW" = 1 ] && exit 0
+    echo "{\"id\":1,\"author\":\"owner\",\"authorIsBot\":false,\"body\":\"<!-- factory-review:v1 head=${STUB_REVIEW_HEAD:-abc123} diff=$(gh_diff "${STUB_REVIEW_DIFF:-same}" | shasum -a 256 | cut -c1-16) verdict=${STUB_VERDICT:-APPROVED} -->\",\"createdAt\":\"2026-01-01T00:00:00Z\"}"
+    exit 0;;
   "pr edit"*|"pr comment"*|"label create"*|"api"*) exit 0;;
 esac
 exit 0
@@ -62,6 +73,10 @@ rc=$(STUB_NOREVIEW=1 run)
 ok "no factory review comment: still fails (needs human)" "[ $rc = 2 ] && grep -q 'no factory review comment' '$T/out'"
 ok "bot merging off, no review: the failure is the review, not the policy" "! grep -q 'policy forbids merge' '$T/out'"
 ok "no merge call was made" "[ ! -e '$STUB_LOG.merge' ]"
+rc=$(GH_TRY_FAST=1 STUB_COMMENTS_FAIL=1 run)
+ok "comments API failure: exit 6 (retry next sweep), not NEEDS HUMAN" "[ $rc = 6 ] && grep -q 'api error, will retry on next sweep' '$T/out' && ! grep -q 'NEEDS HUMAN' '$T/out'"
+ok "no merge call was made on an api error" "[ ! -e '$STUB_LOG.merge' ]"
+ok "the claim stage is kept (not released) so the next sweep retries" "[ \"\$(jq -r .stage '$SF/state/claims/test-app/ENG-1/state.json')\" = review ]"
 rc=$(run)
 ok "bot merging off, green and reviewed: parks as ready, exit 5, no merge" "[ $rc = 5 ] && grep -q 'awaiting approval' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
 ok "it tells the owner to merge it by hand (not to approve a bot merge)" "grep -q 'ready for the owner to merge' '$STUB_LOG' && ! grep -q 'policy forbids' '$T/out'"
@@ -88,6 +103,17 @@ jq '.models["spec-validator"]=[]' "$T/scoring" > "$T/p" && mv "$T/p" "$T/scoring
 ok "scoring rejects an unlisted judge" "! score vendor/alpha-1 > '$T/out' 2>&1 && grep -q 'not in policy' '$T/out'"
 jq 'del(.scoring) | .models["spec-validator"]=["claude-agent/claude-sonnet-5"]' "$T/scoring" > "$T/p" && mv "$T/p" "$T/scoring"
 ok "legacy policy uses the default judge" "score deepseek-test | grep -q 'judge=claude-agent/claude-sonnet-5'"
+
+echo "--- item 1 (round 9): a transient CI-check-read failure (a real gh outage, not a GitLab pipeline-with-no-jobs) must not stop the sweep at once"
+echo "    on main, an unreadable check only waits for the next round; GitHub never took the round-8 'stop at once' path, and still must not"
+jq '.merge.allowBotMerge=true | .merge.mode="onApproval"' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
+echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"
+export STUB_CI_FAIL_COUNTER="$T/ci_fail_count"; rm -f "$STUB_CI_FAIL_COUNTER"
+rc=$(GH_TRY_FAST=1 STUB_CI_FAIL_N=5 run)
+ok "outage clears within the loop's own budget: merge.sh does not stop at once, and still parks as ready once CI reads clean" "[ $rc = 5 ] && grep -q 'awaiting approval' '$T/out' && ! grep -q 'NEEDS HUMAN' '$T/out'"
+ok "at least 5 CI read attempts actually happened (the outage outlasted retry()'s own 4 tries, so wait_ci's own outer loop had to try again)" "[ \"\$(cat "$STUB_CI_FAIL_COUNTER")\" -ge 5 ]"
+unset STUB_CI_FAIL_N; rm -f "$STUB_CI_FAIL_COUNTER"
+
 # Approval fingerprint cases: park a fresh claim, approve, then re-run with the stub diff, compare diff and head changed or failing.
 ST="$SF/state/claims/test-app/ENG-1/state.json"
 park() { echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST"; unset STUB_APPROVED; rm -f "$STUB_HEAD_FILE"; : > "$SF/logs/factory.jsonl"; rc=$(STUB_DIFF= STUB_COMPARE="${1:-}" run); }

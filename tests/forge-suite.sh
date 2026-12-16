@@ -1,0 +1,187 @@
+#!/bin/bash
+# tests/forge-suite.sh [REPO_DIR]
+# Tests for bin/forge.sh and bin/forge-github.sh on their own: the normalised shapes, the default forge, an unknown or
+# unsupported ("gitlab") forge value, the FORGE_READONLY write guard, and that no script outside the allowed files runs gh.
+# Stub gh in a temp folder; never touches your real gh, orca or network.
+D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-forge-suite.XXXXXX") || exit 2
+trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/stub"
+pass=0; fail=0
+ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+
+cat > "$T/stub/gh" <<'EOF'
+#!/bin/bash
+echo "gh $*" >> "$STUB_LOG"
+# Find the value right after a literal --jq, so "pr view" and the comments call can run it for real against a realistic
+# raw GitHub payload below, instead of a hand-written final value: that is the only way a test can catch a broken jq
+# expression (an object field that disappears instead of being null, a bucket that swallows a state it should keep).
+JQEXPR=""; prev=""
+for a in "$@"; do [ "$prev" = "--jq" ] && JQEXPR="$a"; prev="$a"; done
+case "$*" in
+  "pr view 5 -R acme/repo "*)
+    MC="$STUB_MERGECOMMIT"; if [ -n "$MC" ]; then MCOBJ='{"oid":"'"$MC"'"}'; else MCOBJ=null; fi
+    MSS="$STUB_MERGESTATE"; [ -n "$MSS" ] || MSS=CLEAN
+    MRG="$STUB_MERGEABLE"; [ -n "$MRG" ] || MRG=MERGEABLE
+    CHK="$STUB_CHECKS_JSON"; [ -n "$CHK" ] || CHK="[]"
+    PRST="$STUB_PRSTATE"; [ -n "$PRST" ] || PRST=OPEN
+    RAW='{"number":5,"state":"'"$PRST"'","title":"t","body":"b","headRefName":"factory/ENG-1","headRefOid":"abc123","baseRefName":"main","labels":[{"name":"needs-human"}],"mergeStateStatus":"'"$MSS"'","mergeable":"'"$MRG"'","mergedAt":null,"mergeCommit":'"$MCOBJ"',"files":[],"statusCheckRollup":'"$CHK"'}'
+    if [ -n "$JQEXPR" ]; then echo "$RAW" | jq -c "$JQEXPR"; else echo "$RAW"; fi
+    exit 0;;
+  "pr list --repo acme/repo "*) echo '[{"number":5,"state":"open"}]'; exit 0;;
+  "pr diff 5 -R acme/repo") echo "diff --git a b"; exit 0;;
+  "api -H Accept: application/vnd.github.v3.diff repos/acme/repo/compare/main...abc123")
+    [ "$STUB_COMPARE_FAIL" = 1 ] && { echo "stub compare failure" >&2; exit 1; }
+    echo "${STUB_COMPARE_DIFF:-diff --git a b}"; exit 0;;
+  "api repos/acme/repo/compare/main...abc123 --jq .merge_base_commit.sha")
+    [ "$STUB_MERGE_BASE_FAIL" = 1 ] && { echo "stub merge-base failure" >&2; exit 1; }
+    echo "${STUB_MERGE_BASE_SHA:-mbsha000}"; exit 0;;
+  "api repos/acme/repo/compare/main...abc123 --jq .files[].filename")
+    [ "$STUB_COMPARE_FILES_FAIL" = 1 ] && { echo "stub compare files failure" >&2; exit 1; }
+    for f in ${STUB_COMPARE_FILES:-a.txt b.txt}; do echo "$f"; done; exit 0;;
+  "api repos/acme/repo/issues/5/comments "*)
+    [ "$STUB_COMMENTS_FAIL" = 1 ] && { echo "stub comments failure" >&2; exit 1; }
+    CJ="$STUB_COMMENTS_JSON"
+    [ -n "$CJ" ] || CJ='[{"id":1,"body":"routine update. Authored by AI","created_at":"2026-01-01T00:00:00Z","user":{"login":"factory-bot","type":"Bot"}},{"id":2,"body":"looks fine to me. Authored by AI","created_at":"2026-01-02T00:00:00Z","user":{"login":"owner","type":"User"}}]'
+    if [ -n "$JQEXPR" ]; then echo "$CJ" | jq -c "$JQEXPR"; else echo "$CJ"; fi
+    exit 0;;
+  "api graphql "*) echo 2; exit 0;;
+  "label list -R acme/repo "*) echo "bug"; exit 0;;
+  "repo view acme/repo "*) echo '{"defaultBranch":"main","permission":"write"}'; exit 0;;
+  "auth status") exit 0;;
+  "api user "*) echo "octocat"; exit 0;;
+  "pr comment"*|"pr create"*|"label create"*|"pr edit"*|"pr update-branch"*|"pr merge"*) echo "WRITE-CALLED" >> "$STUB_LOG.write"; exit 0;;
+esac
+echo "UNEXPECTED gh $*" >> "$STUB_LOG.bad"; exit 99
+EOF
+chmod +x "$T/stub/gh"
+export PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin" STUB_LOG="$T/calls"
+
+echo "--- default forge and dispatch validation"
+OUT=$(bash -c ". '$D/bin/forge.sh'; echo \$FORGE"); rc=$?
+ok "no forge set: defaults to github" "[ $rc = 0 ] && [ \"\$OUT\" = github ]"
+OUT=$(FORGE=github bash -c ". '$D/bin/forge.sh'; echo \$FORGE") 2>/dev/null
+ok "forge explicitly github: unchanged" "[ \"\$OUT\" = github ]"
+OUT=$(FORGE=gitlab bash -c ". '$D/bin/forge.sh'; echo \$FORGE") 2>/dev/null
+ok "forge gitlab: loads and is the dispatch target" "[ \"\$OUT\" = gitlab ]"
+ERR=$(FORGE=bitbucket bash -c ". '$D/bin/forge.sh'" 2>&1); rc=$?
+ok "unknown forge: stops at load with exit 2 and a clear message" "[ $rc = 2 ] && echo \"\$ERR\" | grep -q 'unknown forge: bitbucket'"
+ERR=$(bash -c ". '$D/bin/forge.sh'; FORGE=bitbucket cr_view acme/repo 5 state" 2>&1); rc=$?
+ok "a forge changed after load is re-checked on every call" "[ $rc = 2 ] && echo \"\$ERR\" | grep -q 'unknown forge: bitbucket'"
+
+echo "--- normalised shapes (bin/forge-github.sh)"
+run() { : > "$STUB_LOG"; bash -c ". '$D/bin/forge.sh'; $1" 2>"$T/err"; }
+OUT=$(run 'cr_view acme/repo 5 "number,state,headSha,headBranch,baseBranch,labels,mergeable"')
+ok "cr_view returns only the requested, normalised fields" "echo \"\$OUT\" | jq -e '.number==5 and .state==\"open\" and .headSha==\"abc123\" and .headBranch==\"factory/ENG-1\" and .baseBranch==\"main\" and .labels==[\"needs-human\"] and .mergeable==\"clean\"' >/dev/null"
+OUT=$(run 'cr_list acme/repo number,state --state open')
+ok "cr_list returns an array shaped like cr_view" "echo \"\$OUT\" | jq -e '.[0].number==5 and .[0].state==\"open\"' >/dev/null"
+STUB_CHECKS_JSON='[{"name":"build","conclusion":"SUCCESS"},{"name":"test","conclusion":"FAILURE"}]'
+OUT=$(STUB_CHECKS_JSON="$STUB_CHECKS_JSON" run 'cr_checks acme/repo 5')
+ok "cr_checks returns [{name,state}] with state pass or fail" "echo \"\$OUT\" | jq -e '.[0].name==\"build\" and .[0].state==\"pass\" and .[1].name==\"test\" and .[1].state==\"fail\"' >/dev/null"
+ok "cr_checks uses statusCheckRollup, not gh pr checks" "grep -q 'statusCheckRollup' '$STUB_LOG' && ! grep -q '^gh pr checks' '$STUB_LOG'"
+OUT=$(run 'cr_diff acme/repo 5')
+ok "cr_diff returns the raw diff" "[ \"\$OUT\" = 'diff --git a b' ]"
+OUT=$(run 'cr_compare_diff acme/repo main abc123')
+ok "cr_compare_diff returns the raw three-dot compare diff" "[ \"\$OUT\" = 'diff --git a b' ]"
+ok "cr_compare_diff asks GitHub's own compare endpoint with the diff media type" "grep -q 'compare/main...abc123' '$STUB_LOG' && grep -q 'vnd.github.v3.diff' '$STUB_LOG'"
+rc=0; STUB_COMPARE_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_compare_diff acme/repo main abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed compare_diff call propagates failure, not an empty success" "[ $rc -ne 0 ]"
+OUT=$(run 'cr_merge_base acme/repo main abc123')
+ok "cr_merge_base returns the merge-base commit sha" "[ \"\$OUT\" = mbsha000 ]"
+rc=0; STUB_MERGE_BASE_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_merge_base acme/repo main abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed merge_base call propagates failure" "[ $rc -ne 0 ]"
+OUT=$(STUB_COMPARE_FILES='a.txt c.txt' run 'cr_compare_files acme/repo main abc123')
+ok "cr_compare_files returns the newline-separated changed file paths" "[ \"\$OUT\" = \$'a.txt\nc.txt' ]"
+rc=0; STUB_COMPARE_FILES_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_compare_files acme/repo main abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed compare_files call propagates failure" "[ $rc -ne 0 ]"
+OUT=$(run 'cr_list_comments acme/repo 5')
+ok "cr_list_comments returns [{id,author,authorIsBot,body,createdAt}]" "echo \"\$OUT\" | jq -e '.[0].id==1 and .[0].author==\"factory-bot\" and .[0].authorIsBot==true and .[1].author==\"owner\" and .[1].authorIsBot==false and .[1].createdAt==\"2026-01-02T00:00:00Z\"' >/dev/null"
+OUT=$(run 'cr_unresolved_threads acme/repo 5')
+ok "cr_unresolved_threads returns a plain integer" "[ \"\$OUT\" = 2 ]"
+OUT=$(run 'cr_repo_info acme/repo')
+ok "cr_repo_info returns {defaultBranch,permission}" "echo \"\$OUT\" | jq -e '.defaultBranch==\"main\" and .permission==\"write\"' >/dev/null"
+ok "cr_auth_check exits 0 when signed in" "run 'cr_auth_check' >/dev/null; [ \$? = 0 ]"
+OUT=$(run 'cr_whoami')
+ok "cr_whoami returns the signed-in login" "[ \"\$OUT\" = octocat ]"
+OUT=$(run 'cr_label_list acme/repo')
+ok "cr_label_list returns the label names" "[ \"\$OUT\" = bug ]"
+
+echo "--- writes reach gh normally"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write"
+bash -c ". '$D/bin/forge.sh'; cr_comment acme/repo 5 --body hi; cr_label_add acme/repo 5 bug; cr_squash_merge acme/repo 5 subj body" >/dev/null 2>&1
+ok "writes go through when FORGE_READONLY is unset" "[ -e '$STUB_LOG.write' ] && [ \"\$(wc -l < '$STUB_LOG.write' | tr -d ' ')\" = 3 ]"
+
+echo "--- FORGE_READONLY guard"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write"
+ERR=$(FORGE_READONLY=1 bash -c ". '$D/bin/forge.sh'; cr_comment acme/repo 5 --body hi" 2>&1); rc=$?
+ok "a write is refused: exit 99, a message, no gh call" "[ $rc = 99 ] && echo \"\$ERR\" | grep -q 'blocked write' && [ ! -e '$STUB_LOG.write' ] && [ ! -s '$STUB_LOG' ]"
+for op in cr_create cr_label_create cr_label_add cr_label_remove cr_update_from_base cr_squash_merge; do
+  rc=0; FORGE_READONLY=1 bash -c ". '$D/bin/forge.sh'; $op acme/repo 5 x x x" >/dev/null 2>&1 || rc=$?
+  ok "$op is refused when read only" "[ $rc = 99 ]"
+done
+ok "reads still work when FORGE_READONLY is set" "OUT=\$(FORGE_READONLY=1 bash -c \". '$D/bin/forge.sh'; cr_view acme/repo 5 state\"); echo \"\$OUT\" | jq -e '.state==\"open\"' >/dev/null"
+
+echo "--- item 1: a failed comments call is not swallowed into an empty success"
+rc=0; STUB_COMMENTS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_list_comments acme/repo 5" >/dev/null 2>"$T/err" || rc=$?
+ok "cr_list_comments propagates a failed gh call instead of returning [] with exit 0" "[ $rc -ne 0 ]"
+
+echo "--- item 2: mergeCommitSha stays a present, null field on an open pull request"
+OUT=$(run 'cr_view acme/repo 5 "state,mergeCommitSha"')
+ok "an open PR: the object survives, mergeCommitSha is null, not missing" "echo \"\$OUT\" | jq -e '.state==\"open\" and has(\"mergeCommitSha\") and .mergeCommitSha==null' >/dev/null"
+OUT=$(STUB_MERGECOMMIT=deadbeef run 'cr_view acme/repo 5 mergeCommitSha')
+ok "a merged PR: mergeCommitSha carries the real sha" "[ \"\$(echo \"\$OUT\" | jq -r .mergeCommitSha)\" = deadbeef ]"
+
+echo "--- item 3: authorIsBot, not the AI signature text, decides which comments score-pr.sh keeps"
+OUT=$(run 'cr_list_comments acme/repo 5')
+ok "a real bot account is authorIsBot true even though its text matches the signature" "echo \"\$OUT\" | jq -e '.[0].author==\"factory-bot\" and .[0].authorIsBot==true' >/dev/null"
+ok "an owner comment is authorIsBot false even though it also ends with the AI signature" "echo \"\$OUT\" | jq -e '.[1].author==\"owner\" and .[1].authorIsBot==false' >/dev/null"
+
+echo "--- item 4: mergeable keeps UNSTABLE, DRAFT and HAS_HOOKS apart from a genuine UNKNOWN"
+OUT=$(STUB_MERGESTATE=UNSTABLE run 'cr_view acme/repo 5 mergeable')
+ok "UNSTABLE is its own state, not unknown" "[ \"\$(echo \"\$OUT\" | jq -r .mergeable)\" = unstable ]"
+OUT=$(STUB_MERGESTATE=DRAFT run 'cr_view acme/repo 5 mergeable')
+ok "DRAFT is its own state, not unknown" "[ \"\$(echo \"\$OUT\" | jq -r .mergeable)\" = draft ]"
+OUT=$(STUB_MERGESTATE=HAS_HOOKS run 'cr_view acme/repo 5 mergeable')
+ok "HAS_HOOKS is its own state, not unknown" "[ \"\$(echo \"\$OUT\" | jq -r .mergeable)\" = has_hooks ]"
+OUT=$(STUB_MERGESTATE=UNKNOWN STUB_MERGEABLE=UNKNOWN run 'cr_view acme/repo 5 mergeable')
+ok "a genuine UNKNOWN is still reported as unknown (the only value merge.sh retries on)" "[ \"\$(echo \"\$OUT\" | jq -r .mergeable)\" = unknown ]"
+OUT=$(STUB_MERGESTATE=DIRTY run 'cr_view acme/repo 5 mergeable')
+ok "DIRTY is still reported as conflict" "[ \"\$(echo \"\$OUT\" | jq -r .mergeable)\" = conflict ]"
+
+echo "--- item 5: checks keep duplicate names and do not fail ACTION_REQUIRED"
+STUB_CHECKS_JSON='[{"name":"build","conclusion":"SUCCESS"},{"name":"build","conclusion":"FAILURE"},{"name":"test","conclusion":"ACTION_REQUIRED"}]'
+OUT=$(STUB_CHECKS_JSON="$STUB_CHECKS_JSON" run 'cr_checks acme/repo 5')
+ok "a duplicate check name is kept, not deduplicated" "[ \"\$(echo \"\$OUT\" | jq 'length')\" = 3 ]"
+ok "each duplicate keeps its own pass or fail" "echo \"\$OUT\" | jq -e '.[0].state==\"pass\" and .[1].state==\"fail\"' >/dev/null"
+ok "ACTION_REQUIRED is \"other\", never \"fail\"" "echo \"\$OUT\" | jq -e '.[2].name==\"test\" and .[2].state==\"other\"' >/dev/null"
+
+echo "--- item 6: setup/doctor.sh and precheck-health.sh refuse to write"
+ok "setup/doctor.sh sets FORGE_READONLY=1 (as code, not only in a comment)" "grep -qE '^FORGE_READONLY=1' '$D/setup/doctor.sh'"
+ok "prechecks/precheck-health.sh sets FORGE_READONLY=1 (as code, not only in a comment)" "grep -qE '^FORGE_READONLY=1' '$D/prechecks/precheck-health.sh'"
+: > "$STUB_LOG"
+ERR=$(bash -c "FORGE_READONLY=1; . '$D/bin/forge.sh'; cr_comment acme/repo 5 --body hi" 2>&1); rc=$?
+ok "with that guard set the way doctor.sh and precheck-health.sh set it, a write is refused" "[ $rc = 99 ] && [ ! -s '$STUB_LOG' ]"
+
+echo "--- no script outside the allowed files runs gh or glab"
+# Strip heredoc bodies (review-stage.sh and others post example "gh ..." or "glab ..." text to a bot or a PR) and
+# comments, then look for gh or glab only where one is actually the command of a line: first word, or right after a
+# separator (;, &&, ||, |, backtick, $().
+strip_code() {
+  local f="$1" indoc=0 term="" line t
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [ "$indoc" = 1 ]; then [ "$line" = "$term" ] && indoc=0; continue; fi
+    case "$line" in *'<<'*)
+      t=$(printf '%s' "$line" | sed -nE "s/.*<<-?['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?.*/\\1/p")
+      [ -n "$t" ] && { indoc=1; term="$t"; };;
+    esac
+    printf '%s\n' "$line" | sed -E 's/#.*$//'
+  done < "$f"
+}
+BAD=""
+for f in "$D"/bin/*.sh "$D"/prechecks/*.sh "$D"/setup/*.sh; do
+  case "$(basename "$f")" in forge-github.sh|forge-gitlab.sh|nodash.sh) continue;; esac
+  if strip_code "$f" | grep -nE '(^[[:space:]]*(gh|glab)[[:space:]])|([;&|(`]|\$\()[[:space:]]*(gh|glab)[[:space:]]' >/dev/null; then BAD="$BAD ${f#$D/}"; fi
+done
+ok "only forge-github.sh, forge-gitlab.sh and nodash.sh run gh or glab outside the shim" "[ -z '$BAD' ]"
+[ -z "$BAD" ] || echo "      found gh or glab outside the allowed files:$BAD"
+
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

@@ -1,6 +1,11 @@
 #!/bin/bash
 # Shim for orca: finds the real binary outside this folder and runs it through nodash.sh (no em dashes in posted text).
 SHIM="$(cd "$(dirname "$0")" && pwd)"; REAL=""
-IFS=: read -ra P <<< "$PATH"; for d in "${P[@]}"; do [ "$d" = "$SHIM" ] && continue; [ -x "$d/orca" ] && { REAL="$d/orca"; break; }; done
+# "-ef" (same device and inode), not "=": a PATH entry is a literal, never-normalised string, so when the factory's
+# own install path contains a doubled slash (e.g. a $TMPDIR that itself ends in "/"), the entry for this very shim
+# folder can read "a//shim" while $SHIM, built through "pwd", always reads "a/shim". A plain "=" then never matches,
+# the self-skip never fires, REAL ends up set to this shim's own path, and exec below re-launches this same script
+# forever (same PID, since exec replaces the process image instead of forking, so it never shows up as a new one).
+IFS=: read -ra P <<< "$PATH"; for d in "${P[@]}"; do [ "$d" -ef "$SHIM" ] && continue; [ -x "$d/orca" ] && { REAL="$d/orca"; break; }; done
 [ -n "$REAL" ] || { echo "real orca not found" >&2; exit 127; }
 REALNAME=orca exec "$HOME/.orca/software-factory/bin/nodash.sh" "$REAL" "$@"

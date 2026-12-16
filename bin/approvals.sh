@@ -11,10 +11,10 @@ for K in $("$SF/bin/claimctl.sh" active); do
   FOUND=1; PR=$(jq -r '.prNumber // empty' "$F"); SUBJ=$(jq -r '.mergeSubject // empty' "$F"); SINCE=$(jq -r '.awaitingSince // "?"' "$F")
   [ -n "$PR" ] || { echo "$K: no prNumber on the claim"; continue; }
   CR=$(jq -r '.repo // empty' "$F"); if [ -n "$CR" ] && [ "$CR" != "$REPO_GH" ]; then echo "skip $K: claim is for repo $CR, not $REPO_GH"; continue; fi
-  PS=$(retry gh pr view "$PR" -R "$REPO_GH" --json state --jq .state)
+  PS=$(retry cr_view "$REPO_GH" "$PR" state | jq -r .state)
   case "$PS" in
-   MERGED) if [ $DRY = 1 ]; then echo "WOULD finish $K: PR $PR already merged"; else "$SF/bin/finish.sh" "$K" "$PR"; fi; continue;;
-   CLOSED) if [ $DRY = 1 ]; then echo "WOULD release $K: PR $PR closed"; else
+   merged) if [ $DRY = 1 ]; then echo "WOULD finish $K: PR $PR already merged"; else "$SF/bin/finish.sh" "$K" "$PR"; fi; continue;;
+   closed) if [ $DRY = 1 ]; then echo "WOULD release $K: PR $PR closed"; else
        retry orca linear label add "$K" --label needs-human >/dev/null 2>&1
        retry orca linear comment add "$K" --body "Factory: PR $PR was closed without merging while waiting for approval. The claim is released. Authored by AI" >/dev/null 2>&1
        retry orca linear status set "$K" --to "$RESET_STATE" >/dev/null 2>&1; "$SF/bin/claimctl.sh" release "$K" released; log "$K" approvals "PR $PR closed, released"; fi; continue;;

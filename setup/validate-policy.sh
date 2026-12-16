@@ -30,16 +30,37 @@ chk FAIL "linear.onlyIssues is a JSON list (a string such as \"ENG-1\" breaks th
 chk WARN "linear.excludedLabels contains needs-human" '.linear.excludedLabels|(type=="array" and index("needs-human")!=null)'
 chk WARN "linear.excludedLabels contains plan-approval-required" '.linear.excludedLabels|(type=="array" and index("plan-approval-required")!=null)'
 chk FAIL "every linear project has a repositories entry" '[.linear.projects[] as $p | .repositories[$p]] | (length>0 and all(.[]; .!=null))'
-chk FAIL "every repository has github as owner/repo" '.repositories|(type=="object" and length>0 and all(.[]; .github|(type=="string" and test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"))))'
-chk WARN "repository github is not a placeholder" '.repositories|all(.[]; .github|('"$PH"'|not))'
+# GH='forge is "github" (default) or unset: identity is .github as owner/repo. GL='forge is "gitlab": identity is .host (a
+# bare hostname, gitlab.com by default) and .project (a path, nested groups allowed, never a full URL), both validated
+# strictly because they end up in glab commands and URLs. An unrecognised forge value is caught by its own check below.
+GH='(.forge//"github")=="github"'
+GL='(.forge//"github")=="gitlab"'
+HOSTRE='^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$'; PROJECTRE='^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$'
+chk FAIL "every repository's forge is github or gitlab" '.repositories|all(.[]; (.forge//"github") as $f | $f=="github" or $f=="gitlab")'
+chk FAIL "every github repository has github as owner/repo" '.repositories|all(.[]; ('"$GH"'|not) or (.github|(type=="string" and test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"))))'
+chk WARN "repository github is not a placeholder" '.repositories|all(.[]; ('"$GH"'|not) or (.github|('"$PH"'|not)))'
+chk FAIL "every gitlab repository has a valid host" '.repositories|all(.[]; ('"$GL"'|not) or ((.host//"gitlab.com")|(type=="string" and test("'"$HOSTRE"'"))))'
+chk FAIL "every gitlab repository has a valid project path (nested groups allowed, never a full URL)" '.repositories|all(.[]; ('"$GL"'|not) or (.project|(type=="string" and test("'"$PROJECTRE"'"))))'
+chk WARN "repository host or project is not a placeholder" '.repositories|all(.[]; ('"$GL"'|not) or ((.host//""|('"$PH"'|not)) and (.project|('"$PH"'|not))))'
 chk FAIL "every repository has a path and a baseBranch" '.repositories|all(.[]; (.path|(type=="string" and length>0)) and (.baseBranch|(type=="string" and length>0)))'
 chk WARN "repository path is not a placeholder" '.repositories|all(.[]; .path|('"$PH"'|not) and (contains("<")|not))'
 chk FAIL "repository projects match linear.projects" '(.repositories|keys)==(.linear.projects|sort)'
 chk FAIL "project names have no control characters" '.repositories|keys|all(.[]; test("[[:cntrl:]]")|not)'
-chk FAIL "unique repository slugs and GitHub names" '
-  [.repositories[] | .slug // (.github|split("/")[-1]|ascii_downcase)] as $s |
+chk FAIL "unique repository slugs and identities" '
+  [.repositories[] | .slug // (if (.forge//"github")=="gitlab" then (.project|split("/")[-1]|ascii_downcase) else (.github|split("/")[-1]|ascii_downcase) end)] as $s |
   ($s|all(.[]; test("^[a-z0-9_][a-z0-9_.-]*$"))) and ($s|unique|length)==($s|length)
-  and ([.repositories[].github | ascii_downcase]|unique|length)==($s|length)'
+  and ([.repositories[] | if (.forge//"github")=="gitlab" then ((.host//"gitlab.com")+"/"+.project|ascii_downcase) else (.github|ascii_downcase) end]|unique|length)==($s|length)'
+chk FAIL "optional merge.approval.commandByForge, if present, maps github/gitlab to non-empty strings" '
+  (.merge.approval.commandByForge // {}) | to_entries | all(.[]; .value|type=="string" and length>0)'
+chk FAIL "optional per-repository approval.command, if present, is a non-empty string" '
+  .repositories | all(.[]; (has("approval")|not) or (.approval.command|type=="string" and length>0))'
+# Resolves the same repo override > per-forge override > global command precedence as bin/lib.sh's approval_cmd(), and
+# FAILs if any gitlab repository's effective command would still be a quick action (a line starting with "/"): a
+# repository override or a stale global command can reintroduce "/merge" even though the plain defaults never would.
+chk FAIL "no gitlab repository's effective approval command is a GitLab quick action (a line starting with /)" '
+  . as $top | $top.repositories | to_entries | all(.[]; (.value.forge//"github")!="gitlab" or
+    ((.value.approval.command // $top.merge.approval.commandByForge.gitlab // $top.merge.approval.command // "factory-approve") as $cmd |
+      ($cmd|type=="string" and (startswith("/")|not))))'
 while IFS= read -r project; do
   prefix=". as \$root | .repositories[$project] | "
   chk FAIL "$project: valid team" "$prefix"'(.team // $root.linear.teams[0]) as $t | ($t|test("^[A-Za-z0-9]+$")) and ($root.linear.teams|index($t)!=null)'
