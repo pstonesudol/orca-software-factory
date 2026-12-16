@@ -249,15 +249,28 @@ echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
   "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Test","state":{"name":"Done"},"labels":[],"description":"Test ticket"},"comments":[]}}';;
   "worktree create")
+    shift 2; _repo=""; _name=""; _branch=""
+    while [ $# -gt 0 ]; do case "$1" in --repo) _repo=${2#name:};; --name) _name=$2;; --branch) _branch=$2;; esac; shift; done
     if [ "${STUB_WORKTREE_NO_PATH:-0}" = 1 ]; then exit 0; fi
-    shift 2; _repo=""; _name=""
-    while [ $# -gt 0 ]; do case "$1" in --repo) _repo=${2#name:};; --name) _name=$2;; esac; shift; done
     _p="$HOME/orca/workspaces/$_repo/$_name"; mkdir -p "$_p"
+    if [ "${STUB_WORKTREE_PARTIAL_FAIL:-0}" = 1 ]; then
+      if [ -n "${STUB_REPO_DIR:-}" ] && [ -n "$_branch" ]; then
+        git -C "$STUB_REPO_DIR" branch "$_branch" >/dev/null 2>&1
+        if [ -n "${STUB_PARTIAL_MARK:-}" ] && git -C "$STUB_REPO_DIR" show-ref --verify --quiet "refs/heads/$_branch"; then
+          printf '%s\n%s\n' "$_p" "$_branch" > "$STUB_PARTIAL_MARK"
+        fi
+      fi
+      exit 1
+    fi
     printf '{"ok":true,"result":{"path":"%s"}}\n' "$_p";;
   "worktree set") :;;
   "worktree rm")
-    shift 2
-    while [ $# -gt 0 ]; do case "$1" in --worktree) rm -rf "${2#path:}";; esac; shift; done;;
+    shift 2; _p=""; _del=0
+    while [ $# -gt 0 ]; do case "$1" in --worktree) _p=${2#path:};; --delete-branch) _del=1;; esac; shift; done
+    rm -rf "$_p"
+    if [ "$_del" = 1 ] && [ -n "$_p" ] && [ -n "${STUB_REPO_DIR:-}" ]; then
+      git -C "$STUB_REPO_DIR" branch -D "$(basename "$_p")" >/dev/null 2>&1 || true
+    fi;;
   "orchestration worker-start") echo '{"result":{"dispatchId":"stub-dispatch-1"}}';;
   "orchestration worker-read")
     if [ "${STUB_JUDGE_BLOCK:-0}" = 1 ]; then echo '{"result":{"transcript":{"messages":[]}}}'
@@ -356,6 +369,16 @@ rm -f "$SF/logs/scores.jsonl"; : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"
 STUB_WORKTREE_NO_PATH=1 FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only scope-adherence --builder-model vendor/alpha-1 > "$T/score-out" 2>&1; rc=$?
 ok "worktree create with no path logs a failure and starts no judge in the main checkout" "[ $rc = 0 ] && grep -q 'judge worktree create failed for scope-adherence' '$T/score-out' && grep -q 'FAILED: judge worktree create failed for scope-adherence' '$SF/logs/factory.jsonl' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q -- '--worktree path:$T/co' '$STUB_LOG' && [ ! -s '$SF/logs/scores.jsonl' ]"
 ok "the lock is released after a failed worktree create" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
+
+echo "--- half-created worktree: create makes the directory and branch, then fails"
+rm -f "$SF/logs/scores.jsonl"; : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; rm -f "$T/partial"
+rm -rf "$T/jw-repo"; git init -q -b main "$T/jw-repo"; git -C "$T/jw-repo" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init
+STUB_WORKTREE_PARTIAL_FAIL=1 STUB_REPO_DIR="$T/jw-repo" STUB_PARTIAL_MARK="$T/partial" FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only scope-adherence --builder-model vendor/alpha-1 > "$T/score-out" 2>&1; rc=$?
+hp=$(sed -n '1p' "$T/partial"); hb=$(sed -n '2p' "$T/partial")
+ok "worktree create made the directory and branch before failing" "[ -s '$T/partial' ] && [ -n '$hp' ] && [ -n '$hb' ]"
+ok "the half-created worktree directory is removed after create fails" "[ -n '$hp' ] && [ ! -e '$hp' ] && grep -q '^orca worktree rm --worktree path:$hp --force --delete-branch' '$STUB_LOG'"
+ok "the half-created branch is removed after create fails" "[ -n '$hb' ] && ! git -C '$T/jw-repo' show-ref --verify --quiet refs/heads/$hb"
+ok "a failed partial worktree create still logs a failure and starts no judge" "[ $rc = 0 ] && grep -q 'judge worktree create failed for scope-adherence' '$T/score-out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ ! -s '$SF/logs/scores.jsonl' ]"
 
 echo "--- interruption: SIGTERM removes the throwaway worktree"
 rm -f "$SF/logs/scores.jsonl"; : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"

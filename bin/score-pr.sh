@@ -43,12 +43,13 @@ orr() { case "$1 $2" in "linear issue") orca "$@";; *) echo "score-pr: blocked o
 
 D=$(mktemp -d "$TMP/score-$PR.XXXXXX") || die "no temp dir"
 MAXDIFF=70000; MAXC=6000
-LOCKED=0; K=""; JW=""
+LOCKED=0; K=""; JW=""; JW_CAND=""
 LOCK_NAME="score-$PROJECT_SLUG-$PR"; LOCK_OWNER="${SCORE_LOCK_TOKEN:-score-pr-$$}"
 cleanup() {
   local rc=$?
-  if [ -n "${JW:-}" ]; then
-    orca worktree rm --worktree "path:$JW" --force --delete-branch >/dev/null 2>&1
+  local jw_rm="${JW:-${JW_CAND:-}}"
+  if [ -n "$jw_rm" ] && [ "$jw_rm" != "$CHECKOUT" ]; then
+    orca worktree rm --worktree "path:$jw_rm" --force --delete-branch >/dev/null 2>&1
     git -C "$CHECKOUT" worktree prune >/dev/null 2>&1
   fi
   [ "$LOCKED" = 1 ] && "$SF/bin/lock.sh" release "$LOCK_NAME" "$LOCK_OWNER"
@@ -149,6 +150,8 @@ if [ "$DRY" != 1 ]; then
   JW=$(echo "$JW_OUT" | jq -r '.result.path // .result.worktreePath // .result.worktree.path // .path // .worktree.path // .result.worktree.id // .result.id // empty' 2>/dev/null)
   case "$JW" in *::/*) [ -d "$JW" ] || JW="${JW#*::}";; esac
   [ -n "$JW" ] || JW="$HOME/orca/workspaces/$REPO_NAME/$JW_NAME"
+  # keep the candidate path for cleanup even if create failed partway, but never the main checkout
+  [ -z "$JW" ] || [ "$JW" = "$CHECKOUT" ] || JW_CAND="$JW"
   if [ "$JW_RC" -ne 0 ] || [ -z "$JW" ] || [ "$JW" = "$CHECKOUT" ] || [ ! -d "$JW" ]; then
     JWFAIL=1; JW=""
   else
