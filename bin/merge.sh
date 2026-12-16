@@ -123,8 +123,10 @@ base_only_carry_ok() {
   if [ $new_rc -ne 0 ]; then
     # A permanent forge refusal on the new head (collapsed/too-large/binary file, compare timeout) will never read
     # differently later: void the carry-over now, the same as an unreachable OLD_HEAD above, instead of returning 3
-    # and retrying forever on a result that cannot change (PR 19 discussion r4941172543).
-    [ $new_rc -eq "$FG_COMPARE_DIFF_REFUSED" ] && return 1
+    # and retrying forever on a result that cannot change (PR 19 discussion r4941172543). Clear PATCH_ID/PATCH_SHAPE
+    # first: they still hold OLD_HEAD's values here, and a caller that records them against NEW_HEAD on this void
+    # path must never pair NEW_HEAD with fingerprints that describe a different head (PR 19 discussion r4947235738).
+    if [ $new_rc -eq "$FG_COMPARE_DIFF_REFUSED" ]; then PATCH_ID=""; PATCH_SHAPE=""; return 1; fi
     return 3
   fi
   cp "$GH_TRY_FILE" "$new_diff" || return 3

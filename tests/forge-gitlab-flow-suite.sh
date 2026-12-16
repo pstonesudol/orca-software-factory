@@ -490,6 +490,7 @@ ok "the old (approved) head's own compare diff still read cleanly; the permanent
 ok "the new head's permanent refusal was never retried (one call, not gh_try's usual 3 attempts)" "[ \"\$(grep -c \"repository/compare?from=main&to=$CUR_HEAD5\" '$STUB_LOG')\" = 1 ]"
 ok "the merge-approved label was removed, not left in place" "grep -q '\"remove_labels\":\"merge-approved\"' '$STUB_LOG.body'"
 ok "the claim is parked back at awaiting-approval, not stuck retrying" "[ \"\$(jq -r .stage '$SF/state/claims/widgets/ENG-9/state.json')\" = awaiting-approval ]"
+ok "the void does not pair the new head with the old head's fingerprints: awaitingPatchId is cleared, not stale" "[ -z \"\$(jq -r '.awaitingPatchId // \"\"' '$SF/state/claims/widgets/ENG-9/state.json')\" ] && [ -z \"\$(jq -r '.awaitingPatchShape // \"\"' '$SF/state/claims/widgets/ENG-9/state.json')\" ]"
 
 echo "--- PR 19: a new file whose mode changes while it is still new must void an owner approval, not carry it over"
 # Both the approved head WANT_HEAD6 and current head CUR_HEAD6 add the same new file with the same content; only its
