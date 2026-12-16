@@ -4,9 +4,10 @@
 #   found in the factory log. For PRs the factory did not build, so no model is on record. It is logged as builder_model.
 # review-quality: when the PR has no factory review comment on record (no '<!-- factory-review:v1 ' marker; a backfill note does not count),
 #   a fail is logged for it WITHOUT calling a judge, marked no_review true.
-# Phase 1 scoring, manual only. Scores one factory pull request with every rubric in ~/.orca/software-factory/scorers/
+# Phase 1 scoring, advisory. Runs by hand or in the background from bin/finish.sh after a merge when scoring is enabled.
+# Scores one factory pull request with every rubric in ~/.orca/software-factory/scorers/
 # (Open Factory Spec scorer.md files) and appends ONE JSON line per scorer to logs/scores.jsonl:
-#   {ts, pr, ticket, scorer, score, scale3, label, evidence, builder_model, builder_models, judge_model, judge_family, dispatch}
+#   {ts, repo, pr, ticket, scorer, score, scale3, label, evidence, builder_model, builder_models, judge_model, judge_family, dispatch}
 # Scores are advisory. They are judged by an LLM from a different model family than the one that built the work, and the
 # rubrics are not yet benchmarked.
 #
@@ -38,12 +39,33 @@ die() { echo "score-pr: $*" >&2; exit 1; }
 # which FORGE_READONLY=1 (set above) already makes refuse every write. ----
 orr() { case "$1 $2" in "linear issue") orca "$@";; *) echo "score-pr: blocked orca call: $*" >&2; return 99;; esac; }
 
-D=$(mktemp -d "$TMP/score-$PR.XXXXXX") || die "no temp dir"; trap 'rm -rf "$D"' EXIT
+D=$(mktemp -d "$TMP/score-$PR.XXXXXX") || die "no temp dir"
 MAXDIFF=70000; MAXC=6000
+LOCKED=0; K=""
+cleanup() {
+  local rc=$?
+  [ "$LOCKED" = 1 ] && "$SF/bin/lock.sh" release "score-$PROJECT_SLUG-$PR"
+  [ -n "${D:-}" ] && rm -rf "$D"
+  [ "$rc" -eq 0 ] || log "$K" score "FAILED: scorer exited $rc for PR $PR"
+  exit "$rc"
+}
+trap cleanup EXIT
+score_fail() { log "$K" score "FAILED: $1"; echo "score-pr: $1" >&2; }
+trap 'log "$K" score "STOPPED: scorer killed by SIGTERM for PR $PR"; exit 143' TERM
+trap 'log "$K" score "STOPPED: scorer interrupted for PR $PR"; exit 130' INT
 
 # ---- evidence (read only) ----
 META=$(retry cr_view "$R" "$PR" number,title,body,state,headBranch,headSha,baseBranch,mergedAt,mergeCommitSha,files) || die "cannot read PR $PR"
 K=$(echo "$META" | jq -r '.headBranch' | sed -n 's#^factory/\(.*\)$#\1#p'); [ -n "$K" ] || die "PR $PR is not on a factory/<KEY> branch"
+# Atomic duplicate guard: the lock covers the check and the whole run, so overlapping finish.sh launches
+# produce one scorer, and a second run after one completes skips on the existing score line.
+"$SF/bin/lock.sh" acquire "score-$PROJECT_SLUG-$PR" score-pr 120 \
+  || { echo "score-pr: another scorer holds the lock for PR $PR; skipping"; exit 0; }
+LOCKED=1
+if [ -s "$SCORES" ] && jq -e --arg r "$R" --argjson p "$PR" \
+     'select(.repo==$r and .pr==$p)' "$SCORES" >/dev/null 2>&1; then
+  echo "score-pr: PR $PR already scored for $R; skipping"; exit 0
+fi
 HEAD=$(echo "$META" | jq -r .headSha)
 retry cr_diff "$R" "$PR" > "$D/diff.patch" || die "cannot read the diff of PR $PR"
 DB=$(wc -c < "$D/diff.patch" | tr -d ' '); DIFFNOTE="complete diff ($DB bytes)"
@@ -126,8 +148,8 @@ for SF_DIR in "$SC"/*/; do
   if [ "$SLUG" = review-quality ] && [ -z "$(tr -d '[:space:]' < "$D/review-comment.txt")" ]; then   # no factory review on record: fail, no judge
     FS=$(echo "$LABELS" | awk '$1=="fail"{print $2}'); NRE="no factory review comment (factory-review:v1 marker) on PR $PR, so there is no review on record to judge"
     if [ "$DRY" = 1 ]; then echo "DRY $SLUG: no review on record, would log fail (no_review), no worker"; continue; fi
-    jq -nc --arg ts "$(date -u +%FT%TZ)" --argjson pr "$PR" --arg tk "$K" --arg sc "$SLUG" --argjson score "${FS:-0}" --arg ev "$NRE" --argjson bms "$BUILDERS" \
-       '{ts:$ts,pr:$pr,ticket:$tk,scorer:$sc,score:$score,scale3:($score*3|round),label:"fail",evidence:$ev,no_review:true,builder_model:"",builder_models:$bms,judge_model:null,judge_family:null,dispatch:null}' >> "$SCORES"
+    jq -nc --arg ts "$(date -u +%FT%TZ)" --arg repo "$R" --argjson pr "$PR" --arg tk "$K" --arg sc "$SLUG" --argjson score "${FS:-0}" --arg ev "$NRE" --argjson bms "$BUILDERS" \
+       '{ts:$ts,repo:$repo,pr:$pr,ticket:$tk,scorer:$sc,score:$score,scale3:($score*3|round),label:"fail",evidence:$ev,no_review:true,builder_model:"",builder_models:$bms,judge_model:null,judge_family:null,dispatch:null}' >> "$SCORES"
     tail -1 "$SCORES"; continue
   fi
   case "$SLUG" in review-quality) TGT=$REVM; TGTROLE="Code Reviewer";; *) TGT=$DEVM; TGTROLE="Developer";; esac
@@ -158,7 +180,7 @@ No em dashes anywhere.
 EOF
   if [ "$DRY" = 1 ]; then echo "DRY $SLUG: builder($TGTROLE)=$TGT judge=$J labels=[$NAMES] spec=$(wc -c < "$SPEC" | tr -d ' ') bytes, no worker started"; continue; fi
   OUT=$(orca orchestration worker-start --worktree "path:$W" --agent opencode --model "$J" --spec-file "$SPEC" --json 2>&1)
-  DISP=$(echo "$OUT" | jq -r '.result.dispatchId // empty' 2>/dev/null); [ -n "$DISP" ] || { echo "$OUT" | head -3; die "judge start failed for $SLUG"; }
+  DISP=$(echo "$OUT" | jq -r '.result.dispatchId // empty' 2>/dev/null); [ -n "$DISP" ] || { echo "$OUT" | head -3; score_fail "judge start failed for $SLUG"; continue; }
   echo "$SLUG: judge $J started, dispatch $DISP"
   # The judge may end its turn without sending worker_done (it only has to print the SCORE_JSON line), so done means: the last
   # assistant text contains a SCORE_JSON line (it can come before a final worker_done message), or the worker reached a terminal state, or 25 minutes passed.
@@ -179,9 +201,12 @@ EOF
   fi
   EV=$(echo "$EV" | sed -e 's/\xe2\x80\x94/-/g' -e 's/\xe2\x80\x93/-/g')
   SCORE=$(echo "$LABELS" | awk -v l="$LAB" '$1==l{print $2}')
-  if [ -z "$LAB" ] || [ -z "$SCORE" ] || [ -z "$EV" ]; then LAB="invalid"; SCORE="null"; EV="judge output missing a valid SCORE_JSON line (state $ST)"; fi
-  jq -nc --arg ts "$(date -u +%FT%TZ)" --argjson pr "$PR" --arg tk "$K" --arg sc "$SLUG" --argjson score "${SCORE:-null}" --arg lab "$LAB" --arg ev "$EV" \
+  if [ -z "$LAB" ] || [ -z "$SCORE" ] || [ -z "$EV" ]; then
+    LAB="invalid"; SCORE="null"; EV="judge output missing a valid SCORE_JSON line (state $ST)"
+    score_fail "judge output missing a valid SCORE_JSON line for $SLUG"
+  fi
+  jq -nc --arg ts "$(date -u +%FT%TZ)" --arg repo "$R" --argjson pr "$PR" --arg tk "$K" --arg sc "$SLUG" --argjson score "${SCORE:-null}" --arg lab "$LAB" --arg ev "$EV" \
      --arg bm "$TGT" --argjson bms "$BUILDERS" --arg jm "$J" --arg jf "$JF" --arg d "$DISP" \
-     '{ts:$ts,pr:$pr,ticket:$tk,scorer:$sc,score:$score,scale3:(if $score==null then null else ($score*3|round) end),label:$lab,evidence:$ev,builder_model:$bm,builder_models:$bms,judge_model:$jm,judge_family:$jf,dispatch:$d}' >> "$SCORES"
+     '{ts:$ts,repo:$repo,pr:$pr,ticket:$tk,scorer:$sc,score:$score,scale3:(if $score==null then null else ($score*3|round) end),label:$lab,evidence:$ev,builder_model:$bm,builder_models:$bms,judge_model:$jm,judge_family:$jf,dispatch:$d}' >> "$SCORES"
   tail -1 "$SCORES"
 done
