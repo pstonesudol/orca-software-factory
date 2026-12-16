@@ -171,7 +171,7 @@
   "scoring": {
     "enabled": false,
     "repositories": [],
-    "note": "Used by bin/score-pr.sh. enabled turns scoring on or off (off by default); repositories lists which repositories (the keys under repositories) are scored when enabled. families maps a family name to substrings of model ids; judgeFor maps the builder's family to the judge model, which must be from another family and listed in models.spec-validator.",
+    "note": "Used by bin/score-pr.sh. enabled (off by default) and repositories (the keys under repositories) are validated now but not yet enforced by any scorer; enforcement is a separate, later change. families maps a family name to substrings of model ids; judgeFor maps the builder's family to the judge model, which must be from another family and listed in models.spec-validator.",
     "families": {
       "<family-a>": [
         "<model-id-substring-a>"

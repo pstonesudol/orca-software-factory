@@ -35,7 +35,7 @@ Open `~/.orca/software-factory/intake-policy.json` and fill the rest by hand:
 - `approvedByUser`: the date you approved this policy.
 - `linear.excludedProjects`: projects the factory must never touch.
 - `models.<role>` and `ideas.models`: exact model ids, first choice then failover. Check each id against `opencode models`. Use full ids, never aliases. Only list providers you are willing to use and pay for.
-- `scoring` (optional, only for `bin/score-pr.sh`): `enabled` turns scoring on or off (off by default) and `repositories` lists the names of the repositories to score when it is on, each matching a key under `repositories`. Map each model family to id substrings, and each family to a judge model from the other family that is also listed in `models.spec-validator`. Until you fill it in, the script refuses to run.
+- `scoring` (optional, only for `bin/score-pr.sh`): `enabled` (off by default) and `repositories` (each matching a key under `repositories`) are validated now but not yet enforced by any scorer; enforcement is a separate, later change. Map each model family to id substrings, and each family to a judge model from the other family that is also listed in `models.spec-validator`. Until you fill it in, the script refuses to run.
 - Keep `"enabled": false`, `merge.mode` `onApproval` and `merge.allowBotMerge` false for now.
 
 ## 3b. GitLab repositories
