@@ -58,6 +58,8 @@ ok "set-field stores an integer as a JSON number" "jq -e '(.attempts|type)==\"nu
 ok "set-field keeps a slug and an ISO timestamp as strings" "jq -e '(.reviewRoute|type)==\"string\" and .reviewRoute==\"bot\" and (.botSentAt|type)==\"string\" and .botSentAt==\"2026-12-14T10:00:00Z\"' '$(state ENG-1)' >/dev/null"
 ok "set-field keeps true as a boolean" "jq -e '(.flag|type)==\"boolean\" and .flag==true' '$(state ENG-1)' >/dev/null"
 ok "set-field stores null as null" "jq -e '.note==null and (has(\"note\"))' '$(state ENG-1)' >/dev/null"
+"$SFT/bin/claimctl.sh" set-field ENG-1 sha 0123
+ok "set-field keeps a leading-zero digit string as a string" "jq -e '(.sha|type)==\"string\" and .sha==\"0123\"' '$(state ENG-1)' >/dev/null"
 
 # 4. claim re-claims a released claim in place, keeping history.
 "$SFT/bin/claimctl.sh" claim ENG-2 || exit 1
