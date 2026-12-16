@@ -12,6 +12,15 @@ SF="$HOME/.orca/software-factory"; BOT="Factory Lead"
 
 # event automation, create in the Orca UI or try: orca automations create --name "Factory event: linear.issue_moved" --on "linear.issue_moved" --bot "$BOT" --agent opencode --runs-in new --results-to thread --prompt "$(cat prompts/event-issue-moved.txt)"   # --on scope syntax not verified
 
+# GitLab repositories only, event automation: Orca's generic webhook trigger is "webhook.call", confirmed live via
+# "orca automations trigger-options --bot \"$BOT\"" (it is not a named "gitlab.*" source the way github.ci_failed is,
+# and does not appear in trigger-options without --bot). Create it once, then have the owner copy its webhook URL
+# from the automation's card in Orca ("Copy URL") and paste it into the GitLab project's Settings > Webhooks
+# (Pipeline events, Comments, Merge request events). Never write, guess, or accept that URL yourself.
+orca automations create --name "Factory event: gitlab webhook" --on 'webhook.call where="body.object_kind in pipeline,note,merge_request"' --bot "$BOT" --agent opencode --runs-in new --results-to thread --prompt "$(cat prompts/event-gitlab-webhook.txt)"   # verified: trigger-options --bot lists webhook.call with where=/pick=; the owner still copies the URL by hand into each GitLab project's webhook settings
+# Until the owner has wired that webhook, or to catch a missed or out-of-order delivery, the hourly health sweep below
+# is the fallback: it reaches the same claims and merge requests on its own schedule, just not within seconds of the event.
+
 orca automations create --name "Factory health sweep" --trigger "FREQ=HOURLY;BYMINUTE=0" --bot "$BOT" --agent opencode --runs-in new --results-to chat --precheck "$SF/precheck-health.sh" --prompt "$(cat prompts/health-sweep.txt)"
 
 orca automations create --name "Factory idea sweep" --trigger "*/30 * * * *" --bot "$BOT" --agent opencode --runs-in new --results-to chat --precheck "$SF/precheck-ideas.sh" --prompt "$(cat prompts/idea-sweep.txt)"

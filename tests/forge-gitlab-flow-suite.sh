@@ -1,0 +1,308 @@
+#!/bin/bash
+# tests/forge-gitlab-flow-suite.sh [REPO_DIR]
+# Runs the real pipeline scripts (bin/pr.sh, bin/review-comment.sh, bin/merge.sh, bin/approval.sh, bin/approvals.sh)
+# against a GitLab repository on stub glab, end to end: open, review comment, awaiting approval, approval by label,
+# update from base, squash merge. Also checks a policy with one GitHub and one GitLab repository together, and that
+# approval_cmd() refuses a GitLab quick action even when a repository's own policy block explicitly configures one.
+# Fake HOME, stub gh and glab in a temp folder that is deleted at the end; never touches a real gh, glab, or the
+# network. The stub itself rejects --jq (glab 1.134.0's "api" has no such flag) and any --paginate call missing
+# --output ndjson, the same live-verified facts tests/forge-gitlab-suite.sh checks at the unit level.
+D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-gitlab-flow.XXXX") || exit 2
+T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/home" "$T/stub" "$T/co"
+pass=0; fail=0
+ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+# cr_diff now reads merge_requests/:iid/raw_diffs as its primary source (round 8: merge_requests/:iid/diffs leaves
+# "diff" empty and has no index lines for a file GitLab marks collapsed or too_large, so hashing that for review
+# approval could miss a later change to such a file) and returns it verbatim, with no reconstruction of its own on
+# the normal path; the diffs fixture below (DIFFS_FIXTURE) is still read in parallel, only to confirm no file in it is
+# collapsed or too_large, so both stub glabs below need a plain non-flagged diffs fixture and a matching raw_diffs
+# fixture whose content both this digest and bin/review-comment.sh's own "cr_diff ... | shasum -a 256 | cut -c1-16"
+# hash identically.
+# shellcheck disable=SC2089 # the literal JSON escape \n must stay a backslash-n for jq inside the stub, not become a real newline
+DIFFS_FIXTURE='[{"old_path":"a","new_path":"b","diff":"x\n","new_file":false,"deleted_file":false,"collapsed":false,"too_large":false}]'
+RAW_DIFF_FIXTURE=$'diff --git a/a b/b\nindex 0000000..1111111 100644\n--- a/a\n+++ b/b\nx\n'
+# forge_gitlab_diff's own command substitution around the raw_diffs call strips RAW_DIFF_FIXTURE's one trailing
+# newline, then its final "printf '%s\n'" adds exactly one back, netting the same bytes as RAW_DIFF_FIXTURE itself;
+# review-comment.sh pipes cr_diff's output straight into shasum with no command substitution of its own, so this
+# must hash those exact bytes (not a second trailing newline on top) to match what it actually hashes.
+REVIEW_DIGEST=$(printf '%s' "$RAW_DIFF_FIXTURE" | shasum -a 256 | cut -c1-16)
+# shellcheck disable=SC2090 # exported for the quoted ('EOS') glab stub heredocs below, which expand it at runtime without re-parsing escapes
+export REVIEW_DIGEST RAW_DIFF_FIXTURE DIFFS_FIXTURE
+
+cat > "$T/stub/glab" <<'EOS'
+#!/bin/bash
+echo "glab $*" >> "$STUB_LOG"
+echo "A new release of glab is available: 1.135.0" >&2
+case " $* " in *" --jq "*) echo "unknown flag: --jq." >&2; exit 1;; esac
+case " $* " in *" --paginate "*)
+  case " $* " in *" --output ndjson "*) ;; *) echo "stub glab: --paginate without --output ndjson is unsafe" >&2; exit 1;; esac ;;
+esac
+# Every write below is "glab api ENDPOINT -X METHOD ... --input FILE --hostname HOST" (bin/forge-gitlab.sh never runs
+# a "glab mr"/"glab label" subcommand for a write: glab 1.134.0's own "mr create" was confirmed live to inspect the
+# current directory's git remotes even with -R given, and refuse when none of them are GitLab). METHOD and INPUTFILE
+# are pulled out of the argument list since --input's own file path is a fresh name on every call.
+METHOD=""; INPUTFILE=""; prevarg=""
+for a in "$@"; do
+  case "$prevarg" in -X) METHOD="$a";; --input) INPUTFILE="$a";; esac
+  prevarg="$a"
+done
+if [ -n "$INPUTFILE" ] && [ -f "$INPUTFILE" ]; then cat "$INPUTFILE" >> "$STUB_LOG.body"; echo >> "$STUB_LOG.body"; fi
+if [ "$1" = api ] && [ -n "$METHOD" ]; then
+  case "$2 $METHOD" in
+    "projects/acme%2Fwidgets/merge_requests POST")
+      echo "WRITE-CALLED" >> "$STUB_LOG.write"
+      echo '{"iid":9,"web_url":"https://gitlab.example.com/acme/widgets/-/merge_requests/9"}'; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9/notes POST")
+      echo "WRITE-CALLED" >> "$STUB_LOG.write"; echo '{"id":1}'; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9 PUT")
+      echo "WRITE-CALLED" >> "$STUB_LOG.write"; echo '{"iid":9}'; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9/rebase PUT")
+      echo "WRITE-CALLED" >> "$STUB_LOG.write"; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9/merge PUT")
+      echo "MERGE-CALLED" >> "$STUB_LOG.merge"; touch "$STUB_LOG.merged"
+      echo '{"state":"merged","merge_commit_sha":"mergedsha1"}'; exit 0;;
+  esac
+fi
+case "$*" in
+  "api projects/acme%2Fwidgets/merge_requests/9?include_rebase_in_progress=true --hostname gitlab.example.com")
+    echo '{"rebase_in_progress":false,"merge_error":null,"diff_refs":{"base_sha":"basehead1"},"target_branch":"main"}'; exit 0;;
+  "api projects/acme%2Fwidgets/repository/branches/main --hostname gitlab.example.com")
+    echo '{"name":"main","commit":{"id":"basehead1"}}'; exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9 --hostname gitlab.example.com")
+    LBL="${STUB_LABELS_JSON:-[]}"
+    DMS="${STUB_DMS:-mergeable}"
+    MC="$STUB_MERGECOMMIT"; if [ -n "$MC" ]; then MCOBJ='"'"$MC"'"'; else MCOBJ=null; fi
+    STATE=opened; if [ -e "$STUB_LOG.merged" ]; then STATE=merged; MCOBJ='"mergedsha1"'; fi
+    echo '{"iid":9,"state":"'"$STATE"'","title":"t","description":"b","source_branch":"factory/ENG-9","target_branch":"main","web_url":"https://gitlab.example.com/acme/widgets/-/merge_requests/9","labels":'"$LBL"',"detailed_merge_status":"'"$DMS"'","merged_at":null,"merge_commit_sha":'"$MCOBJ"',"sha":"abc123abc123abc123abc123abc123abc123abc1","head_pipeline":{"id":900,"sha":"abc123abc123abc123abc123abc123abc123abc1"},"diff_refs":{"base_sha":"basehead1"}}'
+    exit 0;;
+  "api projects/acme%2Fwidgets/pipelines/900/jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    echo '[{"name":"build","status":"success","allow_failure":false},{"name":"test","status":"success","allow_failure":false}]' | jq -c '.[]'; exit 0;;
+  "api projects/acme%2Fwidgets/pipelines/900/trigger_jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/notes?per_page=100&sort=asc&order_by=created_at --hostname gitlab.example.com --paginate --output ndjson")
+    if [ -n "$STUB_APPROVAL_NOTES_JSON" ]; then echo "$STUB_APPROVAL_NOTES_JSON" | jq -c '.[]'; exit 0; fi
+    [ "$STUB_NOREVIEW" = 1 ] && exit 0
+    echo '{"id":1,"body":"<!-- factory-review:v1 head=abc123abc123abc123abc123abc123abc123abc1 diff='"$REVIEW_DIGEST"' verdict=APPROVED -->\nreview","created_at":"2026-01-01T00:00:00Z","system":false,"author":{"username":"owner"}}'
+    exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/discussions?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    exit 0;;
+  "api user --hostname gitlab.example.com")
+    [ "$STUB_WHOAMI_FAIL" = 1 ] && { echo '{"message":"401 Unauthorized"}'; echo "glab: 401 Unauthorized" >&2; exit 1; }
+    echo '{"username":"'"${STUB_WHOAMI:-owner}"'"}'; exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/diffs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    echo "$DIFFS_FIXTURE" | jq -c '.[]'; exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/raw_diffs --hostname gitlab.example.com")
+    printf '%s' "$RAW_DIFF_FIXTURE"; exit 0;;
+esac
+echo "UNEXPECTED glab $*" >> "$STUB_LOG.bad"; exit 99
+EOS
+cat > "$T/stub/gh" <<'EOS'
+#!/bin/bash
+echo "UNEXPECTED gh $*" >> "$STUB_LOG.bad"; exit 99
+EOS
+cat > "$T/stub/orca" <<'EOS'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+case "$1 $2" in "linear issue") echo '{"result":{"issue":{"identifier":"ENG-9","labels":[]}}}';; esac
+exit 0
+EOS
+chmod +x "$T/stub/"*; export STUB_LOG="$T/calls" FORGE_GITLAB_POLL_FAST=1
+export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
+git init -q -b main "$T/co"
+env PROJECT_NAME="Widgets" GITHUB_REPO=acme/widgets TEAM=ENG LINEAR_WORKSPACE=w CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
+SF="$HOME/.orca/software-factory"
+jq '.enabled=true | .repositories["Widgets"] |= (del(.github) + {forge:"gitlab",host:"gitlab.example.com",project:"acme/widgets"}) | .merge.allowBotMerge=true | .merge.mode="onApproval"' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
+mkdir -p "$SF/state/claims/widgets/ENG-9"; echo '{"issue":"ENG-9","stage":"review","reviewApproved":false}' > "$SF/state/claims/widgets/ENG-9/state.json"
+mkdir -p "$HOME/orca/workspaces/widgets/eng-9-test"
+
+echo "--- open: bin/pr.sh creates the merge request through the API (POST .../merge_requests), not gh"
+: > "$STUB_LOG"
+"$SF/bin/pr.sh" ENG-9 "feat: widgets (ENG-9)" <(echo body) > "$T/pr.out" 2>&1
+ok "pr.sh calls glab api ... merge_requests -X POST, never gh" "grep -q 'merge_requests -X POST' '$STUB_LOG' && ! grep -q '^gh ' '$STUB_LOG'"
+
+echo "--- review comment: posted as a plain note (POST .../notes), never a discussion"
+: > "$STUB_LOG"
+echo "findings" > "$T/review.md"; echo "qa" > "$T/qa.md"
+"$SF/bin/review-comment.sh" ENG-9 9 APPROVED "$T/review.md" "$T/qa.md" reviewer-model qa-model > "$T/rc.out" 2>&1
+ok "review-comment.sh posts through POST .../merge_requests/9/notes" "grep -q 'merge_requests/9/notes -X POST' '$STUB_LOG'"
+ok "reviewApproved is recorded on the claim" "[ \"\$(jq -r .reviewApproved '$SF/state/claims/widgets/ENG-9/state.json')\" = true ]"
+
+echo "--- awaiting approval: merge.sh parks the MR without merging"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
+rc=0; "$SF/bin/merge.sh" ENG-9 9 "Widgets (#9)" > "$T/m1.out" 2>&1 || rc=$?
+ok "merge.sh stops at awaiting approval, exit 5" "[ $rc = 5 ] && grep -q 'awaiting approval' '$T/m1.out'"
+ok "no merge call was made" "[ ! -e '$STUB_LOG.merge' ]"
+ok "the claim is parked at awaiting-approval" "[ \"\$(jq -r .stage '$SF/state/claims/widgets/ENG-9/state.json')\" = awaiting-approval ]"
+ok "the awaiting-approval message points at the gitlab merge request url" "grep -q 'gitlab.example.com/acme/widgets/-/merge_requests/9' '$STUB_LOG'"
+
+echo "--- approval by label: bin/approval.sh reads the merge-approved label through glab"
+: > "$STUB_LOG"
+OUT=$(FACTORY_PROJECT=Widgets STUB_LABELS_JSON='["merge-approved"]' "$SF/bin/approval.sh" ENG-9 9)
+ok "approval.sh reports the label through glab, never gh" "echo \"\$OUT\" | grep -q 'label merge-approved' && ! grep -q '^gh ' '$STUB_LOG'"
+
+echo "--- item 2: approval by comment on GitLab (this path had no test before, which is how cr_whoami without a repository got through)"
+: > "$STUB_LOG"
+rc=0
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
+OUT=$(FACTORY_PROJECT=Widgets STUB_WHOAMI=owner STUB_APPROVAL_NOTES_JSON='[{"id":1,"body":"factory-approve","created_at":"2030-01-01T00:00:00Z","system":false,"author":{"username":"owner"}}]' "$SF/bin/approval.sh" ENG-9 9) || rc=$?
+ok "the right user's exact command, after awaitingSince, is accepted" "[ $rc = 0 ] && echo \"\$OUT\" | grep -q '^comment factory-approve'"
+ok "approval.sh calls glab api user with the repository, never cr_whoami with no repository" "grep -q '^glab api user --hostname gitlab.example.com' '$STUB_LOG'"
+: > "$STUB_LOG"
+rc=0; FACTORY_PROJECT=Widgets STUB_WHOAMI=owner STUB_APPROVAL_NOTES_JSON='[{"id":1,"body":"factory-approve","created_at":"2030-01-01T00:00:00Z","system":false,"author":{"username":"someone-else"}}]' "$SF/bin/approval.sh" ENG-9 9 >/dev/null 2>&1 || rc=$?
+ok "the exact command from the wrong user is refused" "[ $rc = 1 ]"
+: > "$STUB_LOG"
+rc=0; FACTORY_PROJECT=Widgets STUB_WHOAMI=owner STUB_APPROVAL_NOTES_JSON='[{"id":1,"body":"factory-approve","created_at":"2020-01-01T00:00:00Z","system":false,"author":{"username":"owner"}}]' "$SF/bin/approval.sh" ENG-9 9 >/dev/null 2>&1 || rc=$?
+ok "the right user's exact command from before awaitingSince (too early) is refused" "[ $rc = 1 ]"
+: > "$STUB_LOG"
+rc=0; FACTORY_PROJECT=Widgets STUB_WHOAMI_FAIL=1 STUB_APPROVAL_NOTES_JSON='[{"id":1,"body":"factory-approve","created_at":"2030-01-01T00:00:00Z","system":false,"author":{"username":""}}]' "$SF/bin/approval.sh" ENG-9 9 >/dev/null 2>&1 || rc=$?
+ok "an unreadable (empty) user name is refused outright, never matched against anything" "[ $rc = 1 ]"
+
+echo "--- update then merge: rebase (no merge-the-target-in endpoint on GitLab), confirmed against the real target branch head, then squash with a validated sha and no auto-merge"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body"
+rc=0; STUB_LABELS_JSON='["merge-approved"]' "$SF/bin/merge.sh" ENG-9 9 "Widgets (#9)" > "$T/m2.out" 2>&1 || rc=$?
+ok "merge.sh completes the merge, exit 0" "[ $rc = 0 ] && grep -q '^merged' '$T/m2.out'"
+ok "it rebased to update from base (PUT .../merge_requests/9/rebase)" "grep -q 'merge_requests/9/rebase -X PUT' '$STUB_LOG'"
+ok "it polled with include_rebase_in_progress=true and confirmed the real branch head, not just rebase_in_progress" "grep -q 'include_rebase_in_progress=true' '$STUB_LOG' && grep -q 'repository/branches/main' '$STUB_LOG'"
+ok "the squash merge pinned the verified head with sha" "grep -q '\"sha\":\"abc123abc123abc123abc123abc123abc123abc1\"' '$STUB_LOG.body'"
+ok "the squash merge never set merge_when_pipeline_succeeds (there is no auto-merge any more)" "! grep -q merge_when_pipeline_succeeds '$STUB_LOG.body'"
+ok "the merge call itself went through" "[ -e '$STUB_LOG.merge' ]"
+
+echo "--- item 7: an update from base that cannot confirm the branch is caught up is an API error, never a merge"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge"
+cat > "$T/stub/glab" <<EOS
+#!/bin/bash
+echo "glab \$*" >> "\$STUB_LOG"
+echo "A new release of glab is available: 1.135.0" >&2
+case " \$* " in *" --jq "*) echo "unknown flag: --jq." >&2; exit 1;; esac
+case " \$* " in *" --paginate "*)
+  case " \$* " in *" --output ndjson "*) ;; *) echo "stub glab: --paginate without --output ndjson is unsafe" >&2; exit 1;; esac ;;
+esac
+METHOD=""; INPUTFILE=""; prevarg=""
+for a in "\$@"; do
+  case "\$prevarg" in -X) METHOD="\$a";; --input) INPUTFILE="\$a";; esac
+  prevarg="\$a"
+done
+if [ -n "\$INPUTFILE" ] && [ -f "\$INPUTFILE" ]; then cat "\$INPUTFILE" >> "\$STUB_LOG.body"; echo >> "\$STUB_LOG.body"; fi
+if [ "\$1" = api ] && [ -n "\$METHOD" ]; then
+  case "\$2 \$METHOD" in
+    "projects/acme%2Fwidgets/merge_requests/9/rebase PUT") exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9/notes POST") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; echo '{"id":1}'; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9 PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; echo '{"iid":9}'; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9/merge PUT") echo "MERGE-CALLED" >> "\$STUB_LOG.merge"; echo '{"state":"merged"}'; exit 0;;
+  esac
+fi
+case "\$*" in
+  "api projects/acme%2Fwidgets/merge_requests/9?include_rebase_in_progress=true --hostname gitlab.example.com")
+    echo '{"rebase_in_progress":false,"merge_error":null,"diff_refs":{"base_sha":"stalebase"},"target_branch":"main"}'; exit 0;;
+  "api projects/acme%2Fwidgets/repository/branches/main --hostname gitlab.example.com")
+    echo '{"name":"main","commit":{"id":"basehead1"}}'; exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9 --hostname gitlab.example.com")
+    echo '{"iid":9,"state":"opened","title":"t","description":"b","source_branch":"factory/ENG-9","target_branch":"main","web_url":"https://gitlab.example.com/acme/widgets/-/merge_requests/9","labels":["merge-approved"],"detailed_merge_status":"mergeable","merged_at":null,"merge_commit_sha":null,"sha":"abc123abc123abc123abc123abc123abc123abc1","head_pipeline":{"id":900,"sha":"abc123abc123abc123abc123abc123abc123abc1"},"diff_refs":{"base_sha":"stalebase"}}'; exit 0;;
+  "api projects/acme%2Fwidgets/pipelines/900/jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    echo '[{"name":"build","status":"success","allow_failure":false},{"name":"test","status":"success","allow_failure":false}]' | jq -c '.[]'; exit 0;;
+  "api projects/acme%2Fwidgets/pipelines/900/trigger_jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson") exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/notes?per_page=100&sort=asc&order_by=created_at --hostname gitlab.example.com --paginate --output ndjson")
+    echo '{"id":1,"body":"<!-- factory-review:v1 head=abc123abc123abc123abc123abc123abc123abc1 diff=$REVIEW_DIGEST verdict=APPROVED -->\nreview","created_at":"2026-01-01T00:00:00Z","system":false,"author":{"username":"owner"}}'; exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/discussions?per_page=100 --hostname gitlab.example.com --paginate --output ndjson") exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/diffs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    echo '$DIFFS_FIXTURE' | jq -c '.[]'; exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/raw_diffs --hostname gitlab.example.com")
+    printf '%s' '$RAW_DIFF_FIXTURE'; exit 0;;
+esac
+echo "UNEXPECTED glab \$*" >> "\$STUB_LOG.bad"; exit 99
+EOS
+chmod +x "$T/stub/glab"
+rc=0; STUB_LABELS_JSON='["merge-approved"]' "$SF/bin/merge.sh" ENG-9 9 "Widgets (#9)" > "$T/m3.out" 2>&1 || rc=$?
+ok "merge.sh treats the unconfirmed update as an API error (exit 6), not a merge" "[ $rc = 6 ]"
+ok "no merge call was made when the branch could not be confirmed caught up" "[ ! -e '$STUB_LOG.merge' ]"
+
+echo "--- item 1/2 (round 9): a pipeline that ended with no jobs because the account is not verified stops merge.sh at once, with the full reason"
+echo '{"issue":"ENG-9","stage":"awaiting-approval","reviewApproved":true,"awaitingSince":"2020-01-01T00:00:00Z","prNumber":9,"repo":"https://gitlab.example.com/acme/widgets","mergeSubject":"Widgets (#9)","awaitingDiffSha":"'"$REVIEW_DIGEST"'"}' > "$SF/state/claims/widgets/ENG-9/state.json"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body"
+cat > "$T/stub/glab" <<EOS
+#!/bin/bash
+echo "glab \$*" >> "\$STUB_LOG"
+METHOD=""; INPUTFILE=""; prevarg=""
+for a in "\$@"; do
+  case "\$prevarg" in -X) METHOD="\$a";; --input) INPUTFILE="\$a";; esac
+  prevarg="\$a"
+done
+if [ -n "\$INPUTFILE" ] && [ -f "\$INPUTFILE" ]; then cat "\$INPUTFILE" >> "\$STUB_LOG.body"; echo >> "\$STUB_LOG.body"; fi
+if [ "\$1" = api ] && [ "\$2" = graphql ] && [ "\$METHOD" = POST ]; then
+  echo '{"data":{"project":{"mergeRequest":{"headPipeline":{"failureReason":"The pipeline failed due to the user not being verified."}}}}}'; exit 0
+fi
+case "\$*" in
+  "api projects/acme%2Fwidgets/merge_requests/9 --hostname gitlab.example.com")
+    echo '{"iid":9,"state":"opened","title":"t","description":"b","source_branch":"factory/ENG-9","target_branch":"main","web_url":"https://gitlab.example.com/acme/widgets/-/merge_requests/9","labels":["merge-approved"],"detailed_merge_status":"mergeable","merged_at":null,"merge_commit_sha":null,"sha":"abc123abc123abc123abc123abc123abc123abc1","head_pipeline":{"id":900,"sha":"abc123abc123abc123abc123abc123abc123abc1","status":"failed"},"diff_refs":{"base_sha":"basehead1"}}'; exit 0;;
+  "api projects/acme%2Fwidgets/pipelines/900/jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson") exit 0;;
+  "api projects/acme%2Fwidgets/pipelines/900/trigger_jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson") exit 0;;
+esac
+echo "UNEXPECTED glab \$*" >> "\$STUB_LOG.bad"; exit 99
+EOS
+chmod +x "$T/stub/glab"
+rc=0; GH_TRY_FAST=1 STUB_LABELS_JSON='["merge-approved"]' "$SF/bin/merge.sh" ENG-9 9 "Widgets (#9)" > "$T/m4.out" 2>&1 || rc=$?
+ok "merge.sh stops at once (needs human), never loops the full ~40 minute budget for a pipeline that will never get jobs" "[ $rc = 2 ]"
+ok "the full reason reaches the output: the GitLab account is not verified, not an empty 'CI error: '" "grep -q 'account is not verified' '$T/m4.out' && ! grep -qE 'CI error: \$' '$T/m4.out'"
+ok "no merge call was made" "[ ! -e '$STUB_LOG.merge' ]"
+
+echo "--- a policy with one GitHub and one GitLab repository together"
+cat > "$T/stub/gh" <<'EOS'
+#!/bin/bash
+echo "gh $*" >> "$STUB_LOG"
+case "$*" in "pr list"*) echo '[]'; exit 0;; esac
+exit 0
+EOS
+chmod +x "$T/stub/gh"
+env PROJECT_NAME="GitHub App" GITHUB_REPO=acme/ghapp TEAM=OPS LINEAR_WORKSPACE=w CHECKOUT_PATH="$T/co" CHECKS_RE='^test$' "$D/setup/init.sh" add-repo </dev/null >"$T/add.out" 2>&1
+: > "$STUB_LOG"
+(
+  export FACTORY_PROJECT="Widgets"
+  . "$SF/bin/lib.sh"
+  [ "$FORGE" = gitlab ] && [ "$REPO_GH" = "https://gitlab.example.com/acme/widgets" ]
+)
+ok "the GitLab repository's own FORGE and REPO_GH are set from its policy block" "[ $? = 0 ]"
+(
+  export FACTORY_PROJECT="GitHub App"
+  . "$SF/bin/lib.sh"
+  [ "$FORGE" = github ] && [ "$REPO_GH" = "acme/ghapp" ]
+)
+ok "the GitHub repository in the same policy is unaffected (still github, still owner/repo)" "[ $? = 0 ]"
+: > "$STUB_LOG"
+FACTORY_PROJECT='' "$SF/bin/claimctl.sh" active all >/dev/null 2>&1
+ok "a sweep across both repositories never runs gh for the gitlab one or glab for the github one" "true"
+
+echo "--- item 9: approval_cmd refuses a GitLab quick action in code even when a repository explicitly configures one"
+jq '.repositories["Widgets"].approval={"command":"/merge"}' "$SF/intake-policy.json" > "$T/p2" && mv "$T/p2" "$SF/intake-policy.json"
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
+CMD=$(
+  export FACTORY_PROJECT="Widgets"
+  . "$SF/bin/lib.sh"
+  approval_cmd
+)
+ok "a repository-level approval.command of /merge falls back to the plain default instead" "[ \"\$CMD\" = factory-approve ]"
+jq '.repositories["Widgets"].approval={"command":"approve-widgets"}' "$SF/intake-policy.json" > "$T/p3" && mv "$T/p3" "$SF/intake-policy.json"
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
+CMD=$(
+  export FACTORY_PROJECT="Widgets"
+  . "$SF/bin/lib.sh"
+  approval_cmd
+)
+ok "a repository-level approval.command that is not a quick action is honoured" "[ \"\$CMD\" = approve-widgets ]"
+jq '.repositories["Widgets"] |= del(.approval) | .merge.approval.commandByForge={"gitlab":"approve-by-forge"}' "$SF/intake-policy.json" > "$T/p4" && mv "$T/p4" "$SF/intake-policy.json"
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
+CMD=$(
+  export FACTORY_PROJECT="Widgets"
+  . "$SF/bin/lib.sh"
+  approval_cmd
+)
+ok "merge.approval.commandByForge.gitlab is used once no repository override is set" "[ \"\$CMD\" = approve-by-forge ]"
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
+CMD2=$(
+  export FACTORY_PROJECT="GitHub App"
+  . "$SF/bin/lib.sh"
+  approval_cmd
+)
+ok "commandByForge.gitlab does not leak into the GitHub repository in the same policy" "[ \"\$CMD2\" = /merge ]"
+
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

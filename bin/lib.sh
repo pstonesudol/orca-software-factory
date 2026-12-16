@@ -43,8 +43,29 @@ if ! REPOSITORY_KEY=$(repository_key) || ! jq -e --arg p "$REPOSITORY_KEY" \
   exit 2
 fi
 # Test hooks (never set in production): FACTORY_REPO_GH, FACTORY_CHECKS_RE, FACTORY_ALLOW_NO_CHECKS, DRY_MERGE, FACTORY_POLICY.
-REPO_GH="${FACTORY_REPO_GH:-$(repo_value '.github')}"
+# Forge layer (bin/forge.sh): "forge" is optional per repository and defaults to "github", so existing policies are unchanged.
+FORGE="${FACTORY_FORGE:-$(repo_value '.forge // "github"')}"
+. "$(dirname "${BASH_SOURCE[0]}")/forge.sh" || exit 2
+# REPO_GH is the forge-neutral repository identifier every cr_* call takes: an "owner/repo" slug for github, or the full
+# "https://<host>/<group[/sub]/project>" URL for gitlab (host strictly validated, since it is used in commands and URLs).
+if [ "$FORGE" = gitlab ]; then
+  GITLAB_HOST=$(repo_value '.host // "gitlab.com"')
+  GITLAB_PROJECT=$(repo_value '.project // empty')
+  [[ "$GITLAB_HOST" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || { echo "Invalid GitLab host: $GITLAB_HOST" >&2; exit 2; }
+  [[ "$GITLAB_PROJECT" =~ ^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$ ]] || { echo "Invalid GitLab project path: $GITLAB_PROJECT" >&2; exit 2; }
+  REPO_GH="${FACTORY_REPO_GH:-https://$GITLAB_HOST/$GITLAB_PROJECT}"
+else
+  REPO_GH="${FACTORY_REPO_GH:-$(repo_value '.github')}"
+fi
 REPO_NAME=${REPO_GH##*/}
+# The web URL for a change request: free for GitHub (always github.com, so no call is needed), fetched from the forge
+# for GitLab (self-hosted hosts cannot be hardcoded). Never build a github.com or /pull/ URL by hand elsewhere.
+change_request_url() { # NUMBER
+  case "$FORGE" in
+    github) echo "https://github.com/$REPO_GH/pull/$1";;
+    *) cr_view "$REPO_GH" "$1" url | jq -r .url;;
+  esac
+}
 # shellcheck disable=SC2034 # read by other scripts that source lib.sh
 CHECKS_RE="${FACTORY_CHECKS_RE:-$(repo_value '.checksRe // empty')}"
 # shellcheck disable=SC2034 # read by other scripts that source lib.sh
@@ -55,7 +76,7 @@ CHECKOUT=$(repo_value '.path')
 CHECKOUT="${CHECKOUT/#\~/$HOME}"
 # shellcheck disable=SC2034 # read by other scripts that source lib.sh
 TEAM=$(repo_value '.team // $policy.linear.teams[0]')
-PROJECT_SLUG=$(repo_value '.slug // (.github | split("/")[-1] | ascii_downcase)')
+PROJECT_SLUG=$(repo_value '.slug // (if (.forge//"github")=="gitlab" then (.project|split("/")[-1]|ascii_downcase) else (.github|split("/")[-1]|ascii_downcase) end)')
 [[ "$PROJECT_SLUG" =~ ^[a-z0-9_][a-z0-9_.-]*$ ]] || { echo "Invalid project slug" >&2; exit 2; }
 CLAIMS="$CLAIM_ROOT/$PROJECT_SLUG"
 
@@ -75,8 +96,12 @@ claim_dir() {
 # shellcheck disable=SC2034 # read by other scripts that source lib.sh
 RESET_STATE="$(jq -r '.linear.eligibleStates[0] // "Todo"' "$POL")"
 mkdir -p "$CLAIMS" || exit 2
-# Retry a command a few times, for transient GitHub or Linear network errors.
-retry() { local n=0; until "$@"; do n=$((n+1)); [ $n -ge 4 ] && return 1; sleep 5; done; }
+# Retry a command a few times, for transient GitHub or Linear network errors. Exit code 3 is never retried: it is
+# cr_checks's own code (bin/forge-gitlab.sh's FG_CHECKS_FATAL) for a GitLab pipeline that has definitively ended with
+# no jobs at all (most commonly, the account is not verified), a permanent result no amount of retrying will change;
+# every other nonzero exit is retried exactly as before. Test hook: GH_TRY_FAST=1 (bin/merge.sh's own name for this,
+# reused here) skips the sleeps.
+retry() { local n=0 rc; until "$@"; do rc=$?; [ $rc -eq 3 ] && return 3; n=$((n+1)); [ $n -ge 4 ] && return 1; [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 5; done; }
 # Print true or false before each idea comment write, including retries after
 # a lost response. An incomplete read must never be treated as a missing comment.
 idea_comment_present() {
@@ -105,11 +130,26 @@ effective_mode() { # KEY
   repo_value '.mergeMode // $policy.merge.mode // "auto"'
 }
 ensure_label() { # REPO NAME COLOR DESCRIPTION
-  gh label list -R "$1" --limit 200 --json name --jq '.[].name' 2>/dev/null | grep -qx "$2" || gh label create "$2" -R "$1" --color "$3" --description "$4" >/dev/null 2>&1
+  cr_label_list "$1" 2>/dev/null | grep -qx "$2" || cr_label_create "$1" "$2" "$3" "$4" >/dev/null 2>&1
 }
 approval_label() { jq -r '.merge.approval.approvedLabel // "merge-approved"' "$POL"; }
 awaiting_label() { jq -r '.merge.approval.awaitingLabel // "awaiting-merge-approval"' "$POL"; }
-approval_cmd() { jq -r '.merge.approval.command // "/merge"' "$POL"; }
+# The default approval command is per forge: GitLab's "/merge" note is a built-in quick action that merges on its own,
+# so a GitLab repository without an explicit command falls back to a plain word instead of GitHub's "/merge" default.
+# The command can be overridden per repository (repositories[name].approval.command), per forge
+# (merge.approval.commandByForge.<forge>), or globally (merge.approval.command, checked last, so a policy written
+# before this layer existed keeps behaving the same way). Whichever source wins, a GitLab repository's command can
+# never actually be a quick action (a line starting with "/"): this is enforced here, in code, not only by
+# setup/validate-policy.sh, so a misconfigured policy cannot reach this far either.
+approval_cmd() {
+  local d="/merge"; [ "$FORGE" = gitlab ] && d="factory-approve"
+  local cmd
+  cmd=$(repo_value '.approval.command // empty')
+  [ -n "$cmd" ] || cmd=$(jq -r --arg f "$FORGE" '.merge.approval.commandByForge[$f] // empty' "$POL")
+  [ -n "$cmd" ] || cmd=$(jq -r --arg d "$d" '.merge.approval.command // $d' "$POL")
+  if [ "$FORGE" = gitlab ]; then case "$cmd" in /*) cmd="$d";; esac; fi
+  printf '%s\n' "$cmd"
+}
 
 # Single source of the implementation pipeline order. Only triage and spec are skippable;
 # architect, dev, qa, review and fix are protected and can never be skipped.

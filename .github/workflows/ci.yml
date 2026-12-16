@@ -35,6 +35,8 @@ jobs:
             bash "$s" || { echo "FAILED: $s"; failed=1; }
           done
           exit "$failed"
+      - name: Offline live-script stub test
+        run: bash tests/live/gitlab-write-stub-test.sh
   lint:
     name: lint
     runs-on: ubuntu-latest
@@ -50,7 +52,7 @@ jobs:
             koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d \
             -S warning \
             automations/*.sh bin/*.sh docs/assets/*.sh prechecks/*.sh setup/*.sh \
-            scripts/*.sh shim/gh shim/orca tests/*.sh tests/live/*.sh
+            scripts/*.sh shim/gh shim/glab shim/orca tests/*.sh tests/live/*.sh
       - name: actionlint
         run: |
           docker run --rm -v "$GITHUB_WORKSPACE:/mnt:ro" -w /mnt \

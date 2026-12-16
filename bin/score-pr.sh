@@ -10,7 +10,7 @@
 # Scores are advisory. They are judged by an LLM from a different model family than the one that built the work, and the
 # rubrics are not yet benchmarked.
 #
-# What it does: gathers evidence READ ONLY (gh pr view/diff, gh api GET, orca linear issue), writes it to a temp dir,
+# What it does: gathers evidence READ ONLY (cr_view, cr_diff, cr_checks, cr_list_comments, orca linear issue), writes it to a temp dir,
 # builds one judge spec per scorer (rubric + evidence inline, so the judge needs no other file), starts the Spec Validator
 # role as an OpenCode worker (same launch pattern as bin/idea-run.sh), waits for it, reads its last message and logs the score.
 #
@@ -21,10 +21,13 @@
 #
 # NOTE ON "READ ONLY": the read-only rule in the judge prompt below is an INSTRUCTION to the judge model, NOT a permission that
 # Orca or OpenCode enforces; the judge runs with normal tools in the main checkout. What IS enforced is this script itself:
-# its own gh and orca calls go through the allow-list wrappers ghr, ghapi and orr, which refuse anything but reads. This script
+# its own forge calls go through FORGE_READONLY (set below, enforced in bin/forge.sh) and its own orca calls through the
+# allow-list wrapper orr, which both refuse anything but reads. This script
 # never comments on a PR or ticket, never changes labels or status, never merges.
 # Test hooks: --dry builds the evidence and judge specs and prints the plan, starting no worker and writing no score.
 . "$(dirname "$0")/lib.sh"
+# shellcheck disable=SC2034 # bin/forge.sh's cr_* functions read FORGE_READONLY at call time
+FORGE_READONLY=1   # this script must never write to the forge; see the NOTE ON "READ ONLY" above
 PR=""; DRY=0; ONLY=""; BMOVR=""
 while [ $# -gt 0 ]; do case "$1" in --dry) DRY=1;; --only) ONLY=$2; shift;; --builder-model) BMOVR=$2; shift;; *) PR=$1;; esac; shift; done
 case "$PR" in ''|*[!0-9]*) echo "usage: score-pr.sh PR_NUMBER [--dry] [--only scorer-slug] [--builder-model model-id]" >&2; exit 1;; esac
@@ -32,33 +35,35 @@ R=$REPO_GH; SC="$SF/scorers"; SCORES="$SF/logs/scores.jsonl"
 W="$CHECKOUT"
 die() { echo "score-pr: $*" >&2; exit 1; }
 
-# ---- read-only allow-list wrappers (enforced for this script's own calls) ----
-ghr() { case "$1 $2" in "pr view"|"pr diff") gh "$@";; *) echo "score-pr: blocked gh call: $*" >&2; return 99;; esac; }
-ghapi() { local a; for a in "$@"; do case "$a" in -X|--method|-f|-F|--field|--raw-field|--input) echo "score-pr: blocked gh api write option: $a" >&2; return 99;; esac; done; gh api "$@"; }
+# ---- read-only allow-list wrapper for this script's own orca calls. GitHub calls go through bin/forge.sh's cr_* functions,
+# which FORGE_READONLY=1 (set above) already makes refuse every write. ----
 orr() { case "$1 $2" in "linear issue") orca "$@";; *) echo "score-pr: blocked orca call: $*" >&2; return 99;; esac; }
 
 D=$(mktemp -d "$TMP/score-$PR.XXXXXX") || die "no temp dir"; trap 'rm -rf "$D"' EXIT
 MAXDIFF=70000; MAXC=6000
 
 # ---- evidence (read only) ----
-META=$(retry ghr pr view "$PR" -R "$R" --json number,title,body,state,headRefName,headRefOid,baseRefName,mergedAt,mergeCommit,files,statusCheckRollup) || die "cannot read PR $PR"
-K=$(echo "$META" | jq -r '.headRefName' | sed -n 's#^factory/\(.*\)$#\1#p'); [ -n "$K" ] || die "PR $PR is not on a factory/<KEY> branch"
-HEAD=$(echo "$META" | jq -r .headRefOid)
-retry ghr pr diff "$PR" -R "$R" > "$D/diff.patch" || die "cannot read the diff of PR $PR"
+META=$(retry cr_view "$R" "$PR" number,title,body,state,headBranch,headSha,baseBranch,mergedAt,mergeCommitSha,files) || die "cannot read PR $PR"
+K=$(echo "$META" | jq -r '.headBranch' | sed -n 's#^factory/\(.*\)$#\1#p'); [ -n "$K" ] || die "PR $PR is not on a factory/<KEY> branch"
+HEAD=$(echo "$META" | jq -r .headSha)
+retry cr_diff "$R" "$PR" > "$D/diff.patch" || die "cannot read the diff of PR $PR"
 DB=$(wc -c < "$D/diff.patch" | tr -d ' '); DIFFNOTE="complete diff ($DB bytes)"
 if [ "$DB" -gt $MAXDIFF ]; then head -c $MAXDIFF "$D/diff.patch" > "$D/diff.cut"; mv "$D/diff.cut" "$D/diff.patch"; DIFFNOTE="TRUNCATED to the first $MAXDIFF of $DB bytes"; fi
 TJ=$(retry orr linear issue "$K" --json --comments) || die "cannot read ticket $K"
 echo "$TJ" | jq -r '.result.issue|"Title: "+.title+"\nState: "+.state.name+"\nLabels: "+([.labels[].name]|join(", "))+"\n\n"+.description' > "$D/ticket.txt"
 echo "$TJ" | jq -r '[.result.comments[]?|((.createdAt//"")+" "+((.user.displayName)//"")+": "+(.body|.[0:1500]))]|join("\n\n")' > "$D/ticket-comments.txt"
-CJ=$(retry ghapi "repos/$R/issues/$PR/comments" --paginate | jq -s 'add // []') || die "cannot read PR comments"
+CJ=$(retry cr_list_comments "$R" "$PR") || die "cannot read PR comments"
 echo "$CJ" | jq -r --argjson m $MAXC '[.[]|select(.body|startswith("<!-- factory-review:v1 "))|.body|.[0:$m]]|join("\n\n=====\n\n")' > "$D/review-comment.txt"
-echo "$CJ" | jq -r --argjson m 1500 '[.[]|select(.body|startswith("<!-- factory-review:v1 ")|not)|select(.user.type!="Bot")|("["+.created_at+" "+.user.login+"] "+(.body|.[0:$m]))]|join("\n\n")' > "$D/other-comments.txt"
+echo "$CJ" | jq -r --argjson m 1500 '[.[]|select(.body|startswith("<!-- factory-review:v1 ")|not)|select(.authorIsBot|not)|("["+.createdAt+" "+.author+"] "+(.body|.[0:$m]))]|join("\n\n")' > "$D/other-comments.txt"
 CH=$(echo "$CJ" | jq -r '[.[]|select(.body|startswith("<!-- factory-review:v1 "))|.body|split("\n")[0]]|last // ""' | sed -n 's/.*head=\([0-9a-f]*\).*/\1/p')
 if [ -z "$CH" ]; then HEADCMP="NO factory review comment found on this PR"
 elif [ "$CH" = "$HEAD" ]; then HEADCMP="the last review comment head ($CH) EQUALS the PR head ($HEAD)"
 else HEADCMP="the last review comment head ($CH) DIFFERS from the PR head ($HEAD)"; fi
-CI=$(echo "$META" | jq -r '[.statusCheckRollup[]?|"- "+(.name//.context//"?")+": "+(.conclusion//.status//"?")]|join("\n")')
-FILES=$(echo "$META" | jq -r '[.files[]?|"- "+.path+" (+"+(.additions|tostring)+" -"+(.deletions|tostring)+")"]|join("\n")')
+CHK=$(retry cr_checks "$R" "$PR") || die "cannot read the checks of PR $PR"
+CI=$(echo "$CHK" | jq -r '[.[]|"- "+.name+": "+.state]|join("\n")')
+# additions/deletions is null, not 0, for a file GitLab would not give a complete diff for (collapsed, too large):
+# shown as "size not available" rather than a false "+0 -0", which would misreport it as unchanged or trivial.
+FILES=$(echo "$META" | jq -r '[.files[]?|"- "+.path+" "+(if .additions==null then "(size not available)" else "(+"+(.additions|tostring)+" -"+(.deletions|tostring)+")" end)]|join("\n")')
 # builder models: from the factory log (stage workers) and the claim and review comment (code reviewer)
 stage_model() { jq -R 'fromjson?' "$SF/logs/factory.jsonl" | jq -rs --arg k "$K" --arg s "$1" '[.[]|select(.issue==$k and .stage==$s)|.result|capture("worker started (?<m>[^ ]+)")?|.m]|last // ""'; }
 DEVM=$(stage_model dev); QAM=$(stage_model qa); ARCHM=$(stage_model architect)
@@ -90,7 +95,7 @@ $(cat "$D/ticket-comments.txt")
 ## PULL REQUEST #$PR
 Title: $(echo "$META" | jq -r .title)
 State: $(echo "$META" | jq -r .state), merged at: $(echo "$META" | jq -r '.mergedAt // "not merged"')
-Head: $HEAD, base branch: $(echo "$META" | jq -r .baseRefName)
+Head: $HEAD, base branch: $(echo "$META" | jq -r .baseBranch)
 
 ### PR body
 $(echo "$META" | jq -r '.body|.[0:6000]')
