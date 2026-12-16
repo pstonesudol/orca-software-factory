@@ -30,7 +30,7 @@ case $cmd in
         released|done)
           if jq --arg n "$N" \
             '.kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
-             | del(.heartbeatAt, .dispatchId, .releasedAt)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
             RC=0
           else
             echo "claim $K: failed to update $F" >&2
@@ -48,7 +48,7 @@ case $cmd in
     '.stage=$s | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt) | (if $d!="" then .dispatchId=$d else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  release)
   F="$(claim_dir "$K")/state.json"
-  jq --arg s "$3" --arg n "$(date -u +%FT%TZ)" '.stage=$s | .updatedAt=$n | .releasedAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
+  jq --arg s "$3" --arg n "$(date -u +%FT%TZ)" '.stage=$s | .updatedAt=$n | .releasedAt=$n | del(.onHold)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  active) # active [impl|idea|all]  default impl: implementation claims only (these use the concurrency slots)
   for f in "$CLAIMS"/*/state.json "$CLAIM_ROOT"/*/state.json; do
     [ -f "$f" ] || continue
