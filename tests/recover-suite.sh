@@ -153,6 +153,7 @@ ok "recover.sh does not relaunch an onHold claim" "! grep -q 'resumed ENG-1 at d
 OLD=$(date -u -v-120M +%FT%TZ)
 jq --arg o "$OLD" '.stage="dev" | .stageStartedAt=$o | .updatedAt=$o | .startedAt=$o | .onHold=true' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 "$SFT/bin/claimctl.sh" set-field ENG-1 onHold false
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertion below
 watchdog_out=$("$SFT/bin/watchdog.sh" --dry 2>&1); rc=$?
 ok "clearing onHold refreshes the claim's progress timestamp" "jq -e --arg o '$OLD' '.onHold==false and .stageStartedAt != \$o' '$F' >/dev/null"
 ok "watchdog does not release a claim resumed by clearing onHold" "[ $rc = 0 ] && echo \"\$watchdog_out\" | grep -q 'ok ENG-1: stage dev, .*m of 45m' && ! echo \"\$watchdog_out\" | grep -q 'WOULD release ENG-1'"
