@@ -93,4 +93,18 @@ jq '.limits.maxConcurrentImplementations=1' "$P" > "$T/p" && mv "$T/p" "$P"
 run STUB_LABELS_JSON='["merge-approved"]'
 ok "approval signal at the concurrency limit still exits 0" "[ $rc = 0 ]"
 
+defaults; awaiting
+jq '.limits.maxConcurrentImplementations=1' "$P" > "$T/p" && mv "$T/p" "$P"
+cat > "$T/stub/orca" <<'EOS'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "linear list-issues") echo '{"result":{"issues":[{"identifier":"ENG-9","labels":[],"title":"x"}]}}'; exit 0;;
+esac
+exit 99
+EOS
+chmod +x "$T/stub/orca"
+run
+ok "waiting claim with no signal still occupies the slot, exits 1" "[ $rc = 1 ]"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

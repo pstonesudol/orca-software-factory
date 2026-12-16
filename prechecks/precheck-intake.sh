@@ -47,7 +47,7 @@ while IFS= read -r FACTORY_PROJECT; do
           "$SF/bin/approval.sh" "$k" "$PR" >/dev/null 2>"$ERRF"; RC=$?
           case $RC in
             0) exit 0;;
-            1) continue;;
+            1) ACTIVE=$((ACTIVE+1)); continue;;
             *) err "cannot check approval for $k PR $PR (exit $RC): $(head -c 300 "$ERRF")";;
           esac
         fi
