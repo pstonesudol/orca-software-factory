@@ -2,6 +2,7 @@
 # watchdog.sh [--dry]   any active claim with no progress in one stage for longer than limits.stageTimeoutMinutes
 # (default 45) gets: live worker stopped, needs-human label, Linear comment, issue back to $RESET_STATE (default Todo), claim released.
 # The stage awaiting-approval never times out: the factory is waiting for the owner, not stuck.
+# A claim with onHold true is also exempt: it is parked on an owner decision raised through an item.
 # Progress means a stage change or a heartbeat (the merge queue heartbeats while it waits on CI).
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
@@ -22,6 +23,7 @@ for K in $("$SF/bin/claimctl.sh" active all); do
   AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
   STAGE=$(jq -r .stage "$F")
   if [ "$STAGE" = "awaiting-approval" ]; then echo "ok $K: awaiting owner merge approval (no timeout)"; continue; fi
+  if [ "$(jq -r '.onHold // false' "$F")" = "true" ]; then echo "ok $K: parked on owner decision (no timeout)"; continue; fi
   if [ "$AGE" -gt "$LIMIT" ]; then
     if [ $DRY = 1 ]; then echo "WOULD release $K: stage $STAGE idle ${AGE}m (limit ${LIMIT}m)"
     else release_needs_human "$K" "stage $STAGE made no progress for ${AGE} minutes (limit ${LIMIT})"; echo "released $K: stage $STAGE idle ${AGE}m"; fi
