@@ -149,6 +149,15 @@ wait_for "[ ! -d '$SF/state/locks/score-test-app-5' ] && grep -q 'STOPPED: score
 sleep 0.5
 ok "SIGTERM to the real scorer logs exactly one STOPPED/FAILED record and releases the lock" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ \"\$(jq -s '[.[]|select(.stage==\"score\" and (.result|test(\"^(STOPPED|FAILED)\")))]|length' '$SF/logs/factory.jsonl')\" = 1 ] && grep -q 'STOPPED: scorer killed by SIGTERM for PR 5' '$SF/logs/factory.jsonl' && [ ! -d '$SF/state/locks/score-test-app-5' ] && [ ! -e '$SF/logs/scores.jsonl' ]"
 
+run_finish_real SCORE_BLOCK=1; rc=$?
+wait_for "[ -d '$SF/state/locks/score-test-app-5' ] && grep -q 'started, dispatch' '$SF/logs/score-pr.log'"; w=$?
+pid=$(pgrep -f "$SF/bin/score-pr.sh 5" | head -1)
+ok "real scorer is running and holds the lock before SIGKILL" "[ $rc = 0 ] && [ $w = 0 ] && [ -n '$pid' ] && [ -d '$SF/state/locks/score-test-app-5' ]"
+[ -n "$pid" ] && kill -KILL "$pid" 2>/dev/null
+wait_for "[ ! -d '$SF/state/locks/score-test-app-5' ] && grep -q 'FAILED: scorer exited 137 for PR 5' '$SF/logs/factory.jsonl'" 150; w=$?
+sleep 0.5
+ok "SIGKILL to the real scorer logs exactly one FAILED record and releases the lock" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ \"\$(jq -s '[.[]|select(.stage==\"score\" and (.result|test(\"^(STOPPED|FAILED)\")))]|length' '$SF/logs/factory.jsonl')\" = 1 ] && grep -q 'FAILED: scorer exited 137 for PR 5' '$SF/logs/factory.jsonl' && [ ! -d '$SF/state/locks/score-test-app-5' ] && [ ! -e '$SF/logs/scores.jsonl' ]"
+
 echo "--- no merge rule or approval step reads a score"
 for f in bin/merge.sh bin/approval.sh bin/approvals.sh; do
   ok "$f does not read scores.jsonl" "! grep -q 'scores\\.jsonl' '$D/$f'"

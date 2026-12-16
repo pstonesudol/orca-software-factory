@@ -12,16 +12,20 @@ if jq -e '.scoring.enabled==true' "$POL" >/dev/null 2>&1 \
   # Detach fully: setsid puts the scorer in its own session so a caller's SIGHUP or process-group kill does not take it down;
   # plain nohup is the fallback where setsid is unavailable. The wrapper stays alive to log failures, including SIGKILL
   # (exit 137). SIGTERM/SIGINT (143/130) are already logged as STOPPED by score-pr.sh, so skip a second line for them.
+  # On an unexpected exit the scorer's EXIT trap did not run, so release its lock here; safe because the child has exited.
   score_bg() {
     local rc=0
     "$SF/bin/score-pr.sh" "$PR" || rc=$?
     case "$rc" in
       0|130|143) ;;
-      *) log "$K" score "FAILED: scorer exited $rc for PR $PR";;
+      *)
+        log "$K" score "FAILED: scorer exited $rc for PR $PR"
+        "$SF/bin/lock.sh" release "score-$PROJECT_SLUG-$PR"
+        ;;
     esac
   }
   export -f score_bg log
-  export SF PR K
+  export SF PR K PROJECT_SLUG
   if command -v setsid >/dev/null 2>&1; then
     setsid nohup bash -c score_bg </dev/null >> "$SF/logs/score-pr.log" 2>&1 &
   else
