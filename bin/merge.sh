@@ -51,7 +51,7 @@ checks_ok() { # all matching required checks are pass and at least requiredCheck
 WAIT_CI_MSG=""
 wait_ci() {
   local s rc lasterr=""
-  for i in $(seq 1 80); do
+  for _ in $(seq 1 80); do
     s=$(req); rc=$?
     "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
     if [ $rc -ne 0 ]; then
@@ -313,9 +313,9 @@ echo "update from base: $UBS"
 if [ "$UBS" = conflict ]; then fail "merge conflicts with $BASE_BRANCH, remediation needed" 4; fi
 sleep 60
 wait_ci || fail "CI not green after update-branch: $WAIT_CI_MSG"
-for t in 1 2 3 4 5 6; do st=$(retry cr_view "$R" "$PR" mergeable | jq -r .mergeable); case "$st" in unknown) sleep 15;; *) break;; esac; done
+for _ in 1 2 3 4 5 6; do st=$(retry cr_view "$R" "$PR" mergeable | jq -r .mergeable); case "$st" in unknown) sleep 15;; *) break;; esac; done
 echo "state: $st"
-[ "$st" = "clean" ] || fail "not clean: $st" $([ "$st" = "conflict" ] && echo 4 || echo 2)
+[ "$st" = "clean" ] || fail "not clean: $st" "$([ "$st" = "conflict" ] && echo 4 || echo 2)"
 verify_common
 if [ "$FORGE" = gitlab ]; then
   # verify_common (review_comment_ok) just set VERIFIED_HEAD to the head it checked, but the CI check most recently
@@ -372,6 +372,6 @@ if [ "$FORGE" = gitlab ]; then
 else
   cr_squash_merge "$R" "$PR" "$SUBJ" "Authored by AI"
 fi
-for t in 1 2 3 4 5 6; do out=$(cr_view "$R" "$PR" state,mergeCommitSha 2>/dev/null | jq -r '.state+" "+(.mergeCommitSha//"")'); case "$out" in merged*) break;; esac; sleep 5; done
+for _ in 1 2 3 4 5 6; do out=$(cr_view "$R" "$PR" state,mergeCommitSha 2>/dev/null | jq -r '.state+" "+(.mergeCommitSha//"")'); case "$out" in merged*) break;; esac; sleep 5; done
 echo "$out"
 case "$out" in merged*) log "$K" merge "PR $PR squash merged ${out#merged } (mode $MODE ${APPROVED_HOW:+approval: $APPROVED_HOW})"; exit 0;; *) fail "merge did not complete: $out";; esac

@@ -269,6 +269,7 @@ rc=0; STUB_RAW_DIFF="$RD" STUB_DIFFS_JSON='[{"new_path":"other.txt","old_path":"
 ok "huge.bin's own path appearing only inside another file's diff content (not its own header) is not mistaken for its entry: still refused" "[ $rc -ne 0 ]"
 RD=$'diff --git a/other.txt b/other.txt\nindex aaa..bbb 100644\n--- a/other.txt\n+++ b/other.txt\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/huge.bin b/huge.bin\nindex ccc..ddd 100644\nBinary files a/huge.bin and b/huge.bin differ\n'
 OUT=$(STUB_RAW_DIFF="$RD" STUB_DIFFS_JSON='[{"new_path":"other.txt","old_path":"other.txt","diff":"x","new_file":false,"deleted_file":false,"collapsed":false,"too_large":false},{"new_path":"huge.bin","old_path":"huge.bin","diff":"","new_file":false,"deleted_file":false,"collapsed":true,"too_large":false}]' run "cr_diff $REPO 5")
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
 WANT=$(printf '%s' "$RD")
 ok "huge.bin's own \"diff --git\" header line present is accepted" "[ \"\$OUT\" = \"\$WANT\" ]"
 
@@ -442,6 +443,7 @@ OUT=$(STUB_RIP=false STUB_BASE_SHA=samehead STUB_TARGET_HEAD=samehead run "cr_up
 ok "update from base calls the rebase endpoint (PUT .../merge_requests/:iid/rebase; no merge-the-target-in endpoint exists on GitLab)" "grep -q 'merge_requests/5/rebase -X PUT' '$STUB_LOG'"
 ok "it polls with include_rebase_in_progress=true (the plain field is unreliable: confirmed live it reads back null)" "grep -q 'include_rebase_in_progress=true' '$STUB_LOG'"
 ok "it reports updated once rebase finished and the branch truly contains the target's head" "[ \"\$OUT\" = updated ]"
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
 OUT=$(STUB_RIP=false STUB_MERGE_ERROR='Rebase failed: conflict' run "cr_update_from_base $REPO 5")
 ok "it reports conflict when GitLab recorded a merge_error mentioning one" "[ \"\$OUT\" = conflict ]"
 rc=0; STUB_REBASE_FAIL=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_update_from_base $REPO 5" >/dev/null 2>"$T/err" || rc=$?

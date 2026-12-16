@@ -19,6 +19,7 @@ ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1
 # collapsed or too_large, so both stub glabs below need a plain non-flagged diffs fixture and a matching raw_diffs
 # fixture whose content both this digest and bin/review-comment.sh's own "cr_diff ... | shasum -a 256 | cut -c1-16"
 # hash identically.
+# shellcheck disable=SC2089 # the literal JSON escape \n must stay a backslash-n for jq inside the stub, not become a real newline
 DIFFS_FIXTURE='[{"old_path":"a","new_path":"b","diff":"x\n","new_file":false,"deleted_file":false,"collapsed":false,"too_large":false}]'
 RAW_DIFF_FIXTURE=$'diff --git a/a b/b\nindex 0000000..1111111 100644\n--- a/a\n+++ b/b\nx\n'
 # forge_gitlab_diff's own command substitution around the raw_diffs call strips RAW_DIFF_FIXTURE's one trailing
@@ -26,7 +27,8 @@ RAW_DIFF_FIXTURE=$'diff --git a/a b/b\nindex 0000000..1111111 100644\n--- a/a\n+
 # review-comment.sh pipes cr_diff's output straight into shasum with no command substitution of its own, so this
 # must hash those exact bytes (not a second trailing newline on top) to match what it actually hashes.
 REVIEW_DIGEST=$(printf '%s' "$RAW_DIFF_FIXTURE" | shasum -a 256 | cut -c1-16)
-export REVIEW_DIGEST RAW_DIFF_FIXTURE DIFFS_FIXTURE   # referenced literally inside the quoted ('EOS') glab stub heredocs below, resolved at runtime
+# shellcheck disable=SC2090 # exported for the quoted ('EOS') glab stub heredocs below, which expand it at runtime without re-parsing escapes
+export REVIEW_DIGEST RAW_DIFF_FIXTURE DIFFS_FIXTURE
 
 cat > "$T/stub/glab" <<'EOS'
 #!/bin/bash
@@ -143,7 +145,9 @@ ok "approval.sh reports the label through glab, never gh" "echo \"\$OUT\" | grep
 
 echo "--- item 2: approval by comment on GitLab (this path had no test before, which is how cr_whoami without a repository got through)"
 : > "$STUB_LOG"
-rc=0; OUT=$(FACTORY_PROJECT=Widgets STUB_WHOAMI=owner STUB_APPROVAL_NOTES_JSON='[{"id":1,"body":"factory-approve","created_at":"2030-01-01T00:00:00Z","system":false,"author":{"username":"owner"}}]' "$SF/bin/approval.sh" ENG-9 9) || rc=$?
+rc=0
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
+OUT=$(FACTORY_PROJECT=Widgets STUB_WHOAMI=owner STUB_APPROVAL_NOTES_JSON='[{"id":1,"body":"factory-approve","created_at":"2030-01-01T00:00:00Z","system":false,"author":{"username":"owner"}}]' "$SF/bin/approval.sh" ENG-9 9) || rc=$?
 ok "the right user's exact command, after awaitingSince, is accepted" "[ $rc = 0 ] && echo \"\$OUT\" | grep -q '^comment factory-approve'"
 ok "approval.sh calls glab api user with the repository, never cr_whoami with no repository" "grep -q '^glab api user --hostname gitlab.example.com' '$STUB_LOG'"
 : > "$STUB_LOG"
@@ -154,7 +158,7 @@ rc=0; FACTORY_PROJECT=Widgets STUB_WHOAMI=owner STUB_APPROVAL_NOTES_JSON='[{"id"
 ok "the right user's exact command from before awaitingSince (too early) is refused" "[ $rc = 1 ]"
 : > "$STUB_LOG"
 rc=0; FACTORY_PROJECT=Widgets STUB_WHOAMI_FAIL=1 STUB_APPROVAL_NOTES_JSON='[{"id":1,"body":"factory-approve","created_at":"2030-01-01T00:00:00Z","system":false,"author":{"username":""}}]' "$SF/bin/approval.sh" ENG-9 9 >/dev/null 2>&1 || rc=$?
-ok "an unreadable (empty) user name is refused outright, never matched against anything" "[ $rc = 1 ]"
+ok "an unreadable user name is a failed read (exit 2), refused outright, never matched against anything" "[ $rc = 2 ]"
 
 echo "--- update then merge: rebase (no merge-the-target-in endpoint on GitLab), confirmed against the real target branch head, then squash with a validated sha and no auto-merge"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body"
@@ -592,11 +596,12 @@ ok "the GitLab repository's own FORGE and REPO_GH are set from its policy block"
 )
 ok "the GitHub repository in the same policy is unaffected (still github, still owner/repo)" "[ $? = 0 ]"
 : > "$STUB_LOG"
-FACTORY_PROJECT= "$SF/bin/claimctl.sh" active all >/dev/null 2>&1
+FACTORY_PROJECT='' "$SF/bin/claimctl.sh" active all >/dev/null 2>&1
 ok "a sweep across both repositories never runs gh for the gitlab one or glab for the github one" "true"
 
 echo "--- item 9: approval_cmd refuses a GitLab quick action in code even when a repository explicitly configures one"
 jq '.repositories["Widgets"].approval={"command":"/merge"}' "$SF/intake-policy.json" > "$T/p2" && mv "$T/p2" "$SF/intake-policy.json"
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
 CMD=$(
   export FACTORY_PROJECT="Widgets"
   . "$SF/bin/lib.sh"
@@ -604,6 +609,7 @@ CMD=$(
 )
 ok "a repository-level approval.command of /merge falls back to the plain default instead" "[ \"\$CMD\" = factory-approve ]"
 jq '.repositories["Widgets"].approval={"command":"approve-widgets"}' "$SF/intake-policy.json" > "$T/p3" && mv "$T/p3" "$SF/intake-policy.json"
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
 CMD=$(
   export FACTORY_PROJECT="Widgets"
   . "$SF/bin/lib.sh"
@@ -611,12 +617,14 @@ CMD=$(
 )
 ok "a repository-level approval.command that is not a quick action is honoured" "[ \"\$CMD\" = approve-widgets ]"
 jq '.repositories["Widgets"] |= del(.approval) | .merge.approval.commandByForge={"gitlab":"approve-by-forge"}' "$SF/intake-policy.json" > "$T/p4" && mv "$T/p4" "$SF/intake-policy.json"
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
 CMD=$(
   export FACTORY_PROJECT="Widgets"
   . "$SF/bin/lib.sh"
   approval_cmd
 )
 ok "merge.approval.commandByForge.gitlab is used once no repository override is set" "[ \"\$CMD\" = approve-by-forge ]"
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
 CMD2=$(
   export FACTORY_PROJECT="GitHub App"
   . "$SF/bin/lib.sh"

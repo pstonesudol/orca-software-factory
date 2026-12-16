@@ -1,0 +1,174 @@
+#!/bin/bash
+# tests/finish-suite.sh [REPO_DIR]
+# Runs bin/finish.sh against stub gh, orca and score-pr.sh in a fake HOME (deleted at the end).
+# Checks the scoring switch, the background trigger, failure logging, the real scorer through finish.sh
+# (per-rubric duplicate guard, lock, SIGTERM) and that no merge or approval script reads scores.jsonl.
+# Real tools and the real HOME untouched.
+D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-finish-suite.XXXXXX") || exit 2
+T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/home" "$T/stub" "$T/co"; export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
+SF="$HOME/.orca/software-factory"; pass=0; fail=0
+ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+
+cat > "$T/stub/gh" <<'EOS'
+#!/bin/bash
+echo "gh $*" >> "$STUB_LOG"
+case "$*" in
+  *"--json state "*) echo '{"state":"merged"}'; exit 0;;
+  *"--json labels "*) echo '{"labels":[]}'; exit 0;;
+  *"--json number,title,"*) echo '{"headBranch":"factory/ENG-1","headSha":"abc123","title":"Test","body":"Body","state":"merged","baseBranch":"main","mergedAt":"2026-01-01T00:00:00Z","files":[]}'; exit 0;;
+  *"--json statusCheckRollup"*) echo '[{"name":"build","state":"pass"},{"name":"test","state":"pass"}]'; exit 0;;
+  "pr diff"*) echo "diff --git a b"; exit 0;;
+  "api repos/"*"/comments"*)
+    echo '{"id":1,"author":"owner","authorIsBot":false,"body":"<!-- factory-review:v1 head=abc123 verdict=APPROVED -->","createdAt":"2026-01-01T00:00:00Z"}'
+    exit 0;;
+esac
+exit 0
+EOS
+cat > "$T/stub/orca" <<'EOS'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "linear status") echo "Set ENG-1 to Done";;
+  "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Test","state":{"name":"Done"},"labels":[],"description":"Test ticket"},"comments":[]}}';;
+  "orchestration worker-start") echo '{"result":{"dispatchId":"stub-dispatch-1"}}';;
+  "orchestration worker-read")
+    if [ "${SCORE_BLOCK:-0}" = 1 ]; then
+      echo '{"result":{"transcript":{"messages":[]}}}'
+    else
+      echo '{"result":{"transcript":{"messages":[{"role":"assistant","blocks":[{"type":"text","text":"SCORE_JSON: {\"label\":\"good\",\"evidence\":\"diff --git a b shows a small change.\"}\nReasoning line."}]}]}}}'
+    fi;;
+  "orchestration worker-show")
+    if [ "${SCORE_BLOCK:-0}" = 1 ]; then echo '{"result":{"state":"running"}}'; else echo '{"result":{"state":"succeeded"}}'; fi;;
+esac
+exit 0
+EOS
+chmod +x "$T/stub/"*
+export STUB_LOG="$T/calls" SCORE_STUB_LOG="$T/score-calls" SCORE_STUB_STARTED="$T/score-started"
+
+git init -q -b main "$T/co"
+env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=w CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
+mkdir -p "$SF/state/claims/test-app/ENG-1"
+echo '{"issue":"ENG-1","stage":"review","reviewApproved":true,"botModel":"vendor/alpha-1"}' > "$SF/state/claims/test-app/ENG-1/state.json"
+
+# Keep the installed real scorer for the real-scorer cases, then replace it with a stub that records its
+# arguments and simulates success, failure or SIGKILL.
+cp "$SF/bin/score-pr.sh" "$T/real-score-pr.sh"
+cat > "$SF/bin/score-pr.sh" <<'EOS'
+#!/bin/bash
+echo "score-pr $*" >> "$SCORE_STUB_LOG"
+echo "$$" >> "$SCORE_STUB_STARTED"
+if [ "${SCORE_STUB_KILL:-0}" = 1 ]; then kill -9 $$; fi
+exit "${SCORE_STUB_RC:-0}"
+EOS
+chmod +x "$SF/bin/score-pr.sh"
+
+set_policy() { jq "$1" "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"; }
+wait_for() { local i=0 max=${2:-50}; while [ "$i" -lt "$max" ]; do eval "$1" && return 0; i=$((i+1)); sleep 0.2; done; return 1; }
+run_finish() {
+  : > "$STUB_LOG"; : > "$SCORE_STUB_LOG"; rm -f "$SCORE_STUB_STARTED"; : > "$SF/logs/factory.jsonl"
+  env "$@" "$SF/bin/finish.sh" ENG-1 5 > "$T/out" 2>&1
+}
+
+echo "--- switch off: a merge starts no judge"
+set_policy '.scoring.enabled=false | .scoring.repositories=["Test App"]'
+run_finish; rc=$?; sleep 1
+ok "enabled false, repo listed: finish succeeds and never invokes the scorer" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && ! grep -q 'scorer started' '$SF/logs/factory.jsonl' && [ ! -s '$SCORE_STUB_LOG' ]"
+set_policy '.scoring.enabled=true | .scoring.repositories=[]'
+run_finish; rc=$?; sleep 1
+ok "enabled true, repositories empty: finish succeeds and never invokes the scorer" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && ! grep -q 'scorer started' '$SF/logs/factory.jsonl' && [ ! -s '$SCORE_STUB_LOG' ]"
+set_policy '.scoring.enabled=true | .scoring.repositories=["Other App"]'
+run_finish; rc=$?; sleep 1
+ok "enabled true, repository not listed: finish succeeds and never invokes the scorer" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && ! grep -q 'scorer started' '$SF/logs/factory.jsonl' && [ ! -s '$SCORE_STUB_LOG' ]"
+ok "no scorer log file is created while the switch is off" "[ ! -e '$SF/logs/score-pr.log' ]"
+
+echo "--- switch on: background scorer once with the PR number"
+set_policy '.scoring.enabled=true | .scoring.repositories=["Test App"]'
+run_finish; rc=$?
+wait_for "grep -q '^score-pr 5\$' '$SCORE_STUB_LOG'"; w=$?
+ok "enabled and listed: finish starts the scorer once with PR 5" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ \"\$(cat '$SCORE_STUB_LOG')\" = 'score-pr 5' ]"
+ok "finish logs that the scorer started in the background" "grep -q 'scorer started in background for PR 5' '$SF/logs/factory.jsonl'"
+
+echo "--- running finish twice"
+: > "$STUB_LOG"; : > "$SCORE_STUB_LOG"; rm -f "$SCORE_STUB_STARTED"; : > "$SF/logs/factory.jsonl"; rm -f "$SF/logs/scores.jsonl"
+"$SF/bin/finish.sh" ENG-1 5 > "$T/out1" 2>&1; rc1=$?
+wait_for "[ \"\$(wc -l < '$SCORE_STUB_LOG' | tr -d ' ')\" -ge 1 ]"
+"$SF/bin/finish.sh" ENG-1 5 > "$T/out2" 2>&1; rc2=$?
+wait_for "[ \"\$(wc -l < '$SCORE_STUB_LOG' | tr -d ' ')\" -ge 2 ]"
+ok "finish twice stays idempotent (both done) and only launches; it writes no score" "[ $rc1 = 0 ] && [ $rc2 = 0 ] && grep -q 'ENG-1 done' '$T/out1' && grep -q 'ENG-1 done' '$T/out2' && [ \"\$(wc -l < '$SCORE_STUB_LOG' | tr -d ' ')\" = 2 ] && [ ! -s '$SF/logs/scores.jsonl' ]"
+ok "finish makes no label or pull request write call" "! grep -qE '^gh (pr (edit|comment|create|merge)|label )' '$STUB_LOG' && ! grep -qE '^orca (orchestration|linear label)' '$STUB_LOG'"
+
+echo "--- score failure and kill are logged without changing finish"
+set_policy '.scoring.enabled=true | .scoring.repositories=["Test App"]'
+run_finish SCORE_STUB_RC=3; rc=$?
+wait_for "grep -q 'FAILED: scorer exited 3 for PR 5' '$SF/logs/factory.jsonl'"; w=$?
+sleep 0.5
+ok "nonzero scorer logs exactly one FAILED line with the exit code" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ \"\$(grep -c 'FAILED: scorer exited 3 for PR 5' '$SF/logs/factory.jsonl')\" = 1 ] && jq -es '[.[]|select(.stage==\"score\" and (.result|contains(\"FAILED: scorer exited 3 for PR 5\")))]|length==1' '$SF/logs/factory.jsonl' >/dev/null"
+ok "failed scorer changes no label or pull request and finish still succeeds" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && ! grep -qE '^gh (pr (edit|comment|create|merge)|label )' '$STUB_LOG'"
+run_finish SCORE_STUB_KILL=1; rc=$?
+wait_for "grep -q 'FAILED: scorer exited 137 for PR 5' '$SF/logs/factory.jsonl'"; w=$?
+sleep 0.5
+ok "a killed scorer logs exactly one FAILED line with exit code 137 and finish still succeeds" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ \"\$(grep -c 'FAILED: scorer exited 137 for PR 5' '$SF/logs/factory.jsonl')\" = 1 ] && ! grep -qE '^gh (pr (edit|comment|create|merge)|label )' '$STUB_LOG'"
+
+mkdir -p "$SF/state/locks/score-test-app-5"
+echo "{\"owner\":\"other\",\"since\":\"$(date -u +%FT%TZ)\"}" > "$SF/state/locks/score-test-app-5/owner.json"
+run_finish SCORE_STUB_RC=3; rc=$?
+wait_for "grep -q 'FAILED: scorer exited 3 for PR 5' '$SF/logs/factory.jsonl'"; w=$?
+sleep 0.5
+ok "a failed scorer leaves a lock held by a different still-running scorer untouched" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ -d '$SF/state/locks/score-test-app-5' ] && [ \"\$(jq -r .owner '$SF/state/locks/score-test-app-5/owner.json')\" = other ]"
+rm -rf "$SF/state/locks/score-test-app-5"
+
+echo "--- real scorer through finish: per-rubric duplicate guard, held lock, SIGTERM"
+cp "$T/real-score-pr.sh" "$SF/bin/score-pr.sh"; chmod +x "$SF/bin/score-pr.sh"
+set_policy '.scoring={enabled:true,repositories:["Test App"],families:{alpha:["alpha-"],beta:["beta-"]},judgeFor:{alpha:"vendor/beta-2"}} | .models["spec-validator"]=["vendor/beta-2"]'
+run_finish_real() {
+  : > "$STUB_LOG"; : > "$SF/logs/score-pr.log"; : > "$SF/logs/factory.jsonl"
+  echo '{"issue":"ENG-1","stage":"dev","result":"worker started vendor/alpha-1"}' > "$SF/logs/factory.jsonl"
+  env "$@" "$SF/bin/finish.sh" ENG-1 5 > "$T/out" 2>&1
+}
+
+rm -f "$SF/logs/scores.jsonl"
+printf '%s\n' '{"ts":"2026-01-01T00:00:00Z","repo":"acme/test-app","pr":5,"ticket":"ENG-1","scorer":"scope-adherence","score":0.67,"scale3":2,"label":"good","evidence":"existing line"}' > "$SF/logs/scores.jsonl"
+run_finish_real; rc=$?
+wait_for "[ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 3 ] && [ ! -d '$SF/state/locks/score-test-app-5' ]"; w=$?
+ok "real scorer through finish fills missing rubrics when one rubric is already on file" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 3 ] && jq -es 'map(select(.repo==\"acme/test-app\" and .pr==5))|length==3 and (map(.scorer)|sort==[\"review-quality\",\"scope-adherence\",\"test-and-migration-quality\"])' '$SF/logs/scores.jsonl' >/dev/null && jq -es '[.[]|select(.scorer==\"scope-adherence\")]|length==1 and .[0].evidence==\"existing line\"' '$SF/logs/scores.jsonl' >/dev/null && grep -q 'scorer scope-adherence already scored' '$SF/logs/score-pr.log'"
+ok "real scorer through finish makes no label or pull request write call" "! grep -qE '^gh (pr (edit|comment|create|merge)|label )' '$STUB_LOG'"
+
+: > "$SF/logs/score-pr.log"
+run_finish_real; rc=$?
+wait_for "[ \"\$(grep -c 'already scored' '$SF/logs/score-pr.log')\" = 3 ] && [ ! -d '$SF/state/locks/score-test-app-5' ]"; w=$?
+ok "finish twice with the real scorer keeps exactly one score per rubric" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 3 ] && jq -es 'map(.scorer)|sort==[\"review-quality\",\"scope-adherence\",\"test-and-migration-quality\"]' '$SF/logs/scores.jsonl' >/dev/null"
+
+rm -f "$SF/logs/scores.jsonl"
+mkdir -p "$SF/state/locks/score-test-app-5"
+echo "{\"owner\":\"other\",\"since\":\"$(date -u +%FT%TZ)\"}" > "$SF/state/locks/score-test-app-5/owner.json"
+run_finish_real; rc=$?
+wait_for "grep -q 'holds the lock' '$SF/logs/score-pr.log'"; w=$?
+sleep 0.3
+ok "real scorer through finish skips when a held lock exists and leaves no score" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ ! -e '$SF/logs/scores.jsonl' ] && [ -d '$SF/state/locks/score-test-app-5' ]"
+rm -rf "$SF/state/locks/score-test-app-5"
+
+run_finish_real SCORE_BLOCK=1; rc=$?
+wait_for "[ -d '$SF/state/locks/score-test-app-5' ] && grep -q 'started, dispatch' '$SF/logs/score-pr.log'"; w=$?
+pid=$(pgrep -f "$SF/bin/score-pr.sh 5" | head -1)
+ok "real scorer is running and holds the lock before SIGTERM" "[ $rc = 0 ] && [ $w = 0 ] && [ -n '$pid' ] && [ -d '$SF/state/locks/score-test-app-5' ]"
+[ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null
+wait_for "[ ! -d '$SF/state/locks/score-test-app-5' ] && grep -q 'STOPPED: scorer killed by SIGTERM for PR 5' '$SF/logs/factory.jsonl'" 150; w=$?
+sleep 0.5
+ok "SIGTERM to the real scorer logs exactly one STOPPED/FAILED record and releases the lock" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ \"\$(jq -s '[.[]|select(.stage==\"score\" and (.result|test(\"^(STOPPED|FAILED)\")))]|length' '$SF/logs/factory.jsonl')\" = 1 ] && grep -q 'STOPPED: scorer killed by SIGTERM for PR 5' '$SF/logs/factory.jsonl' && [ ! -d '$SF/state/locks/score-test-app-5' ] && [ ! -e '$SF/logs/scores.jsonl' ]"
+
+run_finish_real SCORE_BLOCK=1; rc=$?
+wait_for "[ -d '$SF/state/locks/score-test-app-5' ] && grep -q 'started, dispatch' '$SF/logs/score-pr.log'"; w=$?
+pid=$(pgrep -f "$SF/bin/score-pr.sh 5" | head -1)
+ok "real scorer is running and holds the lock before SIGKILL" "[ $rc = 0 ] && [ $w = 0 ] && [ -n '$pid' ] && [ -d '$SF/state/locks/score-test-app-5' ]"
+[ -n "$pid" ] && kill -KILL "$pid" 2>/dev/null
+wait_for "[ ! -d '$SF/state/locks/score-test-app-5' ] && grep -q 'FAILED: scorer exited 137 for PR 5' '$SF/logs/factory.jsonl'" 150; w=$?
+sleep 0.5
+ok "SIGKILL to the real scorer logs exactly one FAILED record and releases the lock" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ \"\$(jq -s '[.[]|select(.stage==\"score\" and (.result|test(\"^(STOPPED|FAILED)\")))]|length' '$SF/logs/factory.jsonl')\" = 1 ] && grep -q 'FAILED: scorer exited 137 for PR 5' '$SF/logs/factory.jsonl' && [ ! -d '$SF/state/locks/score-test-app-5' ] && [ ! -e '$SF/logs/scores.jsonl' ]"
+
+echo "--- no merge rule or approval step reads a score"
+for f in bin/merge.sh bin/approval.sh bin/approvals.sh; do
+  ok "$f does not read scores.jsonl" "! grep -q 'scores\\.jsonl' '$D/$f'"
+done
+
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

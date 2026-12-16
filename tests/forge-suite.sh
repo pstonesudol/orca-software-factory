@@ -112,6 +112,7 @@ ok "writes go through when FORGE_READONLY is unset" "[ -e '$STUB_LOG.write' ] &&
 
 echo "--- FORGE_READONLY guard"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.write"
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
 ERR=$(FORGE_READONLY=1 bash -c ". '$D/bin/forge.sh'; cr_comment acme/repo 5 --body hi" 2>&1); rc=$?
 ok "a write is refused: exit 99, a message, no gh call" "[ $rc = 99 ] && echo \"\$ERR\" | grep -q 'blocked write' && [ ! -e '$STUB_LOG.write' ] && [ ! -s '$STUB_LOG' ]"
 for op in cr_create cr_label_create cr_label_add cr_label_remove cr_update_from_base cr_squash_merge; do
@@ -149,6 +150,7 @@ ok "DIRTY is still reported as conflict" "[ \"\$(echo \"\$OUT\" | jq -r .mergeab
 
 echo "--- item 5: checks keep duplicate names and do not fail ACTION_REQUIRED"
 STUB_CHECKS_JSON='[{"name":"build","conclusion":"SUCCESS"},{"name":"build","conclusion":"FAILURE"},{"name":"test","conclusion":"ACTION_REQUIRED"}]'
+# shellcheck disable=SC2034 # referenced by the ok/eval assertions below
 OUT=$(STUB_CHECKS_JSON="$STUB_CHECKS_JSON" run 'cr_checks acme/repo 5')
 ok "a duplicate check name is kept, not deduplicated" "[ \"\$(echo \"\$OUT\" | jq 'length')\" = 3 ]"
 ok "each duplicate keeps its own pass or fail" "echo \"\$OUT\" | jq -e '.[0].state==\"pass\" and .[1].state==\"fail\"' >/dev/null"
@@ -158,7 +160,7 @@ echo "--- item 6: setup/doctor.sh and precheck-health.sh refuse to write"
 ok "setup/doctor.sh sets FORGE_READONLY=1 (as code, not only in a comment)" "grep -qE '^FORGE_READONLY=1' '$D/setup/doctor.sh'"
 ok "prechecks/precheck-health.sh sets FORGE_READONLY=1 (as code, not only in a comment)" "grep -qE '^FORGE_READONLY=1' '$D/prechecks/precheck-health.sh'"
 : > "$STUB_LOG"
-ERR=$(bash -c "FORGE_READONLY=1; . '$D/bin/forge.sh'; cr_comment acme/repo 5 --body hi" 2>&1); rc=$?
+bash -c "FORGE_READONLY=1; . '$D/bin/forge.sh'; cr_comment acme/repo 5 --body hi" >/dev/null 2>&1; rc=$?
 ok "with that guard set the way doctor.sh and precheck-health.sh set it, a write is refused" "[ $rc = 99 ] && [ ! -s '$STUB_LOG' ]"
 
 echo "--- no script outside the allowed files runs gh or glab"

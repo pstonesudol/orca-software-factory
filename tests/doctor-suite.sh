@@ -177,7 +177,9 @@ ok "doctor shows the global fallback for Second App (triage off, spec on)" "[ \"
 ok "doctor shows an empty project override for Third App (both on)" "[ \"\$(stage_line 'Third App')\" = '      stages: triage on, spec on' ]"
 for p in 'Test App' 'Second App' 'Third App'; do
   line=$(stage_line "$p")
+  # shellcheck disable=SC2034 # used inside the eval'd ok() assertion
   tri=$(printf '%s\n' "$line" | sed -nE 's/^ *stages: triage (on|off), spec (on|off)$/\1/p')
+  # shellcheck disable=SC2034 # used inside the eval'd ok() assertion
   spc=$(printf '%s\n' "$line" | sed -nE 's/^ *stages: triage (on|off), spec (on|off)$/\2/p')
   fl=$(SFT="$SFT" FACTORY_PROJECT="$p" bash -c '. "$SFT/bin/lib.sh"; skip_list')
   exp_tri=on; printf '%s\n' "$fl" | grep -qx triage && exp_tri=off

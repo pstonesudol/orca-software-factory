@@ -1,4 +1,7 @@
-![Orca Software Factory: a Linear ticket passes build, QA and code review. The GitHub PR is waiting for owner approval.](docs/assets/hero.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero.dark.svg">
+  <img alt="Orca Software Factory: a Linear ticket moves through build, QA and code review to a pull request waiting for the owner." src="docs/assets/hero.light.svg">
+</picture>
 
 # Orca Software Factory
 
@@ -27,9 +30,16 @@ Turn a Linear ticket into a reviewed GitHub pull request on your Mac. [Orca](htt
 
 ## How it works
 
-![Linear intake feeds Orca bots and an isolated worktree. The reviewed head matches the GitHub PR head in this example. Owner approval follows checks.](docs/assets/architecture.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/connections.dark.svg">
+  <img alt="A Linear ticket reaches the Orca bots, which start a worker in a separate worktree per ticket. The work becomes a GitHub pull request that the owner approves." src="docs/assets/connections.light.svg" width="420">
+</picture>
 
-Rebuild the images with `bash docs/assets/build.sh` (macOS, Swift from the Command Line Tools). It regenerates all four files from docs/assets/src/Artwork.swift.
+[Static view: how the parts connect](docs/assets/connections.still.svg)
+
+Rebuild it with `bash docs/assets/build-connections.sh` (Node 20.11+, npm, jq; pins openflowkit 0.3.0). It regenerates the three SVGs from docs/assets/src/connections.ofk.
+
+Rebuild the PNG and GIF images with `bash docs/assets/build.sh` (macOS, Swift from the Command Line Tools). It regenerates hero.png, architecture.png, run-trace.gif and run-trace-poster.png from docs/assets/src/Artwork.swift.
 
 The template targets **macOS**, with a forge layer for **GitHub and GitLab** (`bin/forge.sh`; set `"forge": "gitlab"` per repository, GitHub stays the default). The GitLab side is unit-tested on stubs and was also driven end to end against a real, disposable GitLab project, through a real pipeline and a real squash merge; see Status below. Keep Orca desktop open and the Mac awake. The factory and bot merges are both off by default. The preview shows an enabled factory with bot merges explicitly allowed in `onApproval` mode.
 
@@ -87,7 +97,7 @@ These are the default label names. Most can be changed in `intake-policy.json` u
 | Scope | Evidence |
 |---|---|
 | Verified | One Linear ticket went through build, QA, code review, PR creation, owner approval by label and squash merge. GitLab's forge layer separately drove a merge request on a real, disposable GitLab project end to end: comments, labels, a real rebase from its base branch (including a conflict and its resolution), a real pipeline, a posted review and approval, and a squash merge through `cr_squash_merge`, with `main` and an unrelated merge request on that project never touched. |
-| Not yet proven | PR Maintenance on real review comments, five concurrent tickets, model failover and events from non-owners. Scorers are advisory and have no benchmarks. Idea to Linear project with milestones. GitLab support has not yet carried a real Linear ticket through the factory end to end (only the forge layer's own write operations were driven live, outside a ticket run). |
+| Not yet proven | PR Maintenance on real review comments, five concurrent tickets, model failover and events from non-owners. Scorers are advisory, have no benchmarks, and run in the background after a merge only when scoring is enabled for the repository. Idea to Linear project with milestones. GitLab support has not yet carried a real Linear ticket through the factory end to end (only the forge layer's own write operations were driven live, outside a ticket run). |
 | Planned | Multi-repo routing. The OFS v0.1 design is documentation only: Orca does not run it and Warp Factories cannot load it. |
 
 This is a template extracted from one working setup. Every project value is a placeholder. Nothing here is a product.
@@ -109,7 +119,7 @@ This is a template extracted from one working setup. Every project value is a pl
 - The Orca event automations. The event rules (CI failed, review comment, issue created or moved) were scoped in the Orca UI, and the exact scope syntax was never verified from the CLI.
 - Repos that do not use Conventional Commits or a pull request template. The stage prompts assume both and say so; edit `bin/stage.sh`, `docs/PLAYBOOK.md` and `ofs/stages/` if yours differ.
 - Model quality and routing. The model list in the policy is an example. Failover paths were barely exercised, and one model was a trial.
-- The scorers (`ofs/scorers/`, `bin/score-pr.sh`). They ran once on one PR, all three said "excellent", and the author thought two scores were too generous. Scores are advisory, judged by a different model family than the builder, and not benchmarked.
+- The scorers (`ofs/scorers/`, `bin/score-pr.sh`). They ran once on one PR, all three said "excellent", and the author thought two scores were too generous. Scores are advisory, judged by a different model family than the builder, and not benchmarked. When `scoring.enabled` is true and the repository is in `scoring.repositories`, `bin/finish.sh` starts the scorer in the background after a merge; a failing or stopped scorer is logged and changes nothing else. There is no scheduled scorer sweep yet.
 - Read-only rules for the judge and idea-lane workers are instructions in a prompt, not permissions anyone enforces.
 - The `ofs/` folder as a portable description (see below).
 
