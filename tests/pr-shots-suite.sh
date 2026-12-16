@@ -311,6 +311,36 @@ EOF
 rc=0; "$B/pr.sh" ENG-1 "feat: sanitized reason (ENG-1)" "$T/body-fail" > "$T/log/pr-sanitize.out" 2>&1 || rc=$?
 ok "the fallback line strips absolute paths from stderr" "[ $rc = 0 ] && grep -q '^Screenshots could not be made (pr-shots: target file not found: a local path); see the branch link\\.\$' \"\$STUB_PR_BODY\" && ! grep -qF 'private-fallback-secret' \"\$STUB_PR_BODY\""
 
+echo "--- an explicit dark asset target is captured directly without another .dark suffix"
+cat > "$MANIFEST" <<'EOF'
+{"targets":[
+  {"name":"directdark","target":"docs/assets/hero.dark.svg","variant":"dark"}
+]}
+EOF
+: > "$STUB_PR_BODY"; : > "$STUB_LOG"
+rc=0; "$B/pr.sh" ENG-1 "feat: direct dark (ENG-1)" "$T/body-off" > "$T/log/pr-direct-dark.out" 2>&1 || rc=$?
+C_DARK=$(asset_commit)
+ok "an explicit dark asset is captured and published directly" "[ $rc = 0 ] && asset_files | grep -qx 'ENG-1/$HEAD7/directdark-dark.png' && grep -qF 'https://github.com/acme/test-app/blob/$C_DARK/ENG-1/$HEAD7/directdark-dark.png?raw=true' \"\$STUB_PR_BODY\""
+ok "the explicit dark target is opened as-is, not with a doubled .dark suffix" "grep -q 'orca tab create .*docs/assets/hero.dark.svg' '$STUB_LOG' && ! grep -q 'hero.dark.dark.svg' '$STUB_LOG'"
+ok "the explicit dark target does not produce a skip message" "! grep -q 'Dark screenshot skipped for directdark' \"\$STUB_PR_BODY\""
+
+echo "--- a literal percent-encoded filename stays confined to the worktree"
+mkdir -p "$W/safe/%2e%2e/%2e%2e"
+printf '<html>literal inside</html>\n' > "$W/safe/%2e%2e/%2e%2e/outside.html"
+printf 'outside sentinel\n' > "$(dirname "$W")/outside.html"
+W_REAL=$(realpath "$W")
+cat > "$MANIFEST" <<'EOF'
+{"targets":[
+  {"name":"pct","target":"safe/%2e%2e/%2e%2e/outside.html","variant":"light"}
+]}
+EOF
+: > "$STUB_PR_BODY"; : > "$STUB_LOG"
+rc=0; "$B/pr.sh" ENG-1 "feat: literal percent path (ENG-1)" "$T/body-off" > "$T/log/pr-percent.out" 2>&1 || rc=$?
+ok "a literal percent-encoded path is captured and published" "[ $rc = 0 ] && asset_files | grep -qx 'ENG-1/$HEAD7/pct-light.png'"
+ok "the file URL percent-encodes the literal percent signs so the browser cannot normalize them" "grep -q 'orca tab create .*file://$W_REAL/safe/%252e%252e/%252e%252e/outside.html' '$STUB_LOG' && ! grep -q 'file://.*safe/%2e%2e' '$STUB_LOG'"
+rm -rf "$W/safe" "$(dirname "$W")/outside.html"
+ok "the worktree stays clean after the percent-encoded path test" "[ -z \"\$(git -C '$W' status --porcelain)\" ]"
+
 echo "--- policy validation and doctor"
 V="$D/setup/validate-policy.sh"
 jq '.prScreenshots="ui-only"' "$P" > "$T/valid-shots.json"

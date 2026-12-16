@@ -133,8 +133,14 @@ while IFS= read -r entry; do
 
   APPLY_THEME=0
   if [ "$variant" = dark ]; then
-    sibling=""
+    TARGET_IS_DARK=0
     if [ "$IS_URL" = 0 ]; then
+      case "$RESOLVED_FILE" in
+        *.dark.svg|*.dark.html) TARGET_IS_DARK=1;;
+      esac
+    fi
+    sibling=""
+    if [ "$TARGET_IS_DARK" = 0 ] && [ "$IS_URL" = 0 ]; then
       case "$RESOLVED_FILE" in
         *.light.svg) sibling="${RESOLVED_FILE%.light.svg}.dark.svg";;
         *.light.html) sibling="${RESOLVED_FILE%.light.html}.dark.html";;
@@ -142,7 +148,9 @@ while IFS= read -r entry; do
         *.html) sibling="${RESOLVED_FILE%.html}.dark.html";;
       esac
     fi
-    if [ -n "$sibling" ] && [ -f "$sibling" ]; then
+    if [ "$TARGET_IS_DARK" = 1 ]; then
+      :
+    elif [ -n "$sibling" ] && [ -f "$sibling" ]; then
       resolved_under_w "$sibling" >/dev/null 2>&1
       SIB_RC=$?
       if [ "$SIB_RC" = 2 ]; then
@@ -167,7 +175,9 @@ while IFS= read -r entry; do
   if [ "$IS_URL" = 1 ]; then
     URL="$target"
   else
-    URL="file://$RESOLVED_FILE"
+    # Percent-encode the validated filesystem path so literal % sequences and other URL characters
+    # cannot be reinterpreted by the browser as a different path.
+    URL=$(jq -rn --arg p "$RESOLVED_FILE" '"file://" + ($p | split("/") | map(@uri) | join("/"))') || fail "cannot build file URL for $name"
   fi
 
   CREATE=$(orca tab create --headless --worktree "$W" --url "$URL" --json 2>/dev/null) || fail "browser failed to open $URL"
