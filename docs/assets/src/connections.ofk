@@ -1,0 +1,16 @@
+%% ofk 1
+flowchart down
+title: How the parts connect
+
+"Linear ticket" [ellipse] -> "Orca bots"
+"Orca bots" -> "Worker in a separate worktree"
+"Worker in a separate worktree" -> "Pull request"
+"Pull request" -> "Owner approves" [ellipse]
+
+animate build 8s loop {
+  step "Linear ticket"
+  step "Orca bots"
+  step "Worker in a separate worktree"
+  step "Pull request"
+  step "Owner approves"
+}
