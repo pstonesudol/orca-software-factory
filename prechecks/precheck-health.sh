@@ -31,7 +31,7 @@ while IFS= read -r FACTORY_PROJECT; do
     GLHOST=$(repo_value '.host // "gitlab.com"'); GLPROJECT=$(repo_value '.project // empty')
     REPO="https://$GLHOST/$GLPROJECT"; TOOL=glab; CRN=mr
   else
-    REPO=$(repo_value '.github // empty'); TOOL=gh; CRN=pr
+    REPO=$(repo_value '.github // empty'); TOOL='gh'; CRN='pr'
   fi
   [ -n "$REPO" ] || err "missing github for $FACTORY_PROJECT"
   RAW=$(cr_list "$REPO" number --state open 2>"$ERRF"); RC=$?
