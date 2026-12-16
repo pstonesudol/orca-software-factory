@@ -110,6 +110,14 @@ wait_for "grep -q 'FAILED: scorer exited 137 for PR 5' '$SF/logs/factory.jsonl'"
 sleep 0.5
 ok "a killed scorer logs exactly one FAILED line with exit code 137 and finish still succeeds" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ \"\$(grep -c 'FAILED: scorer exited 137 for PR 5' '$SF/logs/factory.jsonl')\" = 1 ] && ! grep -qE '^gh (pr (edit|comment|create|merge)|label )' '$STUB_LOG'"
 
+mkdir -p "$SF/state/locks/score-test-app-5"
+echo "{\"owner\":\"other\",\"since\":\"$(date -u +%FT%TZ)\"}" > "$SF/state/locks/score-test-app-5/owner.json"
+run_finish SCORE_STUB_RC=3; rc=$?
+wait_for "grep -q 'FAILED: scorer exited 3 for PR 5' '$SF/logs/factory.jsonl'"; w=$?
+sleep 0.5
+ok "a failed scorer leaves a lock held by a different still-running scorer untouched" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ -d '$SF/state/locks/score-test-app-5' ] && [ \"\$(jq -r .owner '$SF/state/locks/score-test-app-5/owner.json')\" = other ]"
+rm -rf "$SF/state/locks/score-test-app-5"
+
 echo "--- real scorer through finish: per-rubric duplicate guard, held lock, SIGTERM"
 cp "$T/real-score-pr.sh" "$SF/bin/score-pr.sh"; chmod +x "$SF/bin/score-pr.sh"
 set_policy '.scoring={enabled:true,repositories:["Test App"],families:{alpha:["alpha-"],beta:["beta-"]},judgeFor:{alpha:"vendor/beta-2"}} | .models["spec-validator"]=["vendor/beta-2"]'

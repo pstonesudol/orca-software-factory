@@ -13,14 +13,17 @@ if jq -e '.scoring.enabled==true' "$POL" >/dev/null 2>&1 \
   # plain nohup is the fallback where setsid is unavailable. The wrapper stays alive to log failures, including SIGKILL
   # (exit 137). SIGTERM/SIGINT (143/130) are already logged as STOPPED by score-pr.sh, so skip a second line for them.
   # On an unexpected exit the scorer's EXIT trap did not run, so release its lock here; safe because the child has exited.
+  # A unique owner token identifies this run, so the release only removes the lock if owner.json still names this run.
   score_bg() {
-    local rc=0
+    local rc=0 token
+    token="score-pr-$$-$(date -u +%s)-${RANDOM:-0}"
+    export SCORE_LOCK_TOKEN="$token"
     "$SF/bin/score-pr.sh" "$PR" || rc=$?
     case "$rc" in
       0|130|143) ;;
       *)
         log "$K" score "FAILED: scorer exited $rc for PR $PR"
-        "$SF/bin/lock.sh" release "score-$PROJECT_SLUG-$PR"
+        "$SF/bin/lock.sh" release "score-$PROJECT_SLUG-$PR" "$token"
         ;;
     esac
   }

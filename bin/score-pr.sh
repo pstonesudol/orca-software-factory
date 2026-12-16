@@ -43,9 +43,10 @@ orr() { case "$1 $2" in "linear issue") orca "$@";; *) echo "score-pr: blocked o
 D=$(mktemp -d "$TMP/score-$PR.XXXXXX") || die "no temp dir"
 MAXDIFF=70000; MAXC=6000
 LOCKED=0; K=""
+LOCK_NAME="score-$PROJECT_SLUG-$PR"; LOCK_OWNER="${SCORE_LOCK_TOKEN:-score-pr-$$}"
 cleanup() {
   local rc=$?
-  [ "$LOCKED" = 1 ] && "$SF/bin/lock.sh" release "score-$PROJECT_SLUG-$PR"
+  [ "$LOCKED" = 1 ] && "$SF/bin/lock.sh" release "$LOCK_NAME" "$LOCK_OWNER"
   [ -n "${D:-}" ] && rm -rf "$D"
   exit "$rc"
 }
@@ -60,7 +61,7 @@ K=$(echo "$META" | jq -r '.headBranch' | sed -n 's#^factory/\(.*\)$#\1#p'); [ -n
 # Atomic duplicate guard: the lock covers the check and the whole run, so overlapping finish.sh launches
 # produce one scorer. Each rubric is checked against scores.jsonl inside the rubric loop below, so a
 # completed rubric stays deduplicated without blocking a later run from filling in a missing rubric.
-"$SF/bin/lock.sh" acquire "score-$PROJECT_SLUG-$PR" score-pr 120 \
+"$SF/bin/lock.sh" acquire "$LOCK_NAME" "$LOCK_OWNER" 120 \
   || { echo "score-pr: another scorer holds the lock for PR $PR; skipping"; exit 0; }
 LOCKED=1
 HEAD=$(echo "$META" | jq -r .headSha)
