@@ -159,6 +159,19 @@ ok "the theme rule is applied with eval then reload" "grep -q \"orca eval --expr
 ok "the theme rule is re-applied after reload so DOM-only changes survive" "[ \$(grep -c \"orca eval --expression document.documentElement.classList.add('dark')\" '$STUB_LOG') = 2 ] && awk '/orca reload/{r=NR} /orca eval --expression/{e=NR} END{exit !(r>0 && e>r)}' '$STUB_LOG'"
 ok "the theme dark link is pinned to the new assets commit" "grep -qF 'https://github.com/acme/test-app/blob/$C3/ENG-1/$HEAD7/page-dark.png?raw=true' \"\$STUB_PR_BODY\""
 
+echo "--- a persistent theme rule is not run a second time after reload"
+cat > "$MANIFEST" <<'EOF'
+{"theme":"localStorage.setItem('theme','dark')","themePersists":true,"targets":[
+  {"name":"persisted","target":"docs/assets/page.html","variant":"dark"}
+]}
+EOF
+: > "$STUB_PR_BODY"; : > "$STUB_LOG"
+rc=0; "$B/pr.sh" ENG-1 "feat: persisted theme dark (ENG-1)" "$T/body2" > "$T/log/pr3b.out" 2>&1 || rc=$?
+C3B=$(asset_commit)
+ok "a persistent theme rule still produces a dark screenshot" "[ $rc = 0 ] && asset_files | grep -qx 'ENG-1/$HEAD7/persisted-dark.png'"
+ok "a persistent theme rule is applied only once, before the reload" "[ \$(grep -c \"orca eval --expression localStorage.setItem('theme','dark')\" '$STUB_LOG') = 1 ] && awk '/orca eval --expression/{e=NR} /orca reload/{r=NR} END{exit !(e>0 && r>0 && e<r)}' '$STUB_LOG'"
+ok "the persistent theme dark link is pinned to the new assets commit" "grep -qF 'https://github.com/acme/test-app/blob/$C3B/ENG-1/$HEAD7/persisted-dark.png?raw=true' \"\$STUB_PR_BODY\""
+
 echo "--- switch off keeps the PR body byte-identical"
 update "$P" '.prScreenshots="off"'
 printf 'Summary\n\nAuthored by AI\n' > "$T/body-off"
