@@ -169,6 +169,7 @@ case "$*" in
   "api -H"*"compare/"*)
     if [[ "$*" == *"compare/${STUB_OLD_MB:-oldmb}...${STUB_NEW_MB:-newmb}"* ]]; then
       [ "${STUB_BASE_DIFF_FAIL:-0}" = 1 ] && exit 1
+      [ "${STUB_BASE_DIFF_REFUSED:-0}" = 1 ] && exit 2 # bin/forge-gitlab.sh's FG_COMPARE_DIFF_REFUSED
       case "${STUB_BASE_DIFF:-}" in
         insert-before) gh_base_insert_before; exit 0;;
         append-end) gh_base_append_end; exit 0;;
@@ -358,6 +359,18 @@ export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=shift-b STUB_COMPARE_OLD=shift-a STUB_BASE_FILES_FAIL=1 run)
 ok "case K: base changed-file list API error keeps approval, exit 6, no merge" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q 'approval voided' '$T/out' && jq -e '.stage!=\"awaiting-approval\"' '$ST' >/dev/null && grep -q 'could not read the compare diff' '$T/out'"
+# Case O: a permanent forge refusal (on GitLab, an unrelated collapsed/too-large/binary file, or a compare timeout) on
+# the base-window's own old_mb...new_mb comparison will never read differently later: it voids the approval (exit 5),
+# the same as a permanent refusal on the new head's own compare, instead of retrying forever (exit 6) like a real API error.
+park shift-a
+export STUB_APPROVED=1
+echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=shift-b STUB_COMPARE_OLD=shift-a STUB_BASE_FILES=f.py STUB_BASE_DIFF_REFUSED=1 run)
+ok "case O: permanent refusal of the base-window comparison voids approval, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+park shift-a
+export STUB_APPROVED=1
+rc=$(STUB_DIFF=changed STUB_COMPARE=shift-a STUB_COMPARE_NEW=shift-b STUB_UPDATE_HEAD=def456 STUB_BASE_FILES=f.py STUB_BASE_DIFF_REFUSED=1 run)
+ok "case O: permanent refusal of the base-window comparison during review carry-over does not retry forever (exit 2, no merge, no wrongly-kept review)" "[ $rc = 2 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'api error' '$T/out' && grep -q 'no factory review comment' '$T/out'"
 # Case L: the owner-approved head itself is unreachable (force-push or rebase) on the approval re-check: that can never be
 # read, so it must void the approval (exit 5) and ask again, the same as the review path's case D, not retry forever.
 park shift-a

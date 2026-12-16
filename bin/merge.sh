@@ -111,7 +111,7 @@ diff_sha_checked() {
 base_only_carry_ok() {
   local old_head=$1 new_head=$2
   local old_diff="$TMP/cmp-old-$$.diff" new_diff="$TMP/cmp-new-$$.diff" base_files="$TMP/cmp-base-$$.txt" base_diff="$TMP/cmp-base-$$.diff"
-  local old_pid old_shape old_hunks new_hunks old_mb new_mb new_rc hprc
+  local old_pid old_shape old_hunks new_hunks old_mb new_mb new_rc hprc base_diff_rc
   PATCH_ID=""; PATCH_SHAPE=""
   [ -n "$old_head" ] && [ -n "$new_head" ] || return 1
   gh_try cr_compare_diff "$R" "$BASE_BRANCH" "$old_head" || return 4
@@ -144,10 +144,17 @@ base_only_carry_ok() {
     return 0
   fi
   # The base branch moved: its own changed files and its own edit positions must explain every file whose hunk positions
-  # shifted. A base_diff fetch or parse failure is unknown (return 3, retry), never a match.
+  # shifted. A transient base_diff fetch or parse failure is unknown (return 3, retry); a permanent forge refusal on
+  # the base-window comparison itself (an unrelated collapsed, too-large or binary file in that range, or a compare
+  # timeout) will never read differently later, so it voids the carry-over now (return 1), the same as a permanent
+  # refusal on the new head above, instead of retrying forever on a result that cannot change.
   gh_try cr_compare_files "$R" "$old_mb" "$new_mb" || return 3
   cp "$GH_TRY_FILE" "$base_files" || return 3
-  gh_try cr_compare_diff "$R" "$old_mb" "$new_mb" || return 3
+  gh_try cr_compare_diff "$R" "$old_mb" "$new_mb"; base_diff_rc=$?
+  if [ $base_diff_rc -ne 0 ]; then
+    [ $base_diff_rc -eq "$FG_COMPARE_DIFF_REFUSED" ] && return 1
+    return 3
+  fi
   cp "$GH_TRY_FILE" "$base_diff" || return 3
   hunk_positions_ok "$old_diff" "$new_diff" "$base_files" "$base_diff"; hprc=$?
   case $hprc in
