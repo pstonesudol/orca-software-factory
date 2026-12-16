@@ -1,0 +1,8 @@
+#!/bin/bash
+# Shim for glab: finds the real binary outside this folder and runs it through nodash.sh (no em dashes in posted text).
+SHIM="$(cd "$(dirname "$0")" && pwd)"; REAL=""
+# "-ef", not "=": see shim/orca for why a literal string compare can miss this shim's own folder (a doubled slash
+# from the factory install path) and recurse into itself forever.
+IFS=: read -ra P <<< "$PATH"; for d in "${P[@]}"; do [ "$d" -ef "$SHIM" ] && continue; [ -x "$d/glab" ] && { REAL="$d/glab"; break; }; done
+[ -n "$REAL" ] || { echo "real glab not found" >&2; exit 127; }
+REALNAME=glab exec "$HOME/.orca/software-factory/bin/nodash.sh" "$REAL" "$@"

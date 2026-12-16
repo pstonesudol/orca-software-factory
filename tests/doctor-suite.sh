@@ -15,9 +15,9 @@ cat > "$T/stub/gh" <<'EOF'
 echo "gh $*" >> "$STUB_LOG"
 case "$1 $2" in
   "auth status") [ "$STUB_NOAUTH" = 1 ] && exit 1; echo "Logged in"; exit 0;;
-  "repo view") echo '{"defaultBranchRef":{"name":"main"},"viewerPermission":"'"${STUB_PERM:-WRITE}"'"}'; exit 0;;
-  "pr list") echo 7; exit 0;;
-  "pr checks") printf '%s\n' ${STUB_CHECKS:-build test optional-lint}; exit 0;;
+  "repo view") echo '{"defaultBranch":"main","permission":"'"$(printf '%s' "${STUB_PERM:-WRITE}" | tr 'A-Z' 'a-z')"'"}'; exit 0;;
+  "pr list") echo '[{"number":7}]'; exit 0;;
+  "pr view") first=1; printf '['; for c in ${STUB_CHECKS:-build test optional-lint}; do [ $first = 1 ] || printf ','; first=0; printf '{"name":"%s","state":"pass"}' "$c"; done; printf ']\n'; exit 0;;
 esac
 echo "UNEXPECTED gh $*" >> "$STUB_LOG.bad"; exit 99
 EOF
@@ -117,6 +117,72 @@ for expr in 'checksRe="["' 'requiredCheckCount=0' 'mergeMode="bad"' 'testCommand
   "$V" "$T/invalid" >"$T/log/validation"; rc=$?
   ok "rejects invalid second repo ${expr%%=*}" "[ $rc = 1 ] && grep -q '^FAIL' '$T/log/validation'"
 done
+
+echo "--- item 4 (round 8): a GitLab repository's CI switched off, and a pipeline failed for being not verified, are doctor.sh warnings"
+cat > "$T/stub/glab" <<'EOF'
+#!/bin/bash
+echo "glab $*" >> "$STUB_LOG"
+case "$*" in
+  "auth status --hostname gitlab.example.com") exit 0;;
+  "api projects/acme%2Fgl-app --hostname gitlab.example.com")
+    echo '{"default_branch":"main","permissions":{"project_access":{"access_level":40},"group_access":null},"builds_access_level":"'"${STUB_GL_BUILDS:-disabled}"'"}'; exit 0;;
+  "api projects/acme%2Fgl-app/pipelines?per_page=1&order_by=id&sort=desc --hostname gitlab.example.com")
+    [ "$STUB_GL_PIPELINES_403" = 1 ] && { echo '{"message":"403 Forbidden"}'; echo "glab: 403 Forbidden (HTTP 403)" >&2; exit 1; }
+    echo "${STUB_GL_PIPELINE_JSON:-[]}"; exit 0;;
+esac
+case "$*" in *merge_requests*) exit 0;; esac
+METHOD=""; INPUTFILE=""; prevarg=""
+for a in "$@"; do
+  case "$prevarg" in -X) METHOD="$a";; --input) INPUTFILE="$a";; esac
+  prevarg="$a"
+done
+if [ "$1" = api ] && [ "$2" = graphql ] && [ "$METHOD" = POST ]; then
+  REASON="$STUB_GL_FAILURE_REASON"
+  echo '{"data":{"project":{"pipeline":{"failureReason":'"$([ -n "$REASON" ] && echo "\"$REASON\"" || echo null)"'}}}}'; exit 0
+fi
+echo "UNEXPECTED glab $*" >> "$STUB_LOG.bad"; exit 99
+EOF
+chmod +x "$T/stub/glab"
+env PROJECT_NAME="GL App" GITHUB_REPO=acme/gl-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^build$' "$D/setup/init.sh" add-repo >/dev/null
+jq '.repositories["GL App"] |= (del(.github) + {forge:"gitlab",host:"gitlab.example.com",project:"acme/gl-app"})' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(STUB_GL_BUILDS=disabled doc)
+ok "CI switched off (builds_access_level disabled) is a WARN naming it" "grep -q 'WARN  CI is switched off in this project' '$T/log/doc.out'"
+rc=$(STUB_GL_BUILDS=enabled doc)
+ok "CI enabled: no such warning" "! grep -q 'WARN  CI is switched off' '$T/log/doc.out'"
+rc=$(STUB_GL_BUILDS=enabled STUB_GL_PIPELINE_JSON='[{"iid":1,"status":"failed"}]' STUB_GL_FAILURE_REASON="The pipeline failed due to the user not being verified." doc)
+ok "the newest pipeline failed because the account is not verified: a FAIL, exit 1, with the owner-verification hint" "[ $rc = 1 ] && grep -q 'FAIL  the newest pipeline failed because the GitLab account is not verified' '$T/log/doc.out' && grep -q 'verify the account' '$T/log/doc.out'"
+rc=$(STUB_GL_BUILDS=enabled STUB_GL_PIPELINE_JSON='[{"iid":1,"status":"success"}]' doc)
+ok "a healthy newest pipeline: no not-verified warning or failure" "! grep -q 'not verified' '$T/log/doc.out'"
+
+echo "--- item 3 (round 9): cr_repo_info never fails a whole doctor run when the pipelines read itself 403s (CI on, but the token cannot see pipelines)"
+rc=$(STUB_GL_BUILDS=enabled STUB_GL_PIPELINES_403=1 doc)
+ok "a 403 on /pipelines (CI on) does not fail doctor.sh outright: defaultBranch and permission still come back" "grep -q 'PASS  glab can see' '$T/log/doc.out' && grep -q 'PASS  your glab account can push' '$T/log/doc.out'"
+ok "neither the CI-off warning nor the not-verified failure appears when the pipelines read itself failed (no data to warn from, never guessed)" "! grep -q 'CI is switched off' '$T/log/doc.out' && ! grep -q 'not verified' '$T/log/doc.out'"
+jq 'del(.repositories["GL App"])' "$P" > "$T/pol" && mv "$T/pol" "$P"
+
+echo "--- doctor stages line"
+stage_line() { awk -v p="== Project: $1" '$0==p{f=1;next} f&&/^      stages: /{print;exit}' "$T/log/doc.out"; }
+rc=$(doc)
+ok "doctor prints the stages line for every project" "[ \$(grep -c '^      stages: triage \\(on\\|off\\), spec \\(on\\|off\\)\$' '$T/log/doc.out') = 2 ]"
+ok "doctor shows both stages on when nothing is skipped" "[ \"\$(stage_line 'Test App')\" = '      stages: triage on, spec on' ] && [ \"\$(stage_line 'Second App')\" = '      stages: triage on, spec on' ]"
+env PROJECT_NAME="Third App" GITHUB_REPO=acme/third TEAM=OPS LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^build' PROJECT_SLUG=third-app "$D/setup/init.sh" add-repo >/dev/null
+cp "$P" "$T/policy.before-stages"
+jq '.stages.skip=["triage"] | .repositories["Test App"].stages.skip=["spec"] | .repositories["Third App"].stages={"skip":[]}' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows the project override for Test App (triage on, spec off)" "[ \"\$(stage_line 'Test App')\" = '      stages: triage on, spec off' ]"
+ok "doctor shows the global fallback for Second App (triage off, spec on)" "[ \"\$(stage_line 'Second App')\" = '      stages: triage off, spec on' ]"
+ok "doctor shows an empty project override for Third App (both on)" "[ \"\$(stage_line 'Third App')\" = '      stages: triage on, spec on' ]"
+for p in 'Test App' 'Second App' 'Third App'; do
+  line=$(stage_line "$p")
+  tri=$(printf '%s\n' "$line" | sed -nE 's/^ *stages: triage (on|off), spec (on|off)$/\1/p')
+  spc=$(printf '%s\n' "$line" | sed -nE 's/^ *stages: triage (on|off), spec (on|off)$/\2/p')
+  fl=$(SFT="$SFT" FACTORY_PROJECT="$p" bash -c '. "$SFT/bin/lib.sh"; skip_list')
+  exp_tri=on; printf '%s\n' "$fl" | grep -qx triage && exp_tri=off
+  exp_spc=on; printf '%s\n' "$fl" | grep -qx spec && exp_spc=off
+  ok "doctor and the factory agree for $p (triage $exp_tri, spec $exp_spc)" "[ \"\$tri\" = '$exp_tri' ] && [ \"\$spc\" = '$exp_spc' ]"
+done
+cp "$T/policy.before-stages" "$P"
+
 echo "--- README label glossary"
 POL_LABELS=$(jq -r '[
   ((.linear.requiredLabels // [])[]),
