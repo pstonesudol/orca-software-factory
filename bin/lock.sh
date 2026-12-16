@@ -1,6 +1,6 @@
 #!/bin/bash
 # lock.sh acquire NAME OWNER [MAX_AGE_MIN]   exit 0 if acquired, 1 if held by someone else
-# lock.sh release NAME
+# lock.sh release NAME [OWNER]   with OWNER, only release when owner.json still names OWNER
 # lock.sh show NAME [MAX_AGE_MIN]   print owner, exit 0 if held and not stale, 1 otherwise
 # lock.sh with NAME MAX_WAIT_MIN -- COMMAND...   run COMMAND while holding the lock (waits up to MAX_WAIT_MIN)
 # Locks are directories under state/locks; a lock older than MAX_AGE_MIN (default 90) is stale and is taken over.
@@ -55,9 +55,16 @@ show() { # NAME MAX_AGE_MIN  print owner, exit 0 if held and not stale
   ownerless_within_grace "$d" || return 1
   echo "unknown"; return 0
 }
+release() { # NAME [OWNER]
+  [ -d "$LOCK_DIR" ] || return 0
+  if [ -n "${2:-}" ]; then
+    [ "$(jq -r .owner "$LOCK_DIR/owner.json" 2>/dev/null)" = "$2" ] || return 1
+  fi
+  rm -rf "$LOCK_DIR"
+}
 case $1 in
  acquire) acquire "$2" "$3" "$4";;
- release) rm -rf "$LOCK_DIR";;
+ release) release "$2" "${3:-}";;
  show) show "$2" "$3";;
  with) NAME=$2; WAIT=$3; shift 4
    end=$(( $(now_epoch) + WAIT*60 ))
