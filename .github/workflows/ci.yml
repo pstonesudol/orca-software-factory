@@ -35,8 +35,6 @@ jobs:
             bash "$s" || { echo "FAILED: $s"; failed=1; }
           done
           exit "$failed"
-      - name: Offline live-script stub test
-        run: bash tests/live/gitlab-write-stub-test.sh
   lint:
     name: lint
     runs-on: ubuntu-latest

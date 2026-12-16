@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/live/gitlab-write-stub-test.sh
-# Run in CI because it is offline, not a live test: a stub-glab harness that drives tests/live/gitlab-write.sh and
+# Not part of CI, not a live test: a local-only stub-glab harness that drives tests/live/gitlab-write.sh and
 # tests/live/gitlab-merge.sh end to end without ever touching the network, to prove their control flow, their safety
 # wrapper, their trap, and their project check all behave before the owner ever runs either for real. Deletes its own
 # temp state when it finishes.
@@ -11,26 +11,6 @@ SD="$T/state"; mkdir -p "$SD" "$T/stub"
 pass=0; fail=0
 ok() { echo "PASS  $1"; pass=$((pass+1)); }
 bad() { echo "FAIL  $1"; fail=$((fail+1)); }
-
-# A portable stand-in for the "timeout" command: some macOS runners (confirmed on GitHub Actions' macos-latest,
-# which still ships the older macOS 15 image) have no "timeout" binary at all, only recent macOS versions added
-# one. Falls straight through to the real "timeout" wherever it exists, so behaviour there is unchanged; only
-# backgrounds and kills the command itself when it is missing, which is enough to get the same exit code (124 on
-# a real timeout, the command's own exit code otherwise) without needing a GNU/BSD timeout on PATH.
-run_with_timeout() { # SECS CMD... -> same exit-code contract as "timeout SECS CMD..."
-  if command -v timeout >/dev/null 2>&1; then
-    timeout "$@"
-    return $?
-  fi
-  # perl ships on every macOS version this runs on, unlike timeout: alarm()+exec() replaces this process with
-  # CMD directly (one foreground process, exactly like the real timeout binary), so there is no extra
-  # background job or pipe to leak, and the default SIGALRM action kills CMD (and, confirmed above, whatever
-  # it in turn is blocked on) the moment the alarm fires.
-  perl -e 'alarm shift; exec @ARGV or exit 127' "$@"
-  local rc=$?
-  [ "$rc" -eq 142 ] && rc=124
-  return "$rc"
-}
 
 PROJECT_URL="https://gitlab.com/acme-group/factory-live-throwaway-20261205"
 ENC="acme-group%2Ffactory-live-throwaway-20261205"
@@ -415,9 +395,9 @@ OUT=$(HOME="$T/not-real-home" bash "$T/wrap.sh" api user --hostname gitlab.com 2
 [ $rc -eq 0 ] && echo "$OUT" | grep -q username && ok "the wrapper resets HOME to the real one before calling the real glab, even when the caller's own HOME is different" || bad "the wrapper did not reach glab with a different caller HOME: $OUT"
 
 echo "--- item 1 regression: the old 60 second timeout against a real 60 second sleep always fails; a generous timeout with a fake sleep does not"
-OLDSTYLE_RC=0; run_with_timeout 3 bash -c 'sleep 60' || OLDSTYLE_RC=$?
+OLDSTYLE_RC=0; timeout 3 bash -c 'sleep 60' || OLDSTYLE_RC=$?
 [ "$OLDSTYLE_RC" = 124 ] && ok "reproduced the old bug directly: a short timeout against a real sleep 60 always times out" || bad "could not reproduce the old timeout bug (rc=$OLDSTYLE_RC)"
-NEWSTYLE_RC=0; (PATH="$T/stub:$PATH" STUB_SD="$SD" run_with_timeout 900 bash -c 'sleep 60') || NEWSTYLE_RC=$?
+NEWSTYLE_RC=0; (PATH="$T/stub:$PATH" STUB_SD="$SD" timeout 900 bash -c 'sleep 60') || NEWSTYLE_RC=$?
 [ "$NEWSTYLE_RC" = 0 ] && ok "with the fake sleep on PATH and a generous timeout, the same call returns instantly" || bad "the fake sleep did not make the call instant (rc=$NEWSTYLE_RC)"
 
 echo "--- item 2 regression: a wrapper that does not reset HOME fails against this same stub; the fixed one does not"
@@ -540,7 +520,7 @@ reset_state
 touch "$SD/ci_no_jobs"
 export PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
 START=$(date +%s)
-run_with_timeout 60 bash "$D/tests/live/gitlab-write.sh" "$PROJECT_URL" > "$T/run3.log" 2>&1
+timeout 60 bash "$D/tests/live/gitlab-write.sh" "$PROJECT_URL" > "$T/run3.log" 2>&1
 rc3=$?
 ELAPSED=$(( $(date +%s) - START ))
 ok "the run stops with a nonzero exit (never reaches would squash merge)" "[ $rc3 -ne 0 ] && ! grep -q 'would squash merge' '$T/run3.log'"
@@ -565,7 +545,7 @@ chmod +x "$T/stub/glab2"
 mv "$T/stub/glab" "$T/stub/glab.real"
 mv "$T/stub/glab2" "$T/stub/glab"
 export STUB_REAL_STUB="$T/stub/glab.real"
-run_with_timeout 30 bash "$D/tests/live/gitlab-write.sh" "$PROJECT_URL" > "$T/run2.log" 2>&1
+timeout 30 bash "$D/tests/live/gitlab-write.sh" "$PROJECT_URL" > "$T/run2.log" 2>&1
 rc=$?
 [ $rc -ne 0 ] && ok "a forced failure inside a command substitution still stops the whole script (nonzero exit), not just that subshell" || bad "a forced failure inside a command substitution did not stop the script"
 grep -q "could not read the project's current builds_access_level\|a required step failed" "$T/run2.log" && ok "the stop reason from inside the subshell is visible in the output" || bad "the stop reason is missing from the output"

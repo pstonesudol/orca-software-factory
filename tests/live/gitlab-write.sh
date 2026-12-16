@@ -18,25 +18,6 @@
 # The project name itself is not a secret (the owner's own choice of name), safe to hardcode; the real account name
 # that goes in front of it is only ever supplied at the command line, never written into this file.
 set -u
-# A portable stand-in for the "timeout" command: some macOS runners (confirmed on GitHub Actions' macos-latest,
-# which still ships the older macOS 15 image) have no "timeout" binary at all, only recent macOS versions added
-# one. Falls straight through to the real "timeout" wherever it exists, so behaviour there is unchanged; only
-# backgrounds and kills the command itself when it is missing, which is enough to get the same exit code (124 on
-# a real timeout, the command's own exit code otherwise) without needing a GNU/BSD timeout on PATH.
-run_with_timeout() { # SECS CMD... -> same exit-code contract as "timeout SECS CMD..."
-  if command -v timeout >/dev/null 2>&1; then
-    timeout "$@"
-    return $?
-  fi
-  # perl ships on every macOS version this runs on, unlike timeout: alarm()+exec() replaces this process with
-  # CMD directly (one foreground process, exactly like the real timeout binary), so there is no extra
-  # background job or pipe to leak, and the default SIGALRM action kills CMD (and, confirmed above, whatever
-  # it in turn is blocked on) the moment the alarm fires.
-  perl -e 'alarm shift; exec @ARGV or exit 127' "$@"
-  local rc=$?
-  [ "$rc" -eq 142 ] && rc=124
-  return "$rc"
-}
 # --resume, before PROJECT_URL or after it: continues the one open factory-write-test merge request this script
 # already created on an earlier run (branches and all), instead of opening a second one. Only one test merge request
 # is ever allowed to exist at a time; --resume is how a fix gets re-tested without that limit ever being hit twice.
@@ -688,7 +669,7 @@ echo '{"issue":"FWT-1","stage":"review","reviewApproved":false}' > "$SF/state/cl
 # real failure of this step, but it has to be generous enough that neither of those ordinary waits ever trips it by
 # itself. On the stub this step runs against, a fake "sleep" the stub test harness puts on PATH (not this script,
 # which must behave correctly live too) makes those waits instant, so this almost never actually waits that long.
-RUN_MERGE() { run_with_timeout 900 env HOME="$TMPFACTORY" PATH="$GUARD_DIR:$TMPFACTORY/stub-bin:$PATH" DRY_MERGE=1 FACTORY_PROJECT="Factory Write Test" "$SF/bin/merge.sh" FWT-1 "$MRNUM" "Factory write test (#$MRNUM)" 2>&1; }
+RUN_MERGE() { timeout 900 env HOME="$TMPFACTORY" PATH="$GUARD_DIR:$TMPFACTORY/stub-bin:$PATH" DRY_MERGE=1 FACTORY_PROJECT="Factory Write Test" "$SF/bin/merge.sh" FWT-1 "$MRNUM" "Factory write test (#$MRNUM)" 2>&1; }
 
 step "12a. without a review comment, merge.sh must refuse (the claim's reviewApproved is set true first, so this is really the missing review comment, not that flag)"
 set_review_approved true
