@@ -47,5 +47,7 @@ jobs:
         run: bash tests/review-suite.sh
       - name: Skip suite
         run: bash tests/skip-suite.sh
+      - name: PR screenshots suite
+        run: bash tests/pr-shots-suite.sh
       - name: PR checks suite
         run: bash tests/pr-checks-suite.sh

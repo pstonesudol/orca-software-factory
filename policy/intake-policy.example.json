@@ -2,6 +2,7 @@
   "version": 1,
   "enabled": false,
   "mode": "hybrid",
+  "prScreenshots": "off",
   "stages": {
     "skip": []
   },

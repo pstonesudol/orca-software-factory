@@ -17,6 +17,7 @@ hint() { echo "      -> $1"; }
 # ---- read-only allow-lists: the only gh and orca calls this script can make. GitHub goes through bin/forge.sh's cr_*
 # functions (read only: view, list, checks, repo info, auth check), which only forge-github.sh may turn into a gh call.
 # FORGE_READONLY=1 also makes every forge write function refuse, in case a future edit calls one of them by mistake.
+# shellcheck disable=SC2034  # read by bin/forge.sh, sourced below
 FORGE_READONLY=1
 [ -r "$SF/bin/forge.sh" ] && . "$SF/bin/forge.sh"
 ro_orca() { case "$1 $2" in "--version "*|"linear list-issues"|"linear team"|"repo list"|"bot list"|"automations list"|"worktree list") orca "$@";; *) echo "doctor: blocked orca call: $*" >&2; return 99;; esac; }
@@ -78,6 +79,8 @@ while IFS= read -r PROJ; do
   ' "$P" 2>/dev/null)
   stage_state() { printf '%s\n' "$SKIP" | grep -qx "$1" && echo off || echo on; }
   echo "      stages: triage $(stage_state triage), spec $(stage_state spec)"
+  SHOTS=$(jq -r --arg p "$PROJ" '. as $policy | .repositories[$p].prScreenshots // $policy.prScreenshots // "off"' "$P" 2>/dev/null)
+  echo "      prScreenshots: $SHOTS"
   field() { jq -r --arg p "$PROJ" ". as \$policy | .repositories[\$p] | $1" "$P"; }
   TEAM=$(field '.team // $policy.linear.teams[0]')
   CO=$(field '.path // empty'); BASE=$(field '.baseBranch // empty')
