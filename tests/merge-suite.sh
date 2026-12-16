@@ -41,7 +41,12 @@ EOS
 cat > "$T/stub/orca" <<'EOS'
 #!/bin/bash
 echo "orca $*" >> "$STUB_LOG"
-case "$1 $2" in "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","labels":[]}}}';; esac
+case "$1 $2" in
+  "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Test","state":{"name":"Done"},"labels":[],"description":"Test ticket"},"comments":[]}}';;
+  "orchestration worker-start") echo '{"result":{"dispatchId":"stub-dispatch-1"}}';;
+  "orchestration worker-read") echo '{"result":{"transcript":{"messages":[{"role":"assistant","blocks":[{"type":"text","text":"SCORE_JSON: {\"label\":\"good\",\"evidence\":\"diff --git a b shows a small change.\"}\nReasoning line."}]}]}}}';;
+  "orchestration worker-show") echo '{"result":{"state":"succeeded"}}';;
+esac
 exit 0
 EOS
 chmod +x "$T/stub/"*; export STUB_LOG="$T/calls"
@@ -81,10 +86,29 @@ score() { FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --dry --only scope
 jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{alpha:"vendor/beta-2"}} |
     .models["spec-validator"]=["vendor/beta-2"]' "$SF/intake-policy.json" > "$T/scoring"
 ok "scoring selects the configured cross-family judge" "score vendor/alpha-1 | grep -q 'judge=vendor/beta-2'"
+ok "the dry plan starts no worker" "score vendor/alpha-1 | grep -q 'no worker started'"
 jq '.models["spec-validator"]=[]' "$T/scoring" > "$T/p" && mv "$T/p" "$T/scoring"
 ok "scoring rejects an unlisted judge" "! score vendor/alpha-1 > '$T/out' 2>&1 && grep -q 'not in policy' '$T/out'"
 jq 'del(.scoring) | .models["spec-validator"]=["claude-agent/claude-sonnet-5"]' "$T/scoring" > "$T/p" && mv "$T/p" "$T/scoring"
 ok "legacy policy uses the default judge" "score deepseek-test | grep -q 'judge=claude-agent/claude-sonnet-5'"
+
+echo "--- real scoring: repository name, duplicate skip and lock"
+jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{alpha:"vendor/beta-2"}} |
+    .models["spec-validator"]=["vendor/beta-2"]' "$SF/intake-policy.json" > "$T/scoring"
+rm -f "$SF/logs/scores.jsonl"
+real_score() { FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only scope-adherence --builder-model vendor/alpha-1; }
+real_score > "$T/score-out" 2>&1; rc=$?
+ok "real scoring appends one score line naming the repository" "[ $rc = 0 ] && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 1 ] && jq -e '.repo==\"acme/test-app\" and .pr==5' '$SF/logs/scores.jsonl' >/dev/null"
+ok "the lock is released after a successful run" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
+real_score > "$T/score-out" 2>&1; rc=$?
+ok "a second run after one completes skips without a duplicate score" "[ $rc = 0 ] && grep -q 'already scored' '$T/score-out' && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 1 ]"
+rm -f "$SF/logs/scores.jsonl"
+mkdir -p "$SF/state/locks/score-test-app-5"
+echo "{\"owner\":\"other\",\"since\":\"$(date -u +%FT%TZ)\"}" > "$SF/state/locks/score-test-app-5/owner.json"
+real_score > "$T/score-out" 2>&1; rc=$?
+ok "a pre-created lock makes a concurrent run skip without writing" "[ $rc = 0 ] && grep -q 'holds the lock' '$T/score-out' && [ ! -s '$SF/logs/scores.jsonl' ]"
+ok "a skipped run leaves the other scorer's lock in place" "[ -d '$SF/state/locks/score-test-app-5' ]"
+rm -rf "$SF/state/locks/score-test-app-5"
 
 echo "--- item 1 (round 9): a transient CI-check-read failure (a real gh outage, not a GitLab pipeline-with-no-jobs) must not stop the sweep at once"
 echo "    on main, an unreadable check only waits for the next round; GitHub never took the round-8 'stop at once' path, and still must not"

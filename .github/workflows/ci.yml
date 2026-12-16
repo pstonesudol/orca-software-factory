@@ -35,6 +35,8 @@ jobs:
         run: bash tests/doctor-suite.sh
       - name: Merge suite
         run: bash tests/merge-suite.sh
+      - name: Finish suite
+        run: bash tests/finish-suite.sh
       - name: Two-repo suite
         run: bash tests/two-repo-suite.sh
       - name: Recover suite
