@@ -95,7 +95,7 @@ case "$*" in
     echo '{"default_branch":"main","permissions":{"project_access":{"access_level":'"${STUB_ACCESS_LEVEL:-40}"'},"group_access":null},"builds_access_level":"'"${STUB_PROJECT_BUILDS_ACCESS:-disabled}"'"}'; exit 0;;
   "api projects/acme%2Fstorefront/repository/compare?from=main&to=abc123 --hostname gitlab.example.com")
     [ "$STUB_COMPARE_FAIL" = 1 ] && { echo "stub compare failure" >&2; exit 1; }
-    echo '{"diffs":'"${STUB_COMPARE_DIFFS_JSON:-[]}"'}'; exit 0;;
+    echo '{"diffs":'"${STUB_COMPARE_DIFFS_JSON:-[]}"',"compare_timeout":'"${STUB_COMPARE_TIMEOUT:-false}"'}'; exit 0;;
   "api projects/acme%2Fstorefront/repository/merge_base?refs[]=main&refs[]=abc123 --hostname gitlab.example.com")
     [ "$STUB_MERGE_BASE_FAIL" = 1 ] && { echo "stub merge-base failure" >&2; exit 1; }
     if [ "$STUB_MERGE_BASE_EMPTY" = 1 ]; then echo '{}'; else echo '{"id":"'"${STUB_MERGE_BASE_SHA:-mbsha000}"'"}'; fi; exit 0;;
@@ -475,6 +475,20 @@ OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"n.txt","new_path":"n.txt","diff":"@
 ok "a new file's a_mode of 0 is never mistaken for a mode change" "! echo \"\$OUT\" | grep -q 'mode 1'"
 OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"o.txt","new_path":"o.txt","diff":"@@ -1 +0,0 @@\n-bye\n","new_file":false,"deleted_file":true,"a_mode":"100644","b_mode":"0"}]' run "cr_compare_diff $REPO main abc123")
 ok "a deleted file's b_mode of 0 is never mistaken for a mode change" "! echo \"\$OUT\" | grep -q 'mode 1'"
+
+echo "--- cr_compare_diff: collapsed/too_large/binary files (PR 19 discussion r4940999956: an incomplete comparison must never be fingerprinted as complete)"
+rc=0; STUB_COMPARE_DIFFS_JSON='[{"old_path":"other.txt","new_path":"other.txt","diff":"@@ -1 +1 @@\n-x\n+y\n","new_file":false,"deleted_file":false},{"old_path":"huge.bin","new_path":"huge.bin","diff":"","new_file":false,"deleted_file":false,"collapsed":true,"too_large":false}]' bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_compare_diff $REPO main abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "a collapsed file in the compare endpoint's own diffs array refuses rather than fingerprinting a reconstructed, incomplete entry" "[ $rc -ne 0 ]"
+ok "the reason names the collapsed/too-large/incomplete file" "grep -qi 'collapsed' '$T/err'"
+rc=0; STUB_COMPARE_DIFFS_JSON='[{"old_path":"huge.bin","new_path":"huge.bin","diff":"","new_file":false,"deleted_file":false,"collapsed":false,"too_large":true}]' bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_compare_diff $REPO main abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "a too_large file in the compare endpoint's own diffs array also refuses" "[ $rc -ne 0 ]"
+rc=0; STUB_COMPARE_DIFFS_JSON='[{"old_path":"pic.png","new_path":"pic.png","diff":"Binary files a/pic.png and b/pic.png differ","new_file":false,"deleted_file":false}]' bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_compare_diff $REPO main abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "a binary marker diff in the compare endpoint's own diffs array also refuses" "[ $rc -ne 0 ]"
+rc=0; STUB_COMPARE_TIMEOUT=true STUB_COMPARE_DIFFS_JSON='[{"old_path":"a.txt","new_path":"a.txt","diff":"@@ -1 +1 @@\n-x\n+y\n","new_file":false,"deleted_file":false}]' bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_compare_diff $REPO main abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "compare_timeout true (GitLab's own size-limit/timeout signal) also refuses, even with no file individually flagged" "[ $rc -ne 0 ]"
+ok "the reason mentions compare_timeout" "grep -qi 'compare_timeout' '$T/err'"
+OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"old-name.txt","new_path":"new-name.txt","diff":"","new_file":false,"deleted_file":false,"collapsed":false,"too_large":false}]' run "cr_compare_diff $REPO main abc123")
+ok "a pure rename with an empty diff (old_path != new_path) is still fine, not refused" "echo \"\$OUT\" | grep -qx -- 'diff --git a/old-name.txt b/new-name.txt'"
 
 rc=0; STUB_COMPARE_FAIL=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_compare_diff $REPO main abc123" >/dev/null 2>"$T/err" || rc=$?
 ok "a failed compare call propagates failure, not an empty success" "[ $rc -ne 0 ]"

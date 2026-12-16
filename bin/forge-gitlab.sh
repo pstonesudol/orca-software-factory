@@ -239,12 +239,12 @@ forge_gitlab_diff() { # REPO NUM -> raw unified diff
     # diff text when nothing inside the file itself changed). A new or deleted file's a_mode/b_mode reads "0" (not
     # absent), which made the mode-change check below refuse every merge request that only adds or only deletes a
     # file; mode is compared only for a file that is neither new nor deleted now.
-    if ! printf '%s' "$files" | jq -e '[.[] | select(
-        (.collapsed==true) or (.too_large==true) or
-        (((.new_file//false)|not) and ((.deleted_file//false)|not) and ((.a_mode//"")!=(.b_mode//""))) or
-        ((.diff//"")|test("^Binary files")) or
-        (((.diff//"")=="") and ((.old_path//"x")==(.new_path//"y")))
-      )] | length == 0' >/dev/null 2>&1; then
+    local mode_changed flagged_path
+    mode_changed=$(printf '%s' "$files" | jq '[.[] | select(
+        ((.new_file//false)|not) and ((.deleted_file//false)|not) and ((.a_mode//"")!=(.b_mode//""))
+      )] | length')
+    flagged_path=$(_gl_diffs_unsafe "$files")
+    if [ -n "$flagged_path" ] || [ "$mode_changed" != 0 ]; then
       echo "forge-gitlab: cannot build a complete diff for merge request $2 on this GitLab version (raw_diffs is missing, 404, and a file is collapsed, too large, binary, a mode change, or has an empty diff without being a pure rename, none of which /diffs represents completely)" >&2
       return 1
     fi
@@ -279,6 +279,26 @@ forge_gitlab_diff() { # REPO NUM -> raw unified diff
   printf '%s\n' "$out"
 }
 
+# _gl_diffs_unsafe DIFFS_JSON -> nothing on stdout and exit 1 when every entry is a usable, complete fingerprint; the
+# first flagged file's path on stdout and exit 0 when GitLab marked an entry collapsed or too_large, its diff text is a
+# binary marker, or its diff is empty without the entry being a pure rename (old_path==new_path). Shared by
+# forge_gitlab_diff's own /diffs fallback (below) and forge_gitlab_compare_diff's repository/compare reconstruction:
+# GitLab's own Repositories API docs (the "Compare branches, tags, or commits" endpoint, confirmed against the live
+# GitLab 19.7 reference) list collapsed and too_large on diffs[] there with the exact same meaning and shape as on
+# merge_requests/:iid/diffs, so the same rejection logic applies unchanged to either endpoint's diffs array; a caller
+# must treat exit 0 here as "refuse this comparison", never reconstruct the flagged entry anyway.
+_gl_diffs_unsafe() {
+  local first
+  first=$(printf '%s' "$1" | jq -r '
+    [.[] | select(
+        (.collapsed==true) or (.too_large==true) or
+        ((.diff//"")|test("^Binary files")) or
+        (((.diff//"")=="") and ((.old_path//"x")==(.new_path//"y")))
+      ) | (.new_path // .old_path)] | .[0] // empty')
+  [ -n "$first" ] || return 1
+  printf '%s\n' "$first"
+  return 0
+}
 # _gl_compare FROM TO -> the raw GET projects/:id/repository/compare response on stdout, on exit 0; glab's own combined
 # stdout and stderr on any nonzero exit (the same contract as _gl_get). straight is left at its default (false), the same
 # merge-base-relative semantics as GitHub's own three-dot compare (GitLab docs: "straight" false uses "from...to").
@@ -303,13 +323,35 @@ _gl_compare() {
 # comparison where the mode never changed at all, letting an already-approved review or owner approval carry over to
 # an unreviewed mode change (confirmed live: git patch-id --verbatim differs once these two lines are present, even
 # when the file's own content hunks are unchanged).
+#
+# PR 19 discussion r4940999956: a file GitLab marks collapsed or too_large on this endpoint, same as on the merge
+# request diffs endpoint, has its "diff" left empty here too; reconstructing it anyway produced an identical-looking
+# header (and so an identical patch id and hunk shape) for two heads whose hidden content actually differed, letting
+# base_only_carry_ok keep a review or owner approval for a change nobody re-read. _gl_diffs_unsafe (shared with
+# forge_gitlab_diff above; GitLab's own API docs confirm this endpoint's diffs[] carries the identical
+# collapsed/too_large fields) refuses the whole comparison instead. compare_timeout is GitLab's own signal that the
+# comparison itself exceeded a size limit or timed out, where the docs say the diffs array "might be incomplete" with
+# some entries left with an empty diff string that is not necessarily flagged collapsed or too_large on its own; this
+# is refused outright too, since there is no per-file way to tell a genuinely empty diff apart from a truncated one.
 forge_gitlab_compare_diff() { # REPO BASE HEAD -> raw unified diff on stdout
   _gl_split "$1"
-  local raw rc out
+  local raw rc out diffs timed_out flagged_path
   raw=$(_gl_compare "$2" "$3"); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not compare $2...$3 on $GL_PROJECT: $raw" >&2; return 1; }
-  out=$(printf '%s' "$raw" | jq -r '
-    .diffs[]? |
+  timed_out=$(printf '%s' "$raw" | jq -r '.compare_timeout // false' 2>/dev/null)
+  if [ "$timed_out" = true ]; then
+    echo "forge-gitlab: the comparison of $2...$3 on $GL_PROJECT exceeded GitLab's own size limit (compare_timeout); its diffs array can be incomplete with no reliable per-file flag, so refusing rather than fingerprinting a partial comparison" >&2
+    return 1
+  fi
+  diffs=$(printf '%s' "$raw" | jq -c '.diffs // []'); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the comparison of $2...$3 on $GL_PROJECT" >&2; return 1; }
+  flagged_path=$(_gl_diffs_unsafe "$diffs")
+  if [ -n "$flagged_path" ]; then
+    echo "forge-gitlab: the comparison of $2...$3 on $GL_PROJECT has a collapsed, too-large, binary, or incompletely-reported file ($flagged_path); refusing rather than fingerprinting a reconstructed, incomplete entry" >&2
+    return 1
+  fi
+  out=$(printf '%s' "$diffs" | jq -r '
+    .[] |
     (if .new_file then "/dev/null" else "a/" + .old_path end) as $a |
     (if .deleted_file then "/dev/null" else "b/" + .new_path end) as $b |
     (if ((.new_file//false)|not) and ((.deleted_file//false)|not) and ((.a_mode//"")!="") and ((.b_mode//"")!="") and (.a_mode!=.b_mode)
