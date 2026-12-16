@@ -37,6 +37,11 @@
 #     always null on GitHub, read by setup/doctor.sh for its "CI is off" and "newest pipeline failed because the
 #     account is not verified" warnings)
 #   cr_diff REPO NUMBER -> the raw unified diff on stdout
+#   cr_compare_diff REPO BASE HEAD -> the raw unified diff of BASE...HEAD on stdout (merge-base relative, the same
+#     semantics as GitHub's own three-dot compare); BASE and HEAD are any refs (branch names or shas), not tied to one
+#     change request. Used by bin/merge.sh to fingerprint a change request's own diff against the base branch directly.
+#   cr_merge_base REPO BASE HEAD -> the merge-base commit sha of BASE and HEAD on stdout
+#   cr_compare_files REPO FROM TO -> newline-separated changed file paths between FROM and TO (merge-base relative)
 #   cr_create REPO BASE HEAD TITLE BODYFILE -> the change request URL on stdout
 #   cr_comment REPO NUMBER --body TEXT | --body-file FILE -> posts a comment
 #   cr_label_create REPO NAME COLOR DESCRIPTION / cr_label_add REPO NUMBER NAME / cr_label_remove REPO NUMBER NAME
@@ -54,8 +59,8 @@
 # GitLab repository, and bin/forge-gitlab.sh neutralises a leading "/" in every line of every comment and description it
 # posts, so quoted text can never be mistaken for a quick action either.
 #
-# Read only: cr_view, cr_list, cr_checks, cr_diff, cr_list_comments, cr_unresolved_threads, cr_label_list, cr_repo_info,
-#   cr_auth_check, cr_whoami.
+# Read only: cr_view, cr_list, cr_checks, cr_diff, cr_compare_diff, cr_merge_base, cr_compare_files, cr_list_comments,
+#   cr_unresolved_threads, cr_label_list, cr_repo_info, cr_auth_check, cr_whoami.
 # Write: cr_create, cr_comment, cr_label_create, cr_label_add, cr_label_remove, cr_update_from_base, cr_squash_merge.
 #   FORGE_READONLY=1 makes every write function print a message and return 99 instead of acting (bin/score-pr.sh,
 #   setup/doctor.sh and prechecks/precheck-health.sh set this).
@@ -93,6 +98,9 @@ cr_view()                { _fg_dispatch view "$@"; }
 cr_list()                { _fg_dispatch list "$@"; }
 cr_checks()               { _fg_dispatch checks "$@"; }
 cr_diff()                { _fg_dispatch diff "$@"; }
+cr_compare_diff()        { _fg_dispatch compare_diff "$@"; }
+cr_merge_base()           { _fg_dispatch merge_base "$@"; }
+cr_compare_files()       { _fg_dispatch compare_files "$@"; }
 cr_list_comments()       { _fg_dispatch list_comments "$@"; }
 cr_unresolved_threads()  { _fg_dispatch unresolved_threads "$@"; }
 cr_label_list()           { _fg_dispatch label_list "$@"; }

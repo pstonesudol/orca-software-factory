@@ -29,6 +29,15 @@ case "$*" in
     exit 0;;
   "pr list --repo acme/repo "*) echo '[{"number":5,"state":"open"}]'; exit 0;;
   "pr diff 5 -R acme/repo") echo "diff --git a b"; exit 0;;
+  "api -H Accept: application/vnd.github.v3.diff repos/acme/repo/compare/main...abc123")
+    [ "$STUB_COMPARE_FAIL" = 1 ] && { echo "stub compare failure" >&2; exit 1; }
+    echo "${STUB_COMPARE_DIFF:-diff --git a b}"; exit 0;;
+  "api repos/acme/repo/compare/main...abc123 --jq .merge_base_commit.sha")
+    [ "$STUB_MERGE_BASE_FAIL" = 1 ] && { echo "stub merge-base failure" >&2; exit 1; }
+    echo "${STUB_MERGE_BASE_SHA:-mbsha000}"; exit 0;;
+  "api repos/acme/repo/compare/main...abc123 --jq .files[].filename")
+    [ "$STUB_COMPARE_FILES_FAIL" = 1 ] && { echo "stub compare files failure" >&2; exit 1; }
+    for f in ${STUB_COMPARE_FILES:-a.txt b.txt}; do echo "$f"; done; exit 0;;
   "api repos/acme/repo/issues/5/comments "*)
     [ "$STUB_COMMENTS_FAIL" = 1 ] && { echo "stub comments failure" >&2; exit 1; }
     CJ="$STUB_COMMENTS_JSON"
@@ -71,6 +80,19 @@ ok "cr_checks returns [{name,state}] with state pass or fail" "echo \"\$OUT\" | 
 ok "cr_checks uses statusCheckRollup, not gh pr checks" "grep -q 'statusCheckRollup' '$STUB_LOG' && ! grep -q '^gh pr checks' '$STUB_LOG'"
 OUT=$(run 'cr_diff acme/repo 5')
 ok "cr_diff returns the raw diff" "[ \"\$OUT\" = 'diff --git a b' ]"
+OUT=$(run 'cr_compare_diff acme/repo main abc123')
+ok "cr_compare_diff returns the raw three-dot compare diff" "[ \"\$OUT\" = 'diff --git a b' ]"
+ok "cr_compare_diff asks GitHub's own compare endpoint with the diff media type" "grep -q 'compare/main...abc123' '$STUB_LOG' && grep -q 'vnd.github.v3.diff' '$STUB_LOG'"
+rc=0; STUB_COMPARE_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_compare_diff acme/repo main abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed compare_diff call propagates failure, not an empty success" "[ $rc -ne 0 ]"
+OUT=$(run 'cr_merge_base acme/repo main abc123')
+ok "cr_merge_base returns the merge-base commit sha" "[ \"\$OUT\" = mbsha000 ]"
+rc=0; STUB_MERGE_BASE_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_merge_base acme/repo main abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed merge_base call propagates failure" "[ $rc -ne 0 ]"
+OUT=$(STUB_COMPARE_FILES='a.txt c.txt' run 'cr_compare_files acme/repo main abc123')
+ok "cr_compare_files returns the newline-separated changed file paths" "[ \"\$OUT\" = \$'a.txt\nc.txt' ]"
+rc=0; STUB_COMPARE_FILES_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_compare_files acme/repo main abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed compare_files call propagates failure" "[ $rc -ne 0 ]"
 OUT=$(run 'cr_list_comments acme/repo 5')
 ok "cr_list_comments returns [{id,author,authorIsBot,body,createdAt}]" "echo \"\$OUT\" | jq -e '.[0].id==1 and .[0].author==\"factory-bot\" and .[0].authorIsBot==true and .[1].author==\"owner\" and .[1].authorIsBot==false and .[1].createdAt==\"2026-01-02T00:00:00Z\"' >/dev/null"
 OUT=$(run 'cr_unresolved_threads acme/repo 5')

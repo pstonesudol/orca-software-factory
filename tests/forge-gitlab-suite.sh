@@ -93,6 +93,12 @@ case "$*" in
     echo "$RAW" | jq -c '.[]'; exit 0;;
   "api projects/acme%2Fstorefront --hostname gitlab.example.com")
     echo '{"default_branch":"main","permissions":{"project_access":{"access_level":'"${STUB_ACCESS_LEVEL:-40}"'},"group_access":null},"builds_access_level":"'"${STUB_PROJECT_BUILDS_ACCESS:-disabled}"'"}'; exit 0;;
+  "api projects/acme%2Fstorefront/repository/compare?from=main&to=abc123 --hostname gitlab.example.com")
+    [ "$STUB_COMPARE_FAIL" = 1 ] && { echo "stub compare failure" >&2; exit 1; }
+    echo '{"diffs":'"${STUB_COMPARE_DIFFS_JSON:-[]}"',"compare_timeout":'"${STUB_COMPARE_TIMEOUT:-false}"'}'; exit 0;;
+  "api projects/acme%2Fstorefront/repository/merge_base?refs[]=main&refs[]=abc123 --hostname gitlab.example.com")
+    [ "$STUB_MERGE_BASE_FAIL" = 1 ] && { echo "stub merge-base failure" >&2; exit 1; }
+    if [ "$STUB_MERGE_BASE_EMPTY" = 1 ]; then echo '{}'; else echo '{"id":"'"${STUB_MERGE_BASE_SHA:-mbsha000}"'"}'; fi; exit 0;;
   "auth status --hostname gitlab.example.com")
     [ "$STUB_NOAUTH" = 1 ] && exit 1; exit 0;;
   "api user --hostname gitlab.example.com")
@@ -452,6 +458,72 @@ ok "item 4 (round 9): the reason is printed on stderr" "[ -s '$T/err' ]"
 rc=0; STUB_RIP=false STUB_BASE_SHA=oldhead STUB_TARGET_HEAD=newerhead bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_update_from_base $REPO 5" >/dev/null 2>"$T/err" || rc=$?
 ok "a diff base that still does not match the target branch's current head is an error, not updated (detailed_merge_status's need_rebase does not cover every merge method)" "[ $rc -ne 0 ]"
 ok "item 4 (round 9): the reason is printed on stderr" "[ -s '$T/err' ]"
+
+echo "--- cr_compare_diff, cr_merge_base, cr_compare_files (DEV-237: bin/merge.sh's patch-id and base-window approval check)"
+OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"a.txt","new_path":"a.txt","diff":"@@ -1 +1 @@\n-x\n+y\n","new_file":false,"deleted_file":false}]' run "cr_compare_diff $REPO main abc123")
+ok "cr_compare_diff reconstructs a unified diff from the compare endpoint's diffs array" "echo \"\$OUT\" | grep -q '^diff --git a/a.txt b/a.txt$' && echo \"\$OUT\" | grep -qx -- '-x' && echo \"\$OUT\" | grep -qx -- '+y'"
+ok "it asked GitLab's own repository/compare endpoint with from/to, never --jq" "grep -q 'repository/compare?from=main&to=abc123' '$STUB_LOG'"
+OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"n.txt","new_path":"n.txt","diff":"@@ -0,0 +1 @@\n+hi\n","new_file":true,"deleted_file":false}]' run "cr_compare_diff $REPO main abc123")
+ok "a new file's --- header reads /dev/null in the reconstruction" "echo \"\$OUT\" | grep -qx -- '--- /dev/null'"
+ok "a new file with no mode reported adds no new file mode line" "! echo \"\$OUT\" | grep -q 'mode '"
+OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"o.txt","new_path":"o.txt","diff":"@@ -1 +0,0 @@\n-bye\n","new_file":false,"deleted_file":true}]' run "cr_compare_diff $REPO main abc123")
+ok "a deleted file's +++ header reads /dev/null in the reconstruction" "echo \"\$OUT\" | grep -qx -- '+++ /dev/null'"
+
+echo "--- cr_compare_diff: a_mode/b_mode (PR 19 discussion r4940708073: a GitLab mode change must not be discarded from the comparison fingerprint)"
+OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"run.sh","new_path":"run.sh","diff":"@@ -1 +1 @@\n-x\n+y\n","new_file":false,"deleted_file":false,"a_mode":"100644","b_mode":"100755"}]' run "cr_compare_diff $REPO main abc123")
+ok "a mode change on an otherwise-modified file is represented as its own old mode/new mode header lines, the way git itself writes a mode change" "echo \"\$OUT\" | grep -qx -- 'old mode 100644' && echo \"\$OUT\" | grep -qx -- 'new mode 100755'"
+OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"run.sh","new_path":"run.sh","diff":"@@ -1 +1 @@\n-x\n+y\n","new_file":false,"deleted_file":false,"a_mode":"100644","b_mode":"100644"}]' run "cr_compare_diff $REPO main abc123")
+ok "an unchanged mode adds no old mode/new mode lines" "! echo \"\$OUT\" | grep -q 'mode 1'"
+OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"n.txt","new_path":"n.txt","diff":"@@ -0,0 +1 @@\n+hi\n","new_file":true,"deleted_file":false,"a_mode":"0","b_mode":"100644"}]' run "cr_compare_diff $REPO main abc123")
+ok "a new file's a_mode of 0 is never mistaken for a mode change (only git's new file mode line, no old/new mode pair)" "! echo \"\$OUT\" | grep -q 'old mode' && ! echo \"\$OUT\" | grep -q '^new mode' && echo \"\$OUT\" | grep -qx -- 'new file mode 100644'"
+# PR 19: a newly added file's mode was discarded from the comparison reconstruction, so the same still-new file later made
+# executable produced byte-identical reconstructed text and patch id, carrying an approval over an unreviewed mode change.
+OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"n.sh","new_path":"n.sh","diff":"@@ -0,0 +1 @@\n+hi\n","new_file":true,"deleted_file":false,"a_mode":"0","b_mode":"100644"}]' run "cr_compare_diff $REPO main abc123")
+ok "a newly added file with mode 100644 emits new file mode 100644" "echo \"\$OUT\" | grep -qx -- 'new file mode 100644'"
+DIFF644="$OUT"
+OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"n.sh","new_path":"n.sh","diff":"@@ -0,0 +1 @@\n+hi\n","new_file":true,"deleted_file":false,"a_mode":"0","b_mode":"100755"}]' run "cr_compare_diff $REPO main abc123")
+ok "the same newly added file with mode 100755 emits new file mode 100755" "echo \"\$OUT\" | grep -qx -- 'new file mode 100755'"
+DIFF755="$OUT"
+ok "a new file added with mode 100644 reconstructs a different comparison than the same file added with 100755" "[ \"\$DIFF644\" != \"\$DIFF755\" ]"
+PID644=$(printf '%s\n' "$DIFF644" | git patch-id --verbatim | cut -d' ' -f1)
+PID755=$(printf '%s\n' "$DIFF755" | git patch-id --verbatim | cut -d' ' -f1)
+ok "git patch-id --verbatim differs between new file mode 100644 and 100755" "[ -n \"$PID644\" ] && [ -n \"$PID755\" ] && [ \"$PID644\" != \"$PID755\" ]"
+. "$D/bin/diff-checks.sh"
+printf '%s\n' "$DIFF644" > "$T/new644.diff"; diff_fingerprints "$T/new644.diff"; SHAPE644=$PATCH_SHAPE
+printf '%s\n' "$DIFF755" > "$T/new755.diff"; diff_fingerprints "$T/new755.diff"; SHAPE755=$PATCH_SHAPE
+ok "merge.sh's PATCH_SHAPE also differs for the new file mode line, so a mode change is never carried on a patch-id collision alone" "[ -n \"$SHAPE644\" ] && [ -n \"$SHAPE755\" ] && [ \"$SHAPE644\" != \"$SHAPE755\" ]"
+OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"o.txt","new_path":"o.txt","diff":"@@ -1 +0,0 @@\n-bye\n","new_file":false,"deleted_file":true,"a_mode":"100644","b_mode":"0"}]' run "cr_compare_diff $REPO main abc123")
+ok "a deleted file's b_mode of 0 is never mistaken for a mode change" "! echo \"\$OUT\" | grep -q 'mode 1'"
+
+echo "--- cr_compare_diff: collapsed/too_large/binary files (PR 19 discussion r4940999956: an incomplete comparison must never be fingerprinted as complete)"
+rc=0; STUB_COMPARE_DIFFS_JSON='[{"old_path":"other.txt","new_path":"other.txt","diff":"@@ -1 +1 @@\n-x\n+y\n","new_file":false,"deleted_file":false},{"old_path":"huge.bin","new_path":"huge.bin","diff":"","new_file":false,"deleted_file":false,"collapsed":true,"too_large":false}]' bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_compare_diff $REPO main abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "a collapsed file in the compare endpoint's own diffs array refuses rather than fingerprinting a reconstructed, incomplete entry" "[ $rc -ne 0 ]"
+ok "the reason names the collapsed/too-large/incomplete file" "grep -qi 'collapsed' '$T/err'"
+rc=0; STUB_COMPARE_DIFFS_JSON='[{"old_path":"huge.bin","new_path":"huge.bin","diff":"","new_file":false,"deleted_file":false,"collapsed":false,"too_large":true}]' bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_compare_diff $REPO main abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "a too_large file in the compare endpoint's own diffs array also refuses" "[ $rc -ne 0 ]"
+rc=0; STUB_COMPARE_DIFFS_JSON='[{"old_path":"pic.png","new_path":"pic.png","diff":"Binary files a/pic.png and b/pic.png differ","new_file":false,"deleted_file":false}]' bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_compare_diff $REPO main abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "a binary marker diff in the compare endpoint's own diffs array also refuses" "[ $rc -ne 0 ]"
+rc=0; STUB_COMPARE_TIMEOUT=true STUB_COMPARE_DIFFS_JSON='[{"old_path":"a.txt","new_path":"a.txt","diff":"@@ -1 +1 @@\n-x\n+y\n","new_file":false,"deleted_file":false}]' bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_compare_diff $REPO main abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "compare_timeout true (GitLab's own size-limit/timeout signal) also refuses, even with no file individually flagged" "[ $rc -ne 0 ]"
+ok "the reason mentions compare_timeout" "grep -qi 'compare_timeout' '$T/err'"
+OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"old-name.txt","new_path":"new-name.txt","diff":"","new_file":false,"deleted_file":false,"collapsed":false,"too_large":false}]' run "cr_compare_diff $REPO main abc123")
+ok "a pure rename with an empty diff (old_path != new_path) is still fine, not refused" "echo \"\$OUT\" | grep -qx -- 'diff --git a/old-name.txt b/new-name.txt'"
+
+rc=0; STUB_COMPARE_FAIL=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_compare_diff $REPO main abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed compare call propagates failure, not an empty success" "[ $rc -ne 0 ]"
+ok "the reason is printed on stderr" "[ -s '$T/err' ]"
+OUT=$(STUB_MERGE_BASE_SHA=realmergebasesha run "cr_merge_base $REPO main abc123")
+ok "cr_merge_base returns the merge-base commit id from GitLab's own merge_base endpoint" "[ \"\$OUT\" = realmergebasesha ]"
+ok "it asked GitLab's own repository/merge_base endpoint with refs[], never --jq" "grep -q 'repository/merge_base?refs\[\]=main&refs\[\]=abc123' '$STUB_LOG'"
+rc=0; STUB_MERGE_BASE_FAIL=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_merge_base $REPO main abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed merge_base call propagates failure" "[ $rc -ne 0 ]"
+ok "the reason is printed on stderr" "[ -s '$T/err' ]"
+rc=0; STUB_MERGE_BASE_EMPTY=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_merge_base $REPO main abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "no merge base in the response (refs never diverged from a common history) is a failure, never a blank success" "[ $rc -ne 0 ]"
+OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"a.txt","new_path":"a.txt","diff":"@@ -1 +1 @@\n-x\n+y\n","new_file":false,"deleted_file":false},{"old_path":"b.txt","new_path":"c.txt","diff":"","new_file":false,"deleted_file":false}]' run "cr_compare_files $REPO main abc123")
+ok "cr_compare_files returns the changed file paths (new_path, falling back to old_path for a path-only rename)" "[ \"\$(echo \"\$OUT\" | sort)\" = \"\$(printf 'a.txt\nc.txt' | sort)\" ]"
+rc=0; STUB_COMPARE_FAIL=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_compare_files $REPO main abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed compare call for cr_compare_files propagates failure" "[ $rc -ne 0 ]"
 
 echo "--- no test can reach a real glab or gh"
 ok "every glab call in this suite was caught by the stub (none fell through unexpectedly)" "[ ! -e '$STUB_LOG.bad' ]"
