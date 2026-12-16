@@ -31,7 +31,9 @@ run_with_timeout() { # SECS CMD... -> same exit-code contract as "timeout SECS C
   local secs="$1"; shift
   "$@" &
   local cmd_pid=$!
-  ( sleep "$secs"; kill -TERM "$cmd_pid" 2>/dev/null ) &
+  # /bin/sleep, not a bare "sleep": a fake "sleep" stub deliberately put ahead of PATH (to make an unrelated
+  # internal "sleep 60" instant) must never also swallow this watchdog's own wait, or the watchdog fires at once.
+  ( /bin/sleep "$secs"; kill -TERM "$cmd_pid" 2>/dev/null ) &
   local watch_pid=$!
   local rc=0
   wait "$cmd_pid" 2>/dev/null; rc=$?
