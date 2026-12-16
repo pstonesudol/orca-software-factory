@@ -108,6 +108,16 @@ ok "recover.sh skips a claim while its PR lock directory has no owner.json yet" 
 ok "recover.sh does not release the claim during the owner.json write window" "! grep -q 'released ENG-1' '$T/log/recover-ownerless' && jq -e '.stage==\"merging\" and .attempts==3' '$F' >/dev/null"
 if ACQUIRE_GRACE_SEC=0 "$SFT/bin/lock.sh" show pr-5 >/dev/null 2>&1; then ok "ACQUIRE_GRACE_SEC overrides the ownerless grace period" "false"; else ok "ACQUIRE_GRACE_SEC overrides the ownerless grace period" "true"; fi
 
+# acquire must agree with show(): a second acquire against the same fresh ownerless lock
+# directory (mkdir done, owner.json not yet written) must fail rather than steal the lock
+# while within the grace period, and must take it over once that period has passed.
+"$SFT/bin/lock.sh" acquire pr-5 "merge-ENG-2" 90 >/dev/null 2>&1; rc=$?
+ok "acquire fails against a fresh ownerless lock directory within the grace period" "[ $rc = 1 ]"
+ok "the fresh ownerless lock directory is not stolen" "[ ! -f '$SFT/state/locks/pr-test-app-5/owner.json' ]"
+ACQUIRE_GRACE_SEC=0 "$SFT/bin/lock.sh" acquire pr-5 "merge-ENG-2" 90 >/dev/null 2>&1; rc=$?
+ok "acquire takes over the ownerless lock directory once past the grace period" "[ $rc = 0 ]"
+ok "the lock is now owned by the second acquirer" "[ \"\$(jq -r .owner '$SFT/state/locks/pr-test-app-5/owner.json')\" = merge-ENG-2 ]"
+
 # Race: acquire has written owner.json but the content has not landed yet, so a reader
 # sees it empty (the write is no longer truncate-in-place, but the grace check must still
 # cover a since that cannot be read at all, from this or any other cause).
