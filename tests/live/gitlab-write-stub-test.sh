@@ -424,10 +424,10 @@ reset_state
 
 echo "--- item 4 regression: cr_squash_merge without the head sha is refused by forge-gitlab.sh itself"
 export FORGE=gitlab FORGE_READONLY=0
-OLDOUT=$(bash -c ". '$D/bin/forge.sh'; cr_squash_merge '$PROJECT_URL' 5 subj body" 2>&1); OLDRC=$?
+bash -c ". '$D/bin/forge.sh'; cr_squash_merge '$PROJECT_URL' 5 subj body" >/dev/null 2>&1; OLDRC=$?
 [ $OLDRC -ne 0 ] && ok "reproduced the old bug directly: cr_squash_merge with no head sha argument refuses (so the owner's merge could never have worked)" || bad "cr_squash_merge with no head unexpectedly succeeded"
 echo deadbeefdeadbeefdeadbeefdeadbeefdeadbeef > "$SD/head"
-NEWOUT=$(PATH="$T/stub:$PATH" STUB_SD="$SD" STUB_ENC="$ENC" STUB_REAL_HOME="$STUB_REAL_HOME" HOME="$STUB_REAL_HOME" bash -c ". '$D/bin/forge.sh'; cr_squash_merge '$PROJECT_URL' 5 subj body deadbeefdeadbeefdeadbeefdeadbeefdeadbeef" 2>&1); NEWRC=$?
+NEWOUT=$(env PATH="$T/stub:$PATH" STUB_SD="$SD" STUB_ENC="$ENC" STUB_REAL_HOME="$STUB_REAL_HOME" HOME="$STUB_REAL_HOME" bash -c ". '$D/bin/forge.sh'; cr_squash_merge '$PROJECT_URL' 5 subj body deadbeefdeadbeefdeadbeefdeadbeefdeadbeef" 2>&1); NEWRC=$?
 [ $NEWRC -eq 0 ] && ok "passing the head sha as the fifth argument lets cr_squash_merge proceed" || bad "cr_squash_merge with a head sha still failed (rc=$NEWRC): $NEWOUT"
 reset_state
 
