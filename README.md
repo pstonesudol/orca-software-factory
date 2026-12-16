@@ -1,4 +1,7 @@
-![Orca Software Factory: a Linear ticket passes build, QA and code review. The GitHub PR is waiting for owner approval.](docs/assets/hero.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero.dark.svg">
+  <img alt="Orca Software Factory: a Linear ticket moves through build, QA and code review to a pull request waiting for the owner." src="docs/assets/hero.light.svg">
+</picture>
 
 # Orca Software Factory
 
