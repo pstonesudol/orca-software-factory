@@ -146,10 +146,14 @@ EOF
 JW_NAME="score-$PROJECT_SLUG-$PR-$$"; JWFAIL=0
 if [ "$DRY" != 1 ]; then
   git -C "$CHECKOUT" fetch --no-tags origin "$BASE_BRANCH" 2>/dev/null || true
+  # Record the deterministic candidate path before create runs, so a signal delivered while create is
+  # still in flight still lets cleanup remove whatever got created. Never record the main checkout.
+  JW_CANDPATH="$HOME/orca/workspaces/$REPO_NAME/$JW_NAME"
+  [ "$JW_CANDPATH" = "$CHECKOUT" ] || JW_CAND="$JW_CANDPATH"
   JW_OUT=$(orca worktree create --repo "name:$REPO_NAME" --name "$JW_NAME" --base-branch "origin/$BASE_BRANCH" --branch "$JW_NAME" --setup skip --json 2>&1); JW_RC=$?
   JW=$(echo "$JW_OUT" | jq -r '.result.path // .result.worktreePath // .result.worktree.path // .path // .worktree.path // .result.worktree.id // .result.id // empty' 2>/dev/null)
   case "$JW" in *::/*) [ -d "$JW" ] || JW="${JW#*::}";; esac
-  [ -n "$JW" ] || JW="$HOME/orca/workspaces/$REPO_NAME/$JW_NAME"
+  [ -n "$JW" ] || JW="$JW_CANDPATH"
   # keep the candidate path for cleanup even if create failed partway, but never the main checkout
   [ -z "$JW" ] || [ "$JW" = "$CHECKOUT" ] || JW_CAND="$JW"
   if [ "$JW_RC" -ne 0 ] || [ -z "$JW" ] || [ "$JW" = "$CHECKOUT" ] || [ ! -d "$JW" ]; then

@@ -253,6 +253,15 @@ case "$1 $2" in
     while [ $# -gt 0 ]; do case "$1" in --repo) _repo=${2#name:};; --name) _name=$2;; --branch) _branch=$2;; esac; shift; done
     if [ "${STUB_WORKTREE_NO_PATH:-0}" = 1 ]; then exit 0; fi
     _p="$HOME/orca/workspaces/$_repo/$_name"; mkdir -p "$_p"
+    if [ "${STUB_WORKTREE_SLOW:-0}" = 1 ]; then
+      if [ -n "${STUB_REPO_DIR:-}" ] && [ -n "$_branch" ]; then
+        git -C "$STUB_REPO_DIR" branch "$_branch" >/dev/null 2>&1 || true
+      fi
+      if [ -n "${STUB_SLOW_MARK:-}" ]; then
+        printf '%s\n%s\n' "$_p" "$_branch" > "$STUB_SLOW_MARK"
+      fi
+      /bin/sleep 2
+    fi
     if [ "${STUB_WORKTREE_PARTIAL_FAIL:-0}" = 1 ]; then
       if [ -n "${STUB_REPO_DIR:-}" ] && [ -n "$_branch" ]; then
         git -C "$STUB_REPO_DIR" branch "$_branch" >/dev/null 2>&1
@@ -391,6 +400,21 @@ wait "$spid"; termrc=$?
 ok "SIGTERM interrupts the scorer and logs STOPPED" "[ $termrc = 143 ] && grep -q 'STOPPED: scorer killed by SIGTERM for PR 5' '$SF/logs/factory.jsonl'"
 ok "the throwaway worktree is removed after SIGTERM" "[ -n '$jwpath' ] && [ ! -e '$jwpath' ] && grep -q '^orca worktree rm --worktree path:$jwpath --force --delete-branch' '$STUB_LOG'"
 ok "the lock is released after SIGTERM" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
+rm -f "$SF/logs/scores.jsonl"
+
+echo "--- interruption during create: SIGTERM while worktree create is still running"
+rm -f "$SF/logs/scores.jsonl"; : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; rm -f "$T/slow"
+STUB_WORKTREE_SLOW=1 STUB_REPO_DIR="$T/jw-repo" STUB_SLOW_MARK="$T/slow" FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only scope-adherence --builder-model vendor/alpha-1 > "$T/score-out" 2>&1 &
+spid=$!
+i=0; while [ "$i" -lt 100 ] && [ ! -s "$T/slow" ]; do i=$((i+1)); /bin/sleep 0.05; done
+kill -TERM "$spid" 2>/dev/null
+wait "$spid"; termrc=$?
+slowp=$(sed -n '1p' "$T/slow"); slowb=$(sed -n '2p' "$T/slow")
+ok "slow worktree create made the worktree and branch before SIGTERM" "[ -s '$T/slow' ] && [ -n '$slowp' ] && [ -n '$slowb' ]"
+ok "SIGTERM during worktree create interrupts the scorer and logs STOPPED" "[ $termrc = 143 ] && grep -q 'STOPPED: scorer killed by SIGTERM for PR 5' '$SF/logs/factory.jsonl'"
+ok "the worktree being created is removed after SIGTERM during create" "[ -n '$slowp' ] && [ ! -e '$slowp' ] && grep -q '^orca worktree rm --worktree path:$slowp --force --delete-branch' '$STUB_LOG'"
+ok "the branch being created is removed after SIGTERM during create" "[ -n '$slowb' ] && ! git -C '$T/jw-repo' show-ref --verify --quiet refs/heads/$slowb"
+ok "the lock is released after SIGTERM during create" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
 rm -f "$SF/logs/scores.jsonl"
 
 echo "--- item 1 (round 9): a transient CI-check-read failure (a real gh outage, not a GitLab pipeline-with-no-jobs) must not stop the sweep at once"
