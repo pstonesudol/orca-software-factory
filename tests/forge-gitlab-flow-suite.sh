@@ -156,7 +156,7 @@ rc=0; FACTORY_PROJECT=Widgets STUB_WHOAMI=owner STUB_APPROVAL_NOTES_JSON='[{"id"
 ok "the right user's exact command from before awaitingSince (too early) is refused" "[ $rc = 1 ]"
 : > "$STUB_LOG"
 rc=0; FACTORY_PROJECT=Widgets STUB_WHOAMI_FAIL=1 STUB_APPROVAL_NOTES_JSON='[{"id":1,"body":"factory-approve","created_at":"2030-01-01T00:00:00Z","system":false,"author":{"username":""}}]' "$SF/bin/approval.sh" ENG-9 9 >/dev/null 2>&1 || rc=$?
-ok "an unreadable (empty) user name is refused outright, never matched against anything" "[ $rc = 1 ]"
+ok "an unreadable user name is a failed read (exit 2), refused outright, never matched against anything" "[ $rc = 2 ]"
 
 echo "--- update then merge: rebase (no merge-the-target-in endpoint on GitLab), confirmed against the real target branch head, then squash with a validated sha and no auto-merge"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body"

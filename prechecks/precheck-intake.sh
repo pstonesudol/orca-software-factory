@@ -12,8 +12,12 @@ command -v jq >/dev/null 2>&1 || err "jq not found in PATH ($PATH)"
 [ -r "$P" ] || err "policy file not readable: $P"
 [ "$(jq -r .enabled "$P")" = "true" ] || exit 1
 . "$SF/bin/projects.sh" || err "cannot load projects.sh"
+FORGE_READONLY=1   # this precheck only reads pull request state, labels and comments
+. "$SF/bin/forge.sh" || err "cannot load forge.sh"
 NAMES=$(projects) || err "cannot list repositories"
 [ -n "$NAMES" ] || exit 1
+ERRF=$(mktemp "${TMPDIR:-/tmp}/precheck-intake.XXXXXX") || err "cannot create a temp file"
+trap 'rm -f "$ERRF"' EXIT
 # Waiting PRs must still wake approvals when every global slot is occupied.
 ACTIVE=0
 REPOS=$(policy_projects) || err "cannot list policy repositories"
@@ -21,8 +25,34 @@ while IFS= read -r FACTORY_PROJECT; do
   export FACTORY_PROJECT
   KEYS=$("$SF/bin/claimctl.sh" active) || err "cannot list claims for $FACTORY_PROJECT"
   for k in $KEYS; do
-    STAGE=$("$SF/bin/claimctl.sh" show "$k" | jq -er .stage) || err "cannot read claim $k"
-    [ "$STAGE" != awaiting-approval ] || exit 0
+    CLAIM=$("$SF/bin/claimctl.sh" show "$k") || err "cannot read claim $k"
+    STAGE=$(printf '%s\n' "$CLAIM" | jq -er .stage) || err "cannot read claim $k"
+    if [ "$STAGE" = awaiting-approval ]; then
+      PR=$(printf '%s\n' "$CLAIM" | jq -r '.prNumber // empty')
+      CR=$(printf '%s\n' "$CLAIM" | jq -r '.repo // empty')
+      if [ -n "$PR" ]; then
+        FORGE=$(repo_value '.forge // "github"')
+        if [ "$FORGE" = gitlab ]; then
+          GLHOST=$(repo_value '.host // "gitlab.com"'); GLPROJECT=$(repo_value '.project // empty')
+          REPO="https://$GLHOST/$GLPROJECT"
+        else
+          REPO=$(repo_value '.github // empty')
+        fi
+        [ -n "$REPO" ] || err "missing github for $FACTORY_PROJECT"
+        if [ -z "$CR" ] || [ "$CR" = "$REPO" ]; then
+          STATE_JSON=$(cr_view "$REPO" "$PR" state 2>"$ERRF"); RC=$?
+          [ $RC -eq 0 ] || err "cannot read PR state for $REPO#$PR (exit $RC): $(head -c 300 "$ERRF")"
+          STATE=$(printf '%s\n' "$STATE_JSON" | jq -er .state) || err "cannot parse PR state for $REPO#$PR"
+          case "$STATE" in merged|closed) exit 0;; esac
+          "$SF/bin/approval.sh" "$k" "$PR" >/dev/null 2>"$ERRF"; RC=$?
+          case $RC in
+            0) exit 0;;
+            1) ACTIVE=$((ACTIVE+1)); continue;;
+            *) err "cannot check approval for $k PR $PR (exit $RC): $(head -c 300 "$ERRF")";;
+          esac
+        fi
+      fi
+    fi
     ACTIVE=$((ACTIVE+1))
   done
 done < <(printf '%s\n' "$REPOS")
@@ -34,7 +64,6 @@ ONLY="$(jq -c '.linear.onlyIssues // []' "$P")"
 ASSIGNEE="$(jq -r '.linear.assignee // "me"' "$P")"
 case "$ASSIGNEE" in me) AFLAG="--assignee me";; unassigned|null) AFLAG="--assignee null";; *) AFLAG="--assignee $ASSIGNEE";; esac
 PFX="$(jq -c '.linear.excludedTitlePrefixes // []' "$P")"
-ERRF=$(mktemp "${TMPDIR:-/tmp}/precheck-intake.XXXXXX"); trap 'rm -f "$ERRF"' EXIT
 N=0; UNREADABLE=""
 while IFS= read -r FACTORY_PROJECT; do
   TEAM=$(repo_value '.team // $policy.linear.teams[0]')
