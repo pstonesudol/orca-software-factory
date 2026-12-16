@@ -30,7 +30,7 @@ case $cmd in
         released|done)
           if jq --arg n "$N" \
             '.kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
-             | del(.heartbeatAt, .dispatchId, .releasedAt)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
             RC=0
           else
             echo "claim $K: failed to update $F" >&2
@@ -48,7 +48,7 @@ case $cmd in
     '.stage=$s | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt) | (if $d!="" then .dispatchId=$d else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  release)
   F="$(claim_dir "$K")/state.json"
-  jq --arg s "$3" --arg n "$(date -u +%FT%TZ)" '.stage=$s | .updatedAt=$n | .releasedAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
+  jq --arg s "$3" --arg n "$(date -u +%FT%TZ)" '.stage=$s | .updatedAt=$n | .releasedAt=$n | del(.onHold)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  active) # active [impl|idea|all]  default impl: implementation claims only (these use the concurrency slots)
   for f in "$CLAIMS"/*/state.json "$CLAIM_ROOT"/*/state.json; do
     [ -f "$f" ] || continue
@@ -64,8 +64,12 @@ case $cmd in
   jq --arg n "$(date -u +%FT%TZ)" '.heartbeatAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  set-field)
   F="$(claim_dir "$K")/state.json"
-  jq --arg k "$3" --arg v "$4" '
-    .[$k] = ($v
+  # Clearing onHold resumes a parked claim: refresh its progress at the same time so the
+  # watchdog and recover.sh do not treat the parked time as stale progress.
+  jq --arg k "$3" --arg v "$4" --arg n "$(date -u +%FT%TZ)" '
+    (if $k == "onHold" and $v == "false" and .[$k] == true
+     then .stageStartedAt = $n | .updatedAt = $n | del(.heartbeatAt) else . end)
+    | .[$k] = ($v
       | if . == "null" then null
         elif . == "true" then true
         elif . == "false" then false
