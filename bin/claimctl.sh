@@ -34,7 +34,11 @@ case $cmd in
   jq --arg n "$(date -u +%FT%TZ)" '.heartbeatAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  set-field)
   F="$(claim_dir "$K")/state.json"
-  jq --arg k "$3" --arg v "$4" '.[$k]=($v|if .=="true" then true elif .=="false" then false else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
+  # Clearing onHold resumes a parked claim: refresh its progress at the same time so the
+  # watchdog and recover.sh do not treat the parked time as stale progress.
+  jq --arg k "$3" --arg v "$4" --arg n "$(date -u +%FT%TZ)" \
+    '(if $k=="onHold" and $v=="false" and .[$k]==true then .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt) else . end)
+     | .[$k]=($v|if .=="true" then true elif .=="false" then false else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  show) cat "$(claim_dir "$K")/state.json";;
  skip)
   F="$(claim_dir "$K")/state.json"; [ -f "$F" ] || { echo "no claim $K" >&2; exit 1; }

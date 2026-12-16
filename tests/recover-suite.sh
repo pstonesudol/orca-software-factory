@@ -148,4 +148,15 @@ rm -rf "$SFT/state/claims/test-app/ENG-1"
 ok "recover.sh skips a claim parked on an owner decision" "[ $rc = 0 ] && grep -q 'skip ENG-1: parked on owner decision (no recovery)' '$T/log/recover-on-hold'"
 ok "recover.sh does not relaunch an onHold claim" "! grep -q 'resumed ENG-1 at dev' '$T/log/recover-on-hold' && ! grep -q 'worker-start' '$STUB_LOG'"
 
+# Clearing onHold after a 120 minute park (default 45 minute limit) refreshes progress at the same time.
+OLD=$(date -u -v-120M +%FT%TZ)
+jq --arg o "$OLD" '.stage="dev" | .stageStartedAt=$o | .updatedAt=$o | .startedAt=$o | .onHold=true' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/claimctl.sh" set-field ENG-1 onHold false
+watchdog_out=$("$SFT/bin/watchdog.sh" --dry 2>&1); rc=$?
+ok "clearing onHold refreshes the claim's progress timestamp" "jq -e --arg o '$OLD' '.onHold==false and .stageStartedAt != \$o' '$F' >/dev/null"
+ok "watchdog does not release a claim resumed by clearing onHold" "[ $rc = 0 ] && echo \"\$watchdog_out\" | grep -q 'ok ENG-1: stage dev, .*m of 45m' && ! echo \"\$watchdog_out\" | grep -q 'WOULD release ENG-1'"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" --dry > "$T/log/recover-resumed" 2>&1; rc=$?
+ok "recover.sh --dry does not refuse a claim resumed by clearing onHold as stale" "[ $rc = 0 ] && ! grep -q 'skip ENG-1: idle .*the watchdog handles it' '$T/log/recover-resumed' && grep -q 'WOULD resume ENG-1: relaunch stage dev' '$T/log/recover-resumed'"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
