@@ -138,4 +138,14 @@ ok "show reports a stale ownerless lock directory as not held" "[ $rc = 1 ] && [
 ok "recover.sh releases at the cap when the ownerless lock directory is past its grace period" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-abandoned'"
 rm -rf "$SFT/state/locks/pr-test-app-5"
 
+# A claim parked on an owner decision (onHold true) is skipped, not relaunched.
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 dev
+"$SFT/bin/claimctl.sh" set-field ENG-1 onHold true
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-on-hold" 2>&1; rc=$?
+ok "recover.sh skips a claim parked on an owner decision" "[ $rc = 0 ] && grep -q 'skip ENG-1: parked on owner decision (no recovery)' '$T/log/recover-on-hold'"
+ok "recover.sh does not relaunch an onHold claim" "! grep -q 'resumed ENG-1 at dev' '$T/log/recover-on-hold' && ! grep -q 'worker-start' '$STUB_LOG'"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
