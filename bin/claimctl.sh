@@ -9,9 +9,39 @@ case $cmd in
  claim)
   check_blockers "$K" || exit $?
   D=$(claim_dir "$K")
-  mkdir "$D" || exit 1
-  jq -n --arg k "$K" --arg r "$REPO_GH" --arg n "$(date -u +%FT%TZ)" \
-    '{issue:$k,repo:$r,owner:"factory-lead",startedAt:$n,attempts:0,stage:"claimed",stageStartedAt:$n}' > "$D/state.json";;
+  N=$(date -u +%FT%TZ)
+  if mkdir "$D" 2>/dev/null; then
+    jq -n --arg k "$K" --arg r "$REPO_GH" --arg n "$N" \
+      '{issue:$k,repo:$r,owner:"factory-lead",startedAt:$n,attempts:0,stage:"claimed",stageStartedAt:$n}' > "$D/state.json"
+  else
+    # This lock only serialises concurrent re-claims of the same key; it does not
+    # protect set-stage, release, heartbeat, set-field or skip, which still do
+    # read-modify-write on state.json without taking it.
+    LOCK="claim-$PROJECT_SLUG-$K"
+    "$(dirname "$0")/lock.sh" acquire "$LOCK" "claimctl-$$" || exit 1
+    F="$D/state.json"
+    RC=1
+    if [ ! -f "$F" ]; then
+      echo "claim $K: no state.json in $D" >&2
+    elif ! S=$(jq -r .stage "$F" 2>/dev/null); then
+      echo "claim $K: $F is not valid JSON" >&2
+    else
+      case "$S" in
+        released|done)
+          if jq --arg n "$N" \
+            '.kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
+             | del(.heartbeatAt, .dispatchId, .releasedAt)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+            RC=0
+          else
+            echo "claim $K: failed to update $F" >&2
+          fi;;
+        *)
+          echo "claim $K is active (stage=$S)" >&2;;
+      esac
+    fi
+    "$(dirname "$0")/lock.sh" release "$LOCK"
+    exit $RC
+  fi;;
  set-stage)
   F="$(claim_dir "$K")/state.json"; [ -f "$F" ] || { echo "no claim $K" >&2; exit 1; }
   jq --arg s "$3" --arg d "${4:-}" --arg n "$(date -u +%FT%TZ)" \
@@ -34,7 +64,13 @@ case $cmd in
   jq --arg n "$(date -u +%FT%TZ)" '.heartbeatAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  set-field)
   F="$(claim_dir "$K")/state.json"
-  jq --arg k "$3" --arg v "$4" '.[$k]=($v|if .=="true" then true elif .=="false" then false else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
+  jq --arg k "$3" --arg v "$4" '
+    .[$k] = ($v
+      | if . == "null" then null
+        elif . == "true" then true
+        elif . == "false" then false
+        elif test("^(0|-?[1-9][0-9]{0,14})$") then tonumber
+        else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  show) cat "$(claim_dir "$K")/state.json";;
  skip)
   F="$(claim_dir "$K")/state.json"; [ -f "$F" ] || { echo "no claim $K" >&2; exit 1; }
