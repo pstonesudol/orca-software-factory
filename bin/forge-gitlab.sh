@@ -37,6 +37,18 @@
 # GitHub outage always has. Chosen as 3 since nothing else in this file or retry()'s other callers (grep confirmed
 # across bin/) ever returns or expects that exit code for anything else.
 FG_CHECKS_FATAL=3
+# FG_COMPARE_DIFF_REFUSED: forge_gitlab_compare_diff's own exit code for a permanent forge refusal to produce the
+# comparison (GitLab marked a file collapsed or too_large, a file's diff is a binary marker, or the compare endpoint
+# itself hit its own size limit, compare_timeout) -- a result that will never change on retry, as opposed to the
+# plain exit 1 the same function returns for a real API or network error (an unreachable host, a bad response body,
+# and so on), which can succeed on the next attempt. bin/merge.sh's gh_try checks for this exact code only when the
+# call it just ran was cr_compare_diff, and stops retrying at once instead of spending its usual 3 attempts on a
+# result that cannot change; base_only_carry_ok then voids the approval carry-over on it rather than retrying
+# forever (PR 19 discussion r4941172543). Chosen as 2 since nothing else gh_try wraps (cr_view, cr_diff,
+# cr_merge_base, cr_compare_files, cr_list_comments, cr_unresolved_threads, cr_comment) ever returns 2 for
+# cr_compare_diff specifically; other forge-gitlab.sh functions reuse 2 for their own, unrelated meaning, which is
+# safe because gh_try only treats it as permanent for cr_compare_diff by name, never for any other call it wraps.
+FG_COMPARE_DIFF_REFUSED=2
 _gl_split() { # REPO -> sets GL_HOST, GL_PROJECT, GL_ENC
   local rest="${1#https://}"; rest="${rest#http://}"
   GL_HOST="${rest%%/*}"; GL_PROJECT="${rest#*/}"
@@ -333,7 +345,15 @@ _gl_compare() {
 # comparison itself exceeded a size limit or timed out, where the docs say the diffs array "might be incomplete" with
 # some entries left with an empty diff string that is not necessarily flagged collapsed or too_large on its own; this
 # is refused outright too, since there is no per-file way to tell a genuinely empty diff apart from a truncated one.
-forge_gitlab_compare_diff() { # REPO BASE HEAD -> raw unified diff on stdout
+#
+# PR 19 discussion r4941172543: both of those refusals (compare_timeout and a collapsed/too_large/binary file) are a
+# permanent result on GitLab's own data for this exact ref pair, never worth retrying, unlike a real API or network
+# error (an unreachable host, a malformed response) reading the same endpoint, which can succeed on a later attempt.
+# They return FG_COMPARE_DIFF_REFUSED (2) instead of the plain 1 every other failure here returns, so bin/merge.sh's
+# gh_try can stop retrying at once and base_only_carry_ok can void the approval carry-over instead of treating an
+# unreadable new head as an unknown, forever-retried API error.
+forge_gitlab_compare_diff() { # REPO BASE HEAD -> raw unified diff on stdout; FG_COMPARE_DIFF_REFUSED (2) on a permanent
+                               # forge refusal (collapsed/too_large/binary file or compare_timeout), 1 on any other error
   _gl_split "$1"
   local raw rc out diffs timed_out flagged_path
   raw=$(_gl_compare "$2" "$3"); rc=$?
@@ -341,14 +361,14 @@ forge_gitlab_compare_diff() { # REPO BASE HEAD -> raw unified diff on stdout
   timed_out=$(printf '%s' "$raw" | jq -r '.compare_timeout // false' 2>/dev/null)
   if [ "$timed_out" = true ]; then
     echo "forge-gitlab: the comparison of $2...$3 on $GL_PROJECT exceeded GitLab's own size limit (compare_timeout); its diffs array can be incomplete with no reliable per-file flag, so refusing rather than fingerprinting a partial comparison" >&2
-    return 1
+    return $FG_COMPARE_DIFF_REFUSED
   fi
   diffs=$(printf '%s' "$raw" | jq -c '.diffs // []'); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the comparison of $2...$3 on $GL_PROJECT" >&2; return 1; }
   flagged_path=$(_gl_diffs_unsafe "$diffs")
   if [ -n "$flagged_path" ]; then
     echo "forge-gitlab: the comparison of $2...$3 on $GL_PROJECT has a collapsed, too-large, binary, or incompletely-reported file ($flagged_path); refusing rather than fingerprinting a reconstructed, incomplete entry" >&2
-    return 1
+    return $FG_COMPARE_DIFF_REFUSED
   fi
   out=$(printf '%s' "$diffs" | jq -r '
     .[] |

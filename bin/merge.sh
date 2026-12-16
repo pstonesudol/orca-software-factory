@@ -72,12 +72,19 @@ wait_ci() {
 # are explained by the base branch's own history, is carried over too.
 # gh_try CMD...: run a forge call up to 3 times (backoff 2s, then 5s). Stdout goes to the file $GH_TRY_FILE; the stderr of every
 # failed attempt is printed to the merge log (this script's output) instead of being discarded. Returns 1 only after the last attempt.
-# Test hook: GH_TRY_FAST=1 skips the sleeps.
+# Exception: when CMD is cr_compare_diff and it returns bin/forge-gitlab.sh's FG_COMPARE_DIFF_REFUSED (a permanent forge
+# refusal, never a transient error), that exact code is returned at once with no retry, since the result cannot change on
+# a later attempt; base_only_carry_ok relies on seeing it rather than a generic 1. Test hook: GH_TRY_FAST=1 skips the sleeps.
 GH_TRY_FILE="$TMP/ghtry-$$.out"
 gh_try() {
-  local n=0 err="$TMP/ghtry-$$.err" d
+  local n=0 err="$TMP/ghtry-$$.err" d rc
   while :; do
-    if "$@" >"$GH_TRY_FILE" 2>"$err"; then rm -f "$err"; return 0; fi
+    "$@" >"$GH_TRY_FILE" 2>"$err"; rc=$?
+    if [ $rc -eq 0 ]; then rm -f "$err"; return 0; fi
+    if [ "$1" = cr_compare_diff ] && [ $rc -eq "$FG_COMPARE_DIFF_REFUSED" ]; then
+      echo "gh call permanently refused (not retried): ${*:1:4} :: $(head -c 300 "$err" | tr '\n' ' ')"
+      rm -f "$err"; return $rc
+    fi
     n=$((n+1)); echo "gh call failed (attempt $n of 3): ${*:1:4} :: $(head -c 300 "$err" | tr '\n' ' ')"
     if [ $n -ge 3 ]; then rm -f "$err"; return 1; fi
     d=2; [ $n -ge 2 ] && d=5; [ "${GH_TRY_FAST:-0}" = 1 ] || sleep $d
@@ -142,13 +149,15 @@ hunk_positions_ok() {
 }
 # base_only_carry_ok OLD_HEAD NEW_HEAD decides whether the PR's own change at NEW_HEAD is still the change approved at
 # OLD_HEAD because only the base branch moved. PATCH_ID and PATCH_SHAPE are left set for NEW_HEAD when its diff was read.
-# Returns 0 (match), 1 (mismatch: void the carry-over), 3 (forge API error fetching a merge-base or the base's changed files:
-# unknown, retry) or 4 (OLD_HEAD compare diff could not be read). PATCH_ID, PATCH_SHAPE and the base-window check must all
-# agree; unknown never counts as the same.
+# Returns 0 (match), 1 (mismatch: void the carry-over, or NEW_HEAD's compare diff is permanently unreadable per
+# FG_COMPARE_DIFF_REFUSED: a collapsed, too-large or binary file, or a compare timeout, none of which would read any
+# differently on a later sweep), 3 (forge API error fetching a merge-base, the base's changed files, or NEW_HEAD's
+# compare diff when the failure was not FG_COMPARE_DIFF_REFUSED: unknown, retry) or 4 (OLD_HEAD compare diff could
+# not be read). PATCH_ID, PATCH_SHAPE and the base-window check must all agree; unknown never counts as the same.
 base_only_carry_ok() {
   local old_head=$1 new_head=$2
   local old_diff="$TMP/cmp-old-$$.diff" new_diff="$TMP/cmp-new-$$.diff" base_files="$TMP/cmp-base-$$.txt"
-  local old_pid old_shape old_hunks new_hunks old_mb new_mb
+  local old_pid old_shape old_hunks new_hunks old_mb new_mb new_rc
   PATCH_ID=""; PATCH_SHAPE=""
   [ -n "$old_head" ] && [ -n "$new_head" ] || return 1
   gh_try cr_compare_diff "$R" "$BASE_BRANCH" "$old_head" || return 4
@@ -156,7 +165,14 @@ base_only_carry_ok() {
   diff_fingerprints "$old_diff" || return 1
   old_pid=$PATCH_ID; old_shape=$PATCH_SHAPE
   old_hunks=$(raw_hunk_hash "$old_diff")
-  gh_try cr_compare_diff "$R" "$BASE_BRANCH" "$new_head" || return 3
+  gh_try cr_compare_diff "$R" "$BASE_BRANCH" "$new_head"; new_rc=$?
+  if [ $new_rc -ne 0 ]; then
+    # A permanent forge refusal on the new head (collapsed/too-large/binary file, compare timeout) will never read
+    # differently later: void the carry-over now, the same as an unreachable OLD_HEAD above, instead of returning 3
+    # and retrying forever on a result that cannot change (PR 19 discussion r4941172543).
+    [ $new_rc -eq "$FG_COMPARE_DIFF_REFUSED" ] && return 1
+    return 3
+  fi
   cp "$GH_TRY_FILE" "$new_diff" || return 3
   diff_fingerprints "$new_diff" || return 1
   new_hunks=$(raw_hunk_hash "$new_diff")

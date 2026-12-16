@@ -70,6 +70,13 @@ forge_github_checks() { # REPO NUM -> [{name,state: pass|fail|pending|other}]
 forge_github_diff() { gh pr diff "$2" -R "$1"; }
 
 forge_github_compare_diff() { # REPO BASE HEAD -> raw unified diff of BASE...HEAD, merge-base relative (three-dot compare)
+  # PR 19 discussion r4941172543 asked whether this has the same permanent-vs-transient ambiguity as
+  # forge_gitlab_compare_diff (bin/forge-gitlab.sh). It does not: this endpoint, requested with the diff media type,
+  # returns the complete unified diff as plain text with no per-file JSON (no collapsed/too_large/compare_timeout
+  # flags to distinguish a permanent forge refusal from a real failure); GitHub's own docs say only that "larger
+  # diffs may time out and return a 5xx status code", the exact same transport-level failure gh already returns for
+  # a real outage, so there is no extra signal here to key a distinct exit code off. Any failure stays a plain
+  # nonzero exit, retried the same as today.
   gh api -H "Accept: application/vnd.github.v3.diff" "repos/$1/compare/$2...$3"
 }
 
