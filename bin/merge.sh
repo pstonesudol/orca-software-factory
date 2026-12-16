@@ -94,9 +94,12 @@ diff_sha_checked() {
   [ -n "$DIFF_SHA" ]
 }
 # diff_fingerprints DIFF_FILE: sets PATCH_ID to git patch-id --verbatim of DIFF_FILE (which ignores line numbers by design) and
-# PATCH_SHAPE to a structural fingerprint of the same diff: its changed file paths, hunk count and order, and section context
-# (the numeric line ranges in @@ headers are ignored so base-only renumbering does not change it). Returns 1 and leaves them
-# empty if the diff is empty or has no patch id.
+# PATCH_SHAPE to a structural fingerprint of the same diff: its changed file paths, hunk count and order, section context
+# (the numeric line ranges in @@ headers are ignored so base-only renumbering does not change it), and any "old mode"/"new
+# mode" header lines (confirmed live: git patch-id --verbatim already changes value when those two lines are added or
+# removed, since it hashes every line of the diff text verbatim including them; they are kept in PATCH_SHAPE too so a
+# mode-only change is never carried solely on a PATCH_ID collision). Returns 1 and leaves them empty if the diff is empty
+# or has no patch id.
 diff_fingerprints() {
   local f=$1
   PATCH_ID=""; PATCH_SHAPE=""
@@ -104,6 +107,7 @@ diff_fingerprints() {
   [ -n "$PATCH_ID" ] || return 1
   PATCH_SHAPE=$(awk '
     /^diff --git / { print; next }
+    /^(old|new) mode / { print; next }
     /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/ {
       sub(/^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/, "@@ HUNK @@")
       print

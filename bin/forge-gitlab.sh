@@ -295,6 +295,14 @@ _gl_compare() {
 # bin/merge.sh for the secondary patch-id fingerprint of an arbitrary ref pair (not tied to one merge request), where a
 # diff that could not be fully reconstructed still fails safe: a missing or mismatched fingerprint voids the approval
 # carry-over, it never lets one merge on an under-read diff.
+#
+# A file that is neither new nor deleted but whose a_mode differs from its b_mode (its executable bit, typically) gets
+# an "old mode <a_mode>\nnew mode <b_mode>" pair inserted right after its "diff --git" line, the same two header lines
+# real git itself emits for a mode change (see "git diff" on a chmod). Without this, a_mode/b_mode were discarded
+# outright and a mode-only change produced byte-identical reconstructed text (and so an identical git patch-id) to a
+# comparison where the mode never changed at all, letting an already-approved review or owner approval carry over to
+# an unreviewed mode change (confirmed live: git patch-id --verbatim differs once these two lines are present, even
+# when the file's own content hunks are unchanged).
 forge_gitlab_compare_diff() { # REPO BASE HEAD -> raw unified diff on stdout
   _gl_split "$1"
   local raw rc out
@@ -304,7 +312,9 @@ forge_gitlab_compare_diff() { # REPO BASE HEAD -> raw unified diff on stdout
     .diffs[]? |
     (if .new_file then "/dev/null" else "a/" + .old_path end) as $a |
     (if .deleted_file then "/dev/null" else "b/" + .new_path end) as $b |
-    "diff --git a/" + .old_path + " b/" + .new_path + "\n--- " + $a + "\n+++ " + $b + "\n" + .diff'); rc=$?
+    (if ((.new_file//false)|not) and ((.deleted_file//false)|not) and ((.a_mode//"")!="") and ((.b_mode//"")!="") and (.a_mode!=.b_mode)
+      then "old mode " + .a_mode + "\nnew mode " + .b_mode + "\n" else "" end) as $modeLines |
+    "diff --git a/" + .old_path + " b/" + .new_path + "\n" + $modeLines + "--- " + $a + "\n+++ " + $b + "\n" + .diff'); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the comparison of $2...$3 on $GL_PROJECT" >&2; return 1; }
   printf '%s\n' "$out"
 }

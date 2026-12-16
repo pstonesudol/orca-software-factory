@@ -465,6 +465,17 @@ OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"n.txt","new_path":"n.txt","diff":"@
 ok "a new file's --- header reads /dev/null in the reconstruction" "echo \"\$OUT\" | grep -qx -- '--- /dev/null'"
 OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"o.txt","new_path":"o.txt","diff":"@@ -1 +0,0 @@\n-bye\n","new_file":false,"deleted_file":true}]' run "cr_compare_diff $REPO main abc123")
 ok "a deleted file's +++ header reads /dev/null in the reconstruction" "echo \"\$OUT\" | grep -qx -- '+++ /dev/null'"
+
+echo "--- cr_compare_diff: a_mode/b_mode (PR 19 discussion r4940708073: a GitLab mode change must not be discarded from the comparison fingerprint)"
+OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"run.sh","new_path":"run.sh","diff":"@@ -1 +1 @@\n-x\n+y\n","new_file":false,"deleted_file":false,"a_mode":"100644","b_mode":"100755"}]' run "cr_compare_diff $REPO main abc123")
+ok "a mode change on an otherwise-modified file is represented as its own old mode/new mode header lines, the way git itself writes a mode change" "echo \"\$OUT\" | grep -qx -- 'old mode 100644' && echo \"\$OUT\" | grep -qx -- 'new mode 100755'"
+OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"run.sh","new_path":"run.sh","diff":"@@ -1 +1 @@\n-x\n+y\n","new_file":false,"deleted_file":false,"a_mode":"100644","b_mode":"100644"}]' run "cr_compare_diff $REPO main abc123")
+ok "an unchanged mode adds no old mode/new mode lines" "! echo \"\$OUT\" | grep -q 'mode 1'"
+OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"n.txt","new_path":"n.txt","diff":"@@ -0,0 +1 @@\n+hi\n","new_file":true,"deleted_file":false,"a_mode":"0","b_mode":"100644"}]' run "cr_compare_diff $REPO main abc123")
+ok "a new file's a_mode of 0 is never mistaken for a mode change" "! echo \"\$OUT\" | grep -q 'mode 1'"
+OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"o.txt","new_path":"o.txt","diff":"@@ -1 +0,0 @@\n-bye\n","new_file":false,"deleted_file":true,"a_mode":"100644","b_mode":"0"}]' run "cr_compare_diff $REPO main abc123")
+ok "a deleted file's b_mode of 0 is never mistaken for a mode change" "! echo \"\$OUT\" | grep -q 'mode 1'"
+
 rc=0; STUB_COMPARE_FAIL=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_compare_diff $REPO main abc123" >/dev/null 2>"$T/err" || rc=$?
 ok "a failed compare call propagates failure, not an empty success" "[ $rc -ne 0 ]"
 ok "the reason is printed on stderr" "[ -s '$T/err' ]"
