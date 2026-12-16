@@ -62,6 +62,10 @@ mkdir -p "$HOME/orca/workspaces/"{one,two}/ops-1-test
   grep -q 'origin/next' "$spec"
   grep -q 'make verify' "$spec"
   grep -q 'Use OPS prefix' "$spec"
+  spec=$("$B/stage.sh" OPS-1 triage)
+  grep -q "can be met and verified with the factory's tools" "$spec"
+  grep -q 'one message' "$spec"
+  grep -q 'together' "$spec"
 )
 echo "PASS  runtime CI settings, checkout, base, worktree and merge override"
 FACTORY_PROJECT="App One" "$B/lock.sh" acquire pr-7 first
