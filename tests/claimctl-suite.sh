@@ -117,4 +117,18 @@ ok "claim on a done idea claim succeeds" "[ $rc = 0 ]"
 ok "done idea re-claim sets kind impl and stage claimed" "jq -e '.kind==\"impl\" and .stage==\"claimed\"' '$(state ENG-6)' >/dev/null"
 ok "done idea re-claim counts in implementation active claims" "'$SFT/bin/claimctl.sh' active | grep -qx ENG-6"
 
+# 9. Release and re-claim clear a stale onHold exemption.
+"$SFT/bin/claimctl.sh" claim ENG-7 || exit 1
+"$SFT/bin/claimctl.sh" set-field ENG-7 onHold true
+"$SFT/bin/claimctl.sh" release ENG-7 released
+ok "release clears onHold" "jq -e '.onHold != true' '$(state ENG-7)' >/dev/null"
+rc=0; "$SFT/bin/claimctl.sh" claim ENG-7 > "$T/log/claim-onhold-released" 2>&1 || rc=$?
+ok "claim on a released onHold claim succeeds" "[ $rc = 0 ]"
+ok "re-claim after release has onHold not true" "jq -e '.stage==\"claimed\" and (.onHold != true)' '$(state ENG-7)' >/dev/null"
+
+"$SFT/bin/claimctl.sh" release ENG-7 'done'
+jq '.onHold=true' "$(state ENG-7)" > "$T/eng7-held" && mv "$T/eng7-held" "$(state ENG-7)"
+rc=0; "$SFT/bin/claimctl.sh" claim ENG-7 > "$T/log/claim-onhold-done" 2>&1 || rc=$?
+ok "re-claim of a done onHold claim clears onHold" "jq -e '.stage==\"claimed\" and (.onHold != true)' '$(state ENG-7)' >/dev/null"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

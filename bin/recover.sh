@@ -47,6 +47,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
   F="$(claim_dir "$K")/state.json"; STAGE=$(jq -r .stage "$F"); D=$(jq -r '.dispatchId // empty' "$F"); A=$(jq -r '.attempts // 0' "$F")
   SINCE=$(progress_since "$F"); AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
   if [ "$STAGE" = "awaiting-approval" ]; then echo "skip $K: awaiting owner merge approval (bin/approvals.sh handles it)"; continue; fi
+  if [ "$(jq -r '.onHold // false' "$F")" = "true" ]; then echo "skip $K: parked on owner decision (no recovery)"; continue; fi
   if live "$D"; then echo "skip $K: worker $D alive in stage $STAGE"; continue; fi
   if [ "$AGE" -gt "$LIMIT" ]; then echo "skip $K: idle ${AGE}m, the watchdog handles it"; continue; fi
   # A bot review inside its reply window is healthy work in flight: the bot is running and no
