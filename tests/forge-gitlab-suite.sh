@@ -463,6 +463,7 @@ ok "cr_compare_diff reconstructs a unified diff from the compare endpoint's diff
 ok "it asked GitLab's own repository/compare endpoint with from/to, never --jq" "grep -q 'repository/compare?from=main&to=abc123' '$STUB_LOG'"
 OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"n.txt","new_path":"n.txt","diff":"@@ -0,0 +1 @@\n+hi\n","new_file":true,"deleted_file":false}]' run "cr_compare_diff $REPO main abc123")
 ok "a new file's --- header reads /dev/null in the reconstruction" "echo \"\$OUT\" | grep -qx -- '--- /dev/null'"
+ok "a new file with no mode reported adds no new file mode line" "! echo \"\$OUT\" | grep -q 'mode '"
 OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"o.txt","new_path":"o.txt","diff":"@@ -1 +0,0 @@\n-bye\n","new_file":false,"deleted_file":true}]' run "cr_compare_diff $REPO main abc123")
 ok "a deleted file's +++ header reads /dev/null in the reconstruction" "echo \"\$OUT\" | grep -qx -- '+++ /dev/null'"
 
@@ -472,7 +473,23 @@ ok "a mode change on an otherwise-modified file is represented as its own old mo
 OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"run.sh","new_path":"run.sh","diff":"@@ -1 +1 @@\n-x\n+y\n","new_file":false,"deleted_file":false,"a_mode":"100644","b_mode":"100644"}]' run "cr_compare_diff $REPO main abc123")
 ok "an unchanged mode adds no old mode/new mode lines" "! echo \"\$OUT\" | grep -q 'mode 1'"
 OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"n.txt","new_path":"n.txt","diff":"@@ -0,0 +1 @@\n+hi\n","new_file":true,"deleted_file":false,"a_mode":"0","b_mode":"100644"}]' run "cr_compare_diff $REPO main abc123")
-ok "a new file's a_mode of 0 is never mistaken for a mode change" "! echo \"\$OUT\" | grep -q 'mode 1'"
+ok "a new file's a_mode of 0 is never mistaken for a mode change (only git's new file mode line, no old/new mode pair)" "! echo \"\$OUT\" | grep -q 'old mode' && ! echo \"\$OUT\" | grep -q '^new mode' && echo \"\$OUT\" | grep -qx -- 'new file mode 100644'"
+# PR 19: a newly added file's mode was discarded from the comparison reconstruction, so the same still-new file later made
+# executable produced byte-identical reconstructed text and patch id, carrying an approval over an unreviewed mode change.
+OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"n.sh","new_path":"n.sh","diff":"@@ -0,0 +1 @@\n+hi\n","new_file":true,"deleted_file":false,"a_mode":"0","b_mode":"100644"}]' run "cr_compare_diff $REPO main abc123")
+ok "a newly added file with mode 100644 emits new file mode 100644" "echo \"\$OUT\" | grep -qx -- 'new file mode 100644'"
+DIFF644="$OUT"
+OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"n.sh","new_path":"n.sh","diff":"@@ -0,0 +1 @@\n+hi\n","new_file":true,"deleted_file":false,"a_mode":"0","b_mode":"100755"}]' run "cr_compare_diff $REPO main abc123")
+ok "the same newly added file with mode 100755 emits new file mode 100755" "echo \"\$OUT\" | grep -qx -- 'new file mode 100755'"
+DIFF755="$OUT"
+ok "a new file added with mode 100644 reconstructs a different comparison than the same file added with 100755" "[ \"\$DIFF644\" != \"\$DIFF755\" ]"
+PID644=$(printf '%s\n' "$DIFF644" | git patch-id --verbatim | cut -d' ' -f1)
+PID755=$(printf '%s\n' "$DIFF755" | git patch-id --verbatim | cut -d' ' -f1)
+ok "git patch-id --verbatim differs between new file mode 100644 and 100755" "[ -n \"\$PID644\" ] && [ -n \"\$PID755\" ] && [ \"\$PID644\" != \"\$PID755\" ]"
+. "$D/bin/diff-checks.sh"
+printf '%s\n' "$DIFF644" > "$T/new644.diff"; diff_fingerprints "$T/new644.diff"; SHAPE644=$PATCH_SHAPE
+printf '%s\n' "$DIFF755" > "$T/new755.diff"; diff_fingerprints "$T/new755.diff"; SHAPE755=$PATCH_SHAPE
+ok "merge.sh's PATCH_SHAPE also differs for the new file mode line, so a mode change is never carried on a patch-id collision alone" "[ -n \"\$SHAPE644\" ] && [ -n \"\$SHAPE755\" ] && [ \"\$SHAPE644\" != \"\$SHAPE755\" ]"
 OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"o.txt","new_path":"o.txt","diff":"@@ -1 +0,0 @@\n-bye\n","new_file":false,"deleted_file":true,"a_mode":"100644","b_mode":"0"}]' run "cr_compare_diff $REPO main abc123")
 ok "a deleted file's b_mode of 0 is never mistaken for a mode change" "! echo \"\$OUT\" | grep -q 'mode 1'"
 

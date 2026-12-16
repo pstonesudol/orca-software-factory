@@ -336,6 +336,14 @@ _gl_compare() {
 # an unreviewed mode change (confirmed live: git patch-id --verbatim differs once these two lines are present, even
 # when the file's own content hunks are unchanged).
 #
+# A newly added file (new_file true) with a b_mode gets a "new file mode <b_mode>" header line inserted right after its
+# "diff --git" line, the same single header line real git emits when a new file is added (confirmed live: git patch-id
+# --verbatim differs between a new file added with mode 100644 and the same new file added with mode 100755, so without
+# this line the mode was discarded and a later executable-bit change on a still-new file carried the same patch id).
+# forge_gitlab_diff's primary raw_diffs path takes GitLab's own complete diff text, which already carries GitLab's real
+# new-file mode line; this reconstruction is the one that has to emit it explicitly. A new file with no b_mode adds no
+# such line, and a new file's a_mode of "0" is never treated as an old mode/new mode change.
+#
 # PR 19 discussion r4940999956: a file GitLab marks collapsed or too_large on this endpoint, same as on the merge
 # request diffs endpoint, has its "diff" left empty here too; reconstructing it anyway produced an identical-looking
 # header (and so an identical patch id and hunk shape) for two heads whose hidden content actually differed, letting
@@ -374,7 +382,9 @@ forge_gitlab_compare_diff() { # REPO BASE HEAD -> raw unified diff on stdout; FG
     .[] |
     (if .new_file then "/dev/null" else "a/" + .old_path end) as $a |
     (if .deleted_file then "/dev/null" else "b/" + .new_path end) as $b |
-    (if ((.new_file//false)|not) and ((.deleted_file//false)|not) and ((.a_mode//"")!="") and ((.b_mode//"")!="") and (.a_mode!=.b_mode)
+    (if ((.new_file//false) and ((.b_mode//"")!=""))
+      then "new file mode " + .b_mode + "\n"
+      elif ((.new_file//false)|not) and ((.deleted_file//false)|not) and ((.a_mode//"")!="") and ((.b_mode//"")!="") and (.a_mode!=.b_mode)
       then "old mode " + .a_mode + "\nnew mode " + .b_mode + "\n" else "" end) as $modeLines |
     "diff --git a/" + .old_path + " b/" + .new_path + "\n" + $modeLines + "--- " + $a + "\n+++ " + $b + "\n" + .diff'); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the comparison of $2...$3 on $GL_PROJECT" >&2; return 1; }
