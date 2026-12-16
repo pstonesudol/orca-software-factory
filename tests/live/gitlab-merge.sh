@@ -82,7 +82,7 @@ echo "merging !$MRNUM at $HEAD_SHOWN through cr_squash_merge"
 cr_squash_merge "$PROJECT_URL" "$MRNUM" "Factory write test (#$MRNUM)" "Authored by AI" "$HEAD_SHOWN"; rc=$?
 [ $rc -eq 0 ] || { echo "cr_squash_merge failed (exit $rc)" >&2; exit 1; }
 
-for t in 1 2 3 4 5 6; do
+for _ in 1 2 3 4 5 6; do
   AFTER=$(cr_view "$PROJECT_URL" "$MRNUM" state,mergeCommitSha)
   [ "$(printf '%s' "$AFTER" | jq -r .state)" = merged ] && break
   sleep 5
