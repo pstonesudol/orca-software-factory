@@ -131,6 +131,7 @@ ok "recover.sh does not release the claim during the empty owner.json window" "!
 
 # A stale ownerless directory is an abandoned acquisition, not a live lock.
 touch -t 200001010000 "$SFT/state/locks/pr-test-app-5"
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertion below
 out=$("$SFT/bin/lock.sh" show pr-5 2>&1); rc=$?
 ok "show reports a stale ownerless lock directory as not held" "[ $rc = 1 ] && [ -z \"\$out\" ]"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"

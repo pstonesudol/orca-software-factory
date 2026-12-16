@@ -106,7 +106,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
          jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
          nohup "$SF/bin/merge.sh" "$K" "$PR" "$PT (#$PR)" > "$SF/logs/merge-$K.log" 2>&1 &
          log "$K" recover "merge queue restarted for PR $PR (log logs/merge-$K.log)"; echo "restarted merge for $K PR $PR"; fi
-     else if [ $DRY = 1 ]; then echo "WOULD reset $K: PR $PR is $PS"; else reset_claim "$K" "PR $PR was closed without merging" needs-human; fi; fi;;
+     elif [ $DRY = 1 ]; then echo "WOULD reset $K: PR $PR is $PS"; else reset_claim "$K" "PR $PR was closed without merging" needs-human; fi;;
    *) echo "unknown stage $STAGE for $K";;
   esac
 done
