@@ -107,15 +107,37 @@ while IFS= read -r entry; do
   fi
 
   if [ -n "$CUR_PAGE" ]; then
-    SHOT_JSON=$(orca full-screenshot --format png --worktree "$W" --page "$CUR_PAGE" --json 2>/dev/null) || fail "screenshot failed for $name-$variant"
+    orca wait --load load --worktree "$W" --page "$CUR_PAGE" --timeout 15000 --json >/dev/null 2>&1 || true
   else
-    SHOT_JSON=$(orca full-screenshot --format png --worktree "$W" --json 2>/dev/null) || fail "screenshot failed for $name-$variant"
+    orca wait --load load --worktree "$W" --timeout 15000 --json >/dev/null 2>&1 || true
   fi
-  SHOT_PATH=$(printf '%s' "$SHOT_JSON" | jq -r '.result.path // .path // empty' 2>/dev/null) || SHOT_PATH=""
-  if [ -z "$SHOT_PATH" ]; then
-    SHOT_PATH=$(printf '%s\n' "$SHOT_JSON" | sed -n 's/^Screenshot saved to \(.*\) (png)$/\1/p' | head -1)
-  fi
-  [ -n "$SHOT_PATH" ] && [ -f "$SHOT_PATH" ] || fail "screenshot failed for $name-$variant: no image file"
+
+  SHOT_PATH=""
+  ATTEMPT=1
+  while [ "$ATTEMPT" -le 2 ]; do
+    SHOT_PATH=""
+    if [ -n "$CUR_PAGE" ]; then
+      SHOT_JSON=$(orca full-screenshot --format png --worktree "$W" --page "$CUR_PAGE" --json 2>/dev/null)
+    else
+      SHOT_JSON=$(orca full-screenshot --format png --worktree "$W" --json 2>/dev/null)
+    fi
+    SHOT_RC=$?
+    if [ "$SHOT_RC" = 0 ]; then
+      SHOT_PATH=$(printf '%s' "$SHOT_JSON" | jq -r '.result.path // .path // empty' 2>/dev/null) || SHOT_PATH=""
+      if [ -z "$SHOT_PATH" ]; then
+        SHOT_PATH=$(printf '%s\n' "$SHOT_JSON" | sed -n 's/^Screenshot saved to \(.*\) (png)$/\1/p' | head -1)
+      fi
+      if [ -n "$SHOT_PATH" ] && [ -f "$SHOT_PATH" ]; then
+        break
+      fi
+      SHOT_PATH=""
+    fi
+    if [ "$ATTEMPT" -eq 1 ]; then
+      sleep "${PR_SHOTS_RETRY_DELAY:-1}"
+    fi
+    ATTEMPT=$((ATTEMPT + 1))
+  done
+  [ -n "$SHOT_PATH" ] && [ -f "$SHOT_PATH" ] || fail "screenshot failed for $name-$variant"
   cp "$SHOT_PATH" "$SHOT_DIR/$name-$variant.png" || fail "cannot save screenshot for $name-$variant"
 
   if [ "$variant" = phone ] && [ -n "$CUR_PAGE" ]; then

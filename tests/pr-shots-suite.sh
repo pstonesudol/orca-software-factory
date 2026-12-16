@@ -43,9 +43,14 @@ case "$1" in
         printf '{"ok":true,"result":{"browserPageId":"page-%s"}}\n' "$n";;
       close) echo '{"ok":true,"result":{"closed":true}}';;
     esac; exit 0;;
-  viewport|eval|reload) echo '{"ok":true}'; exit 0;;
+  viewport|eval|reload|wait) echo '{"ok":true}'; exit 0;;
   full-screenshot)
     if [ "${STUB_ORCA_FAIL:-0}" = 1 ]; then echo "stub browser failed" >&2; exit 1; fi
+    if [ -n "${STUB_ORCA_FAIL_ONCE:-}" ] && [ -f "$STUB_ORCA_FAIL_ONCE" ]; then
+      rm -f "$STUB_ORCA_FAIL_ONCE"
+      echo "stub transient browser error" >&2
+      exit 1
+    fi
     p=$(mktemp "$STUB_SHOTS/shot.XXXXXX") || exit 1
     printf 'PNG\n' > "$p"
     printf '{"ok":true,"result":{"format":"png","path":"%s"}}\n' "$p"; exit 0;;
@@ -120,6 +125,7 @@ ok "the original body file is unchanged" "cmp -s '$T/body' '$T/body.orig' && ! g
 ok "the issue worktree is clean after the run" "[ -z \"\$(git -C '$W' status --porcelain)\" ] && [ -z \"\$(find '$W' -name '*.png' -print)\" ]"
 ok "the dark sibling file was opened for the dark shot" "grep -q 'orca tab create .*hero.dark.svg' '$STUB_LOG'"
 ok "the phone shot used the mobile viewport" "grep -q 'orca viewport --mobile --width 390 --height 844' '$STUB_LOG'"
+ok "each shot waits for the page load before screenshotting" "[ \$(grep -c 'orca wait --load load' '$STUB_LOG') = 3 ]"
 ok "the headless tab was closed after each shot" "[ \$(grep -c 'orca tab close' '$STUB_LOG') = 3 ]"
 
 echo "--- no dark sibling and no theme skips dark and says so"
@@ -203,6 +209,18 @@ EOF
 rc=0; "$B/pr.sh" ENG-1 "feat: combined (ENG-1)" "$T/body-off" > "$T/log/pr-combined.out" 2>&1 || rc=$?
 ok "skip line and Screenshots section both land above Authored by AI" "[ $rc = 0 ] && awk 'BEGIN{s=0;k=0;a=0} /^## Screenshots\$/{s=NR} /^Skipped stages: triage \\(the policy asked for it\\)\\.\$/{k=NR} /^Authored by AI\$/{a=NR} END{exit !(s>0 && k>0 && a>0 && s<a && k<a)}' \"\$STUB_PR_BODY\""
 jq 'del(.skipped)' "$STATE" > "$T/state" && mv "$T/state" "$STATE"
+
+echo "--- a transient screenshot error is retried once"
+cat > "$MANIFEST" <<'EOF'
+{"targets":[{"name":"transient","target":"docs/assets/solo.light.svg","variant":"light"}]}
+EOF
+: > "$STUB_PR_BODY"; : > "$STUB_LOG"
+export STUB_ORCA_FAIL_ONCE="$T/log/fail-once"
+touch "$STUB_ORCA_FAIL_ONCE"
+rc=0; PR_SHOTS_RETRY_DELAY=0 "$B/pr.sh" ENG-1 "feat: transient (ENG-1)" "$T/body-off" > "$T/log/pr-transient.out" 2>&1 || rc=$?
+ok "a transient screenshot error is retried and succeeds" "[ $rc = 0 ] && grep -q '^## Screenshots\$' \"\$STUB_PR_BODY\" && [ \$(grep -c 'orca full-screenshot' '$STUB_LOG') = 2 ]"
+ok "the retried screenshot is published" "asset_files | grep -qx 'ENG-1/$HEAD7/transient-light.png'"
+rm -f "$STUB_ORCA_FAIL_ONCE"
 
 echo "--- browser failure falls back to one line and still opens the PR"
 update "$P" '.prScreenshots="always"'
