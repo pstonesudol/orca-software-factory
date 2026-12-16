@@ -169,7 +169,9 @@
     "architect": "Optional free text. Mark a model as a trial here and say how it will be judged before it is kept."
   },
   "scoring": {
-    "note": "Used by bin/score-pr.sh. families maps a family name to substrings of model ids; judgeFor maps the builder's family to the judge model, which must be from another family and listed in models.spec-validator.",
+    "enabled": false,
+    "repositories": [],
+    "note": "Used by bin/score-pr.sh. enabled (off by default) and repositories (the keys under repositories) are validated now but not yet enforced by any scorer; enforcement is a separate, later change. families maps a family name to substrings of model ids; judgeFor maps the builder's family to the judge model, which must be from another family and listed in models.spec-validator.",
     "families": {
       "<family-a>": [
         "<model-id-substring-a>"

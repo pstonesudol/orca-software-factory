@@ -94,6 +94,8 @@ chk WARN "approvedByUser is a date, not a placeholder" '.approvedByUser|('"$PH"'
 chk WARN "forbiddenProviders is filled in" '.forbiddenProviders|(type=="array" and all(.[]; ('"$PH"'|not)))'
 chk WARN "linear.excludedProjects has no placeholder" '.linear.excludedProjects|(type=="array" and all(.[]; ('"$PH"'|not)))'
 chk WARN "linear.excludedTitlePrefixes has no placeholder" '.linear.excludedTitlePrefixes|(type=="array" and all(.[]; (startswith("[TEST] or")|not)))'
+chk FAIL "scoring.enabled, when present, is true or false" '(.scoring // {}) | (has("enabled")|not) or (.enabled|type=="boolean")'
+chk FAIL "scoring.repositories, when present, is a list of known repository names" '. as $root | ((.scoring // {}).repositories // []) as $rs | ($rs|type=="array") and ($rs|all(.[]; . as $name | (type=="string") and ($root.repositories|has($name))))'
 # any placeholder left anywhere except the optional scoring block
 LEFT=$(jq -r 'del(.scoring)|[paths(type=="string" and startswith("<") and (startswith("<yyyy")|not)) as $p | ($p|map(tostring)|join("."))]|unique|join(", ")' "$P")
 if [ -z "$LEFT" ]; then echo "PASS  no unfilled <placeholder> values (outside the optional scoring block)"; pass=$((pass+1))
