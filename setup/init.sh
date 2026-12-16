@@ -34,7 +34,9 @@ done
 MISSING=0
 for c in jq git gh orca sed; do command -v "$c" >/dev/null 2>&1 || { echo "missing required command: $c" >&2; MISSING=1; }; done
 [ $MISSING = 0 ] || exit 1
-gh auth status >/dev/null 2>&1 || echo "note: gh is not signed in. Run 'gh auth login' yourself before you enable the factory; this script never handles tokens." >&2
+# Forge layer (bin/forge.sh): only this call, forge-github.sh, the gh shim and nodash.sh run gh.
+. "$HERE/bin/forge.sh"
+cr_auth_check >/dev/null 2>&1 || echo "note: gh is not signed in. Run 'gh auth login' yourself before you enable the factory; this script never handles tokens." >&2
 
 # ---- values ----
 ask() { # VAR "prompt" [default]
@@ -112,8 +114,8 @@ if [ "$ADD" = 1 ]; then
     elif (.repositories|type!="object" or length==0) then error("invalid repositories")
     elif (.repositories|has($p)) or (.linear.projects|index($p)) or (.linear.excludedProjects|index($p))
       then error("project already exists or is excluded")
-    elif any(.repositories[]; (.slug // (.github|split("/")[-1]|ascii_downcase)) == $b.slug
-      or (.github|ascii_downcase) == ($b.github|ascii_downcase)) then error("duplicate repository or slug")
+    elif any(.repositories[]; (.slug // (if (.forge//"github")=="gitlab" then (.project|split("/")[-1]|ascii_downcase) else (.github|split("/")[-1]|ascii_downcase) end)) == $b.slug
+      or ((.forge//"github")=="github" and (.github|ascii_downcase) == ($b.github|ascii_downcase))) then error("duplicate repository or slug")
     else .repositories[$p]=$b | .linear.projects += [$p]
       | .linear.teams |= (if index($b.team) then . else . + [$b.team] end)
     end' "$POLICY") || exit 1

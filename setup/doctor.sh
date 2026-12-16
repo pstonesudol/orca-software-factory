@@ -14,21 +14,35 @@ ok()   { echo "PASS  $1"; pass=$((pass+1)); }
 wrn()  { echo "WARN  $1"; warn=$((warn+1)); }
 bad()  { echo "FAIL  $1"; fail=$((fail+1)); }
 hint() { echo "      -> $1"; }
-# ---- read-only allow-lists: the only gh and orca commands this script can run ----
-ro_gh()   { case "$1 $2" in "auth status"|"repo view"|"pr list"|"pr checks") gh "$@";; *) echo "doctor: blocked gh call: $*" >&2; return 99;; esac; }
+# ---- read-only allow-lists: the only gh and orca calls this script can make. GitHub goes through bin/forge.sh's cr_*
+# functions (read only: view, list, checks, repo info, auth check), which only forge-github.sh may turn into a gh call.
+# FORGE_READONLY=1 also makes every forge write function refuse, in case a future edit calls one of them by mistake.
+FORGE_READONLY=1
+[ -r "$SF/bin/forge.sh" ] && . "$SF/bin/forge.sh"
 ro_orca() { case "$1 $2" in "--version "*|"linear list-issues"|"linear team"|"repo list"|"bot list"|"automations list"|"worktree list") orca "$@";; *) echo "doctor: blocked orca call: $*" >&2; return 99;; esac; }
+
+command -v jq >/dev/null 2>&1 || { echo "doctor: jq not installed; cannot even read the policy to see which forges are in use. Stopping."; echo "RESULT: $pass passed, $warn warnings, $fail failed"; exit 1; }
+# Which forges any repository actually uses, read before "== 1. Tools" so gh and glab are checked only when needed:
+# never ask for gh when no repository uses GitHub, and the same for glab and GitLab.
+ANY_GITHUB=0; ANY_GITLAB=0
+if [ -f "$P" ] && jq -e . "$P" >/dev/null 2>&1; then
+  jq -e '[.repositories[]|(.forge//"github")]|index("github")!=null' "$P" >/dev/null 2>&1 && ANY_GITHUB=1
+  jq -e '[.repositories[]|(.forge//"github")]|index("gitlab")!=null' "$P" >/dev/null 2>&1 && ANY_GITLAB=1
+else ANY_GITHUB=1; fi   # no readable policy yet: assume GitHub so the tool check still runs (matches the old behaviour)
 
 echo "== 1. Tools"
 for c in bash jq git; do command -v "$c" >/dev/null 2>&1 && ok "$c is installed" || { bad "$c is not installed"; hint "brew install $c"; }; done
 if [ $OFFLINE = 0 ]; then
-  command -v gh >/dev/null 2>&1 && ok "gh is installed" || { bad "gh is not installed"; hint "brew install gh, then run gh auth login yourself"; }
+  if [ "$ANY_GITHUB" = 1 ]; then command -v gh >/dev/null 2>&1 && ok "gh is installed" || { bad "gh is not installed"; hint "brew install gh, then run gh auth login yourself"; }
+  else wrn "no repository uses GitHub; skipping the gh check"; fi
+  if [ "$ANY_GITLAB" = 1 ]; then command -v glab >/dev/null 2>&1 && ok "glab is installed" || { bad "glab is not installed"; hint "brew install glab, then run glab auth login yourself for each host"; }
+  else wrn "no repository uses GitLab; skipping the glab check"; fi
   command -v orca >/dev/null 2>&1 && ok "orca is on PATH" || { bad "orca is not on PATH"; hint "open Orca once and make sure its command line tool is installed"; }
 fi
-command -v jq >/dev/null 2>&1 || { echo "doctor: jq is required for the rest. Stopping."; echo "RESULT: $pass passed, $warn warnings, $fail failed"; exit 1; }
 
 echo "== 2. Install files in $SF"
 if [ ! -d "$SF" ]; then bad "install folder does not exist"; hint "run setup/init.sh first"; echo "RESULT: $pass passed, $warn warnings, $fail failed"; exit 1; fi
-for f in bin/lib.sh bin/projects.sh bin/merge.sh bin/claimctl.sh bin/run.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh \
+for f in bin/lib.sh bin/projects.sh bin/forge.sh bin/forge-github.sh bin/forge-gitlab.sh bin/merge.sh bin/claimctl.sh bin/run.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh \
   bin/blockers.sh bin/idea-plan-check.sh bin/idea-project-prepare.sh bin/idea-project-record.sh bin/idea-project-verify.sh \
   precheck-intake.sh precheck-health.sh precheck-ideas.sh PLAYBOOK.md intake-policy.json; do
   [ -f "$SF/$f" ] && ok "$f exists" || bad "$f is missing"
@@ -66,41 +80,71 @@ while IFS= read -r PROJ; do
   echo "      stages: triage $(stage_state triage), spec $(stage_state spec)"
   field() { jq -r --arg p "$PROJ" ". as \$policy | .repositories[\$p] | $1" "$P"; }
   TEAM=$(field '.team // $policy.linear.teams[0]')
-  REPO=$(field '.github // empty'); CO=$(field '.path // empty'); BASE=$(field '.baseBranch // empty')
+  CO=$(field '.path // empty'); BASE=$(field '.baseBranch // empty')
   CO="${CO/#\~/$HOME}"; REQN=$(field '.requiredCheckCount // $policy.merge.requiredCheckCount // 2')
-  CRE=$(field '.checksRe // empty')
+  CRE=$(field '.checksRe // empty'); FORGE=$(field '.forge // "github"')
+  if [ "$FORGE" = gitlab ]; then
+    GLHOST=$(field '.host // "gitlab.com"'); GLPROJECT=$(field '.project // empty')
+    REPO="https://$GLHOST/$GLPROJECT"
+  else
+    REPO=$(field '.github // empty')
+  fi
 echo "== 4. Local checkout"
 if [ -n "${CO:-}" ]; then
   [ -d "$CO" ] && ok "checkout folder exists: $CO" || bad "checkout folder not found: $CO"
   if [ -d "$CO" ]; then
     git -C "$CO" rev-parse --git-dir >/dev/null 2>&1 && ok "it is a git repository" || bad "it is not a git repository"
     URL=$(git -C "$CO" remote get-url origin 2>/dev/null)
-    case "$URL" in *"$REPO"*|*"$REPO.git"*) ok "origin points at $REPO";; "") wrn "the checkout has no origin remote";; *) wrn "origin ($URL) does not look like $REPO";; esac
+    if [ "$FORGE" = gitlab ]; then REPOMATCH="$GLPROJECT"; else REPOMATCH="$REPO"; fi
+    case "$URL" in *"$REPOMATCH"*|*"$REPOMATCH.git"*) ok "origin points at $REPO";; "") wrn "the checkout has no origin remote";; *) wrn "origin ($URL) does not look like $REPO";; esac
     git -C "$CO" diff --quiet 2>/dev/null && git -C "$CO" diff --cached --quiet 2>/dev/null && ok "checkout has no uncommitted changes" || wrn "checkout has uncommitted changes (workers use their own worktrees, but check it is the folder you mean)"
   fi
 else bad "policy has no repository path"; fi
 
-if [ $OFFLINE = 1 ]; then echo "== 5-8. GitHub, Linear and Orca checks skipped (--offline)"; else
-echo "== 5. GitHub (read only)"
-if ro_gh auth status >/dev/null 2>&1; then ok "gh is signed in"; else bad "gh is not signed in"; hint "run: gh auth login (you do it; this script never handles a token)"; fi
+if [ $OFFLINE = 1 ]; then echo "== 5-8. Forge, Linear and Orca checks skipped (--offline)"; else
+TOOL="gh"; FNAME="GitHub"; CRN="PR"; [ "$FORGE" = gitlab ] && { TOOL="glab"; FNAME="GitLab ($GLHOST)"; CRN="MR"; }
+echo "== 5. $FNAME (read only)"
+if cr_auth_check "$REPO" 2>/dev/null; then ok "$TOOL is signed in"; else bad "$TOOL is not signed in"; hint "run: $TOOL auth login (you do it; this script never handles a token)"; fi
 if [ -n "${REPO:-}" ]; then
-  RV=$(ro_gh repo view "$REPO" --json defaultBranchRef,viewerPermission 2>&1); rc=$?
+  # Round 9: cr_repo_info can now print a diagnostic to stderr (every error path in forge-gitlab.sh must, per item 4)
+  # even while still succeeding overall, for instance when CI is on but its own extra pipelines read 403s; stdout and
+  # stderr are kept apart here so that case's own clean JSON on stdout is never corrupted by text merged in from
+  # stderr, which "echo "$RV" | jq ..." below would otherwise fail to parse.
+  RVERR=$(mktemp "${TMPDIR:-/tmp}/doctor-cr-repo-info.XXXXXX")
+  RV=$(cr_repo_info "$REPO" 2>"$RVERR"); rc=$?
   if [ $rc = 0 ]; then
-    ok "gh can see $REPO"
-    DB=$(echo "$RV" | jq -r '.defaultBranchRef.name // empty'); PERM=$(echo "$RV" | jq -r '.viewerPermission // empty')
+    rm -f "$RVERR"
+    ok "$TOOL can see $REPO"
+    DB=$(echo "$RV" | jq -r '.defaultBranch // empty'); PERM=$(echo "$RV" | jq -r '.permission // empty')
     [ -z "$BASE" ] || [ "$DB" = "$BASE" ] && ok "baseBranch matches the default branch ($DB)" || wrn "baseBranch is $BASE but the default branch is $DB"
-    case "$PERM" in ADMIN|MAINTAIN|WRITE) ok "your gh account can push ($PERM)";; "") wrn "could not read your permission on the repo";; *) bad "your gh account has only $PERM permission; the factory needs write access";; esac
-  else bad "gh cannot read $REPO: $(echo "$RV" | head -c 160)"; fi
-  NUMS=$(ro_gh pr list --repo "$REPO" --state all --limit 5 --json number --jq '.[].number' 2>/dev/null)
+    PERMUP=$(printf '%s' "$PERM" | tr 'a-z' 'A-Z')
+    case "$PERM" in admin|maintain|write) ok "your $TOOL account can push ($PERMUP)";; "") wrn "could not read your permission on the repo";; *) bad "your $TOOL account has only $PERMUP permission; the factory needs write access";; esac
+    if [ "$FORGE" = gitlab ] && [ "$(echo "$RV" | jq -r '.mergePipelines // false')" = true ]; then
+      wrn "this project uses merged-results pipelines or merge trains"
+      hint "the pipeline GitLab attaches to a merge request runs against a synthetic merge commit, not the branch head; cr_checks only recognises a pipeline whose own sha matches the head sha exactly, so it may never see one here (see docs/GUIDE.md)"
+    fi
+    if [ "$FORGE" = gitlab ]; then
+      [ "$(echo "$RV" | jq -r '.ciEnabled // false')" = true ] || wrn "CI is switched off in this project (builds_access_level is disabled)"
+      LPFR=$(echo "$RV" | jq -r '.latestPipelineFailureReason // empty')
+      case "$LPFR" in
+        *"not being verified"*|*"not verified"*)
+          bad "the newest pipeline failed because the GitLab account is not verified"
+          hint "verify the account before CI can run at all; see https://$GLHOST (billing/verification), nothing in this layer can work around it";;
+        "") : ;;
+        *) wrn "the newest pipeline's status is $(echo "$RV" | jq -r '.latestPipelineStatus // "?"') with failureReason: $LPFR";;
+      esac
+    fi
+  else bad "$TOOL cannot read $REPO: $(cat "$RVERR" 2>/dev/null | head -c 160)"; rm -f "$RVERR"; fi
+  NUMS=$(cr_list "$REPO" number --state all --limit 5 2>/dev/null | jq -r '.[].number')
   if [ -n "$NUMS" ]; then
-    NAMES=""; for n in $NUMS; do C=$(ro_gh pr checks "$n" --repo "$REPO" --json name --jq '.[].name' 2>/dev/null); [ -n "$C" ] && { NAMES="$C"; break; }; done
+    NAMES=""; for n in $NUMS; do C=$(cr_checks "$REPO" "$n" 2>/dev/null | jq -r '.[].name'); [ -n "$C" ] && { NAMES="$C"; break; }; done
     if [ -n "$NAMES" ]; then
       M=$(echo "$NAMES" | jq -Rn --arg re "$CRE" '[inputs|select(test($re))]|length'); ALLN=$(echo "$NAMES" | wc -l | tr -d ' ')
-      ok "found $ALLN CI checks on a recent PR; CHECKS_RE (${CRE:-?}) matches $M of them"
+      ok "found $ALLN CI checks on a recent $CRN; CHECKS_RE (${CRE:-?}) matches $M of them"
       [ "$M" -ge "$REQN" ] && ok "at least requiredCheckCount ($REQN) checks match" || bad "only $M checks match but requiredCheckCount is $REQN"; [ "$M" -ge "$REQN" ] || hint "check names seen: $(echo "$NAMES" | tr '\n' ';')"
       [ "$M" -lt "$ALLN" ] && hint "not matched (fine if optional): $(echo "$NAMES" | jq -Rr --arg re "$CRE" 'select(test($re)|not)' | tr '\n' ';')"
-    else wrn "no CI checks found on the last 5 PRs, so CHECKS_RE could not be checked"; fi
-  else wrn "no PRs found yet, so CHECKS_RE could not be checked against real check names"; fi
+    else wrn "no CI checks found on the last 5 ${CRN}s, so CHECKS_RE could not be checked"; fi
+  else wrn "no ${CRN}s found yet, so CHECKS_RE could not be checked against real check names"; fi
 fi
 
 echo "== 6. Linear (read only)"

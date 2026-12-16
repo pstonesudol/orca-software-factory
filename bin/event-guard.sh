@@ -15,7 +15,7 @@ case $1 in
      since=$(jq -r .since "$DIR/owner.json" 2>/dev/null); age=$(( ( $(now_epoch) - $(iso_to_epoch "${since:-1970-01-01T00:00:00Z}") ) / 60 ))
      [ "$age" -lt 90 ] && busy "PR $N has an active lock held by $(jq -r .owner "$DIR/owner.json" 2>/dev/null)"
    fi
-   BR=$(retry gh pr view "$N" -R "$REPO_GH" --json headRefName --jq .headRefName 2>/dev/null); KEY=$(echo "$BR" | sed -n "s#^factory/\\($TEAM-[0-9]*\\)\$#\\1#p")
+   BR=$(retry cr_view "$REPO_GH" "$N" headBranch 2>/dev/null | jq -r .headBranch); KEY=$(echo "$BR" | sed -n "s#^factory/\\($TEAM-[0-9]*\\)\$#\\1#p")
    [ -n "$KEY" ] || { echo "PR $N is not a factory branch ($BR): nothing to do"; exit 10; };;
  key) KEY=$2;;
  *) echo "usage: event-guard.sh pr N | key KEY"; exit 1;;

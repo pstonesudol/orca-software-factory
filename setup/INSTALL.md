@@ -38,6 +38,26 @@ Open `~/.orca/software-factory/intake-policy.json` and fill the rest by hand:
 - `scoring` (only needed for `bin/score-pr.sh`): map each model family to id substrings, and each family to a judge model from the other family that is also listed in `models.spec-validator`. Until you fill it in, the script refuses to run.
 - Keep `"enabled": false`, `merge.mode` `onApproval` and `merge.allowBotMerge` false for now.
 
+## 3b. GitLab repositories
+
+The installer's wizard only fills in a GitHub repository. For a GitLab one, add or edit its block in `intake-policy.json` by hand:
+
+```json
+"My GitLab App": {
+  "path": "~/Code/my-gitlab-app",
+  "forge": "gitlab",
+  "host": "gitlab.example.com",
+  "project": "group/sub/my-gitlab-app",
+  "baseBranch": "main",
+  "slug": "my-gitlab-app",
+  "team": "ENG",
+  "checksRe": "^(build|test)",
+  "requiredCheckCount": 2
+}
+```
+
+`forge` defaults to `github`, so every existing policy is unchanged; set it to `gitlab` only for a GitLab repository. `host` defaults to `gitlab.com`; set it for a self-hosted instance. `project` is the path under that host, nested groups allowed (`group/sub/project`), never the full URL. `glab` must be signed in to that host (`glab auth login --hostname gitlab.example.com`), and `glab auth status` is checked per host, never once for the whole install. `checksRe` and `requiredCheckCount` mean the same as on GitHub: they match job names in the merge request's head pipeline. The GitLab labels `awaiting-merge-approval` and `merge-approved` are created on first use, the same as on GitHub. Set `merge.approval.command` only to a word that is not a GitLab quick action; the install refuses a policy that sets it to `/merge` for a GitLab repository, because that quick action would merge the request by itself.
+
 ## 4. Linear labels and GitHub labels
 
 Create in your Linear team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`. The GitHub PR labels `awaiting-merge-approval` and `merge-approved` are created on first use. See [Labels](../README.md#labels) in the README for what each label means and who adds it.
