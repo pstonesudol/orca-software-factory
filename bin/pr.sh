@@ -22,7 +22,10 @@ if [ -n "$SKIPPED" ]; then
   B="$NF"
 fi
 git -C "$W" push -u origin "factory/$K" 2>&1 | tail -1
-URL=$(gh pr create -R "$REPO_GH" --base "$BASE_BRANCH" --head "factory/$K" --title "$T" --body-file "$B" 2>&1 | tail -1)
+URL=$(cr_create "$REPO_GH" "$BASE_BRANCH" "factory/$K" "$T" "$B" 2>&1 | tail -1)
 echo "$URL"
+# Link the worktree to the GitLab merge request, the same way orca worktree set --pr links it to a GitHub PR (not wired
+# in here: no script currently does that for GitHub, so GitHub behaviour is unchanged).
+[ "$FORGE" = gitlab ] && orca worktree set --worktree "path:$W" --gitlab-mr "${URL##*/}" --json >/dev/null 2>&1
 "$SF/bin/claimctl.sh" set-stage "$K" ci-wait
 log "$K" pr "PR opened $URL"

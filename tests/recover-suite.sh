@@ -15,7 +15,7 @@ cat > "$T/stub/gh" <<'EOF'
 echo "gh $*" >> "$STUB_LOG"
 case "$*" in
   "auth status") echo "Logged in"; exit 0;;
-  "pr list "*) echo '{"number":5,"state":"OPEN","title":"fix: recover"}'; exit 0;;
+  "pr list "*) echo '[{"number":5,"state":"open","title":"fix: recover"}]'; exit 0;;
 esac
 exit 0
 EOF

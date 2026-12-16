@@ -23,6 +23,14 @@ jobs:
           for f in setup/*.sh tests/*.sh prechecks/*.sh bin/*.sh shim/* scripts/*.sh; do bash -n "$f"; done
       - name: Stub suite
         run: bash tests/stub-suite.sh
+      - name: Forge suite
+        run: bash tests/forge-suite.sh
+      - name: Forge GitLab suite
+        run: bash tests/forge-gitlab-suite.sh
+      - name: Forge GitLab flow suite
+        run: bash tests/forge-gitlab-flow-suite.sh
+      - name: Forge GitLab cwd suite
+        run: bash tests/forge-gitlab-cwd-suite.sh
       - name: Doctor suite
         run: bash tests/doctor-suite.sh
       - name: Merge suite

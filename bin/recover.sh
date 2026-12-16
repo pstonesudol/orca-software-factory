@@ -65,7 +65,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
   MPRJ=""; MPR=""
   case $STAGE in
    ci-wait|pr-maintenance|merge-queue|merging)
-     MPRJ=$(gh pr list -R "$REPO_GH" --head "factory/$K" --state all --json number,state,title --jq '.[0]//empty')
+     MPRJ=$(cr_list "$REPO_GH" number,state,title --head "factory/$K" --state all | jq -c '.[0]//empty')
      MPR=$(echo "$MPRJ" | jq -r '.number // empty' 2>/dev/null)
      if [ -n "$MPR" ] && pr_locked "$MPR"; then
        echo "skip $K: PR $MPR is held by a live merge or remediation (stage $STAGE)"; continue
@@ -99,8 +99,8 @@ for K in $("$SF/bin/claimctl.sh" active); do
      if [ -z "$PRJ" ]; then
        if [ $DRY = 1 ]; then echo "WOULD reset $K: stage $STAGE but no PR exists"; else reset_claim "$K" "stage $STAGE but no pull request exists"; echo "reset $K"; fi; continue; fi
      PR=$MPR; PS=$(echo "$PRJ" | jq -r .state); PT=$(echo "$PRJ" | jq -r .title)
-     if [ "$PS" = "MERGED" ]; then if [ $DRY = 1 ]; then echo "WOULD finish $K: PR $PR already merged"; else "$SF/bin/finish.sh" "$K" "$PR"; fi
-     elif [ "$PS" = "OPEN" ]; then
+     if [ "$PS" = "merged" ]; then if [ $DRY = 1 ]; then echo "WOULD finish $K: PR $PR already merged"; else "$SF/bin/finish.sh" "$K" "$PR"; fi
+     elif [ "$PS" = "open" ]; then
        if [ $DRY = 1 ]; then echo "WOULD rerun merge queue for $K PR $PR"; else
          jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
          nohup "$SF/bin/merge.sh" "$K" "$PR" "$PT (#$PR)" > "$SF/logs/merge-$K.log" 2>&1 &

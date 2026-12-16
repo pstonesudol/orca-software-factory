@@ -7,9 +7,11 @@
 . "$(dirname "$0")/lib.sh"
 K=$1; PR=$2; F="$(claim_dir "$K")/state.json"
 LAB=$(approval_label); CMD=$(approval_cmd)
-if gh pr view "$PR" -R "$REPO_GH" --json labels --jq '.labels[].name' 2>/dev/null | grep -qx "$LAB"; then echo "label $LAB"; exit 0; fi
-ME=$(gh api user --jq .login 2>/dev/null)
+if cr_view "$REPO_GH" "$PR" labels 2>/dev/null | jq -r '.labels[]' | grep -qx "$LAB"; then echo "label $LAB"; exit 0; fi
+ME=$(cr_whoami "$REPO_GH" 2>/dev/null)
+[ -n "$ME" ] || exit 1   # an unreadable or empty user name must never match anything
 SINCE=$(jq -r '.awaitingSince // "1970-01-01T00:00:00Z"' "$F" 2>/dev/null)
-HIT=$(gh api "repos/$REPO_GH/issues/$PR/comments" --paginate --jq ".[] | select(.user.login==\"$ME\") | select((.body|gsub(\"^\\\\s+|\\\\s+$\";\"\"))==\"$CMD\") | select(.created_at >= \"$SINCE\") | .created_at" 2>/dev/null | tail -1)
+HIT=$(cr_list_comments "$REPO_GH" "$PR" 2>/dev/null | jq -r --arg me "$ME" --arg cmd "$CMD" --arg since "$SINCE" \
+  '.[] | select(.author==$me) | select((.body|gsub("^\\s+|\\s+$";""))==$cmd) | select(.createdAt >= $since) | .createdAt' | tail -1)
 [ -n "$HIT" ] && { echo "comment $CMD at $HIT"; exit 0; }
 exit 1

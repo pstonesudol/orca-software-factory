@@ -1,6 +1,8 @@
 #!/bin/bash
 # Shim for gh: finds the real binary outside this folder and runs it through nodash.sh (no em dashes in posted text).
 SHIM="$(cd "$(dirname "$0")" && pwd)"; REAL=""
-IFS=: read -ra P <<< "$PATH"; for d in "${P[@]}"; do [ "$d" = "$SHIM" ] && continue; [ -x "$d/gh" ] && { REAL="$d/gh"; break; }; done
+# "-ef", not "=": see shim/orca for why a literal string compare can miss this shim's own folder (a doubled slash
+# from the factory install path) and recurse into itself forever.
+IFS=: read -ra P <<< "$PATH"; for d in "${P[@]}"; do [ "$d" -ef "$SHIM" ] && continue; [ -x "$d/gh" ] && { REAL="$d/gh"; break; }; done
 [ -n "$REAL" ] || { echo "real gh not found" >&2; exit 127; }
 REALNAME=gh exec "$HOME/.orca/software-factory/bin/nodash.sh" "$REAL" "$@"
