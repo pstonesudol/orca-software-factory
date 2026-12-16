@@ -156,6 +156,7 @@ rc=0; "$B/pr.sh" ENG-1 "feat: page dark (ENG-1)" "$T/body2" > "$T/log/pr3.out" 2
 C3=$(asset_commit)
 ok "the theme rule produces a dark screenshot" "[ $rc = 0 ] && asset_files | grep -qx 'ENG-1/$HEAD7/page-dark.png'"
 ok "the theme rule is applied with eval then reload" "grep -q \"orca eval --expression document.documentElement.classList.add('dark')\" '$STUB_LOG' && grep -q 'orca reload' '$STUB_LOG'"
+ok "the theme rule is re-applied after reload so DOM-only changes survive" "[ \$(grep -c \"orca eval --expression document.documentElement.classList.add('dark')\" '$STUB_LOG') = 2 ] && awk '/orca reload/{r=NR} /orca eval --expression/{e=NR} END{exit !(r>0 && e>r)}' '$STUB_LOG'"
 ok "the theme dark link is pinned to the new assets commit" "grep -qF 'https://github.com/acme/test-app/blob/$C3/ENG-1/$HEAD7/page-dark.png?raw=true' \"\$STUB_PR_BODY\""
 
 echo "--- switch off keeps the PR body byte-identical"
@@ -289,6 +290,8 @@ echo "--- only localhost and 127.0.0.1 URLs are allowed"
 cat > "$MANIFEST" <<'EOF'
 {"targets":[
   {"name":"external","target":"https://example.com/page.html","variant":"light"},
+  {"name":"metadata","target":"http://169.254.169.254/latest/meta-data/","variant":"light"},
+  {"name":"private","target":"http://10.0.0.5/internal","variant":"light"},
   {"name":"local","target":"http://localhost:8000/page.html","variant":"light"},
   {"name":"loop","target":"https://127.0.0.1:8443/page.html","variant":"light"}
 ]}
@@ -296,6 +299,7 @@ EOF
 : > "$STUB_PR_BODY"; : > "$STUB_LOG"
 rc=0; "$B/pr.sh" ENG-1 "feat: local urls (ENG-1)" "$T/body-traversal" > "$T/log/pr-url.out" 2>&1 || rc=$?
 ok "a non-local http(s) target is skipped and the PR still opens" "[ $rc = 0 ] && grep -q '^Screenshot skipped for external: only localhost or 127.0.0.1 URLs are allowed\\.\$' \"\$STUB_PR_BODY\" && ! grep -q 'example.com' '$STUB_LOG'"
+ok "cloud metadata and private-network URLs are skipped" "grep -q '^Screenshot skipped for metadata: only localhost or 127.0.0.1 URLs are allowed\\.\$' \"\$STUB_PR_BODY\" && grep -q '^Screenshot skipped for private: only localhost or 127.0.0.1 URLs are allowed\\.\$' \"\$STUB_PR_BODY\" && ! grep -q '169.254.169.254\\|10.0.0.5' '$STUB_LOG'"
 ok "localhost and 127.0.0.1 URLs are still captured and published" "asset_files | grep -qx 'ENG-1/$HEAD7/local-light.png' && asset_files | grep -qx 'ENG-1/$HEAD7/loop-light.png' && grep -q 'orca tab create .*http://localhost:8000/page.html' '$STUB_LOG' && grep -q 'orca tab create .*https://127.0.0.1:8443/page.html' '$STUB_LOG'"
 
 echo "--- the fallback line sanitizes absolute paths from stderr"

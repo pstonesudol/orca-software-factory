@@ -196,6 +196,14 @@ while IFS= read -r entry; do
   else
     orca wait --load load --worktree "$W" --timeout 15000 --json >/dev/null 2>&1 || true
   fi
+  # Re-apply the theme after the reload so DOM-only theme changes are not lost when the page reloads.
+  if [ "$APPLY_THEME" = 1 ]; then
+    if [ -n "$CUR_PAGE" ]; then
+      orca eval --expression "$THEME" --worktree "$W" --page "$CUR_PAGE" --json >/dev/null 2>&1 || fail "theme rule failed for $name"
+    else
+      orca eval --expression "$THEME" --worktree "$W" --json >/dev/null 2>&1 || fail "theme rule failed for $name"
+    fi
+  fi
 
   SHOT_PATH=""
   ATTEMPT=1
