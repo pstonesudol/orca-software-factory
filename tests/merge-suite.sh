@@ -94,6 +94,48 @@ diff --git a/f.py b/f.py
 EOF
 rc=0; hunk_positions_ok "$U/overlap.old" "$U/overlap.new" "$U/base_files.txt" "$U/overlap.base" || rc=$?
 ok "unit: a base edit overlapping the hunk's own old range is not explained (fails even when the start line matches)" "[ $rc = 1 ]"
+cat > "$U/repeated.base" <<'EOF'
+diff --git a/f.py b/f.py
+--- a/f.py
++++ b/f.py
+@@ -4,0 +5,16 @@
++context1
++enabled = False
++context2
++context3
++context4
++context5
++context6
++# repeated block line 1
++# repeated block line 2
++# repeated block line 3
++# repeated block line 4
++# repeated block line 5
++# repeated block line 6
++# repeated block line 7
++# repeated block line 8
++# repeated block line 9
+EOF
+cat > "$U/repeated.old" <<'EOF'
+diff --git a/f.py b/f.py
+--- a/f.py
++++ b/f.py
+@@ -5,7 +5,7 @@ def one():
+ context1
+-enabled = False
++enabled = True
+ context2
+ context3
+ context4
+ context5
+ context6
+EOF
+cp "$U/repeated.old" "$U/repeated.new"
+rc=0; hunk_positions_ok "$U/repeated.old" "$U/repeated.new" "$U/base_files.txt" "$U/repeated.base" || rc=$?
+ok "unit: identical raw hunk headers still fail when the base inserted a repeated block before the approved hunk (approved line 5 moved to 21)" "[ $rc = 1 ]"
+sed 's/^@@ -5,7 +5,7 @@/@@ -21,7 +21,7 @@/' "$U/repeated.old" > "$U/repeated-shifted.new"
+rc=0; hunk_positions_ok "$U/repeated.old" "$U/repeated-shifted.new" "$U/base_files.txt" "$U/repeated.base" || rc=$?
+ok "unit: the hunk remapped through the base's inserted block matches its new start line 21" "[ $rc = 0 ]"
 cat > "$U/repro.base" <<'EOF'
 diff --git a/f.py b/f.py
 --- a/f.py
@@ -147,6 +189,8 @@ gh_shift() { gh_collide "$1" 'def one():'; }
 gh_old_ref() { echo "${STUB_OLD_HEAD:-abc123}"; }
 gh_base_insert_before() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -0,0 +1,49 @@\n'; i=1; while [ "$i" -le 49 ]; do echo "+# added line $i"; i=$((i+1)); done; }
 gh_base_append_end() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -100,0 +101,1 @@\n+# unrelated comment\n'; }
+gh_repeat_edit() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -5,7 +5,7 @@ def one():\n context1\n-enabled = False\n+enabled = True\n context2\n context3\n context4\n context5\n context6\n'; }
+gh_base_insert_repeat_before() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -4,0 +5,16 @@\n+context1\n+enabled = False\n+context2\n+context3\n+context4\n+context5\n+context6\n'; i=1; while [ "$i" -le 9 ]; do echo "+# repeated block line $i"; i=$((i+1)); done; }
 case "$*" in
   "pr merge"*) echo MERGE-CALLED >> "$STUB_LOG.merge"; exit 0;;
   "pr update-branch"*) echo "Updated branch"; if [ -n "$STUB_UPDATE_HEAD" ]; then echo "$STUB_UPDATE_HEAD" > "$STUB_HEAD_FILE"; fi; exit 0;;
@@ -172,6 +216,7 @@ case "$*" in
       [ "${STUB_BASE_DIFF_REFUSED:-0}" = 1 ] && exit 2 # bin/forge-gitlab.sh's FG_COMPARE_DIFF_REFUSED
       case "${STUB_BASE_DIFF:-}" in
         insert-before) gh_base_insert_before; exit 0;;
+        insert-repeat-before) gh_base_insert_repeat_before; exit 0;;
         append-end) gh_base_append_end; exit 0;;
         malformed) printf 'diff --git a/f.py b/f.py\n@@ broken header\n'; exit 0;;
         *) exit 0;;
@@ -180,7 +225,7 @@ case "$*" in
     c="${STUB_COMPARE:-same}"
     if [ -n "$STUB_COMPARE_OLD" ] && [[ "$*" == *"...$(gh_old_ref)"* ]]; then c="$STUB_COMPARE_OLD"; fi
     if [ -n "$STUB_UPDATE_HEAD" ] && [[ "$*" == *"...$STUB_UPDATE_HEAD"* ]]; then c="${STUB_COMPARE_NEW:-$c}"; fi
-    case "$c" in fail) exit 1;; empty) exit 0;; changed) gh_diff changed; exit 0;; collide-a) gh_collide 1 'def one():'; exit 0;; collide-b) gh_collide 30 'def two():'; exit 0;; shift-a) gh_shift 1; exit 0;; shift-b) gh_shift 50; exit 0;; *) gh_diff same; exit 0;; esac;;
+    case "$c" in fail) exit 1;; empty) exit 0;; changed) gh_diff changed; exit 0;; collide-a) gh_collide 1 'def one():'; exit 0;; collide-b) gh_collide 30 'def two():'; exit 0;; shift-a) gh_shift 1; exit 0;; shift-b) gh_shift 50; exit 0;; repeat-edit) gh_repeat_edit; exit 0;; *) gh_diff same; exit 0;; esac;;
   "api repos/"*"/compare/"*"--jq .merge_base_commit.sha"*)
     [ "${STUB_MB_FAIL:-0}" = 1 ] && exit 1
     if [[ "$*" == *"...$(gh_old_ref)"* ]]; then echo "${STUB_OLD_MB:-oldmb}"; else echo "${STUB_NEW_MB:-newmb}"; fi; exit 0;;
@@ -387,6 +432,15 @@ echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=shift-b STUB_COMPARE_OLD=shift-a STUB_BASE_FILES=f.py STUB_BASE_DIFF=append-end run)
 ok "case M: reviewer reproduction (base only touches an unrelated line elsewhere in the file) voids approval (exit 5, no merge)" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q 'approval voided' '$T/out' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
 ok "case M: base-window check fetched the base's own diff for oldmb...newmb" "grep -q 'compare/oldmb...newmb' '$STUB_LOG' && grep -q 'vnd.github.v3.diff' '$STUB_LOG'"
+# Case P: the base inserts a repeated 16-line block before the approved hunk, then a later PR edit targets the
+# inserted block at the original coordinates. The raw hunk headers, patch id and shape are identical, but the
+# approved hunk now belongs at line 21 (5 + 16), so the remapped position must void the approval.
+park repeat-edit
+export STUB_APPROVED=1
+echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=repeat-edit STUB_COMPARE_OLD=repeat-edit STUB_BASE_FILES=f.py STUB_BASE_DIFF=insert-repeat-before run)
+ok "case P: repeated inserted block at original coordinates voids approval despite identical hunk headers, patch id and shape (exit 5, no merge)" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q 'approval voided' '$T/out' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+ok "case P: base-window check consulted base files and own diff, and did not keep approval" "grep -q 'compare/oldmb...newmb --jq .files' '$STUB_LOG' && grep -q 'compare/oldmb...newmb' '$STUB_LOG' && ! grep -q 'approval kept' '$SF/logs/factory.jsonl'"
 # Case N: base diff fetch failure or parse failure is unknown (API error): exit 6, keep approval, neither void nor merge.
 park shift-a
 export STUB_APPROVED=1

@@ -26,13 +26,16 @@ diff_fingerprints() {
 }
 # raw_hunk_hash DIFF_FILE: hash of the unnormalized @@ hunk headers (line numbers and section context included).
 raw_hunk_hash() { awk '/^@@ / { print }' "$1" | shasum -a 256 | cut -c1-16; }
-# hunk_positions_ok OLD_DIFF NEW_DIFF BASE_FILES BASE_DIFF: for every file the PR diff touches, compare its raw @@ line
-# ranges in hunk order. A file whose ranges are unchanged is fine. If any range changed, the exact file path must appear
-# in BASE_FILES (the base branch's own changed files between OLD_MB and NEW_MB) and every hunk's OLD_MB-relative "-a"
-# start line, remapped through BASE_DIFF's own hunks for that file, must equal the corresponding hunk's actual
-# NEW_MB-relative "-a" start line in NEW_DIFF. Remapping walks the base's hunks in increasing old_start order: every hunk
-# entirely before L (old_start + old_count <= L) accumulates new_count - old_count, a base hunk whose old range contains
-# L (old_start <= L < old_start + old_count) is an overlap and is never explained, and hunks at or after L do not apply.
+# hunk_positions_ok OLD_DIFF NEW_DIFF BASE_FILES BASE_DIFF: for every file the PR diff touches, remap its raw @@ line
+# ranges in hunk order through the base's own edits between OLD_MB and NEW_MB. This always happens, even when the old
+# and new raw hunk headers are identical: a base insertion before the approved hunk can shift it while a later PR edit
+# lands on the newly inserted content back at the original coordinates. If any raw header changed, the exact file path
+# must appear in BASE_FILES (the base branch's own changed files between OLD_MB and NEW_MB) and every hunk's
+# OLD_MB-relative "-a" start line, remapped through BASE_DIFF's own hunks for that file, must equal the corresponding
+# hunk's actual NEW_MB-relative "-a" start line in NEW_DIFF. Remapping walks the base's hunks in increasing old_start
+# order: every hunk entirely before L (old_start + old_count <= L) accumulates new_count - old_count, a base hunk whose
+# old range contains L (old_start <= L < old_start + old_count) is an overlap and is never explained, and hunks at or
+# after L do not apply.
 # Exit 0 every shifted hunk is explained, 1 a file or hunk is not explained (or new files appear that base did not
 # touch), 3 BASE_DIFF could not be parsed (caller treats it as an API/unknown error, never a match).
 hunk_positions_ok() { # OLD_DIFF NEW_DIFF BASE_FILES BASE_DIFF
@@ -105,8 +108,7 @@ hunk_positions_ok() { # OLD_DIFF NEW_DIFF BASE_FILES BASE_DIFF
       if (parseerr) exit 3
       bad = 0
       for (f in oldseen) {
-        if (oldseq[f] == newseq[f]) continue
-        if (!(f in base)) { bad = 1; continue }
+        if (oldseq[f] != newseq[f] && !(f in base)) { bad = 1; continue }
         nb = bhc[f] + 0
         for (i = 1; i <= nb; i++) border[f, i] = i
         for (i = 2; i <= nb; i++) {
