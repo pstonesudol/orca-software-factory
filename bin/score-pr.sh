@@ -139,7 +139,7 @@ for SF_DIR in "$SC"/*/; do
   SLUG=$(basename "$SF_DIR"); [ -n "$ONLY" ] && [ "$ONLY" != "$SLUG" ] && continue
   FILE="$SF_DIR/scorer.md"; [ -f "$FILE" ] || continue
   if [ -s "$SCORES" ] && jq -e --arg r "$R" --argjson p "$PR" --arg s "$SLUG" \
-       'select(.repo==$r and .pr==$p and .scorer==$s)' "$SCORES" >/dev/null 2>&1; then
+       'select(.repo==$r and .pr==$p and .scorer==$s and .label!="invalid" and .score!=null)' "$SCORES" >/dev/null 2>&1; then
     echo "score-pr: PR $PR scorer $SLUG already scored for $R; skipping"; continue
   fi
   LABELS=$(awk 'NR>1 && /^---$/{exit} /^  - value:/{v=$3} /^    score:/{print v" "$2}' "$FILE")
