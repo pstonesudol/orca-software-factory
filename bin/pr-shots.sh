@@ -5,6 +5,12 @@
 . "$(dirname "$0")/lib.sh"
 K=${1:-}; M=${2:-}
 [ -n "$K" ] && [ -n "$M" ] || { echo "usage: pr-shots.sh ISSUE MANIFEST" >&2; exit 2; }
+SHOTS_POLICY=$(repo_value '.prScreenshots // $policy.prScreenshots // "off"' 2>/dev/null) || SHOTS_POLICY=off
+case "$SHOTS_POLICY" in off|ui-only|always) ;; *) SHOTS_POLICY=off;; esac
+if [ "$SHOTS_POLICY" = off ]; then
+  echo "pr-shots: prScreenshots policy is off; skipping screenshots"
+  exit 0
+fi
 [ "$FORGE" = github ] || { echo "screenshots are only supported on GitHub" >&2; exit 1; }
 W=$(worktree_of "$K")
 [ -n "$W" ] || { echo "no worktree for $K" >&2; exit 1; }

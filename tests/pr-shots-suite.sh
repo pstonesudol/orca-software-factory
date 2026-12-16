@@ -170,6 +170,22 @@ ok "switch off passes the body through byte-identical" "cmp -s '$STUB_PR_BODY' '
 ok "switch off makes no browser or screenshot call" "! grep -q 'orca tab\\|orca full-screenshot\\|orca viewport' '$STUB_LOG'"
 ok "switch off leaves the original body file unchanged" "cmp -s '$T/body-off' '$T/body-off.orig'"
 
+echo "--- invoking pr-shots.sh directly with the policy off captures and publishes nothing"
+cat > "$MANIFEST" <<'EOF'
+{"targets":[
+  {"name":"solo","target":"docs/assets/solo.light.svg","variant":"light"},
+  {"name":"solo","target":"docs/assets/solo.light.svg","variant":"dark"},
+  {"name":"solo","target":"docs/assets/solo.light.svg","variant":"phone"}
+]}
+EOF
+C_OFF_BEFORE=$(asset_commit)
+: > "$STUB_LOG"
+rc=0; "$B/pr-shots.sh" ENG-1 "$MANIFEST" > "$T/log/off-direct.out" 2>"$T/log/off-direct.err" || rc=$?
+ok "direct invocation with prScreenshots off exits 0 and prints a short message" "[ $rc = 0 ] && grep -q 'prScreenshots policy is off' '$T/log/off-direct.out'"
+ok "direct invocation with prScreenshots off makes no browser or screenshot call" "! grep -q 'orca tab\\|orca full-screenshot\\|orca viewport\\|orca eval\\|orca reload' '$STUB_LOG'"
+ok "direct invocation with prScreenshots off does not publish to factory-pr-assets" "! grep -q 'factory-pr-assets' '$STUB_LOG' && [ \"\$(asset_commit)\" = '$C_OFF_BEFORE' ]"
+ok "direct invocation with prScreenshots off prints no Markdown image or skip lines" "! grep -q '^!\\[' '$T/log/off-direct.out' && ! grep -q '^Screenshot skipped\\|^Dark screenshot skipped' '$T/log/off-direct.out'"
+
 echo "--- ui-only runs only when the manifest lists targets"
 update "$P" '.prScreenshots="ui-only"'
 cat > "$MANIFEST" <<'EOF'
