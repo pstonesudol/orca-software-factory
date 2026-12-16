@@ -108,6 +108,17 @@ ok "recover.sh skips a claim while its PR lock directory has no owner.json yet" 
 ok "recover.sh does not release the claim during the owner.json write window" "! grep -q 'released ENG-1' '$T/log/recover-ownerless' && jq -e '.stage==\"merging\" and .attempts==3' '$F' >/dev/null"
 if ACQUIRE_GRACE_SEC=0 "$SFT/bin/lock.sh" show pr-5 >/dev/null 2>&1; then ok "ACQUIRE_GRACE_SEC overrides the ownerless grace period" "false"; else ok "ACQUIRE_GRACE_SEC overrides the ownerless grace period" "true"; fi
 
+# Race: acquire has written owner.json but the content has not landed yet, so a reader
+# sees it empty (the write is no longer truncate-in-place, but the grace check must still
+# cover a since that cannot be read at all, from this or any other cause).
+: > "$SFT/state/locks/pr-test-app-5/owner.json"
+out=$("$SFT/bin/lock.sh" show pr-5 2>&1); rc=$?
+ok "show treats an empty owner.json as the ownerless grace case, not immediately stale" "[ $rc = 0 ] && [ \"\$out\" = unknown ]"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-empty-owner" 2>&1; rc=$?
+ok "recover.sh skips a claim while owner.json is empty mid-write" "[ $rc = 0 ] && grep -q 'skip ENG-1: PR 5 is held by a live merge or remediation' '$T/log/recover-empty-owner'"
+ok "recover.sh does not release the claim during the empty owner.json window" "! grep -q 'released ENG-1' '$T/log/recover-empty-owner' && jq -e '.stage==\"merging\" and .attempts==3' '$F' >/dev/null"
+
 # A stale ownerless directory is an abandoned acquisition, not a live lock.
 touch -t 200001010000 "$SFT/state/locks/pr-test-app-5"
 out=$("$SFT/bin/lock.sh" show pr-5 2>&1); rc=$?
