@@ -83,7 +83,7 @@ ok "re-claim releases its claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-E
 "$SFT/bin/claimctl.sh" set-field ENG-3 startedAt "2026-02-03T04:05:06Z"
 "$SFT/bin/claimctl.sh" set-field ENG-3 dispatchId disp-done
 "$SFT/bin/claimctl.sh" set-field ENG-3 heartbeatAt "2026-02-03T04:05:07Z"
-"$SFT/bin/claimctl.sh" release ENG-3 done
+"$SFT/bin/claimctl.sh" release ENG-3 'done'
 rc=0; "$SFT/bin/claimctl.sh" claim ENG-3 > "$T/log/claim-done" 2>&1 || rc=$?
 ok "claim on a done claim succeeds" "[ $rc = 0 ]"
 ok "done re-claim keeps attempts and startedAt and sets stage claimed" "jq -e '.stage==\"claimed\" and (.attempts|type)==\"number\" and .attempts==1 and .startedAt==\"2026-02-03T04:05:06Z\"' '$(state ENG-3)' >/dev/null"
