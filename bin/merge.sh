@@ -11,10 +11,11 @@
 # Exit: 0 merged, 2 needs human, 3 PR locked by someone else, 4 conflicts, 5 awaiting approval, 6 GitHub API error (retried next sweep).
 # Test hooks: DRY_MERGE=1 stops just before the real gh pr merge (exit 0, prints DRY_MERGE).
 . "$(dirname "$0")/lib.sh"
+. "$(dirname "$0")/diff-checks.sh" || exit 2
 K=$1; PR=$2; SUBJ=$3; R=$REPO_GH; B="$SF/bin"
 "$B/lock.sh" acquire "pr-$PR" "merge-$K" 90 || { echo "PR $PR is locked: $(cat "$(lock_dir "pr-$PR")/owner.json")"; exit 3; }
 HAVE_Q=0
-cleanup() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt"; "$B/lock.sh" release "pr-$PR"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue; }
+cleanup() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; "$B/lock.sh" release "pr-$PR"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue; }
 trap cleanup EXIT
 fail() { echo "$1"; log "$K" merge "NEEDS HUMAN: $1"; exit ${2:-2}; }
 [ -n "$CHECKS_RE" ] && [[ "$REQUIRED_COUNT" =~ ^[1-9][0-9]*$ ]] || fail "missing or invalid repository CI configuration"
@@ -100,64 +101,17 @@ diff_sha_checked() {
   DIFF_SHA=$(shasum -a 256 < "$GH_TRY_FILE" | cut -c1-16)
   [ -n "$DIFF_SHA" ]
 }
-# diff_fingerprints DIFF_FILE: sets PATCH_ID to git patch-id --verbatim of DIFF_FILE (which ignores line numbers by design) and
-# PATCH_SHAPE to a structural fingerprint of the same diff: its changed file paths, hunk count and order, section context
-# (the numeric line ranges in @@ headers are ignored so base-only renumbering does not change it), and any "old mode"/"new
-# mode" header lines (confirmed live: git patch-id --verbatim already changes value when those two lines are added or
-# removed, since it hashes every line of the diff text verbatim including them; they are kept in PATCH_SHAPE too so a
-# mode-only change is never carried solely on a PATCH_ID collision). Returns 1 and leaves them empty if the diff is empty
-# or has no patch id.
-diff_fingerprints() {
-  local f=$1
-  PATCH_ID=""; PATCH_SHAPE=""
-  PATCH_ID=$(git patch-id --verbatim < "$f" 2>/dev/null | cut -d' ' -f1)
-  [ -n "$PATCH_ID" ] || return 1
-  PATCH_SHAPE=$(awk '
-    /^diff --git / { print; next }
-    /^(old|new) mode / { print; next }
-    /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/ {
-      sub(/^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/, "@@ HUNK @@")
-      print
-    }' "$f" | shasum -a 256 | cut -c1-16)
-  [ -n "$PATCH_SHAPE" ]
-}
-# raw_hunk_hash DIFF_FILE: hash of the unnormalized @@ hunk headers (line numbers and section context included).
-raw_hunk_hash() { awk '/^@@ / { print }' "$1" | shasum -a 256 | cut -c1-16; }
-# hunk_positions_ok OLD_DIFF NEW_DIFF BASE_FILES: for every file the PR diff touches, compare its raw @@ line ranges in hunk
-# order. A file whose ranges are unchanged is fine. If any range changed, the exact file path must appear in BASE_FILES (the
-# base branch's own changed files between OLD_MB and NEW_MB), otherwise the shift is not explained by the base and fails.
-hunk_positions_ok() {
-  awk -v oldf="$1" -v newf="$2" -v basef="$3" '
-    function file_of(line) { sub(/^diff --git a\/.* b\//, "", line); return line }
-    FILENAME == basef { base[$0] = 1; next }
-    FILENAME == oldf {
-      if ($0 ~ /^diff --git /) { cur = file_of($0); oldseen[cur] = 1; if (!(cur in oldseq)) oldseq[cur] = "" }
-      else if ($0 ~ /^@@ /) { h = $0; sub(/^@@ /, "", h); sub(/ @@.*/, "", h); oldseq[cur] = oldseq[cur] h ";" }
-      next
-    }
-    FILENAME == newf {
-      if ($0 ~ /^diff --git /) { cur = file_of($0); newseen[cur] = 1; if (!(cur in newseq)) newseq[cur] = "" }
-      else if ($0 ~ /^@@ /) { h = $0; sub(/^@@ /, "", h); sub(/ @@.*/, "", h); newseq[cur] = newseq[cur] h ";" }
-      next
-    }
-    END {
-      bad = 0
-      for (f in oldseen) if (oldseq[f] != newseq[f] && !(f in base)) bad = 1
-      for (f in newseen) if (!(f in oldseen) && !(f in base)) bad = 1
-      exit bad
-    }' "$1" "$2" "$3"
-}
 # base_only_carry_ok OLD_HEAD NEW_HEAD decides whether the PR's own change at NEW_HEAD is still the change approved at
 # OLD_HEAD because only the base branch moved. PATCH_ID and PATCH_SHAPE are left set for NEW_HEAD when its diff was read.
 # Returns 0 (match), 1 (mismatch: void the carry-over, or NEW_HEAD's compare diff is permanently unreadable per
 # FG_COMPARE_DIFF_REFUSED: a collapsed, too-large or binary file, or a compare timeout, none of which would read any
-# differently on a later sweep), 3 (forge API error fetching a merge-base, the base's changed files, or NEW_HEAD's
-# compare diff when the failure was not FG_COMPARE_DIFF_REFUSED: unknown, retry) or 4 (OLD_HEAD compare diff could
-# not be read). PATCH_ID, PATCH_SHAPE and the base-window check must all agree; unknown never counts as the same.
+# differently on a later sweep), 3 (forge API error fetching a merge-base, the base's changed files or own diff, or
+# NEW_HEAD's compare diff when the failure was not FG_COMPARE_DIFF_REFUSED: unknown, retry) or 4 (OLD_HEAD compare diff
+# could not be read). PATCH_ID, PATCH_SHAPE and the base-window check must all agree; unknown never counts as the same.
 base_only_carry_ok() {
   local old_head=$1 new_head=$2
-  local old_diff="$TMP/cmp-old-$$.diff" new_diff="$TMP/cmp-new-$$.diff" base_files="$TMP/cmp-base-$$.txt"
-  local old_pid old_shape old_hunks new_hunks old_mb new_mb new_rc
+  local old_diff="$TMP/cmp-old-$$.diff" new_diff="$TMP/cmp-new-$$.diff" base_files="$TMP/cmp-base-$$.txt" base_diff="$TMP/cmp-base-$$.diff"
+  local old_pid old_shape old_hunks new_hunks old_mb new_mb new_rc hprc
   PATCH_ID=""; PATCH_SHAPE=""
   [ -n "$old_head" ] && [ -n "$new_head" ] || return 1
   gh_try cr_compare_diff "$R" "$BASE_BRANCH" "$old_head" || return 4
@@ -187,10 +141,18 @@ base_only_carry_ok() {
     [ "$old_hunks" = "$new_hunks" ] || return 1
     return 0
   fi
-  # The base branch moved: its own changed files must explain every file whose hunk positions shifted.
+  # The base branch moved: its own changed files and its own edit positions must explain every file whose hunk positions
+  # shifted. A base_diff fetch or parse failure is unknown (return 3, retry), never a match.
   gh_try cr_compare_files "$R" "$old_mb" "$new_mb" || return 3
   cp "$GH_TRY_FILE" "$base_files" || return 3
-  hunk_positions_ok "$old_diff" "$new_diff" "$base_files" || return 1
+  gh_try cr_compare_diff "$R" "$old_mb" "$new_mb" || return 3
+  cp "$GH_TRY_FILE" "$base_diff" || return 3
+  hunk_positions_ok "$old_diff" "$new_diff" "$base_files" "$base_diff"; hprc=$?
+  case $hprc in
+    0) ;;
+    3) return 3;;
+    *) return 1;;
+  esac
   return 0
 }
 # patch_id_for_head HEAD: sets PATCH_ID and PATCH_SHAPE for the PR's own change at HEAD (the compare diff of merge-base..HEAD)
