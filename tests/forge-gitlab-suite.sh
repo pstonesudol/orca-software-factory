@@ -485,11 +485,11 @@ DIFF755="$OUT"
 ok "a new file added with mode 100644 reconstructs a different comparison than the same file added with 100755" "[ \"\$DIFF644\" != \"\$DIFF755\" ]"
 PID644=$(printf '%s\n' "$DIFF644" | git patch-id --verbatim | cut -d' ' -f1)
 PID755=$(printf '%s\n' "$DIFF755" | git patch-id --verbatim | cut -d' ' -f1)
-ok "git patch-id --verbatim differs between new file mode 100644 and 100755" "[ -n \"\$PID644\" ] && [ -n \"\$PID755\" ] && [ \"\$PID644\" != \"\$PID755\" ]"
+ok "git patch-id --verbatim differs between new file mode 100644 and 100755" "[ -n \"$PID644\" ] && [ -n \"$PID755\" ] && [ \"$PID644\" != \"$PID755\" ]"
 . "$D/bin/diff-checks.sh"
 printf '%s\n' "$DIFF644" > "$T/new644.diff"; diff_fingerprints "$T/new644.diff"; SHAPE644=$PATCH_SHAPE
 printf '%s\n' "$DIFF755" > "$T/new755.diff"; diff_fingerprints "$T/new755.diff"; SHAPE755=$PATCH_SHAPE
-ok "merge.sh's PATCH_SHAPE also differs for the new file mode line, so a mode change is never carried on a patch-id collision alone" "[ -n \"\$SHAPE644\" ] && [ -n \"\$SHAPE755\" ] && [ \"\$SHAPE644\" != \"\$SHAPE755\" ]"
+ok "merge.sh's PATCH_SHAPE also differs for the new file mode line, so a mode change is never carried on a patch-id collision alone" "[ -n \"$SHAPE644\" ] && [ -n \"$SHAPE755\" ] && [ \"$SHAPE644\" != \"$SHAPE755\" ]"
 OUT=$(STUB_COMPARE_DIFFS_JSON='[{"old_path":"o.txt","new_path":"o.txt","diff":"@@ -1 +0,0 @@\n-bye\n","new_file":false,"deleted_file":true,"a_mode":"100644","b_mode":"0"}]' run "cr_compare_diff $REPO main abc123")
 ok "a deleted file's b_mode of 0 is never mistaken for a mode change" "! echo \"\$OUT\" | grep -q 'mode 1'"
 

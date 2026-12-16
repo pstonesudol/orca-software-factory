@@ -258,7 +258,7 @@ unset STUB_CI_FAIL_N; rm -f "$STUB_CI_FAIL_COUNTER"
 
 # Approval fingerprint cases: park a fresh claim, approve, then re-run with the stub diff, compare diff and head changed or failing.
 ST="$SF/state/claims/test-app/ENG-1/state.json"
-park() { echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST"; unset STUB_APPROVED; rm -f "$STUB_HEAD_FILE"; : > "$SF/logs/factory.jsonl"; rc=$(STUB_DIFF= STUB_COMPARE="${1:-}" run); }
+park() { echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST"; unset STUB_APPROVED; rm -f "$STUB_HEAD_FILE"; : > "$SF/logs/factory.jsonl"; rc=$(STUB_DIFF='' STUB_COMPARE="${1:-}" run); }
 park
 ok "park records awaitingDiffSha and awaitingPatchId" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\" and (.awaitingDiffSha|length)==16 and (.awaitingPatchId|length)>0' '$ST' >/dev/null"
 ok "park records awaitingPatchShape" "jq -e '(.awaitingPatchShape|length)==16' '$ST' >/dev/null"
@@ -275,7 +275,7 @@ park
 export STUB_APPROVED=1
 rc=$(STUB_DIFF=changed STUB_COMPARE=changed run)
 newpid=$(printf 'diff --git a c\n' | git patch-id --verbatim | cut -d' ' -f1)
-ok "case B: real code change voids approval, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e --arg p \"\$newpid\" '.stage==\"awaiting-approval\" and .awaitingPatchId==\$p' '$ST' >/dev/null"
+ok "case B: real code change voids approval, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e --arg p \"$newpid\" '.stage==\"awaiting-approval\" and .awaitingPatchId==\$p' '$ST' >/dev/null"
 park
 export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
@@ -303,7 +303,7 @@ ok "case E: same patch id at a different hunk location does not carry a review o
 # Same collision on the approval re-check: new head already has a fresh factory review, but the owner approval was for the old hunk location.
 echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST"
 unset STUB_APPROVED; rm -f "$STUB_HEAD_FILE"; : > "$SF/logs/factory.jsonl"
-rc=$(STUB_DIFF= STUB_COMPARE=collide-a run)
+rc=$(STUB_DIFF='' STUB_COMPARE=collide-a run)
 ok "park records the patch shape for collide-a" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\" and (.awaitingPatchShape|length)==16' '$ST' >/dev/null"
 export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
@@ -312,7 +312,7 @@ ok "case E: same patch id at a different hunk location voids owner approval (exi
 # Base-only move that renumbers the PR's own hunk: line ranges shift but file path, hunk count and context stay the same.
 echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST"
 unset STUB_APPROVED; rm -f "$STUB_HEAD_FILE"; : > "$SF/logs/factory.jsonl"
-rc=$(STUB_DIFF= STUB_COMPARE=shift-a run)
+rc=$(STUB_DIFF='' STUB_COMPARE=shift-a run)
 ok "park records the patch shape for shift-a" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\" and (.awaitingPatchShape|length)==16' '$ST' >/dev/null"
 export STUB_APPROVED=1
 rc=$(STUB_DIFF=changed STUB_COMPARE=shift-a STUB_COMPARE_NEW=shift-b STUB_UPDATE_HEAD=def456 STUB_BASE_FILES=f.py STUB_BASE_DIFF=insert-before run)
