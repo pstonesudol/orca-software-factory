@@ -252,6 +252,61 @@ ok "the assets push was attempted twice before giving up" "[ \$(grep -c 'git .* 
 ok "the worktree stays clean after a failed publish" "[ -z \"\$(git -C '$W' status --porcelain)\" ] && [ -z \"\$(git -C '$W' worktree list | grep 'pr-shots-pub')\" ]"
 rm -f "$STUB_FAIL_PUSH_FILE"
 
+echo "--- a traversal target is rejected for that shot and the manifest continues"
+update "$P" '.prScreenshots="always"'
+printf 'top secret\n' > "$HOME/outside-secret.txt"
+cat > "$MANIFEST" <<'EOF'
+{"targets":[
+  {"name":"secret","target":"../../../../outside-secret.txt","variant":"light"},
+  {"name":"safe","target":"docs/assets/solo.light.svg","variant":"light"}
+]}
+EOF
+printf 'Summary\n\nAuthored by AI\n' > "$T/body-traversal"
+: > "$STUB_PR_BODY"; : > "$STUB_LOG"
+rc=0; "$B/pr.sh" ENG-1 "feat: traversal (ENG-1)" "$T/body-traversal" > "$T/log/pr-traversal.out" 2>&1 || rc=$?
+ok "a traversal target does not block the manifest or the PR" "[ $rc = 0 ] && grep -q '^gh pr create' '$STUB_LOG' && asset_files | grep -qx 'ENG-1/$HEAD7/safe-light.png'"
+ok "a traversal target is skipped and the PR body says why" "grep -q '^Screenshot skipped for secret: target resolves outside the worktree\\.\$' \"\$STUB_PR_BODY\""
+ok "a traversal target is never opened or published" "! grep -q 'outside-secret' '$STUB_LOG' && ! asset_files | grep -q 'secret-light.png'"
+ok "the worktree stays clean after rejecting a traversal target" "[ -z \"\$(git -C '$W' status --porcelain)\" ]"
+
+echo "--- file:// and symlink targets outside the worktree are rejected too"
+ln -s "$HOME/outside-secret.txt" "$W/docs/assets/escape.light.svg"
+cat > "$MANIFEST" <<EOF
+{"targets":[
+  {"name":"outside","target":"file://$HOME/outside-secret.txt","variant":"light"},
+  {"name":"escape","target":"docs/assets/escape.light.svg","variant":"light"},
+  {"name":"safe2","target":"docs/assets/solo.light.svg","variant":"light"}
+]}
+EOF
+: > "$STUB_PR_BODY"; : > "$STUB_LOG"
+rc=0; "$B/pr.sh" ENG-1 "feat: file escape (ENG-1)" "$T/body-traversal" > "$T/log/pr-escape.out" 2>&1 || rc=$?
+rm -f "$W/docs/assets/escape.light.svg"
+ok "file:// and symlink escapes are skipped while the valid target still publishes" "[ $rc = 0 ] && grep -q '^Screenshot skipped for outside: target resolves outside the worktree\\.\$' \"\$STUB_PR_BODY\" && grep -q '^Screenshot skipped for escape: target resolves outside the worktree\\.\$' \"\$STUB_PR_BODY\" && asset_files | grep -qx 'ENG-1/$HEAD7/safe2-light.png'"
+ok "file:// and symlink escapes are never opened or published" "! grep -q 'outside-secret\\|escape.light.svg' '$STUB_LOG' && ! asset_files | grep -q 'outside-light.png\\|escape-light.png'"
+ok "the worktree stays clean after removing the test symlink" "[ -z \"\$(git -C '$W' status --porcelain)\" ]"
+
+echo "--- only localhost and 127.0.0.1 URLs are allowed"
+cat > "$MANIFEST" <<'EOF'
+{"targets":[
+  {"name":"external","target":"https://example.com/page.html","variant":"light"},
+  {"name":"local","target":"http://localhost:8000/page.html","variant":"light"},
+  {"name":"loop","target":"https://127.0.0.1:8443/page.html","variant":"light"}
+]}
+EOF
+: > "$STUB_PR_BODY"; : > "$STUB_LOG"
+rc=0; "$B/pr.sh" ENG-1 "feat: local urls (ENG-1)" "$T/body-traversal" > "$T/log/pr-url.out" 2>&1 || rc=$?
+ok "a non-local http(s) target is skipped and the PR still opens" "[ $rc = 0 ] && grep -q '^Screenshot skipped for external: only localhost or 127.0.0.1 URLs are allowed\\.\$' \"\$STUB_PR_BODY\" && ! grep -q 'example.com' '$STUB_LOG'"
+ok "localhost and 127.0.0.1 URLs are still captured and published" "asset_files | grep -qx 'ENG-1/$HEAD7/local-light.png' && asset_files | grep -qx 'ENG-1/$HEAD7/loop-light.png' && grep -q 'orca tab create .*http://localhost:8000/page.html' '$STUB_LOG' && grep -q 'orca tab create .*https://127.0.0.1:8443/page.html' '$STUB_LOG'"
+
+echo "--- the fallback line sanitizes absolute paths from stderr"
+SECRET_PATH="$T/private-fallback-secret.html"
+cat > "$MANIFEST" <<EOF
+{"targets":[{"name":"missing","target":"$SECRET_PATH","variant":"light"}]}
+EOF
+: > "$STUB_PR_BODY"; : > "$STUB_LOG"
+rc=0; "$B/pr.sh" ENG-1 "feat: sanitized reason (ENG-1)" "$T/body-fail" > "$T/log/pr-sanitize.out" 2>&1 || rc=$?
+ok "the fallback line strips absolute paths from stderr" "[ $rc = 0 ] && grep -q '^Screenshots could not be made (pr-shots: target file not found: a local path); see the branch link\\.\$' \"\$STUB_PR_BODY\" && ! grep -qF 'private-fallback-secret' \"\$STUB_PR_BODY\""
+
 echo "--- policy validation and doctor"
 V="$D/setup/validate-policy.sh"
 jq '.prScreenshots="ui-only"' "$P" > "$T/valid-shots.json"

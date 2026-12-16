@@ -12,6 +12,35 @@ W=$(worktree_of "$K")
 jq -e '.targets | type=="array"' "$M" >/dev/null 2>&1 || { echo "invalid manifest: $M" >&2; exit 1; }
 SHA7=$(git -C "$W" rev-parse --short=7 HEAD 2>/dev/null) || { echo "cannot read worktree head for $K" >&2; exit 1; }
 [ -n "$SHA7" ] || { echo "cannot read worktree head for $K" >&2; exit 1; }
+W_REAL=$(realpath "$W" 2>/dev/null) || { echo "cannot resolve worktree for $K" >&2; exit 1; }
+
+# A manifest target may be a repo-relative file under the worktree or a local URL only.
+is_local_url() {
+  local u=$1 host port
+  case "$u" in
+    http://*) u=${u#http://};;
+    https://*) u=${u#https://};;
+    *) return 1;;
+  esac
+  host=${u%%/*}; host=${host%%\?*}; host=${host%%#*}
+  case "$host" in
+    localhost|127.0.0.1) return 0;;
+    localhost:*|127.0.0.1:*)
+      port=${host#*:}
+      case "$port" in ''|*[!0-9]*) return 1;; esac
+      return 0;;
+  esac
+  return 1
+}
+# Prints the resolved path when it is a file under the worktree; returns 1 when missing, 2 when outside.
+resolved_under_w() {
+  local resolved
+  resolved=$(realpath "$1" 2>/dev/null) || return 1
+  case "$resolved" in
+    "$W_REAL"/*) printf '%s\n' "$resolved"; return 0;;
+    *) return 2;;
+  esac
+}
 
 ASSET_BRANCH=factory-pr-assets
 SHOT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pr-shots.XXXXXX") || { echo "cannot create temp dir" >&2; exit 1; }
@@ -58,19 +87,75 @@ while IFS= read -r entry; do
   case "$name" in .*|*[!A-Za-z0-9._-]*) fail "invalid screenshot name: $name";; esac
   case "$variant" in light|dark|phone) ;; *) fail "invalid variant for $name: $variant";; esac
 
-  SHOT_TARGET="$target"
+  RESOLVED_FILE=""
+  IS_URL=0
+  REJECT=""
+  case "$target" in
+    http://*|https://*)
+      IS_URL=1
+      is_local_url "$target" || REJECT="only localhost or 127.0.0.1 URLs are allowed"
+      ;;
+    file://*)
+      raw=${target#file://}
+      case "$raw" in
+        /*) cand=$raw;;
+        *) cand="$W/$raw";;
+      esac
+      [ -f "$cand" ] || fail "target file not found: $target"
+      resolved_under_w "$cand" >/dev/null 2>&1
+      rc=$?
+      if [ "$rc" = 2 ]; then
+        REJECT="target resolves outside the worktree"
+      elif [ "$rc" != 0 ]; then
+        fail "cannot resolve target: $target"
+      else
+        RESOLVED_FILE=$(realpath "$cand")
+      fi
+      ;;
+    *)
+      cand="$W/$target"
+      [ -f "$cand" ] || fail "target file not found: $target"
+      resolved_under_w "$cand" >/dev/null 2>&1
+      rc=$?
+      if [ "$rc" = 2 ]; then
+        REJECT="target resolves outside the worktree"
+      elif [ "$rc" != 0 ]; then
+        fail "cannot resolve target: $target"
+      else
+        RESOLVED_FILE=$(realpath "$cand")
+      fi
+      ;;
+  esac
+  if [ -n "$REJECT" ]; then
+    ENTRIES+=("skip:Screenshot skipped for $name: $REJECT.")
+    continue
+  fi
+
   APPLY_THEME=0
   if [ "$variant" = dark ]; then
     sibling=""
-    case "$target" in
-      file://*|http://*|https://*) ;;
-      *.light.svg) sibling="${target%.light.svg}.dark.svg";;
-      *.light.html) sibling="${target%.light.html}.dark.html";;
-      *.svg) sibling="${target%.svg}.dark.svg";;
-      *.html) sibling="${target%.html}.dark.html";;
-    esac
-    if [ -n "$sibling" ] && [ -f "$W/$sibling" ]; then
-      SHOT_TARGET="$sibling"
+    if [ "$IS_URL" = 0 ]; then
+      case "$RESOLVED_FILE" in
+        *.light.svg) sibling="${RESOLVED_FILE%.light.svg}.dark.svg";;
+        *.light.html) sibling="${RESOLVED_FILE%.light.html}.dark.html";;
+        *.svg) sibling="${RESOLVED_FILE%.svg}.dark.svg";;
+        *.html) sibling="${RESOLVED_FILE%.html}.dark.html";;
+      esac
+    fi
+    if [ -n "$sibling" ] && [ -f "$sibling" ]; then
+      resolved_under_w "$sibling" >/dev/null 2>&1
+      SIB_RC=$?
+      if [ "$SIB_RC" = 2 ]; then
+        ENTRIES+=("skip:Screenshot skipped for $name: dark sibling resolves outside the worktree.")
+        continue
+      elif [ "$SIB_RC" = 0 ]; then
+        RESOLVED_FILE=$(realpath "$sibling")
+      elif [ -n "$THEME" ]; then
+        APPLY_THEME=1
+      else
+        ENTRIES+=("skip:Dark screenshot skipped for $name: no dark sibling and no theme rule.")
+        continue
+      fi
     elif [ -n "$THEME" ]; then
       APPLY_THEME=1
     else
@@ -79,11 +164,11 @@ while IFS= read -r entry; do
     fi
   fi
 
-  case "$SHOT_TARGET" in
-    file://*|http://*|https://*) URL="$SHOT_TARGET";;
-    *) [ -f "$W/$SHOT_TARGET" ] || fail "target file not found: $SHOT_TARGET"
-       URL="file://$W/$SHOT_TARGET";;
-  esac
+  if [ "$IS_URL" = 1 ]; then
+    URL="$target"
+  else
+    URL="file://$RESOLVED_FILE"
+  fi
 
   CREATE=$(orca tab create --headless --worktree "$W" --url "$URL" --json 2>/dev/null) || fail "browser failed to open $URL"
   TAB_OPEN=1
