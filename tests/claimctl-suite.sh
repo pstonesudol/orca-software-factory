@@ -100,4 +100,21 @@ ok "claim on an active claim leaves state.json unchanged" "cmp -s '$(state ENG-4
 # 7. Re-claim is not a wipe: prior stage fields survive.
 ok "re-claim keeps a prior stage-specific field" "jq -e '.reviewRoute==\"bot\"' '$(state ENG-2)' >/dev/null"
 
+# 8. Re-claiming an idea-lane claim switches it to the implementation lane.
+"$SFT/bin/idea-claim.sh" ENG-5 > "$T/log/idea-claim-released" 2>&1 || exit 1
+ok "idea-claim creates a kind idea claim" "jq -e '.kind==\"idea\" and .stage==\"idea-design\"' '$(state ENG-5)' >/dev/null"
+"$SFT/bin/claimctl.sh" release ENG-5 released
+rc=0; "$SFT/bin/claimctl.sh" claim ENG-5 > "$T/log/claim-idea-released" 2>&1 || rc=$?
+ok "claim on a released idea claim succeeds" "[ $rc = 0 ]"
+ok "released idea re-claim sets kind impl and stage claimed" "jq -e '.kind==\"impl\" and .stage==\"claimed\"' '$(state ENG-5)' >/dev/null"
+ok "released idea re-claim counts in implementation active claims" "'$SFT/bin/claimctl.sh' active | grep -qx ENG-5"
+ok "released idea re-claim is not in idea active claims" "! '$SFT/bin/claimctl.sh' active idea | grep -qx ENG-5"
+
+"$SFT/bin/idea-claim.sh" ENG-6 > "$T/log/idea-claim-done" 2>&1 || exit 1
+"$SFT/bin/claimctl.sh" release ENG-6 'done'
+rc=0; "$SFT/bin/claimctl.sh" claim ENG-6 > "$T/log/claim-idea-done" 2>&1 || rc=$?
+ok "claim on a done idea claim succeeds" "[ $rc = 0 ]"
+ok "done idea re-claim sets kind impl and stage claimed" "jq -e '.kind==\"impl\" and .stage==\"claimed\"' '$(state ENG-6)' >/dev/null"
+ok "done idea re-claim counts in implementation active claims" "'$SFT/bin/claimctl.sh' active | grep -qx ENG-6"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

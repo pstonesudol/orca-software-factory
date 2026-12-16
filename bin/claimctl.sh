@@ -29,7 +29,7 @@ case $cmd in
       case "$S" in
         released|done)
           if jq --arg n "$N" \
-            '.stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
+            '.kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
              | del(.heartbeatAt, .dispatchId, .releasedAt)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
             RC=0
           else
