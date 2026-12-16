@@ -24,9 +24,9 @@ Install it at `~/.orca/software-factory/`:
 
 `ofs/` describes this factory in the Open Factory Spec v0.1 format. It is documentation and a portability layer only: Orca runs the factory from `intake-policy.json`, the `SOUL.md` files, `PLAYBOOK.md` and the Orca automations, and nothing in Orca reads `ofs/`. It does not load in Warp Factories (Warp requires `v1alpha1` and rejects `0.1`). See `ofs/README.md` for what was checked and what would have to change.
 
-## Scoring (phase 1, manual)
+## Scoring (phase 1, advisory)
 
-`bin/score-pr.sh <PR>` scores one factory PR against the rubrics in `ofs/scorers/` (install them at `~/.orca/software-factory/scorers/`). Scores are advisory, judged by a different model family than the builder, and not yet benchmarked. The script only reads GitHub and Linear and writes `logs/scores.jsonl`. There is no scheduled scorer sweep yet.
+`bin/score-pr.sh <PR>` scores one factory PR against the rubrics in `ofs/scorers/` (install them at `~/.orca/software-factory/scorers/`). Scores are advisory, judged by a different model family than the builder, and not yet benchmarked. The script only reads GitHub and Linear and writes `logs/scores.jsonl`. Scoring is no longer manual only: when `scoring.enabled` is true and the repository's policy key is in `scoring.repositories`, `bin/finish.sh` starts the scorer in the background after the ticket is Done. Every score line names the repository in a `repo` field. A per-repository, per-PR lock and a per-rubric check of `scores.jsonl` keep a repeated finish from scoring the same rubric twice on a PR, while a later run can still fill in a missing rubric. A failing or stopped scorer is logged to `logs/factory.jsonl` (and its output goes to `logs/score-pr.log`) and changes no merge result, ticket, label or pull request. There is still no scheduled scorer sweep.
 
 ## Prerequisites and first-run checklist
 
@@ -198,7 +198,7 @@ See also `docs/role-usage-notes.md` for what each role contributed in the first 
 4. **PR**: `bin/pr.sh`. Title must follow `prTitleRule` (default Conventional Commits), body must follow the repo's PR template.
 5. **Merge queue**: `bin/merge.sh` merges one PR at a time: update branch, wait for the required checks on the new head, re-check every rule, squash merge, verify the result. In `onApproval` mode it stops first and waits for the owner (see Merge modes).
 6. **Review record**: the factory pushes as the owner and cannot approve its own PR, so `bin/review-comment.sh` posts the code reviewer verdict, findings and QA evidence on the PR as a comment ending with "Authored by AI". `bin/merge.sh` refuses to merge a PR without that comment for the latest head (a pure branch update carries it over).
-7. **Finish**: `bin/finish.sh` sets Linear Done, comments the PR link, releases the claim, removes the worktree.
+7. **Finish**: `bin/finish.sh` sets Linear Done, comments the PR link, releases the claim, starts the background scorer for enabled repositories, removes the worktree.
 8. **Health**: `bin/watchdog.sh` releases claims stuck longer than `limits.stageTimeoutMinutes` with `needs-human`. `bin/recover.sh` resumes or resets claims that have no live worker after a restart. Both take `--dry`.
 
 Factory worktrees are created from a bot chat, and Orca records such a worktree as a child of that bot, so its sessions list under the bot instead of under their project. Passing `--no-parent` to `orca worktree create` does not stick in that case, so every factory worktree creation is followed by `orca worktree set --worktree path:<path> --no-parent` (`bin/recover.sh` runs it, and the playbook asks the lead to run it after the manual create). Starting a stage worker with `--worktree path:<path>` only reuses the worktree and does not move it back under a bot.

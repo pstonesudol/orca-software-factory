@@ -14,40 +14,44 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Syntax check every script
         run: |
           set -e
-          for f in setup/*.sh tests/*.sh prechecks/*.sh bin/*.sh shim/* scripts/*.sh; do bash -n "$f"; done
-      - name: Stub suite
-        run: bash tests/stub-suite.sh
-      - name: Forge suite
-        run: bash tests/forge-suite.sh
-      - name: Forge GitLab suite
-        run: bash tests/forge-gitlab-suite.sh
-      - name: Forge GitLab flow suite
-        run: bash tests/forge-gitlab-flow-suite.sh
-      - name: Forge GitLab cwd suite
-        run: bash tests/forge-gitlab-cwd-suite.sh
-      - name: Doctor suite
-        run: bash tests/doctor-suite.sh
-      - name: Merge suite
-        run: bash tests/merge-suite.sh
-      - name: Two-repo suite
-        run: bash tests/two-repo-suite.sh
-      - name: Recover suite
-        run: bash tests/recover-suite.sh
-      - name: Watchdog suite
-        run: bash tests/watchdog-suite.sh
-      - name: Idea suite
-        run: bash tests/idea-suite.sh
-      - name: Review suite
-        run: bash tests/review-suite.sh
-      - name: Skip suite
-        run: bash tests/skip-suite.sh
-      - name: PR checks suite
-        run: bash tests/pr-checks-suite.sh
-      - name: Precheck intake suite
-        run: bash tests/precheck-intake-suite.sh
+          for f in setup/*.sh tests/*.sh prechecks/*.sh bin/*.sh shim/* scripts/*.sh automations/*.sh docs/assets/*.sh; do bash -n "$f"; done
+      - name: Test suites
+        run: |
+          shopt -s nullglob
+          suites=(tests/*-suite.sh)
+          if [ "${#suites[@]}" -eq 0 ]; then
+            echo "no test suites found" >&2
+            exit 1
+          fi
+          failed=0
+          for s in "${suites[@]}"; do
+            echo "==> $s"
+            bash "$s" || { echo "FAILED: $s"; failed=1; }
+          done
+          exit "$failed"
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: shellcheck
+        run: |
+          shopt -s nullglob
+          docker run --rm -v "$GITHUB_WORKSPACE:/mnt:ro" -w /mnt \
+            koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d \
+            -S warning \
+            automations/*.sh bin/*.sh docs/assets/*.sh prechecks/*.sh setup/*.sh \
+            scripts/*.sh shim/gh shim/glab shim/orca tests/*.sh tests/live/*.sh
+      - name: actionlint
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/mnt:ro" -w /mnt \
+            rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
