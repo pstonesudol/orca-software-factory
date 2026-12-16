@@ -46,7 +46,6 @@ cleanup() {
   local rc=$?
   [ "$LOCKED" = 1 ] && "$SF/bin/lock.sh" release "score-$PROJECT_SLUG-$PR"
   [ -n "${D:-}" ] && rm -rf "$D"
-  [ "$rc" -eq 0 ] || log "$K" score "FAILED: scorer exited $rc for PR $PR"
   exit "$rc"
 }
 trap cleanup EXIT
@@ -58,14 +57,11 @@ trap 'log "$K" score "STOPPED: scorer interrupted for PR $PR"; exit 130' INT
 META=$(retry cr_view "$R" "$PR" number,title,body,state,headBranch,headSha,baseBranch,mergedAt,mergeCommitSha,files) || die "cannot read PR $PR"
 K=$(echo "$META" | jq -r '.headBranch' | sed -n 's#^factory/\(.*\)$#\1#p'); [ -n "$K" ] || die "PR $PR is not on a factory/<KEY> branch"
 # Atomic duplicate guard: the lock covers the check and the whole run, so overlapping finish.sh launches
-# produce one scorer, and a second run after one completes skips on the existing score line.
+# produce one scorer. Each rubric is checked against scores.jsonl inside the rubric loop below, so a
+# completed rubric stays deduplicated without blocking a later run from filling in a missing rubric.
 "$SF/bin/lock.sh" acquire "score-$PROJECT_SLUG-$PR" score-pr 120 \
   || { echo "score-pr: another scorer holds the lock for PR $PR; skipping"; exit 0; }
 LOCKED=1
-if [ -s "$SCORES" ] && jq -e --arg r "$R" --argjson p "$PR" \
-     'select(.repo==$r and .pr==$p)' "$SCORES" >/dev/null 2>&1; then
-  echo "score-pr: PR $PR already scored for $R; skipping"; exit 0
-fi
 HEAD=$(echo "$META" | jq -r .headSha)
 retry cr_diff "$R" "$PR" > "$D/diff.patch" || die "cannot read the diff of PR $PR"
 DB=$(wc -c < "$D/diff.patch" | tr -d ' '); DIFFNOTE="complete diff ($DB bytes)"
@@ -142,6 +138,10 @@ EOF
 for SF_DIR in "$SC"/*/; do
   SLUG=$(basename "$SF_DIR"); [ -n "$ONLY" ] && [ "$ONLY" != "$SLUG" ] && continue
   FILE="$SF_DIR/scorer.md"; [ -f "$FILE" ] || continue
+  if [ -s "$SCORES" ] && jq -e --arg r "$R" --argjson p "$PR" --arg s "$SLUG" \
+       'select(.repo==$r and .pr==$p and .scorer==$s)' "$SCORES" >/dev/null 2>&1; then
+    echo "score-pr: PR $PR scorer $SLUG already scored for $R; skipping"; continue
+  fi
   LABELS=$(awk 'NR>1 && /^---$/{exit} /^  - value:/{v=$3} /^    score:/{print v" "$2}' "$FILE")
   NAMES=$(echo "$LABELS" | awk '{print $1}' | paste -sd, -)
   RUBRIC=$(awk '{ if (c>=2) print; if ($0=="---") c++ }' "$FILE")

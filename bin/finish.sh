@@ -9,11 +9,24 @@ retry orca linear comment add "$K" --body "Merged: $(change_request_url "$PR") (
 "$SF/bin/claimctl.sh" release "$K" done
 if jq -e '.scoring.enabled==true' "$POL" >/dev/null 2>&1 \
    && jq -e --arg k "$REPOSITORY_KEY" '((.scoring.repositories // []) | index($k)!=null)' "$POL" >/dev/null 2>&1; then
-  (
-    "$SF/bin/score-pr.sh" "$PR"
-    rc=$?
-    [ "$rc" -eq 0 ] || log "$K" score "FAILED: scorer exited $rc for PR $PR"
-  ) >> "$SF/logs/score-pr.log" 2>&1 &
+  # Detach fully: setsid puts the scorer in its own session so a caller's SIGHUP or process-group kill does not take it down;
+  # plain nohup is the fallback where setsid is unavailable. The wrapper stays alive to log failures, including SIGKILL
+  # (exit 137). SIGTERM/SIGINT (143/130) are already logged as STOPPED by score-pr.sh, so skip a second line for them.
+  score_bg() {
+    local rc=0
+    "$SF/bin/score-pr.sh" "$PR" || rc=$?
+    case "$rc" in
+      0|130|143) ;;
+      *) log "$K" score "FAILED: scorer exited $rc for PR $PR";;
+    esac
+  }
+  export -f score_bg log
+  export SF PR K
+  if command -v setsid >/dev/null 2>&1; then
+    setsid nohup bash -c score_bg </dev/null >> "$SF/logs/score-pr.log" 2>&1 &
+  else
+    nohup bash -c score_bg </dev/null >> "$SF/logs/score-pr.log" 2>&1 &
+  fi
   log "$K" finish "scorer started in background for PR $PR"
 fi
 W=$(worktree_of "$K"); if [ -n "$W" ]; then rm -f "$W/FACTORY_PLAN.md"; orca worktree rm --worktree "path:$W" --json >/dev/null 2>&1; fi

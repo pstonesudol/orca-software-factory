@@ -102,6 +102,11 @@ ok "real scoring appends one score line naming the repository" "[ $rc = 0 ] && [
 ok "the lock is released after a successful run" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
 real_score > "$T/score-out" 2>&1; rc=$?
 ok "a second run after one completes skips without a duplicate score" "[ $rc = 0 ] && grep -q 'already scored' '$T/score-out' && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 1 ]"
+real_score_tm() { FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only test-and-migration-quality --builder-model vendor/alpha-1; }
+real_score_tm > "$T/score-out" 2>&1; rc=$?
+ok "a missing rubric is still scored when another rubric is already on file" "[ $rc = 0 ] && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 2 ] && jq -es 'map(.scorer)|sort==[\"scope-adherence\",\"test-and-migration-quality\"]' '$SF/logs/scores.jsonl' >/dev/null"
+real_score_tm > "$T/score-out" 2>&1; rc=$?
+ok "a rerun skips only the already scored rubric and adds no duplicate line for it" "[ $rc = 0 ] && grep -q 'already scored' '$T/score-out' && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 2 ] && [ \"\$(jq -rs '[.[]|select(.scorer==\"test-and-migration-quality\")]|length' '$SF/logs/scores.jsonl' | tr -d ' ')\" = 1 ]"
 rm -f "$SF/logs/scores.jsonl"
 mkdir -p "$SF/state/locks/score-test-app-5"
 echo "{\"owner\":\"other\",\"since\":\"$(date -u +%FT%TZ)\"}" > "$SF/state/locks/score-test-app-5/owner.json"
