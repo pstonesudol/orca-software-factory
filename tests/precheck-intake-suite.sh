@@ -1,0 +1,96 @@
+#!/bin/bash
+# tests/precheck-intake-suite.sh [REPO_DIR]
+# Stub suite for prechecks/precheck-intake.sh: an awaiting-approval claim wakes the intake
+# only when the PR is merged or closed, or the owner sent an approval signal (label or /merge comment).
+D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-precheck-intake.XXXXXX") || exit 2
+T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/home" "$T/stub" "$T/co"
+export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin" STUB_LOG="$T/calls"
+pass=0; fail=0
+ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+
+cat > "$T/stub/gh" <<'EOS'
+#!/bin/bash
+echo "gh $*" >> "$STUB_LOG"
+if [ "$1 $2" = "auth status" ]; then exit 0; fi
+if [ "$1" = pr ] && [ "$2" = view ]; then
+  case " $* " in
+    *" --json state "*)
+      if [ "${STUB_STATE_FAIL:-0}" = 1 ]; then echo "gh: simulated state read failure" >&2; exit 1; fi
+      echo '{"state":"'"${STUB_STATE:-open}"'"}'; exit 0;;
+    *" --json labels "*)
+      if [ "${STUB_LABELS_FAIL:-0}" = 1 ]; then echo "gh: simulated labels read failure" >&2; exit 1; fi
+      echo '{"labels":'"${STUB_LABELS_JSON:-[]}"'}'; exit 0;;
+  esac
+fi
+if [ "$1" = api ] && [ "$2" = user ]; then
+  if [ "${STUB_WHOAMI_FAIL:-0}" = 1 ]; then echo "gh: simulated user read failure" >&2; exit 1; fi
+  printf '%s\n' "${STUB_WHOAMI-owner}"; exit 0
+fi
+if [ "$1" = api ] && [[ "$2" = repos/*/issues/*/comments ]]; then
+  if [ "${STUB_COMMENTS_FAIL:-0}" = 1 ]; then echo "gh: simulated comments read failure" >&2; exit 1; fi
+  printf '%s' "${STUB_COMMENTS_JSON:-[]}" | jq -c '.[]'
+  exit 0
+fi
+echo "unexpected gh $*" >&2; exit 99
+EOS
+cat > "$T/stub/orca" <<'EOS'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "linear list-issues") echo '{"result":{"issues":[]}}'; exit 0;;
+esac
+exit 99
+EOS
+chmod +x "$T/stub/"*
+git init -q -b main "$T/co"
+env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=ws CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null > "$T/init.log" 2>&1 || { cat "$T/init.log"; exit 1; }
+SF="$HOME/.orca/software-factory"; P="$SF/intake-policy.json"
+jq '.enabled=true' "$P" > "$T/p" && mv "$T/p" "$P"
+
+defaults() {
+  unset STUB_STATE_FAIL STUB_LABELS_FAIL STUB_WHOAMI_FAIL STUB_COMMENTS_FAIL
+  export STUB_STATE=open STUB_LABELS_JSON='[]' STUB_WHOAMI=owner STUB_COMMENTS_JSON='[]'
+}
+awaiting() {
+  rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app/ENG-1"
+  printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","stage":"awaiting-approval","prNumber":7,"awaitingSince":"2025-01-01T00:00:00Z"}' > "$SF/state/claims/test-app/ENG-1/state.json"
+}
+run() { rc=0; : > "$STUB_LOG"; env "$@" "$SF/precheck-intake.sh" > "$T/out" 2> "$T/err" || rc=$?; }
+
+defaults; awaiting
+run
+ok "open PR with no signal and no eligible ticket exits 1" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'pr view 7 -R acme/test-app --json state' '$STUB_LOG' && grep -q 'issues/7/comments' '$STUB_LOG'"
+
+defaults; awaiting
+run STUB_LABELS_JSON='["merge-approved"]'
+ok "merge-approved label exits 0" "[ $rc = 0 ]"
+
+defaults; awaiting
+run STUB_COMMENTS_JSON='[{"author":"owner","body":"/merge","createdAt":"2026-01-01T00:00:00Z"}]'
+ok "owner /merge comment after awaitingSince exits 0" "[ $rc = 0 ]"
+
+defaults; awaiting
+run STUB_STATE=merged
+ok "merged PR exits 0" "[ $rc = 0 ]"
+
+defaults; awaiting
+run STUB_STATE=closed
+ok "closed PR exits 0" "[ $rc = 0 ]"
+
+defaults; awaiting
+run STUB_STATE_FAIL=1
+ok "failed PR state read exits 2, never 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-intake.sh)' '$T/err'"
+
+defaults; awaiting
+run STUB_COMMENTS_FAIL=1
+ok "failed approval-signal read exits 2, never 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-intake.sh)' '$T/err'"
+
+defaults; awaiting
+mkdir -p "$SF/state/claims/test-app/ENG-0"
+printf '%s\n' '{"issue":"ENG-0","repo":"acme/test-app","stage":"claimed"}' > "$SF/state/claims/test-app/ENG-0/state.json"
+jq '.limits.maxConcurrentImplementations=1' "$P" > "$T/p" && mv "$T/p" "$P"
+run STUB_LABELS_JSON='["merge-approved"]'
+ok "approval signal at the concurrency limit still exits 0" "[ $rc = 0 ]"
+
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

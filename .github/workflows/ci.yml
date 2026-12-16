@@ -49,3 +49,5 @@ jobs:
         run: bash tests/skip-suite.sh
       - name: PR checks suite
         run: bash tests/pr-checks-suite.sh
+      - name: Precheck intake suite
+        run: bash tests/precheck-intake-suite.sh
