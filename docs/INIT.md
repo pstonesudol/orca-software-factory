@@ -95,7 +95,7 @@ grep -rn '<factory-lead-bot-id>' ~/.orca/bots/*/SOUL.md
 
 - Pause: set `"enabled": false`. The three scheduled sweeps have prechecks that then exit 1, so they are skipped. The four event automations have no precheck, so they still start and report "report only and stop"; remove them (below) if you want silence.
 - Stop automations: `orca automations list`, then `orca automations remove <id>` for each.
-- Free a stuck claim: `FACTORY_PROJECT="<your-project>" bin/claimctl.sh release <your-team>-<n> released`. It needs an existing `state/claims/<slug>/<your-team>-<n>/` folder and only sets the claim's stage; it does not change Linear. Put the ticket's state back by hand in Linear, and remove `agent-ready` if you do not want it claimed again.
+- Free a stuck claim: `FACTORY_PROJECT="<your-project>" bin/claimctl.sh release <your-team>-<n> released`. It needs an existing `state/claims/<slug>/<your-team>-<n>/` folder and only sets the claim's stage; it does not change Linear. Put the ticket's state back by hand in Linear, and remove `agent-ready` if you do not want it claimed again. Intake re-claims a released claim in place, keeping its history, so there is no stale claim directory to remove. Use `bin/claimctl.sh set-field <KEY> <name> <value>` for repairs; integers are stored as numbers.
 - Remove everything: delete the nine bots in the Orca app, list leftover worktrees with `orca worktree list` and remove each with `orca worktree rm --worktree name:<name>`, then delete `~/.orca/software-factory/`.
 
 Authored by AI
