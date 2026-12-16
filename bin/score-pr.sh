@@ -27,6 +27,7 @@
 # never comments on a PR or ticket, never changes labels or status, never merges.
 # Test hooks: --dry builds the evidence and judge specs and prints the plan, starting no worker and writing no score.
 . "$(dirname "$0")/lib.sh"
+# shellcheck disable=SC2034 # bin/forge.sh's cr_* functions read FORGE_READONLY at call time
 FORGE_READONLY=1   # this script must never write to the forge; see the NOTE ON "READ ONLY" above
 PR=""; DRY=0; ONLY=""; BMOVR=""
 while [ $# -gt 0 ]; do case "$1" in --dry) DRY=1;; --only) ONLY=$2; shift;; --builder-model) BMOVR=$2; shift;; *) PR=$1;; esac; shift; done

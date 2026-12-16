@@ -126,7 +126,7 @@ echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/cla
 export STUB_CI_FAIL_COUNTER="$T/ci_fail_count"; rm -f "$STUB_CI_FAIL_COUNTER"
 rc=$(GH_TRY_FAST=1 STUB_CI_FAIL_N=5 run)
 ok "outage clears within the loop's own budget: merge.sh does not stop at once, and still parks as ready once CI reads clean" "[ $rc = 5 ] && grep -q 'awaiting approval' '$T/out' && ! grep -q 'NEEDS HUMAN' '$T/out'"
-ok "at least 5 CI read attempts actually happened (the outage outlasted retry()'s own 4 tries, so wait_ci's own outer loop had to try again)" "[ \"\$(cat "$STUB_CI_FAIL_COUNTER")\" -ge 5 ]"
+ok "at least 5 CI read attempts actually happened (the outage outlasted retry()'s own 4 tries, so wait_ci's own outer loop had to try again)" "[ \"\$(cat \"$STUB_CI_FAIL_COUNTER\")\" -ge 5 ]"
 unset STUB_CI_FAIL_N; rm -f "$STUB_CI_FAIL_COUNTER"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

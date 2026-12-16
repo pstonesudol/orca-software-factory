@@ -55,7 +55,7 @@ jq '.enabled=true | .models |= with_entries(.value=["stub/a","stub/b"]) | .model
 
 fresh_claim() { # KEY
   local k
-  for k in $("$SFT/bin/claimctl.sh" active); do "$SFT/bin/claimctl.sh" set-stage "$k" done; done
+  for k in $("$SFT/bin/claimctl.sh" active); do "$SFT/bin/claimctl.sh" set-stage "$k" "done"; done
   "$SFT/bin/claimctl.sh" claim "$1" || exit 1
   mkdir -p "$HOME/orca/workspaces/test-app/$(echo "$1" | tr A-Z a-z)-wt"
   "$SFT/bin/claimctl.sh" set-stage "$1" review

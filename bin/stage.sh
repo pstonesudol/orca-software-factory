@@ -3,7 +3,7 @@
 . "$(dirname "$0")/lib.sh"
 K=$1; S=$2; X=$3
 F="$TMP/$K-$S.md"
-for i in 1 2 3 4 5; do ISSUE=$(orca linear issue "$K" --json 2>/dev/null | jq -r '.result.issue|.title+"\n\n"+.description' 2>/dev/null); [ ${#ISSUE} -gt 40 ] && break; sleep 3; done
+for _ in 1 2 3 4 5; do ISSUE=$(orca linear issue "$K" --json 2>/dev/null | jq -r '.result.issue|.title+"\n\n"+.description' 2>/dev/null); [ ${#ISSUE} -gt 40 ] && break; sleep 3; done
 [ ${#ISSUE} -gt 40 ] || { echo "issue text empty for $K" >&2; exit 1; }
 E2E="e2e runs that bind fixed ports can collide with other worktrees, so ALWAYS run them through the lock wrapper: $SF/bin/with-lock.sh e2e -- <command>. Run only one e2e command at a time."
 case $S in

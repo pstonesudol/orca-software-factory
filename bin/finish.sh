@@ -3,10 +3,10 @@
 . "$(dirname "$0")/lib.sh"
 K=$1; PR=$2
 S=$(retry cr_view "$REPO_GH" "$PR" state | jq -r .state); [ "$S" = "merged" ] || { echo "PR $PR is $S, not merged"; exit 1; }
-for i in 1 2 3 4; do orca linear status set "$K" --to Done 2>&1 | grep -q -E "Set $K to Done" && break; sleep 5; done
+for _ in 1 2 3 4; do orca linear status set "$K" --to Done 2>&1 | grep -q -E "Set $K to Done" && break; sleep 5; done
 CUR=$(orca linear issue "$K" --json | jq -r .result.issue.state.name); [ "$CUR" = "Done" ] || { echo "Linear status is $CUR"; exit 1; }
 retry orca linear comment add "$K" --body "Merged: $(change_request_url "$PR") (squash, CI green, reviewer approved). Authored by AI" >/dev/null
-"$SF/bin/claimctl.sh" release "$K" done
+"$SF/bin/claimctl.sh" release "$K" "done"
 if jq -e '.scoring.enabled==true' "$POL" >/dev/null 2>&1 \
    && jq -e --arg k "$REPOSITORY_KEY" '((.scoring.repositories // []) | index($k)!=null)' "$POL" >/dev/null 2>&1; then
   # Detach fully: setsid puts the scorer in its own session so a caller's SIGHUP or process-group kill does not take it down;

@@ -66,11 +66,15 @@ change_request_url() { # NUMBER
     *) cr_view "$REPO_GH" "$1" url | jq -r .url;;
   esac
 }
+# shellcheck disable=SC2034 # read by other scripts that source lib.sh
 CHECKS_RE="${FACTORY_CHECKS_RE:-$(repo_value '.checksRe // empty')}"
+# shellcheck disable=SC2034 # read by other scripts that source lib.sh
 REQUIRED_COUNT=$(repo_value '.requiredCheckCount // $policy.merge.requiredCheckCount // 2')
+# shellcheck disable=SC2034 # read by other scripts that source lib.sh
 BASE_BRANCH=$(repo_value '.baseBranch')
 CHECKOUT=$(repo_value '.path')
 CHECKOUT="${CHECKOUT/#\~/$HOME}"
+# shellcheck disable=SC2034 # read by other scripts that source lib.sh
 TEAM=$(repo_value '.team // $policy.linear.teams[0]')
 PROJECT_SLUG=$(repo_value '.slug // (if (.forge//"github")=="gitlab" then (.project|split("/")[-1]|ascii_downcase) else (.github|split("/")[-1]|ascii_downcase) end)')
 [[ "$PROJECT_SLUG" =~ ^[a-z0-9_][a-z0-9_.-]*$ ]] || { echo "Invalid project slug" >&2; exit 2; }
@@ -89,6 +93,7 @@ claim_dir() {
   printf '%s\n' "$new"
 }
 # State an issue returns to when a claim is reset or released (first eligible state, Todo).
+# shellcheck disable=SC2034 # read by other scripts that source lib.sh
 RESET_STATE="$(jq -r '.linear.eligibleStates[0] // "Todo"' "$POL")"
 mkdir -p "$CLAIMS" || exit 2
 # Retry a command a few times, for transient GitHub or Linear network errors. Exit code 3 is never retried: it is
