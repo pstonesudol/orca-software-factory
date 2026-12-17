@@ -29,6 +29,10 @@ case "$1 $2" in
       i=0
       while [ ! -f "$WORKER_HOLD_DIR/release" ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done
     fi
+    if [ -n "${WORKER_ASYNC:-}" ]; then
+      touch "$WORKER_ASYNC/worker-started"
+      ( while [ ! -f "$WORKER_ASYNC/release-worker" ]; do sleep 0.05; done; touch "$WORKER_ASYNC/worker-done" ) >/dev/null 2>&1 &
+    fi
     echo '{"ok":true,"result":{"dispatchId":"disp-run-1"}}';;
 esac
 exit 0
@@ -76,5 +80,22 @@ ok "run.sh with the claim lock already held starts no worker" "! grep -q '^orca 
 ok "run.sh leaves the held claim lock in place" "[ -d '$LOCK' ]"
 ok "run.sh with the claim lock already held keeps the claim state" "jq -e '.stage==\"dev\" and .dispatchId==\"disp-run-1\"' '$F' >/dev/null"
 "$SFT/bin/claimctl.sh" unlock ENG-1
+
+# worker-start returns at once ("ready"), so the claim lock is released before the worker's task finishes:
+# prove the lock is not held for the whole worker lifetime. The stub worker-start returns a dispatch id
+# immediately and simulates the still-running worker with a background marker gated on a release file.
+"$SFT/bin/claimctl.sh" claim ENG-2 || exit 1
+mkdir -p "$HOME/orca/workspaces/test-app/eng-2-wt"
+LOCK2="$SFT/state/locks/claim-test-app-ENG-2"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+mkdir -p "$T/async"
+rc=0; WORKER_ASYNC="$T/async" "$SFT/bin/run.sh" ENG-2 dev stub/model > "$T/run4.out" 2>&1 || rc=$?
+ok "worker-start returns at once: run.sh exits 0" "[ $rc = 0 ]"
+ok "worker-start returns at once: releases the claim lock immediately" "[ ! -d '$LOCK2' ]"
+ok "worker-start returns at once: records the dispatch on the claim" "jq -e '.dispatchId==\"disp-run-1\"' '$SFT/state/claims/test-app/ENG-2/state.json' >/dev/null"
+ok "worker-start returns at once: the worker is still running after run.sh returned" "[ -f '$T/async/worker-started' ] && [ ! -f '$T/async/worker-done' ]"
+touch "$T/async/release-worker"
+i=0; while [ ! -f "$T/async/worker-done" ] && [ "$i" -lt 40 ]; do sleep 0.05; i=$((i+1)); done
+ok "worker-start returns at once: the worker finishes on its own afterwards" "[ -f '$T/async/worker-done' ]"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

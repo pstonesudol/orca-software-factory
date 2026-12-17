@@ -213,4 +213,19 @@ ok "attempt cap with a fresh bot review: keeps the claim in review on the bot ro
 ok "attempt cap with a fresh bot review: uses no further attempt" "[ \"\$(field ENG-9 attempts)\" = $MAXA ]"
 ok "attempt cap with a fresh bot review: never starts a worker" "! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
 
+# 10. A busy claim lock makes finish exit 5 (retry on the next sweep), not 0 (posted), and keeps the reply file.
+fresh_claim ENG-10
+"$SFT/bin/claimctl.sh" set-field ENG-10 reviewRoute bot
+printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply10"
+echo "QA evidence" > "$T/qa10"
+"$SFT/bin/claimctl.sh" lock ENG-10 || exit 1
+: > "$STUB_LOG"
+"$SFT/bin/review-stage.sh" finish ENG-10 12 "$T/reply10" "$T/qa10" stub/qa-model > "$T/log/r10" 2>&1; rc=$?
+ok "busy claim lock: finish exits 5, not 0" "[ $rc = 5 ]"
+ok "busy claim lock: reports claim busy, not posted" "grep -q 'claim busy' '$T/log/r10' && ! grep -q 'posted' '$T/log/r10'"
+ok "busy claim lock: keeps the reply file" "[ -s '$T/reply10' ]"
+ok "busy claim lock: posts no review comment" "! grep -q '^gh pr comment ' '$STUB_LOG'"
+ok "busy claim lock: records no botReplyAt" "[ -z \"\$(field ENG-10 botReplyAt)\" ]"
+"$SFT/bin/claimctl.sh" unlock ENG-10
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

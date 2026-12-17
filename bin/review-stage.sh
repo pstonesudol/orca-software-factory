@@ -8,7 +8,9 @@
 #                                 has a verdict and reports a model from policy models.code-reviewer, then posts the PR comment through
 #                                 review-comment.sh (ends with Authored by AI) and records the verdict and the reply time on the claim.
 #                                 Exit 0 posted APPROVED, 3 posted CHANGES_REQUESTED, 2 rejected (stale head, no verdict, model not allowed),
-#                                 4 ignored (late reply after the fallback started; a worker reviewer is already running, do nothing).
+#                                 4 ignored (late reply after the fallback started; a worker reviewer is already running, do nothing),
+#                                 5 busy (another path holds the per-ticket claim lock; the reply is not read and nothing is posted,
+#                                   keep the reply file and retry on the next sweep).
 #   check  KEY                    prints FALLBACK and records it when the bot has not replied within stageRouting.botReplyTimeoutMinutes
 #                                 (default 10); the chat that sees FALLBACK then starts the worker route with run.sh KEY review.
 #
@@ -81,7 +83,7 @@ EOT
   "$SF/bin/claimctl.sh" lock "$K"; rc=$?
   if [ $rc -ne 0 ]; then
     [ $rc -eq 1 ] || exit $rc
-    echo "claim busy: $K"; exit 0
+    echo "claim busy: $K"; exit 5
   fi
   trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
   REPLY=$4; QA=$5; QAM=${6:-unknown}
