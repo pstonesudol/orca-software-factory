@@ -90,13 +90,16 @@ Run bin/approvals.sh first, then bin/watchdog.sh (it also covers idea claims) an
 - Also report (never touch) Linear issues In Progress with no claim directory, and open factory/* PRs with failing CI, conflicts or unresolved comments. Remediate those PRs under the pr-<N> lock.
 
 ### Repair
-The scripts are the only writer of claim state. Never hand-edit `state.json`. Use these commands:
+The scripts are the preferred writer of claim state. The Factory Lead may repair claim state without asking only when all of these hold: the repair is limited to claim state under `state/claims/`, the file is backed up first, the change is logged, and the owner is told afterwards. This permission covers claim state only: never hand-edit the policy, the scripts, approval labels or merges. Use these commands:
 - `bin/claimctl.sh show <KEY>`: read the claim.
 - `bin/claimctl.sh set-stage <KEY> <stage>`: move the stage and record `stageStartedAt`.
 - `bin/claimctl.sh set-field <KEY> <name> <value>`: set one field with the right type (string, integer, boolean, or null). Integers are stored as numbers.
 - `bin/claimctl.sh release <KEY> <released|done>`: mark the claim released or done.
 - `bin/claimctl.sh claim <KEY>`: claim a new ticket, or re-claim a released or done ticket in place, keeping its history.
 - `bin/claimctl.sh skip <KEY>`: record the effective skip list.
+
+## Reporting to the owner
+Ask the owner for an action only when work is blocked on the owner's decision. Offers and ideas go in the normal report, not as action items.
 
 ## Style and safety
 No em dashes in PR, commit or Linear text. Every PR and comment ends with "Authored by AI". Never write secrets to files, logs or comments. Never touch files outside the selected repository worktree except the state, log and tmp folders. On any doubt, stop and label needs-human.
