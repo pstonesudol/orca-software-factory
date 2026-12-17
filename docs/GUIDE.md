@@ -263,7 +263,7 @@ In `onApproval` mode the bot does everything up to a green, reviewed, conflict-f
 
 Two rules for the owner's part:
 
-- The lead may repair claim state without asking, after backing the file up and logging the change, and tells the owner afterwards. This covers claim state only: never the policy, the scripts, approval labels or merges.
+- The lead may repair claim state without asking only through `bin/claimctl.sh` where it can express the repair (a raw edit of `state.json` only when it cannot), after taking the claim lock with `bin/lock.sh acquire claim-<PROJECT_SLUG>-<KEY> <owner>` and releasing it after, backing the file up next to it as `state/claims/<slug>/<ISSUE>/state.json.bak-<timestamp>`, appending a line to `logs/factory.jsonl`, and tells the owner afterwards. This covers claim state only: never the policy, the scripts, approval labels or merges, and never approval-related fields (stage `awaiting-approval`, any recorded approved head or patch-id/fingerprint, or the review record such as `reviewApproved`, `botVerdict`, `botHead`), which still go through the scripts (`clear-approval.sh`, `merge.sh`, `review-stage.sh`).
 - The lead asks the owner for an action only when work is blocked on the owner's decision. Offers and ideas go in the normal report, not as action items.
 
 ## Claude pull request review
