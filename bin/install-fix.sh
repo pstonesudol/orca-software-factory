@@ -8,7 +8,8 @@
 # state/install-approvals/<TICKET>.json and a different head is refused.
 # Safety gate: holds the atomic state/locks/install lock for the whole install and refuses while any implementation or
 # idea claim is active, or while the merge-queue, e2e or any per-PR lock is held. Also re-checks claims and locks
-# immediately before setup/init.sh upgrade. claimctl.sh claim and the intake sweep refuse while the install lock is held.
+# immediately before setup/init.sh upgrade. claimctl.sh claim, the intake sweep and new pr-<N>, merge-queue or e2e lock
+# acquisitions refuse while the install lock is held.
 # Approval gate: the Linear ticket must carry install-approved and must not carry install-approval-required.
 # The fix may change only files the installer owns (template files that install into the live factory and ofs/ docs).
 # Every install backs up every changed live and snapshot file plus snapshot/manifest.json to backups/install-<UTC-stamp>/,

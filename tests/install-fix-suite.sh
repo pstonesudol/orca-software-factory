@@ -224,7 +224,18 @@ ok "claimctl.sh claim refuses while the install lock is held" "[ $rc = 1 ] && gr
 jq '.enabled=true' "$SFT/intake-policy.json" > "$T/pol.lock" && mv "$T/pol.lock" "$SFT/intake-policy.json"
 rc=0; "$SFT/precheck-intake.sh" > "$T/preout" 2> "$T/preerr" || rc=$?
 ok "the intake sweep gate refuses while the install lock is held" "[ $rc = 1 ] && grep -q 'lock install is held' '$T/preerr'"
+rc=0; "$SFT/bin/lock.sh" acquire pr-9 remediator > "$T/lockout" 2> "$T/lockerr" || rc=$?
+ok "per-PR lock acquisition refuses while the install lock is held" "[ $rc = 1 ] && [ ! -d '$SFT/state/locks/pr-test-app-9' ]"
+rc=0; "$SFT/bin/lock.sh" acquire e2e e2e-actor > "$T/lockout" 2> "$T/lockerr" || rc=$?
+ok "e2e lock acquisition refuses while the install lock is held" "[ $rc = 1 ] && [ ! -d '$SFT/state/locks/e2e' ]"
+rc=0; "$SFT/bin/lock.sh" acquire merge-queue merge-actor > "$T/lockout" 2> "$T/lockerr" || rc=$?
+ok "merge-queue lock acquisition refuses while the install lock is held" "[ $rc = 1 ] && [ ! -d '$SFT/state/locks/merge-queue' ]"
+rc=0; "$SFT/bin/lock.sh" with e2e 0 -- touch "$T/should-not-run" > "$T/without" 2> "$T/witherr" || rc=$?
+ok "with-lock e2e does not run its command while the install lock is held" "[ $rc = 75 ] && [ ! -e '$T/should-not-run' ]"
 rm -rf "$SFT/state/locks/install"
+rc=0; "$SFT/bin/lock.sh" acquire pr-9 remediator >/dev/null 2>&1 || rc=$?
+ok "per-PR lock acquisition works again after the install lock is released" "[ $rc = 0 ] && [ -d '$SFT/state/locks/pr-test-app-9' ]"
+"$SFT/bin/lock.sh" release pr-9
 
 echo "--- safety gate: per-PR locks"
 reset_home
@@ -238,6 +249,32 @@ printf '{"owner":"other","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/state/loc
 run_install 1; rc=$?
 ok "refuses for per-PR locks across projects" "[ $rc != 0 ] && grep -q 'lock pr-other-app-3 is held' '$T/err'"
 rm -rf "$SFT/state/locks/pr-other-app-3"
+
+echo "--- post-apply lock acquisition is excluded during an install"
+reset_home
+cat > "$T/template/tests/zz-lock-acquire-suite.sh" <<'EOF'
+#!/bin/bash
+SFT="$HOME/.orca/software-factory"
+for spec in "pr-77 per-pr" "e2e e2e"; do
+  set -- $spec
+  name=$1; label=$2
+  if "$SFT/bin/lock.sh" acquire "$name" post-apply >/dev/null 2>&1; then
+    echo "unexpectedly acquired $label lock during install"
+    exit 1
+  fi
+done
+[ ! -d "$SFT/state/locks/pr-test-app-77" ] || { echo "per-PR lock directory was created during install"; exit 1; }
+[ ! -d "$SFT/state/locks/e2e" ] || { echo "e2e lock directory was created during install"; exit 1; }
+"$SFT/bin/lock.sh" show install >/dev/null 2>&1 || { echo "install lock not held during post-apply suite"; exit 1; }
+exit 0
+EOF
+chmod +x "$T/template/tests/zz-lock-acquire-suite.sh"
+run_install 1; rc=$?
+rm -f "$T/template/tests/zz-lock-acquire-suite.sh"
+if [ "$rc" != 0 ]; then cat "$T/err" >&2; fi
+ok "a post-apply suite cannot acquire per-PR or e2e locks while the install lock is held" "[ $rc = 0 ]"
+ok "the post-apply suite left no per-PR or e2e lock behind" "[ ! -d '$SFT/state/locks/pr-test-app-77' ] && [ ! -d '$SFT/state/locks/e2e' ]"
+ok "the install lock is released after the post-apply suite" "[ ! -d '$SFT/state/locks/install' ]"
 
 echo "--- merged PR with a merge commit"
 reset_home
