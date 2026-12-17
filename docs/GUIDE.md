@@ -252,6 +252,16 @@ To release either kind of ticket, remove `plan-approval-required` and add `agent
 
 In `onApproval` mode the bot does everything up to a green, reviewed, conflict-free PR, then stops. It adds the PR label `awaiting-merge-approval`, comments on the PR and the Linear issue, and leaves the claim in stage `awaiting-approval` (no watchdog timeout; it holds a concurrency slot). Bots push as the owner, so a GitHub "Approve" cannot be used. The owner approves by adding the PR label `merge-approved` or by commenting exactly `/merge` on the PR. `bin/approvals.sh`, run at the start of every sweep, detects the signal, re-verifies every condition on the latest head, updates the branch, re-tests, squash merges, marks Linear Done and releases the claim. If the diff changed after the PR entered the queue, the approval is void and the owner is asked again. Bots never add `merge-approved` and never post a comment that is only `/merge`.
 
+### Waiting for automated reviews (`merge.reviewWait`)
+
+`merge.reviewWait` is optional, either globally under `merge` or per repository under `repositories[name]` (the repository value wins). Shape: `{"checks":["Claude review"],"bots":["chatgpt-codex-connector[bot]"],"maxMinutes":20}`. With no `reviewWait` the behaviour is unchanged. `setup/validate-policy.sh` checks the shape and `setup/doctor.sh` shows the effective value per repository.
+
+Before `bin/merge.sh` parks a green, reviewed PR for owner approval, it waits until every listed check has completed on the current head (`pass`, `fail` or another terminal state) and every listed bot has submitted a review (any state) whose commit is that head. The head also counts as settled once `maxMinutes` have passed since it was pushed. While it is not settled the PR is not parked: the claim keeps its stage, nothing is marked needs-human, no label or comment is posted, and the next sweep (`bin/approvals.sh` or `bin/recover.sh`) checks again (`merge.sh` exit 7). On timeout `bin/merge.sh` parks the PR anyway, and both the PR comment and the Linear message name each missing check or review and any GitHub read error that prevented settling. Read errors count as not settled and then as a timeout with the reason given, so they never block forever.
+
+The wait applies only to the parking step. Findings posted during the wait go through the existing paths: unresolved threads go to pr-maintenance, and a formal CHANGES_REQUESTED review is handled by DEV-263. An approved PR, including a base-only update that keeps the approval, never waits again. On GitLab `reviewWait` is ignored with a log line.
+
+Rollout: the template repository ships with `reviewWait` unset. Set it for the running orca-software-factory policy only after the owner approves; leave pdcdemscheckin and honeysummer unset until asked.
+
 ## Claude pull request review
 
 `.github/workflows/claude-review.yml` gives every pull request one automatic, read-only Claude review under the check name `Claude review`. It runs on `pull_request` only (never `pull_request_target`), skips drafts, forks and bot authors, and may only read code and post review comments: it cannot edit, commit, push, merge or close a pull request. It is off by default, and with the gate unset the job is skipped, so no check fails.
