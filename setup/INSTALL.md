@@ -79,7 +79,7 @@ The installer's wizard only fills in a GitHub repository. For a GitLab one, add 
 
 ## 4. Linear labels and GitHub labels
 
-Create in your Linear team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`. The GitHub PR labels `awaiting-merge-approval` and `merge-approved` are created on first use. See [Labels](../README.md#labels) in the README for what each label means and who adds it.
+Create in your Linear team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. The GitHub PR labels `awaiting-merge-approval` and `merge-approved` are created on first use. See [Labels](../README.md#labels) in the README for what each label means and who adds it.
 
 For project mode, authorize the Linear MCP connector for Factory Lead in the owner's workspace. Check that it provides `save_project`, `save_milestone`, `save_issue`, `get_issue`, `list_projects`, `list_issues` and `list_milestones`. It acts as the owner. Projects can only be canceled through this connector, not archived or deleted. Without it, project requests stop with `needs-human`.
 
@@ -87,9 +87,19 @@ Enable `ideas.enabled` for the idea sweep. On `spec-ready` choose `approve-split
 
 ## 5. Bots
 
-Create nine Orca bots with the OpenCode harness: Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage and Complex Escalation. Copy each rendered `SOUL.md` into its bot folder, and set each bot's model in the Orca UI to the exact id in your policy. See `docs/GUIDE.md`, "Bot setup", for the pitfalls found in practice. Put the Factory Lead's bot id into the Architect SOUL.md where it says `<factory-lead-bot-id>` (or set `FACTORY_LEAD_BOT_ID` before running the installer).
+Create ten Orca bots with the OpenCode harness: Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation and Installer. Copy each rendered `SOUL.md` into its bot folder, and set each bot's model in the Orca UI to the exact id in your policy. See `docs/GUIDE.md`, "Bot setup", for the pitfalls found in practice. Put the Factory Lead's bot id into the Architect SOUL.md where it says `<factory-lead-bot-id>` (or set `FACTORY_LEAD_BOT_ID` before running the installer).
 
 The default is that bots never merge, which needs nothing from you. If your global agent instructions also say agents must never merge a pull request, that stays true. Only add a narrow carve-out (see `docs/GUIDE.md`, "Merge mode choices") if you decide to let the factory merge.
+
+### Installer bot and install approval
+
+The Installer is a maintenance bot, not a pipeline stage. Create its Orca bot from `bots-rendered/installer/SOUL.md` like the others and give it a model in the Orca UI. It installs one merged fix at a time into the live factory from the template checkout at that merged commit with:
+
+```bash
+bin/install-fix.sh <PR or commit>
+```
+
+Each install needs the owner's approval on its Linear ticket: the owner adds the label `install-approved` and removes `install-approval-required` if it is present. The Installer only reads those labels and never adds `install-approved` itself. The command refuses while any implementation or idea claim is active or while the merge-queue or e2e lock is held. It backs up every changed live and snapshot file plus `snapshot/manifest.json` into `backups/install-<UTC-stamp>/`, applies only the installer-owned files of that fix through the `setup/init.sh upgrade` path, runs the template tests, dry-runs the sweeps and prechecks, and restores the backup on any failure. It prints the backup path and a one-line rollback command either way. It never touches `intake-policy.json`, `state/`, `logs/` or your `~/.orca/bots/` folders. See `docs/PLAYBOOK.md`, "Installer role", for the full checklist.
 
 ## 6. Automations
 

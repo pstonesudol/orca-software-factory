@@ -194,6 +194,23 @@ blueprint:
         file: stages/finish.md
       to: end
 
+    # ---- Maintenance lane (not reachable from the ticket pipeline) ------
+    install-fix:
+      displayName: Install merged fix
+      description: Install one owner-approved merged fix into the live factory. A maintenance role, not a ticket-pipeline stage.
+      worker: installer
+      inputs: One merged PR or commit from the template repository and the template checkout at that merged commit.
+      outputs: Backups under backups/install-<stamp>/, only the chosen fix applied through setup/init.sh upgrade, template tests and dry-run sweeps passed, or the backup restored.
+      prompt:
+        file: stages/install-fix.md
+      gates:
+        install_approval:
+          prompt: >-
+            The owner approves each install on the per-install Linear ticket by adding install-approved and removing install-approval-required.
+          outputs: >-
+            Approved only by the owner adding install-approved and removing install-approval-required. The installer never adds install-approved. The stage is not reachable from the ticket pipeline.
+      to: end
+
     # ---- Idea lane (entered directly by the idea sweep automation) -------
     idea-claim:
       displayName: Idea claim
@@ -294,6 +311,23 @@ x-governance:
       - enable auto-merge
       - bypass branch protection
       - push to main
+  install:
+    command: bin/install-fix.sh <PR or commit>
+    role: installer
+    approval:
+      approvedLabel: install-approved
+      blockingLabel: install-approval-required
+      ownerOnly: true
+    safety:
+      - refuse while any implementation or idea claim is active
+      - refuse while the merge-queue, e2e or a PR merge lock is held
+      - back up every changed file and snapshot/manifest.json under backups/install-<UTC-stamp>/
+      - apply only installer-owned files through setup/init.sh upgrade
+      - run the template tests and dry-run the sweeps and prechecks
+      - roll back on any failure and print the same one-line rollback command
+    never:
+      - add install-approved
+      - touch intake-policy.json, state/, logs/ or the owner's ~/.orca/bots folders
   limits:
     maxConcurrentImplementations: 5
     maxRemediationAttempts: 3

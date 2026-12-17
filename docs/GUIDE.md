@@ -33,10 +33,10 @@ Install it at `~/.orca/software-factory/`:
 Start with the master switch off. Nothing below acts on real tickets until step 9.
 
 1. Orca installed and signed in, with the OpenCode harness working (`opencode models` lists your ids) and `gh` signed in as the repository owner with push and PR rights.
-2. Linear connected (`orca linear` works) and the Linear labels created in the team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`. GitHub labels `awaiting-merge-approval` and `merge-approved` are created on first use. See [Labels](../README.md#labels) in the README for what each label means and who adds it.
+2. Linear connected (`orca linear` works) and the Linear labels created in the team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. GitHub labels `awaiting-merge-approval` and `merge-approved` are created on first use. See [Labels](../README.md#labels) in the README for what each label means and who adds it.
 3. The repository checkout added to Orca, dependencies installed once, and its CI check names noted (set `checksRe` and `requiredCheckCount` in its repository block).
 4. Copy `policy/intake-policy.example.json` to `~/.orca/software-factory/intake-policy.json`, fill the placeholders, keep `"enabled": false`, `merge.allowBotMerge` false and `merge.mode` onApproval for now. Copy `bin/`, `shim/`, `prechecks/` and `PLAYBOOK.md` into `~/.orca/software-factory/`, make the scripts executable.
-5. Create the nine bots (see Bot setup below), copy each `bots/<name>/SOUL.md` into its bot folder and fill the placeholders.
+5. Create the ten bots (see Bot setup below), copy each `bots/<name>/SOUL.md` into its bot folder and fill the placeholders.
 6. Set each bot's model in the Orca UI to the exact id in the table below.
 7. Create the automations from `prompts/` (see `prompts/create-automations.sh`).
 8. Create a throwaway ticket whose title starts with `[FACTORY E2E TEST]`, unassigned, with `agent-ready`. List the prefix in `linear.excludedTitlePrefixes` so intake never claims it. Dry run every script with `--dry` (`watchdog.sh`, `recover.sh`, `approvals.sh`), run the prechecks and read their exit codes.
@@ -57,6 +57,7 @@ Bots are created in Orca (one per role, harness `opencode`). A bot's model is a 
 | Code Reviewer | `<provider>/<model-id>` | independent from the Developer: use a different model family. It may report itself without the provider prefix; the script treats that as the same model |
 | Lightweight Triage | `<provider>/<model-id>` | cheap and fast |
 | Complex Escalation | `<provider>/<model-id>` | used sparingly; see the Escalation permission below |
+| Installer | `<provider>/<model-id>` | maintenance role for the live factory; see "Installer role" below |
 
 Pitfalls found in practice:
 
@@ -72,6 +73,12 @@ Templates for every bot SOUL.md are in `bots/`. Fill `<Project Name>`, `<TEAM>` 
 ## Escalation bot permission
 
 The Complex Escalation bot has one narrow permission, in its own `SOUL.md` (`~/.orca/bots/complex-escalation/SOUL.md`, template in `bots/complex-escalation/SOUL.md`, section "Factory handoffs"). When a handoff comes from Factory Lead for a factory PR (branch `factory/<TICKET>` in the repository, with an active claim) it may fix, commit and push to that branch without asking again. It never merges, never pushes to main, never touches a PR or branch outside an active claim, never changes policy or branch protection, and hands off with `RESULT: NEEDS HUMAN` when the fix is unclear or beyond the ticket. Every other rule in the file stays. Remove the section to take the permission away.
+
+## Installer role
+
+The Installer bot is a maintenance role, not a pipeline stage. It carries one merged fix from this template repository into the live factory at `~/.orca/software-factory` with `bin/install-fix.sh <PR or commit>`, run from the template checkout at the merged commit. Copy `bots-rendered/installer/SOUL.md` into its `~/.orca/bots/` folder like the other bots.
+
+The owner approves each install on its Linear ticket by adding the label `install-approved`; the label `install-approval-required` blocks the install until the owner removes it. The Installer only reads Linear labels and never adds `install-approved` itself. The command refuses while any implementation or idea claim is active or while the merge-queue or e2e lock is held, backs up every changed file and the prior manifest under `backups/install-<UTC-stamp>/`, applies only the installer-owned files of that fix through `setup/init.sh upgrade`, runs the template tests, dry-runs the sweeps and prechecks, and restores the backup on any failure. It prints the backup path and a one-line rollback command on success and failure. It never touches `intake-policy.json`, `state/`, `logs/` or the owner's bot folders. See `PLAYBOOK.md`, "Installer role", for the full checklist.
 
 ## Merge mode choices
 
