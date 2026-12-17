@@ -248,13 +248,54 @@ cat > "$T/stub/orca" <<'EOS'
 echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
   "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Test","state":{"name":"Done"},"labels":[],"description":"Test ticket"},"comments":[]}}';;
+  "worktree create")
+    shift 2; _repo=""; _name=""; _branch=""
+    while [ $# -gt 0 ]; do case "$1" in --repo) _repo=${2#name:};; --name) _name=$2;; --branch) _branch=$2;; esac; shift; done
+    if [ "${STUB_WORKTREE_NO_PATH:-0}" = 1 ]; then exit 0; fi
+    _p="$HOME/orca/workspaces/$_repo/$_name"; mkdir -p "$_p"
+    if [ "${STUB_WORKTREE_SLOW:-0}" = 1 ]; then
+      if [ -n "${STUB_REPO_DIR:-}" ] && [ -n "$_branch" ]; then
+        git -C "$STUB_REPO_DIR" branch "$_branch" >/dev/null 2>&1 || true
+      fi
+      if [ -n "${STUB_SLOW_MARK:-}" ]; then
+        printf '%s\n%s\n' "$_p" "$_branch" > "$STUB_SLOW_MARK"
+      fi
+      /bin/sleep 2
+    fi
+    if [ "${STUB_WORKTREE_PARTIAL_FAIL:-0}" = 1 ]; then
+      if [ -n "${STUB_REPO_DIR:-}" ] && [ -n "$_branch" ]; then
+        git -C "$STUB_REPO_DIR" branch "$_branch" >/dev/null 2>&1
+        if [ -n "${STUB_PARTIAL_MARK:-}" ] && git -C "$STUB_REPO_DIR" show-ref --verify --quiet "refs/heads/$_branch"; then
+          printf '%s\n%s\n' "$_p" "$_branch" > "$STUB_PARTIAL_MARK"
+        fi
+      fi
+      exit 1
+    fi
+    printf '{"ok":true,"result":{"path":"%s"}}\n' "$_p";;
+  "worktree set") :;;
+  "worktree rm")
+    shift 2; _p=""; _del=0
+    while [ $# -gt 0 ]; do case "$1" in --worktree) _p=${2#path:};; --delete-branch) _del=1;; esac; shift; done
+    rm -rf "$_p"
+    if [ "$_del" = 1 ] && [ -n "$_p" ] && [ -n "${STUB_REPO_DIR:-}" ]; then
+      git -C "$STUB_REPO_DIR" branch -D "$(basename "$_p")" >/dev/null 2>&1 || true
+    fi;;
   "orchestration worker-start") echo '{"result":{"dispatchId":"stub-dispatch-1"}}';;
-  "orchestration worker-read") echo '{"result":{"transcript":{"messages":[{"role":"assistant","blocks":[{"type":"text","text":"SCORE_JSON: {\"label\":\"good\",\"evidence\":\"diff --git a b shows a small change.\"}\nReasoning line."}]}]}}}';;
-  "orchestration worker-show") echo '{"result":{"state":"succeeded"}}';;
+  "orchestration worker-read")
+    if [ "${STUB_JUDGE_BLOCK:-0}" = 1 ]; then echo '{"result":{"transcript":{"messages":[]}}}'
+    elif [ "${STUB_BAD_JUDGE:-0}" = 1 ]; then echo '{"result":{"transcript":{"messages":[{"role":"assistant","blocks":[{"type":"text","text":"No score line here."}]}]}}}'
+    else echo '{"result":{"transcript":{"messages":[{"role":"assistant","blocks":[{"type":"text","text":"SCORE_JSON: {\"label\":\"good\",\"evidence\":\"diff --git a b shows a small change.\"}\nReasoning line."}]}]}}}'; fi;;
+  "orchestration worker-show")
+    if [ "${STUB_JUDGE_BLOCK:-0}" = 1 ]; then echo '{"result":{"state":"running"}}'; else echo '{"result":{"state":"succeeded"}}'; fi;;
 esac
 exit 0
 EOS
-chmod +x "$T/stub/"*; printf '#!/bin/bash\nexit 0\n' > "$T/stub/sleep"; chmod +x "$T/stub/sleep"; export STUB_LOG="$T/calls" STUB_HEAD_FILE="$T/head"
+cat > "$T/stub/sleep" <<'EOS'
+#!/bin/bash
+if [ "${STUB_JUDGE_BLOCK:-0}" = 1 ]; then /bin/sleep 0.05; fi
+exit 0
+EOS
+chmod +x "$T/stub/"*; export STUB_LOG="$T/calls" STUB_HEAD_FILE="$T/head"
 git init -q -b main "$T/co"
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=w CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
 jq '.enabled=true' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
@@ -301,13 +342,17 @@ echo "--- real scoring: repository name, duplicate skip and lock"
 jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{alpha:"vendor/beta-2"}} |
     .models["spec-validator"]=["vendor/beta-2"]' "$SF/intake-policy.json" > "$T/scoring"
 rm -f "$SF/logs/scores.jsonl"
-real_score() { FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only scope-adherence --builder-model vendor/alpha-1; }
+real_score() { : > "$STUB_LOG"; FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only scope-adherence --builder-model vendor/alpha-1; }
 real_score > "$T/score-out" 2>&1; rc=$?
 ok "real scoring appends one score line naming the repository" "[ $rc = 0 ] && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 1 ] && jq -e '.repo==\"acme/test-app\" and .pr==5' '$SF/logs/scores.jsonl' >/dev/null"
 ok "the lock is released after a successful run" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
+jwpath=$(sed -n 's/^orca orchestration worker-start --worktree path:\([^ ]*\) .*/\1/p' "$STUB_LOG" | head -1)
+ok "the judge runs in a throwaway worktree, never the main checkout" "[ -n '$jwpath' ] && [ '$jwpath' != '$T/co' ] && printf '%s' '$jwpath' | grep -q '/orca/workspaces/test-app/score-test-app-5-' && grep -q '^orca orchestration worker-start --worktree path:$jwpath ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-start --worktree path:$T/co ' '$STUB_LOG'"
+ok "the throwaway worktree is cleared of bot lineage with --no-parent" "grep -qx 'orca worktree set --worktree path:$jwpath --no-parent' '$STUB_LOG'"
+ok "the throwaway worktree is removed after a successful run" "[ ! -e '$jwpath' ] && grep -q '^orca worktree rm --worktree path:$jwpath --force --delete-branch' '$STUB_LOG'"
 real_score > "$T/score-out" 2>&1; rc=$?
 ok "a second run after one completes skips without a duplicate score" "[ $rc = 0 ] && grep -q 'already scored' '$T/score-out' && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 1 ]"
-real_score_tm() { FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only test-and-migration-quality --builder-model vendor/alpha-1; }
+real_score_tm() { : > "$STUB_LOG"; FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only test-and-migration-quality --builder-model vendor/alpha-1; }
 real_score_tm > "$T/score-out" 2>&1; rc=$?
 ok "a missing rubric is still scored when another rubric is already on file" "[ $rc = 0 ] && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 2 ] && jq -es 'map(.scorer)|sort==[\"scope-adherence\",\"test-and-migration-quality\"]' '$SF/logs/scores.jsonl' >/dev/null"
 real_score_tm > "$T/score-out" 2>&1; rc=$?
@@ -317,12 +362,60 @@ printf '%s\n' '{"ts":"2026-01-01T00:00:00Z","repo":"acme/test-app","pr":5,"ticke
 real_score > "$T/score-out" 2>&1; rc=$?
 ok "an invalid rubric line is not a completed score and the rubric is retried" "[ $rc = 0 ] && ! grep -q 'already scored' '$T/score-out' && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 2 ] && [ \"\$(jq -rs '[.[]|select(.scorer==\"scope-adherence\" and .label!=\"invalid\")]|length' '$SF/logs/scores.jsonl' | tr -d ' ')\" = 1 ]"
 rm -f "$SF/logs/scores.jsonl"
+STUB_BAD_JUDGE=1 real_score > "$T/score-out" 2>&1; rc=$?
+jwpath=$(sed -n 's/^orca orchestration worker-start --worktree path:\([^ ]*\) .*/\1/p' "$STUB_LOG" | head -1)
+ok "a judge with no valid SCORE_JSON logs invalid and still removes the throwaway worktree" "[ $rc = 0 ] && grep -q 'judge output missing a valid SCORE_JSON line' '$T/score-out' && jq -e '.label==\"invalid\"' '$SF/logs/scores.jsonl' >/dev/null && [ -n '$jwpath' ] && [ ! -e '$jwpath' ]"
+rm -f "$SF/logs/scores.jsonl"
 mkdir -p "$SF/state/locks/score-test-app-5"
 echo "{\"owner\":\"other\",\"since\":\"$(date -u +%FT%TZ)\"}" > "$SF/state/locks/score-test-app-5/owner.json"
 real_score > "$T/score-out" 2>&1; rc=$?
 ok "a pre-created lock makes a concurrent run skip without writing" "[ $rc = 0 ] && grep -q 'holds the lock' '$T/score-out' && [ ! -s '$SF/logs/scores.jsonl' ]"
 ok "a skipped run leaves the other scorer's lock in place" "[ -d '$SF/state/locks/score-test-app-5' ]"
 rm -rf "$SF/state/locks/score-test-app-5"
+
+echo "--- fail safe: no judge runs in the main checkout when the throwaway worktree cannot be created"
+rm -f "$SF/logs/scores.jsonl"; : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"
+STUB_WORKTREE_NO_PATH=1 FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only scope-adherence --builder-model vendor/alpha-1 > "$T/score-out" 2>&1; rc=$?
+ok "worktree create with no path logs a failure and starts no judge in the main checkout" "[ $rc = 0 ] && grep -q 'judge worktree create failed for scope-adherence' '$T/score-out' && grep -q 'FAILED: judge worktree create failed for scope-adherence' '$SF/logs/factory.jsonl' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q -- '--worktree path:$T/co' '$STUB_LOG' && [ ! -s '$SF/logs/scores.jsonl' ]"
+ok "the lock is released after a failed worktree create" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
+
+echo "--- half-created worktree: create makes the directory and branch, then fails"
+rm -f "$SF/logs/scores.jsonl"; : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; rm -f "$T/partial"
+rm -rf "$T/jw-repo"; git init -q -b main "$T/jw-repo"; git -C "$T/jw-repo" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init
+STUB_WORKTREE_PARTIAL_FAIL=1 STUB_REPO_DIR="$T/jw-repo" STUB_PARTIAL_MARK="$T/partial" FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only scope-adherence --builder-model vendor/alpha-1 > "$T/score-out" 2>&1; rc=$?
+hp=$(sed -n '1p' "$T/partial"); hb=$(sed -n '2p' "$T/partial")
+ok "worktree create made the directory and branch before failing" "[ -s '$T/partial' ] && [ -n '$hp' ] && [ -n '$hb' ]"
+ok "the half-created worktree directory is removed after create fails" "[ -n '$hp' ] && [ ! -e '$hp' ] && grep -q '^orca worktree rm --worktree path:$hp --force --delete-branch' '$STUB_LOG'"
+ok "the half-created branch is removed after create fails" "[ -n '$hb' ] && ! git -C '$T/jw-repo' show-ref --verify --quiet refs/heads/$hb"
+ok "a failed partial worktree create still logs a failure and starts no judge" "[ $rc = 0 ] && grep -q 'judge worktree create failed for scope-adherence' '$T/score-out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ ! -s '$SF/logs/scores.jsonl' ]"
+
+echo "--- interruption: SIGTERM removes the throwaway worktree"
+rm -f "$SF/logs/scores.jsonl"; : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"
+STUB_JUDGE_BLOCK=1 FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only scope-adherence --builder-model vendor/alpha-1 > "$T/score-out" 2>&1 &
+spid=$!
+i=0; while [ "$i" -lt 100 ] && ! grep -q '^orca orchestration worker-start ' "$STUB_LOG"; do i=$((i+1)); /bin/sleep 0.05; done
+jwpath=$(sed -n 's/^orca orchestration worker-start --worktree path:\([^ ]*\) .*/\1/p' "$STUB_LOG" | head -1)
+kill -TERM "$spid" 2>/dev/null
+wait "$spid"; termrc=$?
+ok "SIGTERM interrupts the scorer and logs STOPPED" "[ $termrc = 143 ] && grep -q 'STOPPED: scorer killed by SIGTERM for PR 5' '$SF/logs/factory.jsonl'"
+ok "the throwaway worktree is removed after SIGTERM" "[ -n '$jwpath' ] && [ ! -e '$jwpath' ] && grep -q '^orca worktree rm --worktree path:$jwpath --force --delete-branch' '$STUB_LOG'"
+ok "the lock is released after SIGTERM" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
+rm -f "$SF/logs/scores.jsonl"
+
+echo "--- interruption during create: SIGTERM while worktree create is still running"
+rm -f "$SF/logs/scores.jsonl"; : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; rm -f "$T/slow"
+STUB_WORKTREE_SLOW=1 STUB_REPO_DIR="$T/jw-repo" STUB_SLOW_MARK="$T/slow" FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only scope-adherence --builder-model vendor/alpha-1 > "$T/score-out" 2>&1 &
+spid=$!
+i=0; while [ "$i" -lt 100 ] && [ ! -s "$T/slow" ]; do i=$((i+1)); /bin/sleep 0.05; done
+kill -TERM "$spid" 2>/dev/null
+wait "$spid"; termrc=$?
+slowp=$(sed -n '1p' "$T/slow"); slowb=$(sed -n '2p' "$T/slow")
+ok "slow worktree create made the worktree and branch before SIGTERM" "[ -s '$T/slow' ] && [ -n '$slowp' ] && [ -n '$slowb' ]"
+ok "SIGTERM during worktree create interrupts the scorer and logs STOPPED" "[ $termrc = 143 ] && grep -q 'STOPPED: scorer killed by SIGTERM for PR 5' '$SF/logs/factory.jsonl'"
+ok "the worktree being created is removed after SIGTERM during create" "[ -n '$slowp' ] && [ ! -e '$slowp' ] && grep -q '^orca worktree rm --worktree path:$slowp --force --delete-branch' '$STUB_LOG'"
+ok "the branch being created is removed after SIGTERM during create" "[ -n '$slowb' ] && ! git -C '$T/jw-repo' show-ref --verify --quiet refs/heads/$slowb"
+ok "the lock is released after SIGTERM during create" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
+rm -f "$SF/logs/scores.jsonl"
 
 echo "--- item 1 (round 9): a transient CI-check-read failure (a real gh outage, not a GitLab pipeline-with-no-jobs) must not stop the sweep at once"
 echo "    on main, an unreadable check only waits for the next round; GitHub never took the round-8 'stop at once' path, and still must not"
