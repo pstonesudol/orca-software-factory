@@ -28,7 +28,7 @@ ok "policy valid JSON, enabled false, onApproval, no bot merge" "[ \"\$(jq -r '[
 ok "project, repo, team and checkout filled in the policy" "jq -e '.repositories[\"Test App\"].github==\"acme/test-app\" and .linear.teams==[\"ENG\"]' '$SFT/intake-policy.json' >/dev/null"
 ok "installed scripts pass bash -n and are executable" "[ -x '$SFT/bin/merge.sh' ] && for f in '$SFT'/bin/*.sh '$SFT'/precheck-*.sh; do bash -n \"\$f\" || exit 1; done"
 ok "no template placeholder left anywhere that is scanned" "! grep -rqE '<(Project Name|TEAM|repo|github-owner|path-to-checkout|linear-workspace|CHECKS_RE|project-slug)>' '$SFT/bin' '$SFT'/precheck-*.sh '$SFT/prompts' '$SFT/scorers' '$SFT/bots-rendered'"
-ok "nine bot templates rendered and ~/.orca/bots untouched" "[ \$(ls '$SFT/bots-rendered' | wc -l | tr -d ' ') = 9 ] && [ ! -e '$HOME/.orca/bots' ]"
+ok "ten bot templates rendered and ~/.orca/bots untouched" "[ \$(ls '$SFT/bots-rendered' | wc -l | tr -d ' ') = 10 ] && [ ! -e '$HOME/.orca/bots' ]"
 
 echo "--- snapshot"
 ok "snapshot manifest exists and is valid JSON" "[ -f '$SFT/snapshot/manifest.json' ] && jq -e . '$SFT/snapshot/manifest.json' >/dev/null"
