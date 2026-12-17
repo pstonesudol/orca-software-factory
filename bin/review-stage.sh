@@ -3,6 +3,8 @@
 #
 #   start  KEY PR                 bot route: message the Code Reviewer bot with the PR number, head sha, plan path and checklist.
 #                                 Records reviewRoute, botMsgId, botChatId, botSentAt, botHead on the claim and logs it.
+#                                 Exit 0 request sent, 5 busy (another path holds the per-ticket claim lock; no request is sent,
+#                                   retry start on the next sweep).
 #   finish KEY PR REPLY QA [QAMODEL]
 #                                 bot route: REPLY is the bot's reply text, QA the QA evidence file. Checks the reply is for the current head,
 #                                 has a verdict and reports a model from policy models.code-reviewer, then posts the PR comment through
@@ -24,7 +26,7 @@ case $CMD in
   "$SF/bin/claimctl.sh" lock "$K"; rc=$?
   if [ $rc -ne 0 ]; then
     [ $rc -eq 1 ] || exit $rc
-    echo "claim busy: $K"; log "$K" review "claim busy"; exit 0
+    echo "claim busy: $K"; log "$K" review "claim busy"; exit 5
   fi
   trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
   HEAD=$(retry cr_view "$REPO_GH" "$PR" headSha | jq -r .headSha)

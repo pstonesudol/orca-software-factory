@@ -228,4 +228,15 @@ ok "busy claim lock: posts no review comment" "! grep -q '^gh pr comment ' '$STU
 ok "busy claim lock: records no botReplyAt" "[ -z \"\$(field ENG-10 botReplyAt)\" ]"
 "$SFT/bin/claimctl.sh" unlock ENG-10
 
+# 11. A busy claim lock makes start exit 5 (retry on the next sweep), not 0 (sent), and sends no request.
+fresh_claim ENG-11
+"$SFT/bin/claimctl.sh" lock ENG-11 || exit 1
+: > "$STUB_LOG"
+"$SFT/bin/review-stage.sh" start ENG-11 12 > "$T/log/r11" 2>&1; rc=$?
+ok "busy claim lock: start exits 5, not 0" "[ $rc = 5 ]"
+ok "busy claim lock: start reports claim busy" "grep -q 'claim busy' '$T/log/r11'"
+ok "busy claim lock: start sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
+ok "busy claim lock: start records no bot route" "[ -z \"\$(field ENG-11 reviewRoute)\" ]"
+"$SFT/bin/claimctl.sh" unlock ENG-11
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
