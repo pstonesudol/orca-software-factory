@@ -177,7 +177,9 @@ ok "doctor shows the global fallback for Second App (triage off, spec on)" "[ \"
 ok "doctor shows an empty project override for Third App (both on)" "[ \"\$(stage_line 'Third App')\" = '      stages: triage on, spec on' ]"
 for p in 'Test App' 'Second App' 'Third App'; do
   line=$(stage_line "$p")
+  # shellcheck disable=SC2034
   tri=$(printf '%s\n' "$line" | sed -nE 's/^ *stages: triage (on|off), spec (on|off)$/\1/p')
+  # shellcheck disable=SC2034
   spc=$(printf '%s\n' "$line" | sed -nE 's/^ *stages: triage (on|off), spec (on|off)$/\2/p')
   fl=$(SFT="$SFT" FACTORY_PROJECT="$p" bash -c '. "$SFT/bin/lib.sh"; skip_list')
   exp_tri=on; printf '%s\n' "$fl" | grep -qx triage && exp_tri=off
@@ -207,4 +209,31 @@ for l in $POL_LABELS; do
 done
 [ -z "$MISSING" ] || echo "  missing from the README Labels tables:$MISSING"
 ok "every label in the example policy is a row in the README Labels tables" "[ -z '$MISSING' ]"
+
+echo "--- DEV-255: validate-policy.sh and doctor.sh show merge.reviewWait"
+# Earlier GitLab tests removed the GitLab repository block; drop its project name too so the base policy validates cleanly.
+jq 'del(.repositories["GL App"]) | .linear.projects |= map(select(. != "GL App"))' "$P" > "$T/pol" && mv "$T/pol" "$P"
+jq '.merge.reviewWait={checks:["Claude review"],bots:["chatgpt-codex-connector[bot]"],maxMinutes:20}' "$P" > "$T/rw.json"
+"$V" "$T/rw.json" >"$T/log/rwv" 2>&1; rc=$?
+ok "a valid global reviewWait validates" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/rwv'"
+jq '.repositories["Second App"].reviewWait={checks:["Claude review"],bots:["chatgpt-codex-connector[bot]"],maxMinutes:5}' "$T/rw.json" > "$T/rw-repo.json"
+"$V" "$T/rw-repo.json" >"$T/log/rwv2" 2>&1; rc=$?
+ok "a valid per-repository reviewWait validates" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/rwv2'"
+for bad in '.merge.reviewWait={checks:[],bots:["chatgpt-codex-connector[bot]"],maxMinutes:20}' '.merge.reviewWait={checks:["Claude review"],bots:["chatgpt-codex-connector[bot]"],maxMinutes:1.5}' '.merge.reviewWait={checks:["Claude review"],bots:["chatgpt-codex-connector[bot]"],maxMinutes:0}' '.merge.reviewWait={checks:["Claude review"],bots:[],maxMinutes:20}' '.repositories["Second App"].reviewWait={checks:[],bots:["chatgpt-codex-connector[bot]"],maxMinutes:20}'; do
+  jq "$bad" "$P" > "$T/rw-bad.json"
+  "$V" "$T/rw-bad.json" >"$T/log/rwbad" 2>&1; rc=$?
+  ok "malformed reviewWait FAILs: $bad" "[ $rc = 1 ] && grep -q '^FAIL  .*reviewWait' '$T/log/rwbad'"
+done
+cp "$P" "$T/policy.before-reviewwait"
+jq '.merge.reviewWait={checks:["Claude review"],bots:["chatgpt-codex-connector[bot]"],maxMinutes:20}' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows the effective global reviewWait for every project" "[ $rc = 0 ] && [ \$(grep -c '^      reviewWait: checks \\[Claude review\\], bots \\[chatgpt-codex-connector\\[bot\\]\\], maxMinutes 20\$' '$T/log/doc.out') -ge 1 ]"
+jq '.repositories["Second App"].reviewWait={checks:["Claude review"],bots:["other[bot]"],maxMinutes:5}' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows a per-repository reviewWait override" "[ $rc = 0 ] && grep -q '^      reviewWait: checks \\[Claude review\\], bots \\[other\\[bot\\]\\], maxMinutes 5\$' '$T/log/doc.out'"
+jq 'del(.merge.reviewWait, .repositories[].reviewWait)' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows reviewWait as not set when none is configured" "[ $rc = 0 ] && grep -q '^      reviewWait: not set\$' '$T/log/doc.out'"
+cp "$T/policy.before-reviewwait" "$P"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

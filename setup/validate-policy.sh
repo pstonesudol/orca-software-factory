@@ -69,6 +69,7 @@ while IFS= read -r project; do
   chk FAIL "$project: optional mergeMode is auto or onApproval" "$prefix"'(has("mergeMode")|not) or .mergeMode=="auto" or .mergeMode=="onApproval"'
   chk FAIL "$project: optional testCommands is a list of strings" "$prefix"'(has("testCommands")|not) or (.testCommands|type=="array" and all(.[]; type=="string" and length>0))'
   chk FAIL "$project: optional prTitleRule is a string" "$prefix"'(has("prTitleRule")|not) or (.prTitleRule|type=="string" and length>0)'
+  chk FAIL "$project: optional reviewWait has checks, bots and a positive integer maxMinutes" "$prefix"'((has("reviewWait")|not) or ((.reviewWait|type=="object") and (.reviewWait.checks|'"$STRS"') and (.reviewWait.bots|'"$STRS"') and (.reviewWait.maxMinutes|(type=="number" and .>=1 and .==floor))))'
   chk FAIL "$project: stages.skip is a list of only triage and spec" "$prefix"'(((.stages // {})|has("skip")|not) or (.stages.skip|'"$SKIP_OK"'))'
   chk FAIL "$project: stages.skip names no protected stage" "$prefix"'(((.stages // {})|has("skip")|not) or (.stages.skip|all(.[]; (.=="architect" or .=="dev" or .=="qa" or .=="review" or .=="fix")|not)))'
 done < <(jq -c '.repositories|keys_unsorted[]' "$P" 2>/dev/null)
@@ -78,6 +79,8 @@ chk FAIL "merge.mode is auto or onApproval" '.merge.mode|(.=="auto" or .=="onApp
 chk FAIL "merge.allowBotMerge is true or false" '.merge.allowBotMerge|type=="boolean"'
 chk FAIL "merge.method is squash (the only supported method)" '.merge.method=="squash"'
 chk FAIL "merge.requiredCheckCount is a whole number of at least 1" '.merge.requiredCheckCount|(type=="number" and .>=1 and .==floor)'
+chk FAIL "optional merge.reviewWait, if present, has checks, bots and a positive integer maxMinutes" '
+  (((.merge // {})|has("reviewWait")|not) or ((.merge.reviewWait|type=="object") and (.merge.reviewWait.checks|'"$STRS"') and (.merge.reviewWait.bots|'"$STRS"') and (.merge.reviewWait.maxMinutes|(type=="number" and .>=1 and .==floor))))'
 chk FAIL "merge.requires is a non-empty list" '.merge.requires|(type=="array" and length>0)'
 chk WARN "safe default: bots do not merge (merge.allowBotMerge false)" '.merge.allowBotMerge==false'
 chk WARN "safe default: merge.mode is onApproval" '.merge.mode=="onApproval"'
