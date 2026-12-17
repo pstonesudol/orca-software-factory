@@ -243,7 +243,9 @@ case "$*" in
   "api repos/"*"/pulls/"*"/reviews"*)
     [ "$STUB_REVIEWS_FAIL" = 1 ] && { echo "stub reviews failure" >&2; exit 1; }
     RJ="$STUB_REVIEWS_JSON"; [ -n "$RJ" ] || RJ='[]'
-    printf '%s' "$RJ" | jq -c '[.[] | {login: (.login // .user.login), state, at: (.submitted_at // "")}] | sort_by(.at) | group_by(.login) | map(last | {login,state})'
+    # Model gh --paginate --jq: the forge's per-review filter emits one object per submitted review, and forge.sh
+    # aggregates the combined stream itself.
+    printf '%s' "$RJ" | jq -c '.[] | {login: (.login // .user.login), state, at: (.submitted_at // "")}'
     exit 0;;
   "pr edit"*|"pr comment"*|"label create"*|"api"*) exit 0;;
 esac

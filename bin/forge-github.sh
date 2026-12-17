@@ -105,9 +105,14 @@ forge_github_unresolved_threads() { # REPO NUM -> integer
 }
 
 forge_github_latest_reviews() { # REPO NUM -> [{login,state}], the latest submitted review per reviewer, oldest reviewer first
-  gh api "repos/$1/pulls/$2/reviews" --paginate --jq \
-    '[.[] | select(.submitted_at != null) | {login: .user.login, state: .state, at: .submitted_at}]
-     | sort_by(.at) | group_by(.login) | map(last | {login, state})'
+  local out rc
+  # Stream one object per submitted review so --paginate emits every page's reviews, then slurp and reduce once with
+  # jq -s below: a group_by/last inside the --jq filter would only run per page, letting an older CHANGES_REQUESTED
+  # on an earlier page survive a later APPROVED on another page.
+  out=$(gh api "repos/$1/pulls/$2/reviews" --paginate --jq '.[] | select(.submitted_at != null) | {login: .user.login, state: .state, at: .submitted_at}')
+  rc=$?
+  [ $rc -eq 0 ] || return $rc
+  printf '%s\n' "$out" | jq -s 'sort_by(.at) | group_by(.login) | map(last | {login, state})'
 }
 
 forge_github_label_list() { gh label list -R "$1" --limit 200 --json name --jq '.[].name'; }

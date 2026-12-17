@@ -232,7 +232,7 @@ Review carried over to head \`${head:0:12}\`: the PR's own change has the same p
 api_error() { echo "api error, will retry on next sweep: $1"; log "$K" merge "api error, will retry on next sweep: $1"; exit 6; }
 # Conditions that do not depend on the branch being up to date (merge.requires, minus CI and merge state).
 verify_common() { # [ready]: "ready" skips only the allowBotMerge check, for the first pass that parks the PR as green and reviewed
-  local un="" base
+  local un="" base revs me blocked
   gh_try cr_view "$R" "$PR" baseBranch || api_error "could not read PR base"
   base=$(jq -r .baseBranch < "$GH_TRY_FILE")
   [ "$base" = "$BASE_BRANCH" ] || fail "PR base is not $BASE_BRANCH"

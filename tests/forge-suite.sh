@@ -46,6 +46,15 @@ case "$*" in
     exit 0;;
   "api repos/acme/repo/pulls/5/reviews "*)
     [ "$STUB_REVIEWS_FAIL" = 1 ] && { echo "stub reviews failure" >&2; exit 1; }
+    if [ -n "$STUB_REVIEWS_PAGES_JSON" ]; then
+      # Model gh --paginate --jq: the filter runs once per page and the outputs are concatenated.
+      if [ -n "$JQEXPR" ]; then
+        printf '%s' "$STUB_REVIEWS_PAGES_JSON" | jq -c '.[]' | while IFS= read -r page; do printf '%s' "$page" | jq -c "$JQEXPR"; done
+      else
+        printf '%s' "$STUB_REVIEWS_PAGES_JSON" | jq -c '.[]'
+      fi
+      exit 0
+    fi
     RJ="$STUB_REVIEWS_JSON"
     [ -n "$RJ" ] || RJ='[{"user":{"login":"alice"},"state":"CHANGES_REQUESTED","submitted_at":"2026-01-01T00:00:00Z"},{"user":{"login":"alice"},"state":"APPROVED","submitted_at":"2026-01-02T00:00:00Z"}]'
     if [ -n "$JQEXPR" ]; then echo "$RJ" | jq -c "$JQEXPR"; else echo "$RJ"; fi
@@ -105,6 +114,8 @@ OUT=$(run 'cr_unresolved_threads acme/repo 5')
 ok "cr_unresolved_threads returns a plain integer" "[ \"\$OUT\" = 2 ]"
 OUT=$(run 'cr_latest_reviews acme/repo 5')
 ok "cr_latest_reviews returns the latest review per reviewer" "echo \"\$OUT\" | jq -e 'length==1 and .[0].login==\"alice\" and .[0].state==\"APPROVED\"' >/dev/null"
+OUT=$(STUB_REVIEWS_PAGES_JSON='[[{"user":{"login":"alice"},"state":"CHANGES_REQUESTED","submitted_at":"2026-01-01T00:00:00Z"}],[{"user":{"login":"alice"},"state":"APPROVED","submitted_at":"2026-01-02T00:00:00Z"}]]' run 'cr_latest_reviews acme/repo 5')
+ok "cr_latest_reviews aggregates the latest review per reviewer across paginated pages" "echo \"\$OUT\" | jq -sc -e 'length==1 and (.[0]|length==1) and .[0][0].login==\"alice\" and .[0][0].state==\"APPROVED\"' >/dev/null"
 rc=0; STUB_REVIEWS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_latest_reviews acme/repo 5" >/dev/null 2>"$T/err" || rc=$?
 ok "a failed reviews call propagates failure, not an empty success" "[ $rc -ne 0 ]"
 OUT=$(FORGE=gitlab bash -c ". '$D/bin/forge.sh'; cr_latest_reviews acme/repo 5" 2>"$T/err"); rc=$?
