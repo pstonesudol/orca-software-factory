@@ -14,7 +14,19 @@ ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1
 cat > "$T/stub/gh" <<'EOS'
 #!/bin/bash
 echo "gh $*" >> "$STUB_LOG"
+JQEXPR=""; prev=""
+for a in "$@"; do [ "$prev" = "--jq" ] && JQEXPR="$a"; prev="$a"; done
 if [ "$1 $2" = "auth status" ]; then exit 0; fi
+if [ "$1" = "api" ]; then
+  if [[ "$2" =~ ^repos/acme/test-app/pulls/([0-9]+)/files\?per_page=100$ ]]; then
+    n="${BASH_REMATCH[1]}"
+    if [ "${STUB_FILES_FAIL:-0}" = 1 ]; then echo "gh: simulated pull request files failure" >&2; exit 1; fi
+    raw=$(printf '%s\n' "${STUB_PRS:-[]}" | jq -c --argjson n "$n" '[.[] | select(.number == $n) | .files[]? | {filename: .path, previous_filename: (.previousPath // null), additions: (.additions // 0), deletions: (.deletions // 0)}]')
+    if [ -n "$JQEXPR" ]; then printf '%s' "$raw" | jq -c "$JQEXPR"; else printf '%s\n' "$raw"; fi
+    exit 0
+  fi
+  echo "unexpected gh $*" >&2; exit 99
+fi
 if [ "$1 $2" = "pr list" ]; then
   if [ "${STUB_LIST_FAIL:-0}" = 1 ]; then echo "gh: simulated pull request list failure" >&2; exit 1; fi
   printf '%s\n' "${STUB_PRS:-[]}"; exit 0
@@ -75,6 +87,18 @@ run STUB_PRS="$PR19"
 ok "overlapping open PR 19 holds the claim and exits 1" "[ $rc = 1 ] && jq -e '.onHold==true and .overlapPr==19 and .overlapFiles==\"bin/merge.sh\"' '$(state_file)' >/dev/null"
 ok "the Linear comment names PR 19 and its URL" "[ \$(jq 'length' '$T/comments.json') = 1 ] && grep -q 'PR 19' '$T/comment_bodies' && grep -q 'https://github.com/acme/test-app/pull/19' '$T/comment_bodies'"
 ok "open pull requests are listed through the forge layer with files and state open" "grep -q 'pr list --repo acme/test-app --json number,state,headRefName,files' '$STUB_LOG' && grep -q -- '--state open --limit 100' '$STUB_LOG'"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'
+run STUB_PRS='[{"number":19,"state":"open","headBranch":"outside/renamed","files":[{"path":"bin/renamed-merge.sh","previousPath":"bin/merge.sh"}]}]'
+ok "a GitHub rename holds when the plan names the old source path" "[ $rc = 1 ] && jq -e '.onHold==true and .overlapPr==19 and .overlapFiles==\"bin/merge.sh\"' '$(state_file)' >/dev/null && grep -q 'PR 19' '$T/comment_bodies'"
+
+defaults; new_claim; reset_comments; write_plan 'bin/renamed-merge.sh'
+run STUB_PRS='[{"number":19,"state":"open","headBranch":"outside/renamed","files":[{"path":"bin/renamed-merge.sh","previousPath":"bin/merge.sh"}]}]'
+ok "a GitHub rename holds when the plan names the new destination path" "[ $rc = 1 ] && jq -e '.onHold==true and .overlapPr==19 and .overlapFiles==\"bin/renamed-merge.sh\"' '$(state_file)' >/dev/null && grep -q 'PR 19' '$T/comment_bodies'"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'
+run STUB_PRS="$PR19" STUB_FILES_FAIL=1
+ok "a failed GitHub pull request file fetch exits 2 instead of passing" "[ $rc = 2 ] && jq -e '(.onHold // false) != true and (.overlapPr // null) == null' '$(state_file)' >/dev/null && [ \$(jq 'length' '$T/comments.json') = 0 ]"
 
 defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'
 "$SF/bin/claimctl.sh" set-field DEV-254 onHold true

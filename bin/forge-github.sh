@@ -40,15 +40,55 @@ _fg_build() {
   FG_GHJSON="$names"; FG_JQOBJ="{$obj}"
 }
 
+# GitHub's GraphQL file list has no previous filename; only the REST pull files endpoint reports previous_filename for
+# renames. Fetch and normalise there so callers that match paths (the overlap gate) see both the source and destination.
+_fg_files() { # REPO NUM
+  local out rc
+  out=$(gh api "repos/$1/pulls/$2/files?per_page=100" --paginate --jq \
+    '.[] | {path: .filename, previousPath: (if (.previous_filename // "") != "" and .previous_filename != .filename then .previous_filename else null end), additions, deletions}')
+  rc=$?
+  [ $rc -eq 0 ] || return $rc
+  printf '%s\n' "$out" | jq -s '.'
+}
+
 forge_github_view() { # REPO NUM FIELDS
   _fg_build "$3"
-  gh pr view "$2" -R "$1" --json "$FG_GHJSON" --jq "$FG_JQOBJ"
+  local out rc files
+  out=$(gh pr view "$2" -R "$1" --json "$FG_GHJSON" --jq "$FG_JQOBJ"); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  case ",$3," in *",files,"*)
+    files=$(_fg_files "$1" "$2") || return $?
+    out=$(printf '%s\n' "$out" | jq -c --argjson f "$files" '.files=$f') || return 1
+    ;;
+  esac
+  printf '%s\n' "$out"
 }
 
 forge_github_list() { # REPO FIELDS [--head B] [--state S] [--limit N]
   local repo=$1 fields=$2; shift 2
-  _fg_build "$fields"
-  gh pr list --repo "$repo" --json "$FG_GHJSON" --jq "[.[] | $FG_JQOBJ]" "$@"
+  local want_number=0 out rc total i n files
+  case ",$fields," in *",files,"*) ;; *)
+    _fg_build "$fields"
+    gh pr list --repo "$repo" --json "$FG_GHJSON" --jq "[.[] | $FG_JQOBJ]" "$@"
+    return;;
+  esac
+  case ",$fields," in *",number,"*) want_number=1;; esac
+  if [ "$want_number" = 1 ]; then _fg_build "$fields"; else _fg_build "${fields},number"; fi
+  out=$(gh pr list --repo "$repo" --json "$FG_GHJSON" --jq "[.[] | $FG_JQOBJ]" "$@"); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  total=$(printf '%s\n' "$out" | jq 'length') || return 1
+  i=0
+  while [ "$i" -lt "$total" ]; do
+    n=$(printf '%s\n' "$out" | jq -r ".[$i].number // empty") || return 1
+    [[ "$n" =~ ^[0-9]+$ ]] || { echo "forge-github: pull request list entry has no number" >&2; return 1; }
+    files=$(_fg_files "$repo" "$n") || return $?
+    out=$(printf '%s\n' "$out" | jq -c --argjson i "$i" --argjson f "$files" '.[$i].files=$f') || return 1
+    i=$((i+1))
+  done
+  if [ "$want_number" = 0 ]; then
+    out=$(printf '%s\n' "$out" | jq -c '[.[] | del(.number)]') || return 1
+  fi
+  printf '%s\n' "$out"
 }
 
 forge_github_checks() { # REPO NUM -> [{name,state: pass|fail|pending|other}]
