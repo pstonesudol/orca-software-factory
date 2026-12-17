@@ -102,9 +102,9 @@ mkdir -p "$CLAIMS" || exit 2
 # every other nonzero exit is retried exactly as before. Test hook: GH_TRY_FAST=1 (bin/merge.sh's own name for this,
 # reused here) skips the sleeps.
 retry() { local n=0 rc; until "$@"; do rc=$?; [ $rc -eq 3 ] && return 3; n=$((n+1)); [ $n -ge 4 ] && return 1; [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 5; done; }
-# Print true or false before each idea comment write, including retries after
+# Print true or false before each issue comment write, including retries after
 # a lost response. An incomplete read must never be treated as a missing comment.
-idea_comment_present() {
+issue_comment_present() {
   local issue found
   issue=$(retry orca linear issue "$1" --comments --json) || return 1
   found=$(jq -r --arg body "$2" '
@@ -114,6 +114,30 @@ idea_comment_present() {
     | ($body|gsub("[\u2013\u2014]";"-")) as $sent
     | any(.comments[]; .body==$sent or .body==($sent+"\n"))' <<< "$issue") || return 1
   case "$found" in true|false) echo "$found";; *) return 1;; esac
+}
+# Backwards-compatible name for the idea lane callers.
+idea_comment_present() { issue_comment_present "$@"; }
+# Print the repo-relative paths listed in FACTORY_PLAN.md under the "## Files to change"
+# heading, one per line inside a fenced code block. An unreadable file returns 1; a
+# missing or empty block prints nothing and returns 0.
+plan_files() { # [PLAN_FILE]
+  local f="${1:-${FACTORY_PLAN_PATH:-FACTORY_PLAN.md}}"
+  [ -f "$f" ] && [ -r "$f" ] || return 1
+  awk '
+    BEGIN { in_section = 0; in_fence = 0 }
+    {
+      line = $0
+      sub(/\r$/, "", line)
+      if (!in_fence && line ~ /^##[ \t]+Files to change[ \t]*$/) { in_section = 1; next }
+      if (!in_fence && in_section && line ~ /^##[ \t]/) { in_section = 0; next }
+      if (!in_section) next
+      if (line ~ /^[ \t]*```/) { in_fence = !in_fence; next }
+      if (in_fence) {
+        gsub(/^[ \t]+|[ \t]+$/, "", line)
+        if (line != "") print line
+      }
+    }
+  ' "$f"
 }
 worktree_of() { ls -d "$HOME"/orca/workspaces/"$REPO_NAME"/"$(echo "$1" | tr A-Z a-z)"-* 2>/dev/null | head -1; }
 

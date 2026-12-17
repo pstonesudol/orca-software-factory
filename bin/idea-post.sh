@@ -12,7 +12,7 @@ PLAN="$TMP/$K-project.json"; PC="$TMP/$K-idea-project-comment.md"
 post_once() {
   local found body
   body=$(cat "$1") || exit 1
-  found=$(idea_comment_present "$K" "$body") || { echo "$K: cannot read complete idea comments; stopping" >&2; exit 1; }
+  found=$(issue_comment_present "$K" "$body") || { echo "$K: cannot read complete idea comments; stopping" >&2; exit 1; }
   [ "$found" != true ] || return 0
   if [ "$use_body" = false ]; then
     use_body=true
