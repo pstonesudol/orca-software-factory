@@ -125,7 +125,7 @@ ok "pr.sh calls glab api ... merge_requests -X POST, never gh" "grep -q 'merge_r
 
 echo "--- review comment: posted as a plain note (POST .../notes), never a discussion"
 : > "$STUB_LOG"
-echo "findings" > "$T/review.md"; echo "qa" > "$T/qa.md"
+echo "findings" > "$T/review.md"; printf 'QA: PASS\ncriteria covered\n' > "$T/qa.md"
 "$SF/bin/review-comment.sh" ENG-9 9 APPROVED "$T/review.md" "$T/qa.md" reviewer-model qa-model > "$T/rc.out" 2>&1
 ok "review-comment.sh posts through POST .../merge_requests/9/notes" "grep -q 'merge_requests/9/notes -X POST' '$STUB_LOG'"
 ok "reviewApproved is recorded on the claim" "[ \"\$(jq -r .reviewApproved '$SF/state/claims/widgets/ENG-9/state.json')\" = true ]"
