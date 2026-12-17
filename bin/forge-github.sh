@@ -112,7 +112,9 @@ forge_github_latest_reviews() { # REPO NUM -> [{login,state}], the latest submit
   out=$(gh api "repos/$1/pulls/$2/reviews" --paginate --jq '.[] | select(.submitted_at != null) | {login: .user.login, state: .state, at: .submitted_at}')
   rc=$?
   [ $rc -eq 0 ] || return $rc
-  printf '%s\n' "$out" | jq -s 'sort_by(.at) | group_by(.login) | map(last | {login, state})'
+  # Only decision states replace an earlier decision; COMMENTED and any other non-decision state does not withdraw a
+  # standing CHANGES_REQUESTED on GitHub, so exclude them before picking each reviewer's latest decision.
+  printf '%s\n' "$out" | jq -s 'map(select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")) | sort_by(.at) | group_by(.login) | map(last | {login, state})'
 }
 
 forge_github_label_list() { gh label list -R "$1" --limit 200 --json name --jq '.[].name'; }

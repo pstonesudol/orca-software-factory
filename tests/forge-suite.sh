@@ -116,6 +116,8 @@ OUT=$(run 'cr_latest_reviews acme/repo 5')
 ok "cr_latest_reviews returns the latest review per reviewer" "echo \"\$OUT\" | jq -e 'length==1 and .[0].login==\"alice\" and .[0].state==\"APPROVED\"' >/dev/null"
 OUT=$(STUB_REVIEWS_PAGES_JSON='[[{"user":{"login":"alice"},"state":"CHANGES_REQUESTED","submitted_at":"2026-01-01T00:00:00Z"}],[{"user":{"login":"alice"},"state":"APPROVED","submitted_at":"2026-01-02T00:00:00Z"}]]' run 'cr_latest_reviews acme/repo 5')
 ok "cr_latest_reviews aggregates the latest review per reviewer across paginated pages" "echo \"\$OUT\" | jq -sc -e 'length==1 and (.[0]|length==1) and .[0][0].login==\"alice\" and .[0][0].state==\"APPROVED\"' >/dev/null"
+OUT=$(STUB_REVIEWS_JSON='[{"user":{"login":"alice"},"state":"CHANGES_REQUESTED","submitted_at":"2026-01-01T00:00:00Z"},{"user":{"login":"alice"},"state":"COMMENTED","submitted_at":"2026-01-02T00:00:00Z"},{"user":{"login":"bob"},"state":"COMMENTED","submitted_at":"2026-01-02T00:00:00Z"}]' run 'cr_latest_reviews acme/repo 5')
+ok "cr_latest_reviews ignores COMMENTED reviews when picking each reviewer's latest decision" "echo \"\$OUT\" | jq -e 'length==1 and .[0].login==\"alice\" and .[0].state==\"CHANGES_REQUESTED\"' >/dev/null"
 rc=0; STUB_REVIEWS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_latest_reviews acme/repo 5" >/dev/null 2>"$T/err" || rc=$?
 ok "a failed reviews call propagates failure, not an empty success" "[ $rc -ne 0 ]"
 OUT=$(FORGE=gitlab bash -c ". '$D/bin/forge.sh'; cr_latest_reviews acme/repo 5" 2>"$T/err"); rc=$?
