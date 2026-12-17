@@ -20,6 +20,7 @@
 set -u
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET="${SF_TARGET:-$HOME/.orca/software-factory}"
+SNAP="$TARGET/snapshot"
 DRY=0; FORCE=0; ADD=0
 usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
@@ -32,7 +33,7 @@ done
 
 # ---- required tools (presence only; nothing is signed in or configured here) ----
 MISSING=0
-for c in jq git gh orca sed; do command -v "$c" >/dev/null 2>&1 || { echo "missing required command: $c" >&2; MISSING=1; }; done
+for c in jq git gh orca sed shasum; do command -v "$c" >/dev/null 2>&1 || { echo "missing required command: $c" >&2; MISSING=1; }; done
 [ $MISSING = 0 ] || exit 1
 # Forge layer (bin/forge.sh): only this call, forge-github.sh, the gh shim and nodash.sh run gh.
 . "$HERE/bin/forge.sh"
@@ -126,11 +127,11 @@ if [ "$ADD" = 1 ]; then
 fi
 if [ $DRY = 1 ]; then   # a dry run changes nothing at all, also when an install already exists
   if [ -f "$TARGET/intake-policy.json" ] && [ $FORCE = 1 ]; then
-    echo "dry run: an install exists. --force would move its files into $TARGET/backups/init-<timestamp>/ and install bin/ shim/ prechecks, PLAYBOOK.md, intake-policy.json (enabled false), prompts/, scorers/ and bots-rendered/. Nothing written."
+    echo "dry run: an install exists. --force would move its files into $TARGET/backups/init-<timestamp>/ and install bin/ shim/ prechecks, PLAYBOOK.md, intake-policy.json (enabled false), prompts/, scorers/ and bots-rendered/. A real install writes snapshot/ with rendered copies and snapshot/manifest.json. Nothing written."
   elif [ -f "$TARGET/intake-policy.json" ]; then
-    echo "dry run: an install already exists, so a real run would refuse without --force. Nothing written."
+    echo "dry run: an install already exists, so a real run would refuse without --force. A real install writes snapshot/ with rendered copies and snapshot/manifest.json. Nothing written."
   else
-    echo "dry run: would install bin/ shim/ prechecks, PLAYBOOK.md, intake-policy.json (enabled false), prompts/, scorers/ and bots-rendered/ into $TARGET. Nothing written."
+    echo "dry run: would install bin/ shim/ prechecks, PLAYBOOK.md, intake-policy.json (enabled false), prompts/, scorers/ and bots-rendered/ into $TARGET. A real install writes snapshot/ with rendered copies and snapshot/manifest.json. Nothing written."
   fi
   exit 0
 fi
@@ -142,6 +143,11 @@ fi
 STAMP=$(date -u +%Y%m%dT%H%M%SZ); BK="$TARGET/backups/init-$STAMP"
 mkdir -p "$TARGET"/{bin,shim,state/claims,state/locks,logs,tmp,prompts,scorers,bots-rendered,backups}
 keep() { [ -e "$1" ] && { mkdir -p "$BK/$(dirname "${1#$TARGET/}")"; mv "$1" "$BK/${1#$TARGET/}"; }; return 0; }
+keep "$SNAP"
+snap() { # REL_PATH - mirror the just-installed file into the snapshot
+  mkdir -p "$SNAP/$(dirname "$1")"
+  cp "$TARGET/$1" "$SNAP/$1" || exit 1
+}
 inst() { # SRC DST_RELATIVE_TO_TARGET [exe]
   keep "$TARGET/$2"; mkdir -p "$(dirname "$TARGET/$2")"
   if [ "${3:-}" = exe ]; then
@@ -149,6 +155,7 @@ inst() { # SRC DST_RELATIVE_TO_TARGET [exe]
   else
     render "$HERE/$1" "$TARGET/$2" || exit 1
   fi
+  snap "$2"
 }
 for f in "$HERE"/bin/*.sh; do inst "bin/$(basename "$f")" "bin/$(basename "$f")" exe; done
 for f in "$HERE"/shim/*; do inst "shim/$(basename "$f")" "shim/$(basename "$f")" exe; done
@@ -163,6 +170,18 @@ for f in "$HERE"/automations/*.txt; do inst "automations/$(basename "$f")" "prom
 inst automations/create-automations.sh prompts/create-automations.sh exe
 for d in "$HERE"/ofs/scorers/*/; do n=$(basename "$d"); inst "ofs/scorers/$n/scorer.md" "scorers/$n/scorer.md"; done
 for d in "$HERE"/bots/*/; do n=$(basename "$d"); inst "bots/$n/SOUL.md" "bots-rendered/$n/SOUL.md"; done
+
+TC=$(git -C "$HERE" rev-parse HEAD 2>/dev/null || echo unknown)
+MF=$(mktemp "${TMPDIR:-/tmp}/sf-manifest.XXXXXX") || exit 1
+( cd "$SNAP" && find . -type f ! -name manifest.json -print0 \
+    | sort -z | while IFS= read -r -d '' f; do
+        printf '%s\t%s\n' "$(shasum -a 256 "$f" | cut -d' ' -f1)" "${f#./}"
+      done ) > "$MF" || { rm -f "$MF"; exit 1; }
+jq -Rn --arg c "$TC" '
+  [inputs | select(length>0) | split("\t") | {key:.[1], value:.[0]}]
+  | {templateCommit:$c, files:(from_entries)}
+' "$MF" > "$SNAP/manifest.json" || { rm -f "$MF"; exit 1; }
+rm -f "$MF"
 
 # ---- checks on what was installed ----
 BAD=0

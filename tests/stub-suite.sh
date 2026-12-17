@@ -15,7 +15,7 @@ snap() { (cd "$HOME" 2>/dev/null && find . -print0 | sort -z | xargs -0 stat -f 
 
 echo "--- install basics"
 base "$D/setup/init.sh" --dry-run </dev/null >"$T/o1" 2>&1; rc=$?
-ok "dry run on a clean machine: exit 0, nothing created" "[ $rc = 0 ] && [ ! -e '$SFT' ]"
+ok "dry run on a clean machine: exit 0, nothing created" "[ $rc = 0 ] && [ ! -e '$SFT' ] && [ ! -e '$SFT/snapshot' ]"
 base env -u CHECKS_RE "$D/setup/init.sh" </dev/null >"$T/o2" 2>&1; rc=$?
 ok "CHECKS_RE is required" "[ $rc = 1 ] && grep -q 'missing value: CHECKS_RE' '$T/o2'"
 base "$D/setup/init.sh" </dev/null >"$T/o3" 2>&1; rc=$?
@@ -25,6 +25,16 @@ ok "project, repo, team and checkout filled in the policy" "jq -e '.repositories
 ok "installed scripts pass bash -n and are executable" "[ -x '$SFT/bin/merge.sh' ] && for f in '$SFT'/bin/*.sh '$SFT'/precheck-*.sh; do bash -n \"\$f\" || exit 1; done"
 ok "no template placeholder left anywhere that is scanned" "! grep -rqE '<(Project Name|TEAM|repo|github-owner|path-to-checkout|linear-workspace|CHECKS_RE|project-slug)>' '$SFT/bin' '$SFT'/precheck-*.sh '$SFT/prompts' '$SFT/scorers' '$SFT/bots-rendered'"
 ok "nine bot templates rendered and ~/.orca/bots untouched" "[ \$(ls '$SFT/bots-rendered' | wc -l | tr -d ' ') = 9 ] && [ ! -e '$HOME/.orca/bots' ]"
+
+echo "--- snapshot"
+ok "snapshot manifest exists and is valid JSON" "[ -f '$SFT/snapshot/manifest.json' ] && jq -e . '$SFT/snapshot/manifest.json' >/dev/null"
+ok "snapshot templateCommit is a 40-char lowercase hex sha" "jq -e '.templateCommit|test(\"^[0-9a-f]{40}\$\")' '$SFT/snapshot/manifest.json' >/dev/null"
+ok "snapshot manifest lists expected files and excludes policy" "jq -e '.files|has(\"bin/merge.sh\") and has(\"PLAYBOOK.md\") and has(\"precheck-health.sh\") and has(\"bots-rendered/architect/SOUL.md\") and has(\"prompts/create-automations.sh\") and (has(\"intake-policy.json\")|not)' '$SFT/snapshot/manifest.json' >/dev/null"
+ok "snapshot manifest checksums match installed files" "for p in \$(jq -r '.files|keys[]' '$SFT/snapshot/manifest.json'); do [ \"\$(shasum -a 256 '$SFT/'\$p | cut -d' ' -f1)\" = \"\$(jq -r --arg p \"\$p\" '.files[\$p]' '$SFT/snapshot/manifest.json')\" ] || exit 1; done"
+ok "snapshot copy is byte-identical to the installed file" "cmp '$SFT/snapshot/bin/merge.sh' '$SFT/bin/merge.sh'"
+installed_keys=$(cd "$SFT" && { find bin -type f -name '*.sh'; find shim -type f; find . -maxdepth 1 -type f -name 'precheck-*.sh' | sed 's|^\./||'; echo PLAYBOOK.md; find prompts -type f; find scorers -type f -name '*.md'; find bots-rendered -type f -name '*.md'; } | sort -u)
+manifest_keys=$(jq -r '.files|keys[]' "$SFT/snapshot/manifest.json" | sort -u)
+ok "snapshot manifest keys match the installed files exactly" "[ '$installed_keys' = '$manifest_keys' ]"
 base "$D/setup/init.sh" </dev/null >"$T/o4" 2>&1; rc=$?
 ok "second real install refused" "[ $rc = 1 ] && grep -q 'already exists' '$T/o4'"
 
@@ -55,6 +65,7 @@ ok "dry run with --force: exit 0 and says what --force would do" "[ $rc = 0 ] &&
 ok "dry run with --force changed no file and made no backup" "[ \"\$(snap)\" = \"$S0\" ] && [ -z \"\$(ls '$SFT/backups' 2>/dev/null)\" ]"
 base "$D/setup/init.sh" --force </dev/null >"$T/d3" 2>&1; rc=$?
 ok "--force installs and moves the old policy to backups" "[ $rc = 0 ] && ls '$SFT'/backups/init-*/intake-policy.json >/dev/null 2>&1"
+ok "--force backs up the previous snapshot manifest" "ls '$SFT'/backups/init-*/snapshot/manifest.json >/dev/null 2>&1"
 
 echo "--- fix 4: placeholder scan covers prompts, scorers and bots-rendered"
 # FACTORY_LEAD_BOT_ID is substituted last, so a value holding an installer token leaves that token behind in bots-rendered only.
