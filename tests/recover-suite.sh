@@ -15,6 +15,7 @@ cat > "$T/stub/gh" <<'EOF'
 echo "gh $*" >> "$STUB_LOG"
 case "$*" in
   "auth status") echo "Logged in"; exit 0;;
+  "pr list "*) echo '[{"number":5,"state":"open","title":"fix: recover"}]'; exit 0;;
 esac
 exit 0
 EOF
@@ -76,5 +77,102 @@ for ru in "$RW_FUTURE" "$RW_PAST"; do
   ok "reviewWait $([ "$ru" = "$RW_FUTURE" ] && echo future || echo past): recover skips with no attempt and no merge rerun" "[ $rc = 0 ] && grep -q 'skip ENG-1: waiting for automated reviews' '$T/log/recover-rw' && ! grep -q 'restarted merge' '$T/log/recover-rw' && jq -e '.attempts==0 and .stage==\"ci-wait\"' '$RF' >/dev/null"
   ok "reviewWait $([ "$ru" = "$RW_FUTURE" ] && echo future || echo past): recover made no forge call" "[ ! -s '$STUB_LOG' ]"
 done
+"$SFT/bin/claimctl.sh" set-field ENG-1 reviewWaitUntil null
+"$SFT/bin/claimctl.sh" set-field ENG-1 reviewWaitHead null
+
+# Race: claim at the attempts cap in stage merging while bin/merge.sh holds the per-PR lock.
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+"$SFT/bin/claimctl.sh" set-stage ENG-1 merging
+jq '.attempts=3' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/lock.sh" acquire pr-5 "merge-ENG-1" 90
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-merge" 2>&1; rc=$?
+ok "recover.sh skips a claim whose PR lock is held at the attempts cap" "[ $rc = 0 ] && grep -q 'skip ENG-1: PR 5 is held by a live merge or remediation' '$T/log/recover-merge'"
+ok "recover.sh does not release the held claim" "! grep -q 'released ENG-1' '$T/log/recover-merge'"
+ok "the held claim keeps its stage and attempts" "jq -e '.stage==\"merging\" and .attempts==3' '$F' >/dev/null"
+ok "no redundant merge is started while the lock is held" "! grep -q 'restarted merge' '$T/log/recover-merge' && ! grep -q 'merge.sh' '$STUB_LOG'"
+
+"$SFT/bin/lock.sh" release pr-5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-merge-free" 2>&1; rc=$?
+ok "once the lock is released, recover.sh releases at the cap" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-merge-free'"
+
+# show() directly: missing lock, owned fresh/stale lock, and ownerless fresh/stale directory.
+out=$("$SFT/bin/lock.sh" show pr-7 2>&1); rc=$?
+ok "show reports a missing lock as not held" "[ $rc = 1 ] && [ -z \"\$out\" ]"
+"$SFT/bin/lock.sh" acquire pr-7 "merge-ENG-1" 90
+out=$("$SFT/bin/lock.sh" show pr-7 2>&1); rc=$?
+ok "show reports a fresh owned lock as held by its owner" "[ $rc = 0 ] && [ \"\$out\" = merge-ENG-1 ]"
+jq '.since="2000-01-01T00:00:00Z"' "$SFT/state/locks/pr-test-app-7/owner.json" > "$T/owner.tmp" && mv "$T/owner.tmp" "$SFT/state/locks/pr-test-app-7/owner.json"
+if "$SFT/bin/lock.sh" show pr-7 >/dev/null 2>&1; then ok "show reports a stale owned lock as not held" "false"; else ok "show reports a stale owned lock as not held" "true"; fi
+"$SFT/bin/lock.sh" release pr-7
+
+# Race: acquire has made the lock directory but has not written owner.json yet.
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 merging
+jq '.attempts=3' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/lock.sh" acquire pr-5 "merge-ENG-1" 90
+rm -f "$SFT/state/locks/pr-test-app-5/owner.json"
+out=$("$SFT/bin/lock.sh" show pr-5 2>&1); rc=$?
+ok "show reports an ownerless fresh lock directory as held by unknown" "[ $rc = 0 ] && [ \"\$out\" = unknown ]"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-ownerless" 2>&1; rc=$?
+ok "recover.sh skips a claim while its PR lock directory has no owner.json yet" "[ $rc = 0 ] && grep -q 'skip ENG-1: PR 5 is held by a live merge or remediation' '$T/log/recover-ownerless'"
+ok "recover.sh does not release the claim during the owner.json write window" "! grep -q 'released ENG-1' '$T/log/recover-ownerless' && jq -e '.stage==\"merging\" and .attempts==3' '$F' >/dev/null"
+if ACQUIRE_GRACE_SEC=0 "$SFT/bin/lock.sh" show pr-5 >/dev/null 2>&1; then ok "ACQUIRE_GRACE_SEC overrides the ownerless grace period" "false"; else ok "ACQUIRE_GRACE_SEC overrides the ownerless grace period" "true"; fi
+
+# acquire must agree with show(): a second acquire against the same fresh ownerless lock
+# directory (mkdir done, owner.json not yet written) must fail rather than steal the lock
+# while within the grace period, and must take it over once that period has passed.
+"$SFT/bin/lock.sh" acquire pr-5 "merge-ENG-2" 90 >/dev/null 2>&1; rc=$?
+ok "acquire fails against a fresh ownerless lock directory within the grace period" "[ $rc = 1 ]"
+ok "the fresh ownerless lock directory is not stolen" "[ ! -f '$SFT/state/locks/pr-test-app-5/owner.json' ]"
+ACQUIRE_GRACE_SEC=0 "$SFT/bin/lock.sh" acquire pr-5 "merge-ENG-2" 90 >/dev/null 2>&1; rc=$?
+ok "acquire takes over the ownerless lock directory once past the grace period" "[ $rc = 0 ]"
+ok "the lock is now owned by the second acquirer" "[ \"\$(jq -r .owner '$SFT/state/locks/pr-test-app-5/owner.json')\" = merge-ENG-2 ]"
+
+# Race: acquire has written owner.json but the content has not landed yet, so a reader
+# sees it empty (the write is no longer truncate-in-place, but the grace check must still
+# cover a since that cannot be read at all, from this or any other cause).
+: > "$SFT/state/locks/pr-test-app-5/owner.json"
+out=$("$SFT/bin/lock.sh" show pr-5 2>&1); rc=$?
+ok "show treats an empty owner.json as the ownerless grace case, not immediately stale" "[ $rc = 0 ] && [ \"\$out\" = unknown ]"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-empty-owner" 2>&1; rc=$?
+ok "recover.sh skips a claim while owner.json is empty mid-write" "[ $rc = 0 ] && grep -q 'skip ENG-1: PR 5 is held by a live merge or remediation' '$T/log/recover-empty-owner'"
+ok "recover.sh does not release the claim during the empty owner.json window" "! grep -q 'released ENG-1' '$T/log/recover-empty-owner' && jq -e '.stage==\"merging\" and .attempts==3' '$F' >/dev/null"
+
+# A stale ownerless directory is an abandoned acquisition, not a live lock.
+touch -t 200001010000 "$SFT/state/locks/pr-test-app-5"
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertion below
+out=$("$SFT/bin/lock.sh" show pr-5 2>&1); rc=$?
+ok "show reports a stale ownerless lock directory as not held" "[ $rc = 1 ] && [ -z \"\$out\" ]"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-abandoned" 2>&1; rc=$?
+ok "recover.sh releases at the cap when the ownerless lock directory is past its grace period" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-abandoned'"
+rm -rf "$SFT/state/locks/pr-test-app-5"
+
+# A claim parked on an owner decision (onHold true) is skipped, not relaunched.
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 dev
+"$SFT/bin/claimctl.sh" set-field ENG-1 onHold true
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-on-hold" 2>&1; rc=$?
+ok "recover.sh skips a claim parked on an owner decision" "[ $rc = 0 ] && grep -q 'skip ENG-1: parked on owner decision (no recovery)' '$T/log/recover-on-hold'"
+ok "recover.sh does not relaunch an onHold claim" "! grep -q 'resumed ENG-1 at dev' '$T/log/recover-on-hold' && ! grep -q 'worker-start' '$STUB_LOG'"
+
+# Clearing onHold after a 120 minute park (default 45 minute limit) refreshes progress at the same time.
+OLD=$(date -u -v-120M +%FT%TZ)
+jq --arg o "$OLD" '.stage="dev" | .stageStartedAt=$o | .updatedAt=$o | .startedAt=$o | .onHold=true' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/claimctl.sh" set-field ENG-1 onHold false
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertion below
+watchdog_out=$("$SFT/bin/watchdog.sh" --dry 2>&1); rc=$?
+ok "clearing onHold refreshes the claim's progress timestamp" "jq -e --arg o '$OLD' '.onHold==false and .stageStartedAt != \$o' '$F' >/dev/null"
+ok "watchdog does not release a claim resumed by clearing onHold" "[ $rc = 0 ] && echo \"\$watchdog_out\" | grep -q 'ok ENG-1: stage dev, .*m of 45m' && ! echo \"\$watchdog_out\" | grep -q 'WOULD release ENG-1'"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" --dry > "$T/log/recover-resumed" 2>&1; rc=$?
+ok "recover.sh --dry does not refuse a claim resumed by clearing onHold as stale" "[ $rc = 0 ] && ! grep -q 'skip ENG-1: idle .*the watchdog handles it' '$T/log/recover-resumed' && grep -q 'WOULD resume ENG-1: relaunch stage dev' '$T/log/recover-resumed'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

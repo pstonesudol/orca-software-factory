@@ -1,4 +1,7 @@
-![Orca Software Factory: a Linear ticket passes build, QA and code review. The GitHub PR is waiting for owner approval.](docs/assets/hero.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero.dark.svg">
+  <img alt="Orca Software Factory: a Linear ticket moves through build, QA and code review to a pull request waiting for the owner." src="docs/assets/hero.light.svg">
+</picture>
 
 # Orca Software Factory
 
@@ -93,8 +96,8 @@ These are the default label names. Most can be changed in `intake-policy.json` u
 
 | Scope | Evidence |
 |---|---|
-| Verified | One Linear ticket went through build, QA, code review, PR creation, owner approval by label and squash merge. GitLab's forge layer separately drove a merge request on a real, disposable GitLab project end to end: comments, labels, a real rebase from its base branch (including a conflict and its resolution), a real pipeline, a posted review and approval, and a squash merge through `cr_squash_merge`, with `main` and an unrelated merge request on that project never touched. |
-| Not yet proven | PR Maintenance on real review comments, five concurrent tickets, model failover and events from non-owners. Scorers are advisory and have no benchmarks. Idea to Linear project with milestones. GitLab support has not yet carried a real Linear ticket through the factory end to end (only the forge layer's own write operations were driven live, outside a ticket run). |
+| Verified | One Linear ticket went through build, QA, code review, PR creation, owner approval by label and squash merge. GitLab's forge layer separately drove a merge request on a real, disposable GitLab project end to end: comments, labels, a real rebase from its base branch (including a conflict and its resolution), a real pipeline, a posted review and approval, and a squash merge through `cr_squash_merge`, with `main` and an unrelated merge request on that project never touched. On 14 December two projects were created through the idea lane's approve-project path, and the first ticket of one was built and merged. |
+| Not yet proven | PR Maintenance on real review comments, five concurrent tickets, model failover and events from non-owners. Scorers are advisory, have no benchmarks, and run in the background after a merge only when scoring is enabled for the repository. GitLab support has not yet carried a real Linear ticket through the factory end to end (only the forge layer's own write operations were driven live, outside a ticket run). |
 | Planned | Multi-repo routing. The OFS v0.1 design is documentation only: Orca does not run it and Warp Factories cannot load it. |
 
 This is a template extracted from one working setup. Every project value is a placeholder. Nothing here is a product.
@@ -116,7 +119,7 @@ This is a template extracted from one working setup. Every project value is a pl
 - The Orca event automations. The event rules (CI failed, review comment, issue created or moved) were scoped in the Orca UI, and the exact scope syntax was never verified from the CLI.
 - Repos that do not use Conventional Commits or a pull request template. The stage prompts assume both and say so; edit `bin/stage.sh`, `docs/PLAYBOOK.md` and `ofs/stages/` if yours differ.
 - Model quality and routing. The model list in the policy is an example. Failover paths were barely exercised, and one model was a trial.
-- The scorers (`ofs/scorers/`, `bin/score-pr.sh`). They ran once on one PR, all three said "excellent", and the author thought two scores were too generous. Scores are advisory, judged by a different model family than the builder, and not benchmarked.
+- The scorers (`ofs/scorers/`, `bin/score-pr.sh`). They ran once on one PR, all three said "excellent", and the author thought two scores were too generous. Scores are advisory, judged by a different model family than the builder, and not benchmarked. When `scoring.enabled` is true and the repository is in `scoring.repositories`, `bin/finish.sh` starts the scorer in the background after a merge; a failing or stopped scorer is logged and changes nothing else. There is no scheduled scorer sweep yet.
 - Read-only rules for the judge and idea-lane workers are instructions in a prompt, not permissions anyone enforces.
 - The `ofs/` folder as a portable description (see below).
 

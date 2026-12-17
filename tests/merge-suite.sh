@@ -7,13 +7,196 @@ T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub" "$T/co"; export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
 SF="$HOME/.orca/software-factory"; pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+echo "--- unit: hunk_positions_ok verifies each shifted hunk's position against the base's own edit positions"
+. "$D/bin/diff-checks.sh"
+U="$T/hunk-unit"; mkdir -p "$U"; printf 'f.py\n' > "$U/base_files.txt"
+cat > "$U/before.base" <<'EOF'
+diff --git a/f.py b/f.py
+--- a/f.py
++++ b/f.py
+@@ -0,0 +1,2 @@
++# added one
++# added two
+EOF
+cat > "$U/before.old" <<'EOF'
+diff --git a/f.py b/f.py
+--- a/f.py
++++ b/f.py
+@@ -10 +10 @@ def f():
+ context1
+-enabled = False
++enabled = True
+EOF
+cat > "$U/before.new" <<'EOF'
+diff --git a/f.py b/f.py
+--- a/f.py
++++ b/f.py
+@@ -12 +12 @@ def f():
+ context1
+-enabled = False
++enabled = True
+EOF
+rc=0; hunk_positions_ok "$U/before.old" "$U/before.new" "$U/base_files.txt" "$U/before.base" || rc=$?
+ok "unit: base edit entirely before the hunk shifts its start line and matches" "[ $rc = 0 ]"
+cat > "$U/after.base" <<'EOF'
+diff --git a/f.py b/f.py
+--- a/f.py
++++ b/f.py
+@@ -100 +100 @@ def tail():
+-old tail
++new tail
+EOF
+cat > "$U/after.old" <<'EOF'
+diff --git a/f.py b/f.py
+--- a/f.py
++++ b/f.py
+@@ -10,3 +10,3 @@ def f():
+ context1
+-enabled = False
++enabled = True
+EOF
+cat > "$U/after.new" <<'EOF'
+diff --git a/f.py b/f.py
+--- a/f.py
++++ b/f.py
+@@ -10,3 +10,4 @@ def f():
+ context1
+-enabled = False
++enabled = True
+EOF
+rc=0; hunk_positions_ok "$U/after.old" "$U/after.new" "$U/base_files.txt" "$U/after.base" || rc=$?
+ok "unit: base edit entirely after the hunk applies no offset and matches" "[ $rc = 0 ]"
+cat > "$U/overlap.base" <<'EOF'
+diff --git a/f.py b/f.py
+--- a/f.py
++++ b/f.py
+@@ -11,2 +11,2 @@
+-old
++new
+EOF
+cat > "$U/overlap.old" <<'EOF'
+diff --git a/f.py b/f.py
+--- a/f.py
++++ b/f.py
+@@ -12,3 +12,3 @@ def f():
+ context1
+-enabled = False
++enabled = True
+EOF
+cat > "$U/overlap.new" <<'EOF'
+diff --git a/f.py b/f.py
+--- a/f.py
++++ b/f.py
+@@ -12,3 +12,4 @@ def f():
+ context1
+-enabled = False
++enabled = True
+EOF
+rc=0; hunk_positions_ok "$U/overlap.old" "$U/overlap.new" "$U/base_files.txt" "$U/overlap.base" || rc=$?
+ok "unit: a base edit overlapping the hunk's own old range is not explained (fails even when the start line matches)" "[ $rc = 1 ]"
+cat > "$U/repeated.base" <<'EOF'
+diff --git a/f.py b/f.py
+--- a/f.py
++++ b/f.py
+@@ -4,0 +5,16 @@
++context1
++enabled = False
++context2
++context3
++context4
++context5
++context6
++# repeated block line 1
++# repeated block line 2
++# repeated block line 3
++# repeated block line 4
++# repeated block line 5
++# repeated block line 6
++# repeated block line 7
++# repeated block line 8
++# repeated block line 9
+EOF
+cat > "$U/repeated.old" <<'EOF'
+diff --git a/f.py b/f.py
+--- a/f.py
++++ b/f.py
+@@ -5,7 +5,7 @@ def one():
+ context1
+-enabled = False
++enabled = True
+ context2
+ context3
+ context4
+ context5
+ context6
+EOF
+cp "$U/repeated.old" "$U/repeated.new"
+rc=0; hunk_positions_ok "$U/repeated.old" "$U/repeated.new" "$U/base_files.txt" "$U/repeated.base" || rc=$?
+ok "unit: identical raw hunk headers still fail when the base inserted a repeated block before the approved hunk (approved line 5 moved to 21)" "[ $rc = 1 ]"
+sed 's/^@@ -5,7 +5,7 @@/@@ -21,7 +21,7 @@/' "$U/repeated.old" > "$U/repeated-shifted.new"
+rc=0; hunk_positions_ok "$U/repeated.old" "$U/repeated-shifted.new" "$U/base_files.txt" "$U/repeated.base" || rc=$?
+ok "unit: the hunk remapped through the base's inserted block matches its new start line 21" "[ $rc = 0 ]"
+cat > "$U/repro.base" <<'EOF'
+diff --git a/f.py b/f.py
+--- a/f.py
++++ b/f.py
+@@ -100,0 +101,1 @@
++# unrelated comment
+EOF
+cat > "$U/repro.old" <<'EOF'
+diff --git a/f.py b/f.py
+--- a/f.py
++++ b/f.py
+@@ -1,7 +1,7 @@ def one():
+ context1
+-enabled = False
++enabled = True
+ context2
+ context3
+ context4
+ context5
+ context6
+EOF
+cat > "$U/repro.new" <<'EOF'
+diff --git a/f.py b/f.py
+--- a/f.py
++++ b/f.py
+@@ -50,7 +50,7 @@ def one():
+ context1
+-enabled = False
++enabled = True
+ context2
+ context3
+ context4
+ context5
+ context6
+EOF
+rc=0; hunk_positions_ok "$U/repro.old" "$U/repro.new" "$U/base_files.txt" "$U/repro.base" || rc=$?
+ok "unit: reviewer reproduction (base appends an unrelated line elsewhere, PR hunk moved for another reason) fails" "[ $rc = 1 ]"
+cat > "$U/malformed.base" <<'EOF'
+diff --git a/f.py b/f.py
+@@ broken header
+EOF
+rc=0; hunk_positions_ok "$U/before.old" "$U/before.new" "$U/base_files.txt" "$U/malformed.base" || rc=$?
+ok "unit: an unparseable base diff is an unknown/retry exit 3, never a match" "[ $rc = 3 ]"
 cat > "$T/stub/gh" <<'EOS'
 #!/bin/bash
 echo "gh $*" >> "$STUB_LOG"
+gh_head() { if [ -f "$STUB_HEAD_FILE" ]; then cat "$STUB_HEAD_FILE"; else echo abc123; fi; }
+gh_diff() { if [ "${1:-same}" = changed ]; then printf 'diff --git a c\n'; else printf 'diff --git a b\n'; fi; }
+gh_collide() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -%s,7 +%s,7 @@ %s\n context1\n context2\n context3\n-enabled = False\n+enabled = True\n context4\n context5\n context6\n' "$1" "$1" "$2"; }
+gh_shift() { gh_collide "$1" 'def one():'; }
+gh_old_ref() { echo "${STUB_OLD_HEAD:-abc123}"; }
+gh_base_insert_before() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -0,0 +1,49 @@\n'; i=1; while [ "$i" -le 49 ]; do echo "+# added line $i"; i=$((i+1)); done; }
+gh_base_append_end() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -100,0 +101,1 @@\n+# unrelated comment\n'; }
+gh_repeat_edit() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -5,7 +5,7 @@ def one():\n context1\n-enabled = False\n+enabled = True\n context2\n context3\n context4\n context5\n context6\n'; }
+gh_base_insert_repeat_before() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -4,0 +5,16 @@\n+context1\n+enabled = False\n+context2\n+context3\n+context4\n+context5\n+context6\n'; i=1; while [ "$i" -le 9 ]; do echo "+# repeated block line $i"; i=$((i+1)); done; }
 case "$*" in
   "pr merge"*) echo MERGE-CALLED >> "$STUB_LOG.merge"; exit 0;;
+  "pr update-branch"*) echo "Updated branch"; if [ -n "$STUB_UPDATE_HEAD" ]; then echo "$STUB_UPDATE_HEAD" > "$STUB_HEAD_FILE"; fi; exit 0;;
   *"--json labels "*) [ "$STUB_APPROVED" = 1 ] && echo '{"labels":["merge-approved"]}' || echo '{"labels":[]}'; exit 0;;
   *"--json state "*) echo '{"state":"open"}'; exit 0;;
+  *"--json state,mergeCommit"*) echo '{"state":"merged","mergeCommitSha":"deadbeef"}'; exit 0;;
   *"--json number,title,"*) echo '{"headBranch":"factory/ENG-1","headSha":"abc123","files":[]}'; exit 0;;
   *"--json statusCheckRollup"*)
     # item 1 (round 9): STUB_CI_FAIL_N simulates a transient outage that clears on its own: the call fails outright
@@ -26,8 +209,30 @@ case "$*" in
     CJSON="$STUB_CHECKS_JSON"; [ -n "$CJSON" ] || CJSON='[{"name":"build","state":"pass"},{"name":"test","state":"pass"}]'; echo "$CJSON"; exit 0;;
   *"--json mergeStateStatus,mergeable"*) echo '{"mergeable":"clean"}'; exit 0;;
   *"--json baseRefName"*) echo '{"baseBranch":"main"}'; exit 0;;
-  *"--json headRefOid"*) echo '{"headSha":"abc123"}'; exit 0;;
-  "pr diff"*) echo "diff --git a b"; exit 0;;
+  *"--json headRefOid"*) echo "{\"headSha\":\"$(gh_head)\"}"; exit 0;;
+  "api -H"*"compare/"*)
+    if [[ "$*" == *"compare/${STUB_OLD_MB:-oldmb}...${STUB_NEW_MB:-newmb}"* ]]; then
+      [ "${STUB_BASE_DIFF_FAIL:-0}" = 1 ] && exit 1
+      [ "${STUB_BASE_DIFF_REFUSED:-0}" = 1 ] && exit 2 # bin/forge-gitlab.sh's FG_COMPARE_DIFF_REFUSED
+      case "${STUB_BASE_DIFF:-}" in
+        insert-before) gh_base_insert_before; exit 0;;
+        insert-repeat-before) gh_base_insert_repeat_before; exit 0;;
+        append-end) gh_base_append_end; exit 0;;
+        malformed) printf 'diff --git a/f.py b/f.py\n@@ broken header\n'; exit 0;;
+        *) exit 0;;
+      esac
+    fi
+    c="${STUB_COMPARE:-same}"
+    if [ -n "$STUB_COMPARE_OLD" ] && [[ "$*" == *"...$(gh_old_ref)"* ]]; then c="$STUB_COMPARE_OLD"; fi
+    if [ -n "$STUB_UPDATE_HEAD" ] && [[ "$*" == *"...$STUB_UPDATE_HEAD"* ]]; then c="${STUB_COMPARE_NEW:-$c}"; fi
+    case "$c" in fail) exit 1;; empty) exit 0;; changed) gh_diff changed; exit 0;; collide-a) gh_collide 1 'def one():'; exit 0;; collide-b) gh_collide 30 'def two():'; exit 0;; shift-a) gh_shift 1; exit 0;; shift-b) gh_shift 50; exit 0;; repeat-edit) gh_repeat_edit; exit 0;; *) gh_diff same; exit 0;; esac;;
+  "api repos/"*"/compare/"*"--jq .merge_base_commit.sha"*)
+    [ "${STUB_MB_FAIL:-0}" = 1 ] && exit 1
+    if [[ "$*" == *"...$(gh_old_ref)"* ]]; then echo "${STUB_OLD_MB:-oldmb}"; else echo "${STUB_NEW_MB:-newmb}"; fi; exit 0;;
+  "api repos/"*"/compare/"*"--jq .files"*)
+    [ "${STUB_BASE_FILES_FAIL:-0}" = 1 ] && exit 1
+    for f in ${STUB_BASE_FILES:-}; do echo "$f"; done; exit 0;;
+  "pr diff"*) gh_diff "${STUB_DIFF:-same}"; exit 0;;
   "api graphql"*) echo "${STUB_UNRESOLVED_THREADS:-0}"; exit 0;;
   "api repos/"*"/pulls/"*"/reviews"*)
     [ "$STUB_REVIEWS_FAIL" = 1 ] && { echo "stub reviews api failure" >&2; exit 1; }
@@ -39,7 +244,7 @@ case "$*" in
   "api repos/"*"/comments"*)
     [ "$STUB_COMMENTS_FAIL" = 1 ] && { echo "stub comments api failure" >&2; exit 1; }
     [ "$STUB_NOREVIEW" = 1 ] && exit 0
-    echo '{"id":1,"author":"owner","authorIsBot":false,"body":"<!-- factory-review:v1 head=abc123 diff='"$(echo 'diff --git a b' | shasum | cut -c1-40)"' verdict=APPROVED -->","createdAt":"2026-01-01T00:00:00Z"}'
+    echo "{\"id\":1,\"author\":\"owner\",\"authorIsBot\":false,\"body\":\"<!-- factory-review:v1 head=${STUB_REVIEW_HEAD:-abc123} diff=$(gh_diff "${STUB_REVIEW_DIFF:-same}" | shasum -a 256 | cut -c1-16) verdict=${STUB_VERDICT:-APPROVED} -->\",\"createdAt\":\"2026-01-01T00:00:00Z\"}"
     exit 0;;
   "pr edit"*|"pr comment"*|"label create"*|"api"*) exit 0;;
 esac
@@ -48,10 +253,56 @@ EOS
 cat > "$T/stub/orca" <<'EOS'
 #!/bin/bash
 echo "orca $*" >> "$STUB_LOG"
-case "$1 $2" in "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","labels":[]}}}';; esac
+case "$1 $2" in
+  "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Test","state":{"name":"Done"},"labels":[],"description":"Test ticket"},"comments":[]}}';;
+  "worktree create")
+    shift 2; _repo=""; _name=""; _branch=""
+    while [ $# -gt 0 ]; do case "$1" in --repo) _repo=${2#name:};; --name) _name=$2;; --branch) _branch=$2;; esac; shift; done
+    if [ "${STUB_WORKTREE_NO_PATH:-0}" = 1 ]; then exit 0; fi
+    _p="$HOME/orca/workspaces/$_repo/$_name"; mkdir -p "$_p"
+    if [ "${STUB_WORKTREE_SLOW:-0}" = 1 ]; then
+      if [ -n "${STUB_REPO_DIR:-}" ] && [ -n "$_branch" ]; then
+        git -C "$STUB_REPO_DIR" branch "$_branch" >/dev/null 2>&1 || true
+      fi
+      if [ -n "${STUB_SLOW_MARK:-}" ]; then
+        printf '%s\n%s\n' "$_p" "$_branch" > "$STUB_SLOW_MARK"
+      fi
+      /bin/sleep 2
+    fi
+    if [ "${STUB_WORKTREE_PARTIAL_FAIL:-0}" = 1 ]; then
+      if [ -n "${STUB_REPO_DIR:-}" ] && [ -n "$_branch" ]; then
+        git -C "$STUB_REPO_DIR" branch "$_branch" >/dev/null 2>&1
+        if [ -n "${STUB_PARTIAL_MARK:-}" ] && git -C "$STUB_REPO_DIR" show-ref --verify --quiet "refs/heads/$_branch"; then
+          printf '%s\n%s\n' "$_p" "$_branch" > "$STUB_PARTIAL_MARK"
+        fi
+      fi
+      exit 1
+    fi
+    printf '{"ok":true,"result":{"path":"%s"}}\n' "$_p";;
+  "worktree set") :;;
+  "worktree rm")
+    shift 2; _p=""; _del=0
+    while [ $# -gt 0 ]; do case "$1" in --worktree) _p=${2#path:};; --delete-branch) _del=1;; esac; shift; done
+    rm -rf "$_p"
+    if [ "$_del" = 1 ] && [ -n "$_p" ] && [ -n "${STUB_REPO_DIR:-}" ]; then
+      git -C "$STUB_REPO_DIR" branch -D "$(basename "$_p")" >/dev/null 2>&1 || true
+    fi;;
+  "orchestration worker-start") echo '{"result":{"dispatchId":"stub-dispatch-1"}}';;
+  "orchestration worker-read")
+    if [ "${STUB_JUDGE_BLOCK:-0}" = 1 ]; then echo '{"result":{"transcript":{"messages":[]}}}'
+    elif [ "${STUB_BAD_JUDGE:-0}" = 1 ]; then echo '{"result":{"transcript":{"messages":[{"role":"assistant","blocks":[{"type":"text","text":"No score line here."}]}]}}}'
+    else echo '{"result":{"transcript":{"messages":[{"role":"assistant","blocks":[{"type":"text","text":"SCORE_JSON: {\"label\":\"good\",\"evidence\":\"diff --git a b shows a small change.\"}\nReasoning line."}]}]}}}'; fi;;
+  "orchestration worker-show")
+    if [ "${STUB_JUDGE_BLOCK:-0}" = 1 ]; then echo '{"result":{"state":"running"}}'; else echo '{"result":{"state":"succeeded"}}'; fi;;
+esac
 exit 0
 EOS
-chmod +x "$T/stub/"*; export STUB_LOG="$T/calls"
+cat > "$T/stub/sleep" <<'EOS'
+#!/bin/bash
+if [ "${STUB_JUDGE_BLOCK:-0}" = 1 ]; then /bin/sleep 0.05; fi
+exit 0
+EOS
+chmod +x "$T/stub/"*; export STUB_LOG="$T/calls" STUB_HEAD_FILE="$T/head"
 git init -q -b main "$T/co"
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=w CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
 jq '.enabled=true' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
@@ -88,10 +339,90 @@ score() { FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --dry --only scope
 jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{alpha:"vendor/beta-2"}} |
     .models["spec-validator"]=["vendor/beta-2"]' "$SF/intake-policy.json" > "$T/scoring"
 ok "scoring selects the configured cross-family judge" "score vendor/alpha-1 | grep -q 'judge=vendor/beta-2'"
+ok "the dry plan starts no worker" "score vendor/alpha-1 | grep -q 'no worker started'"
 jq '.models["spec-validator"]=[]' "$T/scoring" > "$T/p" && mv "$T/p" "$T/scoring"
 ok "scoring rejects an unlisted judge" "! score vendor/alpha-1 > '$T/out' 2>&1 && grep -q 'not in policy' '$T/out'"
 jq 'del(.scoring) | .models["spec-validator"]=["claude-agent/claude-sonnet-5"]' "$T/scoring" > "$T/p" && mv "$T/p" "$T/scoring"
 ok "legacy policy uses the default judge" "score deepseek-test | grep -q 'judge=claude-agent/claude-sonnet-5'"
+
+echo "--- real scoring: repository name, duplicate skip and lock"
+jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{alpha:"vendor/beta-2"}} |
+    .models["spec-validator"]=["vendor/beta-2"]' "$SF/intake-policy.json" > "$T/scoring"
+rm -f "$SF/logs/scores.jsonl"
+real_score() { : > "$STUB_LOG"; FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only scope-adherence --builder-model vendor/alpha-1; }
+real_score > "$T/score-out" 2>&1; rc=$?
+ok "real scoring appends one score line naming the repository" "[ $rc = 0 ] && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 1 ] && jq -e '.repo==\"acme/test-app\" and .pr==5' '$SF/logs/scores.jsonl' >/dev/null"
+ok "the lock is released after a successful run" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
+jwpath=$(sed -n 's/^orca orchestration worker-start --worktree path:\([^ ]*\) .*/\1/p' "$STUB_LOG" | head -1)
+ok "the judge runs in a throwaway worktree, never the main checkout" "[ -n '$jwpath' ] && [ '$jwpath' != '$T/co' ] && printf '%s' '$jwpath' | grep -q '/orca/workspaces/test-app/score-test-app-5-' && grep -q '^orca orchestration worker-start --worktree path:$jwpath ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-start --worktree path:$T/co ' '$STUB_LOG'"
+ok "the throwaway worktree is cleared of bot lineage with --no-parent" "grep -qx 'orca worktree set --worktree path:$jwpath --no-parent' '$STUB_LOG'"
+ok "the throwaway worktree is removed after a successful run" "[ ! -e '$jwpath' ] && grep -q '^orca worktree rm --worktree path:$jwpath --force --delete-branch' '$STUB_LOG'"
+real_score > "$T/score-out" 2>&1; rc=$?
+ok "a second run after one completes skips without a duplicate score" "[ $rc = 0 ] && grep -q 'already scored' '$T/score-out' && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 1 ]"
+real_score_tm() { : > "$STUB_LOG"; FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only test-and-migration-quality --builder-model vendor/alpha-1; }
+real_score_tm > "$T/score-out" 2>&1; rc=$?
+ok "a missing rubric is still scored when another rubric is already on file" "[ $rc = 0 ] && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 2 ] && jq -es 'map(.scorer)|sort==[\"scope-adherence\",\"test-and-migration-quality\"]' '$SF/logs/scores.jsonl' >/dev/null"
+real_score_tm > "$T/score-out" 2>&1; rc=$?
+ok "a rerun skips only the already scored rubric and adds no duplicate line for it" "[ $rc = 0 ] && grep -q 'already scored' '$T/score-out' && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 2 ] && [ \"\$(jq -rs '[.[]|select(.scorer==\"test-and-migration-quality\")]|length' '$SF/logs/scores.jsonl' | tr -d ' ')\" = 1 ]"
+rm -f "$SF/logs/scores.jsonl"
+printf '%s\n' '{"ts":"2026-01-01T00:00:00Z","repo":"acme/test-app","pr":5,"ticket":"ENG-1","scorer":"scope-adherence","score":null,"scale3":null,"label":"invalid","evidence":"judge output missing a valid SCORE_JSON line"}' > "$SF/logs/scores.jsonl"
+real_score > "$T/score-out" 2>&1; rc=$?
+ok "an invalid rubric line is not a completed score and the rubric is retried" "[ $rc = 0 ] && ! grep -q 'already scored' '$T/score-out' && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 2 ] && [ \"\$(jq -rs '[.[]|select(.scorer==\"scope-adherence\" and .label!=\"invalid\")]|length' '$SF/logs/scores.jsonl' | tr -d ' ')\" = 1 ]"
+rm -f "$SF/logs/scores.jsonl"
+STUB_BAD_JUDGE=1 real_score > "$T/score-out" 2>&1; rc=$?
+jwpath=$(sed -n 's/^orca orchestration worker-start --worktree path:\([^ ]*\) .*/\1/p' "$STUB_LOG" | head -1)
+ok "a judge with no valid SCORE_JSON logs invalid and still removes the throwaway worktree" "[ $rc = 0 ] && grep -q 'judge output missing a valid SCORE_JSON line' '$T/score-out' && jq -e '.label==\"invalid\"' '$SF/logs/scores.jsonl' >/dev/null && [ -n '$jwpath' ] && [ ! -e '$jwpath' ]"
+rm -f "$SF/logs/scores.jsonl"
+mkdir -p "$SF/state/locks/score-test-app-5"
+echo "{\"owner\":\"other\",\"since\":\"$(date -u +%FT%TZ)\"}" > "$SF/state/locks/score-test-app-5/owner.json"
+real_score > "$T/score-out" 2>&1; rc=$?
+ok "a pre-created lock makes a concurrent run skip without writing" "[ $rc = 0 ] && grep -q 'holds the lock' '$T/score-out' && [ ! -s '$SF/logs/scores.jsonl' ]"
+ok "a skipped run leaves the other scorer's lock in place" "[ -d '$SF/state/locks/score-test-app-5' ]"
+rm -rf "$SF/state/locks/score-test-app-5"
+
+echo "--- fail safe: no judge runs in the main checkout when the throwaway worktree cannot be created"
+rm -f "$SF/logs/scores.jsonl"; : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"
+STUB_WORKTREE_NO_PATH=1 FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only scope-adherence --builder-model vendor/alpha-1 > "$T/score-out" 2>&1; rc=$?
+ok "worktree create with no path logs a failure and starts no judge in the main checkout" "[ $rc = 0 ] && grep -q 'judge worktree create failed for scope-adherence' '$T/score-out' && grep -q 'FAILED: judge worktree create failed for scope-adherence' '$SF/logs/factory.jsonl' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q -- '--worktree path:$T/co' '$STUB_LOG' && [ ! -s '$SF/logs/scores.jsonl' ]"
+ok "the lock is released after a failed worktree create" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
+
+echo "--- half-created worktree: create makes the directory and branch, then fails"
+rm -f "$SF/logs/scores.jsonl"; : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; rm -f "$T/partial"
+rm -rf "$T/jw-repo"; git init -q -b main "$T/jw-repo"; git -C "$T/jw-repo" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init
+STUB_WORKTREE_PARTIAL_FAIL=1 STUB_REPO_DIR="$T/jw-repo" STUB_PARTIAL_MARK="$T/partial" FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only scope-adherence --builder-model vendor/alpha-1 > "$T/score-out" 2>&1; rc=$?
+hp=$(sed -n '1p' "$T/partial"); hb=$(sed -n '2p' "$T/partial")
+ok "worktree create made the directory and branch before failing" "[ -s '$T/partial' ] && [ -n '$hp' ] && [ -n '$hb' ]"
+ok "the half-created worktree directory is removed after create fails" "[ -n '$hp' ] && [ ! -e '$hp' ] && grep -q '^orca worktree rm --worktree path:$hp --force --delete-branch' '$STUB_LOG'"
+ok "the half-created branch is removed after create fails" "[ -n '$hb' ] && ! git -C '$T/jw-repo' show-ref --verify --quiet refs/heads/$hb"
+ok "a failed partial worktree create still logs a failure and starts no judge" "[ $rc = 0 ] && grep -q 'judge worktree create failed for scope-adherence' '$T/score-out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ ! -s '$SF/logs/scores.jsonl' ]"
+
+echo "--- interruption: SIGTERM removes the throwaway worktree"
+rm -f "$SF/logs/scores.jsonl"; : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"
+STUB_JUDGE_BLOCK=1 FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only scope-adherence --builder-model vendor/alpha-1 > "$T/score-out" 2>&1 &
+spid=$!
+i=0; while [ "$i" -lt 100 ] && ! grep -q '^orca orchestration worker-start ' "$STUB_LOG"; do i=$((i+1)); /bin/sleep 0.05; done
+jwpath=$(sed -n 's/^orca orchestration worker-start --worktree path:\([^ ]*\) .*/\1/p' "$STUB_LOG" | head -1)
+kill -TERM "$spid" 2>/dev/null
+wait "$spid"; termrc=$?
+ok "SIGTERM interrupts the scorer and logs STOPPED" "[ $termrc = 143 ] && grep -q 'STOPPED: scorer killed by SIGTERM for PR 5' '$SF/logs/factory.jsonl'"
+ok "the throwaway worktree is removed after SIGTERM" "[ -n '$jwpath' ] && [ ! -e '$jwpath' ] && grep -q '^orca worktree rm --worktree path:$jwpath --force --delete-branch' '$STUB_LOG'"
+ok "the lock is released after SIGTERM" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
+rm -f "$SF/logs/scores.jsonl"
+
+echo "--- interruption during create: SIGTERM while worktree create is still running"
+rm -f "$SF/logs/scores.jsonl"; : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; rm -f "$T/slow"
+STUB_WORKTREE_SLOW=1 STUB_REPO_DIR="$T/jw-repo" STUB_SLOW_MARK="$T/slow" FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only scope-adherence --builder-model vendor/alpha-1 > "$T/score-out" 2>&1 &
+spid=$!
+i=0; while [ "$i" -lt 100 ] && [ ! -s "$T/slow" ]; do i=$((i+1)); /bin/sleep 0.05; done
+kill -TERM "$spid" 2>/dev/null
+wait "$spid"; termrc=$?
+slowp=$(sed -n '1p' "$T/slow"); slowb=$(sed -n '2p' "$T/slow")
+ok "slow worktree create made the worktree and branch before SIGTERM" "[ -s '$T/slow' ] && [ -n '$slowp' ] && [ -n '$slowb' ]"
+ok "SIGTERM during worktree create interrupts the scorer and logs STOPPED" "[ $termrc = 143 ] && grep -q 'STOPPED: scorer killed by SIGTERM for PR 5' '$SF/logs/factory.jsonl'"
+ok "the worktree being created is removed after SIGTERM during create" "[ -n '$slowp' ] && [ ! -e '$slowp' ] && grep -q '^orca worktree rm --worktree path:$slowp --force --delete-branch' '$STUB_LOG'"
+ok "the branch being created is removed after SIGTERM during create" "[ -n '$slowb' ] && ! git -C '$T/jw-repo' show-ref --verify --quiet refs/heads/$slowb"
+ok "the lock is released after SIGTERM during create" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
+rm -f "$SF/logs/scores.jsonl"
 
 echo "--- item 1 (round 9): a transient CI-check-read failure (a real gh outage, not a GitLab pipeline-with-no-jobs) must not stop the sweep at once"
 echo "    on main, an unreadable check only waits for the next round; GitHub never took the round-8 'stop at once' path, and still must not"
@@ -122,7 +453,7 @@ set_rw_claim "$RW_CLAIM"
 rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" run)
 ok "(b) missing bot under the limit: does not park, exit 7" "[ $rc = 7 ] && ! grep -q 'awaiting approval' '$T/out'"
 ok "(b) stage unchanged, no label, no awaiting-approval, no PR or Linear comment" "jq -e '.stage==\"ci-wait\"' '$CH' >/dev/null && ! grep -q 'awaiting-merge-approval' '$STUB_LOG' && ! grep -q 'pr comment' '$STUB_LOG' && ! grep -q 'linear comment add' '$STUB_LOG'"
-ok "(b) reviewWaitUntil, prNumber and mergeSubject are recorded" "jq -e '.reviewWaitUntil != null and .prNumber==\"5\" and .mergeSubject==\"Test (#5)\"' '$CH' >/dev/null && [ \"\$(jq -r .reviewWaitUntil '$CH')\" -gt \"\$(date -u +%s)\" ]"
+ok "(b) reviewWaitUntil, prNumber and mergeSubject are recorded" "jq -e '.reviewWaitUntil != null and .prNumber==5 and .mergeSubject==\"Test (#5)\"' '$CH' >/dev/null && [ \"\$(jq -r .reviewWaitUntil '$CH')\" -gt \"\$(date -u +%s)\" ]"
 ok "(b) it is not marked NEEDS HUMAN" "! grep -q 'NEEDS HUMAN' '$T/out'"
 
 # (c) Codex missing past maxMinutes: parks on timeout and names the missing review in both messages.
@@ -147,13 +478,13 @@ rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' run)
 ok "(e) no reviewWait: missing reviews do not wait, parks as today" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\"' '$CH' >/dev/null && ! grep -q '/reviews' '$STUB_LOG' && ! grep -q '/commits/' '$STUB_LOG'"
 
 # (f) an already approved PR whose base moved merges without waiting.
-printf '#!/bin/bash\nexit 0\n' > "$T/stub/sleep"; chmod +x "$T/stub/sleep"
 set_rw_policy "$RW_POL"
 DSHA=$(echo 'diff --git a b' | shasum -a 256 | cut -c1-16)
 set_rw_claim '{"issue":"ENG-1","stage":"awaiting-approval","reviewApproved":true,"awaitingSince":"2020-01-01T00:00:00Z","prNumber":5,"repo":"acme/test-app","mergeSubject":"Test (#5)","awaitingDiffSha":"'"$DSHA"'"}'
-rc=$(DRY_MERGE=1 STUB_APPROVED=1 run)
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 STUB_UPDATE_HEAD=def456 run)
 ok "(f) approved PR whose base moved reaches DRY_MERGE without waiting" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out'"
 ok "(f) base was updated and no review or head-push wait read was made" "grep -q 'pr update-branch' '$STUB_LOG' && ! grep -q '/reviews' '$STUB_LOG' && ! grep -q '/commits/' '$STUB_LOG'"
+rm -f "$STUB_HEAD_FILE"
 
 # (g) a gh read error on reviews is not settled, then a timeout with the reason.
 set_rw_policy "$RW_POL"; set_rw_claim "$RW_CLAIM"
@@ -176,4 +507,159 @@ jq --argjson t "$(( $(date -u +%s) - 10 ))" '.reviewWaitUntil=($t|tostring)' "$C
 rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_HEAD_PUSHED_FAIL=1 run)
 ok "(h) past the fallback window: parks timeout, exit 5, reason named" "[ $rc = 5 ] && grep -q 'could not read head push time for head abc123 within 20 minutes: stub commits api failure' '$STUB_LOG'"
 
+
+set_rw_policy 'del(.merge.reviewWait) | .merge.allowBotMerge=true | .merge.mode="onApproval"'
+
+# Approval fingerprint cases: park a fresh claim, approve, then re-run with the stub diff, compare diff and head changed or failing.
+ST="$SF/state/claims/test-app/ENG-1/state.json"
+park() { echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST"; unset STUB_APPROVED; rm -f "$STUB_HEAD_FILE"; : > "$SF/logs/factory.jsonl"; rc=$(STUB_DIFF='' STUB_COMPARE="${1:-}" run); }
+park
+ok "park records awaitingDiffSha and awaitingPatchId" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\" and (.awaitingDiffSha|length)==16 and (.awaitingPatchId|length)>0' '$ST' >/dev/null"
+ok "park records awaitingPatchShape" "jq -e '(.awaitingPatchShape|length)==16' '$ST' >/dev/null"
+export STUB_APPROVED=1
+rc=$(STUB_DIFF=changed STUB_COMPARE=same STUB_UPDATE_HEAD=def456 run)
+ok "case A: base-only update with a new head and changed diff keeps review and approval and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ]"
+ok "case A: review comment carried over to the new head via matching patch id" "grep -q 'factory-review:v1 head=def456' '$STUB_LOG' && grep -q 'same patch id' '$STUB_LOG' && ! grep -q 'the PR diff is unchanged' '$STUB_LOG'"
+ok "case A: log says approval kept: only base moved" "grep -q 'approval kept: only base moved' '$SF/logs/factory.jsonl'"
+park
+export STUB_APPROVED=1
+rc=$(STUB_DIFF=changed STUB_COMPARE=same STUB_COMPARE_NEW=changed STUB_UPDATE_HEAD=def456 run)
+ok "case A: new head with a different patch id is not carried over (needs human, no merge)" "[ $rc = 2 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'no factory review comment' '$T/out'"
+park
+export STUB_APPROVED=1
+rc=$(STUB_DIFF=changed STUB_COMPARE=changed run)
+newpid=$(printf 'diff --git a c\n' | git patch-id --verbatim | cut -d' ' -f1)
+ok "case B: real code change voids approval, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e --arg p \"$newpid\" '.stage==\"awaiting-approval\" and .awaitingPatchId==\$p' '$ST' >/dev/null"
+park
+export STUB_APPROVED=1
+echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=same STUB_COMPARE_NEW=fail STUB_UPDATE_HEAD=def456 run)
+ok "case C: transient compare failure keeps approval, exit 6, no merge" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q 'approval voided' '$T/out' && jq -e '.stage!=\"awaiting-approval\"' '$ST' >/dev/null && grep -q 'could not read the compare diff' '$T/out'"
+park
+export STUB_APPROVED=1
+rc=$(STUB_DIFF=changed STUB_COMPARE=empty run)
+ok "case C: empty compare diff, approval voided, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+park
+export STUB_APPROVED=1
+jq 'del(.awaitingPatchId)' "$ST" > "$T/p" && mv "$T/p" "$ST"
+rc=$(STUB_DIFF=changed STUB_COMPARE=same run)
+ok "case C: pre-change claim with no patch id, approval voided, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+# Old review head unreachable: compare of the old head fails, so the review is stale (needs human), not an API error retry.
+echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST"
+echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_APPROVED=1 STUB_DIFF=changed STUB_REVIEW_HEAD=abc123 STUB_COMPARE=same STUB_COMPARE_OLD=fail run)
+ok "case D: unreachable old review head is treated as a stale review (exit 2, not exit 6)" "[ $rc = 2 ] && ! grep -q 'api error' '$T/out' && grep -q 'no factory review comment' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+# Patch id collision: identical hunk text at a different line range has the same patch id but a different shape.
+echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST"
+echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_APPROVED=1 STUB_DIFF=changed STUB_REVIEW_HEAD=abc123 STUB_UPDATE_HEAD=def456 STUB_COMPARE_OLD=collide-a STUB_COMPARE_NEW=collide-b run)
+ok "case E: same patch id at a different hunk location does not carry a review over (exit 2, no merge)" "[ $rc = 2 ] && ! grep -q 'factory-review:v1 head=def456' '$STUB_LOG' && [ ! -e '$STUB_LOG.merge' ] && grep -q 'no factory review comment' '$T/out'"
+# Same collision on the approval re-check: new head already has a fresh factory review, but the owner approval was for the old hunk location.
+echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST"
+unset STUB_APPROVED; rm -f "$STUB_HEAD_FILE"; : > "$SF/logs/factory.jsonl"
+rc=$(STUB_DIFF='' STUB_COMPARE=collide-a run)
+ok "park records the patch shape for collide-a" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\" and (.awaitingPatchShape|length)==16' '$ST' >/dev/null"
+export STUB_APPROVED=1
+echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_COMPARE=collide-b run)
+ok "case E: same patch id at a different hunk location voids owner approval (exit 5, no merge)" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null && grep -q 'approval voided' '$T/out'"
+# Base-only move that renumbers the PR's own hunk: line ranges shift but file path, hunk count and context stay the same.
+echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST"
+unset STUB_APPROVED; rm -f "$STUB_HEAD_FILE"; : > "$SF/logs/factory.jsonl"
+rc=$(STUB_DIFF='' STUB_COMPARE=shift-a run)
+ok "park records the patch shape for shift-a" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\" and (.awaitingPatchShape|length)==16' '$ST' >/dev/null"
+export STUB_APPROVED=1
+rc=$(STUB_DIFF=changed STUB_COMPARE=shift-a STUB_COMPARE_NEW=shift-b STUB_UPDATE_HEAD=def456 STUB_BASE_FILES=f.py STUB_BASE_DIFF=insert-before run)
+ok "case F: shifted hunk line ranges with same path, count and context keep review and approval and merge" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -q 'same patch id' '$STUB_LOG' && grep -q 'approval kept: only base moved' '$SF/logs/factory.jsonl'"
+# Case G: genuine base-only move confirmed by the base branch's own history: the base changed f.py, explaining the hunk shift.
+park shift-a
+ok "case G: park records the approved head as awaitingHead" "[ $rc = 5 ] && jq -e '.awaitingHead==\"abc123\"' '$ST' >/dev/null"
+export STUB_APPROVED=1
+rc=$(STUB_DIFF=changed STUB_COMPARE=shift-a STUB_COMPARE_NEW=shift-b STUB_UPDATE_HEAD=def456 STUB_BASE_FILES=f.py STUB_BASE_DIFF=insert-before run)
+ok "case G: genuine base-only move with base touching the shifted file keeps approval and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -q 'approval kept: only base moved' '$SF/logs/factory.jsonl'"
+ok "case G: base-window check read both merge-bases, the base's changed files and the base's own diff" "grep -q 'compare/main...abc123 --jq .merge_base_commit.sha' '$STUB_LOG' && grep -q 'compare/main...def456 --jq .merge_base_commit.sha' '$STUB_LOG' && grep -q 'compare/oldmb...newmb --jq .files' '$STUB_LOG' && grep -q 'compare/oldmb...newmb' '$STUB_LOG' && grep -q 'vnd.github.v3.diff' '$STUB_LOG'"
+# Case H: adversarial relocation: same hunk content and context moved to another line, merge-bases differ, but the base did not touch f.py.
+park shift-a
+export STUB_APPROVED=1
+echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=shift-b STUB_COMPARE_OLD=shift-a run)
+ok "case H: relocated hunk in a file the base did not change voids approval (exit 5, no merge)" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q 'approval voided' '$T/out' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+ok "case H: base-window check queried base changed files and found no f.py" "grep -q 'compare/oldmb...newmb --jq .files' '$STUB_LOG' && ! grep -q 'approval kept' '$SF/logs/factory.jsonl'"
+# Case I: OLD_MB equals NEW_MB: no base movement, so exact unnormalized hunk headers must match even when patch id and shape do.
+park shift-a
+export STUB_APPROVED=1
+echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=shift-b STUB_COMPARE_OLD=shift-a STUB_OLD_MB=same STUB_NEW_MB=same STUB_BASE_FILES=f.py run)
+ok "case I: same merge-base with shifted hunks voids approval (exit 5, no merge)" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+ok "case I: same merge-base does not consult the base changed-file list" "! grep -q -- '--jq .files' '$STUB_LOG'"
+park shift-a
+export STUB_APPROVED=1
+echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=changed STUB_COMPARE_OLD=shift-a STUB_OLD_MB=same STUB_NEW_MB=same run)
+ok "case I: same merge-base with an unrelated diff change voids approval (exit 5, no merge)" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q 'approval voided' '$T/out'"
+# Case J: API error fetching a merge-base is unknown: exit 6, keep approval, neither void nor merge.
+park shift-a
+export STUB_APPROVED=1
+echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=shift-b STUB_COMPARE_OLD=shift-a STUB_MB_FAIL=1 run)
+ok "case J: merge-base API error on the approval re-check keeps approval, exit 6, no merge" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q 'approval voided' '$T/out' && jq -e '.stage!=\"awaiting-approval\"' '$ST' >/dev/null && grep -q 'could not read the compare diff' '$T/out'"
+park shift-a
+export STUB_APPROVED=1
+rc=$(STUB_DIFF=changed STUB_COMPARE=shift-a STUB_COMPARE_NEW=shift-b STUB_UPDATE_HEAD=def456 STUB_BASE_FILES=f.py STUB_MB_FAIL=1 run)
+ok "case J: merge-base API error during review carry-over exits 6, no void, no merge" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q 'approval voided' '$T/out' && grep -q 'api error' '$T/out'"
+# Case K: API error fetching the base's changed-file list is unknown: exit 6, keep approval, neither void nor merge.
+park shift-a
+export STUB_APPROVED=1
+echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=shift-b STUB_COMPARE_OLD=shift-a STUB_BASE_FILES_FAIL=1 run)
+ok "case K: base changed-file list API error keeps approval, exit 6, no merge" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q 'approval voided' '$T/out' && jq -e '.stage!=\"awaiting-approval\"' '$ST' >/dev/null && grep -q 'could not read the compare diff' '$T/out'"
+# Case O: a permanent forge refusal (on GitLab, an unrelated collapsed/too-large/binary file, or a compare timeout) on
+# the base-window's own old_mb...new_mb comparison will never read differently later: it voids the approval (exit 5),
+# the same as a permanent refusal on the new head's own compare, instead of retrying forever (exit 6) like a real API error.
+park shift-a
+export STUB_APPROVED=1
+echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=shift-b STUB_COMPARE_OLD=shift-a STUB_BASE_FILES=f.py STUB_BASE_DIFF_REFUSED=1 run)
+ok "case O: permanent refusal of the base-window comparison voids approval, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+park shift-a
+export STUB_APPROVED=1
+rc=$(STUB_DIFF=changed STUB_COMPARE=shift-a STUB_COMPARE_NEW=shift-b STUB_UPDATE_HEAD=def456 STUB_BASE_FILES=f.py STUB_BASE_DIFF_REFUSED=1 run)
+ok "case O: permanent refusal of the base-window comparison during review carry-over does not retry forever (exit 2, no merge, no wrongly-kept review)" "[ $rc = 2 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'api error' '$T/out' && grep -q 'no factory review comment' '$T/out'"
+# Case L: the owner-approved head itself is unreachable (force-push or rebase) on the approval re-check: that can never be
+# read, so it must void the approval (exit 5) and ask again, the same as the review path's case D, not retry forever.
+park shift-a
+export STUB_APPROVED=1
+echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=shift-b STUB_COMPARE_OLD=fail run)
+ok "case L: unreachable approved head on the approval re-check voids approval (exit 5), not a retry" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q 'approval voided' '$T/out' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+# Case M: reviewer reproduction: the base only appends an unrelated comment line to f.py (so f.py is in the base's
+# changed-file list), while the PR's own hunk moved from line 1 to line 50 for an unrelated reason. File membership alone
+# must not carry the approval: the base's own edit positions do not shift line 1 to line 50, so the approval is void.
+park shift-a
+export STUB_APPROVED=1
+echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=shift-b STUB_COMPARE_OLD=shift-a STUB_BASE_FILES=f.py STUB_BASE_DIFF=append-end run)
+ok "case M: reviewer reproduction (base only touches an unrelated line elsewhere in the file) voids approval (exit 5, no merge)" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q 'approval voided' '$T/out' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+ok "case M: base-window check fetched the base's own diff for oldmb...newmb" "grep -q 'compare/oldmb...newmb' '$STUB_LOG' && grep -q 'vnd.github.v3.diff' '$STUB_LOG'"
+# Case P: the base inserts a repeated 16-line block before the approved hunk, then a later PR edit targets the
+# inserted block at the original coordinates. The raw hunk headers, patch id and shape are identical, but the
+# approved hunk now belongs at line 21 (5 + 16), so the remapped position must void the approval.
+park repeat-edit
+export STUB_APPROVED=1
+echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=repeat-edit STUB_COMPARE_OLD=repeat-edit STUB_BASE_FILES=f.py STUB_BASE_DIFF=insert-repeat-before run)
+ok "case P: repeated inserted block at original coordinates voids approval despite identical hunk headers, patch id and shape (exit 5, no merge)" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q 'approval voided' '$T/out' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+ok "case P: base-window check consulted base files and own diff, and did not keep approval" "grep -q 'compare/oldmb...newmb --jq .files' '$STUB_LOG' && grep -q 'compare/oldmb...newmb' '$STUB_LOG' && ! grep -q 'approval kept' '$SF/logs/factory.jsonl'"
+# Case N: base diff fetch failure or parse failure is unknown (API error): exit 6, keep approval, neither void nor merge.
+park shift-a
+export STUB_APPROVED=1
+echo def456 > "$STUB_HEAD_FILE"
+rc=$(GH_TRY_FAST=1 STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=shift-b STUB_COMPARE_OLD=shift-a STUB_BASE_FILES=f.py STUB_BASE_DIFF_FAIL=1 run)
+ok "case N: base diff API error keeps approval, exit 6, no merge" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q 'approval voided' '$T/out' && jq -e '.stage!=\"awaiting-approval\"' '$ST' >/dev/null && grep -q 'could not read the compare diff' '$T/out'"
+park shift-a
+export STUB_APPROVED=1
+echo def456 > "$STUB_HEAD_FILE"
+rc=$(GH_TRY_FAST=1 STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=shift-b STUB_COMPARE_OLD=shift-a STUB_BASE_FILES=f.py STUB_BASE_DIFF=malformed run)
+ok "case N: unparseable base diff keeps approval, exit 6, no merge" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q 'approval voided' '$T/out' && jq -e '.stage!=\"awaiting-approval\"' '$ST' >/dev/null && grep -q 'could not read the compare diff' '$T/out'"
+unset STUB_APPROVED
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

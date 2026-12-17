@@ -1,0 +1,134 @@
+#!/bin/bash
+# tests/claimctl-suite.sh [REPO_DIR]
+# Stub test for bin/claimctl.sh claim state: typed set-field values, fresh claims,
+# re-claiming released or done claims in place, and refusing active claims.
+# Uses a fake HOME, a local bare remote and stub gh and orca. Real tools and network untouched.
+D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-claimctl-suite.XXXXXX") || exit 2
+T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/home" "$T/stub" "$T/log"
+export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
+SFT="$HOME/.orca/software-factory"; pass=0; fail=0
+ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+state() { printf '%s\n' "$SFT/state/claims/test-app/$1/state.json"; }
+
+cat > "$T/stub/gh" <<'EOF'
+#!/bin/bash
+echo "gh $*" >> "$STUB_LOG"
+case "$*" in
+  "auth status") echo "Logged in"; exit 0;;
+esac
+exit 0
+EOF
+cat > "$T/stub/orca" <<'EOF'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Claim state","description":"Test claim state writes."},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}';;
+esac
+exit 0
+EOF
+chmod +x "$T/stub/"*
+export STUB_LOG="$T/log/calls"
+
+# A real checkout with a local bare origin so install and git checks need no network.
+git init -q -b main "$T/co"
+git -C "$T/co" -c user.email=factory@example.com -c user.name="Software Factory" commit -q --allow-empty -m init
+git init -q --bare -b main "$T/origin.git"
+git -C "$T/co" remote add origin "$T/origin.git"
+git -C "$T/co" push -q origin main
+
+env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null > "$T/log/init" 2>&1; rc=$?
+ok "install exits 0" "[ $rc = 0 ]"
+jq '.enabled=true | .models |= with_entries(.value=["stub/a","stub/b"])' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+
+# 3. Fresh claim keeps the existing behavior.
+rc=0; "$SFT/bin/claimctl.sh" claim ENG-1 > "$T/log/claim-fresh" 2>&1 || rc=$?
+ok "claim on a fresh key exits 0" "[ $rc = 0 ]"
+ok "fresh claim records attempts 0 as a number and stage claimed" "jq -e '(.attempts|type)==\"number\" and .attempts==0 and .stage==\"claimed\"' '$(state ENG-1)' >/dev/null"
+
+# 1. set-field stores integers as JSON numbers.
+"$SFT/bin/claimctl.sh" set-field ENG-1 attempts 3
+ok "set-field stores an integer as a JSON number" "jq -e '(.attempts|type)==\"number\" and .attempts==3' '$(state ENG-1)' >/dev/null"
+
+# 2. set-field keeps strings and booleans typed, and supports null.
+"$SFT/bin/claimctl.sh" set-field ENG-1 reviewRoute bot
+"$SFT/bin/claimctl.sh" set-field ENG-1 botSentAt "2026-12-14T10:00:00Z"
+"$SFT/bin/claimctl.sh" set-field ENG-1 flag true
+"$SFT/bin/claimctl.sh" set-field ENG-1 note null
+ok "set-field keeps a slug and an ISO timestamp as strings" "jq -e '(.reviewRoute|type)==\"string\" and .reviewRoute==\"bot\" and (.botSentAt|type)==\"string\" and .botSentAt==\"2026-12-14T10:00:00Z\"' '$(state ENG-1)' >/dev/null"
+ok "set-field keeps true as a boolean" "jq -e '(.flag|type)==\"boolean\" and .flag==true' '$(state ENG-1)' >/dev/null"
+ok "set-field stores null as null" "jq -e '.note==null and (has(\"note\"))' '$(state ENG-1)' >/dev/null"
+"$SFT/bin/claimctl.sh" set-field ENG-1 sha 0123
+ok "set-field keeps a leading-zero digit string as a string" "jq -e '(.sha|type)==\"string\" and .sha==\"0123\"' '$(state ENG-1)' >/dev/null"
+
+# 4. claim re-claims a released claim in place, keeping history.
+"$SFT/bin/claimctl.sh" claim ENG-2 || exit 1
+"$SFT/bin/claimctl.sh" set-field ENG-2 attempts 2
+"$SFT/bin/claimctl.sh" set-field ENG-2 startedAt "2026-01-02T03:04:05Z"
+"$SFT/bin/claimctl.sh" set-field ENG-2 reviewRoute bot
+"$SFT/bin/claimctl.sh" set-field ENG-2 dispatchId disp-old
+"$SFT/bin/claimctl.sh" set-field ENG-2 heartbeatAt "2026-01-02T03:04:06Z"
+"$SFT/bin/claimctl.sh" release ENG-2 released
+rc=0; "$SFT/bin/claimctl.sh" claim ENG-2 > "$T/log/claim-released" 2>&1 || rc=$?
+ok "claim on a released claim succeeds" "[ $rc = 0 ]"
+ok "re-claim sets stage claimed" "jq -e '.stage==\"claimed\"' '$(state ENG-2)' >/dev/null"
+ok "re-claim keeps attempts as a number and startedAt" "jq -e '(.attempts|type)==\"number\" and .attempts==2 and .startedAt==\"2026-01-02T03:04:05Z\"' '$(state ENG-2)' >/dev/null"
+ok "re-claim keeps issue, owner and repo history" "jq -e '.issue==\"ENG-2\" and .owner==\"factory-lead\" and .repo==\"acme/test-app\"' '$(state ENG-2)' >/dev/null"
+ok "re-claim clears releasedAt, dispatchId and heartbeatAt" "jq -e '(has(\"releasedAt\")|not) and (has(\"dispatchId\")|not) and (has(\"heartbeatAt\")|not)' '$(state ENG-2)' >/dev/null"
+ok "re-claim releases its claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-2' ]"
+
+# 5. claim re-claims a done claim with the same history-keeping rules.
+"$SFT/bin/claimctl.sh" claim ENG-3 || exit 1
+"$SFT/bin/claimctl.sh" set-field ENG-3 attempts 1
+"$SFT/bin/claimctl.sh" set-field ENG-3 startedAt "2026-02-03T04:05:06Z"
+"$SFT/bin/claimctl.sh" set-field ENG-3 dispatchId disp-done
+"$SFT/bin/claimctl.sh" set-field ENG-3 heartbeatAt "2026-02-03T04:05:07Z"
+"$SFT/bin/claimctl.sh" release ENG-3 'done'
+rc=0; "$SFT/bin/claimctl.sh" claim ENG-3 > "$T/log/claim-done" 2>&1 || rc=$?
+ok "claim on a done claim succeeds" "[ $rc = 0 ]"
+ok "done re-claim keeps attempts and startedAt and sets stage claimed" "jq -e '.stage==\"claimed\" and (.attempts|type)==\"number\" and .attempts==1 and .startedAt==\"2026-02-03T04:05:06Z\"' '$(state ENG-3)' >/dev/null"
+ok "done re-claim clears releasedAt, dispatchId and heartbeatAt" "jq -e '(has(\"releasedAt\")|not) and (has(\"dispatchId\")|not) and (has(\"heartbeatAt\")|not)' '$(state ENG-3)' >/dev/null"
+
+# 6. claim still refuses an active claim and leaves its state untouched.
+"$SFT/bin/claimctl.sh" claim ENG-4 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-4 dev
+cp "$(state ENG-4)" "$T/eng4-before"
+rc=0; "$SFT/bin/claimctl.sh" claim ENG-4 > "$T/log/claim-active" 2>&1 || rc=$?
+ok "claim on an active claim exits 1" "[ $rc = 1 ]"
+ok "claim on an active claim leaves state.json unchanged" "cmp -s '$(state ENG-4)' '$T/eng4-before'"
+
+# 7. Re-claim is not a wipe: prior stage fields survive.
+ok "re-claim keeps a prior stage-specific field" "jq -e '.reviewRoute==\"bot\"' '$(state ENG-2)' >/dev/null"
+
+# 8. Re-claiming an idea-lane claim switches it to the implementation lane.
+"$SFT/bin/idea-claim.sh" ENG-5 > "$T/log/idea-claim-released" 2>&1 || exit 1
+ok "idea-claim creates a kind idea claim" "jq -e '.kind==\"idea\" and .stage==\"idea-design\"' '$(state ENG-5)' >/dev/null"
+"$SFT/bin/claimctl.sh" release ENG-5 released
+rc=0; "$SFT/bin/claimctl.sh" claim ENG-5 > "$T/log/claim-idea-released" 2>&1 || rc=$?
+ok "claim on a released idea claim succeeds" "[ $rc = 0 ]"
+ok "released idea re-claim sets kind impl and stage claimed" "jq -e '.kind==\"impl\" and .stage==\"claimed\"' '$(state ENG-5)' >/dev/null"
+ok "released idea re-claim counts in implementation active claims" "'$SFT/bin/claimctl.sh' active | grep -qx ENG-5"
+ok "released idea re-claim is not in idea active claims" "! '$SFT/bin/claimctl.sh' active idea | grep -qx ENG-5"
+
+"$SFT/bin/idea-claim.sh" ENG-6 > "$T/log/idea-claim-done" 2>&1 || exit 1
+"$SFT/bin/claimctl.sh" release ENG-6 'done'
+rc=0; "$SFT/bin/claimctl.sh" claim ENG-6 > "$T/log/claim-idea-done" 2>&1 || rc=$?
+ok "claim on a done idea claim succeeds" "[ $rc = 0 ]"
+ok "done idea re-claim sets kind impl and stage claimed" "jq -e '.kind==\"impl\" and .stage==\"claimed\"' '$(state ENG-6)' >/dev/null"
+ok "done idea re-claim counts in implementation active claims" "'$SFT/bin/claimctl.sh' active | grep -qx ENG-6"
+
+# 9. Release and re-claim clear a stale onHold exemption.
+"$SFT/bin/claimctl.sh" claim ENG-7 || exit 1
+"$SFT/bin/claimctl.sh" set-field ENG-7 onHold true
+"$SFT/bin/claimctl.sh" release ENG-7 released
+ok "release clears onHold" "jq -e '.onHold != true' '$(state ENG-7)' >/dev/null"
+rc=0; "$SFT/bin/claimctl.sh" claim ENG-7 > "$T/log/claim-onhold-released" 2>&1 || rc=$?
+ok "claim on a released onHold claim succeeds" "[ $rc = 0 ]"
+ok "re-claim after release has onHold not true" "jq -e '.stage==\"claimed\" and (.onHold != true)' '$(state ENG-7)' >/dev/null"
+
+"$SFT/bin/claimctl.sh" release ENG-7 'done'
+jq '.onHold=true' "$(state ENG-7)" > "$T/eng7-held" && mv "$T/eng7-held" "$(state ENG-7)"
+rc=0; "$SFT/bin/claimctl.sh" claim ENG-7 > "$T/log/claim-onhold-done" 2>&1 || rc=$?
+ok "re-claim of a done onHold claim clears onHold" "jq -e '.stage==\"claimed\" and (.onHold != true)' '$(state ENG-7)' >/dev/null"
+
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

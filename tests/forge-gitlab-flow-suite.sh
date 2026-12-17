@@ -20,6 +20,7 @@ ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1
 # collapsed or too_large, so both stub glabs below need a plain non-flagged diffs fixture and a matching raw_diffs
 # fixture whose content both this digest and bin/review-comment.sh's own "cr_diff ... | shasum -a 256 | cut -c1-16"
 # hash identically.
+# shellcheck disable=SC2089 # the literal JSON escape \n must stay a backslash-n for jq inside the stub, not become a real newline
 DIFFS_FIXTURE='[{"old_path":"a","new_path":"b","diff":"x\n","new_file":false,"deleted_file":false,"collapsed":false,"too_large":false}]'
 RAW_DIFF_FIXTURE=$'diff --git a/a b/b\nindex 0000000..1111111 100644\n--- a/a\n+++ b/b\nx\n'
 # forge_gitlab_diff's own command substitution around the raw_diffs call strips RAW_DIFF_FIXTURE's one trailing
@@ -27,7 +28,8 @@ RAW_DIFF_FIXTURE=$'diff --git a/a b/b\nindex 0000000..1111111 100644\n--- a/a\n+
 # review-comment.sh pipes cr_diff's output straight into shasum with no command substitution of its own, so this
 # must hash those exact bytes (not a second trailing newline on top) to match what it actually hashes.
 REVIEW_DIGEST=$(printf '%s' "$RAW_DIFF_FIXTURE" | shasum -a 256 | cut -c1-16)
-export REVIEW_DIGEST RAW_DIFF_FIXTURE DIFFS_FIXTURE   # referenced literally inside the quoted ('EOS') glab stub heredocs below, resolved at runtime
+# shellcheck disable=SC2090 # exported for the quoted ('EOS') glab stub heredocs below, which expand it at runtime without re-parsing escapes
+export REVIEW_DIGEST RAW_DIFF_FIXTURE DIFFS_FIXTURE
 
 cat > "$T/stub/glab" <<'EOS'
 #!/bin/bash
@@ -106,7 +108,9 @@ echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in "linear issue") echo '{"result":{"issue":{"identifier":"ENG-9","labels":[]}}}';; esac
 exit 0
 EOS
-chmod +x "$T/stub/"*; export STUB_LOG="$T/calls" FORGE_GITLAB_POLL_FAST=1
+chmod +x "$T/stub/"*
+printf '#!/bin/bash\nexit 0\n' > "$T/stub/sleep"; chmod +x "$T/stub/sleep"   # merge.sh's own "sleep 60" grace period: a no-op here, the same test speedup merge-suite.sh already applies
+export STUB_LOG="$T/calls" FORGE_GITLAB_POLL_FAST=1
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
 git init -q -b main "$T/co"
 env PROJECT_NAME="Widgets" GITHUB_REPO=acme/widgets TEAM=ENG LINEAR_WORKSPACE=w CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
@@ -122,7 +126,7 @@ ok "pr.sh calls glab api ... merge_requests -X POST, never gh" "grep -q 'merge_r
 
 echo "--- review comment: posted as a plain note (POST .../notes), never a discussion"
 : > "$STUB_LOG"
-echo "findings" > "$T/review.md"; echo "qa" > "$T/qa.md"
+echo "findings" > "$T/review.md"; printf 'QA: PASS\ncriteria covered\n' > "$T/qa.md"
 "$SF/bin/review-comment.sh" ENG-9 9 APPROVED "$T/review.md" "$T/qa.md" reviewer-model qa-model > "$T/rc.out" 2>&1
 ok "review-comment.sh posts through POST .../merge_requests/9/notes" "grep -q 'merge_requests/9/notes -X POST' '$STUB_LOG'"
 ok "reviewApproved is recorded on the claim" "[ \"\$(jq -r .reviewApproved '$SF/state/claims/widgets/ENG-9/state.json')\" = true ]"
@@ -143,7 +147,9 @@ ok "approval.sh reports the label through glab, never gh" "echo \"\$OUT\" | grep
 
 echo "--- item 2: approval by comment on GitLab (this path had no test before, which is how cr_whoami without a repository got through)"
 : > "$STUB_LOG"
-rc=0; OUT=$(FACTORY_PROJECT=Widgets STUB_WHOAMI=owner STUB_APPROVAL_NOTES_JSON='[{"id":1,"body":"factory-approve","created_at":"2030-01-01T00:00:00Z","system":false,"author":{"username":"owner"}}]' "$SF/bin/approval.sh" ENG-9 9) || rc=$?
+rc=0
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
+OUT=$(FACTORY_PROJECT=Widgets STUB_WHOAMI=owner STUB_APPROVAL_NOTES_JSON='[{"id":1,"body":"factory-approve","created_at":"2030-01-01T00:00:00Z","system":false,"author":{"username":"owner"}}]' "$SF/bin/approval.sh" ENG-9 9) || rc=$?
 ok "the right user's exact command, after awaitingSince, is accepted" "[ $rc = 0 ] && echo \"\$OUT\" | grep -q '^comment factory-approve'"
 ok "approval.sh calls glab api user with the repository, never cr_whoami with no repository" "grep -q '^glab api user --hostname gitlab.example.com' '$STUB_LOG'"
 : > "$STUB_LOG"
@@ -154,7 +160,7 @@ rc=0; FACTORY_PROJECT=Widgets STUB_WHOAMI=owner STUB_APPROVAL_NOTES_JSON='[{"id"
 ok "the right user's exact command from before awaitingSince (too early) is refused" "[ $rc = 1 ]"
 : > "$STUB_LOG"
 rc=0; FACTORY_PROJECT=Widgets STUB_WHOAMI_FAIL=1 STUB_APPROVAL_NOTES_JSON='[{"id":1,"body":"factory-approve","created_at":"2030-01-01T00:00:00Z","system":false,"author":{"username":""}}]' "$SF/bin/approval.sh" ENG-9 9 >/dev/null 2>&1 || rc=$?
-ok "an unreadable (empty) user name is refused outright, never matched against anything" "[ $rc = 1 ]"
+ok "an unreadable user name is a failed read (exit 2), refused outright, never matched against anything" "[ $rc = 2 ]"
 
 echo "--- update then merge: rebase (no merge-the-target-in endpoint on GitLab), confirmed against the real target branch head, then squash with a validated sha and no auto-merge"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body"
@@ -244,6 +250,331 @@ ok "merge.sh stops at once (needs human), never loops the full ~40 minute budget
 ok "the full reason reaches the output: the GitLab account is not verified, not an empty 'CI error: '" "grep -q 'account is not verified' '$T/m4.out' && ! grep -qE 'CI error: \$' '$T/m4.out'"
 ok "no merge call was made" "[ ! -e '$STUB_LOG.merge' ]"
 
+echo "--- PR 19 discussion r4940708073: a GitLab mode-only change between two reviewed heads must void an owner approval kept over a base-only move, not carry it over"
+# Builds the real pre-fix/post-fix reconstruction (diff_fingerprints' own pipeline, copied verbatim from bin/merge.sh)
+# for the diff cr_compare_diff(main, WANT_HEAD) reconstructs when the file's mode is unchanged there, so the claim's
+# awaitingPatchId/awaitingPatchShape below are the genuine values a real park would have recorded, not placeholders:
+# reverting bin/forge-gitlab.sh's mode-line fix against this same fixture reproduces the bug this closes (the owner's
+# approval wrongly kept and the mode change merged unreviewed), since the WANT_HEAD and CUR_HEAD compare diffs would
+# then be byte-identical (a_mode/b_mode discarded) and so carry the same patch id despite an unchanged merge base.
+WANT_HEAD="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1"
+CUR_HEAD="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2"
+OLD_CMP_DIFF=$'diff --git a/run.sh b/run.sh\n--- a/run.sh\n+++ b/run.sh\n@@ -1,2 +1,2 @@\n-echo hi\n+echo hello\n echo bye\n'
+printf '%s' "$OLD_CMP_DIFF" > "$T/old-cmp.diff"
+OLD_PID=$(git patch-id --verbatim < "$T/old-cmp.diff" | cut -d' ' -f1)
+OLD_SHAPE=$(awk '
+  /^diff --git / { print; next }
+  /^(old mode |new mode |new file mode )/ { print; next }
+  /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/ {
+    sub(/^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/, "@@ HUNK @@")
+    print
+  }' "$T/old-cmp.diff" | shasum -a 256 | cut -c1-16)
+jq -n --arg pid "$OLD_PID" --arg shape "$OLD_SHAPE" --arg head "$WANT_HEAD" '{
+  issue:"ENG-9", stage:"awaiting-approval", reviewApproved:true,
+  awaitingSince:"2020-01-01T00:00:00Z", prNumber:9,
+  repo:"https://gitlab.example.com/acme/widgets", mergeSubject:"Widgets (#9)",
+  awaitingDiffSha:"0000000000000000", awaitingHead:$head,
+  awaitingPatchId:$pid, awaitingPatchShape:$shape
+}' > "$SF/state/claims/widgets/ENG-9/state.json"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body"
+cat > "$T/stub/glab" <<EOS
+#!/bin/bash
+echo "glab \$*" >> "\$STUB_LOG"
+METHOD=""; INPUTFILE=""; prevarg=""
+for a in "\$@"; do
+  case "\$prevarg" in -X) METHOD="\$a";; --input) INPUTFILE="\$a";; esac
+  prevarg="\$a"
+done
+if [ -n "\$INPUTFILE" ] && [ -f "\$INPUTFILE" ]; then cat "\$INPUTFILE" >> "\$STUB_LOG.body"; echo >> "\$STUB_LOG.body"; fi
+if [ "\$1" = api ] && [ -n "\$METHOD" ]; then
+  case "\$2 \$METHOD" in
+    "projects/acme%2Fwidgets/merge_requests/9/rebase PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9/notes POST") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; echo '{"id":1}'; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9 PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; echo '{"iid":9}'; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9/merge PUT") echo "MERGE-CALLED" >> "\$STUB_LOG.merge"; echo '{"state":"merged","merge_commit_sha":"mergedsha2"}'; exit 0;;
+  esac
+fi
+case "\$*" in
+  "api projects/acme%2Fwidgets/merge_requests/9?include_rebase_in_progress=true --hostname gitlab.example.com")
+    echo '{"rebase_in_progress":false,"merge_error":null,"diff_refs":{"base_sha":"basehead2"},"target_branch":"main"}'; exit 0;;
+  "api projects/acme%2Fwidgets/repository/branches/main --hostname gitlab.example.com")
+    echo '{"name":"main","commit":{"id":"basehead2"}}'; exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9 --hostname gitlab.example.com")
+    echo '{"iid":9,"state":"opened","title":"t","description":"b","source_branch":"factory/ENG-9","target_branch":"main","web_url":"https://gitlab.example.com/acme/widgets/-/merge_requests/9","labels":["merge-approved"],"detailed_merge_status":"mergeable","merged_at":null,"merge_commit_sha":null,"sha":"$CUR_HEAD","head_pipeline":{"id":900,"sha":"$CUR_HEAD"},"diff_refs":{"base_sha":"basehead2"}}'; exit 0;;
+  "api projects/acme%2Fwidgets/pipelines/900/jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    echo '[{"name":"build","status":"success","allow_failure":false},{"name":"test","status":"success","allow_failure":false}]' | jq -c '.[]'; exit 0;;
+  "api projects/acme%2Fwidgets/pipelines/900/trigger_jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson") exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/notes?per_page=100&sort=asc&order_by=created_at --hostname gitlab.example.com --paginate --output ndjson")
+    echo '{"id":1,"body":"<!-- factory-review:v1 head=$CUR_HEAD diff=placeholderdiff1234 verdict=APPROVED -->\nreview","created_at":"2026-01-01T00:00:00Z","system":false,"author":{"username":"owner"}}'; exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/discussions?per_page=100 --hostname gitlab.example.com --paginate --output ndjson") exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/diffs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    echo '$DIFFS_FIXTURE' | jq -c '.[]'; exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/raw_diffs --hostname gitlab.example.com")
+    printf '%s' '$RAW_DIFF_FIXTURE'; exit 0;;
+  "api projects/acme%2Fwidgets/repository/compare?from=main&to=$WANT_HEAD --hostname gitlab.example.com")
+    echo '{"diffs":[{"old_path":"run.sh","new_path":"run.sh","diff":"@@ -1,2 +1,2 @@\n-echo hi\n+echo hello\n echo bye\n","new_file":false,"deleted_file":false,"a_mode":"100644","b_mode":"100644"}]}'; exit 0;;
+  "api projects/acme%2Fwidgets/repository/compare?from=main&to=$CUR_HEAD --hostname gitlab.example.com")
+    echo '{"diffs":[{"old_path":"run.sh","new_path":"run.sh","diff":"@@ -1,2 +1,2 @@\n-echo hi\n+echo hello\n echo bye\n","new_file":false,"deleted_file":false,"a_mode":"100644","b_mode":"100755"}]}'; exit 0;;
+  "api projects/acme%2Fwidgets/repository/merge_base?refs[]=main&refs[]=$WANT_HEAD --hostname gitlab.example.com")
+    echo '{"id":"commonbase1"}'; exit 0;;
+  "api projects/acme%2Fwidgets/repository/merge_base?refs[]=main&refs[]=$CUR_HEAD --hostname gitlab.example.com")
+    echo '{"id":"commonbase1"}'; exit 0;;
+esac
+echo "UNEXPECTED glab \$*" >> "\$STUB_LOG.bad"; exit 99
+EOS
+chmod +x "$T/stub/glab"
+rc=0; GH_TRY_FAST=1 "$SF/bin/merge.sh" ENG-9 9 "Widgets (#9)" > "$T/m5.out" 2>&1 || rc=$?
+ok "a mode-only change between the approved head and the current head voids the approval, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'approval voided, awaiting again' '$T/m5.out'"
+ok "the log records the void, never a wrongly kept approval" "grep -q 'approval voided: PR diff changed' '$SF/logs/factory.jsonl' && ! grep -q 'approval kept: only base moved' '$SF/logs/factory.jsonl'"
+ok "the merge-approved label was removed, not left in place" "grep -q '\"remove_labels\":\"merge-approved\"' '$STUB_LOG.body'"
+ok "the claim is parked back at awaiting-approval, not merging" "[ \"\$(jq -r .stage '$SF/state/claims/widgets/ENG-9/state.json')\" = awaiting-approval ]"
+ok "it did consult both compare diffs for the base-window check (not short-circuited for an unrelated reason)" "grep -q \"repository/compare?from=main&to=$WANT_HEAD\" '$STUB_LOG' && grep -q \"repository/compare?from=main&to=$CUR_HEAD\" '$STUB_LOG'"
+
+echo "--- PR 19 discussion r4940999956: a collapsed file changing between two reviewed heads must void an owner approval kept over an unchanged merge base, not silently carry it over"
+# Reproduces the exact bug the fix closes: GitLab's repository/compare endpoint leaves "diff" empty for a file it marks
+# collapsed (the same as merge_requests/:iid/diffs does), so reconstructing it anyway produces byte-identical header-only
+# text for WANT_HEAD3 and CUR_HEAD3 regardless of what the hidden content actually did between them. CMP3_DIFFS_JSON below
+# is deliberately the exact same fixture for both heads: GitLab's own response would look the same either way, which is
+# the whole point of the gap. OLD_PID3/OLD_SHAPE3 are computed by hand with the pre-fix reconstruction (the same jq
+# filter forge_gitlab_compare_diff used before this fix, with no collapsed/too_large check), so the claim below carries
+# the genuine fingerprint a real park would have recorded under the old, vulnerable code.
+WANT_HEAD3="ccccccccccccccccccccccccccccccccccccccc3"
+CUR_HEAD3="ddddddddddddddddddddddddddddddddddddddd4"
+CMP3_DIFFS_JSON='[{"old_path":"huge.bin","new_path":"huge.bin","diff":"","new_file":false,"deleted_file":false,"collapsed":true,"too_large":false}]'
+OLD_CMP_DIFF3=$(printf '%s' "$CMP3_DIFFS_JSON" | jq -r '
+  .[] |
+  (if .new_file then "/dev/null" else "a/" + .old_path end) as $a |
+  (if .deleted_file then "/dev/null" else "b/" + .new_path end) as $b |
+  "diff --git a/" + .old_path + " b/" + .new_path + "\n--- " + $a + "\n+++ " + $b + "\n" + .diff')
+printf '%s\n' "$OLD_CMP_DIFF3" > "$T/old-cmp3.diff"
+OLD_PID3=$(git patch-id --verbatim < "$T/old-cmp3.diff" | cut -d' ' -f1)
+OLD_SHAPE3=$(awk '
+  /^diff --git / { print; next }
+  /^(old mode |new mode |new file mode )/ { print; next }
+  /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/ {
+    sub(/^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/, "@@ HUNK @@")
+    print
+  }' "$T/old-cmp3.diff" | shasum -a 256 | cut -c1-16)
+jq -n --arg pid "$OLD_PID3" --arg shape "$OLD_SHAPE3" --arg head "$WANT_HEAD3" '{
+  issue:"ENG-9", stage:"awaiting-approval", reviewApproved:true,
+  awaitingSince:"2020-01-01T00:00:00Z", prNumber:9,
+  repo:"https://gitlab.example.com/acme/widgets", mergeSubject:"Widgets (#9)",
+  awaitingDiffSha:"0000000000000000", awaitingHead:$head,
+  awaitingPatchId:$pid, awaitingPatchShape:$shape
+}' > "$SF/state/claims/widgets/ENG-9/state.json"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body"
+cat > "$T/stub/glab" <<EOS
+#!/bin/bash
+echo "glab \$*" >> "\$STUB_LOG"
+METHOD=""; INPUTFILE=""; prevarg=""
+for a in "\$@"; do
+  case "\$prevarg" in -X) METHOD="\$a";; --input) INPUTFILE="\$a";; esac
+  prevarg="\$a"
+done
+if [ -n "\$INPUTFILE" ] && [ -f "\$INPUTFILE" ]; then cat "\$INPUTFILE" >> "\$STUB_LOG.body"; echo >> "\$STUB_LOG.body"; fi
+if [ "\$1" = api ] && [ -n "\$METHOD" ]; then
+  case "\$2 \$METHOD" in
+    "projects/acme%2Fwidgets/merge_requests/9/rebase PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9/notes POST") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; echo '{"id":1}'; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9 PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; echo '{"iid":9}'; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9/merge PUT") echo "MERGE-CALLED" >> "\$STUB_LOG.merge"; echo '{"state":"merged","merge_commit_sha":"mergedsha3"}'; exit 0;;
+  esac
+fi
+case "\$*" in
+  "api projects/acme%2Fwidgets/merge_requests/9?include_rebase_in_progress=true --hostname gitlab.example.com")
+    echo '{"rebase_in_progress":false,"merge_error":null,"diff_refs":{"base_sha":"basehead3"},"target_branch":"main"}'; exit 0;;
+  "api projects/acme%2Fwidgets/repository/branches/main --hostname gitlab.example.com")
+    echo '{"name":"main","commit":{"id":"basehead3"}}'; exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9 --hostname gitlab.example.com")
+    echo '{"iid":9,"state":"opened","title":"t","description":"b","source_branch":"factory/ENG-9","target_branch":"main","web_url":"https://gitlab.example.com/acme/widgets/-/merge_requests/9","labels":["merge-approved"],"detailed_merge_status":"mergeable","merged_at":null,"merge_commit_sha":null,"sha":"$CUR_HEAD3","head_pipeline":{"id":900,"sha":"$CUR_HEAD3"},"diff_refs":{"base_sha":"basehead3"}}'; exit 0;;
+  "api projects/acme%2Fwidgets/pipelines/900/jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    echo '[{"name":"build","status":"success","allow_failure":false},{"name":"test","status":"success","allow_failure":false}]' | jq -c '.[]'; exit 0;;
+  "api projects/acme%2Fwidgets/pipelines/900/trigger_jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson") exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/notes?per_page=100&sort=asc&order_by=created_at --hostname gitlab.example.com --paginate --output ndjson")
+    echo '{"id":1,"body":"<!-- factory-review:v1 head=$CUR_HEAD3 diff=placeholderdiff1234 verdict=APPROVED -->\nreview","created_at":"2026-01-01T00:00:00Z","system":false,"author":{"username":"owner"}}'; exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/discussions?per_page=100 --hostname gitlab.example.com --paginate --output ndjson") exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/diffs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    echo '$DIFFS_FIXTURE' | jq -c '.[]'; exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/raw_diffs --hostname gitlab.example.com")
+    printf '%s' '$RAW_DIFF_FIXTURE'; exit 0;;
+  "api projects/acme%2Fwidgets/repository/compare?from=main&to=$WANT_HEAD3 --hostname gitlab.example.com")
+    echo '{"diffs":$CMP3_DIFFS_JSON}'; exit 0;;
+  "api projects/acme%2Fwidgets/repository/compare?from=main&to=$CUR_HEAD3 --hostname gitlab.example.com")
+    echo '{"diffs":$CMP3_DIFFS_JSON}'; exit 0;;
+  "api projects/acme%2Fwidgets/repository/merge_base?refs[]=main&refs[]=$WANT_HEAD3 --hostname gitlab.example.com")
+    echo '{"id":"commonbase3"}'; exit 0;;
+  "api projects/acme%2Fwidgets/repository/merge_base?refs[]=main&refs[]=$CUR_HEAD3 --hostname gitlab.example.com")
+    echo '{"id":"commonbase3"}'; exit 0;;
+esac
+echo "UNEXPECTED glab \$*" >> "\$STUB_LOG.bad"; exit 99
+EOS
+chmod +x "$T/stub/glab"
+rc=0; GH_TRY_FAST=1 "$SF/bin/merge.sh" ENG-9 9 "Widgets (#9)" > "$T/m6.out" 2>&1 || rc=$?
+ok "a collapsed file in the compare endpoint's own diffs array, unchanged merge base, never merges on a reconstructed, incomplete fingerprint" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'approval voided, awaiting again' '$T/m6.out'"
+ok "the log records the void, never a wrongly kept approval" "grep -q 'approval voided: PR diff changed' '$SF/logs/factory.jsonl' && ! grep -q 'approval kept: only base moved' '$SF/logs/factory.jsonl'"
+ok "the merge-approved label was removed, not left in place" "grep -q '\"remove_labels\":\"merge-approved\"' '$STUB_LOG.body'"
+ok "the claim is parked back at awaiting-approval, not merging" "[ \"\$(jq -r .stage '$SF/state/claims/widgets/ENG-9/state.json')\" = awaiting-approval ]"
+ok "it refused the comparison instead of silently reconstructing the collapsed file's entry" "grep -qi 'collapsed' '$T/m6.out' || grep -qi 'collapsed' '$SF/logs/factory.jsonl'"
+
+echo "--- PR 19 discussion r4941172543: a file collapsing or becoming too large only on the new head must void the approval and never retry forever, while the unchanged old head still reads cleanly"
+# Reproduces the exact gap the review flagged: forge_gitlab_compare_diff's own compare of the base against WANT_HEAD5
+# (the approved head) reads a normal, complete diff, while the same compare against CUR_HEAD5 (today's head, after a
+# push that collapses or over-sizes a file) is refused by GitLab itself. Before this fix base_only_carry_ok's new-head
+# branch could not tell that refusal apart from a transient API error: it returned 3 unconditionally, which
+# bin/merge.sh's onApproval re-check treats as "unknown, retry" (exit 6), so the claim would retry every sweep
+# forever, never void, never merge, and never tell anyone. OLD_PID5/OLD_SHAPE5 are never actually read on this path
+# (base_only_carry_ok returns before it gets to compare them), but are computed from the real reconstruction anyway
+# so the claim below looks like what a genuine park would have recorded.
+WANT_HEAD5="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee5"
+CUR_HEAD5="fffffffffffffffffffffffffffffffffffffff6"
+OLD_CMP_DIFF5=$'diff --git a/run.sh b/run.sh\n--- a/run.sh\n+++ b/run.sh\n@@ -1,2 +1,2 @@\n-echo hi\n+echo hello\n echo bye\n'
+printf '%s' "$OLD_CMP_DIFF5" > "$T/old-cmp5.diff"
+OLD_PID5=$(git patch-id --verbatim < "$T/old-cmp5.diff" | cut -d' ' -f1)
+OLD_SHAPE5=$(awk '
+  /^diff --git / { print; next }
+  /^(old mode |new mode |new file mode )/ { print; next }
+  /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/ {
+    sub(/^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/, "@@ HUNK @@")
+    print
+  }' "$T/old-cmp5.diff" | shasum -a 256 | cut -c1-16)
+CMP5_OLD_DIFFS_JSON='[{"old_path":"run.sh","new_path":"run.sh","diff":"@@ -1,2 +1,2 @@\n-echo hi\n+echo hello\n echo bye\n","new_file":false,"deleted_file":false,"a_mode":"100644","b_mode":"100644"}]'
+CMP5_NEW_DIFFS_JSON='[{"old_path":"huge.bin","new_path":"huge.bin","diff":"","new_file":false,"deleted_file":false,"collapsed":true,"too_large":false}]'
+jq -n --arg pid "$OLD_PID5" --arg shape "$OLD_SHAPE5" --arg head "$WANT_HEAD5" '{
+  issue:"ENG-9", stage:"awaiting-approval", reviewApproved:true,
+  awaitingSince:"2020-01-01T00:00:00Z", prNumber:9,
+  repo:"https://gitlab.example.com/acme/widgets", mergeSubject:"Widgets (#9)",
+  awaitingDiffSha:"0000000000000000", awaitingHead:$head,
+  awaitingPatchId:$pid, awaitingPatchShape:$shape
+}' > "$SF/state/claims/widgets/ENG-9/state.json"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body"
+cat > "$T/stub/glab" <<EOS
+#!/bin/bash
+echo "glab \$*" >> "\$STUB_LOG"
+METHOD=""; INPUTFILE=""; prevarg=""
+for a in "\$@"; do
+  case "\$prevarg" in -X) METHOD="\$a";; --input) INPUTFILE="\$a";; esac
+  prevarg="\$a"
+done
+if [ -n "\$INPUTFILE" ] && [ -f "\$INPUTFILE" ]; then cat "\$INPUTFILE" >> "\$STUB_LOG.body"; echo >> "\$STUB_LOG.body"; fi
+if [ "\$1" = api ] && [ -n "\$METHOD" ]; then
+  case "\$2 \$METHOD" in
+    "projects/acme%2Fwidgets/merge_requests/9/rebase PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9/notes POST") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; echo '{"id":1}'; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9 PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; echo '{"iid":9}'; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9/merge PUT") echo "MERGE-CALLED" >> "\$STUB_LOG.merge"; echo '{"state":"merged","merge_commit_sha":"mergedsha5"}'; exit 0;;
+  esac
+fi
+case "\$*" in
+  "api projects/acme%2Fwidgets/merge_requests/9?include_rebase_in_progress=true --hostname gitlab.example.com")
+    echo '{"rebase_in_progress":false,"merge_error":null,"diff_refs":{"base_sha":"basehead5"},"target_branch":"main"}'; exit 0;;
+  "api projects/acme%2Fwidgets/repository/branches/main --hostname gitlab.example.com")
+    echo '{"name":"main","commit":{"id":"basehead5"}}'; exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9 --hostname gitlab.example.com")
+    echo '{"iid":9,"state":"opened","title":"t","description":"b","source_branch":"factory/ENG-9","target_branch":"main","web_url":"https://gitlab.example.com/acme/widgets/-/merge_requests/9","labels":["merge-approved"],"detailed_merge_status":"mergeable","merged_at":null,"merge_commit_sha":null,"sha":"$CUR_HEAD5","head_pipeline":{"id":900,"sha":"$CUR_HEAD5"},"diff_refs":{"base_sha":"basehead5"}}'; exit 0;;
+  "api projects/acme%2Fwidgets/pipelines/900/jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    echo '[{"name":"build","status":"success","allow_failure":false},{"name":"test","status":"success","allow_failure":false}]' | jq -c '.[]'; exit 0;;
+  "api projects/acme%2Fwidgets/pipelines/900/trigger_jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson") exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/notes?per_page=100&sort=asc&order_by=created_at --hostname gitlab.example.com --paginate --output ndjson")
+    echo '{"id":1,"body":"<!-- factory-review:v1 head=$CUR_HEAD5 diff=placeholderdiff1234 verdict=APPROVED -->\nreview","created_at":"2026-01-01T00:00:00Z","system":false,"author":{"username":"owner"}}'; exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/discussions?per_page=100 --hostname gitlab.example.com --paginate --output ndjson") exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/diffs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    echo '$DIFFS_FIXTURE' | jq -c '.[]'; exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/raw_diffs --hostname gitlab.example.com")
+    printf '%s' '$RAW_DIFF_FIXTURE'; exit 0;;
+  "api projects/acme%2Fwidgets/repository/compare?from=main&to=$WANT_HEAD5 --hostname gitlab.example.com")
+    echo '{"diffs":$CMP5_OLD_DIFFS_JSON}'; exit 0;;
+  "api projects/acme%2Fwidgets/repository/compare?from=main&to=$CUR_HEAD5 --hostname gitlab.example.com")
+    echo '{"diffs":$CMP5_NEW_DIFFS_JSON}'; exit 0;;
+esac
+echo "UNEXPECTED glab \$*" >> "\$STUB_LOG.bad"; exit 99
+EOS
+chmod +x "$T/stub/glab"
+rc=0; GH_TRY_FAST=1 "$SF/bin/merge.sh" ENG-9 9 "Widgets (#9)" > "$T/m7.out" 2>&1 || rc=$?
+ok "a file that collapses or becomes too large only on the new head voids the approval (exit 5), it does not retry forever (exit 6)" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'approval voided, awaiting again' '$T/m7.out'"
+ok "the log records the void, never a wrongly kept approval and never an api-error retry" "grep -q 'approval voided: PR diff changed' '$SF/logs/factory.jsonl' && ! grep -q 'approval kept: only base moved' '$SF/logs/factory.jsonl'"
+ok "the old (approved) head's own compare diff still read cleanly; the permanent refusal was on the new head only" "grep -q \"repository/compare?from=main&to=$WANT_HEAD5\" '$STUB_LOG'"
+ok "the new head's permanent refusal was never retried (one call, not gh_try's usual 3 attempts)" "[ \"\$(grep -c \"repository/compare?from=main&to=$CUR_HEAD5\" '$STUB_LOG')\" = 1 ]"
+ok "the merge-approved label was removed, not left in place" "grep -q '\"remove_labels\":\"merge-approved\"' '$STUB_LOG.body'"
+ok "the claim is parked back at awaiting-approval, not stuck retrying" "[ \"\$(jq -r .stage '$SF/state/claims/widgets/ENG-9/state.json')\" = awaiting-approval ]"
+ok "the void does not pair the new head with the old head's fingerprints: awaitingPatchId is cleared, not stale" "[ -z \"\$(jq -r '.awaitingPatchId // \"\"' '$SF/state/claims/widgets/ENG-9/state.json')\" ] && [ -z \"\$(jq -r '.awaitingPatchShape // \"\"' '$SF/state/claims/widgets/ENG-9/state.json')\" ]"
+
+echo "--- PR 19: a new file whose mode changes while it is still new must void an owner approval, not carry it over"
+# Both the approved head WANT_HEAD6 and current head CUR_HEAD6 add the same new file with the same content; only its
+# mode changed 100644 -> 100755. Before the new file mode line was emitted, both reconstructed comparisons were
+# byte-identical (same patch id and shape), so base_only_carry_ok wrongly kept the approval and merged unreviewed. The
+# genuine old patch id/shape are computed from the old compare diff including its new file mode line, the same values a
+# real park records now.
+WANT_HEAD6="1111111111111111111111111111111111111117"
+CUR_HEAD6="2222222222222222222222222222222222222228"
+CMP6_OLD_DIFFS_JSON='[{"old_path":"new.sh","new_path":"new.sh","diff":"@@ -0,0 +1 @@\n+echo hi\n","new_file":true,"deleted_file":false,"a_mode":"0","b_mode":"100644"}]'
+CMP6_NEW_DIFFS_JSON='[{"old_path":"new.sh","new_path":"new.sh","diff":"@@ -0,0 +1 @@\n+echo hi\n","new_file":true,"deleted_file":false,"a_mode":"0","b_mode":"100755"}]'
+OLD_CMP_DIFF6=$'diff --git a/new.sh b/new.sh\nnew file mode 100644\n--- /dev/null\n+++ b/new.sh\n@@ -0,0 +1 @@\n+echo hi\n'
+printf '%s' "$OLD_CMP_DIFF6" > "$T/old-cmp6.diff"
+. "$D/bin/diff-checks.sh"
+diff_fingerprints "$T/old-cmp6.diff"
+OLD_PID6=$PATCH_ID
+OLD_SHAPE6=$PATCH_SHAPE
+jq -n --arg pid "$OLD_PID6" --arg shape "$OLD_SHAPE6" --arg head "$WANT_HEAD6" '{
+  issue:"ENG-9", stage:"awaiting-approval", reviewApproved:true,
+  awaitingSince:"2020-01-01T00:00:00Z", prNumber:9,
+  repo:"https://gitlab.example.com/acme/widgets", mergeSubject:"Widgets (#9)",
+  awaitingDiffSha:"0000000000000000", awaitingHead:$head,
+  awaitingPatchId:$pid, awaitingPatchShape:$shape
+}' > "$SF/state/claims/widgets/ENG-9/state.json"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body"
+cat > "$T/stub/glab" <<EOS
+#!/bin/bash
+echo "glab \$*" >> "\$STUB_LOG"
+METHOD=""; INPUTFILE=""; prevarg=""
+for a in "\$@"; do
+  case "\$prevarg" in -X) METHOD="\$a";; --input) INPUTFILE="\$a";; esac
+  prevarg="\$a"
+done
+if [ -n "\$INPUTFILE" ] && [ -f "\$INPUTFILE" ]; then cat "\$INPUTFILE" >> "\$STUB_LOG.body"; echo >> "\$STUB_LOG.body"; fi
+if [ "\$1" = api ] && [ -n "\$METHOD" ]; then
+  case "\$2 \$METHOD" in
+    "projects/acme%2Fwidgets/merge_requests/9/rebase PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9/notes POST") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; echo '{"id":1}'; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9 PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; echo '{"iid":9}'; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9/merge PUT") echo "MERGE-CALLED" >> "\$STUB_LOG.merge"; echo '{"state":"merged","merge_commit_sha":"mergedsha6"}'; exit 0;;
+  esac
+fi
+case "\$*" in
+  "api projects/acme%2Fwidgets/merge_requests/9?include_rebase_in_progress=true --hostname gitlab.example.com")
+    echo '{"rebase_in_progress":false,"merge_error":null,"diff_refs":{"base_sha":"basehead6"},"target_branch":"main"}'; exit 0;;
+  "api projects/acme%2Fwidgets/repository/branches/main --hostname gitlab.example.com")
+    echo '{"name":"main","commit":{"id":"basehead6"}}'; exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9 --hostname gitlab.example.com")
+    echo '{"iid":9,"state":"opened","title":"t","description":"b","source_branch":"factory/ENG-9","target_branch":"main","web_url":"https://gitlab.example.com/acme/widgets/-/merge_requests/9","labels":["merge-approved"],"detailed_merge_status":"mergeable","merged_at":null,"merge_commit_sha":null,"sha":"$CUR_HEAD6","head_pipeline":{"id":900,"sha":"$CUR_HEAD6"},"diff_refs":{"base_sha":"basehead6"}}'; exit 0;;
+  "api projects/acme%2Fwidgets/pipelines/900/jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    echo '[{"name":"build","status":"success","allow_failure":false},{"name":"test","status":"success","allow_failure":false}]' | jq -c '.[]'; exit 0;;
+  "api projects/acme%2Fwidgets/pipelines/900/trigger_jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson") exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/notes?per_page=100&sort=asc&order_by=created_at --hostname gitlab.example.com --paginate --output ndjson")
+    echo '{"id":1,"body":"<!-- factory-review:v1 head=$CUR_HEAD6 diff=placeholderdiff1234 verdict=APPROVED -->\nreview","created_at":"2026-01-01T00:00:00Z","system":false,"author":{"username":"owner"}}'; exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/discussions?per_page=100 --hostname gitlab.example.com --paginate --output ndjson") exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/diffs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    echo '$DIFFS_FIXTURE' | jq -c '.[]'; exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/raw_diffs --hostname gitlab.example.com")
+    printf '%s' '$RAW_DIFF_FIXTURE'; exit 0;;
+  "api projects/acme%2Fwidgets/repository/compare?from=main&to=$WANT_HEAD6 --hostname gitlab.example.com")
+    echo '{"diffs":$CMP6_OLD_DIFFS_JSON}'; exit 0;;
+  "api projects/acme%2Fwidgets/repository/compare?from=main&to=$CUR_HEAD6 --hostname gitlab.example.com")
+    echo '{"diffs":$CMP6_NEW_DIFFS_JSON}'; exit 0;;
+  "api projects/acme%2Fwidgets/repository/merge_base?refs[]=main&refs[]=$WANT_HEAD6 --hostname gitlab.example.com")
+    echo '{"id":"commonbase6"}'; exit 0;;
+  "api projects/acme%2Fwidgets/repository/merge_base?refs[]=main&refs[]=$CUR_HEAD6 --hostname gitlab.example.com")
+    echo '{"id":"commonbase6"}'; exit 0;;
+esac
+echo "UNEXPECTED glab \$*" >> "\$STUB_LOG.bad"; exit 99
+EOS
+chmod +x "$T/stub/glab"
+rc=0; GH_TRY_FAST=1 "$SF/bin/merge.sh" ENG-9 9 "Widgets (#9)" > "$T/m8.out" 2>&1 || rc=$?
+ok "a new file's mode-only change (100644 to 100755) while it is still new voids the owner approval, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'approval voided, awaiting again' '$T/m8.out'"
+ok "the log records the void, never a wrongly kept approval" "grep -q 'approval voided: PR diff changed' '$SF/logs/factory.jsonl' && ! grep -q 'approval kept: only base moved' '$SF/logs/factory.jsonl'"
+ok "the merge-approved label was removed, not left in place" "grep -q '\"remove_labels\":\"merge-approved\"' '$STUB_LOG.body'"
+ok "the claim is parked back at awaiting-approval, not merging" "[ \"\$(jq -r .stage '$SF/state/claims/widgets/ENG-9/state.json')\" = awaiting-approval ]"
+ok "it compared both the approved head and the new head, reconstructing each new file's own mode" "grep -q \"repository/compare?from=main&to=$WANT_HEAD6\" '$STUB_LOG' && grep -q \"repository/compare?from=main&to=$CUR_HEAD6\" '$STUB_LOG'"
+
 echo "--- a policy with one GitHub and one GitLab repository together"
 cat > "$T/stub/gh" <<'EOS'
 #!/bin/bash
@@ -267,11 +598,12 @@ ok "the GitLab repository's own FORGE and REPO_GH are set from its policy block"
 )
 ok "the GitHub repository in the same policy is unaffected (still github, still owner/repo)" "[ $? = 0 ]"
 : > "$STUB_LOG"
-FACTORY_PROJECT= "$SF/bin/claimctl.sh" active all >/dev/null 2>&1
+FACTORY_PROJECT='' "$SF/bin/claimctl.sh" active all >/dev/null 2>&1
 ok "a sweep across both repositories never runs gh for the gitlab one or glab for the github one" "true"
 
 echo "--- item 9: approval_cmd refuses a GitLab quick action in code even when a repository explicitly configures one"
 jq '.repositories["Widgets"].approval={"command":"/merge"}' "$SF/intake-policy.json" > "$T/p2" && mv "$T/p2" "$SF/intake-policy.json"
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
 CMD=$(
   export FACTORY_PROJECT="Widgets"
   . "$SF/bin/lib.sh"
@@ -279,6 +611,7 @@ CMD=$(
 )
 ok "a repository-level approval.command of /merge falls back to the plain default instead" "[ \"\$CMD\" = factory-approve ]"
 jq '.repositories["Widgets"].approval={"command":"approve-widgets"}' "$SF/intake-policy.json" > "$T/p3" && mv "$T/p3" "$SF/intake-policy.json"
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
 CMD=$(
   export FACTORY_PROJECT="Widgets"
   . "$SF/bin/lib.sh"
@@ -286,12 +619,14 @@ CMD=$(
 )
 ok "a repository-level approval.command that is not a quick action is honoured" "[ \"\$CMD\" = approve-widgets ]"
 jq '.repositories["Widgets"] |= del(.approval) | .merge.approval.commandByForge={"gitlab":"approve-by-forge"}' "$SF/intake-policy.json" > "$T/p4" && mv "$T/p4" "$SF/intake-policy.json"
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
 CMD=$(
   export FACTORY_PROJECT="Widgets"
   . "$SF/bin/lib.sh"
   approval_cmd
 )
 ok "merge.approval.commandByForge.gitlab is used once no repository override is set" "[ \"\$CMD\" = approve-by-forge ]"
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
 CMD2=$(
   export FACTORY_PROJECT="GitHub App"
   . "$SF/bin/lib.sh"

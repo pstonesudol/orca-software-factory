@@ -17,6 +17,9 @@ live() { # DISPATCH -> 0 if worker is still running
   local o; o=$(orca orchestration worker-show --dispatch "$1" --json 2>/dev/null) || return 1
   [ "$(echo "$o" | jq -r '.result.stage // "gone"')" != "settled" ] && [ "$(echo "$o" | jq -r '.ok')" = "true" ]
 }
+pr_locked() { # PR -> 0 if a live merge/remediation holds the pr-PR lock
+  "$SF/bin/lock.sh" show "pr-$1" >/dev/null 2>&1
+}
 reset_claim() { # KEY REASON [needs-human]
   local K=$1
   [ "$3" = "needs-human" ] && retry orca linear label add "$K" --label needs-human >/dev/null 2>&1
@@ -44,6 +47,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
   F="$(claim_dir "$K")/state.json"; STAGE=$(jq -r .stage "$F"); D=$(jq -r '.dispatchId // empty' "$F"); A=$(jq -r '.attempts // 0' "$F")
   SINCE=$(progress_since "$F"); AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
   if [ "$STAGE" = "awaiting-approval" ]; then echo "skip $K: awaiting owner merge approval (bin/approvals.sh handles it)"; continue; fi
+  if [ "$(jq -r '.onHold // false' "$F")" = "true" ]; then echo "skip $K: parked on owner decision (no recovery)"; continue; fi
   # A claim waiting for automated reviews is owned by watchdog.sh (it reruns merge.sh when the review window passes);
   # recover must not rerun merge.sh, burn an attempt or release it as needs-human.
   if [ -n "$(jq -r '.reviewWaitUntil // empty' "$F")" ]; then echo "skip $K: waiting for automated reviews (the watchdog handles it)"; continue; fi
@@ -59,6 +63,19 @@ for K in $("$SF/bin/claimctl.sh" active); do
     if [ "$BOTAGE" -lt "$BOTTO" ]; then BOTWAIT=1; else BOTWAIT=2; fi
   fi
   if [ "$BOTWAIT" = 1 ]; then echo "skip $K: bot review running (${BOTAGE} of ${BOTTO} minutes)"; continue; fi
+  # A live background merge.sh or other remediation holding the per-PR lock is healthy work in
+  # flight: it is not a dispatch, so live() cannot see it. Decided before the attempt cap so a
+  # claim whose earlier stages used up the attempts is never released mid-merge.
+  MPRJ=""; MPR=""
+  case $STAGE in
+   ci-wait|pr-maintenance|merge-queue|merging)
+     MPRJ=$(cr_list "$REPO_GH" number,state,title --head "factory/$K" --state all | jq -c '.[0]//empty')
+     MPR=$(echo "$MPRJ" | jq -r '.number // empty' 2>/dev/null)
+     if [ -n "$MPR" ] && pr_locked "$MPR"; then
+       echo "skip $K: PR $MPR is held by a live merge or remediation (stage $STAGE)"; continue
+     fi
+     ;;
+  esac
   if [ "$A" -ge "$MAXA" ]; then
     if [ $DRY = 1 ]; then echo "WOULD release $K with needs-human: $A recovery attempts used"; else reset_claim "$K" "no live worker after $A recovery attempts" needs-human; echo "released $K (needs-human)"; fi; continue; fi
   case $STAGE in
@@ -82,10 +99,10 @@ for K in $("$SF/bin/claimctl.sh" active); do
      fi
      relaunch_worker "$K" "$STAGE" "$A";;
    ci-wait|pr-maintenance|merge-queue|merging)
-     PRJ=$(cr_list "$REPO_GH" number,state,title --head "factory/$K" --state all | jq -c '.[0]//empty')
+     PRJ="$MPRJ"
      if [ -z "$PRJ" ]; then
        if [ $DRY = 1 ]; then echo "WOULD reset $K: stage $STAGE but no PR exists"; else reset_claim "$K" "stage $STAGE but no pull request exists"; echo "reset $K"; fi; continue; fi
-     PR=$(echo "$PRJ" | jq -r .number); PS=$(echo "$PRJ" | jq -r .state); PT=$(echo "$PRJ" | jq -r .title)
+     PR=$MPR; PS=$(echo "$PRJ" | jq -r .state); PT=$(echo "$PRJ" | jq -r .title)
      if [ "$PS" = "merged" ]; then if [ $DRY = 1 ]; then echo "WOULD finish $K: PR $PR already merged"; else "$SF/bin/finish.sh" "$K" "$PR"; fi
      elif [ "$PS" = "open" ]; then
        if [ $DRY = 1 ]; then echo "WOULD rerun merge queue for $K PR $PR"; else

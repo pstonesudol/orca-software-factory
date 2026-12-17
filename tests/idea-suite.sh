@@ -114,6 +114,8 @@ echo 'Design' > "$T/design"
 jq -e '.stage=="idea-criteria"' "$SF/state/claims/app/ENG-1/state.json" >/dev/null
 jq -e '.dispatchId=="disp-criteria"' "$SF/state/claims/app/ENG-1/state.json" >/dev/null
 grep -q '^orchestration worker-start ' "$T/calls"
+grep -q "factory's tools" "$SF/tmp/ENG-1-idea-criteria.md"
+grep -q 'Gaps and open questions' "$SF/tmp/ENG-1-idea-criteria.md"
 echo "PASS  the idea lane criteria step still runs with spec switched off"
 update "$P" '.stages.skip=[]'
 # Lose the response after the shim has normalized and stored the project comment.

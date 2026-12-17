@@ -37,6 +37,18 @@
 # GitHub outage always has. Chosen as 3 since nothing else in this file or retry()'s other callers (grep confirmed
 # across bin/) ever returns or expects that exit code for anything else.
 FG_CHECKS_FATAL=3
+# FG_COMPARE_DIFF_REFUSED: forge_gitlab_compare_diff's own exit code for a permanent forge refusal to produce the
+# comparison (GitLab marked a file collapsed or too_large, a file's diff is a binary marker, or the compare endpoint
+# itself hit its own size limit, compare_timeout) -- a result that will never change on retry, as opposed to the
+# plain exit 1 the same function returns for a real API or network error (an unreachable host, a bad response body,
+# and so on), which can succeed on the next attempt. bin/merge.sh's gh_try checks for this exact code only when the
+# call it just ran was cr_compare_diff, and stops retrying at once instead of spending its usual 3 attempts on a
+# result that cannot change; base_only_carry_ok then voids the approval carry-over on it rather than retrying
+# forever (PR 19 discussion r4941172543). Chosen as 2 since nothing else gh_try wraps (cr_view, cr_diff,
+# cr_merge_base, cr_compare_files, cr_list_comments, cr_unresolved_threads, cr_comment) ever returns 2 for
+# cr_compare_diff specifically; other forge-gitlab.sh functions reuse 2 for their own, unrelated meaning, which is
+# safe because gh_try only treats it as permanent for cr_compare_diff by name, never for any other call it wraps.
+FG_COMPARE_DIFF_REFUSED=2
 _gl_split() { # REPO -> sets GL_HOST, GL_PROJECT, GL_ENC
   local rest="${1#https://}"; rest="${rest#http://}"
   GL_HOST="${rest%%/*}"; GL_PROJECT="${rest#*/}"
@@ -239,12 +251,12 @@ forge_gitlab_diff() { # REPO NUM -> raw unified diff
     # diff text when nothing inside the file itself changed). A new or deleted file's a_mode/b_mode reads "0" (not
     # absent), which made the mode-change check below refuse every merge request that only adds or only deletes a
     # file; mode is compared only for a file that is neither new nor deleted now.
-    if ! printf '%s' "$files" | jq -e '[.[] | select(
-        (.collapsed==true) or (.too_large==true) or
-        (((.new_file//false)|not) and ((.deleted_file//false)|not) and ((.a_mode//"")!=(.b_mode//""))) or
-        ((.diff//"")|test("^Binary files")) or
-        (((.diff//"")=="") and ((.old_path//"x")==(.new_path//"y")))
-      )] | length == 0' >/dev/null 2>&1; then
+    local mode_changed flagged_path
+    mode_changed=$(printf '%s' "$files" | jq '[.[] | select(
+        ((.new_file//false)|not) and ((.deleted_file//false)|not) and ((.a_mode//"")!=(.b_mode//""))
+      )] | length')
+    flagged_path=$(_gl_diffs_unsafe "$files")
+    if [ -n "$flagged_path" ] || [ "$mode_changed" != 0 ]; then
       echo "forge-gitlab: cannot build a complete diff for merge request $2 on this GitLab version (raw_diffs is missing, 404, and a file is collapsed, too large, binary, a mode change, or has an empty diff without being a pure rename, none of which /diffs represents completely)" >&2
       return 1
     fi
@@ -276,6 +288,128 @@ forge_gitlab_diff() { # REPO NUM -> raw unified diff
       return 1
     fi
   fi
+  printf '%s\n' "$out"
+}
+
+# _gl_diffs_unsafe DIFFS_JSON -> nothing on stdout and exit 1 when every entry is a usable, complete fingerprint; the
+# first flagged file's path on stdout and exit 0 when GitLab marked an entry collapsed or too_large, its diff text is a
+# binary marker, or its diff is empty without the entry being a pure rename (old_path==new_path). Shared by
+# forge_gitlab_diff's own /diffs fallback (below) and forge_gitlab_compare_diff's repository/compare reconstruction:
+# GitLab's own Repositories API docs (the "Compare branches, tags, or commits" endpoint, confirmed against the live
+# GitLab 19.7 reference) list collapsed and too_large on diffs[] there with the exact same meaning and shape as on
+# merge_requests/:iid/diffs, so the same rejection logic applies unchanged to either endpoint's diffs array; a caller
+# must treat exit 0 here as "refuse this comparison", never reconstruct the flagged entry anyway.
+_gl_diffs_unsafe() {
+  local first
+  first=$(printf '%s' "$1" | jq -r '
+    [.[] | select(
+        (.collapsed==true) or (.too_large==true) or
+        ((.diff//"")|test("^Binary files")) or
+        (((.diff//"")=="") and ((.old_path//"x")==(.new_path//"y")))
+      ) | (.new_path // .old_path)] | .[0] // empty')
+  [ -n "$first" ] || return 1
+  printf '%s\n' "$first"
+  return 0
+}
+# _gl_compare FROM TO -> the raw GET projects/:id/repository/compare response on stdout, on exit 0; glab's own combined
+# stdout and stderr on any nonzero exit (the same contract as _gl_get). straight is left at its default (false), the same
+# merge-base-relative semantics as GitHub's own three-dot compare (GitLab docs: "straight" false uses "from...to").
+_gl_compare() {
+  local from to
+  from=$(printf '%s' "$1" | sed 's/ /%20/g'); to=$(printf '%s' "$2" | sed 's/ /%20/g')
+  _gl_get "projects/$GL_ENC/repository/compare?from=$from&to=$to"
+}
+# forge_gitlab_compare_diff REPO BASE HEAD -> raw unified diff of BASE...HEAD reconstructed from the compare endpoint's
+# own diffs array (old_path/new_path/a_mode/b_mode/new_file/deleted_file/diff, the same per-file shape as the merge
+# request diffs endpoint _gl_files already reads). GitLab's repository/compare endpoint has no raw-diff counterpart to
+# the merge request's own raw_diffs endpoint (used by forge_gitlab_diff above for the primary review hash, with the
+# collapsed/too-large/binary safety checks that reconstruction needs there); this function is only ever used by
+# bin/merge.sh for the secondary patch-id fingerprint of an arbitrary ref pair (not tied to one merge request), where a
+# diff that could not be fully reconstructed still fails safe: a missing or mismatched fingerprint voids the approval
+# carry-over, it never lets one merge on an under-read diff.
+#
+# A file that is neither new nor deleted but whose a_mode differs from its b_mode (its executable bit, typically) gets
+# an "old mode <a_mode>\nnew mode <b_mode>" pair inserted right after its "diff --git" line, the same two header lines
+# real git itself emits for a mode change (see "git diff" on a chmod). Without this, a_mode/b_mode were discarded
+# outright and a mode-only change produced byte-identical reconstructed text (and so an identical git patch-id) to a
+# comparison where the mode never changed at all, letting an already-approved review or owner approval carry over to
+# an unreviewed mode change (confirmed live: git patch-id --verbatim differs once these two lines are present, even
+# when the file's own content hunks are unchanged).
+#
+# A newly added file (new_file true) with a b_mode gets a "new file mode <b_mode>" header line inserted right after its
+# "diff --git" line, the same single header line real git emits when a new file is added (confirmed live: git patch-id
+# --verbatim differs between a new file added with mode 100644 and the same new file added with mode 100755, so without
+# this line the mode was discarded and a later executable-bit change on a still-new file carried the same patch id).
+# forge_gitlab_diff's primary raw_diffs path takes GitLab's own complete diff text, which already carries GitLab's real
+# new-file mode line; this reconstruction is the one that has to emit it explicitly. A new file with no b_mode adds no
+# such line, and a new file's a_mode of "0" is never treated as an old mode/new mode change.
+#
+# PR 19 discussion r4940999956: a file GitLab marks collapsed or too_large on this endpoint, same as on the merge
+# request diffs endpoint, has its "diff" left empty here too; reconstructing it anyway produced an identical-looking
+# header (and so an identical patch id and hunk shape) for two heads whose hidden content actually differed, letting
+# base_only_carry_ok keep a review or owner approval for a change nobody re-read. _gl_diffs_unsafe (shared with
+# forge_gitlab_diff above; GitLab's own API docs confirm this endpoint's diffs[] carries the identical
+# collapsed/too_large fields) refuses the whole comparison instead. compare_timeout is GitLab's own signal that the
+# comparison itself exceeded a size limit or timed out, where the docs say the diffs array "might be incomplete" with
+# some entries left with an empty diff string that is not necessarily flagged collapsed or too_large on its own; this
+# is refused outright too, since there is no per-file way to tell a genuinely empty diff apart from a truncated one.
+#
+# PR 19 discussion r4941172543: both of those refusals (compare_timeout and a collapsed/too_large/binary file) are a
+# permanent result on GitLab's own data for this exact ref pair, never worth retrying, unlike a real API or network
+# error (an unreachable host, a malformed response) reading the same endpoint, which can succeed on a later attempt.
+# They return FG_COMPARE_DIFF_REFUSED (2) instead of the plain 1 every other failure here returns, so bin/merge.sh's
+# gh_try can stop retrying at once and base_only_carry_ok can void the approval carry-over instead of treating an
+# unreadable new head as an unknown, forever-retried API error.
+forge_gitlab_compare_diff() { # REPO BASE HEAD -> raw unified diff on stdout; FG_COMPARE_DIFF_REFUSED (2) on a permanent
+                               # forge refusal (collapsed/too_large/binary file or compare_timeout), 1 on any other error
+  _gl_split "$1"
+  local raw rc out diffs timed_out flagged_path
+  raw=$(_gl_compare "$2" "$3"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not compare $2...$3 on $GL_PROJECT: $raw" >&2; return 1; }
+  timed_out=$(printf '%s' "$raw" | jq -r '.compare_timeout // false' 2>/dev/null)
+  if [ "$timed_out" = true ]; then
+    echo "forge-gitlab: the comparison of $2...$3 on $GL_PROJECT exceeded GitLab's own size limit (compare_timeout); its diffs array can be incomplete with no reliable per-file flag, so refusing rather than fingerprinting a partial comparison" >&2
+    return $FG_COMPARE_DIFF_REFUSED
+  fi
+  diffs=$(printf '%s' "$raw" | jq -c '.diffs // []'); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the comparison of $2...$3 on $GL_PROJECT" >&2; return 1; }
+  flagged_path=$(_gl_diffs_unsafe "$diffs")
+  if [ -n "$flagged_path" ]; then
+    echo "forge-gitlab: the comparison of $2...$3 on $GL_PROJECT has a collapsed, too-large, binary, or incompletely-reported file ($flagged_path); refusing rather than fingerprinting a reconstructed, incomplete entry" >&2
+    return $FG_COMPARE_DIFF_REFUSED
+  fi
+  out=$(printf '%s' "$diffs" | jq -r '
+    .[] |
+    (if .new_file then "/dev/null" else "a/" + .old_path end) as $a |
+    (if .deleted_file then "/dev/null" else "b/" + .new_path end) as $b |
+    (if ((.new_file//false) and ((.b_mode//"")!=""))
+      then "new file mode " + .b_mode + "\n"
+      elif ((.new_file//false)|not) and ((.deleted_file//false)|not) and ((.a_mode//"")!="") and ((.b_mode//"")!="") and (.a_mode!=.b_mode)
+      then "old mode " + .a_mode + "\nnew mode " + .b_mode + "\n" else "" end) as $modeLines |
+    "diff --git a/" + .old_path + " b/" + .new_path + "\n" + $modeLines + "--- " + $a + "\n+++ " + $b + "\n" + .diff'); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the comparison of $2...$3 on $GL_PROJECT" >&2; return 1; }
+  printf '%s\n' "$out"
+}
+# forge_gitlab_merge_base REPO BASE HEAD -> the merge-base commit sha of BASE and HEAD, from GitLab's own
+# GET /projects/:id/repository/merge_base?refs[]=X&refs[]=Y endpoint (the common ancestor of two or more refs).
+forge_gitlab_merge_base() { # REPO BASE HEAD -> merge base sha on stdout
+  _gl_split "$1"
+  local base head raw rc out
+  base=$(printf '%s' "$2" | sed 's/ /%20/g'); head=$(printf '%s' "$3" | sed 's/ /%20/g')
+  raw=$(_gl_get "projects/$GL_ENC/repository/merge_base?refs[]=$base&refs[]=$head"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the merge base of $2 and $3 on $GL_PROJECT: $raw" >&2; return 1; }
+  out=$(printf '%s' "$raw" | jq -r '.id // empty'); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the merge base of $2 and $3 on $GL_PROJECT" >&2; return 1; }
+  [ -n "$out" ] || { echo "forge-gitlab: $GL_PROJECT has no merge base for $2 and $3" >&2; return 1; }
+  printf '%s\n' "$out"
+}
+forge_gitlab_compare_files() { # REPO FROM TO -> newline-separated changed file paths, merge-base relative
+  _gl_split "$1"
+  local raw rc out
+  raw=$(_gl_compare "$2" "$3"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not compare $2...$3 on $GL_PROJECT: $raw" >&2; return 1; }
+  out=$(printf '%s' "$raw" | jq -r '.diffs[]? | (.new_path // .old_path)'); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the comparison of $2...$3 on $GL_PROJECT" >&2; return 1; }
   printf '%s\n' "$out"
 }
 

@@ -1,0 +1,17 @@
+version: 2
+updates:
+  # Container images run by docker in ci.yml (koalaman/shellcheck and
+  # rhysd/actionlint) are not actions, so Dependabot's github-actions ecosystem
+  # does not update them. They are already digest-pinned. To update one by hand:
+  #   docker pull koalaman/shellcheck:v0.11.0
+  #   docker inspect --format='{{index .RepoDigests 0}}' koalaman/shellcheck:v0.11.0
+  # and put the new sha256 digest into the docker run line in ci.yml.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+    open-pull-requests-limit: 5

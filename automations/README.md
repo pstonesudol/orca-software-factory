@@ -12,8 +12,9 @@ All of them run as the Factory Lead bot, in a new chat per run. No secrets are s
 | `health-sweep` | Factory health sweep | `FREQ=HOURLY;BYMINUTE=0` | `precheck-health.sh` | new | chat |
 | `idea-sweep` | Factory idea sweep | `*/30 * * * *` | `precheck-ideas.sh` | new | chat |
 | `intake-sweep` | Factory intake sweep | `*/15 * * * *` | `precheck-intake.sh` | new | chat |
+| `score-summary-sweep` | Factory score summary | `0 9 * * 1` | `none` | new | chat |
 
 Edit a prompt in place with `orca automations edit <id> --prompt "$(cat prompts/<file>.txt)"`.
-The three scheduled sweeps were created from the CLI; the four event automations were scoped to the GitHub repo or the Linear team in Orca, and that scope syntax was not verified here.
+The four scheduled sweeps were created from the CLI; the four event automations were scoped to the GitHub repo or the Linear team in Orca, and that scope syntax was not verified here. The score summary's weekly trigger is a placeholder cadence to be confirmed by the owner.
 
 Authored by AI

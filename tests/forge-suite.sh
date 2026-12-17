@@ -30,6 +30,15 @@ case "$*" in
     exit 0;;
   "pr list --repo acme/repo "*) echo '[{"number":5,"state":"open"}]'; exit 0;;
   "pr diff 5 -R acme/repo") echo "diff --git a b"; exit 0;;
+  "api -H Accept: application/vnd.github.v3.diff repos/acme/repo/compare/main...abc123")
+    [ "$STUB_COMPARE_FAIL" = 1 ] && { echo "stub compare failure" >&2; exit 1; }
+    echo "${STUB_COMPARE_DIFF:-diff --git a b}"; exit 0;;
+  "api repos/acme/repo/compare/main...abc123 --jq .merge_base_commit.sha")
+    [ "$STUB_MERGE_BASE_FAIL" = 1 ] && { echo "stub merge-base failure" >&2; exit 1; }
+    echo "${STUB_MERGE_BASE_SHA:-mbsha000}"; exit 0;;
+  "api repos/acme/repo/compare/main...abc123 --jq .files[].filename")
+    [ "$STUB_COMPARE_FILES_FAIL" = 1 ] && { echo "stub compare files failure" >&2; exit 1; }
+    for f in ${STUB_COMPARE_FILES:-a.txt b.txt}; do echo "$f"; done; exit 0;;
   "api repos/acme/repo/issues/5/comments "*)
     [ "$STUB_COMMENTS_FAIL" = 1 ] && { echo "stub comments failure" >&2; exit 1; }
     CJ="$STUB_COMMENTS_JSON"
@@ -81,6 +90,19 @@ ok "cr_checks returns [{name,state}] with state pass or fail" "echo \"\$OUT\" | 
 ok "cr_checks uses statusCheckRollup, not gh pr checks" "grep -q 'statusCheckRollup' '$STUB_LOG' && ! grep -q '^gh pr checks' '$STUB_LOG'"
 OUT=$(run 'cr_diff acme/repo 5')
 ok "cr_diff returns the raw diff" "[ \"\$OUT\" = 'diff --git a b' ]"
+OUT=$(run 'cr_compare_diff acme/repo main abc123')
+ok "cr_compare_diff returns the raw three-dot compare diff" "[ \"\$OUT\" = 'diff --git a b' ]"
+ok "cr_compare_diff asks GitHub's own compare endpoint with the diff media type" "grep -q 'compare/main...abc123' '$STUB_LOG' && grep -q 'vnd.github.v3.diff' '$STUB_LOG'"
+rc=0; STUB_COMPARE_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_compare_diff acme/repo main abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed compare_diff call propagates failure, not an empty success" "[ $rc -ne 0 ]"
+OUT=$(run 'cr_merge_base acme/repo main abc123')
+ok "cr_merge_base returns the merge-base commit sha" "[ \"\$OUT\" = mbsha000 ]"
+rc=0; STUB_MERGE_BASE_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_merge_base acme/repo main abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed merge_base call propagates failure" "[ $rc -ne 0 ]"
+OUT=$(STUB_COMPARE_FILES='a.txt c.txt' run 'cr_compare_files acme/repo main abc123')
+ok "cr_compare_files returns the newline-separated changed file paths" "[ \"\$OUT\" = \$'a.txt\nc.txt' ]"
+rc=0; STUB_COMPARE_FILES_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_compare_files acme/repo main abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed compare_files call propagates failure" "[ $rc -ne 0 ]"
 OUT=$(run 'cr_list_comments acme/repo 5')
 ok "cr_list_comments returns [{id,author,authorIsBot,body,createdAt}]" "echo \"\$OUT\" | jq -e '.[0].id==1 and .[0].author==\"factory-bot\" and .[0].authorIsBot==true and .[1].author==\"owner\" and .[1].authorIsBot==false and .[1].createdAt==\"2026-01-02T00:00:00Z\"' >/dev/null"
 OUT=$(run 'cr_list_reviews acme/repo 5')
@@ -108,6 +130,7 @@ ok "writes go through when FORGE_READONLY is unset" "[ -e '$STUB_LOG.write' ] &&
 
 echo "--- FORGE_READONLY guard"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.write"
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
 ERR=$(FORGE_READONLY=1 bash -c ". '$D/bin/forge.sh'; cr_comment acme/repo 5 --body hi" 2>&1); rc=$?
 ok "a write is refused: exit 99, a message, no gh call" "[ $rc = 99 ] && echo \"\$ERR\" | grep -q 'blocked write' && [ ! -e '$STUB_LOG.write' ] && [ ! -s '$STUB_LOG' ]"
 for op in cr_create cr_label_create cr_label_add cr_label_remove cr_update_from_base cr_squash_merge; do
@@ -145,6 +168,7 @@ ok "DIRTY is still reported as conflict" "[ \"\$(echo \"\$OUT\" | jq -r .mergeab
 
 echo "--- item 5: checks keep duplicate names and do not fail ACTION_REQUIRED"
 STUB_CHECKS_JSON='[{"name":"build","conclusion":"SUCCESS"},{"name":"build","conclusion":"FAILURE"},{"name":"test","conclusion":"ACTION_REQUIRED"}]'
+# shellcheck disable=SC2034 # referenced by the ok/eval assertions below
 OUT=$(STUB_CHECKS_JSON="$STUB_CHECKS_JSON" run 'cr_checks acme/repo 5')
 ok "a duplicate check name is kept, not deduplicated" "[ \"\$(echo \"\$OUT\" | jq 'length')\" = 3 ]"
 ok "each duplicate keeps its own pass or fail" "echo \"\$OUT\" | jq -e '.[0].state==\"pass\" and .[1].state==\"fail\"' >/dev/null"
@@ -154,7 +178,7 @@ echo "--- item 6: setup/doctor.sh and precheck-health.sh refuse to write"
 ok "setup/doctor.sh sets FORGE_READONLY=1 (as code, not only in a comment)" "grep -qE '^FORGE_READONLY=1' '$D/setup/doctor.sh'"
 ok "prechecks/precheck-health.sh sets FORGE_READONLY=1 (as code, not only in a comment)" "grep -qE '^FORGE_READONLY=1' '$D/prechecks/precheck-health.sh'"
 : > "$STUB_LOG"
-ERR=$(bash -c "FORGE_READONLY=1; . '$D/bin/forge.sh'; cr_comment acme/repo 5 --body hi" 2>&1); rc=$?
+bash -c "FORGE_READONLY=1; . '$D/bin/forge.sh'; cr_comment acme/repo 5 --body hi" >/dev/null 2>&1; rc=$?
 ok "with that guard set the way doctor.sh and precheck-health.sh set it, a write is refused" "[ $rc = 99 ] && [ ! -s '$STUB_LOG' ]"
 
 echo "--- no script outside the allowed files runs gh or glab"

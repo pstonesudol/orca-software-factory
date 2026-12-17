@@ -75,6 +75,28 @@ watchdog && recover
 ok "awaiting-approval: watchdog keeps it" "grep -q 'ok ENG-1: awaiting owner merge approval' '$T/log/watchdog'"
 ok "awaiting-approval: recover skips it" "grep -q 'skip ENG-1: awaiting owner merge approval' '$T/log/recover'"
 
+# 4b. A claim parked on an owner decision (onHold true) is exempt even with old timestamps.
+state review "$OLD" "$OLD" "$OLD"
+"$C" set-field ENG-1 onHold true
+watchdog && recover
+ok "onHold: watchdog keeps it" "grep -q 'ok ENG-1: parked on owner decision (no timeout)' '$T/log/watchdog' && ! grep -q 'WOULD release ENG-1' '$T/log/watchdog'"
+ok "onHold: recover skips it" "grep -q 'skip ENG-1: parked on owner decision (no recovery)' '$T/log/recover'"
+
+# 4b2. Clearing onHold after a 120 minute park refreshes progress, so neither watchdog nor recover treats it as stale.
+state review "$OLD" "$OLD" "$OLD"
+"$C" set-field ENG-1 onHold true
+"$C" set-field ENG-1 onHold false
+watchdog && recover
+ok "clearing onHold refreshes stageStartedAt" "jq -e --arg o '$OLD' '.stageStartedAt != \$o and .stageStartedAt != null' '$F' >/dev/null"
+ok "clearing onHold: watchdog does not release the resumed claim" "grep -q 'ok ENG-1: stage review, .*m of 45m' '$T/log/watchdog' && ! grep -q 'WOULD release ENG-1' '$T/log/watchdog'"
+ok "clearing onHold: recover does not refuse it for being stale" "! grep -q 'skip ENG-1: idle .*the watchdog handles it' '$T/log/recover' && grep -q 'WOULD resume ENG-1: relaunch stage review' '$T/log/recover'"
+
+# 4c. Control: onHold false (or absent) still releases a stale claim.
+state review "$OLD" "$OLD" "$OLD"
+"$C" set-field ENG-1 onHold false
+watchdog
+ok "onHold false: watchdog would release" "grep -q 'WOULD release ENG-1: stage review idle .*m (limit 45m)' '$T/log/watchdog'"
+
 # 5. No heartbeatAt behaves as before.
 state dev "$NOW" "" "$NOW"
 both_healthy; rc=$?

@@ -2,6 +2,7 @@
 # watchdog.sh [--dry]   any active claim with no progress in one stage for longer than limits.stageTimeoutMinutes
 # (default 45) gets: live worker stopped, needs-human label, Linear comment, issue back to $RESET_STATE (default Todo), claim released.
 # The stage awaiting-approval never times out: the factory is waiting for the owner, not stuck.
+# A claim with onHold true is also exempt: it is parked on an owner decision raised through an item.
 # A claim inside its merge.reviewWait window is skipped and never released; once the window has passed, merge.sh is rerun
 # in the background so it parks the PR on timeout with the missing reviews named. Never release such a claim as needs-human.
 # Progress means a stage change or a heartbeat (the merge queue heartbeats while it waits on CI).
@@ -24,6 +25,7 @@ for K in $("$SF/bin/claimctl.sh" active all); do
   AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
   STAGE=$(jq -r .stage "$F")
   if [ "$STAGE" = "awaiting-approval" ]; then echo "ok $K: awaiting owner merge approval (no timeout)"; continue; fi
+  if [ "$(jq -r '.onHold // false' "$F")" = "true" ]; then echo "ok $K: parked on owner decision (no timeout)"; continue; fi
   RWU=$(jq -r '.reviewWaitUntil // empty' "$F")
   if [ -n "$RWU" ] && [[ "$RWU" =~ ^[0-9]+$ ]]; then
     NOW=$(now_epoch)

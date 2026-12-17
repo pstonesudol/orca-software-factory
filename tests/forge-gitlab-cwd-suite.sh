@@ -80,7 +80,7 @@ export REPO="https://gitlab.example.com/acme/storefront" T
 # RUN_EVERY_CR runs every cr_* function once, read and write both, and reports (on stdout) exactly which ones failed,
 # so a caller can diff that same output across all three folders and confirm it is identical regardless of cwd.
 RUN_EVERY_CR() {
-  local f rc=0
+  local f
   f=$(mktemp "${TMPDIR:-/tmp}/glwrite-cwdbody.XXXXXX"); printf 'body\n' > "$f"
   {
     run_one() { local fn="$1"; "$@" >/dev/null 2>/dev/null; [ $? -eq 0 ] && echo "OK $fn" || echo "FAIL $fn"; }
@@ -109,6 +109,7 @@ RUN_EVERY_CR() {
 
 echo "--- folder 1: no git repository at all"
 : > "$STUB_LOG"
+# shellcheck disable=SC2034 # referenced by the ok/eval assertions below
 RESULT_NOGIT=$(cd "$T" && FORGE=gitlab bash -c ". '$D/bin/forge.sh'; $(declare -f RUN_EVERY_CR); RUN_EVERY_CR")
 ok "every cr_* call succeeds from a folder with no git repository at all" "! echo \"\$RESULT_NOGIT\" | grep -q '^FAIL'"
 ok "nothing fell through to a real gh (none of these calls depend on this folder having any git remote)" "[ ! -e '$STUB_LOG.bad' ]"
@@ -117,6 +118,7 @@ echo "--- folder 2: a git repository whose only remote points at github.com (the
 GH_DIR="$T/gh-repo"; mkdir -p "$GH_DIR"; git -C "$GH_DIR" init -q -b main
 git -C "$GH_DIR" remote add origin https://github.com/acme/unrelated.git
 : > "$STUB_LOG"; rm -f "$STUB_LOG.bad"
+# shellcheck disable=SC2034 # referenced by the ok/eval assertions below
 RESULT_GH=$(cd "$GH_DIR" && FORGE=gitlab bash -c ". '$D/bin/forge.sh'; $(declare -f RUN_EVERY_CR); RUN_EVERY_CR")
 ok "every cr_* call succeeds from a GitHub git repository (this is the folder the live bug actually happened in)" "! echo \"\$RESULT_GH\" | grep -q '^FAIL'"
 ok "the result from a GitHub-remote folder is identical to a folder with no git repository at all" "[ \"\$RESULT_GH\" = \"\$RESULT_NOGIT\" ]"
@@ -126,6 +128,7 @@ echo "--- folder 3: a git repository whose only remote points at gitlab.com (a d
 GL_DIR="$T/gl-repo"; mkdir -p "$GL_DIR"; git -C "$GL_DIR" init -q -b main
 git -C "$GL_DIR" remote add origin https://gitlab.com/someone-else/unrelated.git
 : > "$STUB_LOG"; rm -f "$STUB_LOG.bad"
+# shellcheck disable=SC2034 # referenced by the ok/eval assertions below
 RESULT_GL=$(cd "$GL_DIR" && FORGE=gitlab bash -c ". '$D/bin/forge.sh'; $(declare -f RUN_EVERY_CR); RUN_EVERY_CR")
 ok "every cr_* call succeeds from an unrelated GitLab git repository too" "! echo \"\$RESULT_GL\" | grep -q '^FAIL'"
 ok "the result from a GitLab-remote folder is identical to the other two" "[ \"\$RESULT_GL\" = \"\$RESULT_NOGIT\" ]"
