@@ -56,6 +56,15 @@ awaiting() {
   rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app/ENG-1"
   printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","stage":"awaiting-approval","prNumber":7,"awaitingSince":"2025-01-01T00:00:00Z"}' > "$SF/state/claims/test-app/ENG-1/state.json"
 }
+parked() {
+  rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app/ENG-1"
+  printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","stage":"spec","onHold":true,"overlapPr":7,"overlapFiles":"bin/merge.sh"}' > "$SF/state/claims/test-app/ENG-1/state.json"
+}
+parked_issue() {
+  rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app/ENG-1" "$SF/state/claims/test-app/ENG-2"
+  printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","stage":"spec","onHold":true,"overlapIssue":"ENG-2","overlapFiles":"bin/merge.sh"}' > "$SF/state/claims/test-app/ENG-1/state.json"
+  printf '%s\n' '{"issue":"ENG-2","repo":"acme/test-app","stage":"dev"}' > "$SF/state/claims/test-app/ENG-2/state.json"
+}
 run() { rc=0; : > "$STUB_LOG"; env "$@" "$SF/precheck-intake.sh" > "$T/out" 2> "$T/err" || rc=$?; }
 
 defaults; awaiting
@@ -77,6 +86,27 @@ ok "merged PR exits 0" "[ $rc = 0 ]"
 defaults; awaiting
 run STUB_STATE=closed
 ok "closed PR exits 0" "[ $rc = 0 ]"
+
+defaults; parked
+run STUB_STATE=open
+ok "parked overlap claim with its PR open exits 1 (no wake)" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'pr view 7 -R acme/test-app --json state' '$STUB_LOG'"
+
+defaults; parked
+run STUB_STATE=merged
+ok "parked overlap claim wakes when its PR merged" "[ $rc = 0 ]"
+
+defaults; parked
+run STUB_STATE=closed
+ok "parked overlap claim wakes when its PR closed" "[ $rc = 0 ]"
+
+defaults; parked_issue
+run
+ok "parked overlap claim with its blocking ticket active exits 1 (no wake)" "[ $rc = 1 ]"
+
+defaults; parked_issue
+rm -rf "$SF/state/claims/test-app/ENG-2"
+run
+ok "parked overlap claim wakes when its blocking ticket is no longer active" "[ $rc = 0 ]"
 
 defaults; awaiting
 run STUB_STATE_FAIL=1
