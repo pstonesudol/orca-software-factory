@@ -79,6 +79,24 @@ forge_github_list_comments() { # REPO NUM -> [{id,author,authorIsBot,body,create
   printf '%s\n' "$out" | jq -s '.'
 }
 
+forge_github_list_reviews() { # REPO NUM -> [{author,authorIsBot,state,commitId,submittedAt}]
+  local out rc
+  out=$(gh api "repos/$1/pulls/$2/reviews" --paginate --jq '.[] | {author: .user.login, authorIsBot: (.user.type=="Bot"), state: .state, commitId: .commit_id, submittedAt: .submitted_at}')
+  rc=$?
+  # Same guard as forge_github_list_comments: a failed gh call must keep its own exit code, never turn into an empty array.
+  [ $rc -eq 0 ] || return $rc
+  printf '%s\n' "$out" | jq -s '.'
+}
+
+forge_github_head_pushed() { # REPO NUM -> ISO-8601 committed time of the head commit
+  local view rc sha
+  view=$(cr_view "$1" "$2" headSha); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  sha=$(printf '%s' "$view" | jq -r '.headSha // empty')
+  [ -n "$sha" ] || return 1
+  gh api "repos/$1/commits/$sha" --jq .commit.committer.date
+}
+
 forge_github_unresolved_threads() { # REPO NUM -> integer
   local repo=$1 num=$2
   gh api graphql -f query='query{repository(owner:"'${repo%%/*}'",name:"'${repo##*/}'"){pullRequest(number:'$num'){reviewThreads(first:100){nodes{isResolved}}}}}' \

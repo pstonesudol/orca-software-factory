@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC1007,SC2034,SC2089,SC2090
 # tests/forge-gitlab-flow-suite.sh [REPO_DIR]
 # Runs the real pipeline scripts (bin/pr.sh, bin/review-comment.sh, bin/merge.sh, bin/approval.sh, bin/approvals.sh)
 # against a GitLab repository on stub glab, end to end: open, review comment, awaiting approval, approval by label,
@@ -110,7 +111,7 @@ export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/s
 git init -q -b main "$T/co"
 env PROJECT_NAME="Widgets" GITHUB_REPO=acme/widgets TEAM=ENG LINEAR_WORKSPACE=w CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
 SF="$HOME/.orca/software-factory"
-jq '.enabled=true | .repositories["Widgets"] |= (del(.github) + {forge:"gitlab",host:"gitlab.example.com",project:"acme/widgets"}) | .merge.allowBotMerge=true | .merge.mode="onApproval"' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
+jq '.enabled=true | .repositories["Widgets"] |= (del(.github) + {forge:"gitlab",host:"gitlab.example.com",project:"acme/widgets"}) | .merge.allowBotMerge=true | .merge.mode="onApproval" | .merge.reviewWait={checks:["Claude review"],bots:["chatgpt-codex-connector[bot]"],maxMinutes:20}' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
 mkdir -p "$SF/state/claims/widgets/ENG-9"; echo '{"issue":"ENG-9","stage":"review","reviewApproved":false}' > "$SF/state/claims/widgets/ENG-9/state.json"
 mkdir -p "$HOME/orca/workspaces/widgets/eng-9-test"
 
@@ -127,9 +128,10 @@ ok "review-comment.sh posts through POST .../merge_requests/9/notes" "grep -q 'm
 ok "reviewApproved is recorded on the claim" "[ \"\$(jq -r .reviewApproved '$SF/state/claims/widgets/ENG-9/state.json')\" = true ]"
 
 echo "--- awaiting approval: merge.sh parks the MR without merging"
-: > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.merge"; : > "$SF/logs/factory.jsonl"
 rc=0; "$SF/bin/merge.sh" ENG-9 9 "Widgets (#9)" > "$T/m1.out" 2>&1 || rc=$?
 ok "merge.sh stops at awaiting approval, exit 5" "[ $rc = 5 ] && grep -q 'awaiting approval' '$T/m1.out'"
+ok "reviewWait is ignored on GitLab with a log line" "grep -q 'reviewWait ignored on GitLab' '$SF/logs/factory.jsonl'"
 ok "no merge call was made" "[ ! -e '$STUB_LOG.merge' ]"
 ok "the claim is parked at awaiting-approval" "[ \"\$(jq -r .stage '$SF/state/claims/widgets/ENG-9/state.json')\" = awaiting-approval ]"
 ok "the awaiting-approval message points at the gitlab merge request url" "grep -q 'gitlab.example.com/acme/widgets/-/merge_requests/9' '$STUB_LOG'"

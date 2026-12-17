@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2034
 # tests/forge-gitlab-cwd-suite.sh [REPO_DIR]
 # Runs every cr_* function against a stub glab from three different kinds of current directory: no git repository at
 # all, a git repository whose only remote points at github.com, and one whose only remote points at gitlab.com. glab
@@ -88,6 +89,8 @@ RUN_EVERY_CR() {
     run_one cr_checks "$REPO" 5
     run_one cr_diff "$REPO" 5
     run_one cr_list_comments "$REPO" 5
+    run_one cr_list_reviews "$REPO" 5
+    run_one cr_head_pushed "$REPO" 5
     run_one cr_unresolved_threads "$REPO" 5
     run_one cr_label_list "$REPO"
     run_one cr_repo_info "$REPO"
