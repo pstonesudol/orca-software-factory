@@ -136,10 +136,41 @@ S0=$(snap)
 run > "$T/p8" 2>&1; run --json > "$T/j8" 2>&1
 S1=$(snap)
 ok "plain and --json agree on totals" "grep -q 'Entries: 4 (valid 4, failed 0, no-review 0)' '$T/p8' && jq -e '.total_entries==4 and .valid_total==4 and .data_quality=={failed:0,no_review:0}' '$T/j8' >/dev/null"
-ok "plain and --json agree on judge counts" "grep -q 'scope-adherence: total 2, excellent 0, good 1, weak 1, fail 0, low 1 (50%)' '$T/p8' && grep -q 'test-and-migration-quality: total 1, excellent 0, good 0, weak 0, fail 1, low 1 (100%)' '$T/p8' && jq -e '.judges | map(select(.scorer==\"scope-adherence\"))[0] | .total==2 and .good==1 and .weak==1 and .low==1 and .low_share==0.5' '$T/j8' >/dev/null"
+ok "plain and --json agree on judge counts" "grep -q 'scope-adherence (judge unknown): total 2, excellent 0, good 1, weak 1, fail 0, low 1 (50%)' '$T/p8' && grep -q 'test-and-migration-quality (judge unknown): total 1, excellent 0, good 0, weak 0, fail 1, low 1 (100%)' '$T/p8' && jq -e '.judges | map(select(.scorer==\"scope-adherence\"))[0] | .judge_model==\"unknown\" and .total==2 and .good==1 and .weak==1 and .low==1 and .low_share==0.5' '$T/j8' >/dev/null"
 ok "plain and --json agree on developer-model counts" "grep -q 'dev-b: total 1, excellent 0, good 0, weak 0, fail 1, low 1 (100%)' '$T/p8' && jq -e '.developer_models | map(.builder_model) | sort == [\"dev-a\",\"dev-b\"]' '$T/j8' >/dev/null"
 ok "plain and --json agree on common reasons" "grep -q '^  1. Missing test coverage (2)$' '$T/p8' && jq -e '.common_reasons==[{\"reason\":\"Missing test coverage\",\"count\":2}]' '$T/j8' >/dev/null"
 ok "the script changed no file under the factory tree" "[ \"$S0\" = \"$S1\" ]"
 ok "the script never called gh or orca" "[ ! -s '$CALL_LOG' ]"
+
+echo "--- 9. per-judge rows use judge_model as well as the rubric"
+cat > "$F" <<EOF
+{"ts":"$NOW","repo":"acme/app","pr":1,"scorer":"scope-adherence","score":1.0,"label":"excellent","evidence":"ok","builder_model":"dev-a","judge_model":"claude-agent/claude-sonnet-5"}
+{"ts":"$NOW","repo":"acme/app","pr":2,"scorer":"scope-adherence","score":0.33,"label":"weak","evidence":"missing edge case","builder_model":"dev-a","judge_model":"claude-agent/claude-sonnet-5"}
+{"ts":"$NOW","repo":"acme/app","pr":1,"scorer":"scope-adherence","score":0.0,"label":"fail","evidence":"out of scope","builder_model":"dev-b","judge_model":"opencode-go/deepseek-v4.1-flash"}
+{"ts":"$EARLIER","repo":"acme/app","pr":3,"scorer":"scope-adherence","score":0.33,"label":"weak","evidence":"old reason","builder_model":"dev-b","judge_model":"opencode-go/deepseek-v4.1-flash"}
+{"ts":"$NOW","repo":"acme/app","pr":3,"scorer":"scope-adherence","score":0.67,"label":"good","evidence":"new reason","builder_model":"dev-b","judge_model":"opencode-go/deepseek-v4.1-flash"}
+{"ts":"$NOW","repo":"acme/app","pr":5,"scorer":"scope-adherence","score":0.67,"label":"good","evidence":"ok","builder_model":"dev-a","judge_model":"claude-agent/claude-sonnet-5"}
+{"ts":"$NOW","repo":"acme/app","pr":5,"scorer":"scope-adherence","score":0.33,"label":"weak","evidence":"missing edge case","builder_model":"dev-a","judge_model":"opencode-go/deepseek-v4.1-flash"}
+{"ts":"$NOW","repo":"acme/app","pr":4,"scorer":"review-quality","score":0.33,"label":"weak","evidence":"vague review","builder_model":"reviewer-x","judge_model":"claude-agent/claude-sonnet-5"}
+EOF
+run --json > "$T/j9" 2>&1; rc=$?
+ok "different judge models on one rubric get one row each" "[ $rc = 0 ] && jq -e '(.judges | length)==3 and ([.judges[].judge_model] | sort) == [\"claude-agent/claude-sonnet-5\",\"claude-agent/claude-sonnet-5\",\"opencode-go/deepseek-v4.1-flash\"]' '$T/j9' >/dev/null"
+ok "claude judge keeps its own scope-adherence counts" "jq -e '.judges | map(select(.scorer==\"scope-adherence\" and .judge_model==\"claude-agent/claude-sonnet-5\"))[0] | .total==3 and .excellent==1 and .good==1 and .weak==1 and .fail==0 and .low==1 and .low_share==0.333' '$T/j9' >/dev/null"
+ok "deepseek judge keeps its own scope-adherence counts" "jq -e '.judges | map(select(.scorer==\"scope-adherence\" and .judge_model==\"opencode-go/deepseek-v4.1-flash\"))[0] | .total==3 and .excellent==0 and .good==1 and .weak==1 and .fail==1 and .low==2 and .low_share==0.667' '$T/j9' >/dev/null"
+ok "the same pull request counts once for each judge model and rubric" "jq -e '([.judges[] | select(.scorer==\"scope-adherence\") | .total] | add)==6' '$T/j9' >/dev/null"
+ok "dedupe keeps the newest line per pull request, judge model and rubric" "jq -e '(.common_reasons | map(.reason) | index(\"old reason\") == null) and ((.common_reasons | map(select(.reason==\"missing edge case\"))[0].count)==2)' '$T/j9' >/dev/null"
+ok "the same judge model on another rubric keeps a separate row" "jq -e '.judges | map(select(.scorer==\"review-quality\"))[0] | .judge_model==\"claude-agent/claude-sonnet-5\" and .total==1 and .weak==1' '$T/j9' >/dev/null"
+run > "$T/o" 2>&1
+ok "plain report names the judge model on each judge row" "grep -q 'scope-adherence (judge claude-agent/claude-sonnet-5): total 3, excellent 1, good 1, weak 1, fail 0, low 1 (33%)' '$T/o' && grep -q 'scope-adherence (judge opencode-go/deepseek-v4.1-flash): total 3, excellent 0, good 1, weak 1, fail 1, low 2 (67%)' '$T/o' && grep -q 'review-quality (judge claude-agent/claude-sonnet-5): total 1, excellent 0, good 0, weak 1, fail 0, low 1 (100%)' '$T/o'"
+
+echo "--- 10. missing judge_model is reported as unknown"
+cat > "$F" <<EOF
+{"ts":"$NOW","repo":"acme/app","pr":1,"scorer":"scope-adherence","score":0.67,"label":"good","evidence":"ok","builder_model":"dev-a"}
+{"ts":"$NOW","repo":"acme/app","pr":2,"scorer":"scope-adherence","score":0.33,"label":"weak","evidence":"missing edge case","builder_model":"dev-a","judge_model":null}
+EOF
+run --json > "$T/j10" 2>&1
+ok "entries without a judge model share one unknown judge row" "jq -e '.judges | length==1 and .[0].judge_model==\"unknown\" and .[0].scorer==\"scope-adherence\" and .[0].total==2' '$T/j10' >/dev/null"
+run > "$T/o" 2>&1
+ok "plain report labels a missing judge model as unknown" "grep -q 'scope-adherence (judge unknown): total 2' '$T/o'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

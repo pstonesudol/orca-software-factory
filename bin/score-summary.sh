@@ -2,8 +2,8 @@
 # score-summary.sh [--days N] [--json]
 # Reads logs/scores.jsonl (written by bin/score-pr.sh) and prints a short score report for the last N days
 # (default 7). Read-only: it writes no files, makes no network calls and never touches gh, orca or Linear.
-# Each pull request counts once per judge (latest line per repo, pr and scorer); failed entries (invalid
-# label or null score) and no-review entries are excluded from label and low counts and reported separately.
+# Each pull request counts once per judge (latest line per repo, pr, judge_model and scorer); failed entries
+# (invalid label or null score) and no-review entries are excluded from label and low counts and reported separately.
 SF="${FACTORY_SF:-$HOME/.orca/software-factory}"
 SCORES="${FACTORY_SCORES:-$SF/logs/scores.jsonl}"
 DAYS=7
@@ -51,7 +51,8 @@ DATA=$(jq -Rn --arg cutoff "$CUTOFF" --argjson days "$DAYS" '
   | to_entries
   | map(.value + {_i:.key})
   | map(select((.ts | type) == "string" and .ts >= $cutoff))
-  | group_by([.repo, (.pr | tostring), .scorer])
+  | map(. + {_judge:((.judge_model // "") | tostring | if . == "" then "unknown" else . end)})
+  | group_by([.repo, (.pr | tostring), ._judge, .scorer])
   | map(max_by([.ts, ._i]))
   | if length == 0 then {empty:true}
     else
@@ -60,7 +61,8 @@ DATA=$(jq -Rn --arg cutoff "$CUTOFF" --argjson days "$DAYS" '
       | map(. + {_valid:((._failed | not) and (._noreview | not))})
       | . as $all
       | ($all | map(select(._valid))) as $valid
-      | ($valid | group_by(.scorer) | map({scorer:(.[0].scorer // "unknown")} + stats(.))) as $judges
+      | ($valid | group_by([._judge, .scorer])
+         | map({judge_model:.[0]._judge, scorer:(.[0].scorer // "unknown")} + stats(.))) as $judges
       | ($valid
          | map(select(.scorer == "scope-adherence" or .scorer == "test-and-migration-quality"))
          | map(. + {_model:((.builder_model // "") | if . == "" then "unknown" else . end)})
@@ -93,7 +95,7 @@ else
     "",
     "Per judge:",
     (if (.judges | length) == 0 then "  (no valid scores)"
-     else (.judges[] | "  \(.scorer): total \(.total), excellent \(.excellent), good \(.good), weak \(.weak), fail \(.fail), low \(.low) (\((.low_share * 100) | round)%)") end),
+     else (.judges[] | "  \(.scorer) (judge \(.judge_model)): total \(.total), excellent \(.excellent), good \(.good), weak \(.weak), fail \(.fail), low \(.low) (\((.low_share * 100) | round)%)") end),
     "",
     "Per developer model (scope-adherence and test-and-migration-quality only):",
     (if (.developer_models | length) == 0 then "  (no valid scores)"
