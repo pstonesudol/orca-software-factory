@@ -8,13 +8,14 @@
 #                 script, which then re-verifies every condition on the latest head, updates the branch, re-tests and merges.
 # Merge queue: one PR at a time under the global merge-queue lock; per-PR lock so only one remediator or merger touches a PR.
 # With merge.allowBotMerge false the onApproval stop still happens but says the PR is ready for the owner to merge by hand (nothing ever merges it).
-# Exit: 0 merged, 2 needs human, 3 PR locked by someone else, 4 conflicts, 5 awaiting approval, 6 GitHub API error (retried next sweep).
+# Exit: 0 merged, 2 needs human, 3 PR locked by someone else, 4 conflicts, 5 awaiting approval, 6 GitHub API error (retried next sweep),
+#       7 waiting for automated reviewers, retry next sweep (merge.reviewWait configured and the head is not settled yet).
 # Test hooks: DRY_MERGE=1 stops just before the real gh pr merge (exit 0, prints DRY_MERGE).
 . "$(dirname "$0")/lib.sh"
 K=$1; PR=$2; SUBJ=$3; R=$REPO_GH; B="$SF/bin"
 "$B/lock.sh" acquire "pr-$PR" "merge-$K" 90 || { echo "PR $PR is locked: $(cat "$(lock_dir "pr-$PR")/owner.json")"; exit 3; }
 HAVE_Q=0
-cleanup() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE"; "$B/lock.sh" release "pr-$PR"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue; }
+cleanup() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$TMP/reviewwait-$$.out"; "$B/lock.sh" release "pr-$PR"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue; }
 trap cleanup EXIT
 fail() { echo "$1"; log "$K" merge "NEEDS HUMAN: $1"; exit ${2:-2}; }
 [ -n "$CHECKS_RE" ] && [[ "$REQUIRED_COUNT" =~ ^[1-9][0-9]*$ ]] || fail "missing or invalid repository CI configuration"
@@ -50,7 +51,7 @@ checks_ok() { # all matching required checks are pass and at least requiredCheck
 WAIT_CI_MSG=""
 wait_ci() {
   local s rc lasterr=""
-  for i in $(seq 1 80); do
+  for _ in $(seq 1 80); do
     s=$(req); rc=$?
     "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
     if [ $rc -ne 0 ]; then
@@ -120,6 +121,88 @@ Review carried over to head \`${head:0:12}\`: the PR diff is unchanged since the
 # An API or network error is not a failed merge rule: log it without NEEDS HUMAN, release the locks (EXIT trap) and exit 6. The
 # claim keeps its stage, so approvals.sh (stage awaiting-approval) or recover.sh (stage merging) runs merge.sh again on the next sweep.
 api_error() { echo "api error, will retry on next sweep: $1"; log "$K" merge "api error, will retry on next sweep: $1"; exit 6; }
+# review_wait_state: prints one token line and sets RW_UNTIL and RW_NOTE. Tokens:
+#   settled              no reviewWait, GitLab (ignored with a log line), or every listed check completed and every listed bot reviewed head
+#   wait:<missing>       not settled yet and the deadline has not passed
+#   timeout:<missing>    not settled and maxMinutes since the head was pushed (or the first-observed fallback) have passed
+# Any read error from cr_checks, cr_list_reviews or cr_head_pushed counts as not settled until the deadline, then as a timeout
+# with the error text named. The deadline is stored once per head on the claim as reviewWaitUntil so sweeps never extend it.
+RW_UNTIL=""; RW_NOTE=""
+review_wait_state() {
+  local cfg checks bots maxi head short now deadline existing_until existing_head
+  local checks_out checks_rc reviews_out reviews_rc pushed_out pushed_rc pushed pushed_epoch
+  local item err read_err="" missing="" combined
+  RW_UNTIL=""; RW_NOTE=""
+  cfg=$(review_wait)
+  case "$cfg" in ""|null) echo settled; return 0;; esac
+  if [ "$FORGE" = gitlab ]; then log "$K" merge "reviewWait ignored on GitLab"; echo settled; return 0; fi
+  checks=$(printf '%s' "$cfg" | jq -r '.checks[]?' 2>/dev/null)
+  bots=$(printf '%s' "$cfg" | jq -r '.bots[]?' 2>/dev/null)
+  maxi=$(printf '%s' "$cfg" | jq -r '.maxMinutes // 20' 2>/dev/null)
+  [[ "$maxi" =~ ^[1-9][0-9]*$ ]] || maxi=20
+  head="$VERIFIED_HEAD"; short="${head:0:7}"
+  [ -n "$head" ] || { head="unknown"; short="unknown"; read_err="could not determine the current head"; }
+
+  checks_rc=0
+  checks_out=$(cr_checks "$R" "$PR" 2>&1) || checks_rc=$?
+  if [ $checks_rc -eq 0 ] && printf '%s' "$checks_out" | jq -e 'type=="array"' >/dev/null 2>&1; then
+    while IFS= read -r item; do
+      [ -n "$item" ] || continue
+      printf '%s' "$checks_out" | jq -e --arg n "$item" \
+        'any(.[]; .name==$n and (.state=="pass" or .state=="fail" or .state=="other"))' >/dev/null 2>&1 \
+        || missing="${missing:+$missing; }check $item did not complete on head $short within $maxi minutes"
+    done <<< "$checks"
+  else
+    err=$(printf '%s' "$checks_out" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
+    read_err="could not read checks for head $short within $maxi minutes: ${err:-cr_checks failed}"
+  fi
+
+  reviews_rc=0
+  reviews_out=$(cr_list_reviews "$R" "$PR" 2>&1) || reviews_rc=$?
+  if [ $reviews_rc -eq 0 ] && printf '%s' "$reviews_out" | jq -e 'type=="array"' >/dev/null 2>&1; then
+    while IFS= read -r item; do
+      [ -n "$item" ] || continue
+      printf '%s' "$reviews_out" | jq -e --arg b "$item" --arg h "$head" \
+        'any(.[]; .author==$b and .commitId==$h)' >/dev/null 2>&1 \
+        || missing="${missing:+$missing; }$item did not review head $short within $maxi minutes"
+    done <<< "$bots"
+  else
+    err=$(printf '%s' "$reviews_out" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
+    read_err="${read_err:+$read_err; }could not read reviews for head $short within $maxi minutes: ${err:-cr_list_reviews failed}"
+  fi
+
+  pushed_rc=0
+  pushed_out=$(cr_head_pushed "$R" "$PR" 2>&1) || pushed_rc=$?
+  pushed=$(printf '%s' "$pushed_out" | head -n1 | tr -d '\r' | sed 's/^ //; s/ $//')
+  pushed_epoch=""
+  [ $pushed_rc -eq 0 ] && [ -n "$pushed" ] && pushed_epoch=$(iso_to_epoch "$pushed")
+  if [ -z "$pushed_epoch" ]; then
+    err=$(printf '%s' "$pushed_out" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
+    read_err="${read_err:+$read_err; }could not read head push time for head $short within $maxi minutes: ${err:-cr_head_pushed failed}"
+  fi
+
+  if [ -z "$missing" ] && [ -z "$read_err" ]; then echo settled; return 0; fi
+  if [ -n "$missing" ] && [ -n "$read_err" ]; then combined="$missing; $read_err"
+  else combined="${missing:-$read_err}"; fi
+
+  now=$(now_epoch)
+  existing_until=$(jq -r '.reviewWaitUntil // empty' "$(claim_dir "$K")/state.json" 2>/dev/null)
+  existing_head=$(jq -r '.reviewWaitHead // empty' "$(claim_dir "$K")/state.json" 2>/dev/null)
+  if [[ "$existing_until" =~ ^[0-9]+$ ]] && { [ -z "$existing_head" ] || [ "$existing_head" = "$head" ]; }; then
+    deadline=$existing_until
+  elif [ -n "$pushed_epoch" ]; then
+    deadline=$(( pushed_epoch + maxi*60 ))
+  else
+    deadline=$(( now + maxi*60 ))
+  fi
+  RW_UNTIL="$deadline"
+  if [ "$now" -ge "$deadline" ]; then
+    RW_NOTE=" Review wait timed out: $combined."
+    echo "timeout:$combined"
+  else
+    echo "wait:$combined"
+  fi
+}
 # Conditions that do not depend on the branch being up to date (merge.requires, minus CI and merge state).
 verify_common() { # [ready]: "ready" skips only the allowBotMerge check, for the first pass that parks the PR as green and reviewed
   local un="" base
@@ -155,6 +238,30 @@ if [ "$BOT_MERGE" = false ] || [ "$MODE" = "onApproval" ]; then
   if [ "$BOT_MERGE" = true ] && APPROVED_HOW=$("$B/approval.sh" "$K" "$PR"); then echo "approval signal: $APPROVED_HOW"
   else
     STAGE=$(jq -r .stage "$(claim_dir "$K")/state.json"); AL=$(awaiting_label); AP=$(approval_label); CMD=$(approval_cmd)
+    # merge.reviewWait applies only to this parking step (green, reviewed PR waiting for owner approval). It never runs on
+    # the approved merge path above, so an already approved PR (including a base-only update) merges without waiting.
+    RW_NOTE=""
+    if [ "$BOT_MERGE" = true ] && [ "$STAGE" != "awaiting-approval" ]; then
+      RW_FILE="$TMP/reviewwait-$$.out"
+      review_wait_state > "$RW_FILE"
+      RW_TOKEN=$(cat "$RW_FILE")
+      case "$RW_TOKEN" in
+        wait:*)
+          "$B/claimctl.sh" set-field "$K" prNumber "$PR"
+          "$B/claimctl.sh" set-field "$K" repo "$R"
+          "$B/claimctl.sh" set-field "$K" mergeSubject "$SUBJ"
+          "$B/claimctl.sh" set-field "$K" reviewWaitHead "$VERIFIED_HEAD"
+          "$B/claimctl.sh" set-field "$K" reviewWaitUntil "$RW_UNTIL"
+          log "$K" merge "waiting for reviews: ${RW_TOKEN#wait:}"
+          echo "waiting for reviewers: ${RW_TOKEN#wait:}"
+          exit 7;;
+      esac
+    fi
+    # Parking (on time out or when settled) retires the wait fields so later recover/watchdog sweeps treat the claim normally.
+    RW_STATE=$(claim_dir "$K")/state.json
+    if jq -e 'has("reviewWaitUntil") or has("reviewWaitHead")' "$RW_STATE" >/dev/null 2>&1; then
+      jq 'del(.reviewWaitUntil, .reviewWaitHead)' "$RW_STATE" > "$RW_STATE.tmp.$$" && mv "$RW_STATE.tmp.$$" "$RW_STATE"
+    fi
     # Read the diff hash BEFORE anything changes (label, stage, comments): if GitHub cannot be read, nothing is half done.
     if [ "$STAGE" != "awaiting-approval" ]; then diff_sha_checked || api_error "could not read the diff of PR $PR from GitHub after 3 attempts"; fi
     ensure_label "$R" "$AL" FBCA04 "Software Factory: PR is green and reviewed, waiting for the owner's merge approval"
@@ -168,8 +275,8 @@ if [ "$BOT_MERGE" = false ] || [ "$MODE" = "onApproval" ]; then
       "$B/claimctl.sh" set-field "$K" mergeSubject "$SUBJ"
       "$B/claimctl.sh" set-field "$K" awaitingDiffSha "$DIFF_SHA"
       if [ "$BOT_MERGE" = true ]; then
-        MSG="This PR is green, reviewed and conflict free. The Software Factory is waiting for the owner's merge approval before it squash merges. To approve, add the label $AP or comment exactly $CMD on this PR. Authored by AI"
-        LINEAR_MSG="Waiting for merge approval on $(change_request_url "$PR"). Add the label $AP or comment exactly $CMD on the PR to approve. Authored by AI"
+        MSG="This PR is green, reviewed and conflict free. The Software Factory is waiting for the owner's merge approval before it squash merges. To approve, add the label $AP or comment exactly $CMD on this PR.${RW_NOTE} Authored by AI"
+        LINEAR_MSG="Waiting for merge approval on $(change_request_url "$PR"). Add the label $AP or comment exactly $CMD on the PR to approve.${RW_NOTE} Authored by AI"
       else
         MSG="This PR is green, reviewed and conflict free: it is ready for the owner to merge. Bot merging is switched off in the policy (merge.allowBotMerge is false), so the Software Factory will not merge it; please merge it yourself. Authored by AI"
         LINEAR_MSG="$(change_request_url "$PR") is ready for manual merge. Bot merging is switched off. Authored by AI"
@@ -197,9 +304,9 @@ echo "update from base: $UBS"
 if [ "$UBS" = conflict ]; then fail "merge conflicts with $BASE_BRANCH, remediation needed" 4; fi
 sleep 60
 wait_ci || fail "CI not green after update-branch: $WAIT_CI_MSG"
-for t in 1 2 3 4 5 6; do st=$(retry cr_view "$R" "$PR" mergeable | jq -r .mergeable); case "$st" in unknown) sleep 15;; *) break;; esac; done
+for _ in 1 2 3 4 5 6; do st=$(retry cr_view "$R" "$PR" mergeable | jq -r .mergeable); case "$st" in unknown) sleep 15;; *) break;; esac; done
 echo "state: $st"
-[ "$st" = "clean" ] || fail "not clean: $st" $([ "$st" = "conflict" ] && echo 4 || echo 2)
+[ "$st" = "clean" ] || fail "not clean: $st" "$([ "$st" = "conflict" ] && echo 4 || echo 2)"
 verify_common
 if [ "$FORGE" = gitlab ]; then
   # verify_common (review_comment_ok) just set VERIFIED_HEAD to the head it checked, but the CI check most recently
@@ -235,6 +342,6 @@ if [ "$FORGE" = gitlab ]; then
 else
   cr_squash_merge "$R" "$PR" "$SUBJ" "Authored by AI"
 fi
-for t in 1 2 3 4 5 6; do out=$(cr_view "$R" "$PR" state,mergeCommitSha 2>/dev/null | jq -r '.state+" "+(.mergeCommitSha//"")'); case "$out" in merged*) break;; esac; sleep 5; done
+for _ in 1 2 3 4 5 6; do out=$(cr_view "$R" "$PR" state,mergeCommitSha 2>/dev/null | jq -r '.state+" "+(.mergeCommitSha//"")'); case "$out" in merged*) break;; esac; sleep 5; done
 echo "$out"
 case "$out" in merged*) log "$K" merge "PR $PR squash merged ${out#merged } (mode $MODE ${APPROVED_HOW:+approval: $APPROVED_HOW})"; exit 0;; *) fail "merge did not complete: $out";; esac

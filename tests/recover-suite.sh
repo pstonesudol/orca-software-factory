@@ -65,4 +65,16 @@ ok "the log says spec was skipped because the policy asked for it" "grep -q 'ski
 ok "recover logs the skipped stage once" "[ \$(grep -c 'skipped: policy asked for it' '$SFT/logs/factory.jsonl') = 1 ]"
 ok "recover logs the ignored protected name" "grep -q 'ignored skip name: review' '$SFT/logs/factory.jsonl'"
 
+echo "--- DEV-255: recover leaves a review-wait claim to watchdog.sh"
+RF="$SFT/state/claims/test-app/ENG-1/state.json"
+NOW_S=$(date -u +%s); RW_FUTURE=$((NOW_S+600)); RW_PAST=$((NOW_S-600))
+for ru in "$RW_FUTURE" "$RW_PAST"; do
+  jq -n --arg k ENG-1 --arg r acme/test-app --arg u "$ru" \
+    '{issue:$k,repo:$r,owner:"factory-lead",startedAt:"2020-01-01T00:00:00Z",attempts:0,stage:"ci-wait",stageStartedAt:"2020-01-01T00:00:00Z",updatedAt:"2020-01-01T00:00:00Z",reviewWaitUntil:$u,prNumber:5,mergeSubject:"Test (#5)"}' > "$RF"
+  : > "$STUB_LOG"
+  "$SFT/bin/recover.sh" > "$T/log/recover-rw" 2>&1; rc=$?
+  ok "reviewWait $([ "$ru" = "$RW_FUTURE" ] && echo future || echo past): recover skips with no attempt and no merge rerun" "[ $rc = 0 ] && grep -q 'skip ENG-1: waiting for automated reviews' '$T/log/recover-rw' && ! grep -q 'restarted merge' '$T/log/recover-rw' && jq -e '.attempts==0 and .stage==\"ci-wait\"' '$RF' >/dev/null"
+  ok "reviewWait $([ "$ru" = "$RW_FUTURE" ] && echo future || echo past): recover made no forge call" "[ ! -s '$STUB_LOG' ]"
+done
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

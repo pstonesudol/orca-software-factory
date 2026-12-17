@@ -2,6 +2,8 @@
 # watchdog.sh [--dry]   any active claim with no progress in one stage for longer than limits.stageTimeoutMinutes
 # (default 45) gets: live worker stopped, needs-human label, Linear comment, issue back to $RESET_STATE (default Todo), claim released.
 # The stage awaiting-approval never times out: the factory is waiting for the owner, not stuck.
+# A claim inside its merge.reviewWait window is skipped and never released; once the window has passed, merge.sh is rerun
+# in the background so it parks the PR on timeout with the missing reviews named. Never release such a claim as needs-human.
 # Progress means a stage change or a heartbeat (the merge queue heartbeats while it waits on CI).
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
@@ -22,6 +24,22 @@ for K in $("$SF/bin/claimctl.sh" active all); do
   AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
   STAGE=$(jq -r .stage "$F")
   if [ "$STAGE" = "awaiting-approval" ]; then echo "ok $K: awaiting owner merge approval (no timeout)"; continue; fi
+  RWU=$(jq -r '.reviewWaitUntil // empty' "$F")
+  if [ -n "$RWU" ] && [[ "$RWU" =~ ^[0-9]+$ ]]; then
+    NOW=$(now_epoch)
+    if [ "$NOW" -lt "$RWU" ]; then echo "ok $K: waiting for automated reviews until $RWU (no timeout)"; continue; fi
+    RWPR=$(jq -r '.prNumber // empty' "$F"); RWS=$(jq -r '.mergeSubject // empty' "$F")
+    if [ $DRY = 1 ]; then echo "WOULD rerun merge for $K: review wait window passed (park on timeout, no release)"; continue; fi
+    if [ -n "$RWPR" ] && [ -n "$RWS" ]; then
+      nohup "$SF/bin/merge.sh" "$K" "$RWPR" "$RWS" > "$SF/logs/merge-$K.log" 2>&1 &
+      log "$K" watchdog "review wait window passed, rerunning merge for PR $RWPR (park on timeout, no release)"
+      echo "rerun merge for $K PR $RWPR: review wait window passed (park on timeout, no release)"
+    else
+      log "$K" watchdog "review wait window passed but prNumber or mergeSubject is missing on the claim"
+      echo "skip $K: review wait window passed but prNumber or mergeSubject is missing"
+    fi
+    continue
+  fi
   if [ "$AGE" -gt "$LIMIT" ]; then
     if [ $DRY = 1 ]; then echo "WOULD release $K: stage $STAGE idle ${AGE}m (limit ${LIMIT}m)"
     else release_needs_human "$K" "stage $STAGE made no progress for ${AGE} minutes (limit ${LIMIT})"; echo "released $K: stage $STAGE idle ${AGE}m"; fi

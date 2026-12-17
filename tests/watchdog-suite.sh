@@ -90,4 +90,36 @@ ok "heartbeat writes heartbeatAt" "jq -e '.heartbeatAt != null' '$F' >/dev/null"
 "$C" set-stage ENG-1 dev
 ok "set-stage removes heartbeatAt" "jq -e 'has(\"heartbeatAt\") | not' '$F' >/dev/null"
 
+echo "--- DEV-255: reviewWait claims are owned by watchdog.sh, never released"
+NOW_S=$(date -u +%s); RW_FUTURE=$((NOW_S+600)); RW_PAST=$((NOW_S-600))
+set_rw_claim() { jq --arg u "$1" '.reviewWaitUntil=$u | .prNumber=5 | .mergeSubject="Test (#5)"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; }
+
+state ci-wait "$OLD" "$OLD" "$OLD"; set_rw_claim "$RW_FUTURE"
+watchdog
+ok "reviewWait in the future: watchdog keeps the claim (no release)" "grep -q 'ok ENG-1: waiting for automated reviews' '$T/log/watchdog' && ! grep -q 'WOULD release' '$T/log/watchdog'"
+recover
+ok "reviewWait in the future: recover skips with no attempt" "grep -q 'skip ENG-1: waiting for automated reviews' '$T/log/recover' && jq -e '.attempts==0' '$F' >/dev/null"
+
+state ci-wait "$OLD" "$OLD" "$OLD"; set_rw_claim "$RW_PAST"
+watchdog
+ok "reviewWait in the past (dry): watchdog would rerun merge, not release" "grep -q 'WOULD rerun merge for ENG-1: review wait window passed' '$T/log/watchdog' && ! grep -q 'WOULD release' '$T/log/watchdog'"
+recover
+ok "reviewWait in the past: recover still skips, no attempt and no rerun" "grep -q 'skip ENG-1: waiting for automated reviews' '$T/log/recover' && ! grep -q 'merge' '$T/log/recover' && jq -e '.attempts==0' '$F' >/dev/null"
+
+# Real watchdog run: replace installed merge.sh with a logging stub and confirm it is invoked (not released).
+cp "$SFT/bin/merge.sh" "$T/merge.sh.real"
+cat > "$SFT/bin/merge.sh" <<EOS
+#!/bin/bash
+echo "stub merge \$*" >> "$T/wd-merge-called"
+exit 0
+EOS
+chmod +x "$SFT/bin/merge.sh"
+state ci-wait "$OLD" "$OLD" "$OLD"; set_rw_claim "$RW_PAST"
+: > "$STUB_LOG"; rm -f "$T/wd-merge-called"
+"$SFT/bin/watchdog.sh" > "$T/log/watchdog-past" 2>&1
+for _ in $(seq 1 30); do [ -f "$T/wd-merge-called" ] && break; sleep 0.1; done
+ok "reviewWait in the past (real run): watchdog reruns merge.sh for the claim" "grep -q 'rerun merge for ENG-1 PR 5' '$T/log/watchdog-past' && grep -qx 'stub merge ENG-1 5 Test (#5)' '$T/wd-merge-called'"
+ok "reviewWait in the past (real run): the claim is not released or marked needs-human" "jq -e '.stage==\"ci-wait\"' '$F' >/dev/null && ! grep -q 'needs-human' '$STUB_LOG'"
+cp "$T/merge.sh.real" "$SFT/bin/merge.sh"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
