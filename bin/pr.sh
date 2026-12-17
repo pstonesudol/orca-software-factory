@@ -5,9 +5,16 @@ K=$1; T=$2; B=$3
 W=$(worktree_of "$K"); [ -n "$W" ] || { echo "no worktree" >&2; exit 1; }
 STATE=$("$SF/bin/claimctl.sh" show "$K") || { echo "cannot read claim $K" >&2; exit 1; }
 SKIPPED=$(printf '%s' "$STATE" | jq -r '(.skipped // []) | join(", ")') || { echo "cannot parse claim $K" >&2; exit 1; }
+NF=""; SHOT_TMP=""; SHOT_ERR=""
+cleanup() {
+  [ -n "$NF" ] && rm -f "$NF"
+  [ -n "$SHOT_TMP" ] && rm -f "$SHOT_TMP"
+  [ -n "$SHOT_ERR" ] && rm -f "$SHOT_ERR"
+  return 0
+}
+trap cleanup EXIT
 if [ -n "$SKIPPED" ]; then
   NF=$(mktemp "${TMPDIR:-/tmp}/pr-body.XXXXXX")
-  trap '[ -n "${NF:-}" ] && rm -f "$NF"' EXIT
   awk -v line="Skipped stages: $SKIPPED (the policy asked for it)." '
     { lines[NR]=$0 }
     $0 ~ /Authored by AI/ { last=NR }
@@ -20,6 +27,60 @@ if [ -n "$SKIPPED" ]; then
       if (last == NR + 1) print line
     }' "$B" > "$NF"
   B="$NF"
+fi
+SHOT_BLOCK=""
+SHOTS_POLICY=$(repo_value '.prScreenshots // $policy.prScreenshots // "off"' 2>/dev/null) || SHOTS_POLICY=off
+case "$SHOTS_POLICY" in off|ui-only|always) ;; *) SHOTS_POLICY=off;; esac
+if [ "$SHOTS_POLICY" != off ]; then
+  MANIFEST="$TMP/$K-shots.json"
+  if [ "$FORGE" = gitlab ]; then
+    log "$K" pr "screenshots skipped on gitlab"
+  elif [ -f "$MANIFEST" ]; then
+    RUN_SHOTS=0
+    case "$SHOTS_POLICY" in
+      always) RUN_SHOTS=1;;
+      ui-only) if jq -e '.targets | type=="array" and length>0' "$MANIFEST" >/dev/null 2>&1; then RUN_SHOTS=1; fi;;
+    esac
+    if [ "$RUN_SHOTS" = 1 ]; then
+      SHOT_ERR=$(mktemp "${TMPDIR:-/tmp}/pr-shots-err.XXXXXX")
+      SHOT_RC=0
+      SHOT_OUT=$("$SF/bin/pr-shots.sh" "$K" "$MANIFEST" 2>"$SHOT_ERR") || SHOT_RC=$?
+      if [ "$SHOT_RC" = 0 ]; then
+        if [ -n "$SHOT_OUT" ]; then
+          SHOT_BLOCK=$(printf '## Screenshots\n%s' "$SHOT_OUT")
+        fi
+      else
+        REASON=$(head -n 1 "$SHOT_ERR" 2>/dev/null | tr '\r\n' '  ' | sed -E \
+          -e 's/[[:space:]]{1,}/ /g' \
+          -e 's/^ //' -e 's/ $//' \
+          -e 's#file:///[^[:space:]]+#a local file#g' \
+          -e "s#(['\"])/[^'\"]*#\1a local path#g" \
+          -e 's#(^|[[:space:]():=])/[^[:space:]]+#\1a local path#g')
+        [ -n "$REASON" ] || REASON="exit code $SHOT_RC"
+        REASON=${REASON:0:160}
+        SHOT_BLOCK="Screenshots could not be made ($REASON); see the branch link."
+      fi
+    fi
+  fi
+fi
+if [ -n "$SHOT_BLOCK" ]; then
+  SHOT_TMP=$(mktemp "${TMPDIR:-/tmp}/pr-shots-block.XXXXXX")
+  printf '%s\n' "$SHOT_BLOCK" > "$SHOT_TMP"
+  NF2=$(mktemp "${TMPDIR:-/tmp}/pr-body.XXXXXX")
+  awk -v blockfile="$SHOT_TMP" '
+    { lines[NR]=$0 }
+    $0 ~ /Authored by AI/ { last=NR }
+    END {
+      if (last == 0) last = NR + 1
+      for (i=1; i<=NR; i++) {
+        if (i == last) { while ((getline line < blockfile) > 0) print line }
+        print lines[i]
+      }
+      if (last == NR + 1) { while ((getline line < blockfile) > 0) print line }
+    }' "$B" > "$NF2"
+  [ -n "$NF" ] && rm -f "$NF"
+  B="$NF2"
+  NF="$NF2"
 fi
 git -C "$W" push -u origin "factory/$K" 2>&1 | tail -1
 URL=$(cr_create "$REPO_GH" "$BASE_BRANCH" "factory/$K" "$T" "$B" 2>&1 | tail -1)
