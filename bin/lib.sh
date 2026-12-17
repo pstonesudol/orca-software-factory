@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2034
 # Shared helpers for the Software Factory scripts. Source this file.
 SF="$HOME/.orca/software-factory"
 POL="${FACTORY_POLICY:-$SF/intake-policy.json}"
@@ -134,6 +135,8 @@ ensure_label() { # REPO NAME COLOR DESCRIPTION
 }
 approval_label() { jq -r '.merge.approval.approvedLabel // "merge-approved"' "$POL"; }
 awaiting_label() { jq -r '.merge.approval.awaitingLabel // "awaiting-merge-approval"' "$POL"; }
+# Effective merge.reviewWait object for the current repository, or empty when unset (per-repository override wins).
+review_wait() { repo_value '.reviewWait // $policy.merge.reviewWait // empty'; }
 # The default approval command is per forge: GitLab's "/merge" note is a built-in quick action that merges on its own,
 # so a GitLab repository without an explicit command falls back to a plain word instead of GitHub's "/merge" default.
 # The command can be overridden per repository (repositories[name].approval.command), per forge
