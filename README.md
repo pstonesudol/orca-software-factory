@@ -39,7 +39,7 @@ Turn a Linear ticket into a reviewed GitHub pull request on your Mac. [Orca](htt
 
 Rebuild it with `bash docs/assets/build-connections.sh` (Node 20.11+, npm, jq; pins openflowkit 0.3.0). It regenerates the three SVGs from docs/assets/src/connections.ofk.
 
-Rebuild the PNG and GIF images with `bash docs/assets/build.sh` (macOS, Swift from the Command Line Tools). It regenerates hero.png, architecture.png, run-trace.gif and run-trace-poster.png from docs/assets/src/Artwork.swift.
+Rebuild the hero banner with `bash docs/assets/build-hero.sh` (Node). It copies and checks the light and dark SVGs from docs/assets/src/hero.light.svg and hero.dark.svg.
 
 The template targets **macOS**, with a forge layer for **GitHub and GitLab** (`bin/forge.sh`; set `"forge": "gitlab"` per repository, GitHub stays the default). The GitLab side is unit-tested on stubs and was also driven end to end against a real, disposable GitLab project, through a real pipeline and a real squash merge; see Status below. Keep Orca desktop open and the Mac awake. The factory and bot merges are both off by default. The preview shows an enabled factory with bot merges explicitly allowed in `onApproval` mode.
 
