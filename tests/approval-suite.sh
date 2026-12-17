@@ -23,6 +23,13 @@ should_fail_remove() {
     *) n=$(cat "$STUB_REMOVE_COUNT" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STUB_REMOVE_COUNT"; [ "$n" -le "$STUB_REMOVE_FAIL" ];;
   esac
 }
+should_fail_add() {
+  case "${STUB_ADD_FAIL:-0}" in
+    0) return 1;;
+    always) return 0;;
+    *) n=$(cat "$STUB_ADD_COUNT" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STUB_ADD_COUNT"; [ "$n" -le "$STUB_ADD_FAIL" ];;
+  esac
+}
 case "$*" in
   *"--json labels "*)
     lbl_init
@@ -66,6 +73,7 @@ case "$*" in
         grep -vx -- "$name" "$STUB_LABELS_FILE" > "$STUB_LABELS_FILE.tmp" || true
         mv "$STUB_LABELS_FILE.tmp" "$STUB_LABELS_FILE";;
       *"--add-label "*)
+        if should_fail_add; then echo "gh: simulated label add failure" >&2; exit 1; fi
         name=${args##*--add-label }
         grep -qx -- "$name" "$STUB_LABELS_FILE" || printf '%s\n' "$name" >> "$STUB_LABELS_FILE";;
     esac
@@ -81,7 +89,7 @@ echo '{"result":{"issue":{"identifier":"ENG-1","title":"Test","labels":[]}}}'
 exit 0
 EOS
 chmod +x "$T/stub/"*
-export STUB_LOG="$T/calls" STUB_HEAD_FILE="$T/head" STUB_HAS_APPROVED=0 STUB_DIFF=same STUB_LABELS_FILE="$T/labels" STUB_REMOVE_COUNT="$T/remove-count"
+export STUB_LOG="$T/calls" STUB_HEAD_FILE="$T/head" STUB_HAS_APPROVED=0 STUB_DIFF=same STUB_LABELS_FILE="$T/labels" STUB_REMOVE_COUNT="$T/remove-count" STUB_ADD_COUNT="$T/add-count"
 git init -q -b main "$T/co"
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=w CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
 jq '.enabled=true | .merge.allowBotMerge=false' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
@@ -96,7 +104,7 @@ claim() { # HEAD DIFF_SHA PATCH_ID PATCH_SHAPE
   jq -n --arg h "$1" --arg ds "$2" --arg p "$3" --arg sh "$4" \
     '{issue:"ENG-1",stage:"awaiting-approval",reviewApproved:true,prNumber:5,repo:"acme/test-app",awaitingSince:"2026-01-01T00:00:00Z",awaitingHead:$h,awaitingDiffSha:$ds,awaitingPatchId:$p,awaitingPatchShape:$sh}' > "$ST"
 }
-run() { : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; rm -f "$STUB_LABELS_FILE" "$STUB_REMOVE_COUNT"; GH_TRY_FAST=1 "$SF/bin/clear-approval.sh" ENG-1 5 > "$T/out" 2>&1 </dev/null; echo $?; }
+run() { : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; rm -f "$STUB_LABELS_FILE" "$STUB_REMOVE_COUNT" "$STUB_ADD_COUNT"; GH_TRY_FAST=1 "$SF/bin/clear-approval.sh" ENG-1 5 > "$T/out" 2>&1 </dev/null; echo $?; }
 unset STUB_COMPARE_OLD STUB_COMPARE_NEW STUB_BASE_FILES STUB_BASE_DIFF
 
 echo "--- diff-changing head clears the stale approval"
@@ -141,6 +149,15 @@ echo "--- transient label removal failure is retried"
 claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_COMPARE_OLD=same STUB_COMPARE_NEW=changed STUB_REMOVE_FAIL=1 run)
 ok "a transient removal failure is retried until the label is gone and the clear is announced" "[ $rc = 0 ] && [ \$(grep -c -- '--remove-label merge-approved' '$STUB_LOG') -ge 2 ] && ! grep -qx merge-approved '$STUB_LABELS_FILE' && grep -q '^gh pr comment 5 ' '$STUB_LOG' && grep -q 'cleared merge-approved' '$T/out'"
+
+echo "--- failed awaiting label add is restored on a later sweep"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_COMPARE_OLD=same STUB_COMPARE_NEW=changed STUB_ADD_FAIL=always run)
+ok "a failed awaiting label add still clears merge-approved and records awaitingLabelPending" "[ $rc = 0 ] && ! grep -qx merge-approved '$STUB_LABELS_FILE' && ! grep -qx awaiting-merge-approval '$STUB_LABELS_FILE' && jq -e '.awaitingLabelPending == true' '$ST' >/dev/null && grep -q 'failed to add awaiting-merge-approval' '$SF/logs/factory.jsonl'"
+: > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"
+STUB_HAS_APPROVED=0 STUB_DIFF=changed STUB_COMPARE_OLD=same STUB_COMPARE_NEW=changed GH_TRY_FAST=1 "$SF/bin/clear-approval.sh" ENG-1 5 > "$T/out" 2>&1 </dev/null; rc=$?
+ok "the next sweep adds the awaiting label even though merge-approved is already absent" "[ $rc = 0 ] && grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && grep -qx awaiting-merge-approval '$STUB_LABELS_FILE' && jq -e '.awaitingLabelPending == false' '$ST' >/dev/null"
+ok "the restoration sweep does not remove labels or post another comment" "! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q '^gh pr comment' '$STUB_LOG' && grep -q 'restored awaiting-merge-approval' '$SF/logs/factory.jsonl'"
 
 echo "--- re-approval on the new head is not cleared by the next sweep"
 claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; echo def456 > "$STUB_HEAD_FILE"
