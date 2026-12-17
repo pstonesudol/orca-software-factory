@@ -598,6 +598,8 @@ forge_gitlab_unresolved_threads() { # REPO NUM -> integer
   printf '%s\n' "$out"
 }
 
+forge_gitlab_latest_reviews() { :; } # GitLab has no per-reviewer review state; the merge gate reads nothing here
+
 forge_gitlab_label_list() { # REPO -> newline-separated label names
   _gl_split "$1"
   local raw rc out

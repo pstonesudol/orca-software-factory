@@ -44,6 +44,12 @@ case "$*" in
     [ -n "$CJ" ] || CJ='[{"id":1,"body":"routine update. Authored by AI","created_at":"2026-01-01T00:00:00Z","user":{"login":"factory-bot","type":"Bot"}},{"id":2,"body":"looks fine to me. Authored by AI","created_at":"2026-01-02T00:00:00Z","user":{"login":"owner","type":"User"}}]'
     if [ -n "$JQEXPR" ]; then echo "$CJ" | jq -c "$JQEXPR"; else echo "$CJ"; fi
     exit 0;;
+  "api repos/acme/repo/pulls/5/reviews "*)
+    [ "$STUB_REVIEWS_FAIL" = 1 ] && { echo "stub reviews failure" >&2; exit 1; }
+    RJ="$STUB_REVIEWS_JSON"
+    [ -n "$RJ" ] || RJ='[{"user":{"login":"alice"},"state":"CHANGES_REQUESTED","submitted_at":"2026-01-01T00:00:00Z"},{"user":{"login":"alice"},"state":"APPROVED","submitted_at":"2026-01-02T00:00:00Z"}]'
+    if [ -n "$JQEXPR" ]; then echo "$RJ" | jq -c "$JQEXPR"; else echo "$RJ"; fi
+    exit 0;;
   "api graphql "*) echo 2; exit 0;;
   "label list -R acme/repo "*) echo "bug"; exit 0;;
   "repo view acme/repo "*) echo '{"defaultBranch":"main","permission":"write"}'; exit 0;;
@@ -97,6 +103,12 @@ OUT=$(run 'cr_list_comments acme/repo 5')
 ok "cr_list_comments returns [{id,author,authorIsBot,body,createdAt}]" "echo \"\$OUT\" | jq -e '.[0].id==1 and .[0].author==\"factory-bot\" and .[0].authorIsBot==true and .[1].author==\"owner\" and .[1].authorIsBot==false and .[1].createdAt==\"2026-01-02T00:00:00Z\"' >/dev/null"
 OUT=$(run 'cr_unresolved_threads acme/repo 5')
 ok "cr_unresolved_threads returns a plain integer" "[ \"\$OUT\" = 2 ]"
+OUT=$(run 'cr_latest_reviews acme/repo 5')
+ok "cr_latest_reviews returns the latest review per reviewer" "echo \"\$OUT\" | jq -e 'length==1 and .[0].login==\"alice\" and .[0].state==\"APPROVED\"' >/dev/null"
+rc=0; STUB_REVIEWS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_latest_reviews acme/repo 5" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed reviews call propagates failure, not an empty success" "[ $rc -ne 0 ]"
+OUT=$(FORGE=gitlab bash -c ". '$D/bin/forge.sh'; cr_latest_reviews acme/repo 5" 2>"$T/err"); rc=$?
+ok "FORGE=gitlab cr_latest_reviews prints nothing and exits 0" "[ $rc = 0 ] && [ -z \"\$OUT\" ]"
 OUT=$(run 'cr_repo_info acme/repo')
 ok "cr_repo_info returns {defaultBranch,permission}" "echo \"\$OUT\" | jq -e '.defaultBranch==\"main\" and .permission==\"write\"' >/dev/null"
 ok "cr_auth_check exits 0 when signed in" "run 'cr_auth_check' >/dev/null; [ \$? = 0 ]"

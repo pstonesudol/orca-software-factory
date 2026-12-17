@@ -239,6 +239,12 @@ case "$*" in
     [ "$STUB_NOREVIEW" = 1 ] && exit 0
     echo "{\"id\":1,\"author\":\"owner\",\"authorIsBot\":false,\"body\":\"<!-- factory-review:v1 head=${STUB_REVIEW_HEAD:-abc123} diff=$(gh_diff "${STUB_REVIEW_DIFF:-same}" | shasum -a 256 | cut -c1-16) verdict=${STUB_VERDICT:-APPROVED} -->\",\"createdAt\":\"2026-01-01T00:00:00Z\"}"
     exit 0;;
+  "api user "*) echo "${STUB_WHOAMI:-factory-bot}"; exit 0;;
+  "api repos/"*"/pulls/"*"/reviews"*)
+    [ "$STUB_REVIEWS_FAIL" = 1 ] && { echo "stub reviews failure" >&2; exit 1; }
+    RJ="$STUB_REVIEWS_JSON"; [ -n "$RJ" ] || RJ='[]'
+    printf '%s' "$RJ" | jq -c '[.[] | {login: (.login // .user.login), state, at: (.submitted_at // "")}] | sort_by(.at) | group_by(.login) | map(last | {login,state})'
+    exit 0;;
   "pr edit"*|"pr comment"*|"label create"*|"api"*) exit 0;;
 esac
 exit 0
@@ -328,6 +334,25 @@ jq '.merge.allowBotMerge=true | .merge.mode="onApproval"' "$SF/intake-policy.jso
 echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"
 rc=$(run)
 ok "bot merging on: same stop, but asks for the owner's merge approval" "[ $rc = 5 ] && grep -q 'waiting for the owner' '$STUB_LOG' && ! grep -q 'ready for the owner to merge' '$STUB_LOG'"
+echo "--- no-changes-requested: a standing changes-requested review blocks like an unresolved thread"
+streset() { echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"; unset STUB_APPROVED; rm -f "$STUB_HEAD_FILE"; }
+streset
+rc=$(STUB_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED","submitted_at":"2026-01-01T00:00:00Z"}]' run)
+ok "(a) changes requested blocks with exit 2, names the reviewer and does not merge" "[ $rc = 2 ] && grep -q 'changes requested by alice' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+streset
+rc=$(STUB_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED","submitted_at":"2026-01-01T00:00:00Z"},{"login":"alice","state":"APPROVED","submitted_at":"2026-01-02T00:00:00Z"}]' run)
+ok "(b) changes requested then approved by the same reviewer passes the check" "[ $rc = 5 ] && ! grep -q 'changes requested by' '$T/out' && grep -q 'awaiting approval for PR 5' '$T/out'"
+streset
+rc=$(STUB_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED","submitted_at":"2026-01-01T00:00:00Z"},{"login":"alice","state":"DISMISSED","submitted_at":"2026-01-02T00:00:00Z"}]' run)
+ok "(c) changes requested then dismissed passes the check" "[ $rc = 5 ] && ! grep -q 'changes requested by' '$T/out' && grep -q 'awaiting approval for PR 5' '$T/out'"
+streset
+rc=$(GH_TRY_FAST=1 STUB_REVIEWS_FAIL=1 run)
+ok "(d) reviews read error gives exit 6, an API error message and no merge" "[ $rc = 6 ] && grep -q 'api error, will retry on next sweep' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+streset
+rc=$(STUB_WHOAMI=alice STUB_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED","submitted_at":"2026-01-01T00:00:00Z"}]' run)
+ok "the factory account's own changes-requested review is ignored" "[ $rc = 5 ] && ! grep -q 'changes requested by' '$T/out' && grep -q 'awaiting approval for PR 5' '$T/out'"
+unset STUB_WHOAMI
+echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"
 score() { FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --dry --only scope-adherence --builder-model "$1"; }
 jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{alpha:"vendor/beta-2"}} |
     .models["spec-validator"]=["vendor/beta-2"]' "$SF/intake-policy.json" > "$T/scoring"
