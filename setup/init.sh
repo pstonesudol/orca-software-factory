@@ -173,6 +173,8 @@ if [ "$UPGRADE" = 1 ]; then
 
   upgrade_one() { # SRC REL [exe]
     local src="$1" rel="$2" exe="${3:-}" local_f="$TARGET/$2" base_f="$SNAP/$2" in_local in_base rc summary had_local base_bk n mode
+    # SF_UPGRADE_ALLOW is set only by bin/install-fix.sh: process just the selected rows of the staged template.
+    if [ -n "${SF_UPGRADE_ALLOW+x}" ] && ! printf '%s\n' "$SF_UPGRADE_ALLOW" | grep -qxF "$rel"; then return 0; fi
     had_local=0
     if [ "$exe" = exe ]; then
       cp "$HERE/$src" "$CAND" || exit 1
@@ -410,7 +412,7 @@ cat <<EOF
 
 Installed into $TARGET. The master switch is OFF. Next, in order (details in setup/INSTALL.md):
   1. Edit $TARGET/intake-policy.json: models (exact ids from 'opencode models'), excludedProjects, limits.
-  2. Create the Linear labels listed in INSTALL.md and the nine Orca bots; copy each $TARGET/bots-rendered/<name>/SOUL.md into its bot folder.
+  2. Create the Linear labels listed in INSTALL.md and the ten Orca bots; copy each $TARGET/bots-rendered/<name>/SOUL.md into its bot folder.
   3. cd $TARGET && review and run prompts/create-automations.sh (it only creates Orca automations).
   4. Dry run: bin/watchdog.sh --dry, bin/recover.sh --dry, bin/approvals.sh --dry; run each precheck and read its exit code.
   5. Only then set "enabled": true, with merge.mode onApproval and allowBotMerge false, and drive one low-risk ticket.

@@ -9,7 +9,7 @@ This folder describes our factory in the [Open Factory Spec](https://github.com/
 - `schemaVersion: v1alpha1`, plus a top-level `alias`.
 - Uppercase worker roles (`FOREMAN`, `SPEC` and so on) and `GITHUB` as the code forge.
 - Removing every `x-orca` and `x-governance` key. That loses our model failover, prechecks, merge rules, limits and text rules.
-- Inlining the 17 stage prompts into `factory.yaml` and dropping `stages/`.
+- Inlining the 18 stage prompts into `factory.yaml` and dropping `stages/`.
 - Renaming three trigger names: `check_suite_completed` (with `conclusions: [failure]`), `pull_request_review_submitted` and `issue_state_changed`.
 - Using the exact Linear team name (its full name, not the key <TEAM>).
 - Using a runner shape and macOS version Warp supports.
@@ -27,8 +27,8 @@ Not included yet, on purpose: benchmarks, webhooks. We have no `skills/` either:
 | `factory.yaml` | name, repository, defaults, the blueprint, governance | `intake-policy.json` (limits, merge rules, models), `PLAYBOOK.md` (stage order), `README.md` |
 | `factory.yaml` `workerDefaults` | the model every worker gets unless it overrides | `models` in `intake-policy.json` (your cheap default model) |
 | `factory.yaml` `blueprint` | claim, the pipeline, the idea lane | `PLAYBOOK.md` sections Claim, Pipeline per issue, Idea lane, Merge queue |
-| `factory.yaml` gates | `merge_approval`, `approve_split`, `plan_approval` | `merge` block and `ideas.labels` in `intake-policy.json`; `bin/approvals.sh`, `bin/idea-split.sh` |
-| `factory.yaml` `x-governance` | merge rules, limits, forbidden providers, text rules | `intake-policy.json` (copied, not authoritative) |
+| `factory.yaml` gates | `merge_approval`, `approve_split`, `plan_approval`, `install_approval` | `merge` block and `ideas.labels` in `intake-policy.json`; `bin/approvals.sh`, `bin/idea-split.sh`, `bin/install-fix.sh` |
+| `factory.yaml` `x-governance` | merge rules, install rules, limits, forbidden providers, text rules | `intake-policy.json` and `bin/install-fix.sh` (copied, not authoritative) |
 | `workers/<name>/worker.md` | one per Orca bot; body is the bot's `SOUL.md` | `~/.orca/bots/<bot>/SOUL.md` (live copy), templates in `bots/<name>/SOUL.md` |
 | `stages/<name>.md` | what each blueprint stage does | `PLAYBOOK.md`, `bin/run.sh`, `bin/pr.sh`, `bin/merge.sh`, `bin/finish.sh`, `bin/idea-*.sh` |
 | `automations/<name>/automation.md` | the 7 Orca automations; body is the exact prompt | `prompts/*.txt`, `prompts/create-automations.sh` |
@@ -47,13 +47,15 @@ Worker names and the bots behind them:
 | `code-reviewer` | Code Reviewer | review |
 | `pr-maintenance` | PR Maintenance | custom |
 | `complex-escalation` | Complex Escalation | custom |
+| `installer` | Installer | custom (maintenance, not a pipeline stage) |
 
 ## How to read the blueprint
 
 - The root worker is the foreman, `factory-lead`. Stages it owns run inline in its session (claim, open-pr, merge-gate, finish, idea-claim, idea-post, idea-split). The other stages are child runs.
 - Implementation lane: `claim` > `triage` > `architect` > `spec-check` > `develop` > `qa` > `open-pr` > `code-review` > `merge-gate` > `finish`, with `remediate` and `escalate` as the repair loop.
 - Idea lane: `idea-claim` > `idea-design` > `idea-criteria` > `idea-post`. The owner chooses `approve-split` for `idea-split` or `approve-project` for the playbook's PROJECT flow with milestones and groomed tickets. These stages are not reachable from `start`. The idea sweep automation enters them directly, which the spec allows.
-- Human gates: `merge_approval` (only when the effective merge mode is `onApproval`), `approve_split` (owner adds the Linear label `approve-split`), `plan_approval` (owner removes `plan-approval-required` and adds `agent-ready` per child).
+- Maintenance lane: `install-fix` is not reachable from `start` and is not part of the ticket pipeline. The owner runs the Installer bot with `bin/install-fix.sh <PR or commit> [TICKET]` after adding the Linear label `install-approved` and removing `install-approval-required` on the install ticket and linking the PR to that ticket; the approved head SHA is recorded and a different head is refused.
+- Human gates: `merge_approval` (only when the effective merge mode is `onApproval`), `approve_split` (owner adds the Linear label `approve-split`), `plan_approval` (owner removes `plan-approval-required` and adds `agent-ready` per child), `install_approval` (owner adds `install-approved` and removes `install-approval-required` on the install ticket; the Installer maintenance stage is not reachable from the ticket pipeline).
 
 ## Things OFS 0.1 cannot say, and where we put them
 

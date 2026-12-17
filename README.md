@@ -55,6 +55,7 @@ These are the default label names. Most can be changed in `intake-policy.json` u
 - `needs-human`: `bin/merge.sh`, `bin/idea-list.sh`, `bin/idea-split.sh`, `bin/idea-project-prepare.sh`, `bin/idea-project-verify.sh`, `bin/recover.sh`, `bin/watchdog.sh`, `bin/approvals.sh`
 - `security`: `bin/merge.sh`
 - `idea`, `spec-ready`, `approve-split`: `bin/event-guard.sh`
+- `install-approved`, `install-approval-required`: `bin/install-fix.sh`
 
 ### Linear labels, on tickets
 
@@ -71,6 +72,8 @@ These are the default label names. Most can be changed in `intake-policy.json` u
 | `auto-merge-ok` | May merge without asking, once every merge rule holds | Owner |
 | `security` | Sensitive. Blocks start and merge | Owner |
 | `aspirational` | For someday. The factory skips it | Owner |
+| `install-approved` | The owner approves installing a merged fix into the live factory | Owner only, never a bot |
+| `install-approval-required` | Blocks the install until the owner removes it | Owner |
 
 ### GitHub labels, on pull requests
 
@@ -84,6 +87,7 @@ These are the default label names. Most can be changed in `intake-policy.json` u
 - Approve an idea: keep `spec-ready` and add `approve-split` or `approve-project`, not both.
 - Release a ticket: remove `plan-approval-required` and add `agent-ready`.
 - Approve a merge: add `merge-approved` to the pull request, or comment exactly `/merge`.
+- Approve an install into the live factory: add `install-approved` to the install ticket and remove `install-approval-required` if it is there.
 
 ### When labels conflict
 
@@ -136,8 +140,8 @@ It does **not** load in Warp Factories. Warp's validator rejects `schemaVersion:
 | `docs/GUIDE.md` | The full operating guide: layout, first-run checklist, bot setup, merge modes, idea lane, adding projects, caveats, lessons |
 | `docs/PLAYBOOK.md` | The procedure the Factory Lead follows. Installed as `PLAYBOOK.md` |
 | `policy/intake-policy.example.json` | The policy: scope, labels, limits, models, merge rules. Installed as `intake-policy.json` |
-| `bots/<name>/SOUL.md` | Nine bot templates (Factory Lead plus eight roles). Copy each into its Orca bot folder |
-| `bin/` | Claims, locks, worker launch, PR, merge queue, finish, watchdog, recovery, idea lane, scoring |
+| `bots/<name>/SOUL.md` | Ten bot templates (Factory Lead plus eight pipeline roles and the Installer maintenance role). Copy each into its Orca bot folder |
+| `bin/` | Claims, locks, worker launch, PR, merge queue, finish, watchdog, recovery, idea lane, scoring, live-fix installer |
 | `prechecks/` | Cheap gates that decide whether an AI sweep wakes at all (exit 0 work, 1 nothing, 2 broken) |
 | `shim/` | `gh`, `glab` and `orca` wrappers that rewrite em and en dashes in posted text |
 | `automations/` | The Orca automation prompts as plain text, plus a script with the create commands |

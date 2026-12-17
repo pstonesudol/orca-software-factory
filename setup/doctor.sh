@@ -201,8 +201,8 @@ if [ -n "${TEAM:-}" ]; then
   else bad "orca cannot read Linear team $TEAM project \"$PROJ\": $(echo "$LO" | head -c 160)"; hint "check the team key, the exact project name, and run: orca linear connect < keyfile"; fi
   LB=$(ro_orca linear team labels --team "$TEAM" --json 2>/dev/null | jq -r '.result.labels[]?.name' 2>/dev/null)
   if [ -n "$LB" ]; then
-    miss=""; for l in agent-ready needs-human plan-approval-required aspirational security idea spec-ready approve-split approve-project merge-approval-required auto-merge-ok; do echo "$LB" | grep -qxF "$l" || miss="$miss $l"; done
-    [ -z "$miss" ] && ok "all eleven factory labels exist in team $TEAM" || { bad "missing Linear labels:$miss"; hint "create them in Linear (Team settings, Labels); the factory never creates labels itself"; }
+    miss=""; for l in agent-ready needs-human plan-approval-required aspirational security idea spec-ready approve-split approve-project merge-approval-required auto-merge-ok install-approved install-approval-required; do echo "$LB" | grep -qxF "$l" || miss="$miss $l"; done
+    [ -z "$miss" ] && ok "all thirteen factory labels exist in team $TEAM" || { bad "missing Linear labels:$miss"; hint "create them in Linear (Team settings, Labels); the factory never creates labels itself"; }
   else wrn "could not list the labels of team $TEAM"; fi
   ST=$(ro_orca linear team states --team "$TEAM" --json 2>/dev/null | jq -r '.result.states[]?.name' 2>/dev/null)
   if [ -n "$ST" ]; then
@@ -218,8 +218,8 @@ done < <(jq -r '.repositories|keys_unsorted[]' "$P" 2>/dev/null)
 if [ $OFFLINE = 0 ]; then
 BL=$(ro_orca bot list 2>/dev/null)
 if [ -n "$BL" ]; then
-  miss=""; for b in "Factory Lead" "Architect" "Spec Validator" "Developer" "QA Validator" "PR Maintenance" "Code Reviewer" "Lightweight Triage" "Complex Escalation"; do echo "$BL" | grep -qE "^\"?bot:$b\"? \(" || miss="$miss [$b]"; done
-  [ -z "$miss" ] && ok "all nine bots exist" || { wrn "bots not found:$miss"; hint "create them in the Orca app; see docs/INIT.md section 4"; }
+  miss=""; for b in "Factory Lead" "Architect" "Spec Validator" "Developer" "QA Validator" "PR Maintenance" "Code Reviewer" "Lightweight Triage" "Complex Escalation" "Installer"; do echo "$BL" | grep -qE "^\"?bot:$b\"? \(" || miss="$miss [$b]"; done
+  [ -z "$miss" ] && ok "all ten bots exist" || { wrn "bots not found:$miss"; hint "create them in the Orca app; see docs/INIT.md section 4"; }
 else wrn "could not read 'orca bot list'"; fi
 AL=$(ro_orca automations list 2>/dev/null)
 if [ -n "$AL" ]; then

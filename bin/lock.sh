@@ -4,6 +4,8 @@
 # lock.sh show NAME [MAX_AGE_MIN]   print owner, exit 0 if held and not stale, 1 otherwise
 # lock.sh with NAME MAX_WAIT_MIN -- COMMAND...   run COMMAND while holding the lock (waits up to MAX_WAIT_MIN)
 # Locks are directories under state/locks; a lock older than MAX_AGE_MIN (default 90) is stale and is taken over.
+# While the install lock is held, acquiring a pr-<N>, merge-queue or e2e lock refuses and re-checks after creating its
+# directory, releasing it if an install started in between, so no new lock holder starts during an installation.
 . "$(dirname "$0")/lib.sh"
 LOCK_DIR=$(lock_dir "$2")
 ACQUIRE_GRACE_SEC=${ACQUIRE_GRACE_SEC:-10}
@@ -24,20 +26,48 @@ ownerless_within_grace() { # DIR
   local mtime; mtime=$(date -r "$1" +%s 2>/dev/null) || return 1
   [ $(( $(now_epoch) - mtime )) -lt "$ACQUIRE_GRACE_SEC" ]
 }
+# The install lock excludes new pr-<N>, merge-queue and e2e holders for its whole critical section, not only at a scan.
+blocked_by_install() { # NAME
+  case "$1" in
+    install) return 1;;
+    pr-*|merge-queue|e2e) ;;
+    *) return 1;;
+  esac
+  local LOCK_DIR
+  LOCK_DIR=$(lock_dir install)
+  show install >/dev/null 2>&1
+}
 acquire() { # NAME OWNER MAXAGE
-  local d="$LOCK_DIR" max=${3:-90}
-  if mkdir "$d" 2>/dev/null; then write_owner "$d" "$2"; return 0; fi
-  local since; since=$(jq -r .since "$d/owner.json" 2>/dev/null)
-  if [ -n "$since" ] && [ "$since" != null ]; then
-    local age=$(( ( $(now_epoch) - $(iso_to_epoch "$since") ) / 60 ))
-    if [ "$age" -ge "$max" ]; then rm -rf "$d"; log "" lock "stale lock $1 (age ${age}m) taken over by $2"; mkdir "$d" 2>/dev/null && write_owner "$d" "$2" && return 0; fi
+  local d="$LOCK_DIR" max=${3:-90} name="$1" owner="$2"
+  blocked_by_install "$name" && return 1
+  if mkdir "$d" 2>/dev/null; then
+    write_owner "$d" "$owner" || return 1
+  else
+    local since; since=$(jq -r .since "$d/owner.json" 2>/dev/null)
+    if [ -n "$since" ] && [ "$since" != null ]; then
+      local age=$(( ( $(now_epoch) - $(iso_to_epoch "$since") ) / 60 ))
+      if [ "$age" -ge "$max" ]; then
+        rm -rf "$d"; log "" lock "stale lock $name (age ${age}m) taken over by $owner"
+        mkdir "$d" 2>/dev/null && write_owner "$d" "$owner" || return 1
+      else
+        return 1
+      fi
+    else
+      # owner.json missing or since unreadable: apply the same ownerless grace period show() uses,
+      # instead of falling back to the 1970 epoch (which would compute a huge age and let a second
+      # acquire steal the lock while the first acquirer is still mid-write).
+      ownerless_within_grace "$d" && return 1
+      rm -rf "$d"; log "" lock "stale ownerless lock $name taken over by $owner"
+      mkdir "$d" 2>/dev/null && write_owner "$d" "$owner" || return 1
+    fi
+  fi
+  # An install may have taken the install lock while this lock was being created. Yield to it and remove only
+  # the lock this call just wrote, so the installer's safety scan and this acquisition cannot both think they won.
+  if blocked_by_install "$name"; then
+    [ "$(jq -r .owner "$d/owner.json" 2>/dev/null)" = "$owner" ] && rm -rf "$d"
     return 1
   fi
-  # owner.json missing or since unreadable: apply the same ownerless grace period show() uses,
-  # instead of falling back to the 1970 epoch (which would compute a huge age and let a second
-  # acquire steal the lock while the first acquirer is still mid-write).
-  ownerless_within_grace "$d" && return 1
-  rm -rf "$d"; log "" lock "stale ownerless lock $1 taken over by $2"; mkdir "$d" 2>/dev/null && write_owner "$d" "$2" && return 0
+  return 0
 }
 show() { # NAME MAX_AGE_MIN  print owner, exit 0 if held and not stale
   local d="$LOCK_DIR" max=${2:-90} since age

@@ -9,7 +9,7 @@ export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/s
 SFT="$HOME/.orca/software-factory"; pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
 git init -q -b main "$T/co" && git -C "$T/co" remote add origin https://github.com/acme/test-app.git
-LABELS='agent-ready needs-human plan-approval-required aspirational security idea spec-ready approve-split approve-project merge-approval-required auto-merge-ok'
+LABELS='agent-ready needs-human plan-approval-required aspirational security idea spec-ready approve-split approve-project merge-approval-required auto-merge-ok install-approved install-approval-required'
 cat > "$T/stub/gh" <<'EOF'
 #!/bin/bash
 echo "gh $*" >> "$STUB_LOG"
@@ -29,7 +29,7 @@ case "$1 $2 $3" in
   "linear team labels") printf '{"result":{"labels":['; first=1; for l in $STUB_LABELS; do [ $first = 1 ] || printf ,; first=0; printf '{"name":"%s"}' "$l"; done; echo ']}}'; exit 0;;
   "linear team states") echo '{"result":{"states":[{"name":"Todo"},{"name":"In Progress"},{"name":"Done"}]}}'; exit 0;;
   "repo list "*) echo "id1  test-app  $STUB_CO"; exit 0;;
-  "bot list "*|"bot list") for b in "Factory Lead" Architect "Spec Validator" Developer "QA Validator" "PR Maintenance" "Code Reviewer" "Lightweight Triage" "Complex Escalation"; do [ "$STUB_BOTS_MISSING" = 1 ] && [ "$b" = Developer ] && continue; case "$b" in *" "*) echo "\"bot:$b\" (opencode)  id address: bot:0000";; *) echo "bot:$b (opencode)  id address: bot:0000";; esac; echo "  For: x"; echo; done; exit 0;;
+  "bot list "*|"bot list") for b in "Factory Lead" Architect "Spec Validator" Developer "QA Validator" "PR Maintenance" "Code Reviewer" "Lightweight Triage" "Complex Escalation" Installer; do [ "$STUB_BOTS_MISSING" = 1 ] && [ "$b" = Developer ] && continue; case "$b" in *" "*) echo "\"bot:$b\" (opencode)  id address: bot:0000";; *) echo "bot:$b (opencode)  id address: bot:0000";; esac; echo "  For: x"; echo; done; exit 0;;
   "automations list "*|"automations list") echo "id  Factory intake sweep"; echo "id  Factory health sweep"; echo "id  Factory idea sweep"; exit 0;;
 esac
 echo "UNEXPECTED orca $*" >> "$STUB_LOG.bad"; exit 99
