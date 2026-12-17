@@ -17,15 +17,28 @@ release_needs_human() { # KEY REASON
   "$SF/bin/claimctl.sh" release "$K" released
   log "$K" watchdog "released with needs-human: $REASON"
 }
+LOCK_HELD=0
+unlock_claim() { # release the per-ticket lock held for the current claim, once
+  [ "$LOCK_HELD" = 1 ] || return 0
+  "$SF/bin/claimctl.sh" unlock "$K"
+  LOCK_HELD=0
+}
 for K in $("$SF/bin/claimctl.sh" active all); do
+  "$SF/bin/claimctl.sh" lock "$K"; rc=$?
+  if [ $rc -ne 0 ]; then
+    [ $rc -eq 1 ] && echo "skip $K: claim busy (lock held)"
+    continue
+  fi
+  LOCK_HELD=1
   F="$(claim_dir "$K")/state.json"
   SINCE=$(progress_since "$F")
   AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
   STAGE=$(jq -r .stage "$F")
-  if [ "$STAGE" = "awaiting-approval" ]; then echo "ok $K: awaiting owner merge approval (no timeout)"; continue; fi
-  if [ "$(jq -r '.onHold // false' "$F")" = "true" ]; then echo "ok $K: parked on owner decision (no timeout)"; continue; fi
+  if [ "$STAGE" = "awaiting-approval" ]; then echo "ok $K: awaiting owner merge approval (no timeout)"; unlock_claim; continue; fi
+  if [ "$(jq -r '.onHold // false' "$F")" = "true" ]; then echo "ok $K: parked on owner decision (no timeout)"; unlock_claim; continue; fi
   if [ "$AGE" -gt "$LIMIT" ]; then
     if [ $DRY = 1 ]; then echo "WOULD release $K: stage $STAGE idle ${AGE}m (limit ${LIMIT}m)"
     else release_needs_human "$K" "stage $STAGE made no progress for ${AGE} minutes (limit ${LIMIT})"; echo "released $K: stage $STAGE idle ${AGE}m"; fi
   else echo "ok $K: stage $STAGE, ${AGE}m of ${LIMIT}m"; fi
+  unlock_claim
 done

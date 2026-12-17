@@ -28,7 +28,13 @@ reset_claim() { # KEY REASON [needs-human]
   "$SF/bin/claimctl.sh" release "$K" released
   log "$K" recover "reset: $2"
 }
-relaunch_worker() { # KEY STAGE ATTEMPTS
+LOCK_HELD=0
+unlock_claim() { # release the per-ticket lock held for the current claim, once
+  [ "$LOCK_HELD" = 1 ] || return 0
+  "$SF/bin/claimctl.sh" unlock "$K"
+  LOCK_HELD=0
+}
+relaunch_worker() { # KEY STAGE ATTEMPTS (claim lock held; released before run.sh)
   local K=$1 STAGE=$2 A=$3 F ROLE M NS W
   F="$(claim_dir "$K")/state.json"
   ROLE=$(role_of "$STAGE"); M=$(jq -r --arg r "$ROLE" '.models[$r][0]' "$POL"); NS=$(stage_of_role "$STAGE"); W=$(worktree_of "$K")
@@ -41,15 +47,22 @@ relaunch_worker() { # KEY STAGE ATTEMPTS
   fi
   jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
   log "$K" recover "resuming stage $NS (attempt $((A+1)))"
+  unlock_claim
   "$SF/bin/run.sh" "$K" "$NS" "$M" && echo "resumed $K at $NS" || echo "resume of $K failed"
 }
 for K in $("$SF/bin/claimctl.sh" active); do
+  "$SF/bin/claimctl.sh" lock "$K"; rc=$?
+  if [ $rc -ne 0 ]; then
+    [ $rc -eq 1 ] && { echo "skip $K: claim busy (lock held)"; continue; }
+    continue
+  fi
+  LOCK_HELD=1
   F="$(claim_dir "$K")/state.json"; STAGE=$(jq -r .stage "$F"); D=$(jq -r '.dispatchId // empty' "$F"); A=$(jq -r '.attempts // 0' "$F")
   SINCE=$(progress_since "$F"); AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
-  if [ "$STAGE" = "awaiting-approval" ]; then echo "skip $K: awaiting owner merge approval (bin/approvals.sh handles it)"; continue; fi
-  if [ "$(jq -r '.onHold // false' "$F")" = "true" ]; then echo "skip $K: parked on owner decision (no recovery)"; continue; fi
-  if live "$D"; then echo "skip $K: worker $D alive in stage $STAGE"; continue; fi
-  if [ "$AGE" -gt "$LIMIT" ]; then echo "skip $K: idle ${AGE}m, the watchdog handles it"; continue; fi
+  if [ "$STAGE" = "awaiting-approval" ]; then echo "skip $K: awaiting owner merge approval (bin/approvals.sh handles it)"; unlock_claim; continue; fi
+  if [ "$(jq -r '.onHold // false' "$F")" = "true" ]; then echo "skip $K: parked on owner decision (no recovery)"; unlock_claim; continue; fi
+  if live "$D"; then echo "skip $K: worker $D alive in stage $STAGE"; unlock_claim; continue; fi
+  if [ "$AGE" -gt "$LIMIT" ]; then echo "skip $K: idle ${AGE}m, the watchdog handles it"; unlock_claim; continue; fi
   # A bot review inside its reply window is healthy work in flight: the bot is running and no
   # worker will start for it, so this is decided before the attempt cap. Otherwise a claim whose
   # earlier stages used up the attempts is released as needs-human in the middle of a good review.
@@ -59,7 +72,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
     if [ -n "$BOTS" ]; then BOTAGE=$(( ( $(now_epoch) - $(iso_to_epoch "$BOTS") ) / 60 )); else BOTAGE=$BOTTO; fi
     if [ "$BOTAGE" -lt "$BOTTO" ]; then BOTWAIT=1; else BOTWAIT=2; fi
   fi
-  if [ "$BOTWAIT" = 1 ]; then echo "skip $K: bot review running (${BOTAGE} of ${BOTTO} minutes)"; continue; fi
+  if [ "$BOTWAIT" = 1 ]; then echo "skip $K: bot review running (${BOTAGE} of ${BOTTO} minutes)"; unlock_claim; continue; fi
   # A live background merge.sh or other remediation holding the per-PR lock is healthy work in
   # flight: it is not a dispatch, so live() cannot see it. Decided before the attempt cap so a
   # claim whose earlier stages used up the attempts is never released mid-merge.
@@ -69,19 +82,19 @@ for K in $("$SF/bin/claimctl.sh" active); do
      MPRJ=$(cr_list "$REPO_GH" number,state,title --head "factory/$K" --state all | jq -c '.[0]//empty')
      MPR=$(echo "$MPRJ" | jq -r '.number // empty' 2>/dev/null)
      if [ -n "$MPR" ] && pr_locked "$MPR"; then
-       echo "skip $K: PR $MPR is held by a live merge or remediation (stage $STAGE)"; continue
+       echo "skip $K: PR $MPR is held by a live merge or remediation (stage $STAGE)"; unlock_claim; continue
      fi
      ;;
   esac
   if [ "$A" -ge "$MAXA" ]; then
-    if [ $DRY = 1 ]; then echo "WOULD release $K with needs-human: $A recovery attempts used"; else reset_claim "$K" "no live worker after $A recovery attempts" needs-human; echo "released $K (needs-human)"; fi; continue; fi
+    if [ $DRY = 1 ]; then echo "WOULD release $K with needs-human: $A recovery attempts used"; unlock_claim; else reset_claim "$K" "no live worker after $A recovery attempts" needs-human; unlock_claim; echo "released $K (needs-human)"; fi; continue; fi
   case $STAGE in
    claimed|triage|architect|spec|dev|qa)
      NS=$(stage_of_role "$STAGE")
      resolve_skip_list
      if grep -qx "$NS" <<< "$SF_SKIP_LIST"; then
        OLD=$NS; NS=$(next_stage "$OLD")
-       if [ $DRY = 1 ]; then echo "WOULD advance $K past skipped stage $OLD to ${NS:-none}"; continue; fi
+       if [ $DRY = 1 ]; then echo "WOULD advance $K past skipped stage $OLD to ${NS:-none}"; unlock_claim; continue; fi
        "$SF/bin/claimctl.sh" set-stage "$K" "$NS"
        log "$K" "$OLD" "skipped: policy asked for it, resuming at $NS"
      fi
@@ -98,15 +111,19 @@ for K in $("$SF/bin/claimctl.sh" active); do
    ci-wait|pr-maintenance|merge-queue|merging)
      PRJ="$MPRJ"
      if [ -z "$PRJ" ]; then
-       if [ $DRY = 1 ]; then echo "WOULD reset $K: stage $STAGE but no PR exists"; else reset_claim "$K" "stage $STAGE but no pull request exists"; echo "reset $K"; fi; continue; fi
+       if [ $DRY = 1 ]; then echo "WOULD reset $K: stage $STAGE but no PR exists"; unlock_claim; else reset_claim "$K" "stage $STAGE but no pull request exists"; unlock_claim; echo "reset $K"; fi; continue; fi
      PR=$MPR; PS=$(echo "$PRJ" | jq -r .state); PT=$(echo "$PRJ" | jq -r .title)
-     if [ "$PS" = "merged" ]; then if [ $DRY = 1 ]; then echo "WOULD finish $K: PR $PR already merged"; else "$SF/bin/finish.sh" "$K" "$PR"; fi
+     if [ "$PS" = "merged" ]; then
+       if [ $DRY = 1 ]; then echo "WOULD finish $K: PR $PR already merged";
+       else unlock_claim; "$SF/bin/finish.sh" "$K" "$PR"; fi
      elif [ "$PS" = "open" ]; then
        if [ $DRY = 1 ]; then echo "WOULD rerun merge queue for $K PR $PR"; else
          jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+         unlock_claim
          nohup "$SF/bin/merge.sh" "$K" "$PR" "$PT (#$PR)" > "$SF/logs/merge-$K.log" 2>&1 &
          log "$K" recover "merge queue restarted for PR $PR (log logs/merge-$K.log)"; echo "restarted merge for $K PR $PR"; fi
      elif [ $DRY = 1 ]; then echo "WOULD reset $K: PR $PR is $PS"; else reset_claim "$K" "PR $PR was closed without merging" needs-human; fi;;
    *) echo "unknown stage $STAGE for $K";;
   esac
+  unlock_claim
 done

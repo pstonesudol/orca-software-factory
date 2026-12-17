@@ -76,7 +76,7 @@ Merge only if policy enabled and merge.allowBotMerge are true and all of merge.r
 Exit 6 from merge.sh means a forge API or network error while reading the PR or its review comment (3 attempts, backoff 2s then 5s, errors in the merge log): it is not a failed rule, nothing is labeled needs-human, the claim keeps its stage, and the next sweep (approvals.sh or recover.sh) reruns it. The same applies to the unresolved-thread query and the PR diff read: an unreadable diff never voids an approval and never merges.
 
 ## Locks (state/locks)
-bin/lock.sh acquire <name> <owner> [maxAgeMin] / release <name>. A lock older than its max age (default 90 minutes) is stale and is taken over. Names: pr-<N> (held by whoever remediates or merges PR N; if it is held, do not touch that PR, report and move on), merge-queue (global, one merge at a time), e2e (see below). Event and sweep chats must acquire pr-<N> before editing a PR title or body or pushing to its branch, and release it after.
+bin/lock.sh acquire <name> <owner> [maxAgeMin] / release <name>. A lock older than its max age (default 90 minutes) is stale and is taken over. Names: claim-<slug>-<KEY> (one per ticket, held by every path that starts, relaunches, reviews, merges, finishes or releases a claim; if it is held, skip that ticket), pr-<N> (held by whoever remediates or merges PR N; if it is held, do not touch that PR, report and move on), merge-queue (global, one merge at a time), e2e (see below). Event and sweep chats must acquire pr-<N> before editing a PR title or body or pushing to its branch, and release it after.
 
 ## E2E ports
 Parallel worktrees collide when an e2e config uses fixed ports or a dev server allows only one instance per checkout. Rule: run e2e one at a time, always through bin/with-lock.sh e2e -- <command>. Workers get this rule in their spec. Unit tests, lint and typecheck need no lock.
@@ -96,6 +96,7 @@ The scripts are the only writer of claim state. Never hand-edit `state.json`. Us
 - `bin/claimctl.sh set-field <KEY> <name> <value>`: set one field with the right type (string, integer, boolean, or null). Integers are stored as numbers.
 - `bin/claimctl.sh release <KEY> <released|done>`: mark the claim released or done.
 - `bin/claimctl.sh claim <KEY>`: claim a new ticket, or re-claim a released or done ticket in place, keeping its history.
+- `bin/claimctl.sh lock <KEY>` / `bin/claimctl.sh unlock <KEY>`: acquire or release the per-ticket claim lock (exit 0 acquired, 1 held).
 - `bin/claimctl.sh skip <KEY>`: record the effective skip list.
 
 ## Style and safety

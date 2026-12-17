@@ -2,6 +2,12 @@
 # finish.sh ISSUE PR   after a verified merge: Linear Done + comment, claim done, worktree removed
 . "$(dirname "$0")/lib.sh"
 K=$1; PR=$2
+"$SF/bin/claimctl.sh" lock "$K"; rc=$?
+if [ $rc -ne 0 ]; then
+  [ $rc -eq 1 ] || exit $rc
+  echo "claim busy: $K"; exit 0
+fi
+trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
 S=$(retry cr_view "$REPO_GH" "$PR" state | jq -r .state); [ "$S" = "merged" ] || { echo "PR $PR is $S, not merged"; exit 1; }
 for _ in 1 2 3 4; do orca linear status set "$K" --to Done 2>&1 | grep -q -E "Set $K to Done" && break; sleep 5; done
 CUR=$(orca linear issue "$K" --json | jq -r .result.issue.state.name); [ "$CUR" = "Done" ] || { echo "Linear status is $CUR"; exit 1; }

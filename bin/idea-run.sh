@@ -5,6 +5,12 @@
 . "$(dirname "$0")/lib.sh"
 K=$1; S=$2; DF=$3
 [[ "$K" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] || exit 2
+"$SF/bin/claimctl.sh" lock "$K"; rc=$?
+if [ $rc -ne 0 ]; then
+  [ $rc -eq 1 ] || exit $rc
+  echo "claim busy: $K"; exit 0
+fi
+trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
 if [ "$S" = design ]; then
   rm -f "$TMP/$K-project.json" || exit 1
 fi
