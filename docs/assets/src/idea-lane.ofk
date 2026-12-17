@@ -6,7 +6,7 @@ icons: off
 Idea [ellipse] -> "Spec and plan"
 "Spec and plan" -> "Owner chooses" [diamond]
 "Owner chooses" -> "approve-split creates tickets" [width: 100, height: 84]
-"Owner chooses" -> project = "approve-project milestones, tickets (unproven)" [width: 158, height: 84]
+"Owner chooses" -> project = "approve-project milestones, tickets" [width: 158, height: 84]
 "approve-split creates tickets" -> "Release each with agent-ready" [ellipse, width: 160, height: 70]
 project -> "Release each with agent-ready" [ellipse, width: 160, height: 70]
 
