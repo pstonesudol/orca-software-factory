@@ -47,8 +47,17 @@ case "$*" in
     exit 0;;
   "api repos/acme/repo/pulls/5/reviews "*)
     [ "$STUB_REVIEWS_FAIL" = 1 ] && { echo "stub reviews failure" >&2; exit 1; }
-    RJ="$STUB_REVIEWS_RAW"
-    [ -n "$RJ" ] || RJ='[{"user":{"login":"chatgpt-codex-connector[bot]","type":"Bot"},"state":"COMMENTED","commit_id":"abc123","submitted_at":"2026-01-01T00:00:00Z"}]'
+    if [ -n "$STUB_REVIEWS_PAGES_JSON" ]; then
+      # Model gh --paginate --jq: the filter runs once per page and the outputs are concatenated.
+      if [ -n "$JQEXPR" ]; then
+        printf '%s' "$STUB_REVIEWS_PAGES_JSON" | jq -c '.[]' | while IFS= read -r page; do printf '%s' "$page" | jq -c "$JQEXPR"; done
+      else
+        printf '%s' "$STUB_REVIEWS_PAGES_JSON" | jq -c '.[]'
+      fi
+      exit 0
+    fi
+    RJ="${STUB_REVIEWS_RAW:-$STUB_REVIEWS_JSON}"
+    [ -n "$RJ" ] || RJ='[{"user":{"login":"alice"},"state":"CHANGES_REQUESTED","submitted_at":"2026-01-01T00:00:00Z"},{"user":{"login":"alice"},"state":"APPROVED","submitted_at":"2026-01-02T00:00:00Z"}]'
     if [ -n "$JQEXPR" ]; then echo "$RJ" | jq -c "$JQEXPR"; else echo "$RJ"; fi
     exit 0;;
   "api repos/acme/repo/activity"*)
@@ -110,7 +119,7 @@ rc=0; STUB_COMPARE_FILES_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_compare_files a
 ok "a failed compare_files call propagates failure" "[ $rc -ne 0 ]"
 OUT=$(run 'cr_list_comments acme/repo 5')
 ok "cr_list_comments returns [{id,author,authorIsBot,body,createdAt}]" "echo \"\$OUT\" | jq -e '.[0].id==1 and .[0].author==\"factory-bot\" and .[0].authorIsBot==true and .[1].author==\"owner\" and .[1].authorIsBot==false and .[1].createdAt==\"2026-01-02T00:00:00Z\"' >/dev/null"
-OUT=$(run 'cr_list_reviews acme/repo 5')
+OUT=$(STUB_REVIEWS_RAW='[{"user":{"login":"chatgpt-codex-connector[bot]","type":"Bot"},"state":"COMMENTED","commit_id":"abc123","submitted_at":"2026-01-01T00:00:00Z"}]' run 'cr_list_reviews acme/repo 5')
 ok "cr_list_reviews returns [{author,authorIsBot,state,commitId,submittedAt}]" "echo \"\$OUT\" | jq -e '.[0].author==\"chatgpt-codex-connector[bot]\" and .[0].authorIsBot==true and .[0].state==\"COMMENTED\" and .[0].commitId==\"abc123\" and .[0].submittedAt==\"2026-01-01T00:00:00Z\"' >/dev/null"
 rc=0; STUB_REVIEWS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_list_reviews acme/repo 5" >/dev/null 2>"$T/err" || rc=$?
 ok "cr_list_reviews propagates a failed gh call instead of returning []" "[ $rc -ne 0 ]"
@@ -124,6 +133,16 @@ rc=0; STUB_HEAD_PUSHED_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_head_pushed acme/
 ok "cr_head_pushed propagates a failed gh call" "[ $rc -ne 0 ]"
 OUT=$(run 'cr_unresolved_threads acme/repo 5')
 ok "cr_unresolved_threads returns a plain integer" "[ \"\$OUT\" = 2 ]"
+OUT=$(run 'cr_latest_reviews acme/repo 5')
+ok "cr_latest_reviews returns the latest review per reviewer" "echo \"\$OUT\" | jq -e 'length==1 and .[0].login==\"alice\" and .[0].state==\"APPROVED\"' >/dev/null"
+OUT=$(STUB_REVIEWS_PAGES_JSON='[[{"user":{"login":"alice"},"state":"CHANGES_REQUESTED","submitted_at":"2026-01-01T00:00:00Z"}],[{"user":{"login":"alice"},"state":"APPROVED","submitted_at":"2026-01-02T00:00:00Z"}]]' run 'cr_latest_reviews acme/repo 5')
+ok "cr_latest_reviews aggregates the latest review per reviewer across paginated pages" "echo \"\$OUT\" | jq -sc -e 'length==1 and (.[0]|length==1) and .[0][0].login==\"alice\" and .[0][0].state==\"APPROVED\"' >/dev/null"
+OUT=$(STUB_REVIEWS_JSON='[{"user":{"login":"alice"},"state":"CHANGES_REQUESTED","submitted_at":"2026-01-01T00:00:00Z"},{"user":{"login":"alice"},"state":"COMMENTED","submitted_at":"2026-01-02T00:00:00Z"},{"user":{"login":"bob"},"state":"COMMENTED","submitted_at":"2026-01-02T00:00:00Z"}]' run 'cr_latest_reviews acme/repo 5')
+ok "cr_latest_reviews ignores COMMENTED reviews when picking each reviewer's latest decision" "echo \"\$OUT\" | jq -e 'length==1 and .[0].login==\"alice\" and .[0].state==\"CHANGES_REQUESTED\"' >/dev/null"
+rc=0; STUB_REVIEWS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_latest_reviews acme/repo 5" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed reviews call propagates failure, not an empty success" "[ $rc -ne 0 ]"
+OUT=$(FORGE=gitlab bash -c ". '$D/bin/forge.sh'; cr_latest_reviews acme/repo 5" 2>"$T/err"); rc=$?
+ok "FORGE=gitlab cr_latest_reviews prints nothing and exits 0" "[ $rc = 0 ] && [ -z \"\$OUT\" ]"
 OUT=$(run 'cr_repo_info acme/repo')
 ok "cr_repo_info returns {defaultBranch,permission}" "echo \"\$OUT\" | jq -e '.defaultBranch==\"main\" and .permission==\"write\"' >/dev/null"
 ok "cr_auth_check exits 0 when signed in" "run 'cr_auth_check' >/dev/null; [ \$? = 0 ]"

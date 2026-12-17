@@ -123,6 +123,7 @@
       "ci-passing",
       "code-reviewer-approved",
       "no-unresolved-review-comments",
+      "no-changes-requested",
       "no-merge-conflicts",
       "no-needs-human-or-security-label",
       "approval-signal-when-mode-onApproval"
