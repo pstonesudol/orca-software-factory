@@ -238,8 +238,9 @@ case "$*" in
     [ "$STUB_REVIEWS_FAIL" = 1 ] && { echo "stub reviews api failure" >&2; exit 1; }
     if [ -n "$STUB_REVIEWS_JSON" ]; then printf '%s' "$STUB_REVIEWS_JSON" | jq -c '.[]'; else echo '{"author":"chatgpt-codex-connector[bot]","authorIsBot":true,"state":"COMMENTED","commitId":"abc123","submittedAt":"2026-01-01T00:00:00Z"}'; fi
     exit 0;;
-  "api repos/"*"/commits/"*)
-    [ "$STUB_HEAD_PUSHED_FAIL" = 1 ] && { echo "stub commits api failure" >&2; exit 1; }
+  "api repos/"*"/activity"*)
+    [ "$STUB_HEAD_PUSHED_FAIL" = 1 ] && { echo "stub activity api failure" >&2; exit 1; }
+    [ "${STUB_HEAD_PUSHED_EMPTY:-0}" = 1 ] && exit 0
     echo "${STUB_HEAD_PUSHED:-$(date -u +%FT%TZ)}"; exit 0;;
   "api repos/"*"/comments"*)
     [ "$STUB_COMMENTS_FAIL" = 1 ] && { echo "stub comments api failure" >&2; exit 1; }
@@ -475,7 +476,7 @@ ok "(d) it is not parked and no wait deadline is recorded" "jq -e '.stage==\"ci-
 # (e) no reviewWait configured: behaves as today, no review or commit reads.
 set_rw_policy 'del(.merge.reviewWait) | .merge.allowBotMerge=true | .merge.mode="onApproval"'; set_rw_claim "$RW_CLAIM"
 rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' run)
-ok "(e) no reviewWait: missing reviews do not wait, parks as today" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\"' '$CH' >/dev/null && ! grep -q '/reviews' '$STUB_LOG' && ! grep -q '/commits/' '$STUB_LOG'"
+ok "(e) no reviewWait: missing reviews do not wait, parks as today" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\"' '$CH' >/dev/null && ! grep -q '/reviews' '$STUB_LOG' && ! grep -q '/activity' '$STUB_LOG'"
 
 # (f) an already approved PR whose base moved merges without waiting.
 set_rw_policy "$RW_POL"
@@ -483,7 +484,7 @@ DSHA=$(echo 'diff --git a b' | shasum -a 256 | cut -c1-16)
 set_rw_claim '{"issue":"ENG-1","stage":"awaiting-approval","reviewApproved":true,"awaitingSince":"2020-01-01T00:00:00Z","prNumber":5,"repo":"acme/test-app","mergeSubject":"Test (#5)","awaitingDiffSha":"'"$DSHA"'"}'
 rc=$(DRY_MERGE=1 STUB_APPROVED=1 STUB_UPDATE_HEAD=def456 run)
 ok "(f) approved PR whose base moved reaches DRY_MERGE without waiting" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out'"
-ok "(f) base was updated and no review or head-push wait read was made" "grep -q 'pr update-branch' '$STUB_LOG' && ! grep -q '/reviews' '$STUB_LOG' && ! grep -q '/commits/' '$STUB_LOG'"
+ok "(f) base was updated and no review or head-push wait read was made" "grep -q 'pr update-branch' '$STUB_LOG' && ! grep -q '/reviews' '$STUB_LOG' && ! grep -q '/activity' '$STUB_LOG'"
 rm -f "$STUB_HEAD_FILE"
 
 # (g) a gh read error on reviews is not settled, then a timeout with the reason.
@@ -505,7 +506,33 @@ UNTIL2=$(jq -r .reviewWaitUntil "$CH")
 ok "(h) repeated sweep keeps the recorded deadline, never extends it" "[ $rc = 7 ] && [ '$UNTIL2' = '$UNTIL1' ]"
 jq --argjson t "$(( $(date -u +%s) - 10 ))" '.reviewWaitUntil=($t|tostring)' "$CH" > "$T/claim" && mv "$T/claim" "$CH"
 rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_HEAD_PUSHED_FAIL=1 run)
-ok "(h) past the fallback window: parks timeout, exit 5, reason named" "[ $rc = 5 ] && grep -q 'could not read head push time for head abc123 within 20 minutes: stub commits api failure' '$STUB_LOG'"
+ok "(h) past the fallback window: parks timeout, exit 5, reason named" "[ $rc = 5 ] && grep -q 'could not read head push time for head abc123 within 20 minutes: stub activity api failure' '$STUB_LOG'"
+
+# (i) a delayed push (old commit, recent push timestamp) gets the full window, and a sweep mid-window parks as soon as
+# the review lands without waiting out the deadline or charging an attempt.
+set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" run)
+MID_UNTIL=$(jq -r .reviewWaitUntil "$CH")
+ok "(i) missing review with a recent push timestamp under the limit: exits 7, not a timeout" "[ $rc = 7 ] && jq -e '.stage==\"ci-wait\"' '$CH' >/dev/null"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" run)
+ok "(i) review lands mid-window: the recheck parks at once, exit 5, deadline still in the future" "[ $rc = 5 ] && [ '$MID_UNTIL' -gt \"\$(date -u +%s)\" ] && jq -e '.stage==\"awaiting-approval\" and (.reviewWaitUntil==null) and (.reviewWaitHead==null)' '$CH' >/dev/null"
+ok "(i) parking mid-window posts the normal approval request with no timeout note" "grep -q 'linear comment add .*Waiting for merge approval' '$STUB_LOG' && ! grep -q 'Review wait timed out' '$STUB_LOG'"
+
+# (j) a non-wait failure after exiting 7 clears the wait fields so recovery and stale-claim handling resume.
+set_rw_claim '{"issue":"ENG-1","stage":"ci-wait","reviewApproved":true,"prNumber":5,"repo":"acme/test-app","mergeSubject":"Test (#5)","reviewWaitHead":"abc123","reviewWaitUntil":"9999999999"}'
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_UNRESOLVED_THREADS=1 run)
+ok "(j) unresolved thread during a recheck: exits 2 needs human and clears the wait fields" "[ $rc = 2 ] && grep -q 'unresolved review threads: 1' '$T/out' && jq -e '.stage==\"ci-wait\" and (.reviewWaitUntil==null) and (.reviewWaitHead==null)' '$CH' >/dev/null"
+set_rw_claim '{"issue":"ENG-1","stage":"ci-wait","reviewApproved":true,"prNumber":5,"repo":"acme/test-app","mergeSubject":"Test (#5)","reviewWaitHead":"abc123","reviewWaitUntil":"9999999999"}'
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"fail"},{"name":"test","state":"pass"}]' run)
+ok "(j) CI failure during a recheck: exits 2 and clears the wait fields too" "[ $rc = 2 ] && grep -q 'CI not green' '$T/out' && jq -e '.stage==\"ci-wait\" and (.reviewWaitUntil==null) and (.reviewWaitHead==null)' '$CH' >/dev/null"
+
+# (k) a newer pending run of a configured check keeps the wait open even when an older completed run is still listed.
+set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"pass"},{"name":"Claude review","state":"pass"},{"name":"Claude review","state":"pending"}]' STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" run)
+ok "(k) older completed run plus pending replacement: not settled, exit 7, not parked" "[ $rc = 7 ] && jq -e '.stage==\"ci-wait\" and .reviewWaitUntil != null' '$CH' >/dev/null && ! grep -q 'awaiting-merge-approval' '$STUB_LOG'"
+set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"pass"},{"name":"Claude review","state":"pass"},{"name":"Claude review","state":"pass"}]' STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" run)
+ok "(k) only completed runs for the check: settles and parks, exit 5" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\"' '$CH' >/dev/null"
 
 
 set_rw_policy 'del(.merge.reviewWait) | .merge.allowBotMerge=true | .merge.mode="onApproval"'

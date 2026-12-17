@@ -51,9 +51,14 @@ case "$*" in
     [ -n "$RJ" ] || RJ='[{"user":{"login":"chatgpt-codex-connector[bot]","type":"Bot"},"state":"COMMENTED","commit_id":"abc123","submitted_at":"2026-01-01T00:00:00Z"}]'
     if [ -n "$JQEXPR" ]; then echo "$RJ" | jq -c "$JQEXPR"; else echo "$RJ"; fi
     exit 0;;
+  "api repos/acme/repo/activity"*)
+    [ "$STUB_HEAD_PUSHED_FAIL" = 1 ] && { echo "stub activity failure" >&2; exit 1; }
+    AJ="$STUB_ACTIVITY_JSON"
+    [ -n "$AJ" ] || AJ='[{"activity_type":"push","after":"abc123","timestamp":"2026-01-02T00:00:00Z"}]'
+    if [ -n "$JQEXPR" ]; then echo "$AJ" | jq -r "$JQEXPR"; else echo "$AJ"; fi
+    exit 0;;
   "api repos/acme/repo/commits/abc123 "*)
-    [ "$STUB_HEAD_PUSHED_FAIL" = 1 ] && { echo "stub commits failure" >&2; exit 1; }
-    echo "${STUB_HEAD_PUSHED:-2026-01-02T00:00:00Z}"; exit 0;;
+    echo "1999-01-01T00:00:00Z"; exit 0;;
   "api graphql "*) echo 2; exit 0;;
   "label list -R acme/repo "*) echo "bug"; exit 0;;
   "repo view acme/repo "*) echo '{"defaultBranch":"main","permission":"write"}'; exit 0;;
@@ -110,7 +115,11 @@ ok "cr_list_reviews returns [{author,authorIsBot,state,commitId,submittedAt}]" "
 rc=0; STUB_REVIEWS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_list_reviews acme/repo 5" >/dev/null 2>"$T/err" || rc=$?
 ok "cr_list_reviews propagates a failed gh call instead of returning []" "[ $rc -ne 0 ]"
 OUT=$(run 'cr_head_pushed acme/repo 5')
-ok "cr_head_pushed returns the head commit time" "[ \"\$OUT\" = '2026-01-02T00:00:00Z' ]"
+ok "cr_head_pushed returns the repository activity push time, not the old commit date" "[ \"\$OUT\" = '2026-01-02T00:00:00Z' ] && grep -q '/activity' '$STUB_LOG' && ! grep -q '/commits/' '$STUB_LOG'"
+OUT=$(STUB_ACTIVITY_JSON='[{"activity_type":"branch_creation","after":"abc123","timestamp":"2026-01-03T00:00:00Z"}]' run 'cr_head_pushed acme/repo 5')
+ok "cr_head_pushed accepts branch creation activity for the first push of a branch" "[ \"\$OUT\" = '2026-01-03T00:00:00Z' ]"
+rc=0; STUB_ACTIVITY_JSON='[{"activity_type":"push","after":"def999","timestamp":"2026-01-02T00:00:00Z"}]' bash -c ". '$D/bin/forge.sh'; cr_head_pushed acme/repo 5" >/dev/null 2>"$T/err" || rc=$?
+ok "cr_head_pushed fails when no push activity matches the head, so callers fall back to first observation" "[ $rc -ne 0 ] && grep -q 'no push activity' '$T/err'"
 rc=0; STUB_HEAD_PUSHED_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_head_pushed acme/repo 5" >/dev/null 2>"$T/err" || rc=$?
 ok "cr_head_pushed propagates a failed gh call" "[ $rc -ne 0 ]"
 OUT=$(run 'cr_unresolved_threads acme/repo 5')

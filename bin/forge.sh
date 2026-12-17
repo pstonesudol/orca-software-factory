@@ -29,7 +29,8 @@
 #     request's non-system notes (GitLab's own activity notes, such as "added 1 commit", are a different concept from a
 #     GitHub issue comment and are never included).
 #   cr_list_reviews REPO NUMBER -> array of {author, authorIsBot, state, commitId, submittedAt}. On GitLab returns [].
-#   cr_head_pushed REPO NUMBER -> ISO-8601 timestamp of the head commit's committed time. On GitLab prints nothing.
+#   cr_head_pushed REPO NUMBER -> ISO-8601 timestamp when the PR's current head was pushed (GitHub repository activity;
+#     callers fall back to first observation when it cannot be read). On GitLab prints nothing.
 #   cr_unresolved_threads REPO NUMBER -> a plain integer (GitLab calls the equivalent "unresolved discussions")
 #   cr_label_list REPO -> newline-separated label names
 #   cr_repo_info REPO -> {defaultBranch, permission, mergePipelines, ciEnabled, latestPipelineStatus,

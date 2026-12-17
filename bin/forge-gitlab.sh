@@ -589,7 +589,7 @@ forge_gitlab_list_comments() { # REPO NUM -> [{id,author,authorIsBot,body,create
 }
 
 forge_gitlab_list_reviews() { printf '[]\n'; } # unsupported; merge.reviewWait is ignored on GitLab
-forge_gitlab_head_pushed() { :; }                # unsupported; merge.reviewWait is ignored on GitLab
+forge_gitlab_head_pushed() { :; }                # unsupported (no push time); merge.reviewWait is ignored on GitLab
 
 forge_gitlab_unresolved_threads() { # REPO NUM -> integer
   _gl_split "$1"

@@ -18,7 +18,18 @@ K=$1; PR=$2; SUBJ=$3; R=$REPO_GH; B="$SF/bin"
 HAVE_Q=0
 cleanup() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$TMP/reviewwait-$$.out" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; "$B/lock.sh" release "pr-$PR"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue; }
 trap cleanup EXIT
-fail() { echo "$1"; log "$K" merge "NEEDS HUMAN: $1"; exit ${2:-2}; }
+# Leaving the review wait through any non-wait failure (needs human, conflict, API error) restores normal claim recovery
+# and stale-claim handling: clear the wait ownership fields so recover.sh/watchdog.sh no longer treat this claim as
+# waiting for automated reviews.
+clear_review_wait() {
+  local f
+  f="$(claim_dir "$K")/state.json"
+  if jq -e '((.reviewWaitUntil // null) != null) or ((.reviewWaitHead // null) != null)' "$f" >/dev/null 2>&1; then
+    "$B/claimctl.sh" set-field "$K" reviewWaitUntil null
+    "$B/claimctl.sh" set-field "$K" reviewWaitHead null
+  fi
+}
+fail() { clear_review_wait; echo "$1"; log "$K" merge "NEEDS HUMAN: $1"; exit ${2:-2}; }
 [ -n "$CHECKS_RE" ] && [[ "$REQUIRED_COUNT" =~ ^[1-9][0-9]*$ ]] || fail "missing or invalid repository CI configuration"
 # CI_ERR_FILE: cr_checks's own stderr for the most recent req() call, as a real file, never a variable req() sets:
 # req() is normally called as "s=$(req)", a command substitution, which runs the whole function in a subshell, so any
@@ -230,7 +241,7 @@ Review carried over to head \`${head:0:12}\`: the PR's own change has the same p
 }
 # An API or network error is not a failed merge rule: log it without NEEDS HUMAN, release the locks (EXIT trap) and exit 6. The
 # claim keeps its stage, so approvals.sh (stage awaiting-approval) or recover.sh (stage merging) runs merge.sh again on the next sweep.
-api_error() { echo "api error, will retry on next sweep: $1"; log "$K" merge "api error, will retry on next sweep: $1"; exit 6; }
+api_error() { clear_review_wait; echo "api error, will retry on next sweep: $1"; log "$K" merge "api error, will retry on next sweep: $1"; exit 6; }
 # review_wait_state: prints one token line and sets RW_UNTIL and RW_NOTE. Tokens:
 #   settled              no reviewWait, GitLab (ignored with a log line), or every listed check completed and every listed bot reviewed head
 #   wait:<missing>       not settled yet and the deadline has not passed
@@ -258,8 +269,13 @@ review_wait_state() {
   if [ $checks_rc -eq 0 ] && printf '%s' "$checks_out" | jq -e 'type=="array"' >/dev/null 2>&1; then
     while IFS= read -r item; do
       [ -n "$item" ] || continue
+      # A check is complete only when it has a terminal run and no pending run for the same name: statusCheckRollup keeps
+      # an older completed duplicate alongside a newer pending replacement (bin/forge-github.sh), and that older run must
+      # never settle the wait while its replacement is still running.
       printf '%s' "$checks_out" | jq -e --arg n "$item" \
-        'any(.[]; .name==$n and (.state=="pass" or .state=="fail" or .state=="other"))' >/dev/null 2>&1 \
+        '[.[] | select(.name==$n)] as $runs
+         | ($runs | any(.state=="pass" or .state=="fail" or .state=="other"))
+           and ($runs | all(.state!="pending"))' >/dev/null 2>&1 \
         || missing="${missing:+$missing; }check $item did not complete on head $short within $maxi minutes"
     done <<< "$checks"
   else
@@ -368,11 +384,7 @@ if [ "$BOT_MERGE" = false ] || [ "$MODE" = "onApproval" ]; then
       esac
     fi
     # Parking (on time out or when settled) retires the wait fields so later recover/watchdog sweeps treat the claim normally.
-    RW_STATE=$(claim_dir "$K")/state.json
-    if jq -e '((.reviewWaitUntil // null) != null) or ((.reviewWaitHead // null) != null)' "$RW_STATE" >/dev/null 2>&1; then
-      "$B/claimctl.sh" set-field "$K" reviewWaitUntil null
-      "$B/claimctl.sh" set-field "$K" reviewWaitHead null
-    fi
+    clear_review_wait
     # Read the diff hash BEFORE anything changes (label, stage, comments): if GitHub cannot be read, nothing is half done.
     if [ "$STAGE" != "awaiting-approval" ]; then
       diff_sha_checked || api_error "could not read the diff of PR $PR from GitHub after 3 attempts"

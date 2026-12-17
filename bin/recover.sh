@@ -48,8 +48,9 @@ for K in $("$SF/bin/claimctl.sh" active); do
   SINCE=$(progress_since "$F"); AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
   if [ "$STAGE" = "awaiting-approval" ]; then echo "skip $K: awaiting owner merge approval (bin/approvals.sh handles it)"; continue; fi
   if [ "$(jq -r '.onHold // false' "$F")" = "true" ]; then echo "skip $K: parked on owner decision (no recovery)"; continue; fi
-  # A claim waiting for automated reviews is owned by watchdog.sh (it reruns merge.sh when the review window passes);
-  # recover must not rerun merge.sh, burn an attempt or release it as needs-human.
+  # A claim waiting for automated reviews is owned by watchdog.sh (it reruns merge.sh on each sweep to recheck whether
+  # the reviews settled, or to park on timeout, with the deadline pinned per head); recover must not rerun merge.sh,
+  # burn an attempt or release it as needs-human.
   if [ -n "$(jq -r '.reviewWaitUntil // empty' "$F")" ]; then echo "skip $K: waiting for automated reviews (the watchdog handles it)"; continue; fi
   if live "$D"; then echo "skip $K: worker $D alive in stage $STAGE"; continue; fi
   if [ "$AGE" -gt "$LIMIT" ]; then echo "skip $K: idle ${AGE}m, the watchdog handles it"; continue; fi
