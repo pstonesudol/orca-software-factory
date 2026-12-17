@@ -121,6 +121,15 @@ while IFS= read -r PROJ; do
   CO=$(field '.path // empty'); BASE=$(field '.baseBranch // empty')
   CO="${CO/#\~/$HOME}"; REQN=$(field '.requiredCheckCount // $policy.merge.requiredCheckCount // 2')
   CRE=$(field '.checksRe // empty'); FORGE=$(field '.forge // "github"')
+  RW=$(field '.reviewWait // $policy.merge.reviewWait // empty')
+  if [ -n "$RW" ] && [ "$RW" != null ]; then
+    RWC=$(printf '%s' "$RW" | jq -r '[.checks[]?] | join(", ")' 2>/dev/null)
+    RWB=$(printf '%s' "$RW" | jq -r '[.bots[]?] | join(", ")' 2>/dev/null)
+    RWM=$(printf '%s' "$RW" | jq -r '.maxMinutes // "?"' 2>/dev/null)
+    echo "      reviewWait: checks [$RWC], bots [$RWB], maxMinutes $RWM"
+  else
+    echo "      reviewWait: not set"
+  fi
   if [ "$FORGE" = gitlab ]; then
     GLHOST=$(field '.host // "gitlab.com"'); GLPROJECT=$(field '.project // empty')
     REPO="https://$GLHOST/$GLPROJECT"
