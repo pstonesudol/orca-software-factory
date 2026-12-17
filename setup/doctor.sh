@@ -52,8 +52,11 @@ else
   CC=$(git -C "$HERE" rev-parse HEAD 2>/dev/null || echo "")
   if [ -z "$CC" ]; then
     wrn "cannot read this clone's HEAD to compare against the install snapshot"
+  elif [ -z "$SC" ]; then
+    wrn "install snapshot has no recorded template commit"
+    hint "re-run setup/init.sh --force from this clone to record one"
   elif [ "$SC" != "$CC" ]; then
-    wrn "install snapshot is from an older template commit than this clone ($SC vs $CC)"
+    wrn "install snapshot's template commit differs from this clone's HEAD ($SC vs $CC)"
     hint "re-run setup/init.sh --force from this clone"
   else
     ok "install snapshot matches this clone's template commit"
@@ -88,7 +91,7 @@ if jq -e '.repositories | length > 1' "$P" >/dev/null 2>&1; then
   FOUND=0; MISSING=""
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    if grep -rqFw -- "$name" "$SF/bots-rendered" "$SF/prompts" "$SF/PLAYBOOK.md" "$SF/scorers" "$SF/bin" "$SF"/precheck-*.sh 2>/dev/null; then
+    if grep -rqFw -- "$name" "$SF/bots-rendered" "$SF/prompts" "$SF/PLAYBOOK.md" "$SF/scorers" 2>/dev/null; then
       FOUND=$((FOUND+1))
     else
       MISSING="$MISSING $name"
