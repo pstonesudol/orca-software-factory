@@ -28,6 +28,25 @@ Then run it without `--dry-run`. If you leave a value out and run in a terminal,
 - The installer will not overwrite an existing `intake-policy.json`. Use `--force` to replace an install; old files are moved to `backups/init-<timestamp>/`.
 - It never touches your Orca bot folders. Rendered SOUL.md files are in `~/.orca/software-factory/bots-rendered/`.
 
+## 2b. Upgrade an existing install
+
+To refresh an existing install from the current template, run the upgrade subcommand from the root of this clone:
+
+```bash
+setup/init.sh upgrade --dry-run
+setup/init.sh upgrade
+```
+
+`upgrade` reads the project values from your installed `intake-policy.json`, so it does not prompt or need the six environment variables. It renders each installable file from the current template and three-way merges it against your installed file using `snapshot/` as the base, so local edits are kept whenever they merge cleanly. Safety rules:
+
+- Run `--dry-run` first. It lists every file that would change and writes nothing.
+- The policy is never changed by `upgrade`. It refuses to run while a claim is active; finish or release active claims first.
+- Every file that is replaced is backed up first to `backups/upgrade-<timestamp>/`. Files left unchanged or in conflict are not backed up as replaced.
+- A file whose local edits cannot be merged cleanly is left unchanged and reported as `CONFLICT`; the upgrade exits nonzero and the other clean files still upgrade.
+- The snapshot is updated only for files that were actually upgraded, and `snapshot/manifest.json` is rebuilt with the new checksums and template commit.
+- If the install has no snapshot (an older install, or `snapshot/` was deleted), nothing is overwritten. `upgrade` only reports which installed files differ from the new template and exits nonzero. To move to the new template from there, run a fresh `setup/init.sh --force` install, which replaces the policy and moves old files into `backups/init-<timestamp>/`, so save your policy first.
+- After upgrading, it runs the same checks as an install: `bash -n` on the refreshed scripts and a scan for unreplaced placeholders.
+
 ## 3. Edit the policy
 
 Open `~/.orca/software-factory/intake-policy.json` and fill the rest by hand:
