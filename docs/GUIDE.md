@@ -84,7 +84,7 @@ The owner approves each install on its Linear ticket by adding the label `instal
 
 | Choice | Policy | What the bots do |
 |---|---|---|
-| auto | `merge.mode` auto, `allowBotMerge` true | Squash merge once every `merge.requires` condition holds (CI green, review comment APPROVED for the latest head, no unresolved threads, no conflicts, no `needs-human` or `security` label). |
+| auto | `merge.mode` auto, `allowBotMerge` true | Squash merge once every `merge.requires` condition holds (CI green, review comment APPROVED for the latest head, no unresolved threads, no changes-requested review still standing from any reviewer other than the factory account, no conflicts, no `needs-human` or `security` label). |
 | onApproval | `merge.mode` onApproval, `allowBotMerge` true | Stop at a green, reviewed PR/MR (claim stage `awaiting-approval`). Merge only after the owner adds the `merge-approved` label or comments exactly `merge.approval.command` (`/merge` by default on GitHub, a plain word by default on GitLab). Approval survives base-only updates while the PR's own change keeps the same patch id, changed files, hunk count and order, section context and file mode headers (including a new file's own mode), and the base-window check remaps every hunk's old start line through the base's own commits, even when the raw hunk headers are unchanged, to confirm it equals the new start line; with no base movement the exact hunk line numbers must also match, and a hunk moved in a file the base did not touch, or a shift not produced by the base's own edits at those positions, voids the approval. Per ticket, the Linear label `merge-approval-required` forces this and `auto-merge-ok` forces auto. |
 | bots never merge | `allowBotMerge` false | The bots open and maintain the PR and report it ready. A human merges. This is the default and needs no carve-out. |
 
@@ -106,7 +106,7 @@ If your global agent instructions say agents must never merge, add a narrow carv
 ## Forge layer
 
 `bin/forge.sh` defines one `cr_*` ("change request") function per operation the scripts need from a Git host: view, list,
-create, comment, read comments, diff, checks, labels, unresolved review threads, update from base, squash merge, default
+create, comment, read comments, diff, checks, labels, unresolved review threads, latest reviews per reviewer, update from base, squash merge, default
 repo info, auth check, whoami. Every function returns normalised JSON (the shape is documented at the top of
 `bin/forge.sh`), so a caller never sees a forge-specific field name. A repository's `forge` policy field picks the
 implementation: `github` (the default, so an existing policy with no `forge` field is unchanged) or `gitlab`. Only
@@ -278,6 +278,11 @@ The wait applies only to the parking step. Findings posted during the wait go th
 
 Rollout: the template repository ships with `reviewWait` unset. Set it for the running orca-software-factory policy only after the owner approves; leave pdcdemscheckin and honeysummer unset until asked.
 
+Two rules for the owner's part:
+
+- The lead may repair claim state without asking only through `bin/claimctl.sh` where it can express the repair (a raw edit of `state.json` only when it cannot), after confirming no worker is live on that claim (check `dispatchId` and confirm with `orca orchestration worker-show --dispatch <dispatchId> --json` that the worker is settled) and no other sweep is mid-write on it (for example, the claim's `updatedAt` is not from the last few seconds); the `claim-<PROJECT_SLUG>-<KEY>` lock does not exclude `bin/claimctl.sh`'s set-stage, release, heartbeat, set-field and skip, which do read-modify-write without taking it (for example, `bin/watchdog.sh` calls the unlocked release command), so holding that lock does not protect a raw edit. The lead backs the file up next to it as `state/claims/<slug>/<ISSUE>/state.json.bak-<timestamp>`, appends a line to `logs/factory.jsonl`, and tells the owner afterwards. For re-claiming a released or done ticket, the lead calls `bin/claimctl.sh claim <KEY>` directly and does not take the `claim-<PROJECT_SLUG>-<KEY>` lock first: the command acquires that same lock internally and exits 1 if it cannot. This covers claim state only: never the policy, the scripts, approval labels or merges, and never approval-related fields (stage `awaiting-approval`, any recorded approved head or patch-id/fingerprint, or the review record such as `reviewApproved`, `botVerdict`, `botHead`), which still go through the scripts (`review-stage.sh`, which sets `reviewApproved`, `botVerdict` and `botHead`, and `approvals.sh`/`merge.sh`/`watchdog.sh`, which handle the awaiting-approval stage).
+- The lead asks the owner for an action only when work is blocked on the owner's decision. Offers and ideas go in the normal report, not as action items.
+
 ## Claude pull request review
 
 `.github/workflows/claude-review.yml` gives every pull request one automatic, read-only Claude review under the check name `Claude review`. It runs on `pull_request` only (never `pull_request_target`), skips drafts, forks and bot authors, and may only read code and post review comments: it cannot edit, commit, push, merge or close a pull request. It is off by default, and with the gate unset the job is skipped, so no check fails.
@@ -288,7 +293,7 @@ Set it up in the repository:
 2. Run `claude setup-token` and save the result as the repository secret `CLAUDE_CODE_OAUTH_TOKEN`.
 3. Set the repository variable `CLAUDE_REVIEW_ENABLED` to `true`. Any other value, or leaving it unset, keeps the job skipped.
 
-Open review comments stop the factory from merging: `bin/merge.sh` requires no unresolved review threads on the latest head, so a Claude finding must be answered or fixed and the review run again before the pull request can merge.
+Open review comments stop the factory from merging: `bin/merge.sh` requires no unresolved review threads on the latest head, so a Claude finding must be answered or fixed and the review run again before the pull request can merge. A changes-requested formal review from any reviewer other than the factory account also blocks a merge just like an unresolved thread, until that reviewer later approves or the review is dismissed.
 
 To make the review a required check, first turn it on and prove it with a small test pull request. Then, in the running policy for this repository, set `checksRe` to `^(tests|Claude review)$` and `requiredCheckCount` to `2`. Never make it required before it has run successfully at least once, or every pull request blocks.
 

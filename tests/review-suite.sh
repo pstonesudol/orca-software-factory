@@ -26,6 +26,11 @@ echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
   "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Recover the claim","description":"A worktree must exist before the review worker starts."},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}';;
   "orchestration send")
+    shift 2
+    while [ $# -gt 0 ]; do
+      if [ "$1" = --body-file ] && [ -n "${2:-}" ] && [ -n "${STUB_BODY:-}" ]; then cp "$2" "$STUB_BODY"; shift; fi
+      shift
+    done
     if [ -n "${REVIEW_SEND_FAIL:-}" ]; then
       echo '{"ok":false,"error":"stub send failure"}'
       exit 0
@@ -41,6 +46,7 @@ exit 0
 EOF
 chmod +x "$T/stub/"*
 export STUB_LOG="$T/log/calls"
+export STUB_BODY="$T/log/review-body"
 
 # A real checkout with a local bare origin so recover.sh's fetch succeeds without the network.
 git init -q -b main "$T/co"
@@ -118,6 +124,11 @@ ok "second request: clears botVerdict" "[ -z \"\$(field ENG-4 botVerdict)\" ]"
 ok "second request: clears botModel" "[ -z \"\$(field ENG-4 botModel)\" ]"
 ok "second request: resets reviewRoute to bot" "[ \"\$(field ENG-4 reviewRoute)\" = bot ]"
 ok "second request: records a fresh request time and message" "[ -n \"\$(field ENG-4 botSentAt)\" ] && [ \"\$(field ENG-4 botMsgId)\" = msg-1 ]"
+ISSUE_LINE=$(grep -n '^- Linear issue:' "$STUB_BODY" | head -1 | cut -d: -f1)
+PLAN_LINE=$(grep -n '^- Plan and acceptance criteria' "$STUB_BODY" | head -1 | cut -d: -f1)
+ok "second request: review request lists the Linear issue before the plan" "[ -n '$ISSUE_LINE' ] && [ -n '$PLAN_LINE' ] && [ '$ISSUE_LINE' -lt '$PLAN_LINE' ]"
+ok "second request: review request tells the reviewer to read the ticket first" "grep -q 'read the Linear ticket first and treat FACTORY_PLAN.md as secondary' '$STUB_BODY'"
+ok "second request: review request names the conflict rule" "grep -q 'if the Linear ticket and the plan disagree, report the conflict and do not reject on the plan alone' '$STUB_BODY'"
 "$SFT/bin/review-stage.sh" check ENG-4 > "$T/log/r4check" 2>&1; rc=$?
 ok "second request: check exits 0" "[ $rc = 0 ]"
 ok "second request: check waits instead of reporting bot already replied" "grep -q 'waiting:' '$T/log/r4check' && ! grep -q 'bot already replied' '$T/log/r4check'"
