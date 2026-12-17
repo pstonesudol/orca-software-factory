@@ -2,7 +2,8 @@
 # score-summary.sh [--days N] [--json]
 # Reads logs/scores.jsonl (written by bin/score-pr.sh) and prints a short score report for the last N days
 # (default 7). Read-only: it writes no files, makes no network calls and never touches gh, orca or Linear.
-# Each pull request counts once per judge (latest line per repo, pr, judge_model and scorer); failed entries
+# Each pull request counts once per judge (latest line per repo, pr and scorer); the per-judge table also
+# breaks rows down by the judge_model that produced them; failed entries
 # (invalid label or null score) and no-review entries are excluded from label and low counts and reported separately.
 SF="${FACTORY_SF:-$HOME/.orca/software-factory}"
 SCORES="${FACTORY_SCORES:-$SF/logs/scores.jsonl}"
@@ -52,7 +53,7 @@ DATA=$(jq -Rn --arg cutoff "$CUTOFF" --argjson days "$DAYS" '
   | map(.value + {_i:.key})
   | map(select((.ts | type) == "string" and .ts >= $cutoff))
   | map(. + {_judge:((.judge_model // "") | tostring | if . == "" then "unknown" else . end)})
-  | group_by([.repo, (.pr | tostring), ._judge, .scorer])
+  | group_by([.repo, (.pr | tostring), .scorer])
   | map(max_by([.ts, ._i]))
   | if length == 0 then {empty:true}
     else

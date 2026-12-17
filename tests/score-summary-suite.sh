@@ -142,7 +142,7 @@ ok "plain and --json agree on common reasons" "grep -q '^  1. Missing test cover
 ok "the script changed no file under the factory tree" "[ \"$S0\" = \"$S1\" ]"
 ok "the script never called gh or orca" "[ ! -s '$CALL_LOG' ]"
 
-echo "--- 9. per-judge rows use judge_model as well as the rubric"
+echo "--- 9. dedupe is per rubric while per-judge rows break down by judge model"
 cat > "$F" <<EOF
 {"ts":"$NOW","repo":"acme/app","pr":1,"scorer":"scope-adherence","score":1.0,"label":"excellent","evidence":"ok","builder_model":"dev-a","judge_model":"claude-agent/claude-sonnet-5"}
 {"ts":"$NOW","repo":"acme/app","pr":2,"scorer":"scope-adherence","score":0.33,"label":"weak","evidence":"missing edge case","builder_model":"dev-a","judge_model":"claude-agent/claude-sonnet-5"}
@@ -155,13 +155,14 @@ cat > "$F" <<EOF
 EOF
 run --json > "$T/j9" 2>&1; rc=$?
 ok "different judge models on one rubric get one row each" "[ $rc = 0 ] && jq -e '(.judges | length)==3 and ([.judges[].judge_model] | sort) == [\"claude-agent/claude-sonnet-5\",\"claude-agent/claude-sonnet-5\",\"opencode-go/deepseek-v4.1-flash\"]' '$T/j9' >/dev/null"
-ok "claude judge keeps its own scope-adherence counts" "jq -e '.judges | map(select(.scorer==\"scope-adherence\" and .judge_model==\"claude-agent/claude-sonnet-5\"))[0] | .total==3 and .excellent==1 and .good==1 and .weak==1 and .fail==0 and .low==1 and .low_share==0.333' '$T/j9' >/dev/null"
-ok "deepseek judge keeps its own scope-adherence counts" "jq -e '.judges | map(select(.scorer==\"scope-adherence\" and .judge_model==\"opencode-go/deepseek-v4.1-flash\"))[0] | .total==3 and .excellent==0 and .good==1 and .weak==1 and .fail==1 and .low==2 and .low_share==0.667' '$T/j9' >/dev/null"
-ok "the same pull request counts once for each judge model and rubric" "jq -e '([.judges[] | select(.scorer==\"scope-adherence\") | .total] | add)==6' '$T/j9' >/dev/null"
-ok "dedupe keeps the newest line per pull request, judge model and rubric" "jq -e '(.common_reasons | map(.reason) | index(\"old reason\") == null) and ((.common_reasons | map(select(.reason==\"missing edge case\"))[0].count)==2)' '$T/j9' >/dev/null"
+ok "claude judge row attributes only the rows it produced" "jq -e '.judges | map(select(.scorer==\"scope-adherence\" and .judge_model==\"claude-agent/claude-sonnet-5\"))[0] | .total==1 and .excellent==0 and .good==0 and .weak==1 and .fail==0 and .low==1 and .low_share==1' '$T/j9' >/dev/null"
+ok "deepseek judge row attributes only the rows it produced" "jq -e '.judges | map(select(.scorer==\"scope-adherence\" and .judge_model==\"opencode-go/deepseek-v4.1-flash\"))[0] | .total==3 and .excellent==0 and .good==1 and .weak==1 and .fail==1 and .low==2 and .low_share==0.667' '$T/j9' >/dev/null"
+ok "a pull request counts once per rubric even across judge models" "jq -e '([.judges[] | select(.scorer==\"scope-adherence\") | .total] | add)==4' '$T/j9' >/dev/null"
+ok "dedupe keeps the newest line per pull request and rubric regardless of judge model" "jq -e '(.common_reasons | map(.reason) | index(\"old reason\") == null) and ((.common_reasons | map(select(.reason==\"missing edge case\"))[0].count)==2)' '$T/j9' >/dev/null"
+ok "the newest line wins for the same pull request and rubric" "jq -e '([.judges[] | select(.scorer==\"scope-adherence\" and .fail==1) | .judge_model] == [\"opencode-go/deepseek-v4.1-flash\"]) and ([.judges[] | select(.scorer==\"scope-adherence\" and .good==1) | .judge_model] == [\"opencode-go/deepseek-v4.1-flash\"])' '$T/j9' >/dev/null"
 ok "the same judge model on another rubric keeps a separate row" "jq -e '.judges | map(select(.scorer==\"review-quality\"))[0] | .judge_model==\"claude-agent/claude-sonnet-5\" and .total==1 and .weak==1' '$T/j9' >/dev/null"
 run > "$T/o" 2>&1
-ok "plain report names the judge model on each judge row" "grep -q 'scope-adherence (judge claude-agent/claude-sonnet-5): total 3, excellent 1, good 1, weak 1, fail 0, low 1 (33%)' '$T/o' && grep -q 'scope-adherence (judge opencode-go/deepseek-v4.1-flash): total 3, excellent 0, good 1, weak 1, fail 1, low 2 (67%)' '$T/o' && grep -q 'review-quality (judge claude-agent/claude-sonnet-5): total 1, excellent 0, good 0, weak 1, fail 0, low 1 (100%)' '$T/o'"
+ok "plain report names the judge model on each judge row" "grep -q 'scope-adherence (judge claude-agent/claude-sonnet-5): total 1, excellent 0, good 0, weak 1, fail 0, low 1 (100%)' '$T/o' && grep -q 'scope-adherence (judge opencode-go/deepseek-v4.1-flash): total 3, excellent 0, good 1, weak 1, fail 1, low 2 (67%)' '$T/o' && grep -q 'review-quality (judge claude-agent/claude-sonnet-5): total 1, excellent 0, good 0, weak 1, fail 0, low 1 (100%)' '$T/o'"
 
 echo "--- 10. missing judge_model is reported as unknown"
 cat > "$F" <<EOF
