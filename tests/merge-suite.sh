@@ -438,6 +438,7 @@ rc=$(STUB_DIFF=changed STUB_COMPARE=same STUB_UPDATE_HEAD=def456 run)
 ok "case A: base-only update with a new head and changed diff keeps review and approval and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ]"
 ok "case A: review comment carried over to the new head via matching patch id" "grep -q 'factory-review:v1 head=def456' '$STUB_LOG' && grep -q 'same patch id' '$STUB_LOG' && ! grep -q 'the PR diff is unchanged' '$STUB_LOG'"
 ok "case A: log says approval kept: only base moved" "grep -q 'approval kept: only base moved' '$SF/logs/factory.jsonl'"
+ok "case A: kept approval does not add awaiting-merge-approval or remove merge-approved" "! grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG'"
 park
 export STUB_APPROVED=1
 rc=$(STUB_DIFF=changed STUB_COMPARE=same STUB_COMPARE_NEW=changed STUB_UPDATE_HEAD=def456 run)
@@ -447,20 +448,24 @@ export STUB_APPROVED=1
 rc=$(STUB_DIFF=changed STUB_COMPARE=changed run)
 newpid=$(printf 'diff --git a c\n' | git patch-id --verbatim | cut -d' ' -f1)
 ok "case B: real code change voids approval, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e --arg p \"$newpid\" '.stage==\"awaiting-approval\" and .awaitingPatchId==\$p' '$ST' >/dev/null"
+ok "case B: voided approval adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 park
 export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=same STUB_COMPARE_NEW=fail STUB_UPDATE_HEAD=def456 run)
 ok "case C: transient compare failure keeps approval, exit 6, no merge" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q 'approval voided' '$T/out' && jq -e '.stage!=\"awaiting-approval\"' '$ST' >/dev/null && grep -q 'could not read the compare diff' '$T/out'"
+ok "case C: transient compare failure does not add awaiting-merge-approval" "! grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 park
 export STUB_APPROVED=1
 rc=$(STUB_DIFF=changed STUB_COMPARE=empty run)
 ok "case C: empty compare diff, approval voided, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+ok "case C: empty compare diff void adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 park
 export STUB_APPROVED=1
 jq 'del(.awaitingPatchId)' "$ST" > "$T/p" && mv "$T/p" "$ST"
 rc=$(STUB_DIFF=changed STUB_COMPARE=same run)
 ok "case C: pre-change claim with no patch id, approval voided, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+ok "case C: pre-change claim void adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 # Old review head unreachable: compare of the old head fails, so the review is stale (needs human), not an API error retry.
 echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST"
 echo def456 > "$STUB_HEAD_FILE"
@@ -480,6 +485,7 @@ export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_COMPARE=collide-b run)
 ok "case E: same patch id at a different hunk location voids owner approval (exit 5, no merge)" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null && grep -q 'approval voided' '$T/out'"
+ok "case E: voided approval adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 # Base-only move that renumbers the PR's own hunk: line ranges shift but file path, hunk count and context stay the same.
 echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST"
 unset STUB_APPROVED; rm -f "$STUB_HEAD_FILE"; : > "$SF/logs/factory.jsonl"
@@ -488,12 +494,14 @@ ok "park records the patch shape for shift-a" "[ $rc = 5 ] && jq -e '.stage==\"a
 export STUB_APPROVED=1
 rc=$(STUB_DIFF=changed STUB_COMPARE=shift-a STUB_COMPARE_NEW=shift-b STUB_UPDATE_HEAD=def456 STUB_BASE_FILES=f.py STUB_BASE_DIFF=insert-before run)
 ok "case F: shifted hunk line ranges with same path, count and context keep review and approval and merge" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -q 'same patch id' '$STUB_LOG' && grep -q 'approval kept: only base moved' '$SF/logs/factory.jsonl'"
+ok "case F: kept approval does not add awaiting-merge-approval or remove merge-approved" "! grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG'"
 # Case G: genuine base-only move confirmed by the base branch's own history: the base changed f.py, explaining the hunk shift.
 park shift-a
 ok "case G: park records the approved head as awaitingHead" "[ $rc = 5 ] && jq -e '.awaitingHead==\"abc123\"' '$ST' >/dev/null"
 export STUB_APPROVED=1
 rc=$(STUB_DIFF=changed STUB_COMPARE=shift-a STUB_COMPARE_NEW=shift-b STUB_UPDATE_HEAD=def456 STUB_BASE_FILES=f.py STUB_BASE_DIFF=insert-before run)
 ok "case G: genuine base-only move with base touching the shifted file keeps approval and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -q 'approval kept: only base moved' '$SF/logs/factory.jsonl'"
+ok "case G: kept approval does not add awaiting-merge-approval or remove merge-approved" "! grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG'"
 ok "case G: base-window check read both merge-bases, the base's changed files and the base's own diff" "grep -q 'compare/main...abc123 --jq .merge_base_commit.sha' '$STUB_LOG' && grep -q 'compare/main...def456 --jq .merge_base_commit.sha' '$STUB_LOG' && grep -q 'compare/oldmb...newmb --jq .files' '$STUB_LOG' && grep -q 'compare/oldmb...newmb' '$STUB_LOG' && grep -q 'vnd.github.v3.diff' '$STUB_LOG'"
 # Case H: adversarial relocation: same hunk content and context moved to another line, merge-bases differ, but the base did not touch f.py.
 park shift-a
@@ -501,6 +509,7 @@ export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=shift-b STUB_COMPARE_OLD=shift-a run)
 ok "case H: relocated hunk in a file the base did not change voids approval (exit 5, no merge)" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q 'approval voided' '$T/out' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+ok "case H: voided approval adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 ok "case H: base-window check queried base changed files and found no f.py" "grep -q 'compare/oldmb...newmb --jq .files' '$STUB_LOG' && ! grep -q 'approval kept' '$SF/logs/factory.jsonl'"
 # Case I: OLD_MB equals NEW_MB: no base movement, so exact unnormalized hunk headers must match even when patch id and shape do.
 park shift-a
@@ -508,12 +517,14 @@ export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=shift-b STUB_COMPARE_OLD=shift-a STUB_OLD_MB=same STUB_NEW_MB=same STUB_BASE_FILES=f.py run)
 ok "case I: same merge-base with shifted hunks voids approval (exit 5, no merge)" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+ok "case I: same merge-base shifted hunk void adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 ok "case I: same merge-base does not consult the base changed-file list" "! grep -q -- '--jq .files' '$STUB_LOG'"
 park shift-a
 export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=changed STUB_COMPARE_OLD=shift-a STUB_OLD_MB=same STUB_NEW_MB=same run)
 ok "case I: same merge-base with an unrelated diff change voids approval (exit 5, no merge)" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q 'approval voided' '$T/out'"
+ok "case I: same merge-base unrelated diff void adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 # Case J: API error fetching a merge-base is unknown: exit 6, keep approval, neither void nor merge.
 park shift-a
 export STUB_APPROVED=1
@@ -538,6 +549,7 @@ export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=shift-b STUB_COMPARE_OLD=shift-a STUB_BASE_FILES=f.py STUB_BASE_DIFF_REFUSED=1 run)
 ok "case O: permanent refusal of the base-window comparison voids approval, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+ok "case O: voided approval adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 park shift-a
 export STUB_APPROVED=1
 rc=$(STUB_DIFF=changed STUB_COMPARE=shift-a STUB_COMPARE_NEW=shift-b STUB_UPDATE_HEAD=def456 STUB_BASE_FILES=f.py STUB_BASE_DIFF_REFUSED=1 run)
@@ -549,6 +561,7 @@ export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=shift-b STUB_COMPARE_OLD=fail run)
 ok "case L: unreachable approved head on the approval re-check voids approval (exit 5), not a retry" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q 'approval voided' '$T/out' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+ok "case L: voided approval adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 # Case M: reviewer reproduction: the base only appends an unrelated comment line to f.py (so f.py is in the base's
 # changed-file list), while the PR's own hunk moved from line 1 to line 50 for an unrelated reason. File membership alone
 # must not carry the approval: the base's own edit positions do not shift line 1 to line 50, so the approval is void.
@@ -557,6 +570,7 @@ export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=shift-b STUB_COMPARE_OLD=shift-a STUB_BASE_FILES=f.py STUB_BASE_DIFF=append-end run)
 ok "case M: reviewer reproduction (base only touches an unrelated line elsewhere in the file) voids approval (exit 5, no merge)" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q 'approval voided' '$T/out' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+ok "case M: voided approval adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 ok "case M: base-window check fetched the base's own diff for oldmb...newmb" "grep -q 'compare/oldmb...newmb' '$STUB_LOG' && grep -q 'vnd.github.v3.diff' '$STUB_LOG'"
 # Case P: the base inserts a repeated 16-line block before the approved hunk, then a later PR edit targets the
 # inserted block at the original coordinates. The raw hunk headers, patch id and shape are identical, but the
@@ -566,6 +580,7 @@ export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=repeat-edit STUB_COMPARE_OLD=repeat-edit STUB_BASE_FILES=f.py STUB_BASE_DIFF=insert-repeat-before run)
 ok "case P: repeated inserted block at original coordinates voids approval despite identical hunk headers, patch id and shape (exit 5, no merge)" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q 'approval voided' '$T/out' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+ok "case P: voided approval adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 ok "case P: base-window check consulted base files and own diff, and did not keep approval" "grep -q 'compare/oldmb...newmb --jq .files' '$STUB_LOG' && grep -q 'compare/oldmb...newmb' '$STUB_LOG' && ! grep -q 'approval kept' '$SF/logs/factory.jsonl'"
 # Case N: base diff fetch failure or parse failure is unknown (API error): exit 6, keep approval, neither void nor merge.
 park shift-a
