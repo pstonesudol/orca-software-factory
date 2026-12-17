@@ -161,4 +161,36 @@ ok "watchdog does not release a claim resumed by clearing onHold" "[ $rc = 0 ] &
 "$SFT/bin/recover.sh" --dry > "$T/log/recover-resumed" 2>&1; rc=$?
 ok "recover.sh --dry does not refuse a claim resumed by clearing onHold as stale" "[ $rc = 0 ] && ! grep -q 'skip ENG-1: idle .*the watchdog handles it' '$T/log/recover-resumed' && grep -q 'WOULD resume ENG-1: relaunch stage dev' '$T/log/recover-resumed'"
 
+# Recovery against merge: a live merge.sh holds the per-ticket claim lock at the attempts cap.
+echo "--- per-ticket claim lock held during a merge"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 merging
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq '.attempts=3' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/claimctl.sh" lock ENG-1 || exit 1
+CLOCK="$SFT/state/locks/claim-test-app-ENG-1"
+OWNER_BEFORE=$(cat "$CLOCK/owner.json")
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-claim-busy" 2>&1; rc=$?
+ok "recover.sh skips a claim whose per-ticket lock is held at the attempts cap" "[ $rc = 0 ] && grep -q 'skip ENG-1: claim busy' '$T/log/recover-claim-busy'"
+ok "recover.sh leaves the held per-ticket claim lock in place" "[ -d '$CLOCK' ] && [ \"\$(cat '$CLOCK/owner.json')\" = '$OWNER_BEFORE' ]"
+ok "recover.sh does not release the held claim" "! grep -q 'released ENG-1' '$T/log/recover-claim-busy'"
+ok "the held claim keeps its stage and attempts" "jq -e '.stage==\"merging\" and .attempts==3' '$F' >/dev/null"
+ok "no redundant merge is started while the per-ticket lock is held" "! grep -q 'restarted merge' '$T/log/recover-claim-busy' && ! grep -q 'merge.sh' '$STUB_LOG'"
+"$SFT/bin/claimctl.sh" unlock ENG-1
+
+# A stale per-ticket claim lock is still taken over and recovery resumes.
+echo "--- stale per-ticket claim lock recovery"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 dev
+"$SFT/bin/claimctl.sh" lock ENG-1 || exit 1
+jq '.since="2000-01-01T00:00:00Z"' "$CLOCK/owner.json" > "$T/owner.tmp" && mv "$T/owner.tmp" "$CLOCK/owner.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-claim-stale" 2>&1; rc=$?
+ok "recover.sh takes over a stale per-ticket claim lock and resumes the stage" "[ $rc = 0 ] && grep -q 'resumed ENG-1 at dev' '$T/log/recover-claim-stale'"
+ok "the stale per-ticket claim lock takeover is logged" "grep -q 'stale lock claim-test-app-ENG-1' '$SFT/logs/factory.jsonl'"
+ok "the recovered worker starts once and the stale claim lock is gone" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && [ ! -d '$CLOCK' ]"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
