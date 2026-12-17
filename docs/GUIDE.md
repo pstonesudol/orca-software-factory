@@ -244,7 +244,16 @@ The idea sweep (every 30 minutes, gated by `precheck-ideas.sh`, enabled by `idea
 
 For project mode, connect Linear MCP to Factory Lead and authorize it in the owner's workspace. It acts as the owner. The connector can set projects to Canceled but cannot archive or delete them. Keep `state/ideas/` and `state/projects.json` across upgrades so retries reuse ids. Without the connector the lead flags the idea for help and creates nothing.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/idea-lane.dark.svg">
+  <img alt="An idea gets a spec and a plan from the factory. The owner chooses approve-split to create tickets or approve-project to create a Linear project with milestones, then releases each ticket with agent-ready." src="assets/idea-lane.light.svg" width="420">
+</picture>
+
+[Static view: idea to tickets or a project](assets/idea-lane.still.svg)
+
 To release either kind of ticket, remove `plan-approval-required` and add `agent-ready`. Manual tasks also carry `needs-human`. Intake logs and skips tickets until all incoming blockers are Done or Canceled.
+
+Rebuild it with `bash docs/assets/build-idea-lane.sh` (Node 20.11+, npm, jq; pins openflowkit 0.3.0). It regenerates the three SVGs from docs/assets/src/idea-lane.ofk.
 
 ## Merge modes and owner approval
 
