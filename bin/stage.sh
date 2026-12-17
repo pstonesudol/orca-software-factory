@@ -19,7 +19,7 @@ case $S in
   fi
   T="Stage 5 QA-VALIDATOR (do not change source files, no commits). Run the same local checks as the plan and verify EACH acceptance criterion of the issue with concrete evidence (commands, test output, code locations). $E2E $SHOT_TXT Reply 'QA: PASS' or 'QA: FAIL' with one evidence line per criterion. Pushing and opening the PR is the orchestrator's later step, not a QA criterion.";;
  review) T="Stage 6 CODE-REVIEWER (read only: change no files, no commits). Review the full diff of this branch against origin/$BASE_BRANCH (run git fetch origin $BASE_BRANCH first; git diff origin/$BASE_BRANCH...HEAD). Check correctness, scope creep, accessibility and contrast, tests, secrets, no em dashes in text. Reply 'REVIEW: APPROVED' or 'REVIEW: CHANGES REQUESTED' and list blocking issues only.";;
- fix) T="Stage 9 PR-MAINTENANCE. $(cat "$X") $E2E";;
+ fix) T="Stage 9 PR-MAINTENANCE. $(cat "$X") Immediately after a diff-changing fix is pushed, the Factory Lead runs $SF/bin/clear-approval.sh <KEY> <PR> before the PR goes back to code review, so a stale merge approval is cleared and awaiting-merge-approval is restored; a base-only update that leaves the PR's own diff unchanged keeps the approval. $E2E";;
 esac
 cat > "$F" <<EOT
 $T
