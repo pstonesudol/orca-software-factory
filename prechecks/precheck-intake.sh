@@ -27,6 +27,26 @@ while IFS= read -r FACTORY_PROJECT; do
   for k in $KEYS; do
     CLAIM=$("$SF/bin/claimctl.sh" show "$k") || err "cannot read claim $k"
     STAGE=$(printf '%s\n' "$CLAIM" | jq -er .stage) || err "cannot read claim $k"
+    OVERLAP_PR=$(printf '%s\n' "$CLAIM" | jq -r 'if .onHold == true then (.overlapPr // empty) else empty end') || err "cannot read claim $k"
+    if [ -n "$OVERLAP_PR" ]; then
+      CR=$(printf '%s\n' "$CLAIM" | jq -r '.repo // empty') || err "cannot read claim $k"
+      FORGE=$(repo_value '.forge // "github"')
+      if [ "$FORGE" = gitlab ]; then
+        GLHOST=$(repo_value '.host // "gitlab.com"'); GLPROJECT=$(repo_value '.project // empty')
+        REPO="https://$GLHOST/$GLPROJECT"
+      else
+        REPO=$(repo_value '.github // empty')
+      fi
+      [ -n "$REPO" ] || err "missing github for $FACTORY_PROJECT"
+      if [ -z "$CR" ] || [ "$CR" = "$REPO" ]; then
+        STATE_JSON=$(cr_view "$REPO" "$OVERLAP_PR" state 2>"$ERRF"); RC=$?
+        [ $RC -eq 0 ] || err "cannot read PR state for $REPO#$OVERLAP_PR (exit $RC): $(head -c 300 "$ERRF")"
+        STATE=$(printf '%s\n' "$STATE_JSON" | jq -er .state) || err "cannot parse PR state for $REPO#$OVERLAP_PR"
+        case "$STATE" in merged|closed) exit 0;; esac
+      fi
+      ACTIVE=$((ACTIVE+1))
+      continue
+    fi
     if [ "$STAGE" = awaiting-approval ]; then
       PR=$(printf '%s\n' "$CLAIM" | jq -r '.prNumber // empty')
       CR=$(printf '%s\n' "$CLAIM" | jq -r '.repo // empty')
