@@ -28,6 +28,9 @@
 #   cr_list_comments REPO NUMBER -> array of {id, author, authorIsBot, body, createdAt}. On GitLab these are the merge
 #     request's non-system notes (GitLab's own activity notes, such as "added 1 commit", are a different concept from a
 #     GitHub issue comment and are never included).
+#   cr_list_reviews REPO NUMBER -> array of {author, authorIsBot, state, commitId, submittedAt}. On GitLab returns [].
+#   cr_head_pushed REPO NUMBER -> ISO-8601 timestamp when the PR's current head was pushed (GitHub repository activity;
+#     callers fall back to first observation when it cannot be read). On GitLab prints nothing.
 #   cr_unresolved_threads REPO NUMBER -> a plain integer (GitLab calls the equivalent "unresolved discussions")
 #   cr_latest_reviews REPO NUMBER -> array of {login, state}, the latest submitted review per reviewer (GitHub only;
 #     GitLab prints nothing and exits 0 because it has no per-reviewer review state)
@@ -62,7 +65,8 @@
 # posts, so quoted text can never be mistaken for a quick action either.
 #
 # Read only: cr_view, cr_list, cr_checks, cr_diff, cr_compare_diff, cr_merge_base, cr_compare_files, cr_list_comments,
-#   cr_unresolved_threads, cr_latest_reviews, cr_label_list, cr_repo_info, cr_auth_check, cr_whoami.
+#   cr_list_reviews, cr_head_pushed, cr_unresolved_threads, cr_latest_reviews, cr_label_list, cr_repo_info, cr_auth_check,
+#   cr_whoami.
 # Write: cr_create, cr_comment, cr_label_create, cr_label_add, cr_label_remove, cr_update_from_base, cr_squash_merge.
 #   FORGE_READONLY=1 makes every write function print a message and return 99 instead of acting (bin/score-pr.sh,
 #   setup/doctor.sh and prechecks/precheck-health.sh set this).
@@ -104,6 +108,8 @@ cr_compare_diff()        { _fg_dispatch compare_diff "$@"; }
 cr_merge_base()           { _fg_dispatch merge_base "$@"; }
 cr_compare_files()       { _fg_dispatch compare_files "$@"; }
 cr_list_comments()       { _fg_dispatch list_comments "$@"; }
+cr_list_reviews()        { _fg_dispatch list_reviews "$@"; }
+cr_head_pushed()         { _fg_dispatch head_pushed "$@"; }
 cr_unresolved_threads()  { _fg_dispatch unresolved_threads "$@"; }
 cr_latest_reviews()       { _fg_dispatch latest_reviews "$@"; }
 cr_label_list()           { _fg_dispatch label_list "$@"; }

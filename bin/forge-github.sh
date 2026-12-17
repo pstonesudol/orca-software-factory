@@ -98,6 +98,31 @@ forge_github_list_comments() { # REPO NUM -> [{id,author,authorIsBot,body,create
   printf '%s\n' "$out" | jq -s '.'
 }
 
+forge_github_list_reviews() { # REPO NUM -> [{author,authorIsBot,state,commitId,submittedAt}]
+  local out rc
+  out=$(gh api "repos/$1/pulls/$2/reviews" --paginate --jq '.[] | {author: .user.login, authorIsBot: (.user.type=="Bot"), state: .state, commitId: .commit_id, submittedAt: .submitted_at}')
+  rc=$?
+  # Same guard as forge_github_list_comments: a failed gh call must keep its own exit code, never turn into an empty array.
+  [ $rc -eq 0 ] || return $rc
+  printf '%s\n' "$out" | jq -s '.'
+}
+
+forge_github_head_pushed() { # REPO NUM -> ISO-8601 time GitHub received the push of the PR's current head
+  local view rc sha out
+  view=$(cr_view "$1" "$2" headSha); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  sha=$(printf '%s' "$view" | jq -r '.headSha // empty')
+  [[ "$sha" =~ ^[0-9a-f]+$ ]] || return 1
+  # The repository activity feed records when GitHub actually received the push (push, force_push or branch_creation).
+  # The commit's own committer date is not a push time: a commit created offline or long before it is pushed would already
+  # be older than the whole review window. If no matching activity is readable, fail so the caller uses first observation.
+  out=$(gh api "repos/$1/activity?per_page=100" --paginate --jq \
+    ".[] | select((.activity_type==\"push\" or .activity_type==\"force_push\" or .activity_type==\"branch_creation\") and .after==\"$sha\") | .timestamp") || return $?
+  out=$(printf '%s\n' "$out" | sed '/^$/d' | sort | tail -n1)
+  [ -n "$out" ] || { echo "no push activity found for head $sha" >&2; return 1; }
+  printf '%s\n' "$out"
+}
+
 forge_github_unresolved_threads() { # REPO NUM -> integer
   local repo=$1 num=$2
   gh api graphql -f query='query{repository(owner:"'${repo%%/*}'",name:"'${repo##*/}'"){pullRequest(number:'$num'){reviewThreads(first:100){nodes{isResolved}}}}}' \
