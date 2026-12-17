@@ -87,6 +87,42 @@ ok "READ ONLY: no write-looking gh or orca call was made" "! grep -qE ' (create|
 ok "READ ONLY: not a single file changed under the fake home" "[ \"\$(snap)\" = \"$S0\" ]"
 rc=$(doc --offline)
 ok "--offline: exit 0 and no gh or orca call at all" "[ $rc = 0 ] && [ ! -s '$STUB_LOG' ]"
+ok "healthy install: snapshot matches clone HEAD and no stale-install warnings" "grep -q 'PASS  install snapshot matches this clone' '$T/log/doc.out' && ! grep -q 'install snapshot.s template commit differs' '$T/log/doc.out' && ! grep -q 'install snapshot has no recorded template commit' '$T/log/doc.out' && ! grep -q 'install snapshot (snapshot/manifest.json missing' '$T/log/doc.out' && ! grep -q 'installed instruction files still name a single repository' '$T/log/doc.out'"
+
+echo "--- stale install warnings"
+SNAP_FILE="$SFT/snapshot/manifest.json"; cp "$SNAP_FILE" "$T/manifest.keep"
+jq '.templateCommit="0000000000000000000000000000000000000000"' "$SNAP_FILE" > "$T/snap.tmp" && mv "$T/snap.tmp" "$SNAP_FILE"
+S1=$(snap); rc=$(doc --offline)
+ok "stale snapshot: WARN and exit 0" "[ $rc = 0 ] && grep -q 'WARN  install snapshot.s template commit differs from this clone' '$T/log/doc.out'"
+ok "stale snapshot hint recommends the upgrade path" "grep -q 'setup/init.sh upgrade' '$T/log/doc.out'"
+ok "stale snapshot warning is read only: no gh/orca call, no file changed" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ] && [ \"\$(snap)\" = \"$S1\" ]"
+jq '.templateCommit=""' "$T/manifest.keep" > "$T/snap.tmp" && mv "$T/snap.tmp" "$SNAP_FILE"
+S1=$(snap); rc=$(doc --offline)
+ok "snapshot with no recorded template commit: WARN and exit 0" "[ $rc = 0 ] && grep -q 'WARN  install snapshot has no recorded template commit' '$T/log/doc.out'"
+ok "no-template-commit warning is read only: no gh/orca call, no file changed" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ] && [ \"\$(snap)\" = \"$S1\" ]"
+cp "$T/manifest.keep" "$SNAP_FILE"
+mv "$SNAP_FILE" "$T/manifest.moved"
+S1=$(snap); rc=$(doc --offline)
+ok "missing snapshot: WARN naming missing snapshot and exit 0" "[ $rc = 0 ] && grep -q 'WARN  no install snapshot (snapshot/manifest.json missing or unreadable)' '$T/log/doc.out'"
+ok "missing snapshot warning is read only: no gh/orca call, no file changed" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ] && [ \"\$(snap)\" = \"$S1\" ]"
+mv "$T/manifest.moved" "$SNAP_FILE"
+echo '{ not json' > "$SNAP_FILE"
+S1=$(snap); rc=$(doc --offline)
+ok "unreadable snapshot: WARN and exit 0" "[ $rc = 0 ] && grep -q 'WARN  no install snapshot (snapshot/manifest.json missing or unreadable)' '$T/log/doc.out'"
+ok "unreadable snapshot warning is read only: no gh/orca call, no file changed" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ] && [ \"\$(snap)\" = \"$S1\" ]"
+cp "$T/manifest.keep" "$SNAP_FILE"
+cp "$SFT/intake-policy.json" "$T/policy.before-widgets"
+env PROJECT_NAME="Widgets App" GITHUB_REPO=acme/widgets TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^build' "$D/setup/init.sh" add-repo >/dev/null
+S1=$(snap); rc=$(doc --offline)
+ok "single-repo instruction files with several configured repos: WARN naming the missing repository" "[ $rc = 0 ] && grep -q 'WARN  installed instruction files still name a single repository while 2 are configured' '$T/log/doc.out' && grep -q 'widgets' '$T/log/doc.out'"
+ok "single-repo instruction files warning is read only: no gh/orca call, no file changed" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ] && [ \"\$(snap)\" = \"$S1\" ]"
+cp "$T/policy.before-widgets" "$SFT/intake-policy.json"
+rc=$(doc --offline)
+ok "restored single-repo policy: no single-repository warning" "! grep -q 'installed instruction files still name a single repository' '$T/log/doc.out'"
+env PROJECT_NAME="Api App" GITHUB_REPO=acme/api TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^build' "$D/setup/init.sh" add-repo >/dev/null
+rc=$(doc --offline)
+ok "a repo name that is also a common word in bin/*.sh (api) still WARNs: the warning is not hidden by matching executable code" "[ $rc = 0 ] && grep -q 'WARN  installed instruction files still name a single repository while 2 are configured' '$T/log/doc.out' && grep -q ' api' '$T/log/doc.out'"
+cp "$T/policy.before-widgets" "$SFT/intake-policy.json"
 rc=$(STUB_NOAUTH=1 doc)
 ok "gh not signed in: FAIL, exit 1, with the hint to run gh auth login yourself" "[ $rc = 1 ] && grep -q 'FAIL  gh is not signed in' '$T/log/doc.out' && grep -q 'gh auth login' '$T/log/doc.out'"
 rc=$(STUB_LABELS="agent-ready needs-human" doc)
@@ -209,4 +245,31 @@ for l in $POL_LABELS; do
 done
 [ -z "$MISSING" ] || echo "  missing from the README Labels tables:$MISSING"
 ok "every label in the example policy is a row in the README Labels tables" "[ -z '$MISSING' ]"
+
+echo "--- DEV-255: validate-policy.sh and doctor.sh show merge.reviewWait"
+# Earlier GitLab tests removed the GitLab repository block; drop its project name too so the base policy validates cleanly.
+jq 'del(.repositories["GL App"]) | .linear.projects |= map(select(. != "GL App"))' "$P" > "$T/pol" && mv "$T/pol" "$P"
+jq '.merge.reviewWait={checks:["Claude review"],bots:["chatgpt-codex-connector[bot]"],maxMinutes:20}' "$P" > "$T/rw.json"
+"$V" "$T/rw.json" >"$T/log/rwv" 2>&1; rc=$?
+ok "a valid global reviewWait validates" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/rwv'"
+jq '.repositories["Second App"].reviewWait={checks:["Claude review"],bots:["chatgpt-codex-connector[bot]"],maxMinutes:5}' "$T/rw.json" > "$T/rw-repo.json"
+"$V" "$T/rw-repo.json" >"$T/log/rwv2" 2>&1; rc=$?
+ok "a valid per-repository reviewWait validates" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/rwv2'"
+for bad in '.merge.reviewWait={checks:[],bots:["chatgpt-codex-connector[bot]"],maxMinutes:20}' '.merge.reviewWait={checks:["Claude review"],bots:["chatgpt-codex-connector[bot]"],maxMinutes:1.5}' '.merge.reviewWait={checks:["Claude review"],bots:["chatgpt-codex-connector[bot]"],maxMinutes:0}' '.merge.reviewWait={checks:["Claude review"],bots:[],maxMinutes:20}' '.repositories["Second App"].reviewWait={checks:[],bots:["chatgpt-codex-connector[bot]"],maxMinutes:20}'; do
+  jq "$bad" "$P" > "$T/rw-bad.json"
+  "$V" "$T/rw-bad.json" >"$T/log/rwbad" 2>&1; rc=$?
+  ok "malformed reviewWait FAILs: $bad" "[ $rc = 1 ] && grep -q '^FAIL  .*reviewWait' '$T/log/rwbad'"
+done
+cp "$P" "$T/policy.before-reviewwait"
+jq '.merge.reviewWait={checks:["Claude review"],bots:["chatgpt-codex-connector[bot]"],maxMinutes:20}' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows the effective global reviewWait for every project" "[ $rc = 0 ] && [ \$(grep -c '^      reviewWait: checks \\[Claude review\\], bots \\[chatgpt-codex-connector\\[bot\\]\\], maxMinutes 20\$' '$T/log/doc.out') -ge 1 ]"
+jq '.repositories["Second App"].reviewWait={checks:["Claude review"],bots:["other[bot]"],maxMinutes:5}' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows a per-repository reviewWait override" "[ $rc = 0 ] && grep -q '^      reviewWait: checks \\[Claude review\\], bots \\[other\\[bot\\]\\], maxMinutes 5\$' '$T/log/doc.out'"
+jq 'del(.merge.reviewWait, .repositories[].reviewWait)' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows reviewWait as not set when none is configured" "[ $rc = 0 ] && grep -q '^      reviewWait: not set\$' '$T/log/doc.out'"
+cp "$T/policy.before-reviewwait" "$P"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

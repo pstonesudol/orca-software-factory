@@ -43,6 +43,25 @@ fi
 
 echo "== 2. Install files in $SF"
 if [ ! -d "$SF" ]; then bad "install folder does not exist"; hint "run setup/init.sh first"; echo "RESULT: $pass passed, $warn warnings, $fail failed"; exit 1; fi
+SNAP="$SF/snapshot/manifest.json"
+if [ ! -f "$SNAP" ] || ! jq -e . "$SNAP" >/dev/null 2>&1; then
+  wrn "no install snapshot (snapshot/manifest.json missing or unreadable)"
+  hint "re-run setup/init.sh --force from a current clone to record one"
+else
+  SC=$(jq -r '.templateCommit // empty' "$SNAP")
+  CC=$(git -C "$HERE" rev-parse HEAD 2>/dev/null || echo "")
+  if [ -z "$CC" ]; then
+    wrn "cannot read this clone's HEAD to compare against the install snapshot"
+  elif [ -z "$SC" ]; then
+    wrn "install snapshot has no recorded template commit"
+    hint "re-run setup/init.sh --force from this clone to record one"
+  elif [ "$SC" != "$CC" ]; then
+    wrn "install snapshot's template commit differs from this clone's HEAD ($SC vs $CC)"
+    hint "run setup/init.sh upgrade from this clone to update the install while keeping your policy"
+  else
+    ok "install snapshot matches this clone's template commit"
+  fi
+fi
 for f in bin/lib.sh bin/projects.sh bin/forge.sh bin/forge-github.sh bin/forge-gitlab.sh bin/diff-checks.sh bin/merge.sh bin/claimctl.sh bin/run.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh \
   bin/blockers.sh bin/idea-plan-check.sh bin/idea-project-prepare.sh bin/idea-project-record.sh bin/idea-project-verify.sh \
   precheck-intake.sh precheck-health.sh precheck-ideas.sh PLAYBOOK.md intake-policy.json; do
@@ -67,6 +86,22 @@ if jq -e . "$P" >/dev/null 2>&1; then
   ENABLED=$(jq -r .enabled "$P"); [ "$ENABLED" = "true" ] && wrn "the factory is ENABLED (master switch on)" || ok "the master switch is off (enabled false)"
   [ "$(jq -r .merge.allowBotMerge "$P")" = "false" ] && ok "bots cannot merge (allowBotMerge false)" || wrn "bots MAY merge (allowBotMerge true); make sure that is intended"
 fi
+if jq -e '.repositories | length > 1' "$P" >/dev/null 2>&1; then
+  N=$(jq -r '.repositories | length' "$P")
+  FOUND=0; MISSING=""
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    if grep -rqFw -- "$name" "$SF/bots-rendered" "$SF/prompts" "$SF/PLAYBOOK.md" "$SF/scorers" 2>/dev/null; then
+      FOUND=$((FOUND+1))
+    else
+      MISSING="$MISSING $name"
+    fi
+  done < <(jq -r '.repositories[] | if (.forge//"github")=="gitlab" then (.project|split("/")[-1]) else (.github|split("/")[-1]) end' "$P")
+  if [ "$FOUND" -lt "$N" ]; then
+    wrn "installed instruction files still name a single repository while $N are configured"
+    hint "these repositories are not named in the installed instruction files:$MISSING (edit or re-render so they do not hardcode one repo)"
+  fi
+fi
 while IFS= read -r PROJ; do
   echo "== Project: $PROJ"
   SKIP=$(jq -r --arg p "$PROJ" '
@@ -86,6 +121,15 @@ while IFS= read -r PROJ; do
   CO=$(field '.path // empty'); BASE=$(field '.baseBranch // empty')
   CO="${CO/#\~/$HOME}"; REQN=$(field '.requiredCheckCount // $policy.merge.requiredCheckCount // 2')
   CRE=$(field '.checksRe // empty'); FORGE=$(field '.forge // "github"')
+  RW=$(field '.reviewWait // $policy.merge.reviewWait // empty')
+  if [ -n "$RW" ] && [ "$RW" != null ]; then
+    RWC=$(printf '%s' "$RW" | jq -r '[.checks[]?] | join(", ")' 2>/dev/null)
+    RWB=$(printf '%s' "$RW" | jq -r '[.bots[]?] | join(", ")' 2>/dev/null)
+    RWM=$(printf '%s' "$RW" | jq -r '.maxMinutes // "?"' 2>/dev/null)
+    echo "      reviewWait: checks [$RWC], bots [$RWB], maxMinutes $RWM"
+  else
+    echo "      reviewWait: not set"
+  fi
   if [ "$FORGE" = gitlab ]; then
     GLHOST=$(field '.host // "gitlab.com"'); GLPROJECT=$(field '.project // empty')
     REPO="https://$GLHOST/$GLPROJECT"
