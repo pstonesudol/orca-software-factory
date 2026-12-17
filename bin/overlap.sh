@@ -65,7 +65,10 @@ read_prs() {
   printf '%s\n' "$out"
 }
 # Plans of other active implementation claims, so two factory tickets without PRs yet cannot
-# both pass the gate and build into each other. A claim already on hold is parked and skipped.
+# both pass the gate and build into each other. A claim already held on another ticket
+# (overlapIssue) is parked behind it and skipped so two claims cannot hold each other in a
+# cycle. A claim held only on a pull request is still compared: if two PR-backed holds lift,
+# the first claim to re-run the gate proceeds and the second then holds on the first.
 read_other_plans() {
   local active k state w p pl json='[]'
   active=$("$SF/bin/claimctl.sh" active) || return 1
@@ -74,7 +77,7 @@ read_other_plans() {
     [ "$k" = "$K" ] && continue
     state="$(claim_dir "$k")/state.json"
     [ -f "$state" ] || continue
-    if jq -e '.onHold == true' "$state" >/dev/null 2>&1; then continue; fi
+    if jq -e '.onHold == true and (.overlapIssue // null) != null' "$state" >/dev/null 2>&1; then continue; fi
     w=$(worktree_of "$k")
     [ -n "$w" ] || continue
     p="$w/FACTORY_PLAN.md"
@@ -106,7 +109,11 @@ MATCH=$(jq -n --argjson plan "$PLAN_JSON" --argjson prs "$PRS" --argjson claims 
     | select((.state // "open") | ascii_downcase == "open")
     | select(.headBranch != $own)
     | . as $pr
-    | (($pr.files // []) | map(if type=="object" then .path elif type=="string" then . else empty end)) as $pf
+    | (($pr.files // []) | map(
+        if type=="object" then
+          (if (.path|type)=="string" then .path else empty end),
+          (if ((.previousPath // null)|type)=="string" and .previousPath != "" then .previousPath else empty end)
+        elif type=="string" then . else empty end)) as $pf
     | ($plan | map(select(. as $f | ($pf | index($f)) != null))) as $hit
     | select(($hit | length) > 0)
     | {kind:"pr", number: $pr.number, files: $hit}

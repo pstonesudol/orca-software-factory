@@ -152,6 +152,23 @@ defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'
 run STUB_PRS='[]'
 ok "a hold against another active claim clears when no blocking claim remains" "[ $rc = 0 ] && jq -e '.onHold==false and (.overlapPr // null) == null and (.overlapIssue // null) == null and (.overlapFiles // null) == null' '$(state_file)' >/dev/null"
 
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'
+mkdir -p "$HOME/orca/workspaces/test-app/dev-255-other" "$SF/state/claims/test-app/DEV-255"
+printf '# Plan\n\n## Files to change\n\n```text\nbin/merge.sh\n```\n' > "$HOME/orca/workspaces/test-app/dev-255-other/FACTORY_PLAN.md"
+printf '%s\n' '{"issue":"DEV-255","repo":"acme/test-app","stage":"dev","startedAt":"2026-01-01T00:00:00Z","stageStartedAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","onHold":true,"overlapPr":20,"overlapFiles":"bin/merge.sh"}' > "$SF/state/claims/test-app/DEV-255/state.json"
+"$SF/bin/claimctl.sh" set-field DEV-254 onHold true
+"$SF/bin/claimctl.sh" set-field DEV-254 overlapPr 19
+"$SF/bin/claimctl.sh" set-field DEV-254 overlapFiles bin/merge.sh
+run STUB_PRS='[{"number":19,"state":"merged","headBranch":"outside/one","files":[{"path":"bin/merge.sh"}]},{"number":20,"state":"open","headBranch":"outside/two","files":[{"path":"README.md"}]}]'
+ok "two tickets held on different PRs that share a file: one hold lifting parks it on the other ticket" "[ $rc = 1 ] && jq -e '.onHold==true and (.overlapPr // null) == null and .overlapIssue==\"DEV-255\" and .overlapFiles==\"bin/merge.sh\"' '$(state_file)' >/dev/null && [ \$(jq 'length' '$T/comments.json') = 1 ] && grep -q 'DEV-255' '$T/comment_bodies'"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'
+mkdir -p "$HOME/orca/workspaces/test-app/dev-255-other" "$SF/state/claims/test-app/DEV-255"
+printf '# Plan\n\n## Files to change\n\n```text\nbin/merge.sh\n```\n' > "$HOME/orca/workspaces/test-app/dev-255-other/FACTORY_PLAN.md"
+printf '%s\n' '{"issue":"DEV-255","repo":"acme/test-app","stage":"dev","startedAt":"2026-01-01T00:00:00Z","stageStartedAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","onHold":true,"overlapIssue":"DEV-254","overlapFiles":"bin/merge.sh"}' > "$SF/state/claims/test-app/DEV-255/state.json"
+run STUB_PRS='[]'
+ok "a claim held on this ticket is skipped so the two cannot hold each other" "[ $rc = 0 ] && jq -e '(.onHold // false) != true and (.overlapIssue // null) == null' '$(state_file)' >/dev/null && [ \$(jq 'length' '$T/comments.json') = 0 ]"
+
 cat > "$T/stub/glab" <<'EOS'
 #!/bin/bash
 echo "glab $*" >> "$STUB_LOG"
@@ -182,5 +199,14 @@ ok "GitLab merge request files are fetched through cr_view and an overlap holds"
 defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'
 run STUB_GL_MRS="$MR1" STUB_GL_DIFFS_FAIL=1
 ok "an unavailable GitLab merge request file list exits 2 instead of passing" "[ $rc = 2 ] && jq -e '(.onHold // false) != true and (.overlapPr // null) == null' '$(state_file)' >/dev/null && [ \$(jq 'length' '$T/comments.json') = 0 ] && grep -q 'overlap:' '$T/err'"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'
+GL_RENAME='[{"new_path":"bin/renamed-merge.sh","old_path":"bin/merge.sh","diff":"","new_file":false,"deleted_file":false,"collapsed":false,"too_large":false}]'
+run STUB_GL_MRS="$MR1" STUB_GL_DIFFS="$GL_RENAME"
+ok "a GitLab rename holds when the plan names the old source path" "[ $rc = 1 ] && jq -e '.onHold==true and .overlapPr==1 and .overlapFiles==\"bin/merge.sh\"' '$(state_file)' >/dev/null && grep -q 'PR 1' '$T/comment_bodies'"
+
+defaults; new_claim; reset_comments; write_plan 'bin/renamed-merge.sh'
+run STUB_GL_MRS="$MR1" STUB_GL_DIFFS="$GL_RENAME"
+ok "a GitLab rename holds when the plan names the new destination path" "[ $rc = 1 ] && jq -e '.onHold==true and .overlapPr==1 and .overlapFiles==\"bin/renamed-merge.sh\"' '$(state_file)' >/dev/null && grep -q 'PR 1' '$T/comment_bodies'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
