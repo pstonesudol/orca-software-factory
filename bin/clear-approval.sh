@@ -36,8 +36,34 @@ elif [ -n "$WANT_HEAD" ]; then
 fi
 [ "$KEEP" = 1 ] && exit 0
 if [ "$DRY" = 1 ]; then echo "WOULD clear $AP on PR $PR: the code changed after approval"; exit 0; fi
-cr_label_remove "$R" "$PR" "$AP" >/dev/null 2>&1
-cr_label_add "$R" "$PR" "$AL" >/dev/null 2>&1
+# Remove the approval label, then re-read the labels: never announce a clear or refresh the approval baseline unless
+# merge-approved is confirmed gone. A failed removal is logged and retried by the next approvals.sh sweep.
+retry cr_label_remove "$R" "$PR" "$AP" >/dev/null 2>&1
+RM_RC=$?
+REMOVED=0
+if gh_try cr_view "$R" "$PR" labels && ! jq -re --arg n "$AP" '[.labels[]?] | index($n)' < "$GH_TRY_FILE" >/dev/null 2>&1; then
+  REMOVED=1
+fi
+if [ "$REMOVED" != 1 ]; then
+  echo "failed to remove $AP on PR $PR (exit $RM_RC); approval not cleared, will retry next sweep"
+  log "$K" clear-approval "failed to remove $AP on PR $PR (exit $RM_RC); approval not cleared, will retry next sweep"
+  exit 0
+fi
+retry cr_label_add "$R" "$PR" "$AL" >/dev/null 2>&1
+ADD_RC=$?
+if [ "$ADD_RC" != 0 ]; then
+  echo "warning: removed $AP on PR $PR but failed to add $AL (exit $ADD_RC)"
+  log "$K" clear-approval "removed $AP on PR $PR but failed to add $AL (exit $ADD_RC)"
+fi
+# Refresh the awaiting baseline to the new head, as merge.sh's void path does: the old snapshot must not match a fresh
+# owner approval on this head, and awaitingSince must move so an old /merge comment cannot count as renewed approval.
+PATCH_ID=""; PATCH_SHAPE=""
+patch_id_checked "$CUR_HEAD" >/dev/null 2>&1 || true
+"$SF/bin/claimctl.sh" set-field "$K" awaitingSince "$(date -u +%FT%TZ)"
+"$SF/bin/claimctl.sh" set-field "$K" awaitingDiffSha "$DIFF_SHA"
+"$SF/bin/claimctl.sh" set-field "$K" awaitingHead "$CUR_HEAD"
+"$SF/bin/claimctl.sh" set-field "$K" awaitingPatchId "$PATCH_ID"
+"$SF/bin/claimctl.sh" set-field "$K" awaitingPatchShape "$PATCH_SHAPE"
 retry cr_comment "$R" "$PR" --body "The code of this PR changed after approval, so the earlier approval is void. Approve again with the label $AP or a comment that is exactly $(approval_cmd). Authored by AI" >/dev/null 2>&1
 log "$K" clear-approval "approval cleared: PR diff changed (PR $PR)"
 echo "cleared $AP on PR $PR: the diff changed after approval; added $AL"

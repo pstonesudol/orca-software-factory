@@ -15,8 +15,19 @@ echo "gh $*" >> "$STUB_LOG"
 gh_head() { if [ -f "$STUB_HEAD_FILE" ]; then cat "$STUB_HEAD_FILE"; else echo abc123; fi; }
 gh_shift() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -%s,7 +%s,7 @@ %s\n context1\n context2\n context3\n-enabled = False\n+enabled = True\n context4\n context5\n context6\n' "$1" "$1" "$2"; }
 gh_base_insert_before() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -0,0 +1,49 @@\n'; i=1; while [ "$i" -le 49 ]; do echo "+# added line $i"; i=$((i+1)); done; }
+lbl_init() { [ -f "$STUB_LABELS_FILE" ] || { if [ "${STUB_HAS_APPROVED:-0}" = 1 ]; then printf 'merge-approved\n' > "$STUB_LABELS_FILE"; else : > "$STUB_LABELS_FILE"; fi; }; }
+should_fail_remove() {
+  case "${STUB_REMOVE_FAIL:-0}" in
+    0) return 1;;
+    always) return 0;;
+    *) n=$(cat "$STUB_REMOVE_COUNT" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STUB_REMOVE_COUNT"; [ "$n" -le "$STUB_REMOVE_FAIL" ];;
+  esac
+}
 case "$*" in
-  *"--json labels "*) if [ "$STUB_HAS_APPROVED" = 1 ]; then echo '{"labels":["merge-approved"]}'; else echo '{"labels":[]}'; fi; exit 0;;
+  *"--json labels "*)
+    lbl_init
+    printf '{"labels":%s}\n' "$(jq -Rn '[inputs]' < "$STUB_LABELS_FILE")"
+    exit 0;;
   *"--json state "*) echo '{"state":"open"}'; exit 0;;
   *"--json headRefOid"*) echo "{\"headSha\":\"$(gh_head)\"}"; exit 0;;
   "api -H"*"/compare/"*)
@@ -45,7 +56,21 @@ case "$*" in
       changed) printf 'diff --git a c\n'; exit 0;;
       *) printf 'diff --git a b\n'; exit 0;;
     esac;;
-  "pr edit"*|"pr comment"*|"label create"*|"label list"*) exit 0;;
+  "pr edit"*)
+    lbl_init
+    args="$*"
+    case "$args" in
+      *"--remove-label "*)
+        if should_fail_remove; then echo "gh: simulated label removal failure" >&2; exit 1; fi
+        name=${args##*--remove-label }
+        grep -vx -- "$name" "$STUB_LABELS_FILE" > "$STUB_LABELS_FILE.tmp" || true
+        mv "$STUB_LABELS_FILE.tmp" "$STUB_LABELS_FILE";;
+      *"--add-label "*)
+        name=${args##*--add-label }
+        grep -qx -- "$name" "$STUB_LABELS_FILE" || printf '%s\n' "$name" >> "$STUB_LABELS_FILE";;
+    esac
+    exit 0;;
+  "pr comment"*|"label create"*|"label list"*) exit 0;;
 esac
 exit 0
 EOS
@@ -56,7 +81,7 @@ echo '{"result":{"issue":{"identifier":"ENG-1","title":"Test","labels":[]}}}'
 exit 0
 EOS
 chmod +x "$T/stub/"*
-export STUB_LOG="$T/calls" STUB_HEAD_FILE="$T/head" STUB_HAS_APPROVED=0 STUB_DIFF=same
+export STUB_LOG="$T/calls" STUB_HEAD_FILE="$T/head" STUB_HAS_APPROVED=0 STUB_DIFF=same STUB_LABELS_FILE="$T/labels" STUB_REMOVE_COUNT="$T/remove-count"
 git init -q -b main "$T/co"
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=w CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
 jq '.enabled=true | .merge.allowBotMerge=false' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
@@ -71,7 +96,7 @@ claim() { # HEAD DIFF_SHA PATCH_ID PATCH_SHAPE
   jq -n --arg h "$1" --arg ds "$2" --arg p "$3" --arg sh "$4" \
     '{issue:"ENG-1",stage:"awaiting-approval",reviewApproved:true,prNumber:5,repo:"acme/test-app",awaitingSince:"2026-01-01T00:00:00Z",awaitingHead:$h,awaitingDiffSha:$ds,awaitingPatchId:$p,awaitingPatchShape:$sh}' > "$ST"
 }
-run() { : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; GH_TRY_FAST=1 "$SF/bin/clear-approval.sh" ENG-1 5 > "$T/out" 2>&1 </dev/null; echo $?; }
+run() { : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; rm -f "$STUB_LABELS_FILE" "$STUB_REMOVE_COUNT"; GH_TRY_FAST=1 "$SF/bin/clear-approval.sh" ENG-1 5 > "$T/out" 2>&1 </dev/null; echo $?; }
 unset STUB_COMPARE_OLD STUB_COMPARE_NEW STUB_BASE_FILES STUB_BASE_DIFF
 
 echo "--- diff-changing head clears the stale approval"
@@ -105,12 +130,35 @@ claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; echo def456 > "$STUB_HEAD_FI
 rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=fail STUB_COMPARE_OLD=same STUB_COMPARE_NEW=changed run)
 ok "an unreadable current diff never clears the approval (exit 0, no labels or comment)" "[ $rc = 0 ] && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && ! grep -q '^gh pr comment' '$STUB_LOG'"
 
+echo "--- failed label removal does not announce a clear"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_COMPARE_OLD=same STUB_COMPARE_NEW=changed STUB_REMOVE_FAIL=always run)
+ok "a failed removal exits 0 without posting the cleared comment or log line" "[ $rc = 0 ] && ! grep -q '^gh pr comment' '$STUB_LOG' && ! grep -q 'approval cleared' '$SF/logs/factory.jsonl' && ! grep -q 'cleared merge-approved' '$T/out'"
+ok "a failed removal prints and logs the failure" "grep -q 'failed to remove merge-approved' '$T/out' && grep -q 'failed to remove merge-approved' '$SF/logs/factory.jsonl'"
+ok "a failed removal leaves the approval label, awaiting label and baseline untouched" "grep -qx merge-approved '$STUB_LABELS_FILE' && ! grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && jq -e --arg ds '$SAME_SHA' '.awaitingDiffSha==\$ds and .awaitingHead==\"abc123\" and .awaitingSince==\"2026-01-01T00:00:00Z\"' '$ST' >/dev/null"
+
+echo "--- transient label removal failure is retried"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_COMPARE_OLD=same STUB_COMPARE_NEW=changed STUB_REMOVE_FAIL=1 run)
+ok "a transient removal failure is retried until the label is gone and the clear is announced" "[ $rc = 0 ] && [ \$(grep -c -- '--remove-label merge-approved' '$STUB_LOG') -ge 2 ] && ! grep -qx merge-approved '$STUB_LABELS_FILE' && grep -q '^gh pr comment 5 ' '$STUB_LOG' && grep -q 'cleared merge-approved' '$T/out'"
+
+echo "--- re-approval on the new head is not cleared by the next sweep"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; echo def456 > "$STUB_HEAD_FILE"
+printf 'diff --git a c\n' > "$T/changed.diff"; diff_fingerprints "$T/changed.diff"; CHANGED_PID=$PATCH_ID; CHANGED_SHAPE=$PATCH_SHAPE
+CHANGED_SHA=$(shasum -a 256 < "$T/changed.diff" | cut -c1-16)
+rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_COMPARE_OLD=same STUB_COMPARE_NEW=changed run)
+ok "clearing a stale approval refreshes the baseline to the new head, diff sha and patch fingerprints" "[ $rc = 0 ] && jq -e --arg ds '$CHANGED_SHA' --arg pid '$CHANGED_PID' --arg sh '$CHANGED_SHAPE' '.awaitingDiffSha==\$ds and .awaitingHead==\"def456\" and .awaitingPatchId==\$pid and .awaitingPatchShape==\$sh' '$ST' >/dev/null"
+ok "clearing a stale approval advances awaitingSince" "jq -e '.awaitingSince != \"2026-01-01T00:00:00Z\" and .awaitingSince > \"2026-01-01T00:00:00Z\"' '$ST' >/dev/null"
+: > "$STUB_LOG"; rm -f "$STUB_LABELS_FILE" "$STUB_REMOVE_COUNT"
+STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_COMPARE_OLD=same STUB_COMPARE_NEW=changed GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" > "$T/out" 2>&1 </dev/null; rc=$?
+ok "the next approvals.sh sweep keeps the fresh approval on the new head" "[ $rc = 0 ] && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q '^gh pr comment' '$STUB_LOG' && grep -qx merge-approved '$STUB_LABELS_FILE' && grep -q 'waiting for manual merge' '$T/out'"
+
 echo "--- approvals.sh wiring"
 claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; echo def456 > "$STUB_HEAD_FILE"
-: > "$STUB_LOG"
+: > "$STUB_LOG"; rm -f "$STUB_LABELS_FILE" "$STUB_REMOVE_COUNT"
 STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_COMPARE_OLD=same STUB_COMPARE_NEW=changed GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" --dry > "$T/dry-out" 2>&1 </dev/null
 ok "approvals.sh --dry reports WOULD clear without changing labels or comments" "grep -q 'WOULD clear merge-approved' '$T/dry-out' && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && ! grep -q '^gh pr comment' '$STUB_LOG'"
-: > "$STUB_LOG"
+: > "$STUB_LOG"; rm -f "$STUB_LABELS_FILE" "$STUB_REMOVE_COUNT"
 STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_COMPARE_OLD=same STUB_COMPARE_NEW=changed GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" > "$T/out" 2>&1 </dev/null; rc=$?
 ok "approvals.sh clears a stale approval at sweep start" "[ $rc = 0 ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && grep -q '^gh pr comment 5 ' '$STUB_LOG'"
 
