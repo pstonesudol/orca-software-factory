@@ -312,22 +312,29 @@ x-governance:
       - bypass branch protection
       - push to main
   install:
-    command: bin/install-fix.sh <PR or commit>
+    command: bin/install-fix.sh <PR or commit> [TICKET]
     role: installer
     approval:
       approvedLabel: install-approved
       blockingLabel: install-approval-required
       ownerOnly: true
+      ticketSource: explicit argument, INSTALL_TICKET, or (PR only) a branch naming one ticket; never PR title/body or commit message
+      linkedPR: the PR URL must appear in the Linear issue attachments
+      headRecord: state/install-approvals/<TICKET>.json records the approved head SHA and a different head is refused
     safety:
+      - hold the atomic state/locks/install lock for the whole install and release it on exit
       - refuse while any implementation or idea claim is active
-      - refuse while the merge-queue, e2e or a PR merge lock is held
+      - refuse while the merge-queue, e2e or any per-PR lock is held
+      - re-check claims and locks immediately before setup/init.sh upgrade
+      - claimctl.sh claim and the intake sweep refuse while the install lock is held
       - back up every changed file and snapshot/manifest.json under backups/install-<UTC-stamp>/
       - apply only installer-owned files through setup/init.sh upgrade
+      - keep staging-only forge helpers out of the upgrade file set
       - run the template tests and dry-run the sweeps and prechecks
       - roll back on any failure and print the same one-line rollback command
     never:
       - add install-approved
-      - touch intake-policy.json, state/, logs/ or the owner's ~/.orca/bots folders
+      - touch intake-policy.json, logs/ or the owner's ~/.orca/bots folders
   limits:
     maxConcurrentImplementations: 5
     maxRemediationAttempts: 3

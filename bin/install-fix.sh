@@ -2,9 +2,13 @@
 # install-fix.sh <PR|commit> [TICKET]   install one owner-approved merged fix from this template into the live factory.
 #
 # Run from the template checkout at the merged commit. Target: SF_TARGET (default ~/.orca/software-factory).
-# The ticket key is read from the PR branch/title/body or commit message; pass [TICKET] or set INSTALL_TICKET to override.
-#
-# Safety gate: refuses while any implementation or idea claim is active, or while the merge-queue or e2e lock is held.
+# The approval ticket must be passed as [TICKET] or set in INSTALL_TICKET. For a PR only the branch name may supply it;
+# PR titles, PR bodies and commit messages are never trusted for the approval ticket. A PR's ticket must be linked to the
+# PR (the PR URL appears in the Linear issue's attachments). The approved head SHA is recorded under
+# state/install-approvals/<TICKET>.json and a different head is refused.
+# Safety gate: holds the atomic state/locks/install lock for the whole install and refuses while any implementation or
+# idea claim is active, or while the merge-queue, e2e or any per-PR lock is held. Also re-checks claims and locks
+# immediately before setup/init.sh upgrade. claimctl.sh claim and the intake sweep refuse while the install lock is held.
 # Approval gate: the Linear ticket must carry install-approved and must not carry install-approval-required.
 # The fix may change only files the installer owns (template files that install into the live factory and ofs/ docs).
 # Every install backs up every changed live and snapshot file plus snapshot/manifest.json to backups/install-<UTC-stamp>/,
@@ -13,7 +17,7 @@
 set -u
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET="${SF_TARGET:-$HOME/.orca/software-factory}"
-usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; }
 ARG="${1:-}"
 case "$ARG" in
   -h|--help) usage; exit 0;;
@@ -44,84 +48,213 @@ resolve_repo() {
 [ -d "$TARGET" ] || refuse "live factory target not found: $TARGET"
 [ -f "$TARGET/intake-policy.json" ] || refuse "no live factory install at $TARGET (missing intake-policy.json)"
 [ -f "$TARGET/snapshot/manifest.json" ] || refuse "no install snapshot at $TARGET/snapshot (run setup/init.sh upgrade or --force first)"
-
-# ---- 1. Safety gate: no active claim, no merge or e2e lock ----
 [ -x "$TARGET/bin/claimctl.sh" ] || refuse "missing executable: $TARGET/bin/claimctl.sh"
-ACTIVE=$("$TARGET/bin/claimctl.sh" active all 2>/dev/null) || refuse "could not read active claims from $TARGET/bin/claimctl.sh"
-ACTIVE=$(printf '%s\n' "$ACTIVE" | sed '/^$/d')
-[ -z "$ACTIVE" ] || refuse "active claim(s) present: $(printf '%s' "$ACTIVE" | tr '\n' ' ')"
-for L in merge-queue e2e; do
-  if [ -x "$TARGET/bin/lock.sh" ]; then
-    if OWNER=$("$TARGET/bin/lock.sh" show "$L" 2>/dev/null); then
-      refuse "lock $L is held by ${OWNER:-unknown}"
+
+# ---- 0. Take the atomic install lock for the whole run ----
+LOCK_BIN="$TARGET/bin/lock.sh"
+INSTALL_LOCK_OWNER=""
+INSTALL_LOCK_FALLBACK=0
+WORK=""
+cleanup() {
+  [ -n "${WORK:-}" ] && rm -rf "$WORK"
+  if [ -n "${INSTALL_LOCK_OWNER:-}" ]; then
+    if [ "${INSTALL_LOCK_FALLBACK:-0}" = 1 ]; then
+      rm -rf "$TARGET/state/locks/install"
+    elif [ -x "${LOCK_BIN:-}" ]; then
+      "$LOCK_BIN" release install "$INSTALL_LOCK_OWNER" >/dev/null 2>&1 || true
     fi
-  elif [ -d "$TARGET/state/locks/$L" ]; then
-    refuse "lock $L is held"
   fi
-done
+}
+if [ -x "$LOCK_BIN" ]; then
+  if HELD=$("$LOCK_BIN" show install 2>/dev/null); then
+    refuse "lock install is held by ${HELD:-unknown}"
+  fi
+  INSTALL_LOCK_OWNER="install-fix:$$"
+  if ! "$LOCK_BIN" acquire install "$INSTALL_LOCK_OWNER" >/dev/null 2>&1; then
+    HELD=$("$LOCK_BIN" show install 2>/dev/null || true)
+    refuse "could not acquire the install lock (held by ${HELD:-unknown})"
+  fi
+else
+  LOCKDIR="$TARGET/state/locks/install"
+  mkdir -p "$TARGET/state/locks" || die "could not create $TARGET/state/locks"
+  if mkdir "$LOCKDIR" 2>/dev/null; then
+    INSTALL_LOCK_OWNER="install-fix:$$"
+    INSTALL_LOCK_FALLBACK=1
+    printf '{"owner":"%s","since":"%s"}\n' "$INSTALL_LOCK_OWNER" "$(date -u +%FT%TZ)" > "$LOCKDIR/owner.json" 2>/dev/null || true
+  else
+    HELD=$(jq -r .owner "$LOCKDIR/owner.json" 2>/dev/null || true)
+    refuse "lock install is held by ${HELD:-unknown}"
+  fi
+fi
+trap cleanup EXIT
+
+# ---- 1. Safety gate: no active claim, no merge, e2e or per-PR lock ----
+safety_problem() {
+  local active l owner d name
+  active=$("$TARGET/bin/claimctl.sh" active all 2>/dev/null) || { echo "could not read active claims from $TARGET/bin/claimctl.sh"; return 0; }
+  active=$(printf '%s\n' "$active" | sed '/^$/d')
+  if [ -n "$active" ]; then
+    echo "active claim(s) present: $(printf '%s' "$active" | tr '\n' ' ')"
+    return 0
+  fi
+  for l in merge-queue e2e; do
+    if [ -x "$TARGET/bin/lock.sh" ]; then
+      if owner=$("$TARGET/bin/lock.sh" show "$l" 2>/dev/null); then
+        echo "lock $l is held by ${owner:-unknown}"
+        return 0
+      fi
+    elif [ -d "$TARGET/state/locks/$l" ]; then
+      echo "lock $l is held"
+      return 0
+    fi
+  done
+  shopt -s nullglob
+  for d in "$TARGET"/state/locks/pr-*; do
+    [ -d "$d" ] || continue
+    name=${d##*/}
+    if [[ "$name" =~ ^pr-[0-9]+$ ]]; then
+      owner=$(jq -r .owner "$d/owner.json" 2>/dev/null || true)
+      echo "lock $name is held by ${owner:-unknown}"
+      return 0
+    fi
+    if [ -x "$TARGET/bin/lock.sh" ]; then
+      if owner=$("$TARGET/bin/lock.sh" show "$name" 2>/dev/null); then
+        echo "lock $name is held by ${owner:-unknown}"
+        return 0
+      fi
+    elif [ -d "$d" ]; then
+      echo "lock $name is held"
+      return 0
+    fi
+  done
+  return 1
+}
+if PROBLEM=$(safety_problem); then refuse "$PROBLEM"; fi
 
 # ---- 2. Approval gate: owner added install-approved and removed install-approval-required ----
 IS_PR=0
 PR_JSON=""
+REPO=""
+HEAD_BRANCH=""
+HEAD_SHA=""
+PR_URL=""
+BASE_BRANCH=""
+MERGE_SHA=""
 if [[ "$ARG" =~ ^[0-9]+$ ]]; then
   IS_PR=1
   REPO=$(resolve_repo)
-  PR_JSON=$(cr_view "$REPO" "$ARG" baseBranch,headBranch,headSha,title,body 2>/dev/null) || die "could not read PR $ARG with gh pr view"
+  PR_JSON=$(cr_view "$REPO" "$ARG" baseBranch,headBranch,headSha,state,mergedAt,mergeCommitSha,url 2>/dev/null) || die "could not read PR $ARG with gh pr view"
   printf '%s\n' "$PR_JSON" | jq -e . >/dev/null 2>&1 || die "gh pr view $ARG returned invalid JSON"
+  BASE_BRANCH=$(printf '%s\n' "$PR_JSON" | jq -r '.baseBranch // .baseRefName // "main"')
+  HEAD_BRANCH=$(printf '%s\n' "$PR_JSON" | jq -r '.headBranch // .headRefName // ""')
+  HEAD_SHA=$(printf '%s\n' "$PR_JSON" | jq -r '.headSha // .headRefOid // ""')
+  PR_URL=$(printf '%s\n' "$PR_JSON" | jq -r '.url // empty')
+  MERGE_SHA=$(printf '%s\n' "$PR_JSON" | jq -r '.mergeCommitSha // empty')
+  if [ -z "$PR_URL" ]; then
+    case "$REPO" in
+      http://*|https://*) ;;
+      *) PR_URL="https://github.com/$REPO/pull/$ARG";;
+    esac
+  fi
+else
+  git -C "$HERE" cat-file -e "${ARG}^{commit}" 2>/dev/null || die "commit not found in the template checkout: $ARG"
 fi
-extract_ticket() {
-  printf '%s\n' "$1" | grep -oE '[A-Z][A-Z0-9]*-[0-9]+' | head -1 || true
-}
 if [ -z "$TICKET" ]; then
-  if [ "$IS_PR" = 1 ]; then
-    TEXT=$(printf '%s\n' "$PR_JSON" | jq -r '[.headBranch // .headRefName // "", .title // "", .body // ""] | join("\n")')
-    TICKET=$(extract_ticket "$TEXT")
-  else
-    TEXT=$(git -C "$HERE" log -1 --format='%s%n%b' "$ARG" 2>/dev/null) || die "cannot read commit $ARG"
-    TICKET=$(extract_ticket "$TEXT")
+  if [ "$IS_PR" = 1 ] && [ -n "$HEAD_BRANCH" ]; then
+    CANDIDATES=$(printf '%s\n' "$HEAD_BRANCH" | grep -oE '[A-Z][A-Z0-9]*-[0-9]+' | sort -u || true)
+    COUNT=$(printf '%s\n' "$CANDIDATES" | sed '/^$/d' | wc -l | tr -d ' ')
+    if [ "$COUNT" = 1 ]; then TICKET="$CANDIDATES"; fi
   fi
 fi
-[ -n "$TICKET" ] || refuse "owner approval needs a Linear ticket key; pass it as the second argument or set INSTALL_TICKET"
-ISSUE_JSON=$(orca linear issue "$TICKET" --json 2>/dev/null) || refuse "could not read Linear issue $TICKET for owner approval"
+if [ -z "$TICKET" ]; then
+  if [ "$IS_PR" = 1 ]; then
+    refuse "owner approval needs a Linear ticket key; pass it as the second argument, set INSTALL_TICKET, or use a PR branch that names one ticket"
+  else
+    refuse "owner approval needs a Linear ticket key; pass it as the second argument or set INSTALL_TICKET (commit messages are not trusted)"
+  fi
+fi
+[[ "$TICKET" =~ ^[A-Z][A-Z0-9]*-[0-9]+$ ]] || refuse "invalid Linear ticket key: $TICKET"
+ISSUE_JSON=$(orca linear issue "$TICKET" --attachments --json 2>/dev/null) || refuse "could not read Linear issue $TICKET for owner approval"
 LABELS=$(printf '%s\n' "$ISSUE_JSON" | jq -r '.result.issue.labels // [] | map(if type=="object" then (.name // "") else . end) | .[]' 2>/dev/null) || refuse "could not parse labels of Linear issue $TICKET"
 if printf '%s\n' "$LABELS" | grep -qx 'install-approval-required'; then
   refuse "Linear issue $TICKET has install-approval-required; the owner must remove it"
 fi
 printf '%s\n' "$LABELS" | grep -qx 'install-approved' || refuse "owner approval missing: add the Linear label install-approved to $TICKET"
+if [ "$IS_PR" = 1 ]; then
+  [ -n "$PR_URL" ] || die "could not read the URL of PR $ARG to verify the ticket link"
+  ATTACHED=$(printf '%s\n' "$ISSUE_JSON" | jq -r --arg u "$PR_URL" '
+    ((.result.attachments // .result.issue.attachments // []) | if type=="array" then . else [] end)
+    | .[]? | (.url // empty) | select(. != "" and ((. | rtrimstr("/")) == ($u | rtrimstr("/"))))' 2>/dev/null) || refuse "could not read attachments of Linear issue $TICKET"
+  [ -n "$ATTACHED" ] || refuse "Linear issue $TICKET is not linked to PR $ARG ($PR_URL) in its attachments"
+fi
 
 # ---- 3. Resolve the fix and keep only installer-owned files ----
+resolve_pr_changed() { # BASE_REF HEAD_REF HEAD_FULL MERGE_SHA
+  local base_ref="$1" head_ref="$2" head_full="$3" merge_sha="$4" out mb m files
+  if [ -n "$merge_sha" ]; then
+    if ! git -C "$HERE" cat-file -e "${merge_sha}^{commit}" 2>/dev/null; then
+      git -C "$HERE" fetch -q origin "$merge_sha" 2>/dev/null || true
+    fi
+    if git -C "$HERE" cat-file -e "${merge_sha}^{commit}" 2>/dev/null && [ "$merge_sha" != "$head_full" ] \
+      && git -C "$HERE" cat-file -e "${merge_sha}^" 2>/dev/null; then
+      out=$(git -C "$HERE" diff --name-only "${merge_sha}^1" "$merge_sha" 2>/dev/null) || return 1
+      if [ -n "$out" ]; then printf '%s\n' "$out"; return 0; fi
+    fi
+  fi
+  mb=$(git -C "$HERE" merge-base "$base_ref" "$head_ref" 2>/dev/null) || mb=""
+  if [ -n "$mb" ] && [ "$mb" != "$head_full" ]; then
+    out=$(git -C "$HERE" diff --name-only "$mb" "$head_ref" 2>/dev/null) || return 1
+    printf '%s\n' "$out"; return 0
+  fi
+  # The head is already an ancestor of the fetched base (merge commit or fast-forward). Find the merge commit whose
+  # parent is the head and diff its first parent (the pre-merge base) against it.
+  if git -C "$HERE" cat-file -e "${base_ref}^{commit}" 2>/dev/null; then
+    m=$(git -C "$HERE" rev-list --merges --max-count=500 --parents "$base_ref" 2>/dev/null | awk -v h="$head_full" '{ for (i=2;i<=NF;i++) if ($i==h) { print $1; exit } }')
+    if [ -n "$m" ] && git -C "$HERE" cat-file -e "${m}^" 2>/dev/null; then
+      out=$(git -C "$HERE" diff --name-only "${m}^1" "$m" 2>/dev/null) || return 1
+      if [ -n "$out" ]; then printf '%s\n' "$out"; return 0; fi
+    fi
+  fi
+  # Fall back to the forge's changed file list, which stays valid after any merge style including fast-forward.
+  files=$(cr_view "$REPO" "$ARG" files 2>/dev/null | jq -r '.files[]?.path // empty' 2>/dev/null) || files=""
+  if [ -n "$files" ]; then printf '%s\n' "$files"; return 0; fi
+  # Last resort for a single-commit fast-forward without forge file data.
+  if git -C "$HERE" cat-file -e "${head_ref}^" 2>/dev/null; then
+    out=$(git -C "$HERE" diff --name-only "${head_ref}^" "$head_ref" 2>/dev/null) || return 1
+    if [ -n "$out" ]; then printf '%s\n' "$out"; return 0; fi
+  fi
+  return 0
+}
 if [ "$IS_PR" = 1 ]; then
-  BASE_BRANCH=$(printf '%s\n' "$PR_JSON" | jq -r '.baseBranch // .baseRefName // "main"')
-  HEAD_BRANCH=$(printf '%s\n' "$PR_JSON" | jq -r '.headBranch // .headRefName // ""')
-  HEAD_SHA=$(printf '%s\n' "$PR_JSON" | jq -r '.headSha // .headRefOid // ""')
   git -C "$HERE" fetch -q origin "$BASE_BRANCH" 2>/dev/null || true
   git -C "$HERE" fetch -q origin "pull/$ARG/head" 2>/dev/null || git -C "$HERE" fetch -q origin "$HEAD_BRANCH" 2>/dev/null || true
   HEAD_REF=""
   if [ -n "$HEAD_SHA" ] && git -C "$HERE" cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
     HEAD_REF="$HEAD_SHA"
-  elif git -C "$HERE" rev-parse -q --verify FETCH_HEAD >/dev/null 2>&1; then
+  elif git -C "$HERE" rev-parse -q --verify FETCH_HEAD >/dev/null 2>&1 && { [ -z "$HEAD_SHA" ] || [ "$(git -C "$HERE" rev-parse FETCH_HEAD)" = "$HEAD_SHA" ]; }; then
     HEAD_REF="FETCH_HEAD"
-  elif [ -n "$HEAD_BRANCH" ] && git -C "$HERE" rev-parse -q --verify "origin/$HEAD_BRANCH" >/dev/null 2>&1; then
+  elif [ -n "$HEAD_BRANCH" ] && git -C "$HERE" rev-parse -q --verify "origin/$HEAD_BRANCH" >/dev/null 2>&1 && { [ -z "$HEAD_SHA" ] || [ "$(git -C "$HERE" rev-parse "origin/$HEAD_BRANCH")" = "$HEAD_SHA" ]; }; then
     HEAD_REF="origin/$HEAD_BRANCH"
-  elif [ -n "$HEAD_BRANCH" ] && git -C "$HERE" rev-parse -q --verify "$HEAD_BRANCH" >/dev/null 2>&1; then
+  elif [ -n "$HEAD_BRANCH" ] && git -C "$HERE" rev-parse -q --verify "$HEAD_BRANCH" >/dev/null 2>&1 && { [ -z "$HEAD_SHA" ] || [ "$(git -C "$HERE" rev-parse "$HEAD_BRANCH")" = "$HEAD_SHA" ]; }; then
     HEAD_REF="$HEAD_BRANCH"
   fi
   [ -n "$HEAD_REF" ] || die "could not resolve the head commit of PR $ARG"
+  HEAD_FULL=$(git -C "$HERE" rev-parse "${HEAD_REF}^{commit}" 2>/dev/null) || die "could not resolve the head commit of PR $ARG"
+  if [ -n "$HEAD_SHA" ] && [ "$HEAD_FULL" != "$HEAD_SHA" ]; then
+    die "resolved head $HEAD_FULL does not match PR $ARG head $HEAD_SHA"
+  fi
   BASE_REF="origin/$BASE_BRANCH"
   git -C "$HERE" cat-file -e "${BASE_REF}^{commit}" 2>/dev/null || BASE_REF="$BASE_BRANCH"
-  MB=$(git -C "$HERE" merge-base "$BASE_REF" "$HEAD_REF" 2>/dev/null) || MB=""
-  if [ -n "$MB" ]; then
-    CHANGED=$(git -C "$HERE" diff --name-only "$MB" "$HEAD_REF" 2>/dev/null) || die "could not diff PR $ARG"
-  else
-    CHANGED=$(git -C "$HERE" diff --name-only "$BASE_REF...$HEAD_REF" 2>/dev/null) || die "could not compute the merge-base diff of PR $ARG"
-  fi
+  CHANGED=$(resolve_pr_changed "$BASE_REF" "$HEAD_REF" "$HEAD_FULL" "$MERGE_SHA") || die "could not diff PR $ARG"
+  SOURCE_ID="pr:$ARG"
 else
-  git -C "$HERE" cat-file -e "${ARG}^{commit}" 2>/dev/null || die "commit not found in the template checkout: $ARG"
-  if git -C "$HERE" cat-file -e "${ARG}^" 2>/dev/null; then
-    CHANGED=$(git -C "$HERE" diff --name-only "${ARG}^" "$ARG" 2>/dev/null) || die "could not diff commit $ARG"
+  HEAD_FULL=$(git -C "$HERE" rev-parse "${ARG}^{commit}" 2>/dev/null) || die "commit not found in the template checkout: $ARG"
+  if git -C "$HERE" cat-file -e "${HEAD_FULL}^" 2>/dev/null; then
+    CHANGED=$(git -C "$HERE" diff --name-only "${HEAD_FULL}^" "$HEAD_FULL" 2>/dev/null) || die "could not diff commit $ARG"
   else
-    CHANGED=$(git -C "$HERE" show --pretty=format: --name-only "$ARG" 2>/dev/null) || die "could not show commit $ARG"
+    CHANGED=$(git -C "$HERE" show --pretty=format: --name-only "$HEAD_FULL" 2>/dev/null) || die "could not show commit $ARG"
   fi
+  SOURCE_ID="commit:$HEAD_FULL"
 fi
 CHANGED=$(printf '%s\n' "$CHANGED" | sed '/^$/d' | sort -u)
 [ -n "$CHANGED" ] || refuse "the chosen fix changes no files"
@@ -173,6 +306,31 @@ while IFS= read -r path; do
 done <<< "$CHANGED"
 [ "${#DST_LIST[@]}" -gt 0 ] || refuse "the fix changes no installable template files"
 
+# ---- Approval record: bind the approved ticket and PR/commit to one head SHA ----
+APPR_DIR="$TARGET/state/install-approvals"
+APPR_FILE="$APPR_DIR/$TICKET.json"
+mkdir -p "$APPR_DIR" || die "could not create approval record directory $APPR_DIR"
+if [ -f "$APPR_FILE" ]; then
+  printf '%s\n' "$(cat "$APPR_FILE" 2>/dev/null)" | jq -e . >/dev/null 2>&1 || refuse "approval record $APPR_FILE is not valid JSON"
+  REC_SHA=$(jq -r '.headSha // empty' "$APPR_FILE" 2>/dev/null)
+  REC_SOURCE=$(jq -r '.source // empty' "$APPR_FILE" 2>/dev/null)
+  [ -n "$REC_SHA" ] || refuse "approval record $APPR_FILE does not name a head SHA"
+  if [ "$REC_SHA" != "$HEAD_FULL" ]; then
+    refuse "recorded approved head $REC_SHA for $TICKET differs from the head to install ($HEAD_FULL); the owner must approve the new head (remove $APPR_FILE and re-approve)"
+  fi
+  if [ -n "$REC_SOURCE" ] && [ "$REC_SOURCE" != "$SOURCE_ID" ]; then
+    refuse "approval record for $TICKET names $REC_SOURCE, not $SOURCE_ID; the owner must approve this PR or commit (remove $APPR_FILE and re-approve)"
+  fi
+else
+  APPR_TMP=$(mktemp "$APPR_DIR/.$TICKET.tmp.XXXXXX") || die "could not write approval record"
+  if ! jq -n --arg t "$TICKET" --arg s "$SOURCE_ID" --arg h "$HEAD_FULL" --arg u "$PR_URL" --arg n "$(date -u +%FT%TZ)" \
+    '{ticket:$t,source:$s,headSha:$h,prUrl:(if $u=="" then null else $u end),recordedAt:$n}' > "$APPR_TMP" \
+    || ! mv -f "$APPR_TMP" "$APPR_FILE"; then
+    rm -f "$APPR_TMP"
+    die "could not record the approved head SHA in $APPR_FILE"
+  fi
+fi
+
 # ---- 4. Backup every changed live and snapshot file plus the prior manifest ----
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 BK="$TARGET/backups/install-$STAMP"
@@ -193,6 +351,7 @@ for dst in "${DST_LIST[@]}"; do
   backup_rel "$dst"
   backup_rel "snapshot/$dst"
 done
+mkdir -p "$BK/snapshot" || die "could not create backup folder for snapshot/manifest.json"
 cp -p "$TARGET/snapshot/manifest.json" "$BK/snapshot/manifest.json" || die "could not back up snapshot/manifest.json"
 
 ROLLBACK_CMD="cp -pR $(printf '%q' "$BK")/. $(printf '%q' "$TARGET")/"
@@ -220,10 +379,11 @@ fail_install() { # REASON
 
 # ---- 5. Apply only the chosen files through the DEV-195 upgrade path ----
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/sf-install-fix.XXXXXX") || fail_install "could not create a temp folder"
-trap 'rm -rf "$WORK"' EXIT
 STAGE="$WORK/template"
 mkdir -p "$STAGE/setup" "$STAGE/bin" || fail_install "could not stage setup and bin"
 cp "$HERE/setup/init.sh" "$STAGE/setup/init.sh" || fail_install "missing setup/init.sh in template checkout"
+# These three helpers are only needed to execute the staged setup/init.sh. SF_UPGRADE_ALLOW keeps them out of the
+# upgrade file set unless they are part of the chosen fix.
 for f in forge.sh forge-github.sh forge-gitlab.sh; do
   cp "$HERE/bin/$f" "$STAGE/bin/$f" || fail_install "missing bin/$f in template checkout"
 done
@@ -271,9 +431,10 @@ for i in "${!DST_LIST[@]}"; do
   cp "$HERE/$src_actual" "$STAGE/$src_stage" || fail_install "could not stage $src_actual"
   if [ "${EXE_LIST[$i]}" = 1 ]; then chmod +x "$STAGE/$src_stage"; else chmod 644 "$STAGE/$src_stage"; fi
 done
-
+UPGRADE_ALLOW=$(printf '%s\n' "${DST_LIST[@]}")
+if PROBLEM=$(safety_problem); then fail_install "$PROBLEM"; fi
 ls -d "$TARGET"/backups/upgrade-* 2>/dev/null | sort > "$WORK/up-before" || true
-UP_OUT=$(SF_TARGET="$TARGET" bash "$STAGE/setup/init.sh" upgrade 2>&1)
+UP_OUT=$(SF_TARGET="$TARGET" SF_UPGRADE_ALLOW="$UPGRADE_ALLOW" bash "$STAGE/setup/init.sh" upgrade 2>&1)
 UP_RC=$?
 ls -d "$TARGET"/backups/upgrade-* 2>/dev/null | sort > "$WORK/up-after" || true
 while IFS= read -r d; do

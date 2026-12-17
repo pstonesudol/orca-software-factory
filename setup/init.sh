@@ -173,6 +173,8 @@ if [ "$UPGRADE" = 1 ]; then
 
   upgrade_one() { # SRC REL [exe]
     local src="$1" rel="$2" exe="${3:-}" local_f="$TARGET/$2" base_f="$SNAP/$2" in_local in_base rc summary had_local base_bk n mode
+    # SF_UPGRADE_ALLOW is set only by bin/install-fix.sh: process just the selected rows of the staged template.
+    if [ -n "${SF_UPGRADE_ALLOW+x}" ] && ! printf '%s\n' "$SF_UPGRADE_ALLOW" | grep -qxF "$rel"; then return 0; fi
     had_local=0
     if [ "$exe" = exe ]; then
       cp "$HERE/$src" "$CAND" || exit 1

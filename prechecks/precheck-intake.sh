@@ -11,6 +11,10 @@ err() { echo "PRECHECK ERROR (precheck-intake.sh): $1" >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || err "jq not found in PATH ($PATH)"
 [ -r "$P" ] || err "policy file not readable: $P"
 [ "$(jq -r .enabled "$P")" = "true" ] || exit 1
+if [ -x "$SF/bin/lock.sh" ] && "$SF/bin/lock.sh" show install >/dev/null 2>&1; then
+  echo "precheck-intake: install-fix is running (lock install is held); skipping intake sweep" >&2
+  exit 1
+fi
 . "$SF/bin/projects.sh" || err "cannot load projects.sh"
 FORGE_READONLY=1   # this precheck only reads pull request state, labels and comments
 . "$SF/bin/forge.sh" || err "cannot load forge.sh"
