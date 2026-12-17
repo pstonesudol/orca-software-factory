@@ -679,7 +679,7 @@ set_review_approved false
 
 step "12b. a real review comment from bin/review-comment.sh must park the merge request as awaiting approval"
 RF=$(mktemp "${TMPDIR:-/tmp}/glwrite-rf.XXXXXX"); echo "Factory write test review: looks fine." > "$RF"
-QF=$(mktemp "${TMPDIR:-/tmp}/glwrite-qf.XXXXXX"); echo "Factory write test QA: covered." > "$QF"
+QF=$(mktemp "${TMPDIR:-/tmp}/glwrite-qf.XXXXXX"); printf 'QA: PASS\nFactory write test QA: covered.\n' > "$QF"
 RCOUT=$(env HOME="$TMPFACTORY" PATH="$GUARD_DIR:$TMPFACTORY/stub-bin:$PATH" FACTORY_PROJECT="Factory Write Test" \
   "$SF/bin/review-comment.sh" FWT-1 "$MRNUM" APPROVED "$RF" "$QF" reviewer-model qa-model 2>&1); RCRC=$?
 rm -f "$RF" "$QF"

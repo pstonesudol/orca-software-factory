@@ -16,15 +16,22 @@
 #   PROJECT_SLUG      optional, lowercase name used in file names (default: the repo name)
 #   FACTORY_LEAD_BOT_ID  optional, the Orca bot id of your Factory Lead (used in the Architect template)
 # add-repo: append one project in the same workspace to an existing policy.
+# upgrade: refresh an existing install from this template using snapshot/ as the three-way merge base.
+#          Replaced files are backed up to backups/upgrade-<timestamp>/ first. Local edits that merge cleanly
+#          are kept; conflicting files are left unchanged and reported. The policy is never changed, and
+#          upgrade refuses while a claim is active. With no snapshot it only reports differences and exits nonzero.
 # Options: --dry-run (print the plan, write nothing), --force (replace an existing install, old files go to backups/).
 set -u
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET="${SF_TARGET:-$HOME/.orca/software-factory}"
-DRY=0; FORCE=0; ADD=0
-usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; }
+SNAP="$TARGET/snapshot"
+POLICY="$TARGET/intake-policy.json"
+DRY=0; FORCE=0; ADD=0; UPGRADE=0
+usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
     add-repo) ADD=1;;
+    upgrade) UPGRADE=1;;
     --dry-run) DRY=1;; --force) FORCE=1;; -h|--help) usage; exit 0;;
     *) echo "unknown option: $1" >&2; usage >&2; exit 2;;
   esac; shift
@@ -33,10 +40,245 @@ done
 # ---- required tools (presence only; nothing is signed in or configured here) ----
 MISSING=0
 for c in jq git gh orca sed; do command -v "$c" >/dev/null 2>&1 || { echo "missing required command: $c" >&2; MISSING=1; }; done
+if command -v shasum >/dev/null 2>&1; then SHA="shasum -a 256"
+elif command -v sha256sum >/dev/null 2>&1; then SHA="sha256sum"
+else echo "missing required command: shasum or sha256sum" >&2; MISSING=1
+fi
 [ $MISSING = 0 ] || exit 1
+write_manifest() { # rebuild SNAP/manifest.json from the current snapshot files
+  local tc mf tmp
+  tc=$(git -C "$HERE" rev-parse HEAD 2>/dev/null || echo unknown)
+  mf=$(mktemp "${TMPDIR:-/tmp}/sf-manifest.XXXXXX") || return 1
+  tmp="$SNAP/manifest.json.tmp.$$"
+  ( set -o pipefail
+    cd "$SNAP" || exit 1
+    find . -type f ! -name manifest.json -print0 \
+      | sort -z | while IFS= read -r -d '' f; do
+          h=$($SHA "$f") || exit 1
+          h=${h%% *}
+          case "$h" in ""|*[!0-9a-f]*) echo "invalid checksum for $f" >&2; exit 1;; esac
+          [ ${#h} -eq 64 ] || { echo "invalid checksum for $f" >&2; exit 1; }
+          printf '%s\t%s\n' "$h" "${f#./}"
+        done ) > "$mf" || { rm -f "$mf"; return 1; }
+  if jq -Rn --arg c "$tc" '
+    [inputs | select(length>0) | split("\t") | {key:.[1], value:.[0]}]
+    | {templateCommit:$c, files:(from_entries)}
+  ' "$mf" > "$tmp" && mv "$tmp" "$SNAP/manifest.json"; then
+    rm -f "$mf"
+    return 0
+  fi
+  rm -f "$mf" "$tmp"
+  return 1
+}
 # Forge layer (bin/forge.sh): only this call, forge-github.sh, the gh shim and nodash.sh run gh.
 . "$HERE/bin/forge.sh"
 cr_auth_check >/dev/null 2>&1 || echo "note: gh is not signed in. Run 'gh auth login' yourself before you enable the factory; this script never handles tokens." >&2
+
+# ---- placeholder substitution (longest tokens first) ----
+esc() { printf '%s' "$1" | sed -e 's/[\\|&]/\\&/g'; }
+render() { # SRC DST
+  sed -e "s|~/Code/<repo-checkout>|$(esc "$CHECKOUT_PATH")|g" \
+      -e "s|<path-to-checkout>|$(esc "$CHECKOUT_PATH")|g" \
+      -e "s|<github-owner>/<repo>|$(esc "$GITHUB_REPO")|g" \
+      -e "s|<github-owner>|$(esc "$OWNER")|g" \
+      -e "s|<project-slug>|$(esc "$PROJECT_SLUG")|g" \
+      -e "s|<repo>|$(esc "$REPO")|g" \
+      -e "s|<Project Name>|$(esc "$PROJECT_NAME")|g" \
+      -e "s|<TEAM>|$(esc "$TEAM")|g" \
+      -e "s|<linear-workspace-slug>|$(esc "$LINEAR_WORKSPACE")|g" \
+      -e "s|<linear-workspace>|$(esc "$LINEAR_WORKSPACE")|g" \
+      -e "s|<factory-lead-bot-id>|$(esc "$FACTORY_LEAD_BOT_ID")|g" \
+      "$1" > "$2"
+}
+
+# ---- upgrade an existing install (reads values from its policy, never prompts) ----
+if [ "$UPGRADE" = 1 ]; then
+  [ "$ADD" = 0 ] || { echo "upgrade cannot be combined with add-repo" >&2; exit 2; }
+  [ "$FORCE" = 0 ] || { echo "upgrade does not accept --force; run setup/init.sh --force to reinstall" >&2; exit 2; }
+  [ -f "$POLICY" ] || { echo "no existing install at $TARGET (missing intake-policy.json); run setup/init.sh first" >&2; exit 1; }
+  jq -e . "$POLICY" >/dev/null 2>&1 || { echo "installed policy is not valid JSON: $POLICY" >&2; exit 1; }
+  jq -e '.repositories|type=="object" and length>0' "$POLICY" >/dev/null 2>&1 || { echo "installed policy has no repositories: $POLICY" >&2; exit 1; }
+
+  SELECTED=""
+  if [ -n "${FACTORY_PROJECT:-}" ] && jq -e --arg p "$FACTORY_PROJECT" '.repositories[$p]|type=="object"' "$POLICY" >/dev/null 2>&1; then
+    SELECTED="$FACTORY_PROJECT"
+  else
+    SELECTED=$(jq -r '.linear.projects[0] // empty' "$POLICY") || exit 1
+    if [ -z "$SELECTED" ] || ! jq -e --arg p "$SELECTED" '.repositories[$p]|type=="object"' "$POLICY" >/dev/null 2>&1; then
+      SELECTED=$(jq -r '.repositories | keys_unsorted[0] // empty' "$POLICY") || exit 1
+    fi
+  fi
+  [ -n "$SELECTED" ] || { echo "installed policy has no repositories: $POLICY" >&2; exit 1; }
+  PROJECT_NAME="$SELECTED"
+  FORGE_KIND=$(jq -r --arg p "$PROJECT_NAME" '.repositories[$p].forge // "github"' "$POLICY") || exit 1
+  if [ "$FORGE_KIND" = gitlab ]; then
+    GITHUB_REPO=$(jq -r --arg p "$PROJECT_NAME" '.repositories[$p].project // .repositories[$p].github // empty' "$POLICY") || exit 1
+  else
+    GITHUB_REPO=$(jq -r --arg p "$PROJECT_NAME" '.repositories[$p].github // empty' "$POLICY") || exit 1
+  fi
+  TEAM=$(jq -r --arg p "$PROJECT_NAME" '. as $pol | $pol.repositories[$p].team // $pol.linear.teams[0] // empty' "$POLICY") || exit 1
+  CHECKOUT_PATH=$(jq -r --arg p "$PROJECT_NAME" '.repositories[$p].path // empty' "$POLICY") || exit 1
+  LINEAR_WORKSPACE=$(jq -r '.linear.workspace // empty' "$POLICY") || exit 1
+  CHECKS_RE=$(jq -r --arg p "$PROJECT_NAME" '.repositories[$p].checksRe // empty' "$POLICY") || exit 1
+  PROJECT_SLUG=$(jq -r --arg p "$PROJECT_NAME" '.repositories[$p] as $r
+    | $r.slug // (if ($r.forge // "github") == "gitlab"
+        then (($r.project // "") | split("/")[-1] | ascii_downcase)
+        else (($r.github // "") | split("/")[-1] | ascii_downcase) end)' "$POLICY") || exit 1
+  [ -n "$GITHUB_REPO" ] && [ -n "$TEAM" ] && [ -n "$CHECKOUT_PATH" ] && [ -n "$LINEAR_WORKSPACE" ] && [ -n "$CHECKS_RE" ] && [ -n "$PROJECT_SLUG" ] \
+    || { echo "could not read all upgrade values from $POLICY" >&2; exit 1; }
+  OWNER="${GITHUB_REPO%%/*}"; REPO="${GITHUB_REPO##*/}"
+  if [ -z "${FACTORY_LEAD_BOT_ID:-}" ]; then
+    FACTORY_LEAD_BOT_ID=$(sed -n 's/.*bot:\([^[:space:])]*\).*/\1/p' "$TARGET/bots-rendered/architect/SOUL.md" 2>/dev/null | head -1)
+  fi
+  FACTORY_LEAD_BOT_ID="${FACTORY_LEAD_BOT_ID:-<factory-lead-bot-id>}"
+  [[ "$PROJECT_SLUG" =~ ^[a-z0-9_][a-z0-9_.-]*$ ]] || { echo "invalid PROJECT_SLUG in policy: $PROJECT_SLUG" >&2; exit 1; }
+
+  # Scan every claim directory directly instead of going through claimctl.sh: its "active" sweep
+  # skips repositories listed in linear.excludedProjects, which could let an upgrade replace
+  # shared scripts while a claim in an excluded repository is still running.
+  ACTIVE=""
+  if [ -d "$TARGET/state/claims" ]; then
+    while IFS= read -r f; do
+      [ -f "$f" ] || continue
+      stage=$(jq -r '.stage // ""' "$f" 2>/dev/null)
+      case "$stage" in done|released|"") continue;; esac
+      d=${f%/state.json}
+      ACTIVE+="${d##*/}"$'\n'
+    done < <(find "$TARGET/state/claims" -type f -name state.json -print 2>/dev/null | sort)
+    ACTIVE=${ACTIVE%$'\n'}
+  fi
+  if [ -n "$ACTIVE" ]; then
+    echo "refusing: active claim(s) found; upgrade will not run while a claim is active: $(printf '%s' "$ACTIVE" | tr '\n' ' ')" >&2
+    exit 1
+  fi
+
+  MISSING_SNAP=0
+  if [ ! -d "$SNAP" ] || [ ! -f "$SNAP/manifest.json" ]; then MISSING_SNAP=1; fi
+
+  WORK=$(mktemp -d "${TMPDIR:-/tmp}/sf-upgrade.XXXXXX") || exit 1
+  trap 'rm -rf "$WORK"' EXIT
+  CAND="$WORK/candidate"; MERGED="$WORK/merged"; EMPTY="$WORK/empty"
+  : > "$EMPTY"
+  STAMP=$(date -u +%Y%m%dT%H%M%SZ); BKUP="$TARGET/backups/upgrade-$STAMP"; BKUP_READY=0
+  CHANGED=0; REFRESHED=0; CONFLICTS=0; DIFFS=0; BAD=0
+
+  replace_atomic() { # SRC DST MODE (write a temp file beside DST, then rename it over DST)
+    local src="$1" dst="$2" mode="$3" dir tmp
+    dir=$(dirname "$dst")
+    mkdir -p "$dir" || return 1
+    tmp=$(mktemp "$dir/.$(basename "$dst").tmp.XXXXXX") || return 1
+    if cp "$src" "$tmp" && chmod "$mode" "$tmp" && mv "$tmp" "$dst"; then return 0; fi
+    rm -f "$tmp"; return 1
+  }
+
+  upgrade_one() { # SRC REL [exe]
+    local src="$1" rel="$2" exe="${3:-}" local_f="$TARGET/$2" base_f="$SNAP/$2" in_local in_base rc summary had_local base_bk n mode
+    had_local=0
+    if [ "$exe" = exe ]; then
+      cp "$HERE/$src" "$CAND" || exit 1
+      chmod +x "$CAND"
+    else
+      render "$HERE/$src" "$CAND" || exit 1
+    fi
+    if [ "$MISSING_SNAP" = 1 ]; then
+      if [ ! -f "$local_f" ]; then
+        echo "DIFF    $rel (not installed; new template has it; nothing written)"
+        DIFFS=$((DIFFS+1))
+      elif cmp -s "$local_f" "$CAND"; then
+        :
+      else
+        summary=$(diff -u "$local_f" "$CAND" | awk '/^\+[^+]/{a++} /^-[^-]/{d++} END{printf "+%d -%d", a+0, d+0}')
+        echo "DIFF    $rel ($summary lines; nothing overwritten)"
+        DIFFS=$((DIFFS+1))
+      fi
+      return 0
+    fi
+    in_local="$local_f"; [ -f "$in_local" ] || in_local="$EMPTY"
+    in_base="$base_f"; [ -f "$in_base" ] || in_base="$EMPTY"
+    git merge-file -p "$in_local" "$in_base" "$CAND" > "$MERGED"
+    rc=$?
+    if [ "$rc" -ge 128 ]; then
+      echo "ERROR   $rel (git merge-file failed with status $rc; left unchanged)" >&2
+      BAD=1
+      return 0
+    fi
+    if [ "$rc" -ne 0 ]; then
+      echo "CONFLICT $rel (local edits overlap the new template; left unchanged)"
+      CONFLICTS=$((CONFLICTS+1)); BAD=1
+      return 0
+    fi
+    if [ "$exe" = exe ]; then mode=755; else mode=644; fi
+    if [ -f "$local_f" ] && cmp -s "$local_f" "$MERGED"; then
+      # The installed file already matches the new template (for example the template adopted a local edit).
+      # Advance the snapshot base anyway so the next upgrade does not misread it as a local customisation.
+      if [ -f "$base_f" ] && cmp -s "$base_f" "$CAND"; then return 0; fi
+      if [ "$DRY" = 1 ]; then
+        echo "WOULD REFRESH SNAPSHOT $rel (installed file already matches the new template)"
+        REFRESHED=$((REFRESHED+1))
+        return 0
+      fi
+      replace_atomic "$CAND" "$SNAP/$rel" "$mode" || exit 1
+      REFRESHED=$((REFRESHED+1))
+      echo "SNAPSHOT $rel (installed file already matches the new template; snapshot refreshed)"
+      return 0
+    fi
+    if [ ! -f "$local_f" ] && [ ! -s "$MERGED" ]; then return 0; fi
+    if [ "$DRY" = 1 ]; then
+      if [ -f "$local_f" ]; then echo "WOULD UPGRADE $rel (clean three-way merge)"; else echo "WOULD ADD     $rel (new template file)"; fi
+      CHANGED=$((CHANGED+1))
+      return 0
+    fi
+    if [ -f "$local_f" ]; then
+      had_local=1
+      if [ "$BKUP_READY" = 0 ]; then
+        base_bk="$BKUP"; n=1
+        while [ -e "$BKUP" ]; do BKUP="$base_bk-$n"; n=$((n+1)); done
+        BKUP_READY=1
+      fi
+      mkdir -p "$BKUP/$(dirname "$rel")" || exit 1
+      cp -p "$local_f" "$BKUP/$rel" || exit 1
+    fi
+    replace_atomic "$MERGED" "$TARGET/$rel" "$mode" || exit 1
+    replace_atomic "$CAND" "$SNAP/$rel" "$mode" || exit 1
+    CHANGED=$((CHANGED+1))
+    if [ "$had_local" = 1 ]; then
+      echo "UPGRADED $rel (backup: ${BKUP#"$TARGET"/}/$rel)"
+    else
+      echo "UPGRADED $rel (new file)"
+    fi
+  }
+
+  for f in "$HERE"/bin/*.sh; do upgrade_one "bin/$(basename "$f")" "bin/$(basename "$f")" exe; done
+  for f in "$HERE"/shim/*; do upgrade_one "shim/$(basename "$f")" "shim/$(basename "$f")" exe; done
+  for f in "$HERE"/prechecks/*.sh; do upgrade_one "prechecks/$(basename "$f")" "$(basename "$f")" exe; done
+  upgrade_one docs/PLAYBOOK.md PLAYBOOK.md
+  for f in "$HERE"/automations/*.txt; do upgrade_one "automations/$(basename "$f")" "prompts/$(basename "$f")"; done
+  upgrade_one automations/create-automations.sh prompts/create-automations.sh exe
+  for d in "$HERE"/ofs/scorers/*/; do n=$(basename "$d"); upgrade_one "ofs/scorers/$n/scorer.md" "scorers/$n/scorer.md"; done
+  for d in "$HERE"/bots/*/; do n=$(basename "$d"); upgrade_one "bots/$n/SOUL.md" "bots-rendered/$n/SOUL.md"; done
+
+  if [ "$MISSING_SNAP" = 1 ]; then
+    echo "No install snapshot at $SNAP: nothing was overwritten ($DIFFS differing file(s) reported)."
+    echo "Run setup/init.sh --force to reinstall from this template (back up your policy first)." >&2
+    exit 1
+  fi
+  if [ "$DRY" = 1 ]; then
+    echo "dry run: $CHANGED file(s) would change, $REFRESHED snapshot(s) would refresh, $CONFLICTS conflict(s); nothing written."
+    [ "$BAD" = 0 ] || exit 1
+    exit 0
+  fi
+  if [ "$CHANGED" -gt 0 ] || [ "$REFRESHED" -gt 0 ]; then
+    write_manifest || { echo "failed to rebuild $SNAP/manifest.json" >&2; exit 1; }
+  fi
+  for f in "$TARGET"/bin/*.sh "$TARGET"/precheck-*.sh "$TARGET"/prompts/create-automations.sh; do
+    bash -n "$f" 2>/dev/null || { echo "syntax error: $f" >&2; BAD=1; }
+  done
+  LEFT=$(grep -rhoE '<(Project Name|TEAM|repo|github-owner|path-to-checkout|linear-workspace|CHECKS_RE|project-slug)>' "$TARGET/bin" "$TARGET"/precheck-*.sh "$TARGET/PLAYBOOK.md" "$TARGET/prompts" "$TARGET/scorers" "$TARGET/bots-rendered" 2>/dev/null | sort -u | tr '\n' ' ')
+  [ -z "$LEFT" ] || { echo "unreplaced placeholders: $LEFT" >&2; BAD=1; }
+  echo "Upgrade summary: $CHANGED file(s) upgraded, $REFRESHED snapshot(s) refreshed, $CONFLICTS conflict(s). The policy was not changed."
+  [ "$BAD" = 0 ] || { echo "upgrade finished with problems, see above" >&2; exit 1; }
+  exit 0
+fi
 
 # ---- values ----
 ask() { # VAR "prompt" [default]
@@ -74,7 +316,6 @@ jq -en --arg name "$PROJECT_NAME" --arg re "$CHECKS_RE" '
 ' >/dev/null || { echo "invalid PROJECT_NAME or CHECKS_RE" >&2; exit 1; }
 
 # Pass data as JSON arguments, including regex backslashes and quoted names.
-POLICY="$TARGET/intake-policy.json"
 block=$(jq -nc --arg path "$CHECKOUT_PATH" --arg github "$GITHUB_REPO" --arg slug "$PROJECT_SLUG" \
   --arg team "$TEAM" --arg checksRe "$CHECKS_RE" \
   '{ $path, $github, $slug, $team, $checksRe, baseBranch:"main", requiredCheckCount:2 }') || exit 1
@@ -82,23 +323,6 @@ write_policy() {
   local file
   file=$(mktemp "$TARGET/.policy.XXXXXX") || return 1
   printf '%s\n' "$1" > "$file" && mv "$file" "$POLICY" || { rm -f "$file"; return 1; }
-}
-
-# ---- placeholder substitution (longest tokens first) ----
-esc() { printf '%s' "$1" | sed -e 's/[\\|&]/\\&/g'; }
-render() { # SRC DST
-  sed -e "s|~/Code/<repo-checkout>|$(esc "$CHECKOUT_PATH")|g" \
-      -e "s|<path-to-checkout>|$(esc "$CHECKOUT_PATH")|g" \
-      -e "s|<github-owner>/<repo>|$(esc "$GITHUB_REPO")|g" \
-      -e "s|<github-owner>|$(esc "$OWNER")|g" \
-      -e "s|<project-slug>|$(esc "$PROJECT_SLUG")|g" \
-      -e "s|<repo>|$(esc "$REPO")|g" \
-      -e "s|<Project Name>|$(esc "$PROJECT_NAME")|g" \
-      -e "s|<TEAM>|$(esc "$TEAM")|g" \
-      -e "s|<linear-workspace-slug>|$(esc "$LINEAR_WORKSPACE")|g" \
-      -e "s|<linear-workspace>|$(esc "$LINEAR_WORKSPACE")|g" \
-      -e "s|<factory-lead-bot-id>|$(esc "$FACTORY_LEAD_BOT_ID")|g" \
-      "$1" > "$2"
 }
 
 # ---- plan ----
@@ -126,11 +350,11 @@ if [ "$ADD" = 1 ]; then
 fi
 if [ $DRY = 1 ]; then   # a dry run changes nothing at all, also when an install already exists
   if [ -f "$TARGET/intake-policy.json" ] && [ $FORCE = 1 ]; then
-    echo "dry run: an install exists. --force would move its files into $TARGET/backups/init-<timestamp>/ and install bin/ shim/ prechecks, PLAYBOOK.md, intake-policy.json (enabled false), prompts/, scorers/ and bots-rendered/. Nothing written."
+    echo "dry run: an install exists. --force would move its files into $TARGET/backups/init-<timestamp>/ and install bin/ shim/ prechecks, PLAYBOOK.md, intake-policy.json (enabled false), prompts/, scorers/ and bots-rendered/. A real install writes snapshot/ with rendered copies and snapshot/manifest.json. Nothing written."
   elif [ -f "$TARGET/intake-policy.json" ]; then
-    echo "dry run: an install already exists, so a real run would refuse without --force. Nothing written."
+    echo "dry run: an install already exists, so a real run would refuse without --force. A real install writes snapshot/ with rendered copies and snapshot/manifest.json. Nothing written."
   else
-    echo "dry run: would install bin/ shim/ prechecks, PLAYBOOK.md, intake-policy.json (enabled false), prompts/, scorers/ and bots-rendered/ into $TARGET. Nothing written."
+    echo "dry run: would install bin/ shim/ prechecks, PLAYBOOK.md, intake-policy.json (enabled false), prompts/, scorers/ and bots-rendered/ into $TARGET. A real install writes snapshot/ with rendered copies and snapshot/manifest.json. Nothing written."
   fi
   exit 0
 fi
@@ -142,6 +366,11 @@ fi
 STAMP=$(date -u +%Y%m%dT%H%M%SZ); BK="$TARGET/backups/init-$STAMP"
 mkdir -p "$TARGET"/{bin,shim,state/claims,state/locks,logs,tmp,prompts,scorers,bots-rendered,backups}
 keep() { [ -e "$1" ] && { mkdir -p "$BK/$(dirname "${1#$TARGET/}")"; mv "$1" "$BK/${1#$TARGET/}"; }; return 0; }
+keep "$SNAP"
+snap() { # REL_PATH - mirror the just-installed file into the snapshot
+  mkdir -p "$SNAP/$(dirname "$1")"
+  cp "$TARGET/$1" "$SNAP/$1" || exit 1
+}
 inst() { # SRC DST_RELATIVE_TO_TARGET [exe]
   keep "$TARGET/$2"; mkdir -p "$(dirname "$TARGET/$2")"
   if [ "${3:-}" = exe ]; then
@@ -149,6 +378,7 @@ inst() { # SRC DST_RELATIVE_TO_TARGET [exe]
   else
     render "$HERE/$1" "$TARGET/$2" || exit 1
   fi
+  snap "$2"
 }
 for f in "$HERE"/bin/*.sh; do inst "bin/$(basename "$f")" "bin/$(basename "$f")" exe; done
 for f in "$HERE"/shim/*; do inst "shim/$(basename "$f")" "shim/$(basename "$f")" exe; done
@@ -163,6 +393,8 @@ for f in "$HERE"/automations/*.txt; do inst "automations/$(basename "$f")" "prom
 inst automations/create-automations.sh prompts/create-automations.sh exe
 for d in "$HERE"/ofs/scorers/*/; do n=$(basename "$d"); inst "ofs/scorers/$n/scorer.md" "scorers/$n/scorer.md"; done
 for d in "$HERE"/bots/*/; do n=$(basename "$d"); inst "bots/$n/SOUL.md" "bots-rendered/$n/SOUL.md"; done
+
+write_manifest || exit 1
 
 # ---- checks on what was installed ----
 BAD=0
