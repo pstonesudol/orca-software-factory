@@ -8,10 +8,14 @@ mkdir -p "$T/home" "$T/stub" "$T/checkout"
 printf '#!/bin/bash\n[ "$1 $2" = "auth status" ] && exit 0\ncase "$STUB_GH" in\n  fail) echo "HTTP 504 stub failure" >&2; exit 1;;\n  two) echo 2; exit 0;;\n  zero) echo 0; exit 0;;\nesac\necho stub\n' > "$T/stub/gh"
 printf '#!/bin/bash\necho stub\n' > "$T/stub/orca"; chmod +x "$T/stub/gh" "$T/stub/orca"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
+if command -v shasum >/dev/null 2>&1; then SHA="shasum -a 256"
+elif command -v sha256sum >/dev/null 2>&1; then SHA="sha256sum"
+else echo "missing required command: shasum or sha256sum" >&2; exit 2
+fi
 SFT="$HOME/.orca/software-factory"; pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
 base() { env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/checkout" CHECKS_RE='^(build|test)' "$@"; }
-snap() { (cd "$HOME" 2>/dev/null && find . -print0 | sort -z | xargs -0 stat -f '%N %z %m' 2>/dev/null | shasum | cut -c1-16); }
+snap() { (cd "$HOME" 2>/dev/null && find . -print0 | sort -z | xargs -0 stat -f '%N %z %m' 2>/dev/null | $SHA | cut -c1-16); }
 
 echo "--- install basics"
 base "$D/setup/init.sh" --dry-run </dev/null >"$T/o1" 2>&1; rc=$?
@@ -30,7 +34,7 @@ echo "--- snapshot"
 ok "snapshot manifest exists and is valid JSON" "[ -f '$SFT/snapshot/manifest.json' ] && jq -e . '$SFT/snapshot/manifest.json' >/dev/null"
 ok "snapshot templateCommit is a 40-char lowercase hex sha" "jq -e '.templateCommit|test(\"^[0-9a-f]{40}\$\")' '$SFT/snapshot/manifest.json' >/dev/null"
 ok "snapshot manifest lists expected files and excludes policy" "jq -e '.files|has(\"bin/merge.sh\") and has(\"PLAYBOOK.md\") and has(\"precheck-health.sh\") and has(\"bots-rendered/architect/SOUL.md\") and has(\"prompts/create-automations.sh\") and (has(\"intake-policy.json\")|not)' '$SFT/snapshot/manifest.json' >/dev/null"
-ok "snapshot manifest checksums match installed files" "for p in \$(jq -r '.files|keys[]' '$SFT/snapshot/manifest.json'); do [ \"\$(shasum -a 256 '$SFT/'\$p | cut -d' ' -f1)\" = \"\$(jq -r --arg p \"\$p\" '.files[\$p]' '$SFT/snapshot/manifest.json')\" ] || exit 1; done"
+ok "snapshot manifest checksums match installed files" "for p in \$(jq -r '.files|keys[]' '$SFT/snapshot/manifest.json'); do [ \"\$($SHA '$SFT/'\$p | cut -d' ' -f1)\" = \"\$(jq -r --arg p \"\$p\" '.files[\$p]' '$SFT/snapshot/manifest.json')\" ] || exit 1; done"
 ok "snapshot copy is byte-identical to the installed file" "cmp '$SFT/snapshot/bin/merge.sh' '$SFT/bin/merge.sh'"
 installed_keys=$(cd "$SFT" && { find bin -type f -name '*.sh'; find shim -type f; find . -maxdepth 1 -type f -name 'precheck-*.sh' | sed 's|^\./||'; echo PLAYBOOK.md; find prompts -type f; find scorers -type f -name '*.md'; find bots-rendered -type f -name '*.md'; } | sort -u)
 manifest_keys=$(jq -r '.files|keys[]' "$SFT/snapshot/manifest.json" | sort -u)

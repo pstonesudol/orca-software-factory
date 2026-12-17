@@ -33,7 +33,11 @@ done
 
 # ---- required tools (presence only; nothing is signed in or configured here) ----
 MISSING=0
-for c in jq git gh orca sed shasum; do command -v "$c" >/dev/null 2>&1 || { echo "missing required command: $c" >&2; MISSING=1; }; done
+for c in jq git gh orca sed; do command -v "$c" >/dev/null 2>&1 || { echo "missing required command: $c" >&2; MISSING=1; }; done
+if command -v shasum >/dev/null 2>&1; then SHA="shasum -a 256"
+elif command -v sha256sum >/dev/null 2>&1; then SHA="sha256sum"
+else echo "missing required command: shasum or sha256sum" >&2; MISSING=1
+fi
 [ $MISSING = 0 ] || exit 1
 # Forge layer (bin/forge.sh): only this call, forge-github.sh, the gh shim and nodash.sh run gh.
 . "$HERE/bin/forge.sh"
@@ -173,9 +177,15 @@ for d in "$HERE"/bots/*/; do n=$(basename "$d"); inst "bots/$n/SOUL.md" "bots-re
 
 TC=$(git -C "$HERE" rev-parse HEAD 2>/dev/null || echo unknown)
 MF=$(mktemp "${TMPDIR:-/tmp}/sf-manifest.XXXXXX") || exit 1
-( cd "$SNAP" && find . -type f ! -name manifest.json -print0 \
+( set -o pipefail
+  cd "$SNAP" || exit 1
+  find . -type f ! -name manifest.json -print0 \
     | sort -z | while IFS= read -r -d '' f; do
-        printf '%s\t%s\n' "$(shasum -a 256 "$f" | cut -d' ' -f1)" "${f#./}"
+        h=$($SHA "$f") || exit 1
+        h=${h%% *}
+        case "$h" in ""|*[!0-9a-f]*) echo "invalid checksum for $f" >&2; exit 1;; esac
+        [ ${#h} -eq 64 ] || { echo "invalid checksum for $f" >&2; exit 1; }
+        printf '%s\t%s\n' "$h" "${f#./}"
       done ) > "$MF" || { rm -f "$MF"; exit 1; }
 jq -Rn --arg c "$TC" '
   [inputs | select(length>0) | split("\t") | {key:.[1], value:.[0]}]
