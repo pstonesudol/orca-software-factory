@@ -1,0 +1,138 @@
+#!/bin/bash
+# tests/upgrade-suite.sh [REPO_DIR]
+# Stub test suite for setup/init.sh upgrade. Uses a fake HOME, a temporary copy of the
+# template as a git repo, and stub gh and orca in a temp folder that is deleted at the end.
+# It never touches your real ~/.orca, your real gh or orca, or the network. Exit 0 only if every test passes.
+D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-upgrade-suite.XXXXXX") || exit 2
+trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/home" "$T/stub" "$T/checkout" "$T/template/docs" "$T/template/policy" "$T/template/ofs"
+printf '#!/bin/bash\n[ "$1 $2" = "auth status" ] && exit 0\necho stub\n' > "$T/stub/gh"
+printf '#!/bin/bash\necho stub\n' > "$T/stub/orca"; chmod +x "$T/stub/gh" "$T/stub/orca"
+export PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
+if command -v shasum >/dev/null 2>&1; then SHA="shasum -a 256"
+elif command -v sha256sum >/dev/null 2>&1; then SHA="sha256sum"
+else echo "missing required command: shasum or sha256sum" >&2; exit 2
+fi
+for p in setup bin shim prechecks automations bots; do cp -R "$D/$p" "$T/template/$p" || exit 2; done
+cp -R "$D/ofs/scorers" "$T/template/ofs/scorers" || exit 2
+cp "$D/docs/PLAYBOOK.md" "$T/template/docs/PLAYBOOK.md" || exit 2
+cp -R "$D/policy/." "$T/template/policy/" || exit 2
+git -C "$T/template" init -q -b main || exit 2
+git -C "$T/template" add -A || exit 2
+git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm initial || exit 2
+
+pass=0; fail=0
+ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+fresh() { export HOME="$T/$1"; rm -rf "$HOME"; mkdir -p "$HOME"; SFT="$HOME/.orca/software-factory"; }
+base() { env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/checkout" CHECKS_RE='^(build|test)' "$@"; }
+install() { base "$T/template/setup/init.sh" </dev/null >"$T/install.log" 2>&1 || { cat "$T/install.log" >&2; return 1; }; }
+upgrade() { "$T/template/setup/init.sh" upgrade "$@" </dev/null; }
+snap() { (cd "$HOME" 2>/dev/null && find . -print0 | sort -z | xargs -0 stat -f '%N %z %m' 2>/dev/null | $SHA | cut -c1-16); }
+commit() { git -C "$T/template" add -A && git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm "$1"; }
+append_line() { printf '%s\n' "$2" >> "$T/template/$1"; commit "$3"; }
+insert_line2() { awk -v line="$2" 'NR==2{print line}1' "$T/template/$1" > "$T/edit.tmp" && mv "$T/edit.tmp" "$T/template/$1"; commit "$3"; }
+replace_line() { awk -v n="$2" -v line="$3" 'NR==n{print line; next}1' "$T/template/$1" > "$T/edit.tmp" && mv "$T/edit.tmp" "$T/template/$1"; commit "$4"; }
+
+echo "--- clean upgrade"
+fresh h1
+install
+cp "$SFT/intake-policy.json" "$T/pol1.before"
+old_commit=$(jq -r .templateCommit "$SFT/snapshot/manifest.json")
+append_line bin/merge.sh '# TEMPLATE CLEAN UPGRADE' "template clean change"
+new_commit=$(git -C "$T/template" rev-parse HEAD)
+upgrade >"$T/u1" 2>&1; rc=$?
+ok "clean upgrade exits 0" "[ $rc = 0 ]"
+ok "clean upgrade updates installed file and snapshot copy" "grep -q 'TEMPLATE CLEAN UPGRADE' '$SFT/bin/merge.sh' && grep -q 'TEMPLATE CLEAN UPGRADE' '$SFT/snapshot/bin/merge.sh'"
+ok "clean upgrade backs up the previous file first" "ls '$SFT'/backups/upgrade-*/bin/merge.sh >/dev/null 2>&1 && ! grep -q 'TEMPLATE CLEAN UPGRADE' '$SFT'/backups/upgrade-*/bin/merge.sh"
+ok "manifest has the new templateCommit and the new checksum" "[ \"\$(jq -r .templateCommit '$SFT/snapshot/manifest.json')\" = '$new_commit' ] && [ \"\$(jq -r .templateCommit '$SFT/snapshot/manifest.json')\" != '$old_commit' ] && [ \"\$(jq -r '.files[\"bin/merge.sh\"]' '$SFT/snapshot/manifest.json')\" = \"\$($SHA '$SFT/bin/merge.sh' | cut -d' ' -f1)\" ]"
+ok "clean upgrade preserves the executable bit" "[ -x '$SFT/bin/merge.sh' ] && [ -x '$SFT/snapshot/bin/merge.sh' ]"
+ok "clean upgrade leaves policy bytes unchanged" "cmp '$T/pol1.before' '$SFT/intake-policy.json'"
+
+echo "--- kept local edit"
+fresh h2
+install
+cp "$SFT/intake-policy.json" "$T/pol2.before"
+printf '%s\n' '# LOCAL EDIT KEPT' >> "$SFT/bin/merge.sh"
+insert_line2 bin/merge.sh '# TEMPLATE EDIT NEAR TOP' "template nearby change"
+upgrade >"$T/u2" 2>&1; rc=$?
+ok "clean three-way merge exits 0" "[ $rc = 0 ]"
+ok "local edit survived the three-way merge" "grep -q 'LOCAL EDIT KEPT' '$SFT/bin/merge.sh'"
+ok "template change was also applied" "grep -q 'TEMPLATE EDIT NEAR TOP' '$SFT/bin/merge.sh'"
+ok "backup holds the pre-upgrade file with the local edit" "ls '$SFT'/backups/upgrade-*/bin/merge.sh >/dev/null 2>&1 && grep -q 'LOCAL EDIT KEPT' '$SFT'/backups/upgrade-*/bin/merge.sh && ! grep -q 'TEMPLATE EDIT NEAR TOP' '$SFT'/backups/upgrade-*/bin/merge.sh"
+ok "snapshot copy is the merged result" "cmp '$SFT/bin/merge.sh' '$SFT/snapshot/bin/merge.sh'"
+ok "kept local edit policy untouched" "cmp '$T/pol2.before' '$SFT/intake-policy.json'"
+
+echo "--- conflict"
+fresh h3
+install
+cp "$SFT/intake-policy.json" "$T/pol3.before"
+cp "$SFT/snapshot/bin/merge.sh" "$T/snapmerge3.before"
+awk 'NR==2{print "# LOCAL CONFLICT LINE"; next}1' "$SFT/bin/merge.sh" > "$T/merge3.local" && cp "$T/merge3.local" "$SFT/bin/merge.sh"
+replace_line bin/merge.sh 2 '# TEMPLATE CONFLICT LINE' "template conflict change"
+append_line prechecks/precheck-health.sh '# TEMPLATE OTHER CHANGE' "template other change"
+upgrade >"$T/u3" 2>&1; rc=$?
+ok "conflict upgrade reports nonzero" "[ $rc = 1 ]"
+ok "conflict file is left unchanged" "cmp '$T/merge3.local' '$SFT/bin/merge.sh'"
+ok "conflict is reported with path and marker" "grep -q 'CONFLICT bin/merge.sh' '$T/u3'"
+ok "conflict file was not backed up as replaced" "! ls '$SFT'/backups/upgrade-*/bin/merge.sh >/dev/null 2>&1"
+ok "conflict snapshot base stays old" "cmp '$T/snapmerge3.before' '$SFT/snapshot/bin/merge.sh'"
+ok "other clean file still upgrades and is backed up" "grep -q 'TEMPLATE OTHER CHANGE' '$SFT/precheck-health.sh' && ls '$SFT'/backups/upgrade-*/precheck-health.sh >/dev/null 2>&1"
+ok "manifest updates only the upgraded snapshot file" "grep -q 'TEMPLATE OTHER CHANGE' '$SFT/snapshot/precheck-health.sh' && [ \"\$(jq -r '.files[\"precheck-health.sh\"]' '$SFT/snapshot/manifest.json')\" = \"\$($SHA '$SFT/snapshot/precheck-health.sh' | cut -d' ' -f1)\" ] && [ \"\$(jq -r '.files[\"bin/merge.sh\"]' '$SFT/snapshot/manifest.json')\" = \"\$($SHA '$T/snapmerge3.before' | cut -d' ' -f1)\" ]"
+ok "conflict policy untouched" "cmp '$T/pol3.before' '$SFT/intake-policy.json'"
+
+echo "--- missing snapshot"
+fresh h4
+install
+cp "$SFT/intake-policy.json" "$T/pol4.before"
+cp "$SFT/bin/merge.sh" "$T/merge4.before"
+append_line bin/merge.sh '# TEMPLATE MISSING SNAP CHANGE' "template missing snapshot change"
+rm -rf "$SFT/snapshot"
+S0=$(snap)
+upgrade >"$T/u4" 2>&1; rc=$?
+ok "missing snapshot exits nonzero" "[ $rc = 1 ]"
+ok "missing snapshot reports the differing file" "grep -q 'DIFF    bin/merge.sh' '$T/u4'"
+ok "missing snapshot tells the user to run --force" "grep -q 'setup/init.sh --force' '$T/u4'"
+ok "missing snapshot overwrote nothing" "cmp '$T/merge4.before' '$SFT/bin/merge.sh' && [ ! -e '$SFT/snapshot' ]"
+ok "missing snapshot wrote no file in home" "[ \"\$(snap)\" = '$S0' ]"
+ok "missing snapshot policy untouched" "cmp '$T/pol4.before' '$SFT/intake-policy.json'"
+
+echo "--- active claim"
+fresh h5
+install
+cp "$SFT/intake-policy.json" "$T/pol5.before"
+mkdir -p "$SFT/state/claims/test-app/ENG-1"
+printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","owner":"factory-lead","startedAt":"2026-01-01T00:00:00Z","attempts":0,"stage":"claimed","stageStartedAt":"2026-01-01T00:00:00Z"}' > "$SFT/state/claims/test-app/ENG-1/state.json"
+append_line bin/merge.sh '# TEMPLATE CLAIM CHANGE' "template claim change"
+S0=$(snap)
+upgrade >"$T/u5" 2>&1; rc=$?
+ok "active claim refuses upgrade" "[ $rc = 1 ] && grep -q 'active claim' '$T/u5' && grep -q 'ENG-1' '$T/u5'"
+ok "active claim changed no file or snapshot" "[ \"\$(snap)\" = '$S0' ]"
+ok "active claim policy untouched" "cmp '$T/pol5.before' '$SFT/intake-policy.json'"
+
+echo "--- factory lead bot id preserved"
+fresh h7
+install
+cp "$SFT/intake-policy.json" "$T/pol7.before"
+sed 's/<factory-lead-bot-id>/bot-manual-123/' "$SFT/bots-rendered/architect/SOUL.md" > "$T/soul7.edit" && cp "$T/soul7.edit" "$SFT/bots-rendered/architect/SOUL.md"
+insert_line2 bots/architect/SOUL.md '<!-- TEMPLATE BOT CHANGE -->' "template bot change"
+upgrade >"$T/u7" 2>&1; rc=$?
+ok "bot id upgrade exits 0" "[ $rc = 0 ]"
+ok "manual bot id survives the upgrade" "grep -q 'bot:bot-manual-123' '$SFT/bots-rendered/architect/SOUL.md' && ! grep -q '<factory-lead-bot-id>' '$SFT/bots-rendered/architect/SOUL.md'"
+ok "template bot change also applied" "grep -q 'TEMPLATE BOT CHANGE' '$SFT/bots-rendered/architect/SOUL.md'"
+ok "bot id policy untouched" "cmp '$T/pol7.before' '$SFT/intake-policy.json'"
+
+echo "--- dry-run"
+fresh h6
+install
+cp "$SFT/intake-policy.json" "$T/pol6.before"
+cp "$SFT/bin/merge.sh" "$T/merge6.before"
+cp "$SFT/snapshot/manifest.json" "$T/manifest6.before"
+append_line bin/merge.sh '# TEMPLATE DRY RUN CHANGE' "template dry run change"
+S0=$(snap)
+upgrade --dry-run >"$T/u6" 2>&1; rc=$?
+ok "dry run exits 0 and lists the changed file" "[ $rc = 0 ] && grep -q 'WOULD UPGRADE bin/merge.sh' '$T/u6' && grep -q 'nothing written' '$T/u6'"
+ok "dry run changes no file in home" "[ \"\$(snap)\" = '$S0' ] && cmp '$T/merge6.before' '$SFT/bin/merge.sh' && cmp '$T/manifest6.before' '$SFT/snapshot/manifest.json'"
+ok "dry run makes no backup" "[ -z \"\$(ls '$SFT/backups' 2>/dev/null)\" ]"
+ok "dry run policy untouched" "cmp '$T/pol6.before' '$SFT/intake-policy.json'"
+
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
