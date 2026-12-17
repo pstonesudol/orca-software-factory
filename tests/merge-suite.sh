@@ -194,8 +194,9 @@ gh_base_insert_repeat_before() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+
 case "$*" in
   "pr merge"*) echo MERGE-CALLED >> "$STUB_LOG.merge"; exit 0;;
   "pr update-branch"*) echo "Updated branch"; if [ -n "$STUB_UPDATE_HEAD" ]; then echo "$STUB_UPDATE_HEAD" > "$STUB_HEAD_FILE"; fi; exit 0;;
+  "pr list "*) if [ -e "$STUB_LOG.merge" ]; then echo '[{"number":5,"state":"merged","title":"Test (#5)"}]'; else echo '[{"number":5,"state":"open","title":"Test (#5)"}]'; fi; exit 0;;
   *"--json labels "*) [ "$STUB_APPROVED" = 1 ] && echo '{"labels":["merge-approved"]}' || echo '{"labels":[]}'; exit 0;;
-  *"--json state "*) echo '{"state":"open"}'; exit 0;;
+  *"--json state "*) if [ -e "$STUB_LOG.merge" ]; then echo '{"state":"merged"}'; else echo '{"state":"open"}'; fi; exit 0;;
   *"--json state,mergeCommit"*) echo '{"state":"merged","mergeCommitSha":"deadbeef"}'; exit 0;;
   *"--json number,title,"*) echo '{"headBranch":"factory/ENG-1","headSha":"abc123","files":[]}'; exit 0;;
   *"--json statusCheckRollup"*)
@@ -533,6 +534,17 @@ ok "(k) older completed run plus pending replacement: not settled, exit 7, not p
 set_rw_claim "$RW_CLAIM"
 rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"pass"},{"name":"Claude review","state":"pass"},{"name":"Claude review","state":"pass"}]' STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" run)
 ok "(k) only completed runs for the check: settles and parks, exit 5" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\"' '$CH' >/dev/null"
+
+# (l) owner approval arrives during a live review wait (the watchdog rerun path). The approved merge succeeds, retires the
+# wait ownership fields, and normal recovery finishes the claim instead of leaving it in stage merging with stale wait fields.
+set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" run)
+ok "(l) review wait starts with stale wait fields recorded" "[ $rc = 7 ] && jq -e '.reviewWaitUntil != null and .reviewWaitHead==\"abc123\" and .stage==\"ci-wait\"' '$CH' >/dev/null"
+rc=$(STUB_APPROVED=1 run)
+ok "(l) owner approves during the wait: the rerun merges through the approved path, exit 0" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ]"
+ok "(l) a successful merge clears reviewWaitHead and reviewWaitUntil" "jq -e '(.reviewWaitUntil==null) and (.reviewWaitHead==null)' '$CH' >/dev/null"
+"$SF/bin/recover.sh" > "$T/recover-l.out" 2>&1; rrc=$?
+ok "(l) next recovery sweep finishes the merged claim instead of leaving it in merging" "[ $rrc = 0 ] && grep -q 'ENG-1 done' '$T/recover-l.out' && jq -e '.stage==\"done\" and (.reviewWaitUntil==null) and (.reviewWaitHead==null)' '$CH' >/dev/null"
 
 
 set_rw_policy 'del(.merge.reviewWait) | .merge.allowBotMerge=true | .merge.mode="onApproval"'

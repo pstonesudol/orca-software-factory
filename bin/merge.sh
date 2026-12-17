@@ -18,9 +18,9 @@ K=$1; PR=$2; SUBJ=$3; R=$REPO_GH; B="$SF/bin"
 HAVE_Q=0
 cleanup() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$TMP/reviewwait-$$.out" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; "$B/lock.sh" release "pr-$PR"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue; }
 trap cleanup EXIT
-# Leaving the review wait through any non-wait failure (needs human, conflict, API error) restores normal claim recovery
-# and stale-claim handling: clear the wait ownership fields so recover.sh/watchdog.sh no longer treat this claim as
-# waiting for automated reviews.
+# Leaving the review wait through any terminal outcome (needs human, conflict, API error, or a successful merge started by
+# a background review-wait relaunch) restores normal claim recovery and stale-claim handling: clear the wait ownership
+# fields so recover.sh/watchdog.sh no longer treat this claim as waiting for automated reviews.
 clear_review_wait() {
   local f
   f="$(claim_dir "$K")/state.json"
@@ -482,7 +482,7 @@ if [ "$MODE" = "onApproval" ]; then
     fi
   fi
 fi
-if [ "$DRY_MERGE" = 1 ]; then echo "DRY_MERGE: would squash merge PR $PR now (mode $MODE, approval ${APPROVED_HOW:-n/a})"; log "$K" merge "DRY_MERGE reached final step for PR $PR"; exit 0; fi
+if [ "$DRY_MERGE" = 1 ]; then clear_review_wait; echo "DRY_MERGE: would squash merge PR $PR now (mode $MODE, approval ${APPROVED_HOW:-n/a})"; log "$K" merge "DRY_MERGE reached final step for PR $PR"; exit 0; fi
 if [ "$FORGE" = gitlab ]; then
   # Pin the merge to VERIFIED_HEAD: review, conflicts and (just above) a fresh CI check have all been confirmed on
   # exactly this head. A fresh read here, right before merging, would reopen exactly the gap --sha is meant to close,
@@ -494,4 +494,4 @@ else
 fi
 for _ in 1 2 3 4 5 6; do out=$(cr_view "$R" "$PR" state,mergeCommitSha 2>/dev/null | jq -r '.state+" "+(.mergeCommitSha//"")'); case "$out" in merged*) break;; esac; sleep 5; done
 echo "$out"
-case "$out" in merged*) log "$K" merge "PR $PR squash merged ${out#merged } (mode $MODE ${APPROVED_HOW:+approval: $APPROVED_HOW})"; exit 0;; *) fail "merge did not complete: $out";; esac
+case "$out" in merged*) clear_review_wait; log "$K" merge "PR $PR squash merged ${out#merged } (mode $MODE ${APPROVED_HOW:+approval: $APPROVED_HOW})"; exit 0;; *) fail "merge did not complete: $out";; esac
