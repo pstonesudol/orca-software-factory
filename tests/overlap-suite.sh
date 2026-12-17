@@ -35,6 +35,9 @@ case "$1 $2" in
     if [ "$3" = add ] && [ "$5" = --body ]; then
       jq --arg b "$6" '. + [{body:$b}]' "$T/comments.json" > "$T/comments.tmp" && mv "$T/comments.tmp" "$T/comments.json"
       printf '%s\n' "$6" >> "$T/comment_bodies"
+      if [ "${STUB_COMMENT_LOSE_ONCE:-0}" = 1 ] && [ ! -f "$T/comment_lost" ]; then
+        : > "$T/comment_lost"; exit 1
+      fi
       exit 0
     fi
     exit 99;;
@@ -54,7 +57,7 @@ new_claim() {
   rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app/DEV-254"
   printf '%s\n' '{"issue":"DEV-254","repo":"acme/test-app","stage":"spec","startedAt":"2026-01-01T00:00:00Z","stageStartedAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}' > "$(state_file)"
 }
-reset_comments() { printf '[]\n' > "$T/comments.json"; : > "$T/comment_bodies"; }
+reset_comments() { printf '[]\n' > "$T/comments.json"; : > "$T/comment_bodies"; rm -f "$T/comment_lost"; }
 write_plan() {
   mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"
   printf '# Plan\n\n## Files to change\n\n```text\n%s\n```\n' "$1" > "$HOME/orca/workspaces/test-app/dev-254-test/FACTORY_PLAN.md"
@@ -111,5 +114,73 @@ ok "a second run against the same blocking PR does not re-post the comment" "[ $
 : > "$STUB_LOG"; rc=0
 env GH_TRY_FAST=1 STUB_PRS="$PR20" "$SF/bin/overlap.sh" DEV-254 > "$T/out3" 2> "$T/err3" || rc=$?
 ok "a different blocking PR updates the hold and posts a comment naming the new PR" "[ $rc = 1 ] && jq -e '.onHold==true and .overlapPr==20' '$(state_file)' >/dev/null && [ \$(jq 'length' '$T/comments.json') = 2 ] && grep -q 'PR 20' '$T/comment_bodies'"
+ok "the gate releases its project lock after the run" "[ ! -d '$SF/state/locks/overlap-test-app' ]"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'
+run STUB_PRS="$PR19"
+ok "another run can take the gate lock after the first finishes" "[ $rc = 1 ]"
+"$SF/bin/lock.sh" acquire overlap-test-app test-owner
+run STUB_PRS="$PR19"
+"$SF/bin/lock.sh" release overlap-test-app test-owner
+ok "a held gate lock fails closed with exit 2 after the short wait" "[ $rc = 2 ] && grep -q 'overlap gate lock' '$T/err'"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'
+P100=$(jq -nc '[range(1;101) | {number:., state:"open", headBranch:("outside/pr-"+(tostring)), files:[{path:"other.txt"}]}]')
+run STUB_PRS="$P100"
+ok "an open PR list at the 100-item limit exits 2 instead of passing" "[ $rc = 2 ] && jq -e '(.onHold // false) != true and (.overlapPr // null) == null' '$(state_file)' >/dev/null && [ \$(jq 'length' '$T/comments.json') = 0 ] && grep -q 'overlap:' '$T/err'"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'
+P100F=$(jq -nc '[{number:19,state:"open",headBranch:"outside/capped",files:[range(0;100) | {path:("f"+(tostring)+".txt")}]}]')
+run STUB_PRS="$P100F"
+ok "a PR file list at the 100-file cap exits 2 instead of passing" "[ $rc = 2 ] && jq -e '(.onHold // false) != true and (.overlapPr // null) == null' '$(state_file)' >/dev/null && [ \$(jq 'length' '$T/comments.json') = 0 ] && grep -q 'overlap:' '$T/err'"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'
+run STUB_PRS="$PR19" STUB_COMMENT_LOSE_ONCE=1
+ok "a lost comment response is retried without posting a duplicate" "[ $rc = 1 ] && [ \$(jq 'length' '$T/comments.json') = 1 ] && [ \$(grep -c 'comment add' '$STUB_LOG') = 1 ]"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'
+mkdir -p "$HOME/orca/workspaces/test-app/dev-255-other" "$SF/state/claims/test-app/DEV-255"
+printf '# Plan\n\n## Files to change\n\n```text\nbin/merge.sh\n```\n' > "$HOME/orca/workspaces/test-app/dev-255-other/FACTORY_PLAN.md"
+printf '%s\n' '{"issue":"DEV-255","repo":"acme/test-app","stage":"dev","startedAt":"2026-01-01T00:00:00Z","stageStartedAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}' > "$SF/state/claims/test-app/DEV-255/state.json"
+run STUB_PRS='[]'
+ok "another active claim's overlapping plan holds the ticket and names the ticket" "[ $rc = 1 ] && jq -e '.onHold==true and .overlapIssue==\"DEV-255\" and .overlapFiles==\"bin/merge.sh\"' '$(state_file)' >/dev/null && [ \$(jq 'length' '$T/comments.json') = 1 ] && grep -q 'DEV-255' '$T/comment_bodies'"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'
+"$SF/bin/claimctl.sh" set-field DEV-254 onHold true
+"$SF/bin/claimctl.sh" set-field DEV-254 overlapIssue DEV-255
+"$SF/bin/claimctl.sh" set-field DEV-254 overlapFiles bin/merge.sh
+run STUB_PRS='[]'
+ok "a hold against another active claim clears when no blocking claim remains" "[ $rc = 0 ] && jq -e '.onHold==false and (.overlapPr // null) == null and (.overlapIssue // null) == null and (.overlapFiles // null) == null' '$(state_file)' >/dev/null"
+
+cat > "$T/stub/glab" <<'EOS'
+#!/bin/bash
+echo "glab $*" >> "$STUB_LOG"
+ep=$2
+case "$ep" in
+  "projects/acme%2Ftest-app/merge_requests?per_page=100&state=opened")
+    if [ "${STUB_GL_LIST_FAIL:-0}" = 1 ]; then echo "glab: simulated list failure" >&2; exit 1; fi
+    printf '%s\n' "${STUB_GL_MRS:-[]}"; exit 0;;
+  projects/acme%2Ftest-app/merge_requests/*/diffs?per_page=100)
+    if [ "${STUB_GL_DIFFS_FAIL:-0}" = 1 ]; then echo "glab: simulated diffs failure" >&2; exit 1; fi
+    DIFFS="${STUB_GL_DIFFS:-}"
+    if [ -z "$DIFFS" ]; then DIFFS='[{"new_path":"bin/merge.sh","old_path":"bin/merge.sh","diff":"@@ -1 +1 @@\n-a\n+b\n","new_file":false,"deleted_file":false,"collapsed":false,"too_large":false}]'; fi
+    printf '%s\n' "$DIFFS" | jq -c '.[]'; exit 0;;
+  projects/acme%2Ftest-app/merge_requests/*)
+    mr=${ep#projects/acme%2Ftest-app/merge_requests/}
+    printf '{"iid":%s,"state":"opened","title":"t","description":"b","source_branch":"outside/gl","target_branch":"main","web_url":"https://gitlab.example.com/acme/test-app/-/merge_requests/%s","labels":[],"sha":"abc","head_pipeline":null,"diff_refs":{}}\n' "$mr" "$mr"; exit 0;;
+esac
+echo "unexpected glab $*" >&2; exit 99
+EOS
+chmod +x "$T/stub/glab"
+jq '.repositories["Test App"] |= (. + {forge:"gitlab", host:"gitlab.example.com", project:"acme/test-app"} | del(.github))' "$P" > "$T/p" && mv "$T/p" "$P"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'
+MR1='[{"iid":1,"state":"opened","source_branch":"outside/gl","title":"t"}]'
+run STUB_GL_MRS="$MR1"
+ok "GitLab merge request files are fetched through cr_view and an overlap holds" "[ $rc = 1 ] && jq -e '.onHold==true and .overlapPr==1 and .overlapFiles==\"bin/merge.sh\"' '$(state_file)' >/dev/null && grep -q 'merge_requests/1/diffs' '$STUB_LOG' && grep -q 'PR 1' '$T/comment_bodies'"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'
+run STUB_GL_MRS="$MR1" STUB_GL_DIFFS_FAIL=1
+ok "an unavailable GitLab merge request file list exits 2 instead of passing" "[ $rc = 2 ] && jq -e '(.onHold // false) != true and (.overlapPr // null) == null' '$(state_file)' >/dev/null && [ \$(jq 'length' '$T/comments.json') = 0 ] && grep -q 'overlap:' '$T/err'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

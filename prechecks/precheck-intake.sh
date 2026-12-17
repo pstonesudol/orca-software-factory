@@ -6,12 +6,15 @@
 # An error never looks like "no work".
 # The automation runner has a minimal PATH, so add the places jq, gh and orca live.
 export PATH="$PATH:${PRECHECK_EXTRA_PATH-/opt/homebrew/bin:/usr/local/bin:/Applications/Orca.app/Contents/Resources/bin}"
-SF="$HOME/.orca/software-factory"; P="${FACTORY_POLICY:-$SF/intake-policy.json}"; POL="$P"
+SF="$HOME/.orca/software-factory"; P="${FACTORY_POLICY:-$SF/intake-policy.json}"
+# shellcheck disable=SC2034 # kept for sourced helpers that read the policy path
+POL="$P"
 err() { echo "PRECHECK ERROR (precheck-intake.sh): $1" >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || err "jq not found in PATH ($PATH)"
 [ -r "$P" ] || err "policy file not readable: $P"
 [ "$(jq -r .enabled "$P")" = "true" ] || exit 1
 . "$SF/bin/projects.sh" || err "cannot load projects.sh"
+# shellcheck disable=SC2034 # read by sourced forge.sh helpers
 FORGE_READONLY=1   # this precheck only reads pull request state, labels and comments
 . "$SF/bin/forge.sh" || err "cannot load forge.sh"
 NAMES=$(projects) || err "cannot list repositories"
@@ -28,6 +31,7 @@ while IFS= read -r FACTORY_PROJECT; do
     CLAIM=$("$SF/bin/claimctl.sh" show "$k") || err "cannot read claim $k"
     STAGE=$(printf '%s\n' "$CLAIM" | jq -er .stage) || err "cannot read claim $k"
     OVERLAP_PR=$(printf '%s\n' "$CLAIM" | jq -r 'if .onHold == true then (.overlapPr // empty) else empty end') || err "cannot read claim $k"
+    OVERLAP_ISSUE=$(printf '%s\n' "$CLAIM" | jq -r 'if .onHold == true then (.overlapIssue // empty) else empty end') || err "cannot read claim $k"
     if [ -n "$OVERLAP_PR" ]; then
       CR=$(printf '%s\n' "$CLAIM" | jq -r '.repo // empty') || err "cannot read claim $k"
       FORGE=$(repo_value '.forge // "github"')
@@ -44,6 +48,11 @@ while IFS= read -r FACTORY_PROJECT; do
         STATE=$(printf '%s\n' "$STATE_JSON" | jq -er .state) || err "cannot parse PR state for $REPO#$OVERLAP_PR"
         case "$STATE" in merged|closed) exit 0;; esac
       fi
+      ACTIVE=$((ACTIVE+1))
+      continue
+    fi
+    if [ -n "$OVERLAP_ISSUE" ]; then
+      printf '%s\n' "$KEYS" | grep -qxF "$OVERLAP_ISSUE" || exit 0
       ACTIVE=$((ACTIVE+1))
       continue
     fi
