@@ -31,6 +31,15 @@ echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
   "linear status") echo "Set ENG-1 to Done";;
   "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Test","state":{"name":"Done"},"labels":[],"description":"Test ticket"},"comments":[]}}';;
+  "worktree create")
+    shift 2; _repo=""; _name=""
+    while [ $# -gt 0 ]; do case "$1" in --repo) _repo=${2#name:};; --name) _name=$2;; esac; shift; done
+    _p="$HOME/orca/workspaces/$_repo/$_name"; mkdir -p "$_p"
+    printf '{"ok":true,"result":{"path":"%s"}}\n' "$_p";;
+  "worktree set") :;;
+  "worktree rm")
+    shift 2
+    while [ $# -gt 0 ]; do case "$1" in --worktree) rm -rf "${2#path:}";; esac; shift; done;;
   "orchestration worker-start") echo '{"result":{"dispatchId":"stub-dispatch-1"}}';;
   "orchestration worker-read")
     if [ "${SCORE_BLOCK:-0}" = 1 ]; then
@@ -133,6 +142,7 @@ run_finish_real; rc=$?
 wait_for "[ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 3 ] && [ ! -d '$SF/state/locks/score-test-app-5' ]"; w=$?
 ok "real scorer through finish fills missing rubrics when one rubric is already on file" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 3 ] && jq -es 'map(select(.repo==\"acme/test-app\" and .pr==5))|length==3 and (map(.scorer)|sort==[\"review-quality\",\"scope-adherence\",\"test-and-migration-quality\"])' '$SF/logs/scores.jsonl' >/dev/null && jq -es '[.[]|select(.scorer==\"scope-adherence\")]|length==1 and .[0].evidence==\"existing line\"' '$SF/logs/scores.jsonl' >/dev/null && grep -q 'scorer scope-adherence already scored' '$SF/logs/score-pr.log'"
 ok "real scorer through finish makes no label or pull request write call" "! grep -qE '^gh (pr (edit|comment|create|merge)|label )' '$STUB_LOG'"
+ok "real scorer through finish runs each judge in the throwaway worktree and removes it" "grep -q '^orca orchestration worker-start --worktree path:$HOME/orca/workspaces/test-app/score-test-app-5-' '$STUB_LOG' && ! grep -q '^orca orchestration worker-start --worktree path:$T/co ' '$STUB_LOG' && ! grep -q -- '--worktree path:$T/co' '$STUB_LOG' && grep -q '^orca worktree rm --worktree path:$HOME/orca/workspaces/test-app/score-test-app-5-' '$STUB_LOG' && [ -z \"\$(find '$HOME/orca/workspaces/test-app' -maxdepth 1 -name 'score-test-app-5-*' 2>/dev/null)\" ]"
 
 : > "$SF/logs/score-pr.log"
 run_finish_real; rc=$?
