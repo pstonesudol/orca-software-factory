@@ -207,4 +207,25 @@ ok "recover.sh takes over a stale per-ticket claim lock and resumes the stage" "
 ok "the stale per-ticket claim lock takeover is logged" "grep -q 'stale lock claim-test-app-ENG-1' '$SFT/logs/factory.jsonl'"
 ok "the recovered worker starts once and the stale claim lock is gone" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && [ ! -d '$CLOCK' ]"
 
+# run.sh returning 5 (busy) must burn no attempt and print no "resumed".
+echo "--- run.sh busy exit 5 burns no attempt"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 dev
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+cp "$SFT/bin/run.sh" "$T/real-run.sh"
+cat > "$SFT/bin/run.sh" <<'EOS'
+#!/bin/bash
+echo "run.sh stub busy" >&2
+exit 5
+EOS
+chmod +x "$SFT/bin/run.sh"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-run-busy" 2>&1; rc=$?
+cp "$T/real-run.sh" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+ok "recover.sh treats run.sh exit 5 as busy and retries next sweep" "[ $rc = 0 ] && grep -q 'skip ENG-1: stage dev busy' '$T/log/recover-run-busy'"
+ok "recover.sh prints no resumed when run.sh is busy" "! grep -q 'resumed ENG-1' '$T/log/recover-run-busy'"
+ok "recover.sh burns no attempt when run.sh is busy" "jq -e '.attempts==0 and .stage==\"dev\" and (has(\"dispatchId\")|not)' '$F' >/dev/null"
+ok "recover.sh starts no worker when run.sh is busy" "! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

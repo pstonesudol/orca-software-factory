@@ -1,11 +1,12 @@
 #!/bin/bash
 # pr.sh ISSUE "conventional title (KEY)" bodyfile   push branch factory/KEY and open the PR
+# Exit 0 PR opened; exit 5 the per-ticket claim lock is busy (nothing was pushed or opened, retry next sweep); other nonzero = failure.
 . "$(dirname "$0")/lib.sh"
 K=$1; T=$2; B=$3
 "$SF/bin/claimctl.sh" lock "$K"; rc=$?
 if [ $rc -ne 0 ]; then
   [ $rc -eq 1 ] || exit $rc
-  echo "claim busy: $K"; exit 0
+  echo "claim busy: $K"; exit 5
 fi
 NF=""; SHOT_TMP=""; SHOT_ERR=""
 cleanup() {

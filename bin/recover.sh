@@ -35,7 +35,7 @@ unlock_claim() { # release the per-ticket lock held for the current claim, once
   LOCK_HELD=0
 }
 relaunch_worker() { # KEY STAGE ATTEMPTS (claim lock held; released before run.sh)
-  local K=$1 STAGE=$2 A=$3 F ROLE M NS W
+  local K=$1 STAGE=$2 A=$3 F ROLE M NS W RC
   F="$(claim_dir "$K")/state.json"
   ROLE=$(role_of "$STAGE"); M=$(jq -r --arg r "$ROLE" '.models[$r][0]' "$POL"); NS=$(stage_of_role "$STAGE"); W=$(worktree_of "$K")
   if [ $DRY = 1 ]; then echo "WOULD resume $K: relaunch stage $NS with $M (worktree ${W:-none, would create})"; return 0; fi
@@ -45,10 +45,15 @@ relaunch_worker() { # KEY STAGE ATTEMPTS (claim lock held; released before run.s
     W=$(worktree_of "$K"); [ -n "$W" ] || { reset_claim "$K" "worktree missing and could not be created"; return 1; }
     orca worktree set --worktree "path:$W" --no-parent >/dev/null 2>&1
   fi
+  unlock_claim
+  "$SF/bin/run.sh" "$K" "$NS" "$M"; RC=$?
+  if [ "$RC" = 5 ]; then
+    echo "skip $K: stage $NS busy (per-ticket claim lock held); retry next sweep"
+    return 0
+  fi
   jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
   log "$K" recover "resuming stage $NS (attempt $((A+1)))"
-  unlock_claim
-  "$SF/bin/run.sh" "$K" "$NS" "$M" && echo "resumed $K at $NS" || echo "resume of $K failed"
+  [ "$RC" = 0 ] && echo "resumed $K at $NS" || echo "resume of $K failed"
 }
 for K in $("$SF/bin/claimctl.sh" active); do
   "$SF/bin/claimctl.sh" lock "$K"; rc=$?
@@ -119,7 +124,11 @@ for K in $("$SF/bin/claimctl.sh" active); do
      PR=$MPR; PS=$(echo "$PRJ" | jq -r .state); PT=$(echo "$PRJ" | jq -r .title)
      if [ "$PS" = "merged" ]; then
        if [ $DRY = 1 ]; then echo "WOULD finish $K: PR $PR already merged";
-       else unlock_claim; "$SF/bin/finish.sh" "$K" "$PR"; fi
+       else
+         unlock_claim
+         "$SF/bin/finish.sh" "$K" "$PR"; FRC=$?
+         [ "$FRC" = 5 ] && echo "skip $K: finish busy (per-ticket claim lock held); retry next sweep"
+       fi
      elif [ "$PS" = "open" ]; then
        if [ $DRY = 1 ]; then echo "WOULD rerun merge queue for $K PR $PR"; else
          jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"

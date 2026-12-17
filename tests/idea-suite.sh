@@ -117,6 +117,15 @@ grep -q '^orchestration worker-start ' "$T/calls"
 grep -q "factory's tools" "$SF/tmp/ENG-1-idea-criteria.md"
 grep -q 'Gaps and open questions' "$SF/tmp/ENG-1-idea-criteria.md"
 echo "PASS  the idea lane criteria step still runs with spec switched off"
+echo "--- idea-run exits 5 when the per-ticket claim lock is busy"
+: > "$T/calls"
+"$B/claimctl.sh" lock ENG-1
+rc=0; "$B/idea-run.sh" ENG-1 criteria "$T/design" > "$T/idea-busy.out" 2>&1 || rc=$?
+"$B/claimctl.sh" unlock ENG-1
+[ "$rc" = 5 ] || { echo "idea-run busy exit was $rc, want 5" >&2; exit 1; }
+grep -q 'claim busy' "$T/idea-busy.out"
+! grep -q '^orchestration worker-start ' "$T/calls"
+echo "PASS  idea-run exits 5 and starts no worker when the claim lock is busy"
 update "$P" '.stages.skip=[]'
 # Lose the response after the shim has normalized and stored the project comment.
 update "$plan" '.project.summary="Show\u2014results\u2013now"'

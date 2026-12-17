@@ -5,12 +5,13 @@
 # it returns exit 0 as soon as the worker is "ready" (the dispatch is observed) while the worker keeps running in
 # the background. --timeout-ms 1800000 is only the maximum wait for that "ready" state, not the worker's task time,
 # and the --for flag is a message-id link that does not change the return timing.
+# Exit 0 worker started; exit 5 the per-ticket claim lock is busy (no worker was started, retry next sweep); other nonzero = failure.
 . "$(dirname "$0")/lib.sh"
 K=$1; S=$2; M=$3; X=$4
 "$SF/bin/claimctl.sh" lock "$K"; rc=$?
 if [ $rc -ne 0 ]; then
   [ $rc -eq 1 ] || exit $rc
-  echo "claim busy: $K"; log "$K" "$S" "claim busy"; exit 0
+  echo "claim busy: $K"; log "$K" "$S" "claim busy"; exit 5
 fi
 trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
 W=$(worktree_of "$K"); [ -n "$W" ] || { echo "no worktree for $K" >&2; exit 1; }

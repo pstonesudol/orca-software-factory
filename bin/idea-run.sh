@@ -2,13 +2,14 @@
 # idea-run.sh KEY design|criteria [DESIGN_FILE]   start one read-only idea worker in the main checkout (no worktree or branch is created).
 # design   : Architect model (ideas.models.design[0]); criteria: Spec Validator model (ideas.models.criteria[0]), needs the design file.
 # The worker replies with its sections in worker_done; Factory Lead saves them to files and assembles the comment (see PLAYBOOK, Idea lane).
+# Exit 0 worker started; exit 2 invalid issue key; exit 5 the per-ticket claim lock is busy (no worker started, retry next sweep); other nonzero = failure.
 . "$(dirname "$0")/lib.sh"
 K=$1; S=$2; DF=$3
 [[ "$K" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] || exit 2
 "$SF/bin/claimctl.sh" lock "$K"; rc=$?
 if [ $rc -ne 0 ]; then
   [ $rc -eq 1 ] || exit $rc
-  echo "claim busy: $K"; exit 0
+  echo "claim busy: $K"; exit 5
 fi
 trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
 if [ "$S" = design ]; then

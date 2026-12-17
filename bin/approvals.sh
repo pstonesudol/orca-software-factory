@@ -25,7 +25,10 @@ for K in $("$SF/bin/claimctl.sh" active); do
   CR=$(jq -r '.repo // empty' "$F"); if [ -n "$CR" ] && [ "$CR" != "$REPO_GH" ]; then echo "skip $K: claim is for repo $CR, not $REPO_GH"; unlock_claim; continue; fi
   PS=$(retry cr_view "$REPO_GH" "$PR" state | jq -r .state)
   case "$PS" in
-   merged) if [ $DRY = 1 ]; then echo "WOULD finish $K: PR $PR already merged"; unlock_claim; else unlock_claim; "$SF/bin/finish.sh" "$K" "$PR"; fi; continue;;
+   merged) if [ $DRY = 1 ]; then echo "WOULD finish $K: PR $PR already merged"; unlock_claim; else
+       unlock_claim; "$SF/bin/finish.sh" "$K" "$PR"; FRC=$?
+       [ "$FRC" = 5 ] && echo "skip $K: finish busy (per-ticket claim lock held); retry next sweep"
+     fi; continue;;
    closed) if [ $DRY = 1 ]; then echo "WOULD release $K: PR $PR closed"; unlock_claim; else
        retry orca linear label add "$K" --label needs-human >/dev/null 2>&1
        retry orca linear comment add "$K" --body "Factory: PR $PR was closed without merging while waiting for approval. The claim is released. Authored by AI" >/dev/null 2>&1

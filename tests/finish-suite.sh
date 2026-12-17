@@ -60,6 +60,17 @@ env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=
 mkdir -p "$SF/state/claims/test-app/ENG-1"
 echo '{"issue":"ENG-1","stage":"review","reviewApproved":true,"botModel":"vendor/alpha-1"}' > "$SF/state/claims/test-app/ENG-1/state.json"
 
+echo "--- finish exits 5 when the per-ticket claim lock is busy"
+"$SF/bin/claimctl.sh" lock ENG-1 || exit 1
+CLOCK="$SF/state/locks/claim-test-app-ENG-1"
+: > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"
+rc=0; "$SF/bin/finish.sh" ENG-1 5 > "$T/busy.out" 2>&1 || rc=$?
+ok "finish.sh with the claim lock held exits 5" "[ $rc = 5 ]"
+ok "finish.sh with the claim lock held reports claim busy" "grep -q 'claim busy' '$T/busy.out'"
+ok "finish.sh with the claim lock held does not mark Done" "! grep -q 'ENG-1 done' '$T/busy.out' && ! grep -q 'Set ENG-1 to Done' '$STUB_LOG'"
+ok "finish.sh leaves the held claim lock in place" "[ -d '$CLOCK' ]"
+"$SF/bin/claimctl.sh" unlock ENG-1
+
 # Keep the installed real scorer for the real-scorer cases, then replace it with a stub that records its
 # arguments and simulates success, failure or SIGKILL.
 cp "$SF/bin/score-pr.sh" "$T/real-score-pr.sh"
