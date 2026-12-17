@@ -194,8 +194,9 @@ gh_base_insert_repeat_before() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+
 case "$*" in
   "pr merge"*) echo MERGE-CALLED >> "$STUB_LOG.merge"; exit 0;;
   "pr update-branch"*) echo "Updated branch"; if [ -n "$STUB_UPDATE_HEAD" ]; then echo "$STUB_UPDATE_HEAD" > "$STUB_HEAD_FILE"; fi; exit 0;;
+  "pr list "*) if [ -e "$STUB_LOG.merge" ]; then echo '[{"number":5,"state":"merged","title":"Test (#5)"}]'; else echo '[{"number":5,"state":"open","title":"Test (#5)"}]'; fi; exit 0;;
   *"--json labels "*) [ "$STUB_APPROVED" = 1 ] && echo '{"labels":["merge-approved"]}' || echo '{"labels":[]}'; exit 0;;
-  *"--json state "*) echo '{"state":"open"}'; exit 0;;
+  *"--json state "*) if [ -e "$STUB_LOG.merge" ]; then echo '{"state":"merged"}'; else echo '{"state":"open"}'; fi; exit 0;;
   *"--json state,mergeCommit"*) echo '{"state":"merged","mergeCommitSha":"deadbeef"}'; exit 0;;
   *"--json number,title,"*) echo '{"headBranch":"factory/ENG-1","headSha":"abc123","files":[]}'; exit 0;;
   *"--json statusCheckRollup"*)
@@ -233,11 +234,28 @@ case "$*" in
     [ "${STUB_BASE_FILES_FAIL:-0}" = 1 ] && exit 1
     for f in ${STUB_BASE_FILES:-}; do echo "$f"; done; exit 0;;
   "pr diff"*) gh_diff "${STUB_DIFF:-same}"; exit 0;;
-  "api graphql"*) echo 0; exit 0;;
+  "api graphql"*) echo "${STUB_UNRESOLVED_THREADS:-0}"; exit 0;;
+  "api repos/"*"/pulls/"*"/reviews"*"authorIsBot"*)
+    # forge_github_list_reviews's own --jq filter is the only one of the two reviews readers that asks for authorIsBot.
+    [ "$STUB_REVIEWS_FAIL" = 1 ] && { echo "stub reviews api failure" >&2; exit 1; }
+    if [ -n "$STUB_REVIEWS_JSON" ]; then printf '%s' "$STUB_REVIEWS_JSON" | jq -c '.[]'; else echo '{"author":"chatgpt-codex-connector[bot]","authorIsBot":true,"state":"COMMENTED","commitId":"abc123","submittedAt":"2026-01-01T00:00:00Z"}'; fi
+    exit 0;;
+  "api repos/"*"/activity"*)
+    [ "$STUB_HEAD_PUSHED_FAIL" = 1 ] && { echo "stub activity api failure" >&2; exit 1; }
+    [ "${STUB_HEAD_PUSHED_EMPTY:-0}" = 1 ] && exit 0
+    echo "${STUB_HEAD_PUSHED:-$(date -u +%FT%TZ)}"; exit 0;;
   "api repos/"*"/comments"*)
     [ "$STUB_COMMENTS_FAIL" = 1 ] && { echo "stub comments api failure" >&2; exit 1; }
     [ "$STUB_NOREVIEW" = 1 ] && exit 0
     echo "{\"id\":1,\"author\":\"owner\",\"authorIsBot\":false,\"body\":\"<!-- factory-review:v1 head=${STUB_REVIEW_HEAD:-abc123} diff=$(gh_diff "${STUB_REVIEW_DIFF:-same}" | shasum -a 256 | cut -c1-16) verdict=${STUB_VERDICT:-APPROVED} -->\",\"createdAt\":\"2026-01-01T00:00:00Z\"}"
+    exit 0;;
+  "api user "*) echo "${STUB_WHOAMI:-factory-bot}"; exit 0;;
+  "api repos/"*"/pulls/"*"/reviews"*)
+    [ "$STUB_REVIEWS_FAIL" = 1 ] && { echo "stub reviews failure" >&2; exit 1; }
+    RJ="$STUB_REVIEWS_JSON"; [ -n "$RJ" ] || RJ='[]'
+    # Model gh --paginate --jq: the forge's per-review filter emits one object per submitted review, and forge.sh
+    # aggregates the combined stream itself.
+    printf '%s' "$RJ" | jq -c '.[] | {login: (.login // .user.login), state, at: (.submitted_at // "")}'
     exit 0;;
   "pr edit"*|"pr comment"*|"label create"*|"api"*) exit 0;;
 esac
@@ -328,6 +346,25 @@ jq '.merge.allowBotMerge=true | .merge.mode="onApproval"' "$SF/intake-policy.jso
 echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"
 rc=$(run)
 ok "bot merging on: same stop, but asks for the owner's merge approval" "[ $rc = 5 ] && grep -q 'waiting for the owner' '$STUB_LOG' && ! grep -q 'ready for the owner to merge' '$STUB_LOG'"
+echo "--- no-changes-requested: a standing changes-requested review blocks like an unresolved thread"
+streset() { echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"; unset STUB_APPROVED; rm -f "$STUB_HEAD_FILE"; }
+streset
+rc=$(STUB_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED","submitted_at":"2026-01-01T00:00:00Z"}]' run)
+ok "(a) changes requested blocks with exit 2, names the reviewer and does not merge" "[ $rc = 2 ] && grep -q 'changes requested by alice' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+streset
+rc=$(STUB_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED","submitted_at":"2026-01-01T00:00:00Z"},{"login":"alice","state":"APPROVED","submitted_at":"2026-01-02T00:00:00Z"}]' run)
+ok "(b) changes requested then approved by the same reviewer passes the check" "[ $rc = 5 ] && ! grep -q 'changes requested by' '$T/out' && grep -q 'awaiting approval for PR 5' '$T/out'"
+streset
+rc=$(STUB_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED","submitted_at":"2026-01-01T00:00:00Z"},{"login":"alice","state":"DISMISSED","submitted_at":"2026-01-02T00:00:00Z"}]' run)
+ok "(c) changes requested then dismissed passes the check" "[ $rc = 5 ] && ! grep -q 'changes requested by' '$T/out' && grep -q 'awaiting approval for PR 5' '$T/out'"
+streset
+rc=$(GH_TRY_FAST=1 STUB_REVIEWS_FAIL=1 run)
+ok "(d) reviews read error gives exit 6, an API error message and no merge" "[ $rc = 6 ] && grep -q 'api error, will retry on next sweep' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+streset
+rc=$(STUB_WHOAMI=alice STUB_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED","submitted_at":"2026-01-01T00:00:00Z"}]' run)
+ok "the factory account's own changes-requested review is ignored" "[ $rc = 5 ] && ! grep -q 'changes requested by' '$T/out' && grep -q 'awaiting approval for PR 5' '$T/out'"
+unset STUB_WHOAMI
+echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"
 score() { FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --dry --only scope-adherence --builder-model "$1"; }
 jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{alpha:"vendor/beta-2"}} |
     .models["spec-validator"]=["vendor/beta-2"]' "$SF/intake-policy.json" > "$T/scoring"
@@ -424,8 +461,120 @@ echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/cla
 export STUB_CI_FAIL_COUNTER="$T/ci_fail_count"; rm -f "$STUB_CI_FAIL_COUNTER"
 rc=$(GH_TRY_FAST=1 STUB_CI_FAIL_N=5 run)
 ok "outage clears within the loop's own budget: merge.sh does not stop at once, and still parks as ready once CI reads clean" "[ $rc = 5 ] && grep -q 'awaiting approval' '$T/out' && ! grep -q 'NEEDS HUMAN' '$T/out'"
-ok "at least 5 CI read attempts actually happened (the outage outlasted retry()'s own 4 tries, so wait_ci's own outer loop had to try again)" "[ \"\$(cat \"$STUB_CI_FAIL_COUNTER\")\" -ge 5 ]"
+ok "at least 5 CI read attempts actually happened (the outage outlasted retry()'s own 4 tries, so wait_ci's own outer loop had to try again)" '[ "$(cat "$STUB_CI_FAIL_COUNTER")" -ge 5 ]'
 unset STUB_CI_FAIL_N; rm -f "$STUB_CI_FAIL_COUNTER"
+
+echo "--- DEV-255: merge.reviewWait waits for automated reviews before parking"
+CH="$SF/state/claims/test-app/ENG-1/state.json"
+RW_POL='.merge.allowBotMerge=true | .merge.mode="onApproval" | .merge.reviewWait={checks:["Claude review"],bots:["chatgpt-codex-connector[bot]"],maxMinutes:20}'
+CLAUDE_CHECKS='[{"name":"build","state":"pass"},{"name":"test","state":"pass"},{"name":"Claude review","state":"pass"}]'
+RW_CLAIM='{"issue":"ENG-1","stage":"ci-wait","reviewApproved":true}'
+set_rw_policy() { jq "$1" "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"; }
+set_rw_claim() { printf '%s\n' "$1" > "$CH"; }
+
+# (a) every listed check completed and the listed bot reviewed the current head: parks at once.
+set_rw_policy "$RW_POL"; set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" run)
+ok "(a) all listed checks and the bot review on the head: parks at once, exit 5" "[ $rc = 5 ] && grep -q 'awaiting approval' '$T/out'"
+ok "(a) awaiting-merge-approval label added and claim parked" "grep -q 'pr edit 5 -R acme/test-app --add-label awaiting-merge-approval' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$CH' >/dev/null"
+
+# (b) Codex missing and under maxMinutes: does not park, exit 7, stage unchanged.
+set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" run)
+ok "(b) missing bot under the limit: does not park, exit 7" "[ $rc = 7 ] && ! grep -q 'awaiting approval' '$T/out'"
+ok "(b) stage unchanged, no label, no awaiting-approval, no PR or Linear comment" "jq -e '.stage==\"ci-wait\"' '$CH' >/dev/null && ! grep -q 'awaiting-merge-approval' '$STUB_LOG' && ! grep -q 'pr comment' '$STUB_LOG' && ! grep -q 'linear comment add' '$STUB_LOG'"
+ok "(b) reviewWaitUntil, prNumber and mergeSubject are recorded" "jq -e '.reviewWaitUntil != null and .prNumber==5 and .mergeSubject==\"Test (#5)\"' '$CH' >/dev/null && [ \"\$(jq -r .reviewWaitUntil '$CH')\" -gt \"\$(date -u +%s)\" ]"
+ok "(b) it is not marked NEEDS HUMAN" "! grep -q 'NEEDS HUMAN' '$T/out'"
+
+# (c) Codex missing past maxMinutes: parks on timeout and names the missing review in both messages.
+set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' STUB_HEAD_PUSHED="2020-01-01T00:00:00Z" run)
+ok "(c) missing bot past the limit: parks on timeout, exit 5" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\" and (.reviewWaitUntil==null)' '$CH' >/dev/null"
+ok "(c) the PR comment names the missing bot, head and limit" "grep -q 'chatgpt-codex-connector\\[bot\\] did not review head abc123 within 20 minutes' '$STUB_LOG'"
+ok "(c) the Linear message names the missing bot too" "grep -q 'linear comment add .*chatgpt-codex-connector\\[bot\\] did not review head abc123 within 20 minutes' '$STUB_LOG'"
+set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"pass"},{"name":"Claude review","state":"pending"}]' STUB_HEAD_PUSHED="2020-01-01T00:00:00Z" run)
+ok "(c2) a missing check past the limit names the check" "[ $rc = 5 ] && grep -q 'check Claude review did not complete on head abc123 within 20 minutes' '$STUB_LOG'"
+
+# (d) an unresolved thread during the wait still takes the existing needs-human path (exit 2).
+set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" STUB_UNRESOLVED_THREADS=1 run)
+ok "(d) a new unresolved thread during the wait: still exit 2 needs human" "[ $rc = 2 ] && grep -q 'unresolved review threads: 1' '$T/out' && grep -q 'NEEDS HUMAN: unresolved review threads: 1' '$SF/logs/factory.jsonl'"
+ok "(d) it is not parked and no wait deadline is recorded" "jq -e '.stage==\"ci-wait\" and (.reviewWaitUntil==null)' '$CH' >/dev/null && ! grep -q 'awaiting-merge-approval' '$STUB_LOG'"
+
+# (e) no reviewWait configured: no bot-review or head-push reads; the no-changes-requested check (DEV-263) still reads
+# reviews on every merge attempt, reviewWait or not.
+set_rw_policy 'del(.merge.reviewWait) | .merge.allowBotMerge=true | .merge.mode="onApproval"'; set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' run)
+ok "(e) no reviewWait: missing reviews do not wait, parks as today" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\"' '$CH' >/dev/null && ! grep -q '/activity' '$STUB_LOG'"
+
+# (f) an already approved PR whose base moved merges without waiting.
+set_rw_policy "$RW_POL"
+DSHA=$(echo 'diff --git a b' | shasum -a 256 | cut -c1-16)
+set_rw_claim '{"issue":"ENG-1","stage":"awaiting-approval","reviewApproved":true,"awaitingSince":"2020-01-01T00:00:00Z","prNumber":5,"repo":"acme/test-app","mergeSubject":"Test (#5)","awaitingDiffSha":"'"$DSHA"'"}'
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 STUB_UPDATE_HEAD=def456 STUB_REVIEWS_JSON='[]' run)
+ok "(f) approved PR whose base moved reaches DRY_MERGE without waiting" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out'"
+ok "(f) base was updated and no head-push wait read was made" "grep -q 'pr update-branch' '$STUB_LOG' && ! grep -q '/activity' '$STUB_LOG'"
+rm -f "$STUB_HEAD_FILE"
+
+# (g) a gh read error on reviews is caught by the no-changes-requested check (DEV-263) before reviewWait ever reads
+# reviews itself: an immediate exit 6, never a review-wait timeout.
+set_rw_policy "$RW_POL"; set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_FAIL=1 STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" run)
+ok "(g) reviews read error: caught by the no-changes-requested check, exit 6, no merge" "[ $rc = 6 ] && grep -q 'could not read the reviews of PR 5 from GitHub after 3 attempts' '$T/out' && jq -e '.stage==\"ci-wait\" and (.reviewWaitUntil==null)' '$CH' >/dev/null"
+
+# (h) a gh read error on the head push time falls back to first-observed time plus maxMinutes, then times out.
+set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_HEAD_PUSHED_FAIL=1 run)
+UNTIL1=$(jq -r .reviewWaitUntil "$CH")
+ok "(h) head push time read error: not settled now, exit 7" "[ $rc = 7 ] && jq -e '.stage==\"ci-wait\"' '$CH' >/dev/null && [ -n '$UNTIL1' ] && [ '$UNTIL1' -gt \"\$(date -u +%s)\" ]"
+ok "(h) fallback deadline is first-observed time plus maxMinutes" "[ '$UNTIL1' -le $(( $(date -u +%s) + 1205 )) ]"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_HEAD_PUSHED_FAIL=1 run)
+UNTIL2=$(jq -r .reviewWaitUntil "$CH")
+ok "(h) repeated sweep keeps the recorded deadline, never extends it" "[ $rc = 7 ] && [ '$UNTIL2' = '$UNTIL1' ]"
+jq --argjson t "$(( $(date -u +%s) - 10 ))" '.reviewWaitUntil=($t|tostring)' "$CH" > "$T/claim" && mv "$T/claim" "$CH"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_HEAD_PUSHED_FAIL=1 run)
+ok "(h) past the fallback window: parks timeout, exit 5, reason named" "[ $rc = 5 ] && grep -q 'could not read head push time for head abc123 within 20 minutes: stub activity api failure' '$STUB_LOG'"
+
+# (i) a delayed push (old commit, recent push timestamp) gets the full window, and a sweep mid-window parks as soon as
+# the review lands without waiting out the deadline or charging an attempt.
+set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" run)
+MID_UNTIL=$(jq -r .reviewWaitUntil "$CH")
+ok "(i) missing review with a recent push timestamp under the limit: exits 7, not a timeout" "[ $rc = 7 ] && jq -e '.stage==\"ci-wait\"' '$CH' >/dev/null"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" run)
+ok "(i) review lands mid-window: the recheck parks at once, exit 5, deadline still in the future" "[ $rc = 5 ] && [ '$MID_UNTIL' -gt \"\$(date -u +%s)\" ] && jq -e '.stage==\"awaiting-approval\" and (.reviewWaitUntil==null) and (.reviewWaitHead==null)' '$CH' >/dev/null"
+ok "(i) parking mid-window posts the normal approval request with no timeout note" "grep -q 'linear comment add .*Waiting for merge approval' '$STUB_LOG' && ! grep -q 'Review wait timed out' '$STUB_LOG'"
+
+# (j) a non-wait failure after exiting 7 clears the wait fields so recovery and stale-claim handling resume.
+set_rw_claim '{"issue":"ENG-1","stage":"ci-wait","reviewApproved":true,"prNumber":5,"repo":"acme/test-app","mergeSubject":"Test (#5)","reviewWaitHead":"abc123","reviewWaitUntil":"9999999999"}'
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_UNRESOLVED_THREADS=1 run)
+ok "(j) unresolved thread during a recheck: exits 2 needs human and clears the wait fields" "[ $rc = 2 ] && grep -q 'unresolved review threads: 1' '$T/out' && jq -e '.stage==\"ci-wait\" and (.reviewWaitUntil==null) and (.reviewWaitHead==null)' '$CH' >/dev/null"
+set_rw_claim '{"issue":"ENG-1","stage":"ci-wait","reviewApproved":true,"prNumber":5,"repo":"acme/test-app","mergeSubject":"Test (#5)","reviewWaitHead":"abc123","reviewWaitUntil":"9999999999"}'
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"fail"},{"name":"test","state":"pass"}]' run)
+ok "(j) CI failure during a recheck: exits 2 and clears the wait fields too" "[ $rc = 2 ] && grep -q 'CI not green' '$T/out' && jq -e '.stage==\"ci-wait\" and (.reviewWaitUntil==null) and (.reviewWaitHead==null)' '$CH' >/dev/null"
+
+# (k) a newer pending run of a configured check keeps the wait open even when an older completed run is still listed.
+set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"pass"},{"name":"Claude review","state":"pass"},{"name":"Claude review","state":"pending"}]' STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" run)
+ok "(k) older completed run plus pending replacement: not settled, exit 7, not parked" "[ $rc = 7 ] && jq -e '.stage==\"ci-wait\" and .reviewWaitUntil != null' '$CH' >/dev/null && ! grep -q 'awaiting-merge-approval' '$STUB_LOG'"
+set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"pass"},{"name":"Claude review","state":"pass"},{"name":"Claude review","state":"pass"}]' STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" run)
+ok "(k) only completed runs for the check: settles and parks, exit 5" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\"' '$CH' >/dev/null"
+
+# (l) owner approval arrives during a live review wait (the watchdog rerun path). The approved merge succeeds, retires the
+# wait ownership fields, and normal recovery finishes the claim instead of leaving it in stage merging with stale wait fields.
+set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" run)
+ok "(l) review wait starts with stale wait fields recorded" "[ $rc = 7 ] && jq -e '.reviewWaitUntil != null and .reviewWaitHead==\"abc123\" and .stage==\"ci-wait\"' '$CH' >/dev/null"
+rc=$(STUB_APPROVED=1 run)
+ok "(l) owner approves during the wait: the rerun merges through the approved path, exit 0" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ]"
+ok "(l) a successful merge clears reviewWaitHead and reviewWaitUntil" "jq -e '(.reviewWaitUntil==null) and (.reviewWaitHead==null)' '$CH' >/dev/null"
+"$SF/bin/recover.sh" > "$T/recover-l.out" 2>&1; rrc=$?
+ok "(l) next recovery sweep finishes the merged claim instead of leaving it in merging" "[ $rrc = 0 ] && grep -q 'ENG-1 done' '$T/recover-l.out' && jq -e '.stage==\"done\" and (.reviewWaitUntil==null) and (.reviewWaitHead==null)' '$CH' >/dev/null"
+
+
+set_rw_policy 'del(.merge.reviewWait) | .merge.allowBotMerge=true | .merge.mode="onApproval"'
 
 # Approval fingerprint cases: park a fresh claim, approve, then re-run with the stub diff, compare diff and head changed or failing.
 ST="$SF/state/claims/test-app/ENG-1/state.json"
@@ -438,6 +587,7 @@ rc=$(STUB_DIFF=changed STUB_COMPARE=same STUB_UPDATE_HEAD=def456 run)
 ok "case A: base-only update with a new head and changed diff keeps review and approval and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ]"
 ok "case A: review comment carried over to the new head via matching patch id" "grep -q 'factory-review:v1 head=def456' '$STUB_LOG' && grep -q 'same patch id' '$STUB_LOG' && ! grep -q 'the PR diff is unchanged' '$STUB_LOG'"
 ok "case A: log says approval kept: only base moved" "grep -q 'approval kept: only base moved' '$SF/logs/factory.jsonl'"
+ok "case A: kept approval does not add awaiting-merge-approval or remove merge-approved" "! grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG'"
 park
 export STUB_APPROVED=1
 rc=$(STUB_DIFF=changed STUB_COMPARE=same STUB_COMPARE_NEW=changed STUB_UPDATE_HEAD=def456 run)
@@ -447,20 +597,24 @@ export STUB_APPROVED=1
 rc=$(STUB_DIFF=changed STUB_COMPARE=changed run)
 newpid=$(printf 'diff --git a c\n' | git patch-id --verbatim | cut -d' ' -f1)
 ok "case B: real code change voids approval, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e --arg p \"$newpid\" '.stage==\"awaiting-approval\" and .awaitingPatchId==\$p' '$ST' >/dev/null"
+ok "case B: voided approval adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 park
 export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=same STUB_COMPARE_NEW=fail STUB_UPDATE_HEAD=def456 run)
 ok "case C: transient compare failure keeps approval, exit 6, no merge" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q 'approval voided' '$T/out' && jq -e '.stage!=\"awaiting-approval\"' '$ST' >/dev/null && grep -q 'could not read the compare diff' '$T/out'"
+ok "case C: transient compare failure does not add awaiting-merge-approval" "! grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 park
 export STUB_APPROVED=1
 rc=$(STUB_DIFF=changed STUB_COMPARE=empty run)
 ok "case C: empty compare diff, approval voided, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+ok "case C: empty compare diff void adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 park
 export STUB_APPROVED=1
 jq 'del(.awaitingPatchId)' "$ST" > "$T/p" && mv "$T/p" "$ST"
 rc=$(STUB_DIFF=changed STUB_COMPARE=same run)
 ok "case C: pre-change claim with no patch id, approval voided, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+ok "case C: pre-change claim void adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 # Old review head unreachable: compare of the old head fails, so the review is stale (needs human), not an API error retry.
 echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST"
 echo def456 > "$STUB_HEAD_FILE"
@@ -480,6 +634,7 @@ export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_COMPARE=collide-b run)
 ok "case E: same patch id at a different hunk location voids owner approval (exit 5, no merge)" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null && grep -q 'approval voided' '$T/out'"
+ok "case E: voided approval adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 # Base-only move that renumbers the PR's own hunk: line ranges shift but file path, hunk count and context stay the same.
 echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST"
 unset STUB_APPROVED; rm -f "$STUB_HEAD_FILE"; : > "$SF/logs/factory.jsonl"
@@ -488,12 +643,14 @@ ok "park records the patch shape for shift-a" "[ $rc = 5 ] && jq -e '.stage==\"a
 export STUB_APPROVED=1
 rc=$(STUB_DIFF=changed STUB_COMPARE=shift-a STUB_COMPARE_NEW=shift-b STUB_UPDATE_HEAD=def456 STUB_BASE_FILES=f.py STUB_BASE_DIFF=insert-before run)
 ok "case F: shifted hunk line ranges with same path, count and context keep review and approval and merge" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -q 'same patch id' '$STUB_LOG' && grep -q 'approval kept: only base moved' '$SF/logs/factory.jsonl'"
+ok "case F: kept approval does not add awaiting-merge-approval or remove merge-approved" "! grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG'"
 # Case G: genuine base-only move confirmed by the base branch's own history: the base changed f.py, explaining the hunk shift.
 park shift-a
 ok "case G: park records the approved head as awaitingHead" "[ $rc = 5 ] && jq -e '.awaitingHead==\"abc123\"' '$ST' >/dev/null"
 export STUB_APPROVED=1
 rc=$(STUB_DIFF=changed STUB_COMPARE=shift-a STUB_COMPARE_NEW=shift-b STUB_UPDATE_HEAD=def456 STUB_BASE_FILES=f.py STUB_BASE_DIFF=insert-before run)
 ok "case G: genuine base-only move with base touching the shifted file keeps approval and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -q 'approval kept: only base moved' '$SF/logs/factory.jsonl'"
+ok "case G: kept approval does not add awaiting-merge-approval or remove merge-approved" "! grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG'"
 ok "case G: base-window check read both merge-bases, the base's changed files and the base's own diff" "grep -q 'compare/main...abc123 --jq .merge_base_commit.sha' '$STUB_LOG' && grep -q 'compare/main...def456 --jq .merge_base_commit.sha' '$STUB_LOG' && grep -q 'compare/oldmb...newmb --jq .files' '$STUB_LOG' && grep -q 'compare/oldmb...newmb' '$STUB_LOG' && grep -q 'vnd.github.v3.diff' '$STUB_LOG'"
 # Case H: adversarial relocation: same hunk content and context moved to another line, merge-bases differ, but the base did not touch f.py.
 park shift-a
@@ -501,6 +658,7 @@ export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=shift-b STUB_COMPARE_OLD=shift-a run)
 ok "case H: relocated hunk in a file the base did not change voids approval (exit 5, no merge)" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q 'approval voided' '$T/out' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+ok "case H: voided approval adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 ok "case H: base-window check queried base changed files and found no f.py" "grep -q 'compare/oldmb...newmb --jq .files' '$STUB_LOG' && ! grep -q 'approval kept' '$SF/logs/factory.jsonl'"
 # Case I: OLD_MB equals NEW_MB: no base movement, so exact unnormalized hunk headers must match even when patch id and shape do.
 park shift-a
@@ -508,12 +666,14 @@ export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=shift-b STUB_COMPARE_OLD=shift-a STUB_OLD_MB=same STUB_NEW_MB=same STUB_BASE_FILES=f.py run)
 ok "case I: same merge-base with shifted hunks voids approval (exit 5, no merge)" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+ok "case I: same merge-base shifted hunk void adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 ok "case I: same merge-base does not consult the base changed-file list" "! grep -q -- '--jq .files' '$STUB_LOG'"
 park shift-a
 export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=changed STUB_COMPARE_OLD=shift-a STUB_OLD_MB=same STUB_NEW_MB=same run)
 ok "case I: same merge-base with an unrelated diff change voids approval (exit 5, no merge)" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q 'approval voided' '$T/out'"
+ok "case I: same merge-base unrelated diff void adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 # Case J: API error fetching a merge-base is unknown: exit 6, keep approval, neither void nor merge.
 park shift-a
 export STUB_APPROVED=1
@@ -538,6 +698,7 @@ export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=shift-b STUB_COMPARE_OLD=shift-a STUB_BASE_FILES=f.py STUB_BASE_DIFF_REFUSED=1 run)
 ok "case O: permanent refusal of the base-window comparison voids approval, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+ok "case O: voided approval adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 park shift-a
 export STUB_APPROVED=1
 rc=$(STUB_DIFF=changed STUB_COMPARE=shift-a STUB_COMPARE_NEW=shift-b STUB_UPDATE_HEAD=def456 STUB_BASE_FILES=f.py STUB_BASE_DIFF_REFUSED=1 run)
@@ -549,6 +710,7 @@ export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=shift-b STUB_COMPARE_OLD=fail run)
 ok "case L: unreachable approved head on the approval re-check voids approval (exit 5), not a retry" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q 'approval voided' '$T/out' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+ok "case L: voided approval adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 # Case M: reviewer reproduction: the base only appends an unrelated comment line to f.py (so f.py is in the base's
 # changed-file list), while the PR's own hunk moved from line 1 to line 50 for an unrelated reason. File membership alone
 # must not carry the approval: the base's own edit positions do not shift line 1 to line 50, so the approval is void.
@@ -557,6 +719,7 @@ export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=shift-b STUB_COMPARE_OLD=shift-a STUB_BASE_FILES=f.py STUB_BASE_DIFF=append-end run)
 ok "case M: reviewer reproduction (base only touches an unrelated line elsewhere in the file) voids approval (exit 5, no merge)" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q 'approval voided' '$T/out' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+ok "case M: voided approval adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 ok "case M: base-window check fetched the base's own diff for oldmb...newmb" "grep -q 'compare/oldmb...newmb' '$STUB_LOG' && grep -q 'vnd.github.v3.diff' '$STUB_LOG'"
 # Case P: the base inserts a repeated 16-line block before the approved hunk, then a later PR edit targets the
 # inserted block at the original coordinates. The raw hunk headers, patch id and shape are identical, but the
@@ -566,6 +729,7 @@ export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=repeat-edit STUB_COMPARE_OLD=repeat-edit STUB_BASE_FILES=f.py STUB_BASE_DIFF=insert-repeat-before run)
 ok "case P: repeated inserted block at original coordinates voids approval despite identical hunk headers, patch id and shape (exit 5, no merge)" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q 'approval voided' '$T/out' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+ok "case P: voided approval adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 ok "case P: base-window check consulted base files and own diff, and did not keep approval" "grep -q 'compare/oldmb...newmb --jq .files' '$STUB_LOG' && grep -q 'compare/oldmb...newmb' '$STUB_LOG' && ! grep -q 'approval kept' '$SF/logs/factory.jsonl'"
 # Case N: base diff fetch failure or parse failure is unknown (API error): exit 6, keep approval, neither void nor merge.
 park shift-a

@@ -8,10 +8,12 @@
 #                 script, which then re-verifies every condition on the latest head, updates the branch, re-tests and merges.
 # Merge queue: one PR at a time under the global merge-queue lock; per-PR lock so only one remediator or merger touches a PR.
 # With merge.allowBotMerge false the onApproval stop still happens but says the PR is ready for the owner to merge by hand (nothing ever merges it).
-# Exit: 0 merged, 2 needs human, 3 PR locked by someone else, 4 conflicts, 5 awaiting approval, 6 GitHub API error (retried next sweep).
+# Exit: 0 merged, 2 needs human, 3 PR locked by someone else, 4 conflicts, 5 awaiting approval, 6 GitHub API error (retried next sweep),
+#       7 waiting for automated reviewers, retry next sweep (merge.reviewWait configured and the head is not settled yet).
 # Test hooks: DRY_MERGE=1 stops just before the real gh pr merge (exit 0, prints DRY_MERGE).
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/diff-checks.sh" || exit 2
+. "$(dirname "$0")/approval-diff.sh" || exit 2
 K=$1; PR=$2; SUBJ=$3; R=$REPO_GH; B="$SF/bin"
 "$B/claimctl.sh" lock "$K"; rc=$?
 if [ $rc -ne 0 ]; then
@@ -20,9 +22,20 @@ if [ $rc -ne 0 ]; then
 fi
 "$B/lock.sh" acquire "pr-$PR" "merge-$K" 90 || { echo "PR $PR is locked: $(cat "$(lock_dir "pr-$PR")/owner.json")"; "$B/claimctl.sh" unlock "$K"; exit 3; }
 HAVE_Q=0
-cleanup() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; "$B/lock.sh" release "pr-$PR"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue; "$B/claimctl.sh" unlock "$K"; }
+cleanup() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$TMP/reviewwait-$$.out" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; "$B/lock.sh" release "pr-$PR"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue; "$B/claimctl.sh" unlock "$K"; }
 trap cleanup EXIT
-fail() { echo "$1"; log "$K" merge "NEEDS HUMAN: $1"; exit ${2:-2}; }
+# Leaving the review wait through any terminal outcome (needs human, conflict, API error, or a successful merge started by
+# a background review-wait relaunch) restores normal claim recovery and stale-claim handling: clear the wait ownership
+# fields so recover.sh/watchdog.sh no longer treat this claim as waiting for automated reviews.
+clear_review_wait() {
+  local f
+  f="$(claim_dir "$K")/state.json"
+  if jq -e '((.reviewWaitUntil // null) != null) or ((.reviewWaitHead // null) != null)' "$f" >/dev/null 2>&1; then
+    "$B/claimctl.sh" set-field "$K" reviewWaitUntil null
+    "$B/claimctl.sh" set-field "$K" reviewWaitHead null
+  fi
+}
+fail() { clear_review_wait; echo "$1"; log "$K" merge "NEEDS HUMAN: $1"; exit ${2:-2}; }
 [ -n "$CHECKS_RE" ] && [[ "$REQUIRED_COUNT" =~ ^[1-9][0-9]*$ ]] || fail "missing or invalid repository CI configuration"
 # CI_ERR_FILE: cr_checks's own stderr for the most recent req() call, as a real file, never a variable req() sets:
 # req() is normally called as "s=$(req)", a command substitution, which runs the whole function in a subshell, so any
@@ -76,122 +89,6 @@ wait_ci() {
 # PR diff hash is carried over to the new head with a short comment instead of being rejected. When only the base branch moved
 # the literal PR diff hash changes, so a comment whose PR own-change patch id and shape still match, and whose hunk line shifts
 # are explained by the base branch's own history, is carried over too.
-# gh_try CMD...: run a forge call up to 3 times (backoff 2s, then 5s). Stdout goes to the file $GH_TRY_FILE; the stderr of every
-# failed attempt is printed to the merge log (this script's output) instead of being discarded. Returns 1 only after the last attempt.
-# Exception: when CMD is cr_compare_diff and it returns bin/forge-gitlab.sh's FG_COMPARE_DIFF_REFUSED (a permanent forge
-# refusal, never a transient error), that exact code is returned at once with no retry, since the result cannot change on
-# a later attempt; base_only_carry_ok relies on seeing it rather than a generic 1. Test hook: GH_TRY_FAST=1 skips the sleeps.
-GH_TRY_FILE="$TMP/ghtry-$$.out"
-gh_try() {
-  local n=0 err="$TMP/ghtry-$$.err" d rc
-  while :; do
-    "$@" >"$GH_TRY_FILE" 2>"$err"; rc=$?
-    if [ $rc -eq 0 ]; then rm -f "$err"; return 0; fi
-    if [ "$1" = cr_compare_diff ] && [ $rc -eq "$FG_COMPARE_DIFF_REFUSED" ]; then
-      echo "gh call permanently refused (not retried): ${*:1:4} :: $(head -c 300 "$err" | tr '\n' ' ')"
-      rm -f "$err"; return $rc
-    fi
-    n=$((n+1)); echo "gh call failed (attempt $n of 3): ${*:1:4} :: $(head -c 300 "$err" | tr '\n' ' ')"
-    if [ $n -ge 3 ]; then rm -f "$err"; return 1; fi
-    d=2; [ $n -ge 2 ] && d=5; [ "${GH_TRY_FAST:-0}" = 1 ] || sleep $d
-  done
-}
-# diff_sha_checked: sets DIFF_SHA to the hash of the PR diff (same hash as review-comment.sh). Retries like gh_try. If the diff cannot
-# be read it returns 1 and leaves DIFF_SHA empty: callers must treat that as "unknown" (api_error), never as an empty or changed diff.
-# Not run in a subshell on purpose: the retry messages go to the merge log.
-DIFF_SHA=""
-diff_sha_checked() {
-  DIFF_SHA=""
-  gh_try cr_diff "$R" "$PR" || return 1
-  DIFF_SHA=$(shasum -a 256 < "$GH_TRY_FILE" | cut -c1-16)
-  [ -n "$DIFF_SHA" ]
-}
-# base_only_carry_ok OLD_HEAD NEW_HEAD decides whether the PR's own change at NEW_HEAD is still the change approved at
-# OLD_HEAD because only the base branch moved. PATCH_ID and PATCH_SHAPE are left set for NEW_HEAD when its diff was read.
-# Returns 0 (match), 1 (mismatch: void the carry-over, or NEW_HEAD's compare diff is permanently unreadable per
-# FG_COMPARE_DIFF_REFUSED: a collapsed, too-large or binary file, or a compare timeout, none of which would read any
-# differently on a later sweep), 3 (forge API error fetching a merge-base, the base's changed files or own diff, or
-# NEW_HEAD's compare diff when the failure was not FG_COMPARE_DIFF_REFUSED: unknown, retry) or 4 (OLD_HEAD compare diff
-# could not be read). PATCH_ID, PATCH_SHAPE and the base-window check must all agree; unknown never counts as the same.
-base_only_carry_ok() {
-  local old_head=$1 new_head=$2
-  local old_diff="$TMP/cmp-old-$$.diff" new_diff="$TMP/cmp-new-$$.diff" base_files="$TMP/cmp-base-$$.txt" base_diff="$TMP/cmp-base-$$.diff"
-  local old_pid old_shape old_hunks new_hunks old_mb new_mb new_rc hprc base_diff_rc
-  PATCH_ID=""; PATCH_SHAPE=""
-  [ -n "$old_head" ] && [ -n "$new_head" ] || return 1
-  gh_try cr_compare_diff "$R" "$BASE_BRANCH" "$old_head" || return 4
-  cp "$GH_TRY_FILE" "$old_diff" || return 4
-  diff_fingerprints "$old_diff" || return 1
-  old_pid=$PATCH_ID; old_shape=$PATCH_SHAPE
-  old_hunks=$(raw_hunk_hash "$old_diff")
-  gh_try cr_compare_diff "$R" "$BASE_BRANCH" "$new_head"; new_rc=$?
-  if [ $new_rc -ne 0 ]; then
-    # A permanent forge refusal on the new head (collapsed/too-large/binary file, compare timeout) will never read
-    # differently later: void the carry-over now, the same as an unreachable OLD_HEAD above, instead of returning 3
-    # and retrying forever on a result that cannot change (PR 19 discussion r4941172543). Clear PATCH_ID/PATCH_SHAPE
-    # first: they still hold OLD_HEAD's values here, and a caller that records them against NEW_HEAD on this void
-    # path must never pair NEW_HEAD with fingerprints that describe a different head (PR 19 discussion r4947235738).
-    if [ $new_rc -eq "$FG_COMPARE_DIFF_REFUSED" ]; then PATCH_ID=""; PATCH_SHAPE=""; return 1; fi
-    return 3
-  fi
-  cp "$GH_TRY_FILE" "$new_diff" || return 3
-  diff_fingerprints "$new_diff" || return 1
-  new_hunks=$(raw_hunk_hash "$new_diff")
-  [ -n "$old_pid" ] && [ -n "$old_shape" ] && [ "$PATCH_ID" = "$old_pid" ] && [ "$PATCH_SHAPE" = "$old_shape" ] || return 1
-  gh_try cr_merge_base "$R" "$BASE_BRANCH" "$old_head" || return 3
-  old_mb=$(tr -d '[:space:]' < "$GH_TRY_FILE")
-  gh_try cr_merge_base "$R" "$BASE_BRANCH" "$new_head" || return 3
-  new_mb=$(tr -d '[:space:]' < "$GH_TRY_FILE")
-  [ -n "$old_mb" ] && [ -n "$new_mb" ] || return 3
-  if [ "$old_mb" = "$new_mb" ]; then
-    # No base movement between the two checks: any hunk shift is not explained by the base, so require exact hunk headers too.
-    [ "$old_hunks" = "$new_hunks" ] || return 1
-    return 0
-  fi
-  # The base branch moved: its own changed files and its own edit positions must explain every file whose hunk positions
-  # shifted. A transient base_diff fetch or parse failure is unknown (return 3, retry); a permanent forge refusal on
-  # the base-window comparison itself (an unrelated collapsed, too-large or binary file in that range, or a compare
-  # timeout) will never read differently later, so it voids the carry-over now (return 1), the same as a permanent
-  # refusal on the new head above, instead of retrying forever on a result that cannot change.
-  gh_try cr_compare_files "$R" "$old_mb" "$new_mb" || return 3
-  cp "$GH_TRY_FILE" "$base_files" || return 3
-  gh_try cr_compare_diff "$R" "$old_mb" "$new_mb"; base_diff_rc=$?
-  if [ $base_diff_rc -ne 0 ]; then
-    [ $base_diff_rc -eq "$FG_COMPARE_DIFF_REFUSED" ] && return 1
-    return 3
-  fi
-  cp "$GH_TRY_FILE" "$base_diff" || return 3
-  hunk_positions_ok "$old_diff" "$new_diff" "$base_files" "$base_diff"; hprc=$?
-  case $hprc in
-    0) ;;
-    3) return 3;;
-    *) return 1;;
-  esac
-  return 0
-}
-# patch_id_for_head HEAD: sets PATCH_ID and PATCH_SHAPE for the PR's own change at HEAD (the compare diff of merge-base..HEAD)
-# and records HEAD in PATCH_HEAD. On an API failure it returns 3; if the diff is empty or has no patch id it returns 1 and
-# leaves PATCH_ID and PATCH_SHAPE empty. Callers must never treat an unknown patch id or shape as the same as a recorded one.
-PATCH_ID=""
-PATCH_SHAPE=""
-PATCH_HEAD=""
-patch_id_for_head() {
-  local head=$1
-  PATCH_ID=""; PATCH_SHAPE=""; PATCH_HEAD=$head
-  [ -n "$head" ] || return 1
-  gh_try cr_compare_diff "$R" "$BASE_BRANCH" "$head" || return 3
-  diff_fingerprints "$GH_TRY_FILE"
-}
-# patch_id_checked [HEAD]: same as patch_id_for_head, reading the current PR head when HEAD is not given.
-patch_id_checked() {
-  local head=${1:-}
-  PATCH_ID=""; PATCH_SHAPE=""; PATCH_HEAD=""
-  if [ -z "$head" ]; then
-    gh_try cr_view "$R" "$PR" headSha || return 3
-    head=$(jq -r .headSha < "$GH_TRY_FILE"); [ -n "$head" ] && [ "$head" != null ] || return 3
-  fi
-  patch_id_for_head "$head"
-}
 # review_comment_ok returns 0 (approved review for the latest head), 1 (review comment missing, not APPROVED, or stale: a real
 # failure) or 3 (forge API or network error after 3 attempts: not a verdict on the review, retried by the next sweep).
 # Sets VERIFIED_HEAD to the head sha it just read, before anything else can move the branch: the squash merge step
@@ -234,10 +131,97 @@ Review carried over to head \`${head:0:12}\`: the PR's own change has the same p
 }
 # An API or network error is not a failed merge rule: log it without NEEDS HUMAN, release the locks (EXIT trap) and exit 6. The
 # claim keeps its stage, so approvals.sh (stage awaiting-approval) or recover.sh (stage merging) runs merge.sh again on the next sweep.
-api_error() { echo "api error, will retry on next sweep: $1"; log "$K" merge "api error, will retry on next sweep: $1"; exit 6; }
+api_error() { clear_review_wait; echo "api error, will retry on next sweep: $1"; log "$K" merge "api error, will retry on next sweep: $1"; exit 6; }
+# review_wait_state: prints one token line and sets RW_UNTIL and RW_NOTE. Tokens:
+#   settled              no reviewWait, GitLab (ignored with a log line), or every listed check completed and every listed bot reviewed head
+#   wait:<missing>       not settled yet and the deadline has not passed
+#   timeout:<missing>    not settled and maxMinutes since the head was pushed (or the first-observed fallback) have passed
+# Any read error from cr_checks, cr_list_reviews or cr_head_pushed counts as not settled until the deadline, then as a timeout
+# with the error text named. The deadline is stored once per head on the claim as reviewWaitUntil so sweeps never extend it.
+RW_UNTIL=""; RW_NOTE=""
+review_wait_state() {
+  local cfg checks bots maxi head short now deadline existing_until existing_head
+  local checks_out checks_rc reviews_out reviews_rc pushed_out pushed_rc pushed pushed_epoch
+  local item err read_err="" missing="" combined
+  RW_UNTIL=""; RW_NOTE=""
+  cfg=$(review_wait)
+  case "$cfg" in ""|null) echo settled; return 0;; esac
+  if [ "$FORGE" = gitlab ]; then log "$K" merge "reviewWait ignored on GitLab"; echo settled; return 0; fi
+  checks=$(printf '%s' "$cfg" | jq -r '.checks[]?' 2>/dev/null)
+  bots=$(printf '%s' "$cfg" | jq -r '.bots[]?' 2>/dev/null)
+  maxi=$(printf '%s' "$cfg" | jq -r '.maxMinutes // 20' 2>/dev/null)
+  [[ "$maxi" =~ ^[1-9][0-9]*$ ]] || maxi=20
+  head="$VERIFIED_HEAD"; short="${head:0:7}"
+  [ -n "$head" ] || { head="unknown"; short="unknown"; read_err="could not determine the current head"; }
+
+  checks_rc=0
+  checks_out=$(cr_checks "$R" "$PR" 2>&1) || checks_rc=$?
+  if [ $checks_rc -eq 0 ] && printf '%s' "$checks_out" | jq -e 'type=="array"' >/dev/null 2>&1; then
+    while IFS= read -r item; do
+      [ -n "$item" ] || continue
+      # A check is complete only when it has a terminal run and no pending run for the same name: statusCheckRollup keeps
+      # an older completed duplicate alongside a newer pending replacement (bin/forge-github.sh), and that older run must
+      # never settle the wait while its replacement is still running.
+      printf '%s' "$checks_out" | jq -e --arg n "$item" \
+        '[.[] | select(.name==$n)] as $runs
+         | ($runs | any(.state=="pass" or .state=="fail" or .state=="other"))
+           and ($runs | all(.state!="pending"))' >/dev/null 2>&1 \
+        || missing="${missing:+$missing; }check $item did not complete on head $short within $maxi minutes"
+    done <<< "$checks"
+  else
+    err=$(printf '%s' "$checks_out" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
+    read_err="could not read checks for head $short within $maxi minutes: ${err:-cr_checks failed}"
+  fi
+
+  reviews_rc=0
+  reviews_out=$(cr_list_reviews "$R" "$PR" 2>&1) || reviews_rc=$?
+  if [ $reviews_rc -eq 0 ] && printf '%s' "$reviews_out" | jq -e 'type=="array"' >/dev/null 2>&1; then
+    while IFS= read -r item; do
+      [ -n "$item" ] || continue
+      printf '%s' "$reviews_out" | jq -e --arg b "$item" --arg h "$head" \
+        'any(.[]; .author==$b and .commitId==$h)' >/dev/null 2>&1 \
+        || missing="${missing:+$missing; }$item did not review head $short within $maxi minutes"
+    done <<< "$bots"
+  else
+    err=$(printf '%s' "$reviews_out" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
+    read_err="${read_err:+$read_err; }could not read reviews for head $short within $maxi minutes: ${err:-cr_list_reviews failed}"
+  fi
+
+  pushed_rc=0
+  pushed_out=$(cr_head_pushed "$R" "$PR" 2>&1) || pushed_rc=$?
+  pushed=$(printf '%s' "$pushed_out" | head -n1 | tr -d '\r' | sed 's/^ //; s/ $//')
+  pushed_epoch=""
+  [ $pushed_rc -eq 0 ] && [ -n "$pushed" ] && pushed_epoch=$(iso_to_epoch "$pushed")
+  if [ -z "$pushed_epoch" ]; then
+    err=$(printf '%s' "$pushed_out" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
+    read_err="${read_err:+$read_err; }could not read head push time for head $short within $maxi minutes: ${err:-cr_head_pushed failed}"
+  fi
+
+  if [ -z "$missing" ] && [ -z "$read_err" ]; then echo settled; return 0; fi
+  if [ -n "$missing" ] && [ -n "$read_err" ]; then combined="$missing; $read_err"
+  else combined="${missing:-$read_err}"; fi
+
+  now=$(now_epoch)
+  existing_until=$(jq -r '.reviewWaitUntil // empty' "$(claim_dir "$K")/state.json" 2>/dev/null)
+  existing_head=$(jq -r '.reviewWaitHead // empty' "$(claim_dir "$K")/state.json" 2>/dev/null)
+  if [[ "$existing_until" =~ ^[0-9]+$ ]] && { [ -z "$existing_head" ] || [ "$existing_head" = "$head" ]; }; then
+    deadline=$existing_until
+  elif [ -n "$pushed_epoch" ]; then
+    deadline=$(( pushed_epoch + maxi*60 ))
+  else
+    deadline=$(( now + maxi*60 ))
+  fi
+  RW_UNTIL="$deadline"
+  if [ "$now" -ge "$deadline" ]; then
+    RW_NOTE=" Review wait timed out: $combined."
+    echo "timeout:$combined"
+  else
+    echo "wait:$combined"
+  fi
+}
 # Conditions that do not depend on the branch being up to date (merge.requires, minus CI and merge state).
 verify_common() { # [ready]: "ready" skips only the allowBotMerge check, for the first pass that parks the PR as green and reviewed
-  local un="" base
+  local un="" base revs me blocked
   gh_try cr_view "$R" "$PR" baseBranch || api_error "could not read PR base"
   base=$(jq -r .baseBranch < "$GH_TRY_FILE")
   [ "$base" = "$BASE_BRANCH" ] || fail "PR base is not $BASE_BRANCH"
@@ -246,6 +230,17 @@ verify_common() { # [ready]: "ready" skips only the allowBotMerge check, for the
   un=$(cat "$GH_TRY_FILE")
   [ -n "$un" ] || api_error "GitHub returned no review thread count for PR $PR"
   [ "$un" = "0" ] || fail "unresolved review threads: $un"
+  # no-changes-requested: the latest review per reviewer (anyone but the factory account) must not be
+  # CHANGES_REQUESTED. cr_latest_reviews returns nothing on GitLab, so this is GitHub-only in practice.
+  gh_try cr_latest_reviews "$R" "$PR" \
+    || api_error "could not read the reviews of PR $PR from GitHub after 3 attempts"
+  revs=$(cat "$GH_TRY_FILE")
+  if [ -n "$revs" ] && [ "$revs" != "[]" ]; then
+    gh_try cr_whoami "$R" || api_error "could not read the factory account login for PR $PR after 3 attempts"
+    me=$(cat "$GH_TRY_FILE")
+    blocked=$(printf '%s' "$revs" | jq -r --arg me "$me" '[.[] | select(.state=="CHANGES_REQUESTED" and .login!=$me) | .login] | unique | join(", ")')
+    [ -z "$blocked" ] || fail "changes requested by $blocked"
+  fi
   retry orca linear issue "$K" --json | jq -r '[.result.issue.labels[].name]|join(",")' | grep -q -E 'needs-human|security' && fail "blocking label on $K"
   if [ "$1" = ready ]; then jq -e '.enabled==true' "$POL" >/dev/null || fail "policy is disabled"
   else jq -e '.enabled==true and .merge.allowBotMerge==true' "$POL" >/dev/null || fail "policy forbids merge"; fi
@@ -270,6 +265,27 @@ if [ "$BOT_MERGE" = false ] || [ "$MODE" = "onApproval" ]; then
   if [ "$BOT_MERGE" = true ] && APPROVED_HOW=$("$B/approval.sh" "$K" "$PR"); then echo "approval signal: $APPROVED_HOW"
   else
     STAGE=$(jq -r .stage "$(claim_dir "$K")/state.json"); AL=$(awaiting_label); AP=$(approval_label); CMD=$(approval_cmd)
+    # merge.reviewWait applies only to this parking step (green, reviewed PR waiting for owner approval). It never runs on
+    # the approved merge path above, so an already approved PR (including a base-only update) merges without waiting.
+    RW_NOTE=""
+    if [ "$BOT_MERGE" = true ] && [ "$STAGE" != "awaiting-approval" ]; then
+      RW_FILE="$TMP/reviewwait-$$.out"
+      review_wait_state > "$RW_FILE"
+      RW_TOKEN=$(cat "$RW_FILE")
+      case "$RW_TOKEN" in
+        wait:*)
+          "$B/claimctl.sh" set-field "$K" prNumber "$PR"
+          "$B/claimctl.sh" set-field "$K" repo "$R"
+          "$B/claimctl.sh" set-field "$K" mergeSubject "$SUBJ"
+          "$B/claimctl.sh" set-field "$K" reviewWaitHead "$VERIFIED_HEAD"
+          "$B/claimctl.sh" set-field "$K" reviewWaitUntil "$RW_UNTIL"
+          log "$K" merge "waiting for reviews: ${RW_TOKEN#wait:}"
+          echo "waiting for reviewers: ${RW_TOKEN#wait:}"
+          exit 7;;
+      esac
+    fi
+    # Parking (on time out or when settled) retires the wait fields so later recover/watchdog sweeps treat the claim normally.
+    clear_review_wait
     # Read the diff hash BEFORE anything changes (label, stage, comments): if GitHub cannot be read, nothing is half done.
     if [ "$STAGE" != "awaiting-approval" ]; then
       diff_sha_checked || api_error "could not read the diff of PR $PR from GitHub after 3 attempts"
@@ -289,8 +305,8 @@ if [ "$BOT_MERGE" = false ] || [ "$MODE" = "onApproval" ]; then
       "$B/claimctl.sh" set-field "$K" awaitingPatchId "$PATCH_ID"
       "$B/claimctl.sh" set-field "$K" awaitingPatchShape "$PATCH_SHAPE"
       if [ "$BOT_MERGE" = true ]; then
-        MSG="This PR is green, reviewed and conflict free. The Software Factory is waiting for the owner's merge approval before it squash merges. To approve, add the label $AP or comment exactly $CMD on this PR. Authored by AI"
-        LINEAR_MSG="Waiting for merge approval on $(change_request_url "$PR"). Add the label $AP or comment exactly $CMD on the PR to approve. Authored by AI"
+        MSG="This PR is green, reviewed and conflict free. The Software Factory is waiting for the owner's merge approval before it squash merges. To approve, add the label $AP or comment exactly $CMD on this PR.${RW_NOTE} Authored by AI"
+        LINEAR_MSG="Waiting for merge approval on $(change_request_url "$PR"). Add the label $AP or comment exactly $CMD on the PR to approve.${RW_NOTE} Authored by AI"
       else
         MSG="This PR is green, reviewed and conflict free: it is ready for the owner to merge. Bot merging is switched off in the policy (merge.allowBotMerge is false), so the Software Factory will not merge it; please merge it yourself. Authored by AI"
         LINEAR_MSG="$(change_request_url "$PR") is ready for manual merge. Bot merging is switched off. Authored by AI"
@@ -361,13 +377,15 @@ if [ "$MODE" = "onApproval" ]; then
       log "$K" merge "approval kept: only base moved"; echo "approval kept: only base moved"
     else
       cr_label_remove "$R" "$PR" "$(approval_label)" >/dev/null 2>&1
+      ensure_label "$R" "$(awaiting_label)" FBCA04 "Software Factory: PR is green and reviewed, waiting for the owner's merge approval"
+      cr_label_add "$R" "$PR" "$(awaiting_label)" >/dev/null 2>&1
       "$B/claimctl.sh" set-stage "$K" awaiting-approval; "$B/claimctl.sh" set-field "$K" awaitingSince "$(date -u +%FT%TZ)"; "$B/claimctl.sh" set-field "$K" awaitingDiffSha "$DIFF_SHA"; "$B/claimctl.sh" set-field "$K" awaitingHead "$CUR_HEAD"; "$B/claimctl.sh" set-field "$K" awaitingPatchId "$PATCH_ID"; "$B/claimctl.sh" set-field "$K" awaitingPatchShape "$PATCH_SHAPE"
       retry cr_comment "$R" "$PR" --body "The code of this PR changed after it entered the approval queue, so the earlier approval is void. Approve again with the label $(approval_label) or a comment that is exactly $(approval_cmd). Authored by AI" >/dev/null 2>&1
       log "$K" merge "approval voided: PR diff changed"; echo "approval voided, awaiting again"; exit 5
     fi
   fi
 fi
-if [ "$DRY_MERGE" = 1 ]; then echo "DRY_MERGE: would squash merge PR $PR now (mode $MODE, approval ${APPROVED_HOW:-n/a})"; log "$K" merge "DRY_MERGE reached final step for PR $PR"; exit 0; fi
+if [ "$DRY_MERGE" = 1 ]; then clear_review_wait; echo "DRY_MERGE: would squash merge PR $PR now (mode $MODE, approval ${APPROVED_HOW:-n/a})"; log "$K" merge "DRY_MERGE reached final step for PR $PR"; exit 0; fi
 if [ "$FORGE" = gitlab ]; then
   # Pin the merge to VERIFIED_HEAD: review, conflicts and (just above) a fresh CI check have all been confirmed on
   # exactly this head. A fresh read here, right before merging, would reopen exactly the gap --sha is meant to close,
@@ -379,4 +397,4 @@ else
 fi
 for _ in 1 2 3 4 5 6; do out=$(cr_view "$R" "$PR" state,mergeCommitSha 2>/dev/null | jq -r '.state+" "+(.mergeCommitSha//"")'); case "$out" in merged*) break;; esac; sleep 5; done
 echo "$out"
-case "$out" in merged*) log "$K" merge "PR $PR squash merged ${out#merged } (mode $MODE ${APPROVED_HOW:+approval: $APPROVED_HOW})"; exit 0;; *) fail "merge did not complete: $out";; esac
+case "$out" in merged*) clear_review_wait; log "$K" merge "PR $PR squash merged ${out#merged } (mode $MODE ${APPROVED_HOW:+approval: $APPROVED_HOW})"; exit 0;; *) fail "merge did not complete: $out";; esac

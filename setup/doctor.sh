@@ -43,6 +43,25 @@ fi
 
 echo "== 2. Install files in $SF"
 if [ ! -d "$SF" ]; then bad "install folder does not exist"; hint "run setup/init.sh first"; echo "RESULT: $pass passed, $warn warnings, $fail failed"; exit 1; fi
+SNAP="$SF/snapshot/manifest.json"
+if [ ! -f "$SNAP" ] || ! jq -e . "$SNAP" >/dev/null 2>&1; then
+  wrn "no install snapshot (snapshot/manifest.json missing or unreadable)"
+  hint "re-run setup/init.sh --force from a current clone to record one"
+else
+  SC=$(jq -r '.templateCommit // empty' "$SNAP")
+  CC=$(git -C "$HERE" rev-parse HEAD 2>/dev/null || echo "")
+  if [ -z "$CC" ]; then
+    wrn "cannot read this clone's HEAD to compare against the install snapshot"
+  elif [ -z "$SC" ]; then
+    wrn "install snapshot has no recorded template commit"
+    hint "re-run setup/init.sh --force from this clone to record one"
+  elif [ "$SC" != "$CC" ]; then
+    wrn "install snapshot's template commit differs from this clone's HEAD ($SC vs $CC)"
+    hint "run setup/init.sh upgrade from this clone to update the install while keeping your policy"
+  else
+    ok "install snapshot matches this clone's template commit"
+  fi
+fi
 for f in bin/lib.sh bin/projects.sh bin/forge.sh bin/forge-github.sh bin/forge-gitlab.sh bin/diff-checks.sh bin/merge.sh bin/claimctl.sh bin/run.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh \
   bin/blockers.sh bin/idea-plan-check.sh bin/idea-project-prepare.sh bin/idea-project-record.sh bin/idea-project-verify.sh \
   precheck-intake.sh precheck-health.sh precheck-ideas.sh PLAYBOOK.md intake-policy.json; do
@@ -67,6 +86,22 @@ if jq -e . "$P" >/dev/null 2>&1; then
   ENABLED=$(jq -r .enabled "$P"); [ "$ENABLED" = "true" ] && wrn "the factory is ENABLED (master switch on)" || ok "the master switch is off (enabled false)"
   [ "$(jq -r .merge.allowBotMerge "$P")" = "false" ] && ok "bots cannot merge (allowBotMerge false)" || wrn "bots MAY merge (allowBotMerge true); make sure that is intended"
 fi
+if jq -e '.repositories | length > 1' "$P" >/dev/null 2>&1; then
+  N=$(jq -r '.repositories | length' "$P")
+  FOUND=0; MISSING=""
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    if grep -rqFw -- "$name" "$SF/bots-rendered" "$SF/prompts" "$SF/PLAYBOOK.md" "$SF/scorers" 2>/dev/null; then
+      FOUND=$((FOUND+1))
+    else
+      MISSING="$MISSING $name"
+    fi
+  done < <(jq -r '.repositories[] | if (.forge//"github")=="gitlab" then (.project|split("/")[-1]) else (.github|split("/")[-1]) end' "$P")
+  if [ "$FOUND" -lt "$N" ]; then
+    wrn "installed instruction files still name a single repository while $N are configured"
+    hint "these repositories are not named in the installed instruction files:$MISSING (edit or re-render so they do not hardcode one repo)"
+  fi
+fi
 while IFS= read -r PROJ; do
   echo "== Project: $PROJ"
   SKIP=$(jq -r --arg p "$PROJ" '
@@ -86,6 +121,15 @@ while IFS= read -r PROJ; do
   CO=$(field '.path // empty'); BASE=$(field '.baseBranch // empty')
   CO="${CO/#\~/$HOME}"; REQN=$(field '.requiredCheckCount // $policy.merge.requiredCheckCount // 2')
   CRE=$(field '.checksRe // empty'); FORGE=$(field '.forge // "github"')
+  RW=$(field '.reviewWait // $policy.merge.reviewWait // empty')
+  if [ -n "$RW" ] && [ "$RW" != null ]; then
+    RWC=$(printf '%s' "$RW" | jq -r '[.checks[]?] | join(", ")' 2>/dev/null)
+    RWB=$(printf '%s' "$RW" | jq -r '[.bots[]?] | join(", ")' 2>/dev/null)
+    RWM=$(printf '%s' "$RW" | jq -r '.maxMinutes // "?"' 2>/dev/null)
+    echo "      reviewWait: checks [$RWC], bots [$RWB], maxMinutes $RWM"
+  else
+    echo "      reviewWait: not set"
+  fi
   if [ "$FORGE" = gitlab ]; then
     GLHOST=$(field '.host // "gitlab.com"'); GLPROJECT=$(field '.project // empty')
     REPO="https://$GLHOST/$GLPROJECT"
@@ -157,8 +201,8 @@ if [ -n "${TEAM:-}" ]; then
   else bad "orca cannot read Linear team $TEAM project \"$PROJ\": $(echo "$LO" | head -c 160)"; hint "check the team key, the exact project name, and run: orca linear connect < keyfile"; fi
   LB=$(ro_orca linear team labels --team "$TEAM" --json 2>/dev/null | jq -r '.result.labels[]?.name' 2>/dev/null)
   if [ -n "$LB" ]; then
-    miss=""; for l in agent-ready needs-human plan-approval-required aspirational security idea spec-ready approve-split approve-project merge-approval-required auto-merge-ok; do echo "$LB" | grep -qxF "$l" || miss="$miss $l"; done
-    [ -z "$miss" ] && ok "all eleven factory labels exist in team $TEAM" || { bad "missing Linear labels:$miss"; hint "create them in Linear (Team settings, Labels); the factory never creates labels itself"; }
+    miss=""; for l in agent-ready needs-human plan-approval-required aspirational security idea spec-ready approve-split approve-project merge-approval-required auto-merge-ok install-approved install-approval-required; do echo "$LB" | grep -qxF "$l" || miss="$miss $l"; done
+    [ -z "$miss" ] && ok "all thirteen factory labels exist in team $TEAM" || { bad "missing Linear labels:$miss"; hint "create them in Linear (Team settings, Labels); the factory never creates labels itself"; }
   else wrn "could not list the labels of team $TEAM"; fi
   ST=$(ro_orca linear team states --team "$TEAM" --json 2>/dev/null | jq -r '.result.states[]?.name' 2>/dev/null)
   if [ -n "$ST" ]; then
@@ -174,8 +218,8 @@ done < <(jq -r '.repositories|keys_unsorted[]' "$P" 2>/dev/null)
 if [ $OFFLINE = 0 ]; then
 BL=$(ro_orca bot list 2>/dev/null)
 if [ -n "$BL" ]; then
-  miss=""; for b in "Factory Lead" "Architect" "Spec Validator" "Developer" "QA Validator" "PR Maintenance" "Code Reviewer" "Lightweight Triage" "Complex Escalation"; do echo "$BL" | grep -qE "^\"?bot:$b\"? \(" || miss="$miss [$b]"; done
-  [ -z "$miss" ] && ok "all nine bots exist" || { wrn "bots not found:$miss"; hint "create them in the Orca app; see docs/INIT.md section 4"; }
+  miss=""; for b in "Factory Lead" "Architect" "Spec Validator" "Developer" "QA Validator" "PR Maintenance" "Code Reviewer" "Lightweight Triage" "Complex Escalation" "Installer"; do echo "$BL" | grep -qE "^\"?bot:$b\"? \(" || miss="$miss [$b]"; done
+  [ -z "$miss" ] && ok "all ten bots exist" || { wrn "bots not found:$miss"; hint "create them in the Orca app; see docs/INIT.md section 4"; }
 else wrn "could not read 'orca bot list'"; fi
 AL=$(ro_orca automations list 2>/dev/null)
 if [ -n "$AL" ]; then

@@ -1,0 +1,92 @@
+#!/bin/bash
+# clear-approval.sh [--dry] KEY PR
+# Clear a stale merge-approved label after a maintenance push changes the PR's own diff, and restore
+# awaiting-merge-approval. Idempotent and always exits 0: the authoritative approval verdict stays in bin/merge.sh.
+. "$(dirname "$0")/lib.sh"
+. "$(dirname "$0")/diff-checks.sh"
+. "$(dirname "$0")/approval-diff.sh"
+DRY=0
+if [ "${1:-}" = "--dry" ]; then DRY=1; shift; fi
+K=${1:-}; PR=${2:-}; R=$REPO_GH
+cleanup() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; }
+trap cleanup EXIT
+[ -n "$K" ] && [ -n "$PR" ] || exit 0
+F="$(claim_dir "$K")/state.json"
+[ -f "$F" ] || exit 0
+WANT=$(jq -r '.awaitingDiffSha // empty' "$F" 2>/dev/null)
+[ -n "$WANT" ] || exit 0
+WANT_HEAD=$(jq -r '.awaitingHead // empty' "$F" 2>/dev/null)
+WANT_PID=$(jq -r '.awaitingPatchId // empty' "$F" 2>/dev/null)
+WANT_SHAPE=$(jq -r '.awaitingPatchShape // empty' "$F" 2>/dev/null)
+PENDING=$(jq -r '.awaitingLabelPending // false' "$F" 2>/dev/null)
+AP=$(approval_label); AL=$(awaiting_label)
+gh_try cr_view "$R" "$PR" labels || exit 0
+LBL=$(jq -r '.labels[]?' < "$GH_TRY_FILE" 2>/dev/null)
+# If a previous clear removed merge-approved but could not add the awaiting label, restore it even though
+# merge-approved is now absent; otherwise a temporary forge outage hides the PR's waiting state forever.
+if [ "$PENDING" = true ] && printf '%s\n' "$LBL" | grep -qx "$AL" && [ "$DRY" = 0 ]; then
+  "$SF/bin/claimctl.sh" set-field "$K" awaitingLabelPending false
+fi
+if [ "$PENDING" = true ] && ! printf '%s\n' "$LBL" | grep -qx "$AL" && ! printf '%s\n' "$LBL" | grep -qx "$AP"; then
+  if [ "$DRY" = 1 ]; then echo "WOULD add $AL on PR $PR: restore the awaiting label after an earlier failed add"; exit 0; fi
+  retry cr_label_add "$R" "$PR" "$AL" >/dev/null 2>&1
+  RC=$?
+  if [ "$RC" != 0 ]; then
+    echo "warning: still failed to add $AL on PR $PR (exit $RC); will retry next sweep"
+    log "$K" clear-approval "still failed to add $AL on PR $PR (exit $RC); will retry next sweep"
+    exit 0
+  fi
+  "$SF/bin/claimctl.sh" set-field "$K" awaitingLabelPending false
+  log "$K" clear-approval "restored $AL on PR $PR after an earlier failed add"
+  echo "restored $AL on PR $PR after an earlier failed add"
+fi
+printf '%s\n' "$LBL" | grep -qx "$AP" || exit 0
+gh_try cr_view "$R" "$PR" headSha || exit 0
+CUR_HEAD=$(jq -r '.headSha // empty' < "$GH_TRY_FILE" 2>/dev/null)
+[ -n "$CUR_HEAD" ] || exit 0
+diff_sha_checked || exit 0
+KEEP=0
+if [ "$DIFF_SHA" = "$WANT" ]; then
+  KEEP=1
+elif [ -n "$WANT_HEAD" ]; then
+  base_only_carry_ok "$WANT_HEAD" "$CUR_HEAD"; prc=$?
+  if [ "$prc" = 3 ]; then exit 0; fi
+  if [ "$prc" = 0 ] && [ -n "$WANT_PID" ] && [ -n "$WANT_SHAPE" ] && [ "$PATCH_ID" = "$WANT_PID" ] && [ "$PATCH_SHAPE" = "$WANT_SHAPE" ]; then KEEP=1; fi
+fi
+[ "$KEEP" = 1 ] && exit 0
+if [ "$DRY" = 1 ]; then echo "WOULD clear $AP on PR $PR: the code changed after approval"; exit 0; fi
+# Remove the approval label, then re-read the labels: never announce a clear or refresh the approval baseline unless
+# merge-approved is confirmed gone. A failed removal is logged and retried by the next approvals.sh sweep.
+retry cr_label_remove "$R" "$PR" "$AP" >/dev/null 2>&1
+RM_RC=$?
+REMOVED=0
+if gh_try cr_view "$R" "$PR" labels && ! jq -re --arg n "$AP" '[.labels[]?] | index($n)' < "$GH_TRY_FILE" >/dev/null 2>&1; then
+  REMOVED=1
+fi
+if [ "$REMOVED" != 1 ]; then
+  echo "failed to remove $AP on PR $PR (exit $RM_RC); approval not cleared, will retry next sweep"
+  log "$K" clear-approval "failed to remove $AP on PR $PR (exit $RM_RC); approval not cleared, will retry next sweep"
+  exit 0
+fi
+retry cr_label_add "$R" "$PR" "$AL" >/dev/null 2>&1
+ADD_RC=$?
+if [ "$ADD_RC" != 0 ]; then
+  "$SF/bin/claimctl.sh" set-field "$K" awaitingLabelPending true
+  echo "warning: removed $AP on PR $PR but failed to add $AL (exit $ADD_RC); will restore it next sweep"
+  log "$K" clear-approval "removed $AP on PR $PR but failed to add $AL (exit $ADD_RC); will restore it next sweep"
+else
+  "$SF/bin/claimctl.sh" set-field "$K" awaitingLabelPending false
+fi
+# Refresh the awaiting baseline to the new head, as merge.sh's void path does: the old snapshot must not match a fresh
+# owner approval on this head, and awaitingSince must move so an old /merge comment cannot count as renewed approval.
+PATCH_ID=""; PATCH_SHAPE=""
+patch_id_checked "$CUR_HEAD" >/dev/null 2>&1 || true
+"$SF/bin/claimctl.sh" set-field "$K" awaitingSince "$(date -u +%FT%TZ)"
+"$SF/bin/claimctl.sh" set-field "$K" awaitingDiffSha "$DIFF_SHA"
+"$SF/bin/claimctl.sh" set-field "$K" awaitingHead "$CUR_HEAD"
+"$SF/bin/claimctl.sh" set-field "$K" awaitingPatchId "$PATCH_ID"
+"$SF/bin/claimctl.sh" set-field "$K" awaitingPatchShape "$PATCH_SHAPE"
+retry cr_comment "$R" "$PR" --body "The code of this PR changed after approval, so the earlier approval is void. Approve again with the label $AP or a comment that is exactly $(approval_cmd). Authored by AI" >/dev/null 2>&1
+log "$K" clear-approval "approval cleared: PR diff changed (PR $PR)"
+if [ "$ADD_RC" = 0 ]; then echo "cleared $AP on PR $PR: the diff changed after approval; added $AL"; else echo "cleared $AP on PR $PR: the diff changed after approval; will add $AL on the next sweep"; fi
+exit 0

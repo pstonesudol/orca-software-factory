@@ -7,6 +7,10 @@ if [ "$cmd" != active ] && ! [[ "$K" =~ ^[A-Za-z0-9]+-[0-9]+$ ]]; then echo "inv
 case $cmd in
  unblocked) check_blockers "$K";;
  claim)
+  if [ -x "$SF/bin/lock.sh" ] && "$SF/bin/lock.sh" show install >/dev/null 2>&1; then
+    echo "claim $K refused: install-fix is running (lock install is held)" >&2
+    exit 1
+  fi
   check_blockers "$K" || exit $?
   D=$(claim_dir "$K")
   N=$(date -u +%FT%TZ)

@@ -588,6 +588,9 @@ forge_gitlab_list_comments() { # REPO NUM -> [{id,author,authorIsBot,body,create
   printf '%s\n' "$out"
 }
 
+forge_gitlab_list_reviews() { printf '[]\n'; } # unsupported; merge.reviewWait is ignored on GitLab
+forge_gitlab_head_pushed() { :; }                # unsupported (no push time); merge.reviewWait is ignored on GitLab
+
 forge_gitlab_unresolved_threads() { # REPO NUM -> integer
   _gl_split "$1"
   local raw rc out
@@ -597,6 +600,8 @@ forge_gitlab_unresolved_threads() { # REPO NUM -> integer
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the discussions of merge request $2" >&2; return 1; }
   printf '%s\n' "$out"
 }
+
+forge_gitlab_latest_reviews() { :; } # GitLab has no per-reviewer review state; the merge gate reads nothing here
 
 forge_gitlab_label_list() { # REPO -> newline-separated label names
   _gl_split "$1"

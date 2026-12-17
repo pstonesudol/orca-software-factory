@@ -3,6 +3,9 @@
 # (default 45) gets: live worker stopped, needs-human label, Linear comment, issue back to $RESET_STATE (default Todo), claim released.
 # The stage awaiting-approval never times out: the factory is waiting for the owner, not stuck.
 # A claim with onHold true is also exempt: it is parked on an owner decision raised through an item.
+# A claim with reviewWaitUntil is never released: on each sweep watchdog.sh reruns merge.sh in the background so it can
+# park the PR as soon as the listed reviews settle, or on timeout with the missing reviews named. The deadline is already
+# pinned per head on the claim, so these rechecks cannot extend it. Never release such a claim as needs-human.
 # Progress means a stage change or a heartbeat (the merge queue heartbeats while it waits on CI).
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
@@ -36,6 +39,37 @@ for K in $("$SF/bin/claimctl.sh" active all); do
   STAGE=$(jq -r .stage "$F")
   if [ "$STAGE" = "awaiting-approval" ]; then echo "ok $K: awaiting owner merge approval (no timeout)"; unlock_claim; continue; fi
   if [ "$(jq -r '.onHold // false' "$F")" = "true" ]; then echo "ok $K: parked on owner decision (no timeout)"; unlock_claim; continue; fi
+  RWU=$(jq -r '.reviewWaitUntil // empty' "$F")
+  if [ -n "$RWU" ] && [[ "$RWU" =~ ^[0-9]+$ ]]; then
+    NOW=$(now_epoch)
+    RWPR=$(jq -r '.prNumber // empty' "$F"); RWS=$(jq -r '.mergeSubject // empty' "$F")
+    if [ "$NOW" -lt "$RWU" ]; then
+      if [ $DRY = 1 ]; then echo "WOULD rerun merge for $K: rechecking automated reviews before $RWU"; unlock_claim; continue; fi
+      if [ -n "$RWPR" ] && [ -n "$RWS" ]; then
+        unlock_claim
+        nohup "$SF/bin/merge.sh" "$K" "$RWPR" "$RWS" > "$SF/logs/merge-$K.log" 2>&1 &
+        log "$K" watchdog "rechecking automated reviews, rerunning merge for PR $RWPR (deadline $RWU pinned on the claim)"
+        echo "rerun merge for $K PR $RWPR: rechecking automated reviews until $RWU"
+      else
+        unlock_claim
+        log "$K" watchdog "review wait is active but prNumber or mergeSubject is missing on the claim"
+        echo "skip $K: review wait is active but prNumber or mergeSubject is missing"
+      fi
+      continue
+    fi
+    if [ $DRY = 1 ]; then echo "WOULD rerun merge for $K: review wait window passed (park on timeout, no release)"; unlock_claim; continue; fi
+    if [ -n "$RWPR" ] && [ -n "$RWS" ]; then
+      unlock_claim
+      nohup "$SF/bin/merge.sh" "$K" "$RWPR" "$RWS" > "$SF/logs/merge-$K.log" 2>&1 &
+      log "$K" watchdog "review wait window passed, rerunning merge for PR $RWPR (park on timeout, no release)"
+      echo "rerun merge for $K PR $RWPR: review wait window passed (park on timeout, no release)"
+    else
+      unlock_claim
+      log "$K" watchdog "review wait window passed but prNumber or mergeSubject is missing on the claim"
+      echo "skip $K: review wait window passed but prNumber or mergeSubject is missing"
+    fi
+    continue
+  fi
   if [ "$AGE" -gt "$LIMIT" ]; then
     if [ $DRY = 1 ]; then echo "WOULD release $K: stage $STAGE idle ${AGE}m (limit ${LIMIT}m)"
     else release_needs_human "$K" "stage $STAGE made no progress for ${AGE} minutes (limit ${LIMIT})"; echo "released $K: stage $STAGE idle ${AGE}m"; fi

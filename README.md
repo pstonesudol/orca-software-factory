@@ -39,7 +39,7 @@ Turn a Linear ticket into a reviewed GitHub pull request on your Mac. [Orca](htt
 
 Rebuild it with `bash docs/assets/build-connections.sh` (Node 20.11+, npm, jq; pins openflowkit 0.3.0). It regenerates the three SVGs from docs/assets/src/connections.ofk.
 
-Rebuild the PNG and GIF images with `bash docs/assets/build.sh` (macOS, Swift from the Command Line Tools). It regenerates hero.png, architecture.png, run-trace.gif and run-trace-poster.png from docs/assets/src/Artwork.swift.
+Rebuild the hero banner with `bash docs/assets/build-hero.sh` (Node). It copies and checks the light and dark SVGs from docs/assets/src/hero.light.svg and hero.dark.svg.
 
 The template targets **macOS**, with a forge layer for **GitHub and GitLab** (`bin/forge.sh`; set `"forge": "gitlab"` per repository, GitHub stays the default). The GitLab side is unit-tested on stubs and was also driven end to end against a real, disposable GitLab project, through a real pipeline and a real squash merge; see Status below. Keep Orca desktop open and the Mac awake. The factory and bot merges are both off by default. The preview shows an enabled factory with bot merges explicitly allowed in `onApproval` mode.
 
@@ -55,6 +55,7 @@ These are the default label names. Most can be changed in `intake-policy.json` u
 - `needs-human`: `bin/merge.sh`, `bin/idea-list.sh`, `bin/idea-split.sh`, `bin/idea-project-prepare.sh`, `bin/idea-project-verify.sh`, `bin/recover.sh`, `bin/watchdog.sh`, `bin/approvals.sh`
 - `security`: `bin/merge.sh`
 - `idea`, `spec-ready`, `approve-split`: `bin/event-guard.sh`
+- `install-approved`, `install-approval-required`: `bin/install-fix.sh`
 
 ### Linear labels, on tickets
 
@@ -71,6 +72,8 @@ These are the default label names. Most can be changed in `intake-policy.json` u
 | `auto-merge-ok` | May merge without asking, once every merge rule holds | Owner |
 | `security` | Sensitive. Blocks start and merge | Owner |
 | `aspirational` | For someday. The factory skips it | Owner |
+| `install-approved` | The owner approves installing a merged fix into the live factory | Owner only, never a bot |
+| `install-approval-required` | Blocks the install until the owner removes it | Owner |
 
 ### GitHub labels, on pull requests
 
@@ -84,6 +87,7 @@ These are the default label names. Most can be changed in `intake-policy.json` u
 - Approve an idea: keep `spec-ready` and add `approve-split` or `approve-project`, not both.
 - Release a ticket: remove `plan-approval-required` and add `agent-ready`.
 - Approve a merge: add `merge-approved` to the pull request, or comment exactly `/merge`.
+- Approve an install into the live factory: add `install-approved` to the install ticket and remove `install-approval-required` if it is there.
 
 ### When labels conflict
 
@@ -136,8 +140,8 @@ It does **not** load in Warp Factories. Warp's validator rejects `schemaVersion:
 | `docs/GUIDE.md` | The full operating guide: layout, first-run checklist, bot setup, merge modes, idea lane, adding projects, caveats, lessons |
 | `docs/PLAYBOOK.md` | The procedure the Factory Lead follows. Installed as `PLAYBOOK.md` |
 | `policy/intake-policy.example.json` | The policy: scope, labels, limits, models, merge rules. Installed as `intake-policy.json` |
-| `bots/<name>/SOUL.md` | Nine bot templates (Factory Lead plus eight roles). Copy each into its Orca bot folder |
-| `bin/` | Claims, locks, worker launch, PR, merge queue, finish, watchdog, recovery, idea lane, scoring |
+| `bots/<name>/SOUL.md` | Ten bot templates (Factory Lead plus eight pipeline roles and the Installer maintenance role). Copy each into its Orca bot folder |
+| `bin/` | Claims, locks, worker launch, PR, merge queue, finish, watchdog, recovery, idea lane, scoring, live-fix installer |
 | `prechecks/` | Cheap gates that decide whether an AI sweep wakes at all (exit 0 work, 1 nothing, 2 broken) |
 | `shim/` | `gh`, `glab` and `orca` wrappers that rewrite em and en dashes in posted text |
 | `automations/` | The Orca automation prompts as plain text, plus a script with the create commands |
@@ -147,7 +151,7 @@ It does **not** load in Warp Factories. Warp's validator rejects `schemaVersion:
 ## Quick start
 
 1. Read `setup/INSTALL.md`.
-2. Run `setup/init.sh` from the root of this clone (use `--dry-run` first). It needs six values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, `CHECKOUT_PATH`, `LINEAR_WORKSPACE`, `CHECKS_RE`), as environment variables or answers in a terminal; see `docs/INIT.md` section 2. For another project in the same workspace, use `setup/init.sh add-repo --dry-run` with its six values, then repeat without `--dry-run`. See [per-repo settings and claims](docs/GUIDE.md#adding-another-linear-project-and-github-repo). The initial install fills in your project values and installs into `~/.orca/software-factory/` without touching your Orca bots or tokens.
+2. Run `setup/init.sh` from the root of this clone (use `--dry-run` first). It needs six values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, `CHECKOUT_PATH`, `LINEAR_WORKSPACE`, `CHECKS_RE`), as environment variables or answers in a terminal; see `docs/INIT.md` section 2. For another project in the same workspace, use `setup/init.sh add-repo --dry-run` with its six values, then repeat without `--dry-run`. See [per-repo settings and claims](docs/GUIDE.md#adding-another-linear-project-and-github-repo). The initial install fills in your project values and installs into `~/.orca/software-factory/` without touching your Orca bots or tokens. To refresh an existing install from this template, use `setup/init.sh upgrade --dry-run` then `setup/init.sh upgrade`; see `setup/INSTALL.md`.
 3. Create the labels, bots and automations as described in the install guide, with the master switch off.
 4. Dry run every script, then drive one low-risk ticket by hand with `merge.mode` set to `onApproval`.
 

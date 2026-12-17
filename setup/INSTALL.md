@@ -28,6 +28,25 @@ Then run it without `--dry-run`. If you leave a value out and run in a terminal,
 - The installer will not overwrite an existing `intake-policy.json`. Use `--force` to replace an install; old files are moved to `backups/init-<timestamp>/`.
 - It never touches your Orca bot folders. Rendered SOUL.md files are in `~/.orca/software-factory/bots-rendered/`.
 
+## 2b. Upgrade an existing install
+
+To refresh an existing install from the current template, run the upgrade subcommand from the root of this clone:
+
+```bash
+setup/init.sh upgrade --dry-run
+setup/init.sh upgrade
+```
+
+`upgrade` reads the project values from your installed `intake-policy.json`, so it does not prompt or need the six environment variables. It renders each installable file from the current template and three-way merges it against your installed file using `snapshot/` as the base, so local edits are kept whenever they merge cleanly. Safety rules:
+
+- Run `--dry-run` first. It lists every file that would change and writes nothing.
+- The policy is never changed by `upgrade`. It refuses to run while a claim is active; finish or release active claims first.
+- Every file that is replaced is backed up first to `backups/upgrade-<timestamp>/`. Files left unchanged or in conflict are not backed up as replaced.
+- A file whose local edits cannot be merged cleanly is left unchanged and reported as `CONFLICT`; the upgrade exits nonzero and the other clean files still upgrade.
+- The snapshot is updated only for files that were actually upgraded, and `snapshot/manifest.json` is rebuilt with the new checksums and template commit. If an installed file already matches the new template (for example the template adopted a local edit), the installed file is left untouched and only its snapshot copy advances so the next upgrade uses the right merge base.
+- If the install has no snapshot (an older install, or `snapshot/` was deleted), nothing is overwritten. `upgrade` only reports which installed files differ from the new template and exits nonzero. To move to the new template from there, run a fresh `setup/init.sh --force` install, which replaces the policy and moves old files into `backups/init-<timestamp>/`, so save your policy first.
+- After upgrading, it runs the same checks as an install: `bash -n` on the refreshed scripts and a scan for unreplaced placeholders.
+
 ## 3. Edit the policy
 
 Open `~/.orca/software-factory/intake-policy.json` and fill the rest by hand:
@@ -60,7 +79,7 @@ The installer's wizard only fills in a GitHub repository. For a GitLab one, add 
 
 ## 4. Linear labels and GitHub labels
 
-Create in your Linear team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`. The GitHub PR labels `awaiting-merge-approval` and `merge-approved` are created on first use. See [Labels](../README.md#labels) in the README for what each label means and who adds it.
+Create in your Linear team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. The GitHub PR labels `awaiting-merge-approval` and `merge-approved` are created on first use. See [Labels](../README.md#labels) in the README for what each label means and who adds it.
 
 For project mode, authorize the Linear MCP connector for Factory Lead in the owner's workspace. Check that it provides `save_project`, `save_milestone`, `save_issue`, `get_issue`, `list_projects`, `list_issues` and `list_milestones`. It acts as the owner. Projects can only be canceled through this connector, not archived or deleted. Without it, project requests stop with `needs-human`.
 
@@ -68,9 +87,19 @@ Enable `ideas.enabled` for the idea sweep. On `spec-ready` choose `approve-split
 
 ## 5. Bots
 
-Create nine Orca bots with the OpenCode harness: Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage and Complex Escalation. Copy each rendered `SOUL.md` into its bot folder, and set each bot's model in the Orca UI to the exact id in your policy. See `docs/GUIDE.md`, "Bot setup", for the pitfalls found in practice. Put the Factory Lead's bot id into the Architect SOUL.md where it says `<factory-lead-bot-id>` (or set `FACTORY_LEAD_BOT_ID` before running the installer).
+Create ten Orca bots with the OpenCode harness: Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation and Installer. Copy each rendered `SOUL.md` into its bot folder, and set each bot's model in the Orca UI to the exact id in your policy. See `docs/GUIDE.md`, "Bot setup", for the pitfalls found in practice. Put the Factory Lead's bot id into the Architect SOUL.md where it says `<factory-lead-bot-id>` (or set `FACTORY_LEAD_BOT_ID` before running the installer).
 
 The default is that bots never merge, which needs nothing from you. If your global agent instructions also say agents must never merge a pull request, that stays true. Only add a narrow carve-out (see `docs/GUIDE.md`, "Merge mode choices") if you decide to let the factory merge.
+
+### Installer bot and install approval
+
+The Installer is a maintenance bot, not a pipeline stage. Create its Orca bot from `bots-rendered/installer/SOUL.md` like the others and give it a model in the Orca UI. It installs one merged fix at a time into the live factory from the template checkout at that merged commit with:
+
+```bash
+bin/install-fix.sh <PR or commit> [TICKET]
+```
+
+Each install needs the owner's approval on its Linear ticket: the owner adds the label `install-approved` and removes `install-approval-required` if it is present. The Installer only reads those labels and never adds `install-approved` itself. Pass the ticket as the second argument or set `INSTALL_TICKET`; for a PR only the branch name may supply it, and the PR URL must appear in the ticket's Linear attachments. The approved head SHA is recorded in `state/install-approvals/<TICKET>.json` and a different head is refused. The command takes the atomic `install` lock for the whole run and refuses while any implementation or idea claim is active or while the merge-queue, e2e or any per-PR lock is held; `claimctl.sh claim`, the intake sweep and new pr-<N>, merge-queue or e2e lock acquisitions also refuse while that lock is held. It backs up every changed live and snapshot file plus `snapshot/manifest.json` into `backups/install-<UTC-stamp>/`, applies only the installer-owned files of that fix through the `setup/init.sh upgrade` path, runs the template tests, dry-runs the sweeps and prechecks, and restores the backup on any failure. It prints the backup path and a one-line rollback command either way. It never touches `intake-policy.json`, `logs/` or your `~/.orca/bots/` folders. See `docs/PLAYBOOK.md`, "Installer role", for the full checklist.
 
 ## 6. Automations
 
