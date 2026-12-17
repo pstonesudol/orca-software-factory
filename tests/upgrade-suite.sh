@@ -59,8 +59,14 @@ ok "clean three-way merge exits 0" "[ $rc = 0 ]"
 ok "local edit survived the three-way merge" "grep -q 'LOCAL EDIT KEPT' '$SFT/bin/merge.sh'"
 ok "template change was also applied" "grep -q 'TEMPLATE EDIT NEAR TOP' '$SFT/bin/merge.sh'"
 ok "backup holds the pre-upgrade file with the local edit" "ls '$SFT'/backups/upgrade-*/bin/merge.sh >/dev/null 2>&1 && grep -q 'LOCAL EDIT KEPT' '$SFT'/backups/upgrade-*/bin/merge.sh && ! grep -q 'TEMPLATE EDIT NEAR TOP' '$SFT'/backups/upgrade-*/bin/merge.sh"
-ok "snapshot copy is the merged result" "cmp '$SFT/bin/merge.sh' '$SFT/snapshot/bin/merge.sh'"
+ok "snapshot copy is the rendered template, not the local merge" "grep -q 'TEMPLATE EDIT NEAR TOP' '$SFT/snapshot/bin/merge.sh' && ! grep -q 'LOCAL EDIT KEPT' '$SFT/snapshot/bin/merge.sh'"
 ok "kept local edit policy untouched" "cmp '$T/pol2.before' '$SFT/intake-policy.json'"
+insert_line2 bin/merge.sh '# TEMPLATE SECOND UPGRADE' "template second upgrade"
+upgrade >"$T/u2b" 2>&1; rc=$?
+ok "second upgrade exits 0" "[ $rc = 0 ]"
+ok "local edit survives the next upgrade against the template base" "grep -q 'LOCAL EDIT KEPT' '$SFT/bin/merge.sh'"
+ok "both template changes are applied after the second upgrade" "grep -q 'TEMPLATE EDIT NEAR TOP' '$SFT/bin/merge.sh' && grep -q 'TEMPLATE SECOND UPGRADE' '$SFT/bin/merge.sh'"
+ok "snapshot stays the rendered template after the second upgrade" "grep -q 'TEMPLATE SECOND UPGRADE' '$SFT/snapshot/bin/merge.sh' && ! grep -q 'LOCAL EDIT KEPT' '$SFT/snapshot/bin/merge.sh'"
 
 echo "--- conflict"
 fresh h3
@@ -108,6 +114,40 @@ upgrade >"$T/u5" 2>&1; rc=$?
 ok "active claim refuses upgrade" "[ $rc = 1 ] && grep -q 'active claim' '$T/u5' && grep -q 'ENG-1' '$T/u5'"
 ok "active claim changed no file or snapshot" "[ \"\$(snap)\" = '$S0' ]"
 ok "active claim policy untouched" "cmp '$T/pol5.before' '$SFT/intake-policy.json'"
+
+echo "--- active claim in another repository"
+fresh h9
+install
+base env PROJECT_NAME="Other App" GITHUB_REPO=acme/other-app "$T/template/setup/init.sh" add-repo </dev/null >"$T/add9" 2>&1 || { cat "$T/add9" >&2; exit 2; }
+cp "$SFT/intake-policy.json" "$T/pol9.before"
+mkdir -p "$SFT/state/claims/other-app/ENG-2"
+printf '%s\n' '{"issue":"ENG-2","repo":"acme/other-app","owner":"factory-lead","startedAt":"2026-01-01T00:00:00Z","attempts":0,"stage":"claimed","stageStartedAt":"2026-01-01T00:00:00Z"}' > "$SFT/state/claims/other-app/ENG-2/state.json"
+append_line bin/merge.sh '# TEMPLATE OTHER REPO CLAIM CHANGE' "template other repo claim change"
+cp "$SFT/bin/merge.sh" "$T/merge9.before"
+cp "$SFT/snapshot/manifest.json" "$T/manifest9.before"
+mkdir -p "$SFT/state/claims/test-app"
+S0=$(snap)
+FACTORY_PROJECT="Test App" upgrade >"$T/u9" 2>&1; rc=$?
+ok "other repo active claim refuses upgrade even when FACTORY_PROJECT selects this repo" "[ $rc = 1 ] && grep -q 'active claim' '$T/u9' && grep -q 'ENG-2' '$T/u9'"
+ok "other repo claim refusal changes no file in home" "[ \"\$(snap)\" = '$S0' ] && cmp '$T/merge9.before' '$SFT/bin/merge.sh' && cmp '$T/manifest9.before' '$SFT/snapshot/manifest.json'"
+ok "other repo claim policy untouched" "cmp '$T/pol9.before' '$SFT/intake-policy.json'"
+
+echo "--- failed replace leaves installed file intact"
+fresh h8
+install
+cp "$SFT/bin/merge.sh" "$T/merge8.before"
+append_line bin/merge.sh '# TEMPLATE ATOMIC FAIL CHANGE' "template atomic fail change"
+mkdir -p "$T/failcp"
+cat > "$T/failcp/cp" <<'EOF'
+#!/bin/bash
+case "$*" in *sf-upgrade.*merged*) echo "simulated cp failure" >&2; exit 1;; esac
+exec /bin/cp "$@"
+EOF
+chmod +x "$T/failcp/cp"
+PATH="$T/failcp:$PATH" "$T/template/setup/init.sh" upgrade >"$T/u8" 2>&1; rc=$?
+ok "failed replace exits nonzero" "[ $rc != 0 ]"
+ok "failed replace leaves installed file intact" "cmp '$T/merge8.before' '$SFT/bin/merge.sh'"
+ok "failed replace leaves no temp file behind" "[ -z \"\$(find '$SFT/bin' -name '.merge.sh.tmp.*' -print)\" ]"
 
 echo "--- factory lead bot id preserved"
 fresh h7

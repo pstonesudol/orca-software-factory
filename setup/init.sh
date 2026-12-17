@@ -135,7 +135,7 @@ if [ "$UPGRADE" = 1 ]; then
 
   ACTIVE=""
   if [ -d "$TARGET/state/claims" ] && [ -n "$(find "$TARGET/state/claims" -type f -name state.json -print 2>/dev/null | head -1)" ]; then
-    ACTIVE=$("$TARGET/bin/claimctl.sh" active all) || { echo "refusing: could not check active claims with $TARGET/bin/claimctl.sh" >&2; exit 1; }
+    ACTIVE=$(FACTORY_PROJECT="" "$TARGET/bin/claimctl.sh" active all) || { echo "refusing: could not check active claims with $TARGET/bin/claimctl.sh" >&2; exit 1; }
   fi
   if [ -n "$ACTIVE" ]; then
     echo "refusing: active claim(s) found; upgrade will not run while a claim is active: $(printf '%s' "$ACTIVE" | tr '\n' ' ')" >&2
@@ -152,8 +152,17 @@ if [ "$UPGRADE" = 1 ]; then
   STAMP=$(date -u +%Y%m%dT%H%M%SZ); BKUP="$TARGET/backups/upgrade-$STAMP"; BKUP_READY=0
   CHANGED=0; CONFLICTS=0; DIFFS=0; BAD=0
 
+  replace_atomic() { # SRC DST MODE (write a temp file beside DST, then rename it over DST)
+    local src="$1" dst="$2" mode="$3" dir tmp
+    dir=$(dirname "$dst")
+    mkdir -p "$dir" || return 1
+    tmp=$(mktemp "$dir/.$(basename "$dst").tmp.XXXXXX") || return 1
+    if cp "$src" "$tmp" && chmod "$mode" "$tmp" && mv "$tmp" "$dst"; then return 0; fi
+    rm -f "$tmp"; return 1
+  }
+
   upgrade_one() { # SRC REL [exe]
-    local src="$1" rel="$2" exe="${3:-}" local_f="$TARGET/$2" base_f="$SNAP/$2" in_local in_base rc summary had_local base_bk n
+    local src="$1" rel="$2" exe="${3:-}" local_f="$TARGET/$2" base_f="$SNAP/$2" in_local in_base rc summary had_local base_bk n mode
     had_local=0
     if [ "$exe" = exe ]; then
       cp "$HERE/$src" "$CAND" || exit 1
@@ -203,17 +212,11 @@ if [ "$UPGRADE" = 1 ]; then
         BKUP_READY=1
       fi
       mkdir -p "$BKUP/$(dirname "$rel")" || exit 1
-      mv "$local_f" "$BKUP/$rel" || exit 1
+      cp -p "$local_f" "$BKUP/$rel" || exit 1
     fi
-    mkdir -p "$(dirname "$TARGET/$rel")" || exit 1
-    cp "$MERGED" "$TARGET/$rel" || exit 1
-    mkdir -p "$(dirname "$SNAP/$rel")" || exit 1
-    cp "$MERGED" "$SNAP/$rel" || exit 1
-    if [ "$exe" = exe ]; then
-      chmod 755 "$TARGET/$rel" "$SNAP/$rel"
-    else
-      chmod 644 "$TARGET/$rel" "$SNAP/$rel"
-    fi
+    if [ "$exe" = exe ]; then mode=755; else mode=644; fi
+    replace_atomic "$MERGED" "$TARGET/$rel" "$mode" || exit 1
+    replace_atomic "$CAND" "$SNAP/$rel" "$mode" || exit 1
     CHANGED=$((CHANGED+1))
     if [ "$had_local" = 1 ]; then
       echo "UPGRADED $rel (backup: ${BKUP#"$TARGET"/}/$rel)"
