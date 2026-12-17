@@ -26,3 +26,6 @@ orca automations create --name "Factory health sweep" --trigger "FREQ=HOURLY;BYM
 orca automations create --name "Factory idea sweep" --trigger "*/30 * * * *" --bot "$BOT" --agent opencode --runs-in new --results-to chat --precheck "$SF/precheck-ideas.sh" --prompt "$(cat prompts/idea-sweep.txt)"
 
 orca automations create --name "Factory intake sweep" --trigger "*/15 * * * *" --bot "$BOT" --agent opencode --runs-in new --results-to chat --precheck "$SF/precheck-intake.sh" --prompt "$(cat prompts/intake-sweep.txt)"
+
+# Weekly score summary, read-only. Cron cadence is a placeholder (Monday 09:00) to be confirmed by the owner.
+orca automations create --name "Factory score summary" --trigger "0 9 * * 1" --bot "$BOT" --agent opencode --runs-in new --results-to chat --prompt "$(cat prompts/score-summary-sweep.txt)"
