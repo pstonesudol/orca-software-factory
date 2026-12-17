@@ -1,0 +1,352 @@
+#!/bin/bash
+# tests/install-fix-suite.sh [REPO_DIR]
+# Stub suite for bin/install-fix.sh. Uses a fake HOME, a temporary template repository, and stub gh, orca and git.
+# It never touches your real ~/.orca, gh, orca, git config or network. Exit 0 only if every test passes.
+D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-install-fix-suite.XXXXXX") || exit 2
+T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/home" "$T/stub" "$T/checkout" "$T/template/docs" "$T/template/tests"
+export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
+SFT="$HOME/.orca/software-factory"; pass=0; fail=0
+ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+
+cat > "$T/stub/gh" <<'EOF'
+#!/bin/bash
+echo "gh $*" >> "$STUB_GH_LOG"
+case "$*" in
+  "auth status") echo "Logged in"; exit 0;;
+  "pr view "*)
+    jqexpr=""; prev=""
+    for a in "$@"; do
+      [ "$prev" = "--jq" ] && jqexpr="$a"
+      prev="$a"
+    done
+    if [ -n "$jqexpr" ]; then printf '%s\n' "$STUB_PR_JSON" | jq -c "$jqexpr"
+    else printf '%s\n' "$STUB_PR_JSON"; fi
+    exit 0;;
+esac
+echo "stub gh unexpected: $*" >&2; exit 99
+EOF
+cat > "$T/stub/orca" <<'EOF'
+#!/bin/bash
+echo "orca $*" >> "$STUB_ORCA_LOG"
+case "$1 $2" in
+  "linear issue")
+    labels="${STUB_LABELS-install-approved}"
+    atts="${STUB_ATTACHMENTS-https://github.com/acme/template/pull/1}"
+    first=1
+    printf '{"result":{"issue":{"identifier":"%s","labels":[' "$3"
+    for l in $labels; do
+      [ $first = 1 ] || printf ,
+      first=0
+      printf '{"name":"%s"}' "$l"
+    done
+    printf ']},"attachments":['
+    first=1
+    for u in $atts; do
+      [ $first = 1 ] || printf ,
+      first=0
+      printf '{"url":"%s"}' "$u"
+    done
+    printf ']}}\n'
+    exit 0;;
+esac
+echo "stub orca unexpected: $*" >&2; exit 99
+EOF
+cat > "$T/stub/git" <<'EOF'
+#!/bin/bash
+echo "git $*" >> "$STUB_GIT_LOG"
+case "$*" in
+  *" fetch "*) exit 0;;
+esac
+exec /usr/bin/git "$@"
+EOF
+chmod +x "$T/stub/"*
+export STUB_GH_LOG="$T/gh.log" STUB_ORCA_LOG="$T/orca.log" STUB_GIT_LOG="$T/git.log"
+unset STUB_LABELS STUB_PR_JSON STUB_ATTACHMENTS
+
+for p in setup bin shim prechecks automations bots ofs policy; do cp -R "$D/$p" "$T/template/$p" || exit 2; done
+cp "$D/docs/PLAYBOOK.md" "$T/template/docs/PLAYBOOK.md" || exit 2
+cat > "$T/template/tests/pass-suite.sh" <<'EOF'
+#!/bin/bash
+echo "PASS  template test suite"
+exit 0
+EOF
+chmod +x "$T/template/tests/pass-suite.sh"
+git -C "$T/template" init -q -b main || exit 2
+git -C "$T/template" remote add origin https://github.com/acme/template.git || exit 2
+git -C "$T/template" add -A || exit 2
+git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm initial || exit 2
+
+install_base() {
+  env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=acme-ws \
+    CHECKOUT_PATH="$T/checkout" CHECKS_RE='^(build|test)' "$T/template/setup/init.sh" </dev/null > "$T/init.log" 2>&1
+}
+install_base || { cat "$T/init.log" >&2; exit 2; }
+cp -R "$HOME" "$T/basehome" || exit 2
+reset_home() { rm -rf "$HOME"; cp -R "$T/basehome" "$HOME" || exit 2; }
+reset_home
+
+# The PR branch changes bin/merge.sh. Main later gets an unrelated bin/lib.sh change and a squash commit for the fix,
+# so the merge-base..head diff of the PR still contains only bin/merge.sh while the template checkout at HEAD has both.
+git -C "$T/template" checkout -q -b factory/DEV-1 || exit 2
+printf '%s\n' '# INSTALL FIX MARKER' >> "$T/template/bin/merge.sh"
+git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qam "fix: install marker (DEV-1)" || exit 2
+FIX_SHA=$(git -C "$T/template" rev-parse HEAD)
+git -C "$T/template" checkout -q main || exit 2
+printf '%s\n' '# UNRELATED TEMPLATE CHANGE' >> "$T/template/bin/lib.sh"
+git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qam "chore: unrelated template change" || exit 2
+printf '%s\n' '# INSTALL FIX MARKER' >> "$T/template/bin/merge.sh"
+git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qam "fix: install marker (DEV-1) (#1)" || exit 2
+export STUB_PR_JSON
+STUB_PR_JSON=$(jq -nc --arg sha "$FIX_SHA" '{baseRefName:"main",headRefName:"factory/DEV-1",headRefOid:$sha,state:"open",title:"fix: install marker (DEV-1)",body:"",url:"https://github.com/acme/template/pull/1"}')
+
+run_install() { "$T/template/bin/install-fix.sh" "$@" > "$T/out" 2> "$T/err"; }
+
+echo "--- safe install, backup, rendering and rollback"
+reset_home
+cp "$SFT/bin/merge.sh" "$T/merge.before"
+cp "$SFT/bin/lib.sh" "$T/lib.before"
+cp "$SFT/snapshot/bin/merge.sh" "$T/snapmerge.before"
+cp "$SFT/snapshot/manifest.json" "$T/manifest.before"
+cp "$SFT/PLAYBOOK.md" "$T/playbook.before"
+: > "$STUB_GH_LOG"; : > "$STUB_ORCA_LOG"; : > "$STUB_GIT_LOG"
+run_install 1; rc=$?
+if [ "$rc" != 0 ]; then cat "$T/err" >&2; fi
+ok "install of the PR exits 0" "[ $rc = 0 ]"
+ok "only the PR's template file was re-rendered into the live install" "grep -q 'INSTALL FIX MARKER' '$SFT/bin/merge.sh' && grep -q 'INSTALL FIX MARKER' '$SFT/snapshot/bin/merge.sh'"
+ok "unchanged template files were not applied" "cmp '$T/lib.before' '$SFT/bin/lib.sh' && ! grep -q 'UNRELATED TEMPLATE CHANGE' '$SFT/bin/lib.sh' && cmp '$T/playbook.before' '$SFT/PLAYBOOK.md'"
+ok "the snapshot manifest names the template commit at HEAD" "[ \"\$(jq -r .templateCommit '$SFT/snapshot/manifest.json')\" = \"\$(git -C '$T/template' rev-parse HEAD)\" ]"
+BK=$(sed -n 's/^Backup: //p' "$T/out" | tail -1)
+ok "the backup path was printed under backups/install-<stamp>" "[ -n '$BK' ] && [ -d '$BK' ] && case '$BK' in '$SFT'/backups/install-*) true;; *) false;; esac"
+ok "the backup holds the changed live file and the prior manifest" "[ -f '$BK/bin/merge.sh' ] && [ -f '$BK/snapshot/manifest.json' ] && cmp '$T/merge.before' '$BK/bin/merge.sh' && cmp '$T/manifest.before' '$BK/snapshot/manifest.json'"
+ok "the backup holds only changed files, not unrelated live files" "[ ! -e '$BK/bin/lib.sh' ] && [ ! -e '$BK/PLAYBOOK.md' ]"
+ok "a one-line rollback command was printed" "grep -q '^Rollback: cp -pR .*backups/install-' '$T/out' && [ \$(grep -c '^Rollback:' '$T/out') = 1 ]"
+RB=$(sed -n 's/^Rollback: //p' "$T/out" | tail -1)
+( bash -c "$RB" ) >/dev/null 2>&1; rc=$?
+ok "the printed rollback command restores the live files and manifest byte for byte" "[ $rc = 0 ] && cmp '$T/merge.before' '$SFT/bin/merge.sh' && cmp '$T/snapmerge.before' '$SFT/snapshot/bin/merge.sh' && cmp '$T/manifest.before' '$SFT/snapshot/manifest.json'"
+ok "the install lock is released after a successful install" "[ ! -d '$SFT/state/locks/install' ]"
+
+echo "--- safety gate: active claim"
+reset_home
+mkdir -p "$SFT/state/claims/test-app/DEV-9"
+printf '%s\n' '{"issue":"DEV-9","repo":"acme/test-app","stage":"claimed"}' > "$SFT/state/claims/test-app/DEV-9/state.json"
+run_install 1; rc=$?
+ok "refuses while an implementation claim is active" "[ $rc != 0 ] && grep -q 'active claim' '$T/err' && grep -q 'DEV-9' '$T/err'"
+ok "active claim refusal writes no backup and changes no live file" "! ls -d '$SFT'/backups/install-* >/dev/null 2>&1 && cmp '$T/merge.before' '$SFT/bin/merge.sh'"
+rm -rf "$SFT/state/claims/test-app/DEV-9"
+mkdir -p "$SFT/state/claims/test-app/DEV-10"
+printf '%s\n' '{"issue":"DEV-10","repo":"acme/test-app","stage":"claiming","kind":"idea"}' > "$SFT/state/claims/test-app/DEV-10/state.json"
+run_install 1; rc=$?
+ok "refuses while an idea claim is active" "[ $rc != 0 ] && grep -q 'active claim' '$T/err' && grep -q 'DEV-10' '$T/err'"
+rm -rf "$SFT/state/claims/test-app/DEV-10"
+
+echo "--- safety gate: held locks"
+reset_home
+mkdir -p "$SFT/state/locks/merge-queue"
+printf '{"owner":"tester","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/state/locks/merge-queue/owner.json"
+run_install 1; rc=$?
+ok "refuses while the merge-queue lock is held" "[ $rc != 0 ] && grep -q 'lock merge-queue is held' '$T/err' && ! ls -d '$SFT'/backups/install-* >/dev/null 2>&1"
+rm -rf "$SFT/state/locks/merge-queue"
+mkdir -p "$SFT/state/locks/e2e"
+printf '{"owner":"tester","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/state/locks/e2e/owner.json"
+run_install 1; rc=$?
+ok "refuses while the e2e lock is held" "[ $rc != 0 ] && grep -q 'lock e2e is held' '$T/err'"
+rm -rf "$SFT/state/locks/e2e"
+
+echo "--- approval gate"
+reset_home
+STUB_LABELS="" run_install 1; rc=$?
+ok "refuses without the owner's install-approved label" "[ $rc != 0 ] && grep -q 'owner approval missing' '$T/err' && ! ls -d '$SFT'/backups/install-* >/dev/null 2>&1"
+STUB_LABELS="install-approved install-approval-required" run_install 1; rc=$?
+ok "install-approval-required blocks even when install-approved is present" "[ $rc != 0 ] && grep -q 'install-approval-required' '$T/err'"
+ok "approval refusals change no live file" "cmp '$T/merge.before' '$SFT/bin/merge.sh'"
+
+echo "--- failure rolls back the backup"
+reset_home
+cat > "$T/template/tests/zz-fail-suite.sh" <<'EOF'
+#!/bin/bash
+echo "intentional test failure"
+exit 1
+EOF
+chmod +x "$T/template/tests/zz-fail-suite.sh"
+run_install 1; rc=$?
+rm -f "$T/template/tests/zz-fail-suite.sh"
+ok "a failing template test suite makes the install exit nonzero" "[ $rc != 0 ] && grep -q 'FAILED: checks failed' '$T/err' && grep -q 'test suite failed' '$T/err'"
+ok "the failed install restored live files byte for byte" "cmp '$T/merge.before' '$SFT/bin/merge.sh' && ! grep -q 'INSTALL FIX MARKER' '$SFT/bin/merge.sh'"
+ok "the failed install restored the snapshot copy and manifest" "cmp '$T/snapmerge.before' '$SFT/snapshot/bin/merge.sh' && cmp '$T/manifest.before' '$SFT/snapshot/manifest.json'"
+BK2=$(sed -n 's/^Backup: //p' "$T/out" | tail -1)
+ok "the failed install kept its backup and printed the same one-line rollback command" "[ -n '$BK2' ] && [ -d '$BK2' ] && cmp '$T/merge.before' '$BK2/bin/merge.sh' && grep -q '^Rollback: cp -pR .*backups/install-' '$T/out'"
+ok "the install lock is released after a failed install" "[ ! -d '$SFT/state/locks/install' ]"
+
+MAIN_M2=$(git -C "$T/template" rev-parse main)
+PR_JSON_ORIG="$STUB_PR_JSON"
+restore_template() {
+  git -C "$T/template" checkout -q main || exit 2
+  git -C "$T/template" reset -q --hard "$MAIN_M2" || exit 2
+}
+
+echo "--- approval ticket source and PR linkage"
+reset_home
+STUB_PR_JSON=$(jq -nc --arg sha "$FIX_SHA" '{baseRefName:"main",headRefName:"feature/no-ticket",headRefOid:$sha,state:"open",title:"fix (DEV-1)",body:"Fixes DEV-1",url:"https://github.com/acme/template/pull/1"}')
+run_install 1; rc=$?
+ok "does not take the approval ticket from PR title or body" "[ $rc != 0 ] && grep -q 'needs a Linear ticket key' '$T/err' && ! ls -d '$SFT'/backups/install-* >/dev/null 2>&1"
+run_install 1 DEV-1; rc=$?
+if [ "$rc" != 0 ]; then cat "$T/err" >&2; fi
+ok "explicit ticket installs when the branch has no ticket" "[ $rc = 0 ]"
+reset_home
+STUB_ATTACHMENTS="" run_install 1 DEV-1; rc=$?
+ok "refuses when the ticket is not linked to the PR" "[ $rc != 0 ] && grep -q 'not linked to PR 1' '$T/err' && ! ls -d '$SFT'/backups/install-* >/dev/null 2>&1"
+STUB_ATTACHMENTS="https://github.com/acme/template/pull/99" run_install 1 DEV-1; rc=$?
+ok "refuses when the attachment points at another PR" "[ $rc != 0 ] && grep -q 'not linked to PR 1' '$T/err'"
+reset_home
+STUB_PR_JSON="$PR_JSON_ORIG"
+run_install "$FIX_SHA"; rc=$?
+ok "commit mode does not take the ticket from the commit message" "[ $rc != 0 ] && grep -q 'commit messages are not trusted' '$T/err'"
+reset_home
+STUB_PR_JSON="$PR_JSON_ORIG"
+run_install 1; rc=$?
+ok "first install records the approved head SHA" "[ $rc = 0 ] && jq -e --arg h '$FIX_SHA' '.headSha==\$h and .source==\"pr:1\"' '$SFT/state/install-approvals/DEV-1.json' >/dev/null"
+B_SHA=$(git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit-tree "$(git -C "$T/template" rev-parse "$FIX_SHA^{tree}")" -p "$FIX_SHA" -m "fix: second head (DEV-1)")
+STUB_PR_JSON=$(jq -nc --arg sha "$B_SHA" '{baseRefName:"main",headRefName:"factory/DEV-1",headRefOid:$sha,state:"open",title:"fix (DEV-1)",body:"",url:"https://github.com/acme/template/pull/1"}')
+run_install 1; rc=$?
+ok "refuses when the recorded approved head SHA differs" "[ $rc != 0 ] && grep -q 'recorded approved head' '$T/err' && grep -q '$FIX_SHA' '$T/err' && grep -q '$B_SHA' '$T/err'"
+STUB_PR_JSON="$PR_JSON_ORIG"
+
+echo "--- install lock held during the install"
+reset_home
+mkdir -p "$SFT/state/locks/install"
+printf '{"owner":"other","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/state/locks/install/owner.json"
+run_install 1; rc=$?
+ok "refuses while the install lock is held" "[ $rc != 0 ] && grep -q 'lock install is held by other' '$T/err' && ! ls -d '$SFT'/backups/install-* >/dev/null 2>&1"
+ok "a held install lock is left for its owner" "[ -d '$SFT/state/locks/install' ]"
+rc=0; "$SFT/bin/claimctl.sh" claim DEV-91 > "$T/claimout" 2> "$T/claimerr" || rc=$?
+ok "claimctl.sh claim refuses while the install lock is held" "[ $rc = 1 ] && grep -q 'lock install is held' '$T/claimerr' && [ ! -d '$SFT/state/claims/test-app/DEV-91' ]"
+jq '.enabled=true' "$SFT/intake-policy.json" > "$T/pol.lock" && mv "$T/pol.lock" "$SFT/intake-policy.json"
+rc=0; "$SFT/precheck-intake.sh" > "$T/preout" 2> "$T/preerr" || rc=$?
+ok "the intake sweep gate refuses while the install lock is held" "[ $rc = 1 ] && grep -q 'lock install is held' '$T/preerr'"
+rc=0; "$SFT/bin/lock.sh" acquire pr-9 remediator > "$T/lockout" 2> "$T/lockerr" || rc=$?
+ok "per-PR lock acquisition refuses while the install lock is held" "[ $rc = 1 ] && [ ! -d '$SFT/state/locks/pr-test-app-9' ]"
+rc=0; "$SFT/bin/lock.sh" acquire e2e e2e-actor > "$T/lockout" 2> "$T/lockerr" || rc=$?
+ok "e2e lock acquisition refuses while the install lock is held" "[ $rc = 1 ] && [ ! -d '$SFT/state/locks/e2e' ]"
+rc=0; "$SFT/bin/lock.sh" acquire merge-queue merge-actor > "$T/lockout" 2> "$T/lockerr" || rc=$?
+ok "merge-queue lock acquisition refuses while the install lock is held" "[ $rc = 1 ] && [ ! -d '$SFT/state/locks/merge-queue' ]"
+rc=0; "$SFT/bin/lock.sh" with e2e 0 -- touch "$T/should-not-run" > "$T/without" 2> "$T/witherr" || rc=$?
+ok "with-lock e2e does not run its command while the install lock is held" "[ $rc = 75 ] && [ ! -e '$T/should-not-run' ]"
+rm -rf "$SFT/state/locks/install"
+rc=0; "$SFT/bin/lock.sh" acquire pr-9 remediator >/dev/null 2>&1 || rc=$?
+ok "per-PR lock acquisition works again after the install lock is released" "[ $rc = 0 ] && [ -d '$SFT/state/locks/pr-test-app-9' ]"
+"$SFT/bin/lock.sh" release pr-9
+
+echo "--- safety gate: per-PR locks"
+reset_home
+mkdir -p "$SFT/state/locks/pr-test-app-7"
+printf '{"owner":"remediator","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/state/locks/pr-test-app-7/owner.json"
+run_install 1; rc=$?
+ok "refuses while a per-PR lock is held" "[ $rc != 0 ] && grep -q 'lock pr-test-app-7 is held by remediator' '$T/err' && ! ls -d '$SFT'/backups/install-* >/dev/null 2>&1"
+rm -rf "$SFT/state/locks/pr-test-app-7"
+mkdir -p "$SFT/state/locks/pr-other-app-3"
+printf '{"owner":"other","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/state/locks/pr-other-app-3/owner.json"
+run_install 1; rc=$?
+ok "refuses for per-PR locks across projects" "[ $rc != 0 ] && grep -q 'lock pr-other-app-3 is held' '$T/err'"
+rm -rf "$SFT/state/locks/pr-other-app-3"
+
+echo "--- post-apply lock acquisition is excluded during an install"
+reset_home
+cat > "$T/template/tests/zz-lock-acquire-suite.sh" <<'EOF'
+#!/bin/bash
+SFT="$HOME/.orca/software-factory"
+for spec in "pr-77 per-pr" "e2e e2e"; do
+  set -- $spec
+  name=$1; label=$2
+  if "$SFT/bin/lock.sh" acquire "$name" post-apply >/dev/null 2>&1; then
+    echo "unexpectedly acquired $label lock during install"
+    exit 1
+  fi
+done
+[ ! -d "$SFT/state/locks/pr-test-app-77" ] || { echo "per-PR lock directory was created during install"; exit 1; }
+[ ! -d "$SFT/state/locks/e2e" ] || { echo "e2e lock directory was created during install"; exit 1; }
+"$SFT/bin/lock.sh" show install >/dev/null 2>&1 || { echo "install lock not held during post-apply suite"; exit 1; }
+exit 0
+EOF
+chmod +x "$T/template/tests/zz-lock-acquire-suite.sh"
+run_install 1; rc=$?
+rm -f "$T/template/tests/zz-lock-acquire-suite.sh"
+if [ "$rc" != 0 ]; then cat "$T/err" >&2; fi
+ok "a post-apply suite cannot acquire per-PR or e2e locks while the install lock is held" "[ $rc = 0 ]"
+ok "the post-apply suite left no per-PR or e2e lock behind" "[ ! -d '$SFT/state/locks/pr-test-app-77' ] && [ ! -d '$SFT/state/locks/e2e' ]"
+ok "the install lock is released after the post-apply suite" "[ ! -d '$SFT/state/locks/install' ]"
+
+echo "--- merged PR with a merge commit"
+reset_home
+restore_template
+git -C "$T/template" checkout -q -b factory/DEV-2 main || exit 2
+printf '%s\n' '# MERGE COMMIT MARKER' >> "$T/template/bin/finish.sh"
+git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qam "fix: merge commit marker (DEV-2)" || exit 2
+M_HEAD=$(git -C "$T/template" rev-parse HEAD)
+git -C "$T/template" checkout -q main || exit 2
+git -C "$T/template" -c user.name=Test -c user.email=test@example.com merge -q --no-ff -m "Merge factory/DEV-2" factory/DEV-2 || exit 2
+M_COMMIT=$(git -C "$T/template" rev-parse HEAD)
+STUB_PR_JSON=$(jq -nc --arg sha "$M_HEAD" --arg mc "$M_COMMIT" '{baseRefName:"main",headRefName:"factory/DEV-2",headRefOid:$sha,state:"merged",mergeCommitSha:$mc,title:"fix (DEV-2)",body:"",url:"https://github.com/acme/template/pull/1"}')
+run_install 1 DEV-2; rc=$?
+if [ "$rc" != 0 ]; then cat "$T/err" >&2; fi
+ok "a PR merged with a merge commit installs its changed files" "[ $rc = 0 ] && grep -q 'MERGE COMMIT MARKER' '$SFT/bin/finish.sh'"
+reset_home
+STUB_PR_JSON=$(jq -nc --arg sha "$M_HEAD" '{baseRefName:"main",headRefName:"factory/DEV-2",headRefOid:$sha,state:"merged",title:"fix (DEV-2)",body:"",url:"https://github.com/acme/template/pull/1"}')
+run_install 1 DEV-2; rc=$?
+if [ "$rc" != 0 ]; then cat "$T/err" >&2; fi
+ok "a merged PR resolves changes when mergeCommitSha is absent" "[ $rc = 0 ] && grep -q 'MERGE COMMIT MARKER' '$SFT/bin/finish.sh'"
+restore_template
+git -C "$T/template" branch -q -D factory/DEV-2
+
+echo "--- merged PR with a fast-forward"
+reset_home
+restore_template
+git -C "$T/template" checkout -q -b factory/DEV-3 main || exit 2
+printf '%s\n' '# FAST FORWARD MARKER' >> "$T/template/bin/finish.sh"
+git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qam "fix: fast forward marker (DEV-3)" || exit 2
+FF_HEAD=$(git -C "$T/template" rev-parse HEAD)
+git -C "$T/template" checkout -q main || exit 2
+git -C "$T/template" merge -q --ff-only factory/DEV-3 || exit 2
+STUB_PR_JSON=$(jq -nc --arg sha "$FF_HEAD" '{baseRefName:"main",headRefName:"factory/DEV-3",headRefOid:$sha,state:"merged",title:"fix (DEV-3)",body:"",url:"https://github.com/acme/template/pull/1"}')
+run_install 1 DEV-3; rc=$?
+if [ "$rc" != 0 ]; then cat "$T/err" >&2; fi
+ok "a fast-forward merged PR installs its changed files" "[ $rc = 0 ] && grep -q 'FAST FORWARD MARKER' '$SFT/bin/finish.sh'"
+restore_template
+git -C "$T/template" branch -q -D factory/DEV-3
+
+echo "--- additive fix (new file only)"
+reset_home
+restore_template
+git -C "$T/template" checkout -q -b factory/DEV-4 main || exit 2
+printf '%s\n' '#!/bin/bash' 'echo new fix' > "$T/template/bin/new-fix.sh"
+git -C "$T/template" add bin/new-fix.sh || exit 2
+git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm "fix: add new file (DEV-4)" || exit 2
+NEW_HEAD=$(git -C "$T/template" rev-parse HEAD)
+STUB_PR_JSON=$(jq -nc --arg sha "$NEW_HEAD" '{baseRefName:"main",headRefName:"factory/DEV-4",headRefOid:$sha,state:"open",title:"fix (DEV-4)",body:"",url:"https://github.com/acme/template/pull/1"}')
+run_install 1 DEV-4; rc=$?
+if [ "$rc" != 0 ]; then cat "$T/err" >&2; fi
+ok "a new-file-only fix creates the snapshot backup folder and exits 0" "[ $rc = 0 ]"
+ok "the new file is installed into the live factory" "[ -x '$SFT/bin/new-fix.sh' ] && [ -f '$SFT/snapshot/bin/new-fix.sh' ]"
+BK_NEW=$(sed -n 's/^Backup: //p' "$T/out" | tail -1)
+ok "the backup holds the prior manifest for a new-file-only fix" "[ -n '$BK_NEW' ] && [ -f '$BK_NEW/snapshot/manifest.json' ] && cmp '$T/manifest.before' '$BK_NEW/snapshot/manifest.json'"
+RB_NEW=$(sed -n 's/^Rollback: //p' "$T/out" | tail -1)
+( bash -c "$RB_NEW" ) >/dev/null 2>&1; rc=$?
+ok "the rollback removes the newly added live and snapshot files" "[ $rc = 0 ] && [ ! -e '$SFT/bin/new-fix.sh' ] && [ ! -e '$SFT/snapshot/bin/new-fix.sh' ] && cmp '$T/manifest.before' '$SFT/snapshot/manifest.json'"
+restore_template
+git -C "$T/template" branch -q -D factory/DEV-4
+
+echo "--- staging-only forge helpers stay out of the upgrade set"
+reset_home
+restore_template
+rm -f "$SFT/bin/forge-gitlab.sh" "$SFT/snapshot/bin/forge-gitlab.sh"
+jq 'del(.files["bin/forge-gitlab.sh"])' "$SFT/snapshot/manifest.json" > "$T/man.tmp" && mv "$T/man.tmp" "$SFT/snapshot/manifest.json"
+STUB_PR_JSON="$PR_JSON_ORIG"
+run_install 1; rc=$?
+if [ "$rc" != 0 ]; then cat "$T/err" >&2; fi
+ok "an unrelated fix still installs when an old snapshot lacks a forge helper" "[ $rc = 0 ] && grep -q 'INSTALL FIX MARKER' '$SFT/bin/merge.sh'"
+ok "the staging-only forge helper is not installed" "[ ! -e '$SFT/bin/forge-gitlab.sh' ] && [ ! -e '$SFT/snapshot/bin/forge-gitlab.sh' ] && ! jq -e '.files|has(\"bin/forge-gitlab.sh\")' '$SFT/snapshot/manifest.json' >/dev/null"
+RB6=$(sed -n 's/^Rollback: //p' "$T/out" | tail -1)
+( bash -c "$RB6" ) >/dev/null 2>&1; rc=$?
+ok "rollback does not leave the staging-only helper behind" "[ $rc = 0 ] && [ ! -e '$SFT/bin/forge-gitlab.sh' ] && [ ! -e '$SFT/snapshot/bin/forge-gitlab.sh' ]"
+
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

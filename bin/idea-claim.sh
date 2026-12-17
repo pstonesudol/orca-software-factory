@@ -4,6 +4,10 @@
 . "$(dirname "$0")/lib.sh"
 K=$1
 [[ "$K" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] || exit 2
+if [ -x "$SF/bin/lock.sh" ] && "$SF/bin/lock.sh" show install >/dev/null 2>&1; then
+  echo "idea claim $K refused: install-fix is running (lock install is held)" >&2
+  exit 1
+fi
 D=$(claim_dir "$K")
 if [ -d "$D" ] && [ "$(jq -r .stage "$D/state.json" 2>/dev/null)" != "released" ] && [ "$(jq -r .stage "$D/state.json" 2>/dev/null)" != "done" ]; then echo "$K already claimed"; exit 1; fi
 rm -rf "$D"; mkdir "$D" || { echo "$K already claimed"; exit 1; }
