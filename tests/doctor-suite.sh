@@ -87,6 +87,32 @@ ok "READ ONLY: no write-looking gh or orca call was made" "! grep -qE ' (create|
 ok "READ ONLY: not a single file changed under the fake home" "[ \"\$(snap)\" = \"$S0\" ]"
 rc=$(doc --offline)
 ok "--offline: exit 0 and no gh or orca call at all" "[ $rc = 0 ] && [ ! -s '$STUB_LOG' ]"
+ok "healthy install: snapshot matches clone HEAD and no stale-install warnings" "grep -q 'PASS  install snapshot matches this clone' '$T/log/doc.out' && ! grep -q 'install snapshot is from an older' '$T/log/doc.out' && ! grep -q 'install snapshot (snapshot/manifest.json missing' '$T/log/doc.out' && ! grep -q 'installed instruction files still name a single repository' '$T/log/doc.out'"
+
+echo "--- stale install warnings"
+SNAP_FILE="$SFT/snapshot/manifest.json"; cp "$SNAP_FILE" "$T/manifest.keep"
+jq '.templateCommit="0000000000000000000000000000000000000000"' "$SNAP_FILE" > "$T/snap.tmp" && mv "$T/snap.tmp" "$SNAP_FILE"
+S1=$(snap); rc=$(doc --offline)
+ok "stale snapshot: WARN and exit 0" "[ $rc = 0 ] && grep -q 'WARN  install snapshot is from an older template commit' '$T/log/doc.out'"
+ok "stale snapshot warning is read only: no gh/orca call, no file changed" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ] && [ \"\$(snap)\" = \"$S1\" ]"
+mv "$SNAP_FILE" "$T/manifest.moved"
+S1=$(snap); rc=$(doc --offline)
+ok "missing snapshot: WARN naming missing snapshot and exit 0" "[ $rc = 0 ] && grep -q 'WARN  no install snapshot (snapshot/manifest.json missing or unreadable)' '$T/log/doc.out'"
+ok "missing snapshot warning is read only: no gh/orca call, no file changed" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ] && [ \"\$(snap)\" = \"$S1\" ]"
+mv "$T/manifest.moved" "$SNAP_FILE"
+echo '{ not json' > "$SNAP_FILE"
+S1=$(snap); rc=$(doc --offline)
+ok "unreadable snapshot: WARN and exit 0" "[ $rc = 0 ] && grep -q 'WARN  no install snapshot (snapshot/manifest.json missing or unreadable)' '$T/log/doc.out'"
+ok "unreadable snapshot warning is read only: no gh/orca call, no file changed" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ] && [ \"\$(snap)\" = \"$S1\" ]"
+cp "$T/manifest.keep" "$SNAP_FILE"
+cp "$SFT/intake-policy.json" "$T/policy.before-widgets"
+env PROJECT_NAME="Widgets App" GITHUB_REPO=acme/widgets TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^build' "$D/setup/init.sh" add-repo >/dev/null
+S1=$(snap); rc=$(doc --offline)
+ok "single-repo instruction files with several configured repos: WARN naming the missing repository" "[ $rc = 0 ] && grep -q 'WARN  installed instruction files still name a single repository while 2 are configured' '$T/log/doc.out' && grep -q 'widgets' '$T/log/doc.out'"
+ok "single-repo instruction files warning is read only: no gh/orca call, no file changed" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ] && [ \"\$(snap)\" = \"$S1\" ]"
+cp "$T/policy.before-widgets" "$SFT/intake-policy.json"
+rc=$(doc --offline)
+ok "restored single-repo policy: no single-repository warning" "! grep -q 'installed instruction files still name a single repository' '$T/log/doc.out'"
 rc=$(STUB_NOAUTH=1 doc)
 ok "gh not signed in: FAIL, exit 1, with the hint to run gh auth login yourself" "[ $rc = 1 ] && grep -q 'FAIL  gh is not signed in' '$T/log/doc.out' && grep -q 'gh auth login' '$T/log/doc.out'"
 rc=$(STUB_LABELS="agent-ready needs-human" doc)
