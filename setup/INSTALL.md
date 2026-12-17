@@ -43,7 +43,7 @@ setup/init.sh upgrade
 - The policy is never changed by `upgrade`. It refuses to run while a claim is active; finish or release active claims first.
 - Every file that is replaced is backed up first to `backups/upgrade-<timestamp>/`. Files left unchanged or in conflict are not backed up as replaced.
 - A file whose local edits cannot be merged cleanly is left unchanged and reported as `CONFLICT`; the upgrade exits nonzero and the other clean files still upgrade.
-- The snapshot is updated only for files that were actually upgraded, and `snapshot/manifest.json` is rebuilt with the new checksums and template commit.
+- The snapshot is updated only for files that were actually upgraded, and `snapshot/manifest.json` is rebuilt with the new checksums and template commit. If an installed file already matches the new template (for example the template adopted a local edit), the installed file is left untouched and only its snapshot copy advances so the next upgrade uses the right merge base.
 - If the install has no snapshot (an older install, or `snapshot/` was deleted), nothing is overwritten. `upgrade` only reports which installed files differ from the new template and exits nonzero. To move to the new template from there, run a fresh `setup/init.sh --force` install, which replaces the policy and moves old files into `backups/init-<timestamp>/`, so save your policy first.
 - After upgrading, it runs the same checks as an install: `bash -n` on the refreshed scripts and a scan for unreplaced placeholders.
 

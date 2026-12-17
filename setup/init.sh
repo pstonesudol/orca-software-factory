@@ -150,7 +150,7 @@ if [ "$UPGRADE" = 1 ]; then
   CAND="$WORK/candidate"; MERGED="$WORK/merged"; EMPTY="$WORK/empty"
   : > "$EMPTY"
   STAMP=$(date -u +%Y%m%dT%H%M%SZ); BKUP="$TARGET/backups/upgrade-$STAMP"; BKUP_READY=0
-  CHANGED=0; CONFLICTS=0; DIFFS=0; BAD=0
+  CHANGED=0; REFRESHED=0; CONFLICTS=0; DIFFS=0; BAD=0
 
   replace_atomic() { # SRC DST MODE (write a temp file beside DST, then rename it over DST)
     local src="$1" dst="$2" mode="$3" dir tmp
@@ -197,7 +197,21 @@ if [ "$UPGRADE" = 1 ]; then
       CONFLICTS=$((CONFLICTS+1)); BAD=1
       return 0
     fi
-    if [ -f "$local_f" ] && cmp -s "$local_f" "$MERGED"; then return 0; fi
+    if [ "$exe" = exe ]; then mode=755; else mode=644; fi
+    if [ -f "$local_f" ] && cmp -s "$local_f" "$MERGED"; then
+      # The installed file already matches the new template (for example the template adopted a local edit).
+      # Advance the snapshot base anyway so the next upgrade does not misread it as a local customisation.
+      if [ -f "$base_f" ] && cmp -s "$base_f" "$CAND"; then return 0; fi
+      if [ "$DRY" = 1 ]; then
+        echo "WOULD REFRESH SNAPSHOT $rel (installed file already matches the new template)"
+        REFRESHED=$((REFRESHED+1))
+        return 0
+      fi
+      replace_atomic "$CAND" "$SNAP/$rel" "$mode" || exit 1
+      REFRESHED=$((REFRESHED+1))
+      echo "SNAPSHOT $rel (installed file already matches the new template; snapshot refreshed)"
+      return 0
+    fi
     if [ ! -f "$local_f" ] && [ ! -s "$MERGED" ]; then return 0; fi
     if [ "$DRY" = 1 ]; then
       if [ -f "$local_f" ]; then echo "WOULD UPGRADE $rel (clean three-way merge)"; else echo "WOULD ADD     $rel (new template file)"; fi
@@ -214,7 +228,6 @@ if [ "$UPGRADE" = 1 ]; then
       mkdir -p "$BKUP/$(dirname "$rel")" || exit 1
       cp -p "$local_f" "$BKUP/$rel" || exit 1
     fi
-    if [ "$exe" = exe ]; then mode=755; else mode=644; fi
     replace_atomic "$MERGED" "$TARGET/$rel" "$mode" || exit 1
     replace_atomic "$CAND" "$SNAP/$rel" "$mode" || exit 1
     CHANGED=$((CHANGED+1))
@@ -240,11 +253,11 @@ if [ "$UPGRADE" = 1 ]; then
     exit 1
   fi
   if [ "$DRY" = 1 ]; then
-    echo "dry run: $CHANGED file(s) would change, $CONFLICTS conflict(s); nothing written."
+    echo "dry run: $CHANGED file(s) would change, $REFRESHED snapshot(s) would refresh, $CONFLICTS conflict(s); nothing written."
     [ "$BAD" = 0 ] || exit 1
     exit 0
   fi
-  if [ "$CHANGED" -gt 0 ]; then
+  if [ "$CHANGED" -gt 0 ] || [ "$REFRESHED" -gt 0 ]; then
     write_manifest || { echo "failed to rebuild $SNAP/manifest.json" >&2; exit 1; }
   fi
   for f in "$TARGET"/bin/*.sh "$TARGET"/precheck-*.sh "$TARGET"/prompts/create-automations.sh; do
@@ -252,7 +265,7 @@ if [ "$UPGRADE" = 1 ]; then
   done
   LEFT=$(grep -rhoE '<(Project Name|TEAM|repo|github-owner|path-to-checkout|linear-workspace|CHECKS_RE|project-slug)>' "$TARGET/bin" "$TARGET"/precheck-*.sh "$TARGET/PLAYBOOK.md" "$TARGET/prompts" "$TARGET/scorers" "$TARGET/bots-rendered" 2>/dev/null | sort -u | tr '\n' ' ')
   [ -z "$LEFT" ] || { echo "unreplaced placeholders: $LEFT" >&2; BAD=1; }
-  echo "Upgrade summary: $CHANGED file(s) upgraded, $CONFLICTS conflict(s). The policy was not changed."
+  echo "Upgrade summary: $CHANGED file(s) upgraded, $REFRESHED snapshot(s) refreshed, $CONFLICTS conflict(s). The policy was not changed."
   [ "$BAD" = 0 ] || { echo "upgrade finished with problems, see above" >&2; exit 1; }
   exit 0
 fi

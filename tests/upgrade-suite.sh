@@ -32,6 +32,7 @@ commit() { git -C "$T/template" add -A && git -C "$T/template" -c user.name=Test
 append_line() { printf '%s\n' "$2" >> "$T/template/$1"; commit "$3"; }
 insert_line2() { awk -v line="$2" 'NR==2{print line}1' "$T/template/$1" > "$T/edit.tmp" && mv "$T/edit.tmp" "$T/template/$1"; commit "$3"; }
 replace_line() { awk -v n="$2" -v line="$3" 'NR==n{print line; next}1' "$T/template/$1" > "$T/edit.tmp" && mv "$T/edit.tmp" "$T/template/$1"; commit "$4"; }
+swap_line() { awk -v old="$2" -v line="$3" '$0==old{print line; next}1' "$T/template/$1" > "$T/edit.tmp" && mv "$T/edit.tmp" "$T/template/$1"; commit "$4"; }
 
 echo "--- clean upgrade"
 fresh h1
@@ -67,6 +68,32 @@ ok "second upgrade exits 0" "[ $rc = 0 ]"
 ok "local edit survives the next upgrade against the template base" "grep -q 'LOCAL EDIT KEPT' '$SFT/bin/merge.sh'"
 ok "both template changes are applied after the second upgrade" "grep -q 'TEMPLATE EDIT NEAR TOP' '$SFT/bin/merge.sh' && grep -q 'TEMPLATE SECOND UPGRADE' '$SFT/bin/merge.sh'"
 ok "snapshot stays the rendered template after the second upgrade" "grep -q 'TEMPLATE SECOND UPGRADE' '$SFT/snapshot/bin/merge.sh' && ! grep -q 'LOCAL EDIT KEPT' '$SFT/snapshot/bin/merge.sh'"
+
+echo "--- upstream adopts local edit"
+fresh h10
+install
+cp "$SFT/intake-policy.json" "$T/pol10.before"
+printf '%s\n' '# ADOPTED LOCAL LINE' >> "$SFT/bin/merge.sh"
+cp "$SFT/bin/merge.sh" "$T/merge10.before"
+cp "$SFT/snapshot/bin/merge.sh" "$T/snapmerge10.before"
+old_commit=$(jq -r .templateCommit "$SFT/snapshot/manifest.json")
+append_line bin/merge.sh '# ADOPTED LOCAL LINE' "template adopts local line"
+adopt_commit=$(git -C "$T/template" rev-parse HEAD)
+S0=$(snap)
+upgrade --dry-run >"$T/u10dry" 2>&1; rc=$?
+ok "dry run reports the snapshot-only refresh" "[ $rc = 0 ] && grep -q 'WOULD REFRESH SNAPSHOT bin/merge.sh' '$T/u10dry'"
+ok "dry run snapshot refresh changes nothing and makes no backup" "[ \"\$(snap)\" = '$S0' ] && cmp '$T/merge10.before' '$SFT/bin/merge.sh' && cmp '$T/snapmerge10.before' '$SFT/snapshot/bin/merge.sh' && [ \"\$(jq -r .templateCommit '$SFT/snapshot/manifest.json')\" = '$old_commit' ]"
+upgrade >"$T/u10" 2>&1; rc=$?
+ok "upstream-adopted upgrade exits 0" "[ $rc = 0 ]"
+ok "upstream-adopted installed file stays unchanged" "cmp '$T/merge10.before' '$SFT/bin/merge.sh'"
+ok "upstream-adopted upgrade makes no backup" "[ -z \"\$(ls '$SFT/backups' 2>/dev/null)\" ]"
+ok "upstream-adopted snapshot advances to the new template" "grep -q 'ADOPTED LOCAL LINE' '$SFT/snapshot/bin/merge.sh' && [ \"\$(jq -r .templateCommit '$SFT/snapshot/manifest.json')\" = '$adopt_commit' ] && [ \"\$(jq -r .templateCommit '$SFT/snapshot/manifest.json')\" != '$old_commit' ] && [ \"\$(jq -r '.files[\"bin/merge.sh\"]' '$SFT/snapshot/manifest.json')\" = \"\$($SHA '$SFT/snapshot/bin/merge.sh' | cut -d' ' -f1)\" ]"
+swap_line bin/merge.sh '# ADOPTED LOCAL LINE' '# ADOPTED AND REVISED LINE' "template revises adopted line"
+upgrade >"$T/u10b" 2>&1; rc=$?
+ok "next upgrade after snapshot refresh exits 0" "[ $rc = 0 ]"
+ok "template revision applies cleanly to the adopted line" "grep -q 'ADOPTED AND REVISED LINE' '$SFT/bin/merge.sh' && ! grep -q 'ADOPTED LOCAL LINE' '$SFT/bin/merge.sh'"
+ok "snapshot advances again with the revised template" "grep -q 'ADOPTED AND REVISED LINE' '$SFT/snapshot/bin/merge.sh'"
+ok "upstream-adopted policy untouched" "cmp '$T/pol10.before' '$SFT/intake-policy.json'"
 
 echo "--- conflict"
 fresh h3
