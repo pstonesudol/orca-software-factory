@@ -216,7 +216,7 @@ review_wait_state() {
 }
 # Conditions that do not depend on the branch being up to date (merge.requires, minus CI and merge state).
 verify_common() { # [ready]: "ready" skips only the allowBotMerge check, for the first pass that parks the PR as green and reviewed
-  local un="" base
+  local un="" base revs me blocked
   gh_try cr_view "$R" "$PR" baseBranch || api_error "could not read PR base"
   base=$(jq -r .baseBranch < "$GH_TRY_FILE")
   [ "$base" = "$BASE_BRANCH" ] || fail "PR base is not $BASE_BRANCH"
@@ -225,6 +225,17 @@ verify_common() { # [ready]: "ready" skips only the allowBotMerge check, for the
   un=$(cat "$GH_TRY_FILE")
   [ -n "$un" ] || api_error "GitHub returned no review thread count for PR $PR"
   [ "$un" = "0" ] || fail "unresolved review threads: $un"
+  # no-changes-requested: the latest review per reviewer (anyone but the factory account) must not be
+  # CHANGES_REQUESTED. cr_latest_reviews returns nothing on GitLab, so this is GitHub-only in practice.
+  gh_try cr_latest_reviews "$R" "$PR" \
+    || api_error "could not read the reviews of PR $PR from GitHub after 3 attempts"
+  revs=$(cat "$GH_TRY_FILE")
+  if [ -n "$revs" ] && [ "$revs" != "[]" ]; then
+    gh_try cr_whoami "$R" || api_error "could not read the factory account login for PR $PR after 3 attempts"
+    me=$(cat "$GH_TRY_FILE")
+    blocked=$(printf '%s' "$revs" | jq -r --arg me "$me" '[.[] | select(.state=="CHANGES_REQUESTED" and .login!=$me) | .login] | unique | join(", ")')
+    [ -z "$blocked" ] || fail "changes requested by $blocked"
+  fi
   retry orca linear issue "$K" --json | jq -r '[.result.issue.labels[].name]|join(",")' | grep -q -E 'needs-human|security' && fail "blocking label on $K"
   if [ "$1" = ready ]; then jq -e '.enabled==true' "$POL" >/dev/null || fail "policy is disabled"
   else jq -e '.enabled==true and .merge.allowBotMerge==true' "$POL" >/dev/null || fail "policy forbids merge"; fi

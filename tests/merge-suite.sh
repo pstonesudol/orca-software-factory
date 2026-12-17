@@ -235,7 +235,8 @@ case "$*" in
     for f in ${STUB_BASE_FILES:-}; do echo "$f"; done; exit 0;;
   "pr diff"*) gh_diff "${STUB_DIFF:-same}"; exit 0;;
   "api graphql"*) echo "${STUB_UNRESOLVED_THREADS:-0}"; exit 0;;
-  "api repos/"*"/pulls/"*"/reviews"*)
+  "api repos/"*"/pulls/"*"/reviews"*"authorIsBot"*)
+    # forge_github_list_reviews's own --jq filter is the only one of the two reviews readers that asks for authorIsBot.
     [ "$STUB_REVIEWS_FAIL" = 1 ] && { echo "stub reviews api failure" >&2; exit 1; }
     if [ -n "$STUB_REVIEWS_JSON" ]; then printf '%s' "$STUB_REVIEWS_JSON" | jq -c '.[]'; else echo '{"author":"chatgpt-codex-connector[bot]","authorIsBot":true,"state":"COMMENTED","commitId":"abc123","submittedAt":"2026-01-01T00:00:00Z"}'; fi
     exit 0;;
@@ -247,6 +248,14 @@ case "$*" in
     [ "$STUB_COMMENTS_FAIL" = 1 ] && { echo "stub comments api failure" >&2; exit 1; }
     [ "$STUB_NOREVIEW" = 1 ] && exit 0
     echo "{\"id\":1,\"author\":\"owner\",\"authorIsBot\":false,\"body\":\"<!-- factory-review:v1 head=${STUB_REVIEW_HEAD:-abc123} diff=$(gh_diff "${STUB_REVIEW_DIFF:-same}" | shasum -a 256 | cut -c1-16) verdict=${STUB_VERDICT:-APPROVED} -->\",\"createdAt\":\"2026-01-01T00:00:00Z\"}"
+    exit 0;;
+  "api user "*) echo "${STUB_WHOAMI:-factory-bot}"; exit 0;;
+  "api repos/"*"/pulls/"*"/reviews"*)
+    [ "$STUB_REVIEWS_FAIL" = 1 ] && { echo "stub reviews failure" >&2; exit 1; }
+    RJ="$STUB_REVIEWS_JSON"; [ -n "$RJ" ] || RJ='[]'
+    # Model gh --paginate --jq: the forge's per-review filter emits one object per submitted review, and forge.sh
+    # aggregates the combined stream itself.
+    printf '%s' "$RJ" | jq -c '.[] | {login: (.login // .user.login), state, at: (.submitted_at // "")}'
     exit 0;;
   "pr edit"*|"pr comment"*|"label create"*|"api"*) exit 0;;
 esac
@@ -337,6 +346,25 @@ jq '.merge.allowBotMerge=true | .merge.mode="onApproval"' "$SF/intake-policy.jso
 echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"
 rc=$(run)
 ok "bot merging on: same stop, but asks for the owner's merge approval" "[ $rc = 5 ] && grep -q 'waiting for the owner' '$STUB_LOG' && ! grep -q 'ready for the owner to merge' '$STUB_LOG'"
+echo "--- no-changes-requested: a standing changes-requested review blocks like an unresolved thread"
+streset() { echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"; unset STUB_APPROVED; rm -f "$STUB_HEAD_FILE"; }
+streset
+rc=$(STUB_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED","submitted_at":"2026-01-01T00:00:00Z"}]' run)
+ok "(a) changes requested blocks with exit 2, names the reviewer and does not merge" "[ $rc = 2 ] && grep -q 'changes requested by alice' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+streset
+rc=$(STUB_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED","submitted_at":"2026-01-01T00:00:00Z"},{"login":"alice","state":"APPROVED","submitted_at":"2026-01-02T00:00:00Z"}]' run)
+ok "(b) changes requested then approved by the same reviewer passes the check" "[ $rc = 5 ] && ! grep -q 'changes requested by' '$T/out' && grep -q 'awaiting approval for PR 5' '$T/out'"
+streset
+rc=$(STUB_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED","submitted_at":"2026-01-01T00:00:00Z"},{"login":"alice","state":"DISMISSED","submitted_at":"2026-01-02T00:00:00Z"}]' run)
+ok "(c) changes requested then dismissed passes the check" "[ $rc = 5 ] && ! grep -q 'changes requested by' '$T/out' && grep -q 'awaiting approval for PR 5' '$T/out'"
+streset
+rc=$(GH_TRY_FAST=1 STUB_REVIEWS_FAIL=1 run)
+ok "(d) reviews read error gives exit 6, an API error message and no merge" "[ $rc = 6 ] && grep -q 'api error, will retry on next sweep' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+streset
+rc=$(STUB_WHOAMI=alice STUB_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED","submitted_at":"2026-01-01T00:00:00Z"}]' run)
+ok "the factory account's own changes-requested review is ignored" "[ $rc = 5 ] && ! grep -q 'changes requested by' '$T/out' && grep -q 'awaiting approval for PR 5' '$T/out'"
+unset STUB_WHOAMI
+echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"
 score() { FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --dry --only scope-adherence --builder-model "$1"; }
 jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{alpha:"vendor/beta-2"}} |
     .models["spec-validator"]=["vendor/beta-2"]' "$SF/intake-policy.json" > "$T/scoring"
@@ -474,27 +502,26 @@ rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' STUB_HEAD_PUSHED="
 ok "(d) a new unresolved thread during the wait: still exit 2 needs human" "[ $rc = 2 ] && grep -q 'unresolved review threads: 1' '$T/out' && grep -q 'NEEDS HUMAN: unresolved review threads: 1' '$SF/logs/factory.jsonl'"
 ok "(d) it is not parked and no wait deadline is recorded" "jq -e '.stage==\"ci-wait\" and (.reviewWaitUntil==null)' '$CH' >/dev/null && ! grep -q 'awaiting-merge-approval' '$STUB_LOG'"
 
-# (e) no reviewWait configured: behaves as today, no review or commit reads.
+# (e) no reviewWait configured: no bot-review or head-push reads; the no-changes-requested check (DEV-263) still reads
+# reviews on every merge attempt, reviewWait or not.
 set_rw_policy 'del(.merge.reviewWait) | .merge.allowBotMerge=true | .merge.mode="onApproval"'; set_rw_claim "$RW_CLAIM"
 rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' run)
-ok "(e) no reviewWait: missing reviews do not wait, parks as today" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\"' '$CH' >/dev/null && ! grep -q '/reviews' '$STUB_LOG' && ! grep -q '/activity' '$STUB_LOG'"
+ok "(e) no reviewWait: missing reviews do not wait, parks as today" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\"' '$CH' >/dev/null && ! grep -q '/activity' '$STUB_LOG'"
 
 # (f) an already approved PR whose base moved merges without waiting.
 set_rw_policy "$RW_POL"
 DSHA=$(echo 'diff --git a b' | shasum -a 256 | cut -c1-16)
 set_rw_claim '{"issue":"ENG-1","stage":"awaiting-approval","reviewApproved":true,"awaitingSince":"2020-01-01T00:00:00Z","prNumber":5,"repo":"acme/test-app","mergeSubject":"Test (#5)","awaitingDiffSha":"'"$DSHA"'"}'
-rc=$(DRY_MERGE=1 STUB_APPROVED=1 STUB_UPDATE_HEAD=def456 run)
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 STUB_UPDATE_HEAD=def456 STUB_REVIEWS_JSON='[]' run)
 ok "(f) approved PR whose base moved reaches DRY_MERGE without waiting" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out'"
-ok "(f) base was updated and no review or head-push wait read was made" "grep -q 'pr update-branch' '$STUB_LOG' && ! grep -q '/reviews' '$STUB_LOG' && ! grep -q '/activity' '$STUB_LOG'"
+ok "(f) base was updated and no head-push wait read was made" "grep -q 'pr update-branch' '$STUB_LOG' && ! grep -q '/activity' '$STUB_LOG'"
 rm -f "$STUB_HEAD_FILE"
 
-# (g) a gh read error on reviews is not settled, then a timeout with the reason.
+# (g) a gh read error on reviews is caught by the no-changes-requested check (DEV-263) before reviewWait ever reads
+# reviews itself: an immediate exit 6, never a review-wait timeout.
 set_rw_policy "$RW_POL"; set_rw_claim "$RW_CLAIM"
 rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_FAIL=1 STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" run)
-ok "(g) reviews read error: not settled now, exit 7, never an immediate timeout" "[ $rc = 7 ] && jq -e '.stage==\"ci-wait\" and .reviewWaitUntil != null' '$CH' >/dev/null"
-jq --argjson t "$(( $(date -u +%s) - 10 ))" '.reviewWaitUntil=($t|tostring)' "$CH" > "$T/claim" && mv "$T/claim" "$CH"
-rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_FAIL=1 STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" run)
-ok "(g) past maxMinutes with the read error: parks timeout, exit 5, reason named" "[ $rc = 5 ] && grep -q 'could not read reviews for head abc123 within 20 minutes: stub reviews api failure' '$STUB_LOG' && jq -e '.reviewWaitUntil==null and .reviewWaitHead==null' '$CH' >/dev/null"
+ok "(g) reviews read error: caught by the no-changes-requested check, exit 6, no merge" "[ $rc = 6 ] && grep -q 'could not read the reviews of PR 5 from GitHub after 3 attempts' '$T/out' && jq -e '.stage==\"ci-wait\" and (.reviewWaitUntil==null)' '$CH' >/dev/null"
 
 # (h) a gh read error on the head push time falls back to first-observed time plus maxMinutes, then times out.
 set_rw_claim "$RW_CLAIM"
