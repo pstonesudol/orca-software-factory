@@ -133,9 +133,19 @@ if [ "$UPGRADE" = 1 ]; then
   FACTORY_LEAD_BOT_ID="${FACTORY_LEAD_BOT_ID:-<factory-lead-bot-id>}"
   [[ "$PROJECT_SLUG" =~ ^[a-z0-9_][a-z0-9_.-]*$ ]] || { echo "invalid PROJECT_SLUG in policy: $PROJECT_SLUG" >&2; exit 1; }
 
+  # Scan every claim directory directly instead of going through claimctl.sh: its "active" sweep
+  # skips repositories listed in linear.excludedProjects, which could let an upgrade replace
+  # shared scripts while a claim in an excluded repository is still running.
   ACTIVE=""
-  if [ -d "$TARGET/state/claims" ] && [ -n "$(find "$TARGET/state/claims" -type f -name state.json -print 2>/dev/null | head -1)" ]; then
-    ACTIVE=$(FACTORY_PROJECT="" "$TARGET/bin/claimctl.sh" active all) || { echo "refusing: could not check active claims with $TARGET/bin/claimctl.sh" >&2; exit 1; }
+  if [ -d "$TARGET/state/claims" ]; then
+    while IFS= read -r f; do
+      [ -f "$f" ] || continue
+      stage=$(jq -r '.stage // ""' "$f" 2>/dev/null)
+      case "$stage" in done|released|"") continue;; esac
+      d=${f%/state.json}
+      ACTIVE+="${d##*/}"$'\n'
+    done < <(find "$TARGET/state/claims" -type f -name state.json -print 2>/dev/null | sort)
+    ACTIVE=${ACTIVE%$'\n'}
   fi
   if [ -n "$ACTIVE" ]; then
     echo "refusing: active claim(s) found; upgrade will not run while a claim is active: $(printf '%s' "$ACTIVE" | tr '\n' ' ')" >&2

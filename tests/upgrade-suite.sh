@@ -159,6 +159,23 @@ ok "other repo active claim refuses upgrade even when FACTORY_PROJECT selects th
 ok "other repo claim refusal changes no file in home" "[ \"\$(snap)\" = '$S0' ] && cmp '$T/merge9.before' '$SFT/bin/merge.sh' && cmp '$T/manifest9.before' '$SFT/snapshot/manifest.json'"
 ok "other repo claim policy untouched" "cmp '$T/pol9.before' '$SFT/intake-policy.json'"
 
+echo "--- active claim in an excluded repository"
+fresh h11
+install
+base env PROJECT_NAME="Other App" GITHUB_REPO=acme/other-app "$T/template/setup/init.sh" add-repo </dev/null >"$T/add11" 2>&1 || { cat "$T/add11" >&2; exit 2; }
+jq '.linear.excludedProjects = ["Other App"]' "$SFT/intake-policy.json" > "$T/pol11.tmp" && mv "$T/pol11.tmp" "$SFT/intake-policy.json"
+cp "$SFT/intake-policy.json" "$T/pol11.before"
+mkdir -p "$SFT/state/claims/other-app/ENG-3"
+printf '%s\n' '{"issue":"ENG-3","repo":"acme/other-app","owner":"factory-lead","startedAt":"2026-01-01T00:00:00Z","attempts":0,"stage":"claimed","stageStartedAt":"2026-01-01T00:00:00Z"}' > "$SFT/state/claims/other-app/ENG-3/state.json"
+append_line bin/merge.sh '# TEMPLATE EXCLUDED CLAIM CHANGE' "template excluded repo claim change"
+cp "$SFT/bin/merge.sh" "$T/merge11.before"
+cp "$SFT/snapshot/manifest.json" "$T/manifest11.before"
+S0=$(snap)
+upgrade >"$T/u11" 2>&1; rc=$?
+ok "active claim in an excluded repository refuses upgrade" "[ $rc = 1 ] && grep -q 'active claim' '$T/u11' && grep -q 'ENG-3' '$T/u11'"
+ok "excluded repo claim refusal changes no file in home" "[ \"\$(snap)\" = '$S0' ] && cmp '$T/merge11.before' '$SFT/bin/merge.sh' && cmp '$T/manifest11.before' '$SFT/snapshot/manifest.json'"
+ok "excluded repo claim policy untouched" "cmp '$T/pol11.before' '$SFT/intake-policy.json'"
+
 echo "--- failed replace leaves installed file intact"
 fresh h8
 install
