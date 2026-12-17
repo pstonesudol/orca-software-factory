@@ -8,6 +8,11 @@
 K=$1; PR=$2; V=$3; RF=$4; QF=$5; RM=${6:-unknown}; QM=${7:-unknown}
 [ "$V" = "APPROVED" ] || [ "$V" = "CHANGES_REQUESTED" ] || { echo "verdict must be APPROVED or CHANGES_REQUESTED" >&2; exit 1; }
 [ -s "$RF" ] && [ -s "$QF" ] || { echo "review and QA files must exist and be non-empty" >&2; exit 1; }
+IFS= read -r QFIRST < "$QF" || true
+case "$QFIRST" in
+  "Stage 5 QA-VALIDATOR"*) echo "QA file is the QA stage prompt, not the QA results; refusing to post" >&2; exit 1;;
+esac
+grep -Eq '^QA: (PASS|FAIL)' "$QF" || { echo "QA file has no QA result line (expected a line like 'QA: PASS' or 'QA: FAIL'); refusing to post" >&2; exit 1; }
 HEAD=$(retry cr_view "$REPO_GH" "$PR" headSha | jq -r .headSha); DS=$(cr_diff "$REPO_GH" "$PR" 2>/dev/null | shasum -a 256 | cut -c1-16)
 clean() { sed -e 's/\xe2\x80\x94/-/g' -e 's/\xe2\x80\x93/-/g' "$1"; }
 BODY="$TMP/review-comment-$K-$PR.md"
