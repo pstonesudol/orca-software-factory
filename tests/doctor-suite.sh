@@ -94,6 +94,7 @@ SNAP_FILE="$SFT/snapshot/manifest.json"; cp "$SNAP_FILE" "$T/manifest.keep"
 jq '.templateCommit="0000000000000000000000000000000000000000"' "$SNAP_FILE" > "$T/snap.tmp" && mv "$T/snap.tmp" "$SNAP_FILE"
 S1=$(snap); rc=$(doc --offline)
 ok "stale snapshot: WARN and exit 0" "[ $rc = 0 ] && grep -q 'WARN  install snapshot.s template commit differs from this clone' '$T/log/doc.out'"
+ok "stale snapshot hint recommends the upgrade path" "grep -q 'setup/init.sh upgrade' '$T/log/doc.out'"
 ok "stale snapshot warning is read only: no gh/orca call, no file changed" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ] && [ \"\$(snap)\" = \"$S1\" ]"
 jq '.templateCommit=""' "$T/manifest.keep" > "$T/snap.tmp" && mv "$T/snap.tmp" "$SNAP_FILE"
 S1=$(snap); rc=$(doc --offline)

@@ -57,7 +57,7 @@ else
     hint "re-run setup/init.sh --force from this clone to record one"
   elif [ "$SC" != "$CC" ]; then
     wrn "install snapshot's template commit differs from this clone's HEAD ($SC vs $CC)"
-    hint "re-run setup/init.sh --force from this clone"
+    hint "run setup/init.sh upgrade from this clone to update the install while keeping your policy"
   else
     ok "install snapshot matches this clone's template commit"
   fi
