@@ -1,0 +1,20 @@
+%% ofk 1
+flowchart down
+title: Idea to tickets or a Linear project
+icons: off
+
+Idea [ellipse] -> "Spec and plan"
+"Spec and plan" -> "Owner chooses" [diamond]
+"Owner chooses" -> "approve-split creates tickets" [width: 100, height: 84]
+"Owner chooses" -> project = "approve-project milestones, tickets (unproven)" [width: 158, height: 84]
+"approve-split creates tickets" -> "Release each with agent-ready" [ellipse, width: 160, height: 70]
+project -> "Release each with agent-ready" [ellipse, width: 160, height: 70]
+
+animate build 8s loop {
+  step Idea
+  step "Spec and plan"
+  step "Owner chooses"
+  step "approve-split creates tickets"
+  step project
+  step "Release each with agent-ready"
+}
