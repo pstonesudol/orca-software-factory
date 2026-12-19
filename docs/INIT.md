@@ -32,7 +32,7 @@ CHECKS_RE='^(build|test)' setup/init.sh --dry-run
 
 ### Add another project to an existing install
 
-Use the same six values for the next project, or answer the prompts:
+Use the same six values for the next project, or answer the prompts. `Web App`, `acme/web`, `WEB`, `acme` and `$HOME/Code/web` are example values; replace them with your own:
 
 ```sh
 PROJECT_NAME="Web App" GITHUB_REPO=acme/web TEAM=WEB \

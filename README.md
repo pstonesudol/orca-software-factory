@@ -17,6 +17,8 @@ Turn a Linear ticket into a reviewed GitHub pull request on your Mac. [Orca](htt
 <details>
 <summary>Read the run step by step</summary>
 
+This run is a worked example from the author's own setup: `ENG-1` and `acme/storefront` are example values, so substitute your own ticket key and repository.
+
 1. **Todo:** ENG-1: Add a kind column to media records.
 2. The owner removes `plan-approval-required` and adds `agent-ready` in Linear.
 3. The Factory Lead claims the ticket. The Architect plans the change and the Developer builds it.
