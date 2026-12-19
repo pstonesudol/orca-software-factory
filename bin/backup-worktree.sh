@@ -36,8 +36,9 @@ while IFS= read -r -d '' entry; do
   path=${entry:3}
   case "$status" in
     # -z mode follows a rename/copy entry with a second NUL-terminated field holding the
-    # original path; consume it so it is not mistaken for the next status entry.
-    R*|C*) IFS= read -r -d '' _orig || true ;;
+    # original path; consume it so it is not mistaken for the next status entry. R/C can
+    # appear in either status column (e.g. " R" for an unstaged rename after `git add -N`).
+    *R*|*C*) IFS= read -r -d '' _orig || true ;;
   esac
   [ -n "$path" ] || continue
   # A deletion is correctly reported by git status; there is nothing left in

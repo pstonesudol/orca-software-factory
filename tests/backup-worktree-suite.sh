@@ -148,6 +148,20 @@ ok "git status failure makes the helper exit 1" '[ "$rc" = 1 ]'
 ok "git status failure leaves stdout empty and creates no backup" "[ -z '$out' ] && [ '$after' = '$before' ]"
 ok "git status failure is reported on stderr" "grep -q 'git status failed' '$T/wt7-err.log'"
 
+echo "--- an unstaged rename marked with git add -N (status \" R\") is backed up, not mis-parsed"
+WT9="$T/wt9"; make_repo "$WT9" || exit 2
+printf 'rename me\n' > "$WT9/old.txt"
+git -C "$WT9" add old.txt
+git -C "$WT9" commit -qm "add old.txt"
+mv "$WT9/old.txt" "$WT9/new.txt"
+git -C "$WT9" add -N new.txt
+out=$(SF_TARGET="$T/target" "$HELPER" "$WT9" ENG-11); rc=$?
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertions below
+BK9=$(printf '%s\n' "$out" | tail -1)
+ok "helper exits 0 instead of mis-parsing the original path as a bogus status entry" '[ "$rc" = 0 ] && [ -d "$BK9" ]'
+ok "the renamed file is backed up under its new path with its contents" '[ -f "$BK9/new.txt" ] && grep -qx "rename me" "$BK9/new.txt"'
+ok "no stray entry from the mis-parsed original path is created" '[ ! -e "$BK9/old.txt" ] && [ ! -e "$BK9/.txt" ]'
+
 echo "--- retention never deletes the backup just created, even on a name-sort collision"
 mkdir -p "$T/datestub2"
 cat > "$T/datestub2/date" <<'EOS'
