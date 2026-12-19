@@ -78,6 +78,15 @@ jq '.merge.allowBotMerge=true | .merge.approvedByUser="<yyyy-mm-dd>"' "$SFT/inta
 ok "bot merge on with a placeholder approval date: a WARN, not a FAIL" "grep -q '^WARN  if bots may merge' '$T/log/v6'"
 jq '.enabled=true | .models.developer=["<provider>/<model-id>"]' "$SFT/intake-policy.json" > "$T/p4.json"; "$V" "$T/p4.json" >"$T/log/v7" 2>&1; rc=$?
 ok "enabled with a placeholder model id: FAIL" "[ $rc = 1 ] && grep -q 'FAIL  models.developer' '$T/log/v7'"
+for ab in 'del(.repositories["Test App"].allowBotMerge)|missing' '.repositories["Test App"].allowBotMerge=true|true' '.repositories["Test App"].allowBotMerge=false|false'; do
+  expr="${ab%%|*}"; label="${ab#*|}"
+  jq "$expr" "$SFT/intake-policy.json" > "$T/ab.json"; "$V" "$T/ab.json" >"$T/log/ab" 2>&1; rc=$?
+  ok "per-repository allowBotMerge $label validates" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/ab'"
+done
+for badab in '"true"' 1; do
+  jq ".repositories[\"Test App\"].allowBotMerge=$badab" "$SFT/intake-policy.json" > "$T/ab-bad.json"; "$V" "$T/ab-bad.json" >"$T/log/ab-bad" 2>&1; rc=$?
+  ok "per-repository allowBotMerge $badab FAILs validation" "[ $rc = 1 ] && grep -q '^FAIL  \"Test App\": optional allowBotMerge' '$T/log/ab-bad'"
+done
 
 echo "--- doctor.sh"
 S0=$(snap); rc=$(doc)
@@ -271,5 +280,23 @@ jq 'del(.merge.reviewWait, .repositories[].reviewWait)' "$P" > "$T/pol" && mv "$
 rc=$(doc --offline)
 ok "doctor shows reviewWait as not set when none is configured" "[ $rc = 0 ] && grep -q '^      reviewWait: not set\$' '$T/log/doc.out'"
 cp "$T/policy.before-reviewwait" "$P"
+
+echo "--- DEV-202: doctor shows the effective per-project allowBotMerge"
+P="$SFT/intake-policy.json"
+cp "$P" "$T/policy.before-allowbotmerge"
+allow_line() { awk -v p="== Project: $1" '$0==p{f=1;next} f&&/^      allowBotMerge: /{print;exit}' "$T/log/doc.out"; }
+jq '.merge.allowBotMerge=false | del(.repositories[].allowBotMerge)' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "repository allowBotMerge missing with global false: doctor shows off (global) for every project" "[ $rc = 0 ] && [ \"\$(allow_line 'Test App')\" = '      allowBotMerge: off (global)' ] && [ \"\$(allow_line 'Second App')\" = '      allowBotMerge: off (global)' ] && [ \"\$(allow_line 'Third App')\" = '      allowBotMerge: off (global)' ]"
+jq '.merge.allowBotMerge=false | .repositories["Second App"].allowBotMerge=true' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "repository allowBotMerge true with global false: doctor shows off (global)" "[ $rc = 0 ] && [ \"\$(allow_line 'Second App')\" = '      allowBotMerge: off (global)' ]"
+jq '.merge.allowBotMerge=true | del(.repositories[].allowBotMerge) | .repositories["Second App"].allowBotMerge=false | .repositories["Third App"].allowBotMerge=true' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows on for missing/true and off (repository) for false with global true" "[ $rc = 0 ] && [ \"\$(allow_line 'Test App')\" = '      allowBotMerge: on' ] && [ \"\$(allow_line 'Second App')\" = '      allowBotMerge: off (repository)' ] && [ \"\$(allow_line 'Third App')\" = '      allowBotMerge: on' ]"
+jq '.merge.allowBotMerge=true | .repositories["Second App"].allowBotMerge="true"' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows off (invalid value) for a non-boolean repository allowBotMerge" "[ $rc = 1 ] && [ \"\$(allow_line 'Second App')\" = '      allowBotMerge: off (invalid value)' ] && grep -q 'FAIL  \"Second App\": optional allowBotMerge' '$T/log/doc.out'"
+cp "$T/policy.before-allowbotmerge" "$P"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
