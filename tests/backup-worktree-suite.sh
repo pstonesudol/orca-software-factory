@@ -1,0 +1,98 @@
+#!/bin/bash
+# tests/backup-worktree-suite.sh [REPO_DIR]
+# Runs bin/backup-worktree.sh against throwaway local git repositories in a fake HOME.
+# Uses SF_TARGET as the backup root override and checks copying, no-ops, retention and pruning.
+# Real tools and the real HOME untouched. Exit 0 only if every test passes.
+D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-backup-worktree-suite.XXXXXX") || exit 2
+T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/home" "$T/stub" "$T/co" "$T/target"
+export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
+unset FACTORY_WORKSPACE_BACKUP_KEEP SF_TARGET
+SF="$HOME/.orca/software-factory"; pass=0; fail=0
+ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+
+cat > "$T/stub/gh" <<'EOS'
+#!/bin/bash
+echo "gh $*" >> "$STUB_LOG"
+exit 0
+EOS
+cat > "$T/stub/orca" <<'EOS'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+exit 0
+EOS
+chmod +x "$T/stub/"*
+export STUB_LOG="$T/stub.log"
+
+git init -q -b main "$T/co"
+env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=w CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1 || exit 2
+HELPER="$SF/bin/backup-worktree.sh"
+[ -x "$HELPER" ] || { echo "missing installed helper $HELPER" >&2; exit 2; }
+
+make_repo() { # PATH
+  mkdir -p "$1" || return 1
+  git init -q -b main "$1" || return 1
+  git -C "$1" config user.name Test
+  git -C "$1" config user.email test@example.com
+  mkdir -p "$1/src"
+  printf 'base\n' > "$1/README.md"
+  printf 'original\n' > "$1/src/mod.txt"
+  printf 'keep\n' > "$1/src/keep.txt"
+  git -C "$1" add -A
+  git -C "$1" commit -qm initial
+}
+count_backups() { find "$1/backups" -mindepth 1 -maxdepth 1 -type d -name 'workspace-*' 2>/dev/null | wc -l | tr -d ' '; }
+
+echo "--- copies untracked and modified files preserving relative paths"
+WT="$T/wt1"; make_repo "$WT" || exit 2
+printf 'modified\n' > "$WT/src/mod.txt"
+mkdir -p "$WT/docs/nested"
+printf 'new file\n' > "$WT/docs/nested/new.txt"
+printf 'root untracked\n' > "$WT/notes.txt"
+BEFORE=0; [ -f "$SF/logs/factory.jsonl" ] && BEFORE=$(wc -l < "$SF/logs/factory.jsonl")
+out=$(SF_TARGET="$T/target" "$HELPER" "$WT" ENG-1); rc=$?
+BK=$(printf '%s\n' "$out" | tail -1)
+ok "helper exits 0 and prints the backup path under SF_TARGET" "[ $rc = 0 ] && case '$BK' in '$T/target'/backups/workspace-*) true;; *) false;; esac && [ -d '$BK' ]"
+ok "modified tracked file is copied with its new contents" "[ -f '$BK/src/mod.txt' ] && grep -qx modified '$BK/src/mod.txt'"
+ok "untracked nested and root files are copied at the same relative paths" "[ -f '$BK/docs/nested/new.txt' ] && grep -qx 'new file' '$BK/docs/nested/new.txt' && [ -f '$BK/notes.txt' ] && grep -qx 'root untracked' '$BK/notes.txt'"
+ok "untouched tracked files are not copied" "[ ! -e '$BK/src/keep.txt' ] && [ ! -e '$BK/src/untouched' ]"
+AFTER=0; [ -f "$SF/logs/factory.jsonl" ] && AFTER=$(wc -l < "$SF/logs/factory.jsonl")
+ok "helper writes one valid factory.jsonl log entry naming the backup" "[ '$((AFTER - BEFORE))' = 1 ] && tail -1 '$SF/logs/factory.jsonl' | jq -e --arg b '$BK' '.stage==\"backup\" and .issue==\"ENG-1\" and (.result|contains(\$b))' >/dev/null"
+
+echo "--- clean worktree is a no-op"
+WT2="$T/wt2"; make_repo "$WT2" || exit 2
+before=$(count_backups "$T/target")
+out=$(SF_TARGET="$T/target" "$HELPER" "$WT2" ENG-2); rc=$?
+after=$(count_backups "$T/target")
+ok "clean worktree exits 0, prints nothing to back up and creates no backup" "[ $rc = 0 ] && printf '%s' '$out' | grep -q 'nothing to back up' && [ '$before' = '$after' ]"
+
+echo "--- missing or empty worktree path is a no-op"
+out=$(SF_TARGET="$T/target" "$HELPER" "$T/does-not-exist" ENG-3); rc=$?
+after=$(count_backups "$T/target")
+ok "missing worktree exits 0 and creates no backup" "[ $rc = 0 ] && printf '%s' '$out' | grep -q 'nothing to back up' && [ '$after' = '$before' ]"
+out=$(SF_TARGET="$T/target" "$HELPER" "" ENG-3); rc=$?
+after=$(count_backups "$T/target")
+ok "empty worktree argument exits 0 and creates no backup" "[ $rc = 0 ] && printf '%s' '$out' | grep -q 'nothing to back up' && [ '$after' = '$before' ]"
+
+echo "--- retention keeps the newest KEEP backups (default 10)"
+RT="$T/retention-target"; WT3="$T/wt3"; make_repo "$WT3" || exit 2
+printf 'retained\n' > "$WT3/untracked.txt"
+mkdir -p "$RT/backups"
+for i in $(seq -w 1 11); do mkdir -p "$RT/backups/workspace-20000101T0000${i}Z"; done
+out=$(SF_TARGET="$RT" "$HELPER" "$WT3" ENG-4); rc=$?
+newbk=$(printf '%s\n' "$out" | tail -1)
+cnt=$(count_backups "$RT")
+ok "after a backup only the newest KEEP workspace backups remain" "[ $rc = 0 ] && [ '$cnt' = 10 ] && [ -d '$newbk' ] && [ ! -d '$RT/backups/workspace-20000101T000001Z' ] && [ ! -d '$RT/backups/workspace-20000101T000002Z' ]"
+ok "oldest pre-created backup is deleted and newer ones remain" "[ ! -d '$RT/backups/workspace-20000101T000001Z' ] && [ -d '$RT/backups/workspace-20000101T000003Z' ] && [ -d '$RT/backups/workspace-20000101T000011Z' ]"
+
+echo "--- FACTORY_WORKSPACE_BACKUP_KEEP override is respected"
+OT="$T/override-target"; WT4="$T/wt4"; make_repo "$WT4" || exit 2
+printf 'override\n' > "$WT4/untracked.txt"
+mkdir -p "$OT/backups"
+mkdir -p "$OT/backups/workspace-20000101T000001Z" "$OT/backups/workspace-20000101T000002Z"
+out=$(FACTORY_WORKSPACE_BACKUP_KEEP=2 SF_TARGET="$OT" "$HELPER" "$WT4" ENG-5); rc=$?
+cnt=$(count_backups "$OT")
+newbk=$(printf '%s\n' "$out" | tail -1)
+ok "KEEP=2 leaves the new backup plus the newest older one" "[ $rc = 0 ] && [ '$cnt' = 2 ] && [ -d '$newbk' ] && [ ! -d '$OT/backups/workspace-20000101T000001Z' ] && [ -d '$OT/backups/workspace-20000101T000002Z' ]"
+
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

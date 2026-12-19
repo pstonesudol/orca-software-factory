@@ -43,6 +43,6 @@ if jq -e '.scoring.enabled==true' "$POL" >/dev/null 2>&1 \
   fi
   log "$K" finish "scorer started in background for PR $PR"
 fi
-W=$(worktree_of "$K"); if [ -n "$W" ]; then rm -f "$W/FACTORY_PLAN.md"; orca worktree rm --worktree "path:$W" --json >/dev/null 2>&1; fi
+W=$(worktree_of "$K"); if [ -n "$W" ]; then "$SF/bin/backup-worktree.sh" "$W" "$K"; rm -f "$W/FACTORY_PLAN.md"; orca worktree rm --worktree "path:$W" --json >/dev/null 2>&1; fi
 log "$K" finish "PR $PR merged; Linear Done; claim released; worktree removed"
 echo "$K done"

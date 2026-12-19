@@ -187,6 +187,18 @@ wait_for "[ ! -d '$SF/state/locks/score-test-app-5' ] && grep -q 'FAILED: scorer
 sleep 0.5
 ok "SIGKILL to the real scorer logs exactly one FAILED record and releases the lock" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ \"\$(jq -s '[.[]|select(.stage==\"score\" and (.result|test(\"^(STOPPED|FAILED)\")))]|length' '$SF/logs/factory.jsonl')\" = 1 ] && grep -q 'FAILED: scorer exited 137 for PR 5' '$SF/logs/factory.jsonl' && [ ! -d '$SF/state/locks/score-test-app-5' ] && [ ! -e '$SF/logs/scores.jsonl' ]"
 
+echo "--- finish backs up uncommitted worktree files before removing the worktree"
+set_policy '.scoring.enabled=false'
+WT="$HOME/orca/workspaces/test-app/eng-1-wt"
+rm -rf "$WT" "$SF"/backups/workspace-*
+mkdir -p "$WT"
+git init -q -b main "$WT"
+printf 'precious work\n' > "$WT/uncommitted.txt"
+run_finish; rc=$?
+BK=$(find "$SF/backups" -mindepth 1 -maxdepth 1 -type d -name 'workspace-*' 2>/dev/null | sort | tail -1)
+ok "finish backs up uncommitted files before removing the worktree and still prints ENG-1 done" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ -n '$BK' ] && grep -qx 'precious work' '$BK/uncommitted.txt'"
+ok "finish removes the worktree after the backup" "[ ! -e '$WT' ] && grep -q '^orca worktree rm --worktree path:$WT' '$STUB_LOG'"
+
 echo "--- no merge rule or approval step reads a score"
 for f in bin/merge.sh bin/approval.sh bin/approvals.sh; do
   ok "$f does not read scores.jsonl" "! grep -q 'scores\\.jsonl' '$D/$f'"
