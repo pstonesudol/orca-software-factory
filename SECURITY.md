@@ -4,7 +4,7 @@ This template installs scripts that use your own `gh` and Linear sign-ins to rea
 
 ## Reporting a problem
 
-If you find a vulnerability or an unsafe default (for example a way for ticket or PR text to make a bot run an unrelated command, leak a credential, or merge without the owner's approval), please report it privately through this repository's Security tab ("Report a vulnerability") if it is enabled. If it is not, open an issue that says only that you have a security report, without technical detail, and wait for a reply.
+If you find a vulnerability or an unsafe default (for example a way for ticket or PR text to make a bot run an unrelated command, leak a credential, or merge without the owner's approval), please report it privately. Use this repository's Security tab ("Report a vulnerability") if private vulnerability reporting is enabled, or contact the owner [@pstonesudol](https://github.com/pstonesudol) directly. If neither is available to you, open an issue that says only that you have a security report, without technical detail, and wait for a reply.
 
 ## What to know before you run it
 

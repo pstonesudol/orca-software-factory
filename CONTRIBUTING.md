@@ -1,0 +1,56 @@
+# Contributing
+
+Thanks for taking a look at Orca Software Factory. This repository is a template and a worked example, and contributions are welcome.
+
+Start with [setup/INSTALL.md](setup/INSTALL.md) as the single starting guide. It takes you from a fresh clone to your first reviewed pull request.
+
+## Reporting issues
+
+Open a GitHub issue using the [issue templates](.github/ISSUE_TEMPLATE/). Describe what you expected, what happened, and the steps to reproduce it. Include your macOS version and any relevant command output, but never paste tokens, keys or other secrets.
+
+## Reporting security problems
+
+Do not open a public issue with technical details. Follow [SECURITY.md](SECURITY.md) to report a vulnerability or an unsafe default privately, either through GitHub private vulnerability reporting or by contacting `@pstonesudol`.
+
+## Development setup
+
+The prerequisites are copied from [docs/INIT.md](docs/INIT.md) section 1:
+
+- macOS. Nothing else was tested.
+- [Orca](https://github.com/stablyai/orca) installed and signed in, with the `orca` command on your PATH (`orca --version`).
+- `gh` logged in as an account that can push and open PRs on your repository (`gh auth login`, then `gh auth status`).
+- `jq` and `git` (`brew install jq`).
+- OpenCode working with at least two models you are happy to pay for (`opencode models`).
+
+There are no build steps and no package installs for this repository. It is shell scripts plus markdown.
+
+## Local checks
+
+Run these from the repository root. They mirror the `.github/workflows/ci.yml` jobs.
+
+```bash
+# 1. Syntax-check every script (ci.yml "tests" job)
+for f in setup/*.sh tests/*.sh prechecks/*.sh bin/*.sh shim/* scripts/*.sh automations/*.sh docs/assets/*.sh; do bash -n "$f"; done
+
+# 2. Run every test suite (ci.yml "tests" job)
+shopt -s nullglob
+for s in tests/*-suite.sh; do bash "$s"; done
+
+# 3. shellcheck (ci.yml "lint" job)
+docker run --rm -v "$PWD:/mnt:ro" -w /mnt \
+  koalaman/shellcheck:v0.11.0 -S warning \
+  automations/*.sh bin/*.sh docs/assets/*.sh prechecks/*.sh setup/*.sh \
+  scripts/*.sh shim/gh shim/glab shim/orca tests/*.sh tests/live/*.sh
+
+# 4. actionlint (ci.yml "lint" job)
+docker run --rm -v "$PWD:/mnt:ro" -w /mnt rhysd/actionlint:1.7.12
+```
+
+The test suites under `tests/` use stubs and temporary directories; they do not call GitHub, GitLab, Linear or Orca live.
+
+## Commits and pull requests
+
+- Use Conventional Commits for commit messages and pull request titles, for example `feat: add a dry run to merge.sh (ENG-12)` or `docs: fix the install steps (ENG-34)`. Valid types include `feat`, `fix`, `docs`, `chore`, `refactor` and `test`.
+- Fill in every section of [.github/pull_request_template.md](.github/pull_request_template.md): Summary, Related issues, Verification, and Risks / rollout. Replace every visible placeholder with real content.
+- Keep prose free of em dashes and en dashes, matching the repository rule.
+- Run the local checks above and record the exact commands and results in the Verification section.
