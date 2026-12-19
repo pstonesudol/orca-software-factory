@@ -5,6 +5,9 @@
 
 # Orca Software Factory
 
+[![CI](https://github.com/pstonesudol/orca-software-factory/actions/workflows/ci.yml/badge.svg)](https://github.com/pstonesudol/orca-software-factory/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+
 Turn a Linear ticket into a reviewed GitHub pull request on your Mac. [Orca](https://github.com/stablyai/orca) bots coordinate OpenCode workers in a separate git worktree for each ticket. You decide when to release the work and when to merge it.
 
 <picture>
@@ -126,6 +129,12 @@ This is a template extracted from one working setup. Every project value is a pl
 - The scorers (`ofs/scorers/`, `bin/score-pr.sh`). They ran once on one PR, all three said "excellent", and the author thought two scores were too generous. Scores are advisory, judged by a different model family than the builder, and not benchmarked. When `scoring.enabled` is true and the repository is in `scoring.repositories`, `bin/finish.sh` starts the scorer in the background after a merge; a failing or stopped scorer is logged and changes nothing else. There is no scheduled scorer sweep yet.
 - Read-only rules for the judge and idea-lane workers are instructions in a prompt, not permissions anyone enforces.
 - The `ofs/` folder as a portable description (see below).
+
+## Further improvements
+
+- [Security policy](SECURITY.md)
+- [Issue templates](.github/ISSUE_TEMPLATE/)
+- [Changelog](CHANGELOG.md)
 
 ## `ofs/` does not load in Warp
 
