@@ -199,6 +199,28 @@ BK=$(find "$SF/backups" -mindepth 1 -maxdepth 1 -type d -name 'workspace-*' 2>/d
 ok "finish backs up uncommitted files before removing the worktree and still prints ENG-1 done" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ -n '$BK' ] && grep -qx 'precious work' '$BK/uncommitted.txt'"
 ok "finish removes the worktree after the backup" "[ ! -e '$WT' ] && grep -q '^orca worktree rm --worktree path:$WT' '$STUB_LOG'"
 
+echo "--- finish keeps the worktree when the backup fails"
+set_policy '.scoring.enabled=false'
+WT2="$HOME/orca/workspaces/test-app/eng-1-wt2"
+rm -rf "$WT2"; mkdir -p "$WT2"
+git init -q -b main "$WT2"
+printf 'must survive\n' > "$WT2/uncommitted2.txt"
+cp "$SF/bin/backup-worktree.sh" "$T/real-backup-worktree.sh"
+cat > "$SF/bin/backup-worktree.sh" <<'EOS'
+#!/bin/bash
+echo "backup-worktree: simulated failure" >&2
+exit 1
+EOS
+chmod +x "$SF/bin/backup-worktree.sh"
+run_finish; rc=$?
+ok "finish exits 0 and still reports done when the backup fails" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out'"
+ok "a failed backup keeps the worktree and its uncommitted file" "[ -d '$WT2' ] && grep -qx 'must survive' '$WT2/uncommitted2.txt'"
+ok "finish does not remove the worktree when the backup failed" "! grep -q '^orca worktree rm --worktree path:$WT2' '$STUB_LOG'"
+ok "finish logs that the backup failed and the worktree was kept" "grep -qF 'backup failed; worktree kept at $WT2' '$SF/logs/factory.jsonl'"
+ok "finish's own summary log reports the worktree was kept, not removed" "grep -qF 'claim released; backup failed; worktree kept' '$SF/logs/factory.jsonl'"
+cp "$T/real-backup-worktree.sh" "$SF/bin/backup-worktree.sh"; chmod +x "$SF/bin/backup-worktree.sh"
+rm -rf "$WT2"
+
 echo "--- no merge rule or approval step reads a score"
 for f in bin/merge.sh bin/approval.sh bin/approvals.sh; do
   ok "$f does not read scores.jsonl" "! grep -q 'scores\\.jsonl' '$D/$f'"

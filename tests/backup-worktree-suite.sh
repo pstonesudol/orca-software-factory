@@ -85,6 +85,45 @@ cnt=$(count_backups "$RT")
 ok "after a backup only the newest KEEP workspace backups remain" "[ $rc = 0 ] && [ '$cnt' = 10 ] && [ -d '$newbk' ] && [ ! -d '$RT/backups/workspace-20000101T000001Z' ] && [ ! -d '$RT/backups/workspace-20000101T000002Z' ]"
 ok "oldest pre-created backup is deleted and newer ones remain" "[ ! -d '$RT/backups/workspace-20000101T000001Z' ] && [ -d '$RT/backups/workspace-20000101T000003Z' ] && [ -d '$RT/backups/workspace-20000101T000011Z' ]"
 
+echo "--- file names with a quote or a space are backed up, not silently skipped"
+WT5="$T/wt5"; make_repo "$WT5" || exit 2
+SNAME='has space.txt'; QNAME='has"quote.txt'
+printf 'spacey\n' > "$WT5/$SNAME"
+printf 'quoted\n' > "$WT5/$QNAME"
+out=$(SF_TARGET="$T/target" "$HELPER" "$WT5" ENG-8); rc=$?
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertions below
+BK5=$(printf '%s\n' "$out" | tail -1)
+ok "helper exits 0 when a worktree has a space-named file" '[ "$rc" = 0 ]'
+ok "a file name with a space is backed up with its contents" '[ -f "$BK5/$SNAME" ] && grep -qx spacey "$BK5/$SNAME"'
+ok "a file name with a double quote is backed up with its contents" '[ -f "$BK5/$QNAME" ] && grep -qx quoted "$BK5/$QNAME"'
+
+echo "--- two backups stamped the same second get different destinations"
+mkdir -p "$T/datestub"
+cat > "$T/datestub/date" <<'EOS'
+#!/bin/bash
+if [ "$1" = -u ] && [ "$2" = "+%Y%m%dT%H%M%SZ" ]; then echo "20260101T000000Z"; exit 0; fi
+exec /bin/date "$@"
+EOS
+chmod +x "$T/datestub/date"
+CT="$T/collision-target"
+WTA="$T/wta"; make_repo "$WTA" || exit 2
+printf 'from A\n' > "$WTA/same.txt"
+WTB="$T/wtb"; make_repo "$WTB" || exit 2
+printf 'from B\n' > "$WTB/same.txt"
+outA=$(PATH="$T/datestub:$PATH" SF_TARGET="$CT" "$HELPER" "$WTA" ENG-9)
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertions below
+rcA=$?
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertions below
+BKA=$(printf '%s\n' "$outA" | tail -1)
+outB=$(PATH="$T/datestub:$PATH" SF_TARGET="$CT" "$HELPER" "$WTB" ENG-10)
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertions below
+rcB=$?
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertions below
+BKB=$(printf '%s\n' "$outB" | tail -1)
+ok "both same-second backups exit 0" '[ "$rcA" = 0 ] && [ "$rcB" = 0 ]'
+ok "two backups stamped the same second get different destinations" '[ "$BKA" != "$BKB" ]'
+ok "both same-second backups keep their own file contents, no overwrite" 'grep -qx "from A" "$BKA/same.txt" && grep -qx "from B" "$BKB/same.txt"'
+
 echo "--- FACTORY_WORKSPACE_BACKUP_KEEP override is respected"
 OT="$T/override-target"; WT4="$T/wt4"; make_repo "$WT4" || exit 2
 printf 'override\n' > "$WT4/untracked.txt"
