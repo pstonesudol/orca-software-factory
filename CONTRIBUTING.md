@@ -21,7 +21,6 @@ The prerequisites are copied from [docs/INIT.md](docs/INIT.md) section 1:
 - `gh` logged in as an account that can push and open PRs on your repository (`gh auth login`, then `gh auth status`).
 - `jq` and `git` (`brew install jq`).
 - OpenCode working with at least two models you are happy to pay for (`opencode models`).
-- Linear connected to Orca, with a team and project for the tickets.
 
 There are no build steps and no package installs for this repository. It is shell scripts plus markdown.
 
