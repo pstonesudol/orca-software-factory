@@ -15,9 +15,14 @@
 . "$(dirname "$0")/diff-checks.sh" || exit 2
 . "$(dirname "$0")/approval-diff.sh" || exit 2
 K=$1; PR=$2; SUBJ=$3; R=$REPO_GH; B="$SF/bin"
-"$B/lock.sh" acquire "pr-$PR" "merge-$K" 90 || { echo "PR $PR is locked: $(cat "$(lock_dir "pr-$PR")/owner.json")"; exit 3; }
+"$B/claimctl.sh" lock "$K"; rc=$?
+if [ $rc -ne 0 ]; then
+  [ $rc -eq 1 ] || exit $rc
+  echo "claim busy: $K"; exit 3
+fi
+"$B/lock.sh" acquire "pr-$PR" "merge-$K" 90 || { echo "PR $PR is locked: $(cat "$(lock_dir "pr-$PR")/owner.json")"; "$B/claimctl.sh" unlock "$K"; exit 3; }
 HAVE_Q=0
-cleanup() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$TMP/reviewwait-$$.out" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; "$B/lock.sh" release "pr-$PR"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue; }
+cleanup() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$TMP/reviewwait-$$.out" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; "$B/lock.sh" release "pr-$PR"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue; "$B/claimctl.sh" unlock "$K"; }
 trap cleanup EXIT
 # Leaving the review wait through any terminal outcome (needs human, conflict, API error, or a successful merge started by
 # a background review-wait relaunch) restores normal claim recovery and stale-claim handling: clear the wait ownership

@@ -6,30 +6,47 @@
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
 FOUND=0
+LOCK_HELD=0
+unlock_claim() { # release the per-ticket lock held for the current claim, once
+  [ "$LOCK_HELD" = 1 ] || return 0
+  "$SF/bin/claimctl.sh" unlock "$K"
+  LOCK_HELD=0
+}
 for K in $("$SF/bin/claimctl.sh" active); do
-  F="$(claim_dir "$K")/state.json"; [ "$(jq -r .stage "$F")" = "awaiting-approval" ] || continue
+  "$SF/bin/claimctl.sh" lock "$K"; rc=$?
+  if [ $rc -ne 0 ]; then
+    [ $rc -eq 1 ] && echo "skip $K: claim busy (lock held)"
+    continue
+  fi
+  LOCK_HELD=1
+  F="$(claim_dir "$K")/state.json"; [ "$(jq -r .stage "$F")" = "awaiting-approval" ] || { unlock_claim; continue; }
   FOUND=1; PR=$(jq -r '.prNumber // empty' "$F"); SUBJ=$(jq -r '.mergeSubject // empty' "$F"); SINCE=$(jq -r '.awaitingSince // "?"' "$F")
-  [ -n "$PR" ] || { echo "$K: no prNumber on the claim"; continue; }
-  CR=$(jq -r '.repo // empty' "$F"); if [ -n "$CR" ] && [ "$CR" != "$REPO_GH" ]; then echo "skip $K: claim is for repo $CR, not $REPO_GH"; continue; fi
+  [ -n "$PR" ] || { echo "$K: no prNumber on the claim"; unlock_claim; continue; }
+  CR=$(jq -r '.repo // empty' "$F"); if [ -n "$CR" ] && [ "$CR" != "$REPO_GH" ]; then echo "skip $K: claim is for repo $CR, not $REPO_GH"; unlock_claim; continue; fi
   PS=$(retry cr_view "$REPO_GH" "$PR" state | jq -r .state)
   case "$PS" in
-   merged) if [ $DRY = 1 ]; then echo "WOULD finish $K: PR $PR already merged"; else "$SF/bin/finish.sh" "$K" "$PR"; fi; continue;;
-   closed) if [ $DRY = 1 ]; then echo "WOULD release $K: PR $PR closed"; else
+   merged) if [ $DRY = 1 ]; then echo "WOULD finish $K: PR $PR already merged"; unlock_claim; else
+       unlock_claim; "$SF/bin/finish.sh" "$K" "$PR"; FRC=$?
+       [ "$FRC" = 5 ] && echo "skip $K: finish busy (per-ticket claim lock held); retry next sweep"
+     fi; continue;;
+   closed) if [ $DRY = 1 ]; then echo "WOULD release $K: PR $PR closed"; unlock_claim; else
        retry orca linear label add "$K" --label needs-human >/dev/null 2>&1
        retry orca linear comment add "$K" --body "Factory: PR $PR was closed without merging while waiting for approval. The claim is released. Authored by AI" >/dev/null 2>&1
-       retry orca linear status set "$K" --to "$RESET_STATE" >/dev/null 2>&1; "$SF/bin/claimctl.sh" release "$K" released; log "$K" approvals "PR $PR closed, released"; fi; continue;;
+       retry orca linear status set "$K" --to "$RESET_STATE" >/dev/null 2>&1; "$SF/bin/claimctl.sh" release "$K" released; log "$K" approvals "PR $PR closed, released"; unlock_claim; fi; continue;;
   esac
   if [ $DRY = 1 ]; then "$SF/bin/clear-approval.sh" --dry "$K" "$PR"; else "$SF/bin/clear-approval.sh" "$K" "$PR"; fi
   if ! jq -e '.merge.allowBotMerge==true' "$POL" >/dev/null; then
     echo "waiting for manual merge $K PR $PR since $SINCE"
+    unlock_claim
     continue
   fi
   if HOW=$("$SF/bin/approval.sh" "$K" "$PR"); then
-    if [ $DRY = 1 ]; then echo "WOULD merge $K PR $PR: approved via $HOW"; continue; fi
+    if [ $DRY = 1 ]; then echo "WOULD merge $K PR $PR: approved via $HOW"; unlock_claim; continue; fi
     echo "approved $K PR $PR via $HOW"; log "$K" approvals "approval signal ($HOW) on PR $PR, merging"
     "$SF/bin/claimctl.sh" set-stage "$K" merge-queue
+    unlock_claim
     nohup bash -c "'$SF/bin/merge.sh' '$K' '$PR' '$SUBJ' && '$SF/bin/finish.sh' '$K' '$PR'" > "$SF/logs/approve-$K.log" 2>&1 &
-  else echo "waiting $K PR $PR since $SINCE"; fi
+  else echo "waiting $K PR $PR since $SINCE"; unlock_claim; fi
 done
 [ $FOUND = 0 ] && echo "no claims awaiting approval"
 exit 0

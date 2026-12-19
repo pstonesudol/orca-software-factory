@@ -131,4 +131,15 @@ jq '.onHold=true' "$(state ENG-7)" > "$T/eng7-held" && mv "$T/eng7-held" "$(stat
 rc=0; "$SFT/bin/claimctl.sh" claim ENG-7 > "$T/log/claim-onhold-done" 2>&1 || rc=$?
 ok "re-claim of a done onHold claim clears onHold" "jq -e '.stage==\"claimed\" and (.onHold != true)' '$(state ENG-7)' >/dev/null"
 
+# 10. Per-ticket claim lock subcommands: acquire, refuse while held, unlock.
+rc=0; "$SFT/bin/claimctl.sh" lock ENG-7 || rc=$?
+ok "claimctl.sh lock exits 0 on a free claim" "[ $rc = 0 ] && [ -d '$SFT/state/locks/claim-test-app-ENG-7' ]"
+rc=0; "$SFT/bin/claimctl.sh" lock ENG-7 || rc=$?
+ok "claimctl.sh lock exits 1 while the claim lock is held" "[ $rc = 1 ]"
+rc=0; "$SFT/bin/claimctl.sh" unlock ENG-7 || rc=$?
+ok "claimctl.sh unlock releases the claim lock" "[ $rc = 0 ] && [ ! -d '$SFT/state/locks/claim-test-app-ENG-7' ]"
+rc=0; "$SFT/bin/claimctl.sh" lock ENG-7 || rc=$?
+ok "claimctl.sh lock can be acquired again after unlock" "[ $rc = 0 ]"
+"$SFT/bin/claimctl.sh" unlock ENG-7
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

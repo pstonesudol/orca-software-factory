@@ -155,6 +155,19 @@ jq '.skipped=[]' "$SFT/state/claims/test-app/ENG-1/state.json" > "$T/state" && m
 rc=0; "$B/pr.sh" ENG-1 "feat: x (ENG-1)" "$T/body2" > "$T/pr-out3" 2>&1 || rc=$?
 ok "with an empty skipped field, pr.sh adds no skip line and still ends in Authored by AI" "[ $rc = 0 ] && ! grep -q 'Skipped stages' '$STUB_PR_BODY' && [ \"\$(tail -1 '$STUB_PR_BODY')\" = 'Authored by AI' ]"
 
+# pr.sh must exit 5 (busy), not 0 (opened), when the per-ticket claim lock is held.
+echo "--- pr exits 5 when the per-ticket claim lock is busy"
+"$B/claimctl.sh" lock ENG-1
+CLOCK="$SFT/state/locks/claim-test-app-ENG-1"
+BEFORE=$(grep -c '^gh pr create' "$STUB_LOG" 2>/dev/null || echo 0)
+rc=0; "$B/pr.sh" ENG-1 "feat: x (ENG-1)" "$T/body2" > "$T/pr-busy.out" 2>&1 || rc=$?
+AFTER=$(grep -c '^gh pr create' "$STUB_LOG" 2>/dev/null || echo 0)
+ok "pr.sh with the claim lock held exits 5" "[ $rc = 5 ]"
+ok "pr.sh with the claim lock held reports claim busy" "grep -q 'claim busy' '$T/pr-busy.out'"
+ok "pr.sh with the claim lock held opens no PR" "[ $BEFORE = $AFTER ]"
+ok "pr.sh leaves the held claim lock in place" "[ -d '$CLOCK' ]"
+"$B/claimctl.sh" unlock ENG-1
+
 # pr.sh must fail loudly, not silently drop the skip line, when the claim cannot be read.
 mkdir -p "$HOME/orca/workspaces/test-app/eng-404-test"
 BEFORE=$(grep -c '^gh pr create' "$STUB_LOG" 2>/dev/null || echo 0)

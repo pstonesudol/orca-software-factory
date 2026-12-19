@@ -1,7 +1,19 @@
 #!/bin/bash
 # run.sh ISSUE STAGE MODEL [extra-file]   start one stage worker in the issue's existing worktree and record dispatch and stage start time
+# The per-ticket claim lock is held across worker-start on purpose: that is what makes two concurrent run.sh calls
+# for one ticket start exactly one worker. This is safe because worker-start does not block until the worker exits:
+# it returns exit 0 as soon as the worker is "ready" (the dispatch is observed) while the worker keeps running in
+# the background. --timeout-ms 1800000 is only the maximum wait for that "ready" state, not the worker's task time,
+# and the --for flag is a message-id link that does not change the return timing.
+# Exit 0 worker started; exit 5 the per-ticket claim lock is busy (no worker was started, retry next sweep); other nonzero = failure.
 . "$(dirname "$0")/lib.sh"
 K=$1; S=$2; M=$3; X=$4
+"$SF/bin/claimctl.sh" lock "$K"; rc=$?
+if [ $rc -ne 0 ]; then
+  [ $rc -eq 1 ] || exit $rc
+  echo "claim busy: $K"; log "$K" "$S" "claim busy"; exit 5
+fi
+trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
 W=$(worktree_of "$K"); [ -n "$W" ] || { echo "no worktree for $K" >&2; exit 1; }
 F=$("$SF/bin/stage.sh" "$K" "$S" "$X") || exit 1
 OUT=$(orca orchestration worker-start --worktree "path:$W" --agent opencode --model "$M" --spec-file "$F" --for exit --timeout-ms 1800000 --json 2>&1)

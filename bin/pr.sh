@@ -1,18 +1,25 @@
 #!/bin/bash
 # pr.sh ISSUE "conventional title (KEY)" bodyfile   push branch factory/KEY and open the PR
+# Exit 0 PR opened; exit 5 the per-ticket claim lock is busy (nothing was pushed or opened, retry next sweep); other nonzero = failure.
 . "$(dirname "$0")/lib.sh"
 K=$1; T=$2; B=$3
-W=$(worktree_of "$K"); [ -n "$W" ] || { echo "no worktree" >&2; exit 1; }
-STATE=$("$SF/bin/claimctl.sh" show "$K") || { echo "cannot read claim $K" >&2; exit 1; }
-SKIPPED=$(printf '%s' "$STATE" | jq -r '(.skipped // []) | join(", ")') || { echo "cannot parse claim $K" >&2; exit 1; }
+"$SF/bin/claimctl.sh" lock "$K"; rc=$?
+if [ $rc -ne 0 ]; then
+  [ $rc -eq 1 ] || exit $rc
+  echo "claim busy: $K"; exit 5
+fi
 NF=""; SHOT_TMP=""; SHOT_ERR=""
 cleanup() {
   [ -n "$NF" ] && rm -f "$NF"
   [ -n "$SHOT_TMP" ] && rm -f "$SHOT_TMP"
   [ -n "$SHOT_ERR" ] && rm -f "$SHOT_ERR"
+  "$SF/bin/claimctl.sh" unlock "$K"
   return 0
 }
 trap cleanup EXIT
+W=$(worktree_of "$K"); [ -n "$W" ] || { echo "no worktree" >&2; exit 1; }
+STATE=$("$SF/bin/claimctl.sh" show "$K") || { echo "cannot read claim $K" >&2; exit 1; }
+SKIPPED=$(printf '%s' "$STATE" | jq -r '(.skipped // []) | join(", ")') || { echo "cannot parse claim $K" >&2; exit 1; }
 if [ -n "$SKIPPED" ]; then
   NF=$(mktemp "${TMPDIR:-/tmp}/pr-body.XXXXXX")
   awk -v line="Skipped stages: $SKIPPED (the policy asked for it)." '

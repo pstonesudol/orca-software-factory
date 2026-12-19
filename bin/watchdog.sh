@@ -20,35 +20,51 @@ release_needs_human() { # KEY REASON
   "$SF/bin/claimctl.sh" release "$K" released
   log "$K" watchdog "released with needs-human: $REASON"
 }
+LOCK_HELD=0
+unlock_claim() { # release the per-ticket lock held for the current claim, once
+  [ "$LOCK_HELD" = 1 ] || return 0
+  "$SF/bin/claimctl.sh" unlock "$K"
+  LOCK_HELD=0
+}
 for K in $("$SF/bin/claimctl.sh" active all); do
+  "$SF/bin/claimctl.sh" lock "$K"; rc=$?
+  if [ $rc -ne 0 ]; then
+    [ $rc -eq 1 ] && echo "skip $K: claim busy (lock held)"
+    continue
+  fi
+  LOCK_HELD=1
   F="$(claim_dir "$K")/state.json"
   SINCE=$(progress_since "$F")
   AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
   STAGE=$(jq -r .stage "$F")
-  if [ "$STAGE" = "awaiting-approval" ]; then echo "ok $K: awaiting owner merge approval (no timeout)"; continue; fi
-  if [ "$(jq -r '.onHold // false' "$F")" = "true" ]; then echo "ok $K: parked on owner decision (no timeout)"; continue; fi
+  if [ "$STAGE" = "awaiting-approval" ]; then echo "ok $K: awaiting owner merge approval (no timeout)"; unlock_claim; continue; fi
+  if [ "$(jq -r '.onHold // false' "$F")" = "true" ]; then echo "ok $K: parked on owner decision (no timeout)"; unlock_claim; continue; fi
   RWU=$(jq -r '.reviewWaitUntil // empty' "$F")
   if [ -n "$RWU" ] && [[ "$RWU" =~ ^[0-9]+$ ]]; then
     NOW=$(now_epoch)
     RWPR=$(jq -r '.prNumber // empty' "$F"); RWS=$(jq -r '.mergeSubject // empty' "$F")
     if [ "$NOW" -lt "$RWU" ]; then
-      if [ $DRY = 1 ]; then echo "WOULD rerun merge for $K: rechecking automated reviews before $RWU"; continue; fi
+      if [ $DRY = 1 ]; then echo "WOULD rerun merge for $K: rechecking automated reviews before $RWU"; unlock_claim; continue; fi
       if [ -n "$RWPR" ] && [ -n "$RWS" ]; then
+        unlock_claim
         nohup "$SF/bin/merge.sh" "$K" "$RWPR" "$RWS" > "$SF/logs/merge-$K.log" 2>&1 &
         log "$K" watchdog "rechecking automated reviews, rerunning merge for PR $RWPR (deadline $RWU pinned on the claim)"
         echo "rerun merge for $K PR $RWPR: rechecking automated reviews until $RWU"
       else
+        unlock_claim
         log "$K" watchdog "review wait is active but prNumber or mergeSubject is missing on the claim"
         echo "skip $K: review wait is active but prNumber or mergeSubject is missing"
       fi
       continue
     fi
-    if [ $DRY = 1 ]; then echo "WOULD rerun merge for $K: review wait window passed (park on timeout, no release)"; continue; fi
+    if [ $DRY = 1 ]; then echo "WOULD rerun merge for $K: review wait window passed (park on timeout, no release)"; unlock_claim; continue; fi
     if [ -n "$RWPR" ] && [ -n "$RWS" ]; then
+      unlock_claim
       nohup "$SF/bin/merge.sh" "$K" "$RWPR" "$RWS" > "$SF/logs/merge-$K.log" 2>&1 &
       log "$K" watchdog "review wait window passed, rerunning merge for PR $RWPR (park on timeout, no release)"
       echo "rerun merge for $K PR $RWPR: review wait window passed (park on timeout, no release)"
     else
+      unlock_claim
       log "$K" watchdog "review wait window passed but prNumber or mergeSubject is missing on the claim"
       echo "skip $K: review wait window passed but prNumber or mergeSubject is missing"
     fi
@@ -58,4 +74,5 @@ for K in $("$SF/bin/claimctl.sh" active all); do
     if [ $DRY = 1 ]; then echo "WOULD release $K: stage $STAGE idle ${AGE}m (limit ${LIMIT}m)"
     else release_needs_human "$K" "stage $STAGE made no progress for ${AGE} minutes (limit ${LIMIT})"; echo "released $K: stage $STAGE idle ${AGE}m"; fi
   else echo "ok $K: stage $STAGE, ${AGE}m of ${LIMIT}m"; fi
+  unlock_claim
 done

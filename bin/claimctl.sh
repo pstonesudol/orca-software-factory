@@ -1,5 +1,5 @@
 #!/bin/bash
-# claimctl.sh unblocked KEY | claim KEY | set-stage KEY STAGE [DISPATCH_ID] | heartbeat KEY | set-field KEY NAME VALUE | release KEY STAGE | active [impl|idea|all] | show KEY | skip KEY
+# claimctl.sh unblocked KEY | claim KEY | lock KEY | unlock KEY | set-stage KEY STAGE [DISPATCH_ID] | heartbeat KEY | set-field KEY NAME VALUE | release KEY STAGE | active [impl|idea|all] | show KEY | skip KEY
 . "$(dirname "$0")/lib.sh"
 . "$SF/bin/blockers.sh"
 cmd=$1; K=$2
@@ -18,9 +18,8 @@ case $cmd in
     jq -n --arg k "$K" --arg r "$REPO_GH" --arg n "$N" \
       '{issue:$k,repo:$r,owner:"factory-lead",startedAt:$n,attempts:0,stage:"claimed",stageStartedAt:$n}' > "$D/state.json"
   else
-    # This lock only serialises concurrent re-claims of the same key; it does not
-    # protect set-stage, release, heartbeat, set-field or skip, which still do
-    # read-modify-write on state.json without taking it.
+    # One per-ticket lock serialises re-claims and every path that acts on a claim
+    # (lock/unlock below). Leaf state writes run only under it.
     LOCK="claim-$PROJECT_SLUG-$K"
     "$(dirname "$0")/lock.sh" acquire "$LOCK" "claimctl-$$" || exit 1
     F="$D/state.json"
@@ -46,6 +45,10 @@ case $cmd in
     "$(dirname "$0")/lock.sh" release "$LOCK"
     exit $RC
   fi;;
+ lock)
+  "$(dirname "$0")/lock.sh" acquire "claim-$PROJECT_SLUG-$K" "claimctl-$$" 90;;
+ unlock)
+  "$(dirname "$0")/lock.sh" release "claim-$PROJECT_SLUG-$K";;
  set-stage)
   F="$(claim_dir "$K")/state.json"; [ -f "$F" ] || { echo "no claim $K" >&2; exit 1; }
   jq --arg s "$3" --arg d "${4:-}" --arg n "$(date -u +%FT%TZ)" \

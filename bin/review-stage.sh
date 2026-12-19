@@ -3,12 +3,16 @@
 #
 #   start  KEY PR                 bot route: message the Code Reviewer bot with the PR number, head sha, plan path and checklist.
 #                                 Records reviewRoute, botMsgId, botChatId, botSentAt, botHead on the claim and logs it.
+#                                 Exit 0 request sent, 5 busy (another path holds the per-ticket claim lock; no request is sent,
+#                                   retry start on the next sweep).
 #   finish KEY PR REPLY QA [QAMODEL]
 #                                 bot route: REPLY is the bot's reply text, QA the QA evidence file. Checks the reply is for the current head,
 #                                 has a verdict and reports a model from policy models.code-reviewer, then posts the PR comment through
 #                                 review-comment.sh (ends with Authored by AI) and records the verdict and the reply time on the claim.
 #                                 Exit 0 posted APPROVED, 3 posted CHANGES_REQUESTED, 2 rejected (stale head, no verdict, model not allowed),
-#                                 4 ignored (late reply after the fallback started; a worker reviewer is already running, do nothing).
+#                                 4 ignored (late reply after the fallback started; a worker reviewer is already running, do nothing),
+#                                 5 busy (another path holds the per-ticket claim lock; the reply is not read and nothing is posted,
+#                                   keep the reply file and retry on the next sweep).
 #   check  KEY                    prints FALLBACK and records it when the bot has not replied within stageRouting.botReplyTimeoutMinutes
 #                                 (default 10); the chat that sees FALLBACK then starts the worker route with run.sh KEY review.
 #
@@ -19,6 +23,12 @@ F="$(claim_dir "$K")/state.json"
 BOT=$(jq -r '.stageRouting.codeReviewerBot // "Code Reviewer"' "$POL")
 case $CMD in
  start)
+  "$SF/bin/claimctl.sh" lock "$K"; rc=$?
+  if [ $rc -ne 0 ]; then
+    [ $rc -eq 1 ] || exit $rc
+    echo "claim busy: $K"; log "$K" review "claim busy"; exit 5
+  fi
+  trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
   HEAD=$(retry cr_view "$REPO_GH" "$PR" headSha | jq -r .headSha)
   W=$(worktree_of "$K"); PLAN="${FACTORY_PLAN_PATH:-$W/FACTORY_PLAN.md}"
   ALLOWED=$(jq -r '.models["code-reviewer"]|join(", ")' "$POL")
@@ -72,6 +82,12 @@ EOT
   log "$K" review "bot review requested from $BOT: message $MID chat ${CID:-unknown} head ${HEAD:0:7}"
   echo "sent $MID chat ${CID:-unknown} head $HEAD";;
  finish)
+  "$SF/bin/claimctl.sh" lock "$K"; rc=$?
+  if [ $rc -ne 0 ]; then
+    [ $rc -eq 1 ] || exit $rc
+    echo "claim busy: $K"; exit 5
+  fi
+  trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
   REPLY=$4; QA=$5; QAM=${6:-unknown}
   [ -s "$REPLY" ] || { echo "reply file missing" >&2; exit 2; }
   CH=$(retry cr_view "$REPO_GH" "$PR" headSha | jq -r .headSha)
@@ -99,6 +115,12 @@ EOT
   [ "$V" = "APPROVED" ] && exit 0 || exit 3;;
  check)
   K=$2; [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] || { echo "not on the bot route"; exit 0; }
+  "$SF/bin/claimctl.sh" lock "$K"; rc=$?
+  if [ $rc -ne 0 ]; then
+    [ $rc -eq 1 ] || exit $rc
+    echo "waiting: claim busy for $K"; exit 0
+  fi
+  trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
   [ -z "$(jq -r '.botReplyAt // empty' "$F")" ] || { echo "bot already replied"; exit 0; }
   TO=$(jq -r '.stageRouting.botReplyTimeoutMinutes // 10' "$POL"); S=$(jq -r .botSentAt "$F"); AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$S") ) / 60 ))
   if [ "$AGE" -ge "$TO" ]; then
