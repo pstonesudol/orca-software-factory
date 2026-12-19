@@ -168,8 +168,10 @@ forge_gitlab_view() { # REPO NUM FIELDS
   esac
   printf '%s\n' "$out"
 }
-# _gl_files NUM -> [{path,additions,deletions}]. The MR object has no file list (unlike GitHub's PR object), so this
+# _gl_files NUM -> [{path, previousPath, additions, deletions}]. The MR object has no file list (unlike GitHub's PR object), so this
 # reads the per-file diffs and counts added/removed lines itself (excluding the "+++"/"---" header lines of each hunk).
+# previousPath carries the source path of a rename (old_path != new_path), so callers that match paths, such as the
+# overlap gate, can compare a plan against both the old and the new name; it is null when the path did not change.
 # GitLab leaves "diff" empty (or short) for a file it marks collapsed or too_large, which would otherwise undercount
 # or report 0 additions/deletions for a file that was, in fact, changed a great deal; additions/deletions is null for
 # such a file instead, so a caller can tell "nothing changed" (0) apart from "GitLab would not say how much changed"
@@ -180,9 +182,11 @@ _gl_files() {
   raw=$(_gl_get_all "projects/$GL_ENC/merge_requests/$1/diffs?per_page=100"); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the diffs of merge request $1: $raw" >&2; return 1; }
   out=$(printf '%s' "$raw" | jq -c \
-    '[.[] | {path: (.new_path // .old_path), diff, collapsed: (.collapsed // false), too_large: (.too_large // false)}] |
-     [.[] | if (.collapsed or .too_large) then {path, additions: null, deletions: null}
-       else {path, additions: ([(.diff // "")|splits("\n")|select(test("^\\+(?!\\+\\+)"))]|length), deletions: ([(.diff // "")|splits("\n")|select(test("^-(?!--)"))]|length)} end]'); rc=$?
+    '[.[] | {path: (.new_path // .old_path),
+             previousPath: (if (.old_path // null) != null and .old_path != (.new_path // .old_path) then .old_path else null end),
+             diff, collapsed: (.collapsed // false), too_large: (.too_large // false)}] |
+     [.[] | if (.collapsed or .too_large) then {path, previousPath, additions: null, deletions: null}
+       else {path, previousPath, additions: ([(.diff // "")|splits("\n")|select(test("^\\+(?!\\+\\+)"))]|length), deletions: ([(.diff // "")|splits("\n")|select(test("^-(?!--)"))]|length)} end]'); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the diffs of merge request $1" >&2; return 1; }
   printf '%s\n' "$out"
 }

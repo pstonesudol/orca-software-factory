@@ -83,7 +83,7 @@ mv "$REG.$$" "$REG"
 trap - EXIT
 post_summary() {
   local found
-  found=$(idea_comment_present "$K" "$body") || refuse "cannot read complete idea comments"
+  found=$(issue_comment_present "$K" "$body") || refuse "cannot read complete idea comments"
   [ "$found" = true ] || orca linear comment add "$K" --body "$body" >/dev/null
 }
 if ! jq -e .posted "$F" >/dev/null; then

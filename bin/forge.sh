@@ -19,7 +19,8 @@
 #     number, url, state (open|closed|merged), title, body, headSha, headBranch, baseBranch,
 #     labels (array of string), mergeable (clean|conflict|behind|blocked|unstable|draft|has_hooks|unknown, or the raw
 #     forge-reported value lowercased for any value not in that list; only "unknown" is a signal to retry and wait),
-#     mergedAt, mergeCommitSha (null until merged), files (array of {path, additions, deletions})
+#     mergedAt, mergeCommitSha (null until merged), files (array of {path, previousPath, additions, deletions};
+#     previousPath is the source path for a renamed file, null otherwise)
 #   cr_list REPO FIELDS [--head BRANCH] [--state STATE] [--limit N] -> an array of objects shaped like cr_view, same FIELDS
 #   cr_checks REPO NUMBER       -> array of {name, state}, state one of pass, fail, pending, other (a terminal result that
 #     is neither a pass nor one of the fail-fast conclusions; treated the same as pending by the merge gate). On GitLab

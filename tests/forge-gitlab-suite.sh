@@ -188,6 +188,10 @@ ok "an unmapped detailed_merge_status (ci_must_pass) passes through as its own v
 echo "--- cr_view with files: per-file added/deleted line counts from the diffs endpoint"
 OUT=$(STUB_DIFFS_JSON='[{"new_path":"a.txt","old_path":"a.txt","diff":"@@ -1,2 +1,3 @@\n line one\n+added line\n-removed line\n line two\n"}]' run "cr_view $REPO 5 files")
 ok "files is computed from the diffs endpoint, not the merge request object (which has no file list)" "echo \"\$OUT\" | jq -e '.files[0].path==\"a.txt\" and .files[0].additions==1 and .files[0].deletions==1' >/dev/null"
+OUT=$(STUB_DIFFS_JSON='[{"new_path":"bin/renamed.sh","old_path":"bin/merge.sh","diff":"","new_file":false,"deleted_file":false,"collapsed":false,"too_large":false}]' run "cr_view $REPO 5 files")
+ok "files preserves the previousPath of a renamed file as well as the new path" "echo \"\$OUT\" | jq -e '.files[0].path==\"bin/renamed.sh\" and .files[0].previousPath==\"bin/merge.sh\"' >/dev/null"
+OUT=$(STUB_DIFFS_JSON='[{"new_path":"a.txt","old_path":"a.txt","diff":"@@ -1 +1 @@\n-x\n+y\n","new_file":false,"deleted_file":false,"collapsed":false,"too_large":false}]' run "cr_view $REPO 5 files")
+ok "files previousPath is null when the path did not change" "echo \"\$OUT\" | jq -e '.files[0].previousPath==null' >/dev/null"
 
 echo "--- item 10: cr_list respects --limit (one sized page, not every page truncated afterwards)"
 OUT=$(STUB_LIST_JSON='[{"iid":5,"state":"opened","title":"t"},{"iid":6,"state":"opened","title":"u"}]' run "cr_list $REPO number,state,title --state open --limit 2")

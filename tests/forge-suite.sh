@@ -29,6 +29,12 @@ case "$*" in
     if [ -n "$JQEXPR" ]; then echo "$RAW" | jq -c "$JQEXPR"; else echo "$RAW"; fi
     exit 0;;
   "pr list --repo acme/repo "*) echo '[{"number":5,"state":"open"}]'; exit 0;;
+  "api repos/acme/repo/pulls/"*"/files?per_page=100 "*)
+    [ "$STUB_PULL_FILES_FAIL" = 1 ] && { echo "stub pull files failure" >&2; exit 1; }
+    PFJ="$STUB_PULL_FILES_JSON"
+    [ -n "$PFJ" ] || PFJ='[{"filename":"a.txt","previous_filename":null,"additions":1,"deletions":1}]'
+    if [ -n "$JQEXPR" ]; then echo "$PFJ" | jq -c "$JQEXPR"; else echo "$PFJ"; fi
+    exit 0;;
   "pr diff 5 -R acme/repo") echo "diff --git a b"; exit 0;;
   "api -H Accept: application/vnd.github.v3.diff repos/acme/repo/compare/main...abc123")
     [ "$STUB_COMPARE_FAIL" = 1 ] && { echo "stub compare failure" >&2; exit 1; }
@@ -98,6 +104,16 @@ OUT=$(run 'cr_view acme/repo 5 "number,state,headSha,headBranch,baseBranch,label
 ok "cr_view returns only the requested, normalised fields" "echo \"\$OUT\" | jq -e '.number==5 and .state==\"open\" and .headSha==\"abc123\" and .headBranch==\"factory/ENG-1\" and .baseBranch==\"main\" and .labels==[\"needs-human\"] and .mergeable==\"clean\"' >/dev/null"
 OUT=$(run 'cr_list acme/repo number,state --state open')
 ok "cr_list returns an array shaped like cr_view" "echo \"\$OUT\" | jq -e '.[0].number==5 and .[0].state==\"open\"' >/dev/null"
+OUT=$(STUB_PULL_FILES_JSON='[{"filename":"bin/renamed.sh","previous_filename":"bin/merge.sh","additions":2,"deletions":1}]' run 'cr_view acme/repo 5 files')
+ok "cr_view files come from the REST pull files endpoint and keep previousPath for renames" "echo \"\$OUT\" | jq -e '.files[0].path==\"bin/renamed.sh\" and .files[0].previousPath==\"bin/merge.sh\" and .files[0].additions==2 and .files[0].deletions==1' >/dev/null && grep -q 'pulls/5/files' '$STUB_LOG'"
+OUT=$(STUB_PULL_FILES_JSON='[{"filename":"a.txt","previous_filename":"a.txt","additions":1,"deletions":1}]' run 'cr_view acme/repo 5 files')
+ok "cr_view previousPath is null when the path did not change" "echo \"\$OUT\" | jq -e '.files[0].path==\"a.txt\" and .files[0].previousPath==null' >/dev/null"
+rc=0; STUB_PULL_FILES_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_view acme/repo 5 files" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed REST file list fetch propagates failure, not an empty success" "[ $rc -ne 0 ]"
+OUT=$(STUB_PULL_FILES_JSON='[{"filename":"bin/renamed.sh","previous_filename":"bin/merge.sh","additions":2,"deletions":1}]' run 'cr_list acme/repo number,state,files --state open')
+ok "cr_list populates files from the REST endpoint for each pull request with previousPath" "echo \"\$OUT\" | jq -e '.[0].number==5 and .[0].state==\"open\" and .[0].files[0].path==\"bin/renamed.sh\" and .[0].files[0].previousPath==\"bin/merge.sh\"' >/dev/null"
+OUT=$(STUB_PULL_FILES_JSON='[{"filename":"a.txt","previous_filename":null,"additions":1,"deletions":1}]' run 'cr_list acme/repo state,files --state open')
+ok "cr_list does not leak number into the result when the caller did not request it" "echo \"\$OUT\" | jq -e '.[0].state==\"open\" and .[0].files[0].path==\"a.txt\" and (.[0] | has(\"number\") | not)' >/dev/null"
 STUB_CHECKS_JSON='[{"name":"build","conclusion":"SUCCESS"},{"name":"test","conclusion":"FAILURE"}]'
 OUT=$(STUB_CHECKS_JSON="$STUB_CHECKS_JSON" run 'cr_checks acme/repo 5')
 ok "cr_checks returns [{name,state}] with state pass or fail" "echo \"\$OUT\" | jq -e '.[0].name==\"build\" and .[0].state==\"pass\" and .[1].name==\"test\" and .[1].state==\"fail\"' >/dev/null"
