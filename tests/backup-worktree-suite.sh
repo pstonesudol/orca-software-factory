@@ -124,6 +124,48 @@ ok "both same-second backups exit 0" '[ "$rcA" = 0 ] && [ "$rcB" = 0 ]'
 ok "two backups stamped the same second get different destinations" '[ "$BKA" != "$BKB" ]'
 ok "both same-second backups keep their own file contents, no overwrite" 'grep -qx "from A" "$BKA/same.txt" && grep -qx "from B" "$BKB/same.txt"'
 
+echo "--- a deleted tracked file and a dangling symlink do not fail the backup"
+WT6="$T/wt6"; make_repo "$WT6" || exit 2
+rm "$WT6/src/keep.txt"
+ln -s /does-not-exist "$WT6/dangling-link"
+printf 'untracked\n' > "$WT6/notes.txt"
+out=$(SF_TARGET="$T/target" "$HELPER" "$WT6" ENG-6); rc=$?
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertions below
+BK6=$(printf '%s\n' "$out" | tail -1)
+ok "helper exits 0 when a tracked file is deleted and a symlink is dangling" '[ "$rc" = 0 ] && [ -d "$BK6" ]'
+ok "the deleted tracked file is not present in the backup" '[ ! -e "$BK6/src/keep.txt" ]'
+ok "the dangling symlink is backed up as a symlink" '[ -L "$BK6/dangling-link" ]'
+ok "the untracked file alongside the deletion is still backed up" '[ -f "$BK6/notes.txt" ] && grep -qx untracked "$BK6/notes.txt"'
+
+echo "--- git status failure is propagated instead of reporting a clean workspace"
+WT7="$T/wt7"; make_repo "$WT7" || exit 2
+printf 'untracked\n' > "$WT7/untracked.txt"
+printf 'garbage not an index' > "$WT7/.git/index"
+before=$(count_backups "$T/target")
+out=$(SF_TARGET="$T/target" "$HELPER" "$WT7" ENG-7 2>"$T/wt7-err.log"); rc=$?
+after=$(count_backups "$T/target")
+ok "git status failure makes the helper exit 1" '[ "$rc" = 1 ]'
+ok "git status failure leaves stdout empty and creates no backup" "[ -z '$out' ] && [ '$after' = '$before' ]"
+ok "git status failure is reported on stderr" "grep -q 'git status failed' '$T/wt7-err.log'"
+
+echo "--- retention never deletes the backup just created, even on a name-sort collision"
+mkdir -p "$T/datestub2"
+cat > "$T/datestub2/date" <<'EOS'
+#!/bin/bash
+if [ "$1" = -u ] && [ "$2" = "+%Y%m%dT%H%M%SZ" ]; then echo "20260101T000000Z"; exit 0; fi
+exec /bin/date "$@"
+EOS
+chmod +x "$T/datestub2/date"
+CT2="$T/collision-keep1-target"
+mkdir -p "$CT2/backups/workspace-20260101T000000Z.zzzzzz"
+WT8="$T/wt8"; make_repo "$WT8" || exit 2
+printf 'untracked\n' > "$WT8/untracked.txt"
+out=$(PATH="$T/datestub2:$PATH" FACTORY_WORKSPACE_BACKUP_KEEP=1 SF_TARGET="$CT2" "$HELPER" "$WT8" ENG-9b); rc=$?
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertions below
+BK8=$(printf '%s\n' "$out" | tail -1)
+ok "the just-created backup survives a same-stamp name-sort collision" '[ "$rc" = 0 ] && [ -d "$BK8" ]'
+ok "the older same-stamp backup is pruned instead of the new one" '[ "$(count_backups "$CT2")" = 1 ] && [ ! -d "$CT2/backups/workspace-20260101T000000Z.zzzzzz" ]'
+
 echo "--- FACTORY_WORKSPACE_BACKUP_KEEP override is respected"
 OT="$T/override-target"; WT4="$T/wt4"; make_repo "$WT4" || exit 2
 printf 'override\n' > "$WT4/untracked.txt"

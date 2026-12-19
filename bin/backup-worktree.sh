@@ -22,6 +22,13 @@ nothing() {
 
 if [ -z "$WORKTREE" ] || [ ! -d "$WORKTREE" ]; then nothing; fi
 
+STATUS_FILE=$(mktemp "$TMP/backup-worktree-status.XXXXXX") || { echo "backup-worktree: could not create a status temp file" >&2; exit 1; }
+trap 'rm -f "$STATUS_FILE"' EXIT
+if ! git -C "$WORKTREE" status --porcelain=v1 -z --untracked-files=all > "$STATUS_FILE" 2>/dev/null; then
+  echo "backup-worktree: git status failed in $WORKTREE" >&2
+  exit 1
+fi
+
 FILES=()
 while IFS= read -r -d '' entry; do
   [ -n "$entry" ] || continue
@@ -33,12 +40,15 @@ while IFS= read -r -d '' entry; do
     R*|C*) IFS= read -r -d '' _orig || true ;;
   esac
   [ -n "$path" ] || continue
-  if [ ! -e "$WORKTREE/$path" ]; then
+  # A deletion is correctly reported by git status; there is nothing left in
+  # the worktree to back up for it, so it is not a failure.
+  case "$status" in *D*) continue;; esac
+  if [ ! -e "$WORKTREE/$path" ] && [ ! -L "$WORKTREE/$path" ]; then
     echo "backup-worktree: $path listed by git status but not found in worktree" >&2
     exit 1
   fi
   FILES+=("$path")
-done < <(git -C "$WORKTREE" status --porcelain=v1 -z --untracked-files=all 2>/dev/null)
+done < "$STATUS_FILE"
 
 [ "${#FILES[@]}" -gt 0 ] || nothing
 
@@ -54,11 +64,26 @@ for path in "${FILES[@]}"; do
   COUNT=$((COUNT + 1))
 done
 
+# Order candidates by birth time, oldest first, so two backups stamped the same
+# second are pruned by creation order rather than by how their random mktemp
+# suffix happens to sort. The backup just created (DEST) is excluded from the
+# candidate list so retention pruning can never remove it.
 DIRS=()
-while IFS= read -r dir; do
-  [ -n "$dir" ] && DIRS+=("$dir")
-done < <(find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'workspace-*' -print 2>/dev/null | sort)
-REMOVE=$(( ${#DIRS[@]} - KEEP ))
+while IFS= read -r line; do
+  dir=${line#* }
+  [ -n "$dir" ] && [ "$dir" != "$DEST" ] && DIRS+=("$dir")
+done < <(
+  for d in "$BACKUP_ROOT"/workspace-*/; do
+    [ -d "$d" ] || continue
+    d=${d%/}
+    [ "$d" = "$DEST" ] && continue
+    bt=$(stat -f '%B' "$d" 2>/dev/null) || continue
+    printf '%s %s\n' "$bt" "$d"
+  done | sort -n
+)
+# One extra slot is reserved for DEST, which was excluded above but still
+# counts toward KEEP.
+REMOVE=$(( ${#DIRS[@]} + 1 - KEEP ))
 i=0
 while [ "$i" -lt "$REMOVE" ]; do
   rm -rf "${DIRS[$i]}"
