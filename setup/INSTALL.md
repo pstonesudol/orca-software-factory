@@ -13,7 +13,7 @@ This installs the template into `~/.orca/software-factory/` for one project. Not
 
 ## 2. Run the installer
 
-Dry run first. It prints the plan and writes nothing.
+Dry run first. It prints the plan and writes nothing. `My App`, `acme/my-app`, `ENG`, `my-workspace` and `$HOME/Code/my-app` are example values; replace them with your own.
 
 ```bash
 PROJECT_NAME="My App" GITHUB_REPO=acme/my-app TEAM=ENG \
