@@ -18,6 +18,11 @@ case "$*" in
   "pr view 7 -R acme/two --json state "*) echo '{"state":"merged"}';;
   "pr view 7 -R acme/one --json state "*) echo '{"state":"closed"}';;
   "pr view 7 -R acme/two --json headRefName "*) echo '{"headBranch":"factory/OPS-1"}';;
+  "pr view 8 -R acme/two --json state "*) echo '{"state":"open"}';;
+  "pr view 8 -R acme/one --json state "*) echo '{"state":"open"}';;
+  "pr view 8 -R acme/one --json labels "*) echo '{"labels":[]}';;
+  "api user "*) echo factory-bot;;
+  "api repos/acme/one/issues/8/comments "*) exit 0;;
   *) exit 99;;
 esac
 EOF
@@ -105,6 +110,7 @@ echo "PASS  claims isolated and global concurrency enforced"
 for project in "App One" "App Two"; do
   FACTORY_PROJECT="$project" "$C" set-stage ENG-1 awaiting-approval
 done
+jq '.merge.allowBotMerge=true | .repositories["App Two"].allowBotMerge=false' "$P" > "$T/pol" && mv "$T/pol" "$P"
 "$SF/precheck-intake.sh"
 "$B/approvals.sh" --dry > "$T/approvals"
 grep -q 'WOULD release ENG-1' "$T/approvals"
@@ -112,6 +118,16 @@ grep -q 'WOULD finish ENG-1' "$T/approvals"
 [ "$("$B/watchdog.sh" --dry | grep -c 'ok ENG-1')" = 2 ]
 [ "$("$B/recover.sh" --dry | grep -c 'skip ENG-1')" = 2 ]
 echo "PASS  waiting approvals wake at capacity and all sweeps cover both repos"
+for project in "App One" "App Two"; do
+  FACTORY_PROJECT="$project" "$C" claim ENG-4
+  FACTORY_PROJECT="$project" "$C" set-field ENG-4 prNumber 8
+  FACTORY_PROJECT="$project" "$C" set-stage ENG-4 awaiting-approval
+done
+"$B/approvals.sh" --dry > "$T/approvals-manual"
+[ "$(grep -c 'waiting for manual merge ENG-4' "$T/approvals-manual")" = 1 ]
+grep -q '^waiting ENG-4 PR 8' "$T/approvals-manual"
+echo "PASS  per-repository allowBotMerge false reports manual only for the forbidden repo"
+echo "PASS  a PR merged by hand in a forbidden repo still finishes its ticket"
 FACTORY_PROJECT="App One" "$C" set-stage ENG-2 claimed
 [ "$("$C" active | grep -c ENG-2)" = 1 ]
 FACTORY_PROJECT="App One" "$C" release ENG-2 released
