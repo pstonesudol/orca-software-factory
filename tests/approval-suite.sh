@@ -31,6 +31,13 @@ should_fail_add() {
     *) n=$(cat "$STUB_ADD_COUNT" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STUB_ADD_COUNT"; [ "$n" -le "$STUB_ADD_FAIL" ];;
   esac
 }
+should_fail_comment() {
+  case "${STUB_COMMENT_FAIL:-0}" in
+    0) return 1;;
+    always) return 0;;
+    *) n=$(cat "$STUB_COMMENT_COUNT" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STUB_COMMENT_COUNT"; [ "$n" -le "$STUB_COMMENT_FAIL" ];;
+  esac
+}
 case "$*" in
   *"--json labels "*)
     lbl_init
@@ -46,6 +53,7 @@ case "$*" in
     if [[ "$*" == *"...${STUB_OLD_HEAD:-abc123}"* ]]; then d="${STUB_COMPARE_OLD:-same}"; else d="${STUB_COMPARE_NEW:-same}"; fi
     case "$d" in
       fail) exit 1;;
+      refused) exit 2;;
       empty) exit 0;;
       shift-a) gh_shift 1 'def one():'; exit 0;;
       shift-b) gh_shift 50 'def one():'; exit 0;;
@@ -58,6 +66,10 @@ case "$*" in
     for f in ${STUB_BASE_FILES:-}; do echo "$f"; done; exit 0;;
   "api repos/"*"/comments"*)
     [ "${STUB_COMMENTS_FAIL:-0}" = 1 ] && { echo "gh: simulated comments read failure" >&2; exit 1; }
+    if [ "${STUB_COMMENTS_FAIL_ONCE:-0}" = 1 ]; then
+      n=$(cat "$STUB_COMMENTS_FAIL_COUNT" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STUB_COMMENTS_FAIL_COUNT"
+      [ "$n" -le 1 ] && { echo "gh: simulated comments read failure" >&2; exit 1; }
+    fi
     [ "${STUB_NOREVIEW:-0}" = 1 ] && exit 0
     _review_head=${STUB_REVIEW_HEAD:-$(gh_head)}
     echo "{\"id\":1,\"author\":\"owner\",\"authorIsBot\":false,\"body\":\"<!-- factory-review:v1 head=${_review_head} diff=$(gh_diff "${STUB_REVIEW_DIFF:-same}" | shasum -a 256 | cut -c1-16) verdict=${STUB_VERDICT:-APPROVED} -->\",\"createdAt\":\"2026-01-01T00:00:00Z\"}"
@@ -82,7 +94,10 @@ case "$*" in
         grep -qx -- "$name" "$STUB_LABELS_FILE" || printf '%s\n' "$name" >> "$STUB_LABELS_FILE";;
     esac
     exit 0;;
-  "pr comment"*|"label create"*|"label list"*) exit 0;;
+  "pr comment"*)
+    if should_fail_comment; then echo "gh: simulated comment post failure" >&2; exit 1; fi
+    exit 0;;
+  "label create"*|"label list"*) exit 0;;
 esac
 exit 0
 EOS
@@ -93,7 +108,7 @@ echo '{"result":{"issue":{"identifier":"ENG-1","title":"Test","labels":[]}}}'
 exit 0
 EOS
 chmod +x "$T/stub/"*
-export STUB_LOG="$T/calls" STUB_HEAD_FILE="$T/head" STUB_HAS_APPROVED=0 STUB_DIFF=same STUB_LABELS_FILE="$T/labels" STUB_REMOVE_COUNT="$T/remove-count" STUB_ADD_COUNT="$T/add-count"
+export STUB_LOG="$T/calls" STUB_HEAD_FILE="$T/head" STUB_HAS_APPROVED=0 STUB_DIFF=same STUB_LABELS_FILE="$T/labels" STUB_REMOVE_COUNT="$T/remove-count" STUB_ADD_COUNT="$T/add-count" STUB_COMMENT_COUNT="$T/comment-count" STUB_COMMENTS_FAIL_COUNT="$T/comments-fail-count"
 git init -q -b main "$T/co"
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=w CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
 jq '.enabled=true | .merge.allowBotMerge=false' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
@@ -111,8 +126,8 @@ claim() { # HEAD DIFF_SHA PATCH_ID PATCH_SHAPE
 claim_nobase() { # HEAD: a claim in stage review with no awaiting baseline
   jq -n --arg h "$1" '{issue:"ENG-1",stage:"review",reviewApproved:true,prNumber:5,repo:"acme/test-app"}' > "$ST"
 }
-run() { : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; rm -f "$STUB_LABELS_FILE" "$STUB_REMOVE_COUNT" "$STUB_ADD_COUNT"; GH_TRY_FAST=1 "$SF/bin/clear-approval.sh" ENG-1 5 > "$T/out" 2>&1 </dev/null; echo $?; }
-run_dry() { : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; rm -f "$STUB_LABELS_FILE" "$STUB_REMOVE_COUNT" "$STUB_ADD_COUNT"; GH_TRY_FAST=1 "$SF/bin/clear-approval.sh" --dry ENG-1 5 > "$T/out" 2>&1 </dev/null; echo $?; }
+run() { : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; rm -f "$STUB_LABELS_FILE" "$STUB_REMOVE_COUNT" "$STUB_ADD_COUNT" "$STUB_COMMENT_COUNT" "$STUB_COMMENTS_FAIL_COUNT"; GH_TRY_FAST=1 "$SF/bin/clear-approval.sh" ENG-1 5 > "$T/out" 2>&1 </dev/null; echo $?; }
+run_dry() { : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; rm -f "$STUB_LABELS_FILE" "$STUB_REMOVE_COUNT" "$STUB_ADD_COUNT" "$STUB_COMMENT_COUNT" "$STUB_COMMENTS_FAIL_COUNT"; GH_TRY_FAST=1 "$SF/bin/clear-approval.sh" --dry ENG-1 5 > "$T/out" 2>&1 </dev/null; echo $?; }
 unset STUB_COMPARE_OLD STUB_COMPARE_NEW STUB_BASE_FILES STUB_BASE_DIFF
 
 echo "--- diff-changing head clears the stale approval"
@@ -211,6 +226,26 @@ ok "an unreadable comment list exits 0, keeps reviewApproved true and posts no c
 claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_HAS_APPROVED=0 STUB_DIFF=fail STUB_REVIEW_HEAD=abc123 STUB_REVIEW_DIFF=changed run)
 ok "an unreadable current diff exits 0, keeps reviewApproved true and posts no comment" "[ $rc = 0 ] && jq -e '.reviewApproved == true' '$ST' >/dev/null && ! grep -q '^gh pr comment' '$STUB_LOG' && ! grep -q 'review void' '$SF/logs/factory.jsonl'"
+
+echo "--- a transient comments read failure still voids the review"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=0 STUB_DIFF=changed STUB_COMPARE_OLD=same STUB_COMPARE_NEW=changed STUB_REVIEW_HEAD=abc123 STUB_REVIEW_DIFF=same STUB_COMMENTS_FAIL_ONCE=1 run)
+ok "a comments read that fails once then succeeds still voids the review" "[ $rc = 0 ] && jq -e '.reviewApproved == false' '$ST' >/dev/null && [ \$(grep -c '^gh pr comment 5 ' '$STUB_LOG') = 1 ] && grep -q 'a new review is needed' '$STUB_LOG' && grep -q 'review void: the PR own change differs from the reviewed head' '$SF/logs/factory.jsonl'"
+ok "the recovered comments read diagnostic goes to the script log, not into the state token" "grep -q 'gh call failed (attempt 1 of 3)' '$T/out'"
+
+echo "--- a refused comparison still voids the review"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=0 STUB_DIFF=changed STUB_COMPARE_OLD=refused STUB_COMPARE_NEW=changed STUB_REVIEW_HEAD=abc123 STUB_REVIEW_DIFF=same run)
+ok "a comparison the forge permanently refuses still voids the review" "[ $rc = 0 ] && jq -e '.reviewApproved == false' '$ST' >/dev/null && [ \$(grep -c '^gh pr comment 5 ' '$STUB_LOG') = 1 ] && grep -q 'a new review is needed' '$STUB_LOG' && grep -q 'review void: the PR own change differs from the reviewed head' '$SF/logs/factory.jsonl'"
+ok "the refused comparison diagnostic goes to the script log" "grep -q 'permanently refused' '$T/out'"
+
+echo "--- a failed review void comment is retried on the next sweep"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=0 STUB_DIFF=changed STUB_COMPARE_OLD=same STUB_COMPARE_NEW=changed STUB_REVIEW_HEAD=abc123 STUB_REVIEW_DIFF=same STUB_COMMENT_FAIL=always run)
+ok "a failed void comment keeps reviewApproved false and records reviewVoidCommentPending" "[ $rc = 0 ] && jq -e '.reviewApproved == false and .reviewVoidCommentPending == true' '$ST' >/dev/null"
+ok "a failed void comment does not announce or log the void" "! grep -q 'voided the code review' '$T/out' && ! grep -q 'review void: the PR own change differs from the reviewed head' '$SF/logs/factory.jsonl' && grep -q 'failed to post the new-review notice' '$T/out'"
+rc=$(STUB_HAS_APPROVED=0 STUB_DIFF=changed STUB_COMPARE_OLD=same STUB_COMPARE_NEW=changed STUB_REVIEW_HEAD=abc123 STUB_REVIEW_DIFF=same run)
+ok "the next sweep posts the pending void comment and clears reviewVoidCommentPending" "[ $rc = 0 ] && jq -e '.reviewApproved == false and .reviewVoidCommentPending == false' '$ST' >/dev/null && [ \$(grep -c '^gh pr comment 5 ' '$STUB_LOG') = 1 ] && grep -q 'a new review is needed' '$STUB_LOG' && grep -q 'voided the code review on PR 5' '$T/out' && grep -q 'review void: the PR own change differs from the reviewed head' '$SF/logs/factory.jsonl'"
 
 echo "--- no marker or a non-approved marker is a no-op"
 claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; echo def456 > "$STUB_HEAD_FILE"

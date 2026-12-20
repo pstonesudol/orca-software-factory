@@ -13,26 +13,50 @@ trap cleanup EXIT
 [ -n "$K" ] && [ -n "$PR" ] || exit 0
 F="$(claim_dir "$K")/state.json"
 [ -f "$F" ] || exit 0
+post_review_void_comment() {
+  retry cr_comment "$R" "$PR" --body "The pull request's own code changed after the review, so the earlier review is void and a new review is needed. Authored by AI" >/dev/null 2>&1
+}
 # Block A: void the recorded code review when the PR's own change moved since it was reviewed. Runs before any approval
 # work and independent of the awaiting baseline, so a fix pushed while the claim is in review, ci-wait or fix still
-# voids the review. Unknown (a forge or network error, or an unreadable diff) never voids.
-if [ "$(jq -r '.reviewApproved // false' "$F" 2>/dev/null)" = "true" ]; then
-  RV_STATE=unknown
+# voids the review. Unknown (a forge or network error, or an unreadable diff) never voids. If the void comment cannot be
+# posted, reviewVoidCommentPending keeps the notice owed and a later sweep retries it while reviewApproved stays false.
+REVIEW_APPROVED=$(jq -r '.reviewApproved // false' "$F" 2>/dev/null)
+RV_PENDING=$(jq -r '.reviewVoidCommentPending // false' "$F" 2>/dev/null)
+if [ "$REVIEW_APPROVED" = "true" ]; then
+  REVIEW_STATE=unknown
   if gh_try cr_view "$R" "$PR" headSha; then
     CUR_HEAD=$(jq -r '.headSha // empty' < "$GH_TRY_FILE" 2>/dev/null)
     if [ -n "$CUR_HEAD" ] && diff_sha_checked; then
-      RV_STATE=$(review_marker_state)
+      review_marker_state
     fi
   fi
-  if [ "$RV_STATE" = "changed" ]; then
+  if [ "$REVIEW_STATE" = "changed" ]; then
     if [ "$DRY" = 1 ]; then
       echo "WOULD void the code review on PR $PR: the PR own code changed after the review"
     else
       "$SF/bin/claimctl.sh" set-field "$K" reviewApproved false
-      retry cr_comment "$R" "$PR" --body "The pull request's own code changed after the review, so the earlier review is void and a new review is needed. Authored by AI" >/dev/null 2>&1
-      log "$K" clear-approval "review void: the PR own change differs from the reviewed head"
-      echo "voided the code review on PR $PR: the PR own code changed after the review"
+      if post_review_void_comment; then
+        "$SF/bin/claimctl.sh" set-field "$K" reviewVoidCommentPending false
+        log "$K" clear-approval "review void: the PR own change differs from the reviewed head"
+        echo "voided the code review on PR $PR: the PR own code changed after the review"
+      else
+        "$SF/bin/claimctl.sh" set-field "$K" reviewVoidCommentPending true
+        echo "warning: failed to post the new-review notice on PR $PR; will retry next sweep"
+        log "$K" clear-approval "failed to post the new-review notice on PR $PR; will retry next sweep"
+      fi
     fi
+  fi
+elif [ "$REVIEW_APPROVED" = "false" ] && [ "$RV_PENDING" = "true" ]; then
+  if [ "$DRY" = 1 ]; then
+    echo "WOULD post the new-review notice on PR $PR: an earlier post failed"
+  elif post_review_void_comment; then
+    "$SF/bin/claimctl.sh" set-field "$K" reviewApproved false
+    "$SF/bin/claimctl.sh" set-field "$K" reviewVoidCommentPending false
+    log "$K" clear-approval "review void: the PR own change differs from the reviewed head"
+    echo "voided the code review on PR $PR: the PR own code changed after the review"
+  else
+    echo "warning: still failed to post the new-review notice on PR $PR; will retry next sweep"
+    log "$K" clear-approval "still failed to post the new-review notice on PR $PR; will retry next sweep"
   fi
 fi
 # Block B: clear the stale owner approval (existing behavior, unchanged).

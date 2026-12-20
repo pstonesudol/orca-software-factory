@@ -97,11 +97,14 @@ base_only_carry_ok() {
   return 0
 }
 # review_marker_state: read-only decision for the recorded factory review marker against the current head in $CUR_HEAD.
-# Prints exactly one token: none (no APPROVED marker), same (reviewed head equals current head, reviewed diff hash equals
-# the current diff hash, or only the base branch moved under an unchanged own change), changed (the PR own change differs
-# from the reviewed head, including a permanent forge refusal or an unreachable reviewed head), or unknown (forge or
-# network error after retries, including base_only_carry_ok returning 3). It posts nothing and leaves PATCH_ID and
-# PATCH_SHAPE empty on every return so approval work after it never reads fingerprints from the reviewed head.
+# Sets REVIEW_STATE to exactly one token: none (no APPROVED marker), same (reviewed head equals current head, reviewed
+# diff hash equals the current diff hash, or only the base branch moved under an unchanged own change), changed (the PR
+# own change differs from the reviewed head, including a permanent forge refusal or an unreachable reviewed head), or
+# unknown (forge or network error after retries, including base_only_carry_ok returning 3). Call it directly, not in a
+# command substitution: gh_try and base_only_carry_ok write diagnostics to stdout and they must stay in the script log.
+# It posts nothing and leaves PATCH_ID and PATCH_SHAPE empty on every return so approval work after it never reads
+# fingerprints from the reviewed head.
+REVIEW_STATE=""
 review_marker_state() {
   local head="${CUR_HEAD:-}" line chead cdiff cverdict token=unknown prc
   PATCH_ID=""; PATCH_SHAPE=""
@@ -131,7 +134,8 @@ review_marker_state() {
     fi
   fi
   PATCH_ID=""; PATCH_SHAPE=""
-  echo "$token"
+  # shellcheck disable=SC2034 # read by bin/clear-approval.sh after review_marker_state decides
+  REVIEW_STATE=$token
   return 0
 }
 # patch_id_for_head HEAD: sets PATCH_ID and PATCH_SHAPE for the PR's own change at HEAD (the compare diff of merge-base..HEAD)
