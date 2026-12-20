@@ -71,6 +71,40 @@ for K in $("$SF/bin/claimctl.sh" active all); do
     continue
   fi
   if [ "$AGE" -gt "$LIMIT" ]; then
+    PR=$(jq -r '.prNumber // empty | select(type=="number")' "$F" 2>/dev/null)
+    if ! [[ "$PR" =~ ^[0-9]+$ ]]; then
+      PR=$(retry cr_list "$REPO_GH" number,state --head "factory/$K" --state open 2>/dev/null | jq -r '.[0].number // empty' 2>/dev/null)
+    fi
+    if [[ "$PR" =~ ^[0-9]+$ ]]; then
+      PUSHED=$(retry cr_head_pushed "$REPO_GH" "$PR" 2>/dev/null) || PUSHED=""
+      PUSHED_EPOCH=""
+      [ -n "$PUSHED" ] && PUSHED_EPOCH=$(iso_to_epoch "$(printf '%s\n' "$PUSHED" | head -n1 | tr -d '\r')")
+      if [ -n "$PUSHED_EPOCH" ]; then
+        PUSH_AGE=$(( ( $(now_epoch) - PUSHED_EPOCH ) / 60 ))
+        if [ "$PUSH_AGE" -le "$LIMIT" ]; then
+          REASON="stage $STAGE, PR $PR pushed ${PUSH_AGE}m ago, not released"
+          echo "ok $K: $REASON"
+          log "$K" watchdog "$REASON"
+          unlock_claim; continue
+        fi
+      fi
+      CHECKS_RC=0
+      CHECKS=$(retry cr_checks "$REPO_GH" "$PR" 2>/dev/null) || CHECKS_RC=$?
+      if [ "$CHECKS_RC" -ne 0 ] || ! printf '%s' "$CHECKS" | jq -e 'type=="array"' >/dev/null 2>&1; then
+        REASON="stage $STAGE idle ${AGE}m but PR $PR checks could not be read, not released"
+        echo "skip $K: $REASON"
+        log "$K" watchdog "$REASON"
+        unlock_claim; continue
+      fi
+      RUNNING=$(printf '%s' "$CHECKS" | jq '[.[] | select(.state=="pending")] | length' 2>/dev/null)
+      if [[ "$RUNNING" =~ ^[0-9]+$ ]] && [ "$RUNNING" -gt 0 ]; then
+        REASON="stage $STAGE waiting on CI for PR $PR ($RUNNING checks running), not released"
+        echo "ok $K: $REASON"
+        log "$K" watchdog "$REASON"
+        [ $DRY = 1 ] || "$SF/bin/claimctl.sh" heartbeat "$K"
+        unlock_claim; continue
+      fi
+    fi
     if [ $DRY = 1 ]; then echo "WOULD release $K: stage $STAGE idle ${AGE}m (limit ${LIMIT}m)"
     else release_needs_human "$K" "stage $STAGE made no progress for ${AGE} minutes (limit ${LIMIT})"; echo "released $K: stage $STAGE idle ${AGE}m"; fi
   else echo "ok $K: stage $STAGE, ${AGE}m of ${LIMIT}m"; fi
