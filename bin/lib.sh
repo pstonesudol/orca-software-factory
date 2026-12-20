@@ -8,7 +8,8 @@ case ":$PATH:" in *":$SF/shim:"*) ;; *) export PATH="$SF/shim:$PATH";; esac
 CLAIM_ROOT="$SF/state/claims"
 LOCKS="$SF/state/locks"
 TMP="$SF/tmp"
-mkdir -p "$LOCKS" "$TMP" "$SF/logs"
+# FACTORY_READONLY=1 skips folder creation so read-only checks (setup/doctor.sh) can source this file.
+[ "${FACTORY_READONLY:-0}" = 1 ] || mkdir -p "$LOCKS" "$TMP" "$SF/logs"
 log() { # log ISSUE STAGE RESULT
   jq -nc --arg t "$(date -u +%FT%TZ)" --arg i "$1" --arg s "$2" --arg r "$3" --arg p "${FACTORY_PROJECT:-}" \
     '{time:$t,project:$p,issue:(if $i=="" then null else $i end),stage:$s,result:$r}' >> "$SF/logs/factory.jsonl"
@@ -38,7 +39,7 @@ case "${0##*/}" in
     done
     [ "${FACTORY_DEFER_PROJECT:-0}" = 1 ] || sweep_projects "$@"
     ;;
-  claimctl.sh) [ "${1:-}" != active ] || sweep_projects "$@";;
+  claimctl.sh) case "${1:-}" in active|held) sweep_projects "$@";; esac;;
 esac
 
 sf_load_project() {
@@ -108,7 +109,7 @@ claim_dir() {
 # State an issue returns to when a claim is reset or released (first eligible state, Todo).
 # shellcheck disable=SC2034 # read by other scripts that source lib.sh
 RESET_STATE="$(jq -r '.linear.eligibleStates[0] // "Todo"' "$POL")"
-[ "${FACTORY_DEFER_PROJECT:-0}" = 1 ] || mkdir -p "$CLAIMS" || exit 2
+[ "${FACTORY_DEFER_PROJECT:-0}" = 1 ] || [ "${FACTORY_READONLY:-0}" = 1 ] || mkdir -p "$CLAIMS" || exit 2
 # Retry a command a few times, for transient GitHub or Linear network errors. Exit code 3 is never retried: it is
 # cr_checks's own code (bin/forge-gitlab.sh's FG_CHECKS_FATAL) for a GitLab pipeline that has definitively ended with
 # no jobs at all (most commonly, the account is not verified), a permanent result no amount of retrying will change;
