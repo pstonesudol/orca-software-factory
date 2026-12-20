@@ -31,7 +31,7 @@ lock_dir() {
 . "$(dirname "${BASH_SOURCE[0]}")/projects.sh" || exit 2
 case "${0##*/}" in
   lock.sh) [[ "${2:-}" =~ ^pr-[0-9]+$ ]] || return 0;; # Global locks need no project.
-  approvals.sh|recover.sh|watchdog.sh|idea-list.sh) sweep_projects "$@";;
+  approvals.sh|recover.sh|watchdog.sh|cleanup.sh|idea-list.sh) sweep_projects "$@";;
   claimctl.sh) [ "${1:-}" != active ] || sweep_projects "$@";;
 esac
 if [ -z "${FACTORY_PROJECT:-}" ]; then
