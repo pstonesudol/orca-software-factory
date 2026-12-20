@@ -288,6 +288,34 @@ ok "finish with an unpushed commit logs REMOVAL FAILED and flags needs-human" "g
 ok "finish with an unpushed commit does not force-remove the worktree" "! grep -q '^orca worktree rm ' '$STUB_LOG'"
 rm -rf "$WS_U"; git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1
 
+echo "--- finish keeps the remote branch if its tip moves after the check"
+WS_R="$HOME/orca/workspaces/test-app/eng-1-race"
+rm -rf "$WS_R"; mkdir -p "$WS_R"; git init -q -b main "$WS_R"; echo code > "$WS_R/a.txt"
+git -C "$T/co" branch -f factory/ENG-1 main
+git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null
+RACE_OLD=$(git -C "$T/co" rev-parse factory/ENG-1)
+RACE_NEW=$(git -C "$T/co" -c user.name=t -c user.email=t@t commit-tree 'HEAD^{tree}' -p "$RACE_OLD" -m "pushed after the tip check")
+git -C "$T/co" push -q origin "$RACE_NEW:refs/heads/race-hold" 2>/dev/null
+git -C "$T/co" push -q origin :refs/heads/race-hold 2>/dev/null
+REAL_GIT=$(command -v git)
+cat > "$T/stub/git" <<'EOS'
+#!/bin/bash
+if [ -n "$RACE_NEW_SHA" ] && [ "$1" = "-C" ] && [ "$2" = "$RACE_CHECKOUT" ] && [ "$3" = "ls-remote" ]; then
+  out=$("$REAL_GIT" "$@"); rc=$?
+  "$REAL_GIT" --git-dir="$RACE_ORIGIN" update-ref refs/heads/factory/ENG-1 "$RACE_NEW_SHA"
+  printf '%s\n' "$out"
+  exit $rc
+fi
+exec "$REAL_GIT" "$@"
+EOS
+chmod +x "$T/stub/git"
+: > "$STUB_COMMENTS"
+run_finish STUB_PR_HEAD="$RACE_OLD" RACE_CHECKOUT="$T/co" RACE_ORIGIN="$T/origin.git" RACE_NEW_SHA="$RACE_NEW" REAL_GIT="$REAL_GIT"; rc=$?
+rm -f "$T/stub/git"
+ok "finish keeps the remote branch when its tip moves after the check" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1 && [ \"\$(git -C '$T/origin.git' rev-parse refs/heads/factory/ENG-1)\" = '$RACE_NEW' ]"
+ok "a moved remote tip logs REMOVAL FAILED and flags needs-human" "grep -q 'REMOVAL FAILED: remote branch factory/ENG-1 deletion failed' '$SF/logs/factory.jsonl' && labelled && grep -q 'remote branch factory/ENG-1 deletion failed' '$STUB_COMMENTS'"
+rm -rf "$WS_R"; git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1
+
 echo "--- finish_fail comment is idempotent and warns when Linear writes fail"
 WS_F="$HOME/orca/workspaces/test-app/eng-1-fail"
 rm -rf "$WS_F"; mkdir -p "$WS_F"; git init -q -b main "$WS_F"

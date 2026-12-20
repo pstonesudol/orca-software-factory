@@ -85,13 +85,15 @@ else
 fi
 HAS_ORIGIN=0
 REMOTE_CHECK_OK=1
+REMOTE_TIP=""
 if git -C "$CHECKOUT" remote get-url origin >/dev/null 2>&1; then
   HAS_ORIGIN=1
   ROUT=$(git -C "$CHECKOUT" ls-remote --heads origin "refs/heads/factory/$K" 2>/dev/null); rls=$?
   if [ $rls -ne 0 ]; then
     REMOTE_CHECK_OK=0
   elif [ -n "$ROUT" ]; then
-    BRANCH_TIPS+=("${ROUT%%[[:space:]]*}")
+    REMOTE_TIP="${ROUT%%[[:space:]]*}"
+    BRANCH_TIPS+=("$REMOTE_TIP")
   fi
 fi
 if [ "$BRANCH_EXISTS" = 1 ] || [ "${#BRANCH_TIPS[@]}" -gt 0 ] || [ "$REMOTE_CHECK_OK" = 0 ]; then
@@ -142,7 +144,8 @@ if [ "$KEEP" = 0 ] && [ "$BRANCH_UNSAFE" = 0 ]; then
     fi
   fi
   RO=""; rrc=0
-  [ "$HAS_ORIGIN" = 1 ] && { RO=$(git -C "$CHECKOUT" push origin --delete "factory/$K" 2>&1); rrc=$?; }
+  # Delete only if the remote branch still points at the verified tip, so a commit pushed after the check is never dropped.
+  [ "$HAS_ORIGIN" = 1 ] && [ -n "$REMOTE_TIP" ] && { RO=$(git -C "$CHECKOUT" push --force-with-lease="refs/heads/factory/$K:$REMOTE_TIP" origin ":refs/heads/factory/$K" 2>&1); rrc=$?; }
   if [ $rrc -ne 0 ] && ! echo "$RO" | grep -qiE "remote ref does not exist|unable to delete .*(does not exist|not found)"; then
     finish_fail "remote branch factory/$K deletion failed"
   fi
