@@ -42,6 +42,7 @@ die() { echo "score-pr: $*" >&2; exit 1; }
 orr() { case "$1 $2" in "linear issue") orca "$@";; *) echo "score-pr: blocked orca call: $*" >&2; return 99;; esac; }
 
 D=$(mktemp -d "$TMP/score-$PR.XXXXXX") || die "no temp dir"
+printf '%s\n' "$PROJECT_SLUG" > "$D/.owner" || die "no temp dir"
 MAXDIFF=70000; MAXC=6000
 LOCKED=0; K=""; JW=""; JW_CAND=""
 LOCK_NAME="score-$PROJECT_SLUG-$PR"; LOCK_OWNER="${SCORE_LOCK_TOKEN:-score-pr-$$}"

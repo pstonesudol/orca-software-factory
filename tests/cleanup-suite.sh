@@ -119,6 +119,20 @@ make_ws() { # NAME KEY [AHEAD]
 make_detached_ws() { # NAME
   git -C "$CO" worktree add -q --detach "$WORKSPACES/$1" origin/main
 }
+commit_work() { # WORKTREE [COUNT]
+  local W=$1 count=${2:-1} i
+  for i in $(seq 1 "$count"); do
+    printf 'change %s\n' "$i" >> "$W/src/mod.txt"
+    git -C "$W" add src/mod.txt
+    git -C "$W" commit -qm "work $i" || return 1
+  done
+}
+make_ws_on_branch() { # NAME BRANCH [AHEAD]
+  local name=$1 branch=$2 ahead=${3:-0} W
+  W="$WORKSPACES/$name"
+  git -C "$CO" worktree add -q -b "$branch" "$W" origin/main || return 1
+  if [ "$ahead" -gt 0 ]; then commit_work "$W" "$ahead" || return 1; fi
+}
 set_claim() { # KEY STAGE
   local d="$SF/state/claims/test-app/$1"
   mkdir -p "$d"
@@ -335,11 +349,12 @@ echo "--- AC10: --pending is local only and exits 0, 1 or 2"
 reset_fixtures
 make_ws dev-101-done DEV-101 || exit 2
 set_claim DEV-101 "done"
+set_pr_merged DEV-101 101
 S0=$(snap)
 run_cleanup --pending
 S1=$(snap)
-ok "pending exits 0 for a done claim workspace" "[ $rc = 0 ] && [ -z '$out' ]"
-ok "pending makes no gh, glab or orca call for a done claim" "[ ! -s '$STUB_LOG' ]"
+ok "pending exits 0 for a merged-done workspace" "[ $rc = 0 ] && [ -z '$out' ]"
+ok "pending only reads the forge and makes no write or removal call for a done claim" "[ -s '$STUB_LOG' ] && ! grep -qE '^(orca (worktree|linear (status|comment|label)|orchestration)|gh pr (comment|edit|merge|close))' '$STUB_LOG'"
 ok "pending writes no file" "[ '$S0' = '$S1' ]"
 
 reset_fixtures
@@ -370,6 +385,7 @@ reset_fixtures
 jq '.enabled=true' "$SF/intake-policy.json" > "$SF/intake-policy.json.tmp" && mv "$SF/intake-policy.json.tmp" "$SF/intake-policy.json"
 make_ws dev-111-pending DEV-111 || exit 2
 set_claim DEV-111 "done"
+set_pr_merged DEV-111 111
 : > "$STUB_LOG"
 "$SF/precheck-health.sh" >"$T/pre.out" 2>"$T/pre.err"; rc=$?
 ok "precheck exits 0 with no active claim or open PR when cleanup is pending" "[ $rc = 0 ]"
@@ -402,6 +418,167 @@ reset_fixtures
 mkdir -p "$WORKSPACES/not-a-ticket"
 run_cleanup
 ok "hold decision and counts are printed and summarized" "printf '%s\n' '$out' | grep -q '^hold not-a-ticket: unrecognized workspace name$' && printf '%s\n' '$out' | tail -1 | grep -q '^cleanup: removed 0 workspace(s), 0 scoring folder(s), held 1, failed 0$'"
+
+echo "--- AC15: workspace HEAD, claim lock and pending decisions"
+reset_fixtures
+make_ws_on_branch dev-131-side side/DEV-131 1 || exit 2
+set_claim DEV-131 released
+set_pr_list DEV-131 '[]'
+set_ticket DEV-131 Canceled
+run_cleanup
+ok "canceled workspace on its own branch with an unpushed commit is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-131-side: workspace HEAD has 1 unmerged commit' && [ -d '$WORKSPACES/dev-131-side' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+ok "holding the workspace leaves the backup folder empty" "[ -z \"\$(ls -A '$SF/backups' 2>/dev/null)\" ]"
+reset_fixtures
+mkdir -p "$WORKSPACES/dev-132-nogit"
+set_pr_list DEV-132 '[]'
+set_ticket DEV-132 Canceled
+run_cleanup
+ok "workspace whose HEAD count cannot be read is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-132-nogit: failed to read unmerged commits of workspace HEAD' && [ -d '$WORKSPACES/dev-132-nogit' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+reset_fixtures
+make_detached_ws dev-133-canceled || exit 2
+commit_work "$WORKSPACES/dev-133-canceled" 1 || exit 2
+set_pr_list DEV-133 '[]'
+set_ticket DEV-133 Canceled
+run_cleanup
+ok "detached canceled workspace with a commit at HEAD is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-133-canceled: workspace HEAD has 1 unmerged commit' && [ -d '$WORKSPACES/dev-133-canceled' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+reset_fixtures
+make_ws dev-134-merged DEV-134 1 || exit 2
+set_claim DEV-134 "done"
+set_pr_merged DEV-134 134
+run_cleanup
+ok "merged-done workspace with a commit at HEAD is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-134-merged: workspace HEAD has 1 unmerged commit' && [ -d '$WORKSPACES/dev-134-merged' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+reset_fixtures
+make_ws dev-135-locked DEV-135 || exit 2
+set_claim DEV-135 "done"
+set_pr_merged DEV-135 135
+"$SF/bin/claimctl.sh" lock DEV-135 || exit 2
+run_cleanup
+ok "workspace is held while its per-ticket claim lock is busy" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-135-locked: claim lock busy for DEV-135' && [ -d '$WORKSPACES/dev-135-locked' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+"$SF/bin/claimctl.sh" unlock DEV-135
+run_cleanup
+ok "workspace is removed after its claim lock is released" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-135-locked (merged-done)$' && [ ! -e '$WORKSPACES/dev-135-locked' ]"
+reset_fixtures
+make_ws dev-136-notmerged DEV-136 || exit 2
+set_claim DEV-136 "done"
+set_pr_list DEV-136 '[]'
+run_cleanup --pending
+ok "pending exits 1 for a done claim workspace cleanup would only hold" "[ $rc = 1 ] && [ -z '$out' ]"
+reset_fixtures
+make_ws dev-137-unmergedhead DEV-137 1 || exit 2
+set_claim DEV-137 "done"
+set_pr_merged DEV-137 137
+run_cleanup --pending
+ok "pending exits 1 for a merged-done workspace with unmerged commits at HEAD" "[ $rc = 1 ] && [ -z '$out' ]"
+reset_fixtures
+make_ws dev-138-canceled DEV-138 || exit 2
+set_claim DEV-138 released
+set_pr_list DEV-138 '[]'
+set_ticket DEV-138 Canceled
+run_cleanup --pending
+ok "pending exits 0 for a canceled-clean workspace cleanup would remove" "[ $rc = 0 ] && [ -z '$out' ]"
+reset_fixtures
+make_ws dev-139-lockedpending DEV-139 || exit 2
+set_claim DEV-139 "done"
+set_pr_merged DEV-139 139
+"$SF/bin/claimctl.sh" lock DEV-139 || exit 2
+run_cleanup --pending
+LOCKED_PENDING_RC=$rc
+"$SF/bin/claimctl.sh" unlock DEV-139
+ok "pending exits 1 when the workspace would only be held for a busy claim lock" "[ $LOCKED_PENDING_RC = 1 ] && [ -z '$out' ]"
+
+echo "--- AC16: two-project pending aggregation, evidence ownership and health precheck"
+OTHER_WORKSPACES="$HOME/orca/workspaces/other-app"
+OTHER_CO="$OTHER_WORKSPACES/dev-199-main"
+mkdir -p "$OTHER_CO/src"
+git init -q -b main "$OTHER_CO" || exit 2
+git -C "$OTHER_CO" config user.name Test
+git -C "$OTHER_CO" config user.email test@example.com
+printf 'other\n' > "$OTHER_CO/README.md"
+printf 'original\n' > "$OTHER_CO/src/mod.txt"
+git -C "$OTHER_CO" add -A
+git -C "$OTHER_CO" commit -qm initial
+git init -q --bare "$T/origin-other.git" || exit 2
+git -C "$OTHER_CO" remote add origin "$T/origin-other.git"
+git -C "$OTHER_CO" push -q -u origin main
+env PROJECT_NAME="Other App" GITHUB_REPO=acme/other-app TEAM=ENG2 LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$OTHER_CO" CHECKS_RE='^(unit)' "$D/setup/init.sh" add-repo </dev/null >/dev/null 2>&1 || { echo "setup/init.sh add-repo failed" >&2; exit 2; }
+reset_two() {
+  local d b
+  reset_fixtures
+  for d in "$OTHER_WORKSPACES"/*; do
+    [ -e "$d" ] || continue
+    [ "$d" = "$OTHER_CO" ] && continue
+    git -C "$OTHER_CO" worktree remove --force "$d" >/dev/null 2>&1 || rm -rf "$d"
+  done
+  git -C "$OTHER_CO" worktree prune >/dev/null 2>&1
+  for b in $(git -C "$OTHER_CO" for-each-ref --format='%(refname:short)' 'refs/heads/factory/*'); do
+    git -C "$OTHER_CO" branch -D "$b" >/dev/null 2>&1
+  done
+  for d in "$SF/state/claims/other-app"/*; do [ -e "$d" ] && rm -rf "$d"; done
+}
+make_other_ws() { # NAME KEY
+  git -C "$OTHER_CO" worktree add -q -b "factory/$2" "$OTHER_WORKSPACES/$1" origin/main
+}
+set_other_claim() { # KEY STAGE
+  local d="$SF/state/claims/other-app/$1"
+  mkdir -p "$d"
+  printf '{"issue":"%s","repo":"acme/other-app","stage":"%s","stageStartedAt":"2026-01-01T00:00:00Z"}\n' "$1" "$2" > "$d/state.json"
+}
+run_cleanup_project() { # PROJECT [ARGS...]
+  local p=$1; shift
+  : > "$STUB_LOG"
+  out=$(FACTORY_PROJECT="$p" "$CLEANUP" "$@" 2>&1); rc=$?
+}
+reset_two
+make_ws dev-151-done DEV-151 || exit 2
+set_claim DEV-151 "done"
+set_pr_merged DEV-151 151
+run_cleanup --pending
+ok "pending exits 0 when the first project is pending and the second is empty" "[ $rc = 0 ]"
+: > "$STUB_LOG"
+"$SF/precheck-health.sh" >"$T/pre.out" 2>"$T/pre.err"; rc=$?
+ok "precheck exits 0 when cleanup is pending only in the first project" "[ $rc = 0 ]"
+reset_two
+make_other_ws ops-151-done OPS-151 || exit 2
+set_other_claim OPS-151 "done"
+set_pr_merged OPS-151 151
+run_cleanup --pending
+ok "pending exits 0 when the first project is empty and the second is pending" "[ $rc = 0 ]"
+reset_two
+make_ws dev-153-unreadable DEV-153 || exit 2
+mkdir -p "$SF/state/claims/test-app/DEV-153"
+printf '{broken\n' > "$SF/state/claims/test-app/DEV-153/state.json"
+run_cleanup --pending
+ok "unreadable claim.json makes pending exit 2 even when the last project is empty" "[ $rc = 2 ] && printf '%s\n' '$out' | grep -q 'cannot read claim'"
+reset_two
+make_ws dev-154-unreadable DEV-154 || exit 2
+mkdir -p "$SF/state/claims/test-app/DEV-154"
+printf '{broken\n' > "$SF/state/claims/test-app/DEV-154/state.json"
+make_other_ws ops-154-done OPS-154 || exit 2
+set_other_claim OPS-154 "done"
+set_pr_merged OPS-154 154
+run_cleanup --pending
+ok "unreadable claim.json makes pending exit 2 even when another project is pending" "[ $rc = 2 ] && printf '%s\n' '$out' | grep -q 'cannot read claim'"
+: > "$STUB_LOG"
+"$SF/precheck-health.sh" >"$T/pre.out" 2>"$T/pre.err"; rc=$?
+ok "precheck exits 2 when one project has an unreadable claim and another is pending" "[ $rc = 2 ] && grep -q 'cleanup.sh --pending failed' '$T/pre.err'"
+reset_two
+mkdir -p "$SF/tmp/score-221.Old"
+printf 'evidence\n' > "$SF/tmp/score-221.Old/evidence.md"
+printf 'other-app\n' > "$SF/tmp/score-221.Old/.owner"
+old_path "$SF/tmp/score-221.Old"
+"$SF/bin/lock.sh" acquire score-other-app-221 suite-owner 90 || exit 2
+run_cleanup_project "Test App"
+ok "another project's evidence folder is not removed by this project's sweep" "[ -d '$SF/tmp/score-221.Old' ] && ! printf '%s\n' '$out' | grep -q 'removed score-221.Old'"
+run_cleanup_project "Other App"
+ok "the owning project's sweep holds its evidence while the owner's scorer lock is held" "printf '%s\n' '$out' | grep -q '^hold score-221.Old: scorer lock score-other-app-221 held$' && [ -d '$SF/tmp/score-221.Old' ]"
+"$SF/bin/lock.sh" release score-other-app-221 suite-owner
+run_cleanup_project "Other App"
+ok "the owning project's sweep removes the evidence after the lock is released" "printf '%s\n' '$out' | grep -q '^removed score-221.Old (scoring)$' && [ ! -e '$SF/tmp/score-221.Old' ]"
+reset_two
+mkdir -p "$SF/tmp/score-222.OldNoOwner"
+old_path "$SF/tmp/score-222.OldNoOwner"
+run_cleanup_project "Test App"
+ok "multi-project sweep holds an evidence folder with no ownership marker" "printf '%s\n' '$out' | grep -q '^hold score-222.OldNoOwner: cannot determine evidence owner$' && [ -d '$SF/tmp/score-222.OldNoOwner' ]"
 
 echo "--- AC14: no em dash or en dash in added script, test or documentation text"
 DASH=$(LC_ALL=C grep -nE $'\xe2\x80\x94|\xe2\x80\x93' "$D/bin/cleanup.sh" "$D/tests/cleanup-suite.sh" "$D/docs/PLAYBOOK.md" "$D/docs/GUIDE.md" "$D/automations/health-sweep.txt" "$D/prechecks/precheck-health.sh" "$D/bin/lib.sh" 2>/dev/null || true)
