@@ -1,0 +1,410 @@
+#!/bin/bash
+# tests/cleanup-suite.sh [REPO_DIR]
+# Runs bin/cleanup.sh and prechecks/precheck-health.sh against stub gh, glab and orca in a fake HOME,
+# with a throwaway git checkout and install through setup/init.sh. Covers DEV-273 cleanup decisions,
+# backups, holds, failures, scoring leftovers, dry run, pending gate, precheck wake-up, logging and dashes.
+# Real tools and the real HOME untouched. Exit 0 only if every check passes.
+D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-cleanup-suite.XXXXXX") || exit 2
+T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/home" "$T/stub" "$T/ctrl/list" "$T/ctrl/view" "$T/ctrl/linear"
+export HOME="$T/home" PATH="$T/stub:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+export STUB_CTRL="$T/ctrl" STUB_LOG="$T/stub.log"
+unset FACTORY_CLEANUP_SCORE_MAX_AGE_HOURS SF_TARGET FACTORY_PROJECT FACTORY_POLICY FACTORY_REPO_GH FACTORY_FORGE
+SF="$HOME/.orca/software-factory"; pass=0; fail=0
+ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+if command -v shasum >/dev/null 2>&1; then SHA="shasum -a 256"; elif command -v sha256sum >/dev/null 2>&1; then SHA="sha256sum"; else echo "missing required command: shasum or sha256sum" >&2; exit 2; fi
+
+cat > "$T/stub/gh" <<'EOS'
+#!/bin/bash
+echo "gh $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "auth status") exit 0;;
+  "pr list")
+    shift 2; head=""
+    while [ $# -gt 0 ]; do case "$1" in --head) head=$2; shift;; --state) shift;; esac; shift; done
+    if [ -n "$head" ]; then
+      f="$STUB_CTRL/list/$(printf '%s' "$head" | tr '/' '_').json"
+      if [ -e "$STUB_CTRL/list_fail" ] || [ -e "$f.fail" ]; then echo "simulated gh list failure" >&2; exit 1; fi
+      if [ -f "$f" ]; then cat "$f"; else echo '[]'; fi
+    else
+      if [ -e "$STUB_CTRL/open_list_fail" ]; then echo "simulated gh open list failure" >&2; exit 1; fi
+      if [ -f "$STUB_CTRL/open.json" ]; then cat "$STUB_CTRL/open.json"; else echo '[]'; fi
+    fi
+    exit 0;;
+  "pr view")
+    shift 2; num=$1
+    if [ -e "$STUB_CTRL/view/$num.fail" ]; then echo "simulated gh view failure" >&2; exit 1; fi
+    state=$(cat "$STUB_CTRL/view/$num" 2>/dev/null || echo open)
+    printf '{"state":"%s"}\n' "$state"
+    exit 0;;
+esac
+exit 0
+EOS
+cat > "$T/stub/glab" <<'EOS'
+#!/bin/bash
+echo "glab $*" >> "$STUB_LOG"
+exit 0
+EOS
+cat > "$T/stub/orca" <<'EOS'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "worktree rm")
+    shift 2; p=""
+    while [ $# -gt 0 ]; do case "$1" in --worktree) p=${2#path:};; esac; shift; done
+    if [ -e "$STUB_CTRL/rm_fail" ]; then exit 1; fi
+    [ -n "$p" ] && rm -rf "$p"
+    exit 0;;
+  "linear issue")
+    key=$3
+    if [ -e "$STUB_CTRL/linear/$key.fail" ] || [ -e "$STUB_CTRL/linear_fail" ]; then echo "simulated linear read failure" >&2; exit 1; fi
+    if [ -f "$STUB_CTRL/linear/$key.raw" ]; then cat "$STUB_CTRL/linear/$key.raw"; exit 0; fi
+    st=$(cat "$STUB_CTRL/linear/$key" 2>/dev/null); [ -n "$st" ] || st="In Progress"
+    jq -nc --arg k "$key" --arg s "$st" '{result:{issue:{identifier:$k,state:{name:$s}}}}'
+    exit 0;;
+esac
+exit 0
+EOS
+chmod +x "$T/stub/"*
+
+WORKSPACES="$HOME/orca/workspaces/test-app"
+CO="$WORKSPACES/dev-99-main"
+mkdir -p "$CO"
+git init -q -b main "$CO" || exit 2
+git -C "$CO" config user.name Test
+git -C "$CO" config user.email test@example.com
+mkdir -p "$CO/src"
+printf 'base\n' > "$CO/README.md"
+printf 'original\n' > "$CO/src/mod.txt"
+git -C "$CO" add -A
+git -C "$CO" commit -qm initial
+git init -q --bare "$T/origin.git" || exit 2
+git -C "$CO" remote add origin "$T/origin.git"
+git -C "$CO" push -q -u origin main
+env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$CO" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1 || { echo "setup/init.sh failed" >&2; exit 2; }
+CLEANUP="$SF/bin/cleanup.sh"
+[ -x "$CLEANUP" ] || { echo "missing installed $CLEANUP" >&2; exit 2; }
+
+reset_fixtures() {
+  local d b
+  for d in "$WORKSPACES"/*; do
+    [ -e "$d" ] || continue
+    [ "$d" = "$CO" ] && continue
+    git -C "$CO" worktree remove --force "$d" >/dev/null 2>&1 || rm -rf "$d"
+  done
+  git -C "$CO" worktree prune >/dev/null 2>&1
+  for b in $(git -C "$CO" for-each-ref --format='%(refname:short)' 'refs/heads/factory/*'); do
+    git -C "$CO" branch -D "$b" >/dev/null 2>&1
+  done
+  rm -rf "$SF/tmp"/score-* "$SF/backups"/* "$SF/state/locks"/score-* 2>/dev/null
+  rm -rf "$STUB_CTRL/list"/* "$STUB_CTRL/view"/* "$STUB_CTRL/linear"/* 2>/dev/null
+  rm -f "$STUB_CTRL/list_fail" "$STUB_CTRL/open_list_fail" "$STUB_CTRL/rm_fail" "$STUB_CTRL/linear_fail" "$STUB_CTRL/open.json" 2>/dev/null
+  for d in "$SF/state/claims/test-app"/*; do [ -e "$d" ] && rm -rf "$d"; done
+  : > "$STUB_LOG"
+  : > "$SF/logs/factory.jsonl"
+}
+
+make_ws() { # NAME KEY [AHEAD]
+  local name=$1 key=$2 ahead=${3:-0} W i
+  W="$WORKSPACES/$name"
+  git -C "$CO" worktree add -q -b "factory/$key" "$W" origin/main || return 1
+  if [ "$ahead" -gt 0 ]; then
+    for i in $(seq 1 "$ahead"); do
+      printf 'change %s\n' "$i" >> "$W/src/mod.txt"
+      git -C "$W" add src/mod.txt
+      git -C "$W" commit -qm "work $i" || return 1
+    done
+  fi
+}
+make_detached_ws() { # NAME
+  git -C "$CO" worktree add -q --detach "$WORKSPACES/$1" origin/main
+}
+set_claim() { # KEY STAGE
+  local d="$SF/state/claims/test-app/$1"
+  mkdir -p "$d"
+  printf '{"issue":"%s","repo":"acme/test-app","stage":"%s","stageStartedAt":"2026-01-01T00:00:00Z"}\n' "$1" "$2" > "$d/state.json"
+}
+set_pr_list() { # KEY JSON
+  local f
+  f="$STUB_CTRL/list/$(printf '%s' "factory/$1" | tr '/' '_').json"
+  printf '%s\n' "$2" > "$f"
+}
+set_pr_view() { # NUMBER STATE
+  printf '%s' "$2" > "$STUB_CTRL/view/$1"
+}
+set_pr_merged() { # KEY NUMBER
+  set_pr_list "$1" '[{"number":'"$2"',"state":"merged"}]'
+  set_pr_view "$2" merged
+}
+set_ticket() { # KEY STATE
+  printf '%s' "$2" > "$STUB_CTRL/linear/$1"
+}
+old_path() { touch -t 202001010000 "$1"; }
+
+run_cleanup() { # [ARGS...]
+  : > "$STUB_LOG"
+  out=$("$CLEANUP" "$@" 2>&1); rc=$?
+}
+snap() {
+  ( cd "$HOME" && find . -print0 | sort -z | while IFS= read -r -d '' p; do
+      if [ -f "$p" ]; then printf '%s %s\n' "$p" "$($SHA "$p" 2>/dev/null | cut -d' ' -f1)"
+      else printf '%s\n' "$p"; fi
+    done ) | $SHA | cut -d' ' -f1
+}
+
+echo "--- AC13: setup/init.sh installs bin/cleanup.sh executable"
+ok "setup/init.sh installs bin/cleanup.sh executable at SF" "[ -x '$SF/bin/cleanup.sh' ]"
+ok "bash -n passes on installed and repository cleanup.sh" "bash -n '$SF/bin/cleanup.sh' && bash -n '$D/bin/cleanup.sh'"
+
+echo "--- AC1: merged-done workspace is backed up and removed"
+reset_fixtures
+make_ws dev-11-merged DEV-11 || exit 2
+set_claim DEV-11 "done"
+set_pr_merged DEV-11 11
+printf 'uncommitted note\n' > "$WORKSPACES/dev-11-merged/notes.txt"
+mkdir -p "$WORKSPACES/dev-11-merged/docs/nested"
+printf 'nested untracked\n' > "$WORKSPACES/dev-11-merged/docs/nested/new.txt"
+printf 'modified\n' > "$WORKSPACES/dev-11-merged/src/mod.txt"
+run_cleanup
+BK=$(ls -d "$SF"/backups/workspace-* 2>/dev/null | head -1)
+ok "merged-done workspace is reported removed" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-11-merged (merged-done)$'"
+ok "merged-done workspace directory is gone" "[ ! -e '$WORKSPACES/dev-11-merged' ]"
+ok "uncommitted files appear under backups/workspace-* with relative paths before removal" "[ -n '$BK' ] && [ -f '$BK/notes.txt' ] && grep -qx 'uncommitted note' '$BK/notes.txt' && [ -f '$BK/docs/nested/new.txt' ] && grep -qx 'nested untracked' '$BK/docs/nested/new.txt' && [ -f '$BK/src/mod.txt' ] && grep -qx 'modified' '$BK/src/mod.txt'"
+
+echo "--- AC2: canceled-clean workspace is backed up and removed"
+reset_fixtures
+make_ws dev-12-canceled DEV-12 || exit 2
+set_claim DEV-12 released
+set_pr_list DEV-12 '[]'
+set_ticket DEV-12 Canceled
+printf 'canceled work\n' > "$WORKSPACES/dev-12-canceled/note.txt"
+run_cleanup
+BK=$(ls -d "$SF"/backups/workspace-* 2>/dev/null | head -1)
+ok "canceled-clean workspace is reported removed" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-12-canceled (canceled-clean)$'"
+ok "canceled-clean workspace is gone and its uncommitted file is backed up" "[ ! -e '$WORKSPACES/dev-12-canceled' ] && [ -n '$BK' ] && [ -f '$BK/note.txt' ] && grep -qx 'canceled work' '$BK/note.txt'"
+reset_fixtures
+make_detached_ws dev-13-canceled || exit 2
+printf '{"result":{"issue":{"state":{"name":"Done","type":"canceled"}}}}\n' > "$STUB_CTRL/linear/DEV-13.raw"
+run_cleanup
+ok "canceled state type and a missing branch qualify as canceled-clean" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-13-canceled (canceled-clean)$' && [ ! -e '$WORKSPACES/dev-13-canceled' ]"
+
+echo "--- AC3: workspaces with unmerged commits are never removed"
+reset_fixtures
+make_ws dev-31-unmerged DEV-31 1 || exit 2
+set_claim DEV-31 released
+set_pr_list DEV-31 '[]'
+set_ticket DEV-31 "In Progress"
+run_cleanup
+ok "released claim with unmerged commits is held with that reason" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-31-unmerged: .*unmerged commit' && [ -d '$WORKSPACES/dev-31-unmerged' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+reset_fixtures
+make_ws dev-32-unmerged DEV-32 1 || exit 2
+set_claim DEV-32 released
+set_pr_list DEV-32 '[]'
+set_ticket DEV-32 Canceled
+run_cleanup
+ok "canceled ticket with unmerged commits is held with that reason" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-32-unmerged: .*unmerged commit' && [ -d '$WORKSPACES/dev-32-unmerged' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+echo "--- AC4: workspaces with an active claim are never removed"
+reset_fixtures
+i=0
+for stage in claimed dev review merging awaiting-approval; do
+  key="DEV-$((40 + i))"
+  make_ws "dev-$((40 + i))-active" "$key" || exit 2
+  set_claim "$key" "$stage"
+  i=$((i + 1))
+done
+run_cleanup
+ALL_HELD=1
+i=0
+for stage in claimed dev review merging awaiting-approval; do
+  if ! printf '%s\n' "$out" | grep -q "^hold dev-$((40 + i))-active: active claim (stage $stage)\$" || [ ! -d "$WORKSPACES/dev-$((40 + i))-active" ]; then ALL_HELD=0; fi
+  i=$((i + 1))
+done
+ok "active claims in several stages are held with their stage and left in place" "[ $rc = 0 ] && [ $ALL_HELD = 1 ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+echo "--- AC5: unrecognized name, main checkout and outside root are never removed"
+reset_fixtures
+mkdir -p "$WORKSPACES/not-a-ticket"
+printf 'keep\n' > "$WORKSPACES/not-a-ticket/keep.txt"
+mkdir -p "$HOME/orca/workspaces/other-repo/dev-99-other"
+run_cleanup
+ok "unrecognized workspace name is held and not removed" "printf '%s\n' '$out' | grep -q '^hold not-a-ticket: unrecognized workspace name$' && [ -f '$WORKSPACES/not-a-ticket/keep.txt' ]"
+ok "main checkout itself is never removed or reported" "[ -d '$CO' ] && [ -f '$CO/README.md' ] && ! printf '%s\n' '$out' | grep -q 'dev-99-main'"
+ok "directory outside this repository workspace root is untouched" "[ -d '$HOME/orca/workspaces/other-repo/dev-99-other' ]"
+
+echo "--- AC6: backup failure keeps the workspace, reports and logs it"
+reset_fixtures
+make_ws dev-61-backupfail DEV-61 || exit 2
+set_claim DEV-61 "done"
+set_pr_merged DEV-61 61
+printf 'precious\n' > "$WORKSPACES/dev-61-backupfail/precious.txt"
+cp "$SF/bin/backup-worktree.sh" "$T/backup.real"
+printf '#!/bin/bash\necho "backup-worktree: simulated failure" >&2\nexit 1\n' > "$SF/bin/backup-worktree.sh"
+chmod +x "$SF/bin/backup-worktree.sh"
+run_cleanup
+mv "$T/backup.real" "$SF/bin/backup-worktree.sh"
+ok "backup failure exits 1 and keeps the workspace" "[ $rc = 1 ] && [ -d '$WORKSPACES/dev-61-backupfail' ] && grep -qx precious '$WORKSPACES/dev-61-backupfail/precious.txt'"
+ok "backup failure is printed as a failed decision" "printf '%s\n' '$out' | grep -q '^failed dev-61-backupfail: backup failed'"
+ok "backup failure writes valid JSONL including a cleanup failure line" "jq -s -e 'length >= 2 and any(.[]; .stage==\"cleanup\" and .issue==\"DEV-61\" and (.result|contains(\"REMOVAL FAILED\")) and (.result|contains(\"backup failed\")))' '$SF/logs/factory.jsonl' >/dev/null"
+ok "summary counts the backup failure and reports zero removals" "printf '%s\n' '$out' | tail -1 | grep -q '^cleanup: removed 0 workspace(s), 0 scoring folder(s), held 0, failed 1$'"
+
+echo "--- AC7: failed forge or Linear reads hold the workspace"
+reset_fixtures
+make_ws dev-71-forgefail DEV-71 || exit 2
+set_claim DEV-71 "done"
+set_pr_list DEV-71 '[{"number":71,"state":"merged"}]'
+set_pr_view 71 merged
+printf 'stale\n' > "$STUB_CTRL/list/factory_DEV-71.json.fail"
+run_cleanup
+ok "forge list read failure holds the workspace with no removal" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-71-forgefail: failed to read change requests' && [ -d '$WORKSPACES/dev-71-forgefail' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+reset_fixtures
+make_ws dev-72-linearfail DEV-72 || exit 2
+set_claim DEV-72 released
+set_pr_list DEV-72 '[]'
+printf 'fail\n' > "$STUB_CTRL/linear/DEV-72.fail"
+run_cleanup
+ok "Linear read failure holds the workspace with no removal" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-72-linearfail: failed to read Linear ticket' && [ -d '$WORKSPACES/dev-72-linearfail' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+reset_fixtures
+make_ws dev-73-viewfail DEV-73 || exit 2
+set_claim DEV-73 "done"
+set_pr_list DEV-73 '[{"number":73,"state":"merged"}]'
+printf 'fail\n' > "$STUB_CTRL/view/73.fail"
+run_cleanup
+ok "change request confirmation read failure holds the workspace with no removal" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-73-viewfail: failed to read change request' && [ -d '$WORKSPACES/dev-73-viewfail' ]"
+
+echo "--- AC8: scoring leftovers respect lock and age threshold"
+reset_fixtures
+make_detached_ws score-test-app-21-12345 || exit 2
+mkdir -p "$SF/tmp/score-21.AbCdEf"
+printf 'evidence\n' > "$SF/tmp/score-21.AbCdEf/evidence.md"
+old_path "$WORKSPACES/score-test-app-21-12345"
+old_path "$SF/tmp/score-21.AbCdEf"
+run_cleanup
+ok "old unlocked judge workspace is removed as scoring" "printf '%s\n' '$out' | grep -q '^removed score-test-app-21-12345 (scoring)$' && [ ! -e '$WORKSPACES/score-test-app-21-12345' ]"
+ok "old unlocked evidence folder is removed as scoring" "printf '%s\n' '$out' | grep -q '^removed score-21.AbCdEf (scoring)$' && [ ! -e '$SF/tmp/score-21.AbCdEf' ]"
+ok "scoring leftovers are not backed up" "[ -z \"\$(ls -A '$SF/backups' 2>/dev/null)\" ]"
+ok "summary counts both scoring folder removals" "printf '%s\n' '$out' | tail -1 | grep -q '^cleanup: removed 0 workspace(s), 2 scoring folder(s), held 0, failed 0$'"
+
+reset_fixtures
+make_detached_ws score-test-app-22-22222 || exit 2
+mkdir -p "$SF/tmp/score-22.XyZ"
+old_path "$WORKSPACES/score-test-app-22-22222"
+old_path "$SF/tmp/score-22.XyZ"
+"$SF/bin/lock.sh" acquire score-test-app-22 suite-owner 90 || exit 2
+run_cleanup
+"$SF/bin/lock.sh" release score-test-app-22 suite-owner
+ok "old leftovers with a held scorer lock are both kept and reported held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold score-test-app-22-22222: scorer lock score-test-app-22 held' && printf '%s\n' '$out' | grep -q '^hold score-22.XyZ: scorer lock score-test-app-22 held' && [ -d '$WORKSPACES/score-test-app-22-22222' ] && [ -d '$SF/tmp/score-22.XyZ' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+reset_fixtures
+make_detached_ws score-test-app-23-33333 || exit 2
+mkdir -p "$SF/tmp/score-23.Young"
+run_cleanup
+ok "young unlocked scoring leftovers are both kept and reported held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold score-test-app-23-33333: younger than 24h age threshold' && printf '%s\n' '$out' | grep -q '^hold score-23.Young: younger than 24h age threshold' && [ -d '$WORKSPACES/score-test-app-23-33333' ] && [ -d '$SF/tmp/score-23.Young' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+reset_fixtures
+make_detached_ws score-test-app-24-44444 || exit 2
+mkdir -p "$SF/tmp/score-24.Young"
+FACTORY_CLEANUP_SCORE_MAX_AGE_HOURS=0 run_cleanup
+ok "threshold value 0 falls back to the 24h default" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold score-test-app-24-44444: younger than 24h age threshold' && [ -d '$WORKSPACES/score-test-app-24-44444' ]"
+FACTORY_CLEANUP_SCORE_MAX_AGE_HOURS=not-a-number run_cleanup
+ok "non-numeric threshold falls back to the 24h default" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold score-24.Young: younger than 24h age threshold' && [ -d '$SF/tmp/score-24.Young' ]"
+
+echo "--- AC9: --dry prints the same decisions and changes nothing"
+reset_fixtures
+make_ws dev-91-dry DEV-91 || exit 2
+set_claim DEV-91 "done"
+set_pr_merged DEV-91 91
+printf 'dry file\n' > "$WORKSPACES/dev-91-dry/dry.txt"
+make_detached_ws score-test-app-91-9191 || exit 2
+mkdir -p "$SF/tmp/score-91.DryDir"
+old_path "$WORKSPACES/score-test-app-91-9191"
+old_path "$SF/tmp/score-91.DryDir"
+S0=$(snap)
+run_cleanup --dry
+S1=$(snap)
+DRY_OUT=$out; DRY_RC=$rc
+ok "dry run exits 0 and prints removed decisions for workspace and scoring leftovers" "[ $DRY_RC = 0 ] && printf '%s\n' '$DRY_OUT' | grep -q '^removed dev-91-dry (merged-done)$' && printf '%s\n' '$DRY_OUT' | grep -q '^removed score-test-app-91-9191 (scoring)$' && printf '%s\n' '$DRY_OUT' | grep -q '^removed score-91.DryDir (scoring)$'"
+ok "dry run changes no file under HOME" "[ '$S0' = '$S1' ]"
+ok "dry run leaves the workspace, scoring folders and backup folder untouched" "[ -d '$WORKSPACES/dev-91-dry' ] && [ -f '$WORKSPACES/dev-91-dry/dry.txt' ] && [ -d '$WORKSPACES/score-test-app-91-9191' ] && [ -d '$SF/tmp/score-91.DryDir' ] && [ -z \"\$(ls -A '$SF/backups' 2>/dev/null)\" ] && [ ! -s '$SF/logs/factory.jsonl' ]"
+DRY_DEC=$(printf '%s\n' "$DRY_OUT" | grep -E '^(removed|hold|failed) ')
+run_cleanup
+NORM_DEC=$(printf '%s\n' "$out" | grep -E '^(removed|hold|failed) ')
+ok "dry run prints the same decisions as a real run" "[ '$DRY_DEC' = '$NORM_DEC' ] && printf '%s\n' '$NORM_DEC' | grep -q '^removed dev-91-dry (merged-done)$'"
+
+echo "--- AC10: --pending is local only and exits 0, 1 or 2"
+reset_fixtures
+make_ws dev-101-done DEV-101 || exit 2
+set_claim DEV-101 "done"
+S0=$(snap)
+run_cleanup --pending
+S1=$(snap)
+ok "pending exits 0 for a done claim workspace" "[ $rc = 0 ] && [ -z '$out' ]"
+ok "pending makes no gh, glab or orca call for a done claim" "[ ! -s '$STUB_LOG' ]"
+ok "pending writes no file" "[ '$S0' = '$S1' ]"
+
+reset_fixtures
+make_detached_ws score-test-app-102-1020 || exit 2
+old_path "$WORKSPACES/score-test-app-102-1020"
+run_cleanup --pending
+ok "pending exits 0 for an aged unlocked scoring workspace with no tool call" "[ $rc = 0 ] && [ ! -s '$STUB_LOG' ]"
+
+reset_fixtures
+mkdir -p "$SF/tmp/score-103.Old"
+old_path "$SF/tmp/score-103.Old"
+run_cleanup --pending
+ok "pending exits 0 for an aged unlocked evidence folder with no tool call" "[ $rc = 0 ] && [ ! -s '$STUB_LOG' ]"
+
+reset_fixtures
+make_ws dev-104-active DEV-104 || exit 2
+set_claim DEV-104 dev
+run_cleanup --pending
+ok "pending exits 1 when only an active claim exists" "[ $rc = 1 ] && [ ! -s '$STUB_LOG' ]"
+
+reset_fixtures
+make_detached_ws score-test-app-105-1050 || exit 2
+run_cleanup --pending
+ok "pending exits 1 when the scoring leftover is young" "[ $rc = 1 ] && [ ! -s '$STUB_LOG' ]"
+
+echo "--- AC11: precheck-health wakes on pending cleanup"
+reset_fixtures
+jq '.enabled=true' "$SF/intake-policy.json" > "$SF/intake-policy.json.tmp" && mv "$SF/intake-policy.json.tmp" "$SF/intake-policy.json"
+make_ws dev-111-pending DEV-111 || exit 2
+set_claim DEV-111 "done"
+: > "$STUB_LOG"
+"$SF/precheck-health.sh" >"$T/pre.out" 2>"$T/pre.err"; rc=$?
+ok "precheck exits 0 with no active claim or open PR when cleanup is pending" "[ $rc = 0 ]"
+reset_fixtures
+: > "$STUB_LOG"
+"$SF/precheck-health.sh" >"$T/pre.out" 2>"$T/pre.err"; rc=$?
+ok "precheck exits 1 when no claim, no open PR and no cleanup is pending" "[ $rc = 1 ]"
+cp "$SF/bin/cleanup.sh" "$T/cleanup.real"
+printf '#!/bin/bash\necho "simulated cleanup failure" >&2\nexit 2\n' > "$SF/bin/cleanup.sh"
+chmod +x "$SF/bin/cleanup.sh"
+: > "$STUB_LOG"
+"$SF/precheck-health.sh" >"$T/pre.out" 2>"$T/pre.err"; rc=$?
+mv "$T/cleanup.real" "$SF/bin/cleanup.sh"
+ok "precheck exits 2 when cleanup --pending fails" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh).*cleanup.sh --pending failed' '$T/pre.err'"
+mv "$SF/bin/cleanup.sh" "$T/cleanup.away"
+: > "$STUB_LOG"
+"$SF/precheck-health.sh" >"$T/pre.out" 2>"$T/pre.err"; rc=$?
+mv "$T/cleanup.away" "$SF/bin/cleanup.sh"
+ok "precheck still exits 1 on an older install without cleanup.sh" "[ $rc = 1 ]"
+
+echo "--- AC12: decisions, summary and JSONL logging"
+reset_fixtures
+make_ws dev-121-done DEV-121 || exit 2
+set_claim DEV-121 "done"
+set_pr_merged DEV-121 121
+run_cleanup
+ok "removal decision and summary are printed" "printf '%s\n' '$out' | grep -q '^removed dev-121-done (merged-done)$' && printf '%s\n' '$out' | tail -1 | grep -q '^cleanup: removed 1 workspace(s), 0 scoring folder(s), held 0, failed 0$'"
+ok "every factory.jsonl line is valid JSON and includes the removal and summary lines" "jq -s -e 'length >= 3 and any(.[]; .stage==\"cleanup\" and .issue==\"DEV-121\" and (.result|contains(\"removed workspace dev-121-done\"))) and any(.[]; .stage==\"cleanup\" and (.result|startswith(\"cleanup: removed 1 workspace\")))' '$SF/logs/factory.jsonl' >/dev/null"
+reset_fixtures
+mkdir -p "$WORKSPACES/not-a-ticket"
+run_cleanup
+ok "hold decision and counts are printed and summarized" "printf '%s\n' '$out' | grep -q '^hold not-a-ticket: unrecognized workspace name$' && printf '%s\n' '$out' | tail -1 | grep -q '^cleanup: removed 0 workspace(s), 0 scoring folder(s), held 1, failed 0$'"
+
+echo "--- AC14: no em dash or en dash in added script, test or documentation text"
+DASH=$(LC_ALL=C grep -nE $'\xe2\x80\x94|\xe2\x80\x93' "$D/bin/cleanup.sh" "$D/tests/cleanup-suite.sh" "$D/docs/PLAYBOOK.md" "$D/docs/GUIDE.md" "$D/automations/health-sweep.txt" "$D/prechecks/precheck-health.sh" "$D/bin/lib.sh" 2>/dev/null || true)
+ok "no added script, test or documentation text contains an em dash or en dash" "[ -z '$DASH' ]"
+
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
