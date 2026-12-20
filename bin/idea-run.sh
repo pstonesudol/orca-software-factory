@@ -75,5 +75,7 @@ EOT
 fi
 OUT=$(orca orchestration worker-start --worktree "path:$W" --agent opencode --model "$M" --spec-file "$F" --for exit --timeout-ms 1800000 --json 2>&1)
 D=$(echo "$OUT" | jq -r '.result.dispatchId // empty' 2>/dev/null); [ -n "$D" ] || { echo "$OUT" | head -3; log "$K" "idea-$S" "worker start FAILED"; exit 1; }
-"$SF/bin/claimctl.sh" set-stage "$K" "idea-$S" "$D"; log "$K" "idea-$S" "worker started $M dispatch $D (read only, main checkout)"
+"$SF/bin/claimctl.sh" set-stage "$K" "idea-$S" "$D"
+C=$(echo "$OUT" | jq -r '(.result.cost // .result.usage.cost // empty) | tostring' 2>/dev/null)
+log_worker "$K" "idea-$S" "$M" "$D" "$C"
 echo "{\"k\":\"$K\",\"s\":\"$S\",\"d\":\"$D\",\"model\":\"$M\"}"

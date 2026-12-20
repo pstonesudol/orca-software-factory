@@ -10,9 +10,16 @@ LOCKS="$SF/state/locks"
 TMP="$SF/tmp"
 # FACTORY_READONLY=1 skips folder creation so read-only checks (setup/doctor.sh) can source this file.
 [ "${FACTORY_READONLY:-0}" = 1 ] || mkdir -p "$LOCKS" "$TMP" "$SF/logs"
-log() { # log ISSUE STAGE RESULT
-  jq -nc --arg t "$(date -u +%FT%TZ)" --arg i "$1" --arg s "$2" --arg r "$3" --arg p "${FACTORY_PROJECT:-}" \
-    '{time:$t,project:$p,issue:(if $i=="" then null else $i end),stage:$s,result:$r}' >> "$SF/logs/factory.jsonl"
+log() { # log ISSUE STAGE RESULT [EXTRA_JSON_OBJECT]
+  jq -nc --arg t "$(date -u +%FT%TZ)" --arg i "$1" --arg s "$2" --arg r "$3" --arg p "${FACTORY_PROJECT:-}" --arg x "${4:-}" \
+    '{time:$t,project:$p,issue:(if $i=="" then null else $i end),stage:$s,result:$r} + (if $x=="" then {} else ($x|fromjson? // {}) end)' >> "$SF/logs/factory.jsonl"
+}
+# log_worker ISSUE STAGE MODEL DISPATCH [COST]  one machine readable line per worker start; cost only when numeric
+log_worker() {
+  local x
+  x=$(jq -nc --arg m "$3" --arg d "$4" --arg c "${5:-}" \
+    '{event:"worker_start",model:$m,dispatch:$d} + (if ($c|test("^[0-9]+(\\.[0-9]+)?$")) then {cost:($c|tonumber)} else {} end)')
+  log "$1" "$2" "worker started $3 dispatch $4" "$x"
 }
 now_epoch() { date -u +%s; }
 iso_to_epoch() { date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$1" +%s 2>/dev/null; }

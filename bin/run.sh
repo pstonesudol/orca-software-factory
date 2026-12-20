@@ -20,5 +20,6 @@ OUT=$(orca orchestration worker-start --worktree "path:$W" --agent opencode --mo
 D=$(echo "$OUT" | jq -r '.result.dispatchId // empty' 2>/dev/null)
 if [ -z "$D" ]; then echo "$OUT" | jq -r '.error.message // .' 2>/dev/null | head -3; log "$K" "$S" "worker start FAILED"; exit 1; fi
 "$SF/bin/claimctl.sh" set-stage "$K" "$S" "$D"
-log "$K" "$S" "worker started $M dispatch $D"
+C=$(echo "$OUT" | jq -r '(.result.cost // .result.usage.cost // empty) | tostring' 2>/dev/null)
+log_worker "$K" "$S" "$M" "$D" "$C"
 echo "{\"k\":\"$K\",\"s\":\"$S\",\"d\":\"$D\"}"

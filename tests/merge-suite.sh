@@ -462,6 +462,7 @@ real_score() { : > "$STUB_LOG"; FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh
 real_score > "$T/score-out" 2>&1; rc=$?
 ok "real scoring appends one score line naming the repository" "[ $rc = 0 ] && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 1 ] && jq -e '.repo==\"acme/test-app\" and .pr==5' '$SF/logs/scores.jsonl' >/dev/null"
 ok "the lock is released after a successful run" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
+ok "the judge start records a structured worker_start line with ticket, stage and model and no cost key" "jq -se 'map(select(.event==\"worker_start\" and .stage==\"score\")) | length==1 and (.[0] | .issue==\"ENG-1\" and .model==\"vendor/beta-2\" and .dispatch==\"stub-dispatch-1\" and (has(\"cost\")|not))' '$SF/logs/factory.jsonl' >/dev/null"
 jwpath=$(sed -n 's/^orca orchestration worker-start --worktree path:\([^ ]*\) .*/\1/p' "$STUB_LOG" | head -1)
 ok "the judge runs in a throwaway worktree, never the main checkout" "[ -n '$jwpath' ] && [ '$jwpath' != '$T/co' ] && printf '%s' '$jwpath' | grep -q '/orca/workspaces/test-app/score-test-app-5-' && grep -q '^orca orchestration worker-start --worktree path:$jwpath ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-start --worktree path:$T/co ' '$STUB_LOG'"
 ok "the throwaway worktree is cleared of bot lineage with --no-parent" "grep -qx 'orca worktree set --worktree path:$jwpath --no-parent' '$STUB_LOG'"

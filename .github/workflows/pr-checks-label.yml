@@ -1,0 +1,100 @@
+name: PR - checks label
+
+# Mirrors the CI verdict onto the pull request as a label, so the list view
+# answers "is this green?" without opening each pull request.
+
+on:
+  workflow_run:
+    # Must match the CI workflow's `name:` exactly; workflow_run filters on it.
+    workflows: ["CI"]
+    types: [completed]
+
+permissions: {}
+
+# A newer run for the same branch supersedes an older one. The SHA and attempt
+# checks below do the real work; this only stops runs from overlapping.
+concurrency:
+  group: pr-checks-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: true
+
+jobs:
+  label:
+    name: Label by CI result
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Resolves the pull request and the run, then rewrites the two checks
+    # labels; no other scope is needed.
+    permissions:
+      # The run lookup that rejects superseded attempts.
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+      RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+      RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      # Empty for fork pull requests, where GitHub does not associate the run
+      # with the pull request; the commit lookup below covers that case.
+      RUN_PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+    steps:
+      - name: Resolve the pull request
+        id: resolve
+        run: |
+          set -euo pipefail
+
+          pr="${RUN_PR_NUMBER:-}"
+          if [ -z "$pr" ]; then
+            pr="$(gh api "repos/$GH_REPO/commits/$RUN_HEAD_SHA/pulls" \
+              --jq "[.[] | select(.head.sha == \"$RUN_HEAD_SHA\")][0].number // empty")"
+          fi
+          if [ -z "$pr" ]; then
+            echo "No pull request found for $RUN_HEAD_SHA; nothing to label."
+            exit 0
+          fi
+
+          # An older commit's verdict must not overwrite the current one.
+          head_sha="$(gh api "repos/$GH_REPO/pulls/$pr" --jq .head.sha)"
+          if [ "$head_sha" != "$RUN_HEAD_SHA" ]; then
+            echo "#$pr is at $head_sha, not $RUN_HEAD_SHA; skipping the stale verdict."
+            exit 0
+          fi
+
+          # A rerun supersedes the attempt that just completed.
+          attempt="${RUN_ATTEMPT:-1}"
+          latest_attempt="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq .run_attempt)"
+          if [ "$latest_attempt" -gt "$attempt" ]; then
+            echo "Run $RUN_ID is on attempt $latest_attempt; skipping attempt $attempt."
+            exit 0
+          fi
+
+          echo "number=$pr" >> "$GITHUB_OUTPUT"
+
+      - name: Ensure labels exist
+        if: steps.resolve.outputs.number != ''
+        run: |
+          gh label create "checks: passing" --color 0e8a16 --description "CI checks passed" --force
+          gh label create "checks: failing" --color b60205 --description "CI checks failed" --force
+
+      - name: Apply the matching label
+        if: steps.resolve.outputs.number != ''
+        env:
+          PR_NUMBER: ${{ steps.resolve.outputs.number }}
+        run: |
+          if [ "$RUN_CONCLUSION" = "success" ]; then
+            other="checks: failing"
+            wanted="checks: passing"
+          else
+            other="checks: passing"
+            wanted="checks: failing"
+          fi
+
+          current="$(gh pr view "$PR_NUMBER" --json labels --jq '[.labels[].name] | join(",")')"
+          case ",$current," in
+            *",$other,"*) gh pr edit "$PR_NUMBER" --remove-label "$other" ;;
+          esac
+          gh pr edit "$PR_NUMBER" --add-label "$wanted"
