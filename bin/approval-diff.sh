@@ -96,6 +96,48 @@ base_only_carry_ok() {
   esac
   return 0
 }
+# review_marker_state: read-only decision for the recorded factory review marker against the current head in $CUR_HEAD.
+# Sets REVIEW_STATE to exactly one token: none (no APPROVED marker), same (reviewed head equals current head, reviewed
+# diff hash equals the current diff hash, or only the base branch moved under an unchanged own change), changed (the PR
+# own change differs from the reviewed head, including a permanent forge refusal or an unreachable reviewed head), or
+# unknown (forge or network error after retries, including base_only_carry_ok returning 3). Call it directly, not in a
+# command substitution: gh_try and base_only_carry_ok write diagnostics to stdout and they must stay in the script log.
+# It posts nothing and leaves PATCH_ID and PATCH_SHAPE empty on every return so approval work after it never reads
+# fingerprints from the reviewed head.
+REVIEW_STATE=""
+review_marker_state() {
+  local head="${CUR_HEAD:-}" line chead cdiff cverdict token=unknown prc
+  PATCH_ID=""; PATCH_SHAPE=""
+  if [ -n "$head" ] && gh_try cr_list_comments "$R" "$PR"; then
+    if line=$(jq -r '[.[]|select(.body|startswith("<!-- factory-review:v1 "))|.body|split("\n")[0]]|last // empty' < "$GH_TRY_FILE" 2>/dev/null); then
+      if [ -z "$line" ]; then
+        token=none
+      else
+        chead=$(echo "$line" | sed -n 's/.*head=\([0-9a-f]*\).*/\1/p'); cdiff=$(echo "$line" | sed -n 's/.*diff=\([0-9a-f]*\).*/\1/p'); cverdict=$(echo "$line" | sed -n 's/.*verdict=\([A-Z_]*\).*/\1/p')
+        if [ "$cverdict" != "APPROVED" ]; then
+          token=none
+        elif [ "$chead" = "$head" ]; then
+          token=same
+        elif [ -z "${DIFF_SHA:-}" ] && ! diff_sha_checked; then
+          token=unknown
+        elif [ "$cdiff" = "$DIFF_SHA" ]; then
+          token=same
+        else
+          base_only_carry_ok "$chead" "$head"; prc=$?
+          case $prc in
+            0) token=same;;
+            3) token=unknown;;
+            *) token=changed;;
+          esac
+        fi
+      fi
+    fi
+  fi
+  PATCH_ID=""; PATCH_SHAPE=""
+  # shellcheck disable=SC2034 # read by bin/clear-approval.sh after review_marker_state decides
+  REVIEW_STATE=$token
+  return 0
+}
 # patch_id_for_head HEAD: sets PATCH_ID and PATCH_SHAPE for the PR's own change at HEAD (the compare diff of merge-base..HEAD)
 # and records HEAD in PATCH_HEAD. On an API failure it returns 3; if the diff is empty or has no patch id it returns 1 and
 # leaves PATCH_ID and PATCH_SHAPE empty. Callers must never treat an unknown patch id or shape as the same as a recorded one.
