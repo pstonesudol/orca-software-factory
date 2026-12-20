@@ -533,6 +533,27 @@ ok "the branch being created is removed after SIGTERM during create" "[ -n '$slo
 ok "the lock is released after SIGTERM during create" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
 rm -f "$SF/logs/scores.jsonl"
 
+echo "--- scoring temp folder: removed on a normal exit and on SIGINT"
+rm -f "$SF/logs/scores.jsonl"; rm -rf "$SF/tmp"/score-5.*
+real_score > "$T/score-out" 2>&1; rc=$?
+scoretmp=$(find "$SF/tmp" -maxdepth 1 -name 'score-5.*' -print)
+ok "the scoring temp folder is removed after a normal exit" "[ $rc = 0 ] && [ -z '$scoretmp' ]"
+
+rm -f "$SF/logs/scores.jsonl"; : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; rm -rf "$SF/tmp"/score-5.*
+# Background jobs in a non-interactive shell ignore SIGINT, so enable job control for the scorer to receive it.
+set -m
+STUB_JUDGE_BLOCK=1 FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only scope-adherence --builder-model vendor/alpha-1 > "$T/score-out" 2>&1 &
+spid=$!
+set +m
+i=0; while [ "$i" -lt 100 ] && ! grep -q '^orca orchestration worker-start ' "$STUB_LOG"; do i=$((i+1)); /bin/sleep 0.05; done
+scoretmp=$(find "$SF/tmp" -maxdepth 1 -name 'score-5.*' -print | head -1)
+kill -INT "$spid" 2>/dev/null
+wait "$spid"; intrc=$?
+ok "SIGINT interrupts the scorer and logs STOPPED" "[ $intrc = 130 ] && grep -q 'STOPPED: scorer interrupted for PR 5' '$SF/logs/factory.jsonl'"
+ok "the scoring temp folder is removed after SIGINT" "[ -n '$scoretmp' ] && [ ! -e '$scoretmp' ]"
+ok "the lock is released after SIGINT" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
+rm -f "$SF/logs/scores.jsonl"
+
 echo "--- item 1 (round 9): a transient CI-check-read failure (a real gh outage, not a GitLab pipeline-with-no-jobs) must not stop the sweep at once"
 echo "    on main, an unreadable check only waits for the next round; GitHub never took the round-8 'stop at once' path, and still must not"
 jq '.merge.allowBotMerge=true | .merge.mode="onApproval"' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
