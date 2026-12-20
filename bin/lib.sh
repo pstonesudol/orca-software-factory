@@ -44,6 +44,10 @@ claim_summary_sweep() {
   local names project rc=0 out counts active held total_active=0 total_held=0 seen=0
   names=$(policy_projects) || exit 2
   [ -n "$names" ] || exit 0
+  if [ "$names" = "${names%%$'\n'*}" ]; then
+    FACTORY_PROJECT="$names"
+    return 0
+  fi
   while IFS= read -r project; do
     out=$(FACTORY_PROJECT="$project" bash "$0" "$@" </dev/null) || rc=$?
     counts=$(printf '%s\n' "$out" | awk -F'[ ,]+' '/^[0-9]+ active, [0-9]+ held$/{print $1, $3; exit}')
