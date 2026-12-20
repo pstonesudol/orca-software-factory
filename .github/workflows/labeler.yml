@@ -1,0 +1,55 @@
+name: PR - labeler
+
+# Path-based topic labels (`scripts`, `setup`, `policy`, ...), so the pull
+# request list can be filtered by area without reading titles.
+#
+# `pull_request_target`, not `pull_request`: fork and Dependabot pull requests
+# get a read-only token on `pull_request`, and the first `gh label create` would
+# fail. This job only reads the changed-file list and writes labels; it never
+# checks out or runs pull request content.
+
+on:
+  pull_request_target:
+
+permissions: {}
+
+# A newer push supersedes an older run, so the labels always describe the head
+# commit rather than whichever run happened to finish last.
+concurrency:
+  group: labeler-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  paths:
+    name: Label by changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Reads the config and the changed-file list, then creates and applies the
+    # labels; nothing else in this workflow needs write access.
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # actions/labeler does not create labels; it warns and skips missing ones,
+      # which looks exactly like a misconfigured path glob.
+      - name: Ensure labels exist
+        run: |
+          gh label create "scripts" --color ededed --description "Entry points, shims and prechecks" --force
+          gh label create "setup" --color ededed --description "Install and setup guides" --force
+          gh label create "policy" --color ededed --description "Policy and factory configuration" --force
+          gh label create "bots" --color ededed --description "Bot definitions and automations" --force
+          gh label create "tests" --color ededed --description "Test suites" --force
+          gh label create "ci" --color ededed --description "Workflows and repository automation" --force
+          gh label create "dependencies" --color ededed --description "Dependency manifests and lockfiles" --force
+          gh label create "docs" --color 0075ca --description "Documentation" --force
+
+      # Reads `.github/labeler.yml` from the base branch through the API, so no
+      # checkout (and no pull request code) is needed here.
+      # Additive only: `sync-labels` is deliberately omitted so a Dependabot
+      # pull request that does not touch `.github/dependabot.yml` keeps the
+      # `dependencies` label Dependabot applied.
+      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7
