@@ -37,6 +37,27 @@ lock_dir() {
 }
 
 . "$(dirname "${BASH_SOURCE[0]}")/projects.sh" || exit 2
+# claimctl.sh active --summary with no project selector sums each repository's summary
+# into one global line: implementation slots and limits.maxHeldClaims are shared.
+# With FACTORY_PROJECT set the single-project line is unchanged.
+claim_summary_sweep() {
+  local names project rc=0 out counts active held total_active=0 total_held=0 seen=0
+  names=$(policy_projects) || exit 2
+  [ -n "$names" ] || exit 0
+  while IFS= read -r project; do
+    out=$(FACTORY_PROJECT="$project" bash "$0" "$@" </dev/null) || rc=$?
+    counts=$(printf '%s\n' "$out" | awk -F'[ ,]+' '/^[0-9]+ active, [0-9]+ held$/{print $1, $3; exit}')
+    [ -n "$counts" ] || continue
+    seen=1
+    read -r active held <<< "$counts"
+    total_active=$((total_active + active))
+    total_held=$((total_held + held))
+  done < <(printf '%s\n' "$names")
+  if [ "$seen" = 1 ] || [ "$rc" = 0 ]; then
+    printf '%s active, %s held\n' "$total_active" "$total_held"
+  fi
+  exit "$rc"
+}
 case "${0##*/}" in
   lock.sh) [[ "${2:-}" =~ ^pr-[0-9]+$ ]] || return 0;; # Global locks need no project.
   approvals.sh|recover.sh|watchdog.sh|idea-list.sh) sweep_projects "$@";;
@@ -46,7 +67,14 @@ case "${0##*/}" in
     done
     [ "${FACTORY_DEFER_PROJECT:-0}" = 1 ] || sweep_projects "$@"
     ;;
-  claimctl.sh) case "${1:-}" in active|held) sweep_projects "$@";; esac;;
+  claimctl.sh)
+    if [ "${1:-}" = active ] && [ -z "${FACTORY_PROJECT:-}" ]; then
+      _sf_summary=0
+      for _sf_arg in "$@"; do [ "$_sf_arg" = --summary ] && _sf_summary=1; done
+      [ "$_sf_summary" = 0 ] || claim_summary_sweep "$@"
+    fi
+    case "${1:-}" in active|held) sweep_projects "$@";; esac
+    ;;
 esac
 
 sf_load_project() {
