@@ -116,6 +116,15 @@ while IFS= read -r PROJ; do
   echo "      stages: triage $(stage_state triage), spec $(stage_state spec)"
   SHOTS=$(jq -r --arg p "$PROJ" '. as $policy | .repositories[$p].prScreenshots // $policy.prScreenshots // "off"' "$P" 2>/dev/null)
   echo "      prScreenshots: $SHOTS"
+  AM=$(jq -r --arg p "$PROJ" '
+    if .merge.allowBotMerge != true then "off (global)"
+    elif (.repositories[$p] | type) != "object" then "off (invalid value)"
+    elif (.repositories[$p] | has("allowBotMerge") | not) then "on"
+    elif .repositories[$p].allowBotMerge == true then "on"
+    elif .repositories[$p].allowBotMerge == false then "off (repository)"
+    else "off (invalid value)" end
+  ' "$P" 2>/dev/null)
+  echo "      allowBotMerge: $AM"
   field() { jq -r --arg p "$PROJ" ". as \$policy | .repositories[\$p] | $1" "$P"; }
   TEAM=$(field '.team // $policy.linear.teams[0]')
   CO=$(field '.path // empty'); BASE=$(field '.baseBranch // empty')

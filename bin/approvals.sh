@@ -35,7 +35,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
        retry orca linear status set "$K" --to "$RESET_STATE" >/dev/null 2>&1; "$SF/bin/claimctl.sh" release "$K" released; log "$K" approvals "PR $PR closed, released"; unlock_claim; fi; continue;;
   esac
   if [ $DRY = 1 ]; then "$SF/bin/clear-approval.sh" --dry "$K" "$PR"; else "$SF/bin/clear-approval.sh" "$K" "$PR"; fi
-  if ! jq -e '.merge.allowBotMerge==true' "$POL" >/dev/null; then
+  if ! allow_bot_merge; then
     echo "waiting for manual merge $K PR $PR since $SINCE"
     unlock_claim
     continue

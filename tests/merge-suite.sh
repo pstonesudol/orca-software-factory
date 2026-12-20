@@ -193,7 +193,7 @@ gh_repeat_edit() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ 
 gh_base_insert_repeat_before() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -4,0 +5,16 @@\n+context1\n+enabled = False\n+context2\n+context3\n+context4\n+context5\n+context6\n'; i=1; while [ "$i" -le 9 ]; do echo "+# repeated block line $i"; i=$((i+1)); done; }
 case "$*" in
   "pr merge"*) echo MERGE-CALLED >> "$STUB_LOG.merge"; exit 0;;
-  "pr update-branch"*) echo "Updated branch"; if [ -n "$STUB_UPDATE_HEAD" ]; then echo "$STUB_UPDATE_HEAD" > "$STUB_HEAD_FILE"; fi; exit 0;;
+  "pr update-branch"*) echo "Updated branch"; if [ -n "$STUB_UPDATE_HEAD" ]; then echo "$STUB_UPDATE_HEAD" > "$STUB_HEAD_FILE"; fi; if [ -n "${STUB_ON_UPDATE_BRANCH:-}" ]; then "$STUB_ON_UPDATE_BRANCH"; fi; exit 0;;
   "pr list "*) if [ -e "$STUB_LOG.merge" ]; then echo '[{"number":5,"state":"merged","title":"Test (#5)"}]'; else echo '[{"number":5,"state":"open","title":"Test (#5)"}]'; fi; exit 0;;
   *"--json labels "*) [ "$STUB_APPROVED" = 1 ] && echo '{"labels":["merge-approved"]}' || echo '{"labels":[]}'; exit 0;;
   *"--json state "*) if [ -e "$STUB_LOG.merge" ]; then echo '{"state":"merged"}'; else echo '{"state":"open"}'; fi; exit 0;;
@@ -265,7 +265,7 @@ cat > "$T/stub/orca" <<'EOS'
 #!/bin/bash
 echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
-  "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Test","state":{"name":"Done"},"labels":[],"description":"Test ticket"},"comments":[]}}';;
+  "linear issue") if [ -n "${STUB_TICKET_LABELS:-}" ]; then jq -cn --arg l "$STUB_TICKET_LABELS" '{result:{issue:{identifier:"ENG-1",title:"Test",state:{name:"Done"},labels:($l|split(",")|map({name:.})),description:"Test ticket"},comments:[]}}'; else echo '{"result":{"issue":{"identifier":"ENG-1","title":"Test","state":{"name":"Done"},"labels":[],"description":"Test ticket"},"comments":[]}}'; fi;;
   "worktree create")
     shift 2; _repo=""; _name=""; _branch=""
     while [ $# -gt 0 ]; do case "$1" in --repo) _repo=${2#name:};; --name) _name=$2;; --branch) _branch=$2;; esac; shift; done
@@ -346,6 +346,85 @@ jq '.merge.allowBotMerge=true | .merge.mode="onApproval"' "$SF/intake-policy.jso
 echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"
 rc=$(run)
 ok "bot merging on: same stop, but asks for the owner's merge approval" "[ $rc = 5 ] && grep -q 'waiting for the owner' '$STUB_LOG' && ! grep -q 'ready for the owner to merge' '$STUB_LOG'"
+echo "--- per-repository allowBotMerge"
+cp "$SF/intake-policy.json" "$T/policy.before-repo-allow"
+set_repo_pol() { jq "$1" "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"; }
+fresh_claim() { echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"; unset STUB_APPROVED STUB_TICKET_LABELS STUB_ON_UPDATE_BRANCH; rm -f "$STUB_HEAD_FILE"; : > "$SF/logs/factory.jsonl"; }
+
+# missing repository value follows the global switch
+set_repo_pol 'del(.repositories["Test App"].allowBotMerge) | .merge.allowBotMerge=true | .merge.mode="onApproval"'
+fresh_claim
+rc=$(run)
+ok "repository allowBotMerge missing, global true: follows global and asks for owner approval" "[ $rc = 5 ] && grep -q 'waiting for the owner' '$STUB_LOG' && ! grep -q 'ready for the owner to merge' '$STUB_LOG' && ! grep -q 'pr update-branch' '$STUB_LOG'"
+set_repo_pol '.merge.allowBotMerge=false'
+fresh_claim
+rc=$(STUB_APPROVED=1 run)
+ok "repository allowBotMerge missing, global false: follows global and parks as manual, no merge" "[ $rc = 5 ] && grep -q 'ready for the owner to merge' '$STUB_LOG' && ! grep -q 'pr update-branch' '$STUB_LOG' && [ ! -e '$STUB_LOG.merge' ]"
+
+# true with global true: approved PR merges
+set_repo_pol '.merge.allowBotMerge=true | .merge.mode="onApproval" | .repositories["Test App"].allowBotMerge=true'
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 run)
+ok "repository allowBotMerge true with global true: approved PR reaches the merge step" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && grep -q 'pr update-branch' '$STUB_LOG'"
+
+# false with global true: builds, reviews and readies the PR, then stops for manual merge
+set_repo_pol '.merge.allowBotMerge=true | .merge.mode="onApproval" | .repositories["Test App"].allowBotMerge=false'
+fresh_claim
+rc=$(run)
+ok "repository allowBotMerge false with global true: exit 5, awaiting-approval, no update-branch, no merge" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\"' '$SF/state/claims/test-app/ENG-1/state.json' >/dev/null && ! grep -q 'pr update-branch' '$STUB_LOG' && [ ! -e '$STUB_LOG.merge' ]"
+ok "forbidden repository comment keeps the manual phrases and names the repository setting" "grep -q 'ready for the owner to merge' '$STUB_LOG' && grep -q 'allowBotMerge is false for this repository' '$STUB_LOG' && grep -q 'linear comment add .*ready for manual merge' '$STUB_LOG'"
+
+# global false with repository true: still manual, no merge
+set_repo_pol '.merge.allowBotMerge=false | .merge.mode="onApproval" | .repositories["Test App"].allowBotMerge=true'
+fresh_claim
+rc=$(STUB_APPROVED=1 run)
+ok "global allowBotMerge false with repository true: still manual, no merge" "[ $rc = 5 ] && grep -q 'ready for the owner to merge' '$STUB_LOG' && ! grep -q 'pr update-branch' '$STUB_LOG' && [ ! -e '$STUB_LOG.merge' ]"
+
+# invalid repository values: no merge
+for badval in '"true"' 1 null; do
+  set_repo_pol ".merge.allowBotMerge=true | .merge.mode=\"onApproval\" | .repositories[\"Test App\"].allowBotMerge=$badval"
+  fresh_claim
+  rc=$(STUB_APPROVED=1 run)
+  ok "invalid repository allowBotMerge ($badval): no merge, parks as manual" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'pr update-branch' '$STUB_LOG'"
+done
+
+# approval signals do not override a forbidden repository
+set_repo_pol '.merge.allowBotMerge=true | .merge.mode="onApproval" | .repositories["Test App"].allowBotMerge=false'
+fresh_claim
+rc=$(STUB_APPROVED=1 run)
+ok "approval in a forbidden repository does not unpark or merge" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\"' '$SF/state/claims/test-app/ENG-1/state.json' >/dev/null && ! grep -q 'pr update-branch' '$STUB_LOG' && [ ! -e '$STUB_LOG.merge' ]"
+ok "approvals sweep reports waiting for manual merge in a forbidden repository" "'$SF/bin/approvals.sh' --dry | grep -q 'waiting for manual merge ENG-1'"
+set_repo_pol '.merge.allowBotMerge=true | .merge.mode="auto" | .repositories["Test App"].allowBotMerge=false'
+fresh_claim
+export STUB_TICKET_LABELS=auto-merge-ok
+rc=$(STUB_APPROVED=1 run)
+unset STUB_TICKET_LABELS
+ok "auto mode with the ticket label auto-merge-ok cannot override a forbidden repository" "[ $rc = 5 ] && grep -q 'merge mode for ENG-1: auto' '$T/out' && ! grep -q 'pr update-branch' '$STUB_LOG' && [ ! -e '$STUB_LOG.merge' ]"
+
+# policy change while waiting: (a) parked with merging allowed, then set to false before approval
+set_repo_pol '.merge.allowBotMerge=true | .merge.mode="onApproval" | .repositories["Test App"].allowBotMerge=true'
+fresh_claim
+rc=$(run)
+ok "policy change test: parks with owner approval allowed" "[ $rc = 5 ] && grep -q 'waiting for the owner' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$SF/state/claims/test-app/ENG-1/state.json' >/dev/null"
+set_repo_pol '.repositories["Test App"].allowBotMerge=false'
+ok "policy change during the wait: approvals sweep reports waiting for manual merge" "'$SF/bin/approvals.sh' --dry | grep -q 'waiting for manual merge ENG-1'"
+rc=$(STUB_APPROVED=1 run)
+ok "policy change during the wait: approved rerun does not merge" "[ $rc = 5 ] && ! grep -q 'pr update-branch' '$STUB_LOG' && [ ! -e '$STUB_LOG.merge' ]"
+
+# policy change while waiting: (b) flipped to false after update-branch, before the final verify_common
+set_repo_pol '.merge.allowBotMerge=true | .merge.mode="onApproval" | .repositories["Test App"].allowBotMerge=true'
+cat > "$T/flip-repo-merge.sh" <<'EOS'
+#!/bin/bash
+P="$HOME/.orca/software-factory/intake-policy.json"
+jq '.repositories["Test App"].allowBotMerge=false' "$P" > "$P.tmp" && mv "$P.tmp" "$P"
+EOS
+chmod +x "$T/flip-repo-merge.sh"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 STUB_ON_UPDATE_BRANCH="$T/flip-repo-merge.sh" run)
+ok "policy flip after update-branch stops the merge at the final check" "[ $rc = 2 ] && grep -q 'policy forbids merge' '$T/out' && ! grep -q 'DRY_MERGE' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+ok "the final check ran after update-branch and saw the repository false" "grep -q 'pr update-branch' '$STUB_LOG' && jq -e '.repositories[\"Test App\"].allowBotMerge==false' '$SF/intake-policy.json' >/dev/null"
+cp "$T/policy.before-repo-allow" "$SF/intake-policy.json"
+
 echo "--- no-changes-requested: a standing changes-requested review blocks like an unresolved thread"
 streset() { echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"; unset STUB_APPROVED; rm -f "$STUB_HEAD_FILE"; }
 streset

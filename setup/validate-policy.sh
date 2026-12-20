@@ -67,6 +67,7 @@ while IFS= read -r project; do
   chk FAIL "$project: checksRe is a non-empty regex" "$prefix"'.checksRe as $re | ($re|type=="string" and length>0 and (startswith("<")|not)) and (""|test($re)|type=="boolean")'
   chk FAIL "$project: requiredCheckCount is a positive integer" "$prefix"'.requiredCheckCount | type=="number" and .>=1 and .==floor'
   chk FAIL "$project: optional mergeMode is auto or onApproval" "$prefix"'(has("mergeMode")|not) or .mergeMode=="auto" or .mergeMode=="onApproval"'
+  chk FAIL "$project: optional allowBotMerge is true or false" "$prefix"'(has("allowBotMerge")|not) or (.allowBotMerge|type=="boolean")'
   chk FAIL "$project: optional testCommands is a list of strings" "$prefix"'(has("testCommands")|not) or (.testCommands|type=="array" and all(.[]; type=="string" and length>0))'
   chk FAIL "$project: optional prTitleRule is a string" "$prefix"'(has("prTitleRule")|not) or (.prTitleRule|type=="string" and length>0)'
   chk FAIL "$project: optional prScreenshots is off, ui-only or always" "$prefix"'(has("prScreenshots")|not) or (.prScreenshots|(.=="off" or .=="ui-only" or .=="always"))'
