@@ -7,7 +7,8 @@
 #                 label merge-approved or a PR comment that is exactly /merge. bin/approvals.sh sees the signal and reruns this
 #                 script, which then re-verifies every condition on the latest head, updates the branch, re-tests and merges.
 # Merge queue: one PR at a time under the global merge-queue lock; per-PR lock so only one remediator or merger touches a PR.
-# With merge.allowBotMerge false the onApproval stop still happens but says the PR is ready for the owner to merge by hand (nothing ever merges it).
+# With merge.allowBotMerge false, or the repository's own allowBotMerge false, the onApproval stop still happens but says
+# the PR is ready for the owner to merge by hand (nothing ever merges it).
 # Exit: 0 merged, 2 needs human, 3 PR locked by someone else, 4 conflicts, 5 awaiting approval, 6 GitHub API error (retried next sweep),
 #       7 waiting for automated reviewers, retry next sweep (merge.reviewWait configured and the head is not settled yet).
 # Test hooks: DRY_MERGE=1 stops just before the real gh pr merge (exit 0, prints DRY_MERGE).
@@ -220,7 +221,7 @@ review_wait_state() {
   fi
 }
 # Conditions that do not depend on the branch being up to date (merge.requires, minus CI and merge state).
-verify_common() { # [ready]: "ready" skips only the allowBotMerge check, for the first pass that parks the PR as green and reviewed
+verify_common() { # [ready]: "ready" skips only the allowBotMerge check (global and repository), for the first pass that parks the PR as green and reviewed
   local un="" base revs me blocked
   gh_try cr_view "$R" "$PR" baseBranch || api_error "could not read PR base"
   base=$(jq -r .baseBranch < "$GH_TRY_FILE")
@@ -243,7 +244,10 @@ verify_common() { # [ready]: "ready" skips only the allowBotMerge check, for the
   fi
   retry orca linear issue "$K" --json | jq -r '[.result.issue.labels[].name]|join(",")' | grep -q -E 'needs-human|security' && fail "blocking label on $K"
   if [ "$1" = ready ]; then jq -e '.enabled==true' "$POL" >/dev/null || fail "policy is disabled"
-  else jq -e '.enabled==true and .merge.allowBotMerge==true' "$POL" >/dev/null || fail "policy forbids merge"; fi
+  else
+    jq -e '.enabled==true' "$POL" >/dev/null || fail "policy is disabled"
+    allow_bot_merge || fail "policy forbids merge"
+  fi
   review_comment_ok; rc=$?
   case $rc in
     0) ;;
@@ -256,7 +260,7 @@ case "$MODE" in auto|onApproval) ;; *) fail "invalid merge mode";; esac
 APPROVED_HOW=""
 
 BOT_MERGE=false
-jq -e '.merge.allowBotMerge==true' "$POL" >/dev/null && BOT_MERGE=true
+allow_bot_merge && BOT_MERGE=true
 if [ "$BOT_MERGE" = false ] || [ "$MODE" = "onApproval" ]; then
   [ "$(jq -r '.reviewApproved // false' "$(claim_dir "$K")/state.json")" = "true" ] || fail "code review approval is not recorded on the claim (claimctl.sh set-field $K reviewApproved true)"
   wait_ci || fail "CI not green: $WAIT_CI_MSG"
@@ -307,6 +311,9 @@ if [ "$BOT_MERGE" = false ] || [ "$MODE" = "onApproval" ]; then
       if [ "$BOT_MERGE" = true ]; then
         MSG="This PR is green, reviewed and conflict free. The Software Factory is waiting for the owner's merge approval before it squash merges. To approve, add the label $AP or comment exactly $CMD on this PR.${RW_NOTE} Authored by AI"
         LINEAR_MSG="Waiting for merge approval on $(change_request_url "$PR"). Add the label $AP or comment exactly $CMD on the PR to approve.${RW_NOTE} Authored by AI"
+      elif global_allow_bot_merge; then
+        MSG="This PR is green, reviewed and conflict free: it is ready for the owner to merge. Bot merging is switched off for this repository in the policy (allowBotMerge is false for this repository), so the Software Factory will not merge it; please merge it yourself. Authored by AI"
+        LINEAR_MSG="$(change_request_url "$PR") is ready for manual merge. Bot merging is switched off for this repository in the policy (allowBotMerge is false for this repository). Authored by AI"
       else
         MSG="This PR is green, reviewed and conflict free: it is ready for the owner to merge. Bot merging is switched off in the policy (merge.allowBotMerge is false), so the Software Factory will not merge it; please merge it yourself. Authored by AI"
         LINEAR_MSG="$(change_request_url "$PR") is ready for manual merge. Bot merging is switched off. Authored by AI"

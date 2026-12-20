@@ -55,6 +55,7 @@
       "team": "<TEAM>",
       "checksRe": "<CHECKS_RE>",
       "requiredCheckCount": 2,
+      "allowBotMerge": false,
       "stages": {
         "skip": []
       }

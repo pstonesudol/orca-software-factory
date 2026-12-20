@@ -154,6 +154,17 @@ effective_mode() { # KEY
   case ",$labels," in *",$fo,"*) echo auto; return;; esac
   repo_value '.mergeMode // $policy.merge.mode // "auto"'
 }
+# True only when the global switch AND this repository allow bot merges. A missing repository
+# value follows the global switch; any unreadable or non-boolean value means no merge.
+allow_bot_merge() {
+  jq -e --arg p "$REPOSITORY_KEY" '
+    .merge.allowBotMerge == true and
+    (.repositories[$p] | type == "object" and ((has("allowBotMerge") | not) or .allowBotMerge == true))
+  ' "$POL" >/dev/null 2>&1
+}
+# True when the global switch alone allows bot merges, ignoring a repository override (used to word the
+# manual-merge message when a repository is set to false).
+global_allow_bot_merge() { jq -e '.merge.allowBotMerge == true' "$POL" >/dev/null 2>&1; }
 ensure_label() { # REPO NAME COLOR DESCRIPTION
   cr_label_list "$1" 2>/dev/null | grep -qx "$2" || cr_label_create "$1" "$2" "$3" "$4" >/dev/null 2>&1
 }
