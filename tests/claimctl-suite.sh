@@ -142,4 +142,37 @@ rc=0; "$SFT/bin/claimctl.sh" lock ENG-7 || rc=$?
 ok "claimctl.sh lock can be acquired again after unlock" "[ $rc = 0 ]"
 "$SFT/bin/claimctl.sh" unlock ENG-7
 
+# 11. DEV-544: held claims do not count as active; active --summary and held report the split.
+fresh_claims() { rm -rf "$SFT/state/claims/test-app"; mkdir -p "$SFT/state/claims/test-app"; }
+mk_claim() { # KEY STAGE [ONHOLD]
+  mkdir -p "$SFT/state/claims/test-app/$1"
+  if [ "${3:-}" = true ]; then
+    printf '{"issue":"%s","repo":"acme/test-app","stage":"%s","onHold":true}\n' "$1" "$2" > "$(state "$1")"
+  else
+    printf '{"issue":"%s","repo":"acme/test-app","stage":"%s"}\n' "$1" "$2" > "$(state "$1")"
+  fi
+}
+fresh_claims
+mk_claim ENG-11 dev true
+mk_claim ENG-12 dev
+mk_claim ENG-13 claimed
+ok "active still lists a held claim" "'$SFT/bin/claimctl.sh' active | grep -qx ENG-11"
+ok "held lists only the held claim" "[ \"\$('$SFT/bin/claimctl.sh' held)\" = ENG-11 ]"
+ok "active --summary prints 2 active, 1 held" "[ \"\$('$SFT/bin/claimctl.sh' active --summary)\" = '2 active, 1 held' ]"
+ok "active all --summary accepts the filter and the flag together" "[ \"\$('$SFT/bin/claimctl.sh' active all --summary)\" = '2 active, 1 held' ]"
+
+fresh_claims
+mk_claim ENG-14 dev true
+ok "one held claim alone is 0 active, 1 held" "[ \"\$('$SFT/bin/claimctl.sh' active --summary)\" = '0 active, 1 held' ]"
+"$SFT/bin/claimctl.sh" set-field ENG-14 onHold false
+ok "clearing onHold moves the claim back into the active count at once" "[ \"\$('$SFT/bin/claimctl.sh' active --summary)\" = '1 active, 0 held' ]"
+"$SFT/bin/claimctl.sh" set-field ENG-14 onHold true
+ok "held lists the claim while it is parked" "[ \"\$('$SFT/bin/claimctl.sh' held)\" = ENG-14 ]"
+
+fresh_claims
+mk_claim ENG-15 "done" true
+mk_claim ENG-16 released true
+ok "done and released claims are in neither count, held or not" "[ \"\$('$SFT/bin/claimctl.sh' active --summary)\" = '0 active, 0 held' ]"
+ok "held with no held claim prints nothing and exits 0" "out=\$('$SFT/bin/claimctl.sh' held); rc=\$?; [ -z \"\$out\" ] && [ \$rc = 0 ]"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
