@@ -88,7 +88,7 @@ if jq -e . "$P" >/dev/null 2>&1; then
   if [ -x "$SF/bin/claimctl.sh" ]; then
     MAXIMPL=$(jq -r '.limits.maxConcurrentImplementations // 5' "$P")
     MAXHELD=$(jq -r '.limits.maxHeldClaims // 10' "$P")
-    SLOT_SUMMARY=$(FACTORY_READONLY=1 FACTORY_PROJECT='' FACTORY_POLICY="$P" "$SF/bin/claimctl.sh" active --summary 2>/dev/null)
+    SLOT_SUMMARY=$(FACTORY_READONLY=1 FACTORY_PROJECT='' FACTORY_SF="$SF" FACTORY_POLICY="$P" "$SF/bin/claimctl.sh" active --summary 2>/dev/null)
     if [ -n "$SLOT_SUMMARY" ]; then
       SLOT_COUNTS=$(printf '%s\n' "$SLOT_SUMMARY" | awk -F'[ ,]+' '{a+=$1; h+=$3} END {print a+0, h+0}')
       SLOT_ACTIVE=${SLOT_COUNTS% *}; SLOT_HELD=${SLOT_COUNTS#* }

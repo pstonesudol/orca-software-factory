@@ -1,7 +1,7 @@
 #!/bin/bash
 # shellcheck disable=SC2034
 # Shared helpers for the Software Factory scripts. Source this file.
-SF="$HOME/.orca/software-factory"
+SF="${FACTORY_SF:-$HOME/.orca/software-factory}"
 POL="${FACTORY_POLICY:-$SF/intake-policy.json}"
 # gh and orca run through shims that rewrite em dashes and en dashes in posted text (comments, PRs, tickets, bot messages).
 case ":$PATH:" in *":$SF/shim:"*) ;; *) export PATH="$SF/shim:$PATH";; esac

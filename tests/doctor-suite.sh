@@ -299,4 +299,27 @@ rc=$(doc --offline)
 ok "doctor shows off (invalid value) for a non-boolean repository allowBotMerge" "[ $rc = 1 ] && [ \"\$(allow_line 'Second App')\" = '      allowBotMerge: off (invalid value)' ] && grep -q 'FAIL  \"Second App\": optional allowBotMerge' '$T/log/doc.out'"
 cp "$T/policy.before-allowbotmerge" "$P"
 
+echo "--- DEV-544: doctor --sf reads implementation slots from the chosen install"
+ALT="$T/alt-sf"
+cp -R "$SFT" "$ALT"
+jq '.limits.maxConcurrentImplementations=5 | .limits.maxHeldClaims=2' "$ALT/intake-policy.json" > "$T/alt-pol" && mv "$T/alt-pol" "$ALT/intake-policy.json"
+alt_claim() { # KEY STAGE [HELD]
+  mkdir -p "$ALT/state/claims/test-app/$1"
+  if [ "${3:-}" = held ]; then
+    printf '{"issue":"%s","repo":"acme/test-app","stage":"%s","onHold":true}\n' "$1" "$2" > "$ALT/state/claims/test-app/$1/state.json"
+  else
+    printf '{"issue":"%s","repo":"acme/test-app","stage":"%s"}\n' "$1" "$2" > "$ALT/state/claims/test-app/$1/state.json"
+  fi
+}
+alt_claim ENG-1 spec held
+alt_claim ENG-2 dev held
+alt_claim ENG-3 claimed
+mkdir -p "$SFT/state/claims/test-app/ENG-90" "$SFT/state/claims/test-app/ENG-91"
+printf '{"issue":"ENG-90","repo":"acme/test-app","stage":"claimed"}\n' > "$SFT/state/claims/test-app/ENG-90/state.json"
+printf '{"issue":"ENG-91","repo":"acme/test-app","stage":"claimed"}\n' > "$SFT/state/claims/test-app/ENG-91/state.json"
+rc=$(doc --offline --sf "$ALT")
+ok "doctor --sf shows the implementation slots of the chosen install, not HOME" "[ $rc = 0 ] && grep -q '^      implementation slots: 1 active, 2 held (limit 5, held cap 2)\$' '$T/log/doc.out'"
+ok "doctor --sf warns when the chosen install reached its held cap" "grep -q '^WARN  held claims reached limits.maxHeldClaims: 2 held (cap 2)\$' '$T/log/doc.out'"
+ok "doctor --sf is read only on the chosen install" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ]"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
