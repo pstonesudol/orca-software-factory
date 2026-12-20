@@ -39,6 +39,7 @@ case "$1 $2" in
   "worktree set") :;;
   "worktree rm")
     shift 2
+    [ "${STUB_RM_FAIL:-0}" = 1 ] && exit 1
     while [ $# -gt 0 ]; do case "$1" in --worktree) rm -rf "${2#path:}";; esac; shift; done;;
   "orchestration worker-start") echo '{"result":{"dispatchId":"stub-dispatch-1"}}';;
   "orchestration worker-read")
@@ -218,8 +219,28 @@ ok "a failed backup keeps the worktree and its uncommitted file" "[ -d '$WT2' ] 
 ok "finish does not remove the worktree when the backup failed" "! grep -q '^orca worktree rm --worktree path:$WT2' '$STUB_LOG'"
 ok "finish logs that the backup failed and the worktree was kept" "grep -qF 'backup failed; worktree kept at $WT2' '$SF/logs/factory.jsonl'"
 ok "finish's own summary log reports the worktree was kept, not removed" "grep -qF 'claim released; backup failed; worktree kept' '$SF/logs/factory.jsonl'"
+labelled() { grep -q '^orca linear label add ENG-1 --label needs-human' "$STUB_LOG"; }
+ok "a failed backup logs REMOVAL FAILED and flags needs-human" "grep -q 'REMOVAL FAILED' '$SF/logs/factory.jsonl' && labelled"
 cp "$T/real-backup-worktree.sh" "$SF/bin/backup-worktree.sh"; chmod +x "$SF/bin/backup-worktree.sh"
 rm -rf "$WT2"
+
+echo "--- finish removes the branches and reports failed removal"
+git -C "$T/co" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+git init -q --bare "$T/origin.git"; git -C "$T/co" remote add origin "$T/origin.git"
+WS="$HOME/orca/workspaces/test-app/eng-1-cleanup"
+mk_ws() { rm -rf "$WS"; mkdir -p "$WS"; git init -q -b main "$WS"; echo code > "$WS/a.txt"
+  git -C "$T/co" branch -f factory/ENG-1 >/dev/null 2>&1; git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null; }
+mk_ws
+run_finish; rc=$?
+ok "finish removes the worktree with --force" "[ $rc = 0 ] && [ ! -d '$WS' ] && grep -q '^orca worktree rm --worktree path:$WS --force' '$STUB_LOG'"
+ok "finish deletes the local and remote branch" "! git -C '$T/co' show-ref --verify --quiet refs/heads/factory/ENG-1 && ! git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1"
+ok "clean finish logs removal and does not flag needs-human" "grep -q 'worktree removed; branch removed' '$SF/logs/factory.jsonl' && ! labelled && ! grep -q 'REMOVAL FAILED' '$SF/logs/factory.jsonl'"
+run_finish; rc=$?
+ok "second finish with no worktree and no branch is idempotent and adds no needs-human" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && ! labelled && ! grep -q 'REMOVAL FAILED' '$SF/logs/factory.jsonl'"
+mk_ws
+run_finish STUB_RM_FAIL=1; rc=$?
+ok "failed workspace removal logs REMOVAL FAILED, flags needs-human, exits 0 with the ticket Done" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && grep -q 'REMOVAL FAILED: workspace removal failed' '$SF/logs/factory.jsonl' && labelled && grep -q 'Authored by AI' '$STUB_LOG'"
+rm -rf "$WS"; git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1
 
 echo "--- no merge rule or approval step reads a score"
 for f in bin/merge.sh bin/approval.sh bin/approvals.sh; do
