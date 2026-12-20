@@ -39,4 +39,12 @@ while IFS= read -r FACTORY_PROJECT; do
   N=$(echo "$RAW" | jq length)
   [ "${N:-0}" -gt 0 ] && FOUND=0
 done < <(printf '%s\n' "$NAMES")
+if [ "$FOUND" = 1 ] && [ -x "$SF/bin/cleanup.sh" ]; then
+  "$SF/bin/cleanup.sh" --pending >/dev/null 2>"$ERRF"; RC=$?
+  case $RC in
+    0) FOUND=0;;
+    1) ;;
+    *) MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cleanup.sh --pending failed (exit $RC): $MSG";;
+  esac
+fi
 exit "$FOUND"
