@@ -1,0 +1,40 @@
+# Path-based pull request labels, applied by .github/workflows/labeler.yml.
+# The names here must exist as labels; the workflow creates them first.
+scripts:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "bin/**"
+          - "shim/**"
+          - "prechecks/**"
+
+setup:
+  - changed-files:
+      - any-glob-to-any-file: "setup/**"
+
+policy:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "policy/**"
+          - "ofs/**"
+
+bots:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "bots/**"
+          - "automations/**"
+
+tests:
+  - changed-files:
+      - any-glob-to-any-file: "tests/**"
+
+ci:
+  - changed-files:
+      - any-glob-to-any-file:
+          - ".github/**"
+          - "scripts/**"
+
+docs:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "**/*.md"
+          - "docs/**"

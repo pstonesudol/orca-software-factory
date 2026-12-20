@@ -1,0 +1,52 @@
+name: PR - complexity
+
+# Labels the pull request by review cost, the way large repositories triage:
+# `complexity: low` can be read in one sitting, `complexity: critical` needs a
+# second reviewer and a plan.
+#
+# No `branches:` filter: a stacked PR based on another feature branch still gets
+# scored, and that is where a size signal matters most.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: pr-complexity-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  complexity:
+    name: Label by complexity
+    # Fork and Dependabot pull requests get a read-only token, so the script
+    # could score but not label. Those pull requests still get the path labels.
+    # Check the author, not the actor: a maintainer reopening a Dependabot pull
+    # request is the actor, and the token is still read-only.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Scores the diff and rewrites the four complexity labels; the checkout
+    # needs contents read.
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Score the pull request
+        run: node scripts/pr-complexity.mjs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.event.repository.name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
