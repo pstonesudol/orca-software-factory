@@ -14,7 +14,7 @@ Install it at `~/.orca/software-factory/`:
 |---|---|
 | `intake-policy.json` | Source of truth: scope, labels, limits, models, merge rules. Copy `policy/intake-policy.example.json` and fill it in. |
 | `PLAYBOOK.md` | The procedure the Factory Lead follows. Every sweep and event chat reads it. |
-| `bin/` | Scripts: claims, locks, worker launch, PR, merge queue, finish, watchdog, restart recovery. |
+| `bin/` | Scripts: claims, locks, worker launch, PR, merge queue, finish, cleanup, watchdog, restart recovery. |
 | `precheck-intake.sh`, `precheck-health.sh` | Cheap deterministic gates (from `prechecks/`) that decide whether an AI sweep needs to wake at all. |
 | `state/claims/<slug>/<KEY>/state.json` | One directory per ticket. `mkdir` is the atomic claim. |
 | `state/locks/` | Lock directories: `pr-<slug>-<N>` (pass `pr-<N>` to `lock.sh`), global `merge-queue` and `e2e`. |
@@ -207,6 +207,8 @@ See also `docs/role-usage-notes.md` for what each role contributed in the first 
 6. **Review record**: the factory pushes as the owner and cannot approve its own PR, so `bin/review-comment.sh` posts the code reviewer verdict, findings and QA evidence on the PR as a comment ending with "Authored by AI". `bin/merge.sh` refuses to merge a PR without that comment for the latest head (a pure branch update carries it over).
 7. **Finish**: `bin/finish.sh` sets Linear Done, comments the PR link, releases the claim, starts the background scorer for enabled repositories, backs up uncommitted workspace files to `~/.orca/software-factory/backups/`, then removes the worktree and the local and remote `factory/<KEY>` branch. A failed backup or removal is logged as `REMOVAL FAILED` and the ticket gets `needs-human`; the ticket stays Done.
 8. **Health**: `bin/watchdog.sh` releases claims stuck longer than `limits.stageTimeoutMinutes` with `needs-human`. `bin/recover.sh` resumes or resets claims that have no live worker after a restart. Both take `--dry`.
+
+`bin/cleanup.sh` runs in the same sweep. It backs up uncommitted files with `bin/backup-worktree.sh` and then removes merged-done workspaces (claim stage `done` and latest change request merged) and canceled-clean workspaces (Linear ticket Canceled, no active claim, no open change request, no commits beyond the base branch). A workspace with unmerged commits is never removed, a failed backup keeps the workspace, and held or failed workspaces are reported with their reasons. It also removes old `score-*` judge workspaces and `tmp/score-*` evidence folders when their scorer lock is not held and they are older than `FACTORY_CLEANUP_SCORE_MAX_AGE_HOURS` (default 24 hours). The health precheck wakes the sweep when `bin/cleanup.sh --pending` finds cleanup waiting.
 
 Factory worktrees are created from a bot chat, and Orca records such a worktree as a child of that bot, so its sessions list under the bot instead of under their project. Passing `--no-parent` to `orca worktree create` does not stick in that case, so every factory worktree creation is followed by `orca worktree set --worktree path:<path> --no-parent` (`bin/recover.sh` runs it, and the playbook asks the lead to run it after the manual create). Starting a stage worker with `--worktree path:<path>` only reuses the worktree and does not move it back under a bot.
 
