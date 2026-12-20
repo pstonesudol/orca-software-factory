@@ -29,7 +29,7 @@ See [docs/INIT.md](docs/INIT.md) for the step-by-step install and [docs/GUIDE.md
 - CI on your repo with named checks, and ideally branch protection requiring them.
 - The Linear labels created in the team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. The GitHub pull request labels `awaiting-merge-approval` and `merge-approved` are created on first use.
 - Ten Orca bots created with the OpenCode harness (Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation, Installer), each with a model set in the Orca UI to the exact id from the table in [docs/GUIDE.md](docs/GUIDE.md).
-- The Orca automations created (three scheduled sweeps and four event automations), as described in [docs/GUIDE.md](docs/GUIDE.md).
+- The Orca automations created (four scheduled sweeps and four event automations), as described in [docs/GUIDE.md](docs/GUIDE.md).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ticket-journey.dark.svg">
