@@ -38,7 +38,3 @@ docs:
       - any-glob-to-any-file:
           - "**/*.md"
           - "docs/**"
-
-dependencies:
-  - changed-files:
-      - any-glob-to-any-file: ".github/dependabot.yml"

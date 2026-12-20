@@ -44,12 +44,12 @@ jobs:
           gh label create "bots" --color ededed --description "Bot definitions and automations" --force
           gh label create "tests" --color ededed --description "Test suites" --force
           gh label create "ci" --color ededed --description "Workflows and repository automation" --force
-          gh label create "dependencies" --color ededed --description "Dependency manifests and lockfiles" --force
           gh label create "docs" --color 0075ca --description "Documentation" --force
 
       # Reads `.github/labeler.yml` from the base branch through the API, so no
       # checkout (and no pull request code) is needed here.
-      # Additive only: `sync-labels` is deliberately omitted so a Dependabot
-      # pull request that does not touch `.github/dependabot.yml` keeps the
-      # `dependencies` label Dependabot applied.
+      # sync-labels removes stale labels only from this config's own list, so
+      # Dependabot's `dependencies` and `github_actions` labels are left alone.
       - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7
+        with:
+          sync-labels: true

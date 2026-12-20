@@ -60,9 +60,13 @@ check_globs() { # LABEL GLOB...
 echo "--- label definitions"
 config_labels > "$T/config-labels"
 created_labels > "$T/created-labels"
-printf '%s\n' bots ci dependencies docs policy scripts setup tests | sort > "$T/expected-labels"
-ok "labeler config declares exactly the eight factory labels" \
+printf '%s\n' bots ci docs policy scripts setup tests | sort > "$T/expected-labels"
+ok "labeler config declares exactly the seven factory labels" \
   'diff -u "$T/expected-labels" "$T/config-labels"'
+ok "labeler config has no dependencies entry" \
+  '! grep -q "^dependencies:" "$labeler_config"'
+ok "workflow does not create the dependencies label" \
+  '! grep -Fq "gh label create \"dependencies\"" "$labeler_workflow"'
 ok "every labeler config label is created by the workflow" \
   '! comm -23 "$T/config-labels" "$T/created-labels" | grep -q .'
 ok "every label created by the workflow appears in the labeler config" \
@@ -76,7 +80,6 @@ check_globs bots 'bots/**' 'automations/**'
 check_globs tests 'tests/**'
 check_globs ci '.github/**' 'scripts/**'
 check_globs docs '**/*.md' 'docs/**'
-check_globs dependencies '.github/dependabot.yml'
 
 echo "--- labeler security invariants"
 ok "labeler triggers on pull_request_target" \
@@ -87,6 +90,8 @@ ok "labeler never checks out pull request code" \
   '! grep -q "actions/checkout" "$labeler_workflow"'
 ok "labeler never references the pull request head SHA" \
   '! grep -q "head.sha" "$labeler_workflow"'
+ok "labeler removes stale labels with sync-labels: true" \
+  'grep -q "sync-labels: true" "$labeler_workflow"'
 
 echo "--- checks label workflow"
 ci_name="$(sed -n 's/^name:[[:space:]]*//p' "$ci_workflow" | head -n 1)"
