@@ -190,4 +190,47 @@ cnt=$(count_backups "$OT")
 newbk=$(printf '%s\n' "$out" | tail -1)
 ok "KEEP=2 leaves the new backup plus the newest older one" "[ $rc = 0 ] && [ '$cnt' = 2 ] && [ -d '$newbk' ] && [ ! -d '$OT/backups/workspace-20000101T000001Z' ] && [ -d '$OT/backups/workspace-20000101T000002Z' ]"
 
+echo "--- DEV-271: two overlapping backups with KEEP=1 are serialized, not raced"
+mkdir -p "$T/cpstub-hold"
+cat > "$T/cpstub-hold/cp" <<'EOS'
+#!/bin/bash
+if [ -n "${BACKUP_TEST_HOLD:-}" ] && [ ! -f "$BACKUP_TEST_HOLD/released" ]; then
+  touch "$BACKUP_TEST_HOLD/started"
+  until [ -f "$BACKUP_TEST_HOLD/released" ]; do sleep 0.05; done
+fi
+exec /bin/cp "$@"
+EOS
+chmod +x "$T/cpstub-hold/cp"
+CT3="$T/concurrent-target"
+WTC="$T/wtc"; make_repo "$WTC" || exit 2
+printf 'from C\n' > "$WTC/untracked.txt"
+WTD="$T/wtd"; make_repo "$WTD" || exit 2
+printf 'from D\n' > "$WTD/untracked.txt"
+HOLD="$T/concurrent-hold"; mkdir -p "$HOLD"
+PATH="$T/cpstub-hold:$PATH" BACKUP_TEST_HOLD="$HOLD" FACTORY_WORKSPACE_BACKUP_KEEP=1 SF_TARGET="$CT3" "$HELPER" "$WTC" ENG-20 > "$T/outC" 2>&1 &
+pA=$!
+i=0
+until [ -f "$HOLD/started" ] || [ "$i" -ge 100 ]; do sleep 0.05; i=$((i+1)); done
+ok "the first backup reaches its copy step (holds the shared lock)" "[ -f '$HOLD/started' ]"
+cnt=$(count_backups "$CT3")
+ok "the first backup's destination exists while it is still copying" "[ '$cnt' = 1 ]"
+FACTORY_WORKSPACE_BACKUP_KEEP=1 SF_TARGET="$CT3" "$HELPER" "$WTD" ENG-21 > "$T/outD" 2>&1 &
+pB=$!
+sleep 0.5
+ok "the second overlapping backup waits instead of racing ahead" "kill -0 $pB 2>/dev/null"
+cnt=$(count_backups "$CT3")
+ok "the second backup has not created its own destination while waiting" "[ '$cnt' = 1 ]"
+touch "$HOLD/released"
+rcA=0; wait "$pA" || rcA=$?
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertions below
+BKC=$(tail -1 "$T/outC")
+rcB=0; wait "$pB" || rcB=$?
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertions below
+BKD=$(tail -1 "$T/outD")
+ok "both overlapping backups exit 0 once serialized" "[ $rcA = 0 ] && [ $rcB = 0 ]"
+ok "the two overlapping backups get distinct destinations" '[ "$BKC" != "$BKD" ]'
+cnt=$(count_backups "$CT3")
+ok "KEEP=1 leaves exactly one backup once both have finished" "[ '$cnt' = 1 ]"
+ok "the surviving backup is the second one, with its own uncorrupted content" '[ -d "$BKD" ] && [ ! -d "$BKC" ] && grep -qx "from D" "$BKD/untracked.txt"'
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

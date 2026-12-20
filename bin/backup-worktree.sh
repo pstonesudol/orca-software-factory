@@ -5,6 +5,8 @@
 # backups (default 10). Backup root: SF_TARGET (default $HOME/.orca/software-factory). No-op with
 # exit 0 when the worktree is missing or clean. Exits 1 (after a warning on stderr) if a file git
 # lists cannot be found or copied, so a caller can keep the worktree instead of losing data.
+# Destination creation, copying and retention pruning run under the shared "workspace-backup"
+# lock (bin/lock.sh), so two overlapping calls never prune each other's in-flight backup.
 set -u
 . "$(dirname "$0")/lib.sh"
 WORKTREE="${1:-}"
@@ -52,6 +54,26 @@ while IFS= read -r -d '' entry; do
 done < "$STATUS_FILE"
 
 [ "${#FILES[@]}" -gt 0 ] || nothing
+
+# A shared lock serializes destination creation, copying and retention pruning across
+# concurrent invocations (e.g. two worktrees finishing at the same time). Without it, two
+# overlapping backups each exclude only their own destination from retention, so one can
+# prune the other's still-copying destination and, with a tight KEEP, neither survives.
+LOCK_BIN="$(dirname "$0")/lock.sh"
+LOCK_NAME=workspace-backup
+LOCK_OWNER="backup-worktree.$$"
+LOCK_MAX_AGE_MIN="${FACTORY_WORKSPACE_BACKUP_LOCK_MAX_AGE_MIN:-10}"
+LOCK_WAIT_SEC="${FACTORY_WORKSPACE_BACKUP_LOCK_WAIT_SEC:-120}"
+lock_release() { "$LOCK_BIN" release "$LOCK_NAME" "$LOCK_OWNER" >/dev/null 2>&1; }
+lock_end=$(( $(now_epoch) + LOCK_WAIT_SEC ))
+until "$LOCK_BIN" acquire "$LOCK_NAME" "$LOCK_OWNER" "$LOCK_MAX_AGE_MIN"; do
+  if [ "$(now_epoch)" -ge "$lock_end" ]; then
+    echo "backup-worktree: timed out waiting for the $LOCK_NAME lock" >&2
+    exit 1
+  fi
+  sleep 0.2
+done
+trap 'lock_release; rm -f "$STATUS_FILE"' EXIT
 
 mkdir -p "$BACKUP_ROOT" || { echo "backup-worktree: could not create $BACKUP_ROOT" >&2; exit 1; }
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
