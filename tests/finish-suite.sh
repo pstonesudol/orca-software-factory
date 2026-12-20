@@ -15,6 +15,7 @@ cat > "$T/stub/gh" <<'EOS'
 echo "gh $*" >> "$STUB_LOG"
 case "$*" in
   *"--json state "*) echo '{"state":"merged"}'; exit 0;;
+  *"--json headRefOid "*) echo '{"headSha":"'"${STUB_PR_HEAD:-abc123}"'"}'; exit 0;;
   *"--json labels "*) echo '{"labels":[]}'; exit 0;;
   *"--json number,title,"*) echo '{"headBranch":"factory/ENG-1","headSha":"abc123","title":"Test","body":"Body","state":"merged","baseBranch":"main","mergedAt":"2026-01-01T00:00:00Z","files":[]}'; exit 0;;
   *"--json statusCheckRollup"*) echo '[{"name":"build","state":"pass"},{"name":"test","state":"pass"}]'; exit 0;;
@@ -30,7 +31,23 @@ cat > "$T/stub/orca" <<'EOS'
 echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
   "linear status") echo "Set ENG-1 to Done";;
-  "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Test","state":{"name":"Done"},"labels":[],"description":"Test ticket"},"comments":[]}}';;
+  "linear issue")
+    case "$*" in
+      *"--comments"*)
+        if [ -s "${STUB_COMMENTS:-/dev/null}" ]; then
+          jq -Rs '{result:{issue:{identifier:"ENG-1"},comments:(split("\n")|map(select(length>0))|map({body:.})),meta:{partial:false,includeErrors:[],sections:{comments:{hasMore:false,capReached:false}}}}}' "$STUB_COMMENTS"
+        else
+          echo '{"result":{"issue":{"identifier":"ENG-1","title":"Test","state":{"name":"Done"},"labels":[],"description":"Test ticket"},"comments":[],"meta":{"partial":false,"includeErrors":[],"sections":{"comments":{"hasMore":false,"capReached":false}}}}}'
+        fi;;
+      *) echo '{"result":{"issue":{"identifier":"ENG-1","title":"Test","state":{"name":"Done"},"labels":[],"description":"Test ticket"},"comments":[]}}';;
+    esac;;
+  "linear comment")
+    [ "${STUB_COMMENT_FAIL:-0}" = 1 ] && exit 1
+    _body=""; shift 2
+    while [ $# -gt 0 ]; do case "$1" in --body) _body=$2; shift;; esac; shift; done
+    [ -z "$_body" ] || printf '%s\n' "$_body" >> "$STUB_COMMENTS";;
+  "linear label")
+    [ "${STUB_LABEL_FAIL:-0}" = 1 ] && exit 1;;
   "worktree create")
     shift 2; _repo=""; _name=""
     while [ $# -gt 0 ]; do case "$1" in --repo) _repo=${2#name:};; --name) _name=$2;; esac; shift; done
@@ -54,7 +71,8 @@ esac
 exit 0
 EOS
 chmod +x "$T/stub/"*
-export STUB_LOG="$T/calls" SCORE_STUB_LOG="$T/score-calls" SCORE_STUB_STARTED="$T/score-started"
+export STUB_LOG="$T/calls" SCORE_STUB_LOG="$T/score-calls" SCORE_STUB_STARTED="$T/score-started" STUB_COMMENTS="$T/linear-comments"
+: > "$STUB_COMMENTS"
 
 git init -q -b main "$T/co"
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=w CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
@@ -229,7 +247,8 @@ git -C "$T/co" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
 git init -q --bare "$T/origin.git"; git -C "$T/co" remote add origin "$T/origin.git"
 WS="$HOME/orca/workspaces/test-app/eng-1-cleanup"
 mk_ws() { rm -rf "$WS"; mkdir -p "$WS"; git init -q -b main "$WS"; echo code > "$WS/a.txt"
-  git -C "$T/co" branch -f factory/ENG-1 >/dev/null 2>&1; git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null; }
+  git -C "$T/co" branch -f factory/ENG-1 >/dev/null 2>&1; git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null
+  STUB_PR_HEAD=$(git -C "$T/co" rev-parse factory/ENG-1); export STUB_PR_HEAD; }
 mk_ws
 run_finish; rc=$?
 ok "finish removes the worktree with --force" "[ $rc = 0 ] && [ ! -d '$WS' ] && grep -q '^orca worktree rm --worktree path:$WS --force' '$STUB_LOG'"
@@ -241,6 +260,46 @@ mk_ws
 run_finish STUB_RM_FAIL=1; rc=$?
 ok "failed workspace removal logs REMOVAL FAILED, flags needs-human, exits 0 with the ticket Done" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && grep -q 'REMOVAL FAILED: workspace removal failed' '$SF/logs/factory.jsonl' && labelled && grep -q 'Authored by AI' '$STUB_LOG'"
 rm -rf "$WS"; git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1
+
+echo "--- finish deletes a branch whose tip is an ancestor of the merged PR head"
+git -C "$T/co" branch -f factory/ENG-1 main
+git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null
+git -C "$T/co" -c user.name=t -c user.email=t@t commit -q --allow-empty -m "merged head after branch tip"
+STUB_PR_HEAD=$(git -C "$T/co" rev-parse main); export STUB_PR_HEAD
+run_finish; rc=$?
+ok "finish deletes an ancestor local and remote branch without flagging needs-human" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && ! git -C '$T/co' show-ref --verify --quiet refs/heads/factory/ENG-1 && ! git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1 && ! labelled && ! grep -q 'REMOVAL FAILED' '$SF/logs/factory.jsonl'"
+
+echo "--- finish keeps a branch with commits not in the merged PR"
+WS_U="$HOME/orca/workspaces/test-app/eng-1-unpushed"
+rm -rf "$WS_U"; mkdir -p "$WS_U"; git init -q -b main "$WS_U"; echo code > "$WS_U/a.txt"
+git -C "$T/co" branch -f factory/ENG-1 main
+git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null
+MERGED_HEAD=$(git -C "$T/co" rev-parse factory/ENG-1)
+git -C "$T/co" -c user.name=t -c user.email=t@t checkout -q factory/ENG-1
+git -C "$T/co" -c user.name=t -c user.email=t@t commit -q --allow-empty -m "unpushed commit after merge"
+UNPUSHED_HEAD=$(git -C "$T/co" rev-parse factory/ENG-1)
+git -C "$T/co" checkout -q main
+export STUB_PR_HEAD="$MERGED_HEAD"
+: > "$STUB_COMMENTS"
+run_finish; rc=$?
+ok "finish with an unpushed commit keeps the worktree and local branch" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ -d '$WS_U' ] && [ \"\$(git -C '$T/co' rev-parse factory/ENG-1)\" = '$UNPUSHED_HEAD' ]"
+ok "finish with an unpushed commit keeps the remote branch" "git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1 && [ \"\$(git -C '$T/origin.git' rev-parse refs/heads/factory/ENG-1)\" = '$MERGED_HEAD' ]"
+ok "finish with an unpushed commit logs REMOVAL FAILED and flags needs-human" "grep -q 'REMOVAL FAILED: factory/ENG-1 has commits not in the merged PR' '$SF/logs/factory.jsonl' && labelled && grep -q '^orca linear comment add ENG-1' '$STUB_LOG'"
+ok "finish with an unpushed commit does not force-remove the worktree" "! grep -q '^orca worktree rm ' '$STUB_LOG'"
+rm -rf "$WS_U"; git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1
+
+echo "--- finish_fail comment is idempotent and warns when Linear writes fail"
+WS_F="$HOME/orca/workspaces/test-app/eng-1-fail"
+rm -rf "$WS_F"; mkdir -p "$WS_F"; git init -q -b main "$WS_F"
+: > "$STUB_COMMENTS"
+run_finish STUB_RM_FAIL=1; rc1=$?
+run_finish STUB_RM_FAIL=1; rc2=$?
+ok "repeated finish failures add only one needs-human comment" "[ $rc1 = 0 ] && [ $rc2 = 0 ] && [ \"\$(grep -c '^Factory finish:' '$STUB_COMMENTS')\" = 1 ] && grep -q 'cleanup needs a human' '$STUB_COMMENTS'"
+ok "a repeated failure still logs REMOVAL FAILED and does not add a second comment" "grep -q 'REMOVAL FAILED: workspace removal failed' '$SF/logs/factory.jsonl' && [ \"\$(grep -c '^Factory finish:' '$STUB_COMMENTS')\" = 1 ]"
+: > "$STUB_COMMENTS"; : > "$SF/logs/factory.jsonl"
+env GH_TRY_FAST=1 STUB_RM_FAIL=1 STUB_LABEL_FAIL=1 STUB_COMMENT_FAIL=1 "$SF/bin/finish.sh" ENG-1 5 > "$T/out" 2>&1; rc=$?
+ok "finish_fail logs a warning when the needs-human label and comment still fail" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && grep -q 'WARNING: could not add needs-human label' '$SF/logs/factory.jsonl' && grep -q 'WARNING: could not add needs-human comment' '$SF/logs/factory.jsonl'"
+rm -rf "$WS_F"
 
 echo "--- no merge rule or approval step reads a score"
 for f in bin/merge.sh bin/approval.sh bin/approvals.sh; do
