@@ -85,6 +85,19 @@ else wrn "setup/validate-policy.sh not found next to doctor.sh; skipping the pol
 if jq -e . "$P" >/dev/null 2>&1; then
   ENABLED=$(jq -r .enabled "$P"); [ "$ENABLED" = "true" ] && wrn "the factory is ENABLED (master switch on)" || ok "the master switch is off (enabled false)"
   [ "$(jq -r .merge.allowBotMerge "$P")" = "false" ] && ok "bots cannot merge (allowBotMerge false)" || wrn "bots MAY merge (allowBotMerge true); make sure that is intended"
+  if [ -x "$SF/bin/claimctl.sh" ]; then
+    MAXIMPL=$(jq -r '.limits.maxConcurrentImplementations // 5' "$P")
+    MAXHELD=$(jq -r '.limits.maxHeldClaims // 10' "$P")
+    SLOT_SUMMARY=$(FACTORY_READONLY=1 FACTORY_PROJECT='' FACTORY_POLICY="$P" "$SF/bin/claimctl.sh" active --summary 2>/dev/null)
+    if [ -n "$SLOT_SUMMARY" ]; then
+      SLOT_COUNTS=$(printf '%s\n' "$SLOT_SUMMARY" | awk -F'[ ,]+' '{a+=$1; h+=$3} END {print a+0, h+0}')
+      SLOT_ACTIVE=${SLOT_COUNTS% *}; SLOT_HELD=${SLOT_COUNTS#* }
+      echo "      implementation slots: $SLOT_ACTIVE active, $SLOT_HELD held (limit $MAXIMPL, held cap $MAXHELD)"
+      if [ "$SLOT_HELD" -ge "$MAXHELD" ]; then
+        wrn "held claims reached limits.maxHeldClaims: $SLOT_HELD held (cap $MAXHELD)"
+      fi
+    fi
+  fi
 fi
 if jq -e '.repositories | length > 1' "$P" >/dev/null 2>&1; then
   N=$(jq -r '.repositories | length' "$P")

@@ -37,7 +37,7 @@ blueprint:
       displayName: Claim
       description: Pick one eligible ticket, claim it atomically, open the worktree.
       worker: factory-lead
-      inputs: A Linear ticket in Todo with agent-ready, assigned to the owner, and under the concurrency limit.
+      inputs: A Linear ticket in Todo with agent-ready, assigned to the owner, and under the concurrency limit. Held claims do not use a slot and count against limits.maxHeldClaims.
       outputs: A claim directory, the ticket In Progress, and a worktree on branch factory/<KEY>.
       prompt:
         file: stages/claim.md
@@ -338,6 +338,7 @@ x-governance:
       - touch intake-policy.json, logs/ or the owner's ~/.orca/bots folders
   limits:
     maxConcurrentImplementations: 5
+    maxHeldClaims: 10
     maxRemediationAttempts: 3
     stageTimeoutMinutes: 45
     lockMaxAgeMinutes: 90
