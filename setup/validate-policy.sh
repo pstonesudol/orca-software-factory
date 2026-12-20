@@ -90,6 +90,7 @@ chk WARN "safe default: merge.mode is onApproval" '.merge.mode=="onApproval"'
 chk WARN "no repository overrides approval with auto" '.repositories|all(.[]; .mergeMode!="auto")'
 chk WARN "if bots may merge, merge.approvedByUser holds a date, not a placeholder" '(.merge.allowBotMerge|not) or (.merge.approvedByUser|('"$PH"'|not))'
 chk FAIL "limits are whole numbers of at least 1" '[.limits.maxConcurrentImplementations,.limits.maxRemediationAttempts,.limits.stageTimeoutMinutes]|all(.[]; type=="number" and .>=1 and .==floor)'
+chk FAIL "limits.maxHeldClaims, when present, is a whole number of at least 1" '(.limits|has("maxHeldClaims")|not) or (.limits.maxHeldClaims|(type=="number" and .>=1 and .==floor))'
 chk WARN "start small: limits.maxConcurrentImplementations is 2 or less while you test" '.limits.maxConcurrentImplementations<=2'
 # models: every role needs a list of real model ids once the factory is enabled
 for role in factory-lead architect spec-validator developer qa-validator code-reviewer pr-maintenance triage escalation; do

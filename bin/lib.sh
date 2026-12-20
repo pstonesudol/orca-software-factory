@@ -1,14 +1,15 @@
 #!/bin/bash
 # shellcheck disable=SC2034
 # Shared helpers for the Software Factory scripts. Source this file.
-SF="$HOME/.orca/software-factory"
+SF="${FACTORY_SF:-$HOME/.orca/software-factory}"
 POL="${FACTORY_POLICY:-$SF/intake-policy.json}"
 # gh and orca run through shims that rewrite em dashes and en dashes in posted text (comments, PRs, tickets, bot messages).
 case ":$PATH:" in *":$SF/shim:"*) ;; *) export PATH="$SF/shim:$PATH";; esac
 CLAIM_ROOT="$SF/state/claims"
 LOCKS="$SF/state/locks"
 TMP="$SF/tmp"
-mkdir -p "$LOCKS" "$TMP" "$SF/logs"
+# FACTORY_READONLY=1 skips folder creation so read-only checks (setup/doctor.sh) can source this file.
+[ "${FACTORY_READONLY:-0}" = 1 ] || mkdir -p "$LOCKS" "$TMP" "$SF/logs"
 log() { # log ISSUE STAGE RESULT [EXTRA_JSON_OBJECT]
   jq -nc --arg t "$(date -u +%FT%TZ)" --arg i "$1" --arg s "$2" --arg r "$3" --arg p "${FACTORY_PROJECT:-}" --arg x "${4:-}" \
     '{time:$t,project:$p,issue:(if $i=="" then null else $i end),stage:$s,result:$r} + (if $x=="" then {} else ($x|fromjson? // {}) end)' >> "$SF/logs/factory.jsonl"
@@ -36,6 +37,31 @@ lock_dir() {
 }
 
 . "$(dirname "${BASH_SOURCE[0]}")/projects.sh" || exit 2
+# claimctl.sh active --summary with no project selector sums each repository's summary
+# into one global line: implementation slots and limits.maxHeldClaims are shared.
+# With FACTORY_PROJECT set the single-project line is unchanged.
+claim_summary_sweep() {
+  local names project rc=0 out counts active held total_active=0 total_held=0 seen=0
+  names=$(policy_projects) || exit 2
+  [ -n "$names" ] || exit 0
+  if [ "$names" = "${names%%$'\n'*}" ]; then
+    FACTORY_PROJECT="$names"
+    return 0
+  fi
+  while IFS= read -r project; do
+    out=$(FACTORY_PROJECT="$project" bash "$0" "$@" </dev/null) || rc=$?
+    counts=$(printf '%s\n' "$out" | awk -F'[ ,]+' '/^[0-9]+ active, [0-9]+ held$/{print $1, $3; exit}')
+    [ -n "$counts" ] || continue
+    seen=1
+    read -r active held <<< "$counts"
+    total_active=$((total_active + active))
+    total_held=$((total_held + held))
+  done < <(printf '%s\n' "$names")
+  if [ "$seen" = 1 ] || [ "$rc" = 0 ]; then
+    printf '%s active, %s held\n' "$total_active" "$total_held"
+  fi
+  exit "$rc"
+}
 case "${0##*/}" in
   lock.sh) [[ "${2:-}" =~ ^pr-[0-9]+$ ]] || return 0;; # Global locks need no project.
   approvals.sh|recover.sh|watchdog.sh|idea-list.sh) sweep_projects "$@";;
@@ -45,7 +71,14 @@ case "${0##*/}" in
     done
     [ "${FACTORY_DEFER_PROJECT:-0}" = 1 ] || sweep_projects "$@"
     ;;
-  claimctl.sh) [ "${1:-}" != active ] || sweep_projects "$@";;
+  claimctl.sh)
+    if [ "${1:-}" = active ] && [ -z "${FACTORY_PROJECT:-}" ]; then
+      _sf_summary=0
+      for _sf_arg in "$@"; do [ "$_sf_arg" = --summary ] && _sf_summary=1; done
+      [ "$_sf_summary" = 0 ] || claim_summary_sweep "$@"
+    fi
+    case "${1:-}" in active|held) sweep_projects "$@";; esac
+    ;;
 esac
 
 sf_load_project() {
@@ -115,7 +148,7 @@ claim_dir() {
 # State an issue returns to when a claim is reset or released (first eligible state, Todo).
 # shellcheck disable=SC2034 # read by other scripts that source lib.sh
 RESET_STATE="$(jq -r '.linear.eligibleStates[0] // "Todo"' "$POL")"
-[ "${FACTORY_DEFER_PROJECT:-0}" = 1 ] || mkdir -p "$CLAIMS" || exit 2
+[ "${FACTORY_DEFER_PROJECT:-0}" = 1 ] || [ "${FACTORY_READONLY:-0}" = 1 ] || mkdir -p "$CLAIMS" || exit 2
 # Retry a command a few times, for transient GitHub or Linear network errors. Exit code 3 is never retried: it is
 # cr_checks's own code (bin/forge-gitlab.sh's FG_CHECKS_FATAL) for a GitLab pipeline that has definitively ended with
 # no jobs at all (most commonly, the account is not verified), a permanent result no amount of retrying will change;
