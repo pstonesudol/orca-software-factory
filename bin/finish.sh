@@ -151,5 +151,5 @@ if [ "$KEEP" = 0 ] && [ "$BRANCH_UNSAFE" = 0 ]; then
   fi
   [ -z "$FAILED" ] && REMOVED="$REMOVED; branch removed"
 fi
-log "$K" finish "PR $PR merged; Linear Done; claim released; $REMOVED"
+log "$K" finish "PR $PR merged; Linear Done; claim released; $REMOVED" "$(jq -nc --arg p "$PR" '{event:"merged",pr:($p|tonumber? // $p)}')"
 echo "$K done"

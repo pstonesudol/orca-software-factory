@@ -33,7 +33,8 @@ case "$1 $2" in
       touch "$WORKER_ASYNC/worker-started"
       ( while [ ! -f "$WORKER_ASYNC/release-worker" ]; do sleep 0.05; done; touch "$WORKER_ASYNC/worker-done" ) >/dev/null 2>&1 &
     fi
-    echo '{"ok":true,"result":{"dispatchId":"disp-run-1"}}';;
+    if [ -n "${WORKER_COST:-}" ]; then echo "{\"ok\":true,\"result\":{\"dispatchId\":\"disp-run-1\",\"usage\":{\"cost\":$WORKER_COST}}}"
+    else echo '{"ok":true,"result":{"dispatchId":"disp-run-1"}}'; fi;;
 esac
 exit 0
 EOF
@@ -69,6 +70,7 @@ ok "the second concurrent run.sh exits 5 without starting a worker" "[ $rc2 = 5 
 ok "two concurrent run.sh calls make exactly one worker-start" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ]"
 ok "the stage worker start records one dispatch on the claim" "jq -e '.dispatchId==\"disp-run-1\"' '$F' >/dev/null"
 ok "the concurrent attempts log one worker start" "[ \$(grep -c 'worker started' '$SFT/logs/factory.jsonl') = 1 ]"
+ok "the worker start line has event, ticket, stage and model and no cost key" "jq -se 'map(select(.event==\"worker_start\")) | length==1 and (.[0] | .issue==\"ENG-1\" and .stage==\"dev\" and .model==\"stub/model\" and .dispatch==\"disp-run-1\" and (has(\"cost\")|not))' '$SFT/logs/factory.jsonl' >/dev/null"
 ok "the per-ticket claim lock is released after the worker start" "[ ! -d '$LOCK' ]"
 
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
@@ -97,5 +99,12 @@ ok "worker-start returns at once: the worker is still running after run.sh retur
 touch "$T/async/release-worker"
 i=0; while [ ! -f "$T/async/worker-done" ] && [ "$i" -lt 40 ]; do sleep 0.05; i=$((i+1)); done
 ok "worker-start returns at once: the worker finishes on its own afterwards" "[ -f '$T/async/worker-done' ]"
+
+# A provider-reported cost lands in the worker_start line.
+"$SFT/bin/claimctl.sh" claim ENG-3 || exit 1
+mkdir -p "$HOME/orca/workspaces/test-app/eng-3-wt"
+: > "$SFT/logs/factory.jsonl"
+WORKER_COST=0.42 "$SFT/bin/run.sh" ENG-3 dev stub/model > "$T/run5.out" 2>&1
+ok "a reported cost is recorded on the worker_start line" "jq -se 'map(select(.event==\"worker_start\")) | length==1 and .[0].cost==0.42 and .[0].issue==\"ENG-3\"' '$SFT/logs/factory.jsonl' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
