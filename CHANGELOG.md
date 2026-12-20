@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `bin/worker-report.sh` prints workers per merged pull request from `logs/factory.jsonl`. Each worker start now logs one line with `event`, ticket, stage, model and dispatch, plus `cost` only when the provider reports one, and the merged line carries `event` and `pr`.
 - Open source essentials: CI and MIT badges, a contributing guide, a code of conduct, a security policy with a contact, a changelog and issue templates.
 - A "Further improvements" list in the README covering the security policy, issue templates and changelog.
 - `bin/clear-approval.sh` now voids the recorded code review as well as clearing a stale owner approval when a maintenance push changes the pull request's own code, at any claim stage and before the pull request goes back to code review.

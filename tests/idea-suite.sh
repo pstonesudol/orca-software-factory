@@ -114,9 +114,10 @@ echo 'Design' > "$T/design"
 jq -e '.stage=="idea-criteria"' "$SF/state/claims/app/ENG-1/state.json" >/dev/null
 jq -e '.dispatchId=="disp-criteria"' "$SF/state/claims/app/ENG-1/state.json" >/dev/null
 grep -q '^orchestration worker-start ' "$T/calls"
+jq -se 'map(select(.event=="worker_start" and .issue=="ENG-1" and .stage=="idea-criteria")) | length==1 and (.[0] | .model != "" and .dispatch=="disp-criteria" and (has("cost")|not))' "$SF/logs/factory.jsonl" >/dev/null
 grep -q "factory's tools" "$SF/tmp/ENG-1-idea-criteria.md"
 grep -q 'Gaps and open questions' "$SF/tmp/ENG-1-idea-criteria.md"
-echo "PASS  the idea lane criteria step still runs with spec switched off"
+echo "PASS  the idea lane criteria step still runs with spec switched off and logs a structured worker_start line"
 echo "--- idea-run exits 5 when the per-ticket claim lock is busy"
 : > "$T/calls"
 "$B/claimctl.sh" lock ENG-1

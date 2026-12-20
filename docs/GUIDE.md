@@ -6,6 +6,10 @@ A small, file-based control plane that turns Linear tickets into merged pull req
 
 It ran end to end for the first time on 2026-12-01: one test ticket and then real tickets, all merged by the factory. `docs/role-usage-notes.md` covers the whole first day (six small tickets); the other figures in this guide come from different windows of the same early use.
 
+## Worker runs and cost
+
+Each worker start writes one `logs/factory.jsonl` line with `event:"worker_start"`, `issue`, `stage`, `model` and `dispatch`, plus a numeric `cost` only when the provider reports one (never estimated). The merged line from `bin/finish.sh` carries `event:"merged"` and `pr`. `bin/worker-report.sh [--days N] [--json]` reads the log without writing anything and prints workers per merged pull request, per ticket and per stage, and the summed cost over lines that report one (or "cost: not reported").
+
 ## Layout
 
 Install it at `~/.orca/software-factory/`:
