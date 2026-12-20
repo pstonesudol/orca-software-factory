@@ -32,33 +32,55 @@ lock_dir() {
 case "${0##*/}" in
   lock.sh) [[ "${2:-}" =~ ^pr-[0-9]+$ ]] || return 0;; # Global locks need no project.
   approvals.sh|recover.sh|watchdog.sh|idea-list.sh) sweep_projects "$@";;
+  cleanup.sh)
+    for _sf_arg in "$@"; do
+      if [ "$_sf_arg" = "--pending" ]; then FACTORY_DEFER_PROJECT=1; break; fi
+    done
+    [ "${FACTORY_DEFER_PROJECT:-0}" = 1 ] || sweep_projects "$@"
+    ;;
   claimctl.sh) [ "${1:-}" != active ] || sweep_projects "$@";;
 esac
-if [ -z "${FACTORY_PROJECT:-}" ]; then
-  FACTORY_PROJECT=$(jq -r '.repositories | select(length==1) | keys[0]' "$POL")
-fi
-export FACTORY_PROJECT
-if ! REPOSITORY_KEY=$(repository_key) || ! jq -e --arg p "$REPOSITORY_KEY" \
-  '.repositories[$p]|type=="object"' "$POL" >/dev/null; then
-  echo "Set FACTORY_PROJECT to an eligible Linear project name in the policy" >&2
-  exit 2
-fi
-# Test hooks (never set in production): FACTORY_REPO_GH, FACTORY_CHECKS_RE, FACTORY_ALLOW_NO_CHECKS, DRY_MERGE, FACTORY_POLICY.
-# Forge layer (bin/forge.sh): "forge" is optional per repository and defaults to "github", so existing policies are unchanged.
-FORGE="${FACTORY_FORGE:-$(repo_value '.forge // "github"')}"
-. "$(dirname "${BASH_SOURCE[0]}")/forge.sh" || exit 2
-# REPO_GH is the forge-neutral repository identifier every cr_* call takes: an "owner/repo" slug for github, or the full
-# "https://<host>/<group[/sub]/project>" URL for gitlab (host strictly validated, since it is used in commands and URLs).
-if [ "$FORGE" = gitlab ]; then
-  GITLAB_HOST=$(repo_value '.host // "gitlab.com"')
-  GITLAB_PROJECT=$(repo_value '.project // empty')
-  [[ "$GITLAB_HOST" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || { echo "Invalid GitLab host: $GITLAB_HOST" >&2; exit 2; }
-  [[ "$GITLAB_PROJECT" =~ ^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$ ]] || { echo "Invalid GitLab project path: $GITLAB_PROJECT" >&2; exit 2; }
-  REPO_GH="${FACTORY_REPO_GH:-https://$GITLAB_HOST/$GITLAB_PROJECT}"
-else
-  REPO_GH="${FACTORY_REPO_GH:-$(repo_value '.github')}"
-fi
-REPO_NAME=${REPO_GH##*/}
+
+sf_load_project() {
+  if [ -z "${FACTORY_PROJECT:-}" ]; then
+    FACTORY_PROJECT=$(jq -r '.repositories | select(length==1) | keys[0]' "$POL")
+  fi
+  export FACTORY_PROJECT
+  if ! REPOSITORY_KEY=$(repository_key) || ! jq -e --arg p "$REPOSITORY_KEY" \
+    '.repositories[$p]|type=="object"' "$POL" >/dev/null; then
+    echo "Set FACTORY_PROJECT to an eligible Linear project name in the policy" >&2
+    return 2
+  fi
+  # Test hooks (never set in production): FACTORY_REPO_GH, FACTORY_CHECKS_RE, FACTORY_ALLOW_NO_CHECKS, DRY_MERGE, FACTORY_POLICY.
+  # Forge layer (bin/forge.sh): "forge" is optional per repository and defaults to "github", so existing policies are unchanged.
+  FORGE="${FACTORY_FORGE:-$(repo_value '.forge // "github"')}"
+  . "$(dirname "${BASH_SOURCE[0]}")/forge.sh" || return 2
+  # REPO_GH is the forge-neutral repository identifier every cr_* call takes: an "owner/repo" slug for github, or the full
+  # "https://<host>/<group[/sub]/project>" URL for gitlab (host strictly validated, since it is used in commands and URLs).
+  if [ "$FORGE" = gitlab ]; then
+    GITLAB_HOST=$(repo_value '.host // "gitlab.com"')
+    GITLAB_PROJECT=$(repo_value '.project // empty')
+    [[ "$GITLAB_HOST" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || { echo "Invalid GitLab host: $GITLAB_HOST" >&2; return 2; }
+    [[ "$GITLAB_PROJECT" =~ ^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$ ]] || { echo "Invalid GitLab project path: $GITLAB_PROJECT" >&2; return 2; }
+    REPO_GH="${FACTORY_REPO_GH:-https://$GITLAB_HOST/$GITLAB_PROJECT}"
+  else
+    REPO_GH="${FACTORY_REPO_GH:-$(repo_value '.github')}"
+  fi
+  REPO_NAME=${REPO_GH##*/}
+  # shellcheck disable=SC2034 # read by other scripts that source lib.sh
+  CHECKS_RE="${FACTORY_CHECKS_RE:-$(repo_value '.checksRe // empty')}"
+  # shellcheck disable=SC2034 # read by other scripts that source lib.sh
+  REQUIRED_COUNT=$(repo_value '.requiredCheckCount // $policy.merge.requiredCheckCount // 2')
+  # shellcheck disable=SC2034 # read by other scripts that source lib.sh
+  BASE_BRANCH=$(repo_value '.baseBranch')
+  CHECKOUT=$(repo_value '.path')
+  CHECKOUT="${CHECKOUT/#\~/$HOME}"
+  # shellcheck disable=SC2034 # read by other scripts that source lib.sh
+  TEAM=$(repo_value '.team // $policy.linear.teams[0]')
+  PROJECT_SLUG=$(repo_value '.slug // (if (.forge//"github")=="gitlab" then (.project|split("/")[-1]|ascii_downcase) else (.github|split("/")[-1]|ascii_downcase) end)')
+  [[ "$PROJECT_SLUG" =~ ^[a-z0-9_][a-z0-9_.-]*$ ]] || { echo "Invalid project slug" >&2; return 2; }
+  CLAIMS="$CLAIM_ROOT/$PROJECT_SLUG"
+}
 # The web URL for a change request: free for GitHub (always github.com, so no call is needed), fetched from the forge
 # for GitLab (self-hosted hosts cannot be hardcoded). Never build a github.com or /pull/ URL by hand elsewhere.
 change_request_url() { # NUMBER
@@ -67,19 +89,9 @@ change_request_url() { # NUMBER
     *) cr_view "$REPO_GH" "$1" url | jq -r .url;;
   esac
 }
-# shellcheck disable=SC2034 # read by other scripts that source lib.sh
-CHECKS_RE="${FACTORY_CHECKS_RE:-$(repo_value '.checksRe // empty')}"
-# shellcheck disable=SC2034 # read by other scripts that source lib.sh
-REQUIRED_COUNT=$(repo_value '.requiredCheckCount // $policy.merge.requiredCheckCount // 2')
-# shellcheck disable=SC2034 # read by other scripts that source lib.sh
-BASE_BRANCH=$(repo_value '.baseBranch')
-CHECKOUT=$(repo_value '.path')
-CHECKOUT="${CHECKOUT/#\~/$HOME}"
-# shellcheck disable=SC2034 # read by other scripts that source lib.sh
-TEAM=$(repo_value '.team // $policy.linear.teams[0]')
-PROJECT_SLUG=$(repo_value '.slug // (if (.forge//"github")=="gitlab" then (.project|split("/")[-1]|ascii_downcase) else (.github|split("/")[-1]|ascii_downcase) end)')
-[[ "$PROJECT_SLUG" =~ ^[a-z0-9_][a-z0-9_.-]*$ ]] || { echo "Invalid project slug" >&2; exit 2; }
-CLAIMS="$CLAIM_ROOT/$PROJECT_SLUG"
+if [ "${FACTORY_DEFER_PROJECT:-0}" != 1 ]; then
+  sf_load_project || exit 2
+fi
 
 # A pre-upgrade claim belongs to its recorded repo, or to the original
 # project if it predates the repo field. Never copy or count it twice.
@@ -96,7 +108,7 @@ claim_dir() {
 # State an issue returns to when a claim is reset or released (first eligible state, Todo).
 # shellcheck disable=SC2034 # read by other scripts that source lib.sh
 RESET_STATE="$(jq -r '.linear.eligibleStates[0] // "Todo"' "$POL")"
-mkdir -p "$CLAIMS" || exit 2
+[ "${FACTORY_DEFER_PROJECT:-0}" = 1 ] || mkdir -p "$CLAIMS" || exit 2
 # Retry a command a few times, for transient GitHub or Linear network errors. Exit code 3 is never retried: it is
 # cr_checks's own code (bin/forge-gitlab.sh's FG_CHECKS_FATAL) for a GitLab pipeline that has definitively ended with
 # no jobs at all (most commonly, the account is not verified), a permanent result no amount of retrying will change;
