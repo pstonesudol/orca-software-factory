@@ -7,6 +7,27 @@
 
 Turn a Linear ticket into a reviewed GitHub pull request on your Mac. [Orca](https://github.com/stablyai/orca) bots coordinate OpenCode workers in a separate git worktree for each ticket. You decide when to release the work and when to merge it.
 
+## Who this is for
+
+This is for a solo developer or small team on macOS that runs Linear for tickets and GitHub or GitLab for code, uses Orca with OpenCode, and wants each released Linear ticket to become a reviewed pull request without hand-running the steps. It is tested only on macOS and only against GitHub and GitLab. It needs Orca and OpenCode, so it does nothing without them.
+
+## What you need
+
+See [docs/INIT.md](docs/INIT.md) for the step-by-step install and [docs/GUIDE.md](docs/GUIDE.md) for the labels, bots and automations.
+
+- macOS, the only platform tested.
+- Orca installed and signed in, with the `orca` command on your PATH (`orca --version`).
+- `gh` logged in as an account that can push and open pull requests on your repo (`gh auth login`, then `gh auth status`).
+- `jq` and `git` (`brew install jq`).
+- OpenCode working with at least two models you are happy to pay for (`opencode models`).
+- A Linear API key connected to Orca: save the key to a temporary file, run `orca linear connect < keyfile`, then delete the file. Orca stores the key; the factory scripts never read it.
+- Linear connected to Orca, with a team and project, and workflow states named Todo, In Progress and Done in your team.
+- A local clone of your repo, added to Orca as a repo, with dependencies installed once.
+- CI on your repo with named checks, and ideally branch protection requiring them.
+- The Linear labels created in the team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. The GitHub pull request labels `awaiting-merge-approval` and `merge-approved` are created on first use.
+- Ten Orca bots created with the OpenCode harness (Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation, Installer), each with a model set in the Orca UI to the exact id from the table in [docs/GUIDE.md](docs/GUIDE.md).
+- The Orca automations created (three scheduled sweeps and four event automations), as described in [docs/GUIDE.md](docs/GUIDE.md).
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ticket-journey.dark.svg">
   <img alt="An example ticket, ENG-1 in acme/storefront, moving through release, plan, build, QA, code review, pull request, owner approval by merge-approved label and squash merge." src="docs/assets/ticket-journey.light.svg" width="420">
