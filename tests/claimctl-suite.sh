@@ -142,4 +142,61 @@ rc=0; "$SFT/bin/claimctl.sh" lock ENG-7 || rc=$?
 ok "claimctl.sh lock can be acquired again after unlock" "[ $rc = 0 ]"
 "$SFT/bin/claimctl.sh" unlock ENG-7
 
+# 11. DEV-544: held claims do not count as active; active --summary and held report the split.
+fresh_claims() { rm -rf "$SFT/state/claims/test-app"; mkdir -p "$SFT/state/claims/test-app"; }
+mk_claim() { # KEY STAGE [ONHOLD]
+  mkdir -p "$SFT/state/claims/test-app/$1"
+  if [ "${3:-}" = true ]; then
+    printf '{"issue":"%s","repo":"acme/test-app","stage":"%s","onHold":true}\n' "$1" "$2" > "$(state "$1")"
+  else
+    printf '{"issue":"%s","repo":"acme/test-app","stage":"%s"}\n' "$1" "$2" > "$(state "$1")"
+  fi
+}
+fresh_claims
+mk_claim ENG-11 dev true
+mk_claim ENG-12 dev
+mk_claim ENG-13 claimed
+ok "active still lists a held claim" "'$SFT/bin/claimctl.sh' active | grep -qx ENG-11"
+ok "held lists only the held claim" "[ \"\$('$SFT/bin/claimctl.sh' held)\" = ENG-11 ]"
+ok "active --summary prints 2 active, 1 held" "[ \"\$('$SFT/bin/claimctl.sh' active --summary)\" = '2 active, 1 held' ]"
+ok "active all --summary accepts the filter and the flag together" "[ \"\$('$SFT/bin/claimctl.sh' active all --summary)\" = '2 active, 1 held' ]"
+
+fresh_claims
+mk_claim ENG-14 dev true
+ok "one held claim alone is 0 active, 1 held" "[ \"\$('$SFT/bin/claimctl.sh' active --summary)\" = '0 active, 1 held' ]"
+"$SFT/bin/claimctl.sh" set-field ENG-14 onHold false
+ok "clearing onHold moves the claim back into the active count at once" "[ \"\$('$SFT/bin/claimctl.sh' active --summary)\" = '1 active, 0 held' ]"
+"$SFT/bin/claimctl.sh" set-field ENG-14 onHold true
+ok "held lists the claim while it is parked" "[ \"\$('$SFT/bin/claimctl.sh' held)\" = ENG-14 ]"
+
+fresh_claims
+mk_claim ENG-15 "done" true
+mk_claim ENG-16 released true
+ok "done and released claims are in neither count, held or not" "[ \"\$('$SFT/bin/claimctl.sh' active --summary)\" = '0 active, 0 held' ]"
+ok "held with no held claim prints nothing and exits 0" "out=\$('$SFT/bin/claimctl.sh' held); rc=\$?; [ -z \"\$out\" ] && [ \$rc = 0 ]"
+
+# 12. DEV-544: with two repositories and FACTORY_PROJECT unset, active --summary
+# aggregates every repository into one global line; setting it keeps one project.
+env PROJECT_NAME="Second App" GITHUB_REPO=acme/second-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^build' "$D/setup/init.sh" add-repo > "$T/log/add-repo" 2>&1 || { cat "$T/log/add-repo"; exit 1; }
+mk_repo_claim() { # SLUG KEY STAGE [ONHOLD]
+  mkdir -p "$SFT/state/claims/$1/$2"
+  if [ "${4:-}" = true ]; then
+    printf '{"issue":"%s","repo":"acme/%s","stage":"%s","onHold":true}\n' "$2" "$1" "$3" > "$SFT/state/claims/$1/$2/state.json"
+  else
+    printf '{"issue":"%s","repo":"acme/%s","stage":"%s"}\n' "$2" "$1" "$3" > "$SFT/state/claims/$1/$2/state.json"
+  fi
+}
+fresh_both() { rm -rf "$SFT/state/claims/test-app" "$SFT/state/claims/second-app"; mkdir -p "$SFT/state/claims/test-app" "$SFT/state/claims/second-app"; }
+
+fresh_both
+mk_repo_claim test-app ENG-21 dev
+mk_repo_claim second-app ENG-22 claimed
+ok "two repositories with one running claim each print one global summary" "[ \"\$(FACTORY_PROJECT='' '$SFT/bin/claimctl.sh' active --summary)\" = '2 active, 0 held' ]"
+ok "FACTORY_PROJECT set keeps the per-project summary for Test App" "[ \"\$(FACTORY_PROJECT='Test App' '$SFT/bin/claimctl.sh' active --summary)\" = '1 active, 0 held' ]"
+ok "FACTORY_PROJECT set keeps the per-project summary for Second App" "[ \"\$(FACTORY_PROJECT='Second App' '$SFT/bin/claimctl.sh' active --summary)\" = '1 active, 0 held' ]"
+mk_repo_claim second-app ENG-23 spec true
+ok "global summary sums held claims across repositories" "[ \"\$(FACTORY_PROJECT='' '$SFT/bin/claimctl.sh' active --summary)\" = '2 active, 1 held' ]"
+ok "per-project summary keeps that project's held count" "[ \"\$(FACTORY_PROJECT='Second App' '$SFT/bin/claimctl.sh' active --summary)\" = '1 active, 1 held' ]"
+ok "plain active output still lists claims from both repositories" "out=\$(FACTORY_PROJECT='' '$SFT/bin/claimctl.sh' active); printf '%s\n' \"\$out\" | grep -qx ENG-21 && printf '%s\n' \"\$out\" | grep -qx ENG-22 && printf '%s\n' \"\$out\" | grep -qx ENG-23"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

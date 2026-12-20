@@ -51,7 +51,7 @@ ok "unreadable file: exit 2" "[ $rc = 2 ]"
 
 echo "--- install, then fill the policy the documented way"
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
-jq '.approvedByUser="2026-01-01" | .merge.approvedByUser="2026-01-01" | .linear.excludedProjects=[] | .linear.excludedTitlePrefixes=["[TEST]"] | .forbiddenProviders=["none"] | .models |= with_entries(.value=["stub/a","stub/b"]) | .ideas.models |= with_entries(.value=["stub/a","stub/b"]) | .limits.maxConcurrentImplementations=1 | .merge.requiredCheckCount=2' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+jq '.approvedByUser="2026-01-01" | .merge.approvedByUser="2026-01-01" | .linear.excludedProjects=[] | .linear.excludedTitlePrefixes=["[TEST]"] | .forbiddenProviders=["none"] | .models |= with_entries(.value=["stub/a","stub/b"]) | .ideas.models |= with_entries(.value=["stub/a","stub/b"]) | .limits.maxConcurrentImplementations=1 | .limits.maxHeldClaims=10 | .merge.requiredCheckCount=2' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 "$V" "$SFT/intake-policy.json" >"$T/log/v4" 2>&1; rc=$?
 ok "a filled policy passes validate-policy.sh (exit 0)" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/v4'"
 ok "scoring placeholders alone do not cause a failure or a placeholder warning" "! grep -q '^WARN  unfilled' '$T/log/v4' && grep -q '^PASS  no unfilled' '$T/log/v4'"
@@ -65,7 +65,7 @@ for sk in '.stages.skip=["triage"]' '.stages.skip=["spec"]' '.stages.skip=["tria
   jq "$sk" "$SFT/intake-policy.json" > "$T/sk.json"; "$V" "$T/sk.json" >"$T/log/sk" 2>&1; rc=$?
   ok "skip setting validates: $sk" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/sk'"
 done
-for pc in 'linear.onlyIssues="ENG-1"|onlyIssues as a string' '.linear.projects=["No Such"]|a project without a repository entry' '.merge.mode="maybe"|an invalid merge.mode' '.merge.requiredCheckCount=0|requiredCheckCount 0' '.repositories["Test App"].github="notarepo"|a bad owner/repo' '.limits.stageTimeoutMinutes="45"|a string limit' '.stages.skip="triage"|stages.skip as a non-list' '.stages.skip=false|stages.skip false is a non-list' '.stages.skip=null|stages.skip null is a non-list' '.stages.skip=["architect"]|a protected stage name' '.stages.skip=["dev"]|another protected stage name' '.stages.skip=["qa"]|another protected stage name' '.stages.skip=["review"]|another protected stage name' '.stages.skip=["typo"]|a wrong stage name' '.repositories["Test App"].stages.skip=["review"]|a protected stage in a project list' '.repositories["Test App"].stages.skip=["nope"]|a wrong stage in a project list' '.scoring.enabled="yes"|scoring.enabled as a non-boolean' '.scoring.repositories=["No Such"]|a scoring repository that is not a known name' '.scoring.repositories="Test App"|scoring.repositories as a non-list' '.scoring.repositories=[123]|a non-string scoring repository name'; do
+for pc in 'linear.onlyIssues="ENG-1"|onlyIssues as a string' '.linear.projects=["No Such"]|a project without a repository entry' '.merge.mode="maybe"|an invalid merge.mode' '.merge.requiredCheckCount=0|requiredCheckCount 0' '.repositories["Test App"].github="notarepo"|a bad owner/repo' '.limits.stageTimeoutMinutes="45"|a string limit' '.limits.maxHeldClaims="10"|a string maxHeldClaims' '.limits.maxHeldClaims=0|maxHeldClaims 0' '.stages.skip="triage"|stages.skip as a non-list' '.stages.skip=false|stages.skip false is a non-list' '.stages.skip=null|stages.skip null is a non-list' '.stages.skip=["architect"]|a protected stage name' '.stages.skip=["dev"]|another protected stage name' '.stages.skip=["qa"]|another protected stage name' '.stages.skip=["review"]|another protected stage name' '.stages.skip=["typo"]|a wrong stage name' '.repositories["Test App"].stages.skip=["review"]|a protected stage in a project list' '.repositories["Test App"].stages.skip=["nope"]|a wrong stage in a project list' '.scoring.enabled="yes"|scoring.enabled as a non-boolean' '.scoring.repositories=["No Such"]|a scoring repository that is not a known name' '.scoring.repositories="Test App"|scoring.repositories as a non-list' '.scoring.repositories=[123]|a non-string scoring repository name'; do
   expr="${pc%%|*}"; label="${pc#*|}"; case "$expr" in .*) ;; *) expr=".$expr";; esac
   jq "$expr" "$SFT/intake-policy.json" > "$T/p2.json"; "$V" "$T/p2.json" >"$T/log/v5" 2>&1; rc=$?
   ok "validate-policy fails on $label" "[ $rc = 1 ] && grep -q '^FAIL' '$T/log/v5'"
@@ -298,5 +298,28 @@ jq '.merge.allowBotMerge=true | .repositories["Second App"].allowBotMerge="true"
 rc=$(doc --offline)
 ok "doctor shows off (invalid value) for a non-boolean repository allowBotMerge" "[ $rc = 1 ] && [ \"\$(allow_line 'Second App')\" = '      allowBotMerge: off (invalid value)' ] && grep -q 'FAIL  \"Second App\": optional allowBotMerge' '$T/log/doc.out'"
 cp "$T/policy.before-allowbotmerge" "$P"
+
+echo "--- DEV-544: doctor --sf reads implementation slots from the chosen install"
+ALT="$T/alt-sf"
+cp -R "$SFT" "$ALT"
+jq '.limits.maxConcurrentImplementations=5 | .limits.maxHeldClaims=2' "$ALT/intake-policy.json" > "$T/alt-pol" && mv "$T/alt-pol" "$ALT/intake-policy.json"
+alt_claim() { # KEY STAGE [HELD]
+  mkdir -p "$ALT/state/claims/test-app/$1"
+  if [ "${3:-}" = held ]; then
+    printf '{"issue":"%s","repo":"acme/test-app","stage":"%s","onHold":true}\n' "$1" "$2" > "$ALT/state/claims/test-app/$1/state.json"
+  else
+    printf '{"issue":"%s","repo":"acme/test-app","stage":"%s"}\n' "$1" "$2" > "$ALT/state/claims/test-app/$1/state.json"
+  fi
+}
+alt_claim ENG-1 spec held
+alt_claim ENG-2 dev held
+alt_claim ENG-3 claimed
+mkdir -p "$SFT/state/claims/test-app/ENG-90" "$SFT/state/claims/test-app/ENG-91"
+printf '{"issue":"ENG-90","repo":"acme/test-app","stage":"claimed"}\n' > "$SFT/state/claims/test-app/ENG-90/state.json"
+printf '{"issue":"ENG-91","repo":"acme/test-app","stage":"claimed"}\n' > "$SFT/state/claims/test-app/ENG-91/state.json"
+rc=$(doc --offline --sf "$ALT")
+ok "doctor --sf shows the implementation slots of the chosen install, not HOME" "[ $rc = 0 ] && grep -q '^      implementation slots: 1 active, 2 held (limit 5, held cap 2)\$' '$T/log/doc.out'"
+ok "doctor --sf warns when the chosen install reached its held cap" "grep -q '^WARN  held claims reached limits.maxHeldClaims: 2 held (cap 2)\$' '$T/log/doc.out'"
+ok "doctor --sf is read only on the chosen install" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ]"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

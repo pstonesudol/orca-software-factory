@@ -204,7 +204,7 @@ See also `docs/role-usage-notes.md` for what each role contributed in the first 
 ## How it runs
 
 1. **Intake sweep** (every 15 minutes) and **health sweep** (hourly) are Orca automations with the precheck scripts as gates. Event automations (CI failed, review comment, Linear issue created or moved) wake the Factory Lead as well.
-2. **Claim**: eligible ticket (team, project, state Todo, label `agent-ready`, assignee per policy, no excluded label, title without an excluded prefix), under the concurrency limit. Claim = `bin/claimctl.sh claim <KEY>`, Linear to In Progress, a comment.
+2. **Claim**: eligible ticket (team, project, state Todo, label `agent-ready`, assignee per policy, no excluded label, title without an excluded prefix), under the concurrency limit on claims that can progress. A claim with `onHold` true uses no implementation slot and counts against `limits.maxHeldClaims`; the sweep stops at either cap and reports both counts (for example, `2 active, 3 held`). Claim = `bin/claimctl.sh claim <KEY>`, Linear to In Progress, a comment.
 3. **Pipeline**: `bin/run.sh <KEY> <stage> <model>` starts one worker per stage in the ticket's worktree. Workers get the ticket text as untrusted data.
 4. **PR**: `bin/pr.sh`. Title must follow `prTitleRule` (default Conventional Commits), body must follow the repo's PR template.
 5. **Merge queue**: `bin/merge.sh` merges one PR at a time: update branch, wait for the required checks on the new head, re-check every rule, squash merge, verify the result. In `onApproval` mode it stops first and waits for the owner (see Merge modes).
@@ -310,7 +310,7 @@ To make the review a required check, first turn it on and prove it with a small 
 | `PLAYBOOK.md`, `bin/` scripts, the lock and claim mechanics, the log | the `linear` block (team, project, labels, assignee) and the `repositories` entry |
 | Model roster and fallbacks, `forbiddenProviders` | repo checkout path, GitHub repo, base branch |
 | Merge rule shape (`merge.requires`, squash only) | which local checks the architect puts in the plan, the repo's PR template and title rules |
-| Limits (concurrency, remediation attempts, stage timeout) | optional lower limits, `excludedProjects`, the `onlyIssues` test allowlist |
+| Limits (`maxConcurrentImplementations` active slots, `maxHeldClaims` held cap, remediation attempts, stage timeout) | optional lower limits, `excludedProjects`, the `onlyIssues` test allowlist |
 
 ## Adding another Linear project and GitHub repo
 
@@ -318,7 +318,7 @@ To make the review a required check, first turn it on and prove it with a small 
 2. **Repo in Orca**: add the checkout as a repo in Orca so `orca worktree create --repo name:<repo name>` works. Install dependencies once in the checkout.
 3. **Linear**: create the label `agent-ready` and the excluded labels (`needs-human`, `plan-approval-required`, `aspirational`, `security`) in the team if they do not exist. Confirm the states Todo, In Progress and Done exist. Tickets are picked up from `linear.eligibleStates` (Todo) and returned there when a claim is reset or released.
 4. **GitHub**: confirm `github`, `path`, `baseBranch`, `checksRe` and `requiredCheckCount` for the new repo. Set `testCommands`, `prTitleRule`, `mergeMode` and `allowBotMerge` if needed; a missing repository `allowBotMerge` follows the global `merge.allowBotMerge`, both must allow a merge, and an invalid value means no merge. Read the repo's PR title rule, PR template and branch protection. Make sure `gh` is signed in with push and PR rights and the bot may merge only if you set `merge.allowBotMerge` to true, the repository's `allowBotMerge` is not false, and recorded who approved it.
-5. **Selection**: use `FACTORY_PROJECT="Project Name" bin/claimctl.sh show <your-team>-123` for ticket commands; `ENG-1` in older examples is only an example ticket key. A single project is selected automatically. Run `claimctl.sh active`, `watchdog.sh`, `recover.sh` and `approvals.sh` without a selector for all projects. Implementation slots are shared.
+5. **Selection**: use `FACTORY_PROJECT="Project Name" bin/claimctl.sh show <your-team>-123` for ticket commands; `ENG-1` in older examples is only an example ticket key. A single project is selected automatically. Run `claimctl.sh active`, `watchdog.sh`, `recover.sh` and `approvals.sh` without a selector for all projects. Implementation slots are shared. Held claims (`onHold` true) use no slot and count against the shared `limits.maxHeldClaims` cap; `claimctl.sh active --summary` and `claimctl.sh held` show the split.
 6. **Test first**: set `linear.onlyIssues` to a single throwaway ticket, run a dry intake, run one ticket end to end with you watching, then set `onlyIssues` back to `[]` and `enabled` to true.
 7. **Automations**: the existing intake and health sweeps cover every configured project. Check event subscriptions and bot instructions for the added repo separately.
 
@@ -343,7 +343,7 @@ When upgrading an older installation, use the updated scripts, prechecks and pla
 - Two chats remediating one PR collide. One lock per PR, held by whoever edits or merges it.
 - Trust but verify worker reports: diff and `git status` yourself. One worker reported extra files only because it diffed against a stale `main`.
 - Check the diff for what a fix added, not only what it removed. A review follow-up showed that the PR itself introduced a low-contrast focus outline.
-- Cheap prechecks keep the AI sweeps from waking when there is nothing to do: they check enabled, free slots, eligible tickets with the right assignee, and active claims.
+- Cheap prechecks keep the AI sweeps from waking when there is nothing to do: they check enabled, free non-held slots, the held cap (`limits.maxHeldClaims`), eligible tickets with the right assignee, and active claims.
 - Keep a dry-run mode and a single-ticket allowlist (`onlyIssues`) for every new behavior.
 
 Authored by AI

@@ -137,4 +137,66 @@ chmod +x "$T/stub/orca"
 run
 ok "waiting claim with no signal still occupies the slot, exits 1" "[ $rc = 1 ]"
 
+# DEV-544: held claims do not count toward the implementation slots and have their own cap.
+cat > "$T/stub/orca" <<'EOS'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "linear list-issues") echo '{"result":{"issues":[{"identifier":"ENG-9","labels":[],"title":"x"}]}}'; exit 0;;
+  "linear issue") echo '{"result":{"issue":{"identifier":"'"$3"'","title":"x"},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}'; exit 0;;
+esac
+exit 99
+EOS
+chmod +x "$T/stub/orca"
+fixture_claims() { # KEY:STAGE[:held] ...
+  rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app"
+  local spec key rest stage
+  for spec in "$@"; do
+    key=${spec%%:*}; rest=${spec#*:}; stage=${rest%%:*}
+    mkdir -p "$SF/state/claims/test-app/$key"
+    if [ "$rest" != "$stage" ]; then
+      printf '{"issue":"%s","repo":"acme/test-app","stage":"%s","onHold":true}\n' "$key" "$stage" > "$SF/state/claims/test-app/$key/state.json"
+    else
+      printf '{"issue":"%s","repo":"acme/test-app","stage":"%s"}\n' "$key" "$stage" > "$SF/state/claims/test-app/$key/state.json"
+    fi
+  done
+}
+set_limits() { jq ".limits.maxConcurrentImplementations=$1 | .limits.maxHeldClaims=$2" "$P" > "$T/p" && mv "$T/p" "$P"; }
+
+defaults; fixture_claims ENG-1:spec:held ENG-2:dev:held ENG-3:qa:held ENG-4:dev ENG-5:claimed; set_limits 5 10
+run
+ok "five claims with three held leave room to claim up to three more (exits 0)" "[ $rc = 0 ]"
+
+defaults; fixture_claims ENG-1:spec ENG-2:dev ENG-3:qa ENG-4:dev ENG-5:claimed; set_limits 5 10
+run
+ok "five non-held claims at the limit block claiming, exits 1 with no stderr" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+defaults; fixture_claims ENG-1:spec:held ENG-2:dev:held ENG-3:qa:held ENG-4:dev ENG-5:claimed; set_limits 2 10
+run
+ok "three held and two non-held claims fill a limit of 2: exits 1" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+defaults; fixture_claims ENG-1:spec:held; set_limits 1 10
+run
+ok "one held claim with maxConcurrentImplementations=1 exits 0" "[ $rc = 0 ]"
+"$SF/bin/claimctl.sh" set-field ENG-1 onHold false
+run
+ok "the same claim leaving hold counts again at once and exits 1" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+defaults; fixture_claims ENG-1:spec:held ENG-2:dev:held; set_limits 5 2
+run
+ok "held count at maxHeldClaims with a free slot exits 1 and names the cap on stderr" "[ $rc = 1 ] && grep -q 'maxHeldClaims' '$T/err' && grep -q '(2)' '$T/err'"
+set_limits 5 3
+run
+ok "held count below maxHeldClaims with a free slot exits 0" "[ $rc = 0 ]"
+
+defaults; fixture_claims ENG-1:spec:held ENG-2:dev:held ENG-3:qa:held ENG-4:dev ENG-5:claimed; set_limits 5 10
+SUMMARY=$(FACTORY_PROJECT='' "$SF/bin/claimctl.sh" active --summary)
+run
+ok "precheck and claimctl.sh active --summary agree when a free slot remains" "[ \"$SUMMARY\" = '2 active, 3 held' ] && [ $rc = 0 ]"
+
+defaults; fixture_claims ENG-1:spec ENG-2:dev ENG-3:qa ENG-4:dev ENG-5:claimed; set_limits 5 10
+SUMMARY=$(FACTORY_PROJECT='' "$SF/bin/claimctl.sh" active --summary)
+run
+ok "precheck and claimctl.sh active --summary agree when the limit is full" "[ \"$SUMMARY\" = '5 active, 0 held' ] && [ $rc = 1 ]"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
