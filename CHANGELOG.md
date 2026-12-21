@@ -15,5 +15,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A "Further improvements" list in the README covering the security policy, issue templates and changelog.
 - `bin/clear-approval.sh` now voids the recorded code review as well as clearing a stale owner approval when a maintenance push changes the pull request's own code, at any claim stage and before the pull request goes back to code review.
 - Held claims (`onHold` true) no longer count against `limits.maxConcurrentImplementations`; `limits.maxHeldClaims` (default 10) caps parked claims, `claimctl.sh active --summary` and `claimctl.sh held` report the split, and the intake precheck stops when either cap is reached.
+- Policy `overlap.enabled` (a real JSON boolean, default true, with a per-repository override) can turn the overlap gate off so nothing new is held and existing overlap holds lift, and `overlap.ignore` lists path globs that never cause a hold; the intake precheck wakes a parked claim when the gate is off or every recorded overlap path is ignored.
 
 [Unreleased]: https://github.com/pstonesudol/orca-software-factory/commits/main

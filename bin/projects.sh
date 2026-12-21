@@ -48,6 +48,55 @@ repo_value() {
   jq -r --arg p "$key" ". as \$policy | .repositories[\$p] | $1" "$POL"
 }
 
+# Overlap gate on for the current repository? Exit 0 when on, 1 when off.
+# A per-repository boolean wins, else the global boolean, else on. A non-boolean value
+# falls through (never disables the gate), so read the flag with explicit type checks,
+# never jq's // operator (which would treat an explicit false as missing).
+overlap_enabled() {
+  local key value
+  key=${REPOSITORY_KEY:-$(repository_key)} || return 0
+  value=$(jq -r --arg p "$key" '
+    . as $policy
+    | ($policy.repositories[$p].overlap.enabled) as $repo
+    | if ($repo | type) == "boolean" then $repo
+      elif (($policy.overlap.enabled) | type) == "boolean" then $policy.overlap.enabled
+      else true end
+  ' "$POL" 2>/dev/null) || value=true
+  [ "$value" != false ]
+}
+
+# One path glob per line from the global overlap.ignore list. A malformed value prints
+# nothing here and is failed by setup/validate-policy.sh.
+overlap_ignore_globs() {
+  jq -r '
+    if (.overlap.ignore | type) == "array"
+    then .overlap.ignore[] | select(type == "string" and length > 0)
+    else empty end
+  ' "$POL" 2>/dev/null || true
+}
+
+# Exit 0 when every path in a comma-separated overlapFiles list matches a global
+# overlap.ignore glob. An empty or unreadable list returns 1 (not ignored).
+overlap_files_ignored() {
+  local files="$1" globs f g ignored seen=0
+  [ -n "$files" ] || return 1
+  globs=$(overlap_ignore_globs)
+  [ -n "$globs" ] || return 1
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    seen=1; ignored=0
+    while IFS= read -r g; do
+      [ -n "$g" ] || continue
+      # shellcheck disable=SC2254 # overlap.ignore entries are path globs on purpose
+      case "$f" in
+        $g) ignored=1; break;;
+      esac
+    done <<< "$globs"
+    [ "$ignored" = 1 ] || return 1
+  done < <(printf '%s\n' "$files" | tr ',' '\n')
+  [ "$seen" = 1 ]
+}
+
 # Re-enter a sweep once per project. Children (including background jobs)
 # inherit the selector. Never guess the target of a single-ticket operation.
 sweep_projects() {

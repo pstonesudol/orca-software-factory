@@ -6,6 +6,10 @@
   "stages": {
     "skip": []
   },
+  "overlap": {
+    "enabled": true,
+    "ignore": []
+  },
   "approvedByUser": "<yyyy-mm-dd the owner approved this policy>",
   "linear": {
     "workspace": "<linear-workspace-slug>",

@@ -299,6 +299,24 @@ rc=$(doc --offline)
 ok "doctor shows off (invalid value) for a non-boolean repository allowBotMerge" "[ $rc = 1 ] && [ \"\$(allow_line 'Second App')\" = '      allowBotMerge: off (invalid value)' ] && grep -q 'FAIL  \"Second App\": optional allowBotMerge' '$T/log/doc.out'"
 cp "$T/policy.before-allowbotmerge" "$P"
 
+echo "--- DEV-551: doctor shows overlap.enabled per project and the global overlap.ignore"
+P="$SFT/intake-policy.json"
+cp "$P" "$T/policy.before-overlap"
+overlap_line() { awk -v p="== Project: $1" '$0==p{f=1;next} f&&/^      overlap: /{print;exit}' "$T/log/doc.out"; }
+jq '.overlap={enabled:true,ignore:[]} | del(.repositories[].overlap)' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows overlap: on when the policy allows it" "[ $rc = 0 ] && [ \"\$(overlap_line 'Test App')\" = '      overlap: on' ] && grep -q '^      overlap.ignore: none\$' '$T/log/doc.out'"
+jq '.overlap={enabled:false,ignore:[]}' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows off (global) when the global overlap.enabled is false" "[ $rc = 0 ] && [ \"\$(overlap_line 'Test App')\" = '      overlap: off (global)' ] && [ \"\$(overlap_line 'Second App')\" = '      overlap: off (global)' ]"
+jq '.overlap={enabled:true,ignore:["docs/PLAYBOOK.md","docs/GUIDE.md"]} | .repositories["Test App"].overlap={enabled:false}' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows off (repository) for a repository override and lists the global ignore globs" "[ $rc = 0 ] && [ \"\$(overlap_line 'Test App')\" = '      overlap: off (repository)' ] && [ \"\$(overlap_line 'Second App')\" = '      overlap: on' ] && grep -q '^      overlap.ignore: docs/PLAYBOOK.md, docs/GUIDE.md\$' '$T/log/doc.out'"
+jq '.overlap={enabled:"false",ignore:[]} | del(.repositories[].overlap)' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows on (invalid value) for a non-boolean global overlap.enabled" "[ $rc = 1 ] && [ \"\$(overlap_line 'Test App')\" = '      overlap: on (invalid value)' ] && grep -q 'FAIL  optional overlap.enabled' '$T/log/doc.out'"
+cp "$T/policy.before-overlap" "$P"
+
 echo "--- DEV-544: doctor --sf reads implementation slots from the chosen install"
 ALT="$T/alt-sf"
 cp -R "$SFT" "$ALT"
