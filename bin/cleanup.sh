@@ -44,6 +44,7 @@ CLEANUP_LOCKED_KEY=""
 WS_DECISION=""
 WS_REASON=""
 WS_ERR=""
+WS_MERGED_HEAD=""
 
 is_checkout() { # PATH
   local a b
@@ -121,7 +122,7 @@ evidence_owner_state() { # DIR -> 0 this project, 1 another project, 2 owner unk
 }
 
 remove_workspace() { # NAME DIR KEY REASON
-  local name=$1 W=$2 KEY=$3 reason=$4 BK_OUT BRC DETAIL
+  local name=$1 W=$2 KEY=$3 reason=$4 BK_OUT BRC DETAIL BR_REF BR_TIP BR_COUNT BR_DELETE=0 BR_REASON=""
   if [ "$DRY" = 1 ]; then
     echo "removed $name ($reason)"
     REMOVED_WS=$((REMOVED_WS + 1))
@@ -147,13 +148,42 @@ remove_workspace() { # NAME DIR KEY REASON
   echo "removed $name ($reason)"
   log "$KEY" cleanup "removed workspace $name ($reason)"
   REMOVED_WS=$((REMOVED_WS + 1))
+  BR_REF="refs/heads/factory/$KEY"
+  if git -C "$CHECKOUT" show-ref --verify --quiet "$BR_REF"; then
+    if ! BR_TIP=$(git -C "$CHECKOUT" rev-parse --verify "$BR_REF" 2>/dev/null) || [ -z "$BR_TIP" ]; then
+      BR_REASON="tip could not be read"
+    else
+      BR_COUNT=$(git -C "$CHECKOUT" rev-list --count "origin/$BASE_BRANCH..$BR_REF" 2>/dev/null)
+      if [[ "$BR_COUNT" =~ ^[0-9]+$ ]] && [ "$BR_COUNT" -eq 0 ]; then
+        BR_DELETE=1
+      elif [ -n "${WS_MERGED_HEAD:-}" ] && branch_is_merged "$BR_TIP" "$WS_MERGED_HEAD"; then
+        BR_DELETE=1
+      else
+        BR_REASON="commits not in merged change request"
+      fi
+    fi
+    if [ "$BR_DELETE" = 1 ]; then
+      if git -C "$CHECKOUT" branch -D "factory/$KEY" >/dev/null 2>&1 \
+         && ! git -C "$CHECKOUT" show-ref --verify --quiet "$BR_REF"; then
+        echo "removed branch factory/$KEY"
+        log "$KEY" cleanup "removed branch factory/$KEY"
+      else
+        echo "kept branch factory/$KEY (deletion failed)"
+        log "$KEY" cleanup "kept branch factory/$KEY (deletion failed)"
+      fi
+    else
+      echo "kept branch factory/$KEY ($BR_REASON)"
+      log "$KEY" cleanup "kept branch factory/$KEY ($BR_REASON)"
+    fi
+  fi
   return 0
 }
 
 assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|error), WS_REASON, WS_ERR
   local name=$1 W=$2 KEY=$3 F STAGE CRS CRC OPEN LATEST_N LATEST_S VIEW VRC VSTATE
-  local SRC COUNT TJ CANCELED
-  WS_DECISION=""; WS_REASON=""; WS_ERR=""
+  local SRC COUNT TJ CANCELED PR_HEAD TIP READONLY=0
+  WS_DECISION=""; WS_REASON=""; WS_ERR=""; WS_MERGED_HEAD=""
+  if [ "$DRY" = 1 ] || [ "$PENDING" = 1 ]; then READONLY=1; fi
   F="$(claim_dir "$KEY")/state.json"
   STAGE=""
   if [ -e "$F" ]; then
@@ -194,7 +224,7 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
   LATEST_S=$(printf '%s\n' "$CRS" | jq -r '((.[0].state // "") | ascii_downcase)' 2>/dev/null)
 
   if [ "$STAGE" = "done" ] && [ -n "$LATEST_N" ] && [ "$LATEST_S" = "merged" ]; then
-    VIEW=$(cr_view "$REPO_GH" "$LATEST_N" state 2>/dev/null); VRC=$?
+    VIEW=$(cr_view "$REPO_GH" "$LATEST_N" state,headSha 2>/dev/null); VRC=$?
     if [ $VRC -ne 0 ] || ! VSTATE=$(printf '%s\n' "$VIEW" | jq -r '((.state // "") | ascii_downcase)' 2>/dev/null) || [ -z "$VSTATE" ]; then
       WS_DECISION=hold; WS_REASON="failed to read change request #$LATEST_N state for factory/$KEY"
       return 0
@@ -203,14 +233,26 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
       WS_DECISION=hold; WS_REASON="claim stage done but change request #$LATEST_N is $VSTATE, not merged"
       return 0
     fi
+    PR_HEAD=$(printf '%s\n' "$VIEW" | jq -r '.headSha // empty' 2>/dev/null)
     if ! workspace_head_unmerged "$W"; then
       WS_DECISION=hold; WS_REASON="failed to read unmerged commits of workspace HEAD"
       return 0
     fi
     if [ "$WH_COUNT" -gt 0 ]; then
-      WS_DECISION=hold; WS_REASON="workspace HEAD has $WH_COUNT unmerged commit(s)"
-      return 0
+      if ! TIP=$(git -C "$W" rev-parse --verify HEAD 2>/dev/null) || [ -z "$TIP" ]; then
+        WS_DECISION=hold; WS_REASON="failed to read workspace HEAD"
+        return 0
+      fi
+      if [ -z "$PR_HEAD" ]; then
+        WS_DECISION=hold; WS_REASON="failed to read change request #$LATEST_N head for factory/$KEY"
+        return 0
+      fi
+      if ! branch_is_merged "$TIP" "$PR_HEAD" "$READONLY"; then
+        WS_DECISION=hold; WS_REASON="workspace HEAD has $WH_COUNT commit(s) not in merged change request #$LATEST_N"
+        return 0
+      fi
     fi
+    WS_MERGED_HEAD=$PR_HEAD
     WS_DECISION=remove; WS_REASON=merged-done
     return 0
   fi
