@@ -1,18 +1,39 @@
 #!/bin/bash
 # release-holds.sh [--dry]   run by the health sweep right after approvals.sh.
 # For every active claim parked on a blocker (overlapPr, overlapIssue or blockerIssue), recheck whether that pull request
-# merged or closed or that ticket is Done, Canceled or no longer active. When it settled, rerun bin/overlap.sh under the
-# per-ticket claim lock and release the hold. If the gate passes, advance the stage and start the developer worker; if it
-# exits 1 the claim stays held behind the new blocker; if it exits 2 leave the hold and log why. An owner-decision hold
-# (onHold true with none of those three fields) is never touched.
+# merged or closed or that ticket is Done, Canceled or no longer active. When it settled, reserve a free global
+# implementation slot, rerun bin/overlap.sh under the per-ticket claim lock and release the hold. If the gate passes,
+# advance the stage and start the developer worker; if it exits 1 the claim stays held behind the new blocker; if it exits
+# 2 leave the hold and log why. A blocker hold is never cleared before the gate runs, so a failed or interrupted release
+# cannot leave an owner-decision hold behind. An owner-decision hold (onHold true with none of those three fields) is
+# never touched.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
 FOUND=0
 LOCK_HELD=0
-unlock_claim() { # release the per-ticket lock held for the current claim, once
+CAP_LOCK_HELD=0
+CAP_OWNER=""
+CAP_ACTIVE=""
+CAP_MAX=""
+release_capacity() { # release the global capacity reservation held for the current claim, once
+  [ "$CAP_LOCK_HELD" = 1 ] || return 0
+  "$SF/bin/lock.sh" release capacity "$CAP_OWNER" || true
+  CAP_LOCK_HELD=0
+}
+unlock_claim() { # release the per-ticket lock and any capacity reservation held for the current claim, once
+  release_capacity
   [ "$LOCK_HELD" = 1 ] || return 0
   "$SF/bin/claimctl.sh" unlock "$K"
   LOCK_HELD=0
+}
+read_capacity() { # sets CAP_ACTIVE and CAP_MAX; exits 1 when global counts or the limit cannot be read
+  local out
+  CAP_ACTIVE=""; CAP_MAX=""
+  CAP_MAX=$(jq -r '.limits.maxConcurrentImplementations // 5' "$POL" 2>/dev/null) || return 1
+  [[ "$CAP_MAX" =~ ^[0-9]+$ ]] || return 1
+  out=$(FACTORY_PROJECT='' "$SF/bin/claimctl.sh" active --summary 2>/dev/null) || return 1
+  CAP_ACTIVE=$(printf '%s\n' "$out" | awk -F'[ ,]+' '/^[0-9]+ active, [0-9]+ held$/{print $1; exit}')
+  [[ "$CAP_ACTIVE" =~ ^[0-9]+$ ]]
 }
 model_role_for_stage() { # stage -> policy model role
   case "$1" in
@@ -29,6 +50,11 @@ model_role_for_stage() { # stage -> policy model role
 ERRF=$(mktemp "${TMPDIR:-/tmp}/release-holds-err.XXXXXX" 2>/dev/null) || ERRF="$TMP/release-holds-err.$$"
 trap 'rm -f "$ERRF"' EXIT
 ACTIVE=$("$SF/bin/claimctl.sh" active)
+GLOBAL_ACTIVE_OK=1
+if ! GLOBAL_ACTIVE=$(FACTORY_PROJECT='' "$SF/bin/claimctl.sh" active 2>/dev/null); then
+  GLOBAL_ACTIVE=""
+  GLOBAL_ACTIVE_OK=0
+fi
 for K in $ACTIVE; do
   "$SF/bin/claimctl.sh" lock "$K"; rc=$?
   if [ $rc -ne 0 ]; then
@@ -77,7 +103,13 @@ for K in $ACTIVE; do
       else
         BKEY=$(jq -r '.overlapIssue // empty' "$F")
         CHECK_LINEAR=0
-        if printf '%s\n' "$ACTIVE" | grep -qxF "$BKEY"; then CHECK_LINEAR=1; fi
+        if [ "$GLOBAL_ACTIVE_OK" = 1 ]; then
+          # Dependency holds are global: the blocking ticket may be active in another repository.
+          if printf '%s\n' "$GLOBAL_ACTIVE" | grep -qxF "$BKEY"; then CHECK_LINEAR=1; fi
+        else
+          # Cannot tell whether a blocking claim remains anywhere; verify Linear state instead of settling.
+          CHECK_LINEAR=1
+        fi
       fi
       if [ "$CHECK_LINEAR" = 1 ]; then
         : > "$ERRF"
@@ -107,31 +139,95 @@ for K in $ACTIVE; do
       W=$(worktree_of "$K")
       if [ -z "$W" ] || [ ! -r "$W/FACTORY_PLAN.md" ]; then GATE=0; fi
     fi
-    if [ "$GATE" = 0 ]; then
-      if [ $DRY = 1 ]; then
-        echo "WOULD release $K: $LABEL settled (resume stage $STAGE)"
-      else
-        "$SF/bin/claimctl.sh" set-field "$K" blockerIssue null
-        "$SF/bin/claimctl.sh" set-field "$K" onHold false
-        log "$K" release-holds "released: $LABEL settled, resume stage $STAGE"
-        echo "released $K: $LABEL settled, resume stage $STAGE"
-      fi
+  fi
+  # A released claim returns to the active implementation slots; reserve one globally
+  # before lifting the hold so two settled claims (or two repository sweeps) cannot
+  # both pass the cap. With no slot free the claim stays parked for a later sweep.
+  if [ $DRY = 1 ]; then
+    if ! read_capacity; then
+      echo "skip $K: cannot read global implementation capacity"
       unlock_claim; continue
     fi
+    if [ "$CAP_ACTIVE" -ge "$CAP_MAX" ]; then
+      echo "ok $K: waiting for a free implementation slot ($CAP_ACTIVE active, limit $CAP_MAX)"
+      unlock_claim; continue
+    fi
+  else
+    CAP_OWNER="release-holds-$K-$$"
+    CAP_WAIT="${RELEASE_CAPACITY_WAIT:-10}"
+    [ "${GH_TRY_FAST:-0}" = 1 ] && CAP_WAIT="${RELEASE_CAPACITY_WAIT:-2}"
+    CAP_END=$(( $(now_epoch) + CAP_WAIT ))
+    CAP_OK=0
+    until [ "$CAP_OK" = 1 ] || [ "$(now_epoch)" -ge "$CAP_END" ]; do
+      if "$SF/bin/lock.sh" acquire capacity "$CAP_OWNER" 5; then
+        CAP_OK=1
+      else
+        sleep 0.2 2>/dev/null || sleep 1
+      fi
+    done
+    if [ "$CAP_OK" != 1 ]; then
+      echo "skip $K: capacity lock busy (another release sweep is reserving a slot); retry next sweep"
+      unlock_claim; continue
+    fi
+    CAP_LOCK_HELD=1
+    if ! read_capacity; then
+      echo "skip $K: cannot read global implementation capacity"
+      log "$K" release-holds "skip: cannot read global implementation capacity"
+      unlock_claim; continue
+    fi
+    if [ "$CAP_ACTIVE" -ge "$CAP_MAX" ]; then
+      echo "ok $K: waiting for a free implementation slot ($CAP_ACTIVE active, limit $CAP_MAX)"
+      unlock_claim; continue
+    fi
+  fi
+  if [ "$KIND" = "blocker" ] && [ "$GATE" = 0 ]; then
+    if [ $DRY = 1 ]; then
+      echo "WOULD release $K: $LABEL settled (resume stage $STAGE)"
+    else
+      # Clear onHold first so an interrupted clear cannot leave onHold true with no
+      # blocker field, which hold_kind would read as an owner-decision hold.
+      if ! "$SF/bin/claimctl.sh" set-field "$K" onHold false; then
+        echo "skip $K: cannot clear hold"
+        log "$K" release-holds "skip: cannot clear hold"
+        unlock_claim; continue
+      fi
+      if ! "$SF/bin/claimctl.sh" set-field "$K" blockerIssue null; then
+        echo "skip $K: cannot clear blockerIssue"
+        log "$K" release-holds "skip: cannot clear blockerIssue"
+        unlock_claim; continue
+      fi
+      log "$K" release-holds "released: $LABEL settled, resume stage $STAGE"
+      echo "released $K: $LABEL settled, resume stage $STAGE"
+    fi
+    unlock_claim; continue
   fi
   if [ $DRY = 1 ]; then
     echo "WOULD release $K: $LABEL settled, rerun overlap gate"
     unlock_claim; continue
   fi
-  if [ "$KIND" = "blocker" ]; then
-    "$SF/bin/claimctl.sh" set-field "$K" blockerIssue null
-  fi
   : > "$ERRF"
   "$SF/bin/overlap.sh" "$K" >/dev/null 2>"$ERRF"; GRC=$?
   case "$GRC" in
     0)
-      if [ "$(jq -r '.onHold // false' "$F")" = "true" ]; then
-        "$SF/bin/claimctl.sh" set-field "$K" onHold false
+      if [ "$KIND" = "blocker" ]; then
+        # overlap.sh leaves a blocker hold alone on exit 0. Lift onHold before clearing
+        # blockerIssue so a failure between the calls can never produce an owner hold.
+        if ! "$SF/bin/claimctl.sh" set-field "$K" onHold false; then
+          echo "skip $K: cannot clear hold"
+          log "$K" release-holds "skip: cannot clear hold"
+          unlock_claim; continue
+        fi
+        if ! "$SF/bin/claimctl.sh" set-field "$K" blockerIssue null; then
+          echo "skip $K: cannot clear blockerIssue"
+          log "$K" release-holds "skip: cannot clear blockerIssue"
+          unlock_claim; continue
+        fi
+      elif [ "$(jq -r '.onHold // false' "$F")" = "true" ]; then
+        if ! "$SF/bin/claimctl.sh" set-field "$K" onHold false; then
+          echo "skip $K: cannot clear hold"
+          log "$K" release-holds "skip: cannot clear hold"
+          unlock_claim; continue
+        fi
       fi
       resolve_skip_list
       NEXT=$(next_stage "$STAGE")
@@ -146,6 +242,14 @@ for K in $ACTIVE; do
       [ "$RRC" = 5 ] && echo "skip $K: stage $NEXT busy (per-ticket claim lock held); retry next sweep"
       ;;
     1)
+      if [ "$KIND" = "blocker" ]; then
+        # The gate already recorded the new overlap hold; drop the stale blocker field.
+        if ! "$SF/bin/claimctl.sh" set-field "$K" blockerIssue null; then
+          echo "skip $K: cannot clear stale blockerIssue"
+          log "$K" release-holds "skip: cannot clear stale blockerIssue"
+          unlock_claim; continue
+        fi
+      fi
       NEWLABEL=$(hold_label "$F")
       echo "held $K: now waiting for $NEWLABEL"
       log "$K" release-holds "re-held: now waiting for $NEWLABEL"
@@ -155,9 +259,6 @@ for K in $ACTIVE; do
       REASON=$(grep -m 1 '^overlap:' "$ERRF" 2>/dev/null | tr -d '\r' | cut -c1-200)
       [ -n "$REASON" ] || REASON=$(head -n 1 "$ERRF" 2>/dev/null | tr -d '\r' | cut -c1-200)
       [ -n "$REASON" ] || REASON="overlap.sh exited $GRC"
-      if [ "$KIND" = "blocker" ] && [ -n "$BKEY" ]; then
-        "$SF/bin/claimctl.sh" set-field "$K" blockerIssue "$BKEY"
-      fi
       echo "skip $K: gate could not decide ($REASON)"
       log "$K" release-holds "skip: gate could not decide ($REASON)"
       unlock_claim

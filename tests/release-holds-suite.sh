@@ -90,6 +90,12 @@ write_plan() {
   mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"
   printf '# Plan\n\n## Files to change\n\n```text\n%s\n```\n' "$1" > "$HOME/orca/workspaces/test-app/dev-254-test/FACTORY_PLAN.md"
 }
+write_claim_plan() { # KEY FILES
+  local d
+  d="$HOME/orca/workspaces/test-app/$(printf '%s' "$1" | tr 'A-Z' 'a-z')-other"
+  mkdir -p "$d"
+  printf '# Plan\n\n## Files to change\n\n```text\n%s\n```\n' "$2" > "$d/FACTORY_PLAN.md"
+}
 clear_logs() { : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; }
 defaults() { unset STUB_LIST_FAIL STUB_STATE_FAIL STUB_LINEAR_FAIL STUB_FILES_FAIL STUB_LINEAR_STATE; export STUB_PRS='[]' STUB_PR_STATES='{"19":"open"}'; }
 run_release() {
@@ -231,6 +237,76 @@ jq '.models["code-reviewer"]=["stub/reviewer-model","stub/b"]' "$P" > "$T/p" && 
 run_release STUB_PR_STATES='{"19":"merged"}'
 ok "release starts the next stage with that stage's model" "[ \$rc = 0 ] && jq -e '.onHold==false and .stage==\"review\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 1 ] && grep -q '^orca orchestration worker-start .*--model stub/reviewer-model ' '$STUB_LOG'"
 mv "$T/pol.bak" "$P"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
+add_claim DEV-271 dev
+set_field onHold true; set_field blockerIssue DEV-271
+cp "$(state_file)" "$T/before.json"
+run_release STUB_LINEAR_STATE='Done' STUB_LIST_FAIL=1
+ok "blocker gate exit 2 leaves blockerIssue and onHold untouched with no worker" "[ \$rc = 0 ] && cmp -s '$(state_file)' '$T/before.json' && jq -e '.onHold==true and .blockerIssue==\"DEV-271\" and .stage==\"spec\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 0 ]"
+ok "blocker gate exit 2 logs one skip, never a release" "grep -q 'skip DEV-254: gate could not decide' '$T/out' && [ \$(release_log_count) = 1 ] && ! grep -q '\"result\":\"released' '$SF/logs/factory.jsonl'"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
+add_claim DEV-271 dev
+set_field onHold true; set_field blockerIssue DEV-271
+run_release STUB_LINEAR_STATE='Done' STUB_PRS='[{"number":20,"state":"open","headBranch":"outside/new","files":[{"path":"bin/merge.sh"}]}]'
+ok "settled blocker hold re-held by the gate names the new blocker and clears stale blockerIssue" "[ \$rc = 0 ] && jq -e '.onHold==true and (.blockerIssue // null)==null and .overlapPr==20 and .overlapFiles==\"bin/merge.sh\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 0 ] && grep -q 'held DEV-254: now waiting for PR 20' '$T/out'"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; write_claim_plan DEV-271 'bin/merge.sh'; clear_logs
+add_claim DEV-271 dev
+set_field onHold true; set_field overlapIssue DEV-271; set_field overlapFiles bin/merge.sh
+run_release STUB_LINEAR_STATE='Done'
+ok "settled blocker with an active local overlapping claim releases and starts the developer" "[ \$rc = 0 ] && jq -e '.onHold==false and (.overlapIssue // null)==null and (.overlapFiles // null)==null and .stage==\"dev\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 1 ] && grep -q 'released DEV-254: DEV-271 settled, starting dev' '$T/out'"
+ok "settled blocker with an active local claim logs one release line" "[ \$(release_log_count) = 1 ]"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
+add_claim DEV-255 dev
+set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.sh
+cp "$(state_file)" "$T/before.json"; cp "$P" "$T/pol.bak"
+jq '.limits.maxConcurrentImplementations=1' "$P" > "$T/p" && mv "$T/p" "$P"
+run_release STUB_PR_STATES='{"19":"merged"}'
+ok "a full global implementation cap leaves a settled hold parked with no worker" "[ \$rc = 0 ] && cmp -s '$(state_file)' '$T/before.json' && [ \$(worker_count) = 0 ] && grep -q 'waiting for a free implementation slot (1 active, limit 1)' '$T/out'"
+ok "a claim parked for capacity does not rerun the gate or log a release" "! grep -q '^gh pr list ' '$STUB_LOG' && [ \$(release_log_count) = 0 ]"
+rm -rf "$SF/state/claims/test-app/DEV-255"
+run_release STUB_PR_STATES='{"19":"merged"}'
+ok "a free global implementation slot releases the parked hold and starts one worker" "[ \$rc = 0 ] && jq -e '.onHold==false and .stage==\"dev\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 1 ] && [ \$(release_log_count) = 1 ]"
+mv "$T/pol.bak" "$P"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
+add_claim DEV-255 dev
+"$SF/bin/claimctl.sh" set-field DEV-255 onHold true; "$SF/bin/claimctl.sh" set-field DEV-255 overlapPr 19; "$SF/bin/claimctl.sh" set-field DEV-255 overlapFiles bin/merge.sh
+set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.sh
+cp "$P" "$T/pol.bak"
+jq '.limits.maxConcurrentImplementations=1' "$P" > "$T/p" && mv "$T/p" "$P"
+run_release STUB_PR_STATES='{"19":"merged"}'
+ok "two settled holds under a cap of one release only one and leave the other held" "[ \$rc = 0 ] && [ \$(worker_count) = 1 ] && jq -e '.onHold==false and .stage==\"dev\"' '$(state_file)' >/dev/null && jq -e '.onHold==true and .overlapPr==19' '$(claim_state DEV-255)' >/dev/null && [ \$(release_log_count) = 1 ]"
+mv "$T/pol.bak" "$P"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
+add_claim DEV-271 dev
+set_field onHold true; set_field blockerIssue DEV-271
+cp "$P" "$T/pol.bak"
+jq '.repositories["Second App"] = (.repositories["Test App"] + {github:"acme/second-app", slug:"second-app"})' "$P" > "$T/p" && mv "$T/p" "$P"
+mkdir -p "$SF/state/claims/second-app"
+mv "$SF/state/claims/test-app/DEV-271" "$SF/state/claims/second-app/DEV-271"
+jq '.repo="acme/second-app"' "$SF/state/claims/second-app/DEV-271/state.json" > "$T/s2" && mv "$T/s2" "$SF/state/claims/second-app/DEV-271/state.json"
+cp "$(state_file)" "$T/before.json"
+run_release STUB_LINEAR_STATE='In Progress'
+ok "a blocker active in another repository is not released before Linear says it settled" "[ \$rc = 0 ] && cmp -s '$(state_file)' '$T/before.json' && [ \$(worker_count) = 0 ] && grep -q 'waiting for DEV-271' '$T/out' && grep -q '^orca linear issue DEV-271 --json' '$STUB_LOG'"
+rm -rf "$SF/state/claims/second-app"; mv "$T/pol.bak" "$P"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
+set_field onHold true; set_field overlapIssue DEV-271; set_field overlapFiles bin/merge.sh
+cp "$P" "$T/pol.bak"
+jq '.repositories["Second App"] = (.repositories["Test App"] + {github:"acme/second-app", slug:"second-app"})' "$P" > "$T/p" && mv "$T/p" "$P"
+mkdir -p "$SF/state/claims/second-app/DEV-271"
+printf '%s\n' '{"issue":"DEV-271","repo":"acme/second-app","stage":"dev","startedAt":"2026-01-01T00:00:00Z","stageStartedAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}' > "$SF/state/claims/second-app/DEV-271/state.json"
+cp "$(state_file)" "$T/before.json"
+run_release STUB_LINEAR_STATE='In Progress'
+ok "an overlap hold on a ticket active in another repository waits for Linear state" "[ \$rc = 0 ] && cmp -s '$(state_file)' '$T/before.json' && [ \$(worker_count) = 0 ] && grep -q 'waiting for DEV-271' '$T/out' && grep -q '^orca linear issue DEV-271 --json' '$STUB_LOG'"
+run_release STUB_LINEAR_STATE='Done'
+ok "an overlap hold on a Done ticket active in another repository releases and starts the developer" "[ \$rc = 0 ] && jq -e '.onHold==false and (.overlapIssue // null)==null and .stage==\"dev\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 1 ]"
+rm -rf "$SF/state/claims/second-app"; mv "$T/pol.bak" "$P"
 
 summary_check() { # NAME EXPECT_WD EXPECT_RC [FIELD VALUE]...
   local name=$1 exp_w=$2 exp_r=$3; shift 3

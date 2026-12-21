@@ -93,8 +93,10 @@ read_prs() {
 # (overlapIssue) is parked behind it and skipped so two claims cannot hold each other in a
 # cycle. A claim held only on a pull request is still compared: if two PR-backed holds lift,
 # the first claim to re-run the gate proceeds and the second then holds on the first.
+# A claim whose ticket is already Done or Canceled is settled and skipped even when its old
+# state file is still active, so a finished blocker cannot re-hold a waiting ticket forever.
 read_other_plans() {
-  local active k state w p pl json='[]'
+  local active k state w p pl out lstate json='[]'
   active=$("$SF/bin/claimctl.sh" active) || return 1
   while IFS= read -r k; do
     [ -n "$k" ] || continue
@@ -106,6 +108,12 @@ read_other_plans() {
     [ -n "$w" ] || continue
     p="$w/FACTORY_PLAN.md"
     [ -f "$p" ] && [ -r "$p" ] || continue
+    out=$(orca linear issue "$k" --json 2>/dev/null) || return 1
+    lstate=$(printf '%s\n' "$out" | jq -r '(.result.issue.state | if type=="object" then .name else . end) // empty' 2>/dev/null) || return 1
+    case "$lstate" in
+      Done|Canceled) continue;;
+      ""|null) return 1;;
+    esac
     pl=$(plan_files "$p") || return 1
     json=$(printf '%s\n' "$json" | jq --arg k "$k" --arg t "$pl" '
       ($t | split("\n") | map(select(length>0))) as $files
