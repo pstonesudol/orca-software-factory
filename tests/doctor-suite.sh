@@ -44,6 +44,7 @@ V="$D/setup/validate-policy.sh"
 ok "the unfilled example fails (team, project and repo placeholders)" "[ $rc = 1 ] && grep -q 'FAIL  linear.teams' '$T/log/v1'"
 ok "the example policy ships empty stages.skip lists" "jq -e '.stages.skip==[] and .repositories[\"<Project Name>\"].stages.skip==[]' '$D/policy/intake-policy.example.json'"
 ok "the example policy ships scoring off with an empty repository list" "jq -e '.scoring.enabled==false and .scoring.repositories==[]' '$D/policy/intake-policy.example.json'"
+ok "the example policy ships watching off with the default label and state directory" "jq -e '.watch.enabled==false and .watch.label==\"factory-watch\" and .watch.stateDir==\"state/watch\"' '$D/policy/intake-policy.example.json'"
 echo '{ not json' > "$T/bad.json"; "$V" "$T/bad.json" >"$T/log/v2" 2>&1; rc=$?
 ok "invalid JSON: exit 2" "[ $rc = 2 ]"
 "$V" "$T/missing.json" >"$T/log/v3" 2>&1; rc=$?
@@ -61,11 +62,13 @@ jq 'del(.stages.skip, .repositories["Test App"].stages.skip)' "$SFT/intake-polic
 ok "no stages.skip key validates and leaves both stages on (exit 0)" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/noskip'"
 jq 'del(.stages, .repositories[].stages)' "$SFT/intake-policy.json" > "$T/nostages.json"; "$V" "$T/nostages.json" >"$T/log/nostages" 2>&1; rc=$?
 ok "no stages object at all validates and leaves both stages on (exit 0)" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/nostages'"
+jq 'del(.watch)' "$SFT/intake-policy.json" > "$T/nowatch.json"; "$V" "$T/nowatch.json" >"$T/log/nowatch" 2>&1; rc=$?
+ok "a policy with no watch block at all validates (exit 0)" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/nowatch'"
 for sk in '.stages.skip=["triage"]' '.stages.skip=["spec"]' '.stages.skip=["triage","spec"]' '.repositories["Test App"].stages.skip=["spec"]' '.repositories["Test App"].stages.skip=[]'; do
   jq "$sk" "$SFT/intake-policy.json" > "$T/sk.json"; "$V" "$T/sk.json" >"$T/log/sk" 2>&1; rc=$?
   ok "skip setting validates: $sk" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/sk'"
 done
-for pc in 'linear.onlyIssues="ENG-1"|onlyIssues as a string' '.linear.projects=["No Such"]|a project without a repository entry' '.merge.mode="maybe"|an invalid merge.mode' '.merge.requiredCheckCount=0|requiredCheckCount 0' '.repositories["Test App"].github="notarepo"|a bad owner/repo' '.limits.stageTimeoutMinutes="45"|a string limit' '.limits.ciWaitMaxMinutes="60"|a string ciWaitMaxMinutes' '.limits.ciWaitMaxMinutes=0|ciWaitMaxMinutes 0' '.limits.maxHeldClaims="10"|a string maxHeldClaims' '.limits.maxHeldClaims=0|maxHeldClaims 0' '.stages.skip="triage"|stages.skip as a non-list' '.stages.skip=false|stages.skip false is a non-list' '.stages.skip=null|stages.skip null is a non-list' '.stages.skip=["architect"]|a protected stage name' '.stages.skip=["dev"]|another protected stage name' '.stages.skip=["qa"]|another protected stage name' '.stages.skip=["review"]|another protected stage name' '.stages.skip=["typo"]|a wrong stage name' '.repositories["Test App"].stages.skip=["review"]|a protected stage in a project list' '.repositories["Test App"].stages.skip=["nope"]|a wrong stage in a project list' '.scoring.enabled="yes"|scoring.enabled as a non-boolean' '.scoring.repositories=["No Such"]|a scoring repository that is not a known name' '.scoring.repositories="Test App"|scoring.repositories as a non-list' '.scoring.repositories=[123]|a non-string scoring repository name'; do
+for pc in 'linear.onlyIssues="ENG-1"|onlyIssues as a string' '.linear.projects=["No Such"]|a project without a repository entry' '.merge.mode="maybe"|an invalid merge.mode' '.merge.requiredCheckCount=0|requiredCheckCount 0' '.repositories["Test App"].github="notarepo"|a bad owner/repo' '.limits.stageTimeoutMinutes="45"|a string limit' '.limits.ciWaitMaxMinutes="60"|a string ciWaitMaxMinutes' '.limits.ciWaitMaxMinutes=0|ciWaitMaxMinutes 0' '.limits.maxHeldClaims="10"|a string maxHeldClaims' '.limits.maxHeldClaims=0|maxHeldClaims 0' '.stages.skip="triage"|stages.skip as a non-list' '.stages.skip=false|stages.skip false is a non-list' '.stages.skip=null|stages.skip null is a non-list' '.stages.skip=["architect"]|a protected stage name' '.stages.skip=["dev"]|another protected stage name' '.stages.skip=["qa"]|another protected stage name' '.stages.skip=["review"]|another protected stage name' '.stages.skip=["typo"]|a wrong stage name' '.repositories["Test App"].stages.skip=["review"]|a protected stage in a project list' '.repositories["Test App"].stages.skip=["nope"]|a wrong stage in a project list' '.scoring.enabled="yes"|scoring.enabled as a non-boolean' '.scoring.repositories=["No Such"]|a scoring repository that is not a known name' '.scoring.repositories="Test App"|scoring.repositories as a non-list' '.scoring.repositories=[123]|a non-string scoring repository name' '.watch.enabled="yes"|watch.enabled as a non-boolean' '.watch.label="factory,watch"|a watch.label with a comma' '.watch.label="factory\u0007watch"|a watch.label with a control character' '.watch.stateDir="/tmp/watch"|an absolute watch.stateDir' '.watch.stateDir="../watch"|a watch.stateDir containing ..'; do
   expr="${pc%%|*}"; label="${pc#*|}"; case "$expr" in .*) ;; *) expr=".$expr";; esac
   jq "$expr" "$SFT/intake-policy.json" > "$T/p2.json"; "$V" "$T/p2.json" >"$T/log/v5" 2>&1; rc=$?
   ok "validate-policy fails on $label" "[ $rc = 1 ] && grep -q '^FAIL' '$T/log/v5'"
@@ -245,7 +248,8 @@ POL_LABELS=$(jq -r '[
   .ideas.labels.specReady,
   .ideas.labels.approveSplit,
   .ideas.labels.approveProject,
-  .ideas.labels.childPlanLabel
+  .ideas.labels.childPlanLabel,
+  .watch.label
 ] | map(select(type == "string" and length > 0)) | unique[]' "$D/policy/intake-policy.example.json")
 README_LABELS=$(awk '/^## Labels$/{f=1;next} f&&/^## /{exit} f' "$D/README.md" | sed -nE 's/^\| `([^`]+)` \|.*/\1/p')
 MISSING=""
