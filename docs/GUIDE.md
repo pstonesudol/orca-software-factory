@@ -21,6 +21,7 @@ Install it at `~/.orca/software-factory/`:
 | `bin/` | Scripts: claims, locks, worker launch, PR, merge queue, finish, cleanup, watchdog, restart recovery. |
 | `precheck-intake.sh`, `precheck-health.sh` | Cheap deterministic gates (from `prechecks/`) that decide whether an AI sweep needs to wake at all. |
 | `state/claims/<slug>/<KEY>/state.json` | One directory per ticket. `mkdir` is the atomic claim. |
+| `state/watch/<slug>/pr-<N>.json` | One file per watched pull request, holding its own recorded state. |
 | `state/locks/` | Lock directories: `pr-<slug>-<N>` (pass `pr-<N>` to `lock.sh`), global `merge-queue` and `e2e`. |
 | `logs/factory.jsonl` | One JSON line per action. |
 
@@ -32,12 +33,16 @@ Install it at `~/.orca/software-factory/`:
 
 `bin/score-pr.sh <PR>` scores one factory PR against the rubrics in `ofs/scorers/` (install them at `~/.orca/software-factory/scorers/`). Scores are advisory, judged by a different model family than the builder, and not yet benchmarked. The script only reads GitHub and Linear and writes `logs/scores.jsonl`. Scoring is no longer manual only: when `scoring.enabled` is true and the repository's policy key is in `scoring.repositories`, `bin/finish.sh` starts the scorer in the background after the ticket is Done. Every score line names the repository in a `repo` field. A per-repository, per-PR lock and a per-rubric check of `scores.jsonl` keep a repeated finish from scoring the same rubric twice on a PR, while a later run can still fill in a missing rubric. A failing or stopped scorer is logged to `logs/factory.jsonl` (and its output goes to `logs/score-pr.log`) and changes no merge result, ticket, label or pull request. There is still no scheduled scorer sweep. There is a weekly score summary: `bin/score-summary.sh` reads `logs/scores.jsonl` without writing anything and reports trends per judge and per developer model plus the most common reasons for low scores, and the `score-summary-sweep` automation has the Factory Lead summarize it in chat on a placeholder weekly cadence.
 
+## Watched pull requests (settings only)
+
+The top-level `watch` block in `intake-policy.json` names pull requests the factory did not open but must keep up to date with the base branch. It has three keys: `enabled` (off by default), `label` (default `factory-watch`) and `stateDir` (default `state/watch`). The label never allows a merge. Each watched pull request's own state is kept at `state/watch/<slug>/pr-<N>.json` under `~/.orca/software-factory`, and the label is created on the forge on first use. No sweep acts on a watched pull request yet; checking and updating them is a later change. An older installation adds the block to its own `intake-policy.json` by hand, because `setup/init.sh upgrade` never touches the policy.
+
 ## Prerequisites and first-run checklist
 
 Start with the master switch off. Nothing below acts on real tickets until step 9.
 
 1. Orca installed and signed in, with the OpenCode harness working (`opencode models` lists your ids) and `gh` signed in as the repository owner with push and PR rights.
-2. Linear connected (`orca linear` works) and the Linear labels created in the team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. GitHub labels `awaiting-merge-approval` and `merge-approved` are created on first use. See [Labels](../README.md#labels) in the README for what each label means and who adds it.
+2. Linear connected (`orca linear` works) and the Linear labels created in the team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. GitHub labels `awaiting-merge-approval`, `merge-approved` and `factory-watch` are created on first use. See [Labels](../README.md#labels) in the README for what each label means and who adds it.
 3. The repository checkout added to Orca, dependencies installed once, and its CI check names noted (set `checksRe` and `requiredCheckCount` in its repository block).
 4. Copy `policy/intake-policy.example.json` to `~/.orca/software-factory/intake-policy.json`, fill the placeholders, keep `"enabled": false`, `merge.allowBotMerge` false and `merge.mode` onApproval for now. Copy `bin/`, `shim/`, `prechecks/` and `PLAYBOOK.md` into `~/.orca/software-factory/`, make the scripts executable.
 5. Create the ten bots (see Bot setup below), copy each `bots/<name>/SOUL.md` into its bot folder and fill the placeholders.
@@ -147,7 +152,7 @@ a quick action to this layer's own check while still being read as one by GitLab
 untrusted source (a CI log, an issue, another comment) merge the request on its own. The same text also has every em
 and en dash rewritten to a plain hyphen, the same cleaning `bin/nodash.sh` does for `gh` and `orca`: `bin/forge-gitlab.sh`
 does this itself, since its own writes are now raw `glab api` calls that `bin/nodash.sh` (run through `shim/glab`)
-never sees text inside at all. See `docs/INSTALL.md`, "GitLab repositories", for the policy block.
+never sees text inside at all. See `setup/INSTALL.md`, "GitLab repositories", for the policy block.
 
 GitLab's own default permissions let anyone with at least the Reporter role add a label to a merge request (GitLab's
 permissions documentation lists "Merge requests: Add labels" starting at Reporter, below Developer and Maintainer),
@@ -203,7 +208,7 @@ See also `docs/role-usage-notes.md` for what each role contributed in the first 
 
 ## How it runs
 
-1. **Intake sweep** (every 15 minutes) and **health sweep** (hourly) are Orca automations with the precheck scripts as gates. Event automations (CI failed, review comment, Linear issue created or moved) wake the Factory Lead as well.
+1. **Intake sweep** (every 10 minutes) and **health sweep** (every 30 minutes) are Orca automations with the precheck scripts as gates. Event automations (CI failed, review comment, Linear issue created or moved) wake the Factory Lead as well.
 2. **Claim**: eligible ticket (team, project, state Todo, label `agent-ready`, assignee per policy, no excluded label, title without an excluded prefix), under the concurrency limit on claims that can progress. A claim with `onHold` true uses no implementation slot and counts against `limits.maxHeldClaims`; the sweep stops at either cap and reports both counts (for example, `2 active, 3 held`). Claim = `bin/claimctl.sh claim <KEY>`, Linear to In Progress, a comment.
 3. **Pipeline**: `bin/run.sh <KEY> <stage> <model>` starts one worker per stage in the ticket's worktree. Workers get the ticket text as untrusted data.
 4. **PR**: `bin/pr.sh`. Title must follow `prTitleRule` (default Conventional Commits), body must follow the repo's PR template.

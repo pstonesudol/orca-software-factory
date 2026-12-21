@@ -46,6 +46,8 @@ docker run --rm -v "$PWD:/mnt:ro" -w /mnt \
 docker run --rm -v "$PWD:/mnt:ro" -w /mnt rhysd/actionlint:1.7.12
 ```
 
+When docker is not usable, checks 3 and 4 can be run from local `shellcheck` and `actionlint` binaries with the same arguments, and the docker-based checks should be noted as not run.
+
 The test suites under `tests/` use stubs and temporary directories; they do not call GitHub, GitLab, Linear or Orca live.
 
 ## Commits and pull requests

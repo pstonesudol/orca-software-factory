@@ -240,6 +240,45 @@ ensure_label() { # REPO NAME COLOR DESCRIPTION
 }
 approval_label() { jq -r '.merge.approval.approvedLabel // "merge-approved"' "$POL"; }
 awaiting_label() { jq -r '.merge.approval.awaitingLabel // "awaiting-merge-approval"' "$POL"; }
+# Watch settings (DEV-197). Every key is optional and an unusable value falls back
+# to the documented default, recorded in logs/factory.jsonl. validate-policy.sh is
+# the loud gate for a bad value; lib.sh never exits on one because every script
+# sources it.
+watch_enabled() { jq -e '.watch.enabled == true' "$POL" >/dev/null 2>&1; }
+watch_label() {
+  local v present ok
+  present=$(jq -r '(.watch|type=="object") and (.watch|has("label")) and (.watch.label != null)' "$POL" 2>/dev/null)
+  if [ "$present" != true ]; then printf 'factory-watch\n'; return 0; fi
+  v=$(jq -r '.watch.label | if type=="string" then . else tostring end' "$POL" 2>/dev/null)
+  ok=$(jq -r '.watch.label | type=="string" and length>0 and test("[^[:space:]]") and (test(",")|not) and (test("[[:cntrl:]]")|not)' "$POL" 2>/dev/null)
+  if [ "$ok" != true ]; then
+    log "" watch "ignored watch.label: $v"
+    printf 'factory-watch\n'
+    return 0
+  fi
+  printf '%s\n' "$v"
+}
+watch_state_dir() {
+  local v present
+  present=$(jq -r '(.watch|type=="object") and (.watch|has("stateDir")) and (.watch.stateDir != null)' "$POL" 2>/dev/null)
+  v="state/watch"
+  if [ "$present" = true ]; then
+    local raw
+    raw=$(jq -r '.watch.stateDir | if type=="string" then . else tostring end' "$POL" 2>/dev/null)
+    if [ -n "$raw" ] && jq -e '.watch.stateDir|type=="string"' "$POL" >/dev/null 2>&1 && [[ "$raw" != /* && "$raw" != *..* ]]; then
+      v="$raw"
+    else
+      log "" watch "ignored watch.stateDir: $raw"
+    fi
+  fi
+  printf '%s/%s/%s\n' "$SF" "$v" "$PROJECT_SLUG"
+}
+watch_state_file() { # PR_NUMBER
+  printf '%s/pr-%s.json\n' "$(watch_state_dir)" "$1"
+}
+ensure_watch_label() {
+  ensure_label "$REPO_GH" "$(watch_label)" 1D76DB "Software Factory: keep this pull request up to date with the base branch"
+}
 # Effective merge.reviewWait object for the current repository, or empty when unset (per-repository override wins).
 review_wait() { repo_value '.reviewWait // $policy.merge.reviewWait // empty'; }
 # The default approval command is per forge: GitLab's "/merge" note is a built-in quick action that merges on its own,
