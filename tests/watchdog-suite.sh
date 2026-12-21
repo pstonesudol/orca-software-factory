@@ -14,7 +14,9 @@ cat > "$T/stub/gh" <<'EOF'
 echo "gh $*" >> "$STUB_LOG"
 case "$*" in
   "auth status") echo "Logged in"; exit 0;;
-  "pr list "*) [ -n "$STUB_PR_LIST_JSON" ] && echo "$STUB_PR_LIST_JSON"; exit 0;;
+  "pr list "*)
+    [ "$STUB_PR_LIST_FAIL" = 1 ] && exit 1
+    [ -n "$STUB_PR_LIST_JSON" ] && echo "$STUB_PR_LIST_JSON"; exit 0;;
   *"--json statusCheckRollup"*)
     [ "$STUB_CHECKS_FAIL" = 1 ] && exit 1
     printf '%s\n' "$STUB_CHECKS_JSON"; exit 0;;
@@ -162,13 +164,14 @@ cp "$T/merge.sh.real" "$SFT/bin/merge.sh"
 echo "--- DEV-547: CI wait is not a stall"
 export GH_TRY_FAST=1
 PUSHED_RECENT=$(date -u -v-5M +%FT%TZ)
+PUSHED_MID=$(date -u -v-50M +%FT%TZ)
 PUSHED_OLD=$(date -u -v-120M +%FT%TZ)
 set_pr() { jq --argjson n "$1" '.prNumber=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; }
 
 # 1. Running checks with a recorded prNumber, dry run: waiting on CI, never released.
 state qa "$OLD" "$OLD" "$OLD"; set_pr 5
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
-STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_OLD" \
+STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_MID" \
   "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog" 2>&1
 ok "running checks (dry): waiting on CI for PR 5, not released" "grep -q 'ok ENG-1: stage qa waiting on CI for PR 5 (1 checks running), not released' '$T/log/watchdog' && ! grep -q 'WOULD release' '$T/log/watchdog' && grep -q 'waiting on CI for PR 5' '$SFT/logs/factory.jsonl'"
 ok "running checks (dry): no heartbeat is written" "jq -e --arg o '$OLD' '.heartbeatAt == \$o' '$F' >/dev/null"
@@ -176,7 +179,7 @@ ok "running checks (dry): no heartbeat is written" "jq -e --arg o '$OLD' '.heart
 # 2. Running checks, real run: heartbeat refreshes, stage stays, claim stays active, never needs-human.
 state qa "$OLD" "$OLD" "$OLD"; set_pr 5
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
-STUB_CHECKS_JSON='[{"name":"build","state":"pending"},{"name":"test","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_OLD" \
+STUB_CHECKS_JSON='[{"name":"build","state":"pending"},{"name":"test","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_MID" \
   "$SFT/bin/watchdog.sh" > "$T/log/watchdog-real" 2>&1
 ok "running checks (real): heartbeat written newer than the old timestamps" "jq -e --arg o '$OLD' '.heartbeatAt != null and .heartbeatAt > \$o' '$F' >/dev/null"
 ok "running checks (real): stage unchanged, claim active, needs-human never called" "jq -e '.stage==\"qa\"' '$F' >/dev/null && '$C' active all | grep -qx ENG-1 && ! grep -q 'needs-human' '$STUB_LOG'"
@@ -185,7 +188,7 @@ ok "running checks (real): output says waiting on CI for PR 5" "grep -q 'ok ENG-
 # 3. No prNumber, but an open change request on factory/ENG-1 from pr list, running checks: fallback lookup.
 state fix "$OLD" "$OLD" "$OLD"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
-STUB_PR_LIST_JSON='[{"number":5,"state":"open"}]' STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_OLD" \
+STUB_PR_LIST_JSON='[{"number":5,"state":"open"}]' STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_MID" \
   "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog" 2>&1
 ok "no prNumber: fallback lists factory/ENG-1 and keeps the claim while checks run" "grep -q 'gh pr list .*--head factory/ENG-1 --state open' '$STUB_LOG' && grep -q 'ok ENG-1: stage fix waiting on CI for PR 5 (1 checks running), not released' '$T/log/watchdog' && ! grep -q 'WOULD release' '$T/log/watchdog'"
 
@@ -209,5 +212,50 @@ state qa "$OLD" "" "$OLD"; set_pr 5
 STUB_CHECKS_FAIL=1 STUB_PUSHED_AT="$PUSHED_OLD" \
   "$SFT/bin/watchdog.sh" > "$T/log/watchdog-unreadable" 2>&1
 ok "unreadable checks: printed and logged, not released, no heartbeat" "grep -q 'skip ENG-1: stage qa idle .*m but PR 5 checks could not be read, not released' '$T/log/watchdog-unreadable' && grep -q 'PR 5 checks could not be read, not released' '$SFT/logs/factory.jsonl' && ! grep -q 'WOULD release' '$T/log/watchdog-unreadable' && jq -e '.stage==\"qa\" and (has(\"heartbeatAt\") | not)' '$F' >/dev/null && ! grep -q 'needs-human' '$STUB_LOG'"
+
+# 7. Pending checks older than limits.ciWaitMaxMinutes: stop heartbeating and release (dry and real).
+state qa "$OLD" "$OLD" "$OLD"; set_pr 5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-ci-exceeded-dry" 2>&1
+ok "pending checks past ciWaitMaxMinutes (dry): WOULD release, no CI wait, no heartbeat write" "grep -q 'WOULD release ENG-1: stage qa idle .*m (limit 45m)' '$T/log/watchdog-ci-exceeded-dry' && ! grep -q 'waiting on CI' '$T/log/watchdog-ci-exceeded-dry' && jq -e --arg o '$OLD' '.heartbeatAt == \$o' '$F' >/dev/null"
+
+state qa "$OLD" "$OLD" "$OLD"; set_pr 5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-ci-exceeded-real" 2>&1
+ok "pending checks past ciWaitMaxMinutes (real): released with needs-human, no heartbeat refresh" "grep -q 'released ENG-1: stage qa idle .*m' '$T/log/watchdog-ci-exceeded-real' && ! grep -q 'waiting on CI' '$T/log/watchdog-ci-exceeded-real' && jq -e --arg o '$OLD' '.stage==\"released\" and .heartbeatAt == \$o' '$F' >/dev/null && grep -q 'needs-human' '$STUB_LOG'"
+
+# 8. limits.ciWaitMaxMinutes from policy bounds the wait (30m limit with a 50m old push releases).
+jq '.limits.ciWaitMaxMinutes=30' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+state qa "$OLD" "$OLD" "$OLD"; set_pr 5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_MID" \
+  "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-ci-policy" 2>&1
+ok "configured ciWaitMaxMinutes 30: pending checks on a 50m old push would release" "grep -q 'WOULD release ENG-1: stage qa idle .*m (limit 45m)' '$T/log/watchdog-ci-policy' && ! grep -q 'waiting on CI' '$T/log/watchdog-ci-policy'"
+jq '.limits.ciWaitMaxMinutes=60' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+
+# 9. Unreadable push time falls back to the ciWaitStartedAt claim field for the bound.
+state qa "$OLD" "$OLD" "$OLD"; set_pr 5
+jq --arg t "$PUSHED_OLD" '.ciWaitStartedAt=$t' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="" \
+  "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-ci-field" 2>&1
+ok "unreadable push time: old ciWaitStartedAt bounds pending checks and would release" "grep -q 'WOULD release ENG-1: stage qa idle .*m (limit 45m)' '$T/log/watchdog-ci-field' && ! grep -q 'waiting on CI' '$T/log/watchdog-ci-field'"
+
+state qa "$OLD" "$OLD" "$OLD"; set_pr 5
+jq --arg t "$PUSHED_RECENT" '.ciWaitStartedAt=$t' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="" \
+  "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-ci-field-recent" 2>&1
+ok "unreadable push time: recent ciWaitStartedAt keeps waiting on CI" "grep -q 'ok ENG-1: stage qa waiting on CI for PR 5 (1 checks running), not released' '$T/log/watchdog-ci-field-recent' && ! grep -q 'WOULD release' '$T/log/watchdog-ci-field-recent'"
+
+# 10. Failed open PR lookup: fail closed, log, unlock and continue; no release or heartbeat.
+state qa "$OLD" "" "$OLD"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_PR_LIST_FAIL=1 STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-prlistfail" 2>&1
+ok "failed PR lookup: printed and logged, not released, no heartbeat or needs-human" "grep -q 'skip ENG-1: stage qa idle .*m but open PR list for factory/ENG-1 could not be read, not released' '$T/log/watchdog-prlistfail' && grep -q 'open PR list for factory/ENG-1 could not be read, not released' '$SFT/logs/factory.jsonl' && jq -e '.stage==\"qa\" and (has(\"heartbeatAt\") | not)' '$F' >/dev/null && ! grep -q 'needs-human' '$STUB_LOG'"
+ok "failed PR lookup: per-ticket lock is released" "! '$SFT/bin/lock.sh' show claim-test-app-ENG-1 >/dev/null 2>&1"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
