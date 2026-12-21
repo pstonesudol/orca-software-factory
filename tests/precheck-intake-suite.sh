@@ -108,6 +108,17 @@ rm -rf "$SF/state/claims/test-app/ENG-2"
 run
 ok "parked overlap claim wakes when its blocking ticket is no longer active" "[ $rc = 0 ]"
 
+# DEV-551: with the overlap gate off for the repository the precheck wakes a parked
+# claim at once so the lead reruns bin/overlap.sh and lifts the hold.
+defaults; parked
+jq '.overlap={enabled:false,ignore:[]}' "$P" > "$T/p" && mv "$T/p" "$P"
+run STUB_STATE=open
+ok "parked overlap claim exits 0 (wake) when overlap.enabled is false" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+defaults; parked
+jq '.overlap={enabled:true,ignore:[]}' "$P" > "$T/p" && mv "$T/p" "$P"
+run STUB_STATE=open
+ok "parked overlap claim still exits 1 when overlap.enabled is true" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'pr view 7 -R acme/test-app --json state' '$STUB_LOG'"
+
 defaults; awaiting
 run STUB_STATE_FAIL=1
 ok "failed PR state read exits 2, never 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-intake.sh)' '$T/err'"
