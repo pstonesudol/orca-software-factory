@@ -8,6 +8,30 @@ K=$1
 [[ "$K" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] || { echo "overlap: invalid issue key" >&2; exit 2; }
 W=$(worktree_of "$K")
 PLAN="${FACTORY_PLAN_PATH:-${W:+$W/FACTORY_PLAN.md}}"
+# Lift this claim's own overlap hold. An owner-decision hold carries none of these
+# overlap fields and is never touched.
+lift_overlap_hold() {
+  local F
+  F="$(claim_dir "$K")/state.json"
+  if [ -f "$F" ] && jq -e '(.overlapPr // null) != null or (.overlapFiles // null) != null or (.overlapIssue // null) != null' "$F" >/dev/null; then
+    "$SF/bin/claimctl.sh" set-field "$K" onHold false || exit 2
+    "$SF/bin/claimctl.sh" set-field "$K" overlapPr null || exit 2
+    "$SF/bin/claimctl.sh" set-field "$K" overlapFiles null || exit 2
+    if jq -e '(.overlapIssue // null) != null' "$F" >/dev/null; then
+      "$SF/bin/claimctl.sh" set-field "$K" overlapIssue null || exit 2
+    fi
+    log "$K" overlap "hold lifted"
+  fi
+}
+# A policy switch turns the gate off completely. Nothing is compared and no lock is
+# taken: only this claim's state file is written, so a contended lock must not turn a
+# switched-off gate into exit 2.
+if ! overlap_enabled; then
+  lift_overlap_hold
+  log "$K" overlap "check off (policy)"
+  echo "overlap: check off (policy)"
+  exit 0
+fi
 # Serialize the check-then-act for this project so two simultaneous gates cannot both
 # pass against each other before either records its hold.
 LOCK_NAME="overlap-$PROJECT_SLUG"
@@ -93,6 +117,33 @@ if ! PLAN_LIST=$(retry read_plan); then
   echo "overlap: cannot read plan for $K (${PLAN:-no worktree plan})" >&2
   exit 2
 fi
+# Drop paths named by the global overlap.ignore glob list. A path not in the plan can
+# never match either comparison, so filtering the plan list covers both open pull
+# requests and other active claims' plans.
+IGNORE_GLOBS=$(overlap_ignore_globs)
+if [ -n "$IGNORE_GLOBS" ] && [ -n "$PLAN_LIST" ]; then
+  KEPT_PLAN=""; DROPPED_PLAN=""
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    ignored=0
+    while IFS= read -r g; do
+      [ -n "$g" ] || continue
+      # shellcheck disable=SC2254 # overlap.ignore entries are path globs on purpose
+      case "$f" in
+        $g) ignored=1; break;;
+      esac
+    done <<< "$IGNORE_GLOBS"
+    if [ "$ignored" = 1 ]; then
+      DROPPED_PLAN="${DROPPED_PLAN:+$DROPPED_PLAN, }$f"
+    else
+      KEPT_PLAN+="$f"$'\n'
+    fi
+  done <<< "$PLAN_LIST"
+  if [ -n "$DROPPED_PLAN" ]; then
+    echo "overlap: ignored by policy: $DROPPED_PLAN"
+  fi
+  PLAN_LIST="$KEPT_PLAN"
+fi
 if ! PRS=$(retry read_prs); then
   echo "overlap: cannot list open pull requests for $REPO_GH" >&2
   exit 2
@@ -127,16 +178,7 @@ MATCH=$(jq -n --argjson plan "$PLAN_JSON" --argjson prs "$PRS" --argjson claims 
   // empty') || { echo "overlap: cannot compare plan files with open pull requests and active claims" >&2; exit 2; }
 
 if [ -z "$MATCH" ]; then
-  F="$(claim_dir "$K")/state.json"
-  if [ -f "$F" ] && jq -e '(.overlapPr // null) != null or (.overlapFiles // null) != null or (.overlapIssue // null) != null' "$F" >/dev/null; then
-    "$SF/bin/claimctl.sh" set-field "$K" onHold false || exit 2
-    "$SF/bin/claimctl.sh" set-field "$K" overlapPr null || exit 2
-    "$SF/bin/claimctl.sh" set-field "$K" overlapFiles null || exit 2
-    if jq -e '(.overlapIssue // null) != null' "$F" >/dev/null; then
-      "$SF/bin/claimctl.sh" set-field "$K" overlapIssue null || exit 2
-    fi
-    log "$K" overlap "hold lifted"
-  fi
+  lift_overlap_hold
   exit 0
 fi
 KIND=$(jq -r '.kind' <<< "$MATCH")
