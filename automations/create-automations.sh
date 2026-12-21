@@ -18,14 +18,15 @@ SF="$HOME/.orca/software-factory"; BOT="Factory Lead"
 # from the automation's card in Orca ("Copy URL") and paste it into the GitLab project's Settings > Webhooks
 # (Pipeline events, Comments, Merge request events). Never write, guess, or accept that URL yourself.
 orca automations create --name "Factory event: gitlab webhook" --on 'webhook.call where="body.object_kind in pipeline,note,merge_request"' --bot "$BOT" --agent opencode --runs-in new --results-to thread --prompt "$(cat prompts/event-gitlab-webhook.txt)"   # verified: trigger-options --bot lists webhook.call with where=/pick=; the owner still copies the URL by hand into each GitLab project's webhook settings
-# Until the owner has wired that webhook, or to catch a missed or out-of-order delivery, the hourly health sweep below
-# is the fallback: it reaches the same claims and merge requests on its own schedule, just not within seconds of the event.
+# Until the owner has wired that webhook, or to catch a missed or out-of-order delivery, the health sweep below
+# (every 30 minutes) is the fallback: it reaches the same claims and merge requests on its own schedule, just not
+# within seconds of the event.
 
-orca automations create --name "Factory health sweep" --trigger "FREQ=HOURLY;BYMINUTE=0" --bot "$BOT" --agent opencode --runs-in new --results-to chat --precheck "$SF/precheck-health.sh" --prompt "$(cat prompts/health-sweep.txt)"
+orca automations create --name "Factory health sweep" --trigger "*/30 * * * *" --bot "$BOT" --agent opencode --runs-in new --results-to chat --precheck "$SF/precheck-health.sh" --prompt "$(cat prompts/health-sweep.txt)"
 
 orca automations create --name "Factory idea sweep" --trigger "*/30 * * * *" --bot "$BOT" --agent opencode --runs-in new --results-to chat --precheck "$SF/precheck-ideas.sh" --prompt "$(cat prompts/idea-sweep.txt)"
 
-orca automations create --name "Factory intake sweep" --trigger "*/15 * * * *" --bot "$BOT" --agent opencode --runs-in new --results-to chat --precheck "$SF/precheck-intake.sh" --prompt "$(cat prompts/intake-sweep.txt)"
+orca automations create --name "Factory intake sweep" --trigger "*/10 * * * *" --bot "$BOT" --agent opencode --runs-in new --results-to chat --precheck "$SF/precheck-intake.sh" --prompt "$(cat prompts/intake-sweep.txt)"
 
 # Weekly score summary, read-only. Cron cadence is a placeholder (Monday 09:00) to be confirmed by the owner.
 orca automations create --name "Factory score summary" --trigger "0 9 * * 1" --bot "$BOT" --agent opencode --runs-in new --results-to chat --prompt "$(cat prompts/score-summary-sweep.txt)"
