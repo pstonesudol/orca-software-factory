@@ -1,7 +1,8 @@
 #!/bin/bash
 # tests/stage-suite.sh [REPO_DIR]
-# Stub test for the QA stage prompt in bin/stage.sh: the generated spec must require, per acceptance
-# criterion, the exact command run, its result, and PASS or FAIL, and say why when no command was run.
+# Stub test for the QA and developer stage prompts in bin/stage.sh: the QA spec must require, per
+# acceptance criterion, the exact command run, its result, and PASS or FAIL, and say why when no
+# command was run; the developer spec must list the named pre-handoff checks and the reply line shape.
 # Uses a fake HOME and stub orca returning a fixed issue; never touches a real orca or the network.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-stage.XXXXXX") || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
@@ -41,6 +42,23 @@ ok "qa spec: keeps the QA verdict and evidence line rule" "grep -q \"Reply 'QA: 
 ok "qa spec: keeps the e2e lock text" "grep -q 'with-lock.sh e2e' '$SPEC'"
 ok "qa spec: keeps the read-only and no-commit rules" "grep -q 'do not change source files, no commits' '$SPEC'"
 ok "qa spec: keeps the orchestrator PR note" "grep -q 'not a QA criterion' '$SPEC'"
+
+echo "--- the developer stage spec lists the named pre-handoff checks"
+DEV=$("$SF/bin/stage.sh" ENG-1 dev 2>"$T/err"); rc=$?
+ok "stage.sh dev: exit 0" "[ $rc = 0 ]"
+ok "stage.sh dev: prints a spec file" "[ -n '$DEV' ] && [ -s '$DEV' ]"
+ok "dev spec: starts with Stage 4 DEVELOPER" "[ \"\$(head -n1 '$DEV')\" = 'Stage 4 DEVELOPER. Follow FACTORY_PLAN.md.' ] || head -n1 '$DEV' | grep -q '^Stage 4 DEVELOPER'"
+ok "dev spec: names the pre-handoff checks" "grep -q 'named pre-handoff checks' '$DEV'"
+ok "dev spec: lists lint, typecheck, unit tests and e2e" "grep -q 'lint' '$DEV' && grep -q 'typecheck' '$DEV' && grep -q 'unit tests' '$DEV' && grep -q 'e2e' '$DEV'"
+ok "dev spec: requires shellcheck only for a shell repository" "grep -q 'shellcheck, only when this is a shell repository' '$DEV' && grep -q 'never invent shellcheck for a repository that has no shell scripts' '$DEV'"
+ok "dev spec: allows a stated skip of an absent check" "grep -q 'skip shellcheck with that reason' '$DEV' && grep -q 'Skip a check the repository does not have with a stated reason' '$DEV'"
+ok "dev spec: requires one line per check with exact command and PASS, FAIL or SKIPPED" "grep -q 'one line per pre-handoff check' '$DEV' && grep -q 'exact command' '$DEV' && grep -q 'PASS, FAIL or SKIPPED' '$DEV'"
+ok "dev spec: keeps branch factory/ENG-1" "grep -q 'branch factory/ENG-1' '$DEV'"
+ok "dev spec: keeps Conventional Commit types" "grep -q 'Conventional Commits type (feat, fix, docs, chore, refactor, test)' '$DEV'"
+ok "dev spec: keeps never commit FACTORY_PLAN.md" "grep -q 'Never stage or commit FACTORY_PLAN.md' '$DEV'"
+ok "dev spec: keeps do not push" "grep -q 'Do not push' '$DEV'"
+ok "dev spec: keeps the e2e lock text" "grep -q 'with-lock.sh e2e' '$DEV'"
+ok "dev spec: keeps the DEV: DONE verdict" "grep -q \"Reply 'DEV: DONE'\" '$DEV'"
 
 echo "passed: $pass, failed: $fail"
 [ "$fail" = 0 ]

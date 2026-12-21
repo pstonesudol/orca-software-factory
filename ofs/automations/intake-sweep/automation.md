@@ -6,8 +6,8 @@ triggers:
   - provider: schedule
     event: cron_fired
     schedule:
-      name: every-15-minutes
-      cron: "*/15 * * * *"
+      name: every-10-minutes
+      cron: "*/10 * * * *"
 x-orca:
   precheck: precheck-intake.sh
   runsIn: new
