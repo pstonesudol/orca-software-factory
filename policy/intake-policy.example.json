@@ -166,10 +166,12 @@
     "childState": "Todo",
     "models": {
       "design": [
-        "<provider>/<architect-model-id>"
+        "<provider>/<architect-model-id>",
+        "<provider>/<architect-fallback-model-id>"
       ],
       "criteria": [
-        "<provider>/<spec-validator-model-id>"
+        "<provider>/<spec-validator-model-id>",
+        "<provider>/<spec-validator-fallback-model-id>"
       ]
     },
     "output": "Linear comments: problem, options, recommendation, risks, acceptance criteria, split checklist and project plan. Owner chooses approve-split or approve-project."

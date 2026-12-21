@@ -340,4 +340,30 @@ ok "doctor --sf shows the implementation slots of the chosen install, not HOME" 
 ok "doctor --sf warns when the chosen install reached its held cap" "grep -q '^WARN  held claims reached limits.maxHeldClaims: 2 held (cap 2)\$' '$T/log/doc.out'"
 ok "doctor --sf is read only on the chosen install" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ]"
 
+echo "--- DEV-538: the role to model map"
+EX="$D/policy/intake-policy.example.json"
+PB="$D/docs/PLAYBOOK.md"
+ok "every model list in the example policy has a primary and a fallback" "jq -e '[.models[], .ideas.models[]] | all(type == \"array\" and length >= 2)' '$EX' >/dev/null"
+EXPECTED_ROLES="architect code-reviewer developer escalation factory-lead pr-maintenance qa-validator spec-validator triage"
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertion
+GOT_ROLES=$(jq -r '.models | keys | sort | join(" ")' "$EX")
+ok "the example policy covers exactly the nine documented roles" "[ \"\$GOT_ROLES\" = '$EXPECTED_ROLES' ]"
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertion
+VAL_ROLES=$(sed -n 's/^ *for role in \(.*\); do$/\1/p' "$D/setup/validate-policy.sh" | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')
+ok "validate-policy.sh checks the same roles the example policy documents" "[ \"\$VAL_ROLES\" = '$EXPECTED_ROLES' ]"
+MAP_KEYS=$(jq -r '(.models | keys) + ["ideas.models.design", "ideas.models.criteria"] | .[]' "$EX")
+MAP_ROWS=$(awk '/^## Model IDs/{f=1;next} f' "$PB" | sed -nE 's/^\| `([^`]+)` \|.*/\1/p')
+MISSING_MAP=""
+for k in $MAP_KEYS; do
+  printf '%s\n' "$MAP_ROWS" | grep -Fxq -- "$k" || MISSING_MAP="$MISSING_MAP $k"
+done
+[ -z "$MISSING_MAP" ] || echo "  missing from the PLAYBOOK role to model map:$MISSING_MAP"
+ok "every policy model key is a row in the PLAYBOOK role to model map" "[ -z '$MISSING_MAP' ]"
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertion
+ESC_LINE=$(grep 'Escalate to the escalation model once if a stage fails twice' "$PB")
+ok "the playbook states a stage that fails twice escalates to the escalation model" "[ -n \"\$ESC_LINE\" ]"
+ok "the playbook escalation rule labels the ticket needs-human after the second failure" "printf '%s\n' \"\$ESC_LINE\" | grep -q 'needs-human'"
+ok "the playbook model map names models.escalation as the escalation target" "awk '/^## Model IDs/{f=1} f' '$PB' | grep -Fq 'models.escalation'"
+ok "the example policy gives models.escalation a primary and a fallback" "jq -e '.models.escalation | (type == \"array\" and length >= 2)' '$EX' >/dev/null"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
