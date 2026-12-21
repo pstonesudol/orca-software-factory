@@ -15,7 +15,7 @@ cat > "$T/stub/gh" <<'EOF'
 echo "gh $*" >> "$STUB_LOG"
 case "$*" in
   "auth status") echo "Logged in"; exit 0;;
-  "pr view"*) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; exit 0;;
+  "pr view"*) echo '{"headSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'; exit 0;;
   "pr diff"*) echo "diff --git a/file b/file"; exit 0;;
 esac
 exit 0
@@ -40,6 +40,7 @@ case "$1 $2" in
     fi
     echo '{"ok":true,"result":{"messageId":"msg-1","chatId":"chat-1"}}';;
   "orchestration worker-show") echo '{"ok":true,"result":{"stage":"running"}}';;
+  "orchestration worker-stop") echo '{"ok":true}';;
   "orchestration worker-start") echo '{"ok":true,"result":{"dispatchId":"disp-1"}}';;
 esac
 exit 0
@@ -238,5 +239,93 @@ ok "busy claim lock: start reports claim busy" "grep -q 'claim busy' '$T/log/r11
 ok "busy claim lock: start sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
 ok "busy claim lock: start records no bot route" "[ -z \"\$(field ENG-11 reviewRoute)\" ]"
 "$SFT/bin/claimctl.sh" unlock ENG-11
+
+# 12. A late reply for the current head is accepted while the fallback worker reviewer is still running.
+fresh_claim ENG-12
+"$SFT/bin/claimctl.sh" set-field ENG-12 reviewRoute worker-fallback
+"$SFT/bin/claimctl.sh" set-field ENG-12 dispatchId disp-1
+"$SFT/bin/claimctl.sh" set-field ENG-12 botSentAt "$(date -u -v-20M +%FT%TZ)"
+printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply12"
+printf 'QA: PASS\nQA evidence\n' > "$T/qa12"
+: > "$STUB_LOG"
+"$SFT/bin/review-stage.sh" finish ENG-12 12 "$T/reply12" "$T/qa12" stub/qa-model > "$T/log/r12" 2>&1; rc=$?
+ok "late reply while worker runs: finish exits 0" "[ $rc = 0 ]"
+ok "late reply while worker runs: posts exactly one PR comment" "[ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ]"
+ok "late reply while worker runs: stops the fallback worker" "grep -q '^orca orchestration worker-stop --dispatch disp-1 ' '$STUB_LOG'"
+ok "late reply while worker runs: records botReplyAt" "[ -n \"\$(field ENG-12 botReplyAt)\" ]"
+ok "late reply while worker runs: records botVerdict APPROVED" "[ \"\$(field ENG-12 botVerdict)\" = APPROVED ]"
+ok "late reply while worker runs: records botLateAccepted" "[ -n \"\$(field ENG-12 botLateAccepted)\" ]"
+ok "late reply while worker runs: sets reviewRoute back to bot" "[ \"\$(field ENG-12 reviewRoute)\" = bot ]"
+ok "late reply while worker runs: logs the acceptance" "grep -q 'late bot reply accepted for head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: fallback worker disp-1 stopped' '$SFT/logs/factory.jsonl'"
+ok "late reply while worker runs: records the posted review head" "[ \"\$(field ENG-12 reviewPostedHead)\" = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ]"
+
+# 13. A late reply after the worker review posted is still ignored.
+fresh_claim ENG-13
+"$SFT/bin/claimctl.sh" set-field ENG-13 reviewRoute worker-fallback
+"$SFT/bin/claimctl.sh" set-field ENG-13 dispatchId disp-1
+"$SFT/bin/claimctl.sh" set-field ENG-13 reviewPostedHead aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+"$SFT/bin/claimctl.sh" set-field ENG-13 botSentAt "$(date -u -v-20M +%FT%TZ)"
+printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply13"
+printf 'QA: PASS\nQA evidence\n' > "$T/qa13"
+: > "$STUB_LOG"
+"$SFT/bin/review-stage.sh" finish ENG-13 12 "$T/reply13" "$T/qa13" stub/qa-model > "$T/log/r13" 2>&1; rc=$?
+ok "late reply after worker posted: finish exits 4" "[ $rc = 4 ]"
+ok "late reply after worker posted: reports the posted review for the head" "grep -q '^IGNORED: late bot reply ignored: the worker review is already posted for head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' '$T/log/r13'"
+ok "late reply after worker posted: logs the ignored reply" "grep -q 'late bot reply ignored: the worker review is already posted for head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' '$SFT/logs/factory.jsonl'"
+ok "late reply after worker posted: posts no comment" "! grep -q '^gh pr comment ' '$STUB_LOG'"
+ok "late reply after worker posted: stops no worker" "! grep -q '^orca orchestration worker-stop ' '$STUB_LOG'"
+ok "late reply after worker posted: records no botReplyAt" "[ -z \"\$(field ENG-13 botReplyAt)\" ]"
+
+# 14. A CHANGES REQUESTED late reply while the worker runs exits 3, posts the comment and stops the worker.
+fresh_claim ENG-14
+"$SFT/bin/claimctl.sh" set-field ENG-14 reviewRoute worker-fallback
+"$SFT/bin/claimctl.sh" set-field ENG-14 dispatchId disp-1
+"$SFT/bin/claimctl.sh" set-field ENG-14 botSentAt "$(date -u -v-20M +%FT%TZ)"
+printf 'REVIEW: CHANGES REQUESTED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nFix the bug.\n' > "$T/reply14"
+printf 'QA: PASS\nQA evidence\n' > "$T/qa14"
+: > "$STUB_LOG"
+"$SFT/bin/review-stage.sh" finish ENG-14 12 "$T/reply14" "$T/qa14" stub/qa-model > "$T/log/r14" 2>&1; rc=$?
+ok "late changes requested while worker runs: finish exits 3" "[ $rc = 3 ]"
+ok "late changes requested while worker runs: posts exactly one PR comment" "[ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ]"
+ok "late changes requested while worker runs: stops the fallback worker" "grep -q '^orca orchestration worker-stop --dispatch disp-1 ' '$STUB_LOG'"
+ok "late changes requested while worker runs: records botVerdict CHANGES_REQUESTED" "[ \"\$(field ENG-14 botVerdict)\" = CHANGES_REQUESTED ]"
+ok "late changes requested while worker runs: sets reviewRoute back to bot" "[ \"\$(field ENG-14 reviewRoute)\" = bot ]"
+ok "late changes requested while worker runs: records no approval" "[ -z \"\$(field ENG-14 reviewApproved)\" ]"
+
+# 15. The bot reply timeout is read from stageRouting.botReplyTimeoutMinutes and validated.
+fresh_claim ENG-15
+"$SFT/bin/claimctl.sh" set-field ENG-15 reviewRoute bot
+"$SFT/bin/claimctl.sh" set-field ENG-15 botSentAt "$(date -u -v-11M +%FT%TZ)"
+cp "$SFT/intake-policy.json" "$T/policy.before-timeout"
+jq '.stageRouting.botReplyTimeoutMinutes=20' "$SFT/intake-policy.json" > "$T/pol15" && mv "$T/pol15" "$SFT/intake-policy.json"
+"$SFT/bin/review-stage.sh" check ENG-15 > "$T/log/r15a" 2>&1; rc=$?
+ok "timeout setting: check exits 0 within a 20 minute window" "[ $rc = 0 ]"
+ok "timeout setting: check reports waiting 11 of 20 minutes" "grep -q 'waiting: 11 of 20 minutes' '$T/log/r15a'"
+ok "timeout setting: check prints no FALLBACK within the window" "! grep -q 'FALLBACK' '$T/log/r15a'"
+ok "timeout setting: check keeps the bot route within the window" "[ \"\$(field ENG-15 reviewRoute)\" = bot ]"
+: > "$STUB_LOG"
+"$SFT/bin/recover.sh" > "$T/log/r15rec" 2>&1; rc=$?
+ok "timeout setting: recover exits 0" "[ $rc = 0 ]"
+ok "timeout setting: recover reports bot review running 11 of 20 minutes" "grep -q 'bot review running (11 of 20 minutes)' '$T/log/r15rec'"
+ok "timeout setting: recover keeps the bot route within the window" "[ \"\$(field ENG-15 reviewRoute)\" = bot ]"
+"$SFT/bin/claimctl.sh" set-field ENG-15 botSentAt "$(date -u -v-21M +%FT%TZ)"
+"$SFT/bin/review-stage.sh" check ENG-15 > "$T/log/r15b" 2>&1; rc=$?
+ok "timeout setting: check exits 0 past the 20 minute window" "[ $rc = 0 ]"
+ok "timeout setting: check reports FALLBACK past the window" "grep -q 'FALLBACK' '$T/log/r15b'"
+ok "timeout setting: check records worker-fallback past the window" "[ \"\$(field ENG-15 reviewRoute)\" = worker-fallback ]"
+for v in 3 20 30; do
+  jq --argjson v "$v" '.stageRouting.botReplyTimeoutMinutes=$v' "$SFT/intake-policy.json" > "$T/pol15" && mv "$T/pol15" "$SFT/intake-policy.json"
+  "$D/setup/validate-policy.sh" "$SFT/intake-policy.json" > "$T/log/val15" 2>&1; rc=$?
+  ok "timeout setting: validate-policy accepts $v" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/val15'"
+done
+jq 'del(.stageRouting.botReplyTimeoutMinutes)' "$SFT/intake-policy.json" > "$T/pol15" && mv "$T/pol15" "$SFT/intake-policy.json"
+"$D/setup/validate-policy.sh" "$SFT/intake-policy.json" > "$T/log/val15" 2>&1; rc=$?
+ok "timeout setting: validate-policy accepts an absent setting" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/val15'"
+for v in 2 31 '"10"'; do
+  jq --argjson v "$v" '.stageRouting.botReplyTimeoutMinutes=$v' "$SFT/intake-policy.json" > "$T/pol15" && mv "$T/pol15" "$SFT/intake-policy.json"
+  "$D/setup/validate-policy.sh" "$SFT/intake-policy.json" > "$T/log/val15" 2>&1; rc=$?
+  ok "timeout setting: validate-policy rejects $v" "[ $rc != 0 ] && grep -q '^FAIL  optional stageRouting.botReplyTimeoutMinutes' '$T/log/val15'"
+done
+cp "$T/policy.before-timeout" "$SFT/intake-policy.json"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
