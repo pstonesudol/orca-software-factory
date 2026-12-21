@@ -209,6 +209,7 @@ forge_github_comment() { # REPO NUM FLAG VALUE
 forge_github_label_create() { gh label create "$2" -R "$1" --color "$3" --description "$4"; }
 forge_github_label_add()    { gh pr edit "$2" -R "$1" --add-label "$3"; }
 forge_github_label_remove() { gh pr edit "$2" -R "$1" --remove-label "$3"; }
+forge_github_label_swap()   { gh pr edit "$2" -R "$1" --add-label "$3" --remove-label "$4"; }
 
 forge_github_update_from_base() { # REPO NUM -> prints updated or conflict
   local out; out=$(gh pr update-branch "$2" -R "$1" 2>&1)

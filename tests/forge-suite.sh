@@ -169,15 +169,16 @@ ok "cr_label_list returns the label names" "[ \"\$OUT\" = bug ]"
 
 echo "--- writes reach gh normally"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.write"
-bash -c ". '$D/bin/forge.sh'; cr_comment acme/repo 5 --body hi; cr_label_add acme/repo 5 bug; cr_squash_merge acme/repo 5 subj body" >/dev/null 2>&1
-ok "writes go through when FORGE_READONLY is unset" "[ -e '$STUB_LOG.write' ] && [ \"\$(wc -l < '$STUB_LOG.write' | tr -d ' ')\" = 3 ]"
+bash -c ". '$D/bin/forge.sh'; cr_comment acme/repo 5 --body hi; cr_label_add acme/repo 5 bug; cr_label_swap acme/repo 5 waiting approved; cr_squash_merge acme/repo 5 subj body" >/dev/null 2>&1
+ok "writes go through when FORGE_READONLY is unset" "[ -e '$STUB_LOG.write' ] && [ \"\$(wc -l < '$STUB_LOG.write' | tr -d ' ')\" = 4 ]"
+ok "cr_label_swap sends one gh call carrying both flags" "grep -q -- 'pr edit 5 -R acme/repo --add-label waiting --remove-label approved' '$STUB_LOG'"
 
 echo "--- FORGE_READONLY guard"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.write"
 # shellcheck disable=SC2034 # referenced by the ok/eval assertion below
 ERR=$(FORGE_READONLY=1 bash -c ". '$D/bin/forge.sh'; cr_comment acme/repo 5 --body hi" 2>&1); rc=$?
 ok "a write is refused: exit 99, a message, no gh call" "[ $rc = 99 ] && echo \"\$ERR\" | grep -q 'blocked write' && [ ! -e '$STUB_LOG.write' ] && [ ! -s '$STUB_LOG' ]"
-for op in cr_create cr_label_create cr_label_add cr_label_remove cr_update_from_base cr_squash_merge; do
+for op in cr_create cr_label_create cr_label_add cr_label_remove cr_label_swap cr_update_from_base cr_squash_merge; do
   rc=0; FORGE_READONLY=1 bash -c ". '$D/bin/forge.sh'; $op acme/repo 5 x x x" >/dev/null 2>&1 || rc=$?
   ok "$op is refused when read only" "[ $rc = 99 ]"
 done
