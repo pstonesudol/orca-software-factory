@@ -147,7 +147,7 @@ a quick action to this layer's own check while still being read as one by GitLab
 untrusted source (a CI log, an issue, another comment) merge the request on its own. The same text also has every em
 and en dash rewritten to a plain hyphen, the same cleaning `bin/nodash.sh` does for `gh` and `orca`: `bin/forge-gitlab.sh`
 does this itself, since its own writes are now raw `glab api` calls that `bin/nodash.sh` (run through `shim/glab`)
-never sees text inside at all. See `docs/INSTALL.md`, "GitLab repositories", for the policy block.
+never sees text inside at all. See `setup/INSTALL.md`, "GitLab repositories", for the policy block.
 
 GitLab's own default permissions let anyone with at least the Reporter role add a label to a merge request (GitLab's
 permissions documentation lists "Merge requests: Add labels" starting at Reporter, below Developer and Maintainer),
@@ -203,7 +203,7 @@ See also `docs/role-usage-notes.md` for what each role contributed in the first 
 
 ## How it runs
 
-1. **Intake sweep** (every 15 minutes) and **health sweep** (hourly) are Orca automations with the precheck scripts as gates. Event automations (CI failed, review comment, Linear issue created or moved) wake the Factory Lead as well.
+1. **Intake sweep** (every 10 minutes) and **health sweep** (every 30 minutes) are Orca automations with the precheck scripts as gates. Event automations (CI failed, review comment, Linear issue created or moved) wake the Factory Lead as well.
 2. **Claim**: eligible ticket (team, project, state Todo, label `agent-ready`, assignee per policy, no excluded label, title without an excluded prefix), under the concurrency limit on claims that can progress. A claim with `onHold` true uses no implementation slot and counts against `limits.maxHeldClaims`; the sweep stops at either cap and reports both counts (for example, `2 active, 3 held`). Claim = `bin/claimctl.sh claim <KEY>`, Linear to In Progress, a comment.
 3. **Pipeline**: `bin/run.sh <KEY> <stage> <model>` starts one worker per stage in the ticket's worktree. Workers get the ticket text as untrusted data.
 4. **PR**: `bin/pr.sh`. Title must follow `prTitleRule` (default Conventional Commits), body must follow the repo's PR template.
