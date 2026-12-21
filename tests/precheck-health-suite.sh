@@ -173,7 +173,8 @@ gl_defaults() {
   export STUB_GL_PSTATUS=success STUB_GL_JOBS_JSON='[{"name":"build","status":"success"}]'
   export STUB_GL_BUILDS_ACCESS=enabled
   export STUB_GL_LIST_TRUNC_JSON='[{"iid":1,"source_branch":"owner/fix","labels":[],"detailed_merge_status":"mergeable"}]'
-  export STUB_GL_LIST_JSON="$(jq -cn '[{iid:1,source_branch:"owner/fix",labels:[],detailed_merge_status:"mergeable"},{iid:5,source_branch:"factory/ENG-1",labels:[],detailed_merge_status:"mergeable"}]')"
+  STUB_GL_LIST_JSON=$(jq -cn '[{iid:1,source_branch:"owner/fix",labels:[],detailed_merge_status:"mergeable"},{iid:5,source_branch:"factory/ENG-1",labels:[],detailed_merge_status:"mergeable"}]')
+  export STUB_GL_LIST_JSON
 }
 
 gl_defaults; claims_reset
