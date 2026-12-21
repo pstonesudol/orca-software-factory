@@ -35,20 +35,25 @@ diff_sha_checked() {
 }
 # base_only_carry_ok OLD_HEAD NEW_HEAD decides whether the PR's own change at NEW_HEAD is still the change approved at
 # OLD_HEAD because only the base branch moved. PATCH_ID and PATCH_SHAPE are left set for NEW_HEAD when its diff was read.
+# CARRY_REASON is set to a short explanation on every mismatch path (patch id differs, patch shape differs, hunk headers
+# changed with no base movement, base did not touch <file>, hunk position not explained in <file>, compare refused, or a
+# missing/unreadable fingerprint) so callers can name why an approval or review was voided in logs and comments.
 # Returns 0 (match), 1 (mismatch: void the carry-over, or NEW_HEAD's compare diff is permanently unreadable per
 # FG_COMPARE_DIFF_REFUSED: a collapsed, too-large or binary file, or a compare timeout, none of which would read any
 # differently on a later sweep), 3 (forge API error fetching a merge-base, the base's changed files or own diff, or
 # NEW_HEAD's compare diff when the failure was not FG_COMPARE_DIFF_REFUSED: unknown, retry) or 4 (OLD_HEAD compare diff
 # could not be read). PATCH_ID, PATCH_SHAPE and the base-window check must all agree; unknown never counts as the same.
+# shellcheck disable=SC2034 # read by bin/merge.sh and bin/clear-approval.sh after base_only_carry_ok decides
+CARRY_REASON=""
 base_only_carry_ok() {
   local old_head=$1 new_head=$2
   local old_diff="$TMP/cmp-old-$$.diff" new_diff="$TMP/cmp-new-$$.diff" base_files="$TMP/cmp-base-$$.txt" base_diff="$TMP/cmp-base-$$.diff"
-  local old_pid old_shape old_hunks new_hunks old_mb new_mb new_rc hprc base_diff_rc
-  PATCH_ID=""; PATCH_SHAPE=""
-  [ -n "$old_head" ] && [ -n "$new_head" ] || return 1
-  gh_try cr_compare_diff "$R" "$BASE_BRANCH" "$old_head" || return 4
-  cp "$GH_TRY_FILE" "$old_diff" || return 4
-  diff_fingerprints "$old_diff" || return 1
+  local old_pid old_shape old_hunks new_hunks old_mb new_mb new_rc hprc base_diff_rc hunk_reason
+  PATCH_ID=""; PATCH_SHAPE=""; CARRY_REASON=""
+  [ -n "$old_head" ] && [ -n "$new_head" ] || { CARRY_REASON="approved head is missing"; return 1; }
+  gh_try cr_compare_diff "$R" "$BASE_BRANCH" "$old_head" || { CARRY_REASON="approved head compare unreadable"; return 4; }
+  cp "$GH_TRY_FILE" "$old_diff" || { CARRY_REASON="approved head compare unreadable"; return 4; }
+  diff_fingerprints "$old_diff" || { CARRY_REASON="approved head diff has no patch id"; return 1; }
   old_pid=$PATCH_ID; old_shape=$PATCH_SHAPE
   old_hunks=$(raw_hunk_hash "$old_diff")
   gh_try cr_compare_diff "$R" "$BASE_BRANCH" "$new_head"; new_rc=$?
@@ -58,13 +63,15 @@ base_only_carry_ok() {
     # and retrying forever on a result that cannot change (PR 19 discussion r4941172543). Clear PATCH_ID/PATCH_SHAPE
     # first: they still hold OLD_HEAD's values here, and a caller that records them against NEW_HEAD on this void
     # path must never pair NEW_HEAD with fingerprints that describe a different head (PR 19 discussion r4947235738).
-    if [ $new_rc -eq "$FG_COMPARE_DIFF_REFUSED" ]; then PATCH_ID=""; PATCH_SHAPE=""; return 1; fi
+    if [ $new_rc -eq "$FG_COMPARE_DIFF_REFUSED" ]; then PATCH_ID=""; PATCH_SHAPE=""; CARRY_REASON="compare refused"; return 1; fi
     return 3
   fi
   cp "$GH_TRY_FILE" "$new_diff" || return 3
-  diff_fingerprints "$new_diff" || return 1
+  diff_fingerprints "$new_diff" || { CARRY_REASON="new head diff has no patch id"; return 1; }
   new_hunks=$(raw_hunk_hash "$new_diff")
-  [ -n "$old_pid" ] && [ -n "$old_shape" ] && [ "$PATCH_ID" = "$old_pid" ] && [ "$PATCH_SHAPE" = "$old_shape" ] || return 1
+  if [ -z "$old_pid" ] || [ -z "$old_shape" ] || [ -z "$PATCH_ID" ] || [ -z "$PATCH_SHAPE" ]; then CARRY_REASON="patch shape differs"; return 1; fi
+  if [ "$PATCH_ID" != "$old_pid" ]; then CARRY_REASON="patch id differs"; return 1; fi
+  if [ "$PATCH_SHAPE" != "$old_shape" ]; then CARRY_REASON="patch shape differs"; return 1; fi
   gh_try cr_merge_base "$R" "$BASE_BRANCH" "$old_head" || return 3
   old_mb=$(tr -d '[:space:]' < "$GH_TRY_FILE")
   gh_try cr_merge_base "$R" "$BASE_BRANCH" "$new_head" || return 3
@@ -72,7 +79,7 @@ base_only_carry_ok() {
   [ -n "$old_mb" ] && [ -n "$new_mb" ] || return 3
   if [ "$old_mb" = "$new_mb" ]; then
     # No base movement between the two checks: any hunk shift is not explained by the base, so require exact hunk headers too.
-    [ "$old_hunks" = "$new_hunks" ] || return 1
+    if [ "$old_hunks" != "$new_hunks" ]; then CARRY_REASON="hunk headers changed with no base movement"; return 1; fi
     return 0
   fi
   # The base branch moved: its own changed files and its own edit positions must explain every file whose hunk positions
@@ -84,15 +91,22 @@ base_only_carry_ok() {
   cp "$GH_TRY_FILE" "$base_files" || return 3
   gh_try cr_compare_diff "$R" "$old_mb" "$new_mb"; base_diff_rc=$?
   if [ $base_diff_rc -ne 0 ]; then
-    [ $base_diff_rc -eq "$FG_COMPARE_DIFF_REFUSED" ] && return 1
+    if [ $base_diff_rc -eq "$FG_COMPARE_DIFF_REFUSED" ]; then CARRY_REASON="compare refused"; return 1; fi
     return 3
   fi
   cp "$GH_TRY_FILE" "$base_diff" || return 3
-  hunk_positions_ok "$old_diff" "$new_diff" "$base_files" "$base_diff"; hprc=$?
+  hunk_reason=$(hunk_positions_ok "$old_diff" "$new_diff" "$base_files" "$base_diff"); hprc=$?
   case $hprc in
     0) ;;
-    3) return 3;;
-    *) return 1;;
+    3)
+      CARRY_REASON=${hunk_reason:-base window diff could not be parsed}
+      return 3
+      ;;
+    *)
+      # shellcheck disable=SC2034 # read by bin/merge.sh and bin/clear-approval.sh after base_only_carry_ok returns
+      CARRY_REASON=${hunk_reason:-hunk position not explained}
+      return 1
+      ;;
   esac
   return 0
 }
