@@ -61,6 +61,16 @@ rc=0; "$SF/bin/review-comment.sh" ENG-1 12 APPROVED "$T/review.md" "$T/qa-valid.
 ok "valid QA file: exit 0" "[ $rc = 0 ]"
 ok "valid QA file: posts the comment" "grep -q '^gh pr comment 12 -R acme/test-app --body-file' '$STUB_LOG'"
 ok "valid QA file: records reviewApproved on the claim" "[ \"\$(jq -r .reviewApproved '$SF/state/claims/test-app/ENG-1/state.json')\" = true ]"
+ok "valid QA file: records reviewPostedHead on the claim" "[ \"\$(jq -r .reviewPostedHead '$SF/state/claims/test-app/ENG-1/state.json')\" = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ]"
+
+echo "--- a CHANGES REQUESTED review records the posted head too"
+mkdir -p "$SF/state/claims/test-app/ENG-2"
+echo '{"issue":"ENG-2","stage":"review","reviewApproved":false}' > "$SF/state/claims/test-app/ENG-2/state.json"
+: > "$STUB_LOG"
+rc=0; "$SF/bin/review-comment.sh" ENG-2 12 CHANGES_REQUESTED "$T/review.md" "$T/qa-valid.md" reviewer-model qa-model > "$T/rc4.out" 2>&1 || rc=$?
+ok "changes requested: exit 0" "[ $rc = 0 ]"
+ok "changes requested: records reviewPostedHead on the claim" "[ \"\$(jq -r .reviewPostedHead '$SF/state/claims/test-app/ENG-2/state.json')\" = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ]"
+ok "changes requested: records no approval" "[ \"\$(jq -r .reviewApproved '$SF/state/claims/test-app/ENG-2/state.json')\" = false ]"
 
 echo "passed: $pass, failed: $fail"
 [ "$fail" = 0 ]

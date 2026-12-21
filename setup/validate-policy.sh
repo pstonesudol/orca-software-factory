@@ -91,6 +91,9 @@ chk FAIL "merge.requiredCheckCount is a whole number of at least 1" '.merge.requ
 chk FAIL "optional merge.reviewWait, if present, has checks, bots and a positive integer maxMinutes" '
   (((.merge // {})|has("reviewWait")|not) or ((.merge.reviewWait|type=="object") and (.merge.reviewWait.checks|'"$STRS"') and (.merge.reviewWait.bots|'"$STRS"') and (.merge.reviewWait.maxMinutes|(type=="number" and .>=1 and .==floor))))'
 chk FAIL "merge.requires is a non-empty list" '.merge.requires|(type=="array" and length>0)'
+chk FAIL "watch, when present, has enabled true or false" '(has("watch")|not) or ((.watch|type=="object") and ((.watch|has("enabled")|not) or (.watch.enabled|type=="boolean")))'
+chk FAIL "watch.label, when present, is a non-empty label name with no comma or control character" '(.watch|type)!="object" or ((.watch|has("label")|not) or (.watch.label|type=="string" and length>0 and test("[^[:space:]]") and (test(",")|not) and (test("[[:cntrl:]]")|not)))'
+chk FAIL "watch.stateDir, when present, is a relative path inside the factory folder (no leading / and no ..)" '(.watch|type)!="object" or ((.watch|has("stateDir")|not) or (.watch.stateDir|type=="string" and length>0 and (startswith("/")|not) and (contains("..")|not)))'
 chk WARN "safe default: bots do not merge (merge.allowBotMerge false)" '.merge.allowBotMerge==false'
 chk WARN "safe default: merge.mode is onApproval" '.merge.mode=="onApproval"'
 chk WARN "no repository overrides approval with auto" '.repositories|all(.[]; .mergeMode!="auto")'
@@ -98,6 +101,7 @@ chk WARN "if bots may merge, merge.approvedByUser holds a date, not a placeholde
 chk FAIL "limits are whole numbers of at least 1" '[.limits.maxConcurrentImplementations,.limits.maxRemediationAttempts,.limits.stageTimeoutMinutes]|all(.[]; type=="number" and .>=1 and .==floor)'
 chk FAIL "limits.ciWaitMaxMinutes, when present, is a whole number of at least 1" '(.limits|has("ciWaitMaxMinutes")|not) or (.limits.ciWaitMaxMinutes|(type=="number" and .>=1 and .==floor))'
 chk FAIL "limits.maxHeldClaims, when present, is a whole number of at least 1" '(.limits|has("maxHeldClaims")|not) or (.limits.maxHeldClaims|(type=="number" and .>=1 and .==floor))'
+chk FAIL "optional stageRouting.botReplyTimeoutMinutes is a whole number from 3 to 30" '((.stageRouting // {})|has("botReplyTimeoutMinutes")|not) or (.stageRouting.botReplyTimeoutMinutes|(type=="number" and .>=3 and .<=30 and .==floor))'
 chk WARN "start small: limits.maxConcurrentImplementations is 2 or less while you test" '.limits.maxConcurrentImplementations<=2'
 # models: every role needs a list of real model ids once the factory is enabled
 for role in factory-lead architect spec-validator developer qa-validator code-reviewer pr-maintenance triage escalation; do
