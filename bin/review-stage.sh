@@ -23,11 +23,6 @@
 CMD=$1; K=$2; PR=$3
 F="$(claim_dir "$K")/state.json"
 BOT=$(jq -r '.stageRouting.codeReviewerBot // "Code Reviewer"' "$POL")
-worker_live() { # DISPATCH -> 0 if the worker is still running (same test as bin/recover.sh live)
-  [ -n "$1" ] || return 1
-  local o; o=$(orca orchestration worker-show --dispatch "$1" --json 2>/dev/null) || return 1
-  [ "$(echo "$o" | jq -r '.result.stage // "gone"')" != "settled" ] && [ "$(echo "$o" | jq -r '.ok')" = "true" ]
-}
 case $CMD in
  start)
   "$SF/bin/claimctl.sh" lock "$K"; rc=$?
@@ -102,15 +97,21 @@ EOT
   ROUTE=$(jq -r '.reviewRoute // empty' "$F"); RPHEAD=$(jq -r '.reviewPostedHead // empty' "$F")
   DISP=$(jq -r '.dispatchId // empty' "$F")
   if { [ -n "$CH" ] && [ "$RPHEAD" = "$CH" ]; } || [ -n "$(jq -r '.botReplyAt // empty' "$F")" ]; then
-    echo "IGNORED: late bot reply ignored: the worker review is already posted for head $CH"
-    log "$K" review "late bot reply ignored: the worker review is already posted for head $CH"
+    if [ -n "$(jq -r '.botReplyAt // empty' "$F")" ]; then
+      echo "IGNORED: late bot reply ignored: a bot reply is already recorded"
+      log "$K" review "late bot reply ignored: a bot reply is already recorded"
+    else
+      echo "IGNORED: late bot reply ignored: the worker review is already posted for head $CH"
+      log "$K" review "late bot reply ignored: the worker review is already posted for head $CH"
+    fi
     exit 4
   fi
+  # The accept branch reads .dispatchId, which set-stage only overwrites when a dispatch is passed, so it
+  # can hold an earlier stage's dispatch before the worker route launches. Those earlier workers are
+  # settled, so worker_live is false and the reply is ignored, which is the safe direction.
+  ACCEPT_LATE=0
   if [ "$ROUTE" = "worker-fallback" ] && [ "$(jq -r '.stage // empty' "$F")" = "review" ] && worker_live "$DISP"; then
-    orca orchestration worker-stop --dispatch "$DISP" --json >/dev/null 2>&1 || true
-    "$SF/bin/claimctl.sh" set-field "$K" reviewRoute bot
-    "$SF/bin/claimctl.sh" set-field "$K" botLateAccepted "$(date -u +%FT%TZ)"
-    log "$K" review "late bot reply accepted for head $CH: fallback worker $DISP stopped"
+    ACCEPT_LATE=1
   elif [ "$ROUTE" != "bot" ]; then
     echo "IGNORED: late bot reply ignored: fallback already started (reviewRoute ${ROUTE:-unset}); nothing to do, a worker reviewer is already running"
     log "$K" review "late bot reply ignored: fallback already started (reviewRoute ${ROUTE:-unset})"
@@ -119,12 +120,19 @@ EOT
   RHEAD=$(sed -n 's/^HEAD: *\([0-9a-f]\{7,40\}\).*/\1/p' "$REPLY" | head -1); RMODEL=$(sed -n 's/^MODEL: *\([^ ]*\).*/\1/p' "$REPLY" | head -1)
   VERD=$(grep -m1 -E '^REVIEW: *(APPROVED|CHANGES REQUESTED)' "$REPLY" | sed -E 's/^REVIEW: *(APPROVED|CHANGES REQUESTED).*/\1/')
   [ -n "$VERD" ] || rej "no verdict line"
+  [ -n "$CH" ] || rej "current head is unknown"
   [ -n "$RHEAD" ] && [ "${CH#$RHEAD}" != "$CH" ] || rej "reply is for head ${RHEAD:-none}, current head is ${CH:0:7}"
   # The bot cannot see the provider prefix, so <model-name> counts as <provider>/<model-name> (owner decision).
   # Match the reply against the policy ids exactly or on the part after the provider prefix; record the canonical policy id.
   CANON=$(jq -r --arg m "$RMODEL" '.models["code-reviewer"][]|select(. == $m or (split("/")|last) == $m)' "$POL" | head -1)
   [ -n "$CANON" ] || rej "model ${RMODEL:-none} is not in policy models.code-reviewer"
   RMODEL="$CANON"
+  if [ "$ACCEPT_LATE" = 1 ]; then
+    orca orchestration worker-stop --dispatch "$DISP" --json >/dev/null 2>&1 || true
+    "$SF/bin/claimctl.sh" set-field "$K" reviewRoute bot
+    "$SF/bin/claimctl.sh" set-field "$K" botLateAccepted "$(date -u +%FT%TZ)"
+    log "$K" review "late bot reply accepted for head $CH: fallback worker $DISP stopped"
+  fi
   FIND="$TMP/review-findings-$K-$PR.md"; grep -v -E '^(REVIEW|HEAD|MODEL):' "$REPLY" | sed '/./,$!d' > "$FIND"; [ -s "$FIND" ] || echo "No findings reported." > "$FIND"
   V=$([ "$VERD" = "APPROVED" ] && echo APPROVED || echo CHANGES_REQUESTED)
   "$SF/bin/review-comment.sh" "$K" "$PR" "$V" "$FIND" "$QA" "$RMODEL" "$QAM" || exit 2

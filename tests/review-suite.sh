@@ -328,4 +328,21 @@ for v in 2 31 '"10"'; do
 done
 cp "$T/policy.before-timeout" "$SFT/intake-policy.json"
 
+# 16. A stale-head late reply while the fallback worker is live is rejected with no side effects.
+fresh_claim ENG-16
+"$SFT/bin/claimctl.sh" set-field ENG-16 reviewRoute worker-fallback
+"$SFT/bin/claimctl.sh" set-field ENG-16 dispatchId disp-1
+"$SFT/bin/claimctl.sh" set-field ENG-16 botSentAt "$(date -u -v-20M +%FT%TZ)"
+printf 'REVIEW: APPROVED\nHEAD: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply16"
+printf 'QA: PASS\nQA evidence\n' > "$T/qa16"
+: > "$STUB_LOG"
+"$SFT/bin/review-stage.sh" finish ENG-16 12 "$T/reply16" "$T/qa16" stub/qa-model > "$T/log/r16" 2>&1; rc=$?
+ok "stale head while worker runs: finish exits 2" "[ $rc = 2 ]"
+ok "stale head while worker runs: reports REJECTED for the head mismatch" "grep -q '^REJECTED: reply is for head bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, current head is aaaaaaa' '$T/log/r16'"
+ok "stale head while worker runs: stops no worker" "! grep -q '^orca orchestration worker-stop ' '$STUB_LOG'"
+ok "stale head while worker runs: posts no comment" "! grep -q '^gh pr comment ' '$STUB_LOG'"
+ok "stale head while worker runs: keeps reviewRoute worker-fallback" "[ \"\$(field ENG-16 reviewRoute)\" = worker-fallback ]"
+ok "stale head while worker runs: records no botLateAccepted" "[ -z \"\$(field ENG-16 botLateAccepted)\" ]"
+ok "stale head while worker runs: records no botReplyAt" "[ -z \"\$(field ENG-16 botReplyAt)\" ]"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

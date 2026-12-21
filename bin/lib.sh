@@ -33,6 +33,12 @@ policy() { jq -r "$1" "$POL"; }
 # Minutes to wait for the Code Reviewer bot: stageRouting.botReplyTimeoutMinutes when it is a whole
 # number from 3 to 30, otherwise 10 (missing, non-numeric or out of range).
 bot_reply_timeout() { policy '(.stageRouting.botReplyTimeoutMinutes // 10) as $t | if ($t|type)=="number" and $t==($t|floor) and $t>=3 and $t<=30 then $t else 10 end'; }
+# True when DISPATCH names a worker that has not settled yet.
+worker_live() { # DISPATCH -> 0 if worker is still running
+  [ -n "$1" ] || return 1
+  local o; o=$(orca orchestration worker-show --dispatch "$1" --json 2>/dev/null) || return 1
+  [ "$(echo "$o" | jq -r '.result.stage // "gone"')" != "settled" ] && [ "$(echo "$o" | jq -r '.ok')" = "true" ]
+}
 lock_dir() {
   if [[ "$1" =~ ^pr-[0-9]+$ ]]; then
     printf '%s/pr-%s-%s\n' "$LOCKS" "$PROJECT_SLUG" "${1#pr-}"

@@ -14,11 +14,7 @@ MAXA=$(policy '.limits.maxRemediationAttempts // 3'); LIMIT=$(policy '.limits.st
 CI_WAIT_MAX=$(policy '.limits.ciWaitMaxMinutes // 60')
 role_of() { case $1 in claimed|triage) echo triage;; architect) echo architect;; spec) echo spec-validator;; dev) echo developer;; qa) echo qa-validator;; review) echo code-reviewer;; esac; }
 stage_of_role() { case $1 in claimed|triage) echo triage;; *) echo $1;; esac; }
-live() { # DISPATCH -> 0 if worker is still running
-  [ -n "$1" ] || return 1
-  local o; o=$(orca orchestration worker-show --dispatch "$1" --json 2>/dev/null) || return 1
-  [ "$(echo "$o" | jq -r '.result.stage // "gone"')" != "settled" ] && [ "$(echo "$o" | jq -r '.ok')" = "true" ]
-}
+live() { worker_live "$1"; }
 pr_locked() { # PR -> 0 if a live merge/remediation holds the pr-PR lock
   "$SF/bin/lock.sh" show "pr-$1" >/dev/null 2>&1
 }
