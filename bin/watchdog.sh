@@ -106,6 +106,10 @@ for K in $("$SF/bin/claimctl.sh" active all); do
           REASON="stage $STAGE waiting on CI for PR $PR ($CI_RUNNING checks running), not released"
           echo "ok $K: $REASON"
           log "$K" watchdog "$REASON"
+          if [ $DRY = 1 ] && [ "${CI_WAIT_DIRTY:-0}" = 1 ]; then
+            echo "WOULD start CI wait timer for $K: PR $PR pending checks need a recorded fallback start"
+            unlock_claim; continue
+          fi
           [ $DRY = 1 ] || "$SF/bin/claimctl.sh" heartbeat "$K"
           unlock_claim; continue;;
         10|11)

@@ -16,11 +16,16 @@ echo "gh $*" >> "$STUB_LOG"
 if [ "$1 $2" = "auth status" ]; then exit 0; fi
 if [ "$1" = pr ] && [ "$2" = list ]; then
   if [ "${STUB_LIST_FAIL:-0}" = 1 ]; then echo "gh: simulated pull request list failure" >&2; exit 1; fi
-  cat "$T/open.json"; exit 0
+  limit=30; prev=""
+  for a in "$@"; do [ "$prev" = "--limit" ] && limit=$a; prev=$a; done
+  jq -c --argjson n "$limit" '.[:$n]' "$T/open.json"; exit 0
 fi
 if [ "$1" = pr ] && [ "$2" = view ]; then
   num=$3
   case " $* " in
+    *" --json headRefOid "*)
+      if [ "${STUB_HEAD_FAIL:-0}" = 1 ]; then echo "gh: simulated head read failure" >&2; exit 1; fi
+      printf '{"headSha":"%s"}\n' "${STUB_HEAD_SHA:-abc123}"; exit 0;;
     *" --json statusCheckRollup "*)
       if [ "${STUB_CHECKS_FAIL:-0}" = 1 ] || [ -e "$T/checks-$num.fail" ]; then echo "gh: simulated checks read failure" >&2; exit 1; fi
       if [ -f "$T/checks-$num.json" ]; then cat "$T/checks-$num.json"; else echo '[{"name":"ci","state":"pass"}]'; fi; exit 0;;
@@ -34,6 +39,9 @@ if [ "$1" = pr ] && [ "$2" = view ]; then
 fi
 if [ "$1" = api ]; then
   case "$2" in
+    repos/*/activity*)
+      if [ "${STUB_PUSHED_FAIL:-0}" = 1 ]; then echo "gh: simulated activity read failure" >&2; exit 1; fi
+      printf '%s\n' "${STUB_PUSHED_AT:-}"; exit 0;;
     user)
       if [ "${STUB_WHOAMI_FAIL:-0}" = 1 ]; then echo "gh: simulated user read failure" >&2; exit 1; fi
       printf '%s\n' "${STUB_WHOAMI:-owner}"; exit 0;;
@@ -69,7 +77,7 @@ defaults() {
   rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app"
   printf '[]\n' > "$T/open.json"
   rm -f "$T"/checks-*.json "$T"/checks-*.fail
-  unset STUB_LIST_FAIL STUB_CHECKS_FAIL STUB_LABELS_FAIL STUB_WHOAMI_FAIL STUB_COMMENTS_FAIL STUB_THREADS_FAIL STUB_STATE_FAIL STUB_LABELS_JSON STUB_THREADS STUB_WORKER_DOWN
+  unset STUB_LIST_FAIL STUB_CHECKS_FAIL STUB_LABELS_FAIL STUB_WHOAMI_FAIL STUB_COMMENTS_FAIL STUB_THREADS_FAIL STUB_STATE_FAIL STUB_LABELS_JSON STUB_THREADS STUB_WORKER_DOWN STUB_PUSHED_AT STUB_PUSHED_FAIL STUB_HEAD_SHA STUB_HEAD_FAIL
   export STUB_STATE=open STUB_LABELS_JSON='[]' STUB_WHOAMI=owner STUB_COMMENTS_JSON='[]' STUB_THREADS=0
 }
 set_policy() { jq "$1" "$P" > "$T/p" && mv "$T/p" "$P"; }
@@ -186,5 +194,52 @@ defaults
 printf '{ not json\n' > "$P"
 run
 ok "invalid policy JSON exits 2" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err' && grep -q 'not valid JSON' '$T/err'"
+
+defaults
+open_prs '[{"number":4,"headBranch":"factory/ENG-4","mergeable":"clean"}]'
+run STUB_THREADS=not-a-number
+ok "a non-numeric unresolved thread count exits 2 with the value, not a filename error" "[ $rc = 2 ] && grep -q 'cannot parse unresolved thread count for acme/test-app#4: not-a-number' '$T/err' && ! grep -q 'cannot open' '$T/err'"
+
+defaults; set_policy '.merge.allowBotMerge=true | .repositories["Test App"].allowBotMerge=true'; awaiting_claim
+run STUB_LABELS_FAIL=1
+ok "unreadable approval labels exit 2 instead of a quiet 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err' && grep -q 'simulated labels read failure' '$T/err'"
+
+defaults; set_policy '.merge.allowBotMerge=true | .repositories["Test App"].allowBotMerge=true'; awaiting_claim
+run STUB_WHOAMI_FAIL=1
+ok "unreadable approval identity exits 2 instead of a quiet 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err' && grep -q 'simulated user read failure' '$T/err'"
+
+defaults; set_policy '.merge.allowBotMerge=true | .repositories["Test App"].allowBotMerge=true'; awaiting_claim
+run STUB_COMMENTS_FAIL=1
+ok "unreadable approval comments exit 2 instead of a quiet 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err' && grep -q 'simulated comments read failure' '$T/err'"
+
+defaults
+jq -n '[range(1;31) | {number:.,headBranch:"feature/human",mergeable:"conflict"}] + [{number:31,headBranch:"factory/ENG-31",mergeable:"conflict"}]' > "$T/open.json"
+run
+ok "a conflicting factory pull request beyond the default 30 is still found" "[ $rc = 0 ] && grep -q -- '--limit' '$STUB_LOG'"
+
+defaults
+jq -n '[range(1;1001) | {number:.,headBranch:"feature/human",mergeable:"clean"}]' > "$T/open.json"
+run
+ok "a pull request list reaching the result cap fails closed with exit 2" "[ $rc = 2 ] && grep -q 'reached its 1000 result cap' '$T/err'"
+
+defaults
+claim ENG-6 '{"issue":"ENG-6","repo":"acme/test-app","stage":"qa","prNumber":5,"dispatchId":"disp-live","stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'
+printf '[{"name":"build","state":"pending"}]\n' > "$T/checks-5.json"
+run GH_TRY_FAST=1
+ok "pending checks with no readable push time and no recorded timer wake health" "[ $rc = 0 ] && jq -e '(has(\"ciWaitStartedAt\") | not)' '$SF/state/claims/test-app/ENG-6/state.json' >/dev/null"
+env GH_TRY_FAST=1 "$SF/bin/watchdog.sh" > "$T/wd" 2>&1
+ok "the real watchdog records the fallback CI timer" "jq -e '.ciWaitStartedAt != null' '$SF/state/claims/test-app/ENG-6/state.json' >/dev/null"
+run GH_TRY_FAST=1
+ok "once the timer is recorded pending checks are quiet again" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+defaults
+claim ENG-7 '{"issue":"ENG-7","repo":"acme/test-app","stage":"qa","prNumber":5,"dispatchId":"disp-live","ciWaitStartedAt":"2020-01-01T00:00:00Z","ciWaitHead":"deadbeef","stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'
+printf '[{"name":"build","state":"pending"}]\n' > "$T/checks-5.json"
+run GH_TRY_FAST=1 STUB_HEAD_SHA=abc123
+ok "pending checks with a timer from an older head wake health" "[ $rc = 0 ] && jq -e '.ciWaitHead==\"deadbeef\"' '$SF/state/claims/test-app/ENG-7/state.json' >/dev/null"
+env GH_TRY_FAST=1 STUB_HEAD_SHA=abc123 "$SF/bin/watchdog.sh" > "$T/wd2" 2>&1
+ok "the real watchdog resets the timer for the current head" "jq -e '.ciWaitHead==\"abc123\"' '$SF/state/claims/test-app/ENG-7/state.json' >/dev/null"
+run GH_TRY_FAST=1 STUB_HEAD_SHA=abc123
+ok "once the timer is tied to the current head pending checks are quiet again" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

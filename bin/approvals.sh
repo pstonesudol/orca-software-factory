@@ -40,13 +40,20 @@ for K in $("$SF/bin/claimctl.sh" active); do
     unlock_claim
     continue
   fi
-  if HOW=$("$SF/bin/approval.sh" "$K" "$PR"); then
+  HOW=$("$SF/bin/approval.sh" "$K" "$PR"); ARC=$?
+  if [ "$ARC" -eq 0 ]; then
     if [ $DRY = 1 ]; then echo "WOULD merge $K PR $PR: approved via $HOW"; unlock_claim; continue; fi
     echo "approved $K PR $PR via $HOW"; log "$K" approvals "approval signal ($HOW) on PR $PR, merging"
     "$SF/bin/claimctl.sh" set-stage "$K" merge-queue
     unlock_claim
     nohup bash -c "'$SF/bin/merge.sh' '$K' '$PR' '$SUBJ' && '$SF/bin/finish.sh' '$K' '$PR'" > "$SF/logs/approve-$K.log" 2>&1 &
-  else echo "waiting $K PR $PR since $SINCE"; unlock_claim; fi
+  elif [ "$ARC" -eq 1 ]; then
+    echo "waiting $K PR $PR since $SINCE"; unlock_claim
+  else
+    unlock_claim
+    echo "approvals.sh: approval check failed for $K PR $PR (exit $ARC)" >&2
+    exit "$ARC"
+  fi
 done
 [ $FOUND = 0 ] && echo "no claims awaiting approval"
 exit 0

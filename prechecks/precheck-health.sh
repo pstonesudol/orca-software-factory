@@ -10,7 +10,9 @@
 # The automation runner has a minimal PATH, so add the places jq, gh and orca live (appended, so nothing already on PATH is overridden).
 # Test hook: PRECHECK_EXTRA_PATH replaces that list (set it empty in a test).
 export PATH="$PATH:${PRECHECK_EXTRA_PATH-/opt/homebrew/bin:/usr/local/bin:/Applications/Orca.app/Contents/Resources/bin}"
-SF="$HOME/.orca/software-factory"; P="${FACTORY_POLICY:-$SF/intake-policy.json}"; POL="$P"
+SF="$HOME/.orca/software-factory"; P="${FACTORY_POLICY:-$SF/intake-policy.json}"
+# shellcheck disable=SC2034 # read by the sourced project and forge helpers
+POL="$P"
 err() { echo "PRECHECK ERROR (precheck-health.sh): $1" >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || err "jq not found in PATH ($PATH)"
 [ -r "$P" ] || err "policy file not readable: $P"
@@ -22,6 +24,7 @@ if [ -x "$SF/bin/lock.sh" ] && "$SF/bin/lock.sh" show install >/dev/null 2>&1; t
 fi
 [ -x "$SF/bin/claimctl.sh" ] || err "claimctl.sh not found or not executable: $SF/bin/claimctl.sh"
 . "$SF/bin/projects.sh" || err "cannot load projects.sh"
+# shellcheck disable=SC2034 # read by the sourced forge layer
 FORGE_READONLY=1   # this precheck only ever lists pull requests; refuse any forge write by mistake
 . "$SF/bin/forge.sh" || err "cannot load forge.sh"
 NAMES=$(policy_projects) || err "cannot list repositories"
@@ -53,11 +56,22 @@ while IFS= read -r FACTORY_PROJECT; do
     REPO=$(repo_value '.github // empty'); TOOL='gh'; CRN='pr'
   fi
   [ -n "$REPO" ] || err "missing github for $FACTORY_PROJECT"
-  RAW=$(cr_list "$REPO" number,headBranch,mergeable --state open 2>"$ERRF"); RC=$?
+  LIST_LIMIT=1000
+  if [ "$FORGE" = gitlab ]; then
+    RAW=$(cr_list "$REPO" number,headBranch,mergeable --state open 2>"$ERRF"); RC=$?
+  else
+    # gh pr list defaults to 30 items; ask for a high cap and fail closed if it is reached below.
+    RAW=$(cr_list "$REPO" number,headBranch,mergeable --state open --limit "$LIST_LIMIT" 2>"$ERRF"); RC=$?
+  fi
   if [ $RC -ne 0 ]; then MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "$TOOL $CRN list failed for $REPO (exit $RC): $MSG"; fi
   ROWS=$(printf '%s\n' "$RAW" | jq -r 'if type!="array" then error("not an array") else
     .[] | select((.headBranch // "") | startswith("factory/")) | [.number, (.mergeable // "")] | @tsv end' 2>"$ERRF") \
     || err "$TOOL $CRN list returned unreadable JSON for $REPO: $(head -c 300 "$ERRF")"
+  if [ "$FORGE" != gitlab ]; then
+    COUNT=$(printf '%s\n' "$RAW" | jq -r 'length' 2>"$ERRF") || err "$TOOL $CRN list returned unreadable JSON for $REPO: $(head -c 300 "$ERRF")"
+    case "$COUNT" in ''|*[!0-9]*) err "$TOOL $CRN list returned no usable count for $REPO";; esac
+    [ "$COUNT" -lt "$LIST_LIMIT" ] || err "$TOOL $CRN list reached its $LIST_LIMIT result cap for $REPO; cannot confirm all open pull requests were checked"
+  fi
   while IFS=$'\t' read -r NUM MERGEABLE; do
     [ -n "$NUM" ] || continue
     [[ "$NUM" =~ ^[0-9]+$ ]] || err "pull request list entry has no number for $REPO"
@@ -72,7 +86,11 @@ while IFS= read -r FACTORY_PROJECT; do
     esac
     THREADS=$(cr_unresolved_threads "$REPO" "$NUM" 2>"$ERRF"); RC=$?
     [ $RC -eq 0 ] || err "cannot read unresolved threads for $REPO#$NUM (exit $RC): $(head -c 300 "$ERRF")"
-    [[ "$THREADS" =~ ^[0-9]+$ ]] || err "cannot parse unresolved thread count for $REPO#$NUM: $(head -c 200 "$THREADS")"
+    if ! [[ "$THREADS" =~ ^[0-9]+$ ]]; then
+      TMSG=$(printf '%s' "$THREADS" | head -c 200)
+      [ -n "$TMSG" ] || TMSG=$(head -c 200 "$ERRF" 2>/dev/null)
+      err "cannot parse unresolved thread count for $REPO#$NUM: $TMSG"
+    fi
     [ "$THREADS" -gt 0 ] && exit 0
   done <<< "$ROWS"
 done < <(printf '%s\n' "$NAMES")

@@ -274,7 +274,8 @@ skip_list() {
   printf '%s' "$SF_SKIP_LIST"
 }
 # ci_wait_info KEY FILE PR DRY: read the PR head push time and checks, and manage the claim's CI wait timer.
-# Sets CI_PUSH_AGE (empty when the push time cannot be read), CI_RUNNING and CI_AGE. Returns:
+# Sets CI_PUSH_AGE (empty when the push time cannot be read), CI_RUNNING, CI_AGE and CI_WAIT_DIRTY (1 when a dry
+# run skipped a ciWaitStartedAt or ciWaitHead write, so the caller can wake a real sweep to record the timer). Returns:
 #   0  checks are pending and within limits.ciWaitMaxMinutes
 #   10 checks are pending but the CI wait is past limits.ciWaitMaxMinutes
 #   11 cr_checks returned its permanent exit code 3 (no check can make progress)
@@ -285,7 +286,7 @@ skip_list() {
 ci_wait_info() {
   local K=$1 F=$2 PR=$3 DRY=$4 PUSHED PUSHED_EPOCH CHECKS CHECKS_RC RUNNING NOW HEADJSON HEAD PSTART PHEAD
   local NEW_CYCLE WAIT_EPOCH ORIG_START PUSH_AGE
-  CI_RUNNING=0; CI_AGE=""; CI_PUSH_AGE=""; CI_PUSHED_EPOCH=""
+  CI_RUNNING=0; CI_AGE=""; CI_PUSH_AGE=""; CI_PUSHED_EPOCH=""; CI_WAIT_DIRTY=0
   PUSHED=$(retry cr_head_pushed "$REPO_GH" "$PR" 2>/dev/null) || PUSHED=""
   if [ -n "$PUSHED" ]; then
     PUSHED_EPOCH=$(iso_to_epoch "$(printf '%s\n' "$PUSHED" | head -n1 | tr -d '\r')")
@@ -323,10 +324,10 @@ ci_wait_info() {
   if [ -n "$HEAD" ] && [ -n "$PHEAD" ] && [ "$HEAD" != "$PHEAD" ]; then NEW_CYCLE=1; fi
   if [ "$NEW_CYCLE" = 1 ] || [ -z "$PSTART" ]; then
     PSTART=$(date -u +%FT%TZ)
-    [ "$DRY" = 1 ] || "$SF/bin/claimctl.sh" set-field "$K" ciWaitStartedAt "$PSTART"
+    if [ "$DRY" = 1 ]; then CI_WAIT_DIRTY=1; else "$SF/bin/claimctl.sh" set-field "$K" ciWaitStartedAt "$PSTART"; fi
   fi
   if [ -n "$HEAD" ] && [ "$HEAD" != "$PHEAD" ]; then
-    [ "$DRY" = 1 ] || "$SF/bin/claimctl.sh" set-field "$K" ciWaitHead "$HEAD"
+    if [ "$DRY" = 1 ]; then CI_WAIT_DIRTY=1; else "$SF/bin/claimctl.sh" set-field "$K" ciWaitHead "$HEAD"; fi
   fi
   if [ -n "$CI_PUSHED_EPOCH" ]; then
     WAIT_EPOCH=$CI_PUSHED_EPOCH
