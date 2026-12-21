@@ -39,8 +39,15 @@ case "$1 $2" in
       "$HOME/.orca/software-factory/bin/review-stage.sh" check "$REVIEW_RACE_KEY" > "$STUB_LOG.check" 2>&1
     fi
     echo '{"ok":true,"result":{"messageId":"msg-1","chatId":"chat-1"}}';;
-  "orchestration worker-show") echo '{"ok":true,"result":{"stage":"running"}}';;
-  "orchestration worker-stop") echo '{"ok":true}';;
+  "orchestration worker-show")
+    if [ -n "${REVIEW_SETTLED_MARKER:-}" ] && [ -f "$REVIEW_SETTLED_MARKER" ]; then echo '{"ok":true,"result":{"stage":"settled"}}'; else echo '{"ok":true,"result":{"stage":"running"}}'; fi;;
+  "orchestration worker-stop")
+    if [ -n "${REVIEW_STOP_FAIL:-}" ]; then
+      [ -z "${REVIEW_STOP_SETTLES:-}" ] || : > "$REVIEW_STOP_SETTLES"
+      echo '{"ok":false,"error":"stub worker-stop failure"}'
+      exit 1
+    fi
+    echo '{"ok":true}';;
   "orchestration worker-start") echo '{"ok":true,"result":{"dispatchId":"disp-1"}}';;
 esac
 exit 0
@@ -344,5 +351,40 @@ ok "stale head while worker runs: posts no comment" "! grep -q '^gh pr comment '
 ok "stale head while worker runs: keeps reviewRoute worker-fallback" "[ \"\$(field ENG-16 reviewRoute)\" = worker-fallback ]"
 ok "stale head while worker runs: records no botLateAccepted" "[ -z \"\$(field ENG-16 botLateAccepted)\" ]"
 ok "stale head while worker runs: records no botReplyAt" "[ -z \"\$(field ENG-16 botReplyAt)\" ]"
+
+# 17. A failed worker-stop while the fallback worker is still live does not accept the late reply and posts nothing.
+fresh_claim ENG-17
+"$SFT/bin/claimctl.sh" set-field ENG-17 reviewRoute worker-fallback
+"$SFT/bin/claimctl.sh" set-field ENG-17 dispatchId disp-1
+"$SFT/bin/claimctl.sh" set-field ENG-17 botSentAt "$(date -u -v-20M +%FT%TZ)"
+printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply17"
+printf 'QA: PASS\nQA evidence\n' > "$T/qa17"
+: > "$STUB_LOG"
+REVIEW_STOP_FAIL=1 "$SFT/bin/review-stage.sh" finish ENG-17 12 "$T/reply17" "$T/qa17" stub/qa-model > "$T/log/r17" 2>&1; rc=$?
+ok "failed stop with live worker: finish exits 5 to retry" "[ $rc = 5 ]"
+ok "failed stop with live worker: reports BUSY and not accepted" "grep -q '^BUSY: late bot reply not accepted' '$T/log/r17' && ! grep -q 'posted on PR' '$T/log/r17'"
+ok "failed stop with live worker: attempts to stop the fallback worker" "grep -q '^orca orchestration worker-stop --dispatch disp-1 ' '$STUB_LOG'"
+ok "failed stop with live worker: re-checks whether the worker is live" "grep -q '^orca orchestration worker-show --dispatch disp-1 ' '$STUB_LOG'"
+ok "failed stop with live worker: posts no comment" "! grep -q '^gh pr comment ' '$STUB_LOG'"
+ok "failed stop with live worker: keeps reviewRoute worker-fallback" "[ \"\$(field ENG-17 reviewRoute)\" = worker-fallback ]"
+ok "failed stop with live worker: records no botLateAccepted" "[ -z \"\$(field ENG-17 botLateAccepted)\" ]"
+ok "failed stop with live worker: records no botReplyAt" "[ -z \"\$(field ENG-17 botReplyAt)\" ]"
+ok "failed stop with live worker: records no reviewPostedHead" "[ -z \"\$(field ENG-17 reviewPostedHead)\" ]"
+ok "failed stop with live worker: logs the retryable refusal" "grep -q 'late bot reply not accepted: fallback worker disp-1 is still live after worker-stop failed' '$SFT/logs/factory.jsonl'"
+
+# 18. A failed worker-stop is accepted when the worker is no longer live afterwards.
+fresh_claim ENG-18
+"$SFT/bin/claimctl.sh" set-field ENG-18 reviewRoute worker-fallback
+"$SFT/bin/claimctl.sh" set-field ENG-18 dispatchId disp-1
+"$SFT/bin/claimctl.sh" set-field ENG-18 botSentAt "$(date -u -v-20M +%FT%TZ)"
+printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply18"
+printf 'QA: PASS\nQA evidence\n' > "$T/qa18"
+: > "$STUB_LOG"
+REVIEW_STOP_FAIL=1 REVIEW_STOP_SETTLES="$T/log/worker18-settled" REVIEW_SETTLED_MARKER="$T/log/worker18-settled" "$SFT/bin/review-stage.sh" finish ENG-18 12 "$T/reply18" "$T/qa18" stub/qa-model > "$T/log/r18" 2>&1; rc=$?
+ok "failed stop with gone worker: finish exits 0" "[ $rc = 0 ]"
+ok "failed stop with gone worker: posts exactly one PR comment" "[ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ]"
+ok "failed stop with gone worker: records botLateAccepted" "[ -n \"\$(field ENG-18 botLateAccepted)\" ]"
+ok "failed stop with gone worker: sets reviewRoute back to bot" "[ \"\$(field ENG-18 reviewRoute)\" = bot ]"
+ok "failed stop with gone worker: logs the acceptance without claiming a stop" "grep -q 'late bot reply accepted for head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: fallback worker disp-1 no longer live' '$SFT/logs/factory.jsonl'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

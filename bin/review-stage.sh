@@ -11,10 +11,11 @@
 #                                 review-comment.sh (ends with Authored by AI) and records the verdict and the reply time on the claim.
 #                                 Exit 0 posted APPROVED, 3 posted CHANGES_REQUESTED, 2 rejected (stale head, no verdict, model not allowed),
 #                                 4 ignored (late reply after the worker review was posted for the head, or no review worker is live, do nothing),
-#                                 5 busy (another path holds the per-ticket claim lock; the reply is not read and nothing is posted,
-#                                   keep the reply file and retry on the next sweep).
+#                                 5 busy (another path holds the per-ticket claim lock, or the fallback worker is still live after a
+#                                   failed worker-stop; the reply is not posted, keep the reply file and retry on the next sweep).
 #                                 A late reply for the current head that arrives while a fallback worker reviewer is still running is
-#                                 accepted: the worker is stopped and the reply is posted through the normal path.
+#                                 accepted: the worker is stopped and the reply is posted through the normal path. If the stop fails,
+#                                 the reply is accepted only when the worker is no longer live; otherwise finish exits 5 and posts nothing.
 #   check  KEY                    prints FALLBACK and records it when the bot has not replied within stageRouting.botReplyTimeoutMinutes
 #                                 (3 to 30, default 10); the chat that sees FALLBACK then starts the worker route with run.sh KEY review.
 #
@@ -128,10 +129,21 @@ EOT
   [ -n "$CANON" ] || rej "model ${RMODEL:-none} is not in policy models.code-reviewer"
   RMODEL="$CANON"
   if [ "$ACCEPT_LATE" = 1 ]; then
-    orca orchestration worker-stop --dispatch "$DISP" --json >/dev/null 2>&1 || true
+    STOP_OK=0
+    STOP_OUT=$(orca orchestration worker-stop --dispatch "$DISP" --json 2>/dev/null); STOP_RC=$?
+    if [ $STOP_RC -eq 0 ] && printf '%s' "$STOP_OUT" | jq -e '.ok != false' >/dev/null 2>&1; then STOP_OK=1; fi
+    if [ "$STOP_OK" != 1 ] && worker_live "$DISP"; then
+      echo "BUSY: late bot reply not accepted: fallback worker $DISP is still live after worker-stop failed"
+      log "$K" review "late bot reply not accepted: fallback worker $DISP is still live after worker-stop failed"
+      exit 5
+    fi
     "$SF/bin/claimctl.sh" set-field "$K" reviewRoute bot
     "$SF/bin/claimctl.sh" set-field "$K" botLateAccepted "$(date -u +%FT%TZ)"
-    log "$K" review "late bot reply accepted for head $CH: fallback worker $DISP stopped"
+    if [ "$STOP_OK" = 1 ]; then
+      log "$K" review "late bot reply accepted for head $CH: fallback worker $DISP stopped"
+    else
+      log "$K" review "late bot reply accepted for head $CH: fallback worker $DISP no longer live"
+    fi
   fi
   FIND="$TMP/review-findings-$K-$PR.md"; grep -v -E '^(REVIEW|HEAD|MODEL):' "$REPLY" | sed '/./,$!d' > "$FIND"; [ -s "$FIND" ] || echo "No findings reported." > "$FIND"
   V=$([ "$VERD" = "APPROVED" ] && echo APPROVED || echo CHANGES_REQUESTED)
