@@ -22,6 +22,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `bin/cleanup.sh` recognises squash-merged workspaces: in the merged-done case the workspace HEAD counts as merged when it equals, or is an ancestor of, the merged change request head, fetching a missing head and holding the workspace when the head cannot be read; the local `factory/<KEY>` branch is deleted only when the same proof holds or it has no commits beyond `origin/<base>`, and kept with a logged note otherwise. `bin/finish.sh` now shares the `branch_is_merged` helper in `bin/lib.sh`.
+- `bin/cleanup.sh` recognises squash-merged workspaces: in the merged-done case the workspace HEAD counts as merged when it equals, or is an ancestor of, the merged change request head, fetching a missing head in a real run and holding the workspace when the head cannot be read, while `--dry` and `--pending` prove a missing head in a throwaway object store so they leave the checkout's object database and fetch metadata untouched. The local `factory/<KEY>` branch is deleted only when the same proof holds or it has no commits beyond `origin/<base>`, and kept with a logged note otherwise. `bin/finish.sh` now shares the `branch_is_merged` helper in `bin/lib.sh`.
 
 [Unreleased]: https://github.com/pstonesudol/orca-software-factory/commits/main

@@ -171,6 +171,28 @@ snap() {
       else printf '%s\n' "$p"; fi
     done ) | $SHA | cut -d' ' -f1
 }
+snap_git() { # REPO_DIR -> fingerprint of its .git directory, including objects and FETCH_HEAD
+  ( cd "$1/.git" && find . -print0 | sort -z | while IFS= read -r -d '' p; do
+      if [ -f "$p" ]; then printf '%s %s\n' "$p" "$($SHA "$p" 2>/dev/null | cut -d' ' -f1)"
+      else printf '%s\n' "$p"; fi
+    done ) | $SHA | cut -d' ' -f1
+}
+make_remote_head() { # BRANCH REF -> bonus commit on top of branch, pushed only to origin, prints the sha
+  local branch=$1 ref=$2 maker sha
+  maker=$(mktemp -d "$T/remote.XXXXXX") || return 1
+  git init -q "$maker" || { rm -rf "$maker"; return 1; }
+  git -C "$maker" config user.name Test
+  git -C "$maker" config user.email test@example.com
+  git -C "$maker" fetch -q "$CO" "refs/heads/$branch" || { rm -rf "$maker"; return 1; }
+  git -C "$maker" checkout -q FETCH_HEAD || { rm -rf "$maker"; return 1; }
+  printf 'remote-only change\n' >> "$maker/src/mod.txt" || { rm -rf "$maker"; return 1; }
+  git -C "$maker" add src/mod.txt || { rm -rf "$maker"; return 1; }
+  git -C "$maker" commit -qm "remote-only head" || { rm -rf "$maker"; return 1; }
+  sha=$(git -C "$maker" rev-parse HEAD) || { rm -rf "$maker"; return 1; }
+  git -C "$maker" push -q "$T/origin.git" "HEAD:$ref" || { rm -rf "$maker"; return 1; }
+  rm -rf "$maker"
+  printf '%s\n' "$sha"
+}
 
 echo "--- AC13: setup/init.sh installs bin/cleanup.sh executable"
 ok "setup/init.sh installs bin/cleanup.sh executable at SF" "[ -x '$SF/bin/cleanup.sh' ]"
@@ -672,6 +694,32 @@ PREV_178=$(git -C "$WORKSPACES/dev-178-extra" rev-parse HEAD~1)
 set_pr_merged DEV-178 178 "$PREV_178"
 run_cleanup --pending
 ok "pending exits 1 for a squash-merged workspace with an extra local commit" "[ $rc = 1 ] && [ -z '$out' ] && [ -d '$WORKSPACES/dev-178-extra' ]"
+
+reset_fixtures
+make_ws dev-179-remote DEV-179 2 || exit 2
+set_claim DEV-179 "done"
+REMOTE_179=$(make_remote_head factory/DEV-179 refs/heads/remote-pr-179) || exit 2
+set_pr_merged DEV-179 179 "$REMOTE_179"
+if git -C "$CO" cat-file -e "$REMOTE_179^{commit}" 2>/dev/null; then
+  echo "test setup failed: remote-only PR head exists in the local checkout" >&2
+  exit 2
+fi
+rm -f "$CO/.git/FETCH_HEAD"
+S0=$(snap)
+G0=$(snap_git "$CO")
+run_cleanup --dry
+DRY_179_OUT=$out; DRY_179_RC=$rc
+S1=$(snap); G1=$(snap_git "$CO")
+ok "dry run with an ancestor workspace HEAD and a remote-only PR head reports removal" "[ $DRY_179_RC = 0 ] && printf '%s\n' '$DRY_179_OUT' | grep -q '^removed dev-179-remote (merged-done)$' && [ -d '$WORKSPACES/dev-179-remote' ]"
+ok "dry run with a remote-only PR head changes nothing under HOME, in the checkout objects or fetch metadata" "[ '$S0' = '$S1' ] && [ '$G0' = '$G1' ] && [ ! -e '$CO/.git/FETCH_HEAD' ]"
+run_cleanup --pending
+PENDING_179_OUT=$out; PENDING_179_RC=$rc
+S2=$(snap); G2=$(snap_git "$CO")
+ok "pending with a remote-only PR head exits 0 and changes nothing under HOME, in the checkout objects or fetch metadata" "[ $PENDING_179_RC = 0 ] && [ -z '$PENDING_179_OUT' ] && [ '$S0' = '$S2' ] && [ '$G0' = '$G2' ] && [ ! -e '$CO/.git/FETCH_HEAD' ]"
+DRY_179_DEC=$(printf '%s\n' "$DRY_179_OUT" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
+run_cleanup
+NORM_179_DEC=$(printf '%s\n' "$out" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
+ok "remote-only head dry decisions equal a real run and the real run still fetches the missing head" "[ $rc = 0 ] && [ '$DRY_179_DEC' = '$NORM_179_DEC' ] && printf '%s\n' '$NORM_179_DEC' | grep -q '^removed dev-179-remote (merged-done)$' && [ ! -e '$WORKSPACES/dev-179-remote' ] && git -C '$CO' cat-file -e '$REMOTE_179^{commit}' 2>/dev/null && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-179"
 
 echo "--- AC14: no em dash or en dash in added script, test or documentation text"
 DASH=$(LC_ALL=C grep -nE $'\xe2\x80\x94|\xe2\x80\x93' "$D/bin/cleanup.sh" "$D/bin/finish.sh" "$D/tests/cleanup-suite.sh" "$D/docs/PLAYBOOK.md" "$D/docs/GUIDE.md" "$D/automations/health-sweep.txt" "$D/prechecks/precheck-health.sh" "$D/bin/lib.sh" 2>/dev/null || true)

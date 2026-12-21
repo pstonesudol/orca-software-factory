@@ -213,15 +213,38 @@ plan_files() { # [PLAN_FILE]
 worktree_of() { ls -d "$HOME"/orca/workspaces/"$REPO_NAME"/"$(echo "$1" | tr A-Z a-z)"-* 2>/dev/null | head -1; }
 # Never treat a branch tip as merged while it has commits that are not in the merged PR. Only the PR's
 # recorded head (or the claim's last recorded head) proves those commits were merged. A missing or
-# unreadable head fails safe by keeping the branch.
-branch_is_merged() { # TIP HEAD_SHA
-  local tip=$1 head=$2
+# unreadable head fails safe by keeping the branch. READ_ONLY=1 proves a missing head in a throwaway bare
+# git dir that alternates to the checkout's objects, so the checkout's object database and fetch metadata
+# stay untouched; real runs keep fetching the head into the checkout.
+branch_is_merged() { # TIP HEAD_SHA [READ_ONLY]
+  local tip=$1 head=$2 read_only=${3:-0}
   [ -n "$tip" ] && [ -n "$head" ] || return 1
   [ "$tip" = "$head" ] && return 0
-  if ! git -C "$CHECKOUT" cat-file -e "$head^{commit}" 2>/dev/null; then
-    git -C "$CHECKOUT" fetch -q origin "$head" >/dev/null 2>&1 || true
+  if git -C "$CHECKOUT" cat-file -e "$head^{commit}" 2>/dev/null; then
+    git -C "$CHECKOUT" merge-base --is-ancestor "$tip" "$head" >/dev/null 2>&1
+    return $?
   fi
+  if [ "$read_only" = 1 ]; then
+    branch_is_merged_readonly "$tip" "$head"
+    return $?
+  fi
+  git -C "$CHECKOUT" fetch -q origin "$head" >/dev/null 2>&1 || true
   git -C "$CHECKOUT" merge-base --is-ancestor "$tip" "$head" >/dev/null 2>&1
+}
+branch_is_merged_readonly() { # TIP HEAD_SHA
+  local tip=$1 head=$2 tmp objects url base rc=1
+  base=${TMPDIR:-/tmp}; base=${base%/}
+  tmp=$(mktemp -d "$base/ofs-merge-proof.XXXXXX") || return 1
+  objects=$(git -C "$CHECKOUT" rev-parse --path-format=absolute --git-path objects 2>/dev/null) || { rm -rf "$tmp"; return 1; }
+  url=$(git -C "$CHECKOUT" remote get-url origin 2>/dev/null) || { rm -rf "$tmp"; return 1; }
+  if git init -q --bare "$tmp" >/dev/null 2>&1 \
+     && printf '%s\n' "$objects" > "$tmp/objects/info/alternates" 2>/dev/null; then
+    ( cd "$CHECKOUT" 2>/dev/null && git --git-dir="$tmp" fetch -q "$url" "$head" >/dev/null 2>&1 ) || true
+    git --git-dir="$tmp" merge-base --is-ancestor "$tip" "$head" >/dev/null 2>&1
+    rc=$?
+  fi
+  rm -rf "$tmp"
+  return $rc
 }
 
 # Merge mode for one ticket: policy merge.mode (auto or onApproval, default auto), overridden per ticket by the Linear

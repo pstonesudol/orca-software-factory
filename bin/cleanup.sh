@@ -181,8 +181,9 @@ remove_workspace() { # NAME DIR KEY REASON
 
 assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|error), WS_REASON, WS_ERR
   local name=$1 W=$2 KEY=$3 F STAGE CRS CRC OPEN LATEST_N LATEST_S VIEW VRC VSTATE
-  local SRC COUNT TJ CANCELED PR_HEAD TIP
+  local SRC COUNT TJ CANCELED PR_HEAD TIP READONLY=0
   WS_DECISION=""; WS_REASON=""; WS_ERR=""; WS_MERGED_HEAD=""
+  if [ "$DRY" = 1 ] || [ "$PENDING" = 1 ]; then READONLY=1; fi
   F="$(claim_dir "$KEY")/state.json"
   STAGE=""
   if [ -e "$F" ]; then
@@ -246,7 +247,7 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
         WS_DECISION=hold; WS_REASON="failed to read change request #$LATEST_N head for factory/$KEY"
         return 0
       fi
-      if ! branch_is_merged "$TIP" "$PR_HEAD"; then
+      if ! branch_is_merged "$TIP" "$PR_HEAD" "$READONLY"; then
         WS_DECISION=hold; WS_REASON="workspace HEAD has $WH_COUNT commit(s) not in merged change request #$LATEST_N"
         return 0
       fi
