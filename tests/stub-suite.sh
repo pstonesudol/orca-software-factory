@@ -5,7 +5,7 @@
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-stub-suite.XXXXXX") || exit 2
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub" "$T/checkout"
-printf '#!/bin/bash\n[ "$1 $2" = "auth status" ] && exit 0\ncase "$STUB_GH" in\n  fail) echo "HTTP 504 stub failure" >&2; exit 1;;\n  two) echo 2; exit 0;;\n  zero) echo 0; exit 0;;\nesac\necho stub\n' > "$T/stub/gh"
+printf '#!/bin/bash\n[ "$1 $2" = "auth status" ] && exit 0\ncase "$STUB_GH" in\n  fail) echo "HTTP 504 stub failure" >&2; exit 1;;\n  two) echo '\''[{"number":1,"headBranch":"factory/ENG-1","labels":[],"mergeable":"clean"},{"number":2,"headBranch":"factory/ENG-2","labels":[],"mergeable":"clean"}]'\''; exit 0;;\n  zero) echo '\''[]'\''; exit 0;;\nesac\necho stub\n' > "$T/stub/gh"
 printf '#!/bin/bash\necho stub\n' > "$T/stub/orca"; chmod +x "$T/stub/gh" "$T/stub/orca"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
 if command -v shasum >/dev/null 2>&1; then SHA="shasum -a 256"
@@ -78,6 +78,8 @@ ok "a leftover placeholder in bots-rendered fails the install" "[ $rc = 1 ] && g
 ok "the leftover sits only in bots-rendered (bin and policy are clean)" "grep -q '<repo>' '$T/home/p4/bots-rendered/architect/SOUL.md' && ! grep -rq '<repo>' '$T/home/p4/bin' '$T/home/p4/intake-policy.json' '$T/home/p4/prompts'"
 
 echo "--- fix 2: precheck-health.sh exit codes (0 work, 1 nothing, 2 broken)"
+# The per-pull-request action gate is covered in tests/precheck-health-suite.sh; here the two-PR stub entries have no
+# claim directory, so the orphaned-claim test decides the wake before any deeper stub answer is needed.
 HP="$SFT/precheck-health.sh"
 POL="$SFT/intake-policy.json"; cp "$POL" "$T/policy.orig"
 ph() { env "$@" bash "$HP" </dev/null; }
