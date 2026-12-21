@@ -19,7 +19,9 @@ cleanup() {
 trap cleanup EXIT
 W=$(worktree_of "$K"); [ -n "$W" ] || { echo "no worktree" >&2; exit 1; }
 STATE=$("$SF/bin/claimctl.sh" show "$K") || { echo "cannot read claim $K" >&2; exit 1; }
-SKIP_LINE=$(printf '%s' "$STATE" | jq -r '
+SKIP_POLICY_TEXT=$(skip_reason_text policy)
+SKIP_DOCS_TEXT=$(skip_reason_text docs-only)
+SKIP_LINE=$(printf '%s' "$STATE" | jq -r --arg pt "$SKIP_POLICY_TEXT" --arg dt "$SKIP_DOCS_TEXT" '
   ["triage","architect","spec","dev","qa","review","fix"] as $order
   | (.skipped // []) as $sk
   | (.skipReasons // {}) as $rs
@@ -29,10 +31,10 @@ SKIP_LINE=$(printf '%s' "$STATE" | jq -r '
   | if ($items | length) == 0 then empty
     elif ($items | map(.token) | unique | length) == 1 then
       "Skipped stages: " + ($items | map(.name) | join(", ")) + " (" +
-      (if $items[0].token == "docs-only" then "docs-only label" else "the policy asked for it" end) + ")."
+      (if $items[0].token == "docs-only" then $dt else $pt end) + ")."
     else
       "Skipped stages: " + ($items | map(.name + " (" +
-        (if .token == "docs-only" then "docs-only label" else "the policy asked for it" end) + ")") | join(", ")) + "."
+        (if .token == "docs-only" then $dt else $pt end) + ")") | join(", ")) + "."
     end') || { echo "cannot parse claim $K" >&2; exit 1; }
 if [ -n "$SKIP_LINE" ]; then
   NF=$(mktemp "${TMPDIR:-/tmp}/pr-body.XXXXXX")

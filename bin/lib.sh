@@ -385,9 +385,11 @@ skip_reason_text() { # TOKEN
   esac
 }
 skip_log_reason() { # TOKEN
-  case "${1:-}" in
-    docs-only) printf '%s\n' "docs-only label";;
-    *) printf '%s\n' "policy asked for it";;
+  local text
+  text=$(skip_reason_text "${1:-}")
+  case "$text" in
+    the\ *) printf '%s\n' "${text#the }";;
+    *) printf '%s\n' "$text";;
   esac
 }
 # Effective skip list [KEY]: the project stages.skip when present, otherwise the global
@@ -477,45 +479,6 @@ claim_skip_list() { # KEY FILE
     resolve_skip_list
     SF_SKIP_KEY=$key
   fi
-}
-# Keep the docs-only part of a decision already recorded on the claim while applying the
-# freshly resolved policy list in SF_SKIP_LIST and SF_SKIP_REASONS. A claim with no recorded
-# decision (a .skipped array and a .skipReasons object) is left unchanged. Fresh docs-only
-# entries are kept together with old docs-only entries only when the claim already records a
-# docs-only stage; a claim with a recorded non-docs decision keeps that decision against a
-# later label change. A fresh policy reason still wins. Once the claim records any docs-only
-# stage it shows the ticket was docs-only, so both triage and spec keep their docs-only
-# coverage across a failed Linear read, a removed label or a removed policy skip. Re-claiming
-# clears both fields so the new claim resolves fresh.
-merge_recorded_skip_list() { # FILE
-  local file=$1 old s r merged
-  old=$(jq -c 'select((.skipped|type)=="array" and (.skipReasons|type)=="object")
-    | {skipped:.skipped, reasons:.skipReasons}' "$file" 2>/dev/null) || old=""
-  [ -n "$old" ] || return 0
-  s=$(printf '%s\n' "$SF_SKIP_LIST" | jq -R 'select(length>0)' | jq -sc .)
-  r=$(printf '%s' "$SF_SKIP_REASONS" | jq -R -s -c 'split("\n") | map(split(" ") | select(length==2) | {(.[0]): .[1]}) | add // {}')
-  merged=$(jq -cn --argjson old "$old" --argjson s "$s" --argjson r "$r" '
-    ["triage","spec"] as $allowed
-    | ([($s // [])[] | select(. as $st | $allowed | index($st))
-      | select(($r[.] // "policy") == "policy")]) as $fresh_policy
-    | ([($s // [])[] | select(. as $st | $allowed | index($st))
-      | select(($r[.] // "policy") == "docs-only")]) as $fresh_docs
-    | ([$old.skipped[]? | select(. as $st | $allowed | index($st))
-      | select(($old.reasons[.] // "policy") == "docs-only")]) as $old_docs
-    | (($old_docs | length) > 0) as $old_docs_only
-    | (if $old_docs_only then (($allowed + $fresh_docs + $old_docs) | unique) else [] end) as $docs
-    | $allowed
-    | map(. as $st
-        | if ($fresh_policy | index($st)) != null then {stage:$st, reason:"policy"}
-          elif ($docs | index($st)) != null then {stage:$st, reason:"docs-only"}
-          else empty end)
-    | {skipped: map(.stage), reasons: (map({(.stage): .reason}) | add // {})}
-  ') || return 1
-  SF_SKIP_LIST=$(jq -r '.skipped[]' <<< "$merged")
-  [ -n "$SF_SKIP_LIST" ] && SF_SKIP_LIST+=$'\n'
-  SF_SKIP_REASONS=$(jq -r '.skipped[] as $st | "\($st) \(.reasons[$st] // "policy")"' <<< "$merged")
-  [ -n "$SF_SKIP_REASONS" ] && SF_SKIP_REASONS+=$'\n'
-  return 0
 }
 # ci_wait_info KEY FILE PR DRY: read the PR head push time and checks, and manage the claim's CI wait timer.
 # Sets CI_PUSH_AGE (empty when the push time cannot be read), CI_RUNNING and CI_AGE. Returns:

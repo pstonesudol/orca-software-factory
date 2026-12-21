@@ -117,7 +117,6 @@ case $cmd in
  skip)
   F="$(claim_dir "$K")/state.json"; [ -f "$F" ] || { echo "no claim $K" >&2; exit 1; }
   resolve_skip_list "$K"
-  merge_recorded_skip_list "$F" || { echo "claim $K: failed to merge recorded skip list" >&2; exit 1; }
   SKIPPED="$SF_SKIP_LIST"
   S_JSON=$(printf '%s\n' "$SKIPPED" | jq -R 'select(length>0)' | jq -sc .)
   R_JSON=$(printf '%s' "$SF_SKIP_REASONS" | jq -R -s -c 'split("\n") | map(split(" ") | select(length==2) | {(.[0]): .[1]}) | add // {}')

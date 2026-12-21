@@ -4,8 +4,6 @@
 . "$(dirname "$0")/lib.sh"
 if [ -n "${1:-}" ]; then
   resolve_skip_list "$1"
-  F="$(claim_dir "$1")/state.json"
-  if [ -f "$F" ]; then merge_recorded_skip_list "$F" || exit 1; fi
   printf '%s' "$SF_SKIP_LIST"
   # Hand the resolved list and reasons to claimctl so one command reads Linear once and logs once.
   SF_SKIP_READY=1 SF_SKIP_KEY="$1" SF_SKIP_LIST="$SF_SKIP_LIST" SF_SKIP_REASONS="$SF_SKIP_REASONS" "$(dirname "$0")/claimctl.sh" skip "$1"
