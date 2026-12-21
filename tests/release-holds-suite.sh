@@ -177,6 +177,18 @@ ok "blockerIssue no-plan release logs one release-holds line" "[ \$(release_log_
 env GH_TRY_FAST=1 "$SF/bin/recover.sh" --dry > "$T/recover-dry" 2>&1
 ok "recover.sh --dry reports the released no-plan claim as resumable" "grep -q 'WOULD resume DEV-254: relaunch stage triage' '$T/recover-dry'"
 
+defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
+"$SF/bin/claimctl.sh" set-stage DEV-254 triage
+set_field onHold true; set_field blockerIssue DEV-271
+run_release STUB_LINEAR_STATE='Done'
+add_claim DEV-255 dev
+cp "$P" "$T/pol.bak"
+jq '.limits.maxConcurrentImplementations=1' "$P" > "$T/p" && mv "$T/p" "$P"
+: > "$STUB_LOG"
+"$SF/bin/recover.sh" > "$T/recover-cap" 2>&1; rc=$?
+mv "$T/pol.bak" "$P"
+ok "recover.sh does not relaunch a released no-plan claim when another claim took the slot" "[ \$rc = 0 ] && [ \$(worker_count) = 0 ] && jq -e '.stage==\"triage\"' '$(state_file)' >/dev/null && grep -q 'skip DEV-254: over global implementation cap (2 active, limit 1)' '$T/recover-cap'"
+
 defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
 add_claim DEV-271 dev
 set_field onHold true; set_field blockerIssue DEV-271

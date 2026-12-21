@@ -32,9 +32,27 @@ unlock_claim() { # release the per-ticket lock held for the current claim, once
   "$SF/bin/claimctl.sh" unlock "$K"
   LOCK_HELD=0
 }
+read_capacity() { # sets CAP_ACTIVE and CAP_MAX; exits 1 when global counts or the limit cannot be read
+  local out
+  CAP_ACTIVE=""; CAP_MAX=""
+  CAP_MAX=$(jq -r '.limits.maxConcurrentImplementations // 5' "$POL" 2>/dev/null) || return 1
+  [[ "$CAP_MAX" =~ ^[0-9]+$ ]] || return 1
+  out=$(FACTORY_PROJECT='' "$SF/bin/claimctl.sh" active --summary 2>/dev/null) || return 1
+  CAP_ACTIVE=$(printf '%s\n' "$out" | awk -F'[ ,]+' '/^[0-9]+ active, [0-9]+ held$/{print $1; exit}')
+  [[ "$CAP_ACTIVE" =~ ^[0-9]+$ ]]
+}
 relaunch_worker() { # KEY STAGE ATTEMPTS (claim lock held; released before run.sh)
   local K=$1 STAGE=$2 A=$3 F ROLE M NS W RC
   F="$(claim_dir "$K")/state.json"
+  # The claim itself is already counted as active, so allow the relaunch at the cap but never above it.
+  if ! read_capacity; then
+    echo "skip $K: cannot read global implementation capacity"
+    return 0
+  fi
+  if [ "$CAP_ACTIVE" -gt "$CAP_MAX" ]; then
+    echo "skip $K: over global implementation cap ($CAP_ACTIVE active, limit $CAP_MAX)"
+    return 0
+  fi
   ROLE=$(role_of "$STAGE"); M=$(jq -r --arg r "$ROLE" '.models[$r][0]' "$POL"); NS=$(stage_of_role "$STAGE"); W=$(worktree_of "$K")
   if [ $DRY = 1 ]; then echo "WOULD resume $K: relaunch stage $NS with $M (worktree ${W:-none, would create})"; return 0; fi
   if [ -z "$W" ]; then
