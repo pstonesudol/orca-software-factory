@@ -179,13 +179,34 @@ merge_state_local() {
 }
 # merge_state_pr REPO NUMBER prints the normalised forge mergeability (conflict|behind|clean|..., or unknown),
 # re-reading up to three times with a 5 second pause while the value is unknown or unreadable. GH_TRY_FAST=1
-# skips the sleep. Never exits nonzero.
+# skips the sleep. Never exits nonzero. On GitLab a merge request using the merge commit method can report
+# detailed_merge_status mergeable while its source branch is behind the target branch, so a clean forge result is
+# confirmed independently against the merge request's diff base and the target branch's current head (the same
+# comparison forge_gitlab_update_from_base makes). Conflict still takes priority, every other non-clean state is
+# returned as reported, and an unreadable diff base or target head becomes unknown, retried and then logged by the
+# caller the same way as any other unreadable state.
 merge_state_pr() {
-  local REPO=$1 NUM=$2 i=0 OUT ST
+  local REPO=$1 NUM=$2 i=0 OUT ST FIELDS DB BASE TIP
+  FIELDS=mergeable
+  [ "$FORGE" = gitlab ] && FIELDS="mergeable,diffBaseSha,baseBranch"
   while [ "$i" -lt 3 ]; do
     i=$((i+1))
-    OUT=$(retry cr_view "$REPO" "$NUM" mergeable 2>/dev/null) || OUT=""
+    OUT=$(retry cr_view "$REPO" "$NUM" "$FIELDS" 2>/dev/null) || OUT=""
     ST=$(printf '%s\n' "$OUT" | jq -r '.mergeable // empty' 2>/dev/null) || ST=""
+    if [ "$ST" = clean ] && [ "$FORGE" = gitlab ]; then
+      DB=$(printf '%s\n' "$OUT" | jq -r '.diffBaseSha // empty' 2>/dev/null) || DB=""
+      BASE=$(printf '%s\n' "$OUT" | jq -r '.baseBranch // empty' 2>/dev/null) || BASE=""
+      BASE=${BASE:-$BASE_BRANCH}
+      TIP=""
+      if [ -n "$DB" ] && [ -n "$BASE" ]; then
+        TIP=$(cr_branch_tip "$REPO" "$BASE" 2>/dev/null) || TIP=""
+      fi
+      if [ -z "$DB" ] || [ -z "$BASE" ] || [ -z "$TIP" ]; then
+        ST=unknown
+      elif [ "$DB" != "$TIP" ]; then
+        ST=behind
+      fi
+    fi
     case "$ST" in
       unknown|"")
         if [ "$i" -lt 3 ]; then [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 5; fi;;

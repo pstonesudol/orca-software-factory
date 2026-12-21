@@ -19,6 +19,7 @@
 #     number, url, state (open|closed|merged), title, body, headSha, headBranch, baseBranch,
 #     labels (array of string), mergeable (clean|conflict|behind|blocked|unstable|draft|has_hooks|unknown, or the raw
 #     forge-reported value lowercased for any value not in that list; only "unknown" is a signal to retry and wait),
+#     diffBaseSha (GitLab only, null on GitHub: the merge request diff_refs.base_sha its diff is currently based on),
 #     mergedAt, mergeCommitSha (null until merged), files (array of {path, previousPath, additions, deletions};
 #     previousPath is the source path for a renamed file, null otherwise)
 #   cr_list REPO FIELDS [--head BRANCH] [--state STATE] [--limit N] -> an array of objects shaped like cr_view, same FIELDS
@@ -47,6 +48,7 @@
 #     semantics as GitHub's own three-dot compare); BASE and HEAD are any refs (branch names or shas), not tied to one
 #     change request. Used by bin/merge.sh to fingerprint a change request's own diff against the base branch directly.
 #   cr_merge_base REPO BASE HEAD -> the merge-base commit sha of BASE and HEAD on stdout
+#   cr_branch_tip REPO BRANCH -> the current head commit sha of BRANCH on stdout
 #   cr_compare_files REPO FROM TO -> newline-separated changed file paths between FROM and TO (merge-base relative)
 #   cr_create REPO BASE HEAD TITLE BODYFILE -> the change request URL on stdout
 #   cr_comment REPO NUMBER --body TEXT | --body-file FILE -> posts a comment
@@ -65,7 +67,7 @@
 # GitLab repository, and bin/forge-gitlab.sh neutralises a leading "/" in every line of every comment and description it
 # posts, so quoted text can never be mistaken for a quick action either.
 #
-# Read only: cr_view, cr_list, cr_checks, cr_diff, cr_compare_diff, cr_merge_base, cr_compare_files, cr_list_comments,
+# Read only: cr_view, cr_list, cr_checks, cr_diff, cr_compare_diff, cr_merge_base, cr_branch_tip, cr_compare_files, cr_list_comments,
 #   cr_list_reviews, cr_head_pushed, cr_unresolved_threads, cr_latest_reviews, cr_label_list, cr_repo_info, cr_auth_check,
 #   cr_whoami.
 # Write: cr_create, cr_comment, cr_label_create, cr_label_add, cr_label_remove, cr_update_from_base, cr_squash_merge.
@@ -107,6 +109,7 @@ cr_checks()               { _fg_dispatch checks "$@"; }
 cr_diff()                { _fg_dispatch diff "$@"; }
 cr_compare_diff()        { _fg_dispatch compare_diff "$@"; }
 cr_merge_base()           { _fg_dispatch merge_base "$@"; }
+cr_branch_tip()          { _fg_dispatch branch_tip "$@"; }
 cr_compare_files()       { _fg_dispatch compare_files "$@"; }
 cr_list_comments()       { _fg_dispatch list_comments "$@"; }
 cr_list_reviews()        { _fg_dispatch list_reviews "$@"; }
