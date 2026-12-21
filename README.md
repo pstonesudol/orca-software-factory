@@ -27,7 +27,7 @@ See [setup/INSTALL.md](setup/INSTALL.md) for the step-by-step install and [docs/
 - Linear connected to Orca, with a team and project, and workflow states named Todo, In Progress and Done in your team.
 - A local clone of your repo, added to Orca as a repo, with dependencies installed once.
 - CI on your repo with named checks, and ideally branch protection requiring them.
-- The Linear labels created in the team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. The GitHub pull request labels `awaiting-merge-approval` and `merge-approved` are created on first use.
+- The Linear labels created in the team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. The GitHub pull request labels `awaiting-merge-approval`, `merge-approved` and `factory-watch` are created on first use.
 - Ten Orca bots created with the OpenCode harness (Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation, Installer), each with a model set in the Orca UI to the exact id from the table in [docs/GUIDE.md](docs/GUIDE.md).
 - The Orca automations created (four scheduled sweeps and four event automations), as described in [docs/GUIDE.md](docs/GUIDE.md).
 
@@ -75,7 +75,7 @@ The template targets **macOS**, with a forge layer for **GitHub and GitLab** (`b
 
 ## Labels
 
-These are the default label names. Most can be changed in `intake-policy.json` under `linear.requiredLabels`, `linear.excludedLabels`, `ideas.labels.*`, `merge.approval.ticketLabels`, `merge.approval.awaitingLabel` and `merge.approval.approvedLabel`. `linear.requiredLabels` is informational only: no runtime script reads it. These names are hardcoded in scripts and must stay as they are unless those scripts are edited too:
+These are the default label names. Most can be changed in `intake-policy.json` under `linear.requiredLabels`, `linear.excludedLabels`, `ideas.labels.*`, `merge.approval.ticketLabels`, `merge.approval.awaitingLabel`, `merge.approval.approvedLabel` and `watch.label`. `linear.requiredLabels` is informational only: no runtime script reads it. These names are hardcoded in scripts and must stay as they are unless those scripts are edited too:
 
 - `agent-ready`: `prechecks/precheck-intake.sh`, `bin/idea-list.sh`, `bin/idea-split.sh`, `bin/idea-project-prepare.sh`
 - `needs-human`: `bin/merge.sh`, `bin/idea-list.sh`, `bin/idea-split.sh`, `bin/idea-project-prepare.sh`, `bin/idea-project-verify.sh`, `bin/recover.sh`, `bin/watchdog.sh`, `bin/approvals.sh`
@@ -110,6 +110,7 @@ These are the default label names. Most can be changed in `intake-policy.json` u
 | -- | -- | -- |
 | `awaiting-merge-approval` | Green, reviewed and waiting for the owner | Factory |
 | `merge-approved` | The owner approves the merge | Owner only, never a bot |
+| `factory-watch` | The factory keeps this pull request up to date with the base branch. Never allows a merge | Owner |
 
 ### Common steps
 

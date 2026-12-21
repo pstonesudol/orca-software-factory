@@ -30,6 +30,22 @@ progress_since() { jq -r '[.heartbeatAt, .stageStartedAt, .updatedAt, .startedAt
 # Newest of stageStartedAt, updatedAt, startedAt: progress that is not a heartbeat.
 progress_since_no_heartbeat() { jq -r '[.stageStartedAt, .updatedAt, .startedAt] | map(select(. != null)) | sort | last // empty' "$1"; }
 policy() { jq -r "$1" "$POL"; }
+# Minutes to wait for the Code Reviewer bot: stageRouting.botReplyTimeoutMinutes when it is a whole
+# number from 3 to 30, otherwise 10 (missing, non-numeric or out of range).
+bot_reply_timeout() { policy '(.stageRouting.botReplyTimeoutMinutes // 10) as $t | if ($t|type)=="number" and $t==($t|floor) and $t>=3 and $t<=30 then $t else 10 end'; }
+# True when DISPATCH names a worker that has not settled yet.
+worker_live() { # DISPATCH -> 0 if worker is still running
+  [ -n "$1" ] || return 1
+  local o; o=$(orca orchestration worker-show --dispatch "$1" --json 2>/dev/null) || return 1
+  [ "$(echo "$o" | jq -r '.result.stage // "gone"')" != "settled" ] && [ "$(echo "$o" | jq -r '.ok')" = "true" ]
+}
+# True only when worker-show succeeds and reports stage settled. A failed, timed-out or
+# unreadable status query is not confirmation that the worker stopped.
+worker_settled() { # DISPATCH -> 0 only if confirmed settled
+  [ -n "$1" ] || return 1
+  local o; o=$(orca orchestration worker-show --dispatch "$1" --json 2>/dev/null) || return 1
+  printf '%s' "$o" | jq -e '.ok == true and .result.stage == "settled"' >/dev/null 2>&1
+}
 lock_dir() {
   if [[ "$1" =~ ^pr-[0-9]+$ ]]; then
     printf '%s/pr-%s-%s\n' "$LOCKS" "$PROJECT_SLUG" "${1#pr-}"
@@ -224,6 +240,45 @@ ensure_label() { # REPO NAME COLOR DESCRIPTION
 }
 approval_label() { jq -r '.merge.approval.approvedLabel // "merge-approved"' "$POL"; }
 awaiting_label() { jq -r '.merge.approval.awaitingLabel // "awaiting-merge-approval"' "$POL"; }
+# Watch settings (DEV-197). Every key is optional and an unusable value falls back
+# to the documented default, recorded in logs/factory.jsonl. validate-policy.sh is
+# the loud gate for a bad value; lib.sh never exits on one because every script
+# sources it.
+watch_enabled() { jq -e '.watch.enabled == true' "$POL" >/dev/null 2>&1; }
+watch_label() {
+  local v present ok
+  present=$(jq -r '(.watch|type=="object") and (.watch|has("label")) and (.watch.label != null)' "$POL" 2>/dev/null)
+  if [ "$present" != true ]; then printf 'factory-watch\n'; return 0; fi
+  v=$(jq -r '.watch.label | if type=="string" then . else tostring end' "$POL" 2>/dev/null)
+  ok=$(jq -r '.watch.label | type=="string" and length>0 and test("[^[:space:]]") and (test(",")|not) and (test("[[:cntrl:]]")|not)' "$POL" 2>/dev/null)
+  if [ "$ok" != true ]; then
+    log "" watch "ignored watch.label: $v"
+    printf 'factory-watch\n'
+    return 0
+  fi
+  printf '%s\n' "$v"
+}
+watch_state_dir() {
+  local v present
+  present=$(jq -r '(.watch|type=="object") and (.watch|has("stateDir")) and (.watch.stateDir != null)' "$POL" 2>/dev/null)
+  v="state/watch"
+  if [ "$present" = true ]; then
+    local raw
+    raw=$(jq -r '.watch.stateDir | if type=="string" then . else tostring end' "$POL" 2>/dev/null)
+    if [ -n "$raw" ] && jq -e '.watch.stateDir|type=="string"' "$POL" >/dev/null 2>&1 && [[ "$raw" != /* && "$raw" != *..* ]]; then
+      v="$raw"
+    else
+      log "" watch "ignored watch.stateDir: $raw"
+    fi
+  fi
+  printf '%s/%s/%s\n' "$SF" "$v" "$PROJECT_SLUG"
+}
+watch_state_file() { # PR_NUMBER
+  printf '%s/pr-%s.json\n' "$(watch_state_dir)" "$1"
+}
+ensure_watch_label() {
+  ensure_label "$REPO_GH" "$(watch_label)" 1D76DB "Software Factory: keep this pull request up to date with the base branch"
+}
 # Effective merge.reviewWait object for the current repository, or empty when unset (per-repository override wins).
 review_wait() { repo_value '.reviewWait // $policy.merge.reviewWait // empty'; }
 # The default approval command is per forge: GitLab's "/merge" note is a built-in quick action that merges on its own,
