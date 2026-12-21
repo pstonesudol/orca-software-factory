@@ -147,7 +147,7 @@ a quick action to this layer's own check while still being read as one by GitLab
 untrusted source (a CI log, an issue, another comment) merge the request on its own. The same text also has every em
 and en dash rewritten to a plain hyphen, the same cleaning `bin/nodash.sh` does for `gh` and `orca`: `bin/forge-gitlab.sh`
 does this itself, since its own writes are now raw `glab api` calls that `bin/nodash.sh` (run through `shim/glab`)
-never sees text inside at all. See `docs/INSTALL.md`, "GitLab repositories", for the policy block.
+never sees text inside at all. See `setup/INSTALL.md`, "GitLab repositories", for the policy block.
 
 GitLab's own default permissions let anyone with at least the Reporter role add a label to a merge request (GitLab's
 permissions documentation lists "Merge requests: Add labels" starting at Reporter, below Developer and Maintainer),
