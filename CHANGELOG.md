@@ -18,4 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Held claims (`onHold` true) no longer count against `limits.maxConcurrentImplementations`; `limits.maxHeldClaims` (default 10) caps parked claims, `claimctl.sh active --summary` and `claimctl.sh held` report the split, and the intake precheck stops when either cap is reached.
 - Policy `overlap.enabled` (a real JSON boolean, default true, with a per-repository override) can turn the overlap gate off so nothing new is held and existing overlap holds lift, and `overlap.ignore` lists path globs that never cause a hold; the intake precheck wakes a parked claim when the gate is off or every recorded overlap path is ignored.
 
+### Fixed
+
+- Base-only updates from the base branch keep the owner's merge approval and the carried factory review when the PR's own change is unchanged: the shape fingerprint no longer includes the @@ section context text that a base edit above a hunk can change (pull request 74 lost its approval though its own change was identical), the base-window remap uses each base hunk's actually edited old-line span so a PR hunk starting in a base hunk's unchanged leading or trailing context is shifted by the accumulated offset instead of being voided, malformed or truncated base hunk bodies fall back conservatively to the whole header old range, and approval void logs and comments in `bin/merge.sh` and `bin/clear-approval.sh` now name the reason (patch id differs, patch shape differs, hunk headers changed with no base movement, base did not touch a file, hunk position not explained, compare refused, or a missing or unreadable fingerprint).
+
 [Unreleased]: https://github.com/pstonesudol/orca-software-factory/commits/main
