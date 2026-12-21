@@ -120,6 +120,7 @@ ONLY="$(jq -c '.linear.onlyIssues // []' "$P")"
 ASSIGNEE="$(jq -r '.linear.assignee // "me"' "$P")"
 case "$ASSIGNEE" in me) AFLAG="--assignee me";; unassigned|null) AFLAG="--assignee null";; *) AFLAG="--assignee $ASSIGNEE";; esac
 PFX="$(jq -c '.linear.excludedTitlePrefixes // []' "$P")"
+CLAIMED=$(FACTORY_PROJECT='' "$SF/bin/claimctl.sh" active all) || err "cannot list claims"
 N=0; UNREADABLE=""
 while IFS= read -r FACTORY_PROJECT; do
   TEAM=$(repo_value '.team // $policy.linear.teams[0]')
@@ -133,6 +134,7 @@ while IFS= read -r FACTORY_PROJECT; do
       | select(. as $i | ($pfx | map(. as $p | $i.title | startswith($p)) | any) | not)
       | select(($only|length)==0 or ([.identifier] | inside($only))) | .identifier') || err "could not filter the issue list"
     for k in $KEYS; do
+      printf '%s\n' "$CLAIMED" | grep -qxF "$k" && continue
       if "$SF/bin/claimctl.sh" unblocked "$k" 2>"$ERRF"; then N=$((N+1))
       elif [ "$?" != 1 ]; then UNREADABLE="cannot check blockers for $k: $(tail -c 300 "$ERRF")"; fi
     done
