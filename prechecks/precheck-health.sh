@@ -84,7 +84,12 @@ while IFS= read -r FACTORY_PROJECT; do
     case "$THREADS" in ''|*[!0-9]*) err "cannot parse unresolved thread count for $REPO#$NUM: $THREADS";; esac
     [ "$THREADS" -gt 0 ] && exit 0
     PUSHED=$(cr_head_pushed "$REPO" "$NUM" 2>"$ERRF"); RC=$?
-    [ $RC -eq 0 ] || { MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cr_head_pushed failed for $REPO#$NUM (exit $RC): $MSG"; }
+    if [ $RC -ne 0 ]; then
+      # GitHub's cr_head_pushed returns 1 when the activity feed has no entry for this head, which is not an API
+      # error: wake conservatively instead of failing the precheck, while a real read failure still exits 2.
+      if grep -q 'no push activity found for head' "$ERRF"; then exit 0; fi
+      MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cr_head_pushed failed for $REPO#$NUM (exit $RC): $MSG"
+    fi
     PUSHED=$(printf '%s\n' "$PUSHED" | head -n1 | tr -d '\r')
     if [ -n "$PUSHED" ]; then
       P_EPOCH=$(printf '%s\n' "$PUSHED" | jq -R -r 'fromdateiso8601' 2>"$ERRF") || err "cannot parse head push time for $REPO#$NUM: $PUSHED"

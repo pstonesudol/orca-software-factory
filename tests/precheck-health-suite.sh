@@ -170,6 +170,10 @@ healthy
 run STUB_ACTIVITY_FAIL=1
 ok "failed head push time read exits 2, never 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err'"
 
+healthy
+run STUB_PUSHED_AT=""
+ok "a head with no readable push activity wakes conservatively instead of exiting 2" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
 # GitLab forge cases: the health precheck lists open merge requests through bin/forge-gitlab.sh.
 jq '.repositories["Test App"] |= (del(.github) + {forge:"gitlab",host:"gitlab.example.com",project:"acme/gl-app"})' "$P" > "$T/p" && mv "$T/p" "$P"
 gl_defaults() {
