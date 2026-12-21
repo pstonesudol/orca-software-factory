@@ -42,6 +42,31 @@ cat > "$T/stub/orca" <<'EOS'
 echo "orca $*" >> "$STUB_LOG"
 exit 99
 EOS
+cat > "$T/stub/glab" <<'EOS'
+#!/bin/bash
+echo "glab $*" >> "$STUB_LOG"
+if [ "$1" = api ] && [ "$2" = graphql ]; then
+  echo '{"data":{"project":{"mergeRequest":{"headPipeline":{"failureReason":null}}}}}'; exit 0
+fi
+case "$*" in
+  "api projects/acme%2Fgl-app/merge_requests?per_page=100&state=opened --hostname gitlab.example.com --paginate --output ndjson")
+    printf '%s\n' "${STUB_GL_LIST_JSON:-[]}" | jq -c '.[]'; exit 0;;
+  "api projects/acme%2Fgl-app/merge_requests?per_page=100&state=opened --hostname gitlab.example.com")
+    printf '%s\n' "${STUB_GL_LIST_TRUNC_JSON:-[]}"; exit 0;;
+  "api projects/acme%2Fgl-app/merge_requests/5 --hostname gitlab.example.com")
+    echo '{"sha":"abc123","head_pipeline":{"id":900,"sha":"abc123","status":"'"${STUB_GL_PSTATUS:-success}"'"}}'; exit 0;;
+  "api projects/acme%2Fgl-app/pipelines/900/jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    if [ "${STUB_GL_JOBS_FAIL:-0}" = 1 ]; then echo "glab: simulated jobs read failure" >&2; exit 1; fi
+    printf '%s\n' "${STUB_GL_JOBS_JSON:-[]}" | jq -c '.[]'; exit 0;;
+  "api projects/acme%2Fgl-app/pipelines/900/trigger_jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    exit 0;;
+  "api projects/acme%2Fgl-app/merge_requests/5/discussions?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    printf '%s\n' "${STUB_GL_DISC_JSON:-[{\"id\":\"d1\",\"notes\":[{\"resolvable\":true,\"resolved\":true}]}]}" | jq -c '.[]'; exit 0;;
+  "api projects/acme%2Fgl-app --hostname gitlab.example.com")
+    echo '{"builds_access_level":"'"${STUB_GL_BUILDS_ACCESS:-enabled}"'"}'; exit 0;;
+esac
+echo "unexpected glab $*" >&2; exit 99
+EOS
 chmod +x "$T/stub/"*
 git init -q -b main "$T/co"
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=ws CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null > "$T/init.log" 2>&1 || { cat "$T/init.log"; exit 1; }
@@ -140,5 +165,35 @@ ok "failed review threads read exits 2, never 1" "[ $rc = 2 ] && grep -q 'PRECHE
 healthy
 run STUB_ACTIVITY_FAIL=1
 ok "failed head push time read exits 2, never 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err'"
+
+# GitLab forge cases: the health precheck lists open merge requests through bin/forge-gitlab.sh.
+jq '.repositories["Test App"] |= (del(.github) + {forge:"gitlab",host:"gitlab.example.com",project:"acme/gl-app"})' "$P" > "$T/p" && mv "$T/p" "$P"
+gl_defaults() {
+  unset STUB_GL_JOBS_FAIL
+  export STUB_GL_PSTATUS=success STUB_GL_JOBS_JSON='[{"name":"build","status":"success"}]'
+  export STUB_GL_BUILDS_ACCESS=enabled
+  export STUB_GL_LIST_TRUNC_JSON='[{"iid":1,"source_branch":"owner/fix","labels":[],"detailed_merge_status":"mergeable"}]'
+  export STUB_GL_LIST_JSON="$(jq -cn '[{iid:1,source_branch:"owner/fix",labels:[],detailed_merge_status:"mergeable"},{iid:5,source_branch:"factory/ENG-1",labels:[],detailed_merge_status:"mergeable"}]')"
+}
+
+gl_defaults; claims_reset
+run
+ok "gitlab list stays paginated so a factory merge request past page one still wakes the sweep" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q -- '--paginate' '$STUB_LOG'"
+
+gl_defaults; healthy
+run
+ok "healthy gitlab factory merge request exits 1" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+gl_defaults; healthy
+run STUB_GL_PSTATUS=failed STUB_GL_JOBS_JSON='[]'
+ok "permanent gitlab CI failure (cr_checks exit 3) wakes the sweep instead of exiting 2" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+gl_defaults; healthy
+run STUB_GL_JOBS_FAIL=1 STUB_GL_BUILDS_ACCESS=disabled
+ok "gitlab CI switched off (cr_checks exit 3) wakes the sweep instead of exiting 2" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+gl_defaults; healthy
+run STUB_GL_JOBS_FAIL=1
+ok "transient gitlab checks read failure still exits 2, never 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

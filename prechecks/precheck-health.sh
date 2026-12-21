@@ -43,7 +43,13 @@ while IFS= read -r FACTORY_PROJECT; do
     REPO=$(repo_value '.github // empty'); TOOL='gh'; CRN='pr'
   fi
   [ -n "$REPO" ] || err "missing github for $FACTORY_PROJECT"
-  RAW=$(cr_list "$REPO" number,headBranch,labels,mergeable --state open --limit 100 2>"$ERRF"); RC=$?
+  if [ "$FORGE" = gitlab ]; then
+    # forge_gitlab_list treats --limit as a single-page cap, not a total count: omit it so every page of open
+    # merge requests is read and a factory branch past the first page is never hidden behind unrelated MRs.
+    RAW=$(cr_list "$REPO" number,headBranch,labels,mergeable --state open 2>"$ERRF"); RC=$?
+  else
+    RAW=$(cr_list "$REPO" number,headBranch,labels,mergeable --state open --limit 100 2>"$ERRF"); RC=$?
+  fi
   if [ $RC -ne 0 ]; then MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "$TOOL $CRN list failed for $REPO (exit $RC): $MSG"; fi
   PRS=$(printf '%s\n' "$RAW" | jq -c '[.[] | select(((.headBranch // "") | startswith("factory/")))]' 2>"$ERRF") || err "cannot parse $TOOL $CRN list for $REPO: $(head -c 300 "$ERRF")"
   COUNT=$(printf '%s\n' "$PRS" | jq 'length' 2>"$ERRF") || err "cannot count factory pull requests for $REPO: $(head -c 300 "$ERRF")"
@@ -61,6 +67,9 @@ while IFS= read -r FACTORY_PROJECT; do
     MERGEABLE=$(printf '%s\n' "$PR" | jq -r '.mergeable // empty') || err "cannot read mergeability of $REPO#$NUM"
     case "$MERGEABLE" in conflict|behind|unknown) exit 0;; esac
     CHECKS=$(cr_checks "$REPO" "$NUM" 2>"$ERRF"); RC=$?
+    # GitLab's FG_CHECKS_FATAL (3) is a permanent, actionable CI failure (a pipeline that ended with no jobs, or
+    # CI switched off), not a transient read error: wake the sweep so remediation can run instead of exiting 2.
+    if [ "$FORGE" = gitlab ] && [ $RC -eq "${FG_CHECKS_FATAL:-3}" ]; then exit 0; fi
     [ $RC -eq 0 ] || { MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cr_checks failed for $REPO#$NUM (exit $RC): $MSG"; }
     FAIL=$(printf '%s\n' "$CHECKS" | jq -r 'if type=="array" then any(.[]; (.state // "") == "fail") else error("not an array") end' 2>"$ERRF") || err "cannot parse checks for $REPO#$NUM: $(head -c 300 "$ERRF")"
     [ "$FAIL" = true ] && exit 0
