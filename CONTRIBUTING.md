@@ -56,3 +56,15 @@ The test suites under `tests/` use stubs and temporary directories; they do not 
 - Fill in every section of [.github/pull_request_template.md](.github/pull_request_template.md): Summary, Related issues, Verification, and Risks / rollout. Replace every visible placeholder with real content.
 - Keep prose free of em dashes and en dashes, matching the repository rule.
 - Run the local checks above and record the exact commands and results in the Verification section.
+
+## Changelog entries
+
+Do not edit `CHANGELOG.md` directly in a pull request. When you change what users see, add one small file per ticket at `changelog.d/<TICKET>.md`, for example `changelog.d/DEV-123.md`:
+
+```markdown
+### Added
+
+- A short description of the user-visible change.
+```
+
+Use only the Keep a Changelog headings `### Added`, `### Changed`, `### Deprecated`, `### Removed`, `### Fixed` or `### Security`. The first non-blank line must be a section heading, and every heading needs at least one `- ` bullet. Indented continuation lines and blank lines are allowed; other content is rejected. The file name must be `<TICKET>.md` with a ticket key such as `DEV-123`; `changelog.d/README.md` is skipped and non-`.md` files are ignored. At release time, run `scripts/changelog.sh build --version X.Y.Z` to combine the entry files into `CHANGELOG.md` in section order and remove the files it used; `scripts/changelog.sh check` validates the entries and `scripts/changelog.sh build --dry-run` previews the change without writing anything.

@@ -99,9 +99,17 @@ elif [ -n "$WANT_HEAD" ]; then
   base_only_carry_ok "$WANT_HEAD" "$CUR_HEAD"; prc=$?
   if [ "$prc" = 3 ]; then exit 0; fi
   if [ "$prc" = 0 ] && [ -n "$WANT_PID" ] && [ -n "$WANT_SHAPE" ] && [ "$PATCH_ID" = "$WANT_PID" ] && [ "$PATCH_SHAPE" = "$WANT_SHAPE" ]; then KEEP=1; fi
+else
+  CARRY_REASON="approved head is missing"
 fi
 [ "$KEEP" = 1 ] && exit 0
-if [ "$DRY" = 1 ]; then echo "WOULD clear $AP on PR $PR: the code changed after approval"; exit 0; fi
+if [ -z "$CARRY_REASON" ]; then
+  if [ -z "$WANT_PID" ] || [ -z "$WANT_SHAPE" ]; then CARRY_REASON="recorded approval fingerprints are missing"
+  elif [ "$PATCH_ID" != "$WANT_PID" ]; then CARRY_REASON="patch id differs"
+  else CARRY_REASON="patch shape differs"
+  fi
+fi
+if [ "$DRY" = 1 ]; then echo "WOULD clear $AP on PR $PR: the code changed after approval ($CARRY_REASON)"; exit 0; fi
 # Remove the approval label, then re-read the labels: never announce a clear or refresh the approval baseline unless
 # merge-approved is confirmed gone. A failed removal is logged and retried by the next approvals.sh sweep.
 retry cr_label_remove "$R" "$PR" "$AP" >/dev/null 2>&1
@@ -133,7 +141,7 @@ patch_id_checked "$CUR_HEAD" >/dev/null 2>&1 || true
 "$SF/bin/claimctl.sh" set-field "$K" awaitingHead "$CUR_HEAD"
 "$SF/bin/claimctl.sh" set-field "$K" awaitingPatchId "$PATCH_ID"
 "$SF/bin/claimctl.sh" set-field "$K" awaitingPatchShape "$PATCH_SHAPE"
-retry cr_comment "$R" "$PR" --body "The code of this PR changed after approval, so the earlier approval is void. Approve again with the label $AP or a comment that is exactly $(approval_cmd). Authored by AI" >/dev/null 2>&1
-log "$K" clear-approval "approval cleared: PR diff changed (PR $PR)"
-if [ "$ADD_RC" = 0 ]; then echo "cleared $AP on PR $PR: the diff changed after approval; added $AL"; else echo "cleared $AP on PR $PR: the diff changed after approval; will add $AL on the next sweep"; fi
+retry cr_comment "$R" "$PR" --body "The code of this PR changed after approval, so the earlier approval is void (reason: $CARRY_REASON). Approve again with the label $AP or a comment that is exactly $(approval_cmd). Authored by AI" >/dev/null 2>&1
+log "$K" clear-approval "approval cleared: PR diff changed ($CARRY_REASON) (PR $PR)"
+if [ "$ADD_RC" = 0 ]; then echo "cleared $AP on PR $PR: the diff changed after approval ($CARRY_REASON); added $AL"; else echo "cleared $AP on PR $PR: the diff changed after approval ($CARRY_REASON); will add $AL on the next sweep"; fi
 exit 0
