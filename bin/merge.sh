@@ -391,9 +391,8 @@ if [ "$MODE" = "onApproval" ]; then
         else CARRY_REASON="patch shape differs"
         fi
       fi
-      cr_label_remove "$R" "$PR" "$(approval_label)" >/dev/null 2>&1
       ensure_label "$R" "$(awaiting_label)" FBCA04 "Software Factory: PR is green and reviewed, waiting for the owner's merge approval"
-      cr_label_add "$R" "$PR" "$(awaiting_label)" >/dev/null 2>&1
+      cr_label_swap "$R" "$PR" "$(awaiting_label)" "$(approval_label)" >/dev/null 2>&1
       "$B/claimctl.sh" set-stage "$K" awaiting-approval; "$B/claimctl.sh" set-field "$K" awaitingSince "$(date -u +%FT%TZ)"; "$B/claimctl.sh" set-field "$K" awaitingDiffSha "$DIFF_SHA"; "$B/claimctl.sh" set-field "$K" awaitingHead "$CUR_HEAD"; "$B/claimctl.sh" set-field "$K" awaitingPatchId "$PATCH_ID"; "$B/claimctl.sh" set-field "$K" awaitingPatchShape "$PATCH_SHAPE"
       retry cr_comment "$R" "$PR" --body "The code of this PR changed after it entered the approval queue, so the earlier approval is void (reason: $CARRY_REASON). Approve again with the label $(approval_label) or a comment that is exactly $(approval_cmd). Authored by AI" >/dev/null 2>&1
       log "$K" merge "approval voided: PR diff changed ($CARRY_REASON)"; echo "approval voided, awaiting again"; exit 5
