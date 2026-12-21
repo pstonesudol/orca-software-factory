@@ -54,7 +54,7 @@ case $cmd in
         released|done)
           if jq --arg n "$N" \
             '.kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
-             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .ciWaitStartedAt, .ciWaitHead)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .ciWaitStartedAt, .ciWaitHead)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
             RC=0
           else
             echo "claim $K: failed to update $F" >&2
@@ -76,7 +76,7 @@ case $cmd in
     '.stage=$s | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt, .ciWaitStartedAt, .ciWaitHead) | (if $d!="" then .dispatchId=$d else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  release)
   F="$(claim_dir "$K")/state.json"
-  jq --arg s "$3" --arg n "$(date -u +%FT%TZ)" '.stage=$s | .updatedAt=$n | .releasedAt=$n | del(.onHold, .ciWaitStartedAt, .ciWaitHead)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
+  jq --arg s "$3" --arg n "$(date -u +%FT%TZ)" '.stage=$s | .updatedAt=$n | .releasedAt=$n | del(.onHold, .overlapPr, .overlapIssue, .blockerIssue, .ciWaitStartedAt, .ciWaitHead)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  active|held) # active|held [impl|idea|all] [--summary]: default impl claims (these use the concurrency slots)
   filter=impl; summary=0
   for a in "${@:2}"; do

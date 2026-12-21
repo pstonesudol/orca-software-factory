@@ -52,6 +52,10 @@ case "$1 $2" in
     fi
     if [ "${STUB_LINEAR_FAIL:-0}" = 1 ]; then echo "orca: simulated Linear read failure" >&2; exit 1; fi
     st="${STUB_LINEAR_STATE:-In Progress}"
+    if [ -n "${STUB_LINEAR_STATES:-}" ]; then
+      m=$(printf '%s\n' "$STUB_LINEAR_STATES" | jq -r --arg k "$3" '.[$k] // empty' 2>/dev/null)
+      [ -n "$m" ] && st="$m"
+    fi
     printf '{"result":{"issue":{"identifier":"%s","title":"Release held claims","description":"A long enough description for stage.sh to accept this ticket and build the worker spec.","state":{"name":"%s"}}}}\n' "$3" "$st"
     exit 0;;
   "linear comment")
@@ -97,7 +101,7 @@ write_claim_plan() { # KEY FILES
   printf '# Plan\n\n## Files to change\n\n```text\n%s\n```\n' "$2" > "$d/FACTORY_PLAN.md"
 }
 clear_logs() { : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; }
-defaults() { unset STUB_LIST_FAIL STUB_STATE_FAIL STUB_LINEAR_FAIL STUB_FILES_FAIL STUB_LINEAR_STATE; export STUB_PRS='[]' STUB_PR_STATES='{"19":"open"}'; }
+defaults() { unset STUB_LIST_FAIL STUB_STATE_FAIL STUB_LINEAR_FAIL STUB_FILES_FAIL STUB_LINEAR_STATE STUB_LINEAR_STATES; export STUB_PRS='[]' STUB_PR_STATES='{"19":"open"}'; }
 run_release() {
   rc=0; : > "$STUB_LOG"
   env GH_TRY_FAST=1 "$@" "$SF/bin/release-holds.sh" > "$T/out" 2> "$T/err" || rc=$?
@@ -163,14 +167,14 @@ ok "overlapIssue active check reads Linear and logs nothing" "grep -q '^orca lin
 defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
 add_claim DEV-271 dev
 set_field onHold true; set_field blockerIssue DEV-271
-run_release STUB_LINEAR_STATE='Done'
+run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
 ok "blockerIssue Done at spec with a plan releases the hold and starts the developer" "[ \$rc = 0 ] && jq -e '.onHold==false and (.blockerIssue // null)==null and .stage==\"dev\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 1 ] && grep -q '^orca orchestration worker-start .*--model stub/a ' '$STUB_LOG'"
 ok "blockerIssue Done release logs one release-holds line" "[ \$(release_log_count) = 1 ] && grep -q 'DEV-271' '$SF/logs/factory.jsonl'"
 
 defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
 "$SF/bin/claimctl.sh" set-stage DEV-254 triage
 set_field onHold true; set_field blockerIssue DEV-271
-run_release STUB_LINEAR_STATE='Done'
+run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
 ok "blockerIssue Done at triage with no plan clears onHold only and starts no worker" "[ \$rc = 0 ] && jq -e '.onHold==false and (.blockerIssue // null)==null and .stage==\"triage\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 0 ]"
 ok "blockerIssue no-plan release logs one release-holds line" "[ \$(release_log_count) = 1 ]"
 : > "$STUB_LOG"
@@ -180,7 +184,7 @@ ok "recover.sh --dry reports the released no-plan claim as resumable" "grep -q '
 defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
 "$SF/bin/claimctl.sh" set-stage DEV-254 triage
 set_field onHold true; set_field blockerIssue DEV-271
-run_release STUB_LINEAR_STATE='Done'
+run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
 add_claim DEV-255 dev
 cp "$P" "$T/pol.bak"
 jq '.limits.maxConcurrentImplementations=1' "$P" > "$T/p" && mv "$T/p" "$P"
@@ -254,20 +258,20 @@ defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
 add_claim DEV-271 dev
 set_field onHold true; set_field blockerIssue DEV-271
 cp "$(state_file)" "$T/before.json"
-run_release STUB_LINEAR_STATE='Done' STUB_LIST_FAIL=1
+run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}' STUB_LIST_FAIL=1
 ok "blocker gate exit 2 leaves blockerIssue and onHold untouched with no worker" "[ \$rc = 0 ] && cmp -s '$(state_file)' '$T/before.json' && jq -e '.onHold==true and .blockerIssue==\"DEV-271\" and .stage==\"spec\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 0 ]"
 ok "blocker gate exit 2 logs one skip, never a release" "grep -q 'skip DEV-254: gate could not decide' '$T/out' && [ \$(release_log_count) = 1 ] && ! grep -q '\"result\":\"released' '$SF/logs/factory.jsonl'"
 
 defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
 add_claim DEV-271 dev
 set_field onHold true; set_field blockerIssue DEV-271
-run_release STUB_LINEAR_STATE='Done' STUB_PRS='[{"number":20,"state":"open","headBranch":"outside/new","files":[{"path":"bin/merge.sh"}]}]'
+run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}' STUB_PRS='[{"number":20,"state":"open","headBranch":"outside/new","files":[{"path":"bin/merge.sh"}]}]'
 ok "settled blocker hold re-held by the gate names the new blocker and clears stale blockerIssue" "[ \$rc = 0 ] && jq -e '.onHold==true and (.blockerIssue // null)==null and .overlapPr==20 and .overlapFiles==\"bin/merge.sh\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 0 ] && grep -q 'held DEV-254: now waiting for PR 20' '$T/out'"
 
 defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; write_claim_plan DEV-271 'bin/merge.sh'; clear_logs
 add_claim DEV-271 dev
 set_field onHold true; set_field overlapIssue DEV-271; set_field overlapFiles bin/merge.sh
-run_release STUB_LINEAR_STATE='Done'
+run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
 ok "settled blocker with an active local overlapping claim releases and starts the developer" "[ \$rc = 0 ] && jq -e '.onHold==false and (.overlapIssue // null)==null and (.overlapFiles // null)==null and .stage==\"dev\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 1 ] && grep -q 'released DEV-254: DEV-271 settled, starting dev' '$T/out'"
 ok "settled blocker with an active local claim logs one release line" "[ \$(release_log_count) = 1 ]"
 
@@ -316,9 +320,28 @@ printf '%s\n' '{"issue":"DEV-271","repo":"acme/second-app","stage":"dev","starte
 cp "$(state_file)" "$T/before.json"
 run_release STUB_LINEAR_STATE='In Progress'
 ok "an overlap hold on a ticket active in another repository waits for Linear state" "[ \$rc = 0 ] && cmp -s '$(state_file)' '$T/before.json' && [ \$(worker_count) = 0 ] && grep -q 'waiting for DEV-271' '$T/out' && grep -q '^orca linear issue DEV-271 --json' '$STUB_LOG'"
-run_release STUB_LINEAR_STATE='Done'
+run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
 ok "an overlap hold on a Done ticket active in another repository releases and starts the developer" "[ \$rc = 0 ] && jq -e '.onHold==false and (.overlapIssue // null)==null and .stage==\"dev\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 1 ]"
 rm -rf "$SF/state/claims/second-app"; mv "$T/pol.bak" "$P"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
+set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.sh
+cp "$(state_file)" "$T/before.json"
+run_release STUB_PR_STATES='{"19":"merged"}' STUB_LINEAR_STATE='Done'
+ok "a Done held ticket keeps its hold and starts no worker" "[ \$rc = 0 ] && cmp -s '$(state_file)' '$T/before.json' && [ \$(worker_count) = 0 ] && ! grep -q '^gh pr list ' '$STUB_LOG'"
+ok "a Done held ticket logs one cleanup skip line" "grep -q 'skip DEV-254: ticket is Done' '$T/out' && grep -q 'cleanup/finish' '$T/out' && [ \$(release_log_count) = 1 ] && ! grep -q '\"result\":\"released' '$SF/logs/factory.jsonl'"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
+set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.sh
+cp "$(state_file)" "$T/before.json"
+run_release STUB_PR_STATES='{"19":"merged"}' STUB_LINEAR_STATE='Canceled'
+ok "a Canceled held ticket keeps its hold and starts no worker" "[ \$rc = 0 ] && cmp -s '$(state_file)' '$T/before.json' && [ \$(worker_count) = 0 ] && grep -q 'skip DEV-254: ticket is Canceled' '$T/out' && [ \$(release_log_count) = 1 ]"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
+set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.sh
+cp "$(state_file)" "$T/before.json"
+run_release STUB_PR_STATES='{"19":"merged"}' STUB_LINEAR_FAIL=1
+ok "unreadable held ticket state fails closed with no worker" "[ \$rc = 0 ] && cmp -s '$(state_file)' '$T/before.json' && [ \$(worker_count) = 0 ] && grep -q 'skip DEV-254: cannot read Linear issue DEV-254' '$T/out' && grep -q 'simulated Linear read failure' '$T/out' && [ \$(release_log_count) = 1 ]"
 
 summary_check() { # NAME EXPECT_WD EXPECT_RC [FIELD VALUE]...
   local name=$1 exp_w=$2 exp_r=$3; shift 3

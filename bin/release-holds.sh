@@ -140,6 +140,27 @@ for K in $ACTIVE; do
       if [ -z "$W" ] || [ ! -r "$W/FACTORY_PLAN.md" ]; then GATE=0; fi
     fi
   fi
+  # Never lift a hold and start a worker for a ticket that is already Done or Canceled.
+  # Leave the claim for cleanup/finish and fail closed when the state cannot be read.
+  : > "$ERRF"
+  if OUT=$(retry orca linear issue "$K" --json 2>"$ERRF"); then
+    OWNSTATE=$(printf '%s\n' "$OUT" | jq -r '(.result.issue.state | if type=="object" then .name else . end) // empty' 2>/dev/null)
+  else
+    OWNSTATE=""
+  fi
+  case "$OWNSTATE" in
+    Done|Canceled)
+      echo "skip $K: ticket is $OWNSTATE, leaving the claim for cleanup/finish"
+      [ $DRY = 1 ] || log "$K" release-holds "skip: ticket is $OWNSTATE, leaving the claim for cleanup/finish"
+      unlock_claim; continue;;
+    ""|null)
+      REASON="cannot read Linear issue $K"
+      DETAIL=$(head -n 1 "$ERRF" 2>/dev/null | tr -d '\r' | cut -c1-200)
+      [ -n "$DETAIL" ] || DETAIL="unreadable state"
+      echo "skip $K: $REASON ($DETAIL)"
+      [ $DRY = 1 ] || log "$K" release-holds "skip: $REASON ($DETAIL)"
+      unlock_claim; continue;;
+  esac
   # A released claim returns to the active implementation slots; reserve one globally
   # before lifting the hold so two settled claims (or two repository sweeps) cannot
   # both pass the cap. With no slot free the claim stays parked for a later sweep.
