@@ -349,4 +349,36 @@ RB6=$(sed -n 's/^Rollback: //p' "$T/out" | tail -1)
 ( bash -c "$RB6" ) >/dev/null 2>&1; rc=$?
 ok "rollback does not leave the staging-only helper behind" "[ $rc = 0 ] && [ ! -e '$SFT/bin/forge-gitlab.sh' ] && [ ! -e '$SFT/snapshot/bin/forge-gitlab.sh' ]"
 
+echo "--- changelog entry files are ignored instead of refused"
+reset_home
+restore_template
+git -C "$T/template" checkout -q -b factory/DEV-8 main || exit 2
+printf '%s\n' '# CHANGELOG FIX MARKER' >> "$T/template/bin/lib.sh"
+mkdir -p "$T/template/changelog.d"
+printf '%s\n' '### Added' '' '- changelog entry marker.' > "$T/template/changelog.d/DEV-900.md"
+git -C "$T/template" add bin/lib.sh changelog.d/DEV-900.md || exit 2
+git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm "fix: changelog entry ignored (DEV-8)" || exit 2
+CL_HEAD=$(git -C "$T/template" rev-parse HEAD)
+STUB_PR_JSON=$(jq -nc --arg sha "$CL_HEAD" '{baseRefName:"main",headRefName:"factory/DEV-8",headRefOid:$sha,state:"open",title:"fix: changelog entry ignored (DEV-8)",body:"",url:"https://github.com/acme/template/pull/1"}')
+run_install 1 DEV-8; rc=$?
+if [ "$rc" != 0 ]; then cat "$T/err" >&2; fi
+ok "a fix that changes bin/lib.sh and adds changelog.d/DEV-900.md installs the code file" "[ $rc = 0 ] && grep -q 'CHANGELOG FIX MARKER' '$SFT/bin/lib.sh'"
+ok "the changelog entry file is ignored by the installer" "[ ! -e '$SFT/changelog.d/DEV-900.md' ] && [ ! -e '$SFT/snapshot/changelog.d/DEV-900.md' ]"
+restore_template
+git -C "$T/template" branch -q -D factory/DEV-8
+
+echo "--- a path outside the installer ownership is refused"
+reset_home
+restore_template
+git -C "$T/template" checkout -q -b factory/DEV-9 main || exit 2
+printf '%s\n' 'outside file marker' > "$T/template/outside.txt"
+git -C "$T/template" add outside.txt || exit 2
+git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm "fix: outside file (DEV-9)" || exit 2
+OUT_HEAD=$(git -C "$T/template" rev-parse HEAD)
+STUB_PR_JSON=$(jq -nc --arg sha "$OUT_HEAD" '{baseRefName:"main",headRefName:"factory/DEV-9",headRefOid:$sha,state:"open",title:"fix: outside file (DEV-9)",body:"",url:"https://github.com/acme/template/pull/1"}')
+run_install 1 DEV-9; rc=$?
+ok "a fix changing a path outside the ownership list is refused" "[ $rc != 0 ] && grep -q \"outside the installer's ownership: outside.txt\" '$T/err' && [ ! -e '$SFT/outside.txt' ] && ! ls -d '$SFT'/backups/install-* >/dev/null 2>&1"
+restore_template
+git -C "$T/template" branch -q -D factory/DEV-9
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
