@@ -211,6 +211,18 @@ plan_files() { # [PLAN_FILE]
   ' "$f"
 }
 worktree_of() { ls -d "$HOME"/orca/workspaces/"$REPO_NAME"/"$(echo "$1" | tr A-Z a-z)"-* 2>/dev/null | head -1; }
+# Never treat a branch tip as merged while it has commits that are not in the merged PR. Only the PR's
+# recorded head (or the claim's last recorded head) proves those commits were merged. A missing or
+# unreadable head fails safe by keeping the branch.
+branch_is_merged() { # TIP HEAD_SHA
+  local tip=$1 head=$2
+  [ -n "$tip" ] && [ -n "$head" ] || return 1
+  [ "$tip" = "$head" ] && return 0
+  if ! git -C "$CHECKOUT" cat-file -e "$head^{commit}" 2>/dev/null; then
+    git -C "$CHECKOUT" fetch -q origin "$head" >/dev/null 2>&1 || true
+  fi
+  git -C "$CHECKOUT" merge-base --is-ancestor "$tip" "$head" >/dev/null 2>&1
+}
 
 # Merge mode for one ticket: policy merge.mode (auto or onApproval, default auto), overridden per ticket by the Linear
 # labels merge.approval.ticketLabels.forceApproval (wins on conflict) and .forceAuto. If the labels cannot be read, fail safe to onApproval.
