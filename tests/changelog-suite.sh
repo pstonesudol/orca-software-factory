@@ -56,6 +56,23 @@ ok "several entries: file header and trailing link line survive" "grep -qx '# Ch
 ok "several entries: used entry files are removed" "[ ! -e '$R/changelog.d/DEV-12.md' ] && [ ! -e '$R/changelog.d/DEV-13.md' ] && [ ! -e '$R/changelog.d/DEV-14.md' ]"
 ok "several entries: README.md is kept" "[ -f '$R/changelog.d/README.md' ]"
 
+echo "--- internal blank lines are preserved"
+R="$T/blank-lines"; mkdir -p "$R/changelog.d"
+base_changelog > "$R/CHANGELOG.md"
+printf '%s\n' \
+  '### Added' \
+  '' \
+  '- formatted bullet.' \
+  '' \
+  '  continuation paragraph.' \
+  '' \
+  '      indented code line.' \
+  '' > "$R/changelog.d/DEV-30.md"
+"$SCRIPT" build --root "$R" > "$R/out" 2> "$R/err"; rc=$?
+ok "blank lines: build exits 0" "[ $rc = 0 ]"
+ok "blank lines: internal blank lines stay between bullet, paragraph and code block" "awk '/^- formatted bullet\.\$/{b=NR} /^  continuation paragraph\.\$/{c=NR} /^      indented code line\.\$/{d=NR} END{exit !(b && c==b+2 && d==c+2)}' '$R/CHANGELOG.md'"
+ok "blank lines: used entry file is removed" "[ ! -e '$R/changelog.d/DEV-30.md' ]"
+
 echo "--- stable order across entries and repeated builds"
 R="$T/order1"; R2="$T/order2"; mkdir -p "$R/changelog.d" "$R2/changelog.d"
 base_changelog > "$R/CHANGELOG.md"; base_changelog > "$R2/CHANGELOG.md"
@@ -147,6 +164,59 @@ ok "version: Unreleased is left with no bullets or headings" "awk '/^## \[Unrele
 ok "version: earlier release content and header are unchanged" "grep -qx '# Changelog' '$R/CHANGELOG.md' && grep -qx '## \[1.1.0\] - 2026-01-01' '$R/CHANGELOG.md' && grep -qx -- '- old release bullet.' '$R/CHANGELOG.md' && grep -qx '\[1.1.0\]: https://github.com/example/project/releases/tag/v1.1.0' '$R/CHANGELOG.md'"
 ok "version: link reference lines are left in place" "grep -qx '\[Unreleased\]: https://github.com/example/project/compare/v1.1.0...HEAD' '$R/CHANGELOG.md' && grep -qx '\[1.1.0\]: https://github.com/example/project/releases/tag/v1.1.0' '$R/CHANGELOG.md'"
 ok "version: used entry files are removed" "[ ! -e '$R/changelog.d/DEV-70.md' ] && [ ! -e '$R/changelog.d/DEV-71.md' ]"
+
+echo "--- release version after an unversioned build"
+R="$T/version-existing"; mkdir -p "$R/changelog.d"
+cat > "$R/CHANGELOG.md" <<'EOF'
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+## [Unreleased]
+
+## [1.1.0] - 2026-01-01
+
+### Added
+
+- old release bullet.
+
+[Unreleased]: https://github.com/example/project/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/example/project/releases/tag/v1.1.0
+EOF
+printf '%s\n' '### Added' '' '- collected bullet.' > "$R/changelog.d/DEV-72.md"
+"$SCRIPT" build --root "$R" > "$R/out-unversioned" 2> "$R/err-unversioned"; rc_u=$?
+ok "version existing: unversioned build collects the entry" "[ $rc_u = 0 ] && grep -qx -- '- collected bullet.' '$R/CHANGELOG.md' && [ ! -e '$R/changelog.d/DEV-72.md' ]"
+today=$(date -u +%Y-%m-%d)
+"$SCRIPT" build --version 1.2.0 --root "$R" > "$R/out" 2> "$R/err"; rc=$?
+ok "version existing: build --version exits 0 with no entry files left" "[ $rc = 0 ]"
+ok "version existing: creates the dated 1.2.0 heading below Unreleased" "grep -qx \"## \[1.2.0\] - $today\" '$R/CHANGELOG.md' && [ \$(grep -n '^## \[Unreleased\]\$' '$R/CHANGELOG.md' | cut -d: -f1) -lt \$(grep -n '^## \[1.2.0\]' '$R/CHANGELOG.md' | cut -d: -f1) ] && [ \$(grep -n '^## \[1.2.0\]' '$R/CHANGELOG.md' | cut -d: -f1) -lt \$(grep -n '^## \[1.1.0\]' '$R/CHANGELOG.md' | cut -d: -f1) ]"
+ok "version existing: collected bullet moves under 1.2.0" "awk '/^## \[1.2.0\]/{f=1} /^## \[1.1.0\]/{f=0} f && /^- collected bullet\.\$/{a=1} END{exit !a}' '$R/CHANGELOG.md'"
+ok "version existing: Unreleased is left with no bullets or headings" "awk '/^## \[Unreleased\]/{f=1} /^## \[1.2.0\]/{f=0} f && (/^- / || /^### /){bad=1} END{exit bad}' '$R/CHANGELOG.md'"
+ok "version existing: earlier release content is unchanged" "grep -qx '## \[1.1.0\] - 2026-01-01' '$R/CHANGELOG.md' && grep -qx -- '- old release bullet.' '$R/CHANGELOG.md'"
+
+echo "--- version with no entries and empty Unreleased is a no-op"
+R="$T/version-empty"; mkdir -p "$R/changelog.d"
+cat > "$R/CHANGELOG.md" <<'EOF'
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+## [Unreleased]
+
+## [1.1.0] - 2026-01-01
+
+### Added
+
+- old release bullet.
+
+[Unreleased]: https://github.com/example/project/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/example/project/releases/tag/v1.1.0
+EOF
+cp "$R/CHANGELOG.md" "$R/before"
+"$SCRIPT" build --version 1.2.0 --root "$R" > "$R/out" 2> "$R/err"; rc=$?
+ok "version empty: exits 0" "[ $rc = 0 ]"
+ok "version empty: prints no changelog entries" "grep -q 'no changelog entries' '$R/out'"
+ok "version empty: CHANGELOG.md is byte identical" "cmp -s '$R/CHANGELOG.md' '$R/before'"
 
 echo "--- unreadable target"
 R="$T/no-target"; mkdir -p "$R/changelog.d"

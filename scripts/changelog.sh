@@ -71,15 +71,28 @@ for f in "$DIR"/*.md; do
 done
 shopt -u nullglob
 
+unreleased_has_content() {
+  awk '
+    /^## \[Unreleased\][ \t]*$/ { insec=1; next }
+    insec && (/^## / || /^\[[^]]+\]:/) { exit }
+    insec && !/^[ \t]*$/ { found=1; exit }
+    END { exit(found ? 0 : 1) }
+  ' "$TARGET"
+}
+
 if [ "${#files[@]}" -eq 0 ]; then
-  echo "no changelog entries"
-  exit 0
+  if [ -z "$VERSION" ] || ! unreleased_has_content; then
+    echo "no changelog entries"
+    exit 0
+  fi
 fi
 
 sorted=()
-while IFS= read -r b; do
-  [ -n "$b" ] && sorted+=("$DIR/$b")
-done < <(printf '%s\n' "${files[@]}" | LC_ALL=C sort -t- -k1,1 -k2,2n)
+if [ "${#files[@]}" -gt 0 ]; then
+  while IFS= read -r b; do
+    [ -n "$b" ] && sorted+=("$DIR/$b")
+  done < <(printf '%s\n' "${files[@]}" | LC_ALL=C sort -t- -k1,1 -k2,2n)
+fi
 
 validate_entry() {
   local f="$1" base="$2" line lineno=0 seen=0 heading="" bullets=0 sec
@@ -139,9 +152,11 @@ validate_entry() {
   return 0
 }
 
-for f in "${sorted[@]}"; do
-  validate_entry "$f" "${f##*/}" || exit 1
-done
+if [ "${#sorted[@]}" -gt 0 ]; then
+  for f in "${sorted[@]}"; do
+    validate_entry "$f" "${f##*/}" || exit 1
+  done
+fi
 
 if [ "$MODE" = check ]; then
   exit 0
@@ -150,14 +165,35 @@ fi
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/ofs-changelog.XXXXXX") || fail "could not create a temp directory"
 : > "$WORK/entries" || fail "could not write $WORK/entries"
 
-for f in "${sorted[@]}"; do
-  awk -v outdir="$WORK" '
-    /^### / { sec=substr($0,5); next }
-    /^- / || /^[ \t]/ {
-      if (sec != "") print $0 >> (outdir "/" sec)
-    }
-  ' "$f" || fail "could not read $f"
-done
+if [ "${#sorted[@]}" -gt 0 ]; then
+  for f in "${sorted[@]}"; do
+    awk -v outdir="$WORK" '
+      function isBlank(s) { return s ~ /^[ \t]*$/ }
+      function flush(    i) {
+        if (sec == "") return
+        while (n > 0 && isBlank(buf[n])) n--
+        for (i = 1; i <= n; i++) print buf[i] >> (outdir "/" sec)
+        n = 0
+      }
+      /^### / {
+        flush()
+        sec = substr($0, 5)
+        started = 0
+        next
+      }
+      {
+        if (sec == "") next
+        if (isBlank($0)) {
+          if (started) buf[++n] = $0
+          next
+        }
+        started = 1
+        buf[++n] = $0
+      }
+      END { flush() }
+    ' "$f" || fail "could not read $f"
+  done
+fi
 for sec in Added Changed Deprecated Removed Fixed Security; do
   [ -s "$WORK/$sec" ] || continue
   printf '### %s\n' "$sec" >> "$WORK/entries" || fail "could not write $WORK/entries"
@@ -171,7 +207,7 @@ else
 fi
 
 TODAY=$(date -u +%Y-%m-%d)
-if ! awk -v version="$VERSION" -v vdate="$TODAY" '
+if ! awk -v entfile="$WORK/entries" -v version="$VERSION" -v vdate="$TODAY" '
   function isBlank(s) { return s ~ /^[ \t]*$/ }
   function addLine(s) { out[++outN]=s }
   function emitNew(pos, nextIsBlank, hasNext,    j, name, i) {
@@ -189,7 +225,7 @@ if ! awk -v version="$VERSION" -v vdate="$TODAY" '
     secName[4]="Removed"; secName[5]="Fixed"; secName[6]="Security"
     for (i=1; i<=6; i++) rank[secName[i]]=i
   }
-  NR==FNR {
+  FILENAME == entfile {
     if ($0 ~ /^### /) {
       cur=substr($0,5)
       if (!seen[cur]) { seen[cur]=1; secs[++nsec]=cur }
@@ -294,13 +330,17 @@ if [ "$DRY_RUN" = 1 ]; then
   rc=0
   diff -u "$TARGET" "$TMP_OUT" || rc=$?
   [ "$rc" -le 1 ] || fail "could not diff $TARGET"
-  for f in "${sorted[@]}"; do
-    printf 'would remove: %s\n' "${f#"$ROOT"/}"
-  done
+  if [ "${#sorted[@]}" -gt 0 ]; then
+    for f in "${sorted[@]}"; do
+      printf 'would remove: %s\n' "${f#"$ROOT"/}"
+    done
+  fi
   exit 0
 fi
 
 mv -f "$TMP_OUT" "$TARGET" || fail "could not replace $TARGET"
 TMP_OUT=""
-rm -f -- "${sorted[@]}" || fail "could not remove entry files"
+if [ "${#sorted[@]}" -gt 0 ]; then
+  rm -f -- "${sorted[@]}" || fail "could not remove entry files"
+fi
 exit 0
