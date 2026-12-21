@@ -43,14 +43,19 @@ while IFS= read -r FACTORY_PROJECT; do
     REPO=$(repo_value '.github // empty'); TOOL='gh'; CRN='pr'
   fi
   [ -n "$REPO" ] || err "missing github for $FACTORY_PROJECT"
+  LIST_LIMIT=100
   if [ "$FORGE" = gitlab ]; then
     # forge_gitlab_list treats --limit as a single-page cap, not a total count: omit it so every page of open
     # merge requests is read and a factory branch past the first page is never hidden behind unrelated MRs.
     RAW=$(cr_list "$REPO" number,headBranch,labels,mergeable --state open 2>"$ERRF"); RC=$?
   else
-    RAW=$(cr_list "$REPO" number,headBranch,labels,mergeable --state open --limit 100 2>"$ERRF"); RC=$?
+    RAW=$(cr_list "$REPO" number,headBranch,labels,mergeable --state open --limit "$LIST_LIMIT" 2>"$ERRF"); RC=$?
   fi
   if [ $RC -ne 0 ]; then MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "$TOOL $CRN list failed for $REPO (exit $RC): $MSG"; fi
+  TOTAL=$(printf '%s\n' "$RAW" | jq 'length' 2>"$ERRF") || err "cannot count $TOOL $CRN list for $REPO: $(head -c 300 "$ERRF")"
+  # gh pr list has no pagination here: a response that reaches the cap may hide a factory branch past it, so wake
+  # conservatively instead of treating the capped list as complete.
+  if [ "$FORGE" != gitlab ] && [ "$TOTAL" -ge "$LIST_LIMIT" ]; then exit 0; fi
   PRS=$(printf '%s\n' "$RAW" | jq -c '[.[] | select(((.headBranch // "") | startswith("factory/")))]' 2>"$ERRF") || err "cannot parse $TOOL $CRN list for $REPO: $(head -c 300 "$ERRF")"
   COUNT=$(printf '%s\n' "$PRS" | jq 'length' 2>"$ERRF") || err "cannot count factory pull requests for $REPO: $(head -c 300 "$ERRF")"
   i=0

@@ -102,6 +102,10 @@ defaults; claims_reset
 run STUB_PR_LIST_JSON='[{"number":1,"headBranch":"dependabot/npm_and_yarn/x","labels":[],"mergeable":"clean"},{"number":2,"headBranch":"owner/fix","labels":[],"mergeable":"clean"}]'
 ok "only non-factory branches exits 1" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
 
+defaults; claims_reset
+run STUB_PR_LIST_JSON="$(jq -cn '[range(1;101) | {number:.,headBranch:"dependabot/npm_and_yarn/x",labels:[],mergeable:"clean"}]')"
+ok "a github pull request list that reaches the 100 item cap wakes the sweep conservatively" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
 healthy
 run
 ok "green clean factory pull request with its claim directory exits 1" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
