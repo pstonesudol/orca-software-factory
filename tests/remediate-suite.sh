@@ -1,0 +1,307 @@
+#!/bin/bash
+# tests/remediate-suite.sh [REPO_DIR]
+# Stub test for bin/remediate.sh. Fake HOME, a local bare git remote, setup/init.sh into the fake home, stub gh and
+# orca that log every call, no network. Covers the acceptance cases: a released claim with one fixable blocker gets
+# one fix worker; a live lock or worker blocks a second start; an exhausted claim raises one owner question and is
+# never restarted; a voided approval ends with the awaiting label and no merge-approved; owner-only holds and
+# pipeline-owned stages start nothing; the sweep never starts a second worker for the same pull request in one run.
+D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-remediate-suite.XXXXXX") || exit 2
+T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/home" "$T/stub" "$T/log"
+export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
+SFT="$HOME/.orca/software-factory"; pass=0; fail=0
+ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+
+cat > "$T/stub/gh" <<'EOS'
+#!/bin/bash
+echo "gh $*" >> "$STUB_LOG"
+lbl_init() { [ -f "$STUB_LABELS_FILE" ] || : > "$STUB_LABELS_FILE"; }
+case "$*" in
+  "auth status") exit 0;;
+  "api user "*) echo "${STUB_WHOAMI:-factory-bot}"; exit 0;;
+  "pr list --repo "*)
+    [ "${STUB_PRLIST_FAIL:-0}" = 1 ] && { echo "gh: simulated pull request list failure" >&2; exit 1; }
+    cat "${STUB_PRLIST_FILE:-/dev/null}" 2>/dev/null || echo '[]'
+    exit 0;;
+  "api graphql"*)
+    [ "${STUB_THREADS_FAIL:-0}" = 1 ] && { echo "gh: simulated graphql failure" >&2; exit 1; }
+    echo "${STUB_UNRESOLVED_THREADS:-0}"; exit 0;;
+  "api "*"/pulls/"*"/reviews "*)
+    # Mirrors the real gh --jq filter: one JSON object per line per review, nothing at all when there are none.
+    if [ -n "$STUB_LATEST_REVIEWS_JSON" ]; then
+      printf '%s' "$STUB_LATEST_REVIEWS_JSON" | jq -c '.[] | {login, state, at: (.at // "2026-01-01T00:00:00Z")}'
+    fi
+    exit 0;;
+  *"--json labels "*)
+    lbl_init
+    printf '{"labels":%s}\n' "$(jq -Rn '[inputs]' < "$STUB_LABELS_FILE")"
+    exit 0;;
+  *"--json headRefOid"*) echo '{"headSha":"def456"}'; exit 0;;
+  "pr diff"*) echo "${STUB_DIFF_TEXT:-diff --git a b}"; exit 0;;
+  "api repos/"*"/compare/"*) exit 1;;
+  "label list "*) exit 0;;
+  "label create"*) exit 0;;
+  "pr comment"*) exit 0;;
+  "pr edit"*)
+    lbl_init
+    args="$*"
+    has_add=0; has_remove=0
+    case "$args" in *"--add-label "*) has_add=1;; esac
+    case "$args" in *"--remove-label "*) has_remove=1;; esac
+    if [ "$has_add" = 1 ] && [ "$has_remove" = 1 ]; then
+      add_name=$(expr "$args" : '.*--add-label \([^ ]*\)')
+      rm_name=$(expr "$args" : '.*--remove-label \([^ ]*\)')
+      grep -vx -- "$rm_name" "$STUB_LABELS_FILE" > "$STUB_LABELS_FILE.tmp" || true
+      mv "$STUB_LABELS_FILE.tmp" "$STUB_LABELS_FILE"
+      grep -qx -- "$add_name" "$STUB_LABELS_FILE" || printf '%s\n' "$add_name" >> "$STUB_LABELS_FILE"
+    elif [ "$has_remove" = 1 ]; then
+      name=${args##*--remove-label }
+      grep -vx -- "$name" "$STUB_LABELS_FILE" > "$STUB_LABELS_FILE.tmp" || true
+      mv "$STUB_LABELS_FILE.tmp" "$STUB_LABELS_FILE"
+    elif [ "$has_add" = 1 ]; then
+      name=${args##*--add-label }
+      grep -qx -- "$name" "$STUB_LABELS_FILE" || printf '%s\n' "$name" >> "$STUB_LABELS_FILE"
+    fi
+    exit 0;;
+esac
+exit 0
+EOS
+cat > "$T/stub/orca" <<'EOS'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "linear issue")
+    [ "${STUB_LINEAR_FAIL:-0}" = 1 ] && exit 1
+    echo "{\"result\":{\"issue\":{\"identifier\":\"ENG-1\",\"title\":\"Fix the thing that needs fixing\",\"description\":\"A description long enough to pass bin/stage.sh's own text length check for the fix stage spec.\",\"labels\":$(cat "${STUB_LINEAR_LABELS_FILE:-/dev/null}" 2>/dev/null || echo '[]')}}}"
+    exit 0;;
+  "worktree create") mkdir -p "$HOME/orca/workspaces/test-app/eng-1-work"; exit 0;;
+  "orchestration worker-start")
+    [ -n "$STUB_WORKER_STARTED_FILE" ] && touch "$STUB_WORKER_STARTED_FILE"
+    echo '{"ok":true,"result":{"dispatchId":"disp-1"}}'; exit 0;;
+  "orchestration worker-show")
+    # A dispatch this run just started has not settled yet, the same as the real worker: it is still
+    # running in the background, which is what stops a second pull request on the same ticket from
+    # also starting a worker in the same sweep.
+    if [ "${STUB_WORKER_LIVE:-0}" = 1 ] || { [ -n "$STUB_WORKER_STARTED_FILE" ] && [ -f "$STUB_WORKER_STARTED_FILE" ]; }; then
+      echo '{"ok":true,"result":{"stage":"running"}}'
+    else
+      echo '{"ok":true,"result":{"stage":"settled"}}'
+    fi
+    exit 0;;
+esac
+exit 0
+EOS
+chmod +x "$T/stub/"*
+export STUB_LOG="$T/log/calls" STUB_LABELS_FILE="$T/labels" STUB_PRLIST_FILE="$T/prlist.json" STUB_LINEAR_LABELS_FILE="$T/linear-labels.json" STUB_WORKER_STARTED_FILE="$T/worker-started"
+
+git init -q -b main "$T/co"
+git -C "$T/co" -c user.email=factory@example.com -c user.name="Software Factory" commit -q --allow-empty -m init
+git init -q --bare -b main "$T/origin.git"
+git -C "$T/co" remote add origin "$T/origin.git"
+git -C "$T/co" push -q origin main
+
+env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null > "$T/log/init" 2>&1; rc=$?
+ok "install exits 0" "[ $rc = 0 ]"
+jq '.enabled=true | .models |= with_entries(.value=["stub/a","stub/b"]) | .limits.maxRemediationAttempts=2' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+mkdir -p "$HOME/orca/workspaces/test-app/eng-1-work"
+
+claim() { # STAGE [ATTEMPTS]
+  mkdir -p "$(dirname "$F")"
+  jq -n --arg s "$1" --arg a "${2:-0}" --arg n "2020-01-01T00:00:00Z" \
+    '{issue:"ENG-1",repo:"acme/test-app",owner:"factory-lead",startedAt:$n,attempts:($a|tonumber),stage:$s,stageStartedAt:$n,updatedAt:$n}' > "$F"
+  "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+  "$SFT/bin/lock.sh" release pr-6 >/dev/null 2>&1
+}
+prlist() { # JSON (array of entries)
+  printf '%s\n' "$1" > "$T/prlist.json"
+}
+entry() { # NUMBER BRANCH LABELS_JSON MERGEABLE
+  jq -nc --argjson n "$1" --arg b "$2" --argjson l "$3" --arg m "$4" '{number:$n,headBranch:$b,labels:$l,mergeable:$m,title:"t"}'
+}
+reset_env() {
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  rm -f "$STUB_WORKER_STARTED_FILE"
+}
+run() { reset_env; GH_TRY_FAST=1 "$SFT/bin/remediate.sh" > "$T/log/out" 2>&1 </dev/null; echo $?; }
+run_dry() { reset_env; GH_TRY_FAST=1 "$SFT/bin/remediate.sh" --dry > "$T/log/out" 2>&1 </dev/null; echo $?; }
+
+echo "--- 1: a released claim whose PR has one unresolved thread gets exactly one fix worker"
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "starts exactly one worker" "[ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ]"
+ok "the pr-5 lock is held by fix-ENG-1" "[ \"\$('$SFT/bin/lock.sh' show pr-5)\" = fix-ENG-1 ]"
+ok "attempts is now 1 and the stage is fix" "jq -e '.attempts==1 and .stage==\"fix\"' '$F' >/dev/null"
+ok "one factory.jsonl line names the ticket, PR, blocker and round" "grep -q 'fix worker started for PR 5: blocker 1 unresolved review thread(s), round 1 of 2' '$SFT/logs/factory.jsonl'"
+
+echo "--- 2: the same pull request with a live pr-5 lock gets no worker and no claim change"
+claim released 0
+"$SFT/bin/lock.sh" acquire pr-5 "fix-OTHER" 90
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "no worker is started" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "attempts is unchanged" "jq -e '.attempts==0' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5
+
+echo "--- 3: the same pull request with a live dispatch gets no worker"
+jq '.stage="review" | .dispatchId="disp-live"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_WORKER_LIVE=1 STUB_UNRESOLVED_THREADS=1 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "no worker is started while the recorded dispatch is live" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+echo "--- 4: an exhausted claim is not restarted and raises exactly one owner question"
+claim released 2
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "no worker is started" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "one needs-human label and one comment are posted" "[ \$(grep -c 'linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && [ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ]"
+ok "ownerAskedAt is recorded" "jq -e '.ownerAskedAt != null' '$F' >/dev/null"
+ok "attempts is not bumped" "jq -e '.attempts==2' '$F' >/dev/null"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "a second sweep asks no second question and starts no worker" "[ $rc = 0 ] && ! grep -q 'linear comment add ENG-1' '$STUB_LOG' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+echo "--- 5: a voided approval ends with the awaiting label and no merge-approved"
+jq -n --arg n "2020-01-01T00:00:00Z" '{issue:"ENG-1",repo:"acme/test-app",owner:"factory-lead",startedAt:$n,attempts:0,stage:"review",stageStartedAt:$n,updatedAt:$n,awaitingDiffSha:"oldsha0000000000"}' > "$F"
+printf 'merge-approved\n' > "$STUB_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_DIFF_TEXT='diff --git a c' run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "the swap call carries both labels in one call" "grep -q -- 'pr edit 5 -R acme/test-app --add-label awaiting-merge-approval --remove-label merge-approved' '$STUB_LOG'"
+ok "merge-approved is gone and awaiting-merge-approval is present" "! grep -qx merge-approved '$STUB_LABELS_FILE' && grep -qx awaiting-merge-approval '$STUB_LABELS_FILE'"
+ok "a fix worker is started for the stale-approval blocker" "grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'stale factory review or owner approval' '$SFT/logs/factory.jsonl'"
+
+echo "--- 6: two open pull requests on the same branch, and a repeat visit to the same pull request, start no second worker"
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean), $(entry 6 factory/ENG-1 '[]' clean), $(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "exactly one worker is started across all three list entries" "[ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ]"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+"$SFT/bin/lock.sh" release pr-6 >/dev/null 2>&1
+
+echo "--- 7: a conflict starts one fix worker"
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "a fix worker starts for a conflict blocker" "grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'a conflict with the base branch' '$SFT/logs/factory.jsonl'"
+
+echo "--- 7b: a standing CHANGES_REQUESTED review from another login starts one fix worker"
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "a fix worker starts for a changes-requested blocker" "grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'changes requested by alice' '$SFT/logs/factory.jsonl'"
+
+echo "--- 7c: a CHANGES_REQUESTED review from the factory account itself starts none"
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_LATEST_REVIEWS_JSON='[{"login":"factory-bot","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "no fix worker starts for the factory account's own review" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+echo "--- 8: owner-hold cases start nothing"
+claim released 0
+jq '.onHold=true' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "onHold true starts nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+claim released 0
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "a needs-human Linear ticket label starts nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '["needs-human"]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "a needs-human pull request label starts nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+claim dev 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "a claim in stage dev starts nothing (the normal pipeline owns it)" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+claim "done" 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "a claim in stage done starts nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "a pull request with no claim directory starts nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+echo "--- 9: no fixable blocker starts nothing"
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "exits 0 and reports no fixable blocker" "[ $rc = 0 ] && grep -q 'no fixable blocker' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+echo "--- 10: --dry starts nothing, takes no lock, writes no claim field and posts no comment"
+claim released 2
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+reset_env
+GH_TRY_FAST=1 STUB_UNRESOLVED_THREADS=1 "$SFT/bin/remediate.sh" --dry > "$T/log/dry-out" 2>&1 </dev/null; rc=$?
+ok "exits 0" "[ $rc = 0 ]"
+ok "no worker is started and no lock is held" "! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1"
+ok "no claim field is written" "jq -e '.attempts==2 and (.ownerAskedAt//null)==null' '$F' >/dev/null"
+ok "no comment or label is posted" "! grep -q 'linear comment add' '$STUB_LOG' && ! grep -q 'linear label add' '$STUB_LOG'"
+ok "WOULD ask the owner is printed" "grep -q 'WOULD ask the owner' '$T/log/dry-out'"
+claim released 0
+rc=$(STUB_UNRESOLVED_THREADS=1 run_dry)
+ok "a fresh claim prints WOULD start" "[ $rc = 0 ] && grep -q 'WOULD start a fix worker' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+echo "--- 11: a failed cr_unresolved_threads read and a failed pull request list skip with a logged reason, never a start"
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_THREADS_FAIL=1 run)
+ok "a failed thread read exits 0, never a start" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "the reason is logged" "grep -q 'could not read the unresolved review threads' '$SFT/logs/factory.jsonl'"
+rc=$(STUB_PRLIST_FAIL=1 run)
+ok "a failed pull request list exits 0, never a start" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "the reason is logged" "grep -q 'could not list open pull requests' '$SFT/logs/factory.jsonl'"
+
+echo "--- 12: bin/run.sh exit 5 (busy) burns no attempt, starts nothing, and leaves no pr-N lock"
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$SFT/bin/run.sh" "$T/run.sh.real"
+printf '#!/bin/bash\necho "claim busy: $1"\nexit 5\n' > "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+ok "exits 0" "[ $rc = 0 ]"
+ok "attempts is not bumped" "jq -e '.attempts==0' '$F' >/dev/null"
+ok "no pr-5 lock is left behind" "! '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1"
+ok "the busy skip is reported" "grep -q 'stage fix busy' '$T/log/out'"
+
+echo "--- 13: forge_gitlab_label_swap sends one PUT carrying both add_labels and remove_labels"
+mkdir -p "$T/glabstub"
+cat > "$T/glabstub/glab" <<'EOS'
+#!/bin/bash
+echo "glab $*" >> "$STUB_GLAB_LOG"
+prevarg=""; METHOD=""; INPUTFILE=""
+for a in "$@"; do
+  case "$prevarg" in -X) METHOD="$a";; --input) INPUTFILE="$a";; esac
+  prevarg="$a"
+done
+if [ -n "$INPUTFILE" ] && [ -f "$INPUTFILE" ]; then cat "$INPUTFILE" >> "$STUB_GLAB_LOG.body"; echo >> "$STUB_GLAB_LOG.body"; fi
+case "$2 $METHOD" in
+  "projects/acme%2Fstorefront/merge_requests/5 PUT") echo '{"iid":5}'; exit 0;;
+esac
+exit 0
+EOS
+chmod +x "$T/glabstub/glab"
+STUB_GLAB_LOG="$T/log/glab-calls"; export STUB_GLAB_LOG
+: > "$STUB_GLAB_LOG"; rm -f "$STUB_GLAB_LOG.body"
+PATH="$T/glabstub:$PATH" bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_label_swap https://gitlab.example.com/acme/storefront 5 awaiting approved" >/dev/null 2>&1
+ok "exactly one glab call was made" "[ \$(wc -l < '$STUB_GLAB_LOG' | tr -d ' ') = 1 ]"
+ok "it was a single PUT carrying both add_labels and remove_labels" "[ \"\$(sed -n 1p "$STUB_GLAB_LOG.body" | jq -r .add_labels)\" = awaiting ] && [ \"\$(sed -n 1p "$STUB_GLAB_LOG.body" | jq -r .remove_labels)\" = approved ]"
+
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
