@@ -40,6 +40,16 @@ if [ $OFFLINE = 0 ]; then
   else wrn "no repository uses GitLab; skipping the glab check"; fi
   command -v orca >/dev/null 2>&1 && ok "orca is on PATH" || { bad "orca is not on PATH"; hint "open Orca once and make sure its command line tool is installed"; }
 fi
+DOK="$SF/bin/docker-ok.sh"; [ -x "$DOK" ] || DOK="$HERE/../bin/docker-ok.sh"
+if [ -x "$DOK" ]; then
+  DS=$("$DOK" 2>/dev/null)
+  case "$DS" in
+    usable) ok "docker is usable";;
+    hung) wrn "docker is installed but its daemon is not answering (hung); workers are told to skip docker checks"; hint "quit and reopen Docker Desktop, then run this check again";;
+    down) wrn "docker is installed but its daemon is not running (down)"; hint "start Docker Desktop, then run this check again";;
+    *) wrn "docker is not installed (missing); workers are told to skip docker checks"; hint "install Docker Desktop if you want docker-based checks";;
+  esac
+else wrn "docker-ok.sh helper not found; cannot check whether docker is usable"; fi
 
 echo "== 2. Install files in $SF"
 if [ ! -d "$SF" ]; then bad "install folder does not exist"; hint "run setup/init.sh first"; echo "RESULT: $pass passed, $warn warnings, $fail failed"; exit 1; fi
@@ -62,7 +72,7 @@ else
     ok "install snapshot matches this clone's template commit"
   fi
 fi
-for f in bin/lib.sh bin/projects.sh bin/forge.sh bin/forge-github.sh bin/forge-gitlab.sh bin/diff-checks.sh bin/merge.sh bin/claimctl.sh bin/run.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh bin/release-holds.sh \
+for f in bin/lib.sh bin/projects.sh bin/forge.sh bin/forge-github.sh bin/forge-gitlab.sh bin/diff-checks.sh bin/merge.sh bin/claimctl.sh bin/run.sh bin/docker-ok.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh bin/release-holds.sh \
   bin/blockers.sh bin/idea-plan-check.sh bin/idea-project-prepare.sh bin/idea-project-record.sh bin/idea-project-verify.sh \
   precheck-intake.sh precheck-health.sh precheck-ideas.sh PLAYBOOK.md intake-policy.json; do
   [ -f "$SF/$f" ] && ok "$f exists" || bad "$f is missing"

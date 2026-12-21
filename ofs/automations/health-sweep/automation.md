@@ -5,8 +5,8 @@ triggers:
   - provider: schedule
     event: cron_fired
     schedule:
-      name: hourly
-      cron: "0 * * * *"
+      name: every-30-minutes
+      cron: "*/30 * * * *"
 x-orca:
   precheck: precheck-health.sh
   runsIn: new
