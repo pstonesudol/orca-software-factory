@@ -91,6 +91,20 @@ watchdog && recover
 ok "onHold: watchdog keeps it" "grep -q 'ok ENG-1: parked on owner decision (no timeout)' '$T/log/watchdog' && ! grep -q 'WOULD release ENG-1' '$T/log/watchdog'"
 ok "onHold: recover skips it" "grep -q 'skip ENG-1: parked on owner decision (no recovery)' '$T/log/recover'"
 
+# 4b1. An overlap hold or a blocker hold names the blocker it waits for.
+state review "$OLD" "$OLD" "$OLD"
+"$C" set-field ENG-1 onHold true
+"$C" set-field ENG-1 overlapPr 19
+watchdog && recover
+ok "overlap hold: watchdog names PR 19" "grep -q 'ok ENG-1: waiting for PR 19 (no timeout)' '$T/log/watchdog' && ! grep -q 'parked on owner decision' '$T/log/watchdog'"
+ok "overlap hold: recover names PR 19" "grep -q 'skip ENG-1: waiting for PR 19 (bin/release-holds.sh handles it)' '$T/log/recover' && ! grep -q 'parked on owner decision' '$T/log/recover'"
+state review "$OLD" "$OLD" "$OLD"
+"$C" set-field ENG-1 onHold true
+"$C" set-field ENG-1 blockerIssue DEV-9
+watchdog && recover
+ok "blocker hold: watchdog names DEV-9" "grep -q 'ok ENG-1: waiting for DEV-9 (no timeout)' '$T/log/watchdog' && ! grep -q 'parked on owner decision' '$T/log/watchdog'"
+ok "blocker hold: recover names DEV-9" "grep -q 'skip ENG-1: waiting for DEV-9 (bin/release-holds.sh handles it)' '$T/log/recover' && ! grep -q 'parked on owner decision' '$T/log/recover'"
+
 # 4b2. Clearing onHold after a 120 minute park refreshes progress, so neither watchdog nor recover treats it as stale.
 state review "$OLD" "$OLD" "$OLD"
 "$C" set-field ENG-1 onHold true
