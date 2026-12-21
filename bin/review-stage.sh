@@ -32,8 +32,8 @@ case $CMD in
   trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
   ST=$(merge_state_pr "$REPO_GH" "$PR")
   case "$ST" in
-    conflict) REMEDY="PR $PR conflicts with $BASE_BRANCH (state: conflict). No review was requested. Run the conflict step first (bin/run.sh $K fix <model>, the pr-maintenance stage), then run bin/review-stage.sh start $K $PR again.";;
-    behind) REMEDY="PR $PR is behind $BASE_BRANCH (state: behind). No review was requested. Run the update-branch step first (bin/run.sh $K fix <model>, the pr-maintenance stage, updates the branch from $BASE_BRANCH and pushes), then run bin/review-stage.sh start $K $PR again.";;
+    conflict) REMEDY="refusing to request a review for $K: PR $PR conflicts with $BASE_BRANCH (state: conflict). No review was requested. Run the conflict step first (bin/run.sh $K fix <model>, the pr-maintenance stage), then run bin/review-stage.sh start $K $PR again.";;
+    behind) REMEDY="refusing to request a review for $K: PR $PR is behind $BASE_BRANCH (state: behind). No review was requested. Run the update-branch step first (bin/run.sh $K fix <model>, the pr-maintenance stage, updates the branch from $BASE_BRANCH and pushes), then run bin/review-stage.sh start $K $PR again.";;
     unknown) REMEDY="mergeability of PR $PR could not be read after 3 reads (state: unknown); requesting the review anyway.";;
     *) REMEDY="";;
   esac

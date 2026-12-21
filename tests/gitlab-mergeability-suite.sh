@@ -80,7 +80,7 @@ BEFORE=$(cat "$SFT/state/claims/widgets/ENG-2/state.json")
 : > "$STUB_LOG"
 rc=0; GH_TRY_FAST=1 STUB_DMS=mergeable STUB_BASE_SHA=oldbase STUB_TARGET_HEAD=newhead "$SFT/bin/review-stage.sh" start ENG-2 9 > "$T/log/r2" 2>&1 || rc=$?
 ok "behind: start exits 2" "[ $rc = 2 ]"
-ok "behind: message names the update-branch step" "grep -q 'PR 9 is behind main (state: behind)' '$T/log/r2' && grep -q 'Run the update-branch step first (bin/run.sh ENG-2 fix <model>, the pr-maintenance stage, updates the branch from main and pushes)' '$T/log/r2' && grep -q 'bin/review-stage.sh start ENG-2 9 again' '$T/log/r2'"
+ok "behind: message names the update-branch step" "grep -q '^refusing to request a review for ENG-2: PR 9 is behind main (state: behind). No review was requested.' '$T/log/r2' && grep -q 'Run the update-branch step first (bin/run.sh ENG-2 fix <model>, the pr-maintenance stage, updates the branch from main and pushes)' '$T/log/r2' && grep -q 'bin/review-stage.sh start ENG-2 9 again' '$T/log/r2'"
 ok "behind: the target branch head was read" "grep -q 'repository/branches/main' '$STUB_LOG'"
 ok "behind: sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
 ok "behind: leaves the claim untouched" "[ \"\$(cat '$SFT/state/claims/widgets/ENG-2/state.json')\" = '$BEFORE' ]"
@@ -92,7 +92,7 @@ BEFORE=$(cat "$SFT/state/claims/widgets/ENG-3/state.json")
 : > "$STUB_LOG"
 rc=0; GH_TRY_FAST=1 STUB_DMS=conflict STUB_BASE_SHA=oldbase STUB_TARGET_HEAD=newhead "$SFT/bin/review-stage.sh" start ENG-3 9 > "$T/log/r3" 2>&1 || rc=$?
 ok "conflict priority: start exits 2" "[ $rc = 2 ]"
-ok "conflict priority: message names the conflict step, not behind" "grep -q 'PR 9 conflicts with main (state: conflict)' '$T/log/r3' && ! grep -q 'is behind main' '$T/log/r3'"
+ok "conflict priority: message names the conflict step, not behind" "grep -q '^refusing to request a review for ENG-3: PR 9 conflicts with main (state: conflict). No review was requested.' '$T/log/r3' && ! grep -q 'is behind main' '$T/log/r3'"
 ok "conflict priority: no diff-base ancestry read is needed" "! grep -q 'repository/branches/main' '$STUB_LOG'"
 ok "conflict priority: sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
 ok "conflict priority: leaves the claim untouched" "[ \"\$(cat '$SFT/state/claims/widgets/ENG-3/state.json')\" = '$BEFORE' ]"
@@ -113,7 +113,7 @@ fresh_claim ENG-5
 : > "$STUB_LOG"
 rc=0; GH_TRY_FAST=1 STUB_DMS=need_rebase STUB_BASE_SHA=basehead1 STUB_TARGET_HEAD=basehead1 "$SFT/bin/review-stage.sh" start ENG-5 9 > "$T/log/r5" 2>&1 || rc=$?
 ok "need_rebase: start exits 2" "[ $rc = 2 ]"
-ok "need_rebase: message names the update-branch step" "grep -q 'PR 9 is behind main (state: behind)' '$T/log/r5'"
+ok "need_rebase: message names the update-branch step" "grep -q '^refusing to request a review for ENG-5: PR 9 is behind main (state: behind). No review was requested.' '$T/log/r5'"
 ok "need_rebase: sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

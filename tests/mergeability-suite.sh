@@ -89,7 +89,7 @@ git -C "$T/co" push -q origin main
 : > "$STUB_LOG"
 rc=0; GH_TRY_FAST=1 "$B/pr.sh" ENG-2 "feat: conflict (ENG-2)" "$T/body" > "$T/log/pr-conflict.out" 2>&1 || rc=$?
 ok "conflict: pr.sh exits 2" "[ $rc = 2 ]"
-ok "conflict: message names the conflict step" "grep -q 'factory/ENG-2 conflicts with origin/main (state: conflict)' '$T/log/pr-conflict.out' && grep -q 'Nothing was pushed' '$T/log/pr-conflict.out' && grep -q 'Run the conflict step first (bin/run.sh ENG-2 fix <model>, the pr-maintenance stage, which merges or rebases origin/main and resolves the conflict)' '$T/log/pr-conflict.out' && grep -q 'then run bin/pr.sh again' '$T/log/pr-conflict.out'"
+ok "conflict: message names the conflict step" "grep -q '^refusing to open the PR for ENG-2: factory/ENG-2 conflicts with origin/main (state: conflict). Nothing was pushed.' '$T/log/pr-conflict.out' && grep -q 'Nothing was pushed' '$T/log/pr-conflict.out' && grep -q 'Run the conflict step first (bin/run.sh ENG-2 fix <model>, the pr-maintenance stage, which merges or rebases origin/main and resolves the conflict)' '$T/log/pr-conflict.out' && grep -q 'then run bin/pr.sh again' '$T/log/pr-conflict.out'"
 ok "conflict: gh pr create is not called" "! grep -q '^gh pr create ' '$STUB_LOG'"
 ok "conflict: origin has no factory/ENG-2 ref" "! origin_has factory/ENG-2"
 ok "conflict: claim stage is not ci-wait" "[ \"\$(state_field ENG-2 stage)\" != ci-wait ]"
@@ -103,7 +103,7 @@ git -C "$W3" add behind.txt && git -C "$W3" commit -q -m "feat: non-overlapping 
 : > "$STUB_LOG"
 rc=0; GH_TRY_FAST=1 "$B/pr.sh" ENG-3 "feat: behind (ENG-3)" "$T/body" > "$T/log/pr-behind.out" 2>&1 || rc=$?
 ok "behind: pr.sh exits 2" "[ $rc = 2 ]"
-ok "behind: message names the update-branch step" "grep -q 'factory/ENG-3 is behind origin/main (state: behind)' '$T/log/pr-behind.out' && grep -q 'Nothing was pushed' '$T/log/pr-behind.out' && grep -q 'Update the branch from the base first' '$T/log/pr-behind.out' && grep -q 'then run bin/pr.sh again' '$T/log/pr-behind.out'"
+ok "behind: message names the update-branch step" "grep -q '^refusing to open the PR for ENG-3: factory/ENG-3 is behind origin/main (state: behind). Nothing was pushed.' '$T/log/pr-behind.out' && grep -q 'Nothing was pushed' '$T/log/pr-behind.out' && grep -q 'Update the branch from the base first' '$T/log/pr-behind.out' && grep -q 'then run bin/pr.sh again' '$T/log/pr-behind.out'"
 ok "behind: gh pr create is not called" "! grep -q '^gh pr create ' '$STUB_LOG'"
 ok "behind: origin has no factory/ENG-3 ref" "! origin_has factory/ENG-3"
 ok "behind: claim stage is not ci-wait" "[ \"\$(state_field ENG-3 stage)\" != ci-wait ]"

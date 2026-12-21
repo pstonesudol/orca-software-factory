@@ -21,8 +21,8 @@ trap cleanup EXIT
 W=$(worktree_of "$K"); [ -n "$W" ] || { echo "no worktree" >&2; exit 1; }
 ST=$(merge_state_local "$W" "$BASE_BRANCH")
 case "$ST" in
-  conflict) REMEDY="factory/$K conflicts with origin/$BASE_BRANCH (state: conflict). Nothing was pushed. Run the conflict step first (bin/run.sh $K fix <model>, the pr-maintenance stage, which merges or rebases origin/$BASE_BRANCH and resolves the conflict), then run bin/pr.sh again.";;
-  behind) REMEDY="factory/$K is behind origin/$BASE_BRANCH (state: behind). Nothing was pushed. Update the branch from the base first (git -C $W fetch origin $BASE_BRANCH, then merge or rebase origin/$BASE_BRANCH and keep the local checks green), then run bin/pr.sh again.";;
+  conflict) REMEDY="refusing to open the PR for $K: factory/$K conflicts with origin/$BASE_BRANCH (state: conflict). Nothing was pushed. Run the conflict step first (bin/run.sh $K fix <model>, the pr-maintenance stage, which merges or rebases origin/$BASE_BRANCH and resolves the conflict), then run bin/pr.sh again.";;
+  behind) REMEDY="refusing to open the PR for $K: factory/$K is behind origin/$BASE_BRANCH (state: behind). Nothing was pushed. Update the branch from the base first (git -C $W fetch origin $BASE_BRANCH, then merge or rebase origin/$BASE_BRANCH and keep the local checks green), then run bin/pr.sh again.";;
   unknown) REMEDY="mergeability of factory/$K against origin/$BASE_BRANCH could not be read (state: unknown); opening the PR anyway.";;
   *) REMEDY="";;
 esac
