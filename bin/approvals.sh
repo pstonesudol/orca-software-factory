@@ -5,6 +5,12 @@
 # (it re-verifies every merge.requires condition on the latest head, updates the branch, re-tests, squash merges) and then finish.sh.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
+# The later DEV-197 scripts call ensure_watch_label too, so this is not the only caller forever.
+if [ $DRY = 1 ]; then
+  watch_enabled && echo "WOULD ensure the watch label $(watch_label) on $REPO_GH"
+elif watch_enabled; then
+  ensure_watch_label
+fi
 FOUND=0
 LOCK_HELD=0
 unlock_claim() { # release the per-ticket lock held for the current claim, once
