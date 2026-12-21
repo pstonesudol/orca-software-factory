@@ -10,7 +10,8 @@ cat > "$T/stub/gh" <<'EOS'
 [ "$1 $2" = "auth status" ] && exit 0
 case "$STUB_GH" in
   fail) echo "HTTP 504 stub failure" >&2; exit 1;;
-  work) echo '[{"number":1,"headBranch":"factory/ENG-1","mergeable":"conflict"}]'; exit 0;;
+  work) echo '[{"number":1,"headBranch":"factory/ENG-1","labels":[],"mergeable":"conflict"}]'; exit 0;;
+  two) echo '[{"number":1,"headBranch":"factory/ENG-1","labels":[],"mergeable":"clean"},{"number":2,"headBranch":"factory/ENG-2","labels":[],"mergeable":"clean"}]'; exit 0;;
   zero|"") echo '[]'; exit 0;;
 esac
 echo stub
@@ -87,6 +88,8 @@ ok "a leftover placeholder in bots-rendered fails the install" "[ $rc = 1 ] && g
 ok "the leftover sits only in bots-rendered (bin and policy are clean)" "grep -q '<repo>' '$T/home/p4/bots-rendered/architect/SOUL.md' && ! grep -rq '<repo>' '$T/home/p4/bin' '$T/home/p4/intake-policy.json' '$T/home/p4/prompts'"
 
 echo "--- fix 2: precheck-health.sh exit codes (0 work, 1 nothing, 2 broken)"
+# The per-pull-request action gate is covered in tests/precheck-health-suite.sh; here the two-PR stub entries have no
+# claim directory, so the orphaned-claim test decides the wake before any deeper stub answer is needed.
 HP="$SFT/precheck-health.sh"
 POL="$SFT/intake-policy.json"; cp "$POL" "$T/policy.orig"
 ph() { env "$@" bash "$HP" </dev/null; }
@@ -95,6 +98,8 @@ ok "enabled false: exit 1, silent" "[ $rc = 1 ] && [ ! -s '$T/h0' ]"
 jq '.enabled=true' "$T/policy.orig" > "$POL"
 ph STUB_GH=zero >"$T/h1" 2>&1; rc=$?
 ok "enabled, no claims, no open PR: exit 1" "[ $rc = 1 ]"
+ph STUB_GH=two >"$T/h2b" 2>&1; rc=$?
+ok "enabled, 2 open factory PRs with no claims: exit 0 (work exists)" "[ $rc = 0 ]"
 ph STUB_GH=work >"$T/h2" 2>&1; rc=$?
 ok "enabled, a conflicting factory PR: exit 0 (work exists)" "[ $rc = 0 ]"
 ph STUB_GH=fail >"$T/h3" 2>&1; rc=$?

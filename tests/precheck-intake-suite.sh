@@ -326,4 +326,55 @@ run
 mv "$T/claimctl.real" "$SF/bin/claimctl.sh"
 ok "a failing claimctl.sh active exits 2, never 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-intake.sh)' '$T/err' && grep -q 'simulated claim read failure' '$T/err'"
 
+
+# DEV-535: an eligible ticket that already has an active claim is not new work.
+defaults; awaiting; set_limits 5 10
+cat > "$T/stub/orca" <<'EOS'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "linear list-issues") echo '{"result":{"issues":[{"identifier":"ENG-1","labels":[],"title":"x"}]}}'; exit 0;;
+  "linear issue") echo '{"result":{"issue":{"identifier":"'"$3"'","title":"x"},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}'; exit 0;;
+esac
+exit 99
+EOS
+chmod +x "$T/stub/orca"
+run
+ok "eligible ticket with an awaiting-approval claim and no signal exits 1" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+defaults; awaiting; set_limits 5 10
+"$SF/bin/claimctl.sh" release ENG-1 released
+run
+ok "the same ticket with its claim released exits 0" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+defaults; fixture_claims ENG-1:spec:held; set_limits 5 10
+cat > "$T/stub/orca" <<'EOS'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "linear list-issues") echo '{"result":{"issues":[{"identifier":"ENG-9","labels":[],"title":"x"}]}}'; exit 0;;
+  "linear issue") echo '{"result":{"issue":{"identifier":"'"$3"'","title":"x"},"relations":[{"type":"blocks","direction":"inbound","relatedIssue":{"identifier":"ENG-1","state":{"name":"In Progress"}}}],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":1,"cap":100,"capReached":false,"hasMore":false}}}}}'; exit 0;;
+esac
+exit 99
+EOS
+chmod +x "$T/stub/orca"
+run
+ok "an eligible ticket blocked while the only claim is on hold exits 1" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+defaults; fixture_claims ENG-1:spec:held; set_limits 5 10
+cat > "$T/stub/orca" <<'EOS'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "linear list-issues") echo '{"result":{"issues":[{"identifier":"ENG-1","labels":[],"title":"x"}]}}'; exit 0;;
+  "linear issue") echo '{"result":{"issue":{"identifier":"'"$3"'","title":"x"},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}'; exit 0;;
+esac
+exit 99
+EOS
+chmod +x "$T/stub/orca"
+run
+ok "eligible ticket whose only claim is on hold exits 1" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

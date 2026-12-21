@@ -1,7 +1,8 @@
 #!/bin/bash
 # Deterministic gate: wake the AI only if the factory is enabled and the health sweep has something to do:
 # bin/approvals.sh --dry, bin/watchdog.sh --dry or bin/recover.sh --dry prints a WOULD line (or recover reports an
-# unknown stage), or an open factory/* pull request has a conflict, a failing check or an unresolved thread.
+# unknown stage), or an open pull request on a factory/ branch needs action (orphaned claim, conflict, failing CI,
+# unresolved review comments or a stalled head), or cleanup is pending.
 # A quiet factory starts no session: healthy in-flight claims, held claims, awaiting approval with no signal and human
 # pull requests all exit 1. A Linear ticket In Progress with no claim directory is deliberately not counted: the playbook
 # asks the session to report those, never to act on them, so waking on them would wake every sweep forever.
@@ -34,6 +35,14 @@ jq -e '[.repositories[]|(.forge//"github")]|index("gitlab")!=null' "$P" >/dev/nu
 command -v orca >/dev/null 2>&1 || err "orca not found in PATH ($PATH)"
 ERRF=$(mktemp "${TMPDIR:-/tmp}/precheck-health.XXXXXX") || err "cannot create a temp file"
 trap 'rm -f "$ERRF"' EXIT
+AWAITING=$(jq -r '.merge.approval.awaitingLabel // "awaiting-merge-approval"' "$P") || err "cannot read merge.approval.awaitingLabel"
+has_claim() { # KEY -> 0 when a claim directory exists for KEY, current or legacy layout
+  local key=$1 d
+  for d in "$SF/state/claims"/*/"$key" "$SF/state/claims/$key"; do
+    [ -d "$d" ] && return 0
+  done
+  return 1
+}
 
 # Ask the real remediation scripts what they would do. FORGE_READONLY=1 keeps the children read only:
 # a write path reached by mistake returns 99 instead of acting.
@@ -47,6 +56,7 @@ dry_run approvals
 dry_run watchdog
 dry_run recover
 
+FOUND=1
 while IFS= read -r FACTORY_PROJECT; do
   FORGE=$(repo_value '.forge // "github"')
   if [ "$FORGE" = gitlab ]; then
@@ -56,51 +66,69 @@ while IFS= read -r FACTORY_PROJECT; do
     REPO=$(repo_value '.github // empty'); TOOL='gh'; CRN='pr'
   fi
   [ -n "$REPO" ] || err "missing github for $FACTORY_PROJECT"
-  LIST_LIMIT=1000
+  LIST_LIMIT=100
   if [ "$FORGE" = gitlab ]; then
-    RAW=$(cr_list "$REPO" number,headBranch,mergeable --state open 2>"$ERRF"); RC=$?
+    # forge_gitlab_list treats --limit as a single-page cap, not a total count: omit it so every page of open
+    # merge requests is read and a factory branch past the first page is never hidden behind unrelated MRs.
+    RAW=$(cr_list "$REPO" number,headBranch,labels,mergeable --state open 2>"$ERRF"); RC=$?
   else
-    # gh pr list defaults to 30 items; ask for a high cap and fail closed if it is reached below.
-    RAW=$(cr_list "$REPO" number,headBranch,mergeable --state open --limit "$LIST_LIMIT" 2>"$ERRF"); RC=$?
+    RAW=$(cr_list "$REPO" number,headBranch,labels,mergeable --state open --limit "$LIST_LIMIT" 2>"$ERRF"); RC=$?
   fi
   if [ $RC -ne 0 ]; then MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "$TOOL $CRN list failed for $REPO (exit $RC): $MSG"; fi
-  ROWS=$(printf '%s\n' "$RAW" | jq -r 'if type!="array" then error("not an array") else
-    .[] | select((.headBranch // "") | startswith("factory/")) | [.number, (.mergeable // "")] | @tsv end' 2>"$ERRF") \
-    || err "$TOOL $CRN list returned unreadable JSON for $REPO: $(head -c 300 "$ERRF")"
-  if [ "$FORGE" != gitlab ]; then
-    COUNT=$(printf '%s\n' "$RAW" | jq -r 'length' 2>"$ERRF") || err "$TOOL $CRN list returned unreadable JSON for $REPO: $(head -c 300 "$ERRF")"
-    case "$COUNT" in ''|*[!0-9]*) err "$TOOL $CRN list returned no usable count for $REPO";; esac
-    [ "$COUNT" -lt "$LIST_LIMIT" ] || err "$TOOL $CRN list reached its $LIST_LIMIT result cap for $REPO; cannot confirm all open pull requests were checked"
-  fi
-  while IFS=$'\t' read -r NUM MERGEABLE; do
-    [ -n "$NUM" ] || continue
+  TOTAL=$(printf '%s\n' "$RAW" | jq 'length' 2>"$ERRF") || err "cannot count $TOOL $CRN list for $REPO: $(head -c 300 "$ERRF")"
+  # gh pr list has no pagination here: a response that reaches the cap may hide a factory branch past it, so wake
+  # conservatively instead of treating the capped list as complete.
+  if [ "$FORGE" != gitlab ] && [ "$TOTAL" -ge "$LIST_LIMIT" ]; then exit 0; fi
+  PRS=$(printf '%s\n' "$RAW" | jq -c '[.[] | select(((.headBranch // "") | startswith("factory/")))]' 2>"$ERRF") || err "cannot parse $TOOL $CRN list for $REPO: $(head -c 300 "$ERRF")"
+  COUNT=$(printf '%s\n' "$PRS" | jq 'length' 2>"$ERRF") || err "cannot count factory pull requests for $REPO: $(head -c 300 "$ERRF")"
+  i=0
+  while [ "$i" -lt "$COUNT" ]; do
+    PR=$(printf '%s\n' "$PRS" | jq -c --argjson i "$i" '.[$i]' 2>"$ERRF") || err "cannot read factory pull request for $REPO: $(head -c 300 "$ERRF")"
+    NUM=$(printf '%s\n' "$PR" | jq -r '.number // empty') || err "cannot read number of factory pull request for $REPO"
     [[ "$NUM" =~ ^[0-9]+$ ]] || err "pull request list entry has no number for $REPO"
-    [ "$MERGEABLE" = conflict ] && exit 0
+    BR=$(printf '%s\n' "$PR" | jq -r '.headBranch // empty') || err "cannot read branch of $REPO#$NUM"
+    LABELS=$(printf '%s\n' "$PR" | jq -r '(.labels // [])[]' 2>"$ERRF") || err "cannot parse labels of $REPO#$NUM: $(head -c 300 "$ERRF")"
+    if printf '%s\n' "$LABELS" | grep -qxE 'needs-human|security'; then i=$((i+1)); continue; fi
+    KEY=${BR#factory/}
+    [ -n "$KEY" ] || exit 0
+    if ! has_claim "$KEY"; then exit 0; fi
+    MERGEABLE=$(printf '%s\n' "$PR" | jq -r '.mergeable // empty') || err "cannot read mergeability of $REPO#$NUM"
+    case "$MERGEABLE" in conflict|behind|unknown) exit 0;; esac
     CHECKS=$(cr_checks "$REPO" "$NUM" 2>"$ERRF"); RC=$?
-    case $RC in
-      0)
-        printf '%s\n' "$CHECKS" | jq -e 'type=="array" and any(.[]; .state=="fail")' >/dev/null 2>&1 && exit 0
-        printf '%s\n' "$CHECKS" | jq -e 'type=="array"' >/dev/null 2>&1 || err "cannot parse checks for $REPO#$NUM: $(head -c 300 "$ERRF")";;
-      3) exit 0;;
-      *) err "cannot read checks for $REPO#$NUM (exit $RC): $(head -c 300 "$ERRF")";;
-    esac
+    # GitLab's FG_CHECKS_FATAL (3) is a permanent, actionable CI failure (a pipeline that ended with no jobs, or
+    # CI switched off), not a transient read error: wake the sweep so remediation can run instead of exiting 2.
+    if [ "$FORGE" = gitlab ] && [ $RC -eq "${FG_CHECKS_FATAL:-3}" ]; then exit 0; fi
+    [ $RC -eq 0 ] || { MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cr_checks failed for $REPO#$NUM (exit $RC): $MSG"; }
+    FAIL=$(printf '%s\n' "$CHECKS" | jq -r 'if type=="array" then any(.[]; (.state // "") == "fail") else error("not an array") end' 2>"$ERRF") || err "cannot parse checks for $REPO#$NUM: $(head -c 300 "$ERRF")"
+    [ "$FAIL" = true ] && exit 0
     THREADS=$(cr_unresolved_threads "$REPO" "$NUM" 2>"$ERRF"); RC=$?
-    [ $RC -eq 0 ] || err "cannot read unresolved threads for $REPO#$NUM (exit $RC): $(head -c 300 "$ERRF")"
-    if ! [[ "$THREADS" =~ ^[0-9]+$ ]]; then
-      TMSG=$(printf '%s' "$THREADS" | head -c 200)
-      [ -n "$TMSG" ] || TMSG=$(head -c 200 "$ERRF" 2>/dev/null)
-      err "cannot parse unresolved thread count for $REPO#$NUM: $TMSG"
-    fi
+    [ $RC -eq 0 ] || { MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cr_unresolved_threads failed for $REPO#$NUM (exit $RC): $MSG"; }
+    THREADS=$(printf '%s\n' "$THREADS" | tr -d '[:space:]')
+    case "$THREADS" in ''|*[!0-9]*) err "cannot parse unresolved thread count for $REPO#$NUM: $THREADS";; esac
     [ "$THREADS" -gt 0 ] && exit 0
-  done <<< "$ROWS"
+    PUSHED=$(cr_head_pushed "$REPO" "$NUM" 2>"$ERRF"); RC=$?
+    if [ $RC -ne 0 ]; then
+      # GitHub's cr_head_pushed returns 1 when the activity feed has no entry for this head, which is not an API
+      # error: wake conservatively instead of failing the precheck, while a real read failure still exits 2.
+      if grep -q 'no push activity found for head' "$ERRF"; then exit 0; fi
+      MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cr_head_pushed failed for $REPO#$NUM (exit $RC): $MSG"
+    fi
+    PUSHED=$(printf '%s\n' "$PUSHED" | head -n1 | tr -d '\r')
+    if [ -n "$PUSHED" ]; then
+      P_EPOCH=$(printf '%s\n' "$PUSHED" | jq -R -r 'fromdateiso8601' 2>"$ERRF") || err "cannot parse head push time for $REPO#$NUM: $PUSHED"
+      case "$P_EPOCH" in ''|*[!0-9]*) err "cannot parse head push time for $REPO#$NUM: $PUSHED";; esac
+      NOW=$(date -u +%s)
+      if [ $((NOW - P_EPOCH)) -gt 7200 ] && ! printf '%s\n' "$LABELS" | grep -qxF "$AWAITING"; then exit 0; fi
+    fi
+    i=$((i+1))
+  done
 done < <(printf '%s\n' "$NAMES")
-
-if [ -x "$SF/bin/cleanup.sh" ]; then
+if [ "$FOUND" = 1 ] && [ -x "$SF/bin/cleanup.sh" ]; then
   "$SF/bin/cleanup.sh" --pending >/dev/null 2>"$ERRF"; RC=$?
   case $RC in
-    0) exit 0;;
+    0) FOUND=0;;
     1) ;;
     *) MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cleanup.sh --pending failed (exit $RC): $MSG";;
   esac
 fi
-exit 1
+exit "$FOUND"

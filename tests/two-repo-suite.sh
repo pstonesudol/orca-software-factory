@@ -14,7 +14,7 @@ echo "gh $*" >> "$CALLS"
 case "$*" in
   "auth status") exit 0;;
   "pr list --repo acme/one "*) echo '[]';;
-  "pr list --repo acme/two "*) echo '[{"number":1,"headBranch":"factory/OPS-1","mergeable":"conflict"}]';;
+  "pr list --repo acme/two "*) echo '[{"number":1,"headBranch":"factory/OPS-1","labels":[],"mergeable":"clean"}]';;
   "pr view 7 -R acme/two --json state "*) echo '{"state":"merged"}';;
   "pr view 7 -R acme/one --json state "*) echo '{"state":"closed"}';;
   "pr view 7 -R acme/two --json headRefName "*) echo '{"headBranch":"factory/OPS-1"}';;

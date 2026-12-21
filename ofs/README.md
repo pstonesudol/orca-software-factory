@@ -70,7 +70,7 @@ Worker names and the bots behind them:
 Values we could not take from our own files or from the spec text. Check them before relying on them.
 
 1. Event names and filter keys in `automations/*`: `github` `ci_failed` and `review_comment`, `linear` `issue_created` and `issue_moved`, and the filter keys `repos` and `teams`. The spec says these are runtime defined. We copied Orca's names.
-2. Cron in UTC. Orca's schedules (`*/15`, `*/30`, hourly at :00) are the same in any time zone, so the translation is exact for these.
+2. Cron in UTC. Orca's schedules (`*/10`, `*/30`) are the same in any time zone, so the translation is exact for these.
 3. Stage targeting for two automations: the intake sweep targets stage `claim` and the idea sweep targets stage `idea-claim`. In Orca both start the Factory Lead with a full prompt instead. The health sweep and the four event automations target the foreman by default.
 4. `harness.type: opencode` and the model ids. The type is free text in the spec. Model ids are the exact provider-prefixed ids from `intake-policy.json`.
 5. Worker roles for `spec-validator` (verify), `pr-maintenance` and `complex-escalation` (custom). The enum has no better fit.
