@@ -75,6 +75,28 @@ overlap_ignore_globs() {
   ' "$POL" 2>/dev/null || true
 }
 
+# Exit 0 when every path in a comma-separated overlapFiles list matches a global
+# overlap.ignore glob. An empty or unreadable list returns 1 (not ignored).
+overlap_files_ignored() {
+  local files="$1" globs f g ignored seen=0
+  [ -n "$files" ] || return 1
+  globs=$(overlap_ignore_globs)
+  [ -n "$globs" ] || return 1
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    seen=1; ignored=0
+    while IFS= read -r g; do
+      [ -n "$g" ] || continue
+      # shellcheck disable=SC2254 # overlap.ignore entries are path globs on purpose
+      case "$f" in
+        $g) ignored=1; break;;
+      esac
+    done <<< "$globs"
+    [ "$ignored" = 1 ] || return 1
+  done < <(printf '%s\n' "$files" | tr ',' '\n')
+  [ "$seen" = 1 ]
+}
+
 # Re-enter a sweep once per project. Children (including background jobs)
 # inherit the selector. Never guess the target of a single-ticket operation.
 sweep_projects() {

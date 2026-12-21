@@ -52,6 +52,7 @@ defaults() {
   unset STUB_STATE_FAIL STUB_LABELS_FAIL STUB_WHOAMI_FAIL STUB_COMMENTS_FAIL
   export STUB_STATE=open STUB_LABELS_JSON='[]' STUB_WHOAMI=owner STUB_COMMENTS_JSON='[]'
 }
+set_overlap() { jq "$1" "$P" > "$T/p" && mv "$T/p" "$P"; }
 awaiting() {
   rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app/ENG-1"
   printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","stage":"awaiting-approval","prNumber":7,"awaitingSince":"2025-01-01T00:00:00Z"}' > "$SF/state/claims/test-app/ENG-1/state.json"
@@ -118,6 +119,49 @@ defaults; parked
 jq '.overlap={enabled:true,ignore:[]}' "$P" > "$T/p" && mv "$T/p" "$P"
 run STUB_STATE=open
 ok "parked overlap claim still exits 1 when overlap.enabled is true" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'pr view 7 -R acme/test-app --json state' '$STUB_LOG'"
+
+# DEV-551 review fix: ignore rules covering every recorded overlap path also wake a parked
+# claim, and overlap.enabled false handles the overlapIssue branch the same way.
+defaults; parked; set_overlap '.overlap={enabled:true,ignore:["bin/merge.sh"]}'
+run STUB_STATE=open
+ok "parked overlap PR claim wakes when ignore covers every recorded overlapFiles path" "[ $rc = 0 ] && [ ! -s '$T/err' ] && ! grep -q 'pr view' '$STUB_LOG'"
+
+defaults; parked; set_overlap '.overlap={enabled:true,ignore:["bin/merge.sh"]}'
+printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","stage":"spec","onHold":true,"overlapPr":7,"overlapFiles":"bin/merge.sh,docs/GUIDE.md"}' > "$SF/state/claims/test-app/ENG-1/state.json"
+run STUB_STATE=open
+ok "parked overlap PR claim still waits when ignore covers only part of overlapFiles" "[ $rc = 1 ] && grep -q 'pr view 7' '$STUB_LOG'"
+
+defaults; parked; set_overlap '.overlap={enabled:true,ignore:["docs/*.md"]}'
+printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","stage":"spec","onHold":true,"overlapPr":7,"overlapFiles":"docs/PLAYBOOK.md,docs/GUIDE.md"}' > "$SF/state/claims/test-app/ENG-1/state.json"
+run STUB_STATE=open
+ok "an ignore glob covering every recorded overlapFiles path wakes a parked PR claim" "[ $rc = 0 ] && [ ! -s '$T/err' ] && ! grep -q 'pr view' '$STUB_LOG'"
+
+defaults; parked; set_overlap '.overlap={enabled:true,ignore:["bin/merge.sh"]}'
+printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","stage":"spec","onHold":true,"overlapPr":7}' > "$SF/state/claims/test-app/ENG-1/state.json"
+run STUB_STATE=open
+ok "parked claim without recorded overlapFiles is not woken by ignore rules" "[ $rc = 1 ] && grep -q 'pr view 7' '$STUB_LOG'"
+
+defaults; parked_issue; set_overlap '.overlap={enabled:true,ignore:["bin/merge.sh"]}'
+run
+ok "parked overlap issue claim wakes when ignore covers every recorded overlapFiles path" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+defaults; parked_issue; set_overlap '.overlap={enabled:true,ignore:["bin/*.sh"]}'
+run
+ok "an ignore glob covering an overlap issue claim's overlapFiles wakes it" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+defaults; parked_issue; set_overlap '.overlap={enabled:true,ignore:["bin/merge.sh"]}'
+printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","stage":"spec","onHold":true,"overlapIssue":"ENG-2","overlapFiles":"bin/merge.sh,docs/GUIDE.md"}' > "$SF/state/claims/test-app/ENG-1/state.json"
+run
+ok "parked overlap issue claim still waits when ignore covers only part of overlapFiles" "[ $rc = 1 ]"
+
+defaults; parked_issue; set_overlap '.overlap={enabled:false,ignore:[]}'
+run
+ok "parked overlap issue claim wakes when overlap.enabled is false" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+defaults; parked_issue; set_overlap '.overlap={enabled:false,ignore:[]} | .repositories["Test App"].overlap={enabled:true}'
+run
+ok "parked overlap issue claim still waits when a repository override re-enables the gate" "[ $rc = 1 ]"
+set_overlap '.overlap={enabled:true,ignore:[]} | del(.repositories["Test App"].overlap)'
 
 defaults; awaiting
 run STUB_STATE_FAIL=1
