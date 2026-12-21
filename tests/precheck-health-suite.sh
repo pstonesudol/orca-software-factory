@@ -257,6 +257,36 @@ defaults; set_policy '.merge.allowBotMerge=true | .repositories["Test App"].allo
 run STUB_COMMENTS_FAIL=1
 ok "unreadable approval comments exit 2 instead of a quiet 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err' && grep -q 'simulated comments read failure' '$T/err'"
 
+defaults; set_policy '.merge.allowBotMerge=false | .repositories["Test App"].allowBotMerge=false'; awaiting_claim
+run GH_TRY_FAST=1 STUB_STATE_FAIL=1
+ok "unreadable PR state for an awaiting-approval claim exits 2 instead of a quiet 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err' && grep -q 'simulated state read failure' '$T/err'"
+
+defaults
+claim ENG-8 '{"issue":"ENG-8","repo":"acme/test-app","stage":"dev","stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'
+run GH_TRY_FAST=1 STUB_LIST_FAIL=1
+ok "a failed open PR list read while checking a stale claim exits 2" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err' && grep -q 'open PR list for factory/ENG-8 could not be read' '$T/err'"
+
+defaults
+claim ENG-9 '{"issue":"ENG-9","repo":"acme/test-app","stage":"qa","prNumber":5,"stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'
+run GH_TRY_FAST=1 STUB_CHECKS_FAIL=1
+ok "a failed checks read while checking a stale claim exits 2" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err' && grep -q 'PR 5 checks could not be read' '$T/err'"
+
+defaults
+claim ENG-10 '{"issue":"ENG-10","repo":"acme/test-app","stage":"qa","prNumber":5,"stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'
+run GH_TRY_FAST=1 STUB_HEAD_FAIL=1 STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]'
+ok "a failed PR head read while waiting on pending checks exits 2" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err' && grep -q 'PR 5 head could not be read' '$T/err'"
+
+defaults
+claim ENG-11 '{"issue":"ENG-11","repo":"acme/test-app","stage":"ci-wait","prNumber":5,"stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
+run GH_TRY_FAST=1 STUB_LIST_FAIL=1
+ok "a failed PR list read in recover for a ci-wait claim exits 2" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err' && grep -q 'cannot read pull requests for factory/ENG-11' '$T/err'"
+
+defaults
+claim ENG-12 '{"issue":"ENG-12","repo":"acme/test-app","stage":"qa","heartbeatAt":"'"$(now)"'","stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'
+rc_rec=0
+env GH_TRY_FAST=1 STUB_LIST_FAIL=1 "$SF/bin/recover.sh" --dry > "$T/rec.out" 2>&1 || rc_rec=$?
+ok "a failed open PR list read in recover while checking a stale claim exits 2" "[ $rc_rec = 2 ] && grep -q 'open PR list for factory/ENG-12 could not be read' '$T/rec.out'"
+
 defaults; claim_record ENG-31 "done"
 jq -n '[range(1;31) | {number:.,headBranch:"feature/human",labels:[],mergeable:"conflict"}] + [{number:31,headBranch:"factory/ENG-31",labels:[],mergeable:"conflict"}]' > "$T/open.json"
 open_prs "$(cat "$T/open.json")"

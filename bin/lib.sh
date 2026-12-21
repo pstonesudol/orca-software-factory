@@ -336,6 +336,7 @@ skip_list() {
 #   11 cr_checks returned its permanent exit code 3 (no check can make progress)
 #   12 no check is pending
 #   13 the check list could not be read (transient failure)
+#   14 the PR head could not be read (transient failure)
 # ciWaitStartedAt is the fallback timer when the push time cannot be read; ciWaitHead ties that timer to the PR head,
 # so a different head starts a fresh CI wait cycle. Terminal or permanent results clear both fields.
 ci_wait_info() {
@@ -370,8 +371,9 @@ ci_wait_info() {
   fi
   CI_RUNNING=$RUNNING
   NOW=$(now_epoch)
-  HEADJSON=$(retry cr_view "$REPO_GH" "$PR" headSha 2>/dev/null) || HEADJSON=""
-  HEAD=$(printf '%s' "$HEADJSON" | jq -r '.headSha // empty' 2>/dev/null)
+  HEADJSON=$(retry cr_view "$REPO_GH" "$PR" headSha 2>/dev/null) || return 14
+  HEAD=$(printf '%s' "$HEADJSON" | jq -r '.headSha // empty' 2>/dev/null) || return 14
+  [ -n "$HEAD" ] || return 14
   PSTART=$(jq -r '.ciWaitStartedAt // empty' "$F" 2>/dev/null)
   PHEAD=$(jq -r '.ciWaitHead // empty' "$F" 2>/dev/null)
   ORIG_START=$PSTART

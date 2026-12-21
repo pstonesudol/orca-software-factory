@@ -29,7 +29,12 @@ for K in $("$SF/bin/claimctl.sh" active); do
   FOUND=1; PR=$(jq -r '.prNumber // empty' "$F"); SUBJ=$(jq -r '.mergeSubject // empty' "$F"); SINCE=$(jq -r '.awaitingSince // "?"' "$F")
   [ -n "$PR" ] || { echo "$K: no prNumber on the claim"; unlock_claim; continue; }
   CR=$(jq -r '.repo // empty' "$F"); if [ -n "$CR" ] && [ "$CR" != "$REPO_GH" ]; then echo "skip $K: claim is for repo $CR, not $REPO_GH"; unlock_claim; continue; fi
-  PS=$(retry cr_view "$REPO_GH" "$PR" state | jq -r .state)
+  PS_JSON=$(retry cr_view "$REPO_GH" "$PR" state) || { unlock_claim; echo "approvals.sh: cannot read state for PR $PR" >&2; exit 2; }
+  PS=$(printf '%s\n' "$PS_JSON" | jq -r '.state // empty') || { unlock_claim; echo "approvals.sh: cannot parse state for PR $PR" >&2; exit 2; }
+  case "$PS" in
+   merged|closed|open) ;;
+   *) unlock_claim; echo "approvals.sh: cannot read state for PR $PR (empty or unknown state)" >&2; exit 2;;
+  esac
   case "$PS" in
    merged) if [ $DRY = 1 ]; then echo "WOULD finish $K: PR $PR already merged"; unlock_claim; else
        unlock_claim; "$SF/bin/finish.sh" "$K" "$PR"; FRC=$?

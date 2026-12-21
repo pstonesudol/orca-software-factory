@@ -27,6 +27,7 @@ release_needs_human() { # KEY REASON
   log "$K" watchdog "released with needs-human: $REASON"
 }
 LOCK_HELD=0
+READ_FAILED=0
 unlock_claim() { # release the per-ticket lock held for the current claim, once
   [ "$LOCK_HELD" = 1 ] || return 0
   "$SF/bin/claimctl.sh" unlock "$K"
@@ -87,6 +88,7 @@ for K in $("$SF/bin/claimctl.sh" active all); do
         REASON="stage $STAGE idle ${AGE}m but open PR list for factory/$K could not be read, not released"
         echo "skip $K: $REASON"
         log "$K" watchdog "$REASON"
+        READ_FAILED=1
         unlock_claim; continue
       fi
       PR=$(printf '%s' "$PR_LIST" | jq -r '.[0].number // empty' 2>/dev/null) || PR=""
@@ -95,6 +97,14 @@ for K in $("$SF/bin/claimctl.sh" active all); do
     RELEASE_CI=0
     if [[ "$PR" =~ ^[0-9]+$ ]]; then
       ci_wait_info "$K" "$F" "$PR" "$DRY"; CI_RC=$?
+      if [ "$CI_RC" = 13 ] || [ "$CI_RC" = 14 ]; then
+        if [ "$CI_RC" = 13 ]; then REASON="stage $STAGE idle ${AGE}m but PR $PR checks could not be read, not released"
+        else REASON="stage $STAGE idle ${AGE}m but PR $PR head could not be read, not released"; fi
+        echo "skip $K: $REASON"
+        log "$K" watchdog "$REASON"
+        READ_FAILED=1
+        unlock_claim; continue
+      fi
       if [ -n "$CI_PUSH_AGE" ] && [ "$CI_PUSH_AGE" -le "$LIMIT" ]; then
         REASON="stage $STAGE, PR $PR pushed ${CI_PUSH_AGE}m ago, not released"
         echo "ok $K: $REASON"
@@ -117,11 +127,7 @@ for K in $("$SF/bin/claimctl.sh" active all); do
           # even when a heartbeat kept the ordinary stage timeout fresh.
           RELEASE=1; RELEASE_CI=1;;
         12) ;; # no pending checks: release only when the ordinary stage timeout is exceeded
-        13)
-          REASON="stage $STAGE idle ${AGE}m but PR $PR checks could not be read, not released"
-          echo "skip $K: $REASON"
-          log "$K" watchdog "$REASON"
-          unlock_claim; continue;;
+        13|14) ;; # read failure handled above, never treated as "no work" or a release
       esac
     fi
     if [ "$RELEASE" = 1 ]; then
@@ -133,3 +139,4 @@ for K in $("$SF/bin/claimctl.sh" active all); do
   else echo "ok $K: stage $STAGE, ${AGE}m of ${LIMIT}m"; fi
   unlock_claim
 done
+[ "$READ_FAILED" = 0 ] || exit 2
