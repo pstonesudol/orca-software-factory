@@ -115,6 +115,19 @@ rc=0; GH_TRY_FAST=1 STUB_DMS=need_rebase STUB_BASE_SHA=basehead1 STUB_TARGET_HEA
 ok "need_rebase: start exits 2" "[ $rc = 2 ]"
 ok "need_rebase: message names the update-branch step" "grep -q '^refusing to request a review for ENG-5: PR 9 is behind main (state: behind). No review was requested.' '$T/log/r5'"
 ok "need_rebase: sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
+ok "need_rebase: no diff-base ancestry read is needed" "! grep -q 'repository/branches/main' '$STUB_LOG'"
+
+echo "--- reported behind with a failing ancestry read still refuses: behind is never downgraded to unknown"
+fresh_claim ENG-14
+BEFORE=$(cat "$SFT/state/claims/widgets/ENG-14/state.json")
+: > "$STUB_LOG"
+rc=0; GH_TRY_FAST=1 STUB_DMS=need_rebase STUB_BASE_SHA=basehead1 STUB_TARGET_HEAD=basehead1 STUB_BRANCH_FAIL=1 "$SFT/bin/review-stage.sh" start ENG-14 9 > "$T/log/r14" 2>&1 || rc=$?
+ok "gitlab reported behind with failing ancestry read: start exits 2" "[ $rc = 2 ]"
+ok "gitlab reported behind with failing ancestry read: message names the update-branch step and not unknown" "grep -q '^refusing to request a review for ENG-14: PR 9 is behind main (state: behind). No review was requested.' '$T/log/r14' && ! grep -q 'state: unknown' '$T/log/r14'"
+ok "gitlab reported behind with failing ancestry read: no ancestry read is needed" "! grep -q 'repository/branches/main' '$STUB_LOG'"
+ok "gitlab reported behind with failing ancestry read: sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
+ok "gitlab reported behind with failing ancestry read: leaves the claim untouched" "[ \"\$(cat '$SFT/state/claims/widgets/ENG-14/state.json')\" = '$BEFORE' ]"
+ok "gitlab reported behind with failing ancestry read: releases the claim lock" "[ ! -d '$SFT/state/locks/claim-widgets-ENG-14' ]"
 
 echo "--- other non-conflict states: unstable, blocked, draft and not_approved are refused when behind and allowed when up to date"
 for spec in "6 unstable" "7 blocked" "8 draft_status" "9 not_approved" "10 unstable" "11 blocked" "12 draft_status" "13 not_approved"; do

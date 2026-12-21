@@ -512,6 +512,19 @@ ok "mergeability behind: message names the update-branch step" "grep -q '^refusi
 ok "mergeability behind: sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
 ok "mergeability behind: leaves the claim untouched" "[ \"\$(cat '$SFT/state/claims/test-app/ENG-25/state.json')\" = '$BEFORE' ]"
 ok "mergeability behind: releases the claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-25' ]"
+ok "mergeability behind: no ancestry read is needed" "! grep -q 'repos/acme/test-app/branches' '$STUB_LOG' && ! grep -q 'repos/acme/test-app/compare' '$STUB_LOG'"
+
+# 41. GitHub reported behind with a failing ancestry read still refuses: behind is never downgraded to unknown.
+fresh_claim ENG-41
+BEFORE=$(cat "$SFT/state/claims/test-app/ENG-41/state.json")
+: > "$STUB_LOG"; rm -f "$STUB_MERGE_COUNTER"
+rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE=behind STUB_BRANCH_TIP_FAIL=1 STUB_MERGE_BASE_FAIL=1 "$SFT/bin/review-stage.sh" start ENG-41 42 > "$T/log/r41" 2>&1 || rc=$?
+ok "github reported behind with failing ancestry read: start exits 2" "[ $rc = 2 ]"
+ok "github reported behind with failing ancestry read: message names the update-branch step and not unknown" "grep -q '^refusing to request a review for ENG-41: PR 42 is behind main (state: behind). No review was requested.' '$T/log/r41' && ! grep -q 'state: unknown' '$T/log/r41'"
+ok "github reported behind with failing ancestry read: no ancestry read is needed" "! grep -q 'repos/acme/test-app/branches' '$STUB_LOG' && ! grep -q 'repos/acme/test-app/compare' '$STUB_LOG'"
+ok "github reported behind with failing ancestry read: sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
+ok "github reported behind with failing ancestry read: leaves the claim untouched" "[ \"\$(cat '$SFT/state/claims/test-app/ENG-41/state.json')\" = '$BEFORE' ]"
+ok "github reported behind with failing ancestry read: releases the claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-41' ]"
 
 # 26. Mergeability gate: clean proceeds and sends the request.
 fresh_claim ENG-26

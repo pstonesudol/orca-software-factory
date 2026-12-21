@@ -195,14 +195,15 @@ merge_state_local() {
 }
 # merge_state_pr REPO NUMBER prints the normalised forge mergeability (conflict|behind|clean|..., or unknown),
 # re-reading up to three times with a 5 second pause while the value is unknown or unreadable. GH_TRY_FAST=1
-# skips the sleep. Never exits nonzero. Every reported state except conflict and unknown is confirmed independently
-# against the base branch on both forges: on GitLab a merge request using the merge commit method can report
-# detailed_merge_status mergeable while its source branch is behind the target branch, so its diff base is compared
-# with the target branch's current head (the same comparison forge_gitlab_update_from_base makes); on GitHub the
-# current base branch tip must be contained in the pull request head (the merge base of the two equals the base
-# branch tip). Behind wins over any other reported state, an up to date ancestry returns the reported state
-# unchanged, conflict keeps priority without an ancestry read, and an unreadable ancestry check becomes unknown,
-# retried and then logged by the caller the same way as any other unreadable state.
+# skips the sleep. Never exits nonzero. Every reported state except conflict, behind and unknown is confirmed
+# independently against the base branch on both forges: on GitLab a merge request using the merge commit method can
+# report detailed_merge_status mergeable while its source branch is behind the target branch, so its diff base is
+# compared with the target branch's current head (the same comparison forge_gitlab_update_from_base makes); on GitHub
+# the current base branch tip must be contained in the pull request head (the merge base of the two equals the base
+# branch tip). Conflict and behind keep priority and are returned without an ancestry read, so a failing
+# supplemental read can never downgrade a definitive behind to unknown; an up to date ancestry returns any other
+# reported state unchanged, and an unreadable ancestry check for such a state becomes unknown, retried and then
+# logged by the caller the same way as any other unreadable state.
 merge_state_pr() {
   local REPO=$1 NUM=$2 i=0 OUT ST FIELDS DB BASE TIP HEAD MB
   FIELDS=mergeable
@@ -213,7 +214,7 @@ merge_state_pr() {
     OUT=$(retry cr_view "$REPO" "$NUM" "$FIELDS" 2>/dev/null) || OUT=""
     ST=$(printf '%s\n' "$OUT" | jq -r '.mergeable // empty' 2>/dev/null) || ST=""
     case "$ST" in
-      conflict) printf '%s\n' "$ST"; return 0;;
+      conflict|behind) printf '%s\n' "$ST"; return 0;;
       unknown|"")
         if [ "$i" -lt 3 ]; then [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 5; fi
         continue;;
