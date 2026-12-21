@@ -261,6 +261,24 @@ defaults; set_policy '.merge.allowBotMerge=false | .repositories["Test App"].all
 run GH_TRY_FAST=1 STUB_STATE_FAIL=1
 ok "unreadable PR state for an awaiting-approval claim exits 2 instead of a quiet 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err' && grep -q 'simulated state read failure' '$T/err'"
 
+defaults; set_policy '.merge.allowBotMerge=false | .repositories["Test App"].allowBotMerge=false'
+n=$(now)
+claim ENG-13 '{"issue":"ENG-13","repo":"acme/test-app","stage":"awaiting-approval","prNumber":7,"awaitingSince":"2025-01-01T00:00:00Z","awaitingDiffSha":"deadbeefdeadbeef","awaitingHead":"abc123","stageStartedAt":"'"$n"'","updatedAt":"'"$n"'"}'
+run GH_TRY_FAST=1 STUB_LABELS_FAIL=1
+ok "unreadable labels in the approval-cleanup dry run of an awaiting claim exit 2 instead of a quiet 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err' && grep -q 'simulated labels read failure' '$T/err'"
+
+defaults; set_policy '.merge.allowBotMerge=false | .repositories["Test App"].allowBotMerge=false'
+n=$(now)
+claim ENG-14 '{"issue":"ENG-14","repo":"acme/test-app","stage":"awaiting-approval","prNumber":7,"awaitingSince":"2025-01-01T00:00:00Z","awaitingDiffSha":"deadbeefdeadbeef","awaitingHead":"abc123","stageStartedAt":"'"$n"'","updatedAt":"'"$n"'"}'
+run GH_TRY_FAST=1 STUB_LABELS_JSON='["merge-approved"]' STUB_HEAD_FAIL=1
+ok "unreadable PR head in the approval-cleanup dry run of an awaiting claim exits 2 instead of a quiet 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err' && grep -q 'simulated head read failure' '$T/err'"
+
+defaults; set_policy '.merge.allowBotMerge=false | .repositories["Test App"].allowBotMerge=false'
+n=$(now)
+claim ENG-15 '{"issue":"ENG-15","repo":"acme/test-app","stage":"awaiting-approval","prNumber":7,"reviewApproved":true,"awaitingSince":"2025-01-01T00:00:00Z","stageStartedAt":"'"$n"'","updatedAt":"'"$n"'"}'
+run GH_TRY_FAST=1 STUB_HEAD_FAIL=1
+ok "unreadable PR head in the review-void dry check exits 2 instead of a quiet 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err' && grep -q 'simulated head read failure' '$T/err'"
+
 defaults
 claim ENG-8 '{"issue":"ENG-8","repo":"acme/test-app","stage":"dev","stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'
 run GH_TRY_FAST=1 STUB_LIST_FAIL=1
