@@ -56,6 +56,7 @@ ok "dev spec: requires one line per check with exact command and PASS, FAIL or S
 ok "dev spec: keeps branch factory/ENG-1" "grep -q 'branch factory/ENG-1' '$DEV'"
 ok "dev spec: keeps Conventional Commit types" "grep -q 'Conventional Commits type (feat, fix, docs, chore, refactor, test)' '$DEV'"
 ok "dev spec: keeps never commit FACTORY_PLAN.md" "grep -q 'Never stage or commit FACTORY_PLAN.md' '$DEV'"
+ok "dev spec: names changelog.d entries and forbids editing CHANGELOG.md directly" "grep -q 'When the repository has a changelog.d directory' '$DEV' && grep -q 'changelog.d/ENG-1.md' '$DEV' && grep -q 'never edit CHANGELOG.md directly' '$DEV'"
 ok "dev spec: keeps do not push" "grep -q 'Do not push' '$DEV'"
 ok "dev spec: keeps the e2e lock text" "grep -q 'with-lock.sh e2e' '$DEV'"
 ok "dev spec: keeps the DEV: DONE verdict" "grep -q \"Reply 'DEV: DONE'\" '$DEV'"
