@@ -116,4 +116,26 @@ ok "need_rebase: start exits 2" "[ $rc = 2 ]"
 ok "need_rebase: message names the update-branch step" "grep -q '^refusing to request a review for ENG-5: PR 9 is behind main (state: behind). No review was requested.' '$T/log/r5'"
 ok "need_rebase: sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
 
+echo "--- other non-conflict states: unstable, blocked, draft and not_approved are refused when behind and allowed when up to date"
+for spec in "6 unstable" "7 blocked" "8 draft_status" "9 not_approved" "10 unstable" "11 blocked" "12 draft_status" "13 not_approved"; do
+  set -- $spec; key="ENG-$1"; dms=$2
+  fresh_claim "$key"
+  : > "$STUB_LOG"
+  case "$key" in
+    ENG-6|ENG-7|ENG-8|ENG-9)
+      rc=0; GH_TRY_FAST=1 STUB_DMS="$dms" STUB_BASE_SHA=oldbase STUB_TARGET_HEAD=newhead "$SFT/bin/review-stage.sh" start "$key" 9 > "$T/log/r$1" 2>&1 || rc=$?
+      ok "gitlab $dms behind: start exits 2" "[ $rc = 2 ]"
+      ok "gitlab $dms behind: message has the prefix and names the update-branch step" "grep -q '^refusing to request a review for $key: PR 9 is behind main (state: behind). No review was requested.' '$T/log/r$1' && grep -q 'Run the update-branch step first' '$T/log/r$1'"
+      ok "gitlab $dms behind: the target branch head was read" "grep -q 'repository/branches/main' '$STUB_LOG'"
+      ok "gitlab $dms behind: sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
+      ok "gitlab $dms behind: releases the claim lock" "[ ! -d '$SFT/state/locks/claim-widgets-$key' ]";;
+    *)
+      rc=0; GH_TRY_FAST=1 STUB_DMS="$dms" STUB_BASE_SHA=basehead1 STUB_TARGET_HEAD=basehead1 "$SFT/bin/review-stage.sh" start "$key" 9 > "$T/log/r$1" 2>&1 || rc=$?
+      ok "gitlab $dms up to date: start exits 0" "[ $rc = 0 ]"
+      ok "gitlab $dms up to date: the diff base was confirmed against the target branch head" "grep -q 'repository/branches/main' '$STUB_LOG'"
+      ok "gitlab $dms up to date: the request is sent" "grep -q '^orca orchestration send ' '$STUB_LOG' && ! grep -q 'refusing' '$T/log/r$1'"
+      ok "gitlab $dms up to date: records the bot route" "[ \"\$(field $key reviewRoute)\" = bot ]";;
+  esac
+done
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

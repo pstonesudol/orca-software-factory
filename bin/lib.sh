@@ -195,12 +195,13 @@ merge_state_local() {
 }
 # merge_state_pr REPO NUMBER prints the normalised forge mergeability (conflict|behind|clean|..., or unknown),
 # re-reading up to three times with a 5 second pause while the value is unknown or unreadable. GH_TRY_FAST=1
-# skips the sleep. Never exits nonzero. A clean forge result is confirmed independently against the base branch on
-# both forges: on GitLab a merge request using the merge commit method can report detailed_merge_status mergeable
-# while its source branch is behind the target branch, so its diff base is compared with the target branch's current
-# head (the same comparison forge_gitlab_update_from_base makes); on GitHub the current base branch tip must be
-# contained in the pull request head (the merge base of the two equals the base branch tip). Conflict still takes
-# priority, every other non-clean state is returned as reported, and an unreadable ancestry check becomes unknown,
+# skips the sleep. Never exits nonzero. Every reported state except conflict and unknown is confirmed independently
+# against the base branch on both forges: on GitLab a merge request using the merge commit method can report
+# detailed_merge_status mergeable while its source branch is behind the target branch, so its diff base is compared
+# with the target branch's current head (the same comparison forge_gitlab_update_from_base makes); on GitHub the
+# current base branch tip must be contained in the pull request head (the merge base of the two equals the base
+# branch tip). Behind wins over any other reported state, an up to date ancestry returns the reported state
+# unchanged, conflict keeps priority without an ancestry read, and an unreadable ancestry check becomes unknown,
 # retried and then logged by the caller the same way as any other unreadable state.
 merge_state_pr() {
   local REPO=$1 NUM=$2 i=0 OUT ST FIELDS DB BASE TIP HEAD MB
@@ -211,35 +212,39 @@ merge_state_pr() {
     i=$((i+1))
     OUT=$(retry cr_view "$REPO" "$NUM" "$FIELDS" 2>/dev/null) || OUT=""
     ST=$(printf '%s\n' "$OUT" | jq -r '.mergeable // empty' 2>/dev/null) || ST=""
-    if [ "$ST" = clean ]; then
-      BASE=$(printf '%s\n' "$OUT" | jq -r '.baseBranch // empty' 2>/dev/null) || BASE=""
-      BASE=${BASE:-$BASE_BRANCH}
-      if [ "$FORGE" = gitlab ]; then
-        DB=$(printf '%s\n' "$OUT" | jq -r '.diffBaseSha // empty' 2>/dev/null) || DB=""
-        TIP=""
-        if [ -n "$DB" ] && [ -n "$BASE" ]; then
-          TIP=$(cr_branch_tip "$REPO" "$BASE" 2>/dev/null) || TIP=""
-        fi
-        if [ -z "$DB" ] || [ -z "$BASE" ] || [ -z "$TIP" ]; then
-          ST=unknown
-        elif [ "$DB" != "$TIP" ]; then
-          ST=behind
-        fi
-      elif [ "$FORGE" = github ]; then
-        HEAD=$(printf '%s\n' "$OUT" | jq -r '.headSha // empty' 2>/dev/null) || HEAD=""
-        TIP=""
-        if [ -n "$HEAD" ] && [ -n "$BASE" ]; then
-          TIP=$(cr_branch_tip "$REPO" "$BASE" 2>/dev/null) || TIP=""
-        fi
-        MB=""
-        if [ -n "$TIP" ] && [ -n "$HEAD" ]; then
-          MB=$(cr_merge_base "$REPO" "$TIP" "$HEAD" 2>/dev/null) || MB=""
-        fi
-        if [ -z "$HEAD" ] || [ -z "$BASE" ] || [ -z "$TIP" ] || [ -z "$MB" ]; then
-          ST=unknown
-        elif [ "$MB" != "$TIP" ]; then
-          ST=behind
-        fi
+    case "$ST" in
+      conflict) printf '%s\n' "$ST"; return 0;;
+      unknown|"")
+        if [ "$i" -lt 3 ]; then [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 5; fi
+        continue;;
+    esac
+    BASE=$(printf '%s\n' "$OUT" | jq -r '.baseBranch // empty' 2>/dev/null) || BASE=""
+    BASE=${BASE:-$BASE_BRANCH}
+    if [ "$FORGE" = gitlab ]; then
+      DB=$(printf '%s\n' "$OUT" | jq -r '.diffBaseSha // empty' 2>/dev/null) || DB=""
+      TIP=""
+      if [ -n "$DB" ] && [ -n "$BASE" ]; then
+        TIP=$(cr_branch_tip "$REPO" "$BASE" 2>/dev/null) || TIP=""
+      fi
+      if [ -z "$DB" ] || [ -z "$BASE" ] || [ -z "$TIP" ]; then
+        ST=unknown
+      elif [ "$DB" != "$TIP" ]; then
+        ST=behind
+      fi
+    elif [ "$FORGE" = github ]; then
+      HEAD=$(printf '%s\n' "$OUT" | jq -r '.headSha // empty' 2>/dev/null) || HEAD=""
+      TIP=""
+      if [ -n "$HEAD" ] && [ -n "$BASE" ]; then
+        TIP=$(cr_branch_tip "$REPO" "$BASE" 2>/dev/null) || TIP=""
+      fi
+      MB=""
+      if [ -n "$TIP" ] && [ -n "$HEAD" ]; then
+        MB=$(cr_merge_base "$REPO" "$TIP" "$HEAD" 2>/dev/null) || MB=""
+      fi
+      if [ -z "$HEAD" ] || [ -z "$BASE" ] || [ -z "$TIP" ] || [ -z "$MB" ]; then
+        ST=unknown
+      elif [ "$MB" != "$TIP" ]; then
+        ST=behind
       fi
     fi
     case "$ST" in

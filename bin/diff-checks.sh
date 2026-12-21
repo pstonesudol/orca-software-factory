@@ -4,12 +4,15 @@
 
 # diff_fingerprints DIFF_FILE: sets PATCH_ID to git patch-id --verbatim of DIFF_FILE (which ignores line numbers by
 # design) and PATCH_SHAPE to a structural fingerprint of the same diff: its changed file paths, hunk count and order,
-# section context (the numeric line ranges in @@ headers are ignored so base-only renumbering does not change it), any
-# "old mode"/"new mode" header lines for an existing file's mode change and any "new file mode" header line for a newly
+# any "old mode"/"new mode" header lines for an existing file's mode change and any "new file mode" header line for a newly
 # added file's mode (confirmed live: git patch-id --verbatim changes value when any of those lines is added, removed or
 # changed, since it hashes every line of the diff text verbatim including them; they are kept in PATCH_SHAPE too so a
-# mode-only change is never carried solely on a PATCH_ID collision). Returns 1 and leaves them empty if the diff is
-# empty or has no patch id.
+# mode-only change is never carried solely on a PATCH_ID collision). Hunk headers are normalized to a fixed token:
+# numeric line ranges are ignored so base-only renumbering does not change it, and section context is ignored too because
+# it is base-branch text above the hunk that a base-only update can legitimately change (PR 74: the base rewrote a
+# README line above the PR's hunk, changing the section text in the @@ header while the PR's own change was identical);
+# hunk positions are proven separately by hunk_positions_ok. Returns 1 and leaves them empty if the diff is empty or has
+# no patch id.
 diff_fingerprints() {
   local f=$1
   PATCH_ID=""; PATCH_SHAPE=""
@@ -18,10 +21,7 @@ diff_fingerprints() {
   PATCH_SHAPE=$(awk '
     /^diff --git / { print; next }
     /^(old mode |new mode |new file mode )/ { print; next }
-    /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/ {
-      sub(/^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/, "@@ HUNK @@")
-      print
-    }' "$f" | shasum -a 256 | cut -c1-16)
+    /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/ { print "@@ HUNK @@"; next }' "$f" | shasum -a 256 | cut -c1-16)
   [ -n "$PATCH_SHAPE" ]
 }
 # raw_hunk_hash DIFF_FILE: hash of the unnormalized @@ hunk headers (line numbers and section context included).
@@ -33,9 +33,14 @@ raw_hunk_hash() { awk '/^@@ / { print }' "$1" | shasum -a 256 | cut -c1-16; }
 # must appear in BASE_FILES (the base branch's own changed files between OLD_MB and NEW_MB) and every hunk's
 # OLD_MB-relative "-a" start line, remapped through BASE_DIFF's own hunks for that file, must equal the corresponding
 # hunk's actual NEW_MB-relative "-a" start line in NEW_DIFF. Remapping walks the base's hunks in increasing old_start
-# order: every hunk entirely before L (old_start + old_count <= L) accumulates new_count - old_count, a base hunk whose
-# old range contains L (old_start <= L < old_start + old_count) is an overlap and is never explained, and hunks at or
-# after L do not apply.
+# order using each base hunk's actually edited old-line span from its body (not its whole header range, so leading and
+# trailing unchanged context lines no longer cause a false overlap): an edit on an old line uses that line, an insertion
+# uses the gap just before the old line it precedes. A hunk wholly before L (its last edit is before L) accumulates
+# new_count - old_count; a hunk whose edited span contains L is an unexplained overlap and returns -1; hunks wholly
+# after L do not apply. A base hunk whose body old/new line counts do not match its header (a malformed or truncated
+# hunk) is never trusted: its whole header old range plus any parsed edits is treated as edited, conservatively voiding
+# any overlap. A file or hunk that is not explained prints a short reason line on stdout (captured by base_only_carry_ok
+# as CARRY_REASON).
 # Exit 0 every shifted hunk is explained, 1 a file or hunk is not explained (or new files appear that base did not
 # touch), 3 BASE_DIFF could not be parsed (caller treats it as an API/unknown error, never a match).
 hunk_positions_ok() { # OLD_DIFF NEW_DIFF BASE_FILES BASE_DIFF
@@ -59,33 +64,89 @@ hunk_positions_ok() { # OLD_DIFF NEW_DIFF BASE_FILES BASE_DIFF
       out[4] = (c[2] == "" ? 1 : c[2] + 0)
       return 1
     }
+    # finish_hunk closes the base hunk currently being read and records its edited old-line span in doubled coordinates
+    # (deletion or context-free edit on old line x is 2*x; insertion before old line p is 2*p - 1).
+    function finish_hunk() {
+      if (!h_active) return
+      if (h_bo != b_oc[cur, k] || h_bn != b_nc[cur, k]) b_bad[cur, k] = 1
+      if (h_has) { b_has_edit[cur, k] = 1; b_emin[cur, k] = h_min; b_emax[cur, k] = h_max }
+      h_active = 0
+    }
     # remap_line RETURNS L remapped from OLD_MB to NEW_MB through the base hunks of file f in increasing old_start order, or
     # -1 when L falls inside one of the base edits (overlap: not a clean, provably-safe base-only shift).
-    function remap_line(f, L,    j, k, os, oc, ns, nc, offset) {
+    function remap_line(f, L,    j, k, os, oc, ns, nc, offset, lo, hi, L2) {
       offset = 0
+      L2 = 2 * L
       for (j = 1; j <= bhc[f] + 0; j++) {
         k = border[f, j]
         os = b_os[f, k]; oc = b_oc[f, k]
         ns = b_ns[f, k]; nc = b_nc[f, k]
-        if (os + oc <= L) { offset += (nc - oc); continue }
-        if (os <= L && L < os + oc) return -1
+        if (b_bad[f, k]) {
+          # Malformed or truncated body: conservatively use the whole header old range plus any parsed edit span.
+          if (oc <= 0) { lo = 2 * os - 1; hi = 2 * os - 1 }
+          else { lo = 2 * os; hi = 2 * (os + oc - 1) }
+          if (b_has_edit[f, k]) {
+            if (b_emin[f, k] < lo) lo = b_emin[f, k]
+            if (b_emax[f, k] > hi) hi = b_emax[f, k]
+          }
+        } else if (!b_has_edit[f, k]) {
+          # A hunk with no edits: nothing shifts, but never let its header range count as explained.
+          if (oc <= 0) { lo = 2 * os - 1; hi = 2 * os - 1 }
+          else { lo = 2 * os; hi = 2 * (os + oc - 1) }
+        } else {
+          lo = b_emin[f, k]; hi = b_emax[f, k]
+        }
+        if (hi < L2) { offset += (nc - oc); continue }
+        if (lo <= L2 && L2 <= hi) return -1
       }
       return L + offset
     }
     FILENAME == basef { base[$0] = 1; next }
     FILENAME == based {
-      if ($0 ~ /^diff --git /) { cur = file_of($0); based_header = 1; next }
+      if ($0 ~ /^diff --git /) {
+        finish_hunk()
+        cur = file_of($0); based_header = 1; in_hunk = 0; next
+      }
       if ($0 ~ /^@@ /) {
+        finish_hunk()
         if (cur == "" || !parse_hunk_header($0, hh)) { parseerr = 1; next }
         k = ++bhc[cur]
         b_os[cur, k] = hh[1]; b_oc[cur, k] = hh[2]; b_ns[cur, k] = hh[3]; b_nc[cur, k] = hh[4]
+        h_active = 1; in_hunk = 1; h_bo = 0; h_bn = 0; h_has = 0; h_min = 0; h_max = 0; cur_old = hh[1]
+        next
+      }
+      if (in_hunk) {
+        if ($0 ~ /^\\/) next
+        c = substr($0, 1, 1)
+        if (c == "+") {
+          h_bn++
+          poss = 2 * cur_old - 1
+          if (!h_has || poss < h_min) h_min = poss
+          if (!h_has || poss > h_max) h_max = poss
+          h_has = 1
+          next
+        }
+        if (c == "-") {
+          h_bo++
+          poss = 2 * cur_old
+          if (!h_has || poss < h_min) h_min = poss
+          if (!h_has || poss > h_max) h_max = poss
+          h_has = 1
+          cur_old++
+          next
+        }
+        if (c == " " || $0 == "") { h_bo++; h_bn++; cur_old++; next }
         next
       }
       if ($0 != "" && based_header == 0) parseerr = 1
       next
     }
     FILENAME == oldf {
-      if ($0 ~ /^diff --git /) { cur = file_of($0); oldseen[cur] = 1; if (!(cur in oldseq)) oldseq[cur] = ""; next }
+      if ($0 ~ /^diff --git /) {
+        cur = file_of($0); oldseen[cur] = 1
+        if (!(cur in oldseq)) { oldseq[cur] = ""; oldflist[++oldfn] = cur }
+        next
+      }
       if ($0 ~ /^@@ /) {
         h = $0; sub(/^@@ /, "", h); sub(/ @@.*/, "", h); oldseq[cur] = oldseq[cur] h ";"
         if (!parse_hunk_header($0, hh)) { parseerr = 1; next }
@@ -95,7 +156,11 @@ hunk_positions_ok() { # OLD_DIFF NEW_DIFF BASE_FILES BASE_DIFF
       next
     }
     FILENAME == newf {
-      if ($0 ~ /^diff --git /) { cur = file_of($0); newseen[cur] = 1; if (!(cur in newseq)) newseq[cur] = ""; next }
+      if ($0 ~ /^diff --git /) {
+        cur = file_of($0); newseen[cur] = 1
+        if (!(cur in newseq)) { newseq[cur] = ""; newflist[++newfn] = cur }
+        next
+      }
       if ($0 ~ /^@@ /) {
         h = $0; sub(/^@@ /, "", h); sub(/ @@.*/, "", h); newseq[cur] = newseq[cur] h ";"
         if (!parse_hunk_header($0, hh)) { parseerr = 1; next }
@@ -105,10 +170,16 @@ hunk_positions_ok() { # OLD_DIFF NEW_DIFF BASE_FILES BASE_DIFF
       next
     }
     END {
-      if (parseerr) exit 3
-      bad = 0
-      for (f in oldseen) {
-        if (oldseq[f] != newseq[f] && !(f in base)) { bad = 1; continue }
+      finish_hunk()
+      if (parseerr) { print "base window diff could not be parsed"; exit 3 }
+      bad = 0; reason = ""
+      for (fi = 1; fi <= oldfn; fi++) {
+        f = oldflist[fi]
+        if (oldseq[f] != newseq[f] && !(f in base)) {
+          bad = 1
+          if (reason == "") reason = "base did not touch " f
+          continue
+        }
         nb = bhc[f] + 0
         for (i = 1; i <= nb; i++) border[f, i] = i
         for (i = 2; i <= nb; i++) {
@@ -118,13 +189,28 @@ hunk_positions_ok() { # OLD_DIFF NEW_DIFF BASE_FILES BASE_DIFF
         }
         no = ohc[f] + 0
         for (i = 1; i <= no; i++) {
-          if (i > nhc[f] + 0) { bad = 1; break }
+          if (i > nhc[f] + 0) {
+            bad = 1
+            if (reason == "") reason = "hunk position not explained in " f
+            break
+          }
           L = o_hs[f, i]
           mapped = remap_line(f, L)
-          if (mapped < 0 || mapped != n_hs[f, i]) { bad = 1; break }
+          if (mapped < 0 || mapped != n_hs[f, i]) {
+            bad = 1
+            if (reason == "") reason = "hunk position not explained in " f
+            break
+          }
         }
       }
-      for (f in newseen) if (!(f in oldseen) && !(f in base)) bad = 1
+      for (fi = 1; fi <= newfn; fi++) {
+        f = newflist[fi]
+        if (!(f in oldseen) && !(f in base)) {
+          bad = 1
+          if (reason == "") reason = "base did not touch " f
+        }
+      }
+      if (bad && reason != "") print reason
       exit bad
     }' "$1" "$2" "$3" "$4"
 }

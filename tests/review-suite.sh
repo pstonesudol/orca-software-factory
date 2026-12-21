@@ -584,4 +584,27 @@ ok "github ancestry unknown merge base: prints the unknown line" "grep -q 'merge
 ok "github ancestry unknown merge base: the request is sent anyway" "grep -q '^orca orchestration send ' '$STUB_LOG'"
 ok "github ancestry unknown merge base: logs the unknown state" "grep -q '\"stage\":\"mergeability\"' '$SFT/logs/factory.jsonl' && grep -q 'mergeability unknown; proceeding to request a review' '$SFT/logs/factory.jsonl'"
 
+# 33-40. GitHub ancestry check runs for every reported state except conflict and unknown: unstable, blocked,
+# draft and not_approved are refused when ancestry is behind, and allowed through when ancestry is up to date.
+for spec in "33 unstable" "34 blocked" "35 draft" "36 not_approved" "37 unstable" "38 blocked" "39 draft" "40 not_approved"; do
+  set -- $spec; key="ENG-$1"; state=$2
+  fresh_claim "$key"
+  : > "$STUB_LOG"; rm -f "$STUB_MERGE_COUNTER"
+  case "$key" in
+    ENG-33|ENG-34|ENG-35|ENG-36)
+      rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE="$state" STUB_BRANCH_TIP_SHA=newhead STUB_MERGE_BASE_SHA=oldbase "$SFT/bin/review-stage.sh" start "$key" 42 > "$T/log/r$1" 2>&1 || rc=$?
+      ok "github $state behind: start exits 2" "[ $rc = 2 ]"
+      ok "github $state behind: message has the prefix and names the update-branch step" "grep -q '^refusing to request a review for $key: PR 42 is behind main (state: behind). No review was requested.' '$T/log/r$1' && grep -q 'Run the update-branch step first' '$T/log/r$1'"
+      ok "github $state behind: reads the base tip and compares it with the head" "grep -q 'repos/acme/test-app/branches/main --jq .commit.sha' '$STUB_LOG' && grep -q 'repos/acme/test-app/compare/newhead...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --jq .merge_base_commit.sha' '$STUB_LOG'"
+      ok "github $state behind: sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
+      ok "github $state behind: releases the claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-$key' ]";;
+    *)
+      rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE="$state" STUB_BRANCH_TIP_SHA=basetip000 STUB_MERGE_BASE_SHA=basetip000 "$SFT/bin/review-stage.sh" start "$key" 42 > "$T/log/r$1" 2>&1 || rc=$?
+      ok "github $state up to date: start exits 0" "[ $rc = 0 ]"
+      ok "github $state up to date: ancestry is checked" "grep -q 'repos/acme/test-app/branches/main --jq .commit.sha' '$STUB_LOG' && grep -q 'repos/acme/test-app/compare/basetip000...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --jq .merge_base_commit.sha' '$STUB_LOG'"
+      ok "github $state up to date: request is sent" "grep -q '^orca orchestration send ' '$STUB_LOG' && ! grep -q 'refusing' '$T/log/r$1'"
+      ok "github $state up to date: records the bot route" "[ \"\$(field $key reviewRoute)\" = bot ]";;
+  esac
+done
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
