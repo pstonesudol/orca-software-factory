@@ -10,6 +10,8 @@
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
 MAXA=$(policy '.limits.maxRemediationAttempts // 3'); LIMIT=$(policy '.limits.stageTimeoutMinutes // 45')
+# shellcheck disable=SC2034 # read by ci_wait_info in lib.sh
+CI_WAIT_MAX=$(policy '.limits.ciWaitMaxMinutes // 60')
 role_of() { case $1 in claimed|triage) echo triage;; architect) echo architect;; spec) echo spec-validator;; dev) echo developer;; qa) echo qa-validator;; review) echo code-reviewer;; esac; }
 stage_of_role() { case $1 in claimed|triage) echo triage;; *) echo $1;; esac; }
 live() { # DISPATCH -> 0 if worker is still running
@@ -64,6 +66,8 @@ for K in $("$SF/bin/claimctl.sh" active); do
   LOCK_HELD=1
   F="$(claim_dir "$K")/state.json"; STAGE=$(jq -r .stage "$F"); D=$(jq -r '.dispatchId // empty' "$F"); A=$(jq -r '.attempts // 0' "$F")
   SINCE=$(progress_since "$F"); AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
+  SINCE_NOHB=$(progress_since_no_heartbeat "$F"); SINCE_NOHB=${SINCE_NOHB:-$SINCE}
+  AGE_NOHB=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE_NOHB") ) / 60 ))
   if [ "$STAGE" = "awaiting-approval" ]; then echo "skip $K: awaiting owner merge approval (bin/approvals.sh handles it)"; unlock_claim; continue; fi
   if [ "$(jq -r '.onHold // false' "$F")" = "true" ]; then echo "skip $K: parked on owner decision (no recovery)"; unlock_claim; continue; fi
   # A claim waiting for automated reviews is owned by watchdog.sh (it reruns merge.sh on each sweep to recheck whether
@@ -72,6 +76,30 @@ for K in $("$SF/bin/claimctl.sh" active); do
   if [ -n "$(jq -r '.reviewWaitUntil // empty' "$F")" ]; then echo "skip $K: waiting for automated reviews (the watchdog handles it)"; unlock_claim; continue; fi
   if live "$D"; then echo "skip $K: worker $D alive in stage $STAGE"; unlock_claim; continue; fi
   if [ "$AGE" -gt "$LIMIT" ]; then echo "skip $K: idle ${AGE}m, the watchdog handles it"; unlock_claim; continue; fi
+  # A fresh heartbeat can hide a stale stage from the deferral above. Keep the same bounded pending-CI and fresh-push
+  # exemptions watchdog.sh applies, so recovery does not release or relaunch a claim that is only waiting on CI.
+  if [ "$AGE_NOHB" -gt "$LIMIT" ]; then
+    CPR=$(jq -r '.prNumber // empty | select(type=="number")' "$F" 2>/dev/null)
+    if ! [[ "$CPR" =~ ^[0-9]+$ ]]; then
+      CLRC=0
+      CPL=$(retry cr_list "$REPO_GH" number,state --head "factory/$K" --state open 2>/dev/null) || CLRC=$?
+      if [ "$CLRC" -ne 0 ] || { [ -n "$CPL" ] && ! printf '%s' "$CPL" | jq -e 'type=="array"' >/dev/null 2>&1; }; then
+        echo "skip $K: stage $STAGE idle ${AGE_NOHB}m but open PR list for factory/$K could not be read, not released"
+        unlock_claim; continue
+      fi
+      CPR=$(printf '%s' "$CPL" | jq -r '.[0].number // empty' 2>/dev/null) || CPR=""
+    fi
+    if [[ "$CPR" =~ ^[0-9]+$ ]]; then
+      ci_wait_info "$K" "$F" "$CPR" "$DRY"; CI_RC=$?
+      if [ -n "$CI_PUSH_AGE" ] && [ "$CI_PUSH_AGE" -le "$LIMIT" ]; then
+        echo "skip $K: stage $STAGE, PR $CPR pushed ${CI_PUSH_AGE}m ago, not released"; unlock_claim; continue
+      fi
+      case "$CI_RC" in
+        0) echo "skip $K: waiting on CI for PR $CPR ($CI_RUNNING checks running), not released"; unlock_claim; continue;;
+        13) echo "skip $K: stage $STAGE idle ${AGE_NOHB}m but PR $CPR checks could not be read, not released"; unlock_claim; continue;;
+      esac
+    fi
+  fi
   # A bot review inside its reply window is healthy work in flight: the bot is running and no
   # worker will start for it, so this is decided before the attempt cap. Otherwise a claim whose
   # earlier stages used up the attempts is released as needs-human in the middle of a good review.

@@ -18,9 +18,10 @@ case "$*" in
     [ "$STUB_PR_LIST_FAIL" = 1 ] && exit 1
     [ -n "$STUB_PR_LIST_JSON" ] && echo "$STUB_PR_LIST_JSON"; exit 0;;
   *"--json statusCheckRollup"*)
+    [ -n "$STUB_CHECKS_RC" ] && exit "$STUB_CHECKS_RC"
     [ "$STUB_CHECKS_FAIL" = 1 ] && exit 1
     printf '%s\n' "$STUB_CHECKS_JSON"; exit 0;;
-  *"--json headRefOid"*) echo '{"headSha":"abc123"}'; exit 0;;
+  *"--json headRefOid"*) printf '{"headSha":"%s"}\n' "${STUB_HEAD_SHA:-abc123}"; exit 0;;
   "api repos/"*"/activity"*) echo "$STUB_PUSHED_AT"; exit 0;;
 esac
 exit 0
@@ -257,5 +258,62 @@ STUB_PR_LIST_FAIL=1 STUB_PUSHED_AT="$PUSHED_OLD" \
   "$SFT/bin/watchdog.sh" > "$T/log/watchdog-prlistfail" 2>&1
 ok "failed PR lookup: printed and logged, not released, no heartbeat or needs-human" "grep -q 'skip ENG-1: stage qa idle .*m but open PR list for factory/ENG-1 could not be read, not released' '$T/log/watchdog-prlistfail' && grep -q 'open PR list for factory/ENG-1 could not be read, not released' '$SFT/logs/factory.jsonl' && jq -e '.stage==\"qa\" and (has(\"heartbeatAt\") | not)' '$F' >/dev/null && ! grep -q 'needs-human' '$STUB_LOG'"
 ok "failed PR lookup: per-ticket lock is released" "! '$SFT/bin/lock.sh' show claim-test-app-ENG-1 >/dev/null 2>&1"
+
+# 11. A fresh heartbeat cannot hide the CI wait deadline past ciWaitMaxMinutes.
+state qa "$OLD" "$NOW" "$OLD"; set_pr 5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-ci-hb-exceeded" 2>&1
+ok "fresh heartbeat, stale stage, pending checks past ciWaitMaxMinutes: WOULD release" "grep -q 'WOULD release ENG-1: stage qa idle .*m (limit 45m)' '$T/log/watchdog-ci-hb-exceeded' && ! grep -q 'waiting on CI' '$T/log/watchdog-ci-hb-exceeded'"
+
+state qa "$OLD" "$OLD" "$OLD"; set_pr 5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_MID" \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-ci-hb" 2>&1
+ok "fresh heartbeat, pending checks within ciWaitMaxMinutes: still waiting on CI" "grep -q 'ok ENG-1: stage qa waiting on CI for PR 5 (1 checks running), not released' '$T/log/watchdog-ci-hb' && jq -e '.heartbeatAt != null and .heartbeatAt > \"$OLD\"' '$F' >/dev/null"
+
+# 12. A permanent cr_checks failure (GitLab exit 3) reaches stalled-claim handling instead of failing closed.
+state qa "$OLD" "$OLD" "$OLD"; set_pr 5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_CHECKS_RC=3 STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-checks-permanent" 2>&1
+ok "permanent cr_checks failure (exit 3): WOULD release, not treated as unreadable" "grep -q 'WOULD release ENG-1: stage qa idle .*m (limit 45m)' '$T/log/watchdog-checks-permanent' && ! grep -q 'checks could not be read' '$T/log/watchdog-checks-permanent'"
+
+# 13. The fallback CI timer is scoped to the current head and cleared on stage change and reclaim.
+state qa "$OLD" "$OLD" "$OLD"; set_pr 5
+jq --arg t "$PUSHED_OLD" '.ciWaitStartedAt=$t | .ciWaitHead="deadbeef"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="" STUB_HEAD_SHA=abc123 \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-ci-newhead" 2>&1
+ok "new head resets the old ciWaitStartedAt timer and keeps waiting on CI" "grep -q 'ok ENG-1: stage qa waiting on CI for PR 5 (1 checks running), not released' '$T/log/watchdog-ci-newhead' && ! grep -q 'WOULD release\|^released ' '$T/log/watchdog-ci-newhead' && jq -e --arg o '$PUSHED_OLD' '.ciWaitHead==\"abc123\" and .ciWaitStartedAt != \$o' '$F' >/dev/null"
+
+state qa "$OLD" "$OLD" "$OLD"; set_pr 5
+jq --arg t "$PUSHED_OLD" '.ciWaitStartedAt=$t | .ciWaitHead="abc123"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+"$C" set-stage ENG-1 qa
+ok "set-stage clears ciWaitStartedAt and ciWaitHead" "jq -e '(has(\"ciWaitStartedAt\")|not) and (has(\"ciWaitHead\")|not)' '$F' >/dev/null"
+
+state qa "$OLD" "$OLD" "$OLD"; set_pr 5
+jq --arg t "$PUSHED_OLD" '.ciWaitStartedAt=$t | .ciWaitHead="abc123"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+"$C" release ENG-1 released
+"$C" claim ENG-1 || exit 1
+ok "reclaiming a released ticket clears ciWaitStartedAt and ciWaitHead" "jq -e '(has(\"ciWaitStartedAt\")|not) and (has(\"ciWaitHead\")|not)' '$F' >/dev/null"
+
+# 14. Recovery keeps the same bounded pending-CI exemption before releasing at the attempt cap.
+state qa "$OLD" "$OLD" "$OLD"; set_pr 5
+jq '.attempts=3' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_MID" \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-ci-sweep" 2>&1
+ok "watchdog keeps the pending-CI claim at the attempts cap" "grep -q 'ok ENG-1: stage qa waiting on CI for PR 5' '$T/log/watchdog-ci-sweep' && ! grep -q 'WOULD release\|^released ' '$T/log/watchdog-ci-sweep'"
+STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_MID" \
+  "$SFT/bin/recover.sh" --dry > "$T/log/recover-ci-wait" 2>&1
+ok "recover preserves the pending-CI exemption after the watchdog heartbeat" "grep -q 'skip ENG-1: waiting on CI for PR 5 (1 checks running), not released' '$T/log/recover-ci-wait' && ! grep -q 'WOULD release' '$T/log/recover-ci-wait' && jq -e '.stage==\"qa\" and .attempts==3' '$F' >/dev/null"
+
+state qa "$OLD" "$NOW" "$OLD"; set_pr 5
+jq '.attempts=3' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/recover.sh" --dry > "$T/log/recover-ci-overdue" 2>&1
+ok "recover still releases at the cap once the CI wait bound is exceeded" "grep -q 'WOULD release ENG-1 with needs-human: 3 recovery attempts used' '$T/log/recover-ci-overdue' && ! grep -q 'waiting on CI' '$T/log/recover-ci-overdue'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
