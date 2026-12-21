@@ -51,7 +51,7 @@ When docker is not usable, checks 3 and 4 can be run from local `shellcheck` and
 To run one CI shard locally, for example shard 2 of 4:
 
 ```bash
-bash scripts/shard-suites.sh --shards 4 2 | while read -r s; do bash "$s"; done
+plan="$(bash scripts/shard-suites.sh --shards 4 2)" && [ -n "$plan" ] && failed=0 && while IFS= read -r s; do [ -n "$s" ] || continue; bash "$s" || failed=1; done <<< "$plan"; [ "$failed" = 0 ]
 ```
 
 `bash scripts/shard-suites.sh --plan` prints the shard split with its total weights, and `bash scripts/shard-suites.sh --shards 4 --verify` checks that the shards cover every `tests/*-suite.sh` exactly once. A suite that is not yet listed in `tests/suite-weights.tsv` gets the default weight of 60 seconds and is still assigned to a shard.
