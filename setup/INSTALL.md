@@ -24,6 +24,8 @@ setup/init.sh --dry-run
 
 Then run it without `--dry-run`. If you leave a value out and run in a terminal, it prompts for it. It refuses any value that looks like a secret.
 
+The installer takes six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, `CHECKOUT_PATH`, `LINEAR_WORKSPACE`, `CHECKS_RE`) and two optional values: `PROJECT_SLUG` (lowercase name used in file names, defaults to the repo name) and `FACTORY_LEAD_BOT_ID` (the Orca bot id of the Factory Lead, filled into the Architect template; see section 5).
+
 - `CHECKS_RE` is required. It is the regex of the CI check names the merge queue waits for, and every matching check must be SUCCESS before a merge, so do not match optional or skippable checks. List your check names with `gh pr checks <a recent PR number>`. Also set `merge.requiredCheckCount` in the policy to how many matching checks must exist.
 - The installer will not overwrite an existing `intake-policy.json`. Use `--force` to replace an install; old files are moved to `backups/init-<timestamp>/`.
 - It never touches your Orca bot folders. Rendered SOUL.md files are in `~/.orca/software-factory/bots-rendered/`.
@@ -87,7 +89,7 @@ Enable `ideas.enabled` for the idea sweep. On `spec-ready` choose `approve-split
 
 ## 5. Bots
 
-Create ten Orca bots with the OpenCode harness: Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation and Installer. Copy each rendered `SOUL.md` into its bot folder, and set each bot's model in the Orca UI to the exact id in your policy. See `docs/GUIDE.md`, "Bot setup", for the pitfalls found in practice. Put the Factory Lead's bot id into the Architect SOUL.md where it says `<factory-lead-bot-id>` (or set `FACTORY_LEAD_BOT_ID` before running the installer).
+Create ten Orca bots with the OpenCode harness: Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation and Installer. Copy each rendered `SOUL.md` into its bot folder, and set each bot's model in the Orca UI to the exact id in your policy. See `docs/GUIDE.md`, "Bot setup", for the pitfalls found in practice. Put the Factory Lead's bot id into the Architect SOUL.md where it says `<factory-lead-bot-id>`. Set `FACTORY_LEAD_BOT_ID` at install time only when the id is already known; otherwise, after creating the bots, replace `<factory-lead-bot-id>` by hand in the Architect SOUL.md under `~/.orca/bots/`.
 
 The default is that bots never merge, which needs nothing from you. If your global agent instructions also say agents must never merge a pull request, that stays true. Only add a narrow carve-out (see `docs/GUIDE.md`, "Merge mode choices") if you decide to let the factory merge.
 
