@@ -63,7 +63,7 @@ Edit `~/.orca/software-factory/intake-policy.json`, using `policy/intake-policy.
 1. In the Orca app, create ten bots with the OpenCode agent: Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation, Installer. Keep the name Factory Lead exactly, the scripts address it.
 2. Set each bot's model in the Orca app to the id in your policy. The policy keys are `factory-lead`, `architect`, `spec-validator`, `developer`, `qa-validator`, `code-reviewer`, `pr-maintenance`, `triage` (the Lightweight Triage bot) and `escalation` (the Complex Escalation bot). The Installer is a maintenance bot with no policy model key; pick any approved model in the UI.
 3. Copy each `~/.orca/software-factory/bots-rendered/<name>/SOUL.md` into that bot's folder under `~/.orca/bots/` as its `SOUL.md`. Then find the Factory Lead's id with `orca bot list` and replace `<factory-lead-bot-id>` in the copy of the Architect's `SOUL.md` that lives under `~/.orca/bots/` (the one the bot reads, not the one in `bots-rendered/`). Do not use `FACTORY_LEAD_BOT_ID` for this: it only works if you rerun the installer with `--force`, which resets the policy you just filled in.
-4. Read `~/.orca/software-factory/prompts/create-automations.sh`, then run its commands from `~/.orca/software-factory/`. The three sweeps (intake, health, idea) can be created from the CLI. Create the four event automations (CI failed, review comment, issue created, issue moved) in the Orca app.
+4. Read `~/.orca/software-factory/prompts/create-automations.sh`, then run its commands from `~/.orca/software-factory/`. The four sweeps (intake, health, idea, approval) can be created from the CLI. Create the four event automations (CI failed, review comment, issue created, issue moved) in the Orca app.
 
 ## 5. Dry run and checks
 
@@ -94,7 +94,7 @@ grep -rn '<factory-lead-bot-id>' ~/.orca/bots/*/SOUL.md
 
 ## 7. Turn it off or undo it
 
-- Pause: set `"enabled": false`. The three scheduled sweeps have prechecks that then exit 1, so they are skipped. The four event automations have no precheck, so they still start and report "report only and stop"; remove them (below) if you want silence.
+- Pause: set `"enabled": false`. The four scheduled sweeps have prechecks that then exit 1, so they are skipped. The four event automations have no precheck, so they still start and report "report only and stop"; remove them (below) if you want silence.
 - Stop automations: `orca automations list`, then `orca automations remove <id>` for each.
 - Free a stuck claim: `FACTORY_PROJECT="<your-project>" bin/claimctl.sh release <your-team>-<n> released`. It needs an existing `state/claims/<slug>/<your-team>-<n>/` folder and only sets the claim's stage; it does not change Linear. Put the ticket's state back by hand in Linear, and remove `agent-ready` if you do not want it claimed again. Intake re-claims a released claim in place, keeping its history, so there is no stale claim directory to remove. Use `bin/claimctl.sh set-field <KEY> <name> <value>` for repairs; integers are stored as numbers.
 - Remove everything: delete the ten bots in the Orca app, list leftover worktrees with `orca worktree list` and remove each with `orca worktree rm --worktree name:<name>`, then delete `~/.orca/software-factory/`.

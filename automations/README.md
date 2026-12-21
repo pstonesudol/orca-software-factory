@@ -9,12 +9,16 @@ All of them run as the Factory Lead bot, in a new chat per run. No secrets are s
 | `event-review-comment` | Factory event: github.review_comment | `github.review_comment` | `none` | new | thread |
 | `event-issue-created` | Factory event: linear.issue_created | `linear.issue_created` | `none` | new | thread |
 | `event-issue-moved` | Factory event: linear.issue_moved | `linear.issue_moved` | `none` | new | thread |
+| `approval-sweep` | Factory approval sweep | `* * * * *` | `precheck-approvals.sh` | new | chat |
 | `health-sweep` | Factory health sweep | `FREQ=HOURLY;BYMINUTE=0` | `precheck-health.sh` | new | chat |
 | `idea-sweep` | Factory idea sweep | `*/30 * * * *` | `precheck-ideas.sh` | new | chat |
 | `intake-sweep` | Factory intake sweep | `*/15 * * * *` | `precheck-intake.sh` | new | chat |
 | `score-summary-sweep` | Factory score summary | `0 9 * * 1` | `none` | new | chat |
 
 Edit a prompt in place with `orca automations edit <id> --prompt "$(cat prompts/<file>.txt)"`.
-The four scheduled sweeps were created from the CLI; the four event automations were scoped to the GitHub repo or the Linear team in Orca, and that scope syntax was not verified here. The score summary's weekly trigger is a placeholder cadence to be confirmed by the owner.
+
+`precheck-approvals.sh` is a read only gate: it looks only at claims in stage `awaiting-approval` for covered projects, checks that `allowBotMerge` is true for the repository, and runs `bin/approval.sh` for the label or owner `/merge` comment signal that `bin/approvals.sh` accepts; when no claim is in `awaiting-approval` it makes no forge call and exits 1. Projects listed in `linear.excludedProjects` are skipped by policy project key and by GitHub `owner/repo` (or GitLab project path), so OpenChamber is never woken, and a repository with `allowBotMerge` false never wakes the sweep because `bin/approvals.sh` could only report waiting for manual merge there. Risk: if `bin/merge.sh` hits a forge or network error before it changes the claim stage (exit 6), the claim stays in `awaiting-approval` with the approval still present, so the precheck can wake the sweep once a minute until the forge is readable again; that is bounded by the outage, each wake does the same read only retry, and no cooldown file is kept because a precheck that writes state would break the changes nothing rule.
+
+The four scheduled sweeps (health, idea, intake and score summary) were created from the CLI; the approval sweep command is in `create-automations.sh` and its live automation is created by Factory Lead after merge with the owner's agreement. The four event automations were scoped to the GitHub repo or the Linear team in Orca, and that scope syntax was not verified here. The score summary's weekly trigger is a placeholder cadence to be confirmed by the owner.
 
 Authored by AI
