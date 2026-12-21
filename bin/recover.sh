@@ -14,11 +14,7 @@ MAXA=$(policy '.limits.maxRemediationAttempts // 3'); LIMIT=$(policy '.limits.st
 CI_WAIT_MAX=$(policy '.limits.ciWaitMaxMinutes // 60')
 role_of() { case $1 in claimed|triage) echo triage;; architect) echo architect;; spec) echo spec-validator;; dev) echo developer;; qa) echo qa-validator;; review) echo code-reviewer;; esac; }
 stage_of_role() { case $1 in claimed|triage) echo triage;; *) echo $1;; esac; }
-live() { # DISPATCH -> 0 if worker is still running
-  [ -n "$1" ] || return 1
-  local o; o=$(orca orchestration worker-show --dispatch "$1" --json 2>/dev/null) || return 1
-  [ "$(echo "$o" | jq -r '.result.stage // "gone"')" != "settled" ] && [ "$(echo "$o" | jq -r '.ok')" = "true" ]
-}
+live() { worker_live "$1"; }
 pr_locked() { # PR -> 0 if a live merge/remediation holds the pr-PR lock
   "$SF/bin/lock.sh" show "pr-$1" >/dev/null 2>&1
 }
@@ -105,7 +101,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
   # earlier stages used up the attempts is released as needs-human in the middle of a good review.
   BOTWAIT=0 # 1 = bot review in flight and inside the window, 2 = past the window, 0 = not the bot-wait case
   if [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] && [ -z "$(jq -r '.botReplyAt // empty' "$F")" ]; then
-    BOTTO=$(jq -r '.stageRouting.botReplyTimeoutMinutes // 10' "$POL"); BOTS=$(jq -r '.botSentAt // empty' "$F")
+    BOTTO=$(bot_reply_timeout); BOTS=$(jq -r '.botSentAt // empty' "$F")
     if [ -n "$BOTS" ]; then BOTAGE=$(( ( $(now_epoch) - $(iso_to_epoch "$BOTS") ) / 60 )); else BOTAGE=$BOTTO; fi
     if [ "$BOTAGE" -lt "$BOTTO" ]; then BOTWAIT=1; else BOTWAIT=2; fi
   fi

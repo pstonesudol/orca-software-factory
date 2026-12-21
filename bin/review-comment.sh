@@ -27,5 +27,7 @@ BODY="$TMP/review-comment-$K-$PR.md"
 if grep -q -e $'\xe2\x80\x94' -e $'\xe2\x80\x93' "$BODY"; then echo "em dash found in the comment body, refusing to post" >&2; exit 1; fi
 retry cr_comment "$REPO_GH" "$PR" --body-file "$BODY" >/dev/null || exit 1
 [ "$V" = "APPROVED" ] && "$SF/bin/claimctl.sh" set-field "$K" reviewApproved true
+"$SF/bin/claimctl.sh" set-field "$K" reviewPostedHead "$HEAD"
+"$SF/bin/claimctl.sh" set-field "$K" reviewPostedAt "$(date -u +%FT%TZ)"
 log "$K" review-comment "review and QA comment posted on PR $PR, verdict $V, head ${HEAD:0:7}"
 echo "posted on PR $PR (head ${HEAD:0:7}, verdict $V)"
