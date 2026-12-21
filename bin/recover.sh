@@ -105,7 +105,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
   # earlier stages used up the attempts is released as needs-human in the middle of a good review.
   BOTWAIT=0 # 1 = bot review in flight and inside the window, 2 = past the window, 0 = not the bot-wait case
   if [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] && [ -z "$(jq -r '.botReplyAt // empty' "$F")" ]; then
-    BOTTO=$(jq -r '.stageRouting.botReplyTimeoutMinutes // 10' "$POL"); BOTS=$(jq -r '.botSentAt // empty' "$F")
+    BOTTO=$(bot_reply_timeout); BOTS=$(jq -r '.botSentAt // empty' "$F")
     if [ -n "$BOTS" ]; then BOTAGE=$(( ( $(now_epoch) - $(iso_to_epoch "$BOTS") ) / 60 )); else BOTAGE=$BOTTO; fi
     if [ "$BOTAGE" -lt "$BOTTO" ]; then BOTWAIT=1; else BOTWAIT=2; fi
   fi

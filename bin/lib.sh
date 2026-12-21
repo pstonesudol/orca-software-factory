@@ -30,6 +30,9 @@ progress_since() { jq -r '[.heartbeatAt, .stageStartedAt, .updatedAt, .startedAt
 # Newest of stageStartedAt, updatedAt, startedAt: progress that is not a heartbeat.
 progress_since_no_heartbeat() { jq -r '[.stageStartedAt, .updatedAt, .startedAt] | map(select(. != null)) | sort | last // empty' "$1"; }
 policy() { jq -r "$1" "$POL"; }
+# Minutes to wait for the Code Reviewer bot: stageRouting.botReplyTimeoutMinutes when it is a whole
+# number from 3 to 30, otherwise 10 (missing, non-numeric or out of range).
+bot_reply_timeout() { policy '(.stageRouting.botReplyTimeoutMinutes // 10) as $t | if ($t|type)=="number" and $t==($t|floor) and $t>=3 and $t<=30 then $t else 10 end'; }
 lock_dir() {
   if [[ "$1" =~ ^pr-[0-9]+$ ]]; then
     printf '%s/pr-%s-%s\n' "$LOCKS" "$PROJECT_SLUG" "${1#pr-}"
