@@ -35,7 +35,8 @@ case "$1 $2" in
     shift 2; num=$1
     if [ -e "$STUB_CTRL/view/$num.fail" ]; then echo "simulated gh view failure" >&2; exit 1; fi
     state=$(cat "$STUB_CTRL/view/$num" 2>/dev/null || echo open)
-    printf '{"state":"%s"}\n' "$state"
+    head=$(cat "$STUB_CTRL/view/$num.head" 2>/dev/null)
+    printf '{"state":"%s","headSha":"%s"}\n' "$state" "$head"
     exit 0;;
 esac
 exit 0
@@ -146,9 +147,14 @@ set_pr_list() { # KEY JSON
 set_pr_view() { # NUMBER STATE
   printf '%s' "$2" > "$STUB_CTRL/view/$1"
 }
-set_pr_merged() { # KEY NUMBER
+set_pr_head() { # NUMBER SHA
+  if [ -n "${2:-}" ]; then printf '%s' "$2" > "$STUB_CTRL/view/$1.head"
+  else rm -f "$STUB_CTRL/view/$1.head"; fi
+}
+set_pr_merged() { # KEY NUMBER [HEAD]
   set_pr_list "$1" '[{"number":'"$2"',"state":"merged"}]'
   set_pr_view "$2" merged
+  set_pr_head "$2" "${3:-$(git -C "$CO" rev-parse origin/main)}"
 }
 set_ticket() { # KEY STATE
   printf '%s' "$2" > "$STUB_CTRL/linear/$1"
@@ -164,6 +170,28 @@ snap() {
       if [ -f "$p" ]; then printf '%s %s\n' "$p" "$($SHA "$p" 2>/dev/null | cut -d' ' -f1)"
       else printf '%s\n' "$p"; fi
     done ) | $SHA | cut -d' ' -f1
+}
+snap_git() { # REPO_DIR -> fingerprint of its .git directory, including objects and FETCH_HEAD
+  ( cd "$1/.git" && find . -print0 | sort -z | while IFS= read -r -d '' p; do
+      if [ -f "$p" ]; then printf '%s %s\n' "$p" "$($SHA "$p" 2>/dev/null | cut -d' ' -f1)"
+      else printf '%s\n' "$p"; fi
+    done ) | $SHA | cut -d' ' -f1
+}
+make_remote_head() { # BRANCH REF -> bonus commit on top of branch, pushed only to origin, prints the sha
+  local branch=$1 ref=$2 maker sha
+  maker=$(mktemp -d "$T/remote.XXXXXX") || return 1
+  git init -q "$maker" || { rm -rf "$maker"; return 1; }
+  git -C "$maker" config user.name Test
+  git -C "$maker" config user.email test@example.com
+  git -C "$maker" fetch -q "$CO" "refs/heads/$branch" || { rm -rf "$maker"; return 1; }
+  git -C "$maker" checkout -q FETCH_HEAD || { rm -rf "$maker"; return 1; }
+  printf 'remote-only change\n' >> "$maker/src/mod.txt" || { rm -rf "$maker"; return 1; }
+  git -C "$maker" add src/mod.txt || { rm -rf "$maker"; return 1; }
+  git -C "$maker" commit -qm "remote-only head" || { rm -rf "$maker"; return 1; }
+  sha=$(git -C "$maker" rev-parse HEAD) || { rm -rf "$maker"; return 1; }
+  git -C "$maker" push -q "$T/origin.git" "HEAD:$ref" || { rm -rf "$maker"; return 1; }
+  rm -rf "$maker"
+  printf '%s\n' "$sha"
 }
 
 echo "--- AC13: setup/init.sh installs bin/cleanup.sh executable"
@@ -340,9 +368,9 @@ DRY_OUT=$out; DRY_RC=$rc
 ok "dry run exits 0 and prints removed decisions for workspace and scoring leftovers" "[ $DRY_RC = 0 ] && printf '%s\n' '$DRY_OUT' | grep -q '^removed dev-91-dry (merged-done)$' && printf '%s\n' '$DRY_OUT' | grep -q '^removed score-test-app-91-9191 (scoring)$' && printf '%s\n' '$DRY_OUT' | grep -q '^removed score-91.DryDir (scoring)$'"
 ok "dry run changes no file under HOME" "[ '$S0' = '$S1' ]"
 ok "dry run leaves the workspace, scoring folders and backup folder untouched" "[ -d '$WORKSPACES/dev-91-dry' ] && [ -f '$WORKSPACES/dev-91-dry/dry.txt' ] && [ -d '$WORKSPACES/score-test-app-91-9191' ] && [ -d '$SF/tmp/score-91.DryDir' ] && [ -z \"\$(ls -A '$SF/backups' 2>/dev/null)\" ] && [ ! -s '$SF/logs/factory.jsonl' ]"
-DRY_DEC=$(printf '%s\n' "$DRY_OUT" | grep -E '^(removed|hold|failed) ')
+DRY_DEC=$(printf '%s\n' "$DRY_OUT" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
 run_cleanup
-NORM_DEC=$(printf '%s\n' "$out" | grep -E '^(removed|hold|failed) ')
+NORM_DEC=$(printf '%s\n' "$out" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
 ok "dry run prints the same decisions as a real run" "[ '$DRY_DEC' = '$NORM_DEC' ] && printf '%s\n' '$NORM_DEC' | grep -q '^removed dev-91-dry (merged-done)$'"
 
 echo "--- AC10: --pending is local only and exits 0, 1 or 2"
@@ -446,7 +474,7 @@ make_ws dev-134-merged DEV-134 1 || exit 2
 set_claim DEV-134 "done"
 set_pr_merged DEV-134 134
 run_cleanup
-ok "merged-done workspace with a commit at HEAD is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-134-merged: workspace HEAD has 1 unmerged commit' && [ -d '$WORKSPACES/dev-134-merged' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+ok "merged-done workspace with a commit at HEAD is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-134-merged: workspace HEAD has 1 commit(s) not in merged change request #134' && [ -d '$WORKSPACES/dev-134-merged' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
 reset_fixtures
 make_ws dev-135-locked DEV-135 || exit 2
 set_claim DEV-135 "done"
@@ -580,8 +608,155 @@ old_path "$SF/tmp/score-222.OldNoOwner"
 run_cleanup_project "Test App"
 ok "multi-project sweep holds an evidence folder with no ownership marker" "printf '%s\n' '$out' | grep -q '^hold score-222.OldNoOwner: cannot determine evidence owner$' && [ -d '$SF/tmp/score-222.OldNoOwner' ]"
 
+echo "--- AC17: squash-merged workspaces are recognised"
+reset_fixtures
+make_ws dev-171-equal DEV-171 2 || exit 2
+set_claim DEV-171 "done"
+HEAD_171=$(git -C "$WORKSPACES/dev-171-equal" rev-parse HEAD)
+set_pr_merged DEV-171 171 "$HEAD_171"
+printf 'uncommitted note\n' > "$WORKSPACES/dev-171-equal/notes.txt"
+run_cleanup
+BK=$(ls -d "$SF"/backups/workspace-* 2>/dev/null | head -1)
+ok "squash-merged workspace whose HEAD equals the pull request head is removed" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-171-equal (merged-done)$' && [ ! -e '$WORKSPACES/dev-171-equal' ]"
+ok "squash-merged removal backs up the uncommitted file" "[ -n '$BK' ] && [ -f '$BK/notes.txt' ] && grep -qx 'uncommitted note' '$BK/notes.txt'"
+ok "branch factory/DEV-171 is deleted after the squash-merged removal" "! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-171"
+
+reset_fixtures
+make_ws dev-172-ancestor DEV-172 2 || exit 2
+set_claim DEV-172 "done"
+HEAD_172=$(git -C "$WORKSPACES/dev-172-ancestor" rev-parse HEAD)
+TREE_172=$(git -C "$WORKSPACES/dev-172-ancestor" rev-parse 'HEAD^{tree}')
+NEXT_172=$(printf 'extra\n' | git -C "$CO" commit-tree "$TREE_172" -p "$HEAD_172")
+set_pr_merged DEV-172 172 "$NEXT_172"
+run_cleanup
+ok "workspace HEAD that is an ancestor of the merged pull request head is removed" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-172-ancestor (merged-done)$' && [ ! -e '$WORKSPACES/dev-172-ancestor' ] && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-172"
+
+reset_fixtures
+make_ws dev-173-extra DEV-173 1 || exit 2
+set_claim DEV-173 "done"
+PREV_173=$(git -C "$WORKSPACES/dev-173-extra" rev-parse HEAD~1)
+set_pr_merged DEV-173 173 "$PREV_173"
+run_cleanup
+ok "workspace with one commit not in the merged pull request head is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-173-extra: workspace HEAD has 1 commit(s) not in merged change request #173$' && [ -d '$WORKSPACES/dev-173-extra' ] && ! printf '%s\n' '$out' | grep -q '^removed ' && [ -z \"\$(ls -A '$SF/backups' 2>/dev/null)\" ]"
+
+reset_fixtures
+make_ws dev-174-nohead DEV-174 1 || exit 2
+set_claim DEV-174 "done"
+set_pr_list DEV-174 '[{"number":174,"state":"merged"}]'
+set_pr_view 174 merged
+run_cleanup
+ok "workspace whose pull request head is unreadable is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-174-nohead: failed to read change request #174 head' && [ -d '$WORKSPACES/dev-174-nohead' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+reset_fixtures
+make_ws dev-175-canceled DEV-175 || exit 2
+set_claim DEV-175 released
+set_pr_list DEV-175 '[]'
+set_ticket DEV-175 Canceled
+run_cleanup
+ok "canceled-clean removal leaves no branch factory/DEV-175" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-175-canceled (canceled-clean)$' && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-175"
+
+reset_fixtures
+make_ws dev-176-keepbr DEV-176 || exit 2
+git -C "$WORKSPACES/dev-176-keepbr" checkout -q --detach origin/main || exit 2
+HEAD_176=$(git -C "$CO" rev-parse origin/main)
+TREE_176=$(git -C "$CO" rev-parse 'origin/main^{tree}')
+EXTRA_176=$(printf 'branch extra\n' | git -C "$CO" commit-tree "$TREE_176" -p "$HEAD_176")
+git -C "$CO" update-ref refs/heads/factory/DEV-176 "$EXTRA_176"
+set_claim DEV-176 "done"
+set_pr_merged DEV-176 176 "$HEAD_176"
+run_cleanup
+ok "branch with an extra commit is kept after removal and reported" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-176-keepbr (merged-done)$' && printf '%s\n' '$out' | grep -q '^kept branch factory/DEV-176' && printf '%s\n' '$out' | grep -q '^cleanup: removed 1 workspace(s), 0 scoring folder(s), held 0, failed 0$' && git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-176 && [ ! -e '$WORKSPACES/dev-176-keepbr' ]"
+
+reset_fixtures
+make_ws dev-177-dry DEV-177 2 || exit 2
+set_claim DEV-177 "done"
+HEAD_177=$(git -C "$WORKSPACES/dev-177-dry" rev-parse HEAD)
+set_pr_merged DEV-177 177 "$HEAD_177"
+printf 'dry uncommitted\n' > "$WORKSPACES/dev-177-dry/dry.txt"
+S0=$(snap)
+run_cleanup --dry
+S1=$(snap)
+DRY_OUT=$out; DRY_RC=$rc
+ok "dry run on a squash-merged workspace reports removal and changes nothing under HOME" "[ $DRY_RC = 0 ] && printf '%s\n' '$DRY_OUT' | grep -q '^removed dev-177-dry (merged-done)$' && [ '$S0' = '$S1' ]"
+run_cleanup --pending
+PENDING_OUT=$out; PENDING_RC=$rc
+S2=$(snap)
+ok "pending exits 0 with no output for a squash-merged workspace" "[ $PENDING_RC = 0 ] && [ -z '$PENDING_OUT' ] && [ '$S0' = '$S2' ]"
+DRY_DEC=$(printf '%s\n' "$DRY_OUT" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
+run_cleanup
+NORM_DEC=$(printf '%s\n' "$out" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
+ok "squash-merged dry decisions equal a real run and the branch is deleted" "[ $rc = 0 ] && [ '$DRY_DEC' = '$NORM_DEC' ] && printf '%s\n' '$NORM_DEC' | grep -q '^removed dev-177-dry (merged-done)$' && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-177"
+
+reset_fixtures
+make_ws dev-178-extra DEV-178 2 || exit 2
+set_claim DEV-178 "done"
+PREV_178=$(git -C "$WORKSPACES/dev-178-extra" rev-parse HEAD~1)
+set_pr_merged DEV-178 178 "$PREV_178"
+run_cleanup --pending
+ok "pending exits 1 for a squash-merged workspace with an extra local commit" "[ $rc = 1 ] && [ -z '$out' ] && [ -d '$WORKSPACES/dev-178-extra' ]"
+
+reset_fixtures
+make_ws dev-179-remote DEV-179 2 || exit 2
+set_claim DEV-179 "done"
+REMOTE_179=$(make_remote_head factory/DEV-179 refs/heads/remote-pr-179) || exit 2
+set_pr_merged DEV-179 179 "$REMOTE_179"
+if git -C "$CO" cat-file -e "$REMOTE_179^{commit}" 2>/dev/null; then
+  echo "test setup failed: remote-only PR head exists in the local checkout" >&2
+  exit 2
+fi
+rm -f "$CO/.git/FETCH_HEAD"
+S0=$(snap)
+G0=$(snap_git "$CO")
+run_cleanup --dry
+DRY_179_OUT=$out; DRY_179_RC=$rc
+S1=$(snap); G1=$(snap_git "$CO")
+ok "dry run with an ancestor workspace HEAD and a remote-only PR head reports removal" "[ $DRY_179_RC = 0 ] && printf '%s\n' '$DRY_179_OUT' | grep -q '^removed dev-179-remote (merged-done)$' && [ -d '$WORKSPACES/dev-179-remote' ]"
+ok "dry run with a remote-only PR head changes nothing under HOME, in the checkout objects or fetch metadata" "[ '$S0' = '$S1' ] && [ '$G0' = '$G1' ] && [ ! -e '$CO/.git/FETCH_HEAD' ]"
+run_cleanup --pending
+PENDING_179_OUT=$out; PENDING_179_RC=$rc
+S2=$(snap); G2=$(snap_git "$CO")
+ok "pending with a remote-only PR head exits 0 and changes nothing under HOME, in the checkout objects or fetch metadata" "[ $PENDING_179_RC = 0 ] && [ -z '$PENDING_179_OUT' ] && [ '$S0' = '$S2' ] && [ '$G0' = '$G2' ] && [ ! -e '$CO/.git/FETCH_HEAD' ]"
+DRY_179_DEC=$(printf '%s\n' "$DRY_179_OUT" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
+run_cleanup
+NORM_179_DEC=$(printf '%s\n' "$out" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
+ok "remote-only head dry decisions equal a real run and the real run still fetches the missing head" "[ $rc = 0 ] && [ '$DRY_179_DEC' = '$NORM_179_DEC' ] && printf '%s\n' '$NORM_179_DEC' | grep -q '^removed dev-179-remote (merged-done)$' && [ ! -e '$WORKSPACES/dev-179-remote' ] && git -C '$CO' cat-file -e '$REMOTE_179^{commit}' 2>/dev/null && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-179"
+
+reset_fixtures
+make_ws dev-180-ssh DEV-180 2 || exit 2
+set_claim DEV-180 "done"
+REMOTE_180=$(make_remote_head factory/DEV-180 refs/heads/remote-pr-180) || exit 2
+set_pr_merged DEV-180 180 "$REMOTE_180"
+cat > "$T/fake-ssh" <<'EOS'
+#!/bin/bash
+for last; do :; done
+exec bash -c "$last"
+EOS
+chmod +x "$T/fake-ssh"
+git -C "$CO" config core.sshCommand "$T/fake-ssh"
+git -C "$CO" remote set-url origin "ssh://factory-test$T/origin.git"
+if git -C "$CO" cat-file -e "$REMOTE_180^{commit}" 2>/dev/null; then
+  echo "test setup failed: remote-only PR head exists in the local checkout" >&2
+  exit 2
+fi
+rm -f "$CO/.git/FETCH_HEAD"
+S0=$(snap)
+G0=$(snap_git "$CO")
+run_cleanup --dry
+DRY_180_OUT=$out; DRY_180_RC=$rc
+S1=$(snap); G1=$(snap_git "$CO")
+ok "dry run keeps a checkout-local core.sshCommand for a remote-only PR head and reports removal" "[ $DRY_180_RC = 0 ] && printf '%s\n' '$DRY_180_OUT' | grep -q '^removed dev-180-ssh (merged-done)$' && [ -d '$WORKSPACES/dev-180-ssh' ]"
+ok "dry run with a checkout-local core.sshCommand changes nothing under HOME or in the checkout" "[ '$S0' = '$S1' ] && [ '$G0' = '$G1' ] && [ ! -e '$CO/.git/FETCH_HEAD' ]"
+run_cleanup --pending
+PENDING_180_OUT=$out; PENDING_180_RC=$rc
+S2=$(snap); G2=$(snap_git "$CO")
+ok "pending keeps a checkout-local core.sshCommand for a remote-only PR head and exits 0" "[ $PENDING_180_RC = 0 ] && [ -z '$PENDING_180_OUT' ] && [ '$S0' = '$S2' ] && [ '$G0' = '$G2' ] && [ ! -e '$CO/.git/FETCH_HEAD' ]"
+run_cleanup
+ok "a real run with a checkout-local core.sshCommand still removes the workspace" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-180-ssh (merged-done)$' && [ ! -e '$WORKSPACES/dev-180-ssh' ] && git -C '$CO' cat-file -e '$REMOTE_180^{commit}' 2>/dev/null && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-180"
+git -C "$CO" config --unset core.sshCommand
+git -C "$CO" remote set-url origin "$T/origin.git"
+
 echo "--- AC14: no em dash or en dash in added script, test or documentation text"
-DASH=$(LC_ALL=C grep -nE $'\xe2\x80\x94|\xe2\x80\x93' "$D/bin/cleanup.sh" "$D/tests/cleanup-suite.sh" "$D/docs/PLAYBOOK.md" "$D/docs/GUIDE.md" "$D/automations/health-sweep.txt" "$D/prechecks/precheck-health.sh" "$D/bin/lib.sh" 2>/dev/null || true)
+DASH=$(LC_ALL=C grep -nE $'\xe2\x80\x94|\xe2\x80\x93' "$D/bin/cleanup.sh" "$D/bin/finish.sh" "$D/tests/cleanup-suite.sh" "$D/docs/PLAYBOOK.md" "$D/docs/GUIDE.md" "$D/automations/health-sweep.txt" "$D/prechecks/precheck-health.sh" "$D/bin/lib.sh" 2>/dev/null || true)
 ok "no added script, test or documentation text contains an em dash or en dash" "[ -z '$DASH' ]"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
