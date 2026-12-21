@@ -7,9 +7,15 @@
 # park the PR as soon as the listed reviews settle, or on timeout with the missing reviews named. The deadline is already
 # pinned per head on the claim, so these rechecks cannot extend it. Never release such a claim as needs-human.
 # Progress means a stage change or a heartbeat (the merge queue heartbeats while it waits on CI).
+# Pending checks keep the claim alive only up to limits.ciWaitMaxMinutes (default 60) from the PR head push time
+# (or from a fallback timer scoped to the current head when the push time cannot be read). The CI deadline is
+# enforced independently of the stage heartbeat, a permanent CI failure still reaches stalled-claim handling, and
+# an active CI wait exemption is recorded on the claim so recover.sh preserves it through the following sweep.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
 LIMIT=$(policy '.limits.stageTimeoutMinutes // 45')
+# shellcheck disable=SC2034 # read by ci_wait_info in lib.sh
+CI_WAIT_MAX=$(policy '.limits.ciWaitMaxMinutes // 60')
 release_needs_human() { # KEY REASON
   local K=$1 REASON=$2 D
   D=$(jq -r '.dispatchId // empty' "$(claim_dir "$K")/state.json")
@@ -36,6 +42,8 @@ for K in $("$SF/bin/claimctl.sh" active all); do
   F="$(claim_dir "$K")/state.json"
   SINCE=$(progress_since "$F")
   AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
+  SINCE_NOHB=$(progress_since_no_heartbeat "$F"); SINCE_NOHB=${SINCE_NOHB:-$SINCE}
+  AGE_NOHB=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE_NOHB") ) / 60 ))
   STAGE=$(jq -r .stage "$F")
   if [ "$STAGE" = "awaiting-approval" ]; then echo "ok $K: awaiting owner merge approval (no timeout)"; unlock_claim; continue; fi
   if [ "$(jq -r '.onHold // false' "$F")" = "true" ]; then echo "ok $K: parked on owner decision (no timeout)"; unlock_claim; continue; fi
@@ -70,9 +78,54 @@ for K in $("$SF/bin/claimctl.sh" active all); do
     fi
     continue
   fi
-  if [ "$AGE" -gt "$LIMIT" ]; then
-    if [ $DRY = 1 ]; then echo "WOULD release $K: stage $STAGE idle ${AGE}m (limit ${LIMIT}m)"
-    else release_needs_human "$K" "stage $STAGE made no progress for ${AGE} minutes (limit ${LIMIT})"; echo "released $K: stage $STAGE idle ${AGE}m"; fi
+  if [ "$AGE_NOHB" -gt "$LIMIT" ]; then
+    PR=$(jq -r '.prNumber // empty | select(type=="number")' "$F" 2>/dev/null)
+    if ! [[ "$PR" =~ ^[0-9]+$ ]]; then
+      LIST_RC=0
+      PR_LIST=$(retry cr_list "$REPO_GH" number,state --head "factory/$K" --state open 2>/dev/null) || LIST_RC=$?
+      if [ "$LIST_RC" -ne 0 ] || { [ -n "$PR_LIST" ] && ! printf '%s' "$PR_LIST" | jq -e 'type=="array"' >/dev/null 2>&1; }; then
+        REASON="stage $STAGE idle ${AGE}m but open PR list for factory/$K could not be read, not released"
+        echo "skip $K: $REASON"
+        log "$K" watchdog "$REASON"
+        unlock_claim; continue
+      fi
+      PR=$(printf '%s' "$PR_LIST" | jq -r '.[0].number // empty' 2>/dev/null) || PR=""
+    fi
+    RELEASE=0; [ "$AGE" -gt "$LIMIT" ] && RELEASE=1
+    RELEASE_CI=0
+    if [[ "$PR" =~ ^[0-9]+$ ]]; then
+      ci_wait_info "$K" "$F" "$PR" "$DRY"; CI_RC=$?
+      if [ -n "$CI_PUSH_AGE" ] && [ "$CI_PUSH_AGE" -le "$LIMIT" ]; then
+        REASON="stage $STAGE, PR $PR pushed ${CI_PUSH_AGE}m ago, not released"
+        echo "ok $K: $REASON"
+        log "$K" watchdog "$REASON"
+        unlock_claim; continue
+      fi
+      case "$CI_RC" in
+        0)
+          REASON="stage $STAGE waiting on CI for PR $PR ($CI_RUNNING checks running), not released"
+          echo "ok $K: $REASON"
+          log "$K" watchdog "$REASON"
+          [ $DRY = 1 ] || "$SF/bin/claimctl.sh" heartbeat "$K"
+          unlock_claim; continue;;
+        10|11)
+          # CI wait limit exceeded or cr_checks permanent failure: stop heartbeating and fall through to release,
+          # even when a heartbeat kept the ordinary stage timeout fresh.
+          RELEASE=1; RELEASE_CI=1;;
+        12) ;; # no pending checks: release only when the ordinary stage timeout is exceeded
+        13)
+          REASON="stage $STAGE idle ${AGE}m but PR $PR checks could not be read, not released"
+          echo "skip $K: $REASON"
+          log "$K" watchdog "$REASON"
+          unlock_claim; continue;;
+      esac
+    fi
+    if [ "$RELEASE" = 1 ]; then
+      IDLE_AGE=$AGE
+      if [ "$RELEASE_CI" = 1 ] && [ "$AGE_NOHB" -gt "$AGE" ]; then IDLE_AGE=$AGE_NOHB; fi
+      if [ $DRY = 1 ]; then echo "WOULD release $K: stage $STAGE idle ${IDLE_AGE}m (limit ${LIMIT}m)"
+      else release_needs_human "$K" "stage $STAGE made no progress for ${IDLE_AGE} minutes (limit ${LIMIT})"; echo "released $K: stage $STAGE idle ${IDLE_AGE}m"; fi
+    else echo "ok $K: stage $STAGE, ${AGE}m of ${LIMIT}m"; fi
   else echo "ok $K: stage $STAGE, ${AGE}m of ${LIMIT}m"; fi
   unlock_claim
 done

@@ -27,6 +27,8 @@ iso_to_epoch() { date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$1" +%s 2>/dev/null; }
 # by itself, and merge.sh writes heartbeatAt while it waits on CI, so count from whichever
 # is newer. ISO-8601 UTC timestamps sort chronologically as strings.
 progress_since() { jq -r '[.heartbeatAt, .stageStartedAt, .updatedAt, .startedAt] | map(select(. != null)) | sort | last // empty' "$1"; }
+# Newest of stageStartedAt, updatedAt, startedAt: progress that is not a heartbeat.
+progress_since_no_heartbeat() { jq -r '[.stageStartedAt, .updatedAt, .startedAt] | map(select(. != null)) | sort | last // empty' "$1"; }
 policy() { jq -r "$1" "$POL"; }
 lock_dir() {
   if [[ "$1" =~ ^pr-[0-9]+$ ]]; then
@@ -270,6 +272,73 @@ resolve_skip_list() {
 skip_list() {
   resolve_skip_list
   printf '%s' "$SF_SKIP_LIST"
+}
+# ci_wait_info KEY FILE PR DRY: read the PR head push time and checks, and manage the claim's CI wait timer.
+# Sets CI_PUSH_AGE (empty when the push time cannot be read), CI_RUNNING and CI_AGE. Returns:
+#   0  checks are pending and within limits.ciWaitMaxMinutes
+#   10 checks are pending but the CI wait is past limits.ciWaitMaxMinutes
+#   11 cr_checks returned its permanent exit code 3 (no check can make progress)
+#   12 no check is pending
+#   13 the check list could not be read (transient failure)
+# ciWaitStartedAt is the fallback timer when the push time cannot be read; ciWaitHead ties that timer to the PR head,
+# so a different head starts a fresh CI wait cycle. Terminal or permanent results clear both fields.
+ci_wait_info() {
+  local K=$1 F=$2 PR=$3 DRY=$4 PUSHED PUSHED_EPOCH CHECKS CHECKS_RC RUNNING NOW HEADJSON HEAD PSTART PHEAD
+  local NEW_CYCLE WAIT_EPOCH ORIG_START PUSH_AGE
+  CI_RUNNING=0; CI_AGE=""; CI_PUSH_AGE=""; CI_PUSHED_EPOCH=""
+  PUSHED=$(retry cr_head_pushed "$REPO_GH" "$PR" 2>/dev/null) || PUSHED=""
+  if [ -n "$PUSHED" ]; then
+    PUSHED_EPOCH=$(iso_to_epoch "$(printf '%s\n' "$PUSHED" | head -n1 | tr -d '\r')")
+    if [ -n "$PUSHED_EPOCH" ]; then
+      CI_PUSHED_EPOCH=$PUSHED_EPOCH
+      PUSH_AGE=$(( ( $(now_epoch) - PUSHED_EPOCH ) / 60 ))
+      CI_PUSH_AGE=$PUSH_AGE
+    fi
+  fi
+  CHECKS_RC=0
+  CHECKS=$(retry cr_checks "$REPO_GH" "$PR" 2>/dev/null) || CHECKS_RC=$?
+  if [ "$CHECKS_RC" -eq 3 ]; then
+    [ "$DRY" = 1 ] || "$SF/bin/claimctl.sh" set-field "$K" ciWaitStartedAt null
+    [ "$DRY" = 1 ] || "$SF/bin/claimctl.sh" set-field "$K" ciWaitHead null
+    return 11
+  fi
+  if [ "$CHECKS_RC" -ne 0 ] || ! printf '%s' "$CHECKS" | jq -e 'type=="array"' >/dev/null 2>&1; then
+    return 13
+  fi
+  RUNNING=$(printf '%s' "$CHECKS" | jq '[.[] | select(.state=="pending")] | length' 2>/dev/null)
+  [[ "$RUNNING" =~ ^[0-9]+$ ]] || return 13
+  if [ "$RUNNING" -eq 0 ]; then
+    [ "$DRY" = 1 ] || "$SF/bin/claimctl.sh" set-field "$K" ciWaitStartedAt null
+    [ "$DRY" = 1 ] || "$SF/bin/claimctl.sh" set-field "$K" ciWaitHead null
+    return 12
+  fi
+  CI_RUNNING=$RUNNING
+  NOW=$(now_epoch)
+  HEADJSON=$(retry cr_view "$REPO_GH" "$PR" headSha 2>/dev/null) || HEADJSON=""
+  HEAD=$(printf '%s' "$HEADJSON" | jq -r '.headSha // empty' 2>/dev/null)
+  PSTART=$(jq -r '.ciWaitStartedAt // empty' "$F" 2>/dev/null)
+  PHEAD=$(jq -r '.ciWaitHead // empty' "$F" 2>/dev/null)
+  ORIG_START=$PSTART
+  NEW_CYCLE=0
+  if [ -n "$HEAD" ] && [ -n "$PHEAD" ] && [ "$HEAD" != "$PHEAD" ]; then NEW_CYCLE=1; fi
+  if [ "$NEW_CYCLE" = 1 ] || [ -z "$PSTART" ]; then
+    PSTART=$(date -u +%FT%TZ)
+    [ "$DRY" = 1 ] || "$SF/bin/claimctl.sh" set-field "$K" ciWaitStartedAt "$PSTART"
+  fi
+  if [ -n "$HEAD" ] && [ "$HEAD" != "$PHEAD" ]; then
+    [ "$DRY" = 1 ] || "$SF/bin/claimctl.sh" set-field "$K" ciWaitHead "$HEAD"
+  fi
+  if [ -n "$CI_PUSHED_EPOCH" ]; then
+    WAIT_EPOCH=$CI_PUSHED_EPOCH
+  elif [ "$NEW_CYCLE" = 1 ] || [ -z "$ORIG_START" ]; then
+    WAIT_EPOCH=$NOW
+  else
+    WAIT_EPOCH=$(iso_to_epoch "$ORIG_START")
+    [ -n "$WAIT_EPOCH" ] || WAIT_EPOCH=$NOW
+  fi
+  CI_AGE=$(( ( NOW - WAIT_EPOCH ) / 60 ))
+  if [ "$CI_AGE" -le "$CI_WAIT_MAX" ]; then return 0; fi
+  return 10
 }
 # The first STAGES entry that is not skipped.
 first_stage() {
