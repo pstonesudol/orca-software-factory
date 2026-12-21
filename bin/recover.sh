@@ -69,7 +69,12 @@ for K in $("$SF/bin/claimctl.sh" active); do
   SINCE_NOHB=$(progress_since_no_heartbeat "$F"); SINCE_NOHB=${SINCE_NOHB:-$SINCE}
   AGE_NOHB=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE_NOHB") ) / 60 ))
   if [ "$STAGE" = "awaiting-approval" ]; then echo "skip $K: awaiting owner merge approval (bin/approvals.sh handles it)"; unlock_claim; continue; fi
-  if [ "$(jq -r '.onHold // false' "$F")" = "true" ]; then echo "skip $K: parked on owner decision (no recovery)"; unlock_claim; continue; fi
+  HK=$(hold_kind "$F")
+  if [ "$HK" != "none" ]; then
+    if [ "$HK" = "owner" ]; then echo "skip $K: parked on owner decision (no recovery)"
+    else echo "skip $K: waiting for $(hold_label "$F") (bin/release-holds.sh handles it)"; fi
+    unlock_claim; continue
+  fi
   # A claim waiting for automated reviews is owned by watchdog.sh (it reruns merge.sh on each sweep to recheck whether
   # the reviews settled, or to park on timeout, with the deadline pinned per head); recover must not rerun merge.sh,
   # burn an attempt or release it as needs-human.

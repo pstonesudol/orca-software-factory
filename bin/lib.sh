@@ -29,6 +29,26 @@ iso_to_epoch() { date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$1" +%s 2>/dev/null; }
 progress_since() { jq -r '[.heartbeatAt, .stageStartedAt, .updatedAt, .startedAt] | map(select(. != null)) | sort | last // empty' "$1"; }
 # Newest of stageStartedAt, updatedAt, startedAt: progress that is not a heartbeat.
 progress_since_no_heartbeat() { jq -r '[.stageStartedAt, .updatedAt, .startedAt] | map(select(. != null)) | sort | last // empty' "$1"; }
+# Kind of hold on a claim: none, overlap-pr, overlap-issue, blocker, or owner.
+hold_kind() {
+  local k
+  k=$(jq -r 'if .onHold != true then "none"
+    elif (.overlapPr // null) != null then "overlap-pr"
+    elif (.overlapIssue // null) != null then "overlap-issue"
+    elif (.blockerIssue // null) != null then "blocker"
+    else "owner" end' "$1" 2>/dev/null) || k=""
+  case "$k" in
+    none|overlap-pr|overlap-issue|blocker|owner) printf '%s\n' "$k";;
+    *) printf 'none\n';;
+  esac
+}
+# Human label for a hold in sweep summaries: PR <n>, <KEY>, or an owner decision.
+hold_label() {
+  jq -r 'if (.overlapPr // null) != null then "PR \(.overlapPr)"
+    elif (.overlapIssue // null) != null then (.overlapIssue|tostring)
+    elif (.blockerIssue // null) != null then (.blockerIssue|tostring)
+    else "an owner decision" end' "$1" 2>/dev/null
+}
 policy() { jq -r "$1" "$POL"; }
 lock_dir() {
   if [[ "$1" =~ ^pr-[0-9]+$ ]]; then
@@ -66,7 +86,7 @@ claim_summary_sweep() {
 }
 case "${0##*/}" in
   lock.sh) [[ "${2:-}" =~ ^pr-[0-9]+$ ]] || return 0;; # Global locks need no project.
-  approvals.sh|recover.sh|watchdog.sh|idea-list.sh) sweep_projects "$@";;
+  approvals.sh|release-holds.sh|recover.sh|watchdog.sh|idea-list.sh) sweep_projects "$@";;
   cleanup.sh)
     for _sf_arg in "$@"; do
       if [ "$_sf_arg" = "--pending" ]; then FACTORY_DEFER_PROJECT=1; break; fi
