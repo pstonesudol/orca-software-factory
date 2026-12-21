@@ -85,6 +85,8 @@ else wrn "setup/validate-policy.sh not found next to doctor.sh; skipping the pol
 if jq -e . "$P" >/dev/null 2>&1; then
   ENABLED=$(jq -r .enabled "$P"); [ "$ENABLED" = "true" ] && wrn "the factory is ENABLED (master switch on)" || ok "the master switch is off (enabled false)"
   [ "$(jq -r .merge.allowBotMerge "$P")" = "false" ] && ok "bots cannot merge (allowBotMerge false)" || wrn "bots MAY merge (allowBotMerge true); make sure that is intended"
+  OI=$(jq -r 'if (.overlap | type) == "object" then ([.overlap.ignore[]? | select(type == "string" and length > 0)] | join(", ")) else "" end' "$P" 2>/dev/null)
+  echo "      overlap.ignore: ${OI:-none}"
   if [ -x "$SF/bin/claimctl.sh" ]; then
     MAXIMPL=$(jq -r '.limits.maxConcurrentImplementations // 5' "$P")
     MAXHELD=$(jq -r '.limits.maxHeldClaims // 10' "$P")
@@ -138,6 +140,28 @@ while IFS= read -r PROJ; do
     else "off (invalid value)" end
   ' "$P" 2>/dev/null)
   echo "      allowBotMerge: $AM"
+  OV=$(jq -r --arg p "$PROJ" '
+    . as $policy
+    | ($policy.repositories[$p] // {}) as $repo
+    | ($repo.overlap // null) as $ro
+    | ($policy.overlap // null) as $go
+    | (if ($ro | type) == "object" then $ro else {} end) as $roo
+    | (if ($go | type) == "object" then $go else {} end) as $goo
+    | ([
+        (($ro != null) and (($ro | type) != "object")),
+        (($roo | has("enabled")) and (($roo.enabled | type) != "boolean")),
+        (($go != null) and (($go | type) != "object")),
+        (($goo | has("enabled")) and (($goo.enabled | type) != "boolean"))
+      ] | any) as $invalid
+    | if (($roo | has("enabled")) and (($roo.enabled | type) == "boolean")) then
+        (if $roo.enabled then "on" else "off (repository)" end)
+      elif (($goo | has("enabled")) and (($goo.enabled | type) == "boolean")) then
+        (if $goo.enabled then (if $invalid then "on (invalid value)" else "on" end) else "off (global)" end)
+      else
+        (if $invalid then "on (invalid value)" else "on" end)
+      end
+  ' "$P" 2>/dev/null)
+  echo "      overlap: $OV"
   field() { jq -r --arg p "$PROJ" ". as \$policy | .repositories[\$p] | $1" "$P"; }
   TEAM=$(field '.team // $policy.linear.teams[0]')
   CO=$(field '.path // empty'); BASE=$(field '.baseBranch // empty')
