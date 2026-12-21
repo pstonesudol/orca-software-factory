@@ -62,19 +62,8 @@ finish_fail() { # REASON
     log "$K" finish "WARNING: could not add needs-human comment for $K"
   fi
 }
-# Never force-remove the worktree or delete the branches while the branch tip has commits
-# that are not in the merged PR. Only the PR's recorded head (or the claim's last recorded
-# head) proves those commits were merged. A missing/unreadable head fails safe by keeping it.
+# The shared branch_is_merged helper in lib.sh proves a branch tip is contained in the merged PR head.
 PR_HEAD=""
-branch_is_merged() { # TIP
-  local tip=$1
-  [ -n "$PR_HEAD" ] || return 1
-  [ "$tip" = "$PR_HEAD" ] && return 0
-  if ! git -C "$CHECKOUT" cat-file -e "$PR_HEAD^{commit}" 2>/dev/null; then
-    git -C "$CHECKOUT" fetch -q origin "$PR_HEAD" >/dev/null 2>&1 || true
-  fi
-  git -C "$CHECKOUT" merge-base --is-ancestor "$tip" "$PR_HEAD" >/dev/null 2>&1
-}
 BRANCH_UNSAFE=0
 BRANCH_EXISTS=0
 if git -C "$CHECKOUT" show-ref --verify --quiet "refs/heads/factory/$K"; then
@@ -109,7 +98,7 @@ if [ "$BRANCH_EXISTS" = 1 ] || [ "${#BRANCH_TIPS[@]}" -gt 0 ] || [ "$REMOTE_CHEC
     UNSAFE_TIP="remote branch factory/$K tip could not be read"
   else
     for tip in "${BRANCH_TIPS[@]}"; do
-      if ! branch_is_merged "$tip"; then UNSAFE_TIP="$tip"; break; fi
+      if ! branch_is_merged "$tip" "$PR_HEAD"; then UNSAFE_TIP="$tip"; break; fi
     done
   fi
   if [ -n "$UNSAFE_TIP" ]; then
