@@ -107,7 +107,7 @@ Review `~/.orca/software-factory/prompts/create-automations.sh`, then run its co
 
 ## 7. Dry runs, then one ticket
 
-1. From `~/.orca/software-factory/`: `bin/watchdog.sh --dry`, `bin/recover.sh --dry`, `bin/approvals.sh --dry`.
+1. From `~/.orca/software-factory/`: `bin/watchdog.sh --dry`, `bin/recover.sh --dry`, `bin/approvals.sh --dry`, `bin/release-holds.sh --dry`.
 2. Run each `precheck-*.sh` and read its exit code (0 work exists, 1 nothing to do, 2 broken). Test with a minimal PATH: `env -i HOME=$HOME PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin ./precheck-intake.sh`.
 3. Make a throwaway ticket whose title starts with `[FACTORY E2E TEST]` and list that prefix in `linear.excludedTitlePrefixes`.
 4. Pick one small, self-contained ticket, set `linear.onlyIssues` to it, set `enabled` to true, and watch it through. The PR will wait for you: add the PR label `merge-approved` or comment exactly `/merge` to let it merge.

@@ -180,6 +180,20 @@ ok "blockerIssue still In Progress leaves the hold and starts nothing" "[ \$rc =
 ok "blockerIssue In Progress logs nothing" "[ \$(release_log_count) = 0 ] && grep -q '^orca linear issue DEV-271 --json' '$STUB_LOG'"
 
 defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
+set_field onHold true; set_field blockerIssue DEV-271
+cp "$(state_file)" "$T/before.json"
+run_release STUB_LINEAR_STATE='In Progress'
+ok "blockerIssue In Progress with no active claim changes nothing and starts no worker" "[ \$rc = 0 ] && cmp -s '$(state_file)' '$T/before.json' && [ \$(worker_count) = 0 ] && grep -q 'waiting for DEV-271' '$T/out'"
+ok "blockerIssue In Progress with no active claim reads Linear and logs nothing" "[ \$(release_log_count) = 0 ] && grep -q '^orca linear issue DEV-271 --json' '$STUB_LOG'"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
+set_field onHold true; set_field blockerIssue DEV-271
+cp "$(state_file)" "$T/before.json"
+run_release STUB_LINEAR_STATE='Todo'
+ok "blockerIssue Todo with no active claim changes nothing and starts no worker" "[ \$rc = 0 ] && cmp -s '$(state_file)' '$T/before.json' && [ \$(worker_count) = 0 ] && grep -q 'waiting for DEV-271' '$T/out'"
+ok "blockerIssue Todo with no active claim reads Linear and logs nothing" "[ \$(release_log_count) = 0 ] && grep -q '^orca linear issue DEV-271 --json' '$STUB_LOG'"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
 set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.sh
 cp "$(state_file)" "$T/before.json"
 run_release STUB_STATE_FAIL=1
@@ -208,6 +222,15 @@ cp "$(state_file)" "$T/before.json"
 env GH_TRY_FAST=1 STUB_PR_STATES='{"19":"merged"}' "$SF/bin/release-holds.sh" --dry > "$T/out" 2> "$T/err"; rc=$?
 ok "--dry on a releasable claim changes nothing and starts nothing" "[ $rc = 0 ] && cmp -s '$(state_file)' '$T/before.json' && [ \$(worker_count) = 0 ] && [ \$(release_log_count) = 0 ] && grep -q 'WOULD release DEV-254' '$T/out'"
 ok "--dry does not rerun the overlap gate" "! grep -q '^gh pr list ' '$STUB_LOG'"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
+"$SF/bin/claimctl.sh" set-stage DEV-254 qa
+set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.sh
+cp "$P" "$T/pol.bak"
+jq '.models["code-reviewer"]=["stub/reviewer-model","stub/b"]' "$P" > "$T/p" && mv "$T/p" "$P"
+run_release STUB_PR_STATES='{"19":"merged"}'
+ok "release starts the next stage with that stage's model" "[ \$rc = 0 ] && jq -e '.onHold==false and .stage==\"review\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 1 ] && grep -q '^orca orchestration worker-start .*--model stub/reviewer-model ' '$STUB_LOG'"
+mv "$T/pol.bak" "$P"
 
 summary_check() { # NAME EXPECT_WD EXPECT_RC [FIELD VALUE]...
   local name=$1 exp_w=$2 exp_r=$3; shift 3

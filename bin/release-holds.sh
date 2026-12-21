@@ -14,6 +14,18 @@ unlock_claim() { # release the per-ticket lock held for the current claim, once
   "$SF/bin/claimctl.sh" unlock "$K"
   LOCK_HELD=0
 }
+model_role_for_stage() { # stage -> policy model role
+  case "$1" in
+    claimed|triage) echo triage;;
+    architect) echo architect;;
+    spec) echo spec-validator;;
+    dev) echo developer;;
+    qa) echo qa-validator;;
+    review) echo code-reviewer;;
+    fix) echo pr-maintenance;;
+    *) echo developer;;
+  esac
+}
 ERRF=$(mktemp "${TMPDIR:-/tmp}/release-holds-err.XXXXXX" 2>/dev/null) || ERRF="$TMP/release-holds-err.$$"
 trap 'rm -f "$ERRF"' EXIT
 ACTIVE=$("$SF/bin/claimctl.sh" active)
@@ -59,8 +71,15 @@ for K in $ACTIVE; do
       esac
       ;;
     overlap-issue|blocker)
-      BKEY=$(jq -r 'if (.overlapIssue // null) != null then .overlapIssue else (.blockerIssue // empty) end' "$F")
-      if printf '%s\n' "$ACTIVE" | grep -qxF "$BKEY"; then
+      if [ "$KIND" = "blocker" ]; then
+        BKEY=$(jq -r '.blockerIssue // empty' "$F")
+        CHECK_LINEAR=1
+      else
+        BKEY=$(jq -r '.overlapIssue // empty' "$F")
+        CHECK_LINEAR=0
+        if printf '%s\n' "$ACTIVE" | grep -qxF "$BKEY"; then CHECK_LINEAR=1; fi
+      fi
+      if [ "$CHECK_LINEAR" = 1 ]; then
         : > "$ERRF"
         if OUT=$(retry orca linear issue "$BKEY" --json 2>"$ERRF"); then
           BSTATE=$(printf '%s\n' "$OUT" | jq -r '(.result.issue.state | if type=="object" then .name else . end) // empty' 2>/dev/null)
@@ -117,11 +136,13 @@ for K in $ACTIVE; do
       resolve_skip_list
       NEXT=$(next_stage "$STAGE")
       if [ "$STAGE" = "dev" ] || [ -z "$NEXT" ]; then NEXT=dev; fi
+      ROLE=$(model_role_for_stage "$NEXT")
+      MODEL=$(jq -r --arg r "$ROLE" '.models[$r][0] // .models.developer[0] // empty' "$POL")
       "$SF/bin/claimctl.sh" set-stage "$K" "$NEXT"
       log "$K" release-holds "released: $LABEL settled, next stage $NEXT"
       echo "released $K: $LABEL settled, starting $NEXT"
       unlock_claim
-      "$SF/bin/run.sh" "$K" "$NEXT" "$(policy '.models.developer[0]')"; RRC=$?
+      "$SF/bin/run.sh" "$K" "$NEXT" "$MODEL"; RRC=$?
       [ "$RRC" = 5 ] && echo "skip $K: stage $NEXT busy (per-ticket claim lock held); retry next sweep"
       ;;
     1)
