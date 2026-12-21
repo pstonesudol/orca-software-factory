@@ -30,6 +30,8 @@ case "$*" in
   "linear issue "*"--relations --json")
     if [ -n "${STUB_RELATIONS:-}" ] && [ -f "$STUB_RELATIONS" ]; then cat "$STUB_RELATIONS"
     else echo '{"result":{"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}'; fi;;
+  "linear issue "*"--json")
+    if [ -n "${STUB_ISSUE:-}" ] && [ -f "$STUB_ISSUE" ]; then cat "$STUB_ISSUE"; fi;;
   "linear list-issues "*)
     if [ -n "${STUB_ISSUES:-}" ] && [ -f "$STUB_ISSUES" ]; then cat "$STUB_ISSUES"
     else echo '{"result":{"issues":[]}}'; fi;;
@@ -115,6 +117,104 @@ update "$P" '.stages.skip=["review"]'
 "$B/skip.sh" ENG-1 >/dev/null
 ok "skip.sh KEY logs an ignored protected name once" "[ \$(grep -c 'ignored skip name: review' '$SFT/logs/factory.jsonl') = 1 ]"
 
+# Docs-only skip rule: a ticket with the docs-only label skips triage and spec as a union with the policy list.
+cat > "$T/issue-docs" <<'EOF'
+{"result":{"issue":{"identifier":"ENG-30","labels":[{"name":"docs-only"}]}}}
+EOF
+cat > "$T/issue-docs-nodes" <<'EOF'
+{"result":{"issue":{"identifier":"ENG-31","labels":{"nodes":[{"name":"docs-only"}]}}}}
+EOF
+cat > "$T/issue-code" <<'EOF'
+{"result":{"issue":{"identifier":"ENG-32","labels":[{"name":"bug"}]}}}
+EOF
+: > "$T/issue-empty"
+cat > "$T/issue-bad" <<'EOF'
+{not json
+EOF
+cat > "$T/issue-custom" <<'EOF'
+{"result":{"issue":{"identifier":"ENG-35","labels":[{"name":"documentation"}]}}}
+EOF
+
+echo "--- docs-only label"
+update "$P" '.stages.skip=[] | .stages.docsOnlyLabel="docs-only"'
+export STUB_ISSUE="$T/issue-docs"
+"$B/claimctl.sh" claim ENG-30 >/dev/null 2>&1
+: > "$SFT/logs/factory.jsonl"
+"$B/claimctl.sh" skip ENG-30
+ok "docs-only ticket records triage and spec" "jq -e '.skipped==[\"triage\",\"spec\"]' '$SFT/state/claims/test-app/ENG-30/state.json' >/dev/null"
+ok "docs-only ticket records docs-only reasons for both stages" "jq -e '.skipReasons=={\"triage\":\"docs-only\",\"spec\":\"docs-only\"}' '$SFT/state/claims/test-app/ENG-30/state.json' >/dev/null"
+ok "docs-only skip logs docs-only label twice and no policy line" "[ \$(grep -c 'skipped: docs-only label' '$SFT/logs/factory.jsonl') = 2 ] && ! grep -q 'policy asked for it' '$SFT/logs/factory.jsonl'"
+ok "skip_list KEY returns triage then spec for a docs-only ticket" "[ \"\$(run skip_list ENG-30)\" = \$'triage\\nspec' ]"
+ok "first_stage is architect for a docs-only ticket" "[ \"\$(run first_stage ENG-30)\" = architect ]"
+ok "next_stage architect is dev for a docs-only ticket" "[ \"\$(run next_stage architect ENG-30)\" = dev ]"
+
+echo "--- docs-only union with policy list"
+update "$P" '.stages.skip=["spec"] | .stages.docsOnlyLabel="docs-only"'
+export STUB_ISSUE="$T/issue-docs-nodes"
+"$B/claimctl.sh" claim ENG-31 >/dev/null 2>&1
+: > "$SFT/logs/factory.jsonl"
+"$B/claimctl.sh" skip ENG-31
+ok "docs-only union with policy keeps stage order" "jq -e '.skipped==[\"triage\",\"spec\"]' '$SFT/state/claims/test-app/ENG-31/state.json' >/dev/null"
+ok "policy stage keeps policy reason and added stage is docs-only" "jq -e '.skipReasons=={\"triage\":\"docs-only\",\"spec\":\"policy\"}' '$SFT/state/claims/test-app/ENG-31/state.json' >/dev/null"
+ok "union logs one docs-only line and one policy line" "[ \$(grep -c 'skipped: docs-only label' '$SFT/logs/factory.jsonl') = 1 ] && [ \$(grep -c 'skipped: policy asked for it' '$SFT/logs/factory.jsonl') = 1 ]"
+ok "labels.nodes shape is honoured" "[ \"\$(run skip_list ENG-31)\" = \$'triage\\nspec' ]"
+
+echo "--- code ticket still runs every stage"
+update "$P" '.stages.skip=[] | .stages.docsOnlyLabel="docs-only"'
+export STUB_ISSUE="$T/issue-code"
+"$B/claimctl.sh" claim ENG-32 >/dev/null 2>&1
+: > "$SFT/logs/factory.jsonl"
+"$B/claimctl.sh" skip ENG-32
+ok "code ticket records an empty skip list" "jq -e '.skipped==[]' '$SFT/state/claims/test-app/ENG-32/state.json' >/dev/null"
+ok "code ticket logs no skipped stage" "! grep -q 'skipped:' '$SFT/logs/factory.jsonl'"
+ok "code ticket first_stage is triage" "[ \"\$(run first_stage ENG-32)\" = triage ]"
+ok "code ticket next_stage triage is architect" "[ \"\$(run next_stage triage ENG-32)\" = architect ]"
+ok "code ticket skip_list is empty" "[ -z \"\$(run skip_list ENG-32)\" ]"
+
+echo "--- docs-only fail safe and off switch"
+update "$P" '.stages.skip=[] | .stages.docsOnlyLabel="docs-only"'
+export STUB_ISSUE="$T/issue-empty"
+"$B/claimctl.sh" claim ENG-33 >/dev/null 2>&1
+: > "$SFT/logs/factory.jsonl"
+"$B/claimctl.sh" skip ENG-33
+ok "empty issue response adds no docs-only skip" "jq -e '.skipped==[]' '$SFT/state/claims/test-app/ENG-33/state.json' >/dev/null && [ -z \"\$(run skip_list ENG-33)\" ]"
+ok "empty issue response adds no skipped log line" "! grep -q 'skipped:' '$SFT/logs/factory.jsonl'"
+export STUB_ISSUE="$T/issue-bad"
+ok "unreadable issue response adds no docs-only skip" "[ -z \"\$(run skip_list ENG-30)\" ]"
+export STUB_ISSUE="$T/issue-docs"
+update "$P" '.stages.skip=[] | .stages.docsOnlyLabel=""'
+ok "an empty docsOnlyLabel turns the docs-only rule off" "[ -z \"\$(run skip_list ENG-30)\" ]"
+update "$P" '.stages.skip=[] | .stages.docsOnlyLabel="documentation"'
+export STUB_ISSUE="$T/issue-custom"
+ok "a custom docsOnlyLabel is honoured" "[ \"\$(run skip_list ENG-35)\" = \$'triage\\nspec' ]"
+update "$P" '.stages.skip=[] | .stages.docsOnlyLabel="docs-only"'
+export STUB_ISSUE="$T/issue-docs"
+ok "a ticket with another label is not docs-only under the default" "[ -z \"\$(STUB_ISSUE='$T/issue-custom' bash -c '. \"\$0\"; skip_list ENG-35' '$B/lib.sh')\" ]"
+
+echo "--- docs-only never skips a protected stage"
+update "$P" '.stages.skip=["review"] | .stages.docsOnlyLabel="docs-only"'
+: > "$SFT/logs/factory.jsonl"
+"$B/claimctl.sh" skip ENG-30
+ok "a protected policy name is still dropped on a docs-only ticket" "jq -e '.skipped==[\"triage\",\"spec\"]' '$SFT/state/claims/test-app/ENG-30/state.json' >/dev/null"
+ok "the ignored protected name is still logged on a docs-only ticket" "grep -q 'ignored skip name: review' '$SFT/logs/factory.jsonl'"
+ok "the docs-only ticket logs no policy skip line for the dropped name" "! grep -q 'skipped: policy asked for it' '$SFT/logs/factory.jsonl'"
+
+echo "--- one skip.sh KEY run reads Linear once and logs once"
+update "$P" '.stages.skip=[] | .stages.docsOnlyLabel="docs-only"'
+export STUB_ISSUE="$T/issue-docs"
+"$B/claimctl.sh" claim ENG-36 >/dev/null 2>&1
+: > "$SFT/logs/factory.jsonl"; : > "$STUB_LOG"
+"$B/skip.sh" ENG-36 > "$T/skip-out"
+ok "skip.sh KEY prints the docs-only list" "[ \"\$(cat '$T/skip-out')\" = \$'triage\\nspec' ]"
+ok "skip.sh KEY makes exactly one Linear issue read" "[ \$(grep -c '^orca linear issue ENG-36 --json\$' '$STUB_LOG') = 1 ]"
+ok "skip.sh KEY records docs-only reasons" "jq -e '.skipped==[\"triage\",\"spec\"] and .skipReasons=={\"triage\":\"docs-only\",\"spec\":\"docs-only\"}' '$SFT/state/claims/test-app/ENG-36/state.json' >/dev/null"
+ok "skip.sh KEY logs each skipped stage once" "[ \$(grep -c 'skipped: docs-only label' '$SFT/logs/factory.jsonl') = 2 ]"
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertion below
+BEFORE_STATE=$(cat "$SFT/state/claims/test-app/ENG-36/state.json")
+: > "$SFT/logs/factory.jsonl"
+"$B/skip.sh" ENG-36 > /dev/null
+ok "a second skip.sh KEY writes nothing and logs nothing" "[ \"\$(cat '$SFT/state/claims/test-app/ENG-36/state.json')\" = \"\$BEFORE_STATE\" ] && [ ! -s '$SFT/logs/factory.jsonl' ]"
+
 # PR skip line and unchanged intake gates.
 cat > "$T/stub/git" <<'EOF'
 #!/bin/bash
@@ -154,6 +254,27 @@ jq '.skipped=[]' "$SFT/state/claims/test-app/ENG-1/state.json" > "$T/state" && m
 : > "$STUB_PR_BODY"
 rc=0; "$B/pr.sh" ENG-1 "feat: x (ENG-1)" "$T/body2" > "$T/pr-out3" 2>&1 || rc=$?
 ok "with an empty skipped field, pr.sh adds no skip line and still ends in Authored by AI" "[ $rc = 0 ] && ! grep -q 'Skipped stages' '$STUB_PR_BODY' && [ \"\$(tail -1 '$STUB_PR_BODY')\" = 'Authored by AI' ]"
+
+skip_line_above_ai() {
+  awk -v t="$2" 'BEGIN { s=0; a=0 } $0==t { s=NR } $0=="Authored by AI" { a=NR } END { exit !(s>0 && a>0 && s<a) }' "$1"
+}
+mkdir -p "$HOME/orca/workspaces/test-app/eng-30-test" "$HOME/orca/workspaces/test-app/eng-31-test" "$HOME/orca/workspaces/test-app/eng-36-test"
+printf 'Summary\n\nAuthored by AI\n' > "$T/body-docs"
+: > "$STUB_PR_BODY"
+rc=0; "$B/pr.sh" ENG-36 "docs: x (ENG-36)" "$T/body-docs" > "$T/pr-out-docs" 2>&1 || rc=$?
+ok "pr.sh docs-only skip line names docs-only label" "[ $rc = 0 ] && grep -qxF 'Skipped stages: triage, spec (docs-only label).' '$STUB_PR_BODY'"
+ok "pr.sh docs-only skip line sits above Authored by AI" "skip_line_above_ai '$STUB_PR_BODY' 'Skipped stages: triage, spec (docs-only label).'"
+ok "pr.sh leaves the original docs-only body file unchanged" "grep -qxF 'Authored by AI' '$T/body-docs' && ! grep -q 'Skipped stages' '$T/body-docs'"
+: > "$STUB_PR_BODY"
+rc=0; "$B/pr.sh" ENG-31 "docs: y (ENG-31)" "$T/body-docs" > "$T/pr-out-mixed" 2>&1 || rc=$?
+ok "pr.sh mixed reasons are shown per stage in stage order" "[ $rc = 0 ] && grep -qxF 'Skipped stages: triage (docs-only label), spec (the policy asked for it).' '$STUB_PR_BODY'"
+ok "pr.sh mixed skip line sits above Authored by AI" "skip_line_above_ai '$STUB_PR_BODY' 'Skipped stages: triage (docs-only label), spec (the policy asked for it).'"
+jq '.skipped=["triage","spec"] | del(.skipReasons)' "$SFT/state/claims/test-app/ENG-30/state.json" > "$T/state" && mv "$T/state" "$SFT/state/claims/test-app/ENG-30/state.json"
+: > "$STUB_PR_BODY"
+rc=0; "$B/pr.sh" ENG-30 "docs: z (ENG-30)" "$T/body-docs" > "$T/pr-out-legacy" 2>&1 || rc=$?
+ok "a claim without skipReasons keeps the policy wording" "[ $rc = 0 ] && grep -qxF 'Skipped stages: triage, spec (the policy asked for it).' '$STUB_PR_BODY'"
+ok "a claim without skipReasons still puts the line above Authored by AI" "skip_line_above_ai '$STUB_PR_BODY' 'Skipped stages: triage, spec (the policy asked for it).'"
+for k in ENG-30 ENG-31 ENG-32 ENG-33 ENG-36; do "$B/claimctl.sh" release "$k" released; done
 
 # pr.sh must exit 5 (busy), not 0 (opened), when the per-ticket claim lock is held.
 echo "--- pr exits 5 when the per-ticket claim lock is busy"

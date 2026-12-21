@@ -228,6 +228,8 @@ Skipping is sensible for small tickets the owner wrote or checked. Do not skip w
 
 Set the effective list in `intake-policy.json`: `stages.skip` applies to every project, and `repositories.<project>.stages.skip` overrides it for one project. Only `triage` and `spec` are allowed; `setup/validate-policy.sh` refuses any other name and the factory drops it. Run `setup/doctor.sh` to confirm the effective on or off state for each project; it prints one `stages: triage ..., spec ...` line per project.
 
+Per ticket, a Linear issue carrying the `docs-only` label (set by the owner) also skips `triage` and `spec`. The docs-only list is a union with the policy list and never removes a policy skip; a stage named by both keeps the policy reason. The claim records the list and the reason per stage in `.skipReasons`, and the logs and the PR skip line say `docs-only label` or `the policy asked for it`. Only `triage` and `spec` can ever be skipped this way. Configure the label name with `stages.docsOnlyLabel` (default `docs-only`); an empty string turns the docs-only rule off and matches no label. A ticket without the label, or one whose Linear issue cannot be read, runs every stage as before.
+
 ## Model roster
 
 `models.<role>` in the policy is an ordered list per role: first choice, then the failover used on failure, rate limit or timeout. Only ids from providers you allow in the policy are used; check every id against `opencode models` after any change. `ideas.models.design` follows the Architect list and `ideas.models.criteria` the Spec Validator list. A trial model can be marked in `modelNotes` with how it will be judged. The bots' own model settings (Orca UI) are separate from this list and should match it.

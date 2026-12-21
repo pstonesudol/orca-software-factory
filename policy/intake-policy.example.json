@@ -4,7 +4,8 @@
   "mode": "hybrid",
   "prScreenshots": "off",
   "stages": {
-    "skip": []
+    "skip": [],
+    "docsOnlyLabel": "docs-only"
   },
   "overlap": {
     "enabled": true,
