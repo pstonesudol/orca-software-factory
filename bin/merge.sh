@@ -98,6 +98,7 @@ wait_ci() {
 VERIFIED_HEAD=""
 review_comment_ok() {
   local head ds line chead cdiff cverdict prc
+  CARRY_REASON=""
   gh_try cr_view "$R" "$PR" headSha || return 3
   head=$(jq -r .headSha < "$GH_TRY_FILE"); [ -n "$head" ] || { echo "cr_view returned an empty head"; return 3; }
   VERIFIED_HEAD="$head"
@@ -115,7 +116,7 @@ Review carried over to head \`${head:0:12}\`: the PR diff is unchanged since the
     return 3
   fi
   # The base branch may have moved since the review, changing the literal PR diff while the PR's own change is the same.
-  # Carry the review over only when the patch ids and shape (files, hunk count/order, section context) match, and the base
+  # Carry the review over only when the patch ids and shape (files, hunk count/order, mode lines) match, and the base
   # branch's own history explains any hunk line shifts; unknown never counts as the same.
   base_only_carry_ok "$chead" "$head"; prc=$?
   case $prc in
@@ -125,7 +126,7 @@ Review carried over to head \`${head:0:12}\`: the PR diff is unchanged since the
   esac
   if [ -n "$PATCH_ID" ] && [ -n "$PATCH_SHAPE" ]; then
     gh_try cr_comment "$R" "$PR" --body "<!-- factory-review:v1 head=$head diff=$ds verdict=APPROVED -->
-Review carried over to head \`${head:0:12}\`: the PR's own change has the same patch id, changed files, hunk order and section context, and base-window hunk positions, as the approved review of \`${chead:0:12}\` (only the base branch moved). Authored by AI" && return 0
+Review carried over to head \`${head:0:12}\`: the PR's own change has the same patch id, changed files and hunk structure, and base-window hunk positions, as the approved review of \`${chead:0:12}\` (only the base branch moved). Authored by AI" && return 0
     return 3
   fi
   return 1
@@ -252,7 +253,7 @@ verify_common() { # [ready]: "ready" skips only the allowBotMerge check (global 
   case $rc in
     0) ;;
     3) api_error "could not read PR $PR or its review comment from GitHub after 3 attempts";;
-    *) fail "no factory review comment with verdict APPROVED for the latest head on PR $PR (bin/review-comment.sh)";;
+    *) fail "no factory review comment with verdict APPROVED for the latest head on PR $PR (bin/review-comment.sh)${CARRY_REASON:+: $CARRY_REASON}";;
   esac
 }
 MODE=$(effective_mode "$K"); echo "merge mode for $K: $MODE"
@@ -375,6 +376,7 @@ if [ "$MODE" = "onApproval" ]; then
       # An older claim without its recorded head cannot prove the base moved: treat as a mismatch (void), never as a match.
       patch_id_checked "$CUR_HEAD"; prc=$?
       [ "$prc" = 0 ] && prc=1
+      CARRY_REASON="approved head is missing"
     fi
     # A transient compare/API failure is "unknown", not a mismatch: keep the approval and retry next sweep. An unreachable
     # approved head (4, force-push or rebase) is not transient: it can never be read, so treat it as a mismatch (void)
@@ -383,12 +385,18 @@ if [ "$MODE" = "onApproval" ]; then
     if [ "$prc" = 0 ] && [ -n "$WANT_PID" ] && [ -n "$WANT_SHAPE" ] && [ "$PATCH_ID" = "$WANT_PID" ] && [ "$PATCH_SHAPE" = "$WANT_SHAPE" ]; then
       log "$K" merge "approval kept: only base moved"; echo "approval kept: only base moved"
     else
+      if [ -z "$CARRY_REASON" ]; then
+        if [ -z "$WANT_PID" ] || [ -z "$WANT_SHAPE" ]; then CARRY_REASON="recorded approval fingerprints are missing"
+        elif [ "$PATCH_ID" != "$WANT_PID" ]; then CARRY_REASON="patch id differs"
+        else CARRY_REASON="patch shape differs"
+        fi
+      fi
       cr_label_remove "$R" "$PR" "$(approval_label)" >/dev/null 2>&1
       ensure_label "$R" "$(awaiting_label)" FBCA04 "Software Factory: PR is green and reviewed, waiting for the owner's merge approval"
       cr_label_add "$R" "$PR" "$(awaiting_label)" >/dev/null 2>&1
       "$B/claimctl.sh" set-stage "$K" awaiting-approval; "$B/claimctl.sh" set-field "$K" awaitingSince "$(date -u +%FT%TZ)"; "$B/claimctl.sh" set-field "$K" awaitingDiffSha "$DIFF_SHA"; "$B/claimctl.sh" set-field "$K" awaitingHead "$CUR_HEAD"; "$B/claimctl.sh" set-field "$K" awaitingPatchId "$PATCH_ID"; "$B/claimctl.sh" set-field "$K" awaitingPatchShape "$PATCH_SHAPE"
-      retry cr_comment "$R" "$PR" --body "The code of this PR changed after it entered the approval queue, so the earlier approval is void. Approve again with the label $(approval_label) or a comment that is exactly $(approval_cmd). Authored by AI" >/dev/null 2>&1
-      log "$K" merge "approval voided: PR diff changed"; echo "approval voided, awaiting again"; exit 5
+      retry cr_comment "$R" "$PR" --body "The code of this PR changed after it entered the approval queue, so the earlier approval is void (reason: $CARRY_REASON). Approve again with the label $(approval_label) or a comment that is exactly $(approval_cmd). Authored by AI" >/dev/null 2>&1
+      log "$K" merge "approval voided: PR diff changed ($CARRY_REASON)"; echo "approval voided, awaiting again"; exit 5
     fi
   fi
 fi
