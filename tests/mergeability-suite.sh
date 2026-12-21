@@ -1,0 +1,125 @@
+#!/bin/bash
+# tests/mergeability-suite.sh [REPO_DIR]
+# Stub tests for the local mergeability gate in bin/pr.sh: clean, conflict, behind and unknown against a real
+# local bare origin and real worktrees. Fake HOME, stub gh and orca; never touches real GitHub or the network.
+D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-mergeability-suite.XXXXXX") || exit 2
+T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/home" "$T/stub" "$T/co" "$T/log"
+export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
+export GIT_AUTHOR_NAME="Software Factory" GIT_AUTHOR_EMAIL="factory@example.com"
+export GIT_COMMITTER_NAME="Software Factory" GIT_COMMITTER_EMAIL="factory@example.com"
+SFT="$HOME/.orca/software-factory"; B="$SFT/bin"; P="$SFT/intake-policy.json"; pass=0; fail=0
+ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+export STUB_LOG="$T/log/calls"
+
+cat > "$T/stub/gh" <<'EOF'
+#!/bin/bash
+echo "gh $*" >> "$STUB_LOG"
+case "$*" in
+  "auth status") echo "Logged in"; exit 0;;
+esac
+if [ "$1" = pr ] && [ "$2" = create ]; then
+  prev=""
+  for a in "$@"; do
+    [ "$prev" = --body-file ] && [ -n "${STUB_PR_BODY:-}" ] && cp "$a" "$STUB_PR_BODY"
+    prev=$a
+  done
+  echo "https://github.com/acme/test-app/pull/1"
+fi
+exit 0
+EOF
+cat > "$T/stub/orca" <<'EOF'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+case "$1" in
+  linear)
+    case "$*" in
+      *"--relations --json"*)
+        echo '{"result":{"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}';;
+    esac; exit 0;;
+esac
+exit 0
+EOF
+chmod +x "$T/stub/"*
+export STUB_PR_BODY="$T/log/pr-body"
+
+git init -q -b main "$T/co"
+printf 'line one\nline two\n' > "$T/co/a.txt"
+git -C "$T/co" add a.txt && git -C "$T/co" commit -q -m init
+I0=$(git -C "$T/co" rev-parse HEAD)
+git init -q --bare -b main "$T/origin.git"
+git -C "$T/co" remote add origin "$T/origin.git"
+git -C "$T/co" push -q -u origin main
+
+PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null > "$T/log/init" 2>&1
+jq '.enabled=true | .models |= with_entries(.value=["stub/a","stub/b"])' "$P" > "$T/pol" && mv "$T/pol" "$P"
+
+printf 'Summary\n\nAuthored by AI\n' > "$T/body"
+state_field() { jq -r --arg f "$2" '.[$f] // ""' "$SFT/state/claims/test-app/$1/state.json"; }
+origin_has() { git --git-dir="$T/origin.git" rev-parse --verify -q "refs/heads/$1" >/dev/null; }
+make_wt() { # KEY BASE_REF
+  local k=$1 base=$2 w
+  git -C "$T/co" branch "factory/$k" "$base"
+  w="$HOME/orca/workspaces/test-app/$(echo "$k" | tr A-Z a-z)-test"
+  mkdir -p "$(dirname "$w")"
+  git -C "$T/co" worktree add -q "$w" "factory/$k"
+  printf '%s\n' "$w"
+}
+
+echo "--- clean: one commit ahead of origin/main opens the PR"
+W1=$(make_wt ENG-1 main)
+printf 'clean\n' > "$W1/clean.txt"
+git -C "$W1" add clean.txt && git -C "$W1" commit -q -m "feat: clean change"
+"$B/claimctl.sh" claim ENG-1 || exit 1
+: > "$STUB_LOG"
+rc=0; "$B/pr.sh" ENG-1 "feat: clean (ENG-1)" "$T/body" > "$T/log/pr-clean.out" 2>&1 || rc=$?
+ok "clean: pr.sh exits 0" "[ $rc = 0 ]"
+ok "clean: gh pr create is called" "grep -q '^gh pr create ' '$STUB_LOG'"
+ok "clean: branch is pushed to the origin" "origin_has factory/ENG-1"
+ok "clean: claim advances to ci-wait" "[ \"\$(state_field ENG-1 stage)\" = ci-wait ]"
+
+echo "--- conflict: same line changed on main and the branch refuses and pushes nothing"
+W2=$(make_wt ENG-2 main)
+printf 'line one branch\nline two\n' > "$W2/a.txt"
+git -C "$W2" add a.txt && git -C "$W2" commit -q -m "feat: conflicting change"
+printf 'line one main\nline two\n' > "$T/co/a.txt"
+git -C "$T/co" add a.txt && git -C "$T/co" commit -q -m "chore: advancing main"
+git -C "$T/co" push -q origin main
+"$B/claimctl.sh" claim ENG-2 || exit 1
+: > "$STUB_LOG"
+rc=0; GH_TRY_FAST=1 "$B/pr.sh" ENG-2 "feat: conflict (ENG-2)" "$T/body" > "$T/log/pr-conflict.out" 2>&1 || rc=$?
+ok "conflict: pr.sh exits 2" "[ $rc = 2 ]"
+ok "conflict: message names the conflict step" "grep -q 'factory/ENG-2 conflicts with origin/main (state: conflict)' '$T/log/pr-conflict.out' && grep -q 'Nothing was pushed' '$T/log/pr-conflict.out' && grep -q 'Run the conflict step first (bin/run.sh ENG-2 fix <model>, the pr-maintenance stage, which merges or rebases origin/main and resolves the conflict)' '$T/log/pr-conflict.out' && grep -q 'then run bin/pr.sh again' '$T/log/pr-conflict.out'"
+ok "conflict: gh pr create is not called" "! grep -q '^gh pr create ' '$STUB_LOG'"
+ok "conflict: origin has no factory/ENG-2 ref" "! origin_has factory/ENG-2"
+ok "conflict: claim stage is not ci-wait" "[ \"\$(state_field ENG-2 stage)\" != ci-wait ]"
+ok "conflict: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-2' ]"
+
+echo "--- behind: origin/main moved ahead with a clean merge refuses and pushes nothing"
+W3=$(make_wt ENG-3 "$I0")
+printf 'behind\n' > "$W3/behind.txt"
+git -C "$W3" add behind.txt && git -C "$W3" commit -q -m "feat: non-overlapping change"
+"$B/claimctl.sh" claim ENG-3 || exit 1
+: > "$STUB_LOG"
+rc=0; GH_TRY_FAST=1 "$B/pr.sh" ENG-3 "feat: behind (ENG-3)" "$T/body" > "$T/log/pr-behind.out" 2>&1 || rc=$?
+ok "behind: pr.sh exits 2" "[ $rc = 2 ]"
+ok "behind: message names the update-branch step" "grep -q 'factory/ENG-3 is behind origin/main (state: behind)' '$T/log/pr-behind.out' && grep -q 'Nothing was pushed' '$T/log/pr-behind.out' && grep -q 'Update the branch from the base first' '$T/log/pr-behind.out' && grep -q 'then run bin/pr.sh again' '$T/log/pr-behind.out'"
+ok "behind: gh pr create is not called" "! grep -q '^gh pr create ' '$STUB_LOG'"
+ok "behind: origin has no factory/ENG-3 ref" "! origin_has factory/ENG-3"
+ok "behind: claim stage is not ci-wait" "[ \"\$(state_field ENG-3 stage)\" != ci-wait ]"
+ok "behind: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-3' ]"
+
+echo "--- unknown: an unreadable base prints the unknown line and still opens the PR"
+W4=$(make_wt ENG-4 main)
+printf 'unknown\n' > "$W4/unknown.txt"
+git -C "$W4" add unknown.txt && git -C "$W4" commit -q -m "feat: unknown base change"
+jq '.repositories["Test App"].baseBranch="missing-base"' "$P" > "$T/pol" && mv "$T/pol" "$P"
+"$B/claimctl.sh" claim ENG-4 || exit 1
+: > "$STUB_LOG"
+rc=0; GH_TRY_FAST=1 "$B/pr.sh" ENG-4 "feat: unknown (ENG-4)" "$T/body" > "$T/log/pr-unknown.out" 2>&1 || rc=$?
+ok "unknown: pr.sh exits 0" "[ $rc = 0 ]"
+ok "unknown: prints the unknown line" "grep -q 'mergeability of factory/ENG-4 against origin/missing-base could not be read (state: unknown); opening the PR anyway' '$T/log/pr-unknown.out'"
+ok "unknown: gh pr create is called" "grep -q '^gh pr create ' '$STUB_LOG'"
+ok "unknown: claim advances to ci-wait" "[ \"\$(state_field ENG-4 stage)\" = ci-wait ]"
+
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

@@ -15,6 +15,14 @@ cat > "$T/stub/gh" <<'EOF'
 echo "gh $*" >> "$STUB_LOG"
 case "$*" in
   "auth status") echo "Logged in"; exit 0;;
+  *"--json mergeStateStatus,mergeable"*)
+    CNT=$(cat "$STUB_MERGE_COUNTER" 2>/dev/null || echo 0); CNT=$((CNT+1)); echo "$CNT" > "$STUB_MERGE_COUNTER"
+    MS="${STUB_MERGE_STATE:-clean}"
+    if [ -n "${STUB_MERGE_SEQ:-}" ]; then
+      MS=$(printf '%s\n' "$STUB_MERGE_SEQ" | sed -n "${CNT}p")
+      [ -n "$MS" ] || MS="${STUB_MERGE_STATE:-clean}"
+    fi
+    printf '{"mergeable":"%s"}\n' "$MS"; exit 0;;
   "pr view"*) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; exit 0;;
   "pr diff"*) echo "diff --git a/file b/file"; exit 0;;
 esac
@@ -47,6 +55,7 @@ EOF
 chmod +x "$T/stub/"*
 export STUB_LOG="$T/log/calls"
 export STUB_BODY="$T/log/review-body"
+export STUB_MERGE_COUNTER="$T/log/merge-state-calls"
 
 # A real checkout with a local bare origin so recover.sh's fetch succeeds without the network.
 git init -q -b main "$T/co"
@@ -238,5 +247,54 @@ ok "busy claim lock: start reports claim busy" "grep -q 'claim busy' '$T/log/r11
 ok "busy claim lock: start sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
 ok "busy claim lock: start records no bot route" "[ -z \"\$(field ENG-11 reviewRoute)\" ]"
 "$SFT/bin/claimctl.sh" unlock ENG-11
+
+# 12. Mergeability gate: conflict refuses a bot review request and leaves the claim untouched.
+fresh_claim ENG-12
+BEFORE=$(cat "$SFT/state/claims/test-app/ENG-12/state.json")
+: > "$STUB_LOG"; rm -f "$STUB_MERGE_COUNTER"
+rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE=conflict "$SFT/bin/review-stage.sh" start ENG-12 42 > "$T/log/r12" 2>&1 || rc=$?
+ok "mergeability conflict: start exits 2" "[ $rc = 2 ]"
+ok "mergeability conflict: message names the conflict step" "grep -q 'PR 42 conflicts with main (state: conflict)' '$T/log/r12' && grep -q 'Run the conflict step first (bin/run.sh ENG-12 fix <model>, the pr-maintenance stage)' '$T/log/r12' && grep -q 'bin/review-stage.sh start ENG-12 42 again' '$T/log/r12'"
+ok "mergeability conflict: sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
+ok "mergeability conflict: leaves the claim untouched" "[ \"\$(cat '$SFT/state/claims/test-app/ENG-12/state.json')\" = '$BEFORE' ]"
+ok "mergeability conflict: records no reviewRoute or botSentAt" "[ -z \"\$(field ENG-12 reviewRoute)\" ] && [ -z \"\$(field ENG-12 botSentAt)\" ]"
+ok "mergeability conflict: releases the claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-12' ]"
+
+# 13. Mergeability gate: behind refuses a bot review request and leaves the claim untouched.
+fresh_claim ENG-13
+BEFORE=$(cat "$SFT/state/claims/test-app/ENG-13/state.json")
+: > "$STUB_LOG"; rm -f "$STUB_MERGE_COUNTER"
+rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE=behind "$SFT/bin/review-stage.sh" start ENG-13 42 > "$T/log/r13" 2>&1 || rc=$?
+ok "mergeability behind: start exits 2" "[ $rc = 2 ]"
+ok "mergeability behind: message names the update-branch step" "grep -q 'PR 42 is behind main (state: behind)' '$T/log/r13' && grep -q 'Run the update-branch step first (bin/run.sh ENG-13 fix <model>, the pr-maintenance stage, updates the branch from main and pushes)' '$T/log/r13'"
+ok "mergeability behind: sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
+ok "mergeability behind: leaves the claim untouched" "[ \"\$(cat '$SFT/state/claims/test-app/ENG-13/state.json')\" = '$BEFORE' ]"
+ok "mergeability behind: releases the claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-13' ]"
+
+# 14. Mergeability gate: clean proceeds and sends the request.
+fresh_claim ENG-14
+: > "$STUB_LOG"; rm -f "$STUB_MERGE_COUNTER"
+rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE=clean "$SFT/bin/review-stage.sh" start ENG-14 42 > "$T/log/r14" 2>&1 || rc=$?
+ok "mergeability clean: start exits 0" "[ $rc = 0 ]"
+ok "mergeability clean: request is sent" "grep -q '^orca orchestration send ' '$STUB_LOG' && grep -q '^sent msg-1 chat chat-1' '$T/log/r14'"
+ok "mergeability clean: records the bot route" "[ \"\$(field ENG-14 reviewRoute)\" = bot ]"
+
+# 15. Mergeability gate: unknown forever retries briefly, then proceeds and logs the unknown state.
+fresh_claim ENG-15
+: > "$STUB_LOG"; rm -f "$STUB_MERGE_COUNTER"; : > "$SFT/logs/factory.jsonl"
+rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE=unknown "$SFT/bin/review-stage.sh" start ENG-15 42 > "$T/log/r15" 2>&1 || rc=$?
+ok "mergeability unknown: start exits 0" "[ $rc = 0 ]"
+ok "mergeability unknown: retries the read more than once" "[ \$(cat '$STUB_MERGE_COUNTER') -gt 1 ]"
+ok "mergeability unknown: request is sent" "grep -q '^orca orchestration send ' '$STUB_LOG'"
+ok "mergeability unknown: prints the unknown line" "grep -q 'mergeability of PR 42 could not be read after 3 reads (state: unknown); requesting the review anyway' '$T/log/r15'"
+ok "mergeability unknown: logs the unknown state" "grep -q '\"stage\":\"mergeability\"' '$SFT/logs/factory.jsonl' && grep -q 'mergeability unknown' '$SFT/logs/factory.jsonl'"
+
+# 16. Mergeability gate: unknown then clean proceeds without refusing.
+fresh_claim ENG-16
+: > "$STUB_LOG"; rm -f "$STUB_MERGE_COUNTER"
+rc=0; GH_TRY_FAST=1 STUB_MERGE_SEQ=$'unknown\nclean' "$SFT/bin/review-stage.sh" start ENG-16 42 > "$T/log/r16" 2>&1 || rc=$?
+ok "mergeability unknown then clean: start exits 0" "[ $rc = 0 ]"
+ok "mergeability unknown then clean: reads twice before proceeding" "[ \$(cat '$STUB_MERGE_COUNTER') = 2 ]"
+ok "mergeability unknown then clean: request is sent and nothing is refused" "grep -q '^orca orchestration send ' '$STUB_LOG' && ! grep -q 'refusing' '$T/log/r16'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
