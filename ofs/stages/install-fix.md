@@ -8,5 +8,5 @@ Run `bin/install-fix.sh <PR or commit> [TICKET]` from the template checkout at t
 4. Backup: copy every changed live and snapshot file and `snapshot/manifest.json` into `backups/install-<UTC-stamp>/`, creating the snapshot backup folder even for a new-file-only fix.
 5. Apply only that fix through `setup/init.sh upgrade` rendering, never a blanket copy. Staging-only forge helpers are excluded from the upgrade file set unless the fix selects them.
 6. Test: run the template test suites and local checks.
-7. Dry-run `bin/watchdog.sh --dry`, `bin/recover.sh --dry`, `bin/approvals.sh --dry`, and run every `precheck-*.sh` (exit 0 work, 1 nothing, 2 broken; 2 fails the install).
+7. Dry-run `bin/watchdog.sh --dry`, `bin/recover.sh --dry`, `bin/approvals.sh --dry`, `bin/remediate.sh --dry`, and run every `precheck-*.sh` (exit 0 work, 1 nothing, 2 broken; 2 fails the install).
 8. On failure restore the backup, print the one-line rollback command and exit nonzero. On success print the backup path and the same one-line rollback command.
