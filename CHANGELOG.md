@@ -9,10 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `bin/watchdog.sh` no longer counts time waiting on checks that are queued or in progress toward `limits.stageTimeoutMinutes`, never releases a claim whose pull request received a push inside the window, caps that CI wait at `limits.ciWaitMaxMinutes` (default 60) from the head push (scoped to the current head and reset on stage change or reclaim), enforces that deadline independently of a stage heartbeat, lets a permanent CI failure reach stalled-claim handling while failing closed on transient check or open pull request read failures, and `bin/recover.sh` preserves the same bounded pending-CI and fresh-push exemptions.
 - `bin/worker-report.sh` prints workers per merged pull request from `logs/factory.jsonl`. Each worker start now logs one line with `event`, ticket, stage, model and dispatch, plus `cost` only when the provider reports one, and the merged line carries `event` and `pr`.
 - Open source essentials: CI and MIT badges, a contributing guide, a code of conduct, a security policy with a contact, a changelog and issue templates.
 - A "Further improvements" list in the README covering the security policy, issue templates and changelog.
 - `bin/clear-approval.sh` now voids the recorded code review as well as clearing a stale owner approval when a maintenance push changes the pull request's own code, at any claim stage and before the pull request goes back to code review.
 - Held claims (`onHold` true) no longer count against `limits.maxConcurrentImplementations`; `limits.maxHeldClaims` (default 10) caps parked claims, `claimctl.sh active --summary` and `claimctl.sh held` report the split, and the intake precheck stops when either cap is reached.
+- Policy `overlap.enabled` (a real JSON boolean, default true, with a per-repository override) can turn the overlap gate off so nothing new is held and existing overlap holds lift, and `overlap.ignore` lists path globs that never cause a hold; the intake precheck wakes a parked claim when the gate is off or every recorded overlap path is ignored.
 
 [Unreleased]: https://github.com/pstonesudol/orca-software-factory/commits/main

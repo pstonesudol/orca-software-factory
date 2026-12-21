@@ -44,6 +44,12 @@ while IFS= read -r FACTORY_PROJECT; do
     OVERLAP_PR=$(printf '%s\n' "$CLAIM" | jq -r 'if .onHold == true then (.overlapPr // empty) else empty end') || err "cannot read claim $k"
     OVERLAP_ISSUE=$(printf '%s\n' "$CLAIM" | jq -r 'if .onHold == true then (.overlapIssue // empty) else empty end') || err "cannot read claim $k"
     if [ -n "$OVERLAP_PR" ]; then
+      # With the overlap gate switched off for this repository, or every recorded overlap
+      # path matched by overlap.ignore, wake the lead so it reruns bin/overlap.sh and
+      # lifts the hold instead of polling the PR.
+      if ! overlap_enabled; then exit 0; fi
+      OVERLAP_FILES=$(printf '%s\n' "$CLAIM" | jq -r 'if .onHold == true then (.overlapFiles // empty) else empty end') || err "cannot read claim $k"
+      if overlap_files_ignored "$OVERLAP_FILES"; then exit 0; fi
       CR=$(printf '%s\n' "$CLAIM" | jq -r '.repo // empty') || err "cannot read claim $k"
       FORGE=$(repo_value '.forge // "github"')
       if [ "$FORGE" = gitlab ]; then
@@ -63,6 +69,11 @@ while IFS= read -r FACTORY_PROJECT; do
       continue
     fi
     if [ -n "$OVERLAP_ISSUE" ]; then
+      # Same wake rules as an overlapPr hold: gate off or ignore rules covering every
+      # recorded overlap path release the parked claim to bin/overlap.sh.
+      if ! overlap_enabled; then exit 0; fi
+      OVERLAP_FILES=$(printf '%s\n' "$CLAIM" | jq -r 'if .onHold == true then (.overlapFiles // empty) else empty end') || err "cannot read claim $k"
+      if overlap_files_ignored "$OVERLAP_FILES"; then exit 0; fi
       printf '%s\n' "$KEYS" | grep -qxF "$OVERLAP_ISSUE" || exit 0
       bump
       continue

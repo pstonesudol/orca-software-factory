@@ -6,6 +6,10 @@
   "stages": {
     "skip": []
   },
+  "overlap": {
+    "enabled": true,
+    "ignore": []
+  },
   "approvedByUser": "<yyyy-mm-dd the owner approved this policy>",
   "linear": {
     "workspace": "<linear-workspace-slug>",
@@ -66,7 +70,8 @@
     "maxHeldClaims": 10,
     "hours": "24/7",
     "maxRemediationAttempts": 3,
-    "stageTimeoutMinutes": 45
+    "stageTimeoutMinutes": 45,
+    "ciWaitMaxMinutes": 60
   },
   "reconciliation": {
     "intakeEveryMinutes": 15,
