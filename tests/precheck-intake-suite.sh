@@ -254,4 +254,76 @@ SUMMARY=$(FACTORY_PROJECT='' "$SF/bin/claimctl.sh" active --summary)
 run
 ok "precheck and claimctl.sh active --summary agree when the limit is full" "[ \"$SUMMARY\" = '5 active, 0 held' ] && [ $rc = 1 ]"
 
+echo "--- DEV-533: claim-aware intake only counts eligible unclaimed unblocked work"
+mkdir -p "$T/rel"
+cat > "$T/stub/orca" <<'EOS'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "linear list-issues")
+    if [ -n "${STUB_ISSUES_FILE:-}" ] && [ -f "$STUB_ISSUES_FILE" ]; then cat "$STUB_ISSUES_FILE"; else echo '{"result":{"issues":[]}}'; fi
+    exit 0;;
+  "linear issue")
+    if [ "$4" = "--relations" ]; then cat "$STUB_REL_DIR/$3.json"; exit 0; fi
+    exit 99;;
+esac
+exit 99
+EOS
+chmod +x "$T/stub/orca"
+export STUB_ISSUES_FILE="$T/issues.json" STUB_REL_DIR="$T/rel"
+list_ticket() { # KEY...
+  local arr='[]' k
+  for k in "$@"; do arr=$(jq -c --arg k "$k" '. + [{identifier:$k,labels:[],title:"Work"}]' <<< "$arr"); done
+  jq -n --argjson issues "$arr" '{result:{issues:$issues}}' > "$STUB_ISSUES_FILE"
+}
+rel_clear() { # KEY
+  jq -n --arg k "$1" '{result:{issue:{identifier:$k},relations:[],meta:{partial:false,includeErrors:[],sections:{relations:{returned:0,cap:100,capReached:false,hasMore:false}}}}}' > "$T/rel/$1.json"
+}
+rel_blocked() { # KEY BLOCKER STATE
+  jq -n --arg k "$1" --arg b "$2" --arg st "$3" '{result:{issue:{identifier:$k},relations:[{direction:"inbound",type:"blocks",relatedIssue:{identifier:$b,state:{name:$st}}}],meta:{partial:false,includeErrors:[],sections:{relations:{returned:1,cap:100,capReached:false,hasMore:false}}}}}' > "$T/rel/$1.json"
+}
+fresh() {
+  rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app"
+  set_overlap '.overlap={enabled:true,ignore:[]} | del(.repositories["Test App"].overlap)'
+  set_limits 5 10
+}
+put_claim() { # KEY JSON
+  mkdir -p "$SF/state/claims/test-app/$1"
+  printf '%s\n' "$2" > "$SF/state/claims/test-app/$1/state.json"
+}
+
+defaults; fresh; list_ticket ENG-10; rel_clear ENG-10
+run
+ok "eligible agent-ready ticket with no claim exits 0" "[ $rc = 0 ] && grep -q 'linear issue ENG-10 --relations --json' '$STUB_LOG'"
+
+defaults; fresh; list_ticket ENG-10; rel_clear ENG-10
+put_claim ENG-10 '{"issue":"ENG-10","repo":"acme/test-app","stage":"claimed","stageStartedAt":"2026-01-01T00:00:00Z"}'
+run
+ok "active claim on the only eligible ticket exits 1 with no relations call" "[ $rc = 1 ] && ! grep -q 'linear issue ENG-10 --relations' '$STUB_LOG'"
+
+defaults; fresh; list_ticket ENG-10; rel_clear ENG-10
+put_claim ENG-10 '{"issue":"ENG-10","repo":"acme/test-app","stage":"spec","onHold":true,"stageStartedAt":"2026-01-01T00:00:00Z"}'
+run
+ok "onHold claim on the only eligible ticket exits 1 with no relations call" "[ $rc = 1 ] && ! grep -q 'linear issue ENG-10 --relations' '$STUB_LOG'"
+
+defaults; fresh; list_ticket ENG-10; rel_clear ENG-10
+put_claim ENG-10 '{"issue":"ENG-10","repo":"acme/test-app","kind":"idea","stage":"idea-design","stageStartedAt":"2026-01-01T00:00:00Z"}'
+run
+ok "idea-kind claim on the only eligible ticket exits 1 with no relations call" "[ $rc = 1 ] && ! grep -q 'linear issue ENG-10 --relations' '$STUB_LOG'"
+
+defaults; fresh; list_ticket ENG-11 ENG-12; rel_blocked ENG-11 ENG-166 "In Progress"; rel_clear ENG-12
+run
+ok "blocked ticket and unblocked sibling exits 0" "[ $rc = 0 ] && grep -q 'linear issue ENG-11 --relations' '$STUB_LOG' && grep -q 'linear issue ENG-12 --relations' '$STUB_LOG'"
+
+defaults; fresh; list_ticket ENG-11; rel_blocked ENG-11 ENG-166 "In Progress"
+run
+ok "blocked ticket alone exits 1" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+defaults; fresh; list_ticket ENG-10; rel_clear ENG-10
+cp "$SF/bin/claimctl.sh" "$T/claimctl.real"
+printf '#!/bin/bash\necho "simulated claim read failure" >&2\nexit 2\n' > "$SF/bin/claimctl.sh"; chmod +x "$SF/bin/claimctl.sh"
+run
+mv "$T/claimctl.real" "$SF/bin/claimctl.sh"
+ok "a failing claimctl.sh active exits 2, never 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-intake.sh)' '$T/err' && grep -q 'simulated claim read failure' '$T/err'"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
