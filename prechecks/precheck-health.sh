@@ -50,7 +50,10 @@ dry_run() { # SCRIPT
   local out rc
   out=$(FACTORY_PROJECT='' FORGE_READONLY=1 "$SF/bin/$1.sh" --dry 2>&1); rc=$?
   [ $rc -eq 0 ] || err "$1.sh --dry failed (exit $rc): $(printf '%s\n' "$out" | tail -n 20 | head -c 400)"
-  if printf '%s\n' "$out" | grep -qE '^(WOULD |unknown stage )'; then exit 0; fi
+  # approvals.sh --dry also announces ensuring the watch label while watch.enabled is true. That setup is not
+  # actionable on its own: the next sweep that wakes for real work creates the label, so on a quiet factory this
+  # line must not wake the health sweep.
+  if printf '%s\n' "$out" | grep -v '^WOULD ensure the watch label ' | grep -qE '^(WOULD |unknown stage )'; then exit 0; fi
 }
 dry_run approvals
 dry_run watchdog

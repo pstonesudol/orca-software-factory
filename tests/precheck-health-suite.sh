@@ -130,6 +130,10 @@ defaults
 run
 ok "quiet factory with nothing to do exits 1 silently" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
 
+defaults; set_policy '.watch.enabled=true'
+run
+ok "quiet factory with watching on exits 1 without waking on the watch label setup line" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
 defaults
 open_prs '[{"number":3,"headBranch":"feature/human","mergeable":"conflict"}]'
 run
@@ -187,6 +191,10 @@ ok "awaiting-approval with no signal exits 1" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
 defaults; set_policy '.merge.allowBotMerge=true | .repositories["Test App"].allowBotMerge=true'; awaiting_claim
 run STUB_LABELS_JSON='["merge-approved"]'
 ok "awaiting-approval with the merge-approved label exits 0" "[ $rc = 0 ] && grep -q 'labels' '$STUB_LOG'"
+
+defaults; set_policy '.watch.enabled=true | .merge.allowBotMerge=true | .repositories["Test App"].allowBotMerge=true'; awaiting_claim
+run STUB_LABELS_JSON='["merge-approved"]'
+ok "watching on does not hide a real approval signal from the health precheck" "[ $rc = 0 ] && grep -q 'labels' '$STUB_LOG'"
 
 defaults; set_policy '.enabled=false'
 run
