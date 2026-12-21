@@ -373,6 +373,36 @@ claim_skip_list() { # KEY FILE
     SF_SKIP_KEY=$key
   fi
 }
+# Keep the docs-only part of a decision already recorded on the claim while applying the
+# freshly resolved policy list in SF_SKIP_LIST and SF_SKIP_REASONS. A claim with no recorded
+# decision (a .skipped array and a .skipReasons object) is left unchanged. This keeps a
+# docs-only skip across a failed Linear read or a label change without overriding a policy
+# stages.skip change. Re-claiming clears both fields so the new claim resolves fresh.
+merge_recorded_skip_list() { # FILE
+  local file=$1 old s r merged
+  old=$(jq -c 'select((.skipped|type)=="array" and (.skipReasons|type)=="object")
+    | {skipped:.skipped, reasons:.skipReasons}' "$file" 2>/dev/null) || old=""
+  [ -n "$old" ] || return 0
+  s=$(printf '%s\n' "$SF_SKIP_LIST" | jq -R 'select(length>0)' | jq -sc .)
+  r=$(printf '%s' "$SF_SKIP_REASONS" | jq -R -s -c 'split("\n") | map(split(" ") | select(length==2) | {(.[0]): .[1]}) | add // {}')
+  merged=$(jq -cn --argjson old "$old" --argjson s "$s" --argjson r "$r" '
+    ([($s // [])[] | select(. == "triage" or . == "spec")
+      | select(($r[.] // "policy") == "policy")]) as $policy
+    | ([$old.skipped[]? | select(. == "triage" or . == "spec")
+      | select(($old.reasons[.] // "policy") == "docs-only")]) as $docs
+    | ["triage","spec"]
+    | map(. as $st
+        | if ($policy | index($st)) != null then {stage:$st, reason:"policy"}
+          elif ($docs | index($st)) != null then {stage:$st, reason:"docs-only"}
+          else empty end)
+    | {skipped: map(.stage), reasons: (map({(.stage): .reason}) | add // {})}
+  ') || return 1
+  SF_SKIP_LIST=$(jq -r '.skipped[]' <<< "$merged")
+  [ -n "$SF_SKIP_LIST" ] && SF_SKIP_LIST+=$'\n'
+  SF_SKIP_REASONS=$(jq -r '.skipped[] as $st | "\($st) \(.reasons[$st] // "policy")"' <<< "$merged")
+  [ -n "$SF_SKIP_REASONS" ] && SF_SKIP_REASONS+=$'\n'
+  return 0
+}
 # ci_wait_info KEY FILE PR DRY: read the PR head push time and checks, and manage the claim's CI wait timer.
 # Sets CI_PUSH_AGE (empty when the push time cannot be read), CI_RUNNING and CI_AGE. Returns:
 #   0  checks are pending and within limits.ciWaitMaxMinutes

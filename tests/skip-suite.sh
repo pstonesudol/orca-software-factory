@@ -214,6 +214,50 @@ BEFORE_STATE=$(cat "$SFT/state/claims/test-app/ENG-36/state.json")
 : > "$SFT/logs/factory.jsonl"
 "$B/skip.sh" ENG-36 > /dev/null
 ok "a second skip.sh KEY writes nothing and logs nothing" "[ \"\$(cat '$SFT/state/claims/test-app/ENG-36/state.json')\" = \"\$BEFORE_STATE\" ] && [ ! -s '$SFT/logs/factory.jsonl' ]"
+# A recorded docs-only decision survives a later run when Linear is unreadable or the label is gone.
+export STUB_ISSUE="$T/issue-bad"
+: > "$SFT/logs/factory.jsonl"
+"$B/claimctl.sh" skip ENG-36
+ok "a second claimctl skip keeps the recorded docs-only list when Linear is unreadable" "jq -e '.skipped==[\"triage\",\"spec\"] and .skipReasons=={\"triage\":\"docs-only\",\"spec\":\"docs-only\"}' '$SFT/state/claims/test-app/ENG-36/state.json' >/dev/null"
+ok "a second claimctl skip with an unreadable issue logs nothing" "[ ! -s '$SFT/logs/factory.jsonl' ]"
+"$B/skip.sh" ENG-36 > "$T/skip-out-unreadable"
+ok "a second skip.sh KEY keeps the recorded docs-only list when Linear is unreadable" "jq -e '.skipped==[\"triage\",\"spec\"] and .skipReasons=={\"triage\":\"docs-only\",\"spec\":\"docs-only\"}' '$SFT/state/claims/test-app/ENG-36/state.json' >/dev/null"
+ok "a second skip.sh KEY still prints the recorded docs-only list when Linear is unreadable" "[ \"\$(cat '$T/skip-out-unreadable')\" = \$'triage\\nspec' ]"
+ok "a second skip.sh KEY with an unreadable issue logs nothing" "[ ! -s '$SFT/logs/factory.jsonl' ]"
+export STUB_ISSUE="$T/issue-code"
+: > "$SFT/logs/factory.jsonl"
+"$B/claimctl.sh" skip ENG-36
+ok "a second claimctl skip keeps the recorded docs-only list after the label is removed" "jq -e '.skipped==[\"triage\",\"spec\"] and .skipReasons=={\"triage\":\"docs-only\",\"spec\":\"docs-only\"}' '$SFT/state/claims/test-app/ENG-36/state.json' >/dev/null"
+ok "a second claimctl skip after the label is removed logs nothing" "[ ! -s '$SFT/logs/factory.jsonl' ]"
+export STUB_ISSUE="$T/issue-docs"
+
+echo "--- a re-claimed ticket records a fresh decision"
+update "$P" '.stages.skip=[] | .stages.docsOnlyLabel="docs-only"'
+export STUB_ISSUE="$T/issue-docs"
+"$B/claimctl.sh" claim ENG-37 >/dev/null 2>&1
+"$B/claimctl.sh" skip ENG-37
+ok "a docs-only claim records the docs-only decision before release" "jq -e '.skipped==[\"triage\",\"spec\"] and .skipReasons=={\"triage\":\"docs-only\",\"spec\":\"docs-only\"}' '$SFT/state/claims/test-app/ENG-37/state.json' >/dev/null"
+"$B/claimctl.sh" release ENG-37 released
+export STUB_ISSUE="$T/issue-code"
+"$B/claimctl.sh" claim ENG-37 >/dev/null 2>&1
+: > "$SFT/logs/factory.jsonl"
+"$B/claimctl.sh" skip ENG-37
+ok "a re-claimed released ticket clears the old docs-only decision and records a fresh one" "jq -e '.skipped==[] and .skipReasons=={}' '$SFT/state/claims/test-app/ENG-37/state.json' >/dev/null"
+export STUB_ISSUE="$T/issue-docs"
+: > "$SFT/logs/factory.jsonl"
+"$B/claimctl.sh" skip ENG-37
+ok "a recorded empty decision is kept when the docs-only label is added later" "jq -e '.skipped==[] and .skipReasons=={}' '$SFT/state/claims/test-app/ENG-37/state.json' >/dev/null && [ ! -s '$SFT/logs/factory.jsonl' ]"
+"$B/claimctl.sh" release ENG-37 released
+
+# An old claim with .skipped: [] and no .skipReasons is not a recorded decision.
+"$B/claimctl.sh" claim ENG-38 >/dev/null 2>&1
+jq '.skipped=[] | del(.skipReasons)' "$SFT/state/claims/test-app/ENG-38/state.json" > "$T/state" && mv "$T/state" "$SFT/state/claims/test-app/ENG-38/state.json"
+"$B/claimctl.sh" release ENG-38 'done'
+"$B/claimctl.sh" claim ENG-38 >/dev/null 2>&1
+export STUB_ISSUE="$T/issue-docs"
+"$B/claimctl.sh" skip ENG-38
+ok "a re-claimed old claim with .skipped: [] and no .skipReasons records a fresh docs-only decision" "jq -e '.skipped==[\"triage\",\"spec\"] and .skipReasons=={\"triage\":\"docs-only\",\"spec\":\"docs-only\"}' '$SFT/state/claims/test-app/ENG-38/state.json' >/dev/null"
+"$B/claimctl.sh" release ENG-38 released
 
 # PR skip line and unchanged intake gates.
 cat > "$T/stub/git" <<'EOF'

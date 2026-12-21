@@ -54,7 +54,7 @@ case $cmd in
         released|done)
           if jq --arg n "$N" \
             '.kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
-             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .ciWaitStartedAt, .ciWaitHead)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .ciWaitStartedAt, .ciWaitHead, .skipped, .skipReasons)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
             RC=0
           else
             echo "claim $K: failed to update $F" >&2
@@ -117,11 +117,12 @@ case $cmd in
  skip)
   F="$(claim_dir "$K")/state.json"; [ -f "$F" ] || { echo "no claim $K" >&2; exit 1; }
   resolve_skip_list "$K"
+  merge_recorded_skip_list "$F" || { echo "claim $K: failed to merge recorded skip list" >&2; exit 1; }
   SKIPPED="$SF_SKIP_LIST"
   S_JSON=$(printf '%s\n' "$SKIPPED" | jq -R 'select(length>0)' | jq -sc .)
   R_JSON=$(printf '%s' "$SF_SKIP_REASONS" | jq -R -s -c 'split("\n") | map(split(" ") | select(length==2) | {(.[0]): .[1]}) | add // {}')
   OLD=$(jq -c '.skipped' "$F")
-  OLDR=$(jq -c '.skipReasons // {}' "$F")
+  OLDR=$(jq -c '.skipReasons' "$F")
   if [ "$OLD" != "$S_JSON" ] || [ "$OLDR" != "$R_JSON" ]; then
     jq --argjson s "$S_JSON" --argjson r "$R_JSON" --arg n "$(date -u +%FT%TZ)" '.skipped=$s | .skipReasons=$r | .updatedAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
     while IFS=' ' read -r name token; do
