@@ -297,6 +297,7 @@ while IFS= read -r path; do
       n=${path#bots-rendered/}; n=${n%/SOUL.md}
       case "$n" in ""|*/*) refuse "not an installed template file: $path";; esac
       src_actual="$path"; src_stage="bots/$n/SOUL.md"; dst="$path"; exe=0;;
+    changelog.d/*) installable=0;;
     ofs/*) installable=0;;
     *) refuse "changed file is outside the installer's ownership: $path";;
   esac
