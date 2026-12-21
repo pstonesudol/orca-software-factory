@@ -74,9 +74,14 @@ new_claim() {
   printf '%s\n' '{"issue":"DEV-254","repo":"acme/test-app","stage":"spec","startedAt":"2026-01-01T00:00:00Z","stageStartedAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}' > "$(state_file)"
 }
 reset_comments() { printf '[]\n' > "$T/comments.json"; : > "$T/comment_bodies"; rm -f "$T/comment_lost"; }
+PLAN_FILE="$HOME/orca/workspaces/test-app/dev-254-test/FACTORY_PLAN.md"
 write_plan() {
   mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"
-  printf '# Plan\n\n## Files to change\n\n```text\n%s\n```\n' "$1" > "$HOME/orca/workspaces/test-app/dev-254-test/FACTORY_PLAN.md"
+  printf '# Plan\n\n## Files to change\n\n```text\n%s\n```\n' "$1" > "$PLAN_FILE"
+}
+write_plan_raw() {
+  mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"
+  printf '%s' "$1" > "$PLAN_FILE"
 }
 defaults() { unset STUB_LIST_FAIL; export STUB_PRS='[]'; }
 run() {
@@ -133,6 +138,31 @@ ok "pull request list failure exits 2, never 0, with no hold or comment" "[ $rc 
 defaults; new_claim; reset_comments; rm -f "$HOME/orca/workspaces/test-app/dev-254-test/FACTORY_PLAN.md"
 run STUB_PRS="$PR19"
 ok "unreadable plan exits 2 with no hold or comment" "[ $rc = 2 ] && jq -e '(.onHold // false) != true and (.overlapPr // null) == null' '$(state_file)' >/dev/null && [ \$(jq 'length' '$T/comments.json') = 0 ] && ! grep -q 'comment add' '$STUB_LOG'"
+
+defaults; new_claim; reset_comments; write_plan_raw $'# Plan\n\n## Files to change\n\n```text\n```\n'
+run STUB_PRS="$PR19"
+ok "an empty fenced file list exits 3 with no claim fields, no comment and names the plan" "[ $rc = 3 ] && jq -e '(.onHold // false) != true and (.overlapPr // null) == null and (.overlapFiles // null) == null' '$(state_file)' >/dev/null && [ \$(jq 'length' '$T/comments.json') = 0 ] && ! grep -q 'comment add' '$STUB_LOG' && grep -q 'overlap:' '$T/err' && grep -q 'FACTORY_PLAN.md' '$T/err'"
+
+defaults; new_claim; reset_comments; write_plan_raw $'# Plan\n\n## Files to change\n\nNo block here.\n'
+run STUB_PRS="$PR19"
+ok "a Files to change heading with no fenced block exits 3" "[ $rc = 3 ] && jq -e '(.onHold // false) != true and (.overlapPr // null) == null' '$(state_file)' >/dev/null && [ \$(jq 'length' '$T/comments.json') = 0 ] && grep -q 'FACTORY_PLAN.md' '$T/err'"
+
+defaults; new_claim; reset_comments; write_plan_raw $'# Plan\n\n## Approach\n\nDo the thing.\n'
+run STUB_PRS="$PR19"
+ok "a plan with no Files to change heading exits 3" "[ $rc = 3 ] && jq -e '(.onHold // false) != true and (.overlapPr // null) == null' '$(state_file)' >/dev/null && [ \$(jq 'length' '$T/comments.json') = 0 ] && grep -q 'FACTORY_PLAN.md' '$T/err'"
+
+defaults; new_claim; reset_comments; write_plan_raw $'# Plan\n\n## Files to change\n\n```text\n\n```\n'
+run STUB_PRS="$PR19"
+ok "an exit 3 plan rejection makes no forge call" "[ $rc = 3 ] && ! grep -q '^gh ' '$STUB_LOG' && ! grep -q '^orca ' '$STUB_LOG'"
+
+defaults; new_claim; reset_comments; write_plan_raw $'# Plan\n\n## Files to change\n\n```text\n```\n'
+"$SF/bin/claimctl.sh" set-field DEV-254 onHold true
+"$SF/bin/claimctl.sh" set-field DEV-254 overlapPr 19
+"$SF/bin/claimctl.sh" set-field DEV-254 overlapFiles bin/merge.sh
+before=$(cat "$(state_file)")
+run STUB_PRS='[{"number":19,"state":"merged","headBranch":"outside/big-change","files":[{"path":"bin/merge.sh"}]}]'
+after=$(cat "$(state_file)")
+ok "an exit 3 plan rejection leaves an existing hold untouched" "[ $rc = 3 ] && [ '$before' = '$after' ] && jq -e '.onHold==true and .overlapPr==19 and .overlapFiles==\"bin/merge.sh\"' '$(state_file)' >/dev/null && [ \$(jq 'length' '$T/comments.json') = 0 ]"
 
 defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'
 run STUB_PRS="$PR19"; rc1=$rc

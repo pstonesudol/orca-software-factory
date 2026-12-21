@@ -3,6 +3,7 @@
 # Exit 0: no overlap (any earlier overlap hold is cleared), proceed.
 # Exit 1: overlap, claim parked on the blocking PR or ticket and commented, stop.
 # Exit 2: cannot determine the plan, open pull requests, active claim plans, or the gate lock, neither hold nor proceed.
+# Exit 3: the plan is readable but has no usable `## Files to change` list; reject it before the developer starts.
 . "$(dirname "$0")/lib.sh"
 K=$1
 [[ "$K" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] || { echo "overlap: invalid issue key" >&2; exit 2; }
@@ -124,6 +125,11 @@ read_other_plans() {
 if ! PLAN_LIST=$(retry read_plan); then
   echo "overlap: cannot read plan for $K (${PLAN:-no worktree plan})" >&2
   exit 2
+fi
+# Reject a readable plan that lists no files to change before any forge call or claim write.
+if ! printf '%s\n' "$PLAN_LIST" | grep -q '[^[:space:]]'; then
+  echo "overlap: plan for $K lists no files to change under ## Files to change ($PLAN)" >&2
+  exit 3
 fi
 # Drop paths named by the global overlap.ignore glob list. A path not in the plan can
 # never match either comparison, so filtering the plan list covers both open pull
