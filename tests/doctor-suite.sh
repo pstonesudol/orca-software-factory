@@ -34,7 +34,14 @@ case "$1 $2 $3" in
 esac
 echo "UNEXPECTED orca $*" >> "$STUB_LOG.bad"; exit 99
 EOF
-chmod +x "$T/stub/gh" "$T/stub/orca"; export STUB_LOG="$T/log/calls" STUB_LABELS="$LABELS" STUB_CO="$T/co"
+# Hermetic docker stub: doctor probes docker even in --offline mode, so keep it off any real daemon.
+# It does not write to STUB_LOG, because existing assertions expect that log to hold only gh and orca calls.
+cat > "$T/stub/docker" <<'EOF'
+#!/bin/bash
+echo "Server Version: stub"
+exit 0
+EOF
+chmod +x "$T/stub/gh" "$T/stub/orca" "$T/stub/docker"; export STUB_LOG="$T/log/calls" STUB_LABELS="$LABELS" STUB_CO="$T/co"
 snap() { (cd "$HOME" 2>/dev/null && find . -print0 | sort -z | xargs -0 stat -f '%N %z %m' 2>/dev/null | shasum | cut -c1-16); }
 doc() { : > "$STUB_LOG"; rm -f "$STUB_LOG.bad"; "$D/setup/doctor.sh" "$@" > "$T/log/doc.out" 2>&1; echo $?; }
 
@@ -321,5 +328,29 @@ rc=$(doc --offline --sf "$ALT")
 ok "doctor --sf shows the implementation slots of the chosen install, not HOME" "[ $rc = 0 ] && grep -q '^      implementation slots: 1 active, 2 held (limit 5, held cap 2)\$' '$T/log/doc.out'"
 ok "doctor --sf warns when the chosen install reached its held cap" "grep -q '^WARN  held claims reached limits.maxHeldClaims: 2 held (cap 2)\$' '$T/log/doc.out'"
 ok "doctor --sf is read only on the chosen install" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ]"
+
+echo "--- DEV-550: doctor reports docker as usable or hung, never FAIL"
+cat > "$T/stub/docker" <<'EOF'
+#!/bin/bash
+echo "Server Version: stub"
+exit 0
+EOF
+chmod +x "$T/stub/docker"
+rc=$(doc --offline)
+ok "usable docker: doctor --offline prints PASS docker is usable and exits 0" "[ $rc = 0 ] && grep -q '^PASS  docker is usable\$' '$T/log/doc.out'"
+cat > "$T/stub/docker" <<'EOF'
+#!/bin/bash
+sleep 120
+EOF
+chmod +x "$T/stub/docker"
+S1=$(snap); rc=$(FACTORY_DOCKER_TIMEOUT=1 doc --offline)
+ok "hung docker: doctor --offline prints a WARN naming hung and still exits 0" "[ $rc = 0 ] && grep -q '^WARN  .*hung' '$T/log/doc.out' && ! grep -q '^FAIL  .*docker' '$T/log/doc.out'"
+ok "hung docker warning is read only: no gh/orca call, no file changed" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ] && [ \"\$(snap)\" = \"$S1\" ]"
+cat > "$T/stub/docker" <<'EOF'
+#!/bin/bash
+echo "Server Version: stub"
+exit 0
+EOF
+chmod +x "$T/stub/docker"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

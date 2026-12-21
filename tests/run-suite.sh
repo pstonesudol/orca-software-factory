@@ -39,7 +39,7 @@ esac
 exit 0
 EOF
 chmod +x "$T/stub/"*
-export STUB_LOG="$T/log/calls"
+export STUB_LOG="$T/log/calls" DOCKER_CALL_LOG="$T/log/docker-calls"
 
 # A real checkout with a local bare origin so init and worktree lookups need no network.
 git init -q -b main "$T/co"
@@ -106,5 +106,76 @@ mkdir -p "$HOME/orca/workspaces/test-app/eng-3-wt"
 : > "$SFT/logs/factory.jsonl"
 WORKER_COST=0.42 "$SFT/bin/run.sh" ENG-3 dev stub/model > "$T/run5.out" 2>&1
 ok "a reported cost is recorded on the worker_start line" "jq -se 'map(select(.event==\"worker_start\")) | length==1 and .[0].cost==0.42 and .[0].issue==\"ENG-3\"' '$SFT/logs/factory.jsonl' >/dev/null"
+
+# DEV-550: a hung or unusable docker adds one skip-docker line to the qa and fix specs only.
+SKIP_LINE="Docker is not usable on this machine right now (the daemon is missing, stopped or hung), so do not run any docker command: it can hang and burn the whole stage. Use the local shellcheck and actionlint binaries instead, and note the docker-based checks as not run in your report."
+hung_docker() {
+  cat > "$T/stub/docker" <<'EOF'
+#!/bin/bash
+echo "docker $*" >> "${DOCKER_CALL_LOG:-/dev/null}"
+sleep 120
+EOF
+  chmod +x "$T/stub/docker"
+}
+usable_docker() {
+  cat > "$T/stub/docker" <<'EOF'
+#!/bin/bash
+echo "docker $*" >> "${DOCKER_CALL_LOG:-/dev/null}"
+echo "Server Version: stub"
+exit 0
+EOF
+  chmod +x "$T/stub/docker"
+}
+
+echo "--- DEV-550: qa with a hung docker gets the skip-docker line"
+hung_docker
+"$SFT/bin/claimctl.sh" claim ENG-4 || exit 1
+mkdir -p "$HOME/orca/workspaces/test-app/eng-4-wt"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"; : > "$DOCKER_CALL_LOG"
+rc=0; FACTORY_DOCKER_TIMEOUT=1 "$SFT/bin/run.sh" ENG-4 qa stub/model > "$T/run6.out" 2>&1 || rc=$?
+S="$SFT/tmp/ENG-4-qa.md"
+ok "qa hung: run.sh exits 0" "[ $rc = 0 ]"
+ok "qa hung: the spec ends with the skip-docker line" "tail -n 1 '$S' | grep -qxF '$SKIP_LINE'"
+ok "qa hung: the skip-docker line appears exactly once" "[ \$(grep -cxF '$SKIP_LINE' '$S') = 1 ]"
+ok "qa hung: the line names the local shellcheck and actionlint binaries and not run" "grep -q 'local shellcheck and actionlint binaries' '$S' && grep -q 'not run' '$S'"
+ok "qa hung: logs/factory.jsonl has the docker not usable line" "jq -se 'map(select(.issue==\"ENG-4\" and .result==\"docker not usable, spec says skip docker\")) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+
+echo "--- DEV-550: fix with a hung docker gets the same line"
+hung_docker
+printf 'Extra instructions for the fix.\n' > "$T/fix-extra.md"
+"$SFT/bin/claimctl.sh" claim ENG-5 || exit 1
+mkdir -p "$HOME/orca/workspaces/test-app/eng-5-wt"
+: > "$SFT/logs/factory.jsonl"; : > "$DOCKER_CALL_LOG"
+rc=0; FACTORY_DOCKER_TIMEOUT=1 "$SFT/bin/run.sh" ENG-5 fix stub/model "$T/fix-extra.md" > "$T/run7.out" 2>&1 || rc=$?
+S="$SFT/tmp/ENG-5-fix.md"
+ok "fix hung: run.sh exits 0 and the spec ends with the skip-docker line" "[ $rc = 0 ] && tail -n 1 '$S' | grep -qxF '$SKIP_LINE'"
+
+echo "--- DEV-550: qa with a usable docker gets no skip-docker line"
+usable_docker
+"$SFT/bin/claimctl.sh" claim ENG-6 || exit 1
+mkdir -p "$HOME/orca/workspaces/test-app/eng-6-wt"
+: > "$SFT/logs/factory.jsonl"; : > "$DOCKER_CALL_LOG"
+rc=0; "$SFT/bin/run.sh" ENG-6 qa stub/model > "$T/run8.out" 2>&1 || rc=$?
+S="$SFT/tmp/ENG-6-qa.md"
+ok "qa usable: run.sh exits 0 and the spec has no skip-docker line" "[ $rc = 0 ] && ! grep -qF 'Docker is not usable' '$S'"
+
+echo "--- DEV-550: dev with a hung docker gets no skip-docker line"
+hung_docker
+"$SFT/bin/claimctl.sh" claim ENG-7 || exit 1
+mkdir -p "$HOME/orca/workspaces/test-app/eng-7-wt"
+: > "$SFT/logs/factory.jsonl"; : > "$DOCKER_CALL_LOG"
+rc=0; FACTORY_DOCKER_TIMEOUT=1 "$SFT/bin/run.sh" ENG-7 dev stub/model > "$T/run9.out" 2>&1 || rc=$?
+S="$SFT/tmp/ENG-7-dev.md"
+ok "dev hung: run.sh exits 0 and the spec has no skip-docker line" "[ $rc = 0 ] && ! grep -qF 'Docker is not usable' '$S'"
+ok "dev hung: run.sh did not probe docker at all" "[ ! -s '$DOCKER_CALL_LOG' ]"
+
+echo "--- DEV-550: qa with a hung docker still starts one worker and records the dispatch"
+hung_docker
+"$SFT/bin/claimctl.sh" claim ENG-8 || exit 1
+mkdir -p "$HOME/orca/workspaces/test-app/eng-8-wt"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"; : > "$DOCKER_CALL_LOG"
+rc=0; FACTORY_DOCKER_TIMEOUT=1 "$SFT/bin/run.sh" ENG-8 qa stub/model > "$T/run10.out" 2>&1 || rc=$?
+ok "qa hung: still starts exactly one worker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ]"
+ok "qa hung: still records the dispatch on the claim" "jq -e '.dispatchId==\"disp-run-1\"' '$SFT/state/claims/test-app/ENG-8/state.json' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
