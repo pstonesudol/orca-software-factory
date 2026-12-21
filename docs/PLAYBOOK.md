@@ -137,5 +137,23 @@ If intake-policy.json linear.onlyIssues is a non-empty list, consider ONLY those
 ## Linear CLI syntax (verified)
 orca linear status set KEY --to "State"; orca linear label add|remove KEY --label name; orca linear comment add KEY --body "text"; orca linear assignee set KEY --me; orca linear issue KEY --json [--relations]; orca linear list-issues --team <configured-team> --project "$FACTORY_PROJECT" --state Todo --label agent-ready --assignee me --json. Linear calls sometimes fail once with "fetch failed": retry before concluding.
 
-## Model IDs
+## Model IDs and the role to model map
 Use exactly the IDs in intake-policy.json models (verified against opencode models).
+Each list is ordered primary first, then the fallback used on failure, rate limit or timeout.
+
+| Key | Who runs on it | Notes |
+| --- | --- | --- |
+| `factory-lead` | Orchestrator chats and sweeps | Leads intake, events, approvals and reports |
+| `architect` | Stage architect | Plans and writes FACTORY_PLAN.md |
+| `spec-validator` | Stage spec | Checks the plan against the issue |
+| `developer` | Stage dev | Implements on factory/<ISSUE> |
+| `qa-validator` | Stage qa | Runs checks and records evidence per criterion |
+| `code-reviewer` | Stage review and the Code Reviewer bot route | Reviews the git diff |
+| `pr-maintenance` | Stage fix | Fixes failing CI, review comments and conflicts |
+| `triage` | Stage triage and the Lightweight Triage bot | Screens tickets before any build |
+| `escalation` | The Complex Escalation bot and the two-failure escalation | Retries a stage once at the escalation model |
+| `ideas.models.design` | Idea lane design pass | Follows the Architect list |
+| `ideas.models.criteria` | Idea lane criteria pass | Follows the Spec Validator list |
+
+A stage that fails twice escalates once to models.escalation; after that label the ticket needs-human, comment, release the claim and stop.
+The Installer is a maintenance bot with no policy model key.
