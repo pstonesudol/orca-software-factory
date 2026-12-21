@@ -31,7 +31,7 @@ case "$*" in
   api\ repos/acme/test-app/compare/*\ --jq\ .merge_base_commit.sha)
     [ "$STUB_MERGE_BASE_FAIL" = 1 ] && { echo "stub merge base failure" >&2; exit 1; }
     echo "${STUB_MERGE_BASE_SHA:-basetip000}"; exit 0;;
-  "pr view"*) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; exit 0;;
+  "pr view"*) echo '{"headSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'; exit 0;;
   "pr diff"*) echo "diff --git a/file b/file"; exit 0;;
 esac
 exit 0
@@ -55,7 +55,20 @@ case "$1 $2" in
       "$HOME/.orca/software-factory/bin/review-stage.sh" check "$REVIEW_RACE_KEY" > "$STUB_LOG.check" 2>&1
     fi
     echo '{"ok":true,"result":{"messageId":"msg-1","chatId":"chat-1"}}';;
-  "orchestration worker-show") echo '{"ok":true,"result":{"stage":"running"}}';;
+  "orchestration worker-show")
+    if [ -n "${REVIEW_SHOW_FAIL:-}" ] && grep -q '^orca orchestration worker-stop ' "$STUB_LOG" 2>/dev/null; then
+      if [ "$REVIEW_SHOW_FAIL" = invalid ]; then echo 'not-json'; exit 0; fi
+      echo 'not-json'
+      exit 1
+    fi
+    if [ -n "${REVIEW_SETTLED_MARKER:-}" ] && [ -f "$REVIEW_SETTLED_MARKER" ]; then echo '{"ok":true,"result":{"stage":"settled"}}'; else echo '{"ok":true,"result":{"stage":"running"}}'; fi;;
+  "orchestration worker-stop")
+    if [ -n "${REVIEW_STOP_FAIL:-}" ]; then
+      [ -z "${REVIEW_STOP_SETTLES:-}" ] || : > "$REVIEW_STOP_SETTLES"
+      echo '{"ok":false,"error":"stub worker-stop failure"}'
+      exit 1
+    fi
+    echo '{"ok":true}';;
   "orchestration worker-start") echo '{"ok":true,"result":{"dispatchId":"disp-1"}}';;
 esac
 exit 0
@@ -199,6 +212,8 @@ fresh_claim ENG-8
 "$SFT/bin/claimctl.sh" set-field ENG-8 botChatId chat-old
 "$SFT/bin/claimctl.sh" set-field ENG-8 botSentAt "2026-12-14T09:00:00Z"
 "$SFT/bin/claimctl.sh" set-field ENG-8 botHead bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+"$SFT/bin/claimctl.sh" set-field ENG-8 reviewPostedHead bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+"$SFT/bin/claimctl.sh" set-field ENG-8 reviewPostedAt "2026-12-14T10:01:00Z"
 : > "$STUB_LOG"
 REVIEW_SEND_FAIL=1 "$SFT/bin/review-stage.sh" start ENG-8 12 > "$T/log/r8" 2>&1; rc=$?
 ok "failed send: start exits 1" "[ $rc = 1 ]"
@@ -211,6 +226,8 @@ ok "failed send: preserves botMsgId" "[ \"\$(field ENG-8 botMsgId)\" = msg-old ]
 ok "failed send: preserves botChatId" "[ \"\$(field ENG-8 botChatId)\" = chat-old ]"
 ok "failed send: preserves botSentAt" "[ \"\$(field ENG-8 botSentAt)\" = 2026-12-14T09:00:00Z ]"
 ok "failed send: preserves botHead" "[ \"\$(field ENG-8 botHead)\" = bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ]"
+ok "failed send: preserves reviewPostedHead" "[ \"\$(field ENG-8 reviewPostedHead)\" = bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ]"
+ok "failed send: preserves reviewPostedAt" "[ \"\$(field ENG-8 reviewPostedAt)\" = 2026-12-14T10:01:00Z ]"
 ok "failed send: logs the failed request" "grep -q 'bot review request FAILED to send' '$SFT/logs/factory.jsonl'"
 
 # 9. Attempt cap must not release a claim whose bot review is healthy and still inside the window.
@@ -256,98 +273,314 @@ ok "busy claim lock: start sends no review request" "! grep -q '^orca orchestrat
 ok "busy claim lock: start records no bot route" "[ -z \"\$(field ENG-11 reviewRoute)\" ]"
 "$SFT/bin/claimctl.sh" unlock ENG-11
 
-# 12. Mergeability gate: conflict refuses a bot review request and leaves the claim untouched.
+# 12. A late reply for the current head is accepted while the fallback worker reviewer is still running.
 fresh_claim ENG-12
-BEFORE=$(cat "$SFT/state/claims/test-app/ENG-12/state.json")
+"$SFT/bin/claimctl.sh" set-field ENG-12 reviewRoute worker-fallback
+"$SFT/bin/claimctl.sh" set-field ENG-12 dispatchId disp-1
+"$SFT/bin/claimctl.sh" set-field ENG-12 botSentAt "$(date -u -v-20M +%FT%TZ)"
+printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply12"
+printf 'QA: PASS\nQA evidence\n' > "$T/qa12"
+: > "$STUB_LOG"
+"$SFT/bin/review-stage.sh" finish ENG-12 12 "$T/reply12" "$T/qa12" stub/qa-model > "$T/log/r12" 2>&1; rc=$?
+ok "late reply while worker runs: finish exits 0" "[ $rc = 0 ]"
+ok "late reply while worker runs: posts exactly one PR comment" "[ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ]"
+ok "late reply while worker runs: stops the fallback worker" "grep -q '^orca orchestration worker-stop --dispatch disp-1 ' '$STUB_LOG'"
+ok "late reply while worker runs: records botReplyAt" "[ -n \"\$(field ENG-12 botReplyAt)\" ]"
+ok "late reply while worker runs: records botVerdict APPROVED" "[ \"\$(field ENG-12 botVerdict)\" = APPROVED ]"
+ok "late reply while worker runs: records botLateAccepted" "[ -n \"\$(field ENG-12 botLateAccepted)\" ]"
+ok "late reply while worker runs: sets reviewRoute back to bot" "[ \"\$(field ENG-12 reviewRoute)\" = bot ]"
+ok "late reply while worker runs: logs the acceptance" "grep -q 'late bot reply accepted for head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: fallback worker disp-1 stopped' '$SFT/logs/factory.jsonl'"
+ok "late reply while worker runs: records the posted review head" "[ \"\$(field ENG-12 reviewPostedHead)\" = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ]"
+
+# 13. A late reply after the worker review posted is still ignored.
+fresh_claim ENG-13
+"$SFT/bin/claimctl.sh" set-field ENG-13 reviewRoute worker-fallback
+"$SFT/bin/claimctl.sh" set-field ENG-13 dispatchId disp-1
+"$SFT/bin/claimctl.sh" set-field ENG-13 reviewPostedHead aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+"$SFT/bin/claimctl.sh" set-field ENG-13 botSentAt "$(date -u -v-20M +%FT%TZ)"
+printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply13"
+printf 'QA: PASS\nQA evidence\n' > "$T/qa13"
+: > "$STUB_LOG"
+"$SFT/bin/review-stage.sh" finish ENG-13 12 "$T/reply13" "$T/qa13" stub/qa-model > "$T/log/r13" 2>&1; rc=$?
+ok "late reply after worker posted: finish exits 4" "[ $rc = 4 ]"
+ok "late reply after worker posted: reports the posted review for the head" "grep -q '^IGNORED: late bot reply ignored: the worker review is already posted for head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' '$T/log/r13'"
+ok "late reply after worker posted: logs the ignored reply" "grep -q 'late bot reply ignored: the worker review is already posted for head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' '$SFT/logs/factory.jsonl'"
+ok "late reply after worker posted: posts no comment" "! grep -q '^gh pr comment ' '$STUB_LOG'"
+ok "late reply after worker posted: stops no worker" "! grep -q '^orca orchestration worker-stop ' '$STUB_LOG'"
+ok "late reply after worker posted: records no botReplyAt" "[ -z \"\$(field ENG-13 botReplyAt)\" ]"
+
+# 14. A CHANGES REQUESTED late reply while the worker runs exits 3, posts the comment and stops the worker.
+fresh_claim ENG-14
+"$SFT/bin/claimctl.sh" set-field ENG-14 reviewRoute worker-fallback
+"$SFT/bin/claimctl.sh" set-field ENG-14 dispatchId disp-1
+"$SFT/bin/claimctl.sh" set-field ENG-14 botSentAt "$(date -u -v-20M +%FT%TZ)"
+printf 'REVIEW: CHANGES REQUESTED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nFix the bug.\n' > "$T/reply14"
+printf 'QA: PASS\nQA evidence\n' > "$T/qa14"
+: > "$STUB_LOG"
+"$SFT/bin/review-stage.sh" finish ENG-14 12 "$T/reply14" "$T/qa14" stub/qa-model > "$T/log/r14" 2>&1; rc=$?
+ok "late changes requested while worker runs: finish exits 3" "[ $rc = 3 ]"
+ok "late changes requested while worker runs: posts exactly one PR comment" "[ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ]"
+ok "late changes requested while worker runs: stops the fallback worker" "grep -q '^orca orchestration worker-stop --dispatch disp-1 ' '$STUB_LOG'"
+ok "late changes requested while worker runs: records botVerdict CHANGES_REQUESTED" "[ \"\$(field ENG-14 botVerdict)\" = CHANGES_REQUESTED ]"
+ok "late changes requested while worker runs: sets reviewRoute back to bot" "[ \"\$(field ENG-14 reviewRoute)\" = bot ]"
+ok "late changes requested while worker runs: records no approval" "[ -z \"\$(field ENG-14 reviewApproved)\" ]"
+
+# 15. The bot reply timeout is read from stageRouting.botReplyTimeoutMinutes and validated.
+fresh_claim ENG-15
+"$SFT/bin/claimctl.sh" set-field ENG-15 reviewRoute bot
+"$SFT/bin/claimctl.sh" set-field ENG-15 botSentAt "$(date -u -v-11M +%FT%TZ)"
+cp "$SFT/intake-policy.json" "$T/policy.before-timeout"
+jq '.stageRouting.botReplyTimeoutMinutes=20' "$SFT/intake-policy.json" > "$T/pol15" && mv "$T/pol15" "$SFT/intake-policy.json"
+"$SFT/bin/review-stage.sh" check ENG-15 > "$T/log/r15a" 2>&1; rc=$?
+ok "timeout setting: check exits 0 within a 20 minute window" "[ $rc = 0 ]"
+ok "timeout setting: check reports waiting 11 of 20 minutes" "grep -q 'waiting: 11 of 20 minutes' '$T/log/r15a'"
+ok "timeout setting: check prints no FALLBACK within the window" "! grep -q 'FALLBACK' '$T/log/r15a'"
+ok "timeout setting: check keeps the bot route within the window" "[ \"\$(field ENG-15 reviewRoute)\" = bot ]"
+: > "$STUB_LOG"
+"$SFT/bin/recover.sh" > "$T/log/r15rec" 2>&1; rc=$?
+ok "timeout setting: recover exits 0" "[ $rc = 0 ]"
+ok "timeout setting: recover reports bot review running 11 of 20 minutes" "grep -q 'bot review running (11 of 20 minutes)' '$T/log/r15rec'"
+ok "timeout setting: recover keeps the bot route within the window" "[ \"\$(field ENG-15 reviewRoute)\" = bot ]"
+"$SFT/bin/claimctl.sh" set-field ENG-15 botSentAt "$(date -u -v-21M +%FT%TZ)"
+"$SFT/bin/review-stage.sh" check ENG-15 > "$T/log/r15b" 2>&1; rc=$?
+ok "timeout setting: check exits 0 past the 20 minute window" "[ $rc = 0 ]"
+ok "timeout setting: check reports FALLBACK past the window" "grep -q 'FALLBACK' '$T/log/r15b'"
+ok "timeout setting: check records worker-fallback past the window" "[ \"\$(field ENG-15 reviewRoute)\" = worker-fallback ]"
+for v in 3 20 30; do
+  jq --argjson v "$v" '.stageRouting.botReplyTimeoutMinutes=$v' "$SFT/intake-policy.json" > "$T/pol15" && mv "$T/pol15" "$SFT/intake-policy.json"
+  "$D/setup/validate-policy.sh" "$SFT/intake-policy.json" > "$T/log/val15" 2>&1; rc=$?
+  ok "timeout setting: validate-policy accepts $v" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/val15'"
+done
+jq 'del(.stageRouting.botReplyTimeoutMinutes)' "$SFT/intake-policy.json" > "$T/pol15" && mv "$T/pol15" "$SFT/intake-policy.json"
+"$D/setup/validate-policy.sh" "$SFT/intake-policy.json" > "$T/log/val15" 2>&1; rc=$?
+ok "timeout setting: validate-policy accepts an absent setting" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/val15'"
+for v in 2 31 '"10"'; do
+  jq --argjson v "$v" '.stageRouting.botReplyTimeoutMinutes=$v' "$SFT/intake-policy.json" > "$T/pol15" && mv "$T/pol15" "$SFT/intake-policy.json"
+  "$D/setup/validate-policy.sh" "$SFT/intake-policy.json" > "$T/log/val15" 2>&1; rc=$?
+  ok "timeout setting: validate-policy rejects $v" "[ $rc != 0 ] && grep -q '^FAIL  optional stageRouting.botReplyTimeoutMinutes' '$T/log/val15'"
+done
+cp "$T/policy.before-timeout" "$SFT/intake-policy.json"
+
+# 16. An invalid late reply while the fallback worker is live is ignored, leaving the worker running.
+fresh_claim ENG-16
+"$SFT/bin/claimctl.sh" set-field ENG-16 reviewRoute worker-fallback
+"$SFT/bin/claimctl.sh" set-field ENG-16 dispatchId disp-1
+"$SFT/bin/claimctl.sh" set-field ENG-16 botSentAt "$(date -u -v-20M +%FT%TZ)"
+printf 'REVIEW: APPROVED\nHEAD: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply16"
+printf 'QA: PASS\nQA evidence\n' > "$T/qa16"
+: > "$STUB_LOG"
+"$SFT/bin/review-stage.sh" finish ENG-16 12 "$T/reply16" "$T/qa16" stub/qa-model > "$T/log/r16" 2>&1; rc=$?
+ok "stale head while worker runs: finish exits 4 to leave the worker alone" "[ $rc = 4 ]"
+ok "stale head while worker runs: reports IGNORED, not REJECTED" "grep -q '^IGNORED: late bot reply ignored: invalid reply while fallback worker disp-1 is still live: reply is for head bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, current head is aaaaaaa' '$T/log/r16' && ! grep -q 'REJECTED' '$T/log/r16'"
+ok "stale head while worker runs: logs the ignored reply, not a rejection" "grep -q 'late bot reply ignored: invalid reply while fallback worker disp-1 is still live: reply is for head' '$SFT/logs/factory.jsonl' && ! grep -q 'bot reply rejected:' '$SFT/logs/factory.jsonl'"
+ok "stale head while worker runs: suggests no second worker" "! grep -q 'run.sh' '$T/log/r16'"
+ok "stale head while worker runs: stops no worker" "! grep -q '^orca orchestration worker-stop ' '$STUB_LOG'"
+ok "stale head while worker runs: posts no comment" "! grep -q '^gh pr comment ' '$STUB_LOG'"
+ok "stale head while worker runs: keeps reviewRoute worker-fallback" "[ \"\$(field ENG-16 reviewRoute)\" = worker-fallback ]"
+ok "stale head while worker runs: records no botLateAccepted" "[ -z \"\$(field ENG-16 botLateAccepted)\" ]"
+ok "stale head while worker runs: records no botReplyAt" "[ -z \"\$(field ENG-16 botReplyAt)\" ]"
+ok "stale head while worker runs: records no reviewPostedHead" "[ -z \"\$(field ENG-16 reviewPostedHead)\" ]"
+
+# 17. A failed worker-stop while the fallback worker is still live does not accept the late reply and posts nothing.
+fresh_claim ENG-17
+"$SFT/bin/claimctl.sh" set-field ENG-17 reviewRoute worker-fallback
+"$SFT/bin/claimctl.sh" set-field ENG-17 dispatchId disp-1
+"$SFT/bin/claimctl.sh" set-field ENG-17 botSentAt "$(date -u -v-20M +%FT%TZ)"
+printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply17"
+printf 'QA: PASS\nQA evidence\n' > "$T/qa17"
+: > "$STUB_LOG"
+REVIEW_STOP_FAIL=1 "$SFT/bin/review-stage.sh" finish ENG-17 12 "$T/reply17" "$T/qa17" stub/qa-model > "$T/log/r17" 2>&1; rc=$?
+ok "failed stop with live worker: finish exits 5 to retry" "[ $rc = 5 ]"
+ok "failed stop with live worker: reports BUSY and not accepted" "grep -q '^BUSY: late bot reply not accepted' '$T/log/r17' && ! grep -q 'posted on PR' '$T/log/r17'"
+ok "failed stop with live worker: attempts to stop the fallback worker" "grep -q '^orca orchestration worker-stop --dispatch disp-1 ' '$STUB_LOG'"
+ok "failed stop with live worker: re-checks whether the worker is live" "grep -q '^orca orchestration worker-show --dispatch disp-1 ' '$STUB_LOG'"
+ok "failed stop with live worker: posts no comment" "! grep -q '^gh pr comment ' '$STUB_LOG'"
+ok "failed stop with live worker: keeps reviewRoute worker-fallback" "[ \"\$(field ENG-17 reviewRoute)\" = worker-fallback ]"
+ok "failed stop with live worker: records no botLateAccepted" "[ -z \"\$(field ENG-17 botLateAccepted)\" ]"
+ok "failed stop with live worker: records no botReplyAt" "[ -z \"\$(field ENG-17 botReplyAt)\" ]"
+ok "failed stop with live worker: records no reviewPostedHead" "[ -z \"\$(field ENG-17 reviewPostedHead)\" ]"
+ok "failed stop with live worker: logs the retryable refusal" "grep -q 'late bot reply not accepted: fallback worker disp-1 is still live or its status is unknown after worker-stop failed' '$SFT/logs/factory.jsonl'"
+
+# 18. A failed worker-stop is accepted when the worker is no longer live afterwards.
+fresh_claim ENG-18
+"$SFT/bin/claimctl.sh" set-field ENG-18 reviewRoute worker-fallback
+"$SFT/bin/claimctl.sh" set-field ENG-18 dispatchId disp-1
+"$SFT/bin/claimctl.sh" set-field ENG-18 botSentAt "$(date -u -v-20M +%FT%TZ)"
+printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply18"
+printf 'QA: PASS\nQA evidence\n' > "$T/qa18"
+: > "$STUB_LOG"
+REVIEW_STOP_FAIL=1 REVIEW_STOP_SETTLES="$T/log/worker18-settled" REVIEW_SETTLED_MARKER="$T/log/worker18-settled" "$SFT/bin/review-stage.sh" finish ENG-18 12 "$T/reply18" "$T/qa18" stub/qa-model > "$T/log/r18" 2>&1; rc=$?
+ok "failed stop with gone worker: finish exits 0" "[ $rc = 0 ]"
+ok "failed stop with gone worker: posts exactly one PR comment" "[ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ]"
+ok "failed stop with gone worker: records botLateAccepted" "[ -n \"\$(field ENG-18 botLateAccepted)\" ]"
+ok "failed stop with gone worker: sets reviewRoute back to bot" "[ \"\$(field ENG-18 reviewRoute)\" = bot ]"
+ok "failed stop with gone worker: logs the acceptance without claiming a stop" "grep -q 'late bot reply accepted for head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: fallback worker disp-1 no longer live' '$SFT/logs/factory.jsonl'"
+
+# 19. A failed worker-stop plus a failed or invalid worker-show is not treated as the worker gone.
+n=19
+for mode in error invalid; do
+  fresh_claim "ENG-$n"
+  "$SFT/bin/claimctl.sh" set-field "ENG-$n" reviewRoute worker-fallback
+  "$SFT/bin/claimctl.sh" set-field "ENG-$n" dispatchId disp-1
+  "$SFT/bin/claimctl.sh" set-field "ENG-$n" botSentAt "$(date -u -v-20M +%FT%TZ)"
+  printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply$n"
+  printf 'QA: PASS\nQA evidence\n' > "$T/qa$n"
+  : > "$STUB_LOG"
+  REVIEW_STOP_FAIL=1 REVIEW_SHOW_FAIL="$mode" "$SFT/bin/review-stage.sh" finish "ENG-$n" 12 "$T/reply$n" "$T/qa$n" stub/qa-model > "$T/log/r$n" 2>&1; rc=$?
+  ok "failed stop with unreadable worker ($mode): finish exits 5" "[ $rc = 5 ]"
+  ok "failed stop with unreadable worker ($mode): reports BUSY and not accepted" "grep -q '^BUSY: late bot reply not accepted' '$T/log/r$n' && ! grep -q 'posted on PR' '$T/log/r$n'"
+  ok "failed stop with unreadable worker ($mode): attempts stop and status check" "grep -q '^orca orchestration worker-stop --dispatch disp-1 ' '$STUB_LOG' && grep -q '^orca orchestration worker-show --dispatch disp-1 ' '$STUB_LOG'"
+  ok "failed stop with unreadable worker ($mode): posts no comment" "! grep -q '^gh pr comment ' '$STUB_LOG'"
+  ok "failed stop with unreadable worker ($mode): keeps reviewRoute worker-fallback" "[ \"\$(field ENG-$n reviewRoute)\" = worker-fallback ]"
+  ok "failed stop with unreadable worker ($mode): records no botLateAccepted" "[ -z \"\$(field ENG-$n botLateAccepted)\" ]"
+  ok "failed stop with unreadable worker ($mode): records no botReplyAt" "[ -z \"\$(field ENG-$n botReplyAt)\" ]"
+  ok "failed stop with unreadable worker ($mode): records no reviewPostedHead" "[ -z \"\$(field ENG-$n reviewPostedHead)\" ]"
+  n=$((n + 1))
+done
+
+# 21. A late reply without a verdict while the fallback worker is live is ignored, not rejected.
+fresh_claim ENG-21
+"$SFT/bin/claimctl.sh" set-field ENG-21 reviewRoute worker-fallback
+"$SFT/bin/claimctl.sh" set-field ENG-21 dispatchId disp-1
+"$SFT/bin/claimctl.sh" set-field ENG-21 botSentAt "$(date -u -v-20M +%FT%TZ)"
+printf 'HEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo verdict line.\n' > "$T/reply21"
+printf 'QA: PASS\nQA evidence\n' > "$T/qa21"
+: > "$STUB_LOG"
+"$SFT/bin/review-stage.sh" finish ENG-21 12 "$T/reply21" "$T/qa21" stub/qa-model > "$T/log/r21" 2>&1; rc=$?
+ok "missing verdict while worker runs: finish exits 4" "[ $rc = 4 ]"
+ok "missing verdict while worker runs: reports IGNORED for no verdict line" "grep -q '^IGNORED: late bot reply ignored: invalid reply while fallback worker disp-1 is still live: no verdict line' '$T/log/r21' && ! grep -q 'REJECTED' '$T/log/r21'"
+ok "missing verdict while worker runs: stops no worker and posts no comment" "! grep -q '^orca orchestration worker-stop ' '$STUB_LOG' && ! grep -q '^gh pr comment ' '$STUB_LOG'"
+ok "missing verdict while worker runs: records no botLateAccepted or botReplyAt" "[ -z \"\$(field ENG-21 botLateAccepted)\" ] && [ -z \"\$(field ENG-21 botReplyAt)\" ]"
+
+# 22. A late reply from a disallowed model while the fallback worker is live is ignored, not rejected.
+fresh_claim ENG-22
+"$SFT/bin/claimctl.sh" set-field ENG-22 reviewRoute worker-fallback
+"$SFT/bin/claimctl.sh" set-field ENG-22 dispatchId disp-1
+"$SFT/bin/claimctl.sh" set-field ENG-22 botSentAt "$(date -u -v-20M +%FT%TZ)"
+printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: evil/model\nNo findings.\n' > "$T/reply22"
+printf 'QA: PASS\nQA evidence\n' > "$T/qa22"
+: > "$STUB_LOG"
+"$SFT/bin/review-stage.sh" finish ENG-22 12 "$T/reply22" "$T/qa22" stub/qa-model > "$T/log/r22" 2>&1; rc=$?
+ok "disallowed model while worker runs: finish exits 4" "[ $rc = 4 ]"
+ok "disallowed model while worker runs: reports IGNORED for the model" "grep -q '^IGNORED: late bot reply ignored: invalid reply while fallback worker disp-1 is still live: model evil/model is not in policy models.code-reviewer' '$T/log/r22' && ! grep -q 'REJECTED' '$T/log/r22'"
+ok "disallowed model while worker runs: stops no worker and posts no comment" "! grep -q '^orca orchestration worker-stop ' '$STUB_LOG' && ! grep -q '^gh pr comment ' '$STUB_LOG'"
+ok "disallowed model while worker runs: records no botLateAccepted or botReplyAt" "[ -z \"\$(field ENG-22 botLateAccepted)\" ] && [ -z \"\$(field ENG-22 botReplyAt)\" ]"
+
+# 23. An explicit new bot review request clears the posted-review marker so the fresh reply is accepted.
+fresh_claim ENG-23
+"$SFT/bin/claimctl.sh" set-field ENG-23 reviewRoute bot
+"$SFT/bin/claimctl.sh" set-field ENG-23 reviewPostedHead aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+"$SFT/bin/claimctl.sh" set-field ENG-23 reviewPostedAt "2026-12-14T10:01:00Z"
+"$SFT/bin/claimctl.sh" set-field ENG-23 botReplyAt "2026-12-14T10:00:00Z"
+"$SFT/bin/claimctl.sh" set-field ENG-23 botVerdict APPROVED
+"$SFT/bin/claimctl.sh" set-field ENG-23 botModel stub/old-model
+"$SFT/bin/claimctl.sh" set-field ENG-23 botSentAt "2026-12-14T09:00:00Z"
+printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply23"
+printf 'QA: PASS\nQA evidence\n' > "$T/qa23"
+: > "$STUB_LOG"
+"$SFT/bin/review-stage.sh" start ENG-23 12 > "$T/log/r23start" 2>&1; rc=$?
+ok "new bot request: start exits 0" "[ $rc = 0 ]"
+ok "new bot request: clears reviewPostedHead" "[ -z \"\$(field ENG-23 reviewPostedHead)\" ]"
+ok "new bot request: clears reviewPostedAt" "[ -z \"\$(field ENG-23 reviewPostedAt)\" ]"
+ok "new bot request: clears botReplyAt" "[ -z \"\$(field ENG-23 botReplyAt)\" ]"
+: > "$STUB_LOG"
+"$SFT/bin/review-stage.sh" finish ENG-23 12 "$T/reply23" "$T/qa23" stub/qa-model > "$T/log/r23finish" 2>&1; rc=$?
+ok "new bot request: fresh reply is posted, not ignored" "[ $rc = 0 ] && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && ! grep -q 'IGNORED' '$T/log/r23finish'"
+ok "new bot request: records reviewPostedHead for the current head" "[ \"\$(field ENG-23 reviewPostedHead)\" = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ]"
+ok "new bot request: records botReplyAt" "[ -n \"\$(field ENG-23 botReplyAt)\" ]"
+
+# 24. Mergeability gate: conflict refuses a bot review request and leaves the claim untouched.
+fresh_claim ENG-24
+BEFORE=$(cat "$SFT/state/claims/test-app/ENG-24/state.json")
 : > "$STUB_LOG"; rm -f "$STUB_MERGE_COUNTER"
-rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE=conflict "$SFT/bin/review-stage.sh" start ENG-12 42 > "$T/log/r12" 2>&1 || rc=$?
+rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE=conflict "$SFT/bin/review-stage.sh" start ENG-24 42 > "$T/log/r24" 2>&1 || rc=$?
 ok "mergeability conflict: start exits 2" "[ $rc = 2 ]"
-ok "mergeability conflict: message names the conflict step" "grep -q '^refusing to request a review for ENG-12: PR 42 conflicts with main (state: conflict). No review was requested.' '$T/log/r12' && grep -q 'Run the conflict step first (bin/run.sh ENG-12 fix <model>, the pr-maintenance stage)' '$T/log/r12' && grep -q 'bin/review-stage.sh start ENG-12 42 again' '$T/log/r12'"
+ok "mergeability conflict: message names the conflict step" "grep -q '^refusing to request a review for ENG-24: PR 42 conflicts with main (state: conflict). No review was requested.' '$T/log/r24' && grep -q 'Run the conflict step first (bin/run.sh ENG-24 fix <model>, the pr-maintenance stage)' '$T/log/r24' && grep -q 'bin/review-stage.sh start ENG-24 42 again' '$T/log/r24'"
 ok "mergeability conflict: sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
-ok "mergeability conflict: leaves the claim untouched" "[ \"\$(cat '$SFT/state/claims/test-app/ENG-12/state.json')\" = '$BEFORE' ]"
-ok "mergeability conflict: records no reviewRoute or botSentAt" "[ -z \"\$(field ENG-12 reviewRoute)\" ] && [ -z \"\$(field ENG-12 botSentAt)\" ]"
-ok "mergeability conflict: releases the claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-12' ]"
+ok "mergeability conflict: leaves the claim untouched" "[ \"\$(cat '$SFT/state/claims/test-app/ENG-24/state.json')\" = '$BEFORE' ]"
+ok "mergeability conflict: records no reviewRoute or botSentAt" "[ -z \"\$(field ENG-24 reviewRoute)\" ] && [ -z \"\$(field ENG-24 botSentAt)\" ]"
+ok "mergeability conflict: releases the claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-24' ]"
 ok "mergeability conflict: no ancestry read is needed" "! grep -q 'repos/acme/test-app/branches' '$STUB_LOG' && ! grep -q 'repos/acme/test-app/compare' '$STUB_LOG'"
 
-# 13. Mergeability gate: behind refuses a bot review request and leaves the claim untouched.
-fresh_claim ENG-13
-BEFORE=$(cat "$SFT/state/claims/test-app/ENG-13/state.json")
+# 25. Mergeability gate: behind refuses a bot review request and leaves the claim untouched.
+fresh_claim ENG-25
+BEFORE=$(cat "$SFT/state/claims/test-app/ENG-25/state.json")
 : > "$STUB_LOG"; rm -f "$STUB_MERGE_COUNTER"
-rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE=behind "$SFT/bin/review-stage.sh" start ENG-13 42 > "$T/log/r13" 2>&1 || rc=$?
+rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE=behind "$SFT/bin/review-stage.sh" start ENG-25 42 > "$T/log/r25" 2>&1 || rc=$?
 ok "mergeability behind: start exits 2" "[ $rc = 2 ]"
-ok "mergeability behind: message names the update-branch step" "grep -q '^refusing to request a review for ENG-13: PR 42 is behind main (state: behind). No review was requested.' '$T/log/r13' && grep -q 'Run the update-branch step first (bin/run.sh ENG-13 fix <model>, the pr-maintenance stage, updates the branch from main and pushes)' '$T/log/r13'"
+ok "mergeability behind: message names the update-branch step" "grep -q '^refusing to request a review for ENG-25: PR 42 is behind main (state: behind). No review was requested.' '$T/log/r25' && grep -q 'Run the update-branch step first (bin/run.sh ENG-25 fix <model>, the pr-maintenance stage, updates the branch from main and pushes)' '$T/log/r25'"
 ok "mergeability behind: sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
-ok "mergeability behind: leaves the claim untouched" "[ \"\$(cat '$SFT/state/claims/test-app/ENG-13/state.json')\" = '$BEFORE' ]"
-ok "mergeability behind: releases the claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-13' ]"
+ok "mergeability behind: leaves the claim untouched" "[ \"\$(cat '$SFT/state/claims/test-app/ENG-25/state.json')\" = '$BEFORE' ]"
+ok "mergeability behind: releases the claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-25' ]"
 
-# 14. Mergeability gate: clean proceeds and sends the request.
-fresh_claim ENG-14
+# 26. Mergeability gate: clean proceeds and sends the request.
+fresh_claim ENG-26
 : > "$STUB_LOG"; rm -f "$STUB_MERGE_COUNTER"
-rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE=clean "$SFT/bin/review-stage.sh" start ENG-14 42 > "$T/log/r14" 2>&1 || rc=$?
+rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE=clean "$SFT/bin/review-stage.sh" start ENG-26 42 > "$T/log/r26" 2>&1 || rc=$?
 ok "mergeability clean: start exits 0" "[ $rc = 0 ]"
-ok "mergeability clean: request is sent" "grep -q '^orca orchestration send ' '$STUB_LOG' && grep -q '^sent msg-1 chat chat-1' '$T/log/r14'"
-ok "mergeability clean: records the bot route" "[ \"\$(field ENG-14 reviewRoute)\" = bot ]"
+ok "mergeability clean: request is sent" "grep -q '^orca orchestration send ' '$STUB_LOG' && grep -q '^sent msg-1 chat chat-1' '$T/log/r26'"
+ok "mergeability clean: records the bot route" "[ \"\$(field ENG-26 reviewRoute)\" = bot ]"
 ok "mergeability clean: ancestry is confirmed against the base branch tip" "grep -q 'repos/acme/test-app/branches/main --jq .commit.sha' '$STUB_LOG' && grep -q 'repos/acme/test-app/compare/basetip000...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --jq .merge_base_commit.sha' '$STUB_LOG'"
 
-# 15. Mergeability gate: unknown forever retries briefly, then proceeds and logs the unknown state.
-fresh_claim ENG-15
+# 27. Mergeability gate: unknown forever retries briefly, then proceeds and logs the unknown state.
+fresh_claim ENG-27
 : > "$STUB_LOG"; rm -f "$STUB_MERGE_COUNTER"; : > "$SFT/logs/factory.jsonl"
-rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE=unknown "$SFT/bin/review-stage.sh" start ENG-15 42 > "$T/log/r15" 2>&1 || rc=$?
+rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE=unknown "$SFT/bin/review-stage.sh" start ENG-27 42 > "$T/log/r27" 2>&1 || rc=$?
 ok "mergeability unknown: start exits 0" "[ $rc = 0 ]"
 ok "mergeability unknown: retries the read more than once" "[ \$(cat '$STUB_MERGE_COUNTER') -gt 1 ]"
 ok "mergeability unknown: request is sent" "grep -q '^orca orchestration send ' '$STUB_LOG'"
-ok "mergeability unknown: prints the unknown line" "grep -q 'mergeability of PR 42 could not be read after 3 reads (state: unknown); requesting the review anyway' '$T/log/r15'"
+ok "mergeability unknown: prints the unknown line" "grep -q 'mergeability of PR 42 could not be read after 3 reads (state: unknown); requesting the review anyway' '$T/log/r27'"
 ok "mergeability unknown: logs the unknown state" "grep -q '\"stage\":\"mergeability\"' '$SFT/logs/factory.jsonl' && grep -q 'mergeability unknown' '$SFT/logs/factory.jsonl'"
 
-# 16. Mergeability gate: unknown then clean proceeds without refusing.
-fresh_claim ENG-16
+# 28. Mergeability gate: unknown then clean proceeds without refusing.
+fresh_claim ENG-28
 : > "$STUB_LOG"; rm -f "$STUB_MERGE_COUNTER"
-rc=0; GH_TRY_FAST=1 STUB_MERGE_SEQ=$'unknown\nclean' "$SFT/bin/review-stage.sh" start ENG-16 42 > "$T/log/r16" 2>&1 || rc=$?
+rc=0; GH_TRY_FAST=1 STUB_MERGE_SEQ=$'unknown\nclean' "$SFT/bin/review-stage.sh" start ENG-28 42 > "$T/log/r28" 2>&1 || rc=$?
 ok "mergeability unknown then clean: start exits 0" "[ $rc = 0 ]"
 ok "mergeability unknown then clean: reads twice before proceeding" "[ \$(cat '$STUB_MERGE_COUNTER') = 2 ]"
-ok "mergeability unknown then clean: request is sent and nothing is refused" "grep -q '^orca orchestration send ' '$STUB_LOG' && ! grep -q 'refusing' '$T/log/r16'"
+ok "mergeability unknown then clean: request is sent and nothing is refused" "grep -q '^orca orchestration send ' '$STUB_LOG' && ! grep -q 'refusing' '$T/log/r28'"
 
-# 17. GitHub ancestry check: forge reports clean but the base tip is not contained in the head, so start refuses.
-fresh_claim ENG-17
-BEFORE=$(cat "$SFT/state/claims/test-app/ENG-17/state.json")
+# 29. GitHub ancestry check: forge reports clean but the base tip is not contained in the head, so start refuses.
+fresh_claim ENG-29
+BEFORE=$(cat "$SFT/state/claims/test-app/ENG-29/state.json")
 : > "$STUB_LOG"; rm -f "$STUB_MERGE_COUNTER"
-rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE=clean STUB_BRANCH_TIP_SHA=newhead STUB_MERGE_BASE_SHA=oldbase "$SFT/bin/review-stage.sh" start ENG-17 42 > "$T/log/r17" 2>&1 || rc=$?
+rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE=clean STUB_BRANCH_TIP_SHA=newhead STUB_MERGE_BASE_SHA=oldbase "$SFT/bin/review-stage.sh" start ENG-29 42 > "$T/log/r29" 2>&1 || rc=$?
 ok "github ancestry behind: start exits 2" "[ $rc = 2 ]"
-ok "github ancestry behind: message has the prefix and names the update-branch step" "grep -q '^refusing to request a review for ENG-17: PR 42 is behind main (state: behind). No review was requested.' '$T/log/r17' && grep -q 'Run the update-branch step first (bin/run.sh ENG-17 fix <model>, the pr-maintenance stage, updates the branch from main and pushes)' '$T/log/r17'"
+ok "github ancestry behind: message has the prefix and names the update-branch step" "grep -q '^refusing to request a review for ENG-29: PR 42 is behind main (state: behind). No review was requested.' '$T/log/r29' && grep -q 'Run the update-branch step first (bin/run.sh ENG-29 fix <model>, the pr-maintenance stage, updates the branch from main and pushes)' '$T/log/r29'"
 ok "github ancestry behind: reads the base tip and compares it with the head" "grep -q 'repos/acme/test-app/branches/main --jq .commit.sha' '$STUB_LOG' && grep -q 'repos/acme/test-app/compare/newhead...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --jq .merge_base_commit.sha' '$STUB_LOG'"
 ok "github ancestry behind: sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
-ok "github ancestry behind: leaves the claim untouched" "[ \"\$(cat '$SFT/state/claims/test-app/ENG-17/state.json')\" = '$BEFORE' ]"
-ok "github ancestry behind: releases the claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-17' ]"
+ok "github ancestry behind: leaves the claim untouched" "[ \"\$(cat '$SFT/state/claims/test-app/ENG-29/state.json')\" = '$BEFORE' ]"
+ok "github ancestry behind: releases the claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-29' ]"
 
-# 18. GitHub conflict keeps priority over the ancestry check: no branch tip or compare read is needed.
-fresh_claim ENG-18
-BEFORE=$(cat "$SFT/state/claims/test-app/ENG-18/state.json")
+# 30. GitHub conflict keeps priority over the ancestry check: no branch tip or compare read is needed.
+fresh_claim ENG-30
+BEFORE=$(cat "$SFT/state/claims/test-app/ENG-30/state.json")
 : > "$STUB_LOG"; rm -f "$STUB_MERGE_COUNTER"
-rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE=conflict STUB_BRANCH_TIP_SHA=newhead STUB_MERGE_BASE_SHA=oldbase "$SFT/bin/review-stage.sh" start ENG-18 42 > "$T/log/r18" 2>&1 || rc=$?
+rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE=conflict STUB_BRANCH_TIP_SHA=newhead STUB_MERGE_BASE_SHA=oldbase "$SFT/bin/review-stage.sh" start ENG-30 42 > "$T/log/r30" 2>&1 || rc=$?
 ok "github conflict priority: start exits 2" "[ $rc = 2 ]"
-ok "github conflict priority: message has the prefix and names the conflict step, not behind" "grep -q '^refusing to request a review for ENG-18: PR 42 conflicts with main (state: conflict). No review was requested.' '$T/log/r18' && ! grep -q 'is behind main' '$T/log/r18'"
+ok "github conflict priority: message has the prefix and names the conflict step, not behind" "grep -q '^refusing to request a review for ENG-30: PR 42 conflicts with main (state: conflict). No review was requested.' '$T/log/r30' && ! grep -q 'is behind main' '$T/log/r30'"
 ok "github conflict priority: no ancestry read is needed" "! grep -q 'repos/acme/test-app/branches' '$STUB_LOG' && ! grep -q 'repos/acme/test-app/compare' '$STUB_LOG'"
 ok "github conflict priority: sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
-ok "github conflict priority: leaves the claim untouched" "[ \"\$(cat '$SFT/state/claims/test-app/ENG-18/state.json')\" = '$BEFORE' ]"
+ok "github conflict priority: leaves the claim untouched" "[ \"\$(cat '$SFT/state/claims/test-app/ENG-30/state.json')\" = '$BEFORE' ]"
 
-# 19. GitHub ancestry check unreadable (base branch tip): retries briefly, logs unknown and proceeds.
-fresh_claim ENG-19
+# 31. GitHub ancestry check unreadable (base branch tip): retries briefly, logs unknown and proceeds.
+fresh_claim ENG-31
 : > "$STUB_LOG"; rm -f "$STUB_MERGE_COUNTER"; : > "$SFT/logs/factory.jsonl"
-rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE=clean STUB_BRANCH_TIP_FAIL=1 "$SFT/bin/review-stage.sh" start ENG-19 42 > "$T/log/r19" 2>&1 || rc=$?
+rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE=clean STUB_BRANCH_TIP_FAIL=1 "$SFT/bin/review-stage.sh" start ENG-31 42 > "$T/log/r31" 2>&1 || rc=$?
 ok "github ancestry unknown tip: start exits 0" "[ $rc = 0 ]"
 ok "github ancestry unknown tip: the base branch tip read retried three times" "[ \$(grep -c 'repos/acme/test-app/branches/main' '$STUB_LOG') = 3 ]"
-ok "github ancestry unknown tip: prints the unknown line" "grep -q 'mergeability of PR 42 could not be read after 3 reads (state: unknown); requesting the review anyway' '$T/log/r19'"
+ok "github ancestry unknown tip: prints the unknown line" "grep -q 'mergeability of PR 42 could not be read after 3 reads (state: unknown); requesting the review anyway' '$T/log/r31'"
 ok "github ancestry unknown tip: the request is sent anyway" "grep -q '^orca orchestration send ' '$STUB_LOG'"
 ok "github ancestry unknown tip: logs the unknown state" "grep -q '\"stage\":\"mergeability\"' '$SFT/logs/factory.jsonl' && grep -q 'mergeability unknown; proceeding to request a review' '$SFT/logs/factory.jsonl'"
-ok "github ancestry unknown tip: records the bot route" "[ \"\$(field ENG-19 reviewRoute)\" = bot ]"
+ok "github ancestry unknown tip: records the bot route" "[ \"\$(field ENG-31 reviewRoute)\" = bot ]"
 
-# 20. GitHub ancestry check unreadable (merge base): retries briefly, logs unknown and proceeds.
-fresh_claim ENG-20
+# 32. GitHub ancestry check unreadable (merge base): retries briefly, logs unknown and proceeds.
+fresh_claim ENG-32
 : > "$STUB_LOG"; rm -f "$STUB_MERGE_COUNTER"; : > "$SFT/logs/factory.jsonl"
-rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE=clean STUB_MERGE_BASE_FAIL=1 "$SFT/bin/review-stage.sh" start ENG-20 42 > "$T/log/r20" 2>&1 || rc=$?
+rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE=clean STUB_MERGE_BASE_FAIL=1 "$SFT/bin/review-stage.sh" start ENG-32 42 > "$T/log/r32" 2>&1 || rc=$?
 ok "github ancestry unknown merge base: start exits 0" "[ $rc = 0 ]"
 ok "github ancestry unknown merge base: the compare read retried three times" "[ \$(grep -c 'repos/acme/test-app/compare/basetip000' '$STUB_LOG') = 3 ]"
-ok "github ancestry unknown merge base: prints the unknown line" "grep -q 'mergeability of PR 42 could not be read after 3 reads (state: unknown); requesting the review anyway' '$T/log/r20'"
+ok "github ancestry unknown merge base: prints the unknown line" "grep -q 'mergeability of PR 42 could not be read after 3 reads (state: unknown); requesting the review anyway' '$T/log/r32'"
 ok "github ancestry unknown merge base: the request is sent anyway" "grep -q '^orca orchestration send ' '$STUB_LOG'"
 ok "github ancestry unknown merge base: logs the unknown state" "grep -q '\"stage\":\"mergeability\"' '$SFT/logs/factory.jsonl' && grep -q 'mergeability unknown; proceeding to request a review' '$SFT/logs/factory.jsonl'"
 
