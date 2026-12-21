@@ -10,12 +10,14 @@
 #                                 has a verdict and reports a model from policy models.code-reviewer, then posts the PR comment through
 #                                 review-comment.sh (ends with Authored by AI) and records the verdict and the reply time on the claim.
 #                                 Exit 0 posted APPROVED, 3 posted CHANGES_REQUESTED, 2 rejected (stale head, no verdict, model not allowed),
-#                                 4 ignored (late reply after the worker review was posted for the head, or no review worker is live, do nothing),
-#                                 5 busy (another path holds the per-ticket claim lock, or the fallback worker is still live after a
-#                                   failed worker-stop; the reply is not posted, keep the reply file and retry on the next sweep).
+#                                 4 ignored (late reply after the worker review was posted for the head, an invalid late reply while the
+#                                   fallback worker is still live, or no review worker is live, do nothing),
+#                                 5 busy (another path holds the per-ticket claim lock, or the fallback worker is not confirmed settled
+#                                   after a failed worker-stop; the reply is not posted, keep the reply file and retry on the next sweep).
 #                                 A late reply for the current head that arrives while a fallback worker reviewer is still running is
 #                                 accepted: the worker is stopped and the reply is posted through the normal path. If the stop fails,
-#                                 the reply is accepted only when the worker is no longer live; otherwise finish exits 5 and posts nothing.
+#                                 the reply is accepted only when worker-show successfully reports the worker settled; otherwise finish
+#                                 exits 5 and posts nothing.
 #   check  KEY                    prints FALLBACK and records it when the bot has not replied within stageRouting.botReplyTimeoutMinutes
 #                                 (3 to 30, default 10); the chat that sees FALLBACK then starts the worker route with run.sh KEY review.
 #
@@ -61,13 +63,14 @@ Line 3: MODEL: <the exact model id you ran on>
 Then the findings, blocking issues first. Keep it short. Do not use em dashes.
 EOT
   # Capture the previous review state so a failed send can restore it exactly.
-  PRIOR=$(jq -c '{reviewRoute, botReplyAt, botVerdict, botModel, botMsgId, botChatId, botSentAt, botHead} | with_entries(select(.value != null))' "$F")
+  PRIOR=$(jq -c '{reviewRoute, botReplyAt, botVerdict, botModel, botMsgId, botChatId, botSentAt, botHead, reviewPostedHead, reviewPostedAt} | with_entries(select(.value != null))' "$F")
   # Reset the reply state, mark the request in flight and stamp the fresh send time
   # in one atomic update, before the send, so a concurrent check or recover never
-  # sees the previous request's bot route with an expired botSentAt.
+  # sees the previous request's bot route with an expired botSentAt. Clear the
+  # posted-review marker so an explicit new request for the same head is not ignored.
   NOW=$(date -u +%FT%TZ)
   jq --arg n "$NOW" --arg h "$HEAD" '
-    del(.botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId)
+    del(.botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId, .reviewPostedHead, .reviewPostedAt)
     | .reviewRoute="bot" | .botSentAt=$n | .botHead=$h
   ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
   OUT=$(orca orchestration send --to "bot:$BOT" --chat new --type question --subject "Code review for $K PR $PR head ${HEAD:0:7}" --body-file "$BODY" --json 2>&1)
@@ -76,7 +79,7 @@ EOT
     # Restore the captured state atomically: no request is in flight, and any
     # earlier review metadata must not be lost to a transient send failure.
     jq --argjson p "$PRIOR" '
-      del(.reviewRoute, .botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId, .botSentAt, .botHead) + $p
+      del(.reviewRoute, .botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId, .botSentAt, .botHead, .reviewPostedHead, .reviewPostedAt) + $p
     ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
     echo "send failed: $OUT" | head -3; log "$K" review "bot review request FAILED to send"; exit 1
   fi
@@ -94,7 +97,14 @@ EOT
   REPLY=$4; QA=$5; QAM=${6:-unknown}
   [ -s "$REPLY" ] || { echo "reply file missing" >&2; exit 2; }
   CH=$(retry cr_view "$REPO_GH" "$PR" headSha | jq -r .headSha)
-  rej() { echo "REJECTED: $1"; log "$K" review "bot reply rejected: $1"; exit 2; }
+  rej() {
+    if [ "$ACCEPT_LATE" = 1 ]; then
+      echo "IGNORED: late bot reply ignored: invalid reply while fallback worker $DISP is still live: $1"
+      log "$K" review "late bot reply ignored: invalid reply while fallback worker $DISP is still live: $1"
+      exit 4
+    fi
+    echo "REJECTED: $1"; log "$K" review "bot reply rejected: $1"; exit 2
+  }
   ROUTE=$(jq -r '.reviewRoute // empty' "$F"); RPHEAD=$(jq -r '.reviewPostedHead // empty' "$F")
   DISP=$(jq -r '.dispatchId // empty' "$F")
   if { [ -n "$CH" ] && [ "$RPHEAD" = "$CH" ]; } || [ -n "$(jq -r '.botReplyAt // empty' "$F")" ]; then
@@ -132,9 +142,9 @@ EOT
     STOP_OK=0
     STOP_OUT=$(orca orchestration worker-stop --dispatch "$DISP" --json 2>/dev/null); STOP_RC=$?
     if [ $STOP_RC -eq 0 ] && printf '%s' "$STOP_OUT" | jq -e '.ok != false' >/dev/null 2>&1; then STOP_OK=1; fi
-    if [ "$STOP_OK" != 1 ] && worker_live "$DISP"; then
-      echo "BUSY: late bot reply not accepted: fallback worker $DISP is still live after worker-stop failed"
-      log "$K" review "late bot reply not accepted: fallback worker $DISP is still live after worker-stop failed"
+    if [ "$STOP_OK" != 1 ] && ! worker_settled "$DISP"; then
+      echo "BUSY: late bot reply not accepted: fallback worker $DISP is still live or its status is unknown after worker-stop failed"
+      log "$K" review "late bot reply not accepted: fallback worker $DISP is still live or its status is unknown after worker-stop failed"
       exit 5
     fi
     "$SF/bin/claimctl.sh" set-field "$K" reviewRoute bot

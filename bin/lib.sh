@@ -39,6 +39,13 @@ worker_live() { # DISPATCH -> 0 if worker is still running
   local o; o=$(orca orchestration worker-show --dispatch "$1" --json 2>/dev/null) || return 1
   [ "$(echo "$o" | jq -r '.result.stage // "gone"')" != "settled" ] && [ "$(echo "$o" | jq -r '.ok')" = "true" ]
 }
+# True only when worker-show succeeds and reports stage settled. A failed, timed-out or
+# unreadable status query is not confirmation that the worker stopped.
+worker_settled() { # DISPATCH -> 0 only if confirmed settled
+  [ -n "$1" ] || return 1
+  local o; o=$(orca orchestration worker-show --dispatch "$1" --json 2>/dev/null) || return 1
+  printf '%s' "$o" | jq -e '.ok == true and .result.stage == "settled"' >/dev/null 2>&1
+}
 lock_dir() {
   if [[ "$1" =~ ^pr-[0-9]+$ ]]; then
     printf '%s/pr-%s-%s\n' "$LOCKS" "$PROJECT_SLUG" "${1#pr-}"
