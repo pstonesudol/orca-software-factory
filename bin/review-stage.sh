@@ -3,8 +3,9 @@
 #
 #   start  KEY PR                 bot route: message the Code Reviewer bot with the PR number, head sha, plan path and checklist.
 #                                 Records reviewRoute, botMsgId, botChatId, botSentAt, botHead on the claim and logs it.
-#                                 Exit 0 request sent, 5 busy (another path holds the per-ticket claim lock; no request is sent,
-#                                   retry start on the next sweep).
+#                                 Exit 0 request sent, 2 refused because the PR conflicts with or is behind its base (no
+#                                   request sent, claim review fields untouched), 5 busy (another path holds the per-ticket
+#                                   claim lock; no request is sent, retry start on the next sweep).
 #   finish KEY PR REPLY QA [QAMODEL]
 #                                 bot route: REPLY is the bot's reply text, QA the QA evidence file. Checks the reply is for the current head,
 #                                 has a verdict and reports a model from policy models.code-reviewer, then posts the PR comment through
@@ -29,6 +30,14 @@ case $CMD in
     echo "claim busy: $K"; log "$K" review "claim busy"; exit 5
   fi
   trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
+  ST=$(merge_state_pr "$REPO_GH" "$PR")
+  case "$ST" in
+    conflict) REMEDY="PR $PR conflicts with $BASE_BRANCH (state: conflict). No review was requested. Run the conflict step first (bin/run.sh $K fix <model>, the pr-maintenance stage), then run bin/review-stage.sh start $K $PR again.";;
+    behind) REMEDY="PR $PR is behind $BASE_BRANCH (state: behind). No review was requested. Run the update-branch step first (bin/run.sh $K fix <model>, the pr-maintenance stage, updates the branch from $BASE_BRANCH and pushes), then run bin/review-stage.sh start $K $PR again.";;
+    unknown) REMEDY="mergeability of PR $PR could not be read after 3 reads (state: unknown); requesting the review anyway.";;
+    *) REMEDY="";;
+  esac
+  refuse_if_unmergeable "$K" "$ST" "request a review" "$REMEDY"
   HEAD=$(retry cr_view "$REPO_GH" "$PR" headSha | jq -r .headSha)
   W=$(worktree_of "$K"); PLAN="${FACTORY_PLAN_PATH:-$W/FACTORY_PLAN.md}"
   ALLOWED=$(jq -r '.models["code-reviewer"]|join(", ")' "$POL")
