@@ -4,10 +4,15 @@
 # quiet stderr, the real 10 second default timeout, and bad timeout values.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-docker-ok-suite.XXXXXX") || exit 2
 trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/home" "$T/stub" "$T/empty" "$T/log"
+mkdir -p "$T/home" "$T/stub" "$T/empty" "$T/tools" "$T/log"
 export HOME="$T/home"
 BASE_PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
-NODOCKER_PATH="$T/empty:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
+# Missing-docker PATH: only the utilities the probe itself needs, so a real docker install cannot be found.
+for u in sleep sed; do
+  p=$(command -v "$u") || { echo "missing test utility: $u" >&2; exit 2; }
+  ln -s "$p" "$T/tools/$u"
+done
+NODOCKER_PATH="$T/tools"
 pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
 
@@ -35,6 +40,7 @@ echo "--- missing"
 s=$(date +%s)
 out=$(PATH="$NODOCKER_PATH" "$D/bin/docker-ok.sh" 2>"$T/err"); rc=$?
 e=$(date +%s)
+ok "missing: isolated PATH cannot find any docker binary" "! PATH=\"\$NODOCKER_PATH\" command -v docker >/dev/null 2>&1"
 ok "missing: exit 1 and stdout missing" "[ $rc = 1 ] && [ \"\$out\" = missing ]"
 ok "missing takes the fast path (under 2 seconds)" "[ $((e - s)) -lt 2 ]"
 

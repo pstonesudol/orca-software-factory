@@ -178,4 +178,25 @@ rc=0; FACTORY_DOCKER_TIMEOUT=1 "$SFT/bin/run.sh" ENG-8 qa stub/model > "$T/run10
 ok "qa hung: still starts exactly one worker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ]"
 ok "qa hung: still records the dispatch on the claim" "jq -e '.dispatchId==\"disp-run-1\"' '$SFT/state/claims/test-app/ENG-8/state.json' >/dev/null"
 
+echo "--- DEV-550: a missing docker-ok helper does not read as an unusable docker"
+mv "$SFT/bin/docker-ok.sh" "$T/docker-ok.sh.keep"
+"$SFT/bin/claimctl.sh" claim ENG-9 || exit 1
+mkdir -p "$HOME/orca/workspaces/test-app/eng-9-wt"
+: > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-9 qa stub/model > "$T/run11.out" 2>&1 || rc=$?
+S="$SFT/tmp/ENG-9-qa.md"
+ok "missing helper: run.sh exits 0 and adds no skip-docker line" "[ $rc = 0 ] && ! grep -qF 'Docker is not usable' '$S'"
+ok "missing helper: logs the probe failure rather than docker not usable" "jq -se 'map(select(.issue==\"ENG-9\" and (.result | test(\"docker-ok probe failed\")) and (.result | test(\"docker not usable\") | not))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+mv "$T/docker-ok.sh.keep" "$SFT/bin/docker-ok.sh"
+
+echo "--- DEV-550: a broken docker-ok helper (exit 2, no status) does not read as an unusable docker"
+printf '#!/bin/bash\nexit 2\n' > "$SFT/bin/docker-ok.sh"
+"$SFT/bin/claimctl.sh" claim ENG-10 || exit 1
+mkdir -p "$HOME/orca/workspaces/test-app/eng-10-wt"
+: > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-10 qa stub/model > "$T/run12.out" 2>&1 || rc=$?
+S="$SFT/tmp/ENG-10-qa.md"
+ok "broken helper: run.sh exits 0 and adds no skip-docker line" "[ $rc = 0 ] && ! grep -qF 'Docker is not usable' '$S'"
+ok "broken helper: logs the probe failure rather than docker not usable" "jq -se 'map(select(.issue==\"ENG-10\" and (.result | test(\"docker-ok probe failed\")) and (.result | test(\"docker not usable\") | not))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
