@@ -27,5 +27,11 @@ orca automations create --name "Factory idea sweep" --trigger "*/30 * * * *" --b
 
 orca automations create --name "Factory intake sweep" --trigger "*/15 * * * *" --bot "$BOT" --agent opencode --runs-in new --results-to chat --precheck "$SF/precheck-intake.sh" --prompt "$(cat prompts/intake-sweep.txt)"
 
+# Approval sweep, every minute. The live automation is created by Factory Lead after the owner agrees; the
+# every-minute cadence (* * * * *) is confirmed when it is created, and the live pickup time is not factory
+# verified. No repository scope is needed: a cron automation has none, and project and exclusion filtering
+# lives in the precheck and in the prompt.
+orca automations create --name "Factory approval sweep" --trigger "* * * * *" --bot "$BOT" --agent opencode --runs-in new --results-to chat --precheck "$SF/precheck-approvals.sh" --prompt "$(cat prompts/approval-sweep.txt)"
+
 # Weekly score summary, read-only. Cron cadence is a placeholder (Monday 09:00) to be confirmed by the owner.
 orca automations create --name "Factory score summary" --trigger "0 9 * * 1" --bot "$BOT" --agent opencode --runs-in new --results-to chat --prompt "$(cat prompts/score-summary-sweep.txt)"

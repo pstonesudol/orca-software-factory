@@ -64,7 +64,7 @@ else
 fi
 for f in bin/lib.sh bin/projects.sh bin/forge.sh bin/forge-github.sh bin/forge-gitlab.sh bin/diff-checks.sh bin/merge.sh bin/claimctl.sh bin/run.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh \
   bin/blockers.sh bin/idea-plan-check.sh bin/idea-project-prepare.sh bin/idea-project-record.sh bin/idea-project-verify.sh \
-  precheck-intake.sh precheck-health.sh precheck-ideas.sh PLAYBOOK.md intake-policy.json; do
+  precheck-intake.sh precheck-health.sh precheck-ideas.sh precheck-approvals.sh PLAYBOOK.md intake-policy.json; do
   [ -f "$SF/$f" ] && ok "$f exists" || bad "$f is missing"
 done
 nx=0; for f in "$SF"/bin/*.sh "$SF"/precheck-*.sh; do [ -x "$f" ] || { nx=$((nx+1)); bad "not executable: ${f#$SF/}"; hint "chmod +x $f"; }; done
