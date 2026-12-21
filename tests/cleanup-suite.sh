@@ -721,6 +721,40 @@ run_cleanup
 NORM_179_DEC=$(printf '%s\n' "$out" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
 ok "remote-only head dry decisions equal a real run and the real run still fetches the missing head" "[ $rc = 0 ] && [ '$DRY_179_DEC' = '$NORM_179_DEC' ] && printf '%s\n' '$NORM_179_DEC' | grep -q '^removed dev-179-remote (merged-done)$' && [ ! -e '$WORKSPACES/dev-179-remote' ] && git -C '$CO' cat-file -e '$REMOTE_179^{commit}' 2>/dev/null && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-179"
 
+reset_fixtures
+make_ws dev-180-ssh DEV-180 2 || exit 2
+set_claim DEV-180 "done"
+REMOTE_180=$(make_remote_head factory/DEV-180 refs/heads/remote-pr-180) || exit 2
+set_pr_merged DEV-180 180 "$REMOTE_180"
+cat > "$T/fake-ssh" <<'EOS'
+#!/bin/bash
+for last; do :; done
+exec bash -c "$last"
+EOS
+chmod +x "$T/fake-ssh"
+git -C "$CO" config core.sshCommand "$T/fake-ssh"
+git -C "$CO" remote set-url origin "ssh://factory-test$T/origin.git"
+if git -C "$CO" cat-file -e "$REMOTE_180^{commit}" 2>/dev/null; then
+  echo "test setup failed: remote-only PR head exists in the local checkout" >&2
+  exit 2
+fi
+rm -f "$CO/.git/FETCH_HEAD"
+S0=$(snap)
+G0=$(snap_git "$CO")
+run_cleanup --dry
+DRY_180_OUT=$out; DRY_180_RC=$rc
+S1=$(snap); G1=$(snap_git "$CO")
+ok "dry run keeps a checkout-local core.sshCommand for a remote-only PR head and reports removal" "[ $DRY_180_RC = 0 ] && printf '%s\n' '$DRY_180_OUT' | grep -q '^removed dev-180-ssh (merged-done)$' && [ -d '$WORKSPACES/dev-180-ssh' ]"
+ok "dry run with a checkout-local core.sshCommand changes nothing under HOME or in the checkout" "[ '$S0' = '$S1' ] && [ '$G0' = '$G1' ] && [ ! -e '$CO/.git/FETCH_HEAD' ]"
+run_cleanup --pending
+PENDING_180_OUT=$out; PENDING_180_RC=$rc
+S2=$(snap); G2=$(snap_git "$CO")
+ok "pending keeps a checkout-local core.sshCommand for a remote-only PR head and exits 0" "[ $PENDING_180_RC = 0 ] && [ -z '$PENDING_180_OUT' ] && [ '$S0' = '$S2' ] && [ '$G0' = '$G2' ] && [ ! -e '$CO/.git/FETCH_HEAD' ]"
+run_cleanup
+ok "a real run with a checkout-local core.sshCommand still removes the workspace" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-180-ssh (merged-done)$' && [ ! -e '$WORKSPACES/dev-180-ssh' ] && git -C '$CO' cat-file -e '$REMOTE_180^{commit}' 2>/dev/null && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-180"
+git -C "$CO" config --unset core.sshCommand
+git -C "$CO" remote set-url origin "$T/origin.git"
+
 echo "--- AC14: no em dash or en dash in added script, test or documentation text"
 DASH=$(LC_ALL=C grep -nE $'\xe2\x80\x94|\xe2\x80\x93' "$D/bin/cleanup.sh" "$D/bin/finish.sh" "$D/tests/cleanup-suite.sh" "$D/docs/PLAYBOOK.md" "$D/docs/GUIDE.md" "$D/automations/health-sweep.txt" "$D/prechecks/precheck-health.sh" "$D/bin/lib.sh" 2>/dev/null || true)
 ok "no added script, test or documentation text contains an em dash or en dash" "[ -z '$DASH' ]"
