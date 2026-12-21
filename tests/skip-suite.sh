@@ -259,6 +259,81 @@ export STUB_ISSUE="$T/issue-docs"
 ok "a re-claimed old claim with .skipped: [] and no .skipReasons records a fresh docs-only decision" "jq -e '.skipped==[\"triage\",\"spec\"] and .skipReasons=={\"triage\":\"docs-only\",\"spec\":\"docs-only\"}' '$SFT/state/claims/test-app/ENG-38/state.json' >/dev/null"
 "$B/claimctl.sh" release ENG-38 released
 
+echo "--- removing a policy skip keeps docs-only entries"
+update "$P" '.stages.skip=["spec"] | .stages.docsOnlyLabel="docs-only"'
+export STUB_ISSUE="$T/issue-docs"
+"$B/claimctl.sh" claim ENG-39 >/dev/null 2>&1
+"$B/claimctl.sh" skip ENG-39
+ok "a mixed docs-only claim records docs-only triage and policy spec" "jq -e '.skipped==[\"triage\",\"spec\"] and .skipReasons=={\"triage\":\"docs-only\",\"spec\":\"policy\"}' '$SFT/state/claims/test-app/ENG-39/state.json' >/dev/null"
+update "$P" '.stages.skip=[] | .stages.docsOnlyLabel="docs-only"'
+"$B/skip.sh" ENG-39 > "$T/skip-out-policy-removed"
+ok "removing the policy skip keeps both stages docs-only when the fresh label is present" "jq -e '.skipped==[\"triage\",\"spec\"] and .skipReasons=={\"triage\":\"docs-only\",\"spec\":\"docs-only\"}' '$SFT/state/claims/test-app/ENG-39/state.json' >/dev/null"
+ok "skip.sh prints both docs-only stages after the policy skip is removed" "[ \"\$(cat '$T/skip-out-policy-removed')\" = \$'triage\\nspec' ]"
+
+echo "--- removing a policy skip with a failed Linear read keeps docs-only entries"
+update "$P" '.stages.skip=["spec"] | .stages.docsOnlyLabel="docs-only"'
+export STUB_ISSUE="$T/issue-docs"
+"$B/claimctl.sh" claim ENG-40 >/dev/null 2>&1
+"$B/claimctl.sh" skip ENG-40
+ok "a mixed docs-only claim records the old decision before the read fails" "jq -e '.skipped==[\"triage\",\"spec\"] and .skipReasons=={\"triage\":\"docs-only\",\"spec\":\"policy\"}' '$SFT/state/claims/test-app/ENG-40/state.json' >/dev/null"
+update "$P" '.stages.skip=[] | .stages.docsOnlyLabel="docs-only"'
+export STUB_ISSUE="$T/issue-bad"
+"$B/skip.sh" ENG-40 > "$T/skip-out-policy-removed-unreadable"
+ok "removing the policy skip with an unreadable issue keeps both stages docs-only because the claim showed docs-only" "jq -e '.skipped==[\"triage\",\"spec\"] and .skipReasons=={\"triage\":\"docs-only\",\"spec\":\"docs-only\"}' '$SFT/state/claims/test-app/ENG-40/state.json' >/dev/null"
+ok "skip.sh prints both docs-only stages when the policy skip is removed and the issue is unreadable" "[ \"\$(cat '$T/skip-out-policy-removed-unreadable')\" = \$'triage\\nspec' ]"
+
+echo "--- removing a policy skip with the label gone keeps docs-only entries"
+update "$P" '.stages.skip=["spec"] | .stages.docsOnlyLabel="docs-only"'
+export STUB_ISSUE="$T/issue-docs"
+"$B/claimctl.sh" claim ENG-41 >/dev/null 2>&1
+"$B/claimctl.sh" skip ENG-41
+update "$P" '.stages.skip=[] | .stages.docsOnlyLabel="docs-only"'
+export STUB_ISSUE="$T/issue-code"
+"$B/claimctl.sh" skip ENG-41
+ok "removing the policy skip with the label gone keeps both stages docs-only because the claim showed docs-only" "jq -e '.skipped==[\"triage\",\"spec\"] and .skipReasons=={\"triage\":\"docs-only\",\"spec\":\"docs-only\"}' '$SFT/state/claims/test-app/ENG-41/state.json' >/dev/null"
+
+echo "--- merge covers every old reason, fresh policy and fresh label combination"
+"$B/claimctl.sh" claim ENG-42 >/dev/null 2>&1
+MF="$SFT/state/claims/test-app/ENG-42/state.json"
+matrix_bad=""
+for tr in "" policy docs-only; do
+  for sr in "" policy docs-only; do
+    for pt in 0 1; do
+      for ps in 0 1; do
+        for fl in 0 1; do
+          jq --arg tr "$tr" --arg sr "$sr" '
+            .skipped = ((if $tr=="" then [] else ["triage"] end) + (if $sr=="" then [] else ["spec"] end))
+            | .skipReasons = {}
+            | (if $tr!="" then .skipReasons.triage=$tr else . end)
+            | (if $sr!="" then .skipReasons.spec=$sr else . end)
+          ' "$MF" > "$MF.tmp" && mv "$MF.tmp" "$MF"
+          jq --argjson pt "$pt" --argjson ps "$ps" '
+            .stages.skip = ((if $pt==1 then ["triage"] else [] end) + (if $ps==1 then ["spec"] else [] end))
+            | .stages.docsOnlyLabel="docs-only"
+          ' "$P" > "$T/edit" && mv "$T/edit" "$P"
+          if [ "$fl" = 1 ]; then export STUB_ISSUE="$T/issue-docs"; else export STUB_ISSUE="$T/issue-code"; fi
+          "$B/claimctl.sh" skip ENG-42 >/dev/null
+          exp=$(jq -cn --arg tr "$tr" --arg sr "$sr" --argjson pt "$pt" --argjson ps "$ps" --argjson fl "$fl" '
+            (if $tr=="docs-only" or $sr=="docs-only" then 1 else 0 end) as $old_docs
+            | [ {stage:"triage", p:$pt}, {stage:"spec", p:$ps} ]
+            | map(. as $x | .reason = (if $x.p==1 then "policy" elif $old_docs==1 then "docs-only" else "" end))
+            | map(select(.reason != ""))
+            | {skipped: map(.stage), skipReasons: (map({(.stage): .reason}) | add // {})}
+          ')
+          if ! jq -e --argjson exp "$exp" '.skipped==$exp.skipped and .skipReasons==$exp.skipReasons' "$MF" >/dev/null; then
+            matrix_bad+=" old=($tr,$sr) policy=($pt,$ps) label=$fl;"
+          fi
+        done
+      done
+    done
+  done
+done
+if [ -n "$matrix_bad" ]; then echo "  matrix failures:$matrix_bad"; fi
+ok "merge keeps the docs-only decision for every old reason, fresh policy and fresh label combination" "[ -z \"\$matrix_bad\" ]"
+export STUB_ISSUE="$T/issue-docs"
+update "$P" '.stages.skip=[] | .stages.docsOnlyLabel="docs-only"'
+for k in ENG-39 ENG-40 ENG-41 ENG-42; do "$B/claimctl.sh" release "$k" released; done
+
 # PR skip line and unchanged intake gates.
 cat > "$T/stub/git" <<'EOF'
 #!/bin/bash

@@ -375,9 +375,13 @@ claim_skip_list() { # KEY FILE
 }
 # Keep the docs-only part of a decision already recorded on the claim while applying the
 # freshly resolved policy list in SF_SKIP_LIST and SF_SKIP_REASONS. A claim with no recorded
-# decision (a .skipped array and a .skipReasons object) is left unchanged. This keeps a
-# docs-only skip across a failed Linear read or a label change without overriding a policy
-# stages.skip change. Re-claiming clears both fields so the new claim resolves fresh.
+# decision (a .skipped array and a .skipReasons object) is left unchanged. Fresh docs-only
+# entries are kept together with old docs-only entries only when the claim already records a
+# docs-only stage; a claim with a recorded non-docs decision keeps that decision against a
+# later label change. A fresh policy reason still wins. Once the claim records any docs-only
+# stage it shows the ticket was docs-only, so both triage and spec keep their docs-only
+# coverage across a failed Linear read, a removed label or a removed policy skip. Re-claiming
+# clears both fields so the new claim resolves fresh.
 merge_recorded_skip_list() { # FILE
   local file=$1 old s r merged
   old=$(jq -c 'select((.skipped|type)=="array" and (.skipReasons|type)=="object")
@@ -386,13 +390,18 @@ merge_recorded_skip_list() { # FILE
   s=$(printf '%s\n' "$SF_SKIP_LIST" | jq -R 'select(length>0)' | jq -sc .)
   r=$(printf '%s' "$SF_SKIP_REASONS" | jq -R -s -c 'split("\n") | map(split(" ") | select(length==2) | {(.[0]): .[1]}) | add // {}')
   merged=$(jq -cn --argjson old "$old" --argjson s "$s" --argjson r "$r" '
-    ([($s // [])[] | select(. == "triage" or . == "spec")
-      | select(($r[.] // "policy") == "policy")]) as $policy
-    | ([$old.skipped[]? | select(. == "triage" or . == "spec")
-      | select(($old.reasons[.] // "policy") == "docs-only")]) as $docs
-    | ["triage","spec"]
+    ["triage","spec"] as $allowed
+    | ([($s // [])[] | select(. as $st | $allowed | index($st))
+      | select(($r[.] // "policy") == "policy")]) as $fresh_policy
+    | ([($s // [])[] | select(. as $st | $allowed | index($st))
+      | select(($r[.] // "policy") == "docs-only")]) as $fresh_docs
+    | ([$old.skipped[]? | select(. as $st | $allowed | index($st))
+      | select(($old.reasons[.] // "policy") == "docs-only")]) as $old_docs
+    | (($old_docs | length) > 0) as $old_docs_only
+    | (if $old_docs_only then (($allowed + $fresh_docs + $old_docs) | unique) else [] end) as $docs
+    | $allowed
     | map(. as $st
-        | if ($policy | index($st)) != null then {stage:$st, reason:"policy"}
+        | if ($fresh_policy | index($st)) != null then {stage:$st, reason:"policy"}
           elif ($docs | index($st)) != null then {stage:$st, reason:"docs-only"}
           else empty end)
     | {skipped: map(.stage), reasons: (map({(.stage): .reason}) | add // {})}
