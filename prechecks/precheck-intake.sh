@@ -28,7 +28,6 @@ ERRF=$(mktemp "${TMPDIR:-/tmp}/precheck-intake.XXXXXX") || err "cannot create a 
 trap 'rm -f "$ERRF"' EXIT
 # Waiting PRs must still wake approvals when every global slot is occupied.
 ACTIVE=0
-ACTIVE_KEYS=$'\n'
 HELD=0
 # A held claim does not use an implementation slot; it counts against limits.maxHeldClaims instead.
 bump() {
@@ -39,7 +38,6 @@ while IFS= read -r FACTORY_PROJECT; do
   export FACTORY_PROJECT
   KEYS=$("$SF/bin/claimctl.sh" active) || err "cannot list claims for $FACTORY_PROJECT"
   for k in $KEYS; do
-    ACTIVE_KEYS="${ACTIVE_KEYS}${k}"$'\n'
     CLAIM=$("$SF/bin/claimctl.sh" show "$k") || err "cannot read claim $k"
     STAGE=$(printf '%s\n' "$CLAIM" | jq -er .stage) || err "cannot read claim $k"
     ONHOLD=$(printf '%s\n' "$CLAIM" | jq -r '.onHold == true') || err "cannot read claim $k"
@@ -122,6 +120,7 @@ ONLY="$(jq -c '.linear.onlyIssues // []' "$P")"
 ASSIGNEE="$(jq -r '.linear.assignee // "me"' "$P")"
 case "$ASSIGNEE" in me) AFLAG="--assignee me";; unassigned|null) AFLAG="--assignee null";; *) AFLAG="--assignee $ASSIGNEE";; esac
 PFX="$(jq -c '.linear.excludedTitlePrefixes // []' "$P")"
+CLAIMED=$(FACTORY_PROJECT='' "$SF/bin/claimctl.sh" active all) || err "cannot list claims"
 N=0; UNREADABLE=""
 while IFS= read -r FACTORY_PROJECT; do
   TEAM=$(repo_value '.team // $policy.linear.teams[0]')
@@ -135,7 +134,7 @@ while IFS= read -r FACTORY_PROJECT; do
       | select(. as $i | ($pfx | map(. as $p | $i.title | startswith($p)) | any) | not)
       | select(($only|length)==0 or ([.identifier] | inside($only))) | .identifier') || err "could not filter the issue list"
     for k in $KEYS; do
-      printf '%s\n' "$ACTIVE_KEYS" | grep -qxF "$k" && continue
+      printf '%s\n' "$CLAIMED" | grep -qxF "$k" && continue
       if "$SF/bin/claimctl.sh" unblocked "$k" 2>"$ERRF"; then N=$((N+1))
       elif [ "$?" != 1 ]; then UNREADABLE="cannot check blockers for $k: $(tail -c 300 "$ERRF")"; fi
     done
