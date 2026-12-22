@@ -2,7 +2,8 @@
 # tests/status-suite.sh [REPO_DIR]
 # Tests bin/status.sh --json on a fresh real install and hand-built fixture installs:
 # read-only behavior, old and new claim folders, ignored backups, bad input, status rules,
-# limits and merge modes, ordering and caps, privacy, and usage failures.
+# limits and merge modes, ordering and caps, privacy, usage failures, failed claims reads,
+# long claim histories, unmapped repository claims, unknown CI deadlines and idea models.
 # Uses a fake HOME, stub gh, glab and orca on PATH and local git only. Never touches real ~/.orca or the network.
 set -uo pipefail
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
@@ -391,6 +392,74 @@ ln -s /usr/bin/tail "$T/nojq/tail"
 out=$(PATH="$T/nojq" "$STATUS" --json --sf "$MINFX" 2>"$T/log/err"); rc=$?
 ok "missing jq exits 1 with one line and no JSON" "[ $rc = 1 ] && [ -z \"\$out\" ] && [ \"\$(wc -l < '$T/log/err' | tr -d ' ')\" = 1 ]"
 : "$out"
+
+echo "--- 13. unreadable claims folder is a failed source, not an empty list"
+new_fx
+mkdir -p "$FX/state/claims/test-app/ENG-401"
+jq -nc --arg t "$(ago 4)" '{issue:"ENG-401",repo:"acme/test-app",stage:"dev",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-401/state.json"
+chmod 000 "$FX/state/claims"
+run_sf "$FX"
+chmod 755 "$FX/state/claims"
+ok "unreadable claims: exits 0 with valid JSON" "[ $RC = 0 ]"
+check_shape "unreadable claims" "$T/log/out"
+okj "unreadable claims: claims, ownerQueue and limits counts are null" '.claims == null and .ownerQueue == null and .limits.slotsUsed == null and .limits.held == null' "$T/log/out"
+okj "unreadable claims: factory-files is failed with the fixed message" '.sources | map(select(.name == "factory-files")) | .[0].state == "failed" and .[0].message == "factory files read failed"' "$T/log/out"
+okj "unreadable claims: policy fields are still reported" '.repositories[0].slug == "test-app" and .limits.slots == 3' "$T/log/out"
+
+new_fx
+mkdir -p "$FX/state/claims/test-app/ENG-402"
+jq -nc --arg t "$(ago 4)" '{issue:"ENG-402",repo:"acme/test-app",stage:"dev",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-402/state.json"
+chmod 000 "$FX/state/claims/test-app/ENG-402/state.json"
+run_sf "$FX"
+chmod 644 "$FX/state/claims/test-app/ENG-402/state.json"
+okj "unreadable claim file: claims is null and source failed" '.claims == null and (.sources | map(select(.name == "factory-files")) | .[0].state == "failed")' "$T/log/out"
+
+echo "--- 14. many finished claims do not hit the argument limit"
+new_fx
+mkdir -p "$FX/state/claims/test-app"
+for i in $(seq 0 299); do
+  key="BIG-$((1000 + i))"
+  ts=$(iso_at $((NOW_EPOCH - (i + 1) * 60)))
+  dir="$FX/state/claims/test-app/$key"
+  mkdir -p "$dir"
+  {
+    printf '{"issue":"%s","repo":"acme/test-app","stage":"done","updatedAt":"%s","mergeSubject":"' "$key" "$ts"
+    head -c 8192 /dev/zero | tr '\0' 'x'
+    printf '"}\n'
+  } > "$dir/state.json"
+done
+run_sf "$FX"
+ok "many claims: exits 0" "[ $RC = 0 ]"
+okj "many claims: valid output keeps newest 50 finished claims" '.claims | type == "array" and length == 50 and all(.[]; .stage == "done")' "$T/log/out"
+okj "many claims: source is ok" '.sources[0].state == "ok"' "$T/log/out"
+ok "many claims: claim-only mergeSubject text is not emitted" "! grep -Fq 'xxxxxxxxxxxxxxxx' '$T/log/out'"
+
+echo "--- 15. claims from repositories no longer in policy"
+new_fx
+mkdir -p "$FX/state/claims/removed-app/ENG-410" "$FX/state/claims/removed-app/ENG-411" "$FX/state/claims/ENG-412"
+jq -nc --arg t "$(ago 5)" '{issue:"ENG-410",repo:"acme/removed-app",stage:"awaiting-approval",awaitingSince:$t,stageStartedAt:$t}' > "$FX/state/claims/removed-app/ENG-410/state.json"
+jq -nc --arg t "$(ago 6)" '{issue:"ENG-411",repo:"acme/gone",stage:"dev",stageStartedAt:$t}' > "$FX/state/claims/removed-app/ENG-411/state.json"
+jq -nc --arg t "$(ago 7)" '{issue:"ENG-412",repo:"acme/gone",stage:"claimed",stageStartedAt:$t}' > "$FX/state/claims/ENG-412/state.json"
+run_sf "$FX"
+okj "unmapped repository claims: all three appear with repository null" '(.claims | map(select(.issue == "ENG-410" or .issue == "ENG-411" or .issue == "ENG-412")) | length == 3) and (.claims | all(.[]; .repository == null))' "$T/log/out"
+okj "unmapped repository claims: awaiting-approval still enters ownerQueue" '.ownerQueue | any(.[]; .type == "approve-merge" and .issue == "ENG-410")' "$T/log/out"
+okj "unmapped repository claims: factory-files stays ok" '.sources[0].state == "ok"' "$T/log/out"
+
+echo "--- 16. ci-wait without ciWaitStartedAt has an unknown deadline"
+new_fx
+mkdir -p "$FX/state/claims/test-app/ENG-420"
+jq -nc --arg t "$(ago 120)" '{issue:"ENG-420",repo:"acme/test-app",stage:"ci-wait",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-420/state.json"
+run_sf "$FX"
+okj "ci-wait without start: working with null timeoutAt, not stuck" '.claims | any(.[]; .issue == "ENG-420" and .status == "working" and .statusReason == "active claim, no earlier rule matched" and .timeoutAt == null)' "$T/log/out"
+
+echo "--- 17. idea stage models come from ideas.models"
+new_fx '.ideas = {enabled: true, models: {design: ["acme/idea-design-model"], criteria: ["acme/idea-criteria-model"]}}'
+mkdir -p "$FX/state/claims/test-app/ENG-430" "$FX/state/claims/test-app/ENG-431"
+jq -nc --arg t "$(ago 5)" '{issue:"ENG-430",repo:"acme/test-app",kind:"idea",stage:"idea-design",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-430/state.json"
+jq -nc --arg t "$(ago 6)" '{issue:"ENG-431",repo:"acme/test-app",kind:"idea",stage:"idea-criteria",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-431/state.json"
+run_sf "$FX"
+okj "idea-design fallback uses ideas.models.design[0]" '.claims | any(.[]; .issue == "ENG-430" and .worker.role == "architect" and .worker.model == "acme/idea-design-model")' "$T/log/out"
+okj "idea-criteria fallback uses ideas.models.criteria[0]" '.claims | any(.[]; .issue == "ENG-431" and .worker.role == "spec-validator" and .worker.model == "acme/idea-criteria-model")' "$T/log/out"
 
 echo
 echo "RESULT: $pass passed, $fail failed"

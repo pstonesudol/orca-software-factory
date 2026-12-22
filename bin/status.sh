@@ -60,7 +60,7 @@ fi
 
 log_lines_json="[]"
 if [ "$log_failed" = 0 ]; then
-  log_lines_json=$(printf '%s' "$log_tail" | jq -Rn '
+  if ! log_lines_json=$(printf '%s' "$log_tail" | jq -Rn '
     def TS: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$";
     def KEY_RE: "^[A-Za-z0-9]+-[0-9]+$";
     def SLUG: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$";
@@ -83,69 +83,78 @@ if [ "$log_failed" = 0 ]; then
           i: $i
         }
     )
-  ' 2>/dev/null) || log_lines_json="[]"
+  ' 2>/dev/null); then
+    log_failed=1
+    log_lines_json="[]"
+  fi
 fi
 
+claims_failed=0
 claims_ndjson=""
 if [ "$policy_json" != "null" ]; then
-  repos_tsv=$(printf '%s' "$policy_json" | jq -r '
-    def SLUG: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$";
-    def rep_slug:
-      . as $v
-      | ($v.slug // ((if (($v.forge // "github") == "gitlab") then ($v.project // "") else ($v.github // "") end)
-          | if type == "string" then (split("/") | last // "" | ascii_downcase) else "" end))
-      | if (type == "string") and length > 0 and test(SLUG) then . else "" end;
-    .repositories | to_entries[]
-    | [(.key | if type == "string" then . else "" end), ((.value | if type == "object" then . else {} end) | rep_slug)]
-    | @tsv
-  ' 2>/dev/null) || repos_tsv=""
-  while IFS=$'\t' read -r name slug; do
-    [ -n "$slug" ] || continue
-    case "$slug" in *[!A-Za-z0-9_.-]*|.*) continue;; esac
-    for d in "$SF/state/claims/$slug"/*/; do
-      [ -d "$d" ] || continue
-      k=${d%/}
-      k=${k##*/}
-      [[ "$k" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] || continue
-      f="$d/state.json"
-      [ -f "$f" ] || continue
-      rec=$(jq -ce --arg key "$k" --arg repo_name "$name" --arg repo_slug "$slug" --arg origin new '
-        select(type == "object" and has("issue") and (.issue | type) == "string" and (.issue | length) > 0)
-        | {key: $key, repo_name: $repo_name, repo_slug: $repo_slug, origin: $origin, state: .}
-      ' "$f" 2>/dev/null) || continue
-      claims_ndjson="${claims_ndjson}${rec}"$'\n'
-    done
-  done <<< "$repos_tsv"
-
-  for f in "$SF/state/claims"/*/state.json; do
-    [ -f "$f" ] || continue
-    d=${f%/state.json}
-    k=${d##*/}
-    [[ "$k" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] || continue
-    rec=$(jq -ce --arg key "$k" --arg origin old '
-      select(type == "object" and has("issue") and (.issue | type) == "string" and (.issue | length) > 0)
-      | {key: $key, origin: $origin, state: .}
-    ' "$f" 2>/dev/null) || continue
-    claims_ndjson="${claims_ndjson}${rec}"$'\n'
-  done
+  claims_root="$SF/state/claims"
+  if [ -e "$claims_root" ]; then
+    if [ ! -d "$claims_root" ] || [ ! -r "$claims_root" ] || [ ! -x "$claims_root" ]; then
+      claims_failed=1
+    else
+      for d in "$claims_root"/*/; do
+        [ -d "$d" ] || continue
+        name=${d%/}
+        name=${name##*/}
+        [[ "$name" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || continue
+        f="$d/state.json"
+        if [[ "$name" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] && [ -e "$f" ]; then continue; fi
+        if [ ! -r "$d" ] || [ ! -x "$d" ]; then claims_failed=1; continue; fi
+        for kd in "$d"/*/; do
+          [ -d "$kd" ] || continue
+          k=${kd%/}
+          k=${k##*/}
+          [[ "$k" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] || continue
+          f="$kd/state.json"
+          [ -e "$f" ] || continue
+          if [ ! -f "$f" ] || [ ! -r "$f" ]; then claims_failed=1; continue; fi
+          rec=$(jq -ce --arg key "$k" --arg repo_slug "$name" --arg origin new '
+            select(type == "object" and has("issue") and (.issue | type) == "string" and (.issue | length) > 0)
+            | {key: $key, repo_slug: $repo_slug, origin: $origin, state: .}
+          ' "$f" 2>/dev/null) || continue
+          claims_ndjson="${claims_ndjson}${rec}"$'\n'
+        done
+      done
+      for d in "$claims_root"/*/; do
+        [ -d "$d" ] || continue
+        name=${d%/}
+        name=${name##*/}
+        [[ "$name" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] || continue
+        f="$d/state.json"
+        [ -e "$f" ] || continue
+        if [ ! -f "$f" ] || [ ! -r "$f" ]; then claims_failed=1; continue; fi
+        rec=$(jq -ce --arg key "$name" --arg origin old '
+          select(type == "object" and has("issue") and (.issue | type) == "string" and (.issue | length) > 0)
+          | {key: $key, origin: $origin, state: .}
+        ' "$f" 2>/dev/null) || continue
+        claims_ndjson="${claims_ndjson}${rec}"$'\n'
+      done
+    fi
+  fi
 fi
-
-claims_json="[]"
-if [ -n "$claims_ndjson" ]; then
-  claims_json=$(printf '%s' "$claims_ndjson" | jq -s . 2>/dev/null) || claims_json="[]"
+if [ "$claims_failed" = 1 ]; then
+  claims_ndjson=""
 fi
 
 log_failed_json=false
 [ "$log_failed" = 1 ] && log_failed_json=true
+claims_failed_json=false
+[ "$claims_failed" = 1 ] && claims_failed_json=true
 
 jq -n \
   --arg now "$NOW" \
   --argjson now_epoch "$NOW_EPOCH" \
   --argjson policy "$policy_json" \
   --arg template_commit "$template_commit" \
-  --argjson claims_in "$claims_json" \
+  --slurpfile claims_in <(printf '%s' "$claims_ndjson") \
   --argjson log_lines "$log_lines_json" \
   --argjson log_failed "$log_failed_json" \
+  --argjson claims_failed "$claims_failed_json" \
 '
 def TS: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$";
 def SLUG: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$";
@@ -203,13 +212,15 @@ def log_model($lines; $issue):
   [$lines[] | select(.type == "worker_start" and .issue == $issue and .model != null)]
   | if length > 0 then (sort_by([.time, .i]) | last | .model) else null end;
 
-def policy_model($models; $role):
-  if $role == null then null
+def policy_model($models; $idea_models; $stage; $role):
+  if $stage == "idea-design" then ($idea_models.design | if type == "array" then .[0] else null end | model_str)
+  elif $stage == "idea-criteria" then ($idea_models.criteria | if type == "array" then .[0] else null end | model_str)
+  elif $role == null then null
   else ($models[$role] | if type == "array" then .[0] else null end | model_str) end;
 
 def find_repo_new($repos; $rec):
-  (($repos // []) | map(select(.name == ($rec.repo_name // null))) | .[0])
-  // (($repos // []) | map(select(.slug != null and .slug == ($rec.repo_slug // null))) | .[0]);
+  (($repos // []) | map(select(.slug != null and .slug == ($rec.repo_slug // null))) | .[0])
+  // (($repos // []) | map(select(.name == ($rec.repo_name // null))) | .[0]);
 
 def find_repo_old($repos; $first_project; $s):
   ($s.repo | nonempty_str) as $rp
@@ -232,6 +243,7 @@ def claim_out:
 | ($p.merge | if type == "object" then . else {} end) as $merge
 | ($merge.approval | if type == "object" then . else {} end) as $approval
 | ($p.models | if type == "object" then . else {} end) as $models
+| ($p.ideas | if type == "object" then (.models | if type == "object" then . else {} end) else {} end) as $idea_models
 | ($p.stageRouting | if type == "object" then . else {} end) as $routing
 | (($p.linear | if type == "object" then . else {} end) | .projects) as $projects_raw
 | (if ($projects_raw | type) == "array" then ($projects_raw[0] // null) else null end) as $first_project
@@ -303,6 +315,8 @@ def claim_out:
          ($bot_sent | epoch_of) as $bs
          | if $bs != null then {kind: "bot", timeout: ($bs + $bot_timeout * 60), start: $bs, limit: $bot_timeout}
            else {kind: "bot-unknown", timeout: null, start: null, limit: null} end
+       elif $stage == "ci-wait" and $ci_start == null then
+         {kind: "ci-unknown", timeout: null, start: null, limit: null}
        elif $ci_start != null then
          ($ci_start | epoch_of) as $cs
          | if $cs != null and $ci_max != null then {kind: "ci", timeout: ($cs + $ci_max * 60), start: $cs, limit: $ci_max}
@@ -355,7 +369,7 @@ def claim_out:
          then $stage_started
        else null end) as $waiting_since
     | worker_role($stage; $route) as $role
-    | (log_model($log_lines; $key) // policy_model($models; $role)) as $model
+    | (log_model($log_lines; $key) // policy_model($models; $idea_models; $stage; $role)) as $model
     | ($s.prNumber | int_or_null) as $pr_number
     | {
         issue: $key,
@@ -429,7 +443,7 @@ def claim_out:
   | map(sort_by(if .type == "decision" then 0 else 1 end) | .[0])) as $queue
 | ($log_lines | sort_by([.time, .i]) | reverse | .[0:20]
    | map({time: .time, issue: .issue, type: .type, stage: .stage})) as $recent_list
-| (($policy == null) or $log_failed) as $sf_failed
+| (($policy == null) or $log_failed or $claims_failed) as $sf_failed
 | {
     schemaVersion: 1,
     generatedAt: $now,
@@ -440,8 +454,8 @@ def claim_out:
     limits: (if $pok then
       {
         slots: $slots,
-        slotsUsed: $slots_used,
-        held: $held_count,
+        slotsUsed: (if $claims_failed then null else $slots_used end),
+        held: (if $claims_failed then null else $held_count end),
         maxHeld: $maxheld,
         stageTimeoutMinutes: $stage_timeout,
         ciWaitMaxMinutes: $ci_max,
@@ -452,8 +466,8 @@ def claim_out:
        stageTimeoutMinutes: null, ciWaitMaxMinutes: null, maxAttempts: null}
     end),
     repositories: (if $pok then ($repos | map({name: .name, slug: .slug, forge: .forge, url: .url, mergeMode: .mergeMode})) else null end),
-    claims: (if $pok then ($shown | map(claim_out)) else null end),
-    ownerQueue: (if $pok then $queue else null end),
+    claims: (if $pok and ($claims_failed | not) then ($shown | map(claim_out)) else null end),
+    ownerQueue: (if $pok and ($claims_failed | not) then $queue else null end),
     sweeps: null,
     recent: (if $log_failed then null else $recent_list end),
     sources: [
