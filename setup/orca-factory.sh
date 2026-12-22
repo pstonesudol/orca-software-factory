@@ -13,12 +13,13 @@
 # install, add-repo and upgrade run setup/init.sh; doctor runs setup/doctor.sh.
 # Options and exit codes pass through unchanged, for example: orca-factory install --dry-run.
 set -u
+unset CDPATH
 usage() { sed -n '2,14p' "$SELF" | sed 's/^# \{0,1\}//'; }
 resolve_self() { # print the absolute real path of this script, following symbolic links
   local self="$0" hops=0 dir link
   case "$self" in
     */*) ;;
-    *) self=$(command -v -- "$self" 2>/dev/null) || { echo "orca-factory: cannot locate itself on PATH" >&2; return 1; } ;;
+    *) [ -f "$self" ] || self=$(command -v -- "$self" 2>/dev/null) || { echo "orca-factory: cannot locate itself on PATH" >&2; return 1; } ;;
   esac
   while [ -L "$self" ]; do
     hops=$((hops+1))
