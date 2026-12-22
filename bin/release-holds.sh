@@ -7,9 +7,10 @@
 # the developer worker; if it exits 1 the claim stays held behind the new blocker; if it exits 2 leave the hold and log
 # why. For a blocker hold recorded before a plan exists (any other stage, for example triage's "wait for DEV-271"),
 # skip the gate and resume straight at the next non-skipped stage after the held one, starting that stage's worker
-# with no human step. A blocker hold is never cleared before this decision runs, so a failed or interrupted release
-# cannot leave an owner-decision hold behind. An owner-decision hold (onHold true with none of those three fields) is
-# never touched.
+# with no human step. A blocker hold recorded at stage fix has no next stage and no findings file to resume
+# pr-maintenance with, so the hold is left in place with a message instead of being cleared with nothing running.
+# A blocker hold is never cleared before this decision runs, so a failed or interrupted release cannot leave an
+# owner-decision hold behind. An owner-decision hold (onHold true with none of those three fields) is never touched.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
 FOUND=0
@@ -210,6 +211,13 @@ for K in $ACTIVE; do
   if [ "$KIND" = "blocker" ] && [ "$GATE" = 0 ]; then
     claim_skip_list "$K" "$F"
     NEXT=$(next_stage "$STAGE" "$K")
+    if [ -z "$NEXT" ] && [ "$STAGE" = "fix" ]; then
+      # recover.sh has no case for stage fix: starting it needs a findings file this sweep
+      # cannot produce, so leave the hold in place rather than strand the claim with no worker.
+      echo "skip $K: $LABEL settled but stage fix has no automatic resume; run bin/run.sh $K fix <model> <findings-file> by hand"
+      [ $DRY = 1 ] || log "$K" release-holds "skip: $LABEL settled, stage fix needs a findings file to resume, left held"
+      unlock_claim; continue
+    fi
     if [ $DRY = 1 ]; then
       if [ -n "$NEXT" ]; then
         echo "WOULD release $K: $LABEL settled (resume stage $NEXT)"
@@ -231,8 +239,8 @@ for K in $ACTIVE; do
       unlock_claim; continue
     fi
     if [ -z "$NEXT" ]; then
-      # No stage follows the held one (STAGE is already fix, or not a recognised pipeline
-      # stage): fall back to resuming the recorded stage itself, as recover.sh would.
+      # STAGE is not a recognised pipeline stage: fall back to resuming the recorded
+      # stage itself, as recover.sh would.
       log "$K" release-holds "released: $LABEL settled, resume stage $STAGE"
       echo "released $K: $LABEL settled, resume stage $STAGE"
       unlock_claim; continue

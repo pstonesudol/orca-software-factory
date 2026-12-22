@@ -189,9 +189,17 @@ ok "blockerIssue no-plan release logs one release-holds line naming the next sta
 defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
 "$SF/bin/claimctl.sh" set-stage DEV-254 fix
 set_field onHold true; set_field blockerIssue DEV-271
+cp "$(state_file)" "$T/before.json"
 run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
-ok "blockerIssue Done at fix, the last stage, clears the hold and starts no worker" "[ \$rc = 0 ] && jq -e '.onHold==false and (.blockerIssue // null)==null and .stage==\"fix\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 0 ]"
-ok "blockerIssue Done at fix logs one release-holds line naming the resumed stage" "[ \$(release_log_count) = 1 ] && grep -q 'resume stage fix' '$SF/logs/factory.jsonl'"
+ok "blockerIssue Done at fix, the last stage, leaves the hold in place with no worker started" "[ \$rc = 0 ] && cmp -s '$(state_file)' '$T/before.json' && [ \$(worker_count) = 0 ]"
+ok "blockerIssue Done at fix logs one skip line naming what is needed to resume" "grep -q 'skip DEV-254: DEV-271 settled but stage fix has no automatic resume' '$T/out' && grep -q 'run bin/run.sh DEV-254 fix' '$T/out' && [ \$(release_log_count) = 1 ] && ! grep -q '\"result\":\"released' '$SF/logs/factory.jsonl'"
+
+defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
+"$SF/bin/claimctl.sh" set-stage DEV-254 fix
+set_field onHold true; set_field blockerIssue DEV-271
+cp "$(state_file)" "$T/before.json"
+env GH_TRY_FAST=1 STUB_LINEAR_STATES='{"DEV-271":"Done"}' "$SF/bin/release-holds.sh" --dry > "$T/dry-fix" 2>&1
+ok "--dry on a settled blocker hold at fix also leaves the hold in place" "grep -q 'skip DEV-254: DEV-271 settled but stage fix has no automatic resume' '$T/dry-fix' && cmp -s '$(state_file)' '$T/before.json' && [ \$(worker_count) = 0 ]"
 
 defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
 "$SF/bin/claimctl.sh" set-stage DEV-254 architect
