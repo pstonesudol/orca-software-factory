@@ -1048,6 +1048,7 @@ rc=0; checks_green '^(lint|tests)$' "$OLD_FAIL_JSON" || rc=$?
 ok "unit: an older fail followed by a newer pass is green" "[ $rc = 0 ]"
 OLD_PASS_PENDING_JSON='[{"name":"lint","state":"pass","at":"2026-12-22T10:00:00Z"},{"name":"lint","state":"pending","at":"2026-12-22T11:00:00Z"},{"name":"tests","state":"pass","at":"2026-12-22T11:00:00Z"}]'
 rc=0; checks_green '^(lint|tests)$' "$OLD_PASS_PENDING_JSON" || rc=$?
+# shellcheck disable=SC2034 # referenced by the ok assertion below
 lines=$(checks_lines '^(lint|tests)$' "$OLD_PASS_PENDING_JSON")
 ok "unit: an older pass with a newer pending run is not green and reports that name as pending" "[ $rc -ne 0 ] && printf '%s\\n' \"\$lines\" | grep -qxF \$'pending\tlint'"
 NO_AT_LAST_PASS='[{"name":"lint","state":"fail"},{"name":"lint","state":"pass"},{"name":"tests","state":"pass"}]'
@@ -1058,9 +1059,11 @@ rc=0; checks_green '^(lint|tests)$' "$NO_AT_LAST_FAIL" || rc=$?
 ok "unit: runs with no at field fall back to forge list order (last run wins as fail)" "[ $rc -ne 0 ]"
 names=$(checks_re_names_for "$LIT_RE")
 ok "unit: checks_re_names returns the literal required names for an anchored alternation" "[ \"\$names\" = \$'lint\\ntests\\nPR title\\nPR description' ]"
+# shellcheck disable=SC2034 # referenced by the ok assertion below
 names=$(checks_re_names_for '^(build|test)')
 ok "unit: checks_re_names returns nothing for an unanchored regex" "[ -z \"\$names\" ]"
 set_check_policy '^(build|test)' 4
+# shellcheck disable=SC2034 # referenced by the ok assertion below
 brief=$(checks_brief_for '^(build|test)' '[{"name":"build","state":"pass"}]')
 ok "unit: checks_brief reports the shortfall count when names are not literal" "printf '%s\\n' \"\$brief\" | grep -q '1 of 4 required checks reported'"
 
