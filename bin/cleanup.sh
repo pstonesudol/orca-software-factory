@@ -604,8 +604,12 @@ retry_stale_dispatch() { # KEY
   while IFS= read -r D; do
     [ -n "$D" ] || continue
     if [ "$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)" = "$D" ]; then
-      clear_stale_dispatch "$K" "$D"
-      rm -f "$(idle_marker_file "$K" "$D")"
+      if [ "$DRY" = 1 ]; then
+        echo "would clear stale dispatch $D for $K"
+      else
+        clear_stale_dispatch "$K" "$D"
+        rm -f "$(idle_marker_file "$K" "$D")"
+      fi
       continue
     fi
     if ! idle_dispatch_due "$K" "$D"; then

@@ -979,6 +979,21 @@ run_cleanup --dry
 ok "dry run prints would stop worker" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^would stop worker disp-18 for DEV-218 (claim released, idle '"
 ok "dry run calls no worker command and records nothing" "! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e 'has(\"stoppedDispatchId\")|not' '$SF/state/claims/test-app/DEV-218/state.json' >/dev/null && [ ! -s '$SF/logs/factory.jsonl' ]"
 
+echo "--- DEV-571: dry run leaves a stopped stale-dispatch reconciliation read-only"
+reset_fixtures
+set_claim_worker DEV-249 dev disp-249 '.stoppedDispatchId="disp-stale-stopped" | .staleDispatchIds=["disp-stale-stopped"]'
+set_idle_marker DEV-249 disp-stale-stopped "$OLD_IDLE_EPOCH"
+state_249="$SF/state/claims/test-app/DEV-249/state.json"
+marker_249="$SF/state/claims/test-app/DEV-249/idle-worker-disp-stale-stopped.json"
+state_before=$(cat "$state_249")
+marker_before=$(cat "$marker_249")
+S0=$(snap)
+run_cleanup --dry
+S1=$(snap)
+ok "dry run reports would clear stale dispatch and leaves a sane exit and summary" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^would clear stale dispatch disp-stale-stopped for DEV-249$' && printf '%s\n' '$out' | tail -1 | grep -q '^cleanup: removed 0 workspace(s), 0 scoring folder(s), held 0, failed 0$'"
+ok "dry run does not rewrite claim state or delete the idle marker" "[ \"\$(cat '$state_249')\" = '$state_before' ] && [ -f '$marker_249' ] && [ \"\$(cat '$marker_249')\" = '$marker_before' ] && jq -e '.stoppedDispatchId==\"disp-stale-stopped\" and .staleDispatchIds==[\"disp-stale-stopped\"]' '$state_249' >/dev/null"
+ok "dry run changes nothing under HOME during stale-dispatch reconciliation" "[ '$S0' = '$S1' ]"
+
 echo "--- DEV-571 AC8: unreadable worker-show stops nothing and leaves no hold line"
 reset_fixtures
 set_claim_worker DEV-219 released disp-19
