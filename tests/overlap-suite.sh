@@ -42,7 +42,11 @@ case "$1 $2" in
       jq --arg k "$3" '{result:{issue:{identifier:$k},comments:.,meta:{partial:false,includeErrors:[],sections:{comments:{hasMore:false,capReached:false}}}}}' "$T/comments.json"
       exit 0
     fi
-    exit 99;;
+    if [ "${STUB_LINEAR_FAIL:-0}" = 1 ]; then echo "orca: simulated Linear read failure" >&2; exit 1; fi
+    st=$(printf '%s\n' "${STUB_LINEAR_STATES:-}" | jq -r --arg k "$3" '.[$k] // empty' 2>/dev/null)
+    [ -n "$st" ] || st="${STUB_LINEAR_STATE:-In Progress}"
+    printf '{"result":{"issue":{"identifier":"%s","state":{"name":"%s"}}}}\n' "$3" "$st"
+    exit 0;;
   "linear comment")
     if [ "$3" = add ] && [ "$5" = --body ]; then
       jq --arg b "$6" '. + [{body:$b}]' "$T/comments.json" > "$T/comments.tmp" && mv "$T/comments.tmp" "$T/comments.json"
@@ -205,6 +209,22 @@ defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'
 "$SF/bin/claimctl.sh" set-field DEV-254 overlapFiles bin/merge.sh
 run STUB_PRS='[]'
 ok "a hold against another active claim clears when no blocking claim remains" "[ $rc = 0 ] && jq -e '.onHold==false and (.overlapPr // null) == null and (.overlapIssue // null) == null and (.overlapFiles // null) == null' '$(state_file)' >/dev/null"
+
+for lstate in Done Canceled; do
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'
+mkdir -p "$HOME/orca/workspaces/test-app/dev-255-other" "$SF/state/claims/test-app/DEV-255"
+printf '# Plan\n\n## Files to change\n\n```text\nbin/merge.sh\n```\n' > "$HOME/orca/workspaces/test-app/dev-255-other/FACTORY_PLAN.md"
+printf '%s\n' '{"issue":"DEV-255","repo":"acme/test-app","stage":"dev","startedAt":"2026-01-01T00:00:00Z","stageStartedAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}' > "$SF/state/claims/test-app/DEV-255/state.json"
+run STUB_PRS='[]' STUB_LINEAR_STATE="$lstate"
+ok "an overlapping active claim whose ticket is $lstate no longer holds the gate" "[ $rc = 0 ] && jq -e '(.onHold // false) != true and (.overlapIssue // null) == null' '$(state_file)' >/dev/null && [ \$(jq 'length' '$T/comments.json') = 0 ]"
+done
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'
+mkdir -p "$HOME/orca/workspaces/test-app/dev-255-other" "$SF/state/claims/test-app/DEV-255"
+printf '# Plan\n\n## Files to change\n\n```text\nbin/merge.sh\n```\n' > "$HOME/orca/workspaces/test-app/dev-255-other/FACTORY_PLAN.md"
+printf '%s\n' '{"issue":"DEV-255","repo":"acme/test-app","stage":"dev","startedAt":"2026-01-01T00:00:00Z","stageStartedAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}' > "$SF/state/claims/test-app/DEV-255/state.json"
+run STUB_PRS='[]' STUB_LINEAR_FAIL=1
+ok "an unreadable Linear state for an overlap claim exits 2 with no hold" "[ $rc = 2 ] && jq -e '(.onHold // false) != true and (.overlapIssue // null) == null' '$(state_file)' >/dev/null && [ \$(jq 'length' '$T/comments.json') = 0 ] && grep -q 'cannot list active claim plans' '$T/err'"
 
 defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'
 mkdir -p "$HOME/orca/workspaces/test-app/dev-255-other" "$SF/state/claims/test-app/DEV-255"
