@@ -325,7 +325,7 @@ for f in "${files[@]}"; do
     "jq -e '
       ((.claims // []) | map(select(.kind == \"impl\"))) as \$impl |
       (\$impl | map(select(.status == \"needs-you-decision\" or .status == \"waiting-other-work\")) | length) as \$held |
-      (\$impl | map(select(.status == \"done\" or .status == \"needs-you-gave-up\" or .status == \"requeued\")) | length) as \$terminal |
+      (\$impl | map(select(.stage == \"done\" or .stage == \"released\")) | length) as \$terminal |
       ((\$impl | length) - \$held - \$terminal) as \$active |
       (.limits.held == null or .limits.held == \$held) and
       (.limits.slotsUsed == null or .limits.slotsUsed == \$active)
