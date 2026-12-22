@@ -92,7 +92,7 @@
       "stageStartedAt": "2026-12-21T09:52:00Z",
       "lastProgressAt": "2026-12-21T09:52:00Z",
       "waitingSince": "2026-12-21T09:52:00Z",
-      "timeoutAt": "2026-12-21T10:37:00Z",
+      "timeoutAt": "2026-12-21T10:02:00Z",
       "blockedBy": {
         "pr": null,
         "issue": null
