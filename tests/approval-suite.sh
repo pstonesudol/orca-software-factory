@@ -51,11 +51,14 @@ should_fail_comment() {
 }
 case "$*" in
   *"--json labels "*)
+    if [ "${STUB_LABELS_FAIL:-0}" = 1 ]; then echo "gh: simulated labels read failure" >&2; exit 1; fi
     lbl_init
     printf '{"labels":%s}\n' "$(jq -Rn '[inputs]' < "$STUB_LABELS_FILE")"
     exit 0;;
   *"--json state "*) echo '{"state":"open"}'; exit 0;;
-  *"--json headRefOid"*) echo "{\"headSha\":\"$(gh_head)\"}"; exit 0;;
+  *"--json headRefOid"*)
+    if [ "${STUB_HEAD_READ_FAIL:-0}" = 1 ]; then echo "gh: simulated head read failure" >&2; exit 1; fi
+    echo "{\"headSha\":\"$(gh_head)\"}"; exit 0;;
   "api -H"*"/compare/"*)
     if [[ "$*" == *"/compare/oldmb...newmb"* ]]; then
       [ "${STUB_BASE_DIFF:-}" = insert-before ] && gh_base_insert_before
@@ -160,6 +163,7 @@ claim() { # HEAD DIFF_SHA PATCH_ID PATCH_SHAPE
 claim_nobase() { # HEAD: a claim in stage review with no awaiting baseline
   jq -n --arg h "$1" '{issue:"ENG-1",stage:"review",reviewApproved:true,prNumber:5,repo:"acme/test-app"}' > "$ST"
 }
+clear_review() { jq '.reviewApproved=false' "$ST" > "$ST.tmp" && mv "$ST.tmp" "$ST"; }
 run() { : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; rm -f "$STUB_LABELS_FILE" "$STUB_REMOVE_COUNT" "$STUB_ADD_COUNT" "$STUB_SWAP_COUNT" "$STUB_COMMENT_COUNT" "$STUB_COMMENTS_FAIL_COUNT"; GH_TRY_FAST=1 "$SF/bin/clear-approval.sh" ENG-1 5 > "$T/out" 2>&1 </dev/null; echo $?; }
 run_dry() { : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; rm -f "$STUB_LABELS_FILE" "$STUB_REMOVE_COUNT" "$STUB_ADD_COUNT" "$STUB_SWAP_COUNT" "$STUB_COMMENT_COUNT" "$STUB_COMMENTS_FAIL_COUNT"; GH_TRY_FAST=1 "$SF/bin/clear-approval.sh" --dry ENG-1 5 > "$T/out" 2>&1 </dev/null; echo $?; }
 unset STUB_COMPARE_OLD STUB_COMPARE_NEW STUB_BASE_FILES STUB_BASE_DIFF
@@ -320,6 +324,29 @@ rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_COMPARE_OLD=same STUB_COMPARE_NE
 ok "--dry prints WOULD void the code review and WOULD clear the approval" "[ $rc = 0 ] && grep -q 'WOULD void the code review on PR 5: the PR own code changed after the review' '$T/out' && grep -q 'WOULD clear merge-approved' '$T/out'"
 ok "--dry changes neither the claim nor the PR" "jq -e '.reviewApproved == true' '$ST' >/dev/null && grep -qx merge-approved '$STUB_LABELS_FILE' && ! grep -q -- '--remove-label' '$STUB_LOG' && ! grep -q -- '--add-label' '$STUB_LOG' && ! grep -q '^gh pr comment' '$STUB_LOG' && ! grep -q 'review void' '$SF/logs/factory.jsonl'"
 
+echo "--- dry mode propagates read failures as exit 2"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; clear_review; echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=1 STUB_LABELS_FAIL=1 run_dry)
+ok "clear-approval --dry exits 2 when the approval labels cannot be read" "[ $rc = 2 ] && grep -q 'simulated labels read failure' '$T/out' && grep -q 'cannot read labels for PR 5' '$T/out'"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; clear_review; echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=1 STUB_HEAD_READ_FAIL=1 run_dry)
+ok "clear-approval --dry exits 2 when the PR head cannot be read in the approval block" "[ $rc = 2 ] && grep -q 'simulated head read failure' '$T/out' && grep -q 'cannot read the PR head for PR 5' '$T/out'"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; clear_review; echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=fail run_dry)
+ok "clear-approval --dry exits 2 when the PR diff cannot be read in the approval block" "[ $rc = 2 ] && grep -q 'simulated diff read failure' '$T/out' && grep -q 'cannot read the PR diff for PR 5' '$T/out'"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; clear_review; echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_COMPARE_OLD=same STUB_COMPARE_NEW=fail run_dry)
+ok "clear-approval --dry exits 2 when the compare diff cannot be read" "[ $rc = 2 ] && grep -q 'cannot read the compare diff for PR 5' '$T/out'"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=1 STUB_HEAD_READ_FAIL=1 run_dry)
+ok "clear-approval --dry exits 2 when the PR head cannot be read in the review block" "[ $rc = 2 ] && grep -q 'simulated head read failure' '$T/out' && grep -q 'cannot read the PR head for PR 5' '$T/out'"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_COMPARE_OLD=same STUB_COMPARE_NEW=changed STUB_REVIEW_HEAD=abc123 STUB_REVIEW_DIFF=same STUB_COMMENTS_FAIL=1 run_dry)
+ok "clear-approval --dry exits 2 when the recorded review comments cannot be read" "[ $rc = 2 ] && grep -q 'simulated comments read failure' '$T/out' && grep -q 'cannot read the recorded review state for PR 5' '$T/out'"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=fail STUB_REVIEW_HEAD=abc123 STUB_REVIEW_DIFF=changed run_dry)
+ok "clear-approval --dry exits 2 when the PR diff cannot be read in the review block" "[ $rc = 2 ] && grep -q 'simulated diff read failure' '$T/out' && grep -q 'cannot read the PR diff for PR 5' '$T/out'"
+
 echo "--- review void is issued before the approval is cleared"
 claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_COMPARE_OLD=same STUB_COMPARE_NEW=changed STUB_REVIEW_HEAD=abc123 STUB_REVIEW_DIFF=same run)
@@ -334,5 +361,10 @@ ok "approvals.sh --dry reports WOULD clear without changing labels or comments" 
 : > "$STUB_LOG"; rm -f "$STUB_LABELS_FILE" "$STUB_REMOVE_COUNT"
 STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_COMPARE_OLD=same STUB_COMPARE_NEW=changed GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" > "$T/out" 2>&1 </dev/null; rc=$?
 ok "approvals.sh clears a stale approval at sweep start" "[ $rc = 0 ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && grep -q '^gh pr comment 5 ' '$STUB_LOG'"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; clear_review; echo def456 > "$STUB_HEAD_FILE"
+: > "$STUB_LOG"; rm -f "$STUB_LABELS_FILE" "$STUB_REMOVE_COUNT"
+rc=0
+STUB_HAS_APPROVED=1 STUB_LABELS_FAIL=1 GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" --dry > "$T/out" 2>&1 </dev/null || rc=$?
+ok "approvals.sh --dry exits 2 when clear-approval --dry cannot read labels" "[ $rc = 2 ] && grep -q 'simulated labels read failure' '$T/out' && grep -q 'approval cleanup failed for ENG-1 PR 5 (exit 2)' '$T/out' && ! grep -q 'waiting for manual merge' '$T/out'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

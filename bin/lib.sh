@@ -351,15 +351,65 @@ approval_cmd() {
 # Single source of the implementation pipeline order. Only triage and spec are skippable;
 # architect, dev, qa, review and fix are protected and can never be skipped.
 STAGES=(triage architect spec dev qa review fix)
-# Effective skip list for the current project: its own stages.skip when present, otherwise
-# the global stages.skip, defaulting to none. Any name other than triage or spec is dropped
-# and logged, so a hand-edited policy cannot skip a protected stage. Resolve it once per
-# script run so repeated calls do not duplicate the ignored-name log lines. skip.sh passes
-# its resolved list to the claimctl child so one user command still logs once.
+# The label a ticket carries to skip triage and spec. An empty string turns the rule off and
+# matches no label.
+docs_only_label() { jq -r '.stages.docsOnlyLabel // "docs-only"' "$POL"; }
+# True only when the ticket carries the docs-only label. Fail safe: an unreadable issue, a
+# read error, an empty label name or an invalid shape means not docs-only, so the ticket
+# runs every stage. Cached per key so one script run reads Linear at most once per ticket.
+docs_only() { # KEY
+  local key=$1 label out
+  if [ "${SF_DOCS_ONLY_KEY:-}" = "$key" ]; then [ "${SF_DOCS_ONLY:-0}" = 1 ]; return; fi
+  SF_DOCS_ONLY_KEY=$key
+  SF_DOCS_ONLY=0
+  label=$(docs_only_label)
+  [ -n "$label" ] || return 1
+  out=$(retry orca linear issue "$key" --json 2>/dev/null) || return 1
+  if printf '%s' "$out" | jq -e --arg l "$label" '
+    (.result.issue.identifier? | type=="string" and length>0) and
+    (.result.issue.labels? // [] |
+      (if type=="array" then map(if type=="object" then (.name // "") else . end)
+       elif type=="object" then ((.nodes // []) | map(if type=="object" then (.name // "") else . end))
+       else [] end) | index($l) != null)
+  ' >/dev/null 2>&1; then
+    SF_DOCS_ONLY=1
+    return 0
+  fi
+  return 1
+}
+# Wording shared by logs and the PR skip line.
+skip_reason_text() { # TOKEN
+  case "${1:-}" in
+    docs-only) printf '%s\n' "docs-only label";;
+    *) printf '%s\n' "the policy asked for it";;
+  esac
+}
+skip_log_reason() { # TOKEN
+  local text
+  text=$(skip_reason_text "${1:-}")
+  case "$text" in
+    the\ *) printf '%s\n' "${text#the }";;
+    *) printf '%s\n' "$text";;
+  esac
+}
+# Effective skip list [KEY]: the project stages.skip when present, otherwise the global
+# stages.skip, defaulting to none. Any name other than triage or spec is dropped and logged,
+# so a hand-edited policy cannot skip a protected stage. With KEY, a ticket carrying the
+# docs-only label also skips triage and spec (a union that never removes a policy skip).
+# Resolved in STAGES order and cached per script run and key so repeated calls do not
+# duplicate the ignored-name log lines. skip.sh passes its resolved list to the claimctl
+# child so one user command still logs once.
 resolve_skip_list() {
-  [ "${SF_SKIP_READY:-0}" = 1 ] && return 0
-  local raw name
+  local key=${1:-}
+  # A seeded list (no KEY) is honoured as is; a keyed call only reuses a matching key's cache.
+  if [ "${SF_SKIP_READY:-0}" = 1 ] && { [ -z "$key" ] || [ "${SF_SKIP_KEY:-}" = "$key" ]; }; then return 0; fi
+  local raw name stage token p_triage=0 p_spec=0 d=0
+  # shellcheck disable=SC2034 # read by callers that source lib.sh
   SF_SKIP_LIST=""
+  # shellcheck disable=SC2034 # read by callers that source lib.sh
+  SF_SKIP_REASONS=""
+  # shellcheck disable=SC2034 # read by callers that source lib.sh
+  SF_SKIP_KEY=$key
   if jq -e --arg p "$REPOSITORY_KEY" '(.repositories[$p].stages // {})|has("skip")' "$POL" >/dev/null 2>&1; then
     raw=$(jq -r --arg p "$REPOSITORY_KEY" '.repositories[$p].stages.skip[]?' "$POL")
   else
@@ -368,29 +418,83 @@ resolve_skip_list() {
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     case "$name" in
-      triage|spec) SF_SKIP_LIST+="$name"$'\n';;
-      *) log "" skip "ignored skip name: $name";;
+      triage) p_triage=1;;
+      spec) p_spec=1;;
+      *) if [ "${SF_SKIP_IGNORED_LOGGED:-0}" != 1 ]; then log "" skip "ignored skip name: $name"; SF_SKIP_IGNORED_LOGGED=1; fi;;
     esac
   done <<< "$raw"
+  [ -n "$key" ] && docs_only "$key" && d=1
+  for stage in "${STAGES[@]}"; do
+    token=""
+    case "$stage" in
+      triage) if [ "$p_triage" = 1 ]; then token=policy; elif [ "$d" = 1 ]; then token=docs-only; fi;;
+      spec) if [ "$p_spec" = 1 ]; then token=policy; elif [ "$d" = 1 ]; then token=docs-only; fi;;
+      *) continue;;
+    esac
+    [ -n "$token" ] || continue
+    SF_SKIP_LIST+="$stage"$'\n'
+    SF_SKIP_REASONS+="$stage $token"$'\n'
+  done
   SF_SKIP_READY=1
+  return 0
 }
-skip_list() {
-  resolve_skip_list
+skip_list() { # [KEY]
+  resolve_skip_list "${1:-}"
   printf '%s' "$SF_SKIP_LIST"
 }
+skip_reasons() { # [KEY]
+  resolve_skip_list "${1:-}"
+  printf '%s' "$SF_SKIP_REASONS"
+}
+skip_reason_for() { # STAGE
+  local stage token
+  while read -r stage token; do
+    [ "$stage" = "$1" ] && { printf '%s\n' "$token"; return; }
+  done <<< "$SF_SKIP_REASONS"
+  printf '%s\n' policy
+}
+# Load the decision recorded on a claim so recovery honours the reason and adds no Linear
+# read. A claim with no readable .skipped array falls back to a fresh policy-only list.
+claim_skip_list() { # KEY FILE
+  local key=$1 file=$2 list stage token reason r
+  if jq -e '.skipped | type=="array" and all(.[]; type=="string")' "$file" >/dev/null 2>&1; then
+    list=$(jq -r '.skipped[]' "$file" 2>/dev/null) || list=""
+    # shellcheck disable=SC2034 # read by callers that source lib.sh
+    SF_SKIP_LIST=""
+    # shellcheck disable=SC2034 # read by callers that source lib.sh
+    SF_SKIP_REASONS=""
+    for stage in "${STAGES[@]}"; do
+      case "$stage" in triage|spec) ;; *) continue;; esac
+      grep -qx "$stage" <<< "$list" || continue
+      reason=$(jq -r --arg s "$stage" '(.skipReasons // {})[$s] // "policy"' "$file" 2>/dev/null)
+      case "$reason" in docs-only) r=docs-only;; *) r=policy;; esac
+      SF_SKIP_LIST+="$stage"$'\n'
+      SF_SKIP_REASONS+="$stage $r"$'\n'
+    done
+    SF_SKIP_KEY=$key
+    SF_SKIP_READY=1
+  else
+    # No recorded decision: force a fresh policy-only list and keep it for this claim.
+    SF_SKIP_READY=0
+    resolve_skip_list
+    SF_SKIP_KEY=$key
+  fi
+}
 # ci_wait_info KEY FILE PR DRY: read the PR head push time and checks, and manage the claim's CI wait timer.
-# Sets CI_PUSH_AGE (empty when the push time cannot be read), CI_RUNNING and CI_AGE. Returns:
+# Sets CI_PUSH_AGE (empty when the push time cannot be read), CI_RUNNING, CI_AGE and CI_WAIT_DIRTY (1 when a dry
+# run skipped a ciWaitStartedAt or ciWaitHead write, so the caller can wake a real sweep to record the timer). Returns:
 #   0  checks are pending and within limits.ciWaitMaxMinutes
 #   10 checks are pending but the CI wait is past limits.ciWaitMaxMinutes
 #   11 cr_checks returned its permanent exit code 3 (no check can make progress)
 #   12 no check is pending
 #   13 the check list could not be read (transient failure)
+#   14 the PR head could not be read (transient failure)
 # ciWaitStartedAt is the fallback timer when the push time cannot be read; ciWaitHead ties that timer to the PR head,
 # so a different head starts a fresh CI wait cycle. Terminal or permanent results clear both fields.
 ci_wait_info() {
   local K=$1 F=$2 PR=$3 DRY=$4 PUSHED PUSHED_EPOCH CHECKS CHECKS_RC RUNNING NOW HEADJSON HEAD PSTART PHEAD
   local NEW_CYCLE WAIT_EPOCH ORIG_START PUSH_AGE
-  CI_RUNNING=0; CI_AGE=""; CI_PUSH_AGE=""; CI_PUSHED_EPOCH=""
+  CI_RUNNING=0; CI_AGE=""; CI_PUSH_AGE=""; CI_PUSHED_EPOCH=""; CI_WAIT_DIRTY=0
   PUSHED=$(retry cr_head_pushed "$REPO_GH" "$PR" 2>/dev/null) || PUSHED=""
   if [ -n "$PUSHED" ]; then
     PUSHED_EPOCH=$(iso_to_epoch "$(printf '%s\n' "$PUSHED" | head -n1 | tr -d '\r')")
@@ -419,8 +523,9 @@ ci_wait_info() {
   fi
   CI_RUNNING=$RUNNING
   NOW=$(now_epoch)
-  HEADJSON=$(retry cr_view "$REPO_GH" "$PR" headSha 2>/dev/null) || HEADJSON=""
-  HEAD=$(printf '%s' "$HEADJSON" | jq -r '.headSha // empty' 2>/dev/null)
+  HEADJSON=$(retry cr_view "$REPO_GH" "$PR" headSha 2>/dev/null) || return 14
+  HEAD=$(printf '%s' "$HEADJSON" | jq -r '.headSha // empty' 2>/dev/null) || return 14
+  [ -n "$HEAD" ] || return 14
   PSTART=$(jq -r '.ciWaitStartedAt // empty' "$F" 2>/dev/null)
   PHEAD=$(jq -r '.ciWaitHead // empty' "$F" 2>/dev/null)
   ORIG_START=$PSTART
@@ -428,10 +533,10 @@ ci_wait_info() {
   if [ -n "$HEAD" ] && [ -n "$PHEAD" ] && [ "$HEAD" != "$PHEAD" ]; then NEW_CYCLE=1; fi
   if [ "$NEW_CYCLE" = 1 ] || [ -z "$PSTART" ]; then
     PSTART=$(date -u +%FT%TZ)
-    [ "$DRY" = 1 ] || "$SF/bin/claimctl.sh" set-field "$K" ciWaitStartedAt "$PSTART"
+    if [ "$DRY" = 1 ]; then CI_WAIT_DIRTY=1; else "$SF/bin/claimctl.sh" set-field "$K" ciWaitStartedAt "$PSTART"; fi
   fi
   if [ -n "$HEAD" ] && [ "$HEAD" != "$PHEAD" ]; then
-    [ "$DRY" = 1 ] || "$SF/bin/claimctl.sh" set-field "$K" ciWaitHead "$HEAD"
+    if [ "$DRY" = 1 ]; then CI_WAIT_DIRTY=1; else "$SF/bin/claimctl.sh" set-field "$K" ciWaitHead "$HEAD"; fi
   fi
   if [ -n "$CI_PUSHED_EPOCH" ]; then
     WAIT_EPOCH=$CI_PUSHED_EPOCH
@@ -446,17 +551,17 @@ ci_wait_info() {
   return 10
 }
 # The first STAGES entry that is not skipped.
-first_stage() {
+first_stage() { # [KEY]
   local stage
-  resolve_skip_list
+  resolve_skip_list "${1:-}"
   for stage in "${STAGES[@]}"; do
     grep -qx "$stage" <<< "$SF_SKIP_LIST" || { echo "$stage"; return; }
   done
 }
 # The STAGES entry after CUR, skipping any name in the effective skip list. Empty after fix.
-next_stage() {
+next_stage() { # CUR [KEY]
   local cur=$1 stage after=0
-  resolve_skip_list
+  resolve_skip_list "${2:-}"
   for stage in "${STAGES[@]}"; do
     if [ "$after" = 1 ]; then
       grep -qx "$stage" <<< "$SF_SKIP_LIST" || { echo "$stage"; return; }

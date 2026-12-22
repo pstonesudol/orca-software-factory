@@ -1,13 +1,20 @@
 #!/bin/bash
 # clear-approval.sh [--dry] KEY PR
 # Void the recorded code review and clear a stale merge-approved label after a maintenance push changes the PR's own diff,
-# and restore awaiting-merge-approval. Idempotent and always exits 0: the authoritative verdict stays in bin/merge.sh.
+# and restore awaiting-merge-approval. Idempotent; a real run always exits 0 (the authoritative verdict stays in
+# bin/merge.sh). In --dry mode any forge read that fails exits 2 instead of looking like "nothing to do", so a sweep
+# precheck never treats an unreadable approval state as quiet.
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/diff-checks.sh"
 . "$(dirname "$0")/approval-diff.sh"
 DRY=0
 if [ "${1:-}" = "--dry" ]; then DRY=1; shift; fi
 K=${1:-}; PR=${2:-}; R=$REPO_GH
+dry_read_failed() { # MESSAGE
+  [ "$DRY" = 1 ] || exit 0
+  echo "clear-approval.sh: $1" >&2
+  exit 2
+}
 cleanup() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; }
 trap cleanup EXIT
 [ -n "$K" ] && [ -n "$PR" ] || exit 0
@@ -24,11 +31,27 @@ REVIEW_APPROVED=$(jq -r '.reviewApproved // false' "$F" 2>/dev/null)
 RV_PENDING=$(jq -r '.reviewVoidCommentPending // false' "$F" 2>/dev/null)
 if [ "$REVIEW_APPROVED" = "true" ]; then
   REVIEW_STATE=unknown
+  READ_ERR=""
   if gh_try cr_view "$R" "$PR" headSha; then
-    CUR_HEAD=$(jq -r '.headSha // empty' < "$GH_TRY_FILE" 2>/dev/null)
-    if [ -n "$CUR_HEAD" ] && diff_sha_checked; then
-      review_marker_state
+    CUR_HEAD=$(jq -r '.headSha // empty' < "$GH_TRY_FILE" 2>/dev/null) || { CUR_HEAD=""; READ_ERR="cannot parse the PR head for PR $PR"; }
+    if [ -n "$CUR_HEAD" ]; then
+      if diff_sha_checked; then
+        review_marker_state
+      else
+        READ_ERR="cannot read the PR diff for PR $PR"
+      fi
+    elif [ -z "$READ_ERR" ]; then
+      READ_ERR="PR $PR head is missing from the response"
     fi
+  else
+    READ_ERR="cannot read the PR head for PR $PR"
+  fi
+  if [ "$DRY" = 1 ] && [ -n "$READ_ERR" ]; then
+    echo "clear-approval.sh: $READ_ERR" >&2
+    exit 2
+  fi
+  if [ "$DRY" = 1 ] && [ "$REVIEW_STATE" = unknown ]; then
+    dry_read_failed "cannot read the recorded review state for PR $PR"
   fi
   if [ "$REVIEW_STATE" = "changed" ]; then
     if [ "$DRY" = 1 ]; then
@@ -67,8 +90,8 @@ WANT_PID=$(jq -r '.awaitingPatchId // empty' "$F" 2>/dev/null)
 WANT_SHAPE=$(jq -r '.awaitingPatchShape // empty' "$F" 2>/dev/null)
 PENDING=$(jq -r '.awaitingLabelPending // false' "$F" 2>/dev/null)
 AP=$(approval_label); AL=$(awaiting_label)
-gh_try cr_view "$R" "$PR" labels || exit 0
-LBL=$(jq -r '.labels[]?' < "$GH_TRY_FILE" 2>/dev/null)
+gh_try cr_view "$R" "$PR" labels || dry_read_failed "cannot read labels for PR $PR"
+LBL=$(jq -r '.labels[]?' < "$GH_TRY_FILE" 2>/dev/null) || dry_read_failed "cannot parse labels for PR $PR"
 # If a previous clear removed merge-approved but could not add the awaiting label, restore it even though
 # merge-approved is now absent; otherwise a temporary forge outage hides the PR's waiting state forever.
 if [ "$PENDING" = true ] && printf '%s\n' "$LBL" | grep -qx "$AL" && [ "$DRY" = 0 ]; then
@@ -88,16 +111,16 @@ if [ "$PENDING" = true ] && ! printf '%s\n' "$LBL" | grep -qx "$AL" && ! printf 
   echo "restored $AL on PR $PR after an earlier failed add"
 fi
 printf '%s\n' "$LBL" | grep -qx "$AP" || exit 0
-gh_try cr_view "$R" "$PR" headSha || exit 0
-CUR_HEAD=$(jq -r '.headSha // empty' < "$GH_TRY_FILE" 2>/dev/null)
-[ -n "$CUR_HEAD" ] || exit 0
-diff_sha_checked || exit 0
+gh_try cr_view "$R" "$PR" headSha || dry_read_failed "cannot read the PR head for PR $PR"
+CUR_HEAD=$(jq -r '.headSha // empty' < "$GH_TRY_FILE" 2>/dev/null) || dry_read_failed "cannot parse the PR head for PR $PR"
+[ -n "$CUR_HEAD" ] || dry_read_failed "PR $PR head is missing from the response"
+diff_sha_checked || dry_read_failed "cannot read the PR diff for PR $PR"
 KEEP=0
 if [ "$DIFF_SHA" = "$WANT" ]; then
   KEEP=1
 elif [ -n "$WANT_HEAD" ]; then
   base_only_carry_ok "$WANT_HEAD" "$CUR_HEAD"; prc=$?
-  if [ "$prc" = 3 ]; then exit 0; fi
+  if [ "$prc" = 3 ]; then dry_read_failed "cannot read the compare diff for PR $PR"; fi
   if [ "$prc" = 0 ] && [ -n "$WANT_PID" ] && [ -n "$WANT_SHAPE" ] && [ "$PATCH_ID" = "$WANT_PID" ] && [ "$PATCH_SHAPE" = "$WANT_SHAPE" ]; then KEEP=1; fi
 else
   CARRY_REASON="approved head is missing"
