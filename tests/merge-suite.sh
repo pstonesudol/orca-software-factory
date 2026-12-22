@@ -574,6 +574,7 @@ jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{beta:"vendo
 rc=0; score vendor/alpha-1 > "$T/out" 2>&1 || rc=$?
 ok "a builder family with no judgeFor entry is refused with its reason" "[ $rc = 0 ] && grep -q 'no judge configured for builder family alpha for scope-adherence' '$T/out'"
 ok "refused --dry runs record no score_failed event in logs/factory.jsonl" "! grep -q 'score_failed' '$SF/logs/factory.jsonl'"
+ok "refused --dry runs leave logs/factory.jsonl empty" "[ ! -s '$SF/logs/factory.jsonl' ]"
 jq 'del(.scoring) | .models["spec-validator"]=["claude-agent/claude-sonnet-5"]' "$T/scoring" > "$T/p" && mv "$T/p" "$T/scoring"
 ok "legacy policy uses the default judge" "score deepseek-test | grep -q 'judge=claude-agent/claude-sonnet-5'"
 
@@ -643,6 +644,9 @@ jwpath=$(sed -n 's/^orca orchestration worker-start --worktree path:\([^ ]*\) .*
 kill -TERM "$spid" 2>/dev/null
 wait "$spid"; termrc=$?
 ok "SIGTERM interrupts the scorer and logs STOPPED" "[ $termrc = 143 ] && grep -q 'STOPPED: scorer killed by SIGTERM for PR 5' '$SF/logs/factory.jsonl'"
+ok "SIGTERM logs a structured score_failed event for the interrupted run" "jq -es 'map(select(.event==\"score_failed\" and .pr==5 and .scorer==null and (.reason|contains(\"killed by SIGTERM\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
+FACTORY_SF="$SF" FACTORY_SCORE_FAILURES_STATE="$T/score-failures-state.json" "$D/bin/score-failures.sh" --dry > "$T/report.out" 2>&1; rrc=$?
+ok "the interrupted run is reported by score-failures.sh" "[ $rrc = 0 ] && grep -q 'PR #5' '$T/report.out' && grep -q 'killed by SIGTERM' '$T/report.out'"
 ok "the throwaway worktree is removed after SIGTERM" "[ -n '$jwpath' ] && [ ! -e '$jwpath' ] && grep -q '^orca worktree rm --worktree path:$jwpath --force --delete-branch' '$STUB_LOG'"
 ok "the lock is released after SIGTERM" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
 rm -f "$SF/logs/scores.jsonl"
@@ -657,6 +661,7 @@ wait "$spid"; termrc=$?
 slowp=$(sed -n '1p' "$T/slow"); slowb=$(sed -n '2p' "$T/slow")
 ok "slow worktree create made the worktree and branch before SIGTERM" "[ -s '$T/slow' ] && [ -n '$slowp' ] && [ -n '$slowb' ]"
 ok "SIGTERM during worktree create interrupts the scorer and logs STOPPED" "[ $termrc = 143 ] && grep -q 'STOPPED: scorer killed by SIGTERM for PR 5' '$SF/logs/factory.jsonl'"
+ok "SIGTERM during worktree create logs a structured score_failed event" "jq -es 'map(select(.event==\"score_failed\" and .pr==5 and (.reason|contains(\"killed by SIGTERM\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
 ok "the worktree being created is removed after SIGTERM during create" "[ -n '$slowp' ] && [ ! -e '$slowp' ] && grep -q '^orca worktree rm --worktree path:$slowp --force --delete-branch' '$STUB_LOG'"
 ok "the branch being created is removed after SIGTERM during create" "[ -n '$slowb' ] && ! git -C '$T/jw-repo' show-ref --verify --quiet refs/heads/$slowb"
 ok "the lock is released after SIGTERM during create" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
@@ -679,6 +684,9 @@ scoretmp=$(find "$SF/tmp" -maxdepth 1 -name 'score-5.*' -print | head -1)
 kill -INT "$spid" 2>/dev/null
 wait "$spid"; intrc=$?
 ok "SIGINT interrupts the scorer and logs STOPPED" "[ $intrc = 130 ] && grep -q 'STOPPED: scorer interrupted for PR 5' '$SF/logs/factory.jsonl'"
+ok "SIGINT logs a structured score_failed event for the interrupted run" "jq -es 'map(select(.event==\"score_failed\" and .pr==5 and .scorer==null and (.reason|contains(\"interrupted\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
+FACTORY_SF="$SF" FACTORY_SCORE_FAILURES_STATE="$T/score-failures-state-int.json" "$D/bin/score-failures.sh" --dry > "$T/report.out" 2>&1; rrc=$?
+ok "the SIGINT-interrupted run is reported by score-failures.sh" "[ $rrc = 0 ] && grep -q 'PR #5' '$T/report.out' && grep -q 'interrupted' '$T/report.out'"
 ok "the scoring temp folder is removed after SIGINT" "[ -n '$scoretmp' ] && [ ! -e '$scoretmp' ]"
 ok "the lock is released after SIGINT" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
 rm -f "$SF/logs/scores.jsonl"

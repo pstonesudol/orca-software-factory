@@ -37,6 +37,30 @@ ok "a newer failure on the same pull request is reported again with the new reas
 ok "a repeat report lists only events newer than the recorded timestamp" "! grep -q 'not in policy scoring.judgeModels' '$T/out'"
 ok "the state file moves to the newest timestamp" "jq -e '.[\"Test App#57\"].ts == \"2026-12-21T11:00:00Z\"' '$STATE' >/dev/null"
 
+echo "--- two failures in the same second are reported separately when the reporter runs between them"
+reset
+event "2026-12-21T15:00:00Z" "Test App" 63 "scope-adherence" "judge start failed for scope-adherence"
+run; rc=$?
+ok "the first failure in the second is reported" "[ $rc = 0 ] && grep -q 'PR #63' '$T/out' && grep -q 'judge start failed for scope-adherence' '$T/out'"
+event "2026-12-21T15:00:00Z" "Test App" 63 "review-quality" "judge worktree create failed for review-quality"
+run --pending; rc=$?
+ok "a second failure in the same second wakes the pending gate" "[ $rc = 0 ] && [ ! -s '$T/out' ]"
+run; rc=$?
+ok "the second failure in the same second is reported with its own reason" "[ $rc = 0 ] && grep -q 'PR #63' '$T/out' && grep -q 'review-quality' '$T/out' && grep -q 'judge worktree create failed' '$T/out'"
+ok "the state file records both consumed events" "jq -e '.[\"Test App#63\"].count == 2 and .[\"Test App#63\"].ts == \"2026-12-21T15:00:00Z\"' '$STATE' >/dev/null"
+run; rc=$?
+ok "a later run after both same-second failures stays quiet" "[ $rc = 0 ] && grep -qx 'no new scoring failures' '$T/out'"
+
+echo "--- a legacy timestamp-only state file still suppresses already reported events"
+reset
+event "2026-12-21T16:00:00Z" "Test App" 64 "scope-adherence" "old reason"
+printf '%s\n' '{"Test App#64":{"ts":"2026-12-21T16:00:00Z","reason":"old reason"}}' > "$STATE"
+run; rc=$?
+ok "a legacy state file does not re-report an event at its recorded timestamp" "[ $rc = 0 ] && grep -qx 'no new scoring failures' '$T/out'"
+event "2026-12-21T16:00:01Z" "Test App" 64 "review-quality" "new reason"
+run; rc=$?
+ok "a later event after a legacy state file is reported and migrated to a count" "[ $rc = 0 ] && grep -q 'PR #64' '$T/out' && grep -q 'new reason' '$T/out' && jq -e '.[\"Test App#64\"].count == 2' '$STATE' >/dev/null"
+
 echo "--- two scorers failing on one pull request give one line"
 reset
 event "2026-12-21T12:00:00Z" "Test App" 60 "scope-adherence" "judge worktree create failed for scope-adherence"

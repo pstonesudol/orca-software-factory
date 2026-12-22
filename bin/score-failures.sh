@@ -41,27 +41,36 @@ fi
 DATA='[]'
 if [ "$LOG_OK" = 1 ]; then
   DATA=$(jq -Rn --argjson st "$STATE_JSON" '
-    [inputs | (fromjson? // empty) | select(type == "object" and .event == "score_failed")
-     | . as $e
-     | (($e.project // "") + "#" + (($e.pr // "") | tostring)) as $k
-     | (($st[$k]) // null) as $old
-     | select($old == null or ((($e.time // $e.ts // "") | tostring) > (($old.ts // "") | tostring)))]
-    | group_by([(.project // ""), ((.pr // "") | tostring)])
-    | map({
-        project: (.[0].project // ""),
-        pr: ((.[0].pr // "") | tostring),
-        ts: (map((.time // .ts // "") | tostring) | max),
-        scorers: (map((.scorer // "unknown") | tostring) | unique | join(", ")),
-        reason: (map((.reason // "") | tostring) | unique | join("; "))
-      })
+    (reduce (inputs | (fromjson? // empty) | select(type == "object" and .event == "score_failed")) as $e
+      ({}; (($e.project // "") + "#" + (($e.pr // "") | tostring)) as $k | .[$k] = ((.[$k] // []) + [$e])
+    ))
+    | to_entries
+    | map(
+        .key as $k
+        | .value as $evs
+        | ($st[$k] // null) as $old
+        | (if $old == null then 0
+           elif ($old.count | type) == "number" then ($old.count | floor)
+           else
+             # Legacy state tracked only the last reported timestamp: consume events at or before it.
+             ([$evs[] | select((((.time // .ts // "") | tostring)) <= (($old.ts // "") | tostring))] | length)
+           end) as $consumed
+        | $evs[$consumed:] as $new
+        | select(($new | length) > 0)
+        | {
+            project: ($evs[0].project // ""),
+            pr: (($evs[0].pr // "") | tostring),
+            total: ($evs | length),
+            ts: ($new | map((.time // .ts // "") | tostring) | max),
+            scorers: ($new | map((.scorer // "unknown") | tostring) | unique | join(", ")),
+            reason: ($new | map((.reason // "") | tostring) | unique | join("; "))
+          }
+      )
     | sort_by([.project, (.pr | tonumber? // 0)])
   ' "$LOG" 2>/dev/null) || fail "cannot read log: $LOG"
 fi
 
-NEW=$(printf '%s\n' "$DATA" | jq -c --argjson st "$STATE_JSON" '
-  map(select((($st[.project + "#" + .pr]) // null) as $old | ($old == null) or (.ts > ($old.ts // ""))))
-' 2>/dev/null) || fail "cannot compare scoring failures with the state file"
-COUNT=$(printf '%s\n' "$NEW" | jq 'length' 2>/dev/null) || fail "cannot count scoring failures"
+COUNT=$(printf '%s\n' "$DATA" | jq 'length' 2>/dev/null) || fail "cannot count scoring failures"
 case "$COUNT" in ''|*[!0-9]*) fail "cannot count scoring failures";; esac
 
 if [ "$PENDING" = 1 ]; then
@@ -74,14 +83,14 @@ if [ "$COUNT" -eq 0 ]; then
   exit 0
 fi
 
-printf '%s\n' "$NEW" | jq -r '.[] | "project \(.project): PR #\(.pr) scoring failed for \(.scorers): \(.reason)"'
+printf '%s\n' "$DATA" | jq -r '.[] | "project \(.project): PR #\(.pr) scoring failed for \(.scorers): \(.reason)"'
 
 if [ "$DRY" = 1 ]; then
   exit 0
 fi
 
-UPD=$(printf '%s\n' "$NEW" | jq -c --argjson st "$STATE_JSON" '
-  reduce .[] as $g ($st; .[$g.project + "#" + $g.pr] = {ts: $g.ts, reason: $g.reason})
+UPD=$(printf '%s\n' "$DATA" | jq -c --argjson st "$STATE_JSON" '
+  reduce .[] as $g ($st; .[$g.project + "#" + $g.pr] = {ts: $g.ts, reason: $g.reason, count: $g.total})
 ' 2>/dev/null) || fail "cannot build the state file"
 STATE_DIR=$(dirname "$STATE")
 mkdir -p "$STATE_DIR" 2>/dev/null || fail "cannot create state directory: $STATE_DIR"
@@ -96,5 +105,5 @@ while IFS= read -r g; do
   pr=$(printf '%s\n' "$g" | jq -r '.pr')
   jq -nc --arg t "$(date -u +%FT%TZ)" --arg p "$proj" --argjson pr "$pr" --arg r "score failure reported for PR $pr" \
     '{time:$t,project:$p,issue:null,stage:"score",result:$r,event:"score_failure_reported",pr:$pr}' >> "$LOG"
-done < <(printf '%s\n' "$NEW" | jq -c '.[]')
+done < <(printf '%s\n' "$DATA" | jq -c '.[]')
 exit 0

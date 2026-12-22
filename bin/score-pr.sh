@@ -65,8 +65,20 @@ score_fail() { # score_fail SCORER_SLUG REASON
   x=$(jq -nc --arg p "$PR" --arg s "$1" --arg r "$2" '{event:"score_failed",pr:($p|tonumber? // $p),scorer:(if $s=="" then null else $s end),reason:$r}')
   log "$K" score "FAILED: $2" "$x"; echo "score-pr: $2" >&2
 }
-trap 'log "$K" score "STOPPED: scorer killed by SIGTERM for PR $PR"; exit 143' TERM
-trap 'log "$K" score "STOPPED: scorer interrupted for PR $PR"; exit 130' INT
+score_stopped() { # score_stopped SIGNAL EXIT_CODE
+  local sig=$1 rc=$2 reason x
+  trap '' TERM INT
+  if [ "$DRY" = 1 ]; then echo "score-pr: interrupted by SIG$sig for PR $PR" >&2; exit "$rc"; fi
+  case "$sig" in
+    TERM) reason="scorer killed by SIGTERM for PR $PR";;
+    *) reason="scorer interrupted for PR $PR";;
+  esac
+  x=$(jq -nc --arg p "$PR" --arg r "$reason" '{event:"score_failed",pr:($p|tonumber? // $p),scorer:null,reason:$r}')
+  log "$K" score "STOPPED: $reason" "$x"
+  exit "$rc"
+}
+trap 'score_stopped TERM 143' TERM
+trap 'score_stopped INT 130' INT
 
 # ---- evidence (read only) ----
 META=$(retry cr_view "$R" "$PR" number,title,body,state,headBranch,headSha,baseBranch,mergedAt,mergeCommitSha,files) || die "cannot read PR $PR"
