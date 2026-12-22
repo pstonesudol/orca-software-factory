@@ -144,6 +144,9 @@ _gl_jq() { case "$1" in
     elif $m=="draft_status" then "draft"
     else ($m // "unknown") end)';;
   diffBaseSha) echo "(.diff_refs.base_sha // null)";;
+  isFork) echo '((.source_project_id // null) != null and (.target_project_id // null) != null and (.source_project_id != .target_project_id))';;
+  canPush) echo '(if has("allow_collaboration") then (.allow_collaboration == true) else (.allow_maintainer_to_push == true) end)';;
+  isDraft) echo '(.draft == true)';;
   *) echo "null";;
 esac; }
 _gl_build() { # FIELDS -> sets FG_JQOBJ (object-construction expression) for a comma list of normalised field names
