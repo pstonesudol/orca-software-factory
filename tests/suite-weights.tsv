@@ -34,6 +34,7 @@ precheck-health-suite	11
 precheck-intake-suite	20
 readme-bots-suite	1
 recover-suite	17
+release-suite	15
 resolve-threads-suite	21
 review-comment-suite	4
 review-suite	41
