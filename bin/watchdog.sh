@@ -2,7 +2,8 @@
 # watchdog.sh [--dry]   any active claim with no progress in one stage for longer than limits.stageTimeoutMinutes
 # (default 45) gets: live worker stopped, needs-human label, Linear comment, issue back to $RESET_STATE (default Todo), claim released.
 # The stage awaiting-approval never times out: the factory is waiting for the owner, not stuck.
-# A claim with onHold true is also exempt: it is parked on an owner decision raised through an item.
+# A claim with onHold true is also exempt: an overlap or blocker hold waits for its blocker (release-holds.sh releases it
+# when the blocker settles), and only a hold with none of those fields is an owner decision raised through an item.
 # A claim with reviewWaitUntil is never released: on each sweep watchdog.sh reruns merge.sh in the background so it can
 # park the PR as soon as the listed reviews settle, or on timeout with the missing reviews named. The deadline is already
 # pinned per head on the claim, so these rechecks cannot extend it. Never release such a claim as needs-human.
@@ -47,7 +48,12 @@ for K in $("$SF/bin/claimctl.sh" active all); do
   AGE_NOHB=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE_NOHB") ) / 60 ))
   STAGE=$(jq -r .stage "$F")
   if [ "$STAGE" = "awaiting-approval" ]; then echo "ok $K: awaiting owner merge approval (no timeout)"; unlock_claim; continue; fi
-  if [ "$(jq -r '.onHold // false' "$F")" = "true" ]; then echo "ok $K: parked on owner decision (no timeout)"; unlock_claim; continue; fi
+  HK=$(hold_kind "$F")
+  if [ "$HK" != "none" ]; then
+    if [ "$HK" = "owner" ]; then echo "ok $K: parked on owner decision (no timeout)"
+    else echo "ok $K: waiting for $(hold_label "$F") (no timeout)"; fi
+    unlock_claim; continue
+  fi
   RWU=$(jq -r '.reviewWaitUntil // empty' "$F")
   if [ -n "$RWU" ] && [[ "$RWU" =~ ^[0-9]+$ ]]; then
     NOW=$(now_epoch)
