@@ -54,7 +54,7 @@ To run one CI shard locally, for example shard 2 of 4:
 plan="$(bash scripts/shard-suites.sh --shards 4 2)" && [ -n "$plan" ] && failed=0 && while IFS= read -r s; do [ -n "$s" ] || continue; bash "$s" || failed=1; done <<< "$plan"; [ "$failed" = 0 ]
 ```
 
-`bash scripts/shard-suites.sh --plan` prints the shard split with its total weights, and `bash scripts/shard-suites.sh --shards 4 --verify` checks that the shards cover every `tests/*-suite.sh` exactly once. A suite that is not yet listed in `tests/suite-weights.tsv` gets the default weight of 60 seconds and is still assigned to a shard.
+`bash scripts/shard-suites.sh --plan` prints the shard split with its total weights, and `bash scripts/shard-suites.sh --shards 4 --verify` checks that the shards cover every `tests/*-suite.sh` exactly once. A suite that is not yet listed in `tests/suite-weights.tsv` gets the default weight of 60 seconds and is still assigned to a shard. A pull request must not edit `tests/suite-weights.tsv`; a suite with no row gets the default weight of 60 seconds, and the file is refreshed separately from a finished CI run on `main` with `scripts/refresh-suite-weights.sh --run <run-id>`.
 
 The test suites under `tests/` use stubs and temporary directories; they do not call GitHub, GitLab, Linear or Orca live.
 

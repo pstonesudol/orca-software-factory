@@ -1,0 +1,251 @@
+#!/bin/bash
+# tests/suite-weights-suite.sh [REPO_DIR]
+# Stub test for scripts/refresh-suite-weights.sh (DEV-597): the script rebuilds the suite timing
+# file from one named finished CI run, refuses incomplete or unusable data without changing the
+# target, omits suites that have no timing in the run, and the docs say not to edit the file in a
+# pull request. Writes only inside its temp directory and never touches the real weights file.
+D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-suite-weights-suite.XXXXXX") || exit 2
+T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/home" "$T/stub" "$T/out" "$T/tests" "$T/fixture/logs"
+export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
+pass=0; fail=0; skips=0
+ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+skip() { echo "SKIP  $1"; skips=$((skips+1)); }
+row_val() { awk -F '\t' -v k="$1" '$1 == k { print $2 }' "$2"; }
+
+cat > "$T/stub/gh" <<'EOF'
+#!/bin/bash
+echo "gh $*" >> "$STUB_LOG"
+case "$*" in
+  "repo view --json nameWithOwner -q .nameWithOwner")
+    echo "${STUB_REPO:-acme/test-app}"; exit 0;;
+  *"/actions/runs/"*"/jobs")
+    [ -n "${STUB_JOBS_FAIL:-}" ] && exit 1
+    exec cat "$STUB_JOBS_JSON";;
+  *"/actions/runs/"*"/logs")
+    [ -n "${STUB_LOGS_FAIL:-}" ] && exit 1
+    exec cat "$STUB_LOGS_ZIP";;
+  *"/actions/runs/"*)
+    [ -n "${STUB_RUN_FAIL:-}" ] && exit 1
+    exec cat "$STUB_RUN_JSON";;
+esac
+exit 0
+EOF
+chmod +x "$T/stub/gh"
+export STUB_LOG="$T/stub.log"
+
+REAL="$D/tests/suite-weights.tsv"
+REAL_BEFORE=$(cksum "$REAL")
+
+# Fixture suite directory and four shard logs. Expected seconds: alpha 5 (4.6 rounded),
+# beta 1 (sub-second), delta 1 (sub-second), epsilon 30, eta 2, gamma 13 (12.5 rounded),
+# theta 5 (5.4 rounded), zeta 1.
+for s in alpha beta delta epsilon eta gamma theta zeta; do
+  : > "$T/tests/$s-suite.sh"
+done
+cat > "$T/fixture/logs/1_suites 1.txt" <<'EOF'
+2025-12-21T10:00:00.0000000Z ==> tests/alpha-suite.sh
+2025-12-21T10:00:02.0000000Z PASS alpha
+2025-12-21T10:00:04.6000000Z ==> tests/beta-suite.sh
+2025-12-21T10:00:04.9000000Z PASS beta
+EOF
+cat > "$T/fixture/logs/2_suites 2.txt" <<'EOF'
+2025-12-21T10:00:00.0000000Z ==> tests/gamma-suite.sh
+2025-12-21T10:00:12.5000000Z ==> tests/delta-suite.sh
+2025-12-21T10:00:12.7000000Z PASS delta
+EOF
+cat > "$T/fixture/logs/3_suites 3.txt" <<'EOF'
+2025-12-21T10:00:00.0000000Z ==> tests/epsilon-suite.sh
+2025-12-21T10:00:30.0000000Z ==> tests/zeta-suite.sh
+2025-12-21T10:00:31.0000000Z PASS zeta
+EOF
+cat > "$T/fixture/logs/4_suites 4.txt" <<'EOF'
+2025-12-21T10:00:00.0000000Z ==> tests/eta-suite.sh
+2025-12-21T10:00:02.0000000Z ==> tests/theta-suite.sh
+2025-12-21T10:00:07.4000000Z PASS theta
+EOF
+
+printf '%s\t%s\n' \
+  alpha-suite 5 \
+  beta-suite 1 \
+  delta-suite 1 \
+  epsilon-suite 30 \
+  eta-suite 2 \
+  gamma-suite 13 \
+  theta-suite 5 \
+  zeta-suite 1 > "$T/expected-rows.tsv"
+
+cat > "$T/run-ok.json" <<'EOF'
+{
+  "id": 12345,
+  "status": "completed",
+  "conclusion": "success",
+  "head_branch": "main",
+  "path": ".github/workflows/ci.yml",
+  "html_url": "https://github.com/acme/test-app/actions/runs/12345",
+  "created_at": "2025-12-21T09:55:00Z",
+  "updated_at": "2025-12-21T10:05:00Z"
+}
+EOF
+cat > "$T/jobs-ok.json" <<'EOF'
+{"jobs": [
+  {"name": "scripts syntax", "conclusion": "success"},
+  {"name": "suites 1", "conclusion": "success"},
+  {"name": "suites 2", "conclusion": "success"},
+  {"name": "suites 3", "conclusion": "success"},
+  {"name": "suites 4", "conclusion": "success"},
+  {"name": "tests", "conclusion": "success"},
+  {"name": "lint", "conclusion": "success"}
+]}
+EOF
+jq '.status = "in_progress"' "$T/run-ok.json" > "$T/run-progress.json"
+jq '.conclusion = "failure"' "$T/run-ok.json" > "$T/run-failure.json"
+jq '.head_branch = "feature/other"' "$T/run-ok.json" > "$T/run-other-branch.json"
+jq '.jobs |= map(select(.name != "suites 4"))' "$T/jobs-ok.json" > "$T/jobs-missing.json"
+jq '(.jobs[] | select(.name == "suites 2")) .conclusion = "failure"' "$T/jobs-ok.json" > "$T/jobs-failure.json"
+jq '(.jobs[] | select(.name == "suites 3")) .conclusion = "skipped"' "$T/jobs-ok.json" > "$T/jobs-skipped.json"
+printf 'previous contents\n' > "$T/sentinel.tsv"
+
+export STUB_RUN_JSON="$T/run-ok.json" STUB_JOBS_JSON="$T/jobs-ok.json"
+unset STUB_LOGS_ZIP STUB_REPO STUB_JOBS_FAIL STUB_LOGS_FAIL STUB_RUN_FAIL
+
+refresh() {
+  : > "$STUB_LOG"
+  "$D/scripts/refresh-suite-weights.sh" "$@" > "$T/out.txt" 2> "$T/err.txt"
+  RC=$?
+}
+copy_sentinel() { cp "$T/sentinel.tsv" "$T/out/target.tsv"; }
+unchanged() { cmp -s "$T/sentinel.tsv" "$T/out/target.tsv"; }
+same_output() { cmp -s "$1" "$2"; }
+
+echo "--- happy path through --logs"
+OUT1="$T/out/ok.tsv"
+refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --out "$OUT1"
+ok "refresh via --logs exits 0" "[ $RC = 0 ]"
+ok "rows are rounded to whole seconds and sorted by name" "grep -v '^#' '$OUT1' > '$T/actual1.tsv' && cmp -s '$T/actual1.tsv' '$T/expected-rows.tsv'"
+ok "header names the run id, URL, UTC completion date, default weight and regeneration command" "grep -q '12345' '$OUT1' && grep -q 'https://github.com/acme/test-app/actions/runs/12345' '$OUT1' && grep -q '2025-12-21' '$OUT1' && grep -q 'default weight of 60' '$OUT1' && grep -q 'refresh-suite-weights.sh --run 12345' '$OUT1'"
+ok "sub-second deltas are recorded as 1" "[ \"\$(row_val beta-suite '$OUT1')\" = 1 ] && [ \"\$(row_val delta-suite '$OUT1')\" = 1 ]"
+ok "--logs makes no logs download call" "! grep -q 'actions/runs/12345/logs' '$STUB_LOG'"
+ok "stderr is quiet when every suite in --dir has timing" "[ ! -s '$T/err.txt' ]"
+
+echo "--- idempotence"
+OUT2="$T/out/ok2.tsv"
+refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --out "$OUT2"
+ok "running twice over the same fixture produces byte identical output" "[ $RC = 0 ] && same_output '$OUT1' '$OUT2'"
+
+echo "--- download through stubbed gh"
+if command -v zip >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1; then
+  ( cd "$T/fixture/logs" && zip -q -r "$T/run.zip" . )
+  export STUB_LOGS_ZIP="$T/run.zip"
+  OUT3="$T/out/download.tsv"
+  refresh --run 12345 --repo acme/test-app --dir "$T/tests" --out "$OUT3"
+  ok "download path via stub gh exits 0" "[ $RC = 0 ]"
+  ok "download path produces byte identical output" "same_output '$OUT1' '$OUT3'"
+  ok "download path calls the run logs endpoint" "grep -q 'actions/runs/12345/logs' '$STUB_LOG'"
+  unset STUB_LOGS_ZIP
+else
+  skip "download path via stub gh (zip is not available)"
+fi
+
+echo "--- run not usable exits 2 and leaves the target alone"
+copy_sentinel
+STUB_RUN_JSON="$T/run-progress.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --out "$T/out/target.tsv"
+ok "a run still in progress exits 2" "[ $RC = 2 ]"
+ok "a run still in progress leaves the target byte identical" "unchanged"
+ok "a run still in progress says what was wrong" "grep -q 'completed' '$T/err.txt'"
+copy_sentinel
+STUB_RUN_JSON="$T/run-failure.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --out "$T/out/target.tsv"
+ok "an unsuccessful run exits 2" "[ $RC = 2 ] && unchanged && grep -q 'success' '$T/err.txt'"
+copy_sentinel
+STUB_RUN_JSON="$T/run-other-branch.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --out "$T/out/target.tsv"
+ok "a run on another branch exits 2 and leaves the target byte identical" "[ $RC = 2 ] && unchanged && grep -q 'feature/other' '$T/err.txt'"
+
+echo "--- incomplete shard jobs exit 3 and leave the target alone"
+copy_sentinel
+STUB_JOBS_JSON="$T/jobs-missing.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --out "$T/out/target.tsv"
+ok "a missing suites job exits 3, names the shard and leaves the target byte identical" "[ $RC = 3 ] && unchanged && grep -q 'suites 4' '$T/err.txt'"
+copy_sentinel
+STUB_JOBS_JSON="$T/jobs-failure.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --out "$T/out/target.tsv"
+ok "a failed suites job exits 3, names the shard and leaves the target byte identical" "[ $RC = 3 ] && unchanged && grep -q 'suites 2' '$T/err.txt'"
+copy_sentinel
+STUB_JOBS_JSON="$T/jobs-skipped.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --out "$T/out/target.tsv"
+ok "a skipped suites job exits 3, names the shard and leaves the target byte identical" "[ $RC = 3 ] && unchanged && grep -q 'suites 3' '$T/err.txt'"
+
+echo "--- incomplete extracted logs exit 3 and leave the target alone"
+cp -R "$T/fixture/logs" "$T/logs-missing"
+rm -f "$T/logs-missing/4_suites 4.txt"
+copy_sentinel
+refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/logs-missing" --out "$T/out/target.tsv"
+ok "a missing shard log exits 3 and leaves the target byte identical" "[ $RC = 3 ] && unchanged"
+ok "a missing shard log says how many shard logs were found" "grep -q '4' '$T/err.txt'"
+
+mkdir -p "$T/logs-empty"
+copy_sentinel
+refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/logs-empty" --out "$T/out/target.tsv"
+ok "logs with no suite markers exit 3 and leave the target byte identical" "[ $RC = 3 ] && unchanged"
+
+cp -R "$T/fixture/logs" "$T/logs-badts"
+sed 's/^.*Z ==> tests\/alpha-suite.sh$/==> tests\/alpha-suite.sh/' "$T/logs-badts/1_suites 1.txt" > "$T/logs-badts/edit" && mv "$T/logs-badts/edit" "$T/logs-badts/1_suites 1.txt"
+copy_sentinel
+refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/logs-badts" --out "$T/out/target.tsv"
+ok "a marker line with no parseable timestamp exits 3 and leaves the target byte identical" "[ $RC = 3 ] && unchanged && grep -q 'marker' '$T/err.txt'"
+
+cp -R "$T/fixture/logs" "$T/logs-trunc"
+grep -v 'PASS beta' "$T/logs-trunc/1_suites 1.txt" > "$T/logs-trunc/edit" && mv "$T/logs-trunc/edit" "$T/logs-trunc/1_suites 1.txt"
+copy_sentinel
+refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/logs-trunc" --out "$T/out/target.tsv"
+ok "a log truncated after the last marker exits 3 and leaves the target byte identical" "[ $RC = 3 ] && unchanged && grep -q 'end timestamp' '$T/err.txt'"
+
+cp -R "$T/fixture/logs" "$T/logs-dup"
+sed 's/tests\/epsilon-suite.sh/tests\/alpha-suite.sh/' "$T/logs-dup/3_suites 3.txt" > "$T/logs-dup/edit" && mv "$T/logs-dup/edit" "$T/logs-dup/3_suites 3.txt"
+copy_sentinel
+refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/logs-dup" --out "$T/out/target.tsv"
+ok "the same suite timed in two shard logs exits 3 and leaves the target byte identical" "[ $RC = 3 ] && unchanged && grep -q 'alpha-suite' '$T/err.txt'"
+
+echo "--- a suite with no timing in the run keeps the default weight"
+cp -R "$T/tests" "$T/tests-extra"
+: > "$T/tests-extra/omega-suite.sh"
+OUT5="$T/out/extra.tsv"
+refresh --run 12345 --repo acme/test-app --dir "$T/tests-extra" --logs "$T/fixture/logs" --out "$OUT5"
+ok "a suite absent from the run still exits 0" "[ $RC = 0 ]"
+ok "a suite absent from the run is omitted from the output" "grep -v '^#' '$OUT5' > '$T/actual5.tsv' && cmp -s '$T/actual5.tsv' '$T/expected-rows.tsv' && ! grep -q '^omega-suite' '$OUT5'"
+ok "stderr says the absent suite keeps the default weight" "grep -q 'omega-suite' '$T/err.txt' && grep -q 'no timing in run 12345, keeping the default weight' '$T/err.txt'"
+
+echo "--- --dry-run prints a diff and writes nothing"
+copy_sentinel
+refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --dry-run --out "$T/out/target.tsv"
+ok "--dry-run exits 0" "[ $RC = 0 ]"
+ok "--dry-run prints a unified diff of the new file" "grep -q '^---' '$T/out.txt' && grep -q '^+++' '$T/out.txt' && grep -q '^+alpha-suite' '$T/out.txt'"
+ok "--dry-run leaves the target byte identical" "unchanged"
+
+echo "--- acceptance: the new suite runs without a row in the real weights file"
+ROWCOUNT=$(grep -c 'suite-weights-suite' "$REAL" || true)
+ok "tests/suite-weights-suite.sh has no row in tests/suite-weights.tsv" "[ '$ROWCOUNT' = 0 ]"
+: > "$T/shard-list.txt"
+SHARD_OK=1
+for n in 1 2 3 4; do
+  bash "$D/scripts/shard-suites.sh" --shards 4 "$n" >> "$T/shard-list.txt" || SHARD_OK=0
+done
+ok "every shard listing works" "[ $SHARD_OK = 1 ]"
+ok "the four shard listings include tests/suite-weights-suite.sh exactly once" "[ \"\$(grep -c 'tests/suite-weights-suite.sh$' '$T/shard-list.txt')\" = 1 ]"
+bash "$D/scripts/shard-suites.sh" --shards 4 --verify >/dev/null 2>&1
+ok "shard coverage verifies with the new suite included" "[ $? = 0 ]"
+
+echo "--- acceptance: docs and stage prompts say not to edit the weights file"
+for doc in CONTRIBUTING.md docs/PLAYBOOK.md ofs/stages/develop.md ofs/stages/remediate.md bin/stage.sh; do
+  ok "$doc says a pull request must not edit tests/suite-weights.tsv and names the refresh script" "grep -q 'must not edit' '$D/$doc' && grep -q 'tests/suite-weights.tsv' '$D/$doc' && grep -q 'scripts/refresh-suite-weights.sh' '$D/$doc'"
+done
+
+echo "--- no em dash or en dash in the new script and suite"
+EM=$(printf '\342\200\224'); EN=$(printf '\342\200\223')
+HAS_DASH=0
+LC_ALL=C grep -q "$EM" "$D/scripts/refresh-suite-weights.sh" && HAS_DASH=1
+LC_ALL=C grep -q "$EN" "$D/scripts/refresh-suite-weights.sh" && HAS_DASH=1
+LC_ALL=C grep -q "$EM" "$D/tests/suite-weights-suite.sh" && HAS_DASH=1
+LC_ALL=C grep -q "$EN" "$D/tests/suite-weights-suite.sh" && HAS_DASH=1
+ok "the new script and new suite contain no em or en dash" "[ $HAS_DASH = 0 ]"
+
+REAL_AFTER=$(cksum "$REAL")
+ok "the real tests/suite-weights.tsv checksum is unchanged" "[ '$REAL_BEFORE' = '$REAL_AFTER' ]"
+
+echo; echo "RESULT: $pass passed, $fail failed, $skips skipped"; [ $fail = 0 ]
