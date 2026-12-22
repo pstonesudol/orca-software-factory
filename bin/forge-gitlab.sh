@@ -620,22 +620,43 @@ forge_gitlab_unresolved_threads() { # REPO NUM -> integer
   printf '%s\n' "$out"
 }
 
-# forge_gitlab_list_review_threads REPO NUM -> [{id,author,authorIsBot,isResolved,path,line}]. Only resolvable
-# discussions are kept (a plain, non-resolvable note -- a system note or a regular comment that is not part of a
-# review thread -- is never a review thread to resolve); author/authorIsBot/path/line come from the discussion's
-# first note, the same "first comment" contract cr_list_comments already uses for authorIsBot.
+# _gl_bot_ids IDS -> JSON array of the ids among IDS whose Users API record says bot is true. IDS is a whitespace-separated
+# list of numeric user ids. A failed lookup or a record without a boolean bot field never confirms a bot, so that
+# author's thread stays open (fail closed) instead of being classified from a username suffix.
+_gl_bot_ids() {
+  local ids=$1 id raw isbot out='[]'
+  for id in $ids; do
+    [[ "$id" =~ ^[0-9]+$ ]] || continue
+    raw=$(_gl_get "users/$id") || continue
+    isbot=$(printf '%s' "$raw" | jq -r 'if (.bot|type)=="boolean" then .bot else false end' 2>/dev/null) || isbot=false
+    if [ "$isbot" = true ]; then
+      out=$(printf '%s' "$out" | jq -c --arg id "$id" '. + [$id]') || return 1
+    fi
+  done
+  printf '%s' "$out"
+}
+# forge_gitlab_list_review_threads REPO NUM -> [{id,author,authorIsBot,isResolved,path,line,originalCommit}]. Only
+# resolvable discussions are kept (a plain, non-resolvable note -- a system note or a regular comment that is not part
+# of a review thread -- is never a review thread to resolve); author/path/line/originalCommit come from the
+# discussion's first note. authorIsBot is confirmed through each author's Users API bot field, never a username
+# pattern. originalCommit is the note position's head_sha, the commit the comment was raised against, and is null when
+# GitLab reports no position.
 forge_gitlab_list_review_threads() { # REPO NUM
   _gl_split "$1"
-  local raw rc out
+  local raw rc out ids bots
   raw=$(_gl_get_all "projects/$GL_ENC/merge_requests/$2/discussions?per_page=100"); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the discussions of merge request $2: $raw" >&2; return 1; }
-  out=$(printf '%s' "$raw" | jq -c '[.[] | select(any(.notes[]; .resolvable == true)) | {
+  ids=$(printf '%s' "$raw" | jq -r '[.[] | select(any(.notes[]; .resolvable == true)) | .notes[0].author.id // empty] | unique | .[]' 2>/dev/null | tr '\n' ' '); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the discussion authors of merge request $2" >&2; return 1; }
+  bots=$(_gl_bot_ids "$ids") || { echo "forge-gitlab: could not confirm the discussion authors of merge request $2" >&2; return 1; }
+  out=$(printf '%s' "$raw" | jq -c --argjson bots "$bots" '[.[] | select(any(.notes[]; .resolvable == true)) | {
     id,
     author: (.notes[0].author.username // null),
-    authorIsBot: ((.notes[0].author.username // "")|test("^(project|group)_[0-9]+_bot_|-bot$")),
+    authorIsBot: (((.notes[0].author.id // null) as $aid | ($aid != null) and (($bots | index($aid|tostring)) != null))),
     isResolved: ([.notes[] | select(.resolvable == true) | (.resolved // false)] | all),
     path: (.notes[0].position.new_path // .notes[0].position.old_path // null),
-    line: (.notes[0].position.new_line // .notes[0].position.old_line // null)
+    line: (.notes[0].position.new_line // .notes[0].position.old_line // null),
+    originalCommit: (.notes[0].position.head_sha // null)
   }]'); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the discussions of merge request $2" >&2; return 1; }
   printf '%s\n' "$out"
