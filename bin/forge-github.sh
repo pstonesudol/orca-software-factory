@@ -91,7 +91,7 @@ forge_github_list() { # REPO FIELDS [--head B] [--state S] [--limit N]
   printf '%s\n' "$out"
 }
 
-forge_github_checks() { # REPO NUM -> [{name,state: pass|fail|pending|other}]
+forge_github_checks() { # REPO NUM -> [{name,state: pass|fail|pending|other,at: ISO-8601|null}]
   # This is the merge gate (bin/merge.sh), so it uses exactly the call and the result list merge.sh used before this layer
   # existed: gh pr view --json statusCheckRollup (not "gh pr checks", which removes older duplicate check runs for the
   # same name that statusCheckRollup still lists, and buckets ACTION_REQUIRED as a failure instead of leaving it for
@@ -104,7 +104,7 @@ forge_github_checks() { # REPO NUM -> [{name,state: pass|fail|pending|other}]
       if $v=="SUCCESS" then "pass"
       elif ($v=="FAILURE" or $v=="CANCELLED" or $v=="TIMED_OUT") then "fail"
       elif ($v==null or $v=="IN_PROGRESS" or $v=="QUEUED" or $v=="PENDING" or $v=="WAITING" or $v=="REQUESTED" or $v=="EXPECTED") then "pending"
-      else "other" end)}]'
+      else "other" end), at: (.completedAt // .startedAt // .createdAt // null)}]'
 }
 
 forge_github_diff() { gh pr diff "$2" -R "$1"; }

@@ -288,6 +288,8 @@ ok "manual is other, not fail (the gate waits rather than guessing)" "echo \"\$O
 ok "skipped is other, not fail" "echo \"\$OUT\" | jq -e '[.[]|select(.name==\"extra\")][0].state==\"other\"' >/dev/null"
 ok "canceled is fail" "echo \"\$OUT\" | jq -e '[.[]|select(.name==\"flaky\")][0].state==\"fail\"' >/dev/null"
 ok "running is pending" "echo \"\$OUT\" | jq -e '[.[]|select(.name==\"test\")][0].state==\"pending\"' >/dev/null"
+OUT=$(STUB_PID=900 STUB_PSHA=abc123 STUB_JOBS_JSON='[{"name":"build","status":"success","finished_at":"2026-12-22T10:05:00Z","started_at":"2026-12-22T10:00:00Z","created_at":"2026-12-22T09:55:00Z"},{"name":"test","status":"failed","started_at":"2026-12-22T10:00:00Z","created_at":"2026-12-22T09:55:00Z"},{"name":"lint","status":"running","created_at":"2026-12-22T09:55:00Z"},{"name":"extra","status":"pending"}]' run "cr_checks $REPO 5")
+ok "cr_checks carries at from finished_at, falling back to started_at then created_at, and null when absent" "echo \"\$OUT\" | jq -e '[.[]|select(.name==\"build\")][0].at==\"2026-12-22T10:05:00Z\" and [.[]|select(.name==\"test\")][0].at==\"2026-12-22T10:00:00Z\" and [.[]|select(.name==\"lint\")][0].at==\"2026-12-22T09:55:00Z\" and [.[]|select(.name==\"extra\")][0].at==null' >/dev/null"
 OUT=$(STUB_PID=900 STUB_PSHA=abc123 STUB_JOBS_JSON='[{"name":"build","status":"success","allow_failure":false}]' STUB_BRIDGES_JSON='[{"downstream_pipeline":{"id":901}}]' STUB_CHILD_JOBS_JSON='[{"name":"child-test","status":"success","allow_failure":false}]' run "cr_checks $REPO 5")
 ok "a child pipeline reached through a trigger job contributes its own jobs" "echo \"\$OUT\" | jq -e '[.[]|select(.name==\"child-test\")][0].state==\"pass\"' >/dev/null"
 

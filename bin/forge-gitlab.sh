@@ -437,7 +437,7 @@ forge_gitlab_compare_files() { # REPO FROM TO -> newline-separated changed file 
 # jobs endpoint, which excludes retried jobs unless include_retried=true is passed, so it is never passed), plus one
 # level of child pipelines reached through trigger (bridge) jobs. A missing or stale head_pipeline returns an empty
 # list: no pipeline for the current head must never look like a passed check.
-forge_gitlab_checks() { # REPO NUM -> [{name,state: pass|fail|pending|other}]; exits nonzero with a clear reason on
+forge_gitlab_checks() { # REPO NUM -> [{name,state: pass|fail|pending|other,at: ISO-8601|null}]; exits nonzero with a clear reason on
   # stderr for a pipeline that has definitively ended (failed, canceled or skipped) without ever creating a single
   # job, including one of its own child pipelines: GitLab can mark a pipeline failed in the same instant it is
   # created, with no job and no runner ever involved, most commonly because the account that owns it has not been
@@ -531,7 +531,7 @@ _gl_pipeline_failure_reason() {
 # skipped -> other (terminal, but neither a pass nor one of the fail-fast results; checks_ok treats this the same as
 # pending, so the gate waits rather than guessing). every other status (pending, running, created, preparing,
 # scheduled, waiting_for_callback, waiting_for_resource) -> pending.
-_GL_JOB_STATE_FILTER='[.[] | {name, state: (if .status=="success" then "pass" elif .status=="failed" or .status=="canceled" or .status=="canceling" then "fail" elif .status=="manual" or .status=="skipped" then "other" else "pending" end)}]'
+_GL_JOB_STATE_FILTER='[.[] | {name, state: (if .status=="success" then "pass" elif .status=="failed" or .status=="canceled" or .status=="canceling" then "fail" elif .status=="manual" or .status=="skipped" then "other" else "pending" end), at: (.finished_at // .started_at // .created_at // null)}]'
 # _gl_pipeline_jobs PROJECT_REF PID DEPTH -> normalised [{name,state}] for that pipeline's own jobs, plus, at depth 0
 # only, one level of child (downstream) pipelines reached through trigger (bridge) jobs. PROJECT_REF is either the
 # current repository's URL-encoded path or a bare numeric project id (GitLab's :id placeholder accepts either); a

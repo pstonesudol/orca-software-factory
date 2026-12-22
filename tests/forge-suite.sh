@@ -121,6 +121,9 @@ STUB_CHECKS_JSON='[{"name":"build","conclusion":"SUCCESS"},{"name":"test","concl
 OUT=$(STUB_CHECKS_JSON="$STUB_CHECKS_JSON" run 'cr_checks acme/repo 5')
 ok "cr_checks returns [{name,state}] with state pass or fail" "echo \"\$OUT\" | jq -e '.[0].name==\"build\" and .[0].state==\"pass\" and .[1].name==\"test\" and .[1].state==\"fail\"' >/dev/null"
 ok "cr_checks uses statusCheckRollup, not gh pr checks" "grep -q 'statusCheckRollup' '$STUB_LOG' && ! grep -q '^gh pr checks' '$STUB_LOG'"
+STUB_CHECKS_JSON='[{"name":"build","conclusion":"SUCCESS","completedAt":"2026-12-22T10:05:00Z","startedAt":"2026-12-22T10:00:00Z"},{"name":"test","conclusion":"FAILURE","startedAt":"2026-12-22T10:00:00Z"},{"name":"queued","status":"QUEUED"}]'
+OUT=$(STUB_CHECKS_JSON="$STUB_CHECKS_JSON" run 'cr_checks acme/repo 5')
+ok "cr_checks carries at from completedAt, falling back to startedAt, and null when neither is present" "echo \"\$OUT\" | jq -e '.[0].at==\"2026-12-22T10:05:00Z\" and .[1].at==\"2026-12-22T10:00:00Z\" and .[2].name==\"queued\" and .[2].at==null' >/dev/null"
 OUT=$(run 'cr_diff acme/repo 5')
 ok "cr_diff returns the raw diff" "[ \"\$OUT\" = 'diff --git a b' ]"
 OUT=$(run 'cr_compare_diff acme/repo main abc123')

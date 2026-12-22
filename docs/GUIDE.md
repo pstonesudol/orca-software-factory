@@ -179,8 +179,10 @@ confirmed to equal the target branch's current head commit; a rebase call that f
 a wait that times out, or a base that still does not match is an API error for `bin/merge.sh` to retry, never
 "updated". Checks come from the merge request's `head_pipeline` jobs (its merge request pipeline or its branch
 pipeline, whichever GitLab attached, verified against the current head sha), matched by name against `checksRe`
-exactly like GitHub check names, with GitLab's own "exclude retried jobs" default doing the same job as GitHub's
-"latest run only"; a failed job is a fail even when GitLab's own `allow_failure` would let the pipeline pass, since
+exactly like GitHub check names. Both forges report every run, including duplicate names, and the merge gate counts
+distinct check names: for a name with several runs it uses the newest run, while any pending run of that name keeps
+the name pending, so an older failure followed by a newer pass is a pass and an older pass with a newer pending run is
+not green; a failed job is a fail even when GitLab's own `allow_failure` would let the pipeline pass, since
 a required check that failed must never count as passed. One level of child (downstream) pipelines reached through
 trigger jobs also counts, read from whichever project they actually live in (a child pipeline can be in another
 project) with a fallback to the older bridges route on a 404 from an older GitLab; any other failure there is a real
@@ -316,7 +318,7 @@ Set it up in the repository:
 
 Open review comments stop the factory from merging: `bin/merge.sh` requires no unresolved review threads on the latest head, so a Claude finding must be answered or fixed and the review run again before the pull request can merge. A changes-requested formal review from any reviewer other than the factory account also blocks a merge just like an unresolved thread, until that reviewer later approves or the review is dismissed.
 
-To make the review a required check, first turn it on and prove it with a small test pull request. Then, in the running policy for this repository, set `checksRe` to `^(tests|Claude review)$` and `requiredCheckCount` to `2`. Never make it required before it has run successfully at least once, or every pull request blocks.
+To make the review a required check, first turn it on and prove it with a small test pull request. Then, in the running policy for this repository, set `checksRe` to `^(tests|Claude review)$` and `requiredCheckCount` to `2`. Never make it required before it has run successfully at least once, or every pull request blocks. The merge gate counts distinct check names and takes the newest run for each name, with any pending run for that name keeping it pending; when it waits, the message names any required checks still missing by name when `checksRe` is a fully anchored literal alternation, and otherwise reports how many of the required checks have reported.
 
 ## Shared versus per project
 
