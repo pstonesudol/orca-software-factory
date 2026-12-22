@@ -29,7 +29,7 @@ There are no build steps and no package installs for this repository. It is shel
 Run these from the repository root. They mirror the `.github/workflows/ci.yml` jobs.
 
 ```bash
-# 1. Syntax-check every script (ci.yml "scripts syntax" job)
+# 1. Syntax-check every script (first step of the ci.yml "suites" jobs)
 for f in setup/*.sh tests/*.sh prechecks/*.sh bin/*.sh shim/* scripts/*.sh automations/*.sh docs/assets/*.sh; do bash -n "$f"; done
 
 # 2. Run every test suite (ci.yml "suites" jobs, full serial loop)
