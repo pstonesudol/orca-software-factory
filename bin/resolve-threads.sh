@@ -65,7 +65,7 @@ fi
 FILES_JSON=$(printf '%s\n' "$FILES" | jq -R -s 'split("\n") | map(select(length>0))')
 
 FIXED_JSON='[]'
-[ -n "$FIXED" ] && FIXED_JSON=$(jq -R -s 'split("\n") | map(select(length>0))' < "$FIXED")
+[ -n "$FIXED" ] && FIXED_JSON=$(jq -R -s 'split("\n") | map(sub("^\\s*FIXED-THREAD:\\s*"; "") | sub("\\s+$"; "") | select(length>0))' < "$FIXED")
 
 RESULT=$(jq -c -n --argjson open "$OPEN" --argjson files "$FILES_JSON" --argjson fixed "$FIXED_JSON" --arg owner "$OWNER" '
   def entry_matches($t; $e):
@@ -83,8 +83,8 @@ RESULT=$(jq -c -n --argjson open "$OPEN" --argjson files "$FILES_JSON" --argjson
       | (
           if ($t.authorIsBot|not) then "human-authored thread, never resolved"
           elif ($t.author == $owner) then "the signed-in account own thread, never resolved"
+          elif (($t.path == null) and ($namedmatch|not)) then "no path to match against and not named"
           elif ($candidate|not) then "unmatched: not in the changed files and not named"
-          elif ($t.path == null) then "no path to match against"
           else null end
         ) as $refuse
       | {
@@ -102,25 +102,27 @@ RESULT=$(jq -c -n --argjson open "$OPEN" --argjson files "$FILES_JSON" --argjson
 DECIDED=$(printf '%s' "$RESULT" | jq -c '.decided')
 UNMATCHED_FIXED=$(printf '%s' "$RESULT" | jq -c '.unmatchedFixed')
 
-RESOLVED='[]'; FAILED='[]'; UNSUPPORTED=0; UNSUPPORTED_LEFT=0
+RESOLVED='[]'; FAILED='[]'; UNSUPPORTED=0; UNSUPPORTED_LEFT=0; UNSUPPORTED_NAMES=""
 while IFS= read -r entry; do
   [ -n "$entry" ] || continue
   [ "$(printf '%s' "$entry" | jq -r '.resolve')" = true ] || continue
+  NAME=$(printf '%s' "$entry" | jq -r 'if .path then .path + (if .line then ":" + (.line|tostring) else "" end) else .id end')
   if [ "$UNSUPPORTED" = 1 ]; then
     UNSUPPORTED_LEFT=$((UNSUPPORTED_LEFT + 1))
+    UNSUPPORTED_NAMES="${UNSUPPORTED_NAMES:+$UNSUPPORTED_NAMES, }$NAME"
     continue
   fi
   ID=$(printf '%s' "$entry" | jq -r '.id')
   resolve_retry cr_resolve_thread "$R" "$PR" "$ID"; RC=$?
   case $RC in
     0) RESOLVED=$(printf '%s' "$RESOLVED" | jq -c --argjson e "$entry" '. + [$e]');;
-    "$FG_RESOLVE_UNSUPPORTED") UNSUPPORTED=1; UNSUPPORTED_LEFT=$((UNSUPPORTED_LEFT + 1));;
+    "$FG_RESOLVE_UNSUPPORTED") UNSUPPORTED=1; UNSUPPORTED_LEFT=1; UNSUPPORTED_NAMES=$NAME;;
     *) FAILED=$(printf '%s' "$FAILED" | jq -c --argjson e "$entry" '. + [$e]');;
   esac
 done < <(printf '%s' "$DECIDED" | jq -c '.[]')
 
 if [ "$UNSUPPORTED" = 1 ]; then
-  MSG="forge $FORGE has no route to resolve review threads on PR $PR; left $UNSUPPORTED_LEFT matched thread(s) open"
+  MSG="forge $FORGE has no route to resolve review threads on PR $PR; left $UNSUPPORTED_LEFT matched thread(s) open: $UNSUPPORTED_NAMES"
   log "$K" resolve-threads "$MSG"
   echo "$MSG"
   exit 0

@@ -629,13 +629,13 @@ forge_gitlab_list_review_threads() { # REPO NUM
   local raw rc out
   raw=$(_gl_get_all "projects/$GL_ENC/merge_requests/$2/discussions?per_page=100"); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the discussions of merge request $2: $raw" >&2; return 1; }
-  out=$(printf '%s' "$raw" | jq -c '[.[] | select((.notes[0].resolvable // false)==true) | {
+  out=$(printf '%s' "$raw" | jq -c '[.[] | select(any(.notes[]; .resolvable == true)) | {
     id,
     author: (.notes[0].author.username // null),
     authorIsBot: ((.notes[0].author.username // "")|test("^(project|group)_[0-9]+_bot_|-bot$")),
-    isResolved: (.notes[0].resolved // false),
+    isResolved: ([.notes[] | select(.resolvable == true) | (.resolved // false)] | all),
     path: (.notes[0].position.new_path // .notes[0].position.old_path // null),
-    line: (.notes[0].position.new_line // null)
+    line: (.notes[0].position.new_line // .notes[0].position.old_line // null)
   }]'); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the discussions of merge request $2" >&2; return 1; }
   printf '%s\n' "$out"
