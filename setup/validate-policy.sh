@@ -79,6 +79,7 @@ while IFS= read -r project; do
 done < <(jq -c '.repositories|keys_unsorted[]' "$P" 2>/dev/null)
 chk FAIL "stages.skip, when present, is a list of only triage and spec" '((.stages // {})|has("skip")|not) or (.stages.skip|'"$SKIP_OK"')'
 chk FAIL "stages.skip names no protected stage (architect, dev, qa, review, fix)" '((.stages // {})|has("skip")|not) or (.stages.skip|all(.[]; (.=="architect" or .=="dev" or .=="qa" or .=="review" or .=="fix")|not))'
+chk FAIL "stages.docsOnlyLabel, when present, is a string" '((.stages // {})|has("docsOnlyLabel")|not) or (.stages.docsOnlyLabel|type=="string")'
 chk FAIL "optional overlap, when present, is an object" '(has("overlap")|not) or (.overlap|type=="object")'
 chk FAIL "optional overlap.enabled, when present, is true or false" '(.overlap|type)!="object" or ((.overlap|has("enabled")|not) or (.overlap.enabled|type=="boolean"))'
 chk FAIL "optional overlap.ignore, when present, is a list of non-empty strings" '(.overlap|type)!="object" or ((.overlap|has("ignore")|not) or (.overlap.ignore|(type=="array" and all(.[]; type=="string" and length>0))))'
@@ -112,6 +113,8 @@ chk WARN "approvedByUser is a date, not a placeholder" '.approvedByUser|('"$PH"'
 chk WARN "forbiddenProviders is filled in" '.forbiddenProviders|(type=="array" and all(.[]; ('"$PH"'|not)))'
 chk WARN "linear.excludedProjects has no placeholder" '.linear.excludedProjects|(type=="array" and all(.[]; ('"$PH"'|not)))'
 chk WARN "linear.excludedTitlePrefixes has no placeholder" '.linear.excludedTitlePrefixes|(type=="array" and all(.[]; (startswith("[TEST] or")|not)))'
+chk FAIL "heldAnswers, when present, is an object" '(has("heldAnswers")|not) or (.heldAnswers|type=="object")'
+chk FAIL "heldAnswers.ownerOnlyTopics, when present, is a non-empty list of plain lowercase words" '(has("heldAnswers")|not) or ((.heldAnswers|type)=="object" and ((.heldAnswers|has("ownerOnlyTopics")|not) or (.heldAnswers.ownerOnlyTopics|type=="array" and length>0 and all(.[]; type=="string" and test("^[a-z][a-z-]*$")))))'
 chk FAIL "scoring.enabled, when present, is true or false" '(.scoring // {}) | (has("enabled")|not) or (.enabled|type=="boolean")'
 chk FAIL "scoring.repositories, when present, is a list of known repository names" '. as $root | ((.scoring // {}).repositories // []) as $rs | ($rs|type=="array") and ($rs|all(.[]; . as $name | (type=="string") and ($root.repositories|has($name))))'
 # any placeholder left anywhere except the optional scoring block

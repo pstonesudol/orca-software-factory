@@ -27,6 +27,7 @@ reset_claim() { # KEY REASON [needs-human]
   log "$K" recover "reset: $2"
 }
 LOCK_HELD=0
+READ_FAILED=0
 unlock_claim() { # release the per-ticket lock held for the current claim, once
   [ "$LOCK_HELD" = 1 ] || return 0
   "$SF/bin/claimctl.sh" unlock "$K"
@@ -81,18 +82,25 @@ for K in $("$SF/bin/claimctl.sh" active); do
       CPL=$(retry cr_list "$REPO_GH" number,state --head "factory/$K" --state open 2>/dev/null) || CLRC=$?
       if [ "$CLRC" -ne 0 ] || { [ -n "$CPL" ] && ! printf '%s' "$CPL" | jq -e 'type=="array"' >/dev/null 2>&1; }; then
         echo "skip $K: stage $STAGE idle ${AGE_NOHB}m but open PR list for factory/$K could not be read, not released"
+        READ_FAILED=1
         unlock_claim; continue
       fi
       CPR=$(printf '%s' "$CPL" | jq -r '.[0].number // empty' 2>/dev/null) || CPR=""
     fi
     if [[ "$CPR" =~ ^[0-9]+$ ]]; then
       ci_wait_info "$K" "$F" "$CPR" "$DRY"; CI_RC=$?
+      if [ "$CI_RC" = 13 ] || [ "$CI_RC" = 14 ]; then
+        if [ "$CI_RC" = 13 ]; then echo "skip $K: stage $STAGE idle ${AGE_NOHB}m but PR $CPR checks could not be read, not released"
+        else echo "skip $K: stage $STAGE idle ${AGE_NOHB}m but PR $CPR head could not be read, not released"; fi
+        READ_FAILED=1
+        unlock_claim; continue
+      fi
       if [ -n "$CI_PUSH_AGE" ] && [ "$CI_PUSH_AGE" -le "$LIMIT" ]; then
         echo "skip $K: stage $STAGE, PR $CPR pushed ${CI_PUSH_AGE}m ago, not released"; unlock_claim; continue
       fi
       case "$CI_RC" in
         0) echo "skip $K: waiting on CI for PR $CPR ($CI_RUNNING checks running), not released"; unlock_claim; continue;;
-        13) echo "skip $K: stage $STAGE idle ${AGE_NOHB}m but PR $CPR checks could not be read, not released"; unlock_claim; continue;;
+        13|14) ;; # read failure handled above
       esac
     fi
   fi
@@ -112,8 +120,27 @@ for K in $("$SF/bin/claimctl.sh" active); do
   MPRJ=""; MPR=""
   case $STAGE in
    ci-wait|pr-maintenance|merge-queue|merging)
-     MPRJ=$(cr_list "$REPO_GH" number,state,title --head "factory/$K" --state all | jq -c '.[0]//empty')
-     MPR=$(echo "$MPRJ" | jq -r '.number // empty' 2>/dev/null)
+     MPRC=0
+     MPRAW=$(cr_list "$REPO_GH" number,state,title --head "factory/$K" --state all) || MPRC=$?
+     if [ "$MPRC" -ne 0 ]; then
+       echo "skip $K: cannot read pull requests for factory/$K"
+       log "$K" recover "cannot read pull requests for factory/$K"
+       READ_FAILED=1
+       unlock_claim; continue
+     fi
+     if ! MPRJ=$(printf '%s\n' "$MPRAW" | jq -c 'if type=="array" then (.[0]//empty) else error("not an array") end'); then
+       echo "skip $K: cannot parse pull requests for factory/$K"
+       log "$K" recover "cannot parse pull requests for factory/$K"
+       READ_FAILED=1
+       unlock_claim; continue
+     fi
+     if [ -n "$MPRJ" ] && ! printf '%s\n' "$MPRJ" | jq -e 'type=="object" and (.number|type)=="number" and (.state|type)=="string" and (.title|type)=="string"' >/dev/null 2>&1; then
+       echo "skip $K: cannot parse pull requests for factory/$K"
+       log "$K" recover "cannot parse pull requests for factory/$K"
+       READ_FAILED=1
+       unlock_claim; continue
+     fi
+     MPR=$(printf '%s\n' "$MPRJ" | jq -r '.number // empty' 2>/dev/null) || MPR=""
      if [ -n "$MPR" ] && pr_locked "$MPR"; then
        echo "skip $K: PR $MPR is held by a live merge or remediation (stage $STAGE)"; unlock_claim; continue
      fi
@@ -124,12 +151,12 @@ for K in $("$SF/bin/claimctl.sh" active); do
   case $STAGE in
    claimed|triage|architect|spec|dev|qa)
      NS=$(stage_of_role "$STAGE")
-     resolve_skip_list
+     claim_skip_list "$K" "$F"
      if grep -qx "$NS" <<< "$SF_SKIP_LIST"; then
-       OLD=$NS; NS=$(next_stage "$OLD")
+       OLD=$NS; NS=$(next_stage "$OLD" "$K")
        if [ $DRY = 1 ]; then echo "WOULD advance $K past skipped stage $OLD to ${NS:-none}"; unlock_claim; continue; fi
        "$SF/bin/claimctl.sh" set-stage "$K" "$NS"
-       log "$K" "$OLD" "skipped: policy asked for it, resuming at $NS"
+       log "$K" "$OLD" "skipped: $(skip_log_reason "$(skip_reason_for "$OLD")"), resuming at $NS"
      fi
      relaunch_worker "$K" "$NS" "$A";;
    review)
@@ -164,3 +191,4 @@ for K in $("$SF/bin/claimctl.sh" active); do
   esac
   unlock_claim
 done
+[ "$READ_FAILED" = 0 ] || exit 2

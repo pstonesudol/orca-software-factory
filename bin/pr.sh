@@ -1,6 +1,7 @@
 #!/bin/bash
 # pr.sh ISSUE "conventional title (KEY)" bodyfile   push branch factory/KEY and open the PR
-# Exit 0 PR opened; exit 5 the per-ticket claim lock is busy (nothing was pushed or opened, retry next sweep); other nonzero = failure.
+# Exit 0 PR opened; exit 2 refused because the branch is not mergeable (nothing pushed or opened);
+# exit 5 the per-ticket claim lock is busy (nothing was pushed or opened, retry next sweep); other nonzero = failure.
 . "$(dirname "$0")/lib.sh"
 K=$1; T=$2; B=$3
 "$SF/bin/claimctl.sh" lock "$K"; rc=$?
@@ -18,11 +19,35 @@ cleanup() {
 }
 trap cleanup EXIT
 W=$(worktree_of "$K"); [ -n "$W" ] || { echo "no worktree" >&2; exit 1; }
+ST=$(merge_state_local "$W" "$BASE_BRANCH")
+case "$ST" in
+  conflict) REMEDY="refusing to open the PR for $K: factory/$K conflicts with origin/$BASE_BRANCH (state: conflict). Nothing was pushed. Run the conflict step first (bin/run.sh $K fix <model>, the pr-maintenance stage, which merges or rebases origin/$BASE_BRANCH and resolves the conflict), then run bin/pr.sh again.";;
+  behind) REMEDY="refusing to open the PR for $K: factory/$K is behind origin/$BASE_BRANCH (state: behind). Nothing was pushed. Update the branch from the base first (git -C $W fetch origin $BASE_BRANCH, then merge or rebase origin/$BASE_BRANCH and keep the local checks green), then run bin/pr.sh again.";;
+  unknown) REMEDY="mergeability of factory/$K against origin/$BASE_BRANCH could not be read (state: unknown); opening the PR anyway.";;
+  *) REMEDY="";;
+esac
+refuse_if_unmergeable "$K" "$ST" "open the PR" "$REMEDY"
 STATE=$("$SF/bin/claimctl.sh" show "$K") || { echo "cannot read claim $K" >&2; exit 1; }
-SKIPPED=$(printf '%s' "$STATE" | jq -r '(.skipped // []) | join(", ")') || { echo "cannot parse claim $K" >&2; exit 1; }
-if [ -n "$SKIPPED" ]; then
+SKIP_POLICY_TEXT=$(skip_reason_text policy)
+SKIP_DOCS_TEXT=$(skip_reason_text docs-only)
+SKIP_LINE=$(printf '%s' "$STATE" | jq -r --arg pt "$SKIP_POLICY_TEXT" --arg dt "$SKIP_DOCS_TEXT" '
+  ["triage","architect","spec","dev","qa","review","fix"] as $order
+  | (.skipped // []) as $sk
+  | (.skipReasons // {}) as $rs
+  | ($sk | map(. as $s | { name: $s, i: (($order | index($s)) // 999),
+      token: (if ($rs[$s] // "policy") == "docs-only" then "docs-only" else "policy" end) })
+    | sort_by(.i)) as $items
+  | if ($items | length) == 0 then empty
+    elif ($items | map(.token) | unique | length) == 1 then
+      "Skipped stages: " + ($items | map(.name) | join(", ")) + " (" +
+      (if $items[0].token == "docs-only" then $dt else $pt end) + ")."
+    else
+      "Skipped stages: " + ($items | map(.name + " (" +
+        (if .token == "docs-only" then $dt else $pt end) + ")") | join(", ")) + "."
+    end') || { echo "cannot parse claim $K" >&2; exit 1; }
+if [ -n "$SKIP_LINE" ]; then
   NF=$(mktemp "${TMPDIR:-/tmp}/pr-body.XXXXXX")
-  awk -v line="Skipped stages: $SKIPPED (the policy asked for it)." '
+  awk -v line="$SKIP_LINE" '
     { lines[NR]=$0 }
     $0 ~ /Authored by AI/ { last=NR }
     END {

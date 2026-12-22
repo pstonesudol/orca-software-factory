@@ -1,5 +1,5 @@
 #!/bin/bash
-# claimctl.sh unblocked KEY | claim KEY | lock KEY | unlock KEY | set-stage KEY STAGE [DISPATCH_ID] | heartbeat KEY | set-field KEY NAME VALUE | release KEY STAGE | active [impl|idea|all] [--summary] | held [impl|idea|all] | show KEY | skip KEY
+# claimctl.sh unblocked KEY | claim KEY | lock KEY | unlock KEY | set-stage KEY STAGE [DISPATCH_ID] | heartbeat KEY | set-field KEY NAME VALUE | set-json KEY NAME JSON | release KEY STAGE | active [impl|idea|all] [--summary] | held [impl|idea|all] | show KEY | skip KEY
 . "$(dirname "$0")/lib.sh"
 . "$SF/bin/blockers.sh"
 cmd=$1; K=$2
@@ -54,7 +54,7 @@ case $cmd in
         released|done)
           if jq --arg n "$N" \
             '.kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
-             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .skipped, .skipReasons)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
             RC=0
           else
             echo "claim $K: failed to update $F" >&2
@@ -120,18 +120,39 @@ case $cmd in
         elif . == "false" then false
         elif test("^(0|-?[1-9][0-9]{0,14})$") then tonumber
         else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
+ set-json)
+  F="$(claim_dir "$K")/state.json"
+  N="${3:-}"; V="${4:-}"
+  case "$N" in
+    reviewApproved|botVerdict|botHead|stage)
+      echo "claimctl.sh set-json refused: $N is a protected field" >&2; exit 2;;
+  esac
+  if [ -z "$N" ] || [ ! -f "$F" ]; then
+    echo "claimctl.sh set-json: usage: set-json KEY NAME JSON, on an existing claim" >&2; exit 2
+  fi
+  if ! printf '%s' "$V" | jq -e 'type' >/dev/null 2>&1; then
+    echo "claimctl.sh set-json refused: invalid JSON" >&2; exit 2
+  fi
+  if ! jq --arg k "$N" --argjson v "$V" --arg n "$(date -u +%FT%TZ)" \
+    '.[$k]=$v | .updatedAt=$n' "$F" > "$F.tmp.$$" 2>/dev/null; then
+    rm -f "$F.tmp.$$"
+    echo "claimctl.sh set-json refused: cannot update $F" >&2; exit 2
+  fi
+  mv "$F.tmp.$$" "$F";;
  show) cat "$(claim_dir "$K")/state.json";;
  skip)
   F="$(claim_dir "$K")/state.json"; [ -f "$F" ] || { echo "no claim $K" >&2; exit 1; }
-  resolve_skip_list
+  resolve_skip_list "$K"
   SKIPPED="$SF_SKIP_LIST"
   S_JSON=$(printf '%s\n' "$SKIPPED" | jq -R 'select(length>0)' | jq -sc .)
+  R_JSON=$(printf '%s' "$SF_SKIP_REASONS" | jq -R -s -c 'split("\n") | map(split(" ") | select(length==2) | {(.[0]): .[1]}) | add // {}')
   OLD=$(jq -c '.skipped' "$F")
-  if [ "$OLD" != "$S_JSON" ]; then
-    jq --argjson s "$S_JSON" --arg n "$(date -u +%FT%TZ)" '.skipped=$s | .updatedAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
-    while IFS= read -r name; do
+  OLDR=$(jq -c '.skipReasons' "$F")
+  if [ "$OLD" != "$S_JSON" ] || [ "$OLDR" != "$R_JSON" ]; then
+    jq --argjson s "$S_JSON" --argjson r "$R_JSON" --arg n "$(date -u +%FT%TZ)" '.skipped=$s | .skipReasons=$r | .updatedAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+    while IFS=' ' read -r name token; do
       [ -n "$name" ] || continue
-      log "$K" "$name" "skipped: policy asked for it"
-    done <<< "$SKIPPED"
+      log "$K" "$name" "skipped: $(skip_log_reason "$token")"
+    done <<< "$SF_SKIP_REASONS"
   fi;;
 esac
