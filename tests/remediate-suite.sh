@@ -70,6 +70,12 @@ cat > "$T/stub/orca" <<'EOS'
 #!/bin/bash
 echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
+  "linear label")
+    [ "${STUB_LINEAR_LABEL_FAIL:-0}" = 1 ] && exit 1
+    exit 0;;
+  "linear comment")
+    [ "${STUB_LINEAR_COMMENT_FAIL:-0}" = 1 ] && exit 1
+    exit 0;;
   "linear issue")
     [ "${STUB_LINEAR_FAIL:-0}" = 1 ] && exit 1
     echo "{\"result\":{\"issue\":{\"identifier\":\"ENG-1\",\"title\":\"Fix the thing that needs fixing\",\"description\":\"A description long enough to pass bin/stage.sh's own text length check for the fix stage spec.\",\"labels\":$(cat "${STUB_LINEAR_LABELS_FILE:-/dev/null}" 2>/dev/null || echo '[]')}}}"
@@ -303,5 +309,64 @@ STUB_GLAB_LOG="$T/log/glab-calls"; export STUB_GLAB_LOG
 PATH="$T/glabstub:$PATH" bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_label_swap https://gitlab.example.com/acme/storefront 5 awaiting approved" >/dev/null 2>&1
 ok "exactly one glab call was made" "[ \$(wc -l < '$STUB_GLAB_LOG' | tr -d ' ') = 1 ]"
 ok "it was a single PUT carrying both add_labels and remove_labels" "[ \"\$(sed -n 1p "$STUB_GLAB_LOG.body" | jq -r .add_labels)\" = awaiting ] && [ \"\$(sed -n 1p "$STUB_GLAB_LOG.body" | jq -r .remove_labels)\" = approved ]"
+
+echo "--- 14: a stale approval already cleared by approvals.sh earlier in the sweep is still remediated"
+jq -n --arg n "2020-01-01T00:00:00Z" '{issue:"ENG-1",repo:"acme/test-app",owner:"factory-lead",startedAt:$n,attempts:0,stage:"review",stageStartedAt:$n,updatedAt:$n,awaitingDiffSha:"oldsha0000000000"}' > "$F"
+printf 'merge-approved\n' > "$STUB_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+reset_env
+GH_TRY_FAST=1 STUB_DIFF_TEXT='diff --git a c' "$SFT/bin/clear-approval.sh" ENG-1 5 >/dev/null 2>&1
+ok "the approval is already cleared before remediate.sh runs" "! grep -qx merge-approved '$STUB_LABELS_FILE' && grep -qx awaiting-merge-approval '$STUB_LABELS_FILE'"
+ok "staleReviewPending is persisted on the claim" "jq -e '.staleReviewPending==true' '$F' >/dev/null"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_DIFF_TEXT='diff --git a c' run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "remediate.sh still starts a fix worker for the already-cleared stale approval" "grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'stale factory review or owner approval' '$SFT/logs/factory.jsonl'"
+ok "staleReviewPending is cleared once the fix worker has started" "jq -e '.staleReviewPending==false' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- 15: ownerAskedAt is recorded only after both Linear notifications succeed"
+claim released 2
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_LABEL_FAIL=1 STUB_LINEAR_COMMENT_FAIL=1 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "ownerAskedAt is not recorded when both notifications fail" "jq -e '(.ownerAskedAt//null)==null' '$F' >/dev/null"
+ok "both pending flags stay true" "jq -e '.ownerAskLabelPending==true and .ownerAskCommentPending==true' '$F' >/dev/null"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_LABEL_FAIL=1 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "the label delivery still fails while the comment now succeeds" "jq -e '.ownerAskLabelPending==true and .ownerAskCommentPending==false' '$F' >/dev/null"
+ok "ownerAskedAt is still not recorded while the label delivery is outstanding" "jq -e '(.ownerAskedAt//null)==null' '$F' >/dev/null"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "once both notifications succeed ownerAskedAt is recorded" "jq -e '(.ownerAskedAt//null)!=null' '$F' >/dev/null"
+ok "no worker is ever started for the exhausted claim" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "a later sweep does not notify the owner again" "! grep -q 'linear comment add ENG-1' '$STUB_LOG' && ! grep -q 'linear label add ENG-1' '$STUB_LOG'"
+
+echo "--- 16: blocker detection never voids the approval when the pr-N lock cannot be acquired"
+jq -n --arg n "2020-01-01T00:00:00Z" '{issue:"ENG-1",repo:"acme/test-app",owner:"factory-lead",startedAt:$n,attempts:2,stage:"review",stageStartedAt:$n,updatedAt:$n,awaitingDiffSha:"oldsha0000000000"}' > "$F"
+printf 'merge-approved\n' > "$STUB_LABELS_FILE"
+# lock.sh show pr-5 reports free (no directory for pr-5), but lock.sh acquire pr-5 fails because acquiring any
+# pr-<N> lock yields to a live install lock: this is the race the finding warns about, not a lock already shown held.
+"$SFT/bin/lock.sh" acquire install suite-owner 90
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_DIFF_TEXT='diff --git a c' run)
+"$SFT/bin/lock.sh" release install suite-owner
+ok "exits 0" "[ $rc = 0 ]"
+ok "the owner is still asked" "grep -q 'linear comment add ENG-1' '$STUB_LOG'"
+ok "the approval is never cleared when the pr-5 lock cannot be acquired" "grep -qx merge-approved '$STUB_LABELS_FILE' && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG'"
+
+echo "--- 17: a changes-requested review already handled does not start a second fix worker while the reviewer has not re-reviewed"
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "the first sweep starts exactly one fix worker for the changes-requested blocker" "[ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ]"
+ok "handledChangesRequested is recorded on the claim" "jq -e '(.handledChangesRequested // \"\") != \"\"' '$F' >/dev/null"
+jq '.stage="released" | .dispatchId=null' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "a second sweep for the same standing review starts no second worker" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "attempts is not bumped again" "jq -e '.attempts==1' '$F' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
