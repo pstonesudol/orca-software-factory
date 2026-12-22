@@ -72,7 +72,9 @@
     "hours": "24/7",
     "maxRemediationAttempts": 3,
     "stageTimeoutMinutes": 45,
-    "ciWaitMaxMinutes": 60
+    "ciWaitMaxMinutes": 60,
+    "workerSilenceMinutes": 30,
+    "workerHardCapMinutes": 180
   },
   "heldAnswers": {
     "ownerOnlyTopics": [

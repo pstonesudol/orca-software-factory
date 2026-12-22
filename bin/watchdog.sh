@@ -12,11 +12,18 @@
 # (or from a fallback timer scoped to the current head when the push time cannot be read). The CI deadline is
 # enforced independently of the stage heartbeat, a permanent CI failure still reaches stalled-claim handling, and
 # an active CI wait exemption is recorded on the claim so recover.sh preserves it through the following sweep.
+# Before a stage timeout releases an ordinary claim, the claim's worker is probed: a live worker with recent activity
+# is kept (limits.workerSilenceMinutes, default 30) up to a hard cap (limits.workerHardCapMinutes, default 180), while
+# an exited, missing or silent worker is stopped and released. An unreadable worker status keeps the claim for one
+# sweep and releases on the next. awaiting-approval, onHold and reviewWaitUntil claims return before this gate, and
+# CI wait limits and permanent CI failures release regardless of the worker, so the DEV-547 guarantees stay intact.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
 LIMIT=$(policy '.limits.stageTimeoutMinutes // 45')
 # shellcheck disable=SC2034 # read by ci_wait_info in lib.sh
 CI_WAIT_MAX=$(policy '.limits.ciWaitMaxMinutes // 60')
+WORKER_SILENCE=$(policy '.limits.workerSilenceMinutes // 30')
+WORKER_HARD_CAP=$(policy '.limits.workerHardCapMinutes // 180')
 release_needs_human() { # KEY REASON
   local K=$1 REASON=$2 D
   D=$(jq -r '.dispatchId // empty' "$(claim_dir "$K")/state.json")
@@ -26,6 +33,57 @@ release_needs_human() { # KEY REASON
   [ "$(jq -r '.kind // "impl"' "$(claim_dir "$K")/state.json")" = idea ] || retry orca linear status set "$K" --to "$RESET_STATE" >/dev/null 2>&1   # idea tickets keep their state
   "$SF/bin/claimctl.sh" release "$K" released
   log "$K" watchdog "released with needs-human: $REASON"
+}
+# Decide whether an ordinary stage timeout may release. Returns 0 to release, 1 to keep the claim.
+# Prints and logs its own reason; GATE_REASON carries a release reason that should be named by the caller.
+worker_gate() { # K F STAGE IDLE_AGE DRY
+  local K=$1 F=$2 S=$3 N=$4 DRY=$5 D FAILS REASON
+  GATE_REASON=
+  if [ "$AGE_NOHB" -gt "$WORKER_HARD_CAP" ]; then
+    REASON="stage $S ran ${AGE_NOHB}m, past the ${WORKER_HARD_CAP}m hard cap"
+    log "$K" watchdog "$REASON"
+    GATE_REASON="$REASON"
+    return 0
+  fi
+  D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null)
+  [ -n "$D" ] || return 0
+  worker_probe "$D"
+  if [ "$WORKER_STATUS" = exited ]; then
+    log "$K" watchdog "worker $D has exited"
+    return 0
+  fi
+  if [ "$WORKER_STATUS" = live ] && [ -n "$WORKER_SILENT_MIN" ]; then
+    if [ "$WORKER_SILENT_MIN" -le "$WORKER_SILENCE" ]; then
+      FAILS=$(jq -r '.workerProbeFails // 0' "$F" 2>/dev/null)
+      case "$FAILS" in ''|*[!0-9]*) FAILS=0;; esac
+      if [ "$FAILS" != 0 ] && [ "$DRY" != 1 ]; then
+        "$SF/bin/claimctl.sh" set-field "$K" workerProbeFails 0 >/dev/null 2>&1
+      fi
+      REASON="stage $S idle ${N}m but worker $D is live and active ${WORKER_SILENT_MIN}m ago, not released"
+      echo "ok $K: $REASON"
+      log "$K" watchdog "$REASON"
+      return 1
+    fi
+    REASON="worker $D is live but silent for ${WORKER_SILENT_MIN}m (silence limit ${WORKER_SILENCE}m)"
+    log "$K" watchdog "$REASON"
+    GATE_REASON="$REASON"
+    return 0
+  fi
+  # Failed or unreadable probe, including a live worker whose activity time cannot be read.
+  FAILS=$(jq -r '.workerProbeFails // 0' "$F" 2>/dev/null)
+  case "$FAILS" in ''|*[!0-9]*) FAILS=0;; esac
+  REASON="stage $S idle ${N}m but worker $D status could not be read, not released"
+  if [ "$FAILS" -ge 1 ]; then
+    log "$K" watchdog "worker $D status could not be read"
+    GATE_REASON="worker $D status could not be read"
+    return 0
+  fi
+  if [ "$DRY" != 1 ]; then
+    "$SF/bin/claimctl.sh" set-field "$K" workerProbeFails 1 >/dev/null 2>&1
+  fi
+  echo "skip $K: $REASON"
+  log "$K" watchdog "$REASON"
+  return 1
 }
 LOCK_HELD=0
 READ_FAILED=0
@@ -139,8 +197,20 @@ for K in $("$SF/bin/claimctl.sh" active all); do
     if [ "$RELEASE" = 1 ]; then
       IDLE_AGE=$AGE
       if [ "$RELEASE_CI" = 1 ] && [ "$AGE_NOHB" -gt "$AGE" ]; then IDLE_AGE=$AGE_NOHB; fi
-      if [ $DRY = 1 ]; then echo "WOULD release $K: stage $STAGE idle ${IDLE_AGE}m (limit ${LIMIT}m)"
-      else release_needs_human "$K" "stage $STAGE made no progress for ${IDLE_AGE} minutes (limit ${LIMIT})"; echo "released $K: stage $STAGE idle ${IDLE_AGE}m"; fi
+      GATE_REASON=
+      if [ "$RELEASE_CI" = 0 ] && ! worker_gate "$K" "$F" "$STAGE" "$IDLE_AGE" "$DRY"; then unlock_claim; continue; fi
+      if [ $DRY = 1 ]; then
+        if [ -n "$GATE_REASON" ]; then echo "WOULD release $K: stage $STAGE idle ${IDLE_AGE}m (limit ${LIMIT}m; $GATE_REASON)"
+        else echo "WOULD release $K: stage $STAGE idle ${IDLE_AGE}m (limit ${LIMIT}m)"; fi
+      else
+        if [ -n "$GATE_REASON" ]; then
+          release_needs_human "$K" "stage $STAGE made no progress for ${IDLE_AGE} minutes (limit ${LIMIT}); $GATE_REASON"
+          echo "released $K: stage $STAGE idle ${IDLE_AGE}m ($GATE_REASON)"
+        else
+          release_needs_human "$K" "stage $STAGE made no progress for ${IDLE_AGE} minutes (limit ${LIMIT})"
+          echo "released $K: stage $STAGE idle ${IDLE_AGE}m"
+        fi
+      fi
     else echo "ok $K: stage $STAGE, ${AGE}m of ${LIMIT}m"; fi
   else echo "ok $K: stage $STAGE, ${AGE}m of ${LIMIT}m"; fi
   unlock_claim
