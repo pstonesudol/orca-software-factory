@@ -193,6 +193,106 @@ RESET_STATE="$(jq -r '.linear.eligibleStates[0] // "Todo"' "$POL")"
 # every other nonzero exit is retried exactly as before. Test hook: GH_TRY_FAST=1 (bin/merge.sh's own name for this,
 # reused here) skips the sleeps.
 retry() { local n=0 rc; until "$@"; do rc=$?; [ $rc -eq 3 ] && return 3; n=$((n+1)); [ $n -ge 4 ] && return 1; [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 5; done; }
+# merge_state_local WORKTREE BASE prints conflict|behind|clean|unknown from plain git, never a forge call,
+# and never exits nonzero: the caller branches on the printed word only. Conflict wins over behind, matching
+# GitHub reporting DIRTY over BEHIND. Any failed fetch, unresolvable ref or missing merge base is unknown; a
+# merge-tree exit 2 or higher (including a git older than 2.38 without --write-tree) is unknown too.
+merge_state_local() {
+  local W=$1 B=$2 BASE_TIP HEAD_TIP MB rc
+  retry git -C "$W" fetch -q origin "$B" >/dev/null 2>&1 || { printf 'unknown\n'; return 0; }
+  BASE_TIP=$(git -C "$W" rev-parse --verify -q 'FETCH_HEAD^{commit}' 2>/dev/null) || { printf 'unknown\n'; return 0; }
+  HEAD_TIP=$(git -C "$W" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null) || { printf 'unknown\n'; return 0; }
+  MB=$(git -C "$W" merge-base "$BASE_TIP" "$HEAD_TIP" 2>/dev/null) || { printf 'unknown\n'; return 0; }
+  [ -n "$MB" ] || { printf 'unknown\n'; return 0; }
+  rc=0
+  git -C "$W" merge-tree --write-tree "$BASE_TIP" "$HEAD_TIP" >/dev/null 2>&1 || rc=$?
+  case "$rc" in
+    0) if [ "$MB" != "$BASE_TIP" ]; then printf 'behind\n'; else printf 'clean\n'; fi;;
+    1) printf 'conflict\n';;
+    *) printf 'unknown\n';;
+  esac
+  return 0
+}
+# merge_state_pr REPO NUMBER prints the normalised forge mergeability (conflict|behind|clean|..., or unknown),
+# re-reading up to three times with a 5 second pause while the value is unknown or unreadable. GH_TRY_FAST=1
+# skips the sleep. Never exits nonzero. Every reported state except conflict, behind and unknown is confirmed
+# independently against the base branch on both forges: on GitLab a merge request using the merge commit method can
+# report detailed_merge_status mergeable while its source branch is behind the target branch, so its diff base is
+# compared with the target branch's current head (the same comparison forge_gitlab_update_from_base makes); on GitHub
+# the current base branch tip must be contained in the pull request head (the merge base of the two equals the base
+# branch tip). Conflict and behind keep priority and are returned without an ancestry read, so a failing
+# supplemental read can never downgrade a definitive behind to unknown; an up to date ancestry returns any other
+# reported state unchanged, and an unreadable ancestry check for such a state becomes unknown, retried and then
+# logged by the caller the same way as any other unreadable state.
+merge_state_pr() {
+  local REPO=$1 NUM=$2 i=0 OUT ST FIELDS DB BASE TIP HEAD MB
+  FIELDS=mergeable
+  [ "$FORGE" = gitlab ] && FIELDS="mergeable,diffBaseSha,baseBranch"
+  [ "$FORGE" = github ] && FIELDS="mergeable,baseBranch,headSha"
+  while [ "$i" -lt 3 ]; do
+    i=$((i+1))
+    OUT=$(retry cr_view "$REPO" "$NUM" "$FIELDS" 2>/dev/null) || OUT=""
+    ST=$(printf '%s\n' "$OUT" | jq -r '.mergeable // empty' 2>/dev/null) || ST=""
+    case "$ST" in
+      conflict|behind) printf '%s\n' "$ST"; return 0;;
+      unknown|"")
+        if [ "$i" -lt 3 ]; then [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 5; fi
+        continue;;
+    esac
+    BASE=$(printf '%s\n' "$OUT" | jq -r '.baseBranch // empty' 2>/dev/null) || BASE=""
+    BASE=${BASE:-$BASE_BRANCH}
+    if [ "$FORGE" = gitlab ]; then
+      DB=$(printf '%s\n' "$OUT" | jq -r '.diffBaseSha // empty' 2>/dev/null) || DB=""
+      TIP=""
+      if [ -n "$DB" ] && [ -n "$BASE" ]; then
+        TIP=$(cr_branch_tip "$REPO" "$BASE" 2>/dev/null) || TIP=""
+      fi
+      if [ -z "$DB" ] || [ -z "$BASE" ] || [ -z "$TIP" ]; then
+        ST=unknown
+      elif [ "$DB" != "$TIP" ]; then
+        ST=behind
+      fi
+    elif [ "$FORGE" = github ]; then
+      HEAD=$(printf '%s\n' "$OUT" | jq -r '.headSha // empty' 2>/dev/null) || HEAD=""
+      TIP=""
+      if [ -n "$HEAD" ] && [ -n "$BASE" ]; then
+        TIP=$(cr_branch_tip "$REPO" "$BASE" 2>/dev/null) || TIP=""
+      fi
+      MB=""
+      if [ -n "$TIP" ] && [ -n "$HEAD" ]; then
+        MB=$(cr_merge_base "$REPO" "$TIP" "$HEAD" 2>/dev/null) || MB=""
+      fi
+      if [ -z "$HEAD" ] || [ -z "$BASE" ] || [ -z "$TIP" ] || [ -z "$MB" ]; then
+        ST=unknown
+      elif [ "$MB" != "$TIP" ]; then
+        ST=behind
+      fi
+    fi
+    case "$ST" in
+      unknown|"")
+        if [ "$i" -lt 3 ]; then [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 5; fi;;
+      *) printf '%s\n' "$ST"; return 0;;
+    esac
+  done
+  printf 'unknown\n'
+  return 0
+}
+# refuse_if_unmergeable KEY STATE WHAT REMEDY is the single mergeability decision point. conflict and behind
+# print one line, log it and exit 2; unknown prints its line, logs it and proceeds. Every other state (clean,
+# blocked, unstable, draft, has_hooks, ...) proceeds silently. REMEDY is the full one line message for the state.
+refuse_if_unmergeable() {
+  local K=$1 ST=$2 WHAT=$3 REMEDY=$4
+  case "$ST" in
+    conflict|behind)
+      printf '%s\n' "$REMEDY"
+      log "$K" mergeability "refused to $WHAT (state: $ST)"
+      exit 2;;
+    unknown)
+      printf '%s\n' "$REMEDY"
+      log "$K" mergeability "mergeability unknown; proceeding to $WHAT";;
+  esac
+  return 0
+}
 # Print true or false before each issue comment write, including retries after
 # a lost response. An incomplete read must never be treated as a missing comment.
 issue_comment_present() {

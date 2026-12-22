@@ -143,6 +143,7 @@ _gl_jq() { case "$1" in
     elif $m=="need_rebase" then "behind"
     elif $m=="draft_status" then "draft"
     else ($m // "unknown") end)';;
+  diffBaseSha) echo "(.diff_refs.base_sha // null)";;
   *) echo "null";;
 esac; }
 _gl_build() { # FIELDS -> sets FG_JQOBJ (object-construction expression) for a comma list of normalised field names
@@ -392,6 +393,20 @@ forge_gitlab_compare_diff() { # REPO BASE HEAD -> raw unified diff on stdout; FG
       then "old mode " + .a_mode + "\nnew mode " + .b_mode + "\n" else "" end) as $modeLines |
     "diff --git a/" + .old_path + " b/" + .new_path + "\n" + $modeLines + "--- " + $a + "\n+++ " + $b + "\n" + .diff'); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the comparison of $2...$3 on $GL_PROJECT" >&2; return 1; }
+  printf '%s\n' "$out"
+}
+# forge_gitlab_branch_tip REPO BRANCH -> the current head commit sha of BRANCH, from GitLab's own branch endpoint.
+# Used to compare a merge request's diff base against its target branch's current head, the same comparison
+# forge_gitlab_update_from_base makes to confirm a rebase caught the source branch up with its target.
+forge_gitlab_branch_tip() { # REPO BRANCH -> head commit sha on stdout
+  _gl_split "$1"
+  local branch=$2 enc raw rc out
+  enc=$(printf '%s' "$branch" | sed 's#/#%2F#g')
+  raw=$(_gl_get "projects/$GL_ENC/repository/branches/$enc"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the $branch branch head: $raw" >&2; return 1; }
+  out=$(printf '%s' "$raw" | jq -r '.commit.id // empty'); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the $branch branch head" >&2; return 1; }
+  [ -n "$out" ] || { echo "forge-gitlab: branch $branch has no head commit" >&2; return 1; }
   printf '%s\n' "$out"
 }
 # forge_gitlab_merge_base REPO BASE HEAD -> the merge-base commit sha of BASE and HEAD, from GitLab's own
