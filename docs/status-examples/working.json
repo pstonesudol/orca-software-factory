@@ -107,7 +107,7 @@
         "number": 203,
         "url": "https://github.com/acme/storefront/pull/203",
         "state": "open",
-        "checks": "pending"
+        "checks": "passing"
       },
       "worker": {
         "role": null,

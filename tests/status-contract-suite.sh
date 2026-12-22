@@ -205,6 +205,18 @@ for f in "${files[@]}"; do
     ' '$f' >/dev/null"
   ok "$base: review stage claims have no merge wait deadline" \
     "jq -e '(.claims // []) | all(.[]; (.stage != \"review\") or (.review.waitUntil == null))' '$f' >/dev/null"
+  ok "$base: active pending-check claims without a review wait do not use the stage timeout" \
+    "jq -e '
+      def epoch: fromdateiso8601;
+      (.limits.stageTimeoutMinutes // 45) as \$stageLimit |
+      (.claims // []) | all(.[];
+        if (.pr.checks == \"pending\") and
+           (.stage != \"awaiting-approval\") and (.stage != \"done\") and (.stage != \"released\") and
+           (.stage != \"merge-queue\") and (.stage != \"merging\") and
+           (.review.waitUntil == null) and (.timeoutAt != null) and (.lastProgressAt != null)
+        then ((.timeoutAt | epoch) - (.lastProgressAt | epoch)) != (\$stageLimit * 60)
+        else true end)
+    ' '$f' >/dev/null"
   ok "$base: ownerQueue issues are unique" \
     "jq -e '((.ownerQueue // []) | map(.issue) | length) == ((.ownerQueue // []) | map(.issue) | unique | length)' '$f' >/dev/null"
   ok "$base: recent has at most 20 entries" \
