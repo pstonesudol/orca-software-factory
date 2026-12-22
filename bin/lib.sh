@@ -55,20 +55,27 @@ ts_to_epoch() { # TIMESTAMP
   case "$t" in *Z) ;; *) t="${t}Z";; esac
   iso_to_epoch "$t"
 }
+# True (0) when `orca orchestration worker-stop` for DISPATCH reports success (a treated-
+# as-success empty or non-false JSON "ok"). Makes no claim change; callers decide what to record.
+stop_dispatch() { # DISPATCH
+  local D=$1 OUT RC
+  [ -n "$D" ] || return 1
+  OUT=$(orca orchestration worker-stop --dispatch "$D" --json 2>/dev/null); RC=$?
+  [ $RC -eq 0 ] && { [ -z "$OUT" ] || printf '%s' "$OUT" | jq -e '.ok != false' >/dev/null 2>&1; }
+}
 # Stop the stage worker recorded on a claim, at most once per dispatch. On success the
 # claim records stoppedDispatchId and workerStoppedAt and one line is logged; a failed
 # stop logs a warning and records nothing so a later sweep can retry. Never fails its
 # caller: stopping a worker must not break a release, a stage change or a merge.
 stop_stage_worker() { # KEY REASON
-  local K=$1 REASON=$2 F D STOPPED OUT RC NOW
+  local K=$1 REASON=$2 F D STOPPED NOW
   F="$(claim_dir "$K")/state.json"
   [ -f "$F" ] || return 0
   D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || return 0
   [ -n "$D" ] || return 0
   STOPPED=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)
   [ "$STOPPED" != "$D" ] || return 0
-  OUT=$(orca orchestration worker-stop --dispatch "$D" --json 2>/dev/null); RC=$?
-  if [ $RC -eq 0 ] && { [ -z "$OUT" ] || printf '%s' "$OUT" | jq -e '.ok != false' >/dev/null 2>&1; }; then
+  if stop_dispatch "$D"; then
     NOW=$(date -u +%FT%TZ)
     if ! { jq --arg d "$D" --arg t "$NOW" '.stoppedDispatchId=$d | .workerStoppedAt=$t' "$F" > "$F.tmp.$$" \
       && mv "$F.tmp.$$" "$F"; }; then

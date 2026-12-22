@@ -418,8 +418,54 @@ process_evidence() { # NAME DIR
   return 0
 }
 
+# True (0) when KEY's recorded stage worker is idle long enough to stop: claim at stage
+# done or released, not onHold, no live pull request lock or merge queue entry, no future
+# review wait, and the worker reports a recognized idle activity whose newest timestamp is
+# older than MAX_IDLE_SEC. A missing or unrecognized activity value (including a worker-show
+# that fails or omits it) is not treated as idle. Sets IDLE_DUE_D and IDLE_DUE_AGE_H on
+# success. Pure read: takes no lock and changes nothing, so the --pending gate can reuse it.
+idle_worker_due() { # KEY
+  local K=$1 F D STOPPED ONHOLD STAGE PR OWNER RWU NOW SHOW SRC ACT STAMPS T E NEWEST BAD_TS AGE
+  F="$(claim_dir "$K")/state.json"
+  [ -f "$F" ] || return 1
+  D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || return 1
+  [ -n "$D" ] || return 1
+  STOPPED=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)
+  [ "$STOPPED" != "$D" ] || return 1
+  ONHOLD=$(jq -r '.onHold // false' "$F" 2>/dev/null)
+  [ "$ONHOLD" != "true" ] || return 1
+  STAGE=$(jq -r '.stage // empty' "$F" 2>/dev/null)
+  case "$STAGE" in done|released) ;; *) return 1;; esac
+  PR=$(jq -r '.prNumber // empty | select(type=="number")' "$F" 2>/dev/null)
+  if [[ "$PR" =~ ^[0-9]+$ ]] && "$LOCK_BIN" show "pr-$PR" >/dev/null 2>&1; then return 1; fi
+  OWNER=$("$LOCK_BIN" show merge-queue 2>/dev/null) || OWNER=""
+  case "$OWNER" in merge-"$K"-pr*) return 1;; esac
+  RWU=$(jq -r '.reviewWaitUntil // empty' "$F" 2>/dev/null)
+  NOW=$(now_epoch)
+  if [[ "$RWU" =~ ^[0-9]+$ ]] && [ "$RWU" -gt "$NOW" ]; then return 1; fi
+  SHOW=$(orca orchestration worker-show --dispatch "$D" --json --full 2>/dev/null); SRC=$?
+  { [ $SRC -eq 0 ] && [ -n "$SHOW" ] && printf '%s' "$SHOW" | jq -e '.ok == true' >/dev/null 2>&1; } || return 1
+  ACT=$(printf '%s' "$SHOW" | jq -r '.result.projection.stage.activity // .result.activity // empty' 2>/dev/null)
+  [ "$ACT" = idle ] || return 1
+  STAMPS=$(printf '%s' "$SHOW" | jq -r '[.result.worker.updatedAt?, .result.dispatch.completedAt?, .result.dispatch.progressUpdatedAt?]
+    | map(select(. != null and . != "") | tostring) | .[]' 2>/dev/null)
+  NEWEST=0; BAD_TS=0
+  while IFS= read -r T; do
+    [ -n "$T" ] || continue
+    E=$(ts_to_epoch "$T" 2>/dev/null) || E=""
+    if ! [[ "$E" =~ ^[0-9]+$ ]]; then BAD_TS=1; break; fi
+    [ "$E" -gt "$NEWEST" ] && NEWEST=$E
+  done <<< "$STAMPS"
+  { [ "$BAD_TS" = 0 ] && [ "$NEWEST" -gt 0 ]; } || return 1
+  AGE=$(( NOW - NEWEST ))
+  [ "$AGE" -gt "$MAX_IDLE_SEC" ] || return 1
+  IDLE_DUE_D=$D
+  IDLE_DUE_AGE_H=$(( AGE / 3600 ))
+  return 0
+}
+
 process_idle_worker() { # KEY
-  local K=$1 F D STOPPED ONHOLD STAGE PR OWNER RWU NOW SHOW SRC ACT STAMPS T E NEWEST BAD_TS AGE IDLE_H
+  local K=$1 F D STOPPED STAGE
   F="$(claim_dir "$K")/state.json"
   [ -f "$F" ] || return 0
   D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || return 0
@@ -429,68 +475,48 @@ process_idle_worker() { # KEY
   if ! "$CLAIMCTL" lock "$K" >/dev/null 2>&1; then return 0; fi
   CLEANUP_LOCKED_KEY=$K
   trap cleanup_release_lock EXIT
-  D=""
-  if [ -f "$F" ]; then
-    D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || D=""
-    STOPPED=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)
-    ONHOLD=$(jq -r '.onHold // false' "$F" 2>/dev/null)
+  if idle_worker_due "$K"; then
     STAGE=$(jq -r '.stage // empty' "$F" 2>/dev/null)
-    PR=$(jq -r '.prNumber // empty | select(type=="number")' "$F" 2>/dev/null)
-    RWU=$(jq -r '.reviewWaitUntil // empty' "$F" 2>/dev/null)
-  else
-    STOPPED=""; ONHOLD=""; STAGE=""; PR=""; RWU=""
+    if [ "$DRY" = 1 ]; then
+      echo "would stop worker $IDLE_DUE_D for $K (claim $STAGE, idle ${IDLE_DUE_AGE_H}h)"
+    else
+      stop_stage_worker "$K" "claim $STAGE, idle ${IDLE_DUE_AGE_H}h"
+      if [ "$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)" = "$IDLE_DUE_D" ]; then
+        echo "stopped worker $IDLE_DUE_D for $K (claim $STAGE, idle ${IDLE_DUE_AGE_H}h)"
+        STOPPED_WORKERS=$((STOPPED_WORKERS + 1))
+      fi
+    fi
   fi
-  NOW=$(now_epoch)
-  if [ -n "$D" ] && [ "$STOPPED" != "$D" ] && [ "$ONHOLD" != "true" ]; then
-    case "$STAGE" in
-      done|released)
-        if [[ "$PR" =~ ^[0-9]+$ ]] && "$LOCK_BIN" show "pr-$PR" >/dev/null 2>&1; then
-          :
-        else
-          OWNER=$("$LOCK_BIN" show merge-queue 2>/dev/null) || OWNER=""
-          case "$OWNER" in
-            merge-"$K"-pr*) ;;
-            *)
-              if [[ "$RWU" =~ ^[0-9]+$ ]] && [ "$RWU" -gt "$NOW" ]; then
-                :
-              else
-                SHOW=$(orca orchestration worker-show --dispatch "$D" --json --full 2>/dev/null); SRC=$?
-                if [ $SRC -eq 0 ] && [ -n "$SHOW" ] \
-                   && printf '%s' "$SHOW" | jq -e '.ok == true' >/dev/null 2>&1; then
-                  ACT=$(printf '%s' "$SHOW" | jq -r '.result.projection.stage.activity // .result.activity // empty' 2>/dev/null)
-                  if [ "$ACT" != "working" ]; then
-                    STAMPS=$(printf '%s' "$SHOW" | jq -r '[.result.worker.updatedAt?, .result.dispatch.completedAt?, .result.dispatch.progressUpdatedAt?]
-                      | map(select(. != null and . != "") | tostring) | .[]' 2>/dev/null)
-                    NEWEST=0; BAD_TS=0
-                    while IFS= read -r T; do
-                      [ -n "$T" ] || continue
-                      E=$(ts_to_epoch "$T" 2>/dev/null) || E=""
-                      if ! [[ "$E" =~ ^[0-9]+$ ]]; then BAD_TS=1; break; fi
-                      [ "$E" -gt "$NEWEST" ] && NEWEST=$E
-                    done <<< "$STAMPS"
-                    if [ "$BAD_TS" = 0 ] && [ "$NEWEST" -gt 0 ]; then
-                      AGE=$(( NOW - NEWEST ))
-                      if [ "$AGE" -gt "$MAX_IDLE_SEC" ]; then
-                        IDLE_H=$(( AGE / 3600 ))
-                        if [ "$DRY" = 1 ]; then
-                          echo "would stop worker $D for $K (claim $STAGE, idle ${IDLE_H}h)"
-                        else
-                          stop_stage_worker "$K" "claim $STAGE, idle ${IDLE_H}h"
-                          if [ "$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)" = "$D" ]; then
-                            echo "stopped worker $D for $K (claim $STAGE, idle ${IDLE_H}h)"
-                            STOPPED_WORKERS=$((STOPPED_WORKERS + 1))
-                          fi
-                        fi
-                      fi
-                    fi
-                  fi
-                fi
-              fi
-              ;;
-          esac
-        fi
-        ;;
-    esac
+  cleanup_release_lock
+  trap - EXIT
+  return 0
+}
+
+# A stale dispatch is a worker claimctl.sh set-stage could not stop while moving a claim to
+# a new dispatch: the claim's dispatchId had already moved on, so nothing else revisits it.
+# Retries the stop and clears staleDispatchId only once that stop succeeds.
+retry_stale_dispatch() { # KEY
+  local K=$1 F D
+  F="$(claim_dir "$K")/state.json"
+  [ -f "$F" ] || return 0
+  D=$(jq -r '.staleDispatchId // empty' "$F" 2>/dev/null) || return 0
+  [ -n "$D" ] || return 0
+  if ! "$CLAIMCTL" lock "$K" >/dev/null 2>&1; then return 0; fi
+  CLEANUP_LOCKED_KEY=$K
+  trap cleanup_release_lock EXIT
+  D=$(jq -r '.staleDispatchId // empty' "$F" 2>/dev/null)
+  if [ -n "$D" ]; then
+    if [ "$DRY" = 1 ]; then
+      echo "would stop stranded worker $D for $K"
+    elif stop_dispatch "$D"; then
+      jq 'del(.staleDispatchId)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+      echo "stopped stranded worker $D for $K"
+      log "$K" worker "stopped stranded worker $D"
+      STOPPED_WORKERS=$((STOPPED_WORKERS + 1))
+    else
+      echo "WARNING: stranded worker stop failed for $D" >&2
+      log "$K" worker "WARNING: stranded worker stop failed for $D"
+    fi
   fi
   cleanup_release_lock
   trap - EXIT
@@ -498,7 +524,7 @@ process_idle_worker() { # KEY
 }
 
 check_pending() {
-  local W name base num key rc aged P own
+  local W name base num key rc aged P own IDLE_F IDLE_DIR IDLE_KEY D STOPPED due
   if [ -d "$WORKSPACES" ]; then
     for W in "$WORKSPACES"/*; do
       [ -d "$W" ] && [ ! -L "$W" ] || continue
@@ -561,6 +587,23 @@ check_pending() {
       [ $aged -eq 0 ] && return 0
     done
   fi
+  for IDLE_F in "$CLAIMS"/*/state.json "$CLAIM_ROOT"/*/state.json; do
+    [ -f "$IDLE_F" ] || continue
+    IDLE_DIR=${IDLE_F%/*}
+    IDLE_KEY=${IDLE_DIR##*/}
+    [ "$IDLE_DIR" = "$(claim_dir "$IDLE_KEY")" ] || continue
+    D=$(jq -r '.dispatchId // empty' "$IDLE_F" 2>/dev/null) || continue
+    [ -n "$D" ] || continue
+    STOPPED=$(jq -r '.stoppedDispatchId // empty' "$IDLE_F" 2>/dev/null)
+    [ "$STOPPED" != "$D" ] || continue
+    if ! "$CLAIMCTL" lock "$IDLE_KEY" >/dev/null 2>&1; then continue; fi
+    CLEANUP_LOCKED_KEY=$IDLE_KEY
+    trap cleanup_release_lock EXIT
+    idle_worker_due "$IDLE_KEY"; due=$?
+    cleanup_release_lock
+    trap - EXIT
+    [ "$due" = 0 ] && return 0
+  done
   return 1
 }
 
@@ -619,6 +662,7 @@ for IDLE_F in "$CLAIMS"/*/state.json "$CLAIM_ROOT"/*/state.json; do
   IDLE_KEY=${IDLE_DIR##*/}
   [ "$IDLE_DIR" = "$(claim_dir "$IDLE_KEY")" ] || continue
   process_idle_worker "$IDLE_KEY"
+  retry_stale_dispatch "$IDLE_KEY"
 done
 
 SUMMARY="cleanup: removed $REMOVED_WS workspace(s), $REMOVED_SCORE scoring folder(s), held $HELD, failed $FAILED"

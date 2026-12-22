@@ -74,11 +74,21 @@ case $cmd in
   F="$(claim_dir "$K")/state.json"; [ -f "$F" ] || { echo "no claim $K" >&2; exit 1; }
   NEW_D="${4:-}"
   CUR_D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null)
+  # A new dispatch takes over .dispatchId below, so a worker that fails to stop here would
+  # otherwise lose the only field that names it. Stash it in staleDispatchId so a later
+  # release or cleanup sweep can retry; no new dispatch means .dispatchId stays put, so the
+  # existing dispatchId/stoppedDispatchId mismatch already covers the retry on its own.
+  STALE_D=""
   if [ -n "$CUR_D" ] && [ "$CUR_D" != "$NEW_D" ]; then
     stop_stage_worker "$K" "stage moved to $3"
+    if [ -n "$NEW_D" ] && [ "$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)" != "$CUR_D" ]; then
+      STALE_D=$CUR_D
+    fi
   fi
-  jq --arg s "$3" --arg d "$NEW_D" --arg n "$(date -u +%FT%TZ)" \
-    '.stage=$s | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt, .ciWaitStartedAt, .ciWaitHead, .stoppedDispatchId, .workerStoppedAt) | (if $d!="" then .dispatchId=$d else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
+  jq --arg s "$3" --arg d "$NEW_D" --arg st "$STALE_D" --arg n "$(date -u +%FT%TZ)" \
+    '.stage=$s | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt, .ciWaitStartedAt, .ciWaitHead)
+     | (if $d!="" then (del(.stoppedDispatchId, .workerStoppedAt) | .dispatchId=$d) else . end)
+     | (if $st!="" then .staleDispatchId=$st else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  release)
   F="$(claim_dir "$K")/state.json"
   stop_stage_worker "$K" "claim released ($3)"

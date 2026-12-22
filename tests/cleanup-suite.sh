@@ -895,4 +895,51 @@ run_cleanup
 ok "a failed stop logs a warning, exits 0 and keeps failed 0" "[ $rc = 0 ] && grep -q 'WARNING: worker stop failed for disp-1' '$SF/logs/factory.jsonl' && printf '%s\n' '$out' | tail -1 | grep -q '^cleanup: removed 0 workspace(s), 0 scoring folder(s), held 0, failed 0$'"
 ok "a failed stop records nothing so a later sweep can retry" "jq -e 'has(\"stoppedDispatchId\")|not' '$SF/state/claims/test-app/DEV-212/state.json' >/dev/null"
 
+echo "--- DEV-571 AC9: a missing or unrecognized worker activity is never treated as idle"
+reset_fixtures
+set_claim_worker DEV-214 released disp-1
+mkdir -p "$STUB_CTRL/worker-show"
+printf '%s\n' '{"ok":true,"result":{"projection":{"stage":{}},"worker":{"updatedAt":"2026-01-01T00:00:00Z"}}}' > "$STUB_CTRL/worker-show/disp-1.json"
+run_cleanup
+ok "a worker-show with no activity field is not stopped" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-stop ' '$STUB_LOG' && ! printf '%s\n' '$out' | grep -q 'stopped worker'"
+reset_fixtures
+set_claim_worker DEV-215 released disp-1
+set_worker_show disp-1 "$(worker_show_json paused 2026-01-01T00:00:00Z)"
+run_cleanup
+ok "a worker-show with an unrecognized activity value is not stopped" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-stop ' '$STUB_LOG' && ! printf '%s\n' '$out' | grep -q 'stopped worker'"
+
+echo "--- DEV-571 AC10: the pending gate wakes for an idle worker on a done or released claim"
+reset_fixtures
+set_claim_worker DEV-216 released disp-1
+set_worker_show disp-1 "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+run_cleanup --pending
+ok "pending exits 0 for an idle worker on a released claim with nothing else pending" "[ $rc = 0 ] && [ -z '$out' ]"
+ok "pending for the idle worker makes no worker-stop call and records no stop" "! grep -q '^orca orchestration worker-stop ' '$STUB_LOG' && jq -e 'has(\"stoppedDispatchId\")|not' '$SF/state/claims/test-app/DEV-216/state.json' >/dev/null"
+: > "$STUB_LOG"
+"$SF/precheck-health.sh" >"$T/pre216.out" 2>"$T/pre216.err"; rc=$?
+ok "precheck-health wakes the sweep for the idle worker alone" "[ $rc = 0 ]"
+reset_fixtures
+set_claim_worker DEV-217 released disp-1
+YOUNG_PENDING_AT=$(date -u -v-1H +%FT%TZ)
+set_worker_show disp-1 "$(worker_show_json idle "$YOUNG_PENDING_AT")"
+run_cleanup --pending
+ok "pending exits 1 for an idle worker younger than the threshold" "[ $rc = 1 ] && [ -z '$out' ]"
+reset_fixtures
+set_claim_worker DEV-218 released disp-1
+set_worker_show disp-1 "$(worker_show_json working 2026-01-01T00:00:00Z)"
+run_cleanup --pending
+ok "pending exits 1 for a working worker" "[ $rc = 1 ] && [ -z '$out' ]"
+
+echo "--- DEV-571: a stranded worker from a failed stage-change stop is retried and cleared"
+reset_fixtures
+set_claim_worker DEV-219 dev disp-2 '.staleDispatchId="disp-stale"'
+run_cleanup
+ok "a stranded worker is stopped and its marker cleared" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch disp-stale ' '$STUB_LOG' && printf '%s\n' '$out' | grep -q '^stopped stranded worker disp-stale for DEV-219$' && jq -e 'has(\"staleDispatchId\")|not' '$SF/state/claims/test-app/DEV-219/state.json' >/dev/null"
+reset_fixtures
+set_claim_worker DEV-220 dev disp-3 '.staleDispatchId="disp-stale2"'
+mkdir -p "$STUB_CTRL/worker-stop"
+: > "$STUB_CTRL/worker-stop/disp-stale2.fail"
+run_cleanup
+ok "a failed stranded stop warns and keeps the marker for a later retry" "[ $rc = 0 ] && grep -q 'WARNING: stranded worker stop failed for disp-stale2' '$SF/logs/factory.jsonl' && jq -e '.staleDispatchId==\"disp-stale2\"' '$SF/state/claims/test-app/DEV-220/state.json' >/dev/null"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

@@ -24,7 +24,13 @@ cat > "$T/stub/orca" <<'EOF'
 echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
   "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Claim state","description":"Test claim state writes."},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}';;
-  "orchestration worker-stop") echo '{"ok":true}'; exit 0;;
+  "orchestration worker-stop")
+    shift 2; d=""
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    if [ -n "${WORKER_STOP_FAIL:-}" ] && [ "$d" = "$WORKER_STOP_FAIL" ]; then
+      echo '{"ok":false}'; exit 1
+    fi
+    echo '{"ok":true}'; exit 0;;
 esac
 exit 0
 EOF
@@ -229,5 +235,26 @@ CC set-stage ENG-33 dev
 : > "$STUB_LOG"
 CC set-stage ENG-33 qa
 ok "set-stage on a claim with no dispatch stops nothing" "! grep -q '^orca orchestration worker-stop ' '$STUB_LOG'"
+
+# 15. DEV-571: set-stage with no new dispatch keeps the old dispatchId and its stop record.
+CC claim ENG-34 || exit 1
+CC set-field ENG-34 dispatchId disp-4
+: > "$STUB_LOG"
+CC set-stage ENG-34 dev
+ok "set-stage with no new dispatch stops the recorded worker" "grep -q '^orca orchestration worker-stop --dispatch disp-4 ' '$STUB_LOG'"
+ok "set-stage with no new dispatch keeps dispatchId and records the stop" "jq -e '.stage==\"dev\" and .dispatchId==\"disp-4\" and .stoppedDispatchId==\"disp-4\"' '$(state ENG-34)' >/dev/null"
+: > "$STUB_LOG"
+CC set-stage ENG-34 qa
+ok "set-stage with no new dispatch and an already-stopped worker stops nothing again" "! grep -q '^orca orchestration worker-stop ' '$STUB_LOG'"
+
+# 16. DEV-571: a failed stop during a stage change to a new dispatch is kept for retry.
+CC claim ENG-35 || exit 1
+CC set-field ENG-35 dispatchId disp-5
+: > "$STUB_LOG"
+export WORKER_STOP_FAIL=disp-5
+CC set-stage ENG-35 dev disp-6
+unset WORKER_STOP_FAIL
+ok "a failed stop during a stage change still advances the stage and the new dispatch" "jq -e '.stage==\"dev\" and .dispatchId==\"disp-6\"' '$(state ENG-35)' >/dev/null"
+ok "a failed stop during a stage change keeps the old dispatch as staleDispatchId for retry" "jq -e '.staleDispatchId==\"disp-5\" and (has(\"stoppedDispatchId\")|not)' '$(state ENG-35)' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
