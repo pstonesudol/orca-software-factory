@@ -4,7 +4,8 @@
 #   then unzip -p run.zip 0_tests.txt and take the timestamp delta between the
 #   "==> tests/<name>-suite.sh" lines of the Test suites step (rounded to the nearest
 #   whole second, with a 1 second minimum). shard-suites-suite and readme-bots-suite were
-#   added in their changes and timed locally (subsecond, recorded as 1).
+#   added in their changes and timed locally (subsecond, recorded as 1). event-guard-suite
+#   was added in this change and timed locally (10 seconds).
 #   resolve-threads-suite was added in a later change and timed locally too
 #   (21 seconds, two fake HOME/stub setups).
 # Format: <suite-name><TAB><seconds>. A suite with no row gets the default weight of 60.
@@ -16,6 +17,7 @@ claimctl-suite	11
 cleanup-suite	52
 docker-ok-suite	18
 doctor-suite	105
+event-guard-suite	10
 finish-suite	48
 forge-gitlab-cwd-suite	2
 forge-gitlab-flow-suite	34
@@ -43,6 +45,7 @@ score-summary-suite	1
 shard-suites-suite	1
 skip-suite	9
 stage-suite	4
+status-contract-suite	2
 stub-suite	16
 two-repo-suite	13
 upgrade-suite	87

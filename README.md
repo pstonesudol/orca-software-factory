@@ -120,7 +120,7 @@ This walkthrough follows one example ticket from release to merge. `ENG-1` and `
 These are the default label names. Most can be changed in `intake-policy.json` under `linear.requiredLabels`, `linear.excludedLabels`, `ideas.labels.*`, `merge.approval.ticketLabels`, `merge.approval.awaitingLabel`, `merge.approval.approvedLabel` and `watch.label`. `linear.requiredLabels` is informational only: no runtime script reads it. These names are hardcoded in scripts and must stay as they are unless those scripts are edited too:
 
 - `agent-ready`: `prechecks/precheck-intake.sh`, `bin/idea-list.sh`, `bin/idea-split.sh`, `bin/idea-project-prepare.sh`
-- `needs-human`: `bin/merge.sh`, `bin/idea-list.sh`, `bin/idea-split.sh`, `bin/idea-project-prepare.sh`, `bin/idea-project-verify.sh`, `bin/recover.sh`, `bin/watchdog.sh`, `bin/approvals.sh`
+- `needs-human`: `bin/merge.sh`, `bin/idea-list.sh`, `bin/idea-split.sh`, `bin/idea-project-prepare.sh`, `bin/idea-project-verify.sh`, `bin/recover.sh`, `bin/watchdog.sh`, `bin/approvals.sh`, `bin/remediate.sh`
 - `security`: `bin/merge.sh`
 - `idea`, `spec-ready`, `approve-split`: `bin/event-guard.sh`
 - `install-approved`, `install-approval-required`: `bin/install-fix.sh`
@@ -217,6 +217,7 @@ It does **not** load in Warp Factories. Warp's validator rejects `schemaVersion:
 |---|---|
 | `docs/GUIDE.md` | The full operating guide: layout, first-run checklist, bot setup, merge modes, idea lane, adding projects, caveats, lessons |
 | `docs/PLAYBOOK.md` | The procedure the Factory Lead follows. Installed as `PLAYBOOK.md` |
+| `docs/STATUS-JSON.md` | The read-only JSON contract for the future `bin/status.sh --json` command and its eight invented example outputs |
 | `policy/intake-policy.example.json` | The policy: scope, labels, limits, models, merge rules. Installed as `intake-policy.json` |
 | `bots/<name>/SOUL.md` | Ten bot templates (Factory Lead plus eight pipeline roles and the Installer maintenance role). Copy each into its Orca bot folder |
 | `bin/` | Claims, locks, worker launch, PR, merge queue, finish, watchdog, recovery, idea lane, scoring, live-fix installer |
