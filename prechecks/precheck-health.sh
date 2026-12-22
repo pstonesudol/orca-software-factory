@@ -3,6 +3,12 @@
 # bin/approvals.sh --dry, bin/watchdog.sh --dry or bin/recover.sh --dry prints a WOULD line (or recover reports an
 # unknown stage), or an open pull request on a factory/ branch needs action (orphaned claim, conflict, failing CI,
 # unresolved review comments or a stalled head), or cleanup is pending.
+# A needs-human label on a factory pull request is not ignored outright: when its claim carries the factory release
+# marker or a pending factory label removal, with no owner hold or asked owner question taking precedence, the label
+# is factory-added and the pull request is checked like an unlabelled one. A security label is always ignored, and a
+# needs-human pull request with no claim directory or without the factory proof still does not wake the sweep.
+# A claim with a pending factory label removal wakes the sweep even when its pull request is otherwise green and quiet,
+# so the removal retry gets a session.
 # A quiet factory starts no session: healthy in-flight claims, held claims, awaiting approval with no signal and human
 # pull requests all exit 1. A Linear ticket In Progress with no claim directory is deliberately not counted: the playbook
 # asks the session to report those, never to act on them, so waking on them would wake every sweep forever.
@@ -99,13 +105,47 @@ while IFS= read -r FACTORY_PROJECT; do
     [[ "$NUM" =~ ^[0-9]+$ ]] || err "pull request list entry has no number for $REPO"
     BR=$(printf '%s\n' "$PR" | jq -r '.headBranch // empty') || err "cannot read branch of $REPO#$NUM"
     LABELS=$(printf '%s\n' "$PR" | jq -r '(.labels // [])[]' 2>"$ERRF") || err "cannot parse labels of $REPO#$NUM: $(head -c 300 "$ERRF")"
-    if printf '%s\n' "$LABELS" | grep -qxE 'needs-human|security'; then i=$((i+1)); continue; fi
+    if printf '%s\n' "$LABELS" | grep -qx 'security'; then i=$((i+1)); continue; fi
+    PR_NEEDS_HUMAN=0
+    if printf '%s\n' "$LABELS" | grep -qx 'needs-human'; then PR_NEEDS_HUMAN=1; fi
     KEY=${BR#factory/}
     [ -n "$KEY" ] || exit 0
-    if ! has_claim "$KEY"; then exit 0; fi
+    if ! has_claim "$KEY"; then
+      # A needs-human pull request the factory does not own is kept skipped as before, never treated as orphaned.
+      if [ "$PR_NEEDS_HUMAN" = 1 ]; then i=$((i+1)); continue; fi
+      exit 0
+    fi
     CS=$(claim_state_file "$KEY" || true)
     CSTAGE=""
+    if [ "$PR_NEEDS_HUMAN" = 1 ]; then
+      # The label is factory-added only with the factory release marker or a pending factory label removal, and no
+      # owner hold or asked owner question taking precedence (the same gate bin/remediate.sh applies). Missing or
+      # unreadable claim state counts as not factory-added.
+      if [ -z "$CS" ]; then i=$((i+1)); continue; fi
+      FACTORY_LABEL=$(jq -r '
+        . as $s
+        | ((.factoryReleaseReason // "") != ""
+            or .factoryLabelRemovalTicketPending == true
+            or .factoryLabelRemovalPrPending == true)
+          and (.onHold != true)
+          and ((.ownerAskedAt // "") == "")
+          and (((($s.heldQuestions // []) | type) == "array"
+                and (($s.heldQuestions // []) | length) > 0
+                and (($s.heldAnswer // "") == "")) | not)
+      ' "$CS" 2>/dev/null) || FACTORY_LABEL=false
+      if [ "$FACTORY_LABEL" != true ]; then i=$((i+1)); continue; fi
+    fi
     if [ -n "$CS" ]; then
+      # A claim still owing a factory label removal wakes the sweep whatever its stage, even on a green pull request,
+      # so bin/remediate.sh retries the removal before its pipeline-owned stage gate. An owner hold or asked owner
+      # question keeps precedence, matching the owner notifications wake below.
+      PENDING_LABEL_REMOVAL=$(jq -r '
+        (.onHold != true)
+        and ((.ownerAskedAt // "") == "")
+        and ((.factoryLabelRemovalTicketPending // false) == true
+          or (.factoryLabelRemovalPrPending // false) == true)
+      ' "$CS" 2>/dev/null) || PENDING_LABEL_REMOVAL=false
+      if [ "$PENDING_LABEL_REMOVAL" = true ]; then exit 0; fi
       CSTAGE=$(jq -r '.stage // empty' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
       # A bot code review inside its reply window is healthy work in flight (the same BOTWAIT guard as recover.sh):
       # remediate skips it and recover does not act on it, so its pull request blockers must not wake the sweep.

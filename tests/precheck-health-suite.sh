@@ -376,6 +376,76 @@ healthy
 run STUB_PR_LIST_JSON="$(factory_pr '["security"]')"
 ok "factory pull request labelled security exits 1" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
 
+# A factory-released claim carrying the factory release marker makes a needs-human pull request label factory-added,
+# so a fixable blocker wakes the sweep. The owner hold gates keep precedence, security stays ignored, and a
+# needs-human pull request with no claim directory stays skipped rather than orphaned.
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress"}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_THREADS=1
+ok "marker with a needs-human label and an unresolved thread exits 0" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'graphql' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress"}'
+open_prs "$(factory_pr '["needs-human"]' conflict)"
+run
+ok "marker with a needs-human label and a conflict exits 0 without reading checks" "[ $rc = 0 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress","onHold":true}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_THREADS=1
+ok "marker with a needs-human label and onHold exits 1 (owner hold wins)" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress","ownerAskedAt":"2020-01-01T00:00:00Z"}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_THREADS=1
+ok "marker with a needs-human label and ownerAskedAt exits 1 (owner hold wins)" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress"}'
+open_prs "$(factory_pr '["security"]' clean)"
+run STUB_THREADS=1
+ok "security with a factory marker still exits 1 and reads no checks" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG' && ! grep -q 'graphql' '$STUB_LOG'"
+
+defaults; claims_reset
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_THREADS=1
+ok "needs-human pull request with no claim directory exits 1 and is not read as orphaned" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
+
+# A pending factory label removal wakes the sweep even when the pull request is green, clean and thread free, and
+# works whatever the claim stage; an owner hold still keeps precedence.
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalTicketPending":true}'
+open_prs "$(factory_pr '[]' clean)"
+run
+ok "a pending Linear label removal wakes the sweep on a green pull request" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"dev","factoryLabelRemovalPrPending":true,"factoryLabelRemovalPr":7,"stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
+open_prs "$(factory_pr '[]' clean)"
+run
+ok "a pending pull request label removal wakes the sweep even at a pipeline-owned stage" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released"}'
+open_prs "$(factory_pr '[]' clean)"
+run
+ok "a green release pull request with no pending label removal exits 1" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","onHold":true,"factoryLabelRemovalTicketPending":true}'
+open_prs "$(factory_pr '[]' clean)"
+run
+ok "a pending label removal does not override an owner hold" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalTicketPending":true}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_THREADS=1
+ok "a pending label removal with a needs-human label wakes the sweep" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
 healthy; claims_reset
 run
 ok "factory pull request with no claim directory exits 0 (orphaned claim)" "[ $rc = 0 ] && [ ! -s '$T/err' ]"

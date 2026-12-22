@@ -54,7 +54,7 @@ case $cmd in
         released|done)
           if jq --arg n "$N" \
             '.kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
-             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .ciWaitStartedAt, .ciWaitHead, .skipped, .skipReasons, .factoryReleaseReason)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .ciWaitStartedAt, .ciWaitHead, .skipped, .skipReasons, .factoryReleaseReason, .factoryLabelRemovalTicketPending, .factoryLabelRemovalPrPending, .factoryLabelRemovalPr)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
             RC=0
           else
             echo "claim $K: failed to update $F" >&2

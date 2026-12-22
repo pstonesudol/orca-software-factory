@@ -242,4 +242,16 @@ FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-30 released "stage
 FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-30 released
 ok "a plain release clears the factoryReleaseReason marker" "jq -e '(.factoryReleaseReason // \"\") == \"\"' '$(state ENG-30)' >/dev/null"
 
+# 14. DEV-600: Re-claim clears pending factory label removal records; set-stage and release keep them.
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-31 || exit 1
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-field ENG-31 factoryLabelRemovalTicketPending true
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-field ENG-31 factoryLabelRemovalPrPending true
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-field ENG-31 factoryLabelRemovalPr 5
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-stage ENG-31 review
+ok "set-stage keeps the pending factory label removal records" "jq -e '.factoryLabelRemovalTicketPending==true and .factoryLabelRemovalPrPending==true and .factoryLabelRemovalPr==5' '$(state ENG-31)' >/dev/null"
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-31 released "stage review stalled"
+ok "release keeps the pending factory label removal records" "jq -e '.factoryLabelRemovalTicketPending==true and .factoryLabelRemovalPrPending==true and .factoryLabelRemovalPr==5' '$(state ENG-31)' >/dev/null"
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-31 || exit 1
+ok "re-claim clears the pending factory label removal records" "jq -e '(has(\"factoryLabelRemovalTicketPending\")|not) and (has(\"factoryLabelRemovalPrPending\")|not) and (has(\"factoryLabelRemovalPr\")|not)' '$(state ENG-31)' >/dev/null"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

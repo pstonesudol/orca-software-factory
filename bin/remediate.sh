@@ -12,8 +12,11 @@
 # instead (one Linear comment and label, never a second one; a failed notification stays pending and retries on the next
 # sweep). A needs-human label added by a factory release (watchdog.sh, recover.sh or approvals.sh) is recognized by the
 # factoryReleaseReason marker recorded on the claim at release time, so fixable work the factory parked itself restarts
-# when attempts remain; that factory-added label is removed when the fix worker starts. security, an owner hold after
-# the marker, or needs-human without the marker all stay owner-only.
+# when attempts remain; that factory-added label is removed when the fix worker starts. A failed ticket or pull request
+# label removal is recorded on the claim (factoryLabelRemovalTicketPending, factoryLabelRemovalPrPending and
+# factoryLabelRemovalPr) and retried on a later sweep, and that pending record proves the label is factory-added so it
+# is never read as an owner hold. security, an owner hold after the marker, or needs-human without the marker or a
+# pending removal all stay owner-only. --dry writes nothing, including no pending record and no label retry.
 # Exit codes: 0 for every reported, started, asked or skipped item. 2 only when the script itself cannot run.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
@@ -55,6 +58,23 @@ write_pending_update() { # KEY JSON: journal a post-start claim update without h
   if ! printf '%s\n' "$json" > "$tmp"; then rm -f "$tmp"; return 1; fi
   target="$dir/update-$(basename "$tmp").json"
   if ! mv "$tmp" "$target"; then rm -f "$tmp"; return 1; fi
+}
+set_label_removal_record() { # KEY FIELD VALUE [PR_OR_NULL]: record a pending factory label removal, journaling if the claim lock is busy
+  local k=$1 field=$2 value=$3 pr=${4-} locked=0 update rc=0
+  for _try in 1 2 3; do
+    if "$SF/bin/claimctl.sh" lock "$k"; then locked=1; break; fi
+    [ "$_try" = 3 ] || sleep 0.2
+  done
+  if [ "$locked" = 1 ]; then
+    "$SF/bin/claimctl.sh" set-field "$k" "$field" "$value" || rc=1
+    if [ -n "$pr" ]; then "$SF/bin/claimctl.sh" set-field "$k" factoryLabelRemovalPr "$pr" || rc=1; fi
+    "$SF/bin/claimctl.sh" unlock "$k"
+    return $rc
+  fi
+  update=$(jq -nc --arg f "$field" --argjson v "$value" --arg pr "$pr" '
+    {set:{($f):$v}}
+    | if $pr != "" then .set.factoryLabelRemovalPr=($pr | if . == "null" then null else tonumber end) else . end')
+  write_pending_update "$k" "$update"
 }
 reconcile_pending_updates() { # KEY: under the held claim lock, fold journaled post-start updates into state.json
   local k=$1 dir
@@ -174,6 +194,57 @@ while [ "$i" -lt "$COUNT" ]; do
     log "$K" remediate "could not reconcile pending fix updates for PR $PR, skipping"
     unlock_claim; continue
   fi
+  # Retry a factory label removal left pending by an earlier failed sweep before the pipeline stage gate, so a fix
+  # worker that moved the claim into a pipeline stage cannot hide the retry. The retry changes only the label record
+  # and makes no other claim change; --dry performs no retry and writes nothing.
+  TICKET_LABEL_RETRIED=0
+  PR_LABEL_RETRIED=0
+  TICKET_LABEL_REMOVED=0
+  PR_LABEL_REMOVED=0
+  PENDING_TICKET_LABEL=$(jq -r '.factoryLabelRemovalTicketPending // false' "$F")
+  PENDING_PR_LABEL=$(jq -r '.factoryLabelRemovalPrPending // false' "$F")
+  OWNER_HELD=0
+  if [ "$(jq -r '.onHold // false' "$F")" = true ] \
+    || [ -n "$(jq -r '.ownerAskedAt // empty' "$F")" ] \
+    || [ "$(jq -r '(. as $s | (($s.heldQuestions // []) | type) == "array" and (($s.heldQuestions // []) | length) > 0 and (($s.heldAnswer // "") == ""))' "$F" 2>/dev/null)" = true ]; then
+    OWNER_HELD=1
+  fi
+  if [ "$DRY" = 1 ]; then
+    if [ "$OWNER_HELD" = 0 ] && { [ "$PENDING_TICKET_LABEL" = true ] || [ "$PENDING_PR_LABEL" = true ]; }; then
+      echo "WOULD retry the factory-added needs-human label removal for $K PR $PR"
+    fi
+  elif [ "$OWNER_HELD" = 0 ]; then
+    if [ "$PENDING_TICKET_LABEL" = true ]; then
+      TICKET_LABEL_RETRIED=1
+      if retry orca linear label remove "$K" --label needs-human >/dev/null 2>&1; then
+        "$SF/bin/claimctl.sh" set-field "$K" factoryLabelRemovalTicketPending false
+        PENDING_TICKET_LABEL=false
+        TICKET_LABEL_REMOVED=1
+        log "$K" remediate "retried and removed factory-added needs-human label from $K for PR $PR"
+      else
+        echo "warning: failed to remove factory-added needs-human label from $K"
+        log "$K" remediate "retry failed to remove factory-added needs-human label from $K for PR $PR"
+      fi
+    fi
+    if [ "$PENDING_PR_LABEL" = true ]; then
+      PR_LABEL_RETRIED=1
+      REMOVAL_PR=$(jq -r '.factoryLabelRemovalPr // empty' "$F")
+      [[ "$REMOVAL_PR" =~ ^[0-9]+$ ]] || REMOVAL_PR=$PR
+      if retry cr_label_remove "$REPO_GH" "$REMOVAL_PR" needs-human >/dev/null 2>&1; then
+        "$SF/bin/claimctl.sh" set-field "$K" factoryLabelRemovalPrPending false
+        "$SF/bin/claimctl.sh" set-field "$K" factoryLabelRemovalPr null
+        PENDING_PR_LABEL=false
+        PR_LABEL_REMOVED=1
+        log "$K" remediate "retried and removed factory-added needs-human label from PR $REMOVAL_PR for $K"
+      else
+        echo "warning: failed to remove factory-added needs-human label from PR $REMOVAL_PR"
+        log "$K" remediate "retry failed to remove factory-added needs-human label from PR $REMOVAL_PR for $K"
+      fi
+    fi
+  fi
+  FACTORY_LABEL_PENDING=0
+  if [ "$PENDING_TICKET_LABEL" = true ] || [ "$PENDING_PR_LABEL" = true ]; then FACTORY_LABEL_PENDING=1; fi
+  if [ "$PR_LABEL_REMOVED" = 1 ]; then PR_NEEDS_HUMAN=0; fi
   STAGE=$(jq -r .stage "$F")
   FACTORY_RELEASE_REASON=$(jq -r '.factoryReleaseReason // empty' "$F")
   case "$STAGE" in
@@ -215,7 +286,7 @@ while [ "$i" -lt "$COUNT" ]; do
     ask_owner "$K" "$PR" "$(jq -r '.ownerAskBlocker // empty' "$F")" "$(( $(jq -r '.attempts // 0' "$F") + PENDING_ATTEMPTS ))"
     unlock_claim; continue
   fi
-  if [ "$PR_NEEDS_HUMAN" = 1 ] && [ -z "$FACTORY_RELEASE_REASON" ]; then
+  if [ "$PR_NEEDS_HUMAN" = 1 ] && [ -z "$FACTORY_RELEASE_REASON" ] && [ "$FACTORY_LABEL_PENDING" != 1 ]; then
     echo "report $K PR $PR: labeled needs-human (no factory release marker)"
     unlock_claim; continue
   fi
@@ -231,7 +302,8 @@ while [ "$i" -lt "$COUNT" ]; do
   fi
   TICKET_NEEDS_HUMAN=0
   if printf '%s\n' "$LLABELS" | grep -qx 'needs-human'; then TICKET_NEEDS_HUMAN=1; fi
-  if [ "$TICKET_NEEDS_HUMAN" = 1 ] && [ -z "$FACTORY_RELEASE_REASON" ]; then
+  if [ "$TICKET_LABEL_REMOVED" = 1 ]; then TICKET_NEEDS_HUMAN=0; fi
+  if [ "$TICKET_NEEDS_HUMAN" = 1 ] && [ -z "$FACTORY_RELEASE_REASON" ] && [ "$FACTORY_LABEL_PENDING" != 1 ]; then
     echo "report $K PR $PR: owner-only hold (Linear ticket label)"; unlock_claim; continue
   fi
   # A changes-requested review is treated as handled only once the PR head has moved past the head seen when the fix
@@ -493,20 +565,28 @@ while [ "$i" -lt "$COUNT" ]; do
     echo "failed to record the fix attempt for $K PR $PR"
     log "$K" remediate "failed to record the fix attempt for PR $PR: could not update attempts"
   fi
-  if [ "$TICKET_NEEDS_HUMAN" = 1 ]; then
+  if [ "$TICKET_NEEDS_HUMAN" = 1 ] && [ "$TICKET_LABEL_RETRIED" = 0 ]; then
     if retry orca linear label remove "$K" --label needs-human >/dev/null 2>&1; then
       log "$K" remediate "removed factory-added needs-human label from $K while restarting PR $PR"
+      set_label_removal_record "$K" factoryLabelRemovalTicketPending false || true
     else
       echo "warning: failed to remove factory-added needs-human label from $K"
       log "$K" remediate "failed to remove factory-added needs-human label from $K for PR $PR"
+      if ! set_label_removal_record "$K" factoryLabelRemovalTicketPending true; then
+        log "$K" remediate "could not record pending factory label removal for $K"
+      fi
     fi
   fi
-  if [ "$PR_NEEDS_HUMAN" = 1 ]; then
+  if [ "$PR_NEEDS_HUMAN" = 1 ] && [ "$PR_LABEL_RETRIED" = 0 ]; then
     if retry cr_label_remove "$REPO_GH" "$PR" needs-human >/dev/null 2>&1; then
       log "$K" remediate "removed factory-added needs-human label from PR $PR while restarting"
+      set_label_removal_record "$K" factoryLabelRemovalPrPending false null || true
     else
       echo "warning: failed to remove factory-added needs-human label from PR $PR"
       log "$K" remediate "failed to remove factory-added needs-human label from PR $PR"
+      if ! set_label_removal_record "$K" factoryLabelRemovalPrPending true "$PR"; then
+        log "$K" remediate "could not record pending factory label removal for PR $PR"
+      fi
     fi
   fi
   [ "$PREV_STAGE" = released ] && retry orca linear status set "$K" --to "$CLAIM_STATE" >/dev/null 2>&1
