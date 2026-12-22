@@ -314,6 +314,44 @@ for f in "${files[@]}"; do
   ok "$base: no pstonesudol string appears" "! grep -q 'pstonesudol' '$f'"
   ok "$base: no em dash appears" "! grep -Fq '$EM_DASH' '$f'"
   ok "$base: no en dash appears" "! grep -Fq '$EN_DASH' '$f'"
+  ok "$base: statusReason is in the documented list for its status" \
+    "jq -e '
+      (.claims // []) | all(.[];
+        .status as \$s | .statusReason as \$r |
+        if \$s == null then \$r == null
+        elif \$s == \"done\" then (\$r == \"stage is done\" or \$r == \"released, ticket closed\")
+        elif \$s == \"needs-you-gave-up\" then \$r == \"released, ticket open with needs-human label\"
+        elif \$s == \"requeued\" then \$r == \"requeued, ticket open without needs-human label\"
+        elif \$s == \"needs-you-approve-merge\" then \$r == \"stage is awaiting-approval\"
+        elif \$s == \"needs-you-decision\" then \$r == \"on hold, no overlap or blocker recorded\"
+        elif \$s == \"waiting-other-work\" then \$r == \"on hold, overlap or blocker recorded\"
+        elif \$s == \"waiting-reviews\" then (\$r == \"review wait still running\" or \$r == \"bot review requested, no reply yet\")
+        elif \$s == \"merging\" then (\$r == \"stage is merge-queue\" or \$r == \"stage is merging\")
+        elif \$s == \"stuck\" then (\$r == \"worker stage with no live worker\" or \$r == \"past the time limit\")
+        elif \$s == \"at-risk\" then (\$r == \"past 70 percent of the stage time limit\" or \$r == \"past 70 percent of the CI wait limit\")
+        elif \$s == \"working\" then (\$r == \"worker live\" or \$r == \"active claim, no earlier rule matched\")
+        else true end
+      )
+    ' '$f' >/dev/null"
+  ok "$base: limits.held and slotsUsed match the claims" \
+    "jq -e '
+      ((.claims // []) | map(select(.kind == \"impl\"))) as \$impl |
+      (\$impl | map(select(.status == \"needs-you-decision\" or .status == \"waiting-other-work\")) | length) as \$held |
+      (\$impl | map(select(.status == \"done\" or .status == \"needs-you-gave-up\" or .status == \"requeued\")) | length) as \$terminal |
+      ((\$impl | length) - \$held - \$terminal) as \$active |
+      (.limits.held == null or .limits.held == \$held) and
+      (.limits.slotsUsed == null or .limits.slotsUsed == \$active)
+    ' '$f' >/dev/null"
+  ok "$base: a bot review wait has timeoutAt no more than 30 minutes after generatedAt" \
+    "jq -e '
+      def epoch: fromdateiso8601;
+      (.generatedAt | epoch) as \$gen |
+      (.claims // []) | all(.[];
+        if .stage == \"review\" and .review.route == \"bot\" and .review.waitUntil == null
+        then (.timeoutAt != null) and (((.timeoutAt | epoch) - \$gen) >= 0) and (((.timeoutAt | epoch) - \$gen) <= 1800)
+        else true end
+      )
+    ' '$f' >/dev/null"
 done
 
 echo "--- scenario coverage"
