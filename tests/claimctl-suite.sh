@@ -24,6 +24,7 @@ cat > "$T/stub/orca" <<'EOF'
 echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
   "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Claim state","description":"Test claim state writes."},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}';;
+  "orchestration worker-stop") echo '{"ok":true}'; exit 0;;
 esac
 exit 0
 EOF
@@ -198,5 +199,35 @@ mk_repo_claim second-app ENG-23 spec true
 ok "global summary sums held claims across repositories" "[ \"\$(FACTORY_PROJECT='' '$SFT/bin/claimctl.sh' active --summary)\" = '2 active, 1 held' ]"
 ok "per-project summary keeps that project's held count" "[ \"\$(FACTORY_PROJECT='Second App' '$SFT/bin/claimctl.sh' active --summary)\" = '1 active, 1 held' ]"
 ok "plain active output still lists claims from both repositories" "out=\$(FACTORY_PROJECT='' '$SFT/bin/claimctl.sh' active); printf '%s\n' \"\$out\" | grep -qx ENG-21 && printf '%s\n' \"\$out\" | grep -qx ENG-22 && printf '%s\n' \"\$out\" | grep -qx ENG-23"
+
+# 13. DEV-571: release stops the recorded stage worker once and records it.
+CC() { FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" "$@"; }
+CC claim ENG-31 || exit 1
+CC set-field ENG-31 dispatchId disp-31
+: > "$STUB_LOG"
+CC release ENG-31 released
+ok "release stops the recorded dispatch" "grep -q '^orca orchestration worker-stop --dispatch disp-31 ' '$STUB_LOG'"
+ok "release records stoppedDispatchId on the released claim" "jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-31\"' '$(state ENG-31)' >/dev/null"
+: > "$STUB_LOG"
+CC release ENG-31 released
+ok "a second release makes no further worker-stop call" "! grep -q '^orca orchestration worker-stop ' '$STUB_LOG'"
+ok "a second release keeps stoppedDispatchId" "jq -e '.stoppedDispatchId==\"disp-31\"' '$(state ENG-31)' >/dev/null"
+
+# 14. DEV-571: set-stage stops the previous dispatch when it changes.
+CC claim ENG-32 || exit 1
+CC set-field ENG-32 dispatchId disp-1
+: > "$STUB_LOG"
+CC set-stage ENG-32 dev disp-2
+ok "set-stage with a new dispatch stops the previous worker" "grep -q '^orca orchestration worker-stop --dispatch disp-1 ' '$STUB_LOG'"
+ok "set-stage records the new dispatch and clears the stopped fields" "jq -e '.stage==\"dev\" and .dispatchId==\"disp-2\" and (has(\"stoppedDispatchId\")|not) and (has(\"workerStoppedAt\")|not)' '$(state ENG-32)' >/dev/null"
+: > "$STUB_LOG"
+CC set-stage ENG-32 qa disp-2
+ok "set-stage with the same dispatch stops nothing" "! grep -q '^orca orchestration worker-stop ' '$STUB_LOG'"
+ok "set-stage with the same dispatch keeps it" "jq -e '.stage==\"qa\" and .dispatchId==\"disp-2\"' '$(state ENG-32)' >/dev/null"
+CC claim ENG-33 || exit 1
+CC set-stage ENG-33 dev
+: > "$STUB_LOG"
+CC set-stage ENG-33 qa
+ok "set-stage on a claim with no dispatch stops nothing" "! grep -q '^orca orchestration worker-stop ' '$STUB_LOG'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

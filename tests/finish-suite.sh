@@ -67,6 +67,9 @@ case "$1 $2" in
     fi;;
   "orchestration worker-show")
     if [ "${SCORE_BLOCK:-0}" = 1 ]; then echo '{"result":{"state":"running"}}'; else echo '{"result":{"state":"succeeded"}}'; fi;;
+  "orchestration worker-stop")
+    if [ "${STUB_STOP_FAIL:-0}" = 1 ]; then echo '{"ok":false,"error":"stub worker-stop failure"}'; exit 1; fi
+    echo '{"ok":true}';;
 esac
 exit 0
 EOS
@@ -334,5 +337,18 @@ echo "--- no merge rule or approval step reads a score"
 for f in bin/merge.sh bin/approval.sh bin/approvals.sh; do
   ok "$f does not read scores.jsonl" "! grep -q 'scores\\.jsonl' '$D/$f'"
 done
+
+echo "--- DEV-571: finish stops the stage worker recorded on the claim"
+set_policy '.scoring.enabled=false'
+CLAIM_F="$SF/state/claims/test-app/ENG-1/state.json"
+jq '.dispatchId="stub-dispatch-1"' "$CLAIM_F" > "$T/claim-stop" && mv "$T/claim-stop" "$CLAIM_F"
+: > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"
+"$SF/bin/finish.sh" ENG-1 1 > "$T/out" 2>&1; rc=$?
+ok "finish stops the recorded stage worker and still reaches Done" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch stub-dispatch-1 ' '$STUB_LOG' && grep -q 'ENG-1 done' '$T/out'"
+ok "finish records the stopped dispatch on the released claim" "jq -e '.stage==\"done\" and .stoppedDispatchId==\"stub-dispatch-1\"' '$CLAIM_F' >/dev/null"
+jq '.dispatchId="stub-dispatch-1" | del(.stoppedDispatchId, .workerStoppedAt)' "$CLAIM_F" > "$T/claim-stop" && mv "$T/claim-stop" "$CLAIM_F"
+: > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"
+env STUB_STOP_FAIL=1 "$SF/bin/finish.sh" ENG-1 1 > "$T/out" 2>&1; rc=$?
+ok "finish still reaches Done when the worker stop fails" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch stub-dispatch-1 ' '$STUB_LOG' && grep -q 'ENG-1 done' '$T/out' && grep -q 'WARNING: worker stop failed for stub-dispatch-1' '$SF/logs/factory.jsonl'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

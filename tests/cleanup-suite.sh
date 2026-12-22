@@ -63,6 +63,21 @@ case "$1 $2" in
     st=$(cat "$STUB_CTRL/linear/$key" 2>/dev/null); [ -n "$st" ] || st="In Progress"
     jq -nc --arg k "$key" --arg s "$st" '{result:{issue:{identifier:$k,state:{name:$s}}}}'
     exit 0;;
+  "orchestration worker-show")
+    shift 2; d=""
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    if [ -e "$STUB_CTRL/worker-show/$d.fail" ]; then echo "simulated worker-show failure" >&2; exit 1; fi
+    if [ -e "$STUB_CTRL/worker-show/$d.empty" ]; then exit 0; fi
+    if [ -f "$STUB_CTRL/worker-show/$d.json" ]; then cat "$STUB_CTRL/worker-show/$d.json"; else
+      echo '{"ok":true,"result":{"projection":{"stage":{"activity":"idle"}},"worker":{"updatedAt":"2026-01-01T00:00:00Z"}}}'
+    fi
+    exit 0;;
+  "orchestration worker-stop")
+    shift 2; d=""
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    if [ -e "$STUB_CTRL/worker-stop/$d.fail" ]; then echo '{"ok":false,"error":"stub worker-stop failure"}'; exit 1; fi
+    echo '{"ok":true}'
+    exit 0;;
 esac
 exit 0
 EOS
@@ -99,8 +114,10 @@ reset_fixtures() {
   done
   rm -rf "$SF/tmp"/score-* "$SF/backups"/* "$SF/state/locks"/score-* 2>/dev/null
   rm -rf "$STUB_CTRL/list"/* "$STUB_CTRL/view"/* "$STUB_CTRL/linear"/* 2>/dev/null
+  rm -rf "$STUB_CTRL/worker-show" "$STUB_CTRL/worker-stop" 2>/dev/null
   rm -f "$STUB_CTRL/list_fail" "$STUB_CTRL/open_list_fail" "$STUB_CTRL/rm_fail" "$STUB_CTRL/linear_fail" "$STUB_CTRL/open.json" 2>/dev/null
   for d in "$SF/state/claims/test-app"/*; do [ -e "$d" ] && rm -rf "$d"; done
+  for d in "$SF/state/locks"/pr-* "$SF/state/locks/merge-queue"; do [ -e "$d" ] && rm -rf "$d"; done
   : > "$STUB_LOG"
   : > "$SF/logs/factory.jsonl"
 }
@@ -138,6 +155,20 @@ set_claim() { # KEY STAGE
   local d="$SF/state/claims/test-app/$1"
   mkdir -p "$d"
   printf '{"issue":"%s","repo":"acme/test-app","stage":"%s","stageStartedAt":"2026-01-01T00:00:00Z"}\n' "$1" "$2" > "$d/state.json"
+}
+set_claim_worker() { # KEY STAGE DISPATCH [EXTRA_JQ]
+  local d="$SF/state/claims/test-app/$1"
+  mkdir -p "$d"
+  jq -n --arg k "$1" --arg s "$2" --arg disp "$3" \
+    '{issue:$k,repo:"acme/test-app",stage:$s,stageStartedAt:"2026-01-01T00:00:00Z",dispatchId:$disp}' \
+    | jq "${4:-.}" > "$d/state.json"
+}
+set_worker_show() { # DISPATCH JSON
+  mkdir -p "$STUB_CTRL/worker-show"
+  printf '%s\n' "$2" > "$STUB_CTRL/worker-show/$1.json"
+}
+worker_show_json() { # ACTIVITY UPDATED_AT
+  printf '{"ok":true,"result":{"projection":{"stage":{"activity":"%s"}},"worker":{"updatedAt":"%s"}}}' "$1" "$2"
 }
 set_pr_list() { # KEY JSON
   local f
@@ -758,5 +789,110 @@ git -C "$CO" remote set-url origin "$T/origin.git"
 echo "--- AC14: no em dash or en dash in added script, test or documentation text"
 DASH=$(LC_ALL=C grep -nE $'\xe2\x80\x94|\xe2\x80\x93' "$D/bin/cleanup.sh" "$D/bin/finish.sh" "$D/tests/cleanup-suite.sh" "$D/docs/PLAYBOOK.md" "$D/docs/GUIDE.md" "$D/automations/health-sweep.txt" "$D/prechecks/precheck-health.sh" "$D/bin/lib.sh" 2>/dev/null || true)
 ok "no added script, test or documentation text contains an em dash or en dash" "[ -z '$DASH' ]"
+
+echo "--- DEV-571 AC1: an idle worker on a released claim is stopped and recorded"
+reset_fixtures
+set_claim_worker DEV-201 released disp-1
+set_worker_show disp-1 "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+run_cleanup
+ok "idle worker on a released claim is stopped" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch disp-1 ' '$STUB_LOG' && printf '%s\n' '$out' | grep -q '^stopped worker disp-1 for DEV-201 (claim released, idle '"
+ok "the stop records stoppedDispatchId on the claim" "jq -e '.stoppedDispatchId==\"disp-1\" and (.workerStoppedAt|type)==\"string\"' '$SF/state/claims/test-app/DEV-201/state.json' >/dev/null"
+ok "an idle worker stop keeps the summary line unchanged" "printf '%s\n' '$out' | tail -1 | grep -q '^cleanup: removed 0 workspace(s), 0 scoring folder(s), held 0, failed 0$'"
+
+echo "--- DEV-571 AC2: a live pull request or merge queue lock protects the worker"
+reset_fixtures
+set_claim_worker DEV-202 "done" disp-1 '.prNumber=202'
+set_worker_show disp-1 "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" acquire pr-202 suite-owner 90 || exit 2
+run_cleanup
+FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" release pr-202 suite-owner
+ok "idle worker under a live pr lock is not stopped" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-stop ' '$STUB_LOG' && jq -e 'has(\"stoppedDispatchId\")|not' '$SF/state/claims/test-app/DEV-202/state.json' >/dev/null"
+reset_fixtures
+set_claim_worker DEV-203 "done" disp-2
+set_worker_show disp-2 "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" acquire merge-queue merge-DEV-203-pr203 90 || exit 2
+run_cleanup
+FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" release merge-queue merge-DEV-203-pr203
+ok "idle worker under a merge queue lock for its pull request is not stopped" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-stop ' '$STUB_LOG' && jq -e 'has(\"stoppedDispatchId\")|not' '$SF/state/claims/test-app/DEV-203/state.json' >/dev/null"
+
+echo "--- DEV-571 AC3: a working worker is not stopped"
+reset_fixtures
+set_claim_worker DEV-204 released disp-1
+set_worker_show disp-1 "$(worker_show_json working 2026-01-01T00:00:00Z)"
+run_cleanup
+ok "a working worker is not stopped" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-stop ' '$STUB_LOG' && ! printf '%s\n' '$out' | grep -q 'stopped worker'"
+
+echo "--- DEV-571 AC4: an idle worker younger than the threshold is kept"
+reset_fixtures
+set_claim_worker DEV-205 released disp-1
+YOUNG_AT=$(date -u -v-1H +%FT%TZ)
+set_worker_show disp-1 "$(worker_show_json idle "$YOUNG_AT")"
+run_cleanup
+ok "an idle worker younger than the 6 hour default is not stopped" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-stop ' '$STUB_LOG'"
+OLD_AT=$(date -u -v-7H +%FT%TZ)
+set_worker_show disp-1 "$(worker_show_json idle "$OLD_AT")"
+FACTORY_CLEANUP_WORKER_MAX_IDLE_HOURS=0 run_cleanup
+ok "a zero threshold falls back to 6 hours and stops the older worker" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch disp-1 ' '$STUB_LOG' && jq -e '.stoppedDispatchId==\"disp-1\"' '$SF/state/claims/test-app/DEV-205/state.json' >/dev/null"
+set_claim_worker DEV-213 released disp-3
+set_worker_show disp-3 "$(worker_show_json idle "$OLD_AT")"
+FACTORY_CLEANUP_WORKER_MAX_IDLE_HOURS=not-a-number run_cleanup
+ok "a non-numeric threshold falls back to the 6 hour default" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch disp-3 ' '$STUB_LOG' && jq -e '.stoppedDispatchId==\"disp-3\"' '$SF/state/claims/test-app/DEV-213/state.json' >/dev/null"
+
+echo "--- DEV-571 AC5: a stop is attempted and logged once across sweeps"
+reset_fixtures
+set_claim_worker DEV-206 "done" disp-1
+set_worker_show disp-1 "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+: > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"
+out1=$("$CLEANUP" 2>&1); rc1=$?
+out2=$("$CLEANUP" 2>&1); rc2=$?
+ok "two cleanup runs make one worker-stop call" "[ $rc1 = 0 ] && [ $rc2 = 0 ] && [ \"\$(grep -c '^orca orchestration worker-stop --dispatch disp-1 ' '$STUB_LOG')\" = 1 ]"
+ok "two cleanup runs log one stopped worker line" "[ \"\$(grep -c 'stopped worker disp-1' '$SF/logs/factory.jsonl')\" = 1 ] && printf '%s\n' '$out1' | grep -q '^stopped worker disp-1 ' && ! printf '%s\n' '$out2' | grep -q 'stopped worker'"
+
+echo "--- DEV-571 AC6: active stages and onHold claims are never stopped"
+reset_fixtures
+set_claim_worker DEV-207 dev disp-1
+set_worker_show disp-1 "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+run_cleanup
+ok "a worker on an active dev claim is not stopped" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-stop ' '$STUB_LOG'"
+reset_fixtures
+set_claim_worker DEV-208 idea-design disp-1
+set_worker_show disp-1 "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+run_cleanup
+ok "a worker on an active idea stage is not stopped" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-stop ' '$STUB_LOG'"
+reset_fixtures
+set_claim_worker DEV-209 "done" disp-1 '.onHold=true'
+set_worker_show disp-1 "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+run_cleanup
+ok "a worker on a claim parked on an owner question is not stopped" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-stop ' '$STUB_LOG'"
+
+echo "--- DEV-571 AC7: dry run reports the stop and calls nothing"
+reset_fixtures
+set_claim_worker DEV-210 released disp-1
+set_worker_show disp-1 "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+run_cleanup --dry
+ok "dry run prints would stop worker" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^would stop worker disp-1 for DEV-210 (claim released, idle '"
+ok "dry run calls no worker-stop and records nothing" "! grep -q '^orca orchestration worker-stop ' '$STUB_LOG' && jq -e 'has(\"stoppedDispatchId\")|not' '$SF/state/claims/test-app/DEV-210/state.json' >/dev/null && [ ! -s '$SF/logs/factory.jsonl' ]"
+
+echo "--- DEV-571 AC8: unreadable worker-show stops nothing and leaves no hold line"
+reset_fixtures
+set_claim_worker DEV-211 released disp-1
+mkdir -p "$STUB_CTRL/worker-show"
+: > "$STUB_CTRL/worker-show/disp-1.fail"
+run_cleanup
+ok "a failed worker-show stops nothing, prints no hold line and keeps the summary" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-stop ' '$STUB_LOG' && ! printf '%s\n' '$out' | grep -q '^hold ' && [ \"\$(printf '%s\n' \"\$out\" | tail -1)\" = 'cleanup: removed 0 workspace(s), 0 scoring folder(s), held 0, failed 0' ]"
+rm -f "$STUB_CTRL/worker-show/disp-1.fail"
+: > "$STUB_CTRL/worker-show/disp-1.empty"
+run_cleanup
+ok "an empty worker-show stops nothing and keeps the summary unchanged" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-stop ' '$STUB_LOG' && ! printf '%s\n' '$out' | grep -q '^hold ' && printf '%s\n' '$out' | tail -1 | grep -q '^cleanup: removed 0 workspace(s), 0 scoring folder(s), held 0, failed 0$'"
+
+echo "--- DEV-571: a failed worker stop warns without failing the sweep"
+reset_fixtures
+set_claim_worker DEV-212 released disp-1
+set_worker_show disp-1 "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+mkdir -p "$STUB_CTRL/worker-stop"
+: > "$STUB_CTRL/worker-stop/disp-1.fail"
+run_cleanup
+ok "a failed stop logs a warning, exits 0 and keeps failed 0" "[ $rc = 0 ] && grep -q 'WARNING: worker stop failed for disp-1' '$SF/logs/factory.jsonl' && printf '%s\n' '$out' | tail -1 | grep -q '^cleanup: removed 0 workspace(s), 0 scoring folder(s), held 0, failed 0$'"
+ok "a failed stop records nothing so a later sweep can retry" "jq -e 'has(\"stoppedDispatchId\")|not' '$SF/state/claims/test-app/DEV-212/state.json' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

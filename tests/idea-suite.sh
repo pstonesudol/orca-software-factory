@@ -52,6 +52,7 @@ case "$*" in
   "linear label add ENG-3 "*) [ -z "$FAIL_LABEL" ];;
   "linear comment "*|"linear label "*) exit 0;;
   "orchestration worker-start "*) echo '{"ok":true,"result":{"dispatchId":"disp-criteria"}}';;
+  "orchestration worker-stop "*) echo '{"ok":true}';;
   *) exit 99;;
 esac
 EOF
@@ -313,3 +314,11 @@ cp "$T/terminal" "$T/ENG-5"
 FACTORY_PROJECT="New App" "$B/claimctl.sh" claim ENG-5
 [ "$("$B/claimctl.sh" active)" = ENG-5 ]
 echo "PASS  intake gates, terminal blockers, shared slots and unreadable relations"
+jq '{result:{issue:{identifier:"ENG-12",title:.result.issue.title,description:.result.issue.description},comments:[],meta:{partial:false,includeErrors:[],sections:{comments:{hasMore:false,capReached:false}}}}}' "$T/ENG-1" > "$T/ENG-12"
+mkdir -p "$SF/state/claims/app/ENG-12"
+echo '{"kind":"idea","stage":"idea-criteria","dispatchId":"disp-idea-12"}' > "$SF/state/claims/app/ENG-12/state.json"
+: > "$T/calls"
+"$B/idea-post.sh" ENG-12 "$T/spec" "$T/split" >/dev/null
+grep -q '^orchestration worker-stop --dispatch disp-idea-12 ' "$T/calls"
+jq -e '.stage=="done" and .stoppedDispatchId=="disp-idea-12"' "$SF/state/claims/app/ENG-12/state.json" >/dev/null
+echo "PASS  idea-post stops the idea-lane stage worker before releasing"
