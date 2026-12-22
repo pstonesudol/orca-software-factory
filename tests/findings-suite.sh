@@ -197,6 +197,7 @@ printf 'FINDING 1 [blocking]: Digest context finding from earlier review\n' > "$
 rc=0; SPEC=$("$SF/bin/stage.sh" ENG-7 review 2>"$T/stage-err7") || rc=$?
 ok "worker reviewer prompt: exits 0" "[ $rc = 0 ] && [ -s '$SPEC' ]"
 ok "worker reviewer prompt: requires FINDING, [blocking], [non-blocking] and why-missed" "grep -q 'FINDING' '$SPEC' && grep -q '\[blocking\]' '$SPEC' && grep -q '\[non-blocking\]' '$SPEC' && grep -q 'why-missed' '$SPEC'"
+ok "worker reviewer prompt: requires the REVIEW verdict, HEAD and MODEL lines that worker-finish reads" "grep -q 'REVIEW: APPROVED' '$SPEC' && grep -q 'REVIEW: CHANGES REQUESTED' '$SPEC' && grep -q 'HEAD: <the head commit you reviewed>' '$SPEC' && grep -q 'MODEL: <your model id>' '$SPEC'"
 ok "worker reviewer prompt: appends the digest of earlier rounds" "grep -q 'Digest context finding from earlier review' '$SPEC'"
 export STUB_BODY="$T/review-request-body.md"
 rc=0; "$SF/bin/review-stage.sh" start ENG-7 77 > "$T/r7-start.out" 2>&1 || rc=$?

@@ -61,5 +61,15 @@ ok "dev spec: keeps do not push" "grep -q 'Do not push' '$DEV'"
 ok "dev spec: keeps the e2e lock text" "grep -q 'with-lock.sh e2e' '$DEV'"
 ok "dev spec: keeps the DEV: DONE verdict" "grep -q \"Reply 'DEV: DONE'\" '$DEV'"
 
+echo "--- the review stage spec requires the worker-finish reply shape"
+REVIEW=$("$SF/bin/stage.sh" ENG-1 review 2>"$T/err"); rc=$?
+ok "stage.sh review: exit 0" "[ $rc = 0 ]"
+ok "stage.sh review: prints a spec file" "[ -n '$REVIEW' ] && [ -s '$REVIEW' ]"
+ok "review spec: starts with Stage 6 CODE-REVIEWER" "grep -q '^Stage 6 CODE-REVIEWER' '$REVIEW'"
+ok "review spec: requires the REVIEW verdict line" "grep -q 'REVIEW: APPROVED' '$REVIEW' && grep -q 'REVIEW: CHANGES REQUESTED' '$REVIEW'"
+ok "review spec: requires the HEAD line with the head commit reviewed" "grep -q 'HEAD: <the head commit you reviewed>' '$REVIEW' && grep -q 'full head sha' '$REVIEW'"
+ok "review spec: requires the MODEL line" "grep -q 'MODEL: <your model id>' '$REVIEW'"
+ok "review spec: keeps the marked finding shapes and why-missed" "grep -q 'FINDING <n> \[blocking\]: <finding text>' '$REVIEW' && grep -q 'FINDING <n> \[non-blocking\]: <finding text>' '$REVIEW' && grep -q 'why-missed' '$REVIEW'"
+
 echo "passed: $pass, failed: $fail"
 [ "$fail" = 0 ]
