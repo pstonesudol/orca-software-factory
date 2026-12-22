@@ -43,6 +43,13 @@ has_claim() { # KEY -> 0 when a claim directory exists for KEY, current or legac
   done
   return 1
 }
+claim_state_file() { # KEY -> path of the claim state.json, current or legacy layout
+  local key=$1 d
+  for d in "$SF/state/claims"/*/"$key" "$SF/state/claims/$key"; do
+    [ -f "$d/state.json" ] && { printf '%s\n' "$d/state.json"; return 0; }
+  done
+  return 1
+}
 
 # Ask the real remediation scripts what they would do. FORGE_READONLY=1 keeps the children read only:
 # a write path reached by mistake returns 99 instead of acting.
@@ -109,6 +116,39 @@ while IFS= read -r FACTORY_PROJECT; do
     THREADS=$(printf '%s\n' "$THREADS" | tr -d '[:space:]')
     case "$THREADS" in ''|*[!0-9]*) err "cannot parse unresolved thread count for $REPO#$NUM: $THREADS";; esac
     [ "$THREADS" -gt 0 ] && exit 0
+    # A fixable change-requested review (from anyone other than the factory account) must wake the sweep even when
+    # checks pass, there are no unresolved threads and the awaiting-merge-approval label suppresses the old-head wake.
+    CS=$(claim_state_file "$KEY" || true)
+    if [ -n "$CS" ]; then
+      CSTAGE=$(jq -r '.stage // empty' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
+      case "$CSTAGE" in
+        done|claimed|triage|architect|spec|dev|qa) ;;
+        *)
+          if [ "$(jq -r '.staleReviewPending // false' "$CS" 2>"$ERRF")" = true ]; then exit 0; fi
+          if [ "$(jq -r '.onHold // false' "$CS" 2>"$ERRF")" != true ] && [ -z "$(jq -r '.ownerAskedAt // empty' "$CS" 2>"$ERRF")" ]; then
+            REVS=$(cr_latest_reviews "$REPO" "$NUM" 2>"$ERRF"); RC=$?
+            [ $RC -eq 0 ] || { MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cr_latest_reviews failed for $REPO#$NUM (exit $RC): $MSG"; }
+            if [ -n "$REVS" ] && [ "$REVS" != "[]" ]; then
+              printf '%s' "$REVS" | jq -e 'type=="array"' >/dev/null 2>"$ERRF" || err "cannot parse reviews for $REPO#$NUM: $(head -c 300 "$ERRF")"
+              if printf '%s' "$REVS" | jq -e 'any(.[]; .state == "CHANGES_REQUESTED")' >/dev/null 2>&1; then
+                ME=$(cr_whoami "$REPO" 2>"$ERRF"); RC=$?
+                [ $RC -eq 0 ] || { MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cr_whoami failed for $REPO (exit $RC): $MSG"; }
+                CR_JSON=$(printf '%s' "$REVS" | jq -c --arg me "$ME" '[.[] | select(.state=="CHANGES_REQUESTED" and .login!=$me)] | sort_by(.login, (.at // ""), (.id // ""))')
+                if [ "$CR_JSON" != "[]" ]; then
+                  HANDLED_CR=$(jq -r '.handledChangesRequested // empty' "$CS" 2>"$ERRF")
+                  CR_UNHANDLED=0
+                  while IFS= read -r CR_REV; do
+                    [ -n "$CR_REV" ] || continue
+                    CR_TOKEN=$(printf '%s' "$CR_REV" | jq -c '{login, state, at: (.at // ""), id: (.id // "")}' | shasum -a 256 | cut -c1-16)
+                    case " $HANDLED_CR " in *" $CR_TOKEN "*) ;; *) CR_UNHANDLED=1;; esac
+                  done < <(printf '%s' "$CR_JSON" | jq -c '.[]')
+                  [ "$CR_UNHANDLED" = 1 ] && exit 0
+                fi
+              fi
+            fi
+          fi;;
+      esac
+    fi
     PUSHED=$(cr_head_pushed "$REPO" "$NUM" 2>"$ERRF"); RC=$?
     if [ $RC -ne 0 ]; then
       # GitHub's cr_head_pushed returns 1 when the activity feed has no entry for this head, which is not an API

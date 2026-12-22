@@ -20,6 +20,14 @@ trap cleanup EXIT
 [ -n "$K" ] && [ -n "$PR" ] || exit 0
 F="$(claim_dir "$K")/state.json"
 [ -f "$F" ] || exit 0
+STAGE_AT_VOID=$(jq -r '.stage // empty' "$F" 2>/dev/null)
+# Persist that a stale review or approval still needs a remediation worker even if a later sweep (approvals.sh runs
+# before remediate.sh) no longer sees the invalidation itself. A fix worker's own push is cleared by the orchestrator,
+# so do not mark the post-fix stage fix as a new remediation request.
+mark_stale_pending() {
+  [ "$STAGE_AT_VOID" = fix ] && return 0
+  "$SF/bin/claimctl.sh" set-field "$K" staleReviewPending true
+}
 post_review_void_comment() {
   retry cr_comment "$R" "$PR" --body "The pull request's own code changed after the review, so the earlier review is void and a new review is needed. Authored by AI" >/dev/null 2>&1
 }
@@ -58,6 +66,7 @@ if [ "$REVIEW_APPROVED" = "true" ]; then
       echo "WOULD void the code review on PR $PR: the PR own code changed after the review"
     else
       "$SF/bin/claimctl.sh" set-field "$K" reviewApproved false
+      mark_stale_pending
       if post_review_void_comment; then
         "$SF/bin/claimctl.sh" set-field "$K" reviewVoidCommentPending false
         log "$K" clear-approval "review void: the PR own change differs from the reviewed head"
@@ -74,6 +83,7 @@ elif [ "$REVIEW_APPROVED" = "false" ] && [ "$RV_PENDING" = "true" ]; then
     echo "WOULD post the new-review notice on PR $PR: an earlier post failed"
   elif post_review_void_comment; then
     "$SF/bin/claimctl.sh" set-field "$K" reviewApproved false
+    mark_stale_pending
     "$SF/bin/claimctl.sh" set-field "$K" reviewVoidCommentPending false
     log "$K" clear-approval "review void: the PR own change differs from the reviewed head"
     echo "voided the code review on PR $PR: the PR own code changed after the review"
@@ -155,6 +165,7 @@ else
   echo "warning: cleared $AP on PR $PR but failed to add $AL (exit $SWAP_RC); will restore it next sweep"
   log "$K" clear-approval "cleared $AP on PR $PR but failed to add $AL (exit $SWAP_RC); will restore it next sweep"
 fi
+mark_stale_pending
 # Refresh the awaiting baseline to the new head, as merge.sh's void path does: the old snapshot must not match a fresh
 # owner approval on this head, and awaitingSince must move so an old /merge comment cannot count as renewed approval.
 PATCH_ID=""; PATCH_SHAPE=""

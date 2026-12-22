@@ -3,9 +3,13 @@
 # current project and, for each one whose only blocker is fixable (an unresolved review thread, a conflict with the
 # base branch, a changes-requested review from someone other than the factory account, or a stale factory review or
 # owner approval after a head change) and that has no live worker and no pr-<N> lock, starts one pr-maintenance fix
-# worker under the pr-<N> lock. The start counts one round against limits.maxRemediationAttempts. A claim whose
-# attempts are used up, that is parked on an owner decision, or whose ticket or pull request carries an owner-only
-# hold label, is left with the owner instead (one Linear comment and label, never a second one).
+# worker under the pr-<N> lock. The start counts one round against limits.maxRemediationAttempts. Blocker detection is
+# read-only (clear-approval.sh --dry); the real review/approval clear runs only after the round cap and pr-<N> lock are
+# settled, and a clear persists staleReviewPending so a later sweep (for example after approvals.sh already ran the
+# clear) still sees the stale blocker. A handled changes-requested review identity is remembered so waiting for a
+# reviewer does not spend another round. A claim whose attempts are used up, that is parked on an owner decision, or
+# whose ticket or pull request carries an owner-only hold label, is left with the owner instead (one Linear comment and
+# label, never a second one; a failed notification stays pending and retries on the next sweep).
 # Exit codes: 0 for every reported, started, asked or skipped item. 2 only when the script itself cannot run.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
@@ -20,15 +24,39 @@ unlock_claim() { # release the per-ticket lock held for the current claim, once
   LOCK_HELD=0
 }
 live() { worker_live "$1"; }
-ask_owner() { # KEY PR BLOCKER ATTEMPTS
-  local k=$1 pr=$2 blocker=$3 a=$4 url
+# ask_owner KEY PR BLOCKER ATTEMPTS
+# Record the escalation as complete only after both Linear notifications succeed. Each write keeps its own pending
+# flag, so a temporary Linear outage retries the unfinished part on the next sweep without a duplicate label or comment.
+ask_owner() {
+  local k=$1 pr=$2 blocker=$3 a=$4 url lp cp
   if [ "$DRY" = 1 ]; then echo "WOULD ask the owner for $k: $a of $MAXA fix attempts used, blocker: $blocker"; return 0; fi
   url=$(change_request_url "$pr")
-  retry orca linear label add "$k" --label needs-human >/dev/null 2>&1
-  retry orca linear comment add "$k" --body "Factory remediation: pull request $url is blocked by $blocker and $a of $MAXA fix attempts have already been used. A person needs to look at this. Authored by AI" >/dev/null 2>&1
-  "$SF/bin/claimctl.sh" set-field "$k" ownerAskedAt "$(date -u +%FT%TZ)"
-  log "$k" remediate "left with the owner: $a of $MAXA fix attempts used, blocker: $blocker"
-  echo "asked the owner for $k: PR $pr blocker $blocker ($a of $MAXA fix attempts used)"
+  lp=$(jq -r 'if has("ownerAskLabelPending") then (.ownerAskLabelPending|tostring) else "true" end' "$F")
+  cp=$(jq -r 'if has("ownerAskCommentPending") then (.ownerAskCommentPending|tostring) else "true" end' "$F")
+  if [ "$lp" = true ]; then
+    if retry orca linear label add "$k" --label needs-human >/dev/null 2>&1; then
+      "$SF/bin/claimctl.sh" set-field "$k" ownerAskLabelPending false
+      lp=false
+    else
+      "$SF/bin/claimctl.sh" set-field "$k" ownerAskLabelPending true
+    fi
+  fi
+  if [ "$cp" = true ]; then
+    if retry orca linear comment add "$k" --body "Factory remediation: pull request $url is blocked by $blocker and $a of $MAXA fix attempts have already been used. A person needs to look at this. Authored by AI" >/dev/null 2>&1; then
+      "$SF/bin/claimctl.sh" set-field "$k" ownerAskCommentPending false
+      cp=false
+    else
+      "$SF/bin/claimctl.sh" set-field "$k" ownerAskCommentPending true
+    fi
+  fi
+  if [ "$lp" = false ] && [ "$cp" = false ]; then
+    "$SF/bin/claimctl.sh" set-field "$k" ownerAskedAt "$(date -u +%FT%TZ)"
+    log "$k" remediate "left with the owner: $a of $MAXA fix attempts used, blocker: $blocker"
+    echo "asked the owner for $k: PR $pr blocker $blocker ($a of $MAXA fix attempts used)"
+  else
+    log "$k" remediate "failed to notify the owner about PR $pr (blocker: $blocker); will retry next sweep"
+    echo "could not ask the owner for $k: notification delivery failed, will retry next sweep"
+  fi
 }
 LIST_RC=0
 if [ "$FORGE" = gitlab ]; then
@@ -122,17 +150,39 @@ while [ "$i" -lt "$COUNT" ]; do
   MERGEABLE=$(printf '%s' "$ROW" | jq -r '.mergeable // empty')
   [ "$MERGEABLE" = conflict ] && BLOCKERS+=("a conflict with the base branch")
   REVS=$(retry cr_latest_reviews "$REPO_GH" "$PR" 2>/dev/null)
+  CR_BLOCKED_BY=""; CR_TOKENS=""; HANDLED_CR=""; CR_UNHANDLED=0
   if [ -n "$REVS" ] && [ "$REVS" != "[]" ] && printf '%s' "$REVS" | jq -e 'type=="array"' >/dev/null 2>&1; then
     ME=$(retry cr_whoami "$REPO_GH" 2>/dev/null)
     if [ -n "$ME" ]; then
-      CR_BLOCKED_BY=$(printf '%s' "$REVS" | jq -r --arg me "$ME" '[.[] | select(.state=="CHANGES_REQUESTED" and .login!=$me) | .login] | unique | join(", ")')
-      [ -n "$CR_BLOCKED_BY" ] && BLOCKERS+=("changes requested by $CR_BLOCKED_BY")
+      CR_JSON=$(printf '%s' "$REVS" | jq -c --arg me "$ME" '[.[] | select(.state=="CHANGES_REQUESTED" and .login!=$me)] | sort_by(.login, (.at // ""), (.id // ""))')
+      CR_BLOCKED_BY=$(printf '%s' "$CR_JSON" | jq -r 'map(.login) | unique | join(", ")')
+      if [ -n "$CR_BLOCKED_BY" ]; then
+        HANDLED_CR=$(jq -r '.handledChangesRequested // empty' "$F")
+        while IFS= read -r CR_REV; do
+          [ -n "$CR_REV" ] || continue
+          CR_TOKEN=$(printf '%s' "$CR_REV" | jq -c '{login, state, at: (.at // ""), id: (.id // "")}' | shasum -a 256 | cut -c1-16)
+          CR_TOKENS="$CR_TOKENS $CR_TOKEN"
+          case " $HANDLED_CR " in *" $CR_TOKEN "*) ;; *) CR_UNHANDLED=1;; esac
+        done < <(printf '%s' "$CR_JSON" | jq -c '.[]')
+      fi
     fi
   fi
-  if [ "$DRY" = 1 ]; then CA_OUT=$("$SF/bin/clear-approval.sh" --dry "$K" "$PR" 2>&1)
-  else CA_OUT=$("$SF/bin/clear-approval.sh" "$K" "$PR" 2>&1)
+  if [ "$CR_UNHANDLED" = 1 ]; then
+    BLOCKERS+=("changes requested by $CR_BLOCKED_BY")
   fi
-  if printf '%s\n' "$CA_OUT" | grep -qE '^(voided|cleared) |^WOULD (void|clear) '; then
+  # Always detect with --dry: never let blocker detection mutate PR labels or the claim before the attempts cap, the
+  # pr-N lock and a successful start are decided. A marker persisted by an earlier real clear (for example
+  # approvals.sh running clear-approval.sh before this sweep) still identifies the stale blocker on later sweeps.
+  CA_OUT=$("$SF/bin/clear-approval.sh" --dry "$K" "$PR" 2>&1); CA_RC=$?
+  if [ "$CA_RC" != 0 ]; then
+    echo "skip $K PR $PR: could not check the stale review or approval state"
+    log "$K" remediate "could not check the stale review or approval state of PR $PR, skipping"
+    unlock_claim; continue
+  fi
+  STALE_PENDING=$(jq -r '.staleReviewPending // false' "$F")
+  STALE_BLOCK=0
+  if printf '%s\n' "$CA_OUT" | grep -qE '^WOULD (void|clear) '; then STALE_BLOCK=1; fi
+  if [ "$STALE_BLOCK" = 1 ] || [ "$STALE_PENDING" = true ]; then
     BLOCKERS+=("a stale factory review or owner approval after a head change")
   fi
   if [ "${#BLOCKERS[@]}" -eq 0 ]; then
@@ -141,6 +191,14 @@ while [ "$i" -lt "$COUNT" ]; do
   BLOCKER_DESC=$(IFS='; '; echo "${BLOCKERS[*]}")
   ATTEMPTS=$(jq -r '.attempts // 0' "$F")
   if [ "$ATTEMPTS" -ge "$MAXA" ]; then
+    # The PR still needs its void-approval label fixed even though no worker will run; do the real clear only under
+    # the pr-N lock (and after the cap has decided the owner path).
+    if [ "$DRY" = 0 ] && { [ "$STALE_BLOCK" = 1 ] || [ "$STALE_PENDING" = true ]; }; then
+      if "$SF/bin/lock.sh" acquire "pr-$PR" "fix-$K" 90; then
+        "$SF/bin/clear-approval.sh" "$K" "$PR" >/dev/null 2>&1 || true
+        "$SF/bin/lock.sh" release "pr-$PR"
+      fi
+    fi
     ask_owner "$K" "$PR" "$BLOCKER_DESC" "$ATTEMPTS"
     unlock_claim; continue
   fi
@@ -152,6 +210,17 @@ while [ "$i" -lt "$COUNT" ]; do
   if ! "$SF/bin/lock.sh" acquire "pr-$PR" "fix-$K" 90; then
     echo "skip $K PR $PR: could not acquire the pr-$PR lock"
     unlock_claim; continue
+  fi
+  # Run the real clear only once the pr-N lock is held, so a failed lock or start cannot lose the stale blocker.
+  if [ "$STALE_BLOCK" = 1 ] || [ "$STALE_PENDING" = true ]; then
+    CLEAR_RC=0
+    "$SF/bin/clear-approval.sh" "$K" "$PR" >/dev/null 2>&1 || CLEAR_RC=$?
+    if [ "$CLEAR_RC" != 0 ]; then
+      "$SF/bin/lock.sh" release "pr-$PR"
+      echo "skip $K PR $PR: could not clear the stale review or approval state"
+      log "$K" remediate "could not clear the stale review or approval state of PR $PR, skipping"
+      unlock_claim; continue
+    fi
   fi
   BLOCKER_FILE="$TMP/$K-fix-blocker.md"
   {
@@ -175,6 +244,11 @@ while [ "$i" -lt "$COUNT" ]; do
     continue
   fi
   jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  "$SF/bin/claimctl.sh" set-field "$K" staleReviewPending false
+  if [ "$CR_UNHANDLED" = 1 ] && [ -n "$CR_TOKENS" ]; then
+    NEW_HANDLED=$( { printf '%s\n' "$HANDLED_CR" | tr ' ' '\n'; printf '%s\n' "$CR_TOKENS" | tr ' ' '\n'; } | sed '/^$/d' | sort -u | tr '\n' ' ' | sed 's/ $//')
+    "$SF/bin/claimctl.sh" set-field "$K" handledChangesRequested "$NEW_HANDLED"
+  fi
   [ "$PREV_STAGE" = released ] && retry orca linear status set "$K" --to "$CLAIM_STATE" >/dev/null 2>&1
   log "$K" fix "fix worker started for PR $PR: blocker $BLOCKER_DESC, round $ROUND of $MAXA"
   echo "fix worker started for $K PR $PR: blocker $BLOCKER_DESC, round $ROUND of $MAXA"

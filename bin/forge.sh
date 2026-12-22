@@ -33,8 +33,8 @@
 #   cr_head_pushed REPO NUMBER -> ISO-8601 timestamp when the PR's current head was pushed (GitHub repository activity;
 #     callers fall back to first observation when it cannot be read). On GitLab prints nothing.
 #   cr_unresolved_threads REPO NUMBER -> a plain integer (GitLab calls the equivalent "unresolved discussions")
-#   cr_latest_reviews REPO NUMBER -> array of {login, state}, the latest submitted review per reviewer (GitHub only;
-#     GitLab prints nothing and exits 0 because it has no per-reviewer review state)
+#   cr_latest_reviews REPO NUMBER -> array of {login, state, at, id}, the latest submitted review per reviewer
+#     (GitHub only; GitLab prints nothing and exits 0 because it has no per-reviewer review state)
 #   cr_label_list REPO -> newline-separated label names
 #   cr_repo_info REPO -> {defaultBranch, permission, mergePipelines, ciEnabled, latestPipelineStatus,
 #     latestPipelineFailureReason} (permission: admin, maintain, write, read, none, or unknown; mergePipelines: true
