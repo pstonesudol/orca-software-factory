@@ -7,7 +7,7 @@
   },
   "limits": {
     "slots": 3,
-    "slotsUsed": 2,
+    "slotsUsed": 3,
     "held": 0,
     "maxHeld": 10,
     "stageTimeoutMinutes": 45,
@@ -83,7 +83,7 @@
       "repository": "storefront",
       "stage": "review",
       "status": "waiting-reviews",
-      "statusReason": "review wait still running",
+      "statusReason": "bot review requested, no reply yet",
       "needsOwner": false,
       "ownerAction": null,
       "attempts": 0,
@@ -92,7 +92,7 @@
       "stageStartedAt": "2026-12-21T09:52:00Z",
       "lastProgressAt": "2026-12-21T09:52:00Z",
       "waitingSince": "2026-12-21T09:52:00Z",
-      "timeoutAt": "2026-12-21T10:12:00Z",
+      "timeoutAt": "2026-12-21T10:37:00Z",
       "blockedBy": {
         "pr": null,
         "issue": null
@@ -101,7 +101,7 @@
         "route": "bot",
         "verdict": null,
         "approved": false,
-        "waitUntil": "2026-12-21T10:12:00Z"
+        "waitUntil": null
       },
       "pr": {
         "number": 203,
@@ -117,6 +117,50 @@
       "workspace": {
         "name": "ENG-104",
         "branch": "factory/ENG-104"
+      }
+    },
+    {
+      "issue": "ENG-105",
+      "title": "Prevent duplicate order confirmation emails",
+      "issueUrl": "https://linear.app/acme/issue/ENG-105",
+      "kind": "impl",
+      "repository": "storefront",
+      "stage": "ci-wait",
+      "status": "waiting-reviews",
+      "statusReason": "review wait still running",
+      "needsOwner": false,
+      "ownerAction": null,
+      "attempts": 0,
+      "skipped": [],
+      "startedAt": "2026-12-21T09:36:00Z",
+      "stageStartedAt": "2026-12-21T09:54:00Z",
+      "lastProgressAt": "2026-12-21T09:54:00Z",
+      "waitingSince": "2026-12-21T09:54:00Z",
+      "timeoutAt": "2026-12-21T10:12:00Z",
+      "blockedBy": {
+        "pr": null,
+        "issue": null
+      },
+      "review": {
+        "route": "worker",
+        "verdict": "approved",
+        "approved": true,
+        "waitUntil": "2026-12-21T10:12:00Z"
+      },
+      "pr": {
+        "number": 204,
+        "url": "https://github.com/acme/storefront/pull/204",
+        "state": "open",
+        "checks": "pending"
+      },
+      "worker": {
+        "role": "code-reviewer",
+        "live": false,
+        "model": "acme/model-b"
+      },
+      "workspace": {
+        "name": "ENG-105",
+        "branch": "factory/ENG-105"
       }
     }
   ],
@@ -159,6 +203,12 @@
       "issue": "ENG-101",
       "type": "action",
       "stage": "dev"
+    },
+    {
+      "time": "2026-12-21T09:54:00Z",
+      "issue": "ENG-105",
+      "type": "action",
+      "stage": "merge"
     },
     {
       "time": "2026-12-21T09:52:00Z",
