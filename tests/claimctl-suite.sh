@@ -229,4 +229,17 @@ ok "global summary sums held claims across repositories" "[ \"\$(FACTORY_PROJECT
 ok "per-project summary keeps that project's held count" "[ \"\$(FACTORY_PROJECT='Second App' '$SFT/bin/claimctl.sh' active --summary)\" = '1 active, 1 held' ]"
 ok "plain active output still lists claims from both repositories" "out=\$(FACTORY_PROJECT='' '$SFT/bin/claimctl.sh' active); printf '%s\n' \"\$out\" | grep -qx ENG-21 && printf '%s\n' \"\$out\" | grep -qx ENG-22 && printf '%s\n' \"\$out\" | grep -qx ENG-23"
 
+# 13. The factory release reason marker survives release only until a re-claim, set-stage or plain release.
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-30 || exit 1
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-30 released "stage dev made no progress"
+ok "release with a factory reason records the factoryReleaseReason marker" "jq -e '.factoryReleaseReason==\"stage dev made no progress\"' '$(state ENG-30)' >/dev/null"
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-30 || exit 1
+ok "re-claim clears the factoryReleaseReason marker" "jq -e '(.factoryReleaseReason // \"\") == \"\"' '$(state ENG-30)' >/dev/null"
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-30 released "stage review stalled"
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-stage ENG-30 review
+ok "set-stage clears the factoryReleaseReason marker" "jq -e '(.factoryReleaseReason // \"\") == \"\"' '$(state ENG-30)' >/dev/null"
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-30 released "stage review stalled"
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-30 released
+ok "a plain release clears the factoryReleaseReason marker" "jq -e '(.factoryReleaseReason // \"\") == \"\"' '$(state ENG-30)' >/dev/null"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

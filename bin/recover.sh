@@ -19,11 +19,15 @@ pr_locked() { # PR -> 0 if a live merge/remediation holds the pr-PR lock
   "$SF/bin/lock.sh" show "pr-$1" >/dev/null 2>&1
 }
 reset_claim() { # KEY REASON [needs-human]
-  local K=$1
-  [ "$3" = "needs-human" ] && retry orca linear label add "$K" --label needs-human >/dev/null 2>&1
+  local K=$1 REL=""
+  if [ "$3" = "needs-human" ]; then
+    retry orca linear label add "$K" --label needs-human >/dev/null 2>&1
+    REL=$2
+  fi
   retry orca linear comment add "$K" --body "Factory recovery: $2. The claim is released and the issue is back in $RESET_STATE. Authored by AI" >/dev/null 2>&1
   retry orca linear status set "$K" --to "$RESET_STATE" >/dev/null 2>&1
-  "$SF/bin/claimctl.sh" release "$K" released
+  if [ -n "$REL" ]; then "$SF/bin/claimctl.sh" release "$K" released "$REL"
+  else "$SF/bin/claimctl.sh" release "$K" released; fi
   log "$K" recover "reset: $2"
 }
 LOCK_HELD=0
