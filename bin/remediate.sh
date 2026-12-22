@@ -21,6 +21,7 @@ CAP_LOCK_HELD=0
 CAP_OWNER=""
 CAP_ACTIVE=""
 CAP_MAX=""
+PENDING_ATTEMPTS=0
 K=""
 release_capacity() { # release the global capacity reservation held for the current claim, once
   [ "$CAP_LOCK_HELD" = 1 ] || return 0
@@ -41,6 +42,37 @@ read_capacity() { # sets CAP_ACTIVE and CAP_MAX; exits 1 when global counts or t
   out=$(FACTORY_PROJECT='' "$SF/bin/claimctl.sh" active --summary 2>/dev/null) || return 1
   CAP_ACTIVE=$(printf '%s\n' "$out" | awk -F'[ ,]+' '/^[0-9]+ active, [0-9]+ held$/{print $1; exit}')
   [[ "$CAP_ACTIVE" =~ ^[0-9]+$ ]]
+}
+write_pending_update() { # KEY JSON: journal a post-start claim update without holding the claim lock
+  local k=$1 json=$2 dir tmp target
+  dir="$(claim_dir "$k")/pending-updates"
+  mkdir -p "$dir" || return 1
+  tmp=$(mktemp "$dir/.tmp.XXXXXX") || return 1
+  if ! printf '%s\n' "$json" > "$tmp"; then rm -f "$tmp"; return 1; fi
+  target="$dir/update-$(basename "$tmp").json"
+  if ! mv "$tmp" "$target"; then rm -f "$tmp"; return 1; fi
+}
+reconcile_pending_updates() { # KEY: under the held claim lock, fold journaled post-start updates into state.json
+  local k=$1 dir
+  dir="$(claim_dir "$k")/pending-updates"
+  [ -d "$dir" ] || return 0
+  local -a files=("$dir"/*.json)
+  [ -e "${files[0]}" ] || return 0
+  if [ "$DRY" = 1 ]; then
+    PENDING_ATTEMPTS=$(jq -s 'map(.attemptsDelta // 0) | add // 0' "${files[@]}" 2>/dev/null) || PENDING_ATTEMPTS=0
+    return 0
+  fi
+  if jq -s '
+      .[0] as $s
+      | (.[1:] | map(.attemptsDelta // 0) | add // 0) as $delta
+      | (.[1:] | map(.set // {}) | add // {}) as $sets
+      | ($s | .attempts = ((.attempts // 0) + $delta)) + $sets
+    ' "$F" "${files[@]}" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+    rm -f "${files[@]}"
+    return 0
+  fi
+  rm -f "$F.tmp.$$"
+  return 1
 }
 # ask_owner KEY PR BLOCKER ATTEMPTS
 # Record the escalation as complete only after both Linear notifications succeed. Each write keeps its own pending
@@ -130,11 +162,27 @@ while [ "$i" -lt "$COUNT" ]; do
     continue
   fi
   LOCK_HELD=1
+  PENDING_ATTEMPTS=0
+  if ! reconcile_pending_updates "$K"; then
+    echo "skip $K PR $PR: could not reconcile pending fix updates"
+    log "$K" remediate "could not reconcile pending fix updates for PR $PR, skipping"
+    unlock_claim; continue
+  fi
   STAGE=$(jq -r .stage "$F")
   case "$STAGE" in
     done|claimed|triage|architect|spec|dev|qa)
       echo "report $K PR $PR: claim stage $STAGE, the normal pipeline owns it"; unlock_claim; continue;;
   esac
+  # A bot code review inside its reply window is healthy work in flight (the same BOTWAIT guard as recover.sh):
+  # do not start a fix worker for its claim until the bot replies or the reply timeout passes.
+  if [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] && [ -z "$(jq -r '.botReplyAt // empty' "$F")" ]; then
+    BOTTO=$(bot_reply_timeout); BOTS=$(jq -r '.botSentAt // empty' "$F")
+    if [ -n "$BOTS" ]; then BOTAGE=$(( ( $(now_epoch) - $(iso_to_epoch "$BOTS") ) / 60 )); else BOTAGE=$BOTTO; fi
+    if [ "$BOTAGE" -lt "$BOTTO" ]; then
+      echo "skip $K PR $PR: bot review running (${BOTAGE} of ${BOTTO} minutes)"
+      unlock_claim; continue
+    fi
+  fi
   if [ "$(jq -r '.onHold // false' "$F")" = "true" ]; then
     echo "report $K PR $PR: parked on an owner decision"; unlock_claim; continue
   fi
@@ -153,7 +201,7 @@ while [ "$i" -lt "$COUNT" ]; do
   # ticket label is read below: once the label is on, that read alone would hold the ticket forever
   # without ever finishing the comment. Still never starts a worker for a held ticket.
   if [ "$(jq -r '.ownerAskLabelPending // false' "$F")" = true ] || [ "$(jq -r '.ownerAskCommentPending // false' "$F")" = true ]; then
-    ask_owner "$K" "$PR" "$(jq -r '.ownerAskBlocker // empty' "$F")" "$(jq -r '.attempts // 0' "$F")"
+    ask_owner "$K" "$PR" "$(jq -r '.ownerAskBlocker // empty' "$F")" "$(( $(jq -r '.attempts // 0' "$F") + PENDING_ATTEMPTS ))"
     unlock_claim; continue
   fi
   LJ=$(retry orca linear issue "$K" --json 2>/dev/null)
@@ -172,6 +220,7 @@ while [ "$i" -lt "$COUNT" ]; do
   PENDING_CR=$(jq -r '.pendingChangesRequested // empty' "$F")
   PENDING_CR_HEAD=$(jq -r '.pendingChangesRequestedHead // empty' "$F")
   PENDING_CR_PR=$(jq -r '.pendingChangesRequestedPr // empty' "$F")
+  PENDING_HANDLED_CR=""
   PENDING_UNVERIFIED=0
   if [ -n "$PENDING_CR" ] && { [ -z "$PENDING_CR_PR" ] || [ "$PENDING_CR_PR" = "$PR" ]; }; then
     PR_HEAD=$(retry cr_view "$REPO_GH" "$PR" headSha 2>/dev/null | jq -r '.headSha // empty' 2>/dev/null)
@@ -180,11 +229,16 @@ while [ "$i" -lt "$COUNT" ]; do
     elif [ -n "$PENDING_CR_HEAD" ] && [ "$PR_HEAD" != "$PENDING_CR_HEAD" ]; then
       OLD_HANDLED=$(jq -r '.handledChangesRequested // empty' "$F")
       NEW_HANDLED=$( { printf '%s\n' "$OLD_HANDLED" | tr ' ' '\n'; printf '%s\n' "$PENDING_CR" | tr ' ' '\n'; } | sed '/^$/d' | sort -u | tr '\n' ' ' | sed 's/ $//')
-      "$SF/bin/claimctl.sh" set-field "$K" handledChangesRequested "$NEW_HANDLED"
-      "$SF/bin/claimctl.sh" set-field "$K" pendingChangesRequested null
-      "$SF/bin/claimctl.sh" set-field "$K" pendingChangesRequestedHead null
-      "$SF/bin/claimctl.sh" set-field "$K" pendingChangesRequestedPr null
-      log "$K" remediate "changes-requested review for PR $PR handled after head moved"
+      # Use the reconciled set locally for blocker detection; persist it only outside dry mode so --dry never
+      # mutates the claim.
+      PENDING_HANDLED_CR="$NEW_HANDLED"
+      if [ "$DRY" = 0 ]; then
+        "$SF/bin/claimctl.sh" set-field "$K" handledChangesRequested "$NEW_HANDLED"
+        "$SF/bin/claimctl.sh" set-field "$K" pendingChangesRequested null
+        "$SF/bin/claimctl.sh" set-field "$K" pendingChangesRequestedHead null
+        "$SF/bin/claimctl.sh" set-field "$K" pendingChangesRequestedPr null
+        log "$K" remediate "changes-requested review for PR $PR handled after head moved"
+      fi
     fi
   fi
   if [ "$PENDING_UNVERIFIED" = 1 ]; then
@@ -212,7 +266,11 @@ while [ "$i" -lt "$COUNT" ]; do
       CR_JSON=$(printf '%s' "$REVS" | jq -c --arg me "$ME" '[.[] | select(.state=="CHANGES_REQUESTED" and .login!=$me)] | sort_by(.login, (.at // ""), (.id // ""))')
       CR_BLOCKED_BY=$(printf '%s' "$CR_JSON" | jq -r 'map(.login) | unique | join(", ")')
       if [ -n "$CR_BLOCKED_BY" ]; then
-        HANDLED_CR=$(jq -r '.handledChangesRequested // empty' "$F")
+        if [ -n "$PENDING_HANDLED_CR" ]; then
+          HANDLED_CR="$PENDING_HANDLED_CR"
+        else
+          HANDLED_CR=$(jq -r '.handledChangesRequested // empty' "$F")
+        fi
         while IFS= read -r CR_REV; do
           [ -n "$CR_REV" ] || continue
           CR_TOKEN=$(printf '%s' "$CR_REV" | jq -c '{login, state, at: (.at // ""), id: (.id // "")}' | shasum -a 256 | cut -c1-16)
@@ -244,7 +302,7 @@ while [ "$i" -lt "$COUNT" ]; do
     echo "report $K PR $PR: no fixable blocker"; unlock_claim; continue
   fi
   BLOCKER_DESC=$(IFS='; '; echo "${BLOCKERS[*]}")
-  ATTEMPTS=$(jq -r '.attempts // 0' "$F")
+  ATTEMPTS=$(( $(jq -r '.attempts // 0' "$F") + PENDING_ATTEMPTS ))
   if [ "$ATTEMPTS" -ge "$MAXA" ]; then
     # The PR still needs its void-approval label fixed even though no worker will run; do the real clear only under
     # the pr-N lock (and after the cap has decided the owner path).
@@ -374,9 +432,26 @@ while [ "$i" -lt "$COUNT" ]; do
   # run.sh has already released the per-ticket claim lock (it only holds it until the worker is
   # observed ready), so re-acquire it here: without the lock this write can lose or overwrite fields
   # the worker (or another script) just wrote to the same state.json.
+  PENDING_TOKENS=""
+  if [ "$CR_UNHANDLED" = 1 ] && [ -n "$CR_TOKENS" ]; then
+    # Remember the review and the head seen at worker start; handledChangesRequested is written by a later sweep only
+    # once the PR head has moved past that head.
+    PENDING_TOKENS=$(printf '%s\n' "$CR_TOKENS" | tr ' ' '\n' | sed '/^$/d' | sort -u | tr '\n' ' ' | sed 's/ $//')
+  fi
+  SET_CR=0
+  if [ -n "$PENDING_TOKENS" ]; then SET_CR=1; fi
+  CLAIM_LOCKED=0
+  for _try in 1 2 3; do
+    if "$SF/bin/claimctl.sh" lock "$K"; then CLAIM_LOCKED=1; break; fi
+    [ "$_try" = 3 ] || sleep 0.2
+  done
   ATTEMPT_RC=1
-  if "$SF/bin/claimctl.sh" lock "$K"; then
-    if jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+  if [ "$CLAIM_LOCKED" = 1 ]; then
+    if jq --argjson cr "$SET_CR" --arg pt "$PENDING_TOKENS" --arg ph "$CR_START_HEAD" --arg ppr "$PR" '
+        .attempts=((.attempts//0)+1)
+        | .staleReviewPending=false
+        | if $cr==1 then .pendingChangesRequested=$pt | .pendingChangesRequestedHead=$ph | .pendingChangesRequestedPr=$ppr else . end
+      ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
       ATTEMPT_RC=0
     else
       rm -f "$F.tmp.$$"
@@ -384,26 +459,18 @@ while [ "$i" -lt "$COUNT" ]; do
     "$SF/bin/claimctl.sh" unlock "$K"
   fi
   if [ "$ATTEMPT_RC" != 0 ]; then
-    # A worker started, so the attempt must still be counted even when another process holds the per-ticket claim lock
-    # after run.sh returns. Rewrite attempts atomically so the increment is not lost.
-    if jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
-      ATTEMPT_RC=0
-    else
-      rm -f "$F.tmp.$$"
-    fi
+    # A worker started, so the attempt must still be counted even when another process holds the per-ticket claim
+    # lock after run.sh returns (or the locked write fails). Never rewrite state.json without the lock: journal the
+    # attempt and post-start claim fields in a separate place, reconciled under the lock before the next start.
+    UPDATE_JSON=$(jq -nc --argjson cr "$SET_CR" --arg pt "$PENDING_TOKENS" --arg ph "$CR_START_HEAD" --arg ppr "$PR" '
+      {attemptsDelta:1, set:(if $cr==1
+        then {staleReviewPending:false,pendingChangesRequested:$pt,pendingChangesRequestedHead:$ph,pendingChangesRequestedPr:$ppr}
+        else {staleReviewPending:false} end)}')
+    if write_pending_update "$K" "$UPDATE_JSON"; then ATTEMPT_RC=0; fi
   fi
   if [ "$ATTEMPT_RC" != 0 ]; then
     echo "failed to record the fix attempt for $K PR $PR"
     log "$K" remediate "failed to record the fix attempt for PR $PR: could not update attempts"
-  fi
-  "$SF/bin/claimctl.sh" set-field "$K" staleReviewPending false
-  if [ "$CR_UNHANDLED" = 1 ] && [ -n "$CR_TOKENS" ]; then
-    # Remember the review and the head seen at worker start; handledChangesRequested is written by a later sweep only
-    # once the PR head has moved past that head.
-    PENDING_TOKENS=$(printf '%s\n' "$CR_TOKENS" | tr ' ' '\n' | sed '/^$/d' | sort -u | tr '\n' ' ' | sed 's/ $//')
-    "$SF/bin/claimctl.sh" set-field "$K" pendingChangesRequested "$PENDING_TOKENS"
-    "$SF/bin/claimctl.sh" set-field "$K" pendingChangesRequestedHead "$CR_START_HEAD"
-    "$SF/bin/claimctl.sh" set-field "$K" pendingChangesRequestedPr "$PR"
   fi
   [ "$PREV_STAGE" = released ] && retry orca linear status set "$K" --to "$CLAIM_STATE" >/dev/null 2>&1
   log "$K" fix "fix worker started for PR $PR: blocker $BLOCKER_DESC, round $ROUND of $MAXA"

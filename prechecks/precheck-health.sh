@@ -103,6 +103,27 @@ while IFS= read -r FACTORY_PROJECT; do
     KEY=${BR#factory/}
     [ -n "$KEY" ] || exit 0
     if ! has_claim "$KEY"; then exit 0; fi
+    CS=$(claim_state_file "$KEY" || true)
+    CSTAGE=""
+    if [ -n "$CS" ]; then
+      CSTAGE=$(jq -r '.stage // empty' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
+      # A bot code review inside its reply window is healthy work in flight (the same BOTWAIT guard as recover.sh):
+      # remediate skips it and recover does not act on it, so its pull request blockers must not wake the sweep.
+      BOT_ROUTE=$(jq -r '.reviewRoute // empty' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
+      BOT_REPLY=$(jq -r '.botReplyAt // empty' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
+      if [ "$CSTAGE" = "review" ] && [ "$BOT_ROUTE" = "bot" ] && [ -z "$BOT_REPLY" ]; then
+        BOTTO=$(jq -r '(.stageRouting.botReplyTimeoutMinutes // 10) as $t | if ($t|type)=="number" and $t==($t|floor) and $t>=3 and $t<=30 then $t else 10 end' "$P" 2>"$ERRF") || err "cannot read botReplyTimeoutMinutes from policy: $(head -c 300 "$ERRF")"
+        BOTS=$(jq -r '.botSentAt // empty' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
+        if [ -n "$BOTS" ]; then
+          BOTEPOCH=$(printf '%s\n' "$BOTS" | jq -R -r 'fromdateiso8601' 2>"$ERRF") || err "cannot parse botSentAt for $KEY: $BOTS"
+          case "$BOTEPOCH" in ''|*[!0-9]*) err "cannot parse botSentAt for $KEY: $BOTS";; esac
+          BOTAGE=$(( ( $(date -u +%s) - BOTEPOCH ) / 60 ))
+        else
+          BOTAGE=$BOTTO
+        fi
+        if [ "$BOTAGE" -lt "$BOTTO" ]; then i=$((i+1)); continue; fi
+      fi
+    fi
     MERGEABLE=$(printf '%s\n' "$PR" | jq -r '.mergeable // empty') || err "cannot read mergeability of $REPO#$NUM"
     case "$MERGEABLE" in conflict|behind|unknown) exit 0;; esac
     CHECKS=$(cr_checks "$REPO" "$NUM" 2>"$ERRF"); RC=$?
@@ -119,9 +140,7 @@ while IFS= read -r FACTORY_PROJECT; do
     [ "$THREADS" -gt 0 ] && exit 0
     # A fixable change-requested review (from anyone other than the factory account) must wake the sweep even when
     # checks pass, there are no unresolved threads and the awaiting-merge-approval label suppresses the old-head wake.
-    CS=$(claim_state_file "$KEY" || true)
     if [ -n "$CS" ]; then
-      CSTAGE=$(jq -r '.stage // empty' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
       case "$CSTAGE" in
         done|claimed|triage|architect|spec|dev|qa) ;;
         *)

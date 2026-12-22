@@ -372,7 +372,7 @@ ok "after the head moved the standing review is marked handled" "jq -e '(.handle
 ok "a second sweep for the same standing review after the head moved starts no second worker" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
 ok "attempts is not bumped again" "jq -e '.attempts==1' '$F' >/dev/null"
 
-echo "--- 18: the attempts write after a successful start is made under the per-ticket claim lock; a busy claim lock still counts the attempt"
+echo "--- 18: the attempts write after a successful start is made under the per-ticket claim lock; a busy claim lock journals the attempt for reconciliation"
 claim released 0
 prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 cp "$SFT/bin/run.sh" "$T/run.sh.real"
@@ -389,8 +389,14 @@ cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
 "$SFT/bin/lock.sh" release "claim-test-app-ENG-1"
 ok "exits 0" "[ $rc = 0 ]"
 ok "a worker is still started" "grep -q '^orca orchestration worker-start' '$STUB_LOG'"
-ok "attempts is bumped even though the claim lock could not be re-acquired" "jq -e '.attempts==1' '$F' >/dev/null"
+ok "the claim state is not rewritten while the claim lock is held" "jq -e '.attempts==0 and .stage==\"released\"' '$F' >/dev/null"
+ok "the attempt is journaled outside state.json" "find '$SFT/state/claims/test-app/ENG-1/pending-updates' -name '*.json' 2>/dev/null | grep -q ."
 ok "the counted attempt is not reported as a failed write" "! grep -q 'failed to record the fix attempt' '$T/log/out'"
+# The pr-5 lock is still held from the first run, so this sweep only reconciles the pending update under the claim lock.
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "the next sweep reconciles the pending attempt under the claim lock" "[ $rc = 0 ] && jq -e '.attempts==1' '$F' >/dev/null"
+ok "the reconciled journal is cleared" "! find '$SFT/state/claims/test-app/ENG-1/pending-updates' -name '*.json' 2>/dev/null | grep -q ."
+ok "the reconciliation sweep starts no second worker while the pr-5 lock is held" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
 echo "--- 19: a pending owner comment left over after the needs-human label already succeeded is retried before the Linear label read, and starts no worker"
@@ -465,6 +471,68 @@ rm -rf "$SFT/state/claims/test-app/ENG-2"
 rc=$(STUB_UNRESOLVED_THREADS=1 run)
 ok "a free slot revives the claim and starts one fix worker" "[ $rc = 0 ] && grep -q '^orca orchestration worker-start' '$STUB_LOG' && jq -e '.attempts==1 and .stage==\"fix\"' '$F' >/dev/null"
 mv "$T/pol.bak" "$SFT/intake-policy.json"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- 24: a busy claim lock after run.sh never overwrites another writer's stage and dispatch, and the pending attempt reconciles before the next start"
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$SFT/bin/run.sh" "$T/run.sh.real"
+cat > "$SFT/bin/run.sh" <<'EOS'
+#!/bin/bash
+. "$(dirname "$0")/lib.sh"
+"$SF/bin/claimctl.sh" lock "$1" || exit $?
+orca orchestration worker-start --worktree test --agent opencode --model test --spec-file /dev/null --for exit --timeout-ms 1 --json >/dev/null 2>&1
+F2="$(claim_dir "$1")/state.json"
+jq '.stage="review" | .dispatchId="disp-other"' "$F2" > "$F2.tmp.$$" && mv "$F2.tmp.$$" "$F2"
+exit 0
+EOS
+chmod +x "$SFT/bin/run.sh"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+ok "exits 0" "[ $rc = 0 ]"
+ok "a worker is still started" "grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "the concurrent writer's stage and dispatch are preserved" "jq -e '.stage==\"review\" and .dispatchId==\"disp-other\" and .attempts==0' '$F' >/dev/null"
+ok "the attempt is journaled in a separate place" "find '$SFT/state/claims/test-app/ENG-1/pending-updates' -name '*.json' 2>/dev/null | grep -q ."
+ok "the counted attempt is not reported as a failed write" "! grep -q 'failed to record the fix attempt' '$T/log/out'"
+"$SFT/bin/lock.sh" release "claim-test-app-ENG-1"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "the pending attempt is reconciled under the claim lock without losing stage or dispatch" "jq -e '.attempts==1 and .stage==\"review\" and .dispatchId==\"disp-other\"' '$F' >/dev/null"
+ok "the journal is cleared after reconciliation" "! find '$SFT/state/claims/test-app/ENG-1/pending-updates' -name '*.json' 2>/dev/null | grep -q ."
+ok "no second worker starts during reconciliation while the pr-5 lock is held" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- 25: --dry reconciles a pending changes-requested review locally and writes nothing to the claim"
+TOKEN_DRY=$(jq -cn '{login:"alice",state:"CHANGES_REQUESTED",at:"2026-01-01T00:00:00Z",id:""}' | shasum -a 256 | cut -c1-16)
+claim released 0
+jq --arg t "$TOKEN_DRY" '.pendingChangesRequested=$t | .pendingChangesRequestedHead="aaa111" | .pendingChangesRequestedPr=5' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+cp "$F" "$T/claim.before"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_HEAD_SHA=bbb222 STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot run_dry)
+ok "exits 0" "[ $rc = 0 ]"
+ok "the dry run uses the locally reconciled handled set and reports no fixable blocker" "grep -q 'no fixable blocker' '$T/log/out' && ! grep -q 'WOULD start a fix worker' '$T/log/out'"
+ok "the dry run leaves the claim byte-for-byte unchanged" "cmp -s '$F' '$T/claim.before'"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_HEAD_SHA=bbb222 STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot run_dry)
+ok "exits 0" "[ $rc = 0 ]"
+ok "the dry run still reports the other blocker without the reconciled review" "grep -q 'WOULD start a fix worker for ENG-1: PR 5 blocked by 1 unresolved review thread(s)' '$T/log/out' && ! grep -q 'changes requested by alice' '$T/log/out'"
+ok "the dry run leaves the claim unchanged even when a fix worker would start" "cmp -s '$F' '$T/claim.before'"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_HEAD_SHA=bbb222 STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot run)
+ok "a real sweep persists the reconciliation" "[ $rc = 0 ] && jq -e '(.handledChangesRequested // \"\") != \"\" and (.pendingChangesRequested // null)==null and (.pendingChangesRequestedHead // null)==null and (.pendingChangesRequestedPr // null)==null' '$F' >/dev/null"
+ok "the reconciled standing review starts no fix worker" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+echo "--- 26: a fix worker is skipped while a bot code review is still inside its reply window"
+claim review 0
+BOT_NOW=$(date -u +%FT%TZ)
+jq --arg n "$BOT_NOW" '.reviewRoute="bot" | .botSentAt=$n | del(.botReplyAt)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "no fix worker starts while the bot review is in flight" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "the bot review running skip is reported" "grep -q 'bot review running' '$T/log/out'"
+ok "the claim is unchanged while the bot review is in flight" "jq -e '.stage==\"review\" and .attempts==0' '$F' >/dev/null"
+jq '.botSentAt="2020-01-01T00:00:00Z"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "past the reply timeout the fix worker starts" "[ $rc = 0 ] && grep -q '^orca orchestration worker-start' '$STUB_LOG' && jq -e '.attempts==1' '$F' >/dev/null"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

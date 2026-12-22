@@ -480,6 +480,24 @@ printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-25.json"
 run
 ok "a pending owner notification wakes the sweep so it can be retried" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
 
+# A bot code review inside its reply window is healthy work in flight (same BOTWAIT guard as recover.sh):
+# remediate skips it, so fixable PR blockers must not wake the sweep until the bot replies or the timeout passes.
+defaults; claims_reset
+claim ENG-26 '{"issue":"ENG-26","repo":"acme/test-app","stage":"review","reviewRoute":"bot","botSentAt":"'"$(now)"'","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
+open_prs '[{"number":26,"headBranch":"factory/ENG-26","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-26.json"
+run STUB_THREADS=1
+ok "a bot review inside its reply window does not wake on an unresolved thread" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'graphql' '$STUB_LOG'"
+run STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]'
+ok "a bot review inside its reply window does not wake on a changes-requested review" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+defaults; claims_reset
+claim ENG-27 '{"issue":"ENG-27","repo":"acme/test-app","stage":"review","reviewRoute":"bot","botSentAt":"2020-01-01T00:00:00Z","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
+open_prs '[{"number":27,"headBranch":"factory/ENG-27","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-27.json"
+run STUB_THREADS=1
+ok "past the bot reply timeout the health precheck wakes again" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
 # GitLab forge cases: the health precheck lists open merge requests through bin/forge-gitlab.sh.
 gitlab_policy() { jq '.repositories["Test App"] |= (del(.github) + {forge:"gitlab",host:"gitlab.example.com",project:"acme/gl-app"})' "$P" > "$T/p" && mv "$T/p" "$P"; }
 gitlab_policy
