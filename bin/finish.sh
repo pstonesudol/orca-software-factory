@@ -29,7 +29,9 @@ if jq -e '.scoring.enabled==true' "$POL" >/dev/null 2>&1 \
     case "$rc" in
       0|130|143) ;;
       *)
-        log "$K" score "FAILED: scorer exited $rc for PR $PR"
+        local x
+        x=$(jq -nc --arg p "$PR" --arg r "scorer exited $rc for PR $PR" '{event:"score_failed",pr:($p|tonumber? // $p),scorer:null,reason:$r}')
+        log "$K" score "FAILED: scorer exited $rc for PR $PR" "$x"
         "$SF/bin/lock.sh" release "score-$PROJECT_SLUG-$PR" "$token"
         ;;
     esac

@@ -549,12 +549,29 @@ ok "the factory account's own changes-requested review is ignored" "[ $rc = 5 ] 
 unset STUB_WHOAMI
 echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"
 score() { FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --dry --only scope-adherence --builder-model "$1"; }
+# Acceptance 1: a Claude-built stage is judged by DeepSeek even when models.spec-validator lists only Claude models.
+jq '.scoring={families:{claude:["claude-"], deepseek:["deepseek-"]}, judgeFor:{claude:"opencode-go/deepseek-v4.1-flash", deepseek:"claude-agent/claude-sonnet-5"}} |
+    .models["spec-validator"]=["claude-agent/claude-sonnet-5"]' "$SF/intake-policy.json" > "$T/scoring"
+ok "a Claude-built stage with only Claude in models.spec-validator is judged by DeepSeek" "score claude-agent/claude-sonnet-5 | grep -q 'judge=opencode-go/deepseek-v4.1-flash'"
 jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{alpha:"vendor/beta-2"}} |
     .models["spec-validator"]=["vendor/beta-2"]' "$SF/intake-policy.json" > "$T/scoring"
 ok "scoring selects the configured cross-family judge" "score vendor/alpha-1 | grep -q 'judge=vendor/beta-2'"
 ok "the dry plan starts no worker" "score vendor/alpha-1 | grep -q 'no worker started'"
-jq '.models["spec-validator"]=[]' "$T/scoring" > "$T/p" && mv "$T/p" "$T/scoring"
-ok "scoring rejects an unlisted judge" "! score vendor/alpha-1 > '$T/out' 2>&1 && grep -q 'not in policy' '$T/out'"
+jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{alpha:"vendor/beta-2"}, judgeModels:["vendor/gamma-1"]}' "$SF/intake-policy.json" > "$T/scoring"
+rc=0; score vendor/alpha-1 > "$T/out" 2>&1 || rc=$?
+ok "a judge missing from explicit scoring.judgeModels is refused with its reason and the run still exits 0" "[ $rc = 0 ] && grep -q 'judge vendor/beta-2 is not in policy scoring.judgeModels for scope-adherence' '$T/out' && ! grep -q 'DRY scope-adherence' '$T/out'"
+jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{alpha:"vendor/beta-2"}, judgeModels:["vendor/beta-2"]} | .forbiddenProviders=["vendor"]' "$SF/intake-policy.json" > "$T/scoring"
+rc=0; score vendor/alpha-1 > "$T/out" 2>&1 || rc=$?
+ok "a judge from a forbidden provider is refused with its reason" "[ $rc = 0 ] && grep -q 'judge vendor/beta-2 is from forbidden provider vendor for scope-adherence' '$T/out' && ! grep -q 'DRY scope-adherence' '$T/out'"
+jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{alpha:"vendor/alpha-2"}, judgeModels:["vendor/alpha-2"]}' "$SF/intake-policy.json" > "$T/scoring"
+rc=0; score vendor/alpha-1 > "$T/out" 2>&1 || rc=$?
+ok "a judge from the builder's own family is refused with the different-family reason" "[ $rc = 0 ] && grep -q 'judge vendor/alpha-2 must belong to a different known family from alpha for scope-adherence' '$T/out' && ! grep -q 'DRY scope-adherence' '$T/out'"
+jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{alpha:"vendor/beta-2"}}' "$SF/intake-policy.json" > "$T/scoring"
+rc=0; score vendor/unknown-1 > "$T/out" 2>&1 || rc=$?
+ok "an unknown builder family is refused with its reason" "[ $rc = 0 ] && grep -q \"unknown or ambiguous builder family for 'vendor/unknown-1' for scope-adherence\" '$T/out' && ! grep -q 'DRY scope-adherence' '$T/out'"
+jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{beta:"vendor/alpha-2"}, judgeModels:["vendor/alpha-2"]}' "$SF/intake-policy.json" > "$T/scoring"
+rc=0; score vendor/alpha-1 > "$T/out" 2>&1 || rc=$?
+ok "a builder family with no judgeFor entry is refused with its reason" "[ $rc = 0 ] && grep -q 'no judge configured for builder family alpha for scope-adherence' '$T/out'"
 jq 'del(.scoring) | .models["spec-validator"]=["claude-agent/claude-sonnet-5"]' "$T/scoring" > "$T/p" && mv "$T/p" "$T/scoring"
 ok "legacy policy uses the default judge" "score deepseek-test | grep -q 'judge=claude-agent/claude-sonnet-5'"
 
