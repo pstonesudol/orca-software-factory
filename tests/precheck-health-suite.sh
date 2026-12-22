@@ -448,6 +448,24 @@ printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-23.json"
 run STUB_PUSHED_AT="$(ago 10800)"
 ok "a pending stale-review marker wakes the sweep even behind the awaiting-merge-approval label" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
 
+# A ticket already with the owner (ownerAskedAt set) must not wake forever on a leftover stale-review marker: the
+# onHold/ownerAskedAt checks run before staleReviewPending is read.
+defaults; claims_reset
+claim ENG-24 '{"issue":"ENG-24","repo":"acme/test-app","stage":"released","staleReviewPending":true,"ownerAskedAt":"2020-01-01T00:00:00Z","stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'
+open_prs '[{"number":24,"headBranch":"factory/ENG-24","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-24.json"
+run
+ok "a ticket already with the owner does not wake on a leftover stale-review marker" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+# A pending owner notification (the needs-human label or comment from remediate.sh not yet delivered) is not yet
+# "with the owner": it must still wake the sweep so remediate.sh can retry it, even with no stale-review marker.
+defaults; claims_reset
+claim ENG-25 '{"issue":"ENG-25","repo":"acme/test-app","stage":"released","ownerAskCommentPending":true,"stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'
+open_prs '[{"number":25,"headBranch":"factory/ENG-25","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-25.json"
+run
+ok "a pending owner notification wakes the sweep so it can be retried" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
 # GitLab forge cases: the health precheck lists open merge requests through bin/forge-gitlab.sh.
 gitlab_policy() { jq '.repositories["Test App"] |= (del(.github) + {forge:"gitlab",host:"gitlab.example.com",project:"acme/gl-app"})' "$P" > "$T/p" && mv "$T/p" "$P"; }
 gitlab_policy

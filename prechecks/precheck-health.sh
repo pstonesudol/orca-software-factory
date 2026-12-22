@@ -124,8 +124,13 @@ while IFS= read -r FACTORY_PROJECT; do
       case "$CSTAGE" in
         done|claimed|triage|architect|spec|dev|qa) ;;
         *)
-          if [ "$(jq -r '.staleReviewPending // false' "$CS" 2>"$ERRF")" = true ]; then exit 0; fi
+          # onHold and ownerAskedAt mean the ticket is already with the owner: check those first, so a
+          # ticket that is already parked does not wake forever on a stale-review marker alone. A pending
+          # owner notification (the needs-human label or comment from remediate.sh still not delivered)
+          # is not yet "with the owner" and must still wake the sweep so it can be retried.
           if [ "$(jq -r '.onHold // false' "$CS" 2>"$ERRF")" != true ] && [ -z "$(jq -r '.ownerAskedAt // empty' "$CS" 2>"$ERRF")" ]; then
+            if [ "$(jq -r '.ownerAskLabelPending // false' "$CS" 2>"$ERRF")" = true ] || [ "$(jq -r '.ownerAskCommentPending // false' "$CS" 2>"$ERRF")" = true ]; then exit 0; fi
+            if [ "$(jq -r '.staleReviewPending // false' "$CS" 2>"$ERRF")" = true ]; then exit 0; fi
             REVS=$(cr_latest_reviews "$REPO" "$NUM" 2>"$ERRF"); RC=$?
             [ $RC -eq 0 ] || { MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cr_latest_reviews failed for $REPO#$NUM (exit $RC): $MSG"; }
             if [ -n "$REVS" ] && [ "$REVS" != "[]" ]; then
