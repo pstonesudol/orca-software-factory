@@ -43,7 +43,7 @@ The top-level `watch` block in `intake-policy.json` names pull requests the fact
 
 Start with the master switch off. Nothing below acts on real tickets until step 9.
 
-1. Orca installed and signed in, with the OpenCode harness working (`opencode models` lists your ids) and `gh` signed in as the repository owner with push and PR rights.
+1. Orca installed and signed in, with the OpenCode harness working (`opencode models` lists your OpenCode ids; entries written as `claude/<model>` run in Claude Code instead, so check those against the Claude Code models Orca offers) and `gh` signed in as the repository owner with push and PR rights.
 2. Linear connected (`orca linear` works) and the Linear labels created in the team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. GitHub labels `awaiting-merge-approval`, `merge-approved` and `factory-watch` are created on first use. See [Labels](../README.md#labels) in the README for what each label means and who adds it.
 3. The repository checkout added to Orca, dependencies installed once, and its CI check names noted (set `checksRe` and `requiredCheckCount` in its repository block).
 4. Copy `policy/intake-policy.example.json` to `~/.orca/software-factory/intake-policy.json`, fill the placeholders, keep `"enabled": false`, `merge.allowBotMerge` false and `merge.mode` onApproval for now. Copy `bin/`, `shim/`, `prechecks/` and `PLAYBOOK.md` into `~/.orca/software-factory/`, make the scripts executable.
@@ -245,7 +245,9 @@ Per ticket, a Linear issue carrying the `docs-only` label (set by the owner) als
 
 ## Model roster
 
-`models.<role>` in the policy is an ordered list per role: first choice, then the failover used on failure, rate limit or timeout. Only ids from providers you allow in the policy are used; check every id against `opencode models` after any change. `ideas.models.design` follows the Architect list and `ideas.models.criteria` the Spec Validator list. A trial model can be marked in `modelNotes` with how it will be judged. The bots' own model settings (Orca UI) are separate from this list and should match it.
+`models.<role>` in the policy is an ordered list per role: first choice, then the failover used on failure, rate limit or timeout. Only ids from providers you allow in the policy are used; check every OpenCode id against `opencode models` after any change, and check a `claude/<model>` entry against the Claude Code models Orca offers, since it runs in Claude Code rather than OpenCode. `ideas.models.design` follows the Architect list and `ideas.models.criteria` the Spec Validator list. A trial model can be marked in `modelNotes` with how it will be judged. The bots' own model settings (Orca UI) are separate from this list and should match it.
+
+A policy entry written as `claude/<model>` starts that stage worker in Claude Code itself with `--agent claude --model <model>` (the `claude/` prefix is stripped); every other model id starts through OpenCode with `--agent opencode --model <id>`. The OpenCode Claude plugin does not offer the Claude 5.6 models, which is why code review can run `claude/claude-sonnet-5-6` first and `claude/claude-opus-5-6` second this way. When the model asked for is the first entry of `models.<role>` and fails to start with a clear error, `bin/run.sh` tries the remaining entries in order and logs one line per failed model with its reason; any other explicit model is tried once. An unknown or timed out start result is logged and no other model is started. `ideas.models` and `bin/score-pr.sh` stay on OpenCode and do not accept the `claude/` form. Allowing standalone Claude Code for a role means removing or narrowing that provider's entry in `forbiddenProviders`; no script enforces `forbiddenProviders`, it is documentation only.
 
 ## Event chats and text rules
 
@@ -352,7 +354,7 @@ When upgrading an older installation, use the updated scripts, prechecks and pla
 
 ## Lessons learned
 
-- Fix model IDs against the real model list (`opencode models`) before the first run. Wrong provider prefixes failed silently at the first stage.
+- Fix model IDs against the real model list for their harness (`opencode models` for OpenCode ids, Claude Code's own model list for `claude/` ids) before the first run. Wrong provider prefixes failed silently at the first stage.
 - Create the worktree before choosing a model: OpenCode refuses model selection without an existing worktree. Reuse it with only `--worktree`; flags for creation are rejected on reuse.
 - The repo's own CI rules beat the playbook: the first PR failed on title format and body structure. Encode both in the playbook and in the PR script.
 - Two chats remediating one PR collide. One lock per PR, held by whoever edits or merges it.
