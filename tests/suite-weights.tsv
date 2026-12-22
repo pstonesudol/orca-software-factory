@@ -14,6 +14,7 @@ claimctl-suite	11
 cleanup-suite	52
 docker-ok-suite	18
 doctor-suite	105
+findings-suite	37
 finish-suite	48
 forge-gitlab-cwd-suite	2
 forge-gitlab-flow-suite	34
