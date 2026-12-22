@@ -102,7 +102,7 @@ claim_summary_sweep() {
 }
 case "${0##*/}" in
   lock.sh) [[ "${2:-}" =~ ^pr-[0-9]+$ ]] || return 0;; # Global locks need no project.
-  approvals.sh|release-holds.sh|recover.sh|watchdog.sh|idea-list.sh) sweep_projects "$@";;
+  approvals.sh|release-holds.sh|recover.sh|watchdog.sh|remediate.sh|idea-list.sh) sweep_projects "$@";;
   cleanup.sh)
     for _sf_arg in "$@"; do
       if [ "$_sf_arg" = "--pending" ]; then FACTORY_DEFER_PROJECT=1; break; fi

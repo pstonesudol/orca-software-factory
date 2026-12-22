@@ -163,7 +163,7 @@ rc=0; FACTORY_PROJECT=Widgets STUB_WHOAMI_FAIL=1 STUB_APPROVAL_NOTES_JSON='[{"id
 ok "an unreadable user name is a failed read (exit 2), refused outright, never matched against anything" "[ $rc = 2 ]"
 
 echo "--- update then merge: rebase (no merge-the-target-in endpoint on GitLab), confirmed against the real target branch head, then squash with a validated sha and no auto-merge"
-: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body" "$STUB_LOG.labels"
 rc=0; STUB_LABELS_JSON='["merge-approved"]' "$SF/bin/merge.sh" ENG-9 9 "Widgets (#9)" > "$T/m2.out" 2>&1 || rc=$?
 ok "merge.sh completes the merge, exit 0" "[ $rc = 0 ] && grep -q '^merged' '$T/m2.out'"
 ok "it rebased to update from base (PUT .../merge_requests/9/rebase)" "grep -q 'merge_requests/9/rebase -X PUT' '$STUB_LOG'"
@@ -192,7 +192,7 @@ if [ "\$1" = api ] && [ -n "\$METHOD" ]; then
   case "\$2 \$METHOD" in
     "projects/acme%2Fwidgets/merge_requests/9/rebase PUT") exit 0;;
     "projects/acme%2Fwidgets/merge_requests/9/notes POST") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; echo '{"id":1}'; exit 0;;
-    "projects/acme%2Fwidgets/merge_requests/9 PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; echo '{"iid":9}'; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9 PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; : > "\$STUB_LOG.labels"; echo '{"iid":9}'; exit 0;;
     "projects/acme%2Fwidgets/merge_requests/9/merge PUT") echo "MERGE-CALLED" >> "\$STUB_LOG.merge"; echo '{"state":"merged"}'; exit 0;;
   esac
 fi
@@ -223,7 +223,7 @@ ok "no merge call was made when the branch could not be confirmed caught up" "[ 
 
 echo "--- item 1/2 (round 9): a pipeline that ended with no jobs because the account is not verified stops merge.sh at once, with the full reason"
 echo '{"issue":"ENG-9","stage":"awaiting-approval","reviewApproved":true,"awaitingSince":"2020-01-01T00:00:00Z","prNumber":9,"repo":"https://gitlab.example.com/acme/widgets","mergeSubject":"Widgets (#9)","awaitingDiffSha":"'"$REVIEW_DIGEST"'"}' > "$SF/state/claims/widgets/ENG-9/state.json"
-: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body" "$STUB_LOG.labels"
 cat > "$T/stub/glab" <<EOS
 #!/bin/bash
 echo "glab \$*" >> "\$STUB_LOG"
@@ -276,7 +276,7 @@ jq -n --arg pid "$OLD_PID" --arg shape "$OLD_SHAPE" --arg head "$WANT_HEAD" '{
   awaitingDiffSha:"0000000000000000", awaitingHead:$head,
   awaitingPatchId:$pid, awaitingPatchShape:$shape
 }' > "$SF/state/claims/widgets/ENG-9/state.json"
-: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body" "$STUB_LOG.labels"
 cat > "$T/stub/glab" <<EOS
 #!/bin/bash
 echo "glab \$*" >> "\$STUB_LOG"
@@ -290,7 +290,7 @@ if [ "\$1" = api ] && [ -n "\$METHOD" ]; then
   case "\$2 \$METHOD" in
     "projects/acme%2Fwidgets/merge_requests/9/rebase PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; exit 0;;
     "projects/acme%2Fwidgets/merge_requests/9/notes POST") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; echo '{"id":1}'; exit 0;;
-    "projects/acme%2Fwidgets/merge_requests/9 PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; echo '{"iid":9}'; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9 PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; : > "\$STUB_LOG.labels"; echo '{"iid":9}'; exit 0;;
     "projects/acme%2Fwidgets/merge_requests/9/merge PUT") echo "MERGE-CALLED" >> "\$STUB_LOG.merge"; echo '{"state":"merged","merge_commit_sha":"mergedsha2"}'; exit 0;;
   esac
 fi
@@ -300,7 +300,8 @@ case "\$*" in
   "api projects/acme%2Fwidgets/repository/branches/main --hostname gitlab.example.com")
     echo '{"name":"main","commit":{"id":"basehead2"}}'; exit 0;;
   "api projects/acme%2Fwidgets/merge_requests/9 --hostname gitlab.example.com")
-    echo '{"iid":9,"state":"opened","title":"t","description":"b","source_branch":"factory/ENG-9","target_branch":"main","web_url":"https://gitlab.example.com/acme/widgets/-/merge_requests/9","labels":["merge-approved"],"detailed_merge_status":"mergeable","merged_at":null,"merge_commit_sha":null,"sha":"$CUR_HEAD","head_pipeline":{"id":900,"sha":"$CUR_HEAD"},"diff_refs":{"base_sha":"basehead2"}}'; exit 0;;
+    LBL='["merge-approved"]'; [ -f "\$STUB_LOG.labels" ] && LBL='["awaiting-merge-approval"]'
+    echo '{"iid":9,"state":"opened","title":"t","description":"b","source_branch":"factory/ENG-9","target_branch":"main","web_url":"https://gitlab.example.com/acme/widgets/-/merge_requests/9","labels":'"\$LBL"',"detailed_merge_status":"mergeable","merged_at":null,"merge_commit_sha":null,"sha":"$CUR_HEAD","head_pipeline":{"id":900,"sha":"$CUR_HEAD"},"diff_refs":{"base_sha":"basehead2"}}'; exit 0;;
   "api projects/acme%2Fwidgets/pipelines/900/jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
     echo '[{"name":"build","status":"success","allow_failure":false},{"name":"test","status":"success","allow_failure":false}]' | jq -c '.[]'; exit 0;;
   "api projects/acme%2Fwidgets/pipelines/900/trigger_jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson") exit 0;;
@@ -362,7 +363,7 @@ jq -n --arg pid "$OLD_PID3" --arg shape "$OLD_SHAPE3" --arg head "$WANT_HEAD3" '
   awaitingDiffSha:"0000000000000000", awaitingHead:$head,
   awaitingPatchId:$pid, awaitingPatchShape:$shape
 }' > "$SF/state/claims/widgets/ENG-9/state.json"
-: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body" "$STUB_LOG.labels"
 cat > "$T/stub/glab" <<EOS
 #!/bin/bash
 echo "glab \$*" >> "\$STUB_LOG"
@@ -376,7 +377,7 @@ if [ "\$1" = api ] && [ -n "\$METHOD" ]; then
   case "\$2 \$METHOD" in
     "projects/acme%2Fwidgets/merge_requests/9/rebase PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; exit 0;;
     "projects/acme%2Fwidgets/merge_requests/9/notes POST") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; echo '{"id":1}'; exit 0;;
-    "projects/acme%2Fwidgets/merge_requests/9 PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; echo '{"iid":9}'; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9 PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; : > "\$STUB_LOG.labels"; echo '{"iid":9}'; exit 0;;
     "projects/acme%2Fwidgets/merge_requests/9/merge PUT") echo "MERGE-CALLED" >> "\$STUB_LOG.merge"; echo '{"state":"merged","merge_commit_sha":"mergedsha3"}'; exit 0;;
   esac
 fi
@@ -386,7 +387,8 @@ case "\$*" in
   "api projects/acme%2Fwidgets/repository/branches/main --hostname gitlab.example.com")
     echo '{"name":"main","commit":{"id":"basehead3"}}'; exit 0;;
   "api projects/acme%2Fwidgets/merge_requests/9 --hostname gitlab.example.com")
-    echo '{"iid":9,"state":"opened","title":"t","description":"b","source_branch":"factory/ENG-9","target_branch":"main","web_url":"https://gitlab.example.com/acme/widgets/-/merge_requests/9","labels":["merge-approved"],"detailed_merge_status":"mergeable","merged_at":null,"merge_commit_sha":null,"sha":"$CUR_HEAD3","head_pipeline":{"id":900,"sha":"$CUR_HEAD3"},"diff_refs":{"base_sha":"basehead3"}}'; exit 0;;
+    LBL='["merge-approved"]'; [ -f "\$STUB_LOG.labels" ] && LBL='["awaiting-merge-approval"]'
+    echo '{"iid":9,"state":"opened","title":"t","description":"b","source_branch":"factory/ENG-9","target_branch":"main","web_url":"https://gitlab.example.com/acme/widgets/-/merge_requests/9","labels":'"\$LBL"',"detailed_merge_status":"mergeable","merged_at":null,"merge_commit_sha":null,"sha":"$CUR_HEAD3","head_pipeline":{"id":900,"sha":"$CUR_HEAD3"},"diff_refs":{"base_sha":"basehead3"}}'; exit 0;;
   "api projects/acme%2Fwidgets/pipelines/900/jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
     echo '[{"name":"build","status":"success","allow_failure":false},{"name":"test","status":"success","allow_failure":false}]' | jq -c '.[]'; exit 0;;
   "api projects/acme%2Fwidgets/pipelines/900/trigger_jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson") exit 0;;
@@ -446,7 +448,7 @@ jq -n --arg pid "$OLD_PID5" --arg shape "$OLD_SHAPE5" --arg head "$WANT_HEAD5" '
   awaitingDiffSha:"0000000000000000", awaitingHead:$head,
   awaitingPatchId:$pid, awaitingPatchShape:$shape
 }' > "$SF/state/claims/widgets/ENG-9/state.json"
-: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body" "$STUB_LOG.labels"
 cat > "$T/stub/glab" <<EOS
 #!/bin/bash
 echo "glab \$*" >> "\$STUB_LOG"
@@ -460,7 +462,7 @@ if [ "\$1" = api ] && [ -n "\$METHOD" ]; then
   case "\$2 \$METHOD" in
     "projects/acme%2Fwidgets/merge_requests/9/rebase PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; exit 0;;
     "projects/acme%2Fwidgets/merge_requests/9/notes POST") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; echo '{"id":1}'; exit 0;;
-    "projects/acme%2Fwidgets/merge_requests/9 PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; echo '{"iid":9}'; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9 PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; : > "\$STUB_LOG.labels"; echo '{"iid":9}'; exit 0;;
     "projects/acme%2Fwidgets/merge_requests/9/merge PUT") echo "MERGE-CALLED" >> "\$STUB_LOG.merge"; echo '{"state":"merged","merge_commit_sha":"mergedsha5"}'; exit 0;;
   esac
 fi
@@ -470,7 +472,8 @@ case "\$*" in
   "api projects/acme%2Fwidgets/repository/branches/main --hostname gitlab.example.com")
     echo '{"name":"main","commit":{"id":"basehead5"}}'; exit 0;;
   "api projects/acme%2Fwidgets/merge_requests/9 --hostname gitlab.example.com")
-    echo '{"iid":9,"state":"opened","title":"t","description":"b","source_branch":"factory/ENG-9","target_branch":"main","web_url":"https://gitlab.example.com/acme/widgets/-/merge_requests/9","labels":["merge-approved"],"detailed_merge_status":"mergeable","merged_at":null,"merge_commit_sha":null,"sha":"$CUR_HEAD5","head_pipeline":{"id":900,"sha":"$CUR_HEAD5"},"diff_refs":{"base_sha":"basehead5"}}'; exit 0;;
+    LBL='["merge-approved"]'; [ -f "\$STUB_LOG.labels" ] && LBL='["awaiting-merge-approval"]'
+    echo '{"iid":9,"state":"opened","title":"t","description":"b","source_branch":"factory/ENG-9","target_branch":"main","web_url":"https://gitlab.example.com/acme/widgets/-/merge_requests/9","labels":'"\$LBL"',"detailed_merge_status":"mergeable","merged_at":null,"merge_commit_sha":null,"sha":"$CUR_HEAD5","head_pipeline":{"id":900,"sha":"$CUR_HEAD5"},"diff_refs":{"base_sha":"basehead5"}}'; exit 0;;
   "api projects/acme%2Fwidgets/pipelines/900/jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
     echo '[{"name":"build","status":"success","allow_failure":false},{"name":"test","status":"success","allow_failure":false}]' | jq -c '.[]'; exit 0;;
   "api projects/acme%2Fwidgets/pipelines/900/trigger_jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson") exit 0;;
@@ -521,7 +524,7 @@ jq -n --arg pid "$OLD_PID6" --arg shape "$OLD_SHAPE6" --arg head "$WANT_HEAD6" '
   awaitingDiffSha:"0000000000000000", awaitingHead:$head,
   awaitingPatchId:$pid, awaitingPatchShape:$shape
 }' > "$SF/state/claims/widgets/ENG-9/state.json"
-: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body" "$STUB_LOG.labels"
 cat > "$T/stub/glab" <<EOS
 #!/bin/bash
 echo "glab \$*" >> "\$STUB_LOG"
@@ -535,7 +538,7 @@ if [ "\$1" = api ] && [ -n "\$METHOD" ]; then
   case "\$2 \$METHOD" in
     "projects/acme%2Fwidgets/merge_requests/9/rebase PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; exit 0;;
     "projects/acme%2Fwidgets/merge_requests/9/notes POST") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; echo '{"id":1}'; exit 0;;
-    "projects/acme%2Fwidgets/merge_requests/9 PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; echo '{"iid":9}'; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9 PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; : > "\$STUB_LOG.labels"; echo '{"iid":9}'; exit 0;;
     "projects/acme%2Fwidgets/merge_requests/9/merge PUT") echo "MERGE-CALLED" >> "\$STUB_LOG.merge"; echo '{"state":"merged","merge_commit_sha":"mergedsha6"}'; exit 0;;
   esac
 fi
@@ -545,7 +548,8 @@ case "\$*" in
   "api projects/acme%2Fwidgets/repository/branches/main --hostname gitlab.example.com")
     echo '{"name":"main","commit":{"id":"basehead6"}}'; exit 0;;
   "api projects/acme%2Fwidgets/merge_requests/9 --hostname gitlab.example.com")
-    echo '{"iid":9,"state":"opened","title":"t","description":"b","source_branch":"factory/ENG-9","target_branch":"main","web_url":"https://gitlab.example.com/acme/widgets/-/merge_requests/9","labels":["merge-approved"],"detailed_merge_status":"mergeable","merged_at":null,"merge_commit_sha":null,"sha":"$CUR_HEAD6","head_pipeline":{"id":900,"sha":"$CUR_HEAD6"},"diff_refs":{"base_sha":"basehead6"}}'; exit 0;;
+    LBL='["merge-approved"]'; [ -f "\$STUB_LOG.labels" ] && LBL='["awaiting-merge-approval"]'
+    echo '{"iid":9,"state":"opened","title":"t","description":"b","source_branch":"factory/ENG-9","target_branch":"main","web_url":"https://gitlab.example.com/acme/widgets/-/merge_requests/9","labels":'"\$LBL"',"detailed_merge_status":"mergeable","merged_at":null,"merge_commit_sha":null,"sha":"$CUR_HEAD6","head_pipeline":{"id":900,"sha":"$CUR_HEAD6"},"diff_refs":{"base_sha":"basehead6"}}'; exit 0;;
   "api projects/acme%2Fwidgets/pipelines/900/jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
     echo '[{"name":"build","status":"success","allow_failure":false},{"name":"test","status":"success","allow_failure":false}]' | jq -c '.[]'; exit 0;;
   "api projects/acme%2Fwidgets/pipelines/900/trigger_jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson") exit 0;;

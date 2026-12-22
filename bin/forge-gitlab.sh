@@ -826,6 +826,13 @@ forge_gitlab_label_remove() {
   raw=$(_gl_api "projects/$GL_ENC/merge_requests/$2" PUT "$(jq -nc --arg l "$3" '{remove_labels:$l}')"); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not remove label $3 from merge request $2: $raw" >&2; return 1; }
 }
+# One PUT carrying both add_labels and remove_labels, so a reader of the merge request's labels never observes a
+# moment where the removed label is gone and the added one has not landed yet (or the reverse).
+forge_gitlab_label_swap() { # REPO NUM ADD REMOVE
+  _gl_split "$1"; local raw rc
+  raw=$(_gl_api "projects/$GL_ENC/merge_requests/$2" PUT "$(jq -nc --arg a "$3" --arg r "$4" '{add_labels:$a, remove_labels:$r}')"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not swap label $4 for $3 on merge request $2: $raw" >&2; return 1; }
+}
 
 # update from base: GitLab's REST API has no endpoint that merges the target branch into the source branch (the
 # counterpart of GitHub's update-branch); the only API mechanism to catch a merge request up with its target branch is
