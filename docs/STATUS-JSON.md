@@ -45,9 +45,9 @@ An unknown value is `null`, never a guess and never an empty string.
 
 - A scalar the command could not determine is `null`.
 - A list that could not be read is `null`.
-- `[]` means the list was read successfully and is empty.
+- `[]` means the list was read successfully and is empty, except that `ownerQueue` can be `[]` or partial when Linear or Orca is unavailable; see `ownerQueue` rules.
 - A failed source is never rendered as "nothing to do". In particular, `claims: []` together with a `failed` source means the claims source could not be read, not that the factory is idle. Consumers must inspect `sources[]` before showing an empty state.
-- A claim `status` is `null` when a rule needed to compute it depends on a source that is `failed` or `not-requested` and the available data cannot decide the rule. In particular, a released claim needs Linear to decide between `needs-you-gave-up` and `done`, so its `status` is `null` when Linear is not available. A source that is `failed` or `not-requested` never falls through to a later rule that would guess.
+- A claim `status` is `null` when a rule needed to compute it depends on a source that is `failed` or `not-requested` and the available data cannot decide the rule. In particular, a released claim needs Linear to decide between `needs-you-gave-up`, `done` and `requeued`, so its `status` is `null` when Linear is not available. A source that is `failed` or `not-requested` never falls through to a later rule that would guess.
 - When `bin/status.sh` is missing, the consumer says the command is missing and does not read internal files instead.
 
 ## Field reference
@@ -64,7 +64,7 @@ Each row names the field, its JSON type, its meaning, the mode that fills it, an
 | `limits` | object | Policy limits block | both | Never null; individual fields may be null |
 | `repositories` | array of objects or null | Configured repositories | both | Policy could not be read |
 | `claims` | array of objects or null | One entry per claim `state.json` under `state/claims`: every active claim, plus at most the 50 most recently updated `done` and `released` claims, newest first by `lastProgressAt` | both | Claims could not be read |
-| `ownerQueue` | array of objects or null | Tickets waiting on the owner, one row per ticket | both | Claims could not be read |
+| `ownerQueue` | array of objects or null | Tickets waiting on the owner, one row per ticket; can be empty or partial when Linear or Orca is unavailable (see `ownerQueue` rules) | both | Claims could not be read |
 | `sweeps` | array of objects or null | The five factory automations and their last run | both | Orca could not be read |
 | `recent` | array of objects or null | Newest entries from the tail of `logs/factory.jsonl`, at most 20, newest first | both | Logs could not be read |
 | `sources` | array of objects | Per-source read result; always an array so a failure is visible | both | Never null |
@@ -147,12 +147,12 @@ Origin: claim `state.json`, converted to the single UTC format.
 | `startedAt` | string time or null | Claim creation time from `startedAt` | both | Field absent or claim state unreadable |
 | `stageStartedAt` | string time or null | Time the current stage began from `stageStartedAt` | both | Field absent or claim state unreadable |
 | `lastProgressAt` | string time or null | Newest of `heartbeatAt`, `stageStartedAt`, `updatedAt` and `startedAt` | both | None of those fields is present |
-| `waitingSince` | string time or null | When the current wait began, from `awaitingSince`, review wait start, hold time or stage start | both | Claim is not waiting or the start time is unknown |
-| `timeoutAt` | string time or null | When the current stage or CI wait limit ends: `lastProgressAt` plus `stageTimeoutMinutes` for an ordinary active stage, the CI limit for `ci-wait`, or the review wait deadline | both | No timeout applies or the deadline is unknown |
+| `waitingSince` | string time or null | When the current wait began, from `awaitingSince`, review wait start, `releasedAt` for a released claim, or `stageStartedAt`. An on hold claim records no hold time, so it uses `stageStartedAt` | both | Claim is not waiting or the start time is unknown |
+| `timeoutAt` | string time or null | When the current stage or CI wait limit ends: `lastProgressAt` plus `stageTimeoutMinutes` for an ordinary active stage, the CI limit for `ci-wait` or any other active stage whose pull request has pending checks, or the review wait deadline | both | No timeout applies or the deadline is unknown |
 
 Stages `awaiting-approval`, `done` and `released` never time out. A held claim on `onHold: true` is exempt from the stage timeout. A claim with an active review wait uses the review wait deadline as `timeoutAt` and is not stalled while that wait runs.
 
-For `ci-wait`, the CI limit is `limits.ciWaitMaxMinutes` measured from the PR head push time read from the forge on `--remote`, falling back to the claim's `ciWaitStartedAt` when the push time cannot be read (and in `--json` mode, where the forge is not read). That same start time defines both `timeoutAt` and the 70 percent at-risk threshold. `lastProgressAt` and `heartbeatAt` never move the `ci-wait` deadline, because `bin/watchdog.sh` writes a heartbeat on each sweep while checks are pending. If neither the push time nor `ciWaitStartedAt` is known, the `ci-wait` deadline is unknown and `timeoutAt` is `null`.
+For `ci-wait`, and for any other active stage whose pull request has pending checks, the CI limit is `limits.ciWaitMaxMinutes` measured from the PR head push time read from the forge on `--remote`, falling back to the claim's `ciWaitStartedAt` when the push time cannot be read (and in `--json` mode, where the forge is not read). `bin/watchdog.sh` and `bin/recover.sh` call `ci_wait_info` for any stage with a PR that has pending checks, not only `ci-wait`, so a `fix`, `review` or `pr-maintenance` claim waiting on CI is held to this limit rather than `stageTimeoutMinutes`. In `--json` mode the forge is not read, so pending checks are known only when the claim records `ciWaitStartedAt`; otherwise the ordinary stage limit applies. That same start time defines both `timeoutAt` and the 70 percent at-risk threshold for every claim on the CI limit. `lastProgressAt` and `heartbeatAt` never move the CI deadline, because `bin/watchdog.sh` writes a heartbeat on each sweep while checks are pending. If neither the push time nor `ciWaitStartedAt` is known, the `ci-wait` deadline is unknown and `timeoutAt` is `null`.
 
 ### `claims[].blockedBy`
 
@@ -260,7 +260,7 @@ Origin: each read the command performs.
 A consumer must tolerate any unknown value in every closed list and render it as plain text instead of failing.
 
 - `sources[].state`: `ok`, `failed`, `not-requested`.
-- `claims[].status`: `done`, `needs-you-gave-up`, `needs-you-approve-merge`, `needs-you-decision`, `waiting-other-work`, `waiting-reviews`, `merging`, `stuck`, `at-risk`, `working`.
+- `claims[].status`: `done`, `needs-you-gave-up`, `needs-you-approve-merge`, `needs-you-decision`, `waiting-other-work`, `waiting-reviews`, `merging`, `stuck`, `at-risk`, `working`, `requeued`.
 - `claims[].worker.role`: `triage`, `architect`, `spec-validator`, `developer`, `qa-validator`, `code-reviewer`, `pr-maintenance`, `factory-lead`, `installer`.
 - `claims[].pr.state`: `open`, `merged`, `closed`, `draft`.
 - `claims[].pr.checks`: `passing`, `pending`, `failing`, `none`.
@@ -284,21 +284,22 @@ The status rules are a proposal built from the factory code. Evaluate them in or
 | -- | -- | -- | -- | -- |
 | 1 | Done | `done` | Stage is `done` | `bin/finish.sh` releases the claim as `done` after a verified merge |
 | 2 | Needs you: gave up | `needs-you-gave-up` | Released, Linear is `ok`, ticket still open, with `needs-human` label on it | `bin/watchdog.sh` and `bin/recover.sh` release with `needs-human`; the Linear label and open state identify a real owner handoff |
-| 3 | Done | `done` | Released, Linear is `ok`, and the ticket is closed or does not carry `needs-human` | A released claim with no owner handoff is finished and inactive; for example `bin/recover.sh` resets a claim with no pull request and no label |
-| 4 | Needs you: approve merge | `needs-you-approve-merge` | Stage is `awaiting-approval` | `bin/merge.sh` stops at `awaiting-approval` until the owner adds `merge-approved` or comments `/merge` |
-| 5 | Needs you: decision | `needs-you-decision` | On hold with no overlap recorded | `onHold: true` with both `overlapPr` and `overlapIssue` null; an Orca item asks the owner a question |
-| 6 | Waiting: other work | `waiting-other-work` | On hold with an overlap recorded | `onHold: true` with `overlapPr` or `overlapIssue` non-null from `bin/overlap.sh` |
-| 7 | Waiting: reviews | `waiting-reviews` | Review wait still running, or bot review requested with no reply yet | `reviewWaitUntil` is in the future, or stage `review` has `reviewRoute` `bot` with no `botReplyAt` |
-| 8 | Merging | `merging` | Stage is `merge-queue` or `merging` | `bin/merge.sh` sets `merge-queue`, then `merging` before the squash merge |
-| 9 | Stuck | `stuck` | A worker stage with no live worker, or an active claim past its time limit | A worker stage from the list above has `worker.live` false, or an active claim is past `timeoutAt` |
-| 10 | At risk | `at-risk` | Past 70 percent of the limit, for example 31 of 45 minutes | Elapsed time from `lastProgressAt` is past 70 percent of the applicable limit; for `ci-wait`, elapsed time from the CI wait start is past 70 percent of `ciWaitMaxMinutes` |
-| 11 | Working | `working` | Everything else: any active claim that matched no earlier rule | Includes a healthy claim with no live worker in `ci-wait`, `claimed`, or `review` after the bot reply, and any other active claim with a live worker that matched no earlier rule |
+| 3 | Done | `done` | Released, Linear is `ok`, and the ticket is closed | A closed ticket is finished and inactive regardless of its labels |
+| 4 | Requeued | `requeued` | Released, Linear is `ok`, ticket still open, and it does not carry `needs-human` | A released claim is not finished while its ticket is still open; for example `bin/recover.sh` resets a claim with no pull request and returns the issue to Todo with no label so intake can claim it again |
+| 5 | Needs you: approve merge | `needs-you-approve-merge` | Stage is `awaiting-approval` | `bin/merge.sh` stops at `awaiting-approval` until the owner adds `merge-approved` or comments `/merge` |
+| 6 | Needs you: decision | `needs-you-decision` | On hold with no overlap recorded | `onHold: true` with both `overlapPr` and `overlapIssue` null; an Orca item asks the owner a question |
+| 7 | Waiting: other work | `waiting-other-work` | On hold with an overlap recorded | `onHold: true` with `overlapPr` or `overlapIssue` non-null from `bin/overlap.sh` |
+| 8 | Waiting: reviews | `waiting-reviews` | Review wait still running, or bot review requested with no reply yet | `reviewWaitUntil` is in the future, or stage `review` has `reviewRoute` `bot` with no `botReplyAt` |
+| 9 | Merging | `merging` | Stage is `merge-queue` or `merging` | `bin/merge.sh` sets `merge-queue`, then `merging` before the squash merge |
+| 10 | Stuck | `stuck` | A worker stage with no live worker, or an active claim past its time limit | A worker stage from the list above has `worker.live` false, or an active claim is past `timeoutAt` |
+| 11 | At risk | `at-risk` | Past 70 percent of the limit, for example 31 of 45 minutes | Elapsed time from `lastProgressAt` is past 70 percent of the applicable limit; for `ci-wait` or any other active stage whose pull request has pending checks, elapsed time from the CI wait start is past 70 percent of `ciWaitMaxMinutes` |
+| 12 | Working | `working` | Everything else: any active claim that matched no earlier rule | Includes a healthy claim with no live worker in `ci-wait`, `claimed`, or `review` after the bot reply, and any other active claim with a live worker that matched no earlier rule |
 
-Rules 2 and 3 need Linear. If Linear is `failed` or `not-requested`, a released claim has `status` `null` because the available data cannot decide between the two. No later rule replaces that null.
+Rules 2, 3 and 4 need Linear. If Linear is `failed` or `not-requested`, a released claim has `status` `null` because the available data cannot decide between `needs-you-gave-up`, `done` and `requeued`. No later rule replaces that null.
 
-Rule 11 is the fallback for every active claim that matched no earlier rule. It extends the ticket's proposed rule "Everything else with a live worker", which left healthy claims without a live worker in `ci-wait`, `claimed` or after a bot review reply unmatched. The released-without-handoff rule 3 and this fallback were flagged to the owner as a contract decision.
+Rule 12 is the fallback for every active claim that matched no earlier rule. It extends the ticket's proposed rule "Everything else with a live worker", which left healthy claims without a live worker in `ci-wait`, `claimed` or after a bot review reply unmatched. Rule 3 keeps Done for a released claim whose ticket is closed, rule 4 adds Requeued for a released claim whose ticket is still open without the `needs-human` label, and this fallback extends Working. These three are proposed deviations from the ticket's status rules for the owner to confirm.
 
-For an ordinary active stage, the applicable limit is `limits.stageTimeoutMinutes` (45 minutes) measured from `lastProgressAt`, and the at-risk threshold is 70 percent of it (about 31 of 45 minutes). For `ci-wait`, the applicable limit is `limits.ciWaitMaxMinutes` (60 minutes), measured from the PR head push time read from the forge, or from the claim's `ciWaitStartedAt` when the push time cannot be read, as `ci_wait_info` in `bin/lib.sh` measures it. Its at-risk threshold is 70 percent of 60 minutes (42 minutes). Neither the deadline nor the threshold for `ci-wait` moves with `lastProgressAt` or `heartbeatAt`.
+For an ordinary active stage, the applicable limit is `limits.stageTimeoutMinutes` (45 minutes) measured from `lastProgressAt`, and the at-risk threshold is 70 percent of it (about 31 of 45 minutes). For `ci-wait`, and for any other active stage whose pull request has pending checks, the applicable limit is `limits.ciWaitMaxMinutes` (60 minutes), measured from the PR head push time read from the forge, or from the claim's `ciWaitStartedAt` when the push time cannot be read, as `ci_wait_info` in `bin/lib.sh` measures it. `bin/watchdog.sh` and `bin/recover.sh` apply that limit to any stage with a pending-check pull request, so a `fix`, `review` or `pr-maintenance` claim waiting on CI is not judged against `stageTimeoutMinutes`. The CI at-risk threshold is 70 percent of 60 minutes (42 minutes). Neither the CI deadline nor its threshold moves with `lastProgressAt` or `heartbeatAt`.
 
 The thresholds are a starting proposal, not a fixed constant. In the measured run, 90 percent of build stages reached the next recorded event within 23.6 minutes, yet five of ten active tickets were past 31 minutes when that was measured. Expect to tune the 70 percent threshold later; tuning it is a documented change and not a contract break.
 
@@ -306,8 +307,9 @@ The thresholds are a starting proposal, not a fixed constant. In the measured ru
 
 | `status` | `statusReason` |
 | -- | -- |
-| `done` | `stage is done` or `released, no owner handoff` |
+| `done` | `stage is done` or `released, ticket closed` |
 | `needs-you-gave-up` | `released, ticket open with needs-human label` |
+| `requeued` | `requeued, ticket open without needs-human label` |
 | `needs-you-approve-merge` | `stage is awaiting-approval` |
 | `needs-you-decision` | `on hold, no overlap recorded` |
 | `waiting-other-work` | `on hold, overlap recorded` |
@@ -331,7 +333,7 @@ A worker can finish normally and exit while its pull request sits in bot review.
 
 ### CI has a longer limit
 
-Running checks can extend the wait to `limits.ciWaitMaxMinutes`, which is 60 minutes from the last push, as `ci_wait_info` measures it. A `ci-wait` claim is judged against that limit and must not be marked stuck or at risk using `stageTimeoutMinutes` (45 minutes). Its deadline and its at-risk threshold of 70 percent of the CI limit run from the PR head push time read from the forge, falling back to `ciWaitStartedAt`, and never from a heartbeat that `bin/watchdog.sh` writes while checks are pending.
+Running checks can extend the wait to `limits.ciWaitMaxMinutes`, which is 60 minutes from the last push, as `ci_wait_info` measures it. A `ci-wait` claim, and any other active claim whose pull request has pending checks, is judged against that limit and must not be marked stuck or at risk using `stageTimeoutMinutes` (45 minutes). `bin/watchdog.sh` and `bin/recover.sh` apply `ci_wait_info` to any stage with a pending-check pull request, so a `fix`, `review` or `pr-maintenance` claim can be on the CI limit too. The deadline and the at-risk threshold of 70 percent of the CI limit run from the PR head push time read from the forge, falling back to `ciWaitStartedAt`, and never from a heartbeat that `bin/watchdog.sh` writes while checks are pending.
 
 ## `ownerQueue` rules
 
@@ -350,6 +352,8 @@ When more than one source points at the same ticket, keep one row and choose `ty
 3. `approve-merge`
 
 Rows are de-duplicated by `issue`. `title` and `url` are null when Linear was not requested or failed; the row is still present when a local source such as `awaiting-approval` or an Orca item reports it. A failed Linear source is not evidence that no ticket carries the `needs-human` label.
+
+`ownerQueue` can be `[]` or partial when Linear is `failed` or `not-requested`, or when Orca is `failed`. Local claims still contribute rows that do not need those sources. A consumer must check `sources[]` before treating `[]` as no owner work; for this list, `[]` means the command emitted no rows, not that every contributing source was read successfully.
 
 ## `sources[]` rules
 
