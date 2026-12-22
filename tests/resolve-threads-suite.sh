@@ -10,8 +10,8 @@
 # comment saved and posted on the next run, a base merge bringing a main-changed file into the branch without
 # resolving its thread, GitLab resolve, its 405 skip, a 404 failure and a 405 after a partial resolve, GitLab bot
 # classification from the Users API (an alice-bot human, a false bot field, a failed lookup and a newer discussion),
-# and usage errors. Fake HOME, stub gh, glab and orca in a temp folder deleted at the end; never touches a real gh,
-# glab, orca or the network.
+# a malformed GitLab discussions payload reported as the author read failure, and usage errors. Fake HOME, stub gh,
+# glab and orca in a temp folder deleted at the end; never touches a real gh, glab, orca or the network.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
@@ -385,6 +385,7 @@ case "$*" in
     [ "$STUB_BRANCH_TIP_FAIL" = 1 ] && { echo "stub branch tip failure" >&2; exit 1; }
     echo '{"name":"main","commit":{"id":"'"${STUB_BASE_TIP:-def456def456def456def456def456def456def4}"'"}}'; exit 0;;
   "api projects/acme%2Fwidgets/merge_requests/20/discussions?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    [ -n "$STUB_DISC_NDJSON" ] && { printf '%s\n' "$STUB_DISC_NDJSON"; exit 0; }
     printf '%s' "${STUB_DISC_JSON:-[]}" | sed "s/@HEAD@/${STUB_HEAD:-}/g" | jq -c '.[]'; exit 0;;
   "api users/"*)
     [ "$STUB_USER_FAIL" = 1 ] && { echo "stub user lookup failure" >&2; exit 1; }
@@ -527,5 +528,12 @@ printf 'FIXED-THREAD: d1\n' > "$T2/fixed-28.txt"
 # shellcheck disable=SC2034 # referenced by the ok/eval assertion below
 OUT=$(STUB_DISC_JSON="$STUB_DISC_JSON" run2 ENG-28 20 --since "$SINCE2_SHA" --fixed "$T2/fixed-28.txt"); RC=$?
 ok "a --fixed entry resolves the newer GitLab discussion" "[ $RC = 0 ] && grep -qx d1 '$STUB_LOG.resolved'"
+
+echo "--- 11j: GitLab, a malformed discussions payload reports the author read failure, not a later parse error"
+claim2 ENG-29
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
+OUT=$(STUB_DISC_NDJSON='5' run2 ENG-29 20 --since "$SINCE2_SHA" 2>&1); RC=$?
+ok "a non-array discussions payload fails instead of hiding the jq error behind tr" "[ $RC -ne 0 ]"
+ok "the failure names the discussion author read" "echo \"\$OUT\" | grep -q 'could not read the discussion authors'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
