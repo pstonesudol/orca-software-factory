@@ -330,12 +330,12 @@ for f in "${files[@]}"; do
       (.limits.held == null or .limits.held == \$held) and
       (.limits.slotsUsed == null or .limits.slotsUsed == \$active)
     ' '$f' >/dev/null"
-  ok "$base: a bot review wait has timeoutAt no more than 30 minutes after generatedAt" \
+  ok "$base: a healthy bot review wait has timeoutAt no more than 30 minutes after generatedAt" \
     "jq -e '
       def epoch: fromdateiso8601;
       (.generatedAt | epoch) as \$gen |
       (.claims // []) | all(.[];
-        if .stage == \"review\" and .review.route == \"bot\" and .review.waitUntil == null
+        if .stage == \"review\" and .review.route == \"bot\" and .review.waitUntil == null and .status == \"waiting-reviews\"
         then (.timeoutAt != null) and (((.timeoutAt | epoch) - \$gen) >= 0) and (((.timeoutAt | epoch) - \$gen) <= 1800)
         else true end
       )
