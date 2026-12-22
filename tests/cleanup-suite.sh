@@ -942,4 +942,18 @@ mkdir -p "$STUB_CTRL/worker-stop"
 run_cleanup
 ok "a failed stranded stop warns and keeps the marker for a later retry" "[ $rc = 0 ] && grep -q 'WARNING: stranded worker stop failed for disp-stale2' '$SF/logs/factory.jsonl' && jq -e '.staleDispatchId==\"disp-stale2\"' '$SF/state/claims/test-app/DEV-220/state.json' >/dev/null"
 
+echo "--- DEV-571: the pending gate wakes for a stranded worker, whatever the claim stage is"
+reset_fixtures
+set_claim_worker DEV-221 dev disp-4 '.staleDispatchId="disp-stale3"'
+run_cleanup --pending
+ok "pending exits 0 for a stranded worker on an active dev claim" "[ $rc = 0 ] && [ -z '$out' ]"
+ok "pending for the stranded worker makes no worker-stop call and clears no marker" "! grep -q '^orca orchestration worker-stop ' '$STUB_LOG' && jq -e '.staleDispatchId==\"disp-stale3\"' '$SF/state/claims/test-app/DEV-221/state.json' >/dev/null"
+
+echo "--- DEV-571: the pending gate wakes for a stranded worker even when the current dispatch is already stopped"
+reset_fixtures
+set_claim_worker DEV-222 released disp-5 '.staleDispatchId="disp-stale4" | .stoppedDispatchId="disp-5"'
+run_cleanup --pending
+ok "pending exits 0 for a stranded worker when stoppedDispatchId equals dispatchId" "[ $rc = 0 ] && [ -z '$out' ]"
+ok "pending for that stranded worker makes no worker-stop call and clears no marker" "! grep -q '^orca orchestration worker-stop ' '$STUB_LOG' && jq -e '.staleDispatchId==\"disp-stale4\"' '$SF/state/claims/test-app/DEV-222/state.json' >/dev/null"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

@@ -592,6 +592,8 @@ check_pending() {
     IDLE_DIR=${IDLE_F%/*}
     IDLE_KEY=${IDLE_DIR##*/}
     [ "$IDLE_DIR" = "$(claim_dir "$IDLE_KEY")" ] || continue
+    STALE=$(jq -r '.staleDispatchId // empty' "$IDLE_F" 2>/dev/null)
+    [ -n "$STALE" ] && return 0
     D=$(jq -r '.dispatchId // empty' "$IDLE_F" 2>/dev/null) || continue
     [ -n "$D" ] || continue
     STOPPED=$(jq -r '.stoppedDispatchId // empty' "$IDLE_F" 2>/dev/null)
