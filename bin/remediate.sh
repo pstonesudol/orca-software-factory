@@ -23,13 +23,15 @@ unlock_claim() { # release the per-ticket lock held for the current claim, once
   "$SF/bin/claimctl.sh" unlock "$K"
   LOCK_HELD=0
 }
-live() { worker_live "$1"; }
 # ask_owner KEY PR BLOCKER ATTEMPTS
 # Record the escalation as complete only after both Linear notifications succeed. Each write keeps its own pending
 # flag, so a temporary Linear outage retries the unfinished part on the next sweep without a duplicate label or comment.
+# The blocker text is persisted (ownerAskBlocker) so a later sweep that only needs to retry a pending notification
+# does not have to redo blocker detection to know what to say.
 ask_owner() {
   local k=$1 pr=$2 blocker=$3 a=$4 url lp cp
   if [ "$DRY" = 1 ]; then echo "WOULD ask the owner for $k: $a of $MAXA fix attempts used, blocker: $blocker"; return 0; fi
+  "$SF/bin/claimctl.sh" set-field "$k" ownerAskBlocker "$blocker"
   url=$(change_request_url "$pr")
   lp=$(jq -r 'if has("ownerAskLabelPending") then (.ownerAskLabelPending|tostring) else "true" end' "$F")
   cp=$(jq -r 'if has("ownerAskCommentPending") then (.ownerAskCommentPending|tostring) else "true" end' "$F")
@@ -121,11 +123,19 @@ while [ "$i" -lt "$COUNT" ]; do
     echo "report $K PR $PR: already with the owner"; unlock_claim; continue
   fi
   D=$(jq -r '.dispatchId // empty' "$F")
-  if live "$D"; then
-    echo "report $K PR $PR: worker $D is live"; unlock_claim; continue
+  if [ -n "$D" ] && ! worker_settled "$D"; then
+    echo "report $K PR $PR: worker $D is live or its status could not be confirmed"; unlock_claim; continue
   fi
   if "$SF/bin/lock.sh" show "pr-$PR" >/dev/null 2>&1; then
     echo "report $K PR $PR: the pr-$PR lock is held"; unlock_claim; continue
+  fi
+  # A notification from an earlier ask_owner call that only partly succeeded (the needs-human label
+  # went through but the comment did not, or the reverse) must be retried here, before the Linear
+  # ticket label is read below: once the label is on, that read alone would hold the ticket forever
+  # without ever finishing the comment. Still never starts a worker for a held ticket.
+  if [ "$(jq -r '.ownerAskLabelPending // false' "$F")" = true ] || [ "$(jq -r '.ownerAskCommentPending // false' "$F")" = true ]; then
+    ask_owner "$K" "$PR" "$(jq -r '.ownerAskBlocker // empty' "$F")" "$(jq -r '.attempts // 0' "$F")"
+    unlock_claim; continue
   fi
   LJ=$(retry orca linear issue "$K" --json 2>/dev/null)
   if ! printf '%s' "$LJ" | jq -e '.result.issue.identifier' >/dev/null 2>&1; then
@@ -198,6 +208,10 @@ while [ "$i" -lt "$COUNT" ]; do
         "$SF/bin/clear-approval.sh" "$K" "$PR" >/dev/null 2>&1 || true
         "$SF/bin/lock.sh" release "pr-$PR"
       fi
+      # clear-approval.sh's own mark_stale_pending does nothing at stage fix (it assumes a fix worker
+      # about to start will carry the fix); no worker will ever start on this exhausted path, so keep
+      # the pending flag ourselves or the stale blocker is lost for good.
+      [ "$STAGE" = fix ] && "$SF/bin/claimctl.sh" set-field "$K" staleReviewPending true
     fi
     ask_owner "$K" "$PR" "$BLOCKER_DESC" "$ATTEMPTS"
     unlock_claim; continue
@@ -221,6 +235,10 @@ while [ "$i" -lt "$COUNT" ]; do
       log "$K" remediate "could not clear the stale review or approval state of PR $PR, skipping"
       unlock_claim; continue
     fi
+    # clear-approval.sh's own mark_stale_pending does nothing at stage fix (it assumes the fix worker
+    # about to start will carry the fix). Keep the pending flag ourselves until run.sh actually confirms
+    # a worker started below, so a failed start does not lose the blocker.
+    [ "$STAGE" = fix ] && "$SF/bin/claimctl.sh" set-field "$K" staleReviewPending true
   fi
   BLOCKER_FILE="$TMP/$K-fix-blocker.md"
   {
@@ -243,7 +261,22 @@ while [ "$i" -lt "$COUNT" ]; do
     log "$K" remediate "failed to start a fix worker for PR $PR: blocker $BLOCKER_DESC"
     continue
   fi
-  jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  # run.sh has already released the per-ticket claim lock (it only holds it until the worker is
+  # observed ready), so re-acquire it here: without the lock this write can lose or overwrite fields
+  # the worker (or another script) just wrote to the same state.json.
+  ATTEMPT_RC=1
+  if "$SF/bin/claimctl.sh" lock "$K"; then
+    if jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+      ATTEMPT_RC=0
+    else
+      rm -f "$F.tmp.$$"
+    fi
+    "$SF/bin/claimctl.sh" unlock "$K"
+  fi
+  if [ "$ATTEMPT_RC" != 0 ]; then
+    echo "failed to record the fix attempt for $K PR $PR"
+    log "$K" remediate "failed to record the fix attempt for PR $PR: could not update attempts under the claim lock"
+  fi
   "$SF/bin/claimctl.sh" set-field "$K" staleReviewPending false
   if [ "$CR_UNHANDLED" = 1 ] && [ -n "$CR_TOKENS" ]; then
     NEW_HANDLED=$( { printf '%s\n' "$HANDLED_CR" | tr ' ' '\n'; printf '%s\n' "$CR_TOKENS" | tr ' ' '\n'; } | sed '/^$/d' | sort -u | tr '\n' ' ' | sed 's/ $//')

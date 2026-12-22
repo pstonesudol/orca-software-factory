@@ -88,6 +88,7 @@ case "$1 $2" in
     # A dispatch this run just started has not settled yet, the same as the real worker: it is still
     # running in the background, which is what stops a second pull request on the same ticket from
     # also starting a worker in the same sweep.
+    [ "${STUB_WORKER_SHOW_FAIL:-0}" = 1 ] && exit 1
     if [ "${STUB_WORKER_LIVE:-0}" = 1 ] || { [ -n "$STUB_WORKER_STARTED_FILE" ] && [ -f "$STUB_WORKER_STARTED_FILE" ]; }; then
       echo '{"ok":true,"result":{"stage":"running"}}'
     else
@@ -368,5 +369,60 @@ rc=$(STUB_UNRESOLVED_THREADS=0 STUB_LATEST_REVIEWS_JSON='[{"login":"alice","stat
 ok "exits 0" "[ $rc = 0 ]"
 ok "a second sweep for the same standing review starts no second worker" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
 ok "attempts is not bumped again" "jq -e '.attempts==1' '$F' >/dev/null"
+
+echo "--- 18: the attempts write after a successful start is made under the per-ticket claim lock; a failure to re-acquire it is reported and does not lose the worker start"
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$SFT/bin/run.sh" "$T/run.sh.real"
+cat > "$SFT/bin/run.sh" <<'EOS'
+#!/bin/bash
+. "$(dirname "$0")/lib.sh"
+"$SF/bin/claimctl.sh" lock "$1" || exit $?
+orca orchestration worker-start --worktree test --agent opencode --model test --spec-file /dev/null --for exit --timeout-ms 1 --json >/dev/null 2>&1
+exit 0
+EOS
+chmod +x "$SFT/bin/run.sh"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+"$SFT/bin/lock.sh" release "claim-test-app-ENG-1"
+ok "exits 0" "[ $rc = 0 ]"
+ok "a worker is still started" "grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "attempts is not bumped because the claim lock could not be re-acquired" "jq -e '.attempts==0' '$F' >/dev/null"
+ok "the failed attempt record is reported and logged" "grep -q 'failed to record the fix attempt for ENG-1 PR 5' '$T/log/out' && grep -q 'failed to record the fix attempt for PR 5' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- 19: a pending owner comment left over after the needs-human label already succeeded is retried before the Linear label read, and starts no worker"
+claim released 2
+jq '.ownerAskLabelPending=false | .ownerAskCommentPending=true | .ownerAskBlocker="1 unresolved review thread(s)"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "the pending comment is retried instead of being blocked by the needs-human label" "grep -q 'linear comment add ENG-1' '$STUB_LOG'"
+ok "no second label add is attempted since the label already succeeded" "! grep -q 'linear label add ENG-1' '$STUB_LOG'"
+ok "ownerAskedAt is recorded once the retried comment succeeds" "jq -e '(.ownerAskedAt//null)!=null' '$F' >/dev/null"
+ok "no worker is started for a held ticket even though the notification retry just ran" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+
+echo "--- 20: a recorded dispatch whose live status cannot be confirmed is treated like a live worker, not like a settled one"
+claim released 0
+jq '.stage="review" | .dispatchId="disp-unknown"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_WORKER_SHOW_FAIL=1 STUB_UNRESOLVED_THREADS=1 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "no worker starts while the recorded dispatch's status is unconfirmed" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+echo "--- 21: a stale-review blocker cleared while the claim is already in stage fix keeps staleReviewPending true when the worker then fails to start"
+jq -n --arg n "2020-01-01T00:00:00Z" '{issue:"ENG-1",repo:"acme/test-app",owner:"factory-lead",startedAt:$n,attempts:0,stage:"fix",stageStartedAt:$n,updatedAt:$n,awaitingDiffSha:"oldsha0000000000"}' > "$F"
+printf 'merge-approved\n' > "$STUB_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$SFT/bin/run.sh" "$T/run.sh.real"
+printf '#!/bin/bash\nexit 1\n' > "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_DIFF_TEXT='diff --git a c' run)
+cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+ok "exits 0" "[ $rc = 0 ]"
+ok "the approval is cleared on the forge even though the worker failed to start" "! grep -qx merge-approved '$STUB_LABELS_FILE'"
+ok "staleReviewPending stays true so a later sweep still sees the stale blocker" "jq -e '.staleReviewPending==true' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
