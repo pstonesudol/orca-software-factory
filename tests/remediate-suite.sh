@@ -78,7 +78,10 @@ case "$1 $2" in
     exit 0;;
   "linear issue")
     [ "${STUB_LINEAR_FAIL:-0}" = 1 ] && exit 1
-    echo "{\"result\":{\"issue\":{\"identifier\":\"ENG-1\",\"title\":\"Fix the thing that needs fixing\",\"description\":\"A description long enough to pass bin/stage.sh's own text length check for the fix stage spec.\",\"labels\":$(cat "${STUB_LINEAR_LABELS_FILE:-/dev/null}" 2>/dev/null || echo '[]')}}}"
+    ST="${STUB_LINEAR_STATE-In Progress}"
+    STATE_JSON="\"state\":{\"name\":\"$ST\"}"
+    [ "${STUB_LINEAR_STATE_MISSING:-0}" = 1 ] && STATE_JSON='"state":null'
+    echo "{\"result\":{\"issue\":{\"identifier\":\"ENG-1\",\"title\":\"Fix the thing that needs fixing\",\"description\":\"A description long enough to pass bin/stage.sh's own text length check for the fix stage spec.\",\"labels\":$(cat "${STUB_LINEAR_LABELS_FILE:-/dev/null}" 2>/dev/null || echo '[]'),$STATE_JSON}}}"
     exit 0;;
   "worktree create") mkdir -p "$HOME/orca/workspaces/test-app/eng-1-work"; exit 0;;
   "orchestration worker-start")
@@ -322,7 +325,7 @@ ok "staleReviewPending is persisted on the claim" "jq -e '.staleReviewPending==t
 rc=$(STUB_UNRESOLVED_THREADS=0 STUB_DIFF_TEXT='diff --git a c' run)
 ok "exits 0" "[ $rc = 0 ]"
 ok "remediate.sh still starts a fix worker for the already-cleared stale approval" "grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'stale factory review or owner approval' '$SFT/logs/factory.jsonl'"
-ok "staleReviewPending is cleared once the fix worker has started" "jq -e '.staleReviewPending==false' '$F' >/dev/null"
+ok "staleReviewPending stays true and the start head and PR are recorded" "jq -e '.staleReviewPending==true and .pendingStaleReviewHead==\"def456\" and (.pendingStaleReviewPr|tostring)==\"5\"' '$F' >/dev/null"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
 echo "--- 15: ownerAskedAt is recorded only after both Linear notifications succeed"
@@ -608,5 +611,88 @@ ok "no worker is started" "! grep -q '^orca orchestration worker-start' '$STUB_L
 ok "the owner is asked with one comment and ownerAskedAt" "[ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && jq -e '.ownerAskedAt != null and .attempts==2' '$F' >/dev/null"
 ok "no factory label removal is attempted" "! grep -q 'linear label remove' '$STUB_LOG'"
 rm -f "$STUB_LINEAR_LABELS_FILE"
+
+echo "--- 30: a Done or Canceled ticket starts no worker and changes no status, label, attempt or claim field"
+claim released 0
+cp "$F" "$T/claim.before"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_STATE=Done run)
+ok "a Done ticket exits 0" "[ $rc = 0 ]"
+ok "a Done ticket starts no worker and makes no Linear write" "! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'orca linear status set' '$STUB_LOG' && ! grep -q 'orca linear label' '$STUB_LOG' && ! grep -q 'orca linear comment' '$STUB_LOG'"
+ok "a Done ticket bumps no attempt and writes no claim field" "cmp -s '$F' '$T/claim.before'"
+ok "a Done ticket takes no pr-5 lock" "! '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1"
+ok "the sweep reports the Done ticket" "grep -q 'ticket is Done, leaving the claim for cleanup/finish' '$T/log/out' && grep -q 'ticket is Done, leaving the claim for cleanup/finish' '$SFT/logs/factory.jsonl'"
+
+claim released 0
+cp "$F" "$T/claim.before"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_STATE=Canceled run)
+ok "a Canceled ticket exits 0" "[ $rc = 0 ]"
+ok "a Canceled ticket starts no worker, takes no lock and makes no Linear write" "! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'orca linear status set' '$STUB_LOG' && ! grep -q 'orca linear label' '$STUB_LOG' && ! grep -q 'orca linear comment' '$STUB_LOG' && ! '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1"
+ok "a Canceled ticket bumps no attempt and writes no claim field" "cmp -s '$F' '$T/claim.before'"
+ok "the sweep reports the Canceled ticket" "grep -q 'ticket is Canceled, leaving the claim for cleanup/finish' '$T/log/out'"
+
+claim released 0
+cp "$F" "$T/claim.before"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_STATE_MISSING=1 run)
+ok "a missing Linear state exits 0, starts no worker and writes nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'orca linear status set' '$STUB_LOG' && cmp -s '$F' '$T/claim.before'"
+ok "the missing-state skip is printed and logged" "grep -q 'skip ENG-1 PR 5: could not read the Linear state of ENG-1' '$T/log/out' && grep -q 'could not read the Linear state of ENG-1' '$SFT/logs/factory.jsonl'"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_STATE= run)
+ok "an empty Linear state exits 0, starts no worker and writes nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'orca linear status set' '$STUB_LOG' && cmp -s '$F' '$T/claim.before'"
+ok "the empty-state skip is printed and logged" "grep -q 'skip ENG-1 PR 5: could not read the Linear state of ENG-1' '$T/log/out' && grep -q 'could not read the Linear state of ENG-1' '$SFT/logs/factory.jsonl'"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_FAIL=1 run)
+ok "a failed Linear read exits 0, starts no worker and writes nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'orca linear status set' '$STUB_LOG' && cmp -s '$F' '$T/claim.before'"
+ok "the failed Linear read skip is printed and logged" "grep -q 'could not read the Linear labels of ENG-1' '$T/log/out' && grep -q 'could not read the Linear labels of ENG-1' '$SFT/logs/factory.jsonl'"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_STATE="In Progress" run)
+ok "an In Progress ticket still starts exactly one worker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==1 and .stage==\"fix\"' '$F' >/dev/null"
+ok "the released claim is returned to In Progress" "grep -q 'orca linear status set ENG-1 --to In Progress' '$STUB_LOG'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- 31: an unfinished stale-review fix is retried on a later sweep and then raised to the owner"
+claim review 0
+jq '.awaitingDiffSha="oldsha0000000000"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+printf 'merge-approved\n' > "$STUB_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_HEAD_SHA=aaa111 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "the first sweep clears the approval and starts one fix worker" "[ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && ! grep -qx merge-approved '$STUB_LABELS_FILE'"
+ok "the first sweep records attempts 1 with the pending head and PR" "jq -e '.attempts==1 and .staleReviewPending==true and .pendingStaleReviewHead==\"aaa111\" and (.pendingStaleReviewPr|tostring)==\"5\"' '$F' >/dev/null"
+# The worker dies or finishes without pushing: settle its dispatch, release the PR lock, same head.
+jq '.stage="released" | .dispatchId=null' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+DRYOUT=$(GH_TRY_FAST=1 "$SFT/bin/clear-approval.sh" --dry ENG-1 5 2>&1); dryrc=$?
+ok "clear-approval --dry now reports nothing for the already-cleared approval" "[ $dryrc = 0 ] && ! printf '%s' \"\$DRYOUT\" | grep -q '^WOULD '"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_HEAD_SHA=aaa111 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "the second sweep starts one more fix worker although merge-approved is already gone" "[ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && ! grep -qx merge-approved '$STUB_LABELS_FILE' && grep -q 'stale factory review or owner approval' '$SFT/logs/factory.jsonl'"
+ok "attempts is 2 and the marker still records the unchanged head" "jq -e '.attempts==2 and .staleReviewPending==true and .pendingStaleReviewHead==\"aaa111\"' '$F' >/dev/null"
+jq '.stage="released" | .dispatchId=null' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_HEAD_SHA=aaa111 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "the exhausted sweep starts no third worker" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "the owner is raised exactly once with one label add and one comment" "[ \$(grep -c 'orca linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ]"
+ok "ownerAskedAt is recorded and attempts stay 2" "jq -e '.ownerAskedAt != null and .attempts==2' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- 31b: a stale-review fix is verified once the PR head moves, and --dry leaves the claim unchanged"
+claim review 0
+jq '.awaitingDiffSha="oldsha0000000000"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+printf 'merge-approved\n' > "$STUB_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_HEAD_SHA=aaa111 run)
+ok "the first sweep starts one fix worker and records the pending head" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==1 and .staleReviewPending==true and .pendingStaleReviewHead==\"aaa111\"' '$F' >/dev/null"
+jq '.stage="released" | .dispatchId=null' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+cp "$F" "$T/claim.before"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_HEAD_SHA=bbb222 run_dry)
+ok "the dry sweep reports no fixable blocker and starts no worker" "[ $rc = 0 ] && grep -q 'no fixable blocker' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'WOULD start' '$T/log/out'"
+ok "the dry sweep leaves the claim byte-for-byte unchanged" "cmp -s '$F' '$T/claim.before'"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_HEAD_SHA=bbb222 run)
+ok "the real sweep reports no fixable blocker and starts no second worker" "[ $rc = 0 ] && grep -q 'no fixable blocker' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "the moved head clears the marker and both pending fields" "jq -e '.staleReviewPending==false and (.pendingStaleReviewHead // null)==null and (.pendingStaleReviewPr // null)==null' '$F' >/dev/null"
+ok "the verification is logged and attempts is not bumped again" "grep -q 'stale review fix for PR 5 verified after head moved' '$SFT/logs/factory.jsonl' && jq -e '.attempts==1' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

@@ -6,11 +6,14 @@
 # worker under the pr-<N> lock. The start counts one round against limits.maxRemediationAttempts. Blocker detection is
 # read-only (clear-approval.sh --dry); the real review/approval clear runs only after the round cap and pr-<N> lock are
 # settled, and a clear persists staleReviewPending so a later sweep (for example after approvals.sh already ran the
-# clear) still sees the stale blocker. A handled changes-requested review identity is remembered so waiting for a
-# reviewer does not spend another round. A claim whose attempts are used up, that is parked on an owner decision or an
-# unanswered owner question, or whose ticket or pull request carries an owner-only hold label, is left with the owner
-# instead (one Linear comment and label, never a second one; a failed notification stays pending and retries on the next
-# sweep). A needs-human label added by a factory release (watchdog.sh, recover.sh or approvals.sh) is recognized by the
+# clear) still sees the stale blocker; it is cleared only once the PR head moves past the head and PR recorded at
+# fix start, so an unfinished fix is retried under the attempts cap and then raised to the owner. A claim whose Linear
+# ticket is Done or Canceled is left for cleanup/finish with no worker, label or status change, and an unreadable
+# ticket state fails closed with a skipped, logged reason. A handled changes-requested review identity is remembered
+# so waiting for a reviewer does not spend another round. A claim whose attempts are used up, that is parked on an
+# owner decision or an unanswered owner question, or whose ticket or pull request carries an owner-only hold label, is
+# left with the owner instead (one Linear comment and label, never a second one; a failed notification stays pending
+# and retries on the next sweep). A needs-human label added by a factory release (watchdog.sh, recover.sh or approvals.sh) is recognized by the
 # factoryReleaseReason marker recorded on the claim at release time, so fixable work the factory parked itself restarts
 # when attempts remain; that factory-added label is removed when the fix worker starts. security, an owner hold after
 # the marker, or needs-human without the marker all stay owner-only.
@@ -225,6 +228,19 @@ while [ "$i" -lt "$COUNT" ]; do
     log "$K" remediate "could not read the Linear labels of $K, skipping PR $PR"
     unlock_claim; continue
   fi
+  # Never lift a hold, start a worker, change labels or set the ticket status for a ticket that is already Done or
+  # Canceled, and fail closed when its state cannot be read (the same gate as bin/release-holds.sh).
+  TSTATE=$(printf '%s' "$LJ" | jq -r '(.result.issue.state | if type=="object" then .name else . end) // empty' 2>/dev/null)
+  case "$TSTATE" in
+    Done|Canceled)
+      echo "report $K PR $PR: ticket is $TSTATE, leaving the claim for cleanup/finish"
+      [ "$DRY" = 1 ] || log "$K" remediate "report PR $PR: ticket is $TSTATE, leaving the claim for cleanup/finish"
+      unlock_claim; continue;;
+    ""|null)
+      echo "skip $K PR $PR: could not read the Linear state of $K"
+      log "$K" remediate "could not read the Linear state of $K, skipping PR $PR"
+      unlock_claim; continue;;
+  esac
   LLABELS=$(printf '%s' "$LJ" | jq -r '.result.issue.labels[]?.name // empty')
   if printf '%s\n' "$LLABELS" | grep -qx 'security'; then
     echo "report $K PR $PR: owner-only hold (Linear ticket label security)"; unlock_claim; continue
@@ -236,35 +252,67 @@ while [ "$i" -lt "$COUNT" ]; do
   fi
   # A changes-requested review is treated as handled only once the PR head has moved past the head seen when the fix
   # worker started. While the head is unchanged (including a worker that died or finished without pushing), the review
-  # stays unhandled so the next sweep retries it, or asks the owner once attempts are used up.
+  # stays unhandled so the next sweep retries it, or asks the owner once attempts are used up. A stale-review fix is
+  # treated as complete the same way: staleReviewPending and its recorded start head stay until the head moves.
   PENDING_CR=$(jq -r '.pendingChangesRequested // empty' "$F")
   PENDING_CR_HEAD=$(jq -r '.pendingChangesRequestedHead // empty' "$F")
   PENDING_CR_PR=$(jq -r '.pendingChangesRequestedPr // empty' "$F")
+  STALE_PENDING=$(jq -r '.staleReviewPending // false' "$F")
+  PENDING_STALE_HEAD=$(jq -r '.pendingStaleReviewHead // empty' "$F")
+  PENDING_STALE_PR=$(jq -r '.pendingStaleReviewPr // empty' "$F")
   PENDING_HANDLED_CR=""
   PENDING_UNVERIFIED=0
+  PENDING_CR_ACTIVE=0
   if [ -n "$PENDING_CR" ] && { [ -z "$PENDING_CR_PR" ] || [ "$PENDING_CR_PR" = "$PR" ]; }; then
+    PENDING_CR_ACTIVE=1
+  fi
+  PENDING_STALE_ACTIVE=0
+  if [ "$STALE_PENDING" = true ] && [ -n "$PENDING_STALE_HEAD" ] && { [ -z "$PENDING_STALE_PR" ] || [ "$PENDING_STALE_PR" = "$PR" ]; }; then
+    PENDING_STALE_ACTIVE=1
+  fi
+  PR_HEAD=""
+  if [ "$PENDING_CR_ACTIVE" = 1 ] || [ "$PENDING_STALE_ACTIVE" = 1 ]; then
     PR_HEAD=$(retry cr_view "$REPO_GH" "$PR" headSha 2>/dev/null | jq -r '.headSha // empty' 2>/dev/null)
-    if [ -z "$PR_HEAD" ]; then
-      PENDING_UNVERIFIED=1
-    elif [ -n "$PENDING_CR_HEAD" ] && [ "$PR_HEAD" != "$PENDING_CR_HEAD" ]; then
-      OLD_HANDLED=$(jq -r '.handledChangesRequested // empty' "$F")
-      NEW_HANDLED=$( { printf '%s\n' "$OLD_HANDLED" | tr ' ' '\n'; printf '%s\n' "$PENDING_CR" | tr ' ' '\n'; } | sed '/^$/d' | sort -u | tr '\n' ' ' | sed 's/ $//')
-      # Use the reconciled set locally for blocker detection; persist it only outside dry mode so --dry never
-      # mutates the claim.
-      PENDING_HANDLED_CR="$NEW_HANDLED"
-      if [ "$DRY" = 0 ]; then
-        "$SF/bin/claimctl.sh" set-field "$K" handledChangesRequested "$NEW_HANDLED"
-        "$SF/bin/claimctl.sh" set-field "$K" pendingChangesRequested null
-        "$SF/bin/claimctl.sh" set-field "$K" pendingChangesRequestedHead null
-        "$SF/bin/claimctl.sh" set-field "$K" pendingChangesRequestedPr null
-        log "$K" remediate "changes-requested review for PR $PR handled after head moved"
-      fi
+    if [ -z "$PR_HEAD" ]; then PENDING_UNVERIFIED=1; fi
+  fi
+  if [ "$PENDING_CR_ACTIVE" = 1 ] && [ "$PENDING_UNVERIFIED" = 0 ] && [ -n "$PENDING_CR_HEAD" ] && [ "$PR_HEAD" != "$PENDING_CR_HEAD" ]; then
+    OLD_HANDLED=$(jq -r '.handledChangesRequested // empty' "$F")
+    NEW_HANDLED=$( { printf '%s\n' "$OLD_HANDLED" | tr ' ' '\n'; printf '%s\n' "$PENDING_CR" | tr ' ' '\n'; } | sed '/^$/d' | sort -u | tr '\n' ' ' | sed 's/ $//')
+    # Use the reconciled set locally for blocker detection; persist it only outside dry mode so --dry never
+    # mutates the claim.
+    PENDING_HANDLED_CR="$NEW_HANDLED"
+    if [ "$DRY" = 0 ]; then
+      "$SF/bin/claimctl.sh" set-field "$K" handledChangesRequested "$NEW_HANDLED"
+      "$SF/bin/claimctl.sh" set-field "$K" pendingChangesRequested null
+      "$SF/bin/claimctl.sh" set-field "$K" pendingChangesRequestedHead null
+      "$SF/bin/claimctl.sh" set-field "$K" pendingChangesRequestedPr null
+      log "$K" remediate "changes-requested review for PR $PR handled after head moved"
     fi
   fi
   if [ "$PENDING_UNVERIFIED" = 1 ]; then
     echo "skip $K PR $PR: could not read the PR head to check the pending changes-requested review"
     log "$K" remediate "could not read the PR head of PR $PR to check the pending changes-requested review, skipping"
     unlock_claim; continue
+  fi
+  if [ "$PENDING_STALE_ACTIVE" = 1 ] && [ "$PR_HEAD" != "$PENDING_STALE_HEAD" ]; then
+    STALE_PENDING=false
+    PENDING_STALE_HEAD=""
+    PENDING_STALE_PR=""
+    if [ "$DRY" = 0 ]; then
+      "$SF/bin/claimctl.sh" set-field "$K" staleReviewPending false
+      "$SF/bin/claimctl.sh" set-field "$K" pendingStaleReviewHead null
+      "$SF/bin/claimctl.sh" set-field "$K" pendingStaleReviewPr null
+      log "$K" remediate "stale review fix for PR $PR verified after head moved"
+    fi
+  elif [ "$STALE_PENDING" != true ] && { [ -n "$PENDING_STALE_HEAD" ] || [ -n "$PENDING_STALE_PR" ]; }; then
+    # The flag was cleared elsewhere (for example bin/review-comment.sh posted a fresh factory review): drop the
+    # leftover marker without needing a forge read.
+    PENDING_STALE_HEAD=""
+    PENDING_STALE_PR=""
+    if [ "$DRY" = 0 ]; then
+      "$SF/bin/claimctl.sh" set-field "$K" pendingStaleReviewHead null
+      "$SF/bin/claimctl.sh" set-field "$K" pendingStaleReviewPr null
+    fi
   fi
   # Blockers, cheapest and most specific first. Failing CI is never a trigger here (bin/recover.sh and the ci_failed
   # event already own it); it is not read at all.
@@ -312,11 +360,12 @@ while [ "$i" -lt "$COUNT" ]; do
     log "$K" remediate "could not check the stale review or approval state of PR $PR, skipping"
     unlock_claim; continue
   fi
-  STALE_PENDING=$(jq -r '.staleReviewPending // false' "$F")
   STALE_BLOCK=0
   if printf '%s\n' "$CA_OUT" | grep -qE '^WOULD (void|clear) '; then STALE_BLOCK=1; fi
+  STALE_INVOLVED=0
   if [ "$STALE_BLOCK" = 1 ] || [ "$STALE_PENDING" = true ]; then
     BLOCKERS+=("a stale factory review or owner approval after a head change")
+    STALE_INVOLVED=1
   fi
   if [ "${#BLOCKERS[@]}" -eq 0 ]; then
     echo "report $K PR $PR: no fixable blocker"; unlock_claim; continue
@@ -401,7 +450,7 @@ while [ "$i" -lt "$COUNT" ]; do
     unlock_claim; continue
   fi
   CR_START_HEAD=""
-  if [ "$CR_UNHANDLED" = 1 ] && [ -n "$CR_TOKENS" ]; then
+  if { [ "$CR_UNHANDLED" = 1 ] && [ -n "$CR_TOKENS" ]; } || [ "$STALE_INVOLVED" = 1 ]; then
     CR_START_HEAD=$(retry cr_view "$REPO_GH" "$PR" headSha 2>/dev/null | jq -r '.headSha // empty' 2>/dev/null)
     if [ -z "$CR_START_HEAD" ]; then
       echo "skip $K PR $PR: could not read the PR head for the changes-requested review"
@@ -460,6 +509,8 @@ while [ "$i" -lt "$COUNT" ]; do
   fi
   SET_CR=0
   if [ -n "$PENDING_TOKENS" ]; then SET_CR=1; fi
+  SET_STALE=0
+  if [ "$STALE_INVOLVED" = 1 ]; then SET_STALE=1; fi
   CLAIM_LOCKED=0
   for _try in 1 2 3; do
     if "$SF/bin/claimctl.sh" lock "$K"; then CLAIM_LOCKED=1; break; fi
@@ -467,9 +518,11 @@ while [ "$i" -lt "$COUNT" ]; do
   done
   ATTEMPT_RC=1
   if [ "$CLAIM_LOCKED" = 1 ]; then
-    if jq --argjson cr "$SET_CR" --arg pt "$PENDING_TOKENS" --arg ph "$CR_START_HEAD" --arg ppr "$PR" '
+    if jq --argjson cr "$SET_CR" --arg pt "$PENDING_TOKENS" --arg ph "$CR_START_HEAD" --arg ppr "$PR" --argjson sr "$SET_STALE" --arg sh "$CR_START_HEAD" '
         .attempts=((.attempts//0)+1)
-        | .staleReviewPending=false
+        | (if $sr==1
+          then .staleReviewPending=true | .pendingStaleReviewHead=$sh | .pendingStaleReviewPr=$ppr
+          else .staleReviewPending=false end)
         | del(.factoryReleaseReason)
         | if $cr==1 then .pendingChangesRequested=$pt | .pendingChangesRequestedHead=$ph | .pendingChangesRequestedPr=$ppr else . end
       ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
@@ -483,10 +536,15 @@ while [ "$i" -lt "$COUNT" ]; do
     # A worker started, so the attempt must still be counted even when another process holds the per-ticket claim
     # lock after run.sh returns (or the locked write fails). Never rewrite state.json without the lock: journal the
     # attempt and post-start claim fields in a separate place, reconciled under the lock before the next start.
-    UPDATE_JSON=$(jq -nc --argjson cr "$SET_CR" --arg pt "$PENDING_TOKENS" --arg ph "$CR_START_HEAD" --arg ppr "$PR" '
-      {attemptsDelta:1, set:(if $cr==1
-        then {staleReviewPending:false,factoryReleaseReason:null,pendingChangesRequested:$pt,pendingChangesRequestedHead:$ph,pendingChangesRequestedPr:$ppr}
-        else {staleReviewPending:false,factoryReleaseReason:null} end)}')
+    UPDATE_JSON=$(jq -nc --argjson cr "$SET_CR" --arg pt "$PENDING_TOKENS" --arg ph "$CR_START_HEAD" --arg ppr "$PR" --argjson sr "$SET_STALE" --arg sh "$CR_START_HEAD" '
+      {attemptsDelta:1, set:(
+        (if $sr==1
+          then {staleReviewPending:true,pendingStaleReviewHead:$sh,pendingStaleReviewPr:$ppr}
+          else {staleReviewPending:false} end)
+        + {factoryReleaseReason:null}
+        + (if $cr==1
+          then {pendingChangesRequested:$pt,pendingChangesRequestedHead:$ph,pendingChangesRequestedPr:$ppr}
+          else {} end))}')
     if write_pending_update "$K" "$UPDATE_JSON"; then ATTEMPT_RC=0; fi
   fi
   if [ "$ATTEMPT_RC" != 0 ]; then
