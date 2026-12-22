@@ -113,13 +113,18 @@ unlock_claim() { # release the per-ticket lock held for the current claim, once
   [ "$LOCK_HELD" = 1 ] || return 0
   # A sweep that never probed the worker breaks the chain of unreadable probes, so the next
   # unreadable probe is a first try instead of releasing on a stale earlier failure.
-  if [ "$PROBED" = 0 ] && [ "$DRY" != 1 ] && [ -n "${F:-}" ] && [ -f "$F" ] \
+  if [ "$PROBED" = 0 ] && [ -n "${F:-}" ] && [ -f "$F" ] \
     && [ "$(jq -r '.stage // ""' "$F" 2>/dev/null)" != released ]; then
     local fails
     fails=$(jq -r '.workerProbeFails // 0' "$F" 2>/dev/null)
     case "$fails" in ''|*[!0-9]*) fails=0;; esac
     if [ "$fails" != 0 ]; then
-      "$SF/bin/claimctl.sh" set-field "$K" workerProbeFails 0 >/dev/null 2>&1
+      if [ "$DRY" = 1 ]; then
+        # A quiet dry run must still wake the health sweep so a real sweep clears the stale failure count.
+        echo "WOULD clear stale worker probe failure for $K: worker probe skipped by this sweep"
+      else
+        "$SF/bin/claimctl.sh" set-field "$K" workerProbeFails 0 >/dev/null 2>&1
+      fi
     fi
   fi
   "$SF/bin/claimctl.sh" unlock "$K"
