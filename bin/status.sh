@@ -126,6 +126,11 @@ if [ "$policy_json" != "null" ]; then
         name=${d%/}
         name=${name##*/}
         [[ "$name" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] || continue
+        has_new=0
+        for nd in "$claims_root"/*/"$name"; do
+          if [ -d "$nd" ]; then has_new=1; break; fi
+        done
+        [ "$has_new" = 0 ] || continue
         if [ ! -r "$d" ] || [ ! -x "$d" ]; then claims_failed=1; continue; fi
         f="$d/state.json"
         [ -e "$f" ] || continue
@@ -348,14 +353,15 @@ def claim_out:
        elif ($stage == "merge-queue" or $stage == "merging") and ($past | not)
          then {status: "merging", reason: (if $stage == "merge-queue" then "stage is merge-queue" else "stage is merging" end)}
        elif $past then {status: "stuck", reason: "past the time limit"}
-       elif $worker_stage then {status: null, reason: null}
+       elif $worker_stage and $dl.kind != "ci" then {status: null, reason: null}
        elif $bot_wait then {status: null, reason: null}
        elif ($dl.kind == "ci" or $dl.kind == "stage") and $dl.start != null and $dl.limit != null and
             (($now_epoch - $dl.start) * 10 > $dl.limit * 60 * 7)
          then {status: "at-risk",
                reason: (if $dl.kind == "ci" then "past 70 percent of the CI wait limit"
                         else "past 70 percent of the stage time limit" end)}
-       elif $nonworker_working then {status: "working", reason: "active claim, no earlier rule matched"}
+       elif $nonworker_working or ($worker_stage and $dl.kind == "ci")
+         then {status: "working", reason: "active claim, no earlier rule matched"}
        else {status: null, reason: null} end) as $st
     | (if $st.status == null then null else ($st.status | startswith("needs-you-")) end) as $needs_owner
     | (if $st.status == "needs-you-approve-merge" then

@@ -181,6 +181,19 @@ okj "pre-upgrade claim with repo appears with repository test-app" '.claims | an
 okj "key in both folders appears once with the new folder data" '(.claims | map(select(.issue == "ENG-3")) | length == 1) and (.claims | any(.[]; .issue == "ENG-3" and .stage == "dev" and .attempts == 2))' "$T/log/out"
 okj "pre-upgrade claim with no repo is attributed to linear.projects[0]" '.claims | any(.[]; .issue == "ENG-4" and .repository == "test-app")' "$T/log/out"
 
+echo "--- 5b. corrupt or missing new-folder state does not fall back to old copy"
+new_fx
+mkdir -p "$FX/state/claims/test-app/ENG-5" "$FX/state/claims/test-app/ENG-6" "$FX/state/claims/ENG-5" "$FX/state/claims/ENG-6" "$FX/state/claims/ENG-7"
+printf '{ not json\n' > "$FX/state/claims/test-app/ENG-5/state.json"
+jq -nc --arg t "$(ago 9)" '{issue:"ENG-5",repo:"acme/test-app",stage:"claimed",attempts:7,stageStartedAt:$t}' > "$FX/state/claims/ENG-5/state.json"
+jq -nc --arg t "$(ago 9)" '{issue:"ENG-6",repo:"acme/test-app",stage:"claimed",attempts:8,stageStartedAt:$t}' > "$FX/state/claims/ENG-6/state.json"
+jq -nc --arg t "$(ago 3)" '{issue:"ENG-7",repo:"acme/test-app",stage:"claimed",stageStartedAt:$t}' > "$FX/state/claims/ENG-7/state.json"
+run_sf "$FX"
+okj "corrupt new-folder state does not fall back to old copy" '.claims | all(.[]; .issue != "ENG-5")' "$T/log/out"
+okj "missing new-folder state does not fall back to old copy" '.claims | all(.[]; .issue != "ENG-6")' "$T/log/out"
+okj "old-only claim still appears" '.claims | any(.[]; .issue == "ENG-7")' "$T/log/out"
+okj "new-folder fallback fixture keeps factory-files ok" '.sources[0].state == "ok"' "$T/log/out"
+
 echo "--- 6. backups are ignored"
 new_fx '.enabled = true'
 mkdir -p "$FX/snapshot" "$FX/backups/init-20250101" "$FX/backups/upgrade-20250101/state/claims/ENG-901" "$FX/backups/workspace-20250101/state/claims/test-app/ENG-902" "$FX/state/claims/test-app/ENG-10"
@@ -483,6 +496,17 @@ mkdir -p "$FX/state/claims/test-app/ENG-432"
 jq -nc --arg t "$(ago 5)" '{issue:"ENG-432",repo:"acme/test-app",stage:"dev",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-432/state.json"
 run_sf "$FX"
 okj "implementation claims keep their factory branch" '.claims | any(.[]; .issue == "ENG-432" and .workspace.name == null and .workspace.branch == "factory/ENG-432")' "$T/log/out"
+
+echo "--- 18. worker stages waiting on CI within the limit"
+new_fx
+mkdir -p "$FX/state/claims/test-app/ENG-440" "$FX/state/claims/test-app/ENG-441"
+jq -nc --arg t "$(ago 10)" '{issue:"ENG-440",repo:"acme/test-app",stage:"fix",stageStartedAt:$t,ciWaitStartedAt:$t}' > "$FX/state/claims/test-app/ENG-440/state.json"
+jq -nc --arg t "$(ago 50)" '{issue:"ENG-441",repo:"acme/test-app",stage:"dev",stageStartedAt:$t,ciWaitStartedAt:$t}' > "$FX/state/claims/test-app/ENG-441/state.json"
+run_sf "$FX"
+ok "worker stage CI fixture exits 0" "[ $RC = 0 ]"
+check_shape "worker stage CI" "$T/log/out"
+okj "fix waiting on CI inside the limit gives working, not null" '.claims | any(.[]; .issue == "ENG-440" and .status == "working" and .statusReason == "active claim, no earlier rule matched" and .needsOwner == false)' "$T/log/out"
+okj "dev past 70 percent of CI wait gives at-risk with CI reason" '.claims | any(.[]; .issue == "ENG-441" and .status == "at-risk" and .statusReason == "past 70 percent of the CI wait limit" and .needsOwner == false)' "$T/log/out"
 
 echo
 echo "RESULT: $pass passed, $fail failed"
