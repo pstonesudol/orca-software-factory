@@ -492,24 +492,36 @@ process_idle_worker() { # KEY
   return 0
 }
 
-# A stale dispatch is a worker claimctl.sh set-stage could not stop while moving a claim to
-# a new dispatch: the claim's dispatchId had already moved on, so nothing else revisits it.
-# Retries the stop and clears staleDispatchId only once that stop succeeds.
+# jq filter: the set of stranded dispatch ids pending a stop retry, merging staleDispatchIds
+# with any earlier single-value staleDispatchId field (a claim written before that array
+# existed), deduplicated.
+SF_STALE_IDS_FILTER='((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end)) | unique'
+
+# A stale dispatch is a worker claimctl.sh set-stage or claim could not stop while moving a
+# claim on to a new dispatch or a fresh claim: the claim's dispatchId had already moved on
+# (or been dropped), so nothing else revisits it. Every id stays recorded until its own stop
+# succeeds or worker_settled confirms it is already gone; one failing id never blocks a retry
+# of the others.
 retry_stale_dispatch() { # KEY
-  local K=$1 F D
+  local K=$1 F ids D
   F="$(claim_dir "$K")/state.json"
   [ -f "$F" ] || return 0
-  D=$(jq -r '.staleDispatchId // empty' "$F" 2>/dev/null) || return 0
-  [ -n "$D" ] || return 0
+  ids=$(jq -r "$SF_STALE_IDS_FILTER | .[]" "$F" 2>/dev/null) || return 0
+  [ -n "$ids" ] || return 0
   if ! "$CLAIMCTL" lock "$K" >/dev/null 2>&1; then return 0; fi
   CLEANUP_LOCKED_KEY=$K
   trap cleanup_release_lock EXIT
-  D=$(jq -r '.staleDispatchId // empty' "$F" 2>/dev/null)
-  if [ -n "$D" ]; then
+  ids=$(jq -r "$SF_STALE_IDS_FILTER | .[]" "$F" 2>/dev/null)
+  while IFS= read -r D; do
+    [ -n "$D" ] || continue
     if [ "$DRY" = 1 ]; then
       echo "would stop stranded worker $D for $K"
-    elif stop_dispatch "$D"; then
-      jq 'del(.staleDispatchId)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+    elif stop_dispatch "$D" || worker_settled "$D"; then
+      jq --arg d "$D" \
+        '.staleDispatchIds = ((.staleDispatchIds // []) - [$d])
+         | (if (.staleDispatchId? // "") == $d then del(.staleDispatchId) else . end)
+         | (if ((.staleDispatchIds // []) | length) == 0 then del(.staleDispatchIds) else . end)' \
+        "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
       echo "stopped stranded worker $D for $K"
       log "$K" worker "stopped stranded worker $D"
       STOPPED_WORKERS=$((STOPPED_WORKERS + 1))
@@ -517,14 +529,14 @@ retry_stale_dispatch() { # KEY
       echo "WARNING: stranded worker stop failed for $D" >&2
       log "$K" worker "WARNING: stranded worker stop failed for $D"
     fi
-  fi
+  done <<< "$ids"
   cleanup_release_lock
   trap - EXIT
   return 0
 }
 
 check_pending() {
-  local W name base num key rc aged P own IDLE_F IDLE_DIR IDLE_KEY D STOPPED due
+  local W name base num key rc aged P own IDLE_F IDLE_DIR IDLE_KEY D STOPPED due STALE
   if [ -d "$WORKSPACES" ]; then
     for W in "$WORKSPACES"/*; do
       [ -d "$W" ] && [ ! -L "$W" ] || continue
@@ -592,8 +604,8 @@ check_pending() {
     IDLE_DIR=${IDLE_F%/*}
     IDLE_KEY=${IDLE_DIR##*/}
     [ "$IDLE_DIR" = "$(claim_dir "$IDLE_KEY")" ] || continue
-    STALE=$(jq -r '.staleDispatchId // empty' "$IDLE_F" 2>/dev/null)
-    [ -n "$STALE" ] && return 0
+    STALE=$(jq -r "$SF_STALE_IDS_FILTER | length" "$IDLE_F" 2>/dev/null)
+    [[ "$STALE" =~ ^[0-9]+$ ]] && [ "$STALE" -gt 0 ] && return 0
     D=$(jq -r '.dispatchId // empty' "$IDLE_F" 2>/dev/null) || continue
     [ -n "$D" ] || continue
     STOPPED=$(jq -r '.stoppedDispatchId // empty' "$IDLE_F" 2>/dev/null)

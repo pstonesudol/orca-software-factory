@@ -31,6 +31,13 @@ case "$1 $2" in
       echo '{"ok":false}'; exit 1
     fi
     echo '{"ok":true}'; exit 0;;
+  "orchestration worker-show")
+    shift 2; d=""
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    if [ -n "${WORKER_SETTLED:-}" ] && [ "$d" = "$WORKER_SETTLED" ]; then
+      echo '{"ok":true,"result":{"stage":"settled"}}'; exit 0
+    fi
+    echo '{"ok":true,"result":{"stage":"running"}}'; exit 0;;
 esac
 exit 0
 EOF
@@ -83,6 +90,7 @@ ok "re-claim keeps attempts as a number and startedAt" "jq -e '(.attempts|type)=
 ok "re-claim keeps issue, owner and repo history" "jq -e '.issue==\"ENG-2\" and .owner==\"factory-lead\" and .repo==\"acme/test-app\"' '$(state ENG-2)' >/dev/null"
 ok "re-claim clears releasedAt, dispatchId and heartbeatAt" "jq -e '(has(\"releasedAt\")|not) and (has(\"dispatchId\")|not) and (has(\"heartbeatAt\")|not)' '$(state ENG-2)' >/dev/null"
 ok "re-claim releases its claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-2' ]"
+ok "re-claim with an already-stopped worker leaves no staleDispatchIds behind" "jq -e 'has(\"staleDispatchIds\")|not' '$(state ENG-2)' >/dev/null"
 
 # 5. claim re-claims a done claim with the same history-keeping rules.
 "$SFT/bin/claimctl.sh" claim ENG-3 || exit 1
@@ -255,6 +263,56 @@ export WORKER_STOP_FAIL=disp-5
 CC set-stage ENG-35 dev disp-6
 unset WORKER_STOP_FAIL
 ok "a failed stop during a stage change still advances the stage and the new dispatch" "jq -e '.stage==\"dev\" and .dispatchId==\"disp-6\"' '$(state ENG-35)' >/dev/null"
-ok "a failed stop during a stage change keeps the old dispatch as staleDispatchId for retry" "jq -e '.staleDispatchId==\"disp-5\" and (has(\"stoppedDispatchId\")|not)' '$(state ENG-35)' >/dev/null"
+ok "a failed stop during a stage change keeps the old dispatch in staleDispatchIds for retry" "jq -e '.staleDispatchIds==[\"disp-5\"] and (has(\"stoppedDispatchId\")|not)' '$(state ENG-35)' >/dev/null"
+
+# 17. DEV-571: two consecutive failed stops (A -> B -> C) keep every stranded dispatch, not just the latest.
+CC claim ENG-36 || exit 1
+CC set-field ENG-36 dispatchId disp-A
+: > "$STUB_LOG"
+export WORKER_STOP_FAIL=disp-A
+CC set-stage ENG-36 dev disp-B
+unset WORKER_STOP_FAIL
+export WORKER_STOP_FAIL=disp-B
+CC set-stage ENG-36 qa disp-C
+unset WORKER_STOP_FAIL
+ok "two consecutive failed stops still advance the claim through B to C" "jq -e '.stage==\"qa\" and .dispatchId==\"disp-C\"' '$(state ENG-36)' >/dev/null"
+ok "two consecutive failed stops keep both stranded dispatches, not only the latest" "jq -e '(.staleDispatchIds|sort)==[\"disp-A\",\"disp-B\"]' '$(state ENG-36)' >/dev/null"
+
+# 18. DEV-571: a legacy single-value staleDispatchId already on disk is migrated into the array, not dropped.
+CC claim ENG-38 || exit 1
+CC set-field ENG-38 dispatchId disp-X
+jq '.staleDispatchId="disp-legacy"' "$(state ENG-38)" > "$T/eng38.tmp" && mv "$T/eng38.tmp" "$(state ENG-38)"
+: > "$STUB_LOG"
+export WORKER_STOP_FAIL=disp-X
+CC set-stage ENG-38 dev disp-Y
+unset WORKER_STOP_FAIL
+ok "a legacy staleDispatchId field is migrated into staleDispatchIds alongside a new stranded dispatch" "jq -e '(.staleDispatchIds|sort)==[\"disp-X\",\"disp-legacy\"] and (has(\"staleDispatchId\")|not)' '$(state ENG-38)' >/dev/null"
+
+# 19. DEV-571: reclaiming a released claim whose worker never confirmed stopped keeps it for retry.
+CC claim ENG-37 || exit 1
+CC set-field ENG-37 dispatchId disp-37
+: > "$STUB_LOG"
+export WORKER_STOP_FAIL=disp-37
+CC release ENG-37 released
+unset WORKER_STOP_FAIL
+CC claim ENG-37 || exit 1
+ok "reclaiming a released claim with an unstopped worker moves it into staleDispatchIds instead of dropping it" "jq -e '.staleDispatchIds==[\"disp-37\"] and (has(\"dispatchId\")|not)' '$(state ENG-37)' >/dev/null"
+
+# 20. DEV-571: reclaiming a claim that only carries a legacy staleDispatchId scalar migrates it too.
+CC claim ENG-39 || exit 1
+jq '.staleDispatchId="disp-legacy2"' "$(state ENG-39)" > "$T/eng39.tmp" && mv "$T/eng39.tmp" "$(state ENG-39)"
+CC release ENG-39 released
+CC claim ENG-39 || exit 1
+ok "reclaim migrates a legacy staleDispatchId scalar into staleDispatchIds" "jq -e '.staleDispatchIds==[\"disp-legacy2\"] and (has(\"staleDispatchId\")|not)' '$(state ENG-39)' >/dev/null"
+
+# 21. DEV-571: a failed stop whose worker is confirmed settled is treated as stopped, not stranded.
+CC claim ENG-40 || exit 1
+CC set-field ENG-40 dispatchId disp-40
+: > "$STUB_LOG"
+export WORKER_STOP_FAIL=disp-40
+export WORKER_SETTLED=disp-40
+CC set-stage ENG-40 dev disp-41
+unset WORKER_STOP_FAIL WORKER_SETTLED
+ok "a failed stop for an already-settled worker records the stop and stashes nothing for retry" "jq -e '.stage==\"dev\" and .dispatchId==\"disp-41\" and (has(\"staleDispatchIds\")|not) and (has(\"staleDispatchId\")|not)' '$(state ENG-40)' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

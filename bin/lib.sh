@@ -63,10 +63,11 @@ stop_dispatch() { # DISPATCH
   OUT=$(orca orchestration worker-stop --dispatch "$D" --json 2>/dev/null); RC=$?
   [ $RC -eq 0 ] && { [ -z "$OUT" ] || printf '%s' "$OUT" | jq -e '.ok != false' >/dev/null 2>&1; }
 }
-# Stop the stage worker recorded on a claim, at most once per dispatch. On success the
-# claim records stoppedDispatchId and workerStoppedAt and one line is logged; a failed
-# stop logs a warning and records nothing so a later sweep can retry. Never fails its
-# caller: stopping a worker must not break a release, a stage change or a merge.
+# Stop the stage worker recorded on a claim, at most once per dispatch. On success (or once
+# worker_settled confirms the worker is already gone) the claim records stoppedDispatchId and
+# workerStoppedAt and one line is logged; a failed stop on a worker that is not confirmed gone
+# logs a warning and records nothing so a later sweep can retry. Never fails its caller:
+# stopping a worker must not break a release, a stage change or a merge.
 stop_stage_worker() { # KEY REASON
   local K=$1 REASON=$2 F D STOPPED NOW
   F="$(claim_dir "$K")/state.json"
@@ -75,7 +76,7 @@ stop_stage_worker() { # KEY REASON
   [ -n "$D" ] || return 0
   STOPPED=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)
   [ "$STOPPED" != "$D" ] || return 0
-  if stop_dispatch "$D"; then
+  if stop_dispatch "$D" || worker_settled "$D"; then
     NOW=$(date -u +%FT%TZ)
     if ! { jq --arg d "$D" --arg t "$NOW" '.stoppedDispatchId=$d | .workerStoppedAt=$t' "$F" > "$F.tmp.$$" \
       && mv "$F.tmp.$$" "$F"; }; then
@@ -87,6 +88,18 @@ stop_stage_worker() { # KEY REASON
     log "$K" worker "WARNING: worker stop failed for $D ($REASON)"
   fi
   return 0
+}
+# Adds DISPATCH to the claim's staleDispatchIds array for a later retry, migrating any
+# earlier single-value staleDispatchId field (written before this array existed) into the
+# array at the same time. No-op when DISPATCH is empty or the claim file is missing.
+add_stale_dispatch() { # KEY DISPATCH
+  local K=$1 D=$2 F
+  [ -n "$D" ] || return 0
+  F="$(claim_dir "$K")/state.json"
+  [ -f "$F" ] || return 0
+  jq --arg d "$D" \
+    '(((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end) + [$d]) | unique) as $ids
+     | .staleDispatchIds = $ids | del(.staleDispatchId)' "$F" > "$F.tmp.$$" 2>/dev/null && mv "$F.tmp.$$" "$F"
 }
 lock_dir() {
   if [[ "$1" =~ ^pr-[0-9]+$ ]]; then

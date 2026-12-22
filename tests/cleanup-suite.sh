@@ -956,4 +956,31 @@ run_cleanup --pending
 ok "pending exits 0 for a stranded worker when stoppedDispatchId equals dispatchId" "[ $rc = 0 ] && [ -z '$out' ]"
 ok "pending for that stranded worker makes no worker-stop call and clears no marker" "! grep -q '^orca orchestration worker-stop ' '$STUB_LOG' && jq -e '.staleDispatchId==\"disp-stale4\"' '$SF/state/claims/test-app/DEV-222/state.json' >/dev/null"
 
+echo "--- DEV-571: every stranded worker from consecutive failed stage-change stops is retried, not only the latest"
+reset_fixtures
+set_claim_worker DEV-223 dev disp-6 '.staleDispatchIds=["disp-stale-a","disp-stale-b"]'
+mkdir -p "$STUB_CTRL/worker-stop"
+: > "$STUB_CTRL/worker-stop/disp-stale-b.fail"
+run_cleanup
+ok "the sweep retries every stranded dispatch in the array" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch disp-stale-a ' '$STUB_LOG' && grep -q '^orca orchestration worker-stop --dispatch disp-stale-b ' '$STUB_LOG' && printf '%s\n' '$out' | grep -q '^stopped stranded worker disp-stale-a for DEV-223$'"
+ok "the one that fails to stop stays recorded while the other is cleared" "jq -e '.staleDispatchIds==[\"disp-stale-b\"]' '$SF/state/claims/test-app/DEV-223/state.json' >/dev/null"
+rm -f "$STUB_CTRL/worker-stop/disp-stale-b.fail"
+run_cleanup
+ok "a later sweep clears the remaining stranded dispatch and drops the now-empty array" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch disp-stale-b ' '$STUB_LOG' && jq -e 'has(\"staleDispatchIds\")|not' '$SF/state/claims/test-app/DEV-223/state.json' >/dev/null"
+
+echo "--- DEV-571: the pending gate wakes for the array-form stranded worker field too"
+reset_fixtures
+set_claim_worker DEV-224 dev disp-7 '.staleDispatchIds=["disp-stale-c"]'
+run_cleanup --pending
+ok "pending exits 0 for an array-form stranded worker" "[ $rc = 0 ] && [ -z '$out' ]"
+
+echo "--- DEV-571: a stranded worker confirmed gone is cleared even though the stop call itself fails"
+reset_fixtures
+set_claim_worker DEV-225 dev disp-8 '.staleDispatchIds=["disp-stale-d"]'
+mkdir -p "$STUB_CTRL/worker-stop"
+: > "$STUB_CTRL/worker-stop/disp-stale-d.fail"
+set_worker_show disp-stale-d '{"ok":true,"result":{"stage":"settled"}}'
+run_cleanup
+ok "a confirmed-settled stranded worker is cleared without a warning" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch disp-stale-d ' '$STUB_LOG' && printf '%s\n' '$out' | grep -q '^stopped stranded worker disp-stale-d for DEV-225$' && jq -e 'has(\"staleDispatchIds\")|not' '$SF/state/claims/test-app/DEV-225/state.json' >/dev/null && ! grep -q 'WARNING' '$SF/logs/factory.jsonl'"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
