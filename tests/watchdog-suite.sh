@@ -453,6 +453,10 @@ state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_JSON=$(worker_json live working null) "$SFT/bin/watchdog.sh" > "$T/log/watchdog-null-observed" 2>&1
 ok "live with null lastObservedAt: first sweep keeps the claim and records one attempt" "grep -q 'skip ENG-1: .*status could not be read, not released' '$T/log/watchdog-null-observed' && jq -e '.workerProbeFails==1 and .stage==\"dev\"' '$F' >/dev/null"
+state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json live working null dispatched) "$SFT/bin/watchdog.sh" > "$T/log/watchdog-null-observed-dispatched" 2>&1
+ok "live with null lastObservedAt and a dispatch status: empty fields stay empty and the first sweep keeps the claim" "grep -q 'skip ENG-1: .*status could not be read, not released' '$T/log/watchdog-null-observed-dispatched' && ! grep -q 'silent\|^released' '$T/log/watchdog-null-observed-dispatched' && jq -e '.workerProbeFails==1 and .stage==\"dev\"' '$F' >/dev/null"
 
 # 7. Probe failure past the hard cap: released on the first try, hard cap wins.
 state dev "$OLD240" "$OLD240" "$OLD240"; set_dispatch disp-1
@@ -499,6 +503,11 @@ jq '.workerProbeFails=1' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_JSON=$(worker_json live working "$OBS2") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-counter-clear" 2>&1
 ok "readable live probe clears workerProbeFails" "jq -e '(.workerProbeFails // 0) == 0 and .stage==\"dev\"' '$F' >/dev/null && '$C' active all | grep -qx ENG-1"
+state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
+jq '.workerProbeFails=1' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json live working "$OBS2") "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-counter-clear-dry" 2>&1
+ok "dry healthy probe with a stale workerProbeFails prints WOULD clear and writes nothing" "grep -q 'WOULD clear stale worker probe failure for ENG-1: worker disp-1 is live and active 2m ago' '$T/log/watchdog-counter-clear-dry' && grep -q 'ok ENG-1: stage dev idle .*live and active 2m ago, not released' '$T/log/watchdog-counter-clear-dry' && jq -e '.workerProbeFails==1 and .stage==\"dev\"' '$F' >/dev/null && '$C' active all | grep -qx ENG-1"
 jq '.workerProbeFails=1' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
 "$C" set-stage ENG-1 dev
 ok "set-stage drops workerProbeFails" "jq -e 'has(\"workerProbeFails\") | not' '$F' >/dev/null"
@@ -537,5 +546,15 @@ state qa "$OLD240" "$OLD240" "$OLD240"; set_pr 5; set_dispatch disp-1
 STUB_WORKER_JSON=$(worker_json live working "$OBS2") STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_PUSHED_AT="$PUSHED_RECENT" \
   "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-fresh-push-hardcap" 2>&1
 ok "fresh push past the hard cap is capped, not exempted" "grep -q 'WOULD release ENG-1: stage qa idle [0-9]*m (limit 45m; stage qa ran 24[0-9]m, past the 180m hard cap)' '$T/log/watchdog-fresh-push-hardcap' && ! grep -q 'pushed 5m ago' '$T/log/watchdog-fresh-push-hardcap'"
+state qa "$OLD240" "$OLD240" "$OLD240"; set_pr 5; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json live working "$OBS1") STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_MID" \
+  "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-pending-ci-hardcap" 2>&1
+ok "pending CI within ciWaitMaxMinutes past the hard cap is capped, not exempted" "grep -q 'WOULD release ENG-1: stage qa idle [0-9]*m (limit 45m; stage qa ran 24[0-9]m, past the 180m hard cap)' '$T/log/watchdog-pending-ci-hardcap' && ! grep -q 'waiting on CI' '$T/log/watchdog-pending-ci-hardcap'"
+state qa "$OLD240" "$OLD240" "$OLD240"; set_pr 5; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json live working "$OBS1") STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_MID" \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-pending-ci-hardcap-real" 2>&1
+ok "pending CI within ciWaitMaxMinutes past the hard cap is stopped and released without a heartbeat" "grep -q '^released ENG-1: stage qa idle [0-9]*m (stage qa ran 24[0-9]m, past the 180m hard cap)' '$T/log/watchdog-pending-ci-hardcap-real' && grep -q 'orca orchestration worker-stop --dispatch disp-1' '$STUB_LOG' && grep -q 'needs-human' '$STUB_LOG' && jq -e --arg h '$OLD240' '.stage==\"released\" and .heartbeatAt == \$h' '$F' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

@@ -183,6 +183,14 @@ ok "the next health sweep wakes again to release the claim" "[ $rc = 0 ] && [ ! 
 env STUB_WORKER_RC=1 GH_TRY_FAST=1 "$SF/bin/watchdog.sh" --dry > "$T/wd-unreadable-dry" 2>&1
 ok "the next sweep would release the unreadable claim with its probe reason" "grep -q 'WOULD release ENG-18: stage dev idle [0-9]*m (limit 45m; worker disp-down status could not be read)' '$T/wd-unreadable-dry'"
 
+# A stale worker probe failure that a healthy dry probe would clear wakes the health sweep, read only.
+defaults
+claim ENG-19 '{"issue":"ENG-19","repo":"acme/test-app","stage":"dev","dispatchId":"disp-live","workerProbeFails":1,"stageStartedAt":"'"$(ago 7200)"'","updatedAt":"'"$(ago 7200)"'"}'
+WJSON=$(jq -nc --argjson o "$(( ($(date -u +%s) - 120) * 1000 ))" \
+  '{ok:true,result:{stage:"running",activity:"working",projection:{liveness:{verdict:"live"},stage:{activity:"working"},evidence:{lastObservedAt:$o}}}}')
+run STUB_WORKER_JSON="$WJSON"
+ok "a stale worker probe failure that a healthy dry probe would clear wakes the health sweep" "[ $rc = 0 ] && [ ! -s '$T/err' ] && jq -e '.workerProbeFails==1 and .stage==\"dev\"' '$SF/state/claims/test-app/ENG-19/state.json' >/dev/null"
+
 # A fresh claim with a live worker is healthy work in flight.
 defaults
 claim ENG-2 '{"issue":"ENG-2","repo":"acme/test-app","stage":"dev","dispatchId":"disp-live","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
@@ -347,7 +355,7 @@ run
 ok "a github pull request list that reaches the 100 item cap wakes the sweep conservatively" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
 
 defaults
-claim ENG-6 '{"issue":"ENG-6","repo":"acme/test-app","stage":"qa","prNumber":5,"dispatchId":"disp-live","stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'
+claim ENG-6 '{"issue":"ENG-6","repo":"acme/test-app","stage":"qa","prNumber":5,"dispatchId":"disp-live","stageStartedAt":"'"$(ago 7200)"'","updatedAt":"'"$(ago 7200)"'"}'
 printf '[{"name":"build","state":"pending"}]\n' > "$T/checks-5.json"
 run GH_TRY_FAST=1 STUB_PUSHED_AT=
 ok "pending checks with no readable push time and no recorded timer wake health" "[ $rc = 0 ] && jq -e '(has(\"ciWaitStartedAt\") | not)' '$SF/state/claims/test-app/ENG-6/state.json' >/dev/null"
@@ -357,7 +365,7 @@ run GH_TRY_FAST=1 STUB_PUSHED_AT=
 ok "once the timer is recorded pending checks are quiet again" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
 
 defaults
-claim ENG-7 '{"issue":"ENG-7","repo":"acme/test-app","stage":"qa","prNumber":5,"dispatchId":"disp-live","ciWaitStartedAt":"2020-01-01T00:00:00Z","ciWaitHead":"deadbeef","stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'
+claim ENG-7 '{"issue":"ENG-7","repo":"acme/test-app","stage":"qa","prNumber":5,"dispatchId":"disp-live","ciWaitStartedAt":"2020-01-01T00:00:00Z","ciWaitHead":"deadbeef","stageStartedAt":"'"$(ago 7200)"'","updatedAt":"'"$(ago 7200)"'"}'
 printf '[{"name":"build","state":"pending"}]\n' > "$T/checks-5.json"
 run GH_TRY_FAST=1 STUB_HEAD_SHA=abc123 STUB_PUSHED_AT=
 ok "pending checks with a timer from an older head wake health" "[ $rc = 0 ] && jq -e '.ciWaitHead==\"deadbeef\"' '$SF/state/claims/test-app/ENG-7/state.json' >/dev/null"

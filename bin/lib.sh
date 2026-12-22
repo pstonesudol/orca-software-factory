@@ -86,8 +86,8 @@ worker_probe() { # DISPATCH
   if [ "$rc" -ne 0 ]; then WORKER_STATUS=unknown; return 1; fi
   now_ms=$(( $(now_epoch) * 1000 ))
   parsed=$(printf '%s' "$o" | jq -r --argjson now "$now_ms" '
-    if .ok == false and .error.code == "dispatch_not_found" then "exited\tunknown\t\t"
-    elif .ok != true then "unknown\tunknown\t\t"
+    if .ok == false and .error.code == "dispatch_not_found" then "exited\tunknown\t-\t-"
+    elif .ok != true then "unknown\tunknown\t-\t-"
     else
       ((.result.projection.liveness.verdict // (if (.result.liveness|type)=="object" then .result.liveness.verdict else .result.liveness end) // "") | if type=="string" then . else "" end) as $v
       | ((.result.projection.stage.activity // .result.activity // "") | if type=="string" then . else "" end) as $a
@@ -98,10 +98,13 @@ worker_probe() { # DISPATCH
          else "unknown" end) as $st
       | (if $a == "" then "unknown" else $a end) as $act
       | (if ($obs|type) == "number" then (((($now - $obs) / 60000) | floor) | if . < 0 then 0 else . end) else "" end) as $sil
-      | [$st, $act, ($sil|tostring), $ds] | @tsv
+      | [$st, $act, (if $sil == "" then "-" else ($sil|tostring) end), (if $ds == "" then "-" else $ds end)] | @tsv
     end' 2>/dev/null) || { WORKER_STATUS=unknown; return 1; }
   [ -n "$parsed" ] || { WORKER_STATUS=unknown; return 1; }
+  # Empty fields carry "-" because bash read with a whitespace IFS collapses consecutive tabs.
   IFS=$'\t' read -r status activity silent dstatus <<< "$parsed"
+  [ "$silent" = "-" ] && silent=""
+  [ "$dstatus" = "-" ] && dstatus=""
   WORKER_STATUS=${status:-unknown}
   WORKER_ACTIVITY=${activity:-unknown}
   WORKER_SILENT_MIN=$silent
