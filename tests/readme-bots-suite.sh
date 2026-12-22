@@ -191,7 +191,7 @@ make_readme() { # FILE [OMIT_BOT] [EXTRA_ROW]
 }
 
 echo "--- synthetic fixtures"
-mkdir -p "$T/good" "$T/missing" "$T/duplicate" "$T/extra" "$T/steps" "$T/link"
+mkdir -p "$T/good" "$T/missing" "$T/duplicate" "$T/extra" "$T/steps" "$T/link" "$T/headings" "$T/dash" "$T/anchor"
 make_readme "$T/good/README.md"
 make_readme "$T/missing/README.md" "Architect"
 make_readme "$T/extra/README.md" "" "Ghost Bot"
@@ -217,6 +217,26 @@ awk '
   { print }
 ' "$T/link/README.md" > "$T/link/README.md.tmp"
 mv "$T/link/README.md.tmp" "$T/link/README.md"
+make_readme "$T/headings/README.md"
+awk '
+  /^## How it works$/ { print "## Intro"; next }
+  /^## Labels$/ { print "## How it works"; print "" }
+  { print }
+' "$T/headings/README.md" > "$T/headings/README.md.tmp"
+mv "$T/headings/README.md.tmp" "$T/headings/README.md"
+make_readme "$T/dash/README.md"
+EMDASH=$(printf '\342\200\224')
+awk -v d="$EMDASH" '
+  { print }
+  /^A bot is a role\./ { print "A line with an " d " mark." }
+' "$T/dash/README.md" > "$T/dash/README.md.tmp"
+mv "$T/dash/README.md.tmp" "$T/dash/README.md"
+make_readme "$T/anchor/README.md"
+awk '
+  /^## Labels$/ { print "See [bad anchor](docs/GUIDE.md#no-such-anchor)."; print "" }
+  { print }
+' "$T/anchor/README.md" > "$T/anchor/README.md.tmp"
+mv "$T/anchor/README.md.tmp" "$T/anchor/README.md"
 
 out="$(bot_row_problems "$T/good/README.md" "$D/bots")"
 ok "good fixture passes the per-bot row check" '[ -z "$out" ]'
@@ -249,6 +269,12 @@ out="$(walkthrough_problems "$T/steps/README.md")"
 ok "eleven numbered steps are reported" 'printf "%s\n" "$out" | grep -q "11"'
 out="$(broken_links "$T/link/README.md")"
 ok "dangling relative link is reported" 'printf "%s\n" "$out" | grep -q "no-such-file"'
+out="$(heading_problems "$T/headings/README.md")"
+ok "Meet the bots out of order is reported" 'printf "%s\n" "$out" | grep -q "not between How it works and Labels"'
+out="$(dash_problems "$T/dash/README.md")"
+ok "an em dash in the Meet the bots section is reported" 'printf "%s\n" "$out" | grep -q "A line with an"'
+out="$(broken_links "$T/anchor/README.md")"
+ok "bad heading anchor is reported" 'printf "%s\n" "$out" | grep -q "no-such-anchor"'
 
 echo "--- real README"
 out="$(bot_row_problems "$D/README.md" "$D/bots")"
