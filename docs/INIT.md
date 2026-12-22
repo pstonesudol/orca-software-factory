@@ -77,7 +77,7 @@ First let the doctor look at everything, from the root of this clone. `setup/doc
 Then, from `~/.orca/software-factory/`:
 
 ```bash
-bin/watchdog.sh --dry; bin/recover.sh --dry; bin/approvals.sh --dry; bin/remediate.sh --dry
+bin/watchdog.sh --dry; bin/recover.sh --dry; bin/approvals.sh --dry; bin/release-holds.sh --dry; bin/remediate.sh --dry
 orca linear list-issues --team <your-team> --project "<your-project>" --limit 1
 ./precheck-intake.sh; echo "exit $?"   # 0 = work exists, 1 = nothing to do, 2 = broken
 grep -rnE '<(Project Name|TEAM|repo|github-owner|path-to-checkout|linear-workspace|CHECKS_RE|project-slug)>' prompts bots-rendered

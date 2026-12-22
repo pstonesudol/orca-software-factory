@@ -72,7 +72,7 @@ else
     ok "install snapshot matches this clone's template commit"
   fi
 fi
-for f in bin/lib.sh bin/projects.sh bin/forge.sh bin/forge-github.sh bin/forge-gitlab.sh bin/diff-checks.sh bin/merge.sh bin/claimctl.sh bin/run.sh bin/docker-ok.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh bin/remediate.sh \
+for f in bin/lib.sh bin/projects.sh bin/forge.sh bin/forge-github.sh bin/forge-gitlab.sh bin/diff-checks.sh bin/merge.sh bin/claimctl.sh bin/run.sh bin/docker-ok.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh bin/release-holds.sh bin/remediate.sh \
   bin/blockers.sh bin/idea-plan-check.sh bin/idea-project-prepare.sh bin/idea-project-record.sh bin/idea-project-verify.sh \
   precheck-intake.sh precheck-health.sh precheck-ideas.sh precheck-approvals.sh PLAYBOOK.md intake-policy.json; do
   [ -f "$SF/$f" ] && ok "$f exists" || bad "$f is missing"

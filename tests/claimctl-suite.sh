@@ -131,6 +131,36 @@ jq '.onHold=true' "$(state ENG-7)" > "$T/eng7-held" && mv "$T/eng7-held" "$(stat
 rc=0; "$SFT/bin/claimctl.sh" claim ENG-7 > "$T/log/claim-onhold-done" 2>&1 || rc=$?
 ok "re-claim of a done onHold claim clears onHold" "jq -e '.stage==\"claimed\" and (.onHold != true)' '$(state ENG-7)' >/dev/null"
 
+# 9b. Release and re-claim clear stale overlap and blocker fields so a later owner hold stays owner.
+"$SFT/bin/claimctl.sh" claim ENG-8 || exit 1
+"$SFT/bin/claimctl.sh" set-field ENG-8 onHold true
+"$SFT/bin/claimctl.sh" set-field ENG-8 overlapPr 19
+"$SFT/bin/claimctl.sh" set-field ENG-8 overlapIssue ENG-2
+"$SFT/bin/claimctl.sh" set-field ENG-8 blockerIssue ENG-3
+"$SFT/bin/claimctl.sh" release ENG-8 released
+ok "release clears stale overlap and blocker fields" "jq -e '(.onHold != true) and (.overlapPr // null) == null and (.overlapIssue // null) == null and (.blockerIssue // null) == null' '$(state ENG-8)' >/dev/null"
+jq '.onHold=true | .overlapPr=19 | .overlapIssue="ENG-2" | .blockerIssue="ENG-3"' "$(state ENG-8)" > "$T/eng8-stale" && mv "$T/eng8-stale" "$(state ENG-8)"
+rc=0; "$SFT/bin/claimctl.sh" claim ENG-8 > "$T/log/claim-stale-fields" 2>&1 || rc=$?
+ok "re-claim clears stale overlap and blocker fields" "[ $rc = 0 ] && jq -e '(.overlapPr // null) == null and (.overlapIssue // null) == null and (.blockerIssue // null) == null' '$(state ENG-8)' >/dev/null"
+"$SFT/bin/claimctl.sh" set-field ENG-8 onHold true
+hk=$(env FACTORY_READONLY=1 bash -c '. "$1/bin/lib.sh"; hold_kind "$2"' _ "$SFT" "$(state ENG-8)")
+ok "a new hold after re-claim is classified as an owner hold" "[ \"$hk\" = owner ]"
+
+# 9c. Setting onHold true starts a fresh hold: a stale overlapPr, overlapIssue or blockerIssue left by a
+# direct onHold false (not a release or a re-claim) does not survive it, so a later owner hold is never
+# misread as an overlap or blocker hold.
+"$SFT/bin/claimctl.sh" claim ENG-9 || exit 1
+"$SFT/bin/claimctl.sh" set-field ENG-9 onHold true
+"$SFT/bin/claimctl.sh" set-field ENG-9 overlapPr 30
+"$SFT/bin/claimctl.sh" set-field ENG-9 overlapIssue ENG-2
+"$SFT/bin/claimctl.sh" set-field ENG-9 blockerIssue ENG-3
+"$SFT/bin/claimctl.sh" set-field ENG-9 onHold false
+ok "a direct onHold false leaves overlapPr, overlapIssue and blockerIssue stale" "jq -e '.overlapPr==30 and .overlapIssue==\"ENG-2\" and .blockerIssue==\"ENG-3\"' '$(state ENG-9)' >/dev/null"
+"$SFT/bin/claimctl.sh" set-field ENG-9 onHold true
+ok "setting onHold true again clears the stale fields before the new hold starts" "jq -e '(.overlapPr // null) == null and (.overlapIssue // null) == null and (.blockerIssue // null) == null and .onHold==true' '$(state ENG-9)' >/dev/null"
+hk9=$(env FACTORY_READONLY=1 bash -c '. "$1/bin/lib.sh"; hold_kind "$2"' _ "$SFT" "$(state ENG-9)")
+ok "the new hold is classified as an owner hold, not an overlap or blocker hold" "[ \"$hk9\" = owner ]"
+
 # 10. Per-ticket claim lock subcommands: acquire, refuse while held, unlock.
 rc=0; "$SFT/bin/claimctl.sh" lock ENG-7 || rc=$?
 ok "claimctl.sh lock exits 0 on a free claim" "[ $rc = 0 ] && [ -d '$SFT/state/locks/claim-test-app-ENG-7' ]"
