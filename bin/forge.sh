@@ -34,6 +34,11 @@
 #   cr_head_pushed REPO NUMBER -> ISO-8601 timestamp when the PR's current head was pushed (GitHub repository activity;
 #     callers fall back to first observation when it cannot be read). On GitLab prints nothing.
 #   cr_unresolved_threads REPO NUMBER -> a plain integer (GitLab calls the equivalent "unresolved discussions")
+#   cr_list_review_threads REPO NUMBER -> an array of {id, author, authorIsBot, isResolved, path, line}, oldest first,
+#     where author, authorIsBot, path and line come from the thread's first comment; path and line are null when the
+#     forge does not report them (an outdated or file-less thread).
+#   cr_resolve_thread REPO NUMBER THREAD_ID -> resolves one review thread. Exit 0 on success, FG_RESOLVE_UNSUPPORTED
+#     (4) when the forge or instance has no resolve route, any other nonzero for a real failure.
 #   cr_latest_reviews REPO NUMBER -> array of {login, state}, the latest submitted review per reviewer (GitHub only;
 #     GitLab prints nothing and exits 0 because it has no per-reviewer review state)
 #   cr_label_list REPO -> newline-separated label names
@@ -67,13 +72,18 @@
 # GitLab repository, and bin/forge-gitlab.sh neutralises a leading "/" in every line of every comment and description it
 # posts, so quoted text can never be mistaken for a quick action either.
 #
-# Read only: cr_view, cr_list, cr_checks, cr_diff, cr_compare_diff, cr_merge_base, cr_branch_tip, cr_compare_files, cr_list_comments,
-#   cr_list_reviews, cr_head_pushed, cr_unresolved_threads, cr_latest_reviews, cr_label_list, cr_repo_info, cr_auth_check,
-#   cr_whoami.
-# Write: cr_create, cr_comment, cr_label_create, cr_label_add, cr_label_remove, cr_update_from_base, cr_squash_merge.
-#   FORGE_READONLY=1 makes every write function print a message and return 99 instead of acting (bin/score-pr.sh,
-#   setup/doctor.sh and prechecks/precheck-health.sh set this).
+# Read only: cr_view, cr_list, cr_checks, cr_diff, cr_compare_diff, cr_merge_base, cr_branch_tip, cr_compare_files,
+#   cr_list_comments, cr_list_reviews, cr_head_pushed, cr_unresolved_threads, cr_list_review_threads, cr_latest_reviews,
+#   cr_label_list, cr_repo_info, cr_auth_check, cr_whoami.
+# Write: cr_create, cr_comment, cr_label_create, cr_label_add, cr_label_remove, cr_update_from_base, cr_squash_merge,
+#   cr_resolve_thread. FORGE_READONLY=1 makes every write function print a message and return 99 instead of acting
+#   (bin/score-pr.sh, setup/doctor.sh and prechecks/precheck-health.sh set this).
 FORGE="${FORGE:-github}"
+# shellcheck disable=SC2034 # read by bin/forge-gitlab.sh and bin/resolve-threads.sh, sourced/run after this file
+# cr_resolve_thread's own exit code when the forge or instance has no route to resolve a review thread (for example
+# an older GitLab instance whose discussions endpoint answers 404 or 405 on the resolve call). bin/resolve-threads.sh
+# stops at once on it, leaving every remaining matched thread open, rather than reporting it as a per-thread failure.
+FG_RESOLVE_UNSUPPORTED=4
 
 # forge_check FORGE_VALUE: stop with a clear message for anything but a forge this layer implements. Called once when this
 # file loads (so an installed script that never changes FORGE fails fast) and again by every cr_* call (so a script that
@@ -115,6 +125,7 @@ cr_list_comments()       { _fg_dispatch list_comments "$@"; }
 cr_list_reviews()        { _fg_dispatch list_reviews "$@"; }
 cr_head_pushed()         { _fg_dispatch head_pushed "$@"; }
 cr_unresolved_threads()  { _fg_dispatch unresolved_threads "$@"; }
+cr_list_review_threads() { _fg_dispatch list_review_threads "$@"; }
 cr_latest_reviews()       { _fg_dispatch latest_reviews "$@"; }
 cr_label_list()           { _fg_dispatch label_list "$@"; }
 cr_repo_info()            { _fg_dispatch repo_info "$@"; }
@@ -127,3 +138,4 @@ cr_label_add()            { _fg_dispatch_w label_add "$@"; }
 cr_label_remove()        { _fg_dispatch_w label_remove "$@"; }
 cr_update_from_base()    { _fg_dispatch_w update_from_base "$@"; }
 cr_squash_merge()        { _fg_dispatch_w squash_merge "$@"; }
+cr_resolve_thread()      { _fg_dispatch_w resolve_thread "$@"; }

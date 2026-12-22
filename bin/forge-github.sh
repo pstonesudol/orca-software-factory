@@ -173,6 +173,30 @@ forge_github_unresolved_threads() { # REPO NUM -> integer
     --jq '[.data.repository.pullRequest.reviewThreads.nodes[]|select(.isResolved|not)]|length'
 }
 
+forge_github_list_review_threads() { # REPO NUM -> [{id,author,authorIsBot,isResolved,path,line}], oldest first
+  local owner=${1%%/*} name=${1##*/} num=$2 out rc hasnext
+  out=$(gh api graphql -f query='query{repository(owner:"'${owner}'",name:"'${name}'"){pullRequest(number:'$num'){reviewThreads(first:100){pageInfo{hasNextPage} nodes{id isResolved path line originalLine comments(first:1){nodes{author{login __typename}}}}}}}}' \
+    --jq '.data.repository.pullRequest.reviewThreads'); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  hasnext=$(printf '%s' "$out" | jq -r '.pageInfo.hasNextPage // false')
+  [ "$hasnext" = true ] && echo "forge-github: pull request $num has more than 100 review threads; only the first 100 were read" >&2
+  printf '%s' "$out" | jq -c '[.nodes[] | {
+    id,
+    author: (.comments.nodes[0].author.login // null),
+    authorIsBot: ((.comments.nodes[0].author.__typename=="Bot") or ((.comments.nodes[0].author.login // "")|test("\\[bot\\]$"))),
+    isResolved,
+    path,
+    line: (.line // .originalLine)
+  }]'
+}
+
+forge_github_resolve_thread() { # REPO NUM THREAD_ID
+  local out rc
+  out=$(gh api graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}' -f id="$3"); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  [ "$(printf '%s' "$out" | jq -r '.data.resolveReviewThread.thread.isResolved // false')" = true ] || { echo "forge-github: resolving review thread $3 did not confirm isResolved" >&2; return 1; }
+}
+
 forge_github_latest_reviews() { # REPO NUM -> [{login,state}], the latest submitted review per reviewer, oldest reviewer first
   local out rc
   # Stream one object per submitted review so --paginate emits every page's reviews, then slurp and reduce once with

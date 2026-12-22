@@ -620,6 +620,42 @@ forge_gitlab_unresolved_threads() { # REPO NUM -> integer
   printf '%s\n' "$out"
 }
 
+# forge_gitlab_list_review_threads REPO NUM -> [{id,author,authorIsBot,isResolved,path,line}]. Only resolvable
+# discussions are kept (a plain, non-resolvable note -- a system note or a regular comment that is not part of a
+# review thread -- is never a review thread to resolve); author/authorIsBot/path/line come from the discussion's
+# first note, the same "first comment" contract cr_list_comments already uses for authorIsBot.
+forge_gitlab_list_review_threads() { # REPO NUM
+  _gl_split "$1"
+  local raw rc out
+  raw=$(_gl_get_all "projects/$GL_ENC/merge_requests/$2/discussions?per_page=100"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the discussions of merge request $2: $raw" >&2; return 1; }
+  out=$(printf '%s' "$raw" | jq -c '[.[] | select((.notes[0].resolvable // false)==true) | {
+    id,
+    author: (.notes[0].author.username // null),
+    authorIsBot: ((.notes[0].author.username // "")|test("^(project|group)_[0-9]+_bot_|-bot$")),
+    isResolved: (.notes[0].resolved // false),
+    path: (.notes[0].position.new_path // .notes[0].position.old_path // null),
+    line: (.notes[0].position.new_line // null)
+  }]'); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the discussions of merge request $2" >&2; return 1; }
+  printf '%s\n' "$out"
+}
+# forge_gitlab_resolve_thread REPO NUM THREAD_ID -> resolves one discussion through PUT .../discussions/:id, the
+# GitLab endpoint documented to resolve every resolvable note of a discussion at once. A 404 or 405 on this route
+# (an instance old enough not to support it) is reported as FG_RESOLVE_UNSUPPORTED, matched with the same exact
+# phrases this file already uses elsewhere for a 404, never a bare "404" (a discussion id could contain those digits).
+forge_gitlab_resolve_thread() {
+  _gl_split "$1"
+  local out rc
+  out=$(_gl_api "projects/$GL_ENC/merge_requests/$2/discussions/$3" PUT '{"resolved":true}'); rc=$?
+  if [ $rc -ne 0 ]; then
+    if printf '%s' "$out" | grep -qE 'HTTP 404|404 Not Found|HTTP 405|405 Method Not Allowed'; then return $FG_RESOLVE_UNSUPPORTED; fi
+    echo "forge-gitlab: could not resolve discussion $3 on merge request $2: $out" >&2
+    return 1
+  fi
+  [ "$(printf '%s' "$out" | jq -r '.notes[0].resolved // false' 2>/dev/null)" = true ] || { echo "forge-gitlab: resolving discussion $3 on merge request $2 did not confirm resolved" >&2; return 1; }
+}
+
 forge_gitlab_latest_reviews() { :; } # GitLab has no per-reviewer review state; the merge gate reads nothing here
 
 forge_gitlab_label_list() { # REPO -> newline-separated label names
