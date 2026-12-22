@@ -42,6 +42,9 @@ case "$*" in
   "api repos/acme/repo/compare/main...abc123 --jq .merge_base_commit.sha")
     [ "$STUB_MERGE_BASE_FAIL" = 1 ] && { echo "stub merge-base failure" >&2; exit 1; }
     echo "${STUB_MERGE_BASE_SHA:-mbsha000}"; exit 0;;
+  "api repos/acme/repo/branches/main --jq .commit.sha")
+    [ "$STUB_BRANCH_TIP_FAIL" = 1 ] && { echo "stub branch tip failure" >&2; exit 1; }
+    echo "${STUB_BRANCH_TIP_SHA:-basetip000}"; exit 0;;
   "api repos/acme/repo/compare/main...abc123 --jq .files[].filename")
     [ "$STUB_COMPARE_FILES_FAIL" = 1 ] && { echo "stub compare files failure" >&2; exit 1; }
     for f in ${STUB_COMPARE_FILES:-a.txt b.txt}; do echo "$f"; done; exit 0;;
@@ -129,6 +132,10 @@ OUT=$(run 'cr_merge_base acme/repo main abc123')
 ok "cr_merge_base returns the merge-base commit sha" "[ \"\$OUT\" = mbsha000 ]"
 rc=0; STUB_MERGE_BASE_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_merge_base acme/repo main abc123" >/dev/null 2>"$T/err" || rc=$?
 ok "a failed merge_base call propagates failure" "[ $rc -ne 0 ]"
+OUT=$(run 'cr_branch_tip acme/repo main')
+ok "cr_branch_tip returns the branch head commit sha" "[ \"\$OUT\" = basetip000 ] && grep -q 'repos/acme/repo/branches/main --jq .commit.sha' '$STUB_LOG'"
+rc=0; STUB_BRANCH_TIP_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_branch_tip acme/repo main" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed branch tip call propagates failure" "[ $rc -ne 0 ]"
 OUT=$(STUB_COMPARE_FILES='a.txt c.txt' run 'cr_compare_files acme/repo main abc123')
 ok "cr_compare_files returns the newline-separated changed file paths" "[ \"\$OUT\" = \$'a.txt\nc.txt' ]"
 rc=0; STUB_COMPARE_FILES_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_compare_files acme/repo main abc123" >/dev/null 2>"$T/err" || rc=$?
