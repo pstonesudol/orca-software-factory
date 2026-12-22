@@ -211,12 +211,12 @@ Origin: policy `models`, claim `dispatchId`, `logs/factory.jsonl` and local Orca
 
 ### `claims[].workspace`
 
-Origin: claim `state.json` `worktree` and the claim branch.
+Origin: `worktree_of()` in `bin/lib.sh` (a local Orca workspace directory lookup under `~/orca/workspaces/<repo>/` matched on the lowercased issue key) and the claim branch. `state.json` has no `worktree` field; `bin/run.sh` resolves the workspace through `worktree_of()` the same way.
 
 | Field | Type | Meaning | Mode | Null meaning |
 | -- | -- | -- | -- | -- |
-| `name` | string or null | Worktree directory name | both | No worktree recorded |
-| `branch` | string or null | Claim branch, usually `factory/<issue>` | both | No worktree or branch recorded |
+| `name` | string or null | Worktree directory name from `worktree_of()` | both | No matching workspace directory found |
+| `branch` | string or null | Claim branch, usually `factory/<issue>` | both | No matching workspace directory or branch recorded |
 
 ### `ownerQueue[]`
 
