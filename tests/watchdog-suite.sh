@@ -517,8 +517,25 @@ state qa "$OLD" "$OLD" "$OLD"; set_pr 5; set_dispatch disp-1
 jq '.workerProbeFails=1' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_PUSHED_AT="$PUSHED_RECENT" \
+  "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-probefail-skip-dry" 2>&1
+ok "dry fresh-push sweep that skips the probe prints WOULD clear and writes nothing" "grep -q 'WOULD clear stale worker probe failure for ENG-1: worker probe skipped by this sweep' '$T/log/watchdog-probefail-skip-dry' && grep -q 'ok ENG-1: stage qa, PR 5 pushed 5m ago, not released' '$T/log/watchdog-probefail-skip-dry' && ! grep -q 'WOULD release' '$T/log/watchdog-probefail-skip-dry' && jq -e '.workerProbeFails==1 and .stage==\"qa\"' '$F' >/dev/null"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_PUSHED_AT="$PUSHED_RECENT" \
   "$SFT/bin/watchdog.sh" > "$T/log/watchdog-probefail-skip" 2>&1
 ok "fresh-push sweep that skips the probe clears stale workerProbeFails" "grep -q 'pushed 5m ago, not released' '$T/log/watchdog-probefail-skip' && jq -e '(.workerProbeFails // 0) == 0 and .stage==\"qa\"' '$F' >/dev/null"
+STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_PUSHED_AT="$PUSHED_RECENT" \
+  "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-probefail-skip-cleared" 2>&1
+ok "after the skipped probe clears the counter, a dry fresh-push sweep prints no WOULD clear" "grep -q 'ok ENG-1: stage qa, PR 5 pushed 5m ago, not released' '$T/log/watchdog-probefail-skip-cleared' && ! grep -q 'WOULD clear' '$T/log/watchdog-probefail-skip-cleared'"
+state qa "$OLD" "$OLD" "$OLD"; set_pr 5; set_dispatch disp-1
+jq '.workerProbeFails=1' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_MID" \
+  "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-probefail-pending-dry" 2>&1
+ok "dry pending-CI sweep that skips the probe prints WOULD clear and writes nothing" "grep -q 'WOULD clear stale worker probe failure for ENG-1: worker probe skipped by this sweep' '$T/log/watchdog-probefail-pending-dry' && grep -q 'ok ENG-1: stage qa waiting on CI for PR 5 (1 checks running), not released' '$T/log/watchdog-probefail-pending-dry' && ! grep -q 'WOULD release' '$T/log/watchdog-probefail-pending-dry' && jq -e '.workerProbeFails==1 and .stage==\"qa\"' '$F' >/dev/null"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_MID" \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-probefail-pending" 2>&1
+ok "pending-CI sweep that skips the probe clears stale workerProbeFails" "jq -e '(.workerProbeFails // 0) == 0 and .stage==\"qa\"' '$F' >/dev/null && '$C' active all | grep -qx ENG-1"
 jq --arg o "$OLD" '.stage="dev" | .stageStartedAt=$o | .updatedAt=$o | .startedAt=$o | del(.heartbeatAt)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_RC=1 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_PUSHED_AT="$PUSHED_OLD" \

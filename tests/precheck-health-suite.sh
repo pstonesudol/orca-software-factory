@@ -197,6 +197,16 @@ WJSON=$(jq -nc --argjson o "$(( ($(date -u +%s) - 120) * 1000 ))" \
 run STUB_WORKER_JSON="$WJSON"
 ok "a stale worker probe failure that a healthy dry probe would clear wakes the health sweep" "[ $rc = 0 ] && [ ! -s '$T/err' ] && jq -e '.workerProbeFails==1 and .stage==\"dev\"' '$SF/state/claims/test-app/ENG-19/state.json' >/dev/null"
 
+# A stale worker probe failure skipped by a fresh push wakes the health sweep read only, and stops once cleared.
+defaults
+claim ENG-20 '{"issue":"ENG-20","repo":"acme/test-app","stage":"qa","prNumber":5,"dispatchId":"disp-1","workerProbeFails":1,"stageStartedAt":"'"$(ago 7200)"'","updatedAt":"'"$(ago 7200)"'"}'
+run
+ok "a stale worker probe failure skipped by a fresh push wakes the health sweep" "[ $rc = 0 ] && [ ! -s '$T/err' ] && jq -e '.workerProbeFails==1 and .stage==\"qa\"' '$SF/state/claims/test-app/ENG-20/state.json' >/dev/null"
+env GH_TRY_FAST=1 "$SF/bin/watchdog.sh" > "$T/wd-skip" 2>&1; rc_wd=$?
+ok "the real sweep clears the stale probe failure on the fresh push" "[ $rc_wd = 0 ] && jq -e '(.workerProbeFails // 0) == 0 and .stage==\"qa\"' '$SF/state/claims/test-app/ENG-20/state.json' >/dev/null"
+run
+ok "once the stale probe failure is cleared the health sweep goes quiet" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
 # A fresh claim with a live worker is healthy work in flight.
 defaults
 claim ENG-2 '{"issue":"ENG-2","repo":"acme/test-app","stage":"dev","dispatchId":"disp-live","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
