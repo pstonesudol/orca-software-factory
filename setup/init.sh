@@ -177,6 +177,7 @@ if [ "$UPGRADE" = 1 ]; then
     # SF_UPGRADE_ALLOW is set only by bin/install-fix.sh: process just the selected rows of the staged template.
     if [ -n "${SF_UPGRADE_ALLOW+x}" ] && ! printf '%s\n' "$SF_UPGRADE_ALLOW" | grep -qxF "$rel"; then return 0; fi
     had_local=0
+    rm -f "$CAND" || exit 1
     if [ "$exe" = exe ]; then
       cp "$HERE/$src" "$CAND" || exit 1
       chmod +x "$CAND"
@@ -406,7 +407,7 @@ snap() { # REL_PATH - mirror the just-installed file into the snapshot
 inst() { # SRC DST_RELATIVE_TO_TARGET [exe]
   keep "$TARGET/$2"; mkdir -p "$(dirname "$TARGET/$2")"
   if [ "${3:-}" = exe ]; then
-    cp "$HERE/$1" "$TARGET/$2" && chmod +x "$TARGET/$2" || exit 1
+    cp "$HERE/$1" "$TARGET/$2" && chmod u+w,+x "$TARGET/$2" || exit 1
   else
     render "$HERE/$1" "$TARGET/$2" || exit 1
   fi
