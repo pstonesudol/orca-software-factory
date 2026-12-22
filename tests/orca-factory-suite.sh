@@ -140,6 +140,12 @@ ok "bare name from PATH: version names the real script path" "[ $rc = 0 ] && gre
 ( cd "$T/othercwd" && PATH="$T/pathbin:$PATH" run_as "$T/h-sym3" app orca-factory install --dry-run ) </dev/null > "$T/s3-inst.out" 2>&1; rc=$?
 ok "bare name from PATH: install --dry-run names the right target" "[ $rc = 0 ] && grep -qF 'Target:           $T/h-sym3/.orca/software-factory' '$T/s3-inst.out'"
 
+echo "--- script path forms"
+( cd "$T/tpl/setup" && env HOME="$H1" bash orca-factory.sh help ) </dev/null > "$T/p-inside.out" 2>&1; rc=$?
+ok "bash orca-factory.sh from inside setup/ prints help" "[ $rc = 0 ] && grep -q 'Usage: orca-factory' '$T/p-inside.out'"
+( cd "$T/tpl" && CDPATH="$T/tpl" env HOME="$H1" setup/orca-factory.sh version ) </dev/null > "$T/p-cdpath.out" 2>&1; rc=$?
+ok "setup/orca-factory.sh with CDPATH set prints both versions" "[ $rc = 0 ] && grep -qF 'orca-factory 0.1.0 ($T/tpl/setup/orca-factory.sh)' '$T/p-cdpath.out' && grep -qF 'installed factory 0.1.0 ($SFT1)' '$T/p-cdpath.out'"
+
 echo "--- read-only own files"
 make_template "$T/rotpl"
 RO_WRAP="$T/rotpl/setup/orca-factory.sh"
@@ -155,9 +161,31 @@ ok "read-only own files: doctor --offline still works" "[ $rc = $drc ] && grep -
 H_RO="$T/h-ro"; mkdir -p "$H_RO"
 run_as "$H_RO" app "$RO_WRAP" install --dry-run </dev/null > "$T/ro-inst.out" 2>&1; rc=$?
 ok "read-only own files: install --dry-run still works" "[ $rc = 0 ] && grep -q 'dry run: would install' '$T/ro-inst.out'"
+H_ROI="$T/h-ro-install"; mkdir -p "$H_ROI"; SFT_ROI="$H_ROI/.orca/software-factory"
+run_as "$H_ROI" app "$RO_WRAP" install </dev/null > "$T/ro-install.out" 2>&1; rc=$?
+ok "read-only own files: a real install succeeds" "[ $rc = 0 ] && [ -f '$SFT_ROI/snapshot/manifest.json' ]"
+ok "read-only own files: installed scripts are writable and executable" "[ -w '$SFT_ROI/bin/merge.sh' ] && [ -x '$SFT_ROI/bin/merge.sh' ]"
 find "$T/rotpl" | sort > "$T/ro.after"
 ok "read-only own files: the command created no file in its own folder" "cmp -s '$T/ro.before' '$T/ro.after'"
 chmod -R u+w "$T/rotpl"
+
+echo "--- read-only template upgrade"
+make_template "$T/ro2"
+printf '0.2.0\n' > "$T/ro2/VERSION"
+RO2_WRAP="$T/ro2/setup/orca-factory.sh"
+find "$T/ro2" | sort > "$T/ro2.before"
+chmod -R a-w "$T/ro2"
+H_ROU="$T/h-ro-upgrade"; copy_home "$H1" "$H_ROU"; SFT_ROU="$H_ROU/.orca/software-factory"
+cp "$SFT_ROU/intake-policy.json" "$T/ro-policy.before"
+run_as "$H_ROU" app "$RO2_WRAP" upgrade --dry-run </dev/null > "$T/ro-up-dry.out" 2>&1; rc=$?
+ok "read-only template: upgrade --dry-run exits 0 and reports" "[ $rc = 0 ] && grep -q 'dry run: ' '$T/ro-up-dry.out'"
+ok "read-only template: upgrade --dry-run leaves the recorded version at 0.1.0" "[ \"\$(jq -r .version '$SFT_ROU/snapshot/manifest.json')\" = 0.1.0 ]"
+run_as "$H_ROU" app "$RO2_WRAP" upgrade </dev/null > "$T/ro-up.out" 2>&1; rc=$?
+ok "read-only template: upgrade exits 0" "[ $rc = 0 ] && grep -q 'Upgrade summary:' '$T/ro-up.out'"
+ok "read-only template: upgrade advances the recorded version to 0.2.0" "[ \"\$(jq -r .version '$SFT_ROU/snapshot/manifest.json')\" = 0.2.0 ]"
+ok "read-only template: upgraded scripts are writable and executable" "[ -w '$SFT_ROU/bin/merge.sh' ] && [ -x '$SFT_ROU/bin/merge.sh' ]"
+ok "read-only template: upgrade keeps intake-policy.json byte-identical and leaves the template untouched" "cmp -s '$T/ro-policy.before' '$SFT_ROU/intake-policy.json' && find '$T/ro2' | sort | cmp -s - '$T/ro2.before'"
+chmod -R u+w "$T/ro2"
 
 echo "--- version"
 run_as "$H1" app "$WRAP" version </dev/null > "$T/v-equal.out" 2>&1; rc=$?
