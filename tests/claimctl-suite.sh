@@ -434,5 +434,17 @@ CC release ENG-47 released
 unset WORKER_RELEASE_FAIL
 ok "a failed release records no stop and keeps dispatchId on the released claim" "jq -e '.stage==\"released\" and .dispatchId==\"disp-47\" and (has(\"stoppedDispatchId\")|not)' '$(state ENG-47)' >/dev/null && grep -q 'WARNING: worker stop failed for disp-47' '$SFT/logs/factory.jsonl'"
 unset WORKER_SHOW_MODE
+# 13. The factory release reason marker survives release only until a re-claim, set-stage or plain release.
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-30 || exit 1
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-30 released "stage dev made no progress"
+ok "release with a factory reason records the factoryReleaseReason marker" "jq -e '.factoryReleaseReason==\"stage dev made no progress\"' '$(state ENG-30)' >/dev/null"
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-30 || exit 1
+ok "re-claim clears the factoryReleaseReason marker" "jq -e '(.factoryReleaseReason // \"\") == \"\"' '$(state ENG-30)' >/dev/null"
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-30 released "stage review stalled"
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-stage ENG-30 review
+ok "set-stage clears the factoryReleaseReason marker" "jq -e '(.factoryReleaseReason // \"\") == \"\"' '$(state ENG-30)' >/dev/null"
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-30 released "stage review stalled"
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-30 released
+ok "a plain release clears the factoryReleaseReason marker" "jq -e '(.factoryReleaseReason // \"\") == \"\"' '$(state ENG-30)' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

@@ -1,5 +1,5 @@
 #!/bin/bash
-# claimctl.sh unblocked KEY | claim KEY | lock KEY | unlock KEY | set-stage KEY STAGE [DISPATCH_ID] | heartbeat KEY | set-field KEY NAME VALUE | set-json KEY NAME JSON | release KEY STAGE | active [impl|idea|all] [--summary] | held [impl|idea|all] | show KEY | skip KEY
+# claimctl.sh unblocked KEY | claim KEY | lock KEY | unlock KEY | set-stage KEY STAGE [DISPATCH_ID] | heartbeat KEY | set-field KEY NAME VALUE | set-json KEY NAME JSON | release KEY STAGE [FACTORY_RELEASE_REASON] | active [impl|idea|all] [--summary] | held [impl|idea|all] | show KEY | skip KEY
 . "$(dirname "$0")/lib.sh"
 . "$SF/bin/blockers.sh"
 cmd=$1; K=$2
@@ -60,7 +60,7 @@ case $cmd in
              | (if ($stale | length) > 0 then .staleDispatchIds = $stale else del(.staleDispatchIds) end)
              | del(.staleDispatchId, .dispatchStage)
              | .kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
-             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .skipped, .skipReasons)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .skipped, .skipReasons, .factoryReleaseReason)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
             RC=0
           else
             echo "claim $K: failed to update $F" >&2
@@ -93,7 +93,7 @@ case $cmd in
     fi
   fi
   jq --arg s "$3" --arg d "$NEW_D" --arg cur "$CUR_D" --arg old "$OLD_STAGE" --arg n "$(date -u +%FT%TZ)" \
-    '.stage=$s | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt, .ciWaitStartedAt, .ciWaitHead)
+    '.stage=$s | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt, .ciWaitStartedAt, .ciWaitHead, .factoryReleaseReason)
      | if $d != "" and $d != $cur then
          (del(.stoppedDispatchId, .workerStoppedAt) | .dispatchId=$d | .dispatchStage=$s)
        elif $d != "" then
@@ -106,9 +106,15 @@ case $cmd in
        else del(.dispatchStage) end' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  release)
   F="$(claim_dir "$K")/state.json"
+  # FACTORY_RELEASE_REASON marks a release the factory itself caused while adding needs-human, so
+  # bin/remediate.sh can distinguish it from an owner hold; a plain release clears any stale marker.
   stop_stage_worker "$K" "claim released ($3)"
   STOPPED_D=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)
-  jq --arg s "$3" --arg n "$(date -u +%FT%TZ)" --arg sd "$STOPPED_D" '.stage=$s | .updatedAt=$n | .releasedAt=$n | del(.onHold, .overlapPr, .overlapIssue, .blockerIssue, .ciWaitStartedAt, .ciWaitHead) | (if $sd!="" then .stoppedDispatchId=$sd else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
+  jq --arg s "$3" --arg r "${4:-}" --arg n "$(date -u +%FT%TZ)" --arg sd "$STOPPED_D" '
+    .stage=$s | .updatedAt=$n | .releasedAt=$n
+    | (if $r != "" then .factoryReleaseReason=$r else del(.factoryReleaseReason) end)
+    | del(.onHold, .overlapPr, .overlapIssue, .blockerIssue, .ciWaitStartedAt, .ciWaitHead)
+    | (if $sd!="" then .stoppedDispatchId=$sd else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  active|held) # active|held [impl|idea|all] [--summary]: default impl claims (these use the concurrency slots)
   filter=impl; summary=0
   for a in "${@:2}"; do
