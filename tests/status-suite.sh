@@ -1,0 +1,397 @@
+#!/bin/bash
+# tests/status-suite.sh [REPO_DIR]
+# Tests bin/status.sh --json on a fresh real install and hand-built fixture installs:
+# read-only behavior, old and new claim folders, ignored backups, bad input, status rules,
+# limits and merge modes, ordering and caps, privacy, and usage failures.
+# Uses a fake HOME, stub gh, glab and orca on PATH and local git only. Never touches real ~/.orca or the network.
+set -uo pipefail
+D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
+T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-status-suite.XXXXXX") || exit 2
+T=$(cd "$T" && pwd)
+trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/home" "$T/stub" "$T/co" "$T/log"
+export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
+STATUS="$D/bin/status.sh"
+pass=0; fail=0
+ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+okj() { if jq -e "$2" "$3" >/dev/null 2>&1; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+
+cat > "$T/stub/gh" <<'EOF'
+#!/bin/bash
+echo "gh $*" >> "$STUB_LOG"
+exit 0
+EOF
+cat > "$T/stub/glab" <<'EOF'
+#!/bin/bash
+echo "glab $*" >> "$STUB_LOG"
+exit 0
+EOF
+cat > "$T/stub/orca" <<'EOF'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+exit 0
+EOF
+chmod +x "$T/stub/"*
+export STUB_LOG="$T/log/calls"
+
+NOW_EPOCH=$(date -u +%s)
+ago() { date -u -r $((NOW_EPOCH - $1 * 60)) +%FT%TZ; }
+ago_s() { date -u -r $((NOW_EPOCH - $1)) +%FT%TZ; }
+iso_at() { date -u -r "$1" +%FT%TZ; }
+
+write_policy() { # DIR [JQ_FILTER]
+  local dir=$1 filter=${2:-}
+  mkdir -p "$dir"
+  jq -n '{
+    enabled: true,
+    linear: {projects: ["Test App"]},
+    repositories: {
+      "Test App": {github: "acme/test-app", slug: "test-app", mergeMode: "onApproval", allowBotMerge: true}
+    },
+    limits: {maxConcurrentImplementations: 3, maxHeldClaims: 10, stageTimeoutMinutes: 45, ciWaitMaxMinutes: 60, maxRemediationAttempts: 3},
+    models: {
+      developer: ["acme/model-a"],
+      architect: ["acme/model-c"],
+      "spec-validator": ["acme/model-c"],
+      "qa-validator": ["acme/model-b"],
+      "code-reviewer": ["acme/model-b"],
+      triage: ["acme/model-t"],
+      "pr-maintenance": ["acme/model-p"]
+    },
+    merge: {allowBotMerge: true, mode: "onApproval", approval: {approvedLabel: "merge-approved", command: "/merge"}},
+    stageRouting: {botReplyTimeoutMinutes: 10}
+  }' > "$dir/intake-policy.json"
+  if [ -n "$filter" ]; then
+    jq "$filter" "$dir/intake-policy.json" > "$dir/pol.tmp" && mv "$dir/pol.tmp" "$dir/intake-policy.json"
+  fi
+}
+
+FXN=0
+new_fx() { # [JQ_FILTER]
+  FXN=$((FXN + 1))
+  FX="$T/fx$FXN"
+  write_policy "$FX" "${1:-}"
+}
+
+claim_path() { printf '%s\n' "$FX/state/claims/$1"; }
+claim_state() { # NEW_OR_OLD_KEY_JSON  (write JSON on stdin or second arg)
+  local f=$1 json=$2
+  mkdir -p "$(dirname "$f")"
+  printf '%s\n' "$json" > "$f"
+}
+
+snapshot() { # DIR
+  (cd "$1" 2>/dev/null && find . -print0 | sort -z | xargs -0 stat -f '%N %z %m' 2>/dev/null | shasum | cut -c1-16)
+}
+
+run_sf() { # DIR [EXTRA_ARGS...]
+  local dir=$1; shift
+  "$STATUS" --json --sf "$dir" "$@" > "$T/log/out" 2> "$T/log/err"
+  RC=$?
+}
+
+check_shape() { # LABEL FILE
+  local L=$1 F=$2
+  okj "$L: valid JSON object with the exact ten top-level keys" 'type == "object" and keys == ["claims","factory","generatedAt","limits","ownerQueue","recent","repositories","schemaVersion","sources","sweeps"]' "$F"
+  okj "$L: schemaVersion is 1" '.schemaVersion == 1' "$F"
+  okj "$L: factory keys match documented set" '(.factory | type == "object" and keys == ["enabled","templateCommit"])' "$F"
+  okj "$L: limits keys match documented set" '(.limits | type == "object" and keys == ["ciWaitMaxMinutes","held","maxAttempts","maxHeld","slots","slotsUsed","stageTimeoutMinutes"])' "$F"
+  okj "$L: repository rows match documented keys" '(.repositories == null) or (.repositories | type == "array" and all(.[]; type == "object" and keys == ["forge","mergeMode","name","slug","url"]))' "$F"
+  okj "$L: claim rows match documented keys" '(.claims == null) or (.claims | type == "array" and all(.[]; type == "object" and keys == ["attempts","blockedBy","issue","issueUrl","kind","lastProgressAt","needsOwner","ownerAction","pr","repository","review","skipped","stage","stageStartedAt","startedAt","status","statusReason","timeoutAt","title","waitingSince","worker","workspace"]))' "$F"
+  okj "$L: blockedBy keys match documented set" '(.claims == null) or (.claims | all(.[]; (.blockedBy | type == "object" and keys == ["issue","pr"])))' "$F"
+  okj "$L: review keys match documented set" '(.claims == null) or (.claims | all(.[]; (.review | type == "object" and keys == ["approved","route","verdict","waitUntil"])))' "$F"
+  okj "$L: pr keys match documented set" '(.claims == null) or (.claims | all(.[]; (.pr | type == "object" and keys == ["checks","number","state","url"])))' "$F"
+  okj "$L: worker keys match documented set" '(.claims == null) or (.claims | all(.[]; (.worker | type == "object" and keys == ["live","model","role"])))' "$F"
+  okj "$L: workspace keys match documented set" '(.claims == null) or (.claims | all(.[]; (.workspace | type == "object" and keys == ["branch","name"])))' "$F"
+  okj "$L: ownerQueue rows match documented keys" '(.ownerQueue == null) or (.ownerQueue | type == "array" and all(.[]; type == "object" and keys == ["issue","since","title","type","url"]))' "$F"
+  okj "$L: recent rows match documented keys" '(.recent == null) or (.recent | type == "array" and all(.[]; type == "object" and keys == ["issue","stage","time","type"]))' "$F"
+  okj "$L: sources rows match documented keys" '(.sources | type == "array" and all(.[]; type == "object" and keys == ["message","name","readAt","state"]))' "$F"
+  okj "$L: every timestamp is null or UTC YYYY-MM-DDTHH:MM:SSZ" '
+    def tsok: . == null or (type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"));
+    (.generatedAt | tsok) and
+    ((.claims // []) | all(.[];
+      (.startedAt | tsok) and (.stageStartedAt | tsok) and (.lastProgressAt | tsok) and
+      (.waitingSince | tsok) and (.timeoutAt | tsok) and (.review.waitUntil | tsok))) and
+    ((.ownerQueue // []) | all(.[]; (.since | tsok))) and
+    ((.recent // []) | all(.[]; (.time | tsok))) and
+    ((.sources // []) | all(.[]; (.readAt | tsok)))
+  ' "$F"
+  okj "$L: no integer epoch appears in the output" '[paths(scalars) as $p | getpath($p) | select(type == "number" and . > 1000000000)] | length == 0' "$F"
+}
+
+echo "--- 1. fresh real install"
+git init -q -b main "$T/co"
+git -C "$T/co" -c user.email=factory@example.com -c user.name="Software Factory" commit -q --allow-empty -m init
+git init -q --bare -b main "$T/origin.git"
+git -C "$T/co" remote add origin "$T/origin.git"
+git -C "$T/co" push -q origin main
+env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null > "$T/log/init" 2>&1
+init_rc=$?
+ok "real setup/init.sh install exits 0" "[ $init_rc = 0 ]"
+: > "$STUB_LOG"
+"$STATUS" --json > "$T/log/out" 2> "$T/log/err"; RC=$?
+ok "fresh install: status --json exits 0" "[ $RC = 0 ]"
+ok "fresh install: stderr is empty" "[ ! -s '$T/log/err' ]"
+check_shape "fresh install" "$T/log/out"
+okj "fresh install: claims is empty" '.claims == []' "$T/log/out"
+okj "fresh install: ownerQueue is empty" '.ownerQueue == []' "$T/log/out"
+okj "fresh install: recent is empty" '.recent == []' "$T/log/out"
+okj "fresh install: sweeps is null" '.sweeps == null' "$T/log/out"
+okj "fresh install: factory-files source is ok with null message" '.sources | map(select(.name == "factory-files")) | .[0].state == "ok" and .[0].message == null' "$T/log/out"
+okj "fresh install: schemaVersion is 1 and factory has templateCommit" '.schemaVersion == 1 and (.factory.templateCommit | type) == "string" and (.factory.templateCommit | length) > 0' "$T/log/out"
+ok "fresh install: no stub gh, glab or orca call was made" "[ ! -s '$STUB_LOG' ]"
+
+echo "--- 2. changes nothing"
+before=$(snapshot "$HOME")
+"$STATUS" --json > "$T/log/out" 2> "$T/log/err"; RC=$?
+after=$(snapshot "$HOME")
+ok "real install snapshot is byte-identical before and after status" "[ '$before' = '$after' ]"
+ok "real install: status run still exits 0" "[ $RC = 0 ]"
+MINFX="$T/minimal"
+write_policy "$MINFX"
+min_before=$(snapshot "$MINFX")
+: > "$STUB_LOG"
+run_sf "$MINFX"
+min_after=$(snapshot "$MINFX")
+ok "minimal install with no claims, logs, tmp or locks exits 0" "[ $RC = 0 ]"
+ok "minimal install snapshot is byte-identical before and after status" "[ '$min_before' = '$min_after' ]"
+ok "minimal install: no file or directory was created" "[ \"\$(find '$MINFX' -mindepth 1 | wc -l | tr -d ' ')\" = 1 ] && [ -f '$MINFX/intake-policy.json' ]"
+ok "minimal install: no stub gh, glab or orca call was made" "[ ! -s '$STUB_LOG' ]"
+okj "minimal install: empty claims, ownerQueue and recent with factory-files ok" '.claims == [] and .ownerQueue == [] and .recent == [] and .sources[0].state == "ok"' "$T/log/out"
+
+echo "--- 3 and 4. documented key sets and source rows"
+okj "sources has one row each for factory-files, orca, linear and forge in order" '.sources | map(.name) == ["factory-files","orca","linear","forge"]' "$T/log/out"
+okj "orca, linear and forge are not-requested with null readAt" '.sources | map(select(.name != "factory-files")) | all(.[]; .state == "not-requested" and .readAt == null)' "$T/log/out"
+okj "not-requested messages are null, remote not requested and remote not requested" '.sources | map(select(.name != "factory-files")) | map(.message) == [null,"remote not requested","remote not requested"]' "$T/log/out"
+okj "all source messages are null or from the closed list" '.sources | all(.[]; .message == null or (.message as $m | ["factory files read failed","orca not reachable","linear read failed","github checks read failed","gitlab checks read failed","remote not requested"] | index($m) != null))' "$T/log/out"
+
+echo "--- 5. old and new claim folders"
+new_fx
+mkdir -p "$FX/state/claims/test-app/ENG-1" "$FX/state/claims/test-app/ENG-3" "$FX/state/claims/ENG-2" "$FX/state/claims/ENG-3" "$FX/state/claims/ENG-4"
+jq -nc --arg t "$(ago 5)" '{issue:"ENG-1",repo:"acme/test-app",stage:"dev",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-1/state.json"
+jq -nc --arg t "$(ago 6)" '{issue:"ENG-2",repo:"acme/test-app",stage:"claimed",stageStartedAt:$t}' > "$FX/state/claims/ENG-2/state.json"
+jq -nc --arg t "$(ago 3)" '{issue:"ENG-3",repo:"acme/test-app",stage:"dev",attempts:2,stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-3/state.json"
+jq -nc --arg t "$(ago 7)" '{issue:"ENG-3",repo:"acme/test-app",stage:"claimed",attempts:9,stageStartedAt:$t}' > "$FX/state/claims/ENG-3/state.json"
+jq -nc --arg t "$(ago 8)" '{issue:"ENG-4",stage:"claimed",stageStartedAt:$t}' > "$FX/state/claims/ENG-4/state.json"
+run_sf "$FX"
+okj "old and new claim folders: exits 0 and claims is an array of four" '.claims | type == "array" and length == 4' "$T/log/out"
+okj "new folder claim appears with repository test-app" '.claims | any(.[]; .issue == "ENG-1" and .repository == "test-app")' "$T/log/out"
+okj "pre-upgrade claim with repo appears with repository test-app" '.claims | any(.[]; .issue == "ENG-2" and .repository == "test-app")' "$T/log/out"
+okj "key in both folders appears once with the new folder data" '(.claims | map(select(.issue == "ENG-3")) | length == 1) and (.claims | any(.[]; .issue == "ENG-3" and .stage == "dev" and .attempts == 2))' "$T/log/out"
+okj "pre-upgrade claim with no repo is attributed to linear.projects[0]" '.claims | any(.[]; .issue == "ENG-4" and .repository == "test-app")' "$T/log/out"
+
+echo "--- 6. backups are ignored"
+new_fx '.enabled = true'
+mkdir -p "$FX/snapshot" "$FX/backups/init-20250101" "$FX/backups/upgrade-20250101/state/claims/ENG-901" "$FX/backups/workspace-20250101/state/claims/test-app/ENG-902" "$FX/state/claims/test-app/ENG-10"
+printf '{"templateCommit":"maincommit"}\n' > "$FX/snapshot/manifest.json"
+jq -nc '{enabled:false,linear:{projects:["Backup App"]},repositories:{"Backup App":{github:"acme/backup",slug:"backup"}}}' > "$FX/backups/init-20250101/intake-policy.json"
+jq -nc '{issue:"ENG-901",repo:"acme/test-app",stage:"dev"}' > "$FX/backups/upgrade-20250101/state/claims/ENG-901/state.json"
+jq -nc '{issue:"ENG-902",repo:"acme/backup",stage:"dev"}' > "$FX/backups/workspace-20250101/state/claims/test-app/ENG-902/state.json"
+jq -nc '{issue:"ENG-10",repo:"acme/test-app",stage:"dev"}' > "$FX/state/claims/test-app/ENG-10/state.json"
+run_sf "$FX"
+okj "backups ignored: only the real claim appears" '(.claims | map(.issue)) == ["ENG-10"]' "$T/log/out"
+okj "backups ignored: main policy enabled and repository are used" '.factory.enabled == true and (.repositories | map(.name)) == ["Test App"]' "$T/log/out"
+okj "backups ignored: main manifest templateCommit is used" '.factory.templateCommit == "maincommit"' "$T/log/out"
+ok "backups ignored: no backup ticket key appears anywhere in the output" "! grep -Eq 'ENG-90[12]|Backup App|acme/backup' '$T/log/out'"
+
+echo "--- 7. bad input is skipped, not fatal"
+new_fx
+mkdir -p "$FX/state/claims/test-app/ENG-10" "$FX/state/claims/test-app/ENG-11" "$FX/state/claims/BAD_NAME" "$FX/state/claims/test-app/NOT_A_KEY" "$FX/state/claims/test-app/ENG-14" "$FX/state/claims/ENG-15" "$FX/logs"
+printf '{ not json\n' > "$FX/state/claims/test-app/ENG-10/state.json"
+jq -nc '{issue:"ENG-12",stage:"dev"}' > "$FX/state/claims/BAD_NAME/state.json"
+jq -nc '{issue:"ENG-13",stage:"dev"}' > "$FX/state/claims/test-app/NOT_A_KEY/state.json"
+jq -nc --arg t "$(ago 4)" '{issue:"ENG-14",repo:"acme/test-app",stage:"dev",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-14/state.json"
+jq -nc --arg t "$(ago 5)" '{issue:"ENG-15",repo:"acme/test-app",stage:"claimed",stageStartedAt:$t}' > "$FX/state/claims/ENG-15/state.json"
+T14=$(ago 3); T15=$(ago 2)
+{
+  printf '{"time":"%s","issue":"ENG-14","stage":"dev","result":"RESULT_KEEP_OUT"}\n' "$T14"
+  printf '[]\n'
+  printf '{"issue":"ENG-16","stage":"dev"}\n'
+  printf '{"time":"%s","event":"merged","issue":"ENG-15","stage":"claimed","result":"MERGED_KEEP_OUT"}\n' "$T15"
+  printf '{"time":"not-a-time","issue":"ENG-17","stage":"dev"}\n'
+  printf '{"time":"%s","issue":"ENG-14","stage":"dev","truncated":' "$(ago 1)"
+} > "$FX/logs/factory.jsonl"
+run_sf "$FX"
+okj "bad input skipped: factory-files stays ok" '.sources | map(select(.name == "factory-files")) | .[0].state == "ok" and .[0].message == null' "$T/log/out"
+okj "bad input skipped: only the two valid claims appear" '(.claims | map(.issue) | sort) == ["ENG-14","ENG-15"]' "$T/log/out"
+okj "bad input skipped: recent keeps valid neighbours around bad lines" "(.recent | length == 2) and (.recent[0].time == \"$T15\") and (.recent[1].time == \"$T14\")" "$T/log/out"
+okj "bad input skipped: merged event maps to type merged" '.recent | any(.[]; .type == "merged" and .issue == "ENG-15")' "$T/log/out"
+okj "bad input skipped: malformed and truncated log lines never appear" '(.recent | all(.[]; .issue == "ENG-14" or .issue == "ENG-15")) and ([.recent[].type] | all(.[]; . == "merged" or . == "action" or . == "worker_start"))' "$T/log/out"
+ok "bad input skipped: raw result log text is not emitted" "! grep -Fq 'RESULT_KEEP_OUT' '$T/log/out' && ! grep -Fq 'MERGED_KEEP_OUT' '$T/log/out'"
+
+new_fx
+mkdir -p "$FX/state/claims/test-app/ENG-20" "$FX/logs/factory.jsonl"
+jq -nc --arg t "$(ago 2)" '{issue:"ENG-20",repo:"acme/test-app",stage:"dev",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-20/state.json"
+run_sf "$FX"
+okj "unreadable log: recent is null and factory-files failed" '.recent == null and (.sources | map(select(.name == "factory-files")) | .[0].state == "failed" and .[0].message == "factory files read failed")' "$T/log/out"
+okj "unreadable log: claims are still present" '.claims | length == 1 and .[0].issue == "ENG-20"' "$T/log/out"
+
+echo "--- 8. status rules"
+new_fx
+mkdir -p "$FX/state/claims/test-app"
+mk() { mkdir -p "$FX/state/claims/test-app/$1"; }
+mk ENG-101; jq -nc --arg t "$(ago 10)" '{issue:"ENG-101",repo:"acme/test-app",stage:"done",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-101/state.json"
+mk ENG-102; jq -nc --arg s "$(ago 8)" --arg t "$(ago 5)" '{issue:"ENG-102",repo:"acme/test-app",stage:"awaiting-approval",awaitingSince:$s,stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-102/state.json"
+mk ENG-103; jq -nc --arg t "$(ago 4)" '{issue:"ENG-103",repo:"acme/test-app",stage:"dev",onHold:true,stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-103/state.json"
+mk ENG-104; jq -nc --arg t "$(ago 4)" '{issue:"ENG-104",repo:"acme/test-app",stage:"dev",onHold:true,overlapPr:42,overlapIssue:"ENG-199",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-104/state.json"
+mk ENG-105; jq -nc --arg t "$(ago 4)" '{issue:"ENG-105",repo:"acme/test-app",stage:"spec",onHold:true,blockerIssue:"ENG-200",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-105/state.json"
+RWU=$((NOW_EPOCH + 20 * 60))
+mk ENG-106; jq -nc --arg t "$(ago 6)" --argjson rw "$RWU" '{issue:"ENG-106",repo:"acme/test-app",stage:"ci-wait",stageStartedAt:$t,reviewWaitUntil:$rw}' > "$FX/state/claims/test-app/ENG-106/state.json"
+BOT_SENT=$((NOW_EPOCH - 5 * 60))
+mk ENG-107; jq -nc --arg t "$(ago 5)" '{issue:"ENG-107",repo:"acme/test-app",stage:"review",reviewRoute:"bot",botSentAt:$t,stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-107/state.json"
+mk ENG-108; jq -nc --arg t "$(ago 20)" '{issue:"ENG-108",repo:"acme/test-app",stage:"review",reviewRoute:"bot",botSentAt:$t,stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-108/state.json"
+mk ENG-109; jq -nc --arg t "$(ago 5)" '{issue:"ENG-109",repo:"acme/test-app",stage:"merge-queue",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-109/state.json"
+mk ENG-110; jq -nc --arg t "$(ago 120)" '{issue:"ENG-110",repo:"acme/test-app",stage:"dev",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-110/state.json"
+mk ENG-111; jq -nc --arg t "$(ago 38)" '{issue:"ENG-111",repo:"acme/test-app",stage:"claimed",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-111/state.json"
+CI_START=$((NOW_EPOCH - 40 * 60))
+mk ENG-112; jq -nc --arg t "$(ago 40)" '{issue:"ENG-112",repo:"acme/test-app",stage:"ci-wait",stageStartedAt:$t,ciWaitStartedAt:$t}' > "$FX/state/claims/test-app/ENG-112/state.json"
+mk ENG-113; jq -nc --arg t "$(ago 5)" '{issue:"ENG-113",repo:"acme/test-app",stage:"dev",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-113/state.json"
+REL_TS=$(ago 5)
+mk ENG-114; jq -nc --arg t "$(ago 15)" --arg r "$REL_TS" '{issue:"ENG-114",repo:"acme/test-app",stage:"released",stageStartedAt:$t,releasedAt:$r}' > "$FX/state/claims/test-app/ENG-114/state.json"
+mkdir -p "$FX/logs"
+{
+  printf '{"time":"%s","event":"worker_start","issue":"ENG-113","stage":"dev","model":"acme/model-old","result":"SECRET_RESULT"}\n' "$(ago 6)"
+  printf '{"time":"%s","event":"worker_start","issue":"ENG-113","stage":"dev","model":"acme/model-zzz","result":"SECRET_RESULT"}\n' "$(ago 4)"
+} > "$FX/logs/factory.jsonl"
+run_sf "$FX"
+ok "status rules fixture exits 0" "[ $RC = 0 ]"
+check_shape "status rules" "$T/log/out"
+okj "stage done gives done / stage is done" '.claims | any(.[]; .issue == "ENG-101" and .stage == "done" and .status == "done" and .statusReason == "stage is done" and .needsOwner == false)' "$T/log/out"
+okj "awaiting-approval gives needs-you-approve-merge and default ownerAction" '.claims | any(.[]; .issue == "ENG-102" and .status == "needs-you-approve-merge" and .statusReason == "stage is awaiting-approval" and .needsOwner == true and .ownerAction == "add merge-approved or comment /merge")' "$T/log/out"
+okj "owner hold gives needs-you-decision with ownerAction and needsOwner" '.claims | any(.[]; .issue == "ENG-103" and .status == "needs-you-decision" and .statusReason == "on hold, no overlap or blocker recorded" and .needsOwner == true and .ownerAction == "answer the open question on the ticket")' "$T/log/out"
+okj "overlap hold gives waiting-other-work with blockedBy pr and issue" '.claims | any(.[]; .issue == "ENG-104" and .status == "waiting-other-work" and .statusReason == "on hold, overlap or blocker recorded" and .needsOwner == false and .blockedBy.pr == 42 and .blockedBy.issue == "ENG-199")' "$T/log/out"
+okj "blockerIssue hold gives waiting-other-work with blockedBy issue" '.claims | any(.[]; .issue == "ENG-105" and .status == "waiting-other-work" and .statusReason == "on hold, overlap or blocker recorded" and .blockedBy.pr == null and .blockedBy.issue == "ENG-200")' "$T/log/out"
+RW_EXPECT=$(iso_at "$RWU")
+okj "future reviewWaitUntil gives waiting-reviews with converted UTC waitUntil and timeoutAt" "(.claims | any(.[]; .issue == \"ENG-106\" and .status == \"waiting-reviews\" and .statusReason == \"review wait still running\" and .review.waitUntil == \"$RW_EXPECT\" and .timeoutAt == \"$RW_EXPECT\"))" "$T/log/out"
+ok "future reviewWaitUntil: raw epoch never appears in output" "! grep -Fq '$RWU' '$T/log/out'"
+BOT_EXPECT=$(iso_at $((BOT_SENT + 600)))
+okj "bot review inside reply window gives waiting-reviews and bot timeoutAt" "(.claims | any(.[]; .issue == \"ENG-107\" and .status == \"waiting-reviews\" and .statusReason == \"bot review requested, no reply yet\" and .timeoutAt == \"$BOT_EXPECT\" and .review.route == \"bot\"))" "$T/log/out"
+okj "bot review past reply window gives stuck / past the time limit" '.claims | any(.[]; .issue == "ENG-108" and .status == "stuck" and .statusReason == "past the time limit")' "$T/log/out"
+okj "merge-queue inside its limit gives merging / stage is merge-queue" '.claims | any(.[]; .issue == "ENG-109" and .status == "merging" and .statusReason == "stage is merge-queue")' "$T/log/out"
+okj "old lastProgressAt gives stuck / past the time limit" '.claims | any(.[]; .issue == "ENG-110" and .status == "stuck" and .statusReason == "past the time limit")' "$T/log/out"
+okj "80 percent of stage limit gives at-risk / stage reason" '.claims | any(.[]; .issue == "ENG-111" and .status == "at-risk" and .statusReason == "past 70 percent of the stage time limit")' "$T/log/out"
+CI_EXPECT=$(iso_at $((CI_START + 60 * 60)))
+okj "ci-wait with recent ciWaitStartedAt gives working against 60 minutes, not 45" "(.claims | any(.[]; .issue == \"ENG-112\" and .status == \"working\" and .statusReason == \"active claim, no earlier rule matched\" and .timeoutAt == \"$CI_EXPECT\"))" "$T/log/out"
+okj "dev inside its limit gives null status, reason, needsOwner and ownerAction" '.claims | any(.[]; .issue == "ENG-113" and .status == null and .statusReason == null and .needsOwner == null and .ownerAction == null and (.timeoutAt | type) == "string")' "$T/log/out"
+okj "worker.model uses newest worker_start log line" '.claims | any(.[]; .issue == "ENG-113" and .worker.model == "acme/model-zzz")' "$T/log/out"
+okj "released claim gives null status, reason, needsOwner and ownerAction" "(.claims | any(.[]; .issue == \"ENG-114\" and .status == null and .statusReason == null and .needsOwner == null and .ownerAction == null and .waitingSince == \"$REL_TS\"))" "$T/log/out"
+ok "status rules: no raw result log text appears" "! grep -Fq 'SECRET_RESULT' '$T/log/out'"
+okj "ownerQueue has approve-merge since awaitingSince and decision since stageStartedAt" "(.ownerQueue | map({type: .type, issue: .issue, since: .since, title: .title, url: .url}) == [{\"type\":\"approve-merge\",\"issue\":\"ENG-102\",\"since\":\"$(ago 8)\",\"title\":null,\"url\":null},{\"type\":\"decision\",\"issue\":\"ENG-103\",\"since\":\"$(ago 4)\",\"title\":null,\"url\":null}])" "$T/log/out"
+okj "ownerQueue rows are unique by issue" '((.ownerQueue | map(.issue) | length) == (.ownerQueue | map(.issue) | unique | length))' "$T/log/out"
+okj "limits slotsUsed and held count only active unheld/held implementation claims" '.limits.slotsUsed == 9 and .limits.held == 3' "$T/log/out"
+
+new_fx '.repositories["Test App"].allowBotMerge = false'
+mkdir -p "$FX/state/claims/test-app/ENG-120"
+jq -nc '{issue:"ENG-120",repo:"acme/test-app",stage:"awaiting-approval"}' > "$FX/state/claims/test-app/ENG-120/state.json"
+run_sf "$FX"
+okj "allowBotMerge false makes repository mergeMode never" '.repositories[0].mergeMode == "never"' "$T/log/out"
+okj "awaiting-approval on never repository gives manual merge ownerAction" '.claims | any(.[]; .issue == "ENG-120" and .status == "needs-you-approve-merge" and .ownerAction == "merge the pull request by hand")' "$T/log/out"
+
+new_fx '.merge.approval.approvedLabel = "ready-now" | .merge.approval.command = "/ship"'
+mkdir -p "$FX/state/claims/test-app/ENG-121"
+jq -nc '{issue:"ENG-121",repo:"acme/test-app",stage:"awaiting-approval"}' > "$FX/state/claims/test-app/ENG-121/state.json"
+run_sf "$FX"
+okj "custom approvedLabel and approval.command produce the custom ownerAction" '.claims | any(.[]; .issue == "ENG-121" and .ownerAction == "add ready-now or comment /ship")' "$T/log/out"
+
+echo "--- 9. limits counts across repositories and mergeMode resolution"
+new_fx '.repositories = {
+  "Alpha App": {github:"acme/alpha", slug:"alpha-app", mergeMode:"auto"},
+  "Beta App": {github:"acme/beta", slug:"beta-app", mergeMode:"onApproval", allowBotMerge:false},
+  "Gamma App": {github:"acme/GammaRepo", allowBotMerge:true},
+  "Delta App": {github:"acme/delta", slug:"delta-app", allowBotMerge:"yes"},
+  "GitLab App": {forge:"gitlab", host:"gitlab.example.com", project:"group/SubProj", allowBotMerge:true}
+} | .linear.projects = ["Alpha App"] | .merge.mode = "onApproval"'
+mkdir -p "$FX/state/claims/alpha-app/ENG-201" "$FX/state/claims/alpha-app/ENG-202" "$FX/state/claims/beta-app/ENG-203" "$FX/state/claims/beta-app/ENG-204" "$FX/state/claims/beta-app/ENG-205" "$FX/state/claims/beta-app/ENG-206" "$FX/state/claims/beta-app/ENG-207"
+printf '%s\n' '{"issue":"ENG-201","repo":"acme/alpha","stage":"dev"}' > "$FX/state/claims/alpha-app/ENG-201/state.json"
+printf '%s\n' '{"issue":"ENG-202","repo":"acme/alpha","stage":"dev","onHold":true}' > "$FX/state/claims/alpha-app/ENG-202/state.json"
+printf '%s\n' '{"issue":"ENG-203","repo":"acme/beta","stage":"claimed"}' > "$FX/state/claims/beta-app/ENG-203/state.json"
+printf '%s\n' '{"issue":"ENG-204","repo":"acme/beta","stage":"done"}' > "$FX/state/claims/beta-app/ENG-204/state.json"
+printf '%s\n' '{"issue":"ENG-205","repo":"acme/beta","stage":"released"}' > "$FX/state/claims/beta-app/ENG-205/state.json"
+printf '%s\n' '{"issue":"ENG-206","repo":"acme/beta","stage":"dev","kind":"idea"}' > "$FX/state/claims/beta-app/ENG-206/state.json"
+printf '%s\n' '{"issue":"ENG-207","repo":"acme/beta","stage":"dev","kind":"impl","onHold":true}' > "$FX/state/claims/beta-app/ENG-207/state.json"
+run_sf "$FX"
+okj "slotsUsed and held sum implementation claims across two repositories" '.limits.slotsUsed == 2 and .limits.held == 2' "$T/log/out"
+okj "repository mergeMode resolves override, repository false, global mode and non-boolean fail-safe" '.repositories | map({name, mergeMode}) == [{"name":"Alpha App","mergeMode":"auto"},{"name":"Beta App","mergeMode":"never"},{"name":"Gamma App","mergeMode":"onApproval"},{"name":"Delta App","mergeMode":"never"},{"name":"GitLab App","mergeMode":"onApproval"}]' "$T/log/out"
+okj "repository slug falls back to lowercased last path segment and GitLab URL is built" '.repositories | (any(.[]; .name == "Gamma App" and .slug == "gammarepo") and any(.[]; .name == "GitLab App" and .slug == "subproj" and .forge == "gitlab" and .url == "https://gitlab.example.com/group/SubProj"))' "$T/log/out"
+jq '.merge.allowBotMerge = false' "$FX/intake-policy.json" > "$FX/pol.tmp" && mv "$FX/pol.tmp" "$FX/intake-policy.json"
+run_sf "$FX"
+okj "global allowBotMerge false turns every repository mergeMode into never" '.repositories | all(.[]; .mergeMode == "never")' "$T/log/out"
+jq '.merge.allowBotMerge = "yes"' "$FX/intake-policy.json" > "$FX/pol.tmp" && mv "$FX/pol.tmp" "$FX/intake-policy.json"
+run_sf "$FX"
+okj "non-boolean global allowBotMerge fail-safe turns every mergeMode into never" '.repositories | all(.[]; .mergeMode == "never")' "$T/log/out"
+
+echo "--- 10. order and caps"
+new_fx
+mkdir -p "$FX/state/claims/test-app" "$FX/logs"
+for i in $(seq 0 59); do
+  key="DON-$((100 + i))"
+  ts=$(iso_at $((NOW_EPOCH - (i + 1) * 60)))
+  mkdir -p "$FX/state/claims/test-app/$key"
+  printf '{"issue":"%s","repo":"acme/test-app","stage":"done","startedAt":"%s","stageStartedAt":"%s","updatedAt":"%s"}\n' "$key" "$ts" "$ts" "$ts" > "$FX/state/claims/test-app/$key/state.json"
+done
+mkdir -p "$FX/state/claims/test-app/ACT-1" "$FX/state/claims/test-app/ACT-2"
+printf '{"issue":"ACT-1","repo":"acme/test-app","stage":"dev","stageStartedAt":"%s"}\n' "$(ago_s 30)" > "$FX/state/claims/test-app/ACT-1/state.json"
+printf '{"issue":"ACT-2","repo":"acme/test-app","stage":"claimed"}\n' > "$FX/state/claims/test-app/ACT-2/state.json"
+{
+  for k in $(seq 0 24); do
+    ts=$(iso_at $((NOW_EPOCH - k * 10)))
+    if [ "$k" = 0 ]; then
+      printf '{"time":"%s","event":"merged","issue":"LOG-0","stage":"merge","result":"x"}\n' "$ts"
+    elif [ "$k" = 1 ]; then
+      printf '{"time":"%s","event":"worker_start","issue":"LOG-1","stage":"dev","model":"acme/model-a"}\n' "$ts"
+    else
+      printf '{"time":"%s","issue":"LOG-%s","stage":"dev","result":"x"}\n' "$ts" "$k"
+    fi
+  done
+} > "$FX/logs/factory.jsonl"
+run_sf "$FX"
+okj "order and caps: 2 active plus exactly 50 finished claims" '(.claims | length == 52) and (.claims | map(select(.stage == "done")) | length == 50)' "$T/log/out"
+okj "order and caps: every active claim appears" '.claims | ([.[] | select(.issue == "ACT-1" or .issue == "ACT-2")] | length == 2) and any(.[]; .issue == "ACT-2" and .lastProgressAt == null)' "$T/log/out"
+okj "order and caps: newest 50 finished claims are kept and oldest 10 dropped" '(.claims | any(.[]; .issue == "DON-100") and any(.[]; .issue == "DON-149")) and (.claims | all(.[]; .issue != "DON-150" and .issue != "DON-159"))' "$T/log/out"
+okj "order and caps: claims sorted newest first with unknown times last" '(.claims as $c | ($c[0].issue == "ACT-1") and ($c[-1].issue == "ACT-2") and (([$c[] | select(.lastProgressAt != null) | .lastProgressAt]) == ([$c[] | select(.lastProgressAt != null) | .lastProgressAt] | sort | reverse)))' "$T/log/out"
+T0=$(iso_at "$NOW_EPOCH"); T19=$(iso_at $((NOW_EPOCH - 190)))
+okj "order and caps: recent capped at 20, newest first, event types mapped" "(.recent | (length == 20) and (.[0].time == \"$T0\") and (.[0].type == \"merged\") and (.[1].type == \"worker_start\") and (.[19].time == \"$T19\") and all(.[]; .issue != \"LOG-24\"))" "$T/log/out"
+ok "order and caps: raw result text is not emitted" "! grep -Fq 'result' '$T/log/out'"
+
+echo "--- 11. privacy"
+new_fx
+mkdir -p "$FX/state/claims/test-app/ENG-301" "$FX/state/claims/ENG-302" "$FX/logs"
+SECRET_HOME="$HOME/secret/private/path"
+jq -nc --arg t "$(ago 3)" --arg p "$SECRET_HOME" '{issue:"ENG-301",repo:"acme/test-app",stage:"dev",stageStartedAt:$t,prompt:("PROMPT_CONTENT_SECRET " + $p),result:"RESULT_TEXT_SECRET",agentMessage:"AGENT_MESSAGE_SECRET",token:"ghp_SECRET_TOKEN",title:"TITLE_SECRET",mergeSubject:($p + "/subject"),description:"/Users/alice/private/secret"}' > "$FX/state/claims/test-app/ENG-301/state.json"
+jq -nc --arg t "$(ago 4)" --arg p "$SECRET_HOME" '{issue:"ENG-302",repo:"acme/test-app",stage:"claimed",stageStartedAt:$t,prompt:("OLD_PROMPT_SECRET " + $p),token:"ghp_OLD_SECRET"}' > "$FX/state/claims/ENG-302/state.json"
+{
+  printf '{"time":"%s","event":"worker_start","issue":"ENG-301","stage":"dev","model":"acme/model-a","result":"LOG_RESULT_SECRET","prompt":"LOG_PROMPT_SECRET","token":"ghp_LOG_SECRET"}\n' "$(ago 2)"
+  printf '{"time":"%s","issue":"ENG-301","stage":"dev","result":"LOG_RESULT_SECRET_2"}\n' "$(ago 1)"
+} > "$FX/logs/factory.jsonl"
+run_sf "$FX"
+ok "privacy: status exits 0" "[ $RC = 0 ]"
+okj "privacy: claims keep null title and issueUrl" '.claims | all(.[]; .title == null and .issueUrl == null)' "$T/log/out"
+ok "privacy: no HOME path, /Users/ or prompt/result/token text appears" "! grep -Fq '$HOME' '$T/log/out' && ! grep -Fq '/Users/' '$T/log/out' && ! grep -Fq 'SECRET' '$T/log/out' && ! grep -Fq 'prompt' '$T/log/out' && ! grep -Fq 'result' '$T/log/out'"
+ok "privacy: no absolute file path from the fixture appears" "! grep -Fq '$SECRET_HOME' '$T/log/out' && ! grep -Fq '/private/secret' '$T/log/out'"
+
+echo "--- 12. usage and failures"
+out=$("$STATUS" --json --remote 2>"$T/log/err"); rc=$?
+ok "--remote exits 2" "[ $rc = 2 ]"
+ok "--remote prints the fixed message on stderr" "grep -qx 'status.sh: --remote is not implemented yet' '$T/log/err'"
+ok "--remote prints no JSON on stdout" "[ -z \"\$out\" ]"
+out=$("$STATUS" --json --bogus 2>"$T/log/err"); rc=$?
+ok "unknown flag exits 2" "[ $rc = 2 ]"
+ok "unknown flag prints a usage line and no JSON" "grep -q 'usage: status.sh' '$T/log/err' && [ -z \"\$out\" ]"
+"$STATUS" --help > "$T/log/help" 2>&1; rc=$?
+ok "--help exits 0 and prints usage" "[ $rc = 0 ] && grep -q 'usage: status.sh' '$T/log/help'"
+MISSING="$T/missing-install"; mkdir -p "$MISSING"
+run_sf "$MISSING"
+ok "missing policy still exits 0" "[ $RC = 0 ]"
+check_shape "missing policy" "$T/log/out"
+okj "missing policy sets factory-files failed with fixed message and null claims/ownerQueue/repositories" '.sources | map(select(.name == "factory-files")) | .[0].state == "failed" and .[0].message == "factory files read failed"' "$T/log/out"
+okj "missing policy sets claims, ownerQueue, repositories and all limit fields to null" '.claims == null and .ownerQueue == null and .repositories == null and .factory.enabled == null and (.limits | all(.[]; . == null))' "$T/log/out"
+mkdir -p "$T/nojq"
+ln -s /bin/date "$T/nojq/date"
+ln -s /usr/bin/tail "$T/nojq/tail"
+out=$(PATH="$T/nojq" "$STATUS" --json --sf "$MINFX" 2>"$T/log/err"); rc=$?
+ok "missing jq exits 1 with one line and no JSON" "[ $rc = 1 ] && [ -z \"\$out\" ] && [ \"\$(wc -l < '$T/log/err' | tr -d ' ')\" = 1 ]"
+: "$out"
+
+echo
+echo "RESULT: $pass passed, $fail failed"
+[ "$fail" = 0 ]
