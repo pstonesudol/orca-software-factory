@@ -68,26 +68,73 @@ ok "doc applies CI wait limit to any stage with pending checks" "grep -Fq 'any o
 ok "doc warns ownerQueue can be empty or partial on failed sources" "grep -Fq '\`ownerQueue\` can be \`[]\` or partial' '$DOC'"
 ok "doc does not name hold time as a waitingSince source" "! grep -Fq 'hold time or stage start' '$DOC'"
 ok "doc marks deviations as proposed for owner confirmation" "grep -Fq 'proposed deviations from the ticket' '$DOC'"
+ok "doc says the owner has not confirmed the proposed deviations" "grep -Fq 'owner has not confirmed them yet' '$DOC'"
+ok "doc says a null review route means the default worker route" "grep -Fq 'a null \`route\` means the default worker route' '$DOC'"
+ok "doc says the worker route stores no review verdict field" "grep -Fq 'the worker route stores no verdict field' '$DOC'"
+ok "doc limits emitted review routes to worker-fallback or bot" "grep -Fq '\`claims[].review.route\`: \`worker-fallback\` or \`bot\`' '$DOC'"
+ok "doc documents the manual merge owner action phrase" "grep -Fq '\`merge the pull request by hand\`' '$DOC'"
+ok "doc selects ownerAction by repository mergeMode" "grep -Fq 'select it by the repository \`mergeMode\`' '$DOC'"
+ok "doc documents configurable approval label and command" "grep -Fq 'merge.approval.approvedLabel' '$DOC' && grep -Fq '\`approval_cmd\` in \`bin/lib.sh\`' '$DOC'"
+ok "doc says claims null means the claims source could not be read" "grep -Fq '\`claims\` is \`null\` only when the claims source could not be read' '$DOC'"
+ok "doc says claims empty means claims were read and are empty" "grep -Fq '\`claims: []\` means the claims were read and there are none' '$DOC'"
+ok "doc does not say claims empty with a failed source means the claims source could not be read" "! grep -Fq '\`claims: []\` together with a \`failed\` source means the claims source could not be read' '$DOC'"
+ok "doc exempts pending CI within the limit from stuck" "grep -Fq 'pending checks within \`limits.ciWaitMaxMinutes\`' '$DOC'"
+ok "doc documents the fresh-push exemption" "grep -Fq 'fresh-push exemption' '$DOC' && grep -Fq 'CI_PUSH_AGE' '$DOC'"
+ok "doc ties the ciWaitStartedAt fallback to ciWaitHead" "grep -Fq '\`ciWaitStartedAt\` applies only when \`ciWaitHead\` equals the PR head' '$DOC'"
+ok "doc lists ops-only needs-human tickets in ownerQueue" "grep -Fq 'ops-only child tickets created by \`bin/idea-split.sh\`' '$DOC'"
+ok "doc does not limit needs-human ownerQueue rows to released gave-up claims" "! grep -Fq 'while it is in the released gave-up state' '$DOC'"
 
-fields=(
-  schemaVersion generatedAt factory limits repositories claims ownerQueue sweeps recent sources
-  enabled templateCommit
-  slots slotsUsed held maxHeld stageTimeoutMinutes ciWaitMaxMinutes maxAttempts
-  name slug forge url mergeMode
-  issue title issueUrl kind repository
-  stage status statusReason needsOwner ownerAction attempts skipped
-  startedAt stageStartedAt lastProgressAt waitingSince timeoutAt
-  blockedBy pr review worker workspace
-  route verdict approved waitUntil number state checks role live model branch
-  type since lastRunAt lastStatus time readAt message
+block_headings=(
+  '### Top level'
+  '### `factory`'
+  '### `limits`'
+  '### `repositories[]`'
+  '### `claims[]` identity'
+  '### `claims[]` state'
+  '### `claims[]` times'
+  '### `claims[].blockedBy`'
+  '### `claims[].review`'
+  '### `claims[].pr`'
+  '### `claims[].worker`'
+  '### `claims[].workspace`'
+  '### `ownerQueue[]`'
+  '### `sweeps[]`'
+  '### `recent[]`'
+  '### `sources[]`'
 )
-missing_fields=""
-for field in "${fields[@]}"; do
-  if ! grep -Fq "\`$field\`" "$DOC"; then
-    missing_fields="$missing_fields $field"
-  fi
+block_fields=(
+  'schemaVersion generatedAt factory limits repositories claims ownerQueue sweeps recent sources'
+  'enabled templateCommit'
+  'slots slotsUsed held maxHeld stageTimeoutMinutes ciWaitMaxMinutes maxAttempts'
+  'name slug forge url mergeMode'
+  'issue title issueUrl kind repository'
+  'stage status statusReason needsOwner ownerAction attempts skipped'
+  'startedAt stageStartedAt lastProgressAt waitingSince timeoutAt'
+  'pr issue'
+  'route verdict approved waitUntil'
+  'number url state checks'
+  'role live model'
+  'name branch'
+  'type issue title since url'
+  'name enabled lastRunAt lastStatus'
+  'time issue type stage'
+  'name state readAt message'
+)
+for i in "${!block_headings[@]}"; do
+  heading="${block_headings[$i]}"
+  section_body=$(awk -v h="$heading" '
+    $0 == h { on=1; next }
+    on && /^##/ { exit }
+    on { print }
+  ' "$DOC")
+  missing_fields=""
+  for field in ${block_fields[$i]}; do
+    if ! printf '%s\n' "$section_body" | grep -Fq "| \`$field\` |"; then
+      missing_fields="$missing_fields $field"
+    fi
+  done
+  ok "doc field table $heading documents every field" "[ -z '$missing_fields' ]"
 done
-ok "doc documents every contract field in backticks" "[ -z '$missing_fields' ]"
 
 echo "--- example shape"
 shopt -s nullglob
@@ -152,9 +199,11 @@ for f in "${files[@]}"; do
   ok "$base: claim status is null or in closed list" \
     "jq -e '(.claims // []) | all(.[]; (.status == null) or (.status as \$v | [\"done\",\"needs-you-gave-up\",\"needs-you-approve-merge\",\"needs-you-decision\",\"waiting-other-work\",\"waiting-reviews\",\"merging\",\"stuck\",\"at-risk\",\"working\",\"requeued\"] | index(\$v) != null))' '$f' >/dev/null"
   ok "$base: claim review route is null or in closed list" \
-    "jq -e '(.claims // []) | all(.[]; (.review.route == null) or (.review.route as \$v | [\"worker\",\"worker-fallback\",\"bot\"] | index(\$v) != null))' '$f' >/dev/null"
+    "jq -e '(.claims // []) | all(.[]; (.review.route == null) or (.review.route as \$v | [\"worker-fallback\",\"bot\"] | index(\$v) != null))' '$f' >/dev/null"
   ok "$base: claim review verdict is null or in closed list" \
     "jq -e '(.claims // []) | all(.[]; (.review.verdict == null) or (.review.verdict as \$v | [\"approved\",\"changes-requested\"] | index(\$v) != null))' '$f' >/dev/null"
+  ok "$base: worker routes carry no review verdict; only the bot route carries botVerdict" \
+    "jq -e '(.claims // []) | all(.[]; (.review.verdict == null) or (.review.route == \"bot\"))' '$f' >/dev/null"
   ok "$base: claim pr state is null or in closed list" \
     "jq -e '(.claims // []) | all(.[]; (.pr.state == null) or (.pr.state as \$v | [\"open\",\"merged\",\"closed\",\"draft\"] | index(\$v) != null))' '$f' >/dev/null"
   ok "$base: claim pr checks is null or in closed list" \
@@ -219,6 +268,42 @@ for f in "${files[@]}"; do
     ' '$f' >/dev/null"
   ok "$base: ownerQueue issues are unique" \
     "jq -e '((.ownerQueue // []) | map(.issue) | length) == ((.ownerQueue // []) | map(.issue) | unique | length)' '$f' >/dev/null"
+  ok "$base: claim ownerAction is a documented phrase or null" \
+    "jq -e '(.claims // []) | all(.[];
+      (.ownerAction == null) or
+      (.ownerAction == \"answer the open question on the ticket\") or
+      (.ownerAction == \"review the needs-human label\") or
+      (.ownerAction == \"merge the pull request by hand\") or
+      ((.ownerAction | type) == \"string\" and (.ownerAction | test(\"^add .+ or comment .+$\")))
+    )' '$f' >/dev/null"
+  ok "$base: claim ownerAction matches owner status" \
+    "jq -e '(.claims // []) | all(.[];
+      if .status == \"needs-you-approve-merge\" then
+        (.ownerAction == \"merge the pull request by hand\") or
+        ((.ownerAction | type) == \"string\" and (.ownerAction | test(\"^add .+ or comment .+$\")))
+      elif .status == \"needs-you-gave-up\" then .ownerAction == \"review the needs-human label\"
+      elif .status == \"needs-you-decision\" then .ownerAction == \"answer the open question on the ticket\"
+      else .ownerAction == null end
+    )' '$f' >/dev/null"
+  ok "$base: awaiting-approval ownerAction matches repository mergeMode" \
+    "jq -e '
+      (.repositories // []) as \$repos |
+      (.claims // []) | all(.[];
+        . as \$c |
+        ((\$repos | map(select(.slug == \$c.repository)) | .[0].mergeMode) // null) as \$mm |
+        if \$c.stage == \"awaiting-approval\" then
+          (if \$mm == \"never\" then \$c.ownerAction == \"merge the pull request by hand\"
+           else ((\$c.ownerAction | type) == \"string\" and (\$c.ownerAction | test(\"^add .+ or comment .+$\"))) end)
+        else true end
+      )' '$f' >/dev/null"
+  ok "$base: awaiting-approval claims are on onApproval or never repositories" \
+    "jq -e '
+      (.repositories // []) as \$repos |
+      (.claims // []) | all(.[];
+        . as \$c |
+        ((\$repos | map(select(.slug == \$c.repository)) | .[0].mergeMode) // null) as \$mm |
+        if \$c.stage == \"awaiting-approval\" then (\$mm == \"onApproval\" or \$mm == \"never\") else true end
+      )' '$f' >/dev/null"
   ok "$base: recent has at most 20 entries" \
     "jq -e '(.recent == null) or (.recent | type == \"array\" and length <= 20)' '$f' >/dev/null"
   ok "$base: no DEV- ticket key appears" "! grep -q 'DEV-' '$f'"
