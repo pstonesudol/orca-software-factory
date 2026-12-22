@@ -55,6 +55,8 @@ Start with the master switch off. Nothing below acts on real tickets until step 
 
 Bots are created in Orca (one per role, harness `opencode`). A bot's model is a UI setting stored by Orca; there is no CLI to change it. Set these exact ids:
 
+See [Meet the bots](../README.md#meet-the-bots) in the README for what each bot does and how work moves between them; this guide keeps the model settings and the detailed rules.
+
 | Bot | Model setting (exact id) | Notes |
 |---|---|---|
 | Factory Lead | `<provider>/<model-id>` | orchestrator; its address is `bot:<id>`, use the id not the name |

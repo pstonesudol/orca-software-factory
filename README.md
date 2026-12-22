@@ -73,6 +73,48 @@ The template targets **macOS**, with a forge layer for **GitHub and GitLab** (`b
 - **Before merge:** The factory checks for an approved review comment on the latest PR head. A branch update can carry the review forward if the diff is unchanged.
 - **At the owner gate:** Add `merge-approved` or comment exactly `/merge` on the waiting PR. If the diff differs from the one recorded when the PR entered the queue, the final check voids approval and asks again.
 
+## Meet the bots
+
+A **bot** is a standing role in Orca, with its own chat and its own model setting. A **worker** is a short-lived OpenCode session started for one **stage** (one step of a ticket's pipeline) of one ticket, in that ticket's own **worktree** (a separate checkout of the repository). A **sweep** is a scheduled check the factory runs, and the **policy** is the factory's `intake-policy.json` settings file. A **claim** is the factory's record that it has taken a ticket and which stage that ticket is in. Most stages run as workers. Code review can run as either a worker or the Code Reviewer bot, chosen by `stageRouting.codeReviewer` in the policy (default `worker`; see [stage routing](docs/GUIDE.md#stage-routing-code-review-by-worker-or-by-bot) and the [playbook](docs/PLAYBOOK.md#stage-routing-code-review-by-worker-or-by-bot)).
+
+| Bot | What it does | When it works | Who it hands its result to | What it must never do |
+| --- | --- | --- | --- | --- |
+| **Factory Lead** | Takes eligible tickets, starts one worker per stage, opens the pull request, posts the review record, runs the merge queue and closes the ticket. | On every sweep (intake every 10 minutes, health every 30 minutes, ideas every 30 minutes) and on every event automation. | The owner, Linear and the code host (GitHub or GitLab). | Merge unless `merge.allowBotMerge` is true and every `merge.requires` condition holds; enable auto-merge; bypass branch protection. |
+| **Architect** | Writes the plan and acceptance criteria to `FACTORY_PLAN.md` (never committed), and answers a held ticket's design questions in one round when Factory Lead asks. | At stage `architect`, in the idea lane design pass, and when answering a held ticket's questions. | Factory Lead. | Write code, write to Linear, or commit `FACTORY_PLAN.md`. |
+| **Lightweight Triage** | Screens the ticket before any build: small, clear, in scope, and every acceptance criterion verifiable with the factory's tools. When it is not, holds the ticket with all open questions at once. | At stage `triage`, the first stage unless skipped. | Factory Lead. | Change anything, write to Linear, or raise questions one at a time. |
+| **Spec Validator** | Checks the plan against the ticket and can reject it back to the Architect once. In the idea lane it writes the acceptance criteria and flags criteria the factory cannot verify. | At stage `spec` and in the idea lane criteria pass. | Factory Lead. | Change code, reject more than once, or write to Linear. |
+| **Developer** | Implements the plan on `factory/<TICKET>` branches with Conventional Commit messages, adds tests and the `changelog.d/<TICKET>.md` entry, runs the pre-handoff checks and reports one line per check. | At stage `dev`, after the overlap gate passes. | Factory Lead. | Merge, enable auto-merge, bypass branch protection, touch `main`, edit `CHANGELOG.md` directly, or be its own only validator. |
+| **QA Validator** | Verifies each acceptance criterion independently. It reports the exact command, its result and PASS or FAIL per criterion, with a verdict line `QA: PASS` or `QA: FAIL`. | At stage `qa`. | Factory Lead, whose `bin/review-comment.sh` puts the evidence on the pull request. | Fix code, or pass a criterion without saying how it was checked. |
+| **Code Reviewer** | Reviews `git diff origin/<base>...HEAD`, reads the Linear ticket first and the plan second, and lists blocking findings with a verdict. | At stage `review`, as a worker or as a bot depending on `stageRouting.codeReviewer`. | Factory Lead, which posts the verdict as the review comment. | Comment, push, merge, or reject on the plan alone when the plan and the ticket disagree. |
+| **PR Maintenance** | Fixes failing CI (automated checks), review comments and conflicts on a factory pull request. It always pushes (never force pushes), waits for CI in the foreground and reports the new head sha (the latest commit id). | At stage `fix`, up to `limits.maxRemediationAttempts` rounds, one fixer per pull request under the `pr-<N>` lock. | Factory Lead, which voids the old review with `bin/clear-approval.sh` and requests a fresh review. | Merge, force push, or request a review from an app. |
+| **Complex Escalation** | Takes one hard problem a normal stage could not finish, and may fix, commit and push on a factory branch that has an active claim. | Once, after a stage has failed twice. It is not part of a normal ticket. | Factory Lead, with `RESULT: NEEDS HUMAN` when the fix is unclear or out of scope. | Merge, push to `main`, touch a branch outside an active claim, or change the policy or branch protection. |
+| **Installer** | Carries one owner-approved merged fix from this template into the live factory at `~/.orca/software-factory` with `bin/install-fix.sh`, after the safety and approval gates. It reports the backup path and the one-line rollback command. | Only when the owner asks and the factory is idle. It is not part of a normal ticket. | The owner, in its own bot channel, and through Factory Lead for anything written to Linear. | Add `install-approved` itself, run while a claim, merge or remediation is active, touch `intake-policy.json`, `logs/` or the owner's bot folders, or push or merge. |
+
+Model settings and setup are in [Bot setup](docs/GUIDE.md#bot-setup-one-time-manual), [Model roster](docs/GUIDE.md#model-roster) and [Stage routing](docs/GUIDE.md#stage-routing-code-review-by-worker-or-by-bot) in the guide. The detailed procedure is in the [playbook](docs/PLAYBOOK.md).
+
+### How they work together
+
+This walkthrough follows one example ticket from release to merge. `ENG-1` and `acme/storefront` are example values, so substitute your own ticket key and repository.
+
+1. The owner releases the ticket: remove `plan-approval-required` and add `agent-ready`. Both changes are made by the owner.
+2. The intake sweep claims it. Factory Lead sets the Linear ticket to In Progress, adds a comment, and creates the ticket's worktree and branch `factory/ENG-1`.
+3. Lightweight Triage screens the ticket and reports back to Factory Lead.
+4. The Architect writes `FACTORY_PLAN.md` with the plan and acceptance criteria, then reports back.
+5. The Spec Validator checks the plan against the ticket and reports back.
+6. Factory Lead runs the overlap gate (`bin/overlap.sh`), which checks whether another open pull request or active ticket touches the same files. An overlap parks the ticket instead of building.
+7. The Developer implements the plan on branch `factory/ENG-1`, adds tests and `changelog.d/ENG-1.md`, runs the pre-handoff checks and reports one line per check.
+8. The QA Validator re-runs the checks and reports the exact command, result and PASS or FAIL for every acceptance criterion.
+9. The Code Reviewer reviews the diff and reports a verdict. Factory Lead opens the pull request and posts the verdict, findings and QA evidence as one review comment.
+10. The owner decides: with `merge.allowBotMerge` true and `merge.mode` set to `onApproval`, the factory waits with `awaiting-merge-approval` until the owner adds `merge-approved` or comments `/merge`; with bot merges off (the default) a human merges. Factory Lead then sets the ticket to Done and removes the worktree and branch.
+
+**Every result goes back to Factory Lead.** Each stage reports its result to Factory Lead, which starts the next stage. The other bots never pass work directly to each other.
+
+**Only Factory Lead writes to Linear.** The other bots may read Linear with `orca linear`, and they report back to Factory Lead instead of changing a ticket.
+
+**When something goes wrong.** A failed check or a review comment goes to PR Maintenance under the pull request lock. A stage that fails twice gets one try from the escalation model; if it fails again, the ticket gets the `needs-human` label, a comment explains why and the claim is released. A held triage question gets one Architect round; after that the owner is asked. Questions only the owner can answer (money, limits, models, merge approval, security, production, priorities and choices) go straight to the owner. A stuck claim is released by the watchdog (the health sweep check) with `needs-human`.
+
+**What can be skipped.** Only `triage` and `spec` can be skipped, through `stages.skip` in the policy or the `docs-only` label on the ticket. `architect`, `dev`, `qa`, `review` and `fix` always run. Complex Escalation and the Installer are not part of a normal ticket.
+
 ## Labels
 
 These are the default label names. Most can be changed in `intake-policy.json` under `linear.requiredLabels`, `linear.excludedLabels`, `ideas.labels.*`, `merge.approval.ticketLabels`, `merge.approval.awaitingLabel`, `merge.approval.approvedLabel` and `watch.label`. `linear.requiredLabels` is informational only: no runtime script reads it. These names are hardcoded in scripts and must stay as they are unless those scripts are edited too:
