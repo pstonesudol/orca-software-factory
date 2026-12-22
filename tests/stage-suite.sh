@@ -78,6 +78,8 @@ ok "fix spec: requires commit in small steps" "grep -q 'commit in small steps' '
 ok "fix spec: runs the affected suites plus lint" "grep -q 'run the affected suites plus lint' '$FIX'"
 ok "fix spec: requires shellcheck only for a shell repository" "grep -q 'shellcheck only when this is a shell repository' '$FIX' && grep -q 'never invent it for a repository with no shell scripts' '$FIX'"
 ok "fix spec: does not run the full suite set locally before the push" "grep -q 'Do not run the full suite set locally before the push' '$FIX' && grep -q 'CI runs every suite in its parallel jobs' '$FIX'"
+ok "fix spec: states the fallback with no test suites" "grep -q 'When the repository has no test suites, say so instead of inventing one' '$FIX'"
+ok "fix spec: runs the documented suite command before pushing when CI does not run the suites" "grep -q 'when CI does not run the suites' '$FIX' && grep -q \"run the suite command the repository's docs name before pushing\" '$FIX'"
 ok "fix spec: pushes without force pushing" "grep -q 'push the branch (never force push)' '$FIX'"
 ok "fix spec: waits for CI in the foreground until every check settles and fixes failures" "grep -q 'wait for CI in the foreground until every check settles' '$FIX' && grep -q 'do not return until then' '$FIX' && grep -q 'fix any failure CI reports' '$FIX'"
 ok "fix spec: reports the new head sha" "grep -q 'report the new head sha' '$FIX'"
