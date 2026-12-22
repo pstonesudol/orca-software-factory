@@ -5,6 +5,8 @@
 #   "==> tests/<name>-suite.sh" lines of the Test suites step (rounded to the nearest
 #   whole second, with a 1 second minimum). shard-suites-suite and readme-bots-suite were
 #   added in their changes and timed locally (subsecond, recorded as 1).
+#   resolve-threads-suite was added in a later change and timed locally too
+#   (21 seconds, two fake HOME/stub setups).
 # Format: <suite-name><TAB><seconds>. A suite with no row gets the default weight of 60.
 approval-suite	29
 approval-sweep-suite	12
@@ -33,6 +35,7 @@ precheck-health-suite	11
 precheck-intake-suite	20
 readme-bots-suite	1
 recover-suite	17
+resolve-threads-suite	21
 review-comment-suite	4
 review-suite	41
 run-suite	19
