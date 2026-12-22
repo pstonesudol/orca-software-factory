@@ -9,18 +9,6 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  syntax:
-    name: scripts syntax
-    runs-on: macos-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - name: Syntax check every script
-        run: |
-          set -e
-          for f in setup/*.sh tests/*.sh prechecks/*.sh bin/*.sh shim/* scripts/*.sh automations/*.sh docs/assets/*.sh; do bash -n "$f"; done
   suites:
     name: suites ${{ matrix.shard }}
     runs-on: macos-latest
@@ -33,6 +21,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Syntax check every script
+        run: |
+          set -e
+          for f in setup/*.sh tests/*.sh prechecks/*.sh bin/*.sh shim/* scripts/*.sh automations/*.sh docs/assets/*.sh; do bash -n "$f"; done
       - name: Test suites shard
         env:
           SHARD: ${{ matrix.shard }}
@@ -52,7 +44,7 @@ jobs:
           exit "$failed"
   tests:
     name: tests
-    needs: [syntax, suites]
+    needs: [suites]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
