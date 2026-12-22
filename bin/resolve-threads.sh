@@ -1,23 +1,28 @@
 #!/bin/bash
 # resolve-threads.sh KEY PR --fixed FILE
-# Resolves a review thread only when the worker names it in FILE (one FIXED-THREAD: <thread id or path:line> line
-# each, read from the worker's reply). A name is the thread's id, or a path:line that matches exactly one open
-# thread. A bare path (an entry with a "/" and no ":line" suffix) never resolves a thread and is always refused. A
-# path:line that matches no open thread or more than one is also refused. A refused name is reported, without
-# touching that thread, while every other named thread is still resolved; a refusal makes the whole run exit
-# nonzero. An id-shaped entry that matches no open thread (most often because it was already resolved on an earlier
-# run, or a stray leftover name) is reported as unmatched instead, without failing the run, the same as a stale
-# --fixed entry always has. Never resolves a thread whose first comment is not from a bot, or is from the
-# signed-in owner account. Never resolves a thread with a reply from a person: the factory posts from the owner's
-# own account, so login cannot tell the two apart, and any non-bot reply whose text does not end with "Authored by
-# AI" counts as a person's. A thread whose replies could not all be read (a failed read, or more reply pages than
-# the forge function fetched) stays open and is reported instead of being resolved on incomplete data. A thread that
-# is not named at all stays open and is listed in the output. Posts one pull request comment listing what it
-# resolved and why, only when something was resolved. A failed read, resolve call or comment post leaves the
-# affected threads open and exits nonzero; a failed summary comment is saved under the claim and posted on the next
-# run, even when no thread is still open. A forge or instance with no resolve route is skipped with one log line
-# and exit 0, after posting any summary for threads already resolved in the run. Re-running after a successful run
-# resolves nothing (already-resolved threads are dropped before matching) and posts no comment.
+# Resolves a review thread only when the worker names it in FILE, one line per name reading "FIXED-THREAD: <thread
+# id>"; every other line of FILE, including a prose line that happens to equal a thread id or contain a path, is
+# ignored outright, never read as a name. A name is the thread's id only: path:line was dropped (DEV-505 review)
+# because a line number drifts as a fix moves code around, so a stale path:line could resolve the wrong thread once
+# lines had shifted. An entry that is not shaped like a thread id (a path, a path:line, a bare word, anything with a
+# "/", ":" or space) is refused and reported, without touching any thread, while every other named thread is still
+# resolved; a refusal makes the whole run exit nonzero. A well-formed id that matches no open thread (most often
+# because it was already resolved on an earlier run, or a stray leftover name) is reported as unmatched instead,
+# without failing the run. Never resolves a thread whose first comment is not from a bot, or is from the signed-in
+# owner account. Never resolves a thread with a reply from a person: the factory posts from the owner's own
+# account, so login cannot tell the two apart, and any non-bot reply whose text, trimmed of trailing whitespace,
+# does not end with "Authored by AI" counts as a person's. A thread whose replies could not all be read (a failed
+# read, or more reply pages than the forge function fetched) stays open and is reported instead of being resolved on
+# incomplete data. A thread that is not named at all stays open and is listed in the output. Posts one pull request
+# comment listing what it resolved and why, only when something was resolved. A failed read, resolve call or comment
+# post leaves the affected threads open and exits nonzero; a failed summary comment is saved under the claim and
+# posted on the next run, even when no thread is still open. A forge or instance with no resolve route is skipped
+# with one log line and exit 0, after posting any summary for threads already resolved in the run. Re-running after
+# a successful run resolves nothing (already-resolved threads are dropped before matching) and posts no comment. The
+# open threads and their replies can carry large review text; that JSON is always written to a temporary file (named
+# below and removed on exit) and read back with jq's --slurpfile, never handed to jq as a command-line argument,
+# since a single argument that large risks "argument list too long" (most forcefully on Linux, whose kernel refuses
+# any one argument over 128 KiB outright, but a large enough payload hits the same wall on every platform).
 . "$(dirname "$0")/lib.sh"
 
 usage() { echo "usage: resolve-threads.sh KEY PR --fixed FILE" >&2; exit 2; }
@@ -36,6 +41,14 @@ done
 [ -n "$FIXED" ] || usage
 [ -r "$FIXED" ] || { echo "resolve-threads.sh: cannot read --fixed file: $FIXED" >&2; exit 2; }
 R=$REPO_GH
+
+# Large review text (open thread data, --fixed names) is always written to one of these temp files and read back
+# with jq's --slurpfile, never handed to jq as a command-line argument: a single argument that large risks
+# "argument list too long" on exec, most forcefully on Linux (MAX_ARG_STRLEN caps any one argument at 128 KiB), but a
+# large enough payload hits the same wall on any platform. Removed on exit, success or failure alike.
+RT_TMP_OPEN=""; RT_TMP_FIXED=""
+rt_cleanup() { rm -f "$RT_TMP_OPEN" "$RT_TMP_FIXED"; }
+trap rt_cleanup EXIT
 
 # lib.sh's own retry() short-circuits only on exit 3 (a different, GitLab-checks-specific meaning); reusing it
 # unchanged for cr_resolve_thread would spend three extra attempts retrying a permanent "this forge has no resolve
@@ -56,7 +69,8 @@ OWNER=$(retry cr_whoami "$R") || { echo "resolve-threads.sh: cannot read the sig
 
 THREADS=$(retry cr_list_review_threads "$R" "$PR") || { echo "resolve-threads.sh: cannot read the review threads of PR $PR" >&2; exit 1; }
 printf '%s' "$THREADS" | jq -e 'type=="array"' >/dev/null 2>&1 || { echo "resolve-threads.sh: cannot parse the review threads of PR $PR" >&2; exit 1; }
-OPEN=$(printf '%s' "$THREADS" | jq -c '[.[] | select(.isResolved|not)]')
+RT_TMP_OPEN=$(mktemp "$TMP/resolve-threads-$K-$PR.open.XXXXXX") || { echo "resolve-threads.sh: could not create a temporary file for the open review threads" >&2; exit 1; }
+printf '%s' "$THREADS" | jq -c '[.[] | select(.isResolved|not)]' > "$RT_TMP_OPEN" || { echo "resolve-threads.sh: could not write the open review threads of PR $PR" >&2; exit 1; }
 
 CLAIM_D="$(claim_dir "$K")"
 PENDING="$CLAIM_D/resolve-threads-$PR.pending.md"
@@ -70,34 +84,34 @@ if [ -f "$PENDING" ]; then
   fi
 fi
 
-FIXED_JSON=$(jq -R -s 'split("\n") | map(sub("^\\s*FIXED-THREAD:\\s*"; "") | sub("\\s+$"; "") | select(length>0))' < "$FIXED") || { echo "resolve-threads.sh: could not read --fixed file: $FIXED" >&2; exit 1; }
+# Only a line starting with "FIXED-THREAD:" (optional leading whitespace) ever names a thread; every other line of
+# FILE, prose or not, is dropped before it is ever compared against anything, so a line that merely happens to equal
+# a thread id or mention a path is never read as a name.
+RT_TMP_FIXED=$(mktemp "$TMP/resolve-threads-$K-$PR.fixed.XXXXXX") || { echo "resolve-threads.sh: could not create a temporary file for --fixed" >&2; exit 1; }
+jq -R -s '
+  split("\n")
+  | map(select(test("^\\s*FIXED-THREAD:\\s*")))
+  | map(sub("^\\s*FIXED-THREAD:\\s*"; "") | sub("\\s+$"; "") | select(length>0))
+' < "$FIXED" > "$RT_TMP_FIXED" || { echo "resolve-threads.sh: could not read --fixed file: $FIXED" >&2; exit 1; }
 
-RESULT=$(jq -c -n --argjson open "$OPEN" --argjson fixed "$FIXED_JSON" --arg owner "$OWNER" '
-  def category($e):
-    if ($e | test("^.*:[0-9]+$")) then "pathline"
-    elif ($e | test("/")) then "barepath"
-    else "id" end;
-  def by_name($e):
-    if (category($e) == "pathline") then
-      ($e | capture("^(?<p>.*):(?<ln>[0-9]+)$")) as $c
-      | [$open[] | select(.path != null and .path == $c.p and .line != null and (.line|tostring) == $c.ln)]
-    else
-      [$open[] | select(.id == $e)]
+RESULT=$(jq -c -n --slurpfile openf "$RT_TMP_OPEN" --slurpfile fixedf "$RT_TMP_FIXED" --arg owner "$OWNER" --arg forge "$FORGE" '
+  ($openf[0]) as $open | ($fixedf[0]) as $fixed |
+  def id_shape($e):
+    if $forge == "gitlab" then ($e | test("^[0-9a-f]+$"))
+    else ($e | test("^[A-Za-z]+_[A-Za-z0-9_-]+$"))
     end;
-  ($fixed | map({entry: ., cat: category(.), matches: by_name(.)})) as $lookups
+  def by_name($e): [$open[] | select(.id == $e)];
+  ($fixed | map({entry: ., shaped: id_shape(.), matches: by_name(.)})) as $lookups
   | {
-      refused: ([$lookups[] | select((.cat == "pathline" and (.matches|length) != 1) or .cat == "barepath") | {
+      refused: ([$lookups[] | select(.shaped|not) | {
         entry: .entry,
-        reason: (
-          if .cat == "barepath" then "a bare path never resolves a thread, name a thread id or path:line"
-          elif (.matches|length) == 0 then "matches no open thread"
-          else "matches more than one open thread" end)
+        reason: "not shaped like a thread id, name the id only"
       }]),
-      unmatched: ([$lookups[] | select(.cat == "id" and (.matches|length) == 0) | .entry]),
+      unmatched: ([$lookups[] | select(.shaped and (.matches|length) == 0) | .entry]),
       decided: ($open | map(
         . as $t
-        | (([$lookups[] | select((.matches|length) == 1 and .matches[0].id == $t.id)] | length) > 0) as $named
-        | ((.replies // []) | any(. as $r | ($r.authorIsBot|not) and (($r.body // "") | endswith("Authored by AI") | not))) as $humanreply
+        | (([$lookups[] | select(.shaped and (.matches|length) == 1 and .matches[0].id == $t.id)] | length) > 0) as $named
+        | ((.replies // []) | any(. as $r | ($r.authorIsBot|not) and ((($r.body // "") | sub("\\s+$"; "")) | endswith("Authored by AI") | not))) as $humanreply
         | (
             if ($t.authorIsBot|not) then "human-authored thread, never resolved"
             elif ($t.author == $owner) then "the signed-in account own thread, never resolved"
