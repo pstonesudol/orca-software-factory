@@ -41,9 +41,10 @@ for K in $("$SF/bin/claimctl.sh" active); do
        [ "$FRC" = 5 ] && echo "skip $K: finish busy (per-ticket claim lock held); retry next sweep"
      fi; continue;;
    closed) if [ $DRY = 1 ]; then echo "WOULD release $K: PR $PR closed"; unlock_claim; else
+       REASON="PR $PR was closed without merging while waiting for approval"
        retry orca linear label add "$K" --label needs-human >/dev/null 2>&1
-       retry orca linear comment add "$K" --body "Factory: PR $PR was closed without merging while waiting for approval. The claim is released. Authored by AI" >/dev/null 2>&1
-       retry orca linear status set "$K" --to "$RESET_STATE" >/dev/null 2>&1; "$SF/bin/claimctl.sh" release "$K" released; log "$K" approvals "PR $PR closed, released"; unlock_claim; fi; continue;;
+       retry orca linear comment add "$K" --body "Factory: $REASON. The claim is released. Authored by AI" >/dev/null 2>&1
+       retry orca linear status set "$K" --to "$RESET_STATE" >/dev/null 2>&1; "$SF/bin/claimctl.sh" release "$K" released "$REASON"; log "$K" approvals "PR $PR closed, released"; unlock_claim; fi; continue;;
   esac
   if [ $DRY = 1 ]; then
     "$SF/bin/clear-approval.sh" --dry "$K" "$PR"; CRC=$?

@@ -110,6 +110,7 @@ ok "no redundant merge is started while the lock is held" "! grep -q 'restarted 
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 "$SFT/bin/recover.sh" > "$T/log/recover-merge-free" 2>&1; rc=$?
 ok "once the lock is released, recover.sh releases at the cap" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-merge-free'"
+ok "recover.sh records the factory release reason on the claim" "jq -e '(.factoryReleaseReason // \"\") != \"\"' '$F' >/dev/null"
 
 # show() directly: missing lock, owned fresh/stale lock, and ownerless fresh/stale directory.
 out=$("$SFT/bin/lock.sh" show pr-7 2>&1); rc=$?

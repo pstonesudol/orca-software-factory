@@ -48,8 +48,8 @@
 #     (4) when the forge or instance has no resolve route (GitLab 405 only; on GitHub every nonzero gh exit, including
 #     gh's exit 4 for authentication required, is mapped to 1 so it is a real failure), any other nonzero for a real
 #     failure.
-#   cr_latest_reviews REPO NUMBER -> array of {login, state}, the latest submitted review per reviewer (GitHub only;
-#     GitLab prints nothing and exits 0 because it has no per-reviewer review state)
+#   cr_latest_reviews REPO NUMBER -> array of {login, state, at, id}, the latest submitted review per reviewer
+#     (GitHub only; GitLab prints nothing and exits 0 because it has no per-reviewer review state)
 #   cr_label_list REPO -> newline-separated label names
 #   cr_repo_info REPO -> {defaultBranch, permission, mergePipelines, ciEnabled, latestPipelineStatus,
 #     latestPipelineFailureReason} (permission: admin, maintain, write, read, none, or unknown; mergePipelines: true
@@ -67,6 +67,8 @@
 #   cr_create REPO BASE HEAD TITLE BODYFILE -> the change request URL on stdout
 #   cr_comment REPO NUMBER --body TEXT | --body-file FILE -> posts a comment
 #   cr_label_create REPO NAME COLOR DESCRIPTION / cr_label_add REPO NUMBER NAME / cr_label_remove REPO NUMBER NAME
+#   cr_label_swap REPO NUMBER ADD REMOVE -> adds ADD and removes REMOVE in one forge call, so a reader of the change
+#     request's labels never observes a moment where REMOVE is gone and ADD has not landed yet (or the reverse)
 #   cr_update_from_base REPO NUMBER -> prints "updated" or "conflict" on stdout after updating from the base branch
 #   cr_squash_merge REPO NUMBER SUBJECT BODY [EXPECTED_HEAD_SHA] -> squash merges. EXPECTED_HEAD_SHA pins the merge to the
 #     reviewed commit (the merge endpoint's own "sha" field); bin/merge.sh passes it only for GitLab (GitHub stays unchanged: forge-github.sh
@@ -84,9 +86,9 @@
 # Read only: cr_view, cr_list, cr_checks, cr_diff, cr_compare_diff, cr_merge_base, cr_branch_tip, cr_compare_files,
 #   cr_list_comments, cr_list_reviews, cr_head_pushed, cr_unresolved_threads, cr_list_review_threads, cr_latest_reviews,
 #   cr_label_list, cr_repo_info, cr_auth_check, cr_whoami.
-# Write: cr_create, cr_comment, cr_label_create, cr_label_add, cr_label_remove, cr_update_from_base, cr_squash_merge,
-#   cr_resolve_thread. FORGE_READONLY=1 makes every write function print a message and return 99 instead of acting
-#   (bin/score-pr.sh, setup/doctor.sh and prechecks/precheck-health.sh set this).
+# Write: cr_create, cr_comment, cr_label_create, cr_label_add, cr_label_remove, cr_label_swap, cr_update_from_base,
+#   cr_squash_merge, cr_resolve_thread. FORGE_READONLY=1 makes every write function print a message and return 99
+#   instead of acting (bin/score-pr.sh, setup/doctor.sh and prechecks/precheck-health.sh set this).
 FORGE="${FORGE:-github}"
 # shellcheck disable=SC2034 # read by bin/forge-gitlab.sh and bin/resolve-threads.sh, sourced/run after this file
 # cr_resolve_thread's own exit code when the forge or instance has no route to resolve a review thread (for example
@@ -146,6 +148,7 @@ cr_comment()              { _fg_dispatch_w comment "$@"; }
 cr_label_create()        { _fg_dispatch_w label_create "$@"; }
 cr_label_add()            { _fg_dispatch_w label_add "$@"; }
 cr_label_remove()        { _fg_dispatch_w label_remove "$@"; }
+cr_label_swap()           { _fg_dispatch_w label_swap "$@"; }
 cr_update_from_base()    { _fg_dispatch_w update_from_base "$@"; }
 cr_squash_merge()        { _fg_dispatch_w squash_merge "$@"; }
 cr_resolve_thread()      { _fg_dispatch_w resolve_thread "$@"; }
