@@ -66,6 +66,20 @@ ok "the log says spec was skipped because the policy asked for it" "grep -q 'ski
 ok "recover logs the skipped stage once" "[ \$(grep -c 'skipped: policy asked for it' '$SFT/logs/factory.jsonl') = 1 ]"
 ok "recover logs the ignored protected name" "grep -q 'ignored skip name: review' '$SFT/logs/factory.jsonl'"
 
+echo "--- docs-only recorded reason on the claim"
+jq '.stages.skip=[]' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+"$SFT/bin/claimctl.sh" set-stage ENG-1 spec
+jq '.skipped=["spec"] | .skipReasons={"spec":"docs-only"} | .stage="spec"' "$SFT/state/claims/test-app/ENG-1/state.json" > "$T/state" && mv "$T/state" "$SFT/state/claims/test-app/ENG-1/state.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" --dry > "$T/log/recover-docs-only-dry" 2>&1; rc=$?
+ok "recover --dry advances past the recorded docs-only skip" "[ $rc = 0 ] && grep -q 'WOULD advance ENG-1 past skipped stage spec to dev' '$T/log/recover-docs-only-dry'"
+ok "recover --dry adds no Linear issue read for the recorded skip" "! grep -q '^orca linear issue ' '$STUB_LOG'"
+"$SFT/bin/recover.sh" > "$T/log/recover-docs-only" 2>&1; rc=$?
+ok "recover.sh resumes past the skipped docs-only stage" "[ $rc = 0 ] && grep -q 'resumed ENG-1 at dev' '$T/log/recover-docs-only'"
+ok "the resumed claim's stage is dev for the docs-only skip" "jq -e '.stage==\"dev\"' '$SFT/state/claims/test-app/ENG-1/state.json' >/dev/null"
+ok "recover logs the recorded docs-only reason and the next stage" "grep -q 'skipped: docs-only label, resuming at dev' '$SFT/logs/factory.jsonl'"
+ok "recover logs the docs-only skipped stage once" "[ \$(grep -c 'skipped: docs-only label' '$SFT/logs/factory.jsonl') = 1 ]"
+
 echo "--- DEV-255: recover leaves a review-wait claim to watchdog.sh"
 RF="$SFT/state/claims/test-app/ENG-1/state.json"
 NOW_S=$(date -u +%s); RW_FUTURE=$((NOW_S+600)); RW_PAST=$((NOW_S-600))

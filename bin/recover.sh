@@ -151,12 +151,12 @@ for K in $("$SF/bin/claimctl.sh" active); do
   case $STAGE in
    claimed|triage|architect|spec|dev|qa)
      NS=$(stage_of_role "$STAGE")
-     resolve_skip_list
+     claim_skip_list "$K" "$F"
      if grep -qx "$NS" <<< "$SF_SKIP_LIST"; then
-       OLD=$NS; NS=$(next_stage "$OLD")
+       OLD=$NS; NS=$(next_stage "$OLD" "$K")
        if [ $DRY = 1 ]; then echo "WOULD advance $K past skipped stage $OLD to ${NS:-none}"; unlock_claim; continue; fi
        "$SF/bin/claimctl.sh" set-stage "$K" "$NS"
-       log "$K" "$OLD" "skipped: policy asked for it, resuming at $NS"
+       log "$K" "$OLD" "skipped: $(skip_log_reason "$(skip_reason_for "$OLD")"), resuming at $NS"
      fi
      relaunch_worker "$K" "$NS" "$A";;
    review)

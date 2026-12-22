@@ -28,10 +28,26 @@ case "$ST" in
 esac
 refuse_if_unmergeable "$K" "$ST" "open the PR" "$REMEDY"
 STATE=$("$SF/bin/claimctl.sh" show "$K") || { echo "cannot read claim $K" >&2; exit 1; }
-SKIPPED=$(printf '%s' "$STATE" | jq -r '(.skipped // []) | join(", ")') || { echo "cannot parse claim $K" >&2; exit 1; }
-if [ -n "$SKIPPED" ]; then
+SKIP_POLICY_TEXT=$(skip_reason_text policy)
+SKIP_DOCS_TEXT=$(skip_reason_text docs-only)
+SKIP_LINE=$(printf '%s' "$STATE" | jq -r --arg pt "$SKIP_POLICY_TEXT" --arg dt "$SKIP_DOCS_TEXT" '
+  ["triage","architect","spec","dev","qa","review","fix"] as $order
+  | (.skipped // []) as $sk
+  | (.skipReasons // {}) as $rs
+  | ($sk | map(. as $s | { name: $s, i: (($order | index($s)) // 999),
+      token: (if ($rs[$s] // "policy") == "docs-only" then "docs-only" else "policy" end) })
+    | sort_by(.i)) as $items
+  | if ($items | length) == 0 then empty
+    elif ($items | map(.token) | unique | length) == 1 then
+      "Skipped stages: " + ($items | map(.name) | join(", ")) + " (" +
+      (if $items[0].token == "docs-only" then $dt else $pt end) + ")."
+    else
+      "Skipped stages: " + ($items | map(.name + " (" +
+        (if .token == "docs-only" then $dt else $pt end) + ")") | join(", ")) + "."
+    end') || { echo "cannot parse claim $K" >&2; exit 1; }
+if [ -n "$SKIP_LINE" ]; then
   NF=$(mktemp "${TMPDIR:-/tmp}/pr-body.XXXXXX")
-  awk -v line="Skipped stages: $SKIPPED (the policy asked for it)." '
+  awk -v line="$SKIP_LINE" '
     { lines[NR]=$0 }
     $0 ~ /Authored by AI/ { last=NR }
     END {

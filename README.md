@@ -92,6 +92,7 @@ These are the default label names. Most can be changed in `intake-policy.json` u
 | `approve-split` | Create the proposed tickets | Owner |
 | `approve-project` | Create a Linear project with milestones and tickets instead | Owner |
 | `plan-approval-required` | New ticket, not approved yet. The factory skips it | Factory. The owner removes it |
+| `docs-only` | A documentation-only ticket. The factory skips `triage` and `spec` | Owner |
 | `agent-ready` | The factory may build this | Owner |
 | `needs-human` | The factory stopped, or the work is for a person. Blocks start and merge | Factory or owner |
 | `merge-approval-required` | Always ask the owner before merging | Owner |
@@ -100,6 +101,8 @@ These are the default label names. Most can be changed in `intake-policy.json` u
 | `aspirational` | For someday. The factory skips it | Owner |
 | `install-approved` | The owner approves installing a merged fix into the live factory | Owner only, never a bot |
 | `install-approval-required` | Blocks the install until the owner removes it | Owner |
+
+`docs-only` is optional and is not part of the thirteen labels `setup/doctor.sh` requires; a ticket without it runs every stage.
 
 ### GitHub labels, on pull requests
 
