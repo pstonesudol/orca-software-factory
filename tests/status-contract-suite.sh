@@ -62,7 +62,12 @@ ok "doc defines ci-wait deadline from push time with ciWaitStartedAt fallback" \
   "grep -Fq 'PR head push time' '$DOC' && grep -Fq 'ciWaitStartedAt' '$DOC'"
 ok "doc documents claims cap" "grep -Fq '50 most recently updated' '$DOC'"
 ok "doc documents active claim status fallback" "grep -Fq 'active claim, no earlier rule matched' '$DOC'"
-ok "doc documents released without handoff status" "grep -Fq 'released, no owner handoff' '$DOC'"
+ok "doc documents requeued status for an open released ticket" "grep -Fq 'requeued, ticket open without needs-human label' '$DOC'"
+ok "doc mentions the requeued status in the closed list" "grep -Fq '\`working\`, \`requeued\`' '$DOC'"
+ok "doc applies CI wait limit to any stage with pending checks" "grep -Fq 'any other active stage whose pull request has pending checks' '$DOC'"
+ok "doc warns ownerQueue can be empty or partial on failed sources" "grep -Fq '\`ownerQueue\` can be \`[]\` or partial' '$DOC'"
+ok "doc does not name hold time as a waitingSince source" "! grep -Fq 'hold time or stage start' '$DOC'"
+ok "doc marks deviations as proposed for owner confirmation" "grep -Fq 'proposed deviations from the ticket' '$DOC'"
 
 fields=(
   schemaVersion generatedAt factory limits repositories claims ownerQueue sweeps recent sources
@@ -145,7 +150,7 @@ for f in "${files[@]}"; do
   ok "$base: claim stage is null or in known stage list" \
     "jq -e '(.claims // []) | all(.[]; (.stage == null) or (.stage as \$v | [\"claimed\",\"triage\",\"architect\",\"spec\",\"dev\",\"qa\",\"review\",\"fix\",\"ci-wait\",\"pr-maintenance\",\"merge-queue\",\"merging\",\"awaiting-approval\",\"done\",\"released\",\"idea-design\",\"idea-criteria\"] | index(\$v) != null))' '$f' >/dev/null"
   ok "$base: claim status is null or in closed list" \
-    "jq -e '(.claims // []) | all(.[]; (.status == null) or (.status as \$v | [\"done\",\"needs-you-gave-up\",\"needs-you-approve-merge\",\"needs-you-decision\",\"waiting-other-work\",\"waiting-reviews\",\"merging\",\"stuck\",\"at-risk\",\"working\"] | index(\$v) != null))' '$f' >/dev/null"
+    "jq -e '(.claims // []) | all(.[]; (.status == null) or (.status as \$v | [\"done\",\"needs-you-gave-up\",\"needs-you-approve-merge\",\"needs-you-decision\",\"waiting-other-work\",\"waiting-reviews\",\"merging\",\"stuck\",\"at-risk\",\"working\",\"requeued\"] | index(\$v) != null))' '$f' >/dev/null"
   ok "$base: claim review route is null or in closed list" \
     "jq -e '(.claims // []) | all(.[]; (.review.route == null) or (.review.route as \$v | [\"worker\",\"worker-fallback\",\"bot\"] | index(\$v) != null))' '$f' >/dev/null"
   ok "$base: claim review verdict is null or in closed list" \
