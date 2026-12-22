@@ -57,8 +57,8 @@ template_version() { # print the X.Y.Z version in VERSION, or nothing when it is
     return 0
   done < "$HERE/VERSION"
 }
-write_manifest() { # rebuild SNAP/manifest.json from the current snapshot files; $1 is the version to record
-  local tc mf tmp v="${1:-}"
+write_manifest() { # rebuild SNAP/manifest.json from the current snapshot files; $1 is the installed version, $2 the incomplete upgrade version (optional)
+  local tc mf tmp v="${1:-}" inc="${2:-}"
   tc=$(git -C "$HERE" rev-parse HEAD 2>/dev/null || echo unknown)
   mf=$(mktemp "${TMPDIR:-/tmp}/sf-manifest.XXXXXX") || return 1
   tmp="$SNAP/manifest.json.tmp.$$"
@@ -72,9 +72,9 @@ write_manifest() { # rebuild SNAP/manifest.json from the current snapshot files;
           [ ${#h} -eq 64 ] || { echo "invalid checksum for $f" >&2; exit 1; }
           printf '%s\t%s\n' "$h" "${f#./}"
         done ) > "$mf" || { rm -f "$mf"; return 1; }
-  if jq -Rn --arg c "$tc" --arg v "$v" '
+  if jq -Rn --arg c "$tc" --arg v "$v" --arg i "$inc" '
     [inputs | select(length>0) | split("\t") | {key:.[1], value:.[0]}]
-    | {templateCommit:$c, version:$v, files:(from_entries)}
+    | {templateCommit:$c, version:$v, incompleteVersion:$i, files:(from_entries)}
   ' "$mf" > "$tmp" && mv "$tmp" "$SNAP/manifest.json"; then
     rm -f "$mf"
     return 0
@@ -263,6 +263,7 @@ if [ "$UPGRADE" = 1 ]; then
   }
 
   PREV_VERSION=$(jq -r '.version // empty' "$SNAP/manifest.json" 2>/dev/null)
+  PREV_INCOMPLETE=$(jq -r '.incompleteVersion // empty' "$SNAP/manifest.json" 2>/dev/null)
   for f in "$HERE"/bin/*.sh; do upgrade_one "bin/$(basename "$f")" "bin/$(basename "$f")" exe; done
   for f in "$HERE"/shim/*; do upgrade_one "shim/$(basename "$f")" "shim/$(basename "$f")" exe; done
   for f in "$HERE"/prechecks/*.sh; do upgrade_one "prechecks/$(basename "$f")" "$(basename "$f")" exe; done
@@ -282,23 +283,38 @@ if [ "$UPGRADE" = 1 ]; then
     [ "$BAD" = 0 ] || exit 1
     exit 0
   fi
-  NEW_VERSION=$(template_version)
-  RECORD_VERSION="$PREV_VERSION"
-  if [ "$CONFLICTS" = 0 ] && [ "$BAD" = 0 ] && [ -z "${SF_UPGRADE_ALLOW+x}" ]; then RECORD_VERSION="$NEW_VERSION"; fi
-  if [ "$CHANGED" -gt 0 ] || [ "$REFRESHED" -gt 0 ] || [ "$RECORD_VERSION" != "$PREV_VERSION" ]; then
-    write_manifest "$RECORD_VERSION" || { echo "failed to rebuild $SNAP/manifest.json" >&2; exit 1; }
-  fi
   for f in "$TARGET"/bin/*.sh "$TARGET"/precheck-*.sh "$TARGET"/prompts/create-automations.sh; do
     bash -n "$f" 2>/dev/null || { echo "syntax error: $f" >&2; BAD=1; }
   done
   LEFT=$(grep -rhoE '<(Project Name|TEAM|repo|github-owner|path-to-checkout|linear-workspace|CHECKS_RE|project-slug)>' "$TARGET/bin" "$TARGET"/precheck-*.sh "$TARGET/PLAYBOOK.md" "$TARGET/prompts" "$TARGET/scorers" "$TARGET/bots-rendered" 2>/dev/null | sort -u | tr '\n' ' ')
   [ -z "$LEFT" ] || { echo "unreplaced placeholders: $LEFT" >&2; BAD=1; }
+  NEW_VERSION=$(template_version)
+  RECORD_VERSION="$PREV_VERSION"
+  INCOMPLETE_VERSION="$PREV_INCOMPLETE"
+  if [ -n "${SF_UPGRADE_ALLOW+x}" ]; then
+    # A selected-subset apply (bin/install-fix.sh) leaves the version fields exactly as they were.
+    INCOMPLETE_VERSION="$PREV_INCOMPLETE"
+  elif [ "$CONFLICTS" = 0 ] && [ "$BAD" = 0 ]; then
+    RECORD_VERSION="$NEW_VERSION"
+    INCOMPLETE_VERSION=""
+  elif [ -n "$NEW_VERSION" ] && [ "$NEW_VERSION" != "$PREV_VERSION" ]; then
+    INCOMPLETE_VERSION="$NEW_VERSION"
+  fi
+  if [ "$CHANGED" -gt 0 ] || [ "$REFRESHED" -gt 0 ] || [ "$RECORD_VERSION" != "$PREV_VERSION" ] || [ "$INCOMPLETE_VERSION" != "$PREV_INCOMPLETE" ]; then
+    write_manifest "$RECORD_VERSION" "$INCOMPLETE_VERSION" || { echo "failed to rebuild $SNAP/manifest.json" >&2; exit 1; }
+  fi
   echo "Upgrade summary: $CHANGED file(s) upgraded, $REFRESHED snapshot(s) refreshed, $CONFLICTS conflict(s). The policy was not changed."
   if [ -n "$NEW_VERSION" ] && [ "$RECORD_VERSION" != "$NEW_VERSION" ]; then
     if [ "$CONFLICTS" -gt 0 ]; then
-      echo "Version not advanced: $CONFLICTS conflict(s) left; the install still records ${PREV_VERSION:-unknown}."
+      if [ "$INCOMPLETE_VERSION" = "$NEW_VERSION" ]; then
+        echo "Version not advanced: $CONFLICTS conflict(s) left; the install still records ${PREV_VERSION:-unknown} and marks $NEW_VERSION incomplete."
+      else
+        echo "Version not advanced: $CONFLICTS conflict(s) left; the install still records ${PREV_VERSION:-unknown}."
+      fi
     elif [ -n "${SF_UPGRADE_ALLOW+x}" ]; then
       echo "Version not advanced: partial upgrade applied only selected files; the install still records ${PREV_VERSION:-unknown}."
+    elif [ "$INCOMPLETE_VERSION" = "$NEW_VERSION" ]; then
+      echo "Version not advanced: the upgrade finished with problems; the install still records ${PREV_VERSION:-unknown} and marks $NEW_VERSION incomplete."
     else
       echo "Version not advanced: the upgrade finished with problems; the install still records ${PREV_VERSION:-unknown}."
     fi

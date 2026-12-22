@@ -84,18 +84,25 @@ else
     ok "install snapshot matches this clone's template commit"
   fi
   IV=$(jq -r '.version // empty' "$SNAP")
+  INCOMPLETE=$(jq -r '.incompleteVersion // empty' "$SNAP")
   TV=$(template_version)
-  echo "      factory version: installed ${IV:-unknown}, this clone ${TV:-unknown}"
-  if [ -z "$IV" ]; then
-    wrn "install does not record a factory version (unknown)"
-    hint "run setup/init.sh upgrade from this clone to record one"
-  elif [ -z "$TV" ]; then
-    wrn "this clone has no readable VERSION file"
-  elif [ "$IV" = "$TV" ]; then
-    ok "installed factory version matches this clone ($IV)"
+  if [ -n "$INCOMPLETE" ]; then
+    echo "      factory version: installed ${IV:-unknown}, upgrade to $INCOMPLETE not finished, this clone ${TV:-unknown}"
+    wrn "factory upgrade to $INCOMPLETE was not finished (installed ${IV:-unknown})"
+    hint "resolve the conflicts in the files listed by setup/init.sh upgrade, then run setup/init.sh upgrade from this clone again"
   else
-    wrn "installed factory version $IV differs from this clone's $TV"
-    hint "run setup/init.sh upgrade from this clone to record one"
+    echo "      factory version: installed ${IV:-unknown}, this clone ${TV:-unknown}"
+    if [ -z "$IV" ]; then
+      wrn "install does not record a factory version (unknown)"
+      hint "run setup/init.sh upgrade from this clone to record the version"
+    elif [ -z "$TV" ]; then
+      wrn "this clone has no readable VERSION file"
+    elif [ "$IV" = "$TV" ]; then
+      ok "installed factory version matches this clone ($IV)"
+    else
+      wrn "installed factory version $IV differs from this clone's $TV"
+      hint "resolve any conflicts from the previous upgrade, then run setup/init.sh upgrade from this clone to record the new version"
+    fi
   fi
 fi
 for f in bin/lib.sh bin/projects.sh bin/forge.sh bin/forge-github.sh bin/forge-gitlab.sh bin/diff-checks.sh bin/merge.sh bin/claimctl.sh bin/run.sh bin/docker-ok.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh bin/release-holds.sh \

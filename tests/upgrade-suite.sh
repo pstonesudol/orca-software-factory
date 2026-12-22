@@ -118,7 +118,12 @@ ok "other clean file still upgrades and is backed up" "grep -q 'TEMPLATE OTHER C
 ok "manifest updates only the upgraded snapshot file" "grep -q 'TEMPLATE OTHER CHANGE' '$SFT/snapshot/precheck-health.sh' && [ \"\$(jq -r '.files[\"precheck-health.sh\"]' '$SFT/snapshot/manifest.json')\" = \"\$($SHA '$SFT/snapshot/precheck-health.sh' | cut -d' ' -f1)\" ] && [ \"\$(jq -r '.files[\"bin/merge.sh\"]' '$SFT/snapshot/manifest.json')\" = \"\$($SHA '$T/snapmerge3.before' | cut -d' ' -f1)\" ]"
 ok "conflict policy untouched" "cmp '$T/pol3.before' '$SFT/intake-policy.json'"
 ok "conflict upgrade keeps the previously recorded version" "[ -n '$installed_version' ] && [ \"\$(jq -r .version '$SFT/snapshot/manifest.json')\" = '$installed_version' ] && [ '$installed_version' != 0.2.1 ]"
+ok "conflict upgrade records the incoming version as incomplete" "[ \"\$(jq -r .incompleteVersion '$SFT/snapshot/manifest.json')\" = 0.2.1 ]"
 ok "conflict upgrade reports that the version was not advanced" "grep -q 'Version not advanced: 1 conflict(s) left; the install still records $installed_version' '$T/u3'"
+cp "$SFT/snapshot/bin/merge.sh" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
+upgrade >"$T/u3b" 2>&1; rc=$?
+ok "later clean upgrade after conflicts exits 0" "[ $rc = 0 ]"
+ok "later clean upgrade records the new version and clears the incomplete entry" "[ \"\$(jq -r .version '$SFT/snapshot/manifest.json')\" = 0.2.1 ] && [ \"\$(jq -r .incompleteVersion '$SFT/snapshot/manifest.json')\" = '' ]"
 
 echo "--- missing snapshot"
 fresh h4
@@ -228,5 +233,47 @@ ok "dry run changes no file in home" "[ \"\$(snap)\" = '$S0' ] && cmp '$T/merge6
 ok "dry run leaves the recorded version unchanged" "[ -n '$installed_version6' ] && [ \"\$(jq -r .version '$SFT/snapshot/manifest.json')\" = '$installed_version6' ] && [ '$installed_version6' != 0.3.0 ]"
 ok "dry run makes no backup" "[ -z \"\$(ls '$SFT/backups' 2>/dev/null)\" ]"
 ok "dry run policy untouched" "cmp '$T/pol6.before' '$SFT/intake-policy.json'"
+
+echo "--- conflict with no other changed file records the incomplete version"
+fresh h12
+install
+installed12=$(jq -r .version "$SFT/snapshot/manifest.json")
+awk 'NR==2{print "# LOCAL CONFLICT ONLY"; next}1' "$SFT/bin/merge.sh" > "$T/merge12.local" && cp "$T/merge12.local" "$SFT/bin/merge.sh"
+printf '0.4.0\n' > "$T/template/VERSION"
+replace_line bin/merge.sh 2 '# TEMPLATE CONFLICT ONLY' "template conflict only change"
+upgrade >"$T/u12" 2>&1; rc=$?
+ok "conflict-only upgrade exits nonzero" "[ $rc = 1 ]"
+ok "conflict-only upgrade keeps the installed version and records the incoming version incomplete" "[ \"\$(jq -r .version '$SFT/snapshot/manifest.json')\" = '$installed12' ] && [ \"\$(jq -r .incompleteVersion '$SFT/snapshot/manifest.json')\" = 0.4.0 ]"
+ok "conflict-only upgrade reports the version was not advanced and marks the incoming version incomplete" "grep -q 'Version not advanced: 1 conflict(s) left; the install still records $installed12 and marks 0.4.0 incomplete' '$T/u12'"
+cp "$SFT/snapshot/bin/merge.sh" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
+upgrade >"$T/u12b" 2>&1; rc=$?
+ok "clean finish after a conflict-only upgrade exits 0" "[ $rc = 0 ]"
+ok "clean finish records the new version and clears the incomplete entry" "[ \"\$(jq -r .version '$SFT/snapshot/manifest.json')\" = 0.4.0 ] && [ \"\$(jq -r .incompleteVersion '$SFT/snapshot/manifest.json')\" = '' ]"
+
+echo "--- conflict from a manifest with no recorded version"
+fresh h13
+install
+jq 'del(.version, .incompleteVersion)' "$SFT/snapshot/manifest.json" > "$T/man13.tmp" && mv "$T/man13.tmp" "$SFT/snapshot/manifest.json"
+awk 'NR==2{print "# LOCAL CONFLICT NO VERSION"; next}1' "$SFT/bin/merge.sh" > "$T/merge13.local" && cp "$T/merge13.local" "$SFT/bin/merge.sh"
+printf '0.5.0\n' > "$T/template/VERSION"
+replace_line bin/merge.sh 2 '# TEMPLATE CONFLICT NO VERSION' "template conflict no version change"
+upgrade >"$T/u13" 2>&1; rc=$?
+ok "conflict upgrade from a manifest with no version exits nonzero" "[ $rc = 1 ]"
+ok "conflict upgrade from a manifest with no version keeps version empty and records the incoming version incomplete" "[ \"\$(jq -r '.version // \"\"' '$SFT/snapshot/manifest.json')\" = '' ] && [ \"\$(jq -r .incompleteVersion '$SFT/snapshot/manifest.json')\" = 0.5.0 ]"
+ok "conflict upgrade with no previous version reports unknown" "grep -q 'Version not advanced: 1 conflict(s) left; the install still records unknown and marks 0.5.0 incomplete' '$T/u13'"
+cp "$SFT/snapshot/bin/merge.sh" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
+upgrade >"$T/u13b" 2>&1; rc=$?
+ok "clean upgrade from a manifest with no version records the new version and clears the incomplete entry" "[ $rc = 0 ] && [ \"\$(jq -r .version '$SFT/snapshot/manifest.json')\" = 0.5.0 ] && [ \"\$(jq -r .incompleteVersion '$SFT/snapshot/manifest.json')\" = '' ]"
+
+echo "--- failed check after merge does not advance the version"
+fresh h14
+install
+installed14=$(jq -r .version "$SFT/snapshot/manifest.json")
+printf '0.6.0\n' > "$T/template/VERSION"
+append_line bin/merge.sh 'if then' "template syntax error change"
+upgrade >"$T/u14" 2>&1; rc=$?
+ok "upgrade with a syntax error after merge exits nonzero" "[ $rc = 1 ] && grep -q 'syntax error:' '$T/u14'"
+ok "upgrade with a syntax error after merge keeps the old version and marks the incoming version incomplete" "[ \"\$(jq -r .version '$SFT/snapshot/manifest.json')\" = '$installed14' ] && [ \"\$(jq -r .incompleteVersion '$SFT/snapshot/manifest.json')\" = 0.6.0 ]"
+ok "upgrade with a syntax error after merge prints Version not advanced" "grep -q 'Version not advanced: the upgrade finished with problems; the install still records $installed14 and marks 0.6.0 incomplete' '$T/u14'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
