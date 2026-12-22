@@ -124,6 +124,10 @@ forge_github_merge_base() { # REPO BASE HEAD -> the merge-base commit sha of BAS
   gh api "repos/$1/compare/$2...$3" --jq .merge_base_commit.sha
 }
 
+forge_github_branch_tip() { # REPO BRANCH -> the current head commit sha of BRANCH
+  gh api "repos/$1/branches/$2" --jq .commit.sha
+}
+
 forge_github_compare_files() { # REPO FROM TO -> newline-separated changed file paths, merge-base relative (three-dot compare)
   gh api "repos/$1/compare/$2...$3" --jq '.files[].filename'
 }

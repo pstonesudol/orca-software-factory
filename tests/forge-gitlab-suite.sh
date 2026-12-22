@@ -184,6 +184,8 @@ for pair in "mergeable:clean" "conflict:conflict" "need_rebase:behind" "draft_st
 done
 OUT=$(STUB_DMS=ci_must_pass run "cr_view $REPO 5 mergeable")
 ok "an unmapped detailed_merge_status (ci_must_pass) passes through as its own value, never a generic unknown" "[ \"\$(echo \"\$OUT\" | jq -r .mergeable)\" = ci_must_pass ]"
+OUT=$(STUB_BASE_SHA=oldbase run "cr_view $REPO 5 diffBaseSha")
+ok "diffBaseSha returns the merge request diff_refs.base_sha" "[ \"\$(echo \"\$OUT\" | jq -r .diffBaseSha)\" = oldbase ]"
 
 echo "--- cr_view with files: per-file added/deleted line counts from the diffs endpoint"
 OUT=$(STUB_DIFFS_JSON='[{"new_path":"a.txt","old_path":"a.txt","diff":"@@ -1,2 +1,3 @@\n line one\n+added line\n-removed line\n line two\n"}]' run "cr_view $REPO 5 files")
@@ -526,6 +528,10 @@ ok "the reason is printed on stderr" "[ -s '$T/err' ]"
 OUT=$(STUB_MERGE_BASE_SHA=realmergebasesha run "cr_merge_base $REPO main abc123")
 ok "cr_merge_base returns the merge-base commit id from GitLab's own merge_base endpoint" "[ \"\$OUT\" = realmergebasesha ]"
 ok "it asked GitLab's own repository/merge_base endpoint with refs[], never --jq" "grep -q 'repository/merge_base?refs\[\]=main&refs\[\]=abc123' '$STUB_LOG'"
+OUT=$(STUB_TARGET_HEAD=targethead run "cr_branch_tip $REPO main")
+ok "cr_branch_tip returns the branch head commit id from the branch endpoint" "[ \"\$OUT\" = targethead ] && grep -q 'repository/branches/main' '$STUB_LOG'"
+rc=0; STUB_BRANCH_FAIL=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_branch_tip $REPO main" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed branch tip read propagates failure with a reason on stderr" "[ $rc -ne 0 ] && [ -s '$T/err' ]"
 rc=0; STUB_MERGE_BASE_FAIL=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_merge_base $REPO main abc123" >/dev/null 2>"$T/err" || rc=$?
 ok "a failed merge_base call propagates failure" "[ $rc -ne 0 ]"
 ok "the reason is printed on stderr" "[ -s '$T/err' ]"
