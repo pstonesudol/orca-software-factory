@@ -28,6 +28,18 @@ if [ "$S" = fix ] && jq -e '.reviewRounds.stop == true' "$(claim_dir "$K")/state
 fi
 W=$(worktree_of "$K"); [ -n "$W" ] || { echo "no worktree for $K" >&2; exit 1; }
 F=$("$SF/bin/stage.sh" "$K" "$S" "$X") || exit 1
+# A new review worker is a fresh review of the current head even when that head was already
+# reviewed (for example after a fix round that changed no code), so clear the posted-review
+# marker the bot start route also clears. Restore it if the worker fails to start.
+RP_CLEARED=0
+if [ "$S" = review ]; then
+  CS="$(claim_dir "$K")/state.json"
+  if [ -f "$CS" ] && [ -n "$(jq -r '.reviewPostedHead // empty' "$CS" 2>/dev/null)" ]; then
+    PRIOR_RP=$(jq -c '{reviewPostedHead, reviewPostedAt} | with_entries(select(.value != null))' "$CS")
+    jq 'del(.reviewPostedHead, .reviewPostedAt)' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS" && RP_CLEARED=1
+    log "$K" review "new review worker started: cleared reviewPostedHead so the head is reviewed again"
+  fi
+fi
 case $S in
   qa|fix)
     st=$("$SF/bin/docker-ok.sh" 2>/dev/null) || true
@@ -44,7 +56,13 @@ case $S in
 esac
 OUT=$(orca orchestration worker-start --worktree "path:$W" --agent opencode --model "$M" --spec-file "$F" --for exit --timeout-ms 1800000 --json 2>&1)
 D=$(echo "$OUT" | jq -r '.result.dispatchId // empty' 2>/dev/null)
-if [ -z "$D" ]; then echo "$OUT" | jq -r '.error.message // .' 2>/dev/null | head -3; log "$K" "$S" "worker start FAILED"; exit 1; fi
+if [ -z "$D" ]; then
+  echo "$OUT" | jq -r '.error.message // .' 2>/dev/null | head -3; log "$K" "$S" "worker start FAILED"
+  if [ "$RP_CLEARED" = 1 ]; then
+    jq --argjson p "$PRIOR_RP" '. + $p' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS"
+  fi
+  exit 1
+fi
 "$SF/bin/claimctl.sh" set-stage "$K" "$S" "$D"
 C=$(echo "$OUT" | jq -r '(.result.cost // .result.usage.cost // empty) | tostring' 2>/dev/null)
 log_worker "$K" "$S" "$M" "$D" "$C"

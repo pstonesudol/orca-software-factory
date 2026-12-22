@@ -199,11 +199,13 @@ ok "worker reviewer prompt: exits 0" "[ $rc = 0 ] && [ -s '$SPEC' ]"
 ok "worker reviewer prompt: requires FINDING, [blocking], [non-blocking] and why-missed" "grep -q 'FINDING' '$SPEC' && grep -q '\[blocking\]' '$SPEC' && grep -q '\[non-blocking\]' '$SPEC' && grep -q 'why-missed' '$SPEC'"
 ok "worker reviewer prompt: requires the REVIEW verdict, HEAD and MODEL lines that worker-finish reads" "grep -q 'REVIEW: APPROVED' '$SPEC' && grep -q 'REVIEW: CHANGES REQUESTED' '$SPEC' && grep -q 'HEAD: <the head commit you reviewed>' '$SPEC' && grep -q 'MODEL: <your model id>' '$SPEC'"
 ok "worker reviewer prompt: appends the digest of earlier rounds" "grep -q 'Digest context finding from earlier review' '$SPEC'"
+ok "worker reviewer prompt: asks to quote an earlier finding from the digest when repeating it" "grep -q 'When repeating a finding from the digest, quote its earlier text or id' '$SPEC'"
 export STUB_BODY="$T/review-request-body.md"
 rc=0; "$SF/bin/review-stage.sh" start ENG-7 77 > "$T/r7-start.out" 2>&1 || rc=$?
 ok "bot reviewer request: start exits 0 and writes a body" "[ $rc = 0 ] && [ -s '$STUB_BODY' ]"
 ok "bot reviewer request: requires FINDING, [blocking], [non-blocking] and why-missed" "grep -q 'FINDING' '$STUB_BODY' && grep -q '\[blocking\]' '$STUB_BODY' && grep -q '\[non-blocking\]' '$STUB_BODY' && grep -q 'why-missed' '$STUB_BODY'"
 ok "bot reviewer request: appends the digest of earlier rounds" "grep -q 'Digest context finding from earlier review' '$STUB_BODY'"
+ok "bot reviewer request: asks to quote an earlier finding from the digest when repeating it" "grep -q 'When repeating a finding from the digest, quote its earlier text or id' '$STUB_BODY'"
 unset STUB_BODY
 
 echo "--- 8. an unmarked findings file still records count 0 and posts"
@@ -348,6 +350,30 @@ EOF
 rc=0; out=$("$SF/bin/findings.sh" record ENG-16 96 CHANGES_REQUESTED "$T/r16-2.md" bbbb116 2>&1) || rc=$?
 : "$out"
 ok "punctuation-distinct finding: gets a new id while identical, Unicode and case/whitespace repeats match" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -qx 'round=2 findings=4 blocking=2 new=1 repeated=3 changesRequested=2' && jq -e '(.reviewRounds.findings|length)==5 and ([.reviewRounds.findings[].id]|join(\",\"))==\"F1,F2,F3,F4,F5\" and .reviewRounds.findings[0].text==\"Handle x < 0 in validate()\" and .reviewRounds.findings[4].text==\"Handle x > 0 in validate()\" and .reviewRounds.findings[0].rounds==[1] and .reviewRounds.findings[2].rounds==[1,2] and .reviewRounds.findings[3].rounds==[1,2] and .reviewRounds.findings[4].rounds==[2]' '$SF/state/claims/test-app/ENG-16/state.json' >/dev/null"
+
+echo "--- 11e. a new review worker on the same head is not ignored as a repeat"
+claim ENG-17 review
+mkdir -p "$HOME/orca/workspaces/test-app/eng-17-wt"
+: > "$SF/logs/factory.jsonl"; : > "$STUB_LOG"
+cat > "$T/worker-reply17.md" <<'EOF'
+REVIEW: CHANGES REQUESTED
+HEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+MODEL: worker-reviewer
+FINDING 1 [blocking]: Same head review finding
+EOF
+rc=0; out=$("$SF/bin/review-stage.sh" worker-finish ENG-17 97 "$T/worker-reply17.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
+: "$out"
+ok "same head first worker review: exits 3, posts the comment and records reviewPostedHead" "[ $rc = 3 ] && [ \$(grep -c '^gh pr comment 97 ' '$STUB_LOG') = 1 ] && jq -e '.reviewPostedHead==\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" and (.reviewRounds.rounds|length)==1' '$SF/state/claims/test-app/ENG-17/state.json' >/dev/null"
+: > "$STUB_LOG"
+rc=0; "$SF/bin/run.sh" ENG-17 review stub/model > "$T/run17.out" 2>&1 || rc=$?
+ok "same head new review worker: run.sh exits 0 and starts one worker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ]"
+ok "same head new review worker: clears reviewPostedHead and reviewPostedAt" "[ -z \"\$(field ENG-17 '.reviewPostedHead // empty')\" ] && [ -z \"\$(field ENG-17 '.reviewPostedAt // empty')\" ]"
+ok "same head new review worker: logs the cleared marker" "jq -se 'map(select(.issue==\"ENG-17\" and (.result | test(\"cleared reviewPostedHead\")))) | length==1' '$SF/logs/factory.jsonl' >/dev/null"
+: > "$STUB_LOG"
+rc=0; out=$("$SF/bin/review-stage.sh" worker-finish ENG-17 97 "$T/worker-reply17.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
+: "$out"
+ok "same head re-review: exits 3, posts a second comment and is not ignored" "[ $rc = 3 ] && [ \$(grep -c '^gh pr comment 97 ' '$STUB_LOG') = 1 ] && ! printf '%s\n' \"\$out\" | grep -q '^IGNORED'"
+ok "same head re-review: records round 2 with the finding counted as repeated" "jq -e '(.reviewRounds.rounds|length)==2 and .reviewRounds.rounds[1].round==2 and .reviewRounds.rounds[1].verdict==\"CHANGES_REQUESTED\" and .reviewRounds.rounds[1].new==0 and .reviewRounds.rounds[1].repeated==1 and .reviewPostedHead==\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"' '$SF/state/claims/test-app/ENG-17/state.json' >/dev/null"
 
 echo "--- 12. recover.sh handles the review round stop exit 6 without an attempt"
 for k in $("$SF/bin/claimctl.sh" active); do "$SF/bin/claimctl.sh" set-stage "$k" "done"; done
