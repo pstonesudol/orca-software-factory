@@ -123,6 +123,14 @@ ok "closed blocker PR releases the hold and starts the developer" "[ \$rc = 0 ] 
 ok "closed blocker PR writes exactly one release-holds log line" "[ \$(release_log_count) = 1 ]"
 
 defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
+"$SF/bin/claimctl.sh" set-stage DEV-254 architect
+"$SF/bin/claimctl.sh" set-json DEV-254 skipped '["spec"]'
+set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.sh
+run_release STUB_PR_STATES='{"19":"merged"}'
+ok "merged overlap PR honours the claim's recorded spec skip and resumes at dev, not spec" "[ \$rc = 0 ] && jq -e '.onHold==false and .overlapPr==null and .overlapFiles==null and .stage==\"dev\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 1 ] && grep -q '^orca orchestration worker-start .*--model stub/a ' '$STUB_LOG'"
+ok "merged overlap PR with a recorded skip logs one release-holds line naming dev" "[ \$(release_log_count) = 1 ] && grep -q 'next stage dev' '$SF/logs/factory.jsonl'"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
 set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.sh
 cp "$(state_file)" "$T/before.json"
 run_release STUB_PR_STATES='{"19":"open"}'
@@ -184,6 +192,14 @@ set_field onHold true; set_field blockerIssue DEV-271
 run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
 ok "blockerIssue Done at fix, the last stage, clears the hold and starts no worker" "[ \$rc = 0 ] && jq -e '.onHold==false and (.blockerIssue // null)==null and .stage==\"fix\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 0 ]"
 ok "blockerIssue Done at fix logs one release-holds line naming the resumed stage" "[ \$(release_log_count) = 1 ] && grep -q 'resume stage fix' '$SF/logs/factory.jsonl'"
+
+defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
+"$SF/bin/claimctl.sh" set-stage DEV-254 architect
+"$SF/bin/claimctl.sh" set-json DEV-254 skipped '["spec"]'
+set_field onHold true; set_field blockerIssue DEV-271
+run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
+ok "blockerIssue Done at architect honours the claim's recorded spec skip and resumes at dev, not spec" "[ \$rc = 0 ] && jq -e '.onHold==false and (.blockerIssue // null)==null and .stage==\"dev\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 1 ] && grep -q '^orca orchestration worker-start .*--model stub/a ' '$STUB_LOG'"
+ok "blockerIssue Done at architect with a recorded skip logs one release-holds line naming dev" "[ \$(release_log_count) = 1 ] && grep -q 'next stage dev' '$SF/logs/factory.jsonl'"
 
 defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
 "$SF/bin/claimctl.sh" set-stage DEV-254 triage

@@ -208,8 +208,8 @@ for K in $ACTIVE; do
     fi
   fi
   if [ "$KIND" = "blocker" ] && [ "$GATE" = 0 ]; then
-    resolve_skip_list
-    NEXT=$(next_stage "$STAGE")
+    claim_skip_list "$K" "$F"
+    NEXT=$(next_stage "$STAGE" "$K")
     if [ $DRY = 1 ]; then
       if [ -n "$NEXT" ]; then
         echo "WOULD release $K: $LABEL settled (resume stage $NEXT)"
@@ -278,8 +278,8 @@ for K in $ACTIVE; do
           unlock_claim; continue
         fi
       fi
-      resolve_skip_list
-      NEXT=$(next_stage "$STAGE")
+      claim_skip_list "$K" "$F"
+      NEXT=$(next_stage "$STAGE" "$K")
       if [ "$STAGE" = "dev" ] || [ -z "$NEXT" ]; then NEXT=dev; fi
       ROLE=$(model_role_for_stage "$NEXT")
       MODEL=$(jq -r --arg r "$ROLE" '.models[$r][0] // .models.developer[0] // empty' "$POL")
