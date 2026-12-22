@@ -39,6 +39,7 @@ case $CMD in
   ALLOWED=$(jq -r '.models["code-reviewer"]|join(", ")' "$POL")
   CRURL=$(change_request_url "$PR")
   if [ "$FORGE" = gitlab ]; then DIFFCMD="glab mr diff $PR -R $REPO_GH"; else DIFFCMD="gh pr diff $PR -R $REPO_GH"; fi
+  DIGEST=$("$SF/bin/findings.sh" digest "$K" "$PR" 2>/dev/null || true)
   BODY="$TMP/review-request-$K-$PR.md"
   cat > "$BODY" <<EOT
 Code review request from Factory Lead. Read only: do not comment on the forge or Linear, do not push, do not merge, do not change any file. Reply to this message with the result.
@@ -60,8 +61,12 @@ Reply format, exactly:
 Line 1: REVIEW: APPROVED or REVIEW: CHANGES REQUESTED
 Line 2: HEAD: <the head commit you reviewed>
 Line 3: MODEL: <the exact model id you ran on>
-Then the findings, blocking issues first. Keep it short. Do not use em dashes.
+Then list every blocking finding in one pass, blocking issues first, one finding per line in exactly one of these shapes:
+FINDING <n> [blocking]: <finding text>
+FINDING <n> [non-blocking]: <finding text>
+Mark each finding as blocking or non-blocking. Include every blocking finding in this one review, not only new issues. If a finding is in code that did not change since the previous review, add a why-missed: line saying why it was missed. Keep it short. Do not use em dashes.
 EOT
+  if [ -n "$DIGEST" ]; then printf '\n%s\n' "$DIGEST" >> "$BODY"; fi
   # Capture the previous review state so a failed send can restore it exactly.
   PRIOR=$(jq -c '{reviewRoute, botReplyAt, botVerdict, botModel, botMsgId, botChatId, botSentAt, botHead, reviewPostedHead, reviewPostedAt} | with_entries(select(.value != null))' "$F")
   # Reset the reply state, mark the request in flight and stamp the fresh send time

@@ -5,7 +5,9 @@
 # it returns exit 0 as soon as the worker is "ready" (the dispatch is observed) while the worker keeps running in
 # the background. --timeout-ms 1800000 is only the maximum wait for that "ready" state, not the worker's task time,
 # and the --for flag is a message-id link that does not change the return timing.
-# Exit 0 worker started; exit 5 the per-ticket claim lock is busy (no worker was started, retry next sweep); other nonzero = failure.
+# Exit 0 worker started; exit 5 the per-ticket claim lock is busy (no worker was started, retry next sweep);
+# exit 6 for stage fix when the claim's reviewRounds.stop is true (review round limit reached, no worker was started,
+# owner question at tmp/<KEY>-review-rounds-question.md); other nonzero = failure.
 . "$(dirname "$0")/lib.sh"
 K=$1; S=$2; M=$3; X=$4
 "$SF/bin/claimctl.sh" lock "$K"; rc=$?
@@ -14,6 +16,12 @@ if [ $rc -ne 0 ]; then
   echo "claim busy: $K"; log "$K" "$S" "claim busy"; exit 5
 fi
 trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
+if [ "$S" = fix ] && jq -e '.reviewRounds.stop == true' "$(claim_dir "$K")/state.json" >/dev/null 2>&1; then
+  QF="$TMP/$K-review-rounds-question.md"
+  echo "STOP: $K is at the review round limit, no fix worker started (question: $QF)"
+  log "$K" fix "STOP: $K is at the review round limit, no fix worker started (question: $QF)"
+  exit 6
+fi
 W=$(worktree_of "$K"); [ -n "$W" ] || { echo "no worktree for $K" >&2; exit 1; }
 F=$("$SF/bin/stage.sh" "$K" "$S" "$X") || exit 1
 case $S in
