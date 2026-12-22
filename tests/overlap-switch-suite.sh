@@ -64,7 +64,8 @@ case "$1 $2" in
       jq --arg k "$3" '{result:{issue:{identifier:$k},comments:.,meta:{partial:false,includeErrors:[],sections:{comments:{hasMore:false,capReached:false}}}}}' "$T/comments.json"
       exit 0
     fi
-    exit 99;;
+    printf '{"result":{"issue":{"identifier":"%s","state":{"name":"%s"}}}}\n' "$3" "${STUB_LINEAR_STATE:-In Progress}"
+    exit 0;;
   "linear comment")
     if [ "$3" = add ] && [ "$5" = --body ]; then
       jq --arg b "$6" '. + [{body:$b}]' "$T/comments.json" > "$T/comments.tmp" && mv "$T/comments.tmp" "$T/comments.json"

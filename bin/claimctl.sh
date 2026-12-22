@@ -60,7 +60,7 @@ case $cmd in
              | (if ($stale | length) > 0 then .staleDispatchIds = $stale else del(.staleDispatchIds) end)
              | del(.staleDispatchId)
              | .kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
-             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .skipped, .skipReasons)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .skipped, .skipReasons)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
             RC=0
           else
             echo "claim $K: failed to update $F" >&2
@@ -99,7 +99,7 @@ case $cmd in
   F="$(claim_dir "$K")/state.json"
   stop_stage_worker "$K" "claim released ($3)"
   STOPPED_D=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)
-  jq --arg s "$3" --arg n "$(date -u +%FT%TZ)" --arg sd "$STOPPED_D" '.stage=$s | .updatedAt=$n | .releasedAt=$n | del(.onHold, .ciWaitStartedAt, .ciWaitHead) | (if $sd!="" then .stoppedDispatchId=$sd else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
+  jq --arg s "$3" --arg n "$(date -u +%FT%TZ)" --arg sd "$STOPPED_D" '.stage=$s | .updatedAt=$n | .releasedAt=$n | del(.onHold, .overlapPr, .overlapIssue, .blockerIssue, .ciWaitStartedAt, .ciWaitHead) | (if $sd!="" then .stoppedDispatchId=$sd else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  active|held) # active|held [impl|idea|all] [--summary]: default impl claims (these use the concurrency slots)
   filter=impl; summary=0
   for a in "${@:2}"; do
@@ -126,10 +126,16 @@ case $cmd in
  set-field)
   F="$(claim_dir "$K")/state.json"
   # Clearing onHold resumes a parked claim: refresh its progress at the same time so the
-  # watchdog and recover.sh do not treat the parked time as stale progress.
+  # watchdog and recover.sh do not treat the parked time as stale progress. Setting onHold
+  # true starts a fresh hold: clear any stale overlapPr, overlapIssue or blockerIssue left
+  # from an earlier hold cycle first, so a genuine owner-decision hold is never misread as
+  # an overlap or blocker hold by hold_kind. The caller sets its own field right after.
   jq --arg k "$3" --arg v "$4" --arg n "$(date -u +%FT%TZ)" '
     (if $k == "onHold" and $v == "false" and .[$k] == true
-     then .stageStartedAt = $n | .updatedAt = $n | del(.heartbeatAt) else . end)
+     then .stageStartedAt = $n | .updatedAt = $n | del(.heartbeatAt)
+     elif $k == "onHold" and $v == "true"
+     then del(.overlapPr, .overlapIssue, .blockerIssue)
+     else . end)
     | .[$k] = ($v
       | if . == "null" then null
         elif . == "true" then true

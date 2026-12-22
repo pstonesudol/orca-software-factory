@@ -56,6 +56,7 @@ dry_run() { # SCRIPT
   if printf '%s\n' "$out" | grep -v '^WOULD ensure the watch label ' | grep -qE '^(WOULD |unknown stage )'; then exit 0; fi
 }
 dry_run approvals
+dry_run release-holds
 dry_run watchdog
 dry_run recover
 
