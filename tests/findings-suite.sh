@@ -154,6 +154,15 @@ rc=0; out=$("$SF/bin/run.sh" ENG-5 fix stub/model "$T/extra.md" 2>&1) || rc=$?
 ok "run.sh fix at the limit: exits 6" "[ $rc = 6 ]"
 ok "run.sh fix at the limit: prints STOP and the question file path" "printf '%s\n' \"\$out\" | grep -q 'STOP: ENG-5 is at the review round limit, no fix worker started' && printf '%s\n' \"\$out\" | grep -q 'ENG-5-review-rounds-question.md'"
 ok "run.sh fix at the limit: starts no worker" "! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+: > "$STUB_LOG"
+rc=0; out=$("$SF/bin/run.sh" ENG-5 review stub/model 2>&1) || rc=$?
+: "$out"
+ok "run.sh review at the limit: exits 6 and prints STOP" "[ $rc = 6 ] && printf '%s\n' \"\$out\" | grep -q 'STOP: ENG-5 is at the review round limit, no review worker started' && printf '%s\n' \"\$out\" | grep -q 'ENG-5-review-rounds-question.md'"
+ok "run.sh review at the limit: starts no worker" "! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+: > "$STUB_LOG"
+rc=0; out=$("$SF/bin/review-stage.sh" start ENG-5 80 2>&1) || rc=$?
+: "$out"
+ok "review-stage.sh start at the limit: exits 6 and requests no review" "[ $rc = 6 ] && printf '%s\n' \"\$out\" | grep -q 'STOP: ENG-5 is at the review round limit, no review requested' && ! grep -q '^orca orchestration send ' '$STUB_LOG' && ! grep -q '^gh pr ' '$STUB_LOG'"
 printf 'FINDING 1 [blocking]: Delta finding from round four\n' > "$T/r4.md"
 rc=0; out=$("$SF/bin/findings.sh" record ENG-5 80 CHANGES_REQUESTED "$T/r4.md" dddd444 2>&1) || rc=$?
 : "$out"
@@ -350,6 +359,38 @@ EOF
 rc=0; out=$("$SF/bin/findings.sh" record ENG-16 96 CHANGES_REQUESTED "$T/r16-2.md" bbbb116 2>&1) || rc=$?
 : "$out"
 ok "punctuation-distinct finding: gets a new id while identical, Unicode and case/whitespace repeats match" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -qx 'round=2 findings=4 blocking=2 new=1 repeated=3 changesRequested=2' && jq -e '(.reviewRounds.findings|length)==5 and ([.reviewRounds.findings[].id]|join(\",\"))==\"F1,F2,F3,F4,F5\" and .reviewRounds.findings[0].text==\"Handle x < 0 in validate()\" and .reviewRounds.findings[4].text==\"Handle x > 0 in validate()\" and .reviewRounds.findings[0].rounds==[1] and .reviewRounds.findings[2].rounds==[1,2] and .reviewRounds.findings[3].rounds==[1,2] and .reviewRounds.findings[4].rounds==[2]' '$SF/state/claims/test-app/ENG-16/state.json' >/dev/null"
+
+echo "--- 11f. quoting an earlier finding by id resolves to that finding"
+claim ENG-18 review
+printf 'FINDING 1 [blocking]: Missing test for empty input\n' > "$T/r18-1.md"
+"$SF/bin/findings.sh" record ENG-18 98 CHANGES_REQUESTED "$T/r18-1.md" aaaa118 >/dev/null 2>&1
+printf 'FINDING 1 [blocking]: F1 Missing test for empty input\n' > "$T/r18-2.md"
+rc=0; out=$("$SF/bin/findings.sh" record ENG-18 98 CHANGES_REQUESTED "$T/r18-2.md" bbbb118 2>&1) || rc=$?
+: "$out"
+ok "id plus text repeat: exits 0 and counts the finding as repeated with no new id" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -qx 'round=2 findings=1 blocking=1 new=0 repeated=1 changesRequested=2' && jq -e '(.reviewRounds.findings|length)==1 and .reviewRounds.findings[0].id==\"F1\" and .reviewRounds.findings[0].rounds==[1,2] and .reviewRounds.rounds[1].ids==[\"F1\"]' '$SF/state/claims/test-app/ENG-18/state.json' >/dev/null"
+ok "id plus text repeat: keeps the finding text without the leading id" "jq -e '.reviewRounds.findings[0].text==\"Missing test for empty input\"' '$SF/state/claims/test-app/ENG-18/state.json' >/dev/null"
+claim ENG-19 review
+printf 'FINDING 1 [blocking]: Missing test for empty input\n' > "$T/r19-1.md"
+"$SF/bin/findings.sh" record ENG-19 99 CHANGES_REQUESTED "$T/r19-1.md" aaaa119 >/dev/null 2>&1
+printf 'FINDING 1 [blocking]: F1\n' > "$T/r19-2.md"
+rc=0; out=$("$SF/bin/findings.sh" record ENG-19 99 CHANGES_REQUESTED "$T/r19-2.md" bbbb119 2>&1) || rc=$?
+: "$out"
+ok "bare id repeat: exits 0 and counts the finding as repeated with no new id" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -qx 'round=2 findings=1 blocking=1 new=0 repeated=1 changesRequested=2' && jq -e '(.reviewRounds.findings|length)==1 and .reviewRounds.findings[0].id==\"F1\" and .reviewRounds.findings[0].rounds==[1,2] and .reviewRounds.rounds[1].ids==[\"F1\"]' '$SF/state/claims/test-app/ENG-19/state.json' >/dev/null"
+ok "bare id repeat: keeps the stored finding text" "jq -e '.reviewRounds.findings[0].text==\"Missing test for empty input\"' '$SF/state/claims/test-app/ENG-19/state.json' >/dev/null"
+
+echo "--- 11g. trailing prose after the last finding is not joined to its text"
+claim ENG-20 review
+cat > "$T/r20-1.md" <<'EOF'
+FINDING 1 [blocking]: Missing test for empty input
+Summary: one blocking finding, with no blank line after it.
+EOF
+rc=0; out=$("$SF/bin/findings.sh" record ENG-20 100 CHANGES_REQUESTED "$T/r20-1.md" aaaa120 2>&1) || rc=$?
+: "$out"
+ok "trailing prose: records only the finding text" "[ $rc = 0 ] && jq -e '.reviewRounds.findings[0].text==\"Missing test for empty input\" and (.reviewRounds.findings[0].text|test(\"Summary\")|not)' '$SF/state/claims/test-app/ENG-20/state.json' >/dev/null"
+printf 'FINDING 1 [blocking]: Missing test for empty input\nMore trailing prose.\n' > "$T/r20-2.md"
+rc=0; out=$("$SF/bin/findings.sh" record ENG-20 100 CHANGES_REQUESTED "$T/r20-2.md" bbbb120 2>&1) || rc=$?
+: "$out"
+ok "trailing prose: the same finding still counts as repeated next round" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -qx 'round=2 findings=1 blocking=1 new=0 repeated=1 changesRequested=2' && jq -e '(.reviewRounds.findings|length)==1 and .reviewRounds.findings[0].id==\"F1\"' '$SF/state/claims/test-app/ENG-20/state.json' >/dev/null"
 
 echo "--- 11e. a new review worker on the same head is not ignored as a repeat"
 claim ENG-17 review

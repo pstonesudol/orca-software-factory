@@ -5,7 +5,9 @@
 #                                 Records reviewRoute, botMsgId, botChatId, botSentAt, botHead on the claim and logs it.
 #                                 Exit 0 request sent, 2 refused because the PR conflicts with or is behind its base (no
 #                                   request sent, claim review fields untouched), 5 busy (another path holds the per-ticket
-#                                   claim lock; no request is sent, retry start on the next sweep).
+#                                   claim lock; no request is sent, retry start on the next sweep), 6 stopped (the claim's
+#                                   reviewRounds.stop is true at the review round limit; no request is sent and the claim
+#                                   stays parked until findings.sh resume).
 #   finish KEY PR REPLY QA [QAMODEL]
 #                                 bot route: REPLY is the bot's reply text, QA the QA evidence file. Checks the reply is for the current head,
 #                                 has a verdict and reports a model from policy models.code-reviewer, then posts the PR comment through
@@ -43,6 +45,16 @@ case $CMD in
     echo "claim busy: $K"; log "$K" review "claim busy"; exit 5
   fi
   trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
+  if jq -e '.reviewRounds.stop == true' "$F" >/dev/null 2>&1; then
+    # A stop is an owner decision: keep the claim parked so watchdog and recover skip it until findings.sh resume.
+    if ! jq -e '.onHold == true' "$F" >/dev/null 2>&1; then
+      "$SF/bin/claimctl.sh" set-field "$K" onHold true
+    fi
+    QF="$TMP/$K-review-rounds-question.md"
+    echo "STOP: $K is at the review round limit, no review requested (question: $QF)"
+    log "$K" review "STOP: $K is at the review round limit, no review requested (question: $QF)"
+    exit 6
+  fi
   ST=$(merge_state_pr "$REPO_GH" "$PR")
   case "$ST" in
     conflict) REMEDY="refusing to request a review for $K: PR $PR conflicts with $BASE_BRANCH (state: conflict). No review was requested. Run the conflict step first (bin/run.sh $K fix <model>, the pr-maintenance stage), then run bin/review-stage.sh start $K $PR again.";;

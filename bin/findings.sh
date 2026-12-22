@@ -7,9 +7,12 @@
 #
 # Tracks code review findings per pull request on the claim under .reviewRounds.
 # record   parses marked FINDING lines, allocates stable ids, appends a round, and prints a
-#          one line summary; on the Nth CHANGES_REQUESTED (limits.maxReviewRounds, default 3)
-#          it sets stop, writes one owner question to tmp/<KEY>-review-rounds-question.md, logs
-#          review_rounds_stop and prints a STOP line.
+#          one line summary; a repeated finding matches by text or by a leading F<id> that names
+#          an existing finding (keeping its stored text when only the id is given), and only
+#          indented lines continue a finding so trailing prose is not appended to it; on the Nth
+#          CHANGES_REQUESTED (limits.maxReviewRounds, default 3) it sets stop, writes one owner
+#          question to tmp/<KEY>-review-rounds-question.md, logs review_rounds_stop and prints a
+#          STOP line.
 # open     prints the open findings block for a fix prompt (finding text is untrusted data).
 # check    exits 0 when the report answers every open finding id with F<id>: fixed - ... or
 #          F<id>: not fixed - ... and records the answers; exits 3 and prints UNANSWERED: ...
@@ -78,9 +81,9 @@ case "$CMD" in
   reset_finding() {
     CUR_ACTIVE=0; CUR_BLOCKING=false; CUR_TEXT=""; CUR_HAS_WHY=0; CUR_WHY=""
   }
-  while IFS= read -r line || [ -n "$line" ]; do
-    line=${line%$'\r'}
-    line=$(printf '%s' "$line" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+  while IFS= read -r raw || [ -n "$raw" ]; do
+    raw=${raw%$'\r'}
+    line=$(printf '%s' "$raw" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
     # Accept markdown list markers, numbered items and bold wrappers around FINDING lines.
     norm=$(printf '%s' "$line" | sed -E 's/^([-*+][[:space:]]+|[0-9]+[.)][[:space:]]+)+//; s/^(\*\*|__)//')
     if [[ "$norm" =~ ^FINDING[[:space:]]+([0-9]+)[[:space:]]+\[(blocking|non-blocking)\][[:space:]]*(\*\*|__)?[[:space:]]*:[[:space:]]*(\*\*|__)?[[:space:]]*(.*)$ ]]; then
@@ -103,10 +106,16 @@ case "$CMD" in
         CUR_WHY=$(printf '%s' "${BASH_REMATCH[1]}" | sed -E 's/[[:space:]]+$//')
         emit_finding || { rm -f "$PARSED"; exit 1; }
         reset_finding
-      elif [ -n "$CUR_TEXT" ]; then
-        CUR_TEXT="$CUR_TEXT $line"
+      elif [[ "$raw" =~ ^[[:space:]] ]]; then
+        if [ -n "$CUR_TEXT" ]; then
+          CUR_TEXT="$CUR_TEXT $line"
+        else
+          CUR_TEXT="$line"
+        fi
       else
-        CUR_TEXT="$line"
+        # An unindented line ends the finding so trailing prose is not joined to its text.
+        emit_finding || { rm -f "$PARSED"; exit 1; }
+        reset_finding
       fi
     fi
   done < "$FF"
@@ -125,6 +134,12 @@ case "$CMD" in
   jq --arg pr "$PR" --arg verdict "$V" --arg head "$HEAD" --arg now "$NOW" \
      --argjson findings "$FINDINGS" --argjson limit "$LIMIT" '
     def norm: ascii_downcase | gsub("\\s+"; " ") | gsub("^ +| +$"; "");
+    def parse_ref:
+      (.text | capture("^F(?<n>[0-9]+)(?<tail>.*)$") // null) as $m
+      | if $m != null and ($m.tail == "" or ($m.tail | test("^[[:space:]:]"))) then
+          {id: ("F" + (($m.n | tonumber) | tostring)),
+           rest: ($m.tail | sub("^[[:space:]:]+"; "") | gsub("\\s+"; " ") | gsub("^ +| +$"; ""))}
+        else null end;
     .reviewRounds = (
     ($findings | map(. + {norm: (.text | norm)})) as $inc |
     (if (.reviewRounds|type)=="object" and ((.reviewRounds.pr // "")|tostring) == $pr
@@ -138,8 +153,21 @@ case "$CMD" in
     (reduce $inc[] as $f ({findings: $rr.findings, newCount: 0, repeatedCount: 0,
                            ids: [], maxId: $maxId};
       . as $st |
+      ($f | parse_ref) as $ref |
+      (if $ref != null then ($st.findings | map(.id) | index($ref.id)) else null end) as $ridx |
       ($st.findings | map(.text | norm) | index($f.norm)) as $idx |
-      if $idx != null then
+      if $ridx != null then
+        .findings = ($st.findings | .[$ridx] = (.[$ridx] |
+          .blocking = $f.blocking |
+          .lastRound = $r |
+          .status = "open" |
+          .answer = null |
+          .text = (if ($ref.rest | length) > 0 then $ref.rest else .text end) |
+          .whyMissed = ($f.whyMissed // null) |
+          .rounds = (((.rounds // []) + [$r]) | unique)))
+        | .repeatedCount += 1
+        | .ids += [$st.findings[$ridx].id]
+      elif $idx != null then
         .findings = ($st.findings | .[$idx] = (.[$idx] |
           .blocking = $f.blocking |
           .lastRound = $r |
