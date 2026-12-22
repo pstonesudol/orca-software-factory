@@ -175,7 +175,7 @@
     "enabled": false,
     "label": "factory-watch",
     "stateDir": "state/watch",
-    "note": "Pull requests the factory did not open but must keep up to date with the base branch. enabled (off by default), label and stateDir are validated now and read by bin/lib.sh, but no sweep acts on a watched pull request yet: checking and updating them is a separate, later change. The label is created on the forge on first use. stateDir is relative to ~/.orca/software-factory and holds one file per watched pull request, state/watch/<slug>/pr-<number>.json."
+    "note": "Pull requests the factory did not open but must keep up to date with the base branch. enabled (off by default), label and stateDir are validated now and read by bin/lib.sh, and bin/event-guard.sh now allows a labelled pull request when watching is on: checking and updating them is still a later change. The label is created on the forge on first use. stateDir is relative to ~/.orca/software-factory and holds one file per watched pull request, state/watch/<slug>/pr-<number>.json."
   },
   "stageRouting": {
     "codeReviewer": "worker",

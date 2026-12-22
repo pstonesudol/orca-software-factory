@@ -17,7 +17,7 @@ case "$*" in
   "pr list --repo acme/two "*) echo '[{"number":1,"headBranch":"factory/OPS-1","labels":[],"mergeable":"clean"}]';;
   "pr view 7 -R acme/two --json state "*) echo '{"state":"merged"}';;
   "pr view 7 -R acme/one --json state "*) echo '{"state":"closed"}';;
-  "pr view 7 -R acme/two --json headRefName "*) echo '{"headBranch":"factory/OPS-1"}';;
+  "pr view 7 -R acme/two --json headRefName,labels,title "*) echo '{"headBranch":"factory/OPS-1","labels":[],"title":"Work"}';;
   "pr view 8 -R acme/two --json state "*) echo '{"state":"open"}';;
   "pr view 8 -R acme/one --json state "*) echo '{"state":"open"}';;
   "pr view 8 -R acme/one --json labels "*) echo '{"labels":[]}';;

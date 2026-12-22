@@ -50,6 +50,12 @@ if [ "$1" = api ]; then
     graphql)
       if [ "${STUB_THREADS_FAIL:-0}" = 1 ]; then echo "gh: simulated threads read failure" >&2; exit 1; fi
       printf '%s\n' "${STUB_THREADS:-0}"; exit 0;;
+    repos/*/pulls/*/reviews)
+      if [ "${STUB_REVIEWS_FAIL:-0}" = 1 ]; then echo "gh: simulated reviews read failure" >&2; exit 1; fi
+      if [ -n "$STUB_LATEST_REVIEWS_JSON" ]; then
+        printf '%s' "$STUB_LATEST_REVIEWS_JSON" | jq -c '.[] | {login, state, at: (.at // "2026-01-01T00:00:00Z")}'
+      fi
+      exit 0;;
   esac
 fi
 echo "unexpected gh $*" >&2; exit 99
@@ -103,7 +109,7 @@ defaults() {
   cp "$T/policy.base" "$P"
   rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app"
   rm -f "$T"/checks-*.json "$T"/checks-*.fail
-  unset STUB_LIST_FAIL STUB_CHECKS_FAIL STUB_LABELS_FAIL STUB_WHOAMI_FAIL STUB_COMMENTS_FAIL STUB_THREADS_FAIL STUB_ACTIVITY_FAIL STUB_PUSHED_FAIL STUB_STATE_FAIL STUB_WORKER_DOWN STUB_WORKER_RC STUB_WORKER_JSON STUB_PUSHED_AT STUB_HEAD_FAIL
+  unset STUB_LIST_FAIL STUB_CHECKS_FAIL STUB_LABELS_FAIL STUB_WHOAMI_FAIL STUB_COMMENTS_FAIL STUB_THREADS_FAIL STUB_ACTIVITY_FAIL STUB_PUSHED_FAIL STUB_STATE_FAIL STUB_WORKER_DOWN STUB_WORKER_RC STUB_WORKER_JSON STUB_PUSHED_AT STUB_HEAD_FAIL STUB_REVIEWS_FAIL STUB_LATEST_REVIEWS_JSON
   export STUB_PR_LIST_JSON='[]' STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_THREADS=0
   STUB_PUSHED_AT="$(ago 600)"; export STUB_HEAD_SHA=abc123 STUB_PUSHED_AT
   export STUB_STATE=open STUB_LABELS_JSON='[]' STUB_WHOAMI=owner STUB_COMMENTS_JSON='[]'
@@ -450,6 +456,71 @@ ok "failed head push time read exits 2, never 1" "[ $rc = 2 ] && grep -q 'PRECHE
 healthy
 run STUB_PUSHED_AT=""
 ok "a head with no readable push activity wakes conservatively instead of exiting 2" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+# A standing CHANGES_REQUESTED review from someone other than the factory account must wake the sweep for a claim
+# past the pull-request stages, even with passing checks, no unresolved threads and the awaiting label present.
+defaults; claim_record ENG-20 "released"
+open_prs '[{"number":20,"headBranch":"factory/ENG-20","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-20.json"
+run STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]'
+ok "a standing changes-requested review from another login wakes the sweep" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'pulls/20/reviews' '$STUB_LOG'"
+
+defaults; claim_record ENG-21 "released"
+open_prs '[{"number":21,"headBranch":"factory/ENG-21","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-21.json"
+run STUB_LATEST_REVIEWS_JSON='[{"login":"owner","state":"CHANGES_REQUESTED"}]'
+ok "a changes-requested review from the factory account itself does not wake the sweep" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+TOKEN=$(jq -cn '{login:"alice",state:"CHANGES_REQUESTED",at:"2026-01-01T00:00:00Z",id:""}' | shasum -a 256 | cut -c1-16)
+defaults; claims_reset
+claim ENG-22 '{"issue":"ENG-22","repo":"acme/test-app","stage":"released","handledChangesRequested":"'"$TOKEN"'","stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'
+open_prs '[{"number":22,"headBranch":"factory/ENG-22","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-22.json"
+run STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]'
+ok "a changes-requested review already recorded as handled does not re-wake the sweep" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+defaults; claims_reset
+claim ENG-23 '{"issue":"ENG-23","repo":"acme/test-app","stage":"released","staleReviewPending":true,"stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'
+open_prs '[{"number":23,"headBranch":"factory/ENG-23","labels":["awaiting-merge-approval"],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-23.json"
+run STUB_PUSHED_AT="$(ago 10800)"
+ok "a pending stale-review marker wakes the sweep even behind the awaiting-merge-approval label" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+# A ticket already with the owner (ownerAskedAt set) must not wake forever on a leftover stale-review marker: the
+# onHold/ownerAskedAt checks run before staleReviewPending is read.
+defaults; claims_reset
+claim ENG-24 '{"issue":"ENG-24","repo":"acme/test-app","stage":"released","staleReviewPending":true,"ownerAskedAt":"2020-01-01T00:00:00Z","stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'
+open_prs '[{"number":24,"headBranch":"factory/ENG-24","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-24.json"
+run
+ok "a ticket already with the owner does not wake on a leftover stale-review marker" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+# A pending owner notification (the needs-human label or comment from remediate.sh not yet delivered) is not yet
+# "with the owner": it must still wake the sweep so remediate.sh can retry it, even with no stale-review marker.
+defaults; claims_reset
+claim ENG-25 '{"issue":"ENG-25","repo":"acme/test-app","stage":"released","ownerAskCommentPending":true,"stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'
+open_prs '[{"number":25,"headBranch":"factory/ENG-25","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-25.json"
+run
+ok "a pending owner notification wakes the sweep so it can be retried" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+# A bot code review inside its reply window is healthy work in flight (same BOTWAIT guard as recover.sh):
+# remediate skips it, so fixable PR blockers must not wake the sweep until the bot replies or the timeout passes.
+defaults; claims_reset
+claim ENG-26 '{"issue":"ENG-26","repo":"acme/test-app","stage":"review","reviewRoute":"bot","botSentAt":"'"$(now)"'","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
+open_prs '[{"number":26,"headBranch":"factory/ENG-26","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-26.json"
+run STUB_THREADS=1
+ok "a bot review inside its reply window does not wake on an unresolved thread" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'graphql' '$STUB_LOG'"
+run STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]'
+ok "a bot review inside its reply window does not wake on a changes-requested review" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+defaults; claims_reset
+claim ENG-27 '{"issue":"ENG-27","repo":"acme/test-app","stage":"review","reviewRoute":"bot","botSentAt":"2020-01-01T00:00:00Z","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
+open_prs '[{"number":27,"headBranch":"factory/ENG-27","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-27.json"
+run STUB_THREADS=1
+ok "past the bot reply timeout the health precheck wakes again" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
 
 # GitLab forge cases: the health precheck lists open merge requests through bin/forge-gitlab.sh.
 gitlab_policy() { jq '.repositories["Test App"] |= (del(.github) + {forge:"gitlab",host:"gitlab.example.com",project:"acme/gl-app"})' "$P" > "$T/p" && mv "$T/p" "$P"; }
