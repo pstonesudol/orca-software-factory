@@ -30,6 +30,33 @@ The installer takes six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, 
 - The installer will not overwrite an existing `intake-policy.json`. Use `--force` to replace an install; old files are moved to `backups/init-<timestamp>/`.
 - It never touches your Orca bot folders. Rendered SOUL.md files are in `~/.orca/software-factory/bots-rendered/`.
 
+### The `orca-factory` command
+
+`setup/orca-factory.sh` is one entry point for the setup scripts. It has six subcommands:
+
+- `install` runs `setup/init.sh`.
+- `add-repo` runs `setup/init.sh add-repo`.
+- `upgrade` runs `setup/init.sh upgrade`.
+- `doctor` runs `setup/doctor.sh`.
+- `version` shows the version of the command and of the installed factory.
+- `help` shows the usage text.
+
+The options and exit codes are those of `setup/init.sh` and `setup/doctor.sh`, passed through unchanged, so `--dry-run`, `--force`, `--offline` and `--sf DIR` work as they do there. `orca-factory version` prints both versions and, when they differ, names `orca-factory upgrade` as the next step:
+
+```text
+orca-factory 0.1.0 (/opt/homebrew/Cellar/orca-factory/0.1.0/libexec/setup/orca-factory.sh)
+installed factory 0.1.0 (/Users/me/.orca/software-factory)
+This command and the installed factory are both 0.1.0.
+```
+
+Until the Homebrew formula is published, run the command as `setup/orca-factory.sh` from this clone, or make a symlink of your own:
+
+```bash
+ln -s "$PWD/setup/orca-factory.sh" /usr/local/bin/orca-factory
+```
+
+`setup/init.sh` and `setup/doctor.sh` keep working exactly as before. `orca-factory` only wraps them.
+
 ## 2b. Upgrade an existing install
 
 To refresh an existing install from the current template, run the upgrade subcommand from the root of this clone:
