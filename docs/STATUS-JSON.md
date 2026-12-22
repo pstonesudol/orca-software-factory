@@ -172,7 +172,7 @@ Origin: claim `state.json` review fields.
 | Field | Type | Meaning | Mode | Null meaning |
 | -- | -- | -- | -- | -- |
 | `route` | string or null | Review route: `worker`, `worker-fallback` or `bot` | both | No review route recorded |
-| `verdict` | string or null | Recorded review verdict: `approved` or `changes-requested` | both | No verdict recorded |
+| `verdict` | string or null | Recorded review verdict mapped to lowercase: `botVerdict` `APPROVED` becomes `approved`, and `CHANGES_REQUESTED` becomes `changes-requested` | both | No verdict recorded |
 | `approved` | boolean or null | Code review approval from `reviewApproved` | both | Not recorded or not applicable |
 | `waitUntil` | string time or null | Review wait deadline, converted from the integer epoch `reviewWaitUntil` | both | No review wait is active |
 
@@ -270,7 +270,7 @@ Known `claims[].stage` values are `claimed`, `triage`, `architect`, `spec`, `dev
 Other small closed lists:
 
 - `claims[].review.route`: `worker`, `worker-fallback`, `bot`.
-- `claims[].review.verdict`: `approved`, `changes-requested`.
+- `claims[].review.verdict`: `approved`, `changes-requested`. The stored `botVerdict` values `APPROVED` and `CHANGES_REQUESTED` map to `approved` and `changes-requested`; raw uppercase values are never emitted.
 - `ownerQueue[].type`: `needs-human`, `decision`, `approve-merge`.
 - `repositories[].mergeMode`: `auto`, `onApproval`, `never`.
 - `sweeps[].lastStatus`: `ok`, `failed`, `skipped`, `running`.
