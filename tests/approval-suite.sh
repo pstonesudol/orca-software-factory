@@ -14,8 +14,12 @@ cat > "$T/stub/gh" <<'EOS'
 echo "gh $*" >> "$STUB_LOG"
 gh_head() { if [ -f "$STUB_HEAD_FILE" ]; then cat "$STUB_HEAD_FILE"; else echo abc123; fi; }
 gh_shift() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -%s,7 +%s,7 @@ %s\n context1\n context2\n context3\n-enabled = False\n+enabled = True\n context4\n context5\n context6\n' "$1" "$1" "$2"; }
-gh_diff() { case "${1:-same}" in changed) printf 'diff --git a c\n';; shift-a) gh_shift 1 'def one():';; shift-b) gh_shift 50 'def one():';; *) printf 'diff --git a b\n';; esac; }
+gh_ctx_shift() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -%s,4 +%s,4 @@\n ctx13\n-enabled = False\n+enabled = True\n ctx14\n ctx15\n' "$1" "$1"; }
+gh_pr74_old() { printf 'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -27,7 +27,7 @@ See [docs/INIT.md](docs/INIT.md) for the step-by-step install and [docs/GUIDE.md\n line one\n line two\n line three\n-old label line\n+new label line\n line four\n line five\n line six\n'; }
+gh_pr74_new() { printf 'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -27,7 +27,7 @@ See [setup/INSTALL.md](setup/INSTALL.md) for the step-by-step install and [docs/\n line one\n line two\n line three\n-old label line\n+new label line\n line four\n line five\n line six\n'; }
+gh_diff() { case "${1:-same}" in changed) printf 'diff --git a c\n';; shift-a) gh_shift 1 'def one():';; shift-b) gh_shift 50 'def one():';; ctx-shift-a) gh_ctx_shift 13;; ctx-shift-b) gh_ctx_shift 14;; pr74-old) gh_pr74_old;; pr74-new) gh_pr74_new;; *) printf 'diff --git a b\n';; esac; }
 gh_base_insert_before() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -0,0 +1,49 @@\n'; i=1; while [ "$i" -le 49 ]; do echo "+# added line $i"; i=$((i+1)); done; }
+gh_base_trailing_context_insert() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -11,5 +11,6 @@\n-old11\n+new11a\n+new11b\n ctx12\n ctx13\n ctx14\n ctx15\n'; }
 lbl_init() { [ -f "$STUB_LABELS_FILE" ] || { if [ "${STUB_HAS_APPROVED:-0}" = 1 ]; then printf 'merge-approved\n' > "$STUB_LABELS_FILE"; else : > "$STUB_LABELS_FILE"; fi; }; }
 should_fail_remove() {
   case "${STUB_REMOVE_FAIL:-0}" in
@@ -40,14 +44,18 @@ should_fail_comment() {
 }
 case "$*" in
   *"--json labels "*)
+    if [ "${STUB_LABELS_FAIL:-0}" = 1 ]; then echo "gh: simulated labels read failure" >&2; exit 1; fi
     lbl_init
     printf '{"labels":%s}\n' "$(jq -Rn '[inputs]' < "$STUB_LABELS_FILE")"
     exit 0;;
   *"--json state "*) echo '{"state":"open"}'; exit 0;;
-  *"--json headRefOid"*) echo "{\"headSha\":\"$(gh_head)\"}"; exit 0;;
+  *"--json headRefOid"*)
+    if [ "${STUB_HEAD_READ_FAIL:-0}" = 1 ]; then echo "gh: simulated head read failure" >&2; exit 1; fi
+    echo "{\"headSha\":\"$(gh_head)\"}"; exit 0;;
   "api -H"*"/compare/"*)
     if [[ "$*" == *"/compare/oldmb...newmb"* ]]; then
       [ "${STUB_BASE_DIFF:-}" = insert-before ] && gh_base_insert_before
+      [ "${STUB_BASE_DIFF:-}" = trailing-context-insert ] && gh_base_trailing_context_insert
       exit 0
     fi
     if [[ "$*" == *"...${STUB_OLD_HEAD:-abc123}"* ]]; then d="${STUB_COMPARE_OLD:-same}"; else d="${STUB_COMPARE_NEW:-same}"; fi
@@ -57,6 +65,10 @@ case "$*" in
       empty) exit 0;;
       shift-a) gh_shift 1 'def one():'; exit 0;;
       shift-b) gh_shift 50 'def one():'; exit 0;;
+      ctx-shift-a) gh_ctx_shift 13; exit 0;;
+      ctx-shift-b) gh_ctx_shift 14; exit 0;;
+      pr74-old) gh_pr74_old; exit 0;;
+      pr74-new) gh_pr74_new; exit 0;;
       changed) printf 'diff --git a c\n'; exit 0;;
       *) printf 'diff --git a b\n'; exit 0;;
     esac;;
@@ -119,6 +131,10 @@ printf 'diff --git a b\n' > "$T/same.diff"; diff_fingerprints "$T/same.diff"; SA
 SAME_SHA=$(shasum -a 256 < "$T/same.diff" | cut -c1-16)
 printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -1,7 +1,7 @@ def one():\n context1\n context2\n context3\n-enabled = False\n+enabled = True\n context4\n context5\n context6\n' > "$T/shift.diff"
 diff_fingerprints "$T/shift.diff"; SHIFT_PID=$PATCH_ID; SHIFT_SHAPE=$PATCH_SHAPE
+printf 'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -27,7 +27,7 @@ See [docs/INIT.md](docs/INIT.md) for the step-by-step install and [docs/GUIDE.md\n line one\n line two\n line three\n-old label line\n+new label line\n line four\n line five\n line six\n' > "$T/pr74.diff"
+diff_fingerprints "$T/pr74.diff"; PR74_PID=$PATCH_ID; PR74_SHAPE=$PATCH_SHAPE
+printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -13,4 +13,4 @@\n ctx13\n-enabled = False\n+enabled = True\n ctx14\n ctx15\n' > "$T/ctx.diff"
+diff_fingerprints "$T/ctx.diff"; CTX_PID=$PATCH_ID; CTX_SHAPE=$PATCH_SHAPE
 claim() { # HEAD DIFF_SHA PATCH_ID PATCH_SHAPE
   jq -n --arg h "$1" --arg ds "$2" --arg p "$3" --arg sh "$4" \
     '{issue:"ENG-1",stage:"awaiting-approval",reviewApproved:true,prNumber:5,repo:"acme/test-app",awaitingSince:"2026-01-01T00:00:00Z",awaitingHead:$h,awaitingDiffSha:$ds,awaitingPatchId:$p,awaitingPatchShape:$sh}' > "$ST"
@@ -126,6 +142,7 @@ claim() { # HEAD DIFF_SHA PATCH_ID PATCH_SHAPE
 claim_nobase() { # HEAD: a claim in stage review with no awaiting baseline
   jq -n --arg h "$1" '{issue:"ENG-1",stage:"review",reviewApproved:true,prNumber:5,repo:"acme/test-app"}' > "$ST"
 }
+clear_review() { jq '.reviewApproved=false' "$ST" > "$ST.tmp" && mv "$ST.tmp" "$ST"; }
 run() { : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; rm -f "$STUB_LABELS_FILE" "$STUB_REMOVE_COUNT" "$STUB_ADD_COUNT" "$STUB_COMMENT_COUNT" "$STUB_COMMENTS_FAIL_COUNT"; GH_TRY_FAST=1 "$SF/bin/clear-approval.sh" ENG-1 5 > "$T/out" 2>&1 </dev/null; echo $?; }
 run_dry() { : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; rm -f "$STUB_LABELS_FILE" "$STUB_REMOVE_COUNT" "$STUB_ADD_COUNT" "$STUB_COMMENT_COUNT" "$STUB_COMMENTS_FAIL_COUNT"; GH_TRY_FAST=1 "$SF/bin/clear-approval.sh" --dry ENG-1 5 > "$T/out" 2>&1 </dev/null; echo $?; }
 unset STUB_COMPARE_OLD STUB_COMPARE_NEW STUB_BASE_FILES STUB_BASE_DIFF
@@ -138,6 +155,7 @@ ok "it removes merge-approved" "grep -q -- '--remove-label merge-approved' '$STU
 ok "it adds awaiting-merge-approval" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 ok "it posts a comment saying the code changed after approval and to approve again" "grep -q '^gh pr comment 5 ' '$STUB_LOG' && grep -q 'changed after approval' '$STUB_LOG' && grep -qi 'approve again' '$STUB_LOG'"
 ok "it logs the cleared approval and prints why" "grep -q 'approval cleared: PR diff changed' '$SF/logs/factory.jsonl' && grep -q 'cleared merge-approved' '$T/out'"
+ok "the clear comment and log name the reason (patch id differs)" "grep -q 'reason: patch id differs' '$STUB_LOG' && grep -q 'approval cleared: PR diff changed (patch id differs) (PR 5)' '$SF/logs/factory.jsonl'"
 ok "the removal command is issued before the add" "awk '/--remove-label merge-approved/{r=NR} /--add-label awaiting-merge-approval/{a=NR} END{exit !(r && a && r<a)}' '$STUB_LOG'"
 
 echo "--- unchanged head and diff keeps the approval"
@@ -150,6 +168,18 @@ claim abc123 "$SAME_SHA" "$SHIFT_PID" "$SHIFT_SHAPE"; echo def456 > "$STUB_HEAD_
 rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_COMPARE_OLD=shift-a STUB_COMPARE_NEW=shift-b STUB_BASE_FILES=f.py STUB_BASE_DIFF=insert-before run)
 ok "base-only move with matching patch id and shape keeps the approval" "[ $rc = 0 ] && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && ! grep -q '^gh pr comment' '$STUB_LOG' && ! grep -q 'cleared merge-approved' '$T/out'"
 ok "base-only move checked the old and new compare diffs, merge-bases and base-window diff" "grep -q 'compare/main...abc123' '$STUB_LOG' && grep -q 'compare/main...def456' '$STUB_LOG' && grep -q 'compare/oldmb...newmb' '$STUB_LOG' && grep -q 'vnd.github.v3.diff' '$STUB_LOG'"
+
+echo "--- base-only move that changes only hunk section context keeps merge-approved without rewriting the baseline"
+claim abc123 "$SAME_SHA" "$PR74_PID" "$PR74_SHAPE"; echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_COMPARE_OLD=pr74-old STUB_COMPARE_NEW=pr74-new STUB_BASE_FILES=README.md run)
+ok "PR 74 shape case keeps the approval and posts no void comment" "[ $rc = 0 ] && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && ! grep -q '^gh pr comment' '$STUB_LOG' && ! grep -q 'cleared merge-approved' '$T/out'"
+ok "PR 74 shape case leaves the awaiting baseline untouched" "jq -e --arg ds '$SAME_SHA' --arg p '$PR74_PID' --arg sh '$PR74_SHAPE' '.awaitingDiffSha==\$ds and .awaitingHead==\"abc123\" and .awaitingPatchId==\$p and .awaitingPatchShape==\$sh and .awaitingSince==\"2026-01-01T00:00:00Z\"' '$ST' >/dev/null"
+
+echo "--- base-only move with the PR hunk in a base hunk's trailing context keeps merge-approved without rewriting the baseline"
+claim abc123 "$SAME_SHA" "$CTX_PID" "$CTX_SHAPE"; echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_COMPARE_OLD=ctx-shift-a STUB_COMPARE_NEW=ctx-shift-b STUB_BASE_FILES=f.py STUB_BASE_DIFF=trailing-context-insert run)
+ok "trailing-context net shift keeps the approval and posts no void comment" "[ $rc = 0 ] && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && ! grep -q '^gh pr comment' '$STUB_LOG' && ! grep -q 'cleared merge-approved' '$T/out'"
+ok "trailing-context net shift leaves the awaiting baseline untouched" "jq -e --arg ds '$SAME_SHA' --arg p '$CTX_PID' --arg sh '$CTX_SHAPE' '.awaitingDiffSha==\$ds and .awaitingHead==\"abc123\" and .awaitingPatchId==\$p and .awaitingPatchShape==\$sh and .awaitingSince==\"2026-01-01T00:00:00Z\"' '$ST' >/dev/null"
 
 echo "--- without merge-approved the approval block does nothing (the review void still runs)"
 claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; echo def456 > "$STUB_HEAD_FILE"
@@ -273,6 +303,29 @@ rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_COMPARE_OLD=same STUB_COMPARE_NE
 ok "--dry prints WOULD void the code review and WOULD clear the approval" "[ $rc = 0 ] && grep -q 'WOULD void the code review on PR 5: the PR own code changed after the review' '$T/out' && grep -q 'WOULD clear merge-approved' '$T/out'"
 ok "--dry changes neither the claim nor the PR" "jq -e '.reviewApproved == true' '$ST' >/dev/null && grep -qx merge-approved '$STUB_LABELS_FILE' && ! grep -q -- '--remove-label' '$STUB_LOG' && ! grep -q -- '--add-label' '$STUB_LOG' && ! grep -q '^gh pr comment' '$STUB_LOG' && ! grep -q 'review void' '$SF/logs/factory.jsonl'"
 
+echo "--- dry mode propagates read failures as exit 2"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; clear_review; echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=1 STUB_LABELS_FAIL=1 run_dry)
+ok "clear-approval --dry exits 2 when the approval labels cannot be read" "[ $rc = 2 ] && grep -q 'simulated labels read failure' '$T/out' && grep -q 'cannot read labels for PR 5' '$T/out'"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; clear_review; echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=1 STUB_HEAD_READ_FAIL=1 run_dry)
+ok "clear-approval --dry exits 2 when the PR head cannot be read in the approval block" "[ $rc = 2 ] && grep -q 'simulated head read failure' '$T/out' && grep -q 'cannot read the PR head for PR 5' '$T/out'"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; clear_review; echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=fail run_dry)
+ok "clear-approval --dry exits 2 when the PR diff cannot be read in the approval block" "[ $rc = 2 ] && grep -q 'simulated diff read failure' '$T/out' && grep -q 'cannot read the PR diff for PR 5' '$T/out'"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; clear_review; echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_COMPARE_OLD=same STUB_COMPARE_NEW=fail run_dry)
+ok "clear-approval --dry exits 2 when the compare diff cannot be read" "[ $rc = 2 ] && grep -q 'cannot read the compare diff for PR 5' '$T/out'"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=1 STUB_HEAD_READ_FAIL=1 run_dry)
+ok "clear-approval --dry exits 2 when the PR head cannot be read in the review block" "[ $rc = 2 ] && grep -q 'simulated head read failure' '$T/out' && grep -q 'cannot read the PR head for PR 5' '$T/out'"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_COMPARE_OLD=same STUB_COMPARE_NEW=changed STUB_REVIEW_HEAD=abc123 STUB_REVIEW_DIFF=same STUB_COMMENTS_FAIL=1 run_dry)
+ok "clear-approval --dry exits 2 when the recorded review comments cannot be read" "[ $rc = 2 ] && grep -q 'simulated comments read failure' '$T/out' && grep -q 'cannot read the recorded review state for PR 5' '$T/out'"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; echo def456 > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=fail STUB_REVIEW_HEAD=abc123 STUB_REVIEW_DIFF=changed run_dry)
+ok "clear-approval --dry exits 2 when the PR diff cannot be read in the review block" "[ $rc = 2 ] && grep -q 'simulated diff read failure' '$T/out' && grep -q 'cannot read the PR diff for PR 5' '$T/out'"
+
 echo "--- review void is issued before the approval is cleared"
 claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_COMPARE_OLD=same STUB_COMPARE_NEW=changed STUB_REVIEW_HEAD=abc123 STUB_REVIEW_DIFF=same run)
@@ -287,5 +340,10 @@ ok "approvals.sh --dry reports WOULD clear without changing labels or comments" 
 : > "$STUB_LOG"; rm -f "$STUB_LABELS_FILE" "$STUB_REMOVE_COUNT"
 STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_COMPARE_OLD=same STUB_COMPARE_NEW=changed GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" > "$T/out" 2>&1 </dev/null; rc=$?
 ok "approvals.sh clears a stale approval at sweep start" "[ $rc = 0 ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && grep -q '^gh pr comment 5 ' '$STUB_LOG'"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; clear_review; echo def456 > "$STUB_HEAD_FILE"
+: > "$STUB_LOG"; rm -f "$STUB_LABELS_FILE" "$STUB_REMOVE_COUNT"
+rc=0
+STUB_HAS_APPROVED=1 STUB_LABELS_FAIL=1 GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" --dry > "$T/out" 2>&1 </dev/null || rc=$?
+ok "approvals.sh --dry exits 2 when clear-approval --dry cannot read labels" "[ $rc = 2 ] && grep -q 'simulated labels read failure' '$T/out' && grep -q 'approval cleanup failed for ENG-1 PR 5 (exit 2)' '$T/out' && ! grep -q 'waiting for manual merge' '$T/out'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

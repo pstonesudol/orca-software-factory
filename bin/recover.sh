@@ -10,13 +10,11 @@
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
 MAXA=$(policy '.limits.maxRemediationAttempts // 3'); LIMIT=$(policy '.limits.stageTimeoutMinutes // 45')
+# shellcheck disable=SC2034 # read by ci_wait_info in lib.sh
+CI_WAIT_MAX=$(policy '.limits.ciWaitMaxMinutes // 60')
 role_of() { case $1 in claimed|triage) echo triage;; architect) echo architect;; spec) echo spec-validator;; dev) echo developer;; qa) echo qa-validator;; review) echo code-reviewer;; esac; }
 stage_of_role() { case $1 in claimed|triage) echo triage;; *) echo $1;; esac; }
-live() { # DISPATCH -> 0 if worker is still running
-  [ -n "$1" ] || return 1
-  local o; o=$(orca orchestration worker-show --dispatch "$1" --json 2>/dev/null) || return 1
-  [ "$(echo "$o" | jq -r '.result.stage // "gone"')" != "settled" ] && [ "$(echo "$o" | jq -r '.ok')" = "true" ]
-}
+live() { worker_live "$1"; }
 pr_locked() { # PR -> 0 if a live merge/remediation holds the pr-PR lock
   "$SF/bin/lock.sh" show "pr-$1" >/dev/null 2>&1
 }
@@ -29,6 +27,7 @@ reset_claim() { # KEY REASON [needs-human]
   log "$K" recover "reset: $2"
 }
 LOCK_HELD=0
+READ_FAILED=0
 unlock_claim() { # release the per-ticket lock held for the current claim, once
   [ "$LOCK_HELD" = 1 ] || return 0
   "$SF/bin/claimctl.sh" unlock "$K"
@@ -64,6 +63,8 @@ for K in $("$SF/bin/claimctl.sh" active); do
   LOCK_HELD=1
   F="$(claim_dir "$K")/state.json"; STAGE=$(jq -r .stage "$F"); D=$(jq -r '.dispatchId // empty' "$F"); A=$(jq -r '.attempts // 0' "$F")
   SINCE=$(progress_since "$F"); AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
+  SINCE_NOHB=$(progress_since_no_heartbeat "$F"); SINCE_NOHB=${SINCE_NOHB:-$SINCE}
+  AGE_NOHB=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE_NOHB") ) / 60 ))
   if [ "$STAGE" = "awaiting-approval" ]; then echo "skip $K: awaiting owner merge approval (bin/approvals.sh handles it)"; unlock_claim; continue; fi
   if [ "$(jq -r '.onHold // false' "$F")" = "true" ]; then echo "skip $K: parked on owner decision (no recovery)"; unlock_claim; continue; fi
   # A claim waiting for automated reviews is owned by watchdog.sh (it reruns merge.sh on each sweep to recheck whether
@@ -72,12 +73,43 @@ for K in $("$SF/bin/claimctl.sh" active); do
   if [ -n "$(jq -r '.reviewWaitUntil // empty' "$F")" ]; then echo "skip $K: waiting for automated reviews (the watchdog handles it)"; unlock_claim; continue; fi
   if live "$D"; then echo "skip $K: worker $D alive in stage $STAGE"; unlock_claim; continue; fi
   if [ "$AGE" -gt "$LIMIT" ]; then echo "skip $K: idle ${AGE}m, the watchdog handles it"; unlock_claim; continue; fi
+  # A fresh heartbeat can hide a stale stage from the deferral above. Keep the same bounded pending-CI and fresh-push
+  # exemptions watchdog.sh applies, so recovery does not release or relaunch a claim that is only waiting on CI.
+  if [ "$AGE_NOHB" -gt "$LIMIT" ]; then
+    CPR=$(jq -r '.prNumber // empty | select(type=="number")' "$F" 2>/dev/null)
+    if ! [[ "$CPR" =~ ^[0-9]+$ ]]; then
+      CLRC=0
+      CPL=$(retry cr_list "$REPO_GH" number,state --head "factory/$K" --state open 2>/dev/null) || CLRC=$?
+      if [ "$CLRC" -ne 0 ] || { [ -n "$CPL" ] && ! printf '%s' "$CPL" | jq -e 'type=="array"' >/dev/null 2>&1; }; then
+        echo "skip $K: stage $STAGE idle ${AGE_NOHB}m but open PR list for factory/$K could not be read, not released"
+        READ_FAILED=1
+        unlock_claim; continue
+      fi
+      CPR=$(printf '%s' "$CPL" | jq -r '.[0].number // empty' 2>/dev/null) || CPR=""
+    fi
+    if [[ "$CPR" =~ ^[0-9]+$ ]]; then
+      ci_wait_info "$K" "$F" "$CPR" "$DRY"; CI_RC=$?
+      if [ "$CI_RC" = 13 ] || [ "$CI_RC" = 14 ]; then
+        if [ "$CI_RC" = 13 ]; then echo "skip $K: stage $STAGE idle ${AGE_NOHB}m but PR $CPR checks could not be read, not released"
+        else echo "skip $K: stage $STAGE idle ${AGE_NOHB}m but PR $CPR head could not be read, not released"; fi
+        READ_FAILED=1
+        unlock_claim; continue
+      fi
+      if [ -n "$CI_PUSH_AGE" ] && [ "$CI_PUSH_AGE" -le "$LIMIT" ]; then
+        echo "skip $K: stage $STAGE, PR $CPR pushed ${CI_PUSH_AGE}m ago, not released"; unlock_claim; continue
+      fi
+      case "$CI_RC" in
+        0) echo "skip $K: waiting on CI for PR $CPR ($CI_RUNNING checks running), not released"; unlock_claim; continue;;
+        13|14) ;; # read failure handled above
+      esac
+    fi
+  fi
   # A bot review inside its reply window is healthy work in flight: the bot is running and no
   # worker will start for it, so this is decided before the attempt cap. Otherwise a claim whose
   # earlier stages used up the attempts is released as needs-human in the middle of a good review.
   BOTWAIT=0 # 1 = bot review in flight and inside the window, 2 = past the window, 0 = not the bot-wait case
   if [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] && [ -z "$(jq -r '.botReplyAt // empty' "$F")" ]; then
-    BOTTO=$(jq -r '.stageRouting.botReplyTimeoutMinutes // 10' "$POL"); BOTS=$(jq -r '.botSentAt // empty' "$F")
+    BOTTO=$(bot_reply_timeout); BOTS=$(jq -r '.botSentAt // empty' "$F")
     if [ -n "$BOTS" ]; then BOTAGE=$(( ( $(now_epoch) - $(iso_to_epoch "$BOTS") ) / 60 )); else BOTAGE=$BOTTO; fi
     if [ "$BOTAGE" -lt "$BOTTO" ]; then BOTWAIT=1; else BOTWAIT=2; fi
   fi
@@ -88,8 +120,27 @@ for K in $("$SF/bin/claimctl.sh" active); do
   MPRJ=""; MPR=""
   case $STAGE in
    ci-wait|pr-maintenance|merge-queue|merging)
-     MPRJ=$(cr_list "$REPO_GH" number,state,title --head "factory/$K" --state all | jq -c '.[0]//empty')
-     MPR=$(echo "$MPRJ" | jq -r '.number // empty' 2>/dev/null)
+     MPRC=0
+     MPRAW=$(cr_list "$REPO_GH" number,state,title --head "factory/$K" --state all) || MPRC=$?
+     if [ "$MPRC" -ne 0 ]; then
+       echo "skip $K: cannot read pull requests for factory/$K"
+       log "$K" recover "cannot read pull requests for factory/$K"
+       READ_FAILED=1
+       unlock_claim; continue
+     fi
+     if ! MPRJ=$(printf '%s\n' "$MPRAW" | jq -c 'if type=="array" then (.[0]//empty) else error("not an array") end'); then
+       echo "skip $K: cannot parse pull requests for factory/$K"
+       log "$K" recover "cannot parse pull requests for factory/$K"
+       READ_FAILED=1
+       unlock_claim; continue
+     fi
+     if [ -n "$MPRJ" ] && ! printf '%s\n' "$MPRJ" | jq -e 'type=="object" and (.number|type)=="number" and (.state|type)=="string" and (.title|type)=="string"' >/dev/null 2>&1; then
+       echo "skip $K: cannot parse pull requests for factory/$K"
+       log "$K" recover "cannot parse pull requests for factory/$K"
+       READ_FAILED=1
+       unlock_claim; continue
+     fi
+     MPR=$(printf '%s\n' "$MPRJ" | jq -r '.number // empty' 2>/dev/null) || MPR=""
      if [ -n "$MPR" ] && pr_locked "$MPR"; then
        echo "skip $K: PR $MPR is held by a live merge or remediation (stage $STAGE)"; unlock_claim; continue
      fi
@@ -100,12 +151,12 @@ for K in $("$SF/bin/claimctl.sh" active); do
   case $STAGE in
    claimed|triage|architect|spec|dev|qa)
      NS=$(stage_of_role "$STAGE")
-     resolve_skip_list
+     claim_skip_list "$K" "$F"
      if grep -qx "$NS" <<< "$SF_SKIP_LIST"; then
-       OLD=$NS; NS=$(next_stage "$OLD")
+       OLD=$NS; NS=$(next_stage "$OLD" "$K")
        if [ $DRY = 1 ]; then echo "WOULD advance $K past skipped stage $OLD to ${NS:-none}"; unlock_claim; continue; fi
        "$SF/bin/claimctl.sh" set-stage "$K" "$NS"
-       log "$K" "$OLD" "skipped: policy asked for it, resuming at $NS"
+       log "$K" "$OLD" "skipped: $(skip_log_reason "$(skip_reason_for "$OLD")"), resuming at $NS"
      fi
      relaunch_worker "$K" "$NS" "$A";;
    review)
@@ -140,3 +191,4 @@ for K in $("$SF/bin/claimctl.sh" active); do
   esac
   unlock_claim
 done
+[ "$READ_FAILED" = 0 ] || exit 2

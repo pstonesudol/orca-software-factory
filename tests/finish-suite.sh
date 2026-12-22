@@ -284,6 +284,7 @@ export STUB_PR_HEAD="$MERGED_HEAD"
 run_finish; rc=$?
 ok "finish with an unpushed commit keeps the worktree and local branch" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ -d '$WS_U' ] && [ \"\$(git -C '$T/co' rev-parse factory/ENG-1)\" = '$UNPUSHED_HEAD' ]"
 ok "finish with an unpushed commit keeps the remote branch" "git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1 && [ \"\$(git -C '$T/origin.git' rev-parse refs/heads/factory/ENG-1)\" = '$MERGED_HEAD' ]"
+ok "the merged line carries event merged and the PR number" "jq -se 'map(select(.event==\"merged\")) | length>=1 and (.[0].issue==\"ENG-1\") and (.[0].pr|type)==\"number\"' '$SF/logs/factory.jsonl' >/dev/null"
 ok "finish with an unpushed commit logs REMOVAL FAILED and flags needs-human" "grep -q 'REMOVAL FAILED: factory/ENG-1 has commits not in the merged PR' '$SF/logs/factory.jsonl' && labelled && grep -q '^orca linear comment add ENG-1' '$STUB_LOG'"
 ok "finish with an unpushed commit does not force-remove the worktree" "! grep -q '^orca worktree rm ' '$STUB_LOG'"
 rm -rf "$WS_U"; git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1

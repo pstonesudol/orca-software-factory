@@ -212,6 +212,8 @@ EOF
   if [ "$JWFAIL" = 1 ] || [ -z "$JW" ]; then score_fail "judge worktree create failed for $SLUG"; continue; fi
   OUT=$(orca orchestration worker-start --worktree "path:$JW" --agent opencode --model "$J" --spec-file "$SPEC" --json 2>&1)
   DISP=$(echo "$OUT" | jq -r '.result.dispatchId // empty' 2>/dev/null); [ -n "$DISP" ] || { echo "$OUT" | head -3; score_fail "judge start failed for $SLUG"; continue; }
+  C=$(echo "$OUT" | jq -r '(.result.cost // .result.usage.cost // empty) | tostring' 2>/dev/null)
+  log_worker "$K" "score" "$J" "$DISP" "$C"
   echo "$SLUG: judge $J started, dispatch $DISP"
   # The judge may end its turn without sending worker_done (it only has to print the SCORE_JSON line), so done means: the last
   # assistant text contains a SCORE_JSON line (it can come before a final worker_done message), or the worker reached a terminal state, or 25 minutes passed.

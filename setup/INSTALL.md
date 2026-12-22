@@ -24,6 +24,8 @@ setup/init.sh --dry-run
 
 Then run it without `--dry-run`. If you leave a value out and run in a terminal, it prompts for it. It refuses any value that looks like a secret.
 
+The installer takes six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, `CHECKOUT_PATH`, `LINEAR_WORKSPACE`, `CHECKS_RE`) and two optional values: `PROJECT_SLUG` (lowercase name used in file names, defaults to the repo name) and `FACTORY_LEAD_BOT_ID` (the Orca bot id of the Factory Lead, filled into the Architect template; see section 5).
+
 - `CHECKS_RE` is required. It is the regex of the CI check names the merge queue waits for, and every matching check must be SUCCESS before a merge, so do not match optional or skippable checks. List your check names with `gh pr checks <a recent PR number>`. Also set `merge.requiredCheckCount` in the policy to how many matching checks must exist.
 - The installer will not overwrite an existing `intake-policy.json`. Use `--force` to replace an install; old files are moved to `backups/init-<timestamp>/`.
 - It never touches your Orca bot folders. Rendered SOUL.md files are in `~/.orca/software-factory/bots-rendered/`.
@@ -79,7 +81,7 @@ The installer's wizard only fills in a GitHub repository. For a GitLab one, add 
 
 ## 4. Linear labels and GitHub labels
 
-Create in your Linear team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. The GitHub PR labels `awaiting-merge-approval` and `merge-approved` are created on first use. See [Labels](../README.md#labels) in the README for what each label means and who adds it.
+Create in your Linear team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. `docs-only` is an optional label the owner may add to a documentation-only ticket to skip `triage` and `spec`; it is not required by `setup/doctor.sh`. The GitHub PR labels `awaiting-merge-approval` and `merge-approved` are created on first use. See [Labels](../README.md#labels) in the README for what each label means and who adds it.
 
 For project mode, authorize the Linear MCP connector for Factory Lead in the owner's workspace. Check that it provides `save_project`, `save_milestone`, `save_issue`, `get_issue`, `list_projects`, `list_issues` and `list_milestones`. It acts as the owner. Projects can only be canceled through this connector, not archived or deleted. Without it, project requests stop with `needs-human`.
 
@@ -87,7 +89,7 @@ Enable `ideas.enabled` for the idea sweep. On `spec-ready` choose `approve-split
 
 ## 5. Bots
 
-Create ten Orca bots with the OpenCode harness: Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation and Installer. Copy each rendered `SOUL.md` into its bot folder, and set each bot's model in the Orca UI to the exact id in your policy. See `docs/GUIDE.md`, "Bot setup", for the pitfalls found in practice. Put the Factory Lead's bot id into the Architect SOUL.md where it says `<factory-lead-bot-id>` (or set `FACTORY_LEAD_BOT_ID` before running the installer).
+Create ten Orca bots with the OpenCode harness: Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation and Installer. Copy each rendered `SOUL.md` into its bot folder, and set each bot's model in the Orca UI to the exact id in your policy. See `docs/GUIDE.md`, "Bot setup", for the pitfalls found in practice. Put the Factory Lead's bot id into the Architect SOUL.md where it says `<factory-lead-bot-id>`. Set `FACTORY_LEAD_BOT_ID` at install time only when the id is already known; otherwise, after creating the bots, replace `<factory-lead-bot-id>` by hand in the Architect SOUL.md under `~/.orca/bots/`.
 
 The default is that bots never merge, which needs nothing from you. If your global agent instructions also say agents must never merge a pull request, that stays true. Only add a narrow carve-out (see `docs/GUIDE.md`, "Merge mode choices") if you decide to let the factory merge.
 
@@ -103,7 +105,7 @@ Each install needs the owner's approval on its Linear ticket: the owner adds the
 
 ## 6. Automations
 
-Review `~/.orca/software-factory/prompts/create-automations.sh`, then run its commands from `~/.orca/software-factory/`. The three scheduled sweeps (intake, health, idea) were created from the CLI. The four event automations (CI failed, review comment, issue created, issue moved) were scoped in the Orca UI, and the exact CLI scope syntax is not verified, so create those in the UI.
+Review `~/.orca/software-factory/prompts/create-automations.sh`, then run its commands from `~/.orca/software-factory/`. The four scheduled sweeps (intake, health, idea, approval) can be created from the CLI. The four event automations (CI failed, review comment, issue created, issue moved) were scoped in the Orca UI, and the exact CLI scope syntax is not verified, so create those in the UI.
 
 ## 7. Dry runs, then one ticket
 

@@ -1,0 +1,46 @@
+# Suite weights in seconds, used by scripts/shard-suites.sh to balance CI shards.
+# Source: CI run 50881480558 on main, 21 December 2026 (most recent completed run with logs).
+# Refresh: gh api repos/pstonesudol/orca-software-factory/actions/runs/<run-id>/logs > run.zip
+#   then unzip -p run.zip 0_tests.txt and take the timestamp delta between the
+#   "==> tests/<name>-suite.sh" lines of the Test suites step (rounded to the nearest
+#   whole second, with a 1 second minimum). shard-suites-suite was added in this change
+#   and timed locally (subsecond, recorded as 1).
+# Format: <suite-name><TAB><seconds>. A suite with no row gets the default weight of 60.
+approval-suite	29
+approval-sweep-suite	12
+backup-worktree-suite	9
+changelog-suite	1
+claimctl-suite	11
+cleanup-suite	52
+docker-ok-suite	18
+doctor-suite	105
+finish-suite	48
+forge-gitlab-cwd-suite	2
+forge-gitlab-flow-suite	34
+forge-gitlab-suite	8
+forge-suite	21
+idea-suite	22
+install-fix-suite	53
+merge-suite	219
+overlap-suite	38
+overlap-switch-suite	6
+pin-actions-suite	1
+pr-checks-suite	2
+pr-labels-suite	1
+pr-shots-suite	27
+precheck-health-suite	11
+precheck-intake-suite	20
+recover-suite	17
+review-comment-suite	4
+review-suite	41
+run-suite	19
+score-summary-suite	1
+shard-suites-suite	1
+skip-suite	9
+stage-suite	4
+stub-suite	16
+two-repo-suite	13
+upgrade-suite	87
+watch-suite	6
+watchdog-suite	28
+worker-report-suite	1

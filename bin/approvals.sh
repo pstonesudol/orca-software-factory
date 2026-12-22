@@ -5,6 +5,12 @@
 # (it re-verifies every merge.requires condition on the latest head, updates the branch, re-tests, squash merges) and then finish.sh.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
+# The later DEV-197 scripts call ensure_watch_label too, so this is not the only caller forever.
+if [ $DRY = 1 ]; then
+  watch_enabled && echo "WOULD ensure the watch label $(watch_label) on $REPO_GH"
+elif watch_enabled; then
+  ensure_watch_label
+fi
 FOUND=0
 LOCK_HELD=0
 unlock_claim() { # release the per-ticket lock held for the current claim, once
@@ -23,7 +29,12 @@ for K in $("$SF/bin/claimctl.sh" active); do
   FOUND=1; PR=$(jq -r '.prNumber // empty' "$F"); SUBJ=$(jq -r '.mergeSubject // empty' "$F"); SINCE=$(jq -r '.awaitingSince // "?"' "$F")
   [ -n "$PR" ] || { echo "$K: no prNumber on the claim"; unlock_claim; continue; }
   CR=$(jq -r '.repo // empty' "$F"); if [ -n "$CR" ] && [ "$CR" != "$REPO_GH" ]; then echo "skip $K: claim is for repo $CR, not $REPO_GH"; unlock_claim; continue; fi
-  PS=$(retry cr_view "$REPO_GH" "$PR" state | jq -r .state)
+  PS_JSON=$(retry cr_view "$REPO_GH" "$PR" state) || { unlock_claim; echo "approvals.sh: cannot read state for PR $PR" >&2; exit 2; }
+  PS=$(printf '%s\n' "$PS_JSON" | jq -r '.state // empty') || { unlock_claim; echo "approvals.sh: cannot parse state for PR $PR" >&2; exit 2; }
+  case "$PS" in
+   merged|closed|open) ;;
+   *) unlock_claim; echo "approvals.sh: cannot read state for PR $PR (empty or unknown state)" >&2; exit 2;;
+  esac
   case "$PS" in
    merged) if [ $DRY = 1 ]; then echo "WOULD finish $K: PR $PR already merged"; unlock_claim; else
        unlock_claim; "$SF/bin/finish.sh" "$K" "$PR"; FRC=$?
@@ -34,19 +45,33 @@ for K in $("$SF/bin/claimctl.sh" active); do
        retry orca linear comment add "$K" --body "Factory: PR $PR was closed without merging while waiting for approval. The claim is released. Authored by AI" >/dev/null 2>&1
        retry orca linear status set "$K" --to "$RESET_STATE" >/dev/null 2>&1; "$SF/bin/claimctl.sh" release "$K" released; log "$K" approvals "PR $PR closed, released"; unlock_claim; fi; continue;;
   esac
-  if [ $DRY = 1 ]; then "$SF/bin/clear-approval.sh" --dry "$K" "$PR"; else "$SF/bin/clear-approval.sh" "$K" "$PR"; fi
+  if [ $DRY = 1 ]; then
+    "$SF/bin/clear-approval.sh" --dry "$K" "$PR"; CRC=$?
+    if [ "$CRC" -ne 0 ]; then
+      unlock_claim
+      echo "approvals.sh: approval cleanup failed for $K PR $PR (exit $CRC)" >&2
+      exit "$CRC"
+    fi
+  else "$SF/bin/clear-approval.sh" "$K" "$PR"; fi
   if ! allow_bot_merge; then
     echo "waiting for manual merge $K PR $PR since $SINCE"
     unlock_claim
     continue
   fi
-  if HOW=$("$SF/bin/approval.sh" "$K" "$PR"); then
+  HOW=$("$SF/bin/approval.sh" "$K" "$PR"); ARC=$?
+  if [ "$ARC" -eq 0 ]; then
     if [ $DRY = 1 ]; then echo "WOULD merge $K PR $PR: approved via $HOW"; unlock_claim; continue; fi
     echo "approved $K PR $PR via $HOW"; log "$K" approvals "approval signal ($HOW) on PR $PR, merging"
     "$SF/bin/claimctl.sh" set-stage "$K" merge-queue
     unlock_claim
     nohup bash -c "'$SF/bin/merge.sh' '$K' '$PR' '$SUBJ' && '$SF/bin/finish.sh' '$K' '$PR'" > "$SF/logs/approve-$K.log" 2>&1 &
-  else echo "waiting $K PR $PR since $SINCE"; unlock_claim; fi
+  elif [ "$ARC" -eq 1 ]; then
+    echo "waiting $K PR $PR since $SINCE"; unlock_claim
+  else
+    unlock_claim
+    echo "approvals.sh: approval check failed for $K PR $PR (exit $ARC)" >&2
+    exit "$ARC"
+  fi
 done
 [ $FOUND = 0 ] && echo "no claims awaiting approval"
 exit 0

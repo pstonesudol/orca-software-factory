@@ -94,6 +94,105 @@ diff --git a/f.py b/f.py
 EOF
 rc=0; hunk_positions_ok "$U/overlap.old" "$U/overlap.new" "$U/base_files.txt" "$U/overlap.base" || rc=$?
 ok "unit: a base edit overlapping the hunk's own old range is not explained (fails even when the start line matches)" "[ $rc = 1 ]"
+# PR 74 reproduction (shape): the base rewrote a README line above the PR hunk, changing only the section context text
+# in the @@ header while the hunk body, path and line range stayed identical. Same patch id and shape after the fix.
+cat > "$U/pr74.old" <<'EOF'
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -27,7 +27,7 @@ See [docs/INIT.md](docs/INIT.md) for the step-by-step install and [docs/GUIDE.md
+ line one
+ line two
+ line three
+-old label line
++new label line
+ line four
+ line five
+ line six
+EOF
+cat > "$U/pr74.new" <<'EOF'
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -27,7 +27,7 @@ See [setup/INSTALL.md](setup/INSTALL.md) for the step-by-step install and [docs/
+ line one
+ line two
+ line three
+-old label line
++new label line
+ line four
+ line five
+ line six
+EOF
+diff_fingerprints "$U/pr74.old"; pr74_opid=$PATCH_ID; pr74_oshape=$PATCH_SHAPE
+diff_fingerprints "$U/pr74.new"; pr74_npid=$PATCH_ID; pr74_nshape=$PATCH_SHAPE
+ok "unit: PR 74 reproduction (base changed only the hunk section context text) keeps the same patch id and shape" "[ \"$pr74_opid\" = \"$pr74_npid\" ] && [ \"$pr74_oshape\" = \"$pr74_nshape\" ]"
+# PR 74 reproduction (hunk window): a well-formed base hunk edits old line 11 and carries trailing context through old
+# lines 12 to 15, net +1. The PR hunk starts at old line 13 (trailing context) and moved to new line 14, exactly the base
+# net insertion, so it is explained. Before the fix the whole base header range treated line 13 as an overlap.
+cat > "$U/trailing.base" <<'EOF'
+diff --git a/f.py b/f.py
+--- a/f.py
++++ b/f.py
+@@ -11,5 +11,6 @@
+-old11
++new11a
++new11b
+ ctx12
+ ctx13
+ ctx14
+ ctx15
+EOF
+cat > "$U/trailing.old" <<'EOF'
+diff --git a/f.py b/f.py
+--- a/f.py
++++ b/f.py
+@@ -13,4 +13,4 @@
+ ctx13
+-enabled = False
++enabled = True
+ ctx14
+ ctx15
+EOF
+cat > "$U/trailing.new" <<'EOF'
+diff --git a/f.py b/f.py
+--- a/f.py
++++ b/f.py
+@@ -14,4 +14,4 @@
+ ctx13
+-enabled = False
++enabled = True
+ ctx14
+ ctx15
+EOF
+rc=0; hunk_positions_ok "$U/trailing.old" "$U/trailing.new" "$U/base_files.txt" "$U/trailing.base" || rc=$?
+ok "unit: PR 74 reproduction (PR hunk start in a base hunk's trailing context, shifted by the base net insertion) is explained" "[ $rc = 0 ]"
+cat > "$U/edit-start.base" <<'EOF'
+diff --git a/f.py b/f.py
+--- a/f.py
++++ b/f.py
+@@ -11,5 +11,5 @@
+ ctx11
+ ctx12
+-old13
++new13
+ ctx14
+ ctx15
+EOF
+cat > "$U/edit-start.old" <<'EOF'
+diff --git a/f.py b/f.py
+--- a/f.py
++++ b/f.py
+@@ -13,4 +13,4 @@
+ ctx13
+-enabled = False
++enabled = True
+ ctx14
+ ctx15
+EOF
+cp "$U/edit-start.old" "$U/edit-start.new"
+rc=0; hunk_positions_ok "$U/edit-start.old" "$U/edit-start.new" "$U/base_files.txt" "$U/edit-start.base" || rc=$?
+ok "unit: a base hunk that really edits the PR hunk's start line is still an unexplained overlap" "[ $rc = 1 ]"
 cat > "$U/repeated.base" <<'EOF'
 diff --git a/f.py b/f.py
 --- a/f.py
@@ -191,6 +290,10 @@ gh_base_insert_before() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.
 gh_base_append_end() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -100,0 +101,1 @@\n+# unrelated comment\n'; }
 gh_repeat_edit() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -5,7 +5,7 @@ def one():\n context1\n-enabled = False\n+enabled = True\n context2\n context3\n context4\n context5\n context6\n'; }
 gh_base_insert_repeat_before() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -4,0 +5,16 @@\n+context1\n+enabled = False\n+context2\n+context3\n+context4\n+context5\n+context6\n'; i=1; while [ "$i" -le 9 ]; do echo "+# repeated block line $i"; i=$((i+1)); done; }
+gh_pr74_old() { printf 'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -27,7 +27,7 @@ See [docs/INIT.md](docs/INIT.md) for the step-by-step install and [docs/GUIDE.md\n line one\n line two\n line three\n-old label line\n+new label line\n line four\n line five\n line six\n'; }
+gh_pr74_new() { printf 'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -27,7 +27,7 @@ See [setup/INSTALL.md](setup/INSTALL.md) for the step-by-step install and [docs/\n line one\n line two\n line three\n-old label line\n+new label line\n line four\n line five\n line six\n'; }
+gh_ctx_shift() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -%s,4 +%s,4 @@\n ctx13\n-enabled = False\n+enabled = True\n ctx14\n ctx15\n' "$1" "$1"; }
+gh_base_trailing_context_insert() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -11,5 +11,6 @@\n-old11\n+new11a\n+new11b\n ctx12\n ctx13\n ctx14\n ctx15\n'; }
 case "$*" in
   "pr merge"*) echo MERGE-CALLED >> "$STUB_LOG.merge"; exit 0;;
   "pr update-branch"*) echo "Updated branch"; if [ -n "$STUB_UPDATE_HEAD" ]; then echo "$STUB_UPDATE_HEAD" > "$STUB_HEAD_FILE"; fi; if [ -n "${STUB_ON_UPDATE_BRANCH:-}" ]; then "$STUB_ON_UPDATE_BRANCH"; fi; exit 0;;
@@ -218,6 +321,7 @@ case "$*" in
       case "${STUB_BASE_DIFF:-}" in
         insert-before) gh_base_insert_before; exit 0;;
         insert-repeat-before) gh_base_insert_repeat_before; exit 0;;
+        trailing-context-insert) gh_base_trailing_context_insert; exit 0;;
         append-end) gh_base_append_end; exit 0;;
         malformed) printf 'diff --git a/f.py b/f.py\n@@ broken header\n'; exit 0;;
         *) exit 0;;
@@ -226,7 +330,7 @@ case "$*" in
     c="${STUB_COMPARE:-same}"
     if [ -n "$STUB_COMPARE_OLD" ] && [[ "$*" == *"...$(gh_old_ref)"* ]]; then c="$STUB_COMPARE_OLD"; fi
     if [ -n "$STUB_UPDATE_HEAD" ] && [[ "$*" == *"...$STUB_UPDATE_HEAD"* ]]; then c="${STUB_COMPARE_NEW:-$c}"; fi
-    case "$c" in fail) exit 1;; empty) exit 0;; changed) gh_diff changed; exit 0;; collide-a) gh_collide 1 'def one():'; exit 0;; collide-b) gh_collide 30 'def two():'; exit 0;; shift-a) gh_shift 1; exit 0;; shift-b) gh_shift 50; exit 0;; repeat-edit) gh_repeat_edit; exit 0;; *) gh_diff same; exit 0;; esac;;
+    case "$c" in fail) exit 1;; empty) exit 0;; changed) gh_diff changed; exit 0;; collide-a) gh_collide 1 'def one():'; exit 0;; collide-b) gh_collide 30 'def two():'; exit 0;; shift-a) gh_shift 1; exit 0;; shift-b) gh_shift 50; exit 0;; repeat-edit) gh_repeat_edit; exit 0;; pr74-old) gh_pr74_old; exit 0;; pr74-new) gh_pr74_new; exit 0;; ctx-shift-a) gh_ctx_shift 13; exit 0;; ctx-shift-b) gh_ctx_shift 14; exit 0;; *) gh_diff same; exit 0;; esac;;
   "api repos/"*"/compare/"*"--jq .merge_base_commit.sha"*)
     [ "${STUB_MB_FAIL:-0}" = 1 ] && exit 1
     if [[ "$*" == *"...$(gh_old_ref)"* ]]; then echo "${STUB_OLD_MB:-oldmb}"; else echo "${STUB_NEW_MB:-newmb}"; fi; exit 0;;
@@ -462,6 +566,7 @@ real_score() { : > "$STUB_LOG"; FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh
 real_score > "$T/score-out" 2>&1; rc=$?
 ok "real scoring appends one score line naming the repository" "[ $rc = 0 ] && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 1 ] && jq -e '.repo==\"acme/test-app\" and .pr==5' '$SF/logs/scores.jsonl' >/dev/null"
 ok "the lock is released after a successful run" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
+ok "the judge start records a structured worker_start line with ticket, stage and model and no cost key" "jq -se 'map(select(.event==\"worker_start\" and .stage==\"score\")) | length==1 and (.[0] | .issue==\"ENG-1\" and .model==\"vendor/beta-2\" and .dispatch==\"stub-dispatch-1\" and (has(\"cost\")|not))' '$SF/logs/factory.jsonl' >/dev/null"
 jwpath=$(sed -n 's/^orca orchestration worker-start --worktree path:\([^ ]*\) .*/\1/p' "$STUB_LOG" | head -1)
 ok "the judge runs in a throwaway worktree, never the main checkout" "[ -n '$jwpath' ] && [ '$jwpath' != '$T/co' ] && printf '%s' '$jwpath' | grep -q '/orca/workspaces/test-app/score-test-app-5-' && grep -q '^orca orchestration worker-start --worktree path:$jwpath ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-start --worktree path:$T/co ' '$STUB_LOG'"
 ok "the throwaway worktree is cleared of bot lineage with --no-parent" "grep -qx 'orca worktree set --worktree path:$jwpath --no-parent' '$STUB_LOG'"
@@ -698,6 +803,7 @@ rc=$(STUB_DIFF=changed STUB_COMPARE=changed run)
 newpid=$(printf 'diff --git a c\n' | git patch-id --verbatim | cut -d' ' -f1)
 ok "case B: real code change voids approval, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e --arg p \"$newpid\" '.stage==\"awaiting-approval\" and .awaitingPatchId==\$p' '$ST' >/dev/null"
 ok "case B: voided approval adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
+ok "case B: void comment and log name the reason (patch id differs)" "grep -q 'reason: patch id differs' '$STUB_LOG' && grep -q 'approval voided: PR diff changed (patch id differs)' '$SF/logs/factory.jsonl'"
 park
 export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
@@ -732,9 +838,10 @@ rc=$(STUB_DIFF='' STUB_COMPARE=collide-a run)
 ok "park records the patch shape for collide-a" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\" and (.awaitingPatchShape|length)==16' '$ST' >/dev/null"
 export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
-rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_COMPARE=collide-b run)
+rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_COMPARE=collide-b STUB_COMPARE_OLD=collide-a run)
 ok "case E: same patch id at a different hunk location voids owner approval (exit 5, no merge)" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null && grep -q 'approval voided' '$T/out'"
 ok "case E: voided approval adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
+ok "case E: approval void comment names the reason (base did not touch f.py)" "grep -q 'reason: base did not touch f.py' '$STUB_LOG' && grep -q 'approval voided: PR diff changed (base did not touch f.py)' '$SF/logs/factory.jsonl'"
 # Base-only move that renumbers the PR's own hunk: line ranges shift but file path, hunk count and context stay the same.
 echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST"
 unset STUB_APPROVED; rm -f "$STUB_HEAD_FILE"; : > "$SF/logs/factory.jsonl"
@@ -830,6 +937,7 @@ echo def456 > "$STUB_HEAD_FILE"
 rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=repeat-edit STUB_COMPARE_OLD=repeat-edit STUB_BASE_FILES=f.py STUB_BASE_DIFF=insert-repeat-before run)
 ok "case P: repeated inserted block at original coordinates voids approval despite identical hunk headers, patch id and shape (exit 5, no merge)" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q 'approval voided' '$T/out' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
 ok "case P: voided approval adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
+ok "case P: approval void comment and log name the reason (hunk position not explained in f.py)" "grep -q 'reason: hunk position not explained in f.py' '$STUB_LOG' && grep -q 'approval voided: PR diff changed (hunk position not explained in f.py)' '$SF/logs/factory.jsonl'"
 ok "case P: base-window check consulted base files and own diff, and did not keep approval" "grep -q 'compare/oldmb...newmb --jq .files' '$STUB_LOG' && grep -q 'compare/oldmb...newmb' '$STUB_LOG' && ! grep -q 'approval kept' '$SF/logs/factory.jsonl'"
 # Case N: base diff fetch failure or parse failure is unknown (API error): exit 6, keep approval, neither void nor merge.
 park shift-a
@@ -842,5 +950,37 @@ export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
 rc=$(GH_TRY_FAST=1 STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_OLD_HEAD=abc123 STUB_COMPARE=shift-b STUB_COMPARE_OLD=shift-a STUB_BASE_FILES=f.py STUB_BASE_DIFF=malformed run)
 ok "case N: unparseable base diff keeps approval, exit 6, no merge" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q 'approval voided' '$T/out' && jq -e '.stage!=\"awaiting-approval\"' '$ST' >/dev/null && grep -q 'could not read the compare diff' '$T/out'"
+# Case Q: PR 74 reproduction end to end. The base only rewrote a README line above the PR hunk, changing the section
+# context text in the @@ header; the PR's own patch id, hunk body, path and line range stayed identical. Both the
+# carried review and the owner's approval must be kept and the PR must merge.
+park pr74-old
+export STUB_APPROVED=1
+rc=$(STUB_DIFF=changed STUB_COMPARE=pr74-old STUB_COMPARE_NEW=pr74-new STUB_UPDATE_HEAD=def456 STUB_BASE_FILES=README.md run)
+ok "case Q: PR 74 reproduction keeps review and approval when only hunk section context changed and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -q 'same patch id' '$STUB_LOG' && grep -q 'approval kept: only base moved' '$SF/logs/factory.jsonl'"
+ok "case Q: kept approval does not add awaiting-merge-approval or remove merge-approved" "! grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG'"
+# Case R: PR 74 reproduction for the base window: the PR hunk starts in the trailing context of a base hunk and moved by
+# exactly the base hunk's net insertion. The review and approval must be kept and the PR must merge.
+park ctx-shift-a
+export STUB_APPROVED=1
+rc=$(STUB_DIFF=changed STUB_COMPARE=ctx-shift-a STUB_COMPARE_NEW=ctx-shift-b STUB_UPDATE_HEAD=def456 STUB_BASE_FILES=f.py STUB_BASE_DIFF=trailing-context-insert run)
+ok "case R: base hunk trailing context covering the PR hunk start with an exact net shift keeps review and approval and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -q 'same patch id' '$STUB_LOG' && grep -q 'approval kept: only base moved' '$SF/logs/factory.jsonl'"
+ok "case R: kept approval does not add awaiting-merge-approval or remove merge-approved" "! grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG'"
+# Case S: a hand-resolved conflict that changes the PR's own code (a new patch id on the new head) still voids the
+# old owner approval even when the new head has its own fresh APPROVED review, and names the reason.
+park shift-a
+export STUB_APPROVED=1
+rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_REVIEW_DIFF=changed STUB_OLD_HEAD=abc123 STUB_COMPARE=changed STUB_COMPARE_OLD=shift-a STUB_UPDATE_HEAD=def456 run)
+ok "case S: hand-resolved conflict changing the PR's own code voids approval (exit 5, no merge) and names the reason" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && grep -q 'reason: patch id differs' '$STUB_LOG' && grep -q 'approval voided: PR diff changed (patch id differs)' '$SF/logs/factory.jsonl'"
+# Case T: the same hand-resolved conflict with no fresh review also stops the carried review (exit 2, no merge).
+park shift-a
+export STUB_APPROVED=1
+rc=$(STUB_DIFF=changed STUB_REVIEW_HEAD=abc123 STUB_OLD_HEAD=abc123 STUB_COMPARE=changed STUB_COMPARE_OLD=shift-a STUB_UPDATE_HEAD=def456 run)
+ok "case T: hand-resolved conflict changing the PR's own code voids the carried review (exit 2, no merge)" "[ $rc = 2 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'no factory review comment' '$T/out' && grep -q 'patch id differs' '$T/out' && ! grep -q 'factory-review:v1 head=def456' '$STUB_LOG'"
+# Case U: a transient failure fetching the base-window comparison during the approval re-check is unknown: exit 6,
+# approval kept, no label change, no merge. The fresh review on the new head passes first so the approval path is reached.
+park shift-a
+export STUB_APPROVED=1
+rc=$(GH_TRY_FAST=1 STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_REVIEW_DIFF=changed STUB_UPDATE_HEAD=def456 STUB_COMPARE=shift-a STUB_COMPARE_NEW=shift-b STUB_BASE_FILES=f.py STUB_BASE_DIFF_FAIL=1 run)
+ok "case U: transient base-window compare failure during the approval re-check keeps approval, exit 6, no merge" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && ! grep -q 'approval voided' '$T/out' && jq -e '.stage!=\"awaiting-approval\"' '$ST' >/dev/null && grep -q 'approval kept, not merging' '$T/out'"
 unset STUB_APPROVED
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

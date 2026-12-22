@@ -9,8 +9,8 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  tests:
-    name: tests
+  syntax:
+    name: scripts syntax
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
@@ -21,20 +21,67 @@ jobs:
         run: |
           set -e
           for f in setup/*.sh tests/*.sh prechecks/*.sh bin/*.sh shim/* scripts/*.sh automations/*.sh docs/assets/*.sh; do bash -n "$f"; done
-      - name: Test suites
+  suites:
+    name: suites ${{ matrix.shard }}
+    runs-on: macos-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Test suites shard
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
-          shopt -s nullglob
-          suites=(tests/*-suite.sh)
-          if [ "${#suites[@]}" -eq 0 ]; then
-            echo "no test suites found" >&2
+          set -eo pipefail
+          plan="$(bash scripts/shard-suites.sh --shards 4 "$SHARD")"
+          if [ -z "$plan" ]; then
+            echo "no test suites planned for shard $SHARD" >&2
             exit 1
           fi
           failed=0
-          for s in "${suites[@]}"; do
+          while IFS= read -r s; do
+            [ -n "$s" ] || continue
             echo "==> $s"
             bash "$s" || { echo "FAILED: $s"; failed=1; }
-          done
+          done <<< "$plan"
           exit "$failed"
+  tests:
+    name: tests
+    needs: [syntax, suites]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Verify suite shard coverage
+        run: bash scripts/shard-suites.sh --shards 4 --verify
+      - name: Check upstream job results
+        env:
+          RESULTS: ${{ join(needs.*.result, ',') }}
+        run: |
+          echo "upstream results: $RESULTS"
+          if [ -z "$RESULTS" ]; then
+            echo "no upstream results" >&2
+            exit 1
+          fi
+          rc=0
+          remaining="$RESULTS,"
+          while [ -n "$remaining" ]; do
+            item="${remaining%%,*}"
+            remaining="${remaining#*,}"
+            if [ "$item" != "success" ]; then
+              echo "upstream job was not successful: $item" >&2
+              rc=1
+            fi
+          done
+          exit "$rc"
   lint:
     name: lint
     runs-on: ubuntu-latest

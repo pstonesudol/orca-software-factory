@@ -34,7 +34,14 @@ case "$1 $2 $3" in
 esac
 echo "UNEXPECTED orca $*" >> "$STUB_LOG.bad"; exit 99
 EOF
-chmod +x "$T/stub/gh" "$T/stub/orca"; export STUB_LOG="$T/log/calls" STUB_LABELS="$LABELS" STUB_CO="$T/co"
+# Hermetic docker stub: doctor probes docker even in --offline mode, so keep it off any real daemon.
+# It does not write to STUB_LOG, because existing assertions expect that log to hold only gh and orca calls.
+cat > "$T/stub/docker" <<'EOF'
+#!/bin/bash
+echo "Server Version: stub"
+exit 0
+EOF
+chmod +x "$T/stub/gh" "$T/stub/orca" "$T/stub/docker"; export STUB_LOG="$T/log/calls" STUB_LABELS="$LABELS" STUB_CO="$T/co"
 snap() { (cd "$HOME" 2>/dev/null && find . -print0 | sort -z | xargs -0 stat -f '%N %z %m' 2>/dev/null | shasum | cut -c1-16); }
 doc() { : > "$STUB_LOG"; rm -f "$STUB_LOG.bad"; "$D/setup/doctor.sh" "$@" > "$T/log/doc.out" 2>&1; echo $?; }
 
@@ -44,6 +51,7 @@ V="$D/setup/validate-policy.sh"
 ok "the unfilled example fails (team, project and repo placeholders)" "[ $rc = 1 ] && grep -q 'FAIL  linear.teams' '$T/log/v1'"
 ok "the example policy ships empty stages.skip lists" "jq -e '.stages.skip==[] and .repositories[\"<Project Name>\"].stages.skip==[]' '$D/policy/intake-policy.example.json'"
 ok "the example policy ships scoring off with an empty repository list" "jq -e '.scoring.enabled==false and .scoring.repositories==[]' '$D/policy/intake-policy.example.json'"
+ok "the example policy ships watching off with the default label and state directory" "jq -e '.watch.enabled==false and .watch.label==\"factory-watch\" and .watch.stateDir==\"state/watch\"' '$D/policy/intake-policy.example.json'"
 echo '{ not json' > "$T/bad.json"; "$V" "$T/bad.json" >"$T/log/v2" 2>&1; rc=$?
 ok "invalid JSON: exit 2" "[ $rc = 2 ]"
 "$V" "$T/missing.json" >"$T/log/v3" 2>&1; rc=$?
@@ -51,7 +59,7 @@ ok "unreadable file: exit 2" "[ $rc = 2 ]"
 
 echo "--- install, then fill the policy the documented way"
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
-jq '.approvedByUser="2026-01-01" | .merge.approvedByUser="2026-01-01" | .linear.excludedProjects=[] | .linear.excludedTitlePrefixes=["[TEST]"] | .forbiddenProviders=["none"] | .models |= with_entries(.value=["stub/a","stub/b"]) | .ideas.models |= with_entries(.value=["stub/a","stub/b"]) | .limits.maxConcurrentImplementations=1 | .merge.requiredCheckCount=2' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+jq '.approvedByUser="2026-01-01" | .merge.approvedByUser="2026-01-01" | .linear.excludedProjects=[] | .linear.excludedTitlePrefixes=["[TEST]"] | .forbiddenProviders=["none"] | .models |= with_entries(.value=["stub/a","stub/b"]) | .ideas.models |= with_entries(.value=["stub/a","stub/b"]) | .limits.maxConcurrentImplementations=1 | .limits.maxHeldClaims=10 | .merge.requiredCheckCount=2' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 "$V" "$SFT/intake-policy.json" >"$T/log/v4" 2>&1; rc=$?
 ok "a filled policy passes validate-policy.sh (exit 0)" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/v4'"
 ok "scoring placeholders alone do not cause a failure or a placeholder warning" "! grep -q '^WARN  unfilled' '$T/log/v4' && grep -q '^PASS  no unfilled' '$T/log/v4'"
@@ -61,11 +69,13 @@ jq 'del(.stages.skip, .repositories["Test App"].stages.skip)' "$SFT/intake-polic
 ok "no stages.skip key validates and leaves both stages on (exit 0)" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/noskip'"
 jq 'del(.stages, .repositories[].stages)' "$SFT/intake-policy.json" > "$T/nostages.json"; "$V" "$T/nostages.json" >"$T/log/nostages" 2>&1; rc=$?
 ok "no stages object at all validates and leaves both stages on (exit 0)" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/nostages'"
+jq 'del(.watch)' "$SFT/intake-policy.json" > "$T/nowatch.json"; "$V" "$T/nowatch.json" >"$T/log/nowatch" 2>&1; rc=$?
+ok "a policy with no watch block at all validates (exit 0)" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/nowatch'"
 for sk in '.stages.skip=["triage"]' '.stages.skip=["spec"]' '.stages.skip=["triage","spec"]' '.repositories["Test App"].stages.skip=["spec"]' '.repositories["Test App"].stages.skip=[]'; do
   jq "$sk" "$SFT/intake-policy.json" > "$T/sk.json"; "$V" "$T/sk.json" >"$T/log/sk" 2>&1; rc=$?
   ok "skip setting validates: $sk" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/sk'"
 done
-for pc in 'linear.onlyIssues="ENG-1"|onlyIssues as a string' '.linear.projects=["No Such"]|a project without a repository entry' '.merge.mode="maybe"|an invalid merge.mode' '.merge.requiredCheckCount=0|requiredCheckCount 0' '.repositories["Test App"].github="notarepo"|a bad owner/repo' '.limits.stageTimeoutMinutes="45"|a string limit' '.stages.skip="triage"|stages.skip as a non-list' '.stages.skip=false|stages.skip false is a non-list' '.stages.skip=null|stages.skip null is a non-list' '.stages.skip=["architect"]|a protected stage name' '.stages.skip=["dev"]|another protected stage name' '.stages.skip=["qa"]|another protected stage name' '.stages.skip=["review"]|another protected stage name' '.stages.skip=["typo"]|a wrong stage name' '.repositories["Test App"].stages.skip=["review"]|a protected stage in a project list' '.repositories["Test App"].stages.skip=["nope"]|a wrong stage in a project list' '.scoring.enabled="yes"|scoring.enabled as a non-boolean' '.scoring.repositories=["No Such"]|a scoring repository that is not a known name' '.scoring.repositories="Test App"|scoring.repositories as a non-list' '.scoring.repositories=[123]|a non-string scoring repository name'; do
+for pc in 'linear.onlyIssues="ENG-1"|onlyIssues as a string' '.linear.projects=["No Such"]|a project without a repository entry' '.merge.mode="maybe"|an invalid merge.mode' '.merge.requiredCheckCount=0|requiredCheckCount 0' '.repositories["Test App"].github="notarepo"|a bad owner/repo' '.limits.stageTimeoutMinutes="45"|a string limit' '.limits.ciWaitMaxMinutes="60"|a string ciWaitMaxMinutes' '.limits.ciWaitMaxMinutes=0|ciWaitMaxMinutes 0' '.limits.maxHeldClaims="10"|a string maxHeldClaims' '.limits.maxHeldClaims=0|maxHeldClaims 0' '.stages.skip="triage"|stages.skip as a non-list' '.stages.skip=false|stages.skip false is a non-list' '.stages.skip=null|stages.skip null is a non-list' '.stages.skip=["architect"]|a protected stage name' '.stages.skip=["dev"]|another protected stage name' '.stages.skip=["qa"]|another protected stage name' '.stages.skip=["review"]|another protected stage name' '.stages.skip=["typo"]|a wrong stage name' '.repositories["Test App"].stages.skip=["review"]|a protected stage in a project list' '.repositories["Test App"].stages.skip=["nope"]|a wrong stage in a project list' '.scoring.enabled="yes"|scoring.enabled as a non-boolean' '.scoring.repositories=["No Such"]|a scoring repository that is not a known name' '.scoring.repositories="Test App"|scoring.repositories as a non-list' '.scoring.repositories=[123]|a non-string scoring repository name' '.watch.enabled="yes"|watch.enabled as a non-boolean' '.watch.label="factory,watch"|a watch.label with a comma' '.watch.label="factory\u0007watch"|a watch.label with a control character' '.watch.stateDir="/tmp/watch"|an absolute watch.stateDir' '.watch.stateDir="../watch"|a watch.stateDir containing ..'; do
   expr="${pc%%|*}"; label="${pc#*|}"; case "$expr" in .*) ;; *) expr=".$expr";; esac
   jq "$expr" "$SFT/intake-policy.json" > "$T/p2.json"; "$V" "$T/p2.json" >"$T/log/v5" 2>&1; rc=$?
   ok "validate-policy fails on $label" "[ $rc = 1 ] && grep -q '^FAIL' '$T/log/v5'"
@@ -245,7 +255,8 @@ POL_LABELS=$(jq -r '[
   .ideas.labels.specReady,
   .ideas.labels.approveSplit,
   .ideas.labels.approveProject,
-  .ideas.labels.childPlanLabel
+  .ideas.labels.childPlanLabel,
+  .watch.label
 ] | map(select(type == "string" and length > 0)) | unique[]' "$D/policy/intake-policy.example.json")
 README_LABELS=$(awk '/^## Labels$/{f=1;next} f&&/^## /{exit} f' "$D/README.md" | sed -nE 's/^\| `([^`]+)` \|.*/\1/p')
 MISSING=""
@@ -298,5 +309,96 @@ jq '.merge.allowBotMerge=true | .repositories["Second App"].allowBotMerge="true"
 rc=$(doc --offline)
 ok "doctor shows off (invalid value) for a non-boolean repository allowBotMerge" "[ $rc = 1 ] && [ \"\$(allow_line 'Second App')\" = '      allowBotMerge: off (invalid value)' ] && grep -q 'FAIL  \"Second App\": optional allowBotMerge' '$T/log/doc.out'"
 cp "$T/policy.before-allowbotmerge" "$P"
+
+echo "--- DEV-551: doctor shows overlap.enabled per project and the global overlap.ignore"
+P="$SFT/intake-policy.json"
+cp "$P" "$T/policy.before-overlap"
+overlap_line() { awk -v p="== Project: $1" '$0==p{f=1;next} f&&/^      overlap: /{print;exit}' "$T/log/doc.out"; }
+jq '.overlap={enabled:true,ignore:[]} | del(.repositories[].overlap)' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows overlap: on when the policy allows it" "[ $rc = 0 ] && [ \"\$(overlap_line 'Test App')\" = '      overlap: on' ] && grep -q '^      overlap.ignore: none\$' '$T/log/doc.out'"
+jq '.overlap={enabled:false,ignore:[]}' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows off (global) when the global overlap.enabled is false" "[ $rc = 0 ] && [ \"\$(overlap_line 'Test App')\" = '      overlap: off (global)' ] && [ \"\$(overlap_line 'Second App')\" = '      overlap: off (global)' ]"
+jq '.overlap={enabled:true,ignore:["docs/PLAYBOOK.md","docs/GUIDE.md"]} | .repositories["Test App"].overlap={enabled:false}' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows off (repository) for a repository override and lists the global ignore globs" "[ $rc = 0 ] && [ \"\$(overlap_line 'Test App')\" = '      overlap: off (repository)' ] && [ \"\$(overlap_line 'Second App')\" = '      overlap: on' ] && grep -q '^      overlap.ignore: docs/PLAYBOOK.md, docs/GUIDE.md\$' '$T/log/doc.out'"
+jq '.overlap={enabled:"false",ignore:[]} | del(.repositories[].overlap)' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows on (invalid value) for a non-boolean global overlap.enabled" "[ $rc = 1 ] && [ \"\$(overlap_line 'Test App')\" = '      overlap: on (invalid value)' ] && grep -q 'FAIL  optional overlap.enabled' '$T/log/doc.out'"
+cp "$T/policy.before-overlap" "$P"
+
+echo "--- DEV-544: doctor --sf reads implementation slots from the chosen install"
+ALT="$T/alt-sf"
+cp -R "$SFT" "$ALT"
+jq '.limits.maxConcurrentImplementations=5 | .limits.maxHeldClaims=2' "$ALT/intake-policy.json" > "$T/alt-pol" && mv "$T/alt-pol" "$ALT/intake-policy.json"
+alt_claim() { # KEY STAGE [HELD]
+  mkdir -p "$ALT/state/claims/test-app/$1"
+  if [ "${3:-}" = held ]; then
+    printf '{"issue":"%s","repo":"acme/test-app","stage":"%s","onHold":true}\n' "$1" "$2" > "$ALT/state/claims/test-app/$1/state.json"
+  else
+    printf '{"issue":"%s","repo":"acme/test-app","stage":"%s"}\n' "$1" "$2" > "$ALT/state/claims/test-app/$1/state.json"
+  fi
+}
+alt_claim ENG-1 spec held
+alt_claim ENG-2 dev held
+alt_claim ENG-3 claimed
+mkdir -p "$SFT/state/claims/test-app/ENG-90" "$SFT/state/claims/test-app/ENG-91"
+printf '{"issue":"ENG-90","repo":"acme/test-app","stage":"claimed"}\n' > "$SFT/state/claims/test-app/ENG-90/state.json"
+printf '{"issue":"ENG-91","repo":"acme/test-app","stage":"claimed"}\n' > "$SFT/state/claims/test-app/ENG-91/state.json"
+rc=$(doc --offline --sf "$ALT")
+ok "doctor --sf shows the implementation slots of the chosen install, not HOME" "[ $rc = 0 ] && grep -q '^      implementation slots: 1 active, 2 held (limit 5, held cap 2)\$' '$T/log/doc.out'"
+ok "doctor --sf warns when the chosen install reached its held cap" "grep -q '^WARN  held claims reached limits.maxHeldClaims: 2 held (cap 2)\$' '$T/log/doc.out'"
+ok "doctor --sf is read only on the chosen install" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ]"
+
+echo "--- DEV-538: the role to model map"
+EX="$D/policy/intake-policy.example.json"
+PB="$D/docs/PLAYBOOK.md"
+ok "every model list in the example policy has a primary and a fallback" "jq -e '[.models[], .ideas.models[]] | all(type == \"array\" and length >= 2)' '$EX' >/dev/null"
+EXPECTED_ROLES="architect code-reviewer developer escalation factory-lead pr-maintenance qa-validator spec-validator triage"
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertion
+GOT_ROLES=$(jq -r '.models | keys | sort | join(" ")' "$EX")
+ok "the example policy covers exactly the nine documented roles" "[ \"\$GOT_ROLES\" = '$EXPECTED_ROLES' ]"
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertion
+VAL_ROLES=$(sed -n 's/^ *for role in \(.*\); do$/\1/p' "$D/setup/validate-policy.sh" | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')
+ok "validate-policy.sh checks the same roles the example policy documents" "[ \"\$VAL_ROLES\" = '$EXPECTED_ROLES' ]"
+MAP_KEYS=$(jq -r '(.models | keys) + ["ideas.models.design", "ideas.models.criteria"] | .[]' "$EX")
+MAP_ROWS=$(awk '/^## Model IDs/{f=1;next} f' "$PB" | sed -nE 's/^\| `([^`]+)` \|.*/\1/p')
+MISSING_MAP=""
+for k in $MAP_KEYS; do
+  printf '%s\n' "$MAP_ROWS" | grep -Fxq -- "$k" || MISSING_MAP="$MISSING_MAP $k"
+done
+[ -z "$MISSING_MAP" ] || echo "  missing from the PLAYBOOK role to model map:$MISSING_MAP"
+ok "every policy model key is a row in the PLAYBOOK role to model map" "[ -z '$MISSING_MAP' ]"
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertion
+ESC_LINE=$(grep 'Escalate to the escalation model once if a stage fails twice' "$PB")
+ok "the playbook states a stage that fails twice escalates to the escalation model" "[ -n \"\$ESC_LINE\" ]"
+ok "the playbook escalation rule labels the ticket needs-human after the second failure" "printf '%s\n' \"\$ESC_LINE\" | grep -q 'needs-human'"
+ok "the playbook model map names models.escalation as the escalation target" "awk '/^## Model IDs/{f=1} f' '$PB' | grep -Fq 'models.escalation'"
+ok "the example policy gives models.escalation a primary and a fallback" "jq -e '.models.escalation | (type == \"array\" and length >= 2)' '$EX' >/dev/null"
+
+echo "--- DEV-550: doctor reports docker as usable or hung, never FAIL"
+cat > "$T/stub/docker" <<'EOF'
+#!/bin/bash
+echo "Server Version: stub"
+exit 0
+EOF
+chmod +x "$T/stub/docker"
+rc=$(doc --offline)
+ok "usable docker: doctor --offline prints PASS docker is usable and exits 0" "[ $rc = 0 ] && grep -q '^PASS  docker is usable\$' '$T/log/doc.out'"
+cat > "$T/stub/docker" <<'EOF'
+#!/bin/bash
+sleep 120
+EOF
+chmod +x "$T/stub/docker"
+S1=$(snap); rc=$(FACTORY_DOCKER_TIMEOUT=1 doc --offline)
+ok "hung docker: doctor --offline prints a WARN naming hung and still exits 0" "[ $rc = 0 ] && grep -q '^WARN  .*hung' '$T/log/doc.out' && ! grep -q '^FAIL  .*docker' '$T/log/doc.out'"
+ok "hung docker warning is read only: no gh/orca call, no file changed" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ] && [ \"\$(snap)\" = \"$S1\" ]"
+cat > "$T/stub/docker" <<'EOF'
+#!/bin/bash
+echo "Server Version: stub"
+exit 0
+EOF
+chmod +x "$T/stub/docker"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

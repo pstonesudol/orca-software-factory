@@ -40,6 +40,16 @@ if [ $OFFLINE = 0 ]; then
   else wrn "no repository uses GitLab; skipping the glab check"; fi
   command -v orca >/dev/null 2>&1 && ok "orca is on PATH" || { bad "orca is not on PATH"; hint "open Orca once and make sure its command line tool is installed"; }
 fi
+DOK="$SF/bin/docker-ok.sh"; [ -x "$DOK" ] || DOK="$HERE/../bin/docker-ok.sh"
+if [ -x "$DOK" ]; then
+  DS=$("$DOK" 2>/dev/null)
+  case "$DS" in
+    usable) ok "docker is usable";;
+    hung) wrn "docker is installed but its daemon is not answering (hung); workers are told to skip docker checks"; hint "quit and reopen Docker Desktop, then run this check again";;
+    down) wrn "docker is installed but its daemon is not running (down)"; hint "start Docker Desktop, then run this check again";;
+    *) wrn "docker is not installed (missing); workers are told to skip docker checks"; hint "install Docker Desktop if you want docker-based checks";;
+  esac
+else wrn "docker-ok.sh helper not found; cannot check whether docker is usable"; fi
 
 echo "== 2. Install files in $SF"
 if [ ! -d "$SF" ]; then bad "install folder does not exist"; hint "run setup/init.sh first"; echo "RESULT: $pass passed, $warn warnings, $fail failed"; exit 1; fi
@@ -62,9 +72,9 @@ else
     ok "install snapshot matches this clone's template commit"
   fi
 fi
-for f in bin/lib.sh bin/projects.sh bin/forge.sh bin/forge-github.sh bin/forge-gitlab.sh bin/diff-checks.sh bin/merge.sh bin/claimctl.sh bin/run.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh \
+for f in bin/lib.sh bin/projects.sh bin/forge.sh bin/forge-github.sh bin/forge-gitlab.sh bin/diff-checks.sh bin/merge.sh bin/claimctl.sh bin/run.sh bin/docker-ok.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh \
   bin/blockers.sh bin/idea-plan-check.sh bin/idea-project-prepare.sh bin/idea-project-record.sh bin/idea-project-verify.sh \
-  precheck-intake.sh precheck-health.sh precheck-ideas.sh PLAYBOOK.md intake-policy.json; do
+  precheck-intake.sh precheck-health.sh precheck-ideas.sh precheck-approvals.sh PLAYBOOK.md intake-policy.json; do
   [ -f "$SF/$f" ] && ok "$f exists" || bad "$f is missing"
 done
 nx=0; for f in "$SF"/bin/*.sh "$SF"/precheck-*.sh; do [ -x "$f" ] || { nx=$((nx+1)); bad "not executable: ${f#$SF/}"; hint "chmod +x $f"; }; done
@@ -85,6 +95,21 @@ else wrn "setup/validate-policy.sh not found next to doctor.sh; skipping the pol
 if jq -e . "$P" >/dev/null 2>&1; then
   ENABLED=$(jq -r .enabled "$P"); [ "$ENABLED" = "true" ] && wrn "the factory is ENABLED (master switch on)" || ok "the master switch is off (enabled false)"
   [ "$(jq -r .merge.allowBotMerge "$P")" = "false" ] && ok "bots cannot merge (allowBotMerge false)" || wrn "bots MAY merge (allowBotMerge true); make sure that is intended"
+  OI=$(jq -r 'if (.overlap | type) == "object" then ([.overlap.ignore[]? | select(type == "string" and length > 0)] | join(", ")) else "" end' "$P" 2>/dev/null)
+  echo "      overlap.ignore: ${OI:-none}"
+  if [ -x "$SF/bin/claimctl.sh" ]; then
+    MAXIMPL=$(jq -r '.limits.maxConcurrentImplementations // 5' "$P")
+    MAXHELD=$(jq -r '.limits.maxHeldClaims // 10' "$P")
+    SLOT_SUMMARY=$(FACTORY_READONLY=1 FACTORY_PROJECT='' FACTORY_SF="$SF" FACTORY_POLICY="$P" "$SF/bin/claimctl.sh" active --summary 2>/dev/null)
+    if [ -n "$SLOT_SUMMARY" ]; then
+      SLOT_COUNTS=$(printf '%s\n' "$SLOT_SUMMARY" | awk -F'[ ,]+' '{a+=$1; h+=$3} END {print a+0, h+0}')
+      SLOT_ACTIVE=${SLOT_COUNTS% *}; SLOT_HELD=${SLOT_COUNTS#* }
+      echo "      implementation slots: $SLOT_ACTIVE active, $SLOT_HELD held (limit $MAXIMPL, held cap $MAXHELD)"
+      if [ "$SLOT_HELD" -ge "$MAXHELD" ]; then
+        wrn "held claims reached limits.maxHeldClaims: $SLOT_HELD held (cap $MAXHELD)"
+      fi
+    fi
+  fi
 fi
 if jq -e '.repositories | length > 1' "$P" >/dev/null 2>&1; then
   N=$(jq -r '.repositories | length' "$P")
@@ -125,6 +150,28 @@ while IFS= read -r PROJ; do
     else "off (invalid value)" end
   ' "$P" 2>/dev/null)
   echo "      allowBotMerge: $AM"
+  OV=$(jq -r --arg p "$PROJ" '
+    . as $policy
+    | ($policy.repositories[$p] // {}) as $repo
+    | ($repo.overlap // null) as $ro
+    | ($policy.overlap // null) as $go
+    | (if ($ro | type) == "object" then $ro else {} end) as $roo
+    | (if ($go | type) == "object" then $go else {} end) as $goo
+    | ([
+        (($ro != null) and (($ro | type) != "object")),
+        (($roo | has("enabled")) and (($roo.enabled | type) != "boolean")),
+        (($go != null) and (($go | type) != "object")),
+        (($goo | has("enabled")) and (($goo.enabled | type) != "boolean"))
+      ] | any) as $invalid
+    | if (($roo | has("enabled")) and (($roo.enabled | type) == "boolean")) then
+        (if $roo.enabled then "on" else "off (repository)" end)
+      elif (($goo | has("enabled")) and (($goo.enabled | type) == "boolean")) then
+        (if $goo.enabled then (if $invalid then "on (invalid value)" else "on" end) else "off (global)" end)
+      else
+        (if $invalid then "on (invalid value)" else "on" end)
+      end
+  ' "$P" 2>/dev/null)
+  echo "      overlap: $OV"
   field() { jq -r --arg p "$PROJ" ". as \$policy | .repositories[\$p] | $1" "$P"; }
   TEAM=$(field '.team // $policy.linear.teams[0]')
   CO=$(field '.path // empty'); BASE=$(field '.baseBranch // empty')

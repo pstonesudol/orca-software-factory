@@ -5,7 +5,17 @@
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-stub-suite.XXXXXX") || exit 2
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub" "$T/checkout"
-printf '#!/bin/bash\n[ "$1 $2" = "auth status" ] && exit 0\ncase "$STUB_GH" in\n  fail) echo "HTTP 504 stub failure" >&2; exit 1;;\n  two) echo 2; exit 0;;\n  zero) echo 0; exit 0;;\nesac\necho stub\n' > "$T/stub/gh"
+cat > "$T/stub/gh" <<'EOS'
+#!/bin/bash
+[ "$1 $2" = "auth status" ] && exit 0
+case "$STUB_GH" in
+  fail) echo "HTTP 504 stub failure" >&2; exit 1;;
+  work) echo '[{"number":1,"headBranch":"factory/ENG-1","labels":[],"mergeable":"conflict"}]'; exit 0;;
+  two) echo '[{"number":1,"headBranch":"factory/ENG-1","labels":[],"mergeable":"clean"},{"number":2,"headBranch":"factory/ENG-2","labels":[],"mergeable":"clean"}]'; exit 0;;
+  zero|"") echo '[]'; exit 0;;
+esac
+echo stub
+EOS
 printf '#!/bin/bash\necho stub\n' > "$T/stub/orca"; chmod +x "$T/stub/gh" "$T/stub/orca"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
 if command -v shasum >/dev/null 2>&1; then SHA="shasum -a 256"
@@ -78,6 +88,8 @@ ok "a leftover placeholder in bots-rendered fails the install" "[ $rc = 1 ] && g
 ok "the leftover sits only in bots-rendered (bin and policy are clean)" "grep -q '<repo>' '$T/home/p4/bots-rendered/architect/SOUL.md' && ! grep -rq '<repo>' '$T/home/p4/bin' '$T/home/p4/intake-policy.json' '$T/home/p4/prompts'"
 
 echo "--- fix 2: precheck-health.sh exit codes (0 work, 1 nothing, 2 broken)"
+# The per-pull-request action gate is covered in tests/precheck-health-suite.sh; here the two-PR stub entries have no
+# claim directory, so the orphaned-claim test decides the wake before any deeper stub answer is needed.
 HP="$SFT/precheck-health.sh"
 POL="$SFT/intake-policy.json"; cp "$POL" "$T/policy.orig"
 ph() { env "$@" bash "$HP" </dev/null; }
@@ -86,16 +98,19 @@ ok "enabled false: exit 1, silent" "[ $rc = 1 ] && [ ! -s '$T/h0' ]"
 jq '.enabled=true' "$T/policy.orig" > "$POL"
 ph STUB_GH=zero >"$T/h1" 2>&1; rc=$?
 ok "enabled, no claims, no open PR: exit 1" "[ $rc = 1 ]"
-ph STUB_GH=two >"$T/h2" 2>&1; rc=$?
-ok "enabled, 2 open PRs: exit 0 (work exists)" "[ $rc = 0 ]"
+ph STUB_GH=two >"$T/h2b" 2>&1; rc=$?
+ok "enabled, 2 open factory PRs with no claims: exit 0 (work exists)" "[ $rc = 0 ]"
+ph STUB_GH=work >"$T/h2" 2>&1; rc=$?
+ok "enabled, a conflicting factory PR: exit 0 (work exists)" "[ $rc = 0 ]"
 ph STUB_GH=fail >"$T/h3" 2>&1; rc=$?
 ok "gh fails: exit 2 with an error, never exit 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh): gh pr list failed' '$T/h3'"
 ph PRECHECK_EXTRA_PATH= PATH="/usr/bin:/bin" STUB_GH=zero >"$T/h4" 2>&1; rc=$?
 ok "gh not on PATH: exit 2 with a message" "[ $rc = 2 ] && grep -q 'gh not found' '$T/h4'"
-cp "$SFT/bin/claimctl.sh" "$T/claimctl.real"; printf '#!/bin/bash\n[ "$1" = active ] && echo FAKE-1\nexit 0\n' > "$SFT/bin/claimctl.sh"
+mkdir -p "$SFT/state/claims/test-app/ENG-1"
+printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","stage":"dev","stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}' > "$SFT/state/claims/test-app/ENG-1/state.json"
 ph STUB_GH=zero >"$T/h5" 2>&1; rc=$?
-ok "an active claim wakes the AI: exit 0" "[ $rc = 0 ]"
-cp "$T/claimctl.real" "$SFT/bin/claimctl.sh"
+ok "a stale claim that makes watchdog --dry print WOULD release wakes the AI: exit 0" "[ $rc = 0 ]"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
 echo '{ not json' > "$POL"
 ph STUB_GH=zero >"$T/h6" 2>&1; rc=$?
 ok "policy not valid JSON: exit 2" "[ $rc = 2 ] && grep -q 'not valid JSON' '$T/h6'"

@@ -16,9 +16,24 @@ fi
 trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
 W=$(worktree_of "$K"); [ -n "$W" ] || { echo "no worktree for $K" >&2; exit 1; }
 F=$("$SF/bin/stage.sh" "$K" "$S" "$X") || exit 1
+case $S in
+  qa|fix)
+    st=$("$SF/bin/docker-ok.sh" 2>/dev/null) || true
+    case $st in
+      hung|down|missing)
+        printf '%s\n' "Docker is not usable on this machine right now (the daemon is missing, stopped or hung), so do not run any docker command: it can hang and burn the whole stage. Use the local shellcheck and actionlint binaries instead, and note the docker-based checks as not run in your report." >> "$F"
+        log "$K" "$S" "docker not usable, spec says skip docker";;
+      usable) ;;
+      "")
+        log "$K" "$S" "docker-ok probe failed or is missing, docker not checked";;
+      *)
+        log "$K" "$S" "docker-ok probe returned unexpected status: $st";;
+    esac;;
+esac
 OUT=$(orca orchestration worker-start --worktree "path:$W" --agent opencode --model "$M" --spec-file "$F" --for exit --timeout-ms 1800000 --json 2>&1)
 D=$(echo "$OUT" | jq -r '.result.dispatchId // empty' 2>/dev/null)
 if [ -z "$D" ]; then echo "$OUT" | jq -r '.error.message // .' 2>/dev/null | head -3; log "$K" "$S" "worker start FAILED"; exit 1; fi
 "$SF/bin/claimctl.sh" set-stage "$K" "$S" "$D"
-log "$K" "$S" "worker started $M dispatch $D"
+C=$(echo "$OUT" | jq -r '(.result.cost // .result.usage.cost // empty) | tostring' 2>/dev/null)
+log_worker "$K" "$S" "$M" "$D" "$C"
 echo "{\"k\":\"$K\",\"s\":\"$S\",\"d\":\"$D\"}"

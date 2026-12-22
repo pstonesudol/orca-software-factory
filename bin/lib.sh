@@ -1,17 +1,25 @@
 #!/bin/bash
 # shellcheck disable=SC2034
 # Shared helpers for the Software Factory scripts. Source this file.
-SF="$HOME/.orca/software-factory"
+SF="${FACTORY_SF:-$HOME/.orca/software-factory}"
 POL="${FACTORY_POLICY:-$SF/intake-policy.json}"
 # gh and orca run through shims that rewrite em dashes and en dashes in posted text (comments, PRs, tickets, bot messages).
 case ":$PATH:" in *":$SF/shim:"*) ;; *) export PATH="$SF/shim:$PATH";; esac
 CLAIM_ROOT="$SF/state/claims"
 LOCKS="$SF/state/locks"
 TMP="$SF/tmp"
-mkdir -p "$LOCKS" "$TMP" "$SF/logs"
-log() { # log ISSUE STAGE RESULT
-  jq -nc --arg t "$(date -u +%FT%TZ)" --arg i "$1" --arg s "$2" --arg r "$3" --arg p "${FACTORY_PROJECT:-}" \
-    '{time:$t,project:$p,issue:(if $i=="" then null else $i end),stage:$s,result:$r}' >> "$SF/logs/factory.jsonl"
+# FACTORY_READONLY=1 skips folder creation so read-only checks (setup/doctor.sh) can source this file.
+[ "${FACTORY_READONLY:-0}" = 1 ] || mkdir -p "$LOCKS" "$TMP" "$SF/logs"
+log() { # log ISSUE STAGE RESULT [EXTRA_JSON_OBJECT]
+  jq -nc --arg t "$(date -u +%FT%TZ)" --arg i "$1" --arg s "$2" --arg r "$3" --arg p "${FACTORY_PROJECT:-}" --arg x "${4:-}" \
+    '{time:$t,project:$p,issue:(if $i=="" then null else $i end),stage:$s,result:$r} + (if $x=="" then {} else ($x|fromjson? // {}) end)' >> "$SF/logs/factory.jsonl"
+}
+# log_worker ISSUE STAGE MODEL DISPATCH [COST]  one machine readable line per worker start; cost only when numeric
+log_worker() {
+  local x
+  x=$(jq -nc --arg m "$3" --arg d "$4" --arg c "${5:-}" \
+    '{event:"worker_start",model:$m,dispatch:$d} + (if ($c|test("^[0-9]+(\\.[0-9]+)?$")) then {cost:($c|tonumber)} else {} end)')
+  log "$1" "$2" "worker started $3 dispatch $4" "$x"
 }
 now_epoch() { date -u +%s; }
 iso_to_epoch() { date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$1" +%s 2>/dev/null; }
@@ -19,7 +27,25 @@ iso_to_epoch() { date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$1" +%s 2>/dev/null; }
 # by itself, and merge.sh writes heartbeatAt while it waits on CI, so count from whichever
 # is newer. ISO-8601 UTC timestamps sort chronologically as strings.
 progress_since() { jq -r '[.heartbeatAt, .stageStartedAt, .updatedAt, .startedAt] | map(select(. != null)) | sort | last // empty' "$1"; }
+# Newest of stageStartedAt, updatedAt, startedAt: progress that is not a heartbeat.
+progress_since_no_heartbeat() { jq -r '[.stageStartedAt, .updatedAt, .startedAt] | map(select(. != null)) | sort | last // empty' "$1"; }
 policy() { jq -r "$1" "$POL"; }
+# Minutes to wait for the Code Reviewer bot: stageRouting.botReplyTimeoutMinutes when it is a whole
+# number from 3 to 30, otherwise 10 (missing, non-numeric or out of range).
+bot_reply_timeout() { policy '(.stageRouting.botReplyTimeoutMinutes // 10) as $t | if ($t|type)=="number" and $t==($t|floor) and $t>=3 and $t<=30 then $t else 10 end'; }
+# True when DISPATCH names a worker that has not settled yet.
+worker_live() { # DISPATCH -> 0 if worker is still running
+  [ -n "$1" ] || return 1
+  local o; o=$(orca orchestration worker-show --dispatch "$1" --json 2>/dev/null) || return 1
+  [ "$(echo "$o" | jq -r '.result.stage // "gone"')" != "settled" ] && [ "$(echo "$o" | jq -r '.ok')" = "true" ]
+}
+# True only when worker-show succeeds and reports stage settled. A failed, timed-out or
+# unreadable status query is not confirmation that the worker stopped.
+worker_settled() { # DISPATCH -> 0 only if confirmed settled
+  [ -n "$1" ] || return 1
+  local o; o=$(orca orchestration worker-show --dispatch "$1" --json 2>/dev/null) || return 1
+  printf '%s' "$o" | jq -e '.ok == true and .result.stage == "settled"' >/dev/null 2>&1
+}
 lock_dir() {
   if [[ "$1" =~ ^pr-[0-9]+$ ]]; then
     printf '%s/pr-%s-%s\n' "$LOCKS" "$PROJECT_SLUG" "${1#pr-}"
@@ -29,6 +55,31 @@ lock_dir() {
 }
 
 . "$(dirname "${BASH_SOURCE[0]}")/projects.sh" || exit 2
+# claimctl.sh active --summary with no project selector sums each repository's summary
+# into one global line: implementation slots and limits.maxHeldClaims are shared.
+# With FACTORY_PROJECT set the single-project line is unchanged.
+claim_summary_sweep() {
+  local names project rc=0 out counts active held total_active=0 total_held=0 seen=0
+  names=$(policy_projects) || exit 2
+  [ -n "$names" ] || exit 0
+  if [ "$names" = "${names%%$'\n'*}" ]; then
+    FACTORY_PROJECT="$names"
+    return 0
+  fi
+  while IFS= read -r project; do
+    out=$(FACTORY_PROJECT="$project" bash "$0" "$@" </dev/null) || rc=$?
+    counts=$(printf '%s\n' "$out" | awk -F'[ ,]+' '/^[0-9]+ active, [0-9]+ held$/{print $1, $3; exit}')
+    [ -n "$counts" ] || continue
+    seen=1
+    read -r active held <<< "$counts"
+    total_active=$((total_active + active))
+    total_held=$((total_held + held))
+  done < <(printf '%s\n' "$names")
+  if [ "$seen" = 1 ] || [ "$rc" = 0 ]; then
+    printf '%s active, %s held\n' "$total_active" "$total_held"
+  fi
+  exit "$rc"
+}
 case "${0##*/}" in
   lock.sh) [[ "${2:-}" =~ ^pr-[0-9]+$ ]] || return 0;; # Global locks need no project.
   approvals.sh|recover.sh|watchdog.sh|idea-list.sh) sweep_projects "$@";;
@@ -38,7 +89,14 @@ case "${0##*/}" in
     done
     [ "${FACTORY_DEFER_PROJECT:-0}" = 1 ] || sweep_projects "$@"
     ;;
-  claimctl.sh) [ "${1:-}" != active ] || sweep_projects "$@";;
+  claimctl.sh)
+    if [ "${1:-}" = active ] && [ -z "${FACTORY_PROJECT:-}" ]; then
+      _sf_summary=0
+      for _sf_arg in "$@"; do [ "$_sf_arg" = --summary ] && _sf_summary=1; done
+      [ "$_sf_summary" = 0 ] || claim_summary_sweep "$@"
+    fi
+    case "${1:-}" in active|held) sweep_projects "$@";; esac
+    ;;
 esac
 
 sf_load_project() {
@@ -108,7 +166,7 @@ claim_dir() {
 # State an issue returns to when a claim is reset or released (first eligible state, Todo).
 # shellcheck disable=SC2034 # read by other scripts that source lib.sh
 RESET_STATE="$(jq -r '.linear.eligibleStates[0] // "Todo"' "$POL")"
-[ "${FACTORY_DEFER_PROJECT:-0}" = 1 ] || mkdir -p "$CLAIMS" || exit 2
+[ "${FACTORY_DEFER_PROJECT:-0}" = 1 ] || [ "${FACTORY_READONLY:-0}" = 1 ] || mkdir -p "$CLAIMS" || exit 2
 # Retry a command a few times, for transient GitHub or Linear network errors. Exit code 3 is never retried: it is
 # cr_checks's own code (bin/forge-gitlab.sh's FG_CHECKS_FATAL) for a GitLab pipeline that has definitively ended with
 # no jobs at all (most commonly, the account is not verified), a permanent result no amount of retrying will change;
@@ -153,6 +211,56 @@ plan_files() { # [PLAN_FILE]
   ' "$f"
 }
 worktree_of() { ls -d "$HOME"/orca/workspaces/"$REPO_NAME"/"$(echo "$1" | tr A-Z a-z)"-* 2>/dev/null | head -1; }
+# Never treat a branch tip as merged while it has commits that are not in the merged PR. Only the PR's
+# recorded head (or the claim's last recorded head) proves those commits were merged. A missing or
+# unreadable head fails safe by keeping the branch. READ_ONLY=1 proves a missing head in a throwaway bare
+# git dir that alternates to the checkout's objects, so the checkout's object database and fetch metadata
+# stay untouched; real runs keep fetching the head into the checkout.
+branch_is_merged() { # TIP HEAD_SHA [READ_ONLY]
+  local tip=$1 head=$2 read_only=${3:-0}
+  [ -n "$tip" ] && [ -n "$head" ] || return 1
+  [ "$tip" = "$head" ] && return 0
+  if git -C "$CHECKOUT" cat-file -e "$head^{commit}" 2>/dev/null; then
+    git -C "$CHECKOUT" merge-base --is-ancestor "$tip" "$head" >/dev/null 2>&1
+    return $?
+  fi
+  if [ "$read_only" = 1 ]; then
+    branch_is_merged_readonly "$tip" "$head"
+    return $?
+  fi
+  git -C "$CHECKOUT" fetch -q origin "$head" >/dev/null 2>&1 || true
+  git -C "$CHECKOUT" merge-base --is-ancestor "$tip" "$head" >/dev/null 2>&1
+}
+branch_is_merged_readonly() { # TIP HEAD_SHA
+  local tip=$1 head=$2 tmp objects url base rc=1 entry key val
+  base=${TMP:-${TMPDIR:-/tmp}}; base=${base%/}
+  if [ ! -d "$base" ] || [ ! -w "$base" ]; then base=${TMPDIR:-/tmp}; base=${base%/}; fi
+  tmp=$(mktemp -d "$base/ofs-merge-proof.XXXXXX") || return 1
+  objects=$(git -C "$CHECKOUT" rev-parse --path-format=absolute --git-path objects 2>/dev/null) || { rm -rf "$tmp"; return 1; }
+  url=$(git -C "$CHECKOUT" remote get-url origin 2>/dev/null) || { rm -rf "$tmp"; return 1; }
+  if git init -q --bare "$tmp" >/dev/null 2>&1 \
+     && printf '%s\n' "$objects" > "$tmp/objects/info/alternates" 2>/dev/null \
+     && git -C "$CHECKOUT" config --local --null --list > "$tmp/local-config" 2>/dev/null; then
+    # The throwaway --git-dir does not read the checkout's local config, so carry over the
+    # transport and authentication settings the fetch would otherwise lose.
+    while IFS= read -r -d '' entry; do
+      case "$entry" in
+        *$'\n'*) key=${entry%%$'\n'*}; val=${entry#*$'\n'};;
+        *) key=$entry; val=;;
+      esac
+      case "$key" in
+        core.sshcommand|core.askpass|core.gitproxy|core.sshvariant|credential.*|http.*|url.*|remote.*.proxy|remote.*.proxyauthmethod|protocol.*)
+          git --git-dir="$tmp" config --local --add "$key" "$val" >/dev/null 2>&1 || true;;
+      esac
+    done < "$tmp/local-config"
+    rm -f "$tmp/local-config"
+    ( cd "$CHECKOUT" 2>/dev/null && git --git-dir="$tmp" fetch -q "$url" "$head" >/dev/null 2>&1 ) || true
+    git --git-dir="$tmp" merge-base --is-ancestor "$tip" "$head" >/dev/null 2>&1
+    rc=$?
+  fi
+  rm -rf "$tmp"
+  return $rc
+}
 
 # Merge mode for one ticket: policy merge.mode (auto or onApproval, default auto), overridden per ticket by the Linear
 # labels merge.approval.ticketLabels.forceApproval (wins on conflict) and .forceAuto. If the labels cannot be read, fail safe to onApproval.
@@ -182,6 +290,45 @@ ensure_label() { # REPO NAME COLOR DESCRIPTION
 }
 approval_label() { jq -r '.merge.approval.approvedLabel // "merge-approved"' "$POL"; }
 awaiting_label() { jq -r '.merge.approval.awaitingLabel // "awaiting-merge-approval"' "$POL"; }
+# Watch settings (DEV-197). Every key is optional and an unusable value falls back
+# to the documented default, recorded in logs/factory.jsonl. validate-policy.sh is
+# the loud gate for a bad value; lib.sh never exits on one because every script
+# sources it.
+watch_enabled() { jq -e '.watch.enabled == true' "$POL" >/dev/null 2>&1; }
+watch_label() {
+  local v present ok
+  present=$(jq -r '(.watch|type=="object") and (.watch|has("label")) and (.watch.label != null)' "$POL" 2>/dev/null)
+  if [ "$present" != true ]; then printf 'factory-watch\n'; return 0; fi
+  v=$(jq -r '.watch.label | if type=="string" then . else tostring end' "$POL" 2>/dev/null)
+  ok=$(jq -r '.watch.label | type=="string" and length>0 and test("[^[:space:]]") and (test(",")|not) and (test("[[:cntrl:]]")|not)' "$POL" 2>/dev/null)
+  if [ "$ok" != true ]; then
+    log "" watch "ignored watch.label: $v"
+    printf 'factory-watch\n'
+    return 0
+  fi
+  printf '%s\n' "$v"
+}
+watch_state_dir() {
+  local v present
+  present=$(jq -r '(.watch|type=="object") and (.watch|has("stateDir")) and (.watch.stateDir != null)' "$POL" 2>/dev/null)
+  v="state/watch"
+  if [ "$present" = true ]; then
+    local raw
+    raw=$(jq -r '.watch.stateDir | if type=="string" then . else tostring end' "$POL" 2>/dev/null)
+    if [ -n "$raw" ] && jq -e '.watch.stateDir|type=="string"' "$POL" >/dev/null 2>&1 && [[ "$raw" != /* && "$raw" != *..* ]]; then
+      v="$raw"
+    else
+      log "" watch "ignored watch.stateDir: $raw"
+    fi
+  fi
+  printf '%s/%s/%s\n' "$SF" "$v" "$PROJECT_SLUG"
+}
+watch_state_file() { # PR_NUMBER
+  printf '%s/pr-%s.json\n' "$(watch_state_dir)" "$1"
+}
+ensure_watch_label() {
+  ensure_label "$REPO_GH" "$(watch_label)" 1D76DB "Software Factory: keep this pull request up to date with the base branch"
+}
 # Effective merge.reviewWait object for the current repository, or empty when unset (per-repository override wins).
 review_wait() { repo_value '.reviewWait // $policy.merge.reviewWait // empty'; }
 # The default approval command is per forge: GitLab's "/merge" note is a built-in quick action that merges on its own,
@@ -204,15 +351,65 @@ approval_cmd() {
 # Single source of the implementation pipeline order. Only triage and spec are skippable;
 # architect, dev, qa, review and fix are protected and can never be skipped.
 STAGES=(triage architect spec dev qa review fix)
-# Effective skip list for the current project: its own stages.skip when present, otherwise
-# the global stages.skip, defaulting to none. Any name other than triage or spec is dropped
-# and logged, so a hand-edited policy cannot skip a protected stage. Resolve it once per
-# script run so repeated calls do not duplicate the ignored-name log lines. skip.sh passes
-# its resolved list to the claimctl child so one user command still logs once.
+# The label a ticket carries to skip triage and spec. An empty string turns the rule off and
+# matches no label.
+docs_only_label() { jq -r '.stages.docsOnlyLabel // "docs-only"' "$POL"; }
+# True only when the ticket carries the docs-only label. Fail safe: an unreadable issue, a
+# read error, an empty label name or an invalid shape means not docs-only, so the ticket
+# runs every stage. Cached per key so one script run reads Linear at most once per ticket.
+docs_only() { # KEY
+  local key=$1 label out
+  if [ "${SF_DOCS_ONLY_KEY:-}" = "$key" ]; then [ "${SF_DOCS_ONLY:-0}" = 1 ]; return; fi
+  SF_DOCS_ONLY_KEY=$key
+  SF_DOCS_ONLY=0
+  label=$(docs_only_label)
+  [ -n "$label" ] || return 1
+  out=$(retry orca linear issue "$key" --json 2>/dev/null) || return 1
+  if printf '%s' "$out" | jq -e --arg l "$label" '
+    (.result.issue.identifier? | type=="string" and length>0) and
+    (.result.issue.labels? // [] |
+      (if type=="array" then map(if type=="object" then (.name // "") else . end)
+       elif type=="object" then ((.nodes // []) | map(if type=="object" then (.name // "") else . end))
+       else [] end) | index($l) != null)
+  ' >/dev/null 2>&1; then
+    SF_DOCS_ONLY=1
+    return 0
+  fi
+  return 1
+}
+# Wording shared by logs and the PR skip line.
+skip_reason_text() { # TOKEN
+  case "${1:-}" in
+    docs-only) printf '%s\n' "docs-only label";;
+    *) printf '%s\n' "the policy asked for it";;
+  esac
+}
+skip_log_reason() { # TOKEN
+  local text
+  text=$(skip_reason_text "${1:-}")
+  case "$text" in
+    the\ *) printf '%s\n' "${text#the }";;
+    *) printf '%s\n' "$text";;
+  esac
+}
+# Effective skip list [KEY]: the project stages.skip when present, otherwise the global
+# stages.skip, defaulting to none. Any name other than triage or spec is dropped and logged,
+# so a hand-edited policy cannot skip a protected stage. With KEY, a ticket carrying the
+# docs-only label also skips triage and spec (a union that never removes a policy skip).
+# Resolved in STAGES order and cached per script run and key so repeated calls do not
+# duplicate the ignored-name log lines. skip.sh passes its resolved list to the claimctl
+# child so one user command still logs once.
 resolve_skip_list() {
-  [ "${SF_SKIP_READY:-0}" = 1 ] && return 0
-  local raw name
+  local key=${1:-}
+  # A seeded list (no KEY) is honoured as is; a keyed call only reuses a matching key's cache.
+  if [ "${SF_SKIP_READY:-0}" = 1 ] && { [ -z "$key" ] || [ "${SF_SKIP_KEY:-}" = "$key" ]; }; then return 0; fi
+  local raw name stage token p_triage=0 p_spec=0 d=0
+  # shellcheck disable=SC2034 # read by callers that source lib.sh
   SF_SKIP_LIST=""
+  # shellcheck disable=SC2034 # read by callers that source lib.sh
+  SF_SKIP_REASONS=""
+  # shellcheck disable=SC2034 # read by callers that source lib.sh
+  SF_SKIP_KEY=$key
   if jq -e --arg p "$REPOSITORY_KEY" '(.repositories[$p].stages // {})|has("skip")' "$POL" >/dev/null 2>&1; then
     raw=$(jq -r --arg p "$REPOSITORY_KEY" '.repositories[$p].stages.skip[]?' "$POL")
   else
@@ -221,28 +418,150 @@ resolve_skip_list() {
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     case "$name" in
-      triage|spec) SF_SKIP_LIST+="$name"$'\n';;
-      *) log "" skip "ignored skip name: $name";;
+      triage) p_triage=1;;
+      spec) p_spec=1;;
+      *) if [ "${SF_SKIP_IGNORED_LOGGED:-0}" != 1 ]; then log "" skip "ignored skip name: $name"; SF_SKIP_IGNORED_LOGGED=1; fi;;
     esac
   done <<< "$raw"
+  [ -n "$key" ] && docs_only "$key" && d=1
+  for stage in "${STAGES[@]}"; do
+    token=""
+    case "$stage" in
+      triage) if [ "$p_triage" = 1 ]; then token=policy; elif [ "$d" = 1 ]; then token=docs-only; fi;;
+      spec) if [ "$p_spec" = 1 ]; then token=policy; elif [ "$d" = 1 ]; then token=docs-only; fi;;
+      *) continue;;
+    esac
+    [ -n "$token" ] || continue
+    SF_SKIP_LIST+="$stage"$'\n'
+    SF_SKIP_REASONS+="$stage $token"$'\n'
+  done
   SF_SKIP_READY=1
+  return 0
 }
-skip_list() {
-  resolve_skip_list
+skip_list() { # [KEY]
+  resolve_skip_list "${1:-}"
   printf '%s' "$SF_SKIP_LIST"
 }
+skip_reasons() { # [KEY]
+  resolve_skip_list "${1:-}"
+  printf '%s' "$SF_SKIP_REASONS"
+}
+skip_reason_for() { # STAGE
+  local stage token
+  while read -r stage token; do
+    [ "$stage" = "$1" ] && { printf '%s\n' "$token"; return; }
+  done <<< "$SF_SKIP_REASONS"
+  printf '%s\n' policy
+}
+# Load the decision recorded on a claim so recovery honours the reason and adds no Linear
+# read. A claim with no readable .skipped array falls back to a fresh policy-only list.
+claim_skip_list() { # KEY FILE
+  local key=$1 file=$2 list stage token reason r
+  if jq -e '.skipped | type=="array" and all(.[]; type=="string")' "$file" >/dev/null 2>&1; then
+    list=$(jq -r '.skipped[]' "$file" 2>/dev/null) || list=""
+    # shellcheck disable=SC2034 # read by callers that source lib.sh
+    SF_SKIP_LIST=""
+    # shellcheck disable=SC2034 # read by callers that source lib.sh
+    SF_SKIP_REASONS=""
+    for stage in "${STAGES[@]}"; do
+      case "$stage" in triage|spec) ;; *) continue;; esac
+      grep -qx "$stage" <<< "$list" || continue
+      reason=$(jq -r --arg s "$stage" '(.skipReasons // {})[$s] // "policy"' "$file" 2>/dev/null)
+      case "$reason" in docs-only) r=docs-only;; *) r=policy;; esac
+      SF_SKIP_LIST+="$stage"$'\n'
+      SF_SKIP_REASONS+="$stage $r"$'\n'
+    done
+    SF_SKIP_KEY=$key
+    SF_SKIP_READY=1
+  else
+    # No recorded decision: force a fresh policy-only list and keep it for this claim.
+    SF_SKIP_READY=0
+    resolve_skip_list
+    SF_SKIP_KEY=$key
+  fi
+}
+# ci_wait_info KEY FILE PR DRY: read the PR head push time and checks, and manage the claim's CI wait timer.
+# Sets CI_PUSH_AGE (empty when the push time cannot be read), CI_RUNNING, CI_AGE and CI_WAIT_DIRTY (1 when a dry
+# run skipped a ciWaitStartedAt or ciWaitHead write, so the caller can wake a real sweep to record the timer). Returns:
+#   0  checks are pending and within limits.ciWaitMaxMinutes
+#   10 checks are pending but the CI wait is past limits.ciWaitMaxMinutes
+#   11 cr_checks returned its permanent exit code 3 (no check can make progress)
+#   12 no check is pending
+#   13 the check list could not be read (transient failure)
+#   14 the PR head could not be read (transient failure)
+# ciWaitStartedAt is the fallback timer when the push time cannot be read; ciWaitHead ties that timer to the PR head,
+# so a different head starts a fresh CI wait cycle. Terminal or permanent results clear both fields.
+ci_wait_info() {
+  local K=$1 F=$2 PR=$3 DRY=$4 PUSHED PUSHED_EPOCH CHECKS CHECKS_RC RUNNING NOW HEADJSON HEAD PSTART PHEAD
+  local NEW_CYCLE WAIT_EPOCH ORIG_START PUSH_AGE
+  CI_RUNNING=0; CI_AGE=""; CI_PUSH_AGE=""; CI_PUSHED_EPOCH=""; CI_WAIT_DIRTY=0
+  PUSHED=$(retry cr_head_pushed "$REPO_GH" "$PR" 2>/dev/null) || PUSHED=""
+  if [ -n "$PUSHED" ]; then
+    PUSHED_EPOCH=$(iso_to_epoch "$(printf '%s\n' "$PUSHED" | head -n1 | tr -d '\r')")
+    if [ -n "$PUSHED_EPOCH" ]; then
+      CI_PUSHED_EPOCH=$PUSHED_EPOCH
+      PUSH_AGE=$(( ( $(now_epoch) - PUSHED_EPOCH ) / 60 ))
+      CI_PUSH_AGE=$PUSH_AGE
+    fi
+  fi
+  CHECKS_RC=0
+  CHECKS=$(retry cr_checks "$REPO_GH" "$PR" 2>/dev/null) || CHECKS_RC=$?
+  if [ "$CHECKS_RC" -eq 3 ]; then
+    [ "$DRY" = 1 ] || "$SF/bin/claimctl.sh" set-field "$K" ciWaitStartedAt null
+    [ "$DRY" = 1 ] || "$SF/bin/claimctl.sh" set-field "$K" ciWaitHead null
+    return 11
+  fi
+  if [ "$CHECKS_RC" -ne 0 ] || ! printf '%s' "$CHECKS" | jq -e 'type=="array"' >/dev/null 2>&1; then
+    return 13
+  fi
+  RUNNING=$(printf '%s' "$CHECKS" | jq '[.[] | select(.state=="pending")] | length' 2>/dev/null)
+  [[ "$RUNNING" =~ ^[0-9]+$ ]] || return 13
+  if [ "$RUNNING" -eq 0 ]; then
+    [ "$DRY" = 1 ] || "$SF/bin/claimctl.sh" set-field "$K" ciWaitStartedAt null
+    [ "$DRY" = 1 ] || "$SF/bin/claimctl.sh" set-field "$K" ciWaitHead null
+    return 12
+  fi
+  CI_RUNNING=$RUNNING
+  NOW=$(now_epoch)
+  HEADJSON=$(retry cr_view "$REPO_GH" "$PR" headSha 2>/dev/null) || return 14
+  HEAD=$(printf '%s' "$HEADJSON" | jq -r '.headSha // empty' 2>/dev/null) || return 14
+  [ -n "$HEAD" ] || return 14
+  PSTART=$(jq -r '.ciWaitStartedAt // empty' "$F" 2>/dev/null)
+  PHEAD=$(jq -r '.ciWaitHead // empty' "$F" 2>/dev/null)
+  ORIG_START=$PSTART
+  NEW_CYCLE=0
+  if [ -n "$HEAD" ] && [ -n "$PHEAD" ] && [ "$HEAD" != "$PHEAD" ]; then NEW_CYCLE=1; fi
+  if [ "$NEW_CYCLE" = 1 ] || [ -z "$PSTART" ]; then
+    PSTART=$(date -u +%FT%TZ)
+    if [ "$DRY" = 1 ]; then CI_WAIT_DIRTY=1; else "$SF/bin/claimctl.sh" set-field "$K" ciWaitStartedAt "$PSTART"; fi
+  fi
+  if [ -n "$HEAD" ] && [ "$HEAD" != "$PHEAD" ]; then
+    if [ "$DRY" = 1 ]; then CI_WAIT_DIRTY=1; else "$SF/bin/claimctl.sh" set-field "$K" ciWaitHead "$HEAD"; fi
+  fi
+  if [ -n "$CI_PUSHED_EPOCH" ]; then
+    WAIT_EPOCH=$CI_PUSHED_EPOCH
+  elif [ "$NEW_CYCLE" = 1 ] || [ -z "$ORIG_START" ]; then
+    WAIT_EPOCH=$NOW
+  else
+    WAIT_EPOCH=$(iso_to_epoch "$ORIG_START")
+    [ -n "$WAIT_EPOCH" ] || WAIT_EPOCH=$NOW
+  fi
+  CI_AGE=$(( ( NOW - WAIT_EPOCH ) / 60 ))
+  if [ "$CI_AGE" -le "$CI_WAIT_MAX" ]; then return 0; fi
+  return 10
+}
 # The first STAGES entry that is not skipped.
-first_stage() {
+first_stage() { # [KEY]
   local stage
-  resolve_skip_list
+  resolve_skip_list "${1:-}"
   for stage in "${STAGES[@]}"; do
     grep -qx "$stage" <<< "$SF_SKIP_LIST" || { echo "$stage"; return; }
   done
 }
 # The STAGES entry after CUR, skipping any name in the effective skip list. Empty after fix.
-next_stage() {
+next_stage() { # CUR [KEY]
   local cur=$1 stage after=0
-  resolve_skip_list
+  resolve_skip_list "${2:-}"
   for stage in "${STAGES[@]}"; do
     if [ "$after" = 1 ]; then
       grep -qx "$stage" <<< "$SF_SKIP_LIST" || { echo "$stage"; return; }

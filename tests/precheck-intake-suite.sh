@@ -52,6 +52,7 @@ defaults() {
   unset STUB_STATE_FAIL STUB_LABELS_FAIL STUB_WHOAMI_FAIL STUB_COMMENTS_FAIL
   export STUB_STATE=open STUB_LABELS_JSON='[]' STUB_WHOAMI=owner STUB_COMMENTS_JSON='[]'
 }
+set_overlap() { jq "$1" "$P" > "$T/p" && mv "$T/p" "$P"; }
 awaiting() {
   rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app/ENG-1"
   printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","stage":"awaiting-approval","prNumber":7,"awaitingSince":"2025-01-01T00:00:00Z"}' > "$SF/state/claims/test-app/ENG-1/state.json"
@@ -108,6 +109,60 @@ rm -rf "$SF/state/claims/test-app/ENG-2"
 run
 ok "parked overlap claim wakes when its blocking ticket is no longer active" "[ $rc = 0 ]"
 
+# DEV-551: with the overlap gate off for the repository the precheck wakes a parked
+# claim at once so the lead reruns bin/overlap.sh and lifts the hold.
+defaults; parked
+jq '.overlap={enabled:false,ignore:[]}' "$P" > "$T/p" && mv "$T/p" "$P"
+run STUB_STATE=open
+ok "parked overlap claim exits 0 (wake) when overlap.enabled is false" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+defaults; parked
+jq '.overlap={enabled:true,ignore:[]}' "$P" > "$T/p" && mv "$T/p" "$P"
+run STUB_STATE=open
+ok "parked overlap claim still exits 1 when overlap.enabled is true" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'pr view 7 -R acme/test-app --json state' '$STUB_LOG'"
+
+# DEV-551 review fix: ignore rules covering every recorded overlap path also wake a parked
+# claim, and overlap.enabled false handles the overlapIssue branch the same way.
+defaults; parked; set_overlap '.overlap={enabled:true,ignore:["bin/merge.sh"]}'
+run STUB_STATE=open
+ok "parked overlap PR claim wakes when ignore covers every recorded overlapFiles path" "[ $rc = 0 ] && [ ! -s '$T/err' ] && ! grep -q 'pr view' '$STUB_LOG'"
+
+defaults; parked; set_overlap '.overlap={enabled:true,ignore:["bin/merge.sh"]}'
+printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","stage":"spec","onHold":true,"overlapPr":7,"overlapFiles":"bin/merge.sh,docs/GUIDE.md"}' > "$SF/state/claims/test-app/ENG-1/state.json"
+run STUB_STATE=open
+ok "parked overlap PR claim still waits when ignore covers only part of overlapFiles" "[ $rc = 1 ] && grep -q 'pr view 7' '$STUB_LOG'"
+
+defaults; parked; set_overlap '.overlap={enabled:true,ignore:["docs/*.md"]}'
+printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","stage":"spec","onHold":true,"overlapPr":7,"overlapFiles":"docs/PLAYBOOK.md,docs/GUIDE.md"}' > "$SF/state/claims/test-app/ENG-1/state.json"
+run STUB_STATE=open
+ok "an ignore glob covering every recorded overlapFiles path wakes a parked PR claim" "[ $rc = 0 ] && [ ! -s '$T/err' ] && ! grep -q 'pr view' '$STUB_LOG'"
+
+defaults; parked; set_overlap '.overlap={enabled:true,ignore:["bin/merge.sh"]}'
+printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","stage":"spec","onHold":true,"overlapPr":7}' > "$SF/state/claims/test-app/ENG-1/state.json"
+run STUB_STATE=open
+ok "parked claim without recorded overlapFiles is not woken by ignore rules" "[ $rc = 1 ] && grep -q 'pr view 7' '$STUB_LOG'"
+
+defaults; parked_issue; set_overlap '.overlap={enabled:true,ignore:["bin/merge.sh"]}'
+run
+ok "parked overlap issue claim wakes when ignore covers every recorded overlapFiles path" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+defaults; parked_issue; set_overlap '.overlap={enabled:true,ignore:["bin/*.sh"]}'
+run
+ok "an ignore glob covering an overlap issue claim's overlapFiles wakes it" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+defaults; parked_issue; set_overlap '.overlap={enabled:true,ignore:["bin/merge.sh"]}'
+printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","stage":"spec","onHold":true,"overlapIssue":"ENG-2","overlapFiles":"bin/merge.sh,docs/GUIDE.md"}' > "$SF/state/claims/test-app/ENG-1/state.json"
+run
+ok "parked overlap issue claim still waits when ignore covers only part of overlapFiles" "[ $rc = 1 ]"
+
+defaults; parked_issue; set_overlap '.overlap={enabled:false,ignore:[]}'
+run
+ok "parked overlap issue claim wakes when overlap.enabled is false" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+defaults; parked_issue; set_overlap '.overlap={enabled:false,ignore:[]} | .repositories["Test App"].overlap={enabled:true}'
+run
+ok "parked overlap issue claim still waits when a repository override re-enables the gate" "[ $rc = 1 ]"
+set_overlap '.overlap={enabled:true,ignore:[]} | del(.repositories["Test App"].overlap)'
+
 defaults; awaiting
 run STUB_STATE_FAIL=1
 ok "failed PR state read exits 2, never 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-intake.sh)' '$T/err'"
@@ -136,5 +191,190 @@ EOS
 chmod +x "$T/stub/orca"
 run
 ok "waiting claim with no signal still occupies the slot, exits 1" "[ $rc = 1 ]"
+
+# DEV-544: held claims do not count toward the implementation slots and have their own cap.
+cat > "$T/stub/orca" <<'EOS'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "linear list-issues") echo '{"result":{"issues":[{"identifier":"ENG-9","labels":[],"title":"x"}]}}'; exit 0;;
+  "linear issue") echo '{"result":{"issue":{"identifier":"'"$3"'","title":"x"},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}'; exit 0;;
+esac
+exit 99
+EOS
+chmod +x "$T/stub/orca"
+fixture_claims() { # KEY:STAGE[:held] ...
+  rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app"
+  local spec key rest stage
+  for spec in "$@"; do
+    key=${spec%%:*}; rest=${spec#*:}; stage=${rest%%:*}
+    mkdir -p "$SF/state/claims/test-app/$key"
+    if [ "$rest" != "$stage" ]; then
+      printf '{"issue":"%s","repo":"acme/test-app","stage":"%s","onHold":true}\n' "$key" "$stage" > "$SF/state/claims/test-app/$key/state.json"
+    else
+      printf '{"issue":"%s","repo":"acme/test-app","stage":"%s"}\n' "$key" "$stage" > "$SF/state/claims/test-app/$key/state.json"
+    fi
+  done
+}
+set_limits() { jq ".limits.maxConcurrentImplementations=$1 | .limits.maxHeldClaims=$2" "$P" > "$T/p" && mv "$T/p" "$P"; }
+
+defaults; fixture_claims ENG-1:spec:held ENG-2:dev:held ENG-3:qa:held ENG-4:dev ENG-5:claimed; set_limits 5 10
+run
+ok "five claims with three held leave room to claim up to three more (exits 0)" "[ $rc = 0 ]"
+
+defaults; fixture_claims ENG-1:spec ENG-2:dev ENG-3:qa ENG-4:dev ENG-5:claimed; set_limits 5 10
+run
+ok "five non-held claims at the limit block claiming, exits 1 with no stderr" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+defaults; fixture_claims ENG-1:spec:held ENG-2:dev:held ENG-3:qa:held ENG-4:dev ENG-5:claimed; set_limits 2 10
+run
+ok "three held and two non-held claims fill a limit of 2: exits 1" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+defaults; fixture_claims ENG-1:spec:held; set_limits 1 10
+run
+ok "one held claim with maxConcurrentImplementations=1 exits 0" "[ $rc = 0 ]"
+"$SF/bin/claimctl.sh" set-field ENG-1 onHold false
+run
+ok "the same claim leaving hold counts again at once and exits 1" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+defaults; fixture_claims ENG-1:spec:held ENG-2:dev:held; set_limits 5 2
+run
+ok "held count at maxHeldClaims with a free slot exits 1 and names the cap on stderr" "[ $rc = 1 ] && grep -q 'maxHeldClaims' '$T/err' && grep -q '(2)' '$T/err'"
+set_limits 5 3
+run
+ok "held count below maxHeldClaims with a free slot exits 0" "[ $rc = 0 ]"
+
+defaults; fixture_claims ENG-1:spec:held ENG-2:dev:held ENG-3:qa:held ENG-4:dev ENG-5:claimed; set_limits 5 10
+SUMMARY=$(FACTORY_PROJECT='' "$SF/bin/claimctl.sh" active --summary)
+run
+ok "precheck and claimctl.sh active --summary agree when a free slot remains" "[ \"$SUMMARY\" = '2 active, 3 held' ] && [ $rc = 0 ]"
+
+defaults; fixture_claims ENG-1:spec ENG-2:dev ENG-3:qa ENG-4:dev ENG-5:claimed; set_limits 5 10
+SUMMARY=$(FACTORY_PROJECT='' "$SF/bin/claimctl.sh" active --summary)
+run
+ok "precheck and claimctl.sh active --summary agree when the limit is full" "[ \"$SUMMARY\" = '5 active, 0 held' ] && [ $rc = 1 ]"
+
+echo "--- DEV-533: claim-aware intake only counts eligible unclaimed unblocked work"
+mkdir -p "$T/rel"
+cat > "$T/stub/orca" <<'EOS'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "linear list-issues")
+    if [ -n "${STUB_ISSUES_FILE:-}" ] && [ -f "$STUB_ISSUES_FILE" ]; then cat "$STUB_ISSUES_FILE"; else echo '{"result":{"issues":[]}}'; fi
+    exit 0;;
+  "linear issue")
+    if [ "$4" = "--relations" ]; then cat "$STUB_REL_DIR/$3.json"; exit 0; fi
+    exit 99;;
+esac
+exit 99
+EOS
+chmod +x "$T/stub/orca"
+export STUB_ISSUES_FILE="$T/issues.json" STUB_REL_DIR="$T/rel"
+list_ticket() { # KEY...
+  local arr='[]' k
+  for k in "$@"; do arr=$(jq -c --arg k "$k" '. + [{identifier:$k,labels:[],title:"Work"}]' <<< "$arr"); done
+  jq -n --argjson issues "$arr" '{result:{issues:$issues}}' > "$STUB_ISSUES_FILE"
+}
+rel_clear() { # KEY
+  jq -n --arg k "$1" '{result:{issue:{identifier:$k},relations:[],meta:{partial:false,includeErrors:[],sections:{relations:{returned:0,cap:100,capReached:false,hasMore:false}}}}}' > "$T/rel/$1.json"
+}
+rel_blocked() { # KEY BLOCKER STATE
+  jq -n --arg k "$1" --arg b "$2" --arg st "$3" '{result:{issue:{identifier:$k},relations:[{direction:"inbound",type:"blocks",relatedIssue:{identifier:$b,state:{name:$st}}}],meta:{partial:false,includeErrors:[],sections:{relations:{returned:1,cap:100,capReached:false,hasMore:false}}}}}' > "$T/rel/$1.json"
+}
+fresh() {
+  rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app"
+  set_overlap '.overlap={enabled:true,ignore:[]} | del(.repositories["Test App"].overlap)'
+  set_limits 5 10
+}
+put_claim() { # KEY JSON
+  mkdir -p "$SF/state/claims/test-app/$1"
+  printf '%s\n' "$2" > "$SF/state/claims/test-app/$1/state.json"
+}
+
+defaults; fresh; list_ticket ENG-10; rel_clear ENG-10
+run
+ok "eligible agent-ready ticket with no claim exits 0" "[ $rc = 0 ] && grep -q 'linear issue ENG-10 --relations --json' '$STUB_LOG'"
+
+defaults; fresh; list_ticket ENG-10; rel_clear ENG-10
+put_claim ENG-10 '{"issue":"ENG-10","repo":"acme/test-app","stage":"claimed","stageStartedAt":"2026-01-01T00:00:00Z"}'
+run
+ok "active claim on the only eligible ticket exits 1 with no relations call" "[ $rc = 1 ] && ! grep -q 'linear issue ENG-10 --relations' '$STUB_LOG'"
+
+defaults; fresh; list_ticket ENG-10; rel_clear ENG-10
+put_claim ENG-10 '{"issue":"ENG-10","repo":"acme/test-app","stage":"spec","onHold":true,"stageStartedAt":"2026-01-01T00:00:00Z"}'
+run
+ok "onHold claim on the only eligible ticket exits 1 with no relations call" "[ $rc = 1 ] && ! grep -q 'linear issue ENG-10 --relations' '$STUB_LOG'"
+
+defaults; fresh; list_ticket ENG-10; rel_clear ENG-10
+put_claim ENG-10 '{"issue":"ENG-10","repo":"acme/test-app","kind":"idea","stage":"idea-design","stageStartedAt":"2026-01-01T00:00:00Z"}'
+run
+ok "idea-kind claim on the only eligible ticket exits 1 with no relations call" "[ $rc = 1 ] && ! grep -q 'linear issue ENG-10 --relations' '$STUB_LOG'"
+
+defaults; fresh; list_ticket ENG-11 ENG-12; rel_blocked ENG-11 ENG-166 "In Progress"; rel_clear ENG-12
+run
+ok "blocked ticket and unblocked sibling exits 0" "[ $rc = 0 ] && grep -q 'linear issue ENG-11 --relations' '$STUB_LOG' && grep -q 'linear issue ENG-12 --relations' '$STUB_LOG'"
+
+defaults; fresh; list_ticket ENG-11; rel_blocked ENG-11 ENG-166 "In Progress"
+run
+ok "blocked ticket alone exits 1" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+defaults; fresh; list_ticket ENG-10; rel_clear ENG-10
+cp "$SF/bin/claimctl.sh" "$T/claimctl.real"
+printf '#!/bin/bash\necho "simulated claim read failure" >&2\nexit 2\n' > "$SF/bin/claimctl.sh"; chmod +x "$SF/bin/claimctl.sh"
+run
+mv "$T/claimctl.real" "$SF/bin/claimctl.sh"
+ok "a failing claimctl.sh active exits 2, never 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-intake.sh)' '$T/err' && grep -q 'simulated claim read failure' '$T/err'"
+
+
+# DEV-535: an eligible ticket that already has an active claim is not new work.
+defaults; awaiting; set_limits 5 10
+cat > "$T/stub/orca" <<'EOS'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "linear list-issues") echo '{"result":{"issues":[{"identifier":"ENG-1","labels":[],"title":"x"}]}}'; exit 0;;
+  "linear issue") echo '{"result":{"issue":{"identifier":"'"$3"'","title":"x"},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}'; exit 0;;
+esac
+exit 99
+EOS
+chmod +x "$T/stub/orca"
+run
+ok "eligible ticket with an awaiting-approval claim and no signal exits 1" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+defaults; awaiting; set_limits 5 10
+"$SF/bin/claimctl.sh" release ENG-1 released
+run
+ok "the same ticket with its claim released exits 0" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+defaults; fixture_claims ENG-1:spec:held; set_limits 5 10
+cat > "$T/stub/orca" <<'EOS'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "linear list-issues") echo '{"result":{"issues":[{"identifier":"ENG-9","labels":[],"title":"x"}]}}'; exit 0;;
+  "linear issue") echo '{"result":{"issue":{"identifier":"'"$3"'","title":"x"},"relations":[{"type":"blocks","direction":"inbound","relatedIssue":{"identifier":"ENG-1","state":{"name":"In Progress"}}}],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":1,"cap":100,"capReached":false,"hasMore":false}}}}}'; exit 0;;
+esac
+exit 99
+EOS
+chmod +x "$T/stub/orca"
+run
+ok "an eligible ticket blocked while the only claim is on hold exits 1" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+defaults; fixture_claims ENG-1:spec:held; set_limits 5 10
+cat > "$T/stub/orca" <<'EOS'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "linear list-issues") echo '{"result":{"issues":[{"identifier":"ENG-1","labels":[],"title":"x"}]}}'; exit 0;;
+  "linear issue") echo '{"result":{"issue":{"identifier":"'"$3"'","title":"x"},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}'; exit 0;;
+esac
+exit 99
+EOS
+chmod +x "$T/stub/orca"
+run
+ok "eligible ticket whose only claim is on hold exits 1" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

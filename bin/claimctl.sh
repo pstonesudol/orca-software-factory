@@ -1,9 +1,30 @@
 #!/bin/bash
-# claimctl.sh unblocked KEY | claim KEY | lock KEY | unlock KEY | set-stage KEY STAGE [DISPATCH_ID] | heartbeat KEY | set-field KEY NAME VALUE | set-json KEY NAME JSON | release KEY STAGE | active [impl|idea|all] | show KEY | skip KEY
+# claimctl.sh unblocked KEY | claim KEY | lock KEY | unlock KEY | set-stage KEY STAGE [DISPATCH_ID] | heartbeat KEY | set-field KEY NAME VALUE | set-json KEY NAME JSON | release KEY STAGE | active [impl|idea|all] [--summary] | held [impl|idea|all] | show KEY | skip KEY
 . "$(dirname "$0")/lib.sh"
 . "$SF/bin/blockers.sh"
 cmd=$1; K=$2
-if [ "$cmd" != active ] && ! [[ "$K" =~ ^[A-Za-z0-9]+-[0-9]+$ ]]; then echo "invalid issue key" >&2; exit 2; fi
+if [ "$cmd" != active ] && [ "$cmd" != held ] && ! [[ "$K" =~ ^[A-Za-z0-9]+-[0-9]+$ ]]; then echo "invalid issue key" >&2; exit 2; fi
+# One line per live claim: <key> <kind> <held>, where kind is impl or idea and held is 1 when onHold is true.
+claim_rows() {
+  local f d k row kd held
+  for f in "$CLAIMS"/*/state.json "$CLAIM_ROOT"/*/state.json; do
+    [ -f "$f" ] || continue
+    d=${f%/*}; k=${d##*/}
+    [ "$d" = "$(claim_dir "$k")" ] || continue
+    row=$(jq -r 'select((.stage // "") != "done" and (.stage // "") != "released" and (.stage // "") != "")
+      | [(if .kind == "idea" then "idea" else "impl" end), (if .onHold == true then "1" else "0" end)] | @tsv' "$d/state.json" 2>/dev/null) || continue
+    [ -n "$row" ] || continue
+    IFS=$'\t' read -r kd held <<< "$row"
+    printf '%s %s %s\n' "$k" "$kd" "$held"
+  done
+}
+kind_matches() { # KIND FILTER
+  case "$2" in
+    all) return 0;;
+    idea) [ "$1" = idea ];;
+    *) [ "$1" != idea ];;
+  esac
+}
 case $cmd in
  unblocked) check_blockers "$K";;
  claim)
@@ -33,7 +54,7 @@ case $cmd in
         released|done)
           if jq --arg n "$N" \
             '.kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
-             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .ciWaitStartedAt, .ciWaitHead, .skipped, .skipReasons)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
             RC=0
           else
             echo "claim $K: failed to update $F" >&2
@@ -52,19 +73,29 @@ case $cmd in
  set-stage)
   F="$(claim_dir "$K")/state.json"; [ -f "$F" ] || { echo "no claim $K" >&2; exit 1; }
   jq --arg s "$3" --arg d "${4:-}" --arg n "$(date -u +%FT%TZ)" \
-    '.stage=$s | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt) | (if $d!="" then .dispatchId=$d else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
+    '.stage=$s | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt, .ciWaitStartedAt, .ciWaitHead) | (if $d!="" then .dispatchId=$d else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  release)
   F="$(claim_dir "$K")/state.json"
-  jq --arg s "$3" --arg n "$(date -u +%FT%TZ)" '.stage=$s | .updatedAt=$n | .releasedAt=$n | del(.onHold)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
- active) # active [impl|idea|all]  default impl: implementation claims only (these use the concurrency slots)
-  for f in "$CLAIMS"/*/state.json "$CLAIM_ROOT"/*/state.json; do
-    [ -f "$f" ] || continue
-    d=${f%/*}; k=${d##*/}
-    [ "$d" = "$(claim_dir "$k")" ] || continue
-    s=$(jq -r .stage "$d/state.json" 2>/dev/null); kd=$(jq -r '.kind // "impl"' "$d/state.json" 2>/dev/null)
-    case "$s" in done|released|"") continue;; esac
-    case "${K:-impl}" in all) echo "$k";; idea) [ "$kd" = idea ] && echo "$k";; *) [ "$kd" != idea ] && echo "$k";; esac
+  jq --arg s "$3" --arg n "$(date -u +%FT%TZ)" '.stage=$s | .updatedAt=$n | .releasedAt=$n | del(.onHold, .ciWaitStartedAt, .ciWaitHead)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
+ active|held) # active|held [impl|idea|all] [--summary]: default impl claims (these use the concurrency slots)
+  filter=impl; summary=0
+  for a in "${@:2}"; do
+    case "$a" in --summary) summary=1;; *) filter=$a;; esac
   done
+  if [ "$cmd" = active ] && [ "$summary" = 1 ]; then
+    n_active=0; n_held=0
+    while IFS=' ' read -r k kd h; do
+      kind_matches "$kd" "$filter" || continue
+      if [ "$h" = 1 ]; then n_held=$((n_held+1)); else n_active=$((n_active+1)); fi
+    done < <(claim_rows)
+    echo "$n_active active, $n_held held"
+  else
+    while IFS=' ' read -r k kd h; do
+      kind_matches "$kd" "$filter" || continue
+      if [ "$cmd" = held ] && [ "$h" != 1 ]; then continue; fi
+      echo "$k"
+    done < <(claim_rows)
+  fi
   exit 0;;
  heartbeat)
   F="$(claim_dir "$K")/state.json"
@@ -104,15 +135,17 @@ case $cmd in
  show) cat "$(claim_dir "$K")/state.json";;
  skip)
   F="$(claim_dir "$K")/state.json"; [ -f "$F" ] || { echo "no claim $K" >&2; exit 1; }
-  resolve_skip_list
+  resolve_skip_list "$K"
   SKIPPED="$SF_SKIP_LIST"
   S_JSON=$(printf '%s\n' "$SKIPPED" | jq -R 'select(length>0)' | jq -sc .)
+  R_JSON=$(printf '%s' "$SF_SKIP_REASONS" | jq -R -s -c 'split("\n") | map(split(" ") | select(length==2) | {(.[0]): .[1]}) | add // {}')
   OLD=$(jq -c '.skipped' "$F")
-  if [ "$OLD" != "$S_JSON" ]; then
-    jq --argjson s "$S_JSON" --arg n "$(date -u +%FT%TZ)" '.skipped=$s | .updatedAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
-    while IFS= read -r name; do
+  OLDR=$(jq -c '.skipReasons' "$F")
+  if [ "$OLD" != "$S_JSON" ] || [ "$OLDR" != "$R_JSON" ]; then
+    jq --argjson s "$S_JSON" --argjson r "$R_JSON" --arg n "$(date -u +%FT%TZ)" '.skipped=$s | .skipReasons=$r | .updatedAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+    while IFS=' ' read -r name token; do
       [ -n "$name" ] || continue
-      log "$K" "$name" "skipped: policy asked for it"
-    done <<< "$SKIPPED"
+      log "$K" "$name" "skipped: $(skip_log_reason "$token")"
+    done <<< "$SF_SKIP_REASONS"
   fi;;
 esac

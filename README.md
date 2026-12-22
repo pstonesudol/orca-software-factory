@@ -16,7 +16,7 @@ This is for a solo developer or small team on macOS that runs Linear for tickets
 
 ## What you need
 
-See [docs/INIT.md](docs/INIT.md) for the step-by-step install and [docs/GUIDE.md](docs/GUIDE.md) for the labels, bots and automations.
+See [setup/INSTALL.md](setup/INSTALL.md) for the step-by-step install and [docs/GUIDE.md](docs/GUIDE.md) for the labels, bots and automations.
 
 - macOS, the only platform tested.
 - Orca installed and signed in, with the `orca` command on your PATH (`orca --version`).
@@ -27,7 +27,7 @@ See [docs/INIT.md](docs/INIT.md) for the step-by-step install and [docs/GUIDE.md
 - Linear connected to Orca, with a team and project, and workflow states named Todo, In Progress and Done in your team.
 - A local clone of your repo, added to Orca as a repo, with dependencies installed once.
 - CI on your repo with named checks, and ideally branch protection requiring them.
-- The Linear labels created in the team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. The GitHub pull request labels `awaiting-merge-approval` and `merge-approved` are created on first use.
+- The Linear labels created in the team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. The GitHub pull request labels `awaiting-merge-approval`, `merge-approved` and `factory-watch` are created on first use.
 - Ten Orca bots created with the OpenCode harness (Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation, Installer), each with a model set in the Orca UI to the exact id from the table in [docs/GUIDE.md](docs/GUIDE.md).
 - The Orca automations created (four scheduled sweeps and four event automations), as described in [docs/GUIDE.md](docs/GUIDE.md).
 
@@ -52,7 +52,7 @@ This run is a worked example from the author's own setup: `ENG-1` and `acme/stor
 
 </details>
 
-**New here? Start with [docs/INIT.md](docs/INIT.md): it takes you from nothing to your first reviewed pull request, for your own repo and Linear team.**
+**New here? Start with [setup/INSTALL.md](setup/INSTALL.md). [docs/INIT.md](docs/INIT.md) is a secondary walkthrough for your own repo and Linear team that points back to it.**
 
 ## How it works
 
@@ -75,7 +75,7 @@ The template targets **macOS**, with a forge layer for **GitHub and GitLab** (`b
 
 ## Labels
 
-These are the default label names. Most can be changed in `intake-policy.json` under `linear.requiredLabels`, `linear.excludedLabels`, `ideas.labels.*`, `merge.approval.ticketLabels`, `merge.approval.awaitingLabel` and `merge.approval.approvedLabel`. `linear.requiredLabels` is informational only: no runtime script reads it. These names are hardcoded in scripts and must stay as they are unless those scripts are edited too:
+These are the default label names. Most can be changed in `intake-policy.json` under `linear.requiredLabels`, `linear.excludedLabels`, `ideas.labels.*`, `merge.approval.ticketLabels`, `merge.approval.awaitingLabel`, `merge.approval.approvedLabel` and `watch.label`. `linear.requiredLabels` is informational only: no runtime script reads it. These names are hardcoded in scripts and must stay as they are unless those scripts are edited too:
 
 - `agent-ready`: `prechecks/precheck-intake.sh`, `bin/idea-list.sh`, `bin/idea-split.sh`, `bin/idea-project-prepare.sh`
 - `needs-human`: `bin/merge.sh`, `bin/idea-list.sh`, `bin/idea-split.sh`, `bin/idea-project-prepare.sh`, `bin/idea-project-verify.sh`, `bin/recover.sh`, `bin/watchdog.sh`, `bin/approvals.sh`
@@ -92,6 +92,7 @@ These are the default label names. Most can be changed in `intake-policy.json` u
 | `approve-split` | Create the proposed tickets | Owner |
 | `approve-project` | Create a Linear project with milestones and tickets instead | Owner |
 | `plan-approval-required` | New ticket, not approved yet. The factory skips it | Factory. The owner removes it |
+| `docs-only` | A documentation-only ticket. The factory skips `triage` and `spec` | Owner |
 | `agent-ready` | The factory may build this | Owner |
 | `needs-human` | The factory stopped, or the work is for a person. Blocks start and merge | Factory or owner |
 | `merge-approval-required` | Always ask the owner before merging | Owner |
@@ -101,12 +102,15 @@ These are the default label names. Most can be changed in `intake-policy.json` u
 | `install-approved` | The owner approves installing a merged fix into the live factory | Owner only, never a bot |
 | `install-approval-required` | Blocks the install until the owner removes it | Owner |
 
+`docs-only` is optional and is not part of the thirteen labels `setup/doctor.sh` requires; a ticket without it runs every stage.
+
 ### GitHub labels, on pull requests
 
 | Label | What it means | Who adds it |
 | -- | -- | -- |
 | `awaiting-merge-approval` | Green, reviewed and waiting for the owner | Factory |
 | `merge-approved` | The owner approves the merge | Owner only, never a bot |
+| `factory-watch` | The factory keeps this pull request up to date with the base branch. Never allows a merge | Owner |
 
 ### Common steps
 
@@ -183,7 +187,7 @@ It does **not** load in Warp Factories. Warp's validator rejects `schemaVersion:
 ## Quick start
 
 1. Read `setup/INSTALL.md`.
-2. Run `setup/init.sh` from the root of this clone (use `--dry-run` first). It needs six values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, `CHECKOUT_PATH`, `LINEAR_WORKSPACE`, `CHECKS_RE`), as environment variables or answers in a terminal; see `docs/INIT.md` section 2. For another project in the same workspace, use `setup/init.sh add-repo --dry-run` with its six values, then repeat without `--dry-run`. See [per-repo settings and claims](docs/GUIDE.md#adding-another-linear-project-and-github-repo). The initial install fills in your project values and installs into `~/.orca/software-factory/` without touching your Orca bots or tokens. To refresh an existing install from this template, use `setup/init.sh upgrade --dry-run` then `setup/init.sh upgrade`; see `setup/INSTALL.md`.
+2. Run `setup/init.sh` from the root of this clone (use `--dry-run` first). It needs six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, `CHECKOUT_PATH`, `LINEAR_WORKSPACE`, `CHECKS_RE`), as environment variables or answers in a terminal, and takes two optional values: `PROJECT_SLUG` (lowercase name used in file names, defaults to the repo name) and `FACTORY_LEAD_BOT_ID` (the Orca bot id of the Factory Lead, filled into the Architect template). See `setup/INSTALL.md` section 2. For another project in the same workspace, use `setup/init.sh add-repo --dry-run` with its six values, then repeat without `--dry-run`. See [per-repo settings and claims](docs/GUIDE.md#adding-another-linear-project-and-github-repo). The initial install fills in your project values and installs into `~/.orca/software-factory/` without touching your Orca bots or tokens. To refresh an existing install from this template, use `setup/init.sh upgrade --dry-run` then `setup/init.sh upgrade`; see `setup/INSTALL.md`.
 3. Create the labels, bots and automations as described in the install guide, with the master switch off.
 4. Dry run every script, then drive one low-risk ticket by hand with `merge.mode` set to `onApproval`.
 
