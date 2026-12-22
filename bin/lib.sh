@@ -46,6 +46,41 @@ worker_settled() { # DISPATCH -> 0 only if confirmed settled
   local o; o=$(orca orchestration worker-show --dispatch "$1" --json 2>/dev/null) || return 1
   printf '%s' "$o" | jq -e '.ok == true and .result.stage == "settled"' >/dev/null 2>&1
 }
+# Normalize the timestamp shapes Orca returns (a space or T separator, optional fractional
+# seconds and trailing Z) to %Y-%m-%dT%H:%M:%SZ and parse it as UTC epoch seconds.
+ts_to_epoch() { # TIMESTAMP
+  local t=${1// /T}
+  [ -n "$t" ] || return 1
+  t=$(printf '%s' "$t" | sed -E 's/\.[0-9]+(Z?)$/\1/')
+  case "$t" in *Z) ;; *) t="${t}Z";; esac
+  iso_to_epoch "$t"
+}
+# Stop the stage worker recorded on a claim, at most once per dispatch. On success the
+# claim records stoppedDispatchId and workerStoppedAt and one line is logged; a failed
+# stop logs a warning and records nothing so a later sweep can retry. Never fails its
+# caller: stopping a worker must not break a release, a stage change or a merge.
+stop_stage_worker() { # KEY REASON
+  local K=$1 REASON=$2 F D STOPPED OUT RC NOW
+  F="$(claim_dir "$K")/state.json"
+  [ -f "$F" ] || return 0
+  D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || return 0
+  [ -n "$D" ] || return 0
+  STOPPED=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)
+  [ "$STOPPED" != "$D" ] || return 0
+  OUT=$(orca orchestration worker-stop --dispatch "$D" --json 2>/dev/null); RC=$?
+  if [ $RC -eq 0 ] && { [ -z "$OUT" ] || printf '%s' "$OUT" | jq -e '.ok != false' >/dev/null 2>&1; }; then
+    NOW=$(date -u +%FT%TZ)
+    if ! { jq --arg d "$D" --arg t "$NOW" '.stoppedDispatchId=$d | .workerStoppedAt=$t' "$F" > "$F.tmp.$$" \
+      && mv "$F.tmp.$$" "$F"; }; then
+      rm -f "$F.tmp.$$"
+    fi
+    log "$K" worker "stopped worker $D ($REASON)"
+  else
+    echo "WARNING: worker stop failed for $D ($REASON)" >&2
+    log "$K" worker "WARNING: worker stop failed for $D ($REASON)"
+  fi
+  return 0
+}
 lock_dir() {
   if [[ "$1" =~ ^pr-[0-9]+$ ]]; then
     printf '%s/pr-%s-%s\n' "$LOCKS" "$PROJECT_SLUG" "${1#pr-}"
