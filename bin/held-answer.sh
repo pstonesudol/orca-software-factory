@@ -29,7 +29,7 @@ fi
 if ! TOPICS_JSON=$(jq -c '
   if ((.heldAnswers // {}) | type) != "object" then error("bad heldAnswers")
   elif (.heldAnswers | has("ownerOnlyTopics") | not) then
-    ["merge","approval","secret","security","delete","cost","money","model","limit","production"]
+    ["merge","approval","secret","security","delete","cost","money","model","limit","production","priority","priorities","choice","choices","alternative","alternatives"]
   else .heldAnswers.ownerOnlyTopics end
 ' "$POL" 2>/dev/null); then
   echo "held-answer: cannot read heldAnswers.ownerOnlyTopics from $POL" >&2

@@ -77,6 +77,17 @@ setq DEV-4 '["should we change the default? (owner)"]'
 run_ha DEV-4
 ok "(owner) marker exits 3 with ownerMarked true" "[ $rc = 3 ] && jq -e '.nextStep==\"escalate\" and .questions[0].ownerMarked==true and (.questions[0].ownerOnly|length)==0' '$T/out' >/dev/null"
 
+echo "--- 4b. priorities and choices between alternatives route to the owner by default"
+claim DEV-13
+setq DEV-13 '["Which feature should take priority, billing or onboarding?"]'
+run_ha DEV-13
+ok "a priority question with no (owner) marker exits 3" "[ $rc = 3 ]"
+ok "a priority question escalates with priority matched" "jq -e '.nextStep==\"escalate\" and .round==1 and .questions[0].ownerOnly==[\"priority\"] and .questions[0].ownerMarked==false' '$T/out' >/dev/null"
+claim DEV-14
+setq DEV-14 '["Which choice between billing and onboarding is right?"]'
+run_ha DEV-14
+ok "a choice question with no (owner) marker escalates with choice matched" "[ $rc = 3 ] && jq -e '.nextStep==\"escalate\" and .questions[0].ownerOnly==[\"choice\"] and .questions[0].ownerMarked==false' '$T/out' >/dev/null"
+
 echo "--- 5. second hold escalates with the earlier answer"
 claim DEV-5
 setq DEV-5 '["which claim field records a hold now?"]'
@@ -88,6 +99,19 @@ ok "second hold exits 3" "[ $rc = 3 ]"
 ok "second hold reports round 2 and escalate" "jq -e '.round==2 and .nextStep==\"escalate\"' '$T/out' >/dev/null"
 ok "second hold reason names the second hold" "jq -r '.reason' '$T/out' | grep -q 'second hold'"
 ok "second hold carries the earlier answer and answerer" "jq -e '.previousAnswer==\"The stage field records the hold.\" and .previousAnsweredBy==\"architect\"' '$T/out' >/dev/null"
+
+echo "--- 5b. documented sequence: first hold asks the Architect, second escalates with the answer"
+claim DEV-15
+setq DEV-15 '["which claim field records a hold?"]'
+run_ha DEV-15
+ok "documented first hold asks the Architect on round 1" "[ $rc = 0 ] && jq -e '.round==1 and .nextStep==\"ask-architect\"' '$T/out' >/dev/null"
+"$B/claimctl.sh" set-field DEV-15 heldRound 1
+"$B/claimctl.sh" set-field DEV-15 heldAnswer "The stage field records the hold."
+"$B/claimctl.sh" set-field DEV-15 heldAnsweredBy architect
+"$B/claimctl.sh" set-field DEV-15 heldOutcome released
+setq DEV-15 '["where does the sweep run now?"]'
+run_ha DEV-15
+ok "documented second hold escalates with the earlier answer attached" "[ $rc = 3 ] && jq -e '.round==2 and .nextStep==\"escalate\" and .previousAnswer==\"The stage field records the hold.\" and .previousAnsweredBy==\"architect\"' '$T/out' >/dev/null"
 
 echo "--- 6. policy list replaces the default and falls back when absent"
 claim DEV-6
@@ -101,6 +125,9 @@ ok "replaced policy no longer matches merge" "[ $rc = 0 ] && jq -e '.nextStep==\
 jq 'del(.heldAnswers)' "$P" > "$T/pol" && mv "$T/pol" "$P"
 run_ha DEV-6
 ok "missing heldAnswers key falls back to the built-in default list" "[ $rc = 3 ] && jq -e '.nextStep==\"escalate\" and .questions[0].ownerOnly==[\"merge\"]' '$T/out' >/dev/null"
+setq DEV-6 '["Which feature should take priority, billing or onboarding?"]'
+run_ha DEV-6
+ok "built-in fallback default routes priority questions to the owner" "[ $rc = 3 ] && jq -e '.nextStep==\"escalate\" and .questions[0].ownerOnly==[\"priority\"] and .questions[0].ownerMarked==false' '$T/out' >/dev/null"
 cp "$T/pol.init" "$P"
 jq '.enabled=true | .models |= with_entries(.value=["stub/a","stub/b"]) | .ideas.models |= with_entries(.value=["stub/a","stub/b"]) | .approvedByUser="2026-01-01" | .merge.approvedByUser="2026-01-01" | .linear.excludedProjects=[] | .linear.excludedTitlePrefixes=["[TEST]"] | .forbiddenProviders=["none"] | .limits.maxConcurrentImplementations=1 | .merge.requiredCheckCount=2' "$P" > "$T/pol" && mv "$T/pol" "$P"
 

@@ -85,7 +85,13 @@
       "money",
       "model",
       "limit",
-      "production"
+      "production",
+      "priority",
+      "priorities",
+      "choice",
+      "choices",
+      "alternative",
+      "alternatives"
     ]
   },
   "reconciliation": {
