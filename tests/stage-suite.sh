@@ -1,8 +1,10 @@
 #!/bin/bash
 # tests/stage-suite.sh [REPO_DIR]
-# Stub test for the QA and developer stage prompts in bin/stage.sh: the QA spec must require, per
+# Stub test for the QA, developer and fix stage prompts in bin/stage.sh: the QA spec must require, per
 # acceptance criterion, the exact command run, its result, and PASS or FAIL, and say why when no
-# command was run; the developer spec must list the named pre-handoff checks and the reply line shape.
+# command was run; the developer spec must list the named pre-handoff checks, commit before long test
+# runs and use shard-suites where present, and the fix spec must commit in small steps, run only
+# affected suites plus lint and shellcheck, push and wait for CI to fix every failure.
 # Uses a fake HOME and stub orca returning a fixed issue; never touches a real orca or the network.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-stage.XXXXXX") || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
@@ -60,6 +62,30 @@ ok "dev spec: names changelog.d entries and forbids editing CHANGELOG.md directl
 ok "dev spec: keeps do not push" "grep -q 'Do not push' '$DEV'"
 ok "dev spec: keeps the e2e lock text" "grep -q 'with-lock.sh e2e' '$DEV'"
 ok "dev spec: keeps the DEV: DONE verdict" "grep -q \"Reply 'DEV: DONE'\" '$DEV'"
+ok "dev spec: requires commit before long test runs" "grep -q 'Commit before any long test run so finished work is never stranded unpushed' '$DEV'"
+ok "dev spec: names scripts/shard-suites.sh for parallel shards" "grep -q 'scripts/shard-suites.sh' '$DEV' && grep -q 'parallel shards' '$DEV'"
+ok "dev spec: states the fallback without the shard script" "grep -q 'when it does not, run the suite command its docs name' '$DEV'"
+ok "dev spec: states the fallback with no test suites" "grep -q 'when the repository has no test suites, say so instead of inventing one' '$DEV'"
+
+echo "--- the fix stage spec commits, checks affected suites and waits for CI"
+printf 'Extra fix instructions for ENG-1.\n' > "$T/fix-extra.md"
+FIX=$("$SF/bin/stage.sh" ENG-1 fix "$T/fix-extra.md" 2>"$T/err"); rc=$?
+ok "stage.sh fix: exit 0" "[ $rc = 0 ]"
+ok "stage.sh fix: prints a spec file" "[ -n '$FIX' ] && [ -s '$FIX' ]"
+ok "fix spec: is the PR-MAINTENANCE stage prompt" "grep -q '^Stage 9 PR-MAINTENANCE' '$FIX'"
+ok "fix spec: includes the extra instructions" "grep -q 'Extra fix instructions for ENG-1.' '$FIX'"
+ok "fix spec: requires commit in small steps" "grep -q 'commit in small steps' '$FIX'"
+ok "fix spec: runs the affected suites plus lint" "grep -q 'run the affected suites plus lint' '$FIX'"
+ok "fix spec: requires shellcheck only for a shell repository" "grep -q 'shellcheck only when this is a shell repository' '$FIX' && grep -q 'never invent it for a repository with no shell scripts' '$FIX'"
+ok "fix spec: does not run the full suite set locally before the push" "grep -q 'Do not run the full suite set locally before the push' '$FIX' && grep -q 'CI runs every suite in its parallel jobs' '$FIX'"
+ok "fix spec: states the fallback with no test suites" "grep -q 'When the repository has no test suites, say so instead of inventing one' '$FIX'"
+ok "fix spec: runs the documented suite command before pushing when CI does not run the suites" "grep -q 'when CI does not run the suites' '$FIX' && grep -q \"run the suite command the repository's docs name before pushing\" '$FIX'"
+ok "fix spec: pushes without force pushing" "grep -q 'push the branch (never force push)' '$FIX'"
+ok "fix spec: waits for CI in the foreground until every check settles and fixes failures" "grep -q 'wait for CI in the foreground until every check settles' '$FIX' && grep -q 'do not return until then' '$FIX' && grep -q 'fix any failure CI reports' '$FIX'"
+ok "fix spec: reports the new head sha" "grep -q 'report the new head sha' '$FIX'"
+ok "fix spec: keeps the clear-approval text" "grep -q 'clear-approval.sh' '$FIX'"
+ok "fix spec: keeps the no-app-review text" "grep -q 'Never request a review from an app' '$FIX'"
+ok "fix spec: keeps the e2e lock text" "grep -q 'with-lock.sh e2e' '$FIX'"
 
 echo "passed: $pass, failed: $fail"
 [ "$fail" = 0 ]
