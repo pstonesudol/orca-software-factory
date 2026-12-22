@@ -173,20 +173,23 @@ forge_github_unresolved_threads() { # REPO NUM -> integer
     --jq '[.data.repository.pullRequest.reviewThreads.nodes[]|select(.isResolved|not)]|length'
 }
 
-forge_github_list_review_threads() { # REPO NUM -> [{id,author,authorIsBot,isResolved,path,line,originalCommit}], oldest first
+forge_github_list_review_threads() { # REPO NUM -> [{id,author,authorIsBot,isResolved,path,line,repliesOk,replies}], oldest first
   local owner=${1%%/*} name=${1##*/} num=$2
   local query out rc page acc after="" after_json endcursor hasnext
   acc='[]'
   while :; do
     if [ -n "$after" ]; then
       after_json=$(printf '%s' "$after" | jq -Rs .) || return 1
-      query='query{repository(owner:"'${owner}'",name:"'${name}'"){pullRequest(number:'$num'){reviewThreads(first:100,after:'"$after_json"'){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:1){nodes{author{login __typename} originalCommit{oid}}}}}}}}'
+      query='query{repository(owner:"'${owner}'",name:"'${name}'"){pullRequest(number:'$num'){reviewThreads(first:100,after:'"$after_json"'){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:100){pageInfo{hasNextPage} nodes{author{login __typename} body}}}}}}}'
     else
-      query='query{repository(owner:"'${owner}'",name:"'${name}'"){pullRequest(number:'$num'){reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:1){nodes{author{login __typename} originalCommit{oid}}}}}}}}'
+      query='query{repository(owner:"'${owner}'",name:"'${name}'"){pullRequest(number:'$num'){reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:100){pageInfo{hasNextPage} nodes{author{login __typename} body}}}}}}}'
     fi
     out=$(gh api graphql -f query="$query" --jq '.data.repository.pullRequest.reviewThreads'); rc=$?
     [ $rc -eq 0 ] || return $rc
     printf '%s' "$out" | jq -e '(.nodes|type)=="array"' >/dev/null 2>&1 || { echo "forge-github: could not parse the review threads of pull request $num" >&2; return 1; }
+    # comments(first:100) reads every reply on the overwhelming majority of threads in the thread list's own page; a
+    # thread with more than 100 comments (first one plus replies) is read as repliesOk:false instead of spending
+    # further per-thread queries chasing an edge case this thin client has never hit in practice.
     page=$(printf '%s' "$out" | jq -c '[.nodes[] | {
       id,
       author: (.comments.nodes[0].author.login // null),
@@ -194,7 +197,12 @@ forge_github_list_review_threads() { # REPO NUM -> [{id,author,authorIsBot,isRes
       isResolved,
       path,
       line: (.line // .originalLine),
-      originalCommit: (.comments.nodes[0].originalCommit.oid // null)
+      repliesOk: (.comments.pageInfo.hasNextPage|not),
+      replies: [.comments.nodes[1:][] | {
+        author: (.author.login // null),
+        authorIsBot: ((.author.__typename=="Bot") or ((.author.login // "")|test("\\[bot\\]$"))),
+        body: (.body // "")
+      }]
     }]') || { echo "forge-github: could not parse the review threads of pull request $num" >&2; return 1; }
     acc=$(printf '%s' "$acc" | jq -c --argjson p "$page" '. + $p') || { echo "forge-github: could not combine the review threads of pull request $num" >&2; return 1; }
     hasnext=$(printf '%s' "$out" | jq -r '.pageInfo.hasNextPage // false') || return 1

@@ -34,12 +34,16 @@
 #   cr_head_pushed REPO NUMBER -> ISO-8601 timestamp when the PR's current head was pushed (GitHub repository activity;
 #     callers fall back to first observation when it cannot be read). On GitLab prints nothing.
 #   cr_unresolved_threads REPO NUMBER -> a plain integer (GitLab calls the equivalent "unresolved discussions")
-#   cr_list_review_threads REPO NUMBER -> an array of {id, author, authorIsBot, isResolved, path, line, originalCommit},
-#     oldest first, where author, authorIsBot, path, line and originalCommit come from the thread's first comment; path,
-#     line and originalCommit are null when the forge does not report them (an outdated or file-less thread). On GitHub
-#     every reviewThreads page is read and a truncated or unparseable page fails the whole read. On GitLab authorIsBot
-#     is read from the user's own bot field on the Users API, never guessed from a username suffix; an identity that
-#     cannot be confirmed is not a bot.
+#   cr_list_review_threads REPO NUMBER -> an array of {id, author, authorIsBot, isResolved, path, line, repliesOk,
+#     replies}, oldest first, where author, authorIsBot, path and line come from the thread's first comment; path and
+#     line are null when the forge does not report them (an outdated or file-less thread). replies is every comment on
+#     the thread after the first, each {author, authorIsBot, body}; repliesOk is false when they could not all be read
+#     (a failed read, or more reply pages than were fetched), and a caller must never resolve a thread on that partial
+#     data. On GitHub every reviewThreads page is read and a truncated or unparseable page fails the whole read; a
+#     thread's own replies beyond the first page fetched are reported as repliesOk:false instead of a fatal error. On
+#     GitLab authorIsBot (for the first comment and every reply) is read from the user's own bot field on the Users
+#     API, never guessed from a username suffix, and an identity that cannot be confirmed is not a bot; GitLab's
+#     discussions endpoint returns every note of a discussion already, so repliesOk is always true there.
 #   cr_resolve_thread REPO NUMBER THREAD_ID -> resolves one review thread. Exit 0 on success, FG_RESOLVE_UNSUPPORTED
 #     (4) when the forge or instance has no resolve route (GitLab 405 only; on GitHub every nonzero gh exit, including
 #     gh's exit 4 for authentication required, is mapped to 1 so it is a real failure), any other nonzero for a real

@@ -635,18 +635,18 @@ _gl_bot_ids() {
   done
   printf '%s' "$out"
 }
-# forge_gitlab_list_review_threads REPO NUM -> [{id,author,authorIsBot,isResolved,path,line,originalCommit}]. Only
+# forge_gitlab_list_review_threads REPO NUM -> [{id,author,authorIsBot,isResolved,path,line,repliesOk,replies}]. Only
 # resolvable discussions are kept (a plain, non-resolvable note -- a system note or a regular comment that is not part
-# of a review thread -- is never a review thread to resolve); author/path/line/originalCommit come from the
-# discussion's first note. authorIsBot is confirmed through each author's Users API bot field, never a username
-# pattern. originalCommit is the note position's head_sha, the commit the comment was raised against, and is null when
-# GitLab reports no position.
+# of a review thread -- is never a review thread to resolve); author/path/line come from the discussion's first note,
+# replies from every later note. authorIsBot (first note and every reply) is confirmed through each author's Users
+# API bot field, never a username pattern. repliesOk is always true: GitLab's discussions endpoint returns every note
+# of a discussion already, with no separate pagination of notes within one discussion to miss.
 forge_gitlab_list_review_threads() { # REPO NUM
   _gl_split "$1"
   local raw rc out ids bots
   raw=$(_gl_get_all "projects/$GL_ENC/merge_requests/$2/discussions?per_page=100"); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the discussions of merge request $2: $raw" >&2; return 1; }
-  ids=$(printf '%s' "$raw" | jq -r '[.[] | select(any(.notes[]; .resolvable == true)) | .notes[0].author.id // empty] | unique | .[]'); rc=$?
+  ids=$(printf '%s' "$raw" | jq -r '[.[] | select(any(.notes[]; .resolvable == true)) | .notes[] | .author.id // empty] | unique | .[]'); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the discussion authors of merge request $2" >&2; return 1; }
   ids=$(printf '%s' "$ids" | tr '\n' ' ')
   bots=$(_gl_bot_ids "$ids") || { echo "forge-gitlab: could not confirm the discussion authors of merge request $2" >&2; return 1; }
@@ -657,7 +657,12 @@ forge_gitlab_list_review_threads() { # REPO NUM
     isResolved: ([.notes[] | select(.resolvable == true) | (.resolved // false)] | all),
     path: (.notes[0].position.new_path // .notes[0].position.old_path // null),
     line: (.notes[0].position.new_line // .notes[0].position.old_line // null),
-    originalCommit: (.notes[0].position.head_sha // null)
+    repliesOk: true,
+    replies: [.notes[1:][] | {
+      author: (.author.username // null),
+      authorIsBot: (((.author.id // null) as $aid | ($aid != null) and (($bots | index($aid|tostring)) != null))),
+      body: (.body // "")
+    }]
   }]'); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the discussions of merge request $2" >&2; return 1; }
   printf '%s\n' "$out"
