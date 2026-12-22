@@ -74,6 +74,26 @@
     "stageTimeoutMinutes": 45,
     "ciWaitMaxMinutes": 60
   },
+  "heldAnswers": {
+    "ownerOnlyTopics": [
+      "merge",
+      "approval",
+      "secret",
+      "security",
+      "delete",
+      "cost",
+      "money",
+      "model",
+      "limit",
+      "production",
+      "priority",
+      "priorities",
+      "choice",
+      "choices",
+      "alternative",
+      "alternatives"
+    ]
+  },
   "reconciliation": {
     "intakeEveryMinutes": 15,
     "healthEveryMinutes": 60
