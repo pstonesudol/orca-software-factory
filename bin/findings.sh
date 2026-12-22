@@ -62,22 +62,48 @@ case "$CMD" in
     then (.reviewRounds.ownerQuestionAt // "") else "" end' "$F" 2>/dev/null) || OLD_OQ=""
   PARSED="$TMP/findings-parse-$K-$$.jsonl"
   : > "$PARSED" || exit 1
+  CUR_ACTIVE=0; CUR_BLOCKING=false; CUR_TEXT=""
+  emit_finding() {
+    [ "$CUR_ACTIVE" = 1 ] || return 0
+    jq -nc --argjson blocking "$CUR_BLOCKING" --arg text "$CUR_TEXT" '{blocking:$blocking,text:$text}' >> "$PARSED"
+  }
   while IFS= read -r line || [ -n "$line" ]; do
     line=${line%$'\r'}
-    if [[ "$line" =~ ^[[:space:]]*FINDING[[:space:]]+([0-9]+)[[:space:]]+\[(blocking|non-blocking)\]:[[:space:]]*(.*)$ ]]; then
+    line=$(printf '%s' "$line" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+    # Accept markdown list markers, numbered items and bold wrappers around FINDING lines.
+    norm=$(printf '%s' "$line" | sed -E 's/^([-*+][[:space:]]+|[0-9]+[.)][[:space:]]+)+//; s/^(\*\*|__)//')
+    if [[ "$norm" =~ ^FINDING[[:space:]]+([0-9]+)[[:space:]]+\[(blocking|non-blocking)\][[:space:]]*(\*\*|__)?[[:space:]]*:[[:space:]]*(\*\*|__)?[[:space:]]*(.*)$ ]]; then
+      emit_finding || { rm -f "$PARSED"; exit 1; }
       kind=${BASH_REMATCH[2]}
-      text=${BASH_REMATCH[3]}
-      text=$(printf '%s' "$text" | sed -E 's/[[:space:]]+$//')
-      if [ "$kind" = blocking ]; then blocking=true; else blocking=false; fi
-      jq -nc --argjson blocking "$blocking" --arg text "$text" '{blocking:$blocking,text:$text}' >> "$PARSED" || { rm -f "$PARSED"; exit 1; }
+      CUR_TEXT=${BASH_REMATCH[5]}
+      CUR_TEXT=$(printf '%s' "$CUR_TEXT" | sed -E 's/[[:space:]]+$//')
+      if [ "$kind" = blocking ]; then CUR_BLOCKING=true; else CUR_BLOCKING=false; fi
+      CUR_ACTIVE=1
+    elif [ -z "$line" ]; then
+      emit_finding || { rm -f "$PARSED"; exit 1; }
+      CUR_ACTIVE=0; CUR_BLOCKING=false; CUR_TEXT=""
+    elif [ "$CUR_ACTIVE" = 1 ]; then
+      if [[ "$line" =~ ^(REVIEW|HEAD|MODEL): ]]; then
+        emit_finding || { rm -f "$PARSED"; exit 1; }
+        CUR_ACTIVE=0; CUR_BLOCKING=false; CUR_TEXT=""
+      elif [ -n "$CUR_TEXT" ]; then
+        CUR_TEXT="$CUR_TEXT $line"
+      else
+        CUR_TEXT="$line"
+      fi
     fi
   done < "$FF"
+  emit_finding || { rm -f "$PARSED"; exit 1; }
   FINDINGS=$(jq -sc '.' "$PARSED") || { rm -f "$PARSED"; exit 1; }
   rm -f "$PARSED"
   COUNT=$(printf '%s' "$FINDINGS" | jq 'length')
   BLOCKING=$(printf '%s' "$FINDINGS" | jq '[.[] | select(.blocking)] | length')
   if [ "$COUNT" = 0 ]; then
     log "$K" review "reviewer reply has no marked findings"
+    if [ "$V" = "CHANGES_REQUESTED" ]; then
+      echo "WARNING: CHANGES_REQUESTED recorded 0 findings; check that each finding line matches FINDING <n> [blocking|non-blocking]: <text>" >&2
+      log "$K" review "WARNING: CHANGES_REQUESTED recorded 0 findings"
+    fi
   fi
   jq --arg pr "$PR" --arg verdict "$V" --arg head "$HEAD" --arg now "$NOW" \
      --argjson findings "$FINDINGS" --argjson limit "$LIMIT" '
@@ -128,6 +154,8 @@ case "$CMD" in
       .stop = true | .ownerQuestionAt = $now
     else . end
     )
+    | (if .reviewRounds.stop == true and (.reviewRounds.ownerQuestionAt // "") == $now and .onHold != true
+       then .onHold = true | .updatedAt = $now else . end)
   ' "$F" > "$F.tmp.$$" || { rm -f "$F.tmp.$$"; exit 1; }
   mv "$F.tmp.$$" "$F" || exit 1
   CHANGES=$(jq -r '[.reviewRounds.rounds[] | select(.verdict=="CHANGES_REQUESTED")] | length' "$F")
@@ -241,8 +269,11 @@ case "$CMD" in
   exit 0;;
  resume)
   [ -f "$F" ] || { echo "no claim $K" >&2; exit 1; }
-  jq 'if (.reviewRounds|type)=="object" then .reviewRounds.stop=false | .reviewRounds.ownerQuestionAt=null else . end' \
-    "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F" || { rm -f "$F.tmp.$$"; exit 1; }
+  jq --arg n "$(date -u +%FT%TZ)" '
+    if (.reviewRounds|type)=="object" then
+      .reviewRounds.stop=false | .reviewRounds.ownerQuestionAt=null |
+      (if .onHold == true then .onHold=false | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt) else . end)
+    else . end' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F" || { rm -f "$F.tmp.$$"; exit 1; }
   log "$K" review "review rounds resumed after owner answer"
   echo "resumed $K"
   exit 0;;

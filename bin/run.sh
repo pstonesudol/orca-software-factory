@@ -17,6 +17,10 @@ if [ $rc -ne 0 ]; then
 fi
 trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
 if [ "$S" = fix ] && jq -e '.reviewRounds.stop == true' "$(claim_dir "$K")/state.json" >/dev/null 2>&1; then
+  # A stop is an owner decision: park the claim so watchdog and recover skip it until findings.sh resume.
+  if ! jq -e '.onHold == true' "$(claim_dir "$K")/state.json" >/dev/null 2>&1; then
+    "$SF/bin/claimctl.sh" set-field "$K" onHold true
+  fi
   QF="$TMP/$K-review-rounds-question.md"
   echo "STOP: $K is at the review round limit, no fix worker started (question: $QF)"
   log "$K" fix "STOP: $K is at the review round limit, no fix worker started (question: $QF)"

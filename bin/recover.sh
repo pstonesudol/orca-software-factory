@@ -50,6 +50,10 @@ relaunch_worker() { # KEY STAGE ATTEMPTS (claim lock held; released before run.s
     echo "skip $K: stage $NS busy (per-ticket claim lock held); retry next sweep"
     return 0
   fi
+  if [ "$RC" = 6 ]; then
+    echo "skip $K: stage $NS at the review round limit (owner question open); retry after bin/findings.sh resume $K"
+    return 0
+  fi
   jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
   log "$K" recover "resuming stage $NS (attempt $((A+1)))"
   [ "$RC" = 0 ] && echo "resumed $K at $NS" || echo "resume of $K failed"
