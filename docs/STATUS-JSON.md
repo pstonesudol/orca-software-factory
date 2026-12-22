@@ -37,7 +37,7 @@ The `Mode` column in the field reference uses `both` for fields filled in `--jso
 
 Every time in the output uses one UTC format: `YYYY-MM-DDTHH:MM:SSZ`, the format the factory already writes with `date -u +%FT%TZ`.
 
-The claim field `reviewWaitUntil` in `state.json` is stored as an integer epoch in seconds by `bin/merge.sh` and is read that way by `bin/watchdog.sh`. The command must convert it to the UTC string format before emitting it as `claims[].review.waitUntil`. An integer epoch must never appear in the JSON output. `claims[].review.waitUntil` is the only field sourced from `reviewWaitUntil`; no other field carries an epoch.
+The claim field `reviewWaitUntil` in `state.json` is stored as an integer epoch in seconds by `bin/merge.sh` and is read that way by `bin/watchdog.sh`. The command must convert it to the UTC string format before emitting it in both `claims[].review.waitUntil` and, when a review wait is active, `claims[].timeoutAt`. An integer epoch must never appear in the JSON output, and no field other than those two carries a value sourced from `reviewWaitUntil`.
 
 ## Unknown values
 
@@ -148,7 +148,7 @@ Origin: claim `state.json`, converted to the single UTC format.
 | `stageStartedAt` | string time or null | Time the current stage began from `stageStartedAt` | both | Field absent or claim state unreadable |
 | `lastProgressAt` | string time or null | Newest of `heartbeatAt`, `stageStartedAt`, `updatedAt` and `startedAt` | both | None of those fields is present |
 | `waitingSince` | string time or null | When the current wait began, from `awaitingSince`, review wait start, `releasedAt` for a released claim, or `stageStartedAt`. An on hold claim records no hold time, so it uses `stageStartedAt` | both | Claim is not waiting or the start time is unknown |
-| `timeoutAt` | string time or null | When the current stage or CI wait limit ends: `lastProgressAt` plus `stageTimeoutMinutes` for an ordinary active stage, the CI limit for `ci-wait` or any other active stage whose pull request has pending checks, or the review wait deadline | both | No timeout applies or the deadline is unknown |
+| `timeoutAt` | string time or null | When the current stage or CI wait limit ends: `lastProgressAt` plus `stageTimeoutMinutes` for an ordinary active stage, the CI limit for `ci-wait` or any other active stage whose pull request has pending checks, or the review wait deadline converted from `reviewWaitUntil` | both | No timeout applies or the deadline is unknown |
 
 Stages `awaiting-approval`, `done` and `released` never time out. A held claim on `onHold: true` is exempt from the stage timeout. A claim with an active review wait uses the review wait deadline as `timeoutAt` and is not stalled while that wait runs.
 
