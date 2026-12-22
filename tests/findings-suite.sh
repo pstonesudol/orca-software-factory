@@ -14,7 +14,7 @@ cat > "$T/stub/gh" <<'EOS'
 #!/bin/bash
 echo "gh $*" >> "$STUB_LOG"
 case "$*" in
-  "pr view"*) echo '{"headSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'; exit 0;;
+  "pr view"*) printf '{"headSha":"%s"}\n' "${STUB_GH_HEAD:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"; exit 0;;
   "pr diff"*) echo "diff --git a/file b/file"; exit 0;;
   "pr comment"*) exit 0;;
 esac
@@ -259,29 +259,72 @@ ok "worker-finish first CHANGES_REQUESTED: records round 1 and findings on the c
 ok "worker-finish first CHANGES_REQUESTED: logs one review_verdict line" "jq -se '[.[] | select(.event==\"review_verdict\" and .pr==93)] | length==1 and .[0].verdict==\"CHANGES_REQUESTED\" and .[0].round==1 and .[0].findings==2' '$SF/logs/factory.jsonl' >/dev/null"
 rc=0; SPEC=$("$SF/bin/stage.sh" ENG-11 fix "$T/extra-w.md" 2>"$T/stage-err-w") || rc=$?
 ok "worker-finish first CHANGES_REQUESTED: the fix prompt lists the worker route findings" "[ $rc = 0 ] && grep -q 'F1 ' '$SPEC' && grep -q 'Worker route finding one' '$SPEC' && grep -q 'F2 ' '$SPEC' && grep -q 'Worker route finding two' '$SPEC'"
+: > "$STUB_LOG"
+rc=0; out=$("$SF/bin/review-stage.sh" worker-finish ENG-11 93 "$T/worker-reply1.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
+: "$out"
+ok "worker-finish retried for the same head: exits 4 IGNORED and posts no second comment" "[ $rc = 4 ] && printf '%s\n' \"\$out\" | grep -q '^IGNORED: review already posted for head aaaaaaa' && ! grep -q '^gh pr comment ' '$STUB_LOG'"
+ok "worker-finish retried for the same head: counts no extra round or verdict" "jq -e '(.reviewRounds.rounds|length)==1' '$SF/state/claims/test-app/ENG-11/state.json' >/dev/null && jq -se '[.[] | select(.event==\"review_verdict\" and .pr==93)] | length==1' '$SF/logs/factory.jsonl' >/dev/null"
 cat > "$T/worker-reply2.md" <<'EOF'
 REVIEW: CHANGES REQUESTED
-HEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+HEAD: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 MODEL: worker-reviewer
 FINDING 1 [blocking]: Worker route finding one
 FINDING 3 [blocking]: Worker route finding three
 EOF
-rc=0; out=$("$SF/bin/review-stage.sh" worker-finish ENG-11 93 "$T/worker-reply2.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
+rc=0; out=$(STUB_GH_HEAD=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb "$SF/bin/review-stage.sh" worker-finish ENG-11 93 "$T/worker-reply2.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
 : "$out"
 ok "worker-finish second CHANGES_REQUESTED: exits 3 and counts new and repeated findings" "[ $rc = 3 ] && printf '%s\n' \"\$out\" | grep -q '^round=2 findings=2 blocking=2 new=1 repeated=1 changesRequested=2$'"
 cat > "$T/worker-reply3.md" <<'EOF'
 REVIEW: CHANGES REQUESTED
-HEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+HEAD: cccccccccccccccccccccccccccccccccccccccc
 MODEL: worker-reviewer
 FINDING 3 [blocking]: Worker route finding three
 EOF
-rc=0; out=$("$SF/bin/review-stage.sh" worker-finish ENG-11 93 "$T/worker-reply3.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
+rc=0; out=$(STUB_GH_HEAD=cccccccccccccccccccccccccccccccccccccccc "$SF/bin/review-stage.sh" worker-finish ENG-11 93 "$T/worker-reply3.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
 : "$out"
 ok "worker-finish third CHANGES_REQUESTED: exits 3, prints STOP and parks the claim" "[ $rc = 3 ] && printf '%s\n' \"\$out\" | grep -q '^STOP: ' && jq -e '.reviewRounds.stop==true and .onHold==true and (.reviewRounds.ownerQuestionAt|type)==\"string\"' '$SF/state/claims/test-app/ENG-11/state.json' >/dev/null"
 ok "worker-finish third CHANGES_REQUESTED: writes one owner question with the worker route findings" "[ -s '$SF/tmp/ENG-11-review-rounds-question.md' ] && grep -q 'Worker route finding one' '$SF/tmp/ENG-11-review-rounds-question.md' && grep -q 'Worker route finding three' '$SF/tmp/ENG-11-review-rounds-question.md' && jq -se '[.[] | select(.event==\"review_rounds_stop\")] | length==1' '$SF/logs/factory.jsonl' >/dev/null"
 : > "$STUB_LOG"
 rc=0; "$SF/bin/run.sh" ENG-11 fix stub/model "$T/extra-w.md" > "$T/run-worker-stop.out" 2>&1 || rc=$?
 ok "worker-finish third CHANGES_REQUESTED: run.sh fix exits 6 and starts no worker" "[ $rc = 6 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+
+echo "--- 11b. worker-finish rejects a mismatched head and a busy claim lock"
+claim ENG-13 review
+cat > "$T/worker-reply-other.md" <<'EOF'
+REVIEW: APPROVED
+HEAD: 9999999999999999999999999999999999999999
+MODEL: worker-reviewer
+No findings.
+EOF
+: > "$STUB_LOG"
+rc=0; out=$(STUB_GH_HEAD=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "$SF/bin/review-stage.sh" worker-finish ENG-13 93 "$T/worker-reply-other.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
+: "$out"
+ok "worker-finish mismatched head: exits 2 and rejects the reply" "[ $rc = 2 ] && printf '%s\n' \"\$out\" | grep -q '^REJECTED: reply is for head 9*, current head is aaaaaaa'"
+ok "worker-finish mismatched head: posts no comment, records no approval or round" "! grep -q '^gh pr comment ' '$STUB_LOG' && jq -e '.reviewApproved==false and ((.reviewRounds // {rounds: []}).rounds|length)==0' '$SF/state/claims/test-app/ENG-13/state.json' >/dev/null"
+claim ENG-14 review
+"$SF/bin/claimctl.sh" lock ENG-14 || exit 1
+: > "$STUB_LOG"
+rc=0; out=$("$SF/bin/review-stage.sh" worker-finish ENG-14 93 "$T/worker-reply1.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
+: "$out"
+ok "worker-finish busy claim lock: exits 5, reports claim busy, posts nothing and records no round" "[ $rc = 5 ] && printf '%s\n' \"\$out\" | grep -qx 'claim busy: ENG-14' && ! grep -q '^gh pr comment ' '$STUB_LOG' && jq -e '(.reviewRounds // null)==null' '$SF/state/claims/test-app/ENG-14/state.json' >/dev/null"
+"$SF/bin/claimctl.sh" unlock ENG-14
+
+echo "--- 11c. why-missed: is stored separately and a repeat carrying it reuses the finding id"
+claim ENG-15 review
+printf 'FINDING 1 [blocking]: Same finding text\nFINDING 2 [blocking]: Second finding\n' > "$T/r15-1.md"
+"$SF/bin/findings.sh" record ENG-15 95 CHANGES_REQUESTED "$T/r15-1.md" aaaa115 >/dev/null 2>&1
+cat > "$T/r15-2.md" <<'EOF'
+Reviewer summary before the findings.
+FINDING 1 [blocking]: Same finding text
+why-missed: missed because the earlier review did not inspect this path
+Trailing summary that is not part of the finding.
+FINDING 2 [blocking]: Second finding
+why-missed: checked again against the plan
+EOF
+rc=0; out=$("$SF/bin/findings.sh" record ENG-15 95 CHANGES_REQUESTED "$T/r15-2.md" bbbb115 2>&1) || rc=$?
+: "$out"
+ok "why-missed repeat: exits 0 and counts both findings as repeated with no new id" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -qx 'round=2 findings=2 blocking=2 new=0 repeated=2 changesRequested=2' && jq -e '(.reviewRounds.findings|length)==2 and ([.reviewRounds.findings[].id]|join(\",\"))==\"F1,F2\"' '$SF/state/claims/test-app/ENG-15/state.json' >/dev/null"
+ok "why-missed repeat: finding text excludes why-missed and trailing summary and why-missed is stored separately" "jq -e '.reviewRounds.findings[0].text==\"Same finding text\" and .reviewRounds.findings[0].whyMissed==\"missed because the earlier review did not inspect this path\" and .reviewRounds.findings[1].text==\"Second finding\" and .reviewRounds.findings[1].whyMissed==\"checked again against the plan\" and (.reviewRounds.findings[1].text|test(\"why-missed\")|not)' '$SF/state/claims/test-app/ENG-15/state.json' >/dev/null"
 
 echo "--- 12. recover.sh handles the review round stop exit 6 without an attempt"
 for k in $("$SF/bin/claimctl.sh" active); do "$SF/bin/claimctl.sh" set-stage "$k" "done"; done

@@ -44,7 +44,7 @@ render_digest() { # KEY [PR]
       "",
       "Findings:",
       ($rr.findings[] |
-        "\(.id) [\(if .blocking then "blocking" else "non-blocking" end)] status \(.status // "open"), first seen round \(.firstRound // 0), last seen round \(.lastRound // .firstRound // 0): \(.text)",
+        "\(.id) [\(if .blocking then "blocking" else "non-blocking" end)] status \(.status // "open"), first seen round \(.firstRound // 0), last seen round \(.lastRound // .firstRound // 0): \(.text)" + (if .whyMissed then " (why-missed: \(.whyMissed))" else "" end),
         "  answer: \(.answer // "none")")
   ' "$file"
 }
@@ -62,10 +62,15 @@ case "$CMD" in
     then (.reviewRounds.ownerQuestionAt // "") else "" end' "$F" 2>/dev/null) || OLD_OQ=""
   PARSED="$TMP/findings-parse-$K-$$.jsonl"
   : > "$PARSED" || exit 1
-  CUR_ACTIVE=0; CUR_BLOCKING=false; CUR_TEXT=""
+  CUR_ACTIVE=0; CUR_BLOCKING=false; CUR_TEXT=""; CUR_HAS_WHY=0; CUR_WHY=""
   emit_finding() {
     [ "$CUR_ACTIVE" = 1 ] || return 0
-    jq -nc --argjson blocking "$CUR_BLOCKING" --arg text "$CUR_TEXT" '{blocking:$blocking,text:$text}' >> "$PARSED"
+    jq -nc --argjson blocking "$CUR_BLOCKING" --arg text "$CUR_TEXT" \
+      --argjson has_why "$CUR_HAS_WHY" --arg why "$CUR_WHY" \
+      '{blocking:$blocking,text:$text} + (if $has_why == 1 then {whyMissed:$why} else {} end)' >> "$PARSED"
+  }
+  reset_finding() {
+    CUR_ACTIVE=0; CUR_BLOCKING=false; CUR_TEXT=""; CUR_HAS_WHY=0; CUR_WHY=""
   }
   while IFS= read -r line || [ -n "$line" ]; do
     line=${line%$'\r'}
@@ -78,14 +83,20 @@ case "$CMD" in
       CUR_TEXT=${BASH_REMATCH[5]}
       CUR_TEXT=$(printf '%s' "$CUR_TEXT" | sed -E 's/[[:space:]]+$//')
       if [ "$kind" = blocking ]; then CUR_BLOCKING=true; else CUR_BLOCKING=false; fi
-      CUR_ACTIVE=1
+      CUR_ACTIVE=1; CUR_HAS_WHY=0; CUR_WHY=""
     elif [ -z "$line" ]; then
       emit_finding || { rm -f "$PARSED"; exit 1; }
-      CUR_ACTIVE=0; CUR_BLOCKING=false; CUR_TEXT=""
+      reset_finding
     elif [ "$CUR_ACTIVE" = 1 ]; then
       if [[ "$line" =~ ^(REVIEW|HEAD|MODEL): ]]; then
         emit_finding || { rm -f "$PARSED"; exit 1; }
-        CUR_ACTIVE=0; CUR_BLOCKING=false; CUR_TEXT=""
+        reset_finding
+      elif [[ "$norm" =~ ^[Ww][Hh][Yy]-[Mm][Ii][Ss][Ss][Ee][Dd]:[[:space:]]*(.*)$ ]]; then
+        # End the finding at why-missed, store that line separately, and keep it out of the match.
+        CUR_HAS_WHY=1
+        CUR_WHY=$(printf '%s' "${BASH_REMATCH[1]}" | sed -E 's/[[:space:]]+$//')
+        emit_finding || { rm -f "$PARSED"; exit 1; }
+        reset_finding
       elif [ -n "$CUR_TEXT" ]; then
         CUR_TEXT="$CUR_TEXT $line"
       else
@@ -129,6 +140,7 @@ case "$CMD" in
           .status = "open" |
           .answer = null |
           .text = $f.text |
+          .whyMissed = ($f.whyMissed // null) |
           .rounds = (((.rounds // []) + [$r]) | unique)))
         | .repeatedCount += 1
         | .ids += [$st.findings[$idx].id]
@@ -136,6 +148,7 @@ case "$CMD" in
         ($st.maxId + 1) as $n |
         ("F" + ($n | tostring)) as $fid |
         .findings = ($st.findings + [{id: $fid, blocking: $f.blocking, text: $f.text,
+                                      whyMissed: ($f.whyMissed // null),
                                       firstRound: $r, lastRound: $r, status: "open",
                                       answer: null, rounds: [$r]}])
         | .newCount += 1

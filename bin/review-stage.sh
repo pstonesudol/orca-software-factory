@@ -20,11 +20,13 @@
 #                                 the reply is accepted only when worker-show successfully reports the worker settled; otherwise finish
 #                                 exits 5 and posts nothing.
 #   worker-finish KEY PR REPLY QA [REVIEW_MODEL] [QA_MODEL]
-#                                 worker route: REPLY is the worker reviewer's reply text, QA the QA evidence file. Takes the verdict
-#                                 from the REVIEW: line, strips the REVIEW, HEAD and MODEL lines into the findings file, and posts
-#                                 the PR comment through review-comment.sh for both APPROVED and CHANGES_REQUESTED, so every verdict
-#                                 on an open pull request is recorded on the claim and logged as review_verdict. Exit 0 posted
-#                                 APPROVED, 3 posted CHANGES_REQUESTED, 2 rejected (missing reply or no verdict line) or posting failed.
+#                                 worker route: REPLY is the worker reviewer's reply text, QA the QA evidence file. Takes the per-ticket
+#                                 claim lock (exit 5 busy). Ignores a repeat for the head already posted (exit 4), rejects a reply
+#                                 for another head or without a verdict (exit 2), takes the verdict from the REVIEW: line, strips the
+#                                 REVIEW, HEAD and MODEL lines into the findings file, and posts the PR comment through
+#                                 review-comment.sh for both APPROVED and CHANGES_REQUESTED, so every verdict on an open pull request
+#                                 is recorded on the claim and logged as review_verdict. Exit 0 posted APPROVED, 3 posted
+#                                 CHANGES_REQUESTED, 2 rejected (missing reply, no verdict line, mismatched head) or posting failed.
 #   check  KEY                    prints FALLBACK and records it when the bot has not replied within stageRouting.botReplyTimeoutMinutes
 #                                 (3 to 30, default 10); the chat that sees FALLBACK then starts the worker route with run.sh KEY review.
 #
@@ -182,12 +184,36 @@ EOT
   log "$K" review "bot review verdict $V (model $RMODEL, head ${RHEAD:0:7}) posted on PR $PR"
   [ "$V" = "APPROVED" ] && exit 0 || exit 3;;
  worker-finish)
+  "$SF/bin/claimctl.sh" lock "$K"; rc=$?
+  if [ $rc -ne 0 ]; then
+    [ $rc -eq 1 ] || exit $rc
+    echo "claim busy: $K"; log "$K" review "claim busy"; exit 5
+  fi
+  trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
   REPLY=$4; QA=$5; RMODEL=${6:-unknown}; QAM=${7:-unknown}
   [ -s "$REPLY" ] || { echo "reply file missing" >&2; exit 2; }
+  CH=$(retry cr_view "$REPO_GH" "$PR" headSha | jq -r .headSha)
+  RPHEAD=$(jq -r '.reviewPostedHead // empty' "$F")
+  if [ -n "$CH" ] && [ "$RPHEAD" = "$CH" ]; then
+    echo "IGNORED: review already posted for head $CH"
+    log "$K" review "worker review ignored: review already posted for head $CH"
+    exit 4
+  fi
   VERD=$(grep -m1 -E '^REVIEW: *(APPROVED|CHANGES REQUESTED)' "$REPLY" | sed -E 's/^REVIEW: *(APPROVED|CHANGES REQUESTED).*/\1/')
   if [ -z "$VERD" ]; then
     echo "REJECTED: no verdict line"
     log "$K" review "worker review reply rejected: no verdict line"
+    exit 2
+  fi
+  RHEAD=$(sed -n 's/^HEAD: *\([0-9a-f]\{7,40\}\).*/\1/p' "$REPLY" | head -1)
+  if [ -z "$CH" ] || [ -z "$RHEAD" ] || [ "${CH#$RHEAD}" = "$CH" ]; then
+    if [ -z "$CH" ]; then
+      MSG="current head is unknown"
+    else
+      MSG="reply is for head ${RHEAD:-none}, current head is ${CH:0:7}"
+    fi
+    echo "REJECTED: $MSG"
+    log "$K" review "worker review reply rejected: $MSG"
     exit 2
   fi
   FIND="$TMP/review-findings-$K-$PR.md"
@@ -195,7 +221,7 @@ EOT
   [ -s "$FIND" ] || echo "No findings reported." > "$FIND"
   V=$([ "$VERD" = "APPROVED" ] && echo APPROVED || echo CHANGES_REQUESTED)
   "$SF/bin/review-comment.sh" "$K" "$PR" "$V" "$FIND" "$QA" "$RMODEL" "$QAM" || exit 2
-  log "$K" review "worker review verdict $V (model $RMODEL) posted on PR $PR"
+  log "$K" review "worker review verdict $V (model $RMODEL, head ${RHEAD:0:7}) posted on PR $PR"
   [ "$V" = "APPROVED" ] && exit 0 || exit 3;;
  check)
   K=$2; [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] || { echo "not on the bot route"; exit 0; }
