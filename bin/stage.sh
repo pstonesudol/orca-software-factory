@@ -25,6 +25,19 @@ case $S in
   CF="$(claim_dir "$K")/state.json"
   FIX_PR=""
   [ -f "$CF" ] && FIX_PR=$(jq -r '.prNumber // empty' "$CF" 2>/dev/null)
+  if [ -z "$FIX_PR" ]; then
+    FIX_PR_LIST=$(retry cr_list "$REPO_GH" number --head "factory/$K" --state open 2>/dev/null); FIX_PR_LIST_RC=$?
+    if [ $FIX_PR_LIST_RC -eq 0 ] && printf '%s' "$FIX_PR_LIST" | jq -e 'type=="array"' >/dev/null 2>&1; then
+      FIX_PR_COUNT=$(printf '%s' "$FIX_PR_LIST" | jq 'length')
+      case "$FIX_PR_COUNT" in
+        1) FIX_PR=$(printf '%s' "$FIX_PR_LIST" | jq -r '.[0].number');;
+        0) THREADS_TXT="the claim has no PR number and no open pull request was found for factory/$K; the open review threads could not be listed";;
+        *) THREADS_TXT="the claim has no PR number and more than one open pull request was found for factory/$K; the open review threads could not be listed";;
+      esac
+    else
+      THREADS_TXT="the claim has no PR number and the open pull request for factory/$K could not be looked up; the open review threads could not be listed"
+    fi
+  fi
   if [ -n "$FIX_PR" ]; then
     THREADS_JSON=$(retry cr_list_review_threads "$REPO_GH" "$FIX_PR" 2>/dev/null); TRC=$?
     if [ $TRC -eq 0 ] && printf '%s' "$THREADS_JSON" | jq -e 'type=="array"' >/dev/null 2>&1; then
