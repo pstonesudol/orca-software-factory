@@ -67,8 +67,8 @@ ok "doc mentions the requeued status in the closed list" "grep -Fq '\`working\`,
 ok "doc applies CI wait limit to any stage with pending checks" "grep -Fq 'any other active stage whose pull request has pending checks' '$DOC'"
 ok "doc warns ownerQueue can be empty or partial on failed sources" "grep -Fq '\`ownerQueue\` can be \`[]\` or partial' '$DOC'"
 ok "doc does not name hold time as a waitingSince source" "! grep -Fq 'hold time or stage start' '$DOC'"
-ok "doc marks deviations as proposed for owner confirmation" "grep -Fq 'proposed deviations from the ticket' '$DOC'"
-ok "doc says the owner has not confirmed the proposed deviations" "grep -Fq 'owner has not confirmed them yet' '$DOC'"
+ok "doc treats the requeued and extended working rules as settled" "grep -Fq 'settled parts of the contract' '$DOC' && grep -Fq 'not open proposals' '$DOC'"
+ok "doc does not call the requeued and extended working rules proposed deviations" "! grep -Fq 'proposed deviations from the ticket' '$DOC' && ! grep -Fq 'owner has not confirmed them yet' '$DOC'"
 ok "doc says a null review route means the default worker route" "grep -Fq 'a null \`route\` means the default worker route' '$DOC'"
 ok "doc says the worker route stores no review verdict field" "grep -Fq 'the worker route stores no verdict field' '$DOC'"
 ok "doc limits emitted review routes to worker-fallback or bot" "grep -Fq '\`claims[].review.route\`: \`worker-fallback\` or \`bot\`' '$DOC'"
@@ -86,6 +86,9 @@ ok "doc does not limit needs-human ownerQueue rows to released gave-up claims" "
 ok "doc includes blockerIssue in the waiting-other-work rule" "grep -Fq 'or \`blockerIssue\` non-null for a ticket dependency hold' '$DOC'"
 ok "doc requires blockerIssue null for the needs-you-decision rule" "grep -Fq '\`overlapPr\`, \`overlapIssue\` and \`blockerIssue\` all null' '$DOC'"
 ok "doc includes blockerIssue in blockedBy.issue" "grep -Fq 'from \`overlapIssue\` or, when that is null, \`blockerIssue\`' '$DOC'"
+ok "doc bounds the bot review wait by the bot reply deadline" "grep -Fq 'still inside the bot reply timeout' '$DOC' && grep -Fq 'bot_reply_timeout' '$DOC'"
+ok "doc lets merge-queue and merging reach stuck after their deadline" "grep -Fq 'not past its time limit' '$DOC' && grep -Fq 'these stages are not exempt from timing out' '$DOC'"
+ok "doc states rule 10's CI and fresh-push exemptions are not proposals" "grep -Fq 'are not proposals' '$DOC'"
 
 block_headings=(
   '### Top level'
