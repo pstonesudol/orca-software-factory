@@ -77,6 +77,8 @@ The template targets **macOS**, with a forge layer for **GitHub and GitLab** (`b
 
 A **bot** is a standing role in Orca, with its own chat and its own model setting. A **worker** is a short-lived OpenCode session started for one **stage** (one step of a ticket's pipeline) of one ticket, in that ticket's own **worktree** (a separate checkout of the repository). A **sweep** is a scheduled check the factory runs, and the **policy** is the factory's `intake-policy.json` settings file. A **claim** is the factory's record that it has taken a ticket and which stage that ticket is in. Most stages run as workers. Code review can run as either a worker or the Code Reviewer bot, chosen by `stageRouting.codeReviewer` in the policy (default `worker`; see [stage routing](docs/GUIDE.md#stage-routing-code-review-by-worker-or-by-bot) and the [playbook](docs/PLAYBOOK.md#stage-routing-code-review-by-worker-or-by-bot)).
 
+Every project term and every setting a user can change is defined in the [glossary](docs/GLOSSARY.md).
+
 | Bot | What it does | When it works | Who it hands its result to | What it must never do |
 | --- | --- | --- | --- | --- |
 | **Factory Lead** | Takes eligible tickets, starts one worker per stage, opens the pull request, posts the review record, runs the merge queue (merges overlapping pull requests one at a time) and closes the ticket. | On every sweep (intake every 10 minutes, health every 30 minutes, ideas every 30 minutes, approval every minute) and on every event automation (a wake-up triggered by an event such as a failed check or a review comment). | The owner, Linear and the code host (GitHub or GitLab). | Merge unless both the policy and the repository allow bot merging and every merge rule in the policy's `merge.requires` list holds; enable auto-merge; bypass branch protection. |
@@ -218,6 +220,7 @@ It does **not** load in Warp Factories. Warp's validator rejects `schemaVersion:
 | `docs/GUIDE.md` | The full operating guide: layout, first-run checklist, bot setup, merge modes, idea lane, adding projects, caveats, lessons |
 | `docs/PLAYBOOK.md` | The procedure the Factory Lead follows. Installed as `PLAYBOOK.md` |
 | `docs/STATUS-JSON.md` | The read-only JSON contract for the future `bin/status.sh --json` command and its eight invented example outputs |
+| `docs/GLOSSARY.md` | The single glossary: every project term and every setting a user can change, with where to change it |
 | `policy/intake-policy.example.json` | The policy: scope, labels, limits, models, merge rules. Installed as `intake-policy.json` |
 | `bots/<name>/SOUL.md` | Ten bot templates (Factory Lead plus eight pipeline roles and the Installer maintenance role). Copy each into its Orca bot folder |
 | `bin/` | Claims, locks, worker launch, PR, merge queue, finish, watchdog, recovery, idea lane, scoring, live-fix installer |
