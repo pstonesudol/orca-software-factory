@@ -2,18 +2,21 @@
 # resolve-threads.sh KEY PR [--since SHA] [--fixed FILE]
 # Resolves every open review thread that a verified fix addressed: a thread whose path was changed by one of the fix's
 # own commits since SINCE (the head the last review was posted for, read from the claim's reviewPostedHead when
-# --since is not given), or a thread named in the --fixed file (one FIXED-THREAD: <thread id or path:line> per line,
-# read from the worker's reply). The fix's changed files are read from the local git history as the files touched by
-# non-merge commits in SINCE..HEAD that are not reachable from the base branch head: commits already on the base
-# branch and base merges never count, so a base-only update or a conflict resolution in a base merge resolves nothing
-# unless the worker names the thread in --fixed. Matching is per file: every open bot thread on a touched file is a
-# candidate. Never resolves a thread whose first comment is not from a bot, or is from the signed-in owner account,
-# or a thread it cannot match. Posts one pull request comment listing what it resolved and why, only when something
-# was resolved. A failed read, resolve call or comment post leaves the affected threads open and exits nonzero; a
-# failed summary comment is saved under the claim and posted on the next run, even when no thread is still open. A
-# forge or instance with no resolve route is skipped with one log line and exit 0, after posting any summary for
-# threads already resolved in the run. Re-running after a successful run resolves nothing (already-resolved threads
-# are dropped before matching) and posts no comment.
+# --since is not given) AND whose first comment was raised against SINCE or an earlier commit (the thread's original
+# commit must be SINCE or an ancestor of it), or a thread named in the --fixed file (one FIXED-THREAD: <thread id or
+# path:line> per line, read from the worker's reply). A thread raised after SINCE, or whose original commit is
+# unknown, is never resolved by a file match and needs a --fixed entry. The fix's changed files are read from the
+# local git history as the files touched by non-merge commits in SINCE..HEAD that are not reachable from the base
+# branch head, with raw NUL-delimited paths so non-ASCII filenames match: commits already on the base branch and base
+# merges never count, so a base-only update or a conflict resolution in a base merge resolves nothing unless the
+# worker names the thread in --fixed. Matching is per file: every open bot thread on a touched file raised at or
+# before SINCE is a candidate. Never resolves a thread whose first comment is not from a bot, or is from the
+# signed-in owner account, or a thread it cannot match. Posts one pull request comment listing what it resolved and
+# why, only when something was resolved. A failed read, resolve call or comment post leaves the affected threads open
+# and exits nonzero; a failed summary comment is saved under the claim and posted on the next run, even when no
+# thread is still open. A forge or instance with no resolve route is skipped with one log line and exit 0, after
+# posting any summary for threads already resolved in the run. Re-running after a successful run resolves nothing
+# (already-resolved threads are dropped before matching) and posts no comment.
 . "$(dirname "$0")/lib.sh"
 
 usage() { echo "usage: resolve-threads.sh KEY PR [--since SHA] [--fixed FILE]" >&2; exit 2; }
@@ -96,9 +99,23 @@ if [ -n "$SINCE" ]; then
   ensure_commit "$HEAD" "$HEAD_BRANCH" "PR head" || exit 1
   ensure_commit "$BASE_TIP" "$BASE_BRANCH" "base branch" || exit 1
   ensure_commit "$SINCE" "$HEAD_BRANCH" "reviewed head" || exit 1
-  RAW_FILES=$(git -C "$CHECKOUT" log --no-merges --pretty=format: --name-only "$SINCE..$HEAD" "^$BASE_TIP" 2>/dev/null) || { echo "resolve-threads.sh: cannot read the files changed since $SINCE for PR $PR" >&2; exit 1; }
-  FILES=$(printf '%s\n' "$RAW_FILES" | sed '/^$/d' | sort -u)
+  FILES_TMP="$TMP/resolve-threads-$K-$PR.files"
+  git -C "$CHECKOUT" -c core.quotepath=false log -z --no-merges --pretty=format: --name-only "$SINCE..$HEAD" "^$BASE_TIP" > "$FILES_TMP" 2>/dev/null || { rm -f "$FILES_TMP"; echo "resolve-threads.sh: cannot read the files changed since $SINCE for PR $PR" >&2; exit 1; }
+  FILES=$(tr '\0' '\n' < "$FILES_TMP" | sed '/^$/d' | sort -u)
+  rm -f "$FILES_TMP"
+  NEWER_RAW=$(git -C "$CHECKOUT" rev-list "$SINCE..$HEAD" 2>/dev/null) || { echo "resolve-threads.sh: cannot read the commits since $SINCE for PR $PR" >&2; exit 1; }
+  NEWER_COMMITS=$(printf '%s\n' "$NEWER_RAW" | jq -R -s 'split("\n") | map(select(length>0))') || { echo "resolve-threads.sh: could not parse the commits since $SINCE for PR $PR" >&2; exit 1; }
+  ALLOWED_COMMITS='[]'
+  THREAD_COMMITS=$(printf '%s' "$OPEN" | jq -r '.[] | (.originalCommit // empty) | select(length>0)' 2>/dev/null | sort -u)
+  while IFS= read -r tc; do
+    [ -n "$tc" ] || continue
+    if git -C "$CHECKOUT" cat-file -e "$tc^{commit}" 2>/dev/null && git -C "$CHECKOUT" merge-base --is-ancestor "$tc" "$SINCE" 2>/dev/null; then
+      ALLOWED_COMMITS=$(printf '%s' "$ALLOWED_COMMITS" | jq -c --arg c "$tc" '. + [$c]') || { echo "resolve-threads.sh: could not record the original commit $tc for PR $PR" >&2; exit 1; }
+    fi
+  done <<< "$THREAD_COMMITS"
 else
+  NEWER_COMMITS='[]'
+  ALLOWED_COMMITS='[]'
   echo "resolve-threads.sh: no --since value and no reviewPostedHead on the claim; only named threads can be matched"
 fi
 FILES_JSON=$(printf '%s\n' "$FILES" | jq -R -s 'split("\n") | map(select(length>0))')
@@ -106,7 +123,7 @@ FILES_JSON=$(printf '%s\n' "$FILES" | jq -R -s 'split("\n") | map(select(length>
 FIXED_JSON='[]'
 [ -n "$FIXED" ] && FIXED_JSON=$(jq -R -s 'split("\n") | map(sub("^\\s*FIXED-THREAD:\\s*"; "") | sub("\\s+$"; "") | select(length>0))' < "$FIXED")
 
-RESULT=$(jq -c -n --argjson open "$OPEN" --argjson files "$FILES_JSON" --argjson fixed "$FIXED_JSON" --arg owner "$OWNER" '
+RESULT=$(jq -c -n --argjson open "$OPEN" --argjson files "$FILES_JSON" --argjson fixed "$FIXED_JSON" --argjson allowed "$ALLOWED_COMMITS" --argjson newer "$NEWER_COMMITS" --arg owner "$OWNER" '
   def entry_matches($t; $e):
     ($e == $t.id) or
     (($t.path != null) and ($e == $t.path)) or
@@ -116,14 +133,23 @@ RESULT=$(jq -c -n --argjson open "$OPEN" --argjson files "$FILES_JSON" --argjson
   {
     decided: ($open | map(
       . as $t
-      | (($t.path != null) and (($files | index($t.path)) != null)) as $filematch
+      | (($t.path != null) and (($files | index($t.path)) != null)) as $pathtouched
+      | ((($t.originalCommit // "") != "") and (($allowed | index($t.originalCommit)) != null)) as $sinceok
+      | ($pathtouched and $sinceok) as $filematch
       | ($fixed | any(. as $e | entry_matches($t; $e))) as $namedmatch
-      | ($filematch or $namedmatch) as $candidate
       | (
           if ($t.authorIsBot|not) then "human-authored thread, never resolved"
           elif ($t.author == $owner) then "the signed-in account own thread, never resolved"
           elif (($t.path == null) and ($namedmatch|not)) then "no path to match against and not named"
-          elif ($candidate|not) then "unmatched: not in the changed files and not named"
+          elif ($namedmatch) then null
+          elif ($pathtouched|not) then "unmatched: not in the changed files and not named"
+          elif (($t.originalCommit // "") == "") then "thread has no original commit, name it with --fixed"
+          elif ($sinceok|not) then
+            if (($newer | index($t.originalCommit)) != null) then
+              "thread was raised after the reviewed head, name it with --fixed"
+            else
+              "thread original commit is not at or before the reviewed head, name it with --fixed"
+            end
           else null end
         ) as $refuse
       | {
