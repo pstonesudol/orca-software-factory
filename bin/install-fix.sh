@@ -469,7 +469,7 @@ run_checks() {
       fi
     done
   fi
-  for s in watchdog recover approvals release-holds; do
+  for s in watchdog recover approvals release-holds remediate; do
     [ -x "$TARGET/bin/$s.sh" ] || continue
     if ! out=$("$TARGET/bin/$s.sh" --dry 2>&1); then
       echo "install-fix: dry-run sweep failed: $s --dry" >&2
