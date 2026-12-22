@@ -7,7 +7,7 @@
   },
   "limits": {
     "slots": 3,
-    "slotsUsed": 1,
+    "slotsUsed": 2,
     "held": 0,
     "maxHeld": 10,
     "stageTimeoutMinutes": 45,
@@ -74,6 +74,50 @@
         "name": "ENG-150",
         "branch": "factory/ENG-150"
       }
+    },
+    {
+      "issue": "ENG-151",
+      "title": "Refund a canceled subscription invoice",
+      "issueUrl": "https://linear.app/acme/issue/ENG-151",
+      "kind": "impl",
+      "repository": "billing",
+      "stage": "awaiting-approval",
+      "status": "needs-you-approve-merge",
+      "statusReason": "stage is awaiting-approval",
+      "needsOwner": true,
+      "ownerAction": "add merge-approved or comment /merge",
+      "attempts": 0,
+      "skipped": [],
+      "startedAt": "2026-12-21T09:10:00Z",
+      "stageStartedAt": "2026-12-21T09:50:00Z",
+      "lastProgressAt": "2026-12-21T09:56:00Z",
+      "waitingSince": "2026-12-21T09:50:00Z",
+      "timeoutAt": null,
+      "blockedBy": {
+        "pr": null,
+        "issue": null
+      },
+      "review": {
+        "route": null,
+        "verdict": null,
+        "approved": true,
+        "waitUntil": null
+      },
+      "pr": {
+        "number": 211,
+        "url": "https://github.com/acme/billing/pull/211",
+        "state": "open",
+        "checks": "passing"
+      },
+      "worker": {
+        "role": null,
+        "live": false,
+        "model": null
+      },
+      "workspace": {
+        "name": "ENG-151",
+        "branch": "factory/ENG-151"
+      }
     }
   ],
   "ownerQueue": [
@@ -83,6 +127,13 @@
       "title": "Share a wishlist with a public link",
       "since": "2026-12-21T09:48:00Z",
       "url": "https://linear.app/acme/issue/ENG-150"
+    },
+    {
+      "type": "approve-merge",
+      "issue": "ENG-151",
+      "title": "Refund a canceled subscription invoice",
+      "since": "2026-12-21T09:50:00Z",
+      "url": "https://linear.app/acme/issue/ENG-151"
     }
   ],
   "sweeps": [
@@ -118,6 +169,12 @@
     }
   ],
   "recent": [
+    {
+      "time": "2026-12-21T09:56:00Z",
+      "issue": "ENG-151",
+      "type": "action",
+      "stage": "merge"
+    },
     {
       "time": "2026-12-21T09:55:00Z",
       "issue": "ENG-150",

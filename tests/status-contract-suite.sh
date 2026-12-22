@@ -299,13 +299,11 @@ for f in "${files[@]}"; do
            else ((\$c.ownerAction | type) == \"string\" and (\$c.ownerAction | test(\"^add .+ or comment .+$\"))) end)
         else true end
       )' '$f' >/dev/null"
-  ok "$base: awaiting-approval claims are on onApproval or never repositories" \
+  ok "$base: awaiting-approval claims have a null or never-empty ownerAction regardless of repository mergeMode" \
     "jq -e '
-      (.repositories // []) as \$repos |
       (.claims // []) | all(.[];
-        . as \$c |
-        ((\$repos | map(select(.slug == \$c.repository)) | .[0].mergeMode) // null) as \$mm |
-        if \$c.stage == \"awaiting-approval\" then (\$mm == \"onApproval\" or \$mm == \"never\") else true end
+        if .stage == \"awaiting-approval\" then (.ownerAction | type) == \"string\" and (.ownerAction | length) > 0
+        else true end
       )' '$f' >/dev/null"
   ok "$base: recent has at most 20 entries" \
     "jq -e '(.recent == null) or (.recent | type == \"array\" and length <= 20)' '$f' >/dev/null"
@@ -330,6 +328,12 @@ ok "on-hold.json has a waiting-other-work claim blocked by a ticket dependency" 
   "jq -e 'any(.claims[]; .status == \"waiting-other-work\" and .blockedBy.pr == null and .blockedBy.issue != null)' '$EX/on-hold.json' >/dev/null"
 ok "awaiting-approval.json has a needs-you-approve-merge claim" \
   "jq -e 'any(.claims[]; .status == \"needs-you-approve-merge\")' '$EX/awaiting-approval.json' >/dev/null"
+ok "awaiting-approval.json has a needs-you-approve-merge claim on an auto repository" \
+  "jq -e '
+    (.repositories // []) as \$repos |
+    any(.claims[]; . as \$c | \$c.stage == \"awaiting-approval\" and
+      ((\$repos | map(select(.slug == \$c.repository)) | .[0].mergeMode) == \"auto\"))
+  ' '$EX/awaiting-approval.json' >/dev/null"
 ok "gave-up.json has a needs-you-gave-up claim" "jq -e 'any(.claims[]; .status == \"needs-you-gave-up\")' '$EX/gave-up.json' >/dev/null"
 ok "nothing-active.json has claims: [] and every source ok" \
   "jq -e '.claims == [] and (.sources | length > 0 and all(.[]; .state == \"ok\"))' '$EX/nothing-active.json' >/dev/null"

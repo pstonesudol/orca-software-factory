@@ -404,7 +404,7 @@ All example files are complete outputs of the documented shape. All data in them
 | [at-risk.json](status-examples/at-risk.json) | At risk: a live worker past 70 percent of the stage time limit |
 | [stuck.json](status-examples/stuck.json) | Stuck: a worker stage with no live worker |
 | [on-hold.json](status-examples/on-hold.json) | On hold: one claim needing an owner decision, one waiting on other work because of a file overlap, and one waiting on other work because of a blocker ticket dependency |
-| [awaiting-approval.json](status-examples/awaiting-approval.json) | Waiting for approval: a green reviewed pull request in `awaiting-approval` |
+| [awaiting-approval.json](status-examples/awaiting-approval.json) | Waiting for approval: a green reviewed pull request in `awaiting-approval` on an `onApproval` repository, and a second one on an `auto` repository where a per-ticket label forced approval |
 | [gave-up.json](status-examples/gave-up.json) | Gave up: a released claim whose open ticket carries `needs-human` |
 | [nothing-active.json](status-examples/nothing-active.json) | Nothing active: `claims: []` with every source `ok` |
 | [failed-source.json](status-examples/failed-source.json) | Failed source: a failed Linear source with claims present and their `title` and `issueUrl` null |
