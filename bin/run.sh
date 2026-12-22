@@ -1,5 +1,10 @@
 #!/bin/bash
 # run.sh ISSUE STAGE MODEL [extra-file]   start one stage worker in the issue's existing worktree and record dispatch and stage start time
+# A model id written as claude/<model> starts the worker in Claude Code (--agent claude --model <model>, prefix stripped);
+# every other id starts it through OpenCode (--agent opencode --model <id>).
+# When MODEL is the first entry of the policy list for this stage's role, a clear start error tries the remaining entries
+# in order, logging one line per failed model. Any other explicit model is tried once.
+# If a start result is unknown or timed out, it is logged and no other model is started.
 # The per-ticket claim lock is held across worker-start on purpose: that is what makes two concurrent run.sh calls
 # for one ticket start exactly one worker. This is safe because worker-start does not block until the worker exits:
 # it returns exit 0 as soon as the worker is "ready" (the dispatch is observed) while the worker keeps running in
@@ -30,9 +35,29 @@ case $S in
         log "$K" "$S" "docker-ok probe returned unexpected status: $st";;
     esac;;
 esac
-OUT=$(orca orchestration worker-start --worktree "path:$W" --agent opencode --model "$M" --spec-file "$F" --for exit --timeout-ms 1800000 --json 2>&1)
-D=$(echo "$OUT" | jq -r '.result.dispatchId // empty' 2>/dev/null)
-if [ -z "$D" ]; then echo "$OUT" | jq -r '.error.message // .' 2>/dev/null | head -3; log "$K" "$S" "worker start FAILED"; exit 1; fi
+CANDIDATES=()
+while IFS= read -r CAND; do
+  [ -n "$CAND" ] && CANDIDATES[${#CANDIDATES[@]}]="$CAND"
+done < <(model_candidates "$(stage_role "$S")" "$M")
+STARTED=0
+for CAND in "${CANDIDATES[@]}"; do
+  AGENT_ARGS=()
+  while IFS= read -r ARG; do
+    AGENT_ARGS[${#AGENT_ARGS[@]}]="$ARG"
+  done < <(worker_agent_args "$CAND")
+  OUT=$(orca orchestration worker-start --worktree "path:$W" "${AGENT_ARGS[@]}" --spec-file "$F" --for exit --timeout-ms 1800000 --json 2>&1); RC=$?
+  D=$(echo "$OUT" | jq -r '.result.dispatchId // empty' 2>/dev/null)
+  if [ -n "$D" ]; then M=$CAND; STARTED=1; break; fi
+  echo "$OUT" | jq -r '.error.message // .' 2>/dev/null | head -3
+  KIND=$(start_failure_kind "$OUT" "$RC")
+  REASON=$(start_error_reason "$OUT")
+  if [ "$KIND" = unknown ]; then
+    log "$K" "$S" "worker start result unknown for model $CAND: $REASON; starting no other model"
+    exit 1
+  fi
+  log "$K" "$S" "model $CAND failed to start: $REASON"
+done
+if [ "$STARTED" != 1 ]; then log "$K" "$S" "worker start FAILED"; exit 1; fi
 "$SF/bin/claimctl.sh" set-stage "$K" "$S" "$D"
 C=$(echo "$OUT" | jq -r '(.result.cost // .result.usage.cost // empty) | tostring' 2>/dev/null)
 log_worker "$K" "$S" "$M" "$D" "$C"

@@ -46,6 +46,58 @@ worker_settled() { # DISPATCH -> 0 only if confirmed settled
   local o; o=$(orca orchestration worker-show --dispatch "$1" --json 2>/dev/null) || return 1
   printf '%s' "$o" | jq -e '.ok == true and .result.stage == "settled"' >/dev/null 2>&1
 }
+# stage_role STAGE: the models.<role> key for a stage name (empty for an unknown stage).
+stage_role() {
+  case $1 in
+    claimed|triage) echo triage;;
+    architect) echo architect;;
+    spec) echo spec-validator;;
+    dev) echo developer;;
+    qa) echo qa-validator;;
+    review) echo code-reviewer;;
+    fix) echo pr-maintenance;;
+  esac
+}
+# worker_agent_args MODEL: worker-start agent and model flags, one word per line.
+# claude/<model> runs in Claude Code with the prefix stripped; every other id uses OpenCode.
+worker_agent_args() {
+  case $1 in
+    claude/?*) printf '%s\n' --agent claude --model "${1#claude/}";;
+    *) printf '%s\n' --agent opencode --model "$1";;
+  esac
+}
+# model_candidates ROLE MODEL: models to try, in order, one per line, de-duplicated.
+# The whole role list is used only when MODEL is its first entry; otherwise only MODEL.
+model_candidates() {
+  local role=$1 model=$2 first
+  first=$(jq -r --arg r "$role" '.models[$r][0] // empty' "$POL" 2>/dev/null)
+  if [ -n "$first" ] && [ "$first" = "$model" ]; then
+    jq -r --arg r "$role" '.models[$r] // [] | .[] | select(type=="string" and length>0)' "$POL" 2>/dev/null | awk '!seen[$0]++'
+  elif [ -n "$model" ]; then
+    printf '%s\n' "$model"
+  fi
+}
+# start_failure_kind OUTPUT RC: classify a worker-start with no dispatch id as a clear
+# start error (safe to try the next model) or an unknown result (start nothing else).
+start_failure_kind() {
+  local out=$1 rc=${2:-0}
+  if printf '%s' "$out" | grep -Eiq 'timed out|timeout|unknown'; then echo unknown; return 0; fi
+  if [ "$rc" -ne 0 ]; then echo error; return 0; fi
+  if printf '%s' "$out" | jq -e '(.ok == false) or ((.error.message // "") != "")' >/dev/null 2>&1; then
+    echo error; return 0
+  fi
+  echo unknown
+}
+# start_error_reason OUTPUT: first line of .error.message or raw output, whitespace
+# collapsed and cut to 200 characters, for the failure log line.
+start_error_reason() {
+  local out=$1 msg
+  msg=$(printf '%s' "$out" | jq -r '.error.message // empty' 2>/dev/null | head -n 1 | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')
+  if [ -z "$msg" ]; then
+    msg=$(printf '%s\n' "$out" | awk 'NF {print; exit}' | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')
+  fi
+  printf '%s' "$msg" | cut -c1-200
+}
 lock_dir() {
   if [[ "$1" =~ ^pr-[0-9]+$ ]]; then
     printf '%s/pr-%s-%s\n' "$LOCKS" "$PROJECT_SLUG" "${1#pr-}"
