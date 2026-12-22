@@ -1,0 +1,414 @@
+# Factory status JSON contract
+
+This document defines the output of `bin/status.sh --json`, the read-only status command a dashboard plugin or other consumer can run to show what the factory is doing.
+
+## What the command is and what it is not
+
+`bin/status.sh` does not exist yet. This document is the contract a later implementation ticket must satisfy, and the example files under `docs/status-examples/` are invented outputs of that contract.
+
+When implemented, the command will be read only. It reads factory files under `~/.orca/software-factory`, local Orca data (workspace and worker listings), and on `--json --remote` also Linear titles and labels and forge check results. It writes nothing, starts no worker, stops no worker, changes no label, and merges nothing.
+
+A consumer that cannot run the command must report that the status command is missing. It must not read `~/.orca/software-factory` internals directly or infer status from internal files.
+
+## Modes
+
+`bin/status.sh --json` does not exist yet. The planned command has two modes:
+
+| Mode | Reads | Suggested use |
+| -- | -- | -- |
+| `--json` | Factory files and local Orca | Every 30 seconds while the page is open, less often when the page is hidden |
+| `--json --remote` | The above, plus Linear titles and labels and GitHub or GitLab checks | Every 5 minutes, and on an explicit Refresh |
+
+One measured Orca workspace list took about 1.7 seconds and returned about 490 KB. A plugin answer is limited to 1 MB. The command must therefore trim heavily: it projects only the fields in this contract and never passes Orca or forge payloads through unchanged.
+
+The `Mode` column in the field reference uses `both` for fields filled in `--json` and `--json --remote`, and `--remote` for fields filled only when `--remote` is passed.
+
+## Versioning
+
+`schemaVersion` is an integer and is currently `1`.
+
+- Adding a field keeps version `1`.
+- Removing a field, renaming a field, or changing the meaning of a field raises `schemaVersion`.
+- A consumer supports the current version and the previous version.
+- A consumer ignores fields it does not know.
+- A consumer renders an unknown `stage` or an unknown `status` as plain text instead of failing.
+
+## Time format
+
+Every time in the output uses one UTC format: `YYYY-MM-DDTHH:MM:SSZ`, the format the factory already writes with `date -u +%FT%TZ`.
+
+The claim field `reviewWaitUntil` in `state.json` is stored as an integer epoch in seconds by `bin/merge.sh` and is read that way by `bin/watchdog.sh`. The command must convert it to the UTC string format before emitting it in both `claims[].review.waitUntil` and, when a review wait is active, `claims[].timeoutAt`. An integer epoch must never appear in the JSON output, and no field other than those two carries a value sourced from `reviewWaitUntil`.
+
+## Unknown values
+
+An unknown value is `null`, never a guess and never an empty string.
+
+- A scalar the command could not determine is `null`.
+- A list that could not be read is `null`.
+- `[]` means the list was read successfully and is empty, except that `ownerQueue` can be `[]` or partial when Linear or Orca is unavailable; see `ownerQueue` rules.
+- A failed source is never rendered as "nothing to do". `claims` is `null` only when the claims source could not be read; `claims: []` means the claims were read and there are none. In `--remote` mode a `linear` or `forge` failure can accompany a valid empty `claims` list, so consumers must inspect `sources[]` before showing an empty state and report the failed source alongside any partial data.
+- A claim `status` is `null` when a rule needed to compute it depends on a source that is `failed` or `not-requested` and the available data cannot decide the rule. In particular, a released claim needs Linear to decide between `needs-you-gave-up`, `done` and `requeued`, so its `status` is `null` when Linear is not available. A source that is `failed` or `not-requested` never falls through to a later rule that would guess.
+- When `bin/status.sh` is missing, the consumer says the command is missing and does not read internal files instead.
+
+## Field reference
+
+Each row names the field, its JSON type, its meaning, the mode that fills it, and what `null` means there.
+
+### Top level
+
+| Field | Type | Meaning | Mode | Null meaning |
+| -- | -- | -- | -- | -- |
+| `schemaVersion` | integer | Contract version, currently `1` | both | Never null |
+| `generatedAt` | string time | When the command generated the output | both | Never null |
+| `factory` | object | Factory settings block | both | Never null; individual fields may be null |
+| `limits` | object | Policy limits block | both | Never null; individual fields may be null |
+| `repositories` | array of objects or null | Configured repositories | both | Policy could not be read |
+| `claims` | array of objects or null | One entry per claim `state.json` under `state/claims`: every active claim, plus at most the 50 most recently updated `done` and `released` claims, newest first by `lastProgressAt` | both | Claims could not be read |
+| `ownerQueue` | array of objects or null | Tickets waiting on the owner, one row per ticket; can be empty or partial when Linear or Orca is unavailable (see `ownerQueue` rules) | both | Claims could not be read |
+| `sweeps` | array of objects or null | The five factory automations and their last run | both | Orca could not be read |
+| `recent` | array of objects or null | Newest entries from the tail of `logs/factory.jsonl`, at most 20, newest first | both | Logs could not be read |
+| `sources` | array of objects | Per-source read result; always an array so a failure is visible | both | Never null |
+
+### `factory`
+
+Origin: `intake-policy.json` and the install manifest.
+
+| Field | Type | Meaning | Mode | Null meaning |
+| -- | -- | -- | -- | -- |
+| `enabled` | boolean or null | Policy `enabled` master switch | both | Policy unreadable or value missing or invalid |
+| `templateCommit` | string or null | Commit of the installed factory template | both | No install manifest or commit unknown |
+
+### `limits`
+
+Origin: `intake-policy.json` `limits` and the active claim summary.
+
+| Field | Type | Meaning | Mode | Null meaning |
+| -- | -- | -- | -- | -- |
+| `slots` | integer or null | Policy `limits.maxConcurrentImplementations` | both | Policy unreadable |
+| `slotsUsed` | integer or null | Active implementation claims that are not held, from `bin/claimctl.sh active --summary` | both | Policy or claims unreadable |
+| `held` | integer or null | Held implementation claims from `bin/claimctl.sh active --summary` | both | Policy or claims unreadable |
+| `maxHeld` | integer or null | Policy `limits.maxHeldClaims` | both | Policy unreadable |
+| `stageTimeoutMinutes` | integer or null | Policy `limits.stageTimeoutMinutes`, default 45 | both | Policy unreadable |
+| `ciWaitMaxMinutes` | integer or null | Policy `limits.ciWaitMaxMinutes`, default 60 | both | Policy unreadable |
+| `maxAttempts` | integer or null | Policy `limits.maxRemediationAttempts`, default 3 | both | Policy unreadable |
+
+### `repositories[]`
+
+Origin: each key under policy `repositories`.
+
+| Field | Type | Meaning | Mode | Null meaning |
+| -- | -- | -- | -- | -- |
+| `name` | string | Repository policy key | both | Never null |
+| `slug` | string or null | Repository `slug` used in state paths | both | Slug missing or unreadable |
+| `forge` | string or null | `github` or `gitlab`, default `github` | both | Repository entry unreadable |
+| `url` | string or null | Repository URL built from `github` or the GitLab host and project path | both | Forge owner or project missing |
+| `mergeMode` | string or null | Effective merge mode: `auto`, `onApproval` or `never` | both | Policy unreadable |
+
+`mergeMode` is the repository-level effective merge mode. It starts from the per-repository `mergeMode` override when present, falling back to policy `merge.mode`, then the default `auto`, the same precedence as `repo_value '.mergeMode // $policy.merge.mode // "auto"'` in `bin/lib.sh`. The bot merge switches then gate it: when the global `merge.allowBotMerge` is false or the repository's own `allowBotMerge` is false, the effective value is `never`. A missing per-repository `allowBotMerge` follows the global switch, and any unreadable or non-boolean switch means `never`, matching `allow_bot_merge` in `bin/lib.sh`.
+
+Per-ticket Linear labels are not part of `repositories[].mergeMode`. `effective_mode` in `bin/lib.sh` applies `merge.approval.ticketLabels.forceApproval` (default `merge-approval-required`, which forces `onApproval`) and `merge.approval.ticketLabels.forceAuto` (default `auto-merge-ok`, which forces `auto`) at merge time for one ticket. `forceApproval` wins if both labels are present, and unreadable labels fail safe to `onApproval`. A status command must not read Linear labels to compute `repositories[].mergeMode`; the repository field never reflects these per-ticket overrides.
+
+### `claims[]` identity
+
+Origin: claim directory name, `state.json`, contract metadata and on `--remote` Linear.
+
+| Field | Type | Meaning | Mode | Null meaning |
+| -- | -- | -- | -- | -- |
+| `issue` | string | Ticket key, for example `ENG-101` | both | Never null |
+| `title` | string or null | Linear issue title | --remote | Not fetched in `--json`, or Linear failed, or ticket not found |
+| `issueUrl` | string or null | Linear issue URL | --remote | Not fetched in `--json`, or Linear failed, or ticket not found |
+| `kind` | string or null | `impl` or `idea`, default `impl` when absent | both | Claim state unreadable |
+| `repository` | string or null | Repository slug the claim belongs to | both | Repository mapping missing |
+
+Each claim also carries five nested objects: `blockedBy`, `review`, `pr`, `worker` and `workspace`.
+
+### `claims[]` state
+
+Origin: claim `state.json` and the status rules below.
+
+| Field | Type | Meaning | Mode | Null meaning |
+| -- | -- | -- | -- | -- |
+| `stage` | string or null | Current claim stage, for example `dev`, `review`, `awaiting-approval`, `done` | both | Claim state unreadable |
+| `status` | string or null | Shown-as value computed by the status rules | both | A needed source is unavailable so no rule can be decided |
+| `statusReason` | string or null | Short fixed phrase naming the matched rule | both | `status` is null |
+| `needsOwner` | boolean or null | True when the status starts with `needs-you-` | both | `status` is null |
+| `ownerAction` | string or null | Short phrase telling the owner what to do; when `stage` is `awaiting-approval`, select it by the repository `mergeMode` as described below | both | No owner action applies |
+| `attempts` | integer or null | Recovery attempts from `state.json` `attempts` | both | Field absent or claim state unreadable |
+| `skipped` | array of strings or null | Stage names skipped for this claim from `state.json` `skipped` | both | Claim state unreadable |
+
+`ownerAction` uses one of these phrases, or `null`:
+
+- `merge the pull request by hand` when `stage` is `awaiting-approval` and the repository `mergeMode` is `never`. Bot merging is off, so the approval label and comment have no effect: `bin/merge.sh` parks the claim and asks the owner to merge by hand, and `bin/approvals.sh` waits for a manual merge.
+- `add <approvedLabel> or comment <approvalCommand>` when `stage` is `awaiting-approval` and the repository `mergeMode` is not `never`. `<approvedLabel>` is the effective `merge.approval.approvedLabel` (default `merge-approved`), and `<approvalCommand>` is the effective approval command from `approval_cmd` in `bin/lib.sh`: per-repository `approval.command`, then `merge.approval.commandByForge.<forge>`, then `merge.approval.command`, defaulting to `/merge` on GitHub and `factory-approve` on GitLab. The defaults produce `add merge-approved or comment /merge`. Both parts are policy-configurable, so the phrase is a template, not a fixed constant.
+- `answer the open question on the ticket` for `needs-you-decision`.
+- `review the needs-human label` for `needs-you-gave-up`.
+- `null` when no owner action applies.
+
+### `claims[]` times
+
+Origin: claim `state.json`, converted to the single UTC format.
+
+| Field | Type | Meaning | Mode | Null meaning |
+| -- | -- | -- | -- | -- |
+| `startedAt` | string time or null | Claim creation time from `startedAt` | both | Field absent or claim state unreadable |
+| `stageStartedAt` | string time or null | Time the current stage began from `stageStartedAt` | both | Field absent or claim state unreadable |
+| `lastProgressAt` | string time or null | Newest of `heartbeatAt`, `stageStartedAt`, `updatedAt` and `startedAt` | both | None of those fields is present |
+| `waitingSince` | string time or null | When the current wait began, from `awaitingSince` for stage `awaiting-approval`, `releasedAt` for a released claim, or `stageStartedAt` otherwise. An on hold claim records no hold time, and a review wait stores only its deadline (`reviewWaitUntil`) and head (`reviewWaitHead`), not its start, so both use `stageStartedAt` | both | Claim is not waiting or the start time is unknown |
+| `timeoutAt` | string time or null | When the current stage, CI wait or bot reply limit ends: `lastProgressAt` plus `stageTimeoutMinutes` for an ordinary active stage, or the PR head push time plus `stageTimeoutMinutes` on `--remote` when that push time is later (the fresh-push exemption), the CI limit for `ci-wait` or any other active stage whose pull request has pending checks, the review wait deadline converted from `reviewWaitUntil`, or `botSentAt` plus the bot reply timeout for stage `review` with `reviewRoute` `bot` and no `botReplyAt` | both | No timeout applies or the deadline is unknown |
+
+Stages `awaiting-approval`, `done` and `released` never time out. A held claim on `onHold: true` is exempt from the stage timeout. A claim with an active review wait uses the review wait deadline as `timeoutAt` and is not stalled while that wait runs.
+
+A claim in stage `review` with `reviewRoute` `bot` and no `botReplyAt` is on the bot reply timer, not the ordinary stage timeout: `timeoutAt` is `botSentAt` plus `bot_reply_timeout` in `bin/lib.sh` (policy `stageRouting.botReplyTimeoutMinutes`, default 10 minutes), converted to the UTC string format. `bin/recover.sh` names this window explicitly ("bot review running inside stageRouting.botReplyTimeoutMinutes") and, once a claim with no live worker is past it, switches `reviewRoute` to `worker-fallback` and relaunches the stage rather than leaving the bot wait open indefinitely. `timeoutAt` is `null` when `botSentAt` is missing.
+
+For `ci-wait`, and for any other active stage whose pull request has pending checks, the CI limit is `limits.ciWaitMaxMinutes` measured from the PR head push time read from the forge on `--remote`, falling back to the claim's `ciWaitStartedAt` when the push time cannot be read (and in `--json` mode, where the forge is not read). The fallback timer is tied to `ciWaitHead`: in `--remote` mode `ciWaitStartedAt` applies only when `ciWaitHead` equals the PR head read from the forge; when `ciWaitHead` is missing or names a different head, the old timer is stale and is not used, so the start time is unknown and `timeoutAt` is `null` until a new cycle starts. In `--json` mode the forge head is not read, so a recorded `ciWaitStartedAt` is used as recorded. `bin/watchdog.sh` and `bin/recover.sh` call `ci_wait_info` for any stage with a PR that has pending checks, not only `ci-wait`, so a `fix`, `review` or `pr-maintenance` claim waiting on CI is held to this limit rather than `stageTimeoutMinutes`. In `--json` mode the forge is not read, so pending checks are known only when the claim records `ciWaitStartedAt`; otherwise the ordinary stage limit applies. That same start time defines both `timeoutAt` and the 70 percent at-risk threshold for every claim on the CI limit. `lastProgressAt` and `heartbeatAt` never move the CI deadline, because `bin/watchdog.sh` writes a heartbeat on each sweep while checks are pending. If neither the push time nor `ciWaitStartedAt` is known, the `ci-wait` deadline is unknown and `timeoutAt` is `null`.
+
+`bin/watchdog.sh` and `bin/recover.sh` also exempt a claim from release or relaunch when its pull request head was pushed within `limits.stageTimeoutMinutes` (`CI_PUSH_AGE` within the stage limit). That fresh-push exemption extends the ordinary stage deadline to the PR head push time plus `stageTimeoutMinutes` when the push time is later than `lastProgressAt` and is read on `--remote`; in `--json` mode the push time is not read, so the ordinary stage deadline stays `lastProgressAt` plus `stageTimeoutMinutes`.
+
+### `claims[].blockedBy`
+
+Origin: claim `state.json` `overlapPr`, `overlapIssue` and `blockerIssue`.
+
+| Field | Type | Meaning | Mode | Null meaning |
+| -- | -- | -- | -- | -- |
+| `pr` | integer or null | Pull request number this claim overlaps | both | No overlapping pull request recorded |
+| `issue` | string or null | Ticket key this claim overlaps or depends on, from `overlapIssue` or, when that is null, `blockerIssue` | both | No overlapping or blocking ticket recorded |
+
+A hold on other work is recorded when `pr` or `issue` is non-null. `blockerIssue` is a ticket dependency hold (for example a stage that waits for another ticket to finish first), distinct from the file-overlap hold `bin/overlap.sh` records in `overlapPr` and `overlapIssue`, but `hold_kind` in `bin/lib.sh` treats all three the same way: none of them is an owner decision.
+
+### `claims[].review`
+
+Origin: claim `state.json` review fields.
+
+| Field | Type | Meaning | Mode | Null meaning |
+| -- | -- | -- | -- | -- |
+| `route` | string or null | Review route. The bot route stores `bot` in `reviewRoute`, and the bot timeout fallback stores `worker-fallback`. The default worker route never writes `reviewRoute` (see `tests/review-suite.sh`), so a null `route` means the default worker route; the command does not emit `worker` | both | No `reviewRoute` stored, which means the default worker route |
+| `verdict` | string or null | Recorded bot review verdict mapped to lowercase from `botVerdict`: `APPROVED` becomes `approved` and `CHANGES_REQUESTED` becomes `changes-requested`. Only the bot route writes `botVerdict`; the worker route stores no verdict field (an approved worker review sets `reviewApproved` only), and `worker-fallback` stores no verdict unless a late bot reply switches the route back to `bot`, so `verdict` is null on the worker routes | both | No `botVerdict` recorded, including any worker route review |
+| `approved` | boolean or null | Code review approval from `reviewApproved`; `bin/review-comment.sh` sets it true on an APPROVED review on either route, and `bin/clear-approval.sh` sets it false when the pull request diff changed after the review | both | Not recorded or not applicable |
+| `waitUntil` | string time or null | Review wait deadline, converted from the integer epoch `reviewWaitUntil` | both | No review wait is active |
+
+### `claims[].pr`
+
+Origin: claim `state.json` `prNumber` and the forge on `--remote`.
+
+| Field | Type | Meaning | Mode | Null meaning |
+| -- | -- | -- | -- | -- |
+| `number` | integer or null | Pull request or merge request number from `prNumber` | both | No pull request yet |
+| `url` | string or null | Forge pull request or merge request URL | both | No pull request or repository URL unknown |
+| `state` | string or null | Forge state: `open`, `merged`, `closed` or `draft` | --remote | Not fetched in `--json`, forge failed or no pull request |
+| `checks` | string or null | Short check summary: `passing`, `pending`, `failing` or `none` | --remote | Not fetched in `--json`, forge failed or no pull request |
+
+`checks` is a summary string, never a per-check list. `none` means the forge reported no checks for the pull request.
+
+### `claims[].worker`
+
+Origin: policy `models`, claim `dispatchId`, `logs/factory.jsonl` and local Orca.
+
+| Field | Type | Meaning | Mode | Null meaning |
+| -- | -- | -- | -- | -- |
+| `role` | string or null | Role expected for the current stage or the last worker role | both | The stage has no worker role or it is unknown |
+| `live` | boolean or null | True when Orca reports the current dispatch as not settled | both | Orca could not be read |
+| `model` | string or null | Model id from the `worker_start` log line or policy | both | No worker model recorded |
+
+### `claims[].workspace`
+
+Origin: `worktree_of()` in `bin/lib.sh` (a local Orca workspace directory lookup under `~/orca/workspaces/<repo>/` matched on the lowercased issue key) and the claim branch. `state.json` has no `worktree` field; `bin/run.sh` resolves the workspace through `worktree_of()` the same way.
+
+| Field | Type | Meaning | Mode | Null meaning |
+| -- | -- | -- | -- | -- |
+| `name` | string or null | Worktree directory name from `worktree_of()` | both | No matching workspace directory found |
+| `branch` | string or null | Claim branch, usually `factory/<issue>` | both | No matching workspace directory or branch recorded |
+
+### `ownerQueue[]`
+
+Origin: claims in `awaiting-approval`, local Orca items awaiting an owner reply, and the Linear `needs-human` label on an open ticket.
+
+| Field | Type | Meaning | Mode | Null meaning |
+| -- | -- | -- | -- | -- |
+| `type` | string | Queue reason: `needs-human`, `decision` or `approve-merge` | both | Never null for a queue row |
+| `issue` | string | Ticket key, unique across the queue | both | Never null |
+| `title` | string or null | Linear issue title | --remote | Not fetched, Linear failed or ticket not found |
+| `since` | string time or null | When the item entered the queue | both | Entry time unknown |
+| `url` | string or null | Link to the ticket or Orca item | both | Linear failed or not requested and no item link |
+
+### `sweeps[]`
+
+Origin: the five automations named in `automations/README.md` and the local Orca automation list.
+
+| Field | Type | Meaning | Mode | Null meaning |
+| -- | -- | -- | -- | -- |
+| `name` | string | `intake-sweep`, `health-sweep`, `idea-sweep`, `approval-sweep` or `score-summary-sweep` | both | Never null |
+| `enabled` | boolean or null | Whether the automation is enabled in Orca | both | Orca unreachable or automation not listed |
+| `lastRunAt` | string time or null | Last run time from Orca | both | Never ran or Orca unreachable |
+| `lastStatus` | string or null | Last run outcome: `ok`, `failed`, `skipped` or `running` | both | Never ran or outcome unknown |
+
+### `recent[]`
+
+Origin: the tail of `logs/factory.jsonl`, newest first, capped at 20 entries.
+
+| Field | Type | Meaning | Mode | Null meaning |
+| -- | -- | -- | -- | -- |
+| `time` | string time | Log line time from `time` | both | Never null |
+| `issue` | string or null | Ticket key from `issue` | both | Log line has no issue |
+| `type` | string | Log line event mapped to `worker_start`, `merged` or `action` | both | Never null |
+| `stage` | string or null | Stage or action name from `stage` | both | Log line has no stage |
+
+`recent[].type` is not stored on the log line. A `logs/factory.jsonl` line carries an `event` field only for `worker_start` and `merged`; every other line has no `event`, which means its `type` is `action`. An unrecognized `event` value also maps to `action`.
+
+### `sources[]`
+
+Origin: each read the command performs.
+
+| Field | Type | Meaning | Mode | Null meaning |
+| -- | -- | -- | -- | -- |
+| `name` | string | `factory-files`, `orca`, `linear` or `forge` | both | Never null |
+| `state` | string | `ok`, `failed` or `not-requested` | both | Never null |
+| `readAt` | string time or null | When the source was read or attempted | both | State is `not-requested` or the read never started |
+| `message` | string or null | Short fixed phrase from the closed list in `sources[] rules` | both | State is `ok` |
+
+## Enumerations
+
+A consumer must tolerate any unknown value in every closed list and render it as plain text instead of failing.
+
+- `sources[].state`: `ok`, `failed`, `not-requested`.
+- `claims[].status`: `done`, `needs-you-gave-up`, `needs-you-approve-merge`, `needs-you-decision`, `waiting-other-work`, `waiting-reviews`, `merging`, `stuck`, `at-risk`, `working`, `requeued`.
+- `claims[].worker.role`: `triage`, `architect`, `spec-validator`, `developer`, `qa-validator`, `code-reviewer`, `pr-maintenance`, `factory-lead`, `installer`.
+- `claims[].pr.state`: `open`, `merged`, `closed`, `draft`.
+- `claims[].pr.checks`: `passing`, `pending`, `failing`, `none`.
+
+Known `claims[].stage` values are `claimed`, `triage`, `architect`, `spec`, `dev`, `qa`, `review`, `fix`, `ci-wait`, `pr-maintenance`, `merge-queue`, `merging`, `awaiting-approval`, `done`, `released`, `idea-design` and `idea-criteria`. Stages that need a worker are `triage`, `architect`, `spec`, `dev`, `qa`, `review` on the worker routes (`review.route` null, meaning the default worker route, or `worker-fallback`), `fix`, `idea-design` and `idea-criteria`. `pr-maintenance` is handled by `bin/recover.sh` as a merge-queue-like stage and does not require a live worker.
+
+Other small closed lists:
+
+- `claims[].review.route`: `worker-fallback` or `bot`; null means the default worker route. The command does not emit `worker`.
+- `claims[].review.verdict`: `approved`, `changes-requested`, or null. The stored `botVerdict` values `APPROVED` and `CHANGES_REQUESTED` map to `approved` and `changes-requested`; raw uppercase values are never emitted. The worker routes store no verdict field, so their `verdict` is null.
+- `ownerQueue[].type`: `needs-human`, `decision`, `approve-merge`.
+- `repositories[].mergeMode`: `auto`, `onApproval`, `never`.
+- `sweeps[].lastStatus`: `ok`, `failed`, `skipped`, `running`.
+- `recent[].type`: `worker_start`, `merged`, `action`.
+
+## Status rules
+
+The status rules below are the contract, built from the factory code and settled against it. Evaluate them in order and take the first match. The 70 percent at-risk threshold is the one part of this table still open to tuning; see the note after the table.
+
+| Order | Shown as | `claims[].status` | Rule | Factory evidence |
+| -- | -- | -- | -- | -- |
+| 1 | Done | `done` | Stage is `done` | `bin/finish.sh` releases the claim as `done` after a verified merge |
+| 2 | Needs you: gave up | `needs-you-gave-up` | Released, Linear is `ok`, ticket still open, with `needs-human` label on it | `bin/watchdog.sh` and `bin/recover.sh` release with `needs-human`; the Linear label and open state identify a real owner handoff |
+| 3 | Done | `done` | Released, Linear is `ok`, and the ticket is closed | A closed ticket is finished and inactive regardless of its labels |
+| 4 | Requeued | `requeued` | Released, Linear is `ok`, ticket still open, and it does not carry `needs-human` | A released claim is not finished while its ticket is still open; for example `bin/recover.sh` resets a claim with no pull request and returns the issue to Todo with no label so intake can claim it again |
+| 5 | Needs you: approve merge | `needs-you-approve-merge` | Stage is `awaiting-approval` | `bin/merge.sh` stops at `awaiting-approval` until the owner approves with the effective label or command, or merges the pull request by hand when bot merging is off (`mergeMode` `never`, where `bin/approvals.sh` ignores the label and command) |
+| 6 | Needs you: decision | `needs-you-decision` | On hold with no overlap or blocker recorded | `onHold: true` with `overlapPr`, `overlapIssue` and `blockerIssue` all null (`hold_kind` `owner` in `bin/lib.sh`); an Orca item asks the owner a question |
+| 7 | Waiting: other work | `waiting-other-work` | On hold with an overlap or blocker recorded | `onHold: true` with `overlapPr` or `overlapIssue` non-null from `bin/overlap.sh`, or `blockerIssue` non-null for a ticket dependency hold (`hold_kind` `overlap-pr`, `overlap-issue` or `blocker` in `bin/lib.sh`) |
+| 8 | Waiting: reviews | `waiting-reviews` | Review wait still running, or bot review requested with no reply yet and still inside the bot reply timeout | `reviewWaitUntil` is in the future, or stage `review` has `reviewRoute` `bot` with no `botReplyAt` and `now` is before `botSentAt` plus the bot reply timeout (`bot_reply_timeout` in `bin/lib.sh`); past that deadline `bin/recover.sh` falls the claim back to `worker-fallback` instead of leaving it waiting |
+| 9 | Merging | `merging` | Stage is `merge-queue` or `merging`, and not past its time limit | `bin/merge.sh` sets `merge-queue`, then `merging` before the squash merge; `bin/watchdog.sh` and `bin/recover.sh` apply the same idle-time check to these stages as any other, releasing or relaunching a merge-queue or merging claim that made no progress for `limits.stageTimeoutMinutes` (subject to the same pending-CI and fresh-push exemptions as rule 10), so these stages are not exempt from timing out |
+| 10 | Stuck | `stuck` | A worker stage with no live worker, or an active claim past its time limit, except while the claim is healthy work in flight: pending checks within the CI limit, a pull request head pushed within `limits.stageTimeoutMinutes` (the fresh-push exemption), or an active review wait | A worker stage from the list above has `worker.live` false, or an active claim is past `timeoutAt`, unless the pull request has pending checks within `limits.ciWaitMaxMinutes`, its head was pushed within `limits.stageTimeoutMinutes` on `--remote` (`CI_PUSH_AGE`), or a review wait is running; `bin/watchdog.sh` and `bin/recover.sh` keep such claims alive instead of releasing or relaunching them |
+| 11 | At risk | `at-risk` | Past 70 percent of the limit, for example 31 of 45 minutes | Elapsed time from the applicable start is past 70 percent of the applicable limit: `lastProgressAt` or, on `--remote`, the PR head push time when it is later (the fresh-push exemption), for an ordinary active stage; the CI wait start for `ci-wait` or any other active stage whose pull request has pending checks |
+| 12 | Working | `working` | Everything else: any active claim that matched no earlier rule | Includes a healthy claim with no live worker in `ci-wait`, `claimed`, `review` after the bot reply, or a worker stage waiting on pending checks within the CI limit or on a recent push, and any other active claim with a live worker that matched no earlier rule |
+
+Rules 2, 3 and 4 need Linear. If Linear is `failed` or `not-requested`, a released claim has `status` `null` because the available data cannot decide between `needs-you-gave-up`, `done` and `requeued`. No later rule replaces that null.
+
+Rule 12 is the fallback for every active claim that matched no earlier rule. It extends the ticket's rule "Everything else with a live worker" to also cover a healthy claim without a live worker in `ci-wait`, `claimed` or `review` after the bot reply: the ticket's rule left those unmatched, and they are Working, not Stuck. Rule 3 keeps Done for a released claim whose ticket is closed, not only for a released claim with the `needs-human` label removed. Rule 4 adds the Requeued status for a released claim whose ticket is still open without the `needs-human` label, since `bin/recover.sh` can reset a claim back to Todo with no label for intake to claim again, which is neither Done nor a `needs-you-` status. These are settled parts of the contract, decided from how `bin/watchdog.sh`, `bin/recover.sh` and `bin/finish.sh` actually behave, not open proposals.
+
+Rules 8 and 9 are themselves bounded by a deadline, so neither leaves a claim waiting forever. A bot review reply wait (rule 8's second clause) ends at `botSentAt` plus the bot reply timeout; once that deadline passes and the claim still has no live worker, it no longer matches rule 8 and instead falls to rule 10 (Stuck), matching `bin/recover.sh`, which relaunches the stage on the worker-fallback route rather than leaving the bot wait open. A `merge-queue` or `merging` claim (rule 9) stops matching rule 9 once it is past its time limit and falls to rule 10 the same way `bin/watchdog.sh` and `bin/recover.sh` release or relaunch it after the ordinary idle check, subject to the same pending-CI and fresh-push exemptions rule 10 already carries. Rule 10's exemptions for pending CI within its budget and for a recent push are not proposals: `bin/watchdog.sh` and `bin/recover.sh` keep a claim alive under both conditions today, for every active stage including `merge-queue` and `merging`, so a status command that reports those claims stuck without checking the exemptions would disagree with the running factory.
+
+For an ordinary active stage, the applicable limit is `limits.stageTimeoutMinutes` (45 minutes) measured from `lastProgressAt`, or from the PR head push time on `--remote` when that push time is later, matching the fresh-push exemption in `bin/watchdog.sh` and `bin/recover.sh`; the at-risk threshold is 70 percent of it (about 31 of 45 minutes). For `ci-wait`, and for any other active stage whose pull request has pending checks, the applicable limit is `limits.ciWaitMaxMinutes` (60 minutes), measured from the PR head push time read from the forge, or from the claim's `ciWaitStartedAt` when the push time cannot be read and `ciWaitHead` matches the current head, as `ci_wait_info` in `bin/lib.sh` measures it. `bin/watchdog.sh` and `bin/recover.sh` apply that limit to any stage with a pending-check pull request, so a `fix`, `review` or `pr-maintenance` claim waiting on CI is not judged against `stageTimeoutMinutes`. The CI at-risk threshold is 70 percent of 60 minutes (42 minutes). Neither the CI deadline nor its threshold moves with `lastProgressAt` or `heartbeatAt`. In `--json` mode the forge is not read, so the fresh-push time is unknown and the fresh-push exemption is not applied; pending checks are known only when the claim records `ciWaitStartedAt`.
+
+The thresholds are a starting proposal, not a fixed constant. In the measured run, 90 percent of build stages reached the next recorded event within 23.6 minutes, yet five of ten active tickets were past 31 minutes when that was measured. Expect to tune the 70 percent threshold later; tuning it is a documented change and not a contract break.
+
+`statusReason` names the matched rule with a short fixed phrase:
+
+| `status` | `statusReason` |
+| -- | -- |
+| `done` | `stage is done` or `released, ticket closed` |
+| `needs-you-gave-up` | `released, ticket open with needs-human label` |
+| `requeued` | `requeued, ticket open without needs-human label` |
+| `needs-you-approve-merge` | `stage is awaiting-approval` |
+| `needs-you-decision` | `on hold, no overlap or blocker recorded` |
+| `waiting-other-work` | `on hold, overlap or blocker recorded` |
+| `waiting-reviews` | `review wait still running` or `bot review requested, no reply yet` |
+| `merging` | `stage is merge-queue` or `stage is merging` |
+| `stuck` | `worker stage with no live worker` or `past the time limit` |
+| `at-risk` | `past 70 percent of the stage time limit` or `past 70 percent of the CI wait limit` |
+| `working` | `worker live` or `active claim, no earlier rule matched` |
+
+`needsOwner` is true for `needs-you-gave-up`, `needs-you-approve-merge` and `needs-you-decision`, and false otherwise.
+
+## The three traps
+
+### A finished worker is not always a problem
+
+A worker can finish normally and exit while its pull request sits in bot review. A missing worker is stuck only in a stage that needs one: `triage`, `architect`, `spec`, `dev`, `qa`, `review` on the worker routes (`review.route` null or `worker-fallback`), `fix`, `idea-design` and `idea-criteria`. Do not mark a claim stuck in `review` on the bot route, `claimed`, `awaiting-approval`, `merge-queue`, `merging`, `ci-wait`, `pr-maintenance`, `done` or `released` just because no live worker is present. Do not mark a worker stage stuck while its pull request has pending checks within `limits.ciWaitMaxMinutes` or its head was pushed within `limits.stageTimeoutMinutes` (the fresh-push exemption). The product observation behind this rule was a ticket whose last worker had finished normally while its pull request was in bot review.
+
+### "NEEDS HUMAN" in the log is not a request to the owner
+
+`bin/merge.sh` writes `NEEDS HUMAN` to `logs/factory.jsonl` for every failed merge condition. It appeared 153 times in 14 days, mostly for routine fixes. The owner signal is the Linear `needs-human` label on an open ticket (including ops-only tickets with no claim), not the log text. Status rules and `ownerQueue` never treat a `NEEDS HUMAN` log line as an owner request.
+
+### CI has a longer limit
+
+Running checks can extend the wait to `limits.ciWaitMaxMinutes`, which is 60 minutes from the last push, as `ci_wait_info` measures it. A `ci-wait` claim, and any other active claim whose pull request has pending checks, is judged against that limit and must not be marked stuck or at risk using `stageTimeoutMinutes` (45 minutes). `bin/watchdog.sh` and `bin/recover.sh` apply `ci_wait_info` to any stage with a pending-check pull request, so a `fix`, `review` or `pr-maintenance` claim can be on the CI limit too. The deadline and the at-risk threshold of 70 percent of the CI limit run from the PR head push time read from the forge, falling back to `ciWaitStartedAt` only when `ciWaitHead` matches the current head, and never from a heartbeat that `bin/watchdog.sh` writes while checks are pending. A claim whose pull request head was pushed within `limits.stageTimeoutMinutes` is also kept alive by `bin/watchdog.sh` and `bin/recover.sh` (the fresh-push exemption), so a recent push is not stuck just because `lastProgressAt` is older.
+
+## `ownerQueue` rules
+
+`ownerQueue` lists each ticket once, even when two sources report the same ticket.
+
+Sources:
+
+- `needs-human`: an open Linear ticket with the `needs-human` label, whether or not it has a released claim. This includes ops-only child tickets created by `bin/idea-split.sh`, which adds `needs-human` so intake never claims them.
+- `decision`: an Orca item waiting for an owner reply, or a claim parked on `onHold: true` with no overlap or blocker recorded (`hold_kind` `owner` in `bin/lib.sh`).
+- `approve-merge`: a claim in stage `awaiting-approval`.
+
+When more than one source points at the same ticket, keep one row and choose `type` by this precedence, first match wins:
+
+1. `needs-human`
+2. `decision`
+3. `approve-merge`
+
+Rows are de-duplicated by `issue`. `title` and `url` are null when Linear was not requested or failed; the row is still present when a local source such as `awaiting-approval` or an Orca item reports it. A failed Linear source is not evidence that no ticket carries the `needs-human` label.
+
+`ownerQueue` can be `[]` or partial when Linear is `failed` or `not-requested`, or when Orca is `failed`. Local claims still contribute rows that do not need those sources. A consumer must check `sources[]` before treating `[]` as no owner work; for this list, `[]` means the command emitted no rows, not that every contributing source was read successfully.
+
+## `sources[]` rules
+
+`sources[]` always has one row for each of `factory-files`, `orca`, `linear` and `forge`.
+
+- `factory-files`: policy, claims, logs and automations under `~/.orca/software-factory`. Read in both modes.
+- `orca`: local Orca workspace and worker listings. Read in both modes.
+- `linear`: Linear titles, labels and issue state. Read only with `--remote`; otherwise state is `not-requested`.
+- `forge`: GitHub checks or GitLab pipeline state. Read only with `--remote`; otherwise state is `not-requested`.
+
+`message` is one short fixed phrase from this closed list, or `null` when `state` is `ok`:
+
+- `factory files read failed`
+- `orca not reachable`
+- `linear read failed`
+- `github checks read failed`
+- `gitlab checks read failed`
+- `remote not requested`
+
+`message` is never raw stderr, never a token, never a URL and never a ticket title. A failed source is never shown as "nothing to do": the consumer checks `sources[]` and reports the failure alongside any partial data.
+
+## Size budget
+
+The output must stay far under the 1 MB plugin answer limit:
+
+- `claims[]` includes every active claim and at most the 50 most recently updated finished claims.
+- `recent[]` holds at most the 20 newest entries.
+- `claims[].pr.checks` is one short summary string, not a per-check list.
+- No free text field carries worker output, logs, issue descriptions, diffs or error output.
+- Only the fields in this contract are emitted; Orca and forge payloads are never passed through.
+- Titles are the only free text carried per claim or queue row, and they come only from Linear on `--remote`.
+
+## Example outputs
+
+All example files are complete outputs of the documented shape. All data in them is invented: ticket keys use the `ENG-` prefix and repositories use `acme/storefront` and `acme/billing`. No real ticket key, real repository, real title or secret appears in them.
+
+| Example file | What it shows |
+| -- | -- |
+| [working.json](status-examples/working.json) | Working: a live developer on a build stage, a bot code review awaiting its reply, and a claim in a merge-stage review wait with a converted review wait deadline |
+| [at-risk.json](status-examples/at-risk.json) | At risk: a live worker past 70 percent of the stage time limit |
+| [stuck.json](status-examples/stuck.json) | Stuck: a worker stage with no live worker |
+| [on-hold.json](status-examples/on-hold.json) | On hold: one claim needing an owner decision, one waiting on other work because of a file overlap, and one waiting on other work because of a blocker ticket dependency |
+| [awaiting-approval.json](status-examples/awaiting-approval.json) | Waiting for approval: a green reviewed pull request in `awaiting-approval` on an `onApproval` repository, and a second one on an `auto` repository where a per-ticket label forced approval |
+| [gave-up.json](status-examples/gave-up.json) | Gave up: a released claim whose open ticket carries `needs-human` |
+| [nothing-active.json](status-examples/nothing-active.json) | Nothing active: `claims: []` with every source `ok` |
+| [failed-source.json](status-examples/failed-source.json) | Failed source: a failed Linear source with claims present and their `title` and `issueUrl` null |
