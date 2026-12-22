@@ -84,7 +84,7 @@ ok "round 1 record: stores one round with head, counts and ids" "jq -e '(.review
 
 echo "--- 2. a repeated finding reuses its id and counts as repeated"
 cat > "$T/f2.md" <<'EOF'
-FINDING 1 [blocking]: Login button has no accessible-name!
+FINDING 1 [blocking]: Login button has no accessible name
 FINDING 2 [non-blocking]: README needs a setup section
 EOF
 rc=0; out=$("$SF/bin/findings.sh" record ENG-1 73 CHANGES_REQUESTED "$T/f2.md" bbb2222 2>&1) || rc=$?
@@ -100,7 +100,7 @@ rc=0; SPEC=$("$SF/bin/stage.sh" ENG-1 fix "$T/extra.md" 2>"$T/stage-err") || rc=
 ok "stage.sh fix: exit 0 and prints a spec file" "[ $rc = 0 ] && [ -n '$SPEC' ] && [ -s '$SPEC' ]"
 ok "stage.sh fix: keeps the extra instructions and self-check" "grep -q 'Extra instructions for the fix.' '$SPEC' && grep -q 'git diff origin/main...HEAD' '$SPEC' && grep -q 'FACTORY_PLAN.md' '$SPEC'"
 ok "stage.sh fix: carries every open finding id from both rounds" "grep -q 'F1 ' '$SPEC' && grep -q 'F2 ' '$SPEC' && grep -q 'F3 ' '$SPEC' && grep -q 'F4 ' '$SPEC'"
-ok "stage.sh fix: carries the finding text from round 1 and round 2" "grep -q 'Login button has no accessible-name!' '$SPEC' && grep -q 'Missing test for empty input' '$SPEC' && grep -q 'README needs a setup section' '$SPEC'"
+ok "stage.sh fix: carries the finding text from round 1 and round 2" "grep -q 'Login button has no accessible name' '$SPEC' && grep -q 'Missing test for empty input' '$SPEC' && grep -q 'README needs a setup section' '$SPEC'"
 ok "stage.sh fix: requires the answer shape for every finding" "grep -q 'F<id>: fixed - <what changed>' '$SPEC' && grep -q 'F<id>: not fixed - <why>' '$SPEC' && grep -q 'answer every listed finding id' '$SPEC'"
 
 echo "--- 4. a report with an unanswered finding is rejected"
@@ -325,6 +325,28 @@ rc=0; out=$("$SF/bin/findings.sh" record ENG-15 95 CHANGES_REQUESTED "$T/r15-2.m
 : "$out"
 ok "why-missed repeat: exits 0 and counts both findings as repeated with no new id" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -qx 'round=2 findings=2 blocking=2 new=0 repeated=2 changesRequested=2' && jq -e '(.reviewRounds.findings|length)==2 and ([.reviewRounds.findings[].id]|join(\",\"))==\"F1,F2\"' '$SF/state/claims/test-app/ENG-15/state.json' >/dev/null"
 ok "why-missed repeat: finding text excludes why-missed and trailing summary and why-missed is stored separately" "jq -e '.reviewRounds.findings[0].text==\"Same finding text\" and .reviewRounds.findings[0].whyMissed==\"missed because the earlier review did not inspect this path\" and .reviewRounds.findings[1].text==\"Second finding\" and .reviewRounds.findings[1].whyMissed==\"checked again against the plan\" and (.reviewRounds.findings[1].text|test(\"why-missed\")|not)' '$SF/state/claims/test-app/ENG-15/state.json' >/dev/null"
+
+echo "--- 11d. finding matching preserves code punctuation and non-ASCII text"
+claim ENG-16 review
+cat > "$T/r16-1.md" <<'EOF'
+FINDING 1 [blocking]: Handle x < 0 in validate()
+FINDING 2 [blocking]: 画面が空です
+FINDING 3 [non-blocking]: 画面に文字がありません
+FINDING 4 [non-blocking]: Spacing   case check
+EOF
+rc=0; out=$("$SF/bin/findings.sh" record ENG-16 96 CHANGES_REQUESTED "$T/r16-1.md" aaaa116 2>&1) || rc=$?
+: "$out"
+ok "punctuation and unicode record: exits 0 and keeps four separate findings" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -qx 'round=1 findings=4 blocking=2 new=4 repeated=0 changesRequested=1' && jq -e '(.reviewRounds.findings|length)==4 and ([.reviewRounds.findings[].id]|join(\",\"))==\"F1,F2,F3,F4\"' '$SF/state/claims/test-app/ENG-16/state.json' >/dev/null"
+ok "punctuation and unicode record: keeps punctuation and non-ASCII finding text" "jq -e '.reviewRounds.findings[0].text==\"Handle x < 0 in validate()\" and .reviewRounds.findings[1].text==\"画面が空です\" and .reviewRounds.findings[2].text==\"画面に文字がありません\"' '$SF/state/claims/test-app/ENG-16/state.json' >/dev/null"
+cat > "$T/r16-2.md" <<'EOF'
+FINDING 1 [blocking]: Handle x > 0 in validate()
+FINDING 2 [blocking]: 画面が空です
+FINDING 3 [non-blocking]: 画面に文字がありません
+FINDING 4 [non-blocking]: spacing case check
+EOF
+rc=0; out=$("$SF/bin/findings.sh" record ENG-16 96 CHANGES_REQUESTED "$T/r16-2.md" bbbb116 2>&1) || rc=$?
+: "$out"
+ok "punctuation-distinct finding: gets a new id while identical, Unicode and case/whitespace repeats match" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -qx 'round=2 findings=4 blocking=2 new=1 repeated=3 changesRequested=2' && jq -e '(.reviewRounds.findings|length)==5 and ([.reviewRounds.findings[].id]|join(\",\"))==\"F1,F2,F3,F4,F5\" and .reviewRounds.findings[0].text==\"Handle x < 0 in validate()\" and .reviewRounds.findings[4].text==\"Handle x > 0 in validate()\" and .reviewRounds.findings[0].rounds==[1] and .reviewRounds.findings[2].rounds==[1,2] and .reviewRounds.findings[3].rounds==[1,2] and .reviewRounds.findings[4].rounds==[2]' '$SF/state/claims/test-app/ENG-16/state.json' >/dev/null"
 
 echo "--- 12. recover.sh handles the review round stop exit 6 without an attempt"
 for k in $("$SF/bin/claimctl.sh" active); do "$SF/bin/claimctl.sh" set-stage "$k" "done"; done

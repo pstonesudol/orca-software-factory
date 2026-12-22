@@ -13,9 +13,15 @@
 # open     prints the open findings block for a fix prompt (finding text is untrusted data).
 # check    exits 0 when the report answers every open finding id with F<id>: fixed - ... or
 #          F<id>: not fixed - ... and records the answers; exits 3 and prints UNANSWERED: ...
-#          otherwise; exits 2 when the report file is missing.
+#          otherwise; exits 2 when the report file is missing. The Factory Lead runs this gate
+#          on the fix report before requesting the next review (docs/PLAYBOOK.md); the report
+#          arrives as worker mail, so no script boundary invokes check automatically.
 # digest   renders every round and every finding with its latest answer.
 # resume   clears stop and ownerQuestionAt after the owner answers.
+# record, check and resume rewrite state.json with one jq edit per call so related fields
+# (reviewRounds and onHold) change together. claimctl set-json updates one field at a time and
+# would split that atomic update, so these paths keep the single rewrite. worker-finish calls
+# record under the claim lock, and direct Factory Lead calls are serial.
 . "$(dirname "$0")/lib.sh"
 CMD=${1:-}; K=${2:-}
 [ -n "$CMD" ] && [ -n "$K" ] || { echo "usage: findings.sh record|open|check|digest|resume ..." >&2; exit 1; }
@@ -118,7 +124,7 @@ case "$CMD" in
   fi
   jq --arg pr "$PR" --arg verdict "$V" --arg head "$HEAD" --arg now "$NOW" \
      --argjson findings "$FINDINGS" --argjson limit "$LIMIT" '
-    def norm: ascii_downcase | gsub("[^a-z0-9]+"; " ") | gsub("^ +| +$"; "");
+    def norm: ascii_downcase | gsub("\\s+"; " ") | gsub("^ +| +$"; "");
     .reviewRounds = (
     ($findings | map(. + {norm: (.text | norm)})) as $inc |
     (if (.reviewRounds|type)=="object" and ((.reviewRounds.pr // "")|tostring) == $pr
