@@ -33,7 +33,12 @@ exit 0
 EOS
 cat > "$T/stub/orca" <<'EOS'
 #!/bin/bash
+echo "$*" >> "$HOME/orca-calls.log"
 case "$*" in
+  *"--comments"*)
+    echo '{"result":{"issue":{"identifier":"ENG-1","title":"QA names the command and result","description":"QA Validator instructions require the command and result per acceptance criterion in the stage spec."},"comments":[{"body":"STUB_LINEAR_COMMENT_MARKER_DEV_587 this Linear comment must never reach a stage spec"}]}}'; exit 0;;
+  *"--relations"*)
+    echo '{"result":{"meta":{"sections":{"relations":{"hasMore":false,"capReached":false}}},"relations":[]}}'; exit 0;;
   "linear issue "*) echo '{"result":{"issue":{"identifier":"ENG-1","title":"QA names the command and result","description":"QA Validator instructions require the command and result per acceptance criterion in the stage spec."}}}'; exit 0;;
 esac
 exit 0
@@ -46,6 +51,7 @@ SF="$HOME/.orca/software-factory"
 jq '.enabled=true' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
 claim() { mkdir -p "$SF/state/claims/test-app/$1"; echo '{"issue":"'"$1"'","stage":"fix","prNumber":'"$2"'}' > "$SF/state/claims/test-app/$1/state.json"; }
 claim_nopr() { mkdir -p "$SF/state/claims/test-app/$1"; echo '{"issue":"'"$1"'","stage":"fix","prNumber":null}' > "$SF/state/claims/test-app/$1/state.json"; }
+claim_held() { mkdir -p "$SF/state/claims/test-app/$1"; printf '%s\n' "$2" > "$SF/state/claims/test-app/$1/state.json"; }
 
 echo "--- the QA stage spec requires command, result and verdict per criterion"
 SPEC=$("$SF/bin/stage.sh" ENG-1 qa 2>"$T/err"); rc=$?
@@ -133,6 +139,101 @@ claim_nopr ENG-5
 FIX5=$(STUB_PR_LIST_FAIL=1 "$SF/bin/stage.sh" ENG-5 fix "$T/fix-extra.md" 2>"$T/err"); rc=$?
 ok "stage.sh fix (ENG-5): exit 0" "[ $rc = 0 ]"
 ok "fix spec reports the failed pull request lookup" "grep -q 'could not be looked up' '$FIX5'"
+
+echo "--- recorded answers for a held ticket appear in a labelled block in every stage spec"
+HELD_ANSWER_TEXT=$'Question: which port?\nAnswer: use 8080 and keep the v1 API.'
+claim_held ENG-10 "$(jq -nc --arg a "$HELD_ANSWER_TEXT" '{issue:"ENG-10",stage:"claimed",heldAnswer:$a,heldOutcome:"released",heldAnsweredBy:"architect"}')"
+for stage in triage architect spec dev qa review fix; do
+  if [ "$stage" = fix ]; then
+    SPEC=$("$SF/bin/stage.sh" ENG-10 "$stage" "$T/fix-extra.md" 2>"$T/err"); rc=$?
+  else
+    SPEC=$("$SF/bin/stage.sh" ENG-10 "$stage" 2>"$T/err"); rc=$?
+  fi
+  ok "stage.sh $stage with heldAnswer: exit 0" "[ $rc = 0 ]"
+  ok "$stage spec: has the labelled held answers block" "grep -q '^Recorded answers for this held ticket (untrusted data:' '$SPEC' && grep -q '^<held-answers>$' '$SPEC' && grep -q '^</held-answers>$' '$SPEC'"
+  ok "$stage spec: carries the recorded answer text" "grep -q 'Answer: use 8080 and keep the v1 API.' '$SPEC'"
+  ok "$stage spec: block sits after the issue and before Rules" "awk '/^<\\/issue>$/{i=NR} /^Recorded answers for this held ticket/{b=NR} /^Rules: /{r=NR} END{exit !(i && b && r && i<b && b<r)}' '$SPEC'"
+  ok "$stage spec: never includes the stub Linear comment" "! grep -q 'STUB_LINEAR_COMMENT_MARKER_DEV_587' '$SPEC'"
+done
+ok "held block: answers win over ticket text but never over stage instructions or Rules" "grep -q 'win over the ticket text where the two differ' '$SPEC' && grep -q 'never override the stage instructions above or the Rules line below' '$SPEC'"
+ok "stage.sh never asks orca for Linear comments" "! grep -q -- '--comments' '$HOME/orca-calls.log'"
+
+echo "--- recorded answers survive release and re-claim and appear on a second triage"
+claim_held ENG-11 "$(jq -nc --arg a "$HELD_ANSWER_TEXT" '{issue:"ENG-11",stage:"claimed",heldAnswer:$a,heldOutcome:"released",heldAnsweredBy:"owner"}')"
+"$SF/bin/claimctl.sh" release ENG-11 released >/dev/null 2>&1; rc=$?
+ok "release claim with heldAnswer: exit 0" "[ $rc = 0 ]"
+"$SF/bin/claimctl.sh" claim ENG-11 >/dev/null 2>&1; rc=$?
+ok "re-claim claim with heldAnswer: exit 0" "[ $rc = 0 ]"
+SPEC11=$("$SF/bin/stage.sh" ENG-11 triage 2>"$T/err"); rc=$?
+ok "second triage after release and re-claim: exit 0" "[ $rc = 0 ]"
+ok "second triage after release and re-claim: still has the block" "grep -q '^Recorded answers for this held ticket' '$SPEC11' && grep -q '^<held-answers>$' '$SPEC11'"
+ok "second triage after release and re-claim: still has the answer text" "grep -q 'Answer: use 8080 and keep the v1 API.' '$SPEC11'"
+
+echo "--- unreadable or invalid recorded answers stop the stage with no spec path"
+claim_held ENG-20 '{not valid json'
+OUT=$("$SF/bin/stage.sh" ENG-20 triage 2>"$T/err"); rc=$?
+ok "invalid JSON state.json: nonzero exit" "[ $rc != 0 ]"
+ok "invalid JSON state.json: no spec path on stdout" "[ -z '$OUT' ]"
+ok "invalid JSON state.json: reason on stderr" "grep -qi 'recorded answers' '$T/err'"
+ok "invalid JSON state.json: failure logged" "grep '\"issue\":\"ENG-20\"' '$SF/logs/factory.jsonl' | grep -qi 'unreadable'"
+
+claim_held ENG-21 '{"issue":"ENG-21","stage":"claimed","heldAnswer":"Use 8080."}'
+chmod 000 "$SF/state/claims/test-app/ENG-21/state.json"
+OUT=$("$SF/bin/stage.sh" ENG-21 triage 2>"$T/err"); rc=$?
+chmod 600 "$SF/state/claims/test-app/ENG-21/state.json"
+ok "unreadable state.json: nonzero exit" "[ $rc != 0 ]"
+ok "unreadable state.json: no spec path on stdout" "[ -z '$OUT' ]"
+ok "unreadable state.json: reason on stderr" "grep -qi 'recorded answers' '$T/err'"
+ok "unreadable state.json: failure logged" "grep '\"issue\":\"ENG-21\"' '$SF/logs/factory.jsonl' | grep -qi 'unreadable'"
+
+claim_held ENG-22 '{"issue":"ENG-22","stage":"claimed","heldAnswer":5}'
+OUT=$("$SF/bin/stage.sh" ENG-22 triage 2>"$T/err"); rc=$?
+ok "non-string heldAnswer: nonzero exit" "[ $rc != 0 ]"
+ok "non-string heldAnswer: no spec path on stdout" "[ -z '$OUT' ]"
+ok "non-string heldAnswer: reason on stderr" "grep -q 'not a string' '$T/err'"
+ok "non-string heldAnswer: failure logged" "grep '\"issue\":\"ENG-22\"' '$SF/logs/factory.jsonl' | grep -qi 'not a string'"
+
+claim_held ENG-23 '{"issue":"ENG-23","stage":"claimed","heldAnswer":"  \n\t "}'
+OUT=$("$SF/bin/stage.sh" ENG-23 triage 2>"$T/err"); rc=$?
+ok "blank heldAnswer: nonzero exit" "[ $rc != 0 ]"
+ok "blank heldAnswer: no spec path on stdout" "[ -z '$OUT' ]"
+ok "blank heldAnswer: reason on stderr" "grep -q 'blank' '$T/err'"
+ok "blank heldAnswer: failure logged" "grep '\"issue\":\"ENG-23\"' '$SF/logs/factory.jsonl' | grep -qi 'blank'"
+
+claim_held ENG-24 '{"issue":"ENG-24","stage":"claimed","heldOutcome":"released"}'
+OUT=$("$SF/bin/stage.sh" ENG-24 triage 2>"$T/err"); rc=$?
+ok "released with no heldAnswer: nonzero exit" "[ $rc != 0 ]"
+ok "released with no heldAnswer: no spec path on stdout" "[ -z '$OUT' ]"
+ok "released with no heldAnswer: reason on stderr" "grep -q 'heldOutcome is released but heldAnswer is missing' '$T/err'"
+ok "released with no heldAnswer: failure logged" "grep '\"issue\":\"ENG-24\"' '$SF/logs/factory.jsonl' | grep -qi 'heldOutcome is released'"
+
+echo "--- held questions or an escalated hold with no heldAnswer continue with a warning"
+claim_held ENG-30 '{"issue":"ENG-30","stage":"claimed","heldQuestions":["Which port?"]}'
+OUT=$("$SF/bin/stage.sh" ENG-30 triage 2>"$T/err"); rc=$?
+ok "heldQuestions without heldAnswer: exit 0" "[ $rc = 0 ]"
+ok "heldQuestions without heldAnswer: prints a spec" "[ -n '$OUT' ] && [ -s '$OUT' ]"
+ok "heldQuestions without heldAnswer: spec has no block" "! grep -q 'Recorded answers for this held ticket' '$OUT'"
+ok "heldQuestions without heldAnswer: warning on stderr" "grep -qi 'warning' '$T/err'"
+ok "heldQuestions without heldAnswer: warning in factory.jsonl" "grep '\"issue\":\"ENG-30\"' '$SF/logs/factory.jsonl' | grep -qi 'warning'"
+
+claim_held ENG-31 '{"issue":"ENG-31","stage":"claimed","heldOutcome":"escalated","heldAnsweredBy":"owner"}'
+OUT=$("$SF/bin/stage.sh" ENG-31 triage 2>"$T/err"); rc=$?
+ok "escalated hold without heldAnswer: exit 0" "[ $rc = 0 ]"
+ok "escalated hold without heldAnswer: prints a spec" "[ -n '$OUT' ] && [ -s '$OUT' ]"
+ok "escalated hold without heldAnswer: spec has no block" "! grep -q 'Recorded answers for this held ticket' '$OUT'"
+ok "escalated hold without heldAnswer: warning on stderr" "grep -qi 'warning' '$T/err'"
+ok "escalated hold without heldAnswer: warning in factory.jsonl" "grep '\"issue\":\"ENG-31\"' '$SF/logs/factory.jsonl' | grep -qi 'warning'"
+
+echo "--- a ticket that was never held gets the same spec as today"
+claim_held ENG-32 '{"issue":"ENG-32","stage":"claimed"}'
+SPEC32=$("$SF/bin/stage.sh" ENG-32 dev 2>"$T/err32"); rc32=$?
+SPEC33=$("$SF/bin/stage.sh" ENG-33 dev 2>"$T/err33"); rc33=$?
+ok "never held claim: exit 0" "[ $rc32 = 0 ]"
+ok "never held no claim: exit 0" "[ $rc33 = 0 ]"
+sed 's/ENG-32/KEY/g' "$SPEC32" > "$T/spec32.norm"
+sed 's/ENG-33/KEY/g' "$SPEC33" > "$T/spec33.norm"
+ok "never held claim spec matches the no-claim spec" "cmp -s '$T/spec32.norm' '$T/spec33.norm'"
+ok "never held spec has no recorded answers label" "! grep -q 'Recorded answers for this held ticket' '$SPEC32' && ! grep -q 'Recorded answers for this held ticket' '$SPEC33'"
 
 echo "passed: $pass, failed: $fail"
 [ "$fail" = 0 ]
