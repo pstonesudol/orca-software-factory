@@ -1,9 +1,9 @@
 #!/bin/bash
 # tests/findings-suite.sh [REPO_DIR]
 # Self contained stub test for bin/findings.sh, the review round loop in bin/stage.sh,
-# bin/review-stage.sh, bin/review-comment.sh and the STOP exit 6 in bin/run.sh. Uses a fake
-# HOME, stub gh and orca on PATH and a temp checkout; never touches real gh, orca, Linear or
-# the network.
+# bin/review-stage.sh (bot finish and worker-finish), bin/review-comment.sh, the STOP exit 6
+# in bin/run.sh and its handling in bin/recover.sh. Uses a fake HOME, stub gh and orca on
+# PATH and a temp checkout; never touches real gh, orca, Linear or the network.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-findings.XXXXXX") || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub" "$T/co"
@@ -144,6 +144,7 @@ rc=0; out=$("$SF/bin/findings.sh" record ENG-5 80 CHANGES_REQUESTED "$T/r3.md" c
 : "$out"
 ok "third record: exits 0 and prints the summary and STOP line" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -qx 'round=3 findings=1 blocking=1 new=1 repeated=0 changesRequested=3' && printf '%s\n' \"\$out\" | grep -q '^STOP: '"
 ok "third record: sets stop and ownerQuestionAt" "jq -e '.reviewRounds.stop==true and (.reviewRounds.ownerQuestionAt|type)==\"string\"' '$SF/state/claims/test-app/ENG-5/state.json' >/dev/null"
+ok "third record: parks the claim with onHold true" "jq -e '.onHold==true' '$SF/state/claims/test-app/ENG-5/state.json' >/dev/null"
 ok "third record: writes the question file with the findings of all three rounds" "[ -s '$SF/tmp/ENG-5-review-rounds-question.md' ] && grep -q 'Alpha finding from round one' '$SF/tmp/ENG-5-review-rounds-question.md' && grep -q 'Beta finding from round two' '$SF/tmp/ENG-5-review-rounds-question.md' && grep -q 'Gamma finding from round three' '$SF/tmp/ENG-5-review-rounds-question.md'"
 ok "third record: logs review_rounds_stop exactly once" "jq -se '[.[] | select(.event==\"review_rounds_stop\")] | length==1' '$SF/logs/factory.jsonl' >/dev/null"
 OQ3=$(field ENG-5 '.reviewRounds.ownerQuestionAt')
@@ -161,6 +162,7 @@ ok "fourth record: review_rounds_stop is still logged once" "jq -se '[.[] | sele
 ok "fourth record: the question file is not rewritten" "! grep -q 'Delta finding from round four' '$SF/tmp/ENG-5-review-rounds-question.md'"
 rc=0; "$SF/bin/findings.sh" resume ENG-5 > "$T/resume.out" 2>&1 || rc=$?
 ok "resume: exits 0, prints resumed and clears stop and ownerQuestionAt" "[ $rc = 0 ] && grep -q 'resumed ENG-5' '$T/resume.out' && jq -e '.reviewRounds.stop==false and .reviewRounds.ownerQuestionAt==null' '$SF/state/claims/test-app/ENG-5/state.json' >/dev/null"
+ok "resume: clears onHold and refreshes progress" "jq -e '.onHold==false and (.stageStartedAt|type)==\"string\" and (.updatedAt|type)==\"string\"' '$SF/state/claims/test-app/ENG-5/state.json' >/dev/null"
 ok "resume: logs the resume" "grep -q 'review rounds resumed' '$SF/logs/factory.jsonl'"
 : > "$STUB_LOG"
 rc=0; "$SF/bin/run.sh" ENG-5 fix stub/model "$T/extra.md" > "$T/run-resume.out" 2>&1 || rc=$?
@@ -214,7 +216,98 @@ ok "unmarked reply: records round 1 with count 0 and no findings" "jq -e '(.revi
 ok "unmarked reply: logs the no marked findings note" "jq -se 'map(select(.issue==\"ENG-8\" and (.result | test(\"reviewer reply has no marked findings\")))) | length==1' '$SF/logs/factory.jsonl' >/dev/null"
 ok "unmarked reply: still logs a review_verdict line with findings 0" "jq -se '[.[] | select(.event==\"review_verdict\" and .pr==88)] | length==1 and .[0].findings==0 and .[0].round==1' '$SF/logs/factory.jsonl' >/dev/null"
 
-echo "--- 9. no em dash or en dash in the new script, suite or changed docs"
+echo "--- 9. marked finding shapes, bold wrappers and wrapped continuation lines"
+claim ENG-9 review
+cat > "$T/shapes.md" <<'EOF'
+Review prose before the findings.
+- FINDING 1 [blocking]: Bullet marked finding
+2. FINDING 2 [blocking]: Numbered marked finding
+**FINDING 3 [blocking]:** Bold marked finding
+FINDING 4 [non-blocking]: Wrapped finding starts here
+  and continues on the next line
+EOF
+rc=0; out=$("$SF/bin/findings.sh" record ENG-9 91 CHANGES_REQUESTED "$T/shapes.md" ffff666 2>&1) || rc=$?
+: "$out"
+ok "shapes record: exits 0 and counts all four findings" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -qx 'round=1 findings=4 blocking=3 new=4 repeated=0 changesRequested=1'"
+ok "shapes record: keeps bullet, numbered and bold finding text" "jq -e '.reviewRounds.findings[0].text==\"Bullet marked finding\" and .reviewRounds.findings[1].text==\"Numbered marked finding\" and .reviewRounds.findings[2].text==\"Bold marked finding\" and .reviewRounds.findings[2].blocking==true' '$SF/state/claims/test-app/ENG-9/state.json' >/dev/null"
+ok "shapes record: joins wrapped continuation lines to the finding text" "jq -e '.reviewRounds.findings[3].text==\"Wrapped finding starts here and continues on the next line\" and .reviewRounds.findings[3].blocking==false' '$SF/state/claims/test-app/ENG-9/state.json' >/dev/null"
+
+echo "--- 10. a CHANGES_REQUESTED with no marked findings warns loudly"
+claim ENG-10 review
+printf 'Review prose with no marked finding lines.\n' > "$T/unmarked-cr.md"
+rc=0; out=$("$SF/bin/findings.sh" record ENG-10 92 CHANGES_REQUESTED "$T/unmarked-cr.md" 1111222 2>"$T/unmarked-cr.err") || rc=$?
+: "$out"
+ok "unmarked CHANGES_REQUESTED: exits 0 and records count 0" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -qx 'round=1 findings=0 blocking=0 new=0 repeated=0 changesRequested=1' && jq -e '.reviewRounds.rounds[0].count==0' '$SF/state/claims/test-app/ENG-10/state.json' >/dev/null"
+ok "unmarked CHANGES_REQUESTED: prints and logs a loud warning" "grep -q 'WARNING: CHANGES_REQUESTED recorded 0 findings' '$T/unmarked-cr.err' && grep -q 'WARNING: CHANGES_REQUESTED recorded 0 findings' '$SF/logs/factory.jsonl'"
+
+echo "--- 11. the worker review route records every verdict including CHANGES_REQUESTED"
+claim ENG-11 review
+: > "$SF/logs/factory.jsonl"; : > "$STUB_LOG"
+mkdir -p "$HOME/orca/workspaces/test-app/eng-11-wt"
+cat > "$T/worker-reply1.md" <<'EOF'
+REVIEW: CHANGES REQUESTED
+HEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+MODEL: worker-reviewer
+FINDING 1 [blocking]: Worker route finding one
+FINDING 2 [non-blocking]: Worker route finding two
+EOF
+printf 'Extra instructions for the fix.\n' > "$T/extra-w.md"
+rc=0; out=$("$SF/bin/review-stage.sh" worker-finish ENG-11 93 "$T/worker-reply1.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
+: "$out"
+ok "worker-finish first CHANGES_REQUESTED: exits 3 and posts the review comment" "[ $rc = 3 ] && grep -q '^gh pr comment 93 ' '$STUB_LOG'"
+ok "worker-finish first CHANGES_REQUESTED: records round 1 and findings on the claim" "jq -e '.reviewRounds.rounds[0] | .round==1 and .verdict==\"CHANGES_REQUESTED\" and .count==2 and .blocking==1 and (.ids|join(\",\"))==\"F1,F2\"' '$SF/state/claims/test-app/ENG-11/state.json' >/dev/null"
+ok "worker-finish first CHANGES_REQUESTED: logs one review_verdict line" "jq -se '[.[] | select(.event==\"review_verdict\" and .pr==93)] | length==1 and .[0].verdict==\"CHANGES_REQUESTED\" and .[0].round==1 and .[0].findings==2' '$SF/logs/factory.jsonl' >/dev/null"
+rc=0; SPEC=$("$SF/bin/stage.sh" ENG-11 fix "$T/extra-w.md" 2>"$T/stage-err-w") || rc=$?
+ok "worker-finish first CHANGES_REQUESTED: the fix prompt lists the worker route findings" "[ $rc = 0 ] && grep -q 'F1 ' '$SPEC' && grep -q 'Worker route finding one' '$SPEC' && grep -q 'F2 ' '$SPEC' && grep -q 'Worker route finding two' '$SPEC'"
+cat > "$T/worker-reply2.md" <<'EOF'
+REVIEW: CHANGES REQUESTED
+HEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+MODEL: worker-reviewer
+FINDING 1 [blocking]: Worker route finding one
+FINDING 3 [blocking]: Worker route finding three
+EOF
+rc=0; out=$("$SF/bin/review-stage.sh" worker-finish ENG-11 93 "$T/worker-reply2.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
+: "$out"
+ok "worker-finish second CHANGES_REQUESTED: exits 3 and counts new and repeated findings" "[ $rc = 3 ] && printf '%s\n' \"\$out\" | grep -q '^round=2 findings=2 blocking=2 new=1 repeated=1 changesRequested=2$'"
+cat > "$T/worker-reply3.md" <<'EOF'
+REVIEW: CHANGES REQUESTED
+HEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+MODEL: worker-reviewer
+FINDING 3 [blocking]: Worker route finding three
+EOF
+rc=0; out=$("$SF/bin/review-stage.sh" worker-finish ENG-11 93 "$T/worker-reply3.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
+: "$out"
+ok "worker-finish third CHANGES_REQUESTED: exits 3, prints STOP and parks the claim" "[ $rc = 3 ] && printf '%s\n' \"\$out\" | grep -q '^STOP: ' && jq -e '.reviewRounds.stop==true and .onHold==true and (.reviewRounds.ownerQuestionAt|type)==\"string\"' '$SF/state/claims/test-app/ENG-11/state.json' >/dev/null"
+ok "worker-finish third CHANGES_REQUESTED: writes one owner question with the worker route findings" "[ -s '$SF/tmp/ENG-11-review-rounds-question.md' ] && grep -q 'Worker route finding one' '$SF/tmp/ENG-11-review-rounds-question.md' && grep -q 'Worker route finding three' '$SF/tmp/ENG-11-review-rounds-question.md' && jq -se '[.[] | select(.event==\"review_rounds_stop\")] | length==1' '$SF/logs/factory.jsonl' >/dev/null"
+: > "$STUB_LOG"
+rc=0; "$SF/bin/run.sh" ENG-11 fix stub/model "$T/extra-w.md" > "$T/run-worker-stop.out" 2>&1 || rc=$?
+ok "worker-finish third CHANGES_REQUESTED: run.sh fix exits 6 and starts no worker" "[ $rc = 6 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+
+echo "--- 12. recover.sh handles the review round stop exit 6 without an attempt"
+for k in $("$SF/bin/claimctl.sh" active); do "$SF/bin/claimctl.sh" set-stage "$k" "done"; done
+claim ENG-12 dev
+mkdir -p "$HOME/orca/workspaces/test-app/eng-12-wt"
+F12="$SF/state/claims/test-app/ENG-12/state.json"
+jq --arg n "$(date -u +%FT%TZ)" '.startedAt=$n | .stageStartedAt=$n | .updatedAt=$n' "$F12" > "$T/f12.tmp" && mv "$T/f12.tmp" "$F12"
+cp "$SF/bin/run.sh" "$T/real-run.sh"
+cat > "$SF/bin/run.sh" <<'EOS'
+#!/bin/bash
+echo "run.sh stub at the review round limit" >&2
+exit 6
+EOS
+chmod +x "$SF/bin/run.sh"
+: > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"
+rc=0; "$SF/bin/recover.sh" > "$T/recover6.out" 2>&1 || rc=$?
+cp "$T/real-run.sh" "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
+ok "recover exit 6: exits 0 and reports the review round limit" "[ $rc = 0 ] && grep -q 'review round limit' '$T/recover6.out'"
+ok "recover exit 6: does not log a failed resume or charge an attempt" "! grep -q 'resume of ENG-12 failed' '$T/recover6.out' && jq -e '(.attempts // 0)==0 and .stage==\"dev\"' '$F12' >/dev/null"
+ok "recover exit 6: starts no worker" "! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+"$SF/bin/claimctl.sh" set-field ENG-12 onHold true
+: > "$STUB_LOG"
+"$SF/bin/recover.sh" > "$T/recover6b.out" 2>&1
+ok "after the stop parks the claim, recover skips it as parked on the owner decision" "grep -q 'skip ENG-12: parked on owner decision' '$T/recover6b.out' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+
+echo "--- 13. no em dash or en dash in the new script, suite or changed docs"
 DASH=$(LC_ALL=C grep -nE $'\xe2\x80\x94|\xe2\x80\x93' "$D/bin/findings.sh" "$D/tests/findings-suite.sh" "$D/docs/PLAYBOOK.md" "$D/docs/GUIDE.md" "$D/ofs/stages/code-review.md" "$D/ofs/stages/remediate.md" "$D/bots/code-reviewer/SOUL.md" "$D/changelog.d/DEV-572.md" 2>/dev/null || true)
 if [ -z "$DASH" ]; then
   ok "no added script, test or documentation text contains an em dash or en dash" "[ 1 = 1 ]"
