@@ -34,7 +34,7 @@ case "$1 $2" in
         printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"completed","completedAt":"%s","progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"succeeded","stage":"settled","updatedAt":"%s"},"projection":{"stage":{"worker":"succeeded","dispatch":"completed","detail":"settled","activity":"unknown"},"liveness":{"verdict":"exited","source":"resource_release"},"resource":{"releaseState":"released","terminalState":"released"},"nextAction":{"kind":"none","argv":[]}},"terminalResource":{"releaseState":"released"}}}' "$d" "${WORKER_SHOW_AT:-2026-01-01T00:00:00Z}" "$d" "${WORKER_SHOW_AT:-2026-01-01T00:00:00Z}";;
       live-working|live-idle)
         act=working; [ "${WORKER_SHOW_MODE:-live-working}" = live-idle ] && act=done
-        printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"dispatched","completedAt":null,"progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"ready","stage":"input_accepted","updatedAt":"%s"},"projection":{"stage":{"worker":"ready","dispatch":"dispatched","detail":"input_accepted","activity":"%s"},"liveness":{"verdict":"live","source":"execution_host"},"resource":{"releaseState":"not_requested","terminalState":"active"},"nextAction":{"kind":"none","argv":[]}}}' "$d" "$d" "${WORKER_SHOW_AT:-2026-01-01T00:00:00Z}" "$act";;
+        printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"dispatched","completedAt":null,"progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"ready","stage":"input_accepted","updatedAt":"%s"},"projection":{"stage":{"worker":"ready","dispatch":"dispatched","detail":"input_accepted","activity":"%s"},"liveness":{"verdict":"live","source":"execution_host"},"resource":{"releaseState":"not_requested","terminalState":"active"},"nextAction":{"kind":"none","argv":[]}}}}' "$d" "$d" "${WORKER_SHOW_AT:-2026-01-01T00:00:00Z}" "$act";;
       settled-only) echo '{"ok":true,"result":{"stage":"settled"}}';;
       running) echo '{"ok":true,"result":{"stage":"running"}}';;
       *) echo '{"ok":true,"result":{"stage":"running"}}';;
@@ -265,6 +265,15 @@ ok "plain active output still lists claims from both repositories" "out=\$(FACTO
 
 # 13. DEV-571: release releases the open terminal of a settled worker once and records it.
 CC() { FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" "$@"; }
+# Validate the live-worker fixture output before relying on the live-worker guard assertions below,
+# so malformed fixture JSON fails the suite instead of silently taking the unreadable-status path.
+live_fixture_ok() { # MODE ACTIVITY
+  local out
+  out=$(WORKER_SHOW_MODE="$1" "$T/stub/orca" orchestration worker-show --dispatch d --json --full) || return 1
+  printf '%s' "$out" | jq -e --arg a "$2" '.ok == true and .result.worker.state == "ready" and .result.projection.liveness.verdict == "live" and .result.projection.stage.activity == $a' >/dev/null
+}
+ok "live-working fixture emits valid JSON for a recognized live working worker" "live_fixture_ok live-working working"
+ok "live-idle fixture emits valid JSON for a recognized live idle worker" "live_fixture_ok live-idle done"
 export WORKER_SHOW_MODE=settled-reclaimable
 CC claim ENG-31 || exit 1
 CC set-field ENG-31 dispatchId disp-31
