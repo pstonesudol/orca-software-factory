@@ -24,7 +24,7 @@ release_needs_human() { # KEY REASON
   retry orca linear label add "$K" --label needs-human >/dev/null 2>&1
   retry orca linear comment add "$K" --body "Factory watchdog: $REASON. The claim is released and the issue is back in $RESET_STATE with needs-human for a person to look at. Authored by AI" >/dev/null 2>&1
   [ "$(jq -r '.kind // "impl"' "$(claim_dir "$K")/state.json")" = idea ] || retry orca linear status set "$K" --to "$RESET_STATE" >/dev/null 2>&1   # idea tickets keep their state
-  "$SF/bin/claimctl.sh" release "$K" released
+  "$SF/bin/claimctl.sh" release "$K" released "$REASON"
   log "$K" watchdog "released with needs-human: $REASON"
 }
 LOCK_HELD=0
