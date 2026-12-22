@@ -171,27 +171,39 @@ run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
 ok "blockerIssue Done at spec with a plan releases the hold and starts the developer" "[ \$rc = 0 ] && jq -e '.onHold==false and (.blockerIssue // null)==null and .stage==\"dev\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 1 ] && grep -q '^orca orchestration worker-start .*--model stub/a ' '$STUB_LOG'"
 ok "blockerIssue Done release logs one release-holds line" "[ \$(release_log_count) = 1 ] && grep -q 'DEV-271' '$SF/logs/factory.jsonl'"
 
-defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
+defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
 "$SF/bin/claimctl.sh" set-stage DEV-254 triage
 set_field onHold true; set_field blockerIssue DEV-271
 run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
-ok "blockerIssue Done at triage with no plan clears onHold only and starts no worker" "[ \$rc = 0 ] && jq -e '.onHold==false and (.blockerIssue // null)==null and .stage==\"triage\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 0 ]"
-ok "blockerIssue no-plan release logs one release-holds line" "[ \$(release_log_count) = 1 ]"
-: > "$STUB_LOG"
-env GH_TRY_FAST=1 "$SF/bin/recover.sh" --dry > "$T/recover-dry" 2>&1
-ok "recover.sh --dry reports the released no-plan claim as resumable" "grep -q 'WOULD resume DEV-254: relaunch stage triage' '$T/recover-dry'"
+ok "blockerIssue Done at triage with no plan resumes at the next stage and starts one worker" "[ \$rc = 0 ] && jq -e '.onHold==false and (.blockerIssue // null)==null and .stage==\"architect\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 1 ] && grep -q '^orca orchestration worker-start .*--model stub/a ' '$STUB_LOG'"
+ok "blockerIssue no-plan release logs one release-holds line naming the next stage" "[ \$(release_log_count) = 1 ] && grep -q 'next stage architect' '$SF/logs/factory.jsonl'"
 
-defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
-"$SF/bin/claimctl.sh" set-stage DEV-254 triage
+defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
+"$SF/bin/claimctl.sh" set-stage DEV-254 fix
 set_field onHold true; set_field blockerIssue DEV-271
 run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
+ok "blockerIssue Done at fix, the last stage, clears the hold and starts no worker" "[ \$rc = 0 ] && jq -e '.onHold==false and (.blockerIssue // null)==null and .stage==\"fix\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 0 ]"
+ok "blockerIssue Done at fix logs one release-holds line naming the resumed stage" "[ \$(release_log_count) = 1 ] && grep -q 'resume stage fix' '$SF/logs/factory.jsonl'"
+
+defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
+"$SF/bin/claimctl.sh" set-stage DEV-254 triage
+set_field onHold true; set_field blockerIssue DEV-271
+cp "$(state_file)" "$T/before.json"; cp "$P" "$T/pol.bak"
 add_claim DEV-255 dev
-cp "$P" "$T/pol.bak"
 jq '.limits.maxConcurrentImplementations=1' "$P" > "$T/p" && mv "$T/p" "$P"
-: > "$STUB_LOG"
-"$SF/bin/recover.sh" > "$T/recover-cap" 2>&1; rc=$?
+run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
+ok "a full global implementation cap leaves a settled no-plan blocker hold parked with no worker" "[ \$rc = 0 ] && cmp -s '$(state_file)' '$T/before.json' && [ \$(worker_count) = 0 ] && grep -q 'waiting for a free implementation slot (1 active, limit 1)' '$T/out'"
+rm -rf "$SF/state/claims/test-app/DEV-255"
+run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
+ok "a free global implementation slot releases the parked no-plan blocker hold and starts one worker" "[ \$rc = 0 ] && jq -e '.onHold==false and .stage==\"architect\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 1 ]"
 mv "$T/pol.bak" "$P"
-ok "recover.sh does not relaunch a released no-plan claim when another claim took the slot" "[ \$rc = 0 ] && [ \$(worker_count) = 0 ] && jq -e '.stage==\"triage\"' '$(state_file)' >/dev/null && grep -q 'skip DEV-254: over global implementation cap (2 active, limit 1)' '$T/recover-cap'"
+
+defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
+"$SF/bin/claimctl.sh" set-stage DEV-254 triage
+set_field onHold true; set_field blockerIssue DEV-271
+cp "$(state_file)" "$T/before.json"
+env GH_TRY_FAST=1 STUB_LINEAR_STATES='{"DEV-271":"Done"}' "$SF/bin/release-holds.sh" --dry > "$T/dry-no-plan" 2>&1
+ok "--dry on a settled no-plan blocker hold names the resumed stage and changes nothing" "grep -q 'WOULD release DEV-254: DEV-271 settled (resume stage architect)' '$T/dry-no-plan' && cmp -s '$(state_file)' '$T/before.json' && [ \$(worker_count) = 0 ]"
 
 defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
 add_claim DEV-271 dev
@@ -360,5 +372,13 @@ summary_check "overlap PR hold" "ok DEV-254: waiting for PR 19 (no timeout)" "sk
 summary_check "overlap ticket hold" "ok DEV-254: waiting for DEV-255 (no timeout)" "skip DEV-254: waiting for DEV-255 (bin/release-holds.sh handles it)" overlapIssue DEV-255 overlapFiles bin/merge.sh
 summary_check "blocker ticket hold" "ok DEV-254: waiting for DEV-271 (no timeout)" "skip DEV-254: waiting for DEV-271 (bin/release-holds.sh handles it)" blockerIssue DEV-271
 summary_check "owner decision hold" "ok DEV-254: parked on owner decision (no timeout)" "skip DEV-254: parked on owner decision (no recovery)"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
+set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.sh
+cp "$SF/bin/claimctl.sh" "$T/claimctl.real"
+printf '#!/bin/bash\n[ "$1" = active ] && [ "$#" = 1 ] && [ -n "${FACTORY_PROJECT:-}" ] && { echo "simulated claimctl active failure" >&2; exit 1; }\nexec "%s" "$@"\n' "$T/claimctl.real" > "$SF/bin/claimctl.sh"; chmod +x "$SF/bin/claimctl.sh"
+rc=0; env GH_TRY_FAST=1 "$SF/bin/release-holds.sh" > "$T/active-fail-out" 2> "$T/active-fail-err" || rc=$?
+mv "$T/claimctl.real" "$SF/bin/claimctl.sh"
+ok "a failed claimctl.sh active exits 2, never a quiet no held claims" "[ \$rc = 2 ] && grep -q 'cannot list active claims' '$T/active-fail-err' && ! grep -q 'no held claims' '$T/active-fail-out'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

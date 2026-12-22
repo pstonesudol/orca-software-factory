@@ -1,10 +1,13 @@
 #!/bin/bash
-# release-holds.sh [--dry]   run by the health sweep right after approvals.sh.
+# release-holds.sh [--dry]   run by the health sweep right after approvals.sh, and by the intake sweep before it claims.
 # For every active claim parked on a blocker (overlapPr, overlapIssue or blockerIssue), recheck whether that pull request
 # merged or closed or that ticket is Done, Canceled or no longer active. When it settled, reserve a free global
-# implementation slot, rerun bin/overlap.sh under the per-ticket claim lock and release the hold. If the gate passes,
-# advance the stage and start the developer worker; if it exits 1 the claim stays held behind the new blocker; if it exits
-# 2 leave the hold and log why. A blocker hold is never cleared before the gate runs, so a failed or interrupted release
+# implementation slot. For an overlap hold, or a blocker hold once a plan exists (stage spec or dev), rerun
+# bin/overlap.sh under the per-ticket claim lock and release the hold. If the gate passes, advance the stage and start
+# the developer worker; if it exits 1 the claim stays held behind the new blocker; if it exits 2 leave the hold and log
+# why. For a blocker hold recorded before a plan exists (any other stage, for example triage's "wait for DEV-271"),
+# skip the gate and resume straight at the next non-skipped stage after the held one, starting that stage's worker
+# with no human step. A blocker hold is never cleared before this decision runs, so a failed or interrupted release
 # cannot leave an owner-decision hold behind. An owner-decision hold (onHold true with none of those three fields) is
 # never touched.
 . "$(dirname "$0")/lib.sh"
@@ -49,7 +52,10 @@ model_role_for_stage() { # stage -> policy model role
 }
 ERRF=$(mktemp "${TMPDIR:-/tmp}/release-holds-err.XXXXXX" 2>/dev/null) || ERRF="$TMP/release-holds-err.$$"
 trap 'rm -f "$ERRF"' EXIT
-ACTIVE=$("$SF/bin/claimctl.sh" active)
+if ! ACTIVE=$("$SF/bin/claimctl.sh" active); then
+  echo "release-holds: cannot list active claims" >&2
+  exit 2
+fi
 GLOBAL_ACTIVE_OK=1
 if ! GLOBAL_ACTIVE=$(FACTORY_PROJECT='' "$SF/bin/claimctl.sh" active 2>/dev/null); then
   GLOBAL_ACTIVE=""
@@ -202,25 +208,47 @@ for K in $ACTIVE; do
     fi
   fi
   if [ "$KIND" = "blocker" ] && [ "$GATE" = 0 ]; then
+    resolve_skip_list
+    NEXT=$(next_stage "$STAGE")
     if [ $DRY = 1 ]; then
-      echo "WOULD release $K: $LABEL settled (resume stage $STAGE)"
-    else
-      # Clear onHold first so an interrupted clear cannot leave onHold true with no
-      # blocker field, which hold_kind would read as an owner-decision hold.
-      if ! "$SF/bin/claimctl.sh" set-field "$K" onHold false; then
-        echo "skip $K: cannot clear hold"
-        log "$K" release-holds "skip: cannot clear hold"
-        unlock_claim; continue
+      if [ -n "$NEXT" ]; then
+        echo "WOULD release $K: $LABEL settled (resume stage $NEXT)"
+      else
+        echo "WOULD release $K: $LABEL settled (resume stage $STAGE)"
       fi
-      if ! "$SF/bin/claimctl.sh" set-field "$K" blockerIssue null; then
-        echo "skip $K: cannot clear blockerIssue"
-        log "$K" release-holds "skip: cannot clear blockerIssue"
-        unlock_claim; continue
-      fi
+      unlock_claim; continue
+    fi
+    # Clear onHold first so an interrupted clear cannot leave onHold true with no
+    # blocker field, which hold_kind would read as an owner-decision hold.
+    if ! "$SF/bin/claimctl.sh" set-field "$K" onHold false; then
+      echo "skip $K: cannot clear hold"
+      log "$K" release-holds "skip: cannot clear hold"
+      unlock_claim; continue
+    fi
+    if ! "$SF/bin/claimctl.sh" set-field "$K" blockerIssue null; then
+      echo "skip $K: cannot clear blockerIssue"
+      log "$K" release-holds "skip: cannot clear blockerIssue"
+      unlock_claim; continue
+    fi
+    if [ -z "$NEXT" ]; then
+      # No stage follows the held one (STAGE is already fix, or not a recognised pipeline
+      # stage): fall back to resuming the recorded stage itself, as recover.sh would.
       log "$K" release-holds "released: $LABEL settled, resume stage $STAGE"
       echo "released $K: $LABEL settled, resume stage $STAGE"
+      unlock_claim; continue
     fi
-    unlock_claim; continue
+    # Triage sets a blocker hold only after it already decided PROCEED, so the ticket
+    # resumes at the next non-skipped stage (architect, after triage) instead of rerunning
+    # the held stage: no gate applies here since no plan exists yet to compare for overlap.
+    ROLE=$(model_role_for_stage "$NEXT")
+    MODEL=$(jq -r --arg r "$ROLE" '.models[$r][0] // .models.developer[0] // empty' "$POL")
+    "$SF/bin/claimctl.sh" set-stage "$K" "$NEXT"
+    log "$K" release-holds "released: $LABEL settled, next stage $NEXT"
+    echo "released $K: $LABEL settled, starting $NEXT"
+    unlock_claim
+    "$SF/bin/run.sh" "$K" "$NEXT" "$MODEL"; RRC=$?
+    [ "$RRC" = 5 ] && echo "skip $K: stage $NEXT busy (per-ticket claim lock held); retry next sweep"
+    continue
   fi
   if [ $DRY = 1 ]; then
     echo "WOULD release $K: $LABEL settled, rerun overlap gate"

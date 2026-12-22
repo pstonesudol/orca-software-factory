@@ -222,6 +222,20 @@ mv "$T/approvals.real" "$SF/bin/approvals.sh"
 ok "a dry run exiting nonzero exits 2, never 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err' && grep -q 'simulated approvals failure' '$T/err'"
 
 defaults
+cp "$SF/bin/release-holds.sh" "$T/release-holds.real"
+printf '#!/bin/bash\necho "WOULD release ENG-9: PR 19 settled (resume stage dev)"\nexit 0\n' > "$SF/bin/release-holds.sh"; chmod +x "$SF/bin/release-holds.sh"
+run
+mv "$T/release-holds.real" "$SF/bin/release-holds.sh"
+ok "a settled hold from release-holds --dry wakes the health precheck" "[ $rc = 0 ]"
+
+defaults
+cp "$SF/bin/release-holds.sh" "$T/release-holds.real"
+printf '#!/bin/bash\necho "simulated release-holds failure" >&2\nexit 1\n' > "$SF/bin/release-holds.sh"; chmod +x "$SF/bin/release-holds.sh"
+run
+mv "$T/release-holds.real" "$SF/bin/release-holds.sh"
+ok "release-holds --dry exiting nonzero exits 2, never 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err' && grep -q 'simulated release-holds failure' '$T/err'"
+
+defaults
 run STUB_LIST_FAIL=1
 ok "a failed pull request list exits 2 with the forge message" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err' && grep -q 'simulated pull request list failure' '$T/err'"
 
