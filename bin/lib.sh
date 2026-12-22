@@ -67,14 +67,15 @@ worker_settled() { # DISPATCH -> 0 only if confirmed settled
   printf '%s' "$o" | jq -e '.ok == true and .result.stage == "settled"' >/dev/null 2>&1
 }
 # Probe a worker for the watchdog gate. One worker-show --json --full call sets:
-#   WORKER_STATUS       live, exited, unknown, or gone when DISPATCH is empty
-#   WORKER_ACTIVITY     the reported activity word, or unknown
-#   WORKER_SILENT_MIN   whole minutes since evidence.lastObservedAt, or empty when absent/unreadable
+#   WORKER_STATUS          live, exited, unknown, or gone when DISPATCH is empty
+#   WORKER_ACTIVITY        the reported activity word, or unknown
+#   WORKER_SILENT_MIN      whole minutes since evidence.lastObservedAt, or empty when absent/unreadable
+#   WORKER_DISPATCH_STATUS the dispatch status word (dispatched, completed, failed), or empty when absent/unreadable
 # Returns 0 only when the probe was readable (live or exited), 1 otherwise. Never exits.
 worker_probe() { # DISPATCH
-  WORKER_STATUS=gone; WORKER_ACTIVITY=unknown; WORKER_SILENT_MIN=
+  WORKER_STATUS=gone; WORKER_ACTIVITY=unknown; WORKER_SILENT_MIN=; WORKER_DISPATCH_STATUS=
   [ -n "$1" ] || return 1
-  local o rc=0 parsed status activity silent now_ms
+  local o rc=0 parsed status activity silent dstatus now_ms
   o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || rc=$?
   # worker-show exits 1 for a missing dispatch, with error.code dispatch_not_found in the JSON.
   # Read that response before rejecting a non-zero exit: a missing worker is gone, not unreadable.
@@ -85,24 +86,26 @@ worker_probe() { # DISPATCH
   if [ "$rc" -ne 0 ]; then WORKER_STATUS=unknown; return 1; fi
   now_ms=$(( $(now_epoch) * 1000 ))
   parsed=$(printf '%s' "$o" | jq -r --argjson now "$now_ms" '
-    if .ok == false and .error.code == "dispatch_not_found" then "exited\tunknown\t"
-    elif .ok != true then "unknown\tunknown\t"
+    if .ok == false and .error.code == "dispatch_not_found" then "exited\tunknown\t\t"
+    elif .ok != true then "unknown\tunknown\t\t"
     else
       ((.result.projection.liveness.verdict // (if (.result.liveness|type)=="object" then .result.liveness.verdict else .result.liveness end) // "") | if type=="string" then . else "" end) as $v
       | ((.result.projection.stage.activity // .result.activity // "") | if type=="string" then . else "" end) as $a
       | (.result.projection.evidence.lastObservedAt) as $obs
+      | ((.result.dispatch.status // "") | if type=="string" then . else "" end) as $ds
       | (if $v == "live" then "live"
          elif ($v == "exited" or $v == "stopped" or $v == "settled" or $v == "dead" or $v == "gone") then "exited"
          else "unknown" end) as $st
       | (if $a == "" then "unknown" else $a end) as $act
       | (if ($obs|type) == "number" then (((($now - $obs) / 60000) | floor) | if . < 0 then 0 else . end) else "" end) as $sil
-      | [$st, $act, ($sil|tostring)] | @tsv
+      | [$st, $act, ($sil|tostring), $ds] | @tsv
     end' 2>/dev/null) || { WORKER_STATUS=unknown; return 1; }
   [ -n "$parsed" ] || { WORKER_STATUS=unknown; return 1; }
-  IFS=$'\t' read -r status activity silent <<< "$parsed"
+  IFS=$'\t' read -r status activity silent dstatus <<< "$parsed"
   WORKER_STATUS=${status:-unknown}
   WORKER_ACTIVITY=${activity:-unknown}
   WORKER_SILENT_MIN=$silent
+  WORKER_DISPATCH_STATUS=$dstatus
   case "$WORKER_STATUS" in
     live|exited) return 0;;
     *) WORKER_STATUS=unknown; return 1;;

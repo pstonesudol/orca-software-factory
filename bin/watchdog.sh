@@ -14,9 +14,12 @@
 # an active CI wait exemption is recorded on the claim so recover.sh preserves it through the following sweep.
 # Before a stage timeout releases an ordinary claim, the claim's worker is probed: a live worker with recent activity
 # is kept (limits.workerSilenceMinutes, default 30) up to a hard cap (limits.workerHardCapMinutes, default 180), while
-# an exited, missing or silent worker is stopped and released. An unreadable worker status keeps the claim for one
-# sweep and releases on the next. awaiting-approval, onHold and reviewWaitUntil claims return before this gate, and
-# CI wait limits and permanent CI failures release regardless of the worker, so the DEV-547 guarantees stay intact.
+# an exited, missing or silent worker is stopped and released. Activity "done" counts as finished only when the
+# dispatch is also completed or failed; otherwise the silence limit applies. An unreadable worker status keeps the
+# claim for one sweep and releases on the next, and a sweep that skips the probe clears the stale retry counter. The
+# hard cap is checked before the fresh push exemption, so a worker that keeps pushing cannot hold a slot forever.
+# awaiting-approval, onHold and reviewWaitUntil claims return before this gate, and CI wait limits and permanent CI
+# failures release regardless of the worker, so the DEV-547 guarantees stay intact.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
 LIMIT=$(policy '.limits.stageTimeoutMinutes // 45')
@@ -47,14 +50,18 @@ worker_gate() { # K F STAGE IDLE_AGE DRY
   fi
   D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null)
   [ -n "$D" ] || return 0
+  PROBED=1
   worker_probe "$D"
   if [ "$WORKER_STATUS" = exited ]; then
     log "$K" watchdog "worker $D has exited"
     return 0
   fi
   if [ "$WORKER_STATUS" = live ] && [ "$WORKER_ACTIVITY" = "done" ]; then
-    log "$K" watchdog "worker $D has finished (activity done)"
-    return 0
+    case "$WORKER_DISPATCH_STATUS" in
+      completed|failed)
+        log "$K" watchdog "worker $D has finished (activity done)"
+        return 0;;
+    esac
   fi
   if [ "$WORKER_STATUS" = live ] && [ -n "$WORKER_SILENT_MIN" ]; then
     if [ "$WORKER_SILENT_MIN" -le "$WORKER_SILENCE" ]; then
@@ -95,8 +102,20 @@ worker_gate() { # K F STAGE IDLE_AGE DRY
 }
 LOCK_HELD=0
 READ_FAILED=0
+PROBED=0
 unlock_claim() { # release the per-ticket lock held for the current claim, once
   [ "$LOCK_HELD" = 1 ] || return 0
+  # A sweep that never probed the worker breaks the chain of unreadable probes, so the next
+  # unreadable probe is a first try instead of releasing on a stale earlier failure.
+  if [ "$PROBED" = 0 ] && [ "$DRY" != 1 ] && [ -n "${F:-}" ] && [ -f "$F" ] \
+    && [ "$(jq -r '.stage // ""' "$F" 2>/dev/null)" != released ]; then
+    local fails
+    fails=$(jq -r '.workerProbeFails // 0' "$F" 2>/dev/null)
+    case "$fails" in ''|*[!0-9]*) fails=0;; esac
+    if [ "$fails" != 0 ]; then
+      "$SF/bin/claimctl.sh" set-field "$K" workerProbeFails 0 >/dev/null 2>&1
+    fi
+  fi
   "$SF/bin/claimctl.sh" unlock "$K"
   LOCK_HELD=0
 }
@@ -107,6 +126,7 @@ for K in $("$SF/bin/claimctl.sh" active all); do
     continue
   fi
   LOCK_HELD=1
+  PROBED=0
   F="$(claim_dir "$K")/state.json"
   SINCE=$(progress_since "$F")
   AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
@@ -167,6 +187,8 @@ for K in $("$SF/bin/claimctl.sh" active all); do
     fi
     RELEASE=0; [ "$AGE" -gt "$LIMIT" ] && RELEASE=1
     RELEASE_CI=0
+    CAPPED=0
+    if [ "$AGE_NOHB" -gt "$WORKER_HARD_CAP" ]; then CAPPED=1; RELEASE=1; fi
     if [[ "$PR" =~ ^[0-9]+$ ]]; then
       ci_wait_info "$K" "$F" "$PR" "$DRY"; CI_RC=$?
       if [ "$CI_RC" = 13 ] || [ "$CI_RC" = 14 ]; then
@@ -177,7 +199,7 @@ for K in $("$SF/bin/claimctl.sh" active all); do
         READ_FAILED=1
         unlock_claim; continue
       fi
-      if [ -n "$CI_PUSH_AGE" ] && [ "$CI_PUSH_AGE" -le "$LIMIT" ]; then
+      if [ "$CAPPED" = 0 ] && [ -n "$CI_PUSH_AGE" ] && [ "$CI_PUSH_AGE" -le "$LIMIT" ]; then
         REASON="stage $STAGE, PR $PR pushed ${CI_PUSH_AGE}m ago, not released"
         echo "ok $K: $REASON"
         log "$K" watchdog "$REASON"

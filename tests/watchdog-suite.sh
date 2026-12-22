@@ -340,9 +340,14 @@ OBS2=$(( (NOW_S - 120) * 1000 ))
 OBS10=$(( (NOW_S - 600) * 1000 ))
 OBS90=$(( (NOW_S - 5400) * 1000 ))
 set_dispatch() { jq --arg d "$1" '.dispatchId=$d' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; }
-worker_json() { # LIVENESS ACTIVITY LAST_OBSERVED_AT_MS
-  jq -nc --arg v "$1" --arg a "$2" --argjson o "$3" \
-    '{ok:true,result:{stage:"running",liveness:$v,activity:$a,projection:{liveness:{verdict:$v},stage:{activity:$a},evidence:{lastObservedAt:$o}}}}'
+worker_json() { # LIVENESS ACTIVITY LAST_OBSERVED_AT_MS [DISPATCH_STATUS]
+  if [ -n "${4:-}" ]; then
+    jq -nc --arg v "$1" --arg a "$2" --argjson o "$3" --arg d "$4" \
+      '{ok:true,result:{stage:"running",dispatch:{status:$d},liveness:$v,activity:$a,projection:{liveness:{verdict:$v},stage:{activity:$a},evidence:{lastObservedAt:$o}}}}'
+  else
+    jq -nc --arg v "$1" --arg a "$2" --argjson o "$3" \
+      '{ok:true,result:{stage:"running",liveness:$v,activity:$a,projection:{liveness:{verdict:$v},stage:{activity:$a},evidence:{lastObservedAt:$o}}}}'
+  fi
 }
 set_default_limits() { jq '.limits.workerSilenceMinutes=30 | .limits.workerHardCapMinutes=180' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"; }
 
@@ -379,11 +384,30 @@ state fix "$OLD" "$OLD" "$OLD"; set_dispatch disp-gone
 STUB_WORKER_RC=1 STUB_WORKER_JSON="$GONE_JSON" "$SFT/bin/watchdog.sh" > "$T/log/watchdog-gone-real" 2>&1
 ok "dispatch_not_found (real): released with needs-human and the old wording" "grep -q '^released ENG-1: stage fix idle [0-9]*m' '$T/log/watchdog-gone-real' && grep -q 'released with needs-human: stage fix made no progress for [0-9]* minutes (limit 45)' '$SFT/logs/factory.jsonl' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null && ! grep -q 'status could not be read' '$SFT/logs/factory.jsonl'"
 
-# 2b. A finished worker with an open terminal reads live with activity done: released, not reported live and active.
+# 2b. A finished worker with an open terminal reads live with activity done and a completed dispatch: released, not reported live and active.
 state fix "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
-STUB_WORKER_JSON=$(worker_json live "done" "$OBS2") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-done" 2>&1
-ok "done activity worker (real): finished and released, not reported live and active" "grep -q '^released ENG-1: stage fix idle [0-9]*m' '$T/log/watchdog-done' && ! grep -q 'live and active' '$T/log/watchdog-done' && grep -q 'worker disp-1 has finished (activity done)' '$SFT/logs/factory.jsonl' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null"
+STUB_WORKER_JSON=$(worker_json live "done" "$OBS2" completed) "$SFT/bin/watchdog.sh" > "$T/log/watchdog-done" 2>&1
+ok "done activity worker with completed dispatch (real): finished and released, not reported live and active" "grep -q '^released ENG-1: stage fix idle [0-9]*m' '$T/log/watchdog-done' && ! grep -q 'live and active' '$T/log/watchdog-done' && grep -q 'worker disp-1 has finished (activity done)' '$SFT/logs/factory.jsonl' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null"
+
+# 2b1. Activity done with a failed dispatch is also finished: released at once.
+state fix "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json live "done" "$OBS2" failed) "$SFT/bin/watchdog.sh" > "$T/log/watchdog-done-failed" 2>&1
+ok "done activity worker with failed dispatch (real): finished and released" "grep -q '^released ENG-1: stage fix idle [0-9]*m' '$T/log/watchdog-done-failed' && grep -q 'worker disp-1 has finished (activity done)' '$SFT/logs/factory.jsonl' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null"
+
+# 2b2. Live with activity done but the dispatch still open: recent activity is kept, not released or stopped.
+state fix "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json live "done" "$OBS2" dispatched) "$SFT/bin/watchdog.sh" > "$T/log/watchdog-done-open" 2>&1
+ok "done activity with open dispatch and recent activity: kept as live and active" "grep -q 'ok ENG-1: stage fix idle [0-9]*m but worker disp-1 is live and active 2m ago, not released' '$T/log/watchdog-done-open' && ! grep -q 'has finished\|^released\|WOULD release' '$T/log/watchdog-done-open' && ! grep -q 'worker-stop' '$STUB_LOG' && ! grep -q 'needs-human' '$STUB_LOG' && '$C' active all | grep -qx ENG-1"
+ok "done activity with open dispatch: stage unchanged" "jq -e '.stage==\"fix\"' '$F' >/dev/null"
+
+# 2b3. Live with activity done and an open dispatch but silent: the silence limit still stops and releases it.
+state fix "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json live "done" "$OBS90" dispatched) "$SFT/bin/watchdog.sh" > "$T/log/watchdog-done-open-silent" 2>&1
+ok "done activity with open dispatch and silence past the limit: stopped and released" "grep -q 'live but silent for 9[0-9]m (silence limit 30m)' '$T/log/watchdog-done-open-silent' && grep -q 'orca orchestration worker-stop --dispatch disp-1' '$STUB_LOG' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null"
 
 # 3. Past the timeout with no dispatch recorded: released as today, no probe.
 state dev "$OLD" "$OLD" "$OLD"
@@ -479,6 +503,19 @@ jq '.workerProbeFails=1' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
 "$C" set-stage ENG-1 dev
 ok "set-stage drops workerProbeFails" "jq -e 'has(\"workerProbeFails\") | not' '$F' >/dev/null"
 
+# 10b. A sweep that skips the worker probe clears a stale failure count, so a later unreadable probe is a first try.
+state qa "$OLD" "$OLD" "$OLD"; set_pr 5; set_dispatch disp-1
+jq '.workerProbeFails=1' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_PUSHED_AT="$PUSHED_RECENT" \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-probefail-skip" 2>&1
+ok "fresh-push sweep that skips the probe clears stale workerProbeFails" "grep -q 'pushed 5m ago, not released' '$T/log/watchdog-probefail-skip' && jq -e '(.workerProbeFails // 0) == 0 and .stage==\"qa\"' '$F' >/dev/null"
+jq --arg o "$OLD" '.stage="dev" | .stageStartedAt=$o | .updatedAt=$o | .startedAt=$o | del(.heartbeatAt)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_RC=1 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-probefail-after-skip" 2>&1
+ok "after a skipped probe, one unreadable probe keeps the claim instead of releasing" "grep -q 'skip ENG-1: stage dev idle [0-9]*m but worker disp-1 status could not be read, not released' '$T/log/watchdog-probefail-after-skip' && ! grep -q '^released' '$T/log/watchdog-probefail-after-skip' && jq -e '.workerProbeFails==1 and .stage==\"dev\"' '$F' >/dev/null && ! grep -q 'needs-human' '$STUB_LOG'"
+
 # 11. CI paths ignore the live worker: pending past ciWaitMaxMinutes still releases, and permanent failure and fresh push are unchanged.
 state qa "$OLD" "$OLD" "$OLD"; set_pr 5; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
@@ -495,5 +532,10 @@ state qa "$OLD" "$OLD" "$OLD"; set_pr 5; set_dispatch disp-1
 STUB_WORKER_JSON=$(worker_json live working "$OBS2") STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_PUSHED_AT="$PUSHED_RECENT" \
   "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-live-fresh-push" 2>&1
 ok "fresh push inside the window keeps the claim without probing the worker" "grep -q 'ok ENG-1: stage qa, PR 5 pushed 5m ago, not released' '$T/log/watchdog-live-fresh-push' && ! grep -q 'worker-show' '$STUB_LOG'"
+state qa "$OLD240" "$OLD240" "$OLD240"; set_pr 5; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json live working "$OBS2") STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_PUSHED_AT="$PUSHED_RECENT" \
+  "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-fresh-push-hardcap" 2>&1
+ok "fresh push past the hard cap is capped, not exempted" "grep -q 'WOULD release ENG-1: stage qa idle [0-9]*m (limit 45m; stage qa ran 24[0-9]m, past the 180m hard cap)' '$T/log/watchdog-fresh-push-hardcap' && ! grep -q 'pushed 5m ago' '$T/log/watchdog-fresh-push-hardcap'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
