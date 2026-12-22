@@ -175,8 +175,14 @@ forge_github_unresolved_threads() { # REPO NUM -> integer
 
 forge_github_list_review_threads() { # REPO NUM -> [{id,author,authorIsBot,isResolved,path,line,repliesOk,replies}], oldest first
   local owner=${1%%/*} name=${1##*/} num=$2
-  local query out rc page acc after="" after_json endcursor hasnext
-  acc='[]'
+  local query out rc page after="" after_json endcursor hasnext accfile pagefile
+  # Review text (comment bodies) can be large; each page is combined into the running total through a temp file and
+  # jq's --slurpfile, never as a command-line argument (a single argument that large risks "argument list too long"
+  # on exec, most forcefully on Linux). Both files are removed when this function returns, on any exit path.
+  accfile=$(mktemp "${TMPDIR:-/tmp}/forge-github-threads.XXXXXX") || { echo "forge-github: could not create a temporary file for the review threads of pull request $num" >&2; return 1; }
+  pagefile=$(mktemp "${TMPDIR:-/tmp}/forge-github-threads.XXXXXX") || { rm -f "$accfile"; echo "forge-github: could not create a temporary file for the review threads of pull request $num" >&2; return 1; }
+  trap 'rm -f "$accfile" "$pagefile"' RETURN
+  printf '[]' > "$accfile"
   while :; do
     if [ -n "$after" ]; then
       after_json=$(printf '%s' "$after" | jq -Rs .) || return 1
@@ -204,7 +210,8 @@ forge_github_list_review_threads() { # REPO NUM -> [{id,author,authorIsBot,isRes
         body: (.body // "")
       }]
     }]') || { echo "forge-github: could not parse the review threads of pull request $num" >&2; return 1; }
-    acc=$(printf '%s' "$acc" | jq -c --argjson p "$page" '. + $p') || { echo "forge-github: could not combine the review threads of pull request $num" >&2; return 1; }
+    printf '%s' "$page" > "$pagefile" || { echo "forge-github: could not write the review threads of pull request $num" >&2; return 1; }
+    jq -c -n --slurpfile a "$accfile" --slurpfile p "$pagefile" '$a[0] + $p[0]' > "$accfile.next" && mv "$accfile.next" "$accfile" || { echo "forge-github: could not combine the review threads of pull request $num" >&2; return 1; }
     hasnext=$(printf '%s' "$out" | jq -r '.pageInfo.hasNextPage // false') || return 1
     [ "$hasnext" = true ] || break
     endcursor=$(printf '%s' "$out" | jq -r '.pageInfo.endCursor // empty') || return 1
@@ -212,7 +219,7 @@ forge_github_list_review_threads() { # REPO NUM -> [{id,author,authorIsBot,isRes
     [ "$endcursor" != "$after" ] || { echo "forge-github: pull request $num review thread cursor did not advance; refusing a truncated thread list" >&2; return 1; }
     after=$endcursor
   done
-  printf '%s\n' "$acc"
+  cat "$accfile"
 }
 
 forge_github_resolve_thread() { # REPO NUM THREAD_ID
