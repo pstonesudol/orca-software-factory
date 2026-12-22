@@ -173,21 +173,38 @@ forge_github_unresolved_threads() { # REPO NUM -> integer
     --jq '[.data.repository.pullRequest.reviewThreads.nodes[]|select(.isResolved|not)]|length'
 }
 
-forge_github_list_review_threads() { # REPO NUM -> [{id,author,authorIsBot,isResolved,path,line}], oldest first
-  local owner=${1%%/*} name=${1##*/} num=$2 out rc hasnext
-  out=$(gh api graphql -f query='query{repository(owner:"'${owner}'",name:"'${name}'"){pullRequest(number:'$num'){reviewThreads(first:100){pageInfo{hasNextPage} nodes{id isResolved path line originalLine comments(first:1){nodes{author{login __typename}}}}}}}}' \
-    --jq '.data.repository.pullRequest.reviewThreads'); rc=$?
-  [ $rc -eq 0 ] || return $rc
-  hasnext=$(printf '%s' "$out" | jq -r '.pageInfo.hasNextPage // false')
-  [ "$hasnext" = true ] && echo "forge-github: pull request $num has more than 100 review threads; only the first 100 were read" >&2
-  printf '%s' "$out" | jq -c '[.nodes[] | {
-    id,
-    author: (.comments.nodes[0].author.login // null),
-    authorIsBot: ((.comments.nodes[0].author.__typename=="Bot") or ((.comments.nodes[0].author.login // "")|test("\\[bot\\]$"))),
-    isResolved,
-    path,
-    line: (.line // .originalLine)
-  }]'
+forge_github_list_review_threads() { # REPO NUM -> [{id,author,authorIsBot,isResolved,path,line,originalCommit}], oldest first
+  local owner=${1%%/*} name=${1##*/} num=$2
+  local query out rc page acc after="" after_json endcursor hasnext
+  acc='[]'
+  while :; do
+    if [ -n "$after" ]; then
+      after_json=$(printf '%s' "$after" | jq -Rs .) || return 1
+      query='query{repository(owner:"'${owner}'",name:"'${name}'"){pullRequest(number:'$num'){reviewThreads(first:100,after:'"$after_json"'){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:1){nodes{author{login __typename} originalCommit{oid}}}}}}}}'
+    else
+      query='query{repository(owner:"'${owner}'",name:"'${name}'"){pullRequest(number:'$num'){reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:1){nodes{author{login __typename} originalCommit{oid}}}}}}}}'
+    fi
+    out=$(gh api graphql -f query="$query" --jq '.data.repository.pullRequest.reviewThreads'); rc=$?
+    [ $rc -eq 0 ] || return $rc
+    printf '%s' "$out" | jq -e '(.nodes|type)=="array"' >/dev/null 2>&1 || { echo "forge-github: could not parse the review threads of pull request $num" >&2; return 1; }
+    page=$(printf '%s' "$out" | jq -c '[.nodes[] | {
+      id,
+      author: (.comments.nodes[0].author.login // null),
+      authorIsBot: ((.comments.nodes[0].author.__typename=="Bot") or ((.comments.nodes[0].author.login // "")|test("\\[bot\\]$"))),
+      isResolved,
+      path,
+      line: (.line // .originalLine),
+      originalCommit: (.comments.nodes[0].originalCommit.oid // null)
+    }]') || { echo "forge-github: could not parse the review threads of pull request $num" >&2; return 1; }
+    acc=$(printf '%s' "$acc" | jq -c --argjson p "$page" '. + $p') || { echo "forge-github: could not combine the review threads of pull request $num" >&2; return 1; }
+    hasnext=$(printf '%s' "$out" | jq -r '.pageInfo.hasNextPage // false') || return 1
+    [ "$hasnext" = true ] || break
+    endcursor=$(printf '%s' "$out" | jq -r '.pageInfo.endCursor // empty') || return 1
+    [ -n "$endcursor" ] || { echo "forge-github: pull request $num has more review threads but no endCursor; refusing a truncated thread list" >&2; return 1; }
+    [ "$endcursor" != "$after" ] || { echo "forge-github: pull request $num review thread cursor did not advance; refusing a truncated thread list" >&2; return 1; }
+    after=$endcursor
+  done
+  printf '%s\n' "$acc"
 }
 
 forge_github_resolve_thread() { # REPO NUM THREAD_ID
