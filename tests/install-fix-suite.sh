@@ -66,6 +66,7 @@ unset STUB_LABELS STUB_PR_JSON STUB_ATTACHMENTS
 
 for p in setup bin shim prechecks automations bots ofs policy; do cp -R "$D/$p" "$T/template/$p" || exit 2; done
 cp "$D/docs/PLAYBOOK.md" "$T/template/docs/PLAYBOOK.md" || exit 2
+cp "$D/VERSION" "$T/template/VERSION" || exit 2
 cat > "$T/template/tests/pass-suite.sh" <<'EOF'
 #!/bin/bash
 echo "PASS  template test suite"
@@ -116,6 +117,7 @@ ok "install of the PR exits 0" "[ $rc = 0 ]"
 ok "only the PR's template file was re-rendered into the live install" "grep -q 'INSTALL FIX MARKER' '$SFT/bin/merge.sh' && grep -q 'INSTALL FIX MARKER' '$SFT/snapshot/bin/merge.sh'"
 ok "unchanged template files were not applied" "cmp '$T/lib.before' '$SFT/bin/lib.sh' && ! grep -q 'UNRELATED TEMPLATE CHANGE' '$SFT/bin/lib.sh' && cmp '$T/playbook.before' '$SFT/PLAYBOOK.md'"
 ok "the snapshot manifest names the template commit at HEAD" "[ \"\$(jq -r .templateCommit '$SFT/snapshot/manifest.json')\" = \"\$(git -C '$T/template' rev-parse HEAD)\" ]"
+ok "selected-subset apply leaves the recorded version unchanged while templateCommit advances" "[ \"\$(jq -r .version '$SFT/snapshot/manifest.json')\" = \"\$(sed -n '1p' '$D/VERSION')\" ] && [ \"\$(jq -r .version '$SFT/snapshot/manifest.json')\" = \"\$(jq -r .version '$T/manifest.before')\" ] && [ \"\$(jq -r .templateCommit '$SFT/snapshot/manifest.json')\" != \"\$(jq -r .templateCommit '$T/manifest.before')\" ]"
 BK=$(sed -n 's/^Backup: //p' "$T/out" | tail -1)
 ok "the backup path was printed under backups/install-<stamp>" "[ -n '$BK' ] && [ -d '$BK' ] && case '$BK' in '$SFT'/backups/install-*) true;; *) false;; esac"
 ok "the backup holds the changed live file and the prior manifest" "[ -f '$BK/bin/merge.sh' ] && [ -f '$BK/snapshot/manifest.json' ] && cmp '$T/merge.before' '$BK/bin/merge.sh' && cmp '$T/manifest.before' '$BK/snapshot/manifest.json'"

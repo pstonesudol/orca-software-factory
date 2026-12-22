@@ -107,6 +107,8 @@ ok "READ ONLY: not a single file changed under the fake home" "[ \"\$(snap)\" = 
 rc=$(doc --offline)
 ok "--offline: exit 0 and no gh or orca call at all" "[ $rc = 0 ] && [ ! -s '$STUB_LOG' ]"
 ok "healthy install: snapshot matches clone HEAD and no stale-install warnings" "grep -q 'PASS  install snapshot matches this clone' '$T/log/doc.out' && ! grep -q 'install snapshot.s template commit differs' '$T/log/doc.out' && ! grep -q 'install snapshot has no recorded template commit' '$T/log/doc.out' && ! grep -q 'install snapshot (snapshot/manifest.json missing' '$T/log/doc.out' && ! grep -q 'installed instruction files still name a single repository' '$T/log/doc.out'"
+VER=$(sed -n '1p' "$D/VERSION")
+ok "healthy install prints the installed and clone factory version and passes the version check" "grep -q '^      factory version: installed $VER, this clone $VER\$' '$T/log/doc.out' && grep -q '^PASS  installed factory version matches this clone ($VER)\$' '$T/log/doc.out'"
 
 echo "--- stale install warnings"
 SNAP_FILE="$SFT/snapshot/manifest.json"; cp "$SNAP_FILE" "$T/manifest.keep"
@@ -119,6 +121,10 @@ jq '.templateCommit=""' "$T/manifest.keep" > "$T/snap.tmp" && mv "$T/snap.tmp" "
 S1=$(snap); rc=$(doc --offline)
 ok "snapshot with no recorded template commit: WARN and exit 0" "[ $rc = 0 ] && grep -q 'WARN  install snapshot has no recorded template commit' '$T/log/doc.out'"
 ok "no-template-commit warning is read only: no gh/orca call, no file changed" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ] && [ \"\$(snap)\" = \"$S1\" ]"
+jq 'del(.version)' "$T/manifest.keep" > "$T/snap.tmp" && mv "$T/snap.tmp" "$SNAP_FILE"
+S1=$(snap); rc=$(doc --offline)
+ok "manifest with no recorded version: shows unknown, WARN and exit 0" "[ $rc = 0 ] && grep -q '^      factory version: installed unknown, this clone $VER\$' '$T/log/doc.out' && grep -q '^WARN  install does not record a factory version (unknown)\$' '$T/log/doc.out' && grep -q 'setup/init.sh upgrade' '$T/log/doc.out'"
+ok "no-version warning is read only: no gh/orca call, no file changed" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ] && [ \"\$(snap)\" = '$S1' ]"
 cp "$T/manifest.keep" "$SNAP_FILE"
 mv "$SNAP_FILE" "$T/manifest.moved"
 S1=$(snap); rc=$(doc --offline)
