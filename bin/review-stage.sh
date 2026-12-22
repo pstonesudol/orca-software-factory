@@ -93,7 +93,7 @@ Line 3: MODEL: <the exact model id you ran on>
 Then list every blocking finding in one pass, blocking issues first, one finding per line in exactly one of these shapes:
 FINDING <n> [blocking]: <finding text>
 FINDING <n> [non-blocking]: <finding text>
-Mark each finding as blocking or non-blocking. Include every blocking finding in this one review, not only new issues. If a finding is in code that did not change since the previous review, add a why-missed: line saying why it was missed. When repeating a finding from the digest, quote its earlier text or id from the digest unchanged so it is counted as repeated. Keep it short. Do not use em dashes.
+Mark each finding as blocking or non-blocking. Include every blocking finding in this one review, not only new issues. Put any continuation line of a finding on its own line, indented by two spaces. If a finding is in code that did not change since the previous review, add a why-missed: line saying why it was missed. When repeating a finding from the digest, quote its earlier text or id from the digest unchanged, using the form F<id>: <note> when quoting an id, so it is counted as repeated. Keep it short. Do not use em dashes.
 EOT
   if [ -n "$DIGEST" ]; then printf '\n%s\n' "$DIGEST" >> "$BODY"; fi
   # Capture the previous review state so a failed send can restore it exactly.

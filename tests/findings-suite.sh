@@ -206,6 +206,8 @@ printf 'FINDING 1 [blocking]: Digest context finding from earlier review\n' > "$
 rc=0; SPEC=$("$SF/bin/stage.sh" ENG-7 review 2>"$T/stage-err7") || rc=$?
 ok "worker reviewer prompt: exits 0" "[ $rc = 0 ] && [ -s '$SPEC' ]"
 ok "worker reviewer prompt: requires FINDING, [blocking], [non-blocking] and why-missed" "grep -q 'FINDING' '$SPEC' && grep -q '\[blocking\]' '$SPEC' && grep -q '\[non-blocking\]' '$SPEC' && grep -q 'why-missed' '$SPEC'"
+ok "worker reviewer prompt: requires continuation lines to be indented" "grep -q 'continuation line of a finding on its own line, indented by two spaces' '$SPEC'"
+ok "worker reviewer prompt: requires explicit F<id>: form when repeating by id" "grep -q 'using the form F<id>: <note> when quoting an id' '$SPEC'"
 ok "worker reviewer prompt: requires the REVIEW verdict, HEAD and MODEL lines that worker-finish reads" "grep -q 'REVIEW: APPROVED' '$SPEC' && grep -q 'REVIEW: CHANGES REQUESTED' '$SPEC' && grep -q 'HEAD: <the head commit you reviewed>' '$SPEC' && grep -q 'MODEL: <your model id>' '$SPEC'"
 ok "worker reviewer prompt: appends the digest of earlier rounds" "grep -q 'Digest context finding from earlier review' '$SPEC'"
 ok "worker reviewer prompt: asks to quote an earlier finding from the digest when repeating it" "grep -q 'When repeating a finding from the digest, quote its earlier text or id' '$SPEC'"
@@ -213,6 +215,8 @@ export STUB_BODY="$T/review-request-body.md"
 rc=0; "$SF/bin/review-stage.sh" start ENG-7 77 > "$T/r7-start.out" 2>&1 || rc=$?
 ok "bot reviewer request: start exits 0 and writes a body" "[ $rc = 0 ] && [ -s '$STUB_BODY' ]"
 ok "bot reviewer request: requires FINDING, [blocking], [non-blocking] and why-missed" "grep -q 'FINDING' '$STUB_BODY' && grep -q '\[blocking\]' '$STUB_BODY' && grep -q '\[non-blocking\]' '$STUB_BODY' && grep -q 'why-missed' '$STUB_BODY'"
+ok "bot reviewer request: requires continuation lines to be indented" "grep -q 'continuation line of a finding on its own line, indented by two spaces' '$STUB_BODY'"
+ok "bot reviewer request: requires explicit F<id>: form when repeating by id" "grep -q 'using the form F<id>: <note> when quoting an id' '$STUB_BODY'"
 ok "bot reviewer request: appends the digest of earlier rounds" "grep -q 'Digest context finding from earlier review' '$STUB_BODY'"
 ok "bot reviewer request: asks to quote an earlier finding from the digest when repeating it" "grep -q 'When repeating a finding from the digest, quote its earlier text or id' '$STUB_BODY'"
 unset STUB_BODY
@@ -364,19 +368,60 @@ echo "--- 11f. quoting an earlier finding by id resolves to that finding"
 claim ENG-18 review
 printf 'FINDING 1 [blocking]: Missing test for empty input\n' > "$T/r18-1.md"
 "$SF/bin/findings.sh" record ENG-18 98 CHANGES_REQUESTED "$T/r18-1.md" aaaa118 >/dev/null 2>&1
-printf 'FINDING 1 [blocking]: F1 Missing test for empty input\n' > "$T/r18-2.md"
+printf 'FINDING 1 [blocking]: F1: Missing test for empty input\n' > "$T/r18-2.md"
 rc=0; out=$("$SF/bin/findings.sh" record ENG-18 98 CHANGES_REQUESTED "$T/r18-2.md" bbbb118 2>&1) || rc=$?
 : "$out"
-ok "id plus text repeat: exits 0 and counts the finding as repeated with no new id" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -qx 'round=2 findings=1 blocking=1 new=0 repeated=1 changesRequested=2' && jq -e '(.reviewRounds.findings|length)==1 and .reviewRounds.findings[0].id==\"F1\" and .reviewRounds.findings[0].rounds==[1,2] and .reviewRounds.rounds[1].ids==[\"F1\"]' '$SF/state/claims/test-app/ENG-18/state.json' >/dev/null"
-ok "id plus text repeat: keeps the finding text without the leading id" "jq -e '.reviewRounds.findings[0].text==\"Missing test for empty input\"' '$SF/state/claims/test-app/ENG-18/state.json' >/dev/null"
+ok "explicit id reference repeat: exits 0 and counts the finding as repeated with no new id" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -qx 'round=2 findings=1 blocking=1 new=0 repeated=1 changesRequested=2' && jq -e '(.reviewRounds.findings|length)==1 and .reviewRounds.findings[0].id==\"F1\" and .reviewRounds.findings[0].rounds==[1,2] and .reviewRounds.rounds[1].ids==[\"F1\"]' '$SF/state/claims/test-app/ENG-18/state.json' >/dev/null"
+ok "explicit id reference repeat: keeps the stored text and stores the note separately" "jq -e '.reviewRounds.findings[0].text==\"Missing test for empty input\" and .reviewRounds.findings[0].note==\"Missing test for empty input\"' '$SF/state/claims/test-app/ENG-18/state.json' >/dev/null"
 claim ENG-19 review
 printf 'FINDING 1 [blocking]: Missing test for empty input\n' > "$T/r19-1.md"
 "$SF/bin/findings.sh" record ENG-19 99 CHANGES_REQUESTED "$T/r19-1.md" aaaa119 >/dev/null 2>&1
-printf 'FINDING 1 [blocking]: F1\n' > "$T/r19-2.md"
+printf 'FINDING 1 [blocking]: F1:\n' > "$T/r19-2.md"
 rc=0; out=$("$SF/bin/findings.sh" record ENG-19 99 CHANGES_REQUESTED "$T/r19-2.md" bbbb119 2>&1) || rc=$?
 : "$out"
-ok "bare id repeat: exits 0 and counts the finding as repeated with no new id" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -qx 'round=2 findings=1 blocking=1 new=0 repeated=1 changesRequested=2' && jq -e '(.reviewRounds.findings|length)==1 and .reviewRounds.findings[0].id==\"F1\" and .reviewRounds.findings[0].rounds==[1,2] and .reviewRounds.rounds[1].ids==[\"F1\"]' '$SF/state/claims/test-app/ENG-19/state.json' >/dev/null"
-ok "bare id repeat: keeps the stored finding text" "jq -e '.reviewRounds.findings[0].text==\"Missing test for empty input\"' '$SF/state/claims/test-app/ENG-19/state.json' >/dev/null"
+ok "bare explicit id repeat: exits 0 and counts the finding as repeated with no new id" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -qx 'round=2 findings=1 blocking=1 new=0 repeated=1 changesRequested=2' && jq -e '(.reviewRounds.findings|length)==1 and .reviewRounds.findings[0].id==\"F1\" and .reviewRounds.findings[0].rounds==[1,2] and .reviewRounds.rounds[1].ids==[\"F1\"]' '$SF/state/claims/test-app/ENG-19/state.json' >/dev/null"
+ok "bare explicit id repeat: keeps the stored finding text and clears the note" "jq -e '.reviewRounds.findings[0].text==\"Missing test for empty input\" and .reviewRounds.findings[0].note==null' '$SF/state/claims/test-app/ENG-19/state.json' >/dev/null"
+
+echo "--- 11h. an id reference never overwrites the stored finding text, including in the fix prompt and owner question"
+claim ENG-21 review
+printf 'FINDING 1 [blocking]: SQL injection in search(): query built from user input\n' > "$T/r21-1.md"
+"$SF/bin/findings.sh" record ENG-21 101 CHANGES_REQUESTED "$T/r21-1.md" aaaa121 >/dev/null 2>&1
+printf 'FINDING 1 [blocking]: F1: still not fixed\n' > "$T/r21-2.md"
+rc=0; out=$("$SF/bin/findings.sh" record ENG-21 101 CHANGES_REQUESTED "$T/r21-2.md" bbbb121 2>&1) || rc=$?
+: "$out"
+ok "id reference repeat: exits 0 and counts one repeated finding" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -qx 'round=2 findings=1 blocking=1 new=0 repeated=1 changesRequested=2'"
+ok "id reference repeat: keeps the original problem text and stores the note separately" "jq -e '(.reviewRounds.findings|length)==1 and .reviewRounds.findings[0].text==\"SQL injection in search(): query built from user input\" and .reviewRounds.findings[0].note==\"still not fixed\"' '$SF/state/claims/test-app/ENG-21/state.json' >/dev/null"
+rc=0; out=$("$SF/bin/findings.sh" open ENG-21 101 2>&1) || rc=$?
+ok "id reference repeat: the fix prompt keeps the original problem text" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -q 'SQL injection in search(): query built from user input' && ! printf '%s\n' \"\$out\" | grep -q ': still not fixed'"
+printf 'FINDING 1 [blocking]: F1: still not fixed again\n' > "$T/r21-3.md"
+rc=0; out=$("$SF/bin/findings.sh" record ENG-21 101 CHANGES_REQUESTED "$T/r21-3.md" cccc121 2>&1) || rc=$?
+: "$out"
+ok "id reference repeat third round: stops at the limit and writes one owner question" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -q '^STOP: ' && [ -s '$SF/tmp/ENG-21-review-rounds-question.md' ]"
+ok "id reference repeat third round: the owner question keeps the original problem text" "grep -q 'SQL injection in search(): query built from user input' '$SF/tmp/ENG-21-review-rounds-question.md' && ! grep -q ': still not fixed again' '$SF/tmp/ENG-21-review-rounds-question.md' && jq -e '.reviewRounds.findings[0].text==\"SQL injection in search(): query built from user input\" and .reviewRounds.findings[0].note==\"still not fixed again\"' '$SF/state/claims/test-app/ENG-21/state.json' >/dev/null"
+
+echo "--- 11i. a new finding whose text starts with a key name is a new finding, not an id reference"
+claim ENG-22 review
+printf 'FINDING 1 [blocking]: F1 help shortcut opens the help panel\n' > "$T/r22-1.md"
+"$SF/bin/findings.sh" record ENG-22 102 CHANGES_REQUESTED "$T/r22-1.md" aaaa122 >/dev/null 2>&1
+printf 'FINDING 1 [blocking]: F1 help shortcut is swallowed by the modal\n' > "$T/r22-2.md"
+rc=0; out=$("$SF/bin/findings.sh" record ENG-22 102 CHANGES_REQUESTED "$T/r22-2.md" bbbb122 2>&1) || rc=$?
+: "$out"
+ok "key-name finding: exits 0 and counts one new finding with no repeat" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -qx 'round=2 findings=1 blocking=1 new=1 repeated=0 changesRequested=2'"
+ok "key-name finding: allocates a new id and keeps the original F1 text" "jq -e '(.reviewRounds.findings|length)==2 and .reviewRounds.findings[0].id==\"F1\" and .reviewRounds.findings[0].text==\"F1 help shortcut opens the help panel\" and .reviewRounds.findings[0].rounds==[1] and .reviewRounds.findings[1].id==\"F2\" and .reviewRounds.findings[1].text==\"F1 help shortcut is swallowed by the modal\" and .reviewRounds.rounds[1].ids==[\"F2\"]' '$SF/state/claims/test-app/ENG-22/state.json' >/dev/null"
+
+echo "--- 11j. a line containing FINDING that did not parse warns even beside a valid finding"
+claim ENG-23 review
+cat > "$T/r23-1.md" <<'EOF'
+FINDING 1 [non-blocking]: Valid non-blocking finding
+[Blocking]
+**FINDING 3** [blocking]: Bold wrapper on the marker is not parsed
+FINDING 4 (blocking): Parentheses marker is not parsed
+EOF
+rc=0; out=$("$SF/bin/findings.sh" record ENG-23 103 CHANGES_REQUESTED "$T/r23-1.md" aaaa123 2>"$T/r23-1.err") || rc=$?
+: "$out"
+ok "near-miss warning: exits 0 and records the one valid finding" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -qx 'round=1 findings=1 blocking=0 new=1 repeated=0 changesRequested=1' && jq -e '(.reviewRounds.findings|length)==1 and .reviewRounds.findings[0].text==\"Valid non-blocking finding\"' '$SF/state/claims/test-app/ENG-23/state.json' >/dev/null"
+ok "near-miss warning: warns about every unparsed line containing FINDING" "grep -q 'WARNING: 2 line(s) containing FINDING did not parse' '$T/r23-1.err' && grep -q 'FINDING 3' '$T/r23-1.err' && grep -q 'FINDING 4' '$T/r23-1.err'"
+ok "near-miss warning: logs the unparsed FINDING warning" "jq -se 'map(select(.issue==\"ENG-23\" and (.result | test(\"WARNING: 2 line.*containing FINDING did not parse\")))) | length==1' '$SF/logs/factory.jsonl' >/dev/null"
 
 echo "--- 11g. trailing prose after the last finding is not joined to its text"
 claim ENG-20 review

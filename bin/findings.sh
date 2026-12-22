@@ -7,12 +7,13 @@
 #
 # Tracks code review findings per pull request on the claim under .reviewRounds.
 # record   parses marked FINDING lines, allocates stable ids, appends a round, and prints a
-#          one line summary; a repeated finding matches by text or by a leading F<id> that names
-#          an existing finding (keeping its stored text when only the id is given), and only
-#          indented lines continue a finding so trailing prose is not appended to it; on the Nth
-#          CHANGES_REQUESTED (limits.maxReviewRounds, default 3) it sets stop, writes one owner
-#          question to tmp/<KEY>-review-rounds-question.md, logs review_rounds_stop and prints a
-#          STOP line.
+#          one line summary; a repeated finding matches by text or by an explicit F<id>: reference
+#          that names an existing finding (the stored text is kept and the note after the colon is
+#          stored separately, so text like "F1 ..." is a new finding), only indented lines continue
+#          a finding so trailing prose is not appended to it, and any line containing FINDING that
+#          does not parse as a finding logs a warning; on the Nth CHANGES_REQUESTED
+#          (limits.maxReviewRounds, default 3) it sets stop, writes one owner question to
+#          tmp/<KEY>-review-rounds-question.md, logs review_rounds_stop and prints a STOP line.
 # open     prints the open findings block for a fix prompt (finding text is untrusted data).
 # check    exits 0 when the report answers every open finding id with F<id>: fixed - ... or
 #          F<id>: not fixed - ... and records the answers; exits 3 and prints UNANSWERED: ...
@@ -81,7 +82,10 @@ case "$CMD" in
   reset_finding() {
     CUR_ACTIVE=0; CUR_BLOCKING=false; CUR_TEXT=""; CUR_HAS_WHY=0; CUR_WHY=""
   }
+  NEAR_MISS=()
+  LN=0
   while IFS= read -r raw || [ -n "$raw" ]; do
+    LN=$((LN + 1))
     raw=${raw%$'\r'}
     line=$(printf '%s' "$raw" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
     # Accept markdown list markers, numbered items and bold wrappers around FINDING lines.
@@ -93,35 +97,48 @@ case "$CMD" in
       CUR_TEXT=$(printf '%s' "$CUR_TEXT" | sed -E 's/[[:space:]]+$//')
       if [ "$kind" = blocking ]; then CUR_BLOCKING=true; else CUR_BLOCKING=false; fi
       CUR_ACTIVE=1; CUR_HAS_WHY=0; CUR_WHY=""
-    elif [ -z "$line" ]; then
-      emit_finding || { rm -f "$PARSED"; exit 1; }
-      reset_finding
-    elif [ "$CUR_ACTIVE" = 1 ]; then
-      if [[ "$line" =~ ^(REVIEW|HEAD|MODEL): ]]; then
+    else
+      # Any line that mentions FINDING but did not parse as a finding is a near-miss marker.
+      if [[ "$line" == *FINDING* ]] && [[ ! "$line" =~ ^(REVIEW|HEAD|MODEL): ]] && [[ ! "$norm" =~ ^[Ww][Hh][Yy]-[Mm][Ii][Ss][Ss][Ee][Dd]: ]]; then
+        NEAR_MISS+=("line $LN: $line")
+      fi
+      if [ -z "$line" ]; then
         emit_finding || { rm -f "$PARSED"; exit 1; }
         reset_finding
-      elif [[ "$norm" =~ ^[Ww][Hh][Yy]-[Mm][Ii][Ss][Ss][Ee][Dd]:[[:space:]]*(.*)$ ]]; then
-        # End the finding at why-missed, store that line separately, and keep it out of the match.
-        CUR_HAS_WHY=1
-        CUR_WHY=$(printf '%s' "${BASH_REMATCH[1]}" | sed -E 's/[[:space:]]+$//')
-        emit_finding || { rm -f "$PARSED"; exit 1; }
-        reset_finding
-      elif [[ "$raw" =~ ^[[:space:]] ]]; then
-        if [ -n "$CUR_TEXT" ]; then
-          CUR_TEXT="$CUR_TEXT $line"
+      elif [ "$CUR_ACTIVE" = 1 ]; then
+        if [[ "$line" =~ ^(REVIEW|HEAD|MODEL): ]]; then
+          emit_finding || { rm -f "$PARSED"; exit 1; }
+          reset_finding
+        elif [[ "$norm" =~ ^[Ww][Hh][Yy]-[Mm][Ii][Ss][Ss][Ee][Dd]:[[:space:]]*(.*)$ ]]; then
+          # End the finding at why-missed, store that line separately, and keep it out of the match.
+          CUR_HAS_WHY=1
+          CUR_WHY=$(printf '%s' "${BASH_REMATCH[1]}" | sed -E 's/[[:space:]]+$//')
+          emit_finding || { rm -f "$PARSED"; exit 1; }
+          reset_finding
+        elif [[ "$raw" =~ ^[[:space:]] ]]; then
+          if [ -n "$CUR_TEXT" ]; then
+            CUR_TEXT="$CUR_TEXT $line"
+          else
+            CUR_TEXT="$line"
+          fi
         else
-          CUR_TEXT="$line"
+          # An unindented line ends the finding so trailing prose is not joined to its text.
+          emit_finding || { rm -f "$PARSED"; exit 1; }
+          reset_finding
         fi
-      else
-        # An unindented line ends the finding so trailing prose is not joined to its text.
-        emit_finding || { rm -f "$PARSED"; exit 1; }
-        reset_finding
       fi
     fi
   done < "$FF"
   emit_finding || { rm -f "$PARSED"; exit 1; }
   FINDINGS=$(jq -sc '.' "$PARSED") || { rm -f "$PARSED"; exit 1; }
   rm -f "$PARSED"
+  if [ "${#NEAR_MISS[@]}" -gt 0 ]; then
+    {
+      echo "WARNING: ${#NEAR_MISS[@]} line(s) containing FINDING did not parse as a finding; expected FINDING <n> [blocking|non-blocking]: <text>:"
+      printf '  %s\n' "${NEAR_MISS[@]}"
+    } >&2
+    log "$K" review "WARNING: ${#NEAR_MISS[@]} line(s) containing FINDING did not parse as a finding"
+  fi
   COUNT=$(printf '%s' "$FINDINGS" | jq 'length')
   BLOCKING=$(printf '%s' "$FINDINGS" | jq '[.[] | select(.blocking)] | length')
   if [ "$COUNT" = 0 ]; then
@@ -135,10 +152,10 @@ case "$CMD" in
      --argjson findings "$FINDINGS" --argjson limit "$LIMIT" '
     def norm: ascii_downcase | gsub("\\s+"; " ") | gsub("^ +| +$"; "");
     def parse_ref:
-      (.text | capture("^F(?<n>[0-9]+)(?<tail>.*)$") // null) as $m
-      | if $m != null and ($m.tail == "" or ($m.tail | test("^[[:space:]:]"))) then
+      (.text | capture("^F(?<n>[0-9]+):(?<tail>.*)$") // null) as $m
+      | if $m != null then
           {id: ("F" + (($m.n | tonumber) | tostring)),
-           rest: ($m.tail | sub("^[[:space:]:]+"; "") | gsub("\\s+"; " ") | gsub("^ +| +$"; ""))}
+           rest: ($m.tail | gsub("\\s+"; " ") | gsub("^ +| +$"; ""))}
         else null end;
     .reviewRounds = (
     ($findings | map(. + {norm: (.text | norm)})) as $inc |
@@ -162,7 +179,7 @@ case "$CMD" in
           .lastRound = $r |
           .status = "open" |
           .answer = null |
-          .text = (if ($ref.rest | length) > 0 then $ref.rest else .text end) |
+          .note = (if ($ref.rest | length) > 0 then $ref.rest else null end) |
           .whyMissed = ($f.whyMissed // null) |
           .rounds = (((.rounds // []) + [$r]) | unique)))
         | .repeatedCount += 1
@@ -174,6 +191,7 @@ case "$CMD" in
           .status = "open" |
           .answer = null |
           .text = $f.text |
+          .note = null |
           .whyMissed = ($f.whyMissed // null) |
           .rounds = (((.rounds // []) + [$r]) | unique)))
         | .repeatedCount += 1
@@ -182,6 +200,7 @@ case "$CMD" in
         ($st.maxId + 1) as $n |
         ("F" + ($n | tostring)) as $fid |
         .findings = ($st.findings + [{id: $fid, blocking: $f.blocking, text: $f.text,
+                                      note: null,
                                       whyMissed: ($f.whyMissed // null),
                                       firstRound: $r, lastRound: $r, status: "open",
                                       answer: null, rounds: [$r]}])
