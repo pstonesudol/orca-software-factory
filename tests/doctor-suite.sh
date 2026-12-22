@@ -113,6 +113,8 @@ ok "READ ONLY: not a single file changed under the fake home" "[ \"\$(snap)\" = 
 rc=$(doc --offline)
 ok "--offline: exit 0 and no gh or orca call at all" "[ $rc = 0 ] && [ ! -s '$STUB_LOG' ]"
 ok "healthy install: snapshot matches clone HEAD and no stale-install warnings" "grep -q 'PASS  install snapshot matches this clone' '$T/log/doc.out' && ! grep -q 'install snapshot.s template commit differs' '$T/log/doc.out' && ! grep -q 'install snapshot has no recorded template commit' '$T/log/doc.out' && ! grep -q 'install snapshot (snapshot/manifest.json missing' '$T/log/doc.out' && ! grep -q 'installed instruction files still name a single repository' '$T/log/doc.out'"
+VER=$(sed -n '1p' "$D/VERSION")
+ok "healthy install prints the installed and clone factory version and passes the version check" "grep -q '^      factory version: installed $VER, this clone $VER\$' '$T/log/doc.out' && grep -q '^PASS  installed factory version matches this clone ($VER)\$' '$T/log/doc.out'"
 
 echo "--- stale install warnings"
 SNAP_FILE="$SFT/snapshot/manifest.json"; cp "$SNAP_FILE" "$T/manifest.keep"
@@ -125,6 +127,23 @@ jq '.templateCommit=""' "$T/manifest.keep" > "$T/snap.tmp" && mv "$T/snap.tmp" "
 S1=$(snap); rc=$(doc --offline)
 ok "snapshot with no recorded template commit: WARN and exit 0" "[ $rc = 0 ] && grep -q 'WARN  install snapshot has no recorded template commit' '$T/log/doc.out'"
 ok "no-template-commit warning is read only: no gh/orca call, no file changed" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ] && [ \"\$(snap)\" = \"$S1\" ]"
+jq 'del(.version)' "$T/manifest.keep" > "$T/snap.tmp" && mv "$T/snap.tmp" "$SNAP_FILE"
+S1=$(snap); rc=$(doc --offline)
+ok "manifest with no recorded version: shows unknown, WARN and exit 0" "[ $rc = 0 ] && grep -q '^      factory version: installed unknown, this clone $VER\$' '$T/log/doc.out' && grep -q '^WARN  install does not record a factory version (unknown)\$' '$T/log/doc.out' && grep -q 'setup/init.sh upgrade' '$T/log/doc.out'"
+ok "no-version warning is read only: no gh/orca call, no file changed" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ] && [ \"\$(snap)\" = '$S1' ]"
+jq '.version="9.9.9" | del(.incompleteVersion)' "$T/manifest.keep" > "$T/snap.tmp" && mv "$T/snap.tmp" "$SNAP_FILE"
+S1=$(snap); rc=$(doc --offline)
+ok "installed version differs from this clone: shows both, WARN and exit 0" "[ $rc = 0 ] && grep -q '^      factory version: installed 9.9.9, this clone $VER\$' '$T/log/doc.out' && grep -q '^WARN  installed factory version 9.9.9 differs from this clone' '$T/log/doc.out'"
+ok "version-differs hint says to resolve conflicts and record the new version" "grep -q 'resolve any conflicts' '$T/log/doc.out' && grep -q 'record the new version' '$T/log/doc.out' && ! grep -q 'to record one' '$T/log/doc.out'"
+ok "version-differs warning is read only: no gh/orca call, no file changed" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ] && [ \"\$(snap)\" = '$S1' ]"
+jq --arg v "$VER" '.version=$v | .incompleteVersion="0.9.0"' "$T/manifest.keep" > "$T/snap.tmp" && mv "$T/snap.tmp" "$SNAP_FILE"
+S1=$(snap); rc=$(doc --offline)
+ok "unfinished upgrade shows installed version and unfinished target, WARN and exit 0" "[ $rc = 0 ] && grep -q '^      factory version: installed $VER, upgrade to 0.9.0 not finished, this clone $VER\$' '$T/log/doc.out' && grep -q '^WARN  factory upgrade to 0.9.0 was not finished (installed $VER)\$' '$T/log/doc.out'"
+ok "unfinished-upgrade warning is read only: no gh/orca call, no file changed" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ] && [ \"\$(snap)\" = '$S1' ]"
+jq 'del(.version) | .incompleteVersion="0.9.0"' "$T/manifest.keep" > "$T/snap.tmp" && mv "$T/snap.tmp" "$SNAP_FILE"
+S1=$(snap); rc=$(doc --offline)
+ok "unfinished upgrade with no previous version shows unknown and the unfinished target, WARN and exit 0" "[ $rc = 0 ] && grep -q '^      factory version: installed unknown, upgrade to 0.9.0 not finished, this clone $VER\$' '$T/log/doc.out' && grep -q '^WARN  factory upgrade to 0.9.0 was not finished (installed unknown)\$' '$T/log/doc.out'"
+ok "unfinished-upgrade no-version warning is read only: no gh/orca call, no file changed" "[ ! -e '$STUB_LOG.bad' ] && [ ! -s '$STUB_LOG' ] && [ \"\$(snap)\" = '$S1' ]"
 cp "$T/manifest.keep" "$SNAP_FILE"
 mv "$SNAP_FILE" "$T/manifest.moved"
 S1=$(snap); rc=$(doc --offline)
