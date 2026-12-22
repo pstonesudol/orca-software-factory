@@ -55,6 +55,14 @@ done
 ok "doc has no em dash" "! grep -Fq '$EM_DASH' '$DOC'"
 ok "doc has no en dash" "! grep -Fq '$EN_DASH' '$DOC'"
 ok "doc mentions reviewWaitUntil" "grep -Fq 'reviewWaitUntil' '$DOC'"
+ok "doc mentions pr-maintenance stage" "grep -Fq 'pr-maintenance' '$DOC'"
+ok "doc documents repository mergeMode override" "grep -Fq 'per-repository \`mergeMode\` override' '$DOC'"
+ok "doc documents per-ticket merge labels" "grep -Fq 'forceApproval' '$DOC' && grep -Fq 'forceAuto' '$DOC'"
+ok "doc defines ci-wait deadline from push time with ciWaitStartedAt fallback" \
+  "grep -Fq 'PR head push time' '$DOC' && grep -Fq 'ciWaitStartedAt' '$DOC'"
+ok "doc documents claims cap" "grep -Fq '50 most recently updated' '$DOC'"
+ok "doc documents active claim status fallback" "grep -Fq 'active claim, no earlier rule matched' '$DOC'"
+ok "doc documents released without handoff status" "grep -Fq 'released, no owner handoff' '$DOC'"
 
 fields=(
   schemaVersion generatedAt factory limits repositories claims ownerQueue sweeps recent sources
@@ -130,6 +138,68 @@ for f in "${files[@]}"; do
     "jq -e '[.sources[]?.state] | all(.[]; . == \"ok\" or . == \"failed\" or . == \"not-requested\")' '$f' >/dev/null"
   ok "$base: sources name is in closed list" \
     "jq -e '[.sources[]?.name] | all(.[]; . == \"factory-files\" or . == \"orca\" or . == \"linear\" or . == \"forge\")' '$f' >/dev/null"
+  ok "$base: sources message is null when ok and otherwise a fixed phrase" \
+    "jq -e '(.sources // []) | all(.[];
+      (if .state == \"ok\" then .message == null
+       else (.message == null or .message == \"factory files read failed\" or .message == \"orca not reachable\" or .message == \"linear read failed\" or .message == \"github checks read failed\" or .message == \"gitlab checks read failed\" or .message == \"remote not requested\") end))' '$f' >/dev/null"
+  ok "$base: claim stage is null or in known stage list" \
+    "jq -e '(.claims // []) | all(.[]; (.stage == null) or (.stage as \$v | [\"claimed\",\"triage\",\"architect\",\"spec\",\"dev\",\"qa\",\"review\",\"fix\",\"ci-wait\",\"pr-maintenance\",\"merge-queue\",\"merging\",\"awaiting-approval\",\"done\",\"released\",\"idea-design\",\"idea-criteria\"] | index(\$v) != null))' '$f' >/dev/null"
+  ok "$base: claim status is null or in closed list" \
+    "jq -e '(.claims // []) | all(.[]; (.status == null) or (.status as \$v | [\"done\",\"needs-you-gave-up\",\"needs-you-approve-merge\",\"needs-you-decision\",\"waiting-other-work\",\"waiting-reviews\",\"merging\",\"stuck\",\"at-risk\",\"working\"] | index(\$v) != null))' '$f' >/dev/null"
+  ok "$base: claim review route is null or in closed list" \
+    "jq -e '(.claims // []) | all(.[]; (.review.route == null) or (.review.route as \$v | [\"worker\",\"worker-fallback\",\"bot\"] | index(\$v) != null))' '$f' >/dev/null"
+  ok "$base: claim review verdict is null or in closed list" \
+    "jq -e '(.claims // []) | all(.[]; (.review.verdict == null) or (.review.verdict as \$v | [\"approved\",\"changes-requested\"] | index(\$v) != null))' '$f' >/dev/null"
+  ok "$base: claim pr state is null or in closed list" \
+    "jq -e '(.claims // []) | all(.[]; (.pr.state == null) or (.pr.state as \$v | [\"open\",\"merged\",\"closed\",\"draft\"] | index(\$v) != null))' '$f' >/dev/null"
+  ok "$base: claim pr checks is null or in closed list" \
+    "jq -e '(.claims // []) | all(.[]; (.pr.checks == null) or (.pr.checks as \$v | [\"passing\",\"pending\",\"failing\",\"none\"] | index(\$v) != null))' '$f' >/dev/null"
+  ok "$base: claim worker role is null or in closed list" \
+    "jq -e '(.claims // []) | all(.[]; (.worker.role == null) or (.worker.role as \$v | [\"triage\",\"architect\",\"spec-validator\",\"developer\",\"qa-validator\",\"code-reviewer\",\"pr-maintenance\",\"factory-lead\",\"installer\"] | index(\$v) != null))' '$f' >/dev/null"
+  ok "$base: repository mergeMode is null or in closed list" \
+    "jq -e '(.repositories // []) | all(.[]; (.mergeMode == null) or (.mergeMode as \$v | [\"auto\",\"onApproval\",\"never\"] | index(\$v) != null))' '$f' >/dev/null"
+  ok "$base: ownerQueue type is in closed list" \
+    "jq -e '(.ownerQueue // []) | all(.[]; .type as \$v | [\"needs-human\",\"decision\",\"approve-merge\"] | index(\$v) != null)' '$f' >/dev/null"
+  ok "$base: sweeps lastStatus is null or in closed list" \
+    "jq -e '(.sweeps // []) | all(.[]; (.lastStatus == null) or (.lastStatus as \$v | [\"ok\",\"failed\",\"skipped\",\"running\"] | index(\$v) != null))' '$f' >/dev/null"
+  ok "$base: recent type is in closed list" \
+    "jq -e '(.recent // []) | all(.[]; .type as \$v | [\"worker_start\",\"merged\",\"action\"] | index(\$v) != null)' '$f' >/dev/null"
+  ok "$base: field value types match documented types" \
+    "jq -e '
+      def int_or_null: . == null or (type == \"number\" and . == floor);
+      def str_or_null: . == null or type == \"string\";
+      def bool_or_null: . == null or type == \"boolean\";
+      def str: type == \"string\";
+      (.schemaVersion | type == \"number\" and . == 1) and
+      (.factory | (.enabled | bool_or_null) and (.templateCommit | str_or_null)) and
+      (.limits | (.slots | int_or_null) and (.slotsUsed | int_or_null) and (.held | int_or_null) and
+        (.maxHeld | int_or_null) and (.stageTimeoutMinutes | int_or_null) and
+        (.ciWaitMaxMinutes | int_or_null) and (.maxAttempts | int_or_null)) and
+      (.repositories == null or (.repositories | all(.[];
+        (.name | str) and (.slug | str_or_null) and (.forge | str_or_null) and
+        (.url | str_or_null) and (.mergeMode | str_or_null)))) and
+      (.claims == null or (.claims | all(.[];
+        (.issue | str) and (.title | str_or_null) and (.issueUrl | str_or_null) and
+        (.kind | str_or_null) and (.repository | str_or_null) and
+        (.stage | str_or_null) and (.status | str_or_null) and (.statusReason | str_or_null) and
+        (.needsOwner | bool_or_null) and (.ownerAction | str_or_null) and
+        (.attempts | int_or_null) and
+        (.skipped == null or (.skipped | type == \"array\" and all(.[]; type == \"string\"))) and
+        (.blockedBy | (.pr | int_or_null) and (.issue | str_or_null)) and
+        (.review | (.route | str_or_null) and (.verdict | str_or_null) and (.approved | bool_or_null)) and
+        (.pr | (.number | int_or_null) and (.url | str_or_null) and (.state | str_or_null) and (.checks | str_or_null)) and
+        (.worker | (.role | str_or_null) and (.live | bool_or_null) and (.model | str_or_null)) and
+        (.workspace | (.name | str_or_null) and (.branch | str_or_null))))) and
+      (.ownerQueue == null or (.ownerQueue | all(.[];
+        (.type | str) and (.issue | str) and (.title | str_or_null) and (.url | str_or_null)))) and
+      (.sweeps == null or (.sweeps | all(.[];
+        (.name | str) and (.enabled | bool_or_null) and (.lastStatus | str_or_null)))) and
+      (.recent == null or (.recent | all(.[];
+        (.issue | str_or_null) and (.type | str) and (.stage | str_or_null)))) and
+      (.sources | all(.[]; (.name | str) and (.state | str) and (.message | str_or_null)))
+    ' '$f' >/dev/null"
+  ok "$base: review stage claims have no merge wait deadline" \
+    "jq -e '(.claims // []) | all(.[]; (.stage != \"review\") or (.review.waitUntil == null))' '$f' >/dev/null"
   ok "$base: ownerQueue issues are unique" \
     "jq -e '((.ownerQueue // []) | map(.issue) | length) == ((.ownerQueue // []) | map(.issue) | unique | length)' '$f' >/dev/null"
   ok "$base: recent has at most 20 entries" \
@@ -144,6 +214,8 @@ echo "--- scenario coverage"
 ok "working.json has a working claim" "jq -e 'any(.claims[]; .status == \"working\")' '$EX/working.json' >/dev/null"
 ok "working.json has a waiting-reviews claim with a UTC waitUntil" \
   "jq -e 'any(.claims[]; .status == \"waiting-reviews\" and (.review.waitUntil | type) == \"string\")' '$EX/working.json' >/dev/null"
+ok "working.json has a bot review waiting for its reply with no review wait deadline" \
+  "jq -e 'any(.claims[]; .status == \"waiting-reviews\" and .stage == \"review\" and .review.route == \"bot\" and .review.waitUntil == null and .statusReason == \"bot review requested, no reply yet\")' '$EX/working.json' >/dev/null"
 ok "at-risk.json has an at-risk claim" "jq -e 'any(.claims[]; .status == \"at-risk\")' '$EX/at-risk.json' >/dev/null"
 ok "stuck.json has a stuck claim" "jq -e 'any(.claims[]; .status == \"stuck\")' '$EX/stuck.json' >/dev/null"
 ok "on-hold.json has a needs-you-decision claim" "jq -e 'any(.claims[]; .status == \"needs-you-decision\")' '$EX/on-hold.json' >/dev/null"
