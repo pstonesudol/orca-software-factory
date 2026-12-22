@@ -85,6 +85,7 @@ case "$*" in
     echo "${STUB_LATEST_PIPELINE_JSON:-[]}"; exit 0;;
   "api projects/acme%2Fstorefront/merge_requests/5/discussions?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
     [ "$STUB_DISC_FAIL" = 1 ] && { echo "stub discussions failure" >&2; exit 1; }
+    [ -n "$STUB_DISC_NDJSON" ] && { printf '%s\n' "$STUB_DISC_NDJSON"; exit 0; }
     RAW="$STUB_DISC_JSON"; [ -n "$RAW" ] || RAW='[{"id":"d1","notes":[{"resolvable":true,"resolved":false}]},{"id":"d2","notes":[{"resolvable":true,"resolved":true}]},{"id":"d3","notes":[{"resolvable":false,"resolved":false}]}]'
     echo "$RAW" | jq -c '.[]'; exit 0;;
   "api projects/acme%2Fstorefront/labels?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
@@ -356,6 +357,11 @@ ok "only the discussion with a resolvable, unresolved note counts (one of three)
 rc=0; STUB_DISC_FAIL=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_unresolved_threads $REPO 5" >/dev/null 2>"$T/err" || rc=$?
 ok "a failed discussions call propagates failure" "[ $rc -ne 0 ]"
 ok "item 4 (round 9): the reason is printed on stderr" "[ -s '$T/err' ]"
+
+echo "--- cr_list_review_threads: a malformed discussions payload reports the author read failure, not a later parse error"
+rc=0; STUB_DISC_NDJSON='5' bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_list_review_threads $REPO 5" >/dev/null 2>"$T/err" || rc=$?
+ok "a non-array discussions payload fails instead of hiding the jq error behind tr" "[ $rc -ne 0 ]"
+ok "the failure names the discussion author read" "grep -q 'could not read the discussion authors' '$T/err'"
 
 echo "--- cr_label_list, cr_repo_info (permission from access_level), cr_auth_check, cr_whoami (per host)"
 OUT=$(run "cr_label_list $REPO")

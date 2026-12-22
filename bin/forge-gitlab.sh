@@ -646,8 +646,9 @@ forge_gitlab_list_review_threads() { # REPO NUM
   local raw rc out ids bots
   raw=$(_gl_get_all "projects/$GL_ENC/merge_requests/$2/discussions?per_page=100"); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the discussions of merge request $2: $raw" >&2; return 1; }
-  ids=$(printf '%s' "$raw" | jq -r '[.[] | select(any(.notes[]; .resolvable == true)) | .notes[0].author.id // empty] | unique | .[]' 2>/dev/null | tr '\n' ' '); rc=$?
+  ids=$(printf '%s' "$raw" | jq -r '[.[] | select(any(.notes[]; .resolvable == true)) | .notes[0].author.id // empty] | unique | .[]'); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the discussion authors of merge request $2" >&2; return 1; }
+  ids=$(printf '%s' "$ids" | tr '\n' ' ')
   bots=$(_gl_bot_ids "$ids") || { echo "forge-gitlab: could not confirm the discussion authors of merge request $2" >&2; return 1; }
   out=$(printf '%s' "$raw" | jq -c --argjson bots "$bots" '[.[] | select(any(.notes[]; .resolvable == true)) | {
     id,
