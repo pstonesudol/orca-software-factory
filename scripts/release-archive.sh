@@ -2,7 +2,7 @@
 # release-archive.sh: build orca-factory-X.Y.Z.tar.gz and its SHA-256 checksum from a commit.
 # Usage:
 #   scripts/release-archive.sh --version X.Y.Z --commit SHA --out DIR [--root DIR]
-# Refuses to overwrite an existing archive and never writes inside --root.
+# Refuses to overwrite an existing archive and writes only under --out and a temp dir.
 # Writes SOURCE_COMMIT next to VERSION in the archive so an install records the source commit.
 # This script creates no tag, pushes nothing, and contacts no network.
 set -u -o pipefail

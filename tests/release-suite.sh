@@ -206,7 +206,13 @@ ok "an existing output archive is refused and left unchanged" "[ $rc -ne 0 ] && 
 
 echo "--- tag-creation guard"
 tag_rule_hits() { # FILE
-  grep -nE '(^|[^[:alnum:]_])git([[:space:]]+[^[:space:]]+)*[[:space:]]+tag([^[:alnum:]_]|$)|git[[:space:]]+push.*(--tags|--follow-tags|refs/tags|[^[:alnum:]_]v([0-9*$]|\{))' "$1"
+  local f="$1" out
+  out=$(
+    grep -nE '(^|[^[:alnum:]_])git([[:space:]]+[^[:space:]]+)*[[:space:]]+tag([^[:alnum:]_]|$)|git([[:space:]]+[^[:space:]]+)*[[:space:]]+push([^[:alnum:]_]|$).*(--tags|--follow-tags|refs/tags|[^[:alnum:]_]v([0-9*$]|\{)|\$\{?(TAG|RELEASE_TAG|TAG_NAME)([^[:alnum:]_]|$))|(^|[^[:alnum:]_])gh[[:space:]]+api.*git/refs' "$f"
+    grep -nE '(^|[^[:alnum:]_])gh[[:space:]]+release[[:space:]]+create([^[:alnum:]_]|$)' "$f" | grep -v -- '--verify-tag'
+  )
+  [ -n "$out" ] || return 1
+  printf '%s\n' "$out"
 }
 printf '%s\n' 'git tag v1.0.0' > "$T/rule-tag.txt"
 tag_rule_hits "$T/rule-tag.txt" > "$T/rule-tag.hit" 2>&1; rc=$?
@@ -217,6 +223,21 @@ ok "guard detects pushing all tags" "[ $rc = 0 ] && [ -s '$T/rule-tags.hit' ]"
 printf '%s\n' 'git push origin v1.2.3' > "$T/rule-vref.txt"
 tag_rule_hits "$T/rule-vref.txt" > "$T/rule-vref.hit" 2>&1; rc=$?
 ok "guard detects pushing a v* ref" "[ $rc = 0 ] && [ -s '$T/rule-vref.hit' ]"
+printf '%s\n' "git -C \"\$R\" push --tags" "git -C \"\$R\" push origin v1.2.3" "git -C \"\$R\" push origin refs/tags/v1" > "$T/rule-gitc.txt"
+tag_rule_hits "$T/rule-gitc.txt" > "$T/rule-gitc.hit" 2>&1; rc=$?
+ok "guard detects tag pushes with git options before push" "[ $rc = 0 ] && [ \$(wc -l < '$T/rule-gitc.hit') -eq 3 ]"
+printf '%s\n' "git push origin \"\$TAG\"" > "$T/rule-tagvar.txt"
+tag_rule_hits "$T/rule-tagvar.txt" > "$T/rule-tagvar.hit" 2>&1; rc=$?
+ok "guard detects pushing a TAG variable" "[ $rc = 0 ] && [ -s '$T/rule-tagvar.hit' ]"
+printf '%s\n' 'gh release create v1.2.3' > "$T/rule-ghrel.txt"
+tag_rule_hits "$T/rule-ghrel.txt" > "$T/rule-ghrel.hit" 2>&1; rc=$?
+ok "guard detects gh release create without --verify-tag" "[ $rc = 0 ] && [ -s '$T/rule-ghrel.hit' ]"
+printf '%s\n' 'gh release create v1.2.3 --verify-tag' > "$T/rule-ghrel-ok.txt"
+tag_rule_hits "$T/rule-ghrel-ok.txt" > "$T/rule-ghrel-ok.hit" 2>&1; rc=$?
+ok "guard allows gh release create with --verify-tag" "[ $rc -ne 0 ] && [ ! -s '$T/rule-ghrel-ok.hit' ]"
+printf '%s\n' 'gh api repos/o/r/git/refs -f ref=refs/tags/v1' > "$T/rule-ghapi.txt"
+tag_rule_hits "$T/rule-ghapi.txt" > "$T/rule-ghapi.hit" 2>&1; rc=$?
+ok "guard detects creating a ref through gh api" "[ $rc = 0 ] && [ -s '$T/rule-ghapi.hit' ]"
 printf '%s\n' 'git push origin main' > "$T/rule-branch.txt"
 tag_rule_hits "$T/rule-branch.txt" > "$T/rule-branch.hit" 2>&1; rc=$?
 ok "guard allows pushing a branch" "[ $rc -ne 0 ] && [ ! -s '$T/rule-branch.hit' ]"
@@ -241,12 +262,18 @@ awk '/^on:/{on=1;next} on && /^[^[:space:]]/{exit} on{print}' "$WF" > "$T/on.yml
 ok "release workflow triggers on tag pushes only" "grep -q '^  push:' '$T/on.yml' && grep -Fq \"tags: ['v*']\" '$T/on.yml' && ! grep -Eq 'workflow_dispatch|pull_request|branches:|tags-ignore:' '$T/on.yml'"
 awk '/^permissions:/{p=1;next} p && /^[^[:space:]]/{exit} p{print}' "$WF" > "$T/top-permissions.yml"
 ok "top-level permissions are contents: read" "[ \"\$(cat '$T/top-permissions.yml')\" = '  contents: read' ]"
-PUB_START=$(grep -n '^  publish:$' "$WF" | cut -d: -f1)
-if [ -n "$PUB_START" ]; then
-  awk -v start="$PUB_START" 'NR>=start { if (NR>start && /^  [A-Za-z0-9_-]+:$/) exit; print }' "$WF" > "$T/publish.yml"
-else
-  : > "$T/publish.yml"
-fi
+job_block() { # JOB
+  local start
+  start=$(grep -n "^  $1:\$" "$WF" | cut -d: -f1)
+  if [ -n "$start" ]; then
+    awk -v start="$start" 'NR>=start { if (NR>start && /^  [A-Za-z0-9_-]+:$/) exit; print }' "$WF"
+  fi
+}
+job_block checks > "$T/checks.yml"
+job_block suites > "$T/suites.yml"
+job_block publish > "$T/publish.yml"
+ok "checks job runs release-check.sh check for the pushed tag" "grep -Fq 'bash scripts/release-check.sh check' '$T/checks.yml' && grep -Fq -- '--tag' '$T/checks.yml'"
+ok "suites job runs the shard planner and each planned suite" "grep -Fq 'scripts/shard-suites.sh --shards 4' '$T/suites.yml' && grep -Fq 'while IFS= read -r s' '$T/suites.yml' && grep -Fq 'bash \"' '$T/suites.yml' && grep -Fq 'failed=1' '$T/suites.yml'"
 ok "contents: write appears once, in the publish job only" "[ \$(grep -c 'contents: write' '$WF') = 1 ] && grep -q 'contents: write' '$T/publish.yml'"
 ok "publish job needs the checks, syntax and suites jobs" "grep -Eq '^    needs: \\[checks, syntax, suites\\]\$' '$T/publish.yml'"
 ok "publish job passes --verify-tag to gh release create" "grep -q 'gh release create' '$T/publish.yml' && grep -q -- '--verify-tag' '$T/publish.yml'"
