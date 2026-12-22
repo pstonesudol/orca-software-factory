@@ -43,6 +43,7 @@ ok "ten bot templates rendered and ~/.orca/bots untouched" "[ \$(ls '$SFT/bots-r
 echo "--- snapshot"
 ok "snapshot manifest exists and is valid JSON" "[ -f '$SFT/snapshot/manifest.json' ] && jq -e . '$SFT/snapshot/manifest.json' >/dev/null"
 ok "snapshot templateCommit is a 40-char lowercase hex sha" "jq -e '.templateCommit|test(\"^[0-9a-f]{40}\$\")' '$SFT/snapshot/manifest.json' >/dev/null"
+ok "snapshot version matches the repository VERSION" "jq -e '.version|test(\"^[0-9]+\\\\.[0-9]+\\\\.[0-9]+\$\")' '$SFT/snapshot/manifest.json' >/dev/null && [ \"\$(jq -r .version '$SFT/snapshot/manifest.json')\" = \"\$(sed -n '1p' '$D/VERSION')\" ]"
 ok "snapshot manifest lists expected files and excludes policy" "jq -e '.files|has(\"bin/merge.sh\") and has(\"PLAYBOOK.md\") and has(\"precheck-health.sh\") and has(\"bots-rendered/architect/SOUL.md\") and has(\"prompts/create-automations.sh\") and (has(\"intake-policy.json\")|not)' '$SFT/snapshot/manifest.json' >/dev/null"
 ok "snapshot manifest checksums match installed files" "for p in \$(jq -r '.files|keys[]' '$SFT/snapshot/manifest.json'); do [ \"\$($SHA '$SFT/'\$p | cut -d' ' -f1)\" = \"\$(jq -r --arg p \"\$p\" '.files[\$p]' '$SFT/snapshot/manifest.json')\" ] || exit 1; done"
 ok "snapshot copy is byte-identical to the installed file" "cmp '$SFT/snapshot/bin/merge.sh' '$SFT/bin/merge.sh'"

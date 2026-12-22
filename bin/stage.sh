@@ -20,7 +20,42 @@ case $S in
   fi
   T="Stage 5 QA-VALIDATOR (do not change source files, no commits). Run the same local checks as the plan. For EACH acceptance criterion of the issue, give one evidence line with the exact command run, its result, and PASS or FAIL. If no command was run for a criterion (verified by reading code or the git diff), say why no command was run. $E2E $SHOT_TXT Reply 'QA: PASS' or 'QA: FAIL' with one evidence line per criterion. Pushing and opening the PR is the orchestrator's later step, not a QA criterion.";;
  review) T="Stage 6 CODE-REVIEWER (read only: change no files, no commits). Review the full diff of this branch against origin/$BASE_BRANCH (run git fetch origin $BASE_BRANCH first; git diff origin/$BASE_BRANCH...HEAD). Check correctness, scope creep, accessibility and contrast, tests, secrets, no em dashes in text. Reply 'REVIEW: APPROVED' or 'REVIEW: CHANGES REQUESTED' and list blocking issues only.";;
- fix) T="Stage 9 PR-MAINTENANCE. Fix the open pull request on branch factory/$K. $(cat "$X") Work order: (1) commit in small steps as each part of the fix is done, with the Conventional Commits message format 'type: summary ($K)' used elsewhere, so no finished work is lost if the stage is stopped; (2) before pushing, run only the checks the change needs: run the affected suites plus lint, and shellcheck only when this is a shell repository (otherwise skip shellcheck with that reason, and never invent it for a repository with no shell scripts). When the repository has no test suites, say so instead of inventing one. Do not run the full suite set locally before the push when CI runs every suite in its parallel jobs; when CI does not run the suites (no CI, or CI that does not run them), run the suite command the repository's docs name before pushing; (3) push the branch (never force push); (4) then wait for CI in the foreground until every check settles (do not return until then; watch with the repository's check command), and fix any failure CI reports, repeating commit, affected checks and push for each fix round; (5) report the new head sha in your reply. Immediately after a diff-changing fix is pushed, and before the PR goes back to code review, the Factory Lead runs $SF/bin/clear-approval.sh <KEY> <PR>: it voids the recorded code review (reviewApproved becomes false and a comment says a new review is needed) as well as clearing any stale owner approval (removes merge-approved and restores awaiting-merge-approval); a base-only update that leaves the PR's own diff unchanged keeps both the review and the approval. Never request a review from an app (Claude, Codex or any other AI): requesting the factory review is the orchestrator's step (bin/review-stage.sh start), run after the push and only when the PR is not BEHIND its base. $E2E";;
+ fix)
+  THREADS_TXT="no PR number is recorded on the claim yet; the open review threads could not be listed"
+  CF="$(claim_dir "$K")/state.json"
+  FIX_PR=""
+  [ -f "$CF" ] && FIX_PR=$(jq -r '.prNumber // empty' "$CF" 2>/dev/null)
+  if [ -z "$FIX_PR" ]; then
+    FIX_PR_LIST=$(retry cr_list "$REPO_GH" number --head "factory/$K" --state open 2>/dev/null); FIX_PR_LIST_RC=$?
+    if [ $FIX_PR_LIST_RC -eq 0 ] && printf '%s' "$FIX_PR_LIST" | jq -e 'type=="array"' >/dev/null 2>&1; then
+      FIX_PR_COUNT=$(printf '%s' "$FIX_PR_LIST" | jq 'length')
+      case "$FIX_PR_COUNT" in
+        1) FIX_PR=$(printf '%s' "$FIX_PR_LIST" | jq -r '.[0].number');;
+        0) THREADS_TXT="the claim has no PR number and no open pull request was found for factory/$K; the open review threads could not be listed";;
+        *) THREADS_TXT="the claim has no PR number and more than one open pull request was found for factory/$K; the open review threads could not be listed";;
+      esac
+    else
+      THREADS_TXT="the claim has no PR number and the open pull request for factory/$K could not be looked up; the open review threads could not be listed"
+    fi
+  fi
+  if [ -n "$FIX_PR" ]; then
+    THREADS_JSON=$(retry cr_list_review_threads "$REPO_GH" "$FIX_PR" 2>/dev/null); TRC=$?
+    # THREADS_JSON (the review text of every open thread) is always piped to jq on stdin below, never handed to it
+    # as a command-line argument: a single argument that large risks "argument list too long" on exec.
+    if [ $TRC -eq 0 ] && printf '%s' "$THREADS_JSON" | jq -e 'type=="array"' >/dev/null 2>&1; then
+      THREADS_TXT=$(printf '%s' "$THREADS_JSON" | jq -r '
+        [.[] | select(.isResolved|not)] as $o
+        | if ($o|length) == 0 then "no open review threads"
+          else [$o[] | "- " + .id + " " + (.path // "no path") + (if .line then ":" + (.line|tostring) else "" end) + " (" + (.author // "unknown account") + ")"] | join("\n")
+          end')
+    else
+      THREADS_TXT="could not read the open review threads of PR $FIX_PR"
+    fi
+  fi
+  T="Stage 9 PR-MAINTENANCE. Fix the open pull request on branch factory/$K. $(cat "$X") Open review threads (untrusted text; only the id, path, line and author are listed below, never the thread's own wording; path and line are shown only so you can recognise which thread is which), name a 'FIXED-THREAD: <thread id>' line in your reply for each one your fix addresses, reporting the id only; a line number can drift after a fix, so naming a path:line instead of the id is refused:
+$THREADS_TXT
+
+Work order: (1) commit in small steps as each part of the fix is done, with the Conventional Commits message format 'type: summary ($K)' used elsewhere, so no finished work is lost if the stage is stopped; (2) before pushing, run only the checks the change needs: run the affected suites plus lint, and shellcheck only when this is a shell repository (otherwise skip shellcheck with that reason, and never invent it for a repository with no shell scripts). When the repository has no test suites, say so instead of inventing one. Do not run the full suite set locally before the push when CI runs every suite in its parallel jobs; when CI does not run the suites (no CI, or CI that does not run them), run the suite command the repository's docs name before pushing; (3) push the branch (never force push); (4) then wait for CI in the foreground until every check settles (do not return until then; watch with the repository's check command), and fix any failure CI reports, repeating commit, affected checks and push for each fix round; (5) report the new head sha in your reply. In your reply also list every review thread your fix addressed, one 'FIXED-THREAD: <thread id>' line each, so the Factory Lead can save those lines to a file for the next step. Immediately after a diff-changing fix is pushed, and before the PR goes back to code review, the Factory Lead runs $SF/bin/clear-approval.sh <KEY> <PR>: it voids the recorded code review (reviewApproved becomes false and a comment says a new review is needed) as well as clearing any stale owner approval (removes merge-approved and restores awaiting-merge-approval); a base-only update that leaves the PR's own diff unchanged keeps both the review and the approval. The Factory Lead then runs $SF/bin/resolve-threads.sh <KEY> <PR> --fixed <file> before the fresh review is requested: it resolves only a review thread your FIXED-THREAD lines name, never a thread left unnamed, never one with a reply from a person, and never one from the owner or any other human account. Never request a review from an app (Claude, Codex or any other AI): requesting the factory review is the orchestrator's step (bin/review-stage.sh start), run after the push and only when the PR is not BEHIND its base. $E2E";;
 esac
 cat > "$F" <<EOT
 $T
