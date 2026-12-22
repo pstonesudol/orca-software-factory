@@ -17,11 +17,30 @@ MAXA=$(policy '.limits.maxRemediationAttempts // 3')
 FIX_MODEL=$(policy '.models["pr-maintenance"][0]')
 CLAIM_STATE=$(policy '.linear.claimState // "In Progress"')
 LOCK_HELD=0
+CAP_LOCK_HELD=0
+CAP_OWNER=""
+CAP_ACTIVE=""
+CAP_MAX=""
 K=""
-unlock_claim() { # release the per-ticket lock held for the current claim, once
+release_capacity() { # release the global capacity reservation held for the current claim, once
+  [ "$CAP_LOCK_HELD" = 1 ] || return 0
+  "$SF/bin/lock.sh" release capacity "$CAP_OWNER" || true
+  CAP_LOCK_HELD=0
+}
+unlock_claim() { # release the per-ticket lock and any capacity reservation held for the current claim, once
+  release_capacity
   [ "$LOCK_HELD" = 1 ] || return 0
   "$SF/bin/claimctl.sh" unlock "$K"
   LOCK_HELD=0
+}
+read_capacity() { # sets CAP_ACTIVE and CAP_MAX; exits 1 when global counts or the limit cannot be read
+  local out
+  CAP_ACTIVE=""; CAP_MAX=""
+  CAP_MAX=$(jq -r '.limits.maxConcurrentImplementations // 5' "$POL" 2>/dev/null) || return 1
+  [[ "$CAP_MAX" =~ ^[0-9]+$ ]] || return 1
+  out=$(FACTORY_PROJECT='' "$SF/bin/claimctl.sh" active --summary 2>/dev/null) || return 1
+  CAP_ACTIVE=$(printf '%s\n' "$out" | awk -F'[ ,]+' '/^[0-9]+ active, [0-9]+ held$/{print $1; exit}')
+  [[ "$CAP_ACTIVE" =~ ^[0-9]+$ ]]
 }
 # ask_owner KEY PR BLOCKER ATTEMPTS
 # Record the escalation as complete only after both Linear notifications succeed. Each write keeps its own pending
@@ -147,6 +166,32 @@ while [ "$i" -lt "$COUNT" ]; do
   if printf '%s\n' "$LLABELS" | grep -qxE 'needs-human|security'; then
     echo "report $K PR $PR: owner-only hold (Linear ticket label)"; unlock_claim; continue
   fi
+  # A changes-requested review is treated as handled only once the PR head has moved past the head seen when the fix
+  # worker started. While the head is unchanged (including a worker that died or finished without pushing), the review
+  # stays unhandled so the next sweep retries it, or asks the owner once attempts are used up.
+  PENDING_CR=$(jq -r '.pendingChangesRequested // empty' "$F")
+  PENDING_CR_HEAD=$(jq -r '.pendingChangesRequestedHead // empty' "$F")
+  PENDING_CR_PR=$(jq -r '.pendingChangesRequestedPr // empty' "$F")
+  PENDING_UNVERIFIED=0
+  if [ -n "$PENDING_CR" ] && { [ -z "$PENDING_CR_PR" ] || [ "$PENDING_CR_PR" = "$PR" ]; }; then
+    PR_HEAD=$(retry cr_view "$REPO_GH" "$PR" headSha 2>/dev/null | jq -r '.headSha // empty' 2>/dev/null)
+    if [ -z "$PR_HEAD" ]; then
+      PENDING_UNVERIFIED=1
+    elif [ -n "$PENDING_CR_HEAD" ] && [ "$PR_HEAD" != "$PENDING_CR_HEAD" ]; then
+      OLD_HANDLED=$(jq -r '.handledChangesRequested // empty' "$F")
+      NEW_HANDLED=$( { printf '%s\n' "$OLD_HANDLED" | tr ' ' '\n'; printf '%s\n' "$PENDING_CR" | tr ' ' '\n'; } | sed '/^$/d' | sort -u | tr '\n' ' ' | sed 's/ $//')
+      "$SF/bin/claimctl.sh" set-field "$K" handledChangesRequested "$NEW_HANDLED"
+      "$SF/bin/claimctl.sh" set-field "$K" pendingChangesRequested null
+      "$SF/bin/claimctl.sh" set-field "$K" pendingChangesRequestedHead null
+      "$SF/bin/claimctl.sh" set-field "$K" pendingChangesRequestedPr null
+      log "$K" remediate "changes-requested review for PR $PR handled after head moved"
+    fi
+  fi
+  if [ "$PENDING_UNVERIFIED" = 1 ]; then
+    echo "skip $K PR $PR: could not read the PR head to check the pending changes-requested review"
+    log "$K" remediate "could not read the PR head of PR $PR to check the pending changes-requested review, skipping"
+    unlock_claim; continue
+  fi
   # Blockers, cheapest and most specific first. Failing CI is never a trigger here (bin/recover.sh and the ci_failed
   # event already own it); it is not read at all.
   BLOCKERS=()
@@ -217,9 +262,74 @@ while [ "$i" -lt "$COUNT" ]; do
     unlock_claim; continue
   fi
   ROUND=$((ATTEMPTS+1))
+  # Reviving a released claim needs a free global implementation slot (release-holds.sh reserves one under the capacity
+  # lock); an active claim is already counted, so allow it at the cap but never above it (as recover.sh does).
+  if [ "$DRY" = 1 ]; then
+    if ! read_capacity; then
+      echo "skip $K PR $PR: cannot read global implementation capacity"
+      unlock_claim; continue
+    fi
+    if [ "$STAGE" = released ]; then
+      if [ "$CAP_ACTIVE" -ge "$CAP_MAX" ]; then
+        echo "ok $K: waiting for a free implementation slot ($CAP_ACTIVE active, limit $CAP_MAX)"
+        unlock_claim; continue
+      fi
+    elif [ "$CAP_ACTIVE" -gt "$CAP_MAX" ]; then
+      echo "skip $K: over global implementation cap ($CAP_ACTIVE active, limit $CAP_MAX)"
+      unlock_claim; continue
+    fi
+  elif [ "$STAGE" = released ]; then
+    CAP_OWNER="remediate-$K-$$"
+    CAP_WAIT="${REMEDIATE_CAPACITY_WAIT:-10}"
+    [ "${GH_TRY_FAST:-0}" = 1 ] && CAP_WAIT="${REMEDIATE_CAPACITY_WAIT:-2}"
+    CAP_END=$(( $(now_epoch) + CAP_WAIT ))
+    CAP_OK=0
+    until [ "$CAP_OK" = 1 ] || [ "$(now_epoch)" -ge "$CAP_END" ]; do
+      if "$SF/bin/lock.sh" acquire capacity "$CAP_OWNER" 5; then
+        CAP_OK=1
+      else
+        sleep 0.2 2>/dev/null || sleep 1
+      fi
+    done
+    if [ "$CAP_OK" != 1 ]; then
+      echo "skip $K PR $PR: capacity lock busy (another sweep is reserving a slot); retry next sweep"
+      log "$K" remediate "skip: capacity lock busy for PR $PR"
+      unlock_claim; continue
+    fi
+    CAP_LOCK_HELD=1
+    if ! read_capacity; then
+      echo "skip $K PR $PR: cannot read global implementation capacity"
+      log "$K" remediate "skip: cannot read global implementation capacity for PR $PR"
+      unlock_claim; continue
+    fi
+    if [ "$CAP_ACTIVE" -ge "$CAP_MAX" ]; then
+      echo "ok $K: waiting for a free implementation slot ($CAP_ACTIVE active, limit $CAP_MAX)"
+      unlock_claim; continue
+    fi
+  else
+    if ! read_capacity; then
+      echo "skip $K PR $PR: cannot read global implementation capacity"
+      log "$K" remediate "skip: cannot read global implementation capacity for PR $PR"
+      unlock_claim; continue
+    fi
+    if [ "$CAP_ACTIVE" -gt "$CAP_MAX" ]; then
+      echo "skip $K: over global implementation cap ($CAP_ACTIVE active, limit $CAP_MAX)"
+      log "$K" remediate "skip: over global implementation cap for PR $PR"
+      unlock_claim; continue
+    fi
+  fi
   if [ "$DRY" = 1 ]; then
     echo "WOULD start a fix worker for $K: PR $PR blocked by $BLOCKER_DESC (round $ROUND of $MAXA)"
     unlock_claim; continue
+  fi
+  CR_START_HEAD=""
+  if [ "$CR_UNHANDLED" = 1 ] && [ -n "$CR_TOKENS" ]; then
+    CR_START_HEAD=$(retry cr_view "$REPO_GH" "$PR" headSha 2>/dev/null | jq -r '.headSha // empty' 2>/dev/null)
+    if [ -z "$CR_START_HEAD" ]; then
+      echo "skip $K PR $PR: could not read the PR head for the changes-requested review"
+      log "$K" remediate "could not read the PR head of PR $PR for the changes-requested review, skipping"
+      unlock_claim; continue
+    fi
   fi
   if ! "$SF/bin/lock.sh" acquire "pr-$PR" "fix-$K" 90; then
     echo "skip $K PR $PR: could not acquire the pr-$PR lock"
@@ -274,13 +384,26 @@ while [ "$i" -lt "$COUNT" ]; do
     "$SF/bin/claimctl.sh" unlock "$K"
   fi
   if [ "$ATTEMPT_RC" != 0 ]; then
+    # A worker started, so the attempt must still be counted even when another process holds the per-ticket claim lock
+    # after run.sh returns. Rewrite attempts atomically so the increment is not lost.
+    if jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+      ATTEMPT_RC=0
+    else
+      rm -f "$F.tmp.$$"
+    fi
+  fi
+  if [ "$ATTEMPT_RC" != 0 ]; then
     echo "failed to record the fix attempt for $K PR $PR"
-    log "$K" remediate "failed to record the fix attempt for PR $PR: could not update attempts under the claim lock"
+    log "$K" remediate "failed to record the fix attempt for PR $PR: could not update attempts"
   fi
   "$SF/bin/claimctl.sh" set-field "$K" staleReviewPending false
   if [ "$CR_UNHANDLED" = 1 ] && [ -n "$CR_TOKENS" ]; then
-    NEW_HANDLED=$( { printf '%s\n' "$HANDLED_CR" | tr ' ' '\n'; printf '%s\n' "$CR_TOKENS" | tr ' ' '\n'; } | sed '/^$/d' | sort -u | tr '\n' ' ' | sed 's/ $//')
-    "$SF/bin/claimctl.sh" set-field "$K" handledChangesRequested "$NEW_HANDLED"
+    # Remember the review and the head seen at worker start; handledChangesRequested is written by a later sweep only
+    # once the PR head has moved past that head.
+    PENDING_TOKENS=$(printf '%s\n' "$CR_TOKENS" | tr ' ' '\n' | sed '/^$/d' | sort -u | tr '\n' ' ' | sed 's/ $//')
+    "$SF/bin/claimctl.sh" set-field "$K" pendingChangesRequested "$PENDING_TOKENS"
+    "$SF/bin/claimctl.sh" set-field "$K" pendingChangesRequestedHead "$CR_START_HEAD"
+    "$SF/bin/claimctl.sh" set-field "$K" pendingChangesRequestedPr "$PR"
   fi
   [ "$PREV_STAGE" = released ] && retry orca linear status set "$K" --to "$CLAIM_STATE" >/dev/null 2>&1
   log "$K" fix "fix worker started for PR $PR: blocker $BLOCKER_DESC, round $ROUND of $MAXA"
