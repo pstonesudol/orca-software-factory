@@ -222,7 +222,7 @@ Origin: `worktree_of()` in `bin/lib.sh` (a local Orca workspace directory lookup
 | Field | Type | Meaning | Mode | Null meaning |
 | -- | -- | -- | -- | -- |
 | `name` | string or null | Worktree directory name from `worktree_of()` | both | No matching workspace directory found |
-| `branch` | string or null | Claim branch, usually `factory/<issue>` | both | No matching workspace directory or branch recorded |
+| `branch` | string or null | Claim branch, usually `factory/<issue>`; null for idea claims, which create no branch | both | No matching workspace directory or branch recorded |
 
 ### `ownerQueue[]`
 

@@ -102,14 +102,15 @@ if [ "$policy_json" != "null" ]; then
         name=${d%/}
         name=${name##*/}
         [[ "$name" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || continue
+        if [ ! -r "$d" ] || [ ! -x "$d" ]; then claims_failed=1; continue; fi
         f="$d/state.json"
         if [[ "$name" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] && [ -e "$f" ]; then continue; fi
-        if [ ! -r "$d" ] || [ ! -x "$d" ]; then claims_failed=1; continue; fi
         for kd in "$d"/*/; do
           [ -d "$kd" ] || continue
           k=${kd%/}
           k=${k##*/}
           [[ "$k" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] || continue
+          if [ ! -r "$kd" ] || [ ! -x "$kd" ]; then claims_failed=1; continue; fi
           f="$kd/state.json"
           [ -e "$f" ] || continue
           if [ ! -f "$f" ] || [ ! -r "$f" ]; then claims_failed=1; continue; fi
@@ -125,6 +126,7 @@ if [ "$policy_json" != "null" ]; then
         name=${d%/}
         name=${name##*/}
         [[ "$name" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] || continue
+        if [ ! -r "$d" ] || [ ! -x "$d" ]; then claims_failed=1; continue; fi
         f="$d/state.json"
         [ -e "$f" ] || continue
         if [ ! -f "$f" ] || [ ! -r "$f" ]; then claims_failed=1; continue; fi
@@ -416,7 +418,7 @@ def claim_out:
         },
         workspace: {
           name: null,
-          branch: ("factory/" + $key)
+          branch: (if $s.kind == "idea" or $stage == "idea-design" or $stage == "idea-criteria" then null else ("factory/" + $key) end)
         },
         _finished: ($stage == "done" or $stage == "released"),
         _onHold: $on_hold,

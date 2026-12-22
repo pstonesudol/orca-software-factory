@@ -414,6 +414,22 @@ run_sf "$FX"
 chmod 644 "$FX/state/claims/test-app/ENG-402/state.json"
 okj "unreadable claim file: claims is null and source failed" '.claims == null and (.sources | map(select(.name == "factory-files")) | .[0].state == "failed")' "$T/log/out"
 
+new_fx
+mkdir -p "$FX/state/claims/test-app/ENG-403"
+jq -nc '{issue:"ENG-403",repo:"acme/test-app",stage:"awaiting-approval"}' > "$FX/state/claims/test-app/ENG-403/state.json"
+chmod 000 "$FX/state/claims/test-app/ENG-403"
+run_sf "$FX"
+chmod 755 "$FX/state/claims/test-app/ENG-403"
+okj "inaccessible namespaced claim directory: claims is null and source failed" '.claims == null and .ownerQueue == null and (.sources | map(select(.name == "factory-files")) | .[0].state == "failed")' "$T/log/out"
+
+new_fx
+mkdir -p "$FX/state/claims/ENG-404"
+jq -nc '{issue:"ENG-404",repo:"acme/test-app",stage:"awaiting-approval"}' > "$FX/state/claims/ENG-404/state.json"
+chmod 000 "$FX/state/claims/ENG-404"
+run_sf "$FX"
+chmod 755 "$FX/state/claims/ENG-404"
+okj "inaccessible legacy claim directory: claims is null and source failed" '.claims == null and .ownerQueue == null and (.sources | map(select(.name == "factory-files")) | .[0].state == "failed")' "$T/log/out"
+
 echo "--- 14. many finished claims do not hit the argument limit"
 new_fx
 mkdir -p "$FX/state/claims/test-app"
@@ -460,6 +476,13 @@ jq -nc --arg t "$(ago 6)" '{issue:"ENG-431",repo:"acme/test-app",kind:"idea",sta
 run_sf "$FX"
 okj "idea-design fallback uses ideas.models.design[0]" '.claims | any(.[]; .issue == "ENG-430" and .worker.role == "architect" and .worker.model == "acme/idea-design-model")' "$T/log/out"
 okj "idea-criteria fallback uses ideas.models.criteria[0]" '.claims | any(.[]; .issue == "ENG-431" and .worker.role == "spec-validator" and .worker.model == "acme/idea-criteria-model")' "$T/log/out"
+okj "idea claims report a null workspace branch" '.claims | all(.[]; .kind == "idea" and .workspace.name == null and .workspace.branch == null)' "$T/log/out"
+
+new_fx
+mkdir -p "$FX/state/claims/test-app/ENG-432"
+jq -nc --arg t "$(ago 5)" '{issue:"ENG-432",repo:"acme/test-app",stage:"dev",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-432/state.json"
+run_sf "$FX"
+okj "implementation claims keep their factory branch" '.claims | any(.[]; .issue == "ENG-432" and .workspace.name == null and .workspace.branch == "factory/ENG-432")' "$T/log/out"
 
 echo
 echo "RESULT: $pass passed, $fail failed"
