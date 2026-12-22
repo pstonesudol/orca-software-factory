@@ -108,34 +108,58 @@ ts_to_epoch() { # TIMESTAMP
   case "$t" in *Z) ;; *) t="${t}Z";; esac
   iso_to_epoch "$t"
 }
-# Release the terminal of a settled worker with worker-release, or confirm it is already
-# released. A settled worker can still own a reclaimable terminal, and worker-stop on a
-# settled dispatch only fences it (alreadySettled, processAction none) without closing that
-# terminal, so release is the accurate action for a finished worker. Returns 0 only when
-# Orca confirms the terminal is released; retained, release_pending, release_unknown or a
-# failed call are not confirmation.
-worker_release_terminal() { # DISPATCH (worker_show_fields values must be fresh or are re-read)
+# Return code from the close helpers when an idle-only check aborts because the refreshed
+# worker is no longer idle (or its status can no longer be read). Callers skip it quietly.
+SF_STOP_ABORTED=10
+# True when worker_show_fields reports a live worker whose turn is finished.
+worker_activity_idle() {
+  case "$WORKER_ACTIVITY" in done|idle) return 0;; esac
+  return 1
+}
+# Call worker-release without a status precheck. Used by worker_release_terminal and by the
+# watchdog fail-safe when worker-show is unreadable. A retained terminal means the user chose
+# to keep it open: it is not an error to retry, so it is accepted as handled and recorded on
+# the claim so later sweeps do not warn about it forever.
+worker_release_call() { # DISPATCH
   local D=$1 OUT RC STATE
-  worker_show_fields "$D" || return 1
-  if [ "$WORKER_TERMINAL" = released ]; then return 0; fi
-  worker_state_settled || return 1
   OUT=$(orca orchestration worker-release --dispatch "$D" --json 2>/dev/null); RC=$?
   [ $RC -eq 0 ] || return 1
   [ -n "$OUT" ] || return 1
   printf '%s' "$OUT" | jq -e '.ok == true' >/dev/null 2>&1 || return 1
   STATE=$(printf '%s' "$OUT" | jq -r '.result.state // .state // empty' 2>/dev/null)
-  case "$STATE" in released|already_released) return 0;; *) return 1;; esac
+  case "$STATE" in released|already_released|retained) return 0;; *) return 1;; esac
+}
+# Release the terminal of a settled worker with worker-release, or confirm it is already
+# released. A settled worker can still own a reclaimable terminal, and worker-stop on a
+# settled dispatch only fences it (alreadySettled, processAction none) without closing that
+# terminal, so release is the accurate action for a finished worker. Returns 0 when Orca
+# confirms the terminal is released or retained by the user; release_pending, release_unknown
+# or a failed call are not confirmation.
+worker_release_terminal() { # DISPATCH (worker_show_fields values must be fresh or are re-read)
+  local D=$1
+  worker_show_fields "$D" || return 1
+  if [ "$WORKER_TERMINAL" = released ]; then return 0; fi
+  worker_state_settled || return 1
+  worker_release_call "$D"
 }
 # Stop a live worker with worker-stop. If the worker settled while the stop ran, Orca reports
 # alreadySettled without closing its terminal, so fall through to releasing that terminal.
+# With IDLE_ONLY=1, re-read the status before stopping and abort (SF_STOP_ABORTED) when a worker
+# that is still live is not idle; the watchdog (IDLE_ONLY=0) may still stop a working worker.
 # Returns 0 only when Orca confirms the worker stopped or its terminal was released.
-worker_stop_running() { # DISPATCH
-  local D=$1 OUT RC STATE ALREADY PROC
-  worker_show_fields "$D" || return 1
+worker_stop_running() { # DISPATCH [IDLE_ONLY]
+  local D=$1 IDLE_ONLY=${2:-0} OUT RC STATE ALREADY PROC
+  if ! worker_show_fields "$D"; then
+    [ "$IDLE_ONLY" = 1 ] && return "$SF_STOP_ABORTED"
+    return 1
+  fi
   if worker_state_settled; then
     if [ "$WORKER_TERMINAL" = released ]; then return 0; fi
     worker_release_terminal "$D"
     return $?
+  fi
+  if [ "$IDLE_ONLY" = 1 ] && ! worker_activity_idle; then
+    return "$SF_STOP_ABORTED"
   fi
   OUT=$(orca orchestration worker-stop --dispatch "$D" --json 2>/dev/null); RC=$?
   [ $RC -eq 0 ] || return 1
@@ -151,7 +175,10 @@ worker_stop_running() { # DISPATCH
   case "$STATE:$PROC" in
     stopped:closed_agent_terminal|stopped:closed_exited_terminal) return 0;;
     stopped:*)
-      worker_show_fields "$D" || return 1
+      if ! worker_show_fields "$D"; then
+        [ "$IDLE_ONLY" = 1 ] && return "$SF_STOP_ABORTED"
+        return 1
+      fi
       if [ "$WORKER_TERMINAL" = released ]; then return 0; fi
       worker_state_settled || return 1
       worker_release_terminal "$D";;
@@ -159,56 +186,109 @@ worker_stop_running() { # DISPATCH
   esac
 }
 # Close the worker of DISPATCH according to its real shape: release a settled worker's open
-# terminal, or stop a live worker. Returns 0 only when Orca confirms the terminal is released.
-worker_close_dispatch() { # DISPATCH
-  local D=$1
-  worker_show_fields "$D" || return 1
+# terminal, or stop a live worker. With IDLE_ONLY=1, abort with SF_STOP_ABORTED when the
+# refreshed worker is live and no longer reports done/idle activity. Returns 0 only when Orca
+# confirms the terminal is released or retained.
+worker_close_dispatch() { # DISPATCH [IDLE_ONLY]
+  local D=$1 IDLE_ONLY=${2:-0}
+  if ! worker_show_fields "$D"; then
+    [ "$IDLE_ONLY" = 1 ] && return "$SF_STOP_ABORTED"
+    return 1
+  fi
   if worker_state_settled; then
     if [ "$WORKER_TERMINAL" = released ]; then return 0; fi
     worker_release_terminal "$D"
   else
-    worker_stop_running "$D"
+    if [ "$IDLE_ONLY" = 1 ] && ! worker_activity_idle; then
+      return "$SF_STOP_ABORTED"
+    fi
+    worker_stop_running "$D" "$IDLE_ONLY"
   fi
 }
 # Backwards-compatible name for callers that only need a confirmed closed worker.
-stop_dispatch() { # DISPATCH
-  worker_close_dispatch "$1"
+stop_dispatch() { # DISPATCH [IDLE_ONLY]
+  worker_close_dispatch "$1" "${2:-0}"
+}
+# Stop a worker when worker-show is unreadable. The watchdog releases a claim after this
+# attempt, so it fails safe by still asking Orca to worker-stop instead of leaving a possibly
+# working worker alive. If Orca reports the worker already settled, try a direct release.
+worker_stop_unstatused() { # DISPATCH
+  local D=$1 OUT RC STATE ALREADY PROC
+  OUT=$(orca orchestration worker-stop --dispatch "$D" --json 2>/dev/null); RC=$?
+  [ $RC -eq 0 ] || return 1
+  [ -n "$OUT" ] || return 1
+  printf '%s' "$OUT" | jq -e '.ok == true' >/dev/null 2>&1 || return 1
+  STATE=$(printf '%s' "$OUT" | jq -r '.result.state // .state // empty' 2>/dev/null)
+  ALREADY=$(printf '%s' "$OUT" | jq -r '.result.alreadySettled // false' 2>/dev/null)
+  if [ "$ALREADY" = true ]; then
+    worker_release_call "$D"
+    return $?
+  fi
+  PROC=$(printf '%s' "$OUT" | jq -r '.result.processAction // empty' 2>/dev/null)
+  case "$STATE:$PROC" in
+    stopped:closed_agent_terminal|stopped:closed_exited_terminal) return 0;;
+    stopped:*) worker_release_call "$D";;
+    *) return 1;;
+  esac
 }
 # Stop the stage worker recorded on a claim, at most once per dispatch. A settled worker is
 # released through worker-release; a worker that has not reported stays alone at claim
-# transitions unless ALLOW_LIVE is 1 (the idle sweep and watchdog). On a confirmed stop or
-# release the claim records stoppedDispatchId and workerStoppedAt and one line is logged; a
-# failed action logs a warning and records nothing so a later sweep can retry. Never fails its
-# caller: stopping a worker must not break a release, a stage change or a merge.
-stop_stage_worker() { # KEY REASON [ALLOW_LIVE]
-  local K=$1 REASON=$2 ALLOW_LIVE=${3:-0} F D STOPPED NOW
+# transitions unless ALLOW_LIVE is 1 (the idle sweep and watchdog). IDLE_ONLY=1 (the idle
+# sweep and stranded-dispatch retry) also aborts quietly if a refreshed status shows the worker
+# is live and no longer idle or unreadable; the watchdog uses ALLOW_LIVE=1 without IDLE_ONLY so
+# it can still stop a working worker, and falls back to worker_stop_unstatused when worker-show
+# is unreadable. On a confirmed stop or release (including a user-retained terminal) the claim
+# records stoppedDispatchId and workerStoppedAt and one line is logged; a failed action logs a
+# warning and records nothing so a later sweep can retry. Never fails its caller: stopping a
+# worker must not break a release, a stage change or a merge.
+stop_stage_worker() { # KEY REASON [ALLOW_LIVE] [IDLE_ONLY]
+  local K=$1 REASON=$2 ALLOW_LIVE=${3:-0} IDLE_ONLY=${4:-0} F D STOPPED NOW RC
+  STOP_STAGE_OUTCOME=""
   F="$(claim_dir "$K")/state.json"
-  [ -f "$F" ] || return 0
-  D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || return 0
-  [ -n "$D" ] || return 0
+  [ -f "$F" ] || { STOP_STAGE_OUTCOME=skipped; return 0; }
+  D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || { STOP_STAGE_OUTCOME=skipped; return 0; }
+  [ -n "$D" ] || { STOP_STAGE_OUTCOME=skipped; return 0; }
   STOPPED=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)
-  [ "$STOPPED" != "$D" ] || return 0
+  [ "$STOPPED" != "$D" ] || { STOP_STAGE_OUTCOME=skipped; return 0; }
   if ! worker_show_fields "$D"; then
-    if [ "$ALLOW_LIVE" = 1 ]; then
+    if [ "$ALLOW_LIVE" = 1 ] && [ "$IDLE_ONLY" != 1 ]; then
+      # Watchdog fail-safe: claim is about to be released, so still attempt the stop.
+      if ! worker_stop_unstatused "$D"; then
+        echo "WARNING: worker stop failed for $D ($REASON): status unreadable" >&2
+        log "$K" worker "WARNING: worker stop failed for $D ($REASON): status unreadable"
+        STOP_STAGE_OUTCOME=failed
+        return 0
+      fi
+    elif [ "$ALLOW_LIVE" = 1 ]; then
       echo "WARNING: worker stop failed for $D ($REASON): status unreadable" >&2
       log "$K" worker "WARNING: worker stop failed for $D ($REASON): status unreadable"
+      STOP_STAGE_OUTCOME=failed
+      return 0
+    else
+      STOP_STAGE_OUTCOME=skipped
+      return 0
     fi
-    return 0
-  fi
-  if ! worker_state_settled && [ "$ALLOW_LIVE" != 1 ]; then
-    return 0
-  fi
-  if worker_close_dispatch "$D"; then
-    NOW=$(date -u +%FT%TZ)
-    if ! { jq --arg d "$D" --arg t "$NOW" '.stoppedDispatchId=$d | .workerStoppedAt=$t' "$F" > "$F.tmp.$$" \
-      && mv "$F.tmp.$$" "$F"; }; then
-      rm -f "$F.tmp.$$"
-    fi
-    log "$K" worker "stopped worker $D ($REASON)"
   else
-    echo "WARNING: worker stop failed for $D ($REASON)" >&2
-    log "$K" worker "WARNING: worker stop failed for $D ($REASON)"
+    if ! worker_state_settled; then
+      if [ "$ALLOW_LIVE" != 1 ]; then STOP_STAGE_OUTCOME=skipped; return 0; fi
+      if [ "$IDLE_ONLY" = 1 ] && ! worker_activity_idle; then STOP_STAGE_OUTCOME=aborted; return 0; fi
+    fi
+    worker_close_dispatch "$D" "$IDLE_ONLY"; RC=$?
+    if [ $RC -eq "$SF_STOP_ABORTED" ]; then STOP_STAGE_OUTCOME=aborted; return 0; fi
+    if [ $RC -ne 0 ]; then
+      echo "WARNING: worker stop failed for $D ($REASON)" >&2
+      log "$K" worker "WARNING: worker stop failed for $D ($REASON)"
+      STOP_STAGE_OUTCOME=failed
+      return 0
+    fi
   fi
+  NOW=$(date -u +%FT%TZ)
+  if ! { jq --arg d "$D" --arg t "$NOW" '.stoppedDispatchId=$d | .workerStoppedAt=$t' "$F" > "$F.tmp.$$" \
+    && mv "$F.tmp.$$" "$F"; }; then
+    rm -f "$F.tmp.$$"
+  fi
+  log "$K" worker "stopped worker $D ($REASON)"
+  STOP_STAGE_OUTCOME=stopped
   return 0
 }
 # Adds DISPATCH to the claim's staleDispatchIds array for a later retry, migrating any

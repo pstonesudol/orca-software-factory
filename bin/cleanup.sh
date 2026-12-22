@@ -430,17 +430,60 @@ claim_worker_not_at_stage() { # KEY
   [ -n "$DSTAGE" ] && [ "$DSTAGE" != "$STAGE" ]
 }
 
+# Path of the idle observation marker for DISPATCH on claim KEY. A live worker has no turn-end
+# timestamp in real worker-show output (worker.updatedAt is its start/state-change time,
+# dispatch.completedAt is null until it settles and progressUpdatedAt only moves on a progress
+# note), so the sweep records when it first saw the worker live and idle and measures age from
+# that observation instead of from stale start timestamps.
+idle_marker_file() { # KEY DISPATCH
+  local safe
+  safe=$(printf '%s' "$2" | tr -c 'A-Za-z0-9_.-' '_')
+  printf '%s/idle-worker-%s.json\n' "$(claim_dir "$1")" "$safe"
+}
+
+idle_marker_since() { # MARKER_FILE
+  local v
+  [ -f "$1" ] || return 1
+  v=$(jq -r '.firstIdleAt // empty' "$1" 2>/dev/null) || return 1
+  case "$v" in ''|*[!0-9]*) return 1;; esac
+  printf '%s\n' "$v"
+}
+
+# Keep the first-idle marker for a live worker that still reports done/idle, or remove it when
+# the worker is working, settled, unreadable or blocked by a guard so a later idle period starts
+# fresh. Must run under the per-ticket claim lock and only on real sweeps.
+idle_observe_live() { # KEY DISPATCH
+  local K=$1 D=$2 M NOW
+  [ "$DRY" = 0 ] || return 0
+  M=$(idle_marker_file "$K" "$D")
+  if [ "${IDLE_LIVE_D:-}" = "$D" ]; then
+    if idle_marker_since "$M" >/dev/null 2>&1; then return 0; fi
+    NOW=$(now_epoch)
+    if ! { printf '{"dispatchId":"%s","firstIdleAt":%s}\n' "$D" "$NOW" > "$M.tmp.$$" && mv "$M.tmp.$$" "$M"; }; then
+      rm -f "$M.tmp.$$"
+    fi
+  else
+    rm -f "$M"
+  fi
+}
+
 # True (0) when DISPATCH on claim KEY is idle long enough to close: the claim is not onHold,
 # has no live pull request lock or merge queue entry and no future review wait, and worker-show
 # reports a real idle shape: a settled worker (succeeded/failed/stopped whose terminal may still
 # be reclaimable, or already released), or a live worker whose turn is finished (activity done;
 # idle is accepted for older hosts). A live working worker, an unrecognized or missing activity
-# and an unreadable worker-show are never treated as idle. A settled worker whose terminal is
-# already released is due regardless of age so its claim marker can be cleared, while any worker
-# with an open terminal must be older than MAX_IDLE_SEC. Sets IDLE_DUE_D and IDLE_DUE_AGE_H.
-# Pure read: takes no lock and changes nothing.
+# and an unreadable worker-show are never treated as idle. A settled worker's age comes from
+# its newest worker/dispatch timestamp (verified real shapes set worker.updatedAt and
+# dispatch.completedAt at settlement), with an already released terminal due regardless so its
+# claim marker can be cleared; a live worker is aged from its first-idle observation marker so
+# a long turn cannot make it look idle immediately. Sets IDLE_DUE_D, IDLE_DUE_AGE_H and
+# IDLE_LIVE_D (the dispatch observed live and idle, due or not). Pure read: takes no lock and
+# changes nothing.
 idle_dispatch_due() { # KEY DISPATCH
-  local K=$1 D=$2 F ONHOLD STAGE PR OWNER RWU NOW STAMPS T E NEWEST BAD_TS AGE ELIGIBLE=0
+  local K=$1 D=$2 F ONHOLD STAGE PR OWNER RWU NOW STAMPS T E NEWEST BAD_TS AGE ELIGIBLE=0 M SINCE
+  IDLE_DUE_D=""
+  IDLE_DUE_AGE_H=""
+  IDLE_LIVE_D=""
   F="$(claim_dir "$K")/state.json"
   [ -f "$F" ] || return 1
   [ -n "$D" ] || return 1
@@ -456,16 +499,24 @@ idle_dispatch_due() { # KEY DISPATCH
   NOW=$(now_epoch)
   if [[ "$RWU" =~ ^[0-9]+$ ]] && [ "$RWU" -gt "$NOW" ]; then return 1; fi
   worker_show_fields "$D" || return 1
-  if worker_state_settled; then
-    if [ "$WORKER_TERMINAL" = released ]; then
-      IDLE_DUE_D=$D
-      IDLE_DUE_AGE_H=0
-      return 0
-    fi
-    ELIGIBLE=1
-  else
-    case "$WORKER_ACTIVITY" in done|idle) ELIGIBLE=1;; esac
+  if ! worker_state_settled; then
+    worker_activity_idle || return 1
+    IDLE_LIVE_D=$D
+    M=$(idle_marker_file "$K" "$D")
+    SINCE=$(idle_marker_since "$M" 2>/dev/null) || SINCE=""
+    [ -n "$SINCE" ] || return 1
+    AGE=$(( NOW - SINCE ))
+    if [ "$AGE" -le "$MAX_IDLE_SEC" ]; then return 1; fi
+    IDLE_DUE_D=$D
+    IDLE_DUE_AGE_H=$(( AGE / 3600 ))
+    return 0
   fi
+  if [ "$WORKER_TERMINAL" = released ]; then
+    IDLE_DUE_D=$D
+    IDLE_DUE_AGE_H=0
+    return 0
+  fi
+  ELIGIBLE=1
   [ "$ELIGIBLE" = 1 ] || return 1
   STAMPS=$(printf '%s\n%s\n%s\n' "$WORKER_UPDATED" "$WORKER_COMPLETED" "$WORKER_PROGRESS")
   NEWEST=0; BAD_TS=0
@@ -484,7 +535,7 @@ idle_dispatch_due() { # KEY DISPATCH
 }
 
 process_idle_worker() { # KEY
-  local K=$1 F D STOPPED STAGE
+  local K=$1 F D STOPPED STAGE OUTCOME
   F="$(claim_dir "$K")/state.json"
   [ -f "$F" ] || return 0
   D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || return 0
@@ -500,12 +551,18 @@ process_idle_worker() { # KEY
     if [ "$DRY" = 1 ]; then
       echo "would stop worker $IDLE_DUE_D for $K (claim $STAGE, idle ${IDLE_DUE_AGE_H}h)"
     else
-      stop_stage_worker "$K" "claim $STAGE, idle ${IDLE_DUE_AGE_H}h" 1
+      stop_stage_worker "$K" "claim $STAGE, idle ${IDLE_DUE_AGE_H}h" 1 1
+      OUTCOME=${STOP_STAGE_OUTCOME:-}
       if [ "$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)" = "$IDLE_DUE_D" ]; then
         echo "stopped worker $IDLE_DUE_D for $K (claim $STAGE, idle ${IDLE_DUE_AGE_H}h)"
         STOPPED_WORKERS=$((STOPPED_WORKERS + 1))
       fi
+      if [ "$OUTCOME" = stopped ] || [ "$OUTCOME" = aborted ] || [ "$OUTCOME" = skipped ]; then
+        rm -f "$(idle_marker_file "$K" "$D")"
+      fi
     fi
+  else
+    idle_observe_live "$K" "$D"
   fi
   cleanup_release_lock
   trap - EXIT
@@ -535,7 +592,7 @@ clear_stale_dispatch() { # KEY DISPATCH
 # succeeds, or worker-show confirms its terminal is already released; one failing id never blocks
 # a retry of the others.
 retry_stale_dispatch() { # KEY
-  local K=$1 F ids D
+  local K=$1 F ids D SRC
   F="$(claim_dir "$K")/state.json"
   [ -f "$F" ] || return 0
   ids=$(jq -r "$SF_STALE_IDS_FILTER | .[]" "$F" 2>/dev/null) || return 0
@@ -548,19 +605,29 @@ retry_stale_dispatch() { # KEY
     [ -n "$D" ] || continue
     if [ "$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)" = "$D" ]; then
       clear_stale_dispatch "$K" "$D"
+      rm -f "$(idle_marker_file "$K" "$D")"
       continue
     fi
-    if ! idle_dispatch_due "$K" "$D"; then continue; fi
+    if ! idle_dispatch_due "$K" "$D"; then
+      idle_observe_live "$K" "$D"
+      continue
+    fi
     if [ "$DRY" = 1 ]; then
       echo "would stop stranded worker $D for $K"
-    elif stop_dispatch "$D"; then
-      clear_stale_dispatch "$K" "$D"
-      echo "stopped stranded worker $D for $K"
-      log "$K" worker "stopped stranded worker $D"
-      STOPPED_WORKERS=$((STOPPED_WORKERS + 1))
     else
-      echo "WARNING: stranded worker stop failed for $D" >&2
-      log "$K" worker "WARNING: stranded worker stop failed for $D"
+      stop_dispatch "$D" 1; SRC=$?
+      if [ $SRC -eq 0 ]; then
+        clear_stale_dispatch "$K" "$D"
+        rm -f "$(idle_marker_file "$K" "$D")"
+        echo "stopped stranded worker $D for $K"
+        log "$K" worker "stopped stranded worker $D"
+        STOPPED_WORKERS=$((STOPPED_WORKERS + 1))
+      elif [ $SRC -eq "$SF_STOP_ABORTED" ]; then
+        rm -f "$(idle_marker_file "$K" "$D")"
+      else
+        echo "WARNING: stranded worker stop failed for $D" >&2
+        log "$K" worker "WARNING: stranded worker stop failed for $D"
+      fi
     fi
   done <<< "$ids"
   cleanup_release_lock

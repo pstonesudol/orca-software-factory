@@ -68,6 +68,20 @@ case "$1 $2" in
     while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
     if [ -e "$STUB_CTRL/worker-show/$d.fail" ]; then echo "simulated worker-show failure" >&2; exit 1; fi
     if [ -e "$STUB_CTRL/worker-show/$d.empty" ]; then exit 0; fi
+    if [ -f "$STUB_CTRL/worker-show/$d.flip" ]; then
+      n=$(cat "$STUB_CTRL/worker-show/$d.flip")
+      c=$(cat "$STUB_CTRL/worker-show/$d.count" 2>/dev/null || echo 0)
+      c=$((c + 1))
+      printf '%s\n' "$c" > "$STUB_CTRL/worker-show/$d.count"
+      if [ "$c" -le "$n" ] && [ -f "$STUB_CTRL/worker-show/$d.json" ]; then
+        cat "$STUB_CTRL/worker-show/$d.json"
+      elif [ -f "$STUB_CTRL/worker-show/$d.after" ]; then
+        cat "$STUB_CTRL/worker-show/$d.after"
+      else
+        cat "$STUB_CTRL/worker-show/$d.json"
+      fi
+      exit 0
+    fi
     if [ -e "$STUB_CTRL/worker-stop/$d.raced" ] && [ -f "$STUB_CTRL/worker-show/$d.json" ]; then
       printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"completed","completedAt":"2026-01-01T00:00:00Z","progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"succeeded","stage":"settled","updatedAt":"2026-01-01T00:00:00Z"},"projection":{"stage":{"worker":"succeeded","dispatch":"completed","detail":"settled","activity":"unknown"},"liveness":{"verdict":"exited","source":"execution_host"},"resource":{"releaseState":"not_requested","terminalState":"reclaimable"},"nextAction":{"kind":"release","argv":["orchestration","worker-release","--dispatch","%s"]}},"terminalResource":{"releaseState":"not_requested"}}}' "$d" "$d" "$d"
     elif [ -f "$STUB_CTRL/worker-show/$d.json" ]; then cat "$STUB_CTRL/worker-show/$d.json"; else
@@ -183,6 +197,15 @@ set_claim_worker() { # KEY STAGE DISPATCH [EXTRA_JQ]
 set_worker_show() { # DISPATCH JSON
   mkdir -p "$STUB_CTRL/worker-show"
   printf '%s\n' "$2" > "$STUB_CTRL/worker-show/$1.json"
+}
+set_worker_flip() { # DISPATCH IDLE_CALLS THEN_JSON
+  printf '%s\n' "$2" > "$STUB_CTRL/worker-show/$1.flip"
+  printf '%s\n' "$3" > "$STUB_CTRL/worker-show/$1.after"
+}
+set_idle_marker() { # KEY DISPATCH EPOCH
+  local d="$SF/state/claims/test-app/$1"
+  mkdir -p "$d"
+  printf '{"dispatchId":"%s","firstIdleAt":%s}\n' "$2" "$3" > "$d/idle-worker-$2.json"
 }
 # Fixtures copied from real `orca orchestration worker-show --json --full` output shapes: a settled
 # succeeded worker with a reclaimable terminal, an already released settled/stopped worker, a live
@@ -826,6 +849,9 @@ echo "--- AC14: no em dash or en dash in added script, test or documentation tex
 DASH=$(LC_ALL=C grep -nE $'\xe2\x80\x94|\xe2\x80\x93' "$D/bin/cleanup.sh" "$D/bin/finish.sh" "$D/tests/cleanup-suite.sh" "$D/docs/PLAYBOOK.md" "$D/docs/GUIDE.md" "$D/automations/health-sweep.txt" "$D/prechecks/precheck-health.sh" "$D/bin/lib.sh" 2>/dev/null || true)
 ok "no added script, test or documentation text contains an em dash or en dash" "[ -z '$DASH' ]"
 
+OLD_IDLE_EPOCH=$(( $(date -u +%s) - 7 * 3600 ))
+YOUNG_IDLE_EPOCH=$(( $(date -u +%s) - 1 * 3600 ))
+
 echo "--- DEV-571 AC1: a settled worker with a reclaimable terminal on a released claim is released"
 reset_fixtures
 set_claim_worker DEV-201 released disp-1
@@ -845,6 +871,7 @@ echo "--- DEV-571 AC1b: a live unreported idle worker whose turn is done is stop
 reset_fixtures
 set_claim_worker DEV-203 released disp-3
 set_worker_show disp-3 "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+set_idle_marker DEV-203 disp-3 "$OLD_IDLE_EPOCH"
 run_cleanup
 ok "live unreported idle worker is stopped with worker-stop" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch disp-3 ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-release ' '$STUB_LOG' && printf '%s\n' '$out' | grep -q '^stopped worker disp-3 for DEV-203 (claim released, idle '"
 ok "the idle stop records stoppedDispatchId on the claim" "jq -e '.stoppedDispatchId==\"disp-3\" and (.workerStoppedAt|type)==\"string\"' '$SF/state/claims/test-app/DEV-203/state.json' >/dev/null"
@@ -860,6 +887,7 @@ ok "settled worker under a live pr lock is not released" "[ $rc = 0 ] && ! grep 
 reset_fixtures
 set_claim_worker DEV-205 "done" disp-5
 set_worker_show disp-5 "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+set_idle_marker DEV-205 disp-5 "$OLD_IDLE_EPOCH"
 FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" acquire merge-queue merge-DEV-205-pr205 90 || exit 2
 run_cleanup
 FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" release merge-queue merge-DEV-205-pr205
@@ -877,6 +905,7 @@ reset_fixtures
 set_claim_worker DEV-207 released disp-7
 YOUNG_AT=$(date -u -v-1H +%FT%TZ)
 set_worker_show disp-7 "$(worker_show_json idle "$YOUNG_AT")"
+set_idle_marker DEV-207 disp-7 "$YOUNG_IDLE_EPOCH"
 run_cleanup
 ok "a live idle worker younger than the 6 hour default is not stopped" "[ $rc = 0 ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG'"
 reset_fixtures
@@ -887,6 +916,7 @@ ok "a settled worker with a reclaimable terminal younger than the 6 hour default
 OLD_AT=$(date -u -v-7H +%FT%TZ)
 set_claim_worker DEV-209 released disp-9
 set_worker_show disp-9 "$(worker_show_json idle "$OLD_AT")"
+set_idle_marker DEV-209 disp-9 "$OLD_IDLE_EPOCH"
 FACTORY_CLEANUP_WORKER_MAX_IDLE_HOURS=0 run_cleanup
 ok "a zero threshold falls back to 6 hours and stops the older live idle worker" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch disp-9 ' '$STUB_LOG' && jq -e '.stoppedDispatchId==\"disp-9\"' '$SF/state/claims/test-app/DEV-209/state.json' >/dev/null"
 set_claim_worker DEV-210 released disp-10
@@ -898,6 +928,7 @@ echo "--- DEV-571 AC5: a stop is attempted and logged once across sweeps"
 reset_fixtures
 set_claim_worker DEV-211 "done" disp-11
 set_worker_show disp-11 "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+set_idle_marker DEV-211 disp-11 "$OLD_IDLE_EPOCH"
 : > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"
 out1=$("$CLEANUP" 2>&1); rc1=$?
 out2=$("$CLEANUP" 2>&1); rc2=$?
@@ -913,6 +944,7 @@ ok "a settled worker on an active dev claim still at its stage is not stopped" "
 reset_fixtures
 set_claim_worker DEV-213 idea-design disp-13
 set_worker_show disp-13 "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+set_idle_marker DEV-213 disp-13 "$OLD_IDLE_EPOCH"
 run_cleanup
 ok "a worker on an active idea stage is not stopped" "[ $rc = 0 ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG'"
 reset_fixtures
@@ -930,6 +962,7 @@ ok "a settled worker whose claim moved to another stage is released" "[ $rc = 0 
 reset_fixtures
 set_claim_worker DEV-216 dev disp-16 '.dispatchStage="review"'
 set_worker_show disp-16 "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+set_idle_marker DEV-216 disp-16 "$OLD_IDLE_EPOCH"
 run_cleanup
 ok "a live idle worker whose claim moved to another stage is stopped" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch disp-16 ' '$STUB_LOG' && jq -e '.stoppedDispatchId==\"disp-16\"' '$SF/state/claims/test-app/DEV-216/state.json' >/dev/null"
 reset_fixtures
@@ -985,10 +1018,14 @@ set_worker_show disp-23 "$(worker_show_json settled 2026-01-01T00:00:00Z)"
 mkdir -p "$STUB_CTRL/worker-release"
 : > "$STUB_CTRL/worker-release/disp-23.retained"
 run_cleanup
-ok "a release retained by the user warns and records nothing" "[ $rc = 0 ] && grep -q 'WARNING: worker stop failed for disp-23' '$SF/logs/factory.jsonl' && jq -e 'has(\"stoppedDispatchId\")|not' '$SF/state/claims/test-app/DEV-223/state.json' >/dev/null"
+ok "a release retained by the user is recorded without a warning" "[ $rc = 0 ] && ! grep -q 'WARNING' '$SF/logs/factory.jsonl' && jq -e '.stoppedDispatchId==\"disp-23\"' '$SF/state/claims/test-app/DEV-223/state.json' >/dev/null && printf '%s\n' '$out' | grep -q '^stopped worker disp-23 for DEV-223 '"
+: > "$STUB_LOG"
+run_cleanup
+ok "a retained worker is not warned about again on a later sweep" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-release ' '$STUB_LOG' && ! grep -q 'WARNING' '$SF/logs/factory.jsonl'"
 reset_fixtures
 set_claim_worker DEV-224 released disp-24
 set_worker_show disp-24 "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+set_idle_marker DEV-224 disp-24 "$OLD_IDLE_EPOCH"
 mkdir -p "$STUB_CTRL/worker-stop"
 : > "$STUB_CTRL/worker-stop/disp-24.fail"
 run_cleanup
@@ -998,6 +1035,7 @@ echo "--- DEV-571: worker-stop on a worker that settled during the stop falls th
 reset_fixtures
 set_claim_worker DEV-225 released disp-25
 set_worker_show disp-25 "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+set_idle_marker DEV-225 disp-25 "$OLD_IDLE_EPOCH"
 mkdir -p "$STUB_CTRL/worker-stop"
 : > "$STUB_CTRL/worker-stop/disp-25.already"
 run_cleanup
@@ -1028,16 +1066,19 @@ ok "a stranded settled worker is released and its marker cleared" "[ $rc = 0 ] &
 reset_fixtures
 set_claim_worker DEV-229 dev disp-29 '.staleDispatchIds=["disp-stale-idle"]'
 set_worker_show disp-stale-idle "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+set_idle_marker DEV-229 disp-stale-idle "$OLD_IDLE_EPOCH"
 run_cleanup
 ok "a stranded live idle worker is stopped and its marker cleared" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch disp-stale-idle ' '$STUB_LOG' && printf '%s\n' '$out' | grep -q '^stopped stranded worker disp-stale-idle for DEV-229$' && jq -e 'has(\"staleDispatchIds\")|not' '$SF/state/claims/test-app/DEV-229/state.json' >/dev/null"
 reset_fixtures
 set_claim_worker DEV-230 dev disp-30 '.staleDispatchIds=["disp-stale-working"]'
 set_worker_show disp-stale-working "$(worker_show_json working 2026-01-01T00:00:00Z)"
+set_idle_marker DEV-230 disp-stale-working "$OLD_IDLE_EPOCH"
 run_cleanup
 ok "a stranded working worker is left alone and keeps its marker" "[ $rc = 0 ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e '.staleDispatchIds==[\"disp-stale-working\"]' '$SF/state/claims/test-app/DEV-230/state.json' >/dev/null"
 reset_fixtures
 set_claim_worker DEV-231 dev disp-31 '.staleDispatchIds=["disp-stale-young"]'
 set_worker_show disp-stale-young "$(worker_show_json idle "$YOUNG_AT")"
+set_idle_marker DEV-231 disp-stale-young "$YOUNG_IDLE_EPOCH"
 run_cleanup
 ok "a stranded idle worker younger than the threshold is left alone" "[ $rc = 0 ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e '.staleDispatchIds==[\"disp-stale-young\"]' '$SF/state/claims/test-app/DEV-231/state.json' >/dev/null"
 reset_fixtures
@@ -1076,5 +1117,41 @@ set_claim_worker DEV-235 dev disp-35 '.staleDispatchIds=["disp-stale-onhold"] | 
 set_worker_show disp-stale-onhold "$(worker_show_json settled 2026-01-01T00:00:00Z)"
 run_cleanup
 ok "a stranded worker on an onHold claim is left alone" "[ $rc = 0 ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e '.staleDispatchIds==[\"disp-stale-onhold\"]' '$SF/state/claims/test-app/DEV-235/state.json' >/dev/null"
+
+echo "--- DEV-571: live idle workers are aged from first observation, not start timestamps"
+reset_fixtures
+set_claim_worker DEV-236 released disp-36
+set_worker_show disp-36 "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+run_cleanup
+ok "an old start timestamp alone does not stop a live idle worker on first sight" "[ $rc = 0 ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e '.dispatchId==\"disp-36\" and (.firstIdleAt|type)==\"number\"' '$SF/state/claims/test-app/DEV-236/idle-worker-disp-36.json' >/dev/null"
+jq --argjson t "$OLD_IDLE_EPOCH" '.firstIdleAt=$t' "$SF/state/claims/test-app/DEV-236/idle-worker-disp-36.json" > "$T/idle36.tmp" && mv "$T/idle36.tmp" "$SF/state/claims/test-app/DEV-236/idle-worker-disp-36.json"
+run_cleanup
+ok "once observed idle past the threshold the live worker is stopped and its marker cleared" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch disp-36 ' '$STUB_LOG' && jq -e '.stoppedDispatchId==\"disp-36\"' '$SF/state/claims/test-app/DEV-236/state.json' >/dev/null && [ ! -e '$SF/state/claims/test-app/DEV-236/idle-worker-disp-36.json' ]"
+reset_fixtures
+set_claim_worker DEV-237 released disp-37
+set_idle_marker DEV-237 disp-37 "$OLD_IDLE_EPOCH"
+set_worker_show disp-37 "$(worker_show_json working 2026-01-01T00:00:00Z)"
+run_cleanup
+ok "a live working sweep clears an old idle observation marker" "[ $rc = 0 ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && [ ! -e '$SF/state/claims/test-app/DEV-237/idle-worker-disp-37.json' ]"
+
+echo "--- DEV-571: refreshed working activity aborts an idle-only stop"
+for flip in 1 2 3; do
+  reset_fixtures
+  key="DEV-24$flip"
+  disp="disp-race-$flip"
+  set_claim_worker "$key" released "$disp"
+  set_worker_show "$disp" "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+  set_idle_marker "$key" "$disp" "$OLD_IDLE_EPOCH"
+  set_worker_flip "$disp" "$flip" "$(worker_show_json working 2026-01-01T00:00:00Z)"
+  run_cleanup
+  ok "idle-only stop aborts when worker-show turns working at check $flip" "[ $rc = 0 ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && ! printf '%s\n' '$out' | grep -q 'stopped worker' && jq -e 'has(\"stoppedDispatchId\")|not' '$SF/state/claims/test-app/$key/state.json' >/dev/null && [ ! -e '$SF/state/claims/test-app/$key/idle-worker-$disp.json' ]"
+done
+reset_fixtures
+set_claim_worker DEV-248 dev disp-48 '.staleDispatchIds=["disp-stale-race"]'
+set_worker_show disp-stale-race "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+set_idle_marker DEV-248 disp-stale-race "$OLD_IDLE_EPOCH"
+set_worker_flip disp-stale-race 1 "$(worker_show_json working 2026-01-01T00:00:00Z)"
+run_cleanup
+ok "stranded idle stop aborts when refreshed worker-show turns working" "[ $rc = 0 ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e '.staleDispatchIds==[\"disp-stale-race\"]' '$SF/state/claims/test-app/DEV-248/state.json' >/dev/null && [ ! -e '$SF/state/claims/test-app/DEV-248/idle-worker-disp-stale-race.json' ] && ! grep -q 'WARNING' '$SF/logs/factory.jsonl'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
