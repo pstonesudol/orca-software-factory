@@ -17,7 +17,7 @@ This is the single glossary for the Software Factory. It defines every project t
 | FACTORY_PLAN.md | The plan and acceptance criteria the Architect writes in the worktree root, which is never committed. | [How they work together](../README.md#how-they-work-together) |
 | fix | The stage where PR Maintenance fixes failing CI, review comments and conflicts on a factory pull request. | [Pipeline per issue](PLAYBOOK.md#pipeline-per-issue-one-worker-per-stage-same-worktree) |
 | forge | The code host the repository lives on, GitHub by default or GitLab when the repository sets forge to gitlab. | [Forge layer](GUIDE.md#forge-layer) |
-| held claim | A claim parked with onHold true by the overlap gate or an owner-decision park, which frees its implementation slot and counts against limits.maxHeldClaims. | [Overlap gate](PLAYBOOK.md#overlap-gate-before-developer) |
+| held claim | A parked claim held by an overlap or an owner decision, which frees its implementation slot and counts against the held claim limit. | [Overlap gate](PLAYBOOK.md#overlap-gate-before-developer) |
 | idea lane | The optional path that turns a rough idea into a spec and proposed tickets or a project, released with approve-split or approve-project. | [Idea lane](GUIDE.md#idea-lane) |
 | label | A marker on a Linear ticket or pull request that controls intake, conflicts, approval or installs. | [the README Labels tables](../README.md#labels) |
 | live factory | The installed copy of the factory at ~/.orca/software-factory that the Installer updates. | [Installer role](GUIDE.md#installer-role) |
@@ -30,19 +30,19 @@ This is the single glossary for the Software Factory. It defines every project t
 | owner approval | The owner's signal in onApproval mode, adding the merge-approved label or commenting exactly the approval command on the pull request. | [Merge mode and owner approval](PLAYBOOK.md#merge-mode-and-owner-approval) |
 | playbook | The procedure the Factory Lead follows, installed as PLAYBOOK.md from docs/PLAYBOOK.md. | [the playbook](PLAYBOOK.md) |
 | policy | The factory's intake-policy.json settings file, installed from policy/intake-policy.example.json. | [Edit the policy](../setup/INSTALL.md#3-edit-the-policy) |
-| precheck | A cheap script that decides whether an AI sweep wakes at all, exiting 0 for work, 1 for nothing and 2 for broken. | [Precheck exit codes](PLAYBOOK.md#release-rule-ops-only-tickets-linear-access-precheck-codes) |
+| precheck | A cheap gate script that decides whether an AI sweep needs to wake at all. | [Precheck exit codes](PLAYBOOK.md#release-rule-ops-only-tickets-linear-access-precheck-codes) |
 | project mode | The idea lane path chosen with approve-project that creates a Linear project with milestones and groomed tickets instead of child tickets. | [Idea lane](GUIDE.md#idea-lane) |
 | qa | The stage where the QA Validator re-runs the checks and reports the command, result and PASS or FAIL for every acceptance criterion. | [Pipeline per issue](PLAYBOOK.md#pipeline-per-issue-one-worker-per-stage-same-worktree) |
 | review | The stage where the Code Reviewer reviews the diff against the base branch and reports a verdict. | [Pipeline per issue](PLAYBOOK.md#pipeline-per-issue-one-worker-per-stage-same-worktree) |
 | review comment | The one comment Factory Lead posts on the pull request with the review verdict, findings, QA evidence and both models, ending with Authored by AI. | [How they work together](../README.md#how-they-work-together) |
-| scorer | The advisory script bin/score-pr.sh that scores a factory pull request against the rubrics in ofs/scorers/ after a merge when scoring is enabled. | [Scoring (phase 1, advisory)](GUIDE.md#scoring-phase-1-advisory) |
+| scorer | The advisory scorer that rates a merged factory pull request against the rubrics in ofs/scorers/ when scoring is enabled. | [Scoring (phase 1, advisory)](GUIDE.md#scoring-phase-1-advisory) |
 | shim | A wrapper for gh, glab or orca that rewrites em and en dashes in posted text to plain hyphens. | [Event chats and text rules](GUIDE.md#event-chats-and-text-rules) |
-| snapshot | The copy of the installed files under ~/.orca/software-factory/snapshot that setup/init.sh upgrade uses as the three-way merge base. | [Upgrade an existing install](../setup/INSTALL.md#2b-upgrade-an-existing-install) |
+| snapshot | The copy of the installed files under ~/.orca/software-factory/snapshot that upgrades merge against as a three-way base. | [Upgrade an existing install](../setup/INSTALL.md#2b-upgrade-an-existing-install) |
 | SOUL.md | The instructions file for each Orca bot, copied from the template in bots/ into ~/.orca/bots/<bot folder>/SOUL.md. | [Bot setup](GUIDE.md#bot-setup-one-time-manual) |
 | spec | The stage where the Spec Validator checks the plan against the ticket and can reject it back to the Architect once. | [Pipeline per issue](PLAYBOOK.md#pipeline-per-issue-one-worker-per-stage-same-worktree) |
 | stage | One step of a ticket's pipeline, run as a worker in the ticket's worktree. | [Pipeline per issue](PLAYBOOK.md#pipeline-per-issue-one-worker-per-stage-same-worktree) |
 | sweep | A scheduled check the factory runs. | [How it runs](GUIDE.md#how-it-runs) |
-| template | This repository, a template extracted from one working setup and installed into ~/.orca/software-factory by setup/init.sh. | [Read this first](../README.md#read-this-first) |
+| template | This repository, a template extracted from one working setup that you install into ~/.orca/software-factory. | [Read this first](../README.md#read-this-first) |
 | triage | The first stage, where Lightweight Triage screens the ticket before any build. | [Pipeline per issue](PLAYBOOK.md#pipeline-per-issue-one-worker-per-stage-same-worktree) |
 | watched pull request | A pull request the factory did not open that the watch block names to keep up to date with the base branch, which no sweep acts on yet. | [Watched pull requests (settings only)](GUIDE.md#watched-pull-requests-settings-only) |
 | worker | A short-lived OpenCode session started for one stage of one ticket in that ticket's own worktree. | [Meet the bots](../README.md#meet-the-bots) |
