@@ -14,6 +14,18 @@ ok()   { echo "PASS  $1"; pass=$((pass+1)); }
 wrn()  { echo "WARN  $1"; warn=$((warn+1)); }
 bad()  { echo "FAIL  $1"; fail=$((fail+1)); }
 hint() { echo "      -> $1"; }
+template_version() { # print the X.Y.Z version in this clone's VERSION, or nothing when it is missing or malformed
+  local f="$HERE/../VERSION" line
+  [ -r "$f" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    line=${line#"${line%%[![:space:]]*}"}
+    line=${line%"${line##*[![:space:]]}"}
+    [ -n "$line" ] || continue
+    if [[ "$line" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then printf '%s\n' "$line"; fi
+    return 0
+  done < "$f"
+}
 # ---- read-only allow-lists: the only gh and orca calls this script can make. GitHub goes through bin/forge.sh's cr_*
 # functions (read only: view, list, checks, repo info, auth check), which only forge-github.sh may turn into a gh call.
 # FORGE_READONLY=1 also makes every forge write function refuse, in case a future edit calls one of them by mistake.
@@ -70,6 +82,27 @@ else
     hint "run setup/init.sh upgrade from this clone to update the install while keeping your policy"
   else
     ok "install snapshot matches this clone's template commit"
+  fi
+  IV=$(jq -r '.version // empty' "$SNAP")
+  INCOMPLETE=$(jq -r '.incompleteVersion // empty' "$SNAP")
+  TV=$(template_version)
+  if [ -n "$INCOMPLETE" ]; then
+    echo "      factory version: installed ${IV:-unknown}, upgrade to $INCOMPLETE not finished, this clone ${TV:-unknown}"
+    wrn "factory upgrade to $INCOMPLETE was not finished (installed ${IV:-unknown})"
+    hint "resolve the conflicts in the files listed by setup/init.sh upgrade, then run setup/init.sh upgrade from this clone again"
+  else
+    echo "      factory version: installed ${IV:-unknown}, this clone ${TV:-unknown}"
+    if [ -z "$IV" ]; then
+      wrn "install does not record a factory version (unknown)"
+      hint "run setup/init.sh upgrade from this clone to record the version"
+    elif [ -z "$TV" ]; then
+      wrn "this clone has no readable VERSION file"
+    elif [ "$IV" = "$TV" ]; then
+      ok "installed factory version matches this clone ($IV)"
+    else
+      wrn "installed factory version $IV differs from this clone's $TV"
+      hint "resolve any conflicts from the previous upgrade, then run setup/init.sh upgrade from this clone to record the new version"
+    fi
   fi
 fi
 for f in bin/lib.sh bin/projects.sh bin/forge.sh bin/forge-github.sh bin/forge-gitlab.sh bin/diff-checks.sh bin/merge.sh bin/claimctl.sh bin/run.sh bin/docker-ok.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh bin/release-holds.sh bin/remediate.sh \

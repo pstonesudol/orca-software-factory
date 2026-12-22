@@ -173,6 +173,65 @@ forge_github_unresolved_threads() { # REPO NUM -> integer
     --jq '[.data.repository.pullRequest.reviewThreads.nodes[]|select(.isResolved|not)]|length'
 }
 
+forge_github_list_review_threads() { # REPO NUM -> [{id,author,authorIsBot,isResolved,path,line,repliesOk,replies}], oldest first
+  local owner=${1%%/*} name=${1##*/} num=$2
+  local query out rc page after="" after_json endcursor hasnext accfile pagefile
+  # Review text (comment bodies) can be large; each page is combined into the running total through a temp file and
+  # jq's --slurpfile, never as a command-line argument (a single argument that large risks "argument list too long"
+  # on exec, most forcefully on Linux). Both files are removed when this function returns, on any exit path.
+  accfile=$(mktemp "${TMPDIR:-/tmp}/forge-github-threads.XXXXXX") || { echo "forge-github: could not create a temporary file for the review threads of pull request $num" >&2; return 1; }
+  pagefile=$(mktemp "${TMPDIR:-/tmp}/forge-github-threads.XXXXXX") || { rm -f "$accfile"; echo "forge-github: could not create a temporary file for the review threads of pull request $num" >&2; return 1; }
+  trap 'rm -f "$accfile" "$pagefile"' RETURN
+  printf '[]' > "$accfile"
+  while :; do
+    if [ -n "$after" ]; then
+      after_json=$(printf '%s' "$after" | jq -Rs .) || return 1
+      query='query{repository(owner:"'${owner}'",name:"'${name}'"){pullRequest(number:'$num'){reviewThreads(first:100,after:'"$after_json"'){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:100){pageInfo{hasNextPage} nodes{author{login __typename} body}}}}}}}'
+    else
+      query='query{repository(owner:"'${owner}'",name:"'${name}'"){pullRequest(number:'$num'){reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:100){pageInfo{hasNextPage} nodes{author{login __typename} body}}}}}}}'
+    fi
+    out=$(gh api graphql -f query="$query" --jq '.data.repository.pullRequest.reviewThreads'); rc=$?
+    [ $rc -eq 0 ] || return $rc
+    printf '%s' "$out" | jq -e '(.nodes|type)=="array"' >/dev/null 2>&1 || { echo "forge-github: could not parse the review threads of pull request $num" >&2; return 1; }
+    # comments(first:100) reads every reply on the overwhelming majority of threads in the thread list's own page; a
+    # thread with more than 100 comments (first one plus replies) is read as repliesOk:false instead of spending
+    # further per-thread queries chasing an edge case this thin client has never hit in practice.
+    page=$(printf '%s' "$out" | jq -c '[.nodes[] | {
+      id,
+      author: (.comments.nodes[0].author.login // null),
+      authorIsBot: ((.comments.nodes[0].author.__typename=="Bot") or ((.comments.nodes[0].author.login // "")|test("\\[bot\\]$"))),
+      isResolved,
+      path,
+      line: (.line // .originalLine),
+      repliesOk: (.comments.pageInfo.hasNextPage|not),
+      replies: [.comments.nodes[1:][] | {
+        author: (.author.login // null),
+        authorIsBot: ((.author.__typename=="Bot") or ((.author.login // "")|test("\\[bot\\]$"))),
+        body: (.body // "")
+      }]
+    }]') || { echo "forge-github: could not parse the review threads of pull request $num" >&2; return 1; }
+    printf '%s' "$page" > "$pagefile" || { echo "forge-github: could not write the review threads of pull request $num" >&2; return 1; }
+    jq -c -n --slurpfile a "$accfile" --slurpfile p "$pagefile" '$a[0] + $p[0]' > "$accfile.next" && mv "$accfile.next" "$accfile" || { echo "forge-github: could not combine the review threads of pull request $num" >&2; return 1; }
+    hasnext=$(printf '%s' "$out" | jq -r '.pageInfo.hasNextPage // false') || return 1
+    [ "$hasnext" = true ] || break
+    endcursor=$(printf '%s' "$out" | jq -r '.pageInfo.endCursor // empty') || return 1
+    [ -n "$endcursor" ] || { echo "forge-github: pull request $num has more review threads but no endCursor; refusing a truncated thread list" >&2; return 1; }
+    [ "$endcursor" != "$after" ] || { echo "forge-github: pull request $num review thread cursor did not advance; refusing a truncated thread list" >&2; return 1; }
+    after=$endcursor
+  done
+  cat "$accfile"
+}
+
+forge_github_resolve_thread() { # REPO NUM THREAD_ID
+  local out rc
+  out=$(gh api graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}' -f id="$3"); rc=$?
+  if [ $rc -ne 0 ]; then
+    echo "forge-github: could not resolve review thread $3: $out" >&2
+    return 1
+  fi
+  [ "$(printf '%s' "$out" | jq -r '.data.resolveReviewThread.thread.isResolved // false')" = true ] || { echo "forge-github: resolving review thread $3 did not confirm isResolved" >&2; return 1; }
+}
+
 forge_github_latest_reviews() { # REPO NUM -> [{login,state,at,id}], the latest submitted review per reviewer, oldest reviewer first
   local out rc
   # Stream one object per submitted review so --paginate emits every page's reviews, then slurp and reduce once with

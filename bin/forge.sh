@@ -34,6 +34,20 @@
 #   cr_head_pushed REPO NUMBER -> ISO-8601 timestamp when the PR's current head was pushed (GitHub repository activity;
 #     callers fall back to first observation when it cannot be read). On GitLab prints nothing.
 #   cr_unresolved_threads REPO NUMBER -> a plain integer (GitLab calls the equivalent "unresolved discussions")
+#   cr_list_review_threads REPO NUMBER -> an array of {id, author, authorIsBot, isResolved, path, line, repliesOk,
+#     replies}, oldest first, where author, authorIsBot, path and line come from the thread's first comment; path and
+#     line are null when the forge does not report them (an outdated or file-less thread). replies is every comment on
+#     the thread after the first, each {author, authorIsBot, body}; repliesOk is false when they could not all be read
+#     (a failed read, or more reply pages than were fetched), and a caller must never resolve a thread on that partial
+#     data. On GitHub every reviewThreads page is read and a truncated or unparseable page fails the whole read; a
+#     thread's own replies beyond the first page fetched are reported as repliesOk:false instead of a fatal error. On
+#     GitLab authorIsBot (for the first comment and every reply) is read from the user's own bot field on the Users
+#     API, never guessed from a username suffix, and an identity that cannot be confirmed is not a bot; GitLab's
+#     discussions endpoint returns every note of a discussion already, so repliesOk is always true there.
+#   cr_resolve_thread REPO NUMBER THREAD_ID -> resolves one review thread. Exit 0 on success, FG_RESOLVE_UNSUPPORTED
+#     (4) when the forge or instance has no resolve route (GitLab 405 only; on GitHub every nonzero gh exit, including
+#     gh's exit 4 for authentication required, is mapped to 1 so it is a real failure), any other nonzero for a real
+#     failure.
 #   cr_latest_reviews REPO NUMBER -> array of {login, state, at, id}, the latest submitted review per reviewer
 #     (GitHub only; GitLab prints nothing and exits 0 because it has no per-reviewer review state)
 #   cr_label_list REPO -> newline-separated label names
@@ -69,13 +83,19 @@
 # GitLab repository, and bin/forge-gitlab.sh neutralises a leading "/" in every line of every comment and description it
 # posts, so quoted text can never be mistaken for a quick action either.
 #
-# Read only: cr_view, cr_list, cr_checks, cr_diff, cr_compare_diff, cr_merge_base, cr_branch_tip, cr_compare_files, cr_list_comments,
-#   cr_list_reviews, cr_head_pushed, cr_unresolved_threads, cr_latest_reviews, cr_label_list, cr_repo_info, cr_auth_check,
-#   cr_whoami.
-# Write: cr_create, cr_comment, cr_label_create, cr_label_add, cr_label_remove, cr_label_swap, cr_update_from_base, cr_squash_merge.
-#   FORGE_READONLY=1 makes every write function print a message and return 99 instead of acting (bin/score-pr.sh,
-#   setup/doctor.sh and prechecks/precheck-health.sh set this).
+# Read only: cr_view, cr_list, cr_checks, cr_diff, cr_compare_diff, cr_merge_base, cr_branch_tip, cr_compare_files,
+#   cr_list_comments, cr_list_reviews, cr_head_pushed, cr_unresolved_threads, cr_list_review_threads, cr_latest_reviews,
+#   cr_label_list, cr_repo_info, cr_auth_check, cr_whoami.
+# Write: cr_create, cr_comment, cr_label_create, cr_label_add, cr_label_remove, cr_label_swap, cr_update_from_base,
+#   cr_squash_merge, cr_resolve_thread. FORGE_READONLY=1 makes every write function print a message and return 99
+#   instead of acting (bin/score-pr.sh, setup/doctor.sh and prechecks/precheck-health.sh set this).
 FORGE="${FORGE:-github}"
+# shellcheck disable=SC2034 # read by bin/forge-gitlab.sh and bin/resolve-threads.sh, sourced/run after this file
+# cr_resolve_thread's own exit code when the forge or instance has no route to resolve a review thread (for example
+# an older GitLab instance whose discussions endpoint answers 405 Method Not Allowed on the resolve call; a 404 is
+# never treated as unsupported because it can equally be a deleted discussion or an access error). bin/resolve-threads.sh
+# stops at once on it, leaving every remaining matched thread open, rather than reporting it as a per-thread failure.
+FG_RESOLVE_UNSUPPORTED=4
 
 # forge_check FORGE_VALUE: stop with a clear message for anything but a forge this layer implements. Called once when this
 # file loads (so an installed script that never changes FORGE fails fast) and again by every cr_* call (so a script that
@@ -117,6 +137,7 @@ cr_list_comments()       { _fg_dispatch list_comments "$@"; }
 cr_list_reviews()        { _fg_dispatch list_reviews "$@"; }
 cr_head_pushed()         { _fg_dispatch head_pushed "$@"; }
 cr_unresolved_threads()  { _fg_dispatch unresolved_threads "$@"; }
+cr_list_review_threads() { _fg_dispatch list_review_threads "$@"; }
 cr_latest_reviews()       { _fg_dispatch latest_reviews "$@"; }
 cr_label_list()           { _fg_dispatch label_list "$@"; }
 cr_repo_info()            { _fg_dispatch repo_info "$@"; }
@@ -130,3 +151,4 @@ cr_label_remove()        { _fg_dispatch_w label_remove "$@"; }
 cr_label_swap()           { _fg_dispatch_w label_swap "$@"; }
 cr_update_from_base()    { _fg_dispatch_w update_from_base "$@"; }
 cr_squash_merge()        { _fg_dispatch_w squash_merge "$@"; }
+cr_resolve_thread()      { _fg_dispatch_w resolve_thread "$@"; }

@@ -620,6 +620,75 @@ forge_gitlab_unresolved_threads() { # REPO NUM -> integer
   printf '%s\n' "$out"
 }
 
+# _gl_bot_ids IDS -> JSON array of the ids among IDS whose Users API record says bot is true. IDS is a whitespace-separated
+# list of numeric user ids. A failed lookup or a record without a boolean bot field never confirms a bot, so that
+# author's thread stays open (fail closed) instead of being classified from a username suffix.
+_gl_bot_ids() {
+  local ids=$1 id raw isbot out='[]'
+  for id in $ids; do
+    [[ "$id" =~ ^[0-9]+$ ]] || continue
+    raw=$(_gl_get "users/$id") || continue
+    isbot=$(printf '%s' "$raw" | jq -r 'if (.bot|type)=="boolean" then .bot else false end' 2>/dev/null) || isbot=false
+    if [ "$isbot" = true ]; then
+      out=$(printf '%s' "$out" | jq -c --arg id "$id" '. + [$id]') || return 1
+    fi
+  done
+  printf '%s' "$out"
+}
+# forge_gitlab_list_review_threads REPO NUM -> [{id,author,authorIsBot,isResolved,path,line,repliesOk,replies}]. Only
+# resolvable discussions are kept (a plain, non-resolvable note -- a system note or a regular comment that is not part
+# of a review thread -- is never a review thread to resolve); author/path/line come from the discussion's first note,
+# replies from every later note. authorIsBot (first note and every reply) is confirmed through each author's Users
+# API bot field, never a username pattern. repliesOk is always true: GitLab's discussions endpoint returns every note
+# of a discussion already, with no separate pagination of notes within one discussion to miss. $raw (the review text
+# itself, through every note's body) is always piped to jq on stdin, never handed to it as a command-line argument,
+# the same discipline bin/forge-github.sh's thread combine step and bin/resolve-threads.sh's own matching use; only
+# $bots, a short list of confirmed bot user ids, is ever passed as a jq argument here.
+forge_gitlab_list_review_threads() { # REPO NUM
+  _gl_split "$1"
+  local raw rc out ids bots
+  raw=$(_gl_get_all "projects/$GL_ENC/merge_requests/$2/discussions?per_page=100"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the discussions of merge request $2: $raw" >&2; return 1; }
+  ids=$(printf '%s' "$raw" | jq -r '[.[] | select(any(.notes[]; .resolvable == true)) | .notes[] | .author.id // empty] | unique | .[]'); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the discussion authors of merge request $2" >&2; return 1; }
+  ids=$(printf '%s' "$ids" | tr '\n' ' ')
+  bots=$(_gl_bot_ids "$ids") || { echo "forge-gitlab: could not confirm the discussion authors of merge request $2" >&2; return 1; }
+  out=$(printf '%s' "$raw" | jq -c --argjson bots "$bots" '[.[] | select(any(.notes[]; .resolvable == true)) | {
+    id,
+    author: (.notes[0].author.username // null),
+    authorIsBot: (((.notes[0].author.id // null) as $aid | ($aid != null) and (($bots | index($aid|tostring)) != null))),
+    isResolved: ([.notes[] | select(.resolvable == true) | (.resolved // false)] | all),
+    path: (.notes[0].position.new_path // .notes[0].position.old_path // null),
+    line: (.notes[0].position.new_line // .notes[0].position.old_line // null),
+    repliesOk: true,
+    replies: [.notes[1:][] | {
+      author: (.author.username // null),
+      authorIsBot: (((.author.id // null) as $aid | ($aid != null) and (($bots | index($aid|tostring)) != null))),
+      body: (.body // "")
+    }]
+  }]'); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the discussions of merge request $2" >&2; return 1; }
+  printf '%s\n' "$out"
+}
+# forge_gitlab_resolve_thread REPO NUM THREAD_ID -> resolves one discussion through PUT .../discussions/:id, the
+# GitLab endpoint documented to resolve every resolvable note of a discussion at once. Only a 405 Method Not Allowed
+# on this route (an instance old enough not to support the method) is reported as FG_RESOLVE_UNSUPPORTED, matched with
+# the exact phrase glab/GitLab use, never a bare "405" (a discussion id could contain those digits). A 404 is never
+# treated as unsupported: a deleted discussion or a not-found access error answers the same 404, and masking that as
+# a clean skip would report failure as success and leave the thread unresolved without an error. Every other failure
+# is a real failure (exit 1) so the caller leaves the thread open and exits nonzero.
+forge_gitlab_resolve_thread() {
+  _gl_split "$1"
+  local out rc
+  out=$(_gl_api "projects/$GL_ENC/merge_requests/$2/discussions/$3" PUT '{"resolved":true}'); rc=$?
+  if [ $rc -ne 0 ]; then
+    if printf '%s' "$out" | grep -qE 'HTTP 405|405 Method Not Allowed'; then return $FG_RESOLVE_UNSUPPORTED; fi
+    echo "forge-gitlab: could not resolve discussion $3 on merge request $2: $out" >&2
+    return 1
+  fi
+  [ "$(printf '%s' "$out" | jq -r '.notes[0].resolved // false' 2>/dev/null)" = true ] || { echo "forge-gitlab: resolving discussion $3 on merge request $2 did not confirm resolved" >&2; return 1; }
+}
+
 forge_gitlab_latest_reviews() { :; } # GitLab has no per-reviewer review state; the merge gate reads nothing here
 
 forge_gitlab_label_list() { # REPO -> newline-separated label names
