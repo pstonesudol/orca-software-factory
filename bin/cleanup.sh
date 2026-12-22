@@ -35,9 +35,13 @@ WORKSPACES="$HOME/orca/workspaces/$REPO_NAME"
 AGE_HOURS="${FACTORY_CLEANUP_SCORE_MAX_AGE_HOURS:-24}"
 case "$AGE_HOURS" in ""|*[!0-9]*|0) AGE_HOURS=24;; esac
 MAX_AGE_SEC=$(( AGE_HOURS * 3600 ))
+IDLE_HOURS="${FACTORY_CLEANUP_WORKER_MAX_IDLE_HOURS:-6}"
+case "$IDLE_HOURS" in ""|*[!0-9]*|0) IDLE_HOURS=6;; esac
+MAX_IDLE_SEC=$(( IDLE_HOURS * 3600 ))
 
 REMOVED_WS=0
 REMOVED_SCORE=0
+STOPPED_WORKERS=0
 HELD=0
 FAILED=0
 CLEANUP_LOCKED_KEY=""
@@ -414,6 +418,85 @@ process_evidence() { # NAME DIR
   return 0
 }
 
+process_idle_worker() { # KEY
+  local K=$1 F D STOPPED ONHOLD STAGE PR OWNER RWU NOW SHOW SRC ACT STAMPS T E NEWEST BAD_TS AGE IDLE_H
+  F="$(claim_dir "$K")/state.json"
+  [ -f "$F" ] || return 0
+  D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || return 0
+  [ -n "$D" ] || return 0
+  STOPPED=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)
+  [ "$STOPPED" != "$D" ] || return 0
+  if ! "$CLAIMCTL" lock "$K" >/dev/null 2>&1; then return 0; fi
+  CLEANUP_LOCKED_KEY=$K
+  trap cleanup_release_lock EXIT
+  D=""
+  if [ -f "$F" ]; then
+    D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || D=""
+    STOPPED=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)
+    ONHOLD=$(jq -r '.onHold // false' "$F" 2>/dev/null)
+    STAGE=$(jq -r '.stage // empty' "$F" 2>/dev/null)
+    PR=$(jq -r '.prNumber // empty | select(type=="number")' "$F" 2>/dev/null)
+    RWU=$(jq -r '.reviewWaitUntil // empty' "$F" 2>/dev/null)
+  else
+    STOPPED=""; ONHOLD=""; STAGE=""; PR=""; RWU=""
+  fi
+  NOW=$(now_epoch)
+  if [ -n "$D" ] && [ "$STOPPED" != "$D" ] && [ "$ONHOLD" != "true" ]; then
+    case "$STAGE" in
+      done|released)
+        if [[ "$PR" =~ ^[0-9]+$ ]] && "$LOCK_BIN" show "pr-$PR" >/dev/null 2>&1; then
+          :
+        else
+          OWNER=$("$LOCK_BIN" show merge-queue 2>/dev/null) || OWNER=""
+          case "$OWNER" in
+            merge-"$K"-pr*) ;;
+            *)
+              if [[ "$RWU" =~ ^[0-9]+$ ]] && [ "$RWU" -gt "$NOW" ]; then
+                :
+              else
+                SHOW=$(orca orchestration worker-show --dispatch "$D" --json --full 2>/dev/null); SRC=$?
+                if [ $SRC -eq 0 ] && [ -n "$SHOW" ] \
+                   && printf '%s' "$SHOW" | jq -e '.ok == true' >/dev/null 2>&1; then
+                  ACT=$(printf '%s' "$SHOW" | jq -r '.result.projection.stage.activity // .result.activity // empty' 2>/dev/null)
+                  if [ "$ACT" != "working" ]; then
+                    STAMPS=$(printf '%s' "$SHOW" | jq -r '[.result.worker.updatedAt?, .result.dispatch.completedAt?, .result.dispatch.progressUpdatedAt?]
+                      | map(select(. != null and . != "") | tostring) | .[]' 2>/dev/null)
+                    NEWEST=0; BAD_TS=0
+                    while IFS= read -r T; do
+                      [ -n "$T" ] || continue
+                      E=$(ts_to_epoch "$T" 2>/dev/null) || E=""
+                      if ! [[ "$E" =~ ^[0-9]+$ ]]; then BAD_TS=1; break; fi
+                      [ "$E" -gt "$NEWEST" ] && NEWEST=$E
+                    done <<< "$STAMPS"
+                    if [ "$BAD_TS" = 0 ] && [ "$NEWEST" -gt 0 ]; then
+                      AGE=$(( NOW - NEWEST ))
+                      if [ "$AGE" -gt "$MAX_IDLE_SEC" ]; then
+                        IDLE_H=$(( AGE / 3600 ))
+                        if [ "$DRY" = 1 ]; then
+                          echo "would stop worker $D for $K (claim $STAGE, idle ${IDLE_H}h)"
+                        else
+                          stop_stage_worker "$K" "claim $STAGE, idle ${IDLE_H}h"
+                          if [ "$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)" = "$D" ]; then
+                            echo "stopped worker $D for $K (claim $STAGE, idle ${IDLE_H}h)"
+                            STOPPED_WORKERS=$((STOPPED_WORKERS + 1))
+                          fi
+                        fi
+                      fi
+                    fi
+                  fi
+                fi
+              fi
+              ;;
+          esac
+        fi
+        ;;
+    esac
+  fi
+  cleanup_release_lock
+  trap - EXIT
+  return 0
+}
+
 check_pending() {
   local W name base num key rc aged P own
   if [ -d "$WORKSPACES" ]; then
@@ -530,6 +613,13 @@ if [ -d "$TMP" ]; then
     process_evidence "${P##*/}" "$P"
   done
 fi
+for IDLE_F in "$CLAIMS"/*/state.json "$CLAIM_ROOT"/*/state.json; do
+  [ -f "$IDLE_F" ] || continue
+  IDLE_DIR=${IDLE_F%/*}
+  IDLE_KEY=${IDLE_DIR##*/}
+  [ "$IDLE_DIR" = "$(claim_dir "$IDLE_KEY")" ] || continue
+  process_idle_worker "$IDLE_KEY"
+done
 
 SUMMARY="cleanup: removed $REMOVED_WS workspace(s), $REMOVED_SCORE scoring folder(s), held $HELD, failed $FAILED"
 echo "$SUMMARY"
