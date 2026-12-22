@@ -81,7 +81,8 @@
 FORGE="${FORGE:-github}"
 # shellcheck disable=SC2034 # read by bin/forge-gitlab.sh and bin/resolve-threads.sh, sourced/run after this file
 # cr_resolve_thread's own exit code when the forge or instance has no route to resolve a review thread (for example
-# an older GitLab instance whose discussions endpoint answers 404 or 405 on the resolve call). bin/resolve-threads.sh
+# an older GitLab instance whose discussions endpoint answers 405 Method Not Allowed on the resolve call; a 404 is
+# never treated as unsupported because it can equally be a deleted discussion or an access error). bin/resolve-threads.sh
 # stops at once on it, leaving every remaining matched thread open, rather than reporting it as a per-thread failure.
 FG_RESOLVE_UNSUPPORTED=4
 

@@ -2,10 +2,12 @@
 # tests/resolve-threads-suite.sh [REPO_DIR]
 # Tests for bin/resolve-threads.sh: a matched thread resolved, an unmatched thread left open, an owner thread and a
 # human thread left open, a --fixed match by thread id and by path:line, a failed resolve call reported, a failed
-# thread list read and a failed compare each resolving nothing, a cr_whoami failure resolving nothing, an idempotent
-# rerun (already resolved), no comment when nothing was resolved, an unmatched --fixed entry reported without
-# failing the run, GitLab resolve and its 404 skip, and usage errors. Fake HOME, stub gh, glab and orca in a temp
-# folder deleted at the end; never touches a real gh, glab, orca or the network.
+# thread list read, a failed base read and a failed fix history read each resolving nothing, a cr_whoami failure
+# resolving nothing, an idempotent rerun (already resolved), no comment when nothing was resolved, an unmatched
+# --fixed entry reported without failing the run, a failed summary comment saved and posted on the next run, a base
+# merge bringing a main-changed file into the branch without resolving its thread, GitLab resolve, its 405 skip, a
+# 404 failure and a 405 after a partial resolve, and usage errors. Fake HOME, stub gh, glab and orca in a temp folder
+# deleted at the end; never touches a real gh, glab, orca or the network.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
@@ -40,6 +42,9 @@ case "$*" in
     RAW='{"headRefOid":"'"${STUB_HEAD:-cccccccccccccccccccccccccccccccccccccccc}"'"}'
     if [ -n "$JQEXPR" ]; then echo "$RAW" | jq -c "$JQEXPR"; else echo "$RAW"; fi
     exit 0;;
+  "api repos/acme/test-app/branches/main --jq .commit.sha")
+    [ "$STUB_BRANCH_TIP_FAIL" = 1 ] && { echo "stub branch tip failure" >&2; exit 1; }
+    echo "${STUB_BASE_TIP:-dddddddddddddddddddddddddddddddddddddddd}"; exit 0;;
   "api repos/"*"/compare/"*)
     [ "$STUB_COMPARE_FAIL" = 1 ] && { echo "stub compare failure" >&2; exit 1; }
     for f in ${STUB_COMPARE_FILES:-}; do echo "$f"; done
@@ -64,22 +69,51 @@ SF="$HOME/.orca/software-factory"
 jq '.enabled=true' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
 claim() { mkdir -p "$SF/state/claims/test-app/$1"; echo '{"issue":"'"$1"'","stage":"fix"}' > "$SF/state/claims/test-app/$1/state.json"; }
 
-run() { : > "$STUB_LOG"; rm -f "$STUB_LOG.resolved" "$STUB_LOG.write" "$STUB_LOG.bad"; "$SF/bin/resolve-threads.sh" "$@"; }
+git -C "$T/co" config user.email test@example.com
+git -C "$T/co" config user.name test
+git -C "$T/co" commit -q --allow-empty -m base
+BASE_SHA=$(git -C "$T/co" rev-parse HEAD)
+git -C "$T/co" checkout -q -b work
+git -C "$T/co" commit -q --allow-empty -m "initial pull request commit"
+SINCE_SHA=$(git -C "$T/co" rev-parse HEAD)
+git -C "$T/co" checkout -q main
+
+files_commit() { # commit the space-separated test file list on the work branch
+  local f
+  for f in $1; do
+    mkdir -p "$T/co/$(dirname "$f")"
+    printf 'change\n' >> "$T/co/$f"
+  done
+  git -C "$T/co" add -A
+  git -C "$T/co" commit -q --allow-empty -m fix
+}
+reset_fix() {
+  git -C "$T/co" checkout -q -B work "$SINCE_SHA"
+  files_commit "${STUB_COMPARE_FILES:-}"
+  STUB_HEAD=$(git -C "$T/co" rev-parse HEAD)
+  STUB_BASE_TIP=$BASE_SHA
+  export STUB_HEAD STUB_BASE_TIP
+}
+run() {
+  reset_fix
+  : > "$STUB_LOG"; rm -f "$STUB_LOG.resolved" "$STUB_LOG.write" "$STUB_LOG.bad"
+  "$SF/bin/resolve-threads.sh" "$@"
+}
 
 echo "--- 1: a matched thread (bot author, path in the fix's changed files) is resolved"
 claim ENG-1
 STUB_THREADS_JSON='[{"id":"PRRT_1","isResolved":false,"path":"bin/a.sh","line":5,"originalLine":5,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"}}]}}]'
-STUB_COMPARE_FILES="bin/a.sh"
-OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="$STUB_COMPARE_FILES" run ENG-1 1 --since deadbeef); RC=$?
+OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="bin/a.sh" run ENG-1 1 --since "$SINCE_SHA"); RC=$?
 ok "exit 0" "[ $RC = 0 ]"
 ok "resolveReviewThread mutation ran for PRRT_1" "grep -qx PRRT_1 '$STUB_LOG.resolved'"
 ok "one gh pr comment with the body file" "[ \"\$(grep -c '^gh pr comment 1 -R acme/test-app --body-file' '$STUB_LOG')\" = 1 ]"
 ok "the comment names the changed file as the reason" "grep -q 'bin/a.sh' '$SF/tmp/resolve-threads-ENG-1-1.md' && grep -q 'the fix changed' '$SF/tmp/resolve-threads-ENG-1-1.md' && grep -q 'Authored by AI' '$SF/tmp/resolve-threads-ENG-1-1.md'"
+ok "the summary comment is not left pending" "[ ! -e '$SF/state/claims/test-app/ENG-1/resolve-threads-1.pending.md' ]"
 
 echo "--- 2: an unmatched thread (bot author, path the fix did not touch, not named) stays open"
 claim ENG-2
 STUB_THREADS_JSON='[{"id":"PRRT_2","isResolved":false,"path":"bin/other.sh","line":9,"originalLine":9,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"}}]}}]'
-OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="bin/a.sh" run ENG-2 2 --since deadbeef); RC=$?
+OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="bin/a.sh" run ENG-2 2 --since "$SINCE_SHA"); RC=$?
 ok "exit 0" "[ $RC = 0 ]"
 ok "no mutation for the unmatched thread" "[ ! -s '$STUB_LOG.resolved' ]"
 ok "the summary lists it as unmatched" "echo \"\$OUT\" | grep -q unmatched"
@@ -89,7 +123,7 @@ ok "no comment file is written" "[ ! -e '$SF/tmp/resolve-threads-ENG-2-2.md' ]"
 echo "--- 3: an owner thread and a human-authored thread stay open even though their path was touched"
 claim ENG-3
 STUB_THREADS_JSON='[{"id":"PRRT_3","isResolved":false,"path":"bin/a.sh","line":20,"originalLine":20,"comments":{"nodes":[{"author":{"login":"owner-bot","__typename":"Bot"}}]}},{"id":"PRRT_4","isResolved":false,"path":"bin/a.sh","line":30,"originalLine":30,"comments":{"nodes":[{"author":{"login":"alice","__typename":"User"}}]}}]'
-OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="bin/a.sh" STUB_OWNER=owner-bot run ENG-3 3 --since deadbeef); RC=$?
+OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="bin/a.sh" STUB_OWNER=owner-bot run ENG-3 3 --since "$SINCE_SHA"); RC=$?
 ok "exit 0" "[ $RC = 0 ]"
 ok "no mutation for the owner thread" "! grep -qx PRRT_3 '$STUB_LOG.resolved'"
 ok "no mutation for the human thread" "! grep -qx PRRT_4 '$STUB_LOG.resolved'"
@@ -101,7 +135,7 @@ echo "--- 4: a --fixed entry matches by thread id, path:line or id for a thread 
 claim ENG-4
 STUB_THREADS_JSON='[{"id":"PRRT_5","isResolved":false,"path":"bin/named.sh","line":7,"originalLine":7,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"}}]}},{"id":"PRRT_6","isResolved":false,"path":"bin/named2.sh","line":12,"originalLine":12,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"}}]}},{"id":"PRRT_8","isResolved":false,"path":null,"line":null,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"}}]}}]'
 printf 'PRRT_5\nFIXED-THREAD: bin/named2.sh:12\nFIXED-THREAD: PRRT_8\n' > "$T/fixed4.txt"
-OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="bin/unrelated.sh" run ENG-4 4 --since deadbeef --fixed "$T/fixed4.txt"); RC=$?
+OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="bin/unrelated.sh" run ENG-4 4 --since "$SINCE_SHA" --fixed "$T/fixed4.txt"); RC=$?
 ok "exit 0" "[ $RC = 0 ]"
 ok "resolved by thread id" "grep -qx PRRT_5 '$STUB_LOG.resolved'"
 ok "resolved by path:line" "grep -qx PRRT_6 '$STUB_LOG.resolved'"
@@ -111,35 +145,47 @@ ok "the comment credits the maintenance worker, not the changed files" "grep -q 
 echo "--- 5: a failed resolve call is reported and leaves the thread open"
 claim ENG-5
 STUB_THREADS_JSON='[{"id":"PRRT_7","isResolved":false,"path":"bin/a.sh","line":40,"originalLine":40,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"}}]}}]'
-OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="bin/a.sh" STUB_RESOLVE_FAIL=1 run ENG-5 5 --since deadbeef); RC=$?
+OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="bin/a.sh" STUB_RESOLVE_FAIL=1 run ENG-5 5 --since "$SINCE_SHA"); RC=$?
 ok "exit nonzero" "[ $RC -ne 0 ]"
 ok "the message names the failed thread" "echo \"\$OUT\" | grep -q 'failed to resolve bin/a.sh'"
 ok "no comment claims it resolved" "[ ! -e '$SF/tmp/resolve-threads-ENG-5-5.md' ]"
 
-echo "--- 5b: a failed summary comment exits nonzero with a message naming what failed"
+echo "--- 5b: a failed summary comment exits nonzero, is saved as pending and is posted on the next run"
 claim ENG-5B
 STUB_THREADS_JSON='[{"id":"PRRT_5B","isResolved":false,"path":"bin/a.sh","line":45,"originalLine":45,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"}}]}}]'
-OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="bin/a.sh" STUB_COMMENT_FAIL=1 run ENG-5B 55 --since deadbeef 2>&1); RC=$?
+OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="bin/a.sh" STUB_COMMENT_FAIL=1 run ENG-5B 55 --since "$SINCE_SHA" 2>&1); RC=$?
 ok "exit nonzero" "[ $RC -ne 0 ]"
 ok "the message names the failed comment" "echo \"\$OUT\" | grep -q 'could not post the summary comment'"
+ok "the summary is saved as pending under the claim" "[ -s '$SF/state/claims/test-app/ENG-5B/resolve-threads-55.pending.md' ]"
+STUB_THREADS_JSON='[{"id":"PRRT_5B","isResolved":true,"path":"bin/a.sh","line":45,"originalLine":45,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"}}]}}]'
+OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="" run ENG-5B 55 --since "$SINCE_SHA" 2>&1); RC=$?
+ok "rerun with no open thread posts the pending comment and exits 0" "[ $RC = 0 ] && [ \"\$(grep -c '^gh pr comment 55 -R acme/test-app --body-file' '$STUB_LOG')\" = 1 ]"
+ok "rerun resolves nothing again" "[ ! -s '$STUB_LOG.resolved' ]"
+ok "rerun names the pending comment in its output" "echo \"\$OUT\" | grep -q 'posted the pending summary comment'"
+ok "rerun removes the pending file" "[ ! -e '$SF/state/claims/test-app/ENG-5B/resolve-threads-55.pending.md' ]"
 
-echo "--- 6: a failed thread list read and a failed compare each exit nonzero and resolve nothing"
+echo "--- 6: a failed thread list read and a failed fix history read each exit nonzero and resolve nothing"
 claim ENG-6
-ERR=$(STUB_THREADS_FAIL=1 run ENG-6 6 --since deadbeef 2>&1 >/dev/null); RC=$?
+ERR=$(STUB_THREADS_FAIL=1 run ENG-6 6 --since "$SINCE_SHA" 2>&1 >/dev/null); RC=$?
 ok "failed list read: exit nonzero" "[ $RC -ne 0 ]"
 ok "failed list read: clear message" "echo \"\$ERR\" | grep -q 'cannot read the review threads'"
 ok "failed list read: resolves nothing" "[ ! -s '$STUB_LOG.resolved' ]"
 claim ENG-6B
 STUB_THREADS_JSON='[{"id":"PRRT_X","isResolved":false,"path":"bin/a.sh","line":1,"originalLine":1,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"}}]}}]'
-ERR=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FAIL=1 run ENG-6B 60 --since deadbeef 2>&1 >/dev/null); RC=$?
-ok "failed compare: exit nonzero" "[ $RC -ne 0 ]"
-ok "failed compare: clear message" "echo \"\$ERR\" | grep -q 'cannot read the files changed'"
-ok "failed compare: resolves nothing" "! grep -qx PRRT_X '$STUB_LOG.resolved'"
+ERR=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="bin/a.sh" run ENG-6B 60 --since 0000000000000000000000000000000000000000 2>&1 >/dev/null); RC=$?
+ok "failed fix history read: exit nonzero" "[ $RC -ne 0 ]"
+ok "failed fix history read: clear message" "echo \"\$ERR\" | grep -q 'cannot read the reviewed head commit'"
+ok "failed fix history read: resolves nothing" "! grep -qx PRRT_X '$STUB_LOG.resolved'"
+claim ENG-6C
+ERR=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="bin/a.sh" STUB_BRANCH_TIP_FAIL=1 run ENG-6C 61 --since "$SINCE_SHA" 2>&1 >/dev/null); RC=$?
+ok "failed base branch read: exit nonzero" "[ $RC -ne 0 ]"
+ok "failed base branch read: clear message" "echo \"\$ERR\" | grep -q 'cannot read the head of base branch'"
+ok "failed base branch read: resolves nothing" "! grep -qx PRRT_X '$STUB_LOG.resolved'"
 
 echo "--- 7: a cr_whoami failure exits nonzero and resolves nothing"
 claim ENG-7
 # shellcheck disable=SC2034 # referenced by the ok/eval assertion below
-ERR=$(STUB_WHOAMI_FAIL=1 run ENG-7 7 --since deadbeef 2>&1 >/dev/null); RC=$?
+ERR=$(STUB_WHOAMI_FAIL=1 run ENG-7 7 --since "$SINCE_SHA" 2>&1 >/dev/null); RC=$?
 ok "exit nonzero" "[ $RC -ne 0 ]"
 ok "clear message" "echo \"\$ERR\" | grep -q 'cannot read the signed-in account'"
 ok "resolves nothing" "[ ! -s '$STUB_LOG.resolved' ]"
@@ -147,7 +193,7 @@ ok "resolves nothing" "[ ! -s '$STUB_LOG.resolved' ]"
 echo "--- 8: every thread already resolved is a no-op (idempotent rerun)"
 claim ENG-8
 STUB_THREADS_JSON='[{"id":"PRRT_9","isResolved":true,"path":"bin/a.sh","line":1,"originalLine":1,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"}}]}}]'
-OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="bin/a.sh" run ENG-8 8 --since deadbeef); RC=$?
+OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="bin/a.sh" run ENG-8 8 --since "$SINCE_SHA"); RC=$?
 ok "exit 0" "[ $RC = 0 ]"
 ok "no mutation" "[ ! -s '$STUB_LOG.resolved' ]"
 ok "no comment" "! grep -q '^gh pr comment' '$STUB_LOG'"
@@ -162,10 +208,47 @@ echo "--- 10: a --fixed entry matching no open thread is reported as unmatched a
 claim ENG-10
 STUB_THREADS_JSON='[{"id":"PRRT_10","isResolved":false,"path":"bin/a.sh","line":5,"originalLine":5,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"}}]}}]'
 printf 'bin/doesnotexist.sh:99\n' > "$T/fixed10.txt"
-OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="bin/a.sh" run ENG-10 10 --since deadbeef --fixed "$T/fixed10.txt"); RC=$?
+OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="bin/a.sh" run ENG-10 10 --since "$SINCE_SHA" --fixed "$T/fixed10.txt"); RC=$?
 ok "exit 0: a stray --fixed entry is not a failure" "[ $RC = 0 ]"
 ok "the stray entry is reported" "echo \"\$OUT\" | grep -q 'matched no open thread: bin/doesnotexist.sh:99'"
 ok "the real matched thread still resolved" "grep -qx PRRT_10 '$STUB_LOG.resolved'"
+
+echo "--- 13: a merged base does not count its main-changed file as changed by the fix"
+claim ENG-13
+git -C "$T/co" checkout -q main
+mkdir -p "$T/co/bin"
+printf 'base update\n' > "$T/co/bin/main-only.sh"
+git -C "$T/co" add -A
+git -C "$T/co" commit -q -m "base moves ahead"
+BASE2_SHA=$(git -C "$T/co" rev-parse HEAD)
+git -C "$T/co" checkout -q -B work "$SINCE_SHA"
+git -C "$T/co" merge -q --no-ff -m "merge base into branch" main
+MERGED_SHA=$(git -C "$T/co" rev-parse HEAD)
+STUB_BASE_TIP=$BASE2_SHA
+STUB_HEAD=$MERGED_SHA
+export STUB_BASE_TIP STUB_HEAD
+STUB_THREADS_JSON='[{"id":"PRRT_13A","isResolved":false,"path":"bin/main-only.sh","line":3,"originalLine":3,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"}}]}}]'
+: > "$STUB_LOG"; rm -f "$STUB_LOG.resolved" "$STUB_LOG.write" "$STUB_LOG.bad"
+OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="bin/main-only.sh" "$SF/bin/resolve-threads.sh" ENG-13 13 --since "$SINCE_SHA"); RC=$?
+ok "base merge alone: exit 0" "[ $RC = 0 ]"
+ok "base merge alone: thread on the main-changed file stays open" "[ ! -s '$STUB_LOG.resolved' ]"
+ok "base merge alone: reported unmatched" "echo \"\$OUT\" | grep -q unmatched"
+ok "base merge alone: posts no comment" "! grep -q '^gh pr comment' '$STUB_LOG'"
+printf 'fix\n' > "$T/co/bin/fix-only.sh"
+git -C "$T/co" add -A
+git -C "$T/co" commit -q -m "fix after base merge"
+STUB_HEAD=$(git -C "$T/co" rev-parse HEAD)
+export STUB_HEAD
+STUB_THREADS_JSON='[{"id":"PRRT_13A","isResolved":false,"path":"bin/main-only.sh","line":3,"originalLine":3,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"}}]}},{"id":"PRRT_13B","isResolved":false,"path":"bin/fix-only.sh","line":1,"originalLine":1,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"}}]}}]'
+: > "$STUB_LOG"; rm -f "$STUB_LOG.resolved" "$STUB_LOG.write" "$STUB_LOG.bad"
+OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="bin/main-only.sh" "$SF/bin/resolve-threads.sh" ENG-13 13 --since "$SINCE_SHA"); RC=$?
+ok "fix after base merge: exit 0" "[ $RC = 0 ]"
+ok "fix after base merge: thread on the fix file is resolved" "grep -qx PRRT_13B '$STUB_LOG.resolved'"
+ok "fix after base merge: thread on the main-changed file stays open" "! grep -qx PRRT_13A '$STUB_LOG.resolved'"
+ok "fix after base merge: summary lists PRRT_13A unmatched" "echo \"\$OUT\" | grep -q 'unmatched' && echo \"\$OUT\" | grep -q 'bin/main-only.sh'"
+git -C "$T/co" checkout -q main
+git -C "$T/co" reset -q --hard "$BASE_SHA"
+git -C "$T/co" checkout -q work
 
 echo "--- 12: usage errors exit 2"
 rc=0; "$SF/bin/resolve-threads.sh" ENG-12 >/dev/null 2>&1 || rc=$?
@@ -196,10 +279,14 @@ done
 if [ -n "$INPUTFILE" ] && [ -f "$INPUTFILE" ]; then cat "$INPUTFILE" >> "$STUB_LOG.body"; echo >> "$STUB_LOG.body"; fi
 if [ "$1" = api ] && [ -n "$METHOD" ]; then
   case "$2 $METHOD" in
-    "projects/acme%2Fwidgets/merge_requests/20/discussions/d1 PUT")
+    "projects/acme%2Fwidgets/merge_requests/20/discussions/"*" PUT")
+      id="${2##*/}"
       [ "$STUB_RESOLVE_404" = 1 ] && { echo "404 Not Found" >&2; exit 1; }
+      [ "$STUB_RESOLVE_405" = 1 ] && { echo "405 Method Not Allowed" >&2; exit 1; }
+      [ -n "$STUB_UNSUPPORTED_ID" ] && [ "$id" = "$STUB_UNSUPPORTED_ID" ] && { echo "405 Method Not Allowed" >&2; exit 1; }
+      [ -n "$STUB_NOTFOUND_ID" ] && [ "$id" = "$STUB_NOTFOUND_ID" ] && { echo "404 Not Found" >&2; exit 1; }
       [ "$STUB_RESOLVE_FAIL" = 1 ] && { echo "stub resolve failure" >&2; exit 1; }
-      echo "d1" >> "$STUB_LOG.resolved"
+      echo "$id" >> "$STUB_LOG.resolved"
       echo '{"notes":[{"resolved":true}]}'; exit 0;;
     "projects/acme%2Fwidgets/merge_requests/20/notes POST")
       echo "WRITE-CALLED" >> "$STUB_LOG.write"; echo '{"id":1}'; exit 0;;
@@ -210,6 +297,9 @@ case "$*" in
     echo '{"username":"'"${STUB_OWNER:-owner}"'"}'; exit 0;;
   "api projects/acme%2Fwidgets/merge_requests/20 --hostname gitlab.example.com")
     echo '{"iid":20,"sha":"'"${STUB_HEAD:-abc123abc123abc123abc123abc123abc123abc1}"'"}'; exit 0;;
+  "api projects/acme%2Fwidgets/repository/branches/main --hostname gitlab.example.com")
+    [ "$STUB_BRANCH_TIP_FAIL" = 1 ] && { echo "stub branch tip failure" >&2; exit 1; }
+    echo '{"name":"main","commit":{"id":"'"${STUB_BASE_TIP:-def456def456def456def456def456def456def4}"'"}}'; exit 0;;
   "api projects/acme%2Fwidgets/merge_requests/20/discussions?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
     echo "${STUB_DISC_JSON:-[]}" | jq -c '.[]'; exit 0;;
   "api projects/acme%2Fwidgets/repository/compare?from=deadbeef&to=${STUB_HEAD:-abc123abc123abc123abc123abc123abc123abc1} --hostname gitlab.example.com")
@@ -234,25 +324,79 @@ env PROJECT_NAME="Widgets" GITHUB_REPO=acme/widgets TEAM=ENG LINEAR_WORKSPACE=w 
 SF2="$HOME/.orca/software-factory"
 jq '.enabled=true | .repositories["Widgets"] |= (del(.github) + {forge:"gitlab",host:"gitlab.example.com",project:"acme/widgets"})' "$SF2/intake-policy.json" > "$T2/p" && mv "$T2/p" "$SF2/intake-policy.json"
 claim2() { mkdir -p "$SF2/state/claims/widgets/$1"; echo '{"issue":"'"$1"'","stage":"fix"}' > "$SF2/state/claims/widgets/$1/state.json"; }
-run2() { : > "$STUB_LOG"; rm -f "$STUB_LOG.resolved" "$STUB_LOG.write" "$STUB_LOG.bad"; "$SF2/bin/resolve-threads.sh" "$@"; }
+
+git -C "$T2/co" config user.email test@example.com
+git -C "$T2/co" config user.name test
+git -C "$T2/co" commit -q --allow-empty -m base
+BASE2_REPO_SHA=$(git -C "$T2/co" rev-parse HEAD)
+git -C "$T2/co" checkout -q -b work
+git -C "$T2/co" commit -q --allow-empty -m "initial merge request commit"
+SINCE2_SHA=$(git -C "$T2/co" rev-parse HEAD)
+git -C "$T2/co" checkout -q main
+files_commit2() {
+  local f
+  for f in $1; do
+    mkdir -p "$T2/co/$(dirname "$f")"
+    printf 'change\n' >> "$T2/co/$f"
+  done
+  git -C "$T2/co" add -A
+  git -C "$T2/co" commit -q --allow-empty -m fix
+}
+run2() {
+  git -C "$T2/co" checkout -q -B work "$SINCE2_SHA"
+  files_commit2 "${STUB_FIX_FILES:-bin/a.sh}"
+  STUB_HEAD=$(git -C "$T2/co" rev-parse HEAD)
+  STUB_BASE_TIP=$BASE2_REPO_SHA
+  export STUB_HEAD STUB_BASE_TIP
+  : > "$STUB_LOG"; rm -f "$STUB_LOG.resolved" "$STUB_LOG.write" "$STUB_LOG.bad"
+  "$SF2/bin/resolve-threads.sh" "$@"
+}
 
 echo "--- 11a: GitLab, a matched thread is resolved through the discussions resolve route"
 claim2 ENG-20
 STUB_DISC_JSON='[{"id":"d1","notes":[{"resolvable":true,"resolved":false,"author":{"username":"factory-bot"},"position":{"new_path":"bin/a.sh","new_line":5}}]}]'
-STUB_COMPARE_DIFFS_JSON='[{"old_path":"bin/a.sh","new_path":"bin/a.sh"}]'
-OUT=$(STUB_DISC_JSON="$STUB_DISC_JSON" STUB_COMPARE_DIFFS_JSON="$STUB_COMPARE_DIFFS_JSON" run2 ENG-20 20 --since deadbeef); RC=$?
+OUT=$(STUB_DISC_JSON="$STUB_DISC_JSON" run2 ENG-20 20 --since "$SINCE2_SHA"); RC=$?
 ok "exit 0" "[ $RC = 0 ]"
 ok "resolved through PUT .../discussions/d1" "grep -qx d1 '$STUB_LOG.resolved'"
 ok "one note posted" "grep -q 'merge_requests/20/notes -X POST' '$STUB_LOG'"
 
-echo "--- 11b: GitLab, an instance answering 404 Not Found on the resolve route logs the skip line, resolves nothing and exits 0"
+echo "--- 11b: GitLab, an instance answering 405 Method Not Allowed on the resolve route logs the skip line, resolves nothing and exits 0"
 claim2 ENG-21
-# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
-OUT=$(STUB_DISC_JSON="$STUB_DISC_JSON" STUB_COMPARE_DIFFS_JSON="$STUB_COMPARE_DIFFS_JSON" STUB_RESOLVE_404=1 run2 ENG-21 20 --since deadbeef); RC=$?
+OUT=$(STUB_DISC_JSON="$STUB_DISC_JSON" STUB_RESOLVE_405=1 run2 ENG-21 20 --since "$SINCE2_SHA"); RC=$?
 ok "exit 0" "[ $RC = 0 ]"
 ok "resolves nothing" "[ ! -s '$STUB_LOG.resolved' ]"
 ok "logs the skip line naming the forge" "echo \"\$OUT\" | grep -q 'gitlab has no route to resolve review threads'"
 ok "logs the matched thread left open" "echo \"\$OUT\" | grep -q 'bin/a.sh'"
 ok "posts no comment" "! grep -q '/notes -X POST' '$STUB_LOG'"
+
+echo "--- 11c: GitLab, a 404 Not Found on the resolve route is a real failure and never a clean skip"
+claim2 ENG-22
+OUT=$(STUB_DISC_JSON="$STUB_DISC_JSON" STUB_RESOLVE_404=1 run2 ENG-22 20 --since "$SINCE2_SHA" 2>&1); RC=$?
+ok "exit nonzero" "[ $RC -ne 0 ]"
+ok "resolves nothing" "[ ! -s '$STUB_LOG.resolved' ]"
+ok "does not log the unsupported skip line" "! echo \"\$OUT\" | grep -q 'has no route to resolve review threads'"
+ok "reports the failed thread" "echo \"\$OUT\" | grep -q 'failed to resolve bin/a.sh'"
+ok "posts no comment" "! grep -q '/notes -X POST' '$STUB_LOG'"
+
+echo "--- 11d: GitLab, a 405 after some threads were resolved still posts the summary comment for what it resolved"
+claim2 ENG-23
+STUB_DISC_JSON='[{"id":"d1","notes":[{"resolvable":true,"resolved":false,"author":{"username":"factory-bot"},"position":{"new_path":"bin/a.sh","new_line":5}}]},{"id":"d2","notes":[{"resolvable":true,"resolved":false,"author":{"username":"factory-bot"},"position":{"new_path":"bin/b.sh","new_line":9}}]}]'
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
+OUT=$(STUB_DISC_JSON="$STUB_DISC_JSON" STUB_FIX_FILES="bin/a.sh bin/b.sh" STUB_UNSUPPORTED_ID=d2 run2 ENG-23 20 --since "$SINCE2_SHA"); RC=$?
+ok "exit 0" "[ $RC = 0 ]"
+ok "the first discussion is resolved, the second is not" "grep -qx d1 '$STUB_LOG.resolved' && ! grep -qx d2 '$STUB_LOG.resolved'"
+ok "one summary comment is posted" "[ \"\$(grep -c 'merge_requests/20/notes -X POST' '$STUB_LOG')\" = 1 ]"
+ok "the comment lists the resolved and left-open files" "grep -q 'bin/a.sh' '$SF2/tmp/resolve-threads-ENG-23-20.md' && grep -q 'bin/b.sh' '$SF2/tmp/resolve-threads-ENG-23-20.md'"
+ok "logs the skip line" "echo \"\$OUT\" | grep -q 'gitlab has no route to resolve review threads'"
+
+echo "--- 11e: GitLab, a 404 after some threads were resolved still posts the summary for the resolved thread and exits nonzero"
+claim2 ENG-24
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
+OUT=$(STUB_DISC_JSON="$STUB_DISC_JSON" STUB_FIX_FILES="bin/a.sh bin/b.sh" STUB_NOTFOUND_ID=d2 run2 ENG-24 20 --since "$SINCE2_SHA" 2>&1); RC=$?
+ok "exit nonzero" "[ $RC -ne 0 ]"
+ok "the first discussion is resolved, the second is not" "grep -qx d1 '$STUB_LOG.resolved' && ! grep -qx d2 '$STUB_LOG.resolved'"
+ok "one summary comment is posted" "[ \"\$(grep -c 'merge_requests/20/notes -X POST' '$STUB_LOG')\" = 1 ]"
+ok "the comment lists the resolved and failed files" "grep -q 'bin/a.sh' '$SF2/tmp/resolve-threads-ENG-24-20.md' && grep -q 'bin/b.sh' '$SF2/tmp/resolve-threads-ENG-24-20.md'"
+ok "does not log the unsupported skip line" "! echo \"\$OUT\" | grep -q 'has no route to resolve review threads'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

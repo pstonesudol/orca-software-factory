@@ -641,15 +641,18 @@ forge_gitlab_list_review_threads() { # REPO NUM
   printf '%s\n' "$out"
 }
 # forge_gitlab_resolve_thread REPO NUM THREAD_ID -> resolves one discussion through PUT .../discussions/:id, the
-# GitLab endpoint documented to resolve every resolvable note of a discussion at once. A 404 or 405 on this route
-# (an instance old enough not to support it) is reported as FG_RESOLVE_UNSUPPORTED, matched with the same exact
-# phrases this file already uses elsewhere for a 404, never a bare "404" (a discussion id could contain those digits).
+# GitLab endpoint documented to resolve every resolvable note of a discussion at once. Only a 405 Method Not Allowed
+# on this route (an instance old enough not to support the method) is reported as FG_RESOLVE_UNSUPPORTED, matched with
+# the exact phrase glab/GitLab use, never a bare "405" (a discussion id could contain those digits). A 404 is never
+# treated as unsupported: a deleted discussion or a not-found access error answers the same 404, and masking that as
+# a clean skip would report failure as success and leave the thread unresolved without an error. Every other failure
+# is a real failure (exit 1) so the caller leaves the thread open and exits nonzero.
 forge_gitlab_resolve_thread() {
   _gl_split "$1"
   local out rc
   out=$(_gl_api "projects/$GL_ENC/merge_requests/$2/discussions/$3" PUT '{"resolved":true}'); rc=$?
   if [ $rc -ne 0 ]; then
-    if printf '%s' "$out" | grep -qE 'HTTP 404|404 Not Found|HTTP 405|405 Method Not Allowed'; then return $FG_RESOLVE_UNSUPPORTED; fi
+    if printf '%s' "$out" | grep -qE 'HTTP 405|405 Method Not Allowed'; then return $FG_RESOLVE_UNSUPPORTED; fi
     echo "forge-gitlab: could not resolve discussion $3 on merge request $2: $out" >&2
     return 1
   fi
