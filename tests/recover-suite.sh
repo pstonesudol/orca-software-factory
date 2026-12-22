@@ -242,4 +242,16 @@ ok "recover.sh prints no resumed when run.sh is busy" "! grep -q 'resumed ENG-1'
 ok "recover.sh burns no attempt when run.sh is busy" "jq -e '.attempts==0 and .stage==\"dev\" and (has(\"dispatchId\")|not)' '$F' >/dev/null"
 ok "recover.sh starts no worker when run.sh is busy" "! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
 
+echo "--- DEV-582: recovery relaunches a claude/ review worker in Claude Code"
+jq '.enabled=true | .models["code-reviewer"]=["claude/claude-sonnet-5-6","claude/claude-opus-5-6"]' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 review
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-claude" 2>&1; rc=$?
+ok "claude recovery: recover.sh resumes the review claim" "[ $rc = 0 ] && grep -q 'resumed ENG-1 at review' '$T/log/recover-claude'"
+ok "claude recovery: the recorded worker-start uses --agent claude --model claude-sonnet-5-6" "grep -q '^orca orchestration worker-start .* --agent claude --model claude-sonnet-5-6 ' '$STUB_LOG'"
+ok "claude recovery: the recorded worker-start uses no --agent opencode" "! grep -q '^orca orchestration worker-start .*--agent opencode' '$STUB_LOG'"
+ok "claude recovery: records the dispatch on the claim" "jq -e '.dispatchId==\"disp-1\" and .stage==\"review\"' '$F' >/dev/null"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
