@@ -4,15 +4,15 @@ This document defines the output of `bin/status.sh --json`, the read-only status
 
 ## What the command is and what it is not
 
-`bin/status.sh` does not exist yet. This document is the contract a later implementation ticket must satisfy, and the example files under `docs/status-examples/` are invented outputs of that contract.
+`bin/status.sh --json` implements version 1 of this contract. The example files under `docs/status-examples/` are invented outputs of that contract.
 
-When implemented, the command will be read only. It reads factory files under `~/.orca/software-factory`, local Orca data (workspace and worker listings), and on `--json --remote` also Linear titles and labels and forge check results. It writes nothing, starts no worker, stops no worker, changes no label, and merges nothing.
+The command is read only. It reads factory files under `~/.orca/software-factory` (policy, claims and logs), local Orca workspace, worker and automation listings, and on `--json --remote` also Linear titles and labels and forge check results. It writes nothing, starts no worker, stops no worker, changes no label, and merges nothing.
 
 A consumer that cannot run the command must report that the status command is missing. It must not read `~/.orca/software-factory` internals directly or infer status from internal files.
 
 ## Modes
 
-`bin/status.sh --json` does not exist yet. The planned command has two modes:
+The command has two modes:
 
 | Mode | Reads | Suggested use |
 | -- | -- | -- |
@@ -22,6 +22,12 @@ A consumer that cannot run the command must report that the status command is mi
 One measured Orca workspace list took about 1.7 seconds and returned about 490 KB. A plugin answer is limited to 1 MB. The command must therefore trim heavily: it projects only the fields in this contract and never passes Orca or forge payloads through unchanged.
 
 The `Mode` column in the field reference uses `both` for fields filled in `--json` and `--json --remote`, and `--remote` for fields filled only when `--remote` is passed.
+
+## First implementation
+
+The first implementation fills only the `factory-files` source, from the policy, claim state and `logs/factory.jsonl` tail under `~/.orca/software-factory`. The `orca`, `linear` and `forge` sources are `not-requested`, so `sweeps` is `null`, `claims[].worker.live` and `claims[].workspace.name` are `null`, `claims[].title`, `claims[].issueUrl`, `ownerQueue[].title` and `ownerQueue[].url` are `null`, and `claims[].pr.state` and `claims[].pr.checks` are `null`. `--remote` is refused with exit 2 and a message on stderr, so a local-only answer is never mistaken for a remote one.
+
+In this implementation a released claim has `status`, `statusReason`, `needsOwner` and `ownerAction` all `null`, because rules 2, 3 and 4 need Linear. An active claim in a worker stage that is inside its deadline also has `status`, `statusReason`, `needsOwner` and `ownerAction` all `null`, because deciding between `working` and `stuck` needs `worker.live` from Orca. `ownerQueue` carries only the locally decidable `approve-merge` and `decision` rows.
 
 ## Versioning
 
@@ -371,8 +377,8 @@ Rows are de-duplicated by `issue`. `title` and `url` are null when Linear was no
 
 `sources[]` always has one row for each of `factory-files`, `orca`, `linear` and `forge`.
 
-- `factory-files`: policy, claims, logs and automations under `~/.orca/software-factory`. Read in both modes.
-- `orca`: local Orca workspace and worker listings. Read in both modes.
+- `factory-files`: policy, claims and logs under `~/.orca/software-factory`. Read in both modes.
+- `orca`: local Orca workspace, worker and automation listings. Read in both modes.
 - `linear`: Linear titles, labels and issue state. Read only with `--remote`; otherwise state is `not-requested`.
 - `forge`: GitHub checks or GitLab pipeline state. Read only with `--remote`; otherwise state is `not-requested`.
 
