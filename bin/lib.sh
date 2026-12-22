@@ -99,11 +99,31 @@ model_candidates() {
 }
 # start_failure_kind OUTPUT RC: classify a worker-start with no dispatch id as a clear
 # start error (safe to try the next model) or an unknown result (start nothing else).
+# Only a parseable JSON error response with a zero exit proves the start failed. Timeouts,
+# outcome_unknown/runtime_unavailable states or codes, nonzero exits, and empty, truncated
+# or unreadable output are unknown; the bare word "unknown" in an error message is not.
 start_failure_kind() {
   local out=$1 rc=${2:-0}
-  if printf '%s' "$out" | grep -Eiq 'timed out|timeout|unknown'; then echo unknown; return 0; fi
-  if [ "$rc" -ne 0 ]; then echo error; return 0; fi
-  if printf '%s' "$out" | jq -e '(.ok == false) or ((.error.message // "") != "")' >/dev/null 2>&1; then
+  [ "$rc" -eq 0 ] || { echo unknown; return 0; }
+  if printf '%s' "$out" | jq -e '
+    def low: if type == "string" then ascii_downcase else "" end;
+    . as $doc
+    | ([ $doc | .. | objects | to_entries[]
+         | select(.key == "code" or .key == "state" or .key == "status" or .key == "outcome")
+         | .value | low ]) as $tokens
+    | ($tokens | any(. == "timeout" or . == "timed_out" or . == "outcome_unknown" or . == "runtime_unavailable"
+                     or test("(^|[_-])(timeout|timed_out|outcome_unknown|runtime_unavailable)($|[_-])")))
+      or ([ $doc | .. | objects | .message? | low ] | any(test("timed out|timeout")))
+  ' >/dev/null 2>&1; then
+    echo unknown; return 0
+  fi
+  if printf '%s' "$out" | jq -e '
+    type == "object"
+    and (.ok == false)
+    and (.error | type == "object")
+    and (((.error.message? // "") | type == "string" and length > 0)
+         or ((.error.code? // "") | type == "string" and length > 0))
+  ' >/dev/null 2>&1; then
     echo error; return 0
   fi
   echo unknown

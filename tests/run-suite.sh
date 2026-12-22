@@ -47,6 +47,18 @@ case "$1 $2" in
     case " ${WORKER_UNKNOWN_MODELS:-} " in *" $MODEL "*) UNKNOWN_ID=$MODEL;; esac
     case " ${WORKER_UNKNOWN_MODELS:-} " in *" claude/$MODEL "*) UNKNOWN_ID="claude/$MODEL";; esac
     if [ -n "$UNKNOWN_ID" ]; then echo '{"ok":false,"error":{"message":"timed out waiting for worker"}}'; exit 0; fi
+    EMPTY_EXIT_ID=""
+    case " ${WORKER_EMPTY_EXIT_MODELS:-} " in *" $MODEL "*) EMPTY_EXIT_ID=$MODEL;; esac
+    case " ${WORKER_EMPTY_EXIT_MODELS:-} " in *" claude/$MODEL "*) EMPTY_EXIT_ID="claude/$MODEL";; esac
+    if [ -n "$EMPTY_EXIT_ID" ]; then exit 137; fi
+    LOST_ID=""
+    case " ${WORKER_LOST_CONNECTION_MODELS:-} " in *" $MODEL "*) LOST_ID=$MODEL;; esac
+    case " ${WORKER_LOST_CONNECTION_MODELS:-} " in *" claude/$MODEL "*) LOST_ID="claude/$MODEL";; esac
+    if [ -n "$LOST_ID" ]; then echo '{"ok":false,"error":{"code":"runtime_unavailable","message":"Orca closed the connection before responding."}}'; exit 0; fi
+    INVALID_ARGUMENT_ID=""
+    case " ${WORKER_INVALID_ARGUMENT_MODELS:-} " in *" $MODEL "*) INVALID_ARGUMENT_ID=$MODEL;; esac
+    case " ${WORKER_INVALID_ARGUMENT_MODELS:-} " in *" claude/$MODEL "*) INVALID_ARGUMENT_ID="claude/$MODEL";; esac
+    if [ -n "$INVALID_ARGUMENT_ID" ]; then echo '{"ok":false,"error":{"code":"invalid_argument","message":"Unknown model claude-sonnet-5-6"}}'; exit 0; fi
     if [ -n "${WORKER_COST:-}" ]; then echo "{\"ok\":true,\"result\":{\"dispatchId\":\"disp-run-1\",\"usage\":{\"cost\":$WORKER_COST}}}"
     else echo '{"ok":true,"result":{"dispatchId":"disp-run-1"}}'; fi;;
   "orchestration worker-show")
@@ -269,6 +281,34 @@ ok "unknown start: exits 1" "[ $rc = 1 ]"
 ok "unknown start: makes exactly one worker-start and starts no second model" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'claude-opus-5-6' '$STUB_LOG'"
 ok "unknown start: logs that the result is unknown and starts no other model" "jq -se 'map(select(.issue==\"ENG-105\" and (.result | contains(\"worker start result unknown for model claude/claude-sonnet-5-6: timed out waiting for worker; starting no other model\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
 ok "unknown start: records no dispatch on the claim" "jq -e 'has(\"dispatchId\")|not' '$SFT/state/claims/test-app/ENG-105/state.json' >/dev/null"
+
+# 5b. A nonzero exit with empty output (rc 137) is unknown and starts no other model.
+new_claim ENG-110
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_EMPTY_EXIT_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-110 review claude/claude-sonnet-5-6 > "$T/run110.out" 2>&1 || rc=$?
+ok "empty exit 137: exits 1" "[ $rc = 1 ]"
+ok "empty exit 137: makes exactly one worker-start and starts no second model" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'claude-opus-5-6' '$STUB_LOG'"
+ok "empty exit 137: logs unknown and starts no other model" "jq -se 'map(select(.issue==\"ENG-110\" and (.result | contains(\"worker start result unknown for model claude/claude-sonnet-5-6\")) and (.result | contains(\"starting no other model\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+ok "empty exit 137: records no dispatch on the claim" "jq -e 'has(\"dispatchId\")|not' '$SFT/state/claims/test-app/ENG-110/state.json' >/dev/null"
+
+# 5c. A lost connection (runtime_unavailable) is unknown and starts no other model.
+new_claim ENG-111
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_LOST_CONNECTION_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-111 review claude/claude-sonnet-5-6 > "$T/run111.out" 2>&1 || rc=$?
+ok "lost connection: exits 1" "[ $rc = 1 ]"
+ok "lost connection: makes exactly one worker-start and starts no second model" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'claude-opus-5-6' '$STUB_LOG'"
+ok "lost connection: logs unknown with the lost-connection reason and starts no other model" "jq -se 'map(select(.issue==\"ENG-111\" and (.result | contains(\"worker start result unknown for model claude/claude-sonnet-5-6: Orca closed the connection before responding.; starting no other model\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+ok "lost connection: records no dispatch on the claim" "jq -e 'has(\"dispatchId\")|not' '$SFT/state/claims/test-app/ENG-111/state.json' >/dev/null"
+
+# 5d. A clear invalid_argument error whose message says "Unknown model" still falls back.
+new_claim ENG-112
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_INVALID_ARGUMENT_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-112 review claude/claude-sonnet-5-6 > "$T/run112.out" 2>&1 || rc=$?
+ok "unknown word: exits 0 after falling back to the second model" "[ $rc = 0 ]"
+ok "unknown word: makes exactly two worker-start calls" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 2 ]"
+ok "unknown word: the second call uses --agent claude --model claude-opus-5-6" "grep '^orca orchestration worker-start ' '$STUB_LOG' | sed -n 2p | grep -q -- '--agent claude --model claude-opus-5-6 '"
+ok "unknown word: records the second model's dispatch on the claim" "jq -e '.dispatchId==\"disp-run-1\"' '$SFT/state/claims/test-app/ENG-112/state.json' >/dev/null"
+ok "unknown word: logs the invalid_argument clear error and the started second model" "jq -se 'map(select(.issue==\"ENG-112\" and (.result | contains(\"model claude/claude-sonnet-5-6 failed to start: Unknown model claude-sonnet-5-6\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null && jq -se 'map(select(.issue==\"ENG-112\" and (.result | contains(\"worker started claude/claude-opus-5-6 dispatch disp-run-1\")))) | length==1 and (.[0].model==\"claude/claude-opus-5-6\")' '$SFT/logs/factory.jsonl' >/dev/null"
 
 # 6. Every candidate fails with a clear error.
 new_claim ENG-106
