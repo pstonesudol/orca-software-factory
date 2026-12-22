@@ -1,0 +1,223 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-21T10:00:00Z",
+  "factory": {
+    "enabled": true,
+    "templateCommit": "a1b2c3d4e5f6"
+  },
+  "limits": {
+    "slots": 3,
+    "slotsUsed": 2,
+    "held": 0,
+    "maxHeld": 10,
+    "stageTimeoutMinutes": 45,
+    "ciWaitMaxMinutes": 60,
+    "maxAttempts": 3
+  },
+  "repositories": [
+    {
+      "name": "Acme Storefront",
+      "slug": "storefront",
+      "forge": "github",
+      "url": "https://github.com/acme/storefront",
+      "mergeMode": "onApproval"
+    },
+    {
+      "name": "Acme Billing",
+      "slug": "billing",
+      "forge": "github",
+      "url": "https://github.com/acme/billing",
+      "mergeMode": "auto"
+    }
+  ],
+  "claims": [
+    {
+      "issue": "ENG-150",
+      "title": "Share a wishlist with a public link",
+      "issueUrl": "https://linear.app/acme/issue/ENG-150",
+      "kind": "impl",
+      "repository": "storefront",
+      "stage": "awaiting-approval",
+      "status": "needs-you-approve-merge",
+      "statusReason": "stage is awaiting-approval",
+      "needsOwner": true,
+      "ownerAction": "add merge-approved or comment /merge",
+      "attempts": 1,
+      "skipped": [],
+      "startedAt": "2026-12-21T09:05:00Z",
+      "stageStartedAt": "2026-12-21T09:48:00Z",
+      "lastProgressAt": "2026-12-21T09:55:00Z",
+      "waitingSince": "2026-12-21T09:48:00Z",
+      "timeoutAt": null,
+      "blockedBy": {
+        "pr": null,
+        "issue": null
+      },
+      "review": {
+        "route": null,
+        "verdict": null,
+        "approved": true,
+        "waitUntil": null
+      },
+      "pr": {
+        "number": 209,
+        "url": "https://github.com/acme/storefront/pull/209",
+        "state": "open",
+        "checks": "passing"
+      },
+      "worker": {
+        "role": null,
+        "live": false,
+        "model": null
+      },
+      "workspace": {
+        "name": "ENG-150",
+        "branch": "factory/ENG-150"
+      }
+    },
+    {
+      "issue": "ENG-151",
+      "title": "Refund a canceled subscription invoice",
+      "issueUrl": "https://linear.app/acme/issue/ENG-151",
+      "kind": "impl",
+      "repository": "billing",
+      "stage": "awaiting-approval",
+      "status": "needs-you-approve-merge",
+      "statusReason": "stage is awaiting-approval",
+      "needsOwner": true,
+      "ownerAction": "add merge-approved or comment /merge",
+      "attempts": 0,
+      "skipped": [],
+      "startedAt": "2026-12-21T09:10:00Z",
+      "stageStartedAt": "2026-12-21T09:50:00Z",
+      "lastProgressAt": "2026-12-21T09:56:00Z",
+      "waitingSince": "2026-12-21T09:50:00Z",
+      "timeoutAt": null,
+      "blockedBy": {
+        "pr": null,
+        "issue": null
+      },
+      "review": {
+        "route": null,
+        "verdict": null,
+        "approved": true,
+        "waitUntil": null
+      },
+      "pr": {
+        "number": 211,
+        "url": "https://github.com/acme/billing/pull/211",
+        "state": "open",
+        "checks": "passing"
+      },
+      "worker": {
+        "role": null,
+        "live": false,
+        "model": null
+      },
+      "workspace": {
+        "name": "ENG-151",
+        "branch": "factory/ENG-151"
+      }
+    }
+  ],
+  "ownerQueue": [
+    {
+      "type": "approve-merge",
+      "issue": "ENG-150",
+      "title": "Share a wishlist with a public link",
+      "since": "2026-12-21T09:48:00Z",
+      "url": "https://linear.app/acme/issue/ENG-150"
+    },
+    {
+      "type": "approve-merge",
+      "issue": "ENG-151",
+      "title": "Refund a canceled subscription invoice",
+      "since": "2026-12-21T09:50:00Z",
+      "url": "https://linear.app/acme/issue/ENG-151"
+    }
+  ],
+  "sweeps": [
+    {
+      "name": "intake-sweep",
+      "enabled": true,
+      "lastRunAt": "2026-12-21T09:50:00Z",
+      "lastStatus": "ok"
+    },
+    {
+      "name": "health-sweep",
+      "enabled": true,
+      "lastRunAt": "2026-12-21T09:30:00Z",
+      "lastStatus": "ok"
+    },
+    {
+      "name": "idea-sweep",
+      "enabled": false,
+      "lastRunAt": null,
+      "lastStatus": null
+    },
+    {
+      "name": "approval-sweep",
+      "enabled": true,
+      "lastRunAt": "2026-12-21T09:59:00Z",
+      "lastStatus": "ok"
+    },
+    {
+      "name": "score-summary-sweep",
+      "enabled": true,
+      "lastRunAt": "2026-12-21T09:00:00Z",
+      "lastStatus": "ok"
+    }
+  ],
+  "recent": [
+    {
+      "time": "2026-12-21T09:56:00Z",
+      "issue": "ENG-151",
+      "type": "action",
+      "stage": "merge"
+    },
+    {
+      "time": "2026-12-21T09:55:00Z",
+      "issue": "ENG-150",
+      "type": "action",
+      "stage": "merge"
+    },
+    {
+      "time": "2026-12-21T09:48:00Z",
+      "issue": "ENG-150",
+      "type": "action",
+      "stage": "review"
+    },
+    {
+      "time": "2026-12-21T09:20:00Z",
+      "issue": "ENG-150",
+      "type": "worker_start",
+      "stage": "review"
+    }
+  ],
+  "sources": [
+    {
+      "name": "factory-files",
+      "state": "ok",
+      "readAt": "2026-12-21T10:00:00Z",
+      "message": null
+    },
+    {
+      "name": "orca",
+      "state": "ok",
+      "readAt": "2026-12-21T10:00:00Z",
+      "message": null
+    },
+    {
+      "name": "linear",
+      "state": "ok",
+      "readAt": "2026-12-21T10:00:00Z",
+      "message": null
+    },
+    {
+      "name": "forge",
+      "state": "ok",
+      "readAt": "2026-12-21T10:00:00Z",
+      "message": null
+    }
+  ]
+}
