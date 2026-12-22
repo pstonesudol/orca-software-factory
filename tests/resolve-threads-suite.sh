@@ -1,21 +1,28 @@
 #!/bin/bash
 # tests/resolve-threads-suite.sh [REPO_DIR]
-# Tests for bin/resolve-threads.sh: a thread named by id is resolved, a thread named by path:line is resolved, two
-# open threads on the same path with only one named leaves the other open, a bare path is refused while the run's
-# other named threads still resolve, a path:line matching no open thread or more than one open thread is refused, an
-# unnamed thread stays open and is listed, an owner thread and a human-authored thread stay open even when named, a
-# person's reply keeps a named thread open, a factory reply ending "Authored by AI" does not block it, a thread whose
-# replies could not all be read stays open even when named, GitHub review-thread pagination (both pages read and a
-# failed later page resolving nothing), a failed resolve call reported, a GitHub resolve call exiting 4
-# (authentication required) failing instead of being reported as unsupported and skipped, a failed thread list read
-# and a cr_whoami failure each resolving nothing, an idempotent rerun (already resolved), no comment when nothing was
-# resolved, a failed summary comment saved and posted on the next run, an em dash in a path rewritten in the summary,
-# usage errors, GitLab resolve, its 405 skip, a 404 failure and a 405 after a partial resolve, GitLab bot
-# classification from the Users API (an alice-bot human, a false bot field and a failed lookup), a malformed GitLab
-# discussions payload, and a GitLab person's reply and factory "Authored by AI" reply. The GitHub fixtures build the
-# raw GraphQL comments.nodes shape (first comment plus replies, each {author:{login,__typename}, body}) so the real
-# forge-github.sh transform (authorIsBot, repliesOk, replies) is exercised, not bypassed. Fake HOME, stub gh, glab
-# and orca in a temp folder deleted at the end; never touches a real gh, glab, orca or the network.
+# Tests for bin/resolve-threads.sh: a line of the --fixed file without the FIXED-THREAD: prefix is ignored outright
+# even when it is prose that equals a real id or names a path, a thread named by id is resolved, two open threads on
+# the same path with only one named leaves the other open, an entry not shaped like a thread id (a bare path, or a
+# path:line, dropped as a name because a line number drifts after a fix and could resolve the wrong thread once lines
+# moved) is refused while the run's other named threads still resolve, the reviewer's own case of threads moving from
+# lines 20/30 to 10/20, an unnamed thread stays open and is listed, an owner thread and a human-authored thread stay
+# open even when named, a person's reply keeps a named thread open, a factory reply ending "Authored by AI" (with or
+# without a trailing newline) does not block it, a thread whose replies could not all be read stays open even when
+# named, GitHub review-thread pagination (both pages read and a failed later page resolving nothing), a reply well
+# above 128 KiB read through a temp file end to end instead of as a command-line argument, a failed resolve call
+# reported, a GitHub resolve call exiting 4 (authentication required) failing instead of being reported as
+# unsupported and skipped, a failed thread list read and a cr_whoami failure each resolving nothing, an idempotent
+# rerun (already resolved), no comment when nothing was resolved, a failed summary comment saved and posted on the
+# next run, an em dash in a path rewritten in the summary, usage errors, GitLab resolve, a path:line refused there
+# too (confirming the id-only shape on both forges), its 405 skip, a 404 failure and a 405 after a partial resolve,
+# GitLab bot classification from the Users API (an alice-bot human, a false bot field and a failed lookup), a
+# malformed GitLab discussions payload, and a GitLab person's reply and factory "Authored by AI" reply. The GitHub
+# fixtures build the raw GraphQL comments.nodes shape (first comment plus replies, each {author:{login,__typename},
+# body}) so the real forge-github.sh transform (authorIsBot, repliesOk, replies) is exercised, not bypassed; the
+# large-reply fixture is built without the usual comment_node/gh_thread helpers (both use --arg/--argjson, which
+# would reproduce the very bug under test inside the fixture itself) so the oversized body only ever reaches jq
+# through --rawfile or a stdin pipe. Fake HOME, stub gh, glab and orca in a temp folder deleted at the end; never
+# touches a real gh, glab, orca or the network.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
@@ -64,7 +71,12 @@ case "$*" in
       PAGE=$(printf '%s' "$STUB_THREADS_PAGES_JSON" | jq -c ".[$IDX]")
       RAW='{"data":{"repository":{"pullRequest":{"reviewThreads":'"$PAGE"'}}}}'
     else
-      RAW='{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":'"${STUB_THREADS_JSON:-[]}"'}}}}}'
+      # STUB_THREADS_FILE (a path, read here, never exported as the content itself) lets a test feed nodes far
+      # larger than this shell could safely hold as an exported environment variable for the whole run() command:
+      # a value that size inherited into the environment of every child process a test harness line like
+      # "VAR=... run ..." spawns, including a plain "rm", would itself hit the OS's own argument-list-too-long limit.
+      if [ -n "$STUB_THREADS_FILE" ]; then NODES=$(cat "$STUB_THREADS_FILE"); else NODES="${STUB_THREADS_JSON:-[]}"; fi
+      RAW='{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":'"$NODES"'}}}}}'
     fi
     if [ -n "$JQEXPR" ]; then echo "$RAW" | jq -c "$JQEXPR"; else echo "$RAW"; fi
     exit 0;;
@@ -106,14 +118,20 @@ ok "one gh pr comment with the body file" "[ \"\$(grep -c '^gh pr comment 1 -R a
 ok "the comment credits the maintenance worker" "grep -q 'bin/a.sh' '$SF/tmp/resolve-threads-ENG-1-1.md' && grep -q 'named as fixed by the maintenance worker' '$SF/tmp/resolve-threads-ENG-1-1.md' && grep -q 'Authored by AI' '$SF/tmp/resolve-threads-ENG-1-1.md'"
 ok "the summary comment is not left pending" "[ ! -e '$SF/state/claims/test-app/ENG-1/resolve-threads-1.pending.md' ]"
 
-echo "--- 2: a thread named by path:line is resolved"
+echo "--- 2: a line of the --fixed file without the FIXED-THREAD: prefix is ignored outright, even prose that equals a real id or names a path"
 claim ENG-2
 T2=$(gh_thread PRRT_2 '"bin/named.sh"' 7 false false "$(json_array "$BOTFIRST")")
 STUB_THREADS_JSON=$(json_array "$T2")
-F=$(fixed_file "bin/named.sh:7")
+F=$(mktemp "$T/fixed.XXXXXX")
+{
+  echo "PRRT_2"
+  echo "see bin/named.sh for the fix"
+  echo "FIXED-THREAD: PRRT_2"
+} > "$F"
 OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" run ENG-2 2 --fixed "$F"); RC=$?
-ok "exit 0" "[ $RC = 0 ]"
-ok "resolved by path:line" "grep -qx PRRT_2 '$STUB_LOG.resolved'"
+ok "exit 0: the prose lines are never read as names, only the prefixed one resolves" "[ $RC = 0 ]"
+ok "only the FIXED-THREAD: line resolved the thread" "grep -qx PRRT_2 '$STUB_LOG.resolved' && [ \"\$(wc -l < '$STUB_LOG.resolved')\" -eq 1 ]"
+ok "the bare id line (no prefix) is not reported as refused or unmatched" "! echo \"\$OUT\" | grep -q 'refused' && ! echo \"\$OUT\" | grep -q 'matched no open thread'"
 
 echo "--- 3: two open threads on the same path, only one named, leaves the other open"
 claim ENG-3
@@ -127,36 +145,36 @@ ok "the named thread on the shared path is resolved" "grep -qx PRRT_3A '$STUB_LO
 ok "the other thread on the same path stays open" "! grep -qx PRRT_3B '$STUB_LOG.resolved'"
 ok "the unnamed thread is reported as not named" "echo \"\$OUT\" | grep -q 'not named as fixed, left open'"
 
-echo "--- 4: a bare path is refused and the run's other named thread still resolves"
+echo "--- 4: a bare path named after FIXED-THREAD: is refused (not shaped like an id), while the run's other named thread still resolves"
 claim ENG-4
 T4=$(gh_thread PRRT_4 '"bin/b.sh"' 3 false false "$(json_array "$BOTFIRST")")
 STUB_THREADS_JSON=$(json_array "$T4")
 F=$(fixed_file "bin/b.sh" PRRT_4)
 OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" run ENG-4 4 --fixed "$F" 2>&1); RC=$?
 ok "exit nonzero" "[ $RC -ne 0 ]"
-ok "the bare path is refused and reported" "echo \"\$OUT\" | grep -q 'refused.*bin/b.sh' && ! grep -qx bin/b.sh '$STUB_LOG.resolved'"
+ok "the bare path is refused as not id-shaped and reported" "echo \"\$OUT\" | grep -q 'refused (not shaped like a thread id, name the id only): bin/b.sh' && ! grep -qx bin/b.sh '$STUB_LOG.resolved'"
 ok "the other named thread still resolves" "grep -qx PRRT_4 '$STUB_LOG.resolved'"
 
-echo "--- 5: a path:line matching no open thread is refused"
+echo "--- 5: path:line was dropped as a name; naming one is refused as not shaped like an id, even though it matches an open thread exactly"
 claim ENG-5
 T5=$(gh_thread PRRT_5 '"bin/c.sh"' 1 false false "$(json_array "$BOTFIRST")")
 STUB_THREADS_JSON=$(json_array "$T5")
-F=$(fixed_file "bin/doesnotexist.sh:99")
+F=$(fixed_file "bin/c.sh:1")
 OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" run ENG-5 5 --fixed "$F" 2>&1); RC=$?
 ok "exit nonzero" "[ $RC -ne 0 ]"
-ok "reported as matching no open thread" "echo \"\$OUT\" | grep -q 'matches no open thread.*bin/doesnotexist.sh:99'"
+ok "reported as refused, not resolved" "echo \"\$OUT\" | grep -q 'refused (not shaped like a thread id, name the id only): bin/c.sh:1'"
 ok "resolves nothing" "[ ! -s '$STUB_LOG.resolved' ]"
 
-echo "--- 6: a path:line matching more than one open thread is refused"
+echo "--- 6: the reviewer's case: a fix moved thread lines from 20/30 to 10/20; a stale path:line is refused outright instead of silently resolving the thread now sitting at the old line number"
 claim ENG-6
-T6A=$(gh_thread PRRT_6A '"bin/amb.sh"' 9 false false "$(json_array "$BOTFIRST")")
-T6B=$(gh_thread PRRT_6B '"bin/amb.sh"' 9 false false "$(json_array "$BOTFIRST")")
-STUB_THREADS_JSON=$(json_array "$T6A" "$T6B")
-F=$(fixed_file "bin/amb.sh:9")
+TM1=$(gh_thread PRRT_M1 '"bin/x.sh"' 10 false false "$(json_array "$BOTFIRST")")
+TM2=$(gh_thread PRRT_M2 '"bin/x.sh"' 20 false false "$(json_array "$BOTFIRST")")
+STUB_THREADS_JSON=$(json_array "$TM1" "$TM2")
+F=$(fixed_file "bin/x.sh:20")
 OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" run ENG-6 6 --fixed "$F" 2>&1); RC=$?
 ok "exit nonzero" "[ $RC -ne 0 ]"
-ok "reported as matching more than one open thread" "echo \"\$OUT\" | grep -q 'matches more than one open thread.*bin/amb.sh:9'"
-ok "resolves nothing" "[ ! -s '$STUB_LOG.resolved' ]"
+ok "the stale path:line is refused instead of matching the thread that moved onto that line" "echo \"\$OUT\" | grep -q 'refused (not shaped like a thread id, name the id only): bin/x.sh:20'"
+ok "neither thread is touched" "! grep -qx PRRT_M1 '$STUB_LOG.resolved' && ! grep -qx PRRT_M2 '$STUB_LOG.resolved'"
 
 echo "--- 7: a thread not named at all stays open and is listed"
 claim ENG-7
@@ -203,6 +221,16 @@ F=$(fixed_file PRRT_10)
 OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" run ENG-10 10 --fixed "$F"); RC=$?
 ok "exit 0" "[ $RC = 0 ]"
 ok "resolved despite the non-bot reply, since it ends Authored by AI" "grep -qx PRRT_10 '$STUB_LOG.resolved'"
+
+echo "--- 10b: a factory reply ending 'Authored by AI' followed by a trailing newline still does not block resolution"
+claim ENG-10B
+NODES10B=$(json_array "$BOTFIRST" "$(comment_node owner-bot false $'fixed in a later commit. Authored by AI\n')")
+T10B=$(gh_thread PRRT_10B '"bin/a.sh"' 41 false false "$NODES10B")
+STUB_THREADS_JSON=$(json_array "$T10B")
+F=$(fixed_file PRRT_10B)
+OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" run ENG-10B 10 --fixed "$F"); RC=$?
+ok "exit 0" "[ $RC = 0 ]"
+ok "resolved despite the trailing newline after Authored by AI" "grep -qx PRRT_10B '$STUB_LOG.resolved'"
 
 echo "--- 11: a thread whose replies could not all be read (more pages than were fetched) stays open even when named"
 claim ENG-11
@@ -325,6 +353,28 @@ ok "exit 0: a stray id --fixed entry is not a failure" "[ $RC = 0 ]"
 ok "the stray entry is reported as unmatched" "echo \"\$OUT\" | grep -q 'matched no open thread: PRRT_DOES_NOT_EXIST'"
 ok "the real named thread still resolves" "grep -qx PRRT_20B '$STUB_LOG.resolved'"
 
+echo "--- 20c: a reply well above 128 KiB (comfortably over 1 MiB, large enough to hit argument list too long on this macOS host too, confirmed empirically against the old --argjson code) is handled through a temp file end to end"
+claim ENG-20C
+BIGBODY_FILE=$(mktemp "$T/bigbody.XXXXXX")
+head -c 2000000 /dev/zero | tr '\0' 'x' > "$BIGBODY_FILE"
+# Built without comment_node/gh_thread (both use --arg/--argjson, which would reproduce the very bug being tested
+# inside the test fixture itself): the big body only ever reaches jq through --rawfile or a stdin pipe, exactly the
+# discipline bin/forge-github.sh and bin/resolve-threads.sh now follow.
+BIGREPLY=$(jq -cn --rawfile body "$BIGBODY_FILE" --arg login owner-bot '{author:{login:$login,__typename:"User"},body:$body}')
+BIGNODES=$(json_array "$BOTFIRST" "$BIGREPLY")
+TBIG=$(printf '%s' "$BIGNODES" | jq -c --arg id PRRT_BIG --arg path "bin/big.sh" --argjson line 9 '{id:$id, isResolved:false, path:$path, line:$line, comments:{pageInfo:{hasNextPage:false}, nodes: .}}')
+# Fed to the stub through a file path (STUB_THREADS_FILE), never as the STUB_THREADS_JSON content itself: exporting
+# ~2MB as an environment variable for the whole run() command would make every child process it spawns, including a
+# plain "rm", inherit that environment and hit argument-list-too-long on its own, which is a limit of this test
+# harness, not of the fixed production code the rest of this case means to exercise.
+STUB_THREADS_FILE=$(mktemp "$T/bigthreads.XXXXXX")
+json_array "$TBIG" > "$STUB_THREADS_FILE"
+F=$(fixed_file PRRT_BIG)
+OUT=$(STUB_THREADS_FILE="$STUB_THREADS_FILE" run ENG-20C 80 --fixed "$F" 2>&1); RC=$?
+ok "exit 0: the oversized reply never hits argument list too long" "[ $RC = 0 ]"
+ok "the human-authored reason is reported, proving the big reply body was actually read" "echo \"\$OUT\" | grep -q 'a person replied to this thread'"
+ok "no mutation, since the big non-bot reply keeps the thread open" "! grep -qx PRRT_BIG '$STUB_LOG.resolved'"
+
 echo "--- 21: usage errors exit 2"
 rc=0; "$SF/bin/resolve-threads.sh" ENG-21 >/dev/null 2>&1 || rc=$?
 ok "missing PR: exit 2" "[ $rc = 2 ]"
@@ -426,13 +476,14 @@ ok "exit 0" "[ $RC = 0 ]"
 ok "resolved through PUT .../discussions/d1" "grep -qx d1 '$STUB_LOG.resolved'"
 ok "one note posted" "grep -q 'merge_requests/20/notes -X POST' '$STUB_LOG'"
 
-echo "--- 23: GitLab, a thread named by path:line is also resolved"
+echo "--- 23: GitLab, a path:line is refused as not id-shaped (confirms the id-only shape on GitLab too), while a valid id still resolves"
 claim2 ENG-31
-STUB_DISC_JSON=$(json_array "$(gl_disc d1 bin/named.sh 7 201 factory-bot)")
-F=$(fixed_file "bin/named.sh:7")
+STUB_DISC_JSON=$(json_array "$(gl_disc d1 bin/named.sh 7 201 factory-bot)" "$(gl_disc d2 bin/other.sh 3 201 factory-bot)")
+F=$(fixed_file "bin/named.sh:7" d2)
 OUT=$(STUB_DISC_JSON="$STUB_DISC_JSON" run2 ENG-31 20 --fixed "$F"); RC=$?
-ok "exit 0" "[ $RC = 0 ]"
-ok "resolved by path:line" "grep -qx d1 '$STUB_LOG.resolved'"
+ok "exit nonzero (a refusal failed the run)" "[ $RC -ne 0 ]"
+ok "the path:line is refused as not shaped like a thread id" "echo \"\$OUT\" | grep -q 'refused (not shaped like a thread id, name the id only): bin/named.sh:7' && ! grep -qx d1 '$STUB_LOG.resolved'"
+ok "the id-named thread still resolves" "grep -qx d2 '$STUB_LOG.resolved'"
 
 echo "--- 24: GitLab, an instance answering 405 Method Not Allowed on the resolve route logs the skip line, resolves nothing and exits 0"
 claim2 ENG-32

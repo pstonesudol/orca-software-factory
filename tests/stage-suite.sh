@@ -112,7 +112,7 @@ FIX2=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" "$SF/bin/stage.sh" ENG-2 fix "$T/f
 ok "stage.sh fix (ENG-2): exit 0" "[ $rc = 0 ]"
 ok "fix spec lists the open thread's id, path, line and author" "grep -q 'PRRT_1 bin/a.sh:5 (factory-bot)' '$FIX2'"
 ok "fix spec never lists an already-resolved thread" "! grep -q PRRT_2 '$FIX2'"
-ok "fix spec tells the worker how to name a thread" "grep -q \"name a 'FIXED-THREAD: <id or path:line>' line\" '$FIX2'"
+ok "fix spec tells the worker to report the id only" "grep -q \"name a 'FIXED-THREAD: <thread id>' line\" '$FIX2' && grep -q 'reporting the id only' '$FIX2'"
 
 echo "--- a failed open-thread read is reported in the fix spec instead of silently leaving the list out"
 claim ENG-3 43
