@@ -83,7 +83,7 @@
       "repository": "storefront",
       "stage": "dev",
       "status": "waiting-other-work",
-      "statusReason": "on hold, overlap recorded",
+      "statusReason": "on hold, overlap or blocker recorded",
       "needsOwner": false,
       "ownerAction": null,
       "attempts": 0,
@@ -117,6 +117,50 @@
       "workspace": {
         "name": "ENG-141",
         "branch": "factory/ENG-141"
+      }
+    },
+    {
+      "issue": "ENG-142",
+      "title": "Reconcile ledger totals after batch import",
+      "issueUrl": "https://linear.app/acme/issue/ENG-142",
+      "kind": "impl",
+      "repository": "billing",
+      "stage": "spec",
+      "status": "waiting-other-work",
+      "statusReason": "on hold, overlap or blocker recorded",
+      "needsOwner": false,
+      "ownerAction": null,
+      "attempts": 0,
+      "skipped": [],
+      "startedAt": "2026-12-21T09:20:00Z",
+      "stageStartedAt": "2026-12-21T09:25:00Z",
+      "lastProgressAt": "2026-12-21T09:26:00Z",
+      "waitingSince": "2026-12-21T09:25:00Z",
+      "timeoutAt": null,
+      "blockedBy": {
+        "pr": null,
+        "issue": "ENG-199"
+      },
+      "review": {
+        "route": null,
+        "verdict": null,
+        "approved": null,
+        "waitUntil": null
+      },
+      "pr": {
+        "number": null,
+        "url": null,
+        "state": null,
+        "checks": null
+      },
+      "worker": {
+        "role": "spec-validator",
+        "live": false,
+        "model": "acme/model-c"
+      },
+      "workspace": {
+        "name": "ENG-142",
+        "branch": "factory/ENG-142"
       }
     }
   ],
@@ -167,6 +211,12 @@
       "issue": "ENG-141",
       "type": "action",
       "stage": "overlap"
+    },
+    {
+      "time": "2026-12-21T09:26:00Z",
+      "issue": "ENG-142",
+      "type": "action",
+      "stage": "spec"
     },
     {
       "time": "2026-12-21T09:38:00Z",

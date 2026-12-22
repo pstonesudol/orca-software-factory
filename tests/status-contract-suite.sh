@@ -83,6 +83,9 @@ ok "doc documents the fresh-push exemption" "grep -Fq 'fresh-push exemption' '$D
 ok "doc ties the ciWaitStartedAt fallback to ciWaitHead" "grep -Fq '\`ciWaitStartedAt\` applies only when \`ciWaitHead\` equals the PR head' '$DOC'"
 ok "doc lists ops-only needs-human tickets in ownerQueue" "grep -Fq 'ops-only child tickets created by \`bin/idea-split.sh\`' '$DOC'"
 ok "doc does not limit needs-human ownerQueue rows to released gave-up claims" "! grep -Fq 'while it is in the released gave-up state' '$DOC'"
+ok "doc includes blockerIssue in the waiting-other-work rule" "grep -Fq 'or \`blockerIssue\` non-null for a ticket dependency hold' '$DOC'"
+ok "doc requires blockerIssue null for the needs-you-decision rule" "grep -Fq '\`overlapPr\`, \`overlapIssue\` and \`blockerIssue\` all null' '$DOC'"
+ok "doc includes blockerIssue in blockedBy.issue" "grep -Fq 'from \`overlapIssue\` or, when that is null, \`blockerIssue\`' '$DOC'"
 
 block_headings=(
   '### Top level'
@@ -321,7 +324,10 @@ ok "working.json has a bot review waiting for its reply with no review wait dead
 ok "at-risk.json has an at-risk claim" "jq -e 'any(.claims[]; .status == \"at-risk\")' '$EX/at-risk.json' >/dev/null"
 ok "stuck.json has a stuck claim" "jq -e 'any(.claims[]; .status == \"stuck\")' '$EX/stuck.json' >/dev/null"
 ok "on-hold.json has a needs-you-decision claim" "jq -e 'any(.claims[]; .status == \"needs-you-decision\")' '$EX/on-hold.json' >/dev/null"
-ok "on-hold.json has a waiting-other-work claim" "jq -e 'any(.claims[]; .status == \"waiting-other-work\")' '$EX/on-hold.json' >/dev/null"
+ok "on-hold.json has a waiting-other-work claim blocked by a file overlap" \
+  "jq -e 'any(.claims[]; .status == \"waiting-other-work\" and .blockedBy.pr != null)' '$EX/on-hold.json' >/dev/null"
+ok "on-hold.json has a waiting-other-work claim blocked by a ticket dependency" \
+  "jq -e 'any(.claims[]; .status == \"waiting-other-work\" and .blockedBy.pr == null and .blockedBy.issue != null)' '$EX/on-hold.json' >/dev/null"
 ok "awaiting-approval.json has a needs-you-approve-merge claim" \
   "jq -e 'any(.claims[]; .status == \"needs-you-approve-merge\")' '$EX/awaiting-approval.json' >/dev/null"
 ok "gave-up.json has a needs-you-gave-up claim" "jq -e 'any(.claims[]; .status == \"needs-you-gave-up\")' '$EX/gave-up.json' >/dev/null"

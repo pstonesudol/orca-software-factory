@@ -164,14 +164,14 @@ For `ci-wait`, and for any other active stage whose pull request has pending che
 
 ### `claims[].blockedBy`
 
-Origin: claim `state.json` `overlapPr` and `overlapIssue`.
+Origin: claim `state.json` `overlapPr`, `overlapIssue` and `blockerIssue`.
 
 | Field | Type | Meaning | Mode | Null meaning |
 | -- | -- | -- | -- | -- |
 | `pr` | integer or null | Pull request number this claim overlaps | both | No overlapping pull request recorded |
-| `issue` | string or null | Ticket key this claim overlaps | both | No overlapping ticket recorded |
+| `issue` | string or null | Ticket key this claim overlaps or depends on, from `overlapIssue` or, when that is null, `blockerIssue` | both | No overlapping or blocking ticket recorded |
 
-An overlap is recorded when either `pr` or `issue` is non-null.
+A hold on other work is recorded when `pr` or `issue` is non-null. `blockerIssue` is a ticket dependency hold (for example a stage that waits for another ticket to finish first), distinct from the file-overlap hold `bin/overlap.sh` records in `overlapPr` and `overlapIssue`, but `hold_kind` in `bin/lib.sh` treats all three the same way: none of them is an owner decision.
 
 ### `claims[].review`
 
@@ -295,8 +295,8 @@ The status rules are a proposal built from the factory code. Evaluate them in or
 | 3 | Done | `done` | Released, Linear is `ok`, and the ticket is closed | A closed ticket is finished and inactive regardless of its labels |
 | 4 | Requeued | `requeued` | Released, Linear is `ok`, ticket still open, and it does not carry `needs-human` | A released claim is not finished while its ticket is still open; for example `bin/recover.sh` resets a claim with no pull request and returns the issue to Todo with no label so intake can claim it again |
 | 5 | Needs you: approve merge | `needs-you-approve-merge` | Stage is `awaiting-approval` | `bin/merge.sh` stops at `awaiting-approval` until the owner approves with the effective label or command, or merges the pull request by hand when bot merging is off (`mergeMode` `never`, where `bin/approvals.sh` ignores the label and command) |
-| 6 | Needs you: decision | `needs-you-decision` | On hold with no overlap recorded | `onHold: true` with both `overlapPr` and `overlapIssue` null; an Orca item asks the owner a question |
-| 7 | Waiting: other work | `waiting-other-work` | On hold with an overlap recorded | `onHold: true` with `overlapPr` or `overlapIssue` non-null from `bin/overlap.sh` |
+| 6 | Needs you: decision | `needs-you-decision` | On hold with no overlap or blocker recorded | `onHold: true` with `overlapPr`, `overlapIssue` and `blockerIssue` all null (`hold_kind` `owner` in `bin/lib.sh`); an Orca item asks the owner a question |
+| 7 | Waiting: other work | `waiting-other-work` | On hold with an overlap or blocker recorded | `onHold: true` with `overlapPr` or `overlapIssue` non-null from `bin/overlap.sh`, or `blockerIssue` non-null for a ticket dependency hold (`hold_kind` `overlap-pr`, `overlap-issue` or `blocker` in `bin/lib.sh`) |
 | 8 | Waiting: reviews | `waiting-reviews` | Review wait still running, or bot review requested with no reply yet | `reviewWaitUntil` is in the future, or stage `review` has `reviewRoute` `bot` with no `botReplyAt` |
 | 9 | Merging | `merging` | Stage is `merge-queue` or `merging` | `bin/merge.sh` sets `merge-queue`, then `merging` before the squash merge |
 | 10 | Stuck | `stuck` | A worker stage with no live worker, or an active claim past its time limit, except while the claim is healthy work in flight: pending checks within the CI limit, a pull request head pushed within `limits.stageTimeoutMinutes` (the fresh-push exemption), or an active review wait | A worker stage from the list above has `worker.live` false, or an active claim is past `timeoutAt`, unless the pull request has pending checks within `limits.ciWaitMaxMinutes`, its head was pushed within `limits.stageTimeoutMinutes` on `--remote` (`CI_PUSH_AGE`), or a review wait is running; `bin/watchdog.sh` and `bin/recover.sh` keep such claims alive instead of releasing or relaunching them |
@@ -319,8 +319,8 @@ The thresholds are a starting proposal, not a fixed constant. In the measured ru
 | `needs-you-gave-up` | `released, ticket open with needs-human label` |
 | `requeued` | `requeued, ticket open without needs-human label` |
 | `needs-you-approve-merge` | `stage is awaiting-approval` |
-| `needs-you-decision` | `on hold, no overlap recorded` |
-| `waiting-other-work` | `on hold, overlap recorded` |
+| `needs-you-decision` | `on hold, no overlap or blocker recorded` |
+| `waiting-other-work` | `on hold, overlap or blocker recorded` |
 | `waiting-reviews` | `review wait still running` or `bot review requested, no reply yet` |
 | `merging` | `stage is merge-queue` or `stage is merging` |
 | `stuck` | `worker stage with no live worker` or `past the time limit` |
@@ -350,7 +350,7 @@ Running checks can extend the wait to `limits.ciWaitMaxMinutes`, which is 60 min
 Sources:
 
 - `needs-human`: an open Linear ticket with the `needs-human` label, whether or not it has a released claim. This includes ops-only child tickets created by `bin/idea-split.sh`, which adds `needs-human` so intake never claims them.
-- `decision`: an Orca item waiting for an owner reply, or a claim parked on `onHold: true` with no overlap recorded.
+- `decision`: an Orca item waiting for an owner reply, or a claim parked on `onHold: true` with no overlap or blocker recorded (`hold_kind` `owner` in `bin/lib.sh`).
 - `approve-merge`: a claim in stage `awaiting-approval`.
 
 When more than one source points at the same ticket, keep one row and choose `type` by this precedence, first match wins:
@@ -403,7 +403,7 @@ All example files are complete outputs of the documented shape. All data in them
 | [working.json](status-examples/working.json) | Working: a live developer on a build stage, a bot code review awaiting its reply, and a claim in a merge-stage review wait with a converted review wait deadline |
 | [at-risk.json](status-examples/at-risk.json) | At risk: a live worker past 70 percent of the stage time limit |
 | [stuck.json](status-examples/stuck.json) | Stuck: a worker stage with no live worker |
-| [on-hold.json](status-examples/on-hold.json) | On hold: one claim needing an owner decision and one waiting on other work because of an overlap |
+| [on-hold.json](status-examples/on-hold.json) | On hold: one claim needing an owner decision, one waiting on other work because of a file overlap, and one waiting on other work because of a blocker ticket dependency |
 | [awaiting-approval.json](status-examples/awaiting-approval.json) | Waiting for approval: a green reviewed pull request in `awaiting-approval` |
 | [gave-up.json](status-examples/gave-up.json) | Gave up: a released claim whose open ticket carries `needs-human` |
 | [nothing-active.json](status-examples/nothing-active.json) | Nothing active: `claims: []` with every source `ok` |
