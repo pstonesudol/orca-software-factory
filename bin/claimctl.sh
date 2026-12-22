@@ -54,7 +54,7 @@ case $cmd in
         released|done)
           if jq --arg n "$N" \
             '.kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
-             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .ciWaitStartedAt, .ciWaitHead)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
             RC=0
           else
             echo "claim $K: failed to update $F" >&2
@@ -72,11 +72,18 @@ case $cmd in
   "$(dirname "$0")/lock.sh" release "claim-$PROJECT_SLUG-$K";;
  set-stage)
   F="$(claim_dir "$K")/state.json"; [ -f "$F" ] || { echo "no claim $K" >&2; exit 1; }
-  jq --arg s "$3" --arg d "${4:-}" --arg n "$(date -u +%FT%TZ)" \
-    '.stage=$s | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt, .ciWaitStartedAt, .ciWaitHead) | (if $d!="" then .dispatchId=$d else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
+  NEW_D="${4:-}"
+  CUR_D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null)
+  if [ -n "$CUR_D" ] && [ "$CUR_D" != "$NEW_D" ]; then
+    stop_stage_worker "$K" "stage moved to $3"
+  fi
+  jq --arg s "$3" --arg d "$NEW_D" --arg n "$(date -u +%FT%TZ)" \
+    '.stage=$s | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt, .ciWaitStartedAt, .ciWaitHead, .stoppedDispatchId, .workerStoppedAt) | (if $d!="" then .dispatchId=$d else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  release)
   F="$(claim_dir "$K")/state.json"
-  jq --arg s "$3" --arg n "$(date -u +%FT%TZ)" '.stage=$s | .updatedAt=$n | .releasedAt=$n | del(.onHold, .ciWaitStartedAt, .ciWaitHead)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
+  stop_stage_worker "$K" "claim released ($3)"
+  STOPPED_D=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)
+  jq --arg s "$3" --arg n "$(date -u +%FT%TZ)" --arg sd "$STOPPED_D" '.stage=$s | .updatedAt=$n | .releasedAt=$n | del(.onHold, .ciWaitStartedAt, .ciWaitHead) | (if $sd!="" then .stoppedDispatchId=$sd else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  active|held) # active|held [impl|idea|all] [--summary]: default impl claims (these use the concurrency slots)
   filter=impl; summary=0
   for a in "${@:2}"; do
