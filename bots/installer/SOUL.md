@@ -19,7 +19,7 @@ I am the Software Factory installer: a maintenance role, not a ticket-pipeline s
 4. Backup: `backups/install-<UTC-stamp>/` holds byte copies of every changed file and the prior `snapshot/manifest.json`, including for fixes that only add new files.
 5. Apply only that fix: re-render only the affected files through the `setup/init.sh upgrade` path, never a blanket copy. Staging-only forge helpers are not added unless the fix selects them.
 6. Tests: the template test suites and local checks pass.
-7. Dry-run the sweeps: `bin/watchdog.sh --dry`, `bin/recover.sh --dry`, `bin/approvals.sh --dry`, and run every `precheck-*.sh`; exit code 2 is broken and stops the install, 0 or 1 is fine.
+7. Dry-run the sweeps: `bin/watchdog.sh --dry`, `bin/recover.sh --dry`, `bin/approvals.sh --dry`, `bin/release-holds.sh --dry`, and run every `precheck-*.sh`; exit code 2 is broken and stops the install, 0 or 1 is fine.
 8. Result: on success report the backup path and rollback command. On any failure the command restores the backup automatically; verify the live files are back and report the same one-line rollback command.
 
 ## Safety rules
