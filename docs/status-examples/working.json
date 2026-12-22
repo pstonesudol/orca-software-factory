@@ -1,0 +1,202 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-21T10:00:00Z",
+  "factory": {
+    "enabled": true,
+    "templateCommit": "a1b2c3d4e5f6"
+  },
+  "limits": {
+    "slots": 3,
+    "slotsUsed": 2,
+    "held": 0,
+    "maxHeld": 10,
+    "stageTimeoutMinutes": 45,
+    "ciWaitMaxMinutes": 60,
+    "maxAttempts": 3
+  },
+  "repositories": [
+    {
+      "name": "Acme Storefront",
+      "slug": "storefront",
+      "forge": "github",
+      "url": "https://github.com/acme/storefront",
+      "mergeMode": "onApproval"
+    },
+    {
+      "name": "Acme Billing",
+      "slug": "billing",
+      "forge": "github",
+      "url": "https://github.com/acme/billing",
+      "mergeMode": "auto"
+    }
+  ],
+  "claims": [
+    {
+      "issue": "ENG-101",
+      "title": "Show delivery estimate on product page",
+      "issueUrl": "https://linear.app/acme/issue/ENG-101",
+      "kind": "impl",
+      "repository": "storefront",
+      "stage": "dev",
+      "status": "working",
+      "statusReason": "worker live",
+      "needsOwner": false,
+      "ownerAction": null,
+      "attempts": 1,
+      "skipped": [],
+      "startedAt": "2026-12-21T09:42:00Z",
+      "stageStartedAt": "2026-12-21T09:46:00Z",
+      "lastProgressAt": "2026-12-21T09:55:00Z",
+      "waitingSince": null,
+      "timeoutAt": "2026-12-21T10:40:00Z",
+      "blockedBy": {
+        "pr": null,
+        "issue": null
+      },
+      "review": {
+        "route": null,
+        "verdict": null,
+        "approved": null,
+        "waitUntil": null
+      },
+      "pr": {
+        "number": null,
+        "url": null,
+        "state": null,
+        "checks": null
+      },
+      "worker": {
+        "role": "developer",
+        "live": true,
+        "model": "acme/model-a"
+      },
+      "workspace": {
+        "name": "ENG-101",
+        "branch": "factory/ENG-101"
+      }
+    },
+    {
+      "issue": "ENG-104",
+      "title": "Add saved address selector to checkout",
+      "issueUrl": "https://linear.app/acme/issue/ENG-104",
+      "kind": "impl",
+      "repository": "storefront",
+      "stage": "review",
+      "status": "waiting-reviews",
+      "statusReason": "review wait still running",
+      "needsOwner": false,
+      "ownerAction": null,
+      "attempts": 0,
+      "skipped": [],
+      "startedAt": "2026-12-21T09:40:00Z",
+      "stageStartedAt": "2026-12-21T09:52:00Z",
+      "lastProgressAt": "2026-12-21T09:52:00Z",
+      "waitingSince": "2026-12-21T09:52:00Z",
+      "timeoutAt": "2026-12-21T10:12:00Z",
+      "blockedBy": {
+        "pr": null,
+        "issue": null
+      },
+      "review": {
+        "route": "bot",
+        "verdict": null,
+        "approved": false,
+        "waitUntil": "2026-12-21T10:12:00Z"
+      },
+      "pr": {
+        "number": 203,
+        "url": "https://github.com/acme/storefront/pull/203",
+        "state": "open",
+        "checks": "pending"
+      },
+      "worker": {
+        "role": null,
+        "live": false,
+        "model": null
+      },
+      "workspace": {
+        "name": "ENG-104",
+        "branch": "factory/ENG-104"
+      }
+    }
+  ],
+  "ownerQueue": [],
+  "sweeps": [
+    {
+      "name": "intake-sweep",
+      "enabled": true,
+      "lastRunAt": "2026-12-21T09:50:00Z",
+      "lastStatus": "ok"
+    },
+    {
+      "name": "health-sweep",
+      "enabled": true,
+      "lastRunAt": "2026-12-21T09:30:00Z",
+      "lastStatus": "ok"
+    },
+    {
+      "name": "idea-sweep",
+      "enabled": false,
+      "lastRunAt": null,
+      "lastStatus": null
+    },
+    {
+      "name": "approval-sweep",
+      "enabled": true,
+      "lastRunAt": "2026-12-21T09:59:00Z",
+      "lastStatus": "ok"
+    },
+    {
+      "name": "score-summary-sweep",
+      "enabled": true,
+      "lastRunAt": "2026-12-21T09:00:00Z",
+      "lastStatus": "ok"
+    }
+  ],
+  "recent": [
+    {
+      "time": "2026-12-21T09:55:00Z",
+      "issue": "ENG-101",
+      "type": "action",
+      "stage": "dev"
+    },
+    {
+      "time": "2026-12-21T09:52:00Z",
+      "issue": "ENG-104",
+      "type": "action",
+      "stage": "review"
+    },
+    {
+      "time": "2026-12-21T09:46:00Z",
+      "issue": "ENG-101",
+      "type": "worker_start",
+      "stage": "dev"
+    }
+  ],
+  "sources": [
+    {
+      "name": "factory-files",
+      "state": "ok",
+      "readAt": "2026-12-21T10:00:00Z",
+      "message": null
+    },
+    {
+      "name": "orca",
+      "state": "ok",
+      "readAt": "2026-12-21T10:00:00Z",
+      "message": null
+    },
+    {
+      "name": "linear",
+      "state": "ok",
+      "readAt": "2026-12-21T10:00:00Z",
+      "message": null
+    },
+    {
+      "name": "forge",
+      "state": "ok",
+      "readAt": "2026-12-21T10:00:00Z",
+      "message": null
+    }
+  ]
+}
