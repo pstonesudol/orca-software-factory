@@ -34,9 +34,12 @@
 #   cr_head_pushed REPO NUMBER -> ISO-8601 timestamp when the PR's current head was pushed (GitHub repository activity;
 #     callers fall back to first observation when it cannot be read). On GitLab prints nothing.
 #   cr_unresolved_threads REPO NUMBER -> a plain integer (GitLab calls the equivalent "unresolved discussions")
-#   cr_list_review_threads REPO NUMBER -> an array of {id, author, authorIsBot, isResolved, path, line}, oldest first,
-#     where author, authorIsBot, path and line come from the thread's first comment; path and line are null when the
-#     forge does not report them (an outdated or file-less thread).
+#   cr_list_review_threads REPO NUMBER -> an array of {id, author, authorIsBot, isResolved, path, line, originalCommit},
+#     oldest first, where author, authorIsBot, path, line and originalCommit come from the thread's first comment; path,
+#     line and originalCommit are null when the forge does not report them (an outdated or file-less thread). On GitHub
+#     every reviewThreads page is read and a truncated or unparseable page fails the whole read. On GitLab authorIsBot
+#     is read from the user's own bot field on the Users API, never guessed from a username suffix; an identity that
+#     cannot be confirmed is not a bot.
 #   cr_resolve_thread REPO NUMBER THREAD_ID -> resolves one review thread. Exit 0 on success, FG_RESOLVE_UNSUPPORTED
 #     (4) when the forge or instance has no resolve route, any other nonzero for a real failure.
 #   cr_latest_reviews REPO NUMBER -> array of {login, state}, the latest submitted review per reviewer (GitHub only;
