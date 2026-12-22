@@ -418,24 +418,36 @@ process_evidence() { # NAME DIR
   return 0
 }
 
-# True (0) when KEY's recorded stage worker is idle long enough to stop: claim at stage
-# done or released, not onHold, no live pull request lock or merge queue entry, no future
-# review wait, and the worker reports a recognized idle activity whose newest timestamp is
-# older than MAX_IDLE_SEC. A missing or unrecognized activity value (including a worker-show
-# that fails or omits it) is not treated as idle. Sets IDLE_DUE_D and IDLE_DUE_AGE_H on
-# success. Pure read: takes no lock and changes nothing, so the --pending gate can reuse it.
-idle_worker_due() { # KEY
-  local K=$1 F D STOPPED ONHOLD STAGE PR OWNER RWU NOW SHOW SRC ACT STAMPS T E NEWEST BAD_TS AGE
+# True (0) when KEY's claim is no longer at the stage the current dispatch worker belongs to:
+# the claim is done or released, or its recorded dispatchStage differs from the current stage.
+claim_worker_not_at_stage() { # KEY
+  local F STAGE DSTAGE
+  F="$(claim_dir "$1")/state.json"
+  [ -f "$F" ] || return 1
+  STAGE=$(jq -r '.stage // empty' "$F" 2>/dev/null) || return 1
+  case "$STAGE" in done|released) return 0;; esac
+  DSTAGE=$(jq -r '.dispatchStage // empty' "$F" 2>/dev/null)
+  [ -n "$DSTAGE" ] && [ "$DSTAGE" != "$STAGE" ]
+}
+
+# True (0) when DISPATCH on claim KEY is idle long enough to close: the claim is not onHold,
+# has no live pull request lock or merge queue entry and no future review wait, and worker-show
+# reports a real idle shape: a settled worker (succeeded/failed/stopped whose terminal may still
+# be reclaimable, or already released), or a live worker whose turn is finished (activity done;
+# idle is accepted for older hosts). A live working worker, an unrecognized or missing activity
+# and an unreadable worker-show are never treated as idle. A settled worker whose terminal is
+# already released is due regardless of age so its claim marker can be cleared, while any worker
+# with an open terminal must be older than MAX_IDLE_SEC. Sets IDLE_DUE_D and IDLE_DUE_AGE_H.
+# Pure read: takes no lock and changes nothing.
+idle_dispatch_due() { # KEY DISPATCH
+  local K=$1 D=$2 F ONHOLD STAGE PR OWNER RWU NOW STAMPS T E NEWEST BAD_TS AGE ELIGIBLE=0
   F="$(claim_dir "$K")/state.json"
   [ -f "$F" ] || return 1
-  D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || return 1
   [ -n "$D" ] || return 1
-  STOPPED=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)
-  [ "$STOPPED" != "$D" ] || return 1
   ONHOLD=$(jq -r '.onHold // false' "$F" 2>/dev/null)
   [ "$ONHOLD" != "true" ] || return 1
   STAGE=$(jq -r '.stage // empty' "$F" 2>/dev/null)
-  case "$STAGE" in done|released) ;; *) return 1;; esac
+  [ -n "$STAGE" ] || return 1
   PR=$(jq -r '.prNumber // empty | select(type=="number")' "$F" 2>/dev/null)
   if [[ "$PR" =~ ^[0-9]+$ ]] && "$LOCK_BIN" show "pr-$PR" >/dev/null 2>&1; then return 1; fi
   OWNER=$("$LOCK_BIN" show merge-queue 2>/dev/null) || OWNER=""
@@ -443,12 +455,19 @@ idle_worker_due() { # KEY
   RWU=$(jq -r '.reviewWaitUntil // empty' "$F" 2>/dev/null)
   NOW=$(now_epoch)
   if [[ "$RWU" =~ ^[0-9]+$ ]] && [ "$RWU" -gt "$NOW" ]; then return 1; fi
-  SHOW=$(orca orchestration worker-show --dispatch "$D" --json --full 2>/dev/null); SRC=$?
-  { [ $SRC -eq 0 ] && [ -n "$SHOW" ] && printf '%s' "$SHOW" | jq -e '.ok == true' >/dev/null 2>&1; } || return 1
-  ACT=$(printf '%s' "$SHOW" | jq -r '.result.projection.stage.activity // .result.activity // empty' 2>/dev/null)
-  [ "$ACT" = idle ] || return 1
-  STAMPS=$(printf '%s' "$SHOW" | jq -r '[.result.worker.updatedAt?, .result.dispatch.completedAt?, .result.dispatch.progressUpdatedAt?]
-    | map(select(. != null and . != "") | tostring) | .[]' 2>/dev/null)
+  worker_show_fields "$D" || return 1
+  if worker_state_settled; then
+    if [ "$WORKER_TERMINAL" = released ]; then
+      IDLE_DUE_D=$D
+      IDLE_DUE_AGE_H=0
+      return 0
+    fi
+    ELIGIBLE=1
+  else
+    case "$WORKER_ACTIVITY" in done|idle) ELIGIBLE=1;; esac
+  fi
+  [ "$ELIGIBLE" = 1 ] || return 1
+  STAMPS=$(printf '%s\n%s\n%s\n' "$WORKER_UPDATED" "$WORKER_COMPLETED" "$WORKER_PROGRESS")
   NEWEST=0; BAD_TS=0
   while IFS= read -r T; do
     [ -n "$T" ] || continue
@@ -458,7 +477,7 @@ idle_worker_due() { # KEY
   done <<< "$STAMPS"
   { [ "$BAD_TS" = 0 ] && [ "$NEWEST" -gt 0 ]; } || return 1
   AGE=$(( NOW - NEWEST ))
-  [ "$AGE" -gt "$MAX_IDLE_SEC" ] || return 1
+  if [ "$AGE" -le "$MAX_IDLE_SEC" ]; then return 1; fi
   IDLE_DUE_D=$D
   IDLE_DUE_AGE_H=$(( AGE / 3600 ))
   return 0
@@ -472,15 +491,16 @@ process_idle_worker() { # KEY
   [ -n "$D" ] || return 0
   STOPPED=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)
   [ "$STOPPED" != "$D" ] || return 0
+  claim_worker_not_at_stage "$K" || return 0
   if ! "$CLAIMCTL" lock "$K" >/dev/null 2>&1; then return 0; fi
   CLEANUP_LOCKED_KEY=$K
   trap cleanup_release_lock EXIT
-  if idle_worker_due "$K"; then
+  if claim_worker_not_at_stage "$K" && idle_dispatch_due "$K" "$D"; then
     STAGE=$(jq -r '.stage // empty' "$F" 2>/dev/null)
     if [ "$DRY" = 1 ]; then
       echo "would stop worker $IDLE_DUE_D for $K (claim $STAGE, idle ${IDLE_DUE_AGE_H}h)"
     else
-      stop_stage_worker "$K" "claim $STAGE, idle ${IDLE_DUE_AGE_H}h"
+      stop_stage_worker "$K" "claim $STAGE, idle ${IDLE_DUE_AGE_H}h" 1
       if [ "$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)" = "$IDLE_DUE_D" ]; then
         echo "stopped worker $IDLE_DUE_D for $K (claim $STAGE, idle ${IDLE_DUE_AGE_H}h)"
         STOPPED_WORKERS=$((STOPPED_WORKERS + 1))
@@ -495,13 +515,25 @@ process_idle_worker() { # KEY
 # jq filter: the set of stranded dispatch ids pending a stop retry, merging staleDispatchIds
 # with any earlier single-value staleDispatchId field (a claim written before that array
 # existed), deduplicated.
-SF_STALE_IDS_FILTER='((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end)) | unique'
+SF_STALE_IDS_FILTER='((.staleDispatchIds // []) + (if (.staleDispatchId // "") != "" then [.staleDispatchId] else [] end)) | unique'
 
-# A stale dispatch is a worker claimctl.sh set-stage or claim could not stop while moving a
-# claim on to a new dispatch or a fresh claim: the claim's dispatchId had already moved on
-# (or been dropped), so nothing else revisits it. Every id stays recorded until its own stop
-# succeeds or worker_settled confirms it is already gone; one failing id never blocks a retry
-# of the others.
+clear_stale_dispatch() { # KEY DISPATCH
+  local K=$1 D=$2 F
+  F="$(claim_dir "$K")/state.json"
+  [ -f "$F" ] || return 0
+  jq --arg d "$D" \
+    '.staleDispatchIds = ((.staleDispatchIds // []) - [$d])
+     | (if (.staleDispatchId? // "") == $d then del(.staleDispatchId) else . end)
+     | (if ((.staleDispatchIds // []) | length) == 0 then del(.staleDispatchIds) else . end)' \
+    "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+}
+
+# A stale dispatch is a worker whose claim moved on to a new stage or a fresh claim while it was
+# not closed (a worker that had not reported stays alone at the transition, or a stop failed).
+# The claim is no longer at that worker's stage, so the idle sweep revisits each id with the same
+# guards and age threshold as the current dispatch. Every id stays recorded until its own close
+# succeeds, or worker-show confirms its terminal is already released; one failing id never blocks
+# a retry of the others.
 retry_stale_dispatch() { # KEY
   local K=$1 F ids D
   F="$(claim_dir "$K")/state.json"
@@ -514,14 +546,15 @@ retry_stale_dispatch() { # KEY
   ids=$(jq -r "$SF_STALE_IDS_FILTER | .[]" "$F" 2>/dev/null)
   while IFS= read -r D; do
     [ -n "$D" ] || continue
+    if [ "$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)" = "$D" ]; then
+      clear_stale_dispatch "$K" "$D"
+      continue
+    fi
+    if ! idle_dispatch_due "$K" "$D"; then continue; fi
     if [ "$DRY" = 1 ]; then
       echo "would stop stranded worker $D for $K"
-    elif stop_dispatch "$D" || worker_settled "$D"; then
-      jq --arg d "$D" \
-        '.staleDispatchIds = ((.staleDispatchIds // []) - [$d])
-         | (if (.staleDispatchId? // "") == $d then del(.staleDispatchId) else . end)
-         | (if ((.staleDispatchIds // []) | length) == 0 then del(.staleDispatchIds) else . end)' \
-        "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+    elif stop_dispatch "$D"; then
+      clear_stale_dispatch "$K" "$D"
       echo "stopped stranded worker $D for $K"
       log "$K" worker "stopped stranded worker $D"
       STOPPED_WORKERS=$((STOPPED_WORKERS + 1))
@@ -536,7 +569,7 @@ retry_stale_dispatch() { # KEY
 }
 
 check_pending() {
-  local W name base num key rc aged P own IDLE_F IDLE_DIR IDLE_KEY D STOPPED due STALE
+  local W name base num key rc aged P own
   if [ -d "$WORKSPACES" ]; then
     for W in "$WORKSPACES"/*; do
       [ -d "$W" ] && [ ! -L "$W" ] || continue
@@ -599,25 +632,6 @@ check_pending() {
       [ $aged -eq 0 ] && return 0
     done
   fi
-  for IDLE_F in "$CLAIMS"/*/state.json "$CLAIM_ROOT"/*/state.json; do
-    [ -f "$IDLE_F" ] || continue
-    IDLE_DIR=${IDLE_F%/*}
-    IDLE_KEY=${IDLE_DIR##*/}
-    [ "$IDLE_DIR" = "$(claim_dir "$IDLE_KEY")" ] || continue
-    STALE=$(jq -r "$SF_STALE_IDS_FILTER | length" "$IDLE_F" 2>/dev/null)
-    [[ "$STALE" =~ ^[0-9]+$ ]] && [ "$STALE" -gt 0 ] && return 0
-    D=$(jq -r '.dispatchId // empty' "$IDLE_F" 2>/dev/null) || continue
-    [ -n "$D" ] || continue
-    STOPPED=$(jq -r '.stoppedDispatchId // empty' "$IDLE_F" 2>/dev/null)
-    [ "$STOPPED" != "$D" ] || continue
-    if ! "$CLAIMCTL" lock "$IDLE_KEY" >/dev/null 2>&1; then continue; fi
-    CLEANUP_LOCKED_KEY=$IDLE_KEY
-    trap cleanup_release_lock EXIT
-    idle_worker_due "$IDLE_KEY"; due=$?
-    cleanup_release_lock
-    trap - EXIT
-    [ "$due" = 0 ] && return 0
-  done
   return 1
 }
 

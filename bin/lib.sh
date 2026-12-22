@@ -53,18 +53,51 @@ policy() { jq -r "$1" "$POL"; }
 # Minutes to wait for the Code Reviewer bot: stageRouting.botReplyTimeoutMinutes when it is a whole
 # number from 3 to 30, otherwise 10 (missing, non-numeric or out of range).
 bot_reply_timeout() { policy '(.stageRouting.botReplyTimeoutMinutes // 10) as $t | if ($t|type)=="number" and $t==($t|floor) and $t>=3 and $t<=30 then $t else 10 end'; }
+# Read one worker through worker-show --json --full and fill the WORKER_* variables from both
+# the full shape (worker.state/stage, projection.stage.detail/activity, projection.resource.terminalState)
+# and the concise shape. Succeeds (0) only when worker-show returns JSON with .ok true; a failed,
+# empty or unreadable status query never reports a worker state.
+worker_show_fields() { # DISPATCH
+  local o line
+  WORKER_STATE=""; WORKER_STAGE=""; WORKER_DETAIL=""; WORKER_ACTIVITY=""
+  WORKER_TERMINAL=""; WORKER_LIVENESS=""; WORKER_UPDATED=""; WORKER_COMPLETED=""; WORKER_PROGRESS=""
+  [ -n "$1" ] || return 1
+  o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || return 1
+  [ -n "$o" ] || return 1
+  printf '%s' "$o" | jq -e '.ok == true and (.result | type == "object")' >/dev/null 2>&1 || return 1
+  line=$(printf '%s' "$o" | jq -r '
+    [ (.result.worker.state // .result.state // ""),
+      (.result.worker.stage // .result.stage // ""),
+      (.result.projection.stage.detail // .result.stage // ""),
+      (.result.projection.stage.activity // .result.activity // ""),
+      (.result.projection.resource.terminalState // .result.terminalResource.releaseState // .result.terminalState // ""),
+      (.result.projection.liveness.verdict // .result.liveness // ""),
+      (.result.worker.updatedAt // ""),
+      (.result.dispatch.completedAt // ""),
+      (.result.dispatch.progressUpdatedAt // "")
+    ] | map(if . == null then "" else tostring end) | join("|")' 2>/dev/null) || return 1
+  IFS='|' read -r WORKER_STATE WORKER_STAGE WORKER_DETAIL WORKER_ACTIVITY WORKER_TERMINAL WORKER_LIVENESS WORKER_UPDATED WORKER_COMPLETED WORKER_PROGRESS <<< "$line"
+  return 0
+}
+# True when the values from worker_show_fields describe a settled worker. Real Orca reports
+# succeeded/failed as worker state succeeded/failed with worker stage settled and detail settled,
+# and a stopped worker as state stopped with stage/detail process_stopped.
+worker_state_settled() {
+  case "$WORKER_STATE" in succeeded|failed|stopped|abandoned) return 0;; esac
+  case "$WORKER_STAGE" in settled|process_stopped|released) return 0;; esac
+  case "$WORKER_DETAIL" in settled|process_stopped|released) return 0;; esac
+  return 1
+}
 # True when DISPATCH names a worker that has not settled yet.
 worker_live() { # DISPATCH -> 0 if worker is still running
-  [ -n "$1" ] || return 1
-  local o; o=$(orca orchestration worker-show --dispatch "$1" --json 2>/dev/null) || return 1
-  [ "$(echo "$o" | jq -r '.result.stage // "gone"')" != "settled" ] && [ "$(echo "$o" | jq -r '.ok')" = "true" ]
+  worker_show_fields "$1" || return 1
+  ! worker_state_settled
 }
-# True only when worker-show succeeds and reports stage settled. A failed, timed-out or
+# True only when worker-show succeeds and reports a settled worker. A failed, timed-out or
 # unreadable status query is not confirmation that the worker stopped.
 worker_settled() { # DISPATCH -> 0 only if confirmed settled
-  [ -n "$1" ] || return 1
-  local o; o=$(orca orchestration worker-show --dispatch "$1" --json 2>/dev/null) || return 1
-  printf '%s' "$o" | jq -e '.ok == true and .result.stage == "settled"' >/dev/null 2>&1
+  worker_show_fields "$1" || return 1
+  worker_state_settled
 }
 # Normalize the timestamp shapes Orca returns (a space or T separator, optional fractional
 # seconds and trailing Z) to %Y-%m-%dT%H:%M:%SZ and parse it as UTC epoch seconds.
@@ -75,28 +108,97 @@ ts_to_epoch() { # TIMESTAMP
   case "$t" in *Z) ;; *) t="${t}Z";; esac
   iso_to_epoch "$t"
 }
-# True (0) when `orca orchestration worker-stop` for DISPATCH reports success (a treated-
-# as-success empty or non-false JSON "ok"). Makes no claim change; callers decide what to record.
-stop_dispatch() { # DISPATCH
-  local D=$1 OUT RC
-  [ -n "$D" ] || return 1
-  OUT=$(orca orchestration worker-stop --dispatch "$D" --json 2>/dev/null); RC=$?
-  [ $RC -eq 0 ] && { [ -z "$OUT" ] || printf '%s' "$OUT" | jq -e '.ok != false' >/dev/null 2>&1; }
+# Release the terminal of a settled worker with worker-release, or confirm it is already
+# released. A settled worker can still own a reclaimable terminal, and worker-stop on a
+# settled dispatch only fences it (alreadySettled, processAction none) without closing that
+# terminal, so release is the accurate action for a finished worker. Returns 0 only when
+# Orca confirms the terminal is released; retained, release_pending, release_unknown or a
+# failed call are not confirmation.
+worker_release_terminal() { # DISPATCH (worker_show_fields values must be fresh or are re-read)
+  local D=$1 OUT RC STATE
+  worker_show_fields "$D" || return 1
+  if [ "$WORKER_TERMINAL" = released ]; then return 0; fi
+  worker_state_settled || return 1
+  OUT=$(orca orchestration worker-release --dispatch "$D" --json 2>/dev/null); RC=$?
+  [ $RC -eq 0 ] || return 1
+  [ -n "$OUT" ] || return 1
+  printf '%s' "$OUT" | jq -e '.ok == true' >/dev/null 2>&1 || return 1
+  STATE=$(printf '%s' "$OUT" | jq -r '.result.state // .state // empty' 2>/dev/null)
+  case "$STATE" in released|already_released) return 0;; *) return 1;; esac
 }
-# Stop the stage worker recorded on a claim, at most once per dispatch. On success (or once
-# worker_settled confirms the worker is already gone) the claim records stoppedDispatchId and
-# workerStoppedAt and one line is logged; a failed stop on a worker that is not confirmed gone
-# logs a warning and records nothing so a later sweep can retry. Never fails its caller:
-# stopping a worker must not break a release, a stage change or a merge.
-stop_stage_worker() { # KEY REASON
-  local K=$1 REASON=$2 F D STOPPED NOW
+# Stop a live worker with worker-stop. If the worker settled while the stop ran, Orca reports
+# alreadySettled without closing its terminal, so fall through to releasing that terminal.
+# Returns 0 only when Orca confirms the worker stopped or its terminal was released.
+worker_stop_running() { # DISPATCH
+  local D=$1 OUT RC STATE ALREADY PROC
+  worker_show_fields "$D" || return 1
+  if worker_state_settled; then
+    if [ "$WORKER_TERMINAL" = released ]; then return 0; fi
+    worker_release_terminal "$D"
+    return $?
+  fi
+  OUT=$(orca orchestration worker-stop --dispatch "$D" --json 2>/dev/null); RC=$?
+  [ $RC -eq 0 ] || return 1
+  [ -n "$OUT" ] || return 1
+  printf '%s' "$OUT" | jq -e '.ok == true' >/dev/null 2>&1 || return 1
+  STATE=$(printf '%s' "$OUT" | jq -r '.result.state // .state // empty' 2>/dev/null)
+  ALREADY=$(printf '%s' "$OUT" | jq -r '.result.alreadySettled // false' 2>/dev/null)
+  if [ "$ALREADY" = true ]; then
+    worker_release_terminal "$D"
+    return $?
+  fi
+  PROC=$(printf '%s' "$OUT" | jq -r '.result.processAction // empty' 2>/dev/null)
+  case "$STATE:$PROC" in
+    stopped:closed_agent_terminal|stopped:closed_exited_terminal) return 0;;
+    stopped:*)
+      worker_show_fields "$D" || return 1
+      if [ "$WORKER_TERMINAL" = released ]; then return 0; fi
+      worker_state_settled || return 1
+      worker_release_terminal "$D";;
+    *) return 1;;
+  esac
+}
+# Close the worker of DISPATCH according to its real shape: release a settled worker's open
+# terminal, or stop a live worker. Returns 0 only when Orca confirms the terminal is released.
+worker_close_dispatch() { # DISPATCH
+  local D=$1
+  worker_show_fields "$D" || return 1
+  if worker_state_settled; then
+    if [ "$WORKER_TERMINAL" = released ]; then return 0; fi
+    worker_release_terminal "$D"
+  else
+    worker_stop_running "$D"
+  fi
+}
+# Backwards-compatible name for callers that only need a confirmed closed worker.
+stop_dispatch() { # DISPATCH
+  worker_close_dispatch "$1"
+}
+# Stop the stage worker recorded on a claim, at most once per dispatch. A settled worker is
+# released through worker-release; a worker that has not reported stays alone at claim
+# transitions unless ALLOW_LIVE is 1 (the idle sweep and watchdog). On a confirmed stop or
+# release the claim records stoppedDispatchId and workerStoppedAt and one line is logged; a
+# failed action logs a warning and records nothing so a later sweep can retry. Never fails its
+# caller: stopping a worker must not break a release, a stage change or a merge.
+stop_stage_worker() { # KEY REASON [ALLOW_LIVE]
+  local K=$1 REASON=$2 ALLOW_LIVE=${3:-0} F D STOPPED NOW
   F="$(claim_dir "$K")/state.json"
   [ -f "$F" ] || return 0
   D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || return 0
   [ -n "$D" ] || return 0
   STOPPED=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)
   [ "$STOPPED" != "$D" ] || return 0
-  if stop_dispatch "$D" || worker_settled "$D"; then
+  if ! worker_show_fields "$D"; then
+    if [ "$ALLOW_LIVE" = 1 ]; then
+      echo "WARNING: worker stop failed for $D ($REASON): status unreadable" >&2
+      log "$K" worker "WARNING: worker stop failed for $D ($REASON): status unreadable"
+    fi
+    return 0
+  fi
+  if ! worker_state_settled && [ "$ALLOW_LIVE" != 1 ]; then
+    return 0
+  fi
+  if worker_close_dispatch "$D"; then
     NOW=$(date -u +%FT%TZ)
     if ! { jq --arg d "$D" --arg t "$NOW" '.stoppedDispatchId=$d | .workerStoppedAt=$t' "$F" > "$F.tmp.$$" \
       && mv "$F.tmp.$$" "$F"; }; then

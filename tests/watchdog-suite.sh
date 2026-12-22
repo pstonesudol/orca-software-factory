@@ -31,7 +31,24 @@ cat > "$T/stub/orca" <<'EOF'
 echo "orca $*" >> "$STUB_LOG"
 case "$*" in
   "linear issue "*) echo '{"result":{"issue":{"identifier":"ENG-1","labels":[],"title":"Stuck check","description":"Test claim."},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}';;
-  "orchestration worker-show "*) echo '{"ok":false,"result":{"stage":"settled"}}';;
+  "orchestration worker-show "*)
+    d=""; shift 2
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    case "${WATCHDOG_WORKER_MODE:-none}" in
+      working)
+        printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"dispatched","completedAt":null,"progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"ready","stage":"input_accepted","updatedAt":"2026-01-01T00:00:00Z"},"projection":{"stage":{"worker":"ready","dispatch":"dispatched","detail":"input_accepted","activity":"working"},"liveness":{"verdict":"live","source":"execution_host"},"resource":{"releaseState":"not_requested","terminalState":"active"},"nextAction":{"kind":"none","argv":[]}}}}' "$d" "$d";;
+      settled)
+        printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"completed","completedAt":"2026-01-01T00:00:00Z","progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"succeeded","stage":"settled","updatedAt":"2026-01-01T00:00:00Z"},"projection":{"stage":{"worker":"succeeded","dispatch":"completed","detail":"settled","activity":"unknown"},"liveness":{"verdict":"exited","source":"execution_host"},"resource":{"releaseState":"not_requested","terminalState":"reclaimable"},"nextAction":{"kind":"release","argv":["orchestration","worker-release","--dispatch","%s"]}},"terminalResource":{"releaseState":"not_requested"}}}' "$d" "$d" "$d";;
+      *) echo '{"ok":false,"result":{"stage":"settled"}}';;
+    esac;;
+  "orchestration worker-stop "*)
+    d=""; shift 2
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    printf '{"ok":true,"result":{"dispatchId":"%s","state":"stopped","alreadySettled":false,"processAction":"closed_agent_terminal"}}\n' "$d";;
+  "orchestration worker-release "*)
+    d=""; shift 2
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    printf '{"ok":true,"result":{"dispatchId":"%s","state":"released","processAction":"none"}}\n' "$d";;
 esac
 exit 0
 EOF
@@ -329,5 +346,18 @@ jq '.attempts=3' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
 STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_OLD" \
   "$SFT/bin/recover.sh" --dry > "$T/log/recover-ci-overdue" 2>&1
 ok "recover still releases at the cap once the CI wait bound is exceeded" "grep -q 'WOULD release ENG-1 with needs-human: 3 recovery attempts used' '$T/log/recover-ci-overdue' && ! grep -q 'waiting on CI' '$T/log/recover-ci-overdue'"
+
+echo "--- DEV-571: watchdog releases the terminal of its own released worker"
+state qa "$OLD" "$OLD" "$OLD"
+jq '.dispatchId="disp-live"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=working "$SFT/bin/watchdog.sh" > "$T/log/watchdog-worker-live" 2>&1
+ok "a stalled live worker is stopped once through the shared helper" "grep -q '^orca orchestration worker-stop --dispatch disp-live ' '$STUB_LOG' && [ \"\$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG')\" = 1 ] && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-live\"' '$F' >/dev/null"
+ok "the watchdog stop is logged once as a stopped worker" "grep -q 'stopped worker disp-live (watchdog released the claim)' '$SFT/logs/factory.jsonl'"
+state qa "$OLD" "$OLD" "$OLD"
+jq '.dispatchId="disp-settled"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/watchdog-worker-settled" 2>&1
+ok "a stalled settled worker has its open terminal released instead of a worker-stop" "grep -q '^orca orchestration worker-release --dispatch disp-settled ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-stop ' '$STUB_LOG' && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-settled\"' '$F' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

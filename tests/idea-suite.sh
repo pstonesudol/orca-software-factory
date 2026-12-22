@@ -52,7 +52,22 @@ case "$*" in
   "linear label add ENG-3 "*) [ -z "$FAIL_LABEL" ];;
   "linear comment "*|"linear label "*) exit 0;;
   "orchestration worker-start "*) echo '{"ok":true,"result":{"dispatchId":"disp-criteria"}}';;
-  "orchestration worker-stop "*) echo '{"ok":true}';;
+  "orchestration worker-show "*)
+    d=""; shift 2
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    if [ "$d" = disp-idea-12 ]; then
+      printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"completed","completedAt":"2026-01-01T00:00:00Z","progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"succeeded","stage":"settled","updatedAt":"2026-01-01T00:00:00Z"},"projection":{"stage":{"worker":"succeeded","dispatch":"completed","detail":"settled","activity":"unknown"},"liveness":{"verdict":"exited","source":"execution_host"},"resource":{"releaseState":"not_requested","terminalState":"reclaimable"},"nextAction":{"kind":"release","argv":["orchestration","worker-release","--dispatch","%s"]}},"terminalResource":{"releaseState":"not_requested"}}}' "$d" "$d" "$d"
+    else
+      printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"dispatched","completedAt":null,"progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"ready","stage":"input_accepted","updatedAt":"2026-01-01T00:00:00Z"},"projection":{"stage":{"worker":"ready","dispatch":"dispatched","detail":"input_accepted","activity":"working"},"liveness":{"verdict":"live","source":"execution_host"},"resource":{"releaseState":"not_requested","terminalState":"active"},"nextAction":{"kind":"none","argv":[]}}}}' "$d" "$d"
+    fi;;
+  "orchestration worker-stop "*)
+    d=""; shift 2
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    printf '{"ok":true,"result":{"dispatchId":"%s","state":"stopped","alreadySettled":false,"processAction":"closed_agent_terminal"}}\n' "$d";;
+  "orchestration worker-release "*)
+    d=""; shift 2
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    printf '{"ok":true,"result":{"dispatchId":"%s","state":"released","processAction":"none"}}\n' "$d";;
   *) exit 99;;
 esac
 EOF
@@ -319,6 +334,15 @@ mkdir -p "$SF/state/claims/app/ENG-12"
 echo '{"kind":"idea","stage":"idea-criteria","dispatchId":"disp-idea-12"}' > "$SF/state/claims/app/ENG-12/state.json"
 : > "$T/calls"
 "$B/idea-post.sh" ENG-12 "$T/spec" "$T/split" >/dev/null
-grep -q '^orchestration worker-stop --dispatch disp-idea-12 ' "$T/calls"
+grep -q '^orchestration worker-release --dispatch disp-idea-12 ' "$T/calls"
+! grep -q '^orchestration worker-stop ' "$T/calls"
 jq -e '.stage=="done" and .stoppedDispatchId=="disp-idea-12"' "$SF/state/claims/app/ENG-12/state.json" >/dev/null
-echo "PASS  idea-post stops the idea-lane stage worker before releasing"
+echo "PASS  idea-post releases the idea-lane stage worker terminal before releasing"
+jq '{result:{issue:{identifier:"ENG-13",title:.result.issue.title,description:.result.issue.description},comments:[],meta:{partial:false,includeErrors:[],sections:{comments:{hasMore:false,capReached:false}}}}}' "$T/ENG-1" > "$T/ENG-13"
+mkdir -p "$SF/state/claims/app/ENG-13"
+echo '{"kind":"idea","stage":"idea-criteria","dispatchId":"disp-idea-13"}' > "$SF/state/claims/app/ENG-13/state.json"
+: > "$T/calls"
+"$B/idea-post.sh" ENG-13 "$T/spec" "$T/split" >/dev/null
+! grep -qE '^orchestration worker-(stop|release) ' "$T/calls"
+jq -e '.stage=="done" and .dispatchId=="disp-idea-13" and (has("stoppedDispatchId")|not)' "$SF/state/claims/app/ENG-13/state.json" >/dev/null
+echo "PASS  idea-post leaves an unreported live idea worker alone"

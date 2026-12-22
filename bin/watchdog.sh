@@ -19,7 +19,7 @@ LIMIT=$(policy '.limits.stageTimeoutMinutes // 45')
 CI_WAIT_MAX=$(policy '.limits.ciWaitMaxMinutes // 60')
 release_needs_human() { # KEY REASON
   local K=$1 REASON=$2
-  stop_stage_worker "$K" "watchdog released the claim"
+  stop_stage_worker "$K" "watchdog released the claim" 1
   retry orca linear label add "$K" --label needs-human >/dev/null 2>&1
   retry orca linear comment add "$K" --body "Factory watchdog: $REASON. The claim is released and the issue is back in $RESET_STATE with needs-human for a person to look at. Authored by AI" >/dev/null 2>&1
   [ "$(jq -r '.kind // "impl"' "$(claim_dir "$K")/state.json")" = idea ] || retry orca linear status set "$K" --to "$RESET_STATE" >/dev/null 2>&1   # idea tickets keep their state
