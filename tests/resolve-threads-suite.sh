@@ -168,6 +168,16 @@ OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="café.txt" run 
 ok "exit 0" "[ $RC = 0 ]"
 ok "a thread on a non-ASCII changed path is resolved" "grep -qx PRRT_1E '$STUB_LOG.resolved'"
 
+echo "--- 1e2: a filename containing an em dash is sanitized in the summary instead of aborting after resolve"
+claim ENG-1E2
+EMDASH_PATH="bin/a"$'\xe2\x80\x94'"b.sh"
+STUB_THREADS_JSON='[{"id":"PRRT_1E2","isResolved":false,"path":"'"$EMDASH_PATH"'","line":4,"originalLine":4,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"},"originalCommit":{"oid":"'"$SINCE_SHA"'"}}]}}]'
+OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="$EMDASH_PATH" run ENG-1E2 14 --since "$SINCE_SHA"); RC=$?
+ok "exit 0 for an em dash filename" "[ $RC = 0 ]"
+ok "the thread on the em dash path is resolved" "grep -qx PRRT_1E2 '$STUB_LOG.resolved'"
+ok "the summary comment is posted with the dash rewritten to a hyphen" "[ \"\$(grep -c '^gh pr comment 14 -R acme/test-app --body-file' '$STUB_LOG')\" = 1 ] && grep -q 'bin/a-b.sh' '$SF/tmp/resolve-threads-ENG-1E2-14.md' && ! grep -q -e \$'\\xe2\\x80\\x94' -e \$'\\xe2\\x80\\x93' '$SF/tmp/resolve-threads-ENG-1E2-14.md'"
+ok "the em dash summary is not left pending" "[ ! -e '$SF/state/claims/test-app/ENG-1E2/resolve-threads-14.pending.md' ]"
+
 echo "--- 1f: review threads beyond the first page are read and matched"
 claim ENG-1F
 STUB_THREADS_PAGES_JSON='[{"pageInfo":{"hasNextPage":true,"endCursor":"CUR1"},"nodes":[{"id":"PRRT_P1","isResolved":false,"path":"bin/a.sh","line":1,"originalLine":1,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"},"originalCommit":{"oid":"'"$SINCE_SHA"'"}}]}}]},{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"PRRT_P2","isResolved":false,"path":"bin/b.sh","line":2,"originalLine":2,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"},"originalCommit":{"oid":"'"$SINCE_SHA"'"}}]}}]}]'

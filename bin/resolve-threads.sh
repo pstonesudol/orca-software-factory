@@ -211,6 +211,10 @@ if [ "$N_RESOLVED" -gt 0 ]; then
     echo
     echo "Authored by AI"
   } > "$BODY"
+  # Sanitize the generated summary the same way review-comment.sh does before enforcing the dash restriction: a
+  # filename containing an em or en dash is valid and must not abort after the threads were already resolved.
+  sed -e 's/\xe2\x80\x94/-/g' -e 's/\xe2\x80\x93/-/g' "$BODY" > "$BODY.clean" || { echo "resolve-threads.sh: could not sanitize the summary comment" >&2; exit 1; }
+  mv "$BODY.clean" "$BODY" || { echo "resolve-threads.sh: could not sanitize the summary comment" >&2; exit 1; }
   if grep -q -e $'\xe2\x80\x94' -e $'\xe2\x80\x93' "$BODY"; then
     echo "resolve-threads.sh: em dash found in the comment body, refusing to post" >&2
     exit 1
