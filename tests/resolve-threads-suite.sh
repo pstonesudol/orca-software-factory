@@ -97,14 +97,15 @@ ok "the owner thread's reason is reported" "echo \"\$OUT\" | grep -q 'the signed
 ok "the human thread's reason is reported" "echo \"\$OUT\" | grep -q 'human-authored thread'"
 ok "no comment is posted" "! grep -q '^gh pr comment' '$STUB_LOG'"
 
-echo "--- 4: a --fixed entry matches by thread id and by path:line even though the fix did not touch the path"
+echo "--- 4: a --fixed entry matches by thread id, path:line or id for a thread with no path, with or without the FIXED-THREAD prefix"
 claim ENG-4
-STUB_THREADS_JSON='[{"id":"PRRT_5","isResolved":false,"path":"bin/named.sh","line":7,"originalLine":7,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"}}]}},{"id":"PRRT_6","isResolved":false,"path":"bin/named2.sh","line":12,"originalLine":12,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"}}]}}]'
-printf 'PRRT_5\nbin/named2.sh:12\n' > "$T/fixed4.txt"
+STUB_THREADS_JSON='[{"id":"PRRT_5","isResolved":false,"path":"bin/named.sh","line":7,"originalLine":7,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"}}]}},{"id":"PRRT_6","isResolved":false,"path":"bin/named2.sh","line":12,"originalLine":12,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"}}]}},{"id":"PRRT_8","isResolved":false,"path":null,"line":null,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"}}]}}]'
+printf 'PRRT_5\nFIXED-THREAD: bin/named2.sh:12\nFIXED-THREAD: PRRT_8\n' > "$T/fixed4.txt"
 OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="bin/unrelated.sh" run ENG-4 4 --since deadbeef --fixed "$T/fixed4.txt"); RC=$?
 ok "exit 0" "[ $RC = 0 ]"
 ok "resolved by thread id" "grep -qx PRRT_5 '$STUB_LOG.resolved'"
 ok "resolved by path:line" "grep -qx PRRT_6 '$STUB_LOG.resolved'"
+ok "resolved a named thread with no path" "grep -qx PRRT_8 '$STUB_LOG.resolved'"
 ok "the comment credits the maintenance worker, not the changed files" "grep -q 'named as fixed by the maintenance worker' '$SF/tmp/resolve-threads-ENG-4-4.md'"
 
 echo "--- 5: a failed resolve call is reported and leaves the thread open"
@@ -114,6 +115,13 @@ OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="bin/a.sh" STUB_
 ok "exit nonzero" "[ $RC -ne 0 ]"
 ok "the message names the failed thread" "echo \"\$OUT\" | grep -q 'failed to resolve bin/a.sh'"
 ok "no comment claims it resolved" "[ ! -e '$SF/tmp/resolve-threads-ENG-5-5.md' ]"
+
+echo "--- 5b: a failed summary comment exits nonzero with a message naming what failed"
+claim ENG-5B
+STUB_THREADS_JSON='[{"id":"PRRT_5B","isResolved":false,"path":"bin/a.sh","line":45,"originalLine":45,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"}}]}}]'
+OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="bin/a.sh" STUB_COMMENT_FAIL=1 run ENG-5B 55 --since deadbeef 2>&1); RC=$?
+ok "exit nonzero" "[ $RC -ne 0 ]"
+ok "the message names the failed comment" "echo \"\$OUT\" | grep -q 'could not post the summary comment'"
 
 echo "--- 6: a failed thread list read and a failed compare each exit nonzero and resolve nothing"
 claim ENG-6
@@ -244,6 +252,7 @@ OUT=$(STUB_DISC_JSON="$STUB_DISC_JSON" STUB_COMPARE_DIFFS_JSON="$STUB_COMPARE_DI
 ok "exit 0" "[ $RC = 0 ]"
 ok "resolves nothing" "[ ! -s '$STUB_LOG.resolved' ]"
 ok "logs the skip line naming the forge" "echo \"\$OUT\" | grep -q 'gitlab has no route to resolve review threads'"
+ok "logs the matched thread left open" "echo \"\$OUT\" | grep -q 'bin/a.sh'"
 ok "posts no comment" "! grep -q '/notes -X POST' '$STUB_LOG'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
