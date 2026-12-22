@@ -12,7 +12,7 @@ DRY=0; [ "$1" = "--dry" ] && DRY=1
 MAXA=$(policy '.limits.maxRemediationAttempts // 3'); LIMIT=$(policy '.limits.stageTimeoutMinutes // 45')
 # shellcheck disable=SC2034 # read by ci_wait_info in lib.sh
 CI_WAIT_MAX=$(policy '.limits.ciWaitMaxMinutes // 60')
-role_of() { case $1 in claimed|triage) echo triage;; architect) echo architect;; spec) echo spec-validator;; dev) echo developer;; qa) echo qa-validator;; review) echo code-reviewer;; esac; }
+role_of() { stage_role "$1"; }
 stage_of_role() { case $1 in claimed|triage) echo triage;; *) echo $1;; esac; }
 live() { worker_live "$1"; }
 pr_locked() { # PR -> 0 if a live merge/remediation holds the pr-PR lock
