@@ -5,7 +5,8 @@
 # path matched, GitHub review-thread pagination (both pages read and a failed later page resolving nothing), an
 # unmatched thread left open, an owner thread and a human thread left open, a --fixed match by thread id and by
 # path:line, a failed resolve call reported, a GitHub resolve call exiting 4 (authentication required) failing
-# instead of being reported as unsupported and skipped, a failed thread list read, a failed base read and a failed
+# instead of being reported as unsupported and skipped, a changed filename containing a newline leaving an untouched
+# victim.txt thread open, a failed thread list read, a failed base read and a failed
 # fix history read each resolving nothing, a cr_whoami failure resolving nothing, an idempotent rerun (already
 # resolved), no comment when nothing was resolved, an unmatched --fixed entry reported without failing the run, a
 # failed summary comment saved and posted on the next run, a base merge bringing a main-changed file into the branch
@@ -112,6 +113,17 @@ reset_fix() {
   STUB_BASE_TIP=$BASE_SHA
   export STUB_HEAD STUB_BASE_TIP
 }
+reset_fix_path() { # reset work to SINCE and commit exactly one path without word splitting
+  local f=$1
+  git -C "$T/co" checkout -q -B work "$SINCE_SHA"
+  mkdir -p "$T/co/$(dirname "$f")"
+  printf 'change\n' >> "$T/co/$f"
+  git -C "$T/co" add -A
+  git -C "$T/co" commit -q --allow-empty -m fix
+  STUB_HEAD=$(git -C "$T/co" rev-parse HEAD)
+  STUB_BASE_TIP=$BASE_SHA
+  export STUB_HEAD STUB_BASE_TIP
+}
 run() {
   reset_fix
   : > "$STUB_LOG"; rm -f "$STUB_LOG.resolved" "$STUB_LOG.write" "$STUB_LOG.bad"
@@ -180,6 +192,19 @@ ok "exit 0 for an em dash filename" "[ $RC = 0 ]"
 ok "the thread on the em dash path is resolved" "grep -qx PRRT_1E2 '$STUB_LOG.resolved'"
 ok "the summary comment is posted with the dash rewritten to a hyphen" "[ \"\$(grep -c '^gh pr comment 14 -R acme/test-app --body-file' '$STUB_LOG')\" = 1 ] && grep -q 'bin/a-b.sh' '$SF/tmp/resolve-threads-ENG-1E2-14.md' && ! grep -q -e \$'\\xe2\\x80\\x94' -e \$'\\xe2\\x80\\x93' '$SF/tmp/resolve-threads-ENG-1E2-14.md'"
 ok "the em dash summary is not left pending" "[ ! -e '$SF/state/claims/test-app/ENG-1E2/resolve-threads-14.pending.md' ]"
+
+echo "--- 1e3: a changed filename containing a newline does not split into an untouched victim.txt path"
+claim ENG-1E3
+NL_PATH=$'prefix\nvictim.txt'
+STUB_THREADS_JSON='[{"id":"PRRT_1E3V","isResolved":false,"path":"victim.txt","line":1,"originalLine":1,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"},"originalCommit":{"oid":"'"$SINCE_SHA"'"}}]}},{"id":"PRRT_1E3N","isResolved":false,"path":"prefix\nvictim.txt","line":1,"originalLine":1,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"},"originalCommit":{"oid":"'"$SINCE_SHA"'"}}]}}]'
+: > "$STUB_LOG"; rm -f "$STUB_LOG.resolved" "$STUB_LOG.write" "$STUB_LOG.bad"
+reset_fix_path "$NL_PATH"
+OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" "$SF/bin/resolve-threads.sh" ENG-1E3 15 --since "$SINCE_SHA"); RC=$?
+ok "exit 0 for a newline filename" "[ $RC = 0 ]"
+ok "the untouched victim.txt thread stays open" "! grep -qx PRRT_1E3V '$STUB_LOG.resolved'"
+ok "the thread on the exact newline path is resolved" "grep -qx PRRT_1E3N '$STUB_LOG.resolved'"
+ok "victim.txt is reported unmatched" "echo \"\$OUT\" | grep -q 'left open (unmatched: not in the changed files and not named): victim.txt'"
+ok "the summary never claims the fix changed victim.txt" "! grep -q 'the fix changed \`victim.txt\`' '$SF/tmp/resolve-threads-ENG-1E3-15.md' && grep -q 'the fix changed' '$SF/tmp/resolve-threads-ENG-1E3-15.md'"
 
 echo "--- 1f: review threads beyond the first page are read and matched"
 claim ENG-1F

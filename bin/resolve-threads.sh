@@ -7,7 +7,8 @@
 # path:line> per line, read from the worker's reply). A thread raised after SINCE, or whose original commit is
 # unknown, is never resolved by a file match and needs a --fixed entry. The fix's changed files are read from the
 # local git history as the files touched by non-merge commits in SINCE..HEAD that are not reachable from the base
-# branch head, with raw NUL-delimited paths so non-ASCII filenames match: commits already on the base branch and base
+# branch head, parsed straight from raw NUL-delimited git output into JSON before sorting or matching so non-ASCII
+# and newline-containing filenames match exactly: commits already on the base branch and base
 # merges never count, so a base-only update or a conflict resolution in a base merge resolves nothing unless the
 # worker names the thread in --fixed. Matching is per file: every open bot thread on a touched file raised at or
 # before SINCE is a candidate. Never resolves a thread whose first comment is not from a bot, or is from the
@@ -87,7 +88,7 @@ ensure_commit() {
   return 1
 }
 
-FILES=""
+FILES_JSON='[]'
 if [ -n "$SINCE" ]; then
   HEADJSON=$(retry cr_view "$R" "$PR" headSha,headBranch) || { echo "resolve-threads.sh: cannot read the head of PR $PR" >&2; exit 1; }
   HEAD=$(printf '%s' "$HEADJSON" | jq -r '.headSha // empty')
@@ -101,7 +102,7 @@ if [ -n "$SINCE" ]; then
   ensure_commit "$SINCE" "$HEAD_BRANCH" "reviewed head" || exit 1
   FILES_TMP="$TMP/resolve-threads-$K-$PR.files"
   git -C "$CHECKOUT" -c core.quotepath=false log -z --no-merges --pretty=format: --name-only "$SINCE..$HEAD" "^$BASE_TIP" > "$FILES_TMP" 2>/dev/null || { rm -f "$FILES_TMP"; echo "resolve-threads.sh: cannot read the files changed since $SINCE for PR $PR" >&2; exit 1; }
-  FILES=$(tr '\0' '\n' < "$FILES_TMP" | sed '/^$/d' | sort -u)
+  FILES_JSON=$(jq -c -Rs 'split("\u0000") | map(select(length>0)) | unique' < "$FILES_TMP") || { rm -f "$FILES_TMP"; echo "resolve-threads.sh: could not parse the files changed since $SINCE for PR $PR" >&2; exit 1; }
   rm -f "$FILES_TMP"
   NEWER_RAW=$(git -C "$CHECKOUT" rev-list "$SINCE..$HEAD" 2>/dev/null) || { echo "resolve-threads.sh: cannot read the commits since $SINCE for PR $PR" >&2; exit 1; }
   NEWER_COMMITS=$(printf '%s\n' "$NEWER_RAW" | jq -R -s 'split("\n") | map(select(length>0))') || { echo "resolve-threads.sh: could not parse the commits since $SINCE for PR $PR" >&2; exit 1; }
@@ -118,8 +119,6 @@ else
   ALLOWED_COMMITS='[]'
   echo "resolve-threads.sh: no --since value and no reviewPostedHead on the claim; only named threads can be matched"
 fi
-FILES_JSON=$(printf '%s\n' "$FILES" | jq -R -s 'split("\n") | map(select(length>0))')
-
 FIXED_JSON='[]'
 [ -n "$FIXED" ] && FIXED_JSON=$(jq -R -s 'split("\n") | map(sub("^\\s*FIXED-THREAD:\\s*"; "") | sub("\\s+$"; "") | select(length>0))' < "$FIXED")
 
