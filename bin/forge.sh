@@ -41,7 +41,9 @@
 #     is read from the user's own bot field on the Users API, never guessed from a username suffix; an identity that
 #     cannot be confirmed is not a bot.
 #   cr_resolve_thread REPO NUMBER THREAD_ID -> resolves one review thread. Exit 0 on success, FG_RESOLVE_UNSUPPORTED
-#     (4) when the forge or instance has no resolve route, any other nonzero for a real failure.
+#     (4) when the forge or instance has no resolve route (GitLab 405 only; on GitHub every nonzero gh exit, including
+#     gh's exit 4 for authentication required, is mapped to 1 so it is a real failure), any other nonzero for a real
+#     failure.
 #   cr_latest_reviews REPO NUMBER -> array of {login, state}, the latest submitted review per reviewer (GitHub only;
 #     GitLab prints nothing and exits 0 because it has no per-reviewer review state)
 #   cr_label_list REPO -> newline-separated label names

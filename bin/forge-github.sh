@@ -210,7 +210,10 @@ forge_github_list_review_threads() { # REPO NUM -> [{id,author,authorIsBot,isRes
 forge_github_resolve_thread() { # REPO NUM THREAD_ID
   local out rc
   out=$(gh api graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}' -f id="$3"); rc=$?
-  [ $rc -eq 0 ] || return $rc
+  if [ $rc -ne 0 ]; then
+    echo "forge-github: could not resolve review thread $3: $out" >&2
+    return 1
+  fi
   [ "$(printf '%s' "$out" | jq -r '.data.resolveReviewThread.thread.isResolved // false')" = true ] || { echo "forge-github: resolving review thread $3 did not confirm isResolved" >&2; return 1; }
 }
 

@@ -4,14 +4,16 @@
 # original commit left open until named with --fixed, a thread raised against an ancestor resolved, a non-ASCII changed
 # path matched, GitHub review-thread pagination (both pages read and a failed later page resolving nothing), an
 # unmatched thread left open, an owner thread and a human thread left open, a --fixed match by thread id and by
-# path:line, a failed resolve call reported, a failed thread list read, a failed base read and a failed fix history
-# read each resolving nothing, a cr_whoami failure resolving nothing, an idempotent rerun (already resolved), no
-# comment when nothing was resolved, an unmatched --fixed entry reported without failing the run, a failed summary
-# comment saved and posted on the next run, a base merge bringing a main-changed file into the branch without
-# resolving its thread, GitLab resolve, its 405 skip, a 404 failure and a 405 after a partial resolve, GitLab bot
-# classification from the Users API (an alice-bot human, a false bot field, a failed lookup and a newer discussion),
-# a malformed GitLab discussions payload reported as the author read failure, and usage errors. Fake HOME, stub gh,
-# glab and orca in a temp folder deleted at the end; never touches a real gh, glab, orca or the network.
+# path:line, a failed resolve call reported, a GitHub resolve call exiting 4 (authentication required) failing
+# instead of being reported as unsupported and skipped, a failed thread list read, a failed base read and a failed
+# fix history read each resolving nothing, a cr_whoami failure resolving nothing, an idempotent rerun (already
+# resolved), no comment when nothing was resolved, an unmatched --fixed entry reported without failing the run, a
+# failed summary comment saved and posted on the next run, a base merge bringing a main-changed file into the branch
+# without resolving its thread, GitLab resolve, its 405 skip, a 404 failure and a 405 after a partial resolve, GitLab
+# bot classification from the Users API (an alice-bot human, a false bot field, a failed lookup and a newer
+# discussion), a malformed GitLab discussions payload reported as the author read failure, and usage errors. Fake
+# HOME, stub gh, glab and orca in a temp folder deleted at the end; never touches a real gh, glab, orca or the
+# network.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
@@ -32,6 +34,7 @@ case "$*" in
     echo "${STUB_OWNER:-owner-bot}"; exit 0;;
   *"resolveReviewThread(input"*)
     [ "$STUB_RESOLVE_FAIL" = 1 ] && { echo "stub resolve failure" >&2; exit 1; }
+    [ -n "$STUB_RESOLVE_EXIT" ] && { echo "stub resolve exit $STUB_RESOLVE_EXIT" >&2; exit "$STUB_RESOLVE_EXIT"; }
     id=""; prev2=""
     for a in "$@"; do [ "$prev2" = "-f" ] && case "$a" in id=*) id="${a#id=}";; esac; prev2="$a"; done
     echo "$id" >> "$STUB_LOG.resolved"
@@ -247,6 +250,16 @@ ok "rerun with no open thread posts the pending comment and exits 0" "[ $RC = 0 
 ok "rerun resolves nothing again" "[ ! -s '$STUB_LOG.resolved' ]"
 ok "rerun names the pending comment in its output" "echo \"\$OUT\" | grep -q 'posted the pending summary comment'"
 ok "rerun removes the pending file" "[ ! -e '$SF/state/claims/test-app/ENG-5B/resolve-threads-55.pending.md' ]"
+
+echo "--- 5c: a gh resolve call exiting 4 (authentication required) is a real failure, never a clean unsupported skip"
+claim ENG-5C
+STUB_THREADS_JSON='[{"id":"PRRT_5C","isResolved":false,"path":"bin/a.sh","line":46,"originalLine":46,"comments":{"nodes":[{"author":{"login":"factory-bot","__typename":"Bot"},"originalCommit":{"oid":"'"$SINCE_SHA"'"}}]}}]'
+OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" STUB_COMPARE_FILES="bin/a.sh" STUB_RESOLVE_EXIT=4 run ENG-5C 56 --since "$SINCE_SHA" 2>&1); RC=$?
+ok "exit nonzero" "[ $RC -ne 0 ]"
+ok "does not log the unsupported skip line" "! echo \"\$OUT\" | grep -q 'has no route to resolve review threads'"
+ok "reports the failed thread" "echo \"\$OUT\" | grep -q 'failed to resolve bin/a.sh'"
+ok "the gh failure detail is reported" "echo \"\$OUT\" | grep -q 'could not resolve review thread PRRT_5C'"
+ok "posts no summary comment" "! grep -q '^gh pr comment' '$STUB_LOG'"
 
 echo "--- 6: a failed thread list read and a failed fix history read each exit nonzero and resolve nothing"
 claim ENG-6
