@@ -640,7 +640,10 @@ _gl_bot_ids() {
 # of a review thread -- is never a review thread to resolve); author/path/line come from the discussion's first note,
 # replies from every later note. authorIsBot (first note and every reply) is confirmed through each author's Users
 # API bot field, never a username pattern. repliesOk is always true: GitLab's discussions endpoint returns every note
-# of a discussion already, with no separate pagination of notes within one discussion to miss.
+# of a discussion already, with no separate pagination of notes within one discussion to miss. $raw (the review text
+# itself, through every note's body) is always piped to jq on stdin, never handed to it as a command-line argument,
+# the same discipline bin/forge-github.sh's thread combine step and bin/resolve-threads.sh's own matching use; only
+# $bots, a short list of confirmed bot user ids, is ever passed as a jq argument here.
 forge_gitlab_list_review_threads() { # REPO NUM
   _gl_split "$1"
   local raw rc out ids bots
