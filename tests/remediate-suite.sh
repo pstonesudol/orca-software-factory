@@ -535,4 +535,78 @@ rc=$(STUB_UNRESOLVED_THREADS=1 run)
 ok "past the reply timeout the fix worker starts" "[ $rc = 0 ] && grep -q '^orca orchestration worker-start' '$STUB_LOG' && jq -e '.attempts==1' '$F' >/dev/null"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
+echo "--- 27: a watchdog release then remediate restarts the factory-parked claim and removes the factory-added needs-human label"
+claim review 0
+prlist "[]"
+reset_env
+rm -f "$STUB_LINEAR_LABELS_FILE"
+GH_TRY_FAST=1 "$SFT/bin/watchdog.sh" > "$T/log/watchdog" 2>&1; wdrc=$?
+ok "watchdog releases the stalled claim and records the factory release reason" "[ $wdrc = 0 ] && jq -e '.stage==\"released\" and (.factoryReleaseReason // \"\") != \"\"' '$F' >/dev/null"
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "the factory-parked claim restarts with one fix worker" "[ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==1 and .stage==\"fix\"' '$F' >/dev/null"
+ok "the factory-added needs-human Linear label is removed" "grep -q '^orca linear label remove ENG-1 --label needs-human' '$STUB_LOG'"
+ok "the factory release marker is cleared after the restart" "jq -e '(.factoryReleaseReason // \"\") == \"\"' '$F' >/dev/null"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- 27b: a factory marker lets a needs-human pull request label restart and removes that label"
+claim released 0
+jq '.factoryReleaseReason="stage fix made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LABELS_FILE" "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '["needs-human"]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "exits 0 and starts one fix worker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ]"
+ok "the factory-added needs-human pull request label is removed" "grep -q -- 'pr edit 5 -R acme/test-app --remove-label needs-human' '$STUB_LOG'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- 28: owner holds are not restarted, even with a factory release marker"
+claim released 0
+jq '.factoryReleaseReason="stage review made no progress" | .onHold=true' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "marker followed by an owner hold starts nothing and removes no label" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'linear label remove' '$STUB_LOG'"
+
+claim released 0
+jq '.factoryReleaseReason="stage review made no progress" | .ownerAskedAt="2020-01-01T00:00:00Z"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "marker followed by an owner question already asked starts nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'linear label remove' '$STUB_LOG'"
+
+claim released 0
+jq '.factoryReleaseReason="stage review made no progress" | .heldQuestions=["Which billing plan should apply?"]' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "marker with an unanswered owner question starts nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+claim released 0
+jq '.factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+echo '[{"name":"security"}]' > "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "marker with a security label starts nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+
+claim released 0
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "needs-human without a marker still starts nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+
+echo "--- 29: a factory-parked claim whose attempts are used up asks the owner and starts no worker"
+claim released 2
+jq '.factoryReleaseReason="no live worker after 2 recovery attempts"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "no worker is started" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "the owner is asked with one comment and ownerAskedAt" "[ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && jq -e '.ownerAskedAt != null and .attempts==2' '$F' >/dev/null"
+ok "no factory label removal is attempted" "! grep -q 'linear label remove' '$STUB_LOG'"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

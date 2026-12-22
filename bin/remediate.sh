@@ -7,9 +7,13 @@
 # read-only (clear-approval.sh --dry); the real review/approval clear runs only after the round cap and pr-<N> lock are
 # settled, and a clear persists staleReviewPending so a later sweep (for example after approvals.sh already ran the
 # clear) still sees the stale blocker. A handled changes-requested review identity is remembered so waiting for a
-# reviewer does not spend another round. A claim whose attempts are used up, that is parked on an owner decision, or
-# whose ticket or pull request carries an owner-only hold label, is left with the owner instead (one Linear comment and
-# label, never a second one; a failed notification stays pending and retries on the next sweep).
+# reviewer does not spend another round. A claim whose attempts are used up, that is parked on an owner decision or an
+# unanswered owner question, or whose ticket or pull request carries an owner-only hold label, is left with the owner
+# instead (one Linear comment and label, never a second one; a failed notification stays pending and retries on the next
+# sweep). A needs-human label added by a factory release (watchdog.sh, recover.sh or approvals.sh) is recognized by the
+# factoryReleaseReason marker recorded on the claim at release time, so fixable work the factory parked itself restarts
+# when attempts remain; that factory-added label is removed when the fix worker starts. security, an owner hold after
+# the marker, or needs-human without the marker all stay owner-only.
 # Exit codes: 0 for every reported, started, asked or skipped item. 2 only when the script itself cannot run.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
@@ -146,7 +150,9 @@ while [ "$i" -lt "$COUNT" ]; do
   PR=$(printf '%s' "$ROW" | jq -r '.number // empty')
   [[ "$PR" =~ ^[0-9]+$ ]] || continue
   LABELS=$(printf '%s' "$ROW" | jq -r '(.labels // [])[]' 2>/dev/null)
-  if printf '%s\n' "$LABELS" | grep -qxE 'needs-human|security'; then
+  PR_NEEDS_HUMAN=0
+  if printf '%s\n' "$LABELS" | grep -qx 'needs-human'; then PR_NEEDS_HUMAN=1; fi
+  if printf '%s\n' "$LABELS" | grep -qx 'security'; then
     echo "report $K PR $PR: labeled needs-human or security"
     continue
   fi
@@ -169,6 +175,7 @@ while [ "$i" -lt "$COUNT" ]; do
     unlock_claim; continue
   fi
   STAGE=$(jq -r .stage "$F")
+  FACTORY_RELEASE_REASON=$(jq -r '.factoryReleaseReason // empty' "$F")
   case "$STAGE" in
     done|claimed|triage|architect|spec|dev|qa)
       echo "report $K PR $PR: claim stage $STAGE, the normal pipeline owns it"; unlock_claim; continue;;
@@ -185,6 +192,10 @@ while [ "$i" -lt "$COUNT" ]; do
   fi
   if [ "$(jq -r '.onHold // false' "$F")" = "true" ]; then
     echo "report $K PR $PR: parked on an owner decision"; unlock_claim; continue
+  fi
+  UNANSWERED_Q=$(jq -r '(. as $s | ($s.heldQuestions // []) as $q | (($q | type) == "array" and ($q | length) > 0 and (($s.heldAnswer // "") == "")))' "$F" 2>/dev/null)
+  if [ "$UNANSWERED_Q" = true ]; then
+    echo "report $K PR $PR: parked on an unanswered owner question"; unlock_claim; continue
   fi
   if [ -n "$(jq -r '.ownerAskedAt // empty' "$F")" ]; then
     echo "report $K PR $PR: already with the owner"; unlock_claim; continue
@@ -204,6 +215,10 @@ while [ "$i" -lt "$COUNT" ]; do
     ask_owner "$K" "$PR" "$(jq -r '.ownerAskBlocker // empty' "$F")" "$(( $(jq -r '.attempts // 0' "$F") + PENDING_ATTEMPTS ))"
     unlock_claim; continue
   fi
+  if [ "$PR_NEEDS_HUMAN" = 1 ] && [ -z "$FACTORY_RELEASE_REASON" ]; then
+    echo "report $K PR $PR: labeled needs-human (no factory release marker)"
+    unlock_claim; continue
+  fi
   LJ=$(retry orca linear issue "$K" --json 2>/dev/null)
   if ! printf '%s' "$LJ" | jq -e '.result.issue.identifier' >/dev/null 2>&1; then
     echo "skip $K PR $PR: could not read the Linear labels of $K"
@@ -211,7 +226,12 @@ while [ "$i" -lt "$COUNT" ]; do
     unlock_claim; continue
   fi
   LLABELS=$(printf '%s' "$LJ" | jq -r '.result.issue.labels[]?.name // empty')
-  if printf '%s\n' "$LLABELS" | grep -qxE 'needs-human|security'; then
+  if printf '%s\n' "$LLABELS" | grep -qx 'security'; then
+    echo "report $K PR $PR: owner-only hold (Linear ticket label security)"; unlock_claim; continue
+  fi
+  TICKET_NEEDS_HUMAN=0
+  if printf '%s\n' "$LLABELS" | grep -qx 'needs-human'; then TICKET_NEEDS_HUMAN=1; fi
+  if [ "$TICKET_NEEDS_HUMAN" = 1 ] && [ -z "$FACTORY_RELEASE_REASON" ]; then
     echo "report $K PR $PR: owner-only hold (Linear ticket label)"; unlock_claim; continue
   fi
   # A changes-requested review is treated as handled only once the PR head has moved past the head seen when the fix
@@ -450,6 +470,7 @@ while [ "$i" -lt "$COUNT" ]; do
     if jq --argjson cr "$SET_CR" --arg pt "$PENDING_TOKENS" --arg ph "$CR_START_HEAD" --arg ppr "$PR" '
         .attempts=((.attempts//0)+1)
         | .staleReviewPending=false
+        | del(.factoryReleaseReason)
         | if $cr==1 then .pendingChangesRequested=$pt | .pendingChangesRequestedHead=$ph | .pendingChangesRequestedPr=$ppr else . end
       ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
       ATTEMPT_RC=0
@@ -464,13 +485,29 @@ while [ "$i" -lt "$COUNT" ]; do
     # attempt and post-start claim fields in a separate place, reconciled under the lock before the next start.
     UPDATE_JSON=$(jq -nc --argjson cr "$SET_CR" --arg pt "$PENDING_TOKENS" --arg ph "$CR_START_HEAD" --arg ppr "$PR" '
       {attemptsDelta:1, set:(if $cr==1
-        then {staleReviewPending:false,pendingChangesRequested:$pt,pendingChangesRequestedHead:$ph,pendingChangesRequestedPr:$ppr}
-        else {staleReviewPending:false} end)}')
+        then {staleReviewPending:false,factoryReleaseReason:null,pendingChangesRequested:$pt,pendingChangesRequestedHead:$ph,pendingChangesRequestedPr:$ppr}
+        else {staleReviewPending:false,factoryReleaseReason:null} end)}')
     if write_pending_update "$K" "$UPDATE_JSON"; then ATTEMPT_RC=0; fi
   fi
   if [ "$ATTEMPT_RC" != 0 ]; then
     echo "failed to record the fix attempt for $K PR $PR"
     log "$K" remediate "failed to record the fix attempt for PR $PR: could not update attempts"
+  fi
+  if [ "$TICKET_NEEDS_HUMAN" = 1 ]; then
+    if retry orca linear label remove "$K" --label needs-human >/dev/null 2>&1; then
+      log "$K" remediate "removed factory-added needs-human label from $K while restarting PR $PR"
+    else
+      echo "warning: failed to remove factory-added needs-human label from $K"
+      log "$K" remediate "failed to remove factory-added needs-human label from $K for PR $PR"
+    fi
+  fi
+  if [ "$PR_NEEDS_HUMAN" = 1 ]; then
+    if retry cr_label_remove "$REPO_GH" "$PR" needs-human >/dev/null 2>&1; then
+      log "$K" remediate "removed factory-added needs-human label from PR $PR while restarting"
+    else
+      echo "warning: failed to remove factory-added needs-human label from PR $PR"
+      log "$K" remediate "failed to remove factory-added needs-human label from PR $PR"
+    fi
   fi
   [ "$PREV_STAGE" = released ] && retry orca linear status set "$K" --to "$CLAIM_STATE" >/dev/null 2>&1
   log "$K" fix "fix worker started for PR $PR: blocker $BLOCKER_DESC, round $ROUND of $MAXA"
