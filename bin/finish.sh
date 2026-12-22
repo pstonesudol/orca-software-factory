@@ -22,16 +22,20 @@ if jq -e '.scoring.enabled==true' "$POL" >/dev/null 2>&1 \
   # On an unexpected exit the scorer's EXIT trap did not run, so release its lock here; safe because the child has exited.
   # A unique owner token identifies this run, so the release only removes the lock if owner.json still names this run.
   score_bg() {
-    local rc=0 token
+    local rc=0 token offset cause reason x
     token="score-pr-$$-$(date -u +%s)-${RANDOM:-0}"
     export SCORE_LOCK_TOKEN="$token"
+    offset=$(wc -c < "$SF/logs/score-pr.log" 2>/dev/null | tr -d ' ')
+    case "$offset" in ''|*[!0-9]*) offset=0;; esac
     "$SF/bin/score-pr.sh" "$PR" || rc=$?
     case "$rc" in
       0|130|143) ;;
       *)
-        local x
-        x=$(jq -nc --arg p "$PR" --arg r "scorer exited $rc for PR $PR" '{event:"score_failed",pr:($p|tonumber? // $p),scorer:null,reason:$r}')
-        log "$K" score "FAILED: scorer exited $rc for PR $PR" "$x"
+        cause=$(tail -c +$((offset + 1)) "$SF/logs/score-pr.log" 2>/dev/null | awk 'NF{last=$0} END{print last}' | tr -d '\r' | cut -c1-300)
+        reason="scorer exited $rc for PR $PR"
+        [ -z "$cause" ] || reason="$reason: $cause"
+        x=$(jq -nc --arg p "$PR" --arg r "$reason" '{event:"score_failed",pr:($p|tonumber? // $p),scorer:null,reason:$r}')
+        log "$K" score "FAILED: $reason" "$x"
         "$SF/bin/lock.sh" release "score-$PROJECT_SLUG-$PR" "$token"
         ;;
     esac

@@ -34,6 +34,7 @@ echo "--- a newer failure on the same pull request is reported again"
 event "2026-12-21T11:00:00Z" "Test App" 57 "scope-adherence" "judge start failed for scope-adherence"
 run; rc=$?
 ok "a newer failure on the same pull request is reported again with the new reason" "[ $rc = 0 ] && grep -q 'PR #57' '$T/out' && grep -q 'judge start failed' '$T/out'"
+ok "a repeat report lists only events newer than the recorded timestamp" "! grep -q 'not in policy scoring.judgeModels' '$T/out'"
 ok "the state file moves to the newest timestamp" "jq -e '.[\"Test App#57\"].ts == \"2026-12-21T11:00:00Z\"' '$STATE' >/dev/null"
 
 echo "--- two scorers failing on one pull request give one line"

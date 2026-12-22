@@ -61,6 +61,7 @@ cleanup() {
 trap cleanup EXIT
 score_fail() { # score_fail SCORER_SLUG REASON
   local x
+  if [ "$DRY" = 1 ]; then echo "score-pr: $2" >&2; return 0; fi
   x=$(jq -nc --arg p "$PR" --arg s "$1" --arg r "$2" '{event:"score_failed",pr:($p|tonumber? // $p),scorer:(if $s=="" then null else $s end),reason:$r}')
   log "$K" score "FAILED: $2" "$x"; echo "score-pr: $2" >&2
 }

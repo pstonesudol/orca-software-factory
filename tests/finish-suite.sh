@@ -97,6 +97,7 @@ cat > "$SF/bin/score-pr.sh" <<'EOS'
 #!/bin/bash
 echo "score-pr $*" >> "$SCORE_STUB_LOG"
 echo "$$" >> "$SCORE_STUB_STARTED"
+if [ -n "${SCORE_STUB_ERR:-}" ]; then echo "score-pr: $SCORE_STUB_ERR" >&2; fi
 if [ "${SCORE_STUB_KILL:-0}" = 1 ]; then kill -9 $$; fi
 exit "${SCORE_STUB_RC:-0}"
 EOS
@@ -149,6 +150,10 @@ run_finish SCORE_STUB_KILL=1; rc=$?
 wait_for "grep -q 'FAILED: scorer exited 137 for PR 5' '$SF/logs/factory.jsonl'"; w=$?
 sleep 0.5
 ok "a killed scorer logs exactly one FAILED line with exit code 137 and finish still succeeds" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ \"\$(grep -c 'FAILED: scorer exited 137 for PR 5' '$SF/logs/factory.jsonl')\" = 1 ] && ! grep -qE '^gh (pr (edit|comment|create|merge)|label )' '$STUB_LOG'"
+run_finish SCORE_STUB_RC=4 SCORE_STUB_ERR="cannot read PR 5"; rc=$?
+wait_for "grep -q 'FAILED: scorer exited 4 for PR 5' '$SF/logs/factory.jsonl'"; w=$?
+sleep 0.5
+ok "a whole-run scorer failure records the scorer's own last log line as its reason" "[ $rc = 0 ] && [ $w = 0 ] && jq -es 'map(select(.event==\"score_failed\" and .pr==5 and .scorer==null and (.reason|contains(\"scorer exited 4\") and contains(\"cannot read PR 5\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
 
 mkdir -p "$SF/state/locks/score-test-app-5"
 echo "{\"owner\":\"other\",\"since\":\"$(date -u +%FT%TZ)\"}" > "$SF/state/locks/score-test-app-5/owner.json"

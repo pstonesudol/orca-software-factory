@@ -557,6 +557,7 @@ jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{alpha:"vend
     .models["spec-validator"]=["vendor/beta-2"]' "$SF/intake-policy.json" > "$T/scoring"
 ok "scoring selects the configured cross-family judge" "score vendor/alpha-1 | grep -q 'judge=vendor/beta-2'"
 ok "the dry plan starts no worker" "score vendor/alpha-1 | grep -q 'no worker started'"
+: > "$SF/logs/factory.jsonl"
 jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{alpha:"vendor/beta-2"}, judgeModels:["vendor/gamma-1"]}' "$SF/intake-policy.json" > "$T/scoring"
 rc=0; score vendor/alpha-1 > "$T/out" 2>&1 || rc=$?
 ok "a judge missing from explicit scoring.judgeModels is refused with its reason and the run still exits 0" "[ $rc = 0 ] && grep -q 'judge vendor/beta-2 is not in policy scoring.judgeModels for scope-adherence' '$T/out' && ! grep -q 'DRY scope-adherence' '$T/out'"
@@ -572,13 +573,19 @@ ok "an unknown builder family is refused with its reason" "[ $rc = 0 ] && grep -
 jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{beta:"vendor/alpha-2"}, judgeModels:["vendor/alpha-2"]}' "$SF/intake-policy.json" > "$T/scoring"
 rc=0; score vendor/alpha-1 > "$T/out" 2>&1 || rc=$?
 ok "a builder family with no judgeFor entry is refused with its reason" "[ $rc = 0 ] && grep -q 'no judge configured for builder family alpha for scope-adherence' '$T/out'"
+ok "refused --dry runs record no score_failed event in logs/factory.jsonl" "! grep -q 'score_failed' '$SF/logs/factory.jsonl'"
 jq 'del(.scoring) | .models["spec-validator"]=["claude-agent/claude-sonnet-5"]' "$T/scoring" > "$T/p" && mv "$T/p" "$T/scoring"
 ok "legacy policy uses the default judge" "score deepseek-test | grep -q 'judge=claude-agent/claude-sonnet-5'"
 
 echo "--- real scoring: repository name, duplicate skip and lock"
 jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{alpha:"vendor/beta-2"}} |
     .models["spec-validator"]=["vendor/beta-2"]' "$SF/intake-policy.json" > "$T/scoring"
+jq '.scoring={families:{claude:["claude-"], deepseek:["deepseek-"]}, judgeFor:{claude:"opencode-go/deepseek-v4.1-flash", deepseek:"claude-agent/claude-sonnet-5"}} |
+    .models["spec-validator"]=["claude-agent/claude-sonnet-5"]' "$SF/intake-policy.json" > "$T/scoring-claude"
 rm -f "$SF/logs/scores.jsonl"
+FACTORY_POLICY="$T/scoring-claude" "$SF/bin/score-pr.sh" 5 --only scope-adherence --builder-model claude-agent/claude-sonnet-5 > "$T/score-out" 2>&1; rc=$?
+ok "a Claude-built stage with only Claude in models.spec-validator is judged by DeepSeek and gets a score" "[ $rc = 0 ] && jq -e '.scorer==\"scope-adherence\" and .judge_model==\"opencode-go/deepseek-v4.1-flash\" and .score!=null' '$SF/logs/scores.jsonl' >/dev/null"
+rm -f "$SF/logs/scores.jsonl"; : > "$SF/logs/factory.jsonl"
 real_score() { : > "$STUB_LOG"; FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only scope-adherence --builder-model vendor/alpha-1; }
 real_score > "$T/score-out" 2>&1; rc=$?
 ok "real scoring appends one score line naming the repository" "[ $rc = 0 ] && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 1 ] && jq -e '.repo==\"acme/test-app\" and .pr==5' '$SF/logs/scores.jsonl' >/dev/null"

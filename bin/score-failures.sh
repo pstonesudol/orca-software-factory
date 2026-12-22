@@ -40,8 +40,12 @@ fi
 
 DATA='[]'
 if [ "$LOG_OK" = 1 ]; then
-  DATA=$(jq -Rn '
-    [inputs | (fromjson? // empty) | select(type == "object" and .event == "score_failed")]
+  DATA=$(jq -Rn --argjson st "$STATE_JSON" '
+    [inputs | (fromjson? // empty) | select(type == "object" and .event == "score_failed")
+     | . as $e
+     | (($e.project // "") + "#" + (($e.pr // "") | tostring)) as $k
+     | (($st[$k]) // null) as $old
+     | select($old == null or ((($e.time // $e.ts // "") | tostring) > (($old.ts // "") | tostring)))]
     | group_by([(.project // ""), ((.pr // "") | tostring)])
     | map({
         project: (.[0].project // ""),
