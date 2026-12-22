@@ -1,0 +1,94 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-21T10:00:00Z",
+  "factory": {
+    "enabled": true,
+    "templateCommit": "a1b2c3d4e5f6"
+  },
+  "limits": {
+    "slots": 3,
+    "slotsUsed": 0,
+    "held": 0,
+    "maxHeld": 10,
+    "stageTimeoutMinutes": 45,
+    "ciWaitMaxMinutes": 60,
+    "maxAttempts": 3
+  },
+  "repositories": [
+    {
+      "name": "Acme Storefront",
+      "slug": "storefront",
+      "forge": "github",
+      "url": "https://github.com/acme/storefront",
+      "mergeMode": "onApproval"
+    },
+    {
+      "name": "Acme Billing",
+      "slug": "billing",
+      "forge": "github",
+      "url": "https://github.com/acme/billing",
+      "mergeMode": "auto"
+    }
+  ],
+  "claims": [],
+  "ownerQueue": [],
+  "sweeps": [
+    {
+      "name": "intake-sweep",
+      "enabled": true,
+      "lastRunAt": "2026-12-21T09:50:00Z",
+      "lastStatus": "ok"
+    },
+    {
+      "name": "health-sweep",
+      "enabled": true,
+      "lastRunAt": "2026-12-21T09:30:00Z",
+      "lastStatus": "ok"
+    },
+    {
+      "name": "idea-sweep",
+      "enabled": false,
+      "lastRunAt": null,
+      "lastStatus": null
+    },
+    {
+      "name": "approval-sweep",
+      "enabled": true,
+      "lastRunAt": "2026-12-21T09:59:00Z",
+      "lastStatus": "ok"
+    },
+    {
+      "name": "score-summary-sweep",
+      "enabled": true,
+      "lastRunAt": "2026-12-21T09:00:00Z",
+      "lastStatus": "ok"
+    }
+  ],
+  "recent": [],
+  "sources": [
+    {
+      "name": "factory-files",
+      "state": "ok",
+      "readAt": "2026-12-21T10:00:00Z",
+      "message": null
+    },
+    {
+      "name": "orca",
+      "state": "ok",
+      "readAt": "2026-12-21T10:00:00Z",
+      "message": null
+    },
+    {
+      "name": "linear",
+      "state": "ok",
+      "readAt": "2026-12-21T10:00:00Z",
+      "message": null
+    },
+    {
+      "name": "forge",
+      "state": "ok",
+      "readAt": "2026-12-21T10:00:00Z",
+      "message": null
+    }
+  ]
+}
