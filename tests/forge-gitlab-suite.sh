@@ -401,6 +401,10 @@ ok "a line starting with / in a posted comment is neutralised with a leading spa
 ok "the neutralised line is not the bare quick action any more" "[ \"\$(sed -n 1p '$STUB_LOG.body' | jq -r .body | grep -cx '/merge')\" = 0 ]"
 ok "label_add sends add_labels as a comma-separated string, not a JSON array (the GitLab API's own documented shape)" "[ \"\$(sed -n 2p '$STUB_LOG.body' | jq -r .add_labels)\" = bug ]"
 ok "label_add used the merge request edit endpoint (PUT .../merge_requests/:iid), not glab mr update" "grep -q 'merge_requests/5 -X PUT' '$STUB_LOG'"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.body"
+bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_label_swap $REPO 5 waiting approved" >/dev/null 2>&1
+ok "label_swap used the merge request edit endpoint (PUT .../merge_requests/:iid), not two separate calls" "[ \"\$(wc -l < '$STUB_LOG' | tr -d ' ')\" = 1 ] && grep -q 'merge_requests/5 -X PUT' '$STUB_LOG'"
+ok "label_swap sent one PUT carrying both add_labels and remove_labels" "[ \"\$(sed -n 1p '$STUB_LOG.body' | jq -r .add_labels)\" = waiting ] && [ \"\$(sed -n 1p '$STUB_LOG.body' | jq -r .remove_labels)\" = approved ]"
 rc=0; FORGE_READONLY=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_comment $REPO 5 --body hi" >/dev/null 2>&1 || rc=$?
 ok "FORGE_READONLY refuses a GitLab write the same way as a GitHub one" "[ $rc = 99 ]"
 
@@ -416,6 +420,9 @@ ok "a failed label add propagates failure" "[ $rc -ne 0 ]"
 ok "the reason is printed on stderr" "[ -s '$T/err' ]"
 rc=0; STUB_LABEL_EDIT_FAIL=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_label_remove $REPO 5 bug" >/dev/null 2>"$T/err" || rc=$?
 ok "a failed label remove propagates failure" "[ $rc -ne 0 ]"
+ok "the reason is printed on stderr" "[ -s '$T/err' ]"
+rc=0; STUB_LABEL_EDIT_FAIL=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_label_swap $REPO 5 waiting approved" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed label swap propagates failure" "[ $rc -ne 0 ]"
 ok "the reason is printed on stderr" "[ -s '$T/err' ]"
 
 echo "--- item 1 SECURITY: a carriage return before the / defeats a sed that only checks the start of the LF-delimited line"

@@ -20,6 +20,14 @@ trap cleanup EXIT
 [ -n "$K" ] && [ -n "$PR" ] || exit 0
 F="$(claim_dir "$K")/state.json"
 [ -f "$F" ] || exit 0
+STAGE_AT_VOID=$(jq -r '.stage // empty' "$F" 2>/dev/null)
+# Persist that a stale review or approval still needs a remediation worker even if a later sweep (approvals.sh runs
+# before remediate.sh) no longer sees the invalidation itself. A fix worker's own push is cleared by the orchestrator,
+# so do not mark the post-fix stage fix as a new remediation request.
+mark_stale_pending() {
+  [ "$STAGE_AT_VOID" = fix ] && return 0
+  "$SF/bin/claimctl.sh" set-field "$K" staleReviewPending true
+}
 post_review_void_comment() {
   retry cr_comment "$R" "$PR" --body "The pull request's own code changed after the review, so the earlier review is void and a new review is needed. Authored by AI" >/dev/null 2>&1
 }
@@ -58,6 +66,7 @@ if [ "$REVIEW_APPROVED" = "true" ]; then
       echo "WOULD void the code review on PR $PR: the PR own code changed after the review"
     else
       "$SF/bin/claimctl.sh" set-field "$K" reviewApproved false
+      mark_stale_pending
       if post_review_void_comment; then
         "$SF/bin/claimctl.sh" set-field "$K" reviewVoidCommentPending false
         log "$K" clear-approval "review void: the PR own change differs from the reviewed head"
@@ -74,6 +83,7 @@ elif [ "$REVIEW_APPROVED" = "false" ] && [ "$RV_PENDING" = "true" ]; then
     echo "WOULD post the new-review notice on PR $PR: an earlier post failed"
   elif post_review_void_comment; then
     "$SF/bin/claimctl.sh" set-field "$K" reviewApproved false
+    mark_stale_pending
     "$SF/bin/claimctl.sh" set-field "$K" reviewVoidCommentPending false
     log "$K" clear-approval "review void: the PR own change differs from the reviewed head"
     echo "voided the code review on PR $PR: the PR own code changed after the review"
@@ -133,28 +143,29 @@ if [ -z "$CARRY_REASON" ]; then
   fi
 fi
 if [ "$DRY" = 1 ]; then echo "WOULD clear $AP on PR $PR: the code changed after approval ($CARRY_REASON)"; exit 0; fi
-# Remove the approval label, then re-read the labels: never announce a clear or refresh the approval baseline unless
-# merge-approved is confirmed gone. A failed removal is logged and retried by the next approvals.sh sweep.
-retry cr_label_remove "$R" "$PR" "$AP" >/dev/null 2>&1
-RM_RC=$?
-REMOVED=0
-if gh_try cr_view "$R" "$PR" labels && ! jq -re --arg n "$AP" '[.labels[]?] | index($n)' < "$GH_TRY_FILE" >/dev/null 2>&1; then
-  REMOVED=1
+# Swap the labels in one forge call, then re-read: never announce a clear or refresh the approval baseline unless
+# merge-approved is confirmed gone. A failed swap is logged and retried by the next approvals.sh sweep.
+ensure_label "$R" "$AL" FBCA04 "Software Factory: PR is green and reviewed, waiting for the owner's merge approval"
+retry cr_label_swap "$R" "$PR" "$AL" "$AP" >/dev/null 2>&1
+SWAP_RC=$?
+REMOVED=0; ADDED=0
+if gh_try cr_view "$R" "$PR" labels; then
+  jq -re --arg n "$AP" '[.labels[]?] | index($n)' < "$GH_TRY_FILE" >/dev/null 2>&1 || REMOVED=1
+  jq -re --arg n "$AL" '[.labels[]?] | index($n)' < "$GH_TRY_FILE" >/dev/null 2>&1 && ADDED=1
 fi
 if [ "$REMOVED" != 1 ]; then
-  echo "failed to remove $AP on PR $PR (exit $RM_RC); approval not cleared, will retry next sweep"
-  log "$K" clear-approval "failed to remove $AP on PR $PR (exit $RM_RC); approval not cleared, will retry next sweep"
+  echo "failed to clear $AP on PR $PR (exit $SWAP_RC); approval not cleared, will retry next sweep"
+  log "$K" clear-approval "failed to clear $AP on PR $PR (exit $SWAP_RC); approval not cleared, will retry next sweep"
   exit 0
 fi
-retry cr_label_add "$R" "$PR" "$AL" >/dev/null 2>&1
-ADD_RC=$?
-if [ "$ADD_RC" != 0 ]; then
-  "$SF/bin/claimctl.sh" set-field "$K" awaitingLabelPending true
-  echo "warning: removed $AP on PR $PR but failed to add $AL (exit $ADD_RC); will restore it next sweep"
-  log "$K" clear-approval "removed $AP on PR $PR but failed to add $AL (exit $ADD_RC); will restore it next sweep"
-else
+if [ "$ADDED" = 1 ]; then
   "$SF/bin/claimctl.sh" set-field "$K" awaitingLabelPending false
+else
+  "$SF/bin/claimctl.sh" set-field "$K" awaitingLabelPending true
+  echo "warning: cleared $AP on PR $PR but failed to add $AL (exit $SWAP_RC); will restore it next sweep"
+  log "$K" clear-approval "cleared $AP on PR $PR but failed to add $AL (exit $SWAP_RC); will restore it next sweep"
 fi
+mark_stale_pending
 # Refresh the awaiting baseline to the new head, as merge.sh's void path does: the old snapshot must not match a fresh
 # owner approval on this head, and awaitingSince must move so an old /merge comment cannot count as renewed approval.
 PATCH_ID=""; PATCH_SHAPE=""
@@ -166,5 +177,5 @@ patch_id_checked "$CUR_HEAD" >/dev/null 2>&1 || true
 "$SF/bin/claimctl.sh" set-field "$K" awaitingPatchShape "$PATCH_SHAPE"
 retry cr_comment "$R" "$PR" --body "The code of this PR changed after approval, so the earlier approval is void (reason: $CARRY_REASON). Approve again with the label $AP or a comment that is exactly $(approval_cmd). Authored by AI" >/dev/null 2>&1
 log "$K" clear-approval "approval cleared: PR diff changed ($CARRY_REASON) (PR $PR)"
-if [ "$ADD_RC" = 0 ]; then echo "cleared $AP on PR $PR: the diff changed after approval ($CARRY_REASON); added $AL"; else echo "cleared $AP on PR $PR: the diff changed after approval ($CARRY_REASON); will add $AL on the next sweep"; fi
+if [ "$ADDED" = 1 ]; then echo "cleared $AP on PR $PR: the diff changed after approval ($CARRY_REASON); added $AL"; else echo "cleared $AP on PR $PR: the diff changed after approval ($CARRY_REASON); will add $AL on the next sweep"; fi
 exit 0

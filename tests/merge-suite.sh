@@ -298,7 +298,16 @@ case "$*" in
   "pr merge"*) echo MERGE-CALLED >> "$STUB_LOG.merge"; exit 0;;
   "pr update-branch"*) echo "Updated branch"; if [ -n "$STUB_UPDATE_HEAD" ]; then echo "$STUB_UPDATE_HEAD" > "$STUB_HEAD_FILE"; fi; if [ -n "${STUB_ON_UPDATE_BRANCH:-}" ]; then "$STUB_ON_UPDATE_BRANCH"; fi; exit 0;;
   "pr list "*) if [ -e "$STUB_LOG.merge" ]; then echo '[{"number":5,"state":"merged","title":"Test (#5)"}]'; else echo '[{"number":5,"state":"open","title":"Test (#5)"}]'; fi; exit 0;;
-  *"--json labels "*) [ "$STUB_APPROVED" = 1 ] && echo '{"labels":["merge-approved"]}' || echo '{"labels":[]}'; exit 0;;
+  *"--json labels "*)
+    LBL_JSON='[]'
+    [ "${STUB_APPROVED:-0}" = 1 ] && LBL_JSON='["merge-approved"]'
+    if [ -f "$STUB_LABEL_REMOVED" ]; then
+      LBL_JSON=$(printf '%s' "$LBL_JSON" | jq -c --rawfile rm "$STUB_LABEL_REMOVED" 'map(select(. as $l | ($rm | split("\n") | index($l)) | not))')
+    fi
+    if [ -f "$STUB_LABEL_ADDED" ]; then
+      LBL_JSON=$(printf '%s' "$LBL_JSON" | jq -c --rawfile add "$STUB_LABEL_ADDED" '. as $a | . + (($add | split("\n") | map(select(length>0)) | map(select(. as $x | ($a | index($x)) | not))))')
+    fi
+    printf '{"labels":%s}\n' "$LBL_JSON"; exit 0;;
   *"--json state "*) if [ -e "$STUB_LOG.merge" ]; then echo '{"state":"merged"}'; else echo '{"state":"open"}'; fi; exit 0;;
   *"--json state,mergeCommit"*) echo '{"state":"merged","mergeCommitSha":"deadbeef"}'; exit 0;;
   *"--json number,title,"*) echo '{"headBranch":"factory/ENG-1","headSha":"abc123","files":[]}'; exit 0;;
@@ -361,7 +370,22 @@ case "$*" in
     # aggregates the combined stream itself.
     printf '%s' "$RJ" | jq -c '.[] | {login: (.login // .user.login), state, at: (.submitted_at // "")}'
     exit 0;;
-  "pr edit"*|"pr comment"*|"label create"*|"api"*) exit 0;;
+  "pr edit"*)
+    case "$*" in
+      *"--add-label"*"--remove-label"*|*"--remove-label"*"--add-label"*)
+        case "${STUB_LABEL_SWAP_FAIL:-0}" in
+          1) exit 1;;
+          silent) exit 0;;
+        esac;;
+    esac
+    args="$*"
+    rm_name=""; add_name=""
+    case "$args" in *"--remove-label "*) rm_name=$(expr "$args" : '.*--remove-label \([^ ]*\)' || true);; esac
+    case "$args" in *"--add-label "*) add_name=$(expr "$args" : '.*--add-label \([^ ]*\)' || true);; esac
+    [ -n "$rm_name" ] && printf '%s\n' "$rm_name" >> "$STUB_LABEL_REMOVED"
+    [ -n "$add_name" ] && printf '%s\n' "$add_name" >> "$STUB_LABEL_ADDED"
+    exit 0;;
+  "pr comment"*|"label create"*|"api"*) exit 0;;
 esac
 exit 0
 EOS
@@ -417,13 +441,13 @@ cat > "$T/stub/sleep" <<'EOS'
 if [ "${STUB_JUDGE_BLOCK:-0}" = 1 ]; then /bin/sleep 0.05; fi
 exit 0
 EOS
-chmod +x "$T/stub/"*; export STUB_LOG="$T/calls" STUB_HEAD_FILE="$T/head"
+chmod +x "$T/stub/"*; export STUB_LOG="$T/calls" STUB_HEAD_FILE="$T/head" STUB_LABEL_REMOVED="$T/labels-removed" STUB_LABEL_ADDED="$T/labels-added"
 git init -q -b main "$T/co"
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=w CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
 jq '.enabled=true' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
 # the stub diff hash must match what bin/lib.sh or merge.sh computes; the review comment line is rebuilt from the real hash below
 mkdir -p "$SF/state/claims/test-app/ENG-1"; echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"
-run() { : > "$STUB_LOG"; rm -f "$STUB_LOG.merge"; "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?; }
+run() { : > "$STUB_LOG"; : > "$STUB_LABEL_REMOVED"; : > "$STUB_LABEL_ADDED"; rm -f "$STUB_LOG.merge"; "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?; }
 rc=$(STUB_NOREVIEW=1 run)
 ok "no factory review comment: still fails (needs human)" "[ $rc = 2 ] && grep -q 'no factory review comment' '$T/out'"
 ok "bot merging off, no review: the failure is the review, not the policy" "! grep -q 'policy forbids merge' '$T/out'"
@@ -804,6 +828,22 @@ newpid=$(printf 'diff --git a c\n' | git patch-id --verbatim | cut -d' ' -f1)
 ok "case B: real code change voids approval, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && jq -e --arg p \"$newpid\" '.stage==\"awaiting-approval\" and .awaitingPatchId==\$p' '$ST' >/dev/null"
 ok "case B: voided approval adds awaiting-merge-approval alongside removing merge-approved" "grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 ok "case B: void comment and log name the reason (patch id differs)" "grep -q 'reason: patch id differs' '$STUB_LOG' && grep -q 'approval voided: PR diff changed (patch id differs)' '$SF/logs/factory.jsonl'"
+# Case V: a failed label swap on the approval-void path must not refresh the approval baseline while merge-approved
+# remains on the PR, or the next approvals sweep could merge code the owner never approved.
+park shift-a
+export STUB_APPROVED=1
+OLD_DIFF=$(jq -r '.awaitingDiffSha' "$ST"); OLD_HEAD=$(jq -r '.awaitingHead' "$ST")
+OLD_PID=$(jq -r '.awaitingPatchId' "$ST"); OLD_SHAPE=$(jq -r '.awaitingPatchShape' "$ST")
+rc=$(GH_TRY_FAST=1 STUB_LABEL_SWAP_FAIL=1 STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_REVIEW_DIFF=changed STUB_OLD_HEAD=abc123 STUB_COMPARE=changed STUB_COMPARE_OLD=shift-a STUB_UPDATE_HEAD=def456 run)
+ok "case V: failed merge-approved swap exits 6 as an API error and does not merge" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'could not clear merge-approved on PR 5' '$T/out'"
+ok "case V: the approval baseline is not refreshed while merge-approved is still present" "jq -e --arg d '$OLD_DIFF' --arg h '$OLD_HEAD' --arg p '$OLD_PID' --arg s '$OLD_SHAPE' '.awaitingDiffSha==\$d and .awaitingHead==\$h and .awaitingPatchId==\$p and .awaitingPatchShape==\$s' '$ST' >/dev/null"
+ok "case V: no approval-void comment or log is posted when the swap failed" "! grep -q 'earlier approval is void' '$STUB_LOG' && ! grep -q 'approval voided' '$SF/logs/factory.jsonl'"
+ok "case V: merge-approved is still on the PR and awaiting-merge-approval was not added" "'$SF/bin/approval.sh' ENG-1 5 | grep -q 'label merge-approved' && ! grep -qx awaiting-merge-approval '$STUB_LABEL_ADDED'"
+# Case V2: a swap command that exits 0 without actually removing merge-approved is caught by re-reading the labels.
+park shift-a
+export STUB_APPROVED=1
+rc=$(GH_TRY_FAST=1 STUB_LABEL_SWAP_FAIL=silent STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_REVIEW_DIFF=changed STUB_OLD_HEAD=abc123 STUB_COMPARE=changed STUB_COMPARE_OLD=shift-a STUB_UPDATE_HEAD=def456 run)
+ok "case V2: a silent swap failure is caught by the label re-read, exit 6, no merge, baseline kept" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'could not clear merge-approved on PR 5' '$T/out' && jq -e --arg d '$OLD_DIFF' --arg h '$OLD_HEAD' '.awaitingDiffSha==\$d and .awaitingHead==\$h' '$ST' >/dev/null"
 park
 export STUB_APPROVED=1
 echo def456 > "$STUB_HEAD_FILE"
