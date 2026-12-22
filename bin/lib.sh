@@ -76,10 +76,17 @@ worker_probe() { # DISPATCH
   [ -n "$1" ] || return 1
   local o rc=0 parsed status activity silent now_ms
   o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || rc=$?
+  # worker-show exits 1 for a missing dispatch, with error.code dispatch_not_found in the JSON.
+  # Read that response before rejecting a non-zero exit: a missing worker is gone, not unreadable.
+  if [ "$rc" -ne 0 ] && printf '%s' "$o" | jq -e '.ok == false and .error.code == "dispatch_not_found"' >/dev/null 2>&1; then
+    WORKER_STATUS=exited
+    return 0
+  fi
   if [ "$rc" -ne 0 ]; then WORKER_STATUS=unknown; return 1; fi
   now_ms=$(( $(now_epoch) * 1000 ))
   parsed=$(printf '%s' "$o" | jq -r --argjson now "$now_ms" '
-    if .ok != true then "unknown\tunknown\t"
+    if .ok == false and .error.code == "dispatch_not_found" then "exited\tunknown\t"
+    elif .ok != true then "unknown\tunknown\t"
     else
       ((.result.projection.liveness.verdict // (if (.result.liveness|type)=="object" then .result.liveness.verdict else .result.liveness end) // "") | if type=="string" then . else "" end) as $v
       | ((.result.projection.stage.activity // .result.activity // "") | if type=="string" then . else "" end) as $a

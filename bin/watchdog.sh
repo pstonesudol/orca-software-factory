@@ -52,6 +52,10 @@ worker_gate() { # K F STAGE IDLE_AGE DRY
     log "$K" watchdog "worker $D has exited"
     return 0
   fi
+  if [ "$WORKER_STATUS" = live ] && [ "$WORKER_ACTIVITY" = "done" ]; then
+    log "$K" watchdog "worker $D has finished (activity done)"
+    return 0
+  fi
   if [ "$WORKER_STATUS" = live ] && [ -n "$WORKER_SILENT_MIN" ]; then
     if [ "$WORKER_SILENT_MIN" -le "$WORKER_SILENCE" ]; then
       FAILS=$(jq -r '.workerProbeFails // 0' "$F" 2>/dev/null)
@@ -80,8 +84,12 @@ worker_gate() { # K F STAGE IDLE_AGE DRY
   fi
   if [ "$DRY" != 1 ]; then
     "$SF/bin/claimctl.sh" set-field "$K" workerProbeFails 1 >/dev/null 2>&1
+    echo "skip $K: $REASON"
+  else
+    # The dry run has to wake the health sweep so a real sweep records the attempt; otherwise
+    # every precheck sees the same first failure and the claim keeps its slot until the hard cap.
+    echo "WOULD keep $K: $REASON (retrying next sweep)"
   fi
-  echo "skip $K: $REASON"
   log "$K" watchdog "$REASON"
   return 1
 }

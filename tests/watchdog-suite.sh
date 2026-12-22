@@ -32,8 +32,8 @@ echo "orca $*" >> "$STUB_LOG"
 case "$*" in
   "linear issue "*) echo '{"result":{"issue":{"identifier":"ENG-1","labels":[],"title":"Stuck check","description":"Test claim."},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}';;
   "orchestration worker-show "*)
-    [ -n "$STUB_WORKER_RC" ] && exit "$STUB_WORKER_RC"
-    if [ -n "$STUB_WORKER_JSON" ]; then printf '%s\n' "$STUB_WORKER_JSON"; else echo '{"ok":false,"result":{"stage":"settled"}}'; fi;;
+    if [ -n "$STUB_WORKER_JSON" ]; then printf '%s\n' "$STUB_WORKER_JSON"; else echo '{"ok":false,"result":{"stage":"settled"}}'; fi
+    [ -n "$STUB_WORKER_RC" ] && exit "$STUB_WORKER_RC";;
 esac
 exit 0
 EOF
@@ -368,6 +368,23 @@ state fix "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
 STUB_WORKER_JSON=$(worker_json exited unknown null) "$SFT/bin/watchdog.sh" > "$T/log/watchdog-exited-real" 2>&1
 ok "exited worker (real): released with needs-human and the old wording" "grep -q '^released ENG-1: stage fix idle [0-9]*m' '$T/log/watchdog-exited-real' && grep -q 'released with needs-human: stage fix made no progress for [0-9]* minutes (limit 45)' '$SFT/logs/factory.jsonl' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null"
 
+# 2a. A missing dispatch: worker-show exits 1 with error.code dispatch_not_found, which is gone, not unreadable.
+GONE_JSON='{"ok":false,"error":{"code":"dispatch_not_found","message":"Worker Dispatch disp-gone was not found."}}'
+state fix "$OLD" "$OLD" "$OLD"; set_dispatch disp-gone
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_RC=1 STUB_WORKER_JSON="$GONE_JSON" "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-gone-dry" 2>&1
+ok "dispatch_not_found (dry): WOULD release with the old wording, not unreadable" "grep -q 'WOULD release ENG-1: stage fix idle [0-9]*m (limit 45m)' '$T/log/watchdog-gone-dry' && ! grep -q 'status could not be read\|workerProbeFails' '$T/log/watchdog-gone-dry' && jq -e 'has(\"workerProbeFails\") | not' '$F' >/dev/null"
+state fix "$OLD" "$OLD" "$OLD"; set_dispatch disp-gone
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_RC=1 STUB_WORKER_JSON="$GONE_JSON" "$SFT/bin/watchdog.sh" > "$T/log/watchdog-gone-real" 2>&1
+ok "dispatch_not_found (real): released with needs-human and the old wording" "grep -q '^released ENG-1: stage fix idle [0-9]*m' '$T/log/watchdog-gone-real' && grep -q 'released with needs-human: stage fix made no progress for [0-9]* minutes (limit 45)' '$SFT/logs/factory.jsonl' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null && ! grep -q 'status could not be read' '$SFT/logs/factory.jsonl'"
+
+# 2b. A finished worker with an open terminal reads live with activity done: released, not reported live and active.
+state fix "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json live "done" "$OBS2") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-done" 2>&1
+ok "done activity worker (real): finished and released, not reported live and active" "grep -q '^released ENG-1: stage fix idle [0-9]*m' '$T/log/watchdog-done' && ! grep -q 'live and active' '$T/log/watchdog-done' && grep -q 'worker disp-1 has finished (activity done)' '$SFT/logs/factory.jsonl' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null"
+
 # 3. Past the timeout with no dispatch recorded: released as today, no probe.
 state dev "$OLD" "$OLD" "$OLD"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
@@ -395,7 +412,7 @@ ok "past hard cap: decided before any worker probe" "! grep -q 'worker-show' '$S
 state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_RC=1 "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-probefail-dry" 2>&1
-ok "probe failure (dry): skip line, no counter written, not released" "grep -q 'skip ENG-1: stage dev idle [0-9]*m but worker disp-1 status could not be read, not released' '$T/log/watchdog-probefail-dry' && ! grep -q 'WOULD release' '$T/log/watchdog-probefail-dry' && jq -e 'has(\"workerProbeFails\") | not' '$F' >/dev/null && '$C' active all | grep -qx ENG-1"
+ok "probe failure (dry): WOULD keep line wakes the health sweep, no counter written, not released" "grep -q 'WOULD keep ENG-1: stage dev idle [0-9]*m but worker disp-1 status could not be read, not released' '$T/log/watchdog-probefail-dry' && ! grep -q 'WOULD release' '$T/log/watchdog-probefail-dry' && jq -e 'has(\"workerProbeFails\") | not' '$F' >/dev/null && '$C' active all | grep -qx ENG-1"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_RC=1 "$SFT/bin/watchdog.sh" > "$T/log/watchdog-probefail-1" 2>&1; rc=$?
 ok "probe failure (first sweep): skip, counter 1, exit 0, claim active" "[ $rc = 0 ] && grep -q 'skip ENG-1: stage dev idle [0-9]*m but worker disp-1 status could not be read, not released' '$T/log/watchdog-probefail-1' && jq -e '.workerProbeFails==1 and .stage==\"dev\"' '$F' >/dev/null && '$C' active all | grep -qx ENG-1 && ! grep -q 'needs-human' '$STUB_LOG'"
