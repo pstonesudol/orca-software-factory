@@ -54,8 +54,8 @@
         "issue": null
       },
       "review": {
-        "route": "worker",
-        "verdict": "approved",
+        "route": null,
+        "verdict": null,
         "approved": true,
         "waitUntil": null
       },

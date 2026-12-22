@@ -80,7 +80,7 @@
       "title": null,
       "issueUrl": null,
       "kind": "impl",
-      "repository": "billing",
+      "repository": "storefront",
       "stage": "awaiting-approval",
       "status": "needs-you-approve-merge",
       "statusReason": "stage is awaiting-approval",
@@ -98,14 +98,14 @@
         "issue": null
       },
       "review": {
-        "route": "worker",
-        "verdict": "approved",
+        "route": null,
+        "verdict": null,
         "approved": true,
         "waitUntil": null
       },
       "pr": {
         "number": 215,
-        "url": "https://github.com/acme/billing/pull/215",
+        "url": "https://github.com/acme/storefront/pull/215",
         "state": "open",
         "checks": "passing"
       },
