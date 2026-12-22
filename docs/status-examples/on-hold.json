@@ -8,7 +8,7 @@
   "limits": {
     "slots": 3,
     "slotsUsed": 0,
-    "held": 2,
+    "held": 3,
     "maxHeld": 10,
     "stageTimeoutMinutes": 45,
     "ciWaitMaxMinutes": 60,
@@ -39,7 +39,7 @@
       "repository": "billing",
       "stage": "architect",
       "status": "needs-you-decision",
-      "statusReason": "on hold, no overlap recorded",
+      "statusReason": "on hold, no overlap or blocker recorded",
       "needsOwner": true,
       "ownerAction": "answer the open question on the ticket",
       "attempts": 0,
@@ -213,12 +213,6 @@
       "stage": "overlap"
     },
     {
-      "time": "2026-12-21T09:26:00Z",
-      "issue": "ENG-142",
-      "type": "action",
-      "stage": "spec"
-    },
-    {
       "time": "2026-12-21T09:38:00Z",
       "issue": "ENG-140",
       "type": "action",
@@ -229,6 +223,12 @@
       "issue": "ENG-140",
       "type": "worker_start",
       "stage": "architect"
+    },
+    {
+      "time": "2026-12-21T09:26:00Z",
+      "issue": "ENG-142",
+      "type": "action",
+      "stage": "spec"
     }
   ],
   "sources": [
