@@ -4,7 +4,10 @@
 # every other id starts it through OpenCode (--agent opencode --model <id>).
 # When MODEL is the first entry of the policy list for this stage's role, a clear start error tries the remaining entries
 # in order, logging one line per failed model. Any other explicit model is tried once.
-# If a start result is unknown or timed out, it is logged and no other model is started.
+# A clear start error is a parseable worker-start response on stdout with .ok == false and an error code or message,
+# even when the CLI exits nonzero; stdout and stderr are kept separate and only stdout is parsed.
+# If the result is unknown (unreadable, empty, non-JSON, timed out, runtime_unavailable or outcome_unknown, or a signal),
+# it is logged and no other model is started.
 # The per-ticket claim lock is held across worker-start on purpose: that is what makes two concurrent run.sh calls
 # for one ticket start exactly one worker. This is safe because worker-start does not block until the worker exits:
 # it returns exit 0 as soon as the worker is "ready" (the dispatch is observed) while the worker keeps running in
@@ -45,12 +48,15 @@ for CAND in "${CANDIDATES[@]}"; do
   while IFS= read -r ARG; do
     AGENT_ARGS[${#AGENT_ARGS[@]}]="$ARG"
   done < <(worker_agent_args "$CAND")
-  OUT=$(orca orchestration worker-start --worktree "path:$W" "${AGENT_ARGS[@]}" --spec-file "$F" --for exit --timeout-ms 1800000 --json 2>&1); RC=$?
-  D=$(echo "$OUT" | jq -r '.result.dispatchId // empty' 2>/dev/null)
+  ERR=$(mktemp "$TMP/worker-start-err.XXXXXX") || exit 1
+  OUT=$(orca orchestration worker-start --worktree "path:$W" "${AGENT_ARGS[@]}" --spec-file "$F" --for exit --timeout-ms 1800000 --json 2>"$ERR"); RC=$?
+  STDERR=$(cat "$ERR" 2>/dev/null); rm -f "$ERR"
+  D=$(printf '%s' "$OUT" | jq -r '.result.dispatchId // empty' 2>/dev/null)
   if [ -n "$D" ]; then M=$CAND; STARTED=1; break; fi
-  echo "$OUT" | jq -r '.error.message // .' 2>/dev/null | head -3
+  if [ -n "$OUT" ]; then printf '%s\n' "$OUT" | jq -r '.error.message // .' 2>/dev/null | head -3; fi
+  if [ -n "$STDERR" ]; then printf '%s\n' "$STDERR" | head -3 >&2; fi
   KIND=$(start_failure_kind "$OUT" "$RC")
-  REASON=$(start_error_reason "$OUT")
+  REASON=$(start_error_reason "$OUT" "$STDERR")
   if [ "$KIND" = unknown ]; then
     log "$K" "$S" "worker start result unknown for model $CAND: $REASON; starting no other model"
     exit 1

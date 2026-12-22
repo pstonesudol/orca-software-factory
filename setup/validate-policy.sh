@@ -111,7 +111,7 @@ for role in factory-lead architect spec-validator developer qa-validator code-re
 done
 chk FAIL "models: every entry is <provider>/<model-id>, and claude/<model> runs the worker in Claude Code" '
   (.models // {}) | to_entries | all(.[]; (.value|type)=="array" and all(.value[];
-    (type=="string" and startswith("<")) or (type=="string" and test("^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._:-]*$"))))'
+    (type=="string" and startswith("<")) or (type=="string" and test("^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._:-]*)+$"))))'
 chk WARN "ideas.models: no entry starts with claude/ (idea workers and the scorer stay on OpenCode)" '
   [(.ideas.models // {}) | to_entries[] | .value | if type=="array" then .[] else . end] |
   all(.[]; (type=="string" and startswith("claude/"))|not)'

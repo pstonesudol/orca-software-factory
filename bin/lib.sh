@@ -99,12 +99,15 @@ model_candidates() {
 }
 # start_failure_kind OUTPUT RC: classify a worker-start with no dispatch id as a clear
 # start error (safe to try the next model) or an unknown result (start nothing else).
-# Only a parseable JSON error response with a zero exit proves the start failed. Timeouts,
-# outcome_unknown/runtime_unavailable states or codes, nonzero exits, and empty, truncated
-# or unreadable output are unknown; the bare word "unknown" in an error message is not.
+# OUTPUT is the worker-start stdout only; stderr is kept separate for diagnostics.
+# A clear error is a parseable JSON response proving the start failed: .ok == false with a
+# non-empty error code or message, even when the CLI exits nonzero. Timeouts,
+# outcome_unknown/runtime_unavailable states or codes, signals (exit 128 or above), and
+# empty, truncated or non-JSON output are unknown; the bare word "unknown" in an error
+# message is not.
 start_failure_kind() {
   local out=$1 rc=${2:-0}
-  [ "$rc" -eq 0 ] || { echo unknown; return 0; }
+  [ "$rc" -ge 128 ] && { echo unknown; return 0; }
   if printf '%s' "$out" | jq -e '
     def low: if type == "string" then ascii_downcase else "" end;
     . as $doc
@@ -128,13 +131,17 @@ start_failure_kind() {
   fi
   echo unknown
 }
-# start_error_reason OUTPUT: first line of .error.message or raw output, whitespace
-# collapsed and cut to 200 characters, for the failure log line.
+# start_error_reason OUTPUT [STDERR]: first line of .error.message, falling back to the
+# first non-empty line of stdout and then stderr, whitespace collapsed and cut to 200
+# characters, for the failure log line.
 start_error_reason() {
-  local out=$1 msg
+  local out=$1 err=${2:-} msg
   msg=$(printf '%s' "$out" | jq -r '.error.message // empty' 2>/dev/null | head -n 1 | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')
   if [ -z "$msg" ]; then
     msg=$(printf '%s\n' "$out" | awk 'NF {print; exit}' | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')
+  fi
+  if [ -z "$msg" ]; then
+    msg=$(printf '%s\n' "$err" | awk 'NF {print; exit}' | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')
   fi
   printf '%s' "$msg" | cut -c1-200
 }
