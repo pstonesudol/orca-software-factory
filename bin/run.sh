@@ -4,10 +4,13 @@
 # every other id starts it through OpenCode (--agent opencode --model <id>).
 # When MODEL is the first entry of the policy list for this stage's role, a clear start error tries the remaining entries
 # in order, logging one line per failed model. Any other explicit model is tried once.
-# A clear start error is a parseable worker-start response on stdout with .ok == false and an error code or message,
-# even when the CLI exits nonzero; stdout and stderr are kept separate and only stdout is parsed.
-# If the result is unknown (unreadable, empty, non-JSON, timed out, runtime_unavailable or outcome_unknown, or a signal),
-# it is logged and no other model is started.
+# A clear start error is a failed Orca receipt or a parseable worker-start response on stdout with .ok == false and
+# an error code or message, even when the CLI exits nonzero; stdout and stderr are kept separate and only stdout is
+# parsed. A receipt's .result.state is read first: state failed is a clear error unless lastError reports a timeout;
+# ready and starting are a live worker. If the result is unknown (outcome_unknown, a timeout, an ambiguous nonzero
+# exit with no readable result, unreadable, empty, non-JSON, runtime_unavailable, or a signal), it is logged, any
+# dispatch id it carries is recorded so liveness can see a possible live worker, and no other model is started; any
+# recovery guidance or residual resources Orca reports are logged too.
 # The per-ticket claim lock is held across worker-start on purpose: that is what makes two concurrent run.sh calls
 # for one ticket start exactly one worker. This is safe because worker-start does not block until the worker exits:
 # it returns exit 0 as soon as the worker is "ready" (the dispatch is observed) while the worker keeps running in
@@ -51,17 +54,24 @@ for CAND in "${CANDIDATES[@]}"; do
   ERR=$(mktemp "$TMP/worker-start-err.XXXXXX") || exit 1
   OUT=$(orca orchestration worker-start --worktree "path:$W" "${AGENT_ARGS[@]}" --spec-file "$F" --for exit --timeout-ms 1800000 --json 2>"$ERR"); RC=$?
   STDERR=$(cat "$ERR" 2>/dev/null); rm -f "$ERR"
-  D=$(printf '%s' "$OUT" | jq -r '.result.dispatchId // empty' 2>/dev/null)
-  if [ -n "$D" ]; then M=$CAND; STARTED=1; break; fi
-  if [ -n "$OUT" ]; then printf '%s\n' "$OUT" | jq -r '.error.message // .' 2>/dev/null | head -3; fi
+  D=$(start_dispatch_id "$OUT")
+  KIND=$(worker_start_kind "$OUT" "$RC")
+  if [ "$KIND" = started ]; then M=$CAND; STARTED=1; break; fi
+  if [ -n "$OUT" ]; then printf '%s\n' "$OUT" | jq -r '.error.message // .result.lastError // .' 2>/dev/null | head -3; fi
   if [ -n "$STDERR" ]; then printf '%s\n' "$STDERR" | head -3 >&2; fi
-  KIND=$(start_failure_kind "$OUT" "$RC")
   REASON=$(start_error_reason "$OUT" "$STDERR")
+  NOTE=$(start_outcome_note "$OUT")
   if [ "$KIND" = unknown ]; then
-    log "$K" "$S" "worker start result unknown for model $CAND: $REASON; starting no other model"
+    EXTRA=""
+    if [ -n "$D" ]; then
+      "$SF/bin/claimctl.sh" set-stage "$K" "$S" "$D"
+      EXTRA="dispatch $D recorded on the claim"
+    fi
+    [ -n "$NOTE" ] && EXTRA="${EXTRA:+$EXTRA; }$NOTE"
+    log "$K" "$S" "worker start result unknown for model $CAND: $REASON${EXTRA:+; $EXTRA}; starting no other model"
     exit 1
   fi
-  log "$K" "$S" "model $CAND failed to start: $REASON"
+  log "$K" "$S" "model $CAND failed to start: $REASON${NOTE:+; $NOTE}"
 done
 if [ "$STARTED" != 1 ]; then log "$K" "$S" "worker start FAILED"; exit 1; fi
 "$SF/bin/claimctl.sh" set-stage "$K" "$S" "$D"

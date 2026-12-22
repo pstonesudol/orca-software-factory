@@ -148,7 +148,7 @@ If intake-policy.json linear.onlyIssues is a non-empty list, consider ONLY those
 orca linear status set KEY --to "State"; orca linear label add|remove KEY --label name; orca linear comment add KEY --body "text"; orca linear assignee set KEY --me; orca linear issue KEY --json [--relations]; orca linear list-issues --team <configured-team> --project "$FACTORY_PROJECT" --state Todo --label agent-ready --assignee me --json. Linear calls sometimes fail once with "fetch failed": retry before concluding.
 
 ## Model IDs and the role to model map
-Use exactly the IDs in intake-policy.json models (verified against opencode models).
+Use exactly the IDs in intake-policy.json models (OpenCode ids verified against `opencode models`; `claude/<model>` entries run in Claude Code, so check those there).
 Each list is ordered primary first, then the fallback used on failure, rate limit or timeout.
 
 | Key | Who runs on it | Notes |

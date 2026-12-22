@@ -249,6 +249,13 @@ ok "recover.sh prints no resumed when run.sh is busy" "! grep -q 'resumed ENG-1'
 ok "recover.sh burns no attempt when run.sh is busy" "jq -e '.attempts==0 and .stage==\"dev\" and (has(\"dispatchId\")|not)' '$F' >/dev/null"
 ok "recover.sh starts no worker when run.sh is busy" "! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
 
+echo "--- DEV-582: shared stage_role maps the fix stage to pr-maintenance"
+rc=0
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertion below
+ROLE=$( cd "$SFT/bin" && bash -c '. ./lib.sh; stage_role fix' ) || rc=$?
+ok "stage_role maps fix to pr-maintenance" "[ $rc = 0 ] && [ \"\$ROLE\" = pr-maintenance ]"
+ok "recover.sh resolves the stage role through the shared stage_role map" "grep -qF 'role_of() { stage_role \"\$1\"; }' '$D/bin/recover.sh'"
+
 echo "--- DEV-582: recovery relaunches a claude/ review worker in Claude Code"
 jq '.enabled=true | .models["code-reviewer"]=["claude/claude-sonnet-5-6","claude/claude-opus-5-6"]' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 rm -rf "$SFT/state/claims/test-app/ENG-1"
