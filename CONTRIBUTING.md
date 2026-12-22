@@ -29,10 +29,10 @@ There are no build steps and no package installs for this repository. It is shel
 Run these from the repository root. They mirror the `.github/workflows/ci.yml` jobs.
 
 ```bash
-# 1. Syntax-check every script (ci.yml "tests" job)
+# 1. Syntax-check every script (ci.yml "scripts syntax" job)
 for f in setup/*.sh tests/*.sh prechecks/*.sh bin/*.sh shim/* scripts/*.sh automations/*.sh docs/assets/*.sh; do bash -n "$f"; done
 
-# 2. Run every test suite (ci.yml "tests" job)
+# 2. Run every test suite (ci.yml "suites" jobs, full serial loop)
 shopt -s nullglob
 for s in tests/*-suite.sh; do bash "$s"; done
 
@@ -47,6 +47,14 @@ docker run --rm -v "$PWD:/mnt:ro" -w /mnt rhysd/actionlint:1.7.12
 ```
 
 When docker is not usable, checks 3 and 4 can be run from local `shellcheck` and `actionlint` binaries with the same arguments, and the docker-based checks should be noted as not run.
+
+To run one CI shard locally, for example shard 2 of 4:
+
+```bash
+plan="$(bash scripts/shard-suites.sh --shards 4 2)" && [ -n "$plan" ] && failed=0 && while IFS= read -r s; do [ -n "$s" ] || continue; bash "$s" || failed=1; done <<< "$plan"; [ "$failed" = 0 ]
+```
+
+`bash scripts/shard-suites.sh --plan` prints the shard split with its total weights, and `bash scripts/shard-suites.sh --shards 4 --verify` checks that the shards cover every `tests/*-suite.sh` exactly once. A suite that is not yet listed in `tests/suite-weights.tsv` gets the default weight of 60 seconds and is still assigned to a shard.
 
 The test suites under `tests/` use stubs and temporary directories; they do not call GitHub, GitLab, Linear or Orca live.
 
