@@ -620,4 +620,18 @@ for spec in "33 unstable" "34 blocked" "35 draft" "36 not_approved" "37 unstable
   esac
 done
 
+echo "--- DEV-582: finish accepts bare Claude 5.6 model names for claude/ policy ids"
+jq '.models["code-reviewer"]=["claude/claude-sonnet-5-6","claude/claude-opus-5-6"]' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+for spec in "50 claude-sonnet-5-6 claude/claude-sonnet-5-6" "51 claude-opus-5-6 claude/claude-opus-5-6"; do
+  set -- $spec; n=$1; bare=$2; canon=$3
+  fresh_claim "ENG-$n"
+  "$SFT/bin/claimctl.sh" set-field "ENG-$n" reviewRoute bot
+  printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: %s\nNo findings.\n' "$bare" > "$T/reply$n"
+  printf 'QA: PASS\nQA evidence\n' > "$T/qa$n"
+  : > "$STUB_LOG"
+  rc=0; "$SFT/bin/review-stage.sh" finish "ENG-$n" 12 "$T/reply$n" "$T/qa$n" stub/qa-model > "$T/log/r$n" 2>&1 || rc=$?
+  ok "claude finish $bare: exits 0 and posts one comment" "[ $rc = 0 ] && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ]"
+  ok "claude finish $bare: records the canonical policy id $canon" "[ \"\$(field ENG-$n botModel)\" = '$canon' ] && [ \"\$(field ENG-$n botVerdict)\" = APPROVED ]"
+done
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
