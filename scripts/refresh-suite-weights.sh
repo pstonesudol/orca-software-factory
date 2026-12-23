@@ -276,7 +276,27 @@ ts_to_ms() { # ISO8601_UTC -> epoch milliseconds on stdout
   printf '%s\n' "$((epoch * 1000 + 10#$ms))"
 }
 
-# 4. Parse every extracted .txt log for timestamped suite markers.
+# 4. Parse the top-level extracted log of each required "suites <n>" job for timestamped suite markers.
+: > "$WORK/suite-logs"
+n=1
+while [ "$n" -le "$SHARDS" ]; do
+  found=0
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    base="${f##*/}"
+    case "$base" in
+      "suites $n.txt"|*"_suites $n.txt")
+        printf '%s\n' "$f" >> "$WORK/suite-logs"
+        found=$((found + 1))
+        ;;
+    esac
+  done < <(find "$LOGDIR" -maxdepth 1 -type f -name "*suites $n.txt" | sort)
+  if [ "$found" -eq 0 ]; then
+    fail_data "run $RUN_ID is missing the extracted log for job 'suites $n'"
+  fi
+  n=$((n + 1))
+done
+
 : > "$WORK/rows"
 seen_names=()
 logs_with_markers=0
@@ -340,7 +360,7 @@ while IFS= read -r f; do
     printf '%s\t%s\n' "$name" "$secs" >> "$WORK/rows"
     i=$((i + 1))
   done
-done < <(find "$LOGDIR" -type f -name '*.txt' | sort)
+done < "$WORK/suite-logs"
 
 if [ "$total_markers" -eq 0 ]; then
   fail_data "no suite marker lines found in the logs of run $RUN_ID"

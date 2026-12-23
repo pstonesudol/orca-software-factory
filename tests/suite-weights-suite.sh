@@ -212,6 +212,21 @@ ok "a suite absent from the run still exits 0" "[ $RC = 0 ]"
 ok "a suite absent from the run is omitted from the output" "grep -v '^#' '$OUT5' > '$T/actual5.tsv' && cmp -s '$T/actual5.tsv' '$T/expected-rows.tsv' && ! grep -q '^omega-suite' '$OUT5'"
 ok "stderr says the absent suite keeps the default weight" "grep -q 'omega-suite' '$T/err.txt' && grep -q 'no timing in run 12345, keeping the default weight' '$T/err.txt'"
 
+echo "--- only the top-level suites job logs are parsed"
+cp -R "$T/fixture/logs" "$T/logs-steps"
+mkdir -p "$T/logs-steps/1_suites 1"
+cat > "$T/logs-steps/1_suites 1/2_alpha.txt" <<'EOF'
+2025-12-21T10:00:00.0000000Z ==> tests/alpha-suite.sh
+2025-12-21T10:00:02.0000000Z PASS alpha
+EOF
+cat > "$T/logs-steps/9_other job.txt" <<'EOF'
+2025-12-21T10:00:00.0000000Z ==> tests/stray-suite.sh
+2025-12-21T10:00:02.0000000Z PASS stray
+EOF
+OUT6="$T/out/steps.tsv"
+refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/logs-steps" --out "$OUT6"
+ok "per-step logs and unrelated job logs are ignored" "[ $RC = 0 ] && same_output '$OUT1' '$OUT6'"
+
 echo "--- --dry-run prints a diff and writes nothing"
 copy_sentinel
 refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --dry-run --out "$T/out/target.tsv"
