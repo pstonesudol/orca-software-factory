@@ -152,7 +152,7 @@ cat > "$H2/stub/orca" <<'EOS'
 echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
   "linear issue")
-    echo '{"result":{"issue":{"identifier":"ENG-1","title":"Fix the thing that needs fixing","description":"A description long enough to pass bin/stage.sh text length check for the fix stage spec.","labels":[]}}}'
+    echo '{"result":{"issue":{"identifier":"ENG-1","title":"Fix the thing that needs fixing","description":"A description long enough to pass bin/stage.sh text length check for the fix stage spec.","state":{"name":"In Progress"},"labels":[]}}}'
     exit 0;;
   "orchestration worker-start")
     echo '{"ok":true,"result":{"dispatchId":"disp-1"}}'; exit 0;;
