@@ -6,6 +6,7 @@
 # The pause lives in state/intake-pause.json with an owner, reason and expiry, separate from
 # intake-policy.json, so running stages, reviews, fixes and approved merges keep working.
 # The flag is global, so load lib.sh without requiring a single-project selection or reading the policy.
+# shellcheck disable=SC2034 # read by bin/lib.sh when sourced
 FACTORY_DEFER_PROJECT=1
 . "$(dirname "$0")/lib.sh"
 PAUSE_FILE="$SF/state/intake-pause.json"

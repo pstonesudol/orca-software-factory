@@ -40,8 +40,8 @@ ok "set exits 0" "[ $rc = 0 ]"
 ok "pause file is valid JSON with owner, reason, setAt and expiresAt" "jq -e 'type==\"object\" and .owner==\"owner-one\" and .reason==\"maintenance window\" and (.setAt|type)==\"string\" and (.expiresAt|type)==\"string\"' '$PFILE' >/dev/null"
 ok "setAt and expiresAt are ISO UTC timestamps" "[[ \"\$(val setAt)\" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && [[ \"\$(val expiresAt)\" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]"
 ok "expiresAt is about 60 minutes after setAt" "[ \$(( \$(iso_epoch \"\$(val expiresAt)\") - \$(iso_epoch \"\$(val setAt)\") )) -ge 3590 ] && [ \$(( \$(iso_epoch \"\$(val expiresAt)\") - \$(iso_epoch \"\$(val setAt)\") )) -le 3610 ]"
-# shellcheck disable=SC2034 # used in the eval'd ok assertion
 rc=0; out=$(pause show 2>/dev/null) || rc=$?
+: "$out"
 ok "show exits 0 and prints owner reason expiresAt" "[ $rc = 0 ] && [ \"\$out\" = \"owner-one maintenance window \$(val expiresAt)\" ]"
 rc=0; pause active || rc=$?
 ok "active exits 0 while the pause is live" "[ $rc = 0 ]"
