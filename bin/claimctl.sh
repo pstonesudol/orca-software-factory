@@ -60,7 +60,7 @@ case $cmd in
              | (if ($stale | length) > 0 then .staleDispatchIds = $stale else del(.staleDispatchIds) end)
              | del(.staleDispatchId, .dispatchStage)
              | .kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
-             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .skipped, .skipReasons, .factoryReleaseReason)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .skipped, .skipReasons, .factoryReleaseReason)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
             RC=0
           else
             echo "claim $K: failed to update $F" >&2
@@ -93,7 +93,7 @@ case $cmd in
     fi
   fi
   jq --arg s "$3" --arg d "$NEW_D" --arg cur "$CUR_D" --arg old "$OLD_STAGE" --arg n "$(date -u +%FT%TZ)" \
-    '.stage=$s | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt, .ciWaitStartedAt, .ciWaitHead, .factoryReleaseReason)
+    '.stage=$s | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .factoryReleaseReason)
      | if $d != "" and $d != $cur then
          (del(.stoppedDispatchId, .workerStoppedAt) | .dispatchId=$d | .dispatchStage=$s)
        elif $d != "" then
@@ -113,7 +113,7 @@ case $cmd in
   jq --arg s "$3" --arg r "${4:-}" --arg n "$(date -u +%FT%TZ)" --arg sd "$STOPPED_D" '
     .stage=$s | .updatedAt=$n | .releasedAt=$n
     | (if $r != "" then .factoryReleaseReason=$r else del(.factoryReleaseReason) end)
-    | del(.onHold, .overlapPr, .overlapIssue, .blockerIssue, .ciWaitStartedAt, .ciWaitHead)
+    | del(.onHold, .overlapPr, .overlapIssue, .blockerIssue, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails)
     | (if $sd!="" then .stoppedDispatchId=$sd else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  active|held) # active|held [impl|idea|all] [--summary]: default impl claims (these use the concurrency slots)
   filter=impl; summary=0

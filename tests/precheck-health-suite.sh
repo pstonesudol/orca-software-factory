@@ -65,8 +65,11 @@ cat > "$T/stub/orca" <<'EOS'
 echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
   "orchestration worker-show")
-    if [ "${STUB_WORKER_DOWN:-0}" = 1 ]; then echo '{"ok":true,"result":{"stage":"settled"}}';
-    else echo '{"ok":true,"result":{"stage":"running"}}'; fi
+    if [ -n "${STUB_WORKER_JSON:-}" ]; then printf '%s\n' "$STUB_WORKER_JSON"; else
+      if [ "${STUB_WORKER_DOWN:-0}" = 1 ]; then echo '{"ok":true,"result":{"stage":"settled"}}';
+      else echo '{"ok":true,"result":{"stage":"running"}}'; fi
+    fi
+    [ -n "${STUB_WORKER_RC:-}" ] && exit "$STUB_WORKER_RC"
     exit 0;;
 esac
 exit 99
@@ -107,7 +110,7 @@ defaults() {
   rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app"
   rm -f "$T"/checks-*.json "$T"/checks-*.fail
   rm -f "$SF/logs/factory.jsonl" "$SF/state/score-failures-reported.json"
-  unset STUB_LIST_FAIL STUB_CHECKS_FAIL STUB_LABELS_FAIL STUB_WHOAMI_FAIL STUB_COMMENTS_FAIL STUB_THREADS_FAIL STUB_ACTIVITY_FAIL STUB_PUSHED_FAIL STUB_STATE_FAIL STUB_WORKER_DOWN STUB_PUSHED_AT STUB_HEAD_FAIL STUB_REVIEWS_FAIL STUB_LATEST_REVIEWS_JSON
+  unset STUB_LIST_FAIL STUB_CHECKS_FAIL STUB_LABELS_FAIL STUB_WHOAMI_FAIL STUB_COMMENTS_FAIL STUB_THREADS_FAIL STUB_ACTIVITY_FAIL STUB_PUSHED_FAIL STUB_STATE_FAIL STUB_WORKER_DOWN STUB_WORKER_RC STUB_WORKER_JSON STUB_PUSHED_AT STUB_HEAD_FAIL STUB_REVIEWS_FAIL STUB_LATEST_REVIEWS_JSON
   export STUB_PR_LIST_JSON='[]' STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_THREADS=0
   STUB_PUSHED_AT="$(ago 600)"; export STUB_HEAD_SHA=abc123 STUB_PUSHED_AT
   export STUB_STATE=open STUB_LABELS_JSON='[]' STUB_WHOAMI=owner STUB_COMMENTS_JSON='[]'
@@ -188,6 +191,37 @@ defaults
 claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"dev","stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'
 run
 ok "a stale claim that makes watchdog --dry print WOULD release exits 0" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+# A stale claim whose worker status cannot be read wakes the health sweep on the dry first failure,
+# so a real sweep records the attempt instead of every precheck repeating the first try.
+defaults
+claim ENG-18 '{"issue":"ENG-18","repo":"acme/test-app","stage":"dev","dispatchId":"disp-down","stageStartedAt":"'"$(ago 7200)"'","updatedAt":"'"$(ago 7200)"'"}'
+run STUB_WORKER_RC=1
+ok "a stale claim whose worker status cannot be read wakes the health sweep" "[ $rc = 0 ] && [ ! -s '$T/err' ] && jq -e 'has(\"workerProbeFails\") | not' '$SF/state/claims/test-app/ENG-18/state.json' >/dev/null"
+env STUB_WORKER_RC=1 GH_TRY_FAST=1 "$SF/bin/watchdog.sh" > "$T/wd-unreadable" 2>&1; rc_wd=$?
+ok "the real sweep records one worker probe failure and keeps the claim" "[ $rc_wd = 0 ] && jq -e '.workerProbeFails==1 and .stage==\"dev\"' '$SF/state/claims/test-app/ENG-18/state.json' >/dev/null"
+run STUB_WORKER_RC=1
+ok "the next health sweep wakes again to release the claim" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+env STUB_WORKER_RC=1 GH_TRY_FAST=1 "$SF/bin/watchdog.sh" --dry > "$T/wd-unreadable-dry" 2>&1
+ok "the next sweep would release the unreadable claim with its probe reason" "grep -q 'WOULD release ENG-18: stage dev idle [0-9]*m (limit 45m; worker disp-down status could not be read)' '$T/wd-unreadable-dry'"
+
+# A stale worker probe failure that a healthy dry probe would clear wakes the health sweep, read only.
+defaults
+claim ENG-19 '{"issue":"ENG-19","repo":"acme/test-app","stage":"dev","dispatchId":"disp-live","workerProbeFails":1,"stageStartedAt":"'"$(ago 7200)"'","updatedAt":"'"$(ago 7200)"'"}'
+WJSON=$(jq -nc --argjson o "$(( ($(date -u +%s) - 120) * 1000 ))" \
+  '{ok:true,result:{stage:"running",activity:"working",projection:{liveness:{verdict:"live"},stage:{activity:"working"},evidence:{lastObservedAt:$o}}}}')
+run STUB_WORKER_JSON="$WJSON"
+ok "a stale worker probe failure that a healthy dry probe would clear wakes the health sweep" "[ $rc = 0 ] && [ ! -s '$T/err' ] && jq -e '.workerProbeFails==1 and .stage==\"dev\"' '$SF/state/claims/test-app/ENG-19/state.json' >/dev/null"
+
+# A stale worker probe failure skipped by a fresh push wakes the health sweep read only, and stops once cleared.
+defaults
+claim ENG-20 '{"issue":"ENG-20","repo":"acme/test-app","stage":"qa","prNumber":5,"dispatchId":"disp-1","workerProbeFails":1,"stageStartedAt":"'"$(ago 7200)"'","updatedAt":"'"$(ago 7200)"'"}'
+run
+ok "a stale worker probe failure skipped by a fresh push wakes the health sweep" "[ $rc = 0 ] && [ ! -s '$T/err' ] && jq -e '.workerProbeFails==1 and .stage==\"qa\"' '$SF/state/claims/test-app/ENG-20/state.json' >/dev/null"
+env GH_TRY_FAST=1 "$SF/bin/watchdog.sh" > "$T/wd-skip" 2>&1; rc_wd=$?
+ok "the real sweep clears the stale probe failure on the fresh push" "[ $rc_wd = 0 ] && jq -e '(.workerProbeFails // 0) == 0 and .stage==\"qa\"' '$SF/state/claims/test-app/ENG-20/state.json' >/dev/null"
+run
+ok "once the stale probe failure is cleared the health sweep goes quiet" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
 
 # A fresh claim with a live worker is healthy work in flight.
 defaults
@@ -353,7 +387,7 @@ run
 ok "a github pull request list that reaches the 100 item cap wakes the sweep conservatively" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
 
 defaults
-claim ENG-6 '{"issue":"ENG-6","repo":"acme/test-app","stage":"qa","prNumber":5,"dispatchId":"disp-live","stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'
+claim ENG-6 '{"issue":"ENG-6","repo":"acme/test-app","stage":"qa","prNumber":5,"dispatchId":"disp-live","stageStartedAt":"'"$(ago 7200)"'","updatedAt":"'"$(ago 7200)"'"}'
 printf '[{"name":"build","state":"pending"}]\n' > "$T/checks-5.json"
 run GH_TRY_FAST=1 STUB_PUSHED_AT=
 ok "pending checks with no readable push time and no recorded timer wake health" "[ $rc = 0 ] && jq -e '(has(\"ciWaitStartedAt\") | not)' '$SF/state/claims/test-app/ENG-6/state.json' >/dev/null"
@@ -363,7 +397,7 @@ run GH_TRY_FAST=1 STUB_PUSHED_AT=
 ok "once the timer is recorded pending checks are quiet again" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
 
 defaults
-claim ENG-7 '{"issue":"ENG-7","repo":"acme/test-app","stage":"qa","prNumber":5,"dispatchId":"disp-live","ciWaitStartedAt":"2020-01-01T00:00:00Z","ciWaitHead":"deadbeef","stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'
+claim ENG-7 '{"issue":"ENG-7","repo":"acme/test-app","stage":"qa","prNumber":5,"dispatchId":"disp-live","ciWaitStartedAt":"2020-01-01T00:00:00Z","ciWaitHead":"deadbeef","stageStartedAt":"'"$(ago 7200)"'","updatedAt":"'"$(ago 7200)"'"}'
 printf '[{"name":"build","state":"pending"}]\n' > "$T/checks-5.json"
 run GH_TRY_FAST=1 STUB_HEAD_SHA=abc123 STUB_PUSHED_AT=
 ok "pending checks with a timer from an older head wake health" "[ $rc = 0 ] && jq -e '.ciWaitHead==\"deadbeef\"' '$SF/state/claims/test-app/ENG-7/state.json' >/dev/null"

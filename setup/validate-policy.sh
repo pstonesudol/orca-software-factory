@@ -102,6 +102,9 @@ chk WARN "if bots may merge, merge.approvedByUser holds a date, not a placeholde
 chk FAIL "limits are whole numbers of at least 1" '[.limits.maxConcurrentImplementations,.limits.maxRemediationAttempts,.limits.stageTimeoutMinutes]|all(.[]; type=="number" and .>=1 and .==floor)'
 chk FAIL "limits.ciWaitMaxMinutes, when present, is a whole number of at least 1" '(.limits|has("ciWaitMaxMinutes")|not) or (.limits.ciWaitMaxMinutes|(type=="number" and .>=1 and .==floor))'
 chk FAIL "limits.maxHeldClaims, when present, is a whole number of at least 1" '(.limits|has("maxHeldClaims")|not) or (.limits.maxHeldClaims|(type=="number" and .>=1 and .==floor))'
+chk FAIL "limits.workerSilenceMinutes, when present, is a whole number of at least 1" '(.limits|has("workerSilenceMinutes")|not) or (.limits.workerSilenceMinutes|(type=="number" and .>=1 and .==floor))'
+chk FAIL "limits.workerHardCapMinutes, when present, is a whole number of at least 1" '(.limits|has("workerHardCapMinutes")|not) or (.limits.workerHardCapMinutes|(type=="number" and .>=1 and .==floor))'
+chk WARN "limits.workerHardCapMinutes should be greater than limits.stageTimeoutMinutes" '(.limits|has("workerHardCapMinutes")|not) or (.limits.workerHardCapMinutes > .limits.stageTimeoutMinutes)'
 chk FAIL "optional stageRouting.botReplyTimeoutMinutes is a whole number from 3 to 30" '((.stageRouting // {})|has("botReplyTimeoutMinutes")|not) or (.stageRouting.botReplyTimeoutMinutes|(type=="number" and .>=3 and .<=30 and .==floor))'
 chk WARN "start small: limits.maxConcurrentImplementations is 2 or less while you test" '.limits.maxConcurrentImplementations<=2'
 # models: every role needs a list of real model ids once the factory is enabled
