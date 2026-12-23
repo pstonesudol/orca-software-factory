@@ -25,6 +25,28 @@ kind_matches() { # KIND FILTER
     *) [ "$1" != idea ];;
   esac
 }
+clear_journaled_label_removals() { # DIR: drop stale journaled factory label removal fields left by an earlier claim
+  local pd="$1/pending-updates" f tmp out
+  [ -d "$pd" ] || return 0
+  for f in "$pd"/*.json; do
+    [ -f "$f" ] || continue
+    tmp="$f.tmp.$$"
+    out=$(jq -c '
+      (if (.set | type) == "object" then .set |= del(.factoryLabelRemovalTicketPending, .factoryLabelRemovalPrPending, .factoryLabelRemovalPr) else . end)
+      | if (.set | type) == "object" and (.set | length) == 0 then del(.set) else . end
+      | select(length > 0)
+    ' "$f" 2>/dev/null) || { rm -f "$tmp"; return 1; }
+    if [ -z "$out" ]; then
+      rm -f "$f" || return 1
+    elif printf '%s\n' "$out" > "$tmp" && mv "$tmp" "$f"; then
+      :
+    else
+      rm -f "$tmp"
+      return 1
+    fi
+  done
+  return 0
+}
 case $cmd in
  unblocked) check_blockers "$K";;
  claim)
@@ -68,6 +90,10 @@ case $cmd in
         *)
           echo "claim $K is active (stage=$S)" >&2;;
       esac
+    fi
+    if [ "$RC" = 0 ] && ! clear_journaled_label_removals "$D"; then
+      echo "claim $K: failed to clear journaled factory label removals in $D/pending-updates" >&2
+      RC=1
     fi
     "$(dirname "$0")/lock.sh" release "$LOCK"
     exit $RC

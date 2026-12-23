@@ -476,4 +476,21 @@ ok "release keeps the pending factory label removal records" "jq -e '.factoryLab
 FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-31 || exit 1
 ok "re-claim clears the pending factory label removal records" "jq -e '(has(\"factoryLabelRemovalTicketPending\")|not) and (has(\"factoryLabelRemovalPrPending\")|not) and (has(\"factoryLabelRemovalPr\")|not)' '$(state ENG-31)' >/dev/null"
 
+# 15. DEV-600: Re-claim also drops journaled label-removal fields left by an earlier claim while keeping other updates.
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-50 || exit 1
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-field ENG-50 factoryLabelRemovalTicketPending true
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-field ENG-50 factoryLabelRemovalPrPending true
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-field ENG-50 factoryLabelRemovalPr 5
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-50 released "stage review stalled"
+PD="$SFT/state/claims/test-app/ENG-50/pending-updates"
+mkdir -p "$PD"
+printf '%s\n' '{"set":{"factoryLabelRemovalTicketPending":true}}' > "$PD/label-only.json"
+printf '%s\n' '{"attemptsDelta":1,"set":{"factoryLabelRemovalPrPending":true,"factoryLabelRemovalPr":5}}' > "$PD/mixed.json"
+printf '%s\n' '{"set":{"factoryLabelRemovalTicketPending":false,"keepMe":"yes"}}' > "$PD/other.json"
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-50 || exit 1
+ok "re-claim removes a journal that only held label removal fields" "[ ! -e '$PD/label-only.json' ]"
+ok "re-claim drops journaled label removal fields but keeps the journaled attempt delta" "jq -e '.attemptsDelta==1 and ((has(\"set\")|not))' '$PD/mixed.json' >/dev/null"
+ok "re-claim keeps unrelated journaled updates" "jq -e '.set.keepMe==\"yes\" and ((.set|has(\"factoryLabelRemovalTicketPending\"))|not)' '$PD/other.json' >/dev/null"
+ok "no journaled label removal field survives the re-claim" "! grep -rq 'factoryLabelRemoval' '$PD'"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
