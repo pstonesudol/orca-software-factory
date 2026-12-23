@@ -182,7 +182,7 @@ ok "cr_view maps isFork from source and target project ids, canPush from allow_c
 OUT=$(STUB_SOURCE_PROJECT_ID=10 STUB_TARGET_PROJECT_ID=10 STUB_ALLOW_COLLAB=false STUB_DRAFT=false run "cr_view $REPO 5 'isFork,canPush,isDraft'")
 ok "cr_view isFork is false when source and target project ids are equal" "echo \"\$OUT\" | jq -e '.isFork==false and .canPush==false and .isDraft==false' >/dev/null"
 OUT=$(STUB_TARGET_PROJECT_ID=20 run "cr_view $REPO 5 isFork")
-ok "cr_view isFork is false when the source project id is missing" "[ \"\$(echo \"\$OUT\" | jq -r .isFork)\" = false ]"
+ok "cr_view isFork is true when the source project id is missing and the target is present (an unpushable source project)" "[ \"\$(echo \"\$OUT\" | jq -r .isFork)\" = true ]"
 OUT=$(STUB_SOURCE_PROJECT_ID=10 run "cr_view $REPO 5 isFork")
 ok "cr_view isFork is false when the target project id is missing" "[ \"\$(echo \"\$OUT\" | jq -r .isFork)\" = false ]"
 OUT=$(run "cr_view $REPO 5 canPush")
