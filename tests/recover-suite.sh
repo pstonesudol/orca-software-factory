@@ -16,7 +16,7 @@ cat > "$T/stub/gh" <<'EOF'
 echo "gh $*" >> "$STUB_LOG"
 case "$*" in
   "auth status") echo "Logged in"; exit 0;;
-  "pr list "*) echo '[{"number":5,"state":"open","title":"fix: recover"}]'; exit 0;;
+  "pr list "*) printf '[{"number":5,"state":"open","title":"fix: recover","headSha":"%s"}]\n' "${STUB_PR_HEAD:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"; exit 0;;
 esac
 exit 0
 EOF
@@ -275,7 +275,7 @@ rm -rf "$SFT/state/claims/test-app/ENG-1"
 "$SFT/bin/claimctl.sh" set-stage ENG-1 review
 F="$SFT/state/claims/test-app/ENG-1/state.json"
 NOW_S=$(date -u +%FT%TZ)
-jq --arg n "$NOW_S" '.reviewRoute="bot" | .botSentAt=$n | .botReplyAt=$n | .botVerdict="APPROVED" | .reviewApproved=true | .prNumber=5 | .attempts=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+jq --arg n "$NOW_S" '.reviewRoute="bot" | .botSentAt=$n | .botReplyAt=$n | .botVerdict="APPROVED" | .reviewApproved=true | .reviewPostedHead="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" | .prNumber=5 | .attempts=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 "$SFT/bin/lock.sh" acquire pr-5 "merge-ENG-1" 90
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 "$SFT/bin/recover.sh" > "$T/log/recover-approved-held" 2>&1; rc=$?
@@ -297,6 +297,13 @@ jq '.botSentAt="2020-01-01T00:00:00Z" | del(.botReplyAt) | .reviewApproved=true 
 "$SFT/bin/recover.sh" > "$T/log/recover-approved-stale" 2>&1; rc=$?
 ok "approved review past the bot reply window: recover.sh skips and logs no worker fallback" "[ $rc = 0 ] && ! grep -q 'falling back to the worker route' '$SFT/logs/factory.jsonl'"
 ok "approved review past the bot reply window: route stays bot and no worker starts" "jq -e '.reviewRoute==\"bot\" and .reviewApproved==true' '$F' >/dev/null && ! grep -q 'orca orchestration worker-start' '$STUB_LOG'"
+
+jq --arg n "$NOW_S" '.botSentAt=$n | .botReplyAt=$n | .reviewApproved=true | .reviewPostedHead="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" | .attempts=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-stale-approval" 2>&1; rc=$?
+ok "stale approval plus a new head in review: recover.sh ignores the stale approval and relaunches review" "[ $rc = 0 ] && grep -q 'stale review approval ignored' '$T/log/recover-stale-approval' && grep -q 'resumed ENG-1 at review' '$T/log/recover-stale-approval'"
+ok "stale approval plus a new head in review: exactly one review worker starts and no merge is rerun" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'restarted merge' '$T/log/recover-stale-approval' && ! grep -q 'rerun merge queue' '$T/log/recover-stale-approval'"
+ok "stale approval plus a new head in review: the new review request clears reviewApproved" "jq -e '.stage==\"review\" and .attempts==1 and .reviewApproved==false' '$F' >/dev/null"
 
 jq --arg n "$NOW_S" '.botSentAt=$n | .botReplyAt=$n | .reviewApproved=false | .attempts=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
