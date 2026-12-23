@@ -1172,6 +1172,103 @@ claim_skip_list() { # KEY FILE
     SF_SKIP_KEY=$key
   fi
 }
+# checks_by_name: reads cr_checks JSON on stdin and prints one line per distinct check name matching CHECKS_RE as
+# "<state><TAB><name>", sorted by name. A name is pending while any run of that name is pending; otherwise the state
+# of the newest started run by at. An older failure followed by a newer pass is a pass and an older pass that finished
+# late cannot hide a newer failure. Runs without an ordering timestamp (null, absent, or the zero timestamp) cannot be
+# ordered, so a mix of terminal states among them fails closed: fail when any run failed, otherwise other, never a pass
+# picked by list position. Equal timestamped runs with conflicting states fail closed the same way, while runs that all
+# agree keep that state. Printing the closed state first lets callers detect fail with an anchored grep even when a
+# check name contains spaces, commas or "=".
+checks_by_name() {
+  jq -r --arg re "$CHECKS_RE" '
+    def at_key: (.at // "") | if . == "0001-01-01T00:00:00Z" then "" else . end;
+    def closed_state($runs):
+      ($runs | map({state: .state, key: at_key})) as $r
+      | ($r | map(.state) | unique) as $states
+      | if ($states | length) == 1 then $states[0]
+        elif ($r | any(.key == "")) then
+          (if ($states | index("fail")) != null then "fail" else "other" end)
+        else
+          ($r | max_by(.key)) as $newest
+          | if ($r | map(select(.key == $newest.key)) | map(.state) | unique | length) > 1 then
+              (if ($states | index("fail")) != null then "fail" else "other" end)
+            else $newest.state end
+        end;
+    [.[] | select(.name | test($re))]
+    | sort_by(.name)
+    | group_by(.name)[]
+    | . as $runs
+    | (if ($runs | any(.state == "pending")) then "pending"
+       else closed_state($runs) end) as $state
+    | "\($state)\t\(.[0].name)"'
+}
+# checks_ok LINES: green when every per-name line from checks_by_name is pass and at least requiredCheckCount names
+# exist. FACTORY_ALLOW_NO_CHECKS=1 keeps its escape hatch for an empty list and for a shortfall; an empty list without
+# it fails.
+checks_ok() { # LINES
+  local lines=$1 need=$REQUIRED_COUNT
+  if [ -z "$lines" ]; then [ "$FACTORY_ALLOW_NO_CHECKS" = 1 ]; return; fi
+  [ "$(printf '%s\n' "$lines" | wc -l | tr -d ' ')" -ge "$need" ] || [ "$FACTORY_ALLOW_NO_CHECKS" = 1 ] || return 1
+  ! printf '%s\n' "$lines" | grep -qv $'^pass\t'
+}
+# checks_re_names: prints the literal required check names when CHECKS_RE is a fully anchored literal alternation
+# ("^(a|b)$" or "^a$"), one per line. Prints nothing for an unanchored or metacharacter bearing regex such as
+# "^(build|test)", because a prefix regex cannot tell which real check names are required.
+checks_re_names() {
+  local re=${CHECKS_RE:-} body part grouped=0
+  local -a parts=()
+  case "$re" in
+    '^('*')$') grouped=1; body=${re#^\(}; body=${body%\)$};;
+    '^'*'$') body=${re#^}; body=${body%$};;
+    *) return 0;;
+  esac
+  [ -n "$body" ] || return 0
+  if [ "$grouped" = 0 ]; then
+    case "$body" in *'|'*) return 0;; esac
+  fi
+  case "$body" in '|'*|*'|'|*'||'*) return 0;; esac
+  local IFS='|'
+  read -r -a parts <<< "$body"
+  # Validate every part before printing any, so a mixed pattern such as "^(lint|tests-.*)$" prints nothing instead of
+  # a partial list ending at the first metacharacter bearing part.
+  for part in "${parts[@]}"; do
+    case "$part" in
+      *'['*|*']'*|*'('*|*')'*|*'{'*|*'}'*|*'.'*|*'*'*|*'+'*|*'?'*|*'^'*|*'$'*|*'\'*|*'|'*)
+        return 0;;
+    esac
+  done
+  for part in "${parts[@]}"; do
+    printf '%s\n' "$part"
+  done
+  return 0
+}
+# checks_brief LINES: one-line human readable form of per-name lines for messages and logs: "name=state" per known
+# check, then the missing required names when checks_re_names can name them, otherwise "N of M required checks reported".
+checks_brief() {
+  local lines=${1:-} known="" known_names="" missing="" state name req reqs reported=0
+  local need=${REQUIRED_COUNT:-?}
+  while IFS=$'\t' read -r state name; do
+    [ -n "$name" ] || continue
+    known="${known:+$known, }$name=$state"
+    known_names="${known_names}${name}"$'\n'
+    reported=$((reported+1))
+  done <<< "$lines"
+  reqs=$(checks_re_names)
+  if [ -n "$reqs" ]; then
+    while IFS= read -r req; do
+      [ -n "$req" ] || continue
+      printf '%s' "$known_names" | grep -qxF -- "$req" || missing="${missing:+$missing, }$req"
+    done <<< "$reqs"
+    if [ -n "$missing" ]; then
+      printf '%s\n' "${known:+$known; }missing: $missing"
+    else
+      printf '%s\n' "${known:-no checks reported}"
+    fi
+  else
+    printf '%s\n' "${known:+$known; }$reported of $need required checks reported"
+  fi
+}
 # ci_wait_info KEY FILE PR DRY: read the PR head push time and checks, and manage the claim's CI wait timer.
 # Sets CI_PUSH_AGE (empty when the push time cannot be read), CI_RUNNING, CI_AGE and CI_WAIT_DIRTY (1 when a dry
 # run skipped a ciWaitStartedAt or ciWaitHead write, so the caller can wake a real sweep to record the timer). Returns:

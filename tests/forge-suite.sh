@@ -170,6 +170,9 @@ OUT=$(run 'cr_commit_status acme/repo abc123 "tests macOS"')
 ok "cr_commit_status returns none when the context has no status on the commit" "[ \"\$OUT\" = none ]"
 rc=0; STUB_COMMIT_STATUS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_commit_status acme/repo abc123 x" >/dev/null 2>"$T/err" || rc=$?
 ok "cr_commit_status propagates a failed gh call" "[ $rc -ne 0 ]"
+STUB_CHECKS_JSON='[{"name":"build","conclusion":"SUCCESS","completedAt":"2026-12-22T10:05:00Z","startedAt":"2026-12-22T10:00:00Z"},{"name":"test","conclusion":"FAILURE","completedAt":"2026-12-22T10:02:00Z","startedAt":"2026-12-22T10:01:00Z"},{"name":"unfinished","status":"IN_PROGRESS","completedAt":"0001-01-01T00:00:00Z","startedAt":"2026-12-22T10:03:00Z"},{"name":"queued","status":"QUEUED","createdAt":"2026-12-22T10:04:00Z"},{"name":"unknown","status":"QUEUED"}]'
+OUT=$(STUB_CHECKS_JSON="$STUB_CHECKS_JSON" run 'cr_checks acme/repo 5')
+ok "cr_checks carries at from when the run started (startedAt, then createdAt), not completedAt, ignores the zero timestamp, and is null when none is present" "echo \"\$OUT\" | jq -e '.[0].at==\"2026-12-22T10:00:00Z\" and .[1].at==\"2026-12-22T10:01:00Z\" and .[2].name==\"unfinished\" and .[2].at==\"2026-12-22T10:03:00Z\" and .[3].at==\"2026-12-22T10:04:00Z\" and .[4].name==\"unknown\" and .[4].at==null' >/dev/null"
 OUT=$(run 'cr_diff acme/repo 5')
 ok "cr_diff returns the raw diff" "[ \"\$OUT\" = 'diff --git a b' ]"
 OUT=$(run 'cr_compare_diff acme/repo main abc123')

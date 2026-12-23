@@ -27,8 +27,10 @@
 #     mergedAt, mergeCommitSha (null until merged), files (array of {path, previousPath, additions, deletions};
 #     previousPath is the source path for a renamed file, null otherwise)
 #   cr_list REPO FIELDS [--head BRANCH] [--state STATE] [--limit N] -> an array of objects shaped like cr_view, same FIELDS
-#   cr_checks REPO NUMBER       -> array of {name, state}, state one of pass, fail, pending, other (a terminal result that
-#     is neither a pass nor one of the fail-fast conclusions; treated the same as pending by the merge gate). On GitLab
+#   cr_checks REPO NUMBER       -> array of {name, state, at}, state one of pass, fail, pending, other (a terminal result that
+#     is neither a pass nor one of the fail-fast conclusions; treated the same as pending by the merge gate), at the ISO-8601
+#     time the run began (the zero timestamp is treated as missing, so at is null when no real one is present), used by
+#     the merge gate to pick the newest started run of a check name. On GitLab
 #     these are the head pipeline's jobs (merge request pipeline or branch pipeline, whichever GitLab attached as the
 #     head_pipeline), matched by name against checksRe exactly like GitHub check names.
 #   cr_commit_status REPO SHA CONTEXT -> one of pass, fail, pending, none: the newest state of a commit status context
