@@ -124,7 +124,15 @@ case "$*" in
   "repo view acme/repo "*) echo '{"defaultBranch":"main","permission":"write"}'; exit 0;;
   "auth status") exit 0;;
   "api user "*) echo "octocat"; exit 0;;
-  "pr comment"*|"pr create"*|"label create"*|"pr edit"*|"pr update-branch"*|"pr merge"*) echo "WRITE-CALLED" >> "$STUB_LOG.write"; exit 0;;
+  "pr update-branch 5 -R acme/repo")
+    echo "WRITE-CALLED" >> "$STUB_LOG.write"
+    if [ -n "${STUB_UPDATE_OUT:-}" ]; then echo "$STUB_UPDATE_OUT"; else echo "Updated branch"; fi
+    exit "${STUB_UPDATE_RC:-0}";;
+  "pr comment"*|"pr create"*|"label create"*|"pr edit"*) echo "WRITE-CALLED" >> "$STUB_LOG.write"; exit 0;;
+  "pr merge"*)
+    echo "WRITE-CALLED" >> "$STUB_LOG.write"
+    if [ -n "${STUB_MERGE_OUT:-}" ]; then printf '%s\n' "$STUB_MERGE_OUT" >&2; fi
+    exit "${STUB_MERGE_RC:-0}";;
 esac
 echo "UNEXPECTED gh $*" >> "$STUB_LOG.bad"; exit 99
 EOF
@@ -257,7 +265,7 @@ ok "a failed cr_label_events call propagates failure, not an empty array" "[ $rc
 
 echo "--- writes reach gh normally"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.write"
-bash -c ". '$D/bin/forge.sh'; cr_comment acme/repo 5 --body hi; cr_label_add acme/repo 5 bug; cr_label_swap acme/repo 5 waiting approved; cr_squash_merge acme/repo 5 subj body" >/dev/null 2>&1
+bash -c ". '$D/bin/forge.sh'; cr_comment acme/repo 5 --body hi; cr_label_add acme/repo 5 bug; cr_label_swap acme/repo 5 waiting approved; cr_squash_merge acme/repo 5 subj body abc123def" >/dev/null 2>&1
 ok "writes go through when FORGE_READONLY is unset" "[ -e '$STUB_LOG.write' ] && [ \"\$(wc -l < '$STUB_LOG.write' | tr -d ' ')\" = 4 ]"
 ok "cr_label_swap sends one gh call carrying both flags" "grep -q -- 'pr edit 5 -R acme/repo --add-label waiting --remove-label approved' '$STUB_LOG'"
 
@@ -313,6 +321,26 @@ ok "prechecks/precheck-health.sh sets FORGE_READONLY=1 (as code, not only in a c
 : > "$STUB_LOG"
 bash -c "FORGE_READONLY=1; . '$D/bin/forge.sh'; cr_comment acme/repo 5 --body hi" >/dev/null 2>&1; rc=$?
 ok "with that guard set the way doctor.sh and precheck-health.sh set it, a write is refused" "[ $rc = 99 ] && [ ! -s '$STUB_LOG' ]"
+
+echo "--- DEV-592: GitHub merge pins the verified head and update failures are errors"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write"
+OUT=$(bash -c ". '$D/bin/forge.sh'; cr_squash_merge acme/repo 5 subj body abc123def" 2>"$T/err"); rc=$?
+ok "cr_squash_merge passes the verified head as --match-head-commit" "[ $rc = 0 ] && grep -q '^gh pr merge 5 -R acme/repo --squash --subject subj --body body --match-head-commit abc123def\$' '$STUB_LOG'"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write"
+OUT=$(STUB_MERGE_RC=1 STUB_MERGE_OUT='Head branch was modified. Review and try the merge again.' bash -c ". '$D/bin/forge.sh'; cr_squash_merge acme/repo 5 subj body abc123def" 2>"$T/err"); rc=$?
+ok "cr_squash_merge preserves gh's exit code and error output when the head pin refuses the merge" "[ $rc = 1 ] && echo \"\$OUT\" | grep -q 'Head branch was modified' && grep -q 'match-head-commit abc123def' '$STUB_LOG'"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write"
+rc=0; bash -c ". '$D/bin/forge.sh'; cr_squash_merge acme/repo 5 subj body ''" >"$T/out" 2>"$T/err" || rc=$?
+ok "an empty expected sha is refused with exit 2 before any gh write" "[ $rc = 2 ] && [ ! -s '$T/out' ] && grep -q 'refusing to squash merge 5' '$T/err' && [ ! -s '$STUB_LOG' ] && [ ! -e '$STUB_LOG.write' ]"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write"
+rc=0; bash -c ". '$D/bin/forge.sh'; cr_squash_merge acme/repo 5 subj body not-a-sha" >"$T/out" 2>"$T/err" || rc=$?
+ok "a non-hex expected sha is refused with exit 2 before any gh write" "[ $rc = 2 ] && [ ! -s '$T/out' ] && grep -q 'refusing to squash merge 5' '$T/err' && [ ! -s '$STUB_LOG' ] && [ ! -e '$STUB_LOG.write' ]"
+OUT=$(run 'cr_update_from_base acme/repo 5'); rc=$?
+ok "cr_update_from_base prints updated and exits 0 when gh succeeds" "[ $rc = 0 ] && [ \"\$OUT\" = updated ]"
+OUT=$(STUB_UPDATE_RC=1 STUB_UPDATE_OUT='Rebase conflict, manual resolution needed' run 'cr_update_from_base acme/repo 5'); rc=$?
+ok "a failure that names a conflict still prints conflict and exits 0" "[ $rc = 0 ] && [ \"\$OUT\" = conflict ]"
+OUT=$(STUB_UPDATE_RC=1 STUB_UPDATE_OUT='HTTP 500' run 'cr_update_from_base acme/repo 5'); rc=$?
+ok "any other update failure exits nonzero, prints nothing on stdout and reports the message on stderr" "[ $rc -ne 0 ] && [ -z \"\$OUT\" ] && grep -q 'forge-github: update of 5 from the base branch failed: HTTP 500' '$T/err'"
 
 echo "--- no script outside the allowed files runs gh or glab"
 # Strip heredoc bodies (review-stage.sh and others post example "gh ..." or "glab ..." text to a bot or a PR) and

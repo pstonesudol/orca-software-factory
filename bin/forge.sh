@@ -93,10 +93,11 @@
 #   cr_label_create REPO NAME COLOR DESCRIPTION / cr_label_add REPO NUMBER NAME / cr_label_remove REPO NUMBER NAME
 #   cr_label_swap REPO NUMBER ADD REMOVE -> adds ADD and removes REMOVE in one forge call, so a reader of the change
 #     request's labels never observes a moment where REMOVE is gone and ADD has not landed yet (or the reverse)
-#   cr_update_from_base REPO NUMBER -> prints "updated" or "conflict" on stdout after updating from the base branch
-#   cr_squash_merge REPO NUMBER SUBJECT BODY [EXPECTED_HEAD_SHA] -> squash merges. EXPECTED_HEAD_SHA pins the merge to the
-#     reviewed commit (the merge endpoint's own "sha" field); bin/merge.sh passes it only for GitLab (GitHub stays unchanged: forge-github.sh
-#     accepts and ignores it, so no extra call and no behaviour change there).
+#   cr_update_from_base REPO NUMBER -> prints "updated" or "conflict" on stdout on exit 0; exits nonzero (retry later)
+#     otherwise, for both forges
+#   cr_squash_merge REPO NUMBER SUBJECT BODY EXPECTED_HEAD_SHA -> squash merges. EXPECTED_HEAD_SHA is required on both
+#     forges and pins the merge to the reviewed commit (GitLab's merge endpoint "sha" field, GitHub's
+#     --match-head-commit): bin/merge.sh always passes the head it verified.
 #   cr_auth_check REPO -> exit 0 if signed in to that repository's forge and host, 1 otherwise
 #   cr_whoami REPO -> the signed-in account's login on that host, on stdout (needed by bin/approval.sh; not part of the
 #     set of operations named in the phase A brief, called out as a gap in that report)

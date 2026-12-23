@@ -221,6 +221,52 @@ rc=0; STUB_LABELS_JSON='["merge-approved"]' "$SF/bin/merge.sh" ENG-9 9 "Widgets 
 ok "merge.sh treats the unconfirmed update as an API error (exit 6), not a merge" "[ $rc = 6 ]"
 ok "no merge call was made when the branch could not be confirmed caught up" "[ ! -e '$STUB_LOG.merge' ]"
 
+echo "--- DEV-592: a refused GitLab merge call still polls and ends as needs human (exit 2), unchanged from before"
+echo '{"issue":"ENG-9","stage":"awaiting-approval","reviewApproved":true,"awaitingSince":"2020-01-01T00:00:00Z","prNumber":9,"repo":"https://gitlab.example.com/acme/widgets","mergeSubject":"Widgets (#9)","awaitingDiffSha":"'"$REVIEW_DIGEST"'"}' > "$SF/state/claims/widgets/ENG-9/state.json"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body" "$STUB_LOG.labels"
+cat > "$T/stub/glab" <<EOS
+#!/bin/bash
+echo "glab \$*" >> "\$STUB_LOG"
+METHOD=""; INPUTFILE=""; prevarg=""
+for a in "\$@"; do
+  case "\$prevarg" in -X) METHOD="\$a";; --input) INPUTFILE="\$a";; esac
+  prevarg="\$a"
+done
+if [ -n "\$INPUTFILE" ] && [ -f "\$INPUTFILE" ]; then cat "\$INPUTFILE" >> "\$STUB_LOG.body"; echo >> "\$STUB_LOG.body"; fi
+if [ "\$1" = api ] && [ -n "\$METHOD" ]; then
+  case "\$2 \$METHOD" in
+    "projects/acme%2Fwidgets/merge_requests/9/rebase PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9/notes POST") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; echo '{"id":1}'; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9 PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; : > "\$STUB_LOG.labels"; echo '{"iid":9}'; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9/merge PUT") echo "forge-gitlab: squash merge of 9 failed: protected branch, merge is not allowed" >&2; exit 1;;
+  esac
+fi
+case "\$*" in
+  "api projects/acme%2Fwidgets/merge_requests/9?include_rebase_in_progress=true --hostname gitlab.example.com")
+    echo '{"rebase_in_progress":false,"merge_error":null,"diff_refs":{"base_sha":"basehead1"},"target_branch":"main"}'; exit 0;;
+  "api projects/acme%2Fwidgets/repository/branches/main --hostname gitlab.example.com")
+    echo '{"name":"main","commit":{"id":"basehead1"}}'; exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9 --hostname gitlab.example.com")
+    echo '{"iid":9,"state":"opened","title":"t","description":"b","source_branch":"factory/ENG-9","target_branch":"main","web_url":"https://gitlab.example.com/acme/widgets/-/merge_requests/9","labels":["merge-approved"],"detailed_merge_status":"mergeable","merged_at":null,"merge_commit_sha":null,"sha":"abc123abc123abc123abc123abc123abc123abc1","head_pipeline":{"id":900,"sha":"abc123abc123abc123abc123abc123abc123abc1"},"diff_refs":{"base_sha":"basehead1"}}'; exit 0;;
+  "api projects/acme%2Fwidgets/pipelines/900/jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    echo '[{"name":"build","status":"success","allow_failure":false},{"name":"test","status":"success","allow_failure":false}]' | jq -c '.[]'; exit 0;;
+  "api projects/acme%2Fwidgets/pipelines/900/trigger_jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson") exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/notes?per_page=100&sort=asc&order_by=created_at --hostname gitlab.example.com --paginate --output ndjson")
+    echo '{"id":1,"body":"<!-- factory-review:v1 head=abc123abc123abc123abc123abc123abc123abc1 diff=$REVIEW_DIGEST verdict=APPROVED -->\nreview","created_at":"2026-01-01T00:00:00Z","system":false,"author":{"username":"owner"}}'; exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/discussions?per_page=100 --hostname gitlab.example.com --paginate --output ndjson") exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/diffs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    echo '$DIFFS_FIXTURE' | jq -c '.[]'; exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/raw_diffs --hostname gitlab.example.com")
+    printf '%s' '$RAW_DIFF_FIXTURE'; exit 0;;
+esac
+echo "UNEXPECTED glab \$*" >> "\$STUB_LOG.bad"; exit 99
+EOS
+chmod +x "$T/stub/glab"
+rc=0; STUB_LABELS_JSON='["merge-approved"]' "$SF/bin/merge.sh" ENG-9 9 "Widgets (#9)" > "$T/m3b.out" 2>&1 || rc=$?
+ok "a refused GitLab merge call still polls state and ends as needs human (exit 2), not an API error retry" "[ $rc = 2 ] && grep -q '^merge did not complete: open' '$T/m3b.out' && grep -q 'NEEDS HUMAN: merge did not complete: open' '$SF/logs/factory.jsonl' && ! grep -q 'api error' '$T/m3b.out'"
+ok "the refused GitLab merge output is still printed" "grep -q 'forge-gitlab: squash merge of 9 failed: protected branch, merge is not allowed' '$T/m3b.out'"
+ok "the refused GitLab merge call was attempted" "grep -q 'merge_requests/9/merge -X PUT' '$STUB_LOG'"
+
 echo "--- item 1/2 (round 9): a pipeline that ended with no jobs because the account is not verified stops merge.sh at once, with the full reason"
 echo '{"issue":"ENG-9","stage":"awaiting-approval","reviewApproved":true,"awaitingSince":"2020-01-01T00:00:00Z","prNumber":9,"repo":"https://gitlab.example.com/acme/widgets","mergeSubject":"Widgets (#9)","awaitingDiffSha":"'"$REVIEW_DIGEST"'"}' > "$SF/state/claims/widgets/ENG-9/state.json"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body" "$STUB_LOG.labels"
