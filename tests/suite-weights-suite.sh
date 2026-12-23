@@ -218,9 +218,20 @@ ok "--dry-run exits 0" "[ $RC = 0 ]"
 ok "--dry-run prints a unified diff of the new file" "grep -q '^---' '$T/out.txt' && grep -q '^+++' '$T/out.txt' && grep -q '^+alpha-suite' '$T/out.txt'"
 ok "--dry-run leaves the target byte identical" "unchanged"
 
-echo "--- acceptance: the new suite runs without a row in the real weights file"
-ROWCOUNT=$(grep -c 'suite-weights-suite' "$REAL" || true)
-ok "tests/suite-weights-suite.sh has no row in tests/suite-weights.tsv" "[ '$ROWCOUNT' = 0 ]"
+echo "--- acceptance: a suite with no row in the weights file still runs on a shard"
+mkdir -p "$T/no-row"
+: > "$T/no-row/new-suite.sh"
+: > "$T/no-row/old-suite.sh"
+printf '# Fixture weights with no row for new-suite.\nold-suite\t5\n' > "$T/no-row/suite-weights.tsv"
+: > "$T/no-row-list.txt"
+NO_ROW_OK=1
+for n in 1 2 3 4; do
+  bash "$D/scripts/shard-suites.sh" --shards 4 --dir "$T/no-row" "$n" >> "$T/no-row-list.txt" || NO_ROW_OK=0
+done
+ok "every shard listing works for an untimed suite" "[ $NO_ROW_OK = 1 ]"
+ok "the four shard listings include the untimed suite exactly once" "[ \"\$(grep -c 'new-suite.sh$' '$T/no-row-list.txt')\" = 1 ]"
+bash "$D/scripts/shard-suites.sh" --shards 4 --dir "$T/no-row" --verify >/dev/null 2>&1
+ok "shard coverage verifies with the untimed suite included" "[ $? = 0 ]"
 : > "$T/shard-list.txt"
 SHARD_OK=1
 for n in 1 2 3 4; do
