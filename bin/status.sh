@@ -311,7 +311,9 @@ for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do
     worker)
       live=null
       wfailed=0
-      if [ "${JOB_STATUS[i]}" = "0" ] && [ -s "${JOB_FILE[i]}" ]; then
+      if [ "${JOB_STATUS[i]}" = "124" ]; then
+        wfailed=1
+      elif [ -s "${JOB_FILE[i]}" ]; then
         val=$(jq -r '
           if type != "object" then "bad"
           elif .ok == true then (if ((.result? | type) == "object") and .result.stage == "settled" then "false" else "true" end)

@@ -54,7 +54,11 @@ case "$*" in
     disp=$4
     if [ -n "${STUB_ORCA_WORKER_MAP:-}" ]; then
       resp=$(printf '%s' "$STUB_ORCA_WORKER_MAP" | jq -c --arg d "$disp" '.[$d] // empty' 2>/dev/null)
-      if [ -n "$resp" ]; then printf '%s\n' "$resp"; exit 0; fi
+      if [ -n "$resp" ]; then
+        printf '%s\n' "$resp"
+        if printf '%s' "$resp" | jq -e '.ok == false' >/dev/null 2>&1; then exit 1; fi
+        exit 0
+      fi
     fi
     printf '%s\n' '{"ok":true,"result":{"stage":"running"}}'
     ;;
