@@ -115,6 +115,7 @@ job_block() { # JOB_ID
   awk -v id="$1" '$0 == "  " id ":" { inside = 1; next } inside && /^  [A-Za-z0-9_-]+:/ { exit } inside { print }' "$ci"
 }
 job_block suites > "$T/job-suites.yml"
+job_block formula > "$T/job-formula.yml"
 job_block tests > "$T/job-tests.yml"
 ok "suites job declares shard matrix [1, 2, 3, 4] matching the planner default" 'grep -Fq "shard: [1, 2, 3, 4]" "$T/job-suites.yml"'
 runner_for() { # JOB_FILE EVENT -> the runner label the job gets for that event; fails on any other runs-on form
@@ -125,18 +126,18 @@ runner_for() { # JOB_FILE EVENT -> the runner label the job gets for that event;
 }
 ok "suites job runs on ubuntu-latest for a pull request" '[ "$(runner_for "$T/job-suites.yml" pull_request)" = ubuntu-latest ]'
 ok "suites job runs on macos-latest for a push to main" '[ "$(runner_for "$T/job-suites.yml" push)" = macos-latest ]'
-ok "only the suites job can use a macOS machine" '[ "$(grep -v "^#" "$ci" | grep -c macos)" = 1 ] && [ "$(grep -v "^#" "$T/job-suites.yml" | grep -c macos)" = 1 ]'
+ok "only the suites and formula jobs can use a macOS machine" '[ "$(grep -v "^#" "$ci" | grep -c macos)" = 2 ] && [ "$(grep -v "^#" "$T/job-suites.yml" | grep -c macos)" = 1 ] && [ "$(grep -v "^#" "$T/job-formula.yml" | grep -c macos)" = 1 ]'
 ok "CI runs on pull requests and on push to main only" 'grep -Eq "^  pull_request:$" "$ci" && [ "$(grep -A1 -E "^  push:$" "$ci" | tail -n 1)" = "    branches: [main]" ]'
 ok "job names stay suites N" 'grep -Fxq "    name: suites \${{ matrix.shard }}" "$T/job-suites.yml"'
 ok "suites job keeps fail-fast false" 'grep -Fxq "      fail-fast: false" "$T/job-suites.yml"'
 ok "tests gate runs with if: always()" 'grep -Eq "^    if: always\(\)$" "$T/job-tests.yml"'
-ok "tests gate needs suites" 'grep -Eq "^    needs:.*suites" "$T/job-tests.yml"'
+ok "tests gate needs suites and formula" 'grep -Eq "^    needs: \[suites, formula\]$" "$T/job-tests.yml"'
 ok "tests gate no longer names syntax" '! grep -Eq "syntax" "$T/job-tests.yml"'
 ok "tests gate verifies the suite coverage" 'grep -Fq "shard-suites.sh --shards 4 --verify" "$T/job-tests.yml"'
 ok "ci.yml declares no syntax job" '! grep -Eq "^  syntax:" "$ci"'
 ok "ci.yml has no job named scripts syntax" '! grep -Eq "^    name: scripts syntax[[:space:]]*$" "$ci"'
 macos_jobs="$(grep -E "^    runs-on:" "$ci" | grep -c macos || true)"
-ok "ci.yml declares exactly one job that can use macOS" '[ "$macos_jobs" = 1 ] && [ "$(runner_for "$T/job-suites.yml" push)" = macos-latest ] && [ "$(runner_for "$T/job-suites.yml" pull_request)" = ubuntu-latest ]'
+ok "ci.yml declares exactly two jobs that can use macOS: suites and formula" '[ "$macos_jobs" = 2 ] && [ "$(runner_for "$T/job-suites.yml" push)" = macos-latest ] && [ "$(runner_for "$T/job-suites.yml" pull_request)" = ubuntu-latest ] && grep -Fxq "    runs-on: macos-latest" "$T/job-formula.yml"'
 step_syntax="$(awk '/^      - name: Syntax check every script$/ { inside = 1; next } inside && /^      - / { exit } inside { print }' "$T/job-suites.yml")"
 syntax_step_ok=0
 if [ -n "$step_syntax" ] && printf '%s\n' "$step_syntax" | grep -Fq 'bash -n "$f"'; then
