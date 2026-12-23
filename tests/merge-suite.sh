@@ -1077,6 +1077,15 @@ ok "unit: checks_re_names returns the literal required names for an anchored alt
 # shellcheck disable=SC2034 # referenced by the ok assertion below
 names=$(checks_re_names_for '^(build|test)')
 ok "unit: checks_re_names returns nothing for an unanchored regex" "[ -z \"\$names\" ]"
+# A mixed literal/metacharacter alternation must print nothing, never the literal parts before the metacharacter,
+# and checks_brief must fall back to the shortfall count rather than naming a partial required list.
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+names=$(checks_re_names_for '^(lint|tests-.*)$')
+ok "unit: checks_re_names returns nothing for a mixed literal and metacharacter alternation" "[ -z \"\$names\" ]"
+set_check_policy '^(lint|tests-.*)$' 2
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+brief=$(checks_brief_for '^(lint|tests-.*)$' '[{"name":"lint","state":"pass"}]')
+ok "unit: checks_brief reports the shortfall count for a mixed pattern, not a partial required list" "printf '%s\\n' \"\$brief\" | grep -q '1 of 2 required checks reported' && ! printf '%s\\n' \"\$brief\" | grep -q 'missing:'"
 set_check_policy '^(build|test)' 4
 # shellcheck disable=SC2034 # referenced by the ok assertion below
 brief=$(checks_brief_for '^(build|test)' '[{"name":"build","state":"pass"}]')

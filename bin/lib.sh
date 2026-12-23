@@ -721,10 +721,11 @@ claim_skip_list() { # KEY FILE
 }
 # checks_by_name: reads cr_checks JSON on stdin and prints one line per distinct check name matching CHECKS_RE as
 # "<state><TAB><name>", sorted by name. A name is pending while any run of that name is pending; otherwise the state
-# of the newest started run (by at, falling back to forge list order when at is missing or the zero timestamp wins),
-# so an older failure followed by a newer pass is a pass and an older pass that finished late cannot hide a newer
-# failure. Printing the closed state first lets callers detect fail with an anchored grep even when a check name
-# contains spaces, commas or "=".
+# of the newest started run by at. A missing at (null, absent, or the zero timestamp) sorts before every real
+# timestamp, so it is always older than a timestamped run whatever its list position; runs with equal keys (including
+# all missing) keep forge list order and the last one wins. Thus an older failure followed by a newer pass is a pass
+# and an older pass that finished late cannot hide a newer failure. Printing the closed state first lets callers
+# detect fail with an anchored grep even when a check name contains spaces, commas or "=".
 checks_by_name() {
   jq -r --arg re "$CHECKS_RE" '
     def at_key: (.at // "") | if . == "0001-01-01T00:00:00Z" then "" else . end;
@@ -763,11 +764,15 @@ checks_re_names() {
   case "$body" in '|'*|*'|'|*'||'*) return 0;; esac
   local IFS='|'
   read -r -a parts <<< "$body"
+  # Validate every part before printing any, so a mixed pattern such as "^(lint|tests-.*)$" prints nothing instead of
+  # a partial list ending at the first metacharacter bearing part.
   for part in "${parts[@]}"; do
     case "$part" in
       *'['*|*']'*|*'('*|*')'*|*'{'*|*'}'*|*'.'*|*'*'*|*'+'*|*'?'*|*'^'*|*'$'*|*'\'*|*'|'*)
         return 0;;
     esac
+  done
+  for part in "${parts[@]}"; do
     printf '%s\n' "$part"
   done
   return 0
