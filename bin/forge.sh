@@ -33,9 +33,10 @@
 #     commit shas (a commit with two or more parents is a merge from the base branch). On GitLab prints nothing and exits
 #     FG_UNSUPPORTED (5): GitLab updates a branch by rebasing and leaves no merge commit to count.
 #   cr_ci_runs REPO NUMBER -> array of {id, name, createdAt, startedAt, completedAt, headSha, conclusion, jobs} for the
-#     workflow runs on the change request's head branch. jobs is an array of {id, name, createdAt, startedAt, completedAt}:
-#     GitHub reads each run's jobs and their own created_at and started_at (the runner queue wait is job level: a run's
-#     run_started_at is set before a runner is assigned and on a re-run still has the original run's creation gap).
+#     workflow runs on the change request's head branch. jobs is an array of {id, name, createdAt, startedAt, completedAt,
+#     conclusion}: GitHub reads each run's jobs and their own created_at and started_at and conclusion (the runner queue
+#     wait is job level: a run's run_started_at is set before a runner is assigned and on a re-run still has the original
+#     run's creation gap). GitLab's jobs array is always empty there (GitLab does not report when a runner started).
 #     GitHub maps run_started_at to the run's startedAt; GitLab reads the merge request's own pipelines and sets startedAt
 #     to null and jobs to [] (GitLab does not report when a runner started). A fork pull request's runs are queried by
 #     head sha on GitHub, never by a branch name that could match the base repository's own branch.

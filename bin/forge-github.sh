@@ -280,7 +280,7 @@ forge_github_pr_commits() { # REPO NUM -> [{sha,parents,message,committedAt}]
   printf '%s\n' "$out" | jq -s '.'
 }
 
-forge_github_ci_runs() { # REPO NUM -> [{id,name,createdAt,startedAt,completedAt,headSha,conclusion,jobs:[{id,name,createdAt,startedAt,completedAt}]}]
+forge_github_ci_runs() { # REPO NUM -> [{id,name,createdAt,startedAt,completedAt,headSha,conclusion,jobs:[{id,name,createdAt,startedAt,completedAt,conclusion}]}]
   local repo=$1 num=$2 view rc branch sha isfork query runid jobs out n i
   view=$(cr_view "$repo" "$num" "headBranch,headSha,isFork"); rc=$?
   [ $rc -eq 0 ] || return $rc
@@ -316,7 +316,7 @@ forge_github_ci_runs() { # REPO NUM -> [{id,name,createdAt,startedAt,completedAt
     runid=$(printf '%s' "$out" | jq -r ".[$i].id // empty") || return 1
     [ -n "$runid" ] || { echo "forge-github: a workflow run of pull request $num has no id" >&2; return 1; }
     jobs=$(gh api "repos/$repo/actions/runs/$runid/jobs?per_page=100" --paginate --jq \
-      '.jobs[] | {id, name, createdAt: .created_at, startedAt: (.started_at // null), completedAt: (.completed_at // null)}')
+      '.jobs[] | {id, name, createdAt: .created_at, startedAt: (.started_at // null), completedAt: (.completed_at // null), conclusion: (.conclusion // null)}')
     rc=$?
     [ $rc -eq 0 ] || return $rc
     jobs=$(printf '%s\n' "$jobs" | jq -s '.') || return 1

@@ -239,10 +239,13 @@ DATA=$(jq -s \
       | select((.createdAt | ep_or_null) as $e | $e != null and $pr.createdEpoch != null and $pr.mergedEpoch != null and $e >= $pr.createdEpoch and $e <= $pr.mergedEpoch)] | length)) as $ci_counts
   | ($ci_counts | length) as $cin
   | ($ci_counts | add // 0) as $ci_total
+  # Skipped jobs never wait for a runner (GitHub records created_at equal to started_at), so leave them out of the wait
+  # samples rather than counting their zero wait and pulling the average down.
   | ([$run_prs[] | . as $pr | .runs[] | select((.createdAt | type) == "string")
       | (.createdAt | ep_or_null) as $rc
       | select($rc != null and $pr.createdEpoch != null and $pr.mergedEpoch != null and $rc >= $pr.createdEpoch and $rc <= $pr.mergedEpoch)
-      | .jobs[]? | select((.createdAt | type) == "string" and (.startedAt | type) == "string")
+      | .jobs[]? | select((.conclusion // "") != "skipped")
+      | select((.createdAt | type) == "string" and (.startedAt | type) == "string")
       | ((.createdAt | ep_or_null) as $c | (.startedAt | ep_or_null) as $s | if $c != null and $s != null then ($s - $c) else null end)
       | select(. != null)]) as $waits
   | ($waits | length) as $wn

@@ -62,7 +62,7 @@ case "$*" in
   "api repos/acme/repo/actions/runs/"*"/jobs?per_page=100 --paginate --jq "*)
     [ "$STUB_CI_JOBS_FAIL" = 1 ] && { echo "stub ci jobs failure" >&2; exit 1; }
     JBJ="$STUB_CI_JOBS_JSON"
-    [ -n "$JBJ" ] || JBJ='{"total_count":1,"jobs":[{"id":101,"name":"test","created_at":"2026-01-02T00:00:00Z","started_at":"2026-01-02T00:00:05Z","completed_at":"2026-01-02T00:20:00Z"}]}'
+    [ -n "$JBJ" ] || JBJ='{"total_count":1,"jobs":[{"id":101,"name":"test","created_at":"2026-01-02T00:00:00Z","started_at":"2026-01-02T00:00:05Z","completed_at":"2026-01-02T00:20:00Z","conclusion":"success"}]}'
     printf '%s' "$JBJ" | jq -c "$JQEXPR"
     exit 0;;
   "api repos/acme/repo/issues/5/events --paginate --jq "*)
@@ -241,7 +241,7 @@ ok "cr_pr_commits asks the pull commits endpoint with --paginate" "grep -q 'api 
 rc=0; STUB_PR_COMMITS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_pr_commits acme/repo 5" >/dev/null 2>"$T/err" || rc=$?
 ok "a failed cr_pr_commits call propagates failure, not an empty array" "[ $rc -ne 0 ]"
 OUT=$(run 'cr_ci_runs acme/repo 5')
-ok "cr_ci_runs returns runs with job-level start times" "echo \"\$OUT\" | jq -e 'length==1 and .[0].id==11 and .[0].name==\"CI\" and .[0].createdAt==\"2026-01-02T00:00:00Z\" and .[0].startedAt==\"2026-01-02T00:00:00Z\" and .[0].completedAt==\"2026-01-02T00:20:00Z\" and .[0].headSha==\"abc123\" and .[0].conclusion==\"success\" and .[0].jobs[0].id==101 and .[0].jobs[0].createdAt==\"2026-01-02T00:00:00Z\" and .[0].jobs[0].startedAt==\"2026-01-02T00:00:05Z\"' >/dev/null"
+ok "cr_ci_runs returns runs with job-level start times" "echo \"\$OUT\" | jq -e 'length==1 and .[0].id==11 and .[0].name==\"CI\" and .[0].createdAt==\"2026-01-02T00:00:00Z\" and .[0].startedAt==\"2026-01-02T00:00:00Z\" and .[0].completedAt==\"2026-01-02T00:20:00Z\" and .[0].headSha==\"abc123\" and .[0].conclusion==\"success\" and .[0].jobs[0].id==101 and .[0].jobs[0].createdAt==\"2026-01-02T00:00:00Z\" and .[0].jobs[0].startedAt==\"2026-01-02T00:00:05Z\" and .[0].jobs[0].conclusion==\"success\"' >/dev/null"
 ok "cr_ci_runs asks actions/runs for the URL-encoded head branch and each run's jobs with --paginate" "grep -q 'actions/runs?branch=factory%2FENG-1&per_page=100 --paginate' '$STUB_LOG' && grep -q 'actions/runs/11/jobs?per_page=100 --paginate' '$STUB_LOG'"
 rc=0; STUB_CI_RUNS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_ci_runs acme/repo 5" >/dev/null 2>"$T/err" || rc=$?
 ok "a failed cr_ci_runs call propagates failure, not an empty array" "[ $rc -ne 0 ]"

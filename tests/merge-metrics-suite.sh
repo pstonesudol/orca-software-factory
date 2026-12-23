@@ -125,21 +125,26 @@ jq -n --arg c1 "$(ts -34000)" --arg c2 "$(ts -20000)" '
   {total_count:2,workflow_runs:[
     {id:101,name:"CI",created_at:$c1,run_started_at:$c1,updated_at:$c1,head_sha:"sha1",conclusion:"success"},
     {id:102,name:"CI",created_at:$c2,run_started_at:$c2,updated_at:$c2,head_sha:"sha1",conclusion:"success"}]}' > "$FIX/runs-1.json"
-jq -n --arg c1 "$(ts -60000)" --arg c2 "$(ts -40000)" --arg c3 "$(ts -30000)" '
-  {total_count:3,workflow_runs:[
+jq -n --arg c1 "$(ts -60000)" --arg c2 "$(ts -40000)" --arg c3 "$(ts -30000)" --arg old "$(ts -90000)" '
+  {total_count:4,workflow_runs:[
+    {id:204,name:"CI",created_at:$old,run_started_at:$old,updated_at:$old,head_sha:"sha2",conclusion:"success"},
     {id:201,name:"CI",created_at:$c1,run_started_at:$c1,updated_at:$c1,head_sha:"sha2",conclusion:"success"},
     {id:202,name:"CI",created_at:$c2,run_started_at:$c2,updated_at:$c2,head_sha:"sha2",conclusion:"success"},
     {id:203,name:"CI",created_at:$c3,run_started_at:$c3,updated_at:$c3,head_sha:"sha2",conclusion:"success"}]}' > "$FIX/runs-2.json"
 jq -n --arg c1 "$(ts -20000)" '
   {total_count:1,workflow_runs:[
     {id:301,name:"CI",created_at:$c1,run_started_at:$c1,updated_at:$c1,head_sha:"sha3",conclusion:"success"}]}' > "$FIX/runs-3.json"
-# Job-level created_at and started_at carry the real runner queue wait; run_started_at above equals created_at, as on
-# GitHub, and a run's own gap would report zero. The six jobs wait 120, 300, 60, 600, 180 and 1000 seconds.
 jq_n() { jq -n --arg c "$1" --arg s "$2" --arg u "$3" --argjson id "$4" \
-  '{total_count:1,jobs:[{id:$id,name:"test",created_at:$c,started_at:$s,completed_at:$u}]}'; }
+  '{total_count:1,jobs:[{id:$id,name:"test",created_at:$c,started_at:$s,completed_at:$u,conclusion:"success"}]}'; }
+# The six jobs wait 120, 300, 60, 600, 180 and 1000 seconds. A skipped job (created_at equal to started_at, as GitHub
+# reports it) is also present and must not count as a zero-second wait.
 jq_n "$(ts -34000)" "$(ts -33880)" "$(ts -30000)" 101 > "$FIX/jobs-101.json"
-jq_n "$(ts -20000)" "$(ts -19700)" "$(ts -18000)" 102 > "$FIX/jobs-102.json"
+jq -n --arg c "$(ts -20000)" --arg s "$(ts -19700)" --arg u "$(ts -18000)" --arg sc "$(ts -20000)" \
+  '{total_count:2,jobs:[{id:102,name:"test",created_at:$c,started_at:$s,completed_at:$u,conclusion:"success"},
+    {id:103,name:"Label by CI result",created_at:$sc,started_at:$sc,completed_at:$sc,conclusion:"skipped"}]}' > "$FIX/jobs-102.json"
 jq_n "$(ts -60000)" "$(ts -59940)" "$(ts -50000)" 201 > "$FIX/jobs-201.json"
+# A workflow run before the pull request opened must not contribute to its queue wait (or its CI run count).
+jq_n "$(ts -90000)" "$(ts -85000)" "$(ts -80000)" 204 > "$FIX/jobs-204.json"
 jq_n "$(ts -40000)" "$(ts -39400)" "$(ts -35000)" 202 > "$FIX/jobs-202.json"
 jq_n "$(ts -30000)" "$(ts -29820)" "$(ts -25000)" 203 > "$FIX/jobs-203.json"
 jq_n "$(ts -20000)" "$(ts -19000)" "$(ts -17000)" 301 > "$FIX/jobs-301.json"
