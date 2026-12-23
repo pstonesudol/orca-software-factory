@@ -118,8 +118,8 @@ job_block syntax > "$T/job-syntax.yml"
 job_block suites > "$T/job-suites.yml"
 job_block tests > "$T/job-tests.yml"
 ok "suites job declares shard matrix [1, 2, 3, 4] matching the planner default" 'grep -Fq "shard: [1, 2, 3, 4]" "$T/job-suites.yml"'
-ok "suites job runs on macos-latest" 'grep -Eq "^    runs-on: macos-latest$" "$T/job-suites.yml"'
-ok "scripts syntax job runs on macos-latest" 'grep -Eq "^    runs-on: macos-latest$" "$T/job-syntax.yml"'
+ok "suites job runs on ubuntu-latest" 'grep -Eq "^    runs-on: ubuntu-latest$" "$T/job-suites.yml"'
+ok "scripts syntax job runs on ubuntu-latest" 'grep -Eq "^    runs-on: ubuntu-latest$" "$T/job-syntax.yml"'
 ok "tests gate runs with if: always()" 'grep -Eq "^    if: always\(\)$" "$T/job-tests.yml"'
 ok "tests gate needs both syntax and suites" 'grep -Eq "^    needs:.*syntax" "$T/job-tests.yml" && grep -Eq "^    needs:.*suites" "$T/job-tests.yml"'
 ok "tests gate verifies the suite coverage" 'grep -Fq "shard-suites.sh --shards 4 --verify" "$T/job-tests.yml"'
