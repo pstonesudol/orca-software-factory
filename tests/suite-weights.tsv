@@ -11,6 +11,8 @@
 #   glossary-suite was added in this change and timed locally (subsecond, recorded as 1).
 #   orca-factory-suite was added in a later change and timed locally too
 #   (36 seconds, fake HOME and template copies).
+#   intake-pause-suite and update-suite were added in this change and timed locally
+#   (12 and 90 seconds, fake HOME, template copies and update runs).
 # Format: <suite-name><TAB><seconds>. A suite with no row gets the default weight of 60.
 approval-suite	29
 approval-sweep-suite	12
@@ -29,6 +31,7 @@ forge-suite	21
 glossary-suite	1
 idea-suite	22
 install-fix-suite	53
+intake-pause-suite	12
 merge-suite	219
 orca-factory-suite	36
 overlap-suite	38
@@ -55,6 +58,7 @@ status-contract-suite	2
 status-suite	19
 stub-suite	16
 two-repo-suite	13
+update-suite	90
 upgrade-suite	87
 watch-suite	6
 watchdog-suite	28

@@ -5,6 +5,7 @@
 # Uses a fake HOME, a local bare remote and stub gh and orca. Real tools and network untouched.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-claimctl-suite.XXXXXX") || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
+. "$(dirname "$0")/portable.sh" || exit 2
 mkdir -p "$T/home" "$T/stub" "$T/log"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
 SFT="$HOME/.orca/software-factory"; pass=0; fail=0
@@ -490,5 +491,21 @@ ok "set-stage clears the factoryReleaseReason marker" "jq -e '(.factoryReleaseRe
 FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-30 released "stage review stalled"
 FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-30 released
 ok "a plain release clears the factoryReleaseReason marker" "jq -e '(.factoryReleaseReason // \"\") == \"\"' '$(state ENG-30)' >/dev/null"
+
+echo "--- DEV-588: claim obeys the intake pause"
+fresh_claims
+rc=0; "$SFT/bin/intake-pause.sh" set suite-owner "maintenance window" 60 >/dev/null 2>&1 || rc=$?
+ok "intake-pause set exits 0" "[ $rc = 0 ]"
+rc=0; CC claim ENG-51 > "$T/log/claim-paused" 2>&1 || rc=$?
+ok "claim is refused while a pause is live" "[ $rc = 1 ] && grep -q 'claim ENG-51 refused: intake is paused by suite-owner until' '$T/log/claim-paused' && grep -q '(maintenance window)' '$T/log/claim-paused'"
+ok "the refused claim creates no claim directory" "[ ! -d '$SFT/state/claims/test-app/ENG-51' ]"
+"$SFT/bin/intake-pause.sh" clear suite-owner
+rc=0; CC claim ENG-51 > "$T/log/claim-after-clear" 2>&1 || rc=$?
+ok "claim succeeds after the pause is cleared" "[ $rc = 0 ] && jq -e '.stage==\"claimed\"' '$(state ENG-51)' >/dev/null"
+fresh_claims
+past=$(utc_ago 5 M)
+printf '{"owner":"suite-owner","reason":"expired","setAt":"%s","expiresAt":"%s"}\n' "$past" "$past" > "$SFT/state/intake-pause.json"
+rc=0; CC claim ENG-52 > "$T/log/claim-expired" 2>&1 || rc=$?
+ok "claim succeeds once a pause has expired and clears it" "[ $rc = 0 ] && [ ! -e '$SFT/state/intake-pause.json' ] && jq -e '.stage==\"claimed\"' '$(state ENG-52)' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

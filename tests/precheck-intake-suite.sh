@@ -4,6 +4,7 @@
 # only when the PR is merged or closed, or the owner sent an approval signal (label or /merge comment).
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-precheck-intake.XXXXXX") || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
+. "$(dirname "$0")/portable.sh" || exit 2
 mkdir -p "$T/home" "$T/stub" "$T/co"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin" STUB_LOG="$T/calls"
 pass=0; fail=0
@@ -376,5 +377,16 @@ run
 ok "eligible ticket whose only claim is on hold exits 1" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
 
 
+
+echo "--- DEV-588: the intake precheck obeys the intake pause"
+defaults; fresh
+"$SF/bin/intake-pause.sh" set suite-owner "pausing intake" 60 >/dev/null 2>&1
+run
+ok "paused intake exits 1 with the pause note on stderr" "[ $rc = 1 ] && grep -q 'intake is paused by suite-owner until' '$T/err' && grep -q '(pausing intake)' '$T/err'"
+ok "paused intake makes no orca call" "! grep -q '^orca ' '$STUB_LOG'"
+past=$(utc_ago 5 M)
+printf '{"owner":"suite-owner","reason":"expired","setAt":"%s","expiresAt":"%s"}\n' "$past" "$past" > "$SF/state/intake-pause.json"
+run
+ok "once the pause expires the precheck clears it and returns its normal result" "[ $rc = 0 ] && [ ! -e '$SF/state/intake-pause.json' ] && [ ! -s '$T/err' ]"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

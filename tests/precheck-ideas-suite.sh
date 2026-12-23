@@ -4,6 +4,7 @@
 # the install lock pauses it, and a broken idea list or unreachable Linear exits 2, never 1.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-precheck-ideas.XXXXXX") || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
+. "$(dirname "$0")/portable.sh" || exit 2
 mkdir -p "$T/home" "$T/stub" "$T/co"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin" STUB_LOG="$T/calls"
 pass=0; fail=0
@@ -83,5 +84,16 @@ ok "idea-list.sh failing exits 2" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (prech
 defaults
 run STUB_TEAM_FAIL=1 STUB_IDEA_OUT='IDEA ENG-1'
 ok "unreachable Linear preflight exits 2, never 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-ideas.sh)' '$T/err' && grep -q 'simulated unreachable Linear' '$T/err'"
+
+echo "--- DEV-588: the idea precheck obeys the intake pause"
+defaults
+"$SF/bin/intake-pause.sh" set suite-owner "pausing ideas" 60 >/dev/null 2>&1
+run STUB_IDEA_OUT='IDEA ENG-1'
+ok "paused idea intake exits 1 with the pause note on stderr" "[ $rc = 1 ] && grep -q 'intake is paused by suite-owner until' '$T/err' && grep -q '(pausing ideas)' '$T/err'"
+ok "paused idea intake makes no orca call" "! grep -q '^orca ' '$STUB_LOG'"
+past=$(utc_ago 5 M)
+printf '{"owner":"suite-owner","reason":"expired","setAt":"%s","expiresAt":"%s"}\n' "$past" "$past" > "$SF/state/intake-pause.json"
+run STUB_IDEA_OUT='IDEA ENG-1'
+ok "once the pause expires the idea precheck clears it and returns its normal result" "[ $rc = 0 ] && [ ! -e '$SF/state/intake-pause.json' ] && [ ! -s '$T/err' ]"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

@@ -151,7 +151,7 @@ printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","owner":"factory-lead","s
 append_line bin/merge.sh '# TEMPLATE CLAIM CHANGE' "template claim change"
 S0=$(snap)
 upgrade >"$T/u5" 2>&1; rc=$?
-ok "active claim refuses upgrade" "[ $rc = 1 ] && grep -q 'active claim' '$T/u5' && grep -q 'ENG-1' '$T/u5'"
+ok "active claim refuses upgrade" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u5' && grep -q 'ENG-1' '$T/u5'"
 ok "active claim changed no file or snapshot" "[ \"\$(snap)\" = '$S0' ]"
 ok "active claim policy untouched" "cmp '$T/pol5.before' '$SFT/intake-policy.json'"
 
@@ -168,7 +168,7 @@ cp "$SFT/snapshot/manifest.json" "$T/manifest9.before"
 mkdir -p "$SFT/state/claims/test-app"
 S0=$(snap)
 FACTORY_PROJECT="Test App" upgrade >"$T/u9" 2>&1; rc=$?
-ok "other repo active claim refuses upgrade even when FACTORY_PROJECT selects this repo" "[ $rc = 1 ] && grep -q 'active claim' '$T/u9' && grep -q 'ENG-2' '$T/u9'"
+ok "other repo active claim refuses upgrade even when FACTORY_PROJECT selects this repo" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u9' && grep -q 'ENG-2' '$T/u9'"
 ok "other repo claim refusal changes no file in home" "[ \"\$(snap)\" = '$S0' ] && cmp '$T/merge9.before' '$SFT/bin/merge.sh' && cmp '$T/manifest9.before' '$SFT/snapshot/manifest.json'"
 ok "other repo claim policy untouched" "cmp '$T/pol9.before' '$SFT/intake-policy.json'"
 
@@ -185,9 +185,78 @@ cp "$SFT/bin/merge.sh" "$T/merge11.before"
 cp "$SFT/snapshot/manifest.json" "$T/manifest11.before"
 S0=$(snap)
 upgrade >"$T/u11" 2>&1; rc=$?
-ok "active claim in an excluded repository refuses upgrade" "[ $rc = 1 ] && grep -q 'active claim' '$T/u11' && grep -q 'ENG-3' '$T/u11'"
+ok "active claim in an excluded repository refuses upgrade" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u11' && grep -q 'ENG-3' '$T/u11'"
 ok "excluded repo claim refusal changes no file in home" "[ \"\$(snap)\" = '$S0' ] && cmp '$T/merge11.before' '$SFT/bin/merge.sh' && cmp '$T/manifest11.before' '$SFT/snapshot/manifest.json'"
 ok "excluded repo claim policy untouched" "cmp '$T/pol11.before' '$SFT/intake-policy.json'"
+
+echo "--- parked and awaiting-approval claims do not block"
+fresh h15
+install
+cp "$SFT/intake-policy.json" "$T/pol15.before"
+mkdir -p "$SFT/state/claims/test-app/ENG-15"
+printf '%s\n' '{"issue":"ENG-15","repo":"acme/test-app","stage":"spec","onHold":true}' > "$SFT/state/claims/test-app/ENG-15/state.json"
+append_line bin/merge.sh '# TEMPLATE PARKED CHANGE' "template parked change"
+upgrade >"$T/u15" 2>&1; rc=$?
+ok "parked claim with no live worker does not block upgrade" "[ $rc = 0 ] && grep -q 'TEMPLATE PARKED CHANGE' '$SFT/bin/merge.sh'"
+ok "parked claim that did not block is named in an informational line" "grep -q 'parked claim(s) skipped' '$T/u15' && grep -q 'ENG-15' '$T/u15'"
+ok "parked claim upgrade leaves policy bytes unchanged" "cmp '$T/pol15.before' '$SFT/intake-policy.json'"
+
+echo "--- awaiting-approval claim with no live worker does not block"
+fresh h16
+install
+mkdir -p "$SFT/state/claims/test-app/ENG-16"
+printf '%s\n' '{"issue":"ENG-16","repo":"acme/test-app","stage":"awaiting-approval","prNumber":12}' > "$SFT/state/claims/test-app/ENG-16/state.json"
+append_line bin/merge.sh '# TEMPLATE AWAITING CHANGE' "template awaiting change"
+upgrade >"$T/u16" 2>&1; rc=$?
+ok "awaiting-approval claim with no live worker does not block upgrade" "[ $rc = 0 ] && grep -q 'TEMPLATE AWAITING CHANGE' '$SFT/bin/merge.sh'"
+ok "awaiting-approval claim that did not block is named in an informational line" "grep -q 'parked claim(s) skipped' '$T/u16' && grep -q 'ENG-16' '$T/u16'"
+
+echo "--- parked claim with a live worker blocks"
+fresh h17
+install
+mkdir -p "$SFT/state/claims/test-app/ENG-17"
+printf '%s\n' '{"issue":"ENG-17","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-17"}' > "$SFT/state/claims/test-app/ENG-17/state.json"
+append_line bin/merge.sh '# TEMPLATE PARKED LIVE CHANGE' "template parked live change"
+cp "$SFT/bin/merge.sh" "$T/merge17.before"
+S0=$(snap)
+upgrade >"$T/u17" 2>&1; rc=$?
+ok "parked claim with a live dispatchId refuses upgrade and names it" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u17' && grep -q 'ENG-17' '$T/u17'"
+ok "parked live worker refusal changes no file" "cmp '$T/merge17.before' '$SFT/bin/merge.sh' && [ \"\$(snap)\" = '$S0' ]"
+
+echo "--- a stopped dispatch on a parked claim does not block"
+fresh h17b
+install
+mkdir -p "$SFT/state/claims/test-app/ENG-17B"
+printf '%s\n' '{"issue":"ENG-17B","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-17b","stoppedDispatchId":"disp-17b"}' > "$SFT/state/claims/test-app/ENG-17B/state.json"
+append_line bin/merge.sh '# TEMPLATE PARKED STOPPED CHANGE' "template parked stopped change"
+upgrade >"$T/u17b" 2>&1; rc=$?
+ok "parked claim whose worker is recorded stopped does not block upgrade" "[ $rc = 0 ] && grep -q 'TEMPLATE PARKED STOPPED CHANGE' '$SFT/bin/merge.sh'"
+
+echo "--- held merge-queue, e2e and pr locks block"
+fresh h18
+install
+append_line bin/merge.sh '# TEMPLATE LOCK CHANGE' "template lock change"
+cp "$SFT/bin/merge.sh" "$T/merge18.before"
+"$SFT/bin/lock.sh" acquire merge-queue blocker 90 || exit 2
+upgrade >"$T/u18a" 2>&1; rc=$?
+ok "a held merge-queue lock blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18a' && grep -q 'merge-queue' '$T/u18a'"
+"$SFT/bin/lock.sh" release merge-queue blocker
+"$SFT/bin/lock.sh" acquire e2e blocker 90 || exit 2
+upgrade >"$T/u18b" 2>&1; rc=$?
+ok "a held e2e lock blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18b' && grep -q 'e2e' '$T/u18b'"
+"$SFT/bin/lock.sh" release e2e blocker
+"$SFT/bin/lock.sh" acquire pr-12 blocker 90 || exit 2
+upgrade >"$T/u18c" 2>&1; rc=$?
+ok "a held per-PR lock blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18c' && grep -q 'pr-test-app-12' '$T/u18c'"
+"$SFT/bin/lock.sh" release pr-12 blocker
+mkdir -p "$SFT/state/locks/pr-12"
+printf '{"owner":"blocker","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/state/locks/pr-12/owner.json"
+upgrade >"$T/u18d" 2>&1; rc=$?
+ok "a held literal pr-12 lock directory blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18d' && grep -q 'pr-12' '$T/u18d'"
+rm -rf "$SFT/state/locks/pr-12"
+ok "lock refusals changed no installed file" "cmp '$T/merge18.before' '$SFT/bin/merge.sh'"
+upgrade >"$T/u18e" 2>&1; rc=$?
+ok "upgrade succeeds after the locks are released" "[ $rc = 0 ] && grep -q 'TEMPLATE LOCK CHANGE' '$SFT/bin/merge.sh'"
 
 echo "--- failed replace leaves installed file intact"
 fresh h8

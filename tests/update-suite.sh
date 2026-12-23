@@ -1,0 +1,261 @@
+#!/bin/bash
+# tests/update-suite.sh [REPO_DIR]
+# Stub test suite for setup/update.sh. Uses a fake HOME, a temporary template copy as a git
+# repo, stub gh, orca and docker, and no live services. Exit 0 only if every test passes.
+D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-update-suite.XXXXXX") || exit 2
+. "$(dirname "$0")/portable.sh" || exit 2
+trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/stub" "$T/checkout" "$T/template/docs" "$T/template/policy" "$T/template/ofs"
+printf '#!/bin/bash\n[ "$1 $2" = "auth status" ] && exit 0\necho stub\n' > "$T/stub/gh"
+printf '#!/bin/bash\necho stub\n' > "$T/stub/orca"
+printf '#!/bin/bash\necho "Server Version: stub"\nexit 0\n' > "$T/stub/docker"
+chmod +x "$T/stub/"*
+export PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/sbin"
+for p in setup bin shim prechecks automations bots; do cp -R "$D/$p" "$T/template/$p" || exit 2; done
+cp -R "$D/ofs/scorers" "$T/template/ofs/scorers" || exit 2
+cp "$D/docs/PLAYBOOK.md" "$T/template/docs/PLAYBOOK.md" || exit 2
+cp -R "$D/policy/." "$T/template/policy/" || exit 2
+cp "$D/VERSION" "$T/template/VERSION" || exit 2
+git -C "$T/template" init -q -b main || exit 2
+git -C "$T/template" add -A || exit 2
+git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm initial || exit 2
+BASE_SHA=$(git -C "$T/template" rev-parse HEAD)
+git init -q -b main "$T/checkout" || exit 2
+git -C "$T/checkout" remote add origin https://github.com/acme/test-app.git || exit 2
+
+export HOME="$T/skeleton"
+SFT="$HOME/.orca/software-factory"
+env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/checkout" CHECKS_RE='^(build|test)' "$T/template/setup/init.sh" </dev/null >"$T/install.log" 2>&1 || { cat "$T/install.log" >&2; exit 2; }
+jq '.approvedByUser="2026-01-01" | .merge.approvedByUser="2026-01-01" | .linear.excludedProjects=[] | .linear.excludedTitlePrefixes=["[TEST]"] | .forbiddenProviders=["none"] | .models |= with_entries(.value=["stub/a","stub/b"]) | .ideas.models |= with_entries(.value=["stub/a","stub/b"]) | .limits.maxConcurrentImplementations=1 | .limits.maxHeldClaims=10 | .merge.requiredCheckCount=2' "$SFT/intake-policy.json" > "$T/pol.tmp" && mv "$T/pol.tmp" "$SFT/intake-policy.json"
+
+# Keep the template used for updates small so each upgrade loop stays fast in tests.
+# Every installed file from the full install stays in the skeleton and its snapshot.
+mv "$T/template" "$T/template-full"
+mkdir -p "$T/template/setup" "$T/template/bin" "$T/template/docs" "$T/template/automations"
+for f in init.sh lib-version.sh validate-policy.sh doctor.sh update.sh; do cp "$T/template-full/setup/$f" "$T/template/setup/$f" || exit 2; done
+for f in forge.sh forge-github.sh forge-gitlab.sh lib.sh merge.sh; do cp "$T/template-full/bin/$f" "$T/template/bin/$f" || exit 2; done
+cp "$T/template-full/docs/PLAYBOOK.md" "$T/template/docs/PLAYBOOK.md" || exit 2
+cp "$T/template-full/automations/create-automations.sh" "$T/template/automations/create-automations.sh" || exit 2
+cp "$T/template-full/VERSION" "$T/template/VERSION" || exit 2
+chmod +x "$T/template/setup/"*.sh "$T/template/bin/"*.sh "$T/template/automations/create-automations.sh"
+git -C "$T/template" init -q -b main || exit 2
+git -C "$T/template" add -A || exit 2
+git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm minimal || exit 2
+BASE_SHA=$(git -C "$T/template" rev-parse HEAD)
+
+pass=0; fail=0
+ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+fresh() { # NAME
+  export HOME="$T/$1"
+  rm -rf "$HOME"
+  mkdir -p "$HOME"
+  cp -R "$T/skeleton/." "$HOME/" || exit 2
+  SFT="$HOME/.orca/software-factory"
+}
+reset_template() { git -C "$T/template" reset -q --hard "$BASE_SHA" && git -C "$T/template" clean -fdq; }
+tcommit() { git -C "$T/template" add -A && git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm "$1"; }
+append_template() { printf '%s\n' "$2" >> "$T/template/$1"; tcommit "$3"; }
+add_template_script() { printf '%s\n' "$1" > "$T/template/$2"; tcommit "$3"; }
+mk_claim() { # KEY STAGE [EXTRA_JSON]
+  mkdir -p "$SFT/state/claims/test-app/$1"
+  printf '{"issue":"%s","repo":"acme/test-app","stage":"%s"%s}\n' "$1" "$2" "${3:+,$3}" > "$SFT/state/claims/test-app/$1/state.json"
+}
+rm_claim() { rm -rf "$SFT/state/claims/test-app/$1"; }
+run_update() { # OUT_FILE ARGS...
+  local out="$T/$1"; shift
+  rc=0
+  env HOME="$HOME" SF_TARGET="$SFT" "$T/template/setup/update.sh" "$@" </dev/null >"$out" 2>&1 || rc=$?
+}
+wait_for_file() { # FILE TRIES
+  local i=0
+  while [ ! -f "$1" ] && [ "$i" -lt "$2" ]; do sleep 0.1; i=$((i+1)); done
+  [ -f "$1" ]
+}
+
+echo "--- dry run names what it would wait for and writes nothing"
+reset_template
+fresh hdry
+append_template bin/merge.sh '# UPDATE DRY MARKER' "template dry change"
+mk_claim ENG-DRY dev
+cp "$SFT/intake-policy.json" "$T/pol.dry.before"
+S0=$(tree_stat "$HOME" | shasum | cut -c1-16)
+run_update dry.out --dry-run --offline; r=$rc
+ok "dry run exits 0 without a terminal or --yes" "[ $r = 0 ]"
+ok "dry run names the running work it would wait for" "grep -q 'would wait for: ENG-DRY' '$T/dry.out' && grep -q 'would pause intake for' '$T/dry.out'"
+ok "dry run shows what the upgrade would change" "grep -q 'WOULD UPGRADE bin/merge.sh' '$T/dry.out' && grep -q 'nothing written' '$T/dry.out'"
+ok "dry run writes no file, sets no pause and takes no lock" "[ \"\$(tree_stat \"\$HOME\" | shasum | cut -c1-16)\" = '$S0' ] && [ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ] && cmp -s '$T/pol.dry.before' '$SFT/intake-policy.json'"
+
+echo "--- a real run without a terminal and without --yes is refused"
+run_update noyes.out --offline; r=$rc
+ok "no terminal and no --yes exits 1 with the reason" "[ $r = 1 ] && grep -q 'run in a terminal or pass --yes' '$T/noyes.out'"
+ok "the refused run sets no pause, takes no lock and changes no file" "[ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ] && ! grep -q 'UPDATE DRY MARKER' '$SFT/bin/merge.sh' && ! ls -d '$SFT'/backups/update-* >/dev/null 2>&1"
+
+echo "--- parked and awaiting-approval claims do not block"
+reset_template
+fresh hpark
+append_template bin/merge.sh '# UPDATE PARKED MARKER' "template parked change"
+mk_claim ENG-PARK spec '"onHold":true'
+mk_claim ENG-AWAIT awaiting-approval
+cp "$SFT/intake-policy.json" "$T/pol.park.before"
+run_update park.out --yes --offline --timeout-minutes 1 --poll-seconds 1; r=$rc
+if [ "$r" != 0 ]; then cat "$T/park.out" >&2; fi
+ok "update with parked claims exits 0" "[ $r = 0 ]"
+ok "update applies the template change to the live file and snapshot" "grep -q 'UPDATE PARKED MARKER' '$SFT/bin/merge.sh' && grep -q 'UPDATE PARKED MARKER' '$SFT/snapshot/bin/merge.sh'"
+ok "parked claims that did not block are named in an informational line" "grep -q 'parked claim(s) skipped' '$T/park.out' && grep -q 'ENG-PARK' '$T/park.out' && grep -q 'ENG-AWAIT' '$T/park.out'"
+ok "the run reports the summary with doctor and intake back on" "grep -q 'Update summary:' '$T/park.out' && grep -q 'waited for: nothing running' '$T/park.out' && grep -q 'RESULT:' '$T/park.out' && grep -q 'intake is on again' '$T/park.out'"
+ok "intake-policy.json bytes and enabled are unchanged" "cmp -s '$T/pol.park.before' '$SFT/intake-policy.json' && jq -e '.enabled == false' '$SFT/intake-policy.json' >/dev/null"
+ok "the pause file is gone after success and the install lock is released" "[ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ]"
+
+echo "--- waiting for running work keeps the pause, then upgrades and clears it"
+reset_template
+fresh hwait
+append_template bin/merge.sh '# UPDATE WAIT MARKER' "template wait change"
+mk_claim ENG-WAIT dev
+env HOME="$HOME" SF_TARGET="$SFT" "$T/template/setup/update.sh" --yes --offline --timeout-minutes 2 --poll-seconds 1 </dev/null >"$T/wait.out" 2>&1 &
+pid=$!
+ok "pause file appears while running work is waited for" "wait_for_file '$SFT/state/intake-pause.json' 400"
+ok "the pause records our owner, reason and a live expiry" "jq -e '(.owner|startswith(\"orca-factory-update:\")) and .reason==\"orca-factory update\" and (.expiresAt|type)==\"string\"' '$SFT/state/intake-pause.json' >/dev/null"
+ok "the install lock is not taken while waiting" "[ ! -d '$SFT/state/locks/install' ]"
+rm_claim ENG-WAIT
+wait "$pid"; r=$?
+ok "update succeeds once the running work finishes" "[ $r = 0 ] && grep -q 'UPDATE WAIT MARKER' '$SFT/bin/merge.sh'"
+ok "the wait names what it waited for in the output and summary" "grep -q 'waiting for running work: ENG-WAIT' '$T/wait.out' && grep -q 'waited for: ENG-WAIT' '$T/wait.out'"
+ok "the pause file is gone after success" "[ ! -e '$SFT/state/intake-pause.json' ]"
+ok "intake-policy.json enabled is still false and bytes unchanged" "jq -e '.enabled == false' '$SFT/intake-policy.json' >/dev/null"
+
+echo "--- with nil timeout the wait gives up, changes nothing and names the blocker"
+reset_template
+fresh htimeout
+append_template bin/merge.sh '# UPDATE TIMEOUT MARKER' "template timeout change"
+mk_claim ENG-TIMEOUT dev
+cp "$SFT/intake-policy.json" "$T/pol.timeout.before"
+cp "$SFT/bin/merge.sh" "$T/merge.timeout.before"
+S1=$(tree_stat "$SFT/bin" "$SFT/snapshot" | shasum | cut -c1-16)
+run_update timeout.out --yes --offline --timeout-minutes 0 --poll-seconds 0; r=$rc
+ok "a timed out wait exits 1 and names the blocker" "[ $r = 1 ] && grep -q 'gave up after 0 minutes; still running: ENG-TIMEOUT' '$T/timeout.out'"
+ok "a timed out wait changes no live or snapshot file" "cmp -s '$T/merge.timeout.before' '$SFT/bin/merge.sh' && [ \"\$(tree_stat \"\$SFT/bin\" \"\$SFT/snapshot\" | shasum | cut -c1-16)\" = '$S1' ]"
+ok "a timed out wait makes no backup and clears the pause and lock" "! ls -d '$SFT'/backups/update-* >/dev/null 2>&1 && [ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ]"
+ok "a timed out wait leaves the policy bytes unchanged" "cmp -s '$T/pol.timeout.before' '$SFT/intake-policy.json'"
+
+echo "--- a failed upgrade restores the backup and prints the restore command"
+reset_template
+fresh hfail
+printf '\n# UPDATE FAIL MARKER\n' >> "$T/template/bin/merge.sh"
+printf 'if then\n' >> "$T/template/bin/merge.sh"
+printf '#!/bin/bash\necho brand new\n' > "$T/template/bin/brand-new.sh"
+tcommit "template failing change"
+cp "$SFT/bin/merge.sh" "$T/merge.fail.before"
+cp "$SFT/snapshot/bin/merge.sh" "$T/snapmerge.fail.before"
+cp "$SFT/snapshot/manifest.json" "$T/manifest.fail.before"
+cp "$SFT/intake-policy.json" "$T/pol.fail.before"
+run_update fail.out --yes --offline --timeout-minutes 1 --poll-seconds 1; r=$rc
+if [ "$r" = 0 ]; then cat "$T/fail.out" >&2; fi
+ok "a failed upgrade exits 1 and restores the live and snapshot files and manifest" "[ $r = 1 ] && cmp -s '$T/merge.fail.before' '$SFT/bin/merge.sh' && cmp -s '$T/snapmerge.fail.before' '$SFT/snapshot/bin/merge.sh' && cmp -s '$T/manifest.fail.before' '$SFT/snapshot/manifest.json'"
+ok "a failed upgrade deletes the files it added" "[ ! -e '$SFT/bin/brand-new.sh' ] && [ ! -e '$SFT/snapshot/bin/brand-new.sh' ]"
+ok "a failed upgrade reports the backup path and one line restore command" "grep -q '^Backup: .*/backups/update-' '$T/fail.out' && [ \$(grep -c '^Rollback: cp -pR ' '$T/fail.out') = 1 ]"
+BK=$(sed -n 's/^Backup: //p' "$T/fail.out" | tail -1)
+ok "the backup holds the previous files and records added paths" "[ -n '$BK' ] && [ -f '$BK/bin/merge.sh' ] && [ -f '$BK/snapshot/bin/merge.sh' ] && [ -f '$BK/snapshot/manifest.json' ] && grep -qx 'bin/brand-new.sh' '$BK/added.txt' && grep -qx 'snapshot/bin/brand-new.sh' '$BK/added.txt'"
+RB=$(sed -n 's/^Rollback: //p' "$T/fail.out" | tail -1)
+( bash -c "$RB" ) >/dev/null 2>&1
+ok "the printed restore command restores the same files and removes added ones" "cmp -s '$T/merge.fail.before' '$SFT/bin/merge.sh' && [ ! -e '$SFT/bin/brand-new.sh' ] && cmp -s '$T/manifest.fail.before' '$SFT/snapshot/manifest.json'"
+ok "a failed upgrade clears the pause, releases the lock and leaves policy bytes unchanged" "[ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ] && cmp -s '$T/pol.fail.before' '$SFT/intake-policy.json'"
+
+echo "--- the install lock is held while the upgrade runs"
+reset_template
+fresh hlock
+append_template bin/merge.sh '# UPDATE LOCK MARKER' "template lock change"
+cp "$T/template/setup/init.sh" "$T/template/setup/init.real.sh"
+cat > "$T/template/setup/init.sh" <<EOF
+#!/bin/bash
+if [ "\${1:-}" = "upgrade" ] && [ "\${2:-}" != "--dry-run" ]; then
+  "$SFT/bin/lock.sh" show install > "$T/lock-during-upgrade" 2>/dev/null || echo none > "$T/lock-during-upgrade"
+fi
+exec bash "$T/template/setup/init.real.sh" "\$@"
+EOF
+chmod +x "$T/template/setup/init.sh"
+run_update lock.out --yes --offline --timeout-minutes 1 --poll-seconds 1; r=$rc
+mv "$T/template/setup/init.real.sh" "$T/template/setup/init.sh"
+if [ "$r" != 0 ]; then cat "$T/lock.out" >&2; fi
+ok "the upgrade runs while the install lock is held by the update owner" "[ $r = 0 ] && grep -q '^orca-factory-update:' '$T/lock-during-upgrade'"
+ok "the install lock is released after the update" "[ ! -d '$SFT/state/locks/install' ]"
+
+echo "--- running work found after taking the lock releases it and waits again"
+reset_template
+fresh hgap
+append_template bin/merge.sh '# UPDATE GAP MARKER' "template gap change"
+cp "$SFT/bin/lock.sh" "$SFT/bin/lock.real"
+: > "$T/lock.calls"
+cat > "$SFT/bin/lock.sh" <<EOF
+#!/bin/bash
+if [ "\${1:-}" = "acquire" ] && [ "\${2:-}" = "install" ]; then
+  echo "acquire \${3:-}" >> "$T/lock.calls"
+  if [ ! -f "$T/gap.used" ]; then
+    : > "$T/gap.used"
+    mkdir -p "$SFT/state/claims/test-app/ENG-GAP"
+    printf '%s\n' '{"issue":"ENG-GAP","repo":"acme/test-app","stage":"dev"}' > "$SFT/state/claims/test-app/ENG-GAP/state.json"
+    ( sleep 1; rm -rf "$SFT/state/claims/test-app/ENG-GAP" ) &
+  fi
+elif [ "\${1:-}" = "release" ]; then
+  echo "release \${3:-}" >> "$T/lock.calls"
+fi
+exec bash "$SFT/bin/lock.real" "\$@"
+EOF
+chmod +x "$SFT/bin/lock.sh"
+run_update gap.out --yes --offline --timeout-minutes 2 --poll-seconds 1; r=$rc
+if [ "$r" != 0 ]; then cat "$T/gap.out" >&2; fi
+ok "running work found after taking the lock is reported and waited for" "[ $r = 0 ] && grep -q 'running work appeared before the install lock was taken: ENG-GAP' '$T/gap.out' && grep -q 'UPDATE GAP MARKER' '$SFT/bin/merge.sh'"
+ok "the lock was released before it was taken again" "awk '/^acquire /{a++} /^release /{rel++} END{exit !(a>=2 && rel>=1)}' '$T/lock.calls'"
+ok "the lock is released and the pause is cleared after the second attempt" "[ ! -d '$SFT/state/locks/install' ] && [ ! -e '$SFT/state/intake-pause.json' ]"
+
+echo "--- doctor runs and a doctor FAIL exits 1 without rolling back the upgrade"
+reset_template
+fresh hdoc
+append_template bin/merge.sh '# UPDATE DOCTOR MARKER' "template doctor change"
+jq '.merge.mode="maybe"' "$SFT/intake-policy.json" > "$T/pol.bad" && mv "$T/pol.bad" "$SFT/intake-policy.json"
+cp "$SFT/intake-policy.json" "$T/pol.doc.before"
+run_update docfail.out --yes --offline --timeout-minutes 1 --poll-seconds 1; r=$rc
+ok "a doctor FAIL makes update exit 1" "[ $r = 1 ] && grep -q 'RESULT:' '$T/docfail.out' && grep -q '1 failed' '$T/docfail.out'"
+ok "a doctor FAIL does not roll back the upgrade" "grep -q 'UPDATE DOCTOR MARKER' '$SFT/bin/merge.sh' && grep -q 'UPDATE DOCTOR MARKER' '$SFT/snapshot/bin/merge.sh'"
+ok "a doctor FAIL still clears the pause and releases the lock" "[ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ]"
+ok "a doctor FAIL leaves policy bytes unchanged" "cmp -s '$T/pol.doc.before' '$SFT/intake-policy.json'"
+
+echo "--- a pause owned by somebody else is refused before any change and left alone on exit"
+reset_template
+fresh hother
+append_template bin/merge.sh '# UPDATE OTHER MARKER' "template other change"
+future=$(epoch_to_iso $(( $(date -u +%s) + 3600 )))
+printf '{"owner":"other-owner","reason":"hand pause","setAt":"%s","expiresAt":"%s"}\n' "$future" "$future" > "$SFT/state/intake-pause.json"
+cp "$SFT/state/intake-pause.json" "$T/other.pause.before"
+run_update other1.out --yes --offline --timeout-minutes 1 --poll-seconds 1; r=$rc
+ok "a pre-existing live pause owned by somebody else makes update refuse" "[ $r = 1 ] && grep -q 'other-owner' '$T/other1.out'"
+ok "the other owner pause and installed files are left alone" "cmp -s '$T/other.pause.before' '$SFT/state/intake-pause.json' && ! grep -q 'UPDATE OTHER MARKER' '$SFT/bin/merge.sh'"
+rm -f "$SFT/state/intake-pause.json"
+mk_claim ENG-SWAP dev
+env HOME="$HOME" SF_TARGET="$SFT" "$T/template/setup/update.sh" --yes --offline --timeout-minutes 2 --poll-seconds 1 </dev/null >"$T/other2.out" 2>&1 &
+pid=$!
+ok "our pause appears before the swap" "wait_for_file '$SFT/state/intake-pause.json' 400"
+future=$(epoch_to_iso $(( $(date -u +%s) + 3600 )))
+printf '{"owner":"other-owner","reason":"hand pause","setAt":"%s","expiresAt":"%s"}\n' "$future" "$future" > "$SFT/state/intake-pause.json"
+rm_claim ENG-SWAP
+wait "$pid"; r=$?
+ok "update finishing leaves a pause owned by somebody else alone" "[ $r = 0 ] && jq -e '.owner==\"other-owner\"' '$SFT/state/intake-pause.json' >/dev/null && grep -q 'UPDATE OTHER MARKER' '$SFT/bin/merge.sh'"
+
+echo "--- SIGINT clears our pause and releases the lock"
+reset_template
+fresh hint
+append_template bin/merge.sh '# UPDATE INT MARKER' "template int change"
+mk_claim ENG-INT dev
+perl -e '$SIG{INT}="DEFAULT"; exec @ARGV' env HOME="$HOME" SF_TARGET="$SFT" "$T/template/setup/update.sh" --yes --offline --timeout-minutes 2 --poll-seconds 1 </dev/null >"$T/int.out" 2>&1 &
+pid=$!
+ok "pause file appears before interruption" "wait_for_file '$SFT/state/intake-pause.json' 400"
+kill -INT "$pid"
+wait "$pid"; r=$?
+ok "interruption exits nonzero, clears the pause and changes no file" "[ $r != 0 ] && [ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ] && ! grep -q 'UPDATE INT MARKER' '$SFT/bin/merge.sh'"
+
+echo "--- bad options"
+run_update opt.out --bogus; r=$rc
+ok "an unknown option exits 2" "[ $r = 2 ] && grep -q 'unknown option: --bogus' '$T/opt.out'"
+run_update opt2.out --timeout-minutes abc; r=$rc
+ok "a non numeric timeout exits 2" "[ $r = 2 ] && grep -q 'must be a number' '$T/opt2.out'"
+
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

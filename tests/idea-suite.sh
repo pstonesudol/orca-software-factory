@@ -346,3 +346,14 @@ echo '{"kind":"idea","stage":"idea-criteria","dispatchId":"disp-idea-13"}' > "$S
 ! grep -qE '^orchestration worker-(stop|release) ' "$T/calls"
 jq -e '.stage=="done" and .dispatchId=="disp-idea-13" and (has("stoppedDispatchId")|not)' "$SF/state/claims/app/ENG-13/state.json" >/dev/null
 echo "PASS  idea-post leaves an unreported live idea worker alone"
+
+# DEV-588: the idea lane obeys the intake pause.
+"$B/intake-pause.sh" set suite-owner "pausing ideas" 60
+if "$B/idea-claim.sh" ENG-14 > "$T/idea-pause.out" 2>&1; then echo "idea-claim unexpectedly succeeded while paused" >&2; exit 1; fi
+grep -q 'idea claim ENG-14 refused: intake is paused by suite-owner until' "$T/idea-pause.out"
+grep -q '(pausing ideas)' "$T/idea-pause.out"
+[ ! -d "$SF/state/claims/app/ENG-14" ]
+"$B/intake-pause.sh" clear suite-owner
+"$B/idea-claim.sh" ENG-14 >/dev/null
+jq -e '.kind=="idea" and .stage=="idea-design"' "$SF/state/claims/app/ENG-14/state.json" >/dev/null
+echo "PASS  idea-claim is refused while a pause is live and succeeds once it is cleared"
