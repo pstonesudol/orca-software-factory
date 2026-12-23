@@ -172,7 +172,7 @@ wait_pre_merge_status() { # CONTEXT
 # review_comment_ok returns 0 (approved review for the latest head), 1 (review comment missing, not APPROVED, or stale: a real
 # failure) or 3 (forge API or network error after 3 attempts: not a verdict on the review, retried by the next sweep).
 # Sets VERIFIED_HEAD to the head sha it just read, before anything else can move the branch: the squash merge step
-# pins to this value on the GitLab path instead of reading the head again right before merging, which would leave a
+# pins to this value on both forges instead of reading the head again right before merging, which would leave a
 # gap for an unreviewed push to slip through between the last check and the merge call.
 VERIFIED_HEAD=""
 review_comment_ok() {
@@ -420,9 +420,9 @@ HAVE_Q=1
 "$B/claimctl.sh" set-stage "$K" merging
 wait_ci || fail "CI not green before update: $WAIT_CI_MSG"
 UBS=$(cr_update_from_base "$R" "$PR"); ubs_rc=$?
-# GitHub's update-branch never fails this call (it always prints updated or conflict); GitLab's rebase+poll can:
-# a failed rebase call, an unreadable status, a timeout, or an unconfirmed base all come back as a nonzero exit with
-# nothing useful on stdout, and must be treated as an API error to retry, never silently taken as "updated".
+# Both forges report a failed branch update as a nonzero exit with nothing useful on stdout (GitHub's update call,
+# GitLab's rebase call, an unreadable status, a timeout, or an unconfirmed base), and must be treated as an API error
+# to retry, never silently taken as "updated".
 [ $ubs_rc -eq 0 ] || api_error "could not update PR $PR from $BASE_BRANCH"
 echo "update from base: $UBS"
 if [ "$UBS" = conflict ]; then fail "merge conflicts with $BASE_BRANCH, remediation needed" 4; fi
@@ -466,21 +466,20 @@ verify_common
 if [ -n "$PM_HEAD" ] && [ "$VERIFIED_HEAD" != "$PM_HEAD" ]; then
   api_error "PR $PR's head moved after preMergeStatus $PMS_CTX passed on ${PM_HEAD:0:12} (now ${VERIFIED_HEAD:0:12}), not merging"
 fi
-if [ "$FORGE" = gitlab ]; then
-  # verify_common (review_comment_ok) just set VERIFIED_HEAD to the head it checked, but the CI check most recently
-  # run (wait_ci, above) happened before that read, not after it: the head could in principle have moved in between.
-  # Confirm it has not, then check CI once more on it, before trusting VERIFIED_HEAD as the commit to merge; either
-  # failing is an API error so the next sweep starts over from scratch, never a silent merge of unreviewed or red code.
-  gh_try cr_view "$R" "$PR" headSha || api_error "could not re-read PR $PR's head before the final check"
-  RECHECKED_HEAD=$(jq -r .headSha < "$GH_TRY_FILE")
-  [ "$RECHECKED_HEAD" = "$VERIFIED_HEAD" ] || api_error "PR $PR's head moved after the last check (was ${VERIFIED_HEAD:0:12}, now ${RECHECKED_HEAD:0:12}), not merging"
-  RS=$(req); rrc=$?
-  if [ $rrc -eq 0 ]; then
-    checks_ok "$RS" || api_error "CI is no longer green on PR $PR before merging: $(checks_brief "$RS")"
-  else
-    RS=$(cat "$CI_ERR_FILE" 2>/dev/null)
-    api_error "CI is no longer green on PR $PR before merging: ${RS:-could not read checks}"
-  fi
+# verify_common (review_comment_ok) just set VERIFIED_HEAD to the head it checked, but the CI check most recently
+# run (wait_ci, above) happened before that read, not after it: the head could in principle have moved in between.
+# Confirm it has not, then check CI once more on it, before trusting VERIFIED_HEAD as the commit to merge; either
+# failing is an API error so the next sweep starts over from scratch, never a silent merge of unreviewed or red code.
+gh_try cr_view "$R" "$PR" headSha || api_error "could not re-read PR $PR's head before the final check"
+RECHECKED_HEAD=$(jq -r .headSha < "$GH_TRY_FILE")
+[ -n "$RECHECKED_HEAD" ] && [ "$RECHECKED_HEAD" != null ] || api_error "could not read PR $PR's head before the final check: the answer was empty"
+[ "$RECHECKED_HEAD" = "$VERIFIED_HEAD" ] || api_error "PR $PR's head moved after the last check (was ${VERIFIED_HEAD:0:12}, now ${RECHECKED_HEAD:0:12}), not merging"
+RS=$(req); rrc=$?
+if [ $rrc -eq 0 ]; then
+  checks_ok "$RS" || api_error "CI is no longer green on PR $PR before merging: $(checks_brief "$RS")"
+else
+  RS=$(cat "$CI_ERR_FILE" 2>/dev/null)
+  api_error "CI is no longer green on PR $PR before merging: ${RS:-could not read checks}"
 fi
 if [ "$MODE" = "onApproval" ]; then
   # Re-verify on the latest head: the approval must still hold and the code the owner approved must be what merges.
@@ -537,7 +536,25 @@ if [ "$DRY_MERGE" = 1 ]; then clear_review_wait; echo "DRY_MERGE: would squash m
 # confirmed on exactly this head (GitLab's merge sha, GitHub's --match-head-commit). A fresh read here, right before
 # merging, would reopen the gap the pin closes, since a push landing in between would never be re-verified.
 [ -n "$VERIFIED_HEAD" ] || api_error "no verified head sha was recorded before merging PR $PR"
-cr_squash_merge "$R" "$PR" "$SUBJ" "Authored by AI" "$VERIFIED_HEAD"
+# Keep the merge call's stdout, stderr and exit code: a push between the final recheck above (including the onApproval
+# re-verification) and this call is refused by the forge's expected-head pin, and that refusal must be logged with its
+# reason instead of being dropped into a generic "merge did not complete" poll. On GitHub a failed call is retried by
+# the next sweep through api_error (exit 6) only when the head moved or could not be read: a permanent refusal on an
+# unchanged head (branch protection, missing permission, required approvals) falls through to the poll and ends as
+# needs human instead of retrying forever. GitLab keeps its existing behavior: its merge call exit code is ignored and
+# the poll decides, as before this change.
+MERGE_OUT=$(cr_squash_merge "$R" "$PR" "$SUBJ" "Authored by AI" "$VERIFIED_HEAD" 2>&1); MERGE_RC=$?
+if [ -n "$MERGE_OUT" ]; then printf '%s\n' "$MERGE_OUT"; fi
+MERGE_FAIL_DETAIL=""
+if [ "$FORGE" != gitlab ] && [ $MERGE_RC -ne 0 ]; then
+  gh_try cr_view "$R" "$PR" headSha || api_error "squash merge of PR $PR failed (exit $MERGE_RC): ${MERGE_OUT:-no output}; could not re-read the PR head to check whether it moved"
+  MERGE_HEAD=$(jq -r .headSha < "$GH_TRY_FILE")
+  [ -n "$MERGE_HEAD" ] && [ "$MERGE_HEAD" != null ] || api_error "squash merge of PR $PR failed (exit $MERGE_RC): ${MERGE_OUT:-no output}; could not read the PR head to check whether it moved"
+  if [ "$MERGE_HEAD" != "$VERIFIED_HEAD" ]; then
+    api_error "squash merge of PR $PR failed (exit $MERGE_RC): ${MERGE_OUT:-no output}; PR head moved from ${VERIFIED_HEAD:0:12} to ${MERGE_HEAD:0:12}, will re-verify on next sweep"
+  fi
+  MERGE_FAIL_DETAIL=" (merge call exit $MERGE_RC: ${MERGE_OUT:-no output})"
+fi
 for _ in 1 2 3 4 5 6; do out=$(cr_view "$R" "$PR" state,mergeCommitSha 2>/dev/null | jq -r '.state+" "+(.mergeCommitSha//"")'); case "$out" in merged*) break;; esac; sleep 5; done
 echo "$out"
-case "$out" in merged*) clear_review_wait; log "$K" merge "PR $PR squash merged ${out#merged } (mode $MODE ${APPROVED_HOW:+approval: $APPROVED_HOW})"; exit 0;; *) fail "merge did not complete: $out";; esac
+case "$out" in merged*) clear_review_wait; log "$K" merge "PR $PR squash merged ${out#merged } (mode $MODE ${APPROVED_HOW:+approval: $APPROVED_HOW})"; exit 0;; *) fail "merge did not complete: $out$MERGE_FAIL_DETAIL";; esac
