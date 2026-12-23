@@ -33,8 +33,116 @@ case "$1 $2" in
       touch "$WORKER_ASYNC/worker-started"
       ( while [ ! -f "$WORKER_ASYNC/release-worker" ]; do sleep 0.05; done; touch "$WORKER_ASYNC/worker-done" ) >/dev/null 2>&1 &
     fi
+    MODEL=""
+    PREV=""
+    for a in "$@"; do
+      [ "$PREV" = "--model" ] && MODEL=$a
+      PREV=$a
+    done
+    FAIL_ID=""
+    case " ${WORKER_FAIL_MODELS:-} " in *" $MODEL "*) FAIL_ID=$MODEL;; esac
+    case " ${WORKER_FAIL_MODELS:-} " in *" claude/$MODEL "*) FAIL_ID="claude/$MODEL";; esac
+    if [ -n "$FAIL_ID" ]; then
+      echo "{\"ok\":false,\"error\":{\"code\":\"model_unavailable\",\"message\":\"clear start error for $FAIL_ID\"}}"
+      echo "error: model_unavailable: clear start error for $FAIL_ID" >&2
+      exit 1
+    fi
+    UNKNOWN_ID=""
+    case " ${WORKER_UNKNOWN_MODELS:-} " in *" $MODEL "*) UNKNOWN_ID=$MODEL;; esac
+    case " ${WORKER_UNKNOWN_MODELS:-} " in *" claude/$MODEL "*) UNKNOWN_ID="claude/$MODEL";; esac
+    if [ -n "$UNKNOWN_ID" ]; then echo '{"ok":false,"error":{"message":"timed out waiting for worker"}}'; exit 0; fi
+    OUTCOME_UNKNOWN_ID=""
+    case " ${WORKER_OUTCOME_UNKNOWN_MODELS:-} " in *" $MODEL "*) OUTCOME_UNKNOWN_ID=$MODEL;; esac
+    case " ${WORKER_OUTCOME_UNKNOWN_MODELS:-} " in *" claude/$MODEL "*) OUTCOME_UNKNOWN_ID="claude/$MODEL";; esac
+    if [ -n "$OUTCOME_UNKNOWN_ID" ]; then
+      echo '{"ok":false,"error":{"code":"outcome_unknown","message":"worker start outcome unknown"}}'
+      echo 'error: outcome_unknown: worker start outcome unknown' >&2
+      exit 1
+    fi
+    EMPTY_EXIT_ID=""
+    case " ${WORKER_EMPTY_EXIT_MODELS:-} " in *" $MODEL "*) EMPTY_EXIT_ID=$MODEL;; esac
+    case " ${WORKER_EMPTY_EXIT_MODELS:-} " in *" claude/$MODEL "*) EMPTY_EXIT_ID="claude/$MODEL";; esac
+    if [ -n "$EMPTY_EXIT_ID" ]; then exit 137; fi
+    NONJSON_ID=""
+    case " ${WORKER_NONJSON_MODELS:-} " in *" $MODEL "*) NONJSON_ID=$MODEL;; esac
+    case " ${WORKER_NONJSON_MODELS:-} " in *" claude/$MODEL "*) NONJSON_ID="claude/$MODEL";; esac
+    if [ -n "$NONJSON_ID" ]; then echo 'not json at all'; echo 'error: internal: something went wrong' >&2; exit 1; fi
+    LOST_ID=""
+    case " ${WORKER_LOST_CONNECTION_MODELS:-} " in *" $MODEL "*) LOST_ID=$MODEL;; esac
+    case " ${WORKER_LOST_CONNECTION_MODELS:-} " in *" claude/$MODEL "*) LOST_ID="claude/$MODEL";; esac
+    if [ -n "$LOST_ID" ]; then
+      echo '{"ok":false,"error":{"code":"runtime_unavailable","message":"Orca closed the connection before responding."}}'
+      echo 'error: runtime_unavailable: Orca closed the connection before responding.' >&2
+      exit 1
+    fi
+    INVALID_ARGUMENT_ID=""
+    case " ${WORKER_INVALID_ARGUMENT_MODELS:-} " in *" $MODEL "*) INVALID_ARGUMENT_ID=$MODEL;; esac
+    case " ${WORKER_INVALID_ARGUMENT_MODELS:-} " in *" claude/$MODEL "*) INVALID_ARGUMENT_ID="claude/$MODEL";; esac
+    if [ -n "$INVALID_ARGUMENT_ID" ]; then
+      echo '{"ok":false,"error":{"code":"invalid_argument","message":"Unknown model claude-sonnet-5-6"}}'
+      echo 'error: invalid_argument: Unknown model claude-sonnet-5-6' >&2
+      exit 1
+    fi
+    UNKNOWN_MESSAGE_ID=""
+    case " ${WORKER_UNKNOWN_MESSAGE_MODELS:-} " in *" $MODEL "*) UNKNOWN_MESSAGE_ID=$MODEL;; esac
+    case " ${WORKER_UNKNOWN_MESSAGE_MODELS:-} " in *" claude/$MODEL "*) UNKNOWN_MESSAGE_ID="claude/$MODEL";; esac
+    if [ -n "$UNKNOWN_MESSAGE_ID" ]; then
+      echo "{\"ok\":false,\"error\":{\"message\":\"unknown model: $UNKNOWN_MESSAGE_ID\"}}"
+      echo "error: unknown_model: unknown model: $UNKNOWN_MESSAGE_ID" >&2
+      exit 1
+    fi
+    UNKNOWN_AGENT_ID=""
+    case " ${WORKER_UNKNOWN_AGENT_MODELS:-} " in *" $MODEL "*) UNKNOWN_AGENT_ID=$MODEL;; esac
+    case " ${WORKER_UNKNOWN_AGENT_MODELS:-} " in *" claude/$MODEL "*) UNKNOWN_AGENT_ID="claude/$MODEL";; esac
+    if [ -n "$UNKNOWN_AGENT_ID" ]; then
+      echo '{"ok":false,"error":{"message":"Unknown agent: claude"}}'
+      echo 'error: unknown_agent: Unknown agent: claude' >&2
+      exit 1
+    fi
+    FAILED_RECEIPT_ID=""
+    case " ${WORKER_FAILED_RECEIPT_MODELS:-} " in *" $MODEL "*) FAILED_RECEIPT_ID=$MODEL;; esac
+    case " ${WORKER_FAILED_RECEIPT_MODELS:-} " in *" claude/$MODEL "*) FAILED_RECEIPT_ID="claude/$MODEL";; esac
+    if [ -n "$FAILED_RECEIPT_ID" ]; then
+      echo "{\"ok\":false,\"result\":{\"dispatchId\":\"disp-failed-1\",\"taskId\":\"task-1\",\"state\":\"failed\",\"failedStage\":\"launch\",\"lastError\":\"agent launch failed for $FAILED_RECEIPT_ID\",\"residualResources\":[\"terminal term-failed-1\"]}}"
+      echo "error: start_failed: launch: agent launch failed for $FAILED_RECEIPT_ID" >&2
+      exit 1
+    fi
+    FAILED_TIMEOUT_ID=""
+    case " ${WORKER_FAILED_TIMEOUT_RECEIPT_MODELS:-} " in *" $MODEL "*) FAILED_TIMEOUT_ID=$MODEL;; esac
+    case " ${WORKER_FAILED_TIMEOUT_RECEIPT_MODELS:-} " in *" claude/$MODEL "*) FAILED_TIMEOUT_ID="claude/$MODEL";; esac
+    if [ -n "$FAILED_TIMEOUT_ID" ]; then
+      echo '{"ok":false,"result":{"dispatchId":"disp-timeout-1","taskId":"task-1","state":"failed","failedStage":"ready","lastError":"timed out waiting for worker to become ready","recovery":"orca orchestration worker-show --dispatch disp-timeout-1 --json","residualResources":["terminal term-timeout-1"]}}'
+      echo 'error: start_failed: ready: timed out waiting for worker to become ready' >&2
+      exit 1
+    fi
+    OUTCOME_UNKNOWN_RECEIPT_ID=""
+    case " ${WORKER_OUTCOME_UNKNOWN_RECEIPT_MODELS:-} " in *" $MODEL "*) OUTCOME_UNKNOWN_RECEIPT_ID=$MODEL;; esac
+    case " ${WORKER_OUTCOME_UNKNOWN_RECEIPT_MODELS:-} " in *" claude/$MODEL "*) OUTCOME_UNKNOWN_RECEIPT_ID="claude/$MODEL";; esac
+    if [ -n "$OUTCOME_UNKNOWN_RECEIPT_ID" ]; then
+      echo '{"ok":false,"result":{"dispatchId":"disp-unknown-1","taskId":"task-1","state":"outcome_unknown","failedStage":"turn_start","lastError":"start outcome not observed","recovery":{"disposition":"outcome_unknown","queryCommand":"orca orchestration worker-show --dispatch disp-unknown-1 --json"},"residualResources":["terminal term-unknown-1"]}}'
+      echo 'error: start_outcome_unknown: turn_start: start outcome not observed' >&2
+      exit 1
+    fi
+    UNOBSERVED_ID=""
+    case " ${WORKER_UNOBSERVED_TURN_MODELS:-} " in *" $MODEL "*) UNOBSERVED_ID=$MODEL;; esac
+    case " ${WORKER_UNOBSERVED_TURN_MODELS:-} " in *" claude/$MODEL "*) UNOBSERVED_ID="claude/$MODEL";; esac
+    if [ -n "$UNOBSERVED_ID" ]; then
+      echo '{"ok":true,"result":{"dispatchId":"disp-unobserved-1","taskId":"task-1","state":"outcome_unknown","stage":"turn_start_unobserved","next":"Task typed in but the worker has not been seen starting; do not resend or abandon it."}}'
+      echo 'error: turn_start_unobserved: task typed in; the worker may still be starting' >&2
+      exit 0
+    fi
+    STARTING_ID=""
+    case " ${WORKER_STARTING_MODELS:-} " in *" $MODEL "*) STARTING_ID=$MODEL;; esac
+    case " ${WORKER_STARTING_MODELS:-} " in *" claude/$MODEL "*) STARTING_ID="claude/$MODEL";; esac
+    if [ -n "$STARTING_ID" ]; then
+      echo '{"ok":true,"result":{"dispatchId":"disp-starting-1","taskId":"task-1","state":"starting"}}'
+      exit 0
+    fi
     if [ -n "${WORKER_COST:-}" ]; then echo "{\"ok\":true,\"result\":{\"dispatchId\":\"disp-run-1\",\"usage\":{\"cost\":$WORKER_COST}}}"
     else echo '{"ok":true,"result":{"dispatchId":"disp-run-1"}}'; fi;;
+  "orchestration worker-show")
+    if [ "${WORKER_SHOW_STATE:-running}" = "settled" ]; then echo '{"ok":true,"result":{"stage":"settled","agent":"claude"}}'
+    else echo '{"ok":true,"result":{"stage":"running","agent":"claude"}}'; fi;;
 esac
 exit 0
 EOF
@@ -50,7 +158,7 @@ git -C "$T/co" push -q origin main
 
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null > "$T/log/init" 2>&1; rc=$?
 ok "install exits 0" "[ $rc = 0 ]"
-jq '.enabled=true | .models |= with_entries(.value=["stub/a","stub/b"])' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+jq '.enabled=true | .models |= with_entries(.value=["stub/a","stub/b"]) | .models["code-reviewer"]=["claude/claude-sonnet-5-6","claude/claude-opus-5-6"]' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 "$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
 mkdir -p "$HOME/orca/workspaces/test-app/eng-1-wt"
 F="$SFT/state/claims/test-app/ENG-1/state.json"
@@ -82,6 +190,23 @@ ok "run.sh with the claim lock already held starts no worker" "! grep -q '^orca 
 ok "run.sh leaves the held claim lock in place" "[ -d '$LOCK' ]"
 ok "run.sh with the claim lock already held keeps the claim state" "jq -e '.stage==\"dev\" and .dispatchId==\"disp-run-1\"' '$F' >/dev/null"
 "$SFT/bin/claimctl.sh" unlock ENG-1
+
+echo "--- handover: run.sh verifies the held claim lock owner and releases it"
+"$SFT/bin/claimctl.sh" lock ENG-1 || exit 1
+LOCK_OWNER=$(jq -r .owner "$LOCK/owner.json")
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; RUN_SH_LOCK_OWNER="not-the-owner" "$SFT/bin/run.sh" ENG-1 dev stub/model > "$T/run-handover-wrong.out" 2>&1 || rc=$?
+ok "run.sh with a mismatched handed-over owner exits 5" "[ $rc = 5 ] && grep -q 'claim busy' '$T/run-handover-wrong.out'"
+ok "run.sh with a mismatched handed-over owner starts no worker and leaves the lock" "! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && [ -d '$LOCK' ] && [ \"\$(jq -r .owner '$LOCK/owner.json')\" = \"$LOCK_OWNER\" ]"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; RUN_SH_LOCK_OWNER="$LOCK_OWNER" "$SFT/bin/run.sh" ENG-1 dev stub/model > "$T/run-handover-ok.out" 2>&1 || rc=$?
+ok "run.sh with a matching handed-over owner starts one worker and releases the lock" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && [ ! -d '$LOCK' ]"
+"$SFT/bin/claimctl.sh" lock ENG-1 || exit 1
+LOCK_OWNER=$(jq -r .owner "$LOCK/owner.json")
+mv "$HOME/orca/workspaces/test-app/eng-1-wt" "$T/eng-1-wt.away"
+rc=0; RUN_SH_LOCK_OWNER="$LOCK_OWNER" "$SFT/bin/run.sh" ENG-1 dev stub/model > "$T/run-handover-fail.out" 2>&1 || rc=$?
+mv "$T/eng-1-wt.away" "$HOME/orca/workspaces/test-app/eng-1-wt"
+ok "a handed-over run.sh releases the lock on a failure exit path" "[ $rc = 1 ] && [ ! -d '$LOCK' ]"
 
 # worker-start returns at once ("ready"), so the claim lock is released before the worker's task finishes:
 # prove the lock is not held for the whole worker lifetime. The stub worker-start returns a dispatch id
@@ -198,5 +323,266 @@ rc=0; "$SFT/bin/run.sh" ENG-10 qa stub/model > "$T/run12.out" 2>&1 || rc=$?
 S="$SFT/tmp/ENG-10-qa.md"
 ok "broken helper: run.sh exits 0 and adds no skip-docker line" "[ $rc = 0 ] && ! grep -qF 'Docker is not usable' '$S'"
 ok "broken helper: logs the probe failure rather than docker not usable" "jq -se 'map(select(.issue==\"ENG-10\" and (.result | test(\"docker-ok probe failed\")) and (.result | test(\"docker not usable\") | not))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+
+echo "--- DEV-582: claude/ model starts in Claude Code and model fallback"
+new_claim() { # KEY
+  "$SFT/bin/claimctl.sh" claim "$1" || exit 1
+  mkdir -p "$HOME/orca/workspaces/test-app/$(echo "$1" | tr A-Z a-z)-wt"
+}
+
+# 1. claude/<model> starts in Claude Code with the prefix stripped.
+new_claim ENG-101
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-101 review claude/claude-sonnet-5-6 > "$T/run101.out" 2>&1 || rc=$?
+ok "claude start: run.sh exits 0" "[ $rc = 0 ]"
+ok "claude start: exactly one worker-start" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ]"
+ok "claude start: sends --agent claude --model claude-sonnet-5-6" "grep -q '^orca orchestration worker-start .* --agent claude --model claude-sonnet-5-6 ' '$STUB_LOG'"
+ok "claude start: never sends --agent opencode" "! grep -q '^orca orchestration worker-start .*--agent opencode' '$STUB_LOG'"
+ok "claude start: never sends the claude/ prefix as the model" "! grep -q -- '--model claude/claude-sonnet-5-6' '$STUB_LOG'"
+ok "claude start: records the dispatch on the claim" "jq -e '.dispatchId==\"disp-run-1\" and .stage==\"review\"' '$SFT/state/claims/test-app/ENG-101/state.json' >/dev/null"
+
+# 2. Regression: an OpenCode id still starts through OpenCode.
+new_claim ENG-102
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-102 dev stub/a > "$T/run102.out" 2>&1 || rc=$?
+ok "opencode start: run.sh exits 0" "[ $rc = 0 ]"
+ok "opencode start: sends --agent opencode --model stub/a" "grep -q '^orca orchestration worker-start .* --agent opencode --model stub/a ' '$STUB_LOG'"
+ok "opencode start: never sends --agent claude" "! grep -q -- '--agent claude' '$STUB_LOG'"
+
+# 3. First model fails with a clear error; the second policy entry is used.
+new_claim ENG-103
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_FAIL_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-103 review claude/claude-sonnet-5-6 > "$T/run103.out" 2>&1 || rc=$?
+ok "fallback: run.sh exits 0 after the first model fails" "[ $rc = 0 ]"
+ok "fallback: makes exactly two worker-start calls" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 2 ]"
+ok "fallback: the second call uses --model claude-opus-5-6" "grep '^orca orchestration worker-start ' '$STUB_LOG' | sed -n 2p | grep -q -- '--agent claude --model claude-opus-5-6 '"
+ok "fallback: records the dispatch on the claim" "jq -e '.dispatchId==\"disp-run-1\"' '$SFT/state/claims/test-app/ENG-103/state.json' >/dev/null"
+ok "fallback: logs the failed model and its reason once" "jq -se 'map(select(.issue==\"ENG-103\" and (.result | contains(\"model claude/claude-sonnet-5-6 failed to start: clear start error for claude/claude-sonnet-5-6\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+ok "fallback: logs the started second model" "jq -se 'map(select(.issue==\"ENG-103\" and (.result | contains(\"worker started claude/claude-opus-5-6 dispatch disp-run-1\")))) | length==1 and (.[0].model==\"claude/claude-opus-5-6\")' '$SFT/logs/factory.jsonl' >/dev/null"
+ok "fallback: prints the clear error message as a diagnostic" "grep -q 'clear start error for claude/claude-sonnet-5-6' '$T/run103.out'"
+ok "fallback: stderr error line does not turn the clear error into unknown" "! grep -q 'result unknown' '$SFT/logs/factory.jsonl'"
+
+# 4. An explicit model that is not the list's first entry is tried once.
+new_claim ENG-104
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_FAIL_MODELS="claude/claude-opus-5-6" "$SFT/bin/run.sh" ENG-104 review claude/claude-opus-5-6 > "$T/run104.out" 2>&1 || rc=$?
+ok "explicit model: exits 1 after one clear failure" "[ $rc = 1 ]"
+ok "explicit model: makes exactly one worker-start and never tries the first entry" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'claude-sonnet-5-6' '$STUB_LOG'"
+ok "explicit model: logs the failed model and worker start FAILED" "jq -se 'map(select(.issue==\"ENG-104\" and (.result | contains(\"model claude/claude-opus-5-6 failed to start: clear start error for claude/claude-opus-5-6\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null && grep -q '\"issue\":\"ENG-104\".*\"result\":\"worker start FAILED\"' '$SFT/logs/factory.jsonl'"
+ok "explicit model: records no dispatch on the claim" "jq -e 'has(\"dispatchId\")|not' '$SFT/state/claims/test-app/ENG-104/state.json' >/dev/null"
+
+# 5. An unknown or timed out start logs it and starts no other model.
+new_claim ENG-105
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_UNKNOWN_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-105 review claude/claude-sonnet-5-6 > "$T/run105.out" 2>&1 || rc=$?
+ok "unknown start: exits 1" "[ $rc = 1 ]"
+ok "unknown start: makes exactly one worker-start and starts no second model" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'claude-opus-5-6' '$STUB_LOG'"
+ok "unknown start: logs that the result is unknown and starts no other model" "jq -se 'map(select(.issue==\"ENG-105\" and (.result | contains(\"worker start result unknown for model claude/claude-sonnet-5-6: timed out waiting for worker; starting no other model\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+ok "unknown start: records no dispatch on the claim" "jq -e 'has(\"dispatchId\")|not' '$SFT/state/claims/test-app/ENG-105/state.json' >/dev/null"
+
+# 5b. A nonzero exit with empty output (rc 137) is unknown and starts no other model.
+new_claim ENG-110
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_EMPTY_EXIT_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-110 review claude/claude-sonnet-5-6 > "$T/run110.out" 2>&1 || rc=$?
+ok "empty exit 137: exits 1" "[ $rc = 1 ]"
+ok "empty exit 137: makes exactly one worker-start and starts no second model" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'claude-opus-5-6' '$STUB_LOG'"
+ok "empty exit 137: logs unknown and starts no other model" "jq -se 'map(select(.issue==\"ENG-110\" and (.result | contains(\"worker start result unknown for model claude/claude-sonnet-5-6\")) and (.result | contains(\"starting no other model\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+ok "empty exit 137: records no dispatch on the claim" "jq -e 'has(\"dispatchId\")|not' '$SFT/state/claims/test-app/ENG-110/state.json' >/dev/null"
+
+# 5c. A lost connection (runtime_unavailable) is unknown and starts no other model.
+new_claim ENG-111
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_LOST_CONNECTION_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-111 review claude/claude-sonnet-5-6 > "$T/run111.out" 2>&1 || rc=$?
+ok "lost connection: exits 1" "[ $rc = 1 ]"
+ok "lost connection: makes exactly one worker-start and starts no second model" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'claude-opus-5-6' '$STUB_LOG'"
+ok "lost connection: logs unknown with the lost-connection reason and starts no other model" "jq -se 'map(select(.issue==\"ENG-111\" and (.result | contains(\"worker start result unknown for model claude/claude-sonnet-5-6: Orca closed the connection before responding.; starting no other model\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+ok "lost connection: records no dispatch on the claim" "jq -e 'has(\"dispatchId\")|not' '$SFT/state/claims/test-app/ENG-111/state.json' >/dev/null"
+
+# 5d. A clear invalid_argument error whose message says "Unknown model" still falls back.
+new_claim ENG-112
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_INVALID_ARGUMENT_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-112 review claude/claude-sonnet-5-6 > "$T/run112.out" 2>&1 || rc=$?
+ok "unknown word: exits 0 after falling back to the second model" "[ $rc = 0 ]"
+ok "unknown word: makes exactly two worker-start calls" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 2 ]"
+ok "unknown word: the second call uses --agent claude --model claude-opus-5-6" "grep '^orca orchestration worker-start ' '$STUB_LOG' | sed -n 2p | grep -q -- '--agent claude --model claude-opus-5-6 '"
+ok "unknown word: records the second model's dispatch on the claim" "jq -e '.dispatchId==\"disp-run-1\"' '$SFT/state/claims/test-app/ENG-112/state.json' >/dev/null"
+ok "unknown word: logs the invalid_argument clear error and the started second model" "jq -se 'map(select(.issue==\"ENG-112\" and (.result | contains(\"model claude/claude-sonnet-5-6 failed to start: Unknown model claude-sonnet-5-6\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null && jq -se 'map(select(.issue==\"ENG-112\" and (.result | contains(\"worker started claude/claude-opus-5-6 dispatch disp-run-1\")))) | length==1 and (.[0].model==\"claude/claude-opus-5-6\")' '$SFT/logs/factory.jsonl' >/dev/null"
+
+# 5e. A nonzero exit with non-JSON output is unknown and starts no other model.
+new_claim ENG-113
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_NONJSON_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-113 review claude/claude-sonnet-5-6 > "$T/run113.out" 2>&1 || rc=$?
+ok "non-JSON exit 1: exits 1" "[ $rc = 1 ]"
+ok "non-JSON exit 1: makes exactly one worker-start and starts no second model" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'claude-opus-5-6' '$STUB_LOG'"
+ok "non-JSON exit 1: logs unknown and starts no other model" "jq -se 'map(select(.issue==\"ENG-113\" and (.result | contains(\"worker start result unknown for model claude/claude-sonnet-5-6\")) and (.result | contains(\"starting no other model\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+ok "non-JSON exit 1: records no dispatch on the claim" "jq -e 'has(\"dispatchId\")|not' '$SFT/state/claims/test-app/ENG-113/state.json' >/dev/null"
+
+# 5f. outcome_unknown with a nonzero exit stays unknown and starts no other model.
+new_claim ENG-114
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_OUTCOME_UNKNOWN_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-114 review claude/claude-sonnet-5-6 > "$T/run114.out" 2>&1 || rc=$?
+ok "outcome_unknown: exits 1" "[ $rc = 1 ]"
+ok "outcome_unknown: makes exactly one worker-start and starts no second model" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'claude-opus-5-6' '$STUB_LOG'"
+ok "outcome_unknown: logs unknown and starts no other model" "jq -se 'map(select(.issue==\"ENG-114\" and (.result | contains(\"worker start result unknown for model claude/claude-sonnet-5-6\")) and (.result | contains(\"starting no other model\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+ok "outcome_unknown: records no dispatch on the claim" "jq -e 'has(\"dispatchId\")|not' '$SFT/state/claims/test-app/ENG-114/state.json' >/dev/null"
+
+# 5g. start_failure_kind parses stdout JSON only and classifies nonzero exits by response.
+classify() { # JSON RC
+  ( cd "$SFT/bin" && bash -c '. ./lib.sh; start_failure_kind "$1" "$2"' _ "$1" "$2" )
+}
+k=$(classify '{"ok":false,"error":{"code":"invalid_argument","message":"Unknown model x"}}' 1)
+ok "classify: stdout-only JSON ok:false with exit 1 is a clear error" "[ \"$k\" = error ]"
+k=$(classify '{"ok":false,"error":{"code":"invalid_argument","message":"Unknown model x"}}' 137)
+ok "classify: signal exit with stdout JSON is unknown" "[ \"$k\" = unknown ]"
+k=$(classify 'not json' 1)
+ok "classify: non-JSON with exit 1 is unknown" "[ \"$k\" = unknown ]"
+k=$(classify '' 1)
+ok "classify: empty output with exit 1 is unknown" "[ \"$k\" = unknown ]"
+k=$(classify '{"ok":false,"error":{"code":"runtime_unavailable","message":"connection closed"}}' 1)
+ok "classify: runtime_unavailable with exit 1 is unknown" "[ \"$k\" = unknown ]"
+k=$(classify '{"ok":false,"error":{"code":"outcome_unknown","message":"worker start outcome unknown"}}' 1)
+ok "classify: outcome_unknown with exit 1 is unknown" "[ \"$k\" = unknown ]"
+k=$(classify '{"ok":false,"error":{"message":"timed out waiting for worker"}}' 1)
+ok "classify: timeout message with exit 1 is unknown" "[ \"$k\" = unknown ]"
+k=$(classify '' 137)
+ok "classify: empty output with signal exit 137 is unknown" "[ \"$k\" = unknown ]"
+k=$(classify '{"ok":false,"error":{"message":"unknown model: claude-sonnet-5-6"}}' 1)
+ok "classify: explicit unknown model error message is a clear error" "[ \"$k\" = error ]"
+k=$(classify '{"ok":false,"error":{"message":"Unknown agent: claude"}}' 1)
+ok "classify: explicit Unknown agent error message is a clear error" "[ \"$k\" = error ]"
+k=$(classify '{"ok":false,"result":{"dispatchId":"disp-failed-1","state":"failed","failedStage":"launch","lastError":"agent launch failed"}}' 1)
+ok "classify: real failed receipt with a dispatch id is a clear error" "[ \"$k\" = error ]"
+k=$(classify '{"ok":false,"result":{"dispatchId":"disp-failed-1","state":"failed","failedStage":"ready","lastError":"timed out waiting for worker"}}' 1)
+ok "classify: failed receipt whose lastError timed out is unknown" "[ \"$k\" = unknown ]"
+k=$(classify '{"ok":false,"result":{"dispatchId":"disp-unknown-1","state":"outcome_unknown","lastError":"not observed"}}' 1)
+ok "classify: outcome_unknown receipt is unknown" "[ \"$k\" = unknown ]"
+k=$(classify '{"ok":true,"result":{"dispatchId":"disp-unknown-1","state":"outcome_unknown","stage":"turn_start_unobserved"}}' 0)
+ok "classify: unobserved turn outcome_unknown with exit 0 is still unknown" "[ \"$k\" = unknown ]"
+k=$(classify '{"ok":false,"result":{"dispatchId":"disp-failed-1","state":"failed","lastError":"agent launch failed"}}' 137)
+ok "classify: signal exit with a failed receipt is unknown" "[ \"$k\" = unknown ]"
+kind() { # JSON RC
+  ( cd "$SFT/bin" && bash -c '. ./lib.sh; worker_start_kind "$1" "$2"' _ "$1" "$2" )
+}
+k=$(kind '{"ok":true,"result":{"dispatchId":"disp-run-1"}}' 0)
+ok "classify: ok:true with a dispatch id and no state is started" "[ \"$k\" = started ]"
+k=$(kind '{"ok":true,"result":{"dispatchId":"disp-ready-1","state":"ready"}}' 0)
+ok "classify: ready receipt is started" "[ \"$k\" = started ]"
+k=$(kind '{"ok":true,"result":{"dispatchId":"disp-starting-1","state":"starting"}}' 0)
+ok "classify: starting receipt is a live worker and is started" "[ \"$k\" = started ]"
+k=$(kind '{"ok":false,"result":{"dispatchId":"disp-failed-1","state":"failed","lastError":"agent launch failed"}}' 1)
+ok "classify: failed receipt is an error for worker_start_kind" "[ \"$k\" = error ]"
+
+# 5h. A real failed receipt with a dispatch id falls back, does not record the dead dispatch and reports residual resources.
+new_claim ENG-115
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_FAILED_RECEIPT_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-115 review claude/claude-sonnet-5-6 > "$T/run115.out" 2>&1 || rc=$?
+ok "failed receipt: exits 0 after falling back to the second model" "[ $rc = 0 ]"
+ok "failed receipt: makes exactly two worker-start calls" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 2 ]"
+ok "failed receipt: the second call uses --agent claude --model claude-opus-5-6" "grep '^orca orchestration worker-start ' '$STUB_LOG' | sed -n 2p | grep -q -- '--agent claude --model claude-opus-5-6 '"
+ok "failed receipt: records the live dispatch on the claim, never the failed receipt dispatch" "jq -e '.dispatchId==\"disp-run-1\" and .stage==\"review\"' '$SFT/state/claims/test-app/ENG-115/state.json' >/dev/null && ! grep -q 'disp-failed-1' '$SFT/logs/factory.jsonl'"
+ok "failed receipt: logs lastError and residual resources as the reason once" "jq -se 'map(select(.issue==\"ENG-115\" and (.result | contains(\"model claude/claude-sonnet-5-6 failed to start: agent launch failed for claude/claude-sonnet-5-6; residual resources: terminal term-failed-1\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+ok "failed receipt: logs the started second model" "jq -se 'map(select(.issue==\"ENG-115\" and (.result | contains(\"worker started claude/claude-opus-5-6 dispatch disp-run-1\")))) | length==1 and (.[0].model==\"claude/claude-opus-5-6\")' '$SFT/logs/factory.jsonl' >/dev/null"
+
+# 5i. A failed receipt whose lastError timed out is unknown: no second model, dispatch recorded, recovery reported.
+new_claim ENG-116
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_FAILED_TIMEOUT_RECEIPT_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-116 review claude/claude-sonnet-5-6 > "$T/run116.out" 2>&1 || rc=$?
+ok "failed timeout receipt: exits 1 and starts no second model" "[ $rc = 1 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'claude-opus-5-6' '$STUB_LOG'"
+ok "failed timeout receipt: records the possible live dispatch on the claim" "jq -e '.dispatchId==\"disp-timeout-1\" and .stage==\"review\"' '$SFT/state/claims/test-app/ENG-116/state.json' >/dev/null"
+ok "failed timeout receipt: logs unknown, dispatch, recovery and residual resources" "jq -se 'map(select(.issue==\"ENG-116\" and (.result | contains(\"worker start result unknown for model claude/claude-sonnet-5-6: timed out waiting for worker to become ready\")) and (.result | contains(\"dispatch disp-timeout-1 recorded on the claim\")) and (.result | contains(\"recovery: orca orchestration worker-show --dispatch disp-timeout-1 --json\")) and (.result | contains(\"residual resources: terminal term-timeout-1\")) and (.result | contains(\"starting no other model\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+
+# 5j. A real outcome_unknown receipt is unknown: no second model, dispatch recorded, recovery and residual resources reported.
+new_claim ENG-117
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_OUTCOME_UNKNOWN_RECEIPT_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-117 review claude/claude-sonnet-5-6 > "$T/run117.out" 2>&1 || rc=$?
+ok "outcome_unknown receipt: exits 1 and starts no second model" "[ $rc = 1 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'claude-opus-5-6' '$STUB_LOG'"
+ok "outcome_unknown receipt: records the possible live dispatch on the claim" "jq -e '.dispatchId==\"disp-unknown-1\" and .stage==\"review\"' '$SFT/state/claims/test-app/ENG-117/state.json' >/dev/null"
+ok "outcome_unknown receipt: logs unknown, dispatch, recovery and residual resources" "jq -se 'map(select(.issue==\"ENG-117\" and (.result | contains(\"worker start result unknown for model claude/claude-sonnet-5-6: start outcome not observed\")) and (.result | contains(\"dispatch disp-unknown-1 recorded on the claim\")) and (.result | contains(\"recovery:\")) and (.result | contains(\"disposition\")) and (.result | contains(\"residual resources: terminal term-unknown-1\")) and (.result | contains(\"starting no other model\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+ok "outcome_unknown receipt: logs no worker_start event" "jq -se 'map(select(.issue==\"ENG-117\" and .event==\"worker_start\")) | length==0' '$SFT/logs/factory.jsonl' >/dev/null"
+
+# 5k. An unobserved turn start returns ok:true exit 0 with state outcome_unknown: still unknown, no second model.
+new_claim ENG-118
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_UNOBSERVED_TURN_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-118 review claude/claude-sonnet-5-6 > "$T/run118.out" 2>&1 || rc=$?
+ok "unobserved turn: exits 1 and starts no second model" "[ $rc = 1 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'claude-opus-5-6' '$STUB_LOG'"
+ok "unobserved turn: records the possible live dispatch on the claim" "jq -e '.dispatchId==\"disp-unobserved-1\" and .stage==\"review\"' '$SFT/state/claims/test-app/ENG-118/state.json' >/dev/null"
+ok "unobserved turn: logs unknown, dispatch and next-step recovery guidance" "jq -se 'map(select(.issue==\"ENG-118\" and (.result | contains(\"worker start result unknown for model claude/claude-sonnet-5-6: outcome_unknown\")) and (.result | contains(\"dispatch disp-unobserved-1 recorded on the claim\")) and (.result | contains(\"recovery: Task typed in but the worker has not been seen starting\")) and (.result | contains(\"starting no other model\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+ok "unobserved turn: logs no worker_start event" "jq -se 'map(select(.issue==\"ENG-118\" and .event==\"worker_start\")) | length==0' '$SFT/logs/factory.jsonl' >/dev/null"
+
+# 5l. A starting receipt is a live worker: record it as started and do not try another model.
+new_claim ENG-119
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_STARTING_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-119 review claude/claude-sonnet-5-6 > "$T/run119.out" 2>&1 || rc=$?
+ok "starting receipt: exits 0 with one worker-start and no fallback" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'claude-opus-5-6' '$STUB_LOG'"
+ok "starting receipt: records the dispatch and logs the worker as started" "jq -e '.dispatchId==\"disp-starting-1\" and .stage==\"review\"' '$SFT/state/claims/test-app/ENG-119/state.json' >/dev/null && jq -se 'map(select(.issue==\"ENG-119\" and (.result | contains(\"worker started claude/claude-sonnet-5-6 dispatch disp-starting-1\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+
+# 5m. An explicit unknown model message (no error code) or Unknown agent is a clear error and falls back.
+new_claim ENG-120
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_UNKNOWN_MESSAGE_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-120 review claude/claude-sonnet-5-6 > "$T/run120.out" 2>&1 || rc=$?
+ok "unknown model message: exits 0 after falling back to the second model" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 2 ] && grep '^orca orchestration worker-start ' '$STUB_LOG' | sed -n 2p | grep -q -- '--agent claude --model claude-opus-5-6 '"
+ok "unknown model message: logs the clear error reason and no unknown outcome" "jq -se 'map(select(.issue==\"ENG-120\" and (.result | contains(\"model claude/claude-sonnet-5-6 failed to start: unknown model: claude/claude-sonnet-5-6\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null && ! grep -q 'result unknown' '$SFT/logs/factory.jsonl'"
+new_claim ENG-121
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_UNKNOWN_AGENT_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-121 review claude/claude-sonnet-5-6 > "$T/run121.out" 2>&1 || rc=$?
+ok "Unknown agent message: exits 0 after falling back to the second model" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 2 ]"
+ok "Unknown agent message: logs the clear error reason and no unknown outcome" "jq -se 'map(select(.issue==\"ENG-121\" and (.result | contains(\"model claude/claude-sonnet-5-6 failed to start: Unknown agent: claude\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null && ! grep -q 'result unknown' '$SFT/logs/factory.jsonl'"
+
+# 6. Every candidate fails with a clear error.
+new_claim ENG-106
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_FAIL_MODELS="claude/claude-sonnet-5-6 claude/claude-opus-5-6" "$SFT/bin/run.sh" ENG-106 review claude/claude-sonnet-5-6 > "$T/run106.out" 2>&1 || rc=$?
+ok "all fail: exits 1 and makes two worker-start calls" "[ $rc = 1 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 2 ]"
+ok "all fail: logs both failed models and one worker start FAILED" "jq -se 'map(select(.issue==\"ENG-106\" and (.result | contains(\"model claude/claude-sonnet-5-6 failed to start:\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null && jq -se 'map(select(.issue==\"ENG-106\" and (.result | contains(\"model claude/claude-opus-5-6 failed to start:\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null && jq -se 'map(select(.issue==\"ENG-106\" and .result==\"worker start FAILED\")) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
+ok "all fail: records no dispatch on the claim" "jq -e 'has(\"dispatchId\")|not' '$SFT/state/claims/test-app/ENG-106/state.json' >/dev/null"
+
+# 7. Worker logging for a claude/ start, with and without a reported cost.
+new_claim ENG-107
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-107 review claude/claude-sonnet-5-6 > "$T/run107.out" 2>&1 || rc=$?
+ok "claude logging: one worker_start line names the policy model with no cost key" "[ $rc = 0 ] && jq -se 'map(select(.event==\"worker_start\" and .issue==\"ENG-107\")) | length==1 and (.[0] | .model==\"claude/claude-sonnet-5-6\" and .dispatch==\"disp-run-1\" and (has(\"cost\")|not))' '$SFT/logs/factory.jsonl' >/dev/null"
+new_claim ENG-108
+: > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_COST=0.42 "$SFT/bin/run.sh" ENG-108 review claude/claude-sonnet-5-6 > "$T/run108.out" 2>&1 || rc=$?
+ok "claude logging: a reported cost lands on the worker_start line" "[ $rc = 0 ] && jq -se 'map(select(.event==\"worker_start\" and .issue==\"ENG-108\")) | length==1 and (.[0] | .model==\"claude/claude-sonnet-5-6\" and .cost==0.42)' '$SFT/logs/factory.jsonl' >/dev/null"
+
+# 8. Liveness helpers work for a claude worker reported by worker-show.
+: > "$STUB_LOG"
+rc=0; ( cd "$SFT/bin" && WORKER_SHOW_STATE=running bash -c '. ./lib.sh; worker_live disp-live-1' ) || rc=$?
+ok "liveness: running claude worker is live" "[ $rc = 0 ]"
+rc=0; ( cd "$SFT/bin" && WORKER_SHOW_STATE=running bash -c '. ./lib.sh; worker_settled disp-live-1' ) || rc=$?
+ok "liveness: running claude worker is not settled" "[ $rc != 0 ]"
+rc=0; ( cd "$SFT/bin" && WORKER_SHOW_STATE=settled bash -c '. ./lib.sh; worker_settled disp-live-1' ) || rc=$?
+ok "liveness: settled claude worker is settled" "[ $rc = 0 ]"
+rc=0; ( cd "$SFT/bin" && WORKER_SHOW_STATE=settled bash -c '. ./lib.sh; worker_live disp-live-1' ) || rc=$?
+ok "liveness: settled claude worker is not live" "[ $rc != 0 ]"
+ok "liveness: worker-show was queried" "grep -q '^orca orchestration worker-show --dispatch disp-live-1 --json' '$STUB_LOG'"
+
+# 9. Prompt parity: claude/ and OpenCode review starts get the same read-only spec.
+new_claim ENG-109
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc1=0; "$SFT/bin/run.sh" ENG-109 review claude/claude-sonnet-5-6 > "$T/run109a.out" 2>&1 || rc1=$?
+cp "$SFT/tmp/ENG-109-review.md" "$T/review-claude.md"
+rc2=0; "$SFT/bin/run.sh" ENG-109 review stub/opencode-reviewer > "$T/run109b.out" 2>&1 || rc2=$?
+cp "$SFT/tmp/ENG-109-review.md" "$T/review-opencode.md"
+ok "prompt parity: both review starts exit 0" "[ $rc1 = 0 ] && [ $rc2 = 0 ]"
+ok "prompt parity: claude/ and OpenCode review specs are byte identical" "cmp -s '$T/review-claude.md' '$T/review-opencode.md'"
+ok "prompt parity: the review spec carries the read-only instruction" "grep -q 'read only: change no files, no commits' '$T/review-claude.md'"
+ok "prompt parity: one claude and one opencode worker-start were recorded" "grep -q '^orca orchestration worker-start .* --agent claude --model claude-sonnet-5-6 ' '$STUB_LOG' && grep -q '^orca orchestration worker-start .* --agent opencode --model stub/opencode-reviewer ' '$STUB_LOG'"
+
+# 10. validate-policy accepts claude/<model> and rejects a model id with no provider prefix.
+V="$D/setup/validate-policy.sh"
+"$V" "$SFT/intake-policy.json" > "$T/log/val582" 2>&1; rc=$?
+ok "validate-policy: accepts claude/<model> with no FAIL for the model lists" "[ $rc = 0 ] && ! grep -q '^FAIL  models' '$T/log/val582'"
+ok "validate-policy: the model check names the claude/<model> form" "grep -q '^PASS  models: every entry is <provider>/<model-id>, and claude/<model>' '$T/log/val582'"
+jq '.models["code-reviewer"]=["openrouter/acme/claude-sonnet-5-6"]' "$SFT/intake-policy.json" > "$T/slash-model-policy.json"
+"$V" "$T/slash-model-policy.json" > "$T/log/val582slash" 2>&1; rc=$?
+ok "validate-policy: accepts model ids with extra slashes after the provider" "[ $rc = 0 ] && ! grep -q '^FAIL  models' '$T/log/val582slash'"
+jq '.models["code-reviewer"]=["openrouter/vendor/model@2026","opencode-go/model+v2"]' "$SFT/intake-policy.json" > "$T/at-plus-model-policy.json"
+"$V" "$T/at-plus-model-policy.json" > "$T/log/val582at" 2>&1; rc=$?
+ok "validate-policy: accepts model ids containing @ or +" "[ $rc = 0 ] && ! grep -q '^FAIL  models' '$T/log/val582at'"
+jq '.models["code-reviewer"]=["no-provider-prefix"]' "$SFT/intake-policy.json" > "$T/bad-model-policy.json"
+"$V" "$T/bad-model-policy.json" > "$T/log/val582bad" 2>&1; rc=$?
+ok "validate-policy: rejects a model id with no provider prefix" "[ $rc = 1 ] && grep -q '^FAIL  models: every entry is <provider>/<model-id>, and claude/<model>' '$T/log/val582bad'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

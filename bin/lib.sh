@@ -22,7 +22,13 @@ log_worker() {
   log "$1" "$2" "worker started $3 dispatch $4" "$x"
 }
 now_epoch() { date -u +%s; }
-iso_to_epoch() { date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$1" +%s 2>/dev/null; }
+# BSD date (macOS) first, then GNU date (Linux). GNU date -d also accepts "" and words like "now", so only the exact
+# timestamp form reaches it: anything else stays an error on both systems.
+iso_to_epoch() {
+  date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$1" +%s 2>/dev/null && return 0
+  [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 1
+  date -u -d "$1" +%s 2>/dev/null
+}
 # Newest of heartbeatAt, stageStartedAt, updatedAt, startedAt. A stage change is progress
 # by itself, and merge.sh writes heartbeatAt while it waits on CI, so count from whichever
 # is newer. ISO-8601 UTC timestamps sort chronologically as strings.
@@ -53,18 +59,486 @@ policy() { jq -r "$1" "$POL"; }
 # Minutes to wait for the Code Reviewer bot: stageRouting.botReplyTimeoutMinutes when it is a whole
 # number from 3 to 30, otherwise 10 (missing, non-numeric or out of range).
 bot_reply_timeout() { policy '(.stageRouting.botReplyTimeoutMinutes // 10) as $t | if ($t|type)=="number" and $t==($t|floor) and $t>=3 and $t<=30 then $t else 10 end'; }
+# Read one worker through worker-show --json --full and fill the WORKER_* variables from both
+# the full shape (worker.state/stage, projection.stage.detail/activity, projection.resource.terminalState)
+# and the concise shape. Succeeds (0) only when worker-show returns JSON with .ok true; a failed,
+# empty or unreadable status query never reports a worker state.
+worker_show_fields() { # DISPATCH
+  local o line
+  WORKER_STATE=""; WORKER_STAGE=""; WORKER_DETAIL=""; WORKER_ACTIVITY=""
+  WORKER_TERMINAL=""; WORKER_LIVENESS=""; WORKER_UPDATED=""; WORKER_COMPLETED=""; WORKER_PROGRESS=""
+  [ -n "$1" ] || return 1
+  o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || return 1
+  [ -n "$o" ] || return 1
+  printf '%s' "$o" | jq -e '.ok == true and (.result | type == "object")' >/dev/null 2>&1 || return 1
+  line=$(printf '%s' "$o" | jq -r '
+    [ (.result.worker.state // .result.state // ""),
+      (.result.worker.stage // .result.stage // ""),
+      (.result.projection.stage.detail // .result.stage // ""),
+      (.result.projection.stage.activity // .result.activity // ""),
+      (.result.projection.resource.terminalState // .result.terminalResource.releaseState // .result.terminalState // ""),
+      (.result.projection.liveness.verdict // .result.liveness // ""),
+      (.result.worker.updatedAt // ""),
+      (.result.dispatch.completedAt // ""),
+      (.result.dispatch.progressUpdatedAt // "")
+    ] | map(if . == null then "" else tostring end) | join("|")' 2>/dev/null) || return 1
+  IFS='|' read -r WORKER_STATE WORKER_STAGE WORKER_DETAIL WORKER_ACTIVITY WORKER_TERMINAL WORKER_LIVENESS WORKER_UPDATED WORKER_COMPLETED WORKER_PROGRESS <<< "$line"
+  return 0
+}
+# True when the values from worker_show_fields describe a settled worker. Real Orca reports
+# succeeded/failed as worker state succeeded/failed with worker stage settled and detail settled,
+# and a stopped worker as state stopped with stage/detail process_stopped.
+worker_state_settled() {
+  case "$WORKER_STATE" in succeeded|failed|stopped|abandoned) return 0;; esac
+  case "$WORKER_STAGE" in settled|process_stopped|released) return 0;; esac
+  case "$WORKER_DETAIL" in settled|process_stopped|released) return 0;; esac
+  return 1
+}
 # True when DISPATCH names a worker that has not settled yet.
 worker_live() { # DISPATCH -> 0 if worker is still running
-  [ -n "$1" ] || return 1
-  local o; o=$(orca orchestration worker-show --dispatch "$1" --json 2>/dev/null) || return 1
-  [ "$(echo "$o" | jq -r '.result.stage // "gone"')" != "settled" ] && [ "$(echo "$o" | jq -r '.ok')" = "true" ]
+  worker_show_fields "$1" || return 1
+  ! worker_state_settled
 }
-# True only when worker-show succeeds and reports stage settled. A failed, timed-out or
+# True only when worker-show succeeds and reports a settled worker. A failed, timed-out or
 # unreadable status query is not confirmation that the worker stopped.
 worker_settled() { # DISPATCH -> 0 only if confirmed settled
+  worker_show_fields "$1" || return 1
+  worker_state_settled
+}
+# Normalize the timestamp shapes Orca returns (a space or T separator, optional fractional
+# seconds and trailing Z) to %Y-%m-%dT%H:%M:%SZ and parse it as UTC epoch seconds.
+ts_to_epoch() { # TIMESTAMP
+  local t=${1// /T}
+  [ -n "$t" ] || return 1
+  t=$(printf '%s' "$t" | sed -E 's/\.[0-9]+(Z?)$/\1/')
+  case "$t" in *Z) ;; *) t="${t}Z";; esac
+  iso_to_epoch "$t"
+}
+# Return code from the close helpers when an idle-only check aborts because the refreshed
+# worker is no longer idle (or its status can no longer be read). Callers skip it quietly.
+SF_STOP_ABORTED=10
+# True when worker_show_fields reports a live worker whose turn is finished.
+worker_activity_idle() {
+  case "$WORKER_ACTIVITY" in done|idle) return 0;; esac
+  return 1
+}
+# Optional idle observation guard for the cleanup idle-only close path. When
+# SF_IDLE_GUARD_MARKER names the claim's idle marker file for DISPATCH, a fresh worker-show
+# whose WORKER_PROGRESS is newer than the marker resets the marker to that progress time and
+# aborts the close with SF_STOP_ABORTED, so a worker that did more work after the observation
+# is not stopped before a full idle interval from that work. Missing or unreadable progress is
+# ignored. SF_IDLE_GUARD_RESET is 1 when a reset happened.
+SF_IDLE_GUARD_MARKER=""
+SF_IDLE_GUARD_RESET=0
+idle_progress_guard() { # DISPATCH
+  local D=$1 M=$SF_IDLE_GUARD_MARKER since prog tmp
+  SF_IDLE_GUARD_RESET=0
+  [ -n "$M" ] || return 0
+  [ -f "$M" ] || return 0
+  since=$(jq -r '.firstIdleAt // empty' "$M" 2>/dev/null) || return 0
+  case "$since" in ''|*[!0-9]*) return 0;; esac
+  [ -n "${WORKER_PROGRESS:-}" ] || return 0
+  prog=$(ts_to_epoch "$WORKER_PROGRESS" 2>/dev/null) || return 0
+  case "$prog" in ''|*[!0-9]*) return 0;; esac
+  [ "$prog" -gt "$since" ] || return 0
+  tmp="$M.tmp.$$"
+  if printf '{"dispatchId":"%s","firstIdleAt":%s}\n' "$D" "$prog" > "$tmp" && mv "$tmp" "$M"; then
+    SF_IDLE_GUARD_RESET=1
+  else
+    rm -f "$tmp"
+  fi
+  return "$SF_STOP_ABORTED"
+}
+# Call worker-release without a status precheck. Used by worker_release_terminal and by the
+# watchdog fail-safe when worker-show is unreadable. A retained terminal means the user chose
+# to keep it open: it is not an error to retry, so it is accepted as handled and recorded on
+# the claim so later sweeps do not warn about it forever.
+worker_release_call() { # DISPATCH
+  local D=$1 OUT RC STATE
+  OUT=$(orca orchestration worker-release --dispatch "$D" --json 2>/dev/null); RC=$?
+  [ $RC -eq 0 ] || return 1
+  [ -n "$OUT" ] || return 1
+  printf '%s' "$OUT" | jq -e '.ok == true' >/dev/null 2>&1 || return 1
+  STATE=$(printf '%s' "$OUT" | jq -r '.result.state // .state // empty' 2>/dev/null)
+  case "$STATE" in released|already_released|retained) return 0;; *) return 1;; esac
+}
+# Release the terminal of a settled worker with worker-release, or confirm it is already
+# released. A settled worker can still own a reclaimable terminal, and worker-stop on a
+# settled dispatch only fences it (alreadySettled, processAction none) without closing that
+# terminal, so release is the accurate action for a finished worker. Returns 0 when Orca
+# confirms the terminal is released or retained by the user; release_pending, release_unknown
+# or a failed call are not confirmation. With FAILSAFE=1 (the watchdog path), an unreadable
+# refreshed status still tries the fail-safe stop; once STOPPED=1 reports worker-stop already
+# ran, it only retries worker-release so a worker is never stopped twice.
+worker_release_terminal() { # DISPATCH [FAILSAFE] [STOPPED]
+  local D=$1 FAILSAFE=${2:-0} STOPPED=${3:-0}
+  if ! worker_show_fields "$D"; then
+    [ "$FAILSAFE" = 1 ] || return 1
+    if [ "$STOPPED" = 1 ]; then worker_release_call "$D"; return $?; fi
+    worker_stop_unstatused "$D"
+    return $?
+  fi
+  if [ "$WORKER_TERMINAL" = released ]; then return 0; fi
+  worker_state_settled || return 1
+  worker_release_call "$D"
+}
+# Stop a live worker with worker-stop. If the worker settled while the stop ran, Orca reports
+# alreadySettled without closing its terminal, so fall through to releasing that terminal.
+# With IDLE_ONLY=1, re-read the status before stopping and abort (SF_STOP_ABORTED) when a worker
+# that is still live is not idle; the watchdog (IDLE_ONLY=0) may still stop a working worker.
+# With FAILSAFE=1 (watchdog only), a refreshed worker-show that becomes unreadable falls back
+# to the fail-safe stop or, after worker-stop already ran, a direct release. Returns 0 only
+# when Orca confirms the worker stopped or its terminal was released.
+worker_stop_running() { # DISPATCH [IDLE_ONLY] [FAILSAFE]
+  local D=$1 IDLE_ONLY=${2:-0} FAILSAFE=${3:-0} OUT RC STATE ALREADY PROC
+  if ! worker_show_fields "$D"; then
+    if [ "$IDLE_ONLY" = 1 ]; then return "$SF_STOP_ABORTED"; fi
+    if [ "$FAILSAFE" = 1 ]; then worker_stop_unstatused "$D"; return $?; fi
+    return 1
+  fi
+  if worker_state_settled; then
+    if [ "$WORKER_TERMINAL" = released ]; then return 0; fi
+    worker_release_terminal "$D" "$FAILSAFE" 0
+    return $?
+  fi
+  if [ "$IDLE_ONLY" = 1 ]; then
+    if ! worker_activity_idle; then return "$SF_STOP_ABORTED"; fi
+    idle_progress_guard "$D" || return "$SF_STOP_ABORTED"
+  fi
+  OUT=$(orca orchestration worker-stop --dispatch "$D" --json 2>/dev/null); RC=$?
+  [ $RC -eq 0 ] || return 1
+  [ -n "$OUT" ] || return 1
+  printf '%s' "$OUT" | jq -e '.ok == true' >/dev/null 2>&1 || return 1
+  STATE=$(printf '%s' "$OUT" | jq -r '.result.state // .state // empty' 2>/dev/null)
+  ALREADY=$(printf '%s' "$OUT" | jq -r '.result.alreadySettled // false' 2>/dev/null)
+  if [ "$ALREADY" = true ]; then
+    worker_release_terminal "$D" "$FAILSAFE" 1
+    return $?
+  fi
+  PROC=$(printf '%s' "$OUT" | jq -r '.result.processAction // empty' 2>/dev/null)
+  case "$STATE:$PROC" in
+    stopped:closed_agent_terminal|stopped:closed_exited_terminal) return 0;;
+    stopped:*)
+      if ! worker_show_fields "$D"; then
+        if [ "$IDLE_ONLY" = 1 ]; then return "$SF_STOP_ABORTED"; fi
+        if [ "$FAILSAFE" = 1 ]; then worker_release_call "$D"; return $?; fi
+        return 1
+      fi
+      if [ "$WORKER_TERMINAL" = released ]; then return 0; fi
+      worker_state_settled || return 1
+      worker_release_terminal "$D" "$FAILSAFE" 1;;
+    *) return 1;;
+  esac
+}
+# Close the worker of DISPATCH according to its real shape: release a settled worker's open
+# terminal, or stop a live worker. With IDLE_ONLY=1, abort with SF_STOP_ABORTED when the
+# refreshed worker is live and no longer reports done/idle activity. With FAILSAFE=1 (watchdog
+# only), an unreadable refreshed status attempts the fail-safe stop. Returns 0 only when Orca
+# confirms the terminal is released or retained.
+worker_close_dispatch() { # DISPATCH [IDLE_ONLY] [FAILSAFE]
+  local D=$1 IDLE_ONLY=${2:-0} FAILSAFE=${3:-0}
+  SF_IDLE_GUARD_RESET=0
+  if ! worker_show_fields "$D"; then
+    if [ "$IDLE_ONLY" = 1 ]; then return "$SF_STOP_ABORTED"; fi
+    if [ "$FAILSAFE" = 1 ]; then worker_stop_unstatused "$D"; return $?; fi
+    return 1
+  fi
+  if worker_state_settled; then
+    if [ "$WORKER_TERMINAL" = released ]; then return 0; fi
+    worker_release_terminal "$D" "$FAILSAFE" 0
+  else
+    if [ "$IDLE_ONLY" = 1 ]; then
+      if ! worker_activity_idle; then return "$SF_STOP_ABORTED"; fi
+      idle_progress_guard "$D" || return "$SF_STOP_ABORTED"
+    fi
+    worker_stop_running "$D" "$IDLE_ONLY" "$FAILSAFE"
+  fi
+}
+# Backwards-compatible name for callers that only need a confirmed closed worker.
+stop_dispatch() { # DISPATCH [IDLE_ONLY]
+  worker_close_dispatch "$1" "${2:-0}"
+}
+# Stop a worker when worker-show is unreadable. The watchdog releases a claim after this
+# attempt, so it fails safe by still asking Orca to worker-stop instead of leaving a possibly
+# working worker alive. If Orca reports the worker already settled, try a direct release.
+worker_stop_unstatused() { # DISPATCH
+  local D=$1 OUT RC STATE ALREADY PROC
+  OUT=$(orca orchestration worker-stop --dispatch "$D" --json 2>/dev/null); RC=$?
+  [ $RC -eq 0 ] || return 1
+  [ -n "$OUT" ] || return 1
+  printf '%s' "$OUT" | jq -e '.ok == true' >/dev/null 2>&1 || return 1
+  STATE=$(printf '%s' "$OUT" | jq -r '.result.state // .state // empty' 2>/dev/null)
+  ALREADY=$(printf '%s' "$OUT" | jq -r '.result.alreadySettled // false' 2>/dev/null)
+  if [ "$ALREADY" = true ]; then
+    worker_release_call "$D"
+    return $?
+  fi
+  PROC=$(printf '%s' "$OUT" | jq -r '.result.processAction // empty' 2>/dev/null)
+  case "$STATE:$PROC" in
+    stopped:closed_agent_terminal|stopped:closed_exited_terminal) return 0;;
+    stopped:*) worker_release_call "$D";;
+    *) return 1;;
+  esac
+}
+# Stop the stage worker recorded on a claim, at most once per dispatch. A settled worker is
+# released through worker-release; a worker that has not reported stays alone at claim
+# transitions unless ALLOW_LIVE is 1 (the idle sweep and watchdog). IDLE_ONLY=1 (the idle
+# sweep and stranded-dispatch retry) also aborts quietly if a refreshed status shows the worker
+# is live and no longer idle or unreadable; the watchdog uses ALLOW_LIVE=1 without IDLE_ONLY so
+# it can still stop a working worker, and falls back to worker_stop_unstatused when either the
+# first or a refreshed worker-show is unreadable (without stopping a worker twice). With
+# EXPECTED_DISPATCH, only that dispatch is closed: when the claim names a
+# different dispatch the call skips without touching it. On a confirmed stop or release
+# (including a user-retained terminal) the claim records stoppedDispatchId and workerStoppedAt
+# and one line is logged; a failed action logs a warning and records nothing so a later sweep
+# can retry. Never fails its caller: stopping a worker must not break a release, a stage change
+# or a merge.
+stop_stage_worker() { # KEY REASON [ALLOW_LIVE] [IDLE_ONLY] [EXPECTED_DISPATCH]
+  local K=$1 REASON=$2 ALLOW_LIVE=${3:-0} IDLE_ONLY=${4:-0} EXPECTED_D=${5:-} F D STOPPED NOW RC FAILSAFE=0
+  STOP_STAGE_OUTCOME=""
+  SF_IDLE_GUARD_RESET=0
+  if [ "$ALLOW_LIVE" = 1 ] && [ "$IDLE_ONLY" != 1 ]; then FAILSAFE=1; fi
+  F="$(claim_dir "$K")/state.json"
+  [ -f "$F" ] || { STOP_STAGE_OUTCOME=skipped; return 0; }
+  D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || { STOP_STAGE_OUTCOME=skipped; return 0; }
+  [ -n "$D" ] || { STOP_STAGE_OUTCOME=skipped; return 0; }
+  if [ -n "$EXPECTED_D" ] && [ "$D" != "$EXPECTED_D" ]; then
+    STOP_STAGE_OUTCOME=skipped
+    return 0
+  fi
+  STOPPED=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)
+  [ "$STOPPED" != "$D" ] || { STOP_STAGE_OUTCOME=skipped; return 0; }
+  if ! worker_show_fields "$D"; then
+    if [ "$ALLOW_LIVE" = 1 ] && [ "$IDLE_ONLY" != 1 ]; then
+      # Watchdog fail-safe: claim is about to be released, so still attempt the stop.
+      if ! worker_stop_unstatused "$D"; then
+        echo "WARNING: worker stop failed for $D ($REASON): status unreadable" >&2
+        log "$K" worker "WARNING: worker stop failed for $D ($REASON): status unreadable"
+        STOP_STAGE_OUTCOME=failed
+        return 0
+      fi
+    elif [ "$ALLOW_LIVE" = 1 ]; then
+      echo "WARNING: worker stop failed for $D ($REASON): status unreadable" >&2
+      log "$K" worker "WARNING: worker stop failed for $D ($REASON): status unreadable"
+      STOP_STAGE_OUTCOME=failed
+      return 0
+    else
+      STOP_STAGE_OUTCOME=skipped
+      return 0
+    fi
+  else
+    if ! worker_state_settled; then
+      if [ "$ALLOW_LIVE" != 1 ]; then STOP_STAGE_OUTCOME=skipped; return 0; fi
+      if [ "$IDLE_ONLY" = 1 ]; then
+        if ! worker_activity_idle; then STOP_STAGE_OUTCOME=aborted; return 0; fi
+        if ! idle_progress_guard "$D"; then STOP_STAGE_OUTCOME=aborted; return 0; fi
+      fi
+    fi
+    worker_close_dispatch "$D" "$IDLE_ONLY" "$FAILSAFE"; RC=$?
+    if [ $RC -eq "$SF_STOP_ABORTED" ]; then STOP_STAGE_OUTCOME=aborted; return 0; fi
+    if [ $RC -ne 0 ]; then
+      echo "WARNING: worker stop failed for $D ($REASON)" >&2
+      log "$K" worker "WARNING: worker stop failed for $D ($REASON)"
+      STOP_STAGE_OUTCOME=failed
+      return 0
+    fi
+  fi
+  NOW=$(date -u +%FT%TZ)
+  if ! { jq --arg d "$D" --arg t "$NOW" \
+    'if (.dispatchId // "") == $d then .stoppedDispatchId=$d | .workerStoppedAt=$t else . end' "$F" > "$F.tmp.$$" \
+    && mv "$F.tmp.$$" "$F"; }; then
+    rm -f "$F.tmp.$$"
+  fi
+  log "$K" worker "stopped worker $D ($REASON)"
+  STOP_STAGE_OUTCOME=stopped
+  return 0
+}
+# Adds DISPATCH to the claim's staleDispatchIds array for a later retry, migrating any
+# earlier single-value staleDispatchId field (written before this array existed) into the
+# array at the same time. No-op when DISPATCH is empty or the claim file is missing.
+add_stale_dispatch() { # KEY DISPATCH
+  local K=$1 D=$2 F
+  [ -n "$D" ] || return 0
+  F="$(claim_dir "$K")/state.json"
+  [ -f "$F" ] || return 0
+  jq --arg d "$D" \
+    '(((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end) + [$d]) | unique) as $ids
+     | .staleDispatchIds = $ids | del(.staleDispatchId)' "$F" > "$F.tmp.$$" 2>/dev/null && mv "$F.tmp.$$" "$F"
+}
+# Probe a worker for the watchdog gate. One worker-show --json --full call sets:
+#   WORKER_STATUS          live, exited, unknown, or gone when DISPATCH is empty
+#   WORKER_ACTIVITY        the reported activity word, or unknown
+#   WORKER_SILENT_MIN      whole minutes since evidence.lastObservedAt, or empty when absent/unreadable
+#   WORKER_BG_WAIT         1 when projection.stage.backgroundWait is a well formed non-empty wait, 0 otherwise
+#   WORKER_DISPATCH_STATUS the dispatch status word (dispatched, completed, failed), or empty when absent/unreadable
+# Returns 0 only when the probe was readable (live or exited), 1 otherwise. Never exits.
+worker_probe() { # DISPATCH
+  WORKER_STATUS=gone; WORKER_ACTIVITY=unknown; WORKER_SILENT_MIN=; WORKER_BG_WAIT=0; WORKER_DISPATCH_STATUS=
   [ -n "$1" ] || return 1
-  local o; o=$(orca orchestration worker-show --dispatch "$1" --json 2>/dev/null) || return 1
-  printf '%s' "$o" | jq -e '.ok == true and .result.stage == "settled"' >/dev/null 2>&1
+  local o rc=0 parsed status activity silent dstatus bgwait now_ms
+  o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || rc=$?
+  # worker-show exits 1 for a missing dispatch, with error.code dispatch_not_found in the JSON.
+  # Read that response before rejecting a non-zero exit: a missing worker is gone, not unreadable.
+  if [ "$rc" -ne 0 ] && printf '%s' "$o" | jq -e '.ok == false and .error.code == "dispatch_not_found"' >/dev/null 2>&1; then
+    WORKER_STATUS=exited
+    return 0
+  fi
+  if [ "$rc" -ne 0 ]; then WORKER_STATUS=unknown; return 1; fi
+  now_ms=$(( $(now_epoch) * 1000 ))
+  parsed=$(printf '%s' "$o" | jq -r --argjson now "$now_ms" '
+    if .ok == false and .error.code == "dispatch_not_found" then "exited\tunknown\t-\t-\t-"
+    elif .ok != true then "unknown\tunknown\t-\t-\t-"
+    else
+      ((.result.projection.liveness.verdict // (if (.result.liveness|type)=="object" then .result.liveness.verdict else .result.liveness end) // "") | if type=="string" then . else "" end) as $v
+      | ((.result.projection.stage.activity // .result.activity // "") | if type=="string" then . else "" end) as $a
+      | (.result.projection.evidence.lastObservedAt) as $obs
+      | ((.result.dispatch.status // "") | if type=="string" then . else "" end) as $ds
+      | (.result.projection.stage.backgroundWait) as $bw
+      | (if $v == "live" then "live"
+         elif ($v == "exited" or $v == "stopped" or $v == "settled" or $v == "dead" or $v == "gone") then "exited"
+         else "unknown" end) as $st
+      | (if $a == "" then "unknown" else $a end) as $act
+      | (if ($obs|type) == "number" then (((($now - $obs) / 60000) | floor) | if . < 0 then 0 else . end) else "" end) as $sil
+      | (if (($bw|type) == "object"
+            and (((($bw.commands|type) == "array")
+                  and (($bw.commands | map(select((type == "string") and (length > 0))) | length) > 0))
+                 or ((($bw.since|type) == "number") and ($bw.since > 0))))
+           then "1" else "0" end) as $bg
+      | [$st, $act, (if $sil == "" then "-" else ($sil|tostring) end), (if $ds == "" then "-" else $ds end), $bg] | @tsv
+    end' 2>/dev/null) || { WORKER_STATUS=unknown; return 1; }
+  [ -n "$parsed" ] || { WORKER_STATUS=unknown; return 1; }
+  # Empty fields carry "-" because bash read with a whitespace IFS collapses consecutive tabs.
+  IFS=$'\t' read -r status activity silent dstatus bgwait <<< "$parsed"
+  [ "$silent" = "-" ] && silent=""
+  [ "$dstatus" = "-" ] && dstatus=""
+  WORKER_STATUS=${status:-unknown}
+  WORKER_ACTIVITY=${activity:-unknown}
+  WORKER_SILENT_MIN=$silent
+  WORKER_BG_WAIT=${bgwait:-0}
+  WORKER_DISPATCH_STATUS=$dstatus
+  case "$WORKER_STATUS" in
+    live|exited) return 0;;
+    *) WORKER_STATUS=unknown; return 1;;
+  esac
+}
+# stage_role STAGE: the models.<role> key for a stage name (empty for an unknown stage).
+stage_role() {
+  case $1 in
+    claimed|triage) echo triage;;
+    architect) echo architect;;
+    spec) echo spec-validator;;
+    dev) echo developer;;
+    qa) echo qa-validator;;
+    review) echo code-reviewer;;
+    fix) echo pr-maintenance;;
+  esac
+}
+# worker_agent_args MODEL: worker-start agent and model flags, one word per line.
+# claude/<model> runs in Claude Code with the prefix stripped; every other id uses OpenCode.
+worker_agent_args() {
+  case $1 in
+    claude/?*) printf '%s\n' --agent claude --model "${1#claude/}";;
+    *) printf '%s\n' --agent opencode --model "$1";;
+  esac
+}
+# model_candidates ROLE MODEL: models to try, in order, one per line, de-duplicated.
+# The whole role list is used only when MODEL is its first entry; otherwise only MODEL.
+model_candidates() {
+  local role=$1 model=$2 first
+  first=$(jq -r --arg r "$role" '.models[$r][0] // empty' "$POL" 2>/dev/null)
+  if [ -n "$first" ] && [ "$first" = "$model" ]; then
+    jq -r --arg r "$role" '.models[$r] // [] | .[] | select(type=="string" and length>0)' "$POL" 2>/dev/null | awk '!seen[$0]++'
+  elif [ -n "$model" ]; then
+    printf '%s\n' "$model"
+  fi
+}
+# worker_start_kind OUTPUT RC: classify a worker-start response as started, error (a clear
+# start failure safe to try the next model) or unknown (start nothing else). OUTPUT is the
+# worker-start stdout only; stderr is kept separate for diagnostics.
+# A .result.state receipt is read first. ready and starting are a live worker; failed is a
+# clear start failure unless lastError reports a timeout; outcome_unknown and any other state
+# are unknown. Without a receipt state, ok:true with a dispatchId is started, and a parseable
+# ok:false response with a non-empty error code or message is a clear error unless it reports
+# a timeout, outcome_unknown or runtime_unavailable. A model-id or agent error that contains
+# the word unknown stays a clear error. Signal exits (128 or above) and empty, truncated or
+# non-JSON output are unknown.
+worker_start_kind() {
+  local out=$1 rc=${2:-0}
+  [ "$rc" -ge 128 ] && { echo unknown; return 0; }
+  printf '%s' "$out" | jq -r '
+    def low: if type == "string" then ascii_downcase else "" end;
+    def tmo: test("timed out|timeout|outcome_unknown|turn_start_unobserved|runtime_unavailable");
+    def tokens: [ .. | objects | to_entries[]
+        | select(.key == "code" or .key == "state" or .key == "status" or .key == "outcome")
+        | .value | low ] | any(. == "timeout" or . == "timed_out" or . == "outcome_unknown" or . == "runtime_unavailable"
+          or test("(^|[_-])(timeout|timed_out|outcome_unknown|runtime_unavailable)($|[_-])"));
+    def messages: [ .. | objects | .message? | low ] | any(test("timed out|timeout"));
+    if type != "object" then "unknown"
+    elif (.result | type) == "object" and (.result.state | type) == "string" then
+      (.result.state | low) as $s
+      | if $s == "ready" or $s == "starting" then
+          (if (.result.dispatchId | type) == "string" and (.result.dispatchId | length) > 0 then "started" else "unknown" end)
+        elif $s == "failed" then
+          (if ((.result.lastError // "") | low | tmo) then "unknown" else "error" end)
+        else "unknown" end
+    elif .ok == true and (.result | type) == "object"
+         and (.result.dispatchId | type) == "string" and (.result.dispatchId | length) > 0 then "started"
+    elif .ok == false and (.error | type) == "object"
+         and ((((.error.message? // "") | type) == "string" and ((.error.message? // "") | length) > 0)
+              or (((.error.code? // "") | type) == "string" and ((.error.code? // "") | length) > 0)) then
+      (if (tokens or messages) then "unknown" else "error" end)
+    else "unknown" end
+  ' 2>/dev/null || echo unknown
+}
+# start_failure_kind OUTPUT RC: error or unknown for a start that did not begin (started
+# responses map to unknown here; bin/run.sh uses worker_start_kind to detect a started worker).
+start_failure_kind() {
+  local k
+  k=$(worker_start_kind "$1" "${2:-0}")
+  case $k in error|unknown) printf '%s\n' "$k";; *) echo unknown;; esac
+}
+# start_dispatch_id OUTPUT: .result.dispatchId when the response carries one.
+start_dispatch_id() {
+  printf '%s' "$1" | jq -r 'if type == "object" and (.result | type) == "object"
+    and (.result.dispatchId | type) == "string" and (.result.dispatchId | length) > 0
+    then .result.dispatchId else empty end' 2>/dev/null
+}
+# start_error_reason OUTPUT [STDERR]: first line of .result.lastError (a state receipt),
+# .error.message or .error.code, falling back to the first non-empty line of stdout and then
+# stderr, whitespace collapsed and cut to 200 characters, for the failure log line.
+start_error_reason() {
+  local out=$1 err=${2:-} msg
+  msg=$(printf '%s' "$out" | jq -r '
+    def firststr: if type == "string" and length > 0 then . else empty end;
+    if type != "object" then empty
+    elif (.result | type) == "object" and (.result.state | type) == "string" then
+      ([(.result.lastError?), (.result.failedStage?), (.result.state?)] | map(firststr) | .[0] // empty)
+    elif (.error | type) == "object" then
+      ([(.error.message?), (.error.code?)] | map(firststr) | .[0] // empty)
+    else empty end' 2>/dev/null | head -n 1 | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')
+  if [ -z "$msg" ]; then
+    msg=$(printf '%s\n' "$out" | awk 'NF {print; exit}' | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')
+  fi
+  if [ -z "$msg" ]; then
+    msg=$(printf '%s\n' "$err" | awk 'NF {print; exit}' | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')
+  fi
+  printf '%s' "$msg" | cut -c1-200
+}
+# start_outcome_note OUTPUT: recovery guidance or residual resources Orca reports for a
+# session that may be left open, as one compact line for the log; empty when none.
+start_outcome_note() {
+  local out=$1 rec res note=""
+  rec=$(printf '%s' "$out" | jq -r '
+    if type == "object" and (.result | type) == "object" then
+      ((.result.recovery // .result.next // "") | if type == "string" then . elif . == null then "" else tojson end)
+    else "" end' 2>/dev/null | tr '\n' ' ' | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//' | cut -c1-240)
+  res=$(printf '%s' "$out" | jq -r '
+    if type == "object" and (.result | type) == "object" then
+      ((.result.residualResources // []) | if type == "array" then map(if type == "string" then . else tojson end) | join(", ") else tojson end)
+    else "" end' 2>/dev/null | tr '\n' ' ' | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//' | cut -c1-240)
+  [ -n "$rec" ] && note="recovery: $rec"
+  if [ -n "$res" ]; then note="${note:+$note; }residual resources: $res"; fi
+  printf '%s' "$note"
 }
 lock_dir() {
   if [[ "$1" =~ ^pr-[0-9]+$ ]]; then
@@ -72,6 +546,17 @@ lock_dir() {
   else
     printf '%s/%s\n' "$LOCKS" "$1"
   fi
+}
+# mkdir_lock DIR
+# Create DIR, then decide the one winner with an exclusive create of DIR/token. On Linux a
+# system mkdir can exit 0 for two processes creating the same directory at once, so the
+# noclobber token is the lock. Returns 1 on failure and removes nothing, leaving any lock
+# another process holds untouched.
+mkdir_lock() {
+  local d=$1
+  mkdir "$d" 2>/dev/null || return 1
+  ( set -C; : > "$d/token" ) 2>/dev/null || return 1
+  return 0
 }
 
 . "$(dirname "${BASH_SOURCE[0]}")/projects.sh" || exit 2
@@ -102,7 +587,7 @@ claim_summary_sweep() {
 }
 case "${0##*/}" in
   lock.sh) [[ "${2:-}" =~ ^pr-[0-9]+$ ]] || return 0;; # Global locks need no project.
-  approvals.sh|release-holds.sh|recover.sh|watchdog.sh|idea-list.sh) sweep_projects "$@";;
+  approvals.sh|release-holds.sh|recover.sh|watchdog.sh|remediate.sh|idea-list.sh) sweep_projects "$@";;
   cleanup.sh)
     for _sf_arg in "$@"; do
       if [ "$_sf_arg" = "--pending" ]; then FACTORY_DEFER_PROJECT=1; break; fi

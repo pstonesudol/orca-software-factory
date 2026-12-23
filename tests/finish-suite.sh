@@ -66,7 +66,27 @@ case "$1 $2" in
       echo '{"result":{"transcript":{"messages":[{"role":"assistant","blocks":[{"type":"text","text":"SCORE_JSON: {\"label\":\"good\",\"evidence\":\"diff --git a b shows a small change.\"}\nReasoning line."}]}]}}}'
     fi;;
   "orchestration worker-show")
-    if [ "${SCORE_BLOCK:-0}" = 1 ]; then echo '{"result":{"state":"running"}}'; else echo '{"result":{"state":"succeeded"}}'; fi;;
+    case "$*" in
+      *--full*)
+        d=""; shift 2
+        while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+        if [ "${STUB_WORKER_WORKING:-0}" = 1 ]; then
+          printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"dispatched","completedAt":null,"progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"ready","stage":"input_accepted","updatedAt":"2026-01-01T00:00:00Z"},"projection":{"stage":{"worker":"ready","dispatch":"dispatched","detail":"input_accepted","activity":"working"},"liveness":{"verdict":"live","source":"execution_host"},"resource":{"releaseState":"not_requested","terminalState":"active"},"nextAction":{"kind":"none","argv":[]}}}}' "$d" "$d"
+        else
+          printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"completed","completedAt":"2026-01-01T00:00:00Z","progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"succeeded","stage":"settled","updatedAt":"2026-01-01T00:00:00Z"},"projection":{"stage":{"worker":"succeeded","dispatch":"completed","detail":"settled","activity":"unknown"},"liveness":{"verdict":"exited","source":"execution_host"},"resource":{"releaseState":"not_requested","terminalState":"reclaimable"},"nextAction":{"kind":"release","argv":["orchestration","worker-release","--dispatch","%s"]}},"terminalResource":{"releaseState":"not_requested"}}}' "$d" "$d" "$d"
+        fi;;
+      *) if [ "${SCORE_BLOCK:-0}" = 1 ]; then echo '{"result":{"state":"running"}}'; else echo '{"result":{"state":"succeeded"}}'; fi;;
+    esac;;
+  "orchestration worker-stop")
+    d=""; shift 2
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    if [ "${STUB_STOP_FAIL:-0}" = 1 ] && [ -z "${STUB_STOP_FAIL_DISP:-}" ]; then echo '{"ok":false,"error":"stub worker-stop failure"}'; exit 1; fi
+    printf '{"ok":true,"result":{"dispatchId":"%s","state":"stopped","alreadySettled":false,"processAction":"closed_agent_terminal"}}' "$d";;
+  "orchestration worker-release")
+    d=""; shift 2
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    if [ "${STUB_RELEASE_FAIL:-0}" = 1 ]; then echo '{"ok":false,"error":"stub worker-release failure"}'; exit 1; fi
+    printf '{"ok":true,"result":{"dispatchId":"%s","state":"released","processAction":"none"}}' "$d";;
 esac
 exit 0
 EOS
@@ -97,6 +117,8 @@ cat > "$SF/bin/score-pr.sh" <<'EOS'
 #!/bin/bash
 echo "score-pr $*" >> "$SCORE_STUB_LOG"
 echo "$$" >> "$SCORE_STUB_STARTED"
+if [ -n "${SCORE_STUB_ERR:-}" ]; then echo "score-pr: $SCORE_STUB_ERR" >&2; fi
+if [ -n "${SCORE_STUB_NOISE:-}" ]; then sleep 0.2; printf '%s\n' "$SCORE_STUB_NOISE" >> "$SF/logs/score-pr.log"; fi
 if [ "${SCORE_STUB_KILL:-0}" = 1 ]; then kill -9 $$; fi
 exit "${SCORE_STUB_RC:-0}"
 EOS
@@ -143,11 +165,26 @@ run_finish SCORE_STUB_RC=3; rc=$?
 wait_for "grep -q 'FAILED: scorer exited 3 for PR 5' '$SF/logs/factory.jsonl'"; w=$?
 sleep 0.5
 ok "nonzero scorer logs exactly one FAILED line with the exit code" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ \"\$(grep -c 'FAILED: scorer exited 3 for PR 5' '$SF/logs/factory.jsonl')\" = 1 ] && jq -es '[.[]|select(.stage==\"score\" and (.result|contains(\"FAILED: scorer exited 3 for PR 5\")))]|length==1' '$SF/logs/factory.jsonl' >/dev/null"
+ok "a whole-run scorer failure records a score_failed event with a null scorer" "jq -es 'map(select(.event==\"score_failed\" and .pr==5 and .scorer==null and (.reason|contains(\"scorer exited 3\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
 ok "failed scorer changes no label or pull request and finish still succeeds" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && ! grep -qE '^gh (pr (edit|comment|create|merge)|label )' '$STUB_LOG'"
 run_finish SCORE_STUB_KILL=1; rc=$?
 wait_for "grep -q 'FAILED: scorer exited 137 for PR 5' '$SF/logs/factory.jsonl'"; w=$?
 sleep 0.5
 ok "a killed scorer logs exactly one FAILED line with exit code 137 and finish still succeeds" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ \"\$(grep -c 'FAILED: scorer exited 137 for PR 5' '$SF/logs/factory.jsonl')\" = 1 ] && ! grep -qE '^gh (pr (edit|comment|create|merge)|label )' '$STUB_LOG'"
+run_finish SCORE_STUB_RC=4 SCORE_STUB_ERR="cannot read PR 5"; rc=$?
+wait_for "grep -q 'FAILED: scorer exited 4 for PR 5' '$SF/logs/factory.jsonl'"; w=$?
+sleep 0.5
+ok "a whole-run scorer failure records the scorer's own last log line as its reason" "[ $rc = 0 ] && [ $w = 0 ] && jq -es 'map(select(.event==\"score_failed\" and .pr==5 and .scorer==null and (.reason|contains(\"scorer exited 4\") and contains(\"cannot read PR 5\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
+: > "$SF/logs/score-pr.log"
+run_finish SCORE_STUB_RC=4 SCORE_STUB_ERR="own diagnostic for PR 5" SCORE_STUB_NOISE="other scorer line for PR 99"; rc=$?
+wait_for "grep -q 'FAILED: scorer exited 4 for PR 5' '$SF/logs/factory.jsonl'"; w=$?
+sleep 0.5
+ok "overlapping scorer output in the shared log is not attributed to this failed run" "[ $rc = 0 ] && [ $w = 0 ] && jq -es 'map(select(.event==\"score_failed\" and .pr==5 and .scorer==null and (.reason|contains(\"own diagnostic for PR 5\")) and ((.reason|contains(\"other scorer line\"))|not)))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
+ok "the shared score-pr log still receives both runs' output" "grep -q 'own diagnostic for PR 5' '$SF/logs/score-pr.log' && grep -q 'other scorer line for PR 99' '$SF/logs/score-pr.log'"
+run_finish SCORE_STUB_RC=143; rc=$?
+wait_for "grep -q 'FAILED: scorer interrupted with exit 143 for PR 5' '$SF/logs/factory.jsonl'"; w=$?
+sleep 0.5
+ok "a scorer that exits 143 without logging an event gets a fallback score_failed record" "[ $rc = 0 ] && [ $w = 0 ] && jq -es 'map(select(.event==\"score_failed\" and .pr==5 and .scorer==null and (.reason|contains(\"interrupted with exit 143\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
 
 mkdir -p "$SF/state/locks/score-test-app-5"
 echo "{\"owner\":\"other\",\"since\":\"$(date -u +%FT%TZ)\"}" > "$SF/state/locks/score-test-app-5/owner.json"
@@ -179,6 +216,19 @@ run_finish_real; rc=$?
 wait_for "[ \"\$(grep -c 'already scored' '$SF/logs/score-pr.log')\" = 3 ] && [ ! -d '$SF/state/locks/score-test-app-5' ]"; w=$?
 ok "finish twice with the real scorer keeps exactly one score per rubric" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 3 ] && jq -es 'map(.scorer)|sort==[\"review-quality\",\"scope-adherence\",\"test-and-migration-quality\"]' '$SF/logs/scores.jsonl' >/dev/null"
 
+echo "--- one scorer with no usable judge does not stop the others"
+rm -f "$SF/logs/scores.jsonl"
+set_policy '.scoring={enabled:true,repositories:["Test App"],families:{alpha:["alpha-"],beta:["beta-"],gamma:["gamma-"]},judgeFor:{alpha:"vendor/beta-2"}}'
+echo '{"issue":"ENG-1","stage":"review","reviewApproved":true,"botModel":"vendor/gamma-1"}' > "$SF/state/claims/test-app/ENG-1/state.json"
+run_finish_real; rc=$?
+wait_for "[ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 2 ] && [ ! -d '$SF/state/locks/score-test-app-5' ]"; w=$?
+ok "with one scorer's judge unusable the other scorers still write their scores and no invented score is written for it" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && jq -es 'map(.scorer)|sort==[\"scope-adherence\",\"test-and-migration-quality\"]' '$SF/logs/scores.jsonl' >/dev/null"
+ok "the failed scorer has a FAILED line with its reason and a score_failed event" "grep -q 'FAILED: no judge configured for builder family gamma for review-quality' '$SF/logs/factory.jsonl' && jq -es 'map(select(.event==\"score_failed\" and .pr==5 and .scorer==\"review-quality\" and (.reason|contains(\"no judge configured for builder family gamma\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
+ok "a scoring failure leaves the ticket Done, finish succeeds and no forge write call is made" "grep -q '^orca linear status set ENG-1 --to Done' '$STUB_LOG' && grep -q 'ENG-1 done' '$T/out' && ! grep -qE '^gh (pr (edit|comment|create|merge)|label )' '$STUB_LOG'"
+set_policy '.scoring={enabled:true,repositories:["Test App"],families:{alpha:["alpha-"],beta:["beta-"]},judgeFor:{alpha:"vendor/beta-2"}}'
+echo '{"issue":"ENG-1","stage":"review","reviewApproved":true,"botModel":"vendor/alpha-1"}' > "$SF/state/claims/test-app/ENG-1/state.json"
+rm -f "$SF/logs/scores.jsonl"
+
 rm -f "$SF/logs/scores.jsonl"
 mkdir -p "$SF/state/locks/score-test-app-5"
 echo "{\"owner\":\"other\",\"since\":\"$(date -u +%FT%TZ)\"}" > "$SF/state/locks/score-test-app-5/owner.json"
@@ -196,6 +246,9 @@ ok "real scorer is running and holds the lock before SIGTERM" "[ $rc = 0 ] && [ 
 wait_for "[ ! -d '$SF/state/locks/score-test-app-5' ] && grep -q 'STOPPED: scorer killed by SIGTERM for PR 5' '$SF/logs/factory.jsonl'" 150; w=$?
 sleep 0.5
 ok "SIGTERM to the real scorer logs exactly one STOPPED/FAILED record and releases the lock" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ \"\$(jq -s '[.[]|select(.stage==\"score\" and (.result|test(\"^(STOPPED|FAILED)\")))]|length' '$SF/logs/factory.jsonl')\" = 1 ] && grep -q 'STOPPED: scorer killed by SIGTERM for PR 5' '$SF/logs/factory.jsonl' && [ ! -d '$SF/state/locks/score-test-app-5' ] && [ ! -e '$SF/logs/scores.jsonl' ]"
+ok "SIGTERM to the real scorer records exactly one structured score_failed event" "jq -es 'map(select(.event==\"score_failed\" and .pr==5 and .scorer==null and (.reason|contains(\"killed by SIGTERM\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
+FACTORY_SF="$SF" FACTORY_SCORE_FAILURES_STATE="$T/real-score-failures-state.json" "$SF/bin/score-failures.sh" --dry > "$T/report.out" 2>&1; rrc=$?
+ok "the interrupted real scorer is reported by score-failures.sh" "[ $rrc = 0 ] && grep -q 'PR #5' '$T/report.out' && grep -q 'killed by SIGTERM' '$T/report.out'"
 
 run_finish_real SCORE_BLOCK=1; rc=$?
 wait_for "[ -d '$SF/state/locks/score-test-app-5' ] && grep -q 'started, dispatch' '$SF/logs/score-pr.log'"; w=$?
@@ -334,5 +387,23 @@ echo "--- no merge rule or approval step reads a score"
 for f in bin/merge.sh bin/approval.sh bin/approvals.sh; do
   ok "$f does not read scores.jsonl" "! grep -q 'scores\\.jsonl' '$D/$f'"
 done
+
+echo "--- DEV-571: finish closes the stage worker recorded on the claim"
+set_policy '.scoring.enabled=false'
+CLAIM_F="$SF/state/claims/test-app/ENG-1/state.json"
+jq '.dispatchId="stub-dispatch-1"' "$CLAIM_F" > "$T/claim-stop" && mv "$T/claim-stop" "$CLAIM_F"
+: > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"
+"$SF/bin/finish.sh" ENG-1 1 > "$T/out" 2>&1; rc=$?
+ok "finish releases the recorded settled stage worker terminal and still reaches Done" "[ $rc = 0 ] && grep -q '^orca orchestration worker-release --dispatch stub-dispatch-1 ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-stop ' '$STUB_LOG' && grep -q 'ENG-1 done' '$T/out'"
+ok "finish records the stopped dispatch on the released claim" "jq -e '.stage==\"done\" and .stoppedDispatchId==\"stub-dispatch-1\"' '$CLAIM_F' >/dev/null"
+jq '.dispatchId="stub-dispatch-1" | del(.stoppedDispatchId, .workerStoppedAt)' "$CLAIM_F" > "$T/claim-stop" && mv "$T/claim-stop" "$CLAIM_F"
+: > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"
+env STUB_RELEASE_FAIL=1 "$SF/bin/finish.sh" ENG-1 1 > "$T/out" 2>&1; rc=$?
+ok "finish still reaches Done when the worker release fails" "[ $rc = 0 ] && grep -q '^orca orchestration worker-release --dispatch stub-dispatch-1 ' '$STUB_LOG' && grep -q 'ENG-1 done' '$T/out' && grep -q 'WARNING: worker stop failed for stub-dispatch-1' '$SF/logs/factory.jsonl'"
+ok "finish records nothing after a failed worker release" "jq -e '.stage==\"done\" and (has(\"stoppedDispatchId\")|not)' '$CLAIM_F' >/dev/null"
+jq '.dispatchId="stub-dispatch-2" | del(.stoppedDispatchId, .workerStoppedAt)' "$CLAIM_F" > "$T/claim-stop" && mv "$T/claim-stop" "$CLAIM_F"
+: > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"
+env STUB_WORKER_WORKING=1 "$SF/bin/finish.sh" ENG-1 1 > "$T/out" 2>&1; rc=$?
+ok "finish leaves an unreported live worker alone and still reaches Done" "[ $rc = 0 ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && grep -q 'ENG-1 done' '$T/out' && jq -e '.stage==\"done\" and .dispatchId==\"stub-dispatch-2\" and (has(\"stoppedDispatchId\")|not)' '$CLAIM_F' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

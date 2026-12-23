@@ -4,6 +4,7 @@
 # Uses a fake HOME, a local bare remote and stub gh and orca that record every call.
 # Real tools and network untouched.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-review-suite.XXXXXX") || exit 2
+. "$(dirname "$0")/portable.sh" || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub" "$T/log"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
@@ -113,7 +114,7 @@ ok "bot review within the time: keeps the bot route" "[ \"\$(field ENG-1 reviewR
 # 2. Bot review past the time.
 fresh_claim ENG-2
 "$SFT/bin/claimctl.sh" set-field ENG-2 reviewRoute bot
-"$SFT/bin/claimctl.sh" set-field ENG-2 botSentAt "$(date -u -v-11M +%FT%TZ)"
+"$SFT/bin/claimctl.sh" set-field ENG-2 botSentAt "$(utc_ago 11 M)"
 : > "$STUB_LOG"
 "$SFT/bin/recover.sh" > "$T/log/r2" 2>&1; rc=$?
 ok "bot review past the time: recover exits 0" "[ $rc = 0 ]"
@@ -131,7 +132,7 @@ ok "bot review past the time: a later sweep does not use the bot fallback again"
 # 3. Replied but not continued.
 fresh_claim ENG-3
 "$SFT/bin/claimctl.sh" set-field ENG-3 reviewRoute bot
-"$SFT/bin/claimctl.sh" set-field ENG-3 botSentAt "$(date -u -v-11M +%FT%TZ)"
+"$SFT/bin/claimctl.sh" set-field ENG-3 botSentAt "$(utc_ago 11 M)"
 "$SFT/bin/claimctl.sh" set-field ENG-3 botReplyAt "$(date -u +%FT%TZ)"
 : > "$STUB_LOG"
 "$SFT/bin/recover.sh" > "$T/log/r3" 2>&1; rc=$?
@@ -142,8 +143,8 @@ ok "replied but not continued: increments attempts by one" "[ \"\$(field ENG-3 a
 # 4. Second request after an earlier reply.
 fresh_claim ENG-4
 "$SFT/bin/claimctl.sh" set-field ENG-4 reviewRoute bot
-"$SFT/bin/claimctl.sh" set-field ENG-4 botSentAt "$(date -u -v-20M +%FT%TZ)"
-"$SFT/bin/claimctl.sh" set-field ENG-4 botReplyAt "$(date -u -v-18M +%FT%TZ)"
+"$SFT/bin/claimctl.sh" set-field ENG-4 botSentAt "$(utc_ago 20 M)"
+"$SFT/bin/claimctl.sh" set-field ENG-4 botReplyAt "$(utc_ago 18 M)"
 "$SFT/bin/claimctl.sh" set-field ENG-4 botVerdict APPROVED
 "$SFT/bin/claimctl.sh" set-field ENG-4 botModel stub/old-model
 : > "$STUB_LOG"
@@ -166,7 +167,7 @@ ok "second request: check waits instead of reporting bot already replied" "grep 
 # 5. Late reply after the fallback.
 fresh_claim ENG-5
 "$SFT/bin/claimctl.sh" set-field ENG-5 reviewRoute worker-fallback
-"$SFT/bin/claimctl.sh" set-field ENG-5 botSentAt "$(date -u -v-20M +%FT%TZ)"
+"$SFT/bin/claimctl.sh" set-field ENG-5 botSentAt "$(utc_ago 20 M)"
 printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply5"
 echo "QA evidence" > "$T/qa5"
 : > "$STUB_LOG"
@@ -191,7 +192,7 @@ ok "worker route unchanged: leaves reviewRoute unset" "[ -z \"\$(field ENG-6 rev
 # 7. Renewed request with an expired previous request: no false fallback window.
 fresh_claim ENG-7
 "$SFT/bin/claimctl.sh" set-field ENG-7 reviewRoute bot
-OLD_SENT=$(date -u -v-20M +%FT%TZ)
+OLD_SENT=$(utc_ago 20 M)
 "$SFT/bin/claimctl.sh" set-field ENG-7 botSentAt "$OLD_SENT"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.check"
 REVIEW_RACE_KEY=ENG-7 "$SFT/bin/review-stage.sh" start ENG-7 12 > "$T/log/r7" 2>&1; rc=$?
@@ -277,7 +278,7 @@ ok "busy claim lock: start records no bot route" "[ -z \"\$(field ENG-11 reviewR
 fresh_claim ENG-12
 "$SFT/bin/claimctl.sh" set-field ENG-12 reviewRoute worker-fallback
 "$SFT/bin/claimctl.sh" set-field ENG-12 dispatchId disp-1
-"$SFT/bin/claimctl.sh" set-field ENG-12 botSentAt "$(date -u -v-20M +%FT%TZ)"
+"$SFT/bin/claimctl.sh" set-field ENG-12 botSentAt "$(utc_ago 20 M)"
 printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply12"
 printf 'QA: PASS\nQA evidence\n' > "$T/qa12"
 : > "$STUB_LOG"
@@ -297,7 +298,7 @@ fresh_claim ENG-13
 "$SFT/bin/claimctl.sh" set-field ENG-13 reviewRoute worker-fallback
 "$SFT/bin/claimctl.sh" set-field ENG-13 dispatchId disp-1
 "$SFT/bin/claimctl.sh" set-field ENG-13 reviewPostedHead aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-"$SFT/bin/claimctl.sh" set-field ENG-13 botSentAt "$(date -u -v-20M +%FT%TZ)"
+"$SFT/bin/claimctl.sh" set-field ENG-13 botSentAt "$(utc_ago 20 M)"
 printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply13"
 printf 'QA: PASS\nQA evidence\n' > "$T/qa13"
 : > "$STUB_LOG"
@@ -313,7 +314,7 @@ ok "late reply after worker posted: records no botReplyAt" "[ -z \"\$(field ENG-
 fresh_claim ENG-14
 "$SFT/bin/claimctl.sh" set-field ENG-14 reviewRoute worker-fallback
 "$SFT/bin/claimctl.sh" set-field ENG-14 dispatchId disp-1
-"$SFT/bin/claimctl.sh" set-field ENG-14 botSentAt "$(date -u -v-20M +%FT%TZ)"
+"$SFT/bin/claimctl.sh" set-field ENG-14 botSentAt "$(utc_ago 20 M)"
 printf 'REVIEW: CHANGES REQUESTED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nFix the bug.\n' > "$T/reply14"
 printf 'QA: PASS\nQA evidence\n' > "$T/qa14"
 : > "$STUB_LOG"
@@ -328,7 +329,7 @@ ok "late changes requested while worker runs: records no approval" "[ -z \"\$(fi
 # 15. The bot reply timeout is read from stageRouting.botReplyTimeoutMinutes and validated.
 fresh_claim ENG-15
 "$SFT/bin/claimctl.sh" set-field ENG-15 reviewRoute bot
-"$SFT/bin/claimctl.sh" set-field ENG-15 botSentAt "$(date -u -v-11M +%FT%TZ)"
+"$SFT/bin/claimctl.sh" set-field ENG-15 botSentAt "$(utc_ago 11 M)"
 cp "$SFT/intake-policy.json" "$T/policy.before-timeout"
 jq '.stageRouting.botReplyTimeoutMinutes=20' "$SFT/intake-policy.json" > "$T/pol15" && mv "$T/pol15" "$SFT/intake-policy.json"
 "$SFT/bin/review-stage.sh" check ENG-15 > "$T/log/r15a" 2>&1; rc=$?
@@ -341,7 +342,7 @@ ok "timeout setting: check keeps the bot route within the window" "[ \"\$(field 
 ok "timeout setting: recover exits 0" "[ $rc = 0 ]"
 ok "timeout setting: recover reports bot review running 11 of 20 minutes" "grep -q 'bot review running (11 of 20 minutes)' '$T/log/r15rec'"
 ok "timeout setting: recover keeps the bot route within the window" "[ \"\$(field ENG-15 reviewRoute)\" = bot ]"
-"$SFT/bin/claimctl.sh" set-field ENG-15 botSentAt "$(date -u -v-21M +%FT%TZ)"
+"$SFT/bin/claimctl.sh" set-field ENG-15 botSentAt "$(utc_ago 21 M)"
 "$SFT/bin/review-stage.sh" check ENG-15 > "$T/log/r15b" 2>&1; rc=$?
 ok "timeout setting: check exits 0 past the 20 minute window" "[ $rc = 0 ]"
 ok "timeout setting: check reports FALLBACK past the window" "grep -q 'FALLBACK' '$T/log/r15b'"
@@ -365,7 +366,7 @@ cp "$T/policy.before-timeout" "$SFT/intake-policy.json"
 fresh_claim ENG-16
 "$SFT/bin/claimctl.sh" set-field ENG-16 reviewRoute worker-fallback
 "$SFT/bin/claimctl.sh" set-field ENG-16 dispatchId disp-1
-"$SFT/bin/claimctl.sh" set-field ENG-16 botSentAt "$(date -u -v-20M +%FT%TZ)"
+"$SFT/bin/claimctl.sh" set-field ENG-16 botSentAt "$(utc_ago 20 M)"
 printf 'REVIEW: APPROVED\nHEAD: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply16"
 printf 'QA: PASS\nQA evidence\n' > "$T/qa16"
 : > "$STUB_LOG"
@@ -385,7 +386,7 @@ ok "stale head while worker runs: records no reviewPostedHead" "[ -z \"\$(field 
 fresh_claim ENG-17
 "$SFT/bin/claimctl.sh" set-field ENG-17 reviewRoute worker-fallback
 "$SFT/bin/claimctl.sh" set-field ENG-17 dispatchId disp-1
-"$SFT/bin/claimctl.sh" set-field ENG-17 botSentAt "$(date -u -v-20M +%FT%TZ)"
+"$SFT/bin/claimctl.sh" set-field ENG-17 botSentAt "$(utc_ago 20 M)"
 printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply17"
 printf 'QA: PASS\nQA evidence\n' > "$T/qa17"
 : > "$STUB_LOG"
@@ -405,7 +406,7 @@ ok "failed stop with live worker: logs the retryable refusal" "grep -q 'late bot
 fresh_claim ENG-18
 "$SFT/bin/claimctl.sh" set-field ENG-18 reviewRoute worker-fallback
 "$SFT/bin/claimctl.sh" set-field ENG-18 dispatchId disp-1
-"$SFT/bin/claimctl.sh" set-field ENG-18 botSentAt "$(date -u -v-20M +%FT%TZ)"
+"$SFT/bin/claimctl.sh" set-field ENG-18 botSentAt "$(utc_ago 20 M)"
 printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply18"
 printf 'QA: PASS\nQA evidence\n' > "$T/qa18"
 : > "$STUB_LOG"
@@ -422,7 +423,7 @@ for mode in error invalid; do
   fresh_claim "ENG-$n"
   "$SFT/bin/claimctl.sh" set-field "ENG-$n" reviewRoute worker-fallback
   "$SFT/bin/claimctl.sh" set-field "ENG-$n" dispatchId disp-1
-  "$SFT/bin/claimctl.sh" set-field "ENG-$n" botSentAt "$(date -u -v-20M +%FT%TZ)"
+  "$SFT/bin/claimctl.sh" set-field "ENG-$n" botSentAt "$(utc_ago 20 M)"
   printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo findings.\n' > "$T/reply$n"
   printf 'QA: PASS\nQA evidence\n' > "$T/qa$n"
   : > "$STUB_LOG"
@@ -442,7 +443,7 @@ done
 fresh_claim ENG-21
 "$SFT/bin/claimctl.sh" set-field ENG-21 reviewRoute worker-fallback
 "$SFT/bin/claimctl.sh" set-field ENG-21 dispatchId disp-1
-"$SFT/bin/claimctl.sh" set-field ENG-21 botSentAt "$(date -u -v-20M +%FT%TZ)"
+"$SFT/bin/claimctl.sh" set-field ENG-21 botSentAt "$(utc_ago 20 M)"
 printf 'HEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: stub/reviewer-model\nNo verdict line.\n' > "$T/reply21"
 printf 'QA: PASS\nQA evidence\n' > "$T/qa21"
 : > "$STUB_LOG"
@@ -456,7 +457,7 @@ ok "missing verdict while worker runs: records no botLateAccepted or botReplyAt"
 fresh_claim ENG-22
 "$SFT/bin/claimctl.sh" set-field ENG-22 reviewRoute worker-fallback
 "$SFT/bin/claimctl.sh" set-field ENG-22 dispatchId disp-1
-"$SFT/bin/claimctl.sh" set-field ENG-22 botSentAt "$(date -u -v-20M +%FT%TZ)"
+"$SFT/bin/claimctl.sh" set-field ENG-22 botSentAt "$(utc_ago 20 M)"
 printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: evil/model\nNo findings.\n' > "$T/reply22"
 printf 'QA: PASS\nQA evidence\n' > "$T/qa22"
 : > "$STUB_LOG"
@@ -618,6 +619,20 @@ for spec in "33 unstable" "34 blocked" "35 draft" "36 not_approved" "37 unstable
       ok "github $state up to date: request is sent" "grep -q '^orca orchestration send ' '$STUB_LOG' && ! grep -q 'refusing' '$T/log/r$1'"
       ok "github $state up to date: records the bot route" "[ \"\$(field $key reviewRoute)\" = bot ]";;
   esac
+done
+
+echo "--- DEV-582: finish accepts bare Claude 5.6 model names for claude/ policy ids"
+jq '.models["code-reviewer"]=["claude/claude-sonnet-5-6","claude/claude-opus-5-6"]' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+for spec in "50 claude-sonnet-5-6 claude/claude-sonnet-5-6" "51 claude-opus-5-6 claude/claude-opus-5-6"; do
+  set -- $spec; n=$1; bare=$2; canon=$3
+  fresh_claim "ENG-$n"
+  "$SFT/bin/claimctl.sh" set-field "ENG-$n" reviewRoute bot
+  printf 'REVIEW: APPROVED\nHEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMODEL: %s\nNo findings.\n' "$bare" > "$T/reply$n"
+  printf 'QA: PASS\nQA evidence\n' > "$T/qa$n"
+  : > "$STUB_LOG"
+  rc=0; "$SFT/bin/review-stage.sh" finish "ENG-$n" 12 "$T/reply$n" "$T/qa$n" stub/qa-model > "$T/log/r$n" 2>&1 || rc=$?
+  ok "claude finish $bare: exits 0 and posts one comment" "[ $rc = 0 ] && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ]"
+  ok "claude finish $bare: records the canonical policy id $canon" "[ \"\$(field ENG-$n botModel)\" = '$canon' ] && [ \"\$(field ENG-$n botVerdict)\" = APPROVED ]"
 done
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

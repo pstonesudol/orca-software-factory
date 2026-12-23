@@ -102,6 +102,9 @@ chk WARN "if bots may merge, merge.approvedByUser holds a date, not a placeholde
 chk FAIL "limits are whole numbers of at least 1" '[.limits.maxConcurrentImplementations,.limits.maxRemediationAttempts,.limits.stageTimeoutMinutes]|all(.[]; type=="number" and .>=1 and .==floor)'
 chk FAIL "limits.ciWaitMaxMinutes, when present, is a whole number of at least 1" '(.limits|has("ciWaitMaxMinutes")|not) or (.limits.ciWaitMaxMinutes|(type=="number" and .>=1 and .==floor))'
 chk FAIL "limits.maxHeldClaims, when present, is a whole number of at least 1" '(.limits|has("maxHeldClaims")|not) or (.limits.maxHeldClaims|(type=="number" and .>=1 and .==floor))'
+chk FAIL "limits.workerSilenceMinutes, when present, is a whole number of at least 1" '(.limits|has("workerSilenceMinutes")|not) or (.limits.workerSilenceMinutes|(type=="number" and .>=1 and .==floor))'
+chk FAIL "limits.workerHardCapMinutes, when present, is a whole number of at least 1" '(.limits|has("workerHardCapMinutes")|not) or (.limits.workerHardCapMinutes|(type=="number" and .>=1 and .==floor))'
+chk WARN "limits.workerHardCapMinutes should be greater than limits.stageTimeoutMinutes" '(.limits|has("workerHardCapMinutes")|not) or (.limits.workerHardCapMinutes > .limits.stageTimeoutMinutes)'
 chk FAIL "optional stageRouting.botReplyTimeoutMinutes is a whole number from 3 to 30" '((.stageRouting // {})|has("botReplyTimeoutMinutes")|not) or (.stageRouting.botReplyTimeoutMinutes|(type=="number" and .>=3 and .<=30 and .==floor))'
 chk WARN "start small: limits.maxConcurrentImplementations is 2 or less while you test" '.limits.maxConcurrentImplementations<=2'
 # models: every role needs a list of real model ids once the factory is enabled
@@ -109,6 +112,12 @@ for role in factory-lead architect spec-validator developer qa-validator code-re
   if [ "$(jq -r '.enabled' "$P")" = "true" ]; then L=FAIL; else L=WARN; fi
   chk $L "models.$role: a non-empty list of real model ids" '.models["'"$role"'"]|'"$STRS"
 done
+chk FAIL "models: every entry is <provider>/<model-id>, and claude/<model> runs the worker in Claude Code" '
+  (.models // {}) | to_entries | all(.[]; (.value|type)=="array" and all(.value[];
+    (type=="string" and startswith("<")) or (type=="string" and test("^[A-Za-z0-9][A-Za-z0-9._@+-]*(/[A-Za-z0-9][A-Za-z0-9._:@+-]*)+$"))))'
+chk WARN "ideas.models: no entry starts with claude/ (idea workers and the scorer stay on OpenCode)" '
+  [(.ideas.models // {}) | to_entries[] | .value | if type=="array" then .[] else . end] |
+  all(.[]; (type=="string" and startswith("claude/"))|not)'
 chk WARN "approvedByUser is a date, not a placeholder" '.approvedByUser|('"$PH"'|not)'
 chk WARN "forbiddenProviders is filled in" '.forbiddenProviders|(type=="array" and all(.[]; ('"$PH"'|not)))'
 chk WARN "linear.excludedProjects has no placeholder" '.linear.excludedProjects|(type=="array" and all(.[]; ('"$PH"'|not)))'
@@ -117,6 +126,8 @@ chk FAIL "heldAnswers, when present, is an object" '(has("heldAnswers")|not) or 
 chk FAIL "heldAnswers.ownerOnlyTopics, when present, is a non-empty list of plain lowercase words" '(has("heldAnswers")|not) or ((.heldAnswers|type)=="object" and ((.heldAnswers|has("ownerOnlyTopics")|not) or (.heldAnswers.ownerOnlyTopics|type=="array" and length>0 and all(.[]; type=="string" and test("^[a-z][a-z-]*$")))))'
 chk FAIL "scoring.enabled, when present, is true or false" '(.scoring // {}) | (has("enabled")|not) or (.enabled|type=="boolean")'
 chk FAIL "scoring.repositories, when present, is a list of known repository names" '. as $root | ((.scoring // {}).repositories // []) as $rs | ($rs|type=="array") and ($rs|all(.[]; . as $name | (type=="string") and ($root.repositories|has($name))))'
+chk FAIL "scoring.judgeModels, when present, is a non-empty list of real model ids" '(.scoring|type)!="object" or ((.scoring|has("judgeModels")|not) or (.scoring.judgeModels|'"$STRS"'))'
+chk WARN "every scoring.judgeFor value is listed in scoring.judgeModels when judgeModels is present" '(.scoring|type)!="object" or ((.scoring|has("judgeModels")|not) or (((.scoring.judgeModels|type)=="array") and ((([(.scoring.judgeFor // {})[]] - .scoring.judgeModels) | length) == 0)))'
 # any placeholder left anywhere except the optional scoring block
 LEFT=$(jq -r 'del(.scoring)|[paths(type=="string" and startswith("<") and (startswith("<yyyy")|not)) as $p | ($p|map(tostring)|join("."))]|unique|join(", ")' "$P")
 if [ -z "$LEFT" ]; then echo "PASS  no unfilled <placeholder> values (outside the optional scoring block)"; pass=$((pass+1))

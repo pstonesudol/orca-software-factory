@@ -28,6 +28,11 @@ TICKET="${2:-${INSTALL_TICKET:-}}"
 
 refuse() { echo "install-fix: refusing: $*" >&2; exit 1; }
 die() { echo "install-fix: error: $*" >&2; exit 1; }
+mkdir_lock() { # DIR
+  mkdir "$1" 2>/dev/null || return 1
+  ( set -C; : > "$1/token" ) 2>/dev/null || return 1
+  return 0
+}
 
 for c in jq git gh orca sed; do command -v "$c" >/dev/null 2>&1 || die "missing required command: $c"; done
 # shellcheck disable=SC2034 # read by bin/forge.sh
@@ -78,7 +83,7 @@ if [ -x "$LOCK_BIN" ]; then
 else
   LOCKDIR="$TARGET/state/locks/install"
   mkdir -p "$TARGET/state/locks" || die "could not create $TARGET/state/locks"
-  if mkdir "$LOCKDIR" 2>/dev/null; then
+  if mkdir_lock "$LOCKDIR"; then
     INSTALL_LOCK_OWNER="install-fix:$$"
     INSTALL_LOCK_FALLBACK=1
     printf '{"owner":"%s","since":"%s"}\n' "$INSTALL_LOCK_OWNER" "$(date -u +%FT%TZ)" > "$LOCKDIR/owner.json" 2>/dev/null || true
@@ -384,6 +389,7 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/sf-install-fix.XXXXXX") || fail_install "could
 STAGE="$WORK/template"
 mkdir -p "$STAGE/setup" "$STAGE/bin" || fail_install "could not stage setup and bin"
 cp "$HERE/setup/init.sh" "$STAGE/setup/init.sh" || fail_install "missing setup/init.sh in template checkout"
+cp "$HERE/setup/lib-version.sh" "$STAGE/setup/lib-version.sh" || fail_install "missing setup/lib-version.sh in template checkout"
 # These three helpers are only needed to execute the staged setup/init.sh. SF_UPGRADE_ALLOW keeps them out of the
 # upgrade file set unless they are part of the chosen fix.
 for f in forge.sh forge-github.sh forge-gitlab.sh; do
@@ -468,7 +474,7 @@ run_checks() {
       fi
     done
   fi
-  for s in watchdog recover approvals release-holds; do
+  for s in watchdog recover approvals release-holds remediate; do
     [ -x "$TARGET/bin/$s.sh" ] || continue
     if ! out=$("$TARGET/bin/$s.sh" --dry 2>&1); then
       echo "install-fix: dry-run sweep failed: $s --dry" >&2

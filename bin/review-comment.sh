@@ -42,5 +42,6 @@ else
 fi
 EXTRA=$(jq -nc --arg pr "$PR" --arg v "$V" --argjson round "$ROUND" --argjson findings "$FINDINGS" --argjson blocking "$BLOCKING" --argjson new "$NEW" --argjson repeated "$REPEATED" --argjson cr "$CHANGES_REQUESTED" \
   '{event:"review_verdict",pr:($pr | if test("^[0-9]+$") then tonumber else . end),verdict:$v,round:$round,findings:$findings,blocking:$blocking,new:$new,repeated:$repeated,changesRequested:$cr}')
+"$SF/bin/claimctl.sh" set-field "$K" staleReviewPending false
 log "$K" review-comment "review and QA comment posted on PR $PR, verdict $V, head ${HEAD:0:7}, round $ROUND, findings $FINDINGS ($BLOCKING blocking, $NEW new, $REPEATED repeated)" "$EXTRA"
 echo "posted on PR $PR (head ${HEAD:0:7}, verdict $V)"

@@ -4,6 +4,7 @@
 # A claim sits in the dev stage with no dispatch and no worktree, so recover.sh must create the worktree and then
 # immediately clear the parent that Orca records when the create runs from a bot chat. Real tools and network untouched.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-recover-suite.XXXXXX") || exit 2
+. "$(dirname "$0")/portable.sh" || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub" "$T/log"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
@@ -110,6 +111,7 @@ ok "no redundant merge is started while the lock is held" "! grep -q 'restarted 
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 "$SFT/bin/recover.sh" > "$T/log/recover-merge-free" 2>&1; rc=$?
 ok "once the lock is released, recover.sh releases at the cap" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-merge-free'"
+ok "recover.sh records the factory release reason on the claim" "jq -e '(.factoryReleaseReason // \"\") != \"\"' '$F' >/dev/null"
 
 # show() directly: missing lock, owned fresh/stale lock, and ownerless fresh/stale directory.
 out=$("$SFT/bin/lock.sh" show pr-7 2>&1); rc=$?
@@ -184,7 +186,7 @@ ok "recover.sh names the blocker for a blocker hold" "[ $rc = 0 ] && grep -q 'sk
 ok "recover.sh does not relaunch a blocker-held claim" "! grep -q 'resumed ENG-1' '$T/log/recover-blocker-hold' && ! grep -q 'worker-start' '$STUB_LOG'"
 
 # Clearing onHold after a 120 minute park (default 45 minute limit) refreshes progress at the same time.
-OLD=$(date -u -v-120M +%FT%TZ)
+OLD=$(utc_ago 120 M)
 jq --arg o "$OLD" '.stage="dev" | .stageStartedAt=$o | .updatedAt=$o | .startedAt=$o | .onHold=true' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 "$SFT/bin/claimctl.sh" set-field ENG-1 onHold false
 # shellcheck disable=SC2034 # used inside the eval'd ok() assertion below
@@ -247,5 +249,24 @@ ok "recover.sh treats run.sh exit 5 as busy and retries next sweep" "[ $rc = 0 ]
 ok "recover.sh prints no resumed when run.sh is busy" "! grep -q 'resumed ENG-1' '$T/log/recover-run-busy'"
 ok "recover.sh burns no attempt when run.sh is busy" "jq -e '.attempts==0 and .stage==\"dev\" and (has(\"dispatchId\")|not)' '$F' >/dev/null"
 ok "recover.sh starts no worker when run.sh is busy" "! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+
+echo "--- DEV-582: shared stage_role maps the fix stage to pr-maintenance"
+rc=0
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertion below
+ROLE=$( cd "$SFT/bin" && bash -c '. ./lib.sh; stage_role fix' ) || rc=$?
+ok "stage_role maps fix to pr-maintenance" "[ $rc = 0 ] && [ \"\$ROLE\" = pr-maintenance ]"
+ok "recover.sh resolves the stage role through the shared stage_role map" "grep -qF 'role_of() { stage_role \"\$1\"; }' '$D/bin/recover.sh'"
+
+echo "--- DEV-582: recovery relaunches a claude/ review worker in Claude Code"
+jq '.enabled=true | .models["code-reviewer"]=["claude/claude-sonnet-5-6","claude/claude-opus-5-6"]' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 review
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-claude" 2>&1; rc=$?
+ok "claude recovery: recover.sh resumes the review claim" "[ $rc = 0 ] && grep -q 'resumed ENG-1 at review' '$T/log/recover-claude'"
+ok "claude recovery: the recorded worker-start uses --agent claude --model claude-sonnet-5-6" "grep -q '^orca orchestration worker-start .* --agent claude --model claude-sonnet-5-6 ' '$STUB_LOG'"
+ok "claude recovery: the recorded worker-start uses no --agent opencode" "! grep -q '^orca orchestration worker-start .*--agent opencode' '$STUB_LOG'"
+ok "claude recovery: records the dispatch on the claim" "jq -e '.dispatchId==\"disp-1\" and .stage==\"review\"' '$F' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

@@ -5,7 +5,7 @@ This installs the template into `~/.orca/software-factory/` for one project. Not
 ## 1. Prerequisites
 
 - macOS (the only platform it was used on), with `bash`, `jq`, `git`.
-- [Orca](https://github.com/stablyai/orca) installed and signed in, with the `orca` CLI on your PATH and the OpenCode harness working (`opencode models` lists the model ids you plan to use).
+- [Orca](https://github.com/stablyai/orca) installed and signed in, with the `orca` CLI on your PATH and the OpenCode harness working (`opencode models` lists the OpenCode model ids you plan to use; a `claude/<model>` policy entry runs in Claude Code instead).
 - `gh` signed in as an account with push and PR rights on your repository (`gh auth login`, done by you).
 - Linear connected to Orca (`orca linear` works) and a Linear team and project for the tickets.
 - A local checkout of your repository, added to Orca as a repo, with dependencies installed once.
@@ -29,6 +29,35 @@ The installer takes six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, 
 - `CHECKS_RE` is required. It is the regex of the CI check names the merge queue waits for, and every matching check must be SUCCESS before a merge, so do not match optional or skippable checks. List your check names with `gh pr checks <a recent PR number>`. Also set `merge.requiredCheckCount` in the policy to how many matching checks must exist.
 - The installer will not overwrite an existing `intake-policy.json`. Use `--force` to replace an install; old files are moved to `backups/init-<timestamp>/`.
 - It never touches your Orca bot folders. Rendered SOUL.md files are in `~/.orca/software-factory/bots-rendered/`.
+
+### The `orca-factory` command
+
+`setup/orca-factory.sh` is one entry point for the setup scripts. It has six subcommands:
+
+- `install` runs `setup/init.sh`.
+- `add-repo` runs `setup/init.sh add-repo`.
+- `upgrade` runs `setup/init.sh upgrade`.
+- `doctor` runs `setup/doctor.sh`.
+- `version` shows the version of the command and of the installed factory.
+- `help` shows the usage text.
+
+The options and exit codes are those of `setup/init.sh` and `setup/doctor.sh`, passed through unchanged, so `--dry-run`, `--force`, `--offline` and `--sf DIR` work as they do there. `orca-factory version` prints both versions and, when they differ, names `orca-factory upgrade` as the next step:
+
+```text
+orca-factory 0.1.0 (/opt/homebrew/Cellar/orca-factory/0.1.0/libexec/setup/orca-factory.sh)
+installed factory 0.1.0 (/Users/me/.orca/software-factory)
+This command and the installed factory are both 0.1.0.
+```
+
+If an older factory is installed without `snapshot/manifest.json`, `orca-factory version` reports the installed version as unknown and describes the recovery path: save `intake-policy.json`, then run `orca-factory install --force`, which moves old files into `backups/init-<timestamp>/` and writes a fresh snapshot.
+
+Until the Homebrew formula is published, run the command as `setup/orca-factory.sh` from this clone, or make a symlink of your own:
+
+```bash
+ln -s "$PWD/setup/orca-factory.sh" /usr/local/bin/orca-factory
+```
+
+`setup/init.sh` and `setup/doctor.sh` keep working exactly as before. `orca-factory` only wraps them.
 
 ## 2b. Upgrade an existing install
 
@@ -56,8 +85,8 @@ Open `~/.orca/software-factory/intake-policy.json` and fill the rest by hand:
 
 - `approvedByUser`: the date you approved this policy.
 - `linear.excludedProjects`: projects the factory must never touch.
-- `models.<role>` and `ideas.models`: exact model ids, first choice then failover. Check each id against `opencode models`. Use full ids, never aliases. Only list providers you are willing to use and pay for.
-- `scoring` (optional, only for `bin/score-pr.sh`): `enabled` (off by default) and `repositories` (each matching a key under `repositories`) are validated now but not yet enforced by any scorer; enforcement is a separate, later change. Map each model family to id substrings, and each family to a judge model from the other family that is also listed in `models.spec-validator`. Until you fill it in, the script refuses to run.
+- `models.<role>` and `ideas.models`: exact model ids, first choice then failover. Check each OpenCode id against `opencode models`; for a `claude/<model>` entry, which runs in Claude Code with the prefix stripped, check the model id in Claude Code instead. Use full ids, never aliases. Only list providers you are willing to use and pay for.
+- `scoring` (optional, only for `bin/score-pr.sh`): `enabled` (off by default) and `repositories` (each matching a key under `repositories`) are validated now but not yet enforced by any scorer; enforcement is a separate, later change. Map each model family to id substrings, and each family to a judge model from another family. Optionally list the allowed judge model ids in `scoring.judgeModels`; when that list is absent, the values in `scoring.judgeFor` are the allowed judges (or the script defaults when neither `scoring.families` nor `scoring.judgeFor` is set). A judge must be from a different known family than the builder and never from a provider in `forbiddenProviders`; it does not need to be listed in `models.spec-validator`. Until you fill it in, the script refuses to run.
 - Keep `"enabled": false`, `merge.mode` `onApproval` and `merge.allowBotMerge` false for now.
 
 ## 3b. GitLab repositories
@@ -110,7 +139,7 @@ Review `~/.orca/software-factory/prompts/create-automations.sh`, then run its co
 
 ## 7. Dry runs, then one ticket
 
-1. From `~/.orca/software-factory/`: `bin/watchdog.sh --dry`, `bin/recover.sh --dry`, `bin/approvals.sh --dry`, `bin/release-holds.sh --dry`.
+1. From `~/.orca/software-factory/`: `bin/watchdog.sh --dry`, `bin/recover.sh --dry`, `bin/approvals.sh --dry`, `bin/release-holds.sh --dry`, `bin/remediate.sh --dry`.
 2. Run each `precheck-*.sh` and read its exit code (0 work exists, 1 nothing to do, 2 broken). Test with a minimal PATH: `env -i HOME=$HOME PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin ./precheck-intake.sh`.
 3. Make a throwaway ticket whose title starts with `[FACTORY E2E TEST]` and list that prefix in `linear.excludedTitlePrefixes`.
 4. Pick one small, self-contained ticket, set `linear.onlyIssues` to it, set `enabled` to true, and watch it through. The PR will wait for you: add the PR label `merge-approved` or comment exactly `/merge` to let it merge.
