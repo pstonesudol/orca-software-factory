@@ -16,8 +16,9 @@
 # the marker, or needs-human without the marker all stay owner-only. A ticket handed back by the owner removing
 # needs-human from its Linear ticket resumes in the same sweep with its owner ask fields cleared and attempts reset;
 # a released claim is marked stage fix under the claim lock and capacity reservation before the lock is released so a
-# second sweep cannot take the same implementation slot; a busy or failed start restores the released stage and the
-# factory release reason under the claim lock so a later sweep can retry.
+# second sweep cannot take the same implementation slot; a busy or clear-failure start restores the released stage
+# and the factory release reason under the claim lock so a later sweep can retry, while an unknown start result keeps
+# the claim at stage fix with any recorded dispatch so it still counts as a used slot.
 # Exit codes: 0 for every reported, started, asked or skipped item. 2 only when the script itself cannot run.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
@@ -51,11 +52,20 @@ lock_claim() { # KEY [TRYS]: acquire the per-ticket claim lock with short retrie
   done
   return 1
 }
-restore_released_claim() { # KEY RELEASE_REASON: restore a released claim after run.sh could not start a worker
-  local k=$1 reason=$2
+restore_released_claim() { # KEY RELEASE_REASON LEFT_DISPATCH: restore a released claim after a failed start
+  local k=$1 reason=$2 left_dispatch=${3:-} f cur_stage cur_dispatch
+  f="$(claim_dir "$k")/state.json"
   if ! lock_claim "$k"; then
     echo "warning: could not lock $k to restore the released stage"
     log "$k" remediate "could not restore the released stage after a failed fix start: claim lock busy"
+    return 1
+  fi
+  cur_stage=$(jq -r '.stage // empty' "$f" 2>/dev/null) || cur_stage=""
+  cur_dispatch=$(jq -r '.dispatchId // empty' "$f" 2>/dev/null) || cur_dispatch=""
+  if [ "$cur_stage" != fix ] || [ "$cur_dispatch" != "$left_dispatch" ]; then
+    echo "warning: $k changed while restoring the released stage (stage ${cur_stage:-none}, dispatch ${cur_dispatch:-none}); leaving it unchanged"
+    log "$k" remediate "claim changed while restoring the released stage (stage ${cur_stage:-none}, dispatch ${cur_dispatch:-none}); leaving it unchanged"
+    "$SF/bin/claimctl.sh" unlock "$k"
     return 1
   fi
   if "$SF/bin/claimctl.sh" release "$k" released "$reason"; then
@@ -86,27 +96,17 @@ write_pending_update() { # KEY JSON: journal a post-start claim update without h
   target="$dir/update-$(basename "$tmp").json"
   if ! mv "$tmp" "$target"; then rm -f "$tmp"; return 1; fi
 }
-reconcile_pending_updates() { # KEY: under the held claim lock, fold journaled post-start updates into state.json
+reconcile_pending_updates() { # KEY: under the held claim lock, compute pending attempts in dry mode or fold them
   local k=$1 dir
   dir="$(claim_dir "$k")/pending-updates"
-  [ -d "$dir" ] || return 0
-  local -a files=("$dir"/*.json)
-  [ -e "${files[0]}" ] || return 0
   if [ "$DRY" = 1 ]; then
+    [ -d "$dir" ] || return 0
+    local -a files=("$dir"/*.json)
+    [ -e "${files[0]}" ] || return 0
     PENDING_ATTEMPTS=$(jq -s 'map(.attemptsDelta // 0) | add // 0' "${files[@]}" 2>/dev/null) || PENDING_ATTEMPTS=0
     return 0
   fi
-  if jq -s '
-      .[0] as $s
-      | (.[1:] | map(.attemptsDelta // 0) | add // 0) as $delta
-      | (.[1:] | map(.set // {}) | add // {}) as $sets
-      | ($s | .attempts = ((.attempts // 0) + $delta)) + $sets
-    ' "$F" "${files[@]}" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
-    rm -f "${files[@]}"
-    return 0
-  fi
-  rm -f "$F.tmp.$$"
-  return 1
+  fold_pending_updates "$dir" "$F"
 }
 # ask_owner KEY PR BLOCKER ATTEMPTS
 # Record the escalation as complete only after both Linear notifications succeed. Each write keeps its own pending
@@ -264,18 +264,11 @@ while [ "$i" -lt "$COUNT" ]; do
     LLABELS="$SF_HANDBACK_LABELS"
   else
     LJ=$(retry orca linear issue "$K" --json 2>/dev/null)
-    if ! printf '%s' "$LJ" | jq -e '(.result.issue.identifier? | type=="string" and length>0)' >/dev/null 2>&1; then
+    if ! LLABELS=$(linear_issue_labels "$LJ"); then
       echo "skip $K PR $PR: could not read the Linear labels of $K"
       log "$K" remediate "could not read the Linear labels of $K, skipping PR $PR"
       unlock_claim; continue
     fi
-    LLABELS=$(printf '%s' "$LJ" | jq -r '
-      (.result.issue.labels? // [])
-      | (if type=="array" then map(if type=="object" then (.name // "") else . end)
-         elif type=="object" then ((.nodes // []) | map(if type=="object" then (.name // "") else . end))
-         else [] end)
-      | .[] | select(type=="string" and length>0)
-    ' 2>/dev/null)
   fi
   if printf '%s\n' "$LLABELS" | grep -qx 'security'; then
     echo "report $K PR $PR: owner-only hold (Linear ticket label security)"; unlock_claim; continue
@@ -487,6 +480,7 @@ while [ "$i" -lt "$COUNT" ]; do
     esac
   } > "$BLOCKER_FILE"
   PREV_STAGE=$STAGE
+  LEFT_DISPATCH=""
   if [ "$STAGE" = released ]; then
     # Mark the claim active while the claim lock and capacity reservation are still held,
     # so another sweep cannot count the slot as free once the reservation is released.
@@ -505,17 +499,26 @@ while [ "$i" -lt "$COUNT" ]; do
       log "$K" remediate "could not keep the factory release marker for PR $PR, skipping"
       unlock_claim; continue
     fi
+    LEFT_DISPATCH=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || LEFT_DISPATCH=""
   fi
   unlock_claim
   "$SF/bin/run.sh" "$K" fix "$FIX_MODEL" "$BLOCKER_FILE"; RC=$?
   if [ "$RC" = 5 ]; then
-    [ "$PREV_STAGE" = released ] && restore_released_claim "$K" "$FACTORY_RELEASE_REASON"
+    [ "$PREV_STAGE" = released ] && restore_released_claim "$K" "$FACTORY_RELEASE_REASON" "$LEFT_DISPATCH"
     "$SF/bin/lock.sh" release "pr-$PR"
     echo "skip $K PR $PR: stage fix busy (per-ticket claim lock held); retry next sweep"
     continue
   fi
+  if [ "$RC" = 6 ]; then
+    # The start result is unknown and a worker may be running with its dispatch recorded at stage fix.
+    # Never restore the released stage: keep the claim active at stage fix so it still counts as a slot.
+    "$SF/bin/lock.sh" release "pr-$PR"
+    echo "skip $K PR $PR: stage fix start result unknown (worker may be running); leaving the claim active for the next sweep"
+    log "$K" remediate "fix start result unknown for PR $PR: blocker $BLOCKER_DESC; leaving the claim active"
+    continue
+  fi
   if [ "$RC" != 0 ]; then
-    [ "$PREV_STAGE" = released ] && restore_released_claim "$K" "$FACTORY_RELEASE_REASON"
+    [ "$PREV_STAGE" = released ] && restore_released_claim "$K" "$FACTORY_RELEASE_REASON" "$LEFT_DISPATCH"
     "$SF/bin/lock.sh" release "pr-$PR"
     echo "failed to start a fix worker for $K PR $PR"
     log "$K" remediate "failed to start a fix worker for PR $PR: blocker $BLOCKER_DESC"

@@ -78,10 +78,12 @@ case "$1 $2" in
     exit 0;;
   "linear issue")
     [ "${STUB_LINEAR_FAIL:-0}" = 1 ] && exit 1
+    if [ -n "${STUB_LINEAR_RAW:-}" ]; then printf '%s\n' "$STUB_LINEAR_RAW"; exit 0; fi
     echo "{\"result\":{\"issue\":{\"identifier\":\"ENG-1\",\"title\":\"Fix the thing that needs fixing\",\"description\":\"A description long enough to pass bin/stage.sh's own text length check for the fix stage spec.\",\"labels\":$(cat "${STUB_LINEAR_LABELS_FILE:-/dev/null}" 2>/dev/null || echo '[]')}}}"
     exit 0;;
   "worktree create") mkdir -p "$HOME/orca/workspaces/test-app/eng-1-work"; exit 0;;
   "orchestration worker-start")
+    if [ -n "${STUB_WORKER_START_RAW:-}" ]; then printf '%s\n' "$STUB_WORKER_START_RAW"; exit "${STUB_WORKER_START_RC:-1}"; fi
     [ -n "$STUB_WORKER_STARTED_FILE" ] && touch "$STUB_WORKER_STARTED_FILE"
     echo '{"ok":true,"result":{"dispatchId":"disp-1"}}'; exit 0;;
   "orchestration worker-show")
@@ -777,5 +779,77 @@ ok "the hand-back folds the pending update before resetting attempts" "jq -e '.a
 ok "the hand-back clears the pending-updates directory" "[ ! -d '$SFT/state/claims/test-app/ENG-1/pending-updates' ]"
 rc=$(STUB_UNRESOLVED_THREADS=0 run)
 ok "the next sweep reconciles nothing and attempts stays reset" "[ $rc = 0 ] && jq -e '.attempts==0' '$F' >/dev/null"
+
+echo "--- 41: an unknown start result with a dispatch keeps the claim at stage fix with its recorded dispatch"
+claim released 0
+jq '.factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_WORKER_START_RAW='{"ok":false,"result":{"dispatchId":"disp-unknown-1","state":"outcome_unknown","failedStage":"turn_start","lastError":"start outcome not observed"}}' STUB_WORKER_START_RC=1 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "unknown with a dispatch is not restored to released" "jq -e '.stage==\"fix\" and .dispatchId==\"disp-unknown-1\" and .attempts==0 and .factoryReleaseReason==\"stage review made no progress\"' '$F' >/dev/null"
+ok "the unknown start is reported distinctly and keeps the Linear status out of In Progress" "grep -q 'stage fix start result unknown' '$T/log/out' && ! grep -q 'orca linear status set ENG-1 --to In Progress' '$STUB_LOG' && ! grep -q 'orca linear status set ENG-1 --to Todo' '$STUB_LOG'"
+ok "the unknown start releases the pr-5 lock and logs no worker_start event" "! '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1 && ! grep -q '\"event\":\"worker_start\"' '$SFT/logs/factory.jsonl'"
+
+echo "--- 42: an unknown start result without a dispatch keeps the claim at stage fix with no dispatch"
+claim released 0
+jq '.factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_WORKER_START_RAW='{"ok":false,"error":{"message":"timed out waiting for worker"}}' STUB_WORKER_START_RC=0 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "unknown without a dispatch stays at stage fix and is not restored to released" "jq -e '.stage==\"fix\" and (has(\"dispatchId\")|not) and .attempts==0 and .factoryReleaseReason==\"stage review made no progress\"' '$F' >/dev/null"
+ok "the unknown start without a dispatch is reported distinctly" "grep -q 'stage fix start result unknown' '$T/log/out'"
+
+echo "--- 43: restore skips a claim another process changed while the restore lock was busy"
+claim released 0
+jq '.factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$SFT/bin/claimctl.sh" "$SFT/bin/claimctl.real"
+cp "$SFT/bin/run.sh" "$T/run.sh.real"
+cat > "$SFT/bin/run.sh" <<EOS
+#!/bin/bash
+: > "$T/restore-trigger"
+exit 1
+EOS
+cat > "$SFT/bin/claimctl.sh" <<EOS
+#!/bin/bash
+if [ "\$1" = lock ] && [ -f "$T/restore-trigger" ] && [ ! -f "$T/restore-first" ]; then
+  : > "$T/restore-first"
+  F="$SFT/state/claims/test-app/ENG-1/state.json"
+  jq '.stage="review" | .dispatchId="disp-other" | del(.factoryReleaseReason)' "\$F" > "\$F.tmp.\$\$" && mv "\$F.tmp.\$\$" "\$F"
+  exit 1
+fi
+exec "$SFT/bin/claimctl.real" "\$@"
+EOS
+chmod +x "$SFT/bin/run.sh" "$SFT/bin/claimctl.sh"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+cp "$SFT/bin/claimctl.real" "$SFT/bin/claimctl.sh"; chmod +x "$SFT/bin/claimctl.sh"; rm -f "$SFT/bin/claimctl.real"
+rm -f "$T/restore-trigger" "$T/restore-first"
+ok "exits 0" "[ $rc = 0 ]"
+ok "the changed claim is left at stage review with the other process dispatch" "jq -e '.stage==\"review\" and .dispatchId==\"disp-other\" and (has(\"releasedAt\")|not)' '$F' >/dev/null"
+ok "the skipped restore is logged" "grep -q 'claim changed while restoring the released stage' '$SFT/logs/factory.jsonl'"
+ok "the skipped restore does not write the Linear status" "! grep -q 'orca linear status set ENG-1' '$STUB_LOG'"
+
+echo "--- 44: a ticket response with missing or non-array labels or invalid JSON is unreadable, never a hand-back"
+for shape in missing null string object parse; do
+  case "$shape" in
+    missing) RAW_JSON='{"result":{"issue":{"identifier":"ENG-1","title":"Fix"}}}';;
+    null) RAW_JSON='{"result":{"issue":{"identifier":"ENG-1","title":"Fix","labels":null}}}';;
+    string) RAW_JSON='{"result":{"issue":{"identifier":"ENG-1","title":"Fix","labels":"needs-human"}}}';;
+    object) RAW_JSON='{"result":{"issue":{"identifier":"ENG-1","title":"Fix","labels":{"nodes":[{"name":"needs-human"}]}}}}';;
+    parse) RAW_JSON='{not valid json';;
+  esac
+  claim released 2
+  jq '.ownerAskedAt="2020-01-01T00:00:00Z" | .ownerAskBlocker="1 unresolved review thread(s)" | .ownerAskLabelPending=false | .ownerAskCommentPending=false | .factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+  cp "$F" "$T/claim.before"
+  rm -f "$STUB_LINEAR_LABELS_FILE"
+  prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+  rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_RAW="$RAW_JSON" run)
+  ok "unreadable labels ($shape): skip without starting or notifying" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'linear comment add' '$STUB_LOG' && ! grep -q 'linear label add' '$STUB_LOG'"
+  ok "unreadable labels ($shape): reported as unreadable and claim unchanged" "grep -q 'could not read the Linear labels of ENG-1' '$T/log/out' && cmp -s '$F' '$T/claim.before'"
+done
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

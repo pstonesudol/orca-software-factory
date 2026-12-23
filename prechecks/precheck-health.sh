@@ -159,19 +159,20 @@ while IFS= read -r FACTORY_PROJECT; do
             ASK_CP=$(jq -r '.ownerAskCommentPending // false' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
             if [ -n "$ASK_AT" ] || { [ "$ASK_LP" = false ] && [ "$ASK_CP" = true ]; }; then
               LJ_ASK=$(orca linear issue "$KEY" --json 2>/dev/null) || LJ_ASK=""
-              if printf '%s' "$LJ_ASK" | jq -e '(.result.issue.identifier? | type=="string" and length>0)' >/dev/null 2>&1; then
-                if printf '%s' "$LJ_ASK" | jq -e '
-                  ((.result.issue.labels? // []) |
-                    (if type=="array" then map(if type=="object" then (.name // "") else . end)
-                     elif type=="object" then ((.nodes // []) | map(if type=="object" then (.name // "") else . end))
-                     else [] end)) | index("needs-human") != null
-                ' >/dev/null 2>&1; then
-                  : # needs-human still on the ticket: still with the owner, not a hand-back
-                else
-                  exit 0
-                fi
-              fi
-              # Unreadable or non-JSON: treat it as not a hand-back and fall through to the remaining checks.
+              ASK_LABEL_STATE=$(printf '%s' "$LJ_ASK" | jq -r '
+                try (
+                  if ((.result.issue? | type) != "object") then "unreadable"
+                  elif (((.result.issue.identifier? // "") | (type == "string" and length > 0)) | not) then "unreadable"
+                  elif (.result.issue | has("labels") | not) then "unreadable"
+                  elif ((.result.issue.labels | type) != "array") then "unreadable"
+                  elif ([.result.issue.labels[] | if type == "object" then (.name // "") else . end] | index("needs-human") != null) then "held"
+                  else "handback" end
+                ) catch "unreadable"
+              ' 2>/dev/null) || ASK_LABEL_STATE="unreadable"
+              [ -n "$ASK_LABEL_STATE" ] || ASK_LABEL_STATE="unreadable"
+              # Only a readable labels array with needs-human gone is a hand-back; held stays with the owner,
+              # and unreadable, missing or non-array labels fall through to the remaining checks.
+              if [ "$ASK_LABEL_STATE" = "handback" ]; then exit 0; fi
             fi
             if [ -z "$ASK_AT" ]; then
               if [ "$ASK_LP" = true ] || [ "$ASK_CP" = true ]; then exit 0; fi

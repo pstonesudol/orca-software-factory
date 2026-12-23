@@ -73,6 +73,14 @@ relaunch_worker() { # KEY STAGE ATTEMPTS (claim lock held; released before run.s
     echo "skip $K: stage $NS busy (per-ticket claim lock held); retry next sweep"
     return 0
   fi
+  if [ "$RC" = 6 ]; then
+    # The start result is unknown and a worker may be running (with any recorded dispatch kept at its stage).
+    # Do not report the pause as resumed or as a clean failure; keep the claim active for the next sweep.
+    jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+    log "$K" recover "stage $NS worker start result unknown (attempt $((A+1))); leaving the claim active for the next sweep"
+    echo "skip $K: stage $NS start result unknown (worker may be running); leaving the claim active for the next sweep"
+    return 0
+  fi
   jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
   log "$K" recover "resuming stage $NS (attempt $((A+1)))"
   [ "$RC" = 0 ] && echo "resumed $K at $NS" || echo "resume of $K failed"

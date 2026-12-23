@@ -82,6 +82,22 @@ fold_pending_updates() { # DIR FILE
   rm -f "$file.tmp.$$"
   return 1
 }
+# linear_issue_labels JSON: validate a Linear issue response and print its label names, one per line.
+# Fails for invalid JSON, a missing or empty issue identifier, or a missing, non-array or malformed
+# labels field; callers must treat that as unreadable, never as a ticket with no labels.
+linear_issue_labels() { # JSON
+  printf '%s' "$1" | jq -r '
+    if ((.result.issue? | type) != "object") then error("issue")
+    elif (((.result.issue.identifier? // "") | (type == "string" and length > 0)) | not) then error("identifier")
+    elif (.result.issue | has("labels") | not) then error("labels")
+    elif ((.result.issue.labels | type) != "array") then error("labels")
+    else
+      .result.issue.labels[]
+      | if type == "object" then (.name // "") else . end
+      | select(type == "string" and length > 0)
+    end
+  ' 2>/dev/null
+}
 # handback_check KEY FILE DRY: check whether an owner-asked claim was handed back
 # by the owner removing the needs-human label from the Linear ticket. The caller
 # holds the per-ticket claim lock. Returns 0 = handed back, 1 = still with the
@@ -97,16 +113,7 @@ handback_check() { # KEY FILE DRY
     return 1
   fi
   out=$(retry orca linear issue "$key" --json 2>/dev/null) || return 2
-  if ! printf '%s' "$out" | jq -e '(.result.issue.identifier? | type=="string" and length>0)' >/dev/null 2>&1; then
-    return 2
-  fi
-  labels=$(printf '%s' "$out" | jq -r '
-    (.result.issue.labels? // [])
-    | (if type=="array" then map(if type=="object" then (.name // "") else . end)
-       elif type=="object" then ((.nodes // []) | map(if type=="object" then (.name // "") else . end))
-       else [] end)
-    | .[] | select(type=="string" and length>0)
-  ' 2>/dev/null) || labels=""
+  labels=$(linear_issue_labels "$out") || return 2
   SF_HANDBACK_LABELS="$labels"
   SF_HANDBACK_LABELS_KEY="$key"
   export SF_HANDBACK_LABELS SF_HANDBACK_LABELS_KEY
