@@ -2,7 +2,9 @@
 # clear-approval.sh [--dry] KEY PR
 # Void the recorded code review and clear a stale merge-approved label after a maintenance push changes the PR's own diff,
 # and restore awaiting-merge-approval. Idempotent; a real run always exits 0 (the authoritative verdict stays in
-# bin/merge.sh). In --dry mode any forge read that fails exits 2 instead of looking like "nothing to do", so a sweep
+# bin/merge.sh). A new head that is only a clean, automatic merge of the base branch into the approved head keeps both
+# the review and the approval through the shared clean_base_merge_ok check in bin/approval-diff.sh and logs that reason.
+# In --dry mode any forge read that fails exits 2 instead of looking like "nothing to do", so a sweep
 # precheck never treats an unreadable approval state as quiet.
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/diff-checks.sh"
@@ -129,17 +131,26 @@ gh_try cr_view "$R" "$PR" headSha || dry_read_failed "cannot read the PR head fo
 CUR_HEAD=$(jq -r '.headSha // empty' < "$GH_TRY_FILE" 2>/dev/null) || dry_read_failed "cannot parse the PR head for PR $PR"
 [ -n "$CUR_HEAD" ] || dry_read_failed "PR $PR head is missing from the response"
 diff_sha_checked || dry_read_failed "cannot read the PR diff for PR $PR"
-KEEP=0
+KEEP=0; CLEAN_KEEP=0; CARRY_CLEAN_MERGE=0
 if [ "$DIFF_SHA" = "$WANT" ]; then
   KEEP=1
 elif [ -n "$WANT_HEAD" ]; then
   base_only_carry_ok "$WANT_HEAD" "$CUR_HEAD"; prc=$?
   if [ "$prc" = 3 ]; then dry_read_failed "cannot read the compare diff for PR $PR"; fi
-  if [ "$prc" = 0 ] && [ -n "$WANT_PID" ] && [ -n "$WANT_SHAPE" ] && [ "$PATCH_ID" = "$WANT_PID" ] && [ "$PATCH_SHAPE" = "$WANT_SHAPE" ]; then KEEP=1; fi
+  if [ "$prc" = 0 ] && { [ "${CARRY_CLEAN_MERGE:-0}" = 1 ] || { [ -n "$WANT_PID" ] && [ -n "$WANT_SHAPE" ] && [ "$PATCH_ID" = "$WANT_PID" ] && [ "$PATCH_SHAPE" = "$WANT_SHAPE" ]; }; }; then
+    KEEP=1
+    [ "${CARRY_CLEAN_MERGE:-0}" = 1 ] && CLEAN_KEEP=1
+  fi
 else
   CARRY_REASON="approved head is missing"
 fi
-[ "$KEEP" = 1 ] && exit 0
+if [ "$KEEP" = 1 ]; then
+  if [ "$CLEAN_KEEP" = 1 ]; then
+    [ "$DRY" = 1 ] || log "$K" clear-approval "approval kept: clean merge of the base branch, no new code"
+    echo "approval kept: clean merge of the base branch, no new code"
+  fi
+  exit 0
+fi
 if [ -z "$CARRY_REASON" ]; then
   if [ -z "$WANT_PID" ] || [ -z "$WANT_SHAPE" ]; then CARRY_REASON="recorded approval fingerprints are missing"
   elif [ "$PATCH_ID" != "$WANT_PID" ]; then CARRY_REASON="patch id differs"

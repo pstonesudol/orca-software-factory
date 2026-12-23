@@ -367,4 +367,60 @@ rc=0
 STUB_HAS_APPROVED=1 STUB_LABELS_FAIL=1 GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" --dry > "$T/out" 2>&1 </dev/null || rc=$?
 ok "approvals.sh --dry exits 2 when clear-approval --dry cannot read labels" "[ $rc = 2 ] && grep -q 'simulated labels read failure' '$T/out' && grep -q 'approval cleanup failed for ENG-1 PR 5 (exit 2)' '$T/out' && ! grep -q 'waiting for manual merge' '$T/out'"
 
+echo "--- DEV-614: a clean base merge keeps the review and approval"
+APG="$T/gitproof"; mkdir -p "$APG"
+git init -q --bare -b main "$APG/origin.git"
+git -C "$APG/origin.git" config uploadpack.allowAnySHA1InWant true
+git clone -q "$APG/origin.git" "$APG/co" 2>/dev/null
+git -C "$APG/co" config user.email tester@example.com
+git -C "$APG/co" config user.name Tester
+ap_edit() { awk -v n="$2" -v t="$3" 'NR==n{print t; next}{print}' "$1" > "$1.tmp" && mv "$1.tmp" "$1"; }
+i=1; : > "$APG/co/f.txt"; while [ "$i" -le 10 ]; do echo "line$i" >> "$APG/co/f.txt"; i=$((i+1)); done
+git -C "$APG/co" add f.txt
+git -C "$APG/co" commit -q -m base
+git -C "$APG/co" branch -M main
+git -C "$APG/co" push -q -u origin main
+git -C "$APG/co" checkout -q -b pr
+ap_edit "$APG/co/f.txt" 5 "line5-pr"
+git -C "$APG/co" commit -q -am "pr change"
+git -C "$APG/co" push -q -u origin pr
+AP_OLD=$(git -C "$APG/co" rev-parse HEAD)
+git -C "$APG/co" checkout -q main
+ap_edit "$APG/co/f.txt" 7 "line7-main"
+git -C "$APG/co" commit -q -am "main nearby change"
+git -C "$APG/co" push -q origin main
+git -C "$APG/co" checkout -q pr
+git -C "$APG/co" merge -q --no-edit main
+AP_CLEAN=$(git -C "$APG/co" rev-parse HEAD)
+git -C "$APG/co" checkout -q -b conflict-pr "$AP_OLD"
+git -C "$APG/co" checkout -q main
+ap_edit "$APG/co/f.txt" 5 "line5-main-conflict"
+git -C "$APG/co" commit -q -am "main conflicting change"
+git -C "$APG/co" push -q origin main
+git -C "$APG/co" checkout -q conflict-pr
+git -C "$APG/co" merge main >/dev/null 2>&1 || true
+ap_edit "$APG/co/f.txt" 5 "line5-resolved"
+git -C "$APG/co" add f.txt
+git -C "$APG/co" commit -q -m "hand resolved merge"
+AP_DIRTY=$(git -C "$APG/co" rev-parse HEAD)
+ap_policy_path() { jq --arg p "$1" '.repositories["Test App"].path=$p' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"; }
+ap_policy_path "$APG/co"
+claim "$AP_OLD" "$SAME_SHA" "$SHIFT_PID" "$SHIFT_SHAPE"; echo "$AP_CLEAN" > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_OLD_HEAD="$AP_OLD" STUB_COMPARE_OLD=shift-a STUB_COMPARE_NEW=changed run)
+ok "DEV-614: clean merge of main into the approved head keeps the approval, exit 0" "[ $rc = 0 ] && grep -qx merge-approved '$STUB_LABELS_FILE' && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && ! grep -q '^gh pr comment' '$STUB_LOG'"
+ok "DEV-614: clean merge keeps the awaiting baseline untouched and is logged and printed" "jq -e --arg d '$SAME_SHA' --arg h '$AP_OLD' --arg p '$SHIFT_PID' --arg sh '$SHIFT_SHAPE' '.awaitingDiffSha==\$d and .awaitingHead==\$h and .awaitingPatchId==\$p and .awaitingPatchShape==\$sh and .awaitingSince==\"2026-01-01T00:00:00Z\"' '$ST' >/dev/null && grep -q 'approval kept: clean merge of the base branch, no new code' '$SF/logs/factory.jsonl' && grep -q 'approval kept: clean merge of the base branch, no new code' '$T/out'"
+claim "$AP_OLD" "$SAME_SHA" "$SHIFT_PID" "$SHIFT_SHAPE"; echo "$AP_CLEAN" > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=0 STUB_DIFF=changed STUB_OLD_HEAD="$AP_OLD" STUB_COMPARE_OLD=shift-a STUB_COMPARE_NEW=changed STUB_REVIEW_HEAD="$AP_OLD" STUB_REVIEW_DIFF=same run)
+ok "DEV-614: recorded review marker on the old head is kept across a clean merge with no new-review comment" "[ $rc = 0 ] && jq -e '.reviewApproved == true' '$ST' >/dev/null && ! grep -q 'a new review is needed' '$STUB_LOG' && ! grep -q '^gh pr comment' '$STUB_LOG' && ! grep -q 'review void' '$SF/logs/factory.jsonl'"
+claim "$AP_OLD" "$SAME_SHA" "$SHIFT_PID" "$SHIFT_SHAPE"; echo "$AP_CLEAN" > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_OLD_HEAD="$AP_OLD" STUB_COMPARE_OLD=shift-a STUB_COMPARE_NEW=changed run_dry)
+ok "DEV-614: --dry on a clean merge prints the keep line and no WOULD clear line" "[ $rc = 0 ] && ! grep -q 'WOULD clear' '$T/out' && grep -q 'approval kept: clean merge of the base branch, no new code' '$T/out' && grep -qx merge-approved '$STUB_LABELS_FILE' && ! grep -q -- '--remove-label' '$STUB_LOG' && jq -e --arg h '$AP_OLD' '.awaitingHead==\$h and .awaitingDiffSha==\"$SAME_SHA\"' '$ST' >/dev/null"
+claim "$AP_OLD" "$SAME_SHA" "$SHIFT_PID" "$SHIFT_SHAPE"; echo "$AP_DIRTY" > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_OLD_HEAD="$AP_OLD" STUB_COMPARE_OLD=shift-a STUB_COMPARE_NEW=changed run)
+ok "DEV-614: hand-resolved merge head voids the approval with today's reason" "[ $rc = 0 ] && ! grep -qx merge-approved '$STUB_LABELS_FILE' && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q 'reason: patch id differs' '$STUB_LOG' && grep -q 'approval cleared: PR diff changed (patch id differs)' '$SF/logs/factory.jsonl' && ! grep -q 'approval kept: clean merge' '$SF/logs/factory.jsonl'"
+ap_policy_path "$T/co"
+claim "$AP_OLD" "$SAME_SHA" "$SHIFT_PID" "$SHIFT_SHAPE"; echo "$AP_CLEAN" > "$STUB_HEAD_FILE"
+rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_OLD_HEAD="$AP_OLD" STUB_COMPARE_OLD=shift-a STUB_COMPARE_NEW=changed run)
+ok "DEV-614: clean merge in a checkout with no origin and no objects still voids as today" "[ $rc = 0 ] && ! grep -qx merge-approved '$STUB_LABELS_FILE' && grep -q 'reason: patch id differs' '$STUB_LOG' && grep -q 'approval cleared: PR diff changed (patch id differs)' '$SF/logs/factory.jsonl' && ! grep -q 'approval kept: clean merge' '$SF/logs/factory.jsonl'"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

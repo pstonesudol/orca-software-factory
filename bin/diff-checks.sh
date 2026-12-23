@@ -214,3 +214,56 @@ hunk_positions_ok() { # OLD_DIFF NEW_DIFF BASE_FILES BASE_DIFF
       exit bad
     }' "$1" "$2" "$3" "$4"
 }
+# git_clean_base_merge_ok REPO_DIR REMOTE BASE_BRANCH OLD_HEAD NEW_HEAD proves from real git objects that NEW_HEAD is
+# only one or more clean, automatic merges of the base branch into OLD_HEAD, with no new code. Returns 0 only when every
+# commit on the first-parent line from NEW_HEAD back to OLD_HEAD is a two-parent merge whose second parent is on the base
+# branch, git merge-tree --write-tree reports no conflict for the two parents, and the tree git writes equals the tree
+# the merge commit actually has. Every other result (mismatch, conflict, missing object, failed fetch, old git,
+# unparsable output) returns 1; it never prints a decision word and never exits nonzero on a git failure. A dirty merge
+# (hand-resolved conflict, extra edit, amend) fails because its tree differs from merge-tree's tree; a normal commit,
+# rebase, force push or second parent off the base branch fails the two-parent/ancestry/walk rules. merge-tree
+# --write-tree is the same mechanism merge_state_local in bin/lib.sh already relies on, including the rule that exit 2
+# or higher (for example a git older than 2.38, which has no --write-tree) is unknown and never a match. The fetches
+# only write objects and refs/remotes/<remote>/<base> plus FETCH_HEAD in the checkout, never the working tree or any
+# local branch. A failed base fetch falls back to the existing tracking ref, which can only make the ancestry test fail,
+# never wrongly pass; a missing head gets a single fetch attempt, never retry, so a sweep never sleeps on every void.
+git_clean_base_merge_ok() { # REPO_DIR REMOTE BASE_BRANCH OLD_HEAD NEW_HEAD
+  local repo=$1 remote=$2 base_branch=$3 old_head=$4 new_head=$5
+  local base_ref base_tip cur parsed p1 p2 tree commit_tree rc steps=0 h
+  [ -n "$repo" ] && [ -n "$remote" ] && [ -n "$base_branch" ] && [ -n "$old_head" ] && [ -n "$new_head" ] || return 1
+  [[ "$old_head" =~ ^[0-9a-f]{40}$ ]] || return 1
+  [[ "$new_head" =~ ^[0-9a-f]{40}$ ]] || return 1
+  [ "$old_head" != "$new_head" ] || return 1
+  git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || return 1
+  base_ref="refs/remotes/$remote/$base_branch"
+  git -C "$repo" fetch -q --no-tags "$remote" "+refs/heads/$base_branch:$base_ref" >/dev/null 2>&1 || true
+  base_tip=$(git -C "$repo" rev-parse --verify -q "$base_ref^{commit}" 2>/dev/null) || return 1
+  [ -n "$base_tip" ] || return 1
+  for h in "$new_head" "$old_head"; do
+    if ! git -C "$repo" cat-file -e "$h^{commit}" 2>/dev/null; then
+      git -C "$repo" fetch -q --no-tags "$remote" "$h" >/dev/null 2>&1 || true
+      git -C "$repo" cat-file -e "$h^{commit}" 2>/dev/null || return 1
+    fi
+  done
+  cur=$new_head
+  while [ "$cur" != "$old_head" ]; do
+    [ "$steps" -lt 50 ] || return 1
+    parsed=$(git -C "$repo" rev-list --parents -n 1 "$cur" 2>/dev/null) || return 1
+    # shellcheck disable=SC2086 # split the single rev-list line into commit and its parents
+    set -- $parsed
+    [ $# -eq 3 ] || return 1
+    [ "$1" = "$cur" ] || return 1
+    p1=$2; p2=$3
+    git -C "$repo" merge-base --is-ancestor "$p2" "$base_tip" >/dev/null 2>&1 || return 1
+    tree=$(git -C "$repo" merge-tree --write-tree "$p1" "$p2" 2>/dev/null); rc=$?
+    [ $rc -eq 0 ] || return 1
+    tree=$(printf '%s\n' "$tree" | head -n 1 | tr -d ' \r\t')
+    [ -n "$tree" ] || return 1
+    commit_tree=$(git -C "$repo" rev-parse --verify -q "$cur^{tree}" 2>/dev/null) || return 1
+    [ -n "$commit_tree" ] || return 1
+    [ "$tree" = "$commit_tree" ] || return 1
+    steps=$((steps+1))
+    cur=$p1
+  done
+  [ "$steps" -ge 1 ]
+}

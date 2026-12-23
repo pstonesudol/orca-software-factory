@@ -84,7 +84,8 @@ wait_ci() {
 # APPROVED for the latest head. update-branch only adds a merge commit, so a comment whose reviewed diff hash still equals the
 # PR diff hash is carried over to the new head with a short comment instead of being rejected. When only the base branch moved
 # the literal PR diff hash changes, so a comment whose PR own-change patch id and shape still match, and whose hunk line shifts
-# are explained by the base branch's own history, is carried over too.
+# are explained by the base branch's own history, is carried over too. A new head that is only a clean, automatic merge of
+# the base branch into the approved head (no new code) is carried over with its own short comment as well.
 # review_comment_ok returns 0 (approved review for the latest head), 1 (review comment missing, not APPROVED, or stale: a real
 # failure) or 3 (forge API or network error after 3 attempts: not a verdict on the review, retried by the next sweep).
 # Sets VERIFIED_HEAD to the head sha it just read, before anything else can move the branch: the squash merge step
@@ -119,6 +120,11 @@ Review carried over to head \`${head:0:12}\`: the PR diff is unchanged since the
     3) return 3;;
     *) return 1;; # mismatch or an unreachable old review head (force-push, rebase, 404): stale review, not an API retry
   esac
+  if [ "${CARRY_CLEAN_MERGE:-0}" = 1 ]; then
+    gh_try cr_comment "$R" "$PR" --body "<!-- factory-review:v1 head=$head diff=$ds verdict=APPROVED -->
+Review carried over to head \`${head:0:12}\`: the new head is only a clean, automatic merge of the base branch into the approved head \`${chead:0:12}\`, with no new code. Authored by AI" && return 0
+    return 3
+  fi
   if [ -n "$PATCH_ID" ] && [ -n "$PATCH_SHAPE" ]; then
     gh_try cr_comment "$R" "$PR" --body "<!-- factory-review:v1 head=$head diff=$ds verdict=APPROVED -->
 Review carried over to head \`${head:0:12}\`: the PR's own change has the same patch id, changed files and hunk structure, and base-window hunk positions, as the approved review of \`${chead:0:12}\` (only the base branch moved). Authored by AI" && return 0
@@ -383,8 +389,12 @@ if [ "$MODE" = "onApproval" ]; then
     # approved head (4, force-push or rebase) is not transient: it can never be read, so treat it as a mismatch (void)
     # below, the same as the review path does, instead of retrying forever.
     [ "$prc" = 3 ] && api_error "could not read the compare diff of PR $PR after 3 attempts, approval kept, not merging"
-    if [ "$prc" = 0 ] && [ -n "$WANT_PID" ] && [ -n "$WANT_SHAPE" ] && [ "$PATCH_ID" = "$WANT_PID" ] && [ "$PATCH_SHAPE" = "$WANT_SHAPE" ]; then
-      log "$K" merge "approval kept: only base moved"; echo "approval kept: only base moved"
+    if [ "$prc" = 0 ] && { [ "${CARRY_CLEAN_MERGE:-0}" = 1 ] || { [ -n "$WANT_PID" ] && [ -n "$WANT_SHAPE" ] && [ "$PATCH_ID" = "$WANT_PID" ] && [ "$PATCH_SHAPE" = "$WANT_SHAPE" ]; }; }; then
+      if [ "${CARRY_CLEAN_MERGE:-0}" = 1 ]; then
+        log "$K" merge "approval kept: clean merge of the base branch, no new code"; echo "approval kept: clean merge of the base branch, no new code"
+      else
+        log "$K" merge "approval kept: only base moved"; echo "approval kept: only base moved"
+      fi
     else
       if [ -z "$CARRY_REASON" ]; then
         if [ -z "$WANT_PID" ] || [ -z "$WANT_SHAPE" ]; then CARRY_REASON="recorded approval fingerprints are missing"

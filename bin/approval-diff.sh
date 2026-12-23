@@ -33,23 +33,44 @@ diff_sha_checked() {
   DIFF_SHA=$(shasum -a 256 < "$GH_TRY_FILE" | cut -c1-16)
   [ -n "$DIFF_SHA" ]
 }
+# clean_base_merge_ok OLD_HEAD NEW_HEAD: the single shared entry point every caller uses to prove that NEW_HEAD is only
+# a clean, automatic merge of the base branch into the approved head OLD_HEAD. Reads $CHECKOUT and $BASE_BRANCH, uses
+# remote origin, and returns the result of git_clean_base_merge_ok in bin/diff-checks.sh; an empty or missing $CHECKOUT
+# returns 1. Prints one short line to the script log when it keeps, like gh_try's diagnostics. GitLab updates a merge
+# request by rebasing, so its new head is never a merge commit and this check simply never matches there: GitLab keeps
+# today's behavior.
+clean_base_merge_ok() { # OLD_HEAD NEW_HEAD
+  local old_head=$1 new_head=$2
+  [ -n "${CHECKOUT:-}" ] || return 1
+  git_clean_base_merge_ok "$CHECKOUT" origin "$BASE_BRANCH" "$old_head" "$new_head" || return 1
+  echo "clean merge of the base branch, no new code"
+  return 0
+}
 # base_only_carry_ok OLD_HEAD NEW_HEAD decides whether the PR's own change at NEW_HEAD is still the change approved at
 # OLD_HEAD because only the base branch moved. PATCH_ID and PATCH_SHAPE are left set for NEW_HEAD when its diff was read.
 # CARRY_REASON is set to a short explanation on every mismatch path (patch id differs, patch shape differs, hunk headers
 # changed with no base movement, base did not touch <file>, hunk position not explained in <file>, compare refused, or a
-# missing/unreadable fingerprint) so callers can name why an approval or review was voided in logs and comments.
+# missing/unreadable fingerprint) so callers can name why an approval or review was voided in logs and comments. Before
+# giving up with patch id differs or patch shape differs, clean_base_merge_ok checks whether the new head is only a
+# clean, automatic merge of the base branch: when it holds, CARRY_CLEAN_MERGE is set to 1, CARRY_REASON becomes
+# "clean merge of the base branch, no new code" and the function returns 0; unknown or any other result never matches.
+# CARRY_CLEAN_MERGE is reset to 0 on every entry to this function and each other function that reads fingerprints, so
+# a keep decided in one block can never leak into the next.
 # Returns 0 (match), 1 (mismatch: void the carry-over, or NEW_HEAD's compare diff is permanently unreadable per
 # FG_COMPARE_DIFF_REFUSED: a collapsed, too-large or binary file, or a compare timeout, none of which would read any
 # differently on a later sweep), 3 (forge API error fetching a merge-base, the base's changed files or own diff, or
 # NEW_HEAD's compare diff when the failure was not FG_COMPARE_DIFF_REFUSED: unknown, retry) or 4 (OLD_HEAD compare diff
-# could not be read). PATCH_ID, PATCH_SHAPE and the base-window check must all agree; unknown never counts as the same.
+# could not be read). PATCH_ID, PATCH_SHAPE and the base-window check must all agree, or the clean base merge proof
+# must hold; unknown never counts as the same.
 # shellcheck disable=SC2034 # read by bin/merge.sh and bin/clear-approval.sh after base_only_carry_ok decides
 CARRY_REASON=""
+# shellcheck disable=SC2034 # read by bin/merge.sh and bin/clear-approval.sh after base_only_carry_ok decides
+CARRY_CLEAN_MERGE=0
 base_only_carry_ok() {
   local old_head=$1 new_head=$2
   local old_diff="$TMP/cmp-old-$$.diff" new_diff="$TMP/cmp-new-$$.diff" base_files="$TMP/cmp-base-$$.txt" base_diff="$TMP/cmp-base-$$.diff"
   local old_pid old_shape old_hunks new_hunks old_mb new_mb new_rc hprc base_diff_rc hunk_reason
-  PATCH_ID=""; PATCH_SHAPE=""; CARRY_REASON=""
+  PATCH_ID=""; PATCH_SHAPE=""; CARRY_REASON=""; CARRY_CLEAN_MERGE=0
   [ -n "$old_head" ] && [ -n "$new_head" ] || { CARRY_REASON="approved head is missing"; return 1; }
   gh_try cr_compare_diff "$R" "$BASE_BRANCH" "$old_head" || { CARRY_REASON="approved head compare unreadable"; return 4; }
   cp "$GH_TRY_FILE" "$old_diff" || { CARRY_REASON="approved head compare unreadable"; return 4; }
@@ -70,8 +91,18 @@ base_only_carry_ok() {
   diff_fingerprints "$new_diff" || { CARRY_REASON="new head diff has no patch id"; return 1; }
   new_hunks=$(raw_hunk_hash "$new_diff")
   if [ -z "$old_pid" ] || [ -z "$old_shape" ] || [ -z "$PATCH_ID" ] || [ -z "$PATCH_SHAPE" ]; then CARRY_REASON="patch shape differs"; return 1; fi
-  if [ "$PATCH_ID" != "$old_pid" ]; then CARRY_REASON="patch id differs"; return 1; fi
-  if [ "$PATCH_SHAPE" != "$old_shape" ]; then CARRY_REASON="patch shape differs"; return 1; fi
+  if [ "$PATCH_ID" != "$old_pid" ]; then
+    if clean_base_merge_ok "$old_head" "$new_head"; then
+      CARRY_CLEAN_MERGE=1; CARRY_REASON="clean merge of the base branch, no new code"; return 0
+    fi
+    CARRY_REASON="patch id differs"; return 1
+  fi
+  if [ "$PATCH_SHAPE" != "$old_shape" ]; then
+    if clean_base_merge_ok "$old_head" "$new_head"; then
+      CARRY_CLEAN_MERGE=1; CARRY_REASON="clean merge of the base branch, no new code"; return 0
+    fi
+    CARRY_REASON="patch shape differs"; return 1
+  fi
   gh_try cr_merge_base "$R" "$BASE_BRANCH" "$old_head" || return 3
   old_mb=$(tr -d '[:space:]' < "$GH_TRY_FILE")
   gh_try cr_merge_base "$R" "$BASE_BRANCH" "$new_head" || return 3
@@ -112,16 +143,17 @@ base_only_carry_ok() {
 }
 # review_marker_state: read-only decision for the recorded factory review marker against the current head in $CUR_HEAD.
 # Sets REVIEW_STATE to exactly one token: none (no APPROVED marker), same (reviewed head equals current head, reviewed
-# diff hash equals the current diff hash, or only the base branch moved under an unchanged own change), changed (the PR
-# own change differs from the reviewed head, including a permanent forge refusal or an unreachable reviewed head), or
-# unknown (forge or network error after retries, including base_only_carry_ok returning 3). Call it directly, not in a
-# command substitution: gh_try and base_only_carry_ok write diagnostics to stdout and they must stay in the script log.
-# It posts nothing and leaves PATCH_ID and PATCH_SHAPE empty on every return so approval work after it never reads
-# fingerprints from the reviewed head.
+# diff hash equals the current diff hash, only the base branch moved under an unchanged own change, or the new head is
+# only a clean, automatic merge of the base branch under an unchanged own change per base_only_carry_ok), changed (the
+# PR own change differs from the reviewed head, including a permanent forge refusal or an unreachable reviewed head),
+# or unknown (forge or network error after retries, including base_only_carry_ok returning 3). Call it directly, not in
+# a command substitution: gh_try and base_only_carry_ok write diagnostics to stdout and they must stay in the script log.
+# It posts nothing and leaves PATCH_ID, PATCH_SHAPE and CARRY_CLEAN_MERGE cleared on every return so approval work after
+# it never reads fingerprints or a clean-merge keep from the reviewed head.
 REVIEW_STATE=""
 review_marker_state() {
   local head="${CUR_HEAD:-}" line chead cdiff cverdict token=unknown prc
-  PATCH_ID=""; PATCH_SHAPE=""
+  PATCH_ID=""; PATCH_SHAPE=""; CARRY_CLEAN_MERGE=0
   if [ -n "$head" ] && gh_try cr_list_comments "$R" "$PR"; then
     if line=$(jq -r '[.[]|select(.body|startswith("<!-- factory-review:v1 "))|.body|split("\n")[0]]|last // empty' < "$GH_TRY_FILE" 2>/dev/null); then
       if [ -z "$line" ]; then
@@ -147,7 +179,7 @@ review_marker_state() {
       fi
     fi
   fi
-  PATCH_ID=""; PATCH_SHAPE=""
+  PATCH_ID=""; PATCH_SHAPE=""; CARRY_CLEAN_MERGE=0
   # shellcheck disable=SC2034 # read by bin/clear-approval.sh after review_marker_state decides
   REVIEW_STATE=$token
   return 0
@@ -160,7 +192,7 @@ PATCH_SHAPE=""
 PATCH_HEAD=""
 patch_id_for_head() {
   local head=$1
-  PATCH_ID=""; PATCH_SHAPE=""; PATCH_HEAD=$head
+  PATCH_ID=""; PATCH_SHAPE=""; CARRY_CLEAN_MERGE=0; PATCH_HEAD=$head
   [ -n "$head" ] || return 1
   gh_try cr_compare_diff "$R" "$BASE_BRANCH" "$head" || return 3
   diff_fingerprints "$GH_TRY_FILE"
@@ -168,7 +200,7 @@ patch_id_for_head() {
 # patch_id_checked [HEAD]: same as patch_id_for_head, reading the current PR head when HEAD is not given.
 patch_id_checked() {
   local head=${1:-}
-  PATCH_ID=""; PATCH_SHAPE=""
+  PATCH_ID=""; PATCH_SHAPE=""; CARRY_CLEAN_MERGE=0
   # shellcheck disable=SC2034 # read by bin/merge.sh after patch_id_checked records the approved head
   PATCH_HEAD=""
   if [ -z "$head" ]; then
