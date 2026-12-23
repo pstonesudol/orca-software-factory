@@ -142,6 +142,15 @@ FIX5=$(STUB_PR_LIST_FAIL=1 "$SF/bin/stage.sh" ENG-5 fix "$T/fix-extra.md" 2>"$T/
 ok "stage.sh fix (ENG-5): exit 0" "[ $rc = 0 ]"
 ok "fix spec reports the failed pull request lookup" "grep -q 'could not be looked up' '$FIX5'"
 
+echo "--- the review stage spec requires the worker-finish reply shape"
+REVIEW=$("$SF/bin/stage.sh" ENG-1 review 2>"$T/err"); rc=$?
+ok "stage.sh review: exit 0" "[ $rc = 0 ]"
+ok "stage.sh review: prints a spec file" "[ -n '$REVIEW' ] && [ -s '$REVIEW' ]"
+ok "review spec: starts with Stage 6 CODE-REVIEWER" "grep -q '^Stage 6 CODE-REVIEWER' '$REVIEW'"
+ok "review spec: requires the REVIEW verdict line" "grep -q 'REVIEW: APPROVED' '$REVIEW' && grep -q 'REVIEW: CHANGES REQUESTED' '$REVIEW'"
+ok "review spec: requires the HEAD line with the head commit reviewed" "grep -q 'HEAD: <the head commit you reviewed>' '$REVIEW' && grep -q 'full head sha' '$REVIEW'"
+ok "review spec: requires the MODEL line" "grep -q 'MODEL: <your model id>' '$REVIEW'"
+ok "review spec: keeps the marked finding shapes and why-missed" "grep -q 'FINDING <n> \[blocking\]: <finding text>' '$REVIEW' && grep -q 'FINDING <n> \[non-blocking\]: <finding text>' '$REVIEW' && grep -q 'why-missed' '$REVIEW'"
 echo "--- recorded answers for a held ticket appear in a labelled block in every stage spec"
 HELD_ANSWER_TEXT=$'Question: which port?\nAnswer: use 8080 and keep the v1 API.'
 claim_held ENG-10 "$(jq -nc --arg a "$HELD_ANSWER_TEXT" '{issue:"ENG-10",stage:"claimed",heldAnswer:$a,heldOutcome:"released",heldAnsweredBy:"architect"}')"

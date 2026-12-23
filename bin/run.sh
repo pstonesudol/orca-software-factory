@@ -17,6 +17,8 @@
 # the background. --timeout-ms 1800000 is only the maximum wait for that "ready" state, not the worker's task time,
 # and the --for flag is a message-id link that does not change the return timing.
 # Exit 0 worker started; exit 5 the per-ticket claim lock is busy (no worker was started, retry next sweep);
+# exit 6 for stage fix or review when the claim's reviewRounds.stop is true (review round limit reached, no worker
+# was started, owner question at tmp/<KEY>-review-rounds-question.md);
 # exit 7 the worker start result is unknown and a worker may be running (no other model was started; any recorded
 # dispatch is kept at the stage so it counts as an active claim); other nonzero = clear failure (no worker was
 # started, retry next sweep).
@@ -36,8 +38,30 @@ else
   fi
 fi
 trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
+if { [ "$S" = fix ] || [ "$S" = review ]; } && jq -e '.reviewRounds.stop == true' "$(claim_dir "$K")/state.json" >/dev/null 2>&1; then
+  # A stop is an owner decision: park the claim so watchdog and recover skip it until findings.sh resume.
+  if ! jq -e '.onHold == true' "$(claim_dir "$K")/state.json" >/dev/null 2>&1; then
+    "$SF/bin/claimctl.sh" set-field "$K" onHold true
+  fi
+  QF="$TMP/$K-review-rounds-question.md"
+  echo "STOP: $K is at the review round limit, no $S worker started (question: $QF)"
+  log "$K" "$S" "STOP: $K is at the review round limit, no $S worker started (question: $QF)"
+  exit 6
+fi
 W=$(worktree_of "$K"); [ -n "$W" ] || { echo "no worktree for $K" >&2; exit 1; }
 F=$("$SF/bin/stage.sh" "$K" "$S" "$X") || exit 1
+# A new review worker is a fresh review of the current head even when that head was already
+# reviewed (for example after a fix round that changed no code), so clear the posted-review
+# marker the bot start route also clears. Restore it if the worker fails to start.
+RP_CLEARED=0
+if [ "$S" = review ]; then
+  CS="$(claim_dir "$K")/state.json"
+  if [ -f "$CS" ] && [ -n "$(jq -r '.reviewPostedHead // empty' "$CS" 2>/dev/null)" ]; then
+    PRIOR_RP=$(jq -c '{reviewPostedHead, reviewPostedAt} | with_entries(select(.value != null))' "$CS")
+    jq 'del(.reviewPostedHead, .reviewPostedAt)' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS" && RP_CLEARED=1
+    log "$K" review "new review worker started: cleared reviewPostedHead so the head is reviewed again"
+  fi
+fi
 case $S in
   qa|fix)
     st=$("$SF/bin/docker-ok.sh" 2>/dev/null) || true
@@ -82,11 +106,20 @@ for CAND in "${CANDIDATES[@]}"; do
     fi
     [ -n "$NOTE" ] && EXTRA="${EXTRA:+$EXTRA; }$NOTE"
     log "$K" "$S" "worker start result unknown for model $CAND: $REASON${EXTRA:+; $EXTRA}; starting no other model"
+    if [ "$RP_CLEARED" = 1 ]; then
+      jq --argjson p "$PRIOR_RP" '. + $p' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS"
+    fi
     exit 7
   fi
   log "$K" "$S" "model $CAND failed to start: $REASON${NOTE:+; $NOTE}"
 done
-if [ "$STARTED" != 1 ]; then log "$K" "$S" "worker start FAILED"; exit 1; fi
+if [ "$STARTED" != 1 ]; then
+  log "$K" "$S" "worker start FAILED"
+  if [ "$RP_CLEARED" = 1 ]; then
+    jq --argjson p "$PRIOR_RP" '. + $p' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS"
+  fi
+  exit 1
+fi
 "$SF/bin/claimctl.sh" set-stage "$K" "$S" "$D"
 C=$(echo "$OUT" | jq -r '(.result.cost // .result.usage.cost // empty) | tostring' 2>/dev/null)
 log_worker "$K" "$S" "$M" "$D" "$C"
