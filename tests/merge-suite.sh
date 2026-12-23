@@ -323,7 +323,7 @@ case "$*" in
     fi
     printf '{"labels":%s}\n' "$LBL_JSON"; exit 0;;
   *"--json state "*) if [ -e "$STUB_LOG.merge" ]; then echo '{"state":"merged"}'; else echo '{"state":"open"}'; fi; exit 0;;
-  *"--json state,mergeCommit"*) echo '{"state":"merged","mergeCommitSha":"deadbeef"}'; exit 0;;
+  *"--json state,mergeCommit"*) if [ -e "$STUB_LOG.merge" ]; then echo '{"state":"merged","mergeCommitSha":"deadbeef"}'; else echo '{"state":"open","mergeCommitSha":null}'; fi; exit 0;;
   *"--json number,title,"*) echo '{"headBranch":"factory/ENG-1","headSha":"abc123","files":[]}'; exit 0;;
   *"--json statusCheckRollup"*)
     CC=$(cat "$STUB_CHECKS_COUNTER" 2>/dev/null || echo 0); CC=$((CC+1)); echo "$CC" > "$STUB_CHECKS_COUNTER"
@@ -1198,10 +1198,18 @@ dev592_fresh
 rc=$(GH_TRY_FAST=1 run)
 ok "approved GitHub merge pins the verified head as --match-head-commit" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -qF 'pr merge 5 -R acme/test-app --squash --subject Test (#5) --body Authored by AI --match-head-commit abc123' '$STUB_LOG'"
 dev592_fresh
-rc=$(GH_TRY_FAST=1 STUB_MERGE_RC=1 STUB_MERGE_OUT='Head branch was modified. Review and try the merge again.' run)
-ok "a refused merge call after a push (head mismatch) exits 6, logs the reason and never merges" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'NEEDS HUMAN' '$T/out' && grep -q 'api error, will retry on next sweep: squash merge of PR 5 failed (exit 1): Head branch was modified. Review and try the merge again.' '$T/out' && jq -e '.stage==\"merging\"' '$ST592' >/dev/null"
-ok "the refused merge reason and exit code are logged" "grep -q 'api error, will retry on next sweep: squash merge of PR 5 failed (exit 1): Head branch was modified. Review and try the merge again.' '$SF/logs/factory.jsonl' && ! grep -q 'NEEDS HUMAN' '$SF/logs/factory.jsonl'"
+rc=$(GH_TRY_FAST=1 STUB_MERGE_RC=1 STUB_MERGE_OUT='Head branch was modified. Review and try the merge again.' STUB_HEAD_MOVE_AFTER=3 STUB_HEAD_MOVED_TO=def456 run)
+ok "a refused merge call after a push (head moved during the merge call) exits 6, logs the reason and never merges" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'NEEDS HUMAN' '$T/out' && grep -q 'api error, will retry on next sweep: squash merge of PR 5 failed (exit 1): Head branch was modified. Review and try the merge again.; PR head moved from abc123 to def456, will re-verify on next sweep' '$T/out' && jq -e '.stage==\"merging\"' '$ST592' >/dev/null"
+ok "the refused merge reason and exit code are logged" "grep -q 'api error, will retry on next sweep: squash merge of PR 5 failed (exit 1): Head branch was modified. Review and try the merge again.; PR head moved from abc123 to def456' '$SF/logs/factory.jsonl' && ! grep -q 'NEEDS HUMAN' '$SF/logs/factory.jsonl'"
 ok "the refused merge call still carried the verified head pin" "grep -qF 'pr merge 5 -R acme/test-app --squash --subject Test (#5) --body Authored by AI --match-head-commit abc123' '$STUB_LOG'"
+dev592_fresh
+rc=$(GH_TRY_FAST=1 STUB_MERGE_RC=1 STUB_MERGE_OUT='Protected branch update failed: approvals required.' run)
+ok "a refused GitHub merge call on an unchanged head exits 2 as needs human, not an API error retry" "[ $rc = 2 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'merge did not complete: open.* (merge call exit 1: Protected branch update failed: approvals required.)' '$T/out' && ! grep -q 'api error' '$T/out'"
+ok "the refused GitHub merge reason and exit code are logged as needs human" "grep -q 'NEEDS HUMAN: merge did not complete: open.* (merge call exit 1: Protected branch update failed: approvals required.)' '$SF/logs/factory.jsonl' && ! grep -q 'api error' '$SF/logs/factory.jsonl'"
+ok "the refused GitHub merge call still carried the verified head pin" "grep -qF 'pr merge 5 -R acme/test-app --squash --subject Test (#5) --body Authored by AI --match-head-commit abc123' '$STUB_LOG'"
+dev592_fresh
+rc=$(GH_TRY_FAST=1 STUB_MERGE_RC=1 STUB_MERGE_OUT='Head branch was modified. Review and try the merge again.' STUB_HEAD_MOVE_AFTER=3 STUB_HEAD_MOVED_TO='' run)
+ok "an unreadable head after a refused GitHub merge call exits 6 and never retries a permanent refusal as unchanged" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'could not read the PR head to check whether it moved' '$T/out'"
 dev592_fresh
 rc=$(GH_TRY_FAST=1 STUB_HEAD_MOVE_AFTER=2 STUB_HEAD_MOVED_TO=def456 run)
 ok "a head that moves between verify_common and the final recheck exits 6 and never merges" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'head moved after the last check' '$T/out'"
@@ -1211,7 +1219,7 @@ rc=$(GH_TRY_FAST=1 STUB_CHECKS_RED_AFTER=3 run)
 ok "CI no longer green at the final recheck exits 6 and never merges" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'CI is no longer green on PR 5 before merging' '$T/out'"
 dev592_fresh
 rc=$(GH_TRY_FAST=1 STUB_HEAD_MOVE_AFTER=2 STUB_HEAD_MOVED_TO='' run)
-ok "an unreadable head at the final recheck exits 6 and never merges" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'head moved after the last check' '$T/out'"
+ok "an unreadable head at the final recheck exits 6, says the read was empty and never merges" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q \"could not read PR 5's head before the final check: the answer was empty\" '$T/out' && ! grep -q 'head moved after the last check' '$T/out'"
 dev592_fresh
 rc=$(GH_TRY_FAST=1 STUB_UPDATE_RC=1 STUB_UPDATE_OUT='HTTP 500' run)
 ok "a non-conflict update-branch failure exits 6 and never merges" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'could not update PR 5 from main' '$T/out' && grep -q 'HTTP 500' '$T/out'"
@@ -1219,6 +1227,12 @@ ok "the non-conflict update failure keeps the owner approval and leaves the clai
 dev592_fresh
 rc=$(GH_TRY_FAST=1 STUB_UPDATE_RC=1 STUB_UPDATE_OUT='Rebase conflict' run)
 ok "a conflict reported by update-branch still ends as exit 4" "[ $rc = 4 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'merge conflicts with main' '$T/out'"
+dev592_fresh
+cp "$SF/bin/merge.sh" "$T/merge.real"
+sed '/^\[ -n "\$VERIFIED_HEAD" \]/s/^/VERIFIED_HEAD=""; /' "$T/merge.real" > "$SF/bin/merge.sh"; chmod +x "$SF/bin/merge.sh"
+rc=$(GH_TRY_FAST=1 run)
+mv "$T/merge.real" "$SF/bin/merge.sh"; chmod +x "$SF/bin/merge.sh"
+ok "the no verified head guard exits 6 with its reason and never calls merge" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'no verified head sha was recorded before merging PR 5' '$T/out' && ! grep -q '^gh pr merge' '$STUB_LOG'"
 unset STUB_APPROVED
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
