@@ -15,9 +15,10 @@
 # when attempts remain; that factory-added label is removed when the fix worker starts. A failed ticket or pull request
 # label removal is recorded on the claim (factoryLabelRemovalTicketPending, factoryLabelRemovalPrPending and
 # factoryLabelRemovalPr) and retried on a later sweep; each pending record proves only its own label is factory-added so
-# it is never read as an owner hold, and a pending removal is skipped and cleared once an owner ask starts so the
-# escalation label is never removed. security, an owner hold after the marker, or needs-human without the marker or its
-# own pending removal all stay owner-only. --dry writes nothing, including no pending record and no label retry.
+# it is never read as an owner hold, a pull request pending record matches only the pull request it names, and a
+# pending removal is skipped and cleared once an owner ask starts so the escalation label is never removed. security, an
+# owner hold after the marker, or needs-human without the marker or its own pending removal all stay owner-only. --dry
+# writes nothing, including no pending record and no label retry.
 # Exit codes: 0 for every reported, started, asked or skipped item. 2 only when the script itself cannot run.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
@@ -168,6 +169,7 @@ if [ "$FORGE" != gitlab ] && [ "$COUNT" -ge 100 ]; then
   log "" remediate "pull request list for $REPO_GH reached the 100 cap, may be incomplete"
 fi
 STARTED=""
+PR_LABELS_REMOVED=""
 i=0
 while [ "$i" -lt "$COUNT" ]; do
   ROW=$(printf '%s' "$RAW" | jq -c --argjson i "$i" '.[$i]')
@@ -209,9 +211,15 @@ while [ "$i" -lt "$COUNT" ]; do
   TICKET_LABEL_RETRIED=0
   PR_LABEL_RETRIED=0
   TICKET_LABEL_REMOVED=0
-  PR_LABEL_REMOVED=0
   PENDING_TICKET_LABEL=$(jq -r '.factoryLabelRemovalTicketPending // false' "$F")
   PENDING_PR_LABEL=$(jq -r '.factoryLabelRemovalPrPending // false' "$F")
+  PENDING_PR_MATCH=0
+  PENDING_PR_REMOVAL_TARGET=""
+  if [ "$PENDING_PR_LABEL" = true ]; then
+    PENDING_PR_REMOVAL_TARGET=$(jq -r '.factoryLabelRemovalPr // empty' "$F")
+    [[ "$PENDING_PR_REMOVAL_TARGET" =~ ^[0-9]+$ ]] || PENDING_PR_REMOVAL_TARGET=$PR
+    if [ "$PENDING_PR_REMOVAL_TARGET" = "$PR" ]; then PENDING_PR_MATCH=1; fi
+  fi
   OWNER_HELD=0
   if [ "$(jq -r '.onHold // false' "$F")" = true ] \
     || [ -n "$(jq -r '.ownerAskedAt // empty' "$F")" ] \
@@ -257,13 +265,13 @@ while [ "$i" -lt "$COUNT" ]; do
     fi
     if [ "$PENDING_PR_LABEL" = true ]; then
       PR_LABEL_RETRIED=1
-      REMOVAL_PR=$(jq -r '.factoryLabelRemovalPr // empty' "$F")
-      [[ "$REMOVAL_PR" =~ ^[0-9]+$ ]] || REMOVAL_PR=$PR
+      REMOVAL_PR=$PENDING_PR_REMOVAL_TARGET
+      [ -n "$REMOVAL_PR" ] || REMOVAL_PR=$PR
       if retry cr_label_remove "$REPO_GH" "$REMOVAL_PR" needs-human >/dev/null 2>&1; then
         "$SF/bin/claimctl.sh" set-field "$K" factoryLabelRemovalPrPending false
         "$SF/bin/claimctl.sh" set-field "$K" factoryLabelRemovalPr null
         PENDING_PR_LABEL=false
-        PR_LABEL_REMOVED=1
+        PR_LABELS_REMOVED="$PR_LABELS_REMOVED $REMOVAL_PR"
         log "$K" remediate "retried and removed factory-added needs-human label from PR $REMOVAL_PR for $K"
       else
         echo "warning: failed to remove factory-added needs-human label from PR $REMOVAL_PR"
@@ -271,7 +279,7 @@ while [ "$i" -lt "$COUNT" ]; do
       fi
     fi
   fi
-  if [ "$PR_LABEL_REMOVED" = 1 ]; then PR_NEEDS_HUMAN=0; fi
+  case " $PR_LABELS_REMOVED " in *" $PR "*) PR_NEEDS_HUMAN=0;; esac
   STAGE=$(jq -r .stage "$F")
   FACTORY_RELEASE_REASON=$(jq -r '.factoryReleaseReason // empty' "$F")
   case "$STAGE" in
@@ -313,7 +321,7 @@ while [ "$i" -lt "$COUNT" ]; do
     ask_owner "$K" "$PR" "$(jq -r '.ownerAskBlocker // empty' "$F")" "$(( $(jq -r '.attempts // 0' "$F") + PENDING_ATTEMPTS ))"
     unlock_claim; continue
   fi
-  if [ "$PR_NEEDS_HUMAN" = 1 ] && [ -z "$FACTORY_RELEASE_REASON" ] && [ "$PENDING_PR_LABEL" != true ]; then
+  if [ "$PR_NEEDS_HUMAN" = 1 ] && [ -z "$FACTORY_RELEASE_REASON" ] && [ "$PENDING_PR_MATCH" != 1 ]; then
     echo "report $K PR $PR: labeled needs-human (no factory release marker)"
     unlock_claim; continue
   fi
