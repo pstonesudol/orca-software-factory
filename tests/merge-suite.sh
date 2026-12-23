@@ -290,6 +290,7 @@ gh_head() {
   if [ -f "$STUB_HEAD_FILE" ]; then cat "$STUB_HEAD_FILE"; else echo abc123; fi
 }
 gh_diff() { if [ "${1:-same}" = changed ]; then printf 'diff --git a c\n'; else printf 'diff --git a b\n'; fi; }
+gh_stderr_noise() { [ "${STUB_GH_STDERR_NOISE:-0}" = 1 ] && echo "hint: gh 2.108 detected an AI agent" >&2; return 0; }
 gh_collide() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -%s,7 +%s,7 @@ %s\n context1\n context2\n context3\n-enabled = False\n+enabled = True\n context4\n context5\n context6\n' "$1" "$1" "$2"; }
 gh_shift() { gh_collide "$1" 'def one():'; }
 gh_old_ref() { echo "${STUB_OLD_HEAD:-abc123}"; }
@@ -333,10 +334,14 @@ case "$*" in
     # item 1 (round 9): STUB_CI_FAIL_N simulates a transient outage that clears on its own: the call fails outright
     # (no JSON at all, a real gh network/API error) for the first N calls (counted in a file, since each call is its
     # own process), then succeeds from call N+1 onward. 0 or unset is the original, always-succeeds behaviour.
+    if [ -n "${STUB_CHECKS_FAIL_AFTER:-}" ] && [ "$CC" -gt "$STUB_CHECKS_FAIL_AFTER" ]; then
+      echo "stub checks api failure" >&2; exit 1
+    fi
     if [ -n "$STUB_CI_FAIL_N" ]; then
       CNT=$(cat "$STUB_CI_FAIL_COUNTER" 2>/dev/null || echo 0); CNT=$((CNT+1)); echo "$CNT" > "$STUB_CI_FAIL_COUNTER"
       if [ "$CNT" -le "$STUB_CI_FAIL_N" ]; then echo "gh: transient API error (simulated outage, call $CNT)" >&2; exit 1; fi
     fi
+    gh_stderr_noise
     CJSON="$STUB_CHECKS_JSON"; [ -n "$CJSON" ] || CJSON='[{"name":"build","state":"pass"},{"name":"test","state":"pass"}]'; echo "$CJSON"; exit 0;;
   *"--json mergeStateStatus,mergeable"*) echo '{"mergeable":"clean"}'; exit 0;;
   *"--json baseRefName"*) echo '{"baseBranch":"main"}'; exit 0;;
@@ -369,10 +374,12 @@ case "$*" in
   "api repos/"*"/pulls/"*"/reviews"*"authorIsBot"*)
     # forge_github_list_reviews's own --jq filter is the only one of the two reviews readers that asks for authorIsBot.
     [ "$STUB_REVIEWS_FAIL" = 1 ] && { echo "stub reviews api failure" >&2; exit 1; }
+    gh_stderr_noise
     if [ -n "$STUB_REVIEWS_JSON" ]; then printf '%s' "$STUB_REVIEWS_JSON" | jq -c '.[]'; else echo '{"author":"chatgpt-codex-connector[bot]","authorIsBot":true,"state":"COMMENTED","commitId":"abc123","submittedAt":"2026-01-01T00:00:00Z"}'; fi
     exit 0;;
   "api repos/"*"/activity"*)
     [ "$STUB_HEAD_PUSHED_FAIL" = 1 ] && { echo "stub activity api failure" >&2; exit 1; }
+    gh_stderr_noise
     [ "${STUB_HEAD_PUSHED_EMPTY:-0}" = 1 ] && exit 0
     echo "${STUB_HEAD_PUSHED:-$(date -u +%FT%TZ)}"; exit 0;;
   "api repos/"*"/comments"*)
@@ -383,6 +390,7 @@ case "$*" in
   "api user "*) echo "${STUB_WHOAMI:-factory-bot}"; exit 0;;
   "api repos/"*"/pulls/"*"/reviews"*)
     [ "$STUB_REVIEWS_FAIL" = 1 ] && { echo "stub reviews failure" >&2; exit 1; }
+    gh_stderr_noise
     RJ="$STUB_REVIEWS_JSON"; [ -n "$RJ" ] || RJ='[]'
     # Model gh --paginate --jq: the forge's per-review filter emits one object per submitted review, and forge.sh
     # aggregates the combined stream itself.
@@ -852,6 +860,26 @@ ok "(l) a successful merge clears reviewWaitHead and reviewWaitUntil" "jq -e '(.
 "$SF/bin/recover.sh" > "$T/recover-l.out" 2>&1; rrc=$?
 ok "(l) next recovery sweep finishes the merged claim instead of leaving it in merging" "[ $rrc = 0 ] && grep -q 'ENG-1 done' '$T/recover-l.out' && jq -e '.stage==\"done\" and (.reviewWaitUntil==null) and (.reviewWaitHead==null)' '$CH' >/dev/null"
 
+# (m) gh hint text on stderr with exit 0 must not count as a failed read.
+set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_GH_STDERR_NOISE=1 STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" run)
+ok "(m) stderr noise with valid answers settles the wait and parks, exit 5" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\"' '$CH' >/dev/null"
+ok "(m) no read error is named in the output, PR comment, Linear comment or log" "! grep -q 'could not read' '$T/out' && ! grep -q 'could not read' '$STUB_LOG' && ! tail -n1 '$SF/logs/factory.jsonl' | grep -q 'could not read'"
+set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' STUB_GH_STDERR_NOISE=1 STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" run)
+ok "(m) stderr noise with a missing bot review still exits 7 for the missing review only" "[ $rc = 7 ] && grep -q 'chatgpt-codex-connector\\[bot\\] did not review head abc123 within 20 minutes' '$T/out' && ! grep -q 'could not read' '$T/out'"
+set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_CHECKS_FAIL_AFTER=1 STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" run)
+ok "(m) a failing checks read still waits, exit 7, and names the stderr error" "[ $rc = 7 ] && jq -e '.stage==\"ci-wait\" and .reviewWaitUntil != null' '$CH' >/dev/null && grep -q 'could not read checks for head abc123 within 20 minutes: stub checks api failure' '$T/out'"
+jq --argjson t "$(( $(date -u +%s) - 10 ))" '.reviewWaitUntil=($t|tostring)' "$CH" > "$T/claim" && mv "$T/claim" "$CH"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_CHECKS_FAIL_AFTER=1 STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" run)
+ok "(m) past the deadline a failing checks read times out and names the stderr error" "[ $rc = 5 ] && grep -q 'Review wait timed out: could not read checks for head abc123 within 20 minutes: stub checks api failure' '$STUB_LOG'"
+set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_HEAD_PUSHED_FAIL=1 run)
+ok "(m) a failing head push read still waits, exit 7, and names the stderr error" "[ $rc = 7 ] && jq -e '.stage==\"ci-wait\" and .reviewWaitUntil != null' '$CH' >/dev/null && grep -q 'could not read head push time for head abc123 within 20 minutes: stub activity api failure' '$T/out'"
+jq --argjson t "$(( $(date -u +%s) - 10 ))" '.reviewWaitUntil=($t|tostring)' "$CH" > "$T/claim" && mv "$T/claim" "$CH"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_HEAD_PUSHED_FAIL=1 run)
+ok "(m) past the deadline a failing head push read times out and names the stderr error" "[ $rc = 5 ] && grep -q 'Review wait timed out: could not read head push time for head abc123 within 20 minutes: stub activity api failure' '$STUB_LOG'"
 
 set_rw_policy 'del(.merge.reviewWait) | .merge.allowBotMerge=true | .merge.mode="onApproval"'
 

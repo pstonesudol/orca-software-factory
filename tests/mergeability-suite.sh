@@ -24,6 +24,7 @@ if [ "$1" = pr ] && [ "$2" = create ]; then
     [ "$prev" = --body-file ] && [ -n "${STUB_PR_BODY:-}" ] && cp "$a" "$STUB_PR_BODY"
     prev=$a
   done
+  [ "${STUB_PR_CREATE_NOISE:-0}" = 1 ] && echo "hint: gh detected an AI agent" >&2
   echo "https://github.com/acme/test-app/pull/1"
 fi
 exit 0
@@ -77,6 +78,20 @@ ok "clean: pr.sh exits 0" "[ $rc = 0 ]"
 ok "clean: gh pr create is called" "grep -q '^gh pr create ' '$STUB_LOG'"
 ok "clean: branch is pushed to the origin" "origin_has factory/ENG-1"
 ok "clean: claim advances to ci-wait" "[ \"\$(state_field ENG-1 stage)\" = ci-wait ]"
+
+echo "--- noise: hint text on gh pr create stderr still records the stdout URL"
+W5=$(make_wt ENG-5 main)
+printf 'noise\n' > "$W5/noise.txt"
+git -C "$W5" add noise.txt && git -C "$W5" commit -q -m "feat: noisy pr create"
+"$B/claimctl.sh" claim ENG-5 || exit 1
+: > "$STUB_LOG"
+rc=0; STUB_PR_CREATE_NOISE=1 "$B/pr.sh" ENG-5 "feat: noisy (ENG-5)" "$T/body" > "$T/log/pr-noise.out" 2> "$T/log/pr-noise.err" || rc=$?
+ok "noise: pr.sh exits 0" "[ $rc = 0 ]"
+ok "noise: the last stdout line is the PR URL" "[ \"\$(tail -n 1 '$T/log/pr-noise.out')\" = 'https://github.com/acme/test-app/pull/1' ]"
+ok "noise: stdout has no hint text" "! grep -q 'hint:' '$T/log/pr-noise.out'"
+ok "noise: the hint text is forwarded on stderr" "grep -q 'hint: gh detected an AI agent' '$T/log/pr-noise.err'"
+ok "noise: the log records the stdout URL, not the hint" "grep -q 'PR opened https://github.com/acme/test-app/pull/1' '$SFT/logs/factory.jsonl' && ! grep -q 'PR opened hint:' '$SFT/logs/factory.jsonl'"
+ok "noise: claim advances to ci-wait" "[ \"\$(state_field ENG-5 stage)\" = ci-wait ]"
 
 echo "--- conflict: same line changed on main and the branch refuses and pushes nothing"
 W2=$(make_wt ENG-2 main)

@@ -9,11 +9,12 @@ if [ $rc -ne 0 ]; then
   [ $rc -eq 1 ] || exit $rc
   echo "claim busy: $K"; exit 5
 fi
-NF=""; SHOT_TMP=""; SHOT_ERR=""
+NF=""; SHOT_TMP=""; SHOT_ERR=""; CREATE_ERR=""
 cleanup() {
   [ -n "$NF" ] && rm -f "$NF"
   [ -n "$SHOT_TMP" ] && rm -f "$SHOT_TMP"
   [ -n "$SHOT_ERR" ] && rm -f "$SHOT_ERR"
+  [ -n "$CREATE_ERR" ] && rm -f "$CREATE_ERR"
   "$SF/bin/claimctl.sh" unlock "$K"
   return 0
 }
@@ -115,7 +116,9 @@ if [ -n "$SHOT_BLOCK" ]; then
   NF="$NF2"
 fi
 git -C "$W" push -u origin "factory/$K" 2>&1 | tail -1
-URL=$(cr_create "$REPO_GH" "$BASE_BRANCH" "factory/$K" "$T" "$B" 2>&1 | tail -1)
+CREATE_ERR="$TMP/pr-create-$$.err"
+URL=$(cr_create "$REPO_GH" "$BASE_BRANCH" "factory/$K" "$T" "$B" 2>"$CREATE_ERR" | tail -1)
+[ -s "$CREATE_ERR" ] && cat "$CREATE_ERR" >&2
 echo "$URL"
 # Link the worktree to the GitLab merge request, the same way orca worktree set --pr links it to a GitHub PR (not wired
 # in here: no script currently does that for GitHub, so GitHub behaviour is unchanged).

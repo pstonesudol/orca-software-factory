@@ -23,7 +23,8 @@ if [ $rc -ne 0 ]; then
 fi
 "$B/lock.sh" acquire "pr-$PR" "merge-$K" 90 || { echo "PR $PR is locked: $(cat "$(lock_dir "pr-$PR")/owner.json")"; "$B/claimctl.sh" unlock "$K"; exit 3; }
 HAVE_Q=0
-cleanup() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$TMP/reviewwait-$$.out" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; "$B/lock.sh" release "pr-$PR"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue; "$B/claimctl.sh" unlock "$K"; }
+RW_FILE="$TMP/reviewwait-$$.out"; RW_ERR_FILE="$TMP/reviewwait-$$.err"
+cleanup() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$RW_FILE" "$RW_ERR_FILE" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; "$B/lock.sh" release "pr-$PR"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue; "$B/claimctl.sh" unlock "$K"; }
 trap cleanup EXIT
 # Leaving the review wait through any terminal outcome (needs human, conflict, API error, or a successful merge started by
 # a background review-wait relaunch) restores normal claim recovery and stale-claim handling: clear the wait ownership
@@ -139,7 +140,7 @@ RW_UNTIL=""; RW_NOTE=""
 review_wait_state() {
   local cfg checks bots maxi head short now deadline existing_until existing_head
   local checks_out checks_rc reviews_out reviews_rc pushed_out pushed_rc pushed pushed_epoch
-  local item err read_err="" missing="" combined
+  local item err read_err="" missing="" combined checks_raw reviews_raw pushed_raw
   RW_UNTIL=""; RW_NOTE=""
   cfg=$(review_wait)
   case "$cfg" in ""|null) echo settled; return 0;; esac
@@ -152,7 +153,7 @@ review_wait_state() {
   [ -n "$head" ] || { head="unknown"; short="unknown"; read_err="could not determine the current head"; }
 
   checks_rc=0
-  checks_out=$(cr_checks "$R" "$PR" 2>&1) || checks_rc=$?
+  checks_out=$(cr_checks "$R" "$PR" 2>"$RW_ERR_FILE") || checks_rc=$?
   if [ $checks_rc -eq 0 ] && printf '%s' "$checks_out" | jq -e 'type=="array"' >/dev/null 2>&1; then
     while IFS= read -r item; do
       [ -n "$item" ] || continue
@@ -168,12 +169,13 @@ review_wait_state() {
         || missing="${missing:+$missing; }check $item did not complete on head $short within $maxi minutes"
     done <<< "$checks"
   else
-    err=$(printf '%s' "$checks_out" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
+    if [ $checks_rc -ne 0 ]; then checks_raw=$(cat "$RW_ERR_FILE" 2>/dev/null); else checks_raw=$checks_out; fi
+    err=$(printf '%s' "$checks_raw" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
     read_err="could not read checks for head $short within $maxi minutes: ${err:-cr_checks failed}"
   fi
 
   reviews_rc=0
-  reviews_out=$(cr_list_reviews "$R" "$PR" 2>&1) || reviews_rc=$?
+  reviews_out=$(cr_list_reviews "$R" "$PR" 2>"$RW_ERR_FILE") || reviews_rc=$?
   if [ $reviews_rc -eq 0 ] && printf '%s' "$reviews_out" | jq -e 'type=="array"' >/dev/null 2>&1; then
     while IFS= read -r item; do
       [ -n "$item" ] || continue
@@ -182,17 +184,19 @@ review_wait_state() {
         || missing="${missing:+$missing; }$item did not review head $short within $maxi minutes"
     done <<< "$bots"
   else
-    err=$(printf '%s' "$reviews_out" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
+    if [ $reviews_rc -ne 0 ]; then reviews_raw=$(cat "$RW_ERR_FILE" 2>/dev/null); else reviews_raw=$reviews_out; fi
+    err=$(printf '%s' "$reviews_raw" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
     read_err="${read_err:+$read_err; }could not read reviews for head $short within $maxi minutes: ${err:-cr_list_reviews failed}"
   fi
 
   pushed_rc=0
-  pushed_out=$(cr_head_pushed "$R" "$PR" 2>&1) || pushed_rc=$?
+  pushed_out=$(cr_head_pushed "$R" "$PR" 2>"$RW_ERR_FILE") || pushed_rc=$?
   pushed=$(printf '%s' "$pushed_out" | head -n1 | tr -d '\r' | sed 's/^ //; s/ $//')
   pushed_epoch=""
   [ $pushed_rc -eq 0 ] && [ -n "$pushed" ] && pushed_epoch=$(iso_to_epoch "$pushed")
   if [ -z "$pushed_epoch" ]; then
-    err=$(printf '%s' "$pushed_out" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
+    if [ $pushed_rc -ne 0 ]; then pushed_raw=$(cat "$RW_ERR_FILE" 2>/dev/null); else pushed_raw=$pushed_out; fi
+    err=$(printf '%s' "$pushed_raw" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
     read_err="${read_err:+$read_err; }could not read head push time for head $short within $maxi minutes: ${err:-cr_head_pushed failed}"
   fi
 
@@ -271,7 +275,6 @@ if [ "$BOT_MERGE" = false ] || [ "$MODE" = "onApproval" ]; then
     # the approved merge path above, so an already approved PR (including a base-only update) merges without waiting.
     RW_NOTE=""
     if [ "$BOT_MERGE" = true ] && [ "$STAGE" != "awaiting-approval" ]; then
-      RW_FILE="$TMP/reviewwait-$$.out"
       review_wait_state > "$RW_FILE"
       RW_TOKEN=$(cat "$RW_FILE")
       case "$RW_TOKEN" in

@@ -20,6 +20,7 @@ case "$*" in
   "auth status") exit 0;;
   "api user "*) echo "${STUB_WHOAMI:-factory-bot}"; exit 0;;
   "pr list --repo "*)
+    [ "${STUB_PRLIST_NOISE:-0}" = 1 ] && echo "hint: gh detected an AI agent" >&2
     [ "${STUB_PRLIST_FAIL:-0}" = 1 ] && { echo "gh: simulated pull request list failure" >&2; exit 1; }
     cat "${STUB_PRLIST_FILE:-/dev/null}" 2>/dev/null || echo '[]'
     exit 0;;
@@ -299,6 +300,14 @@ ok "the reason is logged" "grep -q 'could not read the unresolved review threads
 rc=$(STUB_PRLIST_FAIL=1 run)
 ok "a failed pull request list exits 0, never a start" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
 ok "the reason is logged" "grep -q 'could not list open pull requests' '$SFT/logs/factory.jsonl'"
+ok "the failed list reason names the stderr error text" "grep -q 'could not list open pull requests.*simulated pull request list failure' '$SFT/logs/factory.jsonl'"
+claim released 0
+rc=$(STUB_PRLIST_NOISE=1 STUB_UNRESOLVED_THREADS=1 run)
+ok "stderr noise with a valid list still processes the pull request" "[ $rc = 0 ] && grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'could not list open pull requests' '$SFT/logs/factory.jsonl'"
+claim released 0
+printf 'not json\n' > "$STUB_PRLIST_FILE"
+rc=$(STUB_PRLIST_NOISE=1 run)
+ok "a non-array list names the first characters of stdout in the skip reason" "[ $rc = 0 ] && grep -q 'is not an array: not json' '$SFT/logs/factory.jsonl'"
 
 echo "--- 12: bin/run.sh exit 5 (busy) burns no attempt, starts nothing, and leaves no pr-N lock"
 claim released 0
