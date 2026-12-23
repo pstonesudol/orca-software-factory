@@ -362,7 +362,6 @@ git -C "$GP/co" checkout -q -b side "$GP_BASE"
 printf 'side\n' > "$GP/co/side.txt"
 git -C "$GP/co" add side.txt
 git -C "$GP/co" commit -q -m "unrelated side commit"
-GP_SIDE=$(git -C "$GP/co" rev-parse HEAD)
 git -C "$GP/co" checkout -q -b unrelated-pr "$GP_OLD"
 git -C "$GP/co" merge -q --no-edit side
 GP_UNRELATED=$(git -C "$GP/co" rev-parse HEAD)
@@ -396,7 +395,9 @@ git -C "$GP/maker2" merge -q --no-edit main
 GP_NEW2=$(git -C "$GP/maker2" rev-parse HEAD)
 git clone -q --single-branch --branch main "$GP/origin2.git" "$GP/view2" 2>/dev/null
 mv "$GP/origin2.git" "$GP/origin2.gone"
-rc=0; out=$(git_clean_base_merge_ok "$GP/view2" origin main "$GP_OLD2" "$GP_NEW2") || rc=$?
+rc=0
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+out=$(git_clean_base_merge_ok "$GP/view2" origin main "$GP_OLD2" "$GP_NEW2") || rc=$?
 ok "unit: a failed fetch with objects missing locally is rejected and prints no keep" "[ $rc = 1 ] && [ -z \"\$out\" ]"
 mkdir -p "$T/gitwrap"
 GP_REAL_GIT=$(command -v git)

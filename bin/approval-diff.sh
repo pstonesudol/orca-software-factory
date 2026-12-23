@@ -200,7 +200,9 @@ patch_id_for_head() {
 # patch_id_checked [HEAD]: same as patch_id_for_head, reading the current PR head when HEAD is not given.
 patch_id_checked() {
   local head=${1:-}
-  PATCH_ID=""; PATCH_SHAPE=""; CARRY_CLEAN_MERGE=0
+  PATCH_ID=""; PATCH_SHAPE=""
+  # shellcheck disable=SC2034 # read by bin/merge.sh and bin/clear-approval.sh after patch_id_checked
+  CARRY_CLEAN_MERGE=0
   # shellcheck disable=SC2034 # read by bin/merge.sh after patch_id_checked records the approved head
   PATCH_HEAD=""
   if [ -z "$head" ]; then
