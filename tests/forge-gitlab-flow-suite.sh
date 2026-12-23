@@ -59,7 +59,7 @@ if [ "$1" = api ] && [ -n "$METHOD" ]; then
     "projects/acme%2Fwidgets/merge_requests/9 PUT")
       echo "WRITE-CALLED" >> "$STUB_LOG.write"; echo '{"iid":9}'; exit 0;;
     "projects/acme%2Fwidgets/merge_requests/9/rebase PUT")
-      echo "WRITE-CALLED" >> "$STUB_LOG.write"; exit 0;;
+      echo "WRITE-CALLED" >> "$STUB_LOG.write"; touch "$STUB_LOG.rebased"; exit 0;;
     "projects/acme%2Fwidgets/merge_requests/9/merge PUT")
       echo "MERGE-CALLED" >> "$STUB_LOG.merge"; touch "$STUB_LOG.merged"
       echo '{"state":"merged","merge_commit_sha":"mergedsha1"}'; exit 0;;
@@ -75,7 +75,8 @@ case "$*" in
     DMS="${STUB_DMS:-mergeable}"
     MC="$STUB_MERGECOMMIT"; if [ -n "$MC" ]; then MCOBJ='"'"$MC"'"'; else MCOBJ=null; fi
     STATE=opened; if [ -e "$STUB_LOG.merged" ]; then STATE=merged; MCOBJ='"mergedsha1"'; fi
-    echo '{"iid":9,"state":"'"$STATE"'","title":"t","description":"b","source_branch":"factory/ENG-9","target_branch":"main","web_url":"https://gitlab.example.com/acme/widgets/-/merge_requests/9","labels":'"$LBL"',"detailed_merge_status":"'"$DMS"'","merged_at":null,"merge_commit_sha":'"$MCOBJ"',"sha":"abc123abc123abc123abc123abc123abc123abc1","head_pipeline":{"id":900,"sha":"abc123abc123abc123abc123abc123abc123abc1"},"diff_refs":{"base_sha":"basehead1"}}'
+    BASE_SHA="oldbase"; [ -e "$STUB_LOG.rebased" ] && BASE_SHA="basehead1"
+    echo '{"iid":9,"state":"'"$STATE"'","title":"t","description":"b","source_branch":"factory/ENG-9","target_branch":"main","web_url":"https://gitlab.example.com/acme/widgets/-/merge_requests/9","labels":'"$LBL"',"detailed_merge_status":"'"$DMS"'","merged_at":null,"merge_commit_sha":'"$MCOBJ"',"sha":"abc123abc123abc123abc123abc123abc123abc1","head_pipeline":{"id":900,"sha":"abc123abc123abc123abc123abc123abc123abc1"},"diff_refs":{"base_sha":"'"$BASE_SHA"'"}}'
     exit 0;;
   "api projects/acme%2Fwidgets/pipelines/900/jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
     echo '[{"name":"build","status":"success","allow_failure":false},{"name":"test","status":"success","allow_failure":false}]' | jq -c '.[]'; exit 0;;
