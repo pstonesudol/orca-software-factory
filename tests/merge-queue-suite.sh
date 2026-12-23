@@ -225,6 +225,18 @@ live_other_entry() { # id pr ready test merge status
     > "$SF/state/merge-queue/$id.json"
 }
 
+# ---- validate-policy optional merge.queue check ----
+VP="$D/setup/validate-policy.sh"
+jq '.merge.queue={maxPassOvers:2}' "$T/policy.base" > "$T/vq-ok.json"
+jq '.merge.queue={maxPassOvers:0}' "$T/policy.base" > "$T/vq-zero.json"
+jq '.merge.queue={}' "$T/policy.base" > "$T/vq-empty.json"
+rc=0; "$VP" "$T/vq-ok.json" > "$T/vq-out" 2>&1 || rc=$?
+ok "validate-policy accepts optional merge.queue.maxPassOvers as a positive integer" "grep -q '^PASS  optional merge.queue, if present, has a positive integer maxPassOvers' '$T/vq-out'"
+rc=0; "$VP" "$T/vq-zero.json" > "$T/vq-out" 2>&1 || rc=$?
+ok "validate-policy rejects merge.queue.maxPassOvers 0" "[ $rc = 1 ] && grep -q '^FAIL  optional merge.queue, if present, has a positive integer maxPassOvers' '$T/vq-out'"
+rc=0; "$VP" "$T/vq-empty.json" > "$T/vq-out" 2>&1 || rc=$?
+ok "validate-policy rejects merge.queue without maxPassOvers" "[ $rc = 1 ] && grep -q '^FAIL  optional merge.queue' '$T/vq-out'"
+
 echo "--- integration: waiting conflict exits 4 and leaves no lock or entry"
 reset_state
 claim_at ENG-1 review
