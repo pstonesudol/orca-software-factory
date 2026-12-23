@@ -127,6 +127,7 @@ ok "header names the run id, URL, UTC completion date, default weight and regene
 ok "sub-second deltas are recorded as 1" "[ \"\$(row_val beta-suite '$OUT1')\" = 1 ] && [ \"\$(row_val delta-suite '$OUT1')\" = 1 ]"
 ok "--logs makes no logs download call" "! grep -q 'actions/runs/12345/logs' '$STUB_LOG'"
 ok "stderr is quiet when every suite in --dir has timing" "[ ! -s '$T/err.txt' ]"
+ok "no staging file is left beside the output" "[ -z \"\$(find '$T/out' -maxdepth 1 -name '.suite-weights.*')\" ]"
 
 echo "--- idempotence"
 OUT2="$T/out/ok2.tsv"

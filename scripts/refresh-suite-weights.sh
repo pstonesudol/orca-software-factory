@@ -366,7 +366,7 @@ for s in "$DIR_ABS"/*-suite.sh; do
 done
 shopt -u nullglob
 
-# 6. Build the generated file in the work directory, then diff or move it into place.
+# 6. Build the generated file in the work directory, then diff it or stage it beside the target and rename it into place.
 sort -t "$TAB" -k1,1 "$WORK/rows" > "$WORK/rows.sorted"
 NEW="$WORK/suite-weights.tsv"
 {
@@ -390,5 +390,13 @@ if [ "$DRY_RUN" -eq 1 ]; then
   exit 0
 fi
 
-mv -f "$NEW" "$OUT" || die "could not replace $OUT"
+tmp_out="$(mktemp "$OUT_DIR/.suite-weights.XXXXXX")" || die "could not stage $OUT"
+if ! cp "$NEW" "$tmp_out"; then
+  rm -f "$tmp_out"
+  die "could not stage $OUT"
+fi
+if ! mv -f "$tmp_out" "$OUT"; then
+  rm -f "$tmp_out"
+  die "could not replace $OUT"
+fi
 exit 0
