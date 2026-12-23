@@ -97,7 +97,11 @@ case "$*" in
     echo "WRITE-CALLED" >> "$STUB_LOG.write"
     if [ -n "${STUB_UPDATE_OUT:-}" ]; then echo "$STUB_UPDATE_OUT"; else echo "Updated branch"; fi
     exit "${STUB_UPDATE_RC:-0}";;
-  "pr comment"*|"pr create"*|"label create"*|"pr edit"*|"pr merge"*) echo "WRITE-CALLED" >> "$STUB_LOG.write"; exit 0;;
+  "pr comment"*|"pr create"*|"label create"*|"pr edit"*) echo "WRITE-CALLED" >> "$STUB_LOG.write"; exit 0;;
+  "pr merge"*)
+    echo "WRITE-CALLED" >> "$STUB_LOG.write"
+    if [ -n "${STUB_MERGE_OUT:-}" ]; then printf '%s\n' "$STUB_MERGE_OUT" >&2; fi
+    exit "${STUB_MERGE_RC:-0}";;
 esac
 echo "UNEXPECTED gh $*" >> "$STUB_LOG.bad"; exit 99
 EOF
@@ -266,6 +270,9 @@ echo "--- DEV-592: GitHub merge pins the verified head and update failures are e
 : > "$STUB_LOG"; rm -f "$STUB_LOG.write"
 OUT=$(bash -c ". '$D/bin/forge.sh'; cr_squash_merge acme/repo 5 subj body abc123def" 2>"$T/err"); rc=$?
 ok "cr_squash_merge passes the verified head as --match-head-commit" "[ $rc = 0 ] && grep -q '^gh pr merge 5 -R acme/repo --squash --subject subj --body body --match-head-commit abc123def\$' '$STUB_LOG'"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write"
+OUT=$(STUB_MERGE_RC=1 STUB_MERGE_OUT='Head branch was modified. Review and try the merge again.' bash -c ". '$D/bin/forge.sh'; cr_squash_merge acme/repo 5 subj body abc123def" 2>"$T/err"); rc=$?
+ok "cr_squash_merge preserves gh's exit code and error output when the head pin refuses the merge" "[ $rc = 1 ] && echo \"\$OUT\" | grep -q 'Head branch was modified' && grep -q 'match-head-commit abc123def' '$STUB_LOG'"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.write"
 rc=0; bash -c ". '$D/bin/forge.sh'; cr_squash_merge acme/repo 5 subj body ''" >"$T/out" 2>"$T/err" || rc=$?
 ok "an empty expected sha is refused with exit 2 before any gh write" "[ $rc = 2 ] && [ ! -s '$T/out' ] && grep -q 'refusing to squash merge 5' '$T/err' && [ ! -s '$STUB_LOG' ] && [ ! -e '$STUB_LOG.write' ]"
