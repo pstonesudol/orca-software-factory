@@ -677,6 +677,20 @@ ok "the pending owner comment is retried and ownerAskedAt is recorded" "grep -q 
 ok "no worker is started" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
 rm -f "$STUB_LINEAR_LABELS_FILE"
 
+echo "--- 27m: an owner ask clears only the ticket pending label removal and keeps retrying the pull request label"
+claim released 2
+jq '.factoryLabelRemovalTicketPending=true | .factoryLabelRemovalPrPending=true | .factoryLabelRemovalPr=5' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LABELS_FILE" "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '["needs-human"]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_PR_LABEL_REMOVE_FAIL=1 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "the failed pull request label removal keeps its pending record" "jq -e '.factoryLabelRemovalPrPending==true and .factoryLabelRemovalPr==5' '$F' >/dev/null"
+ok "the owner ask clears only the ticket pending label removal" "jq -e '(.factoryLabelRemovalTicketPending // false) == false' '$F' >/dev/null"
+ok "the owner is asked once and no worker starts" "[ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && jq -e '.ownerAskedAt != null' '$F' >/dev/null"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "a later sweep retries and removes the pull request label despite the owner ask" "[ $rc = 0 ] && grep -q '^gh pr edit 5 -R acme/test-app --remove-label needs-human' '$STUB_LOG' && jq -e '(.factoryLabelRemovalPrPending // false) == false and (.factoryLabelRemovalPr // null) == null' '$F' >/dev/null"
+ok "the retry does not ask the owner again or start a worker" "! grep -q 'linear comment add ENG-1' '$STUB_LOG' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
 echo "--- 27j: the security ticket label keeps precedence over a pending factory label removal retry"
 claim released 0
 jq '.factoryLabelRemovalTicketPending=true | .factoryLabelRemovalPrPending=true | .factoryLabelRemovalPr=5' "$F" > "$F.tmp" && mv "$F.tmp" "$F"

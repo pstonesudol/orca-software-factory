@@ -16,7 +16,9 @@
 # label removal is recorded on the claim (factoryLabelRemovalTicketPending, factoryLabelRemovalPrPending and
 # factoryLabelRemovalPr) and retried on a later sweep; each pending record proves only its own label is factory-added so
 # it is never read as an owner hold, a pull request pending record matches only the pull request it names, and a
-# pending removal is skipped and cleared once an owner ask starts so the escalation label is never removed. security, an
+# pending ticket removal is skipped and cleared once an owner ask starts so the escalation ticket label is never
+# removed while a pending pull request removal is kept and retried because ask_owner never owns the pull request
+# label. security, an
 # owner hold after the marker, or needs-human without the marker or its own pending removal all stay owner-only. --dry
 # writes nothing, including no pending record and no label retry.
 # Exit codes: 0 for every reported, started, asked or skipped item. 2 only when the script itself cannot run.
@@ -108,13 +110,12 @@ reconcile_pending_updates() { # KEY: under the held claim lock, fold journaled p
 ask_owner() {
   local k=$1 pr=$2 blocker=$3 a=$4 url lp cp
   if [ "$DRY" = 1 ]; then echo "WOULD ask the owner for $k: $a of $MAXA fix attempts used, blocker: $blocker"; return 0; fi
-  # Once the ticket is handed to the owner the needs-human label belongs to the owner ask, not to an earlier factory
-  # removal that still owed a retry: clear any pending removal record so no later sweep removes that label.
-  if [ "$(jq -r '.factoryLabelRemovalTicketPending // false' "$F")" = true ] || [ "$(jq -r '.factoryLabelRemovalPrPending // false' "$F")" = true ]; then
+  # Once the ticket is handed to the owner the Linear needs-human label belongs to the owner ask, not to an earlier
+  # factory removal that still owed a retry: clear only the ticket pending removal record so no later sweep removes
+  # that escalation label. ask_owner never adds the pull request label, so keep any pending pull request removal.
+  if [ "$(jq -r '.factoryLabelRemovalTicketPending // false' "$F")" = true ]; then
     "$SF/bin/claimctl.sh" set-field "$k" factoryLabelRemovalTicketPending false
-    "$SF/bin/claimctl.sh" set-field "$k" factoryLabelRemovalPrPending false
-    "$SF/bin/claimctl.sh" set-field "$k" factoryLabelRemovalPr null
-    log "$k" remediate "cleared pending factory label removal for $k; the owner ask keeps the needs-human label"
+    log "$k" remediate "cleared pending ticket factory label removal for $k; the owner ask keeps the ticket needs-human label"
   fi
   "$SF/bin/claimctl.sh" set-field "$k" ownerAskBlocker "$blocker"
   url=$(change_request_url "$pr")
@@ -232,8 +233,9 @@ while [ "$i" -lt "$COUNT" ]; do
   LJ=""
   LLABELS=""
   # security keeps precedence over a pending factory label removal: check the Linear labels before any retry removes
-  # needs-human from a security ticket.
-  if [ "$OWNER_HELD" = 0 ] && { [ "$PENDING_TICKET_LABEL" = true ] || [ "$PENDING_PR_LABEL" = true ]; }; then
+  # needs-human from a security ticket. A pending pull request removal is still retried after an owner ask because
+  # ask_owner only owns the Linear ticket label.
+  if [ "$PENDING_PR_LABEL" = true ] || { [ "$OWNER_HELD" = 0 ] && [ "$PENDING_TICKET_LABEL" = true ]; }; then
     LJ=$(retry orca linear issue "$K" --json 2>/dev/null)
     if ! printf '%s' "$LJ" | jq -e '.result.issue.identifier' >/dev/null 2>&1; then
       echo "skip $K PR $PR: could not read the Linear labels of $K"
@@ -247,11 +249,11 @@ while [ "$i" -lt "$COUNT" ]; do
     fi
   fi
   if [ "$DRY" = 1 ]; then
-    if [ "$OWNER_HELD" = 0 ] && { [ "$PENDING_TICKET_LABEL" = true ] || [ "$PENDING_PR_LABEL" = true ]; }; then
+    if { [ "$OWNER_HELD" = 0 ] && [ "$PENDING_TICKET_LABEL" = true ]; } || [ "$PENDING_PR_LABEL" = true ]; then
       echo "WOULD retry the factory-added needs-human label removal for $K PR $PR"
     fi
-  elif [ "$OWNER_HELD" = 0 ]; then
-    if [ "$PENDING_TICKET_LABEL" = true ]; then
+  else
+    if [ "$OWNER_HELD" = 0 ] && [ "$PENDING_TICKET_LABEL" = true ]; then
       TICKET_LABEL_RETRIED=1
       if retry orca linear label remove "$K" --label needs-human >/dev/null 2>&1; then
         "$SF/bin/claimctl.sh" set-field "$K" factoryLabelRemovalTicketPending false
