@@ -43,7 +43,9 @@ broken_links() { # FILE
       continue
     fi
     if [ -n "$anchor" ]; then
-      if ! slugs_of "$target" | grep -Fqx -- "$anchor"; then
+      local target_slugs
+      target_slugs=$(slugs_of "$target")
+      if ! grep -Fqx -- "$anchor" <<< "$target_slugs"; then
         printf 'missing heading anchor for link %s: #%s\n' "$link" "$anchor"
       fi
     fi
@@ -61,7 +63,7 @@ ref_problems() { # ROOT NAME  (index is ROOT/docs/NAME.md)
   while IFS= read -r ref; do
     [ -n "$ref" ] || continue
     anchor=${ref#*\#}
-    if ! printf '%s\n' "$anchor_list" | grep -Fqx -- "$anchor"; then
+    if ! grep -Fqx -- "$anchor" <<< "$anchor_list"; then
       printf '%s: missing anchor for %s\n' "$name" "$ref"
     fi
   done < <(grep -rhoIE --exclude-dir=.git --exclude-dir=tests --exclude=FACTORY_PLAN.md "(docs/)?${name}\\.md#[A-Za-z0-9_-]+" "$root" 2>/dev/null | sed -E "s/^.*${name}\\.md#//" | sort -u)
@@ -93,8 +95,12 @@ index_shape_problems() { # INDEX TOPIC_DIR
       echo "heading at line $ln points at missing file: $path"
       continue
     fi
-    if [ -n "$anchor" ] && ! slugs_of "$target" | grep -Fqx -- "$anchor"; then
-      echo "heading at line $ln pointer anchor does not resolve: $link"
+    if [ -n "$anchor" ]; then
+      local target_slugs
+      target_slugs=$(slugs_of "$target")
+      if ! grep -Fqx -- "$anchor" <<< "$target_slugs"; then
+        echo "heading at line $ln pointer anchor does not resolve: $link"
+      fi
     fi
   done < <(grep -n '^## ' "$index" | cut -d: -f1)
 }
