@@ -207,7 +207,7 @@ mac_shard_line="$(grep -n -E "^      - name: Test suites shard$" "$T/mac-suites.
 ok "macOS suites job runs the syntax check before the shard loop" '[ -n "$mac_syntax_line" ] && [ -n "$mac_shard_line" ] && [ "$mac_syntax_line" -lt "$mac_shard_line" ]'
 ok "macOS pending job posts the pending tests macOS status" 'grep -Fq "state=pending" "$T/mac-pending.yml" && grep -Fq "context=\"tests macOS\"" "$T/mac-pending.yml" && grep -Fq "HEAD_SHA: \${{ github.event.pull_request.head.sha }}" "$T/mac-pending.yml"'
 ok "macOS suites job waits for the pending status to be posted" 'grep -Eq "^    needs:.*pending" "$T/mac-suites.yml"'
-ok "macOS report job waits for suites and always runs under the label guard" 'grep -Eq "^    needs:.*suites" "$T/mac-report.yml" && grep -Fq "if: always() && github.event.label.name == '"'"'ci: macos'"'"'" "$T/mac-report.yml"'
+ok "macOS report job waits for suites and always runs under the label guard" 'grep -Eq "^    needs:.*suites" "$T/mac-report.yml" && grep -Fq "if: \"always() && github.event.label.name == '"'"'ci: macos'"'"'\"" "$T/mac-report.yml"'
 ok "macOS report job posts success or failure for the tests macOS context on the pull request head sha" 'grep -Fq "state=success" "$T/mac-report.yml" && grep -Fq "state=failure" "$T/mac-report.yml" && grep -Fq "context=\"tests macOS\"" "$T/mac-report.yml" && grep -Fq "HEAD_SHA: \${{ github.event.pull_request.head.sha }}" "$T/mac-report.yml"'
 ok "macOS report job maps every shard result and never treats a skipped run as success" 'grep -Fq "RESULT: \${{ needs.suites.result }}" "$T/mac-report.yml" && grep -Fq "if [ \"\$RESULT\" = \"success\" ]; then" "$T/mac-report.yml"'
 status_jobs=""

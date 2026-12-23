@@ -13,7 +13,7 @@ concurrency:
 jobs:
   pending:
     name: macOS pending
-    if: github.event.label.name == 'ci: macos'
+    if: "github.event.label.name == 'ci: macos'"
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -33,7 +33,7 @@ jobs:
             -f target_url="$RUN_URL"
   suites:
     name: macOS suites ${{ matrix.shard }}
-    if: github.event.label.name == 'ci: macos'
+    if: "github.event.label.name == 'ci: macos'"
     needs: [pending]
     runs-on: macos-latest
     timeout-minutes: 20
@@ -69,7 +69,7 @@ jobs:
           exit "$failed"
   report:
     name: macOS report
-    if: always() && github.event.label.name == 'ci: macos'
+    if: "always() && github.event.label.name == 'ci: macos'"
     needs: [suites]
     runs-on: ubuntu-latest
     timeout-minutes: 5
