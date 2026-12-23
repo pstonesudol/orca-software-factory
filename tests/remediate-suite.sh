@@ -94,6 +94,7 @@ case "$1 $2" in
     exit 0;;
   "linear issue")
     [ "${STUB_LINEAR_FAIL:-0}" = 1 ] && exit 1
+    if [ -n "${STUB_LINEAR_RAW:-}" ]; then printf '%s\n' "$STUB_LINEAR_RAW"; exit 0; fi
     ST="${STUB_LINEAR_STATE-In Progress}"
     STATE_JSON="\"state\":{\"name\":\"$ST\"}"
     [ "${STUB_LINEAR_STATE_MISSING:-0}" = 1 ] && STATE_JSON='"state":null'
@@ -101,6 +102,7 @@ case "$1 $2" in
     exit 0;;
   "worktree create") mkdir -p "$HOME/orca/workspaces/test-app/eng-1-work"; exit 0;;
   "orchestration worker-start")
+    if [ -n "${STUB_WORKER_START_RAW:-}" ]; then printf '%s\n' "$STUB_WORKER_START_RAW"; exit "${STUB_WORKER_START_RC:-1}"; fi
     [ -n "$STUB_WORKER_STARTED_FILE" ] && touch "$STUB_WORKER_STARTED_FILE"
     echo '{"ok":true,"result":{"dispatchId":"disp-1"}}'; exit 0;;
   "orchestration worker-show")
@@ -188,8 +190,10 @@ ok "no worker is started" "! grep -q '^orca orchestration worker-start' '$STUB_L
 ok "one needs-human label and one comment are posted" "[ \$(grep -c 'linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && [ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ]"
 ok "ownerAskedAt is recorded" "jq -e '.ownerAskedAt != null' '$F' >/dev/null"
 ok "attempts is not bumped" "jq -e '.attempts==2' '$F' >/dev/null"
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
 rc=$(STUB_UNRESOLVED_THREADS=1 run)
 ok "a second sweep asks no second question and starts no worker" "[ $rc = 0 ] && ! grep -q 'linear comment add ENG-1' '$STUB_LOG' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+rm -f "$STUB_LINEAR_LABELS_FILE"
 
 echo "--- 5: a voided approval ends with the awaiting label and no merge-approved"
 jq -n --arg n "2020-01-01T00:00:00Z" '{issue:"ENG-1",repo:"acme/test-app",owner:"factory-lead",startedAt:$n,attempts:0,stage:"review",stageStartedAt:$n,updatedAt:$n,awaitingDiffSha:"oldsha0000000000"}' > "$F"
@@ -304,6 +308,8 @@ rc=$(STUB_UNRESOLVED_THREADS=1 run)
 cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
 ok "exits 0" "[ $rc = 0 ]"
 ok "attempts is not bumped" "jq -e '.attempts==0' '$F' >/dev/null"
+ok "the busy start restores stage released with no release reason" "jq -e '.stage==\"released\" and (.factoryReleaseReason // \"\") == \"\"' '$F' >/dev/null"
+ok "the busy start keeps the Linear status at the released state and never sets In Progress" "grep -q 'orca linear status set ENG-1 --to Todo' '$STUB_LOG' && ! grep -q 'orca linear status set ENG-1 --to In Progress' '$STUB_LOG'"
 ok "no pr-5 lock is left behind" "! '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1"
 ok "the busy skip is reported" "grep -q 'stage fix busy' '$T/log/out'"
 
@@ -359,8 +365,10 @@ rc=$(STUB_UNRESOLVED_THREADS=1 run)
 ok "exits 0" "[ $rc = 0 ]"
 ok "once both notifications succeed ownerAskedAt is recorded" "jq -e '(.ownerAskedAt//null)!=null' '$F' >/dev/null"
 ok "no worker is ever started for the exhausted claim" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
 rc=$(STUB_UNRESOLVED_THREADS=1 run)
 ok "a later sweep does not notify the owner again" "! grep -q 'linear comment add ENG-1' '$STUB_LOG' && ! grep -q 'linear label add ENG-1' '$STUB_LOG'"
+rm -f "$STUB_LINEAR_LABELS_FILE"
 
 echo "--- 16: blocker detection never voids the approval when the pr-N lock cannot be acquired"
 jq -n --arg n "2020-01-01T00:00:00Z" '{issue:"ENG-1",repo:"acme/test-app",owner:"factory-lead",startedAt:$n,attempts:2,stage:"review",stageStartedAt:$n,updatedAt:$n,awaitingDiffSha:"oldsha0000000000"}' > "$F"
@@ -408,7 +416,7 @@ cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
 "$SFT/bin/lock.sh" release "claim-test-app-ENG-1"
 ok "exits 0" "[ $rc = 0 ]"
 ok "a worker is still started" "grep -q '^orca orchestration worker-start' '$STUB_LOG'"
-ok "the claim state is not rewritten while the claim lock is held" "jq -e '.attempts==0 and .stage==\"released\"' '$F' >/dev/null"
+ok "the claim state is not rewritten while the claim lock is held" "jq -e '.attempts==0 and .stage==\"fix\"' '$F' >/dev/null"
 ok "the attempt is journaled outside state.json" "find '$SFT/state/claims/test-app/ENG-1/pending-updates' -name '*.json' 2>/dev/null | grep -q ."
 ok "the counted attempt is not reported as a failed write" "! grep -q 'failed to record the fix attempt' '$T/log/out'"
 # The pr-5 lock is still held from the first run, so this sweep only reconciles the pending update under the claim lock.
@@ -737,5 +745,240 @@ rc=$(STUB_UNRESOLVED_THREADS=0 STUB_HEAD_SHA=ccc222 STUB_DIFF_TEXT='diff --git a
 ok "the next sweep starts a worker for the new stale blocker instead of reporting no fixable blocker" "[ $rc = 0 ] && grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'no fixable blocker' '$T/log/out' && jq -e '.attempts==2 and .staleReviewPending==true and .pendingStaleReviewHead==\"ccc222\"' '$F' >/dev/null"
 ok "the old start head is not logged as verified" "! grep -q 'stale review fix for PR 5 verified after head moved' '$SFT/logs/factory.jsonl'"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- 30: a handed-back ticket resumes with its owner ask fields cleared, attempts reset, and one fix worker as round 1"
+claim released 2
+jq '.ownerAskedAt="2020-01-01T00:00:00Z" | .ownerAskBlocker="1 unresolved review thread(s)" | .ownerAskLabelPending=false | .ownerAskCommentPending=false | .factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "one fix worker starts as round 1 of 2" "[ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && grep -q 'fix worker started for PR 5: blocker 1 unresolved review thread(s), round 1 of 2' '$SFT/logs/factory.jsonl'"
+ok "the five owner ask fields are gone and attempts is 1" "jq -e '.attempts==1 and (has(\"ownerAskedAt\")|not) and (has(\"ownerAskBlocker\")|not) and (has(\"ownerAskLabelPending\")|not) and (has(\"ownerAskCommentPending\")|not) and (has(\"factoryReleaseReason\")|not)' '$F' >/dev/null"
+
+echo "--- 31: a ticket still carrying needs-human stays with the owner and changes nothing"
+claim released 2
+jq '.ownerAskedAt="2020-01-01T00:00:00Z" | .ownerAskBlocker="1 unresolved review thread(s)" | .ownerAskLabelPending=false | .ownerAskCommentPending=false | .factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+cp "$F" "$T/claim.before"
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "exits 0 and starts nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "the sweep reports the ticket is already with the owner" "grep -q 'already with the owner' '$T/log/out'"
+ok "the claim is byte-for-byte unchanged" "cmp -s '$F' '$T/claim.before'"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+
+echo "--- 32: unreadable Linear labels are not a hand-back and leave the claim unchanged"
+claim released 2
+jq '.ownerAskedAt="2020-01-01T00:00:00Z" | .ownerAskBlocker="1 unresolved review thread(s)" | .ownerAskLabelPending=false | .ownerAskCommentPending=false | .factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+cp "$F" "$T/claim.before"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_FAIL=1 run)
+ok "exits 0 and starts nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "the unreadable labels skip is reported" "grep -q 'skip ENG-1 PR 5: could not read the Linear labels of ENG-1' '$T/log/out'"
+ok "the claim is byte-for-byte unchanged" "cmp -s '$F' '$T/claim.before'"
+
+echo "--- 33: a pending owner comment with the label removed is a hand-back: fields clear and no late comment is sent"
+claim released 2
+jq '.ownerAskLabelPending=false | .ownerAskCommentPending=true | .ownerAskBlocker="1 unresolved review thread(s)"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "no late owner comment is sent" "! grep -q 'linear comment add ENG-1' '$STUB_LOG'"
+ok "the owner ask fields clear and the sweep continues to start one fix worker as round 1" "[ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==1 and (has(\"ownerAskLabelPending\")|not) and (has(\"ownerAskCommentPending\")|not) and (has(\"ownerAskBlocker\")|not)' '$F' >/dev/null"
+
+echo "--- 34: a pending needs-human label is still retried and its fields are kept"
+claim released 2
+jq '.ownerAskLabelPending=true | .ownerAskCommentPending=false | .ownerAskBlocker="1 unresolved review thread(s)"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_LABEL_FAIL=1 run)
+ok "exits 0 and starts nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "the label notification is retried" "grep -q 'linear label add ENG-1 --label needs-human' '$STUB_LOG'"
+ok "the owner ask fields stay pending and ownerAskedAt is not recorded" "jq -e '.ownerAskLabelPending==true and .ownerAskCommentPending==false and .ownerAskBlocker==\"1 unresolved review thread(s)\" and (.ownerAskedAt//null)==null and .attempts==2' '$F' >/dev/null"
+
+echo "--- 35: needs-human added again after a hand-back is respected because the factory marker was cleared"
+claim released 2
+jq '.ownerAskedAt="2020-01-01T00:00:00Z" | .ownerAskLabelPending=false | .ownerAskCommentPending=false | .factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "the hand-back sweep with no blocker clears the factory marker and resets attempts" "[ $rc = 0 ] && jq -e '.attempts==0 and (has(\"factoryReleaseReason\")|not) and (has(\"ownerAskedAt\")|not)' '$F' >/dev/null"
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "the re-added needs-human label starts nothing on the next sweep" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'owner-only hold (Linear ticket label)' '$T/log/out'"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+
+echo "--- 36: --dry on a handed-back claim prints WOULD resume and leaves the claim unchanged"
+claim released 2
+jq '.ownerAskedAt="2020-01-01T00:00:00Z" | .ownerAskLabelPending=false | .ownerAskCommentPending=false | .factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+cp "$F" "$T/claim.before"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run_dry)
+ok "exits 0" "[ $rc = 0 ]"
+ok "prints WOULD resume for the hand-back" "grep -q 'WOULD resume ENG-1: handed back by the owner (needs-human removed)' '$T/log/out'"
+ok "the dry run leaves the claim byte-for-byte unchanged" "cmp -s '$F' '$T/claim.before'"
+ok "the dry run starts no worker and posts no notification" "! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'linear comment add' '$STUB_LOG' && ! grep -q 'linear label add' '$STUB_LOG'"
+
+echo "--- 37: a released claim counts as active before its capacity reservation is released so a second sweep waits"
+claim released 0
+mkdir -p "$SFT/state/claims/test-app/ENG-2"
+jq -n --arg n "2020-01-01T00:00:00Z" '{issue:"ENG-2",repo:"acme/test-app",owner:"factory-lead",startedAt:$n,attempts:0,stage:"released",stageStartedAt:$n,updatedAt:$n}' > "$SFT/state/claims/test-app/ENG-2/state.json"
+cp "$SFT/intake-policy.json" "$T/pol.bak"
+jq '.limits.maxConcurrentImplementations=1' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean), $(entry 6 factory/ENG-2 '[]' clean)]"
+mkdir -p "$T/slot"
+: > "$T/slot/summary"; : > "$T/slot/runs"
+SLOT_NESTED_PRLIST="[$(entry 6 factory/ENG-2 '[]' clean)]"
+export SLOT_SUMMARY_FILE="$T/slot/summary" SLOT_SENTINEL="$T/slot/sentinel" SLOT_NESTED_OUT="$T/slot/nested-out" SLOT_RUN_LOG="$T/slot/runs" SLOT_NESTED_PRLIST
+cp "$SFT/bin/run.sh" "$T/run.sh.real"
+cat > "$SFT/bin/run.sh" <<'EOS'
+#!/bin/bash
+. "$(dirname "$0")/lib.sh"
+echo "run $*" >> "$SLOT_RUN_LOG"
+"$SF/bin/claimctl.sh" active --summary > "$SLOT_SUMMARY_FILE" 2>&1
+if [ ! -e "$SLOT_SENTINEL" ]; then
+  : > "$SLOT_SENTINEL"
+  printf '%s\n' "$SLOT_NESTED_PRLIST" > "$STUB_PRLIST_FILE"
+  GH_TRY_FAST=1 "$SF/bin/remediate.sh" > "$SLOT_NESTED_OUT" 2>&1
+fi
+exit 0
+EOS
+chmod +x "$SFT/bin/run.sh"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+ok "exits 0" "[ $rc = 0 ]"
+ok "the claim counts as active before the capacity reservation is released" "[ \"\$(cat '$T/slot/summary')\" = '1 active, 0 held' ]"
+ok "the nested sweep reports waiting for a free implementation slot" "grep -q 'waiting for a free implementation slot (1 active, limit 1)' '$T/slot/nested-out'"
+ok "only the first sweep invokes run.sh" "[ \$(wc -l < '$T/slot/runs' | tr -d ' ') = 1 ]"
+ok "the nested sweep starts no second worker" "! grep -q 'fix worker started' '$T/slot/nested-out'"
+ok "the main sweep does not start ENG-2 either" "! grep -q 'fix worker started for ENG-2' '$T/log/out'"
+mv "$T/pol.bak" "$SFT/intake-policy.json"
+rm -rf "$SFT/state/claims/test-app/ENG-2"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+"$SFT/bin/lock.sh" release pr-6 >/dev/null 2>&1
+unset SLOT_SUMMARY_FILE SLOT_SENTINEL SLOT_NESTED_OUT SLOT_RUN_LOG SLOT_NESTED_PRLIST
+
+echo "--- 38: a factory-parked claim with needs-human keeps its marker after a failed start and restarts on the next sweep"
+claim released 0
+jq '.factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$SFT/bin/run.sh" "$T/run.sh.real"
+printf '#!/bin/bash\nexit 1\n' > "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+ok "the first sweep exits 0" "[ $rc = 0 ]"
+ok "the first failed start restores stage released and keeps the factory release marker" "jq -e '.stage==\"released\" and .factoryReleaseReason==\"stage review made no progress\" and .attempts==0' '$F' >/dev/null"
+ok "the first failed start keeps the Linear status at the released state and never sets In Progress" "grep -q 'orca linear status set ENG-1 --to Todo' '$STUB_LOG' && ! grep -q 'orca linear status set ENG-1 --to In Progress' '$STUB_LOG'"
+ok "no pr-5 lock is left behind by the failed start" "! '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "the second sweep exits 0 and starts one fix worker despite the needs-human ticket label" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==1 and .stage==\"fix\"' '$F' >/dev/null"
+ok "the second sweep removes the factory-added needs-human label and clears the marker" "grep -q '^orca linear label remove ENG-1 --label needs-human' '$STUB_LOG' && jq -e '(.factoryReleaseReason // \"\") == \"\"' '$F' >/dev/null"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- 39: a pending owner notification is retried only after the live worker and pr lock checks"
+claim released 2
+jq '.ownerAskLabelPending=false | .ownerAskCommentPending=true | .ownerAskBlocker="1 unresolved review thread(s)"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+"$SFT/bin/lock.sh" acquire pr-5 "fix-OTHER" 90
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "a held pr-5 lock skips before retrying the pending owner notification" "[ $rc = 0 ] && ! grep -q 'linear comment add ENG-1' '$STUB_LOG' && grep -q 'the pr-5 lock is held' '$T/log/out' && jq -e '.ownerAskCommentPending==true' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5
+jq '.stage="review" | .dispatchId="disp-live"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rc=$(STUB_WORKER_LIVE=1 STUB_UNRESOLVED_THREADS=1 run)
+ok "a live worker skips before retrying the pending owner notification" "[ $rc = 0 ] && ! grep -q 'linear comment add ENG-1' '$STUB_LOG' && grep -q 'worker disp-live is live' '$T/log/out'"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+
+echo "--- 40: a hand-back folds a pending attemptsDelta, clears the journal directory, and attempts stays reset after reconciliation"
+claim released 2
+jq '.ownerAskedAt="2020-01-01T00:00:00Z" | .ownerAskBlocker="1 unresolved review thread(s)" | .ownerAskLabelPending=false | .ownerAskCommentPending=false | .factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+mkdir -p "$SFT/state/claims/test-app/ENG-1/pending-updates"
+printf '{"attemptsDelta":1,"set":{"handbackProbe":"folded"}}\n' > "$SFT/state/claims/test-app/ENG-1/pending-updates/update-old.json"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "the hand-back folds the pending update before resetting attempts" "jq -e '.attempts==0 and .handbackProbe==\"folded\" and (has(\"ownerAskedAt\")|not)' '$F' >/dev/null"
+ok "the hand-back clears the pending-updates directory" "[ ! -d '$SFT/state/claims/test-app/ENG-1/pending-updates' ]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "the next sweep reconciles nothing and attempts stays reset" "[ $rc = 0 ] && jq -e '.attempts==0' '$F' >/dev/null"
+
+echo "--- 41: an unknown start result with a dispatch keeps the claim at stage fix with its recorded dispatch"
+claim released 0
+jq '.factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_WORKER_START_RAW='{"ok":false,"result":{"dispatchId":"disp-unknown-1","state":"outcome_unknown","failedStage":"turn_start","lastError":"start outcome not observed"}}' STUB_WORKER_START_RC=1 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "unknown with a dispatch is not restored to released" "jq -e '.stage==\"fix\" and .dispatchId==\"disp-unknown-1\" and .attempts==0 and .factoryReleaseReason==\"stage review made no progress\"' '$F' >/dev/null"
+ok "the unknown start is reported distinctly and keeps the Linear status out of In Progress" "grep -q 'stage fix start result unknown' '$T/log/out' && ! grep -q 'orca linear status set ENG-1 --to In Progress' '$STUB_LOG' && ! grep -q 'orca linear status set ENG-1 --to Todo' '$STUB_LOG'"
+ok "the unknown start releases the pr-5 lock and logs no worker_start event" "! '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1 && ! grep -q '\"event\":\"worker_start\"' '$SFT/logs/factory.jsonl'"
+
+echo "--- 42: an unknown start result without a dispatch keeps the claim at stage fix with no dispatch"
+claim released 0
+jq '.factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_WORKER_START_RAW='{"ok":false,"error":{"message":"timed out waiting for worker"}}' STUB_WORKER_START_RC=0 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "unknown without a dispatch stays at stage fix and is not restored to released" "jq -e '.stage==\"fix\" and (has(\"dispatchId\")|not) and .attempts==0 and .factoryReleaseReason==\"stage review made no progress\"' '$F' >/dev/null"
+ok "the unknown start without a dispatch is reported distinctly" "grep -q 'stage fix start result unknown' '$T/log/out'"
+
+echo "--- 43: restore skips a claim another process changed while the restore lock was busy"
+claim released 0
+jq '.factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$SFT/bin/claimctl.sh" "$SFT/bin/claimctl.real"
+cp "$SFT/bin/run.sh" "$T/run.sh.real"
+cat > "$SFT/bin/run.sh" <<EOS
+#!/bin/bash
+: > "$T/restore-trigger"
+exit 1
+EOS
+cat > "$SFT/bin/claimctl.sh" <<EOS
+#!/bin/bash
+if [ "\$1" = lock ] && [ -f "$T/restore-trigger" ] && [ ! -f "$T/restore-first" ]; then
+  : > "$T/restore-first"
+  F="$SFT/state/claims/test-app/ENG-1/state.json"
+  jq '.stage="review" | .dispatchId="disp-other" | del(.factoryReleaseReason)' "\$F" > "\$F.tmp.\$\$" && mv "\$F.tmp.\$\$" "\$F"
+  exit 1
+fi
+exec "$SFT/bin/claimctl.real" "\$@"
+EOS
+chmod +x "$SFT/bin/run.sh" "$SFT/bin/claimctl.sh"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+cp "$SFT/bin/claimctl.real" "$SFT/bin/claimctl.sh"; chmod +x "$SFT/bin/claimctl.sh"; rm -f "$SFT/bin/claimctl.real"
+rm -f "$T/restore-trigger" "$T/restore-first"
+ok "exits 0" "[ $rc = 0 ]"
+ok "the changed claim is left at stage review with the other process dispatch" "jq -e '.stage==\"review\" and .dispatchId==\"disp-other\" and (has(\"releasedAt\")|not)' '$F' >/dev/null"
+ok "the skipped restore is logged" "grep -q 'claim changed while restoring the released stage' '$SFT/logs/factory.jsonl'"
+ok "the skipped restore does not write the Linear status" "! grep -q 'orca linear status set ENG-1' '$STUB_LOG'"
+
+echo "--- 44: a ticket response with missing or non-array labels or invalid JSON is unreadable, never a hand-back"
+for shape in missing null string object parse; do
+  case "$shape" in
+    missing) RAW_JSON='{"result":{"issue":{"identifier":"ENG-1","title":"Fix"}}}';;
+    null) RAW_JSON='{"result":{"issue":{"identifier":"ENG-1","title":"Fix","labels":null}}}';;
+    string) RAW_JSON='{"result":{"issue":{"identifier":"ENG-1","title":"Fix","labels":"needs-human"}}}';;
+    object) RAW_JSON='{"result":{"issue":{"identifier":"ENG-1","title":"Fix","labels":{"nodes":[{"name":"needs-human"}]}}}}';;
+    parse) RAW_JSON='{not valid json';;
+  esac
+  claim released 2
+  jq '.ownerAskedAt="2020-01-01T00:00:00Z" | .ownerAskBlocker="1 unresolved review thread(s)" | .ownerAskLabelPending=false | .ownerAskCommentPending=false | .factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+  cp "$F" "$T/claim.before"
+  rm -f "$STUB_LINEAR_LABELS_FILE"
+  prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+  rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_RAW="$RAW_JSON" run)
+  ok "unreadable labels ($shape): skip without starting or notifying" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'linear comment add' '$STUB_LOG' && ! grep -q 'linear label add' '$STUB_LOG'"
+  ok "unreadable labels ($shape): reported as unreadable and claim unchanged" "grep -q 'could not read the Linear labels of ENG-1' '$T/log/out' && cmp -s '$F' '$T/claim.before'"
+done
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

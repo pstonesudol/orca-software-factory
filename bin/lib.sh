@@ -55,6 +55,90 @@ hold_label() {
     elif (.blockerIssue // null) != null then (.blockerIssue|tostring)
     else "an owner decision" end' "$1" 2>/dev/null
 }
+# True when a claim shows it was left with the owner: ownerAskedAt is set, the
+# needs-human label was delivered (ownerAskLabelPending false), or a factory
+# release recorded its reason (factoryReleaseReason).
+owner_ask_signal() { # FILE -> 0 when the claim had been left with the owner
+  jq -e '((.ownerAskedAt // "") != "")
+    or (.ownerAskLabelPending == false)
+    or ((.factoryReleaseReason // "") != "")' "$1" >/dev/null 2>&1
+}
+# fold_pending_updates DIR FILE: fold journaled post-start updates (attemptsDelta and set fields)
+# from DIR/*.json into FILE, then remove the journal files. Caller holds the claim lock.
+fold_pending_updates() { # DIR FILE
+  local dir=$1 file=$2
+  [ -d "$dir" ] || return 0
+  local -a files=("$dir"/*.json)
+  [ -e "${files[0]}" ] || return 0
+  if jq -s '
+      .[0] as $s
+      | (.[1:] | map(.attemptsDelta // 0) | add // 0) as $delta
+      | (.[1:] | map(.set // {}) | add // {}) as $sets
+      | ($s | .attempts = ((.attempts // 0) + $delta)) + $sets
+    ' "$file" "${files[@]}" > "$file.tmp.$$" && mv "$file.tmp.$$" "$file"; then
+    rm -f "${files[@]}"
+    return 0
+  fi
+  rm -f "$file.tmp.$$"
+  return 1
+}
+# linear_issue_labels JSON: validate a Linear issue response and print its label names, one per line.
+# Fails for invalid JSON, a missing or empty issue identifier, or a missing, non-array or malformed
+# labels field; callers must treat that as unreadable, never as a ticket with no labels.
+linear_issue_labels() { # JSON
+  printf '%s' "$1" | jq -r '
+    if ((.result.issue? | type) != "object") then error("issue")
+    elif (((.result.issue.identifier? // "") | (type == "string" and length > 0)) | not) then error("identifier")
+    elif (.result.issue | has("labels") | not) then error("labels")
+    elif ((.result.issue.labels | type) != "array") then error("labels")
+    else
+      .result.issue.labels[]
+      | if type == "object" then (.name // "") else . end
+      | select(type == "string" and length > 0)
+    end
+  ' 2>/dev/null
+}
+# handback_check KEY FILE DRY: check whether an owner-asked claim was handed back
+# by the owner removing the needs-human label from the Linear ticket. The caller
+# holds the per-ticket claim lock. Returns 0 = handed back, 1 = still with the
+# owner (or no owner ask), 2 = labels unreadable. Reads Linear only for an owner
+# ask whose label delivery is not still pending, and caches the labels in
+# SF_HANDBACK_LABELS / SF_HANDBACK_LABELS_KEY for the caller. With DRY=1 it only
+# prints the WOULD line and changes nothing. Otherwise it clears the five owner
+# ask fields and resets attempts to 0 in one write.
+handback_check() { # KEY FILE DRY
+  local key=$1 file=$2 dry=${3:-0} out labels state
+  if jq -e '.ownerAskLabelPending == true' "$file" >/dev/null 2>&1; then return 1; fi
+  if ! jq -e '((.ownerAskedAt // "") != "") or (.ownerAskCommentPending == true)' "$file" >/dev/null 2>&1; then
+    return 1
+  fi
+  out=$(retry orca linear issue "$key" --json 2>/dev/null) || return 2
+  labels=$(linear_issue_labels "$out") || return 2
+  state=$(printf '%s' "$out" | jq -r '(.result.issue.state | if type=="object" then .name else . end) // empty' 2>/dev/null)
+  SF_HANDBACK_LABELS="$labels"
+  SF_HANDBACK_LABELS_KEY="$key"
+  SF_HANDBACK_STATE="$state"
+  export SF_HANDBACK_LABELS SF_HANDBACK_LABELS_KEY SF_HANDBACK_STATE
+  if printf '%s\n' "$labels" | grep -qx 'needs-human'; then return 1; fi
+  if [ "$dry" = 1 ]; then
+    echo "WOULD resume $key: handed back by the owner (needs-human removed)"
+    return 0
+  fi
+  if ! fold_pending_updates "$(dirname "$file")/pending-updates" "$file"; then
+    return 1
+  fi
+  if jq '.attempts=0
+      | del(.ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .factoryReleaseReason)
+    ' "$file" > "$file.tmp.$$"; then
+    if mv "$file.tmp.$$" "$file"; then
+      rm -rf "$(dirname "$file")/pending-updates"
+      log "$key" handback "resumed: handed back by the owner (needs-human removed), attempts reset to 0"
+      return 0
+    fi
+  fi
+  rm -f "$file.tmp.$$"
+  return 1
+}
 policy() { jq -r "$1" "$POL"; }
 # Minutes to wait for the Code Reviewer bot: stageRouting.botReplyTimeoutMinutes when it is a whole
 # number from 3 to 30, otherwise 10 (missing, non-numeric or out of range).
