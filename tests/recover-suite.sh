@@ -317,11 +317,12 @@ ok "approved review --dry does not resume review or start a worker" "! grep -q '
 ok "approved review --dry leaves the claim unchanged" "cmp -s '$T/approved-before-dry' '$F'"
 
 jq '.botSentAt="2020-01-01T00:00:00Z" | del(.botReplyAt) | .reviewApproved=true | .reviewRoute="bot" | .attempts=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
-"$SFT/bin/lock.sh" acquire pr-5 "merge-ENG-1" 90
+cp "$F" "$T/approved-past-window-before-dry"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
-"$SFT/bin/recover.sh" > "$T/log/recover-approved-stale" 2>&1; rc=$?
-ok "approved review past the bot reply window: recover.sh skips and logs no worker fallback" "[ $rc = 0 ] && ! grep -q 'falling back to the worker route' '$SFT/logs/factory.jsonl'"
-ok "approved review past the bot reply window: route stays bot and no worker starts" "jq -e '.reviewRoute==\"bot\" and .reviewApproved==true' '$F' >/dev/null && ! grep -q 'orca orchestration worker-start' '$STUB_LOG'"
+"$SFT/bin/recover.sh" --dry > "$T/log/recover-approved-stale" 2>&1; rc=$?
+ok "approved review past the bot reply window: recover.sh defers to the merge queue with no bot fallback" "[ $rc = 0 ] && grep -q 'WOULD rerun merge queue for ENG-1 PR 5' '$T/log/recover-approved-stale' && ! grep -q 'WOULD fall back' '$T/log/recover-approved-stale' && ! grep -q 'WOULD resume' '$T/log/recover-approved-stale'"
+ok "approved review past the bot reply window: no fallback is logged and route stays bot" "! grep -q 'falling back to the worker route' '$SFT/logs/factory.jsonl' && jq -e '.reviewRoute==\"bot\" and .reviewApproved==true' '$F' >/dev/null && ! grep -q 'orca orchestration worker-start' '$STUB_LOG'"
+ok "approved review past the bot reply window: the claim is unchanged" "cmp -s '$T/approved-past-window-before-dry' '$F'"
 
 jq --arg n "$NOW_S" '.botSentAt=$n | .botReplyAt=$n | .reviewApproved=true | .reviewPostedHead="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" | .attempts=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
