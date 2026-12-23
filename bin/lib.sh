@@ -22,7 +22,13 @@ log_worker() {
   log "$1" "$2" "worker started $3 dispatch $4" "$x"
 }
 now_epoch() { date -u +%s; }
-iso_to_epoch() { date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$1" +%s 2>/dev/null; }
+# BSD date (macOS) first, then GNU date (Linux). GNU date -d also accepts "" and words like "now", so only the exact
+# timestamp form reaches it: anything else stays an error on both systems.
+iso_to_epoch() {
+  date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$1" +%s 2>/dev/null && return 0
+  [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 1
+  date -u -d "$1" +%s 2>/dev/null
+}
 # Newest of heartbeatAt, stageStartedAt, updatedAt, startedAt. A stage change is progress
 # by itself, and merge.sh writes heartbeatAt while it waits on CI, so count from whichever
 # is newer. ISO-8601 UTC timestamps sort chronologically as strings.
@@ -359,6 +365,62 @@ add_stale_dispatch() { # KEY DISPATCH
     '(((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end) + [$d]) | unique) as $ids
      | .staleDispatchIds = $ids | del(.staleDispatchId)' "$F" > "$F.tmp.$$" 2>/dev/null && mv "$F.tmp.$$" "$F"
 }
+# Probe a worker for the watchdog gate. One worker-show --json --full call sets:
+#   WORKER_STATUS          live, exited, unknown, or gone when DISPATCH is empty
+#   WORKER_ACTIVITY        the reported activity word, or unknown
+#   WORKER_SILENT_MIN      whole minutes since evidence.lastObservedAt, or empty when absent/unreadable
+#   WORKER_BG_WAIT         1 when projection.stage.backgroundWait is a well formed non-empty wait, 0 otherwise
+#   WORKER_DISPATCH_STATUS the dispatch status word (dispatched, completed, failed), or empty when absent/unreadable
+# Returns 0 only when the probe was readable (live or exited), 1 otherwise. Never exits.
+worker_probe() { # DISPATCH
+  WORKER_STATUS=gone; WORKER_ACTIVITY=unknown; WORKER_SILENT_MIN=; WORKER_BG_WAIT=0; WORKER_DISPATCH_STATUS=
+  [ -n "$1" ] || return 1
+  local o rc=0 parsed status activity silent dstatus bgwait now_ms
+  o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || rc=$?
+  # worker-show exits 1 for a missing dispatch, with error.code dispatch_not_found in the JSON.
+  # Read that response before rejecting a non-zero exit: a missing worker is gone, not unreadable.
+  if [ "$rc" -ne 0 ] && printf '%s' "$o" | jq -e '.ok == false and .error.code == "dispatch_not_found"' >/dev/null 2>&1; then
+    WORKER_STATUS=exited
+    return 0
+  fi
+  if [ "$rc" -ne 0 ]; then WORKER_STATUS=unknown; return 1; fi
+  now_ms=$(( $(now_epoch) * 1000 ))
+  parsed=$(printf '%s' "$o" | jq -r --argjson now "$now_ms" '
+    if .ok == false and .error.code == "dispatch_not_found" then "exited\tunknown\t-\t-\t-"
+    elif .ok != true then "unknown\tunknown\t-\t-\t-"
+    else
+      ((.result.projection.liveness.verdict // (if (.result.liveness|type)=="object" then .result.liveness.verdict else .result.liveness end) // "") | if type=="string" then . else "" end) as $v
+      | ((.result.projection.stage.activity // .result.activity // "") | if type=="string" then . else "" end) as $a
+      | (.result.projection.evidence.lastObservedAt) as $obs
+      | ((.result.dispatch.status // "") | if type=="string" then . else "" end) as $ds
+      | (.result.projection.stage.backgroundWait) as $bw
+      | (if $v == "live" then "live"
+         elif ($v == "exited" or $v == "stopped" or $v == "settled" or $v == "dead" or $v == "gone") then "exited"
+         else "unknown" end) as $st
+      | (if $a == "" then "unknown" else $a end) as $act
+      | (if ($obs|type) == "number" then (((($now - $obs) / 60000) | floor) | if . < 0 then 0 else . end) else "" end) as $sil
+      | (if (($bw|type) == "object"
+            and (((($bw.commands|type) == "array")
+                  and (($bw.commands | map(select((type == "string") and (length > 0))) | length) > 0))
+                 or ((($bw.since|type) == "number") and ($bw.since > 0))))
+           then "1" else "0" end) as $bg
+      | [$st, $act, (if $sil == "" then "-" else ($sil|tostring) end), (if $ds == "" then "-" else $ds end), $bg] | @tsv
+    end' 2>/dev/null) || { WORKER_STATUS=unknown; return 1; }
+  [ -n "$parsed" ] || { WORKER_STATUS=unknown; return 1; }
+  # Empty fields carry "-" because bash read with a whitespace IFS collapses consecutive tabs.
+  IFS=$'\t' read -r status activity silent dstatus bgwait <<< "$parsed"
+  [ "$silent" = "-" ] && silent=""
+  [ "$dstatus" = "-" ] && dstatus=""
+  WORKER_STATUS=${status:-unknown}
+  WORKER_ACTIVITY=${activity:-unknown}
+  WORKER_SILENT_MIN=$silent
+  WORKER_BG_WAIT=${bgwait:-0}
+  WORKER_DISPATCH_STATUS=$dstatus
+  case "$WORKER_STATUS" in
+    live|exited) return 0;;
+    *) WORKER_STATUS=unknown; return 1;;
+  esac
+}
 # stage_role STAGE: the models.<role> key for a stage name (empty for an unknown stage).
 stage_role() {
   case $1 in
@@ -484,6 +546,17 @@ lock_dir() {
   else
     printf '%s/%s\n' "$LOCKS" "$1"
   fi
+}
+# mkdir_lock DIR
+# Create DIR, then decide the one winner with an exclusive create of DIR/token. On Linux a
+# system mkdir can exit 0 for two processes creating the same directory at once, so the
+# noclobber token is the lock. Returns 1 on failure and removes nothing, leaving any lock
+# another process holds untouched.
+mkdir_lock() {
+  local d=$1
+  mkdir "$d" 2>/dev/null || return 1
+  ( set -C; : > "$d/token" ) 2>/dev/null || return 1
+  return 0
 }
 
 . "$(dirname "${BASH_SOURCE[0]}")/projects.sh" || exit 2

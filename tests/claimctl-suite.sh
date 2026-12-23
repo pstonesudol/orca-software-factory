@@ -212,6 +212,33 @@ rc=0; "$SFT/bin/claimctl.sh" lock ENG-7 || rc=$?
 ok "claimctl.sh lock can be acquired again after unlock" "[ $rc = 0 ]"
 "$SFT/bin/claimctl.sh" unlock ENG-7
 
+# 10b. On current Linux a system mkdir can exit 0 for two processes creating one directory.
+# With a stub mkdir that always exits 0, the exclusive token file still lets only one win,
+# for both lock.sh and claimctl.sh claim, and the loser removes nothing.
+REAL_MKDIR="$(command -v mkdir)"
+mkdir -p "$T/mkdir-stub"
+cat > "$T/mkdir-stub/mkdir" <<EOS
+#!/bin/bash
+"$REAL_MKDIR" "\$@" 2>/dev/null || true
+exit 0
+EOS
+chmod +x "$T/mkdir-stub/mkdir"
+OLDPATH="$PATH"
+export PATH="$T/mkdir-stub:$PATH"
+"$SFT/bin/lock.sh" release spurious-mkdir-lock >/dev/null 2>&1 || true
+rc1=0; "$SFT/bin/lock.sh" acquire spurious-mkdir-lock owner-one 90 || rc1=$?
+rc2=0; "$SFT/bin/lock.sh" acquire spurious-mkdir-lock owner-two 90 || rc2=$?
+ok "two lock.sh acquires with a mkdir that always exits 0: only the first wins" "[ $rc1 = 0 ] && [ $rc2 = 1 ]"
+ok "the losing lock.sh acquire leaves the first owner and token in place" "[ \"\$(jq -r .owner '$SFT/state/locks/spurious-mkdir-lock/owner.json')\" = owner-one ] && [ -f '$SFT/state/locks/spurious-mkdir-lock/token' ]"
+"$SFT/bin/lock.sh" release spurious-mkdir-lock owner-one
+rm -rf "$SFT/state/claims/test-app/ENG-50"
+rc1=0; "$SFT/bin/claimctl.sh" claim ENG-50 > "$T/log/claim-stub-1" 2>&1 || rc1=$?
+rc2=0; "$SFT/bin/claimctl.sh" claim ENG-50 > "$T/log/claim-stub-2" 2>&1 || rc2=$?
+ok "two claimctl.sh claim calls with a mkdir that always exits 0: only the first wins" "[ $rc1 = 0 ] && [ $rc2 = 1 ]"
+ok "the winning claim is active with its token present and its claim lock released" "jq -e '.stage==\"claimed\"' '$(state ENG-50)' >/dev/null && [ -f '$SFT/state/claims/test-app/ENG-50/token' ] && [ ! -d '$SFT/state/locks/claim-test-app-ENG-50' ]"
+export PATH="$OLDPATH"
+rm -rf "$SFT/state/claims/test-app/ENG-50"
+
 # 11. DEV-544: held claims do not count as active; active --summary and held report the split.
 fresh_claims() { rm -rf "$SFT/state/claims/test-app"; mkdir -p "$SFT/state/claims/test-app"; }
 mk_claim() { # KEY STAGE [ONHOLD]

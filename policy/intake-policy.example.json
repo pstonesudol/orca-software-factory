@@ -72,7 +72,9 @@
     "hours": "24/7",
     "maxRemediationAttempts": 3,
     "stageTimeoutMinutes": 45,
-    "ciWaitMaxMinutes": 60
+    "ciWaitMaxMinutes": 60,
+    "workerSilenceMinutes": 30,
+    "workerHardCapMinutes": 180
   },
   "heldAnswers": {
     "ownerOnlyTopics": [
@@ -209,7 +211,7 @@
   "scoring": {
     "enabled": false,
     "repositories": [],
-    "note": "Used by bin/score-pr.sh. enabled (off by default) and repositories (the keys under repositories) are validated now but not yet enforced by any scorer; enforcement is a separate, later change. families maps a family name to substrings of model ids; judgeFor maps the builder's family to the judge model, which must be from another family and listed in models.spec-validator.",
+    "note": "Used by bin/score-pr.sh. enabled (off by default) and repositories (the keys under repositories) are validated now but not yet enforced by any scorer; enforcement is a separate, later change. families maps a family name to substrings of model ids; judgeFor maps the builder's family to the judge model. Optional judgeModels lists the judge model ids scoring may use, for example [\"claude-agent/claude-sonnet-5\", \"opencode-go/deepseek-v4.1-flash\"]; when it is absent, the values in judgeFor are the allowed judges (or the script's built-in defaults when neither judgeFor nor families is set), and a judge must still be from a different known family than the builder and not from a provider in forbiddenProviders.",
     "families": {
       "<family-a>": [
         "<model-id-substring-a>"

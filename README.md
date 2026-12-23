@@ -197,7 +197,7 @@ This is a template extracted from one working setup. Every project value is a pl
 - The Orca event automations. The event rules (CI failed, review comment, issue created or moved) were scoped in the Orca UI, and the exact scope syntax was never verified from the CLI.
 - Repos that do not use Conventional Commits or a pull request template. The stage prompts assume both and say so; edit `bin/stage.sh`, `docs/PLAYBOOK.md` and `ofs/stages/` if yours differ.
 - Model quality and routing. The model list in the policy is an example. Failover paths were barely exercised, and one model was a trial.
-- The scorers (`ofs/scorers/`, `bin/score-pr.sh`). They ran once on one PR, all three said "excellent", and the author thought two scores were too generous. Scores are advisory, judged by a different model family than the builder, and not benchmarked. When `scoring.enabled` is true and the repository is in `scoring.repositories`, `bin/finish.sh` starts the scorer in the background after a merge; a failing or stopped scorer is logged and changes nothing else. There is no scheduled scorer sweep yet.
+- The scorers (`ofs/scorers/`, `bin/score-pr.sh`). They ran once on one PR, all three said "excellent", and the author thought two scores were too generous. Scores are advisory, judged by a different model family than the builder, and not benchmarked. When `scoring.enabled` is true and the repository is in `scoring.repositories`, `bin/finish.sh` starts the scorer in the background after a merge; a failing or stopped scorer is logged, reported in the next health sweep, and changes nothing else. There is no scheduled scorer sweep yet.
 - Read-only rules for the judge and idea-lane workers are instructions in a prompt, not permissions anyone enforces.
 - The `ofs/` folder as a portable description (see below).
 
@@ -228,12 +228,12 @@ It does **not** load in Warp Factories. Warp's validator rejects `schemaVersion:
 | `shim/` | `gh`, `glab` and `orca` wrappers that rewrite em and en dashes in posted text |
 | `automations/` | The Orca automation prompts as plain text, plus a script with the create commands |
 | `ofs/` | Open Factory Spec v0.1 description (see above), including three scorer rubrics |
-| `setup/` | `INSTALL.md` and `init.sh` |
+| `setup/` | `INSTALL.md`, `init.sh`, `doctor.sh` and `orca-factory.sh` |
 
 ## Quick start
 
 1. Read `setup/INSTALL.md`.
-2. Run `setup/init.sh` from the root of this clone (use `--dry-run` first). It needs six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, `CHECKOUT_PATH`, `LINEAR_WORKSPACE`, `CHECKS_RE`), as environment variables or answers in a terminal, and takes two optional values: `PROJECT_SLUG` (lowercase name used in file names, defaults to the repo name) and `FACTORY_LEAD_BOT_ID` (the Orca bot id of the Factory Lead, filled into the Architect template). See `setup/INSTALL.md` section 2. For another project in the same workspace, use `setup/init.sh add-repo --dry-run` with its six values, then repeat without `--dry-run`. See [per-repo settings and claims](docs/GUIDE.md#adding-another-linear-project-and-github-repo). The initial install fills in your project values and installs into `~/.orca/software-factory/` without touching your Orca bots or tokens. To refresh an existing install from this template, use `setup/init.sh upgrade --dry-run` then `setup/init.sh upgrade`; see `setup/INSTALL.md`.
+2. Run `setup/init.sh` from the root of this clone (use `--dry-run` first). It needs six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, `CHECKOUT_PATH`, `LINEAR_WORKSPACE`, `CHECKS_RE`), as environment variables or answers in a terminal, and takes two optional values: `PROJECT_SLUG` (lowercase name used in file names, defaults to the repo name) and `FACTORY_LEAD_BOT_ID` (the Orca bot id of the Factory Lead, filled into the Architect template). See `setup/INSTALL.md` section 2. For another project in the same workspace, use `setup/init.sh add-repo --dry-run` with its six values, then repeat without `--dry-run`. See [per-repo settings and claims](docs/GUIDE.md#adding-another-linear-project-and-github-repo). The initial install fills in your project values and installs into `~/.orca/software-factory/` without touching your Orca bots or tokens. To refresh an existing install from this template, use `setup/init.sh upgrade --dry-run` then `setup/init.sh upgrade`; see `setup/INSTALL.md`. `orca-factory` is the single entry point for these setup commands.
 3. Create the labels, bots and automations as described in the install guide, with the master switch off.
 4. Dry run every script, then drive one low-risk ticket by hand with `merge.mode` set to `onApproval`.
 

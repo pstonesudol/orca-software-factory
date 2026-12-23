@@ -100,7 +100,7 @@ done < <(
     [ -d "$d" ] || continue
     d=${d%/}
     [ "$d" = "$DEST" ] && continue
-    bt=$(stat -f '%B' "$d" 2>/dev/null) || continue
+    bt=$(stat -f '%B' "$d" 2>/dev/null) || bt=$(stat -c '%W' "$d" 2>/dev/null) || continue
     printf '%s %s\n' "$bt" "$d"
   done | sort -n
 )

@@ -16,10 +16,11 @@
 # this run, starts the Spec Validator role as an OpenCode worker in that worktree, waits for it, reads its last message and logs
 # the score, then removes the throwaway worktree.
 #
-# Judge model rule: the judge must be a different model family from the builder of the thing it scores.
+# Judge model rule: the judge must be a different known model family from the builder of the thing it scores, and
+# never from a provider in forbiddenProviders. Allowed judges come from scoring.judgeModels when present, otherwise
+# from scoring.judgeFor values, or the built-in defaults only for policies without mappings.
 #   scope-adherence and test-and-migration-quality score the Developer's work  -> builder = Developer model
 #   review-quality scores the Code Reviewer's comment                          -> builder = Code Reviewer model
-# Use scoring.families and scoring.judgeFor, with legacy defaults only for policies without mappings.
 #
 # NOTE ON "READ ONLY": the read-only rule in the judge prompt below is a defense-in-depth INSTRUCTION to the judge model, NOT a
 # permission that Orca or OpenCode enforces. Each judge runs in an isolated throwaway worktree copy created for this run and
@@ -58,9 +59,26 @@ cleanup() {
   exit "$rc"
 }
 trap cleanup EXIT
-score_fail() { log "$K" score "FAILED: $1"; echo "score-pr: $1" >&2; }
-trap 'log "$K" score "STOPPED: scorer killed by SIGTERM for PR $PR"; exit 143' TERM
-trap 'log "$K" score "STOPPED: scorer interrupted for PR $PR"; exit 130' INT
+score_fail() { # score_fail SCORER_SLUG REASON
+  local x
+  if [ "$DRY" = 1 ]; then echo "score-pr: $2" >&2; return 0; fi
+  x=$(jq -nc --arg p "$PR" --arg s "$1" --arg r "$2" '{event:"score_failed",pr:($p|tonumber? // $p),scorer:(if $s=="" then null else $s end),reason:$r}')
+  log "$K" score "FAILED: $2" "$x"; echo "score-pr: $2" >&2
+}
+score_stopped() { # score_stopped SIGNAL EXIT_CODE
+  local sig=$1 rc=$2 reason x
+  trap '' TERM INT
+  if [ "$DRY" = 1 ]; then echo "score-pr: interrupted by SIG$sig for PR $PR" >&2; exit "$rc"; fi
+  case "$sig" in
+    TERM) reason="scorer killed by SIGTERM for PR $PR";;
+    *) reason="scorer interrupted for PR $PR";;
+  esac
+  x=$(jq -nc --arg p "$PR" --arg r "$reason" '{event:"score_failed",pr:($p|tonumber? // $p),scorer:null,reason:$r}')
+  log "$K" score "STOPPED: $reason" "$x"
+  exit "$rc"
+}
+trap 'score_stopped TERM 143' TERM
+trap 'score_stopped INT 130' INT
 
 # ---- evidence (read only) ----
 META=$(retry cr_view "$R" "$PR" number,title,body,state,headBranch,headSha,baseBranch,mergedAt,mergeCommitSha,files) || die "cannot read PR $PR"
@@ -108,6 +126,30 @@ else
   }
   judge_for() { jq -r --arg f "$1" '.scoring.judgeFor[$f] // empty' "$POL"; }
 fi
+# judge_allowed MODEL BUILDER_FAMILY: 0 when MODEL is an allowed judge, otherwise prints the refusal reason and returns 1.
+judge_allowed() {
+  local m=$1 bf=$2 prov jf
+  if jq -e '(.scoring.judgeModels | type=="array" and length>0)' "$POL" >/dev/null 2>&1; then
+    jq -e --arg m "$m" '.scoring.judgeModels | index($m)!=null' "$POL" >/dev/null 2>&1 \
+      || { echo "judge $m is not in policy scoring.judgeModels"; return 1; }
+  elif jq -e '(.scoring.judgeFor | type=="object" and length>0)' "$POL" >/dev/null 2>&1; then
+    jq -e --arg m "$m" '[.scoring.judgeFor[]] | index($m)!=null' "$POL" >/dev/null 2>&1 \
+      || { echo "judge $m is not a configured judge in scoring.judgeFor"; return 1; }
+  else
+    case "$m" in
+      claude-agent/claude-sonnet-5|opencode-go/deepseek-v4.1-flash) ;;
+      *) echo "judge $m is not a built-in default judge"; return 1;;
+    esac
+  fi
+  prov=${m%%/*}
+  if jq -e --arg p "$prov" '(.forbiddenProviders // []) | index($p)!=null' "$POL" >/dev/null 2>&1; then
+    echo "judge $m is from forbidden provider $prov"; return 1
+  fi
+  jf=$(family "$m")
+  [ -n "$jf" ] && [ "$jf" != "$bf" ] \
+    || { echo "judge $m must belong to a different known family from $bf"; return 1; }
+  return 0
+}
 BUILDERS=$(jq -nc --arg d "$DEVM" --arg q "$QAM" --arg a "$ARCHM" --arg r "$REVM" '{developer:$d,qa_validator:$q,architect:$a,code_reviewer:$r}')
 echo "PR $PR ticket $K head ${HEAD:0:7}: builders $BUILDERS"
 
@@ -183,10 +225,10 @@ for SF_DIR in "$SC"/*/; do
     tail -1 "$SCORES"; continue
   fi
   case "$SLUG" in review-quality) TGT=$REVM; TGTROLE="Code Reviewer";; *) TGT=$DEVM; TGTROLE="Developer";; esac
-  BF=$(family "$TGT"); [ -n "$BF" ] || die "unknown or ambiguous builder family for '$TGT'"
-  J=$(judge_for "$BF"); [ -n "$J" ] || die "no judge configured for $BF"
-  jq -e --arg m "$J" '.models["spec-validator"] | type=="array" and index($m)!=null' "$POL" >/dev/null || die "judge $J is not in policy models.spec-validator"
-  JF=$(family "$J"); [ -n "$JF" ] && [ "$JF" != "$BF" ] || die "judge $J must belong to a different known family from $BF"
+  BF=$(family "$TGT"); [ -n "$BF" ] || { score_fail "$SLUG" "unknown or ambiguous builder family for '$TGT' for $SLUG"; continue; }
+  J=$(judge_for "$BF"); [ -n "$J" ] || { score_fail "$SLUG" "no judge configured for builder family $BF for $SLUG"; continue; }
+  if ! JREASON=$(judge_allowed "$J" "$BF"); then score_fail "$SLUG" "$JREASON for $SLUG"; continue; fi
+  JF=$(family "$J")
   SPEC="$D/spec-$SLUG.md"
   cat > "$SPEC" <<EOF
 You are the Spec Validator acting as an independent JUDGE for the Software Factory (scorer: $SLUG). You score completed work that another model ($TGTROLE, model $TGT) produced. You are model $J, a different model family, on purpose.
@@ -209,9 +251,9 @@ Then 3 to 6 sentences of reasoning.
 No em dashes anywhere.
 EOF
   if [ "$DRY" = 1 ]; then echo "DRY $SLUG: builder($TGTROLE)=$TGT judge=$J labels=[$NAMES] spec=$(wc -c < "$SPEC" | tr -d ' ') bytes, no worker started"; continue; fi
-  if [ "$JWFAIL" = 1 ] || [ -z "$JW" ]; then score_fail "judge worktree create failed for $SLUG"; continue; fi
+  if [ "$JWFAIL" = 1 ] || [ -z "$JW" ]; then score_fail "$SLUG" "judge worktree create failed for $SLUG"; continue; fi
   OUT=$(orca orchestration worker-start --worktree "path:$JW" --agent opencode --model "$J" --spec-file "$SPEC" --json 2>&1)
-  DISP=$(echo "$OUT" | jq -r '.result.dispatchId // empty' 2>/dev/null); [ -n "$DISP" ] || { echo "$OUT" | head -3; score_fail "judge start failed for $SLUG"; continue; }
+  DISP=$(echo "$OUT" | jq -r '.result.dispatchId // empty' 2>/dev/null); [ -n "$DISP" ] || { echo "$OUT" | head -3; score_fail "$SLUG" "judge start failed for $SLUG"; continue; }
   C=$(echo "$OUT" | jq -r '(.result.cost // .result.usage.cost // empty) | tostring' 2>/dev/null)
   log_worker "$K" "score" "$J" "$DISP" "$C"
   echo "$SLUG: judge $J started, dispatch $DISP"
@@ -236,7 +278,7 @@ EOF
   SCORE=$(echo "$LABELS" | awk -v l="$LAB" '$1==l{print $2}')
   if [ -z "$LAB" ] || [ -z "$SCORE" ] || [ -z "$EV" ]; then
     LAB="invalid"; SCORE="null"; EV="judge output missing a valid SCORE_JSON line (state $ST)"
-    score_fail "judge output missing a valid SCORE_JSON line for $SLUG"
+    score_fail "$SLUG" "judge output missing a valid SCORE_JSON line for $SLUG"
   fi
   jq -nc --arg ts "$(date -u +%FT%TZ)" --arg repo "$R" --argjson pr "$PR" --arg tk "$K" --arg sc "$SLUG" --argjson score "${SCORE:-null}" --arg lab "$LAB" --arg ev "$EV" \
      --arg bm "$TGT" --argjson bms "$BUILDERS" --arg jm "$J" --arg jf "$JF" --arg d "$DISP" \
