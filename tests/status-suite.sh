@@ -7,6 +7,7 @@
 # Uses a fake HOME, stub gh, glab and orca on PATH and local git only. Never touches real ~/.orca or the network.
 set -uo pipefail
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
+. "$(dirname "$0")/portable.sh" || exit 2
 T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-status-suite.XXXXXX") || exit 2
 T=$(cd "$T" && pwd)
 trap 'rm -rf "$T"' EXIT
@@ -36,9 +37,9 @@ chmod +x "$T/stub/"*
 export STUB_LOG="$T/log/calls"
 
 NOW_EPOCH=$(date -u +%s)
-ago() { date -u -r $((NOW_EPOCH - $1 * 60)) +%FT%TZ; }
-ago_s() { date -u -r $((NOW_EPOCH - $1)) +%FT%TZ; }
-iso_at() { date -u -r "$1" +%FT%TZ; }
+ago() { epoch_to_iso $((NOW_EPOCH - $1 * 60)); }
+ago_s() { epoch_to_iso $((NOW_EPOCH - $1)); }
+iso_at() { epoch_to_iso "$1"; }
 
 write_policy() { # DIR [JQ_FILTER]
   local dir=$1 filter=${2:-}
@@ -82,7 +83,7 @@ claim_state() { # NEW_OR_OLD_KEY_JSON  (write JSON on stdin or second arg)
 }
 
 snapshot() { # DIR
-  (cd "$1" 2>/dev/null && find . -print0 | sort -z | xargs -0 stat -f '%N %z %m' 2>/dev/null | shasum | cut -c1-16)
+  tree_stat "$1" | shasum | cut -c1-16
 }
 
 run_sf() { # DIR [EXTRA_ARGS...]

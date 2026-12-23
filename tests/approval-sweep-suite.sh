@@ -5,6 +5,7 @@
 # awaiting-approval claim with allowBotMerge true; no writes, minimal PATH, exclusion by
 # policy key and owner/repo, and the approval automation command.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-approval-sweep.XXXXXX") || exit 2
+. "$(dirname "$0")/portable.sh" || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub" "$T/co" "$T/labels"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin" STUB_LOG="$T/calls"
@@ -143,9 +144,10 @@ AFTER=$(shasum "$ST" | cut -d' ' -f1)
 ok "read only: a run that exits 1 leaves the claim state unchanged and makes no write call" "[ $rc = 1 ] && [ '$BEFORE' = '$AFTER' ] && ! grep -Eq '(label (add|remove)|pr comment|pr merge|linear (comment|status))' '$STUB_LOG'"
 
 defaults; clear_claims; awaiting
+system_tools_without_gh "$T/nogh"
 minimal() {
   mrc=0; : > "$STUB_LOG"
-  env -i HOME="$HOME" PATH=/usr/bin:/bin PRECHECK_EXTRA_PATH="$T/stub:/opt/homebrew/bin" STUB_LOG="$STUB_LOG" STUB_WHOAMI=owner STUB_COMMENTS_JSON='[]' STUB_LABELS_JSON="$1" "$SF/precheck-approvals.sh" > "$T/out" 2> "$T/err" || mrc=$?
+  env -i HOME="$HOME" PATH="$T/nogh" PRECHECK_EXTRA_PATH="$T/stub:/opt/homebrew/bin" STUB_LOG="$STUB_LOG" STUB_WHOAMI=owner STUB_COMMENTS_JSON='[]' STUB_LABELS_JSON="$1" "$SF/precheck-approvals.sh" > "$T/out" 2> "$T/err" || mrc=$?
 }
 minimal '["merge-approved"]'
 ok "minimal PATH reproduces the merge-approved label wake (exit 0)" "[ $mrc = 0 ]"

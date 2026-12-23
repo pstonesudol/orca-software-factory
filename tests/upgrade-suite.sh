@@ -4,6 +4,7 @@
 # template as a git repo, and stub gh and orca in a temp folder that is deleted at the end.
 # It never touches your real ~/.orca, your real gh or orca, or the network. Exit 0 only if every test passes.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-upgrade-suite.XXXXXX") || exit 2
+. "$(dirname "$0")/portable.sh" || exit 2
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub" "$T/checkout" "$T/template/docs" "$T/template/policy" "$T/template/ofs"
 printf '#!/bin/bash\n[ "$1 $2" = "auth status" ] && exit 0\necho stub\n' > "$T/stub/gh"
@@ -28,7 +29,7 @@ fresh() { export HOME="$T/$1"; rm -rf "$HOME"; mkdir -p "$HOME"; SFT="$HOME/.orc
 base() { env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/checkout" CHECKS_RE='^(build|test)' "$@"; }
 install() { base "$T/template/setup/init.sh" </dev/null >"$T/install.log" 2>&1 || { cat "$T/install.log" >&2; return 1; }; }
 upgrade() { "$T/template/setup/init.sh" upgrade "$@" </dev/null; }
-snap() { (cd "$HOME" 2>/dev/null && find . -print0 | sort -z | xargs -0 stat -f '%N %z %m' 2>/dev/null | $SHA | cut -c1-16); }
+snap() { tree_stat "$HOME" | $SHA | cut -c1-16; }
 commit() { git -C "$T/template" add -A && git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm "$1"; }
 append_line() { printf '%s\n' "$2" >> "$T/template/$1"; commit "$3"; }
 insert_line2() { awk -v line="$2" 'NR==2{print line}1' "$T/template/$1" > "$T/edit.tmp" && mv "$T/edit.tmp" "$T/template/$1"; commit "$3"; }

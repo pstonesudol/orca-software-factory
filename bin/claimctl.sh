@@ -35,7 +35,7 @@ case $cmd in
   check_blockers "$K" || exit $?
   D=$(claim_dir "$K")
   N=$(date -u +%FT%TZ)
-  if mkdir "$D" 2>/dev/null; then
+  if mkdir_lock "$D"; then
     jq -n --arg k "$K" --arg r "$REPO_GH" --arg n "$N" \
       '{issue:$k,repo:$r,owner:"factory-lead",startedAt:$n,attempts:0,stage:"claimed",stageStartedAt:$n}' > "$D/state.json"
   else
@@ -73,7 +73,8 @@ case $cmd in
     exit $RC
   fi;;
  lock)
-  "$(dirname "$0")/lock.sh" acquire "claim-$PROJECT_SLUG-$K" "claimctl-$$" 90;;
+  CLAIM_LOCK_OWNER="${CLAIM_LOCK_OWNER:-claimctl-$$}"
+  "$(dirname "$0")/lock.sh" acquire "claim-$PROJECT_SLUG-$K" "$CLAIM_LOCK_OWNER" 90;;
  unlock)
   "$(dirname "$0")/lock.sh" release "claim-$PROJECT_SLUG-$K";;
  set-stage)
