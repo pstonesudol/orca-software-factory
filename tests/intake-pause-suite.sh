@@ -103,6 +103,20 @@ rc=0; pause active || rc=$?
 ok "a live pause is not cleared" "[ $rc = 0 ] && jq -e '.owner==\"live\"' '$PFILE' >/dev/null"
 pause clear >/dev/null 2>&1
 
+echo "--- concurrent set calls are serialized"
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  ( rc=0; pause set "race-$i" "race for ownership" 60 > "$T/race-$i.out" 2>&1 || rc=$?; printf '%s\n' "$rc" > "$T/race-$i.rc" ) &
+done
+wait
+wins=0; losers=0
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  if [ "$(cat "$T/race-$i.rc")" = 0 ]; then wins=$((wins+1)); else losers=$((losers+1)); fi
+done
+ok "concurrent pause set calls have exactly one winner and the rest refuse" "[ $wins = 1 ] && [ $losers = 11 ]"
+ok "the surviving pause is valid JSON owned by one caller" "jq -e 'type==\"object\" and (.owner|startswith(\"race-\")) and .reason==\"race for ownership\"' '$PFILE' >/dev/null"
+ok "the pause lock is released after concurrent calls" "[ ! -d '$SFT/state/locks/intake-pause' ]"
+pause clear >/dev/null 2>&1
+
 echo "--- policy is never changed"
 ok "intake-policy.json bytes are unchanged by every subcommand" "cmp -s '$T/policy.before' '$SFT/intake-policy.json'"
 ok "the pause state lives in state/intake-pause.json" "pause set briefly 'test pause' 5 >/dev/null 2>&1 && [ -f '$SFT/state/intake-pause.json' ] && pause clear && [ ! -e '$PFILE' ]"

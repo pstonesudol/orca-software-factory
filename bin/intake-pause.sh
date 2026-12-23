@@ -10,6 +10,47 @@
 FACTORY_DEFER_PROJECT=1
 . "$(dirname "$0")/lib.sh"
 PAUSE_FILE="$SF/state/intake-pause.json"
+PAUSE_LOCK_NAME="intake-pause"
+PAUSE_LOCK_OWNER="intake-pause-$$"
+PAUSE_LOCK_HELD=0
+pause_lock_acquire() { # serialize ownership checks and writes across processes
+  local i=0 d="$SF/state/locks/$PAUSE_LOCK_NAME" since ep now
+  mkdir -p "$SF/state/locks" || return 1
+  while [ "$i" -lt 100 ]; do
+    if [ -x "$SF/bin/lock.sh" ]; then
+      if "$SF/bin/lock.sh" acquire "$PAUSE_LOCK_NAME" "$PAUSE_LOCK_OWNER" 5 >/dev/null 2>&1; then
+        PAUSE_LOCK_HELD=1
+        return 0
+      fi
+    elif mkdir "$d" 2>/dev/null; then
+      printf '{"owner":"%s","since":"%s"}\n' "$PAUSE_LOCK_OWNER" "$(date -u +%FT%TZ)" > "$d/owner.json" 2>/dev/null || true
+      PAUSE_LOCK_HELD=1
+      return 0
+    elif [ -f "$d/owner.json" ]; then
+      since=$(jq -r '.since // empty' "$d/owner.json" 2>/dev/null) || since=""
+      ep=""
+      if [ -n "$since" ]; then ep=$(iso_to_epoch "$since" 2>/dev/null) || ep=""; fi
+      now=$(now_epoch)
+      if [ -n "$ep" ] && [ $((now - ep)) -ge 300 ]; then
+        rm -rf "$d"
+        continue
+      fi
+    fi
+    i=$((i+1))
+    sleep 0.1 2>/dev/null || sleep 1
+  done
+  return 1
+}
+pause_lock_release() {
+  [ "$PAUSE_LOCK_HELD" = 1 ] || return 0
+  if [ -x "$SF/bin/lock.sh" ]; then
+    "$SF/bin/lock.sh" release "$PAUSE_LOCK_NAME" "$PAUSE_LOCK_OWNER" >/dev/null 2>&1 || true
+  else
+    rm -rf "$SF/state/locks/$PAUSE_LOCK_NAME" 2>/dev/null || true
+  fi
+  PAUSE_LOCK_HELD=0
+}
+trap pause_lock_release EXIT
 
 usage() { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; }
 epoch_to_iso() { date -u -r "$1" +%FT%TZ 2>/dev/null || date -u -d "@$1" +%FT%TZ; }
@@ -60,6 +101,7 @@ case "$CMD" in
         echo "intake-pause: refusing: minutes must be a number: $MINUTES" >&2
         exit 1;;
     esac
+    pause_lock_acquire || { echo "intake-pause: could not acquire the pause lock" >&2; exit 1; }
     if pause_live_fields; then
       if [ "$PAUSE_OWNER" != "$OWNER" ]; then
         echo "intake-pause: refusing: intake is paused by $PAUSE_OWNER until $PAUSE_EXPIRES ($PAUSE_REASON)" >&2
@@ -81,6 +123,7 @@ case "$CMD" in
     exit 1;;
   clear)
     OWNER="${1:-}"
+    pause_lock_acquire || { echo "intake-pause: could not acquire the pause lock" >&2; exit 1; }
     if [ ! -f "$PAUSE_FILE" ]; then
       exit 0
     fi
@@ -93,12 +136,14 @@ case "$CMD" in
     rm -f "$PAUSE_FILE"
     exit 0;;
   show)
+    pause_lock_acquire || { echo "intake-pause: could not acquire the pause lock" >&2; exit 1; }
     if pause_live_fields; then
       printf '%s %s %s\n' "$PAUSE_OWNER" "$PAUSE_REASON" "$PAUSE_EXPIRES"
       exit 0
     fi
     exit 1;;
   active)
+    pause_lock_acquire || { echo "intake-pause: could not acquire the pause lock" >&2; exit 1; }
     if pause_live_fields; then
       exit 0
     fi
