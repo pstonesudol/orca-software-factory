@@ -342,6 +342,8 @@ x-governance:
     maxRemediationAttempts: 3
     stageTimeoutMinutes: 45
     ciWaitMaxMinutes: 60
+    workerSilenceMinutes: 30
+    workerHardCapMinutes: 180
     lockMaxAgeMinutes: 90
   linearWrites: Only the foreman (factory-lead) writes to Linear. Other workers may read and report to it.
   forbiddenProviders:
