@@ -46,7 +46,8 @@ fail() { clear_review_wait; echo "$1"; log "$K" merge "NEEDS HUMAN: $1"; exit ${
 # forked, so the bytes a failed cr_checks writes land on disk regardless of which subshell wrote them, and any caller
 # can read the same file back after req() returns. Removed by cleanup() below along with the other temp files.
 CI_ERR_FILE=$(mktemp "${TMPDIR:-/tmp}/merge-cr-checks.XXXXXX")
-# req: prints the comma-joined state list on stdout, exit 0, same as before. cr_checks returns its own specific exit
+# req: prints one "<state><TAB><name>" line per distinct matching check name (checks_by_name in bin/lib.sh) on stdout,
+# exit 0. cr_checks returns its own specific exit
 # code (3, forge-gitlab.sh's FG_CHECKS_FATAL) only for a pipeline that has definitively ended with no jobs at all
 # (most commonly: the account is not verified for CI) -- a permanent result, never worth retrying. retry() (bin/lib.sh)
 # does not repeat that one exit code; every other nonzero exit (a dropped connection, a transient 5xx, and so on) is
@@ -57,13 +58,7 @@ req() {
   local out rc
   out=$(retry cr_checks "$R" "$PR" 2>"$CI_ERR_FILE"); rc=$?
   [ $rc -eq 0 ] || return $rc
-  printf '%s' "$out" | jq -r --arg re "$CHECKS_RE" '[.[]|select(.name|test($re))|.state]|join(",")'
-}
-checks_ok() { # all matching required checks are pass and at least requiredCheckCount (default 2) of them exist
-  local s=$1 need=$REQUIRED_COUNT
-  if [ -z "$s" ]; then [ "$FACTORY_ALLOW_NO_CHECKS" = 1 ]; return; fi
-  [ "$(echo "$s" | tr ',' '\n' | wc -l | tr -d ' ')" -ge "$need" ] || [ "$FACTORY_ALLOW_NO_CHECKS" = 1 ] || return 1
-  ! echo "$s" | tr ',' '\n' | grep -qv '^pass$'
+  printf '%s' "$out" | checks_by_name
 }
 # WAIT_CI_MSG: the reason the most recent wait_ci call failed, for the caller's own fail/api_error message; set on
 # every return (success or failure) so a caller never has to call req() a second time just to redisplay it.
@@ -78,11 +73,11 @@ wait_ci() {
       if [ $rc -eq 3 ]; then WAIT_CI_MSG="CI error: $lasterr"; echo "$WAIT_CI_MSG"; return 1; fi
       [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 30; continue
     fi
-    case "$s" in *fail*) WAIT_CI_MSG="CI failed: $s"; echo "$WAIT_CI_MSG"; return 1;; esac
+    if printf '%s\n' "$s" | grep -q $'^fail\t'; then WAIT_CI_MSG="CI failed: $(checks_brief "$s")"; echo "$WAIT_CI_MSG"; return 1; fi
     checks_ok "$s" && { WAIT_CI_MSG=""; return 0; }
     [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 30
   done
-  if [ -n "$s" ]; then WAIT_CI_MSG="CI timeout: $s"; else WAIT_CI_MSG="CI timeout, last error: $lasterr"; fi
+  if [ -n "$s" ]; then WAIT_CI_MSG="CI timeout: $(checks_brief "$s")"; else WAIT_CI_MSG="CI timeout, last error: $lasterr"; fi
   echo "$WAIT_CI_MSG"; return 1
 }
 # merge.requires code-reviewer-approved: the PR must carry the factory review comment (bin/review-comment.sh) with verdict
@@ -163,7 +158,9 @@ review_wait_state() {
       [ -n "$item" ] || continue
       # A check is complete only when it has a terminal run and no pending run for the same name: statusCheckRollup keeps
       # an older completed duplicate alongside a newer pending replacement (bin/forge-github.sh), and that older run must
-      # never settle the wait while its replacement is still running.
+      # never settle the wait while its replacement is still running. This gate names an explicit list rather than a
+      # required count, so it keeps its own logic separate from checks_by_name in bin/lib.sh (which applies the same
+      # pending rule to the merge gate's required checks).
       printf '%s' "$checks_out" | jq -e --arg n "$item" \
         '[.[] | select(.name==$n)] as $runs
          | ($runs | any(.state=="pass" or .state=="fail" or .state=="other"))
@@ -354,8 +351,13 @@ if [ "$FORGE" = gitlab ]; then
   gh_try cr_view "$R" "$PR" headSha || api_error "could not re-read PR $PR's head before the final check"
   RECHECKED_HEAD=$(jq -r .headSha < "$GH_TRY_FILE")
   [ "$RECHECKED_HEAD" = "$VERIFIED_HEAD" ] || api_error "PR $PR's head moved after the last check (was ${VERIFIED_HEAD:0:12}, now ${RECHECKED_HEAD:0:12}), not merging"
-  RS=$(req); rrc=$?; [ $rrc -eq 0 ] || RS=$(cat "$CI_ERR_FILE" 2>/dev/null)
-  checks_ok "$RS" || api_error "CI is no longer green on PR $PR before merging: $RS"
+  RS=$(req); rrc=$?
+  if [ $rrc -eq 0 ]; then
+    checks_ok "$RS" || api_error "CI is no longer green on PR $PR before merging: $(checks_brief "$RS")"
+  else
+    RS=$(cat "$CI_ERR_FILE" 2>/dev/null)
+    api_error "CI is no longer green on PR $PR before merging: ${RS:-could not read checks}"
+  fi
 fi
 if [ "$MODE" = "onApproval" ]; then
   # Re-verify on the latest head: the approval must still hold and the code the owner approved must be what merges.
