@@ -1195,14 +1195,14 @@ dev592_fresh
 rc=$(GH_TRY_FAST=1 run)
 ok "approved GitHub merge pins the verified head as --match-head-commit" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -qF 'pr merge 5 -R acme/test-app --squash --subject Test (#5) --body Authored by AI --match-head-commit abc123' '$STUB_LOG'"
 dev592_fresh
-rc=$(GH_TRY_FAST=1 STUB_HEAD_MOVE_AFTER=1 STUB_HEAD_MOVED_TO=def456 run)
+rc=$(GH_TRY_FAST=1 STUB_HEAD_MOVE_AFTER=2 STUB_HEAD_MOVED_TO=def456 run)
 ok "a head that moves between verify_common and the final recheck exits 6 and never merges" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'head moved after the last check' '$T/out'"
 ok "the moved head reason is logged" "grep -q 'head moved after the last check (was abc123, now def456)' '$SF/logs/factory.jsonl'"
 dev592_fresh
-rc=$(GH_TRY_FAST=1 STUB_CHECKS_RED_AFTER=2 run)
+rc=$(GH_TRY_FAST=1 STUB_CHECKS_RED_AFTER=3 run)
 ok "CI no longer green at the final recheck exits 6 and never merges" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'CI is no longer green on PR 5 before merging' '$T/out'"
 dev592_fresh
-rc=$(GH_TRY_FAST=1 STUB_HEAD_MOVE_AFTER=1 STUB_HEAD_MOVED_TO= run)
+rc=$(GH_TRY_FAST=1 STUB_HEAD_MOVE_AFTER=2 STUB_HEAD_MOVED_TO='' run)
 ok "an unreadable head at the final recheck exits 6 and never merges" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'head moved after the last check' '$T/out'"
 dev592_fresh
 rc=$(GH_TRY_FAST=1 STUB_UPDATE_RC=1 STUB_UPDATE_OUT='HTTP 500' run)
