@@ -1,10 +1,17 @@
 #!/bin/bash
 # status.sh --json [--sf DIR]
-# Read-only status output for the factory's own files, following docs/STATUS-JSON.md.
-# Reads only intake-policy.json, snapshot/manifest.json, claim state.json files and the tail of
-# logs/factory.jsonl. It never creates a directory or file and never calls gh, glab, orca or git.
+# Read-only status output for the factory's own files and local Orca, following docs/STATUS-JSON.md.
+# Reads intake-policy.json, snapshot/manifest.json, claim state.json files, the tail of
+# logs/factory.jsonl, local Orca workspace directories and read-only Orca automation and worker
+# listings. It never writes factory files, never calls gh, glab or git, and removes its temporary
+# scratch directory on exit.
 # --remote is refused in this implementation so a local-only answer is never mistaken for a remote one.
 set -uo pipefail
+if [ "${FACTORY_STATUS_EXTRA_PATH+set}" = "set" ]; then
+  [ -z "$FACTORY_STATUS_EXTRA_PATH" ] || export PATH="$PATH:$FACTORY_STATUS_EXTRA_PATH"
+else
+  export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/Applications/Orca.app/Contents/Resources/bin"
+fi
 
 SF="${FACTORY_SF:-$HOME/.orca/software-factory}"
 JSON=0
@@ -153,15 +160,278 @@ log_failed_json=false
 claims_failed_json=false
 [ "$claims_failed" = 1 ] && claims_failed_json=true
 
+ORCA_TIMEOUT="${FACTORY_STATUS_ORCA_TIMEOUT:-8}"
+case "$ORCA_TIMEOUT" in ''|*[!0-9]*) ORCA_TIMEOUT=8;; esac
+[ "$ORCA_TIMEOUT" -gt 0 ] 2>/dev/null || ORCA_TIMEOUT=8
+MAX_WORKER_LOOKUPS="${FACTORY_STATUS_MAX_WORKER_LOOKUPS:-40}"
+case "$MAX_WORKER_LOOKUPS" in ''|*[!0-9]*) MAX_WORKER_LOOKUPS=40;; esac
+
+TMPBASE="${TMPDIR:-/tmp}"
+TMPBASE="${TMPBASE%/}"
+ORCA_TMP=$(mktemp -d "$TMPBASE/ofs-status.XXXXXX" 2>/dev/null) || ORCA_TMP=""
+if [ -n "$ORCA_TMP" ]; then
+  trap 'rm -rf "${ORCA_TMP:-}"' EXIT
+fi
+
+JOB_PIDS=()
+JOB_KIND=()
+JOB_KEY=()
+JOB_FILE=()
+JOB_STATUS=()
+
+wait_round() { # TIMEOUT_SECONDS
+  local timeout=$1 i pid alive deadline
+  JOB_STATUS=()
+  for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do JOB_STATUS[i]=-1; done
+  deadline=$((SECONDS + timeout))
+  while :; do
+    alive=0
+    for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do
+      [ "${JOB_STATUS[i]}" = "-1" ] || continue
+      pid=${JOB_PIDS[$i]}
+      if kill -0 "$pid" 2>/dev/null; then
+        alive=1
+      else
+        if wait "$pid" 2>/dev/null; then JOB_STATUS[i]=0; else JOB_STATUS[i]=$?; fi
+      fi
+    done
+    [ "$alive" = 0 ] && break
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do
+        [ "${JOB_STATUS[i]}" = "-1" ] || continue
+        pid=${JOB_PIDS[$i]}
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        JOB_STATUS[i]=124
+      done
+      break
+    fi
+    sleep 0.05
+  done
+}
+
+claim_lookups=""
+if [ -n "$claims_ndjson" ]; then
+  claim_lookups=$(printf '%s' "$claims_ndjson" | jq -nr '
+    reduce inputs as $r ({seen: {}, list: []};
+      if .seen[$r.key] then . else .seen[$r.key] = true | .list += [$r] end
+    )
+    | .list[]
+    | select(((.state.stage // "") != "done") and ((.state.stage // "") != "released"))
+    | [
+        (.key // ""),
+        ((.state.dispatchId // "") | if (type == "string") and test("^[A-Za-z0-9_.:-]{1,64}$") then . else "~" end),
+        (if .state.kind == "idea" or .state.stage == "idea-design" or .state.stage == "idea-criteria" then "idea" else "impl" end)
+      ]
+    | @tsv
+  ' 2>/dev/null) || claim_lookups=""
+fi
+
+workspace_ndjson=""
+worker_ndjson=""
+orca_failed=0
+automations_ok=0
+sweeps_available=0
+sweeps_out_ndjson=""
+sweep_base_file=""
+
+JOB_PIDS=()
+JOB_KIND=()
+JOB_KEY=()
+JOB_FILE=()
+if [ -n "$ORCA_TMP" ]; then
+  sweep_base_file="$ORCA_TMP/sweeps_base.ndjson"
+  orca automations list --json > "$ORCA_TMP/job_auto.out" 2>/dev/null &
+  JOB_PIDS+=("$!")
+  JOB_KIND+=("auto")
+  JOB_KEY+=("")
+  JOB_FILE+=("$ORCA_TMP/job_auto.out")
+fi
+
+worker_lookups=0
+while IFS=$'\t' read -r key dispatch ideaflag; do
+  [ -n "$key" ] || continue
+  if [ "$ideaflag" = "impl" ] && [[ "$key" =~ ^[A-Za-z0-9]+-[0-9]+$ ]]; then
+    lower=$(printf '%s' "$key" | tr 'A-Z' 'a-z')
+    cand_count=0
+    for p in "$HOME"/orca/workspaces/*/"$lower"-*; do
+      [ -d "$p" ] || continue
+      repo_dir=${p%/*}
+      repo_name=${repo_dir##*/}
+      ws_name=${p##*/}
+      workspace_ndjson="${workspace_ndjson}$(jq -nc --arg key "$key" --arg repo "$repo_name" --arg name "$ws_name" '{key: $key, repo: $repo, name: $name}')"$'\n'
+      cand_count=$((cand_count + 1))
+      [ "$cand_count" -ge 5 ] && break
+    done
+  fi
+  if [ -n "$ORCA_TMP" ] && [ "$dispatch" != "~" ] && [ "$worker_lookups" -lt "$MAX_WORKER_LOOKUPS" ]; then
+    worker_lookups=$((worker_lookups + 1))
+    wfile="$ORCA_TMP/job_w${worker_lookups}.out"
+    orca orchestration worker-show --dispatch "$dispatch" --json > "$wfile" 2>/dev/null &
+    JOB_PIDS+=("$!")
+    JOB_KIND+=("worker")
+    JOB_KEY+=("$key")
+    JOB_FILE+=("$wfile")
+  fi
+done <<< "$claim_lookups"
+
+wait_round "$ORCA_TIMEOUT"
+
+if [ -z "$ORCA_TMP" ]; then orca_failed=1; fi
+for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do
+  case "${JOB_KIND[i]}" in
+    auto)
+      auto_ok=0
+      if [ "${JOB_STATUS[i]}" = "0" ] && [ -s "${JOB_FILE[i]}" ]; then
+        if jq -e 'type == "object" and .ok == true and (((.result.automations? // null) | type) == "array" or ((.result? // null) | type) == "array")' "${JOB_FILE[i]}" >/dev/null 2>&1; then
+          auto_ok=1
+        fi
+      fi
+      if [ "$auto_ok" = 1 ]; then
+        if jq -c '
+          [
+            {name: "intake-sweep", match: "factory intake sweep"},
+            {name: "health-sweep", match: "factory health sweep"},
+            {name: "idea-sweep", match: "factory idea sweep"},
+            {name: "approval-sweep", match: "factory approval sweep"},
+            {name: "score-summary-sweep", match: "factory score summary"}
+          ] as $defs
+          | (if ((.result.automations? // null) | type) == "array" then .result.automations else .result end) as $list
+          | $defs[] as $d
+          | ($list | map(select(type == "object" and (.name | type) == "string" and (.name | ascii_downcase) == $d.match)) | .[0]) as $a
+          | {
+              name: $d.name,
+              id: (if $a != null and ($a.id | type) == "string" and ($a.id | test("^[A-Za-z0-9_.:-]{1,64}$")) then $a.id else null end),
+              enabled: (if $a != null and ($a.enabled | type) == "boolean" then $a.enabled else null end),
+              lastRunAt: (if $a != null and ($a.lastRunAt | type) == "number" and $a.lastRunAt >= 0 then $a.lastRunAt else null end)
+            }
+        ' "${JOB_FILE[i]}" > "$sweep_base_file" 2>/dev/null; then
+          automations_ok=1
+          sweeps_available=1
+        fi
+      fi
+      [ "$automations_ok" = 1 ] || orca_failed=1
+      ;;
+    worker)
+      live=null
+      wfailed=0
+      if [ "${JOB_STATUS[i]}" = "124" ]; then
+        wfailed=1
+      elif [ -s "${JOB_FILE[i]}" ]; then
+        val=$(jq -r '
+          def state_settled: type == "string" and (. == "succeeded" or . == "failed" or . == "stopped" or . == "abandoned");
+          def stage_settled: type == "string" and (. == "settled" or . == "process_stopped" or . == "released");
+          if type != "object" then "bad"
+          elif .ok == true then
+            (if ((.result? | type) == "object")
+                and (((.result.state // null) | state_settled) or ((.result.stage // null) | stage_settled))
+             then "false" else "true" end)
+          elif .ok == false and (.error | type) == "object" and .error.code == "dispatch_not_found" then "false"
+          else "bad" end
+        ' "${JOB_FILE[i]}" 2>/dev/null) || val="bad"
+        case "$val" in
+          true|false) live=$val;;
+          *) wfailed=1;;
+        esac
+      else
+        wfailed=1
+      fi
+      if [ "$wfailed" = 1 ]; then orca_failed=1; fi
+      worker_ndjson="${worker_ndjson}$(jq -nc --arg key "${JOB_KEY[i]}" --argjson live "$live" '{key: $key, live: $live}')"$'\n'
+      ;;
+  esac
+done
+
+if [ "$automations_ok" = 1 ]; then
+  JOB_PIDS=()
+  JOB_KIND=()
+  JOB_KEY=()
+  JOB_FILE=()
+  : > "$ORCA_TMP/sweeps_runs.ndjson"
+  sweep_idx=0
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    sname=$(printf '%s' "$row" | jq -r '.name')
+    sid=$(printf '%s' "$row" | jq -r '.id // ""')
+    if [ -n "$sid" ]; then
+      rfile="$ORCA_TMP/job_r${sweep_idx}.out"
+      sweep_idx=$((sweep_idx + 1))
+      orca automations runs --id "$sid" --limit 1 --json > "$rfile" 2>/dev/null &
+      JOB_PIDS+=("$!")
+      JOB_KIND+=("run")
+      JOB_KEY+=("$sname")
+      JOB_FILE+=("$rfile")
+    fi
+  done < "$sweep_base_file"
+  wait_round "$ORCA_TIMEOUT"
+  for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do
+    sname=${JOB_KEY[i]}
+    rfailed=1
+    if [ "${JOB_STATUS[i]}" = "0" ] && [ -s "${JOB_FILE[i]}" ]; then
+      if jq -e 'type == "object" and .ok == true and ((.result.runs // null) | type) == "array"' "${JOB_FILE[i]}" >/dev/null 2>&1; then
+        if jq -c --arg name "$sname" '
+          (.result.runs | .[0] // null) as $run
+          | {name: $name, failed: false,
+             status: (if $run != null and ($run.status | type) == "string" then $run.status else null end),
+             startedAt: (if $run != null and ($run.startedAt | type) == "number" and $run.startedAt >= 0 then $run.startedAt else null end),
+             scheduledFor: (if $run != null and ($run.scheduledFor | type) == "number" and $run.scheduledFor >= 0 then $run.scheduledFor else null end)}
+        ' "${JOB_FILE[i]}" >> "$ORCA_TMP/sweeps_runs.ndjson" 2>/dev/null; then
+          rfailed=0
+        fi
+      fi
+    fi
+    if [ "$rfailed" = 1 ]; then
+      orca_failed=1
+      jq -nc --arg name "$sname" '{name: $name, failed: true, status: null, startedAt: null, scheduledFor: null}' >> "$ORCA_TMP/sweeps_runs.ndjson"
+    fi
+  done
+  if ! sweeps_out_ndjson=$(jq -nc --slurpfile base "$sweep_base_file" --slurpfile runs "$ORCA_TMP/sweeps_runs.ndjson" '
+    def sweep_status:
+      if type != "string" then null
+      else (ascii_downcase) as $s
+        | if ($s | contains("skip")) then "skipped"
+          elif ($s | test("fail|error|cancel|abort|timeout")) then "failed"
+          elif ($s | test("complete|success|done")) then "ok"
+          elif ($s | test("running|dispatch|start|queued|pending")) then "running"
+          else null end
+      end;
+    $base[] as $b
+    | (($runs | map(select(.name == $b.name)) | .[0]) // null) as $r
+    | {
+        name: $b.name,
+        enabled: $b.enabled,
+        lastRunAt: (if $b.lastRunAt != null then $b.lastRunAt
+                    elif ($r != null and ($r.failed | not)) then
+                      (if $r.startedAt != null then $r.startedAt else $r.scheduledFor end)
+                    else null end),
+        lastStatus: (if $r != null and ($r.failed | not) then ($r.status | sweep_status) else null end)
+      }
+  ' 2>/dev/null); then
+    sweeps_out_ndjson=""
+    sweeps_available=0
+    orca_failed=1
+  fi
+fi
+
+orca_failed_json=false
+[ "$orca_failed" = 1 ] && orca_failed_json=true
+sweeps_available_json=false
+[ "$sweeps_available" = 1 ] && sweeps_available_json=true
+
 jq -n \
   --arg now "$NOW" \
   --argjson now_epoch "$NOW_EPOCH" \
   --argjson policy "$policy_json" \
   --arg template_commit "$template_commit" \
   --slurpfile claims_in <(printf '%s' "$claims_ndjson") \
+  --slurpfile workers_in <(printf '%s' "$worker_ndjson") \
+  --slurpfile workspaces_in <(printf '%s' "$workspace_ndjson") \
+  --slurpfile sweeps_in <(printf '%s' "$sweeps_out_ndjson") \
+  --argjson sweeps_available "$sweeps_available_json" \
   --argjson log_lines "$log_lines_json" \
   --argjson log_failed "$log_failed_json" \
   --argjson claims_failed "$claims_failed_json" \
+  --argjson orca_failed "$orca_failed_json" \
 '
 def TS: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$";
 def SLUG: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$";
@@ -176,6 +446,7 @@ def key_str: if (type == "string") and test(KEY_RE) then . else null end;
 def slug_str: if (type == "string") and length <= 64 and test(SLUG) then . else null end;
 def model_str: if (type == "string") and length <= 128 and (contains("..") | not) and (contains("/Users/") | not) and test(MODEL_RE) then . else null end;
 def iso_of: if . == null then null else (try todateiso8601 catch null) end;
+def ms_iso: if (type == "number") and . >= 0 then (try ((. / 1000) | floor | todateiso8601) catch null) else null end;
 
 def repo_slug($v):
   ($v.slug // ((if (($v.forge // "github") == "gitlab") then ($v.project // "") else ($v.github // "") end)
@@ -278,11 +549,14 @@ def claim_out:
             else "never" end),
           _github: (($v.github // null) | if type == "string" and length > 0 then . else null end),
           _gitlab_url: repo_url($v; "gitlab"),
+          _repo_name: (if $forge == "gitlab" then ($v.project // "") else ($v.github // "") end
+            | if type == "string" then (split("/") | last // "") else "" end),
           _label: $approval_label,
           _cmd: approval_cmd($approval; $v; $forge)
         }
     ]
   else null end) as $repos
+| ($workers_in | reduce .[] as $w ({}; .[$w.key] = $w.live)) as $live_by_key
 | (reduce $claims_in[] as $rec ({seen: {}, list: []};
     if .seen[$rec.key] then .
     else .seen[$rec.key] = true | .list += [$rec]
@@ -292,6 +566,7 @@ def claim_out:
     . as $rec
     | ($rec.state // {}) as $s
     | $rec.key as $key
+    | (if ($live_by_key | has($key)) then $live_by_key[$key] else null end) as $live
     | (if $rec.origin == "new" then find_repo_new($repos; $rec)
        else find_repo_old($repos; $first_project; $s) end) as $repo
     | ($repo // {}) as $r
@@ -352,16 +627,19 @@ def claim_out:
          then {status: "waiting-reviews", reason: "bot review requested, no reply yet"}
        elif ($stage == "merge-queue" or $stage == "merging") and ($past | not)
          then {status: "merging", reason: (if $stage == "merge-queue" then "stage is merge-queue" else "stage is merging" end)}
+       elif $worker_stage and $live == false and $dl.kind != "ci"
+         then {status: "stuck", reason: "worker stage with no live worker"}
        elif $past then {status: "stuck", reason: "past the time limit"}
-       elif $worker_stage and $dl.kind != "ci" then {status: null, reason: null}
+       elif $worker_stage and $dl.kind != "ci" and $live == null then {status: null, reason: null}
        elif $bot_wait then {status: null, reason: null}
        elif ($dl.kind == "ci" or $dl.kind == "stage") and $dl.start != null and $dl.limit != null and
             (($now_epoch - $dl.start) * 10 > $dl.limit * 60 * 7)
          then {status: "at-risk",
                reason: (if $dl.kind == "ci" then "past 70 percent of the CI wait limit"
                         else "past 70 percent of the stage time limit" end)}
-       elif $nonworker_working or ($worker_stage and $dl.kind == "ci")
-         then {status: "working", reason: "active claim, no earlier rule matched"}
+       elif $nonworker_working or ($worker_stage and ($dl.kind == "ci" or $live == true))
+         then {status: "working",
+               reason: (if $live == true then "worker live" else "active claim, no earlier rule matched" end)}
        else {status: null, reason: null} end) as $st
     | (if $st.status == null then null else ($st.status | startswith("needs-you-")) end) as $needs_owner
     | (if $st.status == "needs-you-approve-merge" then
@@ -378,6 +656,9 @@ def claim_out:
        else null end) as $waiting_since
     | worker_role($stage; $route) as $role
     | (log_model($log_lines; $key) // policy_model($models; $idea_models; $stage; $role)) as $model
+    | (if $s.kind == "idea" or $stage == "idea-design" or $stage == "idea-criteria" then null
+       else ([$workspaces_in[] | select(.key == $key and .repo == ($r._repo_name // ""))] | .[0].name // null)
+       end) as $ws_name
     | ($s.prNumber | int_or_null) as $pr_number
     | {
         issue: $key,
@@ -419,11 +700,11 @@ def claim_out:
         },
         worker: {
           role: $role,
-          live: null,
+          live: $live,
           model: $model
         },
         workspace: {
-          name: null,
+          name: $ws_name,
           branch: (if $s.kind == "idea" or $stage == "idea-design" or $stage == "idea-criteria" then null else ("factory/" + $key) end)
         },
         _finished: ($stage == "done" or $stage == "released"),
@@ -476,14 +757,19 @@ def claim_out:
     repositories: (if $pok then ($repos | map({name: .name, slug: .slug, forge: .forge, url: .url, mergeMode: .mergeMode})) else null end),
     claims: (if $pok and ($claims_failed | not) then ($shown | map(claim_out)) else null end),
     ownerQueue: (if $pok and ($claims_failed | not) then $queue else null end),
-    sweeps: null,
+    sweeps: (if $sweeps_available then
+      ($sweeps_in | map({name: .name, enabled: .enabled, lastRunAt: (.lastRunAt | ms_iso), lastStatus: .lastStatus}))
+    else null end),
     recent: (if $log_failed then null else $recent_list end),
     sources: [
       {name: "factory-files",
        state: (if $sf_failed then "failed" else "ok" end),
        readAt: $now,
        message: (if $sf_failed then "factory files read failed" else null end)},
-      {name: "orca", state: "not-requested", readAt: null, message: null},
+      {name: "orca",
+       state: (if $orca_failed then "failed" else "ok" end),
+       readAt: $now,
+       message: (if $orca_failed then "orca not reachable" else null end)},
       {name: "linear", state: "not-requested", readAt: null, message: "remote not requested"},
       {name: "forge", state: "not-requested", readAt: null, message: "remote not requested"}
     ]

@@ -11,6 +11,7 @@ _fg_gh_names() { case "$1" in
   headSha) echo headRefOid;; headBranch) echo headRefName;; baseBranch) echo baseRefName;;
   labels) echo labels;; mergedAt) echo mergedAt;; mergeCommitSha) echo mergeCommit;;
   files) echo files;; mergeable) echo "mergeStateStatus mergeable";;
+  isFork) echo isCrossRepository;; canPush) echo maintainerCanModify;; isDraft) echo isDraft;;
   *) echo "";;
 esac; }
 _fg_gh_jq() { case "$1" in
@@ -26,6 +27,9 @@ _fg_gh_jq() { case "$1" in
   # The else branch is the raw value lowercased, never a generic "unknown", so an unanticipated future value still shows
   # up as itself in a "not clean: <value>" message instead of being hidden.
   mergeable) echo '(if .mergeStateStatus=="UNKNOWN" or .mergeable=="UNKNOWN" then "unknown" elif .mergeStateStatus=="DIRTY" then "conflict" elif .mergeStateStatus=="BEHIND" then "behind" elif .mergeStateStatus=="BLOCKED" then "blocked" elif .mergeStateStatus=="CLEAN" and .mergeable=="MERGEABLE" then "clean" elif .mergeStateStatus=="UNSTABLE" then "unstable" elif .mergeStateStatus=="DRAFT" then "draft" elif .mergeStateStatus=="HAS_HOOKS" then "has_hooks" else (.mergeStateStatus|ascii_downcase) end)';;
+  isFork) echo '(.isCrossRepository == true)';;
+  canPush) echo '(.maintainerCanModify == true)';;
+  isDraft) echo '(.isDraft == true)';;
   *) echo "null";;
 esac; }
 # _fg_build FIELDS: sets FG_GHJSON (gh --json value) and FG_JQOBJ (the jq object-construction expression) for a comma list

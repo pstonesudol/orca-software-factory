@@ -44,7 +44,7 @@ This is the single glossary for the Software Factory. It defines every project t
 | sweep | A scheduled check the factory runs. | [How it runs](GUIDE.md#how-it-runs) |
 | template | This repository, a template extracted from one working setup that you install into ~/.orca/software-factory. | [Read this first](../README.md#read-this-first) |
 | triage | The first stage, where Lightweight Triage screens the ticket before any build. | [Pipeline per issue](PLAYBOOK.md#pipeline-per-issue-one-worker-per-stage-same-worktree) |
-| watched pull request | A pull request the factory did not open that the watch block names to keep up to date with the base branch, which no sweep acts on yet. | [Watched pull requests (settings only)](GUIDE.md#watched-pull-requests-settings-only) |
+| watched pull request | A pull request the factory did not open that the watch block names to keep up to date with the base branch, which no sweep acts on yet. | [Watched pull requests](GUIDE.md#watched-pull-requests) |
 | worker | A short-lived OpenCode session started for one stage of one ticket in that ticket's own worktree. | [Meet the bots](../README.md#meet-the-bots) |
 | worktree | A separate checkout of the repository, one per ticket, under ~/orca/workspaces/<repo>/. | [Pipeline per issue](PLAYBOOK.md#pipeline-per-issue-one-worker-per-stage-same-worktree) |
 
