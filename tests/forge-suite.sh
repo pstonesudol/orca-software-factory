@@ -25,10 +25,21 @@ case "$*" in
     MRG="$STUB_MERGEABLE"; [ -n "$MRG" ] || MRG=MERGEABLE
     CHK="$STUB_CHECKS_JSON"; [ -n "$CHK" ] || CHK="[]"
     PRST="$STUB_PRSTATE"; [ -n "$PRST" ] || PRST=OPEN
+    EXTRA=""
+    [ -n "$STUB_IS_CROSS" ] && EXTRA="$EXTRA,\"isCrossRepository\":$STUB_IS_CROSS"
+    [ -n "$STUB_MAINTAINER_CAN_MODIFY" ] && EXTRA="$EXTRA,\"maintainerCanModify\":$STUB_MAINTAINER_CAN_MODIFY"
+    [ -n "$STUB_IS_DRAFT" ] && EXTRA="$EXTRA,\"isDraft\":$STUB_IS_DRAFT"
     RAW='{"number":5,"state":"'"$PRST"'","title":"t","body":"b","headRefName":"factory/ENG-1","headRefOid":"abc123","baseRefName":"main","labels":[{"name":"needs-human"}],"mergeStateStatus":"'"$MSS"'","mergeable":"'"$MRG"'","mergedAt":null,"mergeCommit":'"$MCOBJ"',"files":[],"statusCheckRollup":'"$CHK"'}'
+    if [ -n "$EXTRA" ]; then RAW="${RAW%\}}$EXTRA}"; fi
     if [ -n "$JQEXPR" ]; then echo "$RAW" | jq -c "$JQEXPR"; else echo "$RAW"; fi
     exit 0;;
-  "pr list --repo acme/repo "*) echo '[{"number":5,"state":"open"}]'; exit 0;;
+  "pr list --repo acme/repo "*)
+    if [ -n "$STUB_LIST_RAW" ]; then
+      if [ -n "$JQEXPR" ]; then echo "$STUB_LIST_RAW" | jq -c "$JQEXPR"; else echo "$STUB_LIST_RAW"; fi
+    else
+      echo '[{"number":5,"state":"open"}]'
+    fi
+    exit 0;;
   "api repos/acme/repo/pulls/"*"/files?per_page=100 "*)
     [ "$STUB_PULL_FILES_FAIL" = 1 ] && { echo "stub pull files failure" >&2; exit 1; }
     PFJ="$STUB_PULL_FILES_JSON"
@@ -107,6 +118,17 @@ OUT=$(run 'cr_view acme/repo 5 "number,state,headSha,headBranch,baseBranch,label
 ok "cr_view returns only the requested, normalised fields" "echo \"\$OUT\" | jq -e '.number==5 and .state==\"open\" and .headSha==\"abc123\" and .headBranch==\"factory/ENG-1\" and .baseBranch==\"main\" and .labels==[\"needs-human\"] and .mergeable==\"clean\"' >/dev/null"
 OUT=$(run 'cr_list acme/repo number,state --state open')
 ok "cr_list returns an array shaped like cr_view" "echo \"\$OUT\" | jq -e '.[0].number==5 and .[0].state==\"open\"' >/dev/null"
+OUT=$(STUB_IS_CROSS=true STUB_MAINTAINER_CAN_MODIFY=true STUB_IS_DRAFT=true run 'cr_view acme/repo 5 "isFork,canPush,isDraft"')
+ok "cr_view returns isFork, canPush and isDraft from isCrossRepository, maintainerCanModify and isDraft" "echo \"\$OUT\" | jq -e '.isFork==true and .canPush==true and .isDraft==true' >/dev/null"
+ok "cr_view asks gh for isCrossRepository, maintainerCanModify and isDraft" "grep -q 'isCrossRepository' '$STUB_LOG' && grep -q 'maintainerCanModify' '$STUB_LOG' && grep -q 'isDraft' '$STUB_LOG'"
+OUT=$(run 'cr_view acme/repo 5 "isFork,canPush,isDraft"')
+ok "isFork, canPush and isDraft are false when the forge fields are missing" "echo \"\$OUT\" | jq -e '.isFork==false and .canPush==false and .isDraft==false' >/dev/null"
+OUT=$(STUB_IS_CROSS=false STUB_MAINTAINER_CAN_MODIFY=false STUB_IS_DRAFT=false run 'cr_view acme/repo 5 "isFork,canPush,isDraft"')
+ok "isFork, canPush and isDraft pass through false values" "echo \"\$OUT\" | jq -e '.isFork==false and .canPush==false and .isDraft==false' >/dev/null"
+OUT=$(STUB_LIST_RAW='[{"number":5,"state":"open","headRefName":"feature/x","baseRefName":"main","headRefOid":"abc123","labels":[{"name":"factory-watch"}],"mergeStateStatus":"DIRTY","mergeable":"CONFLICT","isCrossRepository":true,"maintainerCanModify":true,"isDraft":true}]' run 'cr_list acme/repo "number,state,isFork,canPush,isDraft" --state open')
+ok "cr_list maps isFork, canPush and isDraft the same way as cr_view" "echo \"\$OUT\" | jq -e '.[0].number==5 and .[0].isFork==true and .[0].canPush==true and .[0].isDraft==true' >/dev/null"
+OUT=$(STUB_LIST_RAW='[{"number":5,"state":"open","isCrossRepository":false}]' run 'cr_list acme/repo "number,isFork,canPush,isDraft" --state open')
+ok "cr_list canPush is false when maintainerCanModify is absent from a row" "echo \"\$OUT\" | jq -e '.[0].isFork==false and .[0].canPush==false and .[0].isDraft==false' >/dev/null"
 OUT=$(STUB_PULL_FILES_JSON='[{"filename":"bin/renamed.sh","previous_filename":"bin/merge.sh","additions":2,"deletions":1}]' run 'cr_view acme/repo 5 files')
 ok "cr_view files come from the REST pull files endpoint and keep previousPath for renames" "echo \"\$OUT\" | jq -e '.files[0].path==\"bin/renamed.sh\" and .files[0].previousPath==\"bin/merge.sh\" and .files[0].additions==2 and .files[0].deletions==1' >/dev/null && grep -q 'pulls/5/files' '$STUB_LOG'"
 OUT=$(STUB_PULL_FILES_JSON='[{"filename":"a.txt","previous_filename":"a.txt","additions":1,"deletions":1}]' run 'cr_view acme/repo 5 files')
