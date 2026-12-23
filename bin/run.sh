@@ -19,10 +19,18 @@
 # Exit 0 worker started; exit 5 the per-ticket claim lock is busy (no worker was started, retry next sweep); other nonzero = failure.
 . "$(dirname "$0")/lib.sh"
 K=$1; S=$2; M=$3; X=$4
-"$SF/bin/claimctl.sh" lock "$K"; rc=$?
-if [ $rc -ne 0 ]; then
-  [ $rc -eq 1 ] || exit $rc
-  echo "claim busy: $K"; log "$K" "$S" "claim busy"; exit 5
+HANDOVER_OWNER="${RUN_SH_LOCK_OWNER:-}"
+if [ -n "$HANDOVER_OWNER" ]; then
+  LOCK_PATH=$(lock_dir "claim-$PROJECT_SLUG-$K")
+  if [ ! -d "$LOCK_PATH" ] || [ "$(jq -r .owner "$LOCK_PATH/owner.json" 2>/dev/null)" != "$HANDOVER_OWNER" ]; then
+    echo "claim busy: $K"; log "$K" "$S" "claim busy"; exit 5
+  fi
+else
+  "$SF/bin/claimctl.sh" lock "$K"; rc=$?
+  if [ $rc -ne 0 ]; then
+    [ $rc -eq 1 ] || exit $rc
+    echo "claim busy: $K"; log "$K" "$S" "claim busy"; exit 5
+  fi
 fi
 trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
 W=$(worktree_of "$K"); [ -n "$W" ] || { echo "no worktree for $K" >&2; exit 1; }

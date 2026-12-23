@@ -114,15 +114,71 @@ ci="$D/.github/workflows/ci.yml"
 job_block() { # JOB_ID
   awk -v id="$1" '$0 == "  " id ":" { inside = 1; next } inside && /^  [A-Za-z0-9_-]+:/ { exit } inside { print }' "$ci"
 }
-job_block syntax > "$T/job-syntax.yml"
 job_block suites > "$T/job-suites.yml"
 job_block tests > "$T/job-tests.yml"
 ok "suites job declares shard matrix [1, 2, 3, 4] matching the planner default" 'grep -Fq "shard: [1, 2, 3, 4]" "$T/job-suites.yml"'
-ok "suites job runs on macos-latest" 'grep -Eq "^    runs-on: macos-latest$" "$T/job-suites.yml"'
-ok "scripts syntax job runs on macos-latest" 'grep -Eq "^    runs-on: macos-latest$" "$T/job-syntax.yml"'
+runner_for() { # JOB_FILE EVENT -> the runner label the job gets for that event; fails on any other runs-on form
+  local re="^    runs-on: \\$\\{\\{ github\\.event_name == '([a-z_]+)' && '([a-z0-9.-]+)' \\|\\| '([a-z0-9.-]+)' \\}\\}\$" line
+  line="$(grep -E '^    runs-on:' "$1")" || return 1
+  [[ "$line" =~ $re ]] || return 1
+  if [ "$2" = "${BASH_REMATCH[1]}" ]; then echo "${BASH_REMATCH[2]}"; else echo "${BASH_REMATCH[3]}"; fi
+}
+ok "suites job runs on ubuntu-latest for a pull request" '[ "$(runner_for "$T/job-suites.yml" pull_request)" = ubuntu-latest ]'
+ok "suites job runs on macos-latest for a push to main" '[ "$(runner_for "$T/job-suites.yml" push)" = macos-latest ]'
+ok "only the suites job can use a macOS machine" '[ "$(grep -v "^#" "$ci" | grep -c macos)" = 1 ] && [ "$(grep -v "^#" "$T/job-suites.yml" | grep -c macos)" = 1 ]'
+ok "CI runs on pull requests and on push to main only" 'grep -Eq "^  pull_request:$" "$ci" && [ "$(grep -A1 -E "^  push:$" "$ci" | tail -n 1)" = "    branches: [main]" ]'
+ok "job names stay suites N" 'grep -Fxq "    name: suites \${{ matrix.shard }}" "$T/job-suites.yml"'
+ok "suites job keeps fail-fast false" 'grep -Fxq "      fail-fast: false" "$T/job-suites.yml"'
 ok "tests gate runs with if: always()" 'grep -Eq "^    if: always\(\)$" "$T/job-tests.yml"'
-ok "tests gate needs both syntax and suites" 'grep -Eq "^    needs:.*syntax" "$T/job-tests.yml" && grep -Eq "^    needs:.*suites" "$T/job-tests.yml"'
+ok "tests gate needs suites" 'grep -Eq "^    needs:.*suites" "$T/job-tests.yml"'
+ok "tests gate no longer names syntax" '! grep -Eq "syntax" "$T/job-tests.yml"'
 ok "tests gate verifies the suite coverage" 'grep -Fq "shard-suites.sh --shards 4 --verify" "$T/job-tests.yml"'
+ok "ci.yml declares no syntax job" '! grep -Eq "^  syntax:" "$ci"'
+ok "ci.yml has no job named scripts syntax" '! grep -Eq "^    name: scripts syntax[[:space:]]*$" "$ci"'
+macos_jobs="$(grep -E "^    runs-on:" "$ci" | grep -c macos || true)"
+ok "ci.yml declares exactly one job that can use macOS" '[ "$macos_jobs" = 1 ] && [ "$(runner_for "$T/job-suites.yml" push)" = macos-latest ] && [ "$(runner_for "$T/job-suites.yml" pull_request)" = ubuntu-latest ]'
+step_syntax="$(awk '/^      - name: Syntax check every script$/ { inside = 1; next } inside && /^      - / { exit } inside { print }' "$T/job-suites.yml")"
+syntax_step_ok=0
+if [ -n "$step_syntax" ] && printf '%s\n' "$step_syntax" | grep -Fq 'bash -n "$f"'; then
+  syntax_step_ok=1
+  for g in 'setup/*.sh' 'tests/*.sh' 'prechecks/*.sh' 'bin/*.sh' 'shim/*' 'scripts/*.sh' 'automations/*.sh' 'docs/assets/*.sh'; do
+    printf '%s\n' "$step_syntax" | grep -Fq "$g" || syntax_step_ok=0
+  done
+fi
+ok "suites job has a syntax-check step with the full glob list and bash -n loop" '[ "$syntax_step_ok" = 1 ]'
+syntax_line="$(grep -n -E "^      - name: Syntax check every script$" "$T/job-suites.yml" | head -n 1 | cut -d: -f1)"
+shard_line="$(grep -n -E "^      - name: Test suites shard$" "$T/job-suites.yml" | head -n 1 | cut -d: -f1)"
+ok "syntax-check step comes before the Test suites shard step in suites job" '[ -n "$syntax_line" ] && [ -n "$shard_line" ] && [ "$syntax_line" -lt "$shard_line" ]'
+globs="$(awk '/for f in .*; do bash -n/ { sub(/^.*for f in /, ""); sub(/; do bash -n.*$/, ""); print; exit }' "$T/job-suites.yml")"
+glob_count=0
+all_globs_real=1
+syntax_files=()
+orig_dir=$PWD
+cd "$D"
+set -f
+for g in $globs; do
+  glob_count=$((glob_count + 1))
+  matched=0
+  set +f
+  # shellcheck disable=SC2086
+  for path in $g; do
+    if [ -e "$path" ]; then
+      matched=1
+      syntax_files+=("$path")
+    fi
+  done
+  set -f
+  [ "$matched" = 1 ] || all_globs_real=0
+done
+set +f
+syntax_rc=0
+for path in "${syntax_files[@]}"; do
+  bash -n "$path" || syntax_rc=$?
+done
+cd "$orig_dir"
+ok "the workflow syntax loop glob list has all eight globs" '[ "$glob_count" = 8 ]'
+ok "every glob in the workflow syntax loop matches at least one file" '[ "$all_globs_real" = 1 ] && [ "${#syntax_files[@]}" -gt 0 ]'
+ok "bash -n passes over the whole workflow syntax loop expansion" '[ "$all_globs_real" = 1 ] && [ "$syntax_rc" = 0 ]'
 shard_env=0
 if grep -Fq 'SHARD: ${{ matrix.shard }}' "$T/job-suites.yml"; then shard_env=1; fi
 run_interp=0

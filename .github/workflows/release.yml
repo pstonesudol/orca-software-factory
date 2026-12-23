@@ -1,0 +1,102 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  checks:
+    name: release checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check tag gates
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          TAG_COMMIT: ${{ github.sha }}
+        run: bash scripts/release-check.sh check --tag "$TAG_NAME" --commit "$TAG_COMMIT" --main-ref origin/main
+  syntax:
+    name: scripts syntax
+    runs-on: macos-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Syntax check every script
+        run: |
+          set -e
+          for f in setup/*.sh tests/*.sh prechecks/*.sh bin/*.sh shim/* scripts/*.sh automations/*.sh docs/assets/*.sh; do bash -n "$f"; done
+  suites:
+    name: suites ${{ matrix.shard }}
+    runs-on: macos-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Test suites shard
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -eo pipefail
+          plan="$(bash scripts/shard-suites.sh --shards 4 "$SHARD")"
+          if [ -z "$plan" ]; then
+            echo "no test suites planned for shard $SHARD" >&2
+            exit 1
+          fi
+          failed=0
+          while IFS= read -r s; do
+            [ -n "$s" ] || continue
+            echo "==> $s"
+            bash "$s" || { echo "FAILED: $s"; failed=1; }
+          done <<< "$plan"
+          exit "$failed"
+  publish:
+    name: publish release
+    needs: [checks, syntax, suites]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build archive and notes
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          TAG_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          version="${TAG_NAME#v}"
+          bash scripts/release-archive.sh --version "$version" --commit "$TAG_COMMIT" --out dist
+          bash scripts/release-check.sh notes --version "$version" > notes.md
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG_NAME#v}"
+          archive="dist/orca-factory-${version}.tar.gz"
+          checksum="${archive}.sha256"
+          gh release create "$TAG_NAME" --verify-tag --title "$TAG_NAME" --notes-file notes.md "$archive" "$checksum"

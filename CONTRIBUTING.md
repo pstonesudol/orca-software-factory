@@ -28,8 +28,10 @@ There are no build steps and no package installs for this repository. It is shel
 
 Run these from the repository root. They mirror the `.github/workflows/ci.yml` jobs.
 
+CI tests pull requests on Linux and every push to `main` on macOS, with the same suite shard jobs and required `tests` check. Each suite shard job runs the script syntax check as its first step, so it runs on both systems. Scripts and suites must therefore work with macOS bash 3.2 and BSD tools and with the Linux tools: `date` and `stat` take different options, so use `iso_to_epoch` from `bin/lib.sh` in scripts and the helpers in `tests/portable.sh` in suites. Run the suites you change on a Mac before you open the pull request, because CI finds a macOS-only problem only after the merge.
+
 ```bash
-# 1. Syntax-check every script (ci.yml "scripts syntax" job)
+# 1. Syntax-check every script (first step of the ci.yml "suites" jobs)
 for f in setup/*.sh tests/*.sh prechecks/*.sh bin/*.sh shim/* scripts/*.sh automations/*.sh docs/assets/*.sh; do bash -n "$f"; done
 
 # 2. Run every test suite (ci.yml "suites" jobs, full serial loop)
@@ -76,3 +78,17 @@ Do not edit `CHANGELOG.md` directly in a pull request. When you change what user
 ```
 
 Use only the Keep a Changelog headings `### Added`, `### Changed`, `### Deprecated`, `### Removed`, `### Fixed` or `### Security`. The first non-blank line must be a section heading, and every heading needs at least one `- ` bullet. Indented continuation lines and blank lines are allowed; other content is rejected. The file name must be `<TICKET>.md` with a ticket key such as `DEV-123`; `changelog.d/README.md` is skipped and non-`.md` files are ignored. At release time, run `scripts/changelog.sh build --version X.Y.Z` to combine the entry files into `CHANGELOG.md` in section order and remove the files it used; bump `VERSION` to the same `X.Y.Z` in that same change so the two stay in step; `scripts/changelog.sh check` validates the entries and `scripts/changelog.sh build --dry-run` previews the change without writing anything.
+
+## Releases
+
+Releases are tag-driven and are published only by the workflow at `.github/workflows/release.yml`. Follow these steps:
+
+1. On a branch, run `bash scripts/changelog.sh build --version X.Y.Z` to fold the entry files into a `## [X.Y.Z] - <date>` section of `CHANGELOG.md`, and bump `VERSION` to the same `X.Y.Z` in the same change. Merge that pull request to `main`.
+2. Check the release locally without publishing anything:
+   - `bash scripts/release-check.sh check --tag vX.Y.Z`
+   - `bash scripts/release-archive.sh --version X.Y.Z --commit "$(git rev-parse HEAD)" --out /tmp/rel`
+   - `cd /tmp/rel && shasum -a 256 -c orca-factory-X.Y.Z.tar.gz.sha256`
+3. **Only the owner pushes tags**, by hand, on a commit that is already on `main`: `git tag vX.Y.Z && git push origin vX.Y.Z`. No factory script, worker or workflow creates or pushes a tag; a test enforces that rule.
+4. Pushing the tag starts the workflow. It stops without publishing when the tag does not match `VERSION`, when `CHANGELOG.md` has no section for that version, when the tagged commit is not on `main`, or when the syntax check or any test suite fails. When every gate passes, it publishes one GitHub release with that version's changelog section as its notes and two assets: `orca-factory-X.Y.Z.tar.gz` and `orca-factory-X.Y.Z.tar.gz.sha256`.
+
+The archive carries a generated `SOURCE_COMMIT` file at its root next to `VERSION`. That file is never committed (`.gitignore` excludes it), and it is what makes an install from a release archive record the real source commit instead of `unknown`.

@@ -24,6 +24,41 @@ cat > "$T/stub/orca" <<'EOF'
 echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
   "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Claim state","description":"Test claim state writes."},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}';;
+  "orchestration worker-show")
+    shift 2; d=""
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    if [ -n "${WORKER_SHOW_FAIL_AFTER:-}" ]; then
+      c=$(cat "$STUB_LOG.ws-count" 2>/dev/null || echo 0)
+      c=$((c + 1))
+      printf '%s\n' "$c" > "$STUB_LOG.ws-count"
+      if [ "$c" -gt "$WORKER_SHOW_FAIL_AFTER" ]; then echo "simulated worker-show failure" >&2; exit 1; fi
+    fi
+    case "${WORKER_SHOW_MODE:-live-working}" in
+      settled-reclaimable)
+        printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"completed","completedAt":"%s","progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"succeeded","stage":"settled","updatedAt":"%s"},"projection":{"stage":{"worker":"succeeded","dispatch":"completed","detail":"settled","activity":"unknown"},"liveness":{"verdict":"exited","source":"execution_host"},"resource":{"releaseState":"not_requested","terminalState":"reclaimable"},"nextAction":{"kind":"release","argv":["orchestration","worker-release","--dispatch","%s"]}},"terminalResource":{"releaseState":"not_requested"}},"_meta":{"runtimeId":"stub"}}' "$d" "${WORKER_SHOW_AT:-2026-01-01T00:00:00Z}" "$d" "${WORKER_SHOW_AT:-2026-01-01T00:00:00Z}" "$d";;
+      settled-released)
+        printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"completed","completedAt":"%s","progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"succeeded","stage":"settled","updatedAt":"%s"},"projection":{"stage":{"worker":"succeeded","dispatch":"completed","detail":"settled","activity":"unknown"},"liveness":{"verdict":"exited","source":"resource_release"},"resource":{"releaseState":"released","terminalState":"released"},"nextAction":{"kind":"none","argv":[]}},"terminalResource":{"releaseState":"released"}}}' "$d" "${WORKER_SHOW_AT:-2026-01-01T00:00:00Z}" "$d" "${WORKER_SHOW_AT:-2026-01-01T00:00:00Z}";;
+      live-working|live-idle)
+        act=working; [ "${WORKER_SHOW_MODE:-live-working}" = live-idle ] && act=done
+        printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"dispatched","completedAt":null,"progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"ready","stage":"input_accepted","updatedAt":"%s"},"projection":{"stage":{"worker":"ready","dispatch":"dispatched","detail":"input_accepted","activity":"%s"},"liveness":{"verdict":"live","source":"execution_host"},"resource":{"releaseState":"not_requested","terminalState":"active"},"nextAction":{"kind":"none","argv":[]}}}}' "$d" "$d" "${WORKER_SHOW_AT:-2026-01-01T00:00:00Z}" "$act";;
+      settled-only) echo '{"ok":true,"result":{"stage":"settled"}}';;
+      running) echo '{"ok":true,"result":{"stage":"running"}}';;
+      *) echo '{"ok":true,"result":{"stage":"running"}}';;
+    esac;;
+  "orchestration worker-stop")
+    shift 2; d=""
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    if [ -n "${WORKER_STOP_FAIL:-}" ] && [ "$d" = "$WORKER_STOP_FAIL" ]; then
+      echo '{"ok":false,"error":"stub worker-stop failed"}'; exit 1
+    fi
+    printf '{"ok":true,"result":{"dispatchId":"%s","state":"stopped","alreadySettled":false,"processAction":"closed_agent_terminal"}}' "$d";;
+  "orchestration worker-release")
+    shift 2; d=""
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    if [ -n "${WORKER_RELEASE_FAIL:-}" ] && [ "$d" = "$WORKER_RELEASE_FAIL" ]; then
+      echo '{"ok":false,"error":"stub worker-release failed"}'; exit 1
+    fi
+    printf '{"ok":true,"result":{"dispatchId":"%s","state":"released","processAction":"none"}}' "$d";;
 esac
 exit 0
 EOF
@@ -68,7 +103,9 @@ ok "set-field keeps a leading-zero digit string as a string" "jq -e '(.sha|type)
 "$SFT/bin/claimctl.sh" set-field ENG-2 reviewRoute bot
 "$SFT/bin/claimctl.sh" set-field ENG-2 dispatchId disp-old
 "$SFT/bin/claimctl.sh" set-field ENG-2 heartbeatAt "2026-01-02T03:04:06Z"
+export WORKER_SHOW_MODE=settled-reclaimable
 "$SFT/bin/claimctl.sh" release ENG-2 released
+unset WORKER_SHOW_MODE
 rc=0; "$SFT/bin/claimctl.sh" claim ENG-2 > "$T/log/claim-released" 2>&1 || rc=$?
 ok "claim on a released claim succeeds" "[ $rc = 0 ]"
 ok "re-claim sets stage claimed" "jq -e '.stage==\"claimed\"' '$(state ENG-2)' >/dev/null"
@@ -76,6 +113,7 @@ ok "re-claim keeps attempts as a number and startedAt" "jq -e '(.attempts|type)=
 ok "re-claim keeps issue, owner and repo history" "jq -e '.issue==\"ENG-2\" and .owner==\"factory-lead\" and .repo==\"acme/test-app\"' '$(state ENG-2)' >/dev/null"
 ok "re-claim clears releasedAt, dispatchId and heartbeatAt" "jq -e '(has(\"releasedAt\")|not) and (has(\"dispatchId\")|not) and (has(\"heartbeatAt\")|not)' '$(state ENG-2)' >/dev/null"
 ok "re-claim releases its claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-2' ]"
+ok "re-claim with an already-stopped worker leaves no staleDispatchIds behind" "jq -e 'has(\"staleDispatchIds\")|not' '$(state ENG-2)' >/dev/null"
 
 # 5. claim re-claims a done claim with the same history-keeping rules.
 "$SFT/bin/claimctl.sh" claim ENG-3 || exit 1
@@ -83,7 +121,9 @@ ok "re-claim releases its claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-E
 "$SFT/bin/claimctl.sh" set-field ENG-3 startedAt "2026-02-03T04:05:06Z"
 "$SFT/bin/claimctl.sh" set-field ENG-3 dispatchId disp-done
 "$SFT/bin/claimctl.sh" set-field ENG-3 heartbeatAt "2026-02-03T04:05:07Z"
+export WORKER_SHOW_MODE=settled-reclaimable
 "$SFT/bin/claimctl.sh" release ENG-3 'done'
+unset WORKER_SHOW_MODE
 rc=0; "$SFT/bin/claimctl.sh" claim ENG-3 > "$T/log/claim-done" 2>&1 || rc=$?
 ok "claim on a done claim succeeds" "[ $rc = 0 ]"
 ok "done re-claim keeps attempts and startedAt and sets stage claimed" "jq -e '.stage==\"claimed\" and (.attempts|type)==\"number\" and .attempts==1 and .startedAt==\"2026-02-03T04:05:06Z\"' '$(state ENG-3)' >/dev/null"
@@ -172,6 +212,33 @@ rc=0; "$SFT/bin/claimctl.sh" lock ENG-7 || rc=$?
 ok "claimctl.sh lock can be acquired again after unlock" "[ $rc = 0 ]"
 "$SFT/bin/claimctl.sh" unlock ENG-7
 
+# 10b. On current Linux a system mkdir can exit 0 for two processes creating one directory.
+# With a stub mkdir that always exits 0, the exclusive token file still lets only one win,
+# for both lock.sh and claimctl.sh claim, and the loser removes nothing.
+REAL_MKDIR="$(command -v mkdir)"
+mkdir -p "$T/mkdir-stub"
+cat > "$T/mkdir-stub/mkdir" <<EOS
+#!/bin/bash
+"$REAL_MKDIR" "\$@" 2>/dev/null || true
+exit 0
+EOS
+chmod +x "$T/mkdir-stub/mkdir"
+OLDPATH="$PATH"
+export PATH="$T/mkdir-stub:$PATH"
+"$SFT/bin/lock.sh" release spurious-mkdir-lock >/dev/null 2>&1 || true
+rc1=0; "$SFT/bin/lock.sh" acquire spurious-mkdir-lock owner-one 90 || rc1=$?
+rc2=0; "$SFT/bin/lock.sh" acquire spurious-mkdir-lock owner-two 90 || rc2=$?
+ok "two lock.sh acquires with a mkdir that always exits 0: only the first wins" "[ $rc1 = 0 ] && [ $rc2 = 1 ]"
+ok "the losing lock.sh acquire leaves the first owner and token in place" "[ \"\$(jq -r .owner '$SFT/state/locks/spurious-mkdir-lock/owner.json')\" = owner-one ] && [ -f '$SFT/state/locks/spurious-mkdir-lock/token' ]"
+"$SFT/bin/lock.sh" release spurious-mkdir-lock owner-one
+rm -rf "$SFT/state/claims/test-app/ENG-50"
+rc1=0; "$SFT/bin/claimctl.sh" claim ENG-50 > "$T/log/claim-stub-1" 2>&1 || rc1=$?
+rc2=0; "$SFT/bin/claimctl.sh" claim ENG-50 > "$T/log/claim-stub-2" 2>&1 || rc2=$?
+ok "two claimctl.sh claim calls with a mkdir that always exits 0: only the first wins" "[ $rc1 = 0 ] && [ $rc2 = 1 ]"
+ok "the winning claim is active with its token present and its claim lock released" "jq -e '.stage==\"claimed\"' '$(state ENG-50)' >/dev/null && [ -f '$SFT/state/claims/test-app/ENG-50/token' ] && [ ! -d '$SFT/state/locks/claim-test-app-ENG-50' ]"
+export PATH="$OLDPATH"
+rm -rf "$SFT/state/claims/test-app/ENG-50"
+
 # 11. DEV-544: held claims do not count as active; active --summary and held report the split.
 fresh_claims() { rm -rf "$SFT/state/claims/test-app"; mkdir -p "$SFT/state/claims/test-app"; }
 mk_claim() { # KEY STAGE [ONHOLD]
@@ -229,6 +296,188 @@ ok "global summary sums held claims across repositories" "[ \"\$(FACTORY_PROJECT
 ok "per-project summary keeps that project's held count" "[ \"\$(FACTORY_PROJECT='Second App' '$SFT/bin/claimctl.sh' active --summary)\" = '1 active, 1 held' ]"
 ok "plain active output still lists claims from both repositories" "out=\$(FACTORY_PROJECT='' '$SFT/bin/claimctl.sh' active); printf '%s\n' \"\$out\" | grep -qx ENG-21 && printf '%s\n' \"\$out\" | grep -qx ENG-22 && printf '%s\n' \"\$out\" | grep -qx ENG-23"
 
+# 13. DEV-571: release releases the open terminal of a settled worker once and records it.
+CC() { FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" "$@"; }
+# Validate the live-worker fixture output before relying on the live-worker guard assertions below,
+# so malformed fixture JSON fails the suite instead of silently taking the unreadable-status path.
+live_fixture_ok() { # MODE ACTIVITY
+  local out
+  out=$(WORKER_SHOW_MODE="$1" "$T/stub/orca" orchestration worker-show --dispatch d --json --full) || return 1
+  printf '%s' "$out" | jq -e --arg a "$2" '.ok == true and .result.worker.state == "ready" and .result.projection.liveness.verdict == "live" and .result.projection.stage.activity == $a' >/dev/null
+}
+ok "live-working fixture emits valid JSON for a recognized live working worker" "live_fixture_ok live-working working"
+ok "live-idle fixture emits valid JSON for a recognized live idle worker" "live_fixture_ok live-idle done"
+export WORKER_SHOW_MODE=settled-reclaimable
+CC claim ENG-31 || exit 1
+CC set-field ENG-31 dispatchId disp-31
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+CC release ENG-31 released
+ok "release releases the recorded settled worker terminal" "grep -q '^orca orchestration worker-release --dispatch disp-31 ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-stop ' '$STUB_LOG'"
+ok "release records stoppedDispatchId on the released claim" "jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-31\"' '$(state ENG-31)' >/dev/null"
+ok "release logs one stopped worker line" "grep -q 'stopped worker disp-31 (claim released (released))' '$SFT/logs/factory.jsonl'"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+CC release ENG-31 released
+ok "a second release makes no further worker call" "! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG'"
+ok "a second release keeps stoppedDispatchId" "jq -e '.stoppedDispatchId==\"disp-31\"' '$(state ENG-31)' >/dev/null"
+ok "a second release logs nothing more" "[ ! -s '$SFT/logs/factory.jsonl' ]"
+
+# 13b. A released terminal is already closed: release records it without calling Orca.
+export WORKER_SHOW_MODE=settled-released
+CC claim ENG-41 || exit 1
+CC set-field ENG-41 dispatchId disp-41
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+CC release ENG-41 released
+ok "release records an already-released settled worker without a worker call" "! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-41\"' '$(state ENG-41)' >/dev/null"
+
+# 13c. An unreported live worker stays alone on release and keeps its dispatch reference.
+export WORKER_SHOW_MODE=live-working
+CC claim ENG-42 || exit 1
+CC set-field ENG-42 dispatchId disp-42
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+CC release ENG-42 released
+ok "release leaves an unreported live worker alone" "! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e '.stage==\"released\" and .dispatchId==\"disp-42\" and (has(\"stoppedDispatchId\")|not)' '$(state ENG-42)' >/dev/null"
+ok "leaving an unreported worker alone logs no warning" "! grep -q 'WARNING' '$SFT/logs/factory.jsonl'"
+
+# 14. DEV-571: set-stage releases the previous settled dispatch when it changes.
+export WORKER_SHOW_MODE=settled-reclaimable
+CC claim ENG-32 || exit 1
+CC set-field ENG-32 dispatchId disp-1
+: > "$STUB_LOG"
+CC set-stage ENG-32 dev disp-2
+ok "set-stage with a new dispatch releases the previous settled worker" "grep -q '^orca orchestration worker-release --dispatch disp-1 ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-stop ' '$STUB_LOG'"
+ok "set-stage records the new dispatch and its stage and clears the stopped fields" "jq -e '.stage==\"dev\" and .dispatchId==\"disp-2\" and .dispatchStage==\"dev\" and (has(\"stoppedDispatchId\")|not) and (has(\"workerStoppedAt\")|not)' '$(state ENG-32)' >/dev/null"
+: > "$STUB_LOG"
+CC set-stage ENG-32 qa disp-2
+ok "set-stage with the same dispatch makes no worker call" "! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG'"
+ok "set-stage with the same dispatch keeps the dispatch and the stage it was started for" "jq -e '.stage==\"qa\" and .dispatchId==\"disp-2\" and .dispatchStage==\"dev\"' '$(state ENG-32)' >/dev/null"
+CC claim ENG-33 || exit 1
+CC set-stage ENG-33 dev
+: > "$STUB_LOG"
+CC set-stage ENG-33 qa
+ok "set-stage on a claim with no dispatch makes no worker call" "! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG'"
+
+# 14b. A live unreported worker moved past its stage stays alone and is kept for the idle sweep.
+export WORKER_SHOW_MODE=live-working
+CC claim ENG-43 || exit 1
+CC set-field ENG-43 dispatchId disp-43
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+CC set-stage ENG-43 dev disp-44
+ok "set-stage leaves an unreported live worker alone" "! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG'"
+ok "set-stage keeps the unreported old dispatch in staleDispatchIds for the idle sweep" "jq -e '.stage==\"dev\" and .dispatchId==\"disp-44\" and .dispatchStage==\"dev\" and .staleDispatchIds==[\"disp-43\"] and (has(\"stoppedDispatchId\")|not)' '$(state ENG-43)' >/dev/null"
+ok "leaving an unreported worker alone logs no warning" "! grep -q 'WARNING' '$SFT/logs/factory.jsonl'"
+
+# 15. DEV-571: set-stage with no new dispatch keeps the old dispatchId, its stop record and old stage.
+export WORKER_SHOW_MODE=settled-reclaimable
+CC claim ENG-34 || exit 1
+CC set-field ENG-34 dispatchId disp-4
+: > "$STUB_LOG"
+CC set-stage ENG-34 dev
+ok "set-stage with no new dispatch releases the recorded settled worker" "grep -q '^orca orchestration worker-release --dispatch disp-4 ' '$STUB_LOG'"
+ok "set-stage with no new dispatch keeps dispatchId, its stage and records the stop" "jq -e '.stage==\"dev\" and .dispatchStage==\"claimed\" and .dispatchId==\"disp-4\" and .stoppedDispatchId==\"disp-4\"' '$(state ENG-34)' >/dev/null"
+: > "$STUB_LOG"
+CC set-stage ENG-34 qa
+ok "set-stage with no new dispatch and an already-stopped worker makes no call again" "! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG'"
+
+# 15b. set-stage with no new dispatch leaves an unreported worker alone and records the old stage.
+export WORKER_SHOW_MODE=live-working
+CC claim ENG-49 || exit 1
+CC set-field ENG-49 dispatchId disp-49
+: > "$STUB_LOG"
+CC set-stage ENG-49 dev
+ok "set-stage with no new dispatch leaves an unreported live worker alone" "! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e '.stage==\"dev\" and .dispatchStage==\"claimed\" and .dispatchId==\"disp-49\" and (has(\"stoppedDispatchId\")|not)' '$(state ENG-49)' >/dev/null"
+
+# 16. DEV-571: a failed release of a settled worker during a stage change is kept for retry.
+export WORKER_SHOW_MODE=settled-reclaimable
+CC claim ENG-35 || exit 1
+CC set-field ENG-35 dispatchId disp-5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+export WORKER_RELEASE_FAIL=disp-5
+CC set-stage ENG-35 dev disp-6
+unset WORKER_RELEASE_FAIL
+ok "a failed release during a stage change still advances the stage and the new dispatch" "jq -e '.stage==\"dev\" and .dispatchId==\"disp-6\" and .dispatchStage==\"dev\"' '$(state ENG-35)' >/dev/null"
+ok "a failed release during a stage change keeps the old dispatch in staleDispatchIds for retry" "jq -e '.staleDispatchIds==[\"disp-5\"] and (has(\"stoppedDispatchId\")|not)' '$(state ENG-35)' >/dev/null"
+ok "a failed release logs a warning" "grep -q 'WARNING: worker stop failed for disp-5' '$SFT/logs/factory.jsonl'"
+
+# 17. DEV-571: two consecutive failed releases (A -> B -> C) keep every stranded dispatch.
+CC claim ENG-36 || exit 1
+CC set-field ENG-36 dispatchId disp-A
+: > "$STUB_LOG"
+export WORKER_RELEASE_FAIL=disp-A
+CC set-stage ENG-36 dev disp-B
+unset WORKER_RELEASE_FAIL
+export WORKER_RELEASE_FAIL=disp-B
+CC set-stage ENG-36 qa disp-C
+unset WORKER_RELEASE_FAIL
+ok "two consecutive failed releases still advance the claim through B to C" "jq -e '.stage==\"qa\" and .dispatchId==\"disp-C\"' '$(state ENG-36)' >/dev/null"
+ok "two consecutive failed releases keep both stranded dispatches, not only the latest" "jq -e '(.staleDispatchIds|sort)==[\"disp-A\",\"disp-B\"]' '$(state ENG-36)' >/dev/null"
+
+# 18. DEV-571: a legacy single-value staleDispatchId on disk is migrated into the array, not dropped.
+CC claim ENG-38 || exit 1
+CC set-field ENG-38 dispatchId disp-X
+jq '.staleDispatchId="disp-legacy"' "$(state ENG-38)" > "$T/eng38.tmp" && mv "$T/eng38.tmp" "$(state ENG-38)"
+: > "$STUB_LOG"
+export WORKER_RELEASE_FAIL=disp-X
+CC set-stage ENG-38 dev disp-Y
+unset WORKER_RELEASE_FAIL
+ok "a legacy staleDispatchId field is migrated into staleDispatchIds alongside a new stranded dispatch" "jq -e '(.staleDispatchIds|sort)==[\"disp-X\",\"disp-legacy\"] and (has(\"staleDispatchId\")|not)' '$(state ENG-38)' >/dev/null"
+
+# 19. DEV-571: reclaiming a released claim whose worker never confirmed closed keeps it for retry.
+CC claim ENG-37 || exit 1
+CC set-field ENG-37 dispatchId disp-37
+: > "$STUB_LOG"
+export WORKER_RELEASE_FAIL=disp-37
+CC release ENG-37 released
+unset WORKER_RELEASE_FAIL
+CC claim ENG-37 || exit 1
+ok "reclaiming a released claim with an unclosed worker moves it into staleDispatchIds instead of dropping it" "jq -e '.staleDispatchIds==[\"disp-37\"] and (has(\"dispatchId\")|not) and (has(\"dispatchStage\")|not)' '$(state ENG-37)' >/dev/null"
+
+# 20. DEV-571: reclaiming a claim that only carries a legacy staleDispatchId scalar migrates it too.
+export WORKER_SHOW_MODE=live-working
+CC claim ENG-39 || exit 1
+jq '.staleDispatchId="disp-legacy2"' "$(state ENG-39)" > "$T/eng39.tmp" && mv "$T/eng39.tmp" "$(state ENG-39)"
+CC release ENG-39 released
+CC claim ENG-39 || exit 1
+ok "reclaim migrates a legacy staleDispatchId scalar into staleDispatchIds" "jq -e '.staleDispatchIds==[\"disp-legacy2\"] and (has(\"staleDispatchId\")|not)' '$(state ENG-39)' >/dev/null"
+
+# 21. DEV-571: a failed release while the settled worker still holds a reclaimable terminal is not success.
+export WORKER_SHOW_MODE=settled-reclaimable
+CC claim ENG-40 || exit 1
+CC set-field ENG-40 dispatchId disp-40
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+export WORKER_RELEASE_FAIL=disp-40
+CC set-stage ENG-40 dev disp-41
+unset WORKER_RELEASE_FAIL
+ok "a failed release for a still-settled reclaimable worker records no stop and stashes it for retry" "jq -e '.stage==\"dev\" and .dispatchId==\"disp-41\" and (has(\"stoppedDispatchId\")|not) and .staleDispatchIds==[\"disp-40\"]' '$(state ENG-40)' >/dev/null && grep -q 'WARNING: worker stop failed for disp-40' '$SFT/logs/factory.jsonl'"
+
+# 21b. A settled worker whose terminal is already released needs no Orca call and stashes nothing.
+export WORKER_SHOW_MODE=settled-released
+CC claim ENG-45 || exit 1
+CC set-field ENG-45 dispatchId disp-45
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+CC set-stage ENG-45 dev disp-46
+ok "an already-released settled worker is recorded stopped without an Orca worker call" "! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e '.stage==\"dev\" and .dispatchId==\"disp-46\" and (has(\"staleDispatchIds\")|not) and (has(\"staleDispatchId\")|not)' '$(state ENG-45)' >/dev/null && grep -q 'stopped worker disp-45 ' '$SFT/logs/factory.jsonl'"
+
+# 21c. A failed release on release keeps the released claim's dispatch reference for the idle sweep.
+export WORKER_SHOW_MODE=settled-reclaimable
+CC claim ENG-47 || exit 1
+CC set-field ENG-47 dispatchId disp-47
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+export WORKER_RELEASE_FAIL=disp-47
+CC release ENG-47 released
+unset WORKER_RELEASE_FAIL
+ok "a failed release records no stop and keeps dispatchId on the released claim" "jq -e '.stage==\"released\" and .dispatchId==\"disp-47\" and (has(\"stoppedDispatchId\")|not)' '$(state ENG-47)' >/dev/null && grep -q 'WARNING: worker stop failed for disp-47' '$SFT/logs/factory.jsonl'"
+
+# 21d. Plain release (no ALLOW_LIVE) keeps its fail-closed behavior when a refreshed status is unreadable.
+export WORKER_SHOW_MODE=settled-reclaimable
+CC claim ENG-48 || exit 1
+CC set-field ENG-48 dispatchId disp-48
+rm -f "$STUB_LOG.ws-count"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+export WORKER_SHOW_FAIL_AFTER=1
+CC release ENG-48 released
+unset WORKER_SHOW_FAIL_AFTER
+ok "plain release with an unreadable refreshed status makes no worker call and records no stop" "! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e '.stage==\"released\" and .dispatchId==\"disp-48\" and (has(\"stoppedDispatchId\")|not)' '$(state ENG-48)' >/dev/null && grep -q 'WARNING: worker stop failed for disp-48' '$SFT/logs/factory.jsonl'"
+unset WORKER_SHOW_MODE
 # 13. The factory release reason marker survives release only until a re-claim, set-stage or plain release.
 FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-30 || exit 1
 FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-30 released "stage dev made no progress"
