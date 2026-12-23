@@ -373,6 +373,13 @@ case "$*" in
       if [ -n "${STUB_MACOS_PENDING_READS:-}" ] && [ "$cnt" -le "$STUB_MACOS_PENDING_READS" ]; then st=pending; fi
       if [ -n "${STUB_MACOS_NONE_READS:-}" ] && [ "$cnt" -le "$STUB_MACOS_NONE_READS" ]; then st=""; fi
     fi
+    lf="$HOME/.orca/software-factory/state/locks/merge-queue/owner.json"
+    if [ -n "${STUB_MACOS_AGE_LOCK_AT:-}" ] && [ "$cnt" = "$STUB_MACOS_AGE_LOCK_AT" ] && [ -f "$lf" ]; then
+      jq '.since="2020-01-01T00:00:00Z"' "$lf" > "$lf.tmp" && mv "$lf.tmp" "$lf"
+    fi
+    if [ -n "${STUB_MACOS_LOCK_SEEN:-}" ] && [ "$cnt" = "${STUB_MACOS_LOCK_SEEN_AT:-0}" ] && [ -f "$lf" ]; then
+      jq -r .since "$lf" > "$STUB_MACOS_LOCK_SEEN"
+    fi
     if [ -n "${STUB_MACOS_MOVE_HEAD:-}" ] && [ "$cnt" = "${STUB_MACOS_MOVE_AFTER:-1}" ]; then echo "$STUB_MACOS_MOVE_HEAD" > "$STUB_HEAD_FILE"; fi
     ctxs='[]'
     if [ -n "$st" ] && [ "$reqsha" = "${STUB_MACOS_STATUS_SHA:-abc123}" ]; then
@@ -1143,7 +1150,51 @@ fresh_claim
 rc=$(STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success run)
 ok "merge call pins the GitHub squash merge to the gated head with --match-head-commit" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -q -- 'gh pr merge 5 -R acme/test-app --squash --subject Test (#5) --body Authored by AI --match-head-commit abc123' '$STUB_LOG'"
 
-unset STUB_MACOS_STATUS STUB_MACOS_STATUS_SHA STUB_MACOS_CONTEXT STUB_MACOS_PENDING_READS STUB_MACOS_NONE_READS STUB_MACOS_COUNTER STUB_MACOS_MOVE_HEAD STUB_MACOS_MOVE_AFTER STUB_LABELS_PRE STUB_REVIEW_HEAD
+echo "--- DEV-605 round 2: auto mode checks review before the macOS gate, locks refresh and release by owner"
+# Auto mode previously skipped the pre-queue block and started the macOS run before verify_common checked the review.
+set_repo_pol '.merge.allowBotMerge=true | .merge.mode="auto" | del(.merge.reviewWait) | .repositories["Test App"].preMergeStatus="tests macOS" | del(.repositories["Test App"].preMergeStatusLabel)'
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 STUB_VERDICT=CHANGES_REQUESTED GH_TRY_FAST=1 run)
+ok "auto mode without an approved review stops before the gate: exit 2, no macOS label, no status read" "[ $rc = 2 ] && grep -q 'no factory review comment' '$T/out' && ! grep -q -- '--add-label ci: macos' '$STUB_LOG' && ! grep -q '/commits/abc123/status' '$STUB_LOG' && ! grep -q 'DRY_MERGE' '$T/out'"
+
+pms_pol
+rm -rf "$SF/state/locks/dev-605-refresh"
+ok "lock acquire for refresh test" "'$SF/bin/lock.sh' acquire dev-605-refresh owner-one 60"
+printf '{"owner":"owner-one","since":"2020-01-01T00:00:00Z"}\n' > "$SF/state/locks/dev-605-refresh/owner.json"
+rc=0; "$SF/bin/lock.sh" refresh dev-605-refresh owner-two >/dev/null 2>&1 || rc=$?
+ok "refresh by another owner is refused and leaves since untouched" "[ $rc = 1 ] && grep -q '2020-01-01T00:00:00Z' '$SF/state/locks/dev-605-refresh/owner.json' && jq -e '.owner==\"owner-one\"' '$SF/state/locks/dev-605-refresh/owner.json' >/dev/null"
+rc=0; "$SF/bin/lock.sh" refresh dev-605-refresh owner-one >/dev/null 2>&1 || rc=$?
+ok "refresh by the owner renews since so the lock does not turn stale" "[ $rc = 0 ] && ! grep -q '2020-01-01T00:00:00Z' '$SF/state/locks/dev-605-refresh/owner.json' && jq -e '.owner==\"owner-one\"' '$SF/state/locks/dev-605-refresh/owner.json' >/dev/null"
+rc=0; "$SF/bin/lock.sh" acquire dev-605-refresh owner-two 60 >/dev/null 2>&1 || rc=$?
+ok "a renewed lock rejects a second acquirer" "[ $rc = 1 ] && jq -e '.owner==\"owner-one\"' '$SF/state/locks/dev-605-refresh/owner.json' >/dev/null"
+rc=0; "$SF/bin/lock.sh" release dev-605-refresh owner-two >/dev/null 2>&1 || rc=$?
+ok "release by another owner leaves the lock in place" "[ $rc = 1 ] && [ -d '$SF/state/locks/dev-605-refresh' ]"
+"$SF/bin/lock.sh" release dev-605-refresh owner-one
+ok "release by the owner removes the lock" "[ ! -d '$SF/state/locks/dev-605-refresh' ]"
+
+# A stale since on the merge-queue lock is renewed in the preMergeStatus wait loop before the next status read.
+rm -f "$T/macos-count" "$T/lock-since"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_MACOS_PENDING_READS=1 STUB_MACOS_COUNTER="$T/macos-count" STUB_MACOS_AGE_LOCK_AT=1 STUB_MACOS_LOCK_SEEN="$T/lock-since" STUB_MACOS_LOCK_SEEN_AT=2 run)
+ok "the merge-queue lock since is refreshed in the preMergeStatus wait loop" "[ $rc = 0 ] && [ -s '$T/lock-since' ] && ! grep -qx '2020-01-01T00:00:00Z' '$T/lock-since' && grep -q 'preMergeStatus tests macOS passed on abc123' '$T/out' && grep -q 'DRY_MERGE' '$T/out'"
+
+# A second run takes over the merge-queue lock mid-run: the first run stops with exit 6 and its cleanup does not delete the
+# takeover owner's lock.
+cat > "$T/takeover-merge-lock.sh" <<'EOS'
+#!/bin/bash
+lf="$HOME/.orca/software-factory/state/locks/merge-queue/owner.json"
+[ -f "$lf" ] && jq '.owner="merge-other-pr6"' "$lf" > "$lf.tmp" && mv "$lf.tmp" "$lf"
+EOS
+chmod +x "$T/takeover-merge-lock.sh"
+rm -f "$T/macos-count"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_ON_UPDATE_BRANCH="$T/takeover-merge-lock.sh" run)
+ok "a merge-queue lock taken over mid-run stops the first run (exit 6) instead of merging" "[ $rc = 6 ] && grep -q 'lost lock merge-queue' '$T/out' && ! grep -q 'DRY_MERGE' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+ok "cleanup leaves the takeover owner's merge-queue lock in place" "jq -e '.owner==\"merge-other-pr6\"' '$SF/state/locks/merge-queue/owner.json' >/dev/null 2>&1"
+"$SF/bin/lock.sh" release merge-queue merge-other-pr6
+rm -f "$T/macos-count" "$T/lock-since"
+
+unset STUB_MACOS_STATUS STUB_MACOS_STATUS_SHA STUB_MACOS_CONTEXT STUB_MACOS_PENDING_READS STUB_MACOS_NONE_READS STUB_MACOS_COUNTER STUB_MACOS_MOVE_HEAD STUB_MACOS_MOVE_AFTER STUB_MACOS_AGE_LOCK_AT STUB_MACOS_LOCK_SEEN STUB_MACOS_LOCK_SEEN_AT STUB_LABELS_PRE STUB_REVIEW_HEAD
 echo "--- DEV-591: distinct check names, newest run per name"
 set_check_policy() { jq --arg re "$1" --argjson n "$2" '.repositories["Test App"].checksRe=$re | .repositories["Test App"].requiredCheckCount=$n' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"; }
 checks_lines() { FACTORY_CHECKS_RE="$1" bash -c '. "$1/bin/lib.sh"; checks_by_name' _ "$SF" <<< "$2"; }

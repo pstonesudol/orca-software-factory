@@ -358,7 +358,7 @@ When upgrading an older installation, use the updated scripts, prechecks and pla
 - Automation prechecks run with a minimal PATH. All four add the Homebrew and Orca bin directories themselves, and exit 2 with a message on stderr when one they need (`jq`, `gh`, `glab` or `orca`) is missing or a Linear, forge, policy or dry-run read fails. Exit 0 means work exists, exit 1 means nothing to do, exit 2 means the precheck is broken (never read that as "no work"). Intake is claim aware (an active, held or idea-kind claim is not claimable), health runs the three remediation scripts with `--dry` and looks for `WOULD ` lines plus `factory/*` pull requests with a conflict, a failing check or an unresolved thread, ideas requires a matching `IDEA`, `SPLIT` or `PROJECT` line, and approvals wakes for an accepted approval signal in a covered repository. While `install-fix` holds the `install` lock, intake, health and ideas all exit 1 with a note. Test any new precheck with `env -i HOME=$HOME PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin ./precheck-x.sh`.
 - The local base ref in a worktree can be stale. Always diff against `origin/<baseBranch>`.
 - Linear and GitHub calls fail transiently ("fetch failed", GraphQL `unexpected EOF`). The scripts retry, and always verify the final state before reporting.
-- The merge-queue lock and PR lock expire after 90 minutes so a crashed run cannot block the factory forever.
+- The merge-queue lock and PR lock expire after 90 minutes (the merge queue after 60) so a crashed run cannot block the factory forever; `bin/merge.sh` renews both in every wait round so a long CI or macOS wait cannot let a second merge start concurrently.
 
 ## Lessons learned
 

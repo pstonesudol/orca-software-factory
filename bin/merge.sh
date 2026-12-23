@@ -16,14 +16,16 @@
 . "$(dirname "$0")/diff-checks.sh" || exit 2
 . "$(dirname "$0")/approval-diff.sh" || exit 2
 K=$1; PR=$2; SUBJ=$3; R=$REPO_GH; B="$SF/bin"
+PR_LOCK_OWNER="merge-$K"
+QUEUE_LOCK_OWNER="merge-$K-pr$PR"
 "$B/claimctl.sh" lock "$K"; rc=$?
 if [ $rc -ne 0 ]; then
   [ $rc -eq 1 ] || exit $rc
   echo "claim busy: $K"; exit 3
 fi
-"$B/lock.sh" acquire "pr-$PR" "merge-$K" 90 || { echo "PR $PR is locked: $(cat "$(lock_dir "pr-$PR")/owner.json")"; "$B/claimctl.sh" unlock "$K"; exit 3; }
+"$B/lock.sh" acquire "pr-$PR" "$PR_LOCK_OWNER" 90 || { echo "PR $PR is locked: $(cat "$(lock_dir "pr-$PR")/owner.json")"; "$B/claimctl.sh" unlock "$K"; exit 3; }
 HAVE_Q=0
-cleanup() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$TMP/reviewwait-$$.out" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; "$B/lock.sh" release "pr-$PR"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue; "$B/claimctl.sh" unlock "$K"; }
+cleanup() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$TMP/reviewwait-$$.out" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; "$B/lock.sh" release "pr-$PR" "$PR_LOCK_OWNER"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue "$QUEUE_LOCK_OWNER"; "$B/claimctl.sh" unlock "$K"; }
 trap cleanup EXIT
 # Leaving the review wait through any terminal outcome (needs human, conflict, API error, or a successful merge started by
 # a background review-wait relaunch) restores normal claim recovery and stale-claim handling: clear the wait ownership
@@ -37,6 +39,17 @@ clear_review_wait() {
   fi
 }
 fail() { clear_review_wait; echo "$1"; log "$K" merge "NEEDS HUMAN: $1"; exit ${2:-2}; }
+# An API or network error is not a failed merge rule: log it without NEEDS HUMAN, release the locks (EXIT trap) and exit 6. The
+# claim keeps its stage, so approvals.sh (stage awaiting-approval) or recover.sh (stage merging) runs merge.sh again on the next sweep.
+api_error() { clear_review_wait; echo "api error, will retry on next sweep: $1"; log "$K" merge "api error, will retry on next sweep: $1"; exit 6; }
+# Refresh both held locks in every wait round: the merge-queue and PR locks have stale ages for crash recovery, so a long
+# CI wait plus the macOS run must keep renewing since instead of expiring and letting a second merge.sh take over.
+refresh_locks() {
+  "$B/lock.sh" refresh "pr-$PR" "$PR_LOCK_OWNER" || api_error "lost lock pr-$PR (owner $PR_LOCK_OWNER)"
+  if [ "$HAVE_Q" = 1 ]; then
+    "$B/lock.sh" refresh merge-queue "$QUEUE_LOCK_OWNER" || api_error "lost lock merge-queue (owner $QUEUE_LOCK_OWNER)"
+  fi
+}
 [ -n "$CHECKS_RE" ] && [[ "$REQUIRED_COUNT" =~ ^[1-9][0-9]*$ ]] || fail "missing or invalid repository CI configuration"
 # CI_ERR_FILE: cr_checks's own stderr for the most recent req() call, as a real file, never a variable req() sets:
 # req() is normally called as "s=$(req)", a command substitution, which runs the whole function in a subshell, so any
@@ -66,6 +79,7 @@ WAIT_CI_MSG=""
 wait_ci() {
   local s rc lasterr=""
   for _ in $(seq 1 80); do
+    refresh_locks
     s=$(req); rc=$?
     "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
     if [ $rc -ne 0 ]; then
@@ -118,6 +132,7 @@ wait_pre_merge_status() { # CONTEXT
       PM_MSG="could not read commit status $ctx on ${head:0:12} (unexpected state $st)"; return 6;;
   esac
   for round in $(seq 1 90); do
+    refresh_locks
     "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
     gh_try cr_view "$R" "$PR" headSha || { PM_MSG="could not read head sha of PR $PR while waiting for $ctx"; return 6; }
     sha=$(jq -r .headSha < "$GH_TRY_FILE"); [ -n "$sha" ] && [ "$sha" != null ] || { PM_MSG="could not read head sha of PR $PR while waiting for $ctx"; return 6; }
@@ -195,9 +210,6 @@ Review carried over to head \`${head:0:12}\`: the PR's own change has the same p
   fi
   return 1
 }
-# An API or network error is not a failed merge rule: log it without NEEDS HUMAN, release the locks (EXIT trap) and exit 6. The
-# claim keeps its stage, so approvals.sh (stage awaiting-approval) or recover.sh (stage merging) runs merge.sh again on the next sweep.
-api_error() { clear_review_wait; echo "api error, will retry on next sweep: $1"; log "$K" merge "api error, will retry on next sweep: $1"; exit 6; }
 # review_wait_state: prints one token line and sets RW_UNTIL and RW_NOTE. Tokens:
 #   settled              no reviewWait, GitLab (ignored with a log line), or every listed check completed and every listed bot reviewed head
 #   wait:<missing>       not settled yet and the deadline has not passed
@@ -394,8 +406,16 @@ if [ "$BOT_MERGE" = false ] || [ "$MODE" = "onApproval" ]; then
 fi
 
 "$B/claimctl.sh" set-stage "$K" merge-queue
-end=$(( $(now_epoch) + 120*60 ))
-until "$B/lock.sh" acquire merge-queue "merge-$K-pr$PR" 60; do "$B/claimctl.sh" heartbeat "$K" 2>/dev/null; [ "$(now_epoch)" -ge "$end" ] && fail "merge queue wait timeout"; sleep 20; done
+# Wait longer than one holder can hold the queue: two wait_ci budgets (about 40 minutes each), the branch update grace
+# minute and the 45 minute preMergeStatus wait add up to more than two hours, so the old 120 minute bound could time out
+# a legitimate queue before the refreshed holder released it.
+end=$(( $(now_epoch) + 240*60 ))
+until "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 60; do
+  "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
+  refresh_locks
+  [ "$(now_epoch)" -ge "$end" ] && fail "merge queue wait timeout"
+  sleep 20
+done
 HAVE_Q=1
 "$B/claimctl.sh" set-stage "$K" merging
 wait_ci || fail "CI not green before update: $WAIT_CI_MSG"
@@ -414,6 +434,9 @@ if [ -n "$PMS_CTX" ]; then
     log "$K" merge "preMergeStatus ignored on GitLab"
     echo "preMergeStatus ignored on GitLab"
   else
+    # Check reviews, unresolved threads, changes requested and blocking labels before starting the gated run, so an
+    # unapproved pull request never requests a macOS machine. The later verify_common still runs after the gate.
+    verify_common
     wait_pre_merge_status "$PMS_CTX"; pm_rc=$?
     if [ "$pm_rc" -eq 6 ]; then api_error "$PM_MSG"; fi
     [ "$pm_rc" -eq 0 ] || fail "$PM_MSG"
