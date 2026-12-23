@@ -17,7 +17,7 @@ This is the single glossary for the Software Factory. It defines every project t
 | FACTORY_PLAN.md | The plan and acceptance criteria the Architect writes in the worktree root, which is never committed. | [How they work together](../README.md#how-they-work-together) |
 | fix | The stage where PR Maintenance fixes failing CI, review comments and conflicts on a factory pull request. | [Pipeline per issue](PLAYBOOK.md#pipeline-per-issue-one-worker-per-stage-same-worktree) |
 | forge | The code host the repository lives on, GitHub by default or GitLab when the repository sets forge to gitlab. | [Forge layer](GUIDE.md#forge-layer) |
-| held claim | A parked claim held by an overlap or an owner decision, which frees its implementation slot and counts against the held claim limit. | [Overlap gate](PLAYBOOK.md#overlap-gate-before-developer) |
+| held claim | A parked claim held by an overlap, an owner decision or a blockerIssue blocker ticket, which frees its implementation slot and counts against the held claim limit. | [Overlap gate](PLAYBOOK.md#overlap-gate-before-developer), [Health sweep](PLAYBOOK.md#health-sweep-watchdog-and-restart-recovery) |
 | idea lane | The optional path that turns a rough idea into a spec and proposed tickets or a project, released with approve-split or approve-project. | [Idea lane](GUIDE.md#idea-lane) |
 | label | A marker on a Linear ticket or pull request that controls intake, conflicts, approval or installs. | [the README Labels tables](../README.md#labels) |
 | live factory | The installed copy of the factory at ~/.orca/software-factory that the Installer updates. | [Installer role](GUIDE.md#installer-role) |
@@ -81,7 +81,7 @@ A setting is anything a user is expected to change without changing how the fact
 | `limits.stageTimeoutMinutes` | How long a claim can sit in one stage without progress before the watchdog treats it as stuck; scripts fall back to 45. | `45` | `~/.orca/software-factory/intake-policy.json` |
 | `linear.assignee` | Which Linear assignee intake accepts, where me means only issues assigned to the owner. | `me` | `~/.orca/software-factory/intake-policy.json` |
 | `linear.assigneeNote` | A note in the example explaining the linear.assignee values. No script reads this. | Example note | `~/.orca/software-factory/intake-policy.json` |
-| `linear.claimState` | The Linear workflow state Factory Lead moves a claimed ticket to; setup/doctor.sh checks the state exists and setup/validate-policy.sh checks it is set. Checked by the setup scripts only; no sweep or stage script reads it. | `In Progress` | `~/.orca/software-factory/intake-policy.json` |
+| `linear.claimState` | The Linear workflow state Factory Lead moves a claimed ticket to; setup/doctor.sh checks the state exists, setup/validate-policy.sh checks it is set, and bin/remediate.sh sets it when the remediation sweep restarts a released claim. | `In Progress` | `~/.orca/software-factory/intake-policy.json` |
 | `linear.eligibleStates` | The Linear states intake picks tickets from. | `["Todo"]` | `~/.orca/software-factory/intake-policy.json` |
 | `linear.excludedLabels` | The Linear labels that block intake, such as needs-human and plan-approval-required. | `["needs-human", "plan-approval-required", "aspirational", "security", "idea", "spec-ready"]` | `~/.orca/software-factory/intake-policy.json` |
 | `linear.excludedProjects` | Linear projects the factory must never touch. | `["<Project the factory must never touch>"]` | `~/.orca/software-factory/intake-policy.json` |
