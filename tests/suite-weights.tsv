@@ -18,6 +18,7 @@ backup-worktree-suite	9
 changelog-suite	1
 claimctl-suite	11
 cleanup-suite	52
+docs-split-suite	1
 docker-ok-suite	18
 doctor-suite	105
 event-guard-suite	10

@@ -112,6 +112,8 @@ done
 echo "--- doctor.sh"
 S0=$(snap); rc=$(doc)
 ok "healthy install: exit 0" "[ $rc = 0 ] && grep -q 'RESULT: .* 0 failed' '$T/log/doc.out'"
+ok "healthy install brings docs/playbook topic files into the install" "[ -d '$SFT/playbook' ] && [ -f '$SFT/playbook/merge.md' ] && [ -f '$SFT/snapshot/playbook/merge.md' ]"
+ok "doctor reports playbook/ holds topic files" "grep -q '^PASS  playbook/ holds topic files\$' '$T/log/doc.out'"
 ok "it checked GitHub, Linear and Orca (read calls were made)" "grep -q '^gh auth status' '$STUB_LOG' && grep -q '^orca linear team labels' '$STUB_LOG' && grep -q '^orca bot list' '$STUB_LOG'"
 ok "READ ONLY: no write-looking gh or orca call was made" "! grep -qE ' (create|add|set|remove|rm|comment|edit|merge|delete|post|connect|send)( |\$)' '$STUB_LOG' && [ ! -e '$STUB_LOG.bad' ]"
 ok "READ ONLY: not a single file changed under the fake home" "[ \"\$(snap)\" = \"$S0\" ]"
@@ -383,7 +385,7 @@ ok "doctor --sf is read only on the chosen install" "[ ! -e '$STUB_LOG.bad' ] &&
 
 echo "--- DEV-538: the role to model map"
 EX="$D/policy/intake-policy.example.json"
-PB="$D/docs/PLAYBOOK.md"
+PB="$D/docs/playbook/models.md"
 ok "every model list in the example policy has a primary and a fallback" "jq -e '[.models[], .ideas.models[]] | all(type == \"array\" and length >= 2)' '$EX' >/dev/null"
 EXPECTED_ROLES="architect code-reviewer developer escalation factory-lead pr-maintenance qa-validator spec-validator triage"
 # shellcheck disable=SC2034 # used inside the eval'd ok() assertion

@@ -17,6 +17,7 @@ fi
 for p in setup bin shim prechecks automations bots; do cp -R "$D/$p" "$T/template/$p" || exit 2; done
 cp -R "$D/ofs/scorers" "$T/template/ofs/scorers" || exit 2
 cp "$D/docs/PLAYBOOK.md" "$T/template/docs/PLAYBOOK.md" || exit 2
+cp -R "$D/docs/playbook" "$T/template/docs/playbook" || exit 2
 cp -R "$D/policy/." "$T/template/policy/" || exit 2
 cp "$D/VERSION" "$T/template/VERSION" || exit 2
 git -C "$T/template" init -q -b main || exit 2
@@ -52,6 +53,17 @@ ok "manifest has the new templateCommit and the new checksum" "[ \"\$(jq -r .tem
 ok "clean upgrade records the new template version" "[ \"\$(jq -r .version '$SFT/snapshot/manifest.json')\" = 0.2.0 ]"
 ok "clean upgrade preserves the executable bit" "[ -x '$SFT/bin/merge.sh' ] && [ -x '$SFT/snapshot/bin/merge.sh' ]"
 ok "clean upgrade leaves policy bytes unchanged" "cmp '$T/pol1.before' '$SFT/intake-policy.json'"
+
+echo "--- playbook topic file edit carries over and refreshes the snapshot"
+fresh h20
+install
+cp "$SFT/playbook/merge.md" "$T/playbook-merge.before"
+append_line docs/playbook/merge.md '# TEMPLATE PLAYBOOK TOPIC CHANGE' "template playbook topic change"
+upgrade >"$T/u20" 2>&1; rc=$?
+ok "topic file upgrade exits 0" "[ $rc = 0 ]"
+ok "the changed playbook topic file is installed and refreshed in the snapshot" "grep -q 'TEMPLATE PLAYBOOK TOPIC CHANGE' '$SFT/playbook/merge.md' && grep -q 'TEMPLATE PLAYBOOK TOPIC CHANGE' '$SFT/snapshot/playbook/merge.md'"
+ok "the prior playbook topic file is backed up before the upgrade" "ls '$SFT'/backups/upgrade-*/playbook/merge.md >/dev/null 2>&1 && cmp '$T/playbook-merge.before' '$SFT'/backups/upgrade-*/playbook/merge.md"
+ok "the manifest records the refreshed playbook topic checksum" "[ \"\$(jq -r '.files[\"playbook/merge.md\"]' '$SFT/snapshot/manifest.json')\" = \"\$($SHA '$SFT/snapshot/playbook/merge.md' | cut -d' ' -f1)\" ]"
 
 echo "--- kept local edit"
 fresh h2
