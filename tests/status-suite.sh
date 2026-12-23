@@ -633,7 +633,7 @@ for c in jq date tail mktemp rm sleep tr; do
   p=$(command -v "$c") || { echo "missing test command $c"; exit 2; }
   ln -sf "$p" "$T/noorca/$c"
 done
-PATH="$T/noorca" "$STATUS" --json --sf "$FX" > "$T/log/out" 2> "$T/log/err"; RC=$?
+env FACTORY_STATUS_EXTRA_PATH='' PATH="$T/noorca" "$STATUS" --json --sf "$FX" > "$T/log/out" 2> "$T/log/err"; RC=$?
 ok "no orca on PATH: status exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
 okj "no orca on PATH: orca source is failed, sweeps null and claims unaffected" '.sources | map(select(.name == "orca")) | .[0].state == "failed" and .[0].message == "orca not reachable"' "$T/log/out"
 okj "no orca on PATH: sweeps null and claims present with null live" '(.sweeps == null) and (.claims | length == 1 and .[0].issue == "ENG-510" and .[0].worker.live == null)' "$T/log/out"
@@ -685,6 +685,18 @@ RUNS_SHORT=$(jq -nc --argjson ms "$PMS" '{"short-intake": [{status: "completed",
 env -i HOME="$HOME" PATH=/usr/bin:/bin STUB_LOG="$STUB_LOG" STUB_ORCA_AUTOMATIONS="$AUTOS_SHORT" STUB_ORCA_RUNS_MAP="$RUNS_SHORT" FACTORY_STATUS_EXTRA_PATH="$T/stub:/opt/homebrew/bin:/usr/local/bin" "$STATUS" --json --sf "$FX" > "$T/log/out" 2> "$T/log/err"; RC=$?
 ok "short search path: status exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
 okj "short search path: orca source ok, sweeps filled and worker live" '(.sources | map(select(.name == "orca")) | .[0].state == "ok") and (.sweeps | length == 5) and (.sweeps | map(select(.name == "intake-sweep"))[0] | .enabled == true and .lastStatus == "ok") and (.claims | any(.[]; .issue == "ENG-520" and .worker.live == true and .status == "working" and .statusReason == "worker live"))' "$T/log/out"
+
+mkdir -p "$T/pathlog"
+REAL_JQ=$(command -v jq)
+cat > "$T/pathlog/jq" <<EOF
+#!/bin/bash
+printf '%s\n' "\$PATH" > "$T/log/path"
+exec "$REAL_JQ" "\$@"
+EOF
+chmod +x "$T/pathlog/jq"
+env -i HOME="$HOME" PATH="$T/pathlog:/usr/bin:/bin" STUB_LOG="$STUB_LOG" "$STATUS" --json --sf "$FX" > "$T/log/out" 2> "$T/log/err"; RC=$?
+ok "default search path: status exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+ok "default search path: PATH gains the default Orca folders" "grep -Fq ':/opt/homebrew/bin:/usr/local/bin:/Applications/Orca.app/Contents/Resources/bin' '$T/log/path'"
 
 echo "--- 23. workspace names from directory lookup"
 new_fx

@@ -7,7 +7,11 @@
 # scratch directory on exit.
 # --remote is refused in this implementation so a local-only answer is never mistaken for a remote one.
 set -uo pipefail
-export PATH="$PATH:${FACTORY_STATUS_EXTRA_PATH-/opt/homebrew/bin:/usr/local/bin:/Applications/Orca.app/Contents/Resources/bin}"
+if [ "${FACTORY_STATUS_EXTRA_PATH+set}" = "set" ]; then
+  [ -z "$FACTORY_STATUS_EXTRA_PATH" ] || export PATH="$PATH:$FACTORY_STATUS_EXTRA_PATH"
+else
+  export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/Applications/Orca.app/Contents/Resources/bin"
+fi
 
 SF="${FACTORY_SF:-$HOME/.orca/software-factory}"
 JSON=0
