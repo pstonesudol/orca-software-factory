@@ -257,9 +257,9 @@ ok "cr_label_events reads resource_label_events and filters the requested label"
 rc=0; STUB_LABEL_EVENTS_FAIL=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_label_events $REPO 5 merge-approved" >/dev/null 2>"$T/err" || rc=$?
 ok "a failed cr_label_events call propagates failure" "[ $rc -ne 0 ]"
 OUT=$(run "cr_ci_runs $REPO 5")
-ok "cr_ci_runs returns the merge request pipelines with startedAt null" "echo \"\$OUT\" | jq -e 'length==1 and .[0].id==900 and .[0].createdAt==\"2026-01-02T00:00:00Z\" and .[0].startedAt==null and .[0].headSha==\"abc123\" and .[0].conclusion==\"success\"' >/dev/null && grep -q 'merge_requests/5/pipelines' '$STUB_LOG'"
-rc=0; STUB_MR_PIPELINES_FAIL=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_ci_runs $REPO 5" >/dev/null 2>"$T/err" || rc=$?
-ok "a failed cr_ci_runs call propagates failure" "[ $rc -ne 0 ]"
+ok "cr_ci_runs returns the merge request pipelines with startedAt null and jobs empty" "echo \"\$OUT\" | jq -e 'length==1 and .[0].id==900 and .[0].createdAt==\"2026-01-02T00:00:00Z\" and .[0].startedAt==null and .[0].jobs==[] and .[0].headSha==\"abc123\" and .[0].conclusion==\"success\"' >/dev/null && grep -q 'merge_requests/5/pipelines' '$STUB_LOG'"
+rc=0; STUB_MR_PIPELINES_FAIL=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_ci_runs $REPO 5; rc=\$?; . '$D/bin/forge.sh'; echo \$rc \$FG_CI_REFUSED" >"$T/out" 2>"$T/err" || rc=$?
+ok "a GitLab pipelines 403 returns the dedicated FG_CI_REFUSED exit code" "[ $rc = 0 ] && [ \"\$(cat '$T/out')\" = '6 6' ]"
 # cr_pr_commits of merge requests has no equivalent on GitLab
 OUT=$(FORGE=gitlab bash -c ". '$D/bin/forge.sh'; cr_pr_commits $REPO 5; rc=\$?; echo \$rc \$FG_UNSUPPORTED" 2>"$T/err")
 ok "cr_pr_commits returns the unsupported exit code FG_UNSUPPORTED" "[ \"\$OUT\" = '5 5' ]"

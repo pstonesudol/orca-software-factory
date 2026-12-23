@@ -701,12 +701,18 @@ forge_gitlab_latest_reviews() { :; } # GitLab has no per-reviewer review state; 
 
 forge_gitlab_pr_commits() { return $FG_UNSUPPORTED; } # GitLab rebases instead of merging the base in, so there is no merge commit to count
 
-forge_gitlab_ci_runs() { # REPO NUM -> [{id,name,createdAt,startedAt,completedAt,headSha,conclusion}], startedAt always null
+forge_gitlab_ci_runs() { # REPO NUM -> [{id,name,createdAt,startedAt,completedAt,headSha,conclusion,jobs}], startedAt null and jobs []
   _gl_split "$1"
   local raw rc out
   raw=$(_gl_get_all "projects/$GL_ENC/merge_requests/$2/pipelines?per_page=100"); rc=$?
-  [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the pipelines of merge request $2: $raw" >&2; return 1; }
-  out=$(printf '%s' "$raw" | jq -c '[.[] | {id, name: (.name // .source // null), createdAt: .created_at, startedAt: null, completedAt: (.finished_at // .updated_at // null), headSha: .sha, conclusion: .status}]'); rc=$?
+  if [ $rc -ne 0 ]; then
+    echo "forge-gitlab: could not read the pipelines of merge request $2: $raw" >&2
+    # GitLab answers 403 on /pipelines for a project with CI switched off (confirmed live). Return the dedicated exit
+    # code only for that documented refusal shape, so a token or network failure stays a real error.
+    if printf '%s' "$raw" | grep -qE '403 Forbidden|HTTP 403|"message":"403'; then return $FG_CI_REFUSED; fi
+    return 1
+  fi
+  out=$(printf '%s' "$raw" | jq -c '[.[] | {id, name: (.name // .source // null), createdAt: .created_at, startedAt: null, completedAt: (.finished_at // .updated_at // null), headSha: .sha, conclusion: .status, jobs: []}]'); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the pipelines of merge request $2" >&2; return 1; }
   printf '%s\n' "$out"
 }

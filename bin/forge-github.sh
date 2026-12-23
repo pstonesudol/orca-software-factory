@@ -280,18 +280,50 @@ forge_github_pr_commits() { # REPO NUM -> [{sha,parents,message,committedAt}]
   printf '%s\n' "$out" | jq -s '.'
 }
 
-forge_github_ci_runs() { # REPO NUM -> [{id,name,createdAt,startedAt,completedAt,headSha,conclusion}]
-  local repo=$1 num=$2 view rc branch out
-  view=$(cr_view "$repo" "$num" headBranch); rc=$?
+forge_github_ci_runs() { # REPO NUM -> [{id,name,createdAt,startedAt,completedAt,headSha,conclusion,jobs:[{id,name,createdAt,startedAt,completedAt}]}]
+  local repo=$1 num=$2 view rc branch sha isfork query runid jobs out n i
+  view=$(cr_view "$repo" "$num" "headBranch,headSha,isFork"); rc=$?
   [ $rc -eq 0 ] || return $rc
   branch=$(printf '%s\n' "$view" | jq -r '.headBranch // empty'); rc=$?
   [ $rc -eq 0 ] || return $rc
   [ -n "$branch" ] || { echo "forge-github: pull request $num has no head branch" >&2; return 1; }
-  out=$(gh api "repos/$repo/actions/runs?branch=$branch&per_page=100" --paginate --jq \
+  sha=$(printf '%s\n' "$view" | jq -r '.headSha // empty'); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  isfork=$(printf '%s\n' "$view" | jq -r '.isFork // false'); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  # A fork pull request's head branch lives in the fork, not this repository: querying this repository by a branch name
+  # like "main" would return the base repository's own runs. Use the pull request's head sha for a fork instead, and
+  # keep only runs on that sha. URL-encode a branch name so a slash or other reserved character cannot change the query.
+  if [ "$isfork" = true ]; then
+    [ -n "$sha" ] || { echo "forge-github: pull request $num has no head sha" >&2; return 1; }
+    query="head_sha=$sha&per_page=100"
+  else
+    query="branch=$(printf '%s' "$branch" | jq -Rsr @uri)&per_page=100"
+  fi
+  out=$(gh api "repos/$repo/actions/runs?$query" --paginate --jq \
     '.workflow_runs[] | {id, name, createdAt: .created_at, startedAt: .run_started_at, completedAt: (.completed_at // .updated_at // null), headSha: .head_sha, conclusion: .conclusion}')
   rc=$?
   [ $rc -eq 0 ] || return $rc
-  printf '%s\n' "$out" | jq -s '.'
+  out=$(printf '%s\n' "$out" | jq -s '.') || return 1
+  if [ "$isfork" = true ]; then
+    out=$(printf '%s' "$out" | jq -c --arg sha "$sha" '[.[] | select(.headSha == $sha)]') || return 1
+  fi
+  n=$(printf '%s' "$out" | jq 'length') || return 1
+  # Runner queue wait comes from each job's own started_at minus created_at: a run's run_started_at is recorded when
+  # the run begins, before a runner is assigned, and on a re-run it still carries the original run's creation gap.
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    runid=$(printf '%s' "$out" | jq -r ".[$i].id // empty") || return 1
+    [ -n "$runid" ] || { echo "forge-github: a workflow run of pull request $num has no id" >&2; return 1; }
+    jobs=$(gh api "repos/$repo/actions/runs/$runid/jobs?per_page=100" --paginate --jq \
+      '.jobs[] | {id, name, createdAt: .created_at, startedAt: (.started_at // null), completedAt: (.completed_at // null)}')
+    rc=$?
+    [ $rc -eq 0 ] || return $rc
+    jobs=$(printf '%s\n' "$jobs" | jq -s '.') || return 1
+    out=$(printf '%s' "$out" | jq -c --argjson i "$i" --argjson j "$jobs" '.[$i].jobs=$j') || return 1
+    i=$((i+1))
+  done
+  printf '%s\n' "$out"
 }
 
 forge_github_label_events() { # REPO NUM LABEL -> [{label,action,at}]

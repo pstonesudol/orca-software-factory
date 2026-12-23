@@ -30,9 +30,15 @@
 #   cr_pr_commits REPO NUMBER -> array of {sha, parents, message, committedAt}, oldest first. parents is the array of parent
 #     commit shas (a commit with two or more parents is a merge from the base branch). On GitLab prints nothing and exits
 #     FG_UNSUPPORTED (5): GitLab updates a branch by rebasing and leaves no merge commit to count.
-#   cr_ci_runs REPO NUMBER -> array of {id, name, createdAt, startedAt, completedAt, headSha, conclusion} for the workflow
-#     runs on the change request's head branch. GitHub maps run_started_at to startedAt; GitLab reads the merge
-#     request's own pipelines and sets startedAt to null (GitLab does not report when a runner started).
+#   cr_ci_runs REPO NUMBER -> array of {id, name, createdAt, startedAt, completedAt, headSha, conclusion, jobs} for the
+#     workflow runs on the change request's head branch. jobs is an array of {id, name, createdAt, startedAt, completedAt}:
+#     GitHub reads each run's jobs and their own created_at and started_at (the runner queue wait is job level: a run's
+#     run_started_at is set before a runner is assigned and on a re-run still has the original run's creation gap).
+#     GitHub maps run_started_at to the run's startedAt; GitLab reads the merge request's own pipelines and sets startedAt
+#     to null and jobs to [] (GitLab does not report when a runner started). A fork pull request's runs are queried by
+#     head sha on GitHub, never by a branch name that could match the base repository's own branch.
+#     Forge_gitlab_ci_runs exits FG_CI_REFUSED (6) for GitLab's documented 403 on /pipelines when CI is switched off;
+#     every other failed read exits 1 so the caller must not treat it as an empty or refused metric.
 #   cr_label_events REPO NUMBER LABEL -> array of {label, action, at} for the label events on that change request that
 #     name LABEL, oldest first. action uses one vocabulary on both forges: "labeled" when the label is added and
 #     "unlabeled" when it is removed.
@@ -115,6 +121,10 @@ FG_RESOLVE_UNSUPPORTED=4
 # merge commit whose parents could be counted).
 # shellcheck disable=SC2034 # read by bin/forge-gitlab.sh and caller tests, sourced/run after this file
 FG_UNSUPPORTED=5
+# cr_ci_runs' own exit code for GitLab's documented 403 on /pipelines when CI is switched off (the only refusal the
+# merge speed report counts as missing rather than a failed read). Everything else is a real failure.
+# shellcheck disable=SC2034 # read by bin/forge-gitlab.sh and bin/merge-metrics.sh, sourced/run after this file
+FG_CI_REFUSED=6
 
 # forge_check FORGE_VALUE: stop with a clear message for anything but a forge this layer implements. Called once when this
 # file loads (so an installed script that never changes FORGE fails fast) and again by every cr_* call (so a script that

@@ -47,11 +47,23 @@ case "$*" in
     [ -n "$PCJ" ] || PCJ='[{"sha":"c1","parents":[{"sha":"p0"}],"commit":{"message":"one","committer":{"date":"2026-01-02T00:00:00Z"}}},{"sha":"c2","parents":[{"sha":"p0"},{"sha":"p1"}],"commit":{"message":"merge main","committer":{"date":"2026-01-03T00:00:00Z"}}}]'
     printf '%s' "$PCJ" | jq -c "$JQEXPR"
     exit 0;;
-  "api repos/acme/repo/actions/runs?branch=factory/ENG-1&per_page=100 --paginate --jq "*)
+  "api repos/acme/repo/actions/runs?branch=factory%2FENG-1&per_page=100 --paginate --jq "*)
     [ "$STUB_CI_RUNS_FAIL" = 1 ] && { echo "stub ci runs failure" >&2; exit 1; }
     CRJ="$STUB_CI_RUNS_JSON"
-    [ -n "$CRJ" ] || CRJ='{"total_count":1,"workflow_runs":[{"id":11,"name":"CI","created_at":"2026-01-02T00:00:00Z","run_started_at":"2026-01-02T00:05:00Z","updated_at":"2026-01-02T00:20:00Z","head_sha":"abc123","conclusion":"success"}]}'
+    [ -n "$CRJ" ] || CRJ='{"total_count":1,"workflow_runs":[{"id":11,"name":"CI","created_at":"2026-01-02T00:00:00Z","run_started_at":"2026-01-02T00:00:00Z","updated_at":"2026-01-02T00:20:00Z","head_sha":"abc123","conclusion":"success"}]}'
     printf '%s' "$CRJ" | jq -c "$JQEXPR"
+    exit 0;;
+  "api repos/acme/repo/actions/runs?head_sha=abc123&per_page=100 --paginate --jq "*)
+    [ "$STUB_CI_RUNS_FAIL" = 1 ] && { echo "stub ci runs failure" >&2; exit 1; }
+    CRJ="$STUB_CI_RUNS_SHA_JSON"
+    [ -n "$CRJ" ] || CRJ='{"total_count":1,"workflow_runs":[{"id":11,"name":"CI","created_at":"2026-01-02T00:00:00Z","run_started_at":"2026-01-02T00:00:00Z","updated_at":"2026-01-02T00:20:00Z","head_sha":"abc123","conclusion":"success"}]}'
+    printf '%s' "$CRJ" | jq -c "$JQEXPR"
+    exit 0;;
+  "api repos/acme/repo/actions/runs/"*"/jobs?per_page=100 --paginate --jq "*)
+    [ "$STUB_CI_JOBS_FAIL" = 1 ] && { echo "stub ci jobs failure" >&2; exit 1; }
+    JBJ="$STUB_CI_JOBS_JSON"
+    [ -n "$JBJ" ] || JBJ='{"total_count":1,"jobs":[{"id":101,"name":"test","created_at":"2026-01-02T00:00:00Z","started_at":"2026-01-02T00:00:05Z","completed_at":"2026-01-02T00:20:00Z"}]}'
+    printf '%s' "$JBJ" | jq -c "$JQEXPR"
     exit 0;;
   "api repos/acme/repo/issues/5/events --paginate --jq "*)
     [ "$STUB_LABEL_EVENTS_FAIL" = 1 ] && { echo "stub label events failure" >&2; exit 1; }
@@ -229,10 +241,14 @@ ok "cr_pr_commits asks the pull commits endpoint with --paginate" "grep -q 'api 
 rc=0; STUB_PR_COMMITS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_pr_commits acme/repo 5" >/dev/null 2>"$T/err" || rc=$?
 ok "a failed cr_pr_commits call propagates failure, not an empty array" "[ $rc -ne 0 ]"
 OUT=$(run 'cr_ci_runs acme/repo 5')
-ok "cr_ci_runs returns [{id,name,createdAt,startedAt,completedAt,headSha,conclusion}]" "echo \"\$OUT\" | jq -e 'length==1 and .[0].id==11 and .[0].name==\"CI\" and .[0].createdAt==\"2026-01-02T00:00:00Z\" and .[0].startedAt==\"2026-01-02T00:05:00Z\" and .[0].completedAt==\"2026-01-02T00:20:00Z\" and .[0].headSha==\"abc123\" and .[0].conclusion==\"success\"' >/dev/null"
-ok "cr_ci_runs asks actions/runs for the head branch with --paginate" "grep -q 'actions/runs?branch=factory/ENG-1&per_page=100 --paginate' '$STUB_LOG'"
+ok "cr_ci_runs returns runs with job-level start times" "echo \"\$OUT\" | jq -e 'length==1 and .[0].id==11 and .[0].name==\"CI\" and .[0].createdAt==\"2026-01-02T00:00:00Z\" and .[0].startedAt==\"2026-01-02T00:00:00Z\" and .[0].completedAt==\"2026-01-02T00:20:00Z\" and .[0].headSha==\"abc123\" and .[0].conclusion==\"success\" and .[0].jobs[0].id==101 and .[0].jobs[0].createdAt==\"2026-01-02T00:00:00Z\" and .[0].jobs[0].startedAt==\"2026-01-02T00:00:05Z\"' >/dev/null"
+ok "cr_ci_runs asks actions/runs for the URL-encoded head branch and each run's jobs with --paginate" "grep -q 'actions/runs?branch=factory%2FENG-1&per_page=100 --paginate' '$STUB_LOG' && grep -q 'actions/runs/11/jobs?per_page=100 --paginate' '$STUB_LOG'"
 rc=0; STUB_CI_RUNS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_ci_runs acme/repo 5" >/dev/null 2>"$T/err" || rc=$?
 ok "a failed cr_ci_runs call propagates failure, not an empty array" "[ $rc -ne 0 ]"
+rc=0; STUB_CI_JOBS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_ci_runs acme/repo 5" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed workflow jobs read propagates failure, not an empty jobs array" "[ $rc -ne 0 ]"
+OUT=$(STUB_IS_CROSS=true STUB_CI_RUNS_SHA_JSON='{"total_count":2,"workflow_runs":[{"id":11,"name":"CI","created_at":"2026-01-02T00:00:00Z","run_started_at":"2026-01-02T00:00:00Z","updated_at":"2026-01-02T00:20:00Z","head_sha":"abc123","conclusion":"success"},{"id":12,"name":"CI","created_at":"2026-01-02T00:00:00Z","run_started_at":"2026-01-02T00:00:00Z","updated_at":"2026-01-02T00:20:00Z","head_sha":"other999","conclusion":"success"}]}' run 'cr_ci_runs acme/repo 5')
+ok "a fork PR queries runs by head sha, not by a branch name that could match base repo runs" "echo \"\$OUT\" | jq -e 'length==1 and .[0].id==11 and .[0].jobs[0].id==101' >/dev/null && grep -q 'actions/runs?head_sha=abc123&per_page=100 --paginate' '$STUB_LOG' && ! grep -q 'actions/runs?branch=' '$STUB_LOG' && ! grep -q 'actions/runs/12/jobs' '$STUB_LOG'"
 OUT=$(run 'cr_label_events acme/repo 5 merge-approved')
 ok "cr_label_events keeps only labeled events for the requested label" "echo \"\$OUT\" | jq -e 'length==1 and .[0].label==\"merge-approved\" and .[0].action==\"labeled\" and .[0].at==\"2026-01-02T00:00:00Z\"' >/dev/null"
 ok "cr_label_events asks the issue events endpoint with --paginate" "grep -q 'api repos/acme/repo/issues/5/events --paginate' '$STUB_LOG'"
