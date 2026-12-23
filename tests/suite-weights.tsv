@@ -11,6 +11,7 @@
 #   glossary-suite was added in this change and timed locally (subsecond, recorded as 1).
 #   orca-factory-suite was added in a later change and timed locally too
 #   (36 seconds, fake HOME and template copies).
+#   merge-metrics-suite was added in this change and timed locally (19 seconds, fake HOME and stub gh/glab calls).
 # Format: <suite-name><TAB><seconds>. A suite with no row gets the default weight of 60.
 approval-suite	29
 approval-sweep-suite	12
@@ -29,6 +30,7 @@ forge-suite	21
 glossary-suite	1
 idea-suite	22
 install-fix-suite	53
+merge-metrics-suite	19
 merge-suite	219
 orca-factory-suite	36
 overlap-suite	38

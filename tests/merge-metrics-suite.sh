@@ -1,0 +1,289 @@
+#!/bin/bash
+# tests/merge-metrics-suite.sh [REPO_DIR]
+# Stub test suite for bin/merge-metrics.sh. Uses a fake HOME, a fixture policy, fixture logs and stub gh, glab and
+# orca that record every call. Real tools, network and the real ~/.orca are untouched.
+D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-merge-metrics-suite.XXXXXX") || exit 2
+. "$(dirname "$0")/portable.sh" || exit 2
+T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/home/.orca/software-factory/logs" "$T/stub" "$T/log" "$T/fix"
+export HOME="$T/home"
+export PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/sbin"
+export CALL_LOG="$T/log/calls"
+SFT="$HOME/.orca/software-factory"
+FIX="$T/fix"
+EP=$(date -u +%s)
+ts() { epoch_to_iso $((EP + $1)); }
+
+echo "--- fixture setup"
+jq -nc '{enabled:false,linear:{projects:["Acme"]},repositories:{"Acme":{github:"acme/app",slug:"app",baseBranch:"main",path:"/tmp/acme"}},merge:{approval:{approvedLabel:"merge-approved",command:"/merge"}}}' > "$SFT/intake-policy.json"
+
+cat > "$T/stub/gh" <<'EOF'
+#!/bin/bash
+echo "gh $*" >> "$CALL_LOG"
+JQEXPR=""; LIMIT=""; prev=""
+for a in "$@"; do
+  [ "$prev" = "--jq" ] && JQEXPR="$a"
+  [ "$prev" = "--limit" ] && LIMIT="$a"
+  prev="$a"
+done
+case "$1 $2" in
+  "pr list")
+    [ "$STUB_FAIL" = list ] && { echo "stub list read failed" >&2; exit 1; }
+    raw=$(cat "$STUB_FIX/list.json")
+    if [ -n "$LIMIT" ]; then raw=$(printf '%s' "$raw" | jq -c --argjson n "$LIMIT" '.[0:$n]'); fi
+    if [ -n "$JQEXPR" ]; then printf '%s' "$raw" | jq -c "$JQEXPR"; else printf '%s' "$raw"; fi
+    exit 0;;
+  "pr view")
+    num=$3
+    raw=$(jq -nc --arg b "factory/pr-$num" --arg s "sha$num" '{headRefName:$b,headRefOid:$s}')
+    if [ -n "$JQEXPR" ]; then printf '%s' "$raw" | jq -r "$JQEXPR"; else printf '%s' "$raw"; fi
+    exit 0;;
+esac
+case "$*" in
+  "api repos/acme/app/pulls/"*"/commits --paginate --jq "*)
+    [ "$STUB_FAIL" = commits ] && { echo "stub commits read failed" >&2; exit 1; }
+    num=$(printf '%s' "$*" | sed -nE 's#.*pulls/([0-9]+)/commits.*#\1#p')
+    file="$STUB_FIX/commits-$num.json"; [ -f "$file" ] || file="$STUB_FIX/commits-1.json"
+    printf '%s' "$(cat "$file")" | jq -c "$JQEXPR"; exit 0;;
+  "api repos/acme/app/actions/runs?branch=factory/pr-"*"--paginate --jq "*)
+    [ "$STUB_FAIL" = runs ] && { echo "stub runs read failed" >&2; exit 1; }
+    branch=$(printf '%s' "$*" | sed -nE 's#.*actions/runs\?branch=([^ ]+)&per_page=100.*#\1#p')
+    num=${branch#factory/pr-}
+    file="$STUB_FIX/runs-$num.json"; [ -f "$file" ] || file="$STUB_FIX/runs-1.json"
+    printf '%s' "$(cat "$file")" | jq -c "$JQEXPR"; exit 0;;
+  "api repos/acme/app/issues/"*"/events --paginate --jq "*)
+    [ "$STUB_FAIL" = events ] && { echo "stub events read failed" >&2; exit 1; }
+    num=$(printf '%s' "$*" | sed -nE 's#.*issues/([0-9]+)/events.*#\1#p')
+    file="$STUB_FIX/labels-$num.json"; [ -f "$file" ] || file="$STUB_FIX/labels-1.json"
+    printf '%s' "$(cat "$file")" | jq -c "$JQEXPR"; exit 0;;
+  "api repos/acme/app/issues/"*"/comments --paginate --jq "*)
+    [ "$STUB_FAIL" = comments ] && { echo "stub comments read failed" >&2; exit 1; }
+    num=$(printf '%s' "$*" | sed -nE 's#.*issues/([0-9]+)/comments.*#\1#p')
+    file="$STUB_FIX/comments-$num.json"; [ -f "$file" ] || file="$STUB_FIX/comments-1.json"
+    printf '%s' "$(cat "$file")" | jq -c "$JQEXPR"; exit 0;;
+esac
+echo "UNEXPECTED gh $*" >> "$CALL_LOG.bad"; exit 99
+EOF
+cat > "$T/stub/glab" <<'EOF'
+#!/bin/bash
+echo "glab $*" >> "$CALL_LOG"
+case " $* " in *" --jq "*) echo "unknown flag: --jq." >&2; exit 1;; esac
+case " $* " in *" --paginate "*) case " $* " in *" --output ndjson "*) ;; *) echo "stub glab: --paginate without --output ndjson" >&2; exit 1;; esac;; esac
+case "$*" in
+  "api projects/acme%2Fapp/merge_requests?per_page=100&state=merged --hostname gitlab.example.com")
+    [ "$STUB_GL_FAIL" = list ] && { echo "stub glab list failed" >&2; exit 1; }
+    cat "$STUB_FIX/gl-list.json"; exit 0;;
+  "api projects/acme%2Fapp/merge_requests/1/pipelines?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    [ "$STUB_GL_FAIL" = pipelines ] && { echo '{"message":"403 Forbidden"}'; echo "glab: 403 Forbidden (HTTP 403)" >&2; exit 1; }
+    jq -c '.[]' "$STUB_FIX/gl-pipelines.json"; exit 0;;
+  "api projects/acme%2Fapp/merge_requests/1/resource_label_events?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    jq -c '.[]' "$STUB_FIX/gl-labels.json"; exit 0;;
+  "api projects/acme%2Fapp/merge_requests/1/notes?per_page=100&sort=asc&order_by=created_at --hostname gitlab.example.com --paginate --output ndjson")
+    jq -c '.[]' "$STUB_FIX/gl-notes.json"; exit 0;;
+esac
+echo "UNEXPECTED glab $*" >> "$CALL_LOG.bad"; exit 99
+EOF
+cat > "$T/stub/orca" <<'EOF'
+#!/bin/bash
+echo "orca $*" >> "$CALL_LOG"
+exit 1
+EOF
+chmod +x "$T/stub/"*
+
+# Main fixture: three merged pull requests with known timestamps and counts.
+jq -n --arg c1 "$(ts -36000)" --arg m1 "$(ts -7200)" \
+      --arg c2 "$(ts -72000)" --arg m2 "$(ts -18000)" \
+      --arg c3 "$(ts -108000)" --arg m3 "$(ts -3600)" '
+  [{number:1,createdAt:$c1,mergedAt:$m1,headRefName:"factory/pr-1"},
+   {number:2,createdAt:$c2,mergedAt:$m2,headRefName:"factory/pr-2"},
+   {number:3,createdAt:$c3,mergedAt:$m3,headRefName:"factory/pr-3"}]' > "$FIX/list.json"
+jq -n --arg t "$(ts -34000)" --arg t2 "$(ts -20000)" '
+  [{sha:"c1a",parents:[{sha:"base"}],commit:{message:"one",committer:{date:$t}}},
+   {sha:"c1b",parents:[{sha:"base"},{sha:"main"}],commit:{message:"update from main",committer:{date:$t2}}}]' > "$FIX/commits-1.json"
+jq -n --arg t "$(ts -60000)" --arg t2 "$(ts -40000)" --arg t3 "$(ts -30000)" '
+  [{sha:"c2a",parents:[{sha:"base"}],commit:{message:"one",committer:{date:$t}}},
+   {sha:"c2b",parents:[{sha:"base"},{sha:"main"}],commit:{message:"update 1",committer:{date:$t2}}},
+   {sha:"c2c",parents:[{sha:"base"},{sha:"main"}],commit:{message:"update 2",committer:{date:$t3}}}]' > "$FIX/commits-2.json"
+jq -n --arg t "$(ts -80000)" '
+  [{sha:"c3a",parents:[{sha:"base"}],commit:{message:"one",committer:{date:$t}}}]' > "$FIX/commits-3.json"
+jq -n --arg c1 "$(ts -34000)" --arg s1 "$(ts -33880)" --arg c2 "$(ts -20000)" --arg s2 "$(ts -19700)" '
+  {total_count:2,workflow_runs:[
+    {id:101,name:"CI",created_at:$c1,run_started_at:$s1,updated_at:$c1,head_sha:"sha1",conclusion:"success"},
+    {id:102,name:"CI",created_at:$c2,run_started_at:$s2,updated_at:$c2,head_sha:"sha1",conclusion:"success"}]}' > "$FIX/runs-1.json"
+jq -n --arg c1 "$(ts -60000)" --arg s1 "$(ts -59940)" --arg c2 "$(ts -40000)" --arg s2 "$(ts -39400)" --arg c3 "$(ts -30000)" --arg s3 "$(ts -29820)" '
+  {total_count:3,workflow_runs:[
+    {id:201,name:"CI",created_at:$c1,run_started_at:$s1,updated_at:$c1,head_sha:"sha2",conclusion:"success"},
+    {id:202,name:"CI",created_at:$c2,run_started_at:$s2,updated_at:$c2,head_sha:"sha2",conclusion:"success"},
+    {id:203,name:"CI",created_at:$c3,run_started_at:$s3,updated_at:$c3,head_sha:"sha2",conclusion:"success"}]}' > "$FIX/runs-2.json"
+jq -n --arg c1 "$(ts -20000)" --arg s1 "$(ts -19000)" '
+  {total_count:1,workflow_runs:[
+    {id:301,name:"CI",created_at:$c1,run_started_at:$s1,updated_at:$c1,head_sha:"sha3",conclusion:"success"}]}' > "$FIX/runs-3.json"
+jq -n --arg t "$(ts -7800)" '
+  [{event:"labeled",label:{name:"merge-approved"},created_at:$t},
+   {event:"labeled",label:{name:"other"},created_at:$t}]' > "$FIX/labels-1.json"
+echo '[]' > "$FIX/labels-2.json"
+jq -n --arg t "$(ts -8600)" '
+  [{event:"labeled",label:{name:"merge-approved"},created_at:$t}]' > "$FIX/labels-3.json"
+jq -n --arg t "$(ts -7500)" '
+  [{id:11,body:"not the command",created_at:$t,user:{login:"owner",type:"User"}}]' > "$FIX/comments-1.json"
+jq -n --arg t "$(ts -19800)" '
+  [{id:21,body:"/merge",created_at:$t,user:{login:"owner",type:"User"}},
+   {id:22,body:"/merge please",created_at:$t,user:{login:"owner",type:"User"}}]' > "$FIX/comments-2.json"
+jq -n --arg t "$(ts -4000)" '
+  [{id:31,body:"  /merge  ",created_at:$t,user:{login:"owner",type:"User"}}]' > "$FIX/comments-3.json"
+{
+  jq -nc --arg t "$(ts -10000)" '{time:$t,project:"Acme",issue:"DEV-1",stage:"merge",result:"approval kept: only base moved"}'
+  jq -nc --arg t "$(ts -20000)" '{time:$t,project:"Acme",issue:"DEV-2",stage:"merge",result:"approval kept: only base moved"}'
+  jq -nc --arg t "$(ts -30000)" '{time:$t,project:"Acme",issue:"DEV-3",stage:"merge",result:"approval voided: PR diff changed (head moved)"}'
+  jq -nc --arg t "$(ts -40000)" '{time:$t,project:"Acme",issue:"DEV-4",stage:"clear-approval",result:"approval cleared: PR diff changed (base moved) (PR 3)"}'
+  jq -nc --arg t "$(ts -50000)" '{time:$t,project:"Acme",issue:"DEV-5",stage:"merge",result:"merged PR 3"}'
+  jq -nc --arg t "$(ts -60000)" '{time:$t,project:"Other",issue:"OTH-1",stage:"merge",result:"approval kept: only base moved"}'
+  jq -nc --arg t "$(ts -2592000)" '{time:$t,project:"Acme",issue:"DEV-6",stage:"merge",result:"approval kept: only base moved"}'
+} > "$SFT/logs/factory.jsonl"
+
+pass=0; fail=0
+ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+run() { env FACTORY_SF="$SFT" STUB_FIX="$FIX" "$D/bin/merge-metrics.sh" "$@"; }
+: > "$CALL_LOG"
+
+echo "--- 1. every number from the three-pull-request fixture"
+run --json > "$T/j1" 2>"$T/e1"; rc=$?
+ok "the report exits 0 and is valid JSON" "[ $rc = 0 ] && jq -e 'type==\"object\"' '$T/j1' >/dev/null"
+ok "updates from main: mean 1, total 3, max 2" "jq -e '.updates_from_main.value==1 and .updates_from_main.total==3 and .updates_from_main.max==2 and .updates_from_main.n==3 and .updates_from_main.missing==false' '$T/j1' >/dev/null"
+ok "CI runs per pull request: mean 2, total 6" "jq -e '.ci_runs.value==2 and .ci_runs.total==6 and .ci_runs.n==3 and .ci_runs.missing==false' '$T/j1' >/dev/null"
+ok "runner queue wait: mean 376.67, median 180, slowest tenth 1000" "jq -e '.runner_queue_wait_seconds.mean==376.67 and .runner_queue_wait_seconds.median==180 and .runner_queue_wait_seconds.p90==1000 and .runner_queue_wait_seconds.n==6' '$T/j1' >/dev/null"
+ok "approvals kept and cancelled come from the log for this project and window" "jq -e '.approvals.kept==2 and .approvals.cancelled==2 and .approvals.value=={\"kept\":2,\"cancelled\":2} and .approvals.missing==false' '$T/j1' >/dev/null"
+ok "opening to merge: median 54000, slowest tenth 104400" "jq -e '.open_to_merge_seconds.median==54000 and .open_to_merge_seconds.p90==104400 and .open_to_merge_seconds.value==54000 and .open_to_merge_seconds.n==3' '$T/j1' >/dev/null"
+ok "last approval to merge: median 600, slowest tenth 1800" "jq -e '.approval_to_merge_seconds.median==600 and .approval_to_merge_seconds.p90==1800 and .approval_to_merge_seconds.value==600 and .approval_to_merge_seconds.n==3 and .missing.approval==0' '$T/j1' >/dev/null"
+run > "$T/t1" 2>"$T/te1"; rc=$?
+ok "plain text report exits 0 and names every number" "[ $rc = 0 ] && grep -q 'Updates from main per merged pull request: mean 1, total 3, max 2 (n=3)' '$T/t1' && grep -q 'CI runs per merged pull request: mean 2, total 6 (n=3)' '$T/t1' && grep -q 'Wait for a free test machine (seconds): mean 376.67, median 180, slowest tenth 1000 (n=6)' '$T/t1' && grep -q 'Approvals kept and cancelled: kept 2, cancelled 2' '$T/t1' && grep -q 'Opening to merge (seconds): median 54000, slowest tenth 104400 (n=3)' '$T/t1' && grep -q 'Last approval to merge (seconds): median 600, slowest tenth 1800 (n=3)' '$T/t1'"
+ok "the report is not truncated when fewer than --limit pull requests were fetched" "jq -e '.truncated==false and .missing.truncated==false' '$T/j1' >/dev/null"
+
+echo "--- 2. approval precedence and both signal shapes"
+jq -n --arg c "$(ts -36000)" --arg m "$(ts -7200)" '[{number:1,createdAt:$c,mergedAt:$m,headRefName:"factory/pr-1"}]' > "$FIX/list.json"
+run --json > "$T/j2a" 2>"$T/e2a"; rc=$?
+ok "an approval label event supplies the last approval signal (pull request 1, 600 seconds)" "[ $rc = 0 ] && jq -e '.approval_to_merge_seconds.value==600 and .approval_to_merge_seconds.n==1' '$T/j2a' >/dev/null"
+jq -n --arg c "$(ts -72000)" --arg m "$(ts -18000)" '[{number:2,createdAt:$c,mergedAt:$m,headRefName:"factory/pr-2"}]' > "$FIX/list.json"
+run --json > "$T/j2b" 2>"$T/e2b"; rc=$?
+ok "an exact approval command comment supplies the signal when there is no label event (pull request 2, 1800 seconds)" "[ $rc = 0 ] && jq -e '.approval_to_merge_seconds.value==1800 and .approval_to_merge_seconds.n==1' '$T/j2b' >/dev/null"
+jq -n --arg c "$(ts -108000)" --arg m "$(ts -3600)" '[{number:3,createdAt:$c,mergedAt:$m,headRefName:"factory/pr-3"}]' > "$FIX/list.json"
+run --json > "$T/j2c" 2>"$T/e2c"; rc=$?
+ok "the newer approval command comment outranks an older label event (pull request 3, 400 seconds)" "[ $rc = 0 ] && jq -e '.approval_to_merge_seconds.value==400 and .approval_to_merge_seconds.p90==400 and .approval_to_merge_seconds.n==1' '$T/j2c' >/dev/null"
+
+echo "--- 3. empty period"
+jq -n --arg c "$(ts -2678400)" --arg m "$(ts -2592000)" \
+  '[{number:9,createdAt:$c,mergedAt:$m,headRefName:"factory/old"}]' > "$FIX/list.json"
+run > "$T/t3" 2>"$T/e3"; rc=$?
+ok "plain text prints the empty-period message and exits 0" "[ $rc = 0 ] && grep -q 'No merged pull requests in the last 7 days.' '$T/t3'"
+ok "plain text shows no data with a reason and no zeros" "grep -q 'no data (' '$T/t3' && ! grep -q 'mean 0' '$T/t3' && ! grep -q 'kept 0' '$T/t3'"
+run --json > "$T/j3" 2>"$T/e3"; rc=$?
+ok "JSON empty period reports all six values as null with reasons" "[ $rc = 0 ] && jq -e '.empty==true and ([.updates_from_main,.ci_runs,.runner_queue_wait_seconds,.approvals,.open_to_merge_seconds,.approval_to_merge_seconds] | all(.value==null and .missing==true and (.reason|type)==\"string\" and (.reason|length)>0))' '$T/j3' >/dev/null"
+
+# Restore the main fixture for the remaining GitHub checks.
+jq -n --arg c1 "$(ts -36000)" --arg m1 "$(ts -7200)" \
+      --arg c2 "$(ts -72000)" --arg m2 "$(ts -18000)" \
+      --arg c3 "$(ts -108000)" --arg m3 "$(ts -3600)" '
+  [{number:1,createdAt:$c1,mergedAt:$m1,headRefName:"factory/pr-1"},
+   {number:2,createdAt:$c2,mergedAt:$m2,headRefName:"factory/pr-2"},
+   {number:3,createdAt:$c3,mergedAt:$m3,headRefName:"factory/pr-3"}]' > "$FIX/list.json"
+
+echo "--- 4. failed reads exit 1 with the reason on stderr and no numbers on stdout"
+for what in list commits runs events; do
+  STUB_FAIL="$what" run > "$T/out4" 2> "$T/err4"; rc=$?
+  ok "a failed $what read exits 1, prints the reason on stderr and nothing on stdout" "[ $rc = 1 ] && [ ! -s '$T/out4' ] && grep -q 'stub $what read failed' '$T/err4'"
+done
+
+echo "--- 5. missing data is named, never zero"
+# 5a. a pull request with no approval signal.
+echo '[]' > "$FIX/labels-4.json"
+jq -n --arg t "$(ts -5000)" '[{id:41,body:"routine comment",created_at:$t,user:{login:"owner",type:"User"}}]' > "$FIX/comments-4.json"
+jq -n --arg c "$(ts -7200)" --arg m "$(ts -3600)" '[{number:4,createdAt:$c,mergedAt:$m,headRefName:"factory/pr-4"}]' > "$FIX/list.json"
+run --json > "$T/j5a" 2>"$T/e5a"; rc=$?
+ok "no approval signal is counted in missing.approval and reported as null" "[ $rc = 0 ] && jq -e '.missing.approval==1 and .approval_to_merge_seconds.value==null and .approval_to_merge_seconds.missing==true and (.approval_to_merge_seconds.reason|test(\"approval signal\"))' '$T/j5a' >/dev/null"
+run > "$T/t5a" 2>&1
+ok "plain text names no data and the missing approval signal" "grep -q 'Last approval to merge (seconds): no data (' '$T/t5a' && grep -q 'Pull requests with no approval signal: 1' '$T/t5a'"
+
+# 5b. absent and unreadable logs/factory.jsonl.
+mv "$SFT/logs/factory.jsonl" "$T/factory.saved"
+run --json > "$T/j5b" 2>"$T/e5b"; rc=$?
+ok "absent logs/factory.jsonl makes the approval counts null, not zero" "[ $rc = 0 ] && jq -e '.approvals.value==null and .approvals.missing==true and (.approvals.reason|test(\"factory.jsonl\"))' '$T/j5b' >/dev/null"
+run > "$T/t5b" 2>&1
+ok "plain text reports no data for the absent log" "grep -q 'Approvals kept and cancelled: no data (' '$T/t5b'"
+printf 'not json\n' > "$SFT/logs/factory.jsonl"
+run --json > "$T/j5c" 2>"$T/e5c"; rc=$?
+ok "unreadable logs/factory.jsonl makes the approval counts null, not zero" "[ $rc = 0 ] && jq -e '.approvals.value==null and .approvals.missing==true' '$T/j5c' >/dev/null"
+mv "$T/factory.saved" "$SFT/logs/factory.jsonl"
+
+# 5c. a GitLab /pipelines style refusal.
+mkdir -p "$T/glsf/logs"
+jq -nc '{enabled:false,linear:{projects:["Gl"]},repositories:{"Gl":{forge:"gitlab",host:"gitlab.example.com",project:"acme/app",slug:"app",baseBranch:"main",path:"/tmp/app"}}}' > "$T/glsf/intake-policy.json"
+jq -n --arg t "$(ts -3600)" '{time:$t,project:"Gl",issue:"DEV-1",stage:"merge",result:"approval kept: only base moved"}' > "$T/glsf/logs/factory.jsonl"
+jq -n --arg c "$(ts -18000)" --arg m "$(ts -3600)" \
+  '[{iid:1,created_at:$c,merged_at:$m,source_branch:"factory/pr-1"}]' > "$FIX/gl-list.json"
+jq -n --arg c "$(ts -14400)" --arg u "$(ts -12600)" \
+  '[{id:900,iid:12,sha:"abc123",status:"success",source:"push",created_at:$c,updated_at:$u}]' > "$FIX/gl-pipelines.json"
+jq -n --arg t "$(ts -7200)" '[{action:"add",label:{name:"merge-approved"},created_at:$t}]' > "$FIX/gl-labels.json"
+echo '[]' > "$FIX/gl-notes.json"
+run_gl() { env FACTORY_SF="$T/glsf" STUB_FIX="$FIX" "$D/bin/merge-metrics.sh" "$@"; }
+STUB_GL_FAIL=pipelines run_gl --json > "$T/j5d" 2>"$T/e5d"; rc=$?
+ok "a GitLab pipelines 403 refusal reports CI runs as null with a reason" "[ $rc = 0 ] && jq -e '.ci_runs.value==null and .ci_runs.missing==true and (.ci_runs.reason|test(\"403|refused\"))' '$T/j5d' >/dev/null"
+STUB_GL_FAIL=pipelines run_gl > "$T/t5d" 2>&1
+ok "plain text names the refusal as no data" "grep -q 'CI runs per merged pull request: no data (' '$T/t5d' && grep -q 'refused' '$T/t5d'"
+ok "GitLab reports updates from main as no equivalent, not zero" "jq -e '.updates_from_main.value==null and (.updates_from_main.reason|test(\"no equivalent\"))' '$T/j5d' >/dev/null"
+run_gl --json > "$T/j5e" 2>"$T/e5e"; rc=$?
+ok "GitLab pipelines still count CI runs and report runner queue wait as no equivalent" "[ $rc = 0 ] && jq -e '.ci_runs.value==1 and .ci_runs.n==1 and .ci_runs.missing==false and .runner_queue_wait_seconds.value==null and (.runner_queue_wait_seconds.reason|test(\"no equivalent\")) and .open_to_merge_seconds.value==14400 and .approval_to_merge_seconds.value==3600' '$T/j5e' >/dev/null"
+
+echo "--- 6. truncated period"
+jq -n --arg c1 "$(ts -36000)" --arg m1 "$(ts -7200)" \
+      --arg c2 "$(ts -72000)" --arg m2 "$(ts -18000)" \
+      --arg c3 "$(ts -108000)" --arg m3 "$(ts -3600)" '
+  [{number:1,createdAt:$c1,mergedAt:$m1,headRefName:"factory/pr-1"},
+   {number:2,createdAt:$c2,mergedAt:$m2,headRefName:"factory/pr-2"},
+   {number:3,createdAt:$c3,mergedAt:$m3,headRefName:"factory/pr-3"}]' > "$FIX/list.json"
+run --limit 2 --json > "$T/j6" 2>"$T/e6"; rc=$?
+ok "a full page whose oldest mergedAt is inside the window is reported as truncated" "[ $rc = 0 ] && jq -e '.truncated==true and .missing.truncated==true and (.truncation_reason|test(\"truncated\"))' '$T/j6' >/dev/null"
+run --limit 2 > "$T/t6" 2>&1
+ok "plain text says the period is truncated" "grep -q 'truncated' '$T/t6'"
+
+echo "--- 7. read-only"
+: > "$CALL_LOG"
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
+TREE0=$(tree_stat "$SFT")
+run > "$T/t7" 2>&1; rc=$?
+# shellcheck disable=SC2034 # referenced by the ok/eval assertion below
+TREE1=$(tree_stat "$SFT")
+ok "the run exits 0" "[ $rc = 0 ]"
+ok "no write subcommand reached gh" "! grep -Eq 'pr edit|pr comment|pr merge|label create|api -X' '$CALL_LOG'"
+ok "orca was never called" "! grep -q '^orca ' '$CALL_LOG'"
+ok "the factory tree is unchanged" "[ \"\$TREE0\" = \"\$TREE1\" ]"
+
+echo "--- 8. arguments"
+run --help > "$T/o8" 2>&1; rc=$?
+ok "--help exits 0 and prints usage" "[ $rc = 0 ] && grep -q 'usage: merge-metrics.sh' '$T/o8'"
+run --bogus > "$T/o8" 2>&1; rc=$?
+ok "an unknown argument exits 2" "[ $rc = 2 ] && grep -q 'unknown argument' '$T/o8'"
+for bad in 0 -1 abc; do
+  run --days "$bad" > "$T/o8" 2>&1; rc=$?
+  ok "--days $bad exits 2" "[ $rc = 2 ] && grep -q 'must be a positive integer' '$T/o8'"
+done
+run --limit 0 > "$T/o8" 2>&1; rc=$?
+ok "--limit 0 exits 2" "[ $rc = 2 ]"
+run --project Acme --json > "$T/j8p" 2>"$T/e8p"; rc=$?
+ok "--project selects the repository from the policy" "[ $rc = 0 ] && jq -e '.project==\"Acme\" and .updates_from_main.total==3' '$T/j8p' >/dev/null"
+run --project Missing --json > "$T/o8" 2>"$T/e8p"; rc=$?
+ok "an unknown --project exits 2" "[ $rc = 2 ]"
+
+echo "--- 9. percentiles by nearest rank"
+run --json > "$T/j9pre" 2>/dev/null
+ok "p50 and p90 by nearest rank differ from the naive average of 62400" "jq -e '.open_to_merge_seconds.median==54000 and .open_to_merge_seconds.p90==104400 and .open_to_merge_seconds.median!=62400 and .open_to_merge_seconds.p90!=62400' '$T/j9pre' >/dev/null"
+# Single-value fixture: one pull request, one CI run, one approval signal.
+jq -n --arg c "$(ts -7200)" --arg m "$(ts -3600)" '[{number:1,createdAt:$c,mergedAt:$m,headRefName:"factory/pr-1"}]' > "$FIX/list.json"
+jq -n --arg t "$(ts -6000)" '[{sha:"c1a",parents:[{sha:"base"}],commit:{message:"one",committer:{date:$t}}}]' > "$FIX/commits-1.json"
+jq -n --arg c "$(ts -5400)" --arg s "$(ts -5150)" \
+  '{total_count:1,workflow_runs:[{id:401,name:"CI",created_at:$c,run_started_at:$s,updated_at:$c,head_sha:"sha1",conclusion:"success"}]}' > "$FIX/runs-1.json"
+jq -n --arg t "$(ts -3700)" '[{event:"labeled",label:{name:"merge-approved"},created_at:$t}]' > "$FIX/labels-1.json"
+echo '[]' > "$FIX/comments-1.json"
+run --json > "$T/j9" 2>"$T/e9"; rc=$?
+ok "a single value is its own p50 and p90" "[ $rc = 0 ] && jq -e '.open_to_merge_seconds.median==3600 and .open_to_merge_seconds.p90==3600 and .runner_queue_wait_seconds.mean==250 and .runner_queue_wait_seconds.median==250 and .runner_queue_wait_seconds.p90==250 and .approval_to_merge_seconds.median==100 and .approval_to_merge_seconds.p90==100' '$T/j9' >/dev/null"
+
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
