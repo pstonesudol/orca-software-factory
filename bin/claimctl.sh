@@ -52,9 +52,13 @@ case $cmd in
     else
       case "$S" in
         released|done)
-          if jq --arg n "$N" \
+          RESET=0
+          owner_ask_signal "$F" && RESET=1
+          if jq --arg n "$N" --argjson reset "$RESET" \
             '.kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
-             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .ciWaitStartedAt, .ciWaitHead, .skipped, .skipReasons, .factoryReleaseReason)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .ciWaitStartedAt, .ciWaitHead, .skipped, .skipReasons, .factoryReleaseReason, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending)
+             | (if $reset==1 then .attempts=0 else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+            [ "$RESET" = 1 ] && rm -rf "$D/pending-updates"
             RC=0
           else
             echo "claim $K: failed to update $F" >&2

@@ -13,7 +13,10 @@
 # sweep). A needs-human label added by a factory release (watchdog.sh, recover.sh or approvals.sh) is recognized by the
 # factoryReleaseReason marker recorded on the claim at release time, so fixable work the factory parked itself restarts
 # when attempts remain; that factory-added label is removed when the fix worker starts. security, an owner hold after
-# the marker, or needs-human without the marker all stay owner-only.
+# the marker, or needs-human without the marker all stay owner-only. A ticket handed back by the owner removing
+# needs-human from its Linear ticket resumes in the same sweep with its owner ask fields cleared and attempts reset;
+# a released claim is marked stage fix under the claim lock and capacity reservation before the lock is released so a
+# second sweep cannot take the same implementation slot.
 # Exit codes: 0 for every reported, started, asked or skipped item. 2 only when the script itself cannot run.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
@@ -197,8 +200,25 @@ while [ "$i" -lt "$COUNT" ]; do
   if [ "$UNANSWERED_Q" = true ]; then
     echo "report $K PR $PR: parked on an unanswered owner question"; unlock_claim; continue
   fi
-  if [ -n "$(jq -r '.ownerAskedAt // empty' "$F")" ]; then
+  HANDBACK_RC=0
+  handback_check "$K" "$F" "$DRY" || HANDBACK_RC=$?
+  if [ "$HANDBACK_RC" = 2 ]; then
+    echo "skip $K PR $PR: could not read the Linear labels of $K"
+    log "$K" remediate "could not read the Linear labels of $K, skipping PR $PR"
+    unlock_claim; continue
+  fi
+  if [ "$HANDBACK_RC" = 0 ]; then
+    [ "$DRY" = 1 ] && { unlock_claim; continue; }
+    FACTORY_RELEASE_REASON=""
+    PENDING_ATTEMPTS=0
+  elif [ -n "$(jq -r '.ownerAskedAt // empty' "$F")" ]; then
     echo "report $K PR $PR: already with the owner"; unlock_claim; continue
+  elif [ "$(jq -r '.ownerAskLabelPending // false' "$F")" = true ] || [ "$(jq -r '.ownerAskCommentPending // false' "$F")" = true ]; then
+    # A notification from an earlier ask_owner call that only partly succeeded (the needs-human label
+    # went through but the comment did not, or the reverse) must be retried here, before the Linear
+    # ticket label is read below. Still never starts a worker for a held ticket.
+    ask_owner "$K" "$PR" "$(jq -r '.ownerAskBlocker // empty' "$F")" "$(( $(jq -r '.attempts // 0' "$F") + PENDING_ATTEMPTS ))"
+    unlock_claim; continue
   fi
   D=$(jq -r '.dispatchId // empty' "$F")
   if [ -n "$D" ] && ! worker_settled "$D"; then
@@ -207,25 +227,27 @@ while [ "$i" -lt "$COUNT" ]; do
   if "$SF/bin/lock.sh" show "pr-$PR" >/dev/null 2>&1; then
     echo "report $K PR $PR: the pr-$PR lock is held"; unlock_claim; continue
   fi
-  # A notification from an earlier ask_owner call that only partly succeeded (the needs-human label
-  # went through but the comment did not, or the reverse) must be retried here, before the Linear
-  # ticket label is read below: once the label is on, that read alone would hold the ticket forever
-  # without ever finishing the comment. Still never starts a worker for a held ticket.
-  if [ "$(jq -r '.ownerAskLabelPending // false' "$F")" = true ] || [ "$(jq -r '.ownerAskCommentPending // false' "$F")" = true ]; then
-    ask_owner "$K" "$PR" "$(jq -r '.ownerAskBlocker // empty' "$F")" "$(( $(jq -r '.attempts // 0' "$F") + PENDING_ATTEMPTS ))"
-    unlock_claim; continue
-  fi
   if [ "$PR_NEEDS_HUMAN" = 1 ] && [ -z "$FACTORY_RELEASE_REASON" ]; then
     echo "report $K PR $PR: labeled needs-human (no factory release marker)"
     unlock_claim; continue
   fi
-  LJ=$(retry orca linear issue "$K" --json 2>/dev/null)
-  if ! printf '%s' "$LJ" | jq -e '.result.issue.identifier' >/dev/null 2>&1; then
-    echo "skip $K PR $PR: could not read the Linear labels of $K"
-    log "$K" remediate "could not read the Linear labels of $K, skipping PR $PR"
-    unlock_claim; continue
+  if [ "${SF_HANDBACK_LABELS_KEY:-}" = "$K" ]; then
+    LLABELS="$SF_HANDBACK_LABELS"
+  else
+    LJ=$(retry orca linear issue "$K" --json 2>/dev/null)
+    if ! printf '%s' "$LJ" | jq -e '(.result.issue.identifier? | type=="string" and length>0)' >/dev/null 2>&1; then
+      echo "skip $K PR $PR: could not read the Linear labels of $K"
+      log "$K" remediate "could not read the Linear labels of $K, skipping PR $PR"
+      unlock_claim; continue
+    fi
+    LLABELS=$(printf '%s' "$LJ" | jq -r '
+      (.result.issue.labels? // [])
+      | (if type=="array" then map(if type=="object" then (.name // "") else . end)
+         elif type=="object" then ((.nodes // []) | map(if type=="object" then (.name // "") else . end))
+         else [] end)
+      | .[] | select(type=="string" and length>0)
+    ' 2>/dev/null)
   fi
-  LLABELS=$(printf '%s' "$LJ" | jq -r '.result.issue.labels[]?.name // empty')
   if printf '%s\n' "$LLABELS" | grep -qx 'security'; then
     echo "report $K PR $PR: owner-only hold (Linear ticket label security)"; unlock_claim; continue
   fi
@@ -436,6 +458,16 @@ while [ "$i" -lt "$COUNT" ]; do
     esac
   } > "$BLOCKER_FILE"
   PREV_STAGE=$STAGE
+  if [ "$STAGE" = released ]; then
+    # Mark the claim active while the claim lock and capacity reservation are still held,
+    # so another sweep cannot count the slot as free once the reservation is released.
+    if ! "$SF/bin/claimctl.sh" set-stage "$K" fix; then
+      "$SF/bin/lock.sh" release "pr-$PR"
+      echo "skip $K PR $PR: could not set the claim stage to fix before releasing the slot"
+      log "$K" remediate "could not set the claim stage to fix for PR $PR, skipping"
+      unlock_claim; continue
+    fi
+  fi
   unlock_claim
   "$SF/bin/run.sh" "$K" fix "$FIX_MODEL" "$BLOCKER_FILE"; RC=$?
   if [ "$RC" = 5 ]; then

@@ -5,6 +5,7 @@
 #   stage review, reviewRoute bot, no botReplyAt : bot review running inside stageRouting.botReplyTimeoutMinutes -> skip
 #     and use no attempt; past the timeout -> fall back to the worker route once. Decided before the attempt cap.
 #   attempts >= limits.maxRemediationAttempts : released with needs-human
+#   a handed-back owner ask (needs-human removed from the Linear ticket) : owner ask fields cleared, attempts reset to 0, resume as today
 # Reset = comment, issue back to $RESET_STATE, claim released (intake may claim it again and reuses the worktree).
 # The chat that relaunches a stage receives its worker_done mail and continues the pipeline per PLAYBOOK.md.
 . "$(dirname "$0")/lib.sh"
@@ -173,6 +174,17 @@ for K in $("$SF/bin/claimctl.sh" active); do
      fi
      ;;
   esac
+  HANDBACK_RC=0
+  handback_check "$K" "$F" "$DRY" || HANDBACK_RC=$?
+  if [ "$HANDBACK_RC" = 2 ]; then
+    echo "skip $K: could not read the Linear labels of $K"
+    log "$K" recover "could not read the Linear labels of $K, skipping"
+    unlock_claim; continue
+  fi
+  if [ "$HANDBACK_RC" = 0 ]; then
+    if [ "$DRY" = 1 ]; then unlock_claim; continue; fi
+    A=$(jq -r '.attempts // 0' "$F")
+  fi
   if [ "$A" -ge "$MAXA" ]; then
     if [ $DRY = 1 ]; then echo "WOULD release $K with needs-human: $A recovery attempts used"; unlock_claim; else reset_claim "$K" "no live worker after $A recovery attempts" needs-human; unlock_claim; echo "released $K (needs-human)"; fi; continue; fi
   case $STAGE in
