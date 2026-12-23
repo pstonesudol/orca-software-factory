@@ -168,7 +168,14 @@ STUB_LIST_JSON="$(labelled_list)"; export STUB_LIST_JSON
 export STUB_VIEW_ISFORK=false STUB_VIEW_CANPUSH=false
 run_check --dry
 ok "--dry on a conflicted watched pull request lists it and exits 0" "[ $RC = 0 ] && printf '%s\n' \"\$OUT\" | grep -qx 'conflict test-app 5 headsha5 basetip000'"
-ok "--dry writes no state file and posts no comment" "[ ! -e '$S5' ] && [ ! -d '$SFT/state/watch' ] && ! grep -q '^gh pr comment' '$STUB_LOG'"
+ok "--dry writes no state file, no factory log and posts no comment" "[ ! -e '$S5' ] && [ ! -d '$SFT/state/watch' ] && [ ! -e '$SFT/logs/factory.jsonl' ] && ! grep -q '^gh pr comment' '$STUB_LOG'"
+
+echo "--- 4b: --dry on a read failure still reports to stderr, exits 2 and writes no factory log"
+clear_state
+export STUB_LIST_FAIL=1
+run_check --dry
+ok "--dry with a failed list read exits 2 and prints the error to stderr" "[ $RC = 2 ] && ! printf '%s' \"\$OUT\" | grep -q '^conflict ' && printf '%s' \"\$ERR\" | grep -q 'could not list'"
+ok "--dry with a failed list read leaves no factory log" "[ ! -e '$SFT/logs/factory.jsonl' ]"
 
 echo "--- 5: watch.enabled controls labelled pull requests, factory branches always covered"
 clear_state

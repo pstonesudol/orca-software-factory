@@ -26,6 +26,9 @@ for arg in "$@"; do
     *) echo "usage: post-merge-check.sh [--dry]" >&2; exit 2;;
   esac
 done
+watch_log() {
+  [ "$DRY" = 1 ] || log "" watch "$@"
+}
 
 FORK_MARKER='<!-- factory-post-merge-check: fork-conflict -->'
 ERRFILE=$(mktemp "${TMPDIR:-/tmp}/post-merge-check.XXXXXX") || ERRFILE=""
@@ -103,19 +106,19 @@ fi
 if [ "$LIST_RC" -ne 0 ]; then
   REASON=$(err_reason)
   echo "error: could not list open pull requests for $REPO_GH: $REASON" >&2
-  log "" watch "could not list open pull requests for $REPO_GH: $REASON"
+  watch_log "could not list open pull requests for $REPO_GH: $REASON"
   exit 2
 fi
 if ! printf '%s' "$RAW" | jq -e 'type=="array"' >/dev/null 2>&1; then
   REASON="pull request list for $REPO_GH is not an array"
   echo "error: $REASON" >&2
-  log "" watch "$REASON"
+  watch_log "$REASON"
   exit 2
 fi
 COUNT=$(printf '%s' "$RAW" | jq 'length')
 if [ "$FORGE" != gitlab ] && [ "$COUNT" -ge 100 ]; then
   echo "note: the pull request list for $REPO_GH reached the 100 cap, it may be incomplete"
-  log "" watch "pull request list for $REPO_GH reached the 100 cap, may be incomplete"
+  watch_log "pull request list for $REPO_GH reached the 100 cap, may be incomplete"
 fi
 
 WATCH_ON=0
@@ -174,7 +177,7 @@ while [ "$i" -lt "$COUNT" ]; do
         if [ "$RE_RC" -ne 0 ] || ! printf '%s' "$REREAD" | jq -e 'type=="object"' >/dev/null 2>&1; then
           REASON=$(err_reason)
           echo "error: could not read the merge state for PR $PR: $REASON" >&2
-          log "" watch "could not read the merge state for PR $PR: $REASON"
+          watch_log "could not read the merge state for PR $PR: $REASON"
           FAILED=1
           MERGEABLE=read_failed
           break
@@ -206,7 +209,7 @@ while [ "$i" -lt "$COUNT" ]; do
   if [ "$FV_RC" -ne 0 ] || ! printf '%s' "$FORK_VIEW" | jq -e 'type=="object"' >/dev/null 2>&1; then
     REASON=$(err_reason)
     echo "error: could not read fork fields for PR $PR: $REASON" >&2
-    log "" watch "could not read fork fields for PR $PR: $REASON"
+    watch_log "could not read fork fields for PR $PR: $REASON"
     FAILED=1
     continue
   fi
@@ -244,7 +247,7 @@ while [ "$i" -lt "$COUNT" ]; do
         if [ "$CM_RC" -ne 0 ] || ! printf '%s' "$COMMENTS" | jq -e 'type=="array"' >/dev/null 2>&1; then
           REASON=$(err_reason)
           echo "error: could not read comments for PR $PR: $REASON" >&2
-          log "" watch "could not read comments for PR $PR: $REASON"
+          watch_log "could not read comments for PR $PR: $REASON"
           FAILED=1
         else
           if [ "$WHOAMI_TRIED" = 0 ]; then
@@ -254,7 +257,7 @@ while [ "$i" -lt "$COUNT" ]; do
             if [ -z "$FACTORY_LOGIN" ]; then
               REASON=$(err_reason)
               echo "error: could not read the factory account login for PR $PR: $REASON" >&2
-              log "" watch "could not read the factory account login for PR $PR: $REASON"
+              watch_log "could not read the factory account login for PR $PR: $REASON"
               WHOAMI_FAILED=1
             fi
           fi
@@ -264,7 +267,7 @@ while [ "$i" -lt "$COUNT" ]; do
             'any(.[]; ((.author // "") == $me) and ((.body // "") | (type == "string" and contains($m))))' >/dev/null 2>&1; then
             if ! record_fork_marker "$PR"; then
               echo "warning: could not record the fork comment marker for PR $PR" >&2
-              log "" watch "could not record the fork comment marker for PR $PR"
+              watch_log "could not record the fork comment marker for PR $PR"
             fi
           else
             BODY="This pull request conflicts with its base branch \`$BASE\`, and the factory cannot push to this fork. Please update the branch with the base branch.
@@ -272,14 +275,14 @@ ${FORK_MARKER}
 Authored by AI"
             : > "${ERRFILE:-/dev/null}"
             if cr_comment "$REPO_GH" "$PR" --body "$BODY" >/dev/null 2>"${ERRFILE:-/dev/null}"; then
-              log "" watch "commented on fork PR $PR (base branch $BASE)"
+              watch_log "commented on fork PR $PR (base branch $BASE)"
               if ! record_fork_posted "$PR" "$HEAD"; then
                 echo "warning: could not record the fork comment for PR $PR" >&2
-                log "" watch "could not record the fork comment for PR $PR"
+                watch_log "could not record the fork comment for PR $PR"
               fi
             else
               REASON=$(err_reason)
-              log "" watch "failed to comment on fork PR $PR: $REASON"
+              watch_log "failed to comment on fork PR $PR: $REASON"
               echo "warning: could not comment on fork PR $PR, will retry on a later run" >&2
             fi
           fi
@@ -308,7 +311,7 @@ Authored by AI"
       TIP=""
       REASON=$(err_reason)
       echo "error: could not read the $BASE branch tip for PR $PR: $REASON" >&2
-      log "" watch "could not read the $BASE branch tip for PR $PR: $REASON"
+      watch_log "could not read the $BASE branch tip for PR $PR: $REASON"
       FAILED=1
     else
       TIP="$TIP_OUT"
@@ -334,11 +337,11 @@ Authored by AI"
   else
     echo "conflict $PROJECT_SLUG $PR $HEAD $TIP"
     RESULTS=$((RESULTS+1))
-    log "" watch "listed conflict for PR $PR ($PROJECT_SLUG): head $HEAD base tip $TIP"
+    watch_log "listed conflict for PR $PR ($PROJECT_SLUG): head $HEAD base tip $TIP"
     if [ "$DRY" = 0 ]; then
       if ! record_listing "$PR" "$HEAD" "$TIP"; then
         echo "warning: could not record the conflict for PR $PR in $SFILE" >&2
-        log "" watch "could not record the conflict for PR $PR in $SFILE"
+        watch_log "could not record the conflict for PR $PR in $SFILE"
       fi
     fi
   fi
