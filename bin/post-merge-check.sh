@@ -39,10 +39,11 @@ release_pr_lock() {
 }
 acquire_pr_lock() { # PR
   local name="pr-$1"
+  LOCKED_NAME="$name"
   if "$SF/bin/lock.sh" acquire "$name" "$LOCK_OWNER" >/dev/null 2>&1; then
-    LOCKED_NAME="$name"
     return 0
   fi
+  LOCKED_NAME=""
   return 1
 }
 cleanup() {
