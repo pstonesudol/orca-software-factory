@@ -13,7 +13,6 @@
 #   glossary-suite was added in this change and timed locally (subsecond, recorded as 1).
 #   orca-factory-suite was added in a later change and timed locally too
 #   (36 seconds, fake HOME and template copies).
-#   status-remote-suite was added in this change and timed locally (8 seconds).
 # Format: <suite-name><TAB><seconds>. A suite with no row gets the default weight of 60.
 approval-suite	29
 approval-sweep-suite	12
@@ -56,7 +55,6 @@ shard-suites-suite	1
 skip-suite	9
 stage-suite	4
 status-contract-suite	2
-status-remote-suite	8
 status-suite	19
 stub-suite	16
 two-repo-suite	13
