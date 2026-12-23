@@ -1,0 +1,113 @@
+#!/bin/bash
+# intake-pause.sh set OWNER REASON MINUTES   pause new intake work until now plus MINUTES
+# intake-pause.sh clear [OWNER]               clear any pause, or only one owned by OWNER
+# intake-pause.sh show                        print owner reason expiresAt for a live pause
+# intake-pause.sh active                      exit 0 when a pause is live, 1 otherwise
+# The pause lives in state/intake-pause.json with an owner, reason and expiry, separate from
+# intake-policy.json, so running stages, reviews, fixes and approved merges keep working.
+# The flag is global, so load lib.sh without requiring a single-project selection or reading the policy.
+FACTORY_DEFER_PROJECT=1
+. "$(dirname "$0")/lib.sh"
+PAUSE_FILE="$SF/state/intake-pause.json"
+
+usage() { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; }
+epoch_to_iso() { date -u -r "$1" +%FT%TZ 2>/dev/null || date -u -d "@$1" +%FT%TZ; }
+pause_clear_expired() {
+  rm -f "$PAUSE_FILE" 2>/dev/null || true
+  log "" intake-pause "intake pause expired and cleared"
+}
+# Sets PAUSE_OWNER, PAUSE_REASON and PAUSE_EXPIRES for a live pause and returns 0.
+# A passed expiry, missing owner or expiresAt, or invalid JSON is removed and logged.
+pause_live_fields() {
+  local owner reason expires_at now exp
+  [ -f "$PAUSE_FILE" ] || return 1
+  if ! jq -e 'type == "object"' "$PAUSE_FILE" >/dev/null 2>&1; then
+    pause_clear_expired
+    return 1
+  fi
+  owner=$(jq -r 'if (.owner|type)=="string" then .owner else "" end' "$PAUSE_FILE" 2>/dev/null)
+  expires_at=$(jq -r 'if (.expiresAt|type)=="string" then .expiresAt else "" end' "$PAUSE_FILE" 2>/dev/null)
+  reason=$(jq -r 'if (.reason|type)=="string" then .reason else "" end' "$PAUSE_FILE" 2>/dev/null)
+  if [ -z "$owner" ] || [ -z "$expires_at" ]; then
+    pause_clear_expired
+    return 1
+  fi
+  exp=$(iso_to_epoch "$expires_at" 2>/dev/null) || { pause_clear_expired; return 1; }
+  now=$(now_epoch)
+  if [ "$now" -ge "$exp" ]; then
+    pause_clear_expired
+    return 1
+  fi
+  PAUSE_OWNER=$owner
+  PAUSE_REASON=$reason
+  PAUSE_EXPIRES=$expires_at
+  return 0
+}
+
+CMD="${1:-}"
+[ $# -gt 0 ] && shift
+case "$CMD" in
+  set)
+    [ $# -ge 3 ] || { usage >&2; exit 2; }
+    OWNER=$1; REASON=$2; MINUTES=$3
+    if [ -z "$OWNER" ]; then
+      echo "intake-pause: refusing: owner must not be empty" >&2
+      exit 1
+    fi
+    case "$MINUTES" in
+      ''|*[!0-9]*)
+        echo "intake-pause: refusing: minutes must be a number: $MINUTES" >&2
+        exit 1;;
+    esac
+    if pause_live_fields; then
+      if [ "$PAUSE_OWNER" != "$OWNER" ]; then
+        echo "intake-pause: refusing: intake is paused by $PAUSE_OWNER until $PAUSE_EXPIRES ($PAUSE_REASON)" >&2
+        exit 1
+      fi
+    fi
+    NOW=$(now_epoch)
+    EXP=$((NOW + MINUTES * 60))
+    SET_AT=$(epoch_to_iso "$NOW")
+    EXPIRES_AT=$(epoch_to_iso "$EXP")
+    mkdir -p "$SF/state" || exit 1
+    TMP=$(mktemp "$SF/state/.intake-pause.json.XXXXXX") || exit 1
+    if jq -nc --arg owner "$OWNER" --arg reason "$REASON" --arg setAt "$SET_AT" --arg expiresAt "$EXPIRES_AT" \
+      '{owner:$owner,reason:$reason,setAt:$setAt,expiresAt:$expiresAt}' > "$TMP" && mv -f "$TMP" "$PAUSE_FILE"; then
+      exit 0
+    fi
+    rm -f "$TMP"
+    echo "intake-pause: failed to write $PAUSE_FILE" >&2
+    exit 1;;
+  clear)
+    OWNER="${1:-}"
+    if [ ! -f "$PAUSE_FILE" ]; then
+      exit 0
+    fi
+    if [ -n "$OWNER" ]; then
+      CUR=$(jq -r 'if (.owner|type)=="string" then .owner else "" end' "$PAUSE_FILE" 2>/dev/null)
+      if [ "$CUR" != "$OWNER" ]; then
+        exit 1
+      fi
+    fi
+    rm -f "$PAUSE_FILE"
+    exit 0;;
+  show)
+    if pause_live_fields; then
+      printf '%s %s %s\n' "$PAUSE_OWNER" "$PAUSE_REASON" "$PAUSE_EXPIRES"
+      exit 0
+    fi
+    exit 1;;
+  active)
+    if pause_live_fields; then
+      exit 0
+    fi
+    exit 1;;
+  ""|-h|--help)
+    usage
+    [ -n "$CMD" ] && exit 0
+    exit 2;;
+  *)
+    echo "intake-pause: unknown command: $CMD" >&2
+    usage >&2
+    exit 2;;
+esac

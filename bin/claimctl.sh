@@ -32,6 +32,11 @@ case $cmd in
     echo "claim $K refused: install-fix is running (lock install is held)" >&2
     exit 1
   fi
+  if [ -x "$SF/bin/intake-pause.sh" ] && P_INFO=$("$SF/bin/intake-pause.sh" show 2>/dev/null); then
+    P_OWNER=${P_INFO%% *}; P_EXP=${P_INFO##* }; P_REASON=${P_INFO#* }; P_REASON=${P_REASON% *}
+    echo "claim $K refused: intake is paused by $P_OWNER until $P_EXP ($P_REASON)" >&2
+    exit 1
+  fi
   check_blockers "$K" || exit $?
   D=$(claim_dir "$K")
   N=$(date -u +%FT%TZ)

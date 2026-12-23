@@ -8,6 +8,11 @@ if [ -x "$SF/bin/lock.sh" ] && "$SF/bin/lock.sh" show install >/dev/null 2>&1; t
   echo "idea claim $K refused: install-fix is running (lock install is held)" >&2
   exit 1
 fi
+if [ -x "$SF/bin/intake-pause.sh" ] && P_INFO=$("$SF/bin/intake-pause.sh" show 2>/dev/null); then
+  P_OWNER=${P_INFO%% *}; P_EXP=${P_INFO##* }; P_REASON=${P_INFO#* }; P_REASON=${P_REASON% *}
+  echo "idea claim $K refused: intake is paused by $P_OWNER until $P_EXP ($P_REASON)" >&2
+  exit 1
+fi
 D=$(claim_dir "$K")
 if [ -d "$D" ] && [ "$(jq -r .stage "$D/state.json" 2>/dev/null)" != "released" ] && [ "$(jq -r .stage "$D/state.json" 2>/dev/null)" != "done" ]; then echo "$K already claimed"; exit 1; fi
 rm -rf "$D"; mkdir_lock "$D" || { echo "$K already claimed"; exit 1; }
