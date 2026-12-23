@@ -17,8 +17,9 @@
 # factoryLabelRemovalPr) and retried on a later sweep; each pending record proves only its own label is factory-added so
 # it is never read as an owner hold, a pull request pending record matches only the pull request it names, and a
 # pending ticket removal is skipped and cleared once an owner ask starts so the escalation ticket label is never
-# removed while a pending pull request removal is kept and retried because ask_owner never owns the pull request
-# label. security, an
+# removed while a pending pull request removal is kept and retried after an owner ask because ask_owner never owns the
+# pull request label; both pending retries are skipped under an owner hold or an unanswered owner question so a label
+# the owner added for that hold is never removed. security, an
 # owner hold after the marker, or needs-human without the marker or its own pending removal all stay owner-only. --dry
 # writes nothing, including no pending record and no label retry.
 # Exit codes: 0 for every reported, started, asked or skipped item. 2 only when the script itself cannot run.
@@ -229,13 +230,19 @@ while [ "$i" -lt "$COUNT" ]; do
     || [ "$(jq -r '(. as $s | (($s.heldQuestions // []) | type) == "array" and (($s.heldQuestions // []) | length) > 0 and (($s.heldAnswer // "") == ""))' "$F" 2>/dev/null)" = true ]; then
     OWNER_HELD=1
   fi
+  HOLD_PRECEDENCE=0
+  if [ "$(jq -r '.onHold // false' "$F")" = true ] \
+    || [ "$(jq -r '(. as $s | (($s.heldQuestions // []) | type) == "array" and (($s.heldQuestions // []) | length) > 0 and (($s.heldAnswer // "") == ""))' "$F" 2>/dev/null)" = true ]; then
+    HOLD_PRECEDENCE=1
+  fi
   TICKET_LABELS_READ=0
   LJ=""
   LLABELS=""
   # security keeps precedence over a pending factory label removal: check the Linear labels before any retry removes
   # needs-human from a security ticket. A pending pull request removal is still retried after an owner ask because
-  # ask_owner only owns the Linear ticket label.
-  if [ "$PENDING_PR_LABEL" = true ] || { [ "$OWNER_HELD" = 0 ] && [ "$PENDING_TICKET_LABEL" = true ]; }; then
+  # ask_owner only owns the Linear ticket label, but an owner hold or an unanswered owner question keeps precedence.
+  if { [ "$PENDING_PR_LABEL" = true ] && [ "$HOLD_PRECEDENCE" = 0 ]; } \
+    || { [ "$OWNER_HELD" = 0 ] && [ "$PENDING_TICKET_LABEL" = true ]; }; then
     LJ=$(retry orca linear issue "$K" --json 2>/dev/null)
     if ! printf '%s' "$LJ" | jq -e '.result.issue.identifier' >/dev/null 2>&1; then
       echo "skip $K PR $PR: could not read the Linear labels of $K"
@@ -249,7 +256,8 @@ while [ "$i" -lt "$COUNT" ]; do
     fi
   fi
   if [ "$DRY" = 1 ]; then
-    if { [ "$OWNER_HELD" = 0 ] && [ "$PENDING_TICKET_LABEL" = true ]; } || [ "$PENDING_PR_LABEL" = true ]; then
+    if { [ "$OWNER_HELD" = 0 ] && [ "$PENDING_TICKET_LABEL" = true ]; } \
+      || { [ "$PENDING_PR_LABEL" = true ] && [ "$HOLD_PRECEDENCE" = 0 ]; }; then
       echo "WOULD retry the factory-added needs-human label removal for $K PR $PR"
     fi
   else
@@ -265,7 +273,7 @@ while [ "$i" -lt "$COUNT" ]; do
         log "$K" remediate "retry failed to remove factory-added needs-human label from $K for PR $PR"
       fi
     fi
-    if [ "$PENDING_PR_LABEL" = true ]; then
+    if [ "$PENDING_PR_LABEL" = true ] && [ "$HOLD_PRECEDENCE" = 0 ]; then
       PR_LABEL_RETRIED=1
       REMOVAL_PR=$PENDING_PR_REMOVAL_TARGET
       [ -n "$REMOVAL_PR" ] || REMOVAL_PR=$PR

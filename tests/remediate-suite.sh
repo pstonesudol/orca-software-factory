@@ -793,12 +793,18 @@ ok "needs-human without a marker still starts nothing" "[ $rc = 0 ] && ! grep -q
 rm -f "$STUB_LINEAR_LABELS_FILE"
 
 claim released 0
-jq '.onHold=true | .factoryLabelRemovalTicketPending=true' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+jq '.onHold=true | .factoryLabelRemovalTicketPending=true | .factoryLabelRemovalPrPending=true | .factoryLabelRemovalPr=5' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
 prlist "[$(entry 5 factory/ENG-1 '["needs-human"]' clean)]"
 rc=$(STUB_UNRESOLVED_THREADS=1 run)
-ok "a pending record with an owner hold starts nothing, removes no label and keeps the record" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'linear label remove' '$STUB_LOG' && ! grep -q -- '--remove-label needs-human' '$STUB_LOG' && jq -e '.factoryLabelRemovalTicketPending==true' '$F' >/dev/null"
+ok "a pending record with an owner hold starts nothing, removes no label and keeps the records" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'linear label remove' '$STUB_LOG' && ! grep -q -- '--remove-label needs-human' '$STUB_LOG' && jq -e '.factoryLabelRemovalTicketPending==true and .factoryLabelRemovalPrPending==true and .factoryLabelRemovalPr==5' '$F' >/dev/null"
 rm -f "$STUB_LINEAR_LABELS_FILE"
+
+claim released 0
+jq '.heldQuestions=["Which billing plan should apply?"] | .factoryLabelRemovalPrPending=true | .factoryLabelRemovalPr=5' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '["needs-human"]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "a pending pull request label removal with an unanswered owner question starts nothing, removes no label and keeps the record" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q -- '--remove-label needs-human' '$STUB_LOG' && jq -e '.factoryLabelRemovalPrPending==true and .factoryLabelRemovalPr==5' '$F' >/dev/null"
 
 echo "--- 29: a factory-parked claim whose attempts are used up asks the owner and starts no worker"
 claim released 2
