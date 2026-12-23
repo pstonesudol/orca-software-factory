@@ -17,7 +17,11 @@
 # Normalised JSON shapes. Callers only ever see these field names, never a forge-specific one:
 #   cr_view REPO NUMBER FIELDS   -> one object holding only the FIELDS asked for (a comma list of):
 #     number, url, state (open|closed|merged), title, body, headSha, headBranch, baseBranch,
-#     labels (array of string), mergeable (clean|conflict|behind|blocked|unstable|draft|has_hooks|unknown, or the raw
+#     labels (array of string), isFork (boolean: the change request comes from another repository; on GitLab a missing
+#     source project id with a readable target is treated as a fork), canPush (boolean: the forge grants the factory
+#     account push access to a fork's head branch; for a same-repository change request this may be false even though
+#     the factory can push, so callers only read it when isFork is true; a missing or unreadable forge value is false,
+#     so it cannot push), isDraft (boolean: the change request is a draft), mergeable (clean|conflict|behind|blocked|unstable|draft|has_hooks|unknown, or the raw
 #     forge-reported value lowercased for any value not in that list; only "unknown" is a signal to retry and wait),
 #     diffBaseSha (GitLab only, null on GitHub: the merge request diff_refs.base_sha its diff is currently based on),
 #     mergedAt, createdAt, mergeCommitSha (null until merged), files (array of {path, previousPath, additions, deletions};
@@ -32,8 +36,10 @@
 #   cr_label_events REPO NUMBER LABEL -> array of {label, action, at} for the label events on that change request that
 #     name LABEL, oldest first. action uses one vocabulary on both forges: "labeled" when the label is added and
 #     "unlabeled" when it is removed.
-#   cr_checks REPO NUMBER       -> array of {name, state}, state one of pass, fail, pending, other (a terminal result that
-#     is neither a pass nor one of the fail-fast conclusions; treated the same as pending by the merge gate). On GitLab
+#   cr_checks REPO NUMBER       -> array of {name, state, at}, state one of pass, fail, pending, other (a terminal result
+#     that is neither a pass nor one of the fail-fast conclusions; treated the same as pending by the merge gate), at the
+#     ISO-8601 time the run began (the zero timestamp is treated as missing, so at is null when no real one is present),
+#     used by the merge gate to pick the newest started run of a check name. On GitLab
 #     these are the head pipeline's jobs (merge request pipeline or branch pipeline, whichever GitLab attached as the
 #     head_pipeline), matched by name against checksRe exactly like GitHub check names.
 #   cr_list_comments REPO NUMBER -> array of {id, author, authorIsBot, body, createdAt}. On GitLab these are the merge
