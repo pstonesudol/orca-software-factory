@@ -52,9 +52,15 @@ case $cmd in
     else
       case "$S" in
         released|done)
+          # A dispatch the claim never confirmed stopped would otherwise be dropped here with
+          # no reference left to retry it, so it moves into staleDispatchIds instead of being lost.
           if jq --arg n "$N" \
-            '.kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
-             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .skipped, .skipReasons, .factoryReleaseReason)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+            '(((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end)
+               + (if ((.dispatchId? // "") != "") and ((.stoppedDispatchId? // "") != .dispatchId) then [.dispatchId] else [] end)) | unique) as $stale
+             | (if ($stale | length) > 0 then .staleDispatchIds = $stale else del(.staleDispatchIds) end)
+             | del(.staleDispatchId, .dispatchStage)
+             | .kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
+             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .skipped, .skipReasons, .factoryReleaseReason)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
             RC=0
           else
             echo "claim $K: failed to update $F" >&2
@@ -72,16 +78,43 @@ case $cmd in
   "$(dirname "$0")/lock.sh" release "claim-$PROJECT_SLUG-$K";;
  set-stage)
   F="$(claim_dir "$K")/state.json"; [ -f "$F" ] || { echo "no claim $K" >&2; exit 1; }
-  jq --arg s "$3" --arg d "${4:-}" --arg n "$(date -u +%FT%TZ)" \
-    '.stage=$s | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .factoryReleaseReason) | (if $d!="" then .dispatchId=$d else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
+  NEW_D="${4:-}"
+  CUR_D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null)
+  OLD_STAGE=$(jq -r '.stage // empty' "$F" 2>/dev/null)
+  # A new dispatch takes over .dispatchId below, so a worker whose stage moved on is kept in
+  # staleDispatchIds for the idle sweep when it is not stopped here (an unreported worker is
+  # left alone, and a failed release or stop is retried later). Without a new dispatch the
+  # current dispatchId stays put and dispatchStage keeps the stage that worker was started for,
+  # so claimctl knows the claim has moved past that stage.
+  if [ -n "$CUR_D" ] && [ "$CUR_D" != "$NEW_D" ]; then
+    stop_stage_worker "$K" "stage moved to $3"
+    if [ -n "$NEW_D" ] && [ "$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)" != "$CUR_D" ]; then
+      add_stale_dispatch "$K" "$CUR_D"
+    fi
+  fi
+  jq --arg s "$3" --arg d "$NEW_D" --arg cur "$CUR_D" --arg old "$OLD_STAGE" --arg n "$(date -u +%FT%TZ)" \
+    '.stage=$s | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .factoryReleaseReason)
+     | if $d != "" and $d != $cur then
+         (del(.stoppedDispatchId, .workerStoppedAt) | .dispatchId=$d | .dispatchStage=$s)
+       elif $d != "" then
+         .
+       elif $cur != "" then
+         .dispatchStage = (if (.dispatchStage // "") != "" then .dispatchStage
+                           elif $old != "" and $old != "done" and $old != "released" then $old
+                           else "" end)
+         | if .dispatchStage == "" then del(.dispatchStage) else . end
+       else del(.dispatchStage) end' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  release)
   F="$(claim_dir "$K")/state.json"
   # FACTORY_RELEASE_REASON marks a release the factory itself caused while adding needs-human, so
   # bin/remediate.sh can distinguish it from an owner hold; a plain release clears any stale marker.
-  jq --arg s "$3" --arg r "${4:-}" --arg n "$(date -u +%FT%TZ)" '
+  stop_stage_worker "$K" "claim released ($3)"
+  STOPPED_D=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)
+  jq --arg s "$3" --arg r "${4:-}" --arg n "$(date -u +%FT%TZ)" --arg sd "$STOPPED_D" '
     .stage=$s | .updatedAt=$n | .releasedAt=$n
     | (if $r != "" then .factoryReleaseReason=$r else del(.factoryReleaseReason) end)
-    | del(.onHold, .overlapPr, .overlapIssue, .blockerIssue, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
+    | del(.onHold, .overlapPr, .overlapIssue, .blockerIssue, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails)
+    | (if $sd!="" then .stoppedDispatchId=$sd else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  active|held) # active|held [impl|idea|all] [--summary]: default impl claims (these use the concurrency slots)
   filter=impl; summary=0
   for a in "${@:2}"; do

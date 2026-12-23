@@ -32,8 +32,41 @@ echo "orca $*" >> "$STUB_LOG"
 case "$*" in
   "linear issue "*) echo '{"result":{"issue":{"identifier":"ENG-1","labels":[],"title":"Stuck check","description":"Test claim."},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}';;
   "orchestration worker-show "*)
-    if [ -n "$STUB_WORKER_JSON" ]; then printf '%s\n' "$STUB_WORKER_JSON"; else echo '{"ok":false,"result":{"stage":"settled"}}'; fi
+    d=""; shift 2
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    if [ -n "${WATCHDOG_WORKER_FAIL_AFTER:-}" ]; then
+      c=$(cat "$STUB_LOG.ws-count" 2>/dev/null || echo 0)
+      c=$((c + 1))
+      printf '%s\n' "$c" > "$STUB_LOG.ws-count"
+      if [ "$c" -gt "$WATCHDOG_WORKER_FAIL_AFTER" ]; then echo 'simulated worker-show failure' >&2; exit 1; fi
+    fi
+    if [ -n "$STUB_WORKER_JSON" ]; then
+      printf '%s\n' "$STUB_WORKER_JSON"
+    else
+      case "${WATCHDOG_WORKER_MODE:-none}" in
+        working)
+          # lastObservedAt 0 makes this a stalled silent worker under the watchdog gate, so it
+          # reaches the release path whose terminal stop the DEV-571 checks cover.
+          printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"dispatched","completedAt":null,"progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"ready","stage":"input_accepted","updatedAt":"2026-01-01T00:00:00Z"},"projection":{"stage":{"worker":"ready","dispatch":"dispatched","detail":"input_accepted","activity":"working"},"liveness":{"verdict":"live","source":"execution_host"},"evidence":{"lastObservedAt":0},"resource":{"releaseState":"not_requested","terminalState":"active"},"nextAction":{"kind":"none","argv":[]}}}}' "$d" "$d";;
+        settled)
+          printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"completed","completedAt":"2026-01-01T00:00:00Z","progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"succeeded","stage":"settled","updatedAt":"2026-01-01T00:00:00Z"},"projection":{"stage":{"worker":"succeeded","dispatch":"completed","detail":"settled","activity":"unknown"},"liveness":{"verdict":"exited","source":"execution_host"},"resource":{"releaseState":"not_requested","terminalState":"reclaimable"},"nextAction":{"kind":"release","argv":["orchestration","worker-release","--dispatch","%s"]}},"terminalResource":{"releaseState":"not_requested"}}}' "$d" "$d" "$d";;
+        *) echo '{"ok":false,"result":{"stage":"settled"}}';;
+      esac
+    fi
     [ -n "$STUB_WORKER_RC" ] && exit "$STUB_WORKER_RC";;
+  "orchestration worker-stop "*)
+    d=""; shift 2
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    [ "${WATCHDOG_WORKER_STOP_FAIL:-0}" = 1 ] && { echo '{"ok":false,"error":"stub worker-stop failure"}'; exit 1; }
+    case "${WATCHDOG_WORKER_STOP_RESULT:-closed}" in
+      already) printf '{"ok":true,"result":{"dispatchId":"%s","state":"succeeded","alreadySettled":true,"processAction":"none"}}\n' "$d";;
+      open) printf '{"ok":true,"result":{"dispatchId":"%s","state":"stopped","alreadySettled":false,"processAction":"none"}}\n' "$d";;
+      *) printf '{"ok":true,"result":{"dispatchId":"%s","state":"stopped","alreadySettled":false,"processAction":"closed_agent_terminal"}}\n' "$d";;
+    esac;;
+  "orchestration worker-release "*)
+    d=""; shift 2
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    printf '{"ok":true,"result":{"dispatchId":"%s","state":"released","processAction":"none"}}\n' "$d";;
 esac
 exit 0
 EOF
@@ -433,9 +466,12 @@ ok "live silent worker: stopped and released, log names the silence" "grep -q 'l
 # 5. Live and active, but past the 180 minute hard cap: stopped and released.
 state dev "$OLD240" "$OLD240" "$OLD240"; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json live working "$OBS1") "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-hardcap-dry" 2>&1
+ok "past hard cap: decided before any worker probe" "grep -q 'WOULD release ENG-1: stage dev idle .*ran 24[0-9]m, past the 180m hard cap' '$T/log/watchdog-hardcap-dry' && ! grep -q 'worker-show' '$STUB_LOG'"
+state dev "$OLD240" "$OLD240" "$OLD240"; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_JSON=$(worker_json live working "$OBS1") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-hardcap" 2>&1
 ok "past hard cap: live active worker is stopped and released, line names the cap" "grep -q 'ran 24[0-9]m, past the 180m hard cap' '$T/log/watchdog-hardcap' && grep -q 'ran 24[0-9]m, past the 180m hard cap' '$SFT/logs/factory.jsonl' && grep -q 'orca orchestration worker-stop --dispatch disp-1' '$STUB_LOG' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null"
-ok "past hard cap: decided before any worker probe" "! grep -q 'worker-show' '$STUB_LOG'"
 
 # 6. Probe failure: first sweep keeps the claim and records one attempt, second releases; dry writes nothing.
 state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
@@ -467,7 +503,7 @@ ok "live with null lastObservedAt and a dispatch status: empty fields stay empty
 state dev "$OLD240" "$OLD240" "$OLD240"; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_RC=1 "$SFT/bin/watchdog.sh" > "$T/log/watchdog-probefail-cap" 2>&1
-ok "probe failure past hard cap: released first try, hard cap reason wins" "grep -q 'ran 24[0-9]m, past the 180m hard cap' '$T/log/watchdog-probefail-cap' && ! grep -q 'status could not be read' '$T/log/watchdog-probefail-cap' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null && ! grep -q 'worker-show' '$STUB_LOG'"
+ok "probe failure past hard cap: released first try, hard cap reason wins" "grep -q 'ran 24[0-9]m, past the 180m hard cap' '$T/log/watchdog-probefail-cap' && ! grep -q 'status could not be read' '$T/log/watchdog-probefail-cap' && grep -q 'needs-human' '$STUB_LOG' && grep -q 'orca orchestration worker-stop --dispatch disp-1' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null"
 
 # 8. Exempt claims still never time out and are never probed.
 for exempt in awaiting-approval owner overlap-pr overlap-issue blocker; do
@@ -552,7 +588,7 @@ state qa "$OLD" "$OLD" "$OLD"; set_pr 5; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_JSON=$(worker_json live working "$OBS2") STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_OLD" \
   "$SFT/bin/watchdog.sh" > "$T/log/watchdog-live-ci-past" 2>&1
-ok "pending CI past ciWaitMaxMinutes releases despite a live active worker" "grep -q '^released ENG-1: stage qa idle' '$T/log/watchdog-live-ci-past' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null && ! grep -q 'worker-show' '$STUB_LOG'"
+ok "pending CI past ciWaitMaxMinutes releases despite a live active worker" "grep -q '^released ENG-1: stage qa idle' '$T/log/watchdog-live-ci-past' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null && ! grep -q 'live and active' '$T/log/watchdog-live-ci-past'"
 state qa "$OLD" "$OLD" "$OLD"; set_pr 5; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_JSON=$(worker_json live working "$OBS2") STUB_CHECKS_RC=3 STUB_PUSHED_AT="$PUSHED_OLD" \
@@ -595,7 +631,7 @@ ok "backgroundWait (real): old lastObservedAt on a live working worker is kept, 
 state dev "$OLD240" "$OLD240" "$OLD240"; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_JSON=$(worker_json_bg live working "$BGW_OBS90" "$BG_WAIT") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-bgwait-hardcap" 2>&1
-ok "backgroundWait past the hard cap: released, log names the cap, no probe" "grep -q 'ran 24[0-9]m, past the 180m hard cap' '$T/log/watchdog-bgwait-hardcap' && grep -q 'orca orchestration worker-stop --dispatch disp-1' '$STUB_LOG' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null && ! grep -q 'worker-show' '$STUB_LOG'"
+ok "backgroundWait past the hard cap: released, log names the cap, backgroundWait not consulted" "grep -q 'ran 24[0-9]m, past the 180m hard cap' '$T/log/watchdog-bgwait-hardcap' && grep -q 'orca orchestration worker-stop --dispatch disp-1' '$STUB_LOG' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null && ! grep -q 'backgroundWait' '$T/log/watchdog-bgwait-hardcap'"
 
 # 4c. Old lastObservedAt without backgroundWait: stopped and released as today.
 state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
@@ -620,5 +656,54 @@ state fix "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_JSON=$(worker_json_bg exited working "$BGW_OBS90" "$BG_WAIT") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-bgwait-exited-real" 2>&1
 ok "backgroundWait on an exited worker (real): released with needs-human as today" "grep -q '^released ENG-1: stage fix idle [0-9]*m' '$T/log/watchdog-bgwait-exited-real' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null && ! grep -q 'backgroundWait\|live and active' '$SFT/logs/factory.jsonl'"
+
+echo "--- DEV-571: watchdog releases the terminal of its own released worker"
+state qa "$OLD" "$OLD" "$OLD"
+jq '.dispatchId="disp-live"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=working "$SFT/bin/watchdog.sh" > "$T/log/watchdog-worker-live" 2>&1
+ok "a stalled live worker is stopped once through the shared helper" "grep -q '^orca orchestration worker-stop --dispatch disp-live ' '$STUB_LOG' && [ \"\$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG')\" = 1 ] && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-live\"' '$F' >/dev/null"
+ok "the watchdog stop is logged once as a stopped worker" "grep -q 'stopped worker disp-live (watchdog released the claim)' '$SFT/logs/factory.jsonl'"
+state qa "$OLD" "$OLD" "$OLD"
+jq '.dispatchId="disp-settled"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/watchdog-worker-settled" 2>&1
+ok "a stalled settled worker has its open terminal released instead of a worker-stop" "grep -q '^orca orchestration worker-release --dispatch disp-settled ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-stop ' '$STUB_LOG' && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-settled\"' '$F' >/dev/null"
+state qa "$OLD" "$OLD" "$OLD"
+jq '.dispatchId="disp-unreadable" | .workerProbeFails=1' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=none "$SFT/bin/watchdog.sh" > "$T/log/watchdog-worker-unreadable" 2>&1
+ok "a stalled worker whose status is unreadable still gets worker-stop on watchdog release" "grep -q '^orca orchestration worker-stop --dispatch disp-unreadable ' '$STUB_LOG' && [ \"\$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG')\" = 1 ] && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-unreadable\"' '$F' >/dev/null && grep -q 'stopped worker disp-unreadable (watchdog released the claim)' '$SFT/logs/factory.jsonl'"
+
+echo "--- DEV-571: an unreadable refreshed worker-show still attempts the stop on watchdog release"
+rm -f "$STUB_LOG.ws-count"
+state qa "$OLD" "$OLD" "$OLD"
+jq '.dispatchId="disp-refresh-1"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=working WATCHDOG_WORKER_FAIL_AFTER=1 "$SFT/bin/watchdog.sh" > "$T/log/watchdog-worker-refresh-1" 2>&1
+ok "a refreshed unreadable status in worker_close_dispatch stops the watchdog worker once and records it" "grep -q '^orca orchestration worker-stop --dispatch disp-refresh-1 ' '$STUB_LOG' && [ \"\$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG')\" = 1 ] && ! grep -q '^orca orchestration worker-release ' '$STUB_LOG' && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-refresh-1\"' '$F' >/dev/null && grep -q 'stopped worker disp-refresh-1 (watchdog released the claim)' '$SFT/logs/factory.jsonl' && ! grep -q 'WARNING' '$SFT/logs/factory.jsonl'"
+
+rm -f "$STUB_LOG.ws-count"
+state qa "$OLD" "$OLD" "$OLD"
+jq '.dispatchId="disp-refresh-2"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=working WATCHDOG_WORKER_FAIL_AFTER=2 "$SFT/bin/watchdog.sh" > "$T/log/watchdog-worker-refresh-2" 2>&1
+ok "a refreshed unreadable status in worker_stop_running stops the watchdog worker once and records it" "grep -q '^orca orchestration worker-stop --dispatch disp-refresh-2 ' '$STUB_LOG' && [ \"\$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG')\" = 1 ] && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-refresh-2\"' '$F' >/dev/null && grep -q 'stopped worker disp-refresh-2 (watchdog released the claim)' '$SFT/logs/factory.jsonl'"
+
+rm -f "$STUB_LOG.ws-count"
+state qa "$OLD" "$OLD" "$OLD"
+jq '.dispatchId="disp-refresh-fail"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=working WATCHDOG_WORKER_FAIL_AFTER=1 WATCHDOG_WORKER_STOP_FAIL=1 "$SFT/bin/watchdog.sh" > "$T/log/watchdog-worker-refresh-fail" 2>&1
+ok "a failed watchdog stop after a refreshed unreadable status records nothing and warns once" "grep -q '^orca orchestration worker-stop --dispatch disp-refresh-fail ' '$STUB_LOG' && [ \"\$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG')\" = 1 ] && jq -e '.stage==\"released\" and (has(\"stoppedDispatchId\")|not)' '$F' >/dev/null && grep -q 'WARNING: worker stop failed for disp-refresh-fail' '$SFT/logs/factory.jsonl'"
+
+for kind in open already; do
+  rm -f "$STUB_LOG.ws-count"
+  state qa "$OLD" "$OLD" "$OLD"
+  jq --arg d "disp-refresh-$kind" '.dispatchId=$d' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  WATCHDOG_WORKER_MODE=working WATCHDOG_WORKER_FAIL_AFTER=3 WATCHDOG_WORKER_STOP_RESULT=$kind "$SFT/bin/watchdog.sh" > "$T/log/watchdog-worker-refresh-$kind" 2>&1
+  ok "an unreadable status after the watchdog worker-stop ($kind) releases without a second stop" "grep -q '^orca orchestration worker-stop --dispatch disp-refresh-$kind ' '$STUB_LOG' && [ \"\$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG')\" = 1 ] && grep -q '^orca orchestration worker-release --dispatch disp-refresh-$kind ' '$STUB_LOG' && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-refresh-'$kind'\"' '$F' >/dev/null"
+done
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
