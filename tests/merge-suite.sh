@@ -1100,11 +1100,11 @@ fresh_claim
 rc=$(GH_TRY_FAST=1 STUB_CHECKS_JSON="$OLD_FAIL_JSON" run)
 ok "e2e: older fail plus newer pass does not stop with CI failed and parks" "[ $rc = 5 ] && ! grep -q 'CI failed' '$T/out' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
 
-# End to end start order and finish order differ: run A starts earlier and passes later (completedAt 10:05), run B
-# starts later and fails earlier (completedAt 10:02). Newest by start is the failure, so the gate must not pass it.
+# End to end start order and finish order differ: run A starts earlier and passes later (finish 10:05), run B starts
+# later and fails earlier (finish 10:02). Newest by start is the failure, so the gate must not pass it.
 fresh_claim
 set_check_policy '^(lint|tests)$' 2
-START_FINISH_E2E='[{"name":"lint","conclusion":"SUCCESS","startedAt":"2026-12-22T10:00:00Z","completedAt":"2026-12-22T10:05:00Z"},{"name":"lint","conclusion":"FAILURE","startedAt":"2026-12-22T10:01:00Z","completedAt":"2026-12-22T10:02:00Z"},{"name":"tests","conclusion":"SUCCESS","startedAt":"2026-12-22T10:00:00Z","completedAt":"2026-12-22T10:03:00Z"}]'
+START_FINISH_E2E='[{"name":"lint","state":"pass","at":"2026-12-22T10:00:00Z"},{"name":"lint","state":"fail","at":"2026-12-22T10:01:00Z"},{"name":"tests","state":"pass","at":"2026-12-22T10:00:00Z"}]'
 rc=$(GH_TRY_FAST=1 STUB_CHECKS_JSON="$START_FINISH_E2E" run)
 ok "e2e: a newer failure whose predecessor passed later stops with CI failed" "[ $rc != 5 ] && grep -q 'CI failed' '$T/out' && jq -e '.stage!=\"awaiting-approval\"' '$ST' >/dev/null"
 
