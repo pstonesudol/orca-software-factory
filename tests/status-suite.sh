@@ -443,7 +443,7 @@ okj "missing policy sets claims, ownerQueue, repositories and all limit fields t
 mkdir -p "$T/nojq"
 ln -s /bin/date "$T/nojq/date"
 ln -s /usr/bin/tail "$T/nojq/tail"
-out=$(PATH="$T/nojq" "$STATUS" --json --sf "$MINFX" 2>"$T/log/err"); rc=$?
+out=$(env FACTORY_STATUS_EXTRA_PATH='' PATH="$T/nojq" "$STATUS" --json --sf "$MINFX" 2>"$T/log/err"); rc=$?
 ok "missing jq exits 1 with one line and no JSON" "[ $rc = 1 ] && [ -z \"\$out\" ] && [ \"\$(wc -l < '$T/log/err' | tr -d ' ')\" = 1 ]"
 : "$out"
 
