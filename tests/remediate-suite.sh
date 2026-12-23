@@ -39,9 +39,25 @@ case "$*" in
   *"--json headRefOid"*) printf '{"headSha":"%s"}\n' "${STUB_HEAD_SHA:-def456}"; exit 0;;
   "pr diff"*) echo "${STUB_DIFF_TEXT:-diff --git a b}"; exit 0;;
   "api repos/"*"/compare/"*) exit 1;;
+  "api repos/"*"/issues/"*"/comments"*)
+    [ -n "${STUB_COMMENTS_FILE:-}" ] && [ -f "$STUB_COMMENTS_FILE" ] && cat "$STUB_COMMENTS_FILE"
+    exit 0;;
   "label list "*) exit 0;;
   "label create"*) exit 0;;
-  "pr comment"*) exit 0;;
+  "pr comment"*)
+    prev=""; mode=""; body=""
+    for a in "$@"; do
+      case "$prev" in
+        --body-file) mode=file; body=$a;;
+        --body) mode=text; body=$a;;
+      esac
+      prev=$a
+    done
+    if [ -n "$body" ] && [ -n "${STUB_COMMENTS_FILE:-}" ]; then
+      if [ "$mode" = file ]; then txt=$(cat "$body" 2>/dev/null); else txt=$body; fi
+      jq -cn --arg b "$txt" '{id:1, author:"factory-bot", authorIsBot:true, body:$b, createdAt:"2026-01-01T00:00:00Z"}' >> "$STUB_COMMENTS_FILE"
+    fi
+    exit 0;;
   "pr edit"*)
     lbl_init
     args="$*"
@@ -102,7 +118,7 @@ esac
 exit 0
 EOS
 chmod +x "$T/stub/"*
-export STUB_LOG="$T/log/calls" STUB_LABELS_FILE="$T/labels" STUB_PRLIST_FILE="$T/prlist.json" STUB_LINEAR_LABELS_FILE="$T/linear-labels.json" STUB_WORKER_STARTED_FILE="$T/worker-started"
+export STUB_LOG="$T/log/calls" STUB_LABELS_FILE="$T/labels" STUB_PRLIST_FILE="$T/prlist.json" STUB_LINEAR_LABELS_FILE="$T/linear-labels.json" STUB_WORKER_STARTED_FILE="$T/worker-started" STUB_COMMENTS_FILE="$T/comments"
 
 git init -q -b main "$T/co"
 git -C "$T/co" -c user.email=factory@example.com -c user.name="Software Factory" commit -q --allow-empty -m init
@@ -130,7 +146,7 @@ entry() { # NUMBER BRANCH LABELS_JSON MERGEABLE
   jq -nc --argjson n "$1" --arg b "$2" --argjson l "$3" --arg m "$4" '{number:$n,headBranch:$b,labels:$l,mergeable:$m,title:"t"}'
 }
 reset_env() {
-  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"; : > "$STUB_COMMENTS_FILE"
   rm -f "$STUB_WORKER_STARTED_FILE"
 }
 run() { reset_env; GH_TRY_FAST=1 "$SFT/bin/remediate.sh" > "$T/log/out" 2>&1 </dev/null; echo $?; }
@@ -693,6 +709,33 @@ rc=$(STUB_UNRESOLVED_THREADS=0 STUB_HEAD_SHA=bbb222 run)
 ok "the real sweep reports no fixable blocker and starts no second worker" "[ $rc = 0 ] && grep -q 'no fixable blocker' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
 ok "the moved head clears the marker and both pending fields" "jq -e '.staleReviewPending==false and (.pendingStaleReviewHead // null)==null and (.pendingStaleReviewPr // null)==null' '$F' >/dev/null"
 ok "the verification is logged and attempts is not bumped again" "grep -q 'stale review fix for PR 5 verified after head moved' '$SFT/logs/factory.jsonl' && jq -e '.attempts==1' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- 32: a leftover start head cannot erase a newer stale blocker after a fresh review and a new stale event"
+# Start a stale fix at head aaa111.
+claim review 0
+jq '.awaitingDiffSha="oldsha0000000000"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+printf 'merge-approved\n' > "$STUB_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_HEAD_SHA=aaa111 STUB_DIFF_TEXT='diff --git a c' run)
+ok "the first sweep starts one fix worker and records the pending head" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==1 and .staleReviewPending==true and .pendingStaleReviewHead==\"aaa111\" and (.pendingStaleReviewPr|tostring)==\"5\"' '$F' >/dev/null"
+jq '.stage="released" | .dispatchId=null' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+# The head moves to bbb222 and a fresh factory review is posted, then the code moves to ccc222 and the review is voided.
+printf 'findings\n' > "$T/review.md"
+printf 'QA: PASS\nAC1: fresh review posted\n' > "$T/qa-valid.md"
+: > "$STUB_LOG"
+rc=0; STUB_HEAD_SHA=bbb222 STUB_DIFF_TEXT='diff --git a c' "$SFT/bin/review-comment.sh" ENG-1 5 APPROVED "$T/review.md" "$T/qa-valid.md" reviewer-model qa-model > "$T/rc32.out" 2>&1 || rc=$?
+ok "the fresh review posts and clears the stale marker and both leftover pending fields" "[ $rc = 0 ] && jq -e '.reviewApproved==true and .staleReviewPending==false and (.pendingStaleReviewHead // null)==null and (.pendingStaleReviewPr // null)==null' '$F' >/dev/null"
+# A leftover marker recorded before a new stale event must also be dropped by clear-approval.sh itself.
+jq '.pendingStaleReviewHead="aaa111" | .pendingStaleReviewPr=5' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+GH_TRY_FAST=1 STUB_HEAD_SHA=ccc222 STUB_DIFF_TEXT='diff --git a d' "$SFT/bin/clear-approval.sh" ENG-1 5 > "$T/log/clear32" 2>&1; rc=$?
+ok "clear-approval.sh voids the review, records a new stale event and drops the old pending head and PR" "[ $rc = 0 ] && jq -e '.reviewApproved==false and .staleReviewPending==true and (.pendingStaleReviewHead // null)==null and (.pendingStaleReviewPr // null)==null' '$F' >/dev/null"
+# The next sweep sees the new stale blocker at head ccc222 and must start a worker, not verify the old aaa111 fix.
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_HEAD_SHA=ccc222 STUB_DIFF_TEXT='diff --git a d' run)
+ok "the next sweep starts a worker for the new stale blocker instead of reporting no fixable blocker" "[ $rc = 0 ] && grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'no fixable blocker' '$T/log/out' && jq -e '.attempts==2 and .staleReviewPending==true and .pendingStaleReviewHead==\"ccc222\"' '$F' >/dev/null"
+ok "the old start head is not logged as verified" "! grep -q 'stale review fix for PR 5 verified after head moved' '$SFT/logs/factory.jsonl'"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
