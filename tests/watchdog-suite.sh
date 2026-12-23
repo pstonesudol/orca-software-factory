@@ -349,6 +349,11 @@ worker_json() { # LIVENESS ACTIVITY LAST_OBSERVED_AT_MS [DISPATCH_STATUS]
       '{ok:true,result:{stage:"running",liveness:$v,activity:$a,projection:{liveness:{verdict:$v},stage:{activity:$a},evidence:{lastObservedAt:$o}}}}'
   fi
 }
+worker_json_bg() { # LIVENESS ACTIVITY LAST_OBSERVED_AT_MS BACKGROUND_WAIT_JSON [DISPATCH_STATUS]
+  jq -nc --arg v "$1" --arg a "$2" --argjson o "$3" --argjson bw "$4" --arg d "${5:-}" \
+    '{ok:true,result:{stage:"running",liveness:$v,activity:$a,projection:{liveness:{verdict:$v},stage:{activity:$a,backgroundWait:$bw},evidence:{lastObservedAt:$o}}}}
+     + (if $d == "" then {} else {dispatch:{status:$d}} end)'
+}
 set_default_limits() { jq '.limits.workerSilenceMinutes=30 | .limits.workerHardCapMinutes=180' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"; }
 
 # 1. Past the timeout, live and active 2 minutes ago: dry and real keep the claim, no stop and no release.
@@ -424,6 +429,46 @@ state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_JSON=$(worker_json live working "$OBS90") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-silent" 2>&1
 ok "live silent worker: stopped and released, log names the silence" "grep -q 'live but silent for 9[0-9]m (silence limit 30m)' '$T/log/watchdog-silent' && grep -q 'orca orchestration worker-stop --dispatch disp-1' '$STUB_LOG' && grep -q 'needs-human' '$STUB_LOG' && grep -q 'live but silent for 9[0-9]m (silence limit 30m)' '$SFT/logs/factory.jsonl' && jq -e '.stage==\"released\"' '$F' >/dev/null"
+
+# 4a. Old lastObservedAt plus a non-empty backgroundWait on a live working worker: kept, not stopped, reason logged.
+BG_WAIT="{\"since\":$OBS90,\"commands\":[\"bash tests/merge-suite.sh\"]}"
+state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json_bg live working "$OBS90" "$BG_WAIT") "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-bgwait-dry" 2>&1
+ok "backgroundWait (dry): old lastObservedAt on a live working worker is kept, not stopped, reason logged" "grep -q 'ok ENG-1: stage dev idle [0-9]*m but worker disp-1 is live and active on backgroundWait, not released' '$T/log/watchdog-bgwait-dry' && ! grep -q 'WOULD release' '$T/log/watchdog-bgwait-dry' && ! grep -q 'worker-stop' '$STUB_LOG' && ! grep -q 'needs-human' '$STUB_LOG' && grep -q 'live and active on backgroundWait' '$SFT/logs/factory.jsonl' && '$C' active all | grep -qx ENG-1"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json_bg live working "$OBS90" "$BG_WAIT") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-bgwait-real" 2>&1
+ok "backgroundWait (real): old lastObservedAt on a live working worker is kept, not stopped, reason logged" "grep -q 'ok ENG-1: stage dev idle [0-9]*m but worker disp-1 is live and active on backgroundWait, not released' '$T/log/watchdog-bgwait-real' && grep -q 'live and active on backgroundWait' '$SFT/logs/factory.jsonl' && ! grep -q 'worker-stop' '$STUB_LOG' && ! grep -q 'needs-human' '$STUB_LOG' && '$C' active all | grep -qx ENG-1 && jq -e '.stage==\"dev\"' '$F' >/dev/null"
+
+# 4b. Same backgroundWait past the hard cap: released by the hard cap before any probe.
+state dev "$OLD240" "$OLD240" "$OLD240"; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json_bg live working "$OBS90" "$BG_WAIT") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-bgwait-hardcap" 2>&1
+ok "backgroundWait past the hard cap: released, log names the cap, no probe" "grep -q 'ran 24[0-9]m, past the 180m hard cap' '$T/log/watchdog-bgwait-hardcap' && grep -q 'orca orchestration worker-stop --dispatch disp-1' '$STUB_LOG' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null && ! grep -q 'worker-show' '$STUB_LOG'"
+
+# 4c. Old lastObservedAt without backgroundWait: stopped and released as today.
+state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json live working "$OBS90") "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-nobgwait-dry" 2>&1
+ok "no backgroundWait (dry): old lastObservedAt is still stopped and released as today" "grep -q 'WOULD release ENG-1: stage dev idle [0-9]*m (limit 45m)' '$T/log/watchdog-nobgwait-dry' && grep -q 'live but silent for 9[0-9]m (silence limit 30m)' '$T/log/watchdog-nobgwait-dry' && ! grep -q 'backgroundWait' '$T/log/watchdog-nobgwait-dry'"
+badi=0
+for bad in 'null' '{}' '[]' '"busy"' '{"commands":[]}' '{"since":"soon"}' '{"commands":"not-an-array"}'; do
+  badi=$((badi + 1))
+  state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  STUB_WORKER_JSON=$(worker_json_bg live working "$OBS90" "$bad") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-badbg-$badi" 2>&1
+  ok "backgroundWait $bad: treated as absent, silent worker stopped and released" "grep -q 'live but silent for 9[0-9]m (silence limit 30m)' '$T/log/watchdog-badbg-$badi' && ! grep -q 'backgroundWait' '$T/log/watchdog-badbg-$badi' && grep -q 'orca orchestration worker-stop --dispatch disp-1' '$STUB_LOG' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null"
+done
+
+# 4d. BackgroundWait on a worker that is not live: released as today.
+state fix "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json_bg exited working "$OBS90" "$BG_WAIT") "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-bgwait-exited-dry" 2>&1
+ok "backgroundWait on an exited worker (dry): released with the old wording" "grep -q 'WOULD release ENG-1: stage fix idle [0-9]*m (limit 45m)' '$T/log/watchdog-bgwait-exited-dry' && ! grep -q 'backgroundWait\|live and active' '$T/log/watchdog-bgwait-exited-dry'"
+state fix "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json_bg exited working "$OBS90" "$BG_WAIT") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-bgwait-exited-real" 2>&1
+ok "backgroundWait on an exited worker (real): released with needs-human as today" "grep -q '^released ENG-1: stage fix idle [0-9]*m' '$T/log/watchdog-bgwait-exited-real' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null && ! grep -q 'backgroundWait\|live and active' '$SFT/logs/factory.jsonl'"
 
 # 5. Live and active, but past the 180 minute hard cap: stopped and released.
 state dev "$OLD240" "$OLD240" "$OLD240"; set_dispatch disp-1
