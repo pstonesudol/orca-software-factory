@@ -73,6 +73,10 @@ for CAND in "${CANDIDATES[@]}"; do
   REASON=$(start_error_reason "$OUT" "$STDERR")
   NOTE=$(start_outcome_note "$OUT")
   if [ "$KIND" = unknown ]; then
+    # A new review whose start outcome is unknown may already have a reviewer running: clear any earlier
+    # approval here too, before exit 7, so recovery never trusts it as finished. A definite failure to
+    # start leaves the earlier approval intact because no new reviewer is running.
+    [ "$S" = "review" ] && "$SF/bin/claimctl.sh" set-field "$K" reviewApproved false
     EXTRA=""
     if [ -n "$D" ]; then
       REL_REASON=$(jq -r '.factoryReleaseReason // empty' "$(claim_dir "$K")/state.json" 2>/dev/null) || REL_REASON=""
