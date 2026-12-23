@@ -28,6 +28,8 @@ There are no build steps and no package installs for this repository. It is shel
 
 Run these from the repository root. They mirror the `.github/workflows/ci.yml` jobs.
 
+CI tests pull requests on Linux and every push to `main` on macOS, with the same syntax check and suites. Scripts and suites must therefore work with macOS bash 3.2 and BSD tools and with the Linux tools: `date` and `stat` take different options, so use `iso_to_epoch` from `bin/lib.sh` in scripts and the helpers in `tests/portable.sh` in suites. Run the suites you change on a Mac before you open the pull request, because CI finds a macOS-only problem only after the merge.
+
 ```bash
 # 1. Syntax-check every script (ci.yml "scripts syntax" job)
 for f in setup/*.sh tests/*.sh prechecks/*.sh bin/*.sh shim/* scripts/*.sh automations/*.sh docs/assets/*.sh; do bash -n "$f"; done

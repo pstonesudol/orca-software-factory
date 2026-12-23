@@ -22,7 +22,13 @@ log_worker() {
   log "$1" "$2" "worker started $3 dispatch $4" "$x"
 }
 now_epoch() { date -u +%s; }
-iso_to_epoch() { date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$1" +%s 2>/dev/null; }
+# BSD date (macOS) first, then GNU date (Linux). GNU date -d also accepts "" and words like "now", so only the exact
+# timestamp form reaches it: anything else stays an error on both systems.
+iso_to_epoch() {
+  date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$1" +%s 2>/dev/null && return 0
+  [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 1
+  date -u -d "$1" +%s 2>/dev/null
+}
 # Newest of heartbeatAt, stageStartedAt, updatedAt, startedAt. A stage change is progress
 # by itself, and merge.sh writes heartbeatAt while it waits on CI, so count from whichever
 # is newer. ISO-8601 UTC timestamps sort chronologically as strings.
@@ -540,6 +546,17 @@ lock_dir() {
   else
     printf '%s/%s\n' "$LOCKS" "$1"
   fi
+}
+# mkdir_lock DIR
+# Create DIR, then decide the one winner with an exclusive create of DIR/token. On Linux a
+# system mkdir can exit 0 for two processes creating the same directory at once, so the
+# noclobber token is the lock. Returns 1 on failure and removes nothing, leaving any lock
+# another process holds untouched.
+mkdir_lock() {
+  local d=$1
+  mkdir "$d" 2>/dev/null || return 1
+  ( set -C; : > "$d/token" ) 2>/dev/null || return 1
+  return 0
 }
 
 . "$(dirname "${BASH_SOURCE[0]}")/projects.sh" || exit 2

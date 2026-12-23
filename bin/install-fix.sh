@@ -28,6 +28,11 @@ TICKET="${2:-${INSTALL_TICKET:-}}"
 
 refuse() { echo "install-fix: refusing: $*" >&2; exit 1; }
 die() { echo "install-fix: error: $*" >&2; exit 1; }
+mkdir_lock() { # DIR
+  mkdir "$1" 2>/dev/null || return 1
+  ( set -C; : > "$1/token" ) 2>/dev/null || return 1
+  return 0
+}
 
 for c in jq git gh orca sed; do command -v "$c" >/dev/null 2>&1 || die "missing required command: $c"; done
 # shellcheck disable=SC2034 # read by bin/forge.sh
@@ -78,7 +83,7 @@ if [ -x "$LOCK_BIN" ]; then
 else
   LOCKDIR="$TARGET/state/locks/install"
   mkdir -p "$TARGET/state/locks" || die "could not create $TARGET/state/locks"
-  if mkdir "$LOCKDIR" 2>/dev/null; then
+  if mkdir_lock "$LOCKDIR"; then
     INSTALL_LOCK_OWNER="install-fix:$$"
     INSTALL_LOCK_FALLBACK=1
     printf '{"owner":"%s","since":"%s"}\n' "$INSTALL_LOCK_OWNER" "$(date -u +%FT%TZ)" > "$LOCKDIR/owner.json" 2>/dev/null || true
