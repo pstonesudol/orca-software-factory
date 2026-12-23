@@ -547,6 +547,17 @@ lock_dir() {
     printf '%s/%s\n' "$LOCKS" "$1"
   fi
 }
+# mkdir_lock DIR
+# Create DIR, then decide the one winner with an exclusive create of DIR/token. On Linux a
+# system mkdir can exit 0 for two processes creating the same directory at once, so the
+# noclobber token is the lock. Returns 1 on failure and removes nothing, leaving any lock
+# another process holds untouched.
+mkdir_lock() {
+  local d=$1
+  mkdir "$d" 2>/dev/null || return 1
+  ( set -C; : > "$d/token" ) 2>/dev/null || return 1
+  return 0
+}
 
 . "$(dirname "${BASH_SOURCE[0]}")/projects.sh" || exit 2
 # claimctl.sh active --summary with no project selector sums each repository's summary
