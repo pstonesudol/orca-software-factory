@@ -6,7 +6,7 @@
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-precheck-health.XXXXXX") || exit 2
 T=$(cd "$T" && pwd); export T; trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub" "$T/co"
-export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin" STUB_LOG="$T/calls"
+export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin" STUB_LOG="$T/calls" STUB_LINEAR_LABELS_FILE="$T/linear-labels.json"
 pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
 
@@ -71,6 +71,13 @@ case "$1 $2" in
     fi
     [ -n "${STUB_WORKER_RC:-}" ] && exit "$STUB_WORKER_RC"
     exit 0;;
+  "linear issue")
+    [ "${STUB_LINEAR_FAIL:-0}" = 1 ] && exit 1
+    if [ -n "${STUB_LINEAR_RAW:-}" ]; then printf '%s\n' "$STUB_LINEAR_RAW"; exit 0; fi
+    LBL=$(cat "${STUB_LINEAR_LABELS_FILE:-/dev/null}" 2>/dev/null) || LBL=""
+    [ -n "$LBL" ] || LBL='[]'
+    printf '{"result":{"issue":{"identifier":"ENG-1","labels":%s}}}\n' "$LBL"
+    exit 0;;
 esac
 exit 99
 EOS
@@ -110,7 +117,8 @@ defaults() {
   rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app"
   rm -f "$T"/checks-*.json "$T"/checks-*.fail
   rm -f "$SF/logs/factory.jsonl" "$SF/state/score-failures-reported.json"
-  unset STUB_LIST_FAIL STUB_CHECKS_FAIL STUB_LABELS_FAIL STUB_WHOAMI_FAIL STUB_COMMENTS_FAIL STUB_THREADS_FAIL STUB_ACTIVITY_FAIL STUB_PUSHED_FAIL STUB_STATE_FAIL STUB_WORKER_DOWN STUB_WORKER_RC STUB_WORKER_JSON STUB_PUSHED_AT STUB_HEAD_FAIL STUB_REVIEWS_FAIL STUB_LATEST_REVIEWS_JSON
+  unset STUB_LIST_FAIL STUB_CHECKS_FAIL STUB_LABELS_FAIL STUB_WHOAMI_FAIL STUB_COMMENTS_FAIL STUB_THREADS_FAIL STUB_ACTIVITY_FAIL STUB_PUSHED_FAIL STUB_STATE_FAIL STUB_WORKER_DOWN STUB_WORKER_RC STUB_WORKER_JSON STUB_PUSHED_AT STUB_HEAD_FAIL STUB_REVIEWS_FAIL STUB_LATEST_REVIEWS_JSON STUB_LINEAR_FAIL STUB_LINEAR_RAW
+  rm -f "$STUB_LINEAR_LABELS_FILE"
   export STUB_PR_LIST_JSON='[]' STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_THREADS=0
   STUB_PUSHED_AT="$(ago 600)"; export STUB_HEAD_SHA=abc123 STUB_PUSHED_AT
   export STUB_STATE=open STUB_LABELS_JSON='[]' STUB_WHOAMI=owner STUB_COMMENTS_JSON='[]'
@@ -518,8 +526,49 @@ defaults; claims_reset
 claim ENG-24 '{"issue":"ENG-24","repo":"acme/test-app","stage":"released","staleReviewPending":true,"ownerAskedAt":"2020-01-01T00:00:00Z","stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'
 open_prs '[{"number":24,"headBranch":"factory/ENG-24","labels":[],"mergeable":"clean"}]'
 printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-24.json"
+printf '[{"name":"needs-human"}]\n' > "$STUB_LINEAR_LABELS_FILE"
 run
-ok "a ticket already with the owner does not wake on a leftover stale-review marker" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+ok "a ticket already with the owner does not wake on a leftover stale-review marker" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-24 --json' '$STUB_LOG'"
+
+# A handed-back ticket (the owner removed needs-human from the Linear ticket) with only a stale-review marker wakes
+# the sweep; while the label remains on the ticket or the read fails it stays quiet.
+defaults; claims_reset
+claim ENG-28 '{"issue":"ENG-28","repo":"acme/test-app","stage":"released","staleReviewPending":true,"ownerAskedAt":"2020-01-01T00:00:00Z","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
+open_prs '[{"number":28,"headBranch":"factory/ENG-28","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-28.json"
+printf '[]\n' > "$STUB_LINEAR_LABELS_FILE"
+run
+ok "an asked claim wakes when needs-human is gone from the ticket" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-28 --json' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-29 '{"issue":"ENG-29","repo":"acme/test-app","stage":"released","staleReviewPending":true,"ownerAskedAt":"2020-01-01T00:00:00Z","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
+open_prs '[{"number":29,"headBranch":"factory/ENG-29","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-29.json"
+printf '[{"name":"needs-human"}]\n' > "$STUB_LINEAR_LABELS_FILE"
+run
+ok "an asked claim stays quiet when needs-human is still on the ticket" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-29 --json' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-30 '{"issue":"ENG-30","repo":"acme/test-app","stage":"released","staleReviewPending":true,"ownerAskedAt":"2020-01-01T00:00:00Z","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
+open_prs '[{"number":30,"headBranch":"factory/ENG-30","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-30.json"
+run STUB_LINEAR_FAIL=1
+ok "an asked claim stays quiet when the ticket label read fails" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+for shape in missing null string object parse; do
+  case "$shape" in
+    missing) RAW_JSON='{"result":{"issue":{"identifier":"ENG-1","title":"Fix"}}}';;
+    null) RAW_JSON='{"result":{"issue":{"identifier":"ENG-1","title":"Fix","labels":null}}}';;
+    string) RAW_JSON='{"result":{"issue":{"identifier":"ENG-1","title":"Fix","labels":"needs-human"}}}';;
+    object) RAW_JSON='{"result":{"issue":{"identifier":"ENG-1","title":"Fix","labels":{"nodes":[{"name":"needs-human"}]}}}}';;
+    parse) RAW_JSON='{not valid json';;
+  esac
+  defaults; claims_reset
+  claim ENG-32 '{"issue":"ENG-32","repo":"acme/test-app","stage":"released","staleReviewPending":true,"ownerAskedAt":"2020-01-01T00:00:00Z","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
+  open_prs '[{"number":32,"headBranch":"factory/ENG-32","labels":[],"mergeable":"clean"}]'
+  printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-32.json"
+  run STUB_LINEAR_RAW="$RAW_JSON"
+  ok "an asked claim stays quiet when ticket labels are unreadable ($shape)" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-32 --json' '$STUB_LOG'"
+done
 
 # A pending owner notification (the needs-human label or comment from remediate.sh not yet delivered) is not yet
 # "with the owner": it must still wake the sweep so remediate.sh can retry it, even with no stale-review marker.
