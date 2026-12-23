@@ -483,6 +483,18 @@ ok "standalone upgrade succeeds when the caller already holds the install lock" 
 ok "standalone upgrade leaves the caller's install lock held" "[ -d '$SFT/state/locks/install' ] && [ \"\$(jq -r .owner '$SFT/state/locks/install/owner.json')\" = caller-owner ]"
 "$SFT/bin/lock.sh" release install caller-owner
 
+echo "--- standalone upgrade lock operations use the SF_TARGET installation"
+fresh hb6
+mkdir -p "$T/hb6-alt"
+base env SF_TARGET="$T/hb6-alt" "$T/template/setup/init.sh" </dev/null >"$T/hb6-install.log" 2>&1 || { cat "$T/hb6-install.log" >&2; exit 2; }
+ALTSFT="$T/hb6-alt"
+append_line bin/merge.sh '# TEMPLATE ALT TARGET CHANGE' "template alt target change"
+FACTORY_SF="$ALTSFT" "$ALTSFT/bin/lock.sh" acquire merge-queue blocker 90 || exit 2
+env SF_TARGET="$ALTSFT" "$T/template/setup/init.sh" upgrade </dev/null >"$T/ub6" 2>&1; rc=$?
+ok "standalone upgrade finds a held lock in the SF_TARGET installation" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/ub6' && grep -q 'merge-queue' '$T/ub6'"
+ok "standalone upgrade lock operations do not touch the default HOME factory" "[ ! -d '$HOME/.orca/software-factory' ]"
+FACTORY_SF="$ALTSFT" "$ALTSFT/bin/lock.sh" release merge-queue blocker
+
 echo "--- scan restores the nullglob setting"
 mkdir -p "$T/empty-target"
 rc=0; bash -c '. "$1/setup/lib-running.sh"; shopt -u nullglob; scan_running_work "$2"; shopt -q nullglob && exit 1; exit 0' _ "$T/template" "$T/empty-target" || rc=$?

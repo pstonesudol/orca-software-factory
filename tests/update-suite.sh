@@ -300,6 +300,33 @@ run_update freshlock.out --dry-run --offline; r=$rc
 "$SFT/bin/lock.sh" release pr-13 fresh-owner
 ok "a held per-PR lock is named by update dry run" "[ $r = 0 ] && grep -q 'would wait for: .*pr-test-app-13' '$T/freshlock.out'"
 
+echo "--- SF_TARGET selected install lock operations use the target factory"
+reset_template
+export HOME="$T/alt-home"; rm -rf "$HOME"; mkdir -p "$HOME"
+cp -R "$T/skeleton/." "$HOME/" || exit 2
+mkdir -p "$HOME/.orca"; mv "$HOME/.orca/software-factory" "$HOME/.orca/other-factory"
+SFT="$HOME/.orca/other-factory"
+append_template bin/merge.sh '# UPDATE ALT TARGET MARKER' "template alt target change"
+FACTORY_SF="$SFT" "$SFT/bin/lock.sh" acquire merge-queue blocker 90 || exit 2
+run_update altlock.out --dry-run --offline; r=$rc
+ok "update dry run scans locks in the SF_TARGET-selected installation" "[ $r = 0 ] && grep -q 'would wait for: .*merge-queue' '$T/altlock.out'"
+FACTORY_SF="$SFT" "$SFT/bin/lock.sh" release merge-queue blocker
+cp "$T/template/setup/init.sh" "$T/template/setup/init.real.sh"
+cat > "$T/template/setup/init.sh" <<EOF
+#!/bin/bash
+if [ "\${1:-}" = "upgrade" ] && [ "\${2:-}" != "--dry-run" ]; then
+  FACTORY_SF="$SFT" "$SFT/bin/lock.sh" show install > "$T/alt-lock-during-update" 2>/dev/null || echo none > "$T/alt-lock-during-update"
+fi
+exec bash "$T/template/setup/init.real.sh" "\$@"
+EOF
+chmod +x "$T/template/setup/init.sh"
+run_update altreal.out --yes --offline --timeout-minutes 1 --poll-seconds 1; r=$rc
+mv "$T/template/setup/init.real.sh" "$T/template/setup/init.sh"
+if [ "$r" != 0 ]; then cat "$T/altreal.out" >&2; fi
+ok "update holds the install lock in the SF_TARGET-selected installation during the upgrade" "[ $r = 0 ] && grep -q '^orca-factory-update:' '$T/alt-lock-during-update' && grep -q 'UPDATE ALT TARGET MARKER' '$SFT/bin/merge.sh'"
+ok "update releases the selected installation install lock and clears its pause" "[ ! -d '$SFT/state/locks/install' ] && [ ! -e '$SFT/state/intake-pause.json' ]"
+ok "update lock operations do not create the default HOME factory lock state" "[ ! -d '$HOME/.orca/software-factory/state/locks' ]"
+
 echo "--- a parked claim with a pending stale dispatch still blocks"
 reset_template
 fresh hstranded

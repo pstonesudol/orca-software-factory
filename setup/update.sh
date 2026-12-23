@@ -105,7 +105,7 @@ pause_lock_acquire() { # used only when the install predates bin/intake-pause.sh
   mkdir -p "$TARGET/state/locks" || return 1
   while [ "$i" -lt 100 ]; do
     if [ -x "$LOCK_BIN" ]; then
-      if "$LOCK_BIN" acquire "$PAUSE_LOCK_NAME" "$PAUSE_LOCK_OWNER" 5 >/dev/null 2>&1; then
+      if FACTORY_SF="$TARGET" "$LOCK_BIN" acquire "$PAUSE_LOCK_NAME" "$PAUSE_LOCK_OWNER" 5 >/dev/null 2>&1; then
         PAUSE_LOCK_HELD=1
         return 0
       fi
@@ -131,7 +131,7 @@ pause_lock_acquire() { # used only when the install predates bin/intake-pause.sh
 pause_lock_release() {
   [ "$PAUSE_LOCK_HELD" = 1 ] || return 0
   if [ -x "$LOCK_BIN" ]; then
-    "$LOCK_BIN" release "$PAUSE_LOCK_NAME" "$PAUSE_LOCK_OWNER" >/dev/null 2>&1 || true
+    FACTORY_SF="$TARGET" "$LOCK_BIN" release "$PAUSE_LOCK_NAME" "$PAUSE_LOCK_OWNER" >/dev/null 2>&1 || true
   else
     rm -rf "$TARGET/state/locks/$PAUSE_LOCK_NAME" 2>/dev/null || true
   fi
@@ -225,7 +225,7 @@ release_lock() {
   if [ "${LOCK_FALLBACK:-0}" = 1 ]; then
     rm -rf "$TARGET/state/locks/install"
   elif [ -x "$LOCK_BIN" ]; then
-    "$LOCK_BIN" release install "$OWNER" >/dev/null 2>&1 || true
+    FACTORY_SF="$TARGET" "$LOCK_BIN" release install "$OWNER" >/dev/null 2>&1 || true
   fi
   LOCK_HELD=0
   LOCK_FALLBACK=0
@@ -293,7 +293,7 @@ add_waited() {
 acquire_lock() {
   LOCK_FALLBACK=0
   if [ -x "$LOCK_BIN" ]; then
-    "$LOCK_BIN" acquire install "$OWNER" >/dev/null 2>&1
+    FACTORY_SF="$TARGET" "$LOCK_BIN" acquire install "$OWNER" >/dev/null 2>&1
     return $?
   fi
   local lockdir="$TARGET/state/locks/install"
@@ -331,7 +331,7 @@ while :; do
   done
   deadline_passed && give_up ""
   if ! acquire_lock; then
-    HELD=$("$LOCK_BIN" show install 2>/dev/null || true)
+    HELD=$(FACTORY_SF="$TARGET" "$LOCK_BIN" show install 2>/dev/null || true)
     echo "update: could not acquire the install lock (held by ${HELD:-unknown})" >&2
     exit 1
   fi

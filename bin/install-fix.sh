@@ -68,17 +68,17 @@ cleanup() {
     if [ "${INSTALL_LOCK_FALLBACK:-0}" = 1 ]; then
       rm -rf "$TARGET/state/locks/install"
     elif [ -x "${LOCK_BIN:-}" ]; then
-      "$LOCK_BIN" release install "$INSTALL_LOCK_OWNER" >/dev/null 2>&1 || true
+      FACTORY_SF="$TARGET" "$LOCK_BIN" release install "$INSTALL_LOCK_OWNER" >/dev/null 2>&1 || true
     fi
   fi
 }
 if [ -x "$LOCK_BIN" ]; then
-  if HELD=$("$LOCK_BIN" show install 2>/dev/null); then
+  if HELD=$(FACTORY_SF="$TARGET" "$LOCK_BIN" show install 2>/dev/null); then
     refuse "lock install is held by ${HELD:-unknown}"
   fi
   INSTALL_LOCK_OWNER="install-fix:$$"
-  if ! "$LOCK_BIN" acquire install "$INSTALL_LOCK_OWNER" >/dev/null 2>&1; then
-    HELD=$("$LOCK_BIN" show install 2>/dev/null || true)
+  if ! FACTORY_SF="$TARGET" "$LOCK_BIN" acquire install "$INSTALL_LOCK_OWNER" >/dev/null 2>&1; then
+    HELD=$(FACTORY_SF="$TARGET" "$LOCK_BIN" show install 2>/dev/null || true)
     refuse "could not acquire the install lock (held by ${HELD:-unknown})"
   fi
 else
@@ -106,7 +106,7 @@ safety_problem() {
   fi
   for l in merge-queue e2e; do
     if [ -x "$TARGET/bin/lock.sh" ]; then
-      if owner=$("$TARGET/bin/lock.sh" show "$l" 2>/dev/null); then
+      if owner=$(FACTORY_SF="$TARGET" "$TARGET/bin/lock.sh" show "$l" 2>/dev/null); then
         echo "lock $l is held by ${owner:-unknown}"
         return 0
       fi
@@ -125,7 +125,7 @@ safety_problem() {
       return 0
     fi
     if [ -x "$TARGET/bin/lock.sh" ]; then
-      if owner=$("$TARGET/bin/lock.sh" show "$name" 2>/dev/null); then
+      if owner=$(FACTORY_SF="$TARGET" "$TARGET/bin/lock.sh" show "$name" 2>/dev/null); then
         echo "lock $name is held by ${owner:-unknown}"
         return 0
       fi

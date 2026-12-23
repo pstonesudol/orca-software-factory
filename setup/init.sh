@@ -148,7 +148,7 @@ if [ "$UPGRADE" = 1 ]; then
   release_install_lock() {
     [ "$INSTALL_LOCK_HELD_BY_US" = 1 ] || return 0
     if [ -x "$LOCK_BIN" ]; then
-      "$LOCK_BIN" release install "$INSTALL_LOCK_OWNER" >/dev/null 2>&1 || true
+      FACTORY_SF="$TARGET" "$LOCK_BIN" release install "$INSTALL_LOCK_OWNER" >/dev/null 2>&1 || true
     else
       rm -rf "$TARGET/state/locks/install" 2>/dev/null || true
     fi
@@ -165,7 +165,7 @@ if [ "$UPGRADE" = 1 ]; then
     local held=""
     if [ -n "${SF_UPGRADE_INSTALL_LOCK_OWNER:-}" ]; then
       if [ -x "$LOCK_BIN" ]; then
-        held=$("$LOCK_BIN" show install 2>/dev/null) || { echo "refusing: caller does not hold the install lock" >&2; return 1; }
+        held=$(FACTORY_SF="$TARGET" "$LOCK_BIN" show install 2>/dev/null) || { echo "refusing: caller does not hold the install lock" >&2; return 1; }
       else
         held=$(jq -r '.owner // empty' "$TARGET/state/locks/install/owner.json" 2>/dev/null || true)
       fi
@@ -173,11 +173,11 @@ if [ "$UPGRADE" = 1 ]; then
       return 0
     fi
     if [ -x "$LOCK_BIN" ]; then
-      if "$LOCK_BIN" acquire install "$INSTALL_LOCK_OWNER" >/dev/null 2>&1; then
+      if FACTORY_SF="$TARGET" "$LOCK_BIN" acquire install "$INSTALL_LOCK_OWNER" >/dev/null 2>&1; then
         INSTALL_LOCK_HELD_BY_US=1
         return 0
       fi
-      held=$("$LOCK_BIN" show install 2>/dev/null || true)
+      held=$(FACTORY_SF="$TARGET" "$LOCK_BIN" show install 2>/dev/null || true)
       echo "refusing: lock install is held by ${held:-unknown}" >&2
       return 1
     fi

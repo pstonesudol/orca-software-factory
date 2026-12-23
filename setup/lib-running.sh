@@ -48,8 +48,8 @@ _scan_lock_held() { # TARGET NAME [DIR]
   local target=$1 name=$2 dir=${3:-}
   if [ -x "$target/bin/lock.sh" ]; then
     if [ "$name" = capacity ]; then
-      if "$target/bin/lock.sh" show "$name" 5 >/dev/null 2>&1; then return 0; fi
-    elif "$target/bin/lock.sh" show "$name" >/dev/null 2>&1; then
+      if FACTORY_SF="$target" "$target/bin/lock.sh" show "$name" 5 >/dev/null 2>&1; then return 0; fi
+    elif FACTORY_SF="$target" "$target/bin/lock.sh" show "$name" >/dev/null 2>&1; then
       return 0
     fi
     if [ -n "$dir" ] && [[ "$name" =~ ^pr-[0-9]+$ ]]; then
