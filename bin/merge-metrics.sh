@@ -61,6 +61,9 @@ CUTOFF_EPOCH=$(epoch_of "$CUTOFF")
 
 APPROVED_LABEL=$(approval_label)
 APPROVAL_COMMAND=$(approval_cmd)
+# Approval command comments count only from the factory account, as bin/approval.sh requires.
+ME=$(cr_whoami "$REPO_GH") || fail "could not read the signed-in account for $REPO_GH"
+[ -n "$ME" ] || fail "the signed-in account for $REPO_GH is empty"
 
 LISTERR=$(mktemp "${TMPDIR:-/tmp}/merge-metrics-list.XXXXXX") || fail "could not create a temporary file"
 LIST=$(cr_list "$REPO_GH" number,createdAt,mergedAt,headBranch --state merged --limit "$LIMIT" 2>"$LISTERR") || {
@@ -80,7 +83,6 @@ trap cleanup EXIT
 # Resolve the period as a JSON array of pull requests whose mergedAt is inside the window.
 : > "$WORK/prs.jsonl"
 FETCHED=$(printf '%s' "$LIST" | jq 'length')
-MIN_FETCHED_EPOCH=""
 ROWS=$(printf '%s' "$LIST" | jq -r '.[] | [(.number // "" | tostring), (.createdAt // ""), (.mergedAt // ""), (.headBranch // "")] | join("~")')
 while IFS= read -r row; do
   [ -n "$row" ] || continue
@@ -88,7 +90,6 @@ while IFS= read -r row; do
   [ -n "$merged" ] || continue
   m_epoch=$(epoch_of "$merged")
   [ "$m_epoch" != null ] || continue
-  if [ -z "$MIN_FETCHED_EPOCH" ] || [ "$m_epoch" -lt "$MIN_FETCHED_EPOCH" ]; then MIN_FETCHED_EPOCH=$m_epoch; fi
   [ "$m_epoch" -ge "$CUTOFF_EPOCH" ] || continue
   case "$num" in ''|*[!0-9]*) fail "merged pull request list entry has no number";; esac
   c_epoch=$(epoch_of "$created")
@@ -112,23 +113,22 @@ while IFS= read -r row; do
   fi
   printf '%s' "$COMMITS" > "$WORK/commits.json"
 
-  # CI runs for the head branch.
+  # CI runs for the head branch. Only GitLab's dedicated CI-disabled refusal code is treated as missing data; any
+  # other nonzero exit (a GitHub 403 rate limit, connection refused, a 5xx) is a failed read and exits 1.
   run_read cr_ci_runs "$REPO_GH" "$num"
   RUNS="[]"; RUNS_EMPTY=false; RUNS_REFUSED=false; RUNS_REASON=""
   if [ "$READ_RC" -eq 0 ]; then
     RUNS=$READ_OUT
     printf '%s' "$RUNS" | jq -e 'type == "array"' >/dev/null 2>&1 || fail "could not parse the CI runs of pull request $num"
     if [ "$(printf '%s' "$RUNS" | jq 'length')" = 0 ]; then RUNS_EMPTY=true; fi
+  elif [ "$READ_RC" -eq "${FG_CI_REFUSED:-6}" ]; then
+    RUNS_REFUSED=true
+    RUNS_REASON=$(printf '%s' "$READ_ERR" | tr '\n' ' ' | sed -e 's/[[:space:]]\{1,\}/ /g' -e 's/^ //' -e 's/ $//')
+    [ -n "$RUNS_REASON" ] || RUNS_REASON="the forge refused the CI runs read (403 on pipelines when CI is switched off)"
   elif [ "$READ_RC" -eq "${FG_UNSUPPORTED:-5}" ]; then
     RUNS_REFUSED=true; RUNS_REASON="the forge has no equivalent for CI runs"
   else
-    case "$READ_ERR" in
-      *403*|*Forbidden*|*forbidden*|*refused*|*Refused*)
-        RUNS_REFUSED=true
-        RUNS_REASON=$(printf '%s' "$READ_ERR" | tr '\n' ' ' | sed -e 's/[[:space:]]\{1,\}/ /g' -e 's/^ //' -e 's/ $//')
-        ;;
-      *) fail "could not read CI runs for pull request $num: $READ_ERR";;
-    esac
+    fail "could not read CI runs for pull request $num: $READ_ERR"
   fi
   printf '%s' "$RUNS" > "$WORK/runs.json"
 
@@ -162,8 +162,10 @@ while IFS= read -r row; do
       labelEvents:$labelEvents[0], comments:$comments[0]}' >> "$WORK/prs.jsonl" || fail "could not assemble the data for pull request $num"
 done <<< "$ROWS"
 
+# gh pr list returns pull requests by creation date, not merge date, so a full page may leave out an older pull
+# request merged inside the window even when every fetched entry merged before the cutoff. Flag any full page.
 TRUNCATED=false
-if [ "$FETCHED" -ge "$LIMIT" ] && [ -n "$MIN_FETCHED_EPOCH" ] && [ "$MIN_FETCHED_EPOCH" -ge "$CUTOFF_EPOCH" ]; then
+if [ "$FETCHED" -ge "$LIMIT" ]; then
   TRUNCATED=true
 fi
 
@@ -206,6 +208,7 @@ DATA=$(jq -s \
   --arg cutoff "$CUTOFF" \
   --arg approvalLabel "$APPROVED_LABEL" \
   --arg approvalCommand "$APPROVAL_COMMAND" \
+  --arg me "$ME" \
   --argjson truncated "$TRUNCATED" \
   --arg logStatus "$LOG_STATUS" \
   --arg logReason "$LOG_REASON" \
@@ -226,30 +229,35 @@ DATA=$(jq -s \
 
   . as $prs
   | ($prs | length) as $merged
+  | ($prs | map(select(.runsRefused == true)) | length) as $refused_n
   | ($prs | map(select((.commitsSupported == true) and (.commits | type) == "array"))) as $commit_prs
   | ($commit_prs | map([.commits[] | select((.parents | type) == "array" and (.parents | length) >= 2)] | length)) as $update_counts
   | ($update_counts | length) as $un
   | ($update_counts | add // 0) as $update_total
-  | ($prs | map(select((.runsRefused != true) and (.runsEmpty != true) and (.runs | type) == "array"))) as $run_prs
+  | ($prs | map(select((.runsRefused != true) and (.runs | type) == "array"))) as $run_prs
   | ($run_prs | map(. as $pr | [.runs[] | select((.createdAt | type) == "string")
       | select((.createdAt | ep_or_null) as $e | $e != null and $pr.createdEpoch != null and $pr.mergedEpoch != null and $e >= $pr.createdEpoch and $e <= $pr.mergedEpoch)] | length)) as $ci_counts
   | ($ci_counts | length) as $cin
   | ($ci_counts | add // 0) as $ci_total
-  | ([$run_prs[] | .runs[] | select((.createdAt | type) == "string" and (.startedAt | type) == "string")
-      | ((.startedAt | ep_or_null) as $s | (.createdAt | ep_or_null) as $c | if $s != null and $c != null then ($s - $c) else null end)
+  | ([$run_prs[] | . as $pr | .runs[] | select((.createdAt | type) == "string")
+      | (.createdAt | ep_or_null) as $rc
+      | select($rc != null and $pr.createdEpoch != null and $pr.mergedEpoch != null and $rc >= $pr.createdEpoch and $rc <= $pr.mergedEpoch)
+      | .jobs[]? | select((.createdAt | type) == "string" and (.startedAt | type) == "string")
+      | ((.createdAt | ep_or_null) as $c | (.startedAt | ep_or_null) as $s | if $c != null and $s != null then ($s - $c) else null end)
       | select(. != null)]) as $waits
   | ($waits | length) as $wn
   | ([$prs[] | select(.createdEpoch != null and .mergedEpoch != null) | .mergedEpoch - .createdEpoch]) as $open_diffs
   | ([$prs[] | select(.mergedEpoch != null) | . as $pr
       | ([.labelEvents[]? | select((.action // "labeled") == "labeled" and (.label // "") == $approvalLabel and (.at | type) == "string")
           | (.at | ep_or_null) | select(. != null and . <= $pr.mergedEpoch)] | max) as $label_at
-      | ([.comments[]? | select((((.body // "") | gsub("^\\s+|\\s+$"; "")) == $approvalCommand) and (.createdAt | type) == "string")
+      | ([.comments[]? | select((.author // "") == $me) | select((((.body // "") | gsub("^\\s+|\\s+$"; "")) == $approvalCommand) and (.createdAt | type) == "string")
           | (.createdAt | ep_or_null) | select(. != null and . <= $pr.mergedEpoch)] | max) as $comment_at
       | ([$label_at, $comment_at] | map(select(. != null)) | max) as $signal
       | {merged: $pr.mergedEpoch, signal: $signal}]) as $approval_pairs
   | ([$approval_pairs[] | select(.signal != null) | .merged - .signal]) as $approval_diffs
   | ($approval_pairs | map(select(.signal == null)) | length) as $missing_approval
   | ([$prs[] | select(.runsRefused == true) | .runsReason] | unique | join("; ")) as $refused_reason
+  | (if $refused_n > 0 then "the CI runs read was refused for \($refused_n) merged pull request(s)" + (if $refused_reason != "" then ": " + $refused_reason else "" end) else null end) as $refused_msg
   | (if $merged == 0 then "no merged pull requests in the period" else null end) as $empty_reason
   | (if $un == 0 then
        (if $merged > 0 and $commit_prs == [] and ([$prs[] | select(.commitsSupported == false)] | length) == $merged
@@ -257,14 +265,13 @@ DATA=$(jq -s \
         else "no pull request commits were available in the period" end)
      else null end) as $updates_reason
   | (if $cin == 0 then
-       (if $refused_reason != "" then "the read was refused: " + $refused_reason
-        elif ([$prs[] | select(.runsEmpty == true)] | length) > 0 then "the CI runs read was refused or empty"
+       (if $refused_msg != null then $refused_msg
         else "no CI runs were available in the period" end)
      else null end) as $ci_reason
   | (if $wn == 0 then
-       (if $refused_reason != "" then "the read was refused: " + $refused_reason
+       (if $refused_msg != null then $refused_msg
         elif $forge == "gitlab" then "the forge has no equivalent: GitLab merge request pipelines do not report when a runner started"
-        elif ([$run_prs[] | .runs[]? | select((.startedAt // null) == null)] | length) > 0 then "no CI run reported a runner start time"
+        elif ([$run_prs[] | .runs[]? | .jobs[]? | select((.startedAt // null) == null)] | length) > 0 then "no CI job reported a runner start time"
         else "no CI runs were available in the period" end)
      else null end) as $wait_reason
   | (if ($open_diffs | length) == 0 then "no pull request had both a creation and a merge time in the period" else null end) as $open_reason
@@ -278,17 +285,17 @@ DATA=$(jq -s \
       empty:($merged == 0),
       message:(if $merged == 0 then "No merged pull requests in the last \($days) days." else null end),
       truncated:$truncated,
-      truncation_reason:(if $truncated then "the window reaches further back than --limit \($limit) fetched pull requests; the period is truncated" else null end),
+      truncation_reason:(if $truncated then "the period may be truncated: the full page of --limit \($limit) fetched pull requests is ordered by creation date, so an older pull request merged inside the window may be missing" else null end),
       missing:{approval:(if $merged == 0 then 0 else $missing_approval end), truncated:$truncated},
       updates_from_main:(if $merged == 0 then missing_metric($empty_reason; {total:null, max:null})
         elif $un == 0 then missing_metric($updates_reason; {total:null, max:null})
         else present_metric((($update_total / $un) | round2); $un; {total:$update_total, max:($update_counts | max)}) end),
-      ci_runs:(if $merged == 0 then missing_metric($empty_reason; {total:null})
-        elif $cin == 0 then missing_metric($ci_reason; {total:null})
-        else present_metric((($ci_total / $cin) | round2); $cin; {total:$ci_total}) end),
-      runner_queue_wait_seconds:(if $merged == 0 then missing_metric($empty_reason; {mean:null, median:null, p90:null})
-        elif $wn == 0 then missing_metric($wait_reason; {mean:null, median:null, p90:null})
-        else present_metric((($waits | add) / $wn | round2); $wn; {mean:(($waits | add) / $wn | round2), median:pct(0.5; $waits), p90:pct(0.9; $waits)}) end),
+      ci_runs:(if $merged == 0 then missing_metric($empty_reason; {total:null, omitted:$refused_n})
+        elif $cin == 0 then missing_metric($ci_reason; {total:null, omitted:$refused_n})
+        else present_metric((($ci_total / $cin) | round2); $cin; {total:$ci_total, omitted:$refused_n}) end),
+      runner_queue_wait_seconds:(if $merged == 0 then missing_metric($empty_reason; {mean:null, median:null, p90:null, omitted:$refused_n})
+        elif $wn == 0 then missing_metric($wait_reason; {mean:null, median:null, p90:null, omitted:$refused_n})
+        else present_metric((($waits | add) / $wn | round2); $wn; {mean:(($waits | add) / $wn | round2), median:pct(0.5; $waits), p90:pct(0.9; $waits), omitted:$refused_n}) end),
       approvals:(if $merged == 0 then missing_metric($empty_reason; {kept:null, cancelled:null})
         elif $logStatus != "ok" then missing_metric($logReason; {kept:null, cancelled:null})
         elif $logN == 0 then missing_metric("no log lines for this project in the period"; {kept:null, cancelled:null})
@@ -312,6 +319,7 @@ printf '%s' "$DATA" | jq -r '
   "Merge speed report for \(.project) (\(.forge), \(.repo)), last \(.days) days (merged since \(.cutoff))",
   (if .empty then .message else "Merged pull requests in the window: \(.merged)" end),
   (if .truncated then "WARNING: \(.truncation_reason)" else empty end),
+  (if (.ci_runs.omitted // 0) > 0 then "WARNING: the CI runs read was refused for \(.ci_runs.omitted) merged pull request(s); they are left out of CI runs and wait for a free test machine" else empty end),
   "",
   "Updates from main per merged pull request: " + (if .updates_from_main.missing then "no data (\(.updates_from_main.reason))"
     else "mean \(.updates_from_main.value), total \(.updates_from_main.total), max \(.updates_from_main.max) (n=\(.updates_from_main.n))" end),

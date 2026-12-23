@@ -35,22 +35,32 @@ case "$1 $2" in
     exit 0;;
   "pr view")
     num=$3
-    raw=$(jq -nc --arg b "factory/pr-$num" --arg s "sha$num" '{headRefName:$b,headRefOid:$s}')
+    raw=$(jq -nc --arg b "factory/pr-$num" --arg s "sha$num" '{headRefName:$b,headRefOid:$s,isCrossRepository:false}')
     if [ -n "$JQEXPR" ]; then printf '%s' "$raw" | jq -r "$JQEXPR"; else printf '%s' "$raw"; fi
     exit 0;;
 esac
 case "$*" in
+  "api user --jq .login")
+    echo "owner"; exit 0;;
   "api repos/acme/app/pulls/"*"/commits --paginate --jq "*)
     [ "$STUB_FAIL" = commits ] && { echo "stub commits read failed" >&2; exit 1; }
     num=$(printf '%s' "$*" | sed -nE 's#.*pulls/([0-9]+)/commits.*#\1#p')
     file="$STUB_FIX/commits-$num.json"; [ -f "$file" ] || file="$STUB_FIX/commits-1.json"
     printf '%s' "$(cat "$file")" | jq -c "$JQEXPR"; exit 0;;
-  "api repos/acme/app/actions/runs?branch=factory/pr-"*"--paginate --jq "*)
-    [ "$STUB_FAIL" = runs ] && { echo "stub runs read failed" >&2; exit 1; }
-    branch=$(printf '%s' "$*" | sed -nE 's#.*actions/runs\?branch=([^ ]+)&per_page=100.*#\1#p')
+  "api repos/acme/app/actions/runs/"*"/jobs?per_page=100 --paginate --jq "*)
+    [ "$STUB_FAIL" = jobs ] && { echo "stub jobs read failed" >&2; exit 1; }
+    runid=$(printf '%s' "$*" | sed -nE 's#.*actions/runs/([0-9]+)/jobs.*#\1#p')
+    file="$STUB_FIX/jobs-$runid.json"; [ -f "$file" ] || file="$STUB_FIX/jobs-1.json"
+    printf '%s' "$(cat "$file")" | jq -c "$JQEXPR"; exit 0;;
+  "api repos/acme/app/actions/runs?branch="*)
+    [ "$STUB_FAIL" = runs ] && { echo "${STUB_RUNS_ERR:-stub runs read failed}" >&2; exit 1; }
+    branch=$(printf '%s' "$*" | sed -nE 's#.*actions/runs\?branch=([^& ]+)&per_page=100.*#\1#p' | sed 's/%2F/\//g')
     num=${branch#factory/pr-}
     file="$STUB_FIX/runs-$num.json"; [ -f "$file" ] || file="$STUB_FIX/runs-1.json"
     printf '%s' "$(cat "$file")" | jq -c "$JQEXPR"; exit 0;;
+  "api repos/acme/app/actions/runs?head_sha="*)
+    [ "$STUB_FAIL" = runs ] && { echo "${STUB_RUNS_ERR:-stub runs read failed}" >&2; exit 1; }
+    printf '%s' "$(cat "$STUB_FIX/runs-fork.json")" | jq -c "$JQEXPR"; exit 0;;
   "api repos/acme/app/issues/"*"/events --paginate --jq "*)
     [ "$STUB_FAIL" = events ] && { echo "stub events read failed" >&2; exit 1; }
     num=$(printf '%s' "$*" | sed -nE 's#.*issues/([0-9]+)/events.*#\1#p')
@@ -74,12 +84,17 @@ case "$*" in
     [ "$STUB_GL_FAIL" = list ] && { echo "stub glab list failed" >&2; exit 1; }
     cat "$STUB_FIX/gl-list.json"; exit 0;;
   "api projects/acme%2Fapp/merge_requests/1/pipelines?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
-    [ "$STUB_GL_FAIL" = pipelines ] && { echo '{"message":"403 Forbidden"}'; echo "glab: 403 Forbidden (HTTP 403)" >&2; exit 1; }
+    if [ "$STUB_GL_FAIL" = pipelines ]; then
+      if [ -n "$STUB_GL_PIPELINES_ERR" ]; then echo "$STUB_GL_PIPELINES_ERR" >&2; exit 1; fi
+      echo '{"message":"403 Forbidden"}'; echo "glab: 403 Forbidden (HTTP 403)" >&2; exit 1
+    fi
     jq -c '.[]' "$STUB_FIX/gl-pipelines.json"; exit 0;;
   "api projects/acme%2Fapp/merge_requests/1/resource_label_events?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
     jq -c '.[]' "$STUB_FIX/gl-labels.json"; exit 0;;
   "api projects/acme%2Fapp/merge_requests/1/notes?per_page=100&sort=asc&order_by=created_at --hostname gitlab.example.com --paginate --output ndjson")
     jq -c '.[]' "$STUB_FIX/gl-notes.json"; exit 0;;
+  "api user --hostname gitlab.example.com")
+    echo '{"username":"owner"}'; exit 0;;
 esac
 echo "UNEXPECTED glab $*" >> "$CALL_LOG.bad"; exit 99
 EOF
@@ -106,18 +121,28 @@ jq -n --arg t "$(ts -60000)" --arg t2 "$(ts -40000)" --arg t3 "$(ts -30000)" '
    {sha:"c2c",parents:[{sha:"base"},{sha:"main"}],commit:{message:"update 2",committer:{date:$t3}}}]' > "$FIX/commits-2.json"
 jq -n --arg t "$(ts -80000)" '
   [{sha:"c3a",parents:[{sha:"base"}],commit:{message:"one",committer:{date:$t}}}]' > "$FIX/commits-3.json"
-jq -n --arg c1 "$(ts -34000)" --arg s1 "$(ts -33880)" --arg c2 "$(ts -20000)" --arg s2 "$(ts -19700)" '
+jq -n --arg c1 "$(ts -34000)" --arg c2 "$(ts -20000)" '
   {total_count:2,workflow_runs:[
-    {id:101,name:"CI",created_at:$c1,run_started_at:$s1,updated_at:$c1,head_sha:"sha1",conclusion:"success"},
-    {id:102,name:"CI",created_at:$c2,run_started_at:$s2,updated_at:$c2,head_sha:"sha1",conclusion:"success"}]}' > "$FIX/runs-1.json"
-jq -n --arg c1 "$(ts -60000)" --arg s1 "$(ts -59940)" --arg c2 "$(ts -40000)" --arg s2 "$(ts -39400)" --arg c3 "$(ts -30000)" --arg s3 "$(ts -29820)" '
+    {id:101,name:"CI",created_at:$c1,run_started_at:$c1,updated_at:$c1,head_sha:"sha1",conclusion:"success"},
+    {id:102,name:"CI",created_at:$c2,run_started_at:$c2,updated_at:$c2,head_sha:"sha1",conclusion:"success"}]}' > "$FIX/runs-1.json"
+jq -n --arg c1 "$(ts -60000)" --arg c2 "$(ts -40000)" --arg c3 "$(ts -30000)" '
   {total_count:3,workflow_runs:[
-    {id:201,name:"CI",created_at:$c1,run_started_at:$s1,updated_at:$c1,head_sha:"sha2",conclusion:"success"},
-    {id:202,name:"CI",created_at:$c2,run_started_at:$s2,updated_at:$c2,head_sha:"sha2",conclusion:"success"},
-    {id:203,name:"CI",created_at:$c3,run_started_at:$s3,updated_at:$c3,head_sha:"sha2",conclusion:"success"}]}' > "$FIX/runs-2.json"
-jq -n --arg c1 "$(ts -20000)" --arg s1 "$(ts -19000)" '
+    {id:201,name:"CI",created_at:$c1,run_started_at:$c1,updated_at:$c1,head_sha:"sha2",conclusion:"success"},
+    {id:202,name:"CI",created_at:$c2,run_started_at:$c2,updated_at:$c2,head_sha:"sha2",conclusion:"success"},
+    {id:203,name:"CI",created_at:$c3,run_started_at:$c3,updated_at:$c3,head_sha:"sha2",conclusion:"success"}]}' > "$FIX/runs-2.json"
+jq -n --arg c1 "$(ts -20000)" '
   {total_count:1,workflow_runs:[
-    {id:301,name:"CI",created_at:$c1,run_started_at:$s1,updated_at:$c1,head_sha:"sha3",conclusion:"success"}]}' > "$FIX/runs-3.json"
+    {id:301,name:"CI",created_at:$c1,run_started_at:$c1,updated_at:$c1,head_sha:"sha3",conclusion:"success"}]}' > "$FIX/runs-3.json"
+# Job-level created_at and started_at carry the real runner queue wait; run_started_at above equals created_at, as on
+# GitHub, and a run's own gap would report zero. The six jobs wait 120, 300, 60, 600, 180 and 1000 seconds.
+jq_n() { jq -n --arg c "$1" --arg s "$2" --arg u "$3" --argjson id "$4" \
+  '{total_count:1,jobs:[{id:$id,name:"test",created_at:$c,started_at:$s,completed_at:$u}]}'; }
+jq_n "$(ts -34000)" "$(ts -33880)" "$(ts -30000)" 101 > "$FIX/jobs-101.json"
+jq_n "$(ts -20000)" "$(ts -19700)" "$(ts -18000)" 102 > "$FIX/jobs-102.json"
+jq_n "$(ts -60000)" "$(ts -59940)" "$(ts -50000)" 201 > "$FIX/jobs-201.json"
+jq_n "$(ts -40000)" "$(ts -39400)" "$(ts -35000)" 202 > "$FIX/jobs-202.json"
+jq_n "$(ts -30000)" "$(ts -29820)" "$(ts -25000)" 203 > "$FIX/jobs-203.json"
+jq_n "$(ts -20000)" "$(ts -19000)" "$(ts -17000)" 301 > "$FIX/jobs-301.json"
 jq -n --arg t "$(ts -7800)" '
   [{event:"labeled",label:{name:"merge-approved"},created_at:$t},
    {event:"labeled",label:{name:"other"},created_at:$t}]' > "$FIX/labels-1.json"
@@ -226,12 +251,14 @@ jq -n --arg t "$(ts -7200)" '[{action:"add",label:{name:"merge-approved"},create
 echo '[]' > "$FIX/gl-notes.json"
 run_gl() { env FACTORY_SF="$T/glsf" STUB_FIX="$FIX" "$D/bin/merge-metrics.sh" "$@"; }
 STUB_GL_FAIL=pipelines run_gl --json > "$T/j5d" 2>"$T/e5d"; rc=$?
-ok "a GitLab pipelines 403 refusal reports CI runs as null with a reason" "[ $rc = 0 ] && jq -e '.ci_runs.value==null and .ci_runs.missing==true and (.ci_runs.reason|test(\"403|refused\"))' '$T/j5d' >/dev/null"
+ok "a GitLab pipelines 403 refusal reports CI runs as null with a reason and counts the left-out PR" "[ $rc = 0 ] && jq -e '.ci_runs.value==null and .ci_runs.missing==true and (.ci_runs.reason|test(\"403|refused\")) and (.ci_runs.reason|test(\"1 merged pull request\")) and .ci_runs.omitted==1 and .runner_queue_wait_seconds.omitted==1' '$T/j5d' >/dev/null"
 STUB_GL_FAIL=pipelines run_gl > "$T/t5d" 2>&1
-ok "plain text names the refusal as no data" "grep -q 'CI runs per merged pull request: no data (' '$T/t5d' && grep -q 'refused' '$T/t5d'"
+ok "plain text names the refusal as no data and says how many PRs were left out" "grep -q 'CI runs per merged pull request: no data (' '$T/t5d' && grep -q 'refused' '$T/t5d' && grep -q '1 merged pull request(s).*left out' '$T/t5d'"
 ok "GitLab reports updates from main as no equivalent, not zero" "jq -e '.updates_from_main.value==null and (.updates_from_main.reason|test(\"no equivalent\"))' '$T/j5d' >/dev/null"
 run_gl --json > "$T/j5e" 2>"$T/e5e"; rc=$?
 ok "GitLab pipelines still count CI runs and report runner queue wait as no equivalent" "[ $rc = 0 ] && jq -e '.ci_runs.value==1 and .ci_runs.n==1 and .ci_runs.missing==false and .runner_queue_wait_seconds.value==null and (.runner_queue_wait_seconds.reason|test(\"no equivalent\")) and .open_to_merge_seconds.value==14400 and .approval_to_merge_seconds.value==3600' '$T/j5e' >/dev/null"
+STUB_GL_FAIL=pipelines STUB_GL_PIPELINES_ERR='glab: 500 Internal Server Error' run_gl --json > "$T/o5f" 2>"$T/e5f"; rc=$?
+ok "a GitLab pipelines 500 is a failed read (exit 1, no numbers), not a refusal" "[ $rc = 1 ] && [ ! -s '$T/o5f' ] && grep -q 'could not read CI runs' '$T/e5f'"
 
 echo "--- 6. truncated period"
 jq -n --arg c1 "$(ts -36000)" --arg m1 "$(ts -7200)" \
@@ -244,6 +271,21 @@ run --limit 2 --json > "$T/j6" 2>"$T/e6"; rc=$?
 ok "a full page whose oldest mergedAt is inside the window is reported as truncated" "[ $rc = 0 ] && jq -e '.truncated==true and .missing.truncated==true and (.truncation_reason|test(\"truncated\"))' '$T/j6' >/dev/null"
 run --limit 2 > "$T/t6" 2>&1
 ok "plain text says the period is truncated" "grep -q 'truncated' '$T/t6'"
+# A full page whose fetched entries all merged before the cutoff can still miss an older PR merged inside the window,
+# because gh pr list is ordered by creation date. Any full page must be flagged.
+jq -n --arg c1 "$(ts -36000)" --arg m1 "$(ts -7200)" \
+      --arg c2 "$(ts -900000)" --arg m2 "$(ts -800000)" \
+  '[{number:1,createdAt:$c1,mergedAt:$m1,headRefName:"factory/pr-1"},
+    {number:2,createdAt:$c2,mergedAt:$m2,headRefName:"factory/old"}]' > "$FIX/list.json"
+run --limit 2 --json > "$T/j6b" 2>"$T/e6b"; rc=$?
+ok "a full page is truncated even when every fetched PR merged before the cutoff" "[ $rc = 0 ] && jq -e '.truncated==true and .missing.truncated==true and .merged==1 and (.truncation_reason|test(\"truncated\"))' '$T/j6b' >/dev/null"
+# Restore the main list for the sections below.
+jq -n --arg c1 "$(ts -36000)" --arg m1 "$(ts -7200)" \
+      --arg c2 "$(ts -72000)" --arg m2 "$(ts -18000)" \
+      --arg c3 "$(ts -108000)" --arg m3 "$(ts -3600)" '
+  [{number:1,createdAt:$c1,mergedAt:$m1,headRefName:"factory/pr-1"},
+   {number:2,createdAt:$c2,mergedAt:$m2,headRefName:"factory/pr-2"},
+   {number:3,createdAt:$c3,mergedAt:$m3,headRefName:"factory/pr-3"}]' > "$FIX/list.json"
 
 echo "--- 7. read-only"
 : > "$CALL_LOG"
@@ -279,11 +321,47 @@ ok "p50 and p90 by nearest rank differ from the naive average of 62400" "jq -e '
 # Single-value fixture: one pull request, one CI run, one approval signal.
 jq -n --arg c "$(ts -7200)" --arg m "$(ts -3600)" '[{number:1,createdAt:$c,mergedAt:$m,headRefName:"factory/pr-1"}]' > "$FIX/list.json"
 jq -n --arg t "$(ts -6000)" '[{sha:"c1a",parents:[{sha:"base"}],commit:{message:"one",committer:{date:$t}}}]' > "$FIX/commits-1.json"
-jq -n --arg c "$(ts -5400)" --arg s "$(ts -5150)" \
-  '{total_count:1,workflow_runs:[{id:401,name:"CI",created_at:$c,run_started_at:$s,updated_at:$c,head_sha:"sha1",conclusion:"success"}]}' > "$FIX/runs-1.json"
+jq -n --arg c "$(ts -5400)" \
+  '{total_count:1,workflow_runs:[{id:401,name:"CI",created_at:$c,run_started_at:$c,updated_at:$c,head_sha:"sha1",conclusion:"success"}]}' > "$FIX/runs-1.json"
+jq_n "$(ts -5400)" "$(ts -5150)" "$(ts -5000)" 401 > "$FIX/jobs-401.json"
 jq -n --arg t "$(ts -3700)" '[{event:"labeled",label:{name:"merge-approved"},created_at:$t}]' > "$FIX/labels-1.json"
 echo '[]' > "$FIX/comments-1.json"
 run --json > "$T/j9" 2>"$T/e9"; rc=$?
 ok "a single value is its own p50 and p90" "[ $rc = 0 ] && jq -e '.open_to_merge_seconds.median==3600 and .open_to_merge_seconds.p90==3600 and .runner_queue_wait_seconds.mean==250 and .runner_queue_wait_seconds.median==250 and .runner_queue_wait_seconds.p90==250 and .approval_to_merge_seconds.median==100 and .approval_to_merge_seconds.p90==100' '$T/j9' >/dev/null"
+
+echo "--- 10. reviewer findings: empty CI runs, approval author, refused reads"
+# 10a. A merged PR with no CI runs counts as zero in the CI runs mean instead of being left out.
+jq -n --arg c "$(ts -10000)" --arg m "$(ts -5000)" '[{number:5,createdAt:$c,mergedAt:$m,headRefName:"factory/pr-5"}]' > "$FIX/list.json"
+jq -n --arg t "$(ts -9000)" '[{sha:"c5a",parents:[{sha:"base"}],commit:{message:"one",committer:{date:$t}}}]' > "$FIX/commits-5.json"
+jq -n '{total_count:0,workflow_runs:[]}' > "$FIX/runs-5.json"
+echo '[]' > "$FIX/labels-5.json"
+echo '[]' > "$FIX/comments-5.json"
+run --json > "$T/j10a" 2>"$T/e10a"; rc=$?
+ok "a PR with no CI runs counts as zero in the CI runs mean (n=1, value 0, not missing)" "[ $rc = 0 ] && jq -e '.ci_runs.value==0 and .ci_runs.total==0 and .ci_runs.n==1 and .ci_runs.missing==false' '$T/j10a' >/dev/null"
+jq -n --arg c1 "$(ts -7200)" --arg m1 "$(ts -3600)" --arg c5 "$(ts -10000)" --arg m5 "$(ts -5000)" \
+  '[{number:1,createdAt:$c1,mergedAt:$m1,headRefName:"factory/pr-1"},
+    {number:5,createdAt:$c5,mergedAt:$m5,headRefName:"factory/pr-5"}]' > "$FIX/list.json"
+run --json > "$T/j10b" 2>"$T/e10b"; rc=$?
+ok "an empty-runs PR lowers the CI runs mean (one PR with 1 run and one with 0 gives mean 0.5, n=2)" "[ $rc = 0 ] && jq -e '.ci_runs.value==0.5 and .ci_runs.total==1 and .ci_runs.n==2 and .ci_runs.missing==false' '$T/j10b' >/dev/null"
+
+# 10b. Approval command comments count only from the factory account, like bin/approval.sh.
+jq -n --arg c "$(ts -7200)" --arg m "$(ts -3600)" '[{number:6,createdAt:$c,mergedAt:$m,headRefName:"factory/pr-6"}]' > "$FIX/list.json"
+jq -n --arg t "$(ts -6000)" '[{sha:"c6a",parents:[{sha:"base"}],commit:{message:"one",committer:{date:$t}}}]' > "$FIX/commits-6.json"
+jq -n '{total_count:0,workflow_runs:[]}' > "$FIX/runs-6.json"
+echo '[]' > "$FIX/labels-6.json"
+jq -n --arg t "$(ts -5000)" '
+  [{id:61,body:"/merge",created_at:$t,user:{login:"someone",type:"User"}},
+   {id:62,body:"/merge",created_at:$t,user:{login:"factory-bot",type:"Bot"}}]' > "$FIX/comments-6.json"
+run --json > "$T/j10c" 2>"$T/e10c"; rc=$?
+ok "an approval command from another account is ignored and counted as no approval signal" "[ $rc = 0 ] && jq -e '.missing.approval==1 and .approval_to_merge_seconds.value==null and .approval_to_merge_seconds.missing==true' '$T/j10c' >/dev/null"
+
+# 10c. A GitHub 403 rate limit, a connection refused and a failed jobs read are failures, never a silent refusal.
+for err in 'gh: HTTP 403: API rate limit exceeded' 'Get https://api.github.com: dial tcp: connection refused'; do
+  STUB_FAIL=runs STUB_RUNS_ERR="$err" run --json > "$T/o10d" 2>"$T/e10d"; rc=$?
+  ok "a failed GitHub runs read ($err) exits 1 with reasons on stderr and no numbers" "[ $rc = 1 ] && [ ! -s '$T/o10d' ] && grep -q 'could not read CI runs' '$T/e10d'"
+done
+jq -n --arg c "$(ts -7200)" --arg m "$(ts -3600)" '[{number:1,createdAt:$c,mergedAt:$m,headRefName:"factory/pr-1"}]' > "$FIX/list.json"
+STUB_FAIL="jobs" run --json > "$T/o10e" 2>"$T/e10e"; rc=$?
+ok "a failed workflow jobs read exits 1 with no numbers" "[ $rc = 1 ] && [ ! -s '$T/o10e' ] && grep -q 'could not read CI runs' '$T/e10e'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
