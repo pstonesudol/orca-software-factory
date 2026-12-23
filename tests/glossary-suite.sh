@@ -532,6 +532,28 @@ awk '
 ' "$T/missing-unread/docs/GLOSSARY.md" > "$T/missing-unread/docs/GLOSSARY.md.tmp"
 mv "$T/missing-unread/docs/GLOSSARY.md.tmp" "$T/missing-unread/docs/GLOSSARY.md"
 
+clone_good bad-structure
+awk '!/^## Terms$/' "$T/bad-structure/docs/GLOSSARY.md" > "$T/bad-structure/docs/GLOSSARY.md.tmp"
+mv "$T/bad-structure/docs/GLOSSARY.md.tmp" "$T/bad-structure/docs/GLOSSARY.md"
+awk '{ gsub(/\(docs\/GLOSSARY\.md\)/, "(missing.md)"); print }' \
+  "$T/bad-structure/README.md" > "$T/bad-structure/README.md.tmp"
+mv "$T/bad-structure/README.md.tmp" "$T/bad-structure/README.md"
+
+clone_good missing-required-items
+awk '
+  /^\| `PROJECT_NAME` \|/ { next }
+  /^\| Each bot.s model \|/ { next }
+  { print }
+' "$T/missing-required-items/docs/GLOSSARY.md" > "$T/missing-required-items/docs/GLOSSARY.md.tmp"
+mv "$T/missing-required-items/docs/GLOSSARY.md.tmp" "$T/missing-required-items/docs/GLOSSARY.md"
+
+clone_good bad-reconcile-cell
+awk '
+  /^\| `reconciliation.intakeEveryMinutes` \|/ { print "| `reconciliation.intakeEveryMinutes` | Fixture setting. | x | ~/.orca/software-factory/intake-policy.json |"; next }
+  { print }
+' "$T/bad-reconcile-cell/docs/GLOSSARY.md" > "$T/bad-reconcile-cell/docs/GLOSSARY.md.tmp"
+mv "$T/bad-reconcile-cell/docs/GLOSSARY.md.tmp" "$T/bad-reconcile-cell/docs/GLOSSARY.md"
+
 out="$(structure_problems "$T/good/docs/GLOSSARY.md" "$T/good/README.md")"
 ok "good fixture passes the structure check" '[ -z "$out" ]'
 out="$(term_row_problems "$T/good/docs/GLOSSARY.md")"
@@ -579,6 +601,12 @@ out="$(default_cell_problems "$T/wrong-default/docs/GLOSSARY.md" enabled false)"
 ok "wrong enabled default is reported" 'printf "%s\n" "$out" | grep -q "enabled"'
 out="$(unread_cell_problems "$T/missing-unread/docs/GLOSSARY.md" linear.requiredLabels)"
 ok "missing No script reads this. note is reported" 'printf "%s\n" "$out" | grep -q "linear.requiredLabels"'
+out="$(structure_problems "$T/bad-structure/docs/GLOSSARY.md" "$T/bad-structure/README.md")"
+ok "missing structure heading and README link are reported" 'printf "%s\n" "$out" | grep -q "missing ## Terms" && printf "%s\n" "$out" | grep -q "README.md does not link"'
+out="$(required_items_problems "$T/missing-required-items/docs/GLOSSARY.md")"
+ok "missing installer and app rows are reported" 'printf "%s\n" "$out" | grep -q "missing installer row: PROJECT_NAME" && printf "%s\n" "$out" | grep -q "missing app or script row: bot.s model"'
+out="$(reconcile_cell_problems "$T/bad-reconcile-cell/docs/GLOSSARY.md" reconciliation.intakeEveryMinutes)"
+ok "reconciliation row without the automation note is reported" 'printf "%s\n" "$out" | grep -q "does not name the automation"'
 
 echo "--- real glossary"
 G="$D/docs/GLOSSARY.md"
