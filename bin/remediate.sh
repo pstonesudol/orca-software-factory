@@ -290,8 +290,8 @@ while [ "$i" -lt "$COUNT" ]; do
     fi
   fi
   if [ "$PENDING_UNVERIFIED" = 1 ]; then
-    echo "skip $K PR $PR: could not read the PR head to check the pending changes-requested review"
-    log "$K" remediate "could not read the PR head of PR $PR to check the pending changes-requested review, skipping"
+    echo "skip $K PR $PR: could not read the PR head to check the pending review records"
+    log "$K" remediate "could not read the PR head of PR $PR to check the pending review records, skipping"
     unlock_claim; continue
   fi
   if [ "$PENDING_STALE_ACTIVE" = 1 ] && [ "$PR_HEAD" != "$PENDING_STALE_HEAD" ]; then
@@ -453,8 +453,8 @@ while [ "$i" -lt "$COUNT" ]; do
   if { [ "$CR_UNHANDLED" = 1 ] && [ -n "$CR_TOKENS" ]; } || [ "$STALE_INVOLVED" = 1 ]; then
     CR_START_HEAD=$(retry cr_view "$REPO_GH" "$PR" headSha 2>/dev/null | jq -r '.headSha // empty' 2>/dev/null)
     if [ -z "$CR_START_HEAD" ]; then
-      echo "skip $K PR $PR: could not read the PR head for the changes-requested review"
-      log "$K" remediate "could not read the PR head of PR $PR for the changes-requested review, skipping"
+      echo "skip $K PR $PR: could not read the PR head for the pending review records"
+      log "$K" remediate "could not read the PR head of PR $PR for the pending review records, skipping"
       unlock_claim; continue
     fi
   fi
