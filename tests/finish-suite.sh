@@ -117,6 +117,8 @@ cat > "$SF/bin/score-pr.sh" <<'EOS'
 #!/bin/bash
 echo "score-pr $*" >> "$SCORE_STUB_LOG"
 echo "$$" >> "$SCORE_STUB_STARTED"
+if [ -n "${SCORE_STUB_ERR:-}" ]; then echo "score-pr: $SCORE_STUB_ERR" >&2; fi
+if [ -n "${SCORE_STUB_NOISE:-}" ]; then sleep 0.2; printf '%s\n' "$SCORE_STUB_NOISE" >> "$SF/logs/score-pr.log"; fi
 if [ "${SCORE_STUB_KILL:-0}" = 1 ]; then kill -9 $$; fi
 exit "${SCORE_STUB_RC:-0}"
 EOS
@@ -163,11 +165,26 @@ run_finish SCORE_STUB_RC=3; rc=$?
 wait_for "grep -q 'FAILED: scorer exited 3 for PR 5' '$SF/logs/factory.jsonl'"; w=$?
 sleep 0.5
 ok "nonzero scorer logs exactly one FAILED line with the exit code" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ \"\$(grep -c 'FAILED: scorer exited 3 for PR 5' '$SF/logs/factory.jsonl')\" = 1 ] && jq -es '[.[]|select(.stage==\"score\" and (.result|contains(\"FAILED: scorer exited 3 for PR 5\")))]|length==1' '$SF/logs/factory.jsonl' >/dev/null"
+ok "a whole-run scorer failure records a score_failed event with a null scorer" "jq -es 'map(select(.event==\"score_failed\" and .pr==5 and .scorer==null and (.reason|contains(\"scorer exited 3\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
 ok "failed scorer changes no label or pull request and finish still succeeds" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && ! grep -qE '^gh (pr (edit|comment|create|merge)|label )' '$STUB_LOG'"
 run_finish SCORE_STUB_KILL=1; rc=$?
 wait_for "grep -q 'FAILED: scorer exited 137 for PR 5' '$SF/logs/factory.jsonl'"; w=$?
 sleep 0.5
 ok "a killed scorer logs exactly one FAILED line with exit code 137 and finish still succeeds" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ \"\$(grep -c 'FAILED: scorer exited 137 for PR 5' '$SF/logs/factory.jsonl')\" = 1 ] && ! grep -qE '^gh (pr (edit|comment|create|merge)|label )' '$STUB_LOG'"
+run_finish SCORE_STUB_RC=4 SCORE_STUB_ERR="cannot read PR 5"; rc=$?
+wait_for "grep -q 'FAILED: scorer exited 4 for PR 5' '$SF/logs/factory.jsonl'"; w=$?
+sleep 0.5
+ok "a whole-run scorer failure records the scorer's own last log line as its reason" "[ $rc = 0 ] && [ $w = 0 ] && jq -es 'map(select(.event==\"score_failed\" and .pr==5 and .scorer==null and (.reason|contains(\"scorer exited 4\") and contains(\"cannot read PR 5\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
+: > "$SF/logs/score-pr.log"
+run_finish SCORE_STUB_RC=4 SCORE_STUB_ERR="own diagnostic for PR 5" SCORE_STUB_NOISE="other scorer line for PR 99"; rc=$?
+wait_for "grep -q 'FAILED: scorer exited 4 for PR 5' '$SF/logs/factory.jsonl'"; w=$?
+sleep 0.5
+ok "overlapping scorer output in the shared log is not attributed to this failed run" "[ $rc = 0 ] && [ $w = 0 ] && jq -es 'map(select(.event==\"score_failed\" and .pr==5 and .scorer==null and (.reason|contains(\"own diagnostic for PR 5\")) and ((.reason|contains(\"other scorer line\"))|not)))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
+ok "the shared score-pr log still receives both runs' output" "grep -q 'own diagnostic for PR 5' '$SF/logs/score-pr.log' && grep -q 'other scorer line for PR 99' '$SF/logs/score-pr.log'"
+run_finish SCORE_STUB_RC=143; rc=$?
+wait_for "grep -q 'FAILED: scorer interrupted with exit 143 for PR 5' '$SF/logs/factory.jsonl'"; w=$?
+sleep 0.5
+ok "a scorer that exits 143 without logging an event gets a fallback score_failed record" "[ $rc = 0 ] && [ $w = 0 ] && jq -es 'map(select(.event==\"score_failed\" and .pr==5 and .scorer==null and (.reason|contains(\"interrupted with exit 143\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
 
 mkdir -p "$SF/state/locks/score-test-app-5"
 echo "{\"owner\":\"other\",\"since\":\"$(date -u +%FT%TZ)\"}" > "$SF/state/locks/score-test-app-5/owner.json"
@@ -199,6 +216,19 @@ run_finish_real; rc=$?
 wait_for "[ \"\$(grep -c 'already scored' '$SF/logs/score-pr.log')\" = 3 ] && [ ! -d '$SF/state/locks/score-test-app-5' ]"; w=$?
 ok "finish twice with the real scorer keeps exactly one score per rubric" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 3 ] && jq -es 'map(.scorer)|sort==[\"review-quality\",\"scope-adherence\",\"test-and-migration-quality\"]' '$SF/logs/scores.jsonl' >/dev/null"
 
+echo "--- one scorer with no usable judge does not stop the others"
+rm -f "$SF/logs/scores.jsonl"
+set_policy '.scoring={enabled:true,repositories:["Test App"],families:{alpha:["alpha-"],beta:["beta-"],gamma:["gamma-"]},judgeFor:{alpha:"vendor/beta-2"}}'
+echo '{"issue":"ENG-1","stage":"review","reviewApproved":true,"botModel":"vendor/gamma-1"}' > "$SF/state/claims/test-app/ENG-1/state.json"
+run_finish_real; rc=$?
+wait_for "[ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 2 ] && [ ! -d '$SF/state/locks/score-test-app-5' ]"; w=$?
+ok "with one scorer's judge unusable the other scorers still write their scores and no invented score is written for it" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && jq -es 'map(.scorer)|sort==[\"scope-adherence\",\"test-and-migration-quality\"]' '$SF/logs/scores.jsonl' >/dev/null"
+ok "the failed scorer has a FAILED line with its reason and a score_failed event" "grep -q 'FAILED: no judge configured for builder family gamma for review-quality' '$SF/logs/factory.jsonl' && jq -es 'map(select(.event==\"score_failed\" and .pr==5 and .scorer==\"review-quality\" and (.reason|contains(\"no judge configured for builder family gamma\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
+ok "a scoring failure leaves the ticket Done, finish succeeds and no forge write call is made" "grep -q '^orca linear status set ENG-1 --to Done' '$STUB_LOG' && grep -q 'ENG-1 done' '$T/out' && ! grep -qE '^gh (pr (edit|comment|create|merge)|label )' '$STUB_LOG'"
+set_policy '.scoring={enabled:true,repositories:["Test App"],families:{alpha:["alpha-"],beta:["beta-"]},judgeFor:{alpha:"vendor/beta-2"}}'
+echo '{"issue":"ENG-1","stage":"review","reviewApproved":true,"botModel":"vendor/alpha-1"}' > "$SF/state/claims/test-app/ENG-1/state.json"
+rm -f "$SF/logs/scores.jsonl"
+
 rm -f "$SF/logs/scores.jsonl"
 mkdir -p "$SF/state/locks/score-test-app-5"
 echo "{\"owner\":\"other\",\"since\":\"$(date -u +%FT%TZ)\"}" > "$SF/state/locks/score-test-app-5/owner.json"
@@ -216,6 +246,9 @@ ok "real scorer is running and holds the lock before SIGTERM" "[ $rc = 0 ] && [ 
 wait_for "[ ! -d '$SF/state/locks/score-test-app-5' ] && grep -q 'STOPPED: scorer killed by SIGTERM for PR 5' '$SF/logs/factory.jsonl'" 150; w=$?
 sleep 0.5
 ok "SIGTERM to the real scorer logs exactly one STOPPED/FAILED record and releases the lock" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ \"\$(jq -s '[.[]|select(.stage==\"score\" and (.result|test(\"^(STOPPED|FAILED)\")))]|length' '$SF/logs/factory.jsonl')\" = 1 ] && grep -q 'STOPPED: scorer killed by SIGTERM for PR 5' '$SF/logs/factory.jsonl' && [ ! -d '$SF/state/locks/score-test-app-5' ] && [ ! -e '$SF/logs/scores.jsonl' ]"
+ok "SIGTERM to the real scorer records exactly one structured score_failed event" "jq -es 'map(select(.event==\"score_failed\" and .pr==5 and .scorer==null and (.reason|contains(\"killed by SIGTERM\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
+FACTORY_SF="$SF" FACTORY_SCORE_FAILURES_STATE="$T/real-score-failures-state.json" "$SF/bin/score-failures.sh" --dry > "$T/report.out" 2>&1; rrc=$?
+ok "the interrupted real scorer is reported by score-failures.sh" "[ $rrc = 0 ] && grep -q 'PR #5' '$T/report.out' && grep -q 'killed by SIGTERM' '$T/report.out'"
 
 run_finish_real SCORE_BLOCK=1; rc=$?
 wait_for "[ -d '$SF/state/locks/score-test-app-5' ] && grep -q 'started, dispatch' '$SF/logs/score-pr.log'"; w=$?

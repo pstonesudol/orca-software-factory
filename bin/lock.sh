@@ -40,7 +40,7 @@ blocked_by_install() { # NAME
 acquire() { # NAME OWNER MAXAGE
   local d="$LOCK_DIR" max=${3:-90} name="$1" owner="$2"
   blocked_by_install "$name" && return 1
-  if mkdir "$d" 2>/dev/null; then
+  if mkdir_lock "$d"; then
     write_owner "$d" "$owner" || return 1
   else
     local since; since=$(jq -r .since "$d/owner.json" 2>/dev/null)
@@ -48,7 +48,7 @@ acquire() { # NAME OWNER MAXAGE
       local age=$(( ( $(now_epoch) - $(iso_to_epoch "$since") ) / 60 ))
       if [ "$age" -ge "$max" ]; then
         rm -rf "$d"; log "" lock "stale lock $name (age ${age}m) taken over by $owner"
-        mkdir "$d" 2>/dev/null && write_owner "$d" "$owner" || return 1
+        mkdir_lock "$d" && write_owner "$d" "$owner" || return 1
       else
         return 1
       fi
@@ -58,7 +58,7 @@ acquire() { # NAME OWNER MAXAGE
       # acquire steal the lock while the first acquirer is still mid-write).
       ownerless_within_grace "$d" && return 1
       rm -rf "$d"; log "" lock "stale ownerless lock $name taken over by $owner"
-      mkdir "$d" 2>/dev/null && write_owner "$d" "$owner" || return 1
+      mkdir_lock "$d" && write_owner "$d" "$owner" || return 1
     fi
   fi
   # An install may have taken the install lock while this lock was being created. Yield to it and remove only

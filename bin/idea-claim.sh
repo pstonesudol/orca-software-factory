@@ -10,7 +10,7 @@ if [ -x "$SF/bin/lock.sh" ] && "$SF/bin/lock.sh" show install >/dev/null 2>&1; t
 fi
 D=$(claim_dir "$K")
 if [ -d "$D" ] && [ "$(jq -r .stage "$D/state.json" 2>/dev/null)" != "released" ] && [ "$(jq -r .stage "$D/state.json" 2>/dev/null)" != "done" ]; then echo "$K already claimed"; exit 1; fi
-rm -rf "$D"; mkdir "$D" || { echo "$K already claimed"; exit 1; }
+rm -rf "$D"; mkdir_lock "$D" || { echo "$K already claimed"; exit 1; }
 N=$(date -u +%FT%TZ)
 jq -n --arg k "$K" --arg n "$N" '{issue:$k,kind:"idea",owner:"factory-lead",startedAt:$n,attempts:0,stage:"idea-design",stageStartedAt:$n,updatedAt:$n}' > "$D/state.json"
 retry orca linear comment add "$K" --body "Claimed by Software Factory (idea lane). I will post a spec and a proposed split here. I will not write code, open pull requests or create branches. Authored by AI" >/dev/null 2>&1

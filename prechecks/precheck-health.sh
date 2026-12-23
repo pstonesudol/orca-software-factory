@@ -320,4 +320,12 @@ if [ "$FOUND" = 1 ] && [ -x "$SF/bin/cleanup.sh" ]; then
     *) MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cleanup.sh --pending failed (exit $RC): $MSG";;
   esac
 fi
+if [ "$FOUND" = 1 ] && [ -x "$SF/bin/score-failures.sh" ]; then
+  "$SF/bin/score-failures.sh" --pending >/dev/null 2>"$ERRF"; RC=$?
+  case $RC in
+    0) FOUND=0;;
+    1) ;;
+    *) MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "score-failures.sh --pending failed (exit $RC): $MSG";;
+  esac
+fi
 exit "$FOUND"
