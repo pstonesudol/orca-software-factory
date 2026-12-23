@@ -4,11 +4,13 @@
 # unknown stage), or an open pull request on a factory/ branch needs action (orphaned claim, conflict, failing CI,
 # unresolved review comments or a stalled head), or cleanup is pending.
 # A needs-human label on a factory pull request is not ignored outright: when its claim carries the factory release
-# marker or a pending factory pull request label removal, with no owner hold or asked owner question taking precedence,
-# the label is factory-added and the pull request is checked like an unlabelled one. A security label is always ignored,
-# and a needs-human pull request with no claim directory or without the factory proof still does not wake the sweep.
+# marker, a pending factory pull request label removal, or an unfinished owner notification, with no owner hold or
+# asked owner question taking precedence, the label is factory-added and the pull request is checked like an unlabelled
+# one. A security label is always ignored, and a needs-human pull request with no claim directory or without the factory
+# proof still does not wake the sweep.
 # A claim with a pending factory label removal wakes the sweep even when its pull request is otherwise green and quiet,
-# so the removal retry gets a session; pending records journaled while the claim lock was busy count as pending too.
+# so the removal retry gets a session; pending records journaled while the claim lock was busy count as pending too, and
+# a Linear ticket carrying security does not wake for a pending removal the remediation sweep skips.
 # A quiet factory starts no session: healthy in-flight claims, held claims, awaiting approval with no signal and human
 # pull requests all exit 1. A Linear ticket In Progress with no claim directory is deliberately not counted: the playbook
 # asks the session to report those, never to act on them, so waking on them would wake every sweep forever.
@@ -81,6 +83,20 @@ claim_effective_state() { # KEY -> state.json path, or a temp file folding in jo
   rm -f "$merged"
   printf '%s\n' "$raw"
 }
+ticket_has_security() { # KEY -> 0 when the Linear ticket carries security; exits 2 when its labels cannot be read
+  local key=$1 out rc labels
+  out=$(orca linear issue "$key" --json 2>"$ERRF"); rc=$?
+  if [ $rc -ne 0 ]; then
+    MSG=$(head -c 300 "$ERRF" | tr '\n' ' ')
+    err "orca linear issue failed for $key (exit $rc): $MSG"
+  fi
+  if ! printf '%s' "$out" | jq -e '.result.issue.identifier' >/dev/null 2>&1; then
+    err "cannot parse Linear issue for $key: $(printf '%s' "$out" | head -c 300)"
+  fi
+  labels=$(printf '%s' "$out" | jq -r '.result.issue.labels[]?.name // empty' 2>"$ERRF") \
+    || err "cannot read Linear labels for $key: $(head -c 300 "$ERRF")"
+  printf '%s\n' "$labels" | grep -qx 'security'
+}
 
 # Ask the real remediation scripts what they would do. FORGE_READONLY=1 keeps the children read only:
 # a write path reached by mistake returns 99 instead of acting.
@@ -150,7 +166,9 @@ while IFS= read -r FACTORY_PROJECT; do
       FACTORY_LABEL=$(jq -r '
         . as $s
         | ((.factoryReleaseReason // "") != ""
-            or .factoryLabelRemovalPrPending == true)
+            or .factoryLabelRemovalPrPending == true
+            or .ownerAskLabelPending == true
+            or .ownerAskCommentPending == true)
           and (.onHold != true)
           and ((.ownerAskedAt // "") == "")
           and (((($s.heldQuestions // []) | type) == "array"
@@ -173,7 +191,11 @@ while IFS= read -r FACTORY_PROJECT; do
           and ((.factoryLabelRemovalTicketPending // false) == true
             or (.factoryLabelRemovalPrPending // false) == true)
       ' "$CS" 2>/dev/null) || PENDING_LABEL_REMOVAL=false
-      if [ "$PENDING_LABEL_REMOVAL" = true ]; then exit 0; fi
+      if [ "$PENDING_LABEL_REMOVAL" = true ]; then
+        # A security-held Linear ticket keeps precedence: bin/remediate.sh skips the pending removal retry and keeps
+        # the record, so the pending record alone must not wake the sweep for that ticket.
+        if ! ticket_has_security "$KEY"; then exit 0; fi
+      fi
       CSTAGE=$(jq -r '.stage // empty' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
       # A bot code review inside its reply window is healthy work in flight (the same BOTWAIT guard as recover.sh):
       # remediate skips it and recover does not act on it, so its pull request blockers must not wake the sweep.

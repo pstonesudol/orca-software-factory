@@ -68,6 +68,12 @@ case "$1 $2" in
     if [ "${STUB_WORKER_DOWN:-0}" = 1 ]; then echo '{"ok":true,"result":{"stage":"settled"}}';
     else echo '{"ok":true,"result":{"stage":"running"}}'; fi
     exit 0;;
+  "linear issue")
+    if [ "${STUB_LINEAR_FAIL:-0}" = 1 ]; then echo "orca: simulated linear issue failure" >&2; exit 1; fi
+    labels="${STUB_LINEAR_LABELS_JSON:-[]}"
+    if [ -n "${STUB_LINEAR_LABELS_FILE:-}" ] && [ -f "$STUB_LINEAR_LABELS_FILE" ]; then labels=$(cat "$STUB_LINEAR_LABELS_FILE"); fi
+    jq -cn --arg k "$3" --argjson labels "$labels" '{ok:true,result:{issue:{identifier:$k,labels:$labels}}}' || exit 1
+    exit 0;;
 esac
 exit 99
 EOS
@@ -106,7 +112,7 @@ defaults() {
   cp "$T/policy.base" "$P"
   rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app"
   rm -f "$T"/checks-*.json "$T"/checks-*.fail
-  unset STUB_LIST_FAIL STUB_CHECKS_FAIL STUB_LABELS_FAIL STUB_WHOAMI_FAIL STUB_COMMENTS_FAIL STUB_THREADS_FAIL STUB_ACTIVITY_FAIL STUB_PUSHED_FAIL STUB_STATE_FAIL STUB_WORKER_DOWN STUB_PUSHED_AT STUB_HEAD_FAIL STUB_REVIEWS_FAIL STUB_LATEST_REVIEWS_JSON
+  unset STUB_LIST_FAIL STUB_CHECKS_FAIL STUB_LABELS_FAIL STUB_WHOAMI_FAIL STUB_COMMENTS_FAIL STUB_THREADS_FAIL STUB_ACTIVITY_FAIL STUB_PUSHED_FAIL STUB_STATE_FAIL STUB_WORKER_DOWN STUB_PUSHED_AT STUB_HEAD_FAIL STUB_REVIEWS_FAIL STUB_LATEST_REVIEWS_JSON STUB_LINEAR_FAIL STUB_LINEAR_LABELS_JSON STUB_LINEAR_LABELS_FILE
   export STUB_PR_LIST_JSON='[]' STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_THREADS=0
   STUB_PUSHED_AT="$(ago 600)"; export STUB_HEAD_SHA=abc123 STUB_PUSHED_AT
   export STUB_STATE=open STUB_LABELS_JSON='[]' STUB_WHOAMI=owner STUB_COMMENTS_JSON='[]'
@@ -473,6 +479,57 @@ printf '%s\n' '{"set":{"factoryLabelRemovalPrPending":true,"factoryLabelRemovalP
 open_prs "$(factory_pr '["needs-human"]' clean)"
 run STUB_THREADS=1
 ok "a journaled pull request pending label removal is not read as an owner hold" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+# An unfinished owner notification keeps the needs-human pull request label gate open so the pending notification
+# retry wakes the sweep; owner hold guards still take precedence.
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","ownerAskLabelPending":false,"ownerAskCommentPending":true,"ownerAskBlocker":"1 unresolved review thread(s)"}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run
+ok "a pending owner comment with a needs-human pull request label wakes the sweep" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","ownerAskLabelPending":true}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run
+ok "a pending owner label notification with a needs-human pull request label wakes the sweep" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","ownerAskCommentPending":true,"onHold":true}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run
+ok "a pending owner notification with an onHold does not bypass the needs-human pull request label gate" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","ownerAskCommentPending":true,"heldQuestions":["Which billing plan should apply?"]}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run
+ok "a pending owner notification with an unanswered question does not bypass the needs-human pull request label gate" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
+
+# A security-held Linear ticket keeps precedence over a pending factory label removal, matching bin/remediate.sh.
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalTicketPending":true}'
+open_prs "$(factory_pr '[]' clean)"
+run STUB_LINEAR_LABELS_JSON='[{"name":"security"},{"name":"needs-human"}]'
+ok "a security-held Linear ticket does not wake for a pending Linear label removal" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-1 --json' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalPrPending":true,"factoryLabelRemovalPr":7}'
+open_prs "$(factory_pr '[]' clean)"
+run STUB_LINEAR_LABELS_JSON='[{"name":"security"}]'
+ok "a security-held Linear ticket does not wake for a pending pull request label removal" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalPrPending":true,"factoryLabelRemovalPr":7}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_LINEAR_LABELS_JSON='[{"name":"security"}]'
+ok "a security-held Linear ticket with a needs-human pull request label stays quiet" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalTicketPending":true}'
+open_prs "$(factory_pr '[]' clean)"
+run STUB_LINEAR_FAIL=1
+ok "an unreadable Linear ticket during the pending removal check exits 2" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err' && grep -q 'orca linear issue failed for ENG-1' '$T/err'"
 
 healthy; claims_reset
 run
