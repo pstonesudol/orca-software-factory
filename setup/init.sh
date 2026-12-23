@@ -48,6 +48,7 @@ else echo "missing required command: shasum or sha256sum" >&2; MISSING=1
 fi
 [ $MISSING = 0 ] || exit 1
 . "$HERE/setup/lib-version.sh" || { echo "missing setup/lib-version.sh next to setup/init.sh" >&2; exit 1; }
+. "$HERE/setup/lib-running.sh" || { echo "missing setup/lib-running.sh next to setup/init.sh" >&2; exit 1; }
 write_manifest() { # rebuild SNAP/manifest.json from the current snapshot files; $1 is the installed version, $2 the incomplete upgrade version (optional)
   local tc mf tmp v="${1:-}" inc="${2:-}"
   tc=$(template_commit)
@@ -140,61 +141,15 @@ if [ "$UPGRADE" = 1 ]; then
   # skips repositories listed in linear.excludedProjects, which could let an upgrade replace
   # shared scripts while a claim in an excluded repository is still running. A parked claim
   # (onHold or awaiting-approval) with no live worker does not block; running merges do.
-  RUNNING=""
-  PARKED_SKIPPED=""
-  if [ -d "$TARGET/state/claims" ]; then
-    while IFS= read -r f; do
-      [ -f "$f" ] || continue
-      stage=$(jq -r '.stage // ""' "$f" 2>/dev/null) || continue
-      case "$stage" in done|released|"") continue;; esac
-      onhold=$(jq -r '.onHold == true' "$f" 2>/dev/null) || onhold=false
-      dispatch=$(jq -r '.dispatchId // ""' "$f" 2>/dev/null) || dispatch=""
-      stopped=$(jq -r '.stoppedDispatchId // ""' "$f" 2>/dev/null) || stopped=""
-      parked=0
-      if [ "$onhold" = true ] || [ "$stage" = awaiting-approval ]; then parked=1; fi
-      live_worker=0
-      if [ -n "$dispatch" ] && [ "$stopped" != "$dispatch" ]; then live_worker=1; fi
-      d=${f%/state.json}
-      if [ "$parked" = 0 ] || [ "$live_worker" = 1 ]; then
-        RUNNING+="${d##*/}"$'\n'
-      else
-        PARKED_SKIPPED+="${d##*/}"$'\n'
-      fi
-    done < <(find "$TARGET/state/claims" -type f -name state.json -print 2>/dev/null | sort)
-    PARKED_SKIPPED=${PARKED_SKIPPED%$'\n'}
-  fi
-  for l in merge-queue e2e; do
-    if [ -x "$TARGET/bin/lock.sh" ]; then
-      if "$TARGET/bin/lock.sh" show "$l" >/dev/null 2>&1; then
-        RUNNING+="$l"$'\n'
-      fi
-    elif [ -d "$TARGET/state/locks/$l" ]; then
-      RUNNING+="$l"$'\n'
-    fi
-  done
-  shopt -s nullglob
-  for d in "$TARGET"/state/locks/pr-*; do
-    [ -d "$d" ] || continue
-    name=${d##*/}
-    if [[ "$name" =~ ^pr-[0-9]+$ ]]; then
-      RUNNING+="$name"$'\n'
-      continue
-    fi
-    if [ -x "$TARGET/bin/lock.sh" ]; then
-      if "$TARGET/bin/lock.sh" show "$name" >/dev/null 2>&1; then
-        RUNNING+="$name"$'\n'
-      fi
-    elif [ -d "$d" ]; then
-      RUNNING+="$name"$'\n'
-    fi
-  done
-  RUNNING=${RUNNING%$'\n'}
+  scan_running_work "$TARGET"
+  RUNNING="$RUNNING_NAMES"
+  PARKED_SKIPPED="$PARKED_NAMES"
   if [ -n "$RUNNING" ] && ! { [ "${SF_UPGRADE_IGNORE_RUNNING:-0}" = 1 ] && [ "$DRY" = 1 ]; }; then
-    echo "refusing: running work found; upgrade will not run while work is running: $(printf '%s' "$RUNNING" | tr '\n' ' ')" >&2
+    echo "refusing: running work found; upgrade will not run while work is running: $RUNNING" >&2
     exit 1
   fi
   if [ -n "$PARKED_SKIPPED" ]; then
-    echo "note: parked claim(s) skipped (no live worker): $(printf '%s' "$PARKED_SKIPPED" | tr '\n' ' ')" >&2
+    echo "note: parked claim(s) skipped (no live worker): $PARKED_SKIPPED" >&2
   fi
 
   MISSING_SNAP=0

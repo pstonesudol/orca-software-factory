@@ -232,6 +232,21 @@ append_line bin/merge.sh '# TEMPLATE PARKED STOPPED CHANGE' "template parked sto
 upgrade >"$T/u17b" 2>&1; rc=$?
 ok "parked claim whose worker is recorded stopped does not block upgrade" "[ $rc = 0 ] && grep -q 'TEMPLATE PARKED STOPPED CHANGE' '$SFT/bin/merge.sh'"
 
+echo "--- a pending stale dispatch on a parked claim blocks"
+fresh h17c
+install
+mkdir -p "$SFT/state/claims/test-app/ENG-17C"
+printf '%s\n' '{"issue":"ENG-17C","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-new","stoppedDispatchId":"disp-new","staleDispatchIds":["disp-old"]}' > "$SFT/state/claims/test-app/ENG-17C/state.json"
+append_line bin/merge.sh '# TEMPLATE STALE DISPATCH CHANGE' "template stale dispatch change"
+upgrade >"$T/u17c" 2>&1; rc=$?
+ok "parked claim with a pending staleDispatchIds worker refuses upgrade and names it" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u17c' && grep -q 'ENG-17C' '$T/u17c'"
+printf '%s\n' '{"issue":"ENG-17C","repo":"acme/test-app","stage":"spec","onHold":true,"staleDispatchId":"disp-ancient"}' > "$SFT/state/claims/test-app/ENG-17C/state.json"
+upgrade >"$T/u17d" 2>&1; rc=$?
+ok "parked claim with a pending singular staleDispatchId worker refuses upgrade" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u17d' && grep -q 'ENG-17C' '$T/u17d'"
+rm -rf "$SFT/state/claims/test-app/ENG-17C"
+upgrade >"$T/u17e" 2>&1; rc=$?
+ok "after the stale dispatch is cleared the parked claim upgrade succeeds" "[ $rc = 0 ] && grep -q 'TEMPLATE STALE DISPATCH CHANGE' '$SFT/bin/merge.sh'"
+
 echo "--- held merge-queue, e2e and pr locks block"
 fresh h18
 install
@@ -254,9 +269,18 @@ printf '{"owner":"blocker","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/state/l
 upgrade >"$T/u18d" 2>&1; rc=$?
 ok "a held literal pr-12 lock directory blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18d' && grep -q 'pr-12' '$T/u18d'"
 rm -rf "$SFT/state/locks/pr-12"
+"$SFT/bin/lock.sh" acquire claim-test-app-ENG-LOCK holder 90 || exit 2
+upgrade >"$T/u18f" 2>&1; rc=$?
+"$SFT/bin/lock.sh" release claim-test-app-ENG-LOCK holder
+ok "a held per-ticket claim lock blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18f' && grep -q 'claim-test-app-ENG-LOCK' '$T/u18f'"
+"$SFT/bin/lock.sh" acquire pr-13 stale-owner 90 || exit 2
+printf '{"owner":"stale-owner","since":"2000-01-01T00:00:00Z"}\n' > "$SFT/state/locks/pr-test-app-13/owner.json"
+mkdir -p "$SFT/state/locks/pr-12"
+printf '{"owner":"stale-owner","since":"2000-01-01T00:00:00Z"}\n' > "$SFT/state/locks/pr-12/owner.json"
 ok "lock refusals changed no installed file" "cmp '$T/merge18.before' '$SFT/bin/merge.sh'"
 upgrade >"$T/u18e" 2>&1; rc=$?
-ok "upgrade succeeds after the locks are released" "[ $rc = 0 ] && grep -q 'TEMPLATE LOCK CHANGE' '$SFT/bin/merge.sh'"
+ok "upgrade succeeds after the locks are released and stale per-PR locks are ignored" "[ $rc = 0 ] && grep -q 'TEMPLATE LOCK CHANGE' '$SFT/bin/merge.sh'"
+rm -rf "$SFT/state/locks/pr-12" "$SFT/state/locks/pr-test-app-13"
 
 echo "--- failed replace leaves installed file intact"
 fresh h8

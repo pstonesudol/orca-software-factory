@@ -8,8 +8,9 @@
 # state/install-approvals/<TICKET>.json and a different head is refused.
 # Safety gate: holds the atomic state/locks/install lock for the whole install and refuses while any implementation or
 # idea claim is active, or while the merge-queue, e2e or any per-PR lock is held. Also re-checks claims and locks
-# immediately before setup/init.sh upgrade. claimctl.sh claim, the intake sweep and new pr-<N>, merge-queue or e2e lock
-# acquisitions refuse while the install lock is held.
+# immediately before setup/init.sh upgrade. claimctl.sh claim, the intake sweep and new pr-<N>, merge-queue, e2e,
+# claim-<slug>-<KEY> or capacity lock acquisitions refuse while the install lock is held, and an acquire re-checks
+# the install lock after creating its directory so it yields if an install started in between.
 # Approval gate: the Linear ticket must carry install-approved and must not carry install-approval-required.
 # The fix may change only files the installer owns (template files that install into the live factory and ofs/ docs).
 # Every install backs up every changed live and snapshot file plus snapshot/manifest.json to backups/install-<UTC-stamp>/,
@@ -390,6 +391,7 @@ STAGE="$WORK/template"
 mkdir -p "$STAGE/setup" "$STAGE/bin" || fail_install "could not stage setup and bin"
 cp "$HERE/setup/init.sh" "$STAGE/setup/init.sh" || fail_install "missing setup/init.sh in template checkout"
 cp "$HERE/setup/lib-version.sh" "$STAGE/setup/lib-version.sh" || fail_install "missing setup/lib-version.sh in template checkout"
+cp "$HERE/setup/lib-running.sh" "$STAGE/setup/lib-running.sh" || fail_install "missing setup/lib-running.sh in template checkout"
 # These three helpers are only needed to execute the staged setup/init.sh. SF_UPGRADE_ALLOW keeps them out of the
 # upgrade file set unless they are part of the chosen fix.
 for f in forge.sh forge-github.sh forge-gitlab.sh; do
