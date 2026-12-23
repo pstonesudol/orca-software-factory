@@ -57,9 +57,22 @@ template_version() { # print the X.Y.Z version in VERSION, or nothing when it is
     return 0
   done < "$HERE/VERSION"
 }
+template_commit() { # print SOURCE_COMMIT when it is a valid 40-char lowercase commit, else git HEAD, else unknown
+  local line
+  if [ -r "$HERE/SOURCE_COMMIT" ]; then
+    line=""
+    IFS= read -r line < "$HERE/SOURCE_COMMIT" || true
+    line=${line%$'\r'}
+    line=${line#"${line%%[![:space:]]*}"}
+    line=${line%"${line##*[![:space:]]}"}
+    if [[ "$line" =~ ^[0-9a-f]{40}$ ]]; then printf '%s\n' "$line"; else printf 'unknown\n'; fi
+    return 0
+  fi
+  git -C "$HERE" rev-parse HEAD 2>/dev/null || echo unknown
+}
 write_manifest() { # rebuild SNAP/manifest.json from the current snapshot files; $1 is the installed version, $2 the incomplete upgrade version (optional)
   local tc mf tmp v="${1:-}" inc="${2:-}"
-  tc=$(git -C "$HERE" rev-parse HEAD 2>/dev/null || echo unknown)
+  tc=$(template_commit)
   mf=$(mktemp "${TMPDIR:-/tmp}/sf-manifest.XXXXXX") || return 1
   tmp="$SNAP/manifest.json.tmp.$$"
   ( set -o pipefail
