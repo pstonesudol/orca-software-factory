@@ -10,6 +10,9 @@
 #   (25 seconds).
 #   resolve-threads-suite was added in a later change and timed locally too
 #   (21 seconds, two fake HOME/stub setups).
+#   glossary-suite was added in this change and timed locally (subsecond, recorded as 1).
+#   orca-factory-suite was added in a later change and timed locally too
+#   (36 seconds, fake HOME and template copies).
 # Format: <suite-name><TAB><seconds>. A suite with no row gets the default weight of 60.
 approval-suite	29
 approval-sweep-suite	12
@@ -25,9 +28,11 @@ forge-gitlab-cwd-suite	2
 forge-gitlab-flow-suite	34
 forge-gitlab-suite	8
 forge-suite	21
+glossary-suite	1
 idea-suite	22
 install-fix-suite	53
 merge-suite	219
+orca-factory-suite	36
 overlap-suite	38
 overlap-switch-suite	6
 pin-actions-suite	1
@@ -39,10 +44,12 @@ precheck-health-suite	11
 precheck-intake-suite	20
 readme-bots-suite	1
 recover-suite	17
+release-suite	15
 resolve-threads-suite	21
 review-comment-suite	4
 review-suite	41
 run-suite	19
+score-failures-suite	1
 score-summary-suite	1
 shard-suites-suite	1
 skip-suite	9

@@ -30,6 +30,35 @@ The installer takes six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, 
 - The installer will not overwrite an existing `intake-policy.json`. Use `--force` to replace an install; old files are moved to `backups/init-<timestamp>/`.
 - It never touches your Orca bot folders. Rendered SOUL.md files are in `~/.orca/software-factory/bots-rendered/`.
 
+### The `orca-factory` command
+
+`setup/orca-factory.sh` is one entry point for the setup scripts. It has six subcommands:
+
+- `install` runs `setup/init.sh`.
+- `add-repo` runs `setup/init.sh add-repo`.
+- `upgrade` runs `setup/init.sh upgrade`.
+- `doctor` runs `setup/doctor.sh`.
+- `version` shows the version of the command and of the installed factory.
+- `help` shows the usage text.
+
+The options and exit codes are those of `setup/init.sh` and `setup/doctor.sh`, passed through unchanged, so `--dry-run`, `--force`, `--offline` and `--sf DIR` work as they do there. `orca-factory version` prints both versions and, when they differ, names `orca-factory upgrade` as the next step:
+
+```text
+orca-factory 0.1.0 (/opt/homebrew/Cellar/orca-factory/0.1.0/libexec/setup/orca-factory.sh)
+installed factory 0.1.0 (/Users/me/.orca/software-factory)
+This command and the installed factory are both 0.1.0.
+```
+
+If an older factory is installed without `snapshot/manifest.json`, `orca-factory version` reports the installed version as unknown and describes the recovery path: save `intake-policy.json`, then run `orca-factory install --force`, which moves old files into `backups/init-<timestamp>/` and writes a fresh snapshot.
+
+Until the Homebrew formula is published, run the command as `setup/orca-factory.sh` from this clone, or make a symlink of your own:
+
+```bash
+ln -s "$PWD/setup/orca-factory.sh" /usr/local/bin/orca-factory
+```
+
+`setup/init.sh` and `setup/doctor.sh` keep working exactly as before. `orca-factory` only wraps them.
+
 ## 2b. Upgrade an existing install
 
 To refresh an existing install from the current template, run the upgrade subcommand from the root of this clone:
@@ -57,7 +86,7 @@ Open `~/.orca/software-factory/intake-policy.json` and fill the rest by hand:
 - `approvedByUser`: the date you approved this policy.
 - `linear.excludedProjects`: projects the factory must never touch.
 - `models.<role>` and `ideas.models`: exact model ids, first choice then failover. Check each OpenCode id against `opencode models`; for a `claude/<model>` entry, which runs in Claude Code with the prefix stripped, check the model id in Claude Code instead. Use full ids, never aliases. Only list providers you are willing to use and pay for.
-- `scoring` (optional, only for `bin/score-pr.sh`): `enabled` (off by default) and `repositories` (each matching a key under `repositories`) are validated now but not yet enforced by any scorer; enforcement is a separate, later change. Map each model family to id substrings, and each family to a judge model from the other family that is also listed in `models.spec-validator`. Until you fill it in, the script refuses to run.
+- `scoring` (optional, only for `bin/score-pr.sh`): `enabled` (off by default) and `repositories` (each matching a key under `repositories`) are validated now but not yet enforced by any scorer; enforcement is a separate, later change. Map each model family to id substrings, and each family to a judge model from another family. Optionally list the allowed judge model ids in `scoring.judgeModels`; when that list is absent, the values in `scoring.judgeFor` are the allowed judges (or the script defaults when neither `scoring.families` nor `scoring.judgeFor` is set). A judge must be from a different known family than the builder and never from a provider in `forbiddenProviders`; it does not need to be listed in `models.spec-validator`. Until you fill it in, the script refuses to run.
 - Keep `"enabled": false`, `merge.mode` `onApproval` and `merge.allowBotMerge` false for now.
 
 ## 3b. GitLab repositories

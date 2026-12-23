@@ -191,6 +191,23 @@ ok "run.sh leaves the held claim lock in place" "[ -d '$LOCK' ]"
 ok "run.sh with the claim lock already held keeps the claim state" "jq -e '.stage==\"dev\" and .dispatchId==\"disp-run-1\"' '$F' >/dev/null"
 "$SFT/bin/claimctl.sh" unlock ENG-1
 
+echo "--- handover: run.sh verifies the held claim lock owner and releases it"
+"$SFT/bin/claimctl.sh" lock ENG-1 || exit 1
+LOCK_OWNER=$(jq -r .owner "$LOCK/owner.json")
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; RUN_SH_LOCK_OWNER="not-the-owner" "$SFT/bin/run.sh" ENG-1 dev stub/model > "$T/run-handover-wrong.out" 2>&1 || rc=$?
+ok "run.sh with a mismatched handed-over owner exits 5" "[ $rc = 5 ] && grep -q 'claim busy' '$T/run-handover-wrong.out'"
+ok "run.sh with a mismatched handed-over owner starts no worker and leaves the lock" "! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && [ -d '$LOCK' ] && [ \"\$(jq -r .owner '$LOCK/owner.json')\" = \"$LOCK_OWNER\" ]"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; RUN_SH_LOCK_OWNER="$LOCK_OWNER" "$SFT/bin/run.sh" ENG-1 dev stub/model > "$T/run-handover-ok.out" 2>&1 || rc=$?
+ok "run.sh with a matching handed-over owner starts one worker and releases the lock" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && [ ! -d '$LOCK' ]"
+"$SFT/bin/claimctl.sh" lock ENG-1 || exit 1
+LOCK_OWNER=$(jq -r .owner "$LOCK/owner.json")
+mv "$HOME/orca/workspaces/test-app/eng-1-wt" "$T/eng-1-wt.away"
+rc=0; RUN_SH_LOCK_OWNER="$LOCK_OWNER" "$SFT/bin/run.sh" ENG-1 dev stub/model > "$T/run-handover-fail.out" 2>&1 || rc=$?
+mv "$T/eng-1-wt.away" "$HOME/orca/workspaces/test-app/eng-1-wt"
+ok "a handed-over run.sh releases the lock on a failure exit path" "[ $rc = 1 ] && [ ! -d '$LOCK' ]"
+
 # worker-start returns at once ("ready"), so the claim lock is released before the worker's task finishes:
 # prove the lock is not held for the whole worker lifetime. The stub worker-start returns a dispatch id
 # immediately and simulates the still-running worker with a background marker gated on a release file.
