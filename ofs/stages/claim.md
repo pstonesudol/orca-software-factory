@@ -1,4 +1,4 @@
-Claim one eligible ticket and prepare its worktree. Source: PLAYBOOK.md, "Claim" and "Pipeline per issue".
+Claim one eligible ticket and prepare its worktree. Source: playbook/repositories-and-claims.md, "Claim" and playbook/pipeline.md, "Pipeline per issue".
 
 1. Read intake-policy.json. If enabled is not true, report only and stop.
 2. Eligible means: team and project from the policy, state in linear.eligibleStates (Todo), label agent-ready, assigned to the owner, none of linear.excludedLabels, title not starting with an excluded prefix such as [FACTORY E2E TEST], and in linear.onlyIssues when that list is not empty. Order by priority, dependencies, then createdAt.

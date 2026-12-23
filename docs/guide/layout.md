@@ -1,0 +1,20 @@
+# Guide: layout
+
+## Layout
+
+Install it at `~/.orca/software-factory/`:
+
+| Path | What it is |
+|---|---|
+| `intake-policy.json` | Source of truth: scope, labels, limits, models, merge rules. Copy `policy/intake-policy.example.json` and fill it in. |
+| `PLAYBOOK.md` | The procedure the Factory Lead follows. Every sweep and event chat reads it. |
+| `bin/` | Scripts: claims, locks, worker launch, PR, merge queue, finish, cleanup, watchdog, restart recovery. |
+| `precheck-intake.sh`, `precheck-health.sh`, `precheck-ideas.sh`, `precheck-approvals.sh` | Cheap deterministic gates (from `prechecks/`) that decide whether an AI sweep needs to wake at all: intake counts only unclaimed, unblocked eligible tickets, health asks the real dry-run remediation scripts and inspects `factory/*` pull requests, ideas matches real work lines, and approvals wakes only for an approval signal on an awaiting claim in a covered repository. |
+| `state/claims/<slug>/<KEY>/state.json` | One directory per ticket. `mkdir` is the atomic claim. |
+| `state/watch/<slug>/pr-<N>.json` | One file per watched pull request, holding its own recorded state. |
+| `state/locks/` | Lock directories: `pr-<slug>-<N>` (pass `pr-<N>` to `lock.sh`), global `merge-queue` and `e2e`. |
+| `logs/factory.jsonl` | One JSON line per action. |
+
+## ofs/ folder
+
+`ofs/` describes this factory in the Open Factory Spec v0.1 format. It is documentation and a portability layer only: Orca runs the factory from `intake-policy.json`, the `SOUL.md` files, `PLAYBOOK.md` and the Orca automations, and nothing in Orca reads `ofs/`. It does not load in Warp Factories (Warp requires `v1alpha1` and rejects `0.1`). See `ofs/README.md` for what was checked and what would have to change.
