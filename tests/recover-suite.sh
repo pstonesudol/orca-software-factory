@@ -284,11 +284,14 @@ rm -rf "$SFT/state/claims/test-app/ENG-1"
 "$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskCommentPending false
 "$SFT/bin/claimctl.sh" set-field ENG-1 factoryReleaseReason "stage review made no progress"
 F="$SFT/state/claims/test-app/ENG-1/state.json"
+mkdir -p "$SFT/state/claims/test-app/ENG-1/pending-updates"
+printf '{"attemptsDelta":1}\n' > "$SFT/state/claims/test-app/ENG-1/pending-updates/update-old.json"
 rm -f "$STUB_LINEAR_LABELS_FILE"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 "$SFT/bin/recover.sh" > "$T/log/recover-handback" 2>&1; rc=$?
 ok "recover.sh does not release a handed-back claim at the attempt limit with needs-human" "[ $rc = 0 ] && ! grep -q 'released ENG-1 (needs-human)' '$T/log/recover-handback' && ! grep -q 'linear label add ENG-1 --label needs-human' '$STUB_LOG'"
 ok "recover.sh clears the owner ask fields and resets attempts to 0" "jq -e '.attempts==0 and (has(\"ownerAskedAt\")|not) and (has(\"ownerAskBlocker\")|not) and (has(\"ownerAskLabelPending\")|not) and (has(\"ownerAskCommentPending\")|not) and (has(\"factoryReleaseReason\")|not) and .stage!=\"released\"' '$F' >/dev/null"
+ok "recover.sh removes the hand-back pending-updates journal so attempts stays reset" "[ ! -d '$SFT/state/claims/test-app/ENG-1/pending-updates' ]"
 
 echo "--- DEV-601: a claim still carrying needs-human is released at the attempt limit as today"
 rm -rf "$SFT/state/claims/test-app/ENG-1"

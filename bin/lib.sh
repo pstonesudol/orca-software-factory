@@ -122,6 +122,7 @@ handback_check() { # KEY FILE DRY
       | del(.ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .factoryReleaseReason)
     ' "$file" > "$file.tmp.$$"; then
     if mv "$file.tmp.$$" "$file"; then
+      rm -rf "$(dirname "$file")/pending-updates"
       log "$key" handback "resumed: handed back by the owner (needs-human removed), attempts reset to 0"
       return 0
     fi

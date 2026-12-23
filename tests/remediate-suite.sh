@@ -761,4 +761,18 @@ rc=$(STUB_WORKER_LIVE=1 STUB_UNRESOLVED_THREADS=1 run)
 ok "a live worker skips before retrying the pending owner notification" "[ $rc = 0 ] && ! grep -q 'linear comment add ENG-1' '$STUB_LOG' && grep -q 'worker disp-live is live' '$T/log/out'"
 rm -f "$STUB_LINEAR_LABELS_FILE"
 
+echo "--- 40: a hand-back folds a pending attemptsDelta, clears the journal directory, and attempts stays reset after reconciliation"
+claim released 2
+jq '.ownerAskedAt="2020-01-01T00:00:00Z" | .ownerAskBlocker="1 unresolved review thread(s)" | .ownerAskLabelPending=false | .ownerAskCommentPending=false | .factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+mkdir -p "$SFT/state/claims/test-app/ENG-1/pending-updates"
+printf '{"attemptsDelta":1,"set":{"handbackProbe":"folded"}}\n' > "$SFT/state/claims/test-app/ENG-1/pending-updates/update-old.json"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "the hand-back folds the pending update before resetting attempts" "jq -e '.attempts==0 and .handbackProbe==\"folded\" and (has(\"ownerAskedAt\")|not)' '$F' >/dev/null"
+ok "the hand-back clears the pending-updates directory" "[ ! -d '$SFT/state/claims/test-app/ENG-1/pending-updates' ]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "the next sweep reconciles nothing and attempts stays reset" "[ $rc = 0 ] && jq -e '.attempts==0' '$F' >/dev/null"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
