@@ -4,6 +4,11 @@
 #   stage ci-wait/pr-maintenance/merge-queue/merging : PR merged -> finish.sh; PR open -> rerun merge.sh in background; no PR -> reset
 #   stage review, reviewRoute bot, no botReplyAt : bot review running inside stageRouting.botReplyTimeoutMinutes -> skip
 #     and use no attempt; past the timeout -> fall back to the worker route once. Decided before the attempt cap.
+#   stage review with reviewApproved true for the current PR head, or with no PR at all : finished review,
+#     handled like ci-wait/merge-queue (never relaunched; no PR resets the claim)
+#   stage review with a stale reviewApproved for an earlier head : unapproved, the review is relaunched
+#     unless a live merge or remediation still holds the pr-<N> lock (a recorded approval with a PR always
+#     defers to a held lock, matching head or not)
 #   attempts >= limits.maxRemediationAttempts : released with needs-human
 #   a handed-back owner ask (needs-human removed from the Linear ticket) : owner ask fields cleared, attempts reset to 0, resume as today
 # Reset = comment, issue back to $RESET_STATE, claim released (intake may claim it again and reuses the worktree).
@@ -144,48 +149,80 @@ for K in $("$SF/bin/claimctl.sh" active); do
       esac
     fi
   fi
+  # A review whose recorded approval is for the current PR head is finished work: bin/merge.sh owns the PR from
+  # here (it stays at stage review until its first wait_ci returns, and as a plain background job live() cannot see
+  # it). A stale approval for an earlier head is ignored so the needed review is relaunched instead. The PR list
+  # (with headSha) is read once here for the merge-queue stages and for a recorded review approval.
+  MSTAGE=$STAGE; REVIEW_APPROVED=0; MPRJ=""; MPR=""; NEED_LIST=0; REVIEW_APPROVAL_RECORDED=0
+  case $MSTAGE in ci-wait|pr-maintenance|merge-queue|merging) NEED_LIST=1;; esac
+  if [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewApproved // false' "$F")" = "true" ]; then
+    NEED_LIST=1; REVIEW_APPROVAL_RECORDED=1
+  fi
+  # A live background merge.sh or other remediation holding the per-PR lock is healthy work in
+  # flight: it is not a dispatch, so live() cannot see it. Decided before the attempt cap so a
+  # claim whose earlier stages used up the attempts is never released mid-merge.
+  if [ "$NEED_LIST" = 1 ]; then
+    MPRC=0
+    MPRAW=$(cr_list "$REPO_GH" number,state,title,headSha --head "factory/$K" --state all) || MPRC=$?
+    if [ "$MPRC" -ne 0 ]; then
+      echo "skip $K: cannot read pull requests for factory/$K"
+      log "$K" recover "cannot read pull requests for factory/$K"
+      READ_FAILED=1
+      unlock_claim; continue
+    fi
+    if ! MPRJ=$(printf '%s\n' "$MPRAW" | jq -c 'if type=="array" then (.[0]//empty) else error("not an array") end'); then
+      echo "skip $K: cannot parse pull requests for factory/$K"
+      log "$K" recover "cannot parse pull requests for factory/$K"
+      READ_FAILED=1
+      unlock_claim; continue
+    fi
+    if [ -n "$MPRJ" ] && ! printf '%s\n' "$MPRJ" | jq -e 'type=="object" and (.number|type)=="number" and (.state|type)=="string" and (.title|type)=="string"' >/dev/null 2>&1; then
+      echo "skip $K: cannot parse pull requests for factory/$K"
+      log "$K" recover "cannot parse pull requests for factory/$K"
+      READ_FAILED=1
+      unlock_claim; continue
+    fi
+    MPR=$(printf '%s\n' "$MPRJ" | jq -r '.number // empty' 2>/dev/null) || MPR=""
+    if [ "$REVIEW_APPROVAL_RECORDED" = 1 ]; then
+      RPHEAD=$(jq -r '.reviewPostedHead // empty' "$F" 2>/dev/null) || RPHEAD=""
+      CUR_HEAD=""
+      if [ -n "$MPRJ" ]; then CUR_HEAD=$(printf '%s\n' "$MPRJ" | jq -r '.headSha // empty' 2>/dev/null) || CUR_HEAD=""; fi
+      if [ -n "$MPRJ" ] && [ -z "$CUR_HEAD" ]; then
+        echo "skip $K: cannot read the PR head for factory/$K"
+        log "$K" recover "cannot read the PR head for factory/$K"
+        READ_FAILED=1
+        unlock_claim; continue
+      fi
+      if [ -z "$MPRJ" ]; then
+        REVIEW_APPROVED=1; MSTAGE=ci-wait
+        echo "$K: review approved but no PR exists, stage review handled as the merge queue"
+      elif [ -n "$RPHEAD" ] && [ "$RPHEAD" = "$CUR_HEAD" ]; then
+        REVIEW_APPROVED=1; MSTAGE=ci-wait
+        echo "$K: review approved for current head, stage review handled as the merge queue"
+      else
+        echo "$K: stale review approval ignored (reviewed head ${RPHEAD:-none}, current head ${CUR_HEAD:0:7}); stage review handled normally"
+        log "$K" recover "stale review approval ignored: reviewed head ${RPHEAD:-none}, current head ${CUR_HEAD:0:7}"
+      fi
+    fi
+  fi
+  LOCKCHECK=0
+  case $MSTAGE in
+   ci-wait|pr-maintenance|merge-queue|merging) LOCKCHECK=1;;
+   *) [ "$REVIEW_APPROVAL_RECORDED" = 1 ] && LOCKCHECK=1;;
+  esac
+  if [ "$LOCKCHECK" = 1 ] && [ -n "$MPR" ] && pr_locked "$MPR"; then
+    echo "skip $K: PR $MPR is held by a live merge or remediation (stage $STAGE)"; unlock_claim; continue
+  fi
   # A bot review inside its reply window is healthy work in flight: the bot is running and no
   # worker will start for it, so this is decided before the attempt cap. Otherwise a claim whose
   # earlier stages used up the attempts is released as needs-human in the middle of a good review.
   BOTWAIT=0 # 1 = bot review in flight and inside the window, 2 = past the window, 0 = not the bot-wait case
-  if [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] && [ -z "$(jq -r '.botReplyAt // empty' "$F")" ]; then
+  if [ "$REVIEW_APPROVED" = 0 ] && [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] && [ -z "$(jq -r '.botReplyAt // empty' "$F")" ]; then
     BOTTO=$(bot_reply_timeout); BOTS=$(jq -r '.botSentAt // empty' "$F")
     if [ -n "$BOTS" ]; then BOTAGE=$(( ( $(now_epoch) - $(iso_to_epoch "$BOTS") ) / 60 )); else BOTAGE=$BOTTO; fi
     if [ "$BOTAGE" -lt "$BOTTO" ]; then BOTWAIT=1; else BOTWAIT=2; fi
   fi
   if [ "$BOTWAIT" = 1 ]; then echo "skip $K: bot review running (${BOTAGE} of ${BOTTO} minutes)"; unlock_claim; continue; fi
-  # A live background merge.sh or other remediation holding the per-PR lock is healthy work in
-  # flight: it is not a dispatch, so live() cannot see it. Decided before the attempt cap so a
-  # claim whose earlier stages used up the attempts is never released mid-merge.
-  MPRJ=""; MPR=""
-  case $STAGE in
-   ci-wait|pr-maintenance|merge-queue|merging)
-     MPRC=0
-     MPRAW=$(cr_list "$REPO_GH" number,state,title --head "factory/$K" --state all) || MPRC=$?
-     if [ "$MPRC" -ne 0 ]; then
-       echo "skip $K: cannot read pull requests for factory/$K"
-       log "$K" recover "cannot read pull requests for factory/$K"
-       READ_FAILED=1
-       unlock_claim; continue
-     fi
-     if ! MPRJ=$(printf '%s\n' "$MPRAW" | jq -c 'if type=="array" then (.[0]//empty) else error("not an array") end'); then
-       echo "skip $K: cannot parse pull requests for factory/$K"
-       log "$K" recover "cannot parse pull requests for factory/$K"
-       READ_FAILED=1
-       unlock_claim; continue
-     fi
-     if [ -n "$MPRJ" ] && ! printf '%s\n' "$MPRJ" | jq -e 'type=="object" and (.number|type)=="number" and (.state|type)=="string" and (.title|type)=="string"' >/dev/null 2>&1; then
-       echo "skip $K: cannot parse pull requests for factory/$K"
-       log "$K" recover "cannot parse pull requests for factory/$K"
-       READ_FAILED=1
-       unlock_claim; continue
-     fi
-     MPR=$(printf '%s\n' "$MPRJ" | jq -r '.number // empty' 2>/dev/null) || MPR=""
-     if [ -n "$MPR" ] && pr_locked "$MPR"; then
-       echo "skip $K: PR $MPR is held by a live merge or remediation (stage $STAGE)"; unlock_claim; continue
-     fi
-     ;;
-  esac
   HANDBACK_RC=0
   handback_check "$K" "$F" "$DRY" || HANDBACK_RC=$?
   if [ "$HANDBACK_RC" = 2 ]; then
@@ -199,7 +236,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
   fi
   if [ "$A" -ge "$MAXA" ]; then
     if [ $DRY = 1 ]; then echo "WOULD release $K with needs-human: $A recovery attempts used"; unlock_claim; else reset_claim "$K" "no live worker after $A recovery attempts" needs-human; unlock_claim; echo "released $K (needs-human)"; fi; continue; fi
-  case $STAGE in
+  case $MSTAGE in
    claimed|triage|architect|spec|dev|qa)
      NS=$(stage_of_role "$STAGE")
      claim_skip_list "$K" "$F"
