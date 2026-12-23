@@ -638,7 +638,7 @@ prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_STATE_MISSING=1 run)
 ok "a missing Linear state exits 0, starts no worker and writes nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'orca linear status set' '$STUB_LOG' && cmp -s '$F' '$T/claim.before'"
 ok "the missing-state skip is printed and logged" "grep -q 'skip ENG-1 PR 5: could not read the Linear state of ENG-1' '$T/log/out' && grep -q 'could not read the Linear state of ENG-1' '$SFT/logs/factory.jsonl'"
-rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_STATE= run)
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_STATE='' run)
 ok "an empty Linear state exits 0, starts no worker and writes nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'orca linear status set' '$STUB_LOG' && cmp -s '$F' '$T/claim.before'"
 ok "the empty-state skip is printed and logged" "grep -q 'skip ENG-1 PR 5: could not read the Linear state of ENG-1' '$T/log/out' && grep -q 'could not read the Linear state of ENG-1' '$SFT/logs/factory.jsonl'"
 rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_FAIL=1 run)
@@ -661,8 +661,8 @@ ok "the first sweep records attempts 1 with the pending head and PR" "jq -e '.at
 # The worker dies or finishes without pushing: settle its dispatch, release the PR lock, same head.
 jq '.stage="released" | .dispatchId=null' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
-DRYOUT=$(GH_TRY_FAST=1 "$SFT/bin/clear-approval.sh" --dry ENG-1 5 2>&1); dryrc=$?
-ok "clear-approval --dry now reports nothing for the already-cleared approval" "[ $dryrc = 0 ] && ! printf '%s' \"\$DRYOUT\" | grep -q '^WOULD '"
+GH_TRY_FAST=1 "$SFT/bin/clear-approval.sh" --dry ENG-1 5 > "$T/log/dry-clear" 2>&1; dryrc=$?
+ok "clear-approval --dry now reports nothing for the already-cleared approval" "[ $dryrc = 0 ] && ! grep -q '^WOULD ' '$T/log/dry-clear'"
 rc=$(STUB_UNRESOLVED_THREADS=0 STUB_HEAD_SHA=aaa111 run)
 ok "exits 0" "[ $rc = 0 ]"
 ok "the second sweep starts one more fix worker although merge-approved is already gone" "[ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && ! grep -qx merge-approved '$STUB_LABELS_FILE' && grep -q 'stale factory review or owner approval' '$SFT/logs/factory.jsonl'"
