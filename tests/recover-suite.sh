@@ -24,14 +24,18 @@ cat > "$T/stub/orca" <<'EOF'
 #!/bin/bash
 echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
-  "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Recover the claim","description":"A worktree must exist before the dev worker starts."},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}';;
+  "linear issue")
+    [ "${STUB_LINEAR_FAIL:-0}" = 1 ] && exit 1
+    LBL=$(cat "${STUB_LINEAR_LABELS_FILE:-/dev/null}" 2>/dev/null) || LBL=""
+    [ -n "$LBL" ] || LBL='[]'
+    printf '{"result":{"issue":{"identifier":"ENG-1","title":"Recover the claim","description":"A worktree must exist before the dev worker starts.","labels":%s},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}\n' "$LBL";;
   "worktree create") mkdir -p "$HOME/orca/workspaces/test-app/eng-1-recovered";;
   "orchestration worker-start") echo '{"ok":true,"result":{"dispatchId":"disp-1"}}';;
 esac
 exit 0
 EOF
 chmod +x "$T/stub/"*
-export STUB_LOG="$T/log/calls"
+export STUB_LOG="$T/log/calls" STUB_LINEAR_LABELS_FILE="$T/linear-labels.json"
 
 # A real checkout with a local bare origin so recover.sh's fetch succeeds without the network.
 git init -q -b main "$T/co"
@@ -250,6 +254,25 @@ ok "recover.sh prints no resumed when run.sh is busy" "! grep -q 'resumed ENG-1'
 ok "recover.sh burns no attempt when run.sh is busy" "jq -e '.attempts==0 and .stage==\"dev\" and (has(\"dispatchId\")|not)' '$F' >/dev/null"
 ok "recover.sh starts no worker when run.sh is busy" "! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
 
+echo "--- run.sh unknown exit 7 is not reported as resumed or as a clean failure"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 dev
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+cp "$SFT/bin/run.sh" "$T/real-run.sh"
+cat > "$SFT/bin/run.sh" <<'EOS'
+#!/bin/bash
+. "$(dirname "$0")/lib.sh"
+"$SF/bin/claimctl.sh" set-stage "$1" "$2" "disp-unknown-1"
+exit 7
+EOS
+chmod +x "$SFT/bin/run.sh"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-run-unknown" 2>&1; rc=$?
+cp "$T/real-run.sh" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+ok "recover.sh treats run.sh exit 7 as unknown and leaves the claim active" "[ $rc = 0 ] && grep -q 'start result unknown' '$T/log/recover-run-unknown' && jq -e '.stage==\"dev\" and .dispatchId==\"disp-unknown-1\" and .attempts==1 and (has(\"releasedAt\")|not)' '$F' >/dev/null"
+ok "recover.sh does not report an unknown start as resumed or as a clean failure" "! grep -q 'resumed ENG-1' '$T/log/recover-run-unknown' && ! grep -q 'resume of ENG-1 failed' '$T/log/recover-run-unknown'"
+
 echo "--- DEV-582: shared stage_role maps the fix stage to pr-maintenance"
 rc=0
 # shellcheck disable=SC2034 # used inside the eval'd ok() assertion below
@@ -314,5 +337,54 @@ ok "unapproved review at stage review starts exactly one worker" "[ \$(grep -c '
 rm -rf "$SFT/state/claims/test-app/ENG-1"
 "$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
+echo "--- DEV-601: a handed-back claim at the attempt limit is not released with needs-human"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 fix
+"$SFT/bin/claimctl.sh" set-field ENG-1 attempts 3
+"$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskedAt "2026-01-02T03:04:05Z"
+"$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskBlocker "1 unresolved review thread(s)"
+"$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskLabelPending false
+"$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskCommentPending false
+"$SFT/bin/claimctl.sh" set-field ENG-1 factoryReleaseReason "stage review made no progress"
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+mkdir -p "$SFT/state/claims/test-app/ENG-1/pending-updates"
+printf '{"attemptsDelta":1}\n' > "$SFT/state/claims/test-app/ENG-1/pending-updates/update-old.json"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-handback" 2>&1; rc=$?
+ok "recover.sh does not release a handed-back claim at the attempt limit with needs-human" "[ $rc = 0 ] && ! grep -q 'released ENG-1 (needs-human)' '$T/log/recover-handback' && ! grep -q 'linear label add ENG-1 --label needs-human' '$STUB_LOG'"
+ok "recover.sh clears the owner ask fields and resets attempts to 0" "jq -e '.attempts==0 and (has(\"ownerAskedAt\")|not) and (has(\"ownerAskBlocker\")|not) and (has(\"ownerAskLabelPending\")|not) and (has(\"ownerAskCommentPending\")|not) and (has(\"factoryReleaseReason\")|not) and .stage!=\"released\"' '$F' >/dev/null"
+ok "recover.sh removes the hand-back pending-updates journal so attempts stays reset" "[ ! -d '$SFT/state/claims/test-app/ENG-1/pending-updates' ]"
+
+echo "--- DEV-601: a claim still carrying needs-human is released at the attempt limit as today"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 fix
+"$SFT/bin/claimctl.sh" set-field ENG-1 attempts 3
+"$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskedAt "2026-01-02T03:04:05Z"
+"$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskLabelPending false
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+printf '[{"name":"needs-human"}]\n' > "$STUB_LINEAR_LABELS_FILE"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-owner-held" 2>&1; rc=$?
+ok "recover.sh releases a claim still carrying needs-human at the attempt limit" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-owner-held' && grep -q 'linear label add ENG-1 --label needs-human' '$STUB_LOG'"
+ok "the released claim records the factory release reason" "jq -e '.stage==\"released\" and (.factoryReleaseReason // \"\") != \"\"' '$F' >/dev/null"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+
+echo "--- DEV-601: recover --dry reports a hand-back and changes nothing"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 fix
+"$SFT/bin/claimctl.sh" set-field ENG-1 attempts 3
+"$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskedAt "2026-01-02T03:04:05Z"
+"$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskLabelPending false
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+cp "$F" "$T/claim.before"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" --dry > "$T/log/recover-handback-dry" 2>&1; rc=$?
+ok "recover --dry prints WOULD resume for the hand-back" "[ $rc = 0 ] && grep -q 'WOULD resume ENG-1: handed back by the owner (needs-human removed)' '$T/log/recover-handback-dry' && ! grep -q 'WOULD release ENG-1' '$T/log/recover-handback-dry'"
+ok "recover --dry leaves the claim byte-for-byte unchanged" "cmp -s '$F' '$T/claim.before'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
