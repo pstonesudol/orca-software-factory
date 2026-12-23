@@ -254,7 +254,7 @@ ok "recover.sh prints no resumed when run.sh is busy" "! grep -q 'resumed ENG-1'
 ok "recover.sh burns no attempt when run.sh is busy" "jq -e '.attempts==0 and .stage==\"dev\" and (has(\"dispatchId\")|not)' '$F' >/dev/null"
 ok "recover.sh starts no worker when run.sh is busy" "! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
 
-echo "--- run.sh unknown exit 6 is not reported as resumed or as a clean failure"
+echo "--- run.sh unknown exit 7 is not reported as resumed or as a clean failure"
 rm -rf "$SFT/state/claims/test-app/ENG-1"
 "$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
 "$SFT/bin/claimctl.sh" set-stage ENG-1 dev
@@ -264,13 +264,13 @@ cat > "$SFT/bin/run.sh" <<'EOS'
 #!/bin/bash
 . "$(dirname "$0")/lib.sh"
 "$SF/bin/claimctl.sh" set-stage "$1" "$2" "disp-unknown-1"
-exit 6
+exit 7
 EOS
 chmod +x "$SFT/bin/run.sh"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 "$SFT/bin/recover.sh" > "$T/log/recover-run-unknown" 2>&1; rc=$?
 cp "$T/real-run.sh" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
-ok "recover.sh treats run.sh exit 6 as unknown and leaves the claim active" "[ $rc = 0 ] && grep -q 'start result unknown' '$T/log/recover-run-unknown' && jq -e '.stage==\"dev\" and .dispatchId==\"disp-unknown-1\" and .attempts==1 and (has(\"releasedAt\")|not)' '$F' >/dev/null"
+ok "recover.sh treats run.sh exit 7 as unknown and leaves the claim active" "[ $rc = 0 ] && grep -q 'start result unknown' '$T/log/recover-run-unknown' && jq -e '.stage==\"dev\" and .dispatchId==\"disp-unknown-1\" and .attempts==1 and (has(\"releasedAt\")|not)' '$F' >/dev/null"
 ok "recover.sh does not report an unknown start as resumed or as a clean failure" "! grep -q 'resumed ENG-1' '$T/log/recover-run-unknown' && ! grep -q 'resume of ENG-1 failed' '$T/log/recover-run-unknown'"
 
 echo "--- DEV-582: shared stage_role maps the fix stage to pr-maintenance"

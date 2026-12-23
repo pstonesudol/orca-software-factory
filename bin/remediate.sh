@@ -509,7 +509,7 @@ while [ "$i" -lt "$COUNT" ]; do
     echo "skip $K PR $PR: stage fix busy (per-ticket claim lock held); retry next sweep"
     continue
   fi
-  if [ "$RC" = 6 ]; then
+  if [ "$RC" = 7 ]; then
     # The start result is unknown and a worker may be running with its dispatch recorded at stage fix.
     # Never restore the released stage: keep the claim active at stage fix so it still counts as a slot.
     "$SF/bin/lock.sh" release "pr-$PR"

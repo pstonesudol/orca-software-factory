@@ -17,7 +17,7 @@
 # the background. --timeout-ms 1800000 is only the maximum wait for that "ready" state, not the worker's task time,
 # and the --for flag is a message-id link that does not change the return timing.
 # Exit 0 worker started; exit 5 the per-ticket claim lock is busy (no worker was started, retry next sweep);
-# exit 6 the worker start result is unknown and a worker may be running (no other model was started; any recorded
+# exit 7 the worker start result is unknown and a worker may be running (no other model was started; any recorded
 # dispatch is kept at the stage so it counts as an active claim); other nonzero = clear failure (no worker was
 # started, retry next sweep).
 . "$(dirname "$0")/lib.sh"
@@ -82,7 +82,7 @@ for CAND in "${CANDIDATES[@]}"; do
     fi
     [ -n "$NOTE" ] && EXTRA="${EXTRA:+$EXTRA; }$NOTE"
     log "$K" "$S" "worker start result unknown for model $CAND: $REASON${EXTRA:+; $EXTRA}; starting no other model"
-    exit 6
+    exit 7
   fi
   log "$K" "$S" "model $CAND failed to start: $REASON${NOTE:+; $NOTE}"
 done

@@ -258,7 +258,7 @@ for K in $ACTIVE; do
     LOCK_HELD=0
     RUN_SH_LOCK_OWNER="$LOCK_OWNER" "$SF/bin/run.sh" "$K" "$NEXT" "$MODEL"; RRC=$?
     if [ "$RRC" = 5 ]; then echo "skip $K: stage $NEXT busy (per-ticket claim lock held); retry next sweep"
-    elif [ "$RRC" = 6 ]; then
+    elif [ "$RRC" = 7 ]; then
       log "$K" release-holds "stage $NEXT start result unknown; leaving the claim active for the next sweep"
       echo "skip $K: stage $NEXT start result unknown (worker may be running); leaving the claim active for the next sweep"
     fi
@@ -304,7 +304,7 @@ for K in $ACTIVE; do
       LOCK_HELD=0
       RUN_SH_LOCK_OWNER="$LOCK_OWNER" "$SF/bin/run.sh" "$K" "$NEXT" "$MODEL"; RRC=$?
       if [ "$RRC" = 5 ]; then echo "skip $K: stage $NEXT busy (per-ticket claim lock held); retry next sweep"
-      elif [ "$RRC" = 6 ]; then
+      elif [ "$RRC" = 7 ]; then
         log "$K" release-holds "stage $NEXT start result unknown; leaving the claim active for the next sweep"
         echo "skip $K: stage $NEXT start result unknown (worker may be running); leaving the claim active for the next sweep"
       fi

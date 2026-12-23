@@ -375,7 +375,7 @@ ok "explicit model: records no dispatch on the claim" "jq -e 'has(\"dispatchId\"
 new_claim ENG-105
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; WORKER_UNKNOWN_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-105 review claude/claude-sonnet-5-6 > "$T/run105.out" 2>&1 || rc=$?
-ok "unknown start: exits 6" "[ $rc = 6 ]"
+ok "unknown start: exits 7" "[ $rc = 7 ]"
 ok "unknown start: makes exactly one worker-start and starts no second model" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'claude-opus-5-6' '$STUB_LOG'"
 ok "unknown start: logs that the result is unknown and starts no other model" "jq -se 'map(select(.issue==\"ENG-105\" and (.result | contains(\"worker start result unknown for model claude/claude-sonnet-5-6: timed out waiting for worker; starting no other model\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
 ok "unknown start: records no dispatch on the claim" "jq -e 'has(\"dispatchId\")|not' '$SFT/state/claims/test-app/ENG-105/state.json' >/dev/null"
@@ -384,7 +384,7 @@ ok "unknown start: records no dispatch on the claim" "jq -e 'has(\"dispatchId\")
 new_claim ENG-110
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; WORKER_EMPTY_EXIT_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-110 review claude/claude-sonnet-5-6 > "$T/run110.out" 2>&1 || rc=$?
-ok "empty exit 137: exits 6" "[ $rc = 6 ]"
+ok "empty exit 137: exits 7" "[ $rc = 7 ]"
 ok "empty exit 137: makes exactly one worker-start and starts no second model" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'claude-opus-5-6' '$STUB_LOG'"
 ok "empty exit 137: logs unknown and starts no other model" "jq -se 'map(select(.issue==\"ENG-110\" and (.result | contains(\"worker start result unknown for model claude/claude-sonnet-5-6\")) and (.result | contains(\"starting no other model\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
 ok "empty exit 137: records no dispatch on the claim" "jq -e 'has(\"dispatchId\")|not' '$SFT/state/claims/test-app/ENG-110/state.json' >/dev/null"
@@ -393,7 +393,7 @@ ok "empty exit 137: records no dispatch on the claim" "jq -e 'has(\"dispatchId\"
 new_claim ENG-111
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; WORKER_LOST_CONNECTION_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-111 review claude/claude-sonnet-5-6 > "$T/run111.out" 2>&1 || rc=$?
-ok "lost connection: exits 6" "[ $rc = 6 ]"
+ok "lost connection: exits 7" "[ $rc = 7 ]"
 ok "lost connection: makes exactly one worker-start and starts no second model" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'claude-opus-5-6' '$STUB_LOG'"
 ok "lost connection: logs unknown with the lost-connection reason and starts no other model" "jq -se 'map(select(.issue==\"ENG-111\" and (.result | contains(\"worker start result unknown for model claude/claude-sonnet-5-6: Orca closed the connection before responding.; starting no other model\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
 ok "lost connection: records no dispatch on the claim" "jq -e 'has(\"dispatchId\")|not' '$SFT/state/claims/test-app/ENG-111/state.json' >/dev/null"
@@ -412,7 +412,7 @@ ok "unknown word: logs the invalid_argument clear error and the started second m
 new_claim ENG-113
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; WORKER_NONJSON_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-113 review claude/claude-sonnet-5-6 > "$T/run113.out" 2>&1 || rc=$?
-ok "non-JSON exit 1: exits 6" "[ $rc = 6 ]"
+ok "non-JSON exit 1: exits 7" "[ $rc = 7 ]"
 ok "non-JSON exit 1: makes exactly one worker-start and starts no second model" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'claude-opus-5-6' '$STUB_LOG'"
 ok "non-JSON exit 1: logs unknown and starts no other model" "jq -se 'map(select(.issue==\"ENG-113\" and (.result | contains(\"worker start result unknown for model claude/claude-sonnet-5-6\")) and (.result | contains(\"starting no other model\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
 ok "non-JSON exit 1: records no dispatch on the claim" "jq -e 'has(\"dispatchId\")|not' '$SFT/state/claims/test-app/ENG-113/state.json' >/dev/null"
@@ -421,7 +421,7 @@ ok "non-JSON exit 1: records no dispatch on the claim" "jq -e 'has(\"dispatchId\
 new_claim ENG-114
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; WORKER_OUTCOME_UNKNOWN_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-114 review claude/claude-sonnet-5-6 > "$T/run114.out" 2>&1 || rc=$?
-ok "outcome_unknown: exits 6" "[ $rc = 6 ]"
+ok "outcome_unknown: exits 7" "[ $rc = 7 ]"
 ok "outcome_unknown: makes exactly one worker-start and starts no second model" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'claude-opus-5-6' '$STUB_LOG'"
 ok "outcome_unknown: logs unknown and starts no other model" "jq -se 'map(select(.issue==\"ENG-114\" and (.result | contains(\"worker start result unknown for model claude/claude-sonnet-5-6\")) and (.result | contains(\"starting no other model\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
 ok "outcome_unknown: records no dispatch on the claim" "jq -e 'has(\"dispatchId\")|not' '$SFT/state/claims/test-app/ENG-114/state.json' >/dev/null"
@@ -487,7 +487,7 @@ ok "failed receipt: logs the started second model" "jq -se 'map(select(.issue==\
 new_claim ENG-116
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; WORKER_FAILED_TIMEOUT_RECEIPT_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-116 review claude/claude-sonnet-5-6 > "$T/run116.out" 2>&1 || rc=$?
-ok "failed timeout receipt: exits 6 and starts no second model" "[ $rc = 6 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'claude-opus-5-6' '$STUB_LOG'"
+ok "failed timeout receipt: exits 7 and starts no second model" "[ $rc = 7 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'claude-opus-5-6' '$STUB_LOG'"
 ok "failed timeout receipt: records the possible live dispatch on the claim" "jq -e '.dispatchId==\"disp-timeout-1\" and .stage==\"review\"' '$SFT/state/claims/test-app/ENG-116/state.json' >/dev/null"
 ok "failed timeout receipt: logs unknown, dispatch, recovery and residual resources" "jq -se 'map(select(.issue==\"ENG-116\" and (.result | contains(\"worker start result unknown for model claude/claude-sonnet-5-6: timed out waiting for worker to become ready\")) and (.result | contains(\"dispatch disp-timeout-1 recorded on the claim\")) and (.result | contains(\"recovery: orca orchestration worker-show --dispatch disp-timeout-1 --json\")) and (.result | contains(\"residual resources: terminal term-timeout-1\")) and (.result | contains(\"starting no other model\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
 
@@ -495,7 +495,7 @@ ok "failed timeout receipt: logs unknown, dispatch, recovery and residual resour
 new_claim ENG-117
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; WORKER_OUTCOME_UNKNOWN_RECEIPT_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-117 review claude/claude-sonnet-5-6 > "$T/run117.out" 2>&1 || rc=$?
-ok "outcome_unknown receipt: exits 6 and starts no second model" "[ $rc = 6 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'claude-opus-5-6' '$STUB_LOG'"
+ok "outcome_unknown receipt: exits 7 and starts no second model" "[ $rc = 7 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'claude-opus-5-6' '$STUB_LOG'"
 ok "outcome_unknown receipt: records the possible live dispatch on the claim" "jq -e '.dispatchId==\"disp-unknown-1\" and .stage==\"review\"' '$SFT/state/claims/test-app/ENG-117/state.json' >/dev/null"
 ok "outcome_unknown receipt: logs unknown, dispatch, recovery and residual resources" "jq -se 'map(select(.issue==\"ENG-117\" and (.result | contains(\"worker start result unknown for model claude/claude-sonnet-5-6: start outcome not observed\")) and (.result | contains(\"dispatch disp-unknown-1 recorded on the claim\")) and (.result | contains(\"recovery:\")) and (.result | contains(\"disposition\")) and (.result | contains(\"residual resources: terminal term-unknown-1\")) and (.result | contains(\"starting no other model\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
 ok "outcome_unknown receipt: logs no worker_start event" "jq -se 'map(select(.issue==\"ENG-117\" and .event==\"worker_start\")) | length==0' '$SFT/logs/factory.jsonl' >/dev/null"
@@ -504,7 +504,7 @@ ok "outcome_unknown receipt: logs no worker_start event" "jq -se 'map(select(.is
 new_claim ENG-118
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; WORKER_UNOBSERVED_TURN_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-118 review claude/claude-sonnet-5-6 > "$T/run118.out" 2>&1 || rc=$?
-ok "unobserved turn: exits 6 and starts no second model" "[ $rc = 6 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'claude-opus-5-6' '$STUB_LOG'"
+ok "unobserved turn: exits 7 and starts no second model" "[ $rc = 7 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'claude-opus-5-6' '$STUB_LOG'"
 ok "unobserved turn: records the possible live dispatch on the claim" "jq -e '.dispatchId==\"disp-unobserved-1\" and .stage==\"review\"' '$SFT/state/claims/test-app/ENG-118/state.json' >/dev/null"
 ok "unobserved turn: logs unknown, dispatch and next-step recovery guidance" "jq -se 'map(select(.issue==\"ENG-118\" and (.result | contains(\"worker start result unknown for model claude/claude-sonnet-5-6: outcome_unknown\")) and (.result | contains(\"dispatch disp-unobserved-1 recorded on the claim\")) and (.result | contains(\"recovery: Task typed in but the worker has not been seen starting\")) and (.result | contains(\"starting no other model\")))) | length==1' '$SFT/logs/factory.jsonl' >/dev/null"
 ok "unobserved turn: logs no worker_start event" "jq -se 'map(select(.issue==\"ENG-118\" and .event==\"worker_start\")) | length==0' '$SFT/logs/factory.jsonl' >/dev/null"
