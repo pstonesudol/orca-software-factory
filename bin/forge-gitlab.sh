@@ -217,7 +217,9 @@ forge_gitlab_list() { # REPO FIELDS [--head B] [--state S] [--limit N]
       [ $rc -eq 0 ] || { echo "forge-gitlab: could not list merge requests for $repo: $raw" >&2; return 1; }
       chunk=$(printf '%s' "$raw" | jq -c 'if type == "array" then . else error("not an array") end'); rc=$?
       [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the merge request list page $page for $repo" >&2; return 1; }
-      acc=$(printf '%s' "$acc" | jq -c --argjson c "$chunk" '. + $c'); rc=$?
+      # Pipe both arrays on stdin instead of passing a whole page as a jq argument: 100 real merge requests can
+      # exceed Linux's 128 KB per-argument limit.
+      acc=$(printf '%s\n%s\n' "$acc" "$chunk" | jq -cs '.[0] + .[1]'); rc=$?
       [ $rc -eq 0 ] || { echo "forge-gitlab: could not combine the merge request list pages for $repo" >&2; return 1; }
       got=$(printf '%s' "$acc" | jq 'length'); rc=$?
       [ $rc -eq 0 ] || { echo "forge-gitlab: could not count the merge request list results for $repo" >&2; return 1; }
