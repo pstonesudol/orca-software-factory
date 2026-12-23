@@ -137,11 +137,14 @@ jq -n --arg c1 "$(ts -20000)" '
 jq_n() { jq -n --arg c "$1" --arg s "$2" --arg u "$3" --argjson id "$4" \
   '{total_count:1,jobs:[{id:$id,name:"test",created_at:$c,started_at:$s,completed_at:$u,conclusion:"success"}]}'; }
 # The six jobs wait 120, 300, 60, 600, 180 and 1000 seconds. A skipped job (created_at equal to started_at, as GitHub
-# reports it) is also present and must not count as a zero-second wait.
+# reports it) must not count as a zero-second wait, and a re-run job whose created_at was rewritten to the re-run time
+# later than its earlier started_at gives a negative wait and must not count either.
 jq_n "$(ts -34000)" "$(ts -33880)" "$(ts -30000)" 101 > "$FIX/jobs-101.json"
 jq -n --arg c "$(ts -20000)" --arg s "$(ts -19700)" --arg u "$(ts -18000)" --arg sc "$(ts -20000)" \
-  '{total_count:2,jobs:[{id:102,name:"test",created_at:$c,started_at:$s,completed_at:$u,conclusion:"success"},
-    {id:103,name:"Label by CI result",created_at:$sc,started_at:$sc,completed_at:$sc,conclusion:"skipped"}]}' > "$FIX/jobs-102.json"
+  --arg rc "$(ts -10000)" --arg rs "$(ts -10600)" --arg ru "$(ts -9000)" \
+  '{total_count:3,jobs:[{id:102,name:"test",created_at:$c,started_at:$s,completed_at:$u,conclusion:"success"},
+    {id:103,name:"Label by CI result",created_at:$sc,started_at:$sc,completed_at:$sc,conclusion:"skipped"},
+    {id:104,name:"test",created_at:$rc,started_at:$rs,completed_at:$ru,conclusion:"success"}]}' > "$FIX/jobs-102.json"
 jq_n "$(ts -60000)" "$(ts -59940)" "$(ts -50000)" 201 > "$FIX/jobs-201.json"
 # A workflow run before the pull request opened must not contribute to its queue wait (or its CI run count).
 jq_n "$(ts -90000)" "$(ts -85000)" "$(ts -80000)" 204 > "$FIX/jobs-204.json"
@@ -182,7 +185,7 @@ run --json > "$T/j1" 2>"$T/e1"; rc=$?
 ok "the report exits 0 and is valid JSON" "[ $rc = 0 ] && jq -e 'type==\"object\"' '$T/j1' >/dev/null"
 ok "updates from main: mean 1, total 3, max 2" "jq -e '.updates_from_main.value==1 and .updates_from_main.total==3 and .updates_from_main.max==2 and .updates_from_main.n==3 and .updates_from_main.missing==false' '$T/j1' >/dev/null"
 ok "CI runs per pull request: mean 2, total 6" "jq -e '.ci_runs.value==2 and .ci_runs.total==6 and .ci_runs.n==3 and .ci_runs.missing==false' '$T/j1' >/dev/null"
-ok "runner queue wait: mean 376.67, median 180, slowest tenth 1000" "jq -e '.runner_queue_wait_seconds.mean==376.67 and .runner_queue_wait_seconds.median==180 and .runner_queue_wait_seconds.p90==1000 and .runner_queue_wait_seconds.n==6' '$T/j1' >/dev/null"
+ok "runner queue wait: mean 376.67, median 180, slowest tenth 1000, skipped and negative re-run waits left out" "jq -e '.runner_queue_wait_seconds.mean==376.67 and .runner_queue_wait_seconds.median==180 and .runner_queue_wait_seconds.p90==1000 and .runner_queue_wait_seconds.n==6' '$T/j1' >/dev/null"
 ok "approvals kept and cancelled come from the log for this project and window, counting a kept retry once" "jq -e '.approvals.kept==2 and .approvals.cancelled==2 and .approvals.skipped==0 and .approvals.value=={\"kept\":2,\"cancelled\":2} and .approvals.missing==false' '$T/j1' >/dev/null"
 ok "opening to merge: median 54000, slowest tenth 104400" "jq -e '.open_to_merge_seconds.median==54000 and .open_to_merge_seconds.p90==104400 and .open_to_merge_seconds.value==54000 and .open_to_merge_seconds.n==3' '$T/j1' >/dev/null"
 ok "last approval to merge: median 600, slowest tenth 1800" "jq -e '.approval_to_merge_seconds.median==600 and .approval_to_merge_seconds.p90==1800 and .approval_to_merge_seconds.value==600 and .approval_to_merge_seconds.n==3 and .missing.approval==0' '$T/j1' >/dev/null"
