@@ -38,7 +38,14 @@ case "$*" in
     PID="$STUB_PID"; PSHA="$STUB_PSHA"
     if [ -n "$PID" ]; then HP='{"id":'"$PID"',"sha":"'"$PSHA"'"'"$([ -n "$STUB_PSTATUS" ] && echo ',"status":"'"$STUB_PSTATUS"'"')"'}'; else HP=null; fi
     BASESHA="${STUB_BASE_SHA:-basesha000}"
-    echo '{"iid":5,"state":"'"${STUB_MRSTATE:-opened}"'","title":"t","description":"b","source_branch":"factory/ENG-1","target_branch":"main","web_url":"https://gitlab.example.com/acme/storefront/-/merge_requests/5","labels":'"${STUB_LABELS_JSON:-[]}"',"detailed_merge_status":"'"$DMS"'","merged_at":null,"merge_commit_sha":'"$MCOBJ"',"sha":"'"${STUB_HEADSHA:-abc123}"'","head_pipeline":'"$HP"',"diff_refs":{"base_sha":"'"$BASESHA"'"}}'
+    EXTRA=""
+    [ -n "$STUB_SOURCE_PROJECT_ID" ] && EXTRA="$EXTRA,\"source_project_id\":$STUB_SOURCE_PROJECT_ID"
+    [ -n "$STUB_TARGET_PROJECT_ID" ] && EXTRA="$EXTRA,\"target_project_id\":$STUB_TARGET_PROJECT_ID"
+    [ -n "$STUB_ALLOW_COLLAB" ] && EXTRA="$EXTRA,\"allow_collaboration\":$STUB_ALLOW_COLLAB"
+    [ -n "$STUB_ALLOW_MAINTAINER" ] && EXTRA="$EXTRA,\"allow_maintainer_to_push\":$STUB_ALLOW_MAINTAINER"
+    [ -n "$STUB_DRAFT" ] && EXTRA="$EXTRA,\"draft\":$STUB_DRAFT"
+    [ -n "$STUB_WIP" ] && EXTRA="$EXTRA,\"work_in_progress\":$STUB_WIP"
+    echo '{"iid":5,"state":"'"${STUB_MRSTATE:-opened}"'","title":"t","description":"b","source_branch":"factory/ENG-1","target_branch":"main","web_url":"https://gitlab.example.com/acme/storefront/-/merge_requests/5","labels":'"${STUB_LABELS_JSON:-[]}"',"detailed_merge_status":"'"$DMS"'","merged_at":null,"merge_commit_sha":'"$MCOBJ"',"sha":"'"${STUB_HEADSHA:-abc123}"'","head_pipeline":'"$HP"',"diff_refs":{"base_sha":"'"$BASESHA"'"}'"$EXTRA"'}'
     exit 0;;
   "api projects/acme%2Fstorefront/merge_requests/5?include_rebase_in_progress=true --hostname gitlab.example.com")
     [ "$STUB_STATUS_READ_FAIL" = 1 ] && { echo "stub status read failure" >&2; exit 1; }
@@ -170,6 +177,36 @@ OUT=$(STUB_MERGECOMMIT=deadbeef run "cr_view $REPO 5 mergeCommitSha")
 ok "mergeCommitSha carries the real sha once merged" "[ \"\$(echo \"\$OUT\" | jq -r .mergeCommitSha)\" = deadbeef ]"
 OUT=$(STUB_LABELS_JSON='["needs-human"]' run "cr_view $REPO 5 labels")
 ok "labels is a plain array of strings on GitLab (no name-wrapping needed)" "[ \"\$(echo \"\$OUT\" | jq -r '.labels[0]')\" = needs-human ]"
+OUT=$(STUB_SOURCE_PROJECT_ID=10 STUB_TARGET_PROJECT_ID=20 STUB_ALLOW_COLLAB=true STUB_DRAFT=true run "cr_view $REPO 5 'isFork,canPush,isDraft'")
+ok "cr_view maps isFork from source and target project ids, canPush from allow_collaboration and isDraft from draft" "echo \"\$OUT\" | jq -e '.isFork==true and .canPush==true and .isDraft==true' >/dev/null"
+OUT=$(STUB_SOURCE_PROJECT_ID=10 STUB_TARGET_PROJECT_ID=10 STUB_ALLOW_COLLAB=false STUB_DRAFT=false run "cr_view $REPO 5 'isFork,canPush,isDraft'")
+ok "cr_view isFork is false when source and target project ids are equal" "echo \"\$OUT\" | jq -e '.isFork==false and .canPush==false and .isDraft==false' >/dev/null"
+OUT=$(STUB_TARGET_PROJECT_ID=20 run "cr_view $REPO 5 isFork")
+ok "cr_view isFork is true when the source project id is missing and the target is present (an unpushable source project)" "[ \"\$(echo \"\$OUT\" | jq -r .isFork)\" = true ]"
+OUT=$(STUB_SOURCE_PROJECT_ID=10 run "cr_view $REPO 5 isFork")
+ok "cr_view isFork is false when the target project id is missing" "[ \"\$(echo \"\$OUT\" | jq -r .isFork)\" = false ]"
+OUT=$(run "cr_view $REPO 5 canPush")
+ok "cr_view canPush is false when both collaboration fields are missing" "[ \"\$(echo \"\$OUT\" | jq -r .canPush)\" = false ]"
+OUT=$(STUB_ALLOW_MAINTAINER=true run "cr_view $REPO 5 canPush")
+ok "cr_view canPush falls back to allow_maintainer_to_push when allow_collaboration is absent" "[ \"\$(echo \"\$OUT\" | jq -r .canPush)\" = true ]"
+OUT=$(STUB_ALLOW_COLLAB=false STUB_ALLOW_MAINTAINER=true run "cr_view $REPO 5 canPush")
+ok "cr_view canPush does not read the deprecated alias when allow_collaboration is present and false" "[ \"\$(echo \"\$OUT\" | jq -r .canPush)\" = false ]"
+OUT=$(STUB_ALLOW_COLLAB=null STUB_ALLOW_MAINTAINER=true run "cr_view $REPO 5 canPush")
+ok "cr_view canPush is false when allow_collaboration is present as null, not falling back to the alias" "[ \"\$(echo \"\$OUT\" | jq -r .canPush)\" = false ]"
+OUT=$(STUB_ALLOW_COLLAB='"yes"' run "cr_view $REPO 5 canPush")
+ok "cr_view canPush is false for a non-boolean allow_collaboration value" "[ \"\$(echo \"\$OUT\" | jq -r .canPush)\" = false ]"
+OUT=$(STUB_ALLOW_COLLAB=1 run "cr_view $REPO 5 canPush")
+ok "cr_view canPush is false for a numeric allow_collaboration value" "[ \"\$(echo \"\$OUT\" | jq -r .canPush)\" = false ]"
+OUT=$(STUB_DRAFT=true run "cr_view $REPO 5 isDraft")
+ok "cr_view isDraft is true when draft is true" "[ \"\$(echo \"\$OUT\" | jq -r .isDraft)\" = true ]"
+OUT=$(STUB_DRAFT=false STUB_WIP=true run "cr_view $REPO 5 isDraft")
+ok "cr_view isDraft does not read the deprecated work_in_progress alias" "[ \"\$(echo \"\$OUT\" | jq -r .isDraft)\" = false ]"
+OUT=$(run "cr_view $REPO 5 isDraft")
+ok "cr_view isDraft is false when draft is missing" "[ \"\$(echo \"\$OUT\" | jq -r .isDraft)\" = false ]"
+OUT=$(STUB_LIST_JSON='[{"iid":5,"state":"opened","source_project_id":10,"target_project_id":20,"allow_collaboration":true,"draft":true}]' run "cr_list $REPO number,isFork,canPush,isDraft --state open")
+ok "cr_list maps isFork, canPush and isDraft the same way as cr_view" "echo \"\$OUT\" | jq -e '.[0].number==5 and .[0].isFork==true and .[0].canPush==true and .[0].isDraft==true' >/dev/null"
+OUT=$(STUB_LIST_JSON='[{"iid":5,"state":"opened"}]' run "cr_list $REPO number,isFork,canPush,isDraft --state open")
+ok "cr_list returns false for isFork, canPush and isDraft when the fields are missing" "echo \"\$OUT\" | jq -e '.[0].isFork==false and .[0].canPush==false and .[0].isDraft==false' >/dev/null"
 
 echo "--- cr_view: API failure propagates (--jq is never used, so this is a real glab exit code, not a hidden pipe failure)"
 rc=0; STUB_MR_FAIL=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_view $REPO 5 state" >/dev/null 2>"$T/err" || rc=$?
@@ -288,6 +325,8 @@ ok "manual is other, not fail (the gate waits rather than guessing)" "echo \"\$O
 ok "skipped is other, not fail" "echo \"\$OUT\" | jq -e '[.[]|select(.name==\"extra\")][0].state==\"other\"' >/dev/null"
 ok "canceled is fail" "echo \"\$OUT\" | jq -e '[.[]|select(.name==\"flaky\")][0].state==\"fail\"' >/dev/null"
 ok "running is pending" "echo \"\$OUT\" | jq -e '[.[]|select(.name==\"test\")][0].state==\"pending\"' >/dev/null"
+OUT=$(STUB_PID=900 STUB_PSHA=abc123 STUB_JOBS_JSON='[{"name":"build","status":"success","finished_at":"2026-12-22T10:05:00Z","started_at":"2026-12-22T10:00:00Z","created_at":"2026-12-22T09:55:00Z"},{"name":"test","status":"failed","finished_at":"2026-12-22T10:02:00Z","started_at":"2026-12-22T10:01:00Z","created_at":"2026-12-22T09:55:00Z"},{"name":"lint","status":"running","created_at":"2026-12-22T09:55:00Z"},{"name":"zero","status":"running","started_at":"0001-01-01T00:00:00Z","created_at":"2026-12-22T09:56:00Z"},{"name":"extra","status":"pending"}]' run "cr_checks $REPO 5")
+ok "cr_checks carries at from when the job began (started_at, then created_at), not finished_at, ignores the zero timestamp, and is null when absent" "echo \"\$OUT\" | jq -e '[.[]|select(.name==\"build\")][0].at==\"2026-12-22T10:00:00Z\" and [.[]|select(.name==\"test\")][0].at==\"2026-12-22T10:01:00Z\" and [.[]|select(.name==\"lint\")][0].at==\"2026-12-22T09:55:00Z\" and [.[]|select(.name==\"zero\")][0].at==\"2026-12-22T09:56:00Z\" and [.[]|select(.name==\"extra\")][0].at==null' >/dev/null"
 OUT=$(STUB_PID=900 STUB_PSHA=abc123 STUB_JOBS_JSON='[{"name":"build","status":"success","allow_failure":false}]' STUB_BRIDGES_JSON='[{"downstream_pipeline":{"id":901}}]' STUB_CHILD_JOBS_JSON='[{"name":"child-test","status":"success","allow_failure":false}]' run "cr_checks $REPO 5")
 ok "a child pipeline reached through a trigger job contributes its own jobs" "echo \"\$OUT\" | jq -e '[.[]|select(.name==\"child-test\")][0].state==\"pass\"' >/dev/null"
 
