@@ -6,6 +6,8 @@
 #   whole second, with a 1 second minimum). shard-suites-suite and readme-bots-suite were
 #   added in their changes and timed locally (subsecond, recorded as 1). event-guard-suite
 #   was added in this change and timed locally (10 seconds).
+#   post-merge-check-suite was added in this change and timed locally
+#   (25 seconds).
 #   resolve-threads-suite was added in a later change and timed locally too
 #   (21 seconds, two fake HOME/stub setups).
 #   glossary-suite was added in this change and timed locally (subsecond, recorded as 1).
@@ -34,6 +36,7 @@ orca-factory-suite	36
 overlap-suite	38
 overlap-switch-suite	6
 pin-actions-suite	1
+post-merge-check-suite	25
 pr-checks-suite	2
 pr-labels-suite	1
 pr-shots-suite	27
@@ -46,6 +49,7 @@ resolve-threads-suite	21
 review-comment-suite	4
 review-suite	41
 run-suite	19
+score-failures-suite	1
 score-summary-suite	1
 shard-suites-suite	1
 skip-suite	9

@@ -573,19 +573,44 @@ ok "the factory account's own changes-requested review is ignored" "[ $rc = 5 ] 
 unset STUB_WHOAMI
 echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"
 score() { FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --dry --only scope-adherence --builder-model "$1"; }
+# Acceptance 1: a Claude-built stage is judged by DeepSeek even when models.spec-validator lists only Claude models.
+jq '.scoring={families:{claude:["claude-"], deepseek:["deepseek-"]}, judgeFor:{claude:"opencode-go/deepseek-v4.1-flash", deepseek:"claude-agent/claude-sonnet-5"}} |
+    .models["spec-validator"]=["claude-agent/claude-sonnet-5"]' "$SF/intake-policy.json" > "$T/scoring"
+ok "a Claude-built stage with only Claude in models.spec-validator is judged by DeepSeek" "score claude-agent/claude-sonnet-5 | grep -q 'judge=opencode-go/deepseek-v4.1-flash'"
 jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{alpha:"vendor/beta-2"}} |
     .models["spec-validator"]=["vendor/beta-2"]' "$SF/intake-policy.json" > "$T/scoring"
 ok "scoring selects the configured cross-family judge" "score vendor/alpha-1 | grep -q 'judge=vendor/beta-2'"
 ok "the dry plan starts no worker" "score vendor/alpha-1 | grep -q 'no worker started'"
-jq '.models["spec-validator"]=[]' "$T/scoring" > "$T/p" && mv "$T/p" "$T/scoring"
-ok "scoring rejects an unlisted judge" "! score vendor/alpha-1 > '$T/out' 2>&1 && grep -q 'not in policy' '$T/out'"
+: > "$SF/logs/factory.jsonl"
+jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{alpha:"vendor/beta-2"}, judgeModels:["vendor/gamma-1"]}' "$SF/intake-policy.json" > "$T/scoring"
+rc=0; score vendor/alpha-1 > "$T/out" 2>&1 || rc=$?
+ok "a judge missing from explicit scoring.judgeModels is refused with its reason and the run still exits 0" "[ $rc = 0 ] && grep -q 'judge vendor/beta-2 is not in policy scoring.judgeModels for scope-adherence' '$T/out' && ! grep -q 'DRY scope-adherence' '$T/out'"
+jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{alpha:"vendor/beta-2"}, judgeModels:["vendor/beta-2"]} | .forbiddenProviders=["vendor"]' "$SF/intake-policy.json" > "$T/scoring"
+rc=0; score vendor/alpha-1 > "$T/out" 2>&1 || rc=$?
+ok "a judge from a forbidden provider is refused with its reason" "[ $rc = 0 ] && grep -q 'judge vendor/beta-2 is from forbidden provider vendor for scope-adherence' '$T/out' && ! grep -q 'DRY scope-adherence' '$T/out'"
+jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{alpha:"vendor/alpha-2"}, judgeModels:["vendor/alpha-2"]}' "$SF/intake-policy.json" > "$T/scoring"
+rc=0; score vendor/alpha-1 > "$T/out" 2>&1 || rc=$?
+ok "a judge from the builder's own family is refused with the different-family reason" "[ $rc = 0 ] && grep -q 'judge vendor/alpha-2 must belong to a different known family from alpha for scope-adherence' '$T/out' && ! grep -q 'DRY scope-adherence' '$T/out'"
+jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{alpha:"vendor/beta-2"}}' "$SF/intake-policy.json" > "$T/scoring"
+rc=0; score vendor/unknown-1 > "$T/out" 2>&1 || rc=$?
+ok "an unknown builder family is refused with its reason" "[ $rc = 0 ] && grep -q \"unknown or ambiguous builder family for 'vendor/unknown-1' for scope-adherence\" '$T/out' && ! grep -q 'DRY scope-adherence' '$T/out'"
+jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{beta:"vendor/alpha-2"}, judgeModels:["vendor/alpha-2"]}' "$SF/intake-policy.json" > "$T/scoring"
+rc=0; score vendor/alpha-1 > "$T/out" 2>&1 || rc=$?
+ok "a builder family with no judgeFor entry is refused with its reason" "[ $rc = 0 ] && grep -q 'no judge configured for builder family alpha for scope-adherence' '$T/out'"
+ok "refused --dry runs record no score_failed event in logs/factory.jsonl" "! grep -q 'score_failed' '$SF/logs/factory.jsonl'"
+ok "refused --dry runs leave logs/factory.jsonl empty" "[ ! -s '$SF/logs/factory.jsonl' ]"
 jq 'del(.scoring) | .models["spec-validator"]=["claude-agent/claude-sonnet-5"]' "$T/scoring" > "$T/p" && mv "$T/p" "$T/scoring"
 ok "legacy policy uses the default judge" "score deepseek-test | grep -q 'judge=claude-agent/claude-sonnet-5'"
 
 echo "--- real scoring: repository name, duplicate skip and lock"
 jq '.scoring={families:{alpha:["alpha-"], beta:["beta-"]}, judgeFor:{alpha:"vendor/beta-2"}} |
     .models["spec-validator"]=["vendor/beta-2"]' "$SF/intake-policy.json" > "$T/scoring"
+jq '.scoring={families:{claude:["claude-"], deepseek:["deepseek-"]}, judgeFor:{claude:"opencode-go/deepseek-v4.1-flash", deepseek:"claude-agent/claude-sonnet-5"}} |
+    .models["spec-validator"]=["claude-agent/claude-sonnet-5"]' "$SF/intake-policy.json" > "$T/scoring-claude"
 rm -f "$SF/logs/scores.jsonl"
+FACTORY_POLICY="$T/scoring-claude" "$SF/bin/score-pr.sh" 5 --only scope-adherence --builder-model claude-agent/claude-sonnet-5 > "$T/score-out" 2>&1; rc=$?
+ok "a Claude-built stage with only Claude in models.spec-validator is judged by DeepSeek and gets a score" "[ $rc = 0 ] && jq -e '.scorer==\"scope-adherence\" and .judge_model==\"opencode-go/deepseek-v4.1-flash\" and .score!=null' '$SF/logs/scores.jsonl' >/dev/null"
+rm -f "$SF/logs/scores.jsonl"; : > "$SF/logs/factory.jsonl"
 real_score() { : > "$STUB_LOG"; FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only scope-adherence --builder-model vendor/alpha-1; }
 real_score > "$T/score-out" 2>&1; rc=$?
 ok "real scoring appends one score line naming the repository" "[ $rc = 0 ] && [ \"\$(wc -l < '$SF/logs/scores.jsonl' | tr -d ' ')\" = 1 ] && jq -e '.repo==\"acme/test-app\" and .pr==5' '$SF/logs/scores.jsonl' >/dev/null"
@@ -643,6 +668,9 @@ jwpath=$(sed -n 's/^orca orchestration worker-start --worktree path:\([^ ]*\) .*
 kill -TERM "$spid" 2>/dev/null
 wait "$spid"; termrc=$?
 ok "SIGTERM interrupts the scorer and logs STOPPED" "[ $termrc = 143 ] && grep -q 'STOPPED: scorer killed by SIGTERM for PR 5' '$SF/logs/factory.jsonl'"
+ok "SIGTERM logs a structured score_failed event for the interrupted run" "jq -es 'map(select(.event==\"score_failed\" and .pr==5 and .scorer==null and (.reason|contains(\"killed by SIGTERM\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
+FACTORY_SF="$SF" FACTORY_SCORE_FAILURES_STATE="$T/score-failures-state.json" "$D/bin/score-failures.sh" --dry > "$T/report.out" 2>&1; rrc=$?
+ok "the interrupted run is reported by score-failures.sh" "[ $rrc = 0 ] && grep -q 'PR #5' '$T/report.out' && grep -q 'killed by SIGTERM' '$T/report.out'"
 ok "the throwaway worktree is removed after SIGTERM" "[ -n '$jwpath' ] && [ ! -e '$jwpath' ] && grep -q '^orca worktree rm --worktree path:$jwpath --force --delete-branch' '$STUB_LOG'"
 ok "the lock is released after SIGTERM" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
 rm -f "$SF/logs/scores.jsonl"
@@ -657,6 +685,7 @@ wait "$spid"; termrc=$?
 slowp=$(sed -n '1p' "$T/slow"); slowb=$(sed -n '2p' "$T/slow")
 ok "slow worktree create made the worktree and branch before SIGTERM" "[ -s '$T/slow' ] && [ -n '$slowp' ] && [ -n '$slowb' ]"
 ok "SIGTERM during worktree create interrupts the scorer and logs STOPPED" "[ $termrc = 143 ] && grep -q 'STOPPED: scorer killed by SIGTERM for PR 5' '$SF/logs/factory.jsonl'"
+ok "SIGTERM during worktree create logs a structured score_failed event" "jq -es 'map(select(.event==\"score_failed\" and .pr==5 and (.reason|contains(\"killed by SIGTERM\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
 ok "the worktree being created is removed after SIGTERM during create" "[ -n '$slowp' ] && [ ! -e '$slowp' ] && grep -q '^orca worktree rm --worktree path:$slowp --force --delete-branch' '$STUB_LOG'"
 ok "the branch being created is removed after SIGTERM during create" "[ -n '$slowb' ] && ! git -C '$T/jw-repo' show-ref --verify --quiet refs/heads/$slowb"
 ok "the lock is released after SIGTERM during create" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
@@ -679,6 +708,9 @@ scoretmp=$(find "$SF/tmp" -maxdepth 1 -name 'score-5.*' -print | head -1)
 kill -INT "$spid" 2>/dev/null
 wait "$spid"; intrc=$?
 ok "SIGINT interrupts the scorer and logs STOPPED" "[ $intrc = 130 ] && grep -q 'STOPPED: scorer interrupted for PR 5' '$SF/logs/factory.jsonl'"
+ok "SIGINT logs a structured score_failed event for the interrupted run" "jq -es 'map(select(.event==\"score_failed\" and .pr==5 and .scorer==null and (.reason|contains(\"interrupted\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
+FACTORY_SF="$SF" FACTORY_SCORE_FAILURES_STATE="$T/score-failures-state-int.json" "$D/bin/score-failures.sh" --dry > "$T/report.out" 2>&1; rrc=$?
+ok "the SIGINT-interrupted run is reported by score-failures.sh" "[ $rrc = 0 ] && grep -q 'PR #5' '$T/report.out' && grep -q 'interrupted' '$T/report.out'"
 ok "the scoring temp folder is removed after SIGINT" "[ -n '$scoretmp' ] && [ ! -e '$scoretmp' ]"
 ok "the lock is released after SIGINT" "[ ! -d '$SF/state/locks/score-test-app-5' ]"
 rm -f "$SF/logs/scores.jsonl"

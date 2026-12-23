@@ -18,23 +18,57 @@ if jq -e '.scoring.enabled==true' "$POL" >/dev/null 2>&1 \
    && jq -e --arg k "$REPOSITORY_KEY" '((.scoring.repositories // []) | index($k)!=null)' "$POL" >/dev/null 2>&1; then
   # Detach fully: setsid puts the scorer in its own session so a caller's SIGHUP or process-group kill does not take it down;
   # plain nohup is the fallback where setsid is unavailable. The wrapper stays alive to log failures, including SIGKILL
-  # (exit 137). SIGTERM/SIGINT (143/130) are already logged as STOPPED by score-pr.sh, so skip a second line for them.
+  # (exit 137). score-pr.sh logs a structured score_failed event for SIGTERM/SIGINT (143/130), so only add a fallback line
+  # when the interrupted child left no such event.
+  # Each child's output is also captured in its own temp file for cause extraction and teed to the shared logs/score-pr.log,
+  # so another overlapping scorer's output can never be mistaken for this run's failure reason.
   # On an unexpected exit the scorer's EXIT trap did not run, so release its lock here; safe because the child has exited.
   # A unique owner token identifies this run, so the release only removes the lock if owner.json still names this run.
+  score_failed_count() { # PR
+    local n
+    [ -f "$SF/logs/factory.jsonl" ] || { echo 0; return 0; }
+    n=$(jq -Rs --arg p "$1" '[split("\n")[] | (fromjson? // empty) | select(type=="object" and .event=="score_failed" and ((.pr // "")|tostring)==$p)] | length' "$SF/logs/factory.jsonl" 2>/dev/null) || n=0
+    case "$n" in ''|*[!0-9]*) n=0;; esac
+    echo "$n"
+  }
   score_bg() {
-    local rc=0 token
+    local rc=0 token runlog cause reason x before after
     token="score-pr-$$-$(date -u +%s)-${RANDOM:-0}"
     export SCORE_LOCK_TOKEN="$token"
-    "$SF/bin/score-pr.sh" "$PR" || rc=$?
+    before=$(score_failed_count "$PR")
+    runlog=$(mktemp "$SF/tmp/score-pr-$PR.XXXXXX" 2>/dev/null) || runlog=""
+    if [ -n "$runlog" ]; then
+      "$SF/bin/score-pr.sh" "$PR" 2>&1 | tee "$runlog" >> "$SF/logs/score-pr.log"
+      rc=${PIPESTATUS[0]}
+    else
+      "$SF/bin/score-pr.sh" "$PR" || rc=$?
+    fi
     case "$rc" in
-      0|130|143) ;;
+      0) ;;
+      130|143)
+        after=$(score_failed_count "$PR")
+        if [ "$after" -le "$before" ]; then
+          reason="scorer interrupted with exit $rc for PR $PR"
+          x=$(jq -nc --arg p "$PR" --arg r "$reason" '{event:"score_failed",pr:($p|tonumber? // $p),scorer:null,reason:$r}')
+          log "$K" score "FAILED: $reason" "$x"
+        fi
+        "$SF/bin/lock.sh" release "score-$PROJECT_SLUG-$PR" "$token"
+        ;;
       *)
-        log "$K" score "FAILED: scorer exited $rc for PR $PR"
+        cause=""
+        if [ -n "$runlog" ] && [ -f "$runlog" ]; then
+          cause=$(awk 'NF{last=$0} END{print last}' "$runlog" | tr -d '\r' | cut -c1-300)
+        fi
+        reason="scorer exited $rc for PR $PR"
+        [ -z "$cause" ] || reason="$reason: $cause"
+        x=$(jq -nc --arg p "$PR" --arg r "$reason" '{event:"score_failed",pr:($p|tonumber? // $p),scorer:null,reason:$r}')
+        log "$K" score "FAILED: $reason" "$x"
         "$SF/bin/lock.sh" release "score-$PROJECT_SLUG-$PR" "$token"
         ;;
     esac
+    [ -z "$runlog" ] || rm -f "$runlog"
   }
-  export -f score_bg log
+  export -f score_bg score_failed_count log
   export SF PR K PROJECT_SLUG
   if command -v setsid >/dev/null 2>&1; then
     setsid nohup bash -c score_bg </dev/null >> "$SF/logs/score-pr.log" 2>&1 &

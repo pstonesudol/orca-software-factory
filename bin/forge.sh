@@ -17,7 +17,11 @@
 # Normalised JSON shapes. Callers only ever see these field names, never a forge-specific one:
 #   cr_view REPO NUMBER FIELDS   -> one object holding only the FIELDS asked for (a comma list of):
 #     number, url, state (open|closed|merged), title, body, headSha, headBranch, baseBranch,
-#     labels (array of string), mergeable (clean|conflict|behind|blocked|unstable|draft|has_hooks|unknown, or the raw
+#     labels (array of string), isFork (boolean: the change request comes from another repository; on GitLab a missing
+#     source project id with a readable target is treated as a fork), canPush (boolean: the forge grants the factory
+#     account push access to a fork's head branch; for a same-repository change request this may be false even though
+#     the factory can push, so callers only read it when isFork is true; a missing or unreadable forge value is false,
+#     so it cannot push), isDraft (boolean: the change request is a draft), mergeable (clean|conflict|behind|blocked|unstable|draft|has_hooks|unknown, or the raw
 #     forge-reported value lowercased for any value not in that list; only "unknown" is a signal to retry and wait),
 #     diffBaseSha (GitLab only, null on GitHub: the merge request diff_refs.base_sha its diff is currently based on),
 #     mergedAt, mergeCommitSha (null until merged), files (array of {path, previousPath, additions, deletions};

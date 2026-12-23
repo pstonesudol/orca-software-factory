@@ -44,7 +44,7 @@ This is the single glossary for the Software Factory. It defines every project t
 | sweep | A scheduled check the factory runs. | [How it runs](GUIDE.md#how-it-runs) |
 | template | This repository, a template extracted from one working setup that you install into ~/.orca/software-factory. | [Read this first](../README.md#read-this-first) |
 | triage | The first stage, where Lightweight Triage screens the ticket before any build. | [Pipeline per issue](PLAYBOOK.md#pipeline-per-issue-one-worker-per-stage-same-worktree) |
-| watched pull request | A pull request the factory did not open that the watch block names to keep up to date with the base branch, which no sweep acts on yet. | [Watched pull requests (settings only)](GUIDE.md#watched-pull-requests-settings-only) |
+| watched pull request | A pull request the factory did not open that the watch block names to keep up to date with the base branch, which no sweep acts on yet. | [Watched pull requests](GUIDE.md#watched-pull-requests) |
 | worker | A short-lived OpenCode session started for one stage of one ticket in that ticket's own worktree. | [Meet the bots](../README.md#meet-the-bots) |
 | worktree | A separate checkout of the repository, one per ticket, under ~/orca/workspaces/<repo>/. | [Pipeline per issue](PLAYBOOK.md#pipeline-per-issue-one-worker-per-stage-same-worktree) |
 
@@ -118,7 +118,7 @@ A setting is anything a user is expected to change without changing how the fact
 | `models.factory-lead` | Ordered model ids for the Factory Lead bot; setup/validate-policy.sh checks the list, while the Orca app bot model is the setting actually used. Validated by setup/validate-policy.sh only and not read by any factory script. | `<provider>/<model-id>`, `<provider>/<fallback-model-id>` | `~/.orca/software-factory/intake-policy.json` |
 | `models.pr-maintenance` | Ordered model ids for the fix stage worker, first choice then failover. | `<provider>/<model-id>`, `<provider>/<fallback-model-id>` | `~/.orca/software-factory/intake-policy.json` |
 | `models.qa-validator` | Ordered model ids for the qa stage worker, first choice then failover. | `<provider>/<model-id>`, `<provider>/<fallback-model-id>` | `~/.orca/software-factory/intake-policy.json` |
-| `models.spec-validator` | Ordered model ids for the spec stage worker and the list the scoring judge model must appear in. | `<provider>/<model-id>`, `<provider>/<fallback-model-id>` | `~/.orca/software-factory/intake-policy.json` |
+| `models.spec-validator` | Ordered model ids for the spec stage worker. | `<provider>/<model-id>`, `<provider>/<fallback-model-id>` | `~/.orca/software-factory/intake-policy.json` |
 | `models.triage` | Ordered model ids for the triage stage worker, first choice then failover. | `<provider>/<model-id>`, `<provider>/<fallback-model-id>` | `~/.orca/software-factory/intake-policy.json` |
 | `overlap.enabled` | Whether the overlap gate is on; false lifts existing overlap holds when the gate next runs. | `true` | `~/.orca/software-factory/intake-policy.json` |
 | `overlap.ignore` | Global list of path globs that never cause an overlap hold. | `[]` | `~/.orca/software-factory/intake-policy.json` |
@@ -148,7 +148,8 @@ A setting is anything a user is expected to change without changing how the fact
 | `repositories.<project>.testCommands` | List of local check commands shown in stage prompts. | `[]` | `~/.orca/software-factory/intake-policy.json` |
 | `scoring.enabled` | Turns on the advisory background scorer after a merge for listed repositories, off by default. | `false` | `~/.orca/software-factory/intake-policy.json` |
 | `scoring.families.<family>` | Maps a model family name to substrings of model ids used by bin/score-pr.sh. | placeholder map | `~/.orca/software-factory/intake-policy.json` |
-| `scoring.judgeFor.<family>` | Maps a builder family to a judge model from another family that is listed in models.spec-validator. | placeholder map | `~/.orca/software-factory/intake-policy.json` |
+| `scoring.judgeFor.<family>` | Maps a builder family to a judge model from another family. The judge must be allowed by `scoring.judgeModels` when that list is set. | placeholder map | `~/.orca/software-factory/intake-policy.json` |
+| `scoring.judgeModels` | Optional list of model ids allowed as scoring judges for bin/score-pr.sh; a judge must still belong to a different known family than the builder and never come from a provider in forbiddenProviders. | follows the values in `scoring.judgeFor`, or `claude-agent/claude-sonnet-5` and `opencode-go/deepseek-v4.1-flash` when that mapping is absent | `~/.orca/software-factory/intake-policy.json` |
 | `scoring.note` | A note in the example describing how scoring families and judgeFor work. No script reads this. | Example description | `~/.orca/software-factory/intake-policy.json` |
 | `scoring.repositories` | The repository names whose merges trigger the background scorer. | `[]` | `~/.orca/software-factory/intake-policy.json` |
 | `stageRouting.botReplyTimeoutMinutes` | How many minutes the Code Reviewer bot gets to reply before the review falls back to a worker, from 3 to 30. | `10` | `~/.orca/software-factory/intake-policy.json` |
