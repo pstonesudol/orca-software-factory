@@ -140,6 +140,27 @@ install_coverage_problems() { # ROOT
   fi
 }
 
+manual_install_problems() { # ROOT
+  local root=$1 file line found=0
+  file="$root/docs/guide/prerequisites.md"
+  if [ ! -f "$file" ]; then
+    echo "docs/guide/prerequisites.md is missing"
+    return 0
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      *PLAYBOOK.md*)
+        found=1
+        if ! printf '%s\n' "$line" | grep -qE '(^|[^/[:alnum:]_.-])playbook/'; then
+          echo "manual install step names PLAYBOOK.md without playbook/"
+        fi ;;
+    esac
+  done < "$file"
+  if [ "$found" -ne 1 ]; then
+    echo "manual install step does not name PLAYBOOK.md"
+  fi
+}
+
 prompt_pointer_problems() { # ROOT
   local root=$1 f rel content clean flat ppos tpos
   for f in "$root"/automations/*.txt "$root"/ofs/automations/*/automation.md "$root"/bots/*/SOUL.md; do
@@ -230,6 +251,17 @@ printf '#!/bin/bash\n' > "$T/nocover/setup/init.sh"
 printf '#!/bin/bash\n' > "$T/nocover/bin/install-fix.sh"
 out="$(install_coverage_problems "$T/nocover")"
 ok "an unshipped playbook topic file is reported" "printf '%s\n' \"\$out\" | grep -q 'no docs/playbook install loop for a.md' && printf '%s\n' \"\$out\" | grep -q 'no docs/playbook arm for a.md'"
+
+mkdir -p "$T/manual/docs/guide"
+printf '4. Copy `bin/`, `shim/`, `prechecks/` and `PLAYBOOK.md` into `~/.orca/software-factory/`, make the scripts executable.\n' > "$T/manual/docs/guide/prerequisites.md"
+out="$(manual_install_problems "$T/manual")"
+ok "a manual install step naming PLAYBOOK.md without playbook/ is reported" "printf '%s\n' \"\$out\" | grep -q 'names PLAYBOOK.md without playbook/'"
+printf '4. Copy `bin/`, `shim/`, `prechecks/`, `PLAYBOOK.md` and `playbook/` from `docs/playbook/` into `~/.orca/software-factory/`, make the scripts executable.\n' > "$T/manual/docs/guide/prerequisites.md"
+out="$(manual_install_problems "$T/manual")"
+ok "a manual install step naming PLAYBOOK.md and playbook/ passes" "[ -z \"\$out\" ]"
+printf '4. Copy `bin/`, `shim/`, `prechecks/`, `PLAYBOOK.md` from `docs/playbook/` into `~/.orca/software-factory/`.\n' > "$T/manual/docs/guide/prerequisites.md"
+out="$(manual_install_problems "$T/manual")"
+ok "naming only the source docs/playbook/ is not enough without installed playbook/" "printf '%s\n' \"\$out\" | grep -q 'names PLAYBOOK.md without playbook/'"
 
 mkdir -p "$T/pointers/automations" "$T/pointers/ofs/automations/copy" "$T/pointers/bots/bad"
 printf 'Read ~/.orca/software-factory/playbook/events.md and follow it.\n' > "$T/pointers/automations/bad.txt"
@@ -323,6 +355,10 @@ ok "no playbook or guide file contains an em dash or en dash" "[ -z \"\$out\" ]"
 
 out="$(install_coverage_problems "$D")"
 ok "every playbook topic file is covered by setup/init.sh loops and bin/install-fix.sh arms" "[ -z \"\$out\" ]"
+[ -z "$out" ] || printf '%s\n' "$out"
+
+out="$(manual_install_problems "$D")"
+ok "the manual first-run install step copies playbook/ with PLAYBOOK.md" "[ -z \"\$out\" ]"
 [ -z "$out" ] || printf '%s\n' "$out"
 
 out="$(prompt_pointer_problems "$D")"
