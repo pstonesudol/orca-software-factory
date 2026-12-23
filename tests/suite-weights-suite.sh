@@ -81,6 +81,8 @@ cat > "$T/run-ok.json" <<'EOF'
   "status": "completed",
   "conclusion": "success",
   "head_branch": "main",
+  "event": "push",
+  "head_repository": {"full_name": "acme/test-app"},
   "path": ".github/workflows/ci.yml",
   "html_url": "https://github.com/acme/test-app/actions/runs/12345",
   "created_at": "2025-12-21T09:55:00Z",
@@ -101,6 +103,8 @@ EOF
 jq '.status = "in_progress"' "$T/run-ok.json" > "$T/run-progress.json"
 jq '.conclusion = "failure"' "$T/run-ok.json" > "$T/run-failure.json"
 jq '.head_branch = "feature/other"' "$T/run-ok.json" > "$T/run-other-branch.json"
+jq '.event = "pull_request"' "$T/run-ok.json" > "$T/run-pull-request.json"
+jq '.head_repository.full_name = "fork/app"' "$T/run-ok.json" > "$T/run-fork.json"
 jq '.jobs |= map(select(.name != "suites 4"))' "$T/jobs-ok.json" > "$T/jobs-missing.json"
 jq '(.jobs[] | select(.name == "suites 2")) .conclusion = "failure"' "$T/jobs-ok.json" > "$T/jobs-failure.json"
 jq '(.jobs[] | select(.name == "suites 3")) .conclusion = "skipped"' "$T/jobs-ok.json" > "$T/jobs-skipped.json"
@@ -160,6 +164,12 @@ ok "an unsuccessful run exits 2" "[ $RC = 2 ] && unchanged && grep -q 'success' 
 copy_sentinel
 STUB_RUN_JSON="$T/run-other-branch.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --out "$T/out/target.tsv"
 ok "a run on another branch exits 2 and leaves the target byte identical" "[ $RC = 2 ] && unchanged && grep -q 'feature/other' '$T/err.txt'"
+copy_sentinel
+STUB_RUN_JSON="$T/run-pull-request.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --out "$T/out/target.tsv"
+ok "a pull_request run exits 2 and leaves the target byte identical" "[ $RC = 2 ] && unchanged && grep -q 'pull_request' '$T/err.txt'"
+copy_sentinel
+STUB_RUN_JSON="$T/run-fork.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --out "$T/out/target.tsv"
+ok "a run from another head repository exits 2 and leaves the target byte identical" "[ $RC = 2 ] && unchanged && grep -q 'fork/app' '$T/err.txt'"
 
 echo "--- incomplete shard jobs exit 3 and leave the target alone"
 copy_sentinel
