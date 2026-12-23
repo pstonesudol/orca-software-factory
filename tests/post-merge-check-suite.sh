@@ -233,11 +233,27 @@ export STUB_VIEW_MERGEABLE=unknown STUB_VIEW_MERGEABLE_FAIL=1
 run_check
 ok "a failed merge state re-read exits 2, logs the read failure and records nothing" "[ $RC = 2 ] && ! printf '%s' \"\$OUT\" | grep -q '^conflict ' && [ ! -e '$S5' ] && [ ! -d '$SFT/state/watch' ] && printf '%s' \"\$ERR\" | grep -q 'could not read the merge state' && grep -q 'could not read the merge state for PR 5' '$SFT/logs/factory.jsonl'"
 
+echo "--- 9c: a clean pull request does not read fork fields"
+clear_state
+STUB_LIST_JSON="$(jq -c '.[0].mergeStateStatus="CLEAN" | .[0].mergeable="MERGEABLE"' <<< "$DEFAULT_LIST")"; export STUB_LIST_JSON
+export STUB_VIEW_FAIL=1
+run_check
+ok "a clean pull request exits 1 without a failed fork-field read" "[ $RC = 1 ] && ! printf '%s' \"\$OUT\" | grep -q '^conflict ' && [ \$(grep -c '^gh pr view 5 .*isCrossRepository,maintainerCanModify' '$STUB_LOG') = 0 ]"
+
 echo "--- 10: a held pr-<N> lock is skipped and not recorded"
 clear_state
 "$B/lock.sh" acquire pr-5 test-holder >/dev/null 2>&1
 run_check
 ok "a held pr-5 lock skips the pull request and writes no state file" "[ $RC = 1 ] && ! printf '%s' \"\$OUT\" | grep -q '^conflict ' && [ ! -e '$S5' ]"
+
+echo "--- 10b: a held lock on a labelled conflicted unpushable fork skips it before any comment or state write"
+clear_state
+update "$P" '.watch.enabled=true'
+STUB_LIST_JSON="$(labelled_list)"; export STUB_LIST_JSON
+export STUB_VIEW_ISFORK=true STUB_VIEW_CANPUSH=false
+"$B/lock.sh" acquire pr-5 test-holder >/dev/null 2>&1
+run_check
+ok "a held pr-5 lock on a labelled conflicted fork posts no comment and writes no state file" "[ $RC = 1 ] && ! printf '%s' \"\$OUT\" | grep -q '^conflict ' && printf '%s' \"\$OUT\" | grep -q 'pr-5 is held' && [ \$(grep -c '^gh pr comment' '$STUB_LOG') = 0 ] && [ ! -e '$S5' ] && [ ! -d '$SFT/state/watch' ]"
 
 echo "--- 11: fork comments"
 clear_state

@@ -136,29 +136,6 @@ while [ "$i" -lt "$COUNT" ]; do
     echo "skip: PR $PR is a draft"
     continue
   fi
-  # Read the fork fields for every candidate (factory branches included) before listing or recording anything.
-  : > "${ERRFILE:-/dev/null}"
-  FORK_VIEW=$(cr_view "$REPO_GH" "$PR" isFork,canPush 2>"${ERRFILE:-/dev/null}"); FV_RC=$?
-  if [ "$FV_RC" -ne 0 ] || ! printf '%s' "$FORK_VIEW" | jq -e 'type=="object"' >/dev/null 2>&1; then
-    REASON=$(err_reason)
-    echo "error: could not read fork fields for PR $PR: $REASON" >&2
-    log "" watch "could not read fork fields for PR $PR: $REASON"
-    FAILED=1
-    continue
-  fi
-  IS_FORK=$(printf '%s' "$FORK_VIEW" | jq -r '.isFork // false' 2>/dev/null) || IS_FORK=false
-  CAN_PUSH=$(printf '%s' "$FORK_VIEW" | jq -r '.canPush // false' 2>/dev/null) || CAN_PUSH=false
-  # A fork with a factory-shaped branch name is not a factory pull request; it only counts when watch-labelled and
-  # watching is enabled.
-  IS_FACTORY=0
-  if [ "$IS_FACTORY_SHAPE" = 1 ] && [ "$IS_FORK" != true ]; then
-    IS_FACTORY=1
-  fi
-  if [ "$IS_FACTORY" = 0 ]; then
-    if [ "$WATCH_ON" != 1 ] || [ "$LABELLED" != 1 ]; then
-      continue
-    fi
-  fi
   case "$MERGEABLE" in
     conflict) ;;
     unknown)
@@ -192,6 +169,34 @@ while [ "$i" -lt "$COUNT" ]; do
       echo "skip: PR $PR is not conflicted (mergeable ${MERGEABLE:-unknown})"
       continue;;
   esac
+  if "$SF/bin/lock.sh" show "pr-$PR" >/dev/null 2>&1; then
+    echo "skip: PR $PR lock pr-$PR is held"
+    continue
+  fi
+  # Read the fork fields only for conflicted candidates, after the mergeable check, so a clean pull request never
+  # fails on a fork-field read.
+  : > "${ERRFILE:-/dev/null}"
+  FORK_VIEW=$(cr_view "$REPO_GH" "$PR" isFork,canPush 2>"${ERRFILE:-/dev/null}"); FV_RC=$?
+  if [ "$FV_RC" -ne 0 ] || ! printf '%s' "$FORK_VIEW" | jq -e 'type=="object"' >/dev/null 2>&1; then
+    REASON=$(err_reason)
+    echo "error: could not read fork fields for PR $PR: $REASON" >&2
+    log "" watch "could not read fork fields for PR $PR: $REASON"
+    FAILED=1
+    continue
+  fi
+  IS_FORK=$(printf '%s' "$FORK_VIEW" | jq -r '.isFork // false' 2>/dev/null) || IS_FORK=false
+  CAN_PUSH=$(printf '%s' "$FORK_VIEW" | jq -r '.canPush // false' 2>/dev/null) || CAN_PUSH=false
+  # A fork with a factory-shaped branch name is not a factory pull request; it only counts when watch-labelled and
+  # watching is enabled.
+  IS_FACTORY=0
+  if [ "$IS_FACTORY_SHAPE" = 1 ] && [ "$IS_FORK" != true ]; then
+    IS_FACTORY=1
+  fi
+  if [ "$IS_FACTORY" = 0 ]; then
+    if [ "$WATCH_ON" != 1 ] || [ "$LABELLED" != 1 ]; then
+      continue
+    fi
+  fi
   SFILE=$(watch_state_file "$PR")
   if [ "$IS_FORK" = true ] && [ "$CAN_PUSH" != true ]; then
     echo "skip: PR $PR is a fork the factory cannot push to"
@@ -280,10 +285,6 @@ Authored by AI"
   fi
   if [ -z "$TIP" ]; then
     FAILED=1
-    continue
-  fi
-  if "$SF/bin/lock.sh" show "pr-$PR" >/dev/null 2>&1; then
-    echo "skip: PR $PR lock pr-$PR is held"
     continue
   fi
   LAST_HEAD=""; LAST_BASE=""
