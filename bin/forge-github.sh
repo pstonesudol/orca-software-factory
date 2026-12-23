@@ -293,11 +293,14 @@ forge_github_update_from_base() { # REPO NUM -> prints updated or conflict on ex
 
 # EXPECTED_HEAD_SHA is required, not optional: it is the exact commit bin/merge.sh already verified clean, reviewed and
 # approved, never read fresh here, and gh's own --match-head-commit refuses the merge if the head has moved since.
+# Keep gh's exit code: piping straight into tail would report tail's own 0 and hide a refused merge from bin/merge.sh.
 forge_github_squash_merge() { # REPO NUM SUBJECT BODY EXPECTED_HEAD_SHA
-  local sha="${5:-}"
+  local sha="${5:-}" out rc
   if ! [[ "$sha" =~ ^[0-9a-f]+$ ]]; then
     echo "forge-github: refusing to squash merge $2: the expected head sha is missing or not a hex sha: '$sha'" >&2
     return 2
   fi
-  gh pr merge "$2" -R "$1" --squash --subject "$3" --body "$4" --match-head-commit "$sha" 2>&1 | tail -2
+  out=$(gh pr merge "$2" -R "$1" --squash --subject "$3" --body "$4" --match-head-commit "$sha" 2>&1); rc=$?
+  if [ -n "$out" ]; then printf '%s\n' "$out" | tail -2; fi
+  return $rc
 }
