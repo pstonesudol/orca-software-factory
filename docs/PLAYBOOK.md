@@ -20,9 +20,9 @@ See [playbook/pipeline.md](playbook/pipeline.md#pipeline-per-issue-one-worker-pe
 
 See [playbook/overlap-gate.md](playbook/overlap-gate.md#overlap-gate-before-developer).
 
-## Event-triggered chats (ci_failed, review_comment, issue created, issue moved)
+## Event-triggered chats (ci_failed, review_comment, issue created, issue moved, pr_merged)
 
-See [playbook/events.md](playbook/events.md#event-triggered-chats-cifailed-reviewcomment-issue-created-issue-moved).
+See [playbook/events.md](playbook/events.md#event-triggered-chats-cifailed-reviewcomment-issue-created-issue-moved-prmerged).
 
 ## Idea lane (ideas.enabled)
 
