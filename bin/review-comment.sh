@@ -30,5 +30,7 @@ retry cr_comment "$REPO_GH" "$PR" --body-file "$BODY" >/dev/null || exit 1
 "$SF/bin/claimctl.sh" set-field "$K" reviewPostedHead "$HEAD"
 "$SF/bin/claimctl.sh" set-field "$K" reviewPostedAt "$(date -u +%FT%TZ)"
 "$SF/bin/claimctl.sh" set-field "$K" staleReviewPending false
+"$SF/bin/claimctl.sh" set-field "$K" pendingStaleReviewHead null
+"$SF/bin/claimctl.sh" set-field "$K" pendingStaleReviewPr null
 log "$K" review-comment "review and QA comment posted on PR $PR, verdict $V, head ${HEAD:0:7}"
 echo "posted on PR $PR (head ${HEAD:0:7}, verdict $V)"
