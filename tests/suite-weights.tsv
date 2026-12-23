@@ -11,10 +11,13 @@
 #   glossary-suite was added in this change and timed locally (subsecond, recorded as 1).
 #   orca-factory-suite was added in a later change and timed locally too
 #   (36 seconds, fake HOME and template copies).
+#   brew-formula-suite was added in a later change and timed locally too
+#   (subsecond, recorded as 1).
 # Format: <suite-name><TAB><seconds>. A suite with no row gets the default weight of 60.
 approval-suite	29
 approval-sweep-suite	12
 backup-worktree-suite	9
+brew-formula-suite	1
 changelog-suite	1
 claimctl-suite	11
 cleanup-suite	52
