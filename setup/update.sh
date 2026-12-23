@@ -138,7 +138,7 @@ pause_lock_release() {
   PAUSE_LOCK_HELD=0
 }
 pause_set() { # MINUTES
-  local minutes=$1 pfile tmp now exp set_at exp_at owner exp_epoch rc=0
+  local minutes=$1 pfile tmp now exp set_at exp_at owner exp_epoch rc=0 JRC
   if [ -x "$TARGET/bin/intake-pause.sh" ]; then
     local out
     if out=$(FACTORY_SF="$TARGET" "$TARGET/bin/intake-pause.sh" set "$OWNER" "$REASON" "$minutes" 2>&1); then
@@ -149,17 +149,33 @@ pause_set() { # MINUTES
   fi
   pfile="$TARGET/state/intake-pause.json"
   if ! mkdir -p "$TARGET/state" || ! pause_lock_acquire; then return 1; fi
-  if [ -f "$pfile" ]; then
-    owner=$(jq -r 'if (.owner|type)=="string" then .owner else "" end' "$pfile" 2>/dev/null)
-    exp_at=$(jq -r 'if (.expiresAt|type)=="string" then .expiresAt else "" end' "$pfile" 2>/dev/null)
-    exp_epoch=""
-    [ -n "$exp_at" ] && exp_epoch=$(iso_to_epoch_local "$exp_at" 2>/dev/null) || exp_epoch=""
-    now=$(date -u +%s)
-    if [ -n "$owner" ] && [ -n "$exp_epoch" ] && [ "$now" -lt "$exp_epoch" ] && [ "$owner" != "$OWNER" ]; then
-      echo "intake pause is owned by $owner until $exp_at" >&2
+  if [ -e "$pfile" ]; then
+    if [ ! -f "$pfile" ] || [ ! -r "$pfile" ] || ! command -v jq >/dev/null 2>&1; then
+      echo "intake pause state cannot be read: $pfile" >&2
       pause_lock_release
       return 1
     fi
+    jq -e . "$pfile" >/dev/null 2>&1; JRC=$?
+    case "$JRC" in
+      0)
+        if jq -e 'type == "object"' "$pfile" >/dev/null 2>&1; then
+          owner=$(jq -r 'if (.owner|type)=="string" then .owner else "" end' "$pfile" 2>/dev/null) || { echo "intake pause state cannot be read: $pfile" >&2; pause_lock_release; return 1; }
+          exp_at=$(jq -r 'if (.expiresAt|type)=="string" then .expiresAt else "" end' "$pfile" 2>/dev/null) || { echo "intake pause state cannot be read: $pfile" >&2; pause_lock_release; return 1; }
+          exp_epoch=""
+          if [ -n "$exp_at" ]; then exp_epoch=$(iso_to_epoch_local "$exp_at" 2>/dev/null) || exp_epoch=""; fi
+          now=$(date -u +%s)
+          if [ -n "$owner" ] && [ -n "$exp_epoch" ] && [ "$now" -lt "$exp_epoch" ] && [ "$owner" != "$OWNER" ]; then
+            echo "intake pause is owned by $owner until $exp_at" >&2
+            pause_lock_release
+            return 1
+          fi
+        fi;;
+      1|4|5) ;;
+      *)
+        echo "intake pause state cannot be read: $pfile" >&2
+        pause_lock_release
+        return 1;;
+    esac
   fi
   now=$(date -u +%s); exp=$((now + minutes * 60))
   set_at=$(epoch_to_iso_local "$now"); exp_at=$(epoch_to_iso_local "$exp")
@@ -197,7 +213,8 @@ pause_is_live() { # 0 when a live pause exists (any owner), 1 none/expired, 2 un
     FACTORY_SF="$TARGET" "$TARGET/bin/intake-pause.sh" show >/dev/null 2>&1
     return $?
   fi
-  [ -f "$pfile" ] && [ -r "$pfile" ] || return 1
+  [ -e "$pfile" ] || return 1
+  if [ ! -f "$pfile" ] || [ ! -r "$pfile" ]; then return 2; fi
   jq -e 'type == "object"' "$pfile" >/dev/null 2>&1; rc=$?
   case "$rc" in
     0) ;;

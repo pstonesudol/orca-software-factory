@@ -133,6 +133,14 @@ ok "show returns 2 when the pause state cannot be read" "[ $rc = 2 ]"
 rc=0; pause active >/dev/null 2>&1 || rc=$?
 ok "active returns 2 when the pause state cannot be read" "[ $rc = 2 ]"
 rmdir "$PFILE"
+pause set owner-one "original pause" 60 >/dev/null 2>&1
+cp "$PFILE" "$T/unreadable.before"
+chmod 000 "$PFILE"
+rc=0; pause set owner-two "replace" 60 >"$T/set-unreadable.out" 2>&1 || rc=$?
+chmod 644 "$PFILE"
+ok "set exits 2 when the existing pause state cannot be read" "[ $rc = 2 ]"
+ok "set leaves an unreadable pause file unchanged" "cmp -s '$T/unreadable.before' '$PFILE' && jq -e '.owner==\"owner-one\"' '$PFILE' >/dev/null"
+pause clear >/dev/null 2>&1
 
 echo "--- policy is never changed"
 ok "intake-policy.json bytes are unchanged by every subcommand" "cmp -s '$T/policy.before' '$SFT/intake-policy.json'"

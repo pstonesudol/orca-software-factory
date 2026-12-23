@@ -120,11 +120,15 @@ case "$CMD" in
         exit 1;;
     esac
     pause_lock_acquire || { echo "intake-pause: could not acquire the pause lock" >&2; exit 2; }
-    if pause_live_fields; then
+    pause_live_fields; LRC=$?
+    if [ "$LRC" = 0 ]; then
       if [ "$PAUSE_OWNER" != "$OWNER" ]; then
         echo "intake-pause: refusing: intake is paused by $PAUSE_OWNER until $PAUSE_EXPIRES ($PAUSE_REASON)" >&2
         exit 1
       fi
+    elif [ "$LRC" != 1 ]; then
+      echo "intake-pause: refusing: cannot read existing pause state" >&2
+      exit 2
     fi
     NOW=$(now_epoch)
     EXP=$((NOW + MINUTES * 60))

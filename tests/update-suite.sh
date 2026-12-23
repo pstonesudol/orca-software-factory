@@ -327,6 +327,19 @@ ok "update holds the install lock in the SF_TARGET-selected installation during 
 ok "update releases the selected installation install lock and clears its pause" "[ ! -d '$SFT/state/locks/install' ] && [ ! -e '$SFT/state/intake-pause.json' ]"
 ok "update lock operations do not create the default HOME factory lock state" "[ ! -d '$HOME/.orca/software-factory/state/locks' ]"
 
+echo "--- update refuses to overwrite an unreadable pause in fallback mode"
+reset_template
+fresh hunreadpause
+append_template bin/merge.sh '# UPDATE UNREADABLE PAUSE MARKER' "template unreadable pause change"
+rm -f "$SFT/bin/intake-pause.sh"
+future=$(epoch_to_iso $(( $(date -u +%s) + 3600 )))
+printf '{"owner":"other-owner","reason":"hand pause","setAt":"%s","expiresAt":"%s"}\n' "$future" "$future" > "$SFT/state/intake-pause.json"
+cp "$SFT/state/intake-pause.json" "$T/unreadable-pause.before"
+chmod 000 "$SFT/state/intake-pause.json"
+run_update unreadpause.out --yes --offline --timeout-minutes 1 --poll-seconds 1; r=$rc
+chmod 644 "$SFT/state/intake-pause.json"
+ok "fallback pause setup refuses an unreadable pause and changes nothing" "[ $r = 1 ] && cmp -s '$T/unreadable-pause.before' '$SFT/state/intake-pause.json' && ! grep -q 'UPDATE UNREADABLE PAUSE MARKER' '$SFT/bin/merge.sh'"
+
 echo "--- a parked claim with a pending stale dispatch still blocks"
 reset_template
 fresh hstranded

@@ -143,6 +143,15 @@ rc=0; "$B/idea-run.sh" ENG-1 criteria "$T/design" > "$T/idea-busy.out" 2>&1 || r
 grep -q 'claim busy' "$T/idea-busy.out"
 ! grep -q '^orchestration worker-start ' "$T/calls"
 echo "PASS  idea-run exits 5 and starts no worker when the claim lock is busy"
+"$SF/bin/lock.sh" acquire install blocker 90 || exit 2
+: > "$T/calls"
+rc=0; "$B/idea-run.sh" ENG-1 criteria "$T/design" > "$T/idea-install.out" 2>&1 || rc=$?
+"$SF/bin/lock.sh" release install blocker
+[ "$rc" = 5 ] || { echo "idea-run install-busy exit was $rc, want 5" >&2; exit 1; }
+grep -q 'claim busy' "$T/idea-install.out"
+! grep -q '^orchestration worker-start ' "$T/calls"
+[ ! -d "$SF/state/locks/claim-app-ENG-1" ] && [ ! -d "$SF/state/locks/start-app-ENG-1" ]
+echo "PASS  idea-run exits 5 and starts no worker while the install lock is held"
 update "$P" '.stages.skip=[]'
 # Lose the response after the shim has normalized and stored the project comment.
 update "$plan" '.project.summary="Show\u2014results\u2013now"'
