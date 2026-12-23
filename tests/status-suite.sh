@@ -589,7 +589,7 @@ okj "a missing automation keeps null fields while sweeps stays five rows" '.swee
 echo "--- 20. worker liveness, the review trap and at-risk"
 new_fx
 mkdir -p "$FX/state/claims/test-app"
-for spec in "ENG-501:dev:5:disp-live" "ENG-502:dev:5:disp-settled" "ENG-503:dev:5:disp-missing" "ENG-505:dev:38:disp-live-at-risk"; do
+for spec in "ENG-501:dev:5:disp-live" "ENG-502:dev:5:disp-settled" "ENG-503:dev:5:disp-missing" "ENG-505:dev:38:disp-live-at-risk" "ENG-507:dev:5:disp-stopped" "ENG-508:dev:5:disp-released" "ENG-509:dev:5:disp-abandoned"; do
   IFS=: read -r key st mins disp <<< "$spec"
   mkdir -p "$FX/state/claims/test-app/$key"
   jq -nc --arg key "$key" --arg st "$st" --arg t "$(ago "$mins")" --arg d "$disp" '{issue: $key, repo: "acme/test-app", stage: $st, stageStartedAt: $t, dispatchId: $d}' > "$FX/state/claims/test-app/$key/state.json"
@@ -602,7 +602,10 @@ WMAP=$(jq -nc '{
   "disp-settled": {ok: true, result: {stage: "settled"}},
   "disp-missing": {ok: false, error: {code: "dispatch_not_found"}},
   "disp-bot-settled": {ok: true, result: {stage: "settled"}},
-  "disp-live-at-risk": {ok: true, result: {stage: "running"}}
+  "disp-live-at-risk": {ok: true, result: {stage: "running"}},
+  "disp-stopped": {ok: true, result: {state: "stopped", stage: "process_stopped"}},
+  "disp-released": {ok: true, result: {state: "stopped", stage: "released"}},
+  "disp-abandoned": {ok: true, result: {state: "abandoned", stage: "running"}}
 }')
 STUB_ORCA_WORKER_MAP="$WMAP" run_sf "$FX"
 ok "worker liveness fixture exits 0" "[ $RC = 0 ]"
@@ -612,6 +615,9 @@ okj "settled worker in a worker stage gives live false and stuck" '.claims | any
 okj "dispatch_not_found gives live false and stuck in a worker stage" '.claims | any(.[]; .issue == "ENG-503" and .worker.live == false and .status == "stuck" and .statusReason == "worker stage with no live worker")' "$T/log/out"
 okj "review bot route with botReplyAt and settled worker stays working, never stuck" '.claims | any(.[]; .issue == "ENG-504" and .worker.live == false and .status == "working" and .statusReason == "active claim, no earlier rule matched")' "$T/log/out"
 okj "live worker past 70 percent of stage limit gives at-risk" '.claims | any(.[]; .issue == "ENG-505" and .worker.live == true and .status == "at-risk" and .statusReason == "past 70 percent of the stage time limit")' "$T/log/out"
+okj "stopped worker with stage process_stopped gives live false and stuck" '.claims | any(.[]; .issue == "ENG-507" and .worker.live == false and .status == "stuck" and .statusReason == "worker stage with no live worker")' "$T/log/out"
+okj "released worker stage gives live false and stuck" '.claims | any(.[]; .issue == "ENG-508" and .worker.live == false and .status == "stuck" and .statusReason == "worker stage with no live worker")' "$T/log/out"
+okj "abandoned worker state gives live false and stuck" '.claims | any(.[]; .issue == "ENG-509" and .worker.live == false and .status == "stuck" and .statusReason == "worker stage with no live worker")' "$T/log/out"
 okj "claim with no dispatchId keeps live null and null status" '.claims | any(.[]; .issue == "ENG-506" and .worker.live == null and .status == null and .statusReason == null)' "$T/log/out"
 ok "worker-show workspace path never appears in output" "! grep -Fq '/Users/alice/secret' '$T/log/out'"
 
