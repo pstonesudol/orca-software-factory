@@ -8,6 +8,7 @@ Install it at `~/.orca/software-factory/`:
 |---|---|
 | `intake-policy.json` | Source of truth: scope, labels, limits, models, merge rules. Copy `policy/intake-policy.example.json` and fill it in. |
 | `PLAYBOOK.md` | The procedure the Factory Lead follows. Every sweep and event chat reads it. |
+| `playbook/` | The playbook topic files that `PLAYBOOK.md` points to, installed from `docs/playbook/` |
 | `bin/` | Scripts: claims, locks, worker launch, PR, merge queue, finish, cleanup, watchdog, restart recovery. |
 | `precheck-intake.sh`, `precheck-health.sh`, `precheck-ideas.sh`, `precheck-approvals.sh` | Cheap deterministic gates (from `prechecks/`) that decide whether an AI sweep needs to wake at all: intake counts only unclaimed, unblocked eligible tickets, health asks the real dry-run remediation scripts and inspects `factory/*` pull requests, ideas matches real work lines, and approvals wakes only for an approval signal on an awaiting claim in a covered repository. |
 | `state/claims/<slug>/<KEY>/state.json` | One directory per ticket. `mkdir` is the atomic claim. |

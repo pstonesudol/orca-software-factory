@@ -15,7 +15,7 @@
 
 - Fix model IDs against the real model list for their harness (`opencode models` for OpenCode ids, Claude Code's own model list for `claude/` ids) before the first run. Wrong provider prefixes failed silently at the first stage.
 - Create the worktree before choosing a model: OpenCode refuses model selection without an existing worktree. Reuse it with only `--worktree`; flags for creation are rejected on reuse.
-- The repo's own CI rules beat the playbook: the first PR failed on title format and body structure. Encode both in the playbook and in the PR script.
+- The repo's own CI rules beat the playbook: the first PR failed on title format and body structure. Encode both in `docs/playbook/pipeline.md` and in `bin/pr.sh`.
 - Two chats remediating one PR collide. One lock per PR, held by whoever edits or merges it.
 - Trust but verify worker reports: diff and `git status` yourself. One worker reported extra files only because it diffed against a stale `main`.
 - Check the diff for what a fix added, not only what it removed. A review follow-up showed that the PR itself introduced a low-contrast focus outline.

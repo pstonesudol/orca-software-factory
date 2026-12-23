@@ -4,7 +4,7 @@
 
 | Shared by every project | Per project |
 |---|---|
-| `PLAYBOOK.md`, `bin/` scripts, the lock and claim mechanics, the log | the `linear` block (team, project, labels, assignee) and the `repositories` entry |
+| `PLAYBOOK.md` and `playbook/`, `bin/` scripts, the lock and claim mechanics, the log | the `linear` block (team, project, labels, assignee) and the `repositories` entry |
 | Model roster and fallbacks, `forbiddenProviders` | repo checkout path, GitHub repo, base branch |
 | Merge rule shape (`merge.requires`, squash only) | which local checks the architect puts in the plan, the repo's PR template and title rules |
 | Limits (`maxConcurrentImplementations` active slots, `maxHeldClaims` held cap, remediation attempts, stage timeout, CI wait cap) | optional lower limits, `excludedProjects`, the `onlyIssues` test allowlist |

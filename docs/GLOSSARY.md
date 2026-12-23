@@ -28,7 +28,7 @@ This is the single glossary for the Software Factory. It defines every project t
 | overlap gate | The check before dev that parks a ticket when another open pull request or active ticket touches the same files. | [Overlap gate](PLAYBOOK.md#overlap-gate-before-developer) |
 | owner | The person who runs the factory and makes the decisions reserved for a person, such as approving a merge or installing a fix. | [Merge mode and owner approval](PLAYBOOK.md#merge-mode-and-owner-approval) |
 | owner approval | The owner's signal in onApproval mode, adding the merge-approved label or commenting exactly the approval command on the pull request. | [Merge mode and owner approval](PLAYBOOK.md#merge-mode-and-owner-approval) |
-| playbook | The procedure the Factory Lead follows, installed as PLAYBOOK.md from docs/PLAYBOOK.md. | [the playbook](PLAYBOOK.md) |
+| playbook | The procedure the Factory Lead follows, installed as PLAYBOOK.md and playbook/ from docs/PLAYBOOK.md and docs/playbook/. | [the playbook](PLAYBOOK.md) |
 | policy | The factory's intake-policy.json settings file, installed from policy/intake-policy.example.json. | [Edit the policy](../setup/INSTALL.md#3-edit-the-policy) |
 | precheck | A cheap gate script that decides whether an AI sweep needs to wake at all. | [Precheck exit codes](PLAYBOOK.md#release-rule-ops-only-tickets-linear-access-precheck-codes) |
 | project mode | The idea lane path chosen with approve-project that creates a Linear project with milestones and groomed tickets instead of child tickets. | [Idea lane](GUIDE.md#idea-lane) |

@@ -248,7 +248,7 @@ if [ -n "${REPO:-}" ]; then
     case "$PERM" in admin|maintain|write) ok "your $TOOL account can push ($PERMUP)";; "") wrn "could not read your permission on the repo";; *) bad "your $TOOL account has only $PERMUP permission; the factory needs write access";; esac
     if [ "$FORGE" = gitlab ] && [ "$(echo "$RV" | jq -r '.mergePipelines // false')" = true ]; then
       wrn "this project uses merged-results pipelines or merge trains"
-      hint "the pipeline GitLab attaches to a merge request runs against a synthetic merge commit, not the branch head; cr_checks only recognises a pipeline whose own sha matches the head sha exactly, so it may never see one here (see docs/GUIDE.md)"
+      hint "the pipeline GitLab attaches to a merge request runs against a synthetic merge commit, not the branch head; cr_checks only recognises a pipeline whose own sha matches the head sha exactly, so it may never see one here (see docs/guide/forge.md)"
     fi
     if [ "$FORGE" = gitlab ]; then
       [ "$(echo "$RV" | jq -r '.ciEnabled // false')" = true ] || wrn "CI is switched off in this project (builds_access_level is disabled)"
