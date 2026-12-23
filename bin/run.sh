@@ -82,6 +82,8 @@ for CAND in "${CANDIDATES[@]}"; do
   log "$K" "$S" "model $CAND failed to start: $REASON${NOTE:+; $NOTE}"
 done
 if [ "$STARTED" != 1 ]; then log "$K" "$S" "worker start FAILED"; exit 1; fi
+# A new review request on the worker route clears any earlier approval until this review records its own verdict.
+[ "$S" = "review" ] && "$SF/bin/claimctl.sh" set-field "$K" reviewApproved false
 "$SF/bin/claimctl.sh" set-stage "$K" "$S" "$D"
 C=$(echo "$OUT" | jq -r '(.result.cost // .result.usage.cost // empty) | tostring' 2>/dev/null)
 log_worker "$K" "$S" "$M" "$D" "$C"
