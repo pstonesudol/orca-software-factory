@@ -1053,10 +1053,30 @@ lines=$(checks_lines '^(lint|tests)$' "$OLD_PASS_PENDING_JSON")
 ok "unit: an older pass with a newer pending run is not green and reports that name as pending" "[ $rc -ne 0 ] && printf '%s\\n' \"\$lines\" | grep -qxF \$'pending\tlint'"
 NO_AT_LAST_PASS='[{"name":"lint","state":"fail"},{"name":"lint","state":"pass"},{"name":"tests","state":"pass"}]'
 rc=0; checks_green '^(lint|tests)$' "$NO_AT_LAST_PASS" || rc=$?
-ok "unit: runs with no at field fall back to forge list order (last run wins as pass)" "[ $rc = 0 ]"
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+lines=$(checks_lines '^(lint|tests)$' "$NO_AT_LAST_PASS")
+ok "unit: conflicting terminal runs with no at fail closed instead of taking the last pass" "[ $rc -ne 0 ] && printf '%s\\n' \"\$lines\" | grep -qxF \$'fail\tlint'"
 NO_AT_LAST_FAIL='[{"name":"lint","state":"pass"},{"name":"lint","state":"fail"},{"name":"tests","state":"pass"}]'
 rc=0; checks_green '^(lint|tests)$' "$NO_AT_LAST_FAIL" || rc=$?
-ok "unit: runs with no at field fall back to forge list order (last run wins as fail)" "[ $rc -ne 0 ]"
+ok "unit: conflicting terminal runs with no at fail closed when the fail is last too" "[ $rc -ne 0 ]"
+NO_AT_SAME_PASS='[{"name":"lint","state":"pass"},{"name":"lint","state":"pass"},{"name":"tests","state":"pass"}]'
+rc=0; checks_green '^(lint|tests)$' "$NO_AT_SAME_PASS" || rc=$?
+ok "unit: duplicate passes with no at still agree on pass" "[ $rc = 0 ]"
+NO_AT_PASS_AFTER_TIMESTAMP='[{"name":"lint","state":"pass","at":"2026-12-22T11:00:00Z"},{"name":"lint","state":"fail"},{"name":"tests","state":"pass"}]'
+rc=0; checks_green '^(lint|tests)$' "$NO_AT_PASS_AFTER_TIMESTAMP" || rc=$?
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+lines=$(checks_lines '^(lint|tests)$' "$NO_AT_PASS_AFTER_TIMESTAMP")
+ok "unit: a terminal run without at cannot be ordered before or after a conflicting timestamped run" "[ $rc -ne 0 ] && printf '%s\\n' \"\$lines\" | grep -qxF \$'fail\tlint'"
+NO_AT_OTHER_CONFLICT='[{"name":"lint","state":"pass","at":"2026-12-22T11:00:00Z"},{"name":"lint","state":"other"},{"name":"tests","state":"pass"}]'
+rc=0; checks_green '^(lint|tests)$' "$NO_AT_OTHER_CONFLICT" || rc=$?
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+lines=$(checks_lines '^(lint|tests)$' "$NO_AT_OTHER_CONFLICT")
+ok "unit: a terminal run without at mixed with other states fails closed as other, not pass" "[ $rc -ne 0 ] && printf '%s\\n' \"\$lines\" | grep -qxF \$'other\tlint'"
+EQUAL_AT_CONFLICT='[{"name":"lint","state":"pass","at":"2026-12-22T11:00:00Z"},{"name":"lint","state":"fail","at":"2026-12-22T11:00:00Z"},{"name":"tests","state":"pass"}]'
+rc=0; checks_green '^(lint|tests)$' "$EQUAL_AT_CONFLICT" || rc=$?
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+lines=$(checks_lines '^(lint|tests)$' "$EQUAL_AT_CONFLICT")
+ok "unit: equal timestamps with conflicting terminal states fail closed" "[ $rc -ne 0 ] && printf '%s\\n' \"\$lines\" | grep -qxF \$'fail\tlint'"
 # Start order and finish order differ: run A starts at 10:00 and passes at 10:05 on finish time but is older by start
 # time than run B, which starts at 10:01 and fails at 10:02. Ordering by start time must keep the newer failure, so an
 # older run that finished late can never turn it into a false green.
@@ -1069,9 +1089,11 @@ ok "unit: start order beats finish order, older pass finishing late does not ove
 START_FINISH_DIFFER_PASS='[{"name":"lint","state":"pass","at":"2026-12-22T10:01:00Z"},{"name":"lint","state":"fail","at":"2026-12-22T10:00:00Z"},{"name":"tests","state":"pass","at":"2026-12-22T10:01:00Z"}]'
 rc=0; checks_green '^(lint|tests)$' "$START_FINISH_DIFFER_PASS" || rc=$?
 ok "unit: start order beats finish order, newer pass started after an older fail is green" "[ $rc = 0 ]"
-ZERO_AT_JSON='[{"name":"lint","state":"pass","at":"0001-01-01T00:00:00Z"},{"name":"lint","state":"fail"},{"name":"tests","state":"pass"}]'
+ZERO_AT_JSON='[{"name":"lint","state":"fail","at":"0001-01-01T00:00:00Z"},{"name":"lint","state":"pass"},{"name":"tests","state":"pass"}]'
 rc=0; checks_green '^(lint|tests)$' "$ZERO_AT_JSON" || rc=$?
-ok "unit: the zero timestamp is ignored like a missing at, falling back to forge list order" "[ $rc -ne 0 ]"
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+lines=$(checks_lines '^(lint|tests)$' "$ZERO_AT_JSON")
+ok "unit: the zero timestamp is ignored like a missing at and conflicting runs fail closed" "[ $rc -ne 0 ] && printf '%s\\n' \"\$lines\" | grep -qxF \$'fail\tlint'"
 names=$(checks_re_names_for "$LIT_RE")
 ok "unit: checks_re_names returns the literal required names for an anchored alternation" "[ \"\$names\" = \$'lint\\ntests\\nPR title\\nPR description' ]"
 # shellcheck disable=SC2034 # referenced by the ok assertion below
