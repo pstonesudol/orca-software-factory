@@ -47,6 +47,7 @@ shard-suites-suite	1
 skip-suite	9
 stage-suite	4
 status-contract-suite	2
+status-suite	19
 stub-suite	16
 two-repo-suite	13
 upgrade-suite	87

@@ -219,7 +219,7 @@ It does **not** load in Warp Factories. Warp's validator rejects `schemaVersion:
 |---|---|
 | `docs/GUIDE.md` | The full operating guide: layout, first-run checklist, bot setup, merge modes, idea lane, adding projects, caveats, lessons |
 | `docs/PLAYBOOK.md` | The procedure the Factory Lead follows. Installed as `PLAYBOOK.md` |
-| `docs/STATUS-JSON.md` | The read-only JSON contract for the future `bin/status.sh --json` command and its eight invented example outputs |
+| `docs/STATUS-JSON.md` | The read-only JSON contract for `bin/status.sh --json` and its eight invented example outputs |
 | `docs/GLOSSARY.md` | The single glossary: every project term and every setting a user can change, with where to change it |
 | `policy/intake-policy.example.json` | The policy: scope, labels, limits, models, merge rules. Installed as `intake-policy.json` |
 | `bots/<name>/SOUL.md` | Ten bot templates (Factory Lead plus eight pipeline roles and the Installer maintenance role). Copy each into its Orca bot folder |
