@@ -66,6 +66,125 @@ worker_settled() { # DISPATCH -> 0 only if confirmed settled
   local o; o=$(orca orchestration worker-show --dispatch "$1" --json 2>/dev/null) || return 1
   printf '%s' "$o" | jq -e '.ok == true and .result.stage == "settled"' >/dev/null 2>&1
 }
+# stage_role STAGE: the models.<role> key for a stage name (empty for an unknown stage).
+stage_role() {
+  case $1 in
+    claimed|triage) echo triage;;
+    architect) echo architect;;
+    spec) echo spec-validator;;
+    dev) echo developer;;
+    qa) echo qa-validator;;
+    review) echo code-reviewer;;
+    fix) echo pr-maintenance;;
+  esac
+}
+# worker_agent_args MODEL: worker-start agent and model flags, one word per line.
+# claude/<model> runs in Claude Code with the prefix stripped; every other id uses OpenCode.
+worker_agent_args() {
+  case $1 in
+    claude/?*) printf '%s\n' --agent claude --model "${1#claude/}";;
+    *) printf '%s\n' --agent opencode --model "$1";;
+  esac
+}
+# model_candidates ROLE MODEL: models to try, in order, one per line, de-duplicated.
+# The whole role list is used only when MODEL is its first entry; otherwise only MODEL.
+model_candidates() {
+  local role=$1 model=$2 first
+  first=$(jq -r --arg r "$role" '.models[$r][0] // empty' "$POL" 2>/dev/null)
+  if [ -n "$first" ] && [ "$first" = "$model" ]; then
+    jq -r --arg r "$role" '.models[$r] // [] | .[] | select(type=="string" and length>0)' "$POL" 2>/dev/null | awk '!seen[$0]++'
+  elif [ -n "$model" ]; then
+    printf '%s\n' "$model"
+  fi
+}
+# worker_start_kind OUTPUT RC: classify a worker-start response as started, error (a clear
+# start failure safe to try the next model) or unknown (start nothing else). OUTPUT is the
+# worker-start stdout only; stderr is kept separate for diagnostics.
+# A .result.state receipt is read first. ready and starting are a live worker; failed is a
+# clear start failure unless lastError reports a timeout; outcome_unknown and any other state
+# are unknown. Without a receipt state, ok:true with a dispatchId is started, and a parseable
+# ok:false response with a non-empty error code or message is a clear error unless it reports
+# a timeout, outcome_unknown or runtime_unavailable. A model-id or agent error that contains
+# the word unknown stays a clear error. Signal exits (128 or above) and empty, truncated or
+# non-JSON output are unknown.
+worker_start_kind() {
+  local out=$1 rc=${2:-0}
+  [ "$rc" -ge 128 ] && { echo unknown; return 0; }
+  printf '%s' "$out" | jq -r '
+    def low: if type == "string" then ascii_downcase else "" end;
+    def tmo: test("timed out|timeout|outcome_unknown|turn_start_unobserved|runtime_unavailable");
+    def tokens: [ .. | objects | to_entries[]
+        | select(.key == "code" or .key == "state" or .key == "status" or .key == "outcome")
+        | .value | low ] | any(. == "timeout" or . == "timed_out" or . == "outcome_unknown" or . == "runtime_unavailable"
+          or test("(^|[_-])(timeout|timed_out|outcome_unknown|runtime_unavailable)($|[_-])"));
+    def messages: [ .. | objects | .message? | low ] | any(test("timed out|timeout"));
+    if type != "object" then "unknown"
+    elif (.result | type) == "object" and (.result.state | type) == "string" then
+      (.result.state | low) as $s
+      | if $s == "ready" or $s == "starting" then
+          (if (.result.dispatchId | type) == "string" and (.result.dispatchId | length) > 0 then "started" else "unknown" end)
+        elif $s == "failed" then
+          (if ((.result.lastError // "") | low | tmo) then "unknown" else "error" end)
+        else "unknown" end
+    elif .ok == true and (.result | type) == "object"
+         and (.result.dispatchId | type) == "string" and (.result.dispatchId | length) > 0 then "started"
+    elif .ok == false and (.error | type) == "object"
+         and ((((.error.message? // "") | type) == "string" and ((.error.message? // "") | length) > 0)
+              or (((.error.code? // "") | type) == "string" and ((.error.code? // "") | length) > 0)) then
+      (if (tokens or messages) then "unknown" else "error" end)
+    else "unknown" end
+  ' 2>/dev/null || echo unknown
+}
+# start_failure_kind OUTPUT RC: error or unknown for a start that did not begin (started
+# responses map to unknown here; bin/run.sh uses worker_start_kind to detect a started worker).
+start_failure_kind() {
+  local k
+  k=$(worker_start_kind "$1" "${2:-0}")
+  case $k in error|unknown) printf '%s\n' "$k";; *) echo unknown;; esac
+}
+# start_dispatch_id OUTPUT: .result.dispatchId when the response carries one.
+start_dispatch_id() {
+  printf '%s' "$1" | jq -r 'if type == "object" and (.result | type) == "object"
+    and (.result.dispatchId | type) == "string" and (.result.dispatchId | length) > 0
+    then .result.dispatchId else empty end' 2>/dev/null
+}
+# start_error_reason OUTPUT [STDERR]: first line of .result.lastError (a state receipt),
+# .error.message or .error.code, falling back to the first non-empty line of stdout and then
+# stderr, whitespace collapsed and cut to 200 characters, for the failure log line.
+start_error_reason() {
+  local out=$1 err=${2:-} msg
+  msg=$(printf '%s' "$out" | jq -r '
+    def firststr: if type == "string" and length > 0 then . else empty end;
+    if type != "object" then empty
+    elif (.result | type) == "object" and (.result.state | type) == "string" then
+      ([(.result.lastError?), (.result.failedStage?), (.result.state?)] | map(firststr) | .[0] // empty)
+    elif (.error | type) == "object" then
+      ([(.error.message?), (.error.code?)] | map(firststr) | .[0] // empty)
+    else empty end' 2>/dev/null | head -n 1 | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')
+  if [ -z "$msg" ]; then
+    msg=$(printf '%s\n' "$out" | awk 'NF {print; exit}' | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')
+  fi
+  if [ -z "$msg" ]; then
+    msg=$(printf '%s\n' "$err" | awk 'NF {print; exit}' | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')
+  fi
+  printf '%s' "$msg" | cut -c1-200
+}
+# start_outcome_note OUTPUT: recovery guidance or residual resources Orca reports for a
+# session that may be left open, as one compact line for the log; empty when none.
+start_outcome_note() {
+  local out=$1 rec res note=""
+  rec=$(printf '%s' "$out" | jq -r '
+    if type == "object" and (.result | type) == "object" then
+      ((.result.recovery // .result.next // "") | if type == "string" then . elif . == null then "" else tojson end)
+    else "" end' 2>/dev/null | tr '\n' ' ' | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//' | cut -c1-240)
+  res=$(printf '%s' "$out" | jq -r '
+    if type == "object" and (.result | type) == "object" then
+      ((.result.residualResources // []) | if type == "array" then map(if type == "string" then . else tojson end) | join(", ") else tojson end)
+    else "" end' 2>/dev/null | tr '\n' ' ' | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//' | cut -c1-240)
+  [ -n "$rec" ] && note="recovery: $rec"
+  if [ -n "$res" ]; then note="${note:+$note; }residual resources: $res"; fi
+  printf '%s' "$note"
+}
 lock_dir() {
   if [[ "$1" =~ ^pr-[0-9]+$ ]]; then
     printf '%s/pr-%s-%s\n' "$LOCKS" "$PROJECT_SLUG" "${1#pr-}"
@@ -102,7 +221,7 @@ claim_summary_sweep() {
 }
 case "${0##*/}" in
   lock.sh) [[ "${2:-}" =~ ^pr-[0-9]+$ ]] || return 0;; # Global locks need no project.
-  approvals.sh|release-holds.sh|recover.sh|watchdog.sh|idea-list.sh) sweep_projects "$@";;
+  approvals.sh|release-holds.sh|recover.sh|watchdog.sh|remediate.sh|idea-list.sh) sweep_projects "$@";;
   cleanup.sh)
     for _sf_arg in "$@"; do
       if [ "$_sf_arg" = "--pending" ]; then FACTORY_DEFER_PROJECT=1; break; fi

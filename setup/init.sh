@@ -452,10 +452,10 @@ grep -n '"<' "$TARGET/intake-policy.json" | sed 's/^/  /'
 cat <<EOF
 
 Installed into $TARGET. The master switch is OFF. Next, in order (details in setup/INSTALL.md):
-  1. Edit $TARGET/intake-policy.json: models (exact ids from 'opencode models'), excludedProjects, limits.
+  1. Edit $TARGET/intake-policy.json: models (exact OpenCode ids from 'opencode models', or claude/<model> for Claude Code), excludedProjects, limits.
   2. Create the Linear labels listed in INSTALL.md and the ten Orca bots; copy each $TARGET/bots-rendered/<name>/SOUL.md into its bot folder.
   3. cd $TARGET && review and run prompts/create-automations.sh (it only creates Orca automations).
-  4. Dry run: bin/watchdog.sh --dry, bin/recover.sh --dry, bin/approvals.sh --dry, bin/release-holds.sh --dry; run each precheck and read its exit code.
+  4. Dry run: bin/watchdog.sh --dry, bin/recover.sh --dry, bin/approvals.sh --dry, bin/release-holds.sh --dry, bin/remediate.sh --dry; run each precheck and read its exit code.
   5. Only then set "enabled": true, with merge.mode onApproval and allowBotMerge false, and drive one low-risk ticket.
 EOF
 [ $BAD = 0 ] || { echo "install finished with problems, see above" >&2; exit 1; }
