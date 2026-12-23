@@ -119,6 +119,9 @@ EOF
 }
 
 if [ -n "$OUT" ]; then
+  if [ -d "$OUT" ]; then
+    fail "output path is a directory: $OUT"
+  fi
   if [ -e "$OUT" ] && [ "$FORCE" -ne 1 ]; then
     fail "refusing to overwrite existing file: $OUT"
   fi
@@ -126,6 +129,7 @@ if [ -n "$OUT" ]; then
   [ -d "$OUTDIR" ] || fail "output directory not found: $OUTDIR"
   TMPFILE=$(mktemp "$OUTDIR/.brew-formula.XXXXXX") || fail "cannot create a temporary file in $OUTDIR"
   emit_formula > "$TMPFILE" || fail "cannot write $OUT"
+  chmod 644 "$TMPFILE" || fail "cannot set permissions on $OUT"
   mv -f "$TMPFILE" "$OUT" || fail "cannot move formula into $OUT"
   TMPFILE=""
 else

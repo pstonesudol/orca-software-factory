@@ -148,11 +148,17 @@ echo "--- --out file handling"
 OUTFILE="$T/formula.rb"
 "$GEN" --version "$V" --url "$URL" --sha256 "$SHA" --out "$OUTFILE" > "$T/out.stdout" 2> "$T/out.stderr"; rc=$?
 ok "--out writes the formula and prints nothing to stdout" "[ $rc = 0 ] && [ -s '$OUTFILE' ] && [ ! -s '$T/out.stdout' ] && cmp -s '$OUTFILE' '$T/expected.rb'"
+if stat -f '%Lp' "$T" >/dev/null 2>&1; then mode="$(stat -f '%Lp' "$OUTFILE")"; else mode="$(stat -c '%a' "$OUTFILE")"; fi
+ok "--out writes the formula with mode 644" "[ '$mode' = 644 ]"
 cp "$OUTFILE" "$T/first.rb"
 "$GEN" --version 1.0.0 --url "$URL" --sha256 "$SHA" --out "$OUTFILE" > "$T/out2.stdout" 2> "$T/out2.stderr"; rc=$?
 ok "a second run without --force is refused with exit 2 and leaves the file unchanged" "[ $rc = 2 ] && [ ! -s '$T/out2.stdout' ] && grep -q 'refusing to overwrite' '$T/out2.stderr' && cmp -s '$OUTFILE' '$T/first.rb'"
 "$GEN" --version 1.0.0 --url "$URL" --sha256 "$SHA" --out "$OUTFILE" --force > "$T/out3.stdout" 2> "$T/out3.stderr"; rc=$?
 ok "with --force the existing file is rewritten" "[ $rc = 0 ] && [ ! -s '$T/out3.stdout' ] && grep -qF '  version \"1.0.0\"' '$OUTFILE' && ! cmp -s '$OUTFILE' '$T/first.rb'"
+mkdir -p "$T/dir-out"
+"$GEN" --version "$V" --url "$URL" --sha256 "$SHA" --out "$T/dir-out" --force > "$T/dir.stdout" 2> "$T/dir.stderr"; rc=$?
+dir_left="$(ls -A "$T/dir-out")"
+ok "a directory as --out is refused with exit 2 even with --force and left empty" "[ $rc = 2 ] && [ -z '$dir_left' ] && [ ! -s '$T/dir.stdout' ]"
 
 echo "--- determinism and ruby syntax"
 "$GEN" --version "$V" --url "$URL" --sha256 "$SHA" > "$T/det1.out" 2>/dev/null
