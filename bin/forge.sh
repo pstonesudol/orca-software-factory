@@ -20,9 +20,18 @@
 #     labels (array of string), mergeable (clean|conflict|behind|blocked|unstable|draft|has_hooks|unknown, or the raw
 #     forge-reported value lowercased for any value not in that list; only "unknown" is a signal to retry and wait),
 #     diffBaseSha (GitLab only, null on GitHub: the merge request diff_refs.base_sha its diff is currently based on),
-#     mergedAt, mergeCommitSha (null until merged), files (array of {path, previousPath, additions, deletions};
+#     mergedAt, createdAt, mergeCommitSha (null until merged), files (array of {path, previousPath, additions, deletions};
 #     previousPath is the source path for a renamed file, null otherwise)
 #   cr_list REPO FIELDS [--head BRANCH] [--state STATE] [--limit N] -> an array of objects shaped like cr_view, same FIELDS
+#   cr_pr_commits REPO NUMBER -> array of {sha, parents, message, committedAt}, oldest first. parents is the array of parent
+#     commit shas (a commit with two or more parents is a merge from the base branch). On GitLab prints nothing and exits
+#     FG_UNSUPPORTED (5): GitLab updates a branch by rebasing and leaves no merge commit to count.
+#   cr_ci_runs REPO NUMBER -> array of {id, name, createdAt, startedAt, completedAt, headSha, conclusion} for the workflow
+#     runs on the change request's head branch. GitHub maps run_started_at to startedAt; GitLab reads the merge
+#     request's own pipelines and sets startedAt to null (GitLab does not report when a runner started).
+#   cr_label_events REPO NUMBER LABEL -> array of {label, action, at} for the label events on that change request that
+#     name LABEL, oldest first. action uses one vocabulary on both forges: "labeled" when the label is added and
+#     "unlabeled" when it is removed.
 #   cr_checks REPO NUMBER       -> array of {name, state}, state one of pass, fail, pending, other (a terminal result that
 #     is neither a pass nor one of the fail-fast conclusions; treated the same as pending by the merge gate). On GitLab
 #     these are the head pipeline's jobs (merge request pipeline or branch pipeline, whichever GitLab attached as the
@@ -85,7 +94,7 @@
 #
 # Read only: cr_view, cr_list, cr_checks, cr_diff, cr_compare_diff, cr_merge_base, cr_branch_tip, cr_compare_files,
 #   cr_list_comments, cr_list_reviews, cr_head_pushed, cr_unresolved_threads, cr_list_review_threads, cr_latest_reviews,
-#   cr_label_list, cr_repo_info, cr_auth_check, cr_whoami.
+#   cr_label_list, cr_repo_info, cr_auth_check, cr_whoami, cr_pr_commits, cr_ci_runs, cr_label_events.
 # Write: cr_create, cr_comment, cr_label_create, cr_label_add, cr_label_remove, cr_label_swap, cr_update_from_base,
 #   cr_squash_merge, cr_resolve_thread. FORGE_READONLY=1 makes every write function print a message and return 99
 #   instead of acting (bin/score-pr.sh, setup/doctor.sh and prechecks/precheck-health.sh set this).
@@ -96,6 +105,10 @@ FORGE="${FORGE:-github}"
 # never treated as unsupported because it can equally be a deleted discussion or an access error). bin/resolve-threads.sh
 # stops at once on it, leaving every remaining matched thread open, rather than reporting it as a per-thread failure.
 FG_RESOLVE_UNSUPPORTED=4
+# cr_pr_commits' own exit code when the forge has no equivalent read (GitLab updates a branch by rebasing and leaves no
+# merge commit whose parents could be counted).
+# shellcheck disable=SC2034 # read by bin/forge-gitlab.sh and caller tests, sourced/run after this file
+FG_UNSUPPORTED=5
 
 # forge_check FORGE_VALUE: stop with a clear message for anything but a forge this layer implements. Called once when this
 # file loads (so an installed script that never changes FORGE fails fast) and again by every cr_* call (so a script that
@@ -143,6 +156,9 @@ cr_label_list()           { _fg_dispatch label_list "$@"; }
 cr_repo_info()            { _fg_dispatch repo_info "$@"; }
 cr_auth_check()           { _fg_dispatch auth_check "$@"; }
 cr_whoami()               { _fg_dispatch whoami "$@"; }
+cr_pr_commits()           { _fg_dispatch pr_commits "$@"; }
+cr_ci_runs()              { _fg_dispatch ci_runs "$@"; }
+cr_label_events()         { _fg_dispatch label_events "$@"; }
 cr_create()               { _fg_dispatch_w create "$@"; }
 cr_comment()              { _fg_dispatch_w comment "$@"; }
 cr_label_create()        { _fg_dispatch_w label_create "$@"; }

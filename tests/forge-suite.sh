@@ -25,10 +25,31 @@ case "$*" in
     MRG="$STUB_MERGEABLE"; [ -n "$MRG" ] || MRG=MERGEABLE
     CHK="$STUB_CHECKS_JSON"; [ -n "$CHK" ] || CHK="[]"
     PRST="$STUB_PRSTATE"; [ -n "$PRST" ] || PRST=OPEN
-    RAW='{"number":5,"state":"'"$PRST"'","title":"t","body":"b","headRefName":"factory/ENG-1","headRefOid":"abc123","baseRefName":"main","labels":[{"name":"needs-human"}],"mergeStateStatus":"'"$MSS"'","mergeable":"'"$MRG"'","mergedAt":null,"mergeCommit":'"$MCOBJ"',"files":[],"statusCheckRollup":'"$CHK"'}'
+    RAW='{"number":5,"state":"'"$PRST"'","title":"t","body":"b","headRefName":"factory/ENG-1","headRefOid":"abc123","baseRefName":"main","labels":[{"name":"needs-human"}],"mergeStateStatus":"'"$MSS"'","mergeable":"'"$MRG"'","mergedAt":null,"createdAt":"2026-01-01T00:00:00Z","mergeCommit":'"$MCOBJ"',"files":[],"statusCheckRollup":'"$CHK"'}'
     if [ -n "$JQEXPR" ]; then echo "$RAW" | jq -c "$JQEXPR"; else echo "$RAW"; fi
     exit 0;;
-  "pr list --repo acme/repo "*) echo '[{"number":5,"state":"open"}]'; exit 0;;
+  "pr list --repo acme/repo "*)
+    PLJ='[{"number":5,"state":"open","createdAt":"2026-01-01T00:00:00Z"}]'
+    if [ -n "$JQEXPR" ]; then echo "$PLJ" | jq -c "$JQEXPR"; else echo "$PLJ"; fi
+    exit 0;;
+  "api repos/acme/repo/pulls/5/commits --paginate --jq "*)
+    [ "$STUB_PR_COMMITS_FAIL" = 1 ] && { echo "stub pull commits failure" >&2; exit 1; }
+    PCJ="$STUB_PR_COMMITS_JSON"
+    [ -n "$PCJ" ] || PCJ='[{"sha":"c1","parents":[{"sha":"p0"}],"commit":{"message":"one","committer":{"date":"2026-01-02T00:00:00Z"}}},{"sha":"c2","parents":[{"sha":"p0"},{"sha":"p1"}],"commit":{"message":"merge main","committer":{"date":"2026-01-03T00:00:00Z"}}}]'
+    printf '%s' "$PCJ" | jq -c "$JQEXPR"
+    exit 0;;
+  "api repos/acme/repo/actions/runs?branch=factory/ENG-1&per_page=100 --paginate --jq "*)
+    [ "$STUB_CI_RUNS_FAIL" = 1 ] && { echo "stub ci runs failure" >&2; exit 1; }
+    CRJ="$STUB_CI_RUNS_JSON"
+    [ -n "$CRJ" ] || CRJ='{"total_count":1,"workflow_runs":[{"id":11,"name":"CI","created_at":"2026-01-02T00:00:00Z","run_started_at":"2026-01-02T00:05:00Z","updated_at":"2026-01-02T00:20:00Z","head_sha":"abc123","conclusion":"success"}]}'
+    printf '%s' "$CRJ" | jq -c "$JQEXPR"
+    exit 0;;
+  "api repos/acme/repo/issues/5/events --paginate --jq "*)
+    [ "$STUB_LABEL_EVENTS_FAIL" = 1 ] && { echo "stub label events failure" >&2; exit 1; }
+    LEJ="$STUB_LABEL_EVENTS_JSON"
+    [ -n "$LEJ" ] || LEJ='[{"event":"labeled","label":{"name":"merge-approved"},"created_at":"2026-01-02T00:00:00Z"},{"event":"labeled","label":{"name":"other"},"created_at":"2026-01-02T00:01:00Z"}]'
+    printf '%s' "$LEJ" | jq -c "$JQEXPR"
+    exit 0;;
   "api repos/acme/repo/pulls/"*"/files?per_page=100 "*)
     [ "$STUB_PULL_FILES_FAIL" = 1 ] && { echo "stub pull files failure" >&2; exit 1; }
     PFJ="$STUB_PULL_FILES_JSON"
@@ -173,6 +194,27 @@ OUT=$(run 'cr_whoami')
 ok "cr_whoami returns the signed-in login" "[ \"\$OUT\" = octocat ]"
 OUT=$(run 'cr_label_list acme/repo')
 ok "cr_label_list returns the label names" "[ \"\$OUT\" = bug ]"
+
+echo "--- createdAt and the merge metrics reads"
+OUT=$(run 'cr_view acme/repo 5 createdAt')
+ok "cr_view maps createdAt" "echo \"\$OUT\" | jq -e '.createdAt==\"2026-01-01T00:00:00Z\"' >/dev/null && grep -q 'pr view 5 -R acme/repo --json createdAt' '$STUB_LOG'"
+OUT=$(run 'cr_list acme/repo number,createdAt --state open')
+ok "cr_list maps createdAt" "echo \"\$OUT\" | jq -e '.[0].number==5 and .[0].createdAt==\"2026-01-01T00:00:00Z\"' >/dev/null"
+OUT=$(run 'cr_pr_commits acme/repo 5')
+ok "cr_pr_commits returns [{sha,parents,message,committedAt}] with parent shas" "echo \"\$OUT\" | jq -e 'length==2 and .[0].sha==\"c1\" and .[0].parents==[\"p0\"] and .[0].message==\"one\" and .[0].committedAt==\"2026-01-02T00:00:00Z\" and (.[1].parents|length)==2' >/dev/null"
+ok "cr_pr_commits asks the pull commits endpoint with --paginate" "grep -q 'api repos/acme/repo/pulls/5/commits --paginate' '$STUB_LOG'"
+rc=0; STUB_PR_COMMITS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_pr_commits acme/repo 5" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed cr_pr_commits call propagates failure, not an empty array" "[ $rc -ne 0 ]"
+OUT=$(run 'cr_ci_runs acme/repo 5')
+ok "cr_ci_runs returns [{id,name,createdAt,startedAt,completedAt,headSha,conclusion}]" "echo \"\$OUT\" | jq -e 'length==1 and .[0].id==11 and .[0].name==\"CI\" and .[0].createdAt==\"2026-01-02T00:00:00Z\" and .[0].startedAt==\"2026-01-02T00:05:00Z\" and .[0].completedAt==\"2026-01-02T00:20:00Z\" and .[0].headSha==\"abc123\" and .[0].conclusion==\"success\"' >/dev/null"
+ok "cr_ci_runs asks actions/runs for the head branch with --paginate" "grep -q 'actions/runs?branch=factory/ENG-1&per_page=100 --paginate' '$STUB_LOG'"
+rc=0; STUB_CI_RUNS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_ci_runs acme/repo 5" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed cr_ci_runs call propagates failure, not an empty array" "[ $rc -ne 0 ]"
+OUT=$(run 'cr_label_events acme/repo 5 merge-approved')
+ok "cr_label_events keeps only labeled events for the requested label" "echo \"\$OUT\" | jq -e 'length==1 and .[0].label==\"merge-approved\" and .[0].action==\"labeled\" and .[0].at==\"2026-01-02T00:00:00Z\"' >/dev/null"
+ok "cr_label_events asks the issue events endpoint with --paginate" "grep -q 'api repos/acme/repo/issues/5/events --paginate' '$STUB_LOG'"
+rc=0; STUB_LABEL_EVENTS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_label_events acme/repo 5 merge-approved" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed cr_label_events call propagates failure, not an empty array" "[ $rc -ne 0 ]"
 
 echo "--- writes reach gh normally"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.write"

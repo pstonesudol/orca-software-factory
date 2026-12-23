@@ -9,14 +9,14 @@
 _fg_gh_names() { case "$1" in
   number) echo number;; url) echo url;; state) echo state;; title) echo title;; body) echo body;;
   headSha) echo headRefOid;; headBranch) echo headRefName;; baseBranch) echo baseRefName;;
-  labels) echo labels;; mergedAt) echo mergedAt;; mergeCommitSha) echo mergeCommit;;
+  labels) echo labels;; mergedAt) echo mergedAt;; createdAt) echo createdAt;; mergeCommitSha) echo mergeCommit;;
   files) echo files;; mergeable) echo "mergeStateStatus mergeable";;
   *) echo "";;
 esac; }
 _fg_gh_jq() { case "$1" in
   number) echo ".number";; url) echo ".url";; state) echo "(.state|ascii_downcase)";;
   title) echo ".title";; body) echo ".body";; headSha) echo ".headRefOid";; headBranch) echo ".headRefName";;
-  baseBranch) echo ".baseRefName";; labels) echo "[.labels[].name]";; mergedAt) echo ".mergedAt";;
+  baseBranch) echo ".baseRefName";; labels) echo "[.labels[].name]";; mergedAt) echo ".mergedAt";; createdAt) echo ".createdAt";;
   # "// empty" inside an object value is the empty generator: when mergeCommit is null (every open, unmerged PR) the whole
   # {...} object this expression sits in produces no output at all, not a null field. Use "// null" so the field is always
   # present, just null when there is no merge commit yet.
@@ -260,6 +260,41 @@ forge_github_repo_info() { # REPO -> {defaultBranch, permission, mergePipelines,
 
 forge_github_auth_check() { gh auth status >/dev/null 2>&1; }
 forge_github_whoami() { gh api user --jq .login; }
+
+forge_github_pr_commits() { # REPO NUM -> [{sha,parents,message,committedAt}]
+  local out rc
+  # The pull commits endpoint is the only one that reports each commit's parents; --paginate --jq emits one object per
+  # line across every page, which jq -s reassembles into one array after gh's own exit code has been checked.
+  out=$(gh api "repos/$1/pulls/$2/commits" --paginate --jq \
+    '.[] | {sha, parents: [.parents[].sha], message: .commit.message, committedAt: (.commit.committer.date // .commit.author.date // null)}')
+  rc=$?
+  [ $rc -eq 0 ] || return $rc
+  printf '%s\n' "$out" | jq -s '.'
+}
+
+forge_github_ci_runs() { # REPO NUM -> [{id,name,createdAt,startedAt,completedAt,headSha,conclusion}]
+  local repo=$1 num=$2 view rc branch out
+  view=$(cr_view "$repo" "$num" headBranch); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  branch=$(printf '%s\n' "$view" | jq -r '.headBranch // empty'); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  [ -n "$branch" ] || { echo "forge-github: pull request $num has no head branch" >&2; return 1; }
+  out=$(gh api "repos/$repo/actions/runs?branch=$branch&per_page=100" --paginate --jq \
+    '.workflow_runs[] | {id, name, createdAt: .created_at, startedAt: .run_started_at, completedAt: (.completed_at // .updated_at // null), headSha: .head_sha, conclusion: .conclusion}')
+  rc=$?
+  [ $rc -eq 0 ] || return $rc
+  printf '%s\n' "$out" | jq -s '.'
+}
+
+forge_github_label_events() { # REPO NUM LABEL -> [{label,action,at}]
+  local out rc
+  # Filter the label after slurping, with --arg, so a label name can never become part of the jq program text.
+  out=$(gh api "repos/$1/issues/$2/events" --paginate --jq \
+    '.[] | select(.event == "labeled" or .event == "unlabeled") | {label: (.label.name // null), action: .event, at: .created_at}')
+  rc=$?
+  [ $rc -eq 0 ] || return $rc
+  printf '%s\n' "$out" | jq -s --arg label "$3" '[.[] | select(.label == $label)]'
+}
 
 # ---- writes ----
 forge_github_create() { gh pr create -R "$1" --base "$2" --head "$3" --title "$4" --body-file "$5"; }

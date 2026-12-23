@@ -130,7 +130,7 @@ _gl_api() {
 _gl_jq() { case "$1" in
   number) echo ".iid";; url) echo ".web_url";; title) echo ".title";; body) echo ".description";;
   headSha) echo ".sha";; headBranch) echo ".source_branch";; baseBranch) echo ".target_branch";;
-  labels) echo ".labels";; mergedAt) echo ".merged_at";; mergeCommitSha) echo ".merge_commit_sha";;
+  labels) echo ".labels";; mergedAt) echo ".merged_at";; createdAt) echo ".created_at";; mergeCommitSha) echo ".merge_commit_sha";;
   state) echo '(if .state=="opened" then "open" elif .state=="locked" then "open" else .state end)';;
   # detailed_merge_status: every value GitLab documents today (see docs/api/merge_requests.md#merge-status). Only a
   # "still computing" value becomes "unknown", the one value bin/merge.sh retries and waits on; draft reuses the GitHub
@@ -690,6 +690,28 @@ forge_gitlab_resolve_thread() {
 }
 
 forge_gitlab_latest_reviews() { :; } # GitLab has no per-reviewer review state; the merge gate reads nothing here
+
+forge_gitlab_pr_commits() { return $FG_UNSUPPORTED; } # GitLab rebases instead of merging the base in, so there is no merge commit to count
+
+forge_gitlab_ci_runs() { # REPO NUM -> [{id,name,createdAt,startedAt,completedAt,headSha,conclusion}], startedAt always null
+  _gl_split "$1"
+  local raw rc out
+  raw=$(_gl_get_all "projects/$GL_ENC/merge_requests/$2/pipelines?per_page=100"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the pipelines of merge request $2: $raw" >&2; return 1; }
+  out=$(printf '%s' "$raw" | jq -c '[.[] | {id, name: (.name // .source // null), createdAt: .created_at, startedAt: null, completedAt: (.finished_at // .updated_at // null), headSha: .sha, conclusion: .status}]'); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the pipelines of merge request $2" >&2; return 1; }
+  printf '%s\n' "$out"
+}
+
+forge_gitlab_label_events() { # REPO NUM LABEL -> [{label,action,at}]
+  _gl_split "$1"
+  local raw rc out
+  raw=$(_gl_get_all "projects/$GL_ENC/merge_requests/$2/resource_label_events?per_page=100"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the label events of merge request $2: $raw" >&2; return 1; }
+  out=$(printf '%s' "$raw" | jq -c --arg label "$3" '[.[] | select((.label.name // "") == $label) | {label: .label.name, action: (if .action=="add" then "labeled" elif .action=="remove" then "unlabeled" else .action end), at: .created_at}]'); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the label events of merge request $2" >&2; return 1; }
+  printf '%s\n' "$out"
+}
 
 forge_gitlab_label_list() { # REPO -> newline-separated label names
   _gl_split "$1"
