@@ -729,4 +729,36 @@ rm -rf "$SFT/state/claims/test-app/ENG-2"
 "$SFT/bin/lock.sh" release pr-6 >/dev/null 2>&1
 unset SLOT_SUMMARY_FILE SLOT_SENTINEL SLOT_NESTED_OUT SLOT_RUN_LOG SLOT_NESTED_PRLIST
 
+echo "--- 38: a factory-parked claim with needs-human keeps its marker after a failed start and restarts on the next sweep"
+claim released 0
+jq '.factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$SFT/bin/run.sh" "$T/run.sh.real"
+printf '#!/bin/bash\nexit 1\n' > "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+ok "the first sweep exits 0" "[ $rc = 0 ]"
+ok "the first failed start leaves stage fix and keeps the factory release marker" "jq -e '.stage==\"fix\" and .factoryReleaseReason==\"stage review made no progress\" and .attempts==0' '$F' >/dev/null"
+ok "no pr-5 lock is left behind by the failed start" "! '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "the second sweep exits 0 and starts one fix worker despite the needs-human ticket label" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==1 and .stage==\"fix\"' '$F' >/dev/null"
+ok "the second sweep removes the factory-added needs-human label and clears the marker" "grep -q '^orca linear label remove ENG-1 --label needs-human' '$STUB_LOG' && jq -e '(.factoryReleaseReason // \"\") == \"\"' '$F' >/dev/null"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- 39: a pending owner notification is retried only after the live worker and pr lock checks"
+claim released 2
+jq '.ownerAskLabelPending=false | .ownerAskCommentPending=true | .ownerAskBlocker="1 unresolved review thread(s)"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+"$SFT/bin/lock.sh" acquire pr-5 "fix-OTHER" 90
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "a held pr-5 lock skips before retrying the pending owner notification" "[ $rc = 0 ] && ! grep -q 'linear comment add ENG-1' '$STUB_LOG' && grep -q 'the pr-5 lock is held' '$T/log/out' && jq -e '.ownerAskCommentPending==true' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5
+jq '.stage="review" | .dispatchId="disp-live"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rc=$(STUB_WORKER_LIVE=1 STUB_UNRESOLVED_THREADS=1 run)
+ok "a live worker skips before retrying the pending owner notification" "[ $rc = 0 ] && ! grep -q 'linear comment add ENG-1' '$STUB_LOG' && grep -q 'worker disp-live is live' '$T/log/out'"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

@@ -213,12 +213,6 @@ while [ "$i" -lt "$COUNT" ]; do
     PENDING_ATTEMPTS=0
   elif [ -n "$(jq -r '.ownerAskedAt // empty' "$F")" ]; then
     echo "report $K PR $PR: already with the owner"; unlock_claim; continue
-  elif [ "$(jq -r '.ownerAskLabelPending // false' "$F")" = true ] || [ "$(jq -r '.ownerAskCommentPending // false' "$F")" = true ]; then
-    # A notification from an earlier ask_owner call that only partly succeeded (the needs-human label
-    # went through but the comment did not, or the reverse) must be retried here, before the Linear
-    # ticket label is read below. Still never starts a worker for a held ticket.
-    ask_owner "$K" "$PR" "$(jq -r '.ownerAskBlocker // empty' "$F")" "$(( $(jq -r '.attempts // 0' "$F") + PENDING_ATTEMPTS ))"
-    unlock_claim; continue
   fi
   D=$(jq -r '.dispatchId // empty' "$F")
   if [ -n "$D" ] && ! worker_settled "$D"; then
@@ -226,6 +220,14 @@ while [ "$i" -lt "$COUNT" ]; do
   fi
   if "$SF/bin/lock.sh" show "pr-$PR" >/dev/null 2>&1; then
     echo "report $K PR $PR: the pr-$PR lock is held"; unlock_claim; continue
+  fi
+  if [ "$(jq -r '.ownerAskLabelPending // false' "$F")" = true ] || [ "$(jq -r '.ownerAskCommentPending // false' "$F")" = true ]; then
+    # A notification from an earlier ask_owner call that only partly succeeded (the needs-human label
+    # went through but the comment did not, or the reverse) must be retried here, before the Linear
+    # ticket label is read below: once the label is on, that read alone would hold the ticket forever
+    # without ever finishing the comment. Still never starts a worker for a held ticket.
+    ask_owner "$K" "$PR" "$(jq -r '.ownerAskBlocker // empty' "$F")" "$(( $(jq -r '.attempts // 0' "$F") + PENDING_ATTEMPTS ))"
+    unlock_claim; continue
   fi
   if [ "$PR_NEEDS_HUMAN" = 1 ] && [ -z "$FACTORY_RELEASE_REASON" ]; then
     echo "report $K PR $PR: labeled needs-human (no factory release marker)"
@@ -465,6 +467,15 @@ while [ "$i" -lt "$COUNT" ]; do
       "$SF/bin/lock.sh" release "pr-$PR"
       echo "skip $K PR $PR: could not set the claim stage to fix before releasing the slot"
       log "$K" remediate "could not set the claim stage to fix for PR $PR, skipping"
+      unlock_claim; continue
+    fi
+    # set-stage clears the factory release marker. Restore it while the claim lock is still held so a
+    # failed or busy start leaves the factory-parked claim restartable instead of stranded behind the
+    # needs-human label it still carries; a successful start clears it below.
+    if [ -n "$FACTORY_RELEASE_REASON" ] && ! "$SF/bin/claimctl.sh" set-field "$K" factoryReleaseReason "$FACTORY_RELEASE_REASON"; then
+      "$SF/bin/lock.sh" release "pr-$PR"
+      echo "skip $K PR $PR: could not keep the factory release marker before releasing the slot"
+      log "$K" remediate "could not keep the factory release marker for PR $PR, skipping"
       unlock_claim; continue
     fi
   fi
