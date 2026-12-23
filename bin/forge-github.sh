@@ -282,11 +282,22 @@ forge_github_label_add()    { gh pr edit "$2" -R "$1" --add-label "$3"; }
 forge_github_label_remove() { gh pr edit "$2" -R "$1" --remove-label "$3"; }
 forge_github_label_swap()   { gh pr edit "$2" -R "$1" --add-label "$3" --remove-label "$4"; }
 
-forge_github_update_from_base() { # REPO NUM -> prints updated or conflict
-  local out; out=$(gh pr update-branch "$2" -R "$1" 2>&1)
-  if echo "$out" | grep -qi conflict; then echo conflict; else echo updated; fi
+forge_github_update_from_base() { # REPO NUM -> prints updated or conflict on exit 0; exits nonzero (retry later) otherwise
+  local out rc
+  out=$(gh pr update-branch "$2" -R "$1" 2>&1); rc=$?
+  if printf '%s' "$out" | grep -qi conflict; then echo conflict; return 0; fi
+  if [ $rc -eq 0 ]; then echo updated; return 0; fi
+  echo "forge-github: update of $2 from the base branch failed: $out" >&2
+  return 1
 }
 
-forge_github_squash_merge() { # REPO NUM SUBJECT BODY [EXPECTED_HEAD_SHA] (EXPECTED_HEAD_SHA: unused on GitHub today)
-  gh pr merge "$2" -R "$1" --squash --subject "$3" --body "$4" 2>&1 | tail -2
+# EXPECTED_HEAD_SHA is required, not optional: it is the exact commit bin/merge.sh already verified clean, reviewed and
+# approved, never read fresh here, and gh's own --match-head-commit refuses the merge if the head has moved since.
+forge_github_squash_merge() { # REPO NUM SUBJECT BODY EXPECTED_HEAD_SHA
+  local sha="${5:-}"
+  if ! [[ "$sha" =~ ^[0-9a-f]+$ ]]; then
+    echo "forge-github: refusing to squash merge $2: the expected head sha is missing or not a hex sha: '$sha'" >&2
+    return 2
+  fi
+  gh pr merge "$2" -R "$1" --squash --subject "$3" --body "$4" --match-head-commit "$sha" 2>&1 | tail -2
 }

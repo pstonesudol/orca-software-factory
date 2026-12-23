@@ -88,7 +88,7 @@ wait_ci() {
 # review_comment_ok returns 0 (approved review for the latest head), 1 (review comment missing, not APPROVED, or stale: a real
 # failure) or 3 (forge API or network error after 3 attempts: not a verdict on the review, retried by the next sweep).
 # Sets VERIFIED_HEAD to the head sha it just read, before anything else can move the branch: the squash merge step
-# pins to this value on the GitLab path instead of reading the head again right before merging, which would leave a
+# pins to this value on both forges instead of reading the head again right before merging, which would leave a
 # gap for an unreviewed push to slip through between the last check and the merge call.
 VERIFIED_HEAD=""
 review_comment_ok() {
@@ -331,9 +331,9 @@ HAVE_Q=1
 "$B/claimctl.sh" set-stage "$K" merging
 wait_ci || fail "CI not green before update: $WAIT_CI_MSG"
 UBS=$(cr_update_from_base "$R" "$PR"); ubs_rc=$?
-# GitHub's update-branch never fails this call (it always prints updated or conflict); GitLab's rebase+poll can:
-# a failed rebase call, an unreadable status, a timeout, or an unconfirmed base all come back as a nonzero exit with
-# nothing useful on stdout, and must be treated as an API error to retry, never silently taken as "updated".
+# Both forges report a failed branch update as a nonzero exit with nothing useful on stdout (GitHub's update call,
+# GitLab's rebase call, an unreadable status, a timeout, or an unconfirmed base), and must be treated as an API error
+# to retry, never silently taken as "updated".
 [ $ubs_rc -eq 0 ] || api_error "could not update PR $PR from $BASE_BRANCH"
 echo "update from base: $UBS"
 if [ "$UBS" = conflict ]; then fail "merge conflicts with $BASE_BRANCH, remediation needed" 4; fi
@@ -343,21 +343,19 @@ for _ in 1 2 3 4 5 6; do st=$(retry cr_view "$R" "$PR" mergeable | jq -r .mergea
 echo "state: $st"
 [ "$st" = "clean" ] || fail "not clean: $st" "$([ "$st" = "conflict" ] && echo 4 || echo 2)"
 verify_common
-if [ "$FORGE" = gitlab ]; then
-  # verify_common (review_comment_ok) just set VERIFIED_HEAD to the head it checked, but the CI check most recently
-  # run (wait_ci, above) happened before that read, not after it: the head could in principle have moved in between.
-  # Confirm it has not, then check CI once more on it, before trusting VERIFIED_HEAD as the commit to merge; either
-  # failing is an API error so the next sweep starts over from scratch, never a silent merge of unreviewed or red code.
-  gh_try cr_view "$R" "$PR" headSha || api_error "could not re-read PR $PR's head before the final check"
-  RECHECKED_HEAD=$(jq -r .headSha < "$GH_TRY_FILE")
-  [ "$RECHECKED_HEAD" = "$VERIFIED_HEAD" ] || api_error "PR $PR's head moved after the last check (was ${VERIFIED_HEAD:0:12}, now ${RECHECKED_HEAD:0:12}), not merging"
-  RS=$(req); rrc=$?
-  if [ $rrc -eq 0 ]; then
-    checks_ok "$RS" || api_error "CI is no longer green on PR $PR before merging: $(checks_brief "$RS")"
-  else
-    RS=$(cat "$CI_ERR_FILE" 2>/dev/null)
-    api_error "CI is no longer green on PR $PR before merging: ${RS:-could not read checks}"
-  fi
+# verify_common (review_comment_ok) just set VERIFIED_HEAD to the head it checked, but the CI check most recently
+# run (wait_ci, above) happened before that read, not after it: the head could in principle have moved in between.
+# Confirm it has not, then check CI once more on it, before trusting VERIFIED_HEAD as the commit to merge; either
+# failing is an API error so the next sweep starts over from scratch, never a silent merge of unreviewed or red code.
+gh_try cr_view "$R" "$PR" headSha || api_error "could not re-read PR $PR's head before the final check"
+RECHECKED_HEAD=$(jq -r .headSha < "$GH_TRY_FILE")
+[ "$RECHECKED_HEAD" = "$VERIFIED_HEAD" ] || api_error "PR $PR's head moved after the last check (was ${VERIFIED_HEAD:0:12}, now ${RECHECKED_HEAD:0:12}), not merging"
+RS=$(req); rrc=$?
+if [ $rrc -eq 0 ]; then
+  checks_ok "$RS" || api_error "CI is no longer green on PR $PR before merging: $(checks_brief "$RS")"
+else
+  RS=$(cat "$CI_ERR_FILE" 2>/dev/null)
+  api_error "CI is no longer green on PR $PR before merging: ${RS:-could not read checks}"
 fi
 if [ "$MODE" = "onApproval" ]; then
   # Re-verify on the latest head: the approval must still hold and the code the owner approved must be what merges.
@@ -410,15 +408,11 @@ if [ "$MODE" = "onApproval" ]; then
   fi
 fi
 if [ "$DRY_MERGE" = 1 ]; then clear_review_wait; echo "DRY_MERGE: would squash merge PR $PR now (mode $MODE, approval ${APPROVED_HOW:-n/a})"; log "$K" merge "DRY_MERGE reached final step for PR $PR"; exit 0; fi
-if [ "$FORGE" = gitlab ]; then
-  # Pin the merge to VERIFIED_HEAD: review, conflicts and (just above) a fresh CI check have all been confirmed on
-  # exactly this head. A fresh read here, right before merging, would reopen exactly the gap --sha is meant to close,
-  # since a push landing in between would never be re-verified before merging it in.
-  [ -n "$VERIFIED_HEAD" ] || api_error "no verified head sha was recorded before merging PR $PR"
-  cr_squash_merge "$R" "$PR" "$SUBJ" "Authored by AI" "$VERIFIED_HEAD"
-else
-  cr_squash_merge "$R" "$PR" "$SUBJ" "Authored by AI"
-fi
+# Pin the merge to VERIFIED_HEAD on both forges: review, conflicts and (just above) a fresh CI check have all been
+# confirmed on exactly this head. A fresh read here, right before merging, would reopen exactly the gap the forge's
+# expected-sha pin is meant to close, since a push landing in between would never be re-verified before merging it in.
+[ -n "$VERIFIED_HEAD" ] || api_error "no verified head sha was recorded before merging PR $PR"
+cr_squash_merge "$R" "$PR" "$SUBJ" "Authored by AI" "$VERIFIED_HEAD"
 for _ in 1 2 3 4 5 6; do out=$(cr_view "$R" "$PR" state,mergeCommitSha 2>/dev/null | jq -r '.state+" "+(.mergeCommitSha//"")'); case "$out" in merged*) break;; esac; sleep 5; done
 echo "$out"
 case "$out" in merged*) clear_review_wait; log "$K" merge "PR $PR squash merged ${out#merged } (mode $MODE ${APPROVED_HOW:+approval: $APPROVED_HOW})"; exit 0;; *) fail "merge did not complete: $out";; esac
