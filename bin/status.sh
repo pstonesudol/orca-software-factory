@@ -1,11 +1,12 @@
 #!/bin/bash
-# status.sh --json [--sf DIR]
-# Read-only status output for the factory's own files and local Orca, following docs/STATUS-JSON.md.
+# status.sh --json [--remote] [--sf DIR]
+# Read-only status output for the factory's own files, local Orca and, with --remote, Linear and the forge,
+# following docs/STATUS-JSON.md.
 # Reads intake-policy.json, snapshot/manifest.json, claim state.json files, the tail of
 # logs/factory.jsonl, local Orca workspace directories and read-only Orca automation and worker
-# listings. It never writes factory files, never calls gh, glab or git, and removes its temporary
-# scratch directory on exit.
-# --remote is refused in this implementation so a local-only answer is never mistaken for a remote one.
+# listings. With --remote it also reads Linear titles and labels and GitHub pull request state and
+# checks through the read-only forge layer. It never writes factory files, never calls git, and
+# removes its temporary scratch directory on exit.
 set -uo pipefail
 if [ "${FACTORY_STATUS_EXTRA_PATH+set}" = "set" ]; then
   [ -z "$FACTORY_STATUS_EXTRA_PATH" ] || export PATH="$PATH:$FACTORY_STATUS_EXTRA_PATH"
@@ -15,13 +16,14 @@ fi
 
 SF="${FACTORY_SF:-$HOME/.orca/software-factory}"
 JSON=0
+REMOTE=0
 
-usage() { echo "usage: status.sh --json [--sf DIR]"; }
+usage() { echo "usage: status.sh --json [--remote] [--sf DIR]"; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --json) JSON=1; shift;;
-    --remote) echo "status.sh: --remote is not implemented yet" >&2; exit 2;;
+    --remote) REMOTE=1; shift;;
     --sf)
       [ $# -ge 2 ] || { usage >&2; exit 2; }
       SF="$2"; shift 2;;
@@ -32,6 +34,7 @@ while [ $# -gt 0 ]; do
     -h|--help)
       usage
       echo "Prints version 1 status JSON from the factory's own files without changing anything."
+      echo "With --remote, also reads Linear titles and labels and GitHub pull request state and checks."
       exit 0;;
     *) usage >&2; exit 2;;
   esac
@@ -39,6 +42,20 @@ done
 
 [ "$JSON" = 1 ] || { usage >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || { echo "status.sh: jq is not installed" >&2; exit 1; }
+
+REMOTE_JSON=false
+[ "$REMOTE" = 1 ] && REMOTE_JSON=true
+forge_load_failed=0
+if [ "$REMOTE" = 1 ]; then
+  export FORGE_READONLY=1
+  FORGE=github
+  STATUS_DIR=$(dirname "$0")
+  if [ -r "$STATUS_DIR/forge.sh" ]; then
+    . "$STATUS_DIR/forge.sh" 2>/dev/null || forge_load_failed=1
+  else
+    forge_load_failed=1
+  fi
+fi
 
 NOW=$(date -u +%FT%TZ)
 NOW_EPOCH=$(date -u +%s)
@@ -165,6 +182,15 @@ case "$ORCA_TIMEOUT" in ''|*[!0-9]*) ORCA_TIMEOUT=8;; esac
 [ "$ORCA_TIMEOUT" -gt 0 ] 2>/dev/null || ORCA_TIMEOUT=8
 MAX_WORKER_LOOKUPS="${FACTORY_STATUS_MAX_WORKER_LOOKUPS:-40}"
 case "$MAX_WORKER_LOOKUPS" in ''|*[!0-9]*) MAX_WORKER_LOOKUPS=40;; esac
+REMOTE_TIMEOUT="${FACTORY_STATUS_REMOTE_TIMEOUT:-25}"
+case "$REMOTE_TIMEOUT" in ''|*[!0-9]*) REMOTE_TIMEOUT=25;; esac
+[ "$REMOTE_TIMEOUT" -gt 0 ] 2>/dev/null || REMOTE_TIMEOUT=25
+MAX_LINEAR_LOOKUPS="${FACTORY_STATUS_MAX_LINEAR_LOOKUPS:-40}"
+case "$MAX_LINEAR_LOOKUPS" in ''|*[!0-9]*) MAX_LINEAR_LOOKUPS=40;; esac
+[ "$MAX_LINEAR_LOOKUPS" -gt 0 ] 2>/dev/null || MAX_LINEAR_LOOKUPS=40
+MAX_FORGE_LOOKUPS="${FACTORY_STATUS_MAX_FORGE_LOOKUPS:-20}"
+case "$MAX_FORGE_LOOKUPS" in ''|*[!0-9]*) MAX_FORGE_LOOKUPS=20;; esac
+[ "$MAX_FORGE_LOOKUPS" -gt 0 ] 2>/dev/null || MAX_FORGE_LOOKUPS=20
 
 TMPBASE="${TMPDIR:-/tmp}"
 TMPBASE="${TMPBASE%/}"
@@ -413,6 +439,352 @@ if [ "$automations_ok" = 1 ]; then
   fi
 fi
 
+linear_ndjson=""
+needs_ndjson=""
+forge_ndjson=""
+linear_failed=0
+forge_failed=0
+forge_lookups=""
+linear_lookups=""
+
+parse_linear_issue() { # FILE KEY
+  jq -c --arg key "$2" '
+    def clean_title:
+      if type == "string" then
+        (gsub("[[:cntrl:]]+"; " ") | .[0:200]) as $t
+        | if ($t | length) == 0 then null else $t end
+      else null end;
+    def clean_url: if type == "string" and test("^https://linear\\.app/[A-Za-z0-9._~%/-]+$") then . else null end;
+    def label_name: if type == "object" then (.name // "") else . end;
+    if type != "object" then error("bad")
+    elif ((.result.issue? // null) | type) != "object" then error("issue")
+    elif (((.result.issue.identifier? // null) | type) != "string" or (.result.issue.identifier | length) == 0) then error("identifier")
+    elif (.result.issue | has("labels") | not) or ((.result.issue.labels | type) != "array") then error("labels")
+    else
+      { key: $key,
+        found: true,
+        title: (.result.issue.title | clean_title),
+        url: (.result.issue.url | clean_url),
+        open: (if ((.result.issue.state? // null) | type) == "object" and ((.result.issue.state.type? // null) | type) == "string"
+               then (((.result.issue.state.type | ascii_downcase) as $s |
+                      if $s == "completed" or $s == "canceled" then false else true end))
+               else null end),
+        needsHuman: ([ .result.issue.labels[] | label_name ] | any(. == "needs-human"))
+      }
+    end
+  ' "$1" 2>/dev/null
+}
+
+parse_needs_list() { # FILE
+  jq -c --argjson policy "$policy_json" '
+    def KEY_RE: "^[A-Za-z0-9]+-[0-9]+$";
+    def clean_title:
+      if type == "string" then
+        (gsub("[[:cntrl:]]+"; " ") | .[0:200]) as $t
+        | if ($t | length) == 0 then null else $t end
+      else null end;
+    def clean_url: if type == "string" and test("^https://linear\\.app/[A-Za-z0-9._~%/-]+$") then . else null end;
+    def project_name:
+      if type == "object" then (if (.name | type) == "string" then .name else null end)
+      elif type == "string" then .
+      else null end;
+    if type != "object" or ((.result.issues? // null) | type) != "array" then error("issues")
+    else
+      (($policy.linear // {}) | if type == "object" then . else {} end) as $lin
+      | ($lin.projects // [] | if type == "array" then . else [] end) as $projects
+      | ($lin.excludedProjects // [] | if type == "array" then . else [] end) as $excluded
+      | .result.issues[]
+      | select(type == "object")
+      | (.identifier // null) as $id
+      | select(($id | type) == "string" and ($id | test(KEY_RE)))
+      | ((.project // null) | project_name) as $proj
+      | select(($proj == null) or (($excluded | index($proj)) == null and ($projects | index($proj)) != null))
+      | {issue: $id, title: (.title | clean_title), url: (.url | clean_url)}
+    end
+  ' "$1" 2>/dev/null
+}
+
+parse_prview() { # FILE KEY
+  jq -c --arg key "$2" '
+    if type != "object" or ((.state | type) != "string") or ((.isDraft | type) != "boolean") then error("shape")
+    else
+      { key: $key, failed: false,
+        state: (if .state == "merged" then "merged"
+                elif .state == "closed" then "closed"
+                elif .state == "open" then (if .isDraft then "draft" else "open" end)
+                else null end) }
+    end
+  ' "$1" 2>/dev/null
+}
+
+parse_prchecks() { # FILE KEY
+  jq -c --arg key "$2" '
+    if type != "array" then error("shape")
+    elif (all(.[]; (type == "object") and ((.state | type) == "string")
+              and (.state as $s | ["pass","fail","pending","other"] | index($s) != null))) | not then error("shape")
+    else
+      { key: $key, failed: false,
+        checks: (if length == 0 then "none"
+                 elif any(.[]; .state == "fail") then "failing"
+                 elif any(.[]; .state == "pending" or .state == "other") then "pending"
+                 elif all(.[]; .state == "pass") then "passing"
+                 else null end) }
+    end
+  ' "$1" 2>/dev/null
+}
+
+if [ "$REMOTE" = 1 ]; then
+  [ "$forge_load_failed" = 1 ] && forge_failed=1
+
+  if [ -n "$claims_ndjson" ]; then
+    linear_lookups=$(printf '%s' "$claims_ndjson" | jq -nr '
+      def TS: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$";
+      def KEY_RE: "^[A-Za-z0-9]+-[0-9]+$";
+      def ts: if (type == "string") and test(TS) then . else null end;
+      reduce inputs as $r ({seen: {}, list: []};
+        if .seen[$r.key] then . else .seen[$r.key] = true | .list += [$r] end
+      )
+      | .list
+      | map(
+          . as $rec
+          | ($rec.state // {}) as $s
+          | ([ $s.heartbeatAt, $s.stageStartedAt, $s.updatedAt, $s.startedAt ] | map(ts) | map(select(. != null))) as $tsl
+          | { key: $rec.key,
+              stage: (if ($s.stage | type) == "string" then $s.stage else null end),
+              lastProgressAt: (if ($tsl | length) > 0 then ($tsl | sort | last) else null end) }
+        )
+      | map(select((.key | type) == "string" and (.key | test(KEY_RE))))
+      | (map(select(.stage != "done" and .stage != "released")) | sort_by(.lastProgressAt // "") | reverse) as $active
+      | (map(select(.stage == "done" or .stage == "released")) | sort_by(.lastProgressAt // "") | reverse) as $rest
+      | ($active + $rest)[]
+      | .key
+    ' 2>/dev/null) || linear_lookups=""
+  fi
+
+  if [ -n "$claims_ndjson" ] && [ "$policy_json" != "null" ]; then
+    forge_lookups=$(printf '%s' "$claims_ndjson" | jq -nr --argjson policy "$policy_json" '
+      def TS: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$";
+      def SLUG: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$";
+      def KEY_RE: "^[A-Za-z0-9]+-[0-9]+$";
+      def ts: if (type == "string") and test(TS) then . else null end;
+      def int_or_null: if (type == "number") and . == floor then . else null end;
+      def nonempty_str: if (type == "string") and length > 0 then . else null end;
+      def repo_slug($v):
+        ($v.slug // ((if (($v.forge // "github") == "gitlab") then ($v.project // "") else ($v.github // "") end)
+          | if type == "string" then (split("/") | last // "" | ascii_downcase) else "" end))
+        | if (type == "string") and length > 0 and test(SLUG) then . else null end;
+      def repo_forge($v):
+        ($v.forge // "github") | if (type == "string") and length > 0 then . else null end;
+      def repo_url($v; $forge):
+        if $forge == "gitlab" then
+          (($v.host // "gitlab.com") | if type == "string" then . else "" end) as $h
+          | (($v.project // "") | if type == "string" then . else "" end) as $pr
+          | if ($h | test("^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$")) and ($pr | test("^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$"))
+            then "https://" + $h + "/" + $pr else null end
+        elif $forge == "github" then
+          (($v.github // "") | if type == "string" then . else "" end) as $g
+          | if $g | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$") then "https://github.com/" + $g else null end
+        else null end;
+      ($policy.repositories | if type == "object" then . else {} end) as $rd
+      | ($rd | to_entries | map(
+          .key as $name
+          | (.value | if type == "object" then . else {} end) as $v
+          | repo_forge($v) as $forge
+          | { name: (if ($name | type) == "string" then $name else "" end),
+              slug: repo_slug($v),
+              forge: $forge,
+              _github: (($v.github // null) | if (type == "string") and length > 0 then . else null end),
+              _gitlab_url: (if $forge == "gitlab" then repo_url($v; "gitlab") else null end) }
+        )) as $repos
+      | (($policy.linear // {}) | if type == "object" then . else {} end) as $lin
+      | ($lin.projects) as $projects_raw
+      | (if ($projects_raw | type) == "array" then ($projects_raw[0] // null) else null end) as $first_project
+      | reduce inputs as $r ({seen: {}, list: []};
+          if .seen[$r.key] then . else .seen[$r.key] = true | .list += [$r] end
+        )
+      | .list
+      | map(
+          . as $rec
+          | ($rec.state // {}) as $s
+          | (if $rec.origin == "new" then
+                (($repos | map(select(.slug != null and .slug == ($rec.repo_slug // null))) | .[0])
+                 // ($repos | map(select(.name == ($rec.repo_name // null))) | .[0]))
+             else
+                ($s.repo | nonempty_str) as $rp
+                | if $rp != null then
+                    ($repos | map(select(if .forge == "gitlab" then ._gitlab_url == $rp else ._github == $rp end)) | .[0])
+                  else
+                    ($repos | map(select($first_project != null and .name == $first_project)) | .[0])
+                  end
+             end) as $repo
+          | ($repo // {}) as $rr
+          | ([ $s.heartbeatAt, $s.stageStartedAt, $s.updatedAt, $s.startedAt ] | map(ts) | map(select(. != null))) as $tsl
+          | { key: $rec.key,
+              stage: (if ($s.stage | type) == "string" then $s.stage else null end),
+              lastProgressAt: (if ($tsl | length) > 0 then ($tsl | sort | last) else null end),
+              prNumber: ($s.prNumber | int_or_null),
+              forge: ($rr.forge // null),
+              repo_id: ($rr._github // null) }
+        )
+      | map(select((.key | type) == "string" and (.key | test(KEY_RE))
+                   and .prNumber != null and .forge == "github"
+                   and (.repo_id | type) == "string" and (.repo_id | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"))))
+      | (map(select(.stage != "done" and .stage != "released")) | sort_by(.lastProgressAt // "") | reverse) as $active
+      | (map(select(.stage == "done" or .stage == "released")) | sort_by(.lastProgressAt // "") | reverse) as $rest
+      | ($active + $rest)[]
+      | [.key, .repo_id, (.prNumber | tostring)] | @tsv
+    ' 2>/dev/null) || forge_lookups=""
+  fi
+
+  teams_list=""
+  if [ "$policy_json" != "null" ]; then
+    teams_list=$(printf '%s' "$policy_json" | jq -r '
+      ((.linear // {}) | if type == "object" then . else {} end) as $lin
+      | ($lin.teams // [])
+      | if type == "array" then .[0:5][] | select(type == "string" and length > 0) else empty end
+    ' 2>/dev/null) || teams_list=""
+  fi
+
+  if [ -z "$ORCA_TMP" ]; then
+    linear_failed=1
+    forge_failed=1
+  else
+    JOB_PIDS=()
+    JOB_KIND=()
+    JOB_KEY=()
+    JOB_FILE=()
+    linear_lookup_n=0
+    while IFS= read -r key; do
+      [ -n "$key" ] || continue
+      [ "$linear_lookup_n" -lt "$MAX_LINEAR_LOOKUPS" ] || break
+      linear_lookup_n=$((linear_lookup_n + 1))
+      lfile="$ORCA_TMP/job_linear_${linear_lookup_n}.out"
+      orca linear issue "$key" --json > "$lfile" 2>/dev/null &
+      JOB_PIDS+=("$!")
+      JOB_KIND+=("linear")
+      JOB_KEY+=("$key")
+      JOB_FILE+=("$lfile")
+    done <<< "$linear_lookups"
+
+    team_n=0
+    while IFS= read -r team; do
+      [ -n "$team" ] || continue
+      [ "$team_n" -lt 5 ] || break
+      team_n=$((team_n + 1))
+      nfile="$ORCA_TMP/job_needs_${team_n}.out"
+      orca linear list-issues --team "$team" --label needs-human --state open --limit 50 --json > "$nfile" 2>/dev/null &
+      JOB_PIDS+=("$!")
+      JOB_KIND+=("needs")
+      JOB_KEY+=("$team")
+      JOB_FILE+=("$nfile")
+    done <<< "$teams_list"
+
+    if [ "$forge_load_failed" = 0 ]; then
+      forge_lookup_n=0
+      while IFS=$'\t' read -r key repo_id num; do
+        [ -n "$key" ] || continue
+        [ "$forge_lookup_n" -lt "$MAX_FORGE_LOOKUPS" ] || break
+        forge_lookup_n=$((forge_lookup_n + 1))
+        vfile="$ORCA_TMP/job_prview_${forge_lookup_n}.out"
+        # shellcheck disable=SC2034 # bin/forge.sh's cr_* functions read FORGE at call time
+        ( FORGE=github; cr_view "$repo_id" "$num" state,isDraft ) > "$vfile" 2>/dev/null &
+        JOB_PIDS+=("$!")
+        JOB_KIND+=("prview")
+        JOB_KEY+=("$key")
+        JOB_FILE+=("$vfile")
+        cfile="$ORCA_TMP/job_prchecks_${forge_lookup_n}.out"
+        # shellcheck disable=SC2034 # bin/forge.sh's cr_* functions read FORGE at call time
+        ( FORGE=github; cr_checks "$repo_id" "$num" ) > "$cfile" 2>/dev/null &
+        JOB_PIDS+=("$!")
+        JOB_KIND+=("prchecks")
+        JOB_KEY+=("$key")
+        JOB_FILE+=("$cfile")
+      done <<< "$forge_lookups"
+    fi
+
+    wait_round "$REMOTE_TIMEOUT"
+
+    forge_view_ndjson=""
+    forge_checks_ndjson=""
+    for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do
+      kind=${JOB_KIND[i]}
+      key=${JOB_KEY[i]}
+      file=${JOB_FILE[i]}
+      case "$kind" in
+        linear)
+          row=""
+          if [ "${JOB_STATUS[i]}" = "0" ] && [ -s "$file" ]; then
+            row=$(parse_linear_issue "$file" "$key") || row=""
+          fi
+          if [ -n "$row" ]; then
+            linear_ndjson="${linear_ndjson}${row}"$'\n'
+          else
+            linear_failed=1
+            linear_ndjson="${linear_ndjson}$(jq -nc --arg key "$key" '{key: $key, found: false, title: null, url: null, open: null, needsHuman: null}')"$'\n'
+          fi
+          ;;
+        needs)
+          if [ "${JOB_STATUS[i]}" = "0" ] && [ -s "$file" ]; then
+            if rows=$(parse_needs_list "$file"); then
+              [ -z "$rows" ] || needs_ndjson="${needs_ndjson}${rows}"$'\n'
+            else
+              linear_failed=1
+            fi
+          else
+            linear_failed=1
+          fi
+          ;;
+        prview)
+          row=""
+          if [ "${JOB_STATUS[i]}" = "0" ] && [ -s "$file" ]; then
+            row=$(parse_prview "$file" "$key") || row=""
+          fi
+          if [ -z "$row" ]; then
+            forge_failed=1
+            row=$(jq -nc --arg key "$key" '{key: $key, failed: true, state: null}')
+          fi
+          forge_view_ndjson="${forge_view_ndjson}${row}"$'\n'
+          ;;
+        prchecks)
+          row=""
+          if [ "${JOB_STATUS[i]}" = "0" ] && [ -s "$file" ]; then
+            row=$(parse_prchecks "$file" "$key") || row=""
+          fi
+          if [ -z "$row" ]; then
+            forge_failed=1
+            row=$(jq -nc --arg key "$key" '{key: $key, failed: true, checks: null}')
+          fi
+          forge_checks_ndjson="${forge_checks_ndjson}${row}"$'\n'
+          ;;
+      esac
+    done
+
+    if [ -n "$forge_lookups" ] && [ "$forge_load_failed" = 0 ]; then
+      printf '%s' "$forge_view_ndjson" > "$ORCA_TMP/forge_view.ndjson"
+      printf '%s' "$forge_checks_ndjson" > "$ORCA_TMP/forge_checks.ndjson"
+      if ! forge_ndjson=$(printf '%s\n' "$forge_lookups" | jq -Rc \
+        --slurpfile view "$ORCA_TMP/forge_view.ndjson" \
+        --slurpfile checks "$ORCA_TMP/forge_checks.ndjson" '
+          split("\t")[0] as $key
+          | select($key != "")
+          | (($view | map(select(.key == $key)) | .[0]) // null) as $v
+          | (($checks | map(select(.key == $key)) | .[0]) // null) as $c
+          | { key: $key,
+              failed: ((if $v != null then $v.failed else true end) or (if $c != null then $c.failed else true end)),
+              state: (if $v != null then ($v.state // null) else null end),
+              checks: (if $c != null then ($c.checks // null) else null end) }
+        ' 2>/dev/null); then
+        forge_ndjson=""
+        forge_failed=1
+      fi
+    fi
+  fi
+fi
+
+linear_failed_json=false
+[ "$linear_failed" = 1 ] && linear_failed_json=true
+forge_failed_json=false
+[ "$forge_failed" = 1 ] && forge_failed_json=true
 orca_failed_json=false
 [ "$orca_failed" = 1 ] && orca_failed_json=true
 sweeps_available_json=false
@@ -427,7 +799,13 @@ jq -n \
   --slurpfile workers_in <(printf '%s' "$worker_ndjson") \
   --slurpfile workspaces_in <(printf '%s' "$workspace_ndjson") \
   --slurpfile sweeps_in <(printf '%s' "$sweeps_out_ndjson") \
+  --slurpfile linear_in <(printf '%s' "$linear_ndjson") \
+  --slurpfile needs_in <(printf '%s' "$needs_ndjson") \
+  --slurpfile forge_in <(printf '%s' "$forge_ndjson") \
   --argjson sweeps_available "$sweeps_available_json" \
+  --argjson remote "$REMOTE_JSON" \
+  --argjson linear_failed "$linear_failed_json" \
+  --argjson forge_failed "$forge_failed_json" \
   --argjson log_lines "$log_lines_json" \
   --argjson log_failed "$log_failed_json" \
   --argjson claims_failed "$claims_failed_json" \
@@ -556,6 +934,9 @@ def claim_out:
         }
     ]
   else null end) as $repos
+| ($linear_in | reduce .[] as $r ({}; if $r.found == true then .[$r.key] = $r else . end)) as $lmap
+| ($needs_in | reduce .[] as $r ({}; .[$r.issue] = $r)) as $nmap
+| ($forge_in | reduce .[] as $r ({}; .[$r.key] = $r)) as $pmap
 | ($workers_in | reduce .[] as $w ({}; .[$w.key] = $w.live)) as $live_by_key
 | (reduce $claims_in[] as $rec ({seen: {}, list: []};
     if .seen[$rec.key] then .
@@ -566,6 +947,8 @@ def claim_out:
     . as $rec
     | ($rec.state // {}) as $s
     | $rec.key as $key
+    | ($lmap[$key] // null) as $lin
+    | ($pmap[$key] // null) as $prinfo
     | (if ($live_by_key | has($key)) then $live_by_key[$key] else null end) as $live
     | (if $rec.origin == "new" then find_repo_new($repos; $rec)
        else find_repo_old($repos; $first_project; $s) end) as $repo
@@ -618,7 +1001,12 @@ def claim_out:
        $stage == "merge-queue" or $stage == "merging" or
        ($stage == "review" and $route == "bot" and $has_bot_reply)) as $nonworker_working
     | (if $stage == "done" then {status: "done", reason: "stage is done"}
-       elif $stage == "released" then {status: null, reason: null}
+       elif $stage == "released" then
+         (if ($linear_failed | not) and $lin != null and $lin.found == true and ($lin.open != null) then
+            (if $lin.open == false then {status: "done", reason: "released, ticket closed"}
+             elif $lin.needsHuman == true then {status: "needs-you-gave-up", reason: "released, ticket open with needs-human label"}
+             else {status: "requeued", reason: "requeued, ticket open without needs-human label"} end)
+          else {status: null, reason: null} end)
        elif $stage == "awaiting-approval" then {status: "needs-you-approve-merge", reason: "stage is awaiting-approval"}
        elif $on_hold and $no_blockers then {status: "needs-you-decision", reason: "on hold, no overlap or blocker recorded"}
        elif $on_hold then {status: "waiting-other-work", reason: "on hold, overlap or blocker recorded"}
@@ -662,8 +1050,8 @@ def claim_out:
     | ($s.prNumber | int_or_null) as $pr_number
     | {
         issue: $key,
-        title: null,
-        issueUrl: null,
+        title: (if $lin != null then ($lin.title // null) else null end),
+        issueUrl: (if $lin != null then ($lin.url // null) else null end),
         kind: (if $s.kind == "idea" then "idea" else "impl" end),
         repository: ($r.slug // null),
         stage: $stage,
@@ -695,8 +1083,8 @@ def claim_out:
           number: $pr_number,
           url: (if $pr_number != null and $r.forge == "github" and ($r.url // null) != null
                 then $r.url + "/pull/" + ($pr_number | tostring) else null end),
-          state: null,
-          checks: null
+          state: (if $prinfo != null then ($prinfo.state // null) else null end),
+          checks: (if $prinfo != null then ($prinfo.checks // null) else null end)
         },
         worker: {
           role: $role,
@@ -719,7 +1107,8 @@ def claim_out:
 | ([$all_claims[] | select(._finished | not)]) as $active_claims
 | ([$all_claims[] | select(._finished)]) as $finished_claims
 | (($active_claims + ($finished_claims | by_time_desc | .[0:50])) | by_time_desc) as $shown
-| ([$all_claims[] | select(._finished | not) |
+| ($all_claims | reduce .[] as $c ({}; .[$c.issue] = $c)) as $claim_map
+| (([$all_claims[] | select(._finished | not) |
     . as $c |
     (if $c.stage == "awaiting-approval" then
        {type: "approve-merge", issue: $c.issue, title: null,
@@ -728,8 +1117,33 @@ def claim_out:
     (if $c._onHold and $c._noBlockers then
        {type: "decision", issue: $c.issue, title: null, since: $c.stageStartedAt, url: null}
      else empty end)
-  ] | group_by(.issue)
-  | map(sort_by(if .type == "decision" then 0 else 1 end) | .[0])) as $queue
+  ] + [$needs_in[] | {
+       type: "needs-human",
+       issue: .issue,
+       title: .title,
+       since: ((($claim_map[.issue] // null) | if . != null then (.waitingSince // null) else null end)),
+       url: .url
+     }])
+  | group_by(.issue)
+  | map(sort_by(if .type == "needs-human" then 0 elif .type == "decision" then 1 else 2 end) | .[0])
+  | map(
+      . as $row
+      | ($lmap[$row.issue] // null) as $lin
+      | ($nmap[$row.issue] // null) as $need
+      | {
+          type: $row.type,
+          issue: $row.issue,
+          title: (if $row.title != null then $row.title
+                  elif $lin != null and $lin.title != null then $lin.title
+                  elif $need != null and $need.title != null then $need.title
+                  else null end),
+          since: $row.since,
+          url: (if $row.url != null then $row.url
+                elif $lin != null and $lin.url != null then $lin.url
+                elif $need != null and $need.url != null then $need.url
+                else null end)
+        }
+    )) as $queue
 | ($log_lines | sort_by([.time, .i]) | reverse | .[0:20]
    | map({time: .time, issue: .issue, type: .type, stage: .stage})) as $recent_list
 | (($policy == null) or $log_failed or $claims_failed) as $sf_failed
@@ -770,8 +1184,14 @@ def claim_out:
        state: (if $orca_failed then "failed" else "ok" end),
        readAt: $now,
        message: (if $orca_failed then "orca not reachable" else null end)},
-      {name: "linear", state: "not-requested", readAt: null, message: "remote not requested"},
-      {name: "forge", state: "not-requested", readAt: null, message: "remote not requested"}
+      {name: "linear",
+       state: (if $remote then (if $linear_failed then "failed" else "ok" end) else "not-requested" end),
+       readAt: (if $remote then $now else null end),
+       message: (if $remote then (if $linear_failed then "linear read failed" else null end) else "remote not requested" end)},
+      {name: "forge",
+       state: (if $remote then (if $forge_failed then "failed" else "ok" end) else "not-requested" end),
+       readAt: (if $remote then $now else null end),
+       message: (if $remote then (if $forge_failed then "github checks read failed" else null end) else "remote not requested" end)}
     ]
   }
 '
