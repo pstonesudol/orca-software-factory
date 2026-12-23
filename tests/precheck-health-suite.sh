@@ -441,10 +441,38 @@ run
 ok "a pending label removal does not override an owner hold" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
 
 defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalPrPending":true,"factoryLabelRemovalPr":7}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_THREADS=1
+ok "a pending pull request label removal with a needs-human label wakes the sweep" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+defaults; claims_reset
 claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalTicketPending":true}'
 open_prs "$(factory_pr '["needs-human"]' clean)"
 run STUB_THREADS=1
-ok "a pending label removal with a needs-human label wakes the sweep" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+ok "a ticket pending label removal does not vouch for a needs-human pull request label" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalTicketPending":true,"heldQuestions":["Which billing plan should apply?"]}'
+open_prs "$(factory_pr '[]' clean)"
+run
+ok "a pending label removal with an unanswered owner question does not wake the sweep" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released"}'
+mkdir -p "$SF/state/claims/test-app/ENG-1/pending-updates"
+printf '%s\n' '{"set":{"factoryLabelRemovalTicketPending":true}}' > "$SF/state/claims/test-app/ENG-1/pending-updates/update-1.json"
+open_prs "$(factory_pr '[]' clean)"
+run
+ok "a journaled pending label removal wakes the sweep when state.json has no record" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released"}'
+mkdir -p "$SF/state/claims/test-app/ENG-1/pending-updates"
+printf '%s\n' '{"set":{"factoryLabelRemovalPrPending":true,"factoryLabelRemovalPr":7}}' > "$SF/state/claims/test-app/ENG-1/pending-updates/update-1.json"
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_THREADS=1
+ok "a journaled pull request pending label removal is not read as an owner hold" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
 
 healthy; claims_reset
 run
@@ -549,6 +577,13 @@ open_prs '[{"number":25,"headBranch":"factory/ENG-25","labels":[],"mergeable":"c
 printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-25.json"
 run
 ok "a pending owner notification wakes the sweep so it can be retried" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+defaults; claims_reset
+claim ENG-28 '{"issue":"ENG-28","repo":"acme/test-app","stage":"released","ownerAskCommentPending":true,"heldQuestions":["Which billing plan should apply?"],"stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'
+open_prs '[{"number":28,"headBranch":"factory/ENG-28","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-28.json"
+run
+ok "a pending owner notification with an unanswered owner question does not wake the sweep" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
 
 # A bot code review inside its reply window is healthy work in flight (same BOTWAIT guard as recover.sh):
 # remediate skips it, so fixable PR blockers must not wake the sweep until the bot replies or the timeout passes.

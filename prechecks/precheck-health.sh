@@ -4,11 +4,11 @@
 # unknown stage), or an open pull request on a factory/ branch needs action (orphaned claim, conflict, failing CI,
 # unresolved review comments or a stalled head), or cleanup is pending.
 # A needs-human label on a factory pull request is not ignored outright: when its claim carries the factory release
-# marker or a pending factory label removal, with no owner hold or asked owner question taking precedence, the label
-# is factory-added and the pull request is checked like an unlabelled one. A security label is always ignored, and a
-# needs-human pull request with no claim directory or without the factory proof still does not wake the sweep.
+# marker or a pending factory pull request label removal, with no owner hold or asked owner question taking precedence,
+# the label is factory-added and the pull request is checked like an unlabelled one. A security label is always ignored,
+# and a needs-human pull request with no claim directory or without the factory proof still does not wake the sweep.
 # A claim with a pending factory label removal wakes the sweep even when its pull request is otherwise green and quiet,
-# so the removal retry gets a session.
+# so the removal retry gets a session; pending records journaled while the claim lock was busy count as pending too.
 # A quiet factory starts no session: healthy in-flight claims, held claims, awaiting approval with no signal and human
 # pull requests all exit 1. A Linear ticket In Progress with no claim directory is deliberately not counted: the playbook
 # asks the session to report those, never to act on them, so waking on them would wake every sweep forever.
@@ -39,8 +39,11 @@ NAMES=$(policy_projects) || err "cannot list repositories"
 jq -e '[.repositories[]|(.forge//"github")]|index("github")!=null' "$P" >/dev/null 2>&1 && { command -v gh >/dev/null 2>&1 || err "gh not found in PATH ($PATH)"; }
 jq -e '[.repositories[]|(.forge//"github")]|index("gitlab")!=null' "$P" >/dev/null 2>&1 && { command -v glab >/dev/null 2>&1 || err "glab not found in PATH ($PATH)"; }
 command -v orca >/dev/null 2>&1 || err "orca not found in PATH ($PATH)"
-ERRF=$(mktemp "${TMPDIR:-/tmp}/precheck-health.XXXXXX") || err "cannot create a temp file"
-trap 'rm -f "$ERRF"' EXIT
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/precheck-health.XXXXXX") || err "cannot create a temp directory"
+ERRF="$WORK/err"
+: > "$ERRF"
+trap 'rm -rf "$WORK"' EXIT
+STATE_SEQ=0
 AWAITING=$(jq -r '.merge.approval.awaitingLabel // "awaiting-merge-approval"' "$P") || err "cannot read merge.approval.awaitingLabel"
 has_claim() { # KEY -> 0 when a claim directory exists for KEY, current or legacy layout
   local key=$1 d
@@ -55,6 +58,28 @@ claim_state_file() { # KEY -> path of the claim state.json, current or legacy la
     [ -f "$d/state.json" ] && { printf '%s\n' "$d/state.json"; return 0; }
   done
   return 1
+}
+claim_effective_state() { # KEY -> state.json path, or a temp file folding in journaled pending updates
+  local key=$1 raw dir pd merged
+  local -a files
+  raw=$(claim_state_file "$key") || return 1
+  dir=${raw%/state.json}
+  pd="$dir/pending-updates"
+  if [ ! -d "$pd" ]; then printf '%s\n' "$raw"; return 0; fi
+  files=("$pd"/*.json)
+  if [ ! -e "${files[0]}" ]; then printf '%s\n' "$raw"; return 0; fi
+  STATE_SEQ=$((STATE_SEQ+1))
+  merged="$WORK/claim-$STATE_SEQ.json"
+  if jq -s '
+      .[0] as $s
+      | (.[1:] | map(.set // {}) | add // {}) as $sets
+      | $s + $sets
+    ' "$raw" "${files[@]}" > "$merged" 2>/dev/null; then
+    printf '%s\n' "$merged"
+    return 0
+  fi
+  rm -f "$merged"
+  printf '%s\n' "$raw"
 }
 
 # Ask the real remediation scripts what they would do. FORGE_READONLY=1 keeps the children read only:
@@ -115,17 +140,16 @@ while IFS= read -r FACTORY_PROJECT; do
       if [ "$PR_NEEDS_HUMAN" = 1 ]; then i=$((i+1)); continue; fi
       exit 0
     fi
-    CS=$(claim_state_file "$KEY" || true)
+    CS=$(claim_effective_state "$KEY" || true)
     CSTAGE=""
     if [ "$PR_NEEDS_HUMAN" = 1 ]; then
-      # The label is factory-added only with the factory release marker or a pending factory label removal, and no
+      # The label is factory-added only with the factory release marker or a pending pull request label removal, and no
       # owner hold or asked owner question taking precedence (the same gate bin/remediate.sh applies). Missing or
       # unreadable claim state counts as not factory-added.
       if [ -z "$CS" ]; then i=$((i+1)); continue; fi
       FACTORY_LABEL=$(jq -r '
         . as $s
         | ((.factoryReleaseReason // "") != ""
-            or .factoryLabelRemovalTicketPending == true
             or .factoryLabelRemovalPrPending == true)
           and (.onHold != true)
           and ((.ownerAskedAt // "") == "")
@@ -140,10 +164,14 @@ while IFS= read -r FACTORY_PROJECT; do
       # so bin/remediate.sh retries the removal before its pipeline-owned stage gate. An owner hold or asked owner
       # question keeps precedence, matching the owner notifications wake below.
       PENDING_LABEL_REMOVAL=$(jq -r '
-        (.onHold != true)
-        and ((.ownerAskedAt // "") == "")
-        and ((.factoryLabelRemovalTicketPending // false) == true
-          or (.factoryLabelRemovalPrPending // false) == true)
+        . as $s
+        | (.onHold != true)
+          and ((.ownerAskedAt // "") == "")
+          and (((($s.heldQuestions // []) | type) == "array"
+                and (($s.heldQuestions // []) | length) > 0
+                and (($s.heldAnswer // "") == "")) | not)
+          and ((.factoryLabelRemovalTicketPending // false) == true
+            or (.factoryLabelRemovalPrPending // false) == true)
       ' "$CS" 2>/dev/null) || PENDING_LABEL_REMOVAL=false
       if [ "$PENDING_LABEL_REMOVAL" = true ]; then exit 0; fi
       CSTAGE=$(jq -r '.stage // empty' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
@@ -184,11 +212,13 @@ while IFS= read -r FACTORY_PROJECT; do
       case "$CSTAGE" in
         done|claimed|triage|architect|spec|dev|qa) ;;
         *)
-          # onHold and ownerAskedAt mean the ticket is already with the owner: check those first, so a
-          # ticket that is already parked does not wake forever on a stale-review marker alone. A pending
-          # owner notification (the needs-human label or comment from remediate.sh still not delivered)
-          # is not yet "with the owner" and must still wake the sweep so it can be retried.
-          if [ "$(jq -r '.onHold // false' "$CS" 2>"$ERRF")" != true ] && [ -z "$(jq -r '.ownerAskedAt // empty' "$CS" 2>"$ERRF")" ]; then
+          # onHold, ownerAskedAt and an unanswered owner question mean the ticket is already with the owner:
+          # check those first, so a ticket that is already parked does not wake forever on a stale-review marker
+          # alone. A pending owner notification (the needs-human label or comment from remediate.sh still not
+          # delivered) is not yet "with the owner" and must still wake the sweep so it can be retried.
+          if [ "$(jq -r '.onHold // false' "$CS" 2>"$ERRF")" != true ] \
+            && [ -z "$(jq -r '.ownerAskedAt // empty' "$CS" 2>"$ERRF")" ] \
+            && [ "$(jq -r '(. as $s | (($s.heldQuestions // []) | type) == "array" and (($s.heldQuestions // []) | length) > 0 and (($s.heldAnswer // "") == ""))' "$CS" 2>"$ERRF")" != true ]; then
             if [ "$(jq -r '.ownerAskLabelPending // false' "$CS" 2>"$ERRF")" = true ] || [ "$(jq -r '.ownerAskCommentPending // false' "$CS" 2>"$ERRF")" = true ]; then exit 0; fi
             if [ "$(jq -r '.staleReviewPending // false' "$CS" 2>"$ERRF")" = true ]; then exit 0; fi
             REVS=$(cr_latest_reviews "$REPO" "$NUM" 2>"$ERRF"); RC=$?
