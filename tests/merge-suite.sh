@@ -338,6 +338,8 @@ case "$*" in
       if [ "$CNT" -le "$STUB_CI_FAIL_N" ]; then echo "gh: transient API error (simulated outage, call $CNT)" >&2; exit 1; fi
     fi
     CJSON="$STUB_CHECKS_JSON"; [ -n "$CJSON" ] || CJSON='[{"name":"build","state":"pass"},{"name":"test","state":"pass"}]'; echo "$CJSON"; exit 0;;
+  *"--json mergeStateStatus,mergeable,baseRefName,headRefOid"*) echo '{"mergeable":"'"${STUB_MERGE_STATE_PR:-behind}"'","baseBranch":"main","headSha":"'"$(gh_head)"'"}'; exit 0;;
+  "api repos/acme/test-app/branches/"*" --jq .commit.sha") echo "${STUB_BRANCH_TIP:-${STUB_NEW_MB:-newmb}}"; exit 0;;
   *"--json mergeStateStatus,mergeable"*) echo '{"mergeable":"clean"}'; exit 0;;
   *"--json baseRefName"*) echo '{"baseBranch":"main"}'; exit 0;;
   *"--json headRefOid"*) echo "{\"headSha\":\"$(gh_head)\"}"; exit 0;;
@@ -456,6 +458,7 @@ exit 0
 EOS
 cat > "$T/stub/sleep" <<'EOS'
 #!/bin/bash
+echo "sleep $*" >> "$STUB_LOG"
 if [ "${STUB_JUDGE_BLOCK:-0}" = 1 ]; then /bin/sleep 0.05; fi
 exit 0
 EOS
@@ -1233,6 +1236,22 @@ sed '/^\[ -n "\$VERIFIED_HEAD" \]/s/^/VERIFIED_HEAD=""; /' "$T/merge.real" > "$S
 rc=$(GH_TRY_FAST=1 run)
 mv "$T/merge.real" "$SF/bin/merge.sh"; chmod +x "$SF/bin/merge.sh"
 ok "the no verified head guard exits 6 with its reason and never calls merge" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'no verified head sha was recorded before merging PR 5' '$T/out' && ! grep -q '^gh pr merge' '$STUB_LOG'"
+
+echo "--- DEV-593: merge time update from base only when behind, skipped when already up to date"
+dev593_fresh() { echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST592"; rm -f "$STUB_HEAD_FILE"; : > "$SF/logs/factory.jsonl"; }
+dev593_fresh
+rc=$(GH_TRY_FAST=1 run)
+ok "(a) behind at merge time calls pr update-branch, waits 60 seconds, re-reads checks and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -q 'pr update-branch' '$STUB_LOG' && grep -qx 'sleep 60' '$STUB_LOG' && grep -q '^update from base: Updated branch$' '$T/out' && [ \$(grep -c 'statusCheckRollup' '$STUB_LOG') -ge 3 ]"
+dev593_fresh
+rc=$(GH_TRY_FAST=1 STUB_MERGE_STATE_PR=clean STUB_BRANCH_TIP=basetip000 STUB_OLD_MB=basetip000 run)
+ok "(b) already up to date never calls pr update-branch, never sleeps 60, re-reads checks and still merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && ! grep -q 'pr update-branch' '$STUB_LOG' && ! grep -q '^sleep 60' '$STUB_LOG' && [ \$(grep -c 'statusCheckRollup' '$STUB_LOG') -ge 3 ]"
+ok "(b) prints and logs the skip line" "grep -q '^update from base: skipped, PR 5 is already up to date with main$' '$T/out' && grep -q 'update from base: skipped, PR 5 is already up to date with main' '$SF/logs/factory.jsonl'"
+dev593_fresh
+rc=$(GH_TRY_FAST=1 STUB_MERGE_STATE_PR=conflict run)
+ok "(c) a conflict reported before the update exits 4 with no update call and no merge" "[ $rc = 4 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'pr update-branch' '$STUB_LOG' && grep -q 'merge conflicts with main, remediation needed' '$T/out'"
+dev593_fresh
+rc=$(GH_TRY_FAST=1 STUB_MERGE_STATE_PR=unknown run)
+ok "(d) unknown at merge time still updates the branch, waits 60 seconds and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -q 'pr update-branch' '$STUB_LOG' && grep -qx 'sleep 60' '$STUB_LOG'"
 unset STUB_APPROVED
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

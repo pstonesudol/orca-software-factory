@@ -128,7 +128,7 @@ while IFS= read -r FACTORY_PROJECT; do
       fi
     fi
     MERGEABLE=$(printf '%s\n' "$PR" | jq -r '.mergeable // empty') || err "cannot read mergeability of $REPO#$NUM"
-    case "$MERGEABLE" in conflict|behind|unknown) exit 0;; esac
+    case "$MERGEABLE" in conflict|unknown) exit 0;; esac
     CHECKS=$(cr_checks "$REPO" "$NUM" 2>"$ERRF"); RC=$?
     # GitLab's FG_CHECKS_FATAL (3) is a permanent, actionable CI failure (a pipeline that ended with no jobs, or
     # CI switched off), not a transient read error: wake the sweep so remediation can run instead of exiting 2.

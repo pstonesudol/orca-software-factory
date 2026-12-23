@@ -330,14 +330,22 @@ until "$B/lock.sh" acquire merge-queue "merge-$K-pr$PR" 60; do "$B/claimctl.sh" 
 HAVE_Q=1
 "$B/claimctl.sh" set-stage "$K" merging
 wait_ci || fail "CI not green before update: $WAIT_CI_MSG"
-UBS=$(cr_update_from_base "$R" "$PR"); ubs_rc=$?
-# Both forges report a failed branch update as a nonzero exit with nothing useful on stdout (GitHub's update call,
-# GitLab's rebase call, an unreadable status, a timeout, or an unconfirmed base), and must be treated as an API error
-# to retry, never silently taken as "updated".
-[ $ubs_rc -eq 0 ] || api_error "could not update PR $PR from $BASE_BRANCH"
-echo "update from base: $UBS"
-if [ "$UBS" = conflict ]; then fail "merge conflicts with $BASE_BRANCH, remediation needed" 4; fi
-sleep 60
+MST=$(merge_state_pr "$R" "$PR")
+case "$MST" in
+  conflict) fail "merge conflicts with $BASE_BRANCH, remediation needed" 4;;
+  behind|unknown)
+    UBS=$(cr_update_from_base "$R" "$PR"); ubs_rc=$?
+    # Both forges report a failed branch update as a nonzero exit with nothing useful on stdout (GitHub's update call,
+    # GitLab's rebase call, an unreadable status, a timeout, or an unconfirmed base), and must be treated as an API error
+    # to retry, never silently taken as "updated".
+    [ $ubs_rc -eq 0 ] || api_error "could not update PR $PR from $BASE_BRANCH"
+    echo "update from base: $UBS"
+    if [ "$UBS" = conflict ]; then fail "merge conflicts with $BASE_BRANCH, remediation needed" 4; fi
+    sleep 60;;
+  *)
+    echo "update from base: skipped, PR $PR is already up to date with $BASE_BRANCH"
+    log "$K" merge "update from base: skipped, PR $PR is already up to date with $BASE_BRANCH";;
+esac
 wait_ci || fail "CI not green after update-branch: $WAIT_CI_MSG"
 for _ in 1 2 3 4 5 6; do st=$(retry cr_view "$R" "$PR" mergeable | jq -r .mergeable); case "$st" in unknown) sleep 15;; *) break;; esac; done
 echo "state: $st"

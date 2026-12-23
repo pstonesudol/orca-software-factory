@@ -851,16 +851,20 @@ merge_state_pr() {
   printf 'unknown\n'
   return 0
 }
-# refuse_if_unmergeable KEY STATE WHAT REMEDY is the single mergeability decision point. conflict and behind
-# print one line, log it and exit 2; unknown prints its line, logs it and proceeds. Every other state (clean,
-# blocked, unstable, draft, has_hooks, ...) proceeds silently. REMEDY is the full one line message for the state.
+# refuse_if_unmergeable KEY STATE WHAT REMEDY is the single mergeability decision point. Only a conflict refuses:
+# it prints the remedy line, logs it and exits 2. behind prints its line, logs that it merges cleanly and proceeds;
+# unknown prints its line, logs it and proceeds. Every other state (clean, blocked, unstable, draft, has_hooks, ...)
+# proceeds silently. REMEDY is the full one line message for the state.
 refuse_if_unmergeable() {
   local K=$1 ST=$2 WHAT=$3 REMEDY=$4
   case "$ST" in
-    conflict|behind)
+    conflict)
       printf '%s\n' "$REMEDY"
-      log "$K" mergeability "refused to $WHAT (state: $ST)"
+      log "$K" mergeability "refused to $WHAT (state: conflict)"
       exit 2;;
+    behind)
+      printf '%s\n' "$REMEDY"
+      log "$K" mergeability "behind the base but merges cleanly; proceeding to $WHAT";;
     unknown)
       printf '%s\n' "$REMEDY"
       log "$K" mergeability "mergeability unknown; proceeding to $WHAT";;

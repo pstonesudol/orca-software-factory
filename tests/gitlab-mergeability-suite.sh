@@ -74,16 +74,16 @@ ok "clean: the diff base was confirmed against the target branch head" "grep -q 
 ok "clean: nothing is refused or logged unknown" "! grep -q 'refusing' '$T/log/r1' && ! grep -q 'state: unknown' '$T/log/r1'"
 ok "clean: records the bot route" "[ \"\$(field ENG-1 reviewRoute)\" = bot ]"
 
-echo "--- behind: mergeable detailed_merge_status with a stale diff base refuses and leaves the claim untouched"
+echo "--- behind: mergeable detailed_merge_status with a stale diff base proceeds with the review request"
 fresh_claim ENG-2
-BEFORE=$(cat "$SFT/state/claims/widgets/ENG-2/state.json")
-: > "$STUB_LOG"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; GH_TRY_FAST=1 STUB_DMS=mergeable STUB_BASE_SHA=oldbase STUB_TARGET_HEAD=newhead "$SFT/bin/review-stage.sh" start ENG-2 9 > "$T/log/r2" 2>&1 || rc=$?
-ok "behind: start exits 2" "[ $rc = 2 ]"
-ok "behind: message names the update-branch step" "grep -q '^refusing to request a review for ENG-2: PR 9 is behind main (state: behind). No review was requested.' '$T/log/r2' && grep -q 'Run the update-branch step first (bin/run.sh ENG-2 fix <model>, the pr-maintenance stage, updates the branch from main and pushes)' '$T/log/r2' && grep -q 'bin/review-stage.sh start ENG-2 9 again' '$T/log/r2'"
+ok "behind: start exits 0" "[ $rc = 0 ]"
+ok "behind: message says it merges cleanly and requests the review anyway" "grep -q '^PR 9 is behind main (state: behind) but merges cleanly; requesting the review anyway.$' '$T/log/r2' && ! grep -q 'refusing' '$T/log/r2'"
 ok "behind: the target branch head was read" "grep -q 'repository/branches/main' '$STUB_LOG'"
-ok "behind: sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
-ok "behind: leaves the claim untouched" "[ \"\$(cat '$SFT/state/claims/widgets/ENG-2/state.json')\" = '$BEFORE' ]"
+ok "behind: sends the review request" "grep -q '^orca orchestration send ' '$STUB_LOG'"
+ok "behind: records the bot route and review fields" "[ \"\$(field ENG-2 reviewRoute)\" = bot ] && [ -n \"\$(field ENG-2 botSentAt)\" ] && [ \"\$(field ENG-2 botMsgId)\" = msg-1 ] && [ \"\$(field ENG-2 botChatId)\" = chat-1 ]"
+ok "behind: logs the behind state" "grep -q '\"stage\":\"mergeability\"' '$SFT/logs/factory.jsonl' && grep -q 'behind the base but merges cleanly; proceeding to request a review' '$SFT/logs/factory.jsonl'"
 ok "behind: releases the claim lock" "[ ! -d '$SFT/state/locks/claim-widgets-ENG-2' ]"
 
 echo "--- conflict wins over behind: a conflicting detailed_merge_status refuses without consulting ancestry"
@@ -108,28 +108,28 @@ ok "unknown ancestry: the request is sent anyway" "grep -q '^orca orchestration 
 ok "unknown ancestry: logs the unknown state" "grep -q '\"stage\":\"mergeability\"' '$SFT/logs/factory.jsonl' && grep -q 'mergeability unknown; proceeding to request a review' '$SFT/logs/factory.jsonl'"
 ok "unknown ancestry: records the bot route" "[ \"\$(field ENG-4 reviewRoute)\" = bot ]"
 
-echo "--- need_rebase: GitLab's own behind bucket refuses without an extra ancestry read"
+echo "--- need_rebase: GitLab's own behind bucket proceeds without an extra ancestry read"
 fresh_claim ENG-5
 : > "$STUB_LOG"
 rc=0; GH_TRY_FAST=1 STUB_DMS=need_rebase STUB_BASE_SHA=basehead1 STUB_TARGET_HEAD=basehead1 "$SFT/bin/review-stage.sh" start ENG-5 9 > "$T/log/r5" 2>&1 || rc=$?
-ok "need_rebase: start exits 2" "[ $rc = 2 ]"
-ok "need_rebase: message names the update-branch step" "grep -q '^refusing to request a review for ENG-5: PR 9 is behind main (state: behind). No review was requested.' '$T/log/r5'"
-ok "need_rebase: sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
+ok "need_rebase: start exits 0" "[ $rc = 0 ]"
+ok "need_rebase: message says it merges cleanly and requests the review anyway" "grep -q '^PR 9 is behind main (state: behind) but merges cleanly; requesting the review anyway.$' '$T/log/r5' && ! grep -q 'refusing' '$T/log/r5'"
+ok "need_rebase: sends the review request" "grep -q '^orca orchestration send ' '$STUB_LOG'"
+ok "need_rebase: records the bot route" "[ \"\$(field ENG-5 reviewRoute)\" = bot ]"
 ok "need_rebase: no diff-base ancestry read is needed" "! grep -q 'repository/branches/main' '$STUB_LOG'"
 
-echo "--- reported behind with a failing ancestry read still refuses: behind is never downgraded to unknown"
+echo "--- reported behind with a failing ancestry read still proceeds: behind is never downgraded to unknown"
 fresh_claim ENG-14
-BEFORE=$(cat "$SFT/state/claims/widgets/ENG-14/state.json")
 : > "$STUB_LOG"
 rc=0; GH_TRY_FAST=1 STUB_DMS=need_rebase STUB_BASE_SHA=basehead1 STUB_TARGET_HEAD=basehead1 STUB_BRANCH_FAIL=1 "$SFT/bin/review-stage.sh" start ENG-14 9 > "$T/log/r14" 2>&1 || rc=$?
-ok "gitlab reported behind with failing ancestry read: start exits 2" "[ $rc = 2 ]"
-ok "gitlab reported behind with failing ancestry read: message names the update-branch step and not unknown" "grep -q '^refusing to request a review for ENG-14: PR 9 is behind main (state: behind). No review was requested.' '$T/log/r14' && ! grep -q 'state: unknown' '$T/log/r14'"
+ok "gitlab reported behind with failing ancestry read: start exits 0" "[ $rc = 0 ]"
+ok "gitlab reported behind with failing ancestry read: message says merges cleanly and not unknown" "grep -q '^PR 9 is behind main (state: behind) but merges cleanly; requesting the review anyway.$' '$T/log/r14' && ! grep -q 'state: unknown' '$T/log/r14'"
 ok "gitlab reported behind with failing ancestry read: no ancestry read is needed" "! grep -q 'repository/branches/main' '$STUB_LOG'"
-ok "gitlab reported behind with failing ancestry read: sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
-ok "gitlab reported behind with failing ancestry read: leaves the claim untouched" "[ \"\$(cat '$SFT/state/claims/widgets/ENG-14/state.json')\" = '$BEFORE' ]"
+ok "gitlab reported behind with failing ancestry read: sends the review request" "grep -q '^orca orchestration send ' '$STUB_LOG'"
+ok "gitlab reported behind with failing ancestry read: records the bot route" "[ \"\$(field ENG-14 reviewRoute)\" = bot ]"
 ok "gitlab reported behind with failing ancestry read: releases the claim lock" "[ ! -d '$SFT/state/locks/claim-widgets-ENG-14' ]"
 
-echo "--- other non-conflict states: unstable, blocked, draft and not_approved are refused when behind and allowed when up to date"
+echo "--- other non-conflict states: unstable, blocked, draft and not_approved proceed when behind or up to date"
 for spec in "6 unstable" "7 blocked" "8 draft_status" "9 not_approved" "10 unstable" "11 blocked" "12 draft_status" "13 not_approved"; do
   set -- $spec; key="ENG-$1"; dms=$2
   fresh_claim "$key"
@@ -137,10 +137,11 @@ for spec in "6 unstable" "7 blocked" "8 draft_status" "9 not_approved" "10 unsta
   case "$key" in
     ENG-6|ENG-7|ENG-8|ENG-9)
       rc=0; GH_TRY_FAST=1 STUB_DMS="$dms" STUB_BASE_SHA=oldbase STUB_TARGET_HEAD=newhead "$SFT/bin/review-stage.sh" start "$key" 9 > "$T/log/r$1" 2>&1 || rc=$?
-      ok "gitlab $dms behind: start exits 2" "[ $rc = 2 ]"
-      ok "gitlab $dms behind: message has the prefix and names the update-branch step" "grep -q '^refusing to request a review for $key: PR 9 is behind main (state: behind). No review was requested.' '$T/log/r$1' && grep -q 'Run the update-branch step first' '$T/log/r$1'"
+      ok "gitlab $dms behind: start exits 0" "[ $rc = 0 ]"
+      ok "gitlab $dms behind: message says it merges cleanly and requests the review anyway" "grep -q '^PR 9 is behind main (state: behind) but merges cleanly; requesting the review anyway.$' '$T/log/r$1' && ! grep -q 'refusing' '$T/log/r$1'"
       ok "gitlab $dms behind: the target branch head was read" "grep -q 'repository/branches/main' '$STUB_LOG'"
-      ok "gitlab $dms behind: sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
+      ok "gitlab $dms behind: sends the review request" "grep -q '^orca orchestration send ' '$STUB_LOG'"
+      ok "gitlab $dms behind: records the bot route" "[ \"\$(field $key reviewRoute)\" = bot ]"
       ok "gitlab $dms behind: releases the claim lock" "[ ! -d '$SFT/state/locks/claim-widgets-$key' ]";;
     *)
       rc=0; GH_TRY_FAST=1 STUB_DMS="$dms" STUB_BASE_SHA=basehead1 STUB_TARGET_HEAD=basehead1 "$SFT/bin/review-stage.sh" start "$key" 9 > "$T/log/r$1" 2>&1 || rc=$?
