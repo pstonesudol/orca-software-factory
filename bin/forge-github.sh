@@ -9,7 +9,7 @@
 _fg_gh_names() { case "$1" in
   number) echo number;; url) echo url;; state) echo state;; title) echo title;; body) echo body;;
   headSha) echo headRefOid;; headBranch) echo headRefName;; baseBranch) echo baseRefName;;
-  labels) echo labels;; mergedAt) echo mergedAt;; mergeCommitSha) echo mergeCommit;;
+  labels) echo labels;; mergedAt) echo mergedAt;; createdAt) echo createdAt;; mergeCommitSha) echo mergeCommit;;
   files) echo files;; mergeable) echo "mergeStateStatus mergeable";;
   isFork) echo isCrossRepository;; canPush) echo maintainerCanModify;; isDraft) echo isDraft;;
   *) echo "";;
@@ -17,7 +17,7 @@ esac; }
 _fg_gh_jq() { case "$1" in
   number) echo ".number";; url) echo ".url";; state) echo "(.state|ascii_downcase)";;
   title) echo ".title";; body) echo ".body";; headSha) echo ".headRefOid";; headBranch) echo ".headRefName";;
-  baseBranch) echo ".baseRefName";; labels) echo "[.labels[].name]";; mergedAt) echo ".mergedAt";;
+  baseBranch) echo ".baseRefName";; labels) echo "[.labels[].name]";; mergedAt) echo ".mergedAt";; createdAt) echo ".createdAt";;
   # "// empty" inside an object value is the empty generator: when mergeCommit is null (every open, unmerged PR) the whole
   # {...} object this expression sits in produces no output at all, not a null field. Use "// null" so the field is always
   # present, just null when there is no merge commit yet.
@@ -268,6 +268,73 @@ forge_github_repo_info() { # REPO -> {defaultBranch, permission, mergePipelines,
 
 forge_github_auth_check() { gh auth status >/dev/null 2>&1; }
 forge_github_whoami() { gh api user --jq .login; }
+
+forge_github_pr_commits() { # REPO NUM -> [{sha,parents,message,committedAt}]
+  local out rc
+  # The pull commits endpoint is the only one that reports each commit's parents; --paginate --jq emits one object per
+  # line across every page, which jq -s reassembles into one array after gh's own exit code has been checked.
+  out=$(gh api "repos/$1/pulls/$2/commits" --paginate --jq \
+    '.[] | {sha, parents: [.parents[].sha], message: .commit.message, committedAt: (.commit.committer.date // .commit.author.date // null)}')
+  rc=$?
+  [ $rc -eq 0 ] || return $rc
+  printf '%s\n' "$out" | jq -s '.'
+}
+
+forge_github_ci_runs() { # REPO NUM -> [{id,name,createdAt,startedAt,completedAt,headSha,conclusion,jobs:[{id,name,createdAt,startedAt,completedAt,conclusion}]}]
+  local repo=$1 num=$2 view rc branch sha isfork query runid jobs out n i
+  view=$(cr_view "$repo" "$num" "headBranch,headSha,isFork"); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  branch=$(printf '%s\n' "$view" | jq -r '.headBranch // empty'); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  [ -n "$branch" ] || { echo "forge-github: pull request $num has no head branch" >&2; return 1; }
+  sha=$(printf '%s\n' "$view" | jq -r '.headSha // empty'); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  isfork=$(printf '%s\n' "$view" | jq -r '.isFork // false'); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  # A fork pull request's head branch lives in the fork, not this repository: querying this repository by a branch name
+  # like "main" would return the base repository's own runs. Use the pull request's head sha for a fork instead, and
+  # keep only runs on that sha. URL-encode a branch name so a slash or other reserved character cannot change the query.
+  if [ "$isfork" = true ]; then
+    [ -n "$sha" ] || { echo "forge-github: pull request $num has no head sha" >&2; return 1; }
+    query="head_sha=$sha&per_page=100"
+  else
+    query="branch=$(printf '%s' "$branch" | jq -Rsr @uri)&per_page=100"
+  fi
+  out=$(gh api "repos/$repo/actions/runs?$query" --paginate --jq \
+    '.workflow_runs[] | {id, name, createdAt: .created_at, startedAt: .run_started_at, completedAt: (.completed_at // .updated_at // null), headSha: .head_sha, conclusion: .conclusion}')
+  rc=$?
+  [ $rc -eq 0 ] || return $rc
+  out=$(printf '%s\n' "$out" | jq -s '.') || return 1
+  if [ "$isfork" = true ]; then
+    out=$(printf '%s' "$out" | jq -c --arg sha "$sha" '[.[] | select(.headSha == $sha)]') || return 1
+  fi
+  n=$(printf '%s' "$out" | jq 'length') || return 1
+  # Runner queue wait comes from each job's own started_at minus created_at: a run's run_started_at is recorded when
+  # the run begins, before a runner is assigned, and on a re-run it still carries the original run's creation gap.
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    runid=$(printf '%s' "$out" | jq -r ".[$i].id // empty") || return 1
+    [ -n "$runid" ] || { echo "forge-github: a workflow run of pull request $num has no id" >&2; return 1; }
+    jobs=$(gh api "repos/$repo/actions/runs/$runid/jobs?per_page=100" --paginate --jq \
+      '.jobs[] | {id, name, createdAt: .created_at, startedAt: (.started_at // null), completedAt: (.completed_at // null), conclusion: (.conclusion // null)}')
+    rc=$?
+    [ $rc -eq 0 ] || return $rc
+    jobs=$(printf '%s\n' "$jobs" | jq -s '.') || return 1
+    out=$(printf '%s' "$out" | jq -c --argjson i "$i" --argjson j "$jobs" '.[$i].jobs=$j') || return 1
+    i=$((i+1))
+  done
+  printf '%s\n' "$out"
+}
+
+forge_github_label_events() { # REPO NUM LABEL -> [{label,action,at}]
+  local out rc
+  # Filter the label after slurping, with --arg, so a label name can never become part of the jq program text.
+  out=$(gh api "repos/$1/issues/$2/events" --paginate --jq \
+    '.[] | select(.event == "labeled" or .event == "unlabeled") | {label: (.label.name // null), action: .event, at: .created_at}')
+  rc=$?
+  [ $rc -eq 0 ] || return $rc
+  printf '%s\n' "$out" | jq -s --arg label "$3" '[.[] | select(.label == $label)]'
+}
 
 # ---- writes ----
 forge_github_create() { gh pr create -R "$1" --base "$2" --head "$3" --title "$4" --body-file "$5"; }
