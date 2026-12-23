@@ -1083,6 +1083,8 @@ fresh_claim
 rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 run)
 ok "no preMergeStatus: reaches DRY_MERGE with no status read and no ci: macos label" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && ! grep -q '/commits/.*/status' '$STUB_LOG' && ! grep -q 'ci: macos' '$STUB_LOG'"
 
+pms_pol
+
 # Missing status, label added, then the requested run passes: proceeds to merge without requesting a second run.
 rm -f "$T/macos-count"
 fresh_claim
@@ -1091,7 +1093,6 @@ ok "missing macOS status: label added once, then the run passes and reaches DRY_
 rm -f "$T/macos-count"
 
 # Status already passing on the head: merge proceeds and no second macOS run is requested.
-pms_pol
 fresh_claim
 rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success run)
 ok "passing macOS status on the head: reaches DRY_MERGE and never adds the label" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && [ ! -e '$STUB_LOG.merge' ] && grep -q '/commits/abc123/status' '$STUB_LOG' && ! grep -q -- '--add-label ci: macos' '$STUB_LOG'"
