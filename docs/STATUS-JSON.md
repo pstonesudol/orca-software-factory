@@ -4,15 +4,15 @@ This document defines the output of `bin/status.sh --json`, the read-only status
 
 ## What the command is and what it is not
 
-`bin/status.sh` does not exist yet. This document is the contract a later implementation ticket must satisfy, and the example files under `docs/status-examples/` are invented outputs of that contract.
+`bin/status.sh --json` implements version 1 of this contract. The example files under `docs/status-examples/` are invented outputs of that contract.
 
-When implemented, the command will be read only. It reads factory files under `~/.orca/software-factory`, local Orca data (workspace and worker listings), and on `--json --remote` also Linear titles and labels and forge check results. It writes nothing, starts no worker, stops no worker, changes no label, and merges nothing.
+The command is read only. It reads factory files under `~/.orca/software-factory` (policy, claims and logs), local Orca workspace, worker and automation listings, and on `--json --remote` also Linear titles and labels and forge check results. It writes nothing, starts no worker, stops no worker, changes no label, and merges nothing.
 
 A consumer that cannot run the command must report that the status command is missing. It must not read `~/.orca/software-factory` internals directly or infer status from internal files.
 
 ## Modes
 
-`bin/status.sh --json` does not exist yet. The planned command has two modes:
+The command has two modes:
 
 | Mode | Reads | Suggested use |
 | -- | -- | -- |
@@ -22,6 +22,12 @@ A consumer that cannot run the command must report that the status command is mi
 One measured Orca workspace list took about 1.7 seconds and returned about 490 KB. A plugin answer is limited to 1 MB. The command must therefore trim heavily: it projects only the fields in this contract and never passes Orca or forge payloads through unchanged.
 
 The `Mode` column in the field reference uses `both` for fields filled in `--json` and `--json --remote`, and `--remote` for fields filled only when `--remote` is passed.
+
+## First implementation
+
+The first implementation fills only the `factory-files` source, from the policy, claim state and `logs/factory.jsonl` tail under `~/.orca/software-factory`. The `orca`, `linear` and `forge` sources are `not-requested`, so `sweeps` is `null`, `claims[].worker.live` and `claims[].workspace.name` are `null`, `claims[].title`, `claims[].issueUrl`, `ownerQueue[].title` and `ownerQueue[].url` are `null`, and `claims[].pr.state` and `claims[].pr.checks` are `null`. `--remote` is refused with exit 2 and a message on stderr, so a local-only answer is never mistaken for a remote one.
+
+In this implementation a released claim has `status`, `statusReason`, `needsOwner` and `ownerAction` all `null`, because rules 2, 3 and 4 need Linear. An active claim in a worker stage that is inside its ordinary stage deadline also has `status`, `statusReason`, `needsOwner` and `ownerAction` all `null`, because deciding between `working` and `stuck` needs `worker.live` from Orca. A worker stage waiting on pending checks within the CI limit is decidable from local files: rule 10's CI exemption applies without worker liveness, so it reports `at-risk` past 70 percent of the CI limit and `working` otherwise. `ownerQueue` carries only the locally decidable `approve-merge` and `decision` rows.
 
 ## Versioning
 
@@ -160,7 +166,7 @@ Stages `awaiting-approval`, `done` and `released` never time out. A held claim o
 
 A claim in stage `review` with `reviewRoute` `bot` and no `botReplyAt` is on the bot reply timer, not the ordinary stage timeout: `timeoutAt` is `botSentAt` plus `bot_reply_timeout` in `bin/lib.sh` (policy `stageRouting.botReplyTimeoutMinutes`, default 10 minutes), converted to the UTC string format. `bin/recover.sh` names this window explicitly ("bot review running inside stageRouting.botReplyTimeoutMinutes") and, once a claim with no live worker is past it, switches `reviewRoute` to `worker-fallback` and relaunches the stage rather than leaving the bot wait open indefinitely. `timeoutAt` is `null` when `botSentAt` is missing.
 
-For `ci-wait`, and for any other active stage whose pull request has pending checks, the CI limit is `limits.ciWaitMaxMinutes` measured from the PR head push time read from the forge on `--remote`, falling back to the claim's `ciWaitStartedAt` when the push time cannot be read (and in `--json` mode, where the forge is not read). The fallback timer is tied to `ciWaitHead`: in `--remote` mode `ciWaitStartedAt` applies only when `ciWaitHead` equals the PR head read from the forge; when `ciWaitHead` is missing or names a different head, the old timer is stale and is not used, so the start time is unknown and `timeoutAt` is `null` until a new cycle starts. In `--json` mode the forge head is not read, so a recorded `ciWaitStartedAt` is used as recorded. `bin/watchdog.sh` and `bin/recover.sh` call `ci_wait_info` for any stage with a PR that has pending checks, not only `ci-wait`, so a `fix`, `review` or `pr-maintenance` claim waiting on CI is held to this limit rather than `stageTimeoutMinutes`. In `--json` mode the forge is not read, so pending checks are known only when the claim records `ciWaitStartedAt`; otherwise the ordinary stage limit applies. That same start time defines both `timeoutAt` and the 70 percent at-risk threshold for every claim on the CI limit. `lastProgressAt` and `heartbeatAt` never move the CI deadline, because `bin/watchdog.sh` writes a heartbeat on each sweep while checks are pending. If neither the push time nor `ciWaitStartedAt` is known, the `ci-wait` deadline is unknown and `timeoutAt` is `null`.
+For `ci-wait`, and for any other active stage whose pull request has pending checks, the CI limit is `limits.ciWaitMaxMinutes` measured from the PR head push time read from the forge on `--remote`, falling back to the claim's `ciWaitStartedAt` when the push time cannot be read (and in `--json` mode, where the forge is not read). The fallback timer is tied to `ciWaitHead`: in `--remote` mode `ciWaitStartedAt` applies only when `ciWaitHead` equals the PR head read from the forge; when `ciWaitHead` is missing or names a different head, the old timer is stale and is not used, so the start time is unknown and `timeoutAt` is `null` until a new cycle starts. In `--json` mode the forge head is not read, so a recorded `ciWaitStartedAt` is used as recorded. `bin/watchdog.sh` and `bin/recover.sh` call `ci_wait_info` for any stage with a PR that has pending checks, not only `ci-wait`, so a `fix`, `review` or `pr-maintenance` claim waiting on CI is held to this limit rather than `stageTimeoutMinutes`. In `--json` mode the forge is not read, so pending checks are known only when the claim records a usable `ciWaitStartedAt`: a `ci-wait` claim without one has an unknown deadline, reports `timeoutAt` `null` and is not marked stuck or at risk from the ordinary stage limit, while any other active stage without one uses the ordinary stage limit. That same start time defines both `timeoutAt` and the 70 percent at-risk threshold for every claim on the CI limit. `lastProgressAt` and `heartbeatAt` never move the CI deadline, because `bin/watchdog.sh` writes a heartbeat on each sweep while checks are pending. If neither the push time nor `ciWaitStartedAt` is known, the `ci-wait` deadline is unknown and `timeoutAt` is `null`.
 
 `bin/watchdog.sh` and `bin/recover.sh` also exempt a claim from release or relaunch when its pull request head was pushed within `limits.stageTimeoutMinutes` (`CI_PUSH_AGE` within the stage limit). That fresh-push exemption extends the ordinary stage deadline to the PR head push time plus `stageTimeoutMinutes` when the push time is later than `lastProgressAt` and is read on `--remote`; in `--json` mode the push time is not read, so the ordinary stage deadline stays `lastProgressAt` plus `stageTimeoutMinutes`.
 
@@ -207,7 +213,7 @@ Origin: policy `models`, claim `dispatchId`, `logs/factory.jsonl` and local Orca
 | -- | -- | -- | -- | -- |
 | `role` | string or null | Role expected for the current stage or the last worker role | both | The stage has no worker role or it is unknown |
 | `live` | boolean or null | True when Orca reports the current dispatch as not settled | both | Orca could not be read |
-| `model` | string or null | Model id from the `worker_start` log line or policy | both | No worker model recorded |
+| `model` | string or null | Model id from the `worker_start` log line or policy: `models[<role>][0]`, or `ideas.models.design[0]` for `idea-design` and `ideas.models.criteria[0]` for `idea-criteria` | both | No worker model recorded |
 
 ### `claims[].workspace`
 
@@ -216,7 +222,7 @@ Origin: `worktree_of()` in `bin/lib.sh` (a local Orca workspace directory lookup
 | Field | Type | Meaning | Mode | Null meaning |
 | -- | -- | -- | -- | -- |
 | `name` | string or null | Worktree directory name from `worktree_of()` | both | No matching workspace directory found |
-| `branch` | string or null | Claim branch, usually `factory/<issue>` | both | No matching workspace directory or branch recorded |
+| `branch` | string or null | Claim branch, usually `factory/<issue>`; null for idea claims, which create no branch | both | No matching workspace directory or branch recorded |
 
 ### `ownerQueue[]`
 
@@ -311,7 +317,7 @@ Rule 12 is the fallback for every active claim that matched no earlier rule. It 
 
 Rules 8 and 9 are themselves bounded by a deadline, so neither leaves a claim waiting forever. A bot review reply wait (rule 8's second clause) ends at `botSentAt` plus the bot reply timeout; once that deadline passes and the claim still has no live worker, it no longer matches rule 8 and instead falls to rule 10 (Stuck), matching `bin/recover.sh`, which relaunches the stage on the worker-fallback route rather than leaving the bot wait open. A `merge-queue` or `merging` claim (rule 9) stops matching rule 9 once it is past its time limit and falls to rule 10 the same way `bin/watchdog.sh` and `bin/recover.sh` release or relaunch it after the ordinary idle check, subject to the same pending-CI and fresh-push exemptions rule 10 already carries. Rule 10's exemptions for pending CI within its budget and for a recent push are not proposals: `bin/watchdog.sh` and `bin/recover.sh` keep a claim alive under both conditions today, for every active stage including `merge-queue` and `merging`, so a status command that reports those claims stuck without checking the exemptions would disagree with the running factory.
 
-For an ordinary active stage, the applicable limit is `limits.stageTimeoutMinutes` (45 minutes) measured from `lastProgressAt`, or from the PR head push time on `--remote` when that push time is later, matching the fresh-push exemption in `bin/watchdog.sh` and `bin/recover.sh`; the at-risk threshold is 70 percent of it (about 31 of 45 minutes). For `ci-wait`, and for any other active stage whose pull request has pending checks, the applicable limit is `limits.ciWaitMaxMinutes` (60 minutes), measured from the PR head push time read from the forge, or from the claim's `ciWaitStartedAt` when the push time cannot be read and `ciWaitHead` matches the current head, as `ci_wait_info` in `bin/lib.sh` measures it. `bin/watchdog.sh` and `bin/recover.sh` apply that limit to any stage with a pending-check pull request, so a `fix`, `review` or `pr-maintenance` claim waiting on CI is not judged against `stageTimeoutMinutes`. The CI at-risk threshold is 70 percent of 60 minutes (42 minutes). Neither the CI deadline nor its threshold moves with `lastProgressAt` or `heartbeatAt`. In `--json` mode the forge is not read, so the fresh-push time is unknown and the fresh-push exemption is not applied; pending checks are known only when the claim records `ciWaitStartedAt`.
+For an ordinary active stage, the applicable limit is `limits.stageTimeoutMinutes` (45 minutes) measured from `lastProgressAt`, or from the PR head push time on `--remote` when that push time is later, matching the fresh-push exemption in `bin/watchdog.sh` and `bin/recover.sh`; the at-risk threshold is 70 percent of it (about 31 of 45 minutes). For `ci-wait`, and for any other active stage whose pull request has pending checks, the applicable limit is `limits.ciWaitMaxMinutes` (60 minutes), measured from the PR head push time read from the forge, or from the claim's `ciWaitStartedAt` when the push time cannot be read and `ciWaitHead` matches the current head, as `ci_wait_info` in `bin/lib.sh` measures it. `bin/watchdog.sh` and `bin/recover.sh` apply that limit to any stage with a pending-check pull request, so a `fix`, `review` or `pr-maintenance` claim waiting on CI is not judged against `stageTimeoutMinutes`. The CI at-risk threshold is 70 percent of 60 minutes (42 minutes). Neither the CI deadline nor its threshold moves with `lastProgressAt` or `heartbeatAt`. In `--json` mode the forge is not read, so the fresh-push time is unknown and the fresh-push exemption is not applied; pending checks are known only when the claim records `ciWaitStartedAt`, and a `ci-wait` claim without a usable `ciWaitStartedAt` has an unknown deadline instead of the ordinary stage limit.
 
 The thresholds are a starting proposal, not a fixed constant. In the measured run, 90 percent of build stages reached the next recorded event within 23.6 minutes, yet five of ten active tickets were past 31 minutes when that was measured. Expect to tune the 70 percent threshold later; tuning it is a documented change and not a contract break.
 
@@ -371,8 +377,8 @@ Rows are de-duplicated by `issue`. `title` and `url` are null when Linear was no
 
 `sources[]` always has one row for each of `factory-files`, `orca`, `linear` and `forge`.
 
-- `factory-files`: policy, claims, logs and automations under `~/.orca/software-factory`. Read in both modes.
-- `orca`: local Orca workspace and worker listings. Read in both modes.
+- `factory-files`: policy, claims and logs under `~/.orca/software-factory`. Read in both modes.
+- `orca`: local Orca workspace, worker and automation listings. Read in both modes.
 - `linear`: Linear titles, labels and issue state. Read only with `--remote`; otherwise state is `not-requested`.
 - `forge`: GitHub checks or GitLab pipeline state. Read only with `--remote`; otherwise state is `not-requested`.
 
