@@ -6,15 +6,16 @@
 #   install [options]   install the factory into ~/.orca/software-factory
 #   add-repo [options]  append one project to an existing install
 #   upgrade [options]   refresh an existing install from this template
+#   update [options]    pause intake, wait for running work, upgrade and run doctor
 #   doctor [options]    read-only health check of an installed factory
 #   version             show the version of this command and of the installed factory
 #   help                show this help
 #
-# install, add-repo and upgrade run setup/init.sh; doctor runs setup/doctor.sh.
+# install, add-repo and upgrade run setup/init.sh; update runs setup/update.sh; doctor runs setup/doctor.sh.
 # Options and exit codes pass through unchanged, for example: orca-factory install --dry-run.
 set -u
 unset CDPATH
-usage() { sed -n '2,14p' "$SELF" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,15p' "$SELF" | sed 's/^# \{0,1\}//'; }
 resolve_self() { # print the absolute real path of this script, following symbolic links
   local self="$0" hops=0 dir link
   case "$self" in
@@ -50,7 +51,7 @@ refuse_extra_subcommand() { # refuse a bare init.sh subcommand word after the wr
   for a in "$@"; do
     case "$a" in
       -*) ;;
-      add-repo|upgrade)
+      add-repo|upgrade|update)
         echo "orca-factory: unexpected subcommand '$a'; run 'orca-factory $a' instead" >&2
         exit 2;;
     esac
@@ -116,6 +117,9 @@ case "$CMD" in
   upgrade)
     refuse_extra_subcommand "$@"
     exec bash "$ROOT/setup/init.sh" upgrade "$@"
+    ;;
+  update)
+    exec bash "$ROOT/setup/update.sh" "$@"
     ;;
   doctor)
     exec bash "$ROOT/setup/doctor.sh" "$@"

@@ -32,16 +32,17 @@ The installer takes six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, 
 
 ### The `orca-factory` command
 
-`setup/orca-factory.sh` is one entry point for the setup scripts. It has six subcommands:
+`setup/orca-factory.sh` is one entry point for the setup scripts. It has seven subcommands:
 
 - `install` runs `setup/init.sh`.
 - `add-repo` runs `setup/init.sh add-repo`.
 - `upgrade` runs `setup/init.sh upgrade`.
+- `update` runs `setup/update.sh`: pauses intake, waits for running work, upgrades, runs doctor and turns intake back on.
 - `doctor` runs `setup/doctor.sh`.
 - `version` shows the version of the command and of the installed factory.
 - `help` shows the usage text.
 
-The options and exit codes are those of `setup/init.sh` and `setup/doctor.sh`, passed through unchanged, so `--dry-run`, `--force`, `--offline` and `--sf DIR` work as they do there. `orca-factory version` prints both versions and, when they differ, names `orca-factory upgrade` as the next step:
+The options and exit codes are those of `setup/init.sh`, `setup/update.sh` and `setup/doctor.sh`, passed through unchanged, so `--dry-run`, `--force`, `--offline`, `--yes` and `--sf DIR` work as they do there. `orca-factory version` prints both versions and, when they differ, names `orca-factory upgrade` as the next step:
 
 ```text
 orca-factory 0.1.0 (/opt/homebrew/Cellar/orca-factory/0.1.0/libexec/setup/orca-factory.sh)
@@ -71,7 +72,8 @@ setup/init.sh upgrade
 `upgrade` reads the project values from your installed `intake-policy.json`, so it does not prompt or need the six environment variables. It renders each installable file from the current template and three-way merges it against your installed file using `snapshot/` as the base, so local edits are kept whenever they merge cleanly. Safety rules:
 
 - Run `--dry-run` first. It lists every file that would change and writes nothing.
-- The policy is never changed by `upgrade`. It refuses to run while a claim is active; finish or release active claims first.
+- The policy is never changed by `upgrade`. It refuses to run while work is running: an active claim that is not parked, a parked claim with a live worker, or a held `merge-queue`, `e2e` or per-PR lock. A claim that is on hold or awaiting approval with no live worker does not block an upgrade. Use `orca-factory update` to pause intake, wait for work to drain, upgrade and resume in one command.
+- `orca-factory update --dry-run` shows what it would wait for and what the upgrade would change, and writes nothing. `orca-factory update` pauses intake with an owner, reason and expiry in `state/intake-pause.json` (never by changing `enabled`), waits for running work up to `--timeout-minutes` (120 by default), takes the `install` lock and checks for running work again, backs up every file the upgrade will change, runs `setup/init.sh upgrade`, runs `setup/doctor.sh`, and clears its own pause on exit, interruption or failure. An expired pause clears itself on the next read, and a pause owned by somebody else is never cleared or overwritten. A failed upgrade restores the backup and prints the restore command; a doctor FAIL exits nonzero without rolling back. The command refuses without a terminal or `--yes`, and `--reason`, `--poll-seconds` and `--offline` are available.
 - Every file that is replaced is backed up first to `backups/upgrade-<timestamp>/`. Files left unchanged or in conflict are not backed up as replaced.
 - A file whose local edits cannot be merged cleanly is left unchanged and reported as `CONFLICT`; the upgrade exits nonzero and the other clean files still upgrade.
 - The snapshot is updated only for files that were actually upgraded, and `snapshot/manifest.json` is rebuilt with the new checksums, template commit and template `version` next to `templateCommit`. A clean full upgrade advances that recorded `version` to the template's `VERSION` and clears any incomplete upgrade. An upgrade that leaves conflicts keeps the previously recorded `version` and also records the version it was installing as `incompleteVersion`; it reports that the version was not advanced. A later full upgrade that finishes without conflicts records the new `version` and clears `incompleteVersion`. A selected-subset apply through `bin/install-fix.sh` keeps the recorded version fields unchanged. If an installed file already matches the new template (for example the template adopted a local edit), the installed file is left untouched and only its snapshot copy advances so the next upgrade uses the right merge base.

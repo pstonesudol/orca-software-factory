@@ -1,0 +1,383 @@
+#!/bin/bash
+# setup/update.sh: pause intake, wait for running work, upgrade the live factory, run doctor and resume intake.
+# Run from the template checkout; the target defaults to ~/.orca/software-factory and SF_TARGET overrides it.
+# Options:
+#   --dry-run              show what it would wait for and what the upgrade would change, then exit
+#   --timeout-minutes N    give up after N minutes and change nothing (default 120)
+#   --poll-seconds N       seconds between running work checks (default 30)
+#   --reason TEXT          reason recorded in the intake pause (default: orca-factory update)
+#   --yes                  confirm the install without a terminal (required for a non-interactive real run)
+#   --offline              pass --offline to setup/doctor.sh
+# The command pauses intake with its own owner and expiry, holds the install lock for the upgrade, restores
+# the backup on a failed upgrade, and clears its own pause on exit, interruption or failure.
+set -u
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+TARGET="${SF_TARGET:-$HOME/.orca/software-factory}"
+DRY=0; TIMEOUT_MIN=120; POLL_SECONDS=30; REASON="orca-factory update"; YES=0; OFFLINE=0
+LOCK_BIN="$TARGET/bin/lock.sh"
+OWNER="orca-factory-update:$$"
+LOCK_HELD=0; LOCK_FALLBACK=0; PAUSE_SET=0
+
+usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY=1; shift;;
+    --timeout-minutes)
+      [ $# -ge 2 ] || { echo "update: --timeout-minutes needs a value" >&2; exit 2; }
+      TIMEOUT_MIN=$2; shift 2;;
+    --timeout-minutes=*) TIMEOUT_MIN=${1#*=}; shift;;
+    --poll-seconds)
+      [ $# -ge 2 ] || { echo "update: --poll-seconds needs a value" >&2; exit 2; }
+      POLL_SECONDS=$2; shift 2;;
+    --poll-seconds=*) POLL_SECONDS=${1#*=}; shift;;
+    --reason)
+      [ $# -ge 2 ] || { echo "update: --reason needs a value" >&2; exit 2; }
+      REASON=$2; shift 2;;
+    --reason=*) REASON=${1#*=}; shift;;
+    --yes) YES=1; shift;;
+    --offline) OFFLINE=1; shift;;
+    -h|--help) usage; exit 0;;
+    *) echo "unknown option: $1" >&2; usage >&2; exit 2;;
+  esac
+done
+case "$TIMEOUT_MIN" in ''|*[!0-9]*) echo "update: --timeout-minutes must be a number: $TIMEOUT_MIN" >&2; exit 2;; esac
+case "$POLL_SECONDS" in ''|*[!0-9]*) echo "update: --poll-seconds must be a number: $POLL_SECONDS" >&2; exit 2;; esac
+
+# ---- 1. Target and owner presence ----
+[ -f "$TARGET/intake-policy.json" ] || { echo "update: refusing: no install at $TARGET (missing intake-policy.json)" >&2; exit 1; }
+[ -f "$TARGET/snapshot/manifest.json" ] || { echo "update: refusing: no install snapshot at $TARGET/snapshot/manifest.json" >&2; exit 1; }
+if [ "$DRY" = 0 ] && [ "$YES" = 0 ] && [ ! -t 0 ]; then
+  echo "update: refusing: run in a terminal or pass --yes to confirm this install" >&2
+  exit 1
+fi
+
+iso_to_epoch_local() {
+  date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$1" +%s 2>/dev/null && return 0
+  [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 1
+  date -u -d "$1" +%s 2>/dev/null
+}
+epoch_to_iso_local() { date -u -r "$1" +%FT%TZ 2>/dev/null || date -u -d "@$1" +%FT%TZ; }
+
+scan_running_work() { # TARGET sets RUNNING_NAMES and PARKED_NAMES
+  local target=$1 f stage onhold dispatch stopped parked live_worker d name l names skipped
+  names=""; skipped=""
+  if [ -d "$target/state/claims" ]; then
+    while IFS= read -r f; do
+      [ -f "$f" ] || continue
+      stage=$(jq -r '.stage // ""' "$f" 2>/dev/null) || continue
+      case "$stage" in done|released|"") continue;; esac
+      onhold=$(jq -r '.onHold == true' "$f" 2>/dev/null) || onhold=false
+      dispatch=$(jq -r '.dispatchId // ""' "$f" 2>/dev/null) || dispatch=""
+      stopped=$(jq -r '.stoppedDispatchId // ""' "$f" 2>/dev/null) || stopped=""
+      parked=0
+      if [ "$onhold" = true ] || [ "$stage" = awaiting-approval ]; then parked=1; fi
+      live_worker=0
+      if [ -n "$dispatch" ] && [ "$stopped" != "$dispatch" ]; then live_worker=1; fi
+      d=${f%/state.json}
+      name=${d##*/}
+      if [ "$parked" = 0 ] || [ "$live_worker" = 1 ]; then
+        names+="$name"$'\n'
+      else
+        skipped+="$name"$'\n'
+      fi
+    done < <(find "$target/state/claims" -type f -name state.json -print 2>/dev/null | sort)
+  fi
+  for l in merge-queue e2e; do
+    if [ -x "$target/bin/lock.sh" ]; then
+      if "$target/bin/lock.sh" show "$l" >/dev/null 2>&1; then names+="$l"$'\n'; fi
+    elif [ -d "$target/state/locks/$l" ]; then
+      names+="$l"$'\n'
+    fi
+  done
+  shopt -s nullglob
+  for d in "$target"/state/locks/pr-*; do
+    [ -d "$d" ] || continue
+    name=${d##*/}
+    if [[ "$name" =~ ^pr-[0-9]+$ ]]; then
+      names+="$name"$'\n'
+      continue
+    fi
+    if [ -x "$target/bin/lock.sh" ]; then
+      if "$target/bin/lock.sh" show "$name" >/dev/null 2>&1; then names+="$name"$'\n'; fi
+    elif [ -d "$d" ]; then
+      names+="$name"$'\n'
+    fi
+  done
+  RUNNING_NAMES=$(printf '%s' "$names" | tr '\n' ' ' | sed 's/ *$//')
+  PARKED_NAMES=$(printf '%s' "$skipped" | tr '\n' ' ' | sed 's/ *$//')
+}
+
+fdry_plan() { # runs setup/init.sh upgrade --dry-run without the running work refusal, since update waits first
+  SF_TARGET="$TARGET" SF_UPGRADE_IGNORE_RUNNING=1 bash "$HERE/setup/init.sh" upgrade --dry-run 2>&1
+}
+plan_files_from() { # PLAN_OUT
+  printf '%s\n' "$1" | awk '
+    $1=="WOULD" && $2=="UPGRADE" && NF>=3 { print $3 }
+    $1=="WOULD" && $2=="ADD" && NF>=3 { print $3 }
+    $1=="WOULD" && $2=="REFRESH" && $3=="SNAPSHOT" && NF>=4 { print $4 }
+  ' | sort -u
+}
+
+# ---- 2. Plan ----
+PLAN_OUT=$(fdry_plan) || true
+scan_running_work "$TARGET"
+INITIAL_RUNNING="$RUNNING_NAMES"
+WAITED_ANY=0
+WAITED_NAMES=""
+if [ "$DRY" = 1 ]; then
+  echo "update dry run: target $TARGET"
+  if [ -n "$RUNNING_NAMES" ]; then
+    echo "update dry run: would wait for: $RUNNING_NAMES"
+  else
+    echo "update dry run: would wait for: nothing running"
+  fi
+  if [ -n "$PARKED_NAMES" ]; then
+    echo "update dry run: parked claims skipped: $PARKED_NAMES"
+  fi
+  echo "update dry run: would pause intake for $((TIMEOUT_MIN + 30)) minutes"
+  if [ -n "$PLAN_OUT" ]; then printf '%s\n' "$PLAN_OUT"; fi
+  echo "update dry run: nothing written, no pause set, no lock taken"
+  exit 0
+fi
+if [ -n "$INITIAL_RUNNING" ]; then WAITED_NAMES="$INITIAL_RUNNING"; WAITED_ANY=1; fi
+
+# ---- 3 and 4. Pause and trap for release and resume ----
+pause_set() { # MINUTES
+  local minutes=$1 pfile tmp now exp set_at exp_at owner exp_epoch
+  if [ -x "$TARGET/bin/intake-pause.sh" ]; then
+    local out
+    if out=$(FACTORY_SF="$TARGET" "$TARGET/bin/intake-pause.sh" set "$OWNER" "$REASON" "$minutes" 2>&1); then
+      return 0
+    fi
+    [ -n "$out" ] && printf '%s\n' "$out" >&2
+    return 1
+  fi
+  pfile="$TARGET/state/intake-pause.json"
+  mkdir -p "$TARGET/state" || return 1
+  if [ -f "$pfile" ]; then
+    owner=$(jq -r 'if (.owner|type)=="string" then .owner else "" end' "$pfile" 2>/dev/null)
+    exp_at=$(jq -r 'if (.expiresAt|type)=="string" then .expiresAt else "" end' "$pfile" 2>/dev/null)
+    exp_epoch=""
+    [ -n "$exp_at" ] && exp_epoch=$(iso_to_epoch_local "$exp_at" 2>/dev/null) || exp_epoch=""
+    now=$(date -u +%s)
+    if [ -n "$owner" ] && [ -n "$exp_epoch" ] && [ "$now" -lt "$exp_epoch" ] && [ "$owner" != "$OWNER" ]; then
+      echo "intake pause is owned by $owner until $exp_at" >&2
+      return 1
+    fi
+  fi
+  now=$(date -u +%s); exp=$((now + minutes * 60))
+  set_at=$(epoch_to_iso_local "$now"); exp_at=$(epoch_to_iso_local "$exp")
+  tmp=$(mktemp "$TARGET/state/.intake-pause.json.XXXXXX") || return 1
+  if jq -nc --arg owner "$OWNER" --arg reason "$REASON" --arg setAt "$set_at" --arg expiresAt "$exp_at" \
+    '{owner:$owner,reason:$reason,setAt:$setAt,expiresAt:$expiresAt}' > "$tmp" && mv -f "$tmp" "$pfile"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+clear_pause_own() {
+  local pfile="$TARGET/state/intake-pause.json" owner
+  if [ -x "$TARGET/bin/intake-pause.sh" ]; then
+    FACTORY_SF="$TARGET" "$TARGET/bin/intake-pause.sh" clear "$OWNER" >/dev/null 2>&1 || true
+    return 0
+  fi
+  [ -f "$pfile" ] || return 0
+  owner=$(jq -r 'if (.owner|type)=="string" then .owner else "" end' "$pfile" 2>/dev/null)
+  if [ "$owner" = "$OWNER" ]; then
+    rm -f "$pfile" 2>/dev/null || true
+  fi
+  return 0
+}
+release_lock() {
+  [ "${LOCK_HELD:-0}" = 1 ] || return 0
+  if [ "${LOCK_FALLBACK:-0}" = 1 ]; then
+    rm -rf "$TARGET/state/locks/install"
+  elif [ -x "$LOCK_BIN" ]; then
+    "$LOCK_BIN" release install "$OWNER" >/dev/null 2>&1 || true
+  fi
+  LOCK_HELD=0
+  LOCK_FALLBACK=0
+}
+cleanup() {
+  local rc=$?
+  trap - EXIT INT TERM
+  release_lock
+  if [ "${PAUSE_SET:-0}" = 1 ]; then
+    clear_pause_own
+    PAUSE_SET=0
+  fi
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if ! pause_set "$((TIMEOUT_MIN + 30))"; then
+  echo "update: could not pause intake; nothing changed" >&2
+  exit 1
+fi
+PAUSE_SET=1
+
+# ---- 5 and 6. Wait for running work, take the install lock and check again ----
+DEADLINE=$(( $(date -u +%s) + TIMEOUT_MIN * 60 ))
+LAST_NAMES=""
+add_waited() {
+  local n
+  for n in $1; do
+    case " $WAITED_NAMES " in *" $n "*) ;; *) WAITED_NAMES="${WAITED_NAMES:+$WAITED_NAMES }$n";; esac
+  done
+}
+acquire_lock() {
+  LOCK_FALLBACK=0
+  if [ -x "$LOCK_BIN" ]; then
+    "$LOCK_BIN" acquire install "$OWNER" >/dev/null 2>&1
+    return $?
+  fi
+  local lockdir="$TARGET/state/locks/install"
+  mkdir -p "$TARGET/state/locks" || return 1
+  if mkdir "$lockdir" 2>/dev/null; then
+    if ( set -C; : > "$lockdir/token" ) 2>/dev/null; then
+      printf '{"owner":"%s","since":"%s"}\n' "$OWNER" "$(date -u +%FT%TZ)" > "$lockdir/owner.json" 2>/dev/null || true
+      LOCK_FALLBACK=1
+      return 0
+    fi
+    rm -rf "$lockdir"
+  fi
+  return 1
+}
+while :; do
+  while :; do
+    scan_running_work "$TARGET"
+    if [ -z "$RUNNING_NAMES" ]; then break; fi
+    WAITED_ANY=1
+    add_waited "$RUNNING_NAMES"
+    if [ "$RUNNING_NAMES" != "$LAST_NAMES" ]; then
+      echo "waiting for running work: $RUNNING_NAMES"
+      LAST_NAMES=$RUNNING_NAMES
+    fi
+    NOW=$(date -u +%s)
+    if [ "$NOW" -ge "$DEADLINE" ]; then
+      echo "gave up after $TIMEOUT_MIN minutes; still running: $RUNNING_NAMES" >&2
+      exit 1
+    fi
+    sleep "$POLL_SECONDS"
+  done
+  if ! acquire_lock; then
+    HELD=$("$LOCK_BIN" show install 2>/dev/null || true)
+    echo "update: could not acquire the install lock (held by ${HELD:-unknown})" >&2
+    exit 1
+  fi
+  LOCK_HELD=1
+  scan_running_work "$TARGET"
+  if [ -z "$RUNNING_NAMES" ]; then break; fi
+  WAITED_ANY=1
+  add_waited "$RUNNING_NAMES"
+  echo "running work appeared before the install lock was taken: $RUNNING_NAMES; waiting"
+  release_lock
+done
+
+# ---- 7. Back up every file the dry run named, plus the snapshot manifest ----
+if [ "$WAITED_ANY" = 1 ]; then
+  PLAN_OUT=$(fdry_plan) || true
+fi
+PLAN_FILES=$(plan_files_from "$PLAN_OUT")
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+BK="$TARGET/backups/update-$STAMP"
+base_bk="$BK"; n=1
+while [ -e "$BK" ]; do BK="$base_bk-$n"; n=$((n+1)); done
+if ! mkdir -p "$BK"; then
+  echo "update: could not create backup folder $BK" >&2
+  exit 1
+fi
+: > "$BK/added.txt" || { echo "update: could not write $BK/added.txt" >&2; exit 1; }
+backup_rel() { # REL relative to TARGET
+  local rel=$1
+  if [ -f "$TARGET/$rel" ]; then
+    mkdir -p "$BK/$(dirname "$rel")" || return 1
+    cp -p "$TARGET/$rel" "$BK/$rel" || return 1
+  else
+    printf '%s\n' "$rel" >> "$BK/added.txt" || return 1
+  fi
+  return 0
+}
+while IFS= read -r rel; do
+  [ -n "$rel" ] || continue
+  backup_rel "$rel" || { echo "update: failed to back up $rel" >&2; exit 1; }
+  backup_rel "snapshot/$rel" || { echo "update: failed to back up snapshot/$rel" >&2; exit 1; }
+done <<< "$PLAN_FILES"
+sort -u "$BK/added.txt" -o "$BK/added.txt" || true
+mkdir -p "$BK/snapshot" || { echo "update: could not create backup snapshot folder" >&2; exit 1; }
+cp -p "$TARGET/snapshot/manifest.json" "$BK/snapshot/manifest.json" || {
+  echo "update: failed to back up snapshot/manifest.json" >&2
+  exit 1
+}
+ADDED_DELETE=""
+while IFS= read -r rel; do
+  [ -n "$rel" ] || continue
+  ADDED_DELETE="$ADDED_DELETE $(printf '%q' "$TARGET/$rel")"
+done < "$BK/added.txt"
+ROLLBACK_CMD="cp -pR $(printf '%q' "$BK")/. $(printf '%q' "$TARGET")/ && rm -f $(printf '%q' "$TARGET/added.txt")$ADDED_DELETE"
+restore_backup() {
+  local rel
+  ( cd "$BK" && find . -type f ! -name added.txt -print ) | while IFS= read -r p; do
+    rel=${p#./}
+    mkdir -p "$TARGET/$(dirname "$rel")" || exit 1
+    cp -p "$BK/$rel" "$TARGET/$rel" || exit 1
+  done || return 1
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    rm -f "$TARGET/$rel" || return 1
+  done < "$BK/added.txt"
+  return 0
+}
+
+# ---- 8. Upgrade, restoring the backup on failure ----
+UP_OUT=$(SF_TARGET="$TARGET" bash "$HERE/setup/init.sh" upgrade 2>&1); UP_RC=$?
+printf '%s\n' "$UP_OUT"
+if [ "$UP_RC" != 0 ]; then
+  echo "update: upgrade failed (exit $UP_RC)" >&2
+  if restore_backup; then
+    echo "update: restored the live factory from $BK" >&2
+  else
+    echo "update: automatic restore failed; run the rollback command below" >&2
+  fi
+  echo "Backup: $BK"
+  echo "Rollback: $ROLLBACK_CMD"
+  exit 1
+fi
+
+# ---- 9. Doctor ----
+if [ "$OFFLINE" = 1 ]; then
+  DOC_OUT=$(bash "$HERE/setup/doctor.sh" --sf "$TARGET" --offline 2>&1); DOC_RC=$?
+else
+  DOC_OUT=$(bash "$HERE/setup/doctor.sh" --sf "$TARGET" 2>&1); DOC_RC=$?
+fi
+printf '%s\n' "$DOC_OUT"
+DOC_RESULT=$(printf '%s\n' "$DOC_OUT" | grep '^RESULT:' | tail -n 1)
+[ -n "$DOC_RESULT" ] || DOC_RESULT="RESULT: unknown"
+
+# ---- 10. Release the lock, clear the pause and summarize ----
+release_lock
+if [ "$PAUSE_SET" = 1 ]; then
+  clear_pause_own
+  PAUSE_SET=0
+fi
+CHANGED_LINES=$(printf '%s\n' "$UP_OUT" | grep -E '^(UPGRADED|SNAPSHOT|CONFLICT) ' || true)
+echo "Update summary:"
+if [ -n "$WAITED_NAMES" ]; then
+  echo "  waited for: $WAITED_NAMES"
+else
+  echo "  waited for: nothing running"
+fi
+if [ -n "$CHANGED_LINES" ]; then
+  printf '%s\n' "$CHANGED_LINES" | sed 's/^/  /'
+else
+  echo "  upgrade: no files changed"
+fi
+echo "  backup: $BK"
+echo "  doctor: $DOC_RESULT"
+echo "  intake is on again (pause cleared)"
+if [ "$DOC_RC" = 0 ]; then
+  exit 0
+fi
+exit 1

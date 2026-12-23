@@ -19,7 +19,9 @@
 # upgrade: refresh an existing install from this template using snapshot/ as the three-way merge base.
 #          Replaced files are backed up to backups/upgrade-<timestamp>/ first. Local edits that merge cleanly
 #          are kept; conflicting files are left unchanged and reported. The policy is never changed, and
-#          upgrade refuses while a claim is active. With no snapshot it only reports differences and exits nonzero.
+#          upgrade refuses while work is running: an active claim with a live worker, an unparked active claim,
+#          or a held merge-queue, e2e or per-PR lock. A parked claim with no live worker (onHold or
+#          awaiting-approval) does not block. With no snapshot it only reports differences and exits nonzero.
 # Options: --dry-run (print the plan, write nothing), --force (replace an existing install, old files go to backups/).
 set -u
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -27,7 +29,7 @@ TARGET="${SF_TARGET:-$HOME/.orca/software-factory}"
 SNAP="$TARGET/snapshot"
 POLICY="$TARGET/intake-policy.json"
 DRY=0; FORCE=0; ADD=0; UPGRADE=0
-usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
     add-repo) ADD=1;;
@@ -136,21 +138,63 @@ if [ "$UPGRADE" = 1 ]; then
 
   # Scan every claim directory directly instead of going through claimctl.sh: its "active" sweep
   # skips repositories listed in linear.excludedProjects, which could let an upgrade replace
-  # shared scripts while a claim in an excluded repository is still running.
-  ACTIVE=""
+  # shared scripts while a claim in an excluded repository is still running. A parked claim
+  # (onHold or awaiting-approval) with no live worker does not block; running merges do.
+  RUNNING=""
+  PARKED_SKIPPED=""
   if [ -d "$TARGET/state/claims" ]; then
     while IFS= read -r f; do
       [ -f "$f" ] || continue
-      stage=$(jq -r '.stage // ""' "$f" 2>/dev/null)
+      stage=$(jq -r '.stage // ""' "$f" 2>/dev/null) || continue
       case "$stage" in done|released|"") continue;; esac
+      onhold=$(jq -r '.onHold == true' "$f" 2>/dev/null) || onhold=false
+      dispatch=$(jq -r '.dispatchId // ""' "$f" 2>/dev/null) || dispatch=""
+      stopped=$(jq -r '.stoppedDispatchId // ""' "$f" 2>/dev/null) || stopped=""
+      parked=0
+      if [ "$onhold" = true ] || [ "$stage" = awaiting-approval ]; then parked=1; fi
+      live_worker=0
+      if [ -n "$dispatch" ] && [ "$stopped" != "$dispatch" ]; then live_worker=1; fi
       d=${f%/state.json}
-      ACTIVE+="${d##*/}"$'\n'
+      if [ "$parked" = 0 ] || [ "$live_worker" = 1 ]; then
+        RUNNING+="${d##*/}"$'\n'
+      else
+        PARKED_SKIPPED+="${d##*/}"$'\n'
+      fi
     done < <(find "$TARGET/state/claims" -type f -name state.json -print 2>/dev/null | sort)
-    ACTIVE=${ACTIVE%$'\n'}
+    PARKED_SKIPPED=${PARKED_SKIPPED%$'\n'}
   fi
-  if [ -n "$ACTIVE" ]; then
-    echo "refusing: active claim(s) found; upgrade will not run while a claim is active: $(printf '%s' "$ACTIVE" | tr '\n' ' ')" >&2
+  for l in merge-queue e2e; do
+    if [ -x "$TARGET/bin/lock.sh" ]; then
+      if "$TARGET/bin/lock.sh" show "$l" >/dev/null 2>&1; then
+        RUNNING+="$l"$'\n'
+      fi
+    elif [ -d "$TARGET/state/locks/$l" ]; then
+      RUNNING+="$l"$'\n'
+    fi
+  done
+  shopt -s nullglob
+  for d in "$TARGET"/state/locks/pr-*; do
+    [ -d "$d" ] || continue
+    name=${d##*/}
+    if [[ "$name" =~ ^pr-[0-9]+$ ]]; then
+      RUNNING+="$name"$'\n'
+      continue
+    fi
+    if [ -x "$TARGET/bin/lock.sh" ]; then
+      if "$TARGET/bin/lock.sh" show "$name" >/dev/null 2>&1; then
+        RUNNING+="$name"$'\n'
+      fi
+    elif [ -d "$d" ]; then
+      RUNNING+="$name"$'\n'
+    fi
+  done
+  RUNNING=${RUNNING%$'\n'}
+  if [ -n "$RUNNING" ] && ! { [ "${SF_UPGRADE_IGNORE_RUNNING:-0}" = 1 ] && [ "$DRY" = 1 ]; }; then
+    echo "refusing: running work found; upgrade will not run while work is running: $(printf '%s' "$RUNNING" | tr '\n' ' ')" >&2
     exit 1
+  fi
+  if [ -n "$PARKED_SKIPPED" ]; then
+    echo "note: parked claim(s) skipped (no live worker): $(printf '%s' "$PARKED_SKIPPED" | tr '\n' ' ')" >&2
   fi
 
   MISSING_SNAP=0
