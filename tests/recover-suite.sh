@@ -16,7 +16,9 @@ cat > "$T/stub/gh" <<'EOF'
 echo "gh $*" >> "$STUB_LOG"
 case "$*" in
   "auth status") echo "Logged in"; exit 0;;
-  "pr list "*) printf '[{"number":5,"state":"open","title":"fix: recover","headSha":"%s"}]\n' "${STUB_PR_HEAD:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"; exit 0;;
+  "pr list "*)
+    [ "${STUB_PR_LIST_EMPTY:-0}" = 1 ] && { printf '[]\n'; exit 0; }
+    printf '[{"number":5,"state":"open","title":"fix: recover","headSha":"%s"}]\n' "${STUB_PR_HEAD:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"; exit 0;;
 esac
 exit 0
 EOF
@@ -333,6 +335,23 @@ jq --arg n "$NOW_S" '.botSentAt=$n | .botReplyAt=$n | .reviewApproved=false | .a
 "$SFT/bin/recover.sh" > "$T/log/recover-unapproved" 2>&1; rc=$?
 ok "unapproved review at stage review still resumes" "[ $rc = 0 ] && grep -q 'resumed ENG-1 at review' '$T/log/recover-unapproved'"
 ok "unapproved review at stage review starts exactly one worker" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ]"
+
+echo "--- DEV-241: an approved review with no PR takes the reset path"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 review
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq --arg n "$NOW_S" '.reviewRoute="bot" | .botSentAt=$n | .botReplyAt=$n | .botVerdict="APPROVED" | .reviewApproved=true | .reviewPostedHead="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" | .attempts=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+cp "$F" "$T/approved-no-pr-before-dry"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_PR_LIST_EMPTY=1 "$SFT/bin/recover.sh" --dry > "$T/log/recover-approved-no-pr-dry" 2>&1; rc=$?
+ok "approved review with no PR --dry would reset the claim" "[ $rc = 0 ] && grep -q 'WOULD reset ENG-1: stage review but no PR exists' '$T/log/recover-approved-no-pr-dry'"
+ok "approved review with no PR --dry does not resume review" "! grep -q 'WOULD resume ENG-1' '$T/log/recover-approved-no-pr-dry'"
+ok "approved review with no PR --dry leaves the claim unchanged" "cmp -s '$T/approved-no-pr-before-dry' '$F'"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_PR_LIST_EMPTY=1 "$SFT/bin/recover.sh" > "$T/log/recover-approved-no-pr" 2>&1; rc=$?
+ok "approved review with no PR resets the claim and starts no review worker" "[ $rc = 0 ] && grep -q 'reset ENG-1' '$T/log/recover-approved-no-pr' && grep -q 'reset: stage review but no pull request exists' '$SFT/logs/factory.jsonl' && ! grep -q 'resumed ENG-1' '$T/log/recover-approved-no-pr' && ! grep -q 'orca orchestration worker-start' '$STUB_LOG'"
+ok "approved review with no PR releases the claim" "jq -e '.stage==\"released\"' '$F' >/dev/null"
 
 rm -rf "$SFT/state/claims/test-app/ENG-1"
 "$SFT/bin/claimctl.sh" claim ENG-1 || exit 1

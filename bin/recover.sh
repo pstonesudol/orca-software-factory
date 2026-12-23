@@ -4,8 +4,8 @@
 #   stage ci-wait/pr-maintenance/merge-queue/merging : PR merged -> finish.sh; PR open -> rerun merge.sh in background; no PR -> reset
 #   stage review, reviewRoute bot, no botReplyAt : bot review running inside stageRouting.botReplyTimeoutMinutes -> skip
 #     and use no attempt; past the timeout -> fall back to the worker route once. Decided before the attempt cap.
-#   stage review with reviewApproved true and reviewPostedHead at the current PR head : finished review,
-#     handled like ci-wait/merge-queue (never relaunched)
+#   stage review with reviewApproved true for the current PR head, or with no PR at all : finished review,
+#     handled like ci-wait/merge-queue (never relaunched; no PR resets the claim)
 #   stage review with a stale reviewApproved for an earlier head : unapproved, the review is relaunched
 #   attempts >= limits.maxRemediationAttempts : released with needs-human
 #   a handed-back owner ask (needs-human removed from the Linear ticket) : owner ask fields cleared, attempts reset to 0, resume as today
@@ -187,10 +187,13 @@ for K in $("$SF/bin/claimctl.sh" active); do
         READ_FAILED=1
         unlock_claim; continue
       fi
-      if [ -n "$MPRJ" ] && [ -n "$RPHEAD" ] && [ "$RPHEAD" = "$CUR_HEAD" ]; then
+      if [ -z "$MPRJ" ]; then
+        REVIEW_APPROVED=1; MSTAGE=ci-wait
+        echo "$K: review approved but no PR exists, stage review handled as the merge queue"
+      elif [ -n "$RPHEAD" ] && [ "$RPHEAD" = "$CUR_HEAD" ]; then
         REVIEW_APPROVED=1; MSTAGE=ci-wait
         echo "$K: review approved for current head, stage review handled as the merge queue"
-      elif [ -n "$MPRJ" ]; then
+      else
         echo "$K: stale review approval ignored (reviewed head ${RPHEAD:-none}, current head ${CUR_HEAD:0:7}); stage review handled normally"
         log "$K" recover "stale review approval ignored: reviewed head ${RPHEAD:-none}, current head ${CUR_HEAD:0:7}"
       fi
