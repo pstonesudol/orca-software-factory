@@ -319,8 +319,13 @@ for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do
         wfailed=1
       elif [ -s "${JOB_FILE[i]}" ]; then
         val=$(jq -r '
+          def state_settled: type == "string" and (. == "succeeded" or . == "failed" or . == "stopped" or . == "abandoned");
+          def stage_settled: type == "string" and (. == "settled" or . == "process_stopped" or . == "released");
           if type != "object" then "bad"
-          elif .ok == true then (if ((.result? | type) == "object") and .result.stage == "settled" then "false" else "true" end)
+          elif .ok == true then
+            (if ((.result? | type) == "object")
+                and (((.result.state // null) | state_settled) or ((.result.stage // null) | stage_settled))
+             then "false" else "true" end)
           elif .ok == false and (.error | type) == "object" and .error.code == "dispatch_not_found" then "false"
           else "bad" end
         ' "${JOB_FILE[i]}" 2>/dev/null) || val="bad"
