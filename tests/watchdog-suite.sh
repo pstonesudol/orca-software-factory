@@ -367,7 +367,7 @@ STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_
 ok "recover still releases at the cap once the CI wait bound is exceeded" "grep -q 'WOULD release ENG-1 with needs-human: 3 recovery attempts used' '$T/log/recover-ci-overdue' && ! grep -q 'waiting on CI' '$T/log/recover-ci-overdue'"
 
 echo "--- DEV-584: a live, active worker is not stopped"
-OLD240=$(date -u -v-240M +%FT%TZ)
+OLD240=$(utc_ago 240 M)
 NOW_S=$(date -u +%s)
 OBS1=$(( (NOW_S - 60) * 1000 ))
 OBS2=$(( (NOW_S - 120) * 1000 ))
