@@ -281,7 +281,14 @@ ok "unit: an unparseable base diff is an unknown/retry exit 3, never a match" "[
 cat > "$T/stub/gh" <<'EOS'
 #!/bin/bash
 echo "gh $*" >> "$STUB_LOG"
-gh_head() { if [ -f "$STUB_HEAD_FILE" ]; then cat "$STUB_HEAD_FILE"; else echo abc123; fi; }
+gh_head() {
+  if [ -n "${STUB_HEAD_MOVE_AFTER:-}" ]; then
+    local n
+    n=$(cat "$STUB_HEAD_COUNTER" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STUB_HEAD_COUNTER"
+    if [ "$n" -gt "$STUB_HEAD_MOVE_AFTER" ] && [ "${STUB_HEAD_MOVED_TO+x}" = x ]; then printf '%s\n' "$STUB_HEAD_MOVED_TO"; return 0; fi
+  fi
+  if [ -f "$STUB_HEAD_FILE" ]; then cat "$STUB_HEAD_FILE"; else echo abc123; fi
+}
 gh_diff() { if [ "${1:-same}" = changed ]; then printf 'diff --git a c\n'; else printf 'diff --git a b\n'; fi; }
 gh_collide() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -%s,7 +%s,7 @@ %s\n context1\n context2\n context3\n-enabled = False\n+enabled = True\n context4\n context5\n context6\n' "$1" "$1" "$2"; }
 gh_shift() { gh_collide "$1" 'def one():'; }
@@ -296,7 +303,11 @@ gh_ctx_shift() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -%
 gh_base_trailing_context_insert() { printf 'diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -11,5 +11,6 @@\n-old11\n+new11a\n+new11b\n ctx12\n ctx13\n ctx14\n ctx15\n'; }
 case "$*" in
   "pr merge"*) echo MERGE-CALLED >> "$STUB_LOG.merge"; exit 0;;
-  "pr update-branch"*) echo "Updated branch"; if [ -n "$STUB_UPDATE_HEAD" ]; then echo "$STUB_UPDATE_HEAD" > "$STUB_HEAD_FILE"; fi; if [ -n "${STUB_ON_UPDATE_BRANCH:-}" ]; then "$STUB_ON_UPDATE_BRANCH"; fi; exit 0;;
+  "pr update-branch"*)
+    if [ -n "${STUB_UPDATE_OUT:-}" ]; then echo "$STUB_UPDATE_OUT"; else echo "Updated branch"; fi
+    if [ -n "$STUB_UPDATE_HEAD" ]; then echo "$STUB_UPDATE_HEAD" > "$STUB_HEAD_FILE"; fi
+    if [ -n "${STUB_ON_UPDATE_BRANCH:-}" ]; then "$STUB_ON_UPDATE_BRANCH"; fi
+    exit "${STUB_UPDATE_RC:-0}";;
   "pr list "*) if [ -e "$STUB_LOG.merge" ]; then echo '[{"number":5,"state":"merged","title":"Test (#5)"}]'; else echo '[{"number":5,"state":"open","title":"Test (#5)"}]'; fi; exit 0;;
   *"--json labels "*)
     LBL_JSON='[]'
@@ -312,6 +323,10 @@ case "$*" in
   *"--json state,mergeCommit"*) echo '{"state":"merged","mergeCommitSha":"deadbeef"}'; exit 0;;
   *"--json number,title,"*) echo '{"headBranch":"factory/ENG-1","headSha":"abc123","files":[]}'; exit 0;;
   *"--json statusCheckRollup"*)
+    CC=$(cat "$STUB_CHECKS_COUNTER" 2>/dev/null || echo 0); CC=$((CC+1)); echo "$CC" > "$STUB_CHECKS_COUNTER"
+    if [ -n "${STUB_CHECKS_RED_AFTER:-}" ] && [ "$CC" -gt "$STUB_CHECKS_RED_AFTER" ]; then
+      echo '[{"name":"build","state":"fail"},{"name":"test","state":"pass"}]'; exit 0
+    fi
     # item 1 (round 9): STUB_CI_FAIL_N simulates a transient outage that clears on its own: the call fails outright
     # (no JSON at all, a real gh network/API error) for the first N calls (counted in a file, since each call is its
     # own process), then succeeds from call N+1 onward. 0 or unset is the original, always-succeeds behaviour.
@@ -441,13 +456,13 @@ cat > "$T/stub/sleep" <<'EOS'
 if [ "${STUB_JUDGE_BLOCK:-0}" = 1 ]; then /bin/sleep 0.05; fi
 exit 0
 EOS
-chmod +x "$T/stub/"*; export STUB_LOG="$T/calls" STUB_HEAD_FILE="$T/head" STUB_LABEL_REMOVED="$T/labels-removed" STUB_LABEL_ADDED="$T/labels-added"
+chmod +x "$T/stub/"*; export STUB_LOG="$T/calls" STUB_HEAD_FILE="$T/head" STUB_LABEL_REMOVED="$T/labels-removed" STUB_LABEL_ADDED="$T/labels-added" STUB_HEAD_COUNTER="$T/head-count" STUB_CHECKS_COUNTER="$T/checks-count"
 git init -q -b main "$T/co"
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=w CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
 jq '.enabled=true' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
 # the stub diff hash must match what bin/lib.sh or merge.sh computes; the review comment line is rebuilt from the real hash below
 mkdir -p "$SF/state/claims/test-app/ENG-1"; echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"
-run() { : > "$STUB_LOG"; : > "$STUB_LABEL_REMOVED"; : > "$STUB_LABEL_ADDED"; rm -f "$STUB_LOG.merge"; "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?; }
+run() { : > "$STUB_LOG"; : > "$STUB_LABEL_REMOVED"; : > "$STUB_LABEL_ADDED"; rm -f "$STUB_LOG.merge" "$STUB_HEAD_COUNTER" "$STUB_CHECKS_COUNTER"; "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?; }
 rc=$(STUB_NOREVIEW=1 run)
 ok "no factory review comment: still fails (needs human)" "[ $rc = 2 ] && grep -q 'no factory review comment' '$T/out'"
 ok "bot merging off, no review: the failure is the review, not the policy" "! grep -q 'policy forbids merge' '$T/out'"
@@ -1170,5 +1185,32 @@ set_check_policy '^(lint|tests)$' 2
 START_FINISH_E2E='[{"name":"lint","state":"pass","at":"2026-12-22T10:00:00Z"},{"name":"lint","state":"fail","at":"2026-12-22T10:01:00Z"},{"name":"tests","state":"pass","at":"2026-12-22T10:00:00Z"}]'
 rc=$(GH_TRY_FAST=1 STUB_CHECKS_JSON="$START_FINISH_E2E" run)
 ok "e2e: a newer failure whose predecessor passed later stops with CI failed" "[ $rc != 5 ] && grep -q 'CI failed' '$T/out' && jq -e '.stage!=\"awaiting-approval\"' '$ST' >/dev/null"
+
+echo "--- DEV-592: merge only the verified commit on GitHub"
+jq '.merge.allowBotMerge=true | .merge.mode="onApproval" | .repositories["Test App"].checksRe="^(build|test)" | .repositories["Test App"].requiredCheckCount=2' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
+ST592="$SF/state/claims/test-app/ENG-1/state.json"
+dev592_fresh() { echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST592"; rm -f "$STUB_HEAD_FILE"; : > "$SF/logs/factory.jsonl"; }
+export STUB_APPROVED=1
+dev592_fresh
+rc=$(GH_TRY_FAST=1 run)
+ok "approved GitHub merge pins the verified head as --match-head-commit" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -qF 'pr merge 5 -R acme/test-app --squash --subject Test (#5) --body Authored by AI --match-head-commit abc123' '$STUB_LOG'"
+dev592_fresh
+rc=$(GH_TRY_FAST=1 STUB_HEAD_MOVE_AFTER=1 STUB_HEAD_MOVED_TO=def456 run)
+ok "a head that moves between verify_common and the final recheck exits 6 and never merges" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'head moved after the last check' '$T/out'"
+ok "the moved head reason is logged" "grep -q 'head moved after the last check (was abc123, now def456)' '$SF/logs/factory.jsonl'"
+dev592_fresh
+rc=$(GH_TRY_FAST=1 STUB_CHECKS_RED_AFTER=2 run)
+ok "CI no longer green at the final recheck exits 6 and never merges" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'CI is no longer green on PR 5 before merging' '$T/out'"
+dev592_fresh
+rc=$(GH_TRY_FAST=1 STUB_HEAD_MOVE_AFTER=1 STUB_HEAD_MOVED_TO= run)
+ok "an unreadable head at the final recheck exits 6 and never merges" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'head moved after the last check' '$T/out'"
+dev592_fresh
+rc=$(GH_TRY_FAST=1 STUB_UPDATE_RC=1 STUB_UPDATE_OUT='HTTP 500' run)
+ok "a non-conflict update-branch failure exits 6 and never merges" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'could not update PR 5 from main' '$T/out' && grep -q 'HTTP 500' '$T/out'"
+ok "the non-conflict update failure keeps the owner approval and leaves the claim stage at merging" "'$SF/bin/approval.sh' ENG-1 5 | grep -q 'label merge-approved' && jq -e '.stage==\"merging\"' '$ST592' >/dev/null && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG'"
+dev592_fresh
+rc=$(GH_TRY_FAST=1 STUB_UPDATE_RC=1 STUB_UPDATE_OUT='Rebase conflict' run)
+ok "a conflict reported by update-branch still ends as exit 4" "[ $rc = 4 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'merge conflicts with main' '$T/out'"
+unset STUB_APPROVED
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
