@@ -4,6 +4,7 @@
 #   stage ci-wait/pr-maintenance/merge-queue/merging : PR merged -> finish.sh; PR open -> rerun merge.sh in background; no PR -> reset
 #   stage review, reviewRoute bot, no botReplyAt : bot review running inside stageRouting.botReplyTimeoutMinutes -> skip
 #     and use no attempt; past the timeout -> fall back to the worker route once. Decided before the attempt cap.
+#   stage review with reviewApproved true : finished review, handled like ci-wait/merge-queue (never relaunched)
 #   attempts >= limits.maxRemediationAttempts : released with needs-human
 # Reset = comment, issue back to $RESET_STATE, claim released (intake may claim it again and reuses the worktree).
 # The chat that relaunches a stage receives its worker_done mail and continues the pipeline per PLAYBOOK.md.
@@ -131,11 +132,19 @@ for K in $("$SF/bin/claimctl.sh" active); do
       esac
     fi
   fi
+  # A review that is already approved is finished work: bin/merge.sh owns the PR from here (it stays at stage
+  # review until its first wait_ci returns, and as a plain background job live() cannot see it). Relaunching a
+  # review worker would duplicate the reviewer, so an approved review is handled like the merge-queue stages.
+  MSTAGE=$STAGE; REVIEW_APPROVED=0
+  if [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewApproved // false' "$F")" = "true" ]; then
+    REVIEW_APPROVED=1; MSTAGE=ci-wait
+    echo "$K: review already approved, stage review handled as the merge queue"
+  fi
   # A bot review inside its reply window is healthy work in flight: the bot is running and no
   # worker will start for it, so this is decided before the attempt cap. Otherwise a claim whose
   # earlier stages used up the attempts is released as needs-human in the middle of a good review.
   BOTWAIT=0 # 1 = bot review in flight and inside the window, 2 = past the window, 0 = not the bot-wait case
-  if [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] && [ -z "$(jq -r '.botReplyAt // empty' "$F")" ]; then
+  if [ "$REVIEW_APPROVED" = 0 ] && [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] && [ -z "$(jq -r '.botReplyAt // empty' "$F")" ]; then
     BOTTO=$(bot_reply_timeout); BOTS=$(jq -r '.botSentAt // empty' "$F")
     if [ -n "$BOTS" ]; then BOTAGE=$(( ( $(now_epoch) - $(iso_to_epoch "$BOTS") ) / 60 )); else BOTAGE=$BOTTO; fi
     if [ "$BOTAGE" -lt "$BOTTO" ]; then BOTWAIT=1; else BOTWAIT=2; fi
@@ -145,7 +154,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
   # flight: it is not a dispatch, so live() cannot see it. Decided before the attempt cap so a
   # claim whose earlier stages used up the attempts is never released mid-merge.
   MPRJ=""; MPR=""
-  case $STAGE in
+  case $MSTAGE in
    ci-wait|pr-maintenance|merge-queue|merging)
      MPRC=0
      MPRAW=$(cr_list "$REPO_GH" number,state,title --head "factory/$K" --state all) || MPRC=$?
@@ -175,7 +184,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
   esac
   if [ "$A" -ge "$MAXA" ]; then
     if [ $DRY = 1 ]; then echo "WOULD release $K with needs-human: $A recovery attempts used"; unlock_claim; else reset_claim "$K" "no live worker after $A recovery attempts" needs-human; unlock_claim; echo "released $K (needs-human)"; fi; continue; fi
-  case $STAGE in
+  case $MSTAGE in
    claimed|triage|architect|spec|dev|qa)
      NS=$(stage_of_role "$STAGE")
      claim_skip_list "$K" "$F"
