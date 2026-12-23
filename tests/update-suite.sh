@@ -131,9 +131,11 @@ mk_claim ENG-TIMEOUT dev
 cp "$SFT/intake-policy.json" "$T/pol.timeout.before"
 cp "$SFT/bin/merge.sh" "$T/merge.timeout.before"
 S1=$(tree_stat "$SFT/bin" "$SFT/snapshot" | shasum | cut -c1-16)
+S_HOME=$(tree_stat "$HOME" | shasum | cut -c1-16)
 run_update timeout.out --yes --offline --timeout-minutes 0 --poll-seconds 0; r=$rc
 ok "a timed out wait exits 1 and names the blocker" "[ $r = 1 ] && grep -q 'gave up after 0 minutes; still running: ENG-TIMEOUT' '$T/timeout.out'"
 ok "a timed out wait changes no live or snapshot file" "cmp -s '$T/merge.timeout.before' '$SFT/bin/merge.sh' && [ \"\$(tree_stat \"\$SFT/bin\" \"\$SFT/snapshot\" | shasum | cut -c1-16)\" = '$S1' ]"
+ok "a timed out wait changes nothing under HOME, including the state folder" "[ \"\$(tree_stat \"\$HOME\" | shasum | cut -c1-16)\" = '$S_HOME' ]"
 ok "a timed out wait makes no backup and clears the pause and lock" "! ls -d '$SFT'/backups/update-* >/dev/null 2>&1 && [ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ]"
 ok "a timed out wait leaves the policy bytes unchanged" "cmp -s '$T/pol.timeout.before' '$SFT/intake-policy.json'"
 

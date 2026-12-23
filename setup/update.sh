@@ -57,6 +57,12 @@ iso_to_epoch_local() {
   date -u -d "$1" +%s 2>/dev/null
 }
 epoch_to_iso_local() { date -u -r "$1" +%FT%TZ 2>/dev/null || date -u -d "@$1" +%FT%TZ; }
+dir_mtime() {
+  local v
+  v=$(stat -f '%m' "$1" 2>/dev/null) || v=""
+  case "$v" in ''|*[!0-9]*) v=$(stat -c '%Y' "$1" 2>/dev/null) || v="";; esac
+  printf '%s' "$v"
+}
 
 scan_running_work() { # TARGET sets RUNNING_NAMES and PARKED_NAMES
   local target=$1 f stage onhold dispatch stopped parked live_worker d name l names skipped
@@ -198,6 +204,13 @@ release_lock() {
   LOCK_HELD=0
   LOCK_FALLBACK=0
 }
+restore_state_mtime() {
+  [ -n "${STATE_MTIME_BEFORE:-}" ] || return 0
+  [ -d "$TARGET/state" ] || return 0
+  local stamp
+  stamp=$(date -u -r "$STATE_MTIME_BEFORE" +%Y%m%d%H%M.%S 2>/dev/null || date -u -d "@$STATE_MTIME_BEFORE" +%Y%m%d%H%M.%S 2>/dev/null) || return 0
+  TZ=UTC touch -t "$stamp" "$TARGET/state" 2>/dev/null || true
+}
 cleanup() {
   local rc=$?
   trap - EXIT INT TERM
@@ -206,12 +219,15 @@ cleanup() {
     clear_pause_own
     PAUSE_SET=0
   fi
+  restore_state_mtime
   exit "$rc"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+STATE_MTIME_BEFORE=""
+if [ -d "$TARGET/state" ]; then STATE_MTIME_BEFORE=$(dir_mtime "$TARGET/state"); fi
 if ! pause_set "$((TIMEOUT_MIN + 30))"; then
   echo "update: could not pause intake; nothing changed" >&2
   exit 1
