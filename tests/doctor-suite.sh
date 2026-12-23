@@ -3,6 +3,7 @@
 # Tests for setup/validate-policy.sh and setup/doctor.sh. Fake HOME and stub gh and orca in a temp folder that is deleted at the end.
 # Every gh and orca call is recorded; the suite asserts that doctor made no write call. Never touches your real ~/.orca, gh, orca or network.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-doctor-suite.XXXX") || exit 2
+. "$(dirname "$0")/portable.sh" || exit 2
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub" "$T/co" "$T/log"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
@@ -42,7 +43,7 @@ echo "Server Version: stub"
 exit 0
 EOF
 chmod +x "$T/stub/gh" "$T/stub/orca" "$T/stub/docker"; export STUB_LOG="$T/log/calls" STUB_LABELS="$LABELS" STUB_CO="$T/co"
-snap() { (cd "$HOME" 2>/dev/null && find . -print0 | sort -z | xargs -0 stat -f '%N %z %m' 2>/dev/null | shasum | cut -c1-16); }
+snap() { tree_stat "$HOME" | shasum | cut -c1-16; }
 doc() { : > "$STUB_LOG"; rm -f "$STUB_LOG.bad"; "$D/setup/doctor.sh" "$@" > "$T/log/doc.out" 2>&1; echo $?; }
 
 echo "--- validate-policy.sh"

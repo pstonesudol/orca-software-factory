@@ -3,6 +3,7 @@
 # Stub test suite for setup/init.sh and prechecks/precheck-health.sh. Uses a fake HOME and stub gh and orca in a temp folder that is
 # deleted at the end. It never touches your real ~/.orca, your real gh or orca, or the network. Exit 0 only if every test passes.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-stub-suite.XXXXXX") || exit 2
+. "$(dirname "$0")/portable.sh" || exit 2
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub" "$T/checkout"
 cat > "$T/stub/gh" <<'EOS'
@@ -25,7 +26,7 @@ fi
 SFT="$HOME/.orca/software-factory"; pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
 base() { env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/checkout" CHECKS_RE='^(build|test)' "$@"; }
-snap() { (cd "$HOME" 2>/dev/null && find . -print0 | sort -z | xargs -0 stat -f '%N %z %m' 2>/dev/null | $SHA | cut -c1-16); }
+snap() { tree_stat "$HOME" | $SHA | cut -c1-16; }
 
 echo "--- install basics"
 base "$D/setup/init.sh" --dry-run </dev/null >"$T/o1" 2>&1; rc=$?
@@ -105,7 +106,9 @@ ph STUB_GH=work >"$T/h2" 2>&1; rc=$?
 ok "enabled, a conflicting factory PR: exit 0 (work exists)" "[ $rc = 0 ]"
 ph STUB_GH=fail >"$T/h3" 2>&1; rc=$?
 ok "gh fails: exit 2 with an error, never exit 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh): gh pr list failed' '$T/h3'"
-ph PRECHECK_EXTRA_PATH= PATH="/usr/bin:/bin" STUB_GH=zero >"$T/h4" 2>&1; rc=$?
+# The system tools without gh: Linux images can ship gh in /usr/bin, so leaving out the other folders is not enough.
+mkdir -p "$T/nogh"; ln -sf /usr/bin/* /bin/* "$T/nogh/"; rm -f "$T/nogh/gh"
+ph PRECHECK_EXTRA_PATH= PATH="$T/nogh" STUB_GH=zero >"$T/h4" 2>&1; rc=$?
 ok "gh not on PATH: exit 2 with a message" "[ $rc = 2 ] && grep -q 'gh not found' '$T/h4'"
 mkdir -p "$SFT/state/claims/test-app/ENG-1"
 printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","stage":"dev","stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}' > "$SFT/state/claims/test-app/ENG-1/state.json"
