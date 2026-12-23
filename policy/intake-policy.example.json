@@ -209,7 +209,7 @@
   "scoring": {
     "enabled": false,
     "repositories": [],
-    "note": "Used by bin/score-pr.sh. enabled (off by default) and repositories (the keys under repositories) are validated now but not yet enforced by any scorer; enforcement is a separate, later change. families maps a family name to substrings of model ids; judgeFor maps the builder's family to the judge model. Optional judgeModels lists the judge model ids scoring may use, for example [\"claude-agent/claude-sonnet-5\", \"opencode-go/deepseek-v4.1-flash\"]; when it is absent, the values in judgeFor are the allowed judges, and a judge must still be from a different known family than the builder and not from a provider in forbiddenProviders.",
+    "note": "Used by bin/score-pr.sh. enabled (off by default) and repositories (the keys under repositories) are validated now but not yet enforced by any scorer; enforcement is a separate, later change. families maps a family name to substrings of model ids; judgeFor maps the builder's family to the judge model. Optional judgeModels lists the judge model ids scoring may use, for example [\"claude-agent/claude-sonnet-5\", \"opencode-go/deepseek-v4.1-flash\"]; when it is absent, the values in judgeFor are the allowed judges (or the script's built-in defaults when neither judgeFor nor families is set), and a judge must still be from a different known family than the builder and not from a provider in forbiddenProviders.",
     "families": {
       "<family-a>": [
         "<model-id-substring-a>"
@@ -221,10 +221,6 @@
     "judgeFor": {
       "<family-a>": "<provider>/<judge-model-from-family-b>",
       "<family-b>": "<provider>/<judge-model-from-family-a>"
-    },
-    "judgeModels": [
-      "claude-agent/claude-sonnet-5",
-      "opencode-go/deepseek-v4.1-flash"
-    ]
+    }
   }
 }
