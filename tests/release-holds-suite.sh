@@ -271,7 +271,74 @@ set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.
 env GH_TRY_FAST=1 STUB_PR_STATES='{"19":"merged"}' "$SF/bin/release-holds.sh" > "$T/out-a" 2>&1 & p1=$!
 env GH_TRY_FAST=1 STUB_PR_STATES='{"19":"merged"}' "$SF/bin/release-holds.sh" > "$T/out-b" 2>&1 & p2=$!
 wait $p1; r1=$?; wait $p2; r2=$?
-ok "two concurrent sweeps start exactly one worker and log one release" "[ $r1 = 0 ] && [ $r2 = 0 ] && [ \$(worker_count) = 1 ] && [ \$(release_log_count) = 1 ] && jq -e '.onHold==false and .stage==\"dev\"' '$(state_file)' >/dev/null"
+conc_ok=0
+if [ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$(worker_count)" = 1 ] && [ "$(release_log_count)" = 1 ] && jq -e '.onHold==false and .stage=="dev"' "$(state_file)" >/dev/null; then conc_ok=1; fi
+if [ "$conc_ok" != 1 ]; then
+  echo "--- concurrent sweep failure diagnostics"
+  echo "sweep a exit $r1:"
+  cat "$T/out-a"
+  echo "sweep b exit $r2:"
+  cat "$T/out-b"
+  echo "worker count: $(worker_count)"
+  echo "release log count: $(release_log_count)"
+fi
+ok "two concurrent sweeps start exactly one worker and log one release" "[ $conc_ok = 1 ]"
+
+# 5b. Force a second sweep into the gap between releasing the hold and starting run.sh.
+# The installed run.sh wrapper starts a second sweep and waits for it to either fail to take
+# the claim lock (the lock was handed over) or take it and hold it (the old gap). Deterministic
+# handshake through two FIFOs, no timing.
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
+set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.sh
+cp "$SF/bin/run.sh" "$SF/bin/run.real"; cp "$SF/bin/claimctl.sh" "$SF/bin/claimctl.real"
+mkfifo "$T/gap-go.fifo" "$T/gap-release.fifo"
+cat > "$SF/bin/claimctl.sh" <<EOS
+#!/bin/bash
+if [ "\${GAP_SECOND_SWEEP:-0}" = 1 ] && [ "\$1" = lock ]; then
+  "$SF/bin/claimctl.real" "\$@"; rc=\$?
+  if [ "\$rc" != 0 ]; then printf 'go\n' > "$T/gap-go.fifo"; exit "\$rc"; fi
+  exit 0
+fi
+if [ "\${GAP_SECOND_SWEEP:-0}" = 1 ] && [ "\$1" = unlock ] && [ -f "$T/gap-hold-request" ]; then
+  : > "$T/gap-b-holding"
+  printf 'go\n' > "$T/gap-go.fifo"
+  read -r _ < "$T/gap-release.fifo"
+  "$SF/bin/claimctl.real" "\$@"
+  exit \$?
+fi
+exec "$SF/bin/claimctl.real" "\$@"
+EOS
+cat > "$SF/bin/run.sh" <<EOS
+#!/bin/bash
+if [ ! -f "$T/gap-triggered" ]; then
+  : > "$T/gap-triggered"
+  : > "$T/gap-hold-request"
+  GAP_SECOND_SWEEP=1 "$SF/bin/release-holds.sh" > "$T/gap-out-b" 2>&1 &
+  bpid=\$!
+  read -r _ < "$T/gap-go.fifo"
+  "$SF/bin/run.real" "\$@"; rc=\$?
+  if [ -f "$T/gap-b-holding" ]; then printf 'release\n' > "$T/gap-release.fifo"; fi
+  wait "\$bpid" 2>/dev/null || true
+  exit "\$rc"
+fi
+exec "$SF/bin/run.real" "\$@"
+EOS
+chmod +x "$SF/bin/claimctl.sh" "$SF/bin/run.sh"
+gap_rc=0; env GH_TRY_FAST=1 STUB_PR_STATES='{"19":"merged"}' "$SF/bin/release-holds.sh" > "$T/gap-out-a" 2>&1 || gap_rc=$?
+mv "$SF/bin/run.real" "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
+mv "$SF/bin/claimctl.real" "$SF/bin/claimctl.sh"; chmod +x "$SF/bin/claimctl.sh"
+gap_ok=0
+if [ "$gap_rc" = 0 ] && [ "$(worker_count)" = 1 ] && [ "$(release_log_count)" = 1 ] && [ ! -d "$SF/state/locks/claim-test-app-DEV-254" ] && jq -e '.onHold==false and .stage=="dev"' "$(state_file)" >/dev/null; then gap_ok=1; fi
+if [ "$gap_ok" != 1 ]; then
+  echo "--- gap sweep failure diagnostics"
+  cat "$T/gap-out-a"
+  echo "second sweep:"
+  cat "$T/gap-out-b" 2>/dev/null || true
+  echo "worker count: $(worker_count)"
+  echo "release log count: $(release_log_count)"
+fi
+ok "a second sweep forced into the handover gap still starts exactly one worker" "[ $gap_ok = 1 ]"
+ok "the forced second sweep saw the handed-over claim lock held and skipped" "grep -q 'skip DEV-254: claim busy (lock held)' '$T/gap-out-b'"
 
 defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
 set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.sh
