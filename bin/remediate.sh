@@ -235,6 +235,38 @@ while [ "$i" -lt "$COUNT" ]; do
     || [ "$(jq -r '(. as $s | (($s.heldQuestions // []) | type) == "array" and (($s.heldQuestions // []) | length) > 0 and (($s.heldAnswer // "") == ""))' "$F" 2>/dev/null)" = true ]; then
     HOLD_PRECEDENCE=1
   fi
+  REMOVAL_PR=$PENDING_PR_REMOVAL_TARGET
+  [ -n "$REMOVAL_PR" ] || REMOVAL_PR=$PR
+  # When two open pull requests share a factory branch, a pending removal recorded for one pull request can be
+  # retried while another pull request on that branch is processed. Check the removal target's own labels, never
+  # only the current list entry's labels, for a security hold or an unproved owner hold before changing anything.
+  TARGET_LABELS_READ=0
+  TARGET_LABELS=""
+  if [ "$PENDING_PR_LABEL" = true ] && [ "$HOLD_PRECEDENCE" = 0 ]; then
+    if ! TARGET_VIEW=$(retry cr_view "$REPO_GH" "$REMOVAL_PR" labels 2>/dev/null) \
+      || ! printf '%s' "$TARGET_VIEW" | jq -e '(.labels | type) == "array"' >/dev/null 2>&1; then
+      echo "skip $K PR $PR: could not read the labels of PR $REMOVAL_PR for the pending factory label removal"
+      [ "$DRY" = 1 ] || log "$K" remediate "could not read the labels of PR $REMOVAL_PR for the pending factory label removal, skipping PR $PR"
+      unlock_claim; continue
+    fi
+    TARGET_LABELS=$(printf '%s' "$TARGET_VIEW" | jq -r '.labels[]? // empty')
+    TARGET_LABELS_READ=1
+    if printf '%s\n' "$TARGET_LABELS" | grep -qx 'security'; then
+      echo "report $K PR $PR: owner-only hold (PR $REMOVAL_PR label security)"
+      [ "$DRY" = 1 ] || log "$K" remediate "PR $REMOVAL_PR carries security, leaving the pending factory label removal in place"
+      unlock_claim; continue
+    fi
+    # A needs-human label on the target is factory-added only when the pending record names that pull request, or
+    # the claim still carries the factory release marker; otherwise it is an owner hold and stays in place.
+    TARGET_RECORDED=0
+    if [ "$PENDING_PR_LABEL" = true ] && jq -e '(.factoryLabelRemovalPr | tostring) | test("^[0-9]+$")' "$F" >/dev/null 2>&1; then TARGET_RECORDED=1; fi
+    TARGET_FACTORY_MARKER=$(jq -r '.factoryReleaseReason // empty' "$F" 2>/dev/null)
+    if printf '%s\n' "$TARGET_LABELS" | grep -qx 'needs-human' && [ "$TARGET_RECORDED" != 1 ] && [ -z "$TARGET_FACTORY_MARKER" ]; then
+      echo "report $K PR $PR: owner-only hold (PR $REMOVAL_PR label needs-human)"
+      [ "$DRY" = 1 ] || log "$K" remediate "PR $REMOVAL_PR carries an owner needs-human label, leaving the pending factory label removal in place"
+      unlock_claim; continue
+    fi
+  fi
   TICKET_LABELS_READ=0
   LJ=""
   LLABELS=""
@@ -273,10 +305,8 @@ while [ "$i" -lt "$COUNT" ]; do
         log "$K" remediate "retry failed to remove factory-added needs-human label from $K for PR $PR"
       fi
     fi
-    if [ "$PENDING_PR_LABEL" = true ] && [ "$HOLD_PRECEDENCE" = 0 ]; then
+    if [ "$PENDING_PR_LABEL" = true ] && [ "$HOLD_PRECEDENCE" = 0 ] && [ "$TARGET_LABELS_READ" = 1 ]; then
       PR_LABEL_RETRIED=1
-      REMOVAL_PR=$PENDING_PR_REMOVAL_TARGET
-      [ -n "$REMOVAL_PR" ] || REMOVAL_PR=$PR
       if retry cr_label_remove "$REPO_GH" "$REMOVAL_PR" needs-human >/dev/null 2>&1; then
         "$SF/bin/claimctl.sh" set-field "$K" factoryLabelRemovalPrPending false
         "$SF/bin/claimctl.sh" set-field "$K" factoryLabelRemovalPr null

@@ -33,8 +33,14 @@ case "$*" in
     fi
     exit 0;;
   *"--json labels "*)
+    [ "${STUB_PR_LABELS_FAIL:-0}" = 1 ] && exit 1
     lbl_init
-    printf '{"labels":%s}\n' "$(jq -Rn '[inputs]' < "$STUB_LABELS_FILE")"
+    lf="$STUB_LABELS_FILE"
+    case "$*" in
+      "pr view 5 "*) [ -n "${STUB_PR_5_LABELS_FILE:-}" ] && lf="$STUB_PR_5_LABELS_FILE";;
+      "pr view 6 "*) [ -n "${STUB_PR_6_LABELS_FILE:-}" ] && lf="$STUB_PR_6_LABELS_FILE";;
+    esac
+    printf '{"labels":%s}\n' "$(jq -Rn '[inputs]' < "$lf")"
     exit 0;;
   *"--json headRefOid"*) printf '{"headSha":"%s"}\n' "${STUB_HEAD_SHA:-def456}"; exit 0;;
   "pr diff"*) echo "${STUB_DIFF_TEXT:-diff --git a b}"; exit 0;;
@@ -728,6 +734,32 @@ rm -f "$STUB_LABELS_FILE"
 prlist "[$(entry 6 factory/ENG-1 '["needs-human"]' clean), $(entry 5 factory/ENG-1 '["needs-human"]' clean)]"
 rc=$(STUB_UNRESOLVED_THREADS=1 run)
 ok "only the matching PR 5 restarts after its label removal succeeds, never owner-labelled PR 6" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && grep -q 'fix worker started for PR 5:' '$SFT/logs/factory.jsonl' && ! grep -q 'fix worker started for PR 6:' '$SFT/logs/factory.jsonl' && ! grep -q -- 'pr edit 6 -R acme/test-app --remove-label needs-human' '$STUB_LOG'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+"$SFT/bin/lock.sh" release pr-6 >/dev/null 2>&1
+
+echo "--- 27n: a pull request pending label removal checks the target pull request's own labels"
+claim released 0
+jq '.factoryLabelRemovalPrPending=true | .factoryLabelRemovalPr=5' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LABELS_FILE" "$STUB_LINEAR_LABELS_FILE"
+printf 'security\nneeds-human\n' > "$T/target-5-labels.json"
+: > "$T/target-6-labels.json"
+prlist "[$(entry 6 factory/ENG-1 '[]' clean), $(entry 5 factory/ENG-1 '["security","needs-human"]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_PR_5_LABELS_FILE="$T/target-5-labels.json" STUB_PR_6_LABELS_FILE="$T/target-6-labels.json" run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "the target pull request's security hold is reported while another pull request on the branch is processed" "grep -q 'report ENG-1 PR 6: owner-only hold (PR 5 label security)' '$T/log/out'"
+ok "no label is removed from the security-held target pull request" "! grep -q -- '--remove-label needs-human' '$STUB_LOG'"
+ok "no worker is started for the security-held target pull request" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "the pending pull request label removal record is kept" "jq -e '.factoryLabelRemovalPrPending==true and .factoryLabelRemovalPr==5' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+"$SFT/bin/lock.sh" release pr-6 >/dev/null 2>&1
+
+claim released 0
+jq '.factoryLabelRemovalPrPending=true | .factoryLabelRemovalPr=5' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 6 factory/ENG-1 '[]' clean), $(entry 5 factory/ENG-1 '["needs-human"]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_PR_LABELS_FAIL=1 run)
+ok "exits 0 when the target pull request's labels cannot be read" "[ $rc = 0 ]"
+ok "an unreadable target pull request is skipped without removing its label" "grep -q 'skip ENG-1 PR 6: could not read the labels of PR 5' '$T/log/out' && ! grep -q -- '--remove-label needs-human' '$STUB_LOG'"
+ok "no worker is started and the pending record is kept when the target labels cannot be read" "! grep -q '^orca orchestration worker-start' '$STUB_LOG' && jq -e '.factoryLabelRemovalPrPending==true and .factoryLabelRemovalPr==5' '$F' >/dev/null"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 "$SFT/bin/lock.sh" release pr-6 >/dev/null 2>&1
 
