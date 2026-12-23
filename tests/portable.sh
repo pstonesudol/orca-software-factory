@@ -18,3 +18,8 @@ if stat -f '%m' / >/dev/null 2>&1; then STAT_SNAP=(stat -f '%N %z %m'); else STA
 tree_stat() { # DIR -> one "name size mtime" line per path under DIR, sorted by name
   (cd "$1" 2>/dev/null && find . -print0 | sort -z | xargs -0 "${STAT_SNAP[@]}" 2>/dev/null)
 }
+
+# Linux images can ship gh in /usr/bin, so PATH=/usr/bin:/bin does not hide a real gh the way it does on macOS.
+system_tools_without_gh() { # DIR -> fill DIR with links to every /usr/bin and /bin tool except gh, for use as a minimal PATH
+  mkdir -p "$1" && ln -sf /usr/bin/* /bin/* "$1/" && rm -f "$1/gh"
+}

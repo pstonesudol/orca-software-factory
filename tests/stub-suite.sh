@@ -106,8 +106,7 @@ ph STUB_GH=work >"$T/h2" 2>&1; rc=$?
 ok "enabled, a conflicting factory PR: exit 0 (work exists)" "[ $rc = 0 ]"
 ph STUB_GH=fail >"$T/h3" 2>&1; rc=$?
 ok "gh fails: exit 2 with an error, never exit 1" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh): gh pr list failed' '$T/h3'"
-# The system tools without gh: Linux images can ship gh in /usr/bin, so leaving out the other folders is not enough.
-mkdir -p "$T/nogh"; ln -sf /usr/bin/* /bin/* "$T/nogh/"; rm -f "$T/nogh/gh"
+system_tools_without_gh "$T/nogh"
 ph PRECHECK_EXTRA_PATH= PATH="$T/nogh" STUB_GH=zero >"$T/h4" 2>&1; rc=$?
 ok "gh not on PATH: exit 2 with a message" "[ $rc = 2 ] && grep -q 'gh not found' '$T/h4'"
 mkdir -p "$SFT/state/claims/test-app/ENG-1"
