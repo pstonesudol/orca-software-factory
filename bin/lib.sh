@@ -116,6 +116,33 @@ worker_activity_idle() {
   case "$WORKER_ACTIVITY" in done|idle) return 0;; esac
   return 1
 }
+# Optional idle observation guard for the cleanup idle-only close path. When
+# SF_IDLE_GUARD_MARKER names the claim's idle marker file for DISPATCH, a fresh worker-show
+# whose WORKER_PROGRESS is newer than the marker resets the marker to that progress time and
+# aborts the close with SF_STOP_ABORTED, so a worker that did more work after the observation
+# is not stopped before a full idle interval from that work. Missing or unreadable progress is
+# ignored. SF_IDLE_GUARD_RESET is 1 when a reset happened.
+SF_IDLE_GUARD_MARKER=""
+SF_IDLE_GUARD_RESET=0
+idle_progress_guard() { # DISPATCH
+  local D=$1 M=$SF_IDLE_GUARD_MARKER since prog tmp
+  SF_IDLE_GUARD_RESET=0
+  [ -n "$M" ] || return 0
+  [ -f "$M" ] || return 0
+  since=$(jq -r '.firstIdleAt // empty' "$M" 2>/dev/null) || return 0
+  case "$since" in ''|*[!0-9]*) return 0;; esac
+  [ -n "${WORKER_PROGRESS:-}" ] || return 0
+  prog=$(ts_to_epoch "$WORKER_PROGRESS" 2>/dev/null) || return 0
+  case "$prog" in ''|*[!0-9]*) return 0;; esac
+  [ "$prog" -gt "$since" ] || return 0
+  tmp="$M.tmp.$$"
+  if printf '{"dispatchId":"%s","firstIdleAt":%s}\n' "$D" "$prog" > "$tmp" && mv "$tmp" "$M"; then
+    SF_IDLE_GUARD_RESET=1
+  else
+    rm -f "$tmp"
+  fi
+  return "$SF_STOP_ABORTED"
+}
 # Call worker-release without a status precheck. Used by worker_release_terminal and by the
 # watchdog fail-safe when worker-show is unreadable. A retained terminal means the user chose
 # to keep it open: it is not an error to retry, so it is accepted as handled and recorded on
@@ -158,8 +185,9 @@ worker_stop_running() { # DISPATCH [IDLE_ONLY]
     worker_release_terminal "$D"
     return $?
   fi
-  if [ "$IDLE_ONLY" = 1 ] && ! worker_activity_idle; then
-    return "$SF_STOP_ABORTED"
+  if [ "$IDLE_ONLY" = 1 ]; then
+    if ! worker_activity_idle; then return "$SF_STOP_ABORTED"; fi
+    idle_progress_guard "$D" || return "$SF_STOP_ABORTED"
   fi
   OUT=$(orca orchestration worker-stop --dispatch "$D" --json 2>/dev/null); RC=$?
   [ $RC -eq 0 ] || return 1
@@ -191,6 +219,7 @@ worker_stop_running() { # DISPATCH [IDLE_ONLY]
 # confirms the terminal is released or retained.
 worker_close_dispatch() { # DISPATCH [IDLE_ONLY]
   local D=$1 IDLE_ONLY=${2:-0}
+  SF_IDLE_GUARD_RESET=0
   if ! worker_show_fields "$D"; then
     [ "$IDLE_ONLY" = 1 ] && return "$SF_STOP_ABORTED"
     return 1
@@ -199,8 +228,9 @@ worker_close_dispatch() { # DISPATCH [IDLE_ONLY]
     if [ "$WORKER_TERMINAL" = released ]; then return 0; fi
     worker_release_terminal "$D"
   else
-    if [ "$IDLE_ONLY" = 1 ] && ! worker_activity_idle; then
-      return "$SF_STOP_ABORTED"
+    if [ "$IDLE_ONLY" = 1 ]; then
+      if ! worker_activity_idle; then return "$SF_STOP_ABORTED"; fi
+      idle_progress_guard "$D" || return "$SF_STOP_ABORTED"
     fi
     worker_stop_running "$D" "$IDLE_ONLY"
   fi
@@ -237,17 +267,24 @@ worker_stop_unstatused() { # DISPATCH
 # sweep and stranded-dispatch retry) also aborts quietly if a refreshed status shows the worker
 # is live and no longer idle or unreadable; the watchdog uses ALLOW_LIVE=1 without IDLE_ONLY so
 # it can still stop a working worker, and falls back to worker_stop_unstatused when worker-show
-# is unreadable. On a confirmed stop or release (including a user-retained terminal) the claim
-# records stoppedDispatchId and workerStoppedAt and one line is logged; a failed action logs a
-# warning and records nothing so a later sweep can retry. Never fails its caller: stopping a
-# worker must not break a release, a stage change or a merge.
-stop_stage_worker() { # KEY REASON [ALLOW_LIVE] [IDLE_ONLY]
-  local K=$1 REASON=$2 ALLOW_LIVE=${3:-0} IDLE_ONLY=${4:-0} F D STOPPED NOW RC
+# is unreadable. With EXPECTED_DISPATCH, only that dispatch is closed: when the claim names a
+# different dispatch the call skips without touching it. On a confirmed stop or release
+# (including a user-retained terminal) the claim records stoppedDispatchId and workerStoppedAt
+# and one line is logged; a failed action logs a warning and records nothing so a later sweep
+# can retry. Never fails its caller: stopping a worker must not break a release, a stage change
+# or a merge.
+stop_stage_worker() { # KEY REASON [ALLOW_LIVE] [IDLE_ONLY] [EXPECTED_DISPATCH]
+  local K=$1 REASON=$2 ALLOW_LIVE=${3:-0} IDLE_ONLY=${4:-0} EXPECTED_D=${5:-} F D STOPPED NOW RC
   STOP_STAGE_OUTCOME=""
+  SF_IDLE_GUARD_RESET=0
   F="$(claim_dir "$K")/state.json"
   [ -f "$F" ] || { STOP_STAGE_OUTCOME=skipped; return 0; }
   D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || { STOP_STAGE_OUTCOME=skipped; return 0; }
   [ -n "$D" ] || { STOP_STAGE_OUTCOME=skipped; return 0; }
+  if [ -n "$EXPECTED_D" ] && [ "$D" != "$EXPECTED_D" ]; then
+    STOP_STAGE_OUTCOME=skipped
+    return 0
+  fi
   STOPPED=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)
   [ "$STOPPED" != "$D" ] || { STOP_STAGE_OUTCOME=skipped; return 0; }
   if ! worker_show_fields "$D"; then
@@ -271,7 +308,10 @@ stop_stage_worker() { # KEY REASON [ALLOW_LIVE] [IDLE_ONLY]
   else
     if ! worker_state_settled; then
       if [ "$ALLOW_LIVE" != 1 ]; then STOP_STAGE_OUTCOME=skipped; return 0; fi
-      if [ "$IDLE_ONLY" = 1 ] && ! worker_activity_idle; then STOP_STAGE_OUTCOME=aborted; return 0; fi
+      if [ "$IDLE_ONLY" = 1 ]; then
+        if ! worker_activity_idle; then STOP_STAGE_OUTCOME=aborted; return 0; fi
+        if ! idle_progress_guard "$D"; then STOP_STAGE_OUTCOME=aborted; return 0; fi
+      fi
     fi
     worker_close_dispatch "$D" "$IDLE_ONLY"; RC=$?
     if [ $RC -eq "$SF_STOP_ABORTED" ]; then STOP_STAGE_OUTCOME=aborted; return 0; fi
@@ -283,7 +323,8 @@ stop_stage_worker() { # KEY REASON [ALLOW_LIVE] [IDLE_ONLY]
     fi
   fi
   NOW=$(date -u +%FT%TZ)
-  if ! { jq --arg d "$D" --arg t "$NOW" '.stoppedDispatchId=$d | .workerStoppedAt=$t' "$F" > "$F.tmp.$$" \
+  if ! { jq --arg d "$D" --arg t "$NOW" \
+    'if (.dispatchId // "") == $d then .stoppedDispatchId=$d | .workerStoppedAt=$t else . end' "$F" > "$F.tmp.$$" \
     && mv "$F.tmp.$$" "$F"; }; then
     rm -f "$F.tmp.$$"
   fi

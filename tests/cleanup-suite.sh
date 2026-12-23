@@ -1149,6 +1149,62 @@ set_worker_show disp-37 "$(worker_show_json working 2026-01-01T00:00:00Z)"
 run_cleanup
 ok "a live working sweep clears an old idle observation marker" "[ $rc = 0 ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && [ ! -e '$SF/state/claims/test-app/DEV-237/idle-worker-disp-37.json' ]"
 
+echo "--- DEV-571: progress newer than an old idle marker resets the observation"
+RECENT_AT=$(date -u -v-1H +%FT%TZ)
+RECENT_EPOCH=$(date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$RECENT_AT" +%s)
+reset_fixtures
+set_claim_worker DEV-250 released disp-250
+set_worker_show disp-250 "$(worker_show_json idle 2026-01-01T00:00:00Z | jq --arg p "$RECENT_AT" '.result.dispatch.progressUpdatedAt=$p')"
+set_idle_marker DEV-250 disp-250 "$OLD_IDLE_EPOCH"
+run_cleanup
+ok "an old marker with recent progress keeps the live worker and resets its marker" "[ $rc = 0 ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e --argjson t '$RECENT_EPOCH' '.dispatchId==\"disp-250\" and .firstIdleAt == \$t' '$SF/state/claims/test-app/DEV-250/idle-worker-disp-250.json' >/dev/null"
+reset_fixtures
+set_claim_worker DEV-251 released disp-251
+set_worker_show disp-251 "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+set_idle_marker DEV-251 disp-251 "$OLD_IDLE_EPOCH"
+set_worker_flip disp-251 1 "$(worker_show_json idle 2026-01-01T00:00:00Z | jq --arg p "$RECENT_AT" '.result.dispatch.progressUpdatedAt=$p')"
+run_cleanup
+ok "progress newer than the marker reported just before close aborts the idle stop and resets the marker" "[ $rc = 0 ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e --argjson t '$RECENT_EPOCH' '.dispatchId==\"disp-251\" and .firstIdleAt == \$t' '$SF/state/claims/test-app/DEV-251/idle-worker-disp-251.json' >/dev/null"
+reset_fixtures
+set_claim_worker DEV-252 released disp-252
+set_worker_show disp-252 "$(worker_show_json idle 2026-01-01T00:00:00Z | jq '.result.dispatch.progressUpdatedAt="2025-12-31T00:00:00Z"')"
+set_idle_marker DEV-252 disp-252 "$OLD_IDLE_EPOCH"
+run_cleanup
+ok "an old marker with no newer progress is still stopped" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch disp-252 ' '$STUB_LOG' && jq -e '.stoppedDispatchId==\"disp-252\"' '$SF/state/claims/test-app/DEV-252/state.json' >/dev/null"
+reset_fixtures
+set_claim_worker DEV-253 released disp-253
+set_worker_show disp-253 "$(worker_show_json idle 2026-01-01T00:00:00Z | jq '.result.dispatch.progressUpdatedAt="not-a-time"')"
+set_idle_marker DEV-253 disp-253 "$OLD_IDLE_EPOCH"
+run_cleanup
+ok "an old marker with unreadable progress is still stopped" "[ $rc = 0 ] && grep -q '^orca orchestration worker-stop --dispatch disp-253 ' '$STUB_LOG' && jq -e '.stoppedDispatchId==\"disp-253\"' '$SF/state/claims/test-app/DEV-253/state.json' >/dev/null"
+
+echo "--- DEV-571: a dispatch replaced before the claim lock is taken is not stopped"
+reset_fixtures
+set_claim_worker DEV-254 released disp-old
+set_worker_show disp-old "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+set_worker_show disp-new "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+set_idle_marker DEV-254 disp-old "$OLD_IDLE_EPOCH"
+set_idle_marker DEV-254 disp-new "$OLD_IDLE_EPOCH"
+state_254="$SF/state/claims/test-app/DEV-254/state.json"
+REAL_JQ=$(command -v jq)
+mkdir -p "$T/jqhook"
+cat > "$T/jqhook/jq" <<EOS
+#!/bin/bash
+if [ -n "\${JQ_HOOK_STATE:-}" ] && [ ! -e "\$JQ_HOOK_STATE.hookdone" ] \\
+   && [ "\$1" = "-r" ] && [ "\$2" = ".dispatchId // empty" ] && [ "\$3" = "\$JQ_HOOK_STATE" ]; then
+  out=\$("$REAL_JQ" "\$@") || exit \$?
+  : > "\$JQ_HOOK_STATE.hookdone"
+  "$REAL_JQ" --arg d "\$JQ_HOOK_TO" '.dispatchId=\$d' "\$JQ_HOOK_STATE" > "\$JQ_HOOK_STATE.tmp" && mv "\$JQ_HOOK_STATE.tmp" "\$JQ_HOOK_STATE"
+  printf '%s\n' "\$out"
+  exit 0
+fi
+exec "$REAL_JQ" "\$@"
+EOS
+chmod +x "$T/jqhook/jq"
+: > "$STUB_LOG"
+out=$(JQ_HOOK_STATE="$state_254" JQ_HOOK_TO=disp-new PATH="$T/jqhook:$PATH" "$CLEANUP" 2>&1); rc=$?
+ok "a dispatch replaced before the lock is not stopped and the skip is logged once" "[ $rc = 0 ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e '.dispatchId==\"disp-new\" and (has(\"stoppedDispatchId\")|not)' '$state_254' >/dev/null && printf '%s\n' '$out' | grep -q '^skipped idle stop for DEV-254: dispatch changed from disp-old to disp-new$' && [ \"\$(grep -c 'skipped idle stop' '$SF/logs/factory.jsonl')\" = 1 ]"
+
 echo "--- DEV-571: refreshed working activity aborts an idle-only stop"
 for flip in 1 2 3; do
   reset_fixtures
