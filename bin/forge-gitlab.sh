@@ -130,7 +130,7 @@ _gl_api() {
 _gl_jq() { case "$1" in
   number) echo ".iid";; url) echo ".web_url";; title) echo ".title";; body) echo ".description";;
   headSha) echo ".sha";; headBranch) echo ".source_branch";; baseBranch) echo ".target_branch";;
-  labels) echo ".labels";; mergedAt) echo ".merged_at";; mergeCommitSha) echo ".merge_commit_sha";;
+  labels) echo ".labels";; mergedAt) echo ".merged_at";; createdAt) echo ".created_at";; mergeCommitSha) echo ".merge_commit_sha";;
   state) echo '(if .state=="opened" then "open" elif .state=="locked" then "open" else .state end)';;
   # detailed_merge_status: every value GitLab documents today (see docs/api/merge_requests.md#merge-status). Only a
   # "still computing" value becomes "unknown", the one value bin/merge.sh retries and waits on; draft reuses the GitHub
@@ -203,17 +203,40 @@ forge_gitlab_list() { # REPO FIELDS [--head B] [--state S] [--limit N]
   while [ $# -gt 0 ]; do case "$1" in --head) head=$2; shift;; --state) state=$2; shift;; --limit) limit=$2; shift;; esac; shift; done
   _gl_split "$repo"; _gl_build "$fields"
   case "$state" in open) state=opened;; esac
-  local q="per_page=${limit:-100}"
+  local q="" page acc chunk per got
   [ -n "$head" ] && q="$q&source_branch=$(printf '%s' "$head" | sed 's/ /%20/g')"
   [ -n "$state" ] && q="$q&state=$state"
   local raw rc
-  # A caller-given --limit caps the total result count, not a page size: fetch exactly one page of that size instead of
-  # paginating through everything and only then truncating, which both wastes calls and (before this fix) returned every
-  # page's worth of results regardless of the limit the caller asked for.
-  if [ -n "$limit" ]; then raw=$(_gl_get "projects/$GL_ENC/merge_requests?$q"); rc=$?
-  else raw=$(_gl_get_all "projects/$GL_ENC/merge_requests?$q"); rc=$?
+  # GitLab caps per_page at 100. A caller-given --limit is a total result cap, never a page size: up to 100 results
+  # fit one page; a larger limit walks pages of 100 until it has enough results or a short page arrives, then trims to
+  # the limit, so a limit above 100 never silently truncates to a single 100-result page.
+  if [ -n "$limit" ] && [ "$limit" -gt 100 ] 2>/dev/null; then
+    acc='[]'; page=1
+    while :; do
+      raw=$(_gl_get "projects/$GL_ENC/merge_requests?per_page=100&page=$page$q"); rc=$?
+      [ $rc -eq 0 ] || { echo "forge-gitlab: could not list merge requests for $repo: $raw" >&2; return 1; }
+      chunk=$(printf '%s' "$raw" | jq -c 'if type == "array" then . else error("not an array") end'); rc=$?
+      [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the merge request list page $page for $repo" >&2; return 1; }
+      # Pipe both arrays on stdin instead of passing a whole page as a jq argument: 100 real merge requests can
+      # exceed Linux's 128 KB per-argument limit.
+      acc=$(printf '%s\n%s\n' "$acc" "$chunk" | jq -cs '.[0] + .[1]'); rc=$?
+      [ $rc -eq 0 ] || { echo "forge-gitlab: could not combine the merge request list pages for $repo" >&2; return 1; }
+      got=$(printf '%s' "$acc" | jq 'length'); rc=$?
+      [ $rc -eq 0 ] || { echo "forge-gitlab: could not count the merge request list results for $repo" >&2; return 1; }
+      per=$(printf '%s' "$chunk" | jq 'length'); rc=$?
+      [ $rc -eq 0 ] || { echo "forge-gitlab: could not count the merge request list page $page for $repo" >&2; return 1; }
+      [ "$got" -lt "$limit" ] || break
+      [ "$per" -eq 100 ] || break
+      page=$((page+1))
+    done
+    raw=$(printf '%s' "$acc" | jq -c --argjson n "$limit" '.[0:$n]'); rc=$?
+    [ $rc -eq 0 ] || { echo "forge-gitlab: could not trim the merge request list to the limit for $repo" >&2; return 1; }
+  else
+    if [ -n "$limit" ]; then raw=$(_gl_get "projects/$GL_ENC/merge_requests?per_page=${limit}$q"); rc=$?
+    else raw=$(_gl_get_all "projects/$GL_ENC/merge_requests?per_page=100$q"); rc=$?
+    fi
+    [ $rc -eq 0 ] || { echo "forge-gitlab: could not list merge requests for $repo: $raw" >&2; return 1; }
   fi
-  [ $rc -eq 0 ] || { echo "forge-gitlab: could not list merge requests for $repo: $raw" >&2; return 1; }
   local out; out=$(printf '%s' "$raw" | jq -c "[.[] | $FG_JQOBJ]"); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not map the merge request list for $repo" >&2; return 1; }
   printf '%s\n' "$out"
@@ -702,6 +725,34 @@ forge_gitlab_resolve_thread() {
 }
 
 forge_gitlab_latest_reviews() { :; } # GitLab has no per-reviewer review state; the merge gate reads nothing here
+
+forge_gitlab_pr_commits() { return $FG_UNSUPPORTED; } # GitLab rebases instead of merging the base in, so there is no merge commit to count
+
+forge_gitlab_ci_runs() { # REPO NUM -> [{id,name,createdAt,startedAt,completedAt,headSha,conclusion,jobs}], startedAt null and jobs []
+  _gl_split "$1"
+  local raw rc out
+  raw=$(_gl_get_all "projects/$GL_ENC/merge_requests/$2/pipelines?per_page=100"); rc=$?
+  if [ $rc -ne 0 ]; then
+    echo "forge-gitlab: could not read the pipelines of merge request $2: $raw" >&2
+    # GitLab answers 403 on /pipelines for a project with CI switched off (confirmed live). Return the dedicated exit
+    # code only for that documented refusal shape, so a token or network failure stays a real error.
+    if printf '%s' "$raw" | grep -qE '403 Forbidden|HTTP 403|"message":"403'; then return $FG_CI_REFUSED; fi
+    return 1
+  fi
+  out=$(printf '%s' "$raw" | jq -c '[.[] | {id, name: (.name // .source // null), createdAt: .created_at, startedAt: null, completedAt: (.finished_at // .updated_at // null), headSha: .sha, conclusion: .status, jobs: []}]'); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the pipelines of merge request $2" >&2; return 1; }
+  printf '%s\n' "$out"
+}
+
+forge_gitlab_label_events() { # REPO NUM LABEL -> [{label,action,at}]
+  _gl_split "$1"
+  local raw rc out
+  raw=$(_gl_get_all "projects/$GL_ENC/merge_requests/$2/resource_label_events?per_page=100"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the label events of merge request $2: $raw" >&2; return 1; }
+  out=$(printf '%s' "$raw" | jq -c --arg label "$3" '[.[] | select((.label.name // "") == $label) | {label: .label.name, action: (if .action=="add" then "labeled" elif .action=="remove" then "unlabeled" else .action end), at: .created_at}]'); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the label events of merge request $2" >&2; return 1; }
+  printf '%s\n' "$out"
+}
 
 forge_gitlab_label_list() { # REPO -> newline-separated label names
   _gl_split "$1"
