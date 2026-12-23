@@ -40,8 +40,10 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; usage >&2; exit 2;;
   esac
 done
-case "$TIMEOUT_MIN" in ''|*[!0-9]*) echo "update: --timeout-minutes must be a number: $TIMEOUT_MIN" >&2; exit 2;; esac
-case "$POLL_SECONDS" in ''|*[!0-9]*) echo "update: --poll-seconds must be a number: $POLL_SECONDS" >&2; exit 2;; esac
+[[ "$TIMEOUT_MIN" =~ ^[0-9]+([.][0-9]+)?$ ]] || { echo "update: --timeout-minutes must be a number: $TIMEOUT_MIN" >&2; exit 2; }
+[[ "$POLL_SECONDS" =~ ^[0-9]+([.][0-9]+)?$ ]] || { echo "update: --poll-seconds must be a number: $POLL_SECONDS" >&2; exit 2; }
+TIMEOUT_SECONDS=$(awk -v m="$TIMEOUT_MIN" 'BEGIN { printf "%.0f", m * 60 }')
+PAUSE_MINUTES=$(awk -v m="$TIMEOUT_MIN" 'BEGIN { printf "%.0f", m + 30 }')
 
 # ---- 1. Target and owner presence ----
 [ -f "$TARGET/intake-policy.json" ] || { echo "update: refusing: no install at $TARGET (missing intake-policy.json)" >&2; exit 1; }
@@ -140,7 +142,7 @@ if [ "$DRY" = 1 ]; then
   if [ -n "$PARKED_NAMES" ]; then
     echo "update dry run: parked claims skipped: $PARKED_NAMES"
   fi
-  echo "update dry run: would pause intake for $((TIMEOUT_MIN + 30)) minutes"
+  echo "update dry run: would pause intake for $PAUSE_MINUTES minutes"
   if [ -n "$PLAN_OUT" ]; then printf '%s\n' "$PLAN_OUT"; fi
   echo "update dry run: nothing written, no pause set, no lock taken"
   exit 0
@@ -228,14 +230,14 @@ trap 'exit 143' TERM
 
 STATE_MTIME_BEFORE=""
 if [ -d "$TARGET/state" ]; then STATE_MTIME_BEFORE=$(dir_mtime "$TARGET/state"); fi
-if ! pause_set "$((TIMEOUT_MIN + 30))"; then
+if ! pause_set "$PAUSE_MINUTES"; then
   echo "update: could not pause intake; nothing changed" >&2
   exit 1
 fi
 PAUSE_SET=1
 
 # ---- 5 and 6. Wait for running work, take the install lock and check again ----
-DEADLINE=$(( $(date -u +%s) + TIMEOUT_MIN * 60 ))
+DEADLINE=$(( $(date -u +%s) + TIMEOUT_SECONDS ))
 LAST_NAMES=""
 add_waited() {
   local n
