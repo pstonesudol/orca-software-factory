@@ -35,7 +35,7 @@ case $cmd in
   check_blockers "$K" || exit $?
   D=$(claim_dir "$K")
   N=$(date -u +%FT%TZ)
-  if mkdir "$D" 2>/dev/null; then
+  if mkdir_lock "$D"; then
     jq -n --arg k "$K" --arg r "$REPO_GH" --arg n "$N" \
       '{issue:$k,repo:$r,owner:"factory-lead",startedAt:$n,attempts:0,stage:"claimed",stageStartedAt:$n}' > "$D/state.json"
   else
@@ -62,7 +62,7 @@ case $cmd in
              | (if ($stale | length) > 0 then .staleDispatchIds = $stale else del(.staleDispatchIds) end)
              | del(.staleDispatchId, .dispatchStage)
              | .kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
-             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .skipped, .skipReasons, .factoryReleaseReason, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending)
+             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .skipped, .skipReasons, .factoryReleaseReason, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending)
              | (if $reset==1 then .attempts=0 else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
             [ "$RESET" = 1 ] && rm -rf "$D/pending-updates"
             RC=0
@@ -77,7 +77,8 @@ case $cmd in
     exit $RC
   fi;;
  lock)
-  "$(dirname "$0")/lock.sh" acquire "claim-$PROJECT_SLUG-$K" "claimctl-$$" 90;;
+  CLAIM_LOCK_OWNER="${CLAIM_LOCK_OWNER:-claimctl-$$}"
+  "$(dirname "$0")/lock.sh" acquire "claim-$PROJECT_SLUG-$K" "$CLAIM_LOCK_OWNER" 90;;
  unlock)
   "$(dirname "$0")/lock.sh" release "claim-$PROJECT_SLUG-$K";;
  set-stage)
@@ -97,7 +98,7 @@ case $cmd in
     fi
   fi
   jq --arg s "$3" --arg d "$NEW_D" --arg cur "$CUR_D" --arg old "$OLD_STAGE" --arg n "$(date -u +%FT%TZ)" \
-    '.stage=$s | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt, .ciWaitStartedAt, .ciWaitHead, .factoryReleaseReason)
+    '.stage=$s | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .factoryReleaseReason)
      | if $d != "" and $d != $cur then
          (del(.stoppedDispatchId, .workerStoppedAt) | .dispatchId=$d | .dispatchStage=$s)
        elif $d != "" then
@@ -117,7 +118,7 @@ case $cmd in
   jq --arg s "$3" --arg r "${4:-}" --arg n "$(date -u +%FT%TZ)" --arg sd "$STOPPED_D" '
     .stage=$s | .updatedAt=$n | .releasedAt=$n
     | (if $r != "" then .factoryReleaseReason=$r else del(.factoryReleaseReason) end)
-    | del(.onHold, .overlapPr, .overlapIssue, .blockerIssue, .ciWaitStartedAt, .ciWaitHead)
+    | del(.onHold, .overlapPr, .overlapIssue, .blockerIssue, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails)
     | (if $sd!="" then .stoppedDispatchId=$sd else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  active|held) # active|held [impl|idea|all] [--summary]: default impl claims (these use the concurrency slots)
   filter=impl; summary=0

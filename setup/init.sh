@@ -45,21 +45,10 @@ elif command -v sha256sum >/dev/null 2>&1; then SHA="sha256sum"
 else echo "missing required command: shasum or sha256sum" >&2; MISSING=1
 fi
 [ $MISSING = 0 ] || exit 1
-template_version() { # print the X.Y.Z version in VERSION, or nothing when it is missing or malformed
-  local line
-  [ -r "$HERE/VERSION" ] || return 0
-  while IFS= read -r line || [ -n "$line" ]; do
-    line=${line%$'\r'}
-    line=${line#"${line%%[![:space:]]*}"}
-    line=${line%"${line##*[![:space:]]}"}
-    [ -n "$line" ] || continue
-    if [[ "$line" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then printf '%s\n' "$line"; fi
-    return 0
-  done < "$HERE/VERSION"
-}
+. "$HERE/setup/lib-version.sh" || { echo "missing setup/lib-version.sh next to setup/init.sh" >&2; exit 1; }
 write_manifest() { # rebuild SNAP/manifest.json from the current snapshot files; $1 is the installed version, $2 the incomplete upgrade version (optional)
   local tc mf tmp v="${1:-}" inc="${2:-}"
-  tc=$(git -C "$HERE" rev-parse HEAD 2>/dev/null || echo unknown)
+  tc=$(template_commit)
   mf=$(mktemp "${TMPDIR:-/tmp}/sf-manifest.XXXXXX") || return 1
   tmp="$SNAP/manifest.json.tmp.$$"
   ( set -o pipefail
@@ -188,6 +177,7 @@ if [ "$UPGRADE" = 1 ]; then
     # SF_UPGRADE_ALLOW is set only by bin/install-fix.sh: process just the selected rows of the staged template.
     if [ -n "${SF_UPGRADE_ALLOW+x}" ] && ! printf '%s\n' "$SF_UPGRADE_ALLOW" | grep -qxF "$rel"; then return 0; fi
     had_local=0
+    rm -f "$CAND" || exit 1
     if [ "$exe" = exe ]; then
       cp "$HERE/$src" "$CAND" || exit 1
       chmod +x "$CAND"
@@ -417,7 +407,7 @@ snap() { # REL_PATH - mirror the just-installed file into the snapshot
 inst() { # SRC DST_RELATIVE_TO_TARGET [exe]
   keep "$TARGET/$2"; mkdir -p "$(dirname "$TARGET/$2")"
   if [ "${3:-}" = exe ]; then
-    cp "$HERE/$1" "$TARGET/$2" && chmod +x "$TARGET/$2" || exit 1
+    cp "$HERE/$1" "$TARGET/$2" && chmod u+w,+x "$TARGET/$2" || exit 1
   else
     render "$HERE/$1" "$TARGET/$2" || exit 1
   fi

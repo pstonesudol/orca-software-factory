@@ -4,6 +4,7 @@
 # A claim sits in the dev stage with no dispatch and no worktree, so recover.sh must create the worktree and then
 # immediately clear the parent that Orca records when the create runs from a bot chat. Real tools and network untouched.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-recover-suite.XXXXXX") || exit 2
+. "$(dirname "$0")/portable.sh" || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub" "$T/log"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
@@ -189,7 +190,7 @@ ok "recover.sh names the blocker for a blocker hold" "[ $rc = 0 ] && grep -q 'sk
 ok "recover.sh does not relaunch a blocker-held claim" "! grep -q 'resumed ENG-1' '$T/log/recover-blocker-hold' && ! grep -q 'worker-start' '$STUB_LOG'"
 
 # Clearing onHold after a 120 minute park (default 45 minute limit) refreshes progress at the same time.
-OLD=$(date -u -v-120M +%FT%TZ)
+OLD=$(utc_ago 120 M)
 jq --arg o "$OLD" '.stage="dev" | .stageStartedAt=$o | .updatedAt=$o | .startedAt=$o | .onHold=true' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 "$SFT/bin/claimctl.sh" set-field ENG-1 onHold false
 # shellcheck disable=SC2034 # used inside the eval'd ok() assertion below
