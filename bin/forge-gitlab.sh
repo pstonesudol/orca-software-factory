@@ -203,17 +203,38 @@ forge_gitlab_list() { # REPO FIELDS [--head B] [--state S] [--limit N]
   while [ $# -gt 0 ]; do case "$1" in --head) head=$2; shift;; --state) state=$2; shift;; --limit) limit=$2; shift;; esac; shift; done
   _gl_split "$repo"; _gl_build "$fields"
   case "$state" in open) state=opened;; esac
-  local q="per_page=${limit:-100}"
+  local q="" page acc chunk per got
   [ -n "$head" ] && q="$q&source_branch=$(printf '%s' "$head" | sed 's/ /%20/g')"
   [ -n "$state" ] && q="$q&state=$state"
   local raw rc
-  # A caller-given --limit caps the total result count, not a page size: fetch exactly one page of that size instead of
-  # paginating through everything and only then truncating, which both wastes calls and (before this fix) returned every
-  # page's worth of results regardless of the limit the caller asked for.
-  if [ -n "$limit" ]; then raw=$(_gl_get "projects/$GL_ENC/merge_requests?$q"); rc=$?
-  else raw=$(_gl_get_all "projects/$GL_ENC/merge_requests?$q"); rc=$?
+  # GitLab caps per_page at 100. A caller-given --limit is a total result cap, never a page size: up to 100 results
+  # fit one page; a larger limit walks pages of 100 until it has enough results or a short page arrives, then trims to
+  # the limit, so a limit above 100 never silently truncates to a single 100-result page.
+  if [ -n "$limit" ] && [ "$limit" -gt 100 ] 2>/dev/null; then
+    acc='[]'; page=1
+    while :; do
+      raw=$(_gl_get "projects/$GL_ENC/merge_requests?per_page=100&page=$page$q"); rc=$?
+      [ $rc -eq 0 ] || { echo "forge-gitlab: could not list merge requests for $repo: $raw" >&2; return 1; }
+      chunk=$(printf '%s' "$raw" | jq -c 'if type == "array" then . else error("not an array") end'); rc=$?
+      [ $rc -eq 0 ] || { echo "forge-gitlab: could not parse the merge request list page $page for $repo" >&2; return 1; }
+      acc=$(printf '%s' "$acc" | jq -c --argjson c "$chunk" '. + $c'); rc=$?
+      [ $rc -eq 0 ] || { echo "forge-gitlab: could not combine the merge request list pages for $repo" >&2; return 1; }
+      got=$(printf '%s' "$acc" | jq 'length'); rc=$?
+      [ $rc -eq 0 ] || { echo "forge-gitlab: could not count the merge request list results for $repo" >&2; return 1; }
+      per=$(printf '%s' "$chunk" | jq 'length'); rc=$?
+      [ $rc -eq 0 ] || { echo "forge-gitlab: could not count the merge request list page $page for $repo" >&2; return 1; }
+      [ "$got" -lt "$limit" ] || break
+      [ "$per" -eq 100 ] || break
+      page=$((page+1))
+    done
+    raw=$(printf '%s' "$acc" | jq -c --argjson n "$limit" '.[0:$n]'); rc=$?
+    [ $rc -eq 0 ] || { echo "forge-gitlab: could not trim the merge request list to the limit for $repo" >&2; return 1; }
+  else
+    if [ -n "$limit" ]; then raw=$(_gl_get "projects/$GL_ENC/merge_requests?per_page=${limit}$q"); rc=$?
+    else raw=$(_gl_get_all "projects/$GL_ENC/merge_requests?per_page=100$q"); rc=$?
+    fi
+    [ $rc -eq 0 ] || { echo "forge-gitlab: could not list merge requests for $repo: $raw" >&2; return 1; }
   fi
-  [ $rc -eq 0 ] || { echo "forge-gitlab: could not list merge requests for $repo: $raw" >&2; return 1; }
   local out; out=$(printf '%s' "$raw" | jq -c "[.[] | $FG_JQOBJ]"); rc=$?
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not map the merge request list for $repo" >&2; return 1; }
   printf '%s\n' "$out"

@@ -63,6 +63,10 @@ case "$*" in
     echo "$RAW" | jq -c '.[]'; exit 0;;
   "api projects/acme%2Fstorefront/merge_requests?per_page=2&state=opened --hostname gitlab.example.com")
     echo "$STUB_LIST_JSON" | jq -c '.[0:2]'; exit 0;;
+  "api projects/acme%2Fstorefront/merge_requests?per_page=100&page=1&state=opened --hostname gitlab.example.com")
+    jq -nc '[range(0;100) | {iid: (.+1), state:"opened", title:"t"}]'; exit 0;;
+  "api projects/acme%2Fstorefront/merge_requests?per_page=100&page=2&state=opened --hostname gitlab.example.com")
+    jq -nc '[range(0;60) | {iid: (.+101), state:"opened", title:"t"}]'; exit 0;;
   "api projects/acme%2Fstorefront/merge_requests/5/resource_label_events?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
     [ "$STUB_LABEL_EVENTS_FAIL" = 1 ] && { echo "stub label events failure" >&2; exit 1; }
     RAW="$STUB_LABEL_EVENTS_JSON"; [ -n "$RAW" ] || RAW='[{"action":"add","label":{"name":"merge-approved"},"created_at":"2026-01-02T00:00:00Z"},{"action":"remove","label":{"name":"merge-approved"},"created_at":"2026-01-03T00:00:00Z"},{"action":"add","label":{"name":"other"},"created_at":"2026-01-03T01:00:00Z"}]'
@@ -246,6 +250,12 @@ ok "cr_list with --limit returns at most that many results" "[ \"\$(echo \"\$OUT
 ok "cr_list with --limit asks for exactly one page, never --paginate" "grep -q 'per_page=2&state=opened' '$STUB_LOG' && ! grep -q -- '--paginate' '$STUB_LOG'"
 OUT=$(STUB_LIST_JSON='[{"iid":5,"state":"opened","title":"t"}]' run "cr_list $REPO number,state,title --state open")
 ok "cr_list without --limit paginates and maps/lowercases state" "echo \"\$OUT\" | jq -e '.[0].number==5 and .[0].state==\"open\"' >/dev/null"
+OUT=$(run "cr_list $REPO number --state open --limit 150")
+ok "cr_list with --limit above 100 paginates in pages of 100 instead of silently truncating" "echo \"\$OUT\" | jq -e 'length==150 and .[149].number==150' >/dev/null && grep -q 'merge_requests?per_page=100&page=1&state=opened' '$STUB_LOG' && grep -q 'merge_requests?per_page=100&page=2&state=opened' '$STUB_LOG' && ! grep -q 'page=3' '$STUB_LOG'"
+OUT=$(run "cr_list $REPO number --state open --limit 120")
+ok "cr_list with --limit 120 trims the pages it fetched to exactly 120" "echo \"\$OUT\" | jq -e 'length==120 and .[119].number==120' >/dev/null"
+OUT=$(run "cr_list $REPO number --state open --limit 200")
+ok "cr_list stops at a short page and never asks for a further page" "echo \"\$OUT\" | jq -e 'length==160 and .[159].number==160' >/dev/null && ! grep -q 'page=3' '$STUB_LOG'"
 
 echo "--- createdAt and the merge metrics reads"
 OUT=$(run "cr_view $REPO 5 createdAt")

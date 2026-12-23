@@ -26,7 +26,9 @@
 #     diffBaseSha (GitLab only, null on GitHub: the merge request diff_refs.base_sha its diff is currently based on),
 #     mergedAt, createdAt, mergeCommitSha (null until merged), files (array of {path, previousPath, additions, deletions};
 #     previousPath is the source path for a renamed file, null otherwise)
-#   cr_list REPO FIELDS [--head BRANCH] [--state STATE] [--limit N] -> an array of objects shaped like cr_view, same FIELDS
+#   cr_list REPO FIELDS [--head BRANCH] [--state STATE] [--limit N] -> an array of objects shaped like cr_view, same FIELDS.
+#     --limit caps the total result count; on GitLab, where per_page is capped at 100, a limit above 100 is read across
+#     as many 100-item pages as needed (never silently cut off at one page).
 #   cr_pr_commits REPO NUMBER -> array of {sha, parents, message, committedAt}, oldest first. parents is the array of parent
 #     commit shas (a commit with two or more parents is a merge from the base branch). On GitLab prints nothing and exits
 #     FG_UNSUPPORTED (5): GitLab updates a branch by rebasing and leaves no merge commit to count.
