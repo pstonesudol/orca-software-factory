@@ -24,9 +24,9 @@ See [guide/layout.md](guide/layout.md#ofs-folder).
 
 See [guide/scoring.md](guide/scoring.md#scoring-phase-1-advisory).
 
-## Watched pull requests (settings only)
+## Watched pull requests
 
-See [guide/watched-pull-requests.md](guide/watched-pull-requests.md#watched-pull-requests-settings-only).
+See [guide/watched-pull-requests.md](guide/watched-pull-requests.md#watched-pull-requests).
 
 ## Prerequisites and first-run checklist
 

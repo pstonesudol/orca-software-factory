@@ -13,7 +13,12 @@
 # sweep). A needs-human label added by a factory release (watchdog.sh, recover.sh or approvals.sh) is recognized by the
 # factoryReleaseReason marker recorded on the claim at release time, so fixable work the factory parked itself restarts
 # when attempts remain; that factory-added label is removed when the fix worker starts. security, an owner hold after
-# the marker, or needs-human without the marker all stay owner-only.
+# the marker, or needs-human without the marker all stay owner-only. A ticket handed back by the owner removing
+# needs-human from its Linear ticket resumes in the same sweep with its owner ask fields cleared and attempts reset;
+# a released claim is marked stage fix under the claim lock and capacity reservation before the lock is released so a
+# second sweep cannot take the same implementation slot; a busy or clear-failure start restores the released stage
+# and the factory release reason under the claim lock so a later sweep can retry, while an unknown start result keeps
+# the claim at stage fix with any recorded dispatch so it still counts as a used slot.
 # Exit codes: 0 for every reported, started, asked or skipped item. 2 only when the script itself cannot run.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
@@ -38,6 +43,41 @@ unlock_claim() { # release the per-ticket lock and any capacity reservation held
   "$SF/bin/claimctl.sh" unlock "$K"
   LOCK_HELD=0
 }
+lock_claim() { # KEY [TRYS]: acquire the per-ticket claim lock with short retries, sets CLAIM_LOCKED
+  local k=$1 trys=${2:-3} _try
+  CLAIM_LOCKED=0
+  for ((_try=1; _try<=trys; _try++)); do
+    if "$SF/bin/claimctl.sh" lock "$k"; then CLAIM_LOCKED=1; return 0; fi
+    [ "$_try" = "$trys" ] || sleep 0.2 2>/dev/null || sleep 1
+  done
+  return 1
+}
+restore_released_claim() { # KEY RELEASE_REASON LEFT_DISPATCH: restore a released claim after a failed start
+  local k=$1 reason=$2 left_dispatch=${3:-} f cur_stage cur_dispatch
+  f="$(claim_dir "$k")/state.json"
+  if ! lock_claim "$k"; then
+    echo "warning: could not lock $k to restore the released stage"
+    log "$k" remediate "could not restore the released stage after a failed fix start: claim lock busy"
+    return 1
+  fi
+  cur_stage=$(jq -r '.stage // empty' "$f" 2>/dev/null) || cur_stage=""
+  cur_dispatch=$(jq -r '.dispatchId // empty' "$f" 2>/dev/null) || cur_dispatch=""
+  if [ "$cur_stage" != fix ] || [ "$cur_dispatch" != "$left_dispatch" ]; then
+    echo "warning: $k changed while restoring the released stage (stage ${cur_stage:-none}, dispatch ${cur_dispatch:-none}); leaving it unchanged"
+    log "$k" remediate "claim changed while restoring the released stage (stage ${cur_stage:-none}, dispatch ${cur_dispatch:-none}); leaving it unchanged"
+    "$SF/bin/claimctl.sh" unlock "$k"
+    return 1
+  fi
+  if "$SF/bin/claimctl.sh" release "$k" released "$reason"; then
+    retry orca linear status set "$k" --to "$RESET_STATE" >/dev/null 2>&1
+  else
+    echo "warning: could not restore $k to the released stage after a failed fix start"
+    log "$k" remediate "could not restore the released stage after a failed fix start"
+    "$SF/bin/claimctl.sh" unlock "$k"
+    return 1
+  fi
+  "$SF/bin/claimctl.sh" unlock "$k"
+}
 read_capacity() { # sets CAP_ACTIVE and CAP_MAX; exits 1 when global counts or the limit cannot be read
   local out
   CAP_ACTIVE=""; CAP_MAX=""
@@ -56,27 +96,17 @@ write_pending_update() { # KEY JSON: journal a post-start claim update without h
   target="$dir/update-$(basename "$tmp").json"
   if ! mv "$tmp" "$target"; then rm -f "$tmp"; return 1; fi
 }
-reconcile_pending_updates() { # KEY: under the held claim lock, fold journaled post-start updates into state.json
+reconcile_pending_updates() { # KEY: under the held claim lock, compute pending attempts in dry mode or fold them
   local k=$1 dir
   dir="$(claim_dir "$k")/pending-updates"
-  [ -d "$dir" ] || return 0
-  local -a files=("$dir"/*.json)
-  [ -e "${files[0]}" ] || return 0
   if [ "$DRY" = 1 ]; then
+    [ -d "$dir" ] || return 0
+    local -a files=("$dir"/*.json)
+    [ -e "${files[0]}" ] || return 0
     PENDING_ATTEMPTS=$(jq -s 'map(.attemptsDelta // 0) | add // 0' "${files[@]}" 2>/dev/null) || PENDING_ATTEMPTS=0
     return 0
   fi
-  if jq -s '
-      .[0] as $s
-      | (.[1:] | map(.attemptsDelta // 0) | add // 0) as $delta
-      | (.[1:] | map(.set // {}) | add // {}) as $sets
-      | ($s | .attempts = ((.attempts // 0) + $delta)) + $sets
-    ' "$F" "${files[@]}" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
-    rm -f "${files[@]}"
-    return 0
-  fi
-  rm -f "$F.tmp.$$"
-  return 1
+  fold_pending_updates "$dir" "$F"
 }
 # ask_owner KEY PR BLOCKER ATTEMPTS
 # Record the escalation as complete only after both Linear notifications succeed. Each write keeps its own pending
@@ -197,7 +227,18 @@ while [ "$i" -lt "$COUNT" ]; do
   if [ "$UNANSWERED_Q" = true ]; then
     echo "report $K PR $PR: parked on an unanswered owner question"; unlock_claim; continue
   fi
-  if [ -n "$(jq -r '.ownerAskedAt // empty' "$F")" ]; then
+  HANDBACK_RC=0
+  handback_check "$K" "$F" "$DRY" || HANDBACK_RC=$?
+  if [ "$HANDBACK_RC" = 2 ]; then
+    echo "skip $K PR $PR: could not read the Linear labels of $K"
+    log "$K" remediate "could not read the Linear labels of $K, skipping PR $PR"
+    unlock_claim; continue
+  fi
+  if [ "$HANDBACK_RC" = 0 ]; then
+    [ "$DRY" = 1 ] && { unlock_claim; continue; }
+    FACTORY_RELEASE_REASON=""
+    PENDING_ATTEMPTS=0
+  elif [ -n "$(jq -r '.ownerAskedAt // empty' "$F")" ]; then
     echo "report $K PR $PR: already with the owner"; unlock_claim; continue
   fi
   D=$(jq -r '.dispatchId // empty' "$F")
@@ -207,11 +248,11 @@ while [ "$i" -lt "$COUNT" ]; do
   if "$SF/bin/lock.sh" show "pr-$PR" >/dev/null 2>&1; then
     echo "report $K PR $PR: the pr-$PR lock is held"; unlock_claim; continue
   fi
-  # A notification from an earlier ask_owner call that only partly succeeded (the needs-human label
-  # went through but the comment did not, or the reverse) must be retried here, before the Linear
-  # ticket label is read below: once the label is on, that read alone would hold the ticket forever
-  # without ever finishing the comment. Still never starts a worker for a held ticket.
   if [ "$(jq -r '.ownerAskLabelPending // false' "$F")" = true ] || [ "$(jq -r '.ownerAskCommentPending // false' "$F")" = true ]; then
+    # A notification from an earlier ask_owner call that only partly succeeded (the needs-human label
+    # went through but the comment did not, or the reverse) must be retried here, before the Linear
+    # ticket label is read below: once the label is on, that read alone would hold the ticket forever
+    # without ever finishing the comment. Still never starts a worker for a held ticket.
     ask_owner "$K" "$PR" "$(jq -r '.ownerAskBlocker // empty' "$F")" "$(( $(jq -r '.attempts // 0' "$F") + PENDING_ATTEMPTS ))"
     unlock_claim; continue
   fi
@@ -219,13 +260,16 @@ while [ "$i" -lt "$COUNT" ]; do
     echo "report $K PR $PR: labeled needs-human (no factory release marker)"
     unlock_claim; continue
   fi
-  LJ=$(retry orca linear issue "$K" --json 2>/dev/null)
-  if ! printf '%s' "$LJ" | jq -e '.result.issue.identifier' >/dev/null 2>&1; then
-    echo "skip $K PR $PR: could not read the Linear labels of $K"
-    log "$K" remediate "could not read the Linear labels of $K, skipping PR $PR"
-    unlock_claim; continue
+  if [ "${SF_HANDBACK_LABELS_KEY:-}" = "$K" ]; then
+    LLABELS="$SF_HANDBACK_LABELS"
+  else
+    LJ=$(retry orca linear issue "$K" --json 2>/dev/null)
+    if ! LLABELS=$(linear_issue_labels "$LJ"); then
+      echo "skip $K PR $PR: could not read the Linear labels of $K"
+      log "$K" remediate "could not read the Linear labels of $K, skipping PR $PR"
+      unlock_claim; continue
+    fi
   fi
-  LLABELS=$(printf '%s' "$LJ" | jq -r '.result.issue.labels[]?.name // empty')
   if printf '%s\n' "$LLABELS" | grep -qx 'security'; then
     echo "report $K PR $PR: owner-only hold (Linear ticket label security)"; unlock_claim; continue
   fi
@@ -436,14 +480,45 @@ while [ "$i" -lt "$COUNT" ]; do
     esac
   } > "$BLOCKER_FILE"
   PREV_STAGE=$STAGE
+  LEFT_DISPATCH=""
+  if [ "$STAGE" = released ]; then
+    # Mark the claim active while the claim lock and capacity reservation are still held,
+    # so another sweep cannot count the slot as free once the reservation is released.
+    if ! "$SF/bin/claimctl.sh" set-stage "$K" fix; then
+      "$SF/bin/lock.sh" release "pr-$PR"
+      echo "skip $K PR $PR: could not set the claim stage to fix before releasing the slot"
+      log "$K" remediate "could not set the claim stage to fix for PR $PR, skipping"
+      unlock_claim; continue
+    fi
+    # set-stage clears the factory release marker. Restore it while the claim lock is still held so a
+    # failed or busy start leaves the factory-parked claim restartable instead of stranded behind the
+    # needs-human label it still carries; a successful start clears it below.
+    if [ -n "$FACTORY_RELEASE_REASON" ] && ! "$SF/bin/claimctl.sh" set-field "$K" factoryReleaseReason "$FACTORY_RELEASE_REASON"; then
+      "$SF/bin/lock.sh" release "pr-$PR"
+      echo "skip $K PR $PR: could not keep the factory release marker before releasing the slot"
+      log "$K" remediate "could not keep the factory release marker for PR $PR, skipping"
+      unlock_claim; continue
+    fi
+    LEFT_DISPATCH=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || LEFT_DISPATCH=""
+  fi
   unlock_claim
   "$SF/bin/run.sh" "$K" fix "$FIX_MODEL" "$BLOCKER_FILE"; RC=$?
   if [ "$RC" = 5 ]; then
+    [ "$PREV_STAGE" = released ] && restore_released_claim "$K" "$FACTORY_RELEASE_REASON" "$LEFT_DISPATCH"
     "$SF/bin/lock.sh" release "pr-$PR"
     echo "skip $K PR $PR: stage fix busy (per-ticket claim lock held); retry next sweep"
     continue
   fi
+  if [ "$RC" = 7 ]; then
+    # The start result is unknown and a worker may be running with its dispatch recorded at stage fix.
+    # Never restore the released stage: keep the claim active at stage fix so it still counts as a slot.
+    "$SF/bin/lock.sh" release "pr-$PR"
+    echo "skip $K PR $PR: stage fix start result unknown (worker may be running); leaving the claim active for the next sweep"
+    log "$K" remediate "fix start result unknown for PR $PR: blocker $BLOCKER_DESC; leaving the claim active"
+    continue
+  fi
   if [ "$RC" != 0 ]; then
+    [ "$PREV_STAGE" = released ] && restore_released_claim "$K" "$FACTORY_RELEASE_REASON" "$LEFT_DISPATCH"
     "$SF/bin/lock.sh" release "pr-$PR"
     echo "failed to start a fix worker for $K PR $PR"
     log "$K" remediate "failed to start a fix worker for PR $PR: blocker $BLOCKER_DESC"
@@ -460,11 +535,7 @@ while [ "$i" -lt "$COUNT" ]; do
   fi
   SET_CR=0
   if [ -n "$PENDING_TOKENS" ]; then SET_CR=1; fi
-  CLAIM_LOCKED=0
-  for _try in 1 2 3; do
-    if "$SF/bin/claimctl.sh" lock "$K"; then CLAIM_LOCKED=1; break; fi
-    [ "$_try" = 3 ] || sleep 0.2
-  done
+  lock_claim "$K" || true
   ATTEMPT_RC=1
   if [ "$CLAIM_LOCKED" = 1 ]; then
     if jq --argjson cr "$SET_CR" --arg pt "$PENDING_TOKENS" --arg ph "$CR_START_HEAD" --arg ppr "$PR" '
