@@ -24,6 +24,8 @@
 # the claim at stage fix with any recorded dispatch so it still counts as a used slot.
 # Exit codes: 0 for every reported, started, asked or skipped item. 2 only when the script itself cannot run.
 . "$(dirname "$0")/lib.sh"
+. "$(dirname "$0")/diff-checks.sh" || exit 2
+. "$(dirname "$0")/approval-diff.sh" || exit 2
 DRY=0; [ "$1" = "--dry" ] && DRY=1
 MAXA=$(policy '.limits.maxRemediationAttempts // 3')
 FIX_MODEL=$(policy '.models["pr-maintenance"][0]')
@@ -98,6 +100,27 @@ write_pending_update() { # KEY JSON: journal a post-start claim update without h
   if ! printf '%s\n' "$json" > "$tmp"; then rm -f "$tmp"; return 1; fi
   target="$dir/update-$(basename "$tmp").json"
   if ! mv "$tmp" "$target"; then rm -f "$tmp"; return 1; fi
+}
+stale_record_complete() { # KEY PR: factory review approved for the current head and current owner approval accepted
+  local k=$1 pr=$2 f head aw pending_pr ok=0
+  f="$(claim_dir "$k")/state.json"
+  head=$(retry cr_view "$REPO_GH" "$pr" headSha 2>/dev/null | jq -r '.headSha // empty' 2>/dev/null)
+  aw=$(jq -r '.awaitingDiffSha // empty' "$f" 2>/dev/null)
+  pending_pr=$(jq -r '.pendingStaleReviewPr // empty' "$f" 2>/dev/null)
+  if [ -n "$head" ] && [ -n "$aw" ] && { [ -z "$pending_pr" ] || [ "$pending_pr" = "$pr" ]; }; then
+    # shellcheck disable=SC2034 # read by review_marker_state in approval-diff.sh
+    R="$REPO_GH"
+    PR="$pr"
+    # shellcheck disable=SC2034 # read by review_marker_state in approval-diff.sh
+    CUR_HEAD="$head"
+    # shellcheck disable=SC2034 # read by review_marker_state in approval-diff.sh
+    DIFF_SHA=""
+    REVIEW_STATE=""
+    review_marker_state >/dev/null 2>&1
+    if [ "$REVIEW_STATE" = same ] && "$SF/bin/approval.sh" "$k" "$pr" >/dev/null 2>&1; then ok=1; fi
+  fi
+  rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"
+  [ "$ok" = 1 ]
 }
 reconcile_pending_updates() { # KEY: under the held claim lock, compute pending attempts in dry mode or fold them
   local k=$1 dir
@@ -237,6 +260,36 @@ while [ "$i" -lt "$COUNT" ]; do
     log "$K" remediate "could not read the Linear labels of $K, skipping PR $PR"
     unlock_claim; continue
   fi
+  # Reuse the ticket response handback_check already read and validated, otherwise read it once here for both the
+  # finished-ticket gate and the owner-only label checks.
+  if [ "${SF_HANDBACK_LABELS_KEY:-}" = "$K" ]; then
+    LLABELS="$SF_HANDBACK_LABELS"
+  else
+    LJ=$(retry orca linear issue "$K" --json 2>/dev/null)
+    if [ -z "$LJ" ] || ! LLABELS=$(linear_issue_labels "$LJ"); then
+      echo "skip $K PR $PR: could not read the Linear labels of $K"
+      log "$K" remediate "could not read the Linear labels of $K, skipping PR $PR"
+      unlock_claim; continue
+    fi
+  fi
+  # Never lift a hold, start a worker, change labels or set the ticket status for a ticket that is already Done or
+  # Canceled, and fail closed when its state cannot be read (the same gate as bin/release-holds.sh). Runs before
+  # handback_check's mutation is honoured so a finished ticket never has its claim fields or attempts reset.
+  if [ "${SF_HANDBACK_LABELS_KEY:-}" = "$K" ]; then
+    TSTATE="${SF_HANDBACK_STATE:-}"
+  else
+    TSTATE=$(printf '%s' "$LJ" | jq -r '(.result.issue.state | if type=="object" then .name else . end) // empty' 2>/dev/null)
+  fi
+  case "$TSTATE" in
+    Done|Canceled)
+      echo "report $K PR $PR: ticket is $TSTATE, leaving the claim for cleanup/finish"
+      [ "$DRY" = 1 ] || log "$K" remediate "report PR $PR: ticket is $TSTATE, leaving the claim for cleanup/finish"
+      unlock_claim; continue;;
+    ""|null)
+      echo "skip $K PR $PR: could not read the Linear state of $K"
+      log "$K" remediate "could not read the Linear state of $K, skipping PR $PR"
+      unlock_claim; continue;;
+  esac
   if [ "$HANDBACK_RC" = 0 ]; then
     [ "$DRY" = 1 ] && { unlock_claim; continue; }
     FACTORY_RELEASE_REASON=""
@@ -263,33 +316,6 @@ while [ "$i" -lt "$COUNT" ]; do
     echo "report $K PR $PR: labeled needs-human (no factory release marker)"
     unlock_claim; continue
   fi
-  if [ "${SF_HANDBACK_LABELS_KEY:-}" = "$K" ]; then
-    LLABELS="$SF_HANDBACK_LABELS"
-  else
-    LJ=$(retry orca linear issue "$K" --json 2>/dev/null)
-    if [ -z "$LJ" ] || ! LLABELS=$(linear_issue_labels "$LJ"); then
-      echo "skip $K PR $PR: could not read the Linear labels of $K"
-      log "$K" remediate "could not read the Linear labels of $K, skipping PR $PR"
-      unlock_claim; continue
-    fi
-  fi
-  # Never lift a hold, start a worker, change labels or set the ticket status for a ticket that is already Done or
-  # Canceled, and fail closed when its state cannot be read (the same gate as bin/release-holds.sh).
-  if [ "${SF_HANDBACK_LABELS_KEY:-}" = "$K" ]; then
-    TSTATE="${SF_HANDBACK_STATE:-}"
-  else
-    TSTATE=$(printf '%s' "$LJ" | jq -r '(.result.issue.state | if type=="object" then .name else . end) // empty' 2>/dev/null)
-  fi
-  case "$TSTATE" in
-    Done|Canceled)
-      echo "report $K PR $PR: ticket is $TSTATE, leaving the claim for cleanup/finish"
-      [ "$DRY" = 1 ] || log "$K" remediate "report PR $PR: ticket is $TSTATE, leaving the claim for cleanup/finish"
-      unlock_claim; continue;;
-    ""|null)
-      echo "skip $K PR $PR: could not read the Linear state of $K"
-      log "$K" remediate "could not read the Linear state of $K, skipping PR $PR"
-      unlock_claim; continue;;
-  esac
   if printf '%s\n' "$LLABELS" | grep -qx 'security'; then
     echo "report $K PR $PR: owner-only hold (Linear ticket label security)"; unlock_claim; continue
   fi
@@ -410,6 +436,20 @@ while [ "$i" -lt "$COUNT" ]; do
   fi
   STALE_BLOCK=0
   if printf '%s\n' "$CA_OUT" | grep -qE '^WOULD (void|clear) '; then STALE_BLOCK=1; fi
+  # A stale record is also complete once the factory review is approved for the current head and a current owner
+  # approval is accepted (a stale approval leaves STALE_BLOCK=1 and a failed or unknown read never gets here as
+  # complete), so an owner re-approval does not start fix workers with nothing left to push.
+  if [ "$STALE_PENDING" = true ] && [ "$STALE_BLOCK" = 0 ] && stale_record_complete "$K" "$PR"; then
+    STALE_PENDING=false
+    PENDING_STALE_HEAD=""
+    PENDING_STALE_PR=""
+    if [ "$DRY" = 0 ]; then
+      "$SF/bin/claimctl.sh" set-field "$K" staleReviewPending false
+      "$SF/bin/claimctl.sh" set-field "$K" pendingStaleReviewHead null
+      "$SF/bin/claimctl.sh" set-field "$K" pendingStaleReviewPr null
+      log "$K" remediate "stale review record complete for PR $PR: factory review and owner approval current"
+    fi
+  fi
   STALE_INVOLVED=0
   if [ "$STALE_BLOCK" = 1 ] || [ "$STALE_PENDING" = true ]; then
     BLOCKERS+=("a stale factory review or owner approval after a head change")

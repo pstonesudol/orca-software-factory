@@ -119,6 +119,11 @@ handback_check() { # KEY FILE DRY
   SF_HANDBACK_LABELS_KEY="$key"
   SF_HANDBACK_STATE="$state"
   export SF_HANDBACK_LABELS SF_HANDBACK_LABELS_KEY SF_HANDBACK_STATE
+  # A finished ticket is never handed back: leave its claim fields untouched for
+  # the caller's finished-ticket gate (remediate.sh reports it and skips).
+  case "$state" in
+    Done|Canceled) return 1;;
+  esac
   if printf '%s\n' "$labels" | grep -qx 'needs-human'; then return 1; fi
   if [ "$dry" = 1 ]; then
     echo "WOULD resume $key: handed back by the owner (needs-human removed)"
