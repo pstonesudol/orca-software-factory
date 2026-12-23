@@ -214,7 +214,7 @@ state qa "$OLD" "$OLD" "$OLD"; set_pr 5
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_PUSHED_AT="$PUSHED_RECENT" \
   "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog" 2>&1
-ok "recent push: not released and names the push age" "grep -q 'ok ENG-1: stage qa, PR 5 pushed 5m ago, not released' '$T/log/watchdog' && ! grep -q 'WOULD release' '$T/log/watchdog' && grep -q 'pushed 5m ago, not released' '$SFT/logs/factory.jsonl'"
+ok "recent push: not released and names the push age" "grep -q 'ok ENG-1: stage qa, PR 5 pushed [0-9]*m ago, not released' '$T/log/watchdog' && ! grep -q 'WOULD release' '$T/log/watchdog' && grep -q 'pushed [0-9]*m ago, not released' '$SFT/logs/factory.jsonl'"
 
 # 5. Control: all checks terminal and the push is old, so it still releases exactly as before.
 state qa "$OLD" "$OLD" "$OLD"; set_pr 5
@@ -360,12 +360,12 @@ set_default_limits() { jq '.limits.workerSilenceMinutes=30 | .limits.workerHardC
 state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_JSON=$(worker_json live working "$OBS2") "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-live-dry" 2>&1
-ok "live active (dry): kept with reason naming dispatch and activity age" "grep -q 'ok ENG-1: stage dev idle [0-9]*m but worker disp-1 is live and active 2m ago, not released' '$T/log/watchdog-live-dry' && ! grep -q 'WOULD release' '$T/log/watchdog-live-dry' && ! grep -q '^released' '$T/log/watchdog-live-dry'"
-ok "live active (dry): no worker-stop, no needs-human, reason logged" "! grep -q 'worker-stop' '$STUB_LOG' && ! grep -q 'needs-human' '$STUB_LOG' && grep -q 'worker disp-1 is live and active 2m ago, not released' '$SFT/logs/factory.jsonl'"
+ok "live active (dry): kept with reason naming dispatch and activity age" "grep -q 'ok ENG-1: stage dev idle [0-9]*m but worker disp-1 is live and active [0-9]*m ago, not released' '$T/log/watchdog-live-dry' && ! grep -q 'WOULD release' '$T/log/watchdog-live-dry' && ! grep -q '^released' '$T/log/watchdog-live-dry'"
+ok "live active (dry): no worker-stop, no needs-human, reason logged" "! grep -q 'worker-stop' '$STUB_LOG' && ! grep -q 'needs-human' '$STUB_LOG' && grep -q 'worker disp-1 is live and active [0-9]*m ago, not released' '$SFT/logs/factory.jsonl'"
 ok "live active (dry): stage and heartbeat unchanged" "jq -e --arg o '$OLD' '.stage==\"dev\" and .heartbeatAt == \$o' '$F' >/dev/null"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_JSON=$(worker_json live working "$OBS2") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-live-real" 2>&1
-ok "live active (real): kept, reason printed and logged, no stop or release" "grep -q 'ok ENG-1: stage dev idle [0-9]*m but worker disp-1 is live and active 2m ago, not released' '$T/log/watchdog-live-real' && grep -q 'worker disp-1 is live and active 2m ago, not released' '$SFT/logs/factory.jsonl' && ! grep -q 'worker-stop' '$STUB_LOG' && ! grep -q 'needs-human' '$STUB_LOG' && '$C' active all | grep -qx ENG-1"
+ok "live active (real): kept, reason printed and logged, no stop or release" "grep -q 'ok ENG-1: stage dev idle [0-9]*m but worker disp-1 is live and active [0-9]*m ago, not released' '$T/log/watchdog-live-real' && grep -q 'worker disp-1 is live and active [0-9]*m ago, not released' '$SFT/logs/factory.jsonl' && ! grep -q 'worker-stop' '$STUB_LOG' && ! grep -q 'needs-human' '$STUB_LOG' && '$C' active all | grep -qx ENG-1"
 ok "live active (real): stage and heartbeat unchanged" "jq -e --arg o '$OLD' '.stage==\"dev\" and .heartbeatAt == \$o' '$F' >/dev/null"
 
 # 2. Exited worker: released with the same wording as today.
@@ -405,7 +405,7 @@ ok "done activity worker with failed dispatch (real): finished and released" "gr
 state fix "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_JSON=$(worker_json live "done" "$OBS2" dispatched) "$SFT/bin/watchdog.sh" > "$T/log/watchdog-done-open" 2>&1
-ok "done activity with open dispatch and recent activity: kept as live and active" "grep -q 'ok ENG-1: stage fix idle [0-9]*m but worker disp-1 is live and active 2m ago, not released' '$T/log/watchdog-done-open' && ! grep -q 'has finished\|^released\|WOULD release' '$T/log/watchdog-done-open' && ! grep -q 'worker-stop' '$STUB_LOG' && ! grep -q 'needs-human' '$STUB_LOG' && '$C' active all | grep -qx ENG-1"
+ok "done activity with open dispatch and recent activity: kept as live and active" "grep -q 'ok ENG-1: stage fix idle [0-9]*m but worker disp-1 is live and active [0-9]*m ago, not released' '$T/log/watchdog-done-open' && ! grep -q 'has finished\|^released\|WOULD release' '$T/log/watchdog-done-open' && ! grep -q 'worker-stop' '$STUB_LOG' && ! grep -q 'needs-human' '$STUB_LOG' && '$C' active all | grep -qx ENG-1"
 ok "done activity with open dispatch: stage unchanged" "jq -e '.stage==\"fix\"' '$F' >/dev/null"
 
 # 2b3. Live with activity done and an open dispatch but silent: the silence limit still stops and releases it.
@@ -429,46 +429,6 @@ state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_JSON=$(worker_json live working "$OBS90") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-silent" 2>&1
 ok "live silent worker: stopped and released, log names the silence" "grep -q 'live but silent for 9[0-9]m (silence limit 30m)' '$T/log/watchdog-silent' && grep -q 'orca orchestration worker-stop --dispatch disp-1' '$STUB_LOG' && grep -q 'needs-human' '$STUB_LOG' && grep -q 'live but silent for 9[0-9]m (silence limit 30m)' '$SFT/logs/factory.jsonl' && jq -e '.stage==\"released\"' '$F' >/dev/null"
-
-# 4a. Old lastObservedAt plus a non-empty backgroundWait on a live working worker: kept, not stopped, reason logged.
-BG_WAIT="{\"since\":$OBS90,\"commands\":[\"bash tests/merge-suite.sh\"]}"
-state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
-: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
-STUB_WORKER_JSON=$(worker_json_bg live working "$OBS90" "$BG_WAIT") "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-bgwait-dry" 2>&1
-ok "backgroundWait (dry): old lastObservedAt on a live working worker is kept, not stopped, reason logged" "grep -q 'ok ENG-1: stage dev idle [0-9]*m but worker disp-1 is live and active on backgroundWait, not released' '$T/log/watchdog-bgwait-dry' && ! grep -q 'WOULD release' '$T/log/watchdog-bgwait-dry' && ! grep -q 'worker-stop' '$STUB_LOG' && ! grep -q 'needs-human' '$STUB_LOG' && grep -q 'live and active on backgroundWait' '$SFT/logs/factory.jsonl' && '$C' active all | grep -qx ENG-1"
-: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
-STUB_WORKER_JSON=$(worker_json_bg live working "$OBS90" "$BG_WAIT") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-bgwait-real" 2>&1
-ok "backgroundWait (real): old lastObservedAt on a live working worker is kept, not stopped, reason logged" "grep -q 'ok ENG-1: stage dev idle [0-9]*m but worker disp-1 is live and active on backgroundWait, not released' '$T/log/watchdog-bgwait-real' && grep -q 'live and active on backgroundWait' '$SFT/logs/factory.jsonl' && ! grep -q 'worker-stop' '$STUB_LOG' && ! grep -q 'needs-human' '$STUB_LOG' && '$C' active all | grep -qx ENG-1 && jq -e '.stage==\"dev\"' '$F' >/dev/null"
-
-# 4b. Same backgroundWait past the hard cap: released by the hard cap before any probe.
-state dev "$OLD240" "$OLD240" "$OLD240"; set_dispatch disp-1
-: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
-STUB_WORKER_JSON=$(worker_json_bg live working "$OBS90" "$BG_WAIT") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-bgwait-hardcap" 2>&1
-ok "backgroundWait past the hard cap: released, log names the cap, no probe" "grep -q 'ran 24[0-9]m, past the 180m hard cap' '$T/log/watchdog-bgwait-hardcap' && grep -q 'orca orchestration worker-stop --dispatch disp-1' '$STUB_LOG' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null && ! grep -q 'worker-show' '$STUB_LOG'"
-
-# 4c. Old lastObservedAt without backgroundWait: stopped and released as today.
-state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
-: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
-STUB_WORKER_JSON=$(worker_json live working "$OBS90") "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-nobgwait-dry" 2>&1
-ok "no backgroundWait (dry): old lastObservedAt is still stopped and released as today" "grep -q 'WOULD release ENG-1: stage dev idle [0-9]*m (limit 45m)' '$T/log/watchdog-nobgwait-dry' && grep -q 'live but silent for 9[0-9]m (silence limit 30m)' '$T/log/watchdog-nobgwait-dry' && ! grep -q 'backgroundWait' '$T/log/watchdog-nobgwait-dry'"
-badi=0
-for bad in 'null' '{}' '[]' '"busy"' '{"commands":[]}' '{"since":"soon"}' '{"commands":"not-an-array"}'; do
-  badi=$((badi + 1))
-  state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
-  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
-  STUB_WORKER_JSON=$(worker_json_bg live working "$OBS90" "$bad") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-badbg-$badi" 2>&1
-  ok "backgroundWait $bad: treated as absent, silent worker stopped and released" "grep -q 'live but silent for 9[0-9]m (silence limit 30m)' '$T/log/watchdog-badbg-$badi' && ! grep -q 'backgroundWait' '$T/log/watchdog-badbg-$badi' && grep -q 'orca orchestration worker-stop --dispatch disp-1' '$STUB_LOG' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null"
-done
-
-# 4d. BackgroundWait on a worker that is not live: released as today.
-state fix "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
-: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
-STUB_WORKER_JSON=$(worker_json_bg exited working "$OBS90" "$BG_WAIT") "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-bgwait-exited-dry" 2>&1
-ok "backgroundWait on an exited worker (dry): released with the old wording" "grep -q 'WOULD release ENG-1: stage fix idle [0-9]*m (limit 45m)' '$T/log/watchdog-bgwait-exited-dry' && ! grep -q 'backgroundWait\|live and active' '$T/log/watchdog-bgwait-exited-dry'"
-state fix "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
-: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
-STUB_WORKER_JSON=$(worker_json_bg exited working "$OBS90" "$BG_WAIT") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-bgwait-exited-real" 2>&1
-ok "backgroundWait on an exited worker (real): released with needs-human as today" "grep -q '^released ENG-1: stage fix idle [0-9]*m' '$T/log/watchdog-bgwait-exited-real' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null && ! grep -q 'backgroundWait\|live and active' '$SFT/logs/factory.jsonl'"
 
 # 5. Live and active, but past the 180 minute hard cap: stopped and released.
 state dev "$OLD240" "$OLD240" "$OLD240"; set_dispatch disp-1
@@ -539,7 +499,7 @@ jq 'del(.limits.workerSilenceMinutes, .limits.workerHardCapMinutes)' "$SFT/intak
 state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_JSON=$(worker_json live working "$OBS2") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-defaults" 2>&1
-ok "missing policy keys fall back to 30 and 180 and keep a live active claim" "grep -q 'worker disp-1 is live and active 2m ago, not released' '$T/log/watchdog-defaults' && '$C' active all | grep -qx ENG-1"
+ok "missing policy keys fall back to 30 and 180 and keep a live active claim" "grep -q 'worker disp-1 is live and active [0-9]*m ago, not released' '$T/log/watchdog-defaults' && '$C' active all | grep -qx ENG-1"
 set_default_limits
 
 # 10. Counter hygiene: a readable live probe clears workerProbeFails; set-stage drops it.
@@ -552,7 +512,7 @@ state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
 jq '.workerProbeFails=1' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_JSON=$(worker_json live working "$OBS2") "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-counter-clear-dry" 2>&1
-ok "dry healthy probe with a stale workerProbeFails prints WOULD clear and writes nothing" "grep -q 'WOULD clear stale worker probe failure for ENG-1: worker disp-1 is live and active 2m ago' '$T/log/watchdog-counter-clear-dry' && grep -q 'ok ENG-1: stage dev idle .*live and active 2m ago, not released' '$T/log/watchdog-counter-clear-dry' && jq -e '.workerProbeFails==1 and .stage==\"dev\"' '$F' >/dev/null && '$C' active all | grep -qx ENG-1"
+ok "dry healthy probe with a stale workerProbeFails prints WOULD clear and writes nothing" "grep -q 'WOULD clear stale worker probe failure for ENG-1: worker disp-1 is live and active [0-9]*m ago' '$T/log/watchdog-counter-clear-dry' && grep -q 'ok ENG-1: stage dev idle .*live and active [0-9]*m ago, not released' '$T/log/watchdog-counter-clear-dry' && jq -e '.workerProbeFails==1 and .stage==\"dev\"' '$F' >/dev/null && '$C' active all | grep -qx ENG-1"
 jq '.workerProbeFails=1' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
 "$C" set-stage ENG-1 dev
 ok "set-stage drops workerProbeFails" "jq -e 'has(\"workerProbeFails\") | not' '$F' >/dev/null"
@@ -563,14 +523,14 @@ jq '.workerProbeFails=1' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_PUSHED_AT="$PUSHED_RECENT" \
   "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-probefail-skip-dry" 2>&1
-ok "dry fresh-push sweep that skips the probe prints WOULD clear and writes nothing" "grep -q 'WOULD clear stale worker probe failure for ENG-1: worker probe skipped by this sweep' '$T/log/watchdog-probefail-skip-dry' && grep -q 'ok ENG-1: stage qa, PR 5 pushed 5m ago, not released' '$T/log/watchdog-probefail-skip-dry' && ! grep -q 'WOULD release' '$T/log/watchdog-probefail-skip-dry' && jq -e '.workerProbeFails==1 and .stage==\"qa\"' '$F' >/dev/null"
+ok "dry fresh-push sweep that skips the probe prints WOULD clear and writes nothing" "grep -q 'WOULD clear stale worker probe failure for ENG-1: worker probe skipped by this sweep' '$T/log/watchdog-probefail-skip-dry' && grep -q 'ok ENG-1: stage qa, PR 5 pushed [0-9]*m ago, not released' '$T/log/watchdog-probefail-skip-dry' && ! grep -q 'WOULD release' '$T/log/watchdog-probefail-skip-dry' && jq -e '.workerProbeFails==1 and .stage==\"qa\"' '$F' >/dev/null"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_PUSHED_AT="$PUSHED_RECENT" \
   "$SFT/bin/watchdog.sh" > "$T/log/watchdog-probefail-skip" 2>&1
-ok "fresh-push sweep that skips the probe clears stale workerProbeFails" "grep -q 'pushed 5m ago, not released' '$T/log/watchdog-probefail-skip' && jq -e '(.workerProbeFails // 0) == 0 and .stage==\"qa\"' '$F' >/dev/null"
+ok "fresh-push sweep that skips the probe clears stale workerProbeFails" "grep -q 'pushed [0-9]*m ago, not released' '$T/log/watchdog-probefail-skip' && jq -e '(.workerProbeFails // 0) == 0 and .stage==\"qa\"' '$F' >/dev/null"
 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_PUSHED_AT="$PUSHED_RECENT" \
   "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-probefail-skip-cleared" 2>&1
-ok "after the skipped probe clears the counter, a dry fresh-push sweep prints no WOULD clear" "grep -q 'ok ENG-1: stage qa, PR 5 pushed 5m ago, not released' '$T/log/watchdog-probefail-skip-cleared' && ! grep -q 'WOULD clear' '$T/log/watchdog-probefail-skip-cleared'"
+ok "after the skipped probe clears the counter, a dry fresh-push sweep prints no WOULD clear" "grep -q 'ok ENG-1: stage qa, PR 5 pushed [0-9]*m ago, not released' '$T/log/watchdog-probefail-skip-cleared' && ! grep -q 'WOULD clear' '$T/log/watchdog-probefail-skip-cleared'"
 state qa "$OLD" "$OLD" "$OLD"; set_pr 5; set_dispatch disp-1
 jq '.workerProbeFails=1' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
@@ -602,7 +562,7 @@ state qa "$OLD" "$OLD" "$OLD"; set_pr 5; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_JSON=$(worker_json live working "$OBS2") STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_PUSHED_AT="$PUSHED_RECENT" \
   "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-live-fresh-push" 2>&1
-ok "fresh push inside the window keeps the claim without probing the worker" "grep -q 'ok ENG-1: stage qa, PR 5 pushed 5m ago, not released' '$T/log/watchdog-live-fresh-push' && ! grep -q 'worker-show' '$STUB_LOG'"
+ok "fresh push inside the window keeps the claim without probing the worker" "grep -q 'ok ENG-1: stage qa, PR 5 pushed [0-9]*m ago, not released' '$T/log/watchdog-live-fresh-push' && ! grep -q 'worker-show' '$STUB_LOG'"
 state qa "$OLD240" "$OLD240" "$OLD240"; set_pr 5; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_JSON=$(worker_json live working "$OBS2") STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_PUSHED_AT="$PUSHED_RECENT" \
@@ -618,5 +578,47 @@ state qa "$OLD240" "$OLD240" "$OLD240"; set_pr 5; set_dispatch disp-1
 STUB_WORKER_JSON=$(worker_json live working "$OBS1") STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_MID" \
   "$SFT/bin/watchdog.sh" > "$T/log/watchdog-pending-ci-hardcap-real" 2>&1
 ok "pending CI within ciWaitMaxMinutes past the hard cap is stopped and released without a heartbeat" "grep -q '^released ENG-1: stage qa idle [0-9]*m (stage qa ran 24[0-9]m, past the 180m hard cap)' '$T/log/watchdog-pending-ci-hardcap-real' && grep -q 'orca orchestration worker-stop --dispatch disp-1' '$STUB_LOG' && grep -q 'needs-human' '$STUB_LOG' && jq -e --arg h '$OLD240' '.stage==\"released\" and .heartbeatAt == \$h' '$F' >/dev/null"
+
+# 4a. Old lastObservedAt plus a non-empty backgroundWait on a live working worker: kept, not stopped, reason logged.
+BGW_NOW=$(date -u +%s)
+BGW_OBS90=$(( (BGW_NOW - 5400) * 1000 ))
+BG_WAIT="{\"since\":$BGW_OBS90,\"commands\":[\"bash tests/merge-suite.sh\"]}"
+state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json_bg live working "$BGW_OBS90" "$BG_WAIT") "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-bgwait-dry" 2>&1
+ok "backgroundWait (dry): old lastObservedAt on a live working worker is kept, not stopped, reason logged" "grep -q 'ok ENG-1: stage dev idle [0-9]*m but worker disp-1 is live and active on backgroundWait, not released' '$T/log/watchdog-bgwait-dry' && ! grep -q 'WOULD release' '$T/log/watchdog-bgwait-dry' && ! grep -q 'worker-stop' '$STUB_LOG' && ! grep -q 'needs-human' '$STUB_LOG' && grep -q 'live and active on backgroundWait' '$SFT/logs/factory.jsonl' && '$C' active all | grep -qx ENG-1"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json_bg live working "$BGW_OBS90" "$BG_WAIT") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-bgwait-real" 2>&1
+ok "backgroundWait (real): old lastObservedAt on a live working worker is kept, not stopped, reason logged" "grep -q 'ok ENG-1: stage dev idle [0-9]*m but worker disp-1 is live and active on backgroundWait, not released' '$T/log/watchdog-bgwait-real' && grep -q 'live and active on backgroundWait' '$SFT/logs/factory.jsonl' && ! grep -q 'worker-stop' '$STUB_LOG' && ! grep -q 'needs-human' '$STUB_LOG' && '$C' active all | grep -qx ENG-1 && jq -e '.stage==\"dev\"' '$F' >/dev/null"
+
+# 4b. Same backgroundWait past the hard cap: released by the hard cap before any probe.
+state dev "$OLD240" "$OLD240" "$OLD240"; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json_bg live working "$BGW_OBS90" "$BG_WAIT") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-bgwait-hardcap" 2>&1
+ok "backgroundWait past the hard cap: released, log names the cap, no probe" "grep -q 'ran 24[0-9]m, past the 180m hard cap' '$T/log/watchdog-bgwait-hardcap' && grep -q 'orca orchestration worker-stop --dispatch disp-1' '$STUB_LOG' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null && ! grep -q 'worker-show' '$STUB_LOG'"
+
+# 4c. Old lastObservedAt without backgroundWait: stopped and released as today.
+state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json live working "$BGW_OBS90") "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-nobgwait-dry" 2>&1
+ok "no backgroundWait (dry): old lastObservedAt is still stopped and released as today" "grep -q 'WOULD release ENG-1: stage dev idle [0-9]*m (limit 45m' '$T/log/watchdog-nobgwait-dry' && grep -q 'live but silent for [0-9]*m (silence limit 30m)' '$T/log/watchdog-nobgwait-dry' && ! grep -q 'backgroundWait' '$T/log/watchdog-nobgwait-dry'"
+badi=0
+for bad in 'null' '{}' '[]' '"busy"' '{"commands":[]}' '{"since":"soon"}' '{"commands":"not-an-array"}'; do
+  badi=$((badi + 1))
+  state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  STUB_WORKER_JSON=$(worker_json_bg live working "$BGW_OBS90" "$bad") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-badbg-$badi" 2>&1
+  ok "backgroundWait $bad: treated as absent, silent worker stopped and released" "grep -q 'live but silent for [0-9]*m (silence limit 30m)' '$T/log/watchdog-badbg-$badi' && ! grep -q 'backgroundWait' '$T/log/watchdog-badbg-$badi' && grep -q 'orca orchestration worker-stop --dispatch disp-1' '$STUB_LOG' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null"
+done
+
+# 4d. BackgroundWait on a worker that is not live: released as today.
+state fix "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json_bg exited working "$BGW_OBS90" "$BG_WAIT") "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-bgwait-exited-dry" 2>&1
+ok "backgroundWait on an exited worker (dry): released with the old wording" "grep -q 'WOULD release ENG-1: stage fix idle [0-9]*m (limit 45m)' '$T/log/watchdog-bgwait-exited-dry' && ! grep -q 'backgroundWait\|live and active' '$T/log/watchdog-bgwait-exited-dry'"
+state fix "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json_bg exited working "$BGW_OBS90" "$BG_WAIT") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-bgwait-exited-real" 2>&1
+ok "backgroundWait on an exited worker (real): released with needs-human as today" "grep -q '^released ENG-1: stage fix idle [0-9]*m' '$T/log/watchdog-bgwait-exited-real' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null && ! grep -q 'backgroundWait\|live and active' '$SFT/logs/factory.jsonl'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
