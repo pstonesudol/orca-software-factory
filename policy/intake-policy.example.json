@@ -61,6 +61,8 @@
       "checksRe": "<CHECKS_RE>",
       "requiredCheckCount": 2,
       "allowBotMerge": false,
+      "preMergeStatus": "",
+      "preMergeStatusLabel": "ci: macos",
       "stages": {
         "skip": []
       }

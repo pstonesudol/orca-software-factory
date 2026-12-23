@@ -95,16 +95,32 @@ forge_github_checks() { # REPO NUM -> [{name,state: pass|fail|pending|other}]
   # This is the merge gate (bin/merge.sh), so it uses exactly the call and the result list merge.sh used before this layer
   # existed: gh pr view --json statusCheckRollup (not "gh pr checks", which removes older duplicate check runs for the
   # same name that statusCheckRollup still lists, and buckets ACTION_REQUIRED as a failure instead of leaving it for
-  # wait_ci to wait out). pass: conclusion SUCCESS. fail: the three results that already made wait_ci fail fast (FAILURE,
-  # CANCELLED, TIMED_OUT). pending: no conclusion yet (still running or queued). other: every other terminal conclusion
-  # (ACTION_REQUIRED, NEUTRAL, SKIPPED, STALE, ...), which checks_ok treats the same as pending (not a pass, not a
-  # fail-fast), exactly like the old code's "loop until timeout" fallback for anything that was not literally SUCCESS.
+  # wait_ci to wait out). pass: conclusion SUCCESS. fail: the terminal results that already made wait_ci fail fast
+  # (FAILURE, CANCELLED, TIMED_OUT, and ERROR from a commit status). pending: no conclusion yet (still running or
+  # queued), an in progress check run whose conclusion is an empty string, or a pending commit status. other: every
+  # other terminal conclusion (ACTION_REQUIRED, NEUTRAL, SKIPPED, STALE, ...), which checks_ok treats the same as
+  # pending (not a pass, not a fail-fast), exactly like the old code's "loop until timeout" fallback for anything that
+  # was not literally SUCCESS. A StatusContext entry (a commit status, not a check run) has no conclusion or status:
+  # its result is in .state, so read the first non-null, non-empty of conclusion, status and state.
   gh pr view "$2" -R "$1" --json statusCheckRollup --jq \
-    '[.statusCheckRollup[] | {name: (.name // .context // "?"), state: ((.conclusion // .status) as $v |
+    '[.statusCheckRollup[] | {name: (.name // .context // "?"), state: (([.conclusion, .status, .state] | map(select(. != null and . != "")) | .[0]) as $v |
       if $v=="SUCCESS" then "pass"
-      elif ($v=="FAILURE" or $v=="CANCELLED" or $v=="TIMED_OUT") then "fail"
+      elif ($v=="FAILURE" or $v=="CANCELLED" or $v=="TIMED_OUT" or $v=="ERROR") then "fail"
       elif ($v==null or $v=="IN_PROGRESS" or $v=="QUEUED" or $v=="PENDING" or $v=="WAITING" or $v=="REQUESTED" or $v=="EXPECTED") then "pending"
       else "other" end)}]'
+}
+
+forge_github_commit_status() { # REPO SHA CONTEXT -> pass|fail|pending|none
+  local raw rc out
+  raw=$(gh api "repos/$1/commits/$2/status"); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  out=$(printf '%s' "$raw" | jq -r --arg c "$3" '
+    ([.statuses[]? | select(.context == $c) | .state] | last) as $s |
+    if $s == null then "none"
+    elif $s == "success" then "pass"
+    elif ($s == "failure" or $s == "error") then "fail"
+    else "pending" end') || return 1
+  printf '%s\n' "$out"
 }
 
 forge_github_diff() { gh pr diff "$2" -R "$1"; }

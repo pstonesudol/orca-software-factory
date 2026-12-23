@@ -85,6 +85,71 @@ wait_ci() {
   if [ -n "$s" ]; then WAIT_CI_MSG="CI timeout: $s"; else WAIT_CI_MSG="CI timeout, last error: $lasterr"; fi
   echo "$WAIT_CI_MSG"; return 1
 }
+# Optional repository setting preMergeStatus: the commit status context that must pass on the exact commit being merged,
+# started by labeling the pull request with preMergeStatusLabel (default ci: macos). Absent or empty means no gate, so
+# repositories without it merge exactly as before. Returns 0 pass, 1 needs human (PM_MSG names the reason), 6 API error
+# (including the head moving while waiting, so the next sweep starts over on the new head).
+PM_MSG=""
+wait_pre_merge_status() { # CONTEXT
+  local ctx=$1 head sha st rc round started=0 label
+  PM_MSG=""
+  gh_try cr_view "$R" "$PR" headSha || { PM_MSG="could not read head sha of PR $PR for preMergeStatus $ctx"; return 6; }
+  head=$(jq -r .headSha < "$GH_TRY_FILE"); [ -n "$head" ] && [ "$head" != null ] || { PM_MSG="could not read head sha of PR $PR for preMergeStatus $ctx"; return 6; }
+  st=$(retry cr_commit_status "$R" "$head" "$ctx"); rc=$?
+  [ $rc -eq 0 ] || { PM_MSG="could not read commit status $ctx on ${head:0:12}"; echo "$PM_MSG"; return 6; }
+  case "$st" in
+    pass)
+      log "$K" merge "preMergeStatus $ctx already passed on ${head:0:12}"
+      echo "preMergeStatus $ctx already passed on ${head:0:12}"
+      return 0;;
+    fail)
+      PM_MSG="preMergeStatus $ctx failed on ${head:0:12}"
+      echo "$PM_MSG"; return 1;;
+    pending) started=1;;
+    none)
+      label=$(pre_merge_status_label)
+      ensure_label "$R" "$label" 1D76DB "Software Factory: run the full macOS suites on this pull request"
+      gh_try cr_view "$R" "$PR" labels || { PM_MSG="could not read labels of PR $PR to start preMergeStatus $ctx"; return 6; }
+      if jq -e --arg n "$label" '[.labels[]?] | index($n) != null' < "$GH_TRY_FILE" >/dev/null 2>&1; then
+        retry cr_label_remove "$R" "$PR" "$label" >/dev/null 2>&1 || { PM_MSG="could not remove label $label from PR $PR"; return 6; }
+      fi
+      retry cr_label_add "$R" "$PR" "$label" >/dev/null 2>&1 || { PM_MSG="could not add label $label to PR $PR"; return 6; }
+      log "$K" merge "preMergeStatus $ctx: requested run with label $label on ${head:0:12}"
+      echo "preMergeStatus $ctx: requested run on ${head:0:12}";;
+    *)
+      PM_MSG="could not read commit status $ctx on ${head:0:12} (unexpected state $st)"; return 6;;
+  esac
+  for round in $(seq 1 90); do
+    "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
+    gh_try cr_view "$R" "$PR" headSha || { PM_MSG="could not read head sha of PR $PR while waiting for $ctx"; return 6; }
+    sha=$(jq -r .headSha < "$GH_TRY_FILE"); [ -n "$sha" ] && [ "$sha" != null ] || { PM_MSG="could not read head sha of PR $PR while waiting for $ctx"; return 6; }
+    if [ "$sha" != "$head" ]; then
+      PM_MSG="PR $PR head moved from ${head:0:12} to ${sha:0:12} while waiting for $ctx"
+      echo "$PM_MSG"; return 6
+    fi
+    st=$(retry cr_commit_status "$R" "$head" "$ctx"); rc=$?
+    [ $rc -eq 0 ] || { PM_MSG="could not read commit status $ctx on ${head:0:12}"; echo "$PM_MSG"; return 6; }
+    case "$st" in
+      pass)
+        log "$K" merge "preMergeStatus $ctx passed on ${head:0:12}"
+        echo "preMergeStatus $ctx passed on ${head:0:12}"
+        return 0;;
+      fail)
+        PM_MSG="preMergeStatus $ctx failed on ${head:0:12}"
+        echo "$PM_MSG"; return 1;;
+      pending) started=1;;
+      none) ;;
+      *) PM_MSG="could not read commit status $ctx on ${head:0:12} (unexpected state $st)"; echo "$PM_MSG"; return 6;;
+    esac
+    if [ "$started" = 0 ] && [ "$round" -ge 11 ]; then
+      PM_MSG="preMergeStatus $ctx: no run reported within 5 minutes on ${head:0:12}"
+      echo "$PM_MSG"; return 1
+    fi
+    [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 30
+  done
+  PM_MSG="preMergeStatus $ctx timed out after 45 minutes on ${head:0:12}"
+  echo "$PM_MSG"; return 1
+}
 # merge.requires code-reviewer-approved: the PR must carry the factory review comment (bin/review-comment.sh) with verdict
 # APPROVED for the latest head. update-branch only adds a merge commit, so a comment whose reviewed diff hash still equals the
 # PR diff hash is carried over to the new head with a short comment instead of being rejected. When only the base branch moved
@@ -342,6 +407,17 @@ echo "update from base: $UBS"
 if [ "$UBS" = conflict ]; then fail "merge conflicts with $BASE_BRANCH, remediation needed" 4; fi
 sleep 60
 wait_ci || fail "CI not green after update-branch: $WAIT_CI_MSG"
+PMS_CTX=$(pre_merge_status)
+if [ -n "$PMS_CTX" ]; then
+  if [ "$FORGE" = gitlab ]; then
+    log "$K" merge "preMergeStatus ignored on GitLab"
+    echo "preMergeStatus ignored on GitLab"
+  else
+    wait_pre_merge_status "$PMS_CTX"; pm_rc=$?
+    if [ "$pm_rc" -eq 6 ]; then api_error "$PM_MSG"; fi
+    [ "$pm_rc" -eq 0 ] || fail "$PM_MSG"
+  fi
+fi
 for _ in 1 2 3 4 5 6; do st=$(retry cr_view "$R" "$PR" mergeable | jq -r .mergeable); case "$st" in unknown) sleep 15;; *) break;; esac; done
 echo "state: $st"
 [ "$st" = "clean" ] || fail "not clean: $st" "$([ "$st" = "conflict" ] && echo 4 || echo 2)"

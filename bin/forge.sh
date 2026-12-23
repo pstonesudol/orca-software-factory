@@ -27,6 +27,9 @@
 #     is neither a pass nor one of the fail-fast conclusions; treated the same as pending by the merge gate). On GitLab
 #     these are the head pipeline's jobs (merge request pipeline or branch pipeline, whichever GitLab attached as the
 #     head_pipeline), matched by name against checksRe exactly like GitHub check names.
+#   cr_commit_status REPO SHA CONTEXT -> one of pass, fail, pending, none: the newest state of a commit status context
+#     on that exact commit sha (not a check run). none means no status was ever posted for that context on that sha.
+#     Used by bin/merge.sh's optional preMergeStatus gate. GitLab has no commit status contexts and returns 1.
 #   cr_list_comments REPO NUMBER -> array of {id, author, authorIsBot, body, createdAt}. On GitLab these are the merge
 #     request's non-system notes (GitLab's own activity notes, such as "added 1 commit", are a different concept from a
 #     GitHub issue comment and are never included).
@@ -83,9 +86,9 @@
 # GitLab repository, and bin/forge-gitlab.sh neutralises a leading "/" in every line of every comment and description it
 # posts, so quoted text can never be mistaken for a quick action either.
 #
-# Read only: cr_view, cr_list, cr_checks, cr_diff, cr_compare_diff, cr_merge_base, cr_branch_tip, cr_compare_files,
-#   cr_list_comments, cr_list_reviews, cr_head_pushed, cr_unresolved_threads, cr_list_review_threads, cr_latest_reviews,
-#   cr_label_list, cr_repo_info, cr_auth_check, cr_whoami.
+# Read only: cr_view, cr_list, cr_checks, cr_commit_status, cr_diff, cr_compare_diff, cr_merge_base, cr_branch_tip,
+#   cr_compare_files, cr_list_comments, cr_list_reviews, cr_head_pushed, cr_unresolved_threads, cr_list_review_threads,
+#   cr_latest_reviews, cr_label_list, cr_repo_info, cr_auth_check, cr_whoami.
 # Write: cr_create, cr_comment, cr_label_create, cr_label_add, cr_label_remove, cr_label_swap, cr_update_from_base,
 #   cr_squash_merge, cr_resolve_thread. FORGE_READONLY=1 makes every write function print a message and return 99
 #   instead of acting (bin/score-pr.sh, setup/doctor.sh and prechecks/precheck-health.sh set this).
@@ -128,6 +131,7 @@ _fg_dispatch_w() { # OP ARGS...
 cr_view()                { _fg_dispatch view "$@"; }
 cr_list()                { _fg_dispatch list "$@"; }
 cr_checks()               { _fg_dispatch checks "$@"; }
+cr_commit_status()        { _fg_dispatch commit_status "$@"; }
 cr_diff()                { _fg_dispatch diff "$@"; }
 cr_compare_diff()        { _fg_dispatch compare_diff "$@"; }
 cr_merge_base()           { _fg_dispatch merge_base "$@"; }

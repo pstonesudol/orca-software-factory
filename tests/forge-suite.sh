@@ -75,6 +75,15 @@ case "$*" in
     [ -n "$AJ" ] || AJ='[{"activity_type":"push","after":"abc123","timestamp":"2026-01-02T00:00:00Z"}]'
     if [ -n "$JQEXPR" ]; then echo "$AJ" | jq -r "$JQEXPR"; else echo "$AJ"; fi
     exit 0;;
+  "api repos/acme/repo/commits/abc123/status")
+    [ "$STUB_COMMIT_STATUS_FAIL" = 1 ] && { echo "stub commit status failure" >&2; exit 1; }
+    S="$STUB_COMMIT_STATUS_STATE"
+    if [ -n "$S" ]; then
+      echo '{"state":"'"$S"'","statuses":[{"context":"tests macOS","state":"'"$S"'"},{"context":"other","state":"success"}]}'
+    else
+      echo '{"state":"pending","statuses":[{"context":"other","state":"success"}]}'
+    fi
+    exit 0;;
   "api repos/acme/repo/commits/abc123 "*)
     echo "1999-01-01T00:00:00Z"; exit 0;;
   "api graphql "*) echo 2; exit 0;;
@@ -121,6 +130,24 @@ STUB_CHECKS_JSON='[{"name":"build","conclusion":"SUCCESS"},{"name":"test","concl
 OUT=$(STUB_CHECKS_JSON="$STUB_CHECKS_JSON" run 'cr_checks acme/repo 5')
 ok "cr_checks returns [{name,state}] with state pass or fail" "echo \"\$OUT\" | jq -e '.[0].name==\"build\" and .[0].state==\"pass\" and .[1].name==\"test\" and .[1].state==\"fail\"' >/dev/null"
 ok "cr_checks uses statusCheckRollup, not gh pr checks" "grep -q 'statusCheckRollup' '$STUB_LOG' && ! grep -q '^gh pr checks' '$STUB_LOG'"
+OUT=$(STUB_CHECKS_JSON='[{"context":"tests macOS","state":"SUCCESS"},{"context":"lint","state":"FAILURE"},{"context":"old","state":"ERROR"},{"context":"queued","state":"PENDING"}]' run 'cr_checks acme/repo 5')
+ok "cr_checks reads a commit status entry from .state (pass, fail, fail for ERROR, pending)" "echo \"\$OUT\" | jq -e '.[0].name==\"tests macOS\" and .[0].state==\"pass\" and .[1].name==\"lint\" and .[1].state==\"fail\" and .[2].name==\"old\" and .[2].state==\"fail\" and .[3].name==\"queued\" and .[3].state==\"pending\"' >/dev/null"
+OUT=$(STUB_CHECKS_JSON='[{"name":"build","conclusion":"","status":"IN_PROGRESS"}]' run 'cr_checks acme/repo 5')
+ok "an in progress check run with an empty conclusion is pending, not other" "echo \"\$OUT\" | jq -e '.[0].name==\"build\" and .[0].state==\"pending\"' >/dev/null"
+OUT=$(STUB_CHECKS_JSON='[{"name":"build","conclusion":"SUCCESS","status":"COMPLETED"}]' run 'cr_checks acme/repo 5')
+ok "a completed successful check run still reads pass from conclusion" "echo \"\$OUT\" | jq -e '.[0].state==\"pass\"' >/dev/null"
+OUT=$(STUB_COMMIT_STATUS_STATE=success run 'cr_commit_status acme/repo abc123 "tests macOS"')
+ok "cr_commit_status maps a success status for the context to pass" "[ \"\$OUT\" = pass ] && grep -q '^gh api repos/acme/repo/commits/abc123/status' '$STUB_LOG'"
+OUT=$(STUB_COMMIT_STATUS_STATE=failure run 'cr_commit_status acme/repo abc123 "tests macOS"')
+ok "cr_commit_status maps failure to fail" "[ \"\$OUT\" = fail ]"
+OUT=$(STUB_COMMIT_STATUS_STATE=error run 'cr_commit_status acme/repo abc123 "tests macOS"')
+ok "cr_commit_status maps error (cancelled or GitHub error) to fail" "[ \"\$OUT\" = fail ]"
+OUT=$(STUB_COMMIT_STATUS_STATE=pending run 'cr_commit_status acme/repo abc123 "tests macOS"')
+ok "cr_commit_status maps pending to pending" "[ \"\$OUT\" = pending ]"
+OUT=$(run 'cr_commit_status acme/repo abc123 "tests macOS"')
+ok "cr_commit_status returns none when the context has no status on the commit" "[ \"\$OUT\" = none ]"
+rc=0; STUB_COMMIT_STATUS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_commit_status acme/repo abc123 x" >/dev/null 2>"$T/err" || rc=$?
+ok "cr_commit_status propagates a failed gh call" "[ $rc -ne 0 ]"
 OUT=$(run 'cr_diff acme/repo 5')
 ok "cr_diff returns the raw diff" "[ \"\$OUT\" = 'diff --git a b' ]"
 OUT=$(run 'cr_compare_diff acme/repo main abc123')

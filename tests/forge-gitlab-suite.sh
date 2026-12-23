@@ -357,6 +357,10 @@ rc=0; STUB_DISC_FAIL=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_unresolved
 ok "a failed discussions call propagates failure" "[ $rc -ne 0 ]"
 ok "item 4 (round 9): the reason is printed on stderr" "[ -s '$T/err' ]"
 
+echo "--- cr_commit_status is unsupported on GitLab and says so"
+rc=0; OUT=$(bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_commit_status $REPO abc123 'tests macOS'" 2>"$T/err") || rc=$?
+ok "cr_commit_status exits nonzero with a clear stderr message on GitLab" "[ $rc -ne 0 ] && [ -z \"\$OUT\" ] && grep -q 'commit status contexts are not supported on GitLab' '$T/err'"
+
 echo "--- cr_label_list, cr_repo_info (permission from access_level), cr_auth_check, cr_whoami (per host)"
 OUT=$(run "cr_label_list $REPO")
 ok "cr_label_list returns label names" "[ \"\$OUT\" = bug ]"
