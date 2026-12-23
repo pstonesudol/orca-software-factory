@@ -213,6 +213,14 @@ copy_sentinel
 refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/logs-dup" --out "$T/out/target.tsv"
 ok "the same suite timed in two shard logs exits 3 and leaves the target byte identical" "[ $RC = 3 ] && unchanged && grep -q 'alpha-suite' '$T/err.txt'"
 
+cp -R "$T/fixture/logs" "$T/logs-partial"
+cp -R "$T/tests" "$T/tests-omega"
+: > "$T/tests-omega/omega-suite.sh"
+sed '$ s/^.*Z PASS theta$/2026-01-01T00:00:06.0Z ==> tests\/omega-su/' "$T/logs-partial/4_suites 4.txt" > "$T/logs-partial/edit" && mv "$T/logs-partial/edit" "$T/logs-partial/4_suites 4.txt"
+copy_sentinel
+refresh --run 12345 --repo acme/test-app --dir "$T/tests-omega" --logs "$T/logs-partial" --out "$T/out/target.tsv"
+ok "a truncated suite marker exits 3 and leaves the target byte identical" "[ $RC = 3 ] && unchanged && grep -q 'marker' '$T/err.txt'"
+
 echo "--- a suite with no timing in the run keeps the default weight"
 cp -R "$T/tests" "$T/tests-extra"
 : > "$T/tests-extra/omega-suite.sh"

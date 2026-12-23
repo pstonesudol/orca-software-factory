@@ -329,6 +329,8 @@ while IFS= read -r f; do
       marker_names+=("$marker_name")
       marker_starts+=("$start_ms")
       total_markers=$((total_markers + 1))
+    elif [[ "$body" == "==> tests/"* ]]; then
+      fail_data "malformed suite marker line in $f: $line"
     elif [[ "$line" == *"==> tests/"*"-suite.sh"* ]]; then
       fail_data "marker line with no parseable timestamp in $f: $line"
     fi
