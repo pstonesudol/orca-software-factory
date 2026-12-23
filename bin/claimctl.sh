@@ -52,15 +52,19 @@ case $cmd in
     else
       case "$S" in
         released|done)
-          # A dispatch the claim never confirmed stopped would otherwise be dropped here with
-          # no reference left to retry it, so it moves into staleDispatchIds instead of being lost.
-          if jq --arg n "$N" \
+          RESET=0
+          owner_ask_signal "$F" && RESET=1
+          if [ "$RESET" = 1 ] && ! fold_pending_updates "$D/pending-updates" "$F"; then
+            echo "claim $K: failed to reconcile pending updates in $D" >&2
+          elif jq --arg n "$N" --argjson reset "$RESET" \
             '(((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end)
                + (if ((.dispatchId? // "") != "") and ((.stoppedDispatchId? // "") != .dispatchId) then [.dispatchId] else [] end)) | unique) as $stale
              | (if ($stale | length) > 0 then .staleDispatchIds = $stale else del(.staleDispatchIds) end)
              | del(.staleDispatchId, .dispatchStage)
              | .kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
-             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .skipped, .skipReasons, .factoryReleaseReason)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .skipped, .skipReasons, .factoryReleaseReason, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending)
+             | (if $reset==1 then .attempts=0 else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+            [ "$RESET" = 1 ] && rm -rf "$D/pending-updates"
             RC=0
           else
             echo "claim $K: failed to update $F" >&2

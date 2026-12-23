@@ -18,7 +18,10 @@
 # and the --for flag is a message-id link that does not change the return timing.
 # Exit 0 worker started; exit 5 the per-ticket claim lock is busy (no worker was started, retry next sweep);
 # exit 6 for stage fix or review when the claim's reviewRounds.stop is true (review round limit reached, no worker
-# was started, owner question at tmp/<KEY>-review-rounds-question.md); other nonzero = failure.
+# was started, owner question at tmp/<KEY>-review-rounds-question.md);
+# exit 7 the worker start result is unknown and a worker may be running (no other model was started; any recorded
+# dispatch is kept at the stage so it counts as an active claim); other nonzero = clear failure (no worker was
+# started, retry next sweep).
 . "$(dirname "$0")/lib.sh"
 K=$1; S=$2; M=$3; X=$4
 HANDOVER_OWNER="${RUN_SH_LOCK_OWNER:-}"
@@ -96,7 +99,9 @@ for CAND in "${CANDIDATES[@]}"; do
   if [ "$KIND" = unknown ]; then
     EXTRA=""
     if [ -n "$D" ]; then
+      REL_REASON=$(jq -r '.factoryReleaseReason // empty' "$(claim_dir "$K")/state.json" 2>/dev/null) || REL_REASON=""
       "$SF/bin/claimctl.sh" set-stage "$K" "$S" "$D"
+      if [ -n "$REL_REASON" ]; then "$SF/bin/claimctl.sh" set-field "$K" factoryReleaseReason "$REL_REASON"; fi
       EXTRA="dispatch $D recorded on the claim"
     fi
     [ -n "$NOTE" ] && EXTRA="${EXTRA:+$EXTRA; }$NOTE"
@@ -104,7 +109,7 @@ for CAND in "${CANDIDATES[@]}"; do
     if [ "$RP_CLEARED" = 1 ]; then
       jq --argjson p "$PRIOR_RP" '. + $p' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS"
     fi
-    exit 1
+    exit 7
   fi
   log "$K" "$S" "model $CAND failed to start: $REASON${NOTE:+; $NOTE}"
 done
