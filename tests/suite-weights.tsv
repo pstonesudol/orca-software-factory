@@ -13,8 +13,6 @@
 #   glossary-suite was added in this change and timed locally (subsecond, recorded as 1).
 #   orca-factory-suite was added in a later change and timed locally too
 #   (36 seconds, fake HOME and template copies).
-#   pr-merged-event-suite was added in this change and timed locally
-#   (28 seconds, two fake HOME and stub setups).
 # Format: <suite-name><TAB><seconds>. A suite with no row gets the default weight of 60.
 approval-suite	29
 approval-sweep-suite	12
@@ -41,7 +39,6 @@ pin-actions-suite	1
 post-merge-check-suite	25
 pr-checks-suite	2
 pr-labels-suite	1
-pr-merged-event-suite	28
 pr-shots-suite	27
 precheck-health-suite	11
 precheck-intake-suite	20
