@@ -421,10 +421,14 @@ ok "privacy: no HOME path, /Users/ or prompt/result/token text appears" "! grep 
 ok "privacy: no absolute file path from the fixture appears" "! grep -Fq '$SECRET_HOME' '$T/log/out' && ! grep -Fq '/private/secret' '$T/log/out'"
 
 echo "--- 12. usage and failures"
-out=$("$STATUS" --json --remote 2>"$T/log/err"); rc=$?
-ok "--remote exits 2" "[ $rc = 2 ]"
-ok "--remote prints the fixed message on stderr" "grep -qx 'status.sh: --remote is not implemented yet' '$T/log/err'"
-ok "--remote prints no JSON on stdout" "[ -z \"\$out\" ]"
+out=$("$STATUS" --remote 2>"$T/log/err"); rc=$?
+ok "--remote without --json exits 2" "[ $rc = 2 ]"
+ok "--remote without --json prints usage on stderr" "grep -q 'usage: status.sh' '$T/log/err'"
+ok "--remote without --json prints no JSON on stdout" "[ -z \"\$out\" ]"
+: > "$STUB_LOG"
+run_sf "$FX"
+ok "plain --json makes no gh, glab or Linear call" "[ $RC = 0 ] && ! grep -Eq '^(gh|glab) ' '$STUB_LOG' && ! grep -q '^orca linear ' '$STUB_LOG'"
+okj "plain --json leaves linear and forge not-requested with null readAt" '.sources | map(select(.name == "linear" or .name == "forge")) | all(.[]; .state == "not-requested" and .readAt == null and .message == "remote not requested")' "$T/log/out"
 out=$("$STATUS" --json --bogus 2>"$T/log/err"); rc=$?
 ok "unknown flag exits 2" "[ $rc = 2 ]"
 ok "unknown flag prints a usage line and no JSON" "grep -q 'usage: status.sh' '$T/log/err' && [ -z \"\$out\" ]"
@@ -439,7 +443,7 @@ okj "missing policy sets claims, ownerQueue, repositories and all limit fields t
 mkdir -p "$T/nojq"
 ln -s /bin/date "$T/nojq/date"
 ln -s /usr/bin/tail "$T/nojq/tail"
-out=$(PATH="$T/nojq" "$STATUS" --json --sf "$MINFX" 2>"$T/log/err"); rc=$?
+out=$(env FACTORY_STATUS_EXTRA_PATH='' PATH="$T/nojq" "$STATUS" --json --sf "$MINFX" 2>"$T/log/err"); rc=$?
 ok "missing jq exits 1 with one line and no JSON" "[ $rc = 1 ] && [ -z \"\$out\" ] && [ \"\$(wc -l < '$T/log/err' | tr -d ' ')\" = 1 ]"
 : "$out"
 
