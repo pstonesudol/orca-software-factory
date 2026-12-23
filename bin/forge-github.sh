@@ -99,12 +99,16 @@ forge_github_checks() { # REPO NUM -> [{name,state: pass|fail|pending|other,at: 
   # CANCELLED, TIMED_OUT). pending: no conclusion yet (still running or queued). other: every other terminal conclusion
   # (ACTION_REQUIRED, NEUTRAL, SKIPPED, STALE, ...), which checks_ok treats the same as pending (not a pass, not a
   # fail-fast), exactly like the old code's "loop until timeout" fallback for anything that was not literally SUCCESS.
+  # at is when the run began (startedAt, falling back to createdAt), never completedAt: ordering runs by finish time lets
+  # an older run that finished late override a newer one and turn a real failure into a false green. GitHub reports the
+  # zero timestamp "0001-01-01T00:00:00Z" for fields it has not set (completedAt on an unfinished check run), so the
+  # zero value is treated as missing, never as a real time.
   gh pr view "$2" -R "$1" --json statusCheckRollup --jq \
     '[.statusCheckRollup[] | {name: (.name // .context // "?"), state: ((.conclusion // .status) as $v |
       if $v=="SUCCESS" then "pass"
       elif ($v=="FAILURE" or $v=="CANCELLED" or $v=="TIMED_OUT") then "fail"
       elif ($v==null or $v=="IN_PROGRESS" or $v=="QUEUED" or $v=="PENDING" or $v=="WAITING" or $v=="REQUESTED" or $v=="EXPECTED") then "pending"
-      else "other" end), at: (.completedAt // .startedAt // .createdAt // null)}]'
+      else "other" end), at: ([.startedAt, .createdAt] | map(select(. != null and . != "" and . != "0001-01-01T00:00:00Z")) | first // null)}]'
 }
 
 forge_github_diff() { gh pr diff "$2" -R "$1"; }
