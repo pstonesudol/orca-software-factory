@@ -1057,6 +1057,21 @@ ok "unit: runs with no at field fall back to forge list order (last run wins as 
 NO_AT_LAST_FAIL='[{"name":"lint","state":"pass"},{"name":"lint","state":"fail"},{"name":"tests","state":"pass"}]'
 rc=0; checks_green '^(lint|tests)$' "$NO_AT_LAST_FAIL" || rc=$?
 ok "unit: runs with no at field fall back to forge list order (last run wins as fail)" "[ $rc -ne 0 ]"
+# Start order and finish order differ: run A starts at 10:00 and passes at 10:05 on finish time but is older by start
+# time than run B, which starts at 10:01 and fails at 10:02. Ordering by start time must keep the newer failure, so an
+# older run that finished late can never turn it into a false green.
+START_FINISH_DIFFER_FAIL='[{"name":"lint","state":"pass","at":"2026-12-22T10:00:00Z"},{"name":"lint","state":"fail","at":"2026-12-22T10:01:00Z"},{"name":"tests","state":"pass","at":"2026-12-22T10:00:00Z"}]'
+rc=0; checks_green '^(lint|tests)$' "$START_FINISH_DIFFER_FAIL" || rc=$?
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+lines=$(checks_lines '^(lint|tests)$' "$START_FINISH_DIFFER_FAIL")
+ok "unit: start order beats finish order, older pass finishing late does not override newer fail" "[ $rc -ne 0 ] && printf '%s\\n' \"\$lines\" | grep -qxF \$'fail\tlint'"
+# The mirror: an older fail starts at 10:00 and finishes at 10:05, a newer pass starts at 10:01 and finishes at 10:02.
+START_FINISH_DIFFER_PASS='[{"name":"lint","state":"pass","at":"2026-12-22T10:01:00Z"},{"name":"lint","state":"fail","at":"2026-12-22T10:00:00Z"},{"name":"tests","state":"pass","at":"2026-12-22T10:01:00Z"}]'
+rc=0; checks_green '^(lint|tests)$' "$START_FINISH_DIFFER_PASS" || rc=$?
+ok "unit: start order beats finish order, newer pass started after an older fail is green" "[ $rc = 0 ]"
+ZERO_AT_JSON='[{"name":"lint","state":"pass","at":"0001-01-01T00:00:00Z"},{"name":"lint","state":"fail"},{"name":"tests","state":"pass"}]'
+rc=0; checks_green '^(lint|tests)$' "$ZERO_AT_JSON" || rc=$?
+ok "unit: the zero timestamp is ignored like a missing at, falling back to forge list order" "[ $rc -ne 0 ]"
 names=$(checks_re_names_for "$LIT_RE")
 ok "unit: checks_re_names returns the literal required names for an anchored alternation" "[ \"\$names\" = \$'lint\\ntests\\nPR title\\nPR description' ]"
 # shellcheck disable=SC2034 # referenced by the ok assertion below
@@ -1084,5 +1099,13 @@ ok "e2e: the same policy with a passing tests run parks as awaiting-approval (ex
 fresh_claim
 rc=$(GH_TRY_FAST=1 STUB_CHECKS_JSON="$OLD_FAIL_JSON" run)
 ok "e2e: older fail plus newer pass does not stop with CI failed and parks" "[ $rc = 5 ] && ! grep -q 'CI failed' '$T/out' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+
+# End to end start order and finish order differ: run A starts earlier and passes later (completedAt 10:05), run B
+# starts later and fails earlier (completedAt 10:02). Newest by start is the failure, so the gate must not pass it.
+fresh_claim
+set_check_policy '^(lint|tests)$' 2
+START_FINISH_E2E='[{"name":"lint","conclusion":"SUCCESS","startedAt":"2026-12-22T10:00:00Z","completedAt":"2026-12-22T10:05:00Z"},{"name":"lint","conclusion":"FAILURE","startedAt":"2026-12-22T10:01:00Z","completedAt":"2026-12-22T10:02:00Z"},{"name":"tests","conclusion":"SUCCESS","startedAt":"2026-12-22T10:00:00Z","completedAt":"2026-12-22T10:03:00Z"}]'
+rc=$(GH_TRY_FAST=1 STUB_CHECKS_JSON="$START_FINISH_E2E" run)
+ok "e2e: a newer failure whose predecessor passed later stops with CI failed" "[ $rc != 5 ] && grep -q 'CI failed' '$T/out' && jq -e '.stage!=\"awaiting-approval\"' '$ST' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

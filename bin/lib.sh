@@ -721,17 +721,19 @@ claim_skip_list() { # KEY FILE
 }
 # checks_by_name: reads cr_checks JSON on stdin and prints one line per distinct check name matching CHECKS_RE as
 # "<state><TAB><name>", sorted by name. A name is pending while any run of that name is pending; otherwise the state
-# of the newest run (by at, falling back to forge list order when at is missing) wins, so an older failure followed by
-# a newer pass is a pass. Printing the closed state first lets callers detect fail with an anchored grep even when a
-# check name contains spaces, commas or "=".
+# of the newest started run (by at, falling back to forge list order when at is missing or the zero timestamp wins),
+# so an older failure followed by a newer pass is a pass and an older pass that finished late cannot hide a newer
+# failure. Printing the closed state first lets callers detect fail with an anchored grep even when a check name
+# contains spaces, commas or "=".
 checks_by_name() {
   jq -r --arg re "$CHECKS_RE" '
+    def at_key: (.at // "") | if . == "0001-01-01T00:00:00Z" then "" else . end;
     [.[] | select(.name | test($re))]
     | sort_by(.name)
     | group_by(.name)[]
     | . as $runs
     | (if ($runs | any(.state == "pending")) then "pending"
-       else (($runs | sort_by(.at // "") | last).state) end) as $state
+       else (($runs | sort_by(at_key) | last).state) end) as $state
     | "\($state)\t\(.[0].name)"'
 }
 # checks_ok LINES: green when every per-name line from checks_by_name is pass and at least requiredCheckCount names
