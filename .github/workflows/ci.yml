@@ -8,10 +8,12 @@ permissions:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
+# Pull requests are tested on Linux, because few macOS machines run at once. A push to main runs the same syntax and
+# suites jobs on macOS, where the live factory runs.
 jobs:
   syntax:
     name: scripts syntax
-    runs-on: macos-latest
+    runs-on: ${{ github.event_name == 'push' && 'macos-latest' || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -23,7 +25,7 @@ jobs:
           for f in setup/*.sh tests/*.sh prechecks/*.sh bin/*.sh shim/* scripts/*.sh automations/*.sh docs/assets/*.sh; do bash -n "$f"; done
   suites:
     name: suites ${{ matrix.shard }}
-    runs-on: macos-latest
+    runs-on: ${{ github.event_name == 'push' && 'macos-latest' || 'ubuntu-latest' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false

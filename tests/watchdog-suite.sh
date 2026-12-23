@@ -3,6 +3,7 @@
 # Stub test for progress timestamps shared by bin/watchdog.sh and bin/recover.sh.
 # Uses a fake HOME, a local bare origin and stub gh/orca; real tools and network untouched.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-watchdog-suite.XXXXXX") || exit 2
+. "$(dirname "$0")/portable.sh" || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub" "$T/log"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
@@ -86,7 +87,7 @@ C="$SFT/bin/claimctl.sh"
 "$C" claim ENG-1 || exit 1
 F="$SFT/state/claims/test-app/ENG-1/state.json"
 NOW=$(date -u +%FT%TZ)
-OLD=$(date -u -v-120M +%FT%TZ)
+OLD=$(utc_ago 120 M)
 
 state() { # STAGE STAGE_STARTED HEARTBEAT_OR_EMPTY UPDATED
   jq -n --arg k ENG-1 --arg r acme/test-app --arg s "$1" --arg ss "$2" --arg hb "$3" --arg u "$4" \
@@ -213,9 +214,9 @@ cp "$T/merge.sh.real" "$SFT/bin/merge.sh"
 
 echo "--- DEV-547: CI wait is not a stall"
 export GH_TRY_FAST=1
-PUSHED_RECENT=$(date -u -v-5M +%FT%TZ)
-PUSHED_MID=$(date -u -v-50M +%FT%TZ)
-PUSHED_OLD=$(date -u -v-120M +%FT%TZ)
+PUSHED_RECENT=$(utc_ago 5 M)
+PUSHED_MID=$(utc_ago 50 M)
+PUSHED_OLD=$(utc_ago 120 M)
 set_pr() { jq --argjson n "$1" '.prNumber=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; }
 
 # 1. Running checks with a recorded prNumber, dry run: waiting on CI, never released.
@@ -366,7 +367,7 @@ STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_
 ok "recover still releases at the cap once the CI wait bound is exceeded" "grep -q 'WOULD release ENG-1 with needs-human: 3 recovery attempts used' '$T/log/recover-ci-overdue' && ! grep -q 'waiting on CI' '$T/log/recover-ci-overdue'"
 
 echo "--- DEV-584: a live, active worker is not stopped"
-OLD240=$(date -u -v-240M +%FT%TZ)
+OLD240=$(utc_ago 240 M)
 NOW_S=$(date -u +%s)
 OBS1=$(( (NOW_S - 60) * 1000 ))
 OBS2=$(( (NOW_S - 120) * 1000 ))

@@ -63,7 +63,8 @@ if ! GLOBAL_ACTIVE=$(FACTORY_PROJECT='' "$SF/bin/claimctl.sh" active 2>/dev/null
   GLOBAL_ACTIVE_OK=0
 fi
 for K in $ACTIVE; do
-  "$SF/bin/claimctl.sh" lock "$K"; rc=$?
+  LOCK_OWNER="release-holds-$K-$$"
+  CLAIM_LOCK_OWNER="$LOCK_OWNER" "$SF/bin/claimctl.sh" lock "$K"; rc=$?
   if [ $rc -ne 0 ]; then
     [ $rc -eq 1 ] && echo "skip $K: claim busy (lock held)"
     continue
@@ -253,8 +254,9 @@ for K in $ACTIVE; do
     "$SF/bin/claimctl.sh" set-stage "$K" "$NEXT"
     log "$K" release-holds "released: $LABEL settled, next stage $NEXT"
     echo "released $K: $LABEL settled, starting $NEXT"
-    unlock_claim
-    "$SF/bin/run.sh" "$K" "$NEXT" "$MODEL"; RRC=$?
+    release_capacity
+    LOCK_HELD=0
+    RUN_SH_LOCK_OWNER="$LOCK_OWNER" "$SF/bin/run.sh" "$K" "$NEXT" "$MODEL"; RRC=$?
     [ "$RRC" = 5 ] && echo "skip $K: stage $NEXT busy (per-ticket claim lock held); retry next sweep"
     continue
   fi
@@ -294,8 +296,9 @@ for K in $ACTIVE; do
       "$SF/bin/claimctl.sh" set-stage "$K" "$NEXT"
       log "$K" release-holds "released: $LABEL settled, next stage $NEXT"
       echo "released $K: $LABEL settled, starting $NEXT"
-      unlock_claim
-      "$SF/bin/run.sh" "$K" "$NEXT" "$MODEL"; RRC=$?
+      release_capacity
+      LOCK_HELD=0
+      RUN_SH_LOCK_OWNER="$LOCK_OWNER" "$SF/bin/run.sh" "$K" "$NEXT" "$MODEL"; RRC=$?
       [ "$RRC" = 5 ] && echo "skip $K: stage $NEXT busy (per-ticket claim lock held); retry next sweep"
       ;;
     1)

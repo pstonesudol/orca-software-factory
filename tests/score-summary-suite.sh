@@ -3,6 +3,7 @@
 # Stub test suite for bin/score-summary.sh. Uses a fake HOME tree, fixture scores.jsonl files and stub gh and
 # orca that record any call. Real tools, network and the real ~/.orca are untouched.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-score-summary-suite.XXXXXX") || exit 2
+. "$(dirname "$0")/portable.sh" || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home/.orca/software-factory/logs" "$T/stub" "$T/log"
 export HOME="$T/home"
@@ -14,7 +15,7 @@ chmod +x "$T/stub/"*
 SFT="$HOME/.orca/software-factory"; F="$SFT/logs/scores.jsonl"; pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
 run() { env FACTORY_SF="$SFT" "$D/bin/score-summary.sh" "$@"; }
-NOW=$(date -u +%FT%TZ); EARLIER=$(date -u -v-2H +%FT%TZ); THREE_DAYS=$(date -u -v-3d +%FT%TZ)
+NOW=$(date -u +%FT%TZ); EARLIER=$(utc_ago 2 H); THREE_DAYS=$(utc_ago 3 d)
 
 echo "--- 1. missing or empty scores file"
 rm -f "$F"
