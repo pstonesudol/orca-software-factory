@@ -215,14 +215,34 @@ ok "second run starts no remediate.sh and the worker-start count over both runs 
 echo "--- 4: event-gitlab-webhook.txt follows the same steps for action merge and ignores close"
 
 has_text "GitLab prompt says action merge follows the same steps as the GitHub merged event" "$GITLAB_TEXT" 'A merge request event with action "merge" follows the same steps as the GitHub merged pull request event'
-has_text "GitLab merge action re-reads the merge request through glab" "$GITLAB_TEXT" 're-read it through glab (glab mr view <iid> -R test-app)'
+has_text "GitLab merge action stops when bin/lock.sh show install exits 0" "$GITLAB_TEXT" 'run ~/.orca/software-factory/bin/lock.sh show install first and if it exits 0, an install-fix run holds the install lock, so stop'
+has_text "GitLab merge action re-reads the merge request through glab with the group/project placeholder" "$GITLAB_TEXT" 're-read the merge request through glab (glab mr view <iid> -R <group/project>)'
+ok "setup/init.sh render leaves <group/project> placeholder unrendered and does not fill in the bare repo name" "printf '%s' \"\$GITLAB_TEXT\" | grep -qF -- '-R <group/project>' && ! printf '%s' \"\$GITLAB_TEXT\" | grep -qF -- '-R test-app' && ! printf '%s' \"\$GITLAB_TEXT\" | grep -qF -- '-R <repo>'"
 has_text "GitLab merge action stops unless merged into the project target branch" "$GITLAB_TEXT" "stop unless it is merged into the project's target branch"
 has_text "GitLab merge action runs bin/post-merge-check.sh once" "$GITLAB_TEXT" 'run ~/.orca/software-factory/bin/post-merge-check.sh once'
 has_text "GitLab merge action handles exits 0, 1 and 2" "$GITLAB_TEXT" 'handle exit 0, 1 and 2 the same way'
 has_text "GitLab merge action hands a factory branch conflict to bin/remediate.sh once" "$GITLAB_TEXT" 'hand a conflict on a factory/<KEY> branch to ~/.orca/software-factory/bin/remediate.sh once'
 has_text "GitLab merge action only reports a labelled non-factory merge request" "$GITLAB_TEXT" 'only report a labelled merge request that is not on a factory branch'
-has_text "GitLab merge action never merges, approves or pushes" "$GITLAB_TEXT" 'and never merge, approve or push.'
+has_text "GitLab merge action never merges, approves, pushes or updates a branch directly" "$GITLAB_TEXT" 'and never merge, approve, push or update a branch directly.'
+has_text "GitLab merge action never runs bin/event-guard.sh" "$GITLAB_TEXT" 'without bin/event-guard.sh because the merged merge request is finished'
 has_text "GitLab action close still needs nothing" "$GITLAB_TEXT" 'Action "close" still needs nothing.'
+gitlab_pos() { # NEEDLE: sets GPOS to its byte offset, fails when absent
+  local pre
+  pre=${GITLAB_TEXT%%"$1"*}
+  if [ "$pre" = "$GITLAB_TEXT" ]; then GPOS=""; return 1; fi
+  GPOS=${#pre}
+  return 0
+}
+gitlab_order_ok=0
+if gitlab_pos 'Branch on body.object_attributes.action before anything else' && merge_at=$GPOS && \
+   gitlab_pos 'A merge request event with action "merge" follows the same steps' && merge_action_at=$GPOS && \
+   gitlab_pos 'without bin/event-guard.sh' && merge_guard_at=$GPOS && \
+   gitlab_pos 'Action "close" still needs nothing.' && close_at=$GPOS && \
+   gitlab_pos 'For every other action' && other_at=$GPOS && \
+   gitlab_pos 'event-guard.sh pr <merge request iid> first' && guard_at=$GPOS && \
+   [ "$merge_at" -lt "$merge_action_at" ] && [ "$merge_action_at" -lt "$merge_guard_at" ] && \
+   [ "$merge_guard_at" -lt "$close_at" ] && [ "$close_at" -lt "$other_at" ] && [ "$other_at" -lt "$guard_at" ]; then gitlab_order_ok=1; fi
+ok "GitLab prompt branches on action merge before the event-guard sentence, and close needs nothing before other actions run the guard" "[ $gitlab_order_ok = 1 ]"
 has_text "GitLab prompt keeps the health sweep fallback" "$GITLAB_TEXT" 'health sweep (every 30 minutes)'
 dash_found=0
 LC_ALL=C grep -q $'\xe2\x80\x94' "$GP2" && dash_found=1
@@ -242,6 +262,7 @@ has_text "README says intake and health sweeps remain the fallback for a lost ev
 has_text "README gives the prompt update for an existing GitLab webhook automation" "$README_TEXT" 'orca automations edit <id> --prompt "$(cat prompts/event-gitlab-webhook.txt)"'
 has_text "PLAYBOOK event heading names pr_merged" "$PLAYBOOK_TEXT" '## Event-triggered chats (ci_failed, review_comment, issue created, issue moved, pr_merged)'
 has_text "PLAYBOOK says the merged event does not run bin/event-guard.sh" "$PLAYBOOK_TEXT" 'does not run bin/event-guard.sh'
+has_text "PLAYBOOK exception names the merged event and the GitLab merge action together" "$PLAYBOOK_TEXT" 'The merged pull request event (pr_merged), including the GitLab merge request webhook event with action merge, is the one event that does not run bin/event-guard.sh'
 has_text "PLAYBOOK says the merged event re-reads and confirms the merge into the base branch" "$PLAYBOOK_TEXT" "re-reads the pull request, confirms the merge into the project's base branch"
 has_text "PLAYBOOK names one post-merge-check.sh and one remediate.sh for a factory branch conflict" "$PLAYBOOK_TEXT" 'runs bin/post-merge-check.sh once for the project, and then runs bin/remediate.sh once for a conflict on a factory/<KEY> branch'
 has_text "PLAYBOOK names DEV-529 for a labelled non-factory pull request" "$PLAYBOOK_TEXT" 'labelled pull request that is not on a factory branch is only reported (DEV-529)'
