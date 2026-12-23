@@ -39,7 +39,7 @@ SF1="$H1/home/.orca/software-factory"
 ok "setup/init.sh installed prompts/event-pr-merged.txt" "[ -f '$SF1/prompts/event-pr-merged.txt' ]"
 : > "$H1/log/calls"
 (cd "$SF1" && env HOME="$H1/home" PATH="$H1/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin" STUB_LOG="$H1/log/calls" \
-  bash prompts/create-automations.sh) > "$H1/log/create.out" 2> "$H1/log/create.err"; create_rc=$?
+  OWNER_REPO=acme/test-app bash prompts/create-automations.sh) > "$H1/log/create.out" 2> "$H1/log/create.err"; create_rc=$?
 merged_count=$(grep -c -F 'Factory event: github.pr_merged' "$H1/log/calls")
 merged_cmd=$(grep -F 'Factory event: github.pr_merged' "$H1/log/calls")
 P1="$SF1/prompts/event-pr-merged.txt"
@@ -48,11 +48,21 @@ GP2="$SF1/prompts/event-gitlab-webhook.txt"
 GITLAB_TEXT=$(tr '\n' ' ' < "$GP2")
 
 call_ok=0
-if [ "$create_rc" = 0 ] && [ "$merged_count" = 1 ] && printf '%s\n' "$merged_cmd" | grep -qF -- "--name Factory event: github.pr_merged --on github.pr_merged in=<owner/repo> --bot Factory Lead --agent opencode --runs-in new --results-to chat --prompt $PROMPT_TEXT"; then call_ok=1; fi
+if [ "$create_rc" = 0 ] && [ "$merged_count" = 1 ] && printf '%s\n' "$merged_cmd" | grep -qF -- "--name Factory event: github.pr_merged --on github.pr_merged in=acme/test-app --bot Factory Lead --agent opencode --runs-in new --results-to chat --prompt $PROMPT_TEXT"; then call_ok=1; fi
 ok "create-automations.sh builds exactly one Factory event: github.pr_merged automation with its trigger, repository scope, bot and flags" "[ $call_ok = 1 ]"
 has_text "the merged pull request automation results go to chat, never thread" "$merged_cmd" "--results-to chat"
 ok "the merged pull request automation does not request thread results" "! printf '%s' \"\$merged_cmd\" | grep -qF -- '--results-to thread'"
 has_text "the merged pull request automation prompt is the full text of prompts/event-pr-merged.txt" "$merged_cmd" "$PROMPT_TEXT"
+
+: > "$H1/log/calls-unset"
+(cd "$SF1" && env -i HOME="$H1/home" PATH="$H1/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin" STUB_LOG="$H1/log/calls-unset" \
+  bash prompts/create-automations.sh) > "$H1/log/create-unset.out" 2> "$H1/log/create-unset.err"; create_unset_rc=$?
+ok "running with OWNER_REPO unset succeeds and creates no github.pr_merged automation" "[ $create_unset_rc = 0 ] && [ \$(grep -c -F 'Factory event: github.pr_merged' '$H1/log/calls-unset') = 0 ]"
+ok "running with OWNER_REPO unset prints the skip message" "grep -qF 'Skipping Factory event: github.pr_merged' '$H1/log/create-unset.err'"
+: > "$H1/log/calls-placeholder"
+(cd "$SF1" && env -i HOME="$H1/home" PATH="$H1/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin" STUB_LOG="$H1/log/calls-placeholder" \
+  OWNER_REPO='<owner/repo>' bash prompts/create-automations.sh) > "$H1/log/create-placeholder.out" 2> "$H1/log/create-placeholder.err"; create_placeholder_rc=$?
+ok "running with the placeholder OWNER_REPO succeeds and creates no github.pr_merged automation" "[ $create_placeholder_rc = 0 ] && [ \$(grep -c -F 'Factory event: github.pr_merged' '$H1/log/calls-placeholder') = 0 ]"
 
 echo "--- 2: event-pr-merged.txt contains each required step in order"
 

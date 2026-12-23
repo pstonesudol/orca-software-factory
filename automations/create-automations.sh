@@ -13,11 +13,18 @@ SF="$HOME/.orca/software-factory"; BOT="Factory Lead"
 # event automation, create in the Orca UI or try: orca automations create --name "Factory event: linear.issue_moved" --on "linear.issue_moved" --bot "$BOT" --agent opencode --runs-in new --results-to thread --prompt "$(cat prompts/event-issue-moved.txt)"   # --on scope syntax not verified
 
 # Merged pull request event automation. Results go to chat, not to thread, because threading would post on every
-# merged pull request. The live automation is created by hand once after an install, once the owner agrees, filling
-# in the <owner/repo> placeholder then; the intake and health sweeps stay the fallback for a lost event.
-orca automations create --name "Factory event: github.pr_merged" --on 'github.pr_merged in=<owner/repo>' \
-  --bot "$BOT" --agent opencode --runs-in new --results-to chat \
-  --prompt "$(cat prompts/event-pr-merged.txt)"
+# merged pull request. The live automation is created by hand once after an install, once the owner agrees; export
+# OWNER_REPO=<owner/repo> first so the command is scoped to your repository. If OWNER_REPO is unset or still the
+# placeholder, the create is skipped and nothing is created. The intake and health sweeps stay the fallback for a
+# lost event.
+OWNER_REPO="${OWNER_REPO:-<owner/repo>}"
+if [ -n "$OWNER_REPO" ] && [ "$OWNER_REPO" != '<owner/repo>' ]; then
+  orca automations create --name "Factory event: github.pr_merged" --on "github.pr_merged in=$OWNER_REPO" \
+    --bot "$BOT" --agent opencode --runs-in new --results-to chat \
+    --prompt "$(cat prompts/event-pr-merged.txt)"
+else
+  echo "Skipping Factory event: github.pr_merged: export OWNER_REPO=<owner/repo> first." >&2
+fi
 
 # GitLab repositories only, event automation: Orca's generic webhook trigger is "webhook.call", confirmed live via
 # "orca automations trigger-options --bot \"$BOT\"" (it is not a named "gitlab.*" source the way github.ci_failed is,
