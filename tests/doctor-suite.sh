@@ -3,6 +3,7 @@
 # Tests for setup/validate-policy.sh and setup/doctor.sh. Fake HOME and stub gh and orca in a temp folder that is deleted at the end.
 # Every gh and orca call is recorded; the suite asserts that doctor made no write call. Never touches your real ~/.orca, gh, orca or network.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-doctor-suite.XXXX") || exit 2
+. "$(dirname "$0")/portable.sh" || exit 2
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub" "$T/co" "$T/log"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
@@ -42,7 +43,7 @@ echo "Server Version: stub"
 exit 0
 EOF
 chmod +x "$T/stub/gh" "$T/stub/orca" "$T/stub/docker"; export STUB_LOG="$T/log/calls" STUB_LABELS="$LABELS" STUB_CO="$T/co"
-snap() { (cd "$HOME" 2>/dev/null && find . -print0 | sort -z | xargs -0 stat -f '%N %z %m' 2>/dev/null | shasum | cut -c1-16); }
+snap() { tree_stat "$HOME" | shasum | cut -c1-16; }
 doc() { : > "$STUB_LOG"; rm -f "$STUB_LOG.bad"; "$D/setup/doctor.sh" "$@" > "$T/log/doc.out" 2>&1; echo $?; }
 
 echo "--- validate-policy.sh"
@@ -71,11 +72,15 @@ jq 'del(.stages, .repositories[].stages)' "$SFT/intake-policy.json" > "$T/nostag
 ok "no stages object at all validates and leaves both stages on (exit 0)" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/nostages'"
 jq 'del(.watch)' "$SFT/intake-policy.json" > "$T/nowatch.json"; "$V" "$T/nowatch.json" >"$T/log/nowatch" 2>&1; rc=$?
 ok "a policy with no watch block at all validates (exit 0)" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/nowatch'"
+jq 'del(.limits.workerSilenceMinutes, .limits.workerHardCapMinutes)' "$SFT/intake-policy.json" > "$T/nolimits584.json"; "$V" "$T/nolimits584.json" >"$T/log/nolimits584" 2>&1; rc=$?
+ok "a policy with neither worker limit validates (exit 0)" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/nolimits584'"
+jq '.limits.workerHardCapMinutes=30' "$SFT/intake-policy.json" > "$T/capwarn.json"; "$V" "$T/capwarn.json" >"$T/log/capwarn" 2>&1; rc=$?
+ok "workerHardCapMinutes at or below stageTimeoutMinutes is a WARN, not a FAIL" "[ $rc = 0 ] && grep -q '^WARN  limits.workerHardCapMinutes should be greater' '$T/log/capwarn' && ! grep -q '^FAIL' '$T/log/capwarn'"
 for sk in '.stages.skip=["triage"]' '.stages.skip=["spec"]' '.stages.skip=["triage","spec"]' '.repositories["Test App"].stages.skip=["spec"]' '.repositories["Test App"].stages.skip=[]'; do
   jq "$sk" "$SFT/intake-policy.json" > "$T/sk.json"; "$V" "$T/sk.json" >"$T/log/sk" 2>&1; rc=$?
   ok "skip setting validates: $sk" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/sk'"
 done
-for pc in 'linear.onlyIssues="ENG-1"|onlyIssues as a string' '.linear.projects=["No Such"]|a project without a repository entry' '.merge.mode="maybe"|an invalid merge.mode' '.merge.requiredCheckCount=0|requiredCheckCount 0' '.repositories["Test App"].github="notarepo"|a bad owner/repo' '.limits.stageTimeoutMinutes="45"|a string limit' '.limits.ciWaitMaxMinutes="60"|a string ciWaitMaxMinutes' '.limits.ciWaitMaxMinutes=0|ciWaitMaxMinutes 0' '.limits.maxHeldClaims="10"|a string maxHeldClaims' '.limits.maxHeldClaims=0|maxHeldClaims 0' '.stages.skip="triage"|stages.skip as a non-list' '.stages.skip=false|stages.skip false is a non-list' '.stages.skip=null|stages.skip null is a non-list' '.stages.skip=["architect"]|a protected stage name' '.stages.skip=["dev"]|another protected stage name' '.stages.skip=["qa"]|another protected stage name' '.stages.skip=["review"]|another protected stage name' '.stages.skip=["typo"]|a wrong stage name' '.repositories["Test App"].stages.skip=["review"]|a protected stage in a project list' '.repositories["Test App"].stages.skip=["nope"]|a wrong stage in a project list' '.scoring.enabled="yes"|scoring.enabled as a non-boolean' '.scoring.repositories=["No Such"]|a scoring repository that is not a known name' '.scoring.repositories="Test App"|scoring.repositories as a non-list' '.scoring.repositories=[123]|a non-string scoring repository name' '.watch.enabled="yes"|watch.enabled as a non-boolean' '.watch.label="factory,watch"|a watch.label with a comma' '.watch.label="factory\u0007watch"|a watch.label with a control character' '.watch.stateDir="/tmp/watch"|an absolute watch.stateDir' '.watch.stateDir="../watch"|a watch.stateDir containing ..'; do
+for pc in 'linear.onlyIssues="ENG-1"|onlyIssues as a string' '.linear.projects=["No Such"]|a project without a repository entry' '.merge.mode="maybe"|an invalid merge.mode' '.merge.requiredCheckCount=0|requiredCheckCount 0' '.repositories["Test App"].github="notarepo"|a bad owner/repo' '.limits.stageTimeoutMinutes="45"|a string limit' '.limits.ciWaitMaxMinutes="60"|a string ciWaitMaxMinutes' '.limits.ciWaitMaxMinutes=0|ciWaitMaxMinutes 0' '.limits.maxHeldClaims="10"|a string maxHeldClaims' '.limits.maxHeldClaims=0|maxHeldClaims 0' '.limits.workerSilenceMinutes="30"|a string workerSilenceMinutes' '.limits.workerSilenceMinutes=0|workerSilenceMinutes 0' '.limits.workerHardCapMinutes="180"|a string workerHardCapMinutes' '.limits.workerHardCapMinutes=0|workerHardCapMinutes 0' '.stages.skip="triage"|stages.skip as a non-list' '.stages.skip=false|stages.skip false is a non-list' '.stages.skip=null|stages.skip null is a non-list' '.stages.skip=["architect"]|a protected stage name' '.stages.skip=["dev"]|another protected stage name' '.stages.skip=["qa"]|another protected stage name' '.stages.skip=["review"]|another protected stage name' '.stages.skip=["typo"]|a wrong stage name' '.repositories["Test App"].stages.skip=["review"]|a protected stage in a project list' '.repositories["Test App"].stages.skip=["nope"]|a wrong stage in a project list' '.scoring.enabled="yes"|scoring.enabled as a non-boolean' '.scoring.repositories=["No Such"]|a scoring repository that is not a known name' '.scoring.repositories="Test App"|scoring.repositories as a non-list' '.scoring.repositories=[123]|a non-string scoring repository name' '.watch.enabled="yes"|watch.enabled as a non-boolean' '.watch.label="factory,watch"|a watch.label with a comma' '.watch.label="factory\u0007watch"|a watch.label with a control character' '.watch.stateDir="/tmp/watch"|an absolute watch.stateDir' '.watch.stateDir="../watch"|a watch.stateDir containing ..'; do
   expr="${pc%%|*}"; label="${pc#*|}"; case "$expr" in .*) ;; *) expr=".$expr";; esac
   jq "$expr" "$SFT/intake-policy.json" > "$T/p2.json"; "$V" "$T/p2.json" >"$T/log/v5" 2>&1; rc=$?
   ok "validate-policy fails on $label" "[ $rc = 1 ] && grep -q '^FAIL' '$T/log/v5'"

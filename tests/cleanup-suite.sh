@@ -5,6 +5,7 @@
 # backups, holds, failures, scoring leftovers, dry run, pending gate, precheck wake-up, logging and dashes.
 # Real tools and the real HOME untouched. Exit 0 only if every check passes.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-cleanup-suite.XXXXXX") || exit 2
+. "$(dirname "$0")/portable.sh" || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub" "$T/ctrl/list" "$T/ctrl/view" "$T/ctrl/linear"
 export HOME="$T/home" PATH="$T/stub:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -910,7 +911,7 @@ ok "a working worker is not stopped" "[ $rc = 0 ] && ! grep -qE '^orca orchestra
 echo "--- DEV-571 AC4: the idle threshold keeps younger workers and falls back to 6 hours"
 reset_fixtures
 set_claim_worker DEV-207 released disp-7
-YOUNG_AT=$(date -u -v-1H +%FT%TZ)
+YOUNG_AT=$(utc_ago 1 H)
 set_worker_show disp-7 "$(worker_show_json idle "$YOUNG_AT")"
 set_idle_marker DEV-207 disp-7 "$YOUNG_IDLE_EPOCH"
 run_cleanup
@@ -920,7 +921,7 @@ set_claim_worker DEV-208 released disp-8
 set_worker_show disp-8 "$(worker_show_json settled "$YOUNG_AT")"
 run_cleanup
 ok "a settled worker with a reclaimable terminal younger than the 6 hour default is not released" "[ $rc = 0 ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG'"
-OLD_AT=$(date -u -v-7H +%FT%TZ)
+OLD_AT=$(utc_ago 7 H)
 set_claim_worker DEV-209 released disp-9
 set_worker_show disp-9 "$(worker_show_json idle "$OLD_AT")"
 set_idle_marker DEV-209 disp-9 "$OLD_IDLE_EPOCH"
@@ -1157,8 +1158,8 @@ run_cleanup
 ok "a live working sweep clears an old idle observation marker" "[ $rc = 0 ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && [ ! -e '$SF/state/claims/test-app/DEV-237/idle-worker-disp-37.json' ]"
 
 echo "--- DEV-571: progress newer than an old idle marker resets the observation"
-RECENT_AT=$(date -u -v-1H +%FT%TZ)
-RECENT_EPOCH=$(date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$RECENT_AT" +%s)
+RECENT_AT=$(utc_ago 1 H)
+RECENT_EPOCH=$(iso_epoch "$RECENT_AT")
 reset_fixtures
 set_claim_worker DEV-250 released disp-250
 set_worker_show disp-250 "$(worker_show_json idle 2026-01-01T00:00:00Z | jq --arg p "$RECENT_AT" '.result.dispatch.progressUpdatedAt=$p')"
