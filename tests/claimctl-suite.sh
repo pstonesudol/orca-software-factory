@@ -464,7 +464,8 @@ FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-30 released "stage
 FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-30 released
 ok "a plain release clears the factoryReleaseReason marker" "jq -e '(.factoryReleaseReason // \"\") == \"\"' '$(state ENG-30)' >/dev/null"
 
-# 14. DEV-600: Re-claim clears pending factory label removal records; set-stage and release keep them.
+# 14. DEV-600: Re-claim clears the pending ticket factory label removal record and keeps the pull request one;
+# set-stage and release keep both so a failed pull request label removal is not lost when the same PR is reused.
 FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-31 || exit 1
 FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-field ENG-31 factoryLabelRemovalTicketPending true
 FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-field ENG-31 factoryLabelRemovalPrPending true
@@ -474,9 +475,10 @@ ok "set-stage keeps the pending factory label removal records" "jq -e '.factoryL
 FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-31 released "stage review stalled"
 ok "release keeps the pending factory label removal records" "jq -e '.factoryLabelRemovalTicketPending==true and .factoryLabelRemovalPrPending==true and .factoryLabelRemovalPr==5' '$(state ENG-31)' >/dev/null"
 FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-31 || exit 1
-ok "re-claim clears the pending factory label removal records" "jq -e '(has(\"factoryLabelRemovalTicketPending\")|not) and (has(\"factoryLabelRemovalPrPending\")|not) and (has(\"factoryLabelRemovalPr\")|not)' '$(state ENG-31)' >/dev/null"
+ok "re-claim clears the pending ticket factory label removal record" "jq -e '(has(\"factoryLabelRemovalTicketPending\")|not)' '$(state ENG-31)' >/dev/null"
+ok "re-claim keeps the pending pull request factory label removal record for the reused PR" "jq -e '.factoryLabelRemovalPrPending==true and .factoryLabelRemovalPr==5' '$(state ENG-31)' >/dev/null"
 
-# 15. DEV-600: Re-claim also drops journaled label-removal fields left by an earlier claim while keeping other updates.
+# 15. DEV-600: Re-claim drops a journaled ticket label removal while keeping journaled pull request removal updates.
 FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-50 || exit 1
 FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-field ENG-50 factoryLabelRemovalTicketPending true
 FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-field ENG-50 factoryLabelRemovalPrPending true
@@ -488,9 +490,9 @@ printf '%s\n' '{"set":{"factoryLabelRemovalTicketPending":true}}' > "$PD/label-o
 printf '%s\n' '{"attemptsDelta":1,"set":{"factoryLabelRemovalPrPending":true,"factoryLabelRemovalPr":5}}' > "$PD/mixed.json"
 printf '%s\n' '{"set":{"factoryLabelRemovalTicketPending":false,"keepMe":"yes"}}' > "$PD/other.json"
 FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-50 || exit 1
-ok "re-claim removes a journal that only held label removal fields" "[ ! -e '$PD/label-only.json' ]"
-ok "re-claim drops journaled label removal fields but keeps the journaled attempt delta" "jq -e '.attemptsDelta==1 and ((has(\"set\")|not))' '$PD/mixed.json' >/dev/null"
-ok "re-claim keeps unrelated journaled updates" "jq -e '.set.keepMe==\"yes\" and ((.set|has(\"factoryLabelRemovalTicketPending\"))|not)' '$PD/other.json' >/dev/null"
-ok "no journaled label removal field survives the re-claim" "! grep -rq 'factoryLabelRemoval' '$PD'"
+ok "re-claim removes a journal that only held a ticket label removal" "[ ! -e '$PD/label-only.json' ]"
+ok "re-claim keeps a journaled pull request label removal and its attempt delta" "jq -e '.attemptsDelta==1 and .set.factoryLabelRemovalPrPending==true and .set.factoryLabelRemovalPr==5' '$PD/mixed.json' >/dev/null"
+ok "re-claim drops the ticket label removal but keeps unrelated journaled updates" "jq -e '.set.keepMe==\"yes\" and ((.set|has(\"factoryLabelRemovalTicketPending\"))|not)' '$PD/other.json' >/dev/null"
+ok "no journaled ticket label removal field survives the re-claim" "! grep -rq 'factoryLabelRemovalTicketPending' '$PD'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
