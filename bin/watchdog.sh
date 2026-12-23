@@ -12,11 +12,24 @@
 # (or from a fallback timer scoped to the current head when the push time cannot be read). The CI deadline is
 # enforced independently of the stage heartbeat, a permanent CI failure still reaches stalled-claim handling, and
 # an active CI wait exemption is recorded on the claim so recover.sh preserves it through the following sweep.
+# Before a stage timeout releases an ordinary claim, the claim's worker is probed: a live worker with recent activity
+# is kept (limits.workerSilenceMinutes, default 30) up to a hard cap (limits.workerHardCapMinutes, default 180), while
+# an exited, missing or silent worker is stopped and released. A live worker with activity "working" and a non-empty
+# projection.stage.backgroundWait is treated as active even when its last observation is old, so a long background
+# command is not mistaken for silence; the hard cap still releases it. Activity "done" counts as finished only when the
+# dispatch is also completed or failed; otherwise the silence limit applies. An unreadable worker status keeps the
+# claim for one sweep and releases on the next, and a sweep that skips the probe clears the stale retry counter. The
+# hard cap is checked before the fresh push and pending-CI exemptions, so a worker that keeps pushing or waiting on
+# CI cannot hold a slot forever.
+# awaiting-approval, onHold and reviewWaitUntil claims return before this gate, and CI wait limits and permanent CI
+# failures release regardless of the worker, so the DEV-547 guarantees stay intact.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
 LIMIT=$(policy '.limits.stageTimeoutMinutes // 45')
 # shellcheck disable=SC2034 # read by ci_wait_info in lib.sh
 CI_WAIT_MAX=$(policy '.limits.ciWaitMaxMinutes // 60')
+WORKER_SILENCE=$(policy '.limits.workerSilenceMinutes // 30')
+WORKER_HARD_CAP=$(policy '.limits.workerHardCapMinutes // 180')
 release_needs_human() { # KEY REASON
   local K=$1 REASON=$2
   stop_stage_worker "$K" "watchdog released the claim" 1
@@ -26,10 +39,111 @@ release_needs_human() { # KEY REASON
   "$SF/bin/claimctl.sh" release "$K" released "$REASON"
   log "$K" watchdog "released with needs-human: $REASON"
 }
+# Decide whether an ordinary stage timeout may release. Returns 0 to release, 1 to keep the claim.
+# Prints and logs its own reason; GATE_REASON carries a release reason that should be named by the caller.
+worker_gate() { # K F STAGE IDLE_AGE DRY
+  local K=$1 F=$2 S=$3 N=$4 DRY=$5 D FAILS REASON
+  GATE_REASON=
+  if [ "$AGE_NOHB" -gt "$WORKER_HARD_CAP" ]; then
+    REASON="stage $S ran ${AGE_NOHB}m, past the ${WORKER_HARD_CAP}m hard cap"
+    log "$K" watchdog "$REASON"
+    GATE_REASON="$REASON"
+    return 0
+  fi
+  D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null)
+  [ -n "$D" ] || return 0
+  PROBED=1
+  worker_probe "$D"
+  if [ "$WORKER_STATUS" = exited ]; then
+    log "$K" watchdog "worker $D has exited"
+    return 0
+  fi
+  if [ "$WORKER_STATUS" = live ] && [ "$WORKER_ACTIVITY" = "done" ]; then
+    case "$WORKER_DISPATCH_STATUS" in
+      completed|failed)
+        log "$K" watchdog "worker $D has finished (activity done)"
+        return 0;;
+    esac
+  fi
+  if [ "$WORKER_STATUS" = live ] && [ "$WORKER_ACTIVITY" = "working" ] && [ "${WORKER_BG_WAIT:-0}" = 1 ]; then
+    # A long background command freezes evidence.lastObservedAt while the worker is still working.
+    FAILS=$(jq -r '.workerProbeFails // 0' "$F" 2>/dev/null)
+    case "$FAILS" in ''|*[!0-9]*) FAILS=0;; esac
+    if [ "$FAILS" != 0 ]; then
+      if [ "$DRY" = 1 ]; then
+        echo "WOULD clear stale worker probe failure for $K: worker $D is live and active on backgroundWait"
+      else
+        "$SF/bin/claimctl.sh" set-field "$K" workerProbeFails 0 >/dev/null 2>&1
+      fi
+    fi
+    REASON="stage $S idle ${N}m but worker $D is live and active on backgroundWait, not released"
+    echo "ok $K: $REASON"
+    log "$K" watchdog "$REASON"
+    return 1
+  fi
+  if [ "$WORKER_STATUS" = live ] && [ -n "$WORKER_SILENT_MIN" ]; then
+    if [ "$WORKER_SILENT_MIN" -le "$WORKER_SILENCE" ]; then
+      FAILS=$(jq -r '.workerProbeFails // 0' "$F" 2>/dev/null)
+      case "$FAILS" in ''|*[!0-9]*) FAILS=0;; esac
+      if [ "$FAILS" != 0 ]; then
+        if [ "$DRY" = 1 ]; then
+          # A quiet dry run must still wake the health sweep so a real sweep clears the stale failure count.
+          echo "WOULD clear stale worker probe failure for $K: worker $D is live and active ${WORKER_SILENT_MIN}m ago"
+        else
+          "$SF/bin/claimctl.sh" set-field "$K" workerProbeFails 0 >/dev/null 2>&1
+        fi
+      fi
+      REASON="stage $S idle ${N}m but worker $D is live and active ${WORKER_SILENT_MIN}m ago, not released"
+      echo "ok $K: $REASON"
+      log "$K" watchdog "$REASON"
+      return 1
+    fi
+    REASON="worker $D is live but silent for ${WORKER_SILENT_MIN}m (silence limit ${WORKER_SILENCE}m)"
+    log "$K" watchdog "$REASON"
+    GATE_REASON="$REASON"
+    return 0
+  fi
+  # Failed or unreadable probe, including a live worker whose activity time cannot be read.
+  FAILS=$(jq -r '.workerProbeFails // 0' "$F" 2>/dev/null)
+  case "$FAILS" in ''|*[!0-9]*) FAILS=0;; esac
+  REASON="stage $S idle ${N}m but worker $D status could not be read, not released"
+  if [ "$FAILS" -ge 1 ]; then
+    log "$K" watchdog "worker $D status could not be read"
+    GATE_REASON="worker $D status could not be read"
+    return 0
+  fi
+  if [ "$DRY" != 1 ]; then
+    "$SF/bin/claimctl.sh" set-field "$K" workerProbeFails 1 >/dev/null 2>&1
+    echo "skip $K: $REASON"
+  else
+    # The dry run has to wake the health sweep so a real sweep records the attempt; otherwise
+    # every precheck sees the same first failure and the claim keeps its slot until the hard cap.
+    echo "WOULD keep $K: $REASON (retrying next sweep)"
+  fi
+  log "$K" watchdog "$REASON"
+  return 1
+}
 LOCK_HELD=0
 READ_FAILED=0
+PROBED=0
 unlock_claim() { # release the per-ticket lock held for the current claim, once
   [ "$LOCK_HELD" = 1 ] || return 0
+  # A sweep that never probed the worker breaks the chain of unreadable probes, so the next
+  # unreadable probe is a first try instead of releasing on a stale earlier failure.
+  if [ "$PROBED" = 0 ] && [ -n "${F:-}" ] && [ -f "$F" ] \
+    && [ "$(jq -r '.stage // ""' "$F" 2>/dev/null)" != released ]; then
+    local fails
+    fails=$(jq -r '.workerProbeFails // 0' "$F" 2>/dev/null)
+    case "$fails" in ''|*[!0-9]*) fails=0;; esac
+    if [ "$fails" != 0 ]; then
+      if [ "$DRY" = 1 ]; then
+        # A quiet dry run must still wake the health sweep so a real sweep clears the stale failure count.
+        echo "WOULD clear stale worker probe failure for $K: worker probe skipped by this sweep"
+      else
+        "$SF/bin/claimctl.sh" set-field "$K" workerProbeFails 0 >/dev/null 2>&1
+      fi
+    fi
+  fi
   "$SF/bin/claimctl.sh" unlock "$K"
   LOCK_HELD=0
 }
@@ -40,6 +154,7 @@ for K in $("$SF/bin/claimctl.sh" active all); do
     continue
   fi
   LOCK_HELD=1
+  PROBED=0
   F="$(claim_dir "$K")/state.json"
   SINCE=$(progress_since "$F")
   AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
@@ -100,6 +215,8 @@ for K in $("$SF/bin/claimctl.sh" active all); do
     fi
     RELEASE=0; [ "$AGE" -gt "$LIMIT" ] && RELEASE=1
     RELEASE_CI=0
+    CAPPED=0
+    if [ "$AGE_NOHB" -gt "$WORKER_HARD_CAP" ]; then CAPPED=1; RELEASE=1; fi
     if [[ "$PR" =~ ^[0-9]+$ ]]; then
       ci_wait_info "$K" "$F" "$PR" "$DRY"; CI_RC=$?
       if [ "$CI_RC" = 13 ] || [ "$CI_RC" = 14 ]; then
@@ -110,7 +227,7 @@ for K in $("$SF/bin/claimctl.sh" active all); do
         READ_FAILED=1
         unlock_claim; continue
       fi
-      if [ -n "$CI_PUSH_AGE" ] && [ "$CI_PUSH_AGE" -le "$LIMIT" ]; then
+      if [ "$CAPPED" = 0 ] && [ -n "$CI_PUSH_AGE" ] && [ "$CI_PUSH_AGE" -le "$LIMIT" ]; then
         REASON="stage $STAGE, PR $PR pushed ${CI_PUSH_AGE}m ago, not released"
         echo "ok $K: $REASON"
         log "$K" watchdog "$REASON"
@@ -118,15 +235,17 @@ for K in $("$SF/bin/claimctl.sh" active all); do
       fi
       case "$CI_RC" in
         0)
-          REASON="stage $STAGE waiting on CI for PR $PR ($CI_RUNNING checks running), not released"
-          echo "ok $K: $REASON"
-          log "$K" watchdog "$REASON"
-          if [ $DRY = 1 ] && [ "${CI_WAIT_DIRTY:-0}" = 1 ]; then
-            echo "WOULD start CI wait timer for $K: PR $PR pending checks need a recorded fallback start"
+          if [ "$CAPPED" = 0 ]; then
+            REASON="stage $STAGE waiting on CI for PR $PR ($CI_RUNNING checks running), not released"
+            echo "ok $K: $REASON"
+            log "$K" watchdog "$REASON"
+            if [ $DRY = 1 ] && [ "${CI_WAIT_DIRTY:-0}" = 1 ]; then
+              echo "WOULD start CI wait timer for $K: PR $PR pending checks need a recorded fallback start"
+              unlock_claim; continue
+            fi
+            [ $DRY = 1 ] || "$SF/bin/claimctl.sh" heartbeat "$K"
             unlock_claim; continue
-          fi
-          [ $DRY = 1 ] || "$SF/bin/claimctl.sh" heartbeat "$K"
-          unlock_claim; continue;;
+          fi;; # past the hard cap: fall through to release instead of exempting a pending CI wait
         10|11)
           # CI wait limit exceeded or cr_checks permanent failure: stop heartbeating and fall through to release,
           # even when a heartbeat kept the ordinary stage timeout fresh.
@@ -138,8 +257,20 @@ for K in $("$SF/bin/claimctl.sh" active all); do
     if [ "$RELEASE" = 1 ]; then
       IDLE_AGE=$AGE
       if [ "$RELEASE_CI" = 1 ] && [ "$AGE_NOHB" -gt "$AGE" ]; then IDLE_AGE=$AGE_NOHB; fi
-      if [ $DRY = 1 ]; then echo "WOULD release $K: stage $STAGE idle ${IDLE_AGE}m (limit ${LIMIT}m)"
-      else release_needs_human "$K" "stage $STAGE made no progress for ${IDLE_AGE} minutes (limit ${LIMIT})"; echo "released $K: stage $STAGE idle ${IDLE_AGE}m"; fi
+      GATE_REASON=
+      if [ "$RELEASE_CI" = 0 ] && ! worker_gate "$K" "$F" "$STAGE" "$IDLE_AGE" "$DRY"; then unlock_claim; continue; fi
+      if [ $DRY = 1 ]; then
+        if [ -n "$GATE_REASON" ]; then echo "WOULD release $K: stage $STAGE idle ${IDLE_AGE}m (limit ${LIMIT}m; $GATE_REASON)"
+        else echo "WOULD release $K: stage $STAGE idle ${IDLE_AGE}m (limit ${LIMIT}m)"; fi
+      else
+        if [ -n "$GATE_REASON" ]; then
+          release_needs_human "$K" "stage $STAGE made no progress for ${IDLE_AGE} minutes (limit ${LIMIT}); $GATE_REASON"
+          echo "released $K: stage $STAGE idle ${IDLE_AGE}m ($GATE_REASON)"
+        else
+          release_needs_human "$K" "stage $STAGE made no progress for ${IDLE_AGE} minutes (limit ${LIMIT})"
+          echo "released $K: stage $STAGE idle ${IDLE_AGE}m"
+        fi
+      fi
     else echo "ok $K: stage $STAGE, ${AGE}m of ${LIMIT}m"; fi
   else echo "ok $K: stage $STAGE, ${AGE}m of ${LIMIT}m"; fi
   unlock_claim

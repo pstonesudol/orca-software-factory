@@ -72,6 +72,7 @@ repositories.<project>.overlap.enabled
 repositories.<project>.approval.command
 merge.reviewWait
 merge.approval.commandByForge
+scoring.judgeModels
 EOF
 }
 
