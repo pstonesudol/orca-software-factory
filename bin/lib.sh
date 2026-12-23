@@ -365,6 +365,62 @@ add_stale_dispatch() { # KEY DISPATCH
     '(((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end) + [$d]) | unique) as $ids
      | .staleDispatchIds = $ids | del(.staleDispatchId)' "$F" > "$F.tmp.$$" 2>/dev/null && mv "$F.tmp.$$" "$F"
 }
+# Probe a worker for the watchdog gate. One worker-show --json --full call sets:
+#   WORKER_STATUS          live, exited, unknown, or gone when DISPATCH is empty
+#   WORKER_ACTIVITY        the reported activity word, or unknown
+#   WORKER_SILENT_MIN      whole minutes since evidence.lastObservedAt, or empty when absent/unreadable
+#   WORKER_BG_WAIT         1 when projection.stage.backgroundWait is a well formed non-empty wait, 0 otherwise
+#   WORKER_DISPATCH_STATUS the dispatch status word (dispatched, completed, failed), or empty when absent/unreadable
+# Returns 0 only when the probe was readable (live or exited), 1 otherwise. Never exits.
+worker_probe() { # DISPATCH
+  WORKER_STATUS=gone; WORKER_ACTIVITY=unknown; WORKER_SILENT_MIN=; WORKER_BG_WAIT=0; WORKER_DISPATCH_STATUS=
+  [ -n "$1" ] || return 1
+  local o rc=0 parsed status activity silent dstatus bgwait now_ms
+  o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || rc=$?
+  # worker-show exits 1 for a missing dispatch, with error.code dispatch_not_found in the JSON.
+  # Read that response before rejecting a non-zero exit: a missing worker is gone, not unreadable.
+  if [ "$rc" -ne 0 ] && printf '%s' "$o" | jq -e '.ok == false and .error.code == "dispatch_not_found"' >/dev/null 2>&1; then
+    WORKER_STATUS=exited
+    return 0
+  fi
+  if [ "$rc" -ne 0 ]; then WORKER_STATUS=unknown; return 1; fi
+  now_ms=$(( $(now_epoch) * 1000 ))
+  parsed=$(printf '%s' "$o" | jq -r --argjson now "$now_ms" '
+    if .ok == false and .error.code == "dispatch_not_found" then "exited\tunknown\t-\t-\t-"
+    elif .ok != true then "unknown\tunknown\t-\t-\t-"
+    else
+      ((.result.projection.liveness.verdict // (if (.result.liveness|type)=="object" then .result.liveness.verdict else .result.liveness end) // "") | if type=="string" then . else "" end) as $v
+      | ((.result.projection.stage.activity // .result.activity // "") | if type=="string" then . else "" end) as $a
+      | (.result.projection.evidence.lastObservedAt) as $obs
+      | ((.result.dispatch.status // "") | if type=="string" then . else "" end) as $ds
+      | (.result.projection.stage.backgroundWait) as $bw
+      | (if $v == "live" then "live"
+         elif ($v == "exited" or $v == "stopped" or $v == "settled" or $v == "dead" or $v == "gone") then "exited"
+         else "unknown" end) as $st
+      | (if $a == "" then "unknown" else $a end) as $act
+      | (if ($obs|type) == "number" then (((($now - $obs) / 60000) | floor) | if . < 0 then 0 else . end) else "" end) as $sil
+      | (if (($bw|type) == "object"
+            and (((($bw.commands|type) == "array")
+                  and (($bw.commands | map(select((type == "string") and (length > 0))) | length) > 0))
+                 or ((($bw.since|type) == "number") and ($bw.since > 0))))
+           then "1" else "0" end) as $bg
+      | [$st, $act, (if $sil == "" then "-" else ($sil|tostring) end), (if $ds == "" then "-" else $ds end), $bg] | @tsv
+    end' 2>/dev/null) || { WORKER_STATUS=unknown; return 1; }
+  [ -n "$parsed" ] || { WORKER_STATUS=unknown; return 1; }
+  # Empty fields carry "-" because bash read with a whitespace IFS collapses consecutive tabs.
+  IFS=$'\t' read -r status activity silent dstatus bgwait <<< "$parsed"
+  [ "$silent" = "-" ] && silent=""
+  [ "$dstatus" = "-" ] && dstatus=""
+  WORKER_STATUS=${status:-unknown}
+  WORKER_ACTIVITY=${activity:-unknown}
+  WORKER_SILENT_MIN=$silent
+  WORKER_BG_WAIT=${bgwait:-0}
+  WORKER_DISPATCH_STATUS=$dstatus
+  case "$WORKER_STATUS" in
+    live|exited) return 0;;
+    *) WORKER_STATUS=unknown; return 1;;
+  esac
+}
 # stage_role STAGE: the models.<role> key for a stage name (empty for an unknown stage).
 stage_role() {
   case $1 in
