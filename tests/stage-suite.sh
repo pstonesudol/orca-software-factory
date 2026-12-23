@@ -82,6 +82,7 @@ ok "dev spec: keeps branch factory/ENG-1" "grep -q 'branch factory/ENG-1' '$DEV'
 ok "dev spec: keeps Conventional Commit types" "grep -q 'Conventional Commits type (feat, fix, docs, chore, refactor, test)' '$DEV'"
 ok "dev spec: keeps never commit FACTORY_PLAN.md" "grep -q 'Never stage or commit FACTORY_PLAN.md' '$DEV'"
 ok "dev spec: names changelog.d entries and forbids editing CHANGELOG.md directly" "grep -q 'When the repository has a changelog.d directory' '$DEV' && grep -q 'changelog.d/ENG-1.md' '$DEV' && grep -q 'never edit CHANGELOG.md directly' '$DEV'"
+ok "dev spec: scopes the suite-weights rule to repositories with the refresh script" "grep -q 'When the repository has scripts/refresh-suite-weights.sh, a pull request must not edit tests/suite-weights.tsv' '$DEV'"
 ok "dev spec: keeps do not push" "grep -q 'Do not push' '$DEV'"
 ok "dev spec: keeps the e2e lock text" "grep -q 'with-lock.sh e2e' '$DEV'"
 ok "dev spec: keeps the DEV: DONE verdict" "grep -q \"Reply 'DEV: DONE'\" '$DEV'"
@@ -106,6 +107,7 @@ ok "fix spec: runs the documented suite command before pushing when CI does not 
 ok "fix spec: pushes without force pushing" "grep -q 'push the branch (never force push)' '$FIX'"
 ok "fix spec: waits for CI in the foreground until every check settles and fixes failures" "grep -q 'wait for CI in the foreground until every check settles' '$FIX' && grep -q 'do not return until then' '$FIX' && grep -q 'fix any failure CI reports' '$FIX'"
 ok "fix spec: reports the new head sha" "grep -q 'report the new head sha' '$FIX'"
+ok "fix spec: scopes the suite-weights rule to repositories with the refresh script" "grep -q 'when the repository has scripts/refresh-suite-weights.sh, a pull request must not edit tests/suite-weights.tsv' '$FIX'"
 ok "fix spec: keeps the clear-approval text" "grep -q 'clear-approval.sh' '$FIX'"
 ok "fix spec: keeps the no-app-review text" "grep -q 'Never request a review from an app' '$FIX'"
 ok "fix spec: keeps the e2e lock text" "grep -q 'with-lock.sh e2e' '$FIX'"
@@ -140,6 +142,15 @@ FIX5=$(STUB_PR_LIST_FAIL=1 "$SF/bin/stage.sh" ENG-5 fix "$T/fix-extra.md" 2>"$T/
 ok "stage.sh fix (ENG-5): exit 0" "[ $rc = 0 ]"
 ok "fix spec reports the failed pull request lookup" "grep -q 'could not be looked up' '$FIX5'"
 
+echo "--- the review stage spec requires the worker-finish reply shape"
+REVIEW=$("$SF/bin/stage.sh" ENG-1 review 2>"$T/err"); rc=$?
+ok "stage.sh review: exit 0" "[ $rc = 0 ]"
+ok "stage.sh review: prints a spec file" "[ -n '$REVIEW' ] && [ -s '$REVIEW' ]"
+ok "review spec: starts with Stage 6 CODE-REVIEWER" "grep -q '^Stage 6 CODE-REVIEWER' '$REVIEW'"
+ok "review spec: requires the REVIEW verdict line" "grep -q 'REVIEW: APPROVED' '$REVIEW' && grep -q 'REVIEW: CHANGES REQUESTED' '$REVIEW'"
+ok "review spec: requires the HEAD line with the head commit reviewed" "grep -q 'HEAD: <the head commit you reviewed>' '$REVIEW' && grep -q 'full head sha' '$REVIEW'"
+ok "review spec: requires the MODEL line" "grep -q 'MODEL: <your model id>' '$REVIEW'"
+ok "review spec: keeps the marked finding shapes and why-missed" "grep -q 'FINDING <n> \[blocking\]: <finding text>' '$REVIEW' && grep -q 'FINDING <n> \[non-blocking\]: <finding text>' '$REVIEW' && grep -q 'why-missed' '$REVIEW'"
 echo "--- recorded answers for a held ticket appear in a labelled block in every stage spec"
 HELD_ANSWER_TEXT=$'Question: which port?\nAnswer: use 8080 and keep the v1 API.'
 claim_held ENG-10 "$(jq -nc --arg a "$HELD_ANSWER_TEXT" '{issue:"ENG-10",stage:"claimed",heldAnswer:$a,heldOutcome:"released",heldAnsweredBy:"architect"}')"
