@@ -12,11 +12,13 @@
 # the backup on a failed upgrade, and clears its own pause on exit, interruption or failure.
 set -u
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
+. "$HERE/setup/lib-running.sh" || { echo "missing setup/lib-running.sh next to setup/update.sh" >&2; exit 1; }
 TARGET="${SF_TARGET:-$HOME/.orca/software-factory}"
 DRY=0; TIMEOUT_MIN=120; POLL_SECONDS=30; REASON="orca-factory update"; YES=0; OFFLINE=0
 LOCK_BIN="$TARGET/bin/lock.sh"
 OWNER="orca-factory-update:$$"
 LOCK_HELD=0; LOCK_FALLBACK=0; PAUSE_SET=0
+UPGRADE_STARTED=0; UPGRADE_OK=0; RESTORE_DONE=0; UPGRADE_PID=""; UP_OUT_FILE=""
 
 usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
@@ -59,61 +61,6 @@ iso_to_epoch_local() {
   date -u -d "$1" +%s 2>/dev/null
 }
 epoch_to_iso_local() { date -u -r "$1" +%FT%TZ 2>/dev/null || date -u -d "@$1" +%FT%TZ; }
-dir_mtime() {
-  local v
-  v=$(stat -f '%m' "$1" 2>/dev/null) || v=""
-  case "$v" in ''|*[!0-9]*) v=$(stat -c '%Y' "$1" 2>/dev/null) || v="";; esac
-  printf '%s' "$v"
-}
-
-scan_running_work() { # TARGET sets RUNNING_NAMES and PARKED_NAMES
-  local target=$1 f stage onhold dispatch stopped parked live_worker d name l names skipped
-  names=""; skipped=""
-  if [ -d "$target/state/claims" ]; then
-    while IFS= read -r f; do
-      [ -f "$f" ] || continue
-      stage=$(jq -r '.stage // ""' "$f" 2>/dev/null) || continue
-      case "$stage" in done|released|"") continue;; esac
-      onhold=$(jq -r '.onHold == true' "$f" 2>/dev/null) || onhold=false
-      dispatch=$(jq -r '.dispatchId // ""' "$f" 2>/dev/null) || dispatch=""
-      stopped=$(jq -r '.stoppedDispatchId // ""' "$f" 2>/dev/null) || stopped=""
-      parked=0
-      if [ "$onhold" = true ] || [ "$stage" = awaiting-approval ]; then parked=1; fi
-      live_worker=0
-      if [ -n "$dispatch" ] && [ "$stopped" != "$dispatch" ]; then live_worker=1; fi
-      d=${f%/state.json}
-      name=${d##*/}
-      if [ "$parked" = 0 ] || [ "$live_worker" = 1 ]; then
-        names+="$name"$'\n'
-      else
-        skipped+="$name"$'\n'
-      fi
-    done < <(find "$target/state/claims" -type f -name state.json -print 2>/dev/null | sort)
-  fi
-  for l in merge-queue e2e; do
-    if [ -x "$target/bin/lock.sh" ]; then
-      if "$target/bin/lock.sh" show "$l" >/dev/null 2>&1; then names+="$l"$'\n'; fi
-    elif [ -d "$target/state/locks/$l" ]; then
-      names+="$l"$'\n'
-    fi
-  done
-  shopt -s nullglob
-  for d in "$target"/state/locks/pr-*; do
-    [ -d "$d" ] || continue
-    name=${d##*/}
-    if [[ "$name" =~ ^pr-[0-9]+$ ]]; then
-      names+="$name"$'\n'
-      continue
-    fi
-    if [ -x "$target/bin/lock.sh" ]; then
-      if "$target/bin/lock.sh" show "$name" >/dev/null 2>&1; then names+="$name"$'\n'; fi
-    elif [ -d "$d" ]; then
-      names+="$name"$'\n'
-    fi
-  done
-  RUNNING_NAMES=$(printf '%s' "$names" | tr '\n' ' ' | sed 's/ *$//')
-  PARKED_NAMES=$(printf '%s' "$skipped" | tr '\n' ' ' | sed 's/ *$//')
-}
 
 fdry_plan() { # runs setup/init.sh upgrade --dry-run without the running work refusal, since update waits first
   SF_TARGET="$TARGET" SF_UPGRADE_IGNORE_RUNNING=1 bash "$HERE/setup/init.sh" upgrade --dry-run 2>&1
@@ -150,8 +97,48 @@ fi
 if [ -n "$INITIAL_RUNNING" ]; then WAITED_NAMES="$INITIAL_RUNNING"; WAITED_ANY=1; fi
 
 # ---- 3 and 4. Pause and trap for release and resume ----
+PAUSE_LOCK_NAME="intake-pause"
+PAUSE_LOCK_OWNER="${OWNER}-pause"
+PAUSE_LOCK_HELD=0
+pause_lock_acquire() { # used only when the install predates bin/intake-pause.sh
+  local i=0 d="$TARGET/state/locks/$PAUSE_LOCK_NAME" since ep now
+  mkdir -p "$TARGET/state/locks" || return 1
+  while [ "$i" -lt 100 ]; do
+    if [ -x "$LOCK_BIN" ]; then
+      if "$LOCK_BIN" acquire "$PAUSE_LOCK_NAME" "$PAUSE_LOCK_OWNER" 5 >/dev/null 2>&1; then
+        PAUSE_LOCK_HELD=1
+        return 0
+      fi
+    elif mkdir "$d" 2>/dev/null; then
+      printf '{"owner":"%s","since":"%s"}\n' "$PAUSE_LOCK_OWNER" "$(date -u +%FT%TZ)" > "$d/owner.json" 2>/dev/null || true
+      PAUSE_LOCK_HELD=1
+      return 0
+    elif [ -f "$d/owner.json" ]; then
+      since=$(jq -r '.since // empty' "$d/owner.json" 2>/dev/null) || since=""
+      ep=""
+      if [ -n "$since" ]; then ep=$(iso_to_epoch_local "$since" 2>/dev/null) || ep=""; fi
+      now=$(date -u +%s)
+      if [ -n "$ep" ] && [ $((now - ep)) -ge 300 ]; then
+        rm -rf "$d"
+        continue
+      fi
+    fi
+    i=$((i+1))
+    sleep 0.1 2>/dev/null || sleep 1
+  done
+  return 1
+}
+pause_lock_release() {
+  [ "$PAUSE_LOCK_HELD" = 1 ] || return 0
+  if [ -x "$LOCK_BIN" ]; then
+    "$LOCK_BIN" release "$PAUSE_LOCK_NAME" "$PAUSE_LOCK_OWNER" >/dev/null 2>&1 || true
+  else
+    rm -rf "$TARGET/state/locks/$PAUSE_LOCK_NAME" 2>/dev/null || true
+  fi
+  PAUSE_LOCK_HELD=0
+}
 pause_set() { # MINUTES
-  local minutes=$1 pfile tmp now exp set_at exp_at owner exp_epoch
+  local minutes=$1 pfile tmp now exp set_at exp_at owner exp_epoch rc=0
   if [ -x "$TARGET/bin/intake-pause.sh" ]; then
     local out
     if out=$(FACTORY_SF="$TARGET" "$TARGET/bin/intake-pause.sh" set "$OWNER" "$REASON" "$minutes" 2>&1); then
@@ -161,7 +148,7 @@ pause_set() { # MINUTES
     return 1
   fi
   pfile="$TARGET/state/intake-pause.json"
-  mkdir -p "$TARGET/state" || return 1
+  if ! mkdir -p "$TARGET/state" || ! pause_lock_acquire; then return 1; fi
   if [ -f "$pfile" ]; then
     owner=$(jq -r 'if (.owner|type)=="string" then .owner else "" end' "$pfile" 2>/dev/null)
     exp_at=$(jq -r 'if (.expiresAt|type)=="string" then .expiresAt else "" end' "$pfile" 2>/dev/null)
@@ -170,18 +157,22 @@ pause_set() { # MINUTES
     now=$(date -u +%s)
     if [ -n "$owner" ] && [ -n "$exp_epoch" ] && [ "$now" -lt "$exp_epoch" ] && [ "$owner" != "$OWNER" ]; then
       echo "intake pause is owned by $owner until $exp_at" >&2
+      pause_lock_release
       return 1
     fi
   fi
   now=$(date -u +%s); exp=$((now + minutes * 60))
   set_at=$(epoch_to_iso_local "$now"); exp_at=$(epoch_to_iso_local "$exp")
-  tmp=$(mktemp "$TARGET/state/.intake-pause.json.XXXXXX") || return 1
+  tmp=$(mktemp "$TARGET/state/.intake-pause.json.XXXXXX") || { pause_lock_release; return 1; }
   if jq -nc --arg owner "$OWNER" --arg reason "$REASON" --arg setAt "$set_at" --arg expiresAt "$exp_at" \
     '{owner:$owner,reason:$reason,setAt:$setAt,expiresAt:$expiresAt}' > "$tmp" && mv -f "$tmp" "$pfile"; then
-    return 0
+    rc=0
+  else
+    rm -f "$tmp"
+    rc=1
   fi
-  rm -f "$tmp"
-  return 1
+  pause_lock_release
+  return "$rc"
 }
 clear_pause_own() {
   local pfile="$TARGET/state/intake-pause.json" owner
@@ -190,10 +181,14 @@ clear_pause_own() {
     return 0
   fi
   [ -f "$pfile" ] || return 0
-  owner=$(jq -r 'if (.owner|type)=="string" then .owner else "" end' "$pfile" 2>/dev/null)
-  if [ "$owner" = "$OWNER" ]; then
-    rm -f "$pfile" 2>/dev/null || true
+  pause_lock_acquire || return 0
+  if [ -f "$pfile" ]; then
+    owner=$(jq -r 'if (.owner|type)=="string" then .owner else "" end' "$pfile" 2>/dev/null)
+    if [ "$owner" = "$OWNER" ]; then
+      rm -f "$pfile" 2>/dev/null || true
+    fi
   fi
+  pause_lock_release
   return 0
 }
 release_lock() {
@@ -206,30 +201,47 @@ release_lock() {
   LOCK_HELD=0
   LOCK_FALLBACK=0
 }
-restore_state_mtime() {
-  [ -n "${STATE_MTIME_BEFORE:-}" ] || return 0
-  [ -d "$TARGET/state" ] || return 0
-  local stamp
-  stamp=$(date -u -r "$STATE_MTIME_BEFORE" +%Y%m%d%H%M.%S 2>/dev/null || date -u -d "@$STATE_MTIME_BEFORE" +%Y%m%d%H%M.%S 2>/dev/null) || return 0
-  TZ=UTC touch -t "$stamp" "$TARGET/state" 2>/dev/null || true
-}
 cleanup() {
-  local rc=$?
+  local rc=$? i=0
   trap - EXIT INT TERM
+  trap '' INT TERM HUP
+  if [ "${UPGRADE_STARTED:-0}" = 1 ] && [ "${UPGRADE_OK:-0}" != 1 ] && [ "${RESTORE_DONE:-0}" != 1 ]; then
+    if [ -n "${UPGRADE_PID:-}" ]; then
+      if kill -0 "$UPGRADE_PID" 2>/dev/null; then
+        kill -TERM "$UPGRADE_PID" 2>/dev/null || true
+        while kill -0 "$UPGRADE_PID" 2>/dev/null && [ "$i" -lt 20 ]; do
+          sleep 0.1 2>/dev/null || sleep 1
+          i=$((i+1))
+        done
+        if kill -0 "$UPGRADE_PID" 2>/dev/null; then
+          kill -KILL "$UPGRADE_PID" 2>/dev/null || true
+        fi
+      fi
+      wait "$UPGRADE_PID" 2>/dev/null || true
+      UPGRADE_PID=""
+    fi
+    echo "update: upgrade did not finish; restoring the backup" >&2
+    if [ -n "${BK:-}" ] && restore_backup; then
+      echo "update: restored the live factory from $BK" >&2
+    else
+      echo "update: automatic restore failed; run the rollback command below" >&2
+    fi
+    RESTORE_DONE=1
+    echo "Backup: $BK"
+    echo "Rollback: $ROLLBACK_CMD"
+  fi
+  [ -z "${UP_OUT_FILE:-}" ] || rm -f "$UP_OUT_FILE"
   release_lock
   if [ "${PAUSE_SET:-0}" = 1 ]; then
     clear_pause_own
     PAUSE_SET=0
   fi
-  restore_state_mtime
   exit "$rc"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-STATE_MTIME_BEFORE=""
-if [ -d "$TARGET/state" ]; then STATE_MTIME_BEFORE=$(dir_mtime "$TARGET/state"); fi
 if ! pause_set "$PAUSE_MINUTES"; then
   echo "update: could not pause intake; nothing changed" >&2
   exit 1
@@ -353,18 +365,20 @@ restore_backup() {
   return 0
 }
 
-# ---- 8. Upgrade, restoring the backup on failure ----
-UP_OUT=$(SF_TARGET="$TARGET" bash "$HERE/setup/init.sh" upgrade 2>&1); UP_RC=$?
+# ---- 8. Upgrade, restoring the backup on failure or interruption ----
+UP_OUT_FILE=$(mktemp "${TMPDIR:-/tmp}/sf-update-out.XXXXXX") || { echo "update: could not create a temporary output file" >&2; exit 1; }
+UPGRADE_STARTED=1
+SF_TARGET="$TARGET" bash "$HERE/setup/init.sh" upgrade > "$UP_OUT_FILE" 2>&1 &
+UPGRADE_PID=$!
+UP_RC=0
+wait "$UPGRADE_PID" || UP_RC=$?
+UPGRADE_PID=""
+if [ "$UP_RC" = 0 ]; then UPGRADE_OK=1; fi
+UP_OUT=$(cat "$UP_OUT_FILE" 2>/dev/null)
+rm -f "$UP_OUT_FILE"; UP_OUT_FILE=""
 printf '%s\n' "$UP_OUT"
 if [ "$UP_RC" != 0 ]; then
   echo "update: upgrade failed (exit $UP_RC)" >&2
-  if restore_backup; then
-    echo "update: restored the live factory from $BK" >&2
-  else
-    echo "update: automatic restore failed; run the rollback command below" >&2
-  fi
-  echo "Backup: $BK"
-  echo "Rollback: $ROLLBACK_CMD"
   exit 1
 fi
 
