@@ -66,7 +66,27 @@ case "$1 $2" in
       echo '{"result":{"transcript":{"messages":[{"role":"assistant","blocks":[{"type":"text","text":"SCORE_JSON: {\"label\":\"good\",\"evidence\":\"diff --git a b shows a small change.\"}\nReasoning line."}]}]}}}'
     fi;;
   "orchestration worker-show")
-    if [ "${SCORE_BLOCK:-0}" = 1 ]; then echo '{"result":{"state":"running"}}'; else echo '{"result":{"state":"succeeded"}}'; fi;;
+    case "$*" in
+      *--full*)
+        d=""; shift 2
+        while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+        if [ "${STUB_WORKER_WORKING:-0}" = 1 ]; then
+          printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"dispatched","completedAt":null,"progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"ready","stage":"input_accepted","updatedAt":"2026-01-01T00:00:00Z"},"projection":{"stage":{"worker":"ready","dispatch":"dispatched","detail":"input_accepted","activity":"working"},"liveness":{"verdict":"live","source":"execution_host"},"resource":{"releaseState":"not_requested","terminalState":"active"},"nextAction":{"kind":"none","argv":[]}}}}' "$d" "$d"
+        else
+          printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"completed","completedAt":"2026-01-01T00:00:00Z","progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"succeeded","stage":"settled","updatedAt":"2026-01-01T00:00:00Z"},"projection":{"stage":{"worker":"succeeded","dispatch":"completed","detail":"settled","activity":"unknown"},"liveness":{"verdict":"exited","source":"execution_host"},"resource":{"releaseState":"not_requested","terminalState":"reclaimable"},"nextAction":{"kind":"release","argv":["orchestration","worker-release","--dispatch","%s"]}},"terminalResource":{"releaseState":"not_requested"}}}' "$d" "$d" "$d"
+        fi;;
+      *) if [ "${SCORE_BLOCK:-0}" = 1 ]; then echo '{"result":{"state":"running"}}'; else echo '{"result":{"state":"succeeded"}}'; fi;;
+    esac;;
+  "orchestration worker-stop")
+    d=""; shift 2
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    if [ "${STUB_STOP_FAIL:-0}" = 1 ] && [ -z "${STUB_STOP_FAIL_DISP:-}" ]; then echo '{"ok":false,"error":"stub worker-stop failure"}'; exit 1; fi
+    printf '{"ok":true,"result":{"dispatchId":"%s","state":"stopped","alreadySettled":false,"processAction":"closed_agent_terminal"}}' "$d";;
+  "orchestration worker-release")
+    d=""; shift 2
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    if [ "${STUB_RELEASE_FAIL:-0}" = 1 ]; then echo '{"ok":false,"error":"stub worker-release failure"}'; exit 1; fi
+    printf '{"ok":true,"result":{"dispatchId":"%s","state":"released","processAction":"none"}}' "$d";;
 esac
 exit 0
 EOS
@@ -334,5 +354,23 @@ echo "--- no merge rule or approval step reads a score"
 for f in bin/merge.sh bin/approval.sh bin/approvals.sh; do
   ok "$f does not read scores.jsonl" "! grep -q 'scores\\.jsonl' '$D/$f'"
 done
+
+echo "--- DEV-571: finish closes the stage worker recorded on the claim"
+set_policy '.scoring.enabled=false'
+CLAIM_F="$SF/state/claims/test-app/ENG-1/state.json"
+jq '.dispatchId="stub-dispatch-1"' "$CLAIM_F" > "$T/claim-stop" && mv "$T/claim-stop" "$CLAIM_F"
+: > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"
+"$SF/bin/finish.sh" ENG-1 1 > "$T/out" 2>&1; rc=$?
+ok "finish releases the recorded settled stage worker terminal and still reaches Done" "[ $rc = 0 ] && grep -q '^orca orchestration worker-release --dispatch stub-dispatch-1 ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-stop ' '$STUB_LOG' && grep -q 'ENG-1 done' '$T/out'"
+ok "finish records the stopped dispatch on the released claim" "jq -e '.stage==\"done\" and .stoppedDispatchId==\"stub-dispatch-1\"' '$CLAIM_F' >/dev/null"
+jq '.dispatchId="stub-dispatch-1" | del(.stoppedDispatchId, .workerStoppedAt)' "$CLAIM_F" > "$T/claim-stop" && mv "$T/claim-stop" "$CLAIM_F"
+: > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"
+env STUB_RELEASE_FAIL=1 "$SF/bin/finish.sh" ENG-1 1 > "$T/out" 2>&1; rc=$?
+ok "finish still reaches Done when the worker release fails" "[ $rc = 0 ] && grep -q '^orca orchestration worker-release --dispatch stub-dispatch-1 ' '$STUB_LOG' && grep -q 'ENG-1 done' '$T/out' && grep -q 'WARNING: worker stop failed for stub-dispatch-1' '$SF/logs/factory.jsonl'"
+ok "finish records nothing after a failed worker release" "jq -e '.stage==\"done\" and (has(\"stoppedDispatchId\")|not)' '$CLAIM_F' >/dev/null"
+jq '.dispatchId="stub-dispatch-2" | del(.stoppedDispatchId, .workerStoppedAt)' "$CLAIM_F" > "$T/claim-stop" && mv "$T/claim-stop" "$CLAIM_F"
+: > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"
+env STUB_WORKER_WORKING=1 "$SF/bin/finish.sh" ENG-1 1 > "$T/out" 2>&1; rc=$?
+ok "finish leaves an unreported live worker alone and still reaches Done" "[ $rc = 0 ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && grep -q 'ENG-1 done' '$T/out' && jq -e '.stage==\"done\" and .dispatchId==\"stub-dispatch-2\" and (has(\"stoppedDispatchId\")|not)' '$CLAIM_F' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
