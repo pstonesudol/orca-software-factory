@@ -442,7 +442,20 @@ if [ -n "$PMS_CTX" ]; then
     [ "$pm_rc" -eq 0 ] || fail "$PM_MSG"
   fi
 fi
-for _ in 1 2 3 4 5 6; do st=$(retry cr_view "$R" "$PR" mergeable | jq -r .mergeable); case "$st" in unknown) sleep 15;; *) break;; esac; done
+# A pending non-required check run (the ci-macos.yml report job finishing right after it posts tests macOS=success)
+# makes GitHub report mergeStateStatus UNSTABLE, which forge-github.sh maps to "unstable", until that run completes.
+# Retry it as well as "unknown", each for a bounded time, so a passing macOS gate never ends as needs human over a check
+# that finishes a few seconds later. 6 unknown reads and 12 unstable reads at 15 seconds each.
+unknown_reads=0; unstable_reads=0
+while :; do
+  st=$(retry cr_view "$R" "$PR" mergeable | jq -r .mergeable)
+  case "$st" in
+    unknown) unknown_reads=$((unknown_reads + 1)); [ "$unknown_reads" -ge 6 ] && break;;
+    unstable) unstable_reads=$((unstable_reads + 1)); [ "$unstable_reads" -ge 12 ] && break;;
+    *) break;;
+  esac
+  [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 15
+done
 echo "state: $st"
 [ "$st" = "clean" ] || fail "not clean: $st" "$([ "$st" = "conflict" ] && echo 4 || echo 2)"
 verify_common

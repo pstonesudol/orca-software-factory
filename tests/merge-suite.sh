@@ -323,7 +323,13 @@ case "$*" in
       if [ "$CNT" -le "$STUB_CI_FAIL_N" ]; then echo "gh: transient API error (simulated outage, call $CNT)" >&2; exit 1; fi
     fi
     CJSON="$STUB_CHECKS_JSON"; [ -n "$CJSON" ] || CJSON='[{"name":"build","state":"pass"},{"name":"test","state":"pass"}]'; echo "$CJSON"; exit 0;;
-  *"--json mergeStateStatus,mergeable"*) echo '{"mergeable":"clean"}'; exit 0;;
+  *"--json mergeStateStatus,mergeable"*)
+    if [ -n "${STUB_MERGEABLE_COUNTER:-}" ]; then
+      MCNT=$(cat "$STUB_MERGEABLE_COUNTER" 2>/dev/null || echo 0); MCNT=$((MCNT+1)); echo "$MCNT" > "$STUB_MERGEABLE_COUNTER"
+      MFROM=${STUB_MERGEABLE_UNSTABLE_FROM:-1}
+      if [ -n "${STUB_MERGEABLE_UNSTABLE_READS:-}" ] && [ "$MCNT" -ge "$MFROM" ] && [ "$MCNT" -lt $((MFROM + STUB_MERGEABLE_UNSTABLE_READS)) ]; then echo '{"mergeable":"unstable"}'; exit 0; fi
+    fi
+    echo "{\"mergeable\":\"${STUB_MERGEABLE:-clean}\"}"; exit 0;;
   *"--json baseRefName"*) echo '{"baseBranch":"main"}'; exit 0;;
   *"--json headRefOid"*) echo "{\"headSha\":\"$(gh_head)\"}"; exit 0;;
   "api -H"*"compare/"*)
@@ -1194,7 +1200,21 @@ ok "cleanup leaves the takeover owner's merge-queue lock in place" "jq -e '.owne
 "$SF/bin/lock.sh" release merge-queue merge-other-pr6
 rm -f "$T/macos-count" "$T/lock-since"
 
-unset STUB_MACOS_STATUS STUB_MACOS_STATUS_SHA STUB_MACOS_CONTEXT STUB_MACOS_PENDING_READS STUB_MACOS_NONE_READS STUB_MACOS_COUNTER STUB_MACOS_MOVE_HEAD STUB_MACOS_MOVE_AFTER STUB_MACOS_AGE_LOCK_AT STUB_MACOS_LOCK_SEEN STUB_MACOS_LOCK_SEEN_AT STUB_LABELS_PRE STUB_REVIEW_HEAD
+echo "--- DEV-605 round 4: unstable mergeStateStatus after the macOS gate"
+# The first mergeable read happens before the merge queue (call 1); unstable begins on the post-gate read (call 2).
+rm -f "$T/mergeable-count"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MERGEABLE_UNSTABLE_FROM=2 STUB_MERGEABLE_UNSTABLE_READS=3 STUB_MERGEABLE_COUNTER="$T/mergeable-count" STUB_MACOS_STATUS=success run)
+ok "unstable after the macOS gate is retried until clean and reaches DRY_MERGE" "[ $rc = 0 ] && grep -q 'state: clean' '$T/out' && grep -q 'DRY_MERGE' '$T/out' && [ \"\$(cat '$T/mergeable-count')\" = 5 ]"
+
+# Persistent unstable is retried a bounded number of times, then fails as not clean with exit 2 and no merge.
+rm -f "$T/mergeable-count"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MERGEABLE_UNSTABLE_FROM=2 STUB_MERGEABLE_UNSTABLE_READS=99 STUB_MERGEABLE_COUNTER="$T/mergeable-count" STUB_MACOS_STATUS=success run)
+ok "persistent unstable is retried 12 times after the gate, then exit 2, no merge" "[ $rc = 2 ] && grep -q 'not clean: unstable' '$T/out' && [ \"\$(cat '$T/mergeable-count')\" = 13 ] && [ ! -e '$STUB_LOG.merge' ]"
+rm -f "$T/mergeable-count"
+
+unset STUB_MACOS_STATUS STUB_MACOS_STATUS_SHA STUB_MACOS_CONTEXT STUB_MACOS_PENDING_READS STUB_MACOS_NONE_READS STUB_MACOS_COUNTER STUB_MACOS_MOVE_HEAD STUB_MACOS_MOVE_AFTER STUB_MACOS_AGE_LOCK_AT STUB_MACOS_LOCK_SEEN STUB_MACOS_LOCK_SEEN_AT STUB_LABELS_PRE STUB_REVIEW_HEAD STUB_MERGEABLE STUB_MERGEABLE_COUNTER STUB_MERGEABLE_UNSTABLE_READS STUB_MERGEABLE_UNSTABLE_FROM
 echo "--- DEV-591: distinct check names, newest run per name"
 set_check_policy() { jq --arg re "$1" --argjson n "$2" '.repositories["Test App"].checksRe=$re | .repositories["Test App"].requiredCheckCount=$n' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"; }
 checks_lines() { FACTORY_CHECKS_RE="$1" bash -c '. "$1/bin/lib.sh"; checks_by_name' _ "$SF" <<< "$2"; }
