@@ -16,7 +16,8 @@
 # the marker, or needs-human without the marker all stay owner-only. A ticket handed back by the owner removing
 # needs-human from its Linear ticket resumes in the same sweep with its owner ask fields cleared and attempts reset;
 # a released claim is marked stage fix under the claim lock and capacity reservation before the lock is released so a
-# second sweep cannot take the same implementation slot.
+# second sweep cannot take the same implementation slot; a busy or failed start restores the released stage and the
+# factory release reason under the claim lock so a later sweep can retry.
 # Exit codes: 0 for every reported, started, asked or skipped item. 2 only when the script itself cannot run.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
@@ -40,6 +41,32 @@ unlock_claim() { # release the per-ticket lock and any capacity reservation held
   [ "$LOCK_HELD" = 1 ] || return 0
   "$SF/bin/claimctl.sh" unlock "$K"
   LOCK_HELD=0
+}
+lock_claim() { # KEY [TRYS]: acquire the per-ticket claim lock with short retries, sets CLAIM_LOCKED
+  local k=$1 trys=${2:-3} _try
+  CLAIM_LOCKED=0
+  for ((_try=1; _try<=trys; _try++)); do
+    if "$SF/bin/claimctl.sh" lock "$k"; then CLAIM_LOCKED=1; return 0; fi
+    [ "$_try" = "$trys" ] || sleep 0.2 2>/dev/null || sleep 1
+  done
+  return 1
+}
+restore_released_claim() { # KEY RELEASE_REASON: restore a released claim after run.sh could not start a worker
+  local k=$1 reason=$2
+  if ! lock_claim "$k"; then
+    echo "warning: could not lock $k to restore the released stage"
+    log "$k" remediate "could not restore the released stage after a failed fix start: claim lock busy"
+    return 1
+  fi
+  if "$SF/bin/claimctl.sh" release "$k" released "$reason"; then
+    retry orca linear status set "$k" --to "$RESET_STATE" >/dev/null 2>&1
+  else
+    echo "warning: could not restore $k to the released stage after a failed fix start"
+    log "$k" remediate "could not restore the released stage after a failed fix start"
+    "$SF/bin/claimctl.sh" unlock "$k"
+    return 1
+  fi
+  "$SF/bin/claimctl.sh" unlock "$k"
 }
 read_capacity() { # sets CAP_ACTIVE and CAP_MAX; exits 1 when global counts or the limit cannot be read
   local out
@@ -482,11 +509,13 @@ while [ "$i" -lt "$COUNT" ]; do
   unlock_claim
   "$SF/bin/run.sh" "$K" fix "$FIX_MODEL" "$BLOCKER_FILE"; RC=$?
   if [ "$RC" = 5 ]; then
+    [ "$PREV_STAGE" = released ] && restore_released_claim "$K" "$FACTORY_RELEASE_REASON"
     "$SF/bin/lock.sh" release "pr-$PR"
     echo "skip $K PR $PR: stage fix busy (per-ticket claim lock held); retry next sweep"
     continue
   fi
   if [ "$RC" != 0 ]; then
+    [ "$PREV_STAGE" = released ] && restore_released_claim "$K" "$FACTORY_RELEASE_REASON"
     "$SF/bin/lock.sh" release "pr-$PR"
     echo "failed to start a fix worker for $K PR $PR"
     log "$K" remediate "failed to start a fix worker for PR $PR: blocker $BLOCKER_DESC"
@@ -503,11 +532,7 @@ while [ "$i" -lt "$COUNT" ]; do
   fi
   SET_CR=0
   if [ -n "$PENDING_TOKENS" ]; then SET_CR=1; fi
-  CLAIM_LOCKED=0
-  for _try in 1 2 3; do
-    if "$SF/bin/claimctl.sh" lock "$K"; then CLAIM_LOCKED=1; break; fi
-    [ "$_try" = 3 ] || sleep 0.2
-  done
+  lock_claim "$K" || true
   ATTEMPT_RC=1
   if [ "$CLAIM_LOCKED" = 1 ]; then
     if jq --argjson cr "$SET_CR" --arg pt "$PENDING_TOKENS" --arg ph "$CR_START_HEAD" --arg ppr "$PR" '

@@ -287,6 +287,8 @@ rc=$(STUB_UNRESOLVED_THREADS=1 run)
 cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
 ok "exits 0" "[ $rc = 0 ]"
 ok "attempts is not bumped" "jq -e '.attempts==0' '$F' >/dev/null"
+ok "the busy start restores stage released with no release reason" "jq -e '.stage==\"released\" and (.factoryReleaseReason // \"\") == \"\"' '$F' >/dev/null"
+ok "the busy start keeps the Linear status at the released state and never sets In Progress" "grep -q 'orca linear status set ENG-1 --to Todo' '$STUB_LOG' && ! grep -q 'orca linear status set ENG-1 --to In Progress' '$STUB_LOG'"
 ok "no pr-5 lock is left behind" "! '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1"
 ok "the busy skip is reported" "grep -q 'stage fix busy' '$T/log/out'"
 
@@ -739,7 +741,8 @@ printf '#!/bin/bash\nexit 1\n' > "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
 rc=$(STUB_UNRESOLVED_THREADS=1 run)
 cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
 ok "the first sweep exits 0" "[ $rc = 0 ]"
-ok "the first failed start leaves stage fix and keeps the factory release marker" "jq -e '.stage==\"fix\" and .factoryReleaseReason==\"stage review made no progress\" and .attempts==0' '$F' >/dev/null"
+ok "the first failed start restores stage released and keeps the factory release marker" "jq -e '.stage==\"released\" and .factoryReleaseReason==\"stage review made no progress\" and .attempts==0' '$F' >/dev/null"
+ok "the first failed start keeps the Linear status at the released state and never sets In Progress" "grep -q 'orca linear status set ENG-1 --to Todo' '$STUB_LOG' && ! grep -q 'orca linear status set ENG-1 --to In Progress' '$STUB_LOG'"
 ok "no pr-5 lock is left behind by the failed start" "! '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1"
 rc=$(STUB_UNRESOLVED_THREADS=1 run)
 ok "the second sweep exits 0 and starts one fix worker despite the needs-human ticket label" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==1 and .stage==\"fix\"' '$F' >/dev/null"
