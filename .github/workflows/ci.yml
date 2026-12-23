@@ -66,9 +66,20 @@ jobs:
         run: |
           set -eo pipefail
           v="$(cat VERSION)"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/xdg"
+          # Homebrew 7 loads formulae by name only, so install from a temporary local tap.
+          tap="$RUNNER_TEMP/tap"
+          mkdir -p "$tap/Formula"
+          cp "$RUNNER_TEMP/orca-factory.rb" "$tap/Formula/orca-factory.rb"
+          git -C "$tap" init -q -b main
+          git -C "$tap" config user.email ci@example.com
+          git -C "$tap" config user.name CI
+          git -C "$tap" add Formula/orca-factory.rb
+          git -C "$tap" commit -q -m "orca-factory formula"
+          brew tap test/orca-factory-test "$tap"
           [ ! -e "$HOME/.orca/software-factory" ]
-          brew install --formula --build-from-source "$RUNNER_TEMP/orca-factory.rb"
-          brew test --formula "$RUNNER_TEMP/orca-factory.rb"
+          brew install --formula --build-from-source test/orca-factory-test/orca-factory
+          brew test test/orca-factory-test/orca-factory
           out="$(orca-factory version)"
           echo "$out"
           printf '%s\n' "$out" | grep -qF "orca-factory $v"
@@ -76,7 +87,10 @@ jobs:
           test -L "$(brew --prefix)/bin/orca-factory"
       - name: Uninstall the formula
         if: always()
-        run: brew uninstall --formula orca-factory || true
+        run: |
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/xdg"
+          brew uninstall --formula orca-factory || true
+          brew untap test/orca-factory-test || true
   tests:
     name: tests
     needs: [suites, formula]
