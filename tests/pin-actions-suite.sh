@@ -13,10 +13,7 @@ scan_workflow() { # FILE
   local file="$1" line no=0 value
   while IFS= read -r line || [ -n "$line" ]; do
     no=$((no+1))
-    case "$line" in
-      *uses:*) ;;
-      *) continue ;;
-    esac
+    [[ "$line" =~ ^[[:space:]]*(-[[:space:]]+)?uses: ]] || continue
     value="${line#*uses:}"
     value="${value%%#*}"
     value="$(printf '%s' "$value" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
@@ -87,6 +84,15 @@ fixture tag 'jobs:
       - uses: actions/checkout@v4.4.0'
 out="$(scan_dir "$T/tag" || true)"
 ok "fails for a version tag (@v4.4.0)" '[ -n "$out" ]'
+
+fixture statuses 'jobs:
+  report:
+    permissions:
+      statuses: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0'
+out="$(scan_dir "$T/statuses" || true)"
+ok "a permissions statuses: line is not mistaken for a uses key" '[ -z "$out" ]'
 
 fixture mixed 'jobs:
   tests:

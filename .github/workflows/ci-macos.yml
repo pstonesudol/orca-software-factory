@@ -1,0 +1,98 @@
+name: CI macOS
+# Runs the full macOS suite shards only when a pull request gets the ci: macos label. bin/merge.sh adds that label
+# inside the merge queue lock, after updating the branch, so an unapproved pull request never uses a macOS machine and
+# every merged commit has a passing macOS run on its exact head. The result is posted as the commit status tests macOS.
+on:
+  pull_request:
+    types: [labeled]
+permissions:
+  contents: read
+concurrency:
+  group: ci-macos-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  pending:
+    name: macOS pending
+    if: github.event.label.name == 'ci: macos'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: Post pending status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh api "repos/$REPO/statuses/$HEAD_SHA" \
+            -f state=pending \
+            -f context="tests macOS" \
+            -f description="macOS suites are starting" \
+            -f target_url="$RUN_URL"
+  suites:
+    name: macOS suites ${{ matrix.shard }}
+    if: github.event.label.name == 'ci: macos'
+    needs: [pending]
+    runs-on: macos-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Syntax check every script
+        run: |
+          set -e
+          for f in setup/*.sh tests/*.sh prechecks/*.sh bin/*.sh shim/* scripts/*.sh automations/*.sh docs/assets/*.sh; do bash -n "$f"; done
+      - name: Test suites shard
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -eo pipefail
+          plan="$(bash scripts/shard-suites.sh --shards 4 "$SHARD")"
+          if [ -z "$plan" ]; then
+            echo "no test suites planned for shard $SHARD" >&2
+            exit 1
+          fi
+          failed=0
+          while IFS= read -r s; do
+            [ -n "$s" ] || continue
+            echo "==> $s"
+            bash "$s" || { echo "FAILED: $s"; failed=1; }
+          done <<< "$plan"
+          exit "$failed"
+  report:
+    name: macOS report
+    if: always() && github.event.label.name == 'ci: macos'
+    needs: [suites]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: Post commit status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULT: ${{ needs.suites.result }}
+        run: |
+          if [ "$RESULT" = "success" ]; then
+            state=success
+            description="macOS suites passed"
+          else
+            state=failure
+            description="macOS suites ${RESULT:-did not run}"
+          fi
+          gh api "repos/$REPO/statuses/$HEAD_SHA" \
+            -f state="$state" \
+            -f context="tests macOS" \
+            -f description="$description" \
+            -f target_url="$RUN_URL"
