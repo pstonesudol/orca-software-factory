@@ -681,8 +681,26 @@ ok "a factory-parked claim with an unanswered owner question and no pull request
 defaults; claims_reset
 claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress","ownerAskedAt":"2020-01-01T00:00:00Z"}'
 open_prs "$(factory_pr '[]' clean)"
-run STUB_THREADS=1
-ok "a factory-parked claim already with the owner and no pull request label stays quiet" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'graphql' '$STUB_LOG' && ! grep -q 'orca linear issue' '$STUB_LOG'"
+run STUB_THREADS=1 STUB_LINEAR_LABELS_JSON='[{"name":"needs-human"}]'
+ok "a factory-parked claim already with the owner and needs-human on the ticket stays quiet" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'graphql' '$STUB_LOG' && grep -q 'orca linear issue ENG-1 --json' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress","ownerAskedAt":"2020-01-01T00:00:00Z"}'
+open_prs "$(factory_pr '[]' conflict)"
+run STUB_LINEAR_LABELS_JSON='[]'
+ok "a handed-back factory-parked claim wakes on a conflict" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-1 --json' '$STUB_LOG' && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress","ownerAskedAt":"2020-01-01T00:00:00Z"}'
+open_prs "$(factory_pr '[]' clean)"
+run STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' STUB_LINEAR_LABELS_JSON='[]'
+ok "a handed-back factory-parked claim wakes on a failing check" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-1 --json' '$STUB_LOG' && grep -q 'statusCheckRollup' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress","ownerAskedAt":"2020-01-01T00:00:00Z"}'
+open_prs "$(factory_pr '[]' clean)"
+run STUB_THREADS=1 STUB_LINEAR_LABELS_JSON='[]'
+ok "a handed-back factory-parked claim wakes on an unresolved thread" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-1 --json' '$STUB_LOG' && grep -q 'graphql' '$STUB_LOG'"
 
 defaults; claims_reset
 claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress","factoryLabelRemovalPrPending":true,"factoryLabelRemovalPr":5}'
