@@ -50,6 +50,7 @@ if [ "$1" = pr ] && [ "$2" = comment ]; then
   [ "${STUB_COMMENT_FAIL:-0}" = 1 ] && { echo "stub comment failure" >&2; exit 1; }
   BODY=""; prev=""
   for a in "$@"; do [ "$prev" = "--body" ] && BODY="$a"; prev="$a"; done
+  [ -n "${STUB_COMMENT_DELAY:-}" ] && sleep "$STUB_COMMENT_DELAY"
   [ -n "${STUB_COMMENT_BODY_LOG:-}" ] && printf '%s\n' "$BODY" >> "$STUB_COMMENT_BODY_LOG"
   echo "https://github.com/acme/test-app/pull/$3#issuecomment-1"
   exit 0
@@ -115,7 +116,7 @@ clear_state() {
   rm -f "$SFT/logs/factory.jsonl" "$T/comments.body" "$STUB_LOG.bad"
   cp "$T/policy.base" "$P"
   unset STUB_LIST_JSON STUB_LIST_FAIL STUB_VIEW_MERGEABLE STUB_VIEW_ISFORK STUB_VIEW_CANPUSH STUB_VIEW_ISDRAFT STUB_VIEW_FAIL STUB_VIEW_MERGEABLE_FAIL
-  unset STUB_BRANCH_TIP STUB_BRANCH_FAIL STUB_COMMENTS_JSON STUB_COMMENTS_FAIL STUB_COMMENT_FAIL STUB_WHOAMI STUB_WHOAMI_FAIL
+  unset STUB_BRANCH_TIP STUB_BRANCH_FAIL STUB_COMMENTS_JSON STUB_COMMENTS_FAIL STUB_COMMENT_FAIL STUB_COMMENT_DELAY STUB_WHOAMI STUB_WHOAMI_FAIL
   export STUB_LIST_JSON="$DEFAULT_LIST"
   : > "$STUB_LOG"
 }
@@ -304,7 +305,7 @@ update "$P" '.watch.enabled=true'
 STUB_LIST_JSON="$(labelled_list)"; export STUB_LIST_JSON
 export STUB_VIEW_ISFORK=true STUB_VIEW_CANPUSH=false
 run_check --dry
-ok "--dry on an unpushable fork lists nothing, posts nothing and writes no state" "[ $RC = 1 ] && ! printf '%s' \"\$OUT\" | grep -q '^conflict ' && [ \$(grep -c '^gh pr comment' '$STUB_LOG') = 0 ] && [ ! -d '$SFT/state/watch' ]"
+ok "--dry on an unpushable fork lists nothing, posts nothing, writes no state and takes no lock" "[ $RC = 1 ] && ! printf '%s' \"\$OUT\" | grep -q '^conflict ' && [ \$(grep -c '^gh pr comment' '$STUB_LOG') = 0 ] && [ ! -d '$SFT/state/watch' ] && [ ! -d '$SFT/state/locks/pr-test-app-5' ]"
 clear_state
 update "$P" '.watch.enabled=true'
 STUB_LIST_JSON="$(labelled_list)"; export STUB_LIST_JSON
@@ -314,6 +315,29 @@ ok "a failed fork comment is logged and leaves forkCommentAt unset" "[ $RC = 1 ]
 unset STUB_COMMENT_FAIL
 run_check
 ok "a later run retries the failed fork comment even when the pull request is still skipped" "[ $RC = 1 ] && ! printf '%s' \"\$OUT\" | grep -q '^conflict ' && [ \$(grep -c '^gh pr comment' '$STUB_LOG') = 1 ] && jq -e '.forkCommentAt != null' '$S5' >/dev/null"
+
+echo "--- 11b: two simultaneous runs post the fork comment once and release the lock"
+clear_state
+update "$P" '.watch.enabled=true'
+STUB_LIST_JSON="$(labelled_list)"; export STUB_LIST_JSON
+export STUB_VIEW_ISFORK=true STUB_VIEW_CANPUSH=false STUB_COMMENT_DELAY=2
+"$B/post-merge-check.sh" > "$T/out.a" 2> "$T/err.a" & PID_A=$!
+"$B/post-merge-check.sh" > "$T/out.b" 2> "$T/err.b" & PID_B=$!
+wait "$PID_A"; RC_A=$?
+wait "$PID_B"; RC_B=$?
+ok "two simultaneous runs post exactly one fork comment with a delayed comment stub" "[ \$(grep -c '^gh pr comment' '$STUB_LOG') = 1 ] && [ \$(grep -c '^gh api repos/acme/test-app/issues/5/comments' '$STUB_LOG') = 1 ]"
+ok "both simultaneous runs skip the fork without a conflict line and exit 1" "[ $RC_A = 1 ] && [ $RC_B = 1 ] && ! grep -q '^conflict ' '$T/out.a' '$T/out.b'"
+ok "the single fork comment is recorded with its head and no conflict listing" "jq -e '.forkCommentAt != null and .forkCommentHead==\"headsha5\" and (.lastConflict // null) == null' '$S5' >/dev/null"
+unset STUB_COMMENT_DELAY
+
+echo "--- 11c: the fork lock is gone afterwards"
+clear_state
+update "$P" '.watch.enabled=true'
+STUB_LIST_JSON="$(labelled_list)"; export STUB_LIST_JSON
+export STUB_VIEW_ISFORK=true STUB_VIEW_CANPUSH=false
+run_check
+ok "a completed fork comment run leaves no pr-5 lock behind" "[ $RC = 1 ] && [ \$(grep -c '^gh pr comment' '$STUB_LOG') = 1 ] && [ ! -d '$SFT/state/locks/pr-test-app-5' ] && ! '$B/lock.sh' show pr-5 >/dev/null 2>&1"
+ok "the released pr-5 lock can be acquired and released by the next owner" "'$B/lock.sh' acquire pr-5 test-next >/dev/null 2>&1 && '$B/lock.sh' show pr-5 >/dev/null 2>&1 && '$B/lock.sh' release pr-5 test-next"
 
 echo "--- 13: one repository per call"
 clear_state

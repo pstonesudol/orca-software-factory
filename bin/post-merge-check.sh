@@ -11,8 +11,10 @@
 # and one whose pr-<N> lock is held is skipped and not recorded. A mergeable state of unknown is retried three times
 # briefly and then records nothing, so the next run looks again; a failed re-read is a read failure. A watch-labelled,
 # open, non-draft, conflicted fork the factory cannot push to gets one comment, prevented from repeating by a hidden
-# marker in a comment from the factory account as well as the state file; --dry writes and posts nothing. The script
-# never pushes and never updates a branch.
+# marker in a comment from the factory account as well as the state file; the pr-<N> lock is acquired around the fork
+# state check, marker check, comment and state update, released on every path including exit and signals, and never
+# released when another owner holds it; --dry takes no lock and writes and posts nothing. The script never pushes and
+# never updates a branch.
 # Exit codes: 0 when at least one conflict line was printed, 1 when there was nothing to do, 2 when a read failed
 # (everything already found is still printed first).
 . "$(dirname "$0")/lib.sh"
@@ -27,7 +29,30 @@ done
 
 FORK_MARKER='<!-- factory-post-merge-check: fork-conflict -->'
 ERRFILE=$(mktemp "${TMPDIR:-/tmp}/post-merge-check.XXXXXX") || ERRFILE=""
-trap '[ -z "$ERRFILE" ] || rm -f "$ERRFILE"' EXIT
+LOCK_OWNER="post-merge-check-$$"
+LOCKED_NAME=""
+release_pr_lock() {
+  if [ -n "$LOCKED_NAME" ]; then
+    "$SF/bin/lock.sh" release "$LOCKED_NAME" "$LOCK_OWNER" >/dev/null 2>&1 || true
+    LOCKED_NAME=""
+  fi
+}
+acquire_pr_lock() { # PR
+  local name="pr-$1"
+  if "$SF/bin/lock.sh" acquire "$name" "$LOCK_OWNER" >/dev/null 2>&1; then
+    LOCKED_NAME="$name"
+    return 0
+  fi
+  return 1
+}
+cleanup() {
+  release_pr_lock
+  [ -z "$ERRFILE" ] || rm -f "$ERRFILE"
+}
+trap cleanup EXIT
+trap 'release_pr_lock; exit 130' INT
+trap 'release_pr_lock; exit 143' TERM
+trap 'release_pr_lock; exit 129' HUP
 err_reason() {
   [ -n "$ERRFILE" ] && [ -s "$ERRFILE" ] || { printf '%s' "unknown error"; return 0; }
   head -c 300 "$ERRFILE" | tr '\n' ' '
@@ -197,12 +222,17 @@ while [ "$i" -lt "$COUNT" ]; do
       continue
     fi
   fi
-  SFILE=$(watch_state_file "$PR")
   if [ "$IS_FORK" = true ] && [ "$CAN_PUSH" != true ]; then
     echo "skip: PR $PR is a fork the factory cannot push to"
     # A labelled, open, non-draft, conflicted fork the factory cannot push to gets one comment, even though the pull
     # request itself is skipped from listing and from conflict state.
     if [ "$DRY" = 0 ] && [ "$LABELLED" = 1 ]; then
+      if ! acquire_pr_lock "$PR"; then
+        echo "skip: PR $PR lock pr-$PR is held"
+        continue
+      fi
+      # Read state and comments only after the lock is held, so concurrent runs cannot both find no marker and post.
+      SFILE=$(watch_state_file "$PR")
       EXISTING_COMMENT_AT=""
       if [ -f "$SFILE" ]; then
         EXISTING_COMMENT_AT=$(jq -r '.forkCommentAt // empty' "$SFILE" 2>/dev/null) || EXISTING_COMMENT_AT=""
@@ -254,9 +284,11 @@ Authored by AI"
           fi
         fi
       fi
+      release_pr_lock
     fi
     continue
   fi
+  SFILE=$(watch_state_file "$PR")
   TIP=""
   CACHED=0
   idx=0
