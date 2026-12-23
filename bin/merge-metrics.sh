@@ -176,26 +176,54 @@ LOG_REASON=""
 LOG_KEPT=0
 LOG_CANCELLED=0
 LOG_N=0
+LOG_SKIPPED=0
 if [ ! -f "$LOGS" ] || [ ! -r "$LOGS" ]; then
   LOG_STATUS=missing
   LOG_REASON="logs/factory.jsonl is absent or unreadable"
 else
   NONBLANK=$(awk 'NF { n++ } END { print n + 0 }' "$LOGS" 2>/dev/null) || NONBLANK=""
-  LOGJSON=$(jq -Rn --arg project "$FACTORY_PROJECT" --arg cutoff "$CUTOFF" '
-    [inputs | (fromjson? // empty) | select(type == "object")] as $all
-    | ($all | length) as $total
-    | ($all | map(select((.project // "") == $project)) | map(select((.time | type) == "string" and .time >= $cutoff))) as $win
-    | {total_parsed:$total, n:($win | length),
-       kept:($win | map(select(((.result // "") | startswith("approval kept: only base moved")))) | length),
-       cancelled:($win | map(select(((.result // "") | startswith("approval voided: PR diff changed")) or ((.result // "") | startswith("approval cleared: PR diff changed")))) | length)}
-  ' < "$LOGS" 2>/dev/null)
-  if [ $? -ne 0 ] || [ -z "$LOGJSON" ] || [ -z "$NONBLANK" ] || [ "$(printf '%s' "$LOGJSON" | jq '.total_parsed')" != "$NONBLANK" ]; then
+  if [ -z "$NONBLANK" ]; then
     LOG_STATUS=unreadable
     LOG_REASON="logs/factory.jsonl is absent or unreadable"
   else
-    LOG_KEPT=$(printf '%s' "$LOGJSON" | jq '.kept')
-    LOG_CANCELLED=$(printf '%s' "$LOGJSON" | jq '.cancelled')
-    LOG_N=$(printf '%s' "$LOGJSON" | jq '.n')
+    # Skip lines that do not parse as a JSON object (pretty-printed multi-line entries from older health sweeps
+    # included), count approvals from the parseable ones and report how many nonblank lines were skipped. A kept
+    # approval is counted once per ticket until a cancelled line resets it, so a merge.sh retry after a kept approval
+    # does not count it twice.
+    LOGJSON=$(jq -Rn --arg project "$FACTORY_PROJECT" --arg cutoff "$CUTOFF" --argjson nonblank "$NONBLANK" '
+      [inputs | (fromjson? // empty) | select(type == "object")] as $all
+      | ($all | length) as $total
+      | ($all | map(select((.project // "") == $project)) | map(select((.time | type) == "string" and .time >= $cutoff)) | sort_by(.time)) as $win
+      | (reduce $win[] as $e ({kept:0, cancelled:0, last:{}};
+          ($e.result // "") as $r
+          | ($e.issue // "") as $i
+          | if ($r | startswith("approval kept: only base moved")) then
+              (if .last[$i] == "kept" then . else .last[$i] = "kept" | .kept += 1 end)
+            elif (($r | startswith("approval voided: PR diff changed")) or ($r | startswith("approval cleared: PR diff changed"))) then
+              .last[$i] = "cancelled" | .cancelled += 1
+            else . end)) as $counts
+      | {total_parsed:$total, skipped:($nonblank - $total), n:($win | length),
+         kept:$counts.kept, cancelled:$counts.cancelled}
+    ' < "$LOGS" 2>/dev/null)
+    if [ $? -ne 0 ] || [ -z "$LOGJSON" ]; then
+      LOG_STATUS=unreadable
+      LOG_REASON="logs/factory.jsonl is absent or unreadable"
+    else
+      PARSED=$(printf '%s' "$LOGJSON" | jq '.total_parsed')
+      LOG_SKIPPED=$(printf '%s' "$LOGJSON" | jq '.skipped')
+      if [ -z "$PARSED" ] || [ "$PARSED" = 0 ]; then
+        LOG_STATUS=unreadable
+        if [ "${LOG_SKIPPED:-0}" -gt 0 ] 2>/dev/null; then
+          LOG_REASON="logs/factory.jsonl has no parseable JSON lines ($LOG_SKIPPED line(s) skipped)"
+        else
+          LOG_REASON="logs/factory.jsonl has no parseable JSON lines"
+        fi
+      else
+        LOG_KEPT=$(printf '%s' "$LOGJSON" | jq '.kept')
+        LOG_CANCELLED=$(printf '%s' "$LOGJSON" | jq '.cancelled')
+        LOG_N=$(printf '%s' "$LOGJSON" | jq '.n')
+      fi
+    fi
   fi
 fi
 
@@ -214,7 +242,8 @@ DATA=$(jq -s \
   --arg logReason "$LOG_REASON" \
   --argjson logKept "$LOG_KEPT" \
   --argjson logCancelled "$LOG_CANCELLED" \
-  --argjson logN "$LOG_N" '
+  --argjson logN "$LOG_N" \
+  --argjson logSkipped "$LOG_SKIPPED" '
   def ep_or_null: try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch null;
   def round2: (. * 100 | round) / 100;
   def pct($p; $items):
@@ -299,10 +328,10 @@ DATA=$(jq -s \
       runner_queue_wait_seconds:(if $merged == 0 then missing_metric($empty_reason; {mean:null, median:null, p90:null, omitted:$refused_n})
         elif $wn == 0 then missing_metric($wait_reason; {mean:null, median:null, p90:null, omitted:$refused_n})
         else present_metric((($waits | add) / $wn | round2); $wn; {mean:(($waits | add) / $wn | round2), median:pct(0.5; $waits), p90:pct(0.9; $waits), omitted:$refused_n}) end),
-      approvals:(if $merged == 0 then missing_metric($empty_reason; {kept:null, cancelled:null})
-        elif $logStatus != "ok" then missing_metric($logReason; {kept:null, cancelled:null})
-        elif $logN == 0 then missing_metric("no log lines for this project in the period"; {kept:null, cancelled:null})
-        else present_metric({kept:$logKept, cancelled:$logCancelled}; $logN; {kept:$logKept, cancelled:$logCancelled}) end),
+      approvals:(if $merged == 0 then missing_metric($empty_reason; {kept:null, cancelled:null, skipped:null})
+        elif $logStatus != "ok" then missing_metric($logReason; {kept:null, cancelled:null, skipped:null})
+        elif $logN == 0 then missing_metric("no log lines for this project in the period"; {kept:null, cancelled:null, skipped:$logSkipped})
+        else present_metric({kept:$logKept, cancelled:$logCancelled}; $logN; {kept:$logKept, cancelled:$logCancelled, skipped:$logSkipped}) end),
       open_to_merge_seconds:(if $merged == 0 then missing_metric($empty_reason; {median:null, p90:null})
         elif ($open_diffs | length) == 0 then missing_metric($open_reason; {median:null, p90:null})
         else present_metric(pct(0.5; $open_diffs); ($open_diffs | length); {median:pct(0.5; $open_diffs), p90:pct(0.9; $open_diffs)}) end),
@@ -331,7 +360,8 @@ printf '%s' "$DATA" | jq -r '
   "Wait for a free test machine (seconds): " + (if .runner_queue_wait_seconds.missing then "no data (\(.runner_queue_wait_seconds.reason))"
     else "mean \(.runner_queue_wait_seconds.mean), median \(.runner_queue_wait_seconds.median), slowest tenth \(.runner_queue_wait_seconds.p90) (n=\(.runner_queue_wait_seconds.n))" end),
   "Approvals kept and cancelled: " + (if .approvals.missing then "no data (\(.approvals.reason))"
-    else "kept \(.approvals.kept), cancelled \(.approvals.cancelled) (n=\(.approvals.n))" end),
+    else "kept \(.approvals.kept), cancelled \(.approvals.cancelled) (n=\(.approvals.n))"
+      + (if (.approvals.skipped // 0) > 0 then ", skipped \(.approvals.skipped) unparseable log line(s)" else "" end) end),
   "Opening to merge (seconds): " + (if .open_to_merge_seconds.missing then "no data (\(.open_to_merge_seconds.reason))"
     else "median \(.open_to_merge_seconds.median), slowest tenth \(.open_to_merge_seconds.p90) (n=\(.open_to_merge_seconds.n))" end),
   "Last approval to merge (seconds): " + (if .approval_to_merge_seconds.missing then "no data (\(.approval_to_merge_seconds.reason))"

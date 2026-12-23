@@ -163,6 +163,7 @@ jq -n --arg t "$(ts -4000)" '
   [{id:31,body:"  /merge  ",created_at:$t,user:{login:"owner",type:"User"}}]' > "$FIX/comments-3.json"
 {
   jq -nc --arg t "$(ts -10000)" '{time:$t,project:"Acme",issue:"DEV-1",stage:"merge",result:"approval kept: only base moved"}'
+  jq -nc --arg t "$(ts -9000)" '{time:$t,project:"Acme",issue:"DEV-1",stage:"merge",result:"approval kept: only base moved"}'
   jq -nc --arg t "$(ts -20000)" '{time:$t,project:"Acme",issue:"DEV-2",stage:"merge",result:"approval kept: only base moved"}'
   jq -nc --arg t "$(ts -30000)" '{time:$t,project:"Acme",issue:"DEV-3",stage:"merge",result:"approval voided: PR diff changed (head moved)"}'
   jq -nc --arg t "$(ts -40000)" '{time:$t,project:"Acme",issue:"DEV-4",stage:"clear-approval",result:"approval cleared: PR diff changed (base moved) (PR 3)"}'
@@ -182,7 +183,7 @@ ok "the report exits 0 and is valid JSON" "[ $rc = 0 ] && jq -e 'type==\"object\
 ok "updates from main: mean 1, total 3, max 2" "jq -e '.updates_from_main.value==1 and .updates_from_main.total==3 and .updates_from_main.max==2 and .updates_from_main.n==3 and .updates_from_main.missing==false' '$T/j1' >/dev/null"
 ok "CI runs per pull request: mean 2, total 6" "jq -e '.ci_runs.value==2 and .ci_runs.total==6 and .ci_runs.n==3 and .ci_runs.missing==false' '$T/j1' >/dev/null"
 ok "runner queue wait: mean 376.67, median 180, slowest tenth 1000" "jq -e '.runner_queue_wait_seconds.mean==376.67 and .runner_queue_wait_seconds.median==180 and .runner_queue_wait_seconds.p90==1000 and .runner_queue_wait_seconds.n==6' '$T/j1' >/dev/null"
-ok "approvals kept and cancelled come from the log for this project and window" "jq -e '.approvals.kept==2 and .approvals.cancelled==2 and .approvals.value=={\"kept\":2,\"cancelled\":2} and .approvals.missing==false' '$T/j1' >/dev/null"
+ok "approvals kept and cancelled come from the log for this project and window, counting a kept retry once" "jq -e '.approvals.kept==2 and .approvals.cancelled==2 and .approvals.skipped==0 and .approvals.value=={\"kept\":2,\"cancelled\":2} and .approvals.missing==false' '$T/j1' >/dev/null"
 ok "opening to merge: median 54000, slowest tenth 104400" "jq -e '.open_to_merge_seconds.median==54000 and .open_to_merge_seconds.p90==104400 and .open_to_merge_seconds.value==54000 and .open_to_merge_seconds.n==3' '$T/j1' >/dev/null"
 ok "last approval to merge: median 600, slowest tenth 1800" "jq -e '.approval_to_merge_seconds.median==600 and .approval_to_merge_seconds.p90==1800 and .approval_to_merge_seconds.value==600 and .approval_to_merge_seconds.n==3 and .missing.approval==0' '$T/j1' >/dev/null"
 run > "$T/t1" 2>"$T/te1"; rc=$?
@@ -241,7 +242,25 @@ run > "$T/t5b" 2>&1
 ok "plain text reports no data for the absent log" "grep -q 'Approvals kept and cancelled: no data (' '$T/t5b'"
 printf 'not json\n' > "$SFT/logs/factory.jsonl"
 run --json > "$T/j5c" 2>"$T/e5c"; rc=$?
-ok "unreadable logs/factory.jsonl makes the approval counts null, not zero" "[ $rc = 0 ] && jq -e '.approvals.value==null and .approvals.missing==true' '$T/j5c' >/dev/null"
+ok "a log with nothing parseable makes the approval counts null, not zero" "[ $rc = 0 ] && jq -e '.approvals.value==null and .approvals.missing==true and (.approvals.reason|test(\"parseable\"))' '$T/j5c' >/dev/null"
+run > "$T/t5c" 2>&1
+ok "plain text reports no parseable lines for a log with only bad lines" "grep -q 'Approvals kept and cancelled: no data (' '$T/t5c' && grep -q 'parseable' '$T/t5c'"
+# A mixed log: unparseable lines (including a pretty-printed multi-line object) are skipped and counted, and the
+# good lines still produce both counts; a kept retry for the same ticket is counted once.
+{
+  jq -nc --arg t "$(ts -10000)" '{time:$t,project:"Acme",issue:"DEV-1",stage:"merge",result:"approval kept: only base moved"}'
+  printf 'not json\n'
+  jq -n --arg t "$(ts -10500)" '{time:$t,project:"Acme",issue:"DEV-9",stage:"health-sweep",result:"approval kept: only base moved"}'
+  jq -nc --arg t "$(ts -11000)" '{time:$t,project:"Acme",issue:"DEV-2",stage:"merge",result:"approval kept: only base moved"}'
+  jq -nc --arg t "$(ts -12000)" '{time:$t,project:"Acme",issue:"DEV-1",stage:"merge",result:"approval kept: only base moved"}'
+  jq -nc --arg t "$(ts -13000)" '{time:$t,project:"Acme",issue:"DEV-3",stage:"merge",result:"approval voided: PR diff changed (head moved)"}'
+  printf '\n'
+} > "$SFT/logs/factory.jsonl"
+SKIPPED_EXPECT=$(awk 'NF { n++ } END { print n - 4 }' "$SFT/logs/factory.jsonl")
+run --json > "$T/j5mixed" 2>"$T/e5mixed"; rc=$?
+ok "mixed good and bad log lines skip the bad lines, count the good ones and report skipped" "[ $rc = 0 ] && jq -e --argjson skipped \"$SKIPPED_EXPECT\" '.approvals.kept==2 and .approvals.cancelled==1 and .approvals.skipped==\$skipped and .approvals.missing==false' '$T/j5mixed' >/dev/null"
+run > "$T/t5mixed" 2>&1
+ok "plain text reports the kept and cancelled counts and how many log lines were skipped" "grep -q 'Approvals kept and cancelled: kept 2, cancelled 1' '$T/t5mixed' && grep -q 'skipped $SKIPPED_EXPECT unparseable log line(s)' '$T/t5mixed'"
 mv "$T/factory.saved" "$SFT/logs/factory.jsonl"
 
 # 5c. a GitLab /pipelines style refusal.
