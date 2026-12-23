@@ -242,11 +242,11 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+PAUSE_SET=1
 if ! pause_set "$PAUSE_MINUTES"; then
   echo "update: could not pause intake; nothing changed" >&2
   exit 1
 fi
-PAUSE_SET=1
 
 # ---- 5 and 6. Wait for running work, take the install lock and check again ----
 DEADLINE=$(( $(date -u +%s) + TIMEOUT_SECONDS ))
