@@ -518,7 +518,8 @@ while [ "$i" -lt "$COUNT" ]; do
     continue
   fi
   if [ "$RC" = 6 ]; then
-    # The review round limit is reached: run.sh started no worker and parked the claim onHold.
+    # The review round limit is reached: run.sh started no worker; park the claim onHold.
+    "$SF/bin/claimctl.sh" set-field "$K" onHold true
     "$SF/bin/lock.sh" release "pr-$PR"
     echo "skip $K PR $PR: review round limit reached (owner question open); no fix worker started"
     log "$K" remediate "review round limit reached for PR $PR: blocker $BLOCKER_DESC; no fix worker started"

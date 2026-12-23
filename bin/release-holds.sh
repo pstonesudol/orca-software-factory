@@ -259,6 +259,7 @@ for K in $ACTIVE; do
     RUN_SH_LOCK_OWNER="$LOCK_OWNER" "$SF/bin/run.sh" "$K" "$NEXT" "$MODEL"; RRC=$?
     if [ "$RRC" = 5 ]; then echo "skip $K: stage $NEXT busy (per-ticket claim lock held); retry next sweep"
     elif [ "$RRC" = 6 ]; then
+      "$SF/bin/claimctl.sh" set-field "$K" onHold true
       log "$K" release-holds "stage $NEXT at the review round limit; no worker started (owner question open)"
       echo "skip $K: stage $NEXT at the review round limit (owner question open); retry after bin/findings.sh resume $K"
     elif [ "$RRC" = 7 ]; then
@@ -308,6 +309,7 @@ for K in $ACTIVE; do
       RUN_SH_LOCK_OWNER="$LOCK_OWNER" "$SF/bin/run.sh" "$K" "$NEXT" "$MODEL"; RRC=$?
       if [ "$RRC" = 5 ]; then echo "skip $K: stage $NEXT busy (per-ticket claim lock held); retry next sweep"
       elif [ "$RRC" = 6 ]; then
+        "$SF/bin/claimctl.sh" set-field "$K" onHold true
         log "$K" release-holds "stage $NEXT at the review round limit; no worker started (owner question open)"
         echo "skip $K: stage $NEXT at the review round limit (owner question open); retry after bin/findings.sh resume $K"
       elif [ "$RRC" = 7 ]; then

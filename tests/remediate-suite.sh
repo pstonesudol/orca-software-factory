@@ -852,4 +852,26 @@ for shape in missing null string object parse; do
   ok "unreadable labels ($shape): reported as unreadable and claim unchanged" "grep -q 'could not read the Linear labels of ENG-1' '$T/log/out' && cmp -s '$F' '$T/claim.before'"
 done
 
+echo "--- 45: a fix start at the review round limit exits 6, parks the claim and charges no attempt"
+claim released 0
+jq '.factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$SFT/bin/run.sh" "$T/run.sh.real"
+rm -f "$T/run-called"
+cat > "$SFT/bin/run.sh" <<EOS
+#!/bin/bash
+: > "$T/run-called"
+exit 6
+EOS
+chmod +x "$SFT/bin/run.sh"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+ok "fix start exit 6: exits 0" "[ $rc = 0 ]"
+ok "fix start exit 6: calls run.sh and starts no worker" "[ -f '$T/run-called' ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "fix start exit 6: releases the pr-5 lock" "! '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1"
+ok "fix start exit 6: charges no attempt" "jq -e '.attempts==0' '$F' >/dev/null"
+ok "fix start exit 6: parks the released claim at stage fix with onHold true and keeps the release reason" "jq -e '.stage==\"fix\" and .onHold==true and .factoryReleaseReason==\"stage review made no progress\"' '$F' >/dev/null"
+ok "fix start exit 6: reports the review round limit and logs no failure" "grep -q 'review round limit reached for PR 5' '$SFT/logs/factory.jsonl' && ! grep -qi 'failed' '$T/log/out' && ! grep -qi 'failed' '$SFT/logs/factory.jsonl'"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
