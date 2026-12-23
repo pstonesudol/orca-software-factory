@@ -491,7 +491,50 @@ FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-30 released "stage
 FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-30 released
 ok "a plain release clears the factoryReleaseReason marker" "jq -e '(.factoryReleaseReason // \"\") == \"\"' '$(state ENG-30)' >/dev/null"
 
-# 14. DEV-600: Re-claim clears the pending ticket factory label removal record and keeps the pull request one;
+echo "--- 14: a re-claim resets attempts and clears the owner ask fields when the claim had been left with the owner"
+export FACTORY_PROJECT="Test App"
+for sig in ownerAskedAt ownerAskLabelPending factoryReleaseReason; do
+  case "$sig" in
+    ownerAskedAt) K=ENG-50;;
+    ownerAskLabelPending) K=ENG-51;;
+    factoryReleaseReason) K=ENG-52;;
+  esac
+  "$SFT/bin/claimctl.sh" claim "$K" || exit 1
+  "$SFT/bin/claimctl.sh" set-field "$K" attempts 3
+  "$SFT/bin/claimctl.sh" set-field "$K" ownerAskedAt "2026-01-02T03:04:05Z"
+  "$SFT/bin/claimctl.sh" set-field "$K" ownerAskBlocker "1 unresolved review thread(s)"
+  "$SFT/bin/claimctl.sh" set-field "$K" ownerAskLabelPending true
+  "$SFT/bin/claimctl.sh" set-field "$K" ownerAskCommentPending true
+  case "$sig" in
+    ownerAskedAt) ;;
+    ownerAskLabelPending) "$SFT/bin/claimctl.sh" set-field "$K" ownerAskedAt null; "$SFT/bin/claimctl.sh" set-field "$K" ownerAskLabelPending false;;
+    factoryReleaseReason) "$SFT/bin/claimctl.sh" set-field "$K" ownerAskedAt null;;
+  esac
+  "$SFT/bin/claimctl.sh" release "$K" released
+  if [ "$sig" = factoryReleaseReason ]; then "$SFT/bin/claimctl.sh" set-field "$K" factoryReleaseReason "stage review made no progress"; fi
+  rc=0; "$SFT/bin/claimctl.sh" claim "$K" > "$T/log/claim-$K" 2>&1 || rc=$?
+  ok "re-claim with $sig exits 0 and resets attempts to 0" "[ $rc = 0 ] && jq -e '.stage==\"claimed\" and .attempts==0' '$(state "$K")' >/dev/null"
+  ok "re-claim with $sig clears the four ownerAsk fields" "jq -e '(has(\"ownerAskedAt\")|not) and (has(\"ownerAskBlocker\")|not) and (has(\"ownerAskLabelPending\")|not) and (has(\"ownerAskCommentPending\")|not)' '$(state "$K")' >/dev/null"
+done
+
+"$SFT/bin/claimctl.sh" claim ENG-53 || exit 1
+"$SFT/bin/claimctl.sh" set-field ENG-53 attempts 3
+"$SFT/bin/claimctl.sh" set-field ENG-53 ownerAskedAt "2026-01-02T03:04:05Z"
+mkdir -p "$SFT/state/claims/test-app/ENG-53/pending-updates"
+printf '{"attemptsDelta":1,"set":{"staleReviewPending":true,"pendingChangesRequested":"tok-old"}}\n' > "$SFT/state/claims/test-app/ENG-53/pending-updates/update-old.json"
+"$SFT/bin/claimctl.sh" release ENG-53 released
+rc=0; "$SFT/bin/claimctl.sh" claim ENG-53 > "$T/log/claim-ENG-53" 2>&1 || rc=$?
+ok "a resetting re-claim folds the pending-updates journal before resetting attempts" "[ $rc = 0 ] && jq -e '.attempts==0 and .staleReviewPending==true and .pendingChangesRequested==\"tok-old\"' '$(state ENG-53)' >/dev/null"
+ok "a resetting re-claim removes the folded pending-updates journal" "[ ! -d '$SFT/state/claims/test-app/ENG-53/pending-updates' ]"
+
+"$SFT/bin/claimctl.sh" claim ENG-54 || exit 1
+"$SFT/bin/claimctl.sh" set-field ENG-54 attempts 2
+"$SFT/bin/claimctl.sh" release ENG-54 released
+rc=0; "$SFT/bin/claimctl.sh" claim ENG-54 > "$T/log/claim-ENG-54" 2>&1 || rc=$?
+ok "a re-claim with none of the owner signals keeps attempts" "[ $rc = 0 ] && jq -e '.attempts==2' '$(state ENG-54)' >/dev/null"
+ok "a re-claim with none of the owner signals still clears the ownerAsk fields" "jq -e '(has(\"ownerAskedAt\")|not) and (has(\"ownerAskBlocker\")|not) and (has(\"ownerAskLabelPending\")|not) and (has(\"ownerAskCommentPending\")|not)' '$(state ENG-54)' >/dev/null"
+
+# 15. DEV-600: Re-claim clears the pending ticket factory label removal record and keeps the pull request one;
 # set-stage and release keep both so a failed pull request label removal is not lost when the same PR is reused.
 FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-31 || exit 1
 FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-field ENG-31 factoryLabelRemovalTicketPending true
@@ -505,18 +548,18 @@ FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-31 || exit 1
 ok "re-claim clears the pending ticket factory label removal record" "jq -e '(has(\"factoryLabelRemovalTicketPending\")|not)' '$(state ENG-31)' >/dev/null"
 ok "re-claim keeps the pending pull request factory label removal record for the reused PR" "jq -e '.factoryLabelRemovalPrPending==true and .factoryLabelRemovalPr==5' '$(state ENG-31)' >/dev/null"
 
-# 15. DEV-600: Re-claim drops a journaled ticket label removal while keeping journaled pull request removal updates.
-FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-50 || exit 1
-FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-field ENG-50 factoryLabelRemovalTicketPending true
-FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-field ENG-50 factoryLabelRemovalPrPending true
-FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-field ENG-50 factoryLabelRemovalPr 5
-FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-50 released "stage review stalled"
-PD="$SFT/state/claims/test-app/ENG-50/pending-updates"
+# 16. DEV-600: Re-claim drops a journaled ticket label removal while keeping journaled pull request removal updates.
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-55 || exit 1
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-field ENG-55 factoryLabelRemovalTicketPending true
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-field ENG-55 factoryLabelRemovalPrPending true
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-field ENG-55 factoryLabelRemovalPr 5
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-55 released
+PD="$SFT/state/claims/test-app/ENG-55/pending-updates"
 mkdir -p "$PD"
 printf '%s\n' '{"set":{"factoryLabelRemovalTicketPending":true}}' > "$PD/label-only.json"
 printf '%s\n' '{"attemptsDelta":1,"set":{"factoryLabelRemovalPrPending":true,"factoryLabelRemovalPr":5}}' > "$PD/mixed.json"
 printf '%s\n' '{"set":{"factoryLabelRemovalTicketPending":false,"keepMe":"yes"}}' > "$PD/other.json"
-FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-50 || exit 1
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-55 || exit 1
 ok "re-claim removes a journal that only held a ticket label removal" "[ ! -e '$PD/label-only.json' ]"
 ok "re-claim keeps a journaled pull request label removal and its attempt delta" "jq -e '.attemptsDelta==1 and .set.factoryLabelRemovalPrPending==true and .set.factoryLabelRemovalPr==5' '$PD/mixed.json' >/dev/null"
 ok "re-claim drops the ticket label removal but keeps unrelated journaled updates" "jq -e '.set.keepMe==\"yes\" and ((.set|has(\"factoryLabelRemovalTicketPending\"))|not)' '$PD/other.json' >/dev/null"

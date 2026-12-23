@@ -1055,4 +1055,120 @@ export STUB_APPROVED=1
 rc=$(GH_TRY_FAST=1 STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_REVIEW_DIFF=changed STUB_UPDATE_HEAD=def456 STUB_COMPARE=shift-a STUB_COMPARE_NEW=shift-b STUB_BASE_FILES=f.py STUB_BASE_DIFF_FAIL=1 run)
 ok "case U: transient base-window compare failure during the approval re-check keeps approval, exit 6, no merge" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && ! grep -q 'approval voided' '$T/out' && jq -e '.stage!=\"awaiting-approval\"' '$ST' >/dev/null && grep -q 'approval kept, not merging' '$T/out'"
 unset STUB_APPROVED
+
+echo "--- DEV-591: distinct check names, newest run per name"
+set_check_policy() { jq --arg re "$1" --argjson n "$2" '.repositories["Test App"].checksRe=$re | .repositories["Test App"].requiredCheckCount=$n' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"; }
+checks_lines() { FACTORY_CHECKS_RE="$1" bash -c '. "$1/bin/lib.sh"; checks_by_name' _ "$SF" <<< "$2"; }
+checks_green() { FACTORY_CHECKS_RE="$1" bash -c '. "$1/bin/lib.sh"; lines=$(checks_by_name); checks_ok "$lines"' _ "$SF" <<< "$2"; }
+checks_brief_for() { FACTORY_CHECKS_RE="$1" bash -c '. "$1/bin/lib.sh"; checks_brief "$(checks_by_name)"' _ "$SF" <<< "$2"; }
+checks_re_names_for() { FACTORY_CHECKS_RE="$1" bash -c '. "$1/bin/lib.sh"; checks_re_names' _ "$SF"; }
+LIT_RE='^(lint|tests|PR title|PR description)$'
+PR92_JSON='[{"name":"lint","state":"pass"},{"name":"PR title","state":"pass"},{"name":"PR title","state":"pass"},{"name":"PR description","state":"pass"},{"name":"PR description","state":"pass"}]'
+PR92_PASS_JSON='[{"name":"lint","state":"pass"},{"name":"PR title","state":"pass"},{"name":"PR title","state":"pass"},{"name":"PR description","state":"pass"},{"name":"PR description","state":"pass"},{"name":"tests","state":"pass"}]'
+set_check_policy "$LIT_RE" 4
+rc=0; checks_green "$LIT_RE" "$PR92_JSON" || rc=$?
+ok "unit: duplicate passes with a required check absent is not green" "[ $rc -ne 0 ]"
+rc=0; checks_green "$LIT_RE" "$PR92_PASS_JSON" || rc=$?
+ok "unit: the same shape with tests present and passing is green" "[ $rc = 0 ]"
+lines=$(checks_lines "$LIT_RE" "$PR92_JSON")
+ok "unit: checks_by_name prints one line per distinct check name, sorted" "[ \"\$(printf '%s\\n' \"\$lines\" | wc -l | tr -d ' ')\" = 3 ] && printf '%s\\n' \"\$lines\" | grep -qxF \$'pass\tPR title' && ! printf '%s\\n' \"\$lines\" | grep -q 'tests'"
+brief=$(checks_brief_for "$LIT_RE" "$PR92_JSON")
+ok "unit: checks_brief names the required check still missing" "printf '%s\\n' \"\$brief\" | grep -q 'missing: tests'"
+OLD_FAIL_JSON='[{"name":"lint","state":"fail","at":"2026-12-22T10:00:00Z"},{"name":"lint","state":"pass","at":"2026-12-22T11:00:00Z"},{"name":"tests","state":"pass","at":"2026-12-22T11:00:00Z"},{"name":"PR title","state":"pass","at":"2026-12-22T11:00:00Z"},{"name":"PR description","state":"pass","at":"2026-12-22T11:00:00Z"}]'
+set_check_policy '^(lint|tests)$' 2
+rc=0; checks_green '^(lint|tests)$' "$OLD_FAIL_JSON" || rc=$?
+ok "unit: an older fail followed by a newer pass is green" "[ $rc = 0 ]"
+OLD_PASS_PENDING_JSON='[{"name":"lint","state":"pass","at":"2026-12-22T10:00:00Z"},{"name":"lint","state":"pending","at":"2026-12-22T11:00:00Z"},{"name":"tests","state":"pass","at":"2026-12-22T11:00:00Z"}]'
+rc=0; checks_green '^(lint|tests)$' "$OLD_PASS_PENDING_JSON" || rc=$?
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+lines=$(checks_lines '^(lint|tests)$' "$OLD_PASS_PENDING_JSON")
+ok "unit: an older pass with a newer pending run is not green and reports that name as pending" "[ $rc -ne 0 ] && printf '%s\\n' \"\$lines\" | grep -qxF \$'pending\tlint'"
+NO_AT_LAST_PASS='[{"name":"lint","state":"fail"},{"name":"lint","state":"pass"},{"name":"tests","state":"pass"}]'
+rc=0; checks_green '^(lint|tests)$' "$NO_AT_LAST_PASS" || rc=$?
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+lines=$(checks_lines '^(lint|tests)$' "$NO_AT_LAST_PASS")
+ok "unit: conflicting terminal runs with no at fail closed instead of taking the last pass" "[ $rc -ne 0 ] && printf '%s\\n' \"\$lines\" | grep -qxF \$'fail\tlint'"
+NO_AT_LAST_FAIL='[{"name":"lint","state":"pass"},{"name":"lint","state":"fail"},{"name":"tests","state":"pass"}]'
+rc=0; checks_green '^(lint|tests)$' "$NO_AT_LAST_FAIL" || rc=$?
+ok "unit: conflicting terminal runs with no at fail closed when the fail is last too" "[ $rc -ne 0 ]"
+NO_AT_SAME_PASS='[{"name":"lint","state":"pass"},{"name":"lint","state":"pass"},{"name":"tests","state":"pass"}]'
+rc=0; checks_green '^(lint|tests)$' "$NO_AT_SAME_PASS" || rc=$?
+ok "unit: duplicate passes with no at still agree on pass" "[ $rc = 0 ]"
+NO_AT_PASS_AFTER_TIMESTAMP='[{"name":"lint","state":"pass","at":"2026-12-22T11:00:00Z"},{"name":"lint","state":"fail"},{"name":"tests","state":"pass"}]'
+rc=0; checks_green '^(lint|tests)$' "$NO_AT_PASS_AFTER_TIMESTAMP" || rc=$?
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+lines=$(checks_lines '^(lint|tests)$' "$NO_AT_PASS_AFTER_TIMESTAMP")
+ok "unit: a terminal run without at cannot be ordered before or after a conflicting timestamped run" "[ $rc -ne 0 ] && printf '%s\\n' \"\$lines\" | grep -qxF \$'fail\tlint'"
+NO_AT_OTHER_CONFLICT='[{"name":"lint","state":"pass","at":"2026-12-22T11:00:00Z"},{"name":"lint","state":"other"},{"name":"tests","state":"pass"}]'
+rc=0; checks_green '^(lint|tests)$' "$NO_AT_OTHER_CONFLICT" || rc=$?
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+lines=$(checks_lines '^(lint|tests)$' "$NO_AT_OTHER_CONFLICT")
+ok "unit: a terminal run without at mixed with other states fails closed as other, not pass" "[ $rc -ne 0 ] && printf '%s\\n' \"\$lines\" | grep -qxF \$'other\tlint'"
+EQUAL_AT_CONFLICT='[{"name":"lint","state":"pass","at":"2026-12-22T11:00:00Z"},{"name":"lint","state":"fail","at":"2026-12-22T11:00:00Z"},{"name":"tests","state":"pass"}]'
+rc=0; checks_green '^(lint|tests)$' "$EQUAL_AT_CONFLICT" || rc=$?
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+lines=$(checks_lines '^(lint|tests)$' "$EQUAL_AT_CONFLICT")
+ok "unit: equal timestamps with conflicting terminal states fail closed" "[ $rc -ne 0 ] && printf '%s\\n' \"\$lines\" | grep -qxF \$'fail\tlint'"
+# Start order and finish order differ: run A starts at 10:00 and passes at 10:05 on finish time but is older by start
+# time than run B, which starts at 10:01 and fails at 10:02. Ordering by start time must keep the newer failure, so an
+# older run that finished late can never turn it into a false green.
+START_FINISH_DIFFER_FAIL='[{"name":"lint","state":"pass","at":"2026-12-22T10:00:00Z"},{"name":"lint","state":"fail","at":"2026-12-22T10:01:00Z"},{"name":"tests","state":"pass","at":"2026-12-22T10:00:00Z"}]'
+rc=0; checks_green '^(lint|tests)$' "$START_FINISH_DIFFER_FAIL" || rc=$?
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+lines=$(checks_lines '^(lint|tests)$' "$START_FINISH_DIFFER_FAIL")
+ok "unit: start order beats finish order, older pass finishing late does not override newer fail" "[ $rc -ne 0 ] && printf '%s\\n' \"\$lines\" | grep -qxF \$'fail\tlint'"
+# The mirror: an older fail starts at 10:00 and finishes at 10:05, a newer pass starts at 10:01 and finishes at 10:02.
+START_FINISH_DIFFER_PASS='[{"name":"lint","state":"pass","at":"2026-12-22T10:01:00Z"},{"name":"lint","state":"fail","at":"2026-12-22T10:00:00Z"},{"name":"tests","state":"pass","at":"2026-12-22T10:01:00Z"}]'
+rc=0; checks_green '^(lint|tests)$' "$START_FINISH_DIFFER_PASS" || rc=$?
+ok "unit: start order beats finish order, newer pass started after an older fail is green" "[ $rc = 0 ]"
+ZERO_AT_JSON='[{"name":"lint","state":"fail","at":"0001-01-01T00:00:00Z"},{"name":"lint","state":"pass"},{"name":"tests","state":"pass"}]'
+rc=0; checks_green '^(lint|tests)$' "$ZERO_AT_JSON" || rc=$?
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+lines=$(checks_lines '^(lint|tests)$' "$ZERO_AT_JSON")
+ok "unit: the zero timestamp is ignored like a missing at and conflicting runs fail closed" "[ $rc -ne 0 ] && printf '%s\\n' \"\$lines\" | grep -qxF \$'fail\tlint'"
+names=$(checks_re_names_for "$LIT_RE")
+ok "unit: checks_re_names returns the literal required names for an anchored alternation" "[ \"\$names\" = \$'lint\\ntests\\nPR title\\nPR description' ]"
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+names=$(checks_re_names_for '^(build|test)')
+ok "unit: checks_re_names returns nothing for an unanchored regex" "[ -z \"\$names\" ]"
+# A mixed literal/metacharacter alternation must print nothing, never the literal parts before the metacharacter,
+# and checks_brief must fall back to the shortfall count rather than naming a partial required list.
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+names=$(checks_re_names_for '^(lint|tests-.*)$')
+ok "unit: checks_re_names returns nothing for a mixed literal and metacharacter alternation" "[ -z \"\$names\" ]"
+set_check_policy '^(lint|tests-.*)$' 2
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+brief=$(checks_brief_for '^(lint|tests-.*)$' '[{"name":"lint","state":"pass"}]')
+ok "unit: checks_brief reports the shortfall count for a mixed pattern, not a partial required list" "printf '%s\\n' \"\$brief\" | grep -q '1 of 2 required checks reported' && ! printf '%s\\n' \"\$brief\" | grep -q 'missing:'"
+set_check_policy '^(build|test)' 4
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+brief=$(checks_brief_for '^(build|test)' '[{"name":"build","state":"pass"}]')
+ok "unit: checks_brief reports the shortfall count when names are not literal" "printf '%s\\n' \"\$brief\" | grep -q '1 of 4 required checks reported'"
+
+# End to end through bin/merge.sh: PR 92 shape with the required tests check absent must not park.
+set_check_policy "$LIT_RE" 4
+fresh_claim
+rc=$(GH_TRY_FAST=1 STUB_CHECKS_JSON="$PR92_JSON" run)
+ok "e2e: duplicate passes with tests absent does not exit 5 or park awaiting approval" "[ $rc != 5 ] && jq -e '.stage!=\"awaiting-approval\"' '$ST' >/dev/null && ! grep -q 'awaiting-merge-approval' '$STUB_LOG'"
+ok "e2e: no This PR is green comment is posted" "! grep -q 'This PR is green' '$STUB_LOG'"
+ok "e2e: output names tests as still missing" "grep -q 'tests' '$T/out' && grep -q 'missing: tests' '$T/out'"
+
+# End to end with tests present and passing parks as before.
+fresh_claim
+rc=$(GH_TRY_FAST=1 STUB_CHECKS_JSON="$PR92_PASS_JSON" run)
+ok "e2e: the same policy with a passing tests run parks as awaiting-approval (exit 5)" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null && grep -q 'pr edit 5 -R acme/test-app --add-label awaiting-merge-approval' '$STUB_LOG'"
+
+# End to end older fail plus newer pass does not stop the sweep with CI failed.
+fresh_claim
+rc=$(GH_TRY_FAST=1 STUB_CHECKS_JSON="$OLD_FAIL_JSON" run)
+ok "e2e: older fail plus newer pass does not stop with CI failed and parks" "[ $rc = 5 ] && ! grep -q 'CI failed' '$T/out' && jq -e '.stage==\"awaiting-approval\"' '$ST' >/dev/null"
+
+# End to end start order and finish order differ: run A starts earlier and passes later (finish 10:05), run B starts
+# later and fails earlier (finish 10:02). Newest by start is the failure, so the gate must not pass it.
+fresh_claim
+set_check_policy '^(lint|tests)$' 2
+START_FINISH_E2E='[{"name":"lint","state":"pass","at":"2026-12-22T10:00:00Z"},{"name":"lint","state":"fail","at":"2026-12-22T10:01:00Z"},{"name":"tests","state":"pass","at":"2026-12-22T10:00:00Z"}]'
+rc=$(GH_TRY_FAST=1 STUB_CHECKS_JSON="$START_FINISH_E2E" run)
+ok "e2e: a newer failure whose predecessor passed later stops with CI failed" "[ $rc != 5 ] && grep -q 'CI failed' '$T/out' && jq -e '.stage!=\"awaiting-approval\"' '$ST' >/dev/null"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

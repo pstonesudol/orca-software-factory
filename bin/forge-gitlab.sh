@@ -144,6 +144,11 @@ _gl_jq() { case "$1" in
     elif $m=="draft_status" then "draft"
     else ($m // "unknown") end)';;
   diffBaseSha) echo "(.diff_refs.base_sha // null)";;
+  # A missing source project id (for example a deleted source project) is not a same-repository merge request: it
+  # cannot be pushed to, so it is reported as a fork with canPush false rather than a pushable same-repository request.
+  isFork) echo '((.target_project_id // null) != null and ((.source_project_id // null) == null or (.source_project_id != .target_project_id)))';;
+  canPush) echo '(if has("allow_collaboration") then (.allow_collaboration == true) else (.allow_maintainer_to_push == true) end)';;
+  isDraft) echo '(.draft == true)';;
   *) echo "null";;
 esac; }
 _gl_build() { # FIELDS -> sets FG_JQOBJ (object-construction expression) for a comma list of normalised field names
@@ -437,7 +442,7 @@ forge_gitlab_compare_files() { # REPO FROM TO -> newline-separated changed file 
 # jobs endpoint, which excludes retried jobs unless include_retried=true is passed, so it is never passed), plus one
 # level of child pipelines reached through trigger (bridge) jobs. A missing or stale head_pipeline returns an empty
 # list: no pipeline for the current head must never look like a passed check.
-forge_gitlab_checks() { # REPO NUM -> [{name,state: pass|fail|pending|other}]; exits nonzero with a clear reason on
+forge_gitlab_checks() { # REPO NUM -> [{name,state: pass|fail|pending|other,at: ISO-8601|null}]; exits nonzero with a clear reason on
   # stderr for a pipeline that has definitively ended (failed, canceled or skipped) without ever creating a single
   # job, including one of its own child pipelines: GitLab can mark a pipeline failed in the same instant it is
   # created, with no job and no runner ever involved, most commonly because the account that owns it has not been
@@ -531,7 +536,10 @@ _gl_pipeline_failure_reason() {
 # skipped -> other (terminal, but neither a pass nor one of the fail-fast results; checks_ok treats this the same as
 # pending, so the gate waits rather than guessing). every other status (pending, running, created, preparing,
 # scheduled, waiting_for_callback, waiting_for_resource) -> pending.
-_GL_JOB_STATE_FILTER='[.[] | {name, state: (if .status=="success" then "pass" elif .status=="failed" or .status=="canceled" or .status=="canceling" then "fail" elif .status=="manual" or .status=="skipped" then "other" else "pending" end)}]'
+# at is when the job began (started_at, falling back to created_at for a job that has not started yet), never
+# finished_at: ordering runs by finish time lets an older run that finished late override a newer one and turn a real
+# failure into a false green. The zero timestamp "0001-01-01T00:00:00Z" is treated as missing, never as a real time.
+_GL_JOB_STATE_FILTER='[.[] | {name, state: (if .status=="success" then "pass" elif .status=="failed" or .status=="canceled" or .status=="canceling" then "fail" elif .status=="manual" or .status=="skipped" then "other" else "pending" end), at: ([.started_at, .created_at] | map(select(. != null and . != "" and . != "0001-01-01T00:00:00Z")) | first // null)}]'
 # _gl_pipeline_jobs PROJECT_REF PID DEPTH -> normalised [{name,state}] for that pipeline's own jobs, plus, at depth 0
 # only, one level of child (downstream) pipelines reached through trigger (bridge) jobs. PROJECT_REF is either the
 # current repository's URL-encoded path or a bare numeric project id (GitLab's :id placeholder accepts either); a

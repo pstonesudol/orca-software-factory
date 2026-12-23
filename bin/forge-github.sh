@@ -11,6 +11,7 @@ _fg_gh_names() { case "$1" in
   headSha) echo headRefOid;; headBranch) echo headRefName;; baseBranch) echo baseRefName;;
   labels) echo labels;; mergedAt) echo mergedAt;; mergeCommitSha) echo mergeCommit;;
   files) echo files;; mergeable) echo "mergeStateStatus mergeable";;
+  isFork) echo isCrossRepository;; canPush) echo maintainerCanModify;; isDraft) echo isDraft;;
   *) echo "";;
 esac; }
 _fg_gh_jq() { case "$1" in
@@ -26,6 +27,9 @@ _fg_gh_jq() { case "$1" in
   # The else branch is the raw value lowercased, never a generic "unknown", so an unanticipated future value still shows
   # up as itself in a "not clean: <value>" message instead of being hidden.
   mergeable) echo '(if .mergeStateStatus=="UNKNOWN" or .mergeable=="UNKNOWN" then "unknown" elif .mergeStateStatus=="DIRTY" then "conflict" elif .mergeStateStatus=="BEHIND" then "behind" elif .mergeStateStatus=="BLOCKED" then "blocked" elif .mergeStateStatus=="CLEAN" and .mergeable=="MERGEABLE" then "clean" elif .mergeStateStatus=="UNSTABLE" then "unstable" elif .mergeStateStatus=="DRAFT" then "draft" elif .mergeStateStatus=="HAS_HOOKS" then "has_hooks" else (.mergeStateStatus|ascii_downcase) end)';;
+  isFork) echo '(.isCrossRepository == true)';;
+  canPush) echo '(.maintainerCanModify == true)';;
+  isDraft) echo '(.isDraft == true)';;
   *) echo "null";;
 esac; }
 # _fg_build FIELDS: sets FG_GHJSON (gh --json value) and FG_JQOBJ (the jq object-construction expression) for a comma list
@@ -91,7 +95,7 @@ forge_github_list() { # REPO FIELDS [--head B] [--state S] [--limit N]
   printf '%s\n' "$out"
 }
 
-forge_github_checks() { # REPO NUM -> [{name,state: pass|fail|pending|other}]
+forge_github_checks() { # REPO NUM -> [{name,state: pass|fail|pending|other,at: ISO-8601|null}]
   # This is the merge gate (bin/merge.sh), so it uses exactly the call and the result list merge.sh used before this layer
   # existed: gh pr view --json statusCheckRollup (not "gh pr checks", which removes older duplicate check runs for the
   # same name that statusCheckRollup still lists, and buckets ACTION_REQUIRED as a failure instead of leaving it for
@@ -99,12 +103,16 @@ forge_github_checks() { # REPO NUM -> [{name,state: pass|fail|pending|other}]
   # CANCELLED, TIMED_OUT). pending: no conclusion yet (still running or queued). other: every other terminal conclusion
   # (ACTION_REQUIRED, NEUTRAL, SKIPPED, STALE, ...), which checks_ok treats the same as pending (not a pass, not a
   # fail-fast), exactly like the old code's "loop until timeout" fallback for anything that was not literally SUCCESS.
+  # at is when the run began (startedAt, falling back to createdAt), never completedAt: ordering runs by finish time lets
+  # an older run that finished late override a newer one and turn a real failure into a false green. GitHub reports the
+  # zero timestamp "0001-01-01T00:00:00Z" for fields it has not set (completedAt on an unfinished check run), so the
+  # zero value is treated as missing, never as a real time.
   gh pr view "$2" -R "$1" --json statusCheckRollup --jq \
     '[.statusCheckRollup[] | {name: (.name // .context // "?"), state: ((.conclusion // .status) as $v |
       if $v=="SUCCESS" then "pass"
       elif ($v=="FAILURE" or $v=="CANCELLED" or $v=="TIMED_OUT") then "fail"
       elif ($v==null or $v=="IN_PROGRESS" or $v=="QUEUED" or $v=="PENDING" or $v=="WAITING" or $v=="REQUESTED" or $v=="EXPECTED") then "pending"
-      else "other" end)}]'
+      else "other" end), at: ([.startedAt, .createdAt] | map(select(. != null and . != "" and . != "0001-01-01T00:00:00Z")) | first // null)}]'
 }
 
 forge_github_diff() { gh pr diff "$2" -R "$1"; }

@@ -5,6 +5,7 @@
 #   stage review, reviewRoute bot, no botReplyAt : bot review running inside stageRouting.botReplyTimeoutMinutes -> skip
 #     and use no attempt; past the timeout -> fall back to the worker route once. Decided before the attempt cap.
 #   attempts >= limits.maxRemediationAttempts : released with needs-human
+#   a handed-back owner ask (needs-human removed from the Linear ticket) : owner ask fields cleared, attempts reset to 0, resume as today
 # Reset = comment, issue back to $RESET_STATE, claim released (intake may claim it again and reuses the worktree).
 # The chat that relaunches a stage receives its worker_done mail and continues the pipeline per PLAYBOOK.md.
 . "$(dirname "$0")/lib.sh"
@@ -70,6 +71,18 @@ relaunch_worker() { # KEY STAGE ATTEMPTS (claim lock held; released before run.s
   "$SF/bin/run.sh" "$K" "$NS" "$M"; RC=$?
   if [ "$RC" = 5 ]; then
     echo "skip $K: stage $NS busy (per-ticket claim lock held); retry next sweep"
+    return 0
+  fi
+  if [ "$RC" = 6 ]; then
+    echo "skip $K: stage $NS at the review round limit (owner question open); retry after bin/findings.sh resume $K"
+    return 0
+  fi
+  if [ "$RC" = 7 ]; then
+    # The start result is unknown and a worker may be running (with any recorded dispatch kept at its stage).
+    # Do not report the pause as resumed or as a clean failure; keep the claim active for the next sweep.
+    jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+    log "$K" recover "stage $NS worker start result unknown (attempt $((A+1))); leaving the claim active for the next sweep"
+    echo "skip $K: stage $NS start result unknown (worker may be running); leaving the claim active for the next sweep"
     return 0
   fi
   jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
@@ -173,6 +186,17 @@ for K in $("$SF/bin/claimctl.sh" active); do
      fi
      ;;
   esac
+  HANDBACK_RC=0
+  handback_check "$K" "$F" "$DRY" || HANDBACK_RC=$?
+  if [ "$HANDBACK_RC" = 2 ]; then
+    echo "skip $K: could not read the Linear labels of $K"
+    log "$K" recover "could not read the Linear labels of $K, skipping"
+    unlock_claim; continue
+  fi
+  if [ "$HANDBACK_RC" = 0 ]; then
+    if [ "$DRY" = 1 ]; then unlock_claim; continue; fi
+    A=$(jq -r '.attempts // 0' "$F")
+  fi
   if [ "$A" -ge "$MAXA" ]; then
     if [ $DRY = 1 ]; then echo "WOULD release $K with needs-human: $A recovery attempts used"; unlock_claim; else reset_claim "$K" "no live worker after $A recovery attempts" needs-human; unlock_claim; echo "released $K (needs-human)"; fi; continue; fi
   case $STAGE in

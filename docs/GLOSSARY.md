@@ -44,7 +44,7 @@ This is the single glossary for the Software Factory. It defines every project t
 | sweep | A scheduled check the factory runs. | [How it runs](GUIDE.md#how-it-runs) |
 | template | This repository, a template extracted from one working setup that you install into ~/.orca/software-factory. | [Read this first](../README.md#read-this-first) |
 | triage | The first stage, where Lightweight Triage screens the ticket before any build. | [Pipeline per issue](PLAYBOOK.md#pipeline-per-issue-one-worker-per-stage-same-worktree) |
-| watched pull request | A pull request the factory did not open that the watch block names to keep up to date with the base branch, which no sweep acts on yet. | [Watched pull requests (settings only)](GUIDE.md#watched-pull-requests-settings-only) |
+| watched pull request | A pull request the factory did not open that the watch block names to keep up to date with the base branch, which no sweep acts on yet. | [Watched pull requests](GUIDE.md#watched-pull-requests) |
 | worker | A short-lived OpenCode session started for one stage of one ticket in that ticket's own worktree. | [Meet the bots](../README.md#meet-the-bots) |
 | worktree | A separate checkout of the repository, one per ticket, under ~/orca/workspaces/<repo>/. | [Pipeline per issue](PLAYBOOK.md#pipeline-per-issue-one-worker-per-stage-same-worktree) |
 
@@ -78,6 +78,7 @@ A setting is anything a user is expected to change without changing how the fact
 | `limits.maxConcurrentImplementations` | The maximum number of active implementation claims that can progress at once; scripts fall back to 5 when the key is missing. | `3` | `~/.orca/software-factory/intake-policy.json` |
 | `limits.maxHeldClaims` | The maximum number of held claims parked with onHold true across all projects. | `10` | `~/.orca/software-factory/intake-policy.json` |
 | `limits.maxRemediationAttempts` | How many PR Maintenance fix rounds a pull request gets before the claim is released with needs-human. | `3` | `~/.orca/software-factory/intake-policy.json` |
+| `limits.maxReviewRounds` | How many CHANGES_REQUESTED verdicts on one pull request start a review round before the loop stops and raises one owner question; scripts fall back to 3 and clamp values below 1 to 1. | `3` | `~/.orca/software-factory/intake-policy.json` |
 | `limits.stageTimeoutMinutes` | How long a claim can sit in one stage without progress before the watchdog treats it as stuck; a live worker with recent activity is kept past it until the hard cap; scripts fall back to 45. | `45` | `~/.orca/software-factory/intake-policy.json` |
 | `limits.workerHardCapMinutes` | The hard cap in minutes on a claim without progress in one stage; the watchdog releases the claim past it however live its worker and overrides the fresh-push and pending-CI exemptions; scripts fall back to 180. | `180` | `~/.orca/software-factory/intake-policy.json` |
 | `limits.workerSilenceMinutes` | How long a live worker may go without observed activity before the watchdog stops it and releases its claim; scripts fall back to 30. | `30` | `~/.orca/software-factory/intake-policy.json` |

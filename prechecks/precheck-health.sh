@@ -23,6 +23,9 @@
 # A quiet factory starts no session: healthy in-flight claims, held claims, awaiting approval with no signal and human
 # pull requests all exit 1. A Linear ticket In Progress with no claim directory is deliberately not counted: the playbook
 # asks the session to report those, never to act on them, so waking on them would wake every sweep forever.
+# A claim left with the owner (ownerAskedAt set, or only the owner comment pending after the label was delivered) reads
+# the Linear ticket labels and wakes when the owner removed needs-human, while a ticket still carrying the label stays
+# quiet. An unreadable label read is not a hand-back and falls through to the remaining checks.
 # Exit codes: 0 = work exists, wake the AI. 1 = nothing to do (a normal skip). 2 = the precheck itself failed; the reason is printed on stderr.
 # An error never looks like "no work".
 # The automation runner has a minimal PATH, so add the places jq, gh and orca live (appended, so nothing already on PATH is overridden).
@@ -114,8 +117,15 @@ ensure_ticket_labels() { # KEY: sets TICKET_LABELS_OK and TICKET_LABELS without 
   TICKET_LABELS_OK=0
   TICKET_LABELS=""
   out=$(orca linear issue "$key" --json 2>/dev/null) || return 0
-  printf '%s' "$out" | jq -e '.result.issue.identifier' >/dev/null 2>&1 || return 0
-  labels=$(printf '%s' "$out" | jq -r '.result.issue.labels[]?.name // empty' 2>/dev/null) || return 0
+  labels=$(printf '%s' "$out" | jq -r '
+    if ((.result.issue? | type) != "object") then error("issue")
+    elif (((.result.issue.identifier? // "") | (type == "string" and length > 0)) | not) then error("identifier")
+    elif (.result.issue | has("labels") | not) then error("labels")
+    elif ((.result.issue.labels | type) != "array") then error("labels")
+    else .result.issue.labels[] | if type == "object" then (.name // "") else . end
+      | select(type == "string" and length > 0)
+    end
+  ' 2>/dev/null) || return 0
   TICKET_LABELS="$labels"
   TICKET_LABELS_OK=1
 }
@@ -351,33 +361,45 @@ while IFS= read -r FACTORY_PROJECT; do
       case "$CSTAGE" in
         done|claimed|triage|architect|spec|dev|qa) ;;
         *)
-          # onHold, ownerAskedAt and an unanswered owner question mean the ticket is already with the owner:
-          # check those first, so a ticket that is already parked does not wake forever on a stale-review marker
-          # alone. A pending owner notification (the needs-human label or comment from remediate.sh still not
-          # delivered) is not yet "with the owner" and must still wake the sweep so it can be retried.
+          # onHold and an unanswered owner question mean the ticket is already parked: check them first so a
+          # parked ticket does not wake forever on a stale-review marker alone. A claim left with the owner stays
+          # quiet on stale markers, unless the owner removed needs-human from the Linear ticket (a hand-back), which
+          # wakes the sweep so remediate.sh can resume it. A pending owner notification (the needs-human label or
+          # comment from remediate.sh still not delivered) is not yet "with the owner" and must still wake the
+          # sweep so it can be retried.
           if [ "$(jq -r '.onHold // false' "$CS" 2>"$ERRF")" != true ] \
-            && [ -z "$(jq -r '.ownerAskedAt // empty' "$CS" 2>"$ERRF")" ] \
             && [ "$(jq -r '(. as $s | (($s.heldQuestions // []) | type) == "array" and (($s.heldQuestions // []) | length) > 0 and (($s.heldAnswer // "") == ""))' "$CS" 2>"$ERRF")" != true ]; then
-            if [ "$(jq -r '.ownerAskLabelPending // false' "$CS" 2>"$ERRF")" = true ] || [ "$(jq -r '.ownerAskCommentPending // false' "$CS" 2>"$ERRF")" = true ]; then exit 0; fi
-            if [ "$(jq -r '.staleReviewPending // false' "$CS" 2>"$ERRF")" = true ]; then exit 0; fi
-            REVS=$(cr_latest_reviews "$REPO" "$NUM" 2>"$ERRF"); RC=$?
-            [ $RC -eq 0 ] || { MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cr_latest_reviews failed for $REPO#$NUM (exit $RC): $MSG"; }
-            if [ -n "$REVS" ] && [ "$REVS" != "[]" ]; then
-              printf '%s' "$REVS" | jq -e 'type=="array"' >/dev/null 2>"$ERRF" || err "cannot parse reviews for $REPO#$NUM: $(head -c 300 "$ERRF")"
-              if printf '%s' "$REVS" | jq -e 'any(.[]; .state == "CHANGES_REQUESTED")' >/dev/null 2>&1; then
-                ME=$(cr_whoami "$REPO" 2>"$ERRF"); RC=$?
-                [ $RC -eq 0 ] || { MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cr_whoami failed for $REPO (exit $RC): $MSG"; }
-                CR_JSON=$(printf '%s' "$REVS" | jq -c --arg me "$ME" '[.[] | select(.state=="CHANGES_REQUESTED" and .login!=$me)] | sort_by(.login, (.at // ""), (.id // ""))')
-                if [ "$CR_JSON" != "[]" ]; then
-                  HANDLED_CR=$(jq -r '.handledChangesRequested // empty' "$CS" 2>"$ERRF")
-                  CR_UNHANDLED=0
-                  while IFS= read -r CR_REV; do
-                    [ -n "$CR_REV" ] || continue
-                    CR_TOKEN=$(printf '%s' "$CR_REV" | jq -c '{login, state, at: (.at // ""), id: (.id // "")}' | shasum -a 256 | cut -c1-16)
-                    case " $HANDLED_CR " in *" $CR_TOKEN "*) ;; *) CR_UNHANDLED=1;; esac
-                  done < <(printf '%s' "$CR_JSON" | jq -c '.[]')
-                  if [ "$CR_UNHANDLED" = 1 ]; then
-                    if [ -z "$CS" ] || ! factory_parked_held "$KEY" "$CS" "$NUM"; then exit 0; fi
+            ASK_AT=$(jq -r '.ownerAskedAt // empty' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
+            ASK_LP=$(jq -r '.ownerAskLabelPending // false' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
+            ASK_CP=$(jq -r '.ownerAskCommentPending // false' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
+            if [ -n "$ASK_AT" ] || { [ "$ASK_LP" = false ] && [ "$ASK_CP" = true ]; }; then
+              ensure_ticket_labels "$KEY"
+              # Only a readable labels array with needs-human gone is a hand-back; held stays with the owner, and
+              # unreadable, missing or non-array labels fall through to the remaining checks.
+              if [ "$TICKET_LABELS_OK" = 1 ] && ! printf '%s\n' "$TICKET_LABELS" | grep -qx 'needs-human'; then exit 0; fi
+            fi
+            if [ -z "$ASK_AT" ]; then
+              if [ "$ASK_LP" = true ] || [ "$ASK_CP" = true ]; then exit 0; fi
+              if [ "$(jq -r '.staleReviewPending // false' "$CS" 2>"$ERRF")" = true ]; then exit 0; fi
+              REVS=$(cr_latest_reviews "$REPO" "$NUM" 2>"$ERRF"); RC=$?
+              [ $RC -eq 0 ] || { MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cr_latest_reviews failed for $REPO#$NUM (exit $RC): $MSG"; }
+              if [ -n "$REVS" ] && [ "$REVS" != "[]" ]; then
+                printf '%s' "$REVS" | jq -e 'type=="array"' >/dev/null 2>"$ERRF" || err "cannot parse reviews for $REPO#$NUM: $(head -c 300 "$ERRF")"
+                if printf '%s' "$REVS" | jq -e 'any(.[]; .state == "CHANGES_REQUESTED")' >/dev/null 2>&1; then
+                  ME=$(cr_whoami "$REPO" 2>"$ERRF"); RC=$?
+                  [ $RC -eq 0 ] || { MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cr_whoami failed for $REPO (exit $RC): $MSG"; }
+                  CR_JSON=$(printf '%s' "$REVS" | jq -c --arg me "$ME" '[.[] | select(.state=="CHANGES_REQUESTED" and .login!=$me)] | sort_by(.login, (.at // ""), (.id // ""))')
+                  if [ "$CR_JSON" != "[]" ]; then
+                    HANDLED_CR=$(jq -r '.handledChangesRequested // empty' "$CS" 2>"$ERRF")
+                    CR_UNHANDLED=0
+                    while IFS= read -r CR_REV; do
+                      [ -n "$CR_REV" ] || continue
+                      CR_TOKEN=$(printf '%s' "$CR_REV" | jq -c '{login, state, at: (.at // ""), id: (.id // "")}' | shasum -a 256 | cut -c1-16)
+                      case " $HANDLED_CR " in *" $CR_TOKEN "*) ;; *) CR_UNHANDLED=1;; esac
+                    done < <(printf '%s' "$CR_JSON" | jq -c '.[]')
+                    if [ "$CR_UNHANDLED" = 1 ]; then
+                      if [ -z "$CS" ] || ! factory_parked_held "$KEY" "$CS" "$NUM"; then exit 0; fi
+                    fi
                   fi
                 fi
               fi
