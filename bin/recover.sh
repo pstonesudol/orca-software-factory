@@ -7,6 +7,8 @@
 #   stage review with reviewApproved true for the current PR head, or with no PR at all : finished review,
 #     handled like ci-wait/merge-queue (never relaunched; no PR resets the claim)
 #   stage review with a stale reviewApproved for an earlier head : unapproved, the review is relaunched
+#     unless a live merge or remediation still holds the pr-<N> lock (a recorded approval with a PR always
+#     defers to a held lock, matching head or not)
 #   attempts >= limits.maxRemediationAttempts : released with needs-human
 #   a handed-back owner ask (needs-human removed from the Linear ticket) : owner ask fields cleared, attempts reset to 0, resume as today
 # Reset = comment, issue back to $RESET_STATE, claim released (intake may claim it again and reuses the worktree).
@@ -203,13 +205,14 @@ for K in $("$SF/bin/claimctl.sh" active); do
       fi
     fi
   fi
+  LOCKCHECK=0
   case $MSTAGE in
-   ci-wait|pr-maintenance|merge-queue|merging)
-     if [ -n "$MPR" ] && pr_locked "$MPR"; then
-       echo "skip $K: PR $MPR is held by a live merge or remediation (stage $STAGE)"; unlock_claim; continue
-     fi
-     ;;
+   ci-wait|pr-maintenance|merge-queue|merging) LOCKCHECK=1;;
+   *) [ "$REVIEW_APPROVAL_RECORDED" = 1 ] && LOCKCHECK=1;;
   esac
+  if [ "$LOCKCHECK" = 1 ] && [ -n "$MPR" ] && pr_locked "$MPR"; then
+    echo "skip $K: PR $MPR is held by a live merge or remediation (stage $STAGE)"; unlock_claim; continue
+  fi
   # A bot review inside its reply window is healthy work in flight: the bot is running and no
   # worker will start for it, so this is decided before the attempt cap. Otherwise a claim whose
   # earlier stages used up the attempts is released as needs-human in the middle of a good review.

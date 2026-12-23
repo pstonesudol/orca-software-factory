@@ -354,6 +354,20 @@ STUB_PR_LIST_EMPTY=1 "$SFT/bin/recover.sh" > "$T/log/recover-approved-no-pr" 2>&
 ok "approved review with no PR resets the claim and starts no review worker" "[ $rc = 0 ] && grep -q 'reset ENG-1' '$T/log/recover-approved-no-pr' && grep -q 'reset: stage review but no pull request exists' '$SFT/logs/factory.jsonl' && ! grep -q 'resumed ENG-1' '$T/log/recover-approved-no-pr' && ! grep -q 'orca orchestration worker-start' '$STUB_LOG'"
 ok "approved review with no PR releases the claim" "jq -e '.stage==\"released\"' '$F' >/dev/null"
 
+echo "--- DEV-241: a stale approval still respects a held PR lock"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 review
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq --arg n "$NOW_S" '.reviewRoute="bot" | .botSentAt=$n | .botReplyAt=$n | .botVerdict="APPROVED" | .reviewApproved=true | .reviewPostedHead="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" | .prNumber=5 | .attempts=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/lock.sh" acquire pr-5 "merge-ENG-1" 90
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-stale-held" 2>&1; rc=$?
+ok "stale approval with held PR lock: recover.sh skips the claim" "[ $rc = 0 ] && grep -q 'skip ENG-1: PR 5 is held by a live merge or remediation (stage review)' '$T/log/recover-stale-held'"
+ok "stale approval with held PR lock: no review worker is relaunched and no merge is rerun" "! grep -q 'resumed ENG-1 at review' '$T/log/recover-stale-held' && ! grep -q 'orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'restarted merge' '$T/log/recover-stale-held'"
+ok "stale approval with held PR lock: stage, attempts, approval and route are unchanged" "jq -e '.stage==\"review\" and .attempts==0 and .reviewApproved==true and .reviewRoute==\"bot\"' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5
+
 rm -rf "$SFT/state/claims/test-app/ENG-1"
 "$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
