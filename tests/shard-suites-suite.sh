@@ -195,7 +195,8 @@ for j in $mac_jobs; do
   grep -Eq "^    if: .*github\.event\.label\.name == 'ci: macos'" "$T/mac-$j.yml" || all_guarded=0
 done
 ok "every ci-macos job is guarded on the ci: macos label name in an if" '[ "$all_guarded" = 1 ]'
-ok "the label name is never interpolated into a run block or expression" '! grep -q "\${{[^}]*github\.event\.label\.name" "$mac"'
+ok "the label name is never interpolated into a run block or expression except the concurrency guard" '! grep -n "github\.event\.label\.name" "$mac" | grep -Ev "^[0-9]+:    if: .*github\.event\.label\.name == '"'"'ci: macos'"'"'|^[0-9]+:  group: .*github\.event\.label\.name == '"'"'ci: macos'"'"'"'
+ok "concurrency group is shared only by ci: macos label events and keyed by run id for other labels" 'grep -Fxq "  group: \"ci-macos-\${{ github.event.label.name == '"'"'ci: macos'"'"' && github.event.pull_request.number || github.run_id }}\"" "$mac"'
 ok "macOS suites job runs on macos-latest" '[ "$(grep -E "^    runs-on:" "$T/mac-suites.yml")" = "    runs-on: macos-latest" ]'
 ok "macOS suites job declares shard matrix [1, 2, 3, 4]" 'grep -Fq "shard: [1, 2, 3, 4]" "$T/mac-suites.yml"'
 ok "macOS suites job keeps fail-fast false" 'grep -Fxq "      fail-fast: false" "$T/mac-suites.yml"'

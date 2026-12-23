@@ -8,7 +8,9 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ci-macos-${{ github.event.pull_request.number }}
+  # Only ci: macos events share the per-PR group, so adding any other label starts a run that cancels nothing (it skips
+  # every job). Non-macOS label events each get their own group keyed by the run id.
+  group: "ci-macos-${{ github.event.label.name == 'ci: macos' && github.event.pull_request.number || github.run_id }}"
   cancel-in-progress: true
 jobs:
   pending:
