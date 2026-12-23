@@ -109,6 +109,7 @@ defaults() {
   cp "$T/policy.base" "$P"
   rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app"
   rm -f "$T"/checks-*.json "$T"/checks-*.fail
+  rm -f "$SF/logs/factory.jsonl" "$SF/state/score-failures-reported.json"
   unset STUB_LIST_FAIL STUB_CHECKS_FAIL STUB_LABELS_FAIL STUB_WHOAMI_FAIL STUB_COMMENTS_FAIL STUB_THREADS_FAIL STUB_ACTIVITY_FAIL STUB_PUSHED_FAIL STUB_STATE_FAIL STUB_WORKER_DOWN STUB_WORKER_RC STUB_WORKER_JSON STUB_PUSHED_AT STUB_HEAD_FAIL STUB_REVIEWS_FAIL STUB_LATEST_REVIEWS_JSON
   export STUB_PR_LIST_JSON='[]' STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_THREADS=0
   STUB_PUSHED_AT="$(ago 600)"; export STUB_HEAD_SHA=abc123 STUB_PUSHED_AT
@@ -142,6 +143,21 @@ ok "quiet factory with nothing to do exits 1 silently" "[ $rc = 1 ] && [ ! -s '$
 defaults; set_policy '.watch.enabled=true'
 run
 ok "quiet factory with watching on exits 1 without waking on the watch label setup line" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+echo "--- scoring failures wake the precheck once"
+defaults
+printf '%s\n' '{"time":"2026-12-21T10:00:00Z","project":"Test App","issue":null,"stage":"score","result":"FAILED: judge vendor/x is not in policy scoring.judgeModels for scope-adherence","event":"score_failed","pr":57,"scorer":"scope-adherence","reason":"judge vendor/x is not in policy scoring.judgeModels for scope-adherence"}' > "$SF/logs/factory.jsonl"
+run
+ok "an otherwise quiet factory with one new score_failed event exits 0" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+"$SF/bin/score-failures.sh" > "$T/report.out" 2>&1
+ok "the reporter records the failure and names the pull request and reason" "grep -q 'PR #57' '$T/report.out' && grep -q 'not in policy scoring.judgeModels' '$T/report.out' && [ -f '$SF/state/score-failures-reported.json' ]"
+run
+ok "after the report the same quiet factory exits 1 with an empty stderr" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+defaults
+mkdir -p "$SF/state/score-failures-reported.json"
+run
+ok "an unreadable score-failures state file makes the precheck exit 2 with a PRECHECK ERROR line" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err' && grep -q 'score-failures.sh --pending failed' '$T/err'"
+rmdir "$SF/state/score-failures-reported.json"
 
 defaults
 open_prs '[{"number":3,"headBranch":"feature/human","mergeable":"conflict"}]'
