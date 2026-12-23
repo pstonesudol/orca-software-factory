@@ -239,6 +239,10 @@ PAUSE_SET=1
 # ---- 5 and 6. Wait for running work, take the install lock and check again ----
 DEADLINE=$(( $(date -u +%s) + TIMEOUT_SECONDS ))
 LAST_NAMES=""
+if [ -n "$INITIAL_RUNNING" ]; then
+  echo "waiting for running work: $INITIAL_RUNNING"
+  LAST_NAMES="$INITIAL_RUNNING"
+fi
 add_waited() {
   local n
   for n in $1; do
