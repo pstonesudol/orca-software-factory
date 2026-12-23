@@ -212,6 +212,15 @@ H_NONE="$T/h-none"; mkdir -p "$H_NONE"
 run_as "$H_NONE" app "$WRAP" version </dev/null > "$T/v-none.out" 2>&1; rc=$?
 ok "version exits 0 when no factory is installed" "[ $rc = 0 ]"
 ok "version reports no install and suggests orca-factory install" "grep -qF 'installed factory: not installed ($H_NONE/.orca/software-factory)' '$T/v-none.out' && grep -qF 'Next step: orca-factory install' '$T/v-none.out'"
+H_NOSNAP="$T/h-nosnap"; copy_home "$H1" "$H_NOSNAP"; SFT_NOSNAP="$H_NOSNAP/.orca/software-factory"
+rm -rf "$SFT_NOSNAP/snapshot"
+run_as "$H_NOSNAP" app "$WRAP" version </dev/null > "$T/v-nosnap.out" 2>&1; rc=$?
+ok "version exits 0 for an existing factory without a snapshot" "[ $rc = 0 ]"
+ok "version reports an unknown installed version for an existing factory without a snapshot" "grep -qF 'installed factory: unknown ($SFT_NOSNAP, older install with no snapshot/manifest.json)' '$T/v-nosnap.out'"
+ok "version does not treat an existing factory without a snapshot as not installed" "! grep -qF 'not installed' '$T/v-nosnap.out' && ! grep -qF 'Next step: orca-factory install' '$T/v-nosnap.out'"
+ok "version explains saving the policy and using install --force to recover a snapshot" "grep -qF 'save $SFT_NOSNAP/intake-policy.json' '$T/v-nosnap.out' && grep -qF 'orca-factory install --force' '$T/v-nosnap.out' && grep -qF 'backups/init-<timestamp>/' '$T/v-nosnap.out'"
+run_as "$H_NOSNAP" app "$WRAP" upgrade </dev/null > "$T/v-nosnap-up.out" 2>&1; urc=$?
+ok "an existing factory without a snapshot still refuses upgrade and suggests --force in the documented path" "[ $urc != 0 ] && grep -qF 'No install snapshot' '$T/v-nosnap-up.out' && grep -qF -- '--force' '$T/v-nosnap-up.out'"
 make_template "$T/tpl-miss"; rm -f "$T/tpl-miss/VERSION"
 run_as "$H1" app "$T/tpl-miss/setup/orca-factory.sh" version </dev/null > "$T/v-miss.out" 2>&1; rc=$?
 ok "version exits 0 when VERSION is missing" "[ $rc = 0 ]"

@@ -72,8 +72,13 @@ print_version() {
     return 0
   fi
   if [ ! -f "$manifest" ]; then
-    echo "installed factory: not installed ($target)"
-    echo "Next step: orca-factory install"
+    if [ -f "$target/intake-policy.json" ]; then
+      echo "installed factory: unknown ($target, older install with no snapshot/manifest.json)"
+      echo "Next step: save $target/intake-policy.json, then run orca-factory install --force to move old files into backups/init-<timestamp>/ and write a fresh snapshot"
+    else
+      echo "installed factory: not installed ($target)"
+      echo "Next step: orca-factory install"
+    fi
     return 0
   fi
   installed=$(jq -r '.version // empty' "$manifest" 2>/dev/null)

@@ -49,6 +49,8 @@ installed factory 0.1.0 (/Users/me/.orca/software-factory)
 This command and the installed factory are both 0.1.0.
 ```
 
+If an older factory is installed without `snapshot/manifest.json`, `orca-factory version` reports the installed version as unknown and describes the recovery path: save `intake-policy.json`, then run `orca-factory install --force`, which moves old files into `backups/init-<timestamp>/` and writes a fresh snapshot.
+
 Until the Homebrew formula is published, run the command as `setup/orca-factory.sh` from this clone, or make a symlink of your own:
 
 ```bash
