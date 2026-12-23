@@ -102,21 +102,24 @@ claim_effective_state() { # KEY -> state.json path, or a temp file folding in jo
 TICKET_LABELS_CHECKED=0
 TICKET_LABELS_OK=0
 TICKET_LABELS=""
+TICKET_STATE=""
 TARGET_PR_CHECKED=0
 TARGET_PR_HELD=0
 reset_claim_checks() {
   TICKET_LABELS_CHECKED=0
   TICKET_LABELS_OK=0
   TICKET_LABELS=""
+  TICKET_STATE=""
   TARGET_PR_CHECKED=0
   TARGET_PR_HELD=0
 }
-ensure_ticket_labels() { # KEY: sets TICKET_LABELS_OK and TICKET_LABELS without exiting
+ensure_ticket_labels() { # KEY: sets TICKET_LABELS_OK, TICKET_LABELS and TICKET_STATE without exiting
   local key=$1 out labels
   [ "$TICKET_LABELS_CHECKED" = 1 ] && return 0
   TICKET_LABELS_CHECKED=1
   TICKET_LABELS_OK=0
   TICKET_LABELS=""
+  TICKET_STATE=""
   out=$(orca linear issue "$key" --json 2>/dev/null) || return 0
   labels=$(printf '%s' "$out" | jq -r '
     if ((.result.issue? | type) != "object") then error("issue")
@@ -127,6 +130,7 @@ ensure_ticket_labels() { # KEY: sets TICKET_LABELS_OK and TICKET_LABELS without 
       | select(type == "string" and length > 0)
     end
   ' 2>/dev/null) || return 0
+  TICKET_STATE=$(printf '%s' "$out" | jq -r '(.result.issue.state | if type=="object" then .name else . end) // empty' 2>/dev/null) || TICKET_STATE=""
   TICKET_LABELS="$labels"
   TICKET_LABELS_OK=1
 }
@@ -313,6 +317,11 @@ while IFS= read -r FACTORY_PROJECT; do
         if [ "$TICKET_LABELS_OK" != 1 ] || printf '%s\n' "$TICKET_LABELS" | grep -qx 'security'; then
           i=$((i+1)); continue
         fi
+        # A Done or Canceled ticket is left for cleanup/finish by bin/remediate.sh, so a pending removal must not wake
+        # every sweep.
+        case "$TICKET_STATE" in
+          Done|Canceled) i=$((i+1)); continue;;
+        esac
         exit 0
       fi
       CSTAGE=$(jq -r '.stage // empty' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"

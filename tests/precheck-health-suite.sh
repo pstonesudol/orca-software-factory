@@ -486,6 +486,14 @@ open_prs "$(factory_pr '[]' clean)"
 run
 ok "a pending Linear label removal wakes the sweep on a green pull request" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
 
+for state in Done Canceled; do
+  defaults; claims_reset
+  claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalTicketPending":true}'
+  open_prs "$(factory_pr '[]' clean)"
+  run STUB_LINEAR_RAW='{"result":{"issue":{"identifier":"ENG-1","labels":[],"state":{"name":"'"$state"'"}}}}'
+  ok "a $state ticket with a pending label removal stays quiet on an open pull request" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-1 --json' '$STUB_LOG'"
+done
+
 defaults; claims_reset
 claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"dev","factoryLabelRemovalPrPending":true,"factoryLabelRemovalPr":7,"stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
 open_prs "$(factory_pr '[]' clean)"
