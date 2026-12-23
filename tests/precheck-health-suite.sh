@@ -636,7 +636,63 @@ defaults; claims_reset
 claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalTicketPending":true}'
 open_prs "$(factory_pr '[]' clean)"
 run STUB_LINEAR_FAIL=1
-ok "an unreadable Linear ticket during the pending removal check exits 2" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh)' '$T/err' && grep -q 'orca linear issue failed for ENG-1' '$T/err'"
+ok "an unreadable Linear ticket during the pending removal check stays quiet like remediate skipping it" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-1 --json' '$STUB_LOG'"
+
+# Factory-parked claims match every hold condition bin/remediate.sh only reports on, while a factory-parked claim
+# without a hold still wakes when its pull request has a fixable blocker.
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress"}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_THREADS=1 STUB_LINEAR_LABELS_JSON='[{"name":"security"},{"name":"needs-human"}]'
+ok "a security-held Linear ticket keeps a factory-parked needs-human pull request quiet on an unresolved thread" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-1 --json' '$STUB_LOG' && grep -q 'graphql' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress"}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_THREADS=1 STUB_LINEAR_FAIL=1
+ok "an unreadable Linear ticket keeps a factory-parked needs-human pull request quiet instead of exiting 2" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-1 --json' '$STUB_LOG' && grep -q 'graphql' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress"}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_THREADS=1 STUB_LINEAR_LABELS_JSON='[]'
+ok "a factory-parked claim without a hold still wakes for an unresolved thread" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-1 --json' '$STUB_LOG' && grep -q 'graphql' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress"}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_PUSHED_AT="$(ago 10800)"
+ok "a quiet factory-parked pull request reads no Linear labels" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'orca linear issue' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress","onHold":true}'
+open_prs "$(factory_pr '[]' clean)"
+run STUB_THREADS=1
+ok "a factory-parked claim with onHold and no pull request label stays quiet on an unresolved thread" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'graphql' '$STUB_LOG' && ! grep -q 'orca linear issue' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress","heldQuestions":["Which billing plan should apply?"]}'
+open_prs "$(factory_pr '[]' clean)"
+run STUB_THREADS=1
+ok "a factory-parked claim with an unanswered owner question and no pull request label stays quiet" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'graphql' '$STUB_LOG' && ! grep -q 'orca linear issue' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress","ownerAskedAt":"2020-01-01T00:00:00Z"}'
+open_prs "$(factory_pr '[]' clean)"
+run STUB_THREADS=1
+ok "a factory-parked claim already with the owner and no pull request label stays quiet" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'graphql' '$STUB_LOG' && ! grep -q 'orca linear issue' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress","factoryLabelRemovalPrPending":true,"factoryLabelRemovalPr":5}'
+open_prs '[{"number":6,"headBranch":"factory/ENG-1","labels":["needs-human"],"mergeable":"clean"},{"number":5,"headBranch":"factory/ENG-1","labels":["security","needs-human"],"mergeable":"clean"}]'
+run STUB_THREADS=1 STUB_LABELS_JSON='["security","needs-human"]'
+ok "a security-held pending removal target on another pull request of the same branch stays quiet" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'pr view 5 -R acme/test-app --json labels' '$STUB_LOG' && ! grep -q 'orca linear issue' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress","factoryLabelRemovalPrPending":true,"factoryLabelRemovalPr":5}'
+open_prs '[{"number":6,"headBranch":"factory/ENG-1","labels":["needs-human"],"mergeable":"clean"},{"number":5,"headBranch":"factory/ENG-1","labels":["needs-human"],"mergeable":"clean"}]'
+run STUB_THREADS=1 STUB_LABELS_FAIL=1
+ok "an unreadable pending removal target stays quiet and leaves the record untouched" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'pr view 5 -R acme/test-app --json labels' '$STUB_LOG' && ! grep -q 'orca linear issue' '$STUB_LOG'"
 
 healthy; claims_reset
 run

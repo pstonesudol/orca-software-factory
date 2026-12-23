@@ -10,12 +10,16 @@
 # only adds the Linear ticket label), but still wakes the sweep on its own so the unfinished notification is retried.
 # A security label is always ignored, and a needs-human pull request with no claim directory or without the factory
 # proof still does not wake the sweep.
+# The hold conditions bin/remediate.sh reports for a factory-parked claim keep the precheck quiet on every path that
+# would otherwise admit it: onHold, an unanswered owner question, ownerAskedAt without a pending pull request label
+# removal, a security label on the pull request or its pending removal target, and a Linear ticket that carries
+# security or whose labels cannot be read. Linear labels are read lazily, only for a claim that would otherwise wake.
 # A claim with a pending factory label removal wakes the sweep even when its pull request is otherwise green and quiet,
 # so the removal retry gets a session; a pending pull request removal still wakes after an owner ask because
 # bin/remediate.sh keeps retrying it, while onHold and an unanswered owner question keep precedence for both and
 # ownerAskedAt keeps precedence for a pending ticket removal. Pending records journaled while the claim lock was busy
-# count as pending too, and a Linear ticket carrying security does not wake for a pending removal the remediation sweep
-# skips.
+# count as pending too, and a security-held or unreadable Linear ticket, or a held or unreadable removal target, does
+# not wake for a pending removal the remediation sweep skips.
 # A quiet factory starts no session: healthy in-flight claims, held claims, awaiting approval with no signal and human
 # pull requests all exit 1. A Linear ticket In Progress with no claim directory is deliberately not counted: the playbook
 # asks the session to report those, never to act on them, so waking on them would wake every sweep forever.
@@ -88,19 +92,84 @@ claim_effective_state() { # KEY -> state.json path, or a temp file folding in jo
   rm -f "$merged"
   printf '%s\n' "$raw"
 }
-ticket_has_security() { # KEY -> 0 when the Linear ticket carries security; exits 2 when its labels cannot be read
-  local key=$1 out rc labels
-  out=$(orca linear issue "$key" --json 2>"$ERRF"); rc=$?
-  if [ $rc -ne 0 ]; then
-    MSG=$(head -c 300 "$ERRF" | tr '\n' ' ')
-    err "orca linear issue failed for $key (exit $rc): $MSG"
+# Linear reads are lazy: only a claim that would otherwise wake the sweep calls ensure_ticket_labels, once per
+# pull request iteration. bin/remediate.sh skips a claim whose Linear labels cannot be read and reports an owner-only
+# hold for security, so either means the precheck stays quiet instead of waking a session every sweep.
+TICKET_LABELS_CHECKED=0
+TICKET_LABELS_OK=0
+TICKET_LABELS=""
+TARGET_PR_CHECKED=0
+TARGET_PR_HELD=0
+reset_claim_checks() {
+  TICKET_LABELS_CHECKED=0
+  TICKET_LABELS_OK=0
+  TICKET_LABELS=""
+  TARGET_PR_CHECKED=0
+  TARGET_PR_HELD=0
+}
+ensure_ticket_labels() { # KEY: sets TICKET_LABELS_OK and TICKET_LABELS without exiting
+  local key=$1 out labels
+  [ "$TICKET_LABELS_CHECKED" = 1 ] && return 0
+  TICKET_LABELS_CHECKED=1
+  TICKET_LABELS_OK=0
+  TICKET_LABELS=""
+  out=$(orca linear issue "$key" --json 2>/dev/null) || return 0
+  printf '%s' "$out" | jq -e '.result.issue.identifier' >/dev/null 2>&1 || return 0
+  labels=$(printf '%s' "$out" | jq -r '.result.issue.labels[]?.name // empty' 2>/dev/null) || return 0
+  TICKET_LABELS="$labels"
+  TICKET_LABELS_OK=1
+}
+ticket_has_security() { # KEY -> 0 only when readable Linear labels carry security
+  ensure_ticket_labels "$1"
+  [ "$TICKET_LABELS_OK" = 1 ] || return 1
+  printf '%s\n' "$TICKET_LABELS" | grep -qx 'security'
+}
+check_pending_pr_target() { # KEY CS CURRENT_NUM: sets TARGET_PR_HELD when the pending removal target cannot be changed
+  local key=$1 cs=$2 num=$3 target recorded view labels marker
+  [ "$TARGET_PR_CHECKED" = 1 ] && return 0
+  TARGET_PR_CHECKED=1
+  TARGET_PR_HELD=0
+  jq -e '(.factoryLabelRemovalPrPending // false) == true' "$cs" >/dev/null 2>&1 || return 0
+  # Same gate as bin/remediate.sh: only a pending removal that is not blocked by an owner hold precedence is checked.
+  if [ "$(jq -r '.onHold // false' "$cs" 2>/dev/null)" = true ] \
+    || [ "$(jq -r '(. as $s | (($s.heldQuestions // []) | type) == "array" and (($s.heldQuestions // []) | length) > 0 and (($s.heldAnswer // "") == ""))' "$cs" 2>/dev/null)" = true ]; then
+    return 0
   fi
-  if ! printf '%s' "$out" | jq -e '.result.issue.identifier' >/dev/null 2>&1; then
-    err "cannot parse Linear issue for $key: $(printf '%s' "$out" | head -c 300)"
+  target=$(jq -r '.factoryLabelRemovalPr // empty' "$cs" 2>/dev/null)
+  recorded=0
+  if [[ "$target" =~ ^[0-9]+$ ]]; then recorded=1; else target=$num; fi
+  view=$(cr_view "$REPO" "$target" labels 2>/dev/null) || { TARGET_PR_HELD=1; return 0; }
+  labels=$(printf '%s' "$view" | jq -r 'if (.labels | type) == "array" then (.labels[]? // empty) else error("bad labels") end' 2>/dev/null) \
+    || { TARGET_PR_HELD=1; return 0; }
+  if printf '%s\n' "$labels" | grep -qx 'security'; then TARGET_PR_HELD=1; return 0; fi
+  marker=$(jq -r '.factoryReleaseReason // empty' "$cs" 2>/dev/null)
+  if printf '%s\n' "$labels" | grep -qx 'needs-human' && [ "$recorded" != 1 ] && [ -z "$marker" ]; then
+    TARGET_PR_HELD=1
+    return 0
   fi
-  labels=$(printf '%s' "$out" | jq -r '.result.issue.labels[]?.name // empty' 2>"$ERRF") \
-    || err "cannot read Linear labels for $key: $(head -c 300 "$ERRF")"
-  printf '%s\n' "$labels" | grep -qx 'security'
+  return 0
+}
+factory_parked_held() { # KEY CS NUM -> 0 when bin/remediate.sh would only report a hold and change nothing
+  local key=$1 cs=$2 num=$3 pending_pr notify_pending
+  jq -e '(.stage // "") == "released" and ((.factoryReleaseReason // "") != "")' "$cs" >/dev/null 2>&1 || return 1
+  if [ "$(jq -r '.onHold // false' "$cs" 2>/dev/null)" = true ]; then return 0; fi
+  if [ "$(jq -r '(. as $s | (($s.heldQuestions // []) | type) == "array" and (($s.heldQuestions // []) | length) > 0 and (($s.heldAnswer // "") == ""))' "$cs" 2>/dev/null)" = true ]; then return 0; fi
+  pending_pr=$(jq -r --arg num "$num" '((.factoryLabelRemovalPrPending // false) == true) and ((((.factoryLabelRemovalPr // "") | tostring) as $p | (($p | test("^[0-9]+$")) | not) or ($p == $num)))' "$cs" 2>/dev/null) || pending_pr=false
+  if [ -n "$(jq -r '.ownerAskedAt // empty' "$cs" 2>/dev/null)" ] && [ "$pending_pr" != true ]; then return 0; fi
+  check_pending_pr_target "$key" "$cs" "$num"
+  [ "$TARGET_PR_HELD" = 1 ] && return 0
+  # An unfinished owner notification is retried before remediate reads the Linear labels, so let that wake through.
+  notify_pending=$(jq -r '
+    ((.ownerAskLabelPending // false) == true or (.ownerAskCommentPending // false) == true)
+    and (.onHold != true)
+    and ((.ownerAskedAt // "") == "")
+    and (((((.heldQuestions // []) | type) == "array") and (((.heldQuestions // []) | length) > 0) and ((.heldAnswer // "") == "")) | not)
+  ' "$cs" 2>/dev/null) || notify_pending=false
+  [ "$notify_pending" = true ] && return 1
+  ensure_ticket_labels "$key"
+  [ "$TICKET_LABELS_OK" = 1 ] || return 0
+  if printf '%s\n' "$TICKET_LABELS" | grep -qx 'security'; then return 0; fi
+  return 1
 }
 
 # Ask the real remediation scripts what they would do. FORGE_READONLY=1 keeps the children read only:
@@ -163,6 +232,7 @@ while IFS= read -r FACTORY_PROJECT; do
     fi
     CS=$(claim_effective_state "$KEY" || true)
     CSTAGE=""
+    reset_claim_checks
     if [ "$PR_NEEDS_HUMAN" = 1 ]; then
       # The label is factory-added only with the factory release marker or a pending pull request label removal, and no
       # owner hold or asked owner question taking precedence (the same gate bin/remediate.sh applies). Missing or
@@ -219,9 +289,16 @@ while IFS= read -r FACTORY_PROJECT; do
                       | (($p | test("^[0-9]+$")) | not) or ($p == $num)))))
       ' "$CS" 2>/dev/null) || PENDING_LABEL_REMOVAL=false
       if [ "$PENDING_LABEL_REMOVAL" = true ]; then
-        # A security-held Linear ticket keeps precedence: bin/remediate.sh skips the pending removal retry and keeps
-        # the record, so the pending record alone must not wake the sweep for that ticket.
-        if ! ticket_has_security "$KEY"; then exit 0; fi
+        # Match bin/remediate.sh: the removal target's own labels are checked first, then the Linear ticket labels.
+        # A target security or owner hold, unreadable target labels, or a Linear security hold or unreadable orca
+        # read means remediate only reports or skips and changes nothing, so stay quiet and skip this pull request.
+        check_pending_pr_target "$KEY" "$CS" "$NUM"
+        if [ "$TARGET_PR_HELD" = 1 ]; then i=$((i+1)); continue; fi
+        ensure_ticket_labels "$KEY"
+        if [ "$TICKET_LABELS_OK" != 1 ] || printf '%s\n' "$TICKET_LABELS" | grep -qx 'security'; then
+          i=$((i+1)); continue
+        fi
+        exit 0
       fi
       CSTAGE=$(jq -r '.stage // empty' "$CS" 2>"$ERRF") || err "cannot read claim state for $KEY: $(head -c 300 "$ERRF")"
       # A bot code review inside its reply window is healthy work in flight (the same BOTWAIT guard as recover.sh):
@@ -242,19 +319,32 @@ while IFS= read -r FACTORY_PROJECT; do
       fi
     fi
     MERGEABLE=$(printf '%s\n' "$PR" | jq -r '.mergeable // empty') || err "cannot read mergeability of $REPO#$NUM"
-    case "$MERGEABLE" in conflict|behind|unknown) exit 0;; esac
+    case "$MERGEABLE" in
+      conflict|behind|unknown)
+        if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
+        exit 0;;
+    esac
     CHECKS=$(cr_checks "$REPO" "$NUM" 2>"$ERRF"); RC=$?
     # GitLab's FG_CHECKS_FATAL (3) is a permanent, actionable CI failure (a pipeline that ended with no jobs, or
     # CI switched off), not a transient read error: wake the sweep so remediation can run instead of exiting 2.
-    if [ "$FORGE" = gitlab ] && [ $RC -eq "${FG_CHECKS_FATAL:-3}" ]; then exit 0; fi
+    if [ "$FORGE" = gitlab ] && [ $RC -eq "${FG_CHECKS_FATAL:-3}" ]; then
+      if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
+      exit 0
+    fi
     [ $RC -eq 0 ] || { MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cr_checks failed for $REPO#$NUM (exit $RC): $MSG"; }
     FAIL=$(printf '%s\n' "$CHECKS" | jq -r 'if type=="array" then any(.[]; (.state // "") == "fail") else error("not an array") end' 2>"$ERRF") || err "cannot parse checks for $REPO#$NUM: $(head -c 300 "$ERRF")"
-    [ "$FAIL" = true ] && exit 0
+    if [ "$FAIL" = true ]; then
+      if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
+      exit 0
+    fi
     THREADS=$(cr_unresolved_threads "$REPO" "$NUM" 2>"$ERRF"); RC=$?
     [ $RC -eq 0 ] || { MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cr_unresolved_threads failed for $REPO#$NUM (exit $RC): $MSG"; }
     THREADS=$(printf '%s\n' "$THREADS" | tr -d '[:space:]')
     case "$THREADS" in ''|*[!0-9]*) err "cannot parse unresolved thread count for $REPO#$NUM: $THREADS";; esac
-    [ "$THREADS" -gt 0 ] && exit 0
+    if [ "$THREADS" -gt 0 ]; then
+      if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
+      exit 0
+    fi
     # A fixable change-requested review (from anyone other than the factory account) must wake the sweep even when
     # checks pass, there are no unresolved threads and the awaiting-merge-approval label suppresses the old-head wake.
     if [ -n "$CS" ]; then
@@ -286,7 +376,9 @@ while IFS= read -r FACTORY_PROJECT; do
                     CR_TOKEN=$(printf '%s' "$CR_REV" | jq -c '{login, state, at: (.at // ""), id: (.id // "")}' | shasum -a 256 | cut -c1-16)
                     case " $HANDLED_CR " in *" $CR_TOKEN "*) ;; *) CR_UNHANDLED=1;; esac
                   done < <(printf '%s' "$CR_JSON" | jq -c '.[]')
-                  [ "$CR_UNHANDLED" = 1 ] && exit 0
+                  if [ "$CR_UNHANDLED" = 1 ]; then
+                    if [ -z "$CS" ] || ! factory_parked_held "$KEY" "$CS" "$NUM"; then exit 0; fi
+                  fi
                 fi
               fi
             fi
@@ -307,7 +399,10 @@ while IFS= read -r FACTORY_PROJECT; do
       NOW=$(date -u +%s)
       # A factory-parked needs-human pull request with no fixable blocker must not wake on an old head alone:
       # remediate has nothing to do for it, so it would wake every sweep. A real blocker already exited above.
-      if [ $((NOW - P_EPOCH)) -gt 7200 ] && ! printf '%s\n' "$LABELS" | grep -qxF "$AWAITING" && [ "$PR_NEEDS_HUMAN" != 1 ]; then exit 0; fi
+      if [ $((NOW - P_EPOCH)) -gt 7200 ] && ! printf '%s\n' "$LABELS" | grep -qxF "$AWAITING" && [ "$PR_NEEDS_HUMAN" != 1 ]; then
+        if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
+        exit 0
+      fi
     fi
     i=$((i+1))
   done
