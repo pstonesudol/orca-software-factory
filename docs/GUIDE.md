@@ -114,7 +114,7 @@ The owner approves each install on its Linear ticket by adding the label `instal
 
 [Static view: what happens at merge approval](assets/merge-approval.still.svg)
 
-Each repository under `repositories` may also set its own `allowBotMerge` (true or false). Both the global switch and the repository value must allow a merge, so a repository can be stricter than the global switch, never looser. A missing repository value follows the global switch, so existing policies work unchanged, and any unreadable or invalid value means no merge. With the global `merge.allowBotMerge` off, or the repository's own `allowBotMerge` false, the factory never merges: `bin/merge.sh` checks the policy before every merge and stops at the ready-for-approval step instead. A repository set to false still builds, reviews and readies the PR, then stops and says the owner merges by hand; `merge-approved`, `/merge` and the ticket label `auto-merge-ok` do not override it, and a policy change during the wait counts on the next check. A PR merged by hand in a forbidden repository still finishes its ticket.
+Each repository under `repositories` may also set its own `allowBotMerge` (true or false). Both the global switch and the repository value must allow a merge, so a repository can be stricter than the global switch, never looser. A missing repository value follows the global switch, so existing policies work unchanged, and any unreadable or invalid value means no merge. With the global `merge.allowBotMerge` off, or the repository's own `allowBotMerge` false, the factory never merges: `bin/merge.sh` checks the policy before every merge and stops at the ready-for-approval step instead. A repository set to false still builds, reviews and readies the PR, then stops and says the owner merges by hand; `merge-approved`, `/merge` and the ticket label `auto-merge-ok` do not override it, and a policy change during the wait counts on the next check. A PR merged by hand in a forbidden repository still finishes its ticket. With bot merging off, `bin/merge.sh` never starts the optional `preMergeStatus` run (it never adds the label), so once `tests macOS` is required the owner must add the `ci: macos` label to the pull request by hand before merging. Setting `preMergeStatus` in the running policy and adding `tests macOS` to the required checks in branch protection are both owner actions, not part of the example policy.
 
 Rebuild it with `bash docs/assets/build-merge-approval.sh` (Node 20.11+, npm, jq; pins openflowkit 0.3.0). It regenerates the three SVGs from docs/assets/src/merge-approval.ofk.
 
@@ -146,8 +146,9 @@ Software Factory runs its scripts from (a GitHub checkout); `glab api ... --host
 all, so nothing in this layer depends on the caller's current directory. The merge endpoint (`PUT
 .../merge_requests/:iid/merge`) is always sent `squash: true` and the exact reviewed `sha`, with no
 `merge_when_pipeline_succeeds` field at all (there is no auto-merge any more, now that this is a plain API call
-instead of glab's own CLI, which defaulted it on in 1.134.0), to pin the merge to the commit that was reviewed, which
-GitHub's `gh pr merge` already does implicitly through the merge queue's own re-checks. GitLab's `/merge` note is a
+instead of glab's own CLI, which defaulted it on in 1.134.0), to pin the merge to the commit that was reviewed;
+on GitHub `bin/merge.sh` passes the verified head to `gh pr merge --match-head-commit`, and both forges refuse
+(exit 6) when the head moves after the `preMergeStatus` gate passed. GitLab's `/merge` note is a
 built-in quick action that
 merges the request on its own, so `merge.approval.command` defaults to a plain word (`factory-approve`) on a GitLab
 repository instead of GitHub's default `/merge`. The command can also be set per repository
