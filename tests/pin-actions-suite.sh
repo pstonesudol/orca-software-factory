@@ -10,13 +10,15 @@ ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1
 
 # scan_workflow FILE   print one line per action not pinned to a full 40-char SHA.
 scan_workflow() { # FILE
-  local file="$1" line no=0 value
+  local file="$1" line no=0 code value
   while IFS= read -r line || [ -n "$line" ]; do
     no=$((no+1))
-    [[ "$line" =~ ^[[:space:]]*(-[[:space:]]+)?uses: ]] || continue
-    value="${line#*uses:}"
-    value="${value%%#*}"
-    value="$(printf '%s' "$value" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    code="${line%%#*}"
+    # Match a uses key at the start or after a non-word character so statuses: is not mistaken for uses:,
+    # and flow style steps such as - {uses: x@v4} are scanned too.
+    [[ "$code" =~ (^|[^[:alnum:]_-])uses: ]] || continue
+    value="${code#*uses:}"
+    value="$(printf '%s' "$value" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]},].*$//' -e 's/^"//' -e 's/"$//')"
     [ -n "$value" ] || continue
     case "$value" in
       ./*) continue ;;
@@ -93,6 +95,27 @@ fixture statuses 'jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0'
 out="$(scan_dir "$T/statuses" || true)"
 ok "a permissions statuses: line is not mistaken for a uses key" '[ -z "$out" ]'
+
+fixture flow 'jobs:
+  tests:
+    steps:
+      - {uses: actions/checkout@v4}'
+out="$(scan_dir "$T/flow" || true)"
+ok "fails for a floating action in a flow style step" '[ -n "$out" ] && printf "%s\n" "$out" | grep -q "workflow.yml:4:"'
+
+fixture flowpinned 'jobs:
+  tests:
+    steps:
+      - {uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262}'
+out="$(scan_dir "$T/flowpinned" || true)"
+ok "passes for a pinned action in a flow style step" '[ -z "$out" ]'
+
+fixture mixedflow 'jobs:
+  tests:
+    steps:
+      - {name: Checkout, uses: actions/checkout@v4}'
+out="$(scan_dir "$T/mixedflow" || true)"
+ok "fails for a floating action after another key in a flow style step" '[ -n "$out" ] && printf "%s\n" "$out" | grep -q "workflow.yml:4:"'
 
 fixture mixed 'jobs:
   tests:
