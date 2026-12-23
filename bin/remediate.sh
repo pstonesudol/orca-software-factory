@@ -14,9 +14,10 @@
 # factoryReleaseReason marker recorded on the claim at release time, so fixable work the factory parked itself restarts
 # when attempts remain; that factory-added label is removed when the fix worker starts. A failed ticket or pull request
 # label removal is recorded on the claim (factoryLabelRemovalTicketPending, factoryLabelRemovalPrPending and
-# factoryLabelRemovalPr) and retried on a later sweep, and that pending record proves the label is factory-added so it
-# is never read as an owner hold. security, an owner hold after the marker, or needs-human without the marker or a
-# pending removal all stay owner-only. --dry writes nothing, including no pending record and no label retry.
+# factoryLabelRemovalPr) and retried on a later sweep; each pending record proves only its own label is factory-added so
+# it is never read as an owner hold, and a pending removal is skipped and cleared once an owner ask starts so the
+# escalation label is never removed. security, an owner hold after the marker, or needs-human without the marker or its
+# own pending removal all stay owner-only. --dry writes nothing, including no pending record and no label retry.
 # Exit codes: 0 for every reported, started, asked or skipped item. 2 only when the script itself cannot run.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
@@ -106,6 +107,14 @@ reconcile_pending_updates() { # KEY: under the held claim lock, fold journaled p
 ask_owner() {
   local k=$1 pr=$2 blocker=$3 a=$4 url lp cp
   if [ "$DRY" = 1 ]; then echo "WOULD ask the owner for $k: $a of $MAXA fix attempts used, blocker: $blocker"; return 0; fi
+  # Once the ticket is handed to the owner the needs-human label belongs to the owner ask, not to an earlier factory
+  # removal that still owed a retry: clear any pending removal record so no later sweep removes that label.
+  if [ "$(jq -r '.factoryLabelRemovalTicketPending // false' "$F")" = true ] || [ "$(jq -r '.factoryLabelRemovalPrPending // false' "$F")" = true ]; then
+    "$SF/bin/claimctl.sh" set-field "$k" factoryLabelRemovalTicketPending false
+    "$SF/bin/claimctl.sh" set-field "$k" factoryLabelRemovalPrPending false
+    "$SF/bin/claimctl.sh" set-field "$k" factoryLabelRemovalPr null
+    log "$k" remediate "cleared pending factory label removal for $k; the owner ask keeps the needs-human label"
+  fi
   "$SF/bin/claimctl.sh" set-field "$k" ownerAskBlocker "$blocker"
   url=$(change_request_url "$pr")
   lp=$(jq -r 'if has("ownerAskLabelPending") then (.ownerAskLabelPending|tostring) else "true" end' "$F")
@@ -206,8 +215,28 @@ while [ "$i" -lt "$COUNT" ]; do
   OWNER_HELD=0
   if [ "$(jq -r '.onHold // false' "$F")" = true ] \
     || [ -n "$(jq -r '.ownerAskedAt // empty' "$F")" ] \
+    || [ "$(jq -r '.ownerAskLabelPending // false' "$F")" = true ] \
+    || [ "$(jq -r '.ownerAskCommentPending // false' "$F")" = true ] \
     || [ "$(jq -r '(. as $s | (($s.heldQuestions // []) | type) == "array" and (($s.heldQuestions // []) | length) > 0 and (($s.heldAnswer // "") == ""))' "$F" 2>/dev/null)" = true ]; then
     OWNER_HELD=1
+  fi
+  TICKET_LABELS_READ=0
+  LJ=""
+  LLABELS=""
+  # security keeps precedence over a pending factory label removal: check the Linear labels before any retry removes
+  # needs-human from a security ticket.
+  if [ "$OWNER_HELD" = 0 ] && { [ "$PENDING_TICKET_LABEL" = true ] || [ "$PENDING_PR_LABEL" = true ]; }; then
+    LJ=$(retry orca linear issue "$K" --json 2>/dev/null)
+    if ! printf '%s' "$LJ" | jq -e '.result.issue.identifier' >/dev/null 2>&1; then
+      echo "skip $K PR $PR: could not read the Linear labels of $K"
+      log "$K" remediate "could not read the Linear labels of $K, skipping PR $PR"
+      unlock_claim; continue
+    fi
+    TICKET_LABELS_READ=1
+    LLABELS=$(printf '%s' "$LJ" | jq -r '.result.issue.labels[]?.name // empty')
+    if printf '%s\n' "$LLABELS" | grep -qx 'security'; then
+      echo "report $K PR $PR: owner-only hold (Linear ticket label security)"; unlock_claim; continue
+    fi
   fi
   if [ "$DRY" = 1 ]; then
     if [ "$OWNER_HELD" = 0 ] && { [ "$PENDING_TICKET_LABEL" = true ] || [ "$PENDING_PR_LABEL" = true ]; }; then
@@ -242,8 +271,6 @@ while [ "$i" -lt "$COUNT" ]; do
       fi
     fi
   fi
-  FACTORY_LABEL_PENDING=0
-  if [ "$PENDING_TICKET_LABEL" = true ] || [ "$PENDING_PR_LABEL" = true ]; then FACTORY_LABEL_PENDING=1; fi
   if [ "$PR_LABEL_REMOVED" = 1 ]; then PR_NEEDS_HUMAN=0; fi
   STAGE=$(jq -r .stage "$F")
   FACTORY_RELEASE_REASON=$(jq -r '.factoryReleaseReason // empty' "$F")
@@ -286,24 +313,26 @@ while [ "$i" -lt "$COUNT" ]; do
     ask_owner "$K" "$PR" "$(jq -r '.ownerAskBlocker // empty' "$F")" "$(( $(jq -r '.attempts // 0' "$F") + PENDING_ATTEMPTS ))"
     unlock_claim; continue
   fi
-  if [ "$PR_NEEDS_HUMAN" = 1 ] && [ -z "$FACTORY_RELEASE_REASON" ] && [ "$FACTORY_LABEL_PENDING" != 1 ]; then
+  if [ "$PR_NEEDS_HUMAN" = 1 ] && [ -z "$FACTORY_RELEASE_REASON" ] && [ "$PENDING_PR_LABEL" != true ]; then
     echo "report $K PR $PR: labeled needs-human (no factory release marker)"
     unlock_claim; continue
   fi
-  LJ=$(retry orca linear issue "$K" --json 2>/dev/null)
-  if ! printf '%s' "$LJ" | jq -e '.result.issue.identifier' >/dev/null 2>&1; then
-    echo "skip $K PR $PR: could not read the Linear labels of $K"
-    log "$K" remediate "could not read the Linear labels of $K, skipping PR $PR"
-    unlock_claim; continue
+  if [ "$TICKET_LABELS_READ" = 0 ]; then
+    LJ=$(retry orca linear issue "$K" --json 2>/dev/null)
+    if ! printf '%s' "$LJ" | jq -e '.result.issue.identifier' >/dev/null 2>&1; then
+      echo "skip $K PR $PR: could not read the Linear labels of $K"
+      log "$K" remediate "could not read the Linear labels of $K, skipping PR $PR"
+      unlock_claim; continue
+    fi
+    LLABELS=$(printf '%s' "$LJ" | jq -r '.result.issue.labels[]?.name // empty')
   fi
-  LLABELS=$(printf '%s' "$LJ" | jq -r '.result.issue.labels[]?.name // empty')
   if printf '%s\n' "$LLABELS" | grep -qx 'security'; then
     echo "report $K PR $PR: owner-only hold (Linear ticket label security)"; unlock_claim; continue
   fi
   TICKET_NEEDS_HUMAN=0
   if printf '%s\n' "$LLABELS" | grep -qx 'needs-human'; then TICKET_NEEDS_HUMAN=1; fi
   if [ "$TICKET_LABEL_REMOVED" = 1 ]; then TICKET_NEEDS_HUMAN=0; fi
-  if [ "$TICKET_NEEDS_HUMAN" = 1 ] && [ -z "$FACTORY_RELEASE_REASON" ] && [ "$FACTORY_LABEL_PENDING" != 1 ]; then
+  if [ "$TICKET_NEEDS_HUMAN" = 1 ] && [ -z "$FACTORY_RELEASE_REASON" ] && [ "$PENDING_TICKET_LABEL" != true ]; then
     echo "report $K PR $PR: owner-only hold (Linear ticket label)"; unlock_claim; continue
   fi
   # A changes-requested review is treated as handled only once the PR head has moved past the head seen when the fix

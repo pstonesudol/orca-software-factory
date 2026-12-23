@@ -639,6 +639,83 @@ ok "the dry run calls no Linear or pull request label removal" "! grep -q 'linea
 ok "the dry run reports the pending retry and a fix worker would start" "grep -q 'WOULD retry the factory-added needs-human label removal' '$T/log/out' && grep -q 'WOULD start a fix worker' '$T/log/out'"
 rm -f "$STUB_LINEAR_LABELS_FILE"
 
+echo "--- 27g: a ticket pending label removal does not vouch for an owner-added pull request needs-human label"
+claim released 0
+jq '.factoryLabelRemovalTicketPending=true' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '["needs-human"]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_LABEL_FAIL=1 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "no fix worker is started for the owner pull request label" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "the owner pull request label is not removed" "! grep -q -- '--remove-label needs-human' '$STUB_LOG'"
+ok "the pull request label is reported as an owner hold" "grep -q 'labeled needs-human (no factory release marker)' '$T/log/out'"
+ok "the pending ticket record is kept" "jq -e '.factoryLabelRemovalTicketPending==true' '$F' >/dev/null"
+
+echo "--- 27h: a pull request pending label removal does not vouch for an owner-added ticket needs-human label"
+claim released 0
+jq '.factoryLabelRemovalPrPending=true | .factoryLabelRemovalPr=5' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '["needs-human"]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_PR_LABEL_REMOVE_FAIL=1 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "no fix worker is started for the owner ticket label" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "the owner ticket label is reported as an owner-only hold" "grep -q 'owner-only hold (Linear ticket label)' '$T/log/out'"
+ok "the owner ticket label is not removed" "! grep -q '^orca linear label remove' '$STUB_LOG'"
+ok "the pending pull request record is kept" "jq -e '.factoryLabelRemovalPrPending==true' '$F' >/dev/null"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+
+echo "--- 27i: a pending label removal is not retried once an owner ask has started, and the record is cleared"
+claim released 2
+jq '.factoryLabelRemovalTicketPending=true | .ownerAskLabelPending=false | .ownerAskCommentPending=true | .ownerAskBlocker="1 unresolved review thread(s)"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "the escalation needs-human label is not removed" "! grep -q 'linear label remove' '$STUB_LOG'"
+ok "the pending label removal record is cleared once the owner ask starts" "jq -e '(.factoryLabelRemovalTicketPending // false) == false' '$F' >/dev/null"
+ok "the pending owner comment is retried and ownerAskedAt is recorded" "grep -q 'linear comment add ENG-1' '$STUB_LOG' && jq -e '.ownerAskedAt != null' '$F' >/dev/null"
+ok "no worker is started" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+
+echo "--- 27j: the security ticket label keeps precedence over a pending factory label removal retry"
+claim released 0
+jq '.factoryLabelRemovalTicketPending=true | .factoryLabelRemovalPrPending=true | .factoryLabelRemovalPr=5' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+echo '[{"name":"security"},{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '["needs-human"]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "no factory label removal is attempted on a security ticket" "! grep -q 'linear label remove' '$STUB_LOG' && ! grep -q -- '--remove-label needs-human' '$STUB_LOG'"
+ok "no fix worker is started for a security ticket" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "the security hold is reported" "grep -q 'owner-only hold (Linear ticket label security)' '$T/log/out'"
+ok "the pending label removal records are kept" "jq -e '.factoryLabelRemovalTicketPending==true and .factoryLabelRemovalPrPending==true' '$F' >/dev/null"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+
+echo "--- 27k: a pending label removal is journaled when the claim lock is busy and reconciles on a later sweep"
+claim released 0
+jq '.factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$SFT/bin/run.sh" "$T/run.sh.real"
+cat > "$SFT/bin/run.sh" <<'EOS'
+#!/bin/bash
+. "$(dirname "$0")/lib.sh"
+"$SF/bin/claimctl.sh" lock "$1" || exit $?
+orca orchestration worker-start --worktree test --agent opencode --model test --spec-file /dev/null --for exit --timeout-ms 1 --json >/dev/null 2>&1
+exit 0
+EOS
+chmod +x "$SFT/bin/run.sh"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_LABEL_FAIL=1 run)
+cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+"$SFT/bin/lock.sh" release "claim-test-app-ENG-1"
+ok "exits 0" "[ $rc = 0 ]"
+ok "a worker is still started" "grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "the pending Linear label removal is journaled while the claim lock is held" "find '$SFT/state/claims/test-app/ENG-1/pending-updates' -name '*.json' -exec grep -l 'factoryLabelRemovalTicketPending' {} + 2>/dev/null | grep -q ."
+ok "the pending record is only journaled and not written to state.json" "jq -e '(.factoryLabelRemovalTicketPending // false) == false' '$F' >/dev/null"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "the next sweep reconciles the journaled pending record and retries the removal" "jq -e '(.factoryLabelRemovalTicketPending // false) == false' '$F' >/dev/null && grep -q '^orca linear label remove ENG-1 --label needs-human' '$STUB_LOG'"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
 echo "--- 28: owner holds are not restarted, even with a factory release marker"
 claim released 0
 jq '.factoryReleaseReason="stage review made no progress" | .onHold=true' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
