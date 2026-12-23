@@ -139,6 +139,8 @@ reject "missing --sha256" --version "$V" --url "$URL"
 reject "an http:// URL" --version "$V" --url "http://example.com/orca-factory.tar.gz" --sha256 "$SHA"
 reject "a URL with a double quote" --version "$V" --url "https://example.com/a\"b.tar.gz" --sha256 "$SHA"
 reject "a URL with a #{ sequence" --version "$V" --url 'https://example.com/a#{b.tar.gz' --sha256 "$SHA"
+reject "a URL with a #$ sequence" --version "$V" --url 'https://example.com/a#$b.tar.gz' --sha256 "$SHA"
+reject "a URL with a #@ sequence" --version "$V" --url 'https://example.com/a#@b.tar.gz' --sha256 "$SHA"
 reject "a URL with a space" --version "$V" --url "https://example.com/a b.tar.gz" --sha256 "$SHA"
 reject "an unknown argument" --version "$V" --url "$URL" --sha256 "$SHA" --bogus
 

@@ -73,11 +73,11 @@ if [ -z "$URL" ]; then
   URL="https://github.com/pstonesudol/orca-software-factory/releases/download/v$VERSION/orca-factory-$VERSION.tar.gz"
 fi
 case "$URL" in
-  *[[:space:]]*|*"'"*|*'"'*|*'\'*|*'`'*|*'#{'*)
+  *[[:space:]]*|*"'"*|*'"'*|*'\'*|*'`'*|*'#{'*|*'#$'*|*'#@'*)
     bad_usage "--url contains characters that cannot be embedded in the formula";;
 esac
 URL_RE='^(https|file)://[A-Za-z0-9._~:/?#@!$&()*+,;=%-]+$'
-[[ "$URL" =~ $URL_RE ]] || bad_usage "--url must be an https:// or file:// address without quotes, backslashes, backticks, #{ or whitespace"
+[[ "$URL" =~ $URL_RE ]] || bad_usage "--url must be an https:// or file:// address without quotes, backslashes, backticks, #{, #$, #@ or whitespace"
 
 emit_formula() {
   cat <<EOF
