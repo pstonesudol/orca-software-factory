@@ -14,7 +14,9 @@
 # an active CI wait exemption is recorded on the claim so recover.sh preserves it through the following sweep.
 # Before a stage timeout releases an ordinary claim, the claim's worker is probed: a live worker with recent activity
 # is kept (limits.workerSilenceMinutes, default 30) up to a hard cap (limits.workerHardCapMinutes, default 180), while
-# an exited, missing or silent worker is stopped and released. Activity "done" counts as finished only when the
+# an exited, missing or silent worker is stopped and released. A live worker with activity "working" and a non-empty
+# projection.stage.backgroundWait is treated as active even when its last observation is old, so a long background
+# command is not mistaken for silence; the hard cap still releases it. Activity "done" counts as finished only when the
 # dispatch is also completed or failed; otherwise the silence limit applies. An unreadable worker status keeps the
 # claim for one sweep and releases on the next, and a sweep that skips the probe clears the stale retry counter. The
 # hard cap is checked before the fresh push and pending-CI exemptions, so a worker that keeps pushing or waiting on
@@ -63,6 +65,22 @@ worker_gate() { # K F STAGE IDLE_AGE DRY
         log "$K" watchdog "worker $D has finished (activity done)"
         return 0;;
     esac
+  fi
+  if [ "$WORKER_STATUS" = live ] && [ "$WORKER_ACTIVITY" = "working" ] && [ "${WORKER_BG_WAIT:-0}" = 1 ]; then
+    # A long background command freezes evidence.lastObservedAt while the worker is still working.
+    FAILS=$(jq -r '.workerProbeFails // 0' "$F" 2>/dev/null)
+    case "$FAILS" in ''|*[!0-9]*) FAILS=0;; esac
+    if [ "$FAILS" != 0 ]; then
+      if [ "$DRY" = 1 ]; then
+        echo "WOULD clear stale worker probe failure for $K: worker $D is live and active on backgroundWait"
+      else
+        "$SF/bin/claimctl.sh" set-field "$K" workerProbeFails 0 >/dev/null 2>&1
+      fi
+    fi
+    REASON="stage $S idle ${N}m but worker $D is live and active on backgroundWait, not released"
+    echo "ok $K: $REASON"
+    log "$K" watchdog "$REASON"
+    return 1
   fi
   if [ "$WORKER_STATUS" = live ] && [ -n "$WORKER_SILENT_MIN" ]; then
     if [ "$WORKER_SILENT_MIN" -le "$WORKER_SILENCE" ]; then
