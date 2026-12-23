@@ -46,6 +46,7 @@ resolve-threads-suite	21
 review-comment-suite	4
 review-suite	41
 run-suite	19
+score-failures-suite	1
 score-summary-suite	1
 shard-suites-suite	1
 skip-suite	9
