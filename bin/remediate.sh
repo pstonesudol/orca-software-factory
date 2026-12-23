@@ -17,7 +17,8 @@
 # factoryReleaseReason marker recorded on the claim at release time, so fixable work the factory parked itself restarts
 # when attempts remain; that factory-added label is removed when the fix worker starts. A failed ticket or pull request
 # label removal is recorded on the claim (factoryLabelRemovalTicketPending, factoryLabelRemovalPrPending and
-# factoryLabelRemovalPr) and retried on a later sweep; each pending record proves only its own label is factory-added so
+# factoryLabelRemovalPr) and retried on a later sweep; the retry validates the Linear labels with linear_issue_labels
+# and skips when they cannot be read, each pending record proves only its own label is factory-added so
 # it is never read as an owner hold, a pull request pending record matches only the pull request it names, and a
 # pending ticket removal is skipped and cleared once an owner ask starts so the escalation ticket label is never
 # removed while a pending pull request removal is kept and retried after an owner ask because ask_owner never owns the
@@ -331,12 +332,11 @@ while [ "$i" -lt "$COUNT" ]; do
   if { [ "$PENDING_PR_LABEL" = true ] && [ "$HOLD_PRECEDENCE" = 0 ]; } \
     || { [ "$OWNER_HELD" = 0 ] && [ "$PENDING_TICKET_LABEL" = true ]; }; then
     LJ=$(retry orca linear issue "$K" --json 2>/dev/null)
-    if ! printf '%s' "$LJ" | jq -e '.result.issue.identifier' >/dev/null 2>&1; then
+    if [ -z "$LJ" ] || ! LLABELS=$(linear_issue_labels "$LJ"); then
       echo "skip $K PR $PR: could not read the Linear labels of $K"
-      log "$K" remediate "could not read the Linear labels of $K, skipping PR $PR"
+      [ "$DRY" = 1 ] || log "$K" remediate "could not read the Linear labels of $K, skipping PR $PR"
       unlock_claim; continue
     fi
-    LLABELS=$(printf '%s' "$LJ" | jq -r '.result.issue.labels[]?.name // empty')
     if printf '%s\n' "$LLABELS" | grep -qx 'security'; then
       echo "report $K PR $PR: owner-only hold (Linear ticket label security)"; unlock_claim; continue
     fi

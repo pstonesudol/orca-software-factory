@@ -793,6 +793,43 @@ ok "no worker is started and the pending record is kept when the target labels c
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 "$SFT/bin/lock.sh" release pr-6 >/dev/null 2>&1
 
+echo "--- 27o: the early retry skips a ticket whose labels field is missing instead of treating it as empty"
+claim released 0
+jq '.factoryLabelRemovalTicketPending=true' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LABELS_FILE" "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_RAW='{"result":{"issue":{"identifier":"ENG-1","title":"Fix","state":{"name":"In Progress"}}}}' run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "no needs-human label removal is attempted when the labels field is missing" "! grep -q '^orca linear label remove' '$STUB_LOG'"
+ok "the unreadable label skip is reported" "grep -q 'skip ENG-1 PR 5: could not read the Linear labels of ENG-1' '$T/log/out'"
+ok "the pending ticket label removal record is kept" "jq -e '.factoryLabelRemovalTicketPending==true' '$F' >/dev/null"
+ok "no fix worker is started" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+echo "--- 27p: the early retry treats string labels with security as a security hold"
+claim released 0
+jq '.factoryLabelRemovalTicketPending=true' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LABELS_FILE" "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_RAW='{"result":{"issue":{"identifier":"ENG-1","title":"Fix","labels":["security","needs-human"],"state":{"name":"In Progress"}}}}' run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "no needs-human label removal is attempted on a security ticket with string labels" "! grep -q '^orca linear label remove' '$STUB_LOG'"
+ok "the security hold is reported" "grep -q 'owner-only hold (Linear ticket label security)' '$T/log/out'"
+ok "the pending ticket label removal record is kept" "jq -e '.factoryLabelRemovalTicketPending==true' '$F' >/dev/null"
+ok "no fix worker is started" "! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+echo "--- 27q: --dry with unreadable Linear labels writes nothing"
+claim released 0
+jq '.factoryLabelRemovalTicketPending=true' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LABELS_FILE" "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$F" "$T/claim.before"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_FAIL=1 run_dry)
+ok "exits 0" "[ $rc = 0 ]"
+ok "the dry run leaves the claim byte-for-byte unchanged" "cmp -s '$F' '$T/claim.before'"
+ok "the dry run writes nothing to the factory log" "[ ! -s '$SFT/logs/factory.jsonl' ]"
+ok "the dry run reports the unreadable Linear labels skip" "grep -q 'skip ENG-1 PR 5: could not read the Linear labels of ENG-1' '$T/log/out'"
+ok "the dry run calls no Linear label removal" "! grep -q 'linear label remove' '$STUB_LOG'"
+
 echo "--- 27k: a pending label removal is journaled when the claim lock is busy and reconciles on a later sweep"
 claim released 0
 jq '.factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
