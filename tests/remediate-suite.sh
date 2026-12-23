@@ -699,8 +699,8 @@ jq '.limits.maxConcurrentImplementations=1' "$SFT/intake-policy.json" > "$T/pol"
 prlist "[$(entry 5 factory/ENG-1 '[]' clean), $(entry 6 factory/ENG-2 '[]' clean)]"
 mkdir -p "$T/slot"
 : > "$T/slot/summary"; : > "$T/slot/runs"
-export SLOT_SUMMARY_FILE="$T/slot/summary" SLOT_SENTINEL="$T/slot/sentinel" SLOT_NESTED_OUT="$T/slot/nested-out" SLOT_RUN_LOG="$T/slot/runs"
-export SLOT_NESTED_PRLIST="[$(entry 6 factory/ENG-2 '[]' clean)]"
+SLOT_NESTED_PRLIST="[$(entry 6 factory/ENG-2 '[]' clean)]"
+export SLOT_SUMMARY_FILE="$T/slot/summary" SLOT_SENTINEL="$T/slot/sentinel" SLOT_NESTED_OUT="$T/slot/nested-out" SLOT_RUN_LOG="$T/slot/runs" SLOT_NESTED_PRLIST
 cp "$SFT/bin/run.sh" "$T/run.sh.real"
 cat > "$SFT/bin/run.sh" <<'EOS'
 #!/bin/bash
