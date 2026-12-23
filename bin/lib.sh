@@ -107,16 +107,23 @@ linear_issue_labels() { # JSON
 # prints the WOULD line and changes nothing. Otherwise it clears the five owner
 # ask fields and resets attempts to 0 in one write.
 handback_check() { # KEY FILE DRY
-  local key=$1 file=$2 dry=${3:-0} out labels
+  local key=$1 file=$2 dry=${3:-0} out labels state
   if jq -e '.ownerAskLabelPending == true' "$file" >/dev/null 2>&1; then return 1; fi
   if ! jq -e '((.ownerAskedAt // "") != "") or (.ownerAskCommentPending == true)' "$file" >/dev/null 2>&1; then
     return 1
   fi
   out=$(retry orca linear issue "$key" --json 2>/dev/null) || return 2
   labels=$(linear_issue_labels "$out") || return 2
+  state=$(printf '%s' "$out" | jq -r '(.result.issue.state | if type=="object" then .name else . end) // empty' 2>/dev/null)
   SF_HANDBACK_LABELS="$labels"
   SF_HANDBACK_LABELS_KEY="$key"
-  export SF_HANDBACK_LABELS SF_HANDBACK_LABELS_KEY
+  SF_HANDBACK_STATE="$state"
+  export SF_HANDBACK_LABELS SF_HANDBACK_LABELS_KEY SF_HANDBACK_STATE
+  # A finished ticket is never handed back: leave its claim fields untouched for
+  # the caller's finished-ticket gate (remediate.sh reports it and skips).
+  case "$state" in
+    Done|Canceled) return 1;;
+  esac
   if printf '%s\n' "$labels" | grep -qx 'needs-human'; then return 1; fi
   if [ "$dry" = 1 ]; then
     echo "WOULD resume $key: handed back by the owner (needs-human removed)"
