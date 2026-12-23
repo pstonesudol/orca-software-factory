@@ -139,6 +139,37 @@ ok "a timed out wait leaves the claims unchanged" "[ \"\$(tree_stat \"\$SFT/stat
 ok "a timed out wait makes no backup and clears the pause and lock" "! ls -d '$SFT'/backups/update-* >/dev/null 2>&1 && [ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ]"
 ok "a timed out wait leaves the policy bytes unchanged" "cmp -s '$T/pol.timeout.before' '$SFT/intake-policy.json'"
 
+echo "--- poll-seconds longer than the timeout never starts the upgrade"
+reset_template
+fresh hpoll
+append_template bin/merge.sh '# UPDATE POLL TIMEOUT MARKER' "template poll timeout change"
+mk_claim ENG-POLL dev
+env HOME="$HOME" SF_TARGET="$SFT" "$T/template/setup/update.sh" --yes --offline --timeout-minutes 0.02 --poll-seconds 3 </dev/null >"$T/poll.out" 2>&1 &
+pid=$!
+i=0; while ! grep -q 'waiting for running work: ENG-POLL' "$T/poll.out" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+sleep 1.5
+rm_claim ENG-POLL
+wait "$pid"; r=$?
+ok "a poll longer than the timeout gives up instead of upgrading after the deadline" "[ $r = 1 ] && grep -q 'gave up after 0.02 minutes' '$T/poll.out'"
+ok "the timed out poll changed no file and made no backup" "! grep -q 'UPDATE POLL TIMEOUT MARKER' '$SFT/bin/merge.sh' && ! ls -d '$SFT'/backups/update-* >/dev/null 2>&1 && [ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ]"
+
+echo "--- an expired pause stops the upgrade before it starts"
+reset_template
+fresh hexpired
+append_template bin/merge.sh '# UPDATE EXPIRED PAUSE MARKER' "template expired pause change"
+mk_claim ENG-EXP dev
+env HOME="$HOME" SF_TARGET="$SFT" "$T/template/setup/update.sh" --yes --offline --timeout-minutes 5 --poll-seconds 1 </dev/null >"$T/expired.out" 2>&1 &
+pid=$!
+ok "pause appears before the expiry test swaps it" "wait_for_file '$SFT/state/intake-pause.json' 400"
+i=0; while ! grep -q 'waiting for running work: ENG-EXP' "$T/expired.out" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+past=$(utc_ago 5 M)
+owner=$(jq -r '.owner // "unknown"' "$SFT/state/intake-pause.json")
+jq -nc --arg o "$owner" --arg t "$past" '{owner:$o,reason:"expired pause",setAt:$t,expiresAt:$t}' > "$SFT/state/intake-pause.json"
+rm_claim ENG-EXP
+wait "$pid"; r=$?
+ok "an expired pause makes update exit 1 before the upgrade" "[ $r = 1 ] && grep -q 'intake pause is no longer live' '$T/expired.out'"
+ok "an expired pause leaves installed files unchanged with no backup" "! grep -q 'UPDATE EXPIRED PAUSE MARKER' '$SFT/bin/merge.sh' && ! ls -d '$SFT'/backups/update-* >/dev/null 2>&1 && [ ! -d '$SFT/state/locks/install' ]"
+
 echo "--- a failed upgrade restores the backup and prints the restore command"
 reset_template
 fresh hfail

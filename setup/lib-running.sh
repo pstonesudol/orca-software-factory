@@ -3,10 +3,12 @@
 # shellcheck disable=SC2034 # RUNNING_NAMES and PARKED_NAMES are read by the caller after sourcing
 # scan_running_work TARGET sets RUNNING_NAMES and PARKED_NAMES, space separated.
 # A claim is running when it is active and either not parked (onHold or awaiting-approval) or has a
-# live worker: a current dispatchId not recorded stopped, or any pending staleDispatchIds or
-# staleDispatchId entry. Lock directories use lock.sh show when installed so stale locks do not
-# block; directory existence is only the fallback for an install without lock.sh. Legacy literal
-# pr-N directories use the same 90 minute owner age and 10 second ownerless grace as lock.sh show.
+# live worker: a current dispatchId not recorded stopped whose worker-show state is not settled, or
+# any pending staleDispatchIds or staleDispatchId entry whose worker is not settled. A finished
+# worker does not block, but an unreadable or unknown worker state counts as live so the scan fails
+# closed. Lock directories use lock.sh show when installed so stale locks do not block; directory
+# existence is only the fallback for an install without lock.sh. Legacy literal pr-N directories use
+# the same 90 minute owner age and 10 second ownerless grace as lock.sh show.
 
 _scan_iso_to_epoch() { # ISO -> epoch
   date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$1" +%s 2>/dev/null && return 0
@@ -59,25 +61,56 @@ _scan_lock_held() { # TARGET NAME [DIR]
   [ -d "$target/state/locks/$name" ]
 }
 
+_scan_worker_settled() { # DISPATCH: 0 only when worker-show confirms a settled worker, else 1
+  local d=$1 o line state stage detail
+  [ -n "$d" ] || return 1
+  command -v orca >/dev/null 2>&1 || return 1
+  o=$(orca orchestration worker-show --dispatch "$d" --json --full 2>/dev/null) || return 1
+  [ -n "$o" ] || return 1
+  printf '%s' "$o" | jq -e '.ok == true and (.result | type == "object")' >/dev/null 2>&1 || return 1
+  line=$(printf '%s' "$o" | jq -r '
+    [ (.result.worker.state // .result.state // ""),
+      (.result.worker.stage // .result.stage // ""),
+      (.result.projection.stage.detail // .result.stage // "")
+    ] | map(if . == null then "" else tostring end) | join("|")' 2>/dev/null) || return 1
+  IFS='|' read -r state stage detail <<< "$line"
+  case "$state" in succeeded|failed|stopped|abandoned) return 0;; esac
+  case "$stage" in settled|process_stopped|released) return 0;; esac
+  case "$detail" in settled|process_stopped|released) return 0;; esac
+  return 1
+}
+
 scan_running_work() { # TARGET
-  local target=$1 f stage onhold dispatch stopped stale parked live_worker d name l names skipped
+  local target=$1 f stage onhold dispatch stopped stale_ids sid parked live_worker d name l names skipped
+  local nullglob_was=0
   names=""; skipped=""
+  if shopt -q nullglob; then nullglob_was=1; fi
   if [ -d "$target/state/claims" ]; then
     while IFS= read -r f; do
       [ -f "$f" ] || continue
-      stage=$(jq -r '.stage // ""' "$f" 2>/dev/null) || continue
+      d=${f%/state.json}
+      name=${d##*/}
+      if ! stage=$(jq -r '.stage // ""' "$f" 2>/dev/null); then
+        names+="$name"$'\n'
+        continue
+      fi
       case "$stage" in done|released|"") continue;; esac
       onhold=$(jq -r '.onHold == true' "$f" 2>/dev/null) || onhold=false
       dispatch=$(jq -r '.dispatchId // ""' "$f" 2>/dev/null) || dispatch=""
       stopped=$(jq -r '.stoppedDispatchId // ""' "$f" 2>/dev/null) || stopped=""
-      stale=$(jq -r '(((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end)) | map(select(type == "string" and length > 0)) | length) > 0' "$f" 2>/dev/null) || stale=false
+      stale_ids=$(jq -r '(((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end)) | map(select(type == "string" and length > 0)) | unique) | .[]' "$f" 2>/dev/null) || stale_ids=""
       parked=0
       if [ "$onhold" = true ] || [ "$stage" = awaiting-approval ]; then parked=1; fi
       live_worker=0
-      if [ -n "$dispatch" ] && [ "$stopped" != "$dispatch" ]; then live_worker=1; fi
-      if [ "$stale" = true ]; then live_worker=1; fi
-      d=${f%/state.json}
-      name=${d##*/}
+      if [ -n "$dispatch" ] && [ "$stopped" != "$dispatch" ]; then
+        if ! _scan_worker_settled "$dispatch"; then live_worker=1; fi
+      fi
+      if [ -n "$stale_ids" ]; then
+        while IFS= read -r sid; do
+          [ -n "$sid" ] || continue
+          if ! _scan_worker_settled "$sid"; then live_worker=1; break; fi
+        done <<< "$stale_ids"
+      fi
       if [ "$parked" = 0 ] || [ "$live_worker" = 1 ]; then
         names+="$name"$'\n'
       else
@@ -99,6 +132,8 @@ scan_running_work() { # TARGET
     name=${d##*/}
     if _scan_lock_held "$target" "$name"; then names+="$name"$'\n'; fi
   done
+  if [ "$nullglob_was" = 0 ]; then shopt -u nullglob; fi
+
   RUNNING_NAMES=$(printf '%s' "$names" | tr '\n' ' ' | sed 's/ *$//')
   PARKED_NAMES=$(printf '%s' "$skipped" | tr '\n' ' ' | sed 's/ *$//')
 }

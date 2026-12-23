@@ -191,6 +191,35 @@ clear_pause_own() {
   pause_lock_release
   return 0
 }
+pause_is_live() { # 0 when a live pause exists (any owner), 1 none/expired, 2 unreadable
+  local pfile="$TARGET/state/intake-pause.json" owner exp exp_epoch now rc
+  if [ -x "$TARGET/bin/intake-pause.sh" ]; then
+    FACTORY_SF="$TARGET" "$TARGET/bin/intake-pause.sh" show >/dev/null 2>&1
+    return $?
+  fi
+  [ -f "$pfile" ] && [ -r "$pfile" ] || return 1
+  jq -e 'type == "object"' "$pfile" >/dev/null 2>&1; rc=$?
+  case "$rc" in
+    0) ;;
+    1|4|5) return 1;;
+    *) return 2;;
+  esac
+  owner=$(jq -r 'if (.owner|type)=="string" then .owner else "" end' "$pfile" 2>/dev/null) || return 2
+  exp=$(jq -r 'if (.expiresAt|type)=="string" then .expiresAt else "" end' "$pfile" 2>/dev/null) || return 2
+  [ -n "$owner" ] && [ -n "$exp" ] || return 1
+  exp_epoch=$(iso_to_epoch_local "$exp" 2>/dev/null) || return 1
+  now=$(date -u +%s)
+  [ "$now" -lt "$exp_epoch" ]
+}
+deadline_passed() { [ "$(date -u +%s)" -ge "$DEADLINE" ]; }
+give_up() { # NAMES
+  if [ -n "${1:-}" ]; then
+    echo "gave up after $TIMEOUT_MIN minutes; still running: $1" >&2
+  else
+    echo "gave up after $TIMEOUT_MIN minutes; time limit reached before the upgrade started" >&2
+  fi
+  exit 1
+}
 release_lock() {
   [ "${LOCK_HELD:-0}" = 1 ] || return 0
   if [ "${LOCK_FALLBACK:-0}" = 1 ]; then
@@ -282,33 +311,46 @@ acquire_lock() {
 while :; do
   while :; do
     scan_running_work "$TARGET"
-    if [ -z "$RUNNING_NAMES" ]; then break; fi
+    if [ -z "$RUNNING_NAMES" ]; then
+      deadline_passed && give_up ""
+      break
+    fi
     WAITED_ANY=1
     add_waited "$RUNNING_NAMES"
     if [ "$RUNNING_NAMES" != "$LAST_NAMES" ]; then
       echo "waiting for running work: $RUNNING_NAMES"
       LAST_NAMES=$RUNNING_NAMES
     fi
+    if deadline_passed; then give_up "$RUNNING_NAMES"; fi
     NOW=$(date -u +%s)
-    if [ "$NOW" -ge "$DEADLINE" ]; then
-      echo "gave up after $TIMEOUT_MIN minutes; still running: $RUNNING_NAMES" >&2
-      exit 1
-    fi
-    sleep "$POLL_SECONDS"
+    REMAIN=$((DEADLINE - NOW))
+    [ "$REMAIN" -gt 0 ] || give_up "$RUNNING_NAMES"
+    SLEEP_FOR="$POLL_SECONDS"
+    if awk -v p="$POLL_SECONDS" -v r="$REMAIN" 'BEGIN { exit !(p > r) }'; then SLEEP_FOR="$REMAIN"; fi
+    sleep "$SLEEP_FOR"
   done
+  deadline_passed && give_up ""
   if ! acquire_lock; then
     HELD=$("$LOCK_BIN" show install 2>/dev/null || true)
     echo "update: could not acquire the install lock (held by ${HELD:-unknown})" >&2
     exit 1
   fi
   LOCK_HELD=1
+  deadline_passed && give_up ""
   scan_running_work "$TARGET"
-  if [ -z "$RUNNING_NAMES" ]; then break; fi
+  if [ -z "$RUNNING_NAMES" ]; then
+    deadline_passed && give_up ""
+    break
+  fi
   WAITED_ANY=1
   add_waited "$RUNNING_NAMES"
   echo "running work appeared before the install lock was taken: $RUNNING_NAMES; waiting"
   release_lock
 done
+if ! pause_is_live; then
+  echo "update: intake pause is no longer live; refusing to start the upgrade" >&2
+  exit 1
+fi
 
 # ---- 7. Back up every file the dry run named, plus the snapshot manifest ----
 if [ "$WAITED_ANY" = 1 ]; then
@@ -366,9 +408,14 @@ restore_backup() {
 }
 
 # ---- 8. Upgrade, restoring the backup on failure or interruption ----
+if deadline_passed; then give_up ""; fi
+if ! pause_is_live; then
+  echo "update: intake pause is no longer live; refusing to start the upgrade" >&2
+  exit 1
+fi
 UP_OUT_FILE=$(mktemp "${TMPDIR:-/tmp}/sf-update-out.XXXXXX") || { echo "update: could not create a temporary output file" >&2; exit 1; }
 UPGRADE_STARTED=1
-SF_TARGET="$TARGET" bash "$HERE/setup/init.sh" upgrade > "$UP_OUT_FILE" 2>&1 &
+SF_TARGET="$TARGET" SF_UPGRADE_INSTALL_LOCK_OWNER="$OWNER" bash "$HERE/setup/init.sh" upgrade > "$UP_OUT_FILE" 2>&1 &
 UPGRADE_PID=$!
 UP_RC=0
 wait "$UPGRADE_PID" || UP_RC=$?

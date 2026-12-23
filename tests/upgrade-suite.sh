@@ -8,7 +8,36 @@ D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub" "$T/checkout" "$T/template/docs" "$T/template/policy" "$T/template/ofs"
 printf '#!/bin/bash\n[ "$1 $2" = "auth status" ] && exit 0\necho stub\n' > "$T/stub/gh"
-printf '#!/bin/bash\necho stub\n' > "$T/stub/orca"; chmod +x "$T/stub/gh" "$T/stub/orca"
+cat > "$T/stub/orca" <<'EOF'
+#!/bin/bash
+if [ "$1 $2" = "orchestration worker-show" ]; then
+  shift 2; d=""
+  while [ $# -gt 0 ]; do case "$1" in --dispatch) d=${2:-}; shift;; esac; shift; done
+  if [ -n "${STUB_SCAN_MARKER:-}" ]; then
+    if [ -n "${STUB_SCAN_LOCK:-}" ] && [ -x "${STUB_SCAN_LOCK}" ]; then
+      "${STUB_SCAN_LOCK}" show install > "$STUB_SCAN_MARKER" 2>/dev/null || echo none > "$STUB_SCAN_MARKER"
+    else
+      echo no-lock > "$STUB_SCAN_MARKER"
+    fi
+  fi
+  if [ -n "${STUB_WORKER_SLEEP:-}" ] && [ "$d" = "${STUB_WORKER_SLEEP_DISPATCH:-}" ]; then
+    : > "${STUB_WORKER_SLEEP_MARKER:-/dev/null}"
+    sleep "$STUB_WORKER_SLEEP"
+  fi
+  case "$d" in
+    *settled*)
+      printf '{"ok":true,"result":{"worker":{"dispatchId":"%s","state":"succeeded","stage":"settled"},"projection":{"stage":{"detail":"settled"}}}}' "$d"; exit 0;;
+    *live*)
+      printf '{"ok":true,"result":{"worker":{"dispatchId":"%s","state":"ready","stage":"running"},"projection":{"stage":{"detail":"running"}}}}' "$d"; exit 0;;
+    *unknown*)
+      printf '{"ok":true,"result":{}}'; exit 0;;
+  esac
+  echo "stub orca unexpected: $*" >&2; exit 1
+fi
+[ "$1 $2" = "auth status" ] && exit 0
+echo stub
+EOF
+chmod +x "$T/stub/gh" "$T/stub/orca"
 export PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
 if command -v shasum >/dev/null 2>&1; then SHA="shasum -a 256"
 elif command -v sha256sum >/dev/null 2>&1; then SHA="sha256sum"
@@ -29,7 +58,7 @@ fresh() { export HOME="$T/$1"; rm -rf "$HOME"; mkdir -p "$HOME"; SFT="$HOME/.orc
 base() { env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/checkout" CHECKS_RE='^(build|test)' "$@"; }
 install() { base "$T/template/setup/init.sh" </dev/null >"$T/install.log" 2>&1 || { cat "$T/install.log" >&2; return 1; }; }
 upgrade() { "$T/template/setup/init.sh" upgrade "$@" </dev/null; }
-snap() { tree_stat "$HOME" | $SHA | cut -c1-16; }
+snap() { tree_stat "$HOME" | awk '$1 != "./.orca/software-factory/state/locks"' | $SHA | cut -c1-16; }
 commit() { git -C "$T/template" add -A && git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm "$1"; }
 append_line() { printf '%s\n' "$2" >> "$T/template/$1"; commit "$3"; }
 insert_line2() { awk -v line="$2" 'NR==2{print line}1' "$T/template/$1" > "$T/edit.tmp" && mv "$T/edit.tmp" "$T/template/$1"; commit "$3"; }
@@ -247,6 +276,32 @@ rm -rf "$SFT/state/claims/test-app/ENG-17C"
 upgrade >"$T/u17e" 2>&1; rc=$?
 ok "after the stale dispatch is cleared the parked claim upgrade succeeds" "[ $rc = 0 ] && grep -q 'TEMPLATE STALE DISPATCH CHANGE' '$SFT/bin/merge.sh'"
 
+echo "--- parked claim with a finished worker does not block"
+fresh h19
+install
+mkdir -p "$SFT/state/claims/test-app/ENG-19"
+printf '%s\n' '{"issue":"ENG-19","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-settled-19"}' > "$SFT/state/claims/test-app/ENG-19/state.json"
+append_line bin/merge.sh '# TEMPLATE PARKED FINISHED CHANGE' "template parked finished change"
+upgrade >"$T/u19" 2>&1; rc=$?
+ok "parked claim with a finished unrecorded worker does not block upgrade" "[ $rc = 0 ] && grep -q 'TEMPLATE PARKED FINISHED CHANGE' '$SFT/bin/merge.sh'"
+ok "parked finished-worker claim is named in the informational line" "grep -q 'parked claim(s) skipped' '$T/u19' && grep -q 'ENG-19' '$T/u19'"
+
+echo "--- parked claim with unreadable or unknown worker state blocks"
+fresh h20
+install
+append_line bin/merge.sh '# TEMPLATE WORKER UNKNOWN CHANGE' "template worker unknown change"
+mkdir -p "$SFT/state/claims/test-app/ENG-20"
+printf '%s\n' '{"issue":"ENG-20","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-unreadable-20"}' > "$SFT/state/claims/test-app/ENG-20/state.json"
+upgrade >"$T/u20a" 2>&1; rc=$?
+ok "parked claim with an unreadable worker state refuses upgrade and names it" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u20a' && grep -q 'ENG-20' '$T/u20a'"
+printf '%s\n' '{"issue":"ENG-20","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-unknown-20"}' > "$SFT/state/claims/test-app/ENG-20/state.json"
+upgrade >"$T/u20b" 2>&1; rc=$?
+ok "parked claim with an unknown worker state refuses upgrade and names it" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u20b' && grep -q 'ENG-20' '$T/u20b'"
+printf '%s\n' '{"issue":"ENG-20","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-live-20"}' > "$SFT/state/claims/test-app/ENG-20/state.json"
+upgrade >"$T/u20c" 2>&1; rc=$?
+ok "parked claim with a live worker refuses upgrade and names it" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u20c' && grep -q 'ENG-20' '$T/u20c'"
+ok "unreadable, unknown and live worker refusals change no file" "! grep -q 'TEMPLATE WORKER UNKNOWN CHANGE' '$SFT/bin/merge.sh'"
+
 echo "--- held merge-queue, e2e and pr locks block"
 fresh h18
 install
@@ -369,5 +424,70 @@ upgrade >"$T/u14" 2>&1; rc=$?
 ok "upgrade with a syntax error after merge exits nonzero" "[ $rc = 1 ] && grep -q 'syntax error:' '$T/u14'"
 ok "upgrade with a syntax error after merge keeps the old version and marks the incoming version incomplete" "[ \"\$(jq -r .version '$SFT/snapshot/manifest.json')\" = '$installed14' ] && [ \"\$(jq -r .incompleteVersion '$SFT/snapshot/manifest.json')\" = 0.6.0 ]"
 ok "upgrade with a syntax error after merge prints Version not advanced" "grep -q 'Version not advanced: the upgrade finished with problems; the install still records $installed14 and marks 0.6.0 incomplete' '$T/u14'"
+
+# The earlier syntax-error test leaves a broken template bin/merge.sh; restore a valid template for these cases.
+cp "$D/bin/merge.sh" "$T/template/bin/merge.sh"
+git -C "$T/template" add -A && git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm "reset merge after syntax error case"
+
+echo "--- standalone upgrade holds the install lock through scan and releases it"
+fresh hb1
+install
+append_line bin/merge.sh '# TEMPLATE STANDALONE LOCK CHANGE' "template standalone lock change"
+mkdir -p "$SFT/state/claims/test-app/ENG-B1"
+printf '%s\n' '{"issue":"ENG-B1","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-settled-b1"}' > "$SFT/state/claims/test-app/ENG-B1/state.json"
+env STUB_SCAN_MARKER="$T/scan-lock-b1" STUB_SCAN_LOCK="$SFT/bin/lock.sh" "$T/template/setup/init.sh" upgrade </dev/null >"$T/ub1" 2>&1; rc=$?
+ok "standalone upgrade holds the install lock during the running work scan" "grep -q '^orca-factory-upgrade:' '$T/scan-lock-b1'"
+ok "standalone upgrade applies the change and releases the install lock" "[ $rc = 0 ] && grep -q 'TEMPLATE STANDALONE LOCK CHANGE' '$SFT/bin/merge.sh' && [ ! -d '$SFT/state/locks/install' ]"
+
+echo "--- standalone upgrade refuses while another owner holds the install lock"
+fresh hb2
+install
+append_line bin/merge.sh '# TEMPLATE LOCK HELD CHANGE' "template lock held change"
+cp "$SFT/bin/merge.sh" "$T/merge-b2.before"
+mkdir -p "$SFT/state/locks/install"
+printf '{"owner":"other-owner","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/state/locks/install/owner.json"
+upgrade >"$T/ub2" 2>&1; rc=$?
+ok "standalone upgrade refuses while the install lock is held" "[ $rc = 1 ] && grep -q 'lock install is held by other-owner' '$T/ub2'"
+ok "a held install lock leaves the lock and installed file alone" "[ -d '$SFT/state/locks/install' ] && [ \"\$(jq -r .owner '$SFT/state/locks/install/owner.json')\" = other-owner ] && cmp -s '$T/merge-b2.before' '$SFT/bin/merge.sh'"
+rm -rf "$SFT/state/locks/install"
+
+echo "--- standalone upgrade releases its install lock on failure and interruption"
+fresh hb3
+install
+append_line bin/merge.sh '# TEMPLATE LOCK FAIL CHANGE' "template lock fail change"
+append_line bin/merge.sh 'if then' "template lock fail syntax change"
+upgrade >"$T/ub3" 2>&1; rc=$?
+ok "a failed standalone upgrade releases its install lock" "[ $rc != 0 ] && [ ! -d '$SFT/state/locks/install' ] && grep -q 'syntax error:' '$T/ub3'"
+cp "$D/bin/merge.sh" "$T/template/bin/merge.sh"
+git -C "$T/template" add -A && git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm "reset merge after lock failure case"
+fresh hb4
+install
+append_line bin/merge.sh '# TEMPLATE SIGNAL CHANGE' "template signal change"
+mkdir -p "$SFT/state/claims/test-app/ENG-B4"
+printf '%s\n' '{"issue":"ENG-B4","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-settled-b4"}' > "$SFT/state/claims/test-app/ENG-B4/state.json"
+env STUB_WORKER_SLEEP=1 STUB_WORKER_SLEEP_DISPATCH=disp-settled-b4 STUB_WORKER_SLEEP_MARKER="$T/hb4.started" "$T/template/setup/init.sh" upgrade </dev/null >"$T/ub4" 2>&1 &
+pid=$!
+i=0; while [ ! -f "$T/hb4.started" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+ok "standalone upgrade holds the install lock before interruption" "[ -d '$SFT/state/locks/install' ] && [ -f '$T/hb4.started' ]"
+kill -TERM "$pid" 2>/dev/null || true
+wait "$pid"; rc=$?
+ok "an interrupted standalone upgrade releases its install lock and changes nothing" "[ $rc != 0 ] && [ ! -d '$SFT/state/locks/install' ] && ! grep -q 'TEMPLATE SIGNAL CHANGE' '$SFT/bin/merge.sh'"
+
+echo "--- standalone upgrade accepts a caller that already holds the install lock"
+fresh hb5
+install
+append_line bin/merge.sh '# TEMPLATE CALLER LOCK CHANGE' "template caller lock change"
+"$SFT/bin/lock.sh" acquire install caller-owner 90 || exit 2
+env SF_UPGRADE_INSTALL_LOCK_OWNER=caller-owner "$T/template/setup/init.sh" upgrade </dev/null >"$T/ub5" 2>&1; rc=$?
+ok "standalone upgrade succeeds when the caller already holds the install lock" "[ $rc = 0 ] && grep -q 'TEMPLATE CALLER LOCK CHANGE' '$SFT/bin/merge.sh'"
+ok "standalone upgrade leaves the caller's install lock held" "[ -d '$SFT/state/locks/install' ] && [ \"\$(jq -r .owner '$SFT/state/locks/install/owner.json')\" = caller-owner ]"
+"$SFT/bin/lock.sh" release install caller-owner
+
+echo "--- scan restores the nullglob setting"
+mkdir -p "$T/empty-target"
+rc=0; bash -c '. "$1/setup/lib-running.sh"; shopt -u nullglob; scan_running_work "$2"; shopt -q nullglob && exit 1; exit 0' _ "$T/template" "$T/empty-target" || rc=$?
+ok "scan leaves nullglob off when the caller had it off" "[ $rc = 0 ]"
+rc=0; bash -c '. "$1/setup/lib-running.sh"; shopt -s nullglob; scan_running_work "$2"; shopt -q nullglob || exit 1; exit 0' _ "$T/template" "$T/empty-target" || rc=$?
+ok "scan leaves nullglob on when the caller had it on" "[ $rc = 0 ]"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

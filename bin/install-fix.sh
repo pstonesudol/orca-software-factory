@@ -444,7 +444,7 @@ done
 UPGRADE_ALLOW=$(printf '%s\n' "${DST_LIST[@]}")
 if PROBLEM=$(safety_problem); then fail_install "$PROBLEM"; fi
 ls -d "$TARGET"/backups/upgrade-* 2>/dev/null | sort > "$WORK/up-before" || true
-UP_OUT=$(SF_TARGET="$TARGET" SF_UPGRADE_ALLOW="$UPGRADE_ALLOW" bash "$STAGE/setup/init.sh" upgrade 2>&1)
+UP_OUT=$(SF_TARGET="$TARGET" SF_UPGRADE_ALLOW="$UPGRADE_ALLOW" SF_UPGRADE_INSTALL_LOCK_OWNER="$INSTALL_LOCK_OWNER" bash "$STAGE/setup/init.sh" upgrade 2>&1)
 UP_RC=$?
 ls -d "$TARGET"/backups/upgrade-* 2>/dev/null | sort > "$WORK/up-after" || true
 while IFS= read -r d; do

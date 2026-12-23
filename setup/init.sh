@@ -21,7 +21,8 @@
 #          are kept; conflicting files are left unchanged and reported. The policy is never changed, and
 #          upgrade refuses while work is running: an active claim with a live worker, an unparked active claim,
 #          or a held merge-queue, e2e or per-PR lock. A parked claim with no live worker (onHold or
-#          awaiting-approval) does not block. With no snapshot it only reports differences and exits nonzero.
+#          awaiting-approval) does not block. The install lock is held from the scan through replacement.
+#          With no snapshot it only reports differences and exits nonzero.
 # Options: --dry-run (print the plan, write nothing), --force (replace an existing install, old files go to backups/).
 set -u
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -29,7 +30,7 @@ TARGET="${SF_TARGET:-$HOME/.orca/software-factory}"
 SNAP="$TARGET/snapshot"
 POLICY="$TARGET/intake-policy.json"
 DRY=0; FORCE=0; ADD=0; UPGRADE=0
-usage() { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
     add-repo) ADD=1;;
@@ -137,6 +138,66 @@ if [ "$UPGRADE" = 1 ]; then
   FACTORY_LEAD_BOT_ID="${FACTORY_LEAD_BOT_ID:-<factory-lead-bot-id>}"
   [[ "$PROJECT_SLUG" =~ ^[a-z0-9_][a-z0-9_.-]*$ ]] || { echo "invalid PROJECT_SLUG in policy: $PROJECT_SLUG" >&2; exit 1; }
 
+  # Hold the install lock from the running work scan through every replacement, so no new work can
+  # start while shared scripts are swapped. A caller that already holds the lock (setup/update.sh or
+  # bin/install-fix.sh) passes its owner in SF_UPGRADE_INSTALL_LOCK_OWNER and keeps the lock itself.
+  WORK=""
+  INSTALL_LOCK_HELD_BY_US=0
+  INSTALL_LOCK_OWNER="orca-factory-upgrade:$$"
+  LOCK_BIN="$TARGET/bin/lock.sh"
+  release_install_lock() {
+    [ "$INSTALL_LOCK_HELD_BY_US" = 1 ] || return 0
+    if [ -x "$LOCK_BIN" ]; then
+      "$LOCK_BIN" release install "$INSTALL_LOCK_OWNER" >/dev/null 2>&1 || true
+    else
+      rm -rf "$TARGET/state/locks/install" 2>/dev/null || true
+    fi
+    INSTALL_LOCK_HELD_BY_US=0
+  }
+  cleanup_upgrade() {
+    local rc=$?
+    trap - EXIT INT TERM
+    [ -z "${WORK:-}" ] || rm -rf "$WORK"
+    release_install_lock
+    exit "$rc"
+  }
+  acquire_install_lock() {
+    local held=""
+    if [ -n "${SF_UPGRADE_INSTALL_LOCK_OWNER:-}" ]; then
+      if [ -x "$LOCK_BIN" ]; then
+        held=$("$LOCK_BIN" show install 2>/dev/null) || { echo "refusing: caller does not hold the install lock" >&2; return 1; }
+      else
+        held=$(jq -r '.owner // empty' "$TARGET/state/locks/install/owner.json" 2>/dev/null || true)
+      fi
+      [ "$held" = "$SF_UPGRADE_INSTALL_LOCK_OWNER" ] || { echo "refusing: caller does not hold the install lock (held by ${held:-unknown})" >&2; return 1; }
+      return 0
+    fi
+    if [ -x "$LOCK_BIN" ]; then
+      if "$LOCK_BIN" acquire install "$INSTALL_LOCK_OWNER" >/dev/null 2>&1; then
+        INSTALL_LOCK_HELD_BY_US=1
+        return 0
+      fi
+      held=$("$LOCK_BIN" show install 2>/dev/null || true)
+      echo "refusing: lock install is held by ${held:-unknown}" >&2
+      return 1
+    fi
+    mkdir -p "$TARGET/state/locks" || return 1
+    if mkdir "$TARGET/state/locks/install" 2>/dev/null; then
+      printf '{"owner":"%s","since":"%s"}\n' "$INSTALL_LOCK_OWNER" "$(date -u +%FT%TZ)" > "$TARGET/state/locks/install/owner.json" 2>/dev/null || true
+      INSTALL_LOCK_HELD_BY_US=1
+      return 0
+    fi
+    held=$(jq -r '.owner // empty' "$TARGET/state/locks/install/owner.json" 2>/dev/null || true)
+    echo "refusing: lock install is held by ${held:-unknown}" >&2
+    return 1
+  }
+  trap cleanup_upgrade EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if [ "$DRY" = 0 ]; then
+    acquire_install_lock || exit 1
+  fi
+
   # Scan every claim directory directly instead of going through claimctl.sh: its "active" sweep
   # skips repositories listed in linear.excludedProjects, which could let an upgrade replace
   # shared scripts while a claim in an excluded repository is still running. A parked claim
@@ -156,7 +217,6 @@ if [ "$UPGRADE" = 1 ]; then
   if [ ! -d "$SNAP" ] || [ ! -f "$SNAP/manifest.json" ]; then MISSING_SNAP=1; fi
 
   WORK=$(mktemp -d "${TMPDIR:-/tmp}/sf-upgrade.XXXXXX") || exit 1
-  trap 'rm -rf "$WORK"' EXIT
   CAND="$WORK/candidate"; MERGED="$WORK/merged"; EMPTY="$WORK/empty"
   : > "$EMPTY"
   STAMP=$(date -u +%Y%m%dT%H%M%SZ); BKUP="$TARGET/backups/upgrade-$STAMP"; BKUP_READY=0
@@ -253,14 +313,14 @@ if [ "$UPGRADE" = 1 ]; then
 
   PREV_VERSION=$(jq -r '.version // empty' "$SNAP/manifest.json" 2>/dev/null)
   PREV_INCOMPLETE=$(jq -r '.incompleteVersion // empty' "$SNAP/manifest.json" 2>/dev/null)
-  for f in "$HERE"/bin/*.sh; do upgrade_one "bin/$(basename "$f")" "bin/$(basename "$f")" exe; done
-  for f in "$HERE"/shim/*; do upgrade_one "shim/$(basename "$f")" "shim/$(basename "$f")" exe; done
-  for f in "$HERE"/prechecks/*.sh; do upgrade_one "prechecks/$(basename "$f")" "$(basename "$f")" exe; done
+  for f in "$HERE"/bin/*.sh; do [ -e "$f" ] || continue; upgrade_one "bin/$(basename "$f")" "bin/$(basename "$f")" exe; done
+  for f in "$HERE"/shim/*; do [ -e "$f" ] || continue; upgrade_one "shim/$(basename "$f")" "shim/$(basename "$f")" exe; done
+  for f in "$HERE"/prechecks/*.sh; do [ -e "$f" ] || continue; upgrade_one "prechecks/$(basename "$f")" "$(basename "$f")" exe; done
   upgrade_one docs/PLAYBOOK.md PLAYBOOK.md
-  for f in "$HERE"/automations/*.txt; do upgrade_one "automations/$(basename "$f")" "prompts/$(basename "$f")"; done
+  for f in "$HERE"/automations/*.txt; do [ -e "$f" ] || continue; upgrade_one "automations/$(basename "$f")" "prompts/$(basename "$f")"; done
   upgrade_one automations/create-automations.sh prompts/create-automations.sh exe
-  for d in "$HERE"/ofs/scorers/*/; do n=$(basename "$d"); upgrade_one "ofs/scorers/$n/scorer.md" "scorers/$n/scorer.md"; done
-  for d in "$HERE"/bots/*/; do n=$(basename "$d"); upgrade_one "bots/$n/SOUL.md" "bots-rendered/$n/SOUL.md"; done
+  for d in "$HERE"/ofs/scorers/*/; do [ -d "$d" ] || continue; n=$(basename "$d"); upgrade_one "ofs/scorers/$n/scorer.md" "scorers/$n/scorer.md"; done
+  for d in "$HERE"/bots/*/; do [ -d "$d" ] || continue; n=$(basename "$d"); upgrade_one "bots/$n/SOUL.md" "bots-rendered/$n/SOUL.md"; done
 
   if [ "$MISSING_SNAP" = 1 ]; then
     echo "No install snapshot at $SNAP: nothing was overwritten ($DIFFS differing file(s) reported)."
@@ -273,6 +333,7 @@ if [ "$UPGRADE" = 1 ]; then
     exit 0
   fi
   for f in "$TARGET"/bin/*.sh "$TARGET"/precheck-*.sh "$TARGET"/prompts/create-automations.sh; do
+    [ -e "$f" ] || continue
     bash -n "$f" 2>/dev/null || { echo "syntax error: $f" >&2; BAD=1; }
   done
   LEFT=$(grep -rhoE '<(Project Name|TEAM|repo|github-owner|path-to-checkout|linear-workspace|CHECKS_RE|project-slug)>' "$TARGET/bin" "$TARGET"/precheck-*.sh "$TARGET/PLAYBOOK.md" "$TARGET/prompts" "$TARGET/scorers" "$TARGET/bots-rendered" 2>/dev/null | sort -u | tr '\n' ' ')
@@ -412,26 +473,29 @@ inst() { # SRC DST_RELATIVE_TO_TARGET [exe]
   fi
   snap "$2"
 }
-for f in "$HERE"/bin/*.sh; do inst "bin/$(basename "$f")" "bin/$(basename "$f")" exe; done
-for f in "$HERE"/shim/*; do inst "shim/$(basename "$f")" "shim/$(basename "$f")" exe; done
-for f in "$HERE"/prechecks/*.sh; do inst "prechecks/$(basename "$f")" "$(basename "$f")" exe; done
+for f in "$HERE"/bin/*.sh; do [ -e "$f" ] || continue; inst "bin/$(basename "$f")" "bin/$(basename "$f")" exe; done
+for f in "$HERE"/shim/*; do [ -e "$f" ] || continue; inst "shim/$(basename "$f")" "shim/$(basename "$f")" exe; done
+for f in "$HERE"/prechecks/*.sh; do [ -e "$f" ] || continue; inst "prechecks/$(basename "$f")" "$(basename "$f")" exe; done
 inst docs/PLAYBOOK.md PLAYBOOK.md
 initial=$(jq --arg p "$PROJECT_NAME" --arg w "$LINEAR_WORKSPACE" --argjson b "$block" '
   .linear.workspace=$w | .linear.projects=[$p] | .linear.teams=[$b.team] | .repositories={($p):$b}
 ' "$HERE/policy/intake-policy.example.json") || exit 1
 keep "$POLICY"
 write_policy "$initial" || exit 1
-for f in "$HERE"/automations/*.txt; do inst "automations/$(basename "$f")" "prompts/$(basename "$f")"; done
+for f in "$HERE"/automations/*.txt; do [ -e "$f" ] || continue; inst "automations/$(basename "$f")" "prompts/$(basename "$f")"; done
 inst automations/create-automations.sh prompts/create-automations.sh exe
-for d in "$HERE"/ofs/scorers/*/; do n=$(basename "$d"); inst "ofs/scorers/$n/scorer.md" "scorers/$n/scorer.md"; done
-for d in "$HERE"/bots/*/; do n=$(basename "$d"); inst "bots/$n/SOUL.md" "bots-rendered/$n/SOUL.md"; done
+for d in "$HERE"/ofs/scorers/*/; do [ -d "$d" ] || continue; n=$(basename "$d"); inst "ofs/scorers/$n/scorer.md" "scorers/$n/scorer.md"; done
+for d in "$HERE"/bots/*/; do [ -d "$d" ] || continue; n=$(basename "$d"); inst "bots/$n/SOUL.md" "bots-rendered/$n/SOUL.md"; done
 
 write_manifest "$(template_version)" || exit 1
 
 # ---- checks on what was installed ----
 BAD=0
 jq -e . "$TARGET/intake-policy.json" >/dev/null 2>&1 || { echo "installed policy is not valid JSON" >&2; BAD=1; }
-for f in "$TARGET"/bin/*.sh "$TARGET"/precheck-*.sh "$TARGET"/prompts/create-automations.sh; do bash -n "$f" 2>/dev/null || { echo "syntax error: $f" >&2; BAD=1; }; done
+for f in "$TARGET"/bin/*.sh "$TARGET"/precheck-*.sh "$TARGET"/prompts/create-automations.sh; do
+  [ -e "$f" ] || continue
+  bash -n "$f" 2>/dev/null || { echo "syntax error: $f" >&2; BAD=1; }
+done
 LEFT=$(grep -rhoE '<(Project Name|TEAM|repo|github-owner|path-to-checkout|linear-workspace|CHECKS_RE|project-slug)>' "$TARGET/bin" "$TARGET"/precheck-*.sh "$TARGET/intake-policy.json" "$TARGET/PLAYBOOK.md" "$TARGET/prompts" "$TARGET/scorers" "$TARGET/bots-rendered" 2>/dev/null | sort -u | tr '\n' ' ')
 [ -z "$LEFT" ] || { echo "unreplaced placeholders: $LEFT" >&2; BAD=1; }
 echo "policy: enabled=$(jq -r .enabled "$TARGET/intake-policy.json"), merge.mode=$(jq -r .merge.mode "$TARGET/intake-policy.json"), allowBotMerge=$(jq -r .merge.allowBotMerge "$TARGET/intake-policy.json")"
