@@ -4,14 +4,18 @@
 # unknown stage), or an open pull request on a factory/ branch needs action (orphaned claim, conflict, failing CI,
 # unresolved review comments or a stalled head), or cleanup is pending.
 # A needs-human label on a factory pull request is not ignored outright: when its claim carries the factory release
-# marker or a pending factory pull request label removal, with no owner hold or asked owner question taking
-# precedence, the label is factory-added and the pull request is checked like an unlabelled one. A pending owner
-# notification is not proof the pull request label is factory-added (ask_owner only adds the Linear ticket label),
-# but still wakes the sweep on its own so the unfinished notification is retried. A security label is always ignored,
-# and a needs-human pull request with no claim directory or without the factory proof still does not wake the sweep.
+# marker (before an owner ask) or a pending factory pull request label removal for this pull request, with no owner
+# hold or unanswered owner question taking precedence, the label is factory-added and the pull request is checked
+# like an unlabelled one. A pending owner notification is not proof the pull request label is factory-added (ask_owner
+# only adds the Linear ticket label), but still wakes the sweep on its own so the unfinished notification is retried.
+# A security label is always ignored, and a needs-human pull request with no claim directory or without the factory
+# proof still does not wake the sweep.
 # A claim with a pending factory label removal wakes the sweep even when its pull request is otherwise green and quiet,
-# so the removal retry gets a session; pending records journaled while the claim lock was busy count as pending too, and
-# a Linear ticket carrying security does not wake for a pending removal the remediation sweep skips.
+# so the removal retry gets a session; a pending pull request removal still wakes after an owner ask because
+# bin/remediate.sh keeps retrying it, while onHold and an unanswered owner question keep precedence for both and
+# ownerAskedAt keeps precedence for a pending ticket removal. Pending records journaled while the claim lock was busy
+# count as pending too, and a Linear ticket carrying security does not wake for a pending removal the remediation sweep
+# skips.
 # A quiet factory starts no session: healthy in-flight claims, held claims, awaiting approval with no signal and human
 # pull requests all exit 1. A Linear ticket In Progress with no claim directory is deliberately not counted: the playbook
 # asks the session to report those, never to act on them, so waking on them would wake every sweep forever.
@@ -166,15 +170,17 @@ while IFS= read -r FACTORY_PROJECT; do
       # factory-added (ask_owner only adds the Linear ticket label), but still wakes the sweep on its own so the
       # unfinished notification is retried, unless an owner hold or asked owner question takes precedence.
       if [ -z "$CS" ]; then i=$((i+1)); continue; fi
-      FACTORY_LABEL=$(jq -r '
+      FACTORY_LABEL=$(jq -r --arg num "$NUM" '
         . as $s
-        | ((.factoryReleaseReason // "") != ""
-            or .factoryLabelRemovalPrPending == true)
-          and (.onHold != true)
-          and ((.ownerAskedAt // "") == "")
+        | (.onHold != true)
           and (((($s.heldQuestions // []) | type) == "array"
                 and (($s.heldQuestions // []) | length) > 0
                 and (($s.heldAnswer // "") == "")) | not)
+          and ((((.factoryReleaseReason // "") != "")
+                and ((.ownerAskedAt // "") == ""))
+            or ((.factoryLabelRemovalPrPending == true)
+                and ((((.factoryLabelRemovalPr // "") | tostring) as $p
+                      | (($p | test("^[0-9]+$")) | not) or ($p == $num)))))
       ' "$CS" 2>/dev/null) || FACTORY_LABEL=false
       if [ "$FACTORY_LABEL" != true ]; then
         OWNER_NOTIFY_PENDING=$(jq -r '
@@ -196,17 +202,21 @@ while IFS= read -r FACTORY_PROJECT; do
     fi
     if [ -n "$CS" ]; then
       # A claim still owing a factory label removal wakes the sweep whatever its stage, even on a green pull request,
-      # so bin/remediate.sh retries the removal before its pipeline-owned stage gate. An owner hold or asked owner
-      # question keeps precedence, matching the owner notifications wake below.
-      PENDING_LABEL_REMOVAL=$(jq -r '
+      # so bin/remediate.sh retries the removal before its pipeline-owned stage gate. This matches exactly what
+      # bin/remediate.sh retries: a pending ticket removal needs no owner ask and no hold, while a pending pull request
+      # removal for this pull request is still retried after an owner ask; onHold and an unanswered owner question keep
+      # precedence for both.
+      PENDING_LABEL_REMOVAL=$(jq -r --arg num "$NUM" '
         . as $s
         | (.onHold != true)
-          and ((.ownerAskedAt // "") == "")
           and (((($s.heldQuestions // []) | type) == "array"
                 and (($s.heldQuestions // []) | length) > 0
                 and (($s.heldAnswer // "") == "")) | not)
-          and ((.factoryLabelRemovalTicketPending // false) == true
-            or (.factoryLabelRemovalPrPending // false) == true)
+          and (((.factoryLabelRemovalTicketPending // false) == true
+                and ((.ownerAskedAt // "") == ""))
+            or ((.factoryLabelRemovalPrPending // false) == true
+                and ((((.factoryLabelRemovalPr // "") | tostring) as $p
+                      | (($p | test("^[0-9]+$")) | not) or ($p == $num)))))
       ' "$CS" 2>/dev/null) || PENDING_LABEL_REMOVAL=false
       if [ "$PENDING_LABEL_REMOVAL" = true ]; then
         # A security-held Linear ticket keeps precedence: bin/remediate.sh skips the pending removal retry and keeps

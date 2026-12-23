@@ -458,6 +458,51 @@ open_prs "$(factory_pr '["needs-human"]' clean)"
 run STUB_THREADS=1
 ok "a pending pull request label removal with a needs-human label wakes the sweep" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
 
+# bin/remediate.sh keeps retrying a pending pull request label removal after an owner ask, so the precheck wakes for
+# it even with ownerAskedAt set, with or without a needs-human label on the pull request. onHold and an unanswered
+# owner question still keep precedence, and a pending record for another pull request does not vouch for this one.
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","ownerAskedAt":"2020-01-01T00:00:00Z","factoryLabelRemovalPrPending":true,"factoryLabelRemovalPr":7}'
+open_prs "$(factory_pr '[]' clean)"
+run
+ok "a pending pull request label removal wakes the sweep after an owner ask" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","ownerAskedAt":"2020-01-01T00:00:00Z","factoryLabelRemovalPrPending":true,"factoryLabelRemovalPr":7}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_THREADS=1
+ok "a pending pull request label removal with a needs-human label wakes the sweep after an owner ask" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","onHold":true,"factoryLabelRemovalPrPending":true,"factoryLabelRemovalPr":7}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_THREADS=1
+ok "a pending pull request label removal does not override an owner hold" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","heldQuestions":["Which billing plan should apply?"],"factoryLabelRemovalPrPending":true,"factoryLabelRemovalPr":7}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_THREADS=1
+ok "a pending pull request label removal with an unanswered owner question does not wake the sweep" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","ownerAskedAt":"2020-01-01T00:00:00Z","factoryLabelRemovalPrPending":true,"factoryLabelRemovalPr":5}'
+open_prs "$(factory_pr '[]' clean)"
+run
+ok "a pending pull request label removal for another pull request does not wake the sweep" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","ownerAskedAt":"2020-01-01T00:00:00Z","factoryLabelRemovalPrPending":true,"factoryLabelRemovalPr":5}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_THREADS=1
+ok "a pending pull request label removal for another pull request does not vouch for a needs-human label" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","ownerAskedAt":"2020-01-01T00:00:00Z","factoryLabelRemovalTicketPending":true}'
+open_prs "$(factory_pr '[]' clean)"
+run
+ok "a pending ticket label removal does not wake after an owner ask" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
 defaults; claims_reset
 claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalTicketPending":true}'
 open_prs "$(factory_pr '["needs-human"]' clean)"
