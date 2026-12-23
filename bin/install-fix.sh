@@ -278,6 +278,12 @@ while IFS= read -r path; do
       case "${path#prechecks/}" in */*) refuse "not an installed template file: $path";; esac
       src_actual="$path"; src_stage="$path"; dst="$(basename "$path")"; exe=1;;
     docs/PLAYBOOK.md) src_actual="$path"; src_stage="$path"; dst="PLAYBOOK.md"; exe=0;;
+    docs/playbook/*.md)
+      case "${path#docs/playbook/}" in */*) refuse "not an installed template file: $path";; esac
+      src_actual="$path"; src_stage="$path"; dst="playbook/$(basename "$path")"; exe=0;;
+    playbook/*.md)
+      case "${path#playbook/}" in */*) refuse "not an installed template file: $path";; esac
+      src_actual="docs/playbook/$(basename "$path")"; src_stage="$path"; dst="$path"; exe=0;;
     automations/*.txt)
       case "${path#automations/}" in */*) refuse "not an installed template file: $path";; esac
       src_actual="$path"; src_stage="$path"; dst="prompts/$(basename "$path")"; exe=0;;
@@ -415,6 +421,10 @@ for f in "$TARGET"/snapshot/precheck-*.sh; do
   b=$(basename "$f"); mkdir -p "$STAGE/prechecks"; cp "$f" "$STAGE/prechecks/$b" || fail_install "could not stage snapshot $b"
 done
 if [ -f "$TARGET/snapshot/PLAYBOOK.md" ]; then mkdir -p "$STAGE/docs"; cp "$TARGET/snapshot/PLAYBOOK.md" "$STAGE/docs/PLAYBOOK.md" || fail_install "could not stage snapshot PLAYBOOK.md"; fi
+for f in "$TARGET"/snapshot/playbook/*.md; do
+  [ -f "$f" ] || continue
+  b=$(basename "$f"); mkdir -p "$STAGE/docs/playbook"; cp "$f" "$STAGE/docs/playbook/$b" || fail_install "could not stage snapshot playbook/$b"
+done
 for f in "$TARGET"/snapshot/prompts/*.txt; do
   b=$(basename "$f"); mkdir -p "$STAGE/automations"; cp "$f" "$STAGE/automations/$b" || fail_install "could not stage snapshot prompts/$b"
 done

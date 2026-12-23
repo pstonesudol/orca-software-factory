@@ -100,11 +100,12 @@ for f in bin/lib.sh bin/projects.sh bin/forge.sh bin/forge-github.sh bin/forge-g
   precheck-intake.sh precheck-health.sh precheck-ideas.sh precheck-approvals.sh PLAYBOOK.md intake-policy.json; do
   [ -f "$SF/$f" ] && ok "$f exists" || bad "$f is missing"
 done
+if ls "$SF"/playbook/*.md >/dev/null 2>&1; then ok "playbook/ holds topic files"; else bad "playbook/ is missing or holds no .md topic files"; hint "re-run setup/init.sh upgrade from this clone"; fi
 nx=0; for f in "$SF"/bin/*.sh "$SF"/precheck-*.sh; do [ -x "$f" ] || { nx=$((nx+1)); bad "not executable: ${f#$SF/}"; hint "chmod +x $f"; }; done
 [ $nx = 0 ] && ok "all scripts are executable"
 for d in state/claims state/locks logs tmp; do [ -d "$SF/$d" ] && [ -w "$SF/$d" ] && ok "$d is a writable folder" || bad "$d is missing or not writable"; done
 sy=0; for f in "$SF"/bin/*.sh "$SF"/precheck-*.sh; do bash -n "$f" 2>/dev/null || { sy=$((sy+1)); bad "syntax error: ${f#$SF/}"; }; done; [ $sy = 0 ] && ok "all scripts pass bash -n"
-LEFT=$(grep -rhoE '<(Project Name|TEAM|repo|github-owner|path-to-checkout|linear-workspace|CHECKS_RE|project-slug)>' "$SF/bin" "$SF"/precheck-*.sh "$SF/PLAYBOOK.md" "$SF/prompts" "$SF/scorers" "$SF/bots-rendered" 2>/dev/null | sort -u | tr '\n' ' ')
+LEFT=$(grep -rhoE '<(Project Name|TEAM|repo|github-owner|path-to-checkout|linear-workspace|CHECKS_RE|project-slug)>' "$SF/bin" "$SF"/precheck-*.sh "$SF/PLAYBOOK.md" "$SF/playbook" "$SF/prompts" "$SF/scorers" "$SF/bots-rendered" 2>/dev/null | sort -u | tr '\n' ' ')
 [ -z "$LEFT" ] && ok "no installer placeholder left in the installed files" || { bad "installer placeholders left: $LEFT"; hint "re-run setup/init.sh --force with all six values"; }
 [ -d "$SF/shim" ] && ok "shim folder present" || wrn "shim folder missing (posted text will not be cleaned of em dashes)"
 
@@ -139,7 +140,7 @@ if jq -e '.repositories | length > 1' "$P" >/dev/null 2>&1; then
   FOUND=0; MISSING=""
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    if grep -rqFw -- "$name" "$SF/bots-rendered" "$SF/prompts" "$SF/PLAYBOOK.md" "$SF/scorers" 2>/dev/null; then
+    if grep -rqFw -- "$name" "$SF/bots-rendered" "$SF/prompts" "$SF/PLAYBOOK.md" "$SF/playbook" "$SF/scorers" 2>/dev/null; then
       FOUND=$((FOUND+1))
     else
       MISSING="$MISSING $name"
