@@ -83,8 +83,10 @@ wait_ci() {
 # Optional repository setting preMergeStatus: the commit status context that must pass on the exact commit being merged,
 # started by labeling the pull request with preMergeStatusLabel (default ci: macos). Absent or empty means no gate, so
 # repositories without it merge exactly as before. Returns 0 pass, 1 needs human (PM_MSG names the reason), 6 API error
-# (including the head moving while waiting, so the next sweep starts over on the new head).
+# (including the head moving while waiting, so the next sweep starts over on the new head). Sets PM_HEAD to the head sha
+# the passing status was gated on, so the merge can refuse a different head (exit 6) and pin the merge to it.
 PM_MSG=""
+PM_HEAD=""
 wait_pre_merge_status() { # CONTEXT
   local ctx=$1 head sha st rc round started=0 label
   PM_MSG=""
@@ -94,6 +96,7 @@ wait_pre_merge_status() { # CONTEXT
   [ $rc -eq 0 ] || { PM_MSG="could not read commit status $ctx on ${head:0:12}"; echo "$PM_MSG"; return 6; }
   case "$st" in
     pass)
+      PM_HEAD="$head"
       log "$K" merge "preMergeStatus $ctx already passed on ${head:0:12}"
       echo "preMergeStatus $ctx already passed on ${head:0:12}"
       return 0;;
@@ -126,6 +129,7 @@ wait_pre_merge_status() { # CONTEXT
     [ $rc -eq 0 ] || { PM_MSG="could not read commit status $ctx on ${head:0:12}"; echo "$PM_MSG"; return 6; }
     case "$st" in
       pass)
+        PM_HEAD="$head"
         log "$K" merge "preMergeStatus $ctx passed on ${head:0:12}"
         echo "preMergeStatus $ctx passed on ${head:0:12}"
         return 0;;
@@ -419,6 +423,13 @@ for _ in 1 2 3 4 5 6; do st=$(retry cr_view "$R" "$PR" mergeable | jq -r .mergea
 echo "state: $st"
 [ "$st" = "clean" ] || fail "not clean: $st" "$([ "$st" = "conflict" ] && echo 4 || echo 2)"
 verify_common
+# verify_common re-reads the head (and can carry the review comment over to it): when a preMergeStatus gate ran, the
+# head it passed on must still be the verified head. A push in that window (even one leaving the PR diff unchanged,
+# such as an empty commit or a base merge) would otherwise merge a commit with no macOS run. Refuse as an API error so
+# the next sweep starts over on the new head.
+if [ -n "$PM_HEAD" ] && [ "$VERIFIED_HEAD" != "$PM_HEAD" ]; then
+  api_error "PR $PR's head moved after preMergeStatus $PMS_CTX passed on ${PM_HEAD:0:12} (now ${VERIFIED_HEAD:0:12}), not merging"
+fi
 if [ "$FORGE" = gitlab ]; then
   # verify_common (review_comment_ok) just set VERIFIED_HEAD to the head it checked, but the CI check most recently
   # run (wait_ci, above) happened before that read, not after it: the head could in principle have moved in between.
@@ -486,15 +497,11 @@ if [ "$MODE" = "onApproval" ]; then
   fi
 fi
 if [ "$DRY_MERGE" = 1 ]; then clear_review_wait; echo "DRY_MERGE: would squash merge PR $PR now (mode $MODE, approval ${APPROVED_HOW:-n/a})"; log "$K" merge "DRY_MERGE reached final step for PR $PR"; exit 0; fi
-if [ "$FORGE" = gitlab ]; then
-  # Pin the merge to VERIFIED_HEAD: review, conflicts and (just above) a fresh CI check have all been confirmed on
-  # exactly this head. A fresh read here, right before merging, would reopen exactly the gap --sha is meant to close,
-  # since a push landing in between would never be re-verified before merging it in.
-  [ -n "$VERIFIED_HEAD" ] || api_error "no verified head sha was recorded before merging PR $PR"
-  cr_squash_merge "$R" "$PR" "$SUBJ" "Authored by AI" "$VERIFIED_HEAD"
-else
-  cr_squash_merge "$R" "$PR" "$SUBJ" "Authored by AI"
-fi
+# Pin the merge to VERIFIED_HEAD on both forges: review, conflicts, CI and any preMergeStatus gate have all been
+# confirmed on exactly this head (GitLab's merge sha, GitHub's --match-head-commit). A fresh read here, right before
+# merging, would reopen the gap the pin closes, since a push landing in between would never be re-verified.
+[ -n "$VERIFIED_HEAD" ] || api_error "no verified head sha was recorded before merging PR $PR"
+cr_squash_merge "$R" "$PR" "$SUBJ" "Authored by AI" "$VERIFIED_HEAD"
 for _ in 1 2 3 4 5 6; do out=$(cr_view "$R" "$PR" state,mergeCommitSha 2>/dev/null | jq -r '.state+" "+(.mergeCommitSha//"")'); case "$out" in merged*) break;; esac; sleep 5; done
 echo "$out"
 case "$out" in merged*) clear_review_wait; log "$K" merge "PR $PR squash merged ${out#merged } (mode $MODE ${APPROVED_HOW:+approval: $APPROVED_HOW})"; exit 0;; *) fail "merge did not complete: $out";; esac

@@ -231,6 +231,12 @@ echo "--- writes reach gh normally"
 bash -c ". '$D/bin/forge.sh'; cr_comment acme/repo 5 --body hi; cr_label_add acme/repo 5 bug; cr_label_swap acme/repo 5 waiting approved; cr_squash_merge acme/repo 5 subj body" >/dev/null 2>&1
 ok "writes go through when FORGE_READONLY is unset" "[ -e '$STUB_LOG.write' ] && [ \"\$(wc -l < '$STUB_LOG.write' | tr -d ' ')\" = 4 ]"
 ok "cr_label_swap sends one gh call carrying both flags" "grep -q -- 'pr edit 5 -R acme/repo --add-label waiting --remove-label approved' '$STUB_LOG'"
+: > "$STUB_LOG"
+bash -c ". '$D/bin/forge.sh'; cr_squash_merge acme/repo 5 subj body deadbeef" >/dev/null 2>&1
+ok "cr_squash_merge pins the GitHub merge with --match-head-commit when an expected head is given" "grep -q -- 'gh pr merge 5 -R acme/repo --squash --subject subj --body body --match-head-commit deadbeef' '$STUB_LOG'"
+: > "$STUB_LOG"
+bash -c ". '$D/bin/forge.sh'; cr_squash_merge acme/repo 5 subj body" >/dev/null 2>&1
+ok "cr_squash_merge omits --match-head-commit when no expected head is given" "grep -q -- 'gh pr merge 5 -R acme/repo --squash --subject subj --body body' '$STUB_LOG' && ! grep -q -- '--match-head-commit' '$STUB_LOG'"
 
 echo "--- FORGE_READONLY guard"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.write"

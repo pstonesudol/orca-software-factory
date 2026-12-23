@@ -80,8 +80,8 @@
 #     request's labels never observes a moment where REMOVE is gone and ADD has not landed yet (or the reverse)
 #   cr_update_from_base REPO NUMBER -> prints "updated" or "conflict" on stdout after updating from the base branch
 #   cr_squash_merge REPO NUMBER SUBJECT BODY [EXPECTED_HEAD_SHA] -> squash merges. EXPECTED_HEAD_SHA pins the merge to the
-#     reviewed commit (the merge endpoint's own "sha" field); bin/merge.sh passes it only for GitLab (GitHub stays unchanged: forge-github.sh
-#     accepts and ignores it, so no extra call and no behaviour change there).
+#     reviewed commit: GitLab's merge endpoint "sha" field, and GitHub's --match-head-commit flag. bin/merge.sh always
+#     passes the verified head, so a push between the last check and the merge fails instead of merging an unverified commit.
 #   cr_auth_check REPO -> exit 0 if signed in to that repository's forge and host, 1 otherwise
 #   cr_whoami REPO -> the signed-in account's login on that host, on stdout (needed by bin/approval.sh; not part of the
 #     set of operations named in the phase A brief, called out as a gap in that report)

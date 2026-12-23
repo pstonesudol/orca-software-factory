@@ -303,6 +303,12 @@ forge_github_update_from_base() { # REPO NUM -> prints updated or conflict
   if echo "$out" | grep -qi conflict; then echo conflict; else echo updated; fi
 }
 
-forge_github_squash_merge() { # REPO NUM SUBJECT BODY [EXPECTED_HEAD_SHA] (EXPECTED_HEAD_SHA: unused on GitHub today)
-  gh pr merge "$2" -R "$1" --squash --subject "$3" --body "$4" 2>&1 | tail -2
+forge_github_squash_merge() { # REPO NUM SUBJECT BODY [EXPECTED_HEAD_SHA]
+  # --match-head-commit pins the squash merge to EXPECTED_HEAD_SHA (the reviewed, CI-green and preMergeStatus-gated
+  # commit) so a push landing between the last check and the merge fails the call instead of merging an unchecked head.
+  if [ -n "${5:-}" ]; then
+    gh pr merge "$2" -R "$1" --squash --subject "$3" --body "$4" --match-head-commit "$5" 2>&1 | tail -2
+  else
+    gh pr merge "$2" -R "$1" --squash --subject "$3" --body "$4" 2>&1 | tail -2
+  fi
 }

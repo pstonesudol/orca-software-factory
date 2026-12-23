@@ -371,6 +371,7 @@ case "$*" in
     if [ -n "${STUB_MACOS_COUNTER:-}" ]; then
       cnt=$(cat "$STUB_MACOS_COUNTER" 2>/dev/null || echo 0); cnt=$((cnt+1)); echo "$cnt" > "$STUB_MACOS_COUNTER"
       if [ -n "${STUB_MACOS_PENDING_READS:-}" ] && [ "$cnt" -le "$STUB_MACOS_PENDING_READS" ]; then st=pending; fi
+      if [ -n "${STUB_MACOS_NONE_READS:-}" ] && [ "$cnt" -le "$STUB_MACOS_NONE_READS" ]; then st=""; fi
     fi
     if [ -n "${STUB_MACOS_MOVE_HEAD:-}" ] && [ "$cnt" = "${STUB_MACOS_MOVE_AFTER:-1}" ]; then echo "$STUB_MACOS_MOVE_HEAD" > "$STUB_HEAD_FILE"; fi
     ctxs='[]'
@@ -1076,13 +1077,33 @@ echo "--- DEV-605: preMergeStatus requires a passing commit status on the exact 
 pms_pol() {
   set_repo_pol '.merge.allowBotMerge=true | .merge.mode="onApproval" | del(.merge.reviewWait) | .repositories["Test App"].preMergeStatus="tests macOS" | del(.repositories["Test App"].preMergeStatusLabel)'
 }
-unset STUB_MACOS_STATUS STUB_MACOS_STATUS_SHA STUB_MACOS_CONTEXT STUB_MACOS_PENDING_READS STUB_MACOS_COUNTER STUB_MACOS_MOVE_HEAD STUB_MACOS_MOVE_AFTER STUB_LABELS_PRE
+# A push after the status gate passed (status already pass, head moves before verify_common re-reads it with the same
+# diff and a fresh review on the new head): exit 6, never merge the un-gated head.
+rm -f "$T/macos-count"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_MACOS_COUNTER="$T/macos-count" STUB_MACOS_MOVE_HEAD=def456 STUB_MACOS_MOVE_AFTER=1 STUB_REVIEW_HEAD=def456 run)
+ok "head moves after the macOS status passed: exit 6, names both heads, no merge" "[ $rc = 6 ] && grep -q \"head moved after preMergeStatus tests macOS passed on abc123 (now def456)\" '$T/out' && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'DRY_MERGE' '$T/out'"
+rm -f "$T/macos-count"
+
+# The real merge call is pinned to the gated and verified head with --match-head-commit.
+fresh_claim
+rc=$(STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success run)
+ok "merge call pins the GitHub squash merge to the gated head with --match-head-commit" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -q -- 'gh pr merge 5 -R acme/test-app --squash --subject Test (#5) --body Authored by AI --match-head-commit abc123' '$STUB_LOG'"
+
+unset STUB_MACOS_STATUS STUB_MACOS_STATUS_SHA STUB_MACOS_CONTEXT STUB_MACOS_PENDING_READS STUB_MACOS_NONE_READS STUB_MACOS_COUNTER STUB_MACOS_MOVE_HEAD STUB_MACOS_MOVE_AFTER STUB_LABELS_PRE STUB_REVIEW_HEAD
 
 # No preMergeStatus in the policy: the gate is off, no status is read and no label is touched.
 set_repo_pol '.merge.allowBotMerge=true | .merge.mode="onApproval" | del(.merge.reviewWait) | del(.repositories["Test App"].preMergeStatus, .repositories["Test App"].preMergeStatusLabel)'
 fresh_claim
 rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 run)
 ok "no preMergeStatus: reaches DRY_MERGE with no status read and no ci: macos label" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && ! grep -q '/commits/.*/status' '$STUB_LOG' && ! grep -q 'ci: macos' '$STUB_LOG'"
+
+# Missing status, label added, then the requested run passes: proceeds to merge without requesting a second run.
+rm -f "$T/macos-count"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_MACOS_NONE_READS=1 STUB_MACOS_COUNTER="$T/macos-count" run)
+ok "missing macOS status: label added once, then the run passes and reaches DRY_MERGE" "[ $rc = 0 ] && grep -q 'preMergeStatus tests macOS: requested run on abc123' '$T/out' && grep -q 'preMergeStatus tests macOS passed on abc123' '$T/out' && [ \"\$(grep -c -- '--add-label ci: macos' '$STUB_LOG')\" = 1 ] && grep -q 'DRY_MERGE' '$T/out'"
+rm -f "$T/macos-count"
 
 # Status already passing on the head: merge proceeds and no second macOS run is requested.
 pms_pol
@@ -1123,7 +1144,20 @@ fresh_claim
 rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=pending STUB_MACOS_COUNTER="$T/macos-count" STUB_MACOS_MOVE_HEAD=def456 STUB_MACOS_MOVE_AFTER=2 run)
 ok "head moving during the macOS wait: exit 6, names the move, no merge" "[ $rc = 6 ] && grep -q 'head moved from abc123 to def456 while waiting for tests macOS' '$T/out' && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'DRY_MERGE' '$T/out' && jq -e '.stage!=\"awaiting-approval\"' '$ST' >/dev/null"
 rm -f "$T/macos-count"
-unset STUB_MACOS_STATUS STUB_MACOS_STATUS_SHA STUB_MACOS_CONTEXT STUB_MACOS_PENDING_READS STUB_MACOS_COUNTER STUB_MACOS_MOVE_HEAD STUB_MACOS_MOVE_AFTER STUB_LABELS_PRE
+# A push after the status gate passed (status already pass, head moves before verify_common re-reads it with the same
+# diff and a fresh review on the new head): exit 6, never merge the un-gated head.
+rm -f "$T/macos-count"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_MACOS_COUNTER="$T/macos-count" STUB_MACOS_MOVE_HEAD=def456 STUB_MACOS_MOVE_AFTER=1 STUB_REVIEW_HEAD=def456 run)
+ok "head moves after the macOS status passed: exit 6, names both heads, no merge" "[ $rc = 6 ] && grep -q \"head moved after preMergeStatus tests macOS passed on abc123 (now def456)\" '$T/out' && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'DRY_MERGE' '$T/out'"
+rm -f "$T/macos-count"
+
+# The real merge call is pinned to the gated and verified head with --match-head-commit.
+fresh_claim
+rc=$(STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success run)
+ok "merge call pins the GitHub squash merge to the gated head with --match-head-commit" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -q -- 'gh pr merge 5 -R acme/test-app --squash --subject Test (#5) --body Authored by AI --match-head-commit abc123' '$STUB_LOG'"
+
+unset STUB_MACOS_STATUS STUB_MACOS_STATUS_SHA STUB_MACOS_CONTEXT STUB_MACOS_PENDING_READS STUB_MACOS_NONE_READS STUB_MACOS_COUNTER STUB_MACOS_MOVE_HEAD STUB_MACOS_MOVE_AFTER STUB_LABELS_PRE STUB_REVIEW_HEAD
 echo "--- DEV-591: distinct check names, newest run per name"
 set_check_policy() { jq --arg re "$1" --argjson n "$2" '.repositories["Test App"].checksRe=$re | .repositories["Test App"].requiredCheckCount=$n' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"; }
 checks_lines() { FACTORY_CHECKS_RE="$1" bash -c '. "$1/bin/lib.sh"; checks_by_name' _ "$SF" <<< "$2"; }
