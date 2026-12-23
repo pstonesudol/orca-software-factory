@@ -412,7 +412,15 @@ if [ "$DRY_MERGE" = 1 ]; then clear_review_wait; echo "DRY_MERGE: would squash m
 # confirmed on exactly this head. A fresh read here, right before merging, would reopen exactly the gap the forge's
 # expected-sha pin is meant to close, since a push landing in between would never be re-verified before merging it in.
 [ -n "$VERIFIED_HEAD" ] || api_error "no verified head sha was recorded before merging PR $PR"
-cr_squash_merge "$R" "$PR" "$SUBJ" "Authored by AI" "$VERIFIED_HEAD"
+# Keep the merge call's stdout, stderr and exit code: a push between the final recheck above (including the onApproval
+# re-verification) and this call is refused by the forge's expected-head pin, and that refusal must be logged with its
+# reason instead of being dropped into a generic "merge did not complete" poll. Any failed merge call is retried by the
+# next sweep through api_error (exit 6), which verifies the head, review, approval and CI again before trying to merge.
+MERGE_OUT=$(cr_squash_merge "$R" "$PR" "$SUBJ" "Authored by AI" "$VERIFIED_HEAD" 2>&1); MERGE_RC=$?
+if [ -n "$MERGE_OUT" ]; then printf '%s\n' "$MERGE_OUT"; fi
+if [ $MERGE_RC -ne 0 ]; then
+  api_error "squash merge of PR $PR failed (exit $MERGE_RC): ${MERGE_OUT:-no output}"
+fi
 for _ in 1 2 3 4 5 6; do out=$(cr_view "$R" "$PR" state,mergeCommitSha 2>/dev/null | jq -r '.state+" "+(.mergeCommitSha//"")'); case "$out" in merged*) break;; esac; sleep 5; done
 echo "$out"
 case "$out" in merged*) clear_review_wait; log "$K" merge "PR $PR squash merged ${out#merged } (mode $MODE ${APPROVED_HOW:+approval: $APPROVED_HOW})"; exit 0;; *) fail "merge did not complete: $out";; esac
