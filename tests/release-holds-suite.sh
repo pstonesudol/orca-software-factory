@@ -472,4 +472,39 @@ rc=0; env GH_TRY_FAST=1 "$SF/bin/release-holds.sh" > "$T/active-fail-out" 2> "$T
 mv "$T/claimctl.real" "$SF/bin/claimctl.sh"
 ok "a failed claimctl.sh active exits 2, never a quiet no held claims" "[ \$rc = 2 ] && grep -q 'cannot list active claims' '$T/active-fail-err' && ! grep -q 'no held claims' '$T/active-fail-out'"
 
+defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
+"$SF/bin/claimctl.sh" set-stage DEV-254 triage
+set_field onHold true; set_field blockerIssue DEV-271; set_field attempts 1
+cp "$SF/bin/run.sh" "$T/run.sh.real"
+rm -f "$T/run-called"
+cat > "$SF/bin/run.sh" <<EOS
+#!/bin/bash
+: > "$T/run-called"
+"$SF/bin/claimctl.sh" unlock "\$1"
+exit 6
+EOS
+chmod +x "$SF/bin/run.sh"
+run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
+cp "$T/run.sh.real" "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
+ok "no-plan release exit 6: sweep exits 0 and calls run.sh with no worker started" "[ \$rc = 0 ] && [ -f '$T/run-called' ] && [ \$(worker_count) = 0 ]"
+ok "no-plan release exit 6: charges no attempt and parks the claim onHold at the next stage" "jq -e '.attempts==1 and .stage==\"architect\" and .onHold==true and (.blockerIssue // null)==null' '$(state_file)' >/dev/null"
+ok "no-plan release exit 6: releases the claim lock and logs no failure" "[ ! -d '$SF/state/locks/claim-test-app-DEV-254' ] && grep -q 'skip DEV-254: stage architect at the review round limit' '$T/out' && ! grep -qi 'failed' '$T/out' && ! grep -qi 'failed' '$SF/logs/factory.jsonl'"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
+set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.sh; set_field attempts 1
+cp "$SF/bin/run.sh" "$T/run.sh.real"
+rm -f "$T/run-called"
+cat > "$SF/bin/run.sh" <<EOS
+#!/bin/bash
+: > "$T/run-called"
+"$SF/bin/claimctl.sh" unlock "\$1"
+exit 6
+EOS
+chmod +x "$SF/bin/run.sh"
+run_release STUB_PR_STATES='{"19":"merged"}'
+cp "$T/run.sh.real" "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
+ok "gate release exit 6: sweep exits 0 and calls run.sh with no worker started" "[ \$rc = 0 ] && [ -f '$T/run-called' ] && [ \$(worker_count) = 0 ]"
+ok "gate release exit 6: charges no attempt and parks the claim onHold at dev" "jq -e '.attempts==1 and .stage==\"dev\" and .onHold==true and (.overlapPr // null)==null and (.overlapFiles // null)==null' '$(state_file)' >/dev/null"
+ok "gate release exit 6: releases the claim lock and logs no failure" "[ ! -d '$SF/state/locks/claim-test-app-DEV-254' ] && grep -q 'skip DEV-254: stage dev at the review round limit' '$T/out' && ! grep -qi 'failed' '$T/out' && ! grep -qi 'failed' '$SF/logs/factory.jsonl'"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

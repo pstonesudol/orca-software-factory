@@ -3,7 +3,9 @@
 # Tests bin/status.sh --json on a fresh real install and hand-built fixture installs:
 # read-only behavior, old and new claim folders, ignored backups, bad input, status rules,
 # limits and merge modes, ordering and caps, privacy, usage failures, failed claims reads,
-# long claim histories, unmapped repository claims, unknown CI deadlines and idea models.
+# long claim histories, unmapped repository claims, unknown CI deadlines, idea models, local
+# Orca worker liveness, workspace names, automation sweeps, time limits, parallelism, the
+# short search path, the lookup cap and scratch cleanup.
 # Uses a fake HOME, stub gh, glab and orca on PATH and local git only. Never touches real ~/.orca or the network.
 set -uo pipefail
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
@@ -31,10 +33,42 @@ EOF
 cat > "$T/stub/orca" <<'EOF'
 #!/bin/bash
 echo "orca $*" >> "$STUB_LOG"
+if [ -n "${STUB_ORCA_SLEEP:-}" ]; then sleep "$STUB_ORCA_SLEEP"; fi
+if [ "${STUB_ORCA_CLOSED:-0}" = "1" ]; then exit 1; fi
+case "$*" in
+  "automations list --json")
+    if [ -n "${STUB_ORCA_AUTOMATIONS:-}" ]; then
+      printf '%s\n' "$STUB_ORCA_AUTOMATIONS"
+    else
+      printf '%s\n' '{"ok":true,"result":{"automations":[]}}'
+    fi
+    ;;
+  "automations runs --id "*" --limit 1 --json")
+    id=$4
+    if [ -n "${STUB_ORCA_RUNS_MAP:-}" ]; then
+      resp=$(printf '%s' "$STUB_ORCA_RUNS_MAP" | jq -c --arg id "$id" '.[$id] // empty' 2>/dev/null)
+      if [ -n "$resp" ]; then printf '{"ok":true,"result":{"runs":%s}}\n' "$resp"; exit 0; fi
+    fi
+    printf '%s\n' '{"ok":true,"result":{"runs":[]}}'
+    ;;
+  "orchestration worker-show --dispatch "*" --json")
+    disp=$4
+    if [ -n "${STUB_ORCA_WORKER_MAP:-}" ]; then
+      resp=$(printf '%s' "$STUB_ORCA_WORKER_MAP" | jq -c --arg d "$disp" '.[$d] // empty' 2>/dev/null)
+      if [ -n "$resp" ]; then
+        printf '%s\n' "$resp"
+        if printf '%s' "$resp" | jq -e '.ok == false' >/dev/null 2>&1; then exit 1; fi
+        exit 0
+      fi
+    fi
+    printf '%s\n' '{"ok":true,"result":{"stage":"running"}}'
+    ;;
+esac
 exit 0
 EOF
 chmod +x "$T/stub/"*
 export STUB_LOG="$T/log/calls"
+unset STUB_ORCA_AUTOMATIONS STUB_ORCA_WORKER_MAP STUB_ORCA_RUNS_MAP STUB_ORCA_CLOSED STUB_ORCA_SLEEP
 
 NOW_EPOCH=$(date -u +%s)
 ago() { epoch_to_iso $((NOW_EPOCH - $1 * 60)); }
@@ -106,6 +140,7 @@ check_shape() { # LABEL FILE
   okj "$L: worker keys match documented set" '(.claims == null) or (.claims | all(.[]; (.worker | type == "object" and keys == ["live","model","role"])))' "$F"
   okj "$L: workspace keys match documented set" '(.claims == null) or (.claims | all(.[]; (.workspace | type == "object" and keys == ["branch","name"])))' "$F"
   okj "$L: ownerQueue rows match documented keys" '(.ownerQueue == null) or (.ownerQueue | type == "array" and all(.[]; type == "object" and keys == ["issue","since","title","type","url"]))' "$F"
+  okj "$L: sweeps rows match documented keys" '(.sweeps == null) or (.sweeps | type == "array" and length == 5 and all(.[]; type == "object" and keys == ["enabled","lastRunAt","lastStatus","name"]))' "$F"
   okj "$L: recent rows match documented keys" '(.recent == null) or (.recent | type == "array" and all(.[]; type == "object" and keys == ["issue","stage","time","type"]))' "$F"
   okj "$L: sources rows match documented keys" '(.sources | type == "array" and all(.[]; type == "object" and keys == ["message","name","readAt","state"]))' "$F"
   okj "$L: every timestamp is null or UTC YYYY-MM-DDTHH:MM:SSZ" '
@@ -115,6 +150,7 @@ check_shape() { # LABEL FILE
       (.startedAt | tsok) and (.stageStartedAt | tsok) and (.lastProgressAt | tsok) and
       (.waitingSince | tsok) and (.timeoutAt | tsok) and (.review.waitUntil | tsok))) and
     ((.ownerQueue // []) | all(.[]; (.since | tsok))) and
+    ((.sweeps // []) | all(.[]; (.lastRunAt | tsok))) and
     ((.recent // []) | all(.[]; (.time | tsok))) and
     ((.sources // []) | all(.[]; (.readAt | tsok)))
   ' "$F"
@@ -138,10 +174,10 @@ check_shape "fresh install" "$T/log/out"
 okj "fresh install: claims is empty" '.claims == []' "$T/log/out"
 okj "fresh install: ownerQueue is empty" '.ownerQueue == []' "$T/log/out"
 okj "fresh install: recent is empty" '.recent == []' "$T/log/out"
-okj "fresh install: sweeps is null" '.sweeps == null' "$T/log/out"
+okj "fresh install: sweeps is five rows with null fields when no automation is listed" '.sweeps | type == "array" and length == 5 and map(.name) == ["intake-sweep","health-sweep","idea-sweep","approval-sweep","score-summary-sweep"] and all(.[]; .enabled == null and .lastRunAt == null and .lastStatus == null)' "$T/log/out"
 okj "fresh install: factory-files source is ok with null message" '.sources | map(select(.name == "factory-files")) | .[0].state == "ok" and .[0].message == null' "$T/log/out"
 okj "fresh install: schemaVersion is 1 and factory has templateCommit" '.schemaVersion == 1 and (.factory.templateCommit | type) == "string" and (.factory.templateCommit | length) > 0' "$T/log/out"
-ok "fresh install: no stub gh, glab or orca call was made" "[ ! -s '$STUB_LOG' ]"
+ok "fresh install: no gh or glab call, only read-only orca reads" "! grep -Eq '^(gh|glab) ' '$STUB_LOG' && ! grep '^orca ' '$STUB_LOG' | grep -Ev '^orca (automations list --json|automations runs --id [A-Za-z0-9_.:-]+ --limit 1 --json|orchestration worker-show --dispatch [A-Za-z0-9_.:-]+ --json)$' | grep -q . && grep -q '^orca automations list --json$' '$STUB_LOG'"
 
 echo "--- 2. changes nothing"
 before=$(snapshot "$HOME")
@@ -158,13 +194,13 @@ min_after=$(snapshot "$MINFX")
 ok "minimal install with no claims, logs, tmp or locks exits 0" "[ $RC = 0 ]"
 ok "minimal install snapshot is byte-identical before and after status" "[ '$min_before' = '$min_after' ]"
 ok "minimal install: no file or directory was created" "[ \"\$(find '$MINFX' -mindepth 1 | wc -l | tr -d ' ')\" = 1 ] && [ -f '$MINFX/intake-policy.json' ]"
-ok "minimal install: no stub gh, glab or orca call was made" "[ ! -s '$STUB_LOG' ]"
+ok "minimal install: no gh or glab call, only read-only orca reads" "! grep -Eq '^(gh|glab) ' '$STUB_LOG' && ! grep '^orca ' '$STUB_LOG' | grep -Ev '^orca (automations list --json|automations runs --id [A-Za-z0-9_.:-]+ --limit 1 --json|orchestration worker-show --dispatch [A-Za-z0-9_.:-]+ --json)$' | grep -q . && grep -q '^orca automations list --json$' '$STUB_LOG'"
 okj "minimal install: empty claims, ownerQueue and recent with factory-files ok" '.claims == [] and .ownerQueue == [] and .recent == [] and .sources[0].state == "ok"' "$T/log/out"
 
 echo "--- 3 and 4. documented key sets and source rows"
 okj "sources has one row each for factory-files, orca, linear and forge in order" '.sources | map(.name) == ["factory-files","orca","linear","forge"]' "$T/log/out"
-okj "orca, linear and forge are not-requested with null readAt" '.sources | map(select(.name != "factory-files")) | all(.[]; .state == "not-requested" and .readAt == null)' "$T/log/out"
-okj "not-requested messages are null, remote not requested and remote not requested" '.sources | map(select(.name != "factory-files")) | map(.message) == [null,"remote not requested","remote not requested"]' "$T/log/out"
+okj "orca is ok with a readAt; linear and forge are not-requested with null readAt" '(.sources | map(select(.name == "orca")) | .[0]) as $o | (.sources | map(select(.name == "linear" or .name == "forge")) | all(.[]; .state == "not-requested" and .readAt == null)) and $o.state == "ok" and ($o.readAt | type) == "string" and $o.message == null' "$T/log/out"
+okj "orca message is null and linear and forge say remote not requested" '.sources | map(select(.name != "factory-files")) | map(.message) == [null,"remote not requested","remote not requested"]' "$T/log/out"
 okj "all source messages are null or from the closed list" '.sources | all(.[]; .message == null or (.message as $m | ["factory files read failed","orca not reachable","linear read failed","github checks read failed","gitlab checks read failed","remote not requested"] | index($m) != null))' "$T/log/out"
 
 echo "--- 5. old and new claim folders"
@@ -508,6 +544,248 @@ ok "worker stage CI fixture exits 0" "[ $RC = 0 ]"
 check_shape "worker stage CI" "$T/log/out"
 okj "fix waiting on CI inside the limit gives working, not null" '.claims | any(.[]; .issue == "ENG-440" and .status == "working" and .statusReason == "active claim, no earlier rule matched" and .needsOwner == false)' "$T/log/out"
 okj "dev past 70 percent of CI wait gives at-risk with CI reason" '.claims | any(.[]; .issue == "ENG-441" and .status == "at-risk" and .statusReason == "past 70 percent of the CI wait limit" and .needsOwner == false)' "$T/log/out"
+
+echo "--- 19. local Orca sweeps and status mapping"
+new_fx
+M1=$((NOW_EPOCH - 600)); I1=$(iso_at "$M1"); M1=$((M1 * 1000 + 987))
+M2=$((NOW_EPOCH - 500)); I2=$(iso_at "$M2"); M2=$((M2 * 1000 + 654))
+M3=$((NOW_EPOCH - 400)); I3=$(iso_at "$M3"); M3=$((M3 * 1000 + 321))
+M4=$((NOW_EPOCH - 300)); I4=$(iso_at "$M4"); M4=$((M4 * 1000 + 222))
+M5=$((NOW_EPOCH - 200)); I5=$(iso_at "$M5"); M5=$((M5 * 1000 + 111))
+AUTOS=$(jq -nc --argjson m1 "$M1" --argjson m4 "$M4" --argjson m5 "$M5" '{
+  ok: true,
+  result: {automations: [
+    {id: "auto-intake", name: "factory INTAKE sweep", enabled: true, lastRunAt: $m1, prompt: "SECRET_PROMPT_INTAKE"},
+    {id: "auto-health", name: "Factory health sweep", enabled: false, lastRunAt: null},
+    {id: "auto-idea", name: "Factory idea sweep", enabled: true},
+    {id: "auto-approval", name: "FACTORY APPROVAL SWEEP", enabled: true, lastRunAt: $m4},
+    {id: "auto-score", name: "Factory score summary", enabled: true, lastRunAt: $m5}
+  ]}
+}')
+RUNS=$(jq -nc --argjson m2 "$M2" --argjson m3 "$M3" --argjson m4 "$M4" --argjson m5 "$M5" '{
+  "auto-intake": [{status: "completed", startedAt: (($m4 / 1000) | floor | . * 1000)}],
+  "auto-health": [{status: "dispatched", startedAt: $m2, scheduledFor: 123}],
+  "auto-idea": [{status: "failed", scheduledFor: $m3}],
+  "auto-approval": [{status: "skipped_precheck", startedAt: $m4}],
+  "auto-score": [{status: "mystery", startedAt: $m5}]
+}')
+STUB_ORCA_AUTOMATIONS="$AUTOS" STUB_ORCA_RUNS_MAP="$RUNS" run_sf "$FX"
+ok "sweeps fixture exits 0" "[ $RC = 0 ]"
+ok "sweeps fixture stderr is empty" "[ ! -s '$T/log/err' ]"
+check_shape "sweeps" "$T/log/out"
+okj "sweeps are the five rows in contract order" '.sweeps | map(.name) == ["intake-sweep","health-sweep","idea-sweep","approval-sweep","score-summary-sweep"]' "$T/log/out"
+okj "sweeps enabled flags match the automation list case insensitively" '.sweeps | map(.enabled) == [true,false,true,true,true]' "$T/log/out"
+okj "sweeps lastStatus maps completed, dispatched, failed, skipped_precheck and unknown" '.sweeps | map(.lastStatus) == ["ok","running","failed","skipped",null]' "$T/log/out"
+okj "sweeps lastRunAt prefers automation lastRunAt then run startedAt then scheduledFor" "(.sweeps | map(.lastRunAt) == [\"$I1\",\"$I2\",\"$I3\",\"$I4\",\"$I5\"])" "$T/log/out"
+ok "sweeps raw automation prompt is not emitted" "! grep -Fq 'SECRET_PROMPT_INTAKE' '$T/log/out'"
+ok "sweeps: orca source is ok with null message" "jq -e '.sources | map(select(.name == \"orca\")) | .[0].state == \"ok\" and .[0].message == null' '$T/log/out' >/dev/null"
+
+new_fx
+AUTOS2=$(jq -nc '{ok: true, result: {automations: [{id: "only-intake", name: "Factory intake sweep", enabled: true, lastRunAt: null}]}}')
+RUNS2=$(jq -nc --argjson ms "$(( (NOW_EPOCH - 120) * 1000 ))" '{"only-intake": [{status: "completed", startedAt: $ms}]}')
+STUB_ORCA_AUTOMATIONS="$AUTOS2" STUB_ORCA_RUNS_MAP="$RUNS2" run_sf "$FX"
+ok "missing automation fixture exits 0" "[ $RC = 0 ]"
+okj "a missing automation keeps null fields while sweeps stays five rows" '.sweeps | length == 5 and (map(select(.name == "intake-sweep"))[0] | .enabled == true and .lastRunAt == "'"$(iso_at $((NOW_EPOCH - 120)))"'" and .lastStatus == "ok") and ([.[] | select(.name != "intake-sweep")] | all(.[]; .enabled == null and .lastRunAt == null and .lastStatus == null))' "$T/log/out"
+
+echo "--- 20. worker liveness, the review trap and at-risk"
+new_fx
+mkdir -p "$FX/state/claims/test-app"
+for spec in "ENG-501:dev:5:disp-live" "ENG-502:dev:5:disp-settled" "ENG-503:dev:5:disp-missing" "ENG-505:dev:38:disp-live-at-risk" "ENG-507:dev:5:disp-stopped" "ENG-508:dev:5:disp-released" "ENG-509:dev:5:disp-abandoned"; do
+  IFS=: read -r key st mins disp <<< "$spec"
+  mkdir -p "$FX/state/claims/test-app/$key"
+  jq -nc --arg key "$key" --arg st "$st" --arg t "$(ago "$mins")" --arg d "$disp" '{issue: $key, repo: "acme/test-app", stage: $st, stageStartedAt: $t, dispatchId: $d}' > "$FX/state/claims/test-app/$key/state.json"
+done
+mkdir -p "$FX/state/claims/test-app/ENG-504" "$FX/state/claims/test-app/ENG-506"
+jq -nc --arg t "$(ago 3)" --arg r "$(ago 1)" '{issue: "ENG-504", repo: "acme/test-app", stage: "review", reviewRoute: "bot", botSentAt: $t, botReplyAt: $r, stageStartedAt: $t, dispatchId: "disp-bot-settled"}' > "$FX/state/claims/test-app/ENG-504/state.json"
+jq -nc --arg t "$(ago 5)" '{issue: "ENG-506", repo: "acme/test-app", stage: "dev", stageStartedAt: $t}' > "$FX/state/claims/test-app/ENG-506/state.json"
+WMAP=$(jq -nc '{
+  "disp-live": {ok: true, result: {stage: "input_accepted", agent: "opencode", workspace: {path: "/Users/alice/secret/worker-workspace"}}},
+  "disp-settled": {ok: true, result: {stage: "settled"}},
+  "disp-missing": {ok: false, error: {code: "dispatch_not_found"}},
+  "disp-bot-settled": {ok: true, result: {stage: "settled"}},
+  "disp-live-at-risk": {ok: true, result: {stage: "running"}},
+  "disp-stopped": {ok: true, result: {state: "stopped", stage: "process_stopped"}},
+  "disp-released": {ok: true, result: {state: "stopped", stage: "released"}},
+  "disp-abandoned": {ok: true, result: {state: "abandoned", stage: "running"}}
+}')
+STUB_ORCA_WORKER_MAP="$WMAP" run_sf "$FX"
+ok "worker liveness fixture exits 0" "[ $RC = 0 ]"
+check_shape "worker liveness" "$T/log/out"
+okj "live worker gives live true, working and reason worker live" '.claims | any(.[]; .issue == "ENG-501" and .worker.live == true and .status == "working" and .statusReason == "worker live")' "$T/log/out"
+okj "settled worker in a worker stage gives live false and stuck" '.claims | any(.[]; .issue == "ENG-502" and .worker.live == false and .status == "stuck" and .statusReason == "worker stage with no live worker")' "$T/log/out"
+okj "dispatch_not_found gives live false and stuck in a worker stage" '.claims | any(.[]; .issue == "ENG-503" and .worker.live == false and .status == "stuck" and .statusReason == "worker stage with no live worker")' "$T/log/out"
+okj "review bot route with botReplyAt and settled worker stays working, never stuck" '.claims | any(.[]; .issue == "ENG-504" and .worker.live == false and .status == "working" and .statusReason == "active claim, no earlier rule matched")' "$T/log/out"
+okj "live worker past 70 percent of stage limit gives at-risk" '.claims | any(.[]; .issue == "ENG-505" and .worker.live == true and .status == "at-risk" and .statusReason == "past 70 percent of the stage time limit")' "$T/log/out"
+okj "stopped worker with stage process_stopped gives live false and stuck" '.claims | any(.[]; .issue == "ENG-507" and .worker.live == false and .status == "stuck" and .statusReason == "worker stage with no live worker")' "$T/log/out"
+okj "released worker stage gives live false and stuck" '.claims | any(.[]; .issue == "ENG-508" and .worker.live == false and .status == "stuck" and .statusReason == "worker stage with no live worker")' "$T/log/out"
+okj "abandoned worker state gives live false and stuck" '.claims | any(.[]; .issue == "ENG-509" and .worker.live == false and .status == "stuck" and .statusReason == "worker stage with no live worker")' "$T/log/out"
+okj "claim with no dispatchId keeps live null and null status" '.claims | any(.[]; .issue == "ENG-506" and .worker.live == null and .status == null and .statusReason == null)' "$T/log/out"
+ok "worker-show workspace path never appears in output" "! grep -Fq '/Users/alice/secret' '$T/log/out'"
+
+echo "--- 21. Orca closed or missing"
+new_fx
+mkdir -p "$FX/state/claims/test-app/ENG-510"
+jq -nc --arg t "$(ago 5)" '{issue: "ENG-510", repo: "acme/test-app", stage: "dev", stageStartedAt: $t, dispatchId: "disp-510"}' > "$FX/state/claims/test-app/ENG-510/state.json"
+before_closed=$(snapshot "$FX")
+STUB_ORCA_CLOSED=1 run_sf "$FX"
+after_closed=$(snapshot "$FX")
+ok "Orca closed: status exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+ok "Orca closed: fixture files are unchanged" "[ '$before_closed' = '$after_closed' ]"
+okj "Orca closed: orca source is failed with fixed message and readAt" '.sources | map(select(.name == "orca")) | .[0] | .state == "failed" and .message == "orca not reachable" and (.readAt | type) == "string"' "$T/log/out"
+okj "Orca closed: sweeps is null and claims are unaffected with null live" '(.sweeps == null) and (.claims | length == 1 and .[0].issue == "ENG-510" and .[0].worker.live == null and .[0].status == null)' "$T/log/out"
+okj "Orca closed: factory-files stays ok" '.sources | map(select(.name == "factory-files")) | .[0].state == "ok"' "$T/log/out"
+
+mkdir -p "$T/noorca"
+for c in jq date tail mktemp rm sleep tr; do
+  p=$(command -v "$c") || { echo "missing test command $c"; exit 2; }
+  ln -sf "$p" "$T/noorca/$c"
+done
+env FACTORY_STATUS_EXTRA_PATH='' PATH="$T/noorca" "$STATUS" --json --sf "$FX" > "$T/log/out" 2> "$T/log/err"; RC=$?
+ok "no orca on PATH: status exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+okj "no orca on PATH: orca source is failed, sweeps null and claims unaffected" '.sources | map(select(.name == "orca")) | .[0].state == "failed" and .[0].message == "orca not reachable"' "$T/log/out"
+okj "no orca on PATH: sweeps null and claims present with null live" '(.sweeps == null) and (.claims | length == 1 and .[0].issue == "ENG-510" and .[0].worker.live == null)' "$T/log/out"
+
+echo "--- 22. time limit, parallelism and short search path"
+new_fx
+start_s=$(date +%s)
+STUB_ORCA_SLEEP=5 FACTORY_STATUS_ORCA_TIMEOUT=1 run_sf "$FX"
+end_s=$(date +%s); elapsed=$((end_s - start_s))
+ok "time limit: status exits 0 with empty stderr in under 4 seconds" "[ $RC = 0 ] && [ ! -s '$T/log/err' ] && [ $elapsed -lt 4 ]"
+okj "time limit: orca source failed with message and sweeps null" '.sources | map(select(.name == "orca")) | .[0].state == "failed" and .[0].message == "orca not reachable"' "$T/log/out"
+okj "time limit: sweeps is null" '.sweeps == null' "$T/log/out"
+
+new_fx
+mkdir -p "$FX/state/claims/test-app"
+for i in 1 2 3 4; do
+  key="PAR-$i"
+  mkdir -p "$FX/state/claims/test-app/$key"
+  jq -nc --arg key "$key" --arg t "$(ago 5)" --arg d "disp-par-$i" '{issue: $key, repo: "acme/test-app", stage: "dev", stageStartedAt: $t, dispatchId: $d}' > "$FX/state/claims/test-app/$key/state.json"
+done
+PMS=$(( (NOW_EPOCH - 90) * 1000 ))
+AUTOS_PAR=$(jq -nc '{ok: true, result: {automations: [
+  {id: "par-intake", name: "Factory intake sweep", enabled: true, lastRunAt: null},
+  {id: "par-health", name: "Factory health sweep", enabled: true, lastRunAt: null},
+  {id: "par-idea", name: "Factory idea sweep", enabled: true, lastRunAt: null},
+  {id: "par-approval", name: "Factory approval sweep", enabled: true, lastRunAt: null},
+  {id: "par-score", name: "Factory score summary", enabled: true, lastRunAt: null}
+]}}')
+RUNS_PAR=$(jq -nc --argjson ms "$PMS" '{
+  "par-intake": [{status: "completed", startedAt: $ms}],
+  "par-health": [{status: "completed", startedAt: $ms}],
+  "par-idea": [{status: "completed", startedAt: $ms}],
+  "par-approval": [{status: "completed", startedAt: $ms}],
+  "par-score": [{status: "completed", startedAt: $ms}]
+}')
+start_s=$(date +%s)
+STUB_ORCA_SLEEP=2 FACTORY_STATUS_ORCA_TIMEOUT=10 STUB_ORCA_AUTOMATIONS="$AUTOS_PAR" STUB_ORCA_RUNS_MAP="$RUNS_PAR" run_sf "$FX"
+end_s=$(date +%s); elapsed=$((end_s - start_s))
+ok "parallel lookups: status exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+ok "parallel lookups finish well under the serial sum" "[ $elapsed -lt 10 ]"
+okj "parallel lookups: orca ok, four live workers and five ok sweeps" '(.sources | map(select(.name == "orca")) | .[0].state == "ok") and (([.claims[] | select(.worker.live == true)] | length) == 4)' "$T/log/out"
+okj "parallel lookups: all five sweeps report ok" '.sweeps | length == 5 and all(.[]; .enabled == true and .lastStatus == "ok")' "$T/log/out"
+
+new_fx
+mkdir -p "$FX/state/claims/test-app/ENG-520"
+jq -nc --arg t "$(ago 5)" '{issue: "ENG-520", repo: "acme/test-app", stage: "dev", stageStartedAt: $t, dispatchId: "disp-short"}' > "$FX/state/claims/test-app/ENG-520/state.json"
+AUTOS_SHORT=$(jq -nc '{ok: true, result: {automations: [{id: "short-intake", name: "Factory intake sweep", enabled: true, lastRunAt: null}]}}')
+RUNS_SHORT=$(jq -nc --argjson ms "$PMS" '{"short-intake": [{status: "completed", startedAt: $ms}]}')
+env -i HOME="$HOME" PATH=/usr/bin:/bin STUB_LOG="$STUB_LOG" STUB_ORCA_AUTOMATIONS="$AUTOS_SHORT" STUB_ORCA_RUNS_MAP="$RUNS_SHORT" FACTORY_STATUS_EXTRA_PATH="$T/stub:/opt/homebrew/bin:/usr/local/bin" "$STATUS" --json --sf "$FX" > "$T/log/out" 2> "$T/log/err"; RC=$?
+ok "short search path: status exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+okj "short search path: orca source ok, sweeps filled and worker live" '(.sources | map(select(.name == "orca")) | .[0].state == "ok") and (.sweeps | length == 5) and (.sweeps | map(select(.name == "intake-sweep"))[0] | .enabled == true and .lastStatus == "ok") and (.claims | any(.[]; .issue == "ENG-520" and .worker.live == true and .status == "working" and .statusReason == "worker live"))' "$T/log/out"
+
+mkdir -p "$T/pathlog"
+REAL_JQ=$(command -v jq)
+cat > "$T/pathlog/jq" <<EOF
+#!/bin/bash
+printf '%s\n' "\$PATH" > "$T/log/path"
+exec "$REAL_JQ" "\$@"
+EOF
+chmod +x "$T/pathlog/jq"
+env -i HOME="$HOME" PATH="$T/pathlog:/usr/bin:/bin" STUB_LOG="$STUB_LOG" "$STATUS" --json --sf "$FX" > "$T/log/out" 2> "$T/log/err"; RC=$?
+ok "default search path: status exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+ok "default search path: PATH gains the default Orca folders" "grep -Fq ':/opt/homebrew/bin:/usr/local/bin:/Applications/Orca.app/Contents/Resources/bin' '$T/log/path'"
+
+echo "--- 23. workspace names from directory lookup"
+new_fx
+mkdir -p "$HOME/orca/workspaces/test-app/eng-450-something" "$HOME/orca/workspaces/other-repo/eng-450-wrong" "$HOME/orca/workspaces/other-repo/eng-453-wrong" "$HOME/orca/workspaces/test-app/eng-452-idea"
+mkdir -p "$FX/state/claims/test-app/ENG-450" "$FX/state/claims/test-app/ENG-451" "$FX/state/claims/test-app/ENG-452" "$FX/state/claims/test-app/ENG-453"
+jq -nc --arg t "$(ago 5)" '{issue: "ENG-450", repo: "acme/test-app", stage: "dev", stageStartedAt: $t}' > "$FX/state/claims/test-app/ENG-450/state.json"
+jq -nc --arg t "$(ago 5)" '{issue: "ENG-451", repo: "acme/test-app", stage: "dev", stageStartedAt: $t}' > "$FX/state/claims/test-app/ENG-451/state.json"
+jq -nc --arg t "$(ago 5)" '{issue: "ENG-452", repo: "acme/test-app", kind: "idea", stage: "idea-design", stageStartedAt: $t}' > "$FX/state/claims/test-app/ENG-452/state.json"
+jq -nc --arg t "$(ago 5)" '{issue: "ENG-453", repo: "acme/test-app", stage: "dev", stageStartedAt: $t}' > "$FX/state/claims/test-app/ENG-453/state.json"
+run_sf "$FX"
+ok "workspace fixture exits 0" "[ $RC = 0 ]"
+check_shape "workspace" "$T/log/out"
+okj "workspace.name selects the matching repository candidate basename" '.claims | any(.[]; .issue == "ENG-450" and .workspace.name == "eng-450-something" and .workspace.branch == "factory/ENG-450")' "$T/log/out"
+okj "claim with no workspace directory keeps null name and keeps its branch" '.claims | any(.[]; .issue == "ENG-451" and .workspace.name == null and .workspace.branch == "factory/ENG-451")' "$T/log/out"
+okj "idea claim workspace name and branch stay null" '.claims | any(.[]; .issue == "ENG-452" and .workspace.name == null and .workspace.branch == null)' "$T/log/out"
+okj "workspace directory under another repository name does not match" '.claims | any(.[]; .issue == "ENG-453" and .workspace.name == null)' "$T/log/out"
+ok "workspace output carries no absolute workspace path" "! grep -Fq '$HOME/orca/workspaces' '$T/log/out' && ! grep -Fq '/Users/' '$T/log/out'"
+
+echo "--- 24. size and privacy of projected Orca payloads"
+new_fx
+mkdir -p "$FX/state/claims/test-app/ENG-601"
+jq -nc --arg t "$(ago 5)" '{issue: "ENG-601", repo: "acme/test-app", stage: "dev", stageStartedAt: $t, dispatchId: "disp-secret"}' > "$FX/state/claims/test-app/ENG-601/state.json"
+BIG_MS=$(( (NOW_EPOCH - 60) * 1000 ))
+AUTOS_BIG=$(jq -nc --argjson ms "$BIG_MS" '{
+  ok: true,
+  result: {automations: [
+    {id: "big-intake", name: "Factory intake sweep", enabled: true, lastRunAt: $ms, prompt: ("PROMPT_SECRET_TEXT " * 1000), outputSnapshot: "OUTPUT_SNAPSHOT_SECRET"},
+    {id: "big-health", name: "Factory health sweep", enabled: true, lastRunAt: $ms, prompt: ("PROMPT_SECRET_TEXT " * 1000), outputSnapshot: "OUTPUT_SNAPSHOT_SECRET"},
+    {id: "big-idea", name: "Factory idea sweep", enabled: true, lastRunAt: $ms, prompt: ("PROMPT_SECRET_TEXT " * 1000), outputSnapshot: "OUTPUT_SNAPSHOT_SECRET"},
+    {id: "big-approval", name: "Factory approval sweep", enabled: true, lastRunAt: $ms, prompt: ("PROMPT_SECRET_TEXT " * 1000), outputSnapshot: "OUTPUT_SNAPSHOT_SECRET"},
+    {id: "big-score", name: "Factory score summary", enabled: true, lastRunAt: $ms, prompt: ("PROMPT_SECRET_TEXT " * 1000), outputSnapshot: "OUTPUT_SNAPSHOT_SECRET"}
+  ]}
+}')
+WMAP_BIG=$(jq -nc '{ "disp-secret": {ok: true, result: {
+  stage: "running",
+  prompt: "WORKER_PAYLOAD_SECRET",
+  outputSnapshot: "OUTPUT_SNAPSHOT_SECRET",
+  workspace: {path: "/Users/alice/private/secret-workspace", name: "secret-workspace"}
+}}}')
+STUB_ORCA_AUTOMATIONS="$AUTOS_BIG" STUB_ORCA_WORKER_MAP="$WMAP_BIG" run_sf "$FX"
+bytes=$(wc -c < "$T/log/out" | tr -d ' ')
+ok "size fixture exits 0 with valid JSON" "[ $RC = 0 ]"
+check_shape "size privacy" "$T/log/out"
+ok "size fixture output stays under 256 KB" "[ $bytes -lt 262144 ]"
+ok "size fixture output carries no Orca payload or absolute path" "! grep -Fq 'PROMPT_SECRET_TEXT' '$T/log/out' && ! grep -Fq 'OUTPUT_SNAPSHOT_SECRET' '$T/log/out' && ! grep -Fq 'WORKER_PAYLOAD_SECRET' '$T/log/out' && ! grep -Fq '/Users/' '$T/log/out' && ! grep -Fq 'secret-workspace' '$T/log/out'"
+
+echo "--- 25. read only factory files and scratch cleanup"
+new_fx
+mkdir -p "$FX/state/claims/test-app/ENG-610" "$HOME/orca/workspaces/test-app/eng-610-ro"
+jq -nc --arg t "$(ago 5)" '{issue: "ENG-610", repo: "acme/test-app", stage: "dev", stageStartedAt: $t, dispatchId: "disp-610"}' > "$FX/state/claims/test-app/ENG-610/state.json"
+AUTOS_RO=$(jq -nc '{ok: true, result: {automations: [{id: "ro-auto", name: "Factory intake sweep", enabled: true, lastRunAt: null}]}}')
+RUNS_RO=$(jq -nc --argjson ms "$PMS" '{"ro-auto": [{status: "completed", startedAt: $ms}]}')
+WMAP_RO=$(jq -nc '{"disp-610": {ok: true, result: {stage: "running"}}}')
+: > "$STUB_LOG"
+before_home=$(snapshot "$HOME")
+before_ro=$(snapshot "$FX")
+STUB_ORCA_AUTOMATIONS="$AUTOS_RO" STUB_ORCA_RUNS_MAP="$RUNS_RO" STUB_ORCA_WORKER_MAP="$WMAP_RO" run_sf "$FX"
+after_home=$(snapshot "$HOME")
+after_ro=$(snapshot "$FX")
+ok "read only Orca run exits 0" "[ $RC = 0 ]"
+ok "read only Orca run calls all three read-only subcommands" "grep -q '^orca automations list --json$' '$STUB_LOG' && grep -q '^orca orchestration worker-show --dispatch disp-610 --json$' '$STUB_LOG' && grep -q '^orca automations runs --id ro-auto --limit 1 --json$' '$STUB_LOG'"
+ok "HOME snapshot is byte-identical across an Orca-reading status run" "[ '$before_home' = '$after_home' ]"
+ok "fixture snapshot is byte-identical across an Orca-reading status run" "[ '$before_ro' = '$after_ro' ]"
+SCRATCH="$T/scratchdir"
+rm -rf "$SCRATCH"; mkdir -p "$SCRATCH"
+TMPDIR="$SCRATCH" STUB_ORCA_AUTOMATIONS="$AUTOS_RO" STUB_ORCA_RUNS_MAP="$RUNS_RO" STUB_ORCA_WORKER_MAP="$WMAP_RO" run_sf "$FX"
+ok "dedicated TMPDIR is empty after status exits" "[ $RC = 0 ] && [ -z \"\$(find '$SCRATCH' -mindepth 1 -print -quit)\" ]"
+
+echo "--- 26. worker lookup cap"
+new_fx
+mkdir -p "$FX/state/claims/test-app"
+for i in $(seq 100 159); do
+  key="CAP-$i"
+  mkdir -p "$FX/state/claims/test-app/$key"
+  jq -nc --arg key "$key" --arg t "$(ago 5)" --arg d "disp-cap-$i" '{issue: $key, repo: "acme/test-app", stage: "dev", stageStartedAt: $t, dispatchId: $d}' > "$FX/state/claims/test-app/$key/state.json"
+done
+: > "$STUB_LOG"
+run_sf "$FX"
+ok "lookup cap fixture exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+ok "lookup cap issues at most 40 worker-show calls" "[ \"\$(grep -c '^orca orchestration worker-show --dispatch ' '$STUB_LOG')\" = 40 ]"
+okj "lookup cap: 40 claims live true and 20 keep live null with all 60 present" '(.claims | length) == 60 and ([.claims[] | select(.worker.live == true)] | length) == 40 and ([.claims[] | select(.worker.live == null)] | length) == 20' "$T/log/out"
+okj "lookup cap: orca source stays ok" '.sources | map(select(.name == "orca")) | .[0].state == "ok"' "$T/log/out"
 
 echo
 echo "RESULT: $pass passed, $fail failed"

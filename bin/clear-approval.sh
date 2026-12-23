@@ -27,6 +27,10 @@ STAGE_AT_VOID=$(jq -r '.stage // empty' "$F" 2>/dev/null)
 mark_stale_pending() {
   [ "$STAGE_AT_VOID" = fix ] && return 0
   "$SF/bin/claimctl.sh" set-field "$K" staleReviewPending true
+  # A new stale event starts a fresh record: drop any leftover start head/PR from an earlier stale fix so
+  # remediate.sh cannot mistake the old head for this event and clear the new flag as already verified.
+  "$SF/bin/claimctl.sh" set-field "$K" pendingStaleReviewHead null
+  "$SF/bin/claimctl.sh" set-field "$K" pendingStaleReviewPr null
 }
 post_review_void_comment() {
   retry cr_comment "$R" "$PR" --body "The pull request's own code changed after the review, so the earlier review is void and a new review is needed. Authored by AI" >/dev/null 2>&1

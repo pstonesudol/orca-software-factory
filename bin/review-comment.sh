@@ -29,6 +29,21 @@ retry cr_comment "$REPO_GH" "$PR" --body-file "$BODY" >/dev/null || exit 1
 [ "$V" = "APPROVED" ] && "$SF/bin/claimctl.sh" set-field "$K" reviewApproved true
 "$SF/bin/claimctl.sh" set-field "$K" reviewPostedHead "$HEAD"
 "$SF/bin/claimctl.sh" set-field "$K" reviewPostedAt "$(date -u +%FT%TZ)"
+ROUND=0; FINDINGS=0; BLOCKING=0; NEW=0; REPEATED=0; CHANGES_REQUESTED=0
+SUMMARY=""
+if REC_OUT=$("$SF/bin/findings.sh" record "$K" "$PR" "$V" "$RF" "$HEAD" 2>&1); then
+  printf '%s\n' "$REC_OUT"
+  SUMMARY=$(printf '%s\n' "$REC_OUT" | grep -m1 '^round=' || true)
+  if [ -n "$SUMMARY" ]; then
+    read -r ROUND FINDINGS BLOCKING NEW REPEATED CHANGES_REQUESTED <<< "$(printf '%s\n' "$SUMMARY" | sed -E 's/^round=//; s/ findings=/ /; s/ blocking=/ /; s/ new=/ /; s/ repeated=/ /; s/ changesRequested=/ /')"
+  fi
+else
+  log "$K" review-comment "findings record failed: $(printf '%s' "$REC_OUT" | head -1)"
+fi
+EXTRA=$(jq -nc --arg pr "$PR" --arg v "$V" --argjson round "$ROUND" --argjson findings "$FINDINGS" --argjson blocking "$BLOCKING" --argjson new "$NEW" --argjson repeated "$REPEATED" --argjson cr "$CHANGES_REQUESTED" \
+  '{event:"review_verdict",pr:($pr | if test("^[0-9]+$") then tonumber else . end),verdict:$v,round:$round,findings:$findings,blocking:$blocking,new:$new,repeated:$repeated,changesRequested:$cr}')
 "$SF/bin/claimctl.sh" set-field "$K" staleReviewPending false
-log "$K" review-comment "review and QA comment posted on PR $PR, verdict $V, head ${HEAD:0:7}"
+"$SF/bin/claimctl.sh" set-field "$K" pendingStaleReviewHead null
+"$SF/bin/claimctl.sh" set-field "$K" pendingStaleReviewPr null
+log "$K" review-comment "review and QA comment posted on PR $PR, verdict $V, head ${HEAD:0:7}, round $ROUND, findings $FINDINGS ($BLOCKING blocking, $NEW new, $REPEATED repeated)" "$EXTRA"
 echo "posted on PR $PR (head ${HEAD:0:7}, verdict $V)"
