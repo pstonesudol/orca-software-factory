@@ -39,6 +39,19 @@ Scoring a missed pull request by hand: run `bin/score-pr.sh <PR>` on the merged 
 
 There is a weekly score summary: `bin/score-summary.sh` reads `logs/scores.jsonl` without writing anything and reports trends per judge and per developer model plus the most common reasons for low scores, and the `score-summary-sweep` automation has the Factory Lead summarize it in chat on a placeholder weekly cadence.
 
+## Merge speed report
+
+`bin/merge-metrics.sh [--project KEY] [--days N] [--limit N] [--json]` reports six merge-speed numbers for one repository over a period (default 7 days, up to 100 merged pull requests), in plain text or JSON. It reads only the forge through the read-only `cr_*` calls and, for the two approval counts, `logs/factory.jsonl`; it writes nothing to GitHub, GitLab, Linear or the factory, and it makes no `orca` call. `--project` picks a repository from the policy (optional when the policy has one). Every metric carries `value`, `n`, `missing` and `reason` in JSON; a metric with no data prints `no data (<reason>)` in text and has a null `value` with the reason in JSON, never a false zero.
+
+- Updates from main per merged pull request: pull request commits with two or more parents, as mean, total and max.
+- CI runs per merged pull request: workflow runs for the head branch created between the pull request's creation and merge, as mean and total.
+- Wait for a free test machine: per run, `run_started_at` minus `created_at` in seconds, as mean, median and slowest tenth.
+- Approvals kept and cancelled: `approval kept: only base moved`, `approval voided: PR diff changed` and `approval cleared: PR diff changed` lines in `logs/factory.jsonl` for the project, counted in the window.
+- Opening to merge: `mergedAt` minus `createdAt` in seconds, as median and slowest tenth.
+- Last approval to merge: `mergedAt` minus the newest approval signal before the merge (the approval label event or an exact approval-command comment, whichever is newer), as median and slowest tenth.
+
+Median and slowest tenth are p50 and p90 by nearest rank. On GitLab, updates from main have no equivalent (GitLab rebases instead of merging the base in) and the runner queue wait has no equivalent (merge request pipelines do not report a runner start time); both report no data rather than zero. A pipeline read refused with 403 (for example CI switched off) is also reported as no data with the reason. A full page whose oldest fetched merge time is still inside the window is reported as truncated, and an absent or unreadable `logs/factory.jsonl` makes the approval counts unknown. A failed read exits 1 with the reason on stderr and no numbers on stdout; a bad argument exits 2. There is no sweep or automation for this report yet; run it by hand.
+
 ## Watched pull requests (settings only)
 
 The top-level `watch` block in `intake-policy.json` names pull requests the factory did not open but must keep up to date with the base branch. It has three keys: `enabled` (off by default), `label` (default `factory-watch`) and `stateDir` (default `state/watch`). The label never allows a merge. Each watched pull request's own state is kept at `state/watch/<slug>/pr-<N>.json` under `~/.orca/software-factory`, and the label is created on the forge on first use. `bin/event-guard.sh` now lets a pull request event chat act on a labelled pull request when watching is on; checking and updating them is still a later change. An older installation adds the block to its own `intake-policy.json` by hand, because `setup/init.sh upgrade` never touches the policy.
