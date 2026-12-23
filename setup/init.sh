@@ -48,7 +48,7 @@ fi
 . "$HERE/setup/lib-version.sh" || { echo "missing setup/lib-version.sh next to setup/init.sh" >&2; exit 1; }
 write_manifest() { # rebuild SNAP/manifest.json from the current snapshot files; $1 is the installed version, $2 the incomplete upgrade version (optional)
   local tc mf tmp v="${1:-}" inc="${2:-}"
-  tc=$(git -C "$HERE" rev-parse HEAD 2>/dev/null || echo unknown)
+  tc=$(template_commit)
   mf=$(mktemp "${TMPDIR:-/tmp}/sf-manifest.XXXXXX") || return 1
   tmp="$SNAP/manifest.json.tmp.$$"
   ( set -o pipefail

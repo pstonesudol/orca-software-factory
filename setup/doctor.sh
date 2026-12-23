@@ -60,7 +60,8 @@ if [ ! -f "$SNAP" ] || ! jq -e . "$SNAP" >/dev/null 2>&1; then
   hint "re-run setup/init.sh --force from a current clone to record one"
 else
   SC=$(jq -r '.templateCommit // empty' "$SNAP")
-  CC=$(git -C "$HERE" rev-parse HEAD 2>/dev/null || echo "")
+  CC=$(template_commit)
+  if [ "$CC" = unknown ]; then CC=""; fi
   if [ -z "$CC" ]; then
     wrn "cannot read this clone's HEAD to compare against the install snapshot"
   elif [ -z "$SC" ]; then
