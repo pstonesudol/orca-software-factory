@@ -338,7 +338,9 @@ case "$*" in
       if [ "$CNT" -le "$STUB_CI_FAIL_N" ]; then echo "gh: transient API error (simulated outage, call $CNT)" >&2; exit 1; fi
     fi
     CJSON="$STUB_CHECKS_JSON"; [ -n "$CJSON" ] || CJSON='[{"name":"build","state":"pass"},{"name":"test","state":"pass"}]'; echo "$CJSON"; exit 0;;
-  *"--json mergeStateStatus,mergeable,baseRefName,headRefOid"*) echo '{"mergeable":"'"${STUB_MERGE_STATE_PR:-behind}"'","baseBranch":"main","headSha":"'"$(gh_head)"'"}'; exit 0;;
+  *"--json mergeStateStatus,mergeable,baseRefName,headRefOid"*)
+    if [ -f "$STUB_HEAD_FILE" ]; then HN=$(cat "$STUB_HEAD_FILE"); else HN=abc123; fi
+    echo '{"mergeable":"'"${STUB_MERGE_STATE_PR:-behind}"'","baseBranch":"main","headSha":"'"$HN"'"}'; exit 0;;
   "api repos/acme/test-app/branches/"*" --jq .commit.sha") echo "${STUB_BRANCH_TIP:-${STUB_NEW_MB:-newmb}}"; exit 0;;
   *"--json mergeStateStatus,mergeable"*) echo '{"mergeable":"clean"}'; exit 0;;
   *"--json baseRefName"*) echo '{"baseBranch":"main"}'; exit 0;;
@@ -1241,7 +1243,7 @@ echo "--- DEV-593: merge time update from base only when behind, skipped when al
 dev593_fresh() { echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST592"; rm -f "$STUB_HEAD_FILE"; : > "$SF/logs/factory.jsonl"; }
 dev593_fresh
 rc=$(GH_TRY_FAST=1 run)
-ok "(a) behind at merge time calls pr update-branch, waits 60 seconds, re-reads checks and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -q 'pr update-branch' '$STUB_LOG' && grep -qx 'sleep 60' '$STUB_LOG' && grep -q '^update from base: Updated branch$' '$T/out' && [ \$(grep -c 'statusCheckRollup' '$STUB_LOG') -ge 3 ]"
+ok "(a) behind at merge time calls pr update-branch, waits 60 seconds, re-reads checks and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -q 'pr update-branch' '$STUB_LOG' && grep -qx 'sleep 60' '$STUB_LOG' && grep -q '^update from base: updated$' '$T/out' && [ \$(grep -c 'statusCheckRollup' '$STUB_LOG') -ge 3 ]"
 dev593_fresh
 rc=$(GH_TRY_FAST=1 STUB_MERGE_STATE_PR=clean STUB_BRANCH_TIP=basetip000 STUB_OLD_MB=basetip000 run)
 ok "(b) already up to date never calls pr update-branch, never sleeps 60, re-reads checks and still merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && ! grep -q 'pr update-branch' '$STUB_LOG' && ! grep -q '^sleep 60' '$STUB_LOG' && [ \$(grep -c 'statusCheckRollup' '$STUB_LOG') -ge 3 ]"
