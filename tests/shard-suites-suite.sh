@@ -123,10 +123,8 @@ runner_for() { # JOB_FILE EVENT -> the runner label the job gets for that event;
   [[ "$line" =~ $re ]] || return 1
   if [ "$2" = "${BASH_REMATCH[1]}" ]; then echo "${BASH_REMATCH[2]}"; else echo "${BASH_REMATCH[3]}"; fi
 }
-for job in suites; do
-  ok "$job job runs on ubuntu-latest for a pull request" '[ "$(runner_for "$T/job-$job.yml" pull_request)" = ubuntu-latest ]'
-  ok "$job job runs on macos-latest for a push to main" '[ "$(runner_for "$T/job-$job.yml" push)" = macos-latest ]'
-done
+ok "suites job runs on ubuntu-latest for a pull request" '[ "$(runner_for "$T/job-suites.yml" pull_request)" = ubuntu-latest ]'
+ok "suites job runs on macos-latest for a push to main" '[ "$(runner_for "$T/job-suites.yml" push)" = macos-latest ]'
 ok "only the suites job can use a macOS machine" '[ "$(grep -v "^#" "$ci" | grep -c macos)" = 1 ] && [ "$(grep -v "^#" "$T/job-suites.yml" | grep -c macos)" = 1 ]'
 ok "CI runs on pull requests and on push to main only" 'grep -Eq "^  pull_request:$" "$ci" && [ "$(grep -A1 -E "^  push:$" "$ci" | tail -n 1)" = "    branches: [main]" ]'
 ok "job names stay suites N" 'grep -Fxq "    name: suites \${{ matrix.shard }}" "$T/job-suites.yml"'
