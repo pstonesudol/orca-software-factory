@@ -57,6 +57,25 @@ owner_ask_signal() { # FILE -> 0 when the claim had been left with the owner
     or (.ownerAskLabelPending == false)
     or ((.factoryReleaseReason // "") != "")' "$1" >/dev/null 2>&1
 }
+# fold_pending_updates DIR FILE: fold journaled post-start updates (attemptsDelta and set fields)
+# from DIR/*.json into FILE, then remove the journal files. Caller holds the claim lock.
+fold_pending_updates() { # DIR FILE
+  local dir=$1 file=$2
+  [ -d "$dir" ] || return 0
+  local -a files=("$dir"/*.json)
+  [ -e "${files[0]}" ] || return 0
+  if jq -s '
+      .[0] as $s
+      | (.[1:] | map(.attemptsDelta // 0) | add // 0) as $delta
+      | (.[1:] | map(.set // {}) | add // {}) as $sets
+      | ($s | .attempts = ((.attempts // 0) + $delta)) + $sets
+    ' "$file" "${files[@]}" > "$file.tmp.$$" && mv "$file.tmp.$$" "$file"; then
+    rm -f "${files[@]}"
+    return 0
+  fi
+  rm -f "$file.tmp.$$"
+  return 1
+}
 # handback_check KEY FILE DRY: check whether an owner-asked claim was handed back
 # by the owner removing the needs-human label from the Linear ticket. The caller
 # holds the per-ticket claim lock. Returns 0 = handed back, 1 = still with the
@@ -89,6 +108,9 @@ handback_check() { # KEY FILE DRY
   if [ "$dry" = 1 ]; then
     echo "WOULD resume $key: handed back by the owner (needs-human removed)"
     return 0
+  fi
+  if ! fold_pending_updates "$(dirname "$file")/pending-updates" "$file"; then
+    return 1
   fi
   if jq '.attempts=0
       | del(.ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .factoryReleaseReason)

@@ -272,10 +272,11 @@ done
 "$SFT/bin/claimctl.sh" set-field ENG-43 attempts 3
 "$SFT/bin/claimctl.sh" set-field ENG-43 ownerAskedAt "2026-01-02T03:04:05Z"
 mkdir -p "$SFT/state/claims/test-app/ENG-43/pending-updates"
-printf '{"attemptsDelta":1}\n' > "$SFT/state/claims/test-app/ENG-43/pending-updates/update-old.json"
+printf '{"attemptsDelta":1,"set":{"staleReviewPending":true,"pendingChangesRequested":"tok-old"}}\n' > "$SFT/state/claims/test-app/ENG-43/pending-updates/update-old.json"
 "$SFT/bin/claimctl.sh" release ENG-43 released
 rc=0; "$SFT/bin/claimctl.sh" claim ENG-43 > "$T/log/claim-ENG-43" 2>&1 || rc=$?
-ok "a resetting re-claim removes a stale pending-updates journal" "[ $rc = 0 ] && [ ! -d '$SFT/state/claims/test-app/ENG-43/pending-updates' ]"
+ok "a resetting re-claim folds the pending-updates journal before resetting attempts" "[ $rc = 0 ] && jq -e '.attempts==0 and .staleReviewPending==true and .pendingChangesRequested==\"tok-old\"' '$(state ENG-43)' >/dev/null"
+ok "a resetting re-claim removes the folded pending-updates journal" "[ ! -d '$SFT/state/claims/test-app/ENG-43/pending-updates' ]"
 
 "$SFT/bin/claimctl.sh" claim ENG-44 || exit 1
 "$SFT/bin/claimctl.sh" set-field ENG-44 attempts 2

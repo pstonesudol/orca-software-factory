@@ -54,7 +54,9 @@ case $cmd in
         released|done)
           RESET=0
           owner_ask_signal "$F" && RESET=1
-          if jq --arg n "$N" --argjson reset "$RESET" \
+          if [ "$RESET" = 1 ] && ! fold_pending_updates "$D/pending-updates" "$F"; then
+            echo "claim $K: failed to reconcile pending updates in $D" >&2
+          elif jq --arg n "$N" --argjson reset "$RESET" \
             '.kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
              | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .ciWaitStartedAt, .ciWaitHead, .skipped, .skipReasons, .factoryReleaseReason, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending)
              | (if $reset==1 then .attempts=0 else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
