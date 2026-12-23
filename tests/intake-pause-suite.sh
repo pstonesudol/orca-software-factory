@@ -117,6 +117,23 @@ ok "the surviving pause is valid JSON owned by one caller" "jq -e 'type==\"objec
 ok "the pause lock is released after concurrent calls" "[ ! -d '$SFT/state/locks/intake-pause' ]"
 pause clear >/dev/null 2>&1
 
+echo "--- lock and read failures return a distinct status"
+pause set suite-owner "live pause" 60 >/dev/null 2>&1
+cp "$SFT/bin/lock.sh" "$T/lock.real"
+printf '#!/bin/bash\nexit 1\n' > "$SFT/bin/lock.sh"; chmod +x "$SFT/bin/lock.sh"
+rc=0; pause show >"$T/showfail.out" 2>&1 || rc=$?
+ok "show returns 2 when the pause lock cannot be taken" "[ $rc = 2 ] && [ -f '$PFILE' ]"
+rc=0; pause active >"$T/activefail.out" 2>&1 || rc=$?
+ok "active returns 2 when the pause lock cannot be taken" "[ $rc = 2 ] && [ -f '$PFILE' ]"
+mv "$T/lock.real" "$SFT/bin/lock.sh"
+pause clear >/dev/null 2>&1
+rm -f "$PFILE"; mkdir "$PFILE"
+rc=0; pause show >/dev/null 2>&1 || rc=$?
+ok "show returns 2 when the pause state cannot be read" "[ $rc = 2 ]"
+rc=0; pause active >/dev/null 2>&1 || rc=$?
+ok "active returns 2 when the pause state cannot be read" "[ $rc = 2 ]"
+rmdir "$PFILE"
+
 echo "--- policy is never changed"
 ok "intake-policy.json bytes are unchanged by every subcommand" "cmp -s '$T/policy.before' '$SFT/intake-policy.json'"
 ok "the pause state lives in state/intake-pause.json" "pause set briefly 'test pause' 5 >/dev/null 2>&1 && [ -f '$SFT/state/intake-pause.json' ] && pause clear && [ ! -e '$PFILE' ]"

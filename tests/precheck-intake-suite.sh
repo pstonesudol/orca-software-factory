@@ -388,5 +388,9 @@ past=$(utc_ago 5 M)
 printf '{"owner":"suite-owner","reason":"expired","setAt":"%s","expiresAt":"%s"}\n' "$past" "$past" > "$SF/state/intake-pause.json"
 run
 ok "once the pause expires the precheck clears it and returns its normal result" "[ $rc = 0 ] && [ ! -e '$SF/state/intake-pause.json' ] && [ ! -s '$T/err' ]"
+rm -f "$SF/state/intake-pause.json"; mkdir "$SF/state/intake-pause.json"
+run
+ok "unreadable pause state exits 2 and makes no orca call" "[ $rc = 2 ] && grep -q 'cannot read intake pause state' '$T/err' && ! grep -q '^orca ' '$STUB_LOG'"
+rmdir "$SF/state/intake-pause.json"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

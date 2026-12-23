@@ -1,8 +1,8 @@
 #!/bin/bash
 # intake-pause.sh set OWNER REASON MINUTES   pause new intake work until now plus MINUTES
 # intake-pause.sh clear [OWNER]               clear any pause, or only one owned by OWNER
-# intake-pause.sh show                        print owner reason expiresAt for a live pause
-# intake-pause.sh active                      exit 0 when a pause is live, 1 otherwise
+# intake-pause.sh show                        print owner reason expiresAt for a live pause (0 live, 1 none, 2 error)
+# intake-pause.sh active                      exit 0 live pause, 1 no pause, 2 lock or read failure
 # The pause lives in state/intake-pause.json with an owner, reason and expiry, separate from
 # intake-policy.json, so running stages, reviews, fixes and approved merges keep working.
 # The flag is global, so load lib.sh without requiring a single-project selection or reading the policy.
@@ -60,16 +60,34 @@ pause_clear_expired() {
 }
 # Sets PAUSE_OWNER, PAUSE_REASON and PAUSE_EXPIRES for a live pause and returns 0.
 # A passed expiry, missing owner or expiresAt, or invalid JSON is removed and logged.
+pause_read_error() {
+  echo "intake-pause: cannot read pause state: $PAUSE_FILE" >&2
+  return 2
+}
 pause_live_fields() {
-  local owner reason expires_at now exp
-  [ -f "$PAUSE_FILE" ] || return 1
+  local owner reason expires_at now exp rc
+  if [ ! -e "$PAUSE_FILE" ]; then return 1; fi
+  if [ ! -f "$PAUSE_FILE" ] || [ ! -r "$PAUSE_FILE" ]; then
+    pause_read_error
+    return 2
+  fi
+  if ! command -v jq >/dev/null 2>&1; then
+    pause_read_error
+    return 2
+  fi
+  jq -e . "$PAUSE_FILE" >/dev/null 2>&1; rc=$?
+  case "$rc" in
+    0) ;;
+    1|4|5) pause_clear_expired; return 1;;
+    *) pause_read_error; return 2;;
+  esac
   if ! jq -e 'type == "object"' "$PAUSE_FILE" >/dev/null 2>&1; then
     pause_clear_expired
     return 1
   fi
-  owner=$(jq -r 'if (.owner|type)=="string" then .owner else "" end' "$PAUSE_FILE" 2>/dev/null)
-  expires_at=$(jq -r 'if (.expiresAt|type)=="string" then .expiresAt else "" end' "$PAUSE_FILE" 2>/dev/null)
-  reason=$(jq -r 'if (.reason|type)=="string" then .reason else "" end' "$PAUSE_FILE" 2>/dev/null)
+  owner=$(jq -r 'if (.owner|type)=="string" then .owner else "" end' "$PAUSE_FILE" 2>/dev/null) || { pause_read_error; return 2; }
+  expires_at=$(jq -r 'if (.expiresAt|type)=="string" then .expiresAt else "" end' "$PAUSE_FILE" 2>/dev/null) || { pause_read_error; return 2; }
+  reason=$(jq -r 'if (.reason|type)=="string" then .reason else "" end' "$PAUSE_FILE" 2>/dev/null) || { pause_read_error; return 2; }
   if [ -z "$owner" ] || [ -z "$expires_at" ]; then
     pause_clear_expired
     return 1
@@ -101,7 +119,7 @@ case "$CMD" in
         echo "intake-pause: refusing: minutes must be a number: $MINUTES" >&2
         exit 1;;
     esac
-    pause_lock_acquire || { echo "intake-pause: could not acquire the pause lock" >&2; exit 1; }
+    pause_lock_acquire || { echo "intake-pause: could not acquire the pause lock" >&2; exit 2; }
     if pause_live_fields; then
       if [ "$PAUSE_OWNER" != "$OWNER" ]; then
         echo "intake-pause: refusing: intake is paused by $PAUSE_OWNER until $PAUSE_EXPIRES ($PAUSE_REASON)" >&2
@@ -123,7 +141,7 @@ case "$CMD" in
     exit 1;;
   clear)
     OWNER="${1:-}"
-    pause_lock_acquire || { echo "intake-pause: could not acquire the pause lock" >&2; exit 1; }
+    pause_lock_acquire || { echo "intake-pause: could not acquire the pause lock" >&2; exit 2; }
     if [ ! -f "$PAUSE_FILE" ]; then
       exit 0
     fi
@@ -136,18 +154,16 @@ case "$CMD" in
     rm -f "$PAUSE_FILE"
     exit 0;;
   show)
-    pause_lock_acquire || { echo "intake-pause: could not acquire the pause lock" >&2; exit 1; }
-    if pause_live_fields; then
+    pause_lock_acquire || { echo "intake-pause: could not acquire the pause lock" >&2; exit 2; }
+    pause_live_fields; rc=$?
+    if [ "$rc" = 0 ]; then
       printf '%s %s %s\n' "$PAUSE_OWNER" "$PAUSE_REASON" "$PAUSE_EXPIRES"
-      exit 0
     fi
-    exit 1;;
+    exit "$rc";;
   active)
-    pause_lock_acquire || { echo "intake-pause: could not acquire the pause lock" >&2; exit 1; }
-    if pause_live_fields; then
-      exit 0
-    fi
-    exit 1;;
+    pause_lock_acquire || { echo "intake-pause: could not acquire the pause lock" >&2; exit 2; }
+    pause_live_fields
+    exit $?;;
   ""|-h|--help)
     usage
     [ -n "$CMD" ] && exit 0

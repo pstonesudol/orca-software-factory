@@ -25,6 +25,21 @@ kind_matches() { # KIND FILTER
     *) [ "$1" != idea ];;
   esac
 }
+claim_pause_refusal() { # 0 allowed, 1 refused (message printed)
+  local info rc owner exp reason
+  [ -x "$SF/bin/intake-pause.sh" ] || return 0
+  info=$("$SF/bin/intake-pause.sh" show 2>/dev/null); rc=$?
+  case "$rc" in
+    0)
+      owner=${info%% *}; exp=${info##* }; reason=${info#* }; reason=${reason% *}
+      echo "claim $K refused: intake is paused by $owner until $exp ($reason)" >&2
+      return 1;;
+    1) return 0;;
+    *)
+      echo "claim $K refused: cannot read intake pause state" >&2
+      return 1;;
+  esac
+}
 case $cmd in
  unblocked) check_blockers "$K";;
  claim)
@@ -32,12 +47,9 @@ case $cmd in
     echo "claim $K refused: install-fix is running (lock install is held)" >&2
     exit 1
   fi
-  if [ -x "$SF/bin/intake-pause.sh" ] && P_INFO=$("$SF/bin/intake-pause.sh" show 2>/dev/null); then
-    P_OWNER=${P_INFO%% *}; P_EXP=${P_INFO##* }; P_REASON=${P_INFO#* }; P_REASON=${P_REASON% *}
-    echo "claim $K refused: intake is paused by $P_OWNER until $P_EXP ($P_REASON)" >&2
-    exit 1
-  fi
+  claim_pause_refusal || exit 1
   check_blockers "$K" || exit $?
+  claim_pause_refusal || exit 1
   D=$(claim_dir "$K")
   N=$(date -u +%FT%TZ)
   if mkdir_lock "$D"; then
@@ -48,6 +60,10 @@ case $cmd in
     # (lock/unlock below). Leaf state writes run only under it.
     LOCK="claim-$PROJECT_SLUG-$K"
     "$(dirname "$0")/lock.sh" acquire "$LOCK" "claimctl-$$" || exit 1
+    if ! claim_pause_refusal; then
+      "$(dirname "$0")/lock.sh" release "$LOCK"
+      exit 1
+    fi
     F="$D/state.json"
     RC=1
     if [ ! -f "$F" ]; then

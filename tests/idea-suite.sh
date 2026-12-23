@@ -357,3 +357,9 @@ grep -q '(pausing ideas)' "$T/idea-pause.out"
 "$B/idea-claim.sh" ENG-14 >/dev/null
 jq -e '.kind=="idea" and .stage=="idea-design"' "$SF/state/claims/app/ENG-14/state.json" >/dev/null
 echo "PASS  idea-claim is refused while a pause is live and succeeds once it is cleared"
+rm -f "$SF/state/intake-pause.json"; mkdir "$SF/state/intake-pause.json"
+if "$B/idea-claim.sh" ENG-15 > "$T/idea-pause-unreadable.out" 2>&1; then echo "idea-claim unexpectedly succeeded with unreadable pause" >&2; exit 1; fi
+grep -q 'idea claim ENG-15 refused: cannot read intake pause state' "$T/idea-pause-unreadable.out"
+[ ! -d "$SF/state/claims/app/ENG-15" ]
+rmdir "$SF/state/intake-pause.json"
+echo "PASS  idea-claim is refused when the pause state cannot be read"
