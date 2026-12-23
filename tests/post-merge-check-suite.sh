@@ -29,6 +29,9 @@ if [ "$1" = pr ] && [ "$2" = list ]; then
   exit 0
 fi
 if [ "$1" = pr ] && [ "$2" = view ]; then
+  case "$*" in
+    *mergeStateStatus,mergeable*) [ "${STUB_VIEW_MERGEABLE_FAIL:-0}" = 1 ] && { echo "stub mergeable view failure" >&2; exit 1; };;
+  esac
   [ "${STUB_VIEW_FAIL:-0}" = 1 ] && { echo "stub view failure" >&2; exit 1; }
   NUM=$3
   MODE="${STUB_VIEW_MERGEABLE:-conflict}"
@@ -53,6 +56,11 @@ if [ "$1" = pr ] && [ "$2" = comment ]; then
 fi
 if [ "$1" = api ]; then
   case "$2" in
+    user)
+      [ "${STUB_WHOAMI_FAIL:-0}" = 1 ] && { echo "stub whoami failure" >&2; exit 1; }
+      RAW='{"login":"'"${STUB_WHOAMI:-factory-bot}"'"}'
+      if [ -n "$JQEXPR" ]; then printf '%s' "$RAW" | jq -r "$JQEXPR"; else printf '%s' "$RAW"; fi
+      exit 0;;
     repos/acme/test-app/branches/*)
       BR=${2#repos/acme/test-app/branches/}
       case ",${STUB_BRANCH_FAIL:-}," in *",$BR,"*) echo "stub branch tip failure for $BR" >&2; exit 1;; esac
@@ -106,8 +114,8 @@ clear_state() {
   rm -rf "$SFT/state/watch" "$SFT/state/locks"/pr-test-app-* 2>/dev/null || true
   rm -f "$SFT/logs/factory.jsonl" "$T/comments.body" "$STUB_LOG.bad"
   cp "$T/policy.base" "$P"
-  unset STUB_LIST_JSON STUB_LIST_FAIL STUB_VIEW_MERGEABLE STUB_VIEW_ISFORK STUB_VIEW_CANPUSH STUB_VIEW_ISDRAFT STUB_VIEW_FAIL
-  unset STUB_BRANCH_TIP STUB_BRANCH_FAIL STUB_COMMENTS_JSON STUB_COMMENTS_FAIL STUB_COMMENT_FAIL
+  unset STUB_LIST_JSON STUB_LIST_FAIL STUB_VIEW_MERGEABLE STUB_VIEW_ISFORK STUB_VIEW_CANPUSH STUB_VIEW_ISDRAFT STUB_VIEW_FAIL STUB_VIEW_MERGEABLE_FAIL
+  unset STUB_BRANCH_TIP STUB_BRANCH_FAIL STUB_COMMENTS_JSON STUB_COMMENTS_FAIL STUB_COMMENT_FAIL STUB_WHOAMI STUB_WHOAMI_FAIL
   export STUB_LIST_JSON="$DEFAULT_LIST"
   : > "$STUB_LOG"
 }
@@ -156,9 +164,9 @@ echo "--- 4: --dry writes and posts nothing"
 clear_state
 update "$P" '.watch.enabled=true'
 STUB_LIST_JSON="$(labelled_list)"; export STUB_LIST_JSON
-export STUB_VIEW_ISFORK=true STUB_VIEW_CANPUSH=false
+export STUB_VIEW_ISFORK=false STUB_VIEW_CANPUSH=false
 run_check --dry
-ok "--dry on a conflicted fork lists it and exits 0" "[ $RC = 0 ] && printf '%s\n' \"\$OUT\" | grep -qx 'conflict test-app 5 headsha5 basetip000'"
+ok "--dry on a conflicted watched pull request lists it and exits 0" "[ $RC = 0 ] && printf '%s\n' \"\$OUT\" | grep -qx 'conflict test-app 5 headsha5 basetip000'"
 ok "--dry writes no state file and posts no comment" "[ ! -e '$S5' ] && [ ! -d '$SFT/state/watch' ] && ! grep -q '^gh pr comment' '$STUB_LOG'"
 
 echo "--- 5: watch.enabled controls labelled pull requests, factory branches always covered"
@@ -171,6 +179,10 @@ update "$P" '.watch.enabled=true'
 STUB_LIST_JSON="$(jq -c '.[0] as $a | [$a, ($a | .number=7 | .headRefName="feature/work" | .labels=[{"name":"factory-watch"}] | .headRefOid="headsha7")]' <<< "$DEFAULT_LIST")"; export STUB_LIST_JSON
 run_check
 ok "watching on lists both the factory branch and the labelled pull request" "[ $RC = 0 ] && printf '%s\n' \"\$OUT\" | grep -qx 'conflict test-app 5 headsha5 basetip000' && printf '%s\n' \"\$OUT\" | grep -qx 'conflict test-app 7 headsha7 basetip000'"
+clear_state
+STUB_LIST_JSON="$(jq -c '.[0].headRefName="factory/OTHER-9" | .[0].headRefOid="headsha9"' <<< "$DEFAULT_LIST")"; export STUB_LIST_JSON
+run_check
+ok "a factory branch for another team is not listed" "[ $RC = 1 ] && ! printf '%s' \"\$OUT\" | grep -q '^conflict '"
 
 echo "--- 6: drafts are skipped even when they report conflict"
 clear_state
@@ -208,11 +220,18 @@ STUB_LIST_JSON="$(jq -c '.[0].mergeStateStatus="UNKNOWN" | .[0].mergeable="UNKNO
 export STUB_VIEW_MERGEABLE=unknown
 run_check
 ok "unknown retries then lists nothing, writes no state file and exits 1" "[ $RC = 1 ] && ! printf '%s' \"\$OUT\" | grep -q '^conflict ' && [ ! -e '$S5' ] && [ ! -d '$SFT/state/watch' ]"
-ok "the three extra cr_view reads are visible in the stub log" "[ \$(grep -c '^gh pr view 5 ' '$STUB_LOG') = 3 ]"
+ok "the three extra cr_view mergeable reads are visible in the stub log" "[ \$(grep -c '^gh pr view 5 .*mergeStateStatus,mergeable' '$STUB_LOG') = 3 ]"
 clear_state
 export STUB_VIEW_MERGEABLE=conflict
 run_check
 ok "the next run, now reporting conflict, lists and records it" "[ $RC = 0 ] && [ \"\$OUT\" = 'conflict test-app 5 headsha5 basetip000' ] && [ -e '$S5' ]"
+
+echo "--- 9b: a failed unknown merge-state re-read is a read failure"
+clear_state
+STUB_LIST_JSON="$(jq -c '.[0].mergeStateStatus="UNKNOWN" | .[0].mergeable="UNKNOWN"' <<< "$DEFAULT_LIST")"; export STUB_LIST_JSON
+export STUB_VIEW_MERGEABLE=unknown STUB_VIEW_MERGEABLE_FAIL=1
+run_check
+ok "a failed merge state re-read exits 2, logs the read failure and records nothing" "[ $RC = 2 ] && ! printf '%s' \"\$OUT\" | grep -q '^conflict ' && [ ! -e '$S5' ] && [ ! -d '$SFT/state/watch' ] && printf '%s' \"\$ERR\" | grep -q 'could not read the merge state' && grep -q 'could not read the merge state for PR 5' '$SFT/logs/factory.jsonl'"
 
 echo "--- 10: a held pr-<N> lock is skipped and not recorded"
 clear_state
@@ -226,17 +245,30 @@ update "$P" '.watch.enabled=true'
 STUB_LIST_JSON="$(labelled_list)"; export STUB_LIST_JSON
 export STUB_VIEW_ISFORK=true STUB_VIEW_CANPUSH=false
 run_check
-ok "a labelled conflicted fork the factory cannot push to is listed and commented once" "[ $RC = 0 ] && printf '%s\n' \"\$OUT\" | grep -qx 'conflict test-app 5 headsha5 basetip000' && [ \$(grep -c '^gh pr comment' '$STUB_LOG') = 1 ]"
+ok "a labelled conflicted fork the factory cannot push to is skipped, prints no conflict line and is commented once" "[ $RC = 1 ] && ! printf '%s' \"\$OUT\" | grep -q '^conflict ' && printf '%s' \"\$OUT\" | grep -q '^skip:' && [ \$(grep -c '^gh pr comment' '$STUB_LOG') = 1 ]"
 ok "the fork comment carries the hidden marker, names the base branch and ends with Authored by AI" "grep -q 'factory-post-merge-check: fork-conflict' '$T/comments.body' && grep -q 'main' '$T/comments.body' && [ \"\$(tail -n 1 '$T/comments.body')\" = 'Authored by AI' ]"
-ok "the fork comment is recorded with its head" "jq -e '.forkCommentAt != null and .forkCommentHead==\"headsha5\"' '$S5' >/dev/null"
+ok "the fork comment is recorded with its head and no conflict listing is recorded" "jq -e '(.lastConflict // null) == null and .forkCommentAt != null and .forkCommentHead==\"headsha5\"' '$S5' >/dev/null"
 run_check
 ok "a second run posts nothing and lists nothing" "[ $RC = 1 ] && ! printf '%s' \"\$OUT\" | grep -q '^conflict ' && [ \$(grep -c '^gh pr comment' '$STUB_LOG') = 0 ]"
 rm -f "$S5"
 : > "$T/comments.body"
 export STUB_COMMENTS_JSON='[{"id":1,"body":"old note\n<!-- factory-post-merge-check: fork-conflict -->\nAuthored by AI","created_at":"2026-01-01T00:00:00Z","user":{"login":"factory-bot","type":"Bot"}}]'
 run_check
-ok "with the state file deleted, the hidden marker in existing comments prevents a second comment" "[ $RC = 0 ] && [ \$(grep -c '^gh pr comment' '$STUB_LOG') = 0 ] && grep -q '^gh api repos/acme/test-app/issues/5/comments' '$STUB_LOG'"
-ok "the marker case records forkCommentAt and posts nothing" "jq -e '.forkCommentAt != null' '$S5' >/dev/null && [ ! -s '$T/comments.body' ]"
+ok "with the state file deleted, the hidden marker in existing factory comments prevents a second comment" "[ $RC = 1 ] && ! printf '%s' \"\$OUT\" | grep -q '^conflict ' && [ \$(grep -c '^gh pr comment' '$STUB_LOG') = 0 ] && grep -q '^gh api repos/acme/test-app/issues/5/comments' '$STUB_LOG'"
+ok "the marker case records forkCommentAt and posts nothing" "jq -e '.forkCommentAt != null and (.lastConflict // null) == null' '$S5' >/dev/null && [ ! -s '$T/comments.body' ]"
+clear_state
+update "$P" '.watch.enabled=true'
+STUB_LIST_JSON="$(labelled_list)"; export STUB_LIST_JSON
+export STUB_VIEW_ISFORK=true STUB_VIEW_CANPUSH=false
+export STUB_COMMENTS_JSON='[{"id":2,"body":"<!-- factory-post-merge-check: fork-conflict -->","created_at":"2026-01-01T00:00:00Z","user":{"login":"stranger","type":"User"}}]'
+run_check
+ok "a hidden marker from another account does not suppress the fork comment" "[ $RC = 1 ] && [ \$(grep -c '^gh pr comment' '$STUB_LOG') = 1 ] && jq -e '.forkCommentAt != null' '$S5' >/dev/null"
+clear_state
+update "$P" '.watch.enabled=true'
+STUB_LIST_JSON="$(labelled_list)"; export STUB_LIST_JSON
+export STUB_VIEW_ISFORK=true STUB_VIEW_CANPUSH=false STUB_WHOAMI_FAIL=1
+run_check
+ok "a failed factory login read exits 2 and posts no comment" "[ $RC = 2 ] && [ \$(grep -c '^gh pr comment' '$STUB_LOG') = 0 ] && printf '%s' \"\$ERR\" | grep -q 'could not read the factory account login'"
 clear_state
 update "$P" '.watch.enabled=true'
 STUB_LIST_JSON="$(labelled_list)"; export STUB_LIST_JSON
@@ -244,18 +276,28 @@ export STUB_VIEW_ISFORK=true STUB_VIEW_CANPUSH=true
 run_check
 ok "a conflicted fork the factory can push to is listed and never commented on" "[ $RC = 0 ] && printf '%s\n' \"\$OUT\" | grep -qx 'conflict test-app 5 headsha5 basetip000' && [ \$(grep -c '^gh pr comment' '$STUB_LOG') = 0 ] && jq -e '(.forkCommentAt // null) == null' '$S5' >/dev/null"
 clear_state
+export STUB_VIEW_ISFORK=false STUB_VIEW_CANPUSH=false
+run_check
+ok "a non-labelled factory-branch conflict is listed, reads fork fields and is never commented on" "[ $RC = 0 ] && printf '%s\n' \"\$OUT\" | grep -qx 'conflict test-app 5 headsha5 basetip000' && [ \$(grep -c '^gh pr comment' '$STUB_LOG') = 0 ] && grep -q '^gh pr view 5 .*isCrossRepository,maintainerCanModify' '$STUB_LOG'"
+clear_state
 export STUB_VIEW_ISFORK=true STUB_VIEW_CANPUSH=false
 run_check
-ok "a non-labelled factory-branch conflict is never commented on" "[ $RC = 0 ] && printf '%s\n' \"\$OUT\" | grep -qx 'conflict test-app 5 headsha5 basetip000' && [ \$(grep -c '^gh pr comment' '$STUB_LOG') = 0 ] && ! grep -q '^gh pr view' '$STUB_LOG'"
+ok "a fork with a factory branch name is not treated as a factory pull request when watching is off" "[ $RC = 1 ] && ! printf '%s' \"\$OUT\" | grep -q '^conflict ' && [ \$(grep -c '^gh pr comment' '$STUB_LOG') = 0 ]"
+clear_state
+update "$P" '.watch.enabled=true'
+STUB_LIST_JSON="$(labelled_list)"; export STUB_LIST_JSON
+export STUB_VIEW_ISFORK=true STUB_VIEW_CANPUSH=false
+run_check --dry
+ok "--dry on an unpushable fork lists nothing, posts nothing and writes no state" "[ $RC = 1 ] && ! printf '%s' \"\$OUT\" | grep -q '^conflict ' && [ \$(grep -c '^gh pr comment' '$STUB_LOG') = 0 ] && [ ! -d '$SFT/state/watch' ]"
 clear_state
 update "$P" '.watch.enabled=true'
 STUB_LIST_JSON="$(labelled_list)"; export STUB_LIST_JSON
 export STUB_VIEW_ISFORK=true STUB_VIEW_CANPUSH=false STUB_COMMENT_FAIL=1
 run_check
-ok "a failed fork comment is logged and leaves forkCommentAt unset" "[ $RC = 0 ] && [ \$(grep -c '^gh pr comment' '$STUB_LOG') = 1 ] && jq -e '(.forkCommentAt // null) == null and .lastConflict.head==\"headsha5\"' '$S5' >/dev/null && grep -q 'failed to comment on fork PR 5' '$SFT/logs/factory.jsonl'"
+ok "a failed fork comment is logged and leaves forkCommentAt unset" "[ $RC = 1 ] && ! printf '%s' \"\$OUT\" | grep -q '^conflict ' && [ \$(grep -c '^gh pr comment' '$STUB_LOG') = 1 ] && [ ! -e '$S5' ] && grep -q 'failed to comment on fork PR 5' '$SFT/logs/factory.jsonl'"
 unset STUB_COMMENT_FAIL
 run_check
-ok "a later run retries the failed fork comment even when the conflict is unchanged" "[ $RC = 1 ] && ! printf '%s' \"\$OUT\" | grep -q '^conflict ' && [ \$(grep -c '^gh pr comment' '$STUB_LOG') = 1 ] && jq -e '.forkCommentAt != null' '$S5' >/dev/null"
+ok "a later run retries the failed fork comment even when the pull request is still skipped" "[ $RC = 1 ] && ! printf '%s' \"\$OUT\" | grep -q '^conflict ' && [ \$(grep -c '^gh pr comment' '$STUB_LOG') = 1 ] && jq -e '.forkCommentAt != null' '$S5' >/dev/null"
 
 echo "--- 13: one repository per call"
 clear_state
