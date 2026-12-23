@@ -34,6 +34,12 @@ case "$*" in
   "orchestration worker-show "*)
     d=""; shift 2
     while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    if [ -n "${WATCHDOG_WORKER_FAIL_AFTER:-}" ]; then
+      c=$(cat "$STUB_LOG.ws-count" 2>/dev/null || echo 0)
+      c=$((c + 1))
+      printf '%s\n' "$c" > "$STUB_LOG.ws-count"
+      if [ "$c" -gt "$WATCHDOG_WORKER_FAIL_AFTER" ]; then echo 'simulated worker-show failure' >&2; exit 1; fi
+    fi
     case "${WATCHDOG_WORKER_MODE:-none}" in
       working)
         printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"dispatched","completedAt":null,"progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"ready","stage":"input_accepted","updatedAt":"2026-01-01T00:00:00Z"},"projection":{"stage":{"worker":"ready","dispatch":"dispatched","detail":"input_accepted","activity":"working"},"liveness":{"verdict":"live","source":"execution_host"},"resource":{"releaseState":"not_requested","terminalState":"active"},"nextAction":{"kind":"none","argv":[]}}}}' "$d" "$d";;
@@ -44,7 +50,12 @@ case "$*" in
   "orchestration worker-stop "*)
     d=""; shift 2
     while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
-    printf '{"ok":true,"result":{"dispatchId":"%s","state":"stopped","alreadySettled":false,"processAction":"closed_agent_terminal"}}\n' "$d";;
+    [ "${WATCHDOG_WORKER_STOP_FAIL:-0}" = 1 ] && { echo '{"ok":false,"error":"stub worker-stop failure"}'; exit 1; }
+    case "${WATCHDOG_WORKER_STOP_RESULT:-closed}" in
+      already) printf '{"ok":true,"result":{"dispatchId":"%s","state":"succeeded","alreadySettled":true,"processAction":"none"}}\n' "$d";;
+      open) printf '{"ok":true,"result":{"dispatchId":"%s","state":"stopped","alreadySettled":false,"processAction":"none"}}\n' "$d";;
+      *) printf '{"ok":true,"result":{"dispatchId":"%s","state":"stopped","alreadySettled":false,"processAction":"closed_agent_terminal"}}\n' "$d";;
+    esac;;
   "orchestration worker-release "*)
     d=""; shift 2
     while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
@@ -364,5 +375,36 @@ jq '.dispatchId="disp-unreadable"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 WATCHDOG_WORKER_MODE=none "$SFT/bin/watchdog.sh" > "$T/log/watchdog-worker-unreadable" 2>&1
 ok "a stalled worker whose status is unreadable still gets worker-stop on watchdog release" "grep -q '^orca orchestration worker-stop --dispatch disp-unreadable ' '$STUB_LOG' && [ \"\$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG')\" = 1 ] && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-unreadable\"' '$F' >/dev/null && grep -q 'stopped worker disp-unreadable (watchdog released the claim)' '$SFT/logs/factory.jsonl'"
+
+echo "--- DEV-571: an unreadable refreshed worker-show still attempts the stop on watchdog release"
+rm -f "$STUB_LOG.ws-count"
+state qa "$OLD" "$OLD" "$OLD"
+jq '.dispatchId="disp-refresh-1"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=working WATCHDOG_WORKER_FAIL_AFTER=1 "$SFT/bin/watchdog.sh" > "$T/log/watchdog-worker-refresh-1" 2>&1
+ok "a refreshed unreadable status in worker_close_dispatch stops the watchdog worker once and records it" "grep -q '^orca orchestration worker-stop --dispatch disp-refresh-1 ' '$STUB_LOG' && [ \"\$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG')\" = 1 ] && ! grep -q '^orca orchestration worker-release ' '$STUB_LOG' && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-refresh-1\"' '$F' >/dev/null && grep -q 'stopped worker disp-refresh-1 (watchdog released the claim)' '$SFT/logs/factory.jsonl' && ! grep -q 'WARNING' '$SFT/logs/factory.jsonl'"
+
+rm -f "$STUB_LOG.ws-count"
+state qa "$OLD" "$OLD" "$OLD"
+jq '.dispatchId="disp-refresh-2"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=working WATCHDOG_WORKER_FAIL_AFTER=2 "$SFT/bin/watchdog.sh" > "$T/log/watchdog-worker-refresh-2" 2>&1
+ok "a refreshed unreadable status in worker_stop_running stops the watchdog worker once and records it" "grep -q '^orca orchestration worker-stop --dispatch disp-refresh-2 ' '$STUB_LOG' && [ \"\$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG')\" = 1 ] && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-refresh-2\"' '$F' >/dev/null && grep -q 'stopped worker disp-refresh-2 (watchdog released the claim)' '$SFT/logs/factory.jsonl'"
+
+rm -f "$STUB_LOG.ws-count"
+state qa "$OLD" "$OLD" "$OLD"
+jq '.dispatchId="disp-refresh-fail"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=working WATCHDOG_WORKER_FAIL_AFTER=1 WATCHDOG_WORKER_STOP_FAIL=1 "$SFT/bin/watchdog.sh" > "$T/log/watchdog-worker-refresh-fail" 2>&1
+ok "a failed watchdog stop after a refreshed unreadable status records nothing and warns once" "grep -q '^orca orchestration worker-stop --dispatch disp-refresh-fail ' '$STUB_LOG' && [ \"\$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG')\" = 1 ] && jq -e '.stage==\"released\" and (has(\"stoppedDispatchId\")|not)' '$F' >/dev/null && grep -q 'WARNING: worker stop failed for disp-refresh-fail' '$SFT/logs/factory.jsonl'"
+
+for kind in open already; do
+  rm -f "$STUB_LOG.ws-count"
+  state qa "$OLD" "$OLD" "$OLD"
+  jq --arg d "disp-refresh-$kind" '.dispatchId=$d' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  WATCHDOG_WORKER_MODE=working WATCHDOG_WORKER_FAIL_AFTER=3 WATCHDOG_WORKER_STOP_RESULT=$kind "$SFT/bin/watchdog.sh" > "$T/log/watchdog-worker-refresh-$kind" 2>&1
+  ok "an unreadable status after the watchdog worker-stop ($kind) releases without a second stop" "grep -q '^orca orchestration worker-stop --dispatch disp-refresh-$kind ' '$STUB_LOG' && [ \"\$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG')\" = 1 ] && grep -q '^orca orchestration worker-release --dispatch disp-refresh-$kind ' '$STUB_LOG' && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-refresh-'$kind'\"' '$F' >/dev/null"
+done
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

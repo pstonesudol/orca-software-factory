@@ -27,6 +27,12 @@ case "$1 $2" in
   "orchestration worker-show")
     shift 2; d=""
     while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    if [ -n "${WORKER_SHOW_FAIL_AFTER:-}" ]; then
+      c=$(cat "$STUB_LOG.ws-count" 2>/dev/null || echo 0)
+      c=$((c + 1))
+      printf '%s\n' "$c" > "$STUB_LOG.ws-count"
+      if [ "$c" -gt "$WORKER_SHOW_FAIL_AFTER" ]; then echo "simulated worker-show failure" >&2; exit 1; fi
+    fi
     case "${WORKER_SHOW_MODE:-live-working}" in
       settled-reclaimable)
         printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"completed","completedAt":"%s","progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"succeeded","stage":"settled","updatedAt":"%s"},"projection":{"stage":{"worker":"succeeded","dispatch":"completed","detail":"settled","activity":"unknown"},"liveness":{"verdict":"exited","source":"execution_host"},"resource":{"releaseState":"not_requested","terminalState":"reclaimable"},"nextAction":{"kind":"release","argv":["orchestration","worker-release","--dispatch","%s"]}},"terminalResource":{"releaseState":"not_requested"}},"_meta":{"runtimeId":"stub"}}' "$d" "${WORKER_SHOW_AT:-2026-01-01T00:00:00Z}" "$d" "${WORKER_SHOW_AT:-2026-01-01T00:00:00Z}" "$d";;
@@ -433,6 +439,17 @@ export WORKER_RELEASE_FAIL=disp-47
 CC release ENG-47 released
 unset WORKER_RELEASE_FAIL
 ok "a failed release records no stop and keeps dispatchId on the released claim" "jq -e '.stage==\"released\" and .dispatchId==\"disp-47\" and (has(\"stoppedDispatchId\")|not)' '$(state ENG-47)' >/dev/null && grep -q 'WARNING: worker stop failed for disp-47' '$SFT/logs/factory.jsonl'"
+
+# 21d. Plain release (no ALLOW_LIVE) keeps its fail-closed behavior when a refreshed status is unreadable.
+export WORKER_SHOW_MODE=settled-reclaimable
+CC claim ENG-48 || exit 1
+CC set-field ENG-48 dispatchId disp-48
+rm -f "$STUB_LOG.ws-count"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+export WORKER_SHOW_FAIL_AFTER=1
+CC release ENG-48 released
+unset WORKER_SHOW_FAIL_AFTER
+ok "plain release with an unreadable refreshed status makes no worker call and records no stop" "! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e '.stage==\"released\" and .dispatchId==\"disp-48\" and (has(\"stoppedDispatchId\")|not)' '$(state ENG-48)' >/dev/null && grep -q 'WARNING: worker stop failed for disp-48' '$SFT/logs/factory.jsonl'"
 unset WORKER_SHOW_MODE
 # 13. The factory release reason marker survives release only until a re-claim, set-stage or plain release.
 FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-30 || exit 1

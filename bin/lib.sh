@@ -161,10 +161,17 @@ worker_release_call() { # DISPATCH
 # settled dispatch only fences it (alreadySettled, processAction none) without closing that
 # terminal, so release is the accurate action for a finished worker. Returns 0 when Orca
 # confirms the terminal is released or retained by the user; release_pending, release_unknown
-# or a failed call are not confirmation.
-worker_release_terminal() { # DISPATCH (worker_show_fields values must be fresh or are re-read)
-  local D=$1
-  worker_show_fields "$D" || return 1
+# or a failed call are not confirmation. With FAILSAFE=1 (the watchdog path), an unreadable
+# refreshed status still tries the fail-safe stop; once STOPPED=1 reports worker-stop already
+# ran, it only retries worker-release so a worker is never stopped twice.
+worker_release_terminal() { # DISPATCH [FAILSAFE] [STOPPED]
+  local D=$1 FAILSAFE=${2:-0} STOPPED=${3:-0}
+  if ! worker_show_fields "$D"; then
+    [ "$FAILSAFE" = 1 ] || return 1
+    if [ "$STOPPED" = 1 ]; then worker_release_call "$D"; return $?; fi
+    worker_stop_unstatused "$D"
+    return $?
+  fi
   if [ "$WORKER_TERMINAL" = released ]; then return 0; fi
   worker_state_settled || return 1
   worker_release_call "$D"
@@ -173,16 +180,19 @@ worker_release_terminal() { # DISPATCH (worker_show_fields values must be fresh 
 # alreadySettled without closing its terminal, so fall through to releasing that terminal.
 # With IDLE_ONLY=1, re-read the status before stopping and abort (SF_STOP_ABORTED) when a worker
 # that is still live is not idle; the watchdog (IDLE_ONLY=0) may still stop a working worker.
-# Returns 0 only when Orca confirms the worker stopped or its terminal was released.
-worker_stop_running() { # DISPATCH [IDLE_ONLY]
-  local D=$1 IDLE_ONLY=${2:-0} OUT RC STATE ALREADY PROC
+# With FAILSAFE=1 (watchdog only), a refreshed worker-show that becomes unreadable falls back
+# to the fail-safe stop or, after worker-stop already ran, a direct release. Returns 0 only
+# when Orca confirms the worker stopped or its terminal was released.
+worker_stop_running() { # DISPATCH [IDLE_ONLY] [FAILSAFE]
+  local D=$1 IDLE_ONLY=${2:-0} FAILSAFE=${3:-0} OUT RC STATE ALREADY PROC
   if ! worker_show_fields "$D"; then
-    [ "$IDLE_ONLY" = 1 ] && return "$SF_STOP_ABORTED"
+    if [ "$IDLE_ONLY" = 1 ]; then return "$SF_STOP_ABORTED"; fi
+    if [ "$FAILSAFE" = 1 ]; then worker_stop_unstatused "$D"; return $?; fi
     return 1
   fi
   if worker_state_settled; then
     if [ "$WORKER_TERMINAL" = released ]; then return 0; fi
-    worker_release_terminal "$D"
+    worker_release_terminal "$D" "$FAILSAFE" 0
     return $?
   fi
   if [ "$IDLE_ONLY" = 1 ]; then
@@ -196,7 +206,7 @@ worker_stop_running() { # DISPATCH [IDLE_ONLY]
   STATE=$(printf '%s' "$OUT" | jq -r '.result.state // .state // empty' 2>/dev/null)
   ALREADY=$(printf '%s' "$OUT" | jq -r '.result.alreadySettled // false' 2>/dev/null)
   if [ "$ALREADY" = true ]; then
-    worker_release_terminal "$D"
+    worker_release_terminal "$D" "$FAILSAFE" 1
     return $?
   fi
   PROC=$(printf '%s' "$OUT" | jq -r '.result.processAction // empty' 2>/dev/null)
@@ -204,35 +214,38 @@ worker_stop_running() { # DISPATCH [IDLE_ONLY]
     stopped:closed_agent_terminal|stopped:closed_exited_terminal) return 0;;
     stopped:*)
       if ! worker_show_fields "$D"; then
-        [ "$IDLE_ONLY" = 1 ] && return "$SF_STOP_ABORTED"
+        if [ "$IDLE_ONLY" = 1 ]; then return "$SF_STOP_ABORTED"; fi
+        if [ "$FAILSAFE" = 1 ]; then worker_release_call "$D"; return $?; fi
         return 1
       fi
       if [ "$WORKER_TERMINAL" = released ]; then return 0; fi
       worker_state_settled || return 1
-      worker_release_terminal "$D";;
+      worker_release_terminal "$D" "$FAILSAFE" 1;;
     *) return 1;;
   esac
 }
 # Close the worker of DISPATCH according to its real shape: release a settled worker's open
 # terminal, or stop a live worker. With IDLE_ONLY=1, abort with SF_STOP_ABORTED when the
-# refreshed worker is live and no longer reports done/idle activity. Returns 0 only when Orca
+# refreshed worker is live and no longer reports done/idle activity. With FAILSAFE=1 (watchdog
+# only), an unreadable refreshed status attempts the fail-safe stop. Returns 0 only when Orca
 # confirms the terminal is released or retained.
-worker_close_dispatch() { # DISPATCH [IDLE_ONLY]
-  local D=$1 IDLE_ONLY=${2:-0}
+worker_close_dispatch() { # DISPATCH [IDLE_ONLY] [FAILSAFE]
+  local D=$1 IDLE_ONLY=${2:-0} FAILSAFE=${3:-0}
   SF_IDLE_GUARD_RESET=0
   if ! worker_show_fields "$D"; then
-    [ "$IDLE_ONLY" = 1 ] && return "$SF_STOP_ABORTED"
+    if [ "$IDLE_ONLY" = 1 ]; then return "$SF_STOP_ABORTED"; fi
+    if [ "$FAILSAFE" = 1 ]; then worker_stop_unstatused "$D"; return $?; fi
     return 1
   fi
   if worker_state_settled; then
     if [ "$WORKER_TERMINAL" = released ]; then return 0; fi
-    worker_release_terminal "$D"
+    worker_release_terminal "$D" "$FAILSAFE" 0
   else
     if [ "$IDLE_ONLY" = 1 ]; then
       if ! worker_activity_idle; then return "$SF_STOP_ABORTED"; fi
       idle_progress_guard "$D" || return "$SF_STOP_ABORTED"
     fi
-    worker_stop_running "$D" "$IDLE_ONLY"
+    worker_stop_running "$D" "$IDLE_ONLY" "$FAILSAFE"
   fi
 }
 # Backwards-compatible name for callers that only need a confirmed closed worker.
@@ -266,17 +279,19 @@ worker_stop_unstatused() { # DISPATCH
 # transitions unless ALLOW_LIVE is 1 (the idle sweep and watchdog). IDLE_ONLY=1 (the idle
 # sweep and stranded-dispatch retry) also aborts quietly if a refreshed status shows the worker
 # is live and no longer idle or unreadable; the watchdog uses ALLOW_LIVE=1 without IDLE_ONLY so
-# it can still stop a working worker, and falls back to worker_stop_unstatused when worker-show
-# is unreadable. With EXPECTED_DISPATCH, only that dispatch is closed: when the claim names a
+# it can still stop a working worker, and falls back to worker_stop_unstatused when either the
+# first or a refreshed worker-show is unreadable (without stopping a worker twice). With
+# EXPECTED_DISPATCH, only that dispatch is closed: when the claim names a
 # different dispatch the call skips without touching it. On a confirmed stop or release
 # (including a user-retained terminal) the claim records stoppedDispatchId and workerStoppedAt
 # and one line is logged; a failed action logs a warning and records nothing so a later sweep
 # can retry. Never fails its caller: stopping a worker must not break a release, a stage change
 # or a merge.
 stop_stage_worker() { # KEY REASON [ALLOW_LIVE] [IDLE_ONLY] [EXPECTED_DISPATCH]
-  local K=$1 REASON=$2 ALLOW_LIVE=${3:-0} IDLE_ONLY=${4:-0} EXPECTED_D=${5:-} F D STOPPED NOW RC
+  local K=$1 REASON=$2 ALLOW_LIVE=${3:-0} IDLE_ONLY=${4:-0} EXPECTED_D=${5:-} F D STOPPED NOW RC FAILSAFE=0
   STOP_STAGE_OUTCOME=""
   SF_IDLE_GUARD_RESET=0
+  if [ "$ALLOW_LIVE" = 1 ] && [ "$IDLE_ONLY" != 1 ]; then FAILSAFE=1; fi
   F="$(claim_dir "$K")/state.json"
   [ -f "$F" ] || { STOP_STAGE_OUTCOME=skipped; return 0; }
   D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || { STOP_STAGE_OUTCOME=skipped; return 0; }
@@ -313,7 +328,7 @@ stop_stage_worker() { # KEY REASON [ALLOW_LIVE] [IDLE_ONLY] [EXPECTED_DISPATCH]
         if ! idle_progress_guard "$D"; then STOP_STAGE_OUTCOME=aborted; return 0; fi
       fi
     fi
-    worker_close_dispatch "$D" "$IDLE_ONLY"; RC=$?
+    worker_close_dispatch "$D" "$IDLE_ONLY" "$FAILSAFE"; RC=$?
     if [ $RC -eq "$SF_STOP_ABORTED" ]; then STOP_STAGE_OUTCOME=aborted; return 0; fi
     if [ $RC -ne 0 ]; then
       echo "WARNING: worker stop failed for $D ($REASON)" >&2

@@ -75,6 +75,9 @@ case "$1 $2" in
       printf '%s\n' "$c" > "$STUB_CTRL/worker-show/$d.count"
       if [ "$c" -le "$n" ] && [ -f "$STUB_CTRL/worker-show/$d.json" ]; then
         cat "$STUB_CTRL/worker-show/$d.json"
+      elif [ -e "$STUB_CTRL/worker-show/$d.after.fail" ]; then
+        echo "simulated worker-show failure" >&2
+        exit 1
       elif [ -f "$STUB_CTRL/worker-show/$d.after" ]; then
         cat "$STUB_CTRL/worker-show/$d.after"
       else
@@ -201,6 +204,10 @@ set_worker_show() { # DISPATCH JSON
 set_worker_flip() { # DISPATCH IDLE_CALLS THEN_JSON
   printf '%s\n' "$2" > "$STUB_CTRL/worker-show/$1.flip"
   printf '%s\n' "$3" > "$STUB_CTRL/worker-show/$1.after"
+}
+set_worker_flip_fail() { # DISPATCH OK_CALLS
+  printf '%s\n' "$2" > "$STUB_CTRL/worker-show/$1.flip"
+  : > "$STUB_CTRL/worker-show/$1.after.fail"
 }
 set_idle_marker() { # KEY DISPATCH EPOCH
   local d="$SF/state/claims/test-app/$1"
@@ -1224,5 +1231,18 @@ set_idle_marker DEV-248 disp-stale-race "$OLD_IDLE_EPOCH"
 set_worker_flip disp-stale-race 1 "$(worker_show_json working 2026-01-01T00:00:00Z)"
 run_cleanup
 ok "stranded idle stop aborts when refreshed worker-show turns working" "[ $rc = 0 ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e '.staleDispatchIds==[\"disp-stale-race\"]' '$SF/state/claims/test-app/DEV-248/state.json' >/dev/null && [ ! -e '$SF/state/claims/test-app/DEV-248/idle-worker-disp-stale-race.json' ] && ! grep -q 'WARNING' '$SF/logs/factory.jsonl'"
+
+echo "--- DEV-571: an unreadable refreshed status keeps an idle-only stop fail-closed"
+for okcalls in 2 3; do
+  reset_fixtures
+  key="DEV-26$okcalls"
+  disp="disp-unreadable-$okcalls"
+  set_claim_worker "$key" released "$disp"
+  set_worker_show "$disp" "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+  set_idle_marker "$key" "$disp" "$OLD_IDLE_EPOCH"
+  set_worker_flip_fail "$disp" "$okcalls"
+  run_cleanup
+  ok "idle-only cleanup attempts no stop when worker-show becomes unreadable after $okcalls reads" "[ $rc = 0 ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e 'has(\"stoppedDispatchId\")|not' '$SF/state/claims/test-app/$key/state.json' >/dev/null && ! printf '%s\n' '$out' | grep -q 'stopped worker'"
+done
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
