@@ -265,8 +265,8 @@ ok "installed event-gitlab-webhook.txt contains no em dash or en dash" "[ $dash_
 echo "--- 5: README, PLAYBOOK and GUIDE describe setup, fallback and the live check"
 
 README_TEXT=$(tr '\n' ' ' < "$D/automations/README.md")
-PLAYBOOK_TEXT=$(tr '\n' ' ' < "$D/docs/PLAYBOOK.md")
-GUIDE_TEXT=$(tr '\n' ' ' < "$D/docs/GUIDE.md")
+PLAYBOOK_TEXT=$(tr '\n' ' ' < "$D/docs/playbook/events.md")
+GUIDE_TEXT=$(cat "$D/docs/guide/watched-pull-requests.md" "$D/docs/guide/how-it-runs.md" "$D/docs/guide/events.md" | tr '\n' ' ')
 
 has_text "README table lists event-pr-merged with its trigger, new chat and chat results" "$README_TEXT" '| `event-pr-merged` | Factory event: github.pr_merged | `github.pr_merged in=<owner/repo>` | `none` | new | chat |'
 has_text "README says the merged automation is created by hand after an install once the owner agrees" "$README_TEXT" 'created by hand after an install, once the owner agrees'
@@ -295,7 +295,7 @@ has_text "GUIDE names the 5 minute window and DEV-197" "$GUIDE_TEXT" 'within 5 m
 has_text "GUIDE names the next hand merge and the next factory merge" "$GUIDE_TEXT" 'next merge made by hand and the next merge made by the factory'
 
 dash_found=0
-for f in "$D/automations/event-pr-merged.txt" "$D/automations/event-gitlab-webhook.txt" "$D/automations/create-automations.sh" "$D/automations/README.md" "$D/docs/PLAYBOOK.md" "$D/docs/GUIDE.md" "$D/changelog.d/DEV-515.md"; do
+for f in "$D/automations/event-pr-merged.txt" "$D/automations/event-gitlab-webhook.txt" "$D/automations/create-automations.sh" "$D/automations/README.md" "$D/docs/PLAYBOOK.md" "$D/docs/GUIDE.md" "$D/docs/playbook/events.md" "$D/docs/guide/watched-pull-requests.md" "$D/docs/guide/how-it-runs.md" "$D/docs/guide/events.md" "$D/changelog.d/DEV-515.md"; do
   LC_ALL=C grep -q $'\xe2\x80\x94' "$f" && dash_found=1
   LC_ALL=C grep -q $'\xe2\x80\x93' "$f" && dash_found=1
 done
