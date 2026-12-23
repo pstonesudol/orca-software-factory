@@ -17,7 +17,7 @@ Set these exact ids:
 | Code Reviewer | `<provider>/<model-id>` | independent from the Developer: use a different model family. It may report itself without the provider prefix; the script treats that as the same model |
 | Lightweight Triage | `<provider>/<model-id>` | cheap and fast |
 | Complex Escalation | `<provider>/<model-id>` | used sparingly; see the Escalation permission below |
-| Installer | `<provider>/<model-id>` | maintenance role for the live factory; see "Installer role" below |
+| Installer | `<provider>/<model-id>` | maintenance role for the live factory; see "Installer role" in [guide/installer.md](installer.md) |
 
 Pitfalls found in practice:
 
