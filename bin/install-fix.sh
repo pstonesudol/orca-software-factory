@@ -283,7 +283,7 @@ while IFS= read -r path; do
       src_actual="$path"; src_stage="$path"; dst="playbook/$(basename "$path")"; exe=0;;
     playbook/*.md)
       case "${path#playbook/}" in */*) refuse "not an installed template file: $path";; esac
-      src_actual="docs/playbook/$(basename "$path")"; src_stage="$path"; dst="$path"; exe=0;;
+      src_actual="$path"; src_stage="docs/playbook/$(basename "$path")"; dst="$path"; exe=0;;
     automations/*.txt)
       case "${path#automations/}" in */*) refuse "not an installed template file: $path";; esac
       src_actual="$path"; src_stage="$path"; dst="prompts/$(basename "$path")"; exe=0;;

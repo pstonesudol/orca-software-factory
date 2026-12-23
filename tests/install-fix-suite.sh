@@ -397,6 +397,28 @@ ok "the rollback restores the changed playbook topic file and its snapshot" "[ $
 restore_template
 git -C "$T/template" branch -q -D factory/DEV-10
 
+echo "--- installed-layout playbook path fix applies the changed file"
+reset_home
+restore_template
+cp "$SFT/playbook/merge.md" "$T/live-merge.before"
+cp "$SFT/snapshot/playbook/merge.md" "$T/snap-merge.before"
+git -C "$T/template" checkout -q -b factory/DEV-11 main || exit 2
+mkdir -p "$T/template/playbook" || exit 2
+cp "$T/template/docs/playbook/merge.md" "$T/template/playbook/merge.md" || exit 2
+printf '%s\n' '# INSTALLED LAYOUT TOPIC MARKER' >> "$T/template/playbook/merge.md"
+git -C "$T/template" add playbook/merge.md || exit 2
+git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm "docs: installed layout topic marker (DEV-11)" || exit 2
+INSTALLED_HEAD=$(git -C "$T/template" rev-parse HEAD)
+STUB_PR_JSON=$(jq -nc --arg sha "$INSTALLED_HEAD" '{baseRefName:"main",headRefName:"factory/DEV-11",headRefOid:$sha,state:"open",title:"docs: installed layout topic marker (DEV-11)",body:"",url:"https://github.com/acme/template/pull/1"}')
+run_install 1 DEV-11; rc=$?
+if [ "$rc" != 0 ]; then cat "$T/err" >&2; fi
+ok "a fix touching installed-layout playbook/*.md exits 0" "[ $rc = 0 ]"
+ok "the changed installed-layout topic file lands at playbook/merge.md and refreshes its snapshot" "grep -q 'INSTALLED LAYOUT TOPIC MARKER' '$SFT/playbook/merge.md' && grep -q 'INSTALLED LAYOUT TOPIC MARKER' '$SFT/snapshot/playbook/merge.md'"
+BK_INSTALLED=$(sed -n 's/^Backup: //p' "$T/out" | tail -1)
+ok "the backup holds the prior installed-layout topic file" "[ -n '$BK_INSTALLED' ] && [ -f '$BK_INSTALLED/playbook/merge.md' ] && cmp '$T/live-merge.before' '$BK_INSTALLED/playbook/merge.md'"
+restore_template
+git -C "$T/template" branch -q -D factory/DEV-11
+
 echo "--- a path outside the installer ownership is refused"
 reset_home
 restore_template
