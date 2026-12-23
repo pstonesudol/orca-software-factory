@@ -4,10 +4,11 @@
 # unknown stage), or an open pull request on a factory/ branch needs action (orphaned claim, conflict, failing CI,
 # unresolved review comments or a stalled head), or cleanup is pending.
 # A needs-human label on a factory pull request is not ignored outright: when its claim carries the factory release
-# marker, a pending factory pull request label removal, or an unfinished owner notification, with no owner hold or
-# asked owner question taking precedence, the label is factory-added and the pull request is checked like an unlabelled
-# one. A security label is always ignored, and a needs-human pull request with no claim directory or without the factory
-# proof still does not wake the sweep.
+# marker or a pending factory pull request label removal, with no owner hold or asked owner question taking
+# precedence, the label is factory-added and the pull request is checked like an unlabelled one. A pending owner
+# notification is not proof the pull request label is factory-added (ask_owner only adds the Linear ticket label),
+# but still wakes the sweep on its own so the unfinished notification is retried. A security label is always ignored,
+# and a needs-human pull request with no claim directory or without the factory proof still does not wake the sweep.
 # A claim with a pending factory label removal wakes the sweep even when its pull request is otherwise green and quiet,
 # so the removal retry gets a session; pending records journaled while the claim lock was busy count as pending too, and
 # a Linear ticket carrying security does not wake for a pending removal the remediation sweep skips.
@@ -161,21 +162,37 @@ while IFS= read -r FACTORY_PROJECT; do
     if [ "$PR_NEEDS_HUMAN" = 1 ]; then
       # The label is factory-added only with the factory release marker or a pending pull request label removal, and no
       # owner hold or asked owner question taking precedence (the same gate bin/remediate.sh applies). Missing or
-      # unreadable claim state counts as not factory-added.
+      # unreadable claim state counts as not factory-added. A pending owner notification is not proof the label is
+      # factory-added (ask_owner only adds the Linear ticket label), but still wakes the sweep on its own so the
+      # unfinished notification is retried, unless an owner hold or asked owner question takes precedence.
       if [ -z "$CS" ]; then i=$((i+1)); continue; fi
       FACTORY_LABEL=$(jq -r '
         . as $s
         | ((.factoryReleaseReason // "") != ""
-            or .factoryLabelRemovalPrPending == true
-            or .ownerAskLabelPending == true
-            or .ownerAskCommentPending == true)
+            or .factoryLabelRemovalPrPending == true)
           and (.onHold != true)
           and ((.ownerAskedAt // "") == "")
           and (((($s.heldQuestions // []) | type) == "array"
                 and (($s.heldQuestions // []) | length) > 0
                 and (($s.heldAnswer // "") == "")) | not)
       ' "$CS" 2>/dev/null) || FACTORY_LABEL=false
-      if [ "$FACTORY_LABEL" != true ]; then i=$((i+1)); continue; fi
+      if [ "$FACTORY_LABEL" != true ]; then
+        OWNER_NOTIFY_PENDING=$(jq -r '
+          . as $s
+          | ((.stage // "") != "done" and (.stage // "") != "claimed" and (.stage // "") != "triage"
+              and (.stage // "") != "architect" and (.stage // "") != "spec" and (.stage // "") != "dev"
+              and (.stage // "") != "qa")
+            and ((.ownerAskLabelPending // false) == true
+              or (.ownerAskCommentPending // false) == true)
+            and (.onHold != true)
+            and ((.ownerAskedAt // "") == "")
+            and (((($s.heldQuestions // []) | type) == "array"
+                  and (($s.heldQuestions // []) | length) > 0
+                  and (($s.heldAnswer // "") == "")) | not)
+        ' "$CS" 2>/dev/null) || OWNER_NOTIFY_PENDING=false
+        if [ "$OWNER_NOTIFY_PENDING" = true ]; then exit 0; fi
+        i=$((i+1)); continue
+      fi
     fi
     if [ -n "$CS" ]; then
       # A claim still owing a factory label removal wakes the sweep whatever its stage, even on a green pull request,
@@ -278,7 +295,9 @@ while IFS= read -r FACTORY_PROJECT; do
       P_EPOCH=$(printf '%s\n' "$PUSHED" | jq -R -r 'fromdateiso8601' 2>"$ERRF") || err "cannot parse head push time for $REPO#$NUM: $PUSHED"
       case "$P_EPOCH" in ''|*[!0-9]*) err "cannot parse head push time for $REPO#$NUM: $PUSHED";; esac
       NOW=$(date -u +%s)
-      if [ $((NOW - P_EPOCH)) -gt 7200 ] && ! printf '%s\n' "$LABELS" | grep -qxF "$AWAITING"; then exit 0; fi
+      # A factory-parked needs-human pull request with no fixable blocker must not wake on an old head alone:
+      # remediate has nothing to do for it, so it would wake every sweep. A real blocker already exited above.
+      if [ $((NOW - P_EPOCH)) -gt 7200 ] && ! printf '%s\n' "$LABELS" | grep -qxF "$AWAITING" && [ "$PR_NEEDS_HUMAN" != 1 ]; then exit 0; fi
     fi
     i=$((i+1))
   done

@@ -416,6 +416,12 @@ run STUB_THREADS=1
 ok "security with a factory marker still exits 1 and reads no checks" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG' && ! grep -q 'graphql' '$STUB_LOG'"
 
 defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress"}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_PUSHED_AT="$(ago 10800)"
+ok "a factory-parked needs-human pull request with no blocker and an old head exits 1" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+defaults; claims_reset
 open_prs "$(factory_pr '["needs-human"]' clean)"
 run STUB_THREADS=1
 ok "needs-human pull request with no claim directory exits 1 and is not read as orphaned" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
@@ -493,6 +499,12 @@ claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","ownerAs
 open_prs "$(factory_pr '["needs-human"]' clean)"
 run
 ok "a pending owner label notification with a needs-human pull request label wakes the sweep" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","ownerAskCommentPending":true,"ownerAskBlocker":"1 unresolved review thread(s)"}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_THREADS=1
+ok "a pending owner notification wakes without treating the pull request label as factory-added" "[ $rc = 0 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
 
 defaults; claims_reset
 claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","ownerAskCommentPending":true,"onHold":true}'
