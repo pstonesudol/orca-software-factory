@@ -513,7 +513,11 @@ set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.
 cp "$(state_file)" "$T/before.json"
 "$SF/bin/lock.sh" acquire install suite-owner 90 || exit 2
 run_release STUB_PR_STATES='{"19":"merged"}'
-ok "install lock held: release-holds skips the parked claim and starts no worker" "[ \$rc = 0 ] && cmp -s '$(state_file)' '$T/before.json' && [ \$(worker_count) = 0 ] && grep -q 'skip DEV-254: claim busy (lock held)' '$T/out'"
+ok "install lock held: release-holds skips the parked claim and starts no worker" "[ \$rc = 0 ] && cmp -s '$(state_file)' '$T/before.json' && [ \$(worker_count) = 0 ] && grep -q 'skip DEV-254: capacity lock busy' '$T/out'"
+rc=0; "$SF/bin/lock.sh" acquire start-test-app-DEV-254 runactor >/dev/null 2>&1 || rc=$?
+ok "worker start lock acquisition refuses while the install lock is held" "[ $rc = 1 ] && [ ! -d '$SF/state/locks/start-test-app-DEV-254' ]"
+rc=0; "$SF/bin/lock.sh" acquire capacity cap-actor >/dev/null 2>&1 || rc=$?
+ok "capacity lock acquisition refuses while the install lock is held" "[ $rc = 1 ] && [ ! -d '$SF/state/locks/capacity' ]"
 "$SF/bin/lock.sh" release install suite-owner
 run_release STUB_PR_STATES='{"19":"merged"}'
 ok "install lock released: the parked claim resumes and starts one worker" "[ \$rc = 0 ] && jq -e '.onHold==false and .stage==\"dev\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 1 ]"

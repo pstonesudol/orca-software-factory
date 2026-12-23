@@ -94,7 +94,7 @@ scan_running_work() { # TARGET
     name=${d##*/}
     if _scan_lock_held "$target" "$name" "$d"; then names+="$name"$'\n'; fi
   done
-  for d in "$target"/state/locks/claim-* "$target"/state/locks/capacity; do
+  for d in "$target"/state/locks/claim-* "$target"/state/locks/start-* "$target"/state/locks/capacity; do
     [ -d "$d" ] || continue
     name=${d##*/}
     if _scan_lock_held "$target" "$name"; then names+="$name"$'\n'; fi
