@@ -5,7 +5,7 @@ This installs the template into `~/.orca/software-factory/` for one project. Not
 ## 1. Prerequisites
 
 - macOS (the only platform it was used on), with `bash`, `jq`, `git`.
-- [Orca](https://github.com/stablyai/orca) installed and signed in, with the `orca` CLI on your PATH and the OpenCode harness working (`opencode models` lists the model ids you plan to use).
+- [Orca](https://github.com/stablyai/orca) installed and signed in, with the `orca` CLI on your PATH and the OpenCode harness working (`opencode models` lists the OpenCode model ids you plan to use; a `claude/<model>` policy entry runs in Claude Code instead).
 - `gh` signed in as an account with push and PR rights on your repository (`gh auth login`, done by you).
 - Linear connected to Orca (`orca linear` works) and a Linear team and project for the tickets.
 - A local checkout of your repository, added to Orca as a repo, with dependencies installed once.
@@ -85,7 +85,7 @@ Open `~/.orca/software-factory/intake-policy.json` and fill the rest by hand:
 
 - `approvedByUser`: the date you approved this policy.
 - `linear.excludedProjects`: projects the factory must never touch.
-- `models.<role>` and `ideas.models`: exact model ids, first choice then failover. Check each id against `opencode models`. Use full ids, never aliases. Only list providers you are willing to use and pay for.
+- `models.<role>` and `ideas.models`: exact model ids, first choice then failover. Check each OpenCode id against `opencode models`; for a `claude/<model>` entry, which runs in Claude Code with the prefix stripped, check the model id in Claude Code instead. Use full ids, never aliases. Only list providers you are willing to use and pay for.
 - `scoring` (optional, only for `bin/score-pr.sh`): `enabled` (off by default) and `repositories` (each matching a key under `repositories`) are validated now but not yet enforced by any scorer; enforcement is a separate, later change. Map each model family to id substrings, and each family to a judge model from the other family that is also listed in `models.spec-validator`. Until you fill it in, the script refuses to run.
 - Keep `"enabled": false`, `merge.mode` `onApproval` and `merge.allowBotMerge` false for now.
 
