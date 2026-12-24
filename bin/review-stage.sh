@@ -55,14 +55,22 @@ case $CMD in
     log "$K" review "STOP: $K is at the review round limit, no review requested (question: $QF)"
     exit 6
   fi
-  ST=$(merge_state_pr "$REPO_GH" "$PR")
+  MST_INFO=$(merge_state_pr_detail "$REPO_GH" "$PR")
+  ST=${MST_INFO%% *}; ST_SRC=${MST_INFO#* }
+  BEHIND_LOG="behind the base but merges cleanly; proceeding to request a review"
   case "$ST" in
     conflict) REMEDY="refusing to request a review for $K: PR $PR conflicts with $BASE_BRANCH (state: conflict). No review was requested. Run the conflict step first (bin/run.sh $K fix <model>, the pr-maintenance stage), then run bin/review-stage.sh start $K $PR again.";;
-    behind) REMEDY="PR $PR is behind $BASE_BRANCH (state: behind) but merges cleanly; requesting the review anyway.";;
+    behind)
+      if [ "$FORGE" = gitlab ] && [ "$ST_SRC" = diff_base ]; then
+        REMEDY="PR $PR is behind $BASE_BRANCH (state: behind) and may still conflict; conflicts are still checked at merge time. Requesting the review anyway."
+        BEHIND_LOG="behind the base and may still conflict; conflicts are still checked at merge time; proceeding to request a review"
+      else
+        REMEDY="PR $PR is behind $BASE_BRANCH (state: behind) but merges cleanly; requesting the review anyway."
+      fi;;
     unknown) REMEDY="mergeability of PR $PR could not be read after 3 reads (state: unknown); requesting the review anyway.";;
     *) REMEDY="";;
   esac
-  refuse_if_unmergeable "$K" "$ST" "request a review" "$REMEDY"
+  refuse_if_unmergeable "$K" "$ST" "request a review" "$REMEDY" "$BEHIND_LOG"
   HEAD=$(retry cr_view "$REPO_GH" "$PR" headSha | jq -r .headSha)
   W=$(worktree_of "$K"); PLAN="${FACTORY_PLAN_PATH:-$W/FACTORY_PLAN.md}"
   ALLOWED=$(jq -r '.models["code-reviewer"]|join(", ")' "$POL")

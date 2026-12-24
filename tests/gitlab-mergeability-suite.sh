@@ -79,11 +79,11 @@ fresh_claim ENG-2
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; GH_TRY_FAST=1 STUB_DMS=mergeable STUB_BASE_SHA=oldbase STUB_TARGET_HEAD=newhead "$SFT/bin/review-stage.sh" start ENG-2 9 > "$T/log/r2" 2>&1 || rc=$?
 ok "behind: start exits 0" "[ $rc = 0 ]"
-ok "behind: message says it merges cleanly and requests the review anyway" "grep -q '^PR 9 is behind main (state: behind) but merges cleanly; requesting the review anyway.$' '$T/log/r2' && ! grep -q 'refusing' '$T/log/r2'"
+ok "behind: message says it may still conflict and requests the review anyway" "grep -q '^PR 9 is behind main (state: behind) and may still conflict; conflicts are still checked at merge time. Requesting the review anyway.$' '$T/log/r2' && ! grep -q 'merges cleanly' '$T/log/r2' && ! grep -q 'refusing' '$T/log/r2'"
 ok "behind: the target branch head was read" "grep -q 'repository/branches/main' '$STUB_LOG'"
 ok "behind: sends the review request" "grep -q '^orca orchestration send ' '$STUB_LOG'"
 ok "behind: records the bot route and review fields" "[ \"\$(field ENG-2 reviewRoute)\" = bot ] && [ -n \"\$(field ENG-2 botSentAt)\" ] && [ \"\$(field ENG-2 botMsgId)\" = msg-1 ] && [ \"\$(field ENG-2 botChatId)\" = chat-1 ]"
-ok "behind: logs the behind state" "grep -q '\"stage\":\"mergeability\"' '$SFT/logs/factory.jsonl' && grep -q 'behind the base but merges cleanly; proceeding to request a review' '$SFT/logs/factory.jsonl'"
+ok "behind: logs the behind state with the conflict caveat" "grep -q '\"stage\":\"mergeability\"' '$SFT/logs/factory.jsonl' && grep -q 'behind the base and may still conflict; conflicts are still checked at merge time; proceeding to request a review' '$SFT/logs/factory.jsonl' && ! grep -q 'merges cleanly' '$SFT/logs/factory.jsonl'"
 ok "behind: releases the claim lock" "[ ! -d '$SFT/state/locks/claim-widgets-ENG-2' ]"
 
 echo "--- conflict wins over behind: a conflicting detailed_merge_status refuses without consulting ancestry"
@@ -138,7 +138,7 @@ for spec in "6 unstable" "7 blocked" "8 draft_status" "9 not_approved" "10 unsta
     ENG-6|ENG-7|ENG-8|ENG-9)
       rc=0; GH_TRY_FAST=1 STUB_DMS="$dms" STUB_BASE_SHA=oldbase STUB_TARGET_HEAD=newhead "$SFT/bin/review-stage.sh" start "$key" 9 > "$T/log/r$1" 2>&1 || rc=$?
       ok "gitlab $dms behind: start exits 0" "[ $rc = 0 ]"
-      ok "gitlab $dms behind: message says it merges cleanly and requests the review anyway" "grep -q '^PR 9 is behind main (state: behind) but merges cleanly; requesting the review anyway.$' '$T/log/r$1' && ! grep -q 'refusing' '$T/log/r$1'"
+      ok "gitlab $dms behind: message says it may still conflict and requests the review anyway" "grep -q '^PR 9 is behind main (state: behind) and may still conflict; conflicts are still checked at merge time. Requesting the review anyway.$' '$T/log/r$1' && ! grep -q 'merges cleanly' '$T/log/r$1' && ! grep -q 'refusing' '$T/log/r$1'"
       ok "gitlab $dms behind: the target branch head was read" "grep -q 'repository/branches/main' '$STUB_LOG'"
       ok "gitlab $dms behind: sends the review request" "grep -q '^orca orchestration send ' '$STUB_LOG'"
       ok "gitlab $dms behind: records the bot route" "[ \"\$(field $key reviewRoute)\" = bot ]"
