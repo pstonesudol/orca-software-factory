@@ -182,6 +182,25 @@ if grep -Eq '^ *(run:|- run:).*matrix\.shard' "$T/job-suites.yml"; then run_inte
 ok "suites job passes the shard through env SHARD, not run interpolation" '[ "$shard_env" = 1 ] && [ "$run_interp" = 0 ]'
 matched_names="$(sed -n 's/^    name:[[:space:]]*//p' "$ci" | sed 's/[[:space:]]*$//' | grep -E '^(tests|lint|PR title|PR description)$' | sort | tr '\n' ' ')"
 ok "only tests and lint job names match the factory checksRe" '[ "$matched_names" = "lint tests " ]'
+concurrency_block="$(awk '/^jobs:$/ { exit } { print }' "$ci")"
+ok "ci.yml cancels an older run only for a pull request event" 'printf "%s\n" "$concurrency_block" | grep -Fq "  group: ci-\${{ github.ref }}" && printf "%s\n" "$concurrency_block" | grep -Fq "  cancel-in-progress: \${{ github.event_name == '"'"'pull_request'"'"' }}" && ! printf "%s\n" "$concurrency_block" | grep -Eq "^  cancel-in-progress: (true|false)[[:space:]]*$"'
+cancel_expr="$(printf '%s\n' "$concurrency_block" | sed -n 's/^  cancel-in-progress: \${{ \(.*\) }}$/\1/p')"
+cancel_left="${cancel_expr%% == *}"
+cancel_right="${cancel_expr#* == }"
+cancel_rule_ok=0
+cancel_literal=""
+if [ "$cancel_expr" = "$cancel_left == $cancel_right" ] && [ "$cancel_left" = "github.event_name" ] && printf '%s\n' "$cancel_right" | grep -Eq "^'[a-z_]+'$"; then
+  cancel_rule_ok=1
+  cancel_literal="$(printf '%s\n' "$cancel_right" | tr -d "'")"
+fi
+cancel_pull=0
+cancel_push=0
+if [ "$cancel_rule_ok" = 1 ]; then
+  [ "$cancel_literal" = "pull_request" ] && cancel_pull=1
+  [ "$cancel_literal" = "push" ] && cancel_push=1
+fi
+ok "the ci.yml cancel rule cancels a pull request run and spares a main run" '[ "$cancel_rule_ok" = 1 ] && [ "$cancel_pull" = 1 ] && [ "$cancel_push" = 0 ]'
+ok "ci.yml keeps one concurrency group per ref" 'grep -Fxq "  group: ci-\${{ github.ref }}" "$ci"'
 
 echo "--- ci-macos.yml workflow statics"
 mac="$D/.github/workflows/ci-macos.yml"
