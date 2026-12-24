@@ -78,7 +78,7 @@ mkdir -p "$HOME/orca/workspaces/"{one,two}/ops-1-test
   grep -q 'report the new head' "$spec"
   grep -q 'Never request a review from an app' "$spec"
   grep -q 'review-stage.sh start' "$spec"
-  grep -q 'BEHIND' "$spec"
+  grep -q 'unless the PR conflicts with its base' "$spec"
 )
 echo "PASS  runtime CI settings, checkout, base, worktree and merge override"
 FACTORY_PROJECT="App One" "$B/lock.sh" acquire pr-7 first

@@ -489,6 +489,10 @@ case "$*" in
       if [ "$CNT" -le "$STUB_CI_FAIL_N" ]; then echo "gh: transient API error (simulated outage, call $CNT)" >&2; exit 1; fi
     fi
     CJSON="$STUB_CHECKS_JSON"; [ -n "$CJSON" ] || CJSON='[{"name":"build","state":"pass"},{"name":"test","state":"pass"}]'; echo "$CJSON"; exit 0;;
+  *"--json mergeStateStatus,mergeable,baseRefName,headRefOid"*)
+    if [ -f "$STUB_HEAD_FILE" ]; then HN=$(cat "$STUB_HEAD_FILE"); else HN=abc123; fi
+    echo '{"mergeable":"'"${STUB_MERGE_STATE_PR:-behind}"'","baseBranch":"main","headSha":"'"$HN"'"}'; exit 0;;
+  "api repos/acme/test-app/branches/"*" --jq .commit.sha") echo "${STUB_BRANCH_TIP:-${STUB_NEW_MB:-newmb}}"; exit 0;;
   *"--json mergeStateStatus,mergeable"*)
     if [ -n "${STUB_MERGEABLE_COUNTER:-}" ]; then
       MCNT=$(cat "$STUB_MERGEABLE_COUNTER" 2>/dev/null || echo 0); MCNT=$((MCNT+1)); echo "$MCNT" > "$STUB_MERGEABLE_COUNTER"
@@ -641,6 +645,7 @@ exit 0
 EOS
 cat > "$T/stub/sleep" <<'EOS'
 #!/bin/bash
+echo "sleep $*" >> "$STUB_LOG"
 if [ "${STUB_JUDGE_BLOCK:-0}" = 1 ]; then /bin/sleep 0.05; fi
 exit 0
 EOS
@@ -662,6 +667,7 @@ ok "the claim stage is kept (not released) so the next sweep retries" "[ \"\$(jq
 rc=$(run)
 ok "bot merging off, green and reviewed: parks as ready, exit 5, no merge" "[ $rc = 5 ] && grep -q 'awaiting approval' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
 ok "it tells the owner to merge it by hand (not to approve a bot merge)" "grep -q 'ready for the owner to merge' '$STUB_LOG' && ! grep -q 'policy forbids' '$T/out'"
+ok "a behind manual-merge comment says the branch must be updated from main before merging" "grep -q 'The branch is behind main and the branch rule requires it to be up to date, so update it from main before merging' '$STUB_LOG'"
 ok "the claim is parked at awaiting-approval" "[ \"\$(jq -r .stage '$SF/state/claims/test-app/ENG-1/state.json')\" = awaiting-approval ]"
 ok "no merge-queue entry is left behind after the approval stop" "[ ! -e '$SF/state/merge-queue/test-app-5.json' ]"
 ok "Linear asks for manual merge only" "grep -q 'linear comment add .*ready for manual merge' '$STUB_LOG' && ! grep -E 'linear comment add .*merge-approved|linear comment add .*/merge' '$STUB_LOG'"
@@ -706,12 +712,17 @@ fresh_claim
 rc=$(run)
 ok "repository allowBotMerge false with global true: exit 5, awaiting-approval, no update-branch, no merge" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\"' '$SF/state/claims/test-app/ENG-1/state.json' >/dev/null && ! grep -q 'pr update-branch' '$STUB_LOG' && [ ! -e '$STUB_LOG.merge' ]"
 ok "forbidden repository comment keeps the manual phrases and names the repository setting" "grep -q 'ready for the owner to merge' '$STUB_LOG' && grep -q 'allowBotMerge is false for this repository' '$STUB_LOG' && grep -q 'linear comment add .*ready for manual merge' '$STUB_LOG'"
+ok "forbidden repository behind comment warns the branch must be updated before merging" "grep -q 'The branch is behind main and the branch rule requires it to be up to date, so update it from main before merging' '$STUB_LOG'"
+fresh_claim
+rc=$(GH_TRY_FAST=1 STUB_MERGE_STATE_PR=clean STUB_BRANCH_TIP=basetip000 STUB_OLD_MB=basetip000 run)
+ok "an up to date manual-merge comment says ready without a behind warning" "[ $rc = 5 ] && grep -q 'ready for the owner to merge' '$STUB_LOG' && ! grep -q 'The branch is behind main' '$STUB_LOG'"
 
 # global false with repository true: still manual, no merge
 set_repo_pol '.merge.allowBotMerge=false | .merge.mode="onApproval" | .repositories["Test App"].allowBotMerge=true'
 fresh_claim
 rc=$(STUB_APPROVED=1 run)
 ok "global allowBotMerge false with repository true: still manual, no merge" "[ $rc = 5 ] && grep -q 'ready for the owner to merge' '$STUB_LOG' && ! grep -q 'pr update-branch' '$STUB_LOG' && [ ! -e '$STUB_LOG.merge' ]"
+ok "global allowBotMerge false behind comment warns the branch must be updated before merging" "grep -q 'The branch is behind main and the branch rule requires it to be up to date, so update it from main before merging' '$STUB_LOG'"
 
 # invalid repository values: no merge
 for badval in '"true"' 1 null; do
@@ -1638,6 +1649,22 @@ sed '/^\[ -n "\$VERIFIED_HEAD" \]/s/^/VERIFIED_HEAD=""; /' "$T/merge.real" > "$S
 rc=$(GH_TRY_FAST=1 run)
 mv "$T/merge.real" "$SF/bin/merge.sh"; chmod +x "$SF/bin/merge.sh"
 ok "the no verified head guard exits 6 with its reason and never calls merge" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'no verified head sha was recorded before merging PR 5' '$T/out' && ! grep -q '^gh pr merge' '$STUB_LOG'"
+
+echo "--- DEV-593: merge time update from base only when behind, skipped when already up to date"
+dev593_fresh() { echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST592"; rm -f "$STUB_HEAD_FILE"; : > "$SF/logs/factory.jsonl"; }
+dev593_fresh
+rc=$(GH_TRY_FAST=1 run)
+ok "(a) behind at merge time calls pr update-branch, waits 60 seconds, re-reads checks and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -q 'pr update-branch' '$STUB_LOG' && grep -qx 'sleep 60' '$STUB_LOG' && grep -q '^update from base: updated$' '$T/out' && [ \$(grep -c 'statusCheckRollup' '$STUB_LOG') -ge 3 ]"
+dev593_fresh
+rc=$(GH_TRY_FAST=1 STUB_MERGE_STATE_PR=clean STUB_BRANCH_TIP=basetip000 STUB_OLD_MB=basetip000 run)
+ok "(b) already up to date never calls pr update-branch, never sleeps 60, re-reads checks and still merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && ! grep -q 'pr update-branch' '$STUB_LOG' && ! grep -q '^sleep 60' '$STUB_LOG' && [ \$(grep -c 'statusCheckRollup' '$STUB_LOG') -ge 3 ]"
+ok "(b) prints and logs the skip line" "grep -q '^update from base: skipped, PR 5 is already up to date with main$' '$T/out' && grep -q 'update from base: skipped, PR 5 is already up to date with main' '$SF/logs/factory.jsonl'"
+dev593_fresh
+rc=$(GH_TRY_FAST=1 STUB_MERGE_STATE_PR=conflict run)
+ok "(c) a conflict reported before the update exits 4 with no update call and no merge" "[ $rc = 4 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'pr update-branch' '$STUB_LOG' && grep -q 'merge conflicts with main, remediation needed' '$T/out'"
+dev593_fresh
+rc=$(GH_TRY_FAST=1 STUB_MERGE_STATE_PR=unknown run)
+ok "(d) unknown at merge time still updates the branch, waits 60 seconds and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -q 'pr update-branch' '$STUB_LOG' && grep -qx 'sleep 60' '$STUB_LOG'"
 unset STUB_APPROVED
 
 echo "--- DEV-614: a clean base merge keeps the review and approval in onApproval"

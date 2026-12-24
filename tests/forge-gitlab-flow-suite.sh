@@ -59,7 +59,7 @@ if [ "$1" = api ] && [ -n "$METHOD" ]; then
     "projects/acme%2Fwidgets/merge_requests/9 PUT")
       echo "WRITE-CALLED" >> "$STUB_LOG.write"; echo '{"iid":9}'; exit 0;;
     "projects/acme%2Fwidgets/merge_requests/9/rebase PUT")
-      echo "WRITE-CALLED" >> "$STUB_LOG.write"; exit 0;;
+      echo "WRITE-CALLED" >> "$STUB_LOG.write"; touch "$STUB_LOG.rebased"; exit 0;;
     "projects/acme%2Fwidgets/merge_requests/9/merge PUT")
       echo "MERGE-CALLED" >> "$STUB_LOG.merge"; touch "$STUB_LOG.merged"
       echo '{"state":"merged","merge_commit_sha":"mergedsha1"}'; exit 0;;
@@ -75,7 +75,8 @@ case "$*" in
     DMS="${STUB_DMS:-mergeable}"
     MC="$STUB_MERGECOMMIT"; if [ -n "$MC" ]; then MCOBJ='"'"$MC"'"'; else MCOBJ=null; fi
     STATE=opened; if [ -e "$STUB_LOG.merged" ]; then STATE=merged; MCOBJ='"mergedsha1"'; fi
-    echo '{"iid":9,"state":"'"$STATE"'","title":"t","description":"b","source_branch":"factory/ENG-9","target_branch":"main","web_url":"https://gitlab.example.com/acme/widgets/-/merge_requests/9","labels":'"$LBL"',"detailed_merge_status":"'"$DMS"'","merged_at":null,"merge_commit_sha":'"$MCOBJ"',"sha":"abc123abc123abc123abc123abc123abc123abc1","head_pipeline":{"id":900,"sha":"abc123abc123abc123abc123abc123abc123abc1"},"diff_refs":{"base_sha":"basehead1"}}'
+    BASE_SHA="oldbase"; [ -e "$STUB_LOG.rebased" ] && BASE_SHA="basehead1"
+    echo '{"iid":9,"state":"'"$STATE"'","title":"t","description":"b","source_branch":"factory/ENG-9","target_branch":"main","web_url":"https://gitlab.example.com/acme/widgets/-/merge_requests/9","labels":'"$LBL"',"detailed_merge_status":"'"$DMS"'","merged_at":null,"merge_commit_sha":'"$MCOBJ"',"sha":"abc123abc123abc123abc123abc123abc123abc1","head_pipeline":{"id":900,"sha":"abc123abc123abc123abc123abc123abc123abc1"},"diff_refs":{"base_sha":"'"$BASE_SHA"'"}}'
     exit 0;;
   "api projects/acme%2Fwidgets/pipelines/900/jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
     echo '[{"name":"build","status":"success","allow_failure":false},{"name":"test","status":"success","allow_failure":false}]' | jq -c '.[]'; exit 0;;
@@ -109,7 +110,13 @@ case "$1 $2" in "linear issue") echo '{"result":{"issue":{"identifier":"ENG-9","
 exit 0
 EOS
 chmod +x "$T/stub/"*
-printf '#!/bin/bash\nexit 0\n' > "$T/stub/sleep"; chmod +x "$T/stub/sleep"   # merge.sh's own "sleep 60" grace period: a no-op here, the same test speedup merge-suite.sh already applies
+cat > "$T/stub/sleep" <<'EOS'
+#!/bin/bash
+echo "sleep $*" >> "$STUB_LOG"
+if [ "${STUB_JUDGE_BLOCK:-0}" = 1 ]; then /bin/sleep 0.05; fi
+exit 0
+EOS
+chmod +x "$T/stub/sleep"   # merge.sh's own "sleep 60" grace period: a no-op here, logged so a skipped wait can be asserted
 export STUB_LOG="$T/calls" FORGE_GITLAB_POLL_FAST=1
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
 git init -q -b main "$T/co"
@@ -625,6 +632,75 @@ ok "the log records the void, never a wrongly kept approval" "grep -q 'approval 
 ok "the merge-approved label was removed, not left in place" "grep -q '\"remove_labels\":\"merge-approved\"' '$STUB_LOG.body'"
 ok "the claim is parked back at awaiting-approval, not merging" "[ \"\$(jq -r .stage '$SF/state/claims/widgets/ENG-9/state.json')\" = awaiting-approval ]"
 ok "it compared both the approved head and the new head, reconstructing each new file's own mode" "grep -q \"repository/compare?from=main&to=$WANT_HEAD6\" '$STUB_LOG' && grep -q \"repository/compare?from=main&to=$CUR_HEAD6\" '$STUB_LOG'"
+
+echo "--- DEV-593: GitLab merge time update from base skips when up to date, refuses conflict and updates on unknown"
+gitlab_dev593_claim() {
+  echo '{"issue":"ENG-9","stage":"awaiting-approval","reviewApproved":true,"awaitingSince":"2020-01-01T00:00:00Z","prNumber":9,"repo":"https://gitlab.example.com/acme/widgets","mergeSubject":"Widgets (#9)","awaitingDiffSha":"'"$REVIEW_DIGEST"'"}' > "$SF/state/claims/widgets/ENG-9/state.json"
+}
+cat > "$T/stub/glab" <<EOS
+#!/bin/bash
+echo "glab \$*" >> "\$STUB_LOG"
+echo "A new release of glab is available: 1.135.0" >&2
+case " \$* " in *" --jq "*) echo "unknown flag: --jq." >&2; exit 1;; esac
+case " \$* " in *" --paginate "*)
+  case " \$* " in *" --output ndjson "*) ;; *) echo "stub glab: --paginate without --output ndjson is unsafe" >&2; exit 1;; esac ;;
+esac
+METHOD=""; INPUTFILE=""; prevarg=""
+for a in "\$@"; do
+  case "\$prevarg" in -X) METHOD="\$a";; --input) INPUTFILE="\$a";; esac
+  prevarg="\$a"
+done
+if [ -n "\$INPUTFILE" ] && [ -f "\$INPUTFILE" ]; then cat "\$INPUTFILE" >> "\$STUB_LOG.body"; echo >> "\$STUB_LOG.body"; fi
+if [ "\$1" = api ] && [ -n "\$METHOD" ]; then
+  case "\$2 \$METHOD" in
+    "projects/acme%2Fwidgets/merge_requests/9/rebase PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; touch "\$STUB_LOG.rebased"; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9/notes POST") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; echo '{"id":1}'; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9 PUT") echo "WRITE-CALLED" >> "\$STUB_LOG.write"; : > "\$STUB_LOG.labels"; echo '{"iid":9}'; exit 0;;
+    "projects/acme%2Fwidgets/merge_requests/9/merge PUT") echo "MERGE-CALLED" >> "\$STUB_LOG.merge"; touch "\$STUB_LOG.merged"; echo '{"state":"merged","merge_commit_sha":"mergedsha593"}'; exit 0;;
+  esac
+fi
+case "\$*" in
+  "api projects/acme%2Fwidgets/merge_requests/9?include_rebase_in_progress=true --hostname gitlab.example.com")
+    BASESHA="\${STUB_DEV593_BASE:-basehead1}"
+    [ -e "\$STUB_LOG.rebased" ] && BASESHA="basehead1"
+    echo '{"rebase_in_progress":false,"merge_error":null,"diff_refs":{"base_sha":"'"\$BASESHA"'"},"target_branch":"main"}'; exit 0;;
+  "api projects/acme%2Fwidgets/repository/branches/main --hostname gitlab.example.com")
+    echo '{"name":"main","commit":{"id":"basehead1"}}'; exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9 --hostname gitlab.example.com")
+    LBL="\${STUB_LABELS_JSON:-[]}"
+    STATE=opened; MCOBJ=null
+    if [ -e "\$STUB_LOG.merged" ]; then STATE=merged; MCOBJ='"mergedsha593"'; fi
+    BASESHA="\${STUB_DEV593_BASE:-basehead1}"
+    [ -e "\$STUB_LOG.rebased" ] && BASESHA="basehead1"
+    DMS="\${STUB_DEV593_DMS:-mergeable}"
+    if [ "\$DMS" = checking ] && [ -e "\$STUB_LOG.rebased" ]; then DMS=mergeable; fi
+    echo '{"iid":9,"state":"'"\$STATE"'","title":"t","description":"b","source_branch":"factory/ENG-9","target_branch":"main","web_url":"https://gitlab.example.com/acme/widgets/-/merge_requests/9","labels":'"\$LBL"',"detailed_merge_status":"'"\$DMS"'","merged_at":null,"merge_commit_sha":'"\$MCOBJ"',"sha":"abc123abc123abc123abc123abc123abc123abc1","head_pipeline":{"id":900,"sha":"abc123abc123abc123abc123abc123abc123abc1"},"diff_refs":{"base_sha":"'"\$BASESHA"'"}}'; exit 0;;
+  "api projects/acme%2Fwidgets/pipelines/900/jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    echo '[{"name":"build","status":"success","allow_failure":false},{"name":"test","status":"success","allow_failure":false}]' | jq -c '.[]'; exit 0;;
+  "api projects/acme%2Fwidgets/pipelines/900/trigger_jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson") exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/notes?per_page=100&sort=asc&order_by=created_at --hostname gitlab.example.com --paginate --output ndjson")
+    echo '{"id":1,"body":"<!-- factory-review:v1 head=abc123abc123abc123abc123abc123abc123abc1 diff=$REVIEW_DIGEST verdict=APPROVED -->\nreview","created_at":"2026-01-01T00:00:00Z","system":false,"author":{"username":"owner"}}'; exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/discussions?per_page=100 --hostname gitlab.example.com --paginate --output ndjson") exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/diffs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    echo '$DIFFS_FIXTURE' | jq -c '.[]'; exit 0;;
+  "api projects/acme%2Fwidgets/merge_requests/9/raw_diffs --hostname gitlab.example.com")
+    printf '%s' '$RAW_DIFF_FIXTURE'; exit 0;;
+esac
+echo "UNEXPECTED glab \$*" >> "\$STUB_LOG.bad"; exit 99
+EOS
+chmod +x "$T/stub/glab"
+gitlab_dev593_claim
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body" "$STUB_LOG.labels" "$STUB_LOG.rebased" "$STUB_LOG.merged"
+rc=0; GH_TRY_FAST=1 STUB_LABELS_JSON='["merge-approved"]' STUB_DEV593_BASE=basehead1 STUB_DEV593_DMS=mergeable "$SF/bin/merge.sh" ENG-9 9 "Widgets (#9)" > "$T/m593a.out" 2>&1 || rc=$?
+ok "GitLab up to date at merge time skips the rebase and the 60 second wait and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && ! grep -q 'merge_requests/9/rebase' '$STUB_LOG' && ! grep -q '^sleep 60' '$STUB_LOG' && grep -q '^update from base: skipped, PR 9 is already up to date with main$' '$T/m593a.out'"
+gitlab_dev593_claim
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body" "$STUB_LOG.labels" "$STUB_LOG.rebased" "$STUB_LOG.merged"
+rc=0; GH_TRY_FAST=1 STUB_LABELS_JSON='["merge-approved"]' STUB_DEV593_BASE=basehead1 STUB_DEV593_DMS=conflict "$SF/bin/merge.sh" ENG-9 9 "Widgets (#9)" > "$T/m593b.out" 2>&1 || rc=$?
+ok "GitLab conflict at merge time exits 4 with no rebase call and no merge" "[ $rc = 4 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'merge_requests/9/rebase' '$STUB_LOG' && ! grep -q '^sleep 60' '$STUB_LOG' && grep -q 'merge conflicts with main, remediation needed' '$T/m593b.out'"
+gitlab_dev593_claim
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body" "$STUB_LOG.labels" "$STUB_LOG.rebased" "$STUB_LOG.merged"
+rc=0; GH_TRY_FAST=1 STUB_LABELS_JSON='["merge-approved"]' STUB_DEV593_BASE=oldbase STUB_DEV593_DMS=checking "$SF/bin/merge.sh" ENG-9 9 "Widgets (#9)" > "$T/m593c.out" 2>&1 || rc=$?
+ok "GitLab unknown at merge time still rebases, waits 60 seconds and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -q 'merge_requests/9/rebase -X PUT' '$STUB_LOG' && grep -q '^sleep 60' '$STUB_LOG' && grep -q '^update from base: updated$' '$T/m593c.out'"
 
 echo "--- a policy with one GitHub and one GitLab repository together"
 cat > "$T/stub/gh" <<'EOS'
