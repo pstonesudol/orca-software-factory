@@ -4,7 +4,8 @@
 # acceptance criterion, the exact command run, its result, and PASS or FAIL, and say why when no
 # command was run; the developer spec must list the named pre-handoff checks, commit before long test
 # runs and use shard-suites where present, and the fix spec must commit in small steps, run only
-# affected suites plus lint and shellcheck, push and wait for CI to fix every failure.
+# affected suites plus lint and shellcheck, push, end the job at the confirmed push without waiting
+# for remote checks, and report the local suites and checks it ran on the pushed commit.
 # Uses a fake HOME and stub orca returning a fixed issue; never touches a real orca or the network.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-stage.XXXXXX") || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
@@ -91,7 +92,7 @@ ok "dev spec: names scripts/shard-suites.sh for parallel shards" "grep -q 'scrip
 ok "dev spec: states the fallback without the shard script" "grep -q 'when it does not, run the suite command its docs name' '$DEV'"
 ok "dev spec: states the fallback with no test suites" "grep -q 'when the repository has no test suites, say so instead of inventing one' '$DEV'"
 
-echo "--- the fix stage spec commits, checks affected suites and waits for CI"
+echo "--- the fix stage spec commits, checks affected suites, pushes and ends at the confirmed push"
 printf 'Extra fix instructions for ENG-1.\n' > "$T/fix-extra.md"
 FIX=$("$SF/bin/stage.sh" ENG-1 fix "$T/fix-extra.md" 2>"$T/err"); rc=$?
 ok "stage.sh fix: exit 0" "[ $rc = 0 ]"
@@ -105,8 +106,12 @@ ok "fix spec: does not run the full suite set locally before the push" "grep -q 
 ok "fix spec: states the fallback with no test suites" "grep -q 'When the repository has no test suites, say so instead of inventing one' '$FIX'"
 ok "fix spec: runs the documented suite command before pushing when CI does not run the suites" "grep -q 'when CI does not run the suites' '$FIX' && grep -q \"run the suite command the repository's docs name before pushing\" '$FIX'"
 ok "fix spec: pushes without force pushing" "grep -q 'push the branch (never force push)' '$FIX'"
-ok "fix spec: waits for CI in the foreground until every check settles and fixes failures" "grep -q 'wait for CI in the foreground until every check settles' '$FIX' && grep -q 'do not return until then' '$FIX' && grep -q 'fix any failure CI reports' '$FIX'"
-ok "fix spec: reports the new head sha" "grep -q 'report the new head sha' '$FIX'"
+ok "fix spec: ends the job at the confirmed push" "grep -q 'the job ends once the push is confirmed on GitHub or GitLab' '$FIX'"
+ok "fix spec: tells the worker not to wait for or watch remote checks" "grep -q 'do not wait for or watch remote checks' '$FIX' && grep -q 'bin/merge.sh owns the remote checks' '$FIX'"
+ok "fix spec: no longer tells the worker to wait for CI" "! grep -q 'wait for CI in the foreground' '$FIX' && ! grep -q 'do not return until then' '$FIX' && ! grep -q \"watch with the repository's check command\" '$FIX'"
+ok "fix spec: still requires a confirmed push and the new head sha" "grep -q 'push the branch (never force push)' '$FIX' && grep -q 'report the new head sha' '$FIX' && grep -q 'the job ends once the push is confirmed on GitHub or GitLab' '$FIX'"
+ok "fix spec: requires the local results and the checks not run" "grep -q 'which local suites and checks you ran on the pushed commit, with their results, and which checks you did not run' '$FIX' && grep -q 'which checks you did not run' '$FIX'"
+ok "fix spec: may read a finished check log but never waits for the new run" "grep -q 'already finished log' '$FIX' && grep -q 'never wait for the new run' '$FIX'"
 ok "fix spec: scopes the suite-weights rule to repositories with the refresh script" "grep -q 'when the repository has scripts/refresh-suite-weights.sh, a pull request must not edit tests/suite-weights.tsv' '$FIX'"
 ok "fix spec: keeps the clear-approval text" "grep -q 'clear-approval.sh' '$FIX'"
 ok "fix spec: keeps the no-app-review text" "grep -q 'Never request a review from an app' '$FIX'"

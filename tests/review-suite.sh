@@ -507,28 +507,27 @@ ok "mergeability conflict: records no reviewRoute or botSentAt" "[ -z \"\$(field
 ok "mergeability conflict: releases the claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-24' ]"
 ok "mergeability conflict: no ancestry read is needed" "! grep -q 'repos/acme/test-app/branches' '$STUB_LOG' && ! grep -q 'repos/acme/test-app/compare' '$STUB_LOG'"
 
-# 25. Mergeability gate: behind refuses a bot review request and leaves the claim untouched.
+# 25. Mergeability gate: behind proceeds with the bot review request and records it.
 fresh_claim ENG-25
-BEFORE=$(cat "$SFT/state/claims/test-app/ENG-25/state.json")
-: > "$STUB_LOG"; rm -f "$STUB_MERGE_COUNTER"
+: > "$STUB_LOG"; rm -f "$STUB_MERGE_COUNTER"; : > "$SFT/logs/factory.jsonl"
 rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE=behind "$SFT/bin/review-stage.sh" start ENG-25 42 > "$T/log/r25" 2>&1 || rc=$?
-ok "mergeability behind: start exits 2" "[ $rc = 2 ]"
-ok "mergeability behind: message names the update-branch step" "grep -q '^refusing to request a review for ENG-25: PR 42 is behind main (state: behind). No review was requested.' '$T/log/r25' && grep -q 'Run the update-branch step first (bin/run.sh ENG-25 fix <model>, the pr-maintenance stage, updates the branch from main and pushes)' '$T/log/r25'"
-ok "mergeability behind: sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
-ok "mergeability behind: leaves the claim untouched" "[ \"\$(cat '$SFT/state/claims/test-app/ENG-25/state.json')\" = '$BEFORE' ]"
+ok "mergeability behind: start exits 0" "[ $rc = 0 ]"
+ok "mergeability behind: message says it merges cleanly and requests the review anyway" "grep -q '^PR 42 is behind main (state: behind) but merges cleanly; requesting the review anyway.$' '$T/log/r25' && ! grep -q 'refusing' '$T/log/r25'"
+ok "mergeability behind: sends the review request" "grep -q '^orca orchestration send ' '$STUB_LOG'"
+ok "mergeability behind: records the bot route and review fields" "[ \"\$(field ENG-25 reviewRoute)\" = bot ] && [ -n \"\$(field ENG-25 botSentAt)\" ] && [ \"\$(field ENG-25 botMsgId)\" = msg-1 ] && [ \"\$(field ENG-25 botChatId)\" = chat-1 ] && [ \"\$(field ENG-25 botHead)\" = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ]"
+ok "mergeability behind: logs one mergeability line naming behind" "[ \$(grep -c '\"stage\":\"mergeability\"' '$SFT/logs/factory.jsonl') = 1 ] && grep -q 'behind the base but merges cleanly; proceeding to request a review' '$SFT/logs/factory.jsonl'"
 ok "mergeability behind: releases the claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-25' ]"
 ok "mergeability behind: no ancestry read is needed" "! grep -q 'repos/acme/test-app/branches' '$STUB_LOG' && ! grep -q 'repos/acme/test-app/compare' '$STUB_LOG'"
 
-# 41. GitHub reported behind with a failing ancestry read still refuses: behind is never downgraded to unknown.
+# 41. GitHub reported behind with a failing ancestry read still proceeds: behind is never downgraded to unknown.
 fresh_claim ENG-41
-BEFORE=$(cat "$SFT/state/claims/test-app/ENG-41/state.json")
 : > "$STUB_LOG"; rm -f "$STUB_MERGE_COUNTER"
 rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE=behind STUB_BRANCH_TIP_FAIL=1 STUB_MERGE_BASE_FAIL=1 "$SFT/bin/review-stage.sh" start ENG-41 42 > "$T/log/r41" 2>&1 || rc=$?
-ok "github reported behind with failing ancestry read: start exits 2" "[ $rc = 2 ]"
-ok "github reported behind with failing ancestry read: message names the update-branch step and not unknown" "grep -q '^refusing to request a review for ENG-41: PR 42 is behind main (state: behind). No review was requested.' '$T/log/r41' && ! grep -q 'state: unknown' '$T/log/r41'"
+ok "github reported behind with failing ancestry read: start exits 0" "[ $rc = 0 ]"
+ok "github reported behind with failing ancestry read: message says merges cleanly and not unknown" "grep -q '^PR 42 is behind main (state: behind) but merges cleanly; requesting the review anyway.$' '$T/log/r41' && ! grep -q 'state: unknown' '$T/log/r41'"
 ok "github reported behind with failing ancestry read: no ancestry read is needed" "! grep -q 'repos/acme/test-app/branches' '$STUB_LOG' && ! grep -q 'repos/acme/test-app/compare' '$STUB_LOG'"
-ok "github reported behind with failing ancestry read: sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
-ok "github reported behind with failing ancestry read: leaves the claim untouched" "[ \"\$(cat '$SFT/state/claims/test-app/ENG-41/state.json')\" = '$BEFORE' ]"
+ok "github reported behind with failing ancestry read: sends the review request" "grep -q '^orca orchestration send ' '$STUB_LOG'"
+ok "github reported behind with failing ancestry read: records the bot route" "[ \"\$(field ENG-41 reviewRoute)\" = bot ]"
 ok "github reported behind with failing ancestry read: releases the claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-41' ]"
 
 # 26. Mergeability gate: clean proceeds and sends the request.
@@ -558,16 +557,15 @@ ok "mergeability unknown then clean: start exits 0" "[ $rc = 0 ]"
 ok "mergeability unknown then clean: reads twice before proceeding" "[ \$(cat '$STUB_MERGE_COUNTER') = 2 ]"
 ok "mergeability unknown then clean: request is sent and nothing is refused" "grep -q '^orca orchestration send ' '$STUB_LOG' && ! grep -q 'refusing' '$T/log/r28'"
 
-# 29. GitHub ancestry check: forge reports clean but the base tip is not contained in the head, so start refuses.
+# 29. GitHub ancestry check: forge reports clean but the base tip is not contained in the head, so start proceeds as behind.
 fresh_claim ENG-29
-BEFORE=$(cat "$SFT/state/claims/test-app/ENG-29/state.json")
 : > "$STUB_LOG"; rm -f "$STUB_MERGE_COUNTER"
 rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE=clean STUB_BRANCH_TIP_SHA=newhead STUB_MERGE_BASE_SHA=oldbase "$SFT/bin/review-stage.sh" start ENG-29 42 > "$T/log/r29" 2>&1 || rc=$?
-ok "github ancestry behind: start exits 2" "[ $rc = 2 ]"
-ok "github ancestry behind: message has the prefix and names the update-branch step" "grep -q '^refusing to request a review for ENG-29: PR 42 is behind main (state: behind). No review was requested.' '$T/log/r29' && grep -q 'Run the update-branch step first (bin/run.sh ENG-29 fix <model>, the pr-maintenance stage, updates the branch from main and pushes)' '$T/log/r29'"
+ok "github ancestry behind: start exits 0" "[ $rc = 0 ]"
+ok "github ancestry behind: message says it merges cleanly and requests the review anyway" "grep -q '^PR 42 is behind main (state: behind) but merges cleanly; requesting the review anyway.$' '$T/log/r29' && ! grep -q 'refusing' '$T/log/r29'"
 ok "github ancestry behind: reads the base tip and compares it with the head" "grep -q 'repos/acme/test-app/branches/main --jq .commit.sha' '$STUB_LOG' && grep -q 'repos/acme/test-app/compare/newhead...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --jq .merge_base_commit.sha' '$STUB_LOG'"
-ok "github ancestry behind: sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
-ok "github ancestry behind: leaves the claim untouched" "[ \"\$(cat '$SFT/state/claims/test-app/ENG-29/state.json')\" = '$BEFORE' ]"
+ok "github ancestry behind: sends the review request" "grep -q '^orca orchestration send ' '$STUB_LOG'"
+ok "github ancestry behind: records the bot route" "[ \"\$(field ENG-29 reviewRoute)\" = bot ]"
 ok "github ancestry behind: releases the claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-29' ]"
 
 # 30. GitHub conflict keeps priority over the ancestry check: no branch tip or compare read is needed.
@@ -603,7 +601,8 @@ ok "github ancestry unknown merge base: the request is sent anyway" "grep -q '^o
 ok "github ancestry unknown merge base: logs the unknown state" "grep -q '\"stage\":\"mergeability\"' '$SFT/logs/factory.jsonl' && grep -q 'mergeability unknown; proceeding to request a review' '$SFT/logs/factory.jsonl'"
 
 # 33-40. GitHub ancestry check runs for every reported state except conflict and unknown: unstable, blocked,
-# draft and not_approved are refused when ancestry is behind, and allowed through when ancestry is up to date.
+# draft and not_approved are allowed through with a note when ancestry is behind, and also allowed through when
+# ancestry is up to date.
 for spec in "33 unstable" "34 blocked" "35 draft" "36 not_approved" "37 unstable" "38 blocked" "39 draft" "40 not_approved"; do
   set -- $spec; key="ENG-$1"; state=$2
   fresh_claim "$key"
@@ -611,10 +610,11 @@ for spec in "33 unstable" "34 blocked" "35 draft" "36 not_approved" "37 unstable
   case "$key" in
     ENG-33|ENG-34|ENG-35|ENG-36)
       rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE="$state" STUB_BRANCH_TIP_SHA=newhead STUB_MERGE_BASE_SHA=oldbase "$SFT/bin/review-stage.sh" start "$key" 42 > "$T/log/r$1" 2>&1 || rc=$?
-      ok "github $state behind: start exits 2" "[ $rc = 2 ]"
-      ok "github $state behind: message has the prefix and names the update-branch step" "grep -q '^refusing to request a review for $key: PR 42 is behind main (state: behind). No review was requested.' '$T/log/r$1' && grep -q 'Run the update-branch step first' '$T/log/r$1'"
+      ok "github $state behind: start exits 0" "[ $rc = 0 ]"
+      ok "github $state behind: message says it merges cleanly and requests the review anyway" "grep -q '^PR 42 is behind main (state: behind) but merges cleanly; requesting the review anyway.$' '$T/log/r$1' && ! grep -q 'refusing' '$T/log/r$1'"
       ok "github $state behind: reads the base tip and compares it with the head" "grep -q 'repos/acme/test-app/branches/main --jq .commit.sha' '$STUB_LOG' && grep -q 'repos/acme/test-app/compare/newhead...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --jq .merge_base_commit.sha' '$STUB_LOG'"
-      ok "github $state behind: sends no review request" "! grep -q '^orca orchestration send ' '$STUB_LOG'"
+      ok "github $state behind: sends the review request" "grep -q '^orca orchestration send ' '$STUB_LOG'"
+      ok "github $state behind: records the bot route" "[ \"\$(field $key reviewRoute)\" = bot ]"
       ok "github $state behind: releases the claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-$key' ]";;
     *)
       rc=0; GH_TRY_FAST=1 STUB_MERGE_STATE="$state" STUB_BRANCH_TIP_SHA=basetip000 STUB_MERGE_BASE_SHA=basetip000 "$SFT/bin/review-stage.sh" start "$key" 42 > "$T/log/r$1" 2>&1 || rc=$?

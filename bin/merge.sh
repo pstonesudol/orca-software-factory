@@ -30,7 +30,8 @@ if [ $rc -ne 0 ]; then
 fi
 "$B/lock.sh" acquire "pr-$PR" "$PR_LOCK_OWNER" 90 || { echo "PR $PR is locked: $(cat "$(lock_dir "pr-$PR")/owner.json")"; "$B/claimctl.sh" unlock "$K" "$CLAIM_LOCK_OWNER"; exit 3; }
 HAVE_Q=0
-cleanup() { mq_remove "$K" "$PR"; rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$TMP/reviewwait-$$.out" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; "$B/lock.sh" release "pr-$PR" "$PR_LOCK_OWNER"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue "$QUEUE_LOCK_OWNER"; "$B/claimctl.sh" unlock "$K" "$CLAIM_LOCK_OWNER"; }
+RW_FILE="$TMP/reviewwait-$$.out"; RW_ERR_FILE="$TMP/reviewwait-$$.err"
+cleanup() { mq_remove "$K" "$PR"; rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$RW_FILE" "$RW_ERR_FILE" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; "$B/lock.sh" release "pr-$PR" "$PR_LOCK_OWNER"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue "$QUEUE_LOCK_OWNER"; "$B/claimctl.sh" unlock "$K" "$CLAIM_LOCK_OWNER"; }
 trap cleanup EXIT
 # True only while this process still owns the per-ticket claim lock. A stale claim lock can be taken over during a long
 # wait, after which this process must neither write claim state nor remove the new holder's lock.
@@ -265,7 +266,7 @@ RW_UNTIL=""; RW_NOTE=""
 review_wait_state() {
   local cfg checks bots maxi head short now deadline existing_until existing_head
   local checks_out checks_rc reviews_out reviews_rc pushed_out pushed_rc pushed pushed_epoch
-  local item err read_err="" missing="" combined
+  local item err read_err="" missing="" combined checks_raw reviews_raw pushed_raw
   RW_UNTIL=""; RW_NOTE=""
   cfg=$(review_wait)
   case "$cfg" in ""|null) echo settled; return 0;; esac
@@ -278,7 +279,7 @@ review_wait_state() {
   [ -n "$head" ] || { head="unknown"; short="unknown"; read_err="could not determine the current head"; }
 
   checks_rc=0
-  checks_out=$(cr_checks "$R" "$PR" 2>&1) || checks_rc=$?
+  checks_out=$(cr_checks "$R" "$PR" 2>"$RW_ERR_FILE") || checks_rc=$?
   if [ $checks_rc -eq 0 ] && printf '%s' "$checks_out" | jq -e 'type=="array"' >/dev/null 2>&1; then
     while IFS= read -r item; do
       [ -n "$item" ] || continue
@@ -294,12 +295,13 @@ review_wait_state() {
         || missing="${missing:+$missing; }check $item did not complete on head $short within $maxi minutes"
     done <<< "$checks"
   else
-    err=$(printf '%s' "$checks_out" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
+    if [ $checks_rc -ne 0 ]; then checks_raw=$(cat "$RW_ERR_FILE" 2>/dev/null); else checks_raw=$checks_out; fi
+    err=$(printf '%s' "$checks_raw" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
     read_err="could not read checks for head $short within $maxi minutes: ${err:-cr_checks failed}"
   fi
 
   reviews_rc=0
-  reviews_out=$(cr_list_reviews "$R" "$PR" 2>&1) || reviews_rc=$?
+  reviews_out=$(cr_list_reviews "$R" "$PR" 2>"$RW_ERR_FILE") || reviews_rc=$?
   if [ $reviews_rc -eq 0 ] && printf '%s' "$reviews_out" | jq -e 'type=="array"' >/dev/null 2>&1; then
     while IFS= read -r item; do
       [ -n "$item" ] || continue
@@ -308,17 +310,19 @@ review_wait_state() {
         || missing="${missing:+$missing; }$item did not review head $short within $maxi minutes"
     done <<< "$bots"
   else
-    err=$(printf '%s' "$reviews_out" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
+    if [ $reviews_rc -ne 0 ]; then reviews_raw=$(cat "$RW_ERR_FILE" 2>/dev/null); else reviews_raw=$reviews_out; fi
+    err=$(printf '%s' "$reviews_raw" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
     read_err="${read_err:+$read_err; }could not read reviews for head $short within $maxi minutes: ${err:-cr_list_reviews failed}"
   fi
 
   pushed_rc=0
-  pushed_out=$(cr_head_pushed "$R" "$PR" 2>&1) || pushed_rc=$?
+  pushed_out=$(cr_head_pushed "$R" "$PR" 2>"$RW_ERR_FILE") || pushed_rc=$?
   pushed=$(printf '%s' "$pushed_out" | head -n1 | tr -d '\r' | sed 's/^ //; s/ $//')
   pushed_epoch=""
   [ $pushed_rc -eq 0 ] && [ -n "$pushed" ] && pushed_epoch=$(iso_to_epoch "$pushed")
   if [ -z "$pushed_epoch" ]; then
-    err=$(printf '%s' "$pushed_out" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
+    if [ $pushed_rc -ne 0 ]; then pushed_raw=$(cat "$RW_ERR_FILE" 2>/dev/null); else pushed_raw=$pushed_out; fi
+    err=$(printf '%s' "$pushed_raw" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
     read_err="${read_err:+$read_err; }could not read head push time for head $short within $maxi minutes: ${err:-cr_head_pushed failed}"
   fi
 
@@ -397,7 +401,6 @@ if [ "$BOT_MERGE" = false ] || [ "$MODE" = "onApproval" ]; then
     # the approved merge path above, so an already approved PR (including a base-only update) merges without waiting.
     RW_NOTE=""
     if [ "$BOT_MERGE" = true ] && [ "$STAGE" != "awaiting-approval" ]; then
-      RW_FILE="$TMP/reviewwait-$$.out"
       review_wait_state > "$RW_FILE"
       RW_TOKEN=$(cat "$RW_FILE")
       case "$RW_TOKEN" in
@@ -432,15 +435,21 @@ if [ "$BOT_MERGE" = false ] || [ "$MODE" = "onApproval" ]; then
       "$B/claimctl.sh" set-field "$K" awaitingHead "$PATCH_HEAD"
       "$B/claimctl.sh" set-field "$K" awaitingPatchId "$PATCH_ID"
       "$B/claimctl.sh" set-field "$K" awaitingPatchShape "$PATCH_SHAPE"
+      # A manual-merge park does not update the branch, so say when the branch is behind the base: the branch rule
+      # requires branches to be up to date and will block the owner's merge until someone updates the branch.
+      PARK_BEHIND_NOTE=""
+      if [ "$BOT_MERGE" = false ] && [ "$(merge_state_pr "$R" "$PR")" = behind ]; then
+        PARK_BEHIND_NOTE=" The branch is behind $BASE_BRANCH and the branch rule requires it to be up to date, so update it from $BASE_BRANCH before merging."
+      fi
       if [ "$BOT_MERGE" = true ]; then
         MSG="This PR is green, reviewed and conflict free. The Software Factory is waiting for the owner's merge approval before it squash merges. To approve, add the label $AP or comment exactly $CMD on this PR.${RW_NOTE} Authored by AI"
         LINEAR_MSG="Waiting for merge approval on $(change_request_url "$PR"). Add the label $AP or comment exactly $CMD on the PR to approve.${RW_NOTE} Authored by AI"
       elif global_allow_bot_merge; then
-        MSG="This PR is green, reviewed and conflict free: it is ready for the owner to merge. Bot merging is switched off for this repository in the policy (allowBotMerge is false for this repository), so the Software Factory will not merge it; please merge it yourself. Authored by AI"
-        LINEAR_MSG="$(change_request_url "$PR") is ready for manual merge. Bot merging is switched off for this repository in the policy (allowBotMerge is false for this repository). Authored by AI"
+        MSG="This PR is green, reviewed and conflict free: it is ready for the owner to merge. Bot merging is switched off for this repository in the policy (allowBotMerge is false for this repository), so the Software Factory will not merge it; please merge it yourself.${PARK_BEHIND_NOTE} Authored by AI"
+        LINEAR_MSG="$(change_request_url "$PR") is ready for manual merge. Bot merging is switched off for this repository in the policy (allowBotMerge is false for this repository).${PARK_BEHIND_NOTE} Authored by AI"
       else
-        MSG="This PR is green, reviewed and conflict free: it is ready for the owner to merge. Bot merging is switched off in the policy (merge.allowBotMerge is false), so the Software Factory will not merge it; please merge it yourself. Authored by AI"
-        LINEAR_MSG="$(change_request_url "$PR") is ready for manual merge. Bot merging is switched off. Authored by AI"
+        MSG="This PR is green, reviewed and conflict free: it is ready for the owner to merge. Bot merging is switched off in the policy (merge.allowBotMerge is false), so the Software Factory will not merge it; please merge it yourself.${PARK_BEHIND_NOTE} Authored by AI"
+        LINEAR_MSG="$(change_request_url "$PR") is ready for manual merge. Bot merging is switched off.${PARK_BEHIND_NOTE} Authored by AI"
       fi
       retry cr_comment "$R" "$PR" --body "$MSG" >/dev/null 2>&1
       retry orca linear comment add "$K" --body "$LINEAR_MSG" >/dev/null 2>&1
@@ -508,14 +517,22 @@ fi
 mq_status_merging "$K" "$PR"
 "$B/claimctl.sh" set-stage "$K" merging
 wait_ci || fail "CI not green before update: $WAIT_CI_MSG"
-UBS=$(cr_update_from_base "$R" "$PR"); ubs_rc=$?
-# Both forges report a failed branch update as a nonzero exit with nothing useful on stdout (GitHub's update call,
-# GitLab's rebase call, an unreadable status, a timeout, or an unconfirmed base), and must be treated as an API error
-# to retry, never silently taken as "updated".
-[ $ubs_rc -eq 0 ] || api_error "could not update PR $PR from $BASE_BRANCH"
-echo "update from base: $UBS"
-if [ "$UBS" = conflict ]; then fail "merge conflicts with $BASE_BRANCH, remediation needed" 4; fi
-sleep 60
+MST=$(merge_state_pr "$R" "$PR")
+case "$MST" in
+  conflict) fail "merge conflicts with $BASE_BRANCH, remediation needed" 4;;
+  behind|unknown)
+    UBS=$(cr_update_from_base "$R" "$PR"); ubs_rc=$?
+    # Both forges report a failed branch update as a nonzero exit with nothing useful on stdout (GitHub's update call,
+    # GitLab's rebase call, an unreadable status, a timeout, or an unconfirmed base), and must be treated as an API error
+    # to retry, never silently taken as "updated".
+    [ $ubs_rc -eq 0 ] || api_error "could not update PR $PR from $BASE_BRANCH"
+    echo "update from base: $UBS"
+    if [ "$UBS" = conflict ]; then fail "merge conflicts with $BASE_BRANCH, remediation needed" 4; fi
+    sleep 60;;
+  *)
+    echo "update from base: skipped, PR $PR is already up to date with $BASE_BRANCH"
+    log "$K" merge "update from base: skipped, PR $PR is already up to date with $BASE_BRANCH";;
+esac
 wait_ci || fail "CI not green after update-branch: $WAIT_CI_MSG"
 PMS_CTX=$(pre_merge_status)
 PMS_GATED=0

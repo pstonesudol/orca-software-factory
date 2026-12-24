@@ -3,7 +3,7 @@
 #
 #   start  KEY PR                 bot route: message the Code Reviewer bot with the PR number, head sha, plan path and checklist.
 #                                 Records reviewRoute, botMsgId, botChatId, botSentAt, botHead on the claim and logs it.
-#                                 Exit 0 request sent, 2 refused because the PR conflicts with or is behind its base (no
+#                                 Exit 0 request sent, 2 refused because the PR conflicts with its base (no
 #                                   request sent, claim review fields untouched), 5 busy (another path holds the per-ticket
 #                                   claim lock; no request is sent, retry start on the next sweep), 6 stopped (the claim's
 #                                   reviewRounds.stop is true at the review round limit; no request is sent and the claim
@@ -55,14 +55,22 @@ case $CMD in
     log "$K" review "STOP: $K is at the review round limit, no review requested (question: $QF)"
     exit 6
   fi
-  ST=$(merge_state_pr "$REPO_GH" "$PR")
+  MST_INFO=$(merge_state_pr_detail "$REPO_GH" "$PR")
+  ST=${MST_INFO%% *}; ST_SRC=${MST_INFO#* }
+  BEHIND_LOG="behind the base but merges cleanly; proceeding to request a review"
   case "$ST" in
     conflict) REMEDY="refusing to request a review for $K: PR $PR conflicts with $BASE_BRANCH (state: conflict). No review was requested. Run the conflict step first (bin/run.sh $K fix <model>, the pr-maintenance stage), then run bin/review-stage.sh start $K $PR again.";;
-    behind) REMEDY="refusing to request a review for $K: PR $PR is behind $BASE_BRANCH (state: behind). No review was requested. Run the update-branch step first (bin/run.sh $K fix <model>, the pr-maintenance stage, updates the branch from $BASE_BRANCH and pushes), then run bin/review-stage.sh start $K $PR again.";;
+    behind)
+      if [ "$FORGE" = gitlab ] && [ "$ST_SRC" = diff_base ]; then
+        REMEDY="PR $PR is behind $BASE_BRANCH (state: behind) and may still conflict; conflicts are still checked at merge time. Requesting the review anyway."
+        BEHIND_LOG="behind the base and may still conflict; conflicts are still checked at merge time; proceeding to request a review"
+      else
+        REMEDY="PR $PR is behind $BASE_BRANCH (state: behind) but merges cleanly; requesting the review anyway."
+      fi;;
     unknown) REMEDY="mergeability of PR $PR could not be read after 3 reads (state: unknown); requesting the review anyway.";;
     *) REMEDY="";;
   esac
-  refuse_if_unmergeable "$K" "$ST" "request a review" "$REMEDY"
+  refuse_if_unmergeable "$K" "$ST" "request a review" "$REMEDY" "$BEHIND_LOG"
   HEAD=$(retry cr_view "$REPO_GH" "$PR" headSha | jq -r .headSha)
   W=$(worktree_of "$K"); PLAN="${FACTORY_PLAN_PATH:-$W/FACTORY_PLAN.md}"
   ALLOWED=$(jq -r '.models["code-reviewer"]|join(", ")' "$POL")

@@ -25,7 +25,11 @@ case "$*" in
     fi
     echo "Updated branch"; exit 0;;
   *"--json mergeStateStatus,mergeable,baseRefName,headRefOid"*)
-    printf '{"mergeable":"%s","baseBranch":"main","headSha":"abc123"}\n' "${STUB_MERGEABLE:-clean}"; exit 0;;
+    if [ ! -f "$HOME/.orca/software-factory/state/locks/merge-queue/owner.json" ]; then
+      echo "queue-fact-read-before-lock" >> "$STUB_LOG"
+      printf '{"mergeable":"%s","baseBranch":"main","headSha":"abc123"}\n' "${STUB_QUEUE_STATE:-${STUB_MERGEABLE:-clean}}"; exit 0
+    fi
+    printf '{"mergeable":"%s","baseBranch":"main","headSha":"abc123"}\n' "${STUB_MERGE_STATE_PR:-${STUB_MERGEABLE:-behind}}"; exit 0;;
   *"--json mergeStateStatus,mergeable"*)
     printf '{"mergeable":"%s"}\n' "${STUB_MERGEABLE:-clean}"; exit 0;;
   *"--json statusCheckRollup"*)
@@ -79,8 +83,11 @@ cp "$POLFILE" "$T/policy.base"
 # ---- unit tests for bin/merge-queue.sh ----
 . "$SF/bin/lib.sh"
 . "$SF/bin/merge-queue.sh"
+# shellcheck disable=SC2034 # read by sourced bin/lib.sh and bin/merge-queue.sh
 REPO_GH="acme/test-app"
+# shellcheck disable=SC2034 # read by sourced bin/lib.sh and bin/merge-queue.sh
 PROJECT_SLUG="test-app"
+# shellcheck disable=SC2034 # read by sourced bin/lib.sh and bin/merge-queue.sh
 FACTORY_PROJECT="Test App"
 QDIR="$SF/state/merge-queue"
 nowiso() { date -u +%FT%TZ; }
@@ -388,7 +395,7 @@ jq '.awaitingSince="2026-01-01T00:00:00Z"' "$SF/state/claims/test-app/ENG-1/stat
 live_other_entry test-app-4 4 "2026-01-01T00:00:05Z" fail clean waiting
 "$SF/bin/lock.sh" acquire merge-queue other-owner 90 || exit 2
 : > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
-rc=$(GH_TRY_FAST=1 DRY_MERGE=1 FACTORY_MERGE_QUEUE_WAIT_MINUTES=0 run_merge ENG-1 5 "Test (#5)")
+rc=$(GH_TRY_FAST=1 DRY_MERGE=1 STUB_MERGE_STATE_PR=clean FACTORY_MERGE_QUEUE_WAIT_MINUTES=0 run_merge ENG-1 5 "Test (#5)")
 ok "a picked group 1 waiter times out while a fresh lock is held" "[ $rc = 2 ] && grep -q 'merge queue wait timeout' '$T/out'"
 ok "a picked waiter under a held lock makes no update-branch or merge call" "! grep -q 'pr update-branch' '$STUB_LOG' && [ ! -e '$STUB_LOG.merge' ]"
 ok "the other owner still holds the merge-queue lock" "jq -e '.owner==\"other-owner\"' '$SF/state/locks/merge-queue/owner.json' >/dev/null"
@@ -403,7 +410,7 @@ jq -nc --arg now "2020-01-01T00:00:00Z" '{id:"test-app-9",status:"waiting",pr:9,
 rc=$(GH_TRY_FAST=1 DRY_MERGE=1 run_merge ENG-1 5 "Test (#5)")
 ok "stale dead-waiter entry does not block or win: lone waiter reaches DRY_MERGE" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out'"
 ok "the stale entry and the waiter's own entry are both gone after the run" "[ ! -e '$SF/state/merge-queue/test-app-9.json' ] && [ ! -e '$SF/state/merge-queue/test-app-5.json' ]"
-ok "the lone waiter took no queue-refresh fact reads before taking the lock" "! grep -q 'mergeStateStatus,mergeable,baseRefName,headRefOid' '$STUB_LOG'"
+ok "the lone waiter took no queue-refresh fact reads before taking the lock" "! grep -q 'queue-fact-read-before-lock' '$STUB_LOG'"
 ok "the lone waiter released both locks" "[ ! -d '$SF/state/locks/merge-queue' ] && [ ! -d '$SF/state/locks/pr-test-app-5' ]"
 
 echo "--- integration: entry is gone after a needs-human run"
@@ -483,10 +490,16 @@ jq '.awaitingSince="2026-01-01T00:00:05Z"' "$SF/state/claims/test-app/ENG-1/stat
 live_other_entry test-app-4 4 "2026-01-01T00:00:00Z" pass behind waiting
 rm -f "$T/gate-lock-owner"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
+t0=$(date +%s)
 rc=$(GH_TRY_FAST=1 DRY_MERGE=1 STUB_MACOS_STATUS=success STUB_MACOS_LOCK_SEEN="$T/gate-lock-owner" run_merge ENG-1 5 "Test (#5)")
+elapsed=$(( $(date +%s) - t0 ))
 ok "a readier waiter is picked over an older behind peer and passes the gate to DRY_MERGE" "[ $rc = 0 ] && grep -q 'preMergeStatus tests macOS already passed on abc123' '$T/out' && grep -q 'DRY_MERGE' '$T/out' && ! grep -q -- '--add-label ci: macos' '$STUB_LOG'"
 ok "the preMergeStatus gate reads the status while this process holds the merge-queue lock" "[ -s '$T/gate-lock-owner' ] && grep -Eq '^merge-ENG-1-pr5-[0-9]+\$' '$T/gate-lock-owner'"
 ok "the gated run leaves its own entry and locks gone but keeps the waiting peer entry" "[ ! -e '$SF/state/merge-queue/test-app-5.json' ] && [ ! -d '$SF/state/locks/merge-queue' ] && [ ! -d '$SF/state/locks/pr-test-app-5' ] && [ -e '$SF/state/merge-queue/test-app-4.json' ]"
+peer_upd=$(jq -r '.updatedAt // empty' "$SF/state/merge-queue/test-app-4.json" 2>/dev/null)
+peer_epoch=$(_mq_iso_epoch "$peer_upd" 2>/dev/null || echo 0)
+peer_age=$(( $(date +%s) - ${peer_epoch:-0} ))
+ok "the gated run did not wait for the peer entry to go stale" "[ $elapsed -lt 60 ] && [ -n '$peer_upd' ] && [ $peer_age -ge 0 ] && [ $peer_age -lt 300 ]"
 cp "$T/policy.base" "$POLFILE"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
