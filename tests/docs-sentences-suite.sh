@@ -409,6 +409,10 @@ bash "$SCRIPT" --write "$T/spans/span.md"
 rc=0
 out="$(bash "$SCRIPT" --check "$T/spans/span.md" 2>&1)" || rc=$?
 ok "the wrapped code span fixture passes check after write" "[ $rc = 0 ] && [ -z \"\$out\" ] && grep -qx 'bar\` now\.' '$T/spans/span.md' && grep -qx 'Second one\.' '$T/spans/span.md' && grep -qx 'Third \`x\`\.' '$T/spans/span.md'"
+printf 'See `foo\n<!-- bar` now. Second here.\n' > "$T/spans/comment.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/spans/comment.md" 2>&1)" || rc=$?
+ok "a comment opener on a line inside a wrapped code span is still code" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'comment.md:2:'"
 
 echo "--- marker-leading sentences"
 printf 'Run the stages. 3. Then check. Also this. - not a list. Heading next. # tag.\n' > "$T/markers/markers.md"

@@ -425,7 +425,7 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
     span_len = 0
   }
 
-  if (!lazy_cont && substr(dqrest, 1, 4) == "<!--") {
+  if (!lazy_cont && !span_code && substr(dqrest, 1, 4) == "<!--") {
     in_paragraph = 0
     span_code = 0
     span_len = 0
@@ -447,7 +447,7 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
   }
 
   fence_container = (list_depth > 0 ? list_ind[list_depth] : 0)
-  if (!lazy_cont && fence_scan(raw, fence_container)) {
+  if (!lazy_cont && !span_code && fence_scan(raw, fence_container)) {
     in_fence = 1
     fence_ch = FCH
     fence_len = FLEN
@@ -467,7 +467,7 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
     sub(/^[ \t]+/, "", html_check)
   }
 
-  if (!lazy_cont && (substr(dqrest, 1, 1) == "#" || substr(dqrest, 1, 1) == "|" || is_html(dqrest) || is_html(html_check) || dqrest ~ /^\[[^][]*\]:/ || is_rule(dqrest))) {
+  if (!lazy_cont && !span_code && (substr(dqrest, 1, 1) == "#" || substr(dqrest, 1, 1) == "|" || is_html(dqrest) || is_html(html_check) || dqrest ~ /^\[[^][]*\]:/ || is_rule(dqrest))) {
     if (is_html(html_check)) {
       rb = raw_block_tag(html_check)
       if (rb != "" && !has_raw_block_end(html_check, rb)) {
