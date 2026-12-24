@@ -640,6 +640,10 @@ forge_gitlab_list_comments() { # REPO NUM -> [{id,author,authorIsBot,body,create
 
 forge_gitlab_list_reviews() { printf '[]\n'; } # unsupported; merge.reviewWait is ignored on GitLab
 forge_gitlab_head_pushed() { :; }                # unsupported (no push time); merge.reviewWait is ignored on GitLab
+forge_gitlab_commit_status() { # REPO SHA CONTEXT -> unsupported; bin/merge.sh skips the gate on GitLab
+  echo "forge-gitlab: commit status contexts are not supported on GitLab (cr_commit_status)" >&2
+  return 1
+}
 
 forge_gitlab_unresolved_threads() { # REPO NUM -> integer
   _gl_split "$1"
@@ -905,7 +909,9 @@ forge_gitlab_label_swap() { # REPO NUM ADD REMOVE
 # just once. Every step that fails to produce a confirmed answer -- the rebase call itself, a status read, the wait
 # timing out, or the base-sha confirmation never matching within the budget -- exits nonzero instead of printing
 # "updated": the caller (bin/merge.sh) must treat that as an API error and retry on the next sweep, never as a
-# successful update.
+# successful update. Because GitLab updates by rebasing, its new head is never a two-parent merge commit, so the clean
+# base merge proof (git_clean_base_merge_ok via bin/approval-diff.sh) simply never matches and GitLab keeps today's
+# carry-over behavior.
 forge_gitlab_update_from_base() { # REPO NUM -> prints updated or conflict on exit 0; exits nonzero (retry later) otherwise
   _gl_split "$1"
   local num=$2 out rc i snap rip err base tb thead rip_seen=0

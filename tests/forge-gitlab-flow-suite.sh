@@ -115,7 +115,7 @@ export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/s
 git init -q -b main "$T/co"
 env PROJECT_NAME="Widgets" GITHUB_REPO=acme/widgets TEAM=ENG LINEAR_WORKSPACE=w CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
 SF="$HOME/.orca/software-factory"
-jq '.enabled=true | .repositories["Widgets"] |= (del(.github) + {forge:"gitlab",host:"gitlab.example.com",project:"acme/widgets"}) | .merge.allowBotMerge=true | .merge.mode="onApproval" | .merge.reviewWait={checks:["Claude review"],bots:["chatgpt-codex-connector[bot]"],maxMinutes:20}' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
+jq '.enabled=true | .repositories["Widgets"] |= (del(.github) + {forge:"gitlab",host:"gitlab.example.com",project:"acme/widgets",preMergeStatus:"tests macOS"}) | .merge.allowBotMerge=true | .merge.mode="onApproval" | .merge.reviewWait={checks:["Claude review"],bots:["chatgpt-codex-connector[bot]"],maxMinutes:20}' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
 mkdir -p "$SF/state/claims/widgets/ENG-9"; echo '{"issue":"ENG-9","stage":"review","reviewApproved":false}' > "$SF/state/claims/widgets/ENG-9/state.json"
 mkdir -p "$HOME/orca/workspaces/widgets/eng-9-test"
 
@@ -166,6 +166,7 @@ echo "--- update then merge: rebase (no merge-the-target-in endpoint on GitLab),
 : > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.merge" "$STUB_LOG.body" "$STUB_LOG.labels"
 rc=0; STUB_LABELS_JSON='["merge-approved"]' "$SF/bin/merge.sh" ENG-9 9 "Widgets (#9)" > "$T/m2.out" 2>&1 || rc=$?
 ok "merge.sh completes the merge, exit 0" "[ $rc = 0 ] && grep -q '^merged' '$T/m2.out'"
+ok "preMergeStatus is skipped on GitLab with a log line and the merge path is unchanged" "grep -q 'preMergeStatus ignored on GitLab' '$SF/logs/factory.jsonl' && ! grep -q 'tests macOS' '$STUB_LOG'"
 ok "it rebased to update from base (PUT .../merge_requests/9/rebase)" "grep -q 'merge_requests/9/rebase -X PUT' '$STUB_LOG'"
 ok "it polled with include_rebase_in_progress=true and confirmed the real branch head, not just rebase_in_progress" "grep -q 'include_rebase_in_progress=true' '$STUB_LOG' && grep -q 'repository/branches/main' '$STUB_LOG'"
 ok "the squash merge pinned the verified head with sha" "grep -q '\"sha\":\"abc123abc123abc123abc123abc123abc123abc1\"' '$STUB_LOG.body'"

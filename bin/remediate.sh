@@ -142,7 +142,7 @@ stale_record_complete() { # KEY PR: factory review approved for the current head
     # shellcheck disable=SC2034 # read by review_marker_state in approval-diff.sh
     DIFF_SHA=""
     REVIEW_STATE=""
-    review_marker_state >/dev/null 2>&1
+    review_marker_state 1 >/dev/null 2>&1
     if [ "$REVIEW_STATE" = same ] && "$SF/bin/approval.sh" "$k" "$pr" >/dev/null 2>&1; then ok=1; fi
   fi
   rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"
