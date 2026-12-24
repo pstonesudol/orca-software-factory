@@ -66,6 +66,7 @@ unset STUB_LABELS STUB_PR_JSON STUB_ATTACHMENTS
 
 for p in setup bin shim prechecks automations bots ofs policy; do cp -R "$D/$p" "$T/template/$p" || exit 2; done
 cp "$D/docs/PLAYBOOK.md" "$T/template/docs/PLAYBOOK.md" || exit 2
+cp -R "$D/docs/playbook" "$T/template/docs/playbook" || exit 2
 cp "$D/VERSION" "$T/template/VERSION" || exit 2
 cat > "$T/template/tests/pass-suite.sh" <<'EOF'
 #!/bin/bash
@@ -369,6 +370,54 @@ ok "a fix that changes bin/lib.sh and adds changelog.d/DEV-900.md installs the c
 ok "the changelog entry file is ignored by the installer" "[ ! -e '$SFT/changelog.d/DEV-900.md' ] && [ ! -e '$SFT/snapshot/changelog.d/DEV-900.md' ]"
 restore_template
 git -C "$T/template" branch -q -D factory/DEV-8
+
+echo "--- playbook topic file fix installs to playbook/"
+reset_home
+restore_template
+cp "$SFT/playbook/merge.md" "$T/live-merge.before"
+cp "$SFT/snapshot/playbook/merge.md" "$T/snap-merge.before"
+cp "$SFT/playbook/events.md" "$T/live-events.before"
+cp "$SFT/snapshot/playbook/events.md" "$T/snap-events.before"
+cp "$SFT/PLAYBOOK.md" "$T/live-playbook.before"
+git -C "$T/template" checkout -q -b factory/DEV-10 main || exit 2
+printf '%s\n' '# PLAYBOOK TOPIC FIX MARKER' >> "$T/template/docs/playbook/merge.md"
+git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qam "docs: playbook topic marker (DEV-10)" || exit 2
+TOPIC_HEAD=$(git -C "$T/template" rev-parse HEAD)
+STUB_PR_JSON=$(jq -nc --arg sha "$TOPIC_HEAD" '{baseRefName:"main",headRefName:"factory/DEV-10",headRefOid:$sha,state:"open",title:"docs: playbook topic marker (DEV-10)",body:"",url:"https://github.com/acme/template/pull/1"}')
+run_install 1 DEV-10; rc=$?
+if [ "$rc" != 0 ]; then cat "$T/err" >&2; fi
+ok "a fix touching docs/playbook/*.md exits 0" "[ $rc = 0 ]"
+ok "the changed playbook topic file lands at playbook/merge.md and refreshes its snapshot" "grep -q 'PLAYBOOK TOPIC FIX MARKER' '$SFT/playbook/merge.md' && grep -q 'PLAYBOOK TOPIC FIX MARKER' '$SFT/snapshot/playbook/merge.md'"
+ok "unrelated topic files and PLAYBOOK.md stay untouched" "cmp '$T/live-events.before' '$SFT/playbook/events.md' && cmp '$T/snap-events.before' '$SFT/snapshot/playbook/events.md' && cmp '$T/live-playbook.before' '$SFT/PLAYBOOK.md'"
+BK_TOPIC=$(sed -n 's/^Backup: //p' "$T/out" | tail -1)
+ok "the backup holds the changed topic file and not unrelated topic files or PLAYBOOK.md" "[ -n '$BK_TOPIC' ] && [ -f '$BK_TOPIC/playbook/merge.md' ] && cmp '$T/live-merge.before' '$BK_TOPIC/playbook/merge.md' && [ ! -e '$BK_TOPIC/playbook/events.md' ] && [ ! -e '$BK_TOPIC/PLAYBOOK.md' ]"
+RB_TOPIC=$(sed -n 's/^Rollback: //p' "$T/out" | tail -1)
+( bash -c "$RB_TOPIC" ) >/dev/null 2>&1; rc=$?
+ok "the rollback restores the changed playbook topic file and its snapshot" "[ $rc = 0 ] && cmp '$T/live-merge.before' '$SFT/playbook/merge.md' && cmp '$T/snap-merge.before' '$SFT/snapshot/playbook/merge.md'"
+restore_template
+git -C "$T/template" branch -q -D factory/DEV-10
+
+echo "--- installed-layout playbook path fix applies the changed file"
+reset_home
+restore_template
+cp "$SFT/playbook/merge.md" "$T/live-merge.before"
+cp "$SFT/snapshot/playbook/merge.md" "$T/snap-merge.before"
+git -C "$T/template" checkout -q -b factory/DEV-11 main || exit 2
+mkdir -p "$T/template/playbook" || exit 2
+cp "$T/template/docs/playbook/merge.md" "$T/template/playbook/merge.md" || exit 2
+printf '%s\n' '# INSTALLED LAYOUT TOPIC MARKER' >> "$T/template/playbook/merge.md"
+git -C "$T/template" add playbook/merge.md || exit 2
+git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm "docs: installed layout topic marker (DEV-11)" || exit 2
+INSTALLED_HEAD=$(git -C "$T/template" rev-parse HEAD)
+STUB_PR_JSON=$(jq -nc --arg sha "$INSTALLED_HEAD" '{baseRefName:"main",headRefName:"factory/DEV-11",headRefOid:$sha,state:"open",title:"docs: installed layout topic marker (DEV-11)",body:"",url:"https://github.com/acme/template/pull/1"}')
+run_install 1 DEV-11; rc=$?
+if [ "$rc" != 0 ]; then cat "$T/err" >&2; fi
+ok "a fix touching installed-layout playbook/*.md exits 0" "[ $rc = 0 ]"
+ok "the changed installed-layout topic file lands at playbook/merge.md and refreshes its snapshot" "grep -q 'INSTALLED LAYOUT TOPIC MARKER' '$SFT/playbook/merge.md' && grep -q 'INSTALLED LAYOUT TOPIC MARKER' '$SFT/snapshot/playbook/merge.md'"
+BK_INSTALLED=$(sed -n 's/^Backup: //p' "$T/out" | tail -1)
+ok "the backup holds the prior installed-layout topic file" "[ -n '$BK_INSTALLED' ] && [ -f '$BK_INSTALLED/playbook/merge.md' ] && cmp '$T/live-merge.before' '$BK_INSTALLED/playbook/merge.md'"
+restore_template
+git -C "$T/template" branch -q -D factory/DEV-11
 
 echo "--- a path outside the installer ownership is refused"
 reset_home

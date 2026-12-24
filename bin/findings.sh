@@ -18,7 +18,7 @@
 # check    exits 0 when the report answers every open finding id with F<id>: fixed - ... or
 #          F<id>: not fixed - ... and records the answers; exits 3 and prints UNANSWERED: ...
 #          otherwise; exits 2 when the report file is missing. The Factory Lead runs this gate
-#          on the fix report before requesting the next review (docs/PLAYBOOK.md); the report
+#          on the fix report before requesting the next review (docs/playbook/pipeline.md); the report
 #          arrives as worker mail, so no script boundary invokes check automatically.
 # digest   renders every round and every finding with its latest answer.
 # resume   clears stop and ownerQuestionAt after the owner answers.

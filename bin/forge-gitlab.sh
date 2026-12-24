@@ -772,7 +772,7 @@ forge_gitlab_repo_info() { # REPO -> {defaultBranch, permission, mergePipelines,
   # mergePipelines: true when the project uses merged-results pipelines or merge trains, where the pipeline attached
   # to a merge request runs against a synthetic merge commit, not the branch head; cr_checks compares head_pipeline's
   # own sha to the merge request's head sha exactly, so that comparison never matches on such a project and the merge
-  # gate can never see a pipeline for the current head. setup/doctor.sh warns on this; see docs/GUIDE.md.
+  # gate can never see a pipeline for the current head. setup/doctor.sh warns on this; see docs/guide/forge.md.
   # ciEnabled/latestPipelineStatus/latestPipelineFailureReason: setup/doctor.sh's own two new GitLab warnings, CI
   # switched off in the project, and the newest pipeline having failed because the account is not verified (not
   # tied to any one merge request, unlike forge_gitlab_checks' own detection of the same failure shape).
