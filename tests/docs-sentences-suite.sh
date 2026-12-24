@@ -5,6 +5,7 @@
 # the file and line, that protected shapes are left alone, and that --write is idempotent.
 set -eo pipefail
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
+D=$(cd "$D" && pwd)
 T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-docs-sentences.XXXXXX") || exit 2
 T=$(cd "$T" && pwd)
 trap 'rm -rf "$T"' EXIT
