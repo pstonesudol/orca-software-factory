@@ -100,28 +100,51 @@ case $cmd in
           owner_ask_signal "$F" && RESET=1
           if [ "$RESET" = 1 ] && ! fold_pending_updates "$D/pending-updates" "$F"; then
             echo "claim $K: failed to reconcile pending updates in $D" >&2
-          elif jq --arg n "$N" --argjson reset "$RESET" \
-            '(((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end)
-               + (if ((.dispatchId? // "") != "") and ((.stoppedDispatchId? // "") != .dispatchId) then [.dispatchId] else [] end)) | unique) as $stale
-             | (if ($stale | length) > 0 then .staleDispatchIds = $stale else del(.staleDispatchIds) end)
-             | del(.staleDispatchId, .dispatchStage)
-             | .kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
-             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .skipped, .skipReasons, .factoryReleaseReason, .factoryLabelRemovalTicketPending, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending)
-             | (if $reset==1 then .attempts=0 else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
-            [ "$RESET" = 1 ] && rm -rf "$D/pending-updates"
-            RC=0
           else
-            echo "claim $K: failed to update $F" >&2
+            # A re-claim keeps any pending pull request factory label removal so the stale needs-human label on a
+            # reused pull request branch is still removed by the next remediation sweep; only the stale ticket
+            # removal is dropped. Clear it before writing the claim, and restore the journal if either the clear or
+            # the claim write fails, so a failed claim leaves the earlier released claim's data and stage untouched.
+            JOURNAL_BACKUP=""
+            JOURNAL_OK=1
+            if [ "$RESET" = 0 ] && [ -d "$D/pending-updates" ]; then
+              JOURNAL_BACKUP="$D/.pending-updates.bak.$$"
+              if ! cp -R "$D/pending-updates" "$JOURNAL_BACKUP"; then
+                rm -rf "$JOURNAL_BACKUP"
+                echo "claim $K: failed to clear journaled factory ticket label removal in $D/pending-updates" >&2
+                JOURNAL_OK=0
+              elif ! clear_journaled_ticket_label_removal "$D"; then
+                rm -rf "$D/pending-updates"
+                mv "$JOURNAL_BACKUP" "$D/pending-updates" || true
+                echo "claim $K: failed to clear journaled factory ticket label removal in $D/pending-updates" >&2
+                JOURNAL_OK=0
+              fi
+            fi
+            if [ "$JOURNAL_OK" != 1 ]; then
+              :
+            elif jq --arg n "$N" --argjson reset "$RESET" \
+              '(((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end)
+                 + (if ((.dispatchId? // "") != "") and ((.stoppedDispatchId? // "") != .dispatchId) then [.dispatchId] else [] end)) | unique) as $stale
+               | (if ($stale | length) > 0 then .staleDispatchIds = $stale else del(.staleDispatchIds) end)
+               | del(.staleDispatchId, .dispatchStage)
+               | .kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
+               | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .skipped, .skipReasons, .factoryReleaseReason, .factoryLabelRemovalTicketPending, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending)
+               | (if $reset==1 then .attempts=0 else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+              [ -z "$JOURNAL_BACKUP" ] || rm -rf "$JOURNAL_BACKUP"
+              [ "$RESET" = 1 ] && rm -rf "$D/pending-updates"
+              RC=0
+            else
+              rm -f "$F.tmp.$$"
+              if [ -n "$JOURNAL_BACKUP" ]; then
+                rm -rf "$D/pending-updates"
+                mv "$JOURNAL_BACKUP" "$D/pending-updates" || true
+              fi
+              echo "claim $K: failed to update $F" >&2
+            fi
           fi;;
         *)
           echo "claim $K is active (stage=$S)" >&2;;
       esac
-    fi
-    # A re-claim keeps any pending pull request factory label removal so the stale needs-human label on a reused
-    # pull request branch is still removed by the next remediation sweep; only the stale ticket removal is dropped.
-    if [ "$RC" = 0 ] && ! clear_journaled_ticket_label_removal "$D"; then
-      echo "claim $K: failed to clear journaled factory ticket label removal in $D/pending-updates" >&2
-      RC=1
     fi
     "$(dirname "$0")/lock.sh" release "$LOCK"
     exit $RC
