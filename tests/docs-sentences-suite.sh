@@ -69,7 +69,10 @@ EOF
 before=$(tr -s '[:space:]' ' ' < "$T/idem/idem.md")
 bash "$SCRIPT" --write "$T/idem/idem.md"
 after=$(tr -s '[:space:]' ' ' < "$T/idem/idem.md")
-ok "the rewriter changes only whitespace and list indentation" "[ \"\$before\" = \"\$after\" ]"
+same_words=0
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertion
+[ "$before" = "$after" ] && same_words=1
+ok "the rewriter changes only whitespace and list indentation" "[ \$same_words = 1 ]"
 ok "a later bullet sentence keeps the item indentation" "grep -qx '  Bullet two.' '$T/idem/idem.md'"
 ok "a later numbered sentence keeps the item indentation" "grep -qx '   Numbered two.' '$T/idem/idem.md'"
 rc=0
