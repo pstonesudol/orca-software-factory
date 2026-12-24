@@ -490,10 +490,16 @@ jq '.awaitingSince="2026-01-01T00:00:05Z"' "$SF/state/claims/test-app/ENG-1/stat
 live_other_entry test-app-4 4 "2026-01-01T00:00:00Z" pass behind waiting
 rm -f "$T/gate-lock-owner"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
+t0=$(date +%s)
 rc=$(GH_TRY_FAST=1 DRY_MERGE=1 STUB_MACOS_STATUS=success STUB_MACOS_LOCK_SEEN="$T/gate-lock-owner" run_merge ENG-1 5 "Test (#5)")
+elapsed=$(( $(date +%s) - t0 ))
 ok "a readier waiter is picked over an older behind peer and passes the gate to DRY_MERGE" "[ $rc = 0 ] && grep -q 'preMergeStatus tests macOS already passed on abc123' '$T/out' && grep -q 'DRY_MERGE' '$T/out' && ! grep -q -- '--add-label ci: macos' '$STUB_LOG'"
 ok "the preMergeStatus gate reads the status while this process holds the merge-queue lock" "[ -s '$T/gate-lock-owner' ] && grep -Eq '^merge-ENG-1-pr5-[0-9]+\$' '$T/gate-lock-owner'"
 ok "the gated run leaves its own entry and locks gone but keeps the waiting peer entry" "[ ! -e '$SF/state/merge-queue/test-app-5.json' ] && [ ! -d '$SF/state/locks/merge-queue' ] && [ ! -d '$SF/state/locks/pr-test-app-5' ] && [ -e '$SF/state/merge-queue/test-app-4.json' ]"
+peer_upd=$(jq -r '.updatedAt // empty' "$SF/state/merge-queue/test-app-4.json" 2>/dev/null)
+peer_epoch=$(_mq_iso_epoch "$peer_upd" 2>/dev/null || echo 0)
+peer_age=$(( $(date +%s) - ${peer_epoch:-0} ))
+ok "the gated run did not wait for the peer entry to go stale" "[ $elapsed -lt 60 ] && [ -n '$peer_upd' ] && [ $peer_age -ge 0 ] && [ $peer_age -lt 300 ]"
 cp "$T/policy.base" "$POLFILE"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
