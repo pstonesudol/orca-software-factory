@@ -38,6 +38,28 @@ else
   fi
 fi
 trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
+START_LOCK_NAME="start-${PROJECT_SLUG}-${K}"
+START_LOCK_OWNER="run-${K}-$$"
+START_OK=0; START_TRIES=0
+while [ "$START_TRIES" -lt 20 ]; do
+  if "$SF/bin/lock.sh" acquire "$START_LOCK_NAME" "$START_LOCK_OWNER" 90; then START_OK=1; break; fi
+  if "$SF/bin/lock.sh" show install >/dev/null 2>&1; then
+    sleep 0.1 2>/dev/null || sleep 1
+    START_TRIES=$((START_TRIES+1))
+    continue
+  fi
+  break
+done
+if [ "$START_OK" != 1 ]; then
+  echo "claim busy: $K"
+  log "$K" "$S" "claim busy: install is running or another worker start is in progress"
+  exit 5
+fi
+cleanup_start() {
+  "$SF/bin/lock.sh" release "$START_LOCK_NAME" "$START_LOCK_OWNER" >/dev/null 2>&1 || true
+  "$SF/bin/claimctl.sh" unlock "$K"
+}
+trap cleanup_start EXIT
 if { [ "$S" = fix ] || [ "$S" = review ]; } && jq -e '.reviewRounds.stop == true' "$(claim_dir "$K")/state.json" >/dev/null 2>&1; then
   # A stop is an owner decision: park the claim so watchdog and recover skip it until findings.sh resume.
   if ! jq -e '.onHold == true' "$(claim_dir "$K")/state.json" >/dev/null 2>&1; then
@@ -97,6 +119,10 @@ for CAND in "${CANDIDATES[@]}"; do
   REASON=$(start_error_reason "$OUT" "$STDERR")
   NOTE=$(start_outcome_note "$OUT")
   if [ "$KIND" = unknown ]; then
+    # A new review whose start outcome is unknown may already have a reviewer running: clear any earlier
+    # approval here too, before exit 7, so recovery never trusts it as finished. A definite failure to
+    # start leaves the earlier approval intact because no new reviewer is running.
+    [ "$S" = "review" ] && "$SF/bin/claimctl.sh" set-field "$K" reviewApproved false
     EXTRA=""
     if [ -n "$D" ]; then
       REL_REASON=$(jq -r '.factoryReleaseReason // empty' "$(claim_dir "$K")/state.json" 2>/dev/null) || REL_REASON=""
@@ -120,6 +146,8 @@ if [ "$STARTED" != 1 ]; then
   fi
   exit 1
 fi
+# A new review request on the worker route clears any earlier approval until this review records its own verdict.
+[ "$S" = "review" ] && "$SF/bin/claimctl.sh" set-field "$K" reviewApproved false
 "$SF/bin/claimctl.sh" set-stage "$K" "$S" "$D"
 C=$(echo "$OUT" | jq -r '(.result.cost // .result.usage.cost // empty) | tostring' 2>/dev/null)
 log_worker "$K" "$S" "$M" "$D" "$C"

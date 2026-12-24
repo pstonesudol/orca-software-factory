@@ -1,5 +1,5 @@
 #!/bin/bash
-# claimctl.sh unblocked KEY | claim KEY | lock KEY | unlock KEY | set-stage KEY STAGE [DISPATCH_ID] | heartbeat KEY | set-field KEY NAME VALUE | set-json KEY NAME JSON | release KEY STAGE [FACTORY_RELEASE_REASON] | active [impl|idea|all] [--summary] | held [impl|idea|all] | show KEY | skip KEY
+# claimctl.sh unblocked KEY | claim KEY | lock KEY | unlock KEY [OWNER] | set-stage KEY STAGE [DISPATCH_ID] | heartbeat KEY | set-field KEY NAME VALUE | set-json KEY NAME JSON | release KEY STAGE [FACTORY_RELEASE_REASON] | active [impl|idea|all] [--summary] | held [impl|idea|all] | show KEY | skip KEY
 . "$(dirname "$0")/lib.sh"
 . "$SF/bin/blockers.sh"
 cmd=$1; K=$2
@@ -25,6 +25,44 @@ kind_matches() { # KIND FILTER
     *) [ "$1" != idea ];;
   esac
 }
+clear_journaled_ticket_label_removal() { # DIR: drop a stale journaled ticket label removal left by an earlier claim
+  local pd="$1/pending-updates" f tmp out
+  [ -d "$pd" ] || return 0
+  for f in "$pd"/*.json; do
+    [ -f "$f" ] || continue
+    tmp="$f.tmp.$$"
+    out=$(jq -c '
+      (if (.set | type) == "object" then .set |= del(.factoryLabelRemovalTicketPending) else . end)
+      | if (.set | type) == "object" and (.set | length) == 0 then del(.set) else . end
+      | select(length > 0)
+    ' "$f" 2>/dev/null) || { rm -f "$tmp"; return 1; }
+    if [ -z "$out" ]; then
+      rm -f "$f" || return 1
+    elif printf '%s\n' "$out" > "$tmp" && mv "$tmp" "$f"; then
+      :
+    else
+      rm -f "$tmp"
+      return 1
+    fi
+  done
+  return 0
+}
+
+claim_pause_refusal() { # 0 allowed, 1 refused (message printed)
+  local info rc owner exp reason
+  [ -x "$SF/bin/intake-pause.sh" ] || return 0
+  info=$("$SF/bin/intake-pause.sh" show 2>/dev/null); rc=$?
+  case "$rc" in
+    0)
+      owner=${info%% *}; exp=${info##* }; reason=${info#* }; reason=${reason% *}
+      echo "claim $K refused: intake is paused by $owner until $exp ($reason)" >&2
+      return 1;;
+    1) return 0;;
+    *)
+      echo "claim $K refused: cannot read intake pause state" >&2
+      return 1;;
+  esac
+}
 case $cmd in
  unblocked) check_blockers "$K";;
  claim)
@@ -32,7 +70,9 @@ case $cmd in
     echo "claim $K refused: install-fix is running (lock install is held)" >&2
     exit 1
   fi
+  claim_pause_refusal || exit 1
   check_blockers "$K" || exit $?
+  claim_pause_refusal || exit 1
   D=$(claim_dir "$K")
   N=$(date -u +%FT%TZ)
   if mkdir_lock "$D"; then
@@ -43,6 +83,10 @@ case $cmd in
     # (lock/unlock below). Leaf state writes run only under it.
     LOCK="claim-$PROJECT_SLUG-$K"
     "$(dirname "$0")/lock.sh" acquire "$LOCK" "claimctl-$$" || exit 1
+    if ! claim_pause_refusal; then
+      "$(dirname "$0")/lock.sh" release "$LOCK"
+      exit 1
+    fi
     F="$D/state.json"
     RC=1
     if [ ! -f "$F" ]; then
@@ -56,18 +100,47 @@ case $cmd in
           owner_ask_signal "$F" && RESET=1
           if [ "$RESET" = 1 ] && ! fold_pending_updates "$D/pending-updates" "$F"; then
             echo "claim $K: failed to reconcile pending updates in $D" >&2
-          elif jq --arg n "$N" --argjson reset "$RESET" \
-            '(((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end)
-               + (if ((.dispatchId? // "") != "") and ((.stoppedDispatchId? // "") != .dispatchId) then [.dispatchId] else [] end)) | unique) as $stale
-             | (if ($stale | length) > 0 then .staleDispatchIds = $stale else del(.staleDispatchIds) end)
-             | del(.staleDispatchId, .dispatchStage)
-             | .kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
-             | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .skipped, .skipReasons, .factoryReleaseReason, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending)
-             | (if $reset==1 then .attempts=0 else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
-            [ "$RESET" = 1 ] && rm -rf "$D/pending-updates"
-            RC=0
           else
-            echo "claim $K: failed to update $F" >&2
+            # A re-claim keeps any pending pull request factory label removal so the stale needs-human label on a
+            # reused pull request branch is still removed by the next remediation sweep; only the stale ticket
+            # removal is dropped. Clear it before writing the claim, and restore the journal if either the clear or
+            # the claim write fails, so a failed claim leaves the earlier released claim's data and stage untouched.
+            JOURNAL_BACKUP=""
+            JOURNAL_OK=1
+            if [ "$RESET" = 0 ] && [ -d "$D/pending-updates" ]; then
+              JOURNAL_BACKUP="$D/.pending-updates.bak.$$"
+              if ! cp -R "$D/pending-updates" "$JOURNAL_BACKUP"; then
+                rm -rf "$JOURNAL_BACKUP"
+                echo "claim $K: failed to clear journaled factory ticket label removal in $D/pending-updates" >&2
+                JOURNAL_OK=0
+              elif ! clear_journaled_ticket_label_removal "$D"; then
+                rm -rf "$D/pending-updates"
+                mv "$JOURNAL_BACKUP" "$D/pending-updates" || true
+                echo "claim $K: failed to clear journaled factory ticket label removal in $D/pending-updates" >&2
+                JOURNAL_OK=0
+              fi
+            fi
+            if [ "$JOURNAL_OK" != 1 ]; then
+              :
+            elif jq --arg n "$N" --argjson reset "$RESET" \
+              '(((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end)
+                 + (if ((.dispatchId? // "") != "") and ((.stoppedDispatchId? // "") != .dispatchId) then [.dispatchId] else [] end)) | unique) as $stale
+               | (if ($stale | length) > 0 then .staleDispatchIds = $stale else del(.staleDispatchIds) end)
+               | del(.staleDispatchId, .dispatchStage)
+               | .kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
+               | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .skipped, .skipReasons, .factoryReleaseReason, .factoryLabelRemovalTicketPending, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending)
+               | (if $reset==1 then .attempts=0 else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+              [ -z "$JOURNAL_BACKUP" ] || rm -rf "$JOURNAL_BACKUP"
+              [ "$RESET" = 1 ] && rm -rf "$D/pending-updates"
+              RC=0
+            else
+              rm -f "$F.tmp.$$"
+              if [ -n "$JOURNAL_BACKUP" ]; then
+                rm -rf "$D/pending-updates"
+                mv "$JOURNAL_BACKUP" "$D/pending-updates" || true
+              fi
+              echo "claim $K: failed to update $F" >&2
+            fi
           fi;;
         *)
           echo "claim $K is active (stage=$S)" >&2;;
@@ -80,7 +153,7 @@ case $cmd in
   CLAIM_LOCK_OWNER="${CLAIM_LOCK_OWNER:-claimctl-$$}"
   "$(dirname "$0")/lock.sh" acquire "claim-$PROJECT_SLUG-$K" "$CLAIM_LOCK_OWNER" 90;;
  unlock)
-  "$(dirname "$0")/lock.sh" release "claim-$PROJECT_SLUG-$K";;
+  "$(dirname "$0")/lock.sh" release "claim-$PROJECT_SLUG-$K" "${3:-}";;
  set-stage)
   F="$(claim_dir "$K")/state.json"; [ -f "$F" ] || { echo "no claim $K" >&2; exit 1; }
   NEW_D="${4:-}"

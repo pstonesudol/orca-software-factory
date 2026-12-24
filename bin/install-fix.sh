@@ -8,8 +8,9 @@
 # state/install-approvals/<TICKET>.json and a different head is refused.
 # Safety gate: holds the atomic state/locks/install lock for the whole install and refuses while any implementation or
 # idea claim is active, or while the merge-queue, e2e or any per-PR lock is held. Also re-checks claims and locks
-# immediately before setup/init.sh upgrade. claimctl.sh claim, the intake sweep and new pr-<N>, merge-queue or e2e lock
-# acquisitions refuse while the install lock is held.
+# immediately before setup/init.sh upgrade. claimctl.sh claim, the intake sweep and new pr-<N>, merge-queue, e2e,
+# start-<slug>-<KEY> or capacity lock acquisitions refuse while the install lock is held, and an acquire re-checks
+# the install lock after creating its directory so it yields if an install started in between.
 # Approval gate: the Linear ticket must carry install-approved and must not carry install-approval-required.
 # The fix may change only files the installer owns (template files that install into the live factory and ofs/ docs).
 # Every install backs up every changed live and snapshot file plus snapshot/manifest.json to backups/install-<UTC-stamp>/,
@@ -67,17 +68,17 @@ cleanup() {
     if [ "${INSTALL_LOCK_FALLBACK:-0}" = 1 ]; then
       rm -rf "$TARGET/state/locks/install"
     elif [ -x "${LOCK_BIN:-}" ]; then
-      "$LOCK_BIN" release install "$INSTALL_LOCK_OWNER" >/dev/null 2>&1 || true
+      FACTORY_SF="$TARGET" "$LOCK_BIN" release install "$INSTALL_LOCK_OWNER" >/dev/null 2>&1 || true
     fi
   fi
 }
 if [ -x "$LOCK_BIN" ]; then
-  if HELD=$("$LOCK_BIN" show install 2>/dev/null); then
+  if HELD=$(FACTORY_SF="$TARGET" "$LOCK_BIN" show install 2>/dev/null); then
     refuse "lock install is held by ${HELD:-unknown}"
   fi
   INSTALL_LOCK_OWNER="install-fix:$$"
-  if ! "$LOCK_BIN" acquire install "$INSTALL_LOCK_OWNER" >/dev/null 2>&1; then
-    HELD=$("$LOCK_BIN" show install 2>/dev/null || true)
+  if ! FACTORY_SF="$TARGET" "$LOCK_BIN" acquire install "$INSTALL_LOCK_OWNER" >/dev/null 2>&1; then
+    HELD=$(FACTORY_SF="$TARGET" "$LOCK_BIN" show install 2>/dev/null || true)
     refuse "could not acquire the install lock (held by ${HELD:-unknown})"
   fi
 else
@@ -105,7 +106,7 @@ safety_problem() {
   fi
   for l in merge-queue e2e; do
     if [ -x "$TARGET/bin/lock.sh" ]; then
-      if owner=$("$TARGET/bin/lock.sh" show "$l" 2>/dev/null); then
+      if owner=$(FACTORY_SF="$TARGET" "$TARGET/bin/lock.sh" show "$l" 2>/dev/null); then
         echo "lock $l is held by ${owner:-unknown}"
         return 0
       fi
@@ -124,7 +125,7 @@ safety_problem() {
       return 0
     fi
     if [ -x "$TARGET/bin/lock.sh" ]; then
-      if owner=$("$TARGET/bin/lock.sh" show "$name" 2>/dev/null); then
+      if owner=$(FACTORY_SF="$TARGET" "$TARGET/bin/lock.sh" show "$name" 2>/dev/null); then
         echo "lock $name is held by ${owner:-unknown}"
         return 0
       fi
@@ -396,6 +397,7 @@ STAGE="$WORK/template"
 mkdir -p "$STAGE/setup" "$STAGE/bin" || fail_install "could not stage setup and bin"
 cp "$HERE/setup/init.sh" "$STAGE/setup/init.sh" || fail_install "missing setup/init.sh in template checkout"
 cp "$HERE/setup/lib-version.sh" "$STAGE/setup/lib-version.sh" || fail_install "missing setup/lib-version.sh in template checkout"
+cp "$HERE/setup/lib-running.sh" "$STAGE/setup/lib-running.sh" || fail_install "missing setup/lib-running.sh in template checkout"
 # These three helpers are only needed to execute the staged setup/init.sh. SF_UPGRADE_ALLOW keeps them out of the
 # upgrade file set unless they are part of the chosen fix.
 for f in forge.sh forge-github.sh forge-gitlab.sh; do
@@ -452,7 +454,7 @@ done
 UPGRADE_ALLOW=$(printf '%s\n' "${DST_LIST[@]}")
 if PROBLEM=$(safety_problem); then fail_install "$PROBLEM"; fi
 ls -d "$TARGET"/backups/upgrade-* 2>/dev/null | sort > "$WORK/up-before" || true
-UP_OUT=$(SF_TARGET="$TARGET" SF_UPGRADE_ALLOW="$UPGRADE_ALLOW" bash "$STAGE/setup/init.sh" upgrade 2>&1)
+UP_OUT=$(SF_TARGET="$TARGET" SF_UPGRADE_ALLOW="$UPGRADE_ALLOW" SF_UPGRADE_INSTALL_LOCK_OWNER="$INSTALL_LOCK_OWNER" bash "$STAGE/setup/init.sh" upgrade 2>&1)
 UP_RC=$?
 ls -d "$TARGET"/backups/upgrade-* 2>/dev/null | sort > "$WORK/up-after" || true
 while IFS= read -r d; do

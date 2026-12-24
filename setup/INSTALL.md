@@ -32,16 +32,17 @@ The installer takes six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, 
 
 ### The `orca-factory` command
 
-`setup/orca-factory.sh` is one entry point for the setup scripts. It has six subcommands:
+`setup/orca-factory.sh` is one entry point for the setup scripts. It has seven subcommands:
 
 - `install` runs `setup/init.sh`.
 - `add-repo` runs `setup/init.sh add-repo`.
 - `upgrade` runs `setup/init.sh upgrade`.
+- `update` runs `setup/update.sh`: pauses intake, waits for running work, upgrades, runs doctor and turns intake back on.
 - `doctor` runs `setup/doctor.sh`.
 - `version` shows the version of the command and of the installed factory.
 - `help` shows the usage text.
 
-The options and exit codes are those of `setup/init.sh` and `setup/doctor.sh`, passed through unchanged, so `--dry-run`, `--force`, `--offline` and `--sf DIR` work as they do there. `orca-factory version` prints both versions and, when they differ, names `orca-factory upgrade` as the next step:
+The options and exit codes are those of `setup/init.sh`, `setup/update.sh` and `setup/doctor.sh`, passed through unchanged: `--dry-run` works with `install`, `add-repo`, `upgrade` and `update`; `--force` only with `install` (`upgrade`, `add-repo` and `update` reject it with exit 2); `--offline` with `update` and `doctor`; `--yes` with `update`; and `--sf DIR` only with `doctor`. `orca-factory version` prints both versions and, when they differ, names `orca-factory upgrade` as the next step:
 
 ```text
 orca-factory 0.1.0 (/opt/homebrew/Cellar/orca-factory/0.1.0/libexec/setup/orca-factory.sh)
@@ -51,11 +52,21 @@ This command and the installed factory are both 0.1.0.
 
 If an older factory is installed without `snapshot/manifest.json`, `orca-factory version` reports the installed version as unknown and describes the recovery path: save `intake-policy.json`, then run `orca-factory install --force`, which moves old files into `backups/init-<timestamp>/` and writes a fresh snapshot.
 
-Until the Homebrew formula is published, run the command as `setup/orca-factory.sh` from this clone, or make a symlink of your own:
+Install the `orca-factory` command with Homebrew in one command:
+
+```bash
+brew install pstonesudol/tap/orca-factory
+```
+
+The full tap name taps and trusts that one formula. Homebrew 6.0.0 and later require trust for third party taps, and a short name install such as `brew install orca-factory` does not grant it.
+
+The tap repository is published separately. Until then, run the command as `setup/orca-factory.sh` from this clone, or make a symlink of your own:
 
 ```bash
 ln -s "$PWD/setup/orca-factory.sh" /usr/local/bin/orca-factory
 ```
+
+The formula installs `jq` and `gh` and links the `orca-factory` command only. `brew install` and `brew upgrade` never change `~/.orca/software-factory`; only `orca-factory install` and `orca-factory upgrade` do.
 
 `setup/init.sh` and `setup/doctor.sh` keep working exactly as before. `orca-factory` only wraps them.
 
@@ -71,7 +82,8 @@ setup/init.sh upgrade
 `upgrade` reads the project values from your installed `intake-policy.json`, so it does not prompt or need the six environment variables. It renders each installable file from the current template and three-way merges it against your installed file using `snapshot/` as the base, so local edits are kept whenever they merge cleanly. Safety rules:
 
 - Run `--dry-run` first. It lists every file that would change and writes nothing.
-- The policy is never changed by `upgrade`. It refuses to run while a claim is active; finish or release active claims first.
+- The policy is never changed by `upgrade`. It refuses to run while work is running: an active claim that is not parked, a parked claim with a live worker, or a held `merge-queue`, `e2e` or per-PR lock. A claim that is on hold or awaiting approval with no live worker does not block an upgrade. Use `orca-factory update` to pause intake, wait for work to drain, upgrade and resume in one command.
+- `orca-factory update --dry-run` shows what it would wait for and what the upgrade would change, and writes nothing. `orca-factory update` pauses intake with an owner, reason and expiry in `state/intake-pause.json` (never by changing `enabled`), waits for running work up to `--timeout-minutes` (120 by default), takes the `install` lock and checks for running work again, backs up every file the upgrade will change, runs `setup/init.sh upgrade`, runs `setup/doctor.sh`, and clears its own pause on exit, interruption or failure. An expired pause clears itself on the next read, and a pause owned by somebody else is never cleared or overwritten. A failed upgrade restores the backup and prints the restore command; a doctor FAIL exits nonzero without rolling back. The command refuses without a terminal or `--yes`, and `--reason`, `--poll-seconds` and `--offline` are available. On the first upgrade from an install that predates `bin/intake-pause.sh`, the old gates ignore the pause, so new claims can still start and extend the wait; the install lock is rechecked before the upgrade, so replacing files still waits for that running work.
 - Every file that is replaced is backed up first to `backups/upgrade-<timestamp>/`. Files left unchanged or in conflict are not backed up as replaced.
 - A file whose local edits cannot be merged cleanly is left unchanged and reported as `CONFLICT`; the upgrade exits nonzero and the other clean files still upgrade.
 - The snapshot is updated only for files that were actually upgraded, and `snapshot/manifest.json` is rebuilt with the new checksums, template commit and template `version` next to `templateCommit`. A clean full upgrade advances that recorded `version` to the template's `VERSION` and clears any incomplete upgrade. An upgrade that leaves conflicts keeps the previously recorded `version` and also records the version it was installing as `incompleteVersion`; it reports that the version was not advanced. A later full upgrade that finishes without conflicts records the new `version` and clears `incompleteVersion`. A selected-subset apply through `bin/install-fix.sh` keeps the recorded version fields unchanged. If an installed file already matches the new template (for example the template adopted a local edit), the installed file is left untouched and only its snapshot copy advances so the next upgrade uses the right merge base.
@@ -131,7 +143,7 @@ The Installer is a maintenance bot, not a pipeline stage. Create its Orca bot fr
 bin/install-fix.sh <PR or commit> [TICKET]
 ```
 
-Each install needs the owner's approval on its Linear ticket: the owner adds the label `install-approved` and removes `install-approval-required` if it is present. The Installer only reads those labels and never adds `install-approved` itself. Pass the ticket as the second argument or set `INSTALL_TICKET`; for a PR only the branch name may supply it, and the PR URL must appear in the ticket's Linear attachments. The approved head SHA is recorded in `state/install-approvals/<TICKET>.json` and a different head is refused. The command takes the atomic `install` lock for the whole run and refuses while any implementation or idea claim is active or while the merge-queue, e2e or any per-PR lock is held; `claimctl.sh claim`, the intake sweep and new pr-<N>, merge-queue or e2e lock acquisitions also refuse while that lock is held. It backs up every changed live and snapshot file plus `snapshot/manifest.json` into `backups/install-<UTC-stamp>/`, applies only the installer-owned files of that fix through the `setup/init.sh upgrade` path, runs the template tests, dry-runs the sweeps and prechecks, and restores the backup on any failure. It prints the backup path and a one-line rollback command either way. It never touches `intake-policy.json`, `logs/` or your `~/.orca/bots/` folders. See `docs/playbook/installer.md`, "Installer role", for the full checklist.
+Each install needs the owner's approval on its Linear ticket: the owner adds the label `install-approved` and removes `install-approval-required` if it is present. The Installer only reads those labels and never adds `install-approved` itself. Pass the ticket as the second argument or set `INSTALL_TICKET`; for a PR only the branch name may supply it, and the PR URL must appear in the ticket's Linear attachments. The approved head SHA is recorded in `state/install-approvals/<TICKET>.json` and a different head is refused. The command takes the atomic `install` lock for the whole run and refuses while any implementation or idea claim is active or while the merge-queue, e2e or any per-PR lock is held; `claimctl.sh claim`, the intake sweep and new pr-<N>, merge-queue, e2e, start-<slug>-<KEY> or capacity lock acquisitions also refuse while that lock is held. It backs up every changed live and snapshot file plus `snapshot/manifest.json` into `backups/install-<UTC-stamp>/`, applies only the installer-owned files of that fix through the `setup/init.sh upgrade` path, runs the template tests, dry-runs the sweeps and prechecks, and restores the backup on any failure. It prints the backup path and a one-line rollback command either way. It never touches `intake-policy.json`, `logs/` or your `~/.orca/bots/` folders. See `docs/playbook/installer.md`, "Installer role", for the full checklist.
 
 ## 6. Automations
 

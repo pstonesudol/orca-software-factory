@@ -56,6 +56,10 @@ See [playbook/locks-and-ports.md](playbook/locks-and-ports.md#e2e-ports).
 
 See [playbook/locks-and-ports.md](playbook/locks-and-ports.md#docker-checks).
 
+## Intake pause and one-command update
+
+See [playbook/installer.md](playbook/installer.md#intake-pause-and-one-command-update).
+
 ## Installer role
 
 See [playbook/installer.md](playbook/installer.md#installer-role).

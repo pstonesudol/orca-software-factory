@@ -787,32 +787,38 @@ merge_state_local() {
   esac
   return 0
 }
-# merge_state_pr REPO NUMBER prints the normalised forge mergeability (conflict|behind|clean|..., or unknown),
-# re-reading up to three times with a 5 second pause while the value is unknown or unreadable. GH_TRY_FAST=1
-# skips the sleep. Never exits nonzero. Every reported state except conflict, behind and unknown is confirmed
-# independently against the base branch on both forges: on GitLab a merge request using the merge commit method can
-# report detailed_merge_status mergeable while its source branch is behind the target branch, so its diff base is
-# compared with the target branch's current head (the same comparison forge_gitlab_update_from_base makes); on GitHub
-# the current base branch tip must be contained in the pull request head (the merge base of the two equals the base
-# branch tip). Conflict and behind keep priority and are returned without an ancestry read, so a failing
-# supplemental read can never downgrade a definitive behind to unknown; an up to date ancestry returns any other
-# reported state unchanged, and an unreadable ancestry check for such a state becomes unknown, retried and then
-# logged by the caller the same way as any other unreadable state.
-merge_state_pr() {
-  local REPO=$1 NUM=$2 i=0 OUT ST FIELDS DB BASE TIP HEAD MB
+# merge_state_pr_detail REPO NUMBER prints "<state> <source>", where state is the normalised forge mergeability
+# (conflict|behind|clean|..., or unknown) and source is reported (the forge's own state), diff_base (GitLab behind
+# derived from its diff base), ancestry (GitHub behind derived from the base branch tip) or unknown. merge_state_pr
+# REPO NUMBER prints just the state. Both re-read up to three times with a 5 second pause while the value is unknown
+# or unreadable. GH_TRY_FAST=1 skips the sleep. Never exits nonzero. Every reported state except conflict, behind and
+# unknown is confirmed independently against the base branch on both forges: on GitLab a merge request using the merge
+# commit method can report detailed_merge_status mergeable (or another single reason, such as draft_status) while its
+# source branch is behind the target branch, so its diff base is compared with the target branch's current head (the
+# same comparison forge_gitlab_update_from_base makes); on GitHub the current base branch tip must be contained in the
+# pull request head (the merge base of the two equals the base branch tip). Conflict and reported behind keep priority
+# and are returned without an ancestry read, so a failing supplemental read can never downgrade a definitive behind to
+# unknown; an up to date ancestry returns other reported states unchanged except unstable and blocked, which become
+# clean once ancestry confirms the branch is up to date (so a pull request whose required tests passed is not ranked as
+# unknown just because an optional check is pending); an unreadable ancestry check for such a state becomes unknown,
+# retried and then logged by the caller the same way as any other unreadable state.
+merge_state_pr_detail() {
+  local REPO=$1 NUM=$2 i=0 OUT ST ORIG FIELDS DB BASE TIP HEAD MB SRC=reported
   FIELDS=mergeable
   [ "$FORGE" = gitlab ] && FIELDS="mergeable,diffBaseSha,baseBranch"
   [ "$FORGE" = github ] && FIELDS="mergeable,baseBranch,headSha"
   while [ "$i" -lt 3 ]; do
     i=$((i+1))
+    SRC=reported
     OUT=$(retry cr_view "$REPO" "$NUM" "$FIELDS" 2>/dev/null) || OUT=""
     ST=$(printf '%s\n' "$OUT" | jq -r '.mergeable // empty' 2>/dev/null) || ST=""
     case "$ST" in
-      conflict|behind) printf '%s\n' "$ST"; return 0;;
+      conflict|behind) printf '%s %s\n' "$ST" "$SRC"; return 0;;
       unknown|"")
         if [ "$i" -lt 3 ]; then [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 5; fi
         continue;;
     esac
+    ORIG=$ST
     BASE=$(printf '%s\n' "$OUT" | jq -r '.baseBranch // empty' 2>/dev/null) || BASE=""
     BASE=${BASE:-$BASE_BRANCH}
     if [ "$FORGE" = gitlab ]; then
@@ -822,9 +828,11 @@ merge_state_pr() {
         TIP=$(cr_branch_tip "$REPO" "$BASE" 2>/dev/null) || TIP=""
       fi
       if [ -z "$DB" ] || [ -z "$BASE" ] || [ -z "$TIP" ]; then
-        ST=unknown
+        ST=unknown; SRC=unknown
       elif [ "$DB" != "$TIP" ]; then
-        ST=behind
+        ST=behind; SRC=diff_base
+      elif [ "$ORIG" = unstable ] || [ "$ORIG" = blocked ]; then
+        ST=clean
       fi
     elif [ "$FORGE" = github ]; then
       HEAD=$(printf '%s\n' "$OUT" | jq -r '.headSha // empty' 2>/dev/null) || HEAD=""
@@ -837,30 +845,42 @@ merge_state_pr() {
         MB=$(cr_merge_base "$REPO" "$TIP" "$HEAD" 2>/dev/null) || MB=""
       fi
       if [ -z "$HEAD" ] || [ -z "$BASE" ] || [ -z "$TIP" ] || [ -z "$MB" ]; then
-        ST=unknown
+        ST=unknown; SRC=unknown
       elif [ "$MB" != "$TIP" ]; then
-        ST=behind
+        ST=behind; SRC=ancestry
+      elif [ "$ORIG" = unstable ] || [ "$ORIG" = blocked ]; then
+        ST=clean
       fi
     fi
     case "$ST" in
       unknown|"")
         if [ "$i" -lt 3 ]; then [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 5; fi;;
-      *) printf '%s\n' "$ST"; return 0;;
+      *) printf '%s %s\n' "$ST" "$SRC"; return 0;;
     esac
   done
-  printf 'unknown\n'
+  printf 'unknown unknown\n'
   return 0
 }
-# refuse_if_unmergeable KEY STATE WHAT REMEDY is the single mergeability decision point. conflict and behind
-# print one line, log it and exit 2; unknown prints its line, logs it and proceeds. Every other state (clean,
-# blocked, unstable, draft, has_hooks, ...) proceeds silently. REMEDY is the full one line message for the state.
+merge_state_pr() {
+  local out
+  out=$(merge_state_pr_detail "$@") || true
+  printf '%s\n' "${out%% *}"
+}
+# refuse_if_unmergeable KEY STATE WHAT REMEDY [BEHIND_LOG] is the single mergeability decision point. Only a conflict
+# refuses: it prints the remedy line, logs it and exits 2. behind prints its line, logs BEHIND_LOG when given or that
+# it merges cleanly, and proceeds; unknown prints its line, logs it and proceeds. Every other state (clean, blocked,
+# unstable, draft, has_hooks, ...) proceeds silently. REMEDY is the full one line message for the state.
 refuse_if_unmergeable() {
-  local K=$1 ST=$2 WHAT=$3 REMEDY=$4
+  local K=$1 ST=$2 WHAT=$3 REMEDY=$4 BEHIND_LOG
+  BEHIND_LOG=${5:-"behind the base but merges cleanly; proceeding to $WHAT"}
   case "$ST" in
-    conflict|behind)
+    conflict)
       printf '%s\n' "$REMEDY"
-      log "$K" mergeability "refused to $WHAT (state: $ST)"
+      log "$K" mergeability "refused to $WHAT (state: conflict)"
       exit 2;;
+    behind)
+      printf '%s\n' "$REMEDY"
+      log "$K" mergeability "$BEHIND_LOG";;
     unknown)
       printf '%s\n' "$REMEDY"
       log "$K" mergeability "mergeability unknown; proceeding to $WHAT";;
@@ -1025,6 +1045,13 @@ ensure_watch_label() {
 }
 # Effective merge.reviewWait object for the current repository, or empty when unset (per-repository override wins).
 review_wait() { repo_value '.reviewWait // $policy.merge.reviewWait // empty'; }
+# Optional pre-merge commit status gate: the context that must pass on the exact commit being merged (absent or empty
+# means no gate), the pull request label that starts that run (default ci: macos), and the total wait in minutes for the
+# status to pass (default 180, covering a one hour macOS queue plus the run). All are per repository, so a repository
+# without the gate keeps merging unchanged.
+pre_merge_status() { repo_value '.preMergeStatus // empty'; }
+pre_merge_status_label() { repo_value '.preMergeStatusLabel | if type=="string" and length>0 then . else "ci: macos" end'; }
+pre_merge_status_wait_minutes() { repo_value '.preMergeStatusWaitMinutes | if type=="number" and .>=1 and .==floor then . else 180 end'; }
 # The default approval command is per forge: GitLab's "/merge" note is a built-in quick action that merges on its own,
 # so a GitLab repository without an explicit command falls back to a plain word instead of GitHub's "/merge" default.
 # The command can be overridden per repository (repositories[name].approval.command), per forge

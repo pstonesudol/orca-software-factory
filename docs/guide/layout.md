@@ -14,6 +14,8 @@ Install it at `~/.orca/software-factory/`:
 | `state/claims/<slug>/<KEY>/state.json` | One directory per ticket. `mkdir` is the atomic claim. |
 | `state/watch/<slug>/pr-<N>.json` | One file per watched pull request, holding its own recorded state. |
 | `state/locks/` | Lock directories: `pr-<slug>-<N>` (pass `pr-<N>` to `lock.sh`), global `merge-queue` and `e2e`. |
+| `state/merge-queue/<slug>-<N>.json` | Advisory merge queue registry state, one file per waiting pull request, holding its readiness facts and queue timestamps. Not a lock. |
+| `state/merge-queue/turns` | Shared merge queue turn log, one JSON line `{seq, id, pr, readySince}` per turn taken under the lock (newest 500 kept), used to count pass-overs. Not a lock. |
 | `logs/factory.jsonl` | One JSON line per action. |
 
 ## ofs/ folder

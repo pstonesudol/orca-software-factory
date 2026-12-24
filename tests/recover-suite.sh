@@ -16,7 +16,9 @@ cat > "$T/stub/gh" <<'EOF'
 echo "gh $*" >> "$STUB_LOG"
 case "$*" in
   "auth status") echo "Logged in"; exit 0;;
-  "pr list "*) echo '[{"number":5,"state":"open","title":"fix: recover"}]'; exit 0;;
+  "pr list "*)
+    [ "${STUB_PR_LIST_EMPTY:-0}" = 1 ] && { printf '[]\n'; exit 0; }
+    printf '[{"number":5,"state":"open","title":"fix: recover","headSha":"%s"}]\n' "${STUB_PR_HEAD:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"; exit 0;;
 esac
 exit 0
 EOF
@@ -292,6 +294,83 @@ ok "claude recovery: the recorded worker-start uses --agent claude --model claud
 ok "claude recovery: the recorded worker-start uses no --agent opencode" "! grep -q '^orca orchestration worker-start .*--agent opencode' '$STUB_LOG'"
 ok "claude recovery: records the dispatch on the claim" "jq -e '.dispatchId==\"disp-1\" and .stage==\"review\"' '$F' >/dev/null"
 
+echo "--- DEV-241: an approved review defers to the merge queue"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 review
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+NOW_S=$(date -u +%FT%TZ)
+jq --arg n "$NOW_S" '.reviewRoute="bot" | .botSentAt=$n | .botReplyAt=$n | .botVerdict="APPROVED" | .reviewApproved=true | .reviewPostedHead="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" | .prNumber=5 | .attempts=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/lock.sh" acquire pr-5 "merge-ENG-1" 90
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-approved-held" 2>&1; rc=$?
+ok "approved review with held PR lock: recover.sh skips the claim" "[ $rc = 0 ] && grep -q 'skip ENG-1: PR 5 is held by a live merge or remediation' '$T/log/recover-approved-held'"
+ok "approved review with held PR lock: no review worker is relaunched" "! grep -q 'resumed ENG-1 at review' '$T/log/recover-approved-held' && ! grep -q 'orca orchestration worker-start' '$STUB_LOG'"
+ok "approved review with held PR lock: stage, attempts, approval and route are unchanged" "jq -e '.stage==\"review\" and .attempts==0 and .reviewApproved==true and .reviewRoute==\"bot\"' '$F' >/dev/null"
+
+"$SFT/bin/lock.sh" release pr-5
+cp "$F" "$T/approved-before-dry"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" --dry > "$T/log/recover-approved-dry" 2>&1; rc=$?
+ok "approved review --dry would rerun the merge queue" "[ $rc = 0 ] && grep -q 'WOULD rerun merge queue for ENG-1 PR 5' '$T/log/recover-approved-dry'"
+ok "approved review --dry does not resume review or start a worker" "! grep -q 'WOULD resume ENG-1' '$T/log/recover-approved-dry' && ! grep -q 'orca orchestration worker-start' '$STUB_LOG'"
+ok "approved review --dry leaves the claim unchanged" "cmp -s '$T/approved-before-dry' '$F'"
+
+jq '.botSentAt="2020-01-01T00:00:00Z" | del(.botReplyAt) | .reviewApproved=true | .reviewRoute="bot" | .attempts=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+cp "$F" "$T/approved-past-window-before-dry"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" --dry > "$T/log/recover-approved-stale" 2>&1; rc=$?
+ok "approved review past the bot reply window: recover.sh defers to the merge queue with no bot fallback" "[ $rc = 0 ] && grep -q 'WOULD rerun merge queue for ENG-1 PR 5' '$T/log/recover-approved-stale' && ! grep -q 'WOULD fall back' '$T/log/recover-approved-stale' && ! grep -q 'WOULD resume' '$T/log/recover-approved-stale'"
+ok "approved review past the bot reply window: no fallback is logged and route stays bot" "! grep -q 'falling back to the worker route' '$SFT/logs/factory.jsonl' && jq -e '.reviewRoute==\"bot\" and .reviewApproved==true' '$F' >/dev/null && ! grep -q 'orca orchestration worker-start' '$STUB_LOG'"
+ok "approved review past the bot reply window: the claim is unchanged" "cmp -s '$T/approved-past-window-before-dry' '$F'"
+
+jq --arg n "$NOW_S" '.botSentAt=$n | .botReplyAt=$n | .reviewApproved=true | .reviewPostedHead="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" | .attempts=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-stale-approval" 2>&1; rc=$?
+ok "stale approval plus a new head in review: recover.sh ignores the stale approval and relaunches review" "[ $rc = 0 ] && grep -q 'stale review approval ignored' '$T/log/recover-stale-approval' && grep -q 'resumed ENG-1 at review' '$T/log/recover-stale-approval'"
+ok "stale approval plus a new head in review: exactly one review worker starts and no merge is rerun" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'restarted merge' '$T/log/recover-stale-approval' && ! grep -q 'rerun merge queue' '$T/log/recover-stale-approval'"
+ok "stale approval plus a new head in review: the new review request clears reviewApproved" "jq -e '.stage==\"review\" and .attempts==1 and .reviewApproved==false' '$F' >/dev/null"
+
+jq --arg n "$NOW_S" '.botSentAt=$n | .botReplyAt=$n | .reviewApproved=false | .attempts=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-unapproved" 2>&1; rc=$?
+ok "unapproved review at stage review still resumes" "[ $rc = 0 ] && grep -q 'resumed ENG-1 at review' '$T/log/recover-unapproved'"
+ok "unapproved review at stage review starts exactly one worker" "[ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ]"
+
+echo "--- DEV-241: an approved review with no PR takes the reset path"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 review
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq --arg n "$NOW_S" '.reviewRoute="bot" | .botSentAt=$n | .botReplyAt=$n | .botVerdict="APPROVED" | .reviewApproved=true | .reviewPostedHead="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" | .attempts=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+cp "$F" "$T/approved-no-pr-before-dry"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_PR_LIST_EMPTY=1 "$SFT/bin/recover.sh" --dry > "$T/log/recover-approved-no-pr-dry" 2>&1; rc=$?
+ok "approved review with no PR --dry would reset the claim" "[ $rc = 0 ] && grep -q 'WOULD reset ENG-1: stage review but no PR exists' '$T/log/recover-approved-no-pr-dry'"
+ok "approved review with no PR --dry does not resume review" "! grep -q 'WOULD resume ENG-1' '$T/log/recover-approved-no-pr-dry'"
+ok "approved review with no PR --dry leaves the claim unchanged" "cmp -s '$T/approved-no-pr-before-dry' '$F'"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_PR_LIST_EMPTY=1 "$SFT/bin/recover.sh" > "$T/log/recover-approved-no-pr" 2>&1; rc=$?
+ok "approved review with no PR resets the claim and starts no review worker" "[ $rc = 0 ] && grep -q 'reset ENG-1' '$T/log/recover-approved-no-pr' && grep -q 'reset: stage review but no pull request exists' '$SFT/logs/factory.jsonl' && ! grep -q 'resumed ENG-1' '$T/log/recover-approved-no-pr' && ! grep -q 'orca orchestration worker-start' '$STUB_LOG'"
+ok "approved review with no PR releases the claim" "jq -e '.stage==\"released\"' '$F' >/dev/null"
+
+echo "--- DEV-241: a stale approval still respects a held PR lock"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 review
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq --arg n "$NOW_S" '.reviewRoute="bot" | .botSentAt=$n | .botReplyAt=$n | .botVerdict="APPROVED" | .reviewApproved=true | .reviewPostedHead="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" | .prNumber=5 | .attempts=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/lock.sh" acquire pr-5 "merge-ENG-1" 90
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-stale-held" 2>&1; rc=$?
+ok "stale approval with held PR lock: recover.sh skips the claim" "[ $rc = 0 ] && grep -q 'skip ENG-1: PR 5 is held by a live merge or remediation (stage review)' '$T/log/recover-stale-held'"
+ok "stale approval with held PR lock: no review worker is relaunched and no merge is rerun" "! grep -q 'resumed ENG-1 at review' '$T/log/recover-stale-held' && ! grep -q 'orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'restarted merge' '$T/log/recover-stale-held'"
+ok "stale approval with held PR lock: stage, attempts, approval and route are unchanged" "jq -e '.stage==\"review\" and .attempts==0 and .reviewApproved==true and .reviewRoute==\"bot\"' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5
+
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
 echo "--- DEV-601: a handed-back claim at the attempt limit is not released with needs-human"
 rm -rf "$SFT/state/claims/test-app/ENG-1"
 "$SFT/bin/claimctl.sh" claim ENG-1 || exit 1

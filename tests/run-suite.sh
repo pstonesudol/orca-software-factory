@@ -585,4 +585,44 @@ jq '.models["code-reviewer"]=["no-provider-prefix"]' "$SFT/intake-policy.json" >
 "$V" "$T/bad-model-policy.json" > "$T/log/val582bad" 2>&1; rc=$?
 ok "validate-policy: rejects a model id with no provider prefix" "[ $rc = 1 ] && grep -q '^FAIL  models: every entry is <provider>/<model-id>, and claude/<model>' '$T/log/val582bad'"
 
+# 11. DEV-241: a new review clears an earlier approval on success, and an unknown start clears it too.
+new_claim ENG-230
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/claimctl.sh" set-stage ENG-230 review
+"$SFT/bin/claimctl.sh" set-field ENG-230 reviewApproved true
+"$SFT/bin/claimctl.sh" set-field ENG-230 reviewPostedHead aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+F230="$SFT/state/claims/test-app/ENG-230/state.json"
+rc=0; "$SFT/bin/run.sh" ENG-230 review claude/claude-sonnet-5-6 > "$T/run230.out" 2>&1 || rc=$?
+ok "DEV-241 successful review start: exits 0 and clears the earlier approval" "[ $rc = 0 ] && jq -e '.stage==\"review\" and .reviewApproved==false and .dispatchId==\"disp-run-1\"' '$F230' >/dev/null"
+
+# A definite failure to start preserves the earlier approval because no new reviewer is running.
+new_claim ENG-231
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/claimctl.sh" set-stage ENG-231 review
+"$SFT/bin/claimctl.sh" set-field ENG-231 reviewApproved true
+"$SFT/bin/claimctl.sh" set-field ENG-231 reviewPostedHead aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+F231="$SFT/state/claims/test-app/ENG-231/state.json"
+rc=0; WORKER_FAIL_MODELS="claude/claude-opus-5-6" "$SFT/bin/run.sh" ENG-231 review claude/claude-opus-5-6 > "$T/run231.out" 2>&1 || rc=$?
+ok "DEV-241 clear start failure: exits 1 and preserves the earlier approval" "[ $rc = 1 ] && jq -e '.stage==\"review\" and .reviewApproved==true and .reviewPostedHead==\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" and (has(\"dispatchId\")|not)' '$F231' >/dev/null"
+
+# An unknown start without a dispatch id may still have started a reviewer, so it clears the approval too.
+new_claim ENG-232
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/claimctl.sh" set-stage ENG-232 review
+"$SFT/bin/claimctl.sh" set-field ENG-232 reviewApproved true
+"$SFT/bin/claimctl.sh" set-field ENG-232 reviewPostedHead aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+F232="$SFT/state/claims/test-app/ENG-232/state.json"
+rc=0; WORKER_UNKNOWN_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-232 review claude/claude-sonnet-5-6 > "$T/run232.out" 2>&1 || rc=$?
+ok "DEV-241 unknown start without dispatch: exits 7 and clears the earlier approval" "[ $rc = 7 ] && jq -e '.stage==\"review\" and .reviewApproved==false and (has(\"dispatchId\")|not)' '$F232' >/dev/null"
+
+# An unknown start with a possible live dispatch clears the approval and records the dispatch.
+new_claim ENG-233
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/claimctl.sh" set-stage ENG-233 review
+"$SFT/bin/claimctl.sh" set-field ENG-233 reviewApproved true
+"$SFT/bin/claimctl.sh" set-field ENG-233 reviewPostedHead aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+F233="$SFT/state/claims/test-app/ENG-233/state.json"
+rc=0; WORKER_OUTCOME_UNKNOWN_RECEIPT_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-233 review claude/claude-sonnet-5-6 > "$T/run233.out" 2>&1 || rc=$?
+ok "DEV-241 unknown start with dispatch: exits 7, records the dispatch and clears the earlier approval" "[ $rc = 7 ] && jq -e '.stage==\"review\" and .reviewApproved==false and .dispatchId==\"disp-unknown-1\"' '$F233' >/dev/null"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

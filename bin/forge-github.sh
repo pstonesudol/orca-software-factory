@@ -9,7 +9,7 @@
 _fg_gh_names() { case "$1" in
   number) echo number;; url) echo url;; state) echo state;; title) echo title;; body) echo body;;
   headSha) echo headRefOid;; headBranch) echo headRefName;; baseBranch) echo baseRefName;;
-  labels) echo labels;; mergedAt) echo mergedAt;; mergeCommitSha) echo mergeCommit;;
+  labels) echo labels;; mergedAt) echo mergedAt;; createdAt) echo createdAt;; mergeCommitSha) echo mergeCommit;;
   files) echo files;; mergeable) echo "mergeStateStatus mergeable";;
   isFork) echo isCrossRepository;; canPush) echo maintainerCanModify;; isDraft) echo isDraft;;
   *) echo "";;
@@ -17,7 +17,7 @@ esac; }
 _fg_gh_jq() { case "$1" in
   number) echo ".number";; url) echo ".url";; state) echo "(.state|ascii_downcase)";;
   title) echo ".title";; body) echo ".body";; headSha) echo ".headRefOid";; headBranch) echo ".headRefName";;
-  baseBranch) echo ".baseRefName";; labels) echo "[.labels[].name]";; mergedAt) echo ".mergedAt";;
+  baseBranch) echo ".baseRefName";; labels) echo "[.labels[].name]";; mergedAt) echo ".mergedAt";; createdAt) echo ".createdAt";;
   # "// empty" inside an object value is the empty generator: when mergeCommit is null (every open, unmerged PR) the whole
   # {...} object this expression sits in produces no output at all, not a null field. Use "// null" so the field is always
   # present, just null when there is no merge commit yet.
@@ -99,20 +99,36 @@ forge_github_checks() { # REPO NUM -> [{name,state: pass|fail|pending|other,at: 
   # This is the merge gate (bin/merge.sh), so it uses exactly the call and the result list merge.sh used before this layer
   # existed: gh pr view --json statusCheckRollup (not "gh pr checks", which removes older duplicate check runs for the
   # same name that statusCheckRollup still lists, and buckets ACTION_REQUIRED as a failure instead of leaving it for
-  # wait_ci to wait out). pass: conclusion SUCCESS. fail: the three results that already made wait_ci fail fast (FAILURE,
-  # CANCELLED, TIMED_OUT). pending: no conclusion yet (still running or queued). other: every other terminal conclusion
-  # (ACTION_REQUIRED, NEUTRAL, SKIPPED, STALE, ...), which checks_ok treats the same as pending (not a pass, not a
-  # fail-fast), exactly like the old code's "loop until timeout" fallback for anything that was not literally SUCCESS.
+  # wait_ci to wait out). pass: conclusion SUCCESS. fail: the terminal results that already made wait_ci fail fast
+  # (FAILURE, CANCELLED, TIMED_OUT, and ERROR from a commit status). pending: no conclusion yet (still running or
+  # queued), an in progress check run whose conclusion is an empty string, or a pending commit status. other: every
+  # other terminal conclusion (ACTION_REQUIRED, NEUTRAL, SKIPPED, STALE, ...), which checks_ok treats the same as
+  # pending (not a pass, not a fail-fast), exactly like the old code's "loop until timeout" fallback for anything that
+  # was not literally SUCCESS. A StatusContext entry (a commit status, not a check run) has no conclusion or status:
+  # its result is in .state, so read the first non-null, non-empty of conclusion, status and state.
   # at is when the run began (startedAt, falling back to createdAt), never completedAt: ordering runs by finish time lets
   # an older run that finished late override a newer one and turn a real failure into a false green. GitHub reports the
   # zero timestamp "0001-01-01T00:00:00Z" for fields it has not set (completedAt on an unfinished check run), so the
   # zero value is treated as missing, never as a real time.
   gh pr view "$2" -R "$1" --json statusCheckRollup --jq \
-    '[.statusCheckRollup[] | {name: (.name // .context // "?"), state: ((.conclusion // .status) as $v |
+    '[.statusCheckRollup[] | {name: (.name // .context // "?"), state: (([.conclusion, .status, .state] | map(select(. != null and . != "")) | .[0]) as $v |
       if $v=="SUCCESS" then "pass"
-      elif ($v=="FAILURE" or $v=="CANCELLED" or $v=="TIMED_OUT") then "fail"
+      elif ($v=="FAILURE" or $v=="CANCELLED" or $v=="TIMED_OUT" or $v=="ERROR") then "fail"
       elif ($v==null or $v=="IN_PROGRESS" or $v=="QUEUED" or $v=="PENDING" or $v=="WAITING" or $v=="REQUESTED" or $v=="EXPECTED") then "pending"
       else "other" end), at: ([.startedAt, .createdAt] | map(select(. != null and . != "" and . != "0001-01-01T00:00:00Z")) | first // null)}]'
+}
+
+forge_github_commit_status() { # REPO SHA CONTEXT -> pass|fail|pending|none
+  local raw rc out
+  raw=$(gh api "repos/$1/commits/$2/status"); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  out=$(printf '%s' "$raw" | jq -r --arg c "$3" '
+    ([.statuses[]? | select(.context == $c) | .state] | last) as $s |
+    if $s == null then "none"
+    elif $s == "success" then "pass"
+    elif ($s == "failure" or $s == "error") then "fail"
+    else "pending" end') || return 1
+  printf '%s\n' "$out"
 }
 
 forge_github_diff() { gh pr diff "$2" -R "$1"; }
@@ -269,6 +285,73 @@ forge_github_repo_info() { # REPO -> {defaultBranch, permission, mergePipelines,
 forge_github_auth_check() { gh auth status >/dev/null 2>&1; }
 forge_github_whoami() { gh api user --jq .login; }
 
+forge_github_pr_commits() { # REPO NUM -> [{sha,parents,message,committedAt}]
+  local out rc
+  # The pull commits endpoint is the only one that reports each commit's parents; --paginate --jq emits one object per
+  # line across every page, which jq -s reassembles into one array after gh's own exit code has been checked.
+  out=$(gh api "repos/$1/pulls/$2/commits" --paginate --jq \
+    '.[] | {sha, parents: [.parents[].sha], message: .commit.message, committedAt: (.commit.committer.date // .commit.author.date // null)}')
+  rc=$?
+  [ $rc -eq 0 ] || return $rc
+  printf '%s\n' "$out" | jq -s '.'
+}
+
+forge_github_ci_runs() { # REPO NUM -> [{id,name,createdAt,startedAt,completedAt,headSha,conclusion,jobs:[{id,name,createdAt,startedAt,completedAt,conclusion}]}]
+  local repo=$1 num=$2 view rc branch sha isfork query runid jobs out n i
+  view=$(cr_view "$repo" "$num" "headBranch,headSha,isFork"); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  branch=$(printf '%s\n' "$view" | jq -r '.headBranch // empty'); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  [ -n "$branch" ] || { echo "forge-github: pull request $num has no head branch" >&2; return 1; }
+  sha=$(printf '%s\n' "$view" | jq -r '.headSha // empty'); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  isfork=$(printf '%s\n' "$view" | jq -r '.isFork // false'); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  # A fork pull request's head branch lives in the fork, not this repository: querying this repository by a branch name
+  # like "main" would return the base repository's own runs. Use the pull request's head sha for a fork instead, and
+  # keep only runs on that sha. URL-encode a branch name so a slash or other reserved character cannot change the query.
+  if [ "$isfork" = true ]; then
+    [ -n "$sha" ] || { echo "forge-github: pull request $num has no head sha" >&2; return 1; }
+    query="head_sha=$sha&per_page=100"
+  else
+    query="branch=$(printf '%s' "$branch" | jq -Rsr @uri)&per_page=100"
+  fi
+  out=$(gh api "repos/$repo/actions/runs?$query" --paginate --jq \
+    '.workflow_runs[] | {id, name, createdAt: .created_at, startedAt: .run_started_at, completedAt: (.completed_at // .updated_at // null), headSha: .head_sha, conclusion: .conclusion}')
+  rc=$?
+  [ $rc -eq 0 ] || return $rc
+  out=$(printf '%s\n' "$out" | jq -s '.') || return 1
+  if [ "$isfork" = true ]; then
+    out=$(printf '%s' "$out" | jq -c --arg sha "$sha" '[.[] | select(.headSha == $sha)]') || return 1
+  fi
+  n=$(printf '%s' "$out" | jq 'length') || return 1
+  # Runner queue wait comes from each job's own started_at minus created_at: a run's run_started_at is recorded when
+  # the run begins, before a runner is assigned, and on a re-run it still carries the original run's creation gap.
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    runid=$(printf '%s' "$out" | jq -r ".[$i].id // empty") || return 1
+    [ -n "$runid" ] || { echo "forge-github: a workflow run of pull request $num has no id" >&2; return 1; }
+    jobs=$(gh api "repos/$repo/actions/runs/$runid/jobs?per_page=100" --paginate --jq \
+      '.jobs[] | {id, name, createdAt: .created_at, startedAt: (.started_at // null), completedAt: (.completed_at // null), conclusion: (.conclusion // null)}')
+    rc=$?
+    [ $rc -eq 0 ] || return $rc
+    jobs=$(printf '%s\n' "$jobs" | jq -s '.') || return 1
+    out=$(printf '%s' "$out" | jq -c --argjson i "$i" --argjson j "$jobs" '.[$i].jobs=$j') || return 1
+    i=$((i+1))
+  done
+  printf '%s\n' "$out"
+}
+
+forge_github_label_events() { # REPO NUM LABEL -> [{label,action,at}]
+  local out rc
+  # Filter the label after slurping, with --arg, so a label name can never become part of the jq program text.
+  out=$(gh api "repos/$1/issues/$2/events" --paginate --jq \
+    '.[] | select(.event == "labeled" or .event == "unlabeled") | {label: (.label.name // null), action: .event, at: .created_at}')
+  rc=$?
+  [ $rc -eq 0 ] || return $rc
+  printf '%s\n' "$out" | jq -s --arg label "$3" '[.[] | select(.label == $label)]'
+}
+
 # ---- writes ----
 forge_github_create() { gh pr create -R "$1" --base "$2" --head "$3" --title "$4" --body-file "$5"; }
 
@@ -292,8 +375,8 @@ forge_github_update_from_base() { # REPO NUM -> prints updated or conflict on ex
 }
 
 # EXPECTED_HEAD_SHA is required, not optional: it is the exact commit bin/merge.sh already verified clean, reviewed and
-# approved, never read fresh here, and gh's own --match-head-commit refuses the merge if the head has moved since.
-# Keep gh's exit code: piping straight into tail would report tail's own 0 and hide a refused merge from bin/merge.sh.
+# preMergeStatus-gated, never read fresh here, and gh's own --match-head-commit refuses the merge if the head has moved
+# since. Keep gh's exit code: piping straight into tail would report tail's own 0 and hide a refused merge from bin/merge.sh.
 forge_github_squash_merge() { # REPO NUM SUBJECT BODY EXPECTED_HEAD_SHA
   local sha="${5:-}" out rc
   if ! [[ "$sha" =~ ^[0-9a-f]+$ ]]; then

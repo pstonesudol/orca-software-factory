@@ -3,7 +3,7 @@
 #
 #   start  KEY PR                 bot route: message the Code Reviewer bot with the PR number, head sha, plan path and checklist.
 #                                 Records reviewRoute, botMsgId, botChatId, botSentAt, botHead on the claim and logs it.
-#                                 Exit 0 request sent, 2 refused because the PR conflicts with or is behind its base (no
+#                                 Exit 0 request sent, 2 refused because the PR conflicts with its base (no
 #                                   request sent, claim review fields untouched), 5 busy (another path holds the per-ticket
 #                                   claim lock; no request is sent, retry start on the next sweep), 6 stopped (the claim's
 #                                   reviewRounds.stop is true at the review round limit; no request is sent and the claim
@@ -55,14 +55,22 @@ case $CMD in
     log "$K" review "STOP: $K is at the review round limit, no review requested (question: $QF)"
     exit 6
   fi
-  ST=$(merge_state_pr "$REPO_GH" "$PR")
+  MST_INFO=$(merge_state_pr_detail "$REPO_GH" "$PR")
+  ST=${MST_INFO%% *}; ST_SRC=${MST_INFO#* }
+  BEHIND_LOG="behind the base but merges cleanly; proceeding to request a review"
   case "$ST" in
     conflict) REMEDY="refusing to request a review for $K: PR $PR conflicts with $BASE_BRANCH (state: conflict). No review was requested. Run the conflict step first (bin/run.sh $K fix <model>, the pr-maintenance stage), then run bin/review-stage.sh start $K $PR again.";;
-    behind) REMEDY="refusing to request a review for $K: PR $PR is behind $BASE_BRANCH (state: behind). No review was requested. Run the update-branch step first (bin/run.sh $K fix <model>, the pr-maintenance stage, updates the branch from $BASE_BRANCH and pushes), then run bin/review-stage.sh start $K $PR again.";;
+    behind)
+      if [ "$FORGE" = gitlab ] && [ "$ST_SRC" = diff_base ]; then
+        REMEDY="PR $PR is behind $BASE_BRANCH (state: behind) and may still conflict; conflicts are still checked at merge time. Requesting the review anyway."
+        BEHIND_LOG="behind the base and may still conflict; conflicts are still checked at merge time; proceeding to request a review"
+      else
+        REMEDY="PR $PR is behind $BASE_BRANCH (state: behind) but merges cleanly; requesting the review anyway."
+      fi;;
     unknown) REMEDY="mergeability of PR $PR could not be read after 3 reads (state: unknown); requesting the review anyway.";;
     *) REMEDY="";;
   esac
-  refuse_if_unmergeable "$K" "$ST" "request a review" "$REMEDY"
+  refuse_if_unmergeable "$K" "$ST" "request a review" "$REMEDY" "$BEHIND_LOG"
   HEAD=$(retry cr_view "$REPO_GH" "$PR" headSha | jq -r .headSha)
   W=$(worktree_of "$K"); PLAN="${FACTORY_PLAN_PATH:-$W/FACTORY_PLAN.md}"
   ALLOWED=$(jq -r '.models["code-reviewer"]|join(", ")' "$POL")
@@ -97,15 +105,15 @@ Mark each finding as blocking or non-blocking. Include every blocking finding in
 EOT
   if [ -n "$DIGEST" ]; then printf '\n%s\n' "$DIGEST" >> "$BODY"; fi
   # Capture the previous review state so a failed send can restore it exactly.
-  PRIOR=$(jq -c '{reviewRoute, botReplyAt, botVerdict, botModel, botMsgId, botChatId, botSentAt, botHead, reviewPostedHead, reviewPostedAt} | with_entries(select(.value != null))' "$F")
-  # Reset the reply state, mark the request in flight and stamp the fresh send time
+  PRIOR=$(jq -c '{reviewRoute, reviewApproved, botReplyAt, botVerdict, botModel, botMsgId, botChatId, botSentAt, botHead, reviewPostedHead, reviewPostedAt} | with_entries(select(.value != null))' "$F")
+  # Reset the reply state and any earlier approval, mark the request in flight and stamp the fresh send time
   # in one atomic update, before the send, so a concurrent check or recover never
-  # sees the previous request's bot route with an expired botSentAt. Clear the
-  # posted-review marker so an explicit new request for the same head is not ignored.
+  # sees the previous request's bot route with an expired botSentAt or a stale approval.
+  # Clear the posted-review marker so an explicit new request for the same head is not ignored.
   NOW=$(date -u +%FT%TZ)
   jq --arg n "$NOW" --arg h "$HEAD" '
     del(.botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId, .reviewPostedHead, .reviewPostedAt)
-    | .reviewRoute="bot" | .botSentAt=$n | .botHead=$h
+    | .reviewRoute="bot" | .botSentAt=$n | .botHead=$h | .reviewApproved=false
   ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
   OUT=$(orca orchestration send --to "bot:$BOT" --chat new --type question --subject "Code review for $K PR $PR head ${HEAD:0:7}" --body-file "$BODY" --json 2>&1)
   MID=$(echo "$OUT" | jq -r '.result.messageId // empty'); CID=$(echo "$OUT" | jq -r '.result.chatId // .result.chat // empty')
@@ -113,7 +121,7 @@ EOT
     # Restore the captured state atomically: no request is in flight, and any
     # earlier review metadata must not be lost to a transient send failure.
     jq --argjson p "$PRIOR" '
-      del(.reviewRoute, .botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId, .botSentAt, .botHead, .reviewPostedHead, .reviewPostedAt) + $p
+      del(.reviewRoute, .reviewApproved, .botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId, .botSentAt, .botHead, .reviewPostedHead, .reviewPostedAt) + $p
     ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
     echo "send failed: $OUT" | head -3; log "$K" review "bot review request FAILED to send"; exit 1
   fi

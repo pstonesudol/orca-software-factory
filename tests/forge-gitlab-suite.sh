@@ -45,7 +45,7 @@ case "$*" in
     [ -n "$STUB_ALLOW_MAINTAINER" ] && EXTRA="$EXTRA,\"allow_maintainer_to_push\":$STUB_ALLOW_MAINTAINER"
     [ -n "$STUB_DRAFT" ] && EXTRA="$EXTRA,\"draft\":$STUB_DRAFT"
     [ -n "$STUB_WIP" ] && EXTRA="$EXTRA,\"work_in_progress\":$STUB_WIP"
-    echo '{"iid":5,"state":"'"${STUB_MRSTATE:-opened}"'","title":"t","description":"b","source_branch":"factory/ENG-1","target_branch":"main","web_url":"https://gitlab.example.com/acme/storefront/-/merge_requests/5","labels":'"${STUB_LABELS_JSON:-[]}"',"detailed_merge_status":"'"$DMS"'","merged_at":null,"merge_commit_sha":'"$MCOBJ"',"sha":"'"${STUB_HEADSHA:-abc123}"'","head_pipeline":'"$HP"',"diff_refs":{"base_sha":"'"$BASESHA"'"}'"$EXTRA"'}'
+    echo '{"iid":5,"state":"'"${STUB_MRSTATE:-opened}"'","title":"t","description":"b","created_at":"2026-01-01T00:00:00Z","source_branch":"factory/ENG-1","target_branch":"main","web_url":"https://gitlab.example.com/acme/storefront/-/merge_requests/5","labels":'"${STUB_LABELS_JSON:-[]}"',"detailed_merge_status":"'"$DMS"'","merged_at":null,"merge_commit_sha":'"$MCOBJ"',"sha":"'"${STUB_HEADSHA:-abc123}"'","head_pipeline":'"$HP"',"diff_refs":{"base_sha":"'"$BASESHA"'"}'"$EXTRA"'}'
     exit 0;;
   "api projects/acme%2Fstorefront/merge_requests/5?include_rebase_in_progress=true --hostname gitlab.example.com")
     [ "$STUB_STATUS_READ_FAIL" = 1 ] && { echo "stub status read failure" >&2; exit 1; }
@@ -59,10 +59,22 @@ case "$*" in
     echo '{"name":"main","commit":{"id":"'"${STUB_TARGET_HEAD:-${STUB_BASE_SHA:-basesha000}}"'"}}'
     exit 0;;
   "api projects/acme%2Fstorefront/merge_requests?per_page=100&state=opened --hostname gitlab.example.com --paginate --output ndjson")
-    RAW="$STUB_LIST_JSON"; [ -n "$RAW" ] || RAW='[{"iid":5,"state":"opened","title":"t"}]'
+    RAW="$STUB_LIST_JSON"; [ -n "$RAW" ] || RAW='[{"iid":5,"state":"opened","title":"t","created_at":"2026-01-01T00:00:00Z"}]'
     echo "$RAW" | jq -c '.[]'; exit 0;;
   "api projects/acme%2Fstorefront/merge_requests?per_page=2&state=opened --hostname gitlab.example.com")
     echo "$STUB_LIST_JSON" | jq -c '.[0:2]'; exit 0;;
+  "api projects/acme%2Fstorefront/merge_requests?per_page=100&page=1&state=opened --hostname gitlab.example.com")
+    jq -nc '[range(0;100) | {iid: (.+1), state:"opened", title:"t"}]'; exit 0;;
+  "api projects/acme%2Fstorefront/merge_requests?per_page=100&page=2&state=opened --hostname gitlab.example.com")
+    jq -nc '[range(0;60) | {iid: (.+101), state:"opened", title:"t"}]'; exit 0;;
+  "api projects/acme%2Fstorefront/merge_requests/5/resource_label_events?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    [ "$STUB_LABEL_EVENTS_FAIL" = 1 ] && { echo "stub label events failure" >&2; exit 1; }
+    RAW="$STUB_LABEL_EVENTS_JSON"; [ -n "$RAW" ] || RAW='[{"action":"add","label":{"name":"merge-approved"},"created_at":"2026-01-02T00:00:00Z"},{"action":"remove","label":{"name":"merge-approved"},"created_at":"2026-01-03T00:00:00Z"},{"action":"add","label":{"name":"other"},"created_at":"2026-01-03T01:00:00Z"}]'
+    echo "$RAW" | jq -c '.[]'; exit 0;;
+  "api projects/acme%2Fstorefront/merge_requests/5/pipelines?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
+    [ "$STUB_MR_PIPELINES_FAIL" = 1 ] && { echo '{"message":"403 Forbidden"}' >&2; exit 1; }
+    RAW="$STUB_MR_PIPELINES_JSON"; [ -n "$RAW" ] || RAW='[{"id":900,"iid":12,"sha":"abc123","status":"success","source":"push","created_at":"2026-01-02T00:00:00Z","updated_at":"2026-01-02T00:20:00Z"}]'
+    echo "$RAW" | jq -c '.[]'; exit 0;;
   "api projects/acme%2Fstorefront/pipelines/900/jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
     [ "$STUB_JOBS_FAIL" = 1 ] && { echo "stub jobs failure" >&2; exit 1; }
     echo "${STUB_JOBS_JSON:-[]}" | jq -c '.[]'; exit 0;;
@@ -238,6 +250,29 @@ ok "cr_list with --limit returns at most that many results" "[ \"\$(echo \"\$OUT
 ok "cr_list with --limit asks for exactly one page, never --paginate" "grep -q 'per_page=2&state=opened' '$STUB_LOG' && ! grep -q -- '--paginate' '$STUB_LOG'"
 OUT=$(STUB_LIST_JSON='[{"iid":5,"state":"opened","title":"t"}]' run "cr_list $REPO number,state,title --state open")
 ok "cr_list without --limit paginates and maps/lowercases state" "echo \"\$OUT\" | jq -e '.[0].number==5 and .[0].state==\"open\"' >/dev/null"
+OUT=$(run "cr_list $REPO number --state open --limit 150")
+ok "cr_list with --limit above 100 paginates in pages of 100 instead of silently truncating" "echo \"\$OUT\" | jq -e 'length==150 and .[149].number==150' >/dev/null && grep -q 'merge_requests?per_page=100&page=1&state=opened' '$STUB_LOG' && grep -q 'merge_requests?per_page=100&page=2&state=opened' '$STUB_LOG' && ! grep -q 'page=3' '$STUB_LOG'"
+OUT=$(run "cr_list $REPO number --state open --limit 120")
+ok "cr_list with --limit 120 trims the pages it fetched to exactly 120" "echo \"\$OUT\" | jq -e 'length==120 and .[119].number==120' >/dev/null"
+OUT=$(run "cr_list $REPO number --state open --limit 200")
+ok "cr_list stops at a short page and never asks for a further page" "echo \"\$OUT\" | jq -e 'length==160 and .[159].number==160' >/dev/null && ! grep -q 'page=3' '$STUB_LOG'"
+
+echo "--- createdAt and the merge metrics reads"
+OUT=$(run "cr_view $REPO 5 createdAt")
+ok "cr_view maps createdAt from created_at" "echo \"\$OUT\" | jq -e '.createdAt==\"2026-01-01T00:00:00Z\"' >/dev/null"
+OUT=$(STUB_LIST_JSON='[{"iid":5,"state":"opened","created_at":"2026-01-01T00:00:00Z"}]' run "cr_list $REPO number,createdAt --state open --limit 2")
+ok "cr_list maps createdAt from created_at" "echo \"\$OUT\" | jq -e '.[0].createdAt==\"2026-01-01T00:00:00Z\"' >/dev/null"
+OUT=$(run "cr_label_events $REPO 5 merge-approved")
+ok "cr_label_events reads resource_label_events and filters the requested label" "echo \"\$OUT\" | jq -e 'length==2 and .[0].label==\"merge-approved\" and .[0].action==\"labeled\" and .[0].at==\"2026-01-02T00:00:00Z\" and .[1].action==\"unlabeled\"' >/dev/null && grep -q 'merge_requests/5/resource_label_events' '$STUB_LOG'"
+rc=0; STUB_LABEL_EVENTS_FAIL=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_label_events $REPO 5 merge-approved" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed cr_label_events call propagates failure" "[ $rc -ne 0 ]"
+OUT=$(run "cr_ci_runs $REPO 5")
+ok "cr_ci_runs returns the merge request pipelines with startedAt null and jobs empty" "echo \"\$OUT\" | jq -e 'length==1 and .[0].id==900 and .[0].createdAt==\"2026-01-02T00:00:00Z\" and .[0].startedAt==null and .[0].jobs==[] and .[0].headSha==\"abc123\" and .[0].conclusion==\"success\"' >/dev/null && grep -q 'merge_requests/5/pipelines' '$STUB_LOG'"
+rc=0; STUB_MR_PIPELINES_FAIL=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_ci_runs $REPO 5; rc=\$?; . '$D/bin/forge.sh'; echo \$rc \$FG_CI_REFUSED" >"$T/out" 2>"$T/err" || rc=$?
+ok "a GitLab pipelines 403 returns the dedicated FG_CI_REFUSED exit code" "[ $rc = 0 ] && [ \"\$(cat '$T/out')\" = '6 6' ]"
+# cr_pr_commits of merge requests has no equivalent on GitLab
+OUT=$(FORGE=gitlab bash -c ". '$D/bin/forge.sh'; cr_pr_commits $REPO 5; rc=\$?; echo \$rc \$FG_UNSUPPORTED" 2>"$T/err")
+ok "cr_pr_commits returns the unsupported exit code FG_UNSUPPORTED" "[ \"\$OUT\" = '5 5' ]"
 
 echo "--- cr_diff (item 1, round 8): raw_diffs is the primary source (complete, with index lines; merge_requests/:iid/diffs"
 echo "    leaves \"diff\" empty and has no index lines for a collapsed or too_large file, which this hashes for an earlier review's"
@@ -395,6 +430,10 @@ ok "only the discussion with a resolvable, unresolved note counts (one of three)
 rc=0; STUB_DISC_FAIL=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_unresolved_threads $REPO 5" >/dev/null 2>"$T/err" || rc=$?
 ok "a failed discussions call propagates failure" "[ $rc -ne 0 ]"
 ok "item 4 (round 9): the reason is printed on stderr" "[ -s '$T/err' ]"
+
+echo "--- cr_commit_status is unsupported on GitLab and says so"
+rc=0; OUT=$(bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_commit_status $REPO abc123 'tests macOS'" 2>"$T/err") || rc=$?
+ok "cr_commit_status exits nonzero with a clear stderr message on GitLab" "[ $rc -ne 0 ] && [ -z \"\$OUT\" ] && grep -q 'commit status contexts are not supported on GitLab' '$T/err'"
 
 echo "--- cr_label_list, cr_repo_info (permission from access_level), cr_auth_check, cr_whoami (per host)"
 OUT=$(run "cr_label_list $REPO")

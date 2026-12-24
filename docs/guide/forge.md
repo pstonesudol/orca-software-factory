@@ -24,8 +24,9 @@ Software Factory runs its scripts from (a GitHub checkout); `glab api ... --host
 all, so nothing in this layer depends on the caller's current directory. The merge endpoint (`PUT
 .../merge_requests/:iid/merge`) is always sent `squash: true` and the exact reviewed `sha`, with no
 `merge_when_pipeline_succeeds` field at all (there is no auto-merge any more, now that this is a plain API call
-instead of glab's own CLI, which defaulted it on in 1.134.0), to pin the merge to the commit that was reviewed, which
-GitHub's `gh pr merge` already does implicitly through the merge queue's own re-checks. GitLab's `/merge` note is a
+instead of glab's own CLI, which defaulted it on in 1.134.0), to pin the merge to the commit that was reviewed;
+on GitHub `bin/merge.sh` passes the verified head to `gh pr merge --match-head-commit`, and both forges refuse
+(exit 6) when the head moves after the `preMergeStatus` gate passed. GitLab's `/merge` note is a
 built-in quick action that
 merges the request on its own, so `merge.approval.command` defaults to a plain word (`factory-approve`) on a GitLab
 repository instead of GitHub's default `/merge`. The command can also be set per repository

@@ -8,12 +8,14 @@ permissions:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
-# Pull requests are tested on Linux, because few macOS machines run at once. A push to main runs the same suites jobs on
-# macOS, where the live factory runs. Each suites job runs the script syntax check before the test suites.
+# Every push to a pull request and to main runs the suites jobs on Linux, because few macOS machines run at once. A full
+# macOS run happens before a merge through ci-macos.yml, on the label that bin/merge.sh adds inside the merge queue lock.
+# Each suites job runs the script syntax check before the test suites. The formula job is the exception: Homebrew is
+# macOS only, so it runs on macOS for pull requests too and is one extra macOS runner per pull request.
 jobs:
   suites:
     name: suites ${{ matrix.shard }}
-    runs-on: ${{ github.event_name == 'push' && 'macos-latest' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -44,9 +46,54 @@ jobs:
             bash "$s" || { echo "FAILED: $s"; failed=1; }
           done <<< "$plan"
           exit "$failed"
+  formula:
+    name: formula
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build the archive and generate the formula
+        run: |
+          set -eo pipefail
+          v="$(cat VERSION)"
+          bash scripts/release-archive.sh --version "$v" --commit "$(git rev-parse HEAD)" --out dist
+          sha="$(shasum -a 256 "dist/orca-factory-$v.tar.gz" | cut -d' ' -f1)"
+          bash scripts/brew-formula.sh --version "$v" --url "file://$PWD/dist/orca-factory-$v.tar.gz" --sha256 "$sha" --out "$RUNNER_TEMP/orca-factory.rb"
+          ruby -c "$RUNNER_TEMP/orca-factory.rb"
+      - name: Install and test the formula
+        run: |
+          set -eo pipefail
+          v="$(cat VERSION)"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/xdg"
+          # Homebrew 7 loads formulae by name only, so install from a temporary local tap.
+          tap="$RUNNER_TEMP/tap"
+          mkdir -p "$tap/Formula"
+          cp "$RUNNER_TEMP/orca-factory.rb" "$tap/Formula/orca-factory.rb"
+          git -C "$tap" init -q -b main
+          git -C "$tap" config user.email ci@example.com
+          git -C "$tap" config user.name CI
+          git -C "$tap" add Formula/orca-factory.rb
+          git -C "$tap" commit -q -m "orca-factory formula"
+          brew tap test/orca-factory-test "$tap"
+          [ ! -e "$HOME/.orca/software-factory" ]
+          brew install --formula --build-from-source test/orca-factory-test/orca-factory
+          brew test test/orca-factory-test/orca-factory
+          out="$(orca-factory version)"
+          echo "$out"
+          printf '%s\n' "$out" | grep -qF "orca-factory $v"
+          [ ! -e "$HOME/.orca/software-factory" ]
+          test -L "$(brew --prefix)/bin/orca-factory"
+      - name: Uninstall the formula
+        if: always()
+        run: |
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/xdg"
+          brew uninstall --formula orca-factory || true
+          brew untap test/orca-factory-test || true
   tests:
     name: tests
-    needs: [suites]
+    needs: [suites, formula]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10

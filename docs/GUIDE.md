@@ -24,6 +24,10 @@ See [guide/layout.md](guide/layout.md#ofs-folder).
 
 See [guide/scoring.md](guide/scoring.md#scoring-phase-1-advisory).
 
+## Merge speed report
+
+See [guide/scoring.md](guide/scoring.md#merge-speed-report).
+
 ## Watched pull requests
 
 See [guide/watched-pull-requests.md](guide/watched-pull-requests.md#watched-pull-requests).
@@ -95,6 +99,10 @@ See [guide/multi-project.md](guide/multi-project.md#shared-versus-per-project).
 ## Adding another Linear project and GitHub repo
 
 See [guide/multi-project.md](guide/multi-project.md#adding-another-linear-project-and-github-repo).
+
+## Intake pause and one-command update
+
+See [guide/installer.md](guide/installer.md#intake-pause-and-one-command-update).
 
 ## Caveats
 

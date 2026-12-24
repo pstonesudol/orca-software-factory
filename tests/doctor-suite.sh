@@ -123,6 +123,23 @@ ok "healthy install: snapshot matches clone HEAD and no stale-install warnings" 
 VER=$(sed -n '1p' "$D/VERSION")
 ok "healthy install prints the installed and clone factory version and passes the version check" "grep -q '^      factory version: installed $VER, this clone $VER\$' '$T/log/doc.out' && grep -q '^PASS  installed factory version matches this clone ($VER)\$' '$T/log/doc.out'"
 
+echo "--- DEV-588: doctor reports the intake pause"
+PAUSE_FILE="$SFT/state/intake-pause.json"
+rc=$(doc --offline)
+ok "not paused: doctor prints PASS intake is not paused" "[ $rc = 0 ] && grep -q '^PASS  intake is not paused\$' '$T/log/doc.out'"
+future=$(epoch_to_iso $(( $(date -u +%s) + 600 )))
+printf '{"owner":"doc-owner","reason":"checking","setAt":"%s","expiresAt":"%s"}\n' "$future" "$future" > "$PAUSE_FILE"
+SP=$(snap); rc=$(doc --offline)
+ok "paused: doctor WARNs with owner, expiry and reason" "[ $rc = 0 ] && grep -qF \"WARN  intake is paused by doc-owner until $future (checking)\" '$T/log/doc.out'"
+ok "paused: doctor is read only and never clears the pause file" "[ \"\$(snap)\" = '$SP' ] && [ -f '$PAUSE_FILE' ]"
+past=$(utc_ago 5 M)
+printf '{"owner":"doc-owner","reason":"old","setAt":"%s","expiresAt":"%s"}\n' "$past" "$past" > "$PAUSE_FILE"
+SP=$(snap); rc=$(doc --offline)
+ok "expired: doctor WARNs naming the expiry and does not clear the file" "[ $rc = 0 ] && grep -q \"WARN  intake pause expired at $past\" '$T/log/doc.out' && [ -f '$PAUSE_FILE' ] && [ \"\$(snap)\" = '$SP' ]"
+rm -f "$PAUSE_FILE"
+rc=$(doc --offline)
+ok "after clearing the pause doctor prints PASS intake is not paused again" "[ $rc = 0 ] && grep -q '^PASS  intake is not paused\$' '$T/log/doc.out'"
+
 echo "--- stale install warnings"
 SNAP_FILE="$SFT/snapshot/manifest.json"; cp "$SNAP_FILE" "$T/manifest.keep"
 jq '.templateCommit="0000000000000000000000000000000000000000"' "$SNAP_FILE" > "$T/snap.tmp" && mv "$T/snap.tmp" "$SNAP_FILE"
