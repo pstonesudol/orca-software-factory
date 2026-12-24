@@ -24,8 +24,12 @@ if [ "$1" = pr ] && [ "$2" = create ]; then
     [ "$prev" = --body-file ] && [ -n "${STUB_PR_BODY:-}" ] && cp "$a" "$STUB_PR_BODY"
     prev=$a
   done
-  [ "${STUB_PR_CREATE_NOISE:-0}" = 1 ] && echo "hint: gh detected an AI agent" >&2
+  if [ "${STUB_PR_CREATE_FAIL:-0}" = 1 ]; then
+    echo "gh: HTTP 500 could not create pull request" >&2
+    exit 1
+  fi
   echo "https://github.com/acme/test-app/pull/1"
+  [ "${STUB_PR_CREATE_NOISE:-0}" = 1 ] && echo "hint: gh detected an AI agent" >&2
 fi
 exit 0
 EOF
