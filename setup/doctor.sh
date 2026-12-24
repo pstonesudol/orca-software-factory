@@ -117,6 +117,26 @@ if [ -x "$HERE/validate-policy.sh" ]; then
 else wrn "setup/validate-policy.sh not found next to doctor.sh; skipping the policy check"; fi
 if jq -e . "$P" >/dev/null 2>&1; then
   ENABLED=$(jq -r .enabled "$P"); [ "$ENABLED" = "true" ] && wrn "the factory is ENABLED (master switch on)" || ok "the master switch is off (enabled false)"
+  PAUSE_F="$SF/state/intake-pause.json"
+  if [ -f "$PAUSE_F" ]; then
+    POWNER=$(jq -r 'if (.owner|type)=="string" then .owner else "" end' "$PAUSE_F" 2>/dev/null)
+    PEXP=$(jq -r 'if (.expiresAt|type)=="string" then .expiresAt else "" end' "$PAUSE_F" 2>/dev/null)
+    PREASON=$(jq -r 'if (.reason|type)=="string" then .reason else "" end' "$PAUSE_F" 2>/dev/null)
+    PEXP_EPOCH=""
+    case "$PEXP" in
+      [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z)
+        PEXP_EPOCH=$(date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$PEXP" +%s 2>/dev/null || date -u -d "$PEXP" +%s 2>/dev/null);;
+    esac
+    if [ -z "$POWNER" ] || [ -z "$PEXP" ] || [ -z "$PEXP_EPOCH" ]; then
+      wrn "intake pause file is unreadable or incomplete: $PAUSE_F"
+    elif [ "$PEXP_EPOCH" -le "$(date -u +%s)" ]; then
+      wrn "intake pause expired at $PEXP (will clear on next read)"
+    else
+      wrn "intake is paused by $POWNER until $PEXP ($PREASON)"
+    fi
+  else
+    ok "intake is not paused"
+  fi
   [ "$(jq -r .merge.allowBotMerge "$P")" = "false" ] && ok "bots cannot merge (allowBotMerge false)" || wrn "bots MAY merge (allowBotMerge true); make sure that is intended"
   OI=$(jq -r 'if (.overlap | type) == "object" then ([.overlap.ignore[]? | select(type == "string" and length > 0)] | join(", ")) else "" end' "$P" 2>/dev/null)
   echo "      overlap.ignore: ${OI:-none}"

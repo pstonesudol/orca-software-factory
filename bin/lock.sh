@@ -5,8 +5,8 @@
 # lock.sh show NAME [MAX_AGE_MIN]   print owner, exit 0 if held and not stale, 1 otherwise
 # lock.sh with NAME MAX_WAIT_MIN -- COMMAND...   run COMMAND while holding the lock (waits up to MAX_WAIT_MIN)
 # Locks are directories under state/locks; a lock older than MAX_AGE_MIN (default 90) is stale and is taken over.
-# While the install lock is held, acquiring a pr-<N>, merge-queue or e2e lock refuses and re-checks after creating its
-# directory, releasing it if an install started in between, so no new lock holder starts during an installation.
+# While the install lock is held, acquiring a pr-<N>, merge-queue, e2e, start-<slug>-<KEY> or capacity lock refuses
+# and re-checks after creating its directory, releasing it if an install started in between, so no new lock holder starts during an installation.
 . "$(dirname "$0")/lib.sh"
 LOCK_DIR=$(lock_dir "$2")
 ACQUIRE_GRACE_SEC=${ACQUIRE_GRACE_SEC:-10}
@@ -27,11 +27,11 @@ ownerless_within_grace() { # DIR
   local mtime; mtime=$(date -r "$1" +%s 2>/dev/null) || return 1
   [ $(( $(now_epoch) - mtime )) -lt "$ACQUIRE_GRACE_SEC" ]
 }
-# The install lock excludes new pr-<N>, merge-queue and e2e holders for its whole critical section, not only at a scan.
+# The install lock excludes new pr-<N>, merge-queue, e2e, worker start and capacity holders for its whole critical section, not only at a scan.
 blocked_by_install() { # NAME
   case "$1" in
     install) return 1;;
-    pr-*|merge-queue|e2e) ;;
+    pr-*|merge-queue|e2e|start-*|capacity) ;;
     *) return 1;;
   esac
   local LOCK_DIR
