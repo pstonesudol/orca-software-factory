@@ -25,7 +25,10 @@ case "$*" in
     fi
     echo "Updated branch"; exit 0;;
   *"--json mergeStateStatus,mergeable,baseRefName,headRefOid"*)
-    printf '{"mergeable":"%s","baseBranch":"main","headSha":"abc123"}\n' "${STUB_MERGEABLE:-clean}"; exit 0;;
+    if [ ! -f "$HOME/.orca/software-factory/state/locks/merge-queue/owner.json" ]; then
+      echo "queue-fact-read-before-lock" >> "$STUB_LOG"
+    fi
+    printf '{"mergeable":"%s","baseBranch":"main","headSha":"abc123"}\n' "${STUB_MERGE_STATE_PR:-${STUB_MERGEABLE:-behind}}"; exit 0;;
   *"--json mergeStateStatus,mergeable"*)
     printf '{"mergeable":"%s"}\n' "${STUB_MERGEABLE:-clean}"; exit 0;;
   *"--json statusCheckRollup"*)
@@ -79,8 +82,11 @@ cp "$POLFILE" "$T/policy.base"
 # ---- unit tests for bin/merge-queue.sh ----
 . "$SF/bin/lib.sh"
 . "$SF/bin/merge-queue.sh"
+# shellcheck disable=SC2034 # read by sourced bin/lib.sh and bin/merge-queue.sh
 REPO_GH="acme/test-app"
+# shellcheck disable=SC2034 # read by sourced bin/lib.sh and bin/merge-queue.sh
 PROJECT_SLUG="test-app"
+# shellcheck disable=SC2034 # read by sourced bin/lib.sh and bin/merge-queue.sh
 FACTORY_PROJECT="Test App"
 QDIR="$SF/state/merge-queue"
 nowiso() { date -u +%FT%TZ; }
@@ -403,7 +409,7 @@ jq -nc --arg now "2020-01-01T00:00:00Z" '{id:"test-app-9",status:"waiting",pr:9,
 rc=$(GH_TRY_FAST=1 DRY_MERGE=1 run_merge ENG-1 5 "Test (#5)")
 ok "stale dead-waiter entry does not block or win: lone waiter reaches DRY_MERGE" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out'"
 ok "the stale entry and the waiter's own entry are both gone after the run" "[ ! -e '$SF/state/merge-queue/test-app-9.json' ] && [ ! -e '$SF/state/merge-queue/test-app-5.json' ]"
-ok "the lone waiter took no queue-refresh fact reads before taking the lock" "! grep -q 'mergeStateStatus,mergeable,baseRefName,headRefOid' '$STUB_LOG'"
+ok "the lone waiter took no queue-refresh fact reads before taking the lock" "! grep -q 'queue-fact-read-before-lock' '$STUB_LOG'"
 ok "the lone waiter released both locks" "[ ! -d '$SF/state/locks/merge-queue' ] && [ ! -d '$SF/state/locks/pr-test-app-5' ]"
 
 echo "--- integration: entry is gone after a needs-human run"
