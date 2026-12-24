@@ -328,7 +328,11 @@ fi
 "$B/claimctl.sh" set-stage "$K" merge-queue
 MQ_READY_SINCE=$(jq -r '.awaitingSince // .reviewPostedAt // .stageStartedAt // empty' "$(claim_dir "$K")/state.json" 2>/dev/null)
 mq_register "$K" "$PR" "$MQ_READY_SINCE"
+MQ_READY_SINCE="$MQ_REGISTERED_READY"
 MQ_SELF_ID=$(mq_id "$K" "$PR")
+# Resolve merge.queue.maxPassOvers once in this process (logging a bad value at most once); mq_next inherits the value.
+# shellcheck disable=SC2034 # read by mq_next in the command-substitution subshells below
+MQ_MAX_PASS_OVERS=$(mq_max_pass_overs)
 MQ_WAIT_MIN=${FACTORY_MERGE_QUEUE_WAIT_MINUTES:-120}
 [[ "$MQ_WAIT_MIN" =~ ^[0-9]+$ ]] || MQ_WAIT_MIN=120
 MQ_REFRESH_SEC=${MQ_REFRESH_SEC:-60}
@@ -366,7 +370,9 @@ while :; do
   [ "$(now_epoch)" -ge "$end" ] && fail "merge queue wait timeout"
   sleep 20
 done
-mq_seq_bump
+if ! mq_record_turn "$MQ_SELF_ID" "$PR" "$MQ_READY_SINCE"; then
+  log "$K" merge "could not record merge queue turn"
+fi
 mq_status_merging "$K" "$PR"
 "$B/claimctl.sh" set-stage "$K" merging
 wait_ci || fail "CI not green before update: $WAIT_CI_MSG"

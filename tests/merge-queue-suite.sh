@@ -73,122 +73,197 @@ PROJECT_SLUG="test-app"
 FACTORY_PROJECT="Test App"
 QDIR="$SF/state/merge-queue"
 nowiso() { date -u +%FT%TZ; }
-entry() { # id pr ready testState mergeState seqAtWait testsStarted [status] [updatedAt]
-  local id=$1 pr=$2 ready=$3 test=$4 merge=$5 seqat=$6 started=$7 status=${8:-waiting} updated=${9:-$(nowiso)}
+entry() { # id pr ready testState mergeState seqAtWait [status] [updatedAt]
+  local id=$1 pr=$2 ready=$3 test=$4 merge=$5 seqat=$6 status=${7:-waiting} updated=${8:-$(nowiso)}
   mkdir -p "$QDIR"
   jq -nc --arg id "$id" --argjson pr "$pr" --arg ready "$ready" --arg test "$test" --arg merge "$merge" \
-    --argjson seqat "$seqat" --arg status "$status" --arg updated "$updated" --arg st "$started" '
-    ({id:$id, status:$status, pr:$pr, readySince:$ready, testState:$test, mergeState:$merge,
-      seqAtWait:$seqat, updatedAt:$updated}
-     + (if $st=="MISSING" then {} elif $st=="null" then {testsStarted:null} else {testsStarted:($st=="true")} end))' > "$QDIR/$id.json"
+    --argjson seqat "$seqat" --arg status "$status" --arg updated "$updated" '
+    {id:$id, status:$status, pr:$pr, readySince:$ready, testState:$test, mergeState:$merge,
+     seqAtWait:$seqat, updatedAt:$updated}' > "$QDIR/$id.json"
 }
-qreset() { rm -rf "$QDIR"; mkdir -p "$QDIR"; printf '0\n' > "$QDIR/seq"; }
-qsetseq() { printf '%s\n' "$1" > "$QDIR/seq"; }
+turn() { # seq id pr readySince
+  local seq=$1 id=$2 pr=$3 ready=$4
+  mkdir -p "$QDIR"
+  jq -nc --argjson seq "$seq" --arg id "$id" --argjson pr "$pr" --arg ready "$ready" \
+    '{seq:$seq,id:$id,pr:$pr,readySince:$ready}' >> "$QDIR/turns"
+}
+qreset() { rm -rf "$QDIR"; mkdir -p "$QDIR"; unset _MQ_MAX_PASS_OVERS_LOGGED MQ_MAX_PASS_OVERS; }
 qsetpass() { jq "$1" "$POLFILE" > "$T/p" && mv "$T/p" "$POLFILE"; }
 
 qreset
-entry test-app-1 1 "2026-01-01T00:00:01Z" pass behind 0 false
-entry test-app-2 2 "2026-01-01T00:00:03Z" pass clean 0 false
-entry test-app-3 3 "2026-01-01T00:00:00Z" fail clean 0 false
+entry test-app-1 1 "2026-01-01T00:00:01Z" pass behind 0
+entry test-app-2 2 "2026-01-01T00:00:03Z" pass clean 0
+entry test-app-3 3 "2026-01-01T00:00:00Z" fail clean 0
 ok "unit: group 1 (tests pass and clean) is chosen over group 2 and group 3" "[ \"\$(mq_next)\" = test-app-2 ]"
 
 qreset
-entry test-app-1 1 "2026-01-01T00:00:01Z" pass behind 0 false
-entry test-app-3 3 "2026-01-01T00:00:00Z" fail clean 0 false
+entry test-app-1 1 "2026-01-01T00:00:01Z" pass behind 0
+entry test-app-3 3 "2026-01-01T00:00:00Z" fail clean 0
 ok "unit: group 2 (tests pass, behind) is chosen over group 3" "[ \"\$(mq_next)\" = test-app-1 ]"
 
 qreset
-entry test-app-4 4 "2026-01-01T00:00:05Z" pass clean 0 false
-entry test-app-6 6 "2026-01-01T00:00:00Z" unknown clean 0 false
-entry test-app-7 7 "2026-01-01T00:00:00Z" pass unknown 0 false
+entry test-app-4 4 "2026-01-01T00:00:05Z" pass clean 0
+entry test-app-6 6 "2026-01-01T00:00:00Z" unknown clean 0
+entry test-app-7 7 "2026-01-01T00:00:00Z" pass unknown 0
 ok "unit: unknown test state or unknown merge state ranks in group 3 and never beats a ready entry" "[ \"\$(mq_next)\" = test-app-4 ]"
 
 qreset
-entry test-app-9 9 "2026-01-01T00:00:00Z" pass clean 0 false
-entry test-app-10 10 "2026-01-01T00:00:02Z" pass clean 0 false
+entry test-app-9 9 "2026-01-01T00:00:00Z" pass clean 0
+entry test-app-10 10 "2026-01-01T00:00:02Z" pass clean 0
 ok "unit: inside a group the oldest readySince wins" "[ \"\$(mq_next)\" = test-app-9 ]"
 
 qreset
-entry test-app-10 10 "2026-01-01T00:00:00Z" pass clean 0 false
-entry test-app-2 2 "2026-01-01T00:00:00Z" pass clean 0 false
+entry test-app-10 10 "2026-01-01T00:00:00Z" pass clean 0
+entry test-app-2 2 "2026-01-01T00:00:00Z" pass clean 0
 ok "unit: equal readySince falls back to the lowest pull request number" "[ \"\$(mq_next)\" = test-app-2 ]"
 
-qreset; qsetseq 3
-entry test-app-7 7 "2026-01-01T00:00:00Z" fail clean 0 true
-entry test-app-8 8 "2026-01-01T00:00:01Z" pass clean 3 false
+qreset
+entry test-app-7 7 "2026-01-01T00:00:00Z" fail clean 0
+entry test-app-8 8 "2026-01-01T00:00:01Z" pass clean 3
+turn 1 test-app-8 8 "2026-01-01T00:00:01Z"
+turn 2 test-app-9 9 "2026-01-01T00:00:02Z"
+turn 3 test-app-10 10 "2026-01-01T00:00:03Z"
 ok "unit: an entry at maxPassOvers (default 3) is forced before a readier waiting entry" "[ \"\$(mq_next)\" = test-app-7 ]"
 
-qreset; qsetseq 2
-entry test-app-7 7 "2026-01-01T00:00:00Z" fail clean 0 true
-entry test-app-8 8 "2026-01-01T00:00:01Z" pass clean 2 false
+qreset
+entry test-app-7 7 "2026-01-01T00:00:00Z" fail clean 0
+entry test-app-8 8 "2026-01-01T00:00:01Z" pass clean 2
+turn 1 test-app-8 8 "2026-01-01T00:00:01Z"
+turn 2 test-app-9 9 "2026-01-01T00:00:02Z"
 ok "unit: below maxPassOvers the readier entry still goes first" "[ \"\$(mq_next)\" = test-app-8 ]"
 
-qreset; qsetseq 1; qsetpass '.merge.queue={maxPassOvers:1}'
-entry test-app-7 7 "2026-01-01T00:00:00Z" fail clean 0 true
-entry test-app-8 8 "2026-01-01T00:00:01Z" pass clean 1 false
+qreset; qsetpass '.merge.queue={maxPassOvers:1}'
+entry test-app-7 7 "2026-01-01T00:00:00Z" fail clean 0
+entry test-app-8 8 "2026-01-01T00:00:01Z" pass clean 1
+turn 1 test-app-8 8 "2026-01-01T00:00:01Z"
 ok "unit: merge.queue.maxPassOvers from policy is honoured (set to 1)" "[ \"\$(mq_next)\" = test-app-7 ]"
 
-qreset; qsetseq 1; qsetpass '.merge.queue={maxPassOvers:"bad"}'
+qreset; qsetpass '.merge.queue={maxPassOvers:"bad"}'
 : > "$SF/logs/factory.jsonl"
-entry test-app-7 7 "2026-01-01T00:00:00Z" fail clean 0 true
-entry test-app-8 8 "2026-01-01T00:00:01Z" pass clean 1 false
-ok "unit: a non-numeric maxPassOvers falls back to 3" "[ \"\$(mq_next)\" = test-app-8 ]"
-ok "unit: a bad maxPassOvers logs one fallback line" "grep -q 'ignored merge.queue.maxPassOvers' '$SF/logs/factory.jsonl'"
+entry test-app-7 7 "2026-01-01T00:00:00Z" fail clean 0
+entry test-app-8 8 "2026-01-01T00:00:01Z" pass clean 1
+turn 1 test-app-8 8 "2026-01-01T00:00:01Z"
+mq_next > "$T/next1"
+mq_next > "$T/next2"
+ok "unit: a non-numeric maxPassOvers falls back to 3" "[ \"\$(cat '$T/next1')\" = test-app-8 ] && [ \"\$(cat '$T/next2')\" = test-app-8 ]"
+ok "unit: a bad maxPassOvers logs one fallback line per process" "[ \$(grep -c 'ignored merge.queue.maxPassOvers' '$SF/logs/factory.jsonl') = 1 ]"
 qsetpass '.merge.queue={maxPassOvers:0}'
 ok "unit: a non-positive maxPassOvers also falls back to 3" "[ \"\$(mq_next)\" = test-app-8 ]"
 cp "$T/policy.base" "$POLFILE"
 qsetpass 'del(.merge.queue)'
 
-qreset; qsetseq 3
-entry test-app-1 1 "2026-01-01T00:00:00Z" fail clean 0 false
-entry test-app-2 2 "2026-01-01T00:00:05Z" pass clean 3 false
-ok "unit: rule 2 lets a ready-now entry go ahead of a forced group 3 front whose testsStarted is false" "[ \"\$(mq_next)\" = test-app-2 ]"
-
-qreset; qsetseq 3
-entry test-app-1 1 "2026-01-01T00:00:00Z" fail clean 0 true
-entry test-app-2 2 "2026-01-01T00:00:05Z" pass clean 3 false
-ok "unit: rule 2 does not jump when the front entry's testsStarted is true" "[ \"\$(mq_next)\" = test-app-1 ]"
-
-qreset; qsetseq 3
-entry test-app-1 1 "2026-01-01T00:00:00Z" fail clean 0 MISSING
-entry test-app-2 2 "2026-01-01T00:00:05Z" pass clean 3 false
-ok "unit: rule 2 does not jump when testsStarted is missing" "[ \"\$(mq_next)\" = test-app-1 ]"
-
-qreset; qsetseq 3
-entry test-app-1 1 "2026-01-01T00:00:00Z" fail clean 0 null
-entry test-app-2 2 "2026-01-01T00:00:05Z" pass clean 3 false
-ok "unit: rule 2 does not jump when testsStarted is unknown" "[ \"\$(mq_next)\" = test-app-1 ]"
-
-qreset; qsetseq 3
-entry test-app-7 7 "2026-01-01T00:00:00Z" fail clean 0 false
-entry test-app-8 8 "2026-01-01T00:00:05Z" pass clean 3 false
-ok "unit: rule 2 lets a ready-now entry go ahead of a forced front whose testsStarted is false" "[ \"\$(mq_next)\" = test-app-8 ]"
-
-qreset; qsetseq 3
-entry test-app-7 7 "2026-01-01T00:00:00Z" fail clean 0 true
-entry test-app-8 8 "2026-01-01T00:00:05Z" pass clean 3 false
-ok "unit: rule 2 does not jump ahead of a forced front whose testsStarted is true" "[ \"\$(mq_next)\" = test-app-7 ]"
+qreset
+entry test-app-7 7 "2026-01-01T00:00:00Z" unknown unknown 0
+entry test-app-8 8 "2026-01-01T00:00:01Z" pass clean 3
+turn 1 test-app-8 8 "2026-01-01T00:00:01Z"
+turn 2 test-app-9 9 "2026-01-01T00:00:02Z"
+turn 3 test-app-10 10 "2026-01-01T00:00:03Z"
+ok "unit: a forced group 3 entry with no test run is chosen over a group 1 entry" "[ \"\$(mq_next)\" = test-app-7 ]"
 
 qreset
-entry test-app-9 9 "2026-01-01T00:00:00Z" pass clean 0 false waiting "2020-01-01T00:00:00Z"
-entry test-app-5 5 "2026-01-01T00:00:10Z" pass behind 0 false
+entry test-app-7 7 "2026-01-01T00:00:00Z" fail clean 0
+jq '.testsStarted=false' "$QDIR/test-app-7.json" > "$T/e" && mv "$T/e" "$QDIR/test-app-7.json"
+entry test-app-8 8 "2026-01-01T00:00:01Z" pass clean 3
+turn 1 test-app-8 8 "2026-01-01T00:00:01Z"
+turn 2 test-app-9 9 "2026-01-01T00:00:02Z"
+turn 3 test-app-10 10 "2026-01-01T00:00:03Z"
+ok "unit: a forced group 3 entry is never jumped even when testsStarted is false" "[ \"\$(mq_next)\" = test-app-7 ]"
+
+qreset
+entry test-app-1 1 "2026-01-01T00:00:00Z" unknown unknown 0
+entry test-app-2 2 "2026-01-01T00:00:05Z" pass clean 0
+ok "unit: with no forced entry a group 1 entry is chosen over an older group 3 entry with no test run" "[ \"\$(mq_next)\" = test-app-2 ]"
+
+qreset
+entry test-app-1 1 "2026-01-01T00:00:00Z" fail clean 0
+entry test-app-2 2 "2026-01-01T00:00:05Z" pass clean 0
+ok "unit: with no forced entry a group 1 entry is chosen over an older group 3 entry with a test run" "[ \"\$(mq_next)\" = test-app-2 ]"
+
+qreset
+entry test-app-7 7 "2026-01-01T00:00:00Z" fail clean 0
+turn 1 test-app-1 1 "2025-12-31T00:00:00Z"
+turn 2 test-app-2 2 "2025-12-31T00:00:01Z"
+turn 3 test-app-3 3 "2025-12-31T00:00:02Z"
+entry test-app-8 8 "2026-01-01T00:00:01Z" pass clean 3
+ok "unit: three turns by older pull requests give count 0 and do not force" "[ \"\$(mq_pass_overs test-app-7)\" = 0 ] && [ \"\$(mq_next)\" = test-app-8 ]"
+
+qreset
+entry test-app-7 7 "2026-01-01T00:00:00Z" fail clean 0
+turn 1 test-app-8 8 "2026-01-01T00:00:01Z"
+turn 2 test-app-9 9 "2026-01-01T00:00:02Z"
+turn 3 test-app-10 10 "2026-01-01T00:00:03Z"
+entry test-app-8 8 "2026-01-01T00:00:01Z" pass clean 3
+ok "unit: three turns by later-ready pull requests give count 3, force, and win over group 1" "[ \"\$(mq_pass_overs test-app-7)\" = 3 ] && [ \"\$(mq_next)\" = test-app-7 ]"
+
+qreset
+entry test-app-7 7 "2026-01-01T00:00:00Z" fail clean 0
+turn 1 test-app-1 1 "2025-12-31T00:00:00Z"
+turn 2 test-app-2 2 "2025-12-31T00:00:01Z"
+turn 3 test-app-8 8 "2026-01-01T00:00:01Z"
+turn 4 test-app-9 9 "2026-01-01T00:00:02Z"
+entry test-app-8 8 "2026-01-01T00:00:01Z" pass clean 4
+ok "unit: two later and two older turns give count 2 and no force" "[ \"\$(mq_pass_overs test-app-7)\" = 2 ] && [ \"\$(mq_next)\" = test-app-8 ]"
+
+qreset
+entry test-app-7 7 "2026-01-01T00:00:00Z" fail clean 2
+turn 1 test-app-8 8 "2026-01-01T00:00:01Z"
+turn 2 test-app-9 9 "2026-01-01T00:00:02Z"
+turn 3 test-app-7 7 "2026-01-01T00:00:00Z"
+turn 4 test-app-10 10 "2026-01-01T00:00:03Z"
+ok "unit: a turn before the entry registered and a turn by the entry itself are not counted" "[ \"\$(mq_pass_overs test-app-7)\" = 1 ]"
+
+qreset
+entry test-app-7 7 "2026-01-01T00:00:00Z" fail clean 0
+turn 1 test-app-6 6 "2026-01-01T00:00:00Z"
+ok "unit: a turn with the same readySince and a lower PR number does not count" "[ \"\$(mq_pass_overs test-app-7)\" = 0 ]"
+turn 2 test-app-8 8 "2026-01-01T00:00:00Z"
+ok "unit: a turn with the same readySince and a higher PR number counts" "[ \"\$(mq_pass_overs test-app-7)\" = 1 ]"
+
+qreset
+entry test-app-5 5 "2026-01-01T00:00:00Z" fail clean 3
+entry test-app-9 9 "2026-01-01T00:00:10Z" fail clean 0
+turn 1 test-app-10 10 "2026-01-01T00:00:11Z"
+turn 2 test-app-11 11 "2026-01-01T00:00:12Z"
+turn 3 test-app-12 12 "2026-01-01T00:00:13Z"
+turn 4 test-app-13 13 "2026-01-01T00:00:14Z"
+turn 5 test-app-14 14 "2026-01-01T00:00:15Z"
+turn 6 test-app-15 15 "2026-01-01T00:00:16Z"
+ok "unit: two forced entries put the older readySince first even when the newer has more pass-overs" "[ \"\$(mq_pass_overs test-app-5)\" = 3 ] && [ \"\$(mq_pass_overs test-app-9)\" = 6 ] && [ \"\$(mq_next)\" = test-app-5 ]"
+
+qreset
+entry test-app-7 7 "2026-01-01T00:00:00Z" fail clean 0
+ok "unit: a missing turns file gives pass-over count 0" "[ \"\$(mq_pass_overs test-app-7)\" = 0 ]"
+printf 'not json\n' > "$QDIR/turns"
+ok "unit: a damaged turns file gives pass-over count 0" "[ \"\$(mq_pass_overs test-app-7)\" = 0 ]"
+ok "unit: mq_seq reads 0 from a damaged turns file" "[ \"\$(mq_seq)\" = 0 ]"
+entry test-app-8 8 "2026-01-01T00:00:01Z" pass clean 0
+ok "unit: a damaged turns file does not stop the order" "[ \"\$(mq_next)\" = test-app-8 ]"
+
+qreset
+entry test-app-9 9 "2026-01-01T00:00:00Z" pass clean 0 waiting "2020-01-01T00:00:00Z"
+entry test-app-5 5 "2026-01-01T00:00:10Z" pass behind 0
 ok "unit: a stale entry is ignored by the order" "[ \"\$(mq_next)\" = test-app-5 ]"
 mq_prune
 ok "unit: mq_prune removes the stale entry and keeps the fresh one" "[ ! -e '$QDIR/test-app-9.json' ] && [ -e '$QDIR/test-app-5.json' ]"
 
 qreset
-entry test-app-8 8 "2026-01-01T00:00:00Z" pass clean 0 false merging
-entry test-app-9 9 "2026-01-01T00:00:10Z" pass behind 0 false waiting
+entry test-app-8 8 "2026-01-01T00:00:00Z" pass clean 0 merging
+entry test-app-9 9 "2026-01-01T00:00:10Z" pass behind 0 waiting
 ok "unit: a merging entry is not a waiting candidate" "[ \"\$(mq_next)\" = test-app-9 ]"
 
-qreset; qsetseq 5
-entry test-app-6 6 "2026-01-01T00:00:00Z" pass clean 2 false
-ok "unit: mq_pass_overs prints max(0, seq - seqAtWait)" "[ \"\$(mq_pass_overs test-app-6)\" = 3 ]"
-qsetseq 1
-ok "unit: mq_pass_overs clamps at zero when seq is behind seqAtWait" "[ \"\$(mq_pass_overs test-app-6)\" = 0 ]"
 qreset
-mq_seq_bump; mq_seq_bump
-ok "unit: mq_seq_bump increments the shared counter" "[ \"\$(mq_seq)\" = 2 ]"
+mq_record_turn test-app-5 5 "2026-01-01T00:00:00Z"
+mq_record_turn test-app-6 6 "2026-01-01T00:00:01Z"
+ok "unit: mq_record_turn appends turns with increasing seq" "[ \"\$(mq_seq)\" = 2 ] && [ \"\$(wc -l < '$QDIR/turns' | tr -d ' ')\" = 2 ]"
+ok "unit: mq_record_turn writes seq, id, pr and readySince" "tail -n 1 '$QDIR/turns' | jq -e '.seq==2 and .id==\"test-app-6\" and .pr==6 and .readySince==\"2026-01-01T00:00:01Z\"' >/dev/null"
+qreset
+jq -nc 'range(1;501) | {seq:.,id:("test-app-"+tostring),pr:.,readySince:"2026-01-01T00:00:00Z"}' > "$QDIR/turns"
+mq_record_turn test-app-501 501 "2026-01-01T00:00:01Z"
+ok "unit: mq_record_turn keeps the newest 500 turns" "[ \$(wc -l < '$QDIR/turns' | tr -d ' ') = 500 ] && [ \"\$(mq_seq)\" = 501 ] && [ \"\$(head -n 1 '$QDIR/turns' | jq -r .seq)\" = 2 ]"
+
+qreset
+mq_record_turn test-app-1 1 "2026-01-01T00:00:00Z"
+mq_record_turn test-app-2 2 "2026-01-01T00:00:01Z"
 mq_register ENG-1 5 "2026-01-01T00:00:00Z"
 ok "unit: mq_register publishes a waiting entry with its readiness timestamp and seqAtWait" "jq -e '.status==\"waiting\" and .readySince==\"2026-01-01T00:00:00Z\" and .seqAtWait==2 and .pr==5 and .testState==\"unknown\" and .mergeState==\"unknown\"' '$QDIR/test-app-5.json' >/dev/null"
 ok "unit: mq_live_others excludes this waiter" "[ -z \"\$(mq_live_others ENG-1 5)\" ]"
@@ -198,6 +273,31 @@ mq_status_merging ENG-1 5
 ok "unit: mq_status_merging flips status to merging" "jq -e '.status==\"merging\"' '$QDIR/test-app-5.json' >/dev/null"
 mq_remove ENG-1 5
 ok "unit: mq_remove deletes this waiter's entry" "[ ! -e '$QDIR/test-app-5.json' ]"
+
+qreset
+mq_register ENG-2 6 ""
+ok "unit: mq_register uses the registration time when the claim gives no usable readySince" "jq -e '.readySince|test(\"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$\")' '$QDIR/test-app-6.json' >/dev/null"
+qreset
+mq_register ENG-3 7 "2026-01-01 00:00:00"
+ok "unit: mq_register normalises readySince to one UTC format" "jq -e '.readySince==\"2026-01-01T00:00:00Z\"' '$QDIR/test-app-7.json' >/dev/null"
+
+qreset
+mq_record_turn test-app-1 1 "2026-01-01T00:00:00Z"
+mq_register ENG-5 5 "2026-01-01T00:00:00Z"
+mq_record_turn test-app-8 8 "2026-01-01T00:00:05Z"
+mq_record_turn test-app-9 9 "2026-01-01T00:00:06Z"
+mq_record_turn test-app-10 10 "2026-01-01T00:00:07Z"
+rm -f "$QDIR/test-app-5.json"
+mq_refresh ENG-5 5
+ok "unit: a recreated entry keeps its readySince and seqAtWait" "jq -e '.readySince==\"2026-01-01T00:00:00Z\" and .seqAtWait==1' '$QDIR/test-app-5.json' >/dev/null"
+ok "unit: a recreated entry keeps its pass-over count" "[ \"\$(mq_pass_overs test-app-5)\" = 3 ]"
+
+echo "--- unit: merge_state_pr decides unstable and blocked by ancestry on GitHub"
+for st in unstable blocked; do
+  ok "unit: GitHub merge_state_pr maps $st to clean when ancestry is up to date" "[ \"\$(GH_TRY_FAST=1 STUB_MERGEABLE=$st STUB_MERGE_BASE=basetip merge_state_pr acme/test-app 5)\" = clean ]"
+  ok "unit: GitHub merge_state_pr maps $st to behind when ancestry is behind" "[ \"\$(GH_TRY_FAST=1 STUB_MERGEABLE=$st STUB_MERGE_BASE=oldbase merge_state_pr acme/test-app 5)\" = behind ]"
+done
+ok "unit: GitHub merge_state_pr keeps an unreadable state unknown" "[ \"\$(GH_TRY_FAST=1 STUB_MERGEABLE=unknown merge_state_pr acme/test-app 5)\" = unknown ]"
 
 # ---- integration tests through bin/merge.sh ----
 claim_at() { # KEY STAGE
@@ -221,7 +321,7 @@ live_other_entry() { # id pr ready test merge status
   mkdir -p "$SF/state/merge-queue"
   jq -nc --arg id "$id" --argjson pr "$pr" --arg ready "$ready" --arg test "$test" --arg merge "$merge" \
     --arg status "$status" --arg now "$(nowiso)" \
-    '{id:$id,status:$status,pr:$pr,readySince:$ready,testState:$test,mergeState:$merge,seqAtWait:0,seq:0,testsStarted:false,updatedAt:$now,repo:"acme/test-app",project:"Test App",key:"ENG-4"}' \
+    '{id:$id,status:$status,pr:$pr,readySince:$ready,testState:$test,mergeState:$merge,seqAtWait:0,updatedAt:$now,repo:"acme/test-app",project:"Test App",key:"ENG-4"}' \
     > "$SF/state/merge-queue/$id.json"
 }
 
@@ -259,11 +359,35 @@ ok "held lock causes no update-branch and no merge call" "! grep -q 'pr update-b
 ok "timed-out waiter releases its pr lock and entry but not another owner's merge-queue lock" "[ ! -d '$SF/state/locks/pr-test-app-5' ] && [ ! -e '$SF/state/merge-queue/test-app-5.json' ] && [ -d '$SF/state/locks/merge-queue' ] && grep -q other-owner '$SF/state/locks/merge-queue/owner.json'"
 rm -rf "$SF/state/locks/merge-queue"
 
+echo "--- integration: a waiter mq_next does not pick leaves a free merge-queue lock alone"
+reset_state
+claim_at ENG-1 review
+jq '.awaitingSince="2026-01-01T00:00:05Z"' "$SF/state/claims/test-app/ENG-1/state.json" > "$T/c" && mv "$T/c" "$SF/state/claims/test-app/ENG-1/state.json"
+live_other_entry test-app-4 4 "2026-01-01T00:00:00Z" pass clean waiting
+: > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
+rc=$(GH_TRY_FAST=1 DRY_MERGE=1 FACTORY_MERGE_QUEUE_WAIT_MINUTES=0 run_merge ENG-1 5 "Test (#5)")
+ok "a waiter mq_next does not pick times out without taking the free lock" "[ $rc = 2 ] && grep -q 'merge queue wait timeout' '$T/out'"
+ok "the unpicked waiter made no update-branch or merge call" "! grep -q 'pr update-branch' '$STUB_LOG' && [ ! -e '$STUB_LOG.merge' ]"
+ok "the free merge-queue lock is still free and the other entry is untouched" "[ ! -d '$SF/state/locks/merge-queue' ] && [ -e '$SF/state/merge-queue/test-app-4.json' ]"
+
+echo "--- integration: a picked group 1 waiter waits while another process holds a fresh lock"
+reset_state
+claim_at ENG-1 review
+jq '.awaitingSince="2026-01-01T00:00:00Z"' "$SF/state/claims/test-app/ENG-1/state.json" > "$T/c" && mv "$T/c" "$SF/state/claims/test-app/ENG-1/state.json"
+live_other_entry test-app-4 4 "2026-01-01T00:00:05Z" fail clean waiting
+"$SF/bin/lock.sh" acquire merge-queue other-owner 90 || exit 2
+: > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
+rc=$(GH_TRY_FAST=1 DRY_MERGE=1 FACTORY_MERGE_QUEUE_WAIT_MINUTES=0 run_merge ENG-1 5 "Test (#5)")
+ok "a picked group 1 waiter times out while a fresh lock is held" "[ $rc = 2 ] && grep -q 'merge queue wait timeout' '$T/out'"
+ok "a picked waiter under a held lock makes no update-branch or merge call" "! grep -q 'pr update-branch' '$STUB_LOG' && [ ! -e '$STUB_LOG.merge' ]"
+ok "the other owner still holds the merge-queue lock" "jq -e '.owner==\"other-owner\"' '$SF/state/locks/merge-queue/owner.json' >/dev/null"
+rm -rf "$SF/state/locks/merge-queue"
+
 echo "--- integration: stale entry from a dead waiter is pruned and a lone waiter merges on the fast path"
 reset_state
 claim_at ENG-1 review
 mkdir -p "$SF/state/merge-queue"
-jq -nc --arg now "2020-01-01T00:00:00Z" '{id:"test-app-9",status:"waiting",pr:9,readySince:$now,testState:"pass",mergeState:"clean",seqAtWait:0,seq:0,testsStarted:false,updatedAt:$now}' > "$SF/state/merge-queue/test-app-9.json"
+jq -nc --arg now "2020-01-01T00:00:00Z" '{id:"test-app-9",status:"waiting",pr:9,readySince:$now,testState:"pass",mergeState:"clean",seqAtWait:0,updatedAt:$now}' > "$SF/state/merge-queue/test-app-9.json"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
 rc=$(GH_TRY_FAST=1 DRY_MERGE=1 run_merge ENG-1 5 "Test (#5)")
 ok "stale dead-waiter entry does not block or win: lone waiter reaches DRY_MERGE" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out'"
@@ -278,6 +402,26 @@ claim_at ENG-1 review
 rc=$(GH_TRY_FAST=1 STUB_UNRESOLVED_THREADS=1 run_merge ENG-1 5 "Test (#5)")
 ok "needs-human run exits 2 and does not merge" "[ $rc = 2 ] && grep -q 'unresolved review threads' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
 ok "needs-human run leaves no queue entry and no locks" "[ ! -e '$SF/state/merge-queue/test-app-5.json' ] && [ ! -d '$SF/state/locks/merge-queue' ] && [ ! -d '$SF/state/locks/pr-test-app-5' ]"
+ok "a turn is recorded when the lock is taken even though the run ends needs-human" "jq -e '.seq==1 and .id==\"test-app-5\" and .pr==5' '$SF/state/merge-queue/turns' >/dev/null"
+
+echo "--- integration: a damaged turns file does not stop a merge"
+reset_state
+claim_at ENG-1 review
+mkdir -p "$SF/state/merge-queue"
+printf 'not json\n' > "$SF/state/merge-queue/turns"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
+rc=$(GH_TRY_FAST=1 DRY_MERGE=1 run_merge ENG-1 5 "Test (#5)")
+ok "a damaged turns file still lets the lone waiter reach DRY_MERGE" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out'"
+ok "a damaged turns file is replaced by a valid turn line" "jq -e '.seq==1 and .id==\"test-app-5\" and .pr==5' '$SF/state/merge-queue/turns' >/dev/null"
+
+echo "--- integration: a turn write failure is logged and does not stop the merge"
+reset_state
+claim_at ENG-1 review
+mkdir -p "$SF/state/merge-queue/turns"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
+rc=$(GH_TRY_FAST=1 DRY_MERGE=1 run_merge ENG-1 5 "Test (#5)")
+ok "a turn write failure still reaches DRY_MERGE" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out'"
+ok "a turn write failure is logged" "grep -q 'could not record merge queue turn' '$SF/logs/factory.jsonl'"
 
 echo "--- integration: entry is gone after an exit 5 approval stop"
 reset_state
