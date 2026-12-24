@@ -17,20 +17,33 @@
 . "$(dirname "$0")/approval-diff.sh" || exit 2
 . "$(dirname "$0")/merge-queue.sh" || exit 2
 K=$1; PR=$2; SUBJ=$3; R=$REPO_GH; B="$SF/bin"
-"$B/claimctl.sh" lock "$K"; rc=$?
+# Include this process's PID in every lock owner name: a second merge.sh for the same ticket that takes over a stale lock
+# (for example after a long sleep) gets a different owner, so the old process can neither refresh nor release the new
+# holder's lock, and its own refresh fails with exit 6 instead of carrying on.
+PR_LOCK_OWNER="merge-$K-$$"
+QUEUE_LOCK_OWNER="merge-$K-pr$PR-$$"
+CLAIM_LOCK_OWNER="merge-$K-claim-$$"
+CLAIM_LOCK_OWNER="$CLAIM_LOCK_OWNER" "$B/claimctl.sh" lock "$K"; rc=$?
 if [ $rc -ne 0 ]; then
   [ $rc -eq 1 ] || exit $rc
   echo "claim busy: $K"; exit 3
 fi
-"$B/lock.sh" acquire "pr-$PR" "merge-$K" 90 || { echo "PR $PR is locked: $(cat "$(lock_dir "pr-$PR")/owner.json")"; "$B/claimctl.sh" unlock "$K"; exit 3; }
+"$B/lock.sh" acquire "pr-$PR" "$PR_LOCK_OWNER" 90 || { echo "PR $PR is locked: $(cat "$(lock_dir "pr-$PR")/owner.json")"; "$B/claimctl.sh" unlock "$K" "$CLAIM_LOCK_OWNER"; exit 3; }
 HAVE_Q=0
-cleanup() { mq_remove "$K" "$PR"; rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$TMP/reviewwait-$$.out" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; "$B/lock.sh" release "pr-$PR"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue; "$B/claimctl.sh" unlock "$K"; }
+cleanup() { mq_remove "$K" "$PR"; rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$TMP/reviewwait-$$.out" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; "$B/lock.sh" release "pr-$PR" "$PR_LOCK_OWNER"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue "$QUEUE_LOCK_OWNER"; "$B/claimctl.sh" unlock "$K" "$CLAIM_LOCK_OWNER"; }
 trap cleanup EXIT
+# True only while this process still owns the per-ticket claim lock. A stale claim lock can be taken over during a long
+# wait, after which this process must neither write claim state nor remove the new holder's lock.
+claim_lock_owned() {
+  [ "$(jq -r .owner "$(lock_dir "claim-$PROJECT_SLUG-$K")/owner.json" 2>/dev/null)" = "$CLAIM_LOCK_OWNER" ]
+}
 # Leaving the review wait through any terminal outcome (needs human, conflict, API error, or a successful merge started by
 # a background review-wait relaunch) restores normal claim recovery and stale-claim handling: clear the wait ownership
-# fields so recover.sh/watchdog.sh no longer treat this claim as waiting for automated reviews.
+# fields so recover.sh/watchdog.sh no longer treat this claim as waiting for automated reviews. Never write after the
+# claim lock has been lost: the new holder owns the claim state.
 clear_review_wait() {
   local f
+  claim_lock_owned || return 0
   f="$(claim_dir "$K")/state.json"
   if jq -e '((.reviewWaitUntil // null) != null) or ((.reviewWaitHead // null) != null)' "$f" >/dev/null 2>&1; then
     "$B/claimctl.sh" set-field "$K" reviewWaitUntil null
@@ -38,6 +51,19 @@ clear_review_wait() {
   fi
 }
 fail() { clear_review_wait; echo "$1"; log "$K" merge "NEEDS HUMAN: $1"; exit ${2:-2}; }
+# An API or network error is not a failed merge rule: log it without NEEDS HUMAN, release the locks (EXIT trap) and exit 6. The
+# claim keeps its stage, so approvals.sh (stage awaiting-approval) or recover.sh (stage merging) runs merge.sh again on the next sweep.
+api_error() { clear_review_wait; echo "api error, will retry on next sweep: $1"; log "$K" merge "api error, will retry on next sweep: $1"; exit 6; }
+# Refresh every held lock in each wait round: the claim, merge-queue and PR locks have stale ages for crash recovery, so a
+# long CI wait, the macOS run or an extended merge queue wait must keep renewing since instead of expiring. A stale claim
+# lock would let the watchdog take the claim over and release it at its worker hard cap while this merge is still waiting.
+refresh_locks() {
+  "$B/lock.sh" refresh "claim-$PROJECT_SLUG-$K" "$CLAIM_LOCK_OWNER" || api_error "lost lock claim-$PROJECT_SLUG-$K (owner $CLAIM_LOCK_OWNER)"
+  "$B/lock.sh" refresh "pr-$PR" "$PR_LOCK_OWNER" || api_error "lost lock pr-$PR (owner $PR_LOCK_OWNER)"
+  if [ "$HAVE_Q" = 1 ]; then
+    "$B/lock.sh" refresh merge-queue "$QUEUE_LOCK_OWNER" || api_error "lost lock merge-queue (owner $QUEUE_LOCK_OWNER)"
+  fi
+}
 [ -n "$CHECKS_RE" ] && [[ "$REQUIRED_COUNT" =~ ^[1-9][0-9]*$ ]] || fail "missing or invalid repository CI configuration"
 # CI_ERR_FILE: cr_checks's own stderr for the most recent req() call, as a real file, never a variable req() sets:
 # req() is normally called as "s=$(req)", a command substitution, which runs the whole function in a subshell, so any
@@ -67,6 +93,7 @@ WAIT_CI_MSG=""
 wait_ci() {
   local s rc lasterr=""
   for _ in $(seq 1 80); do
+    refresh_locks
     s=$(req); rc=$?
     "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
     if [ $rc -ne 0 ]; then
@@ -80,6 +107,100 @@ wait_ci() {
   done
   if [ -n "$s" ]; then WAIT_CI_MSG="CI timeout: $(checks_brief "$s")"; else WAIT_CI_MSG="CI timeout, last error: $lasterr"; fi
   echo "$WAIT_CI_MSG"; return 1
+}
+# Optional repository setting preMergeStatus: the commit status context that must pass on the exact commit being merged,
+# started by labeling the pull request with preMergeStatusLabel (default ci: macos). Absent or empty means no gate, so
+# repositories without it merge exactly as before. Returns 0 pass, 1 needs human (PM_MSG names the reason), 6 API error
+# (including the head moving while waiting, so the next sweep starts over on the new head). Sets PM_HEAD to the head sha
+# the passing status was gated on, so the merge can refuse a different head (exit 6) and pin the merge to it.
+# The wait defaults to preMergeStatusWaitMinutes (180 minutes: a one hour macOS queue plus the 20 minute shard timeout
+# and margin). A status that stays pending for half that wait is restarted once by removing and re-adding the label,
+# because a run whose report job failed to post leaves the status pending forever; the total wait still bounds the retry.
+PM_MSG=""
+PM_HEAD=""
+start_pre_merge_run() { # CONTEXT LABEL HEAD
+  local ctx=$1 label=$2 head=$3
+  ensure_label "$R" "$label" 1D76DB "Software Factory: run the full macOS suites on this pull request"
+  gh_try cr_view "$R" "$PR" labels || { PM_MSG="could not read labels of PR $PR to start preMergeStatus $ctx"; return 6; }
+  if jq -e --arg n "$label" '[.labels[]?] | index($n) != null' < "$GH_TRY_FILE" >/dev/null 2>&1; then
+    retry cr_label_remove "$R" "$PR" "$label" >/dev/null 2>&1 || { PM_MSG="could not remove label $label from PR $PR"; return 6; }
+  fi
+  retry cr_label_add "$R" "$PR" "$label" >/dev/null 2>&1 || { PM_MSG="could not add label $label to PR $PR"; return 6; }
+  log "$K" merge "preMergeStatus $ctx: requested run with label $label on ${head:0:12}"
+  echo "preMergeStatus $ctx: requested run on ${head:0:12}"
+  return 0
+}
+wait_pre_merge_status() { # CONTEXT
+  local ctx=$1 head sha st rc round started=0 label wait_min rounds restart_after pending_streak=0 restarts=0
+  PM_MSG=""
+  gh_try cr_view "$R" "$PR" headSha || { PM_MSG="could not read head sha of PR $PR for preMergeStatus $ctx"; return 6; }
+  head=$(jq -r .headSha < "$GH_TRY_FILE"); [ -n "$head" ] && [ "$head" != null ] || { PM_MSG="could not read head sha of PR $PR for preMergeStatus $ctx"; return 6; }
+  st=$(retry cr_commit_status "$R" "$head" "$ctx"); rc=$?
+  [ $rc -eq 0 ] || { PM_MSG="could not read commit status $ctx on ${head:0:12}"; echo "$PM_MSG"; return 6; }
+  case "$st" in
+    pass)
+      PM_HEAD="$head"
+      log "$K" merge "preMergeStatus $ctx already passed on ${head:0:12}"
+      echo "preMergeStatus $ctx already passed on ${head:0:12}"
+      return 0;;
+    fail)
+      PM_MSG="preMergeStatus $ctx failed on ${head:0:12}"
+      echo "$PM_MSG"; return 1;;
+    pending) started=1;;
+    none)
+      label=$(pre_merge_status_label)
+      start_pre_merge_run "$ctx" "$label" "$head"; rc=$?
+      [ $rc -eq 0 ] || return "$rc";;
+    *)
+      PM_MSG="could not read commit status $ctx on ${head:0:12} (unexpected state $st)"; return 6;;
+  esac
+  wait_min=$(pre_merge_status_wait_minutes)
+  rounds=$(( wait_min * 2 ))
+  restart_after=$(( rounds / 2 ))
+  [ "$restart_after" -ge 1 ] || restart_after=1
+  for round in $(seq 1 "$rounds"); do
+    refresh_locks
+    "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
+    gh_try cr_view "$R" "$PR" headSha || { PM_MSG="could not read head sha of PR $PR while waiting for $ctx"; return 6; }
+    sha=$(jq -r .headSha < "$GH_TRY_FILE"); [ -n "$sha" ] && [ "$sha" != null ] || { PM_MSG="could not read head sha of PR $PR while waiting for $ctx"; return 6; }
+    if [ "$sha" != "$head" ]; then
+      PM_MSG="PR $PR head moved from ${head:0:12} to ${sha:0:12} while waiting for $ctx"
+      echo "$PM_MSG"; return 6
+    fi
+    st=$(retry cr_commit_status "$R" "$head" "$ctx"); rc=$?
+    [ $rc -eq 0 ] || { PM_MSG="could not read commit status $ctx on ${head:0:12}"; echo "$PM_MSG"; return 6; }
+    case "$st" in
+      pass)
+        PM_HEAD="$head"
+        log "$K" merge "preMergeStatus $ctx passed on ${head:0:12}"
+        echo "preMergeStatus $ctx passed on ${head:0:12}"
+        return 0;;
+      fail)
+        PM_MSG="preMergeStatus $ctx failed on ${head:0:12}"
+        echo "$PM_MSG"; return 1;;
+      pending)
+        started=1
+        pending_streak=$((pending_streak + 1))
+        if [ "$pending_streak" -ge "$restart_after" ] && [ "$restarts" -lt 1 ]; then
+          restarts=$((restarts + 1))
+          pending_streak=0
+          label=$(pre_merge_status_label)
+          log "$K" merge "preMergeStatus $ctx: status stayed pending on ${head:0:12}, restarting run with label $label"
+          echo "preMergeStatus $ctx: status stayed pending, restarting run on ${head:0:12}"
+          start_pre_merge_run "$ctx" "$label" "$head"; rc=$?
+          [ $rc -eq 0 ] || return "$rc"
+        fi;;
+      none) pending_streak=0;;
+      *) PM_MSG="could not read commit status $ctx on ${head:0:12} (unexpected state $st)"; echo "$PM_MSG"; return 6;;
+    esac
+    if [ "$started" = 0 ] && [ "$round" -ge 11 ]; then
+      PM_MSG="preMergeStatus $ctx: no run reported within 5 minutes on ${head:0:12}"
+      echo "$PM_MSG"; return 1
+    fi
+    [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 30
+  done
+  PM_MSG="preMergeStatus $ctx timed out after ${wait_min} minutes on ${head:0:12}"
+  echo "$PM_MSG"; return 1
 }
 # merge.requires code-reviewer-approved: the PR must carry the factory review comment (bin/review-comment.sh) with verdict
 # APPROVED for the latest head. update-branch only adds a merge commit, so a comment whose reviewed diff hash still equals the
@@ -134,9 +255,6 @@ Review carried over to head \`${head:0:12}\`: the PR's own change has the same p
   fi
   return 1
 }
-# An API or network error is not a failed merge rule: log it without NEEDS HUMAN, release the locks (EXIT trap) and exit 6. The
-# claim keeps its stage, so approvals.sh (stage awaiting-approval) or recover.sh (stage merging) runs merge.sh again on the next sweep.
-api_error() { clear_review_wait; echo "api error, will retry on next sweep: $1"; log "$K" merge "api error, will retry on next sweep: $1"; exit 6; }
 # review_wait_state: prints one token line and sets RW_UNTIL and RW_NOTE. Tokens:
 #   settled              no reviewWait, GitLab (ignored with a log line), or every listed check completed and every listed bot reviewed head
 #   wait:<missing>       not settled yet and the deadline has not passed
@@ -333,6 +451,12 @@ if [ "$BOT_MERGE" = false ] || [ "$MODE" = "onApproval" ]; then
 fi
 
 "$B/claimctl.sh" set-stage "$K" merge-queue
+# Wait longer than one holder can hold the queue: two wait_ci budgets (about 40 minutes each), the branch update grace
+# minute, the default 180 minute preMergeStatus wait and its unstable retry add up to about 265 minutes, so the bound is
+# 300 minutes. refresh_locks renews the claim, PR and merge-queue locks in this loop too, so the watchdog cannot take
+# the claim over and release it at its hard cap while the merge still waits for the queue. The merge-queue lock's 90
+# minute stale age is only for crash recovery: every wait round refreshes it well within that age, including each
+# 180 minute preMergeStatus wait, so it cannot expire during a live merge.
 MQ_READY_SINCE=$(jq -r '.awaitingSince // .reviewPostedAt // .stageStartedAt // empty' "$(claim_dir "$K")/state.json" 2>/dev/null)
 mq_register "$K" "$PR" "$MQ_READY_SINCE"
 MQ_READY_SINCE="$MQ_REGISTERED_READY"
@@ -340,19 +464,20 @@ MQ_SELF_ID=$(mq_id "$K" "$PR")
 # Resolve merge.queue.maxPassOvers once in this process (logging a bad value at most once); mq_next inherits the value.
 # shellcheck disable=SC2034 # read by mq_next in the command-substitution subshells below
 MQ_MAX_PASS_OVERS=$(mq_max_pass_overs)
-MQ_WAIT_MIN=${FACTORY_MERGE_QUEUE_WAIT_MINUTES:-120}
-[[ "$MQ_WAIT_MIN" =~ ^[0-9]+$ ]] || MQ_WAIT_MIN=120
+MQ_WAIT_MIN=${FACTORY_MERGE_QUEUE_WAIT_MINUTES:-300}
+[[ "$MQ_WAIT_MIN" =~ ^[0-9]+$ ]] || MQ_WAIT_MIN=300
 MQ_REFRESH_SEC=${MQ_REFRESH_SEC:-60}
 [[ "$MQ_REFRESH_SEC" =~ ^[0-9]+$ ]] || MQ_REFRESH_SEC=60
 MQ_LAST_REFRESH=0
 end=$(( $(now_epoch) + MQ_WAIT_MIN*60 ))
 while :; do
+  refresh_locks
   "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
   mq_touch "$K" "$PR" 2>/dev/null || true
   mq_prune 2>/dev/null || true
   if [ -z "$(mq_live_others "$K" "$PR")" ]; then
     # Lone waiter (or every other entry is stale): try the lock with no forge fact read, keeping the fast path unchanged.
-    if "$B/lock.sh" acquire merge-queue "merge-$K-pr$PR" 60; then HAVE_Q=1; break; fi
+    if "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 90; then HAVE_Q=1; break; fi
     # Someone else holds the lock without a live entry (for example an older waiter or an external holder):
     # still refresh facts so a new conflict leaves at once, but do not compute order since there are no peers.
     now=$(now_epoch)
@@ -371,7 +496,7 @@ while :; do
       [ "$MQ_STATE" = conflict ] && fail "merge conflicts with $BASE_BRANCH, remediation needed" 4
     fi
     if [ "$(mq_next)" = "$MQ_SELF_ID" ]; then
-      if "$B/lock.sh" acquire merge-queue "merge-$K-pr$PR" 60; then HAVE_Q=1; break; fi
+      if "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 90; then HAVE_Q=1; break; fi
     fi
   fi
   [ "$(now_epoch)" -ge "$end" ] && fail "merge queue wait timeout"
@@ -392,10 +517,47 @@ echo "update from base: $UBS"
 if [ "$UBS" = conflict ]; then fail "merge conflicts with $BASE_BRANCH, remediation needed" 4; fi
 sleep 60
 wait_ci || fail "CI not green after update-branch: $WAIT_CI_MSG"
-for _ in 1 2 3 4 5 6; do st=$(retry cr_view "$R" "$PR" mergeable | jq -r .mergeable); case "$st" in unknown) sleep 15;; *) break;; esac; done
+PMS_CTX=$(pre_merge_status)
+PMS_GATED=0
+if [ -n "$PMS_CTX" ]; then
+  if [ "$FORGE" = gitlab ]; then
+    log "$K" merge "preMergeStatus ignored on GitLab"
+    echo "preMergeStatus ignored on GitLab"
+  else
+    # Check reviews, unresolved threads, changes requested and blocking labels before starting the gated run, so an
+    # unapproved pull request never requests the gated macOS suite run. The later verify_common still runs after the gate.
+    verify_common
+    wait_pre_merge_status "$PMS_CTX"; pm_rc=$?
+    if [ "$pm_rc" -eq 6 ]; then api_error "$PM_MSG"; fi
+    [ "$pm_rc" -eq 0 ] || fail "$PM_MSG"
+    PMS_GATED=1
+  fi
+fi
+# A pending non-required check run (the ci-macos.yml report job finishing right after it posts tests macOS=success)
+# makes GitHub report mergeStateStatus UNSTABLE, which forge-github.sh maps to "unstable", until that run completes.
+# Retry it as well as "unknown" only when the preMergeStatus gate ran, each for a bounded time, so a passing macOS gate
+# never ends as needs human over a check that finishes a few seconds later while repositories without the gate keep
+# failing on unstable immediately as before. 6 unknown reads and 12 unstable reads at 15 seconds each.
+unknown_reads=0; unstable_reads=0
+while :; do
+  st=$(retry cr_view "$R" "$PR" mergeable | jq -r .mergeable)
+  case "$st" in
+    unknown) unknown_reads=$((unknown_reads + 1)); [ "$unknown_reads" -ge 6 ] && break;;
+    unstable) [ "$PMS_GATED" = 1 ] || break; unstable_reads=$((unstable_reads + 1)); [ "$unstable_reads" -ge 12 ] && break;;
+    *) break;;
+  esac
+  [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 15
+done
 echo "state: $st"
 [ "$st" = "clean" ] || fail "not clean: $st" "$([ "$st" = "conflict" ] && echo 4 || echo 2)"
 verify_common
+# verify_common re-reads the head (and can carry the review comment over to it): when a preMergeStatus gate ran, the
+# head it passed on must still be the verified head. A push in that window (even one leaving the PR diff unchanged,
+# such as an empty commit or a base merge) would otherwise merge a commit with no macOS run. Refuse as an API error so
+# the next sweep starts over on the new head.
+if [ -n "$PM_HEAD" ] && [ "$VERIFIED_HEAD" != "$PM_HEAD" ]; then
+  api_error "PR $PR's head moved after preMergeStatus $PMS_CTX passed on ${PM_HEAD:0:12} (now ${VERIFIED_HEAD:0:12}), not merging"
+fi
 # verify_common (review_comment_ok) just set VERIFIED_HEAD to the head it checked, but the CI check most recently
 # run (wait_ci, above) happened before that read, not after it: the head could in principle have moved in between.
 # Confirm it has not, then check CI once more on it, before trusting VERIFIED_HEAD as the commit to merge; either
@@ -466,9 +628,9 @@ if [ "$MODE" = "onApproval" ]; then
   fi
 fi
 if [ "$DRY_MERGE" = 1 ]; then clear_review_wait; echo "DRY_MERGE: would squash merge PR $PR now (mode $MODE, approval ${APPROVED_HOW:-n/a})"; log "$K" merge "DRY_MERGE reached final step for PR $PR"; exit 0; fi
-# Pin the merge to VERIFIED_HEAD on both forges: review, conflicts and (just above) a fresh CI check have all been
-# confirmed on exactly this head. A fresh read here, right before merging, would reopen exactly the gap the forge's
-# expected-sha pin is meant to close, since a push landing in between would never be re-verified before merging it in.
+# Pin the merge to VERIFIED_HEAD on both forges: review, conflicts, CI and any preMergeStatus gate have all been
+# confirmed on exactly this head (GitLab's merge sha, GitHub's --match-head-commit). A fresh read here, right before
+# merging, would reopen the gap the pin closes, since a push landing in between would never be re-verified.
 [ -n "$VERIFIED_HEAD" ] || api_error "no verified head sha was recorded before merging PR $PR"
 # Keep the merge call's stdout, stderr and exit code: a push between the final recheck above (including the onApproval
 # re-verification) and this call is refused by the forge's expected-head pin, and that refusal must be logged with its
