@@ -74,6 +74,7 @@ while IFS= read -r project; do
   chk FAIL "$project: optional reviewWait has checks, bots and a positive integer maxMinutes" "$prefix"'((has("reviewWait")|not) or ((.reviewWait|type=="object") and (.reviewWait.checks|'"$STRS"') and (.reviewWait.bots|'"$STRS"') and (.reviewWait.maxMinutes|(type=="number" and .>=1 and .==floor))))'
   chk FAIL "$project: optional preMergeStatus is a string" "$prefix"'(has("preMergeStatus")|not) or (.preMergeStatus|type=="string")'
   chk FAIL "$project: optional preMergeStatusLabel is a string" "$prefix"'(has("preMergeStatusLabel")|not) or (.preMergeStatusLabel|type=="string")'
+  chk FAIL "$project: optional preMergeStatusWaitMinutes is a positive integer" "$prefix"'(has("preMergeStatusWaitMinutes")|not) or (.preMergeStatusWaitMinutes|(type=="number" and .>=1 and .==floor))'
   chk FAIL "$project: stages.skip is a list of only triage and spec" "$prefix"'(((.stages // {})|has("skip")|not) or (.stages.skip|'"$SKIP_OK"'))'
   chk FAIL "$project: stages.skip names no protected stage" "$prefix"'(((.stages // {})|has("skip")|not) or (.stages.skip|all(.[]; (.=="architect" or .=="dev" or .=="qa" or .=="review" or .=="fix")|not)))'
   chk FAIL "$project: optional overlap is an object" "$prefix"'(has("overlap")|not) or (.overlap|type=="object")'

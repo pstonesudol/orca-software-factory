@@ -16,9 +16,12 @@
 . "$(dirname "$0")/diff-checks.sh" || exit 2
 . "$(dirname "$0")/approval-diff.sh" || exit 2
 K=$1; PR=$2; SUBJ=$3; R=$REPO_GH; B="$SF/bin"
-PR_LOCK_OWNER="merge-$K"
-QUEUE_LOCK_OWNER="merge-$K-pr$PR"
-CLAIM_LOCK_OWNER="merge-$K-claim"
+# Include this process's PID in every lock owner name: a second merge.sh for the same ticket that takes over a stale lock
+# (for example after a long sleep) gets a different owner, so the old process can neither refresh nor release the new
+# holder's lock, and its own refresh fails with exit 6 instead of carrying on.
+PR_LOCK_OWNER="merge-$K-$$"
+QUEUE_LOCK_OWNER="merge-$K-pr$PR-$$"
+CLAIM_LOCK_OWNER="merge-$K-claim-$$"
 CLAIM_LOCK_OWNER="$CLAIM_LOCK_OWNER" "$B/claimctl.sh" lock "$K"; rc=$?
 if [ $rc -ne 0 ]; then
   [ $rc -eq 1 ] || exit $rc
@@ -109,10 +112,25 @@ wait_ci() {
 # repositories without it merge exactly as before. Returns 0 pass, 1 needs human (PM_MSG names the reason), 6 API error
 # (including the head moving while waiting, so the next sweep starts over on the new head). Sets PM_HEAD to the head sha
 # the passing status was gated on, so the merge can refuse a different head (exit 6) and pin the merge to it.
+# The wait defaults to preMergeStatusWaitMinutes (180 minutes: a one hour macOS queue plus the 20 minute shard timeout
+# and margin). A status that stays pending for half that wait is restarted once by removing and re-adding the label,
+# because a run whose report job failed to post leaves the status pending forever; the total wait still bounds the retry.
 PM_MSG=""
 PM_HEAD=""
+start_pre_merge_run() { # CONTEXT LABEL HEAD
+  local ctx=$1 label=$2 head=$3
+  ensure_label "$R" "$label" 1D76DB "Software Factory: run the full macOS suites on this pull request"
+  gh_try cr_view "$R" "$PR" labels || { PM_MSG="could not read labels of PR $PR to start preMergeStatus $ctx"; return 6; }
+  if jq -e --arg n "$label" '[.labels[]?] | index($n) != null' < "$GH_TRY_FILE" >/dev/null 2>&1; then
+    retry cr_label_remove "$R" "$PR" "$label" >/dev/null 2>&1 || { PM_MSG="could not remove label $label from PR $PR"; return 6; }
+  fi
+  retry cr_label_add "$R" "$PR" "$label" >/dev/null 2>&1 || { PM_MSG="could not add label $label to PR $PR"; return 6; }
+  log "$K" merge "preMergeStatus $ctx: requested run with label $label on ${head:0:12}"
+  echo "preMergeStatus $ctx: requested run on ${head:0:12}"
+  return 0
+}
 wait_pre_merge_status() { # CONTEXT
-  local ctx=$1 head sha st rc round started=0 label
+  local ctx=$1 head sha st rc round started=0 label wait_min rounds restart_after pending_streak=0 restarts=0
   PM_MSG=""
   gh_try cr_view "$R" "$PR" headSha || { PM_MSG="could not read head sha of PR $PR for preMergeStatus $ctx"; return 6; }
   head=$(jq -r .headSha < "$GH_TRY_FILE"); [ -n "$head" ] && [ "$head" != null ] || { PM_MSG="could not read head sha of PR $PR for preMergeStatus $ctx"; return 6; }
@@ -130,18 +148,16 @@ wait_pre_merge_status() { # CONTEXT
     pending) started=1;;
     none)
       label=$(pre_merge_status_label)
-      ensure_label "$R" "$label" 1D76DB "Software Factory: run the full macOS suites on this pull request"
-      gh_try cr_view "$R" "$PR" labels || { PM_MSG="could not read labels of PR $PR to start preMergeStatus $ctx"; return 6; }
-      if jq -e --arg n "$label" '[.labels[]?] | index($n) != null' < "$GH_TRY_FILE" >/dev/null 2>&1; then
-        retry cr_label_remove "$R" "$PR" "$label" >/dev/null 2>&1 || { PM_MSG="could not remove label $label from PR $PR"; return 6; }
-      fi
-      retry cr_label_add "$R" "$PR" "$label" >/dev/null 2>&1 || { PM_MSG="could not add label $label to PR $PR"; return 6; }
-      log "$K" merge "preMergeStatus $ctx: requested run with label $label on ${head:0:12}"
-      echo "preMergeStatus $ctx: requested run on ${head:0:12}";;
+      start_pre_merge_run "$ctx" "$label" "$head"; rc=$?
+      [ $rc -eq 0 ] || return "$rc";;
     *)
       PM_MSG="could not read commit status $ctx on ${head:0:12} (unexpected state $st)"; return 6;;
   esac
-  for round in $(seq 1 90); do
+  wait_min=$(pre_merge_status_wait_minutes)
+  rounds=$(( wait_min * 2 ))
+  restart_after=$(( rounds / 2 ))
+  [ "$restart_after" -ge 1 ] || restart_after=1
+  for round in $(seq 1 "$rounds"); do
     refresh_locks
     "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
     gh_try cr_view "$R" "$PR" headSha || { PM_MSG="could not read head sha of PR $PR while waiting for $ctx"; return 6; }
@@ -161,8 +177,19 @@ wait_pre_merge_status() { # CONTEXT
       fail)
         PM_MSG="preMergeStatus $ctx failed on ${head:0:12}"
         echo "$PM_MSG"; return 1;;
-      pending) started=1;;
-      none) ;;
+      pending)
+        started=1
+        pending_streak=$((pending_streak + 1))
+        if [ "$pending_streak" -ge "$restart_after" ] && [ "$restarts" -lt 1 ]; then
+          restarts=$((restarts + 1))
+          pending_streak=0
+          label=$(pre_merge_status_label)
+          log "$K" merge "preMergeStatus $ctx: status stayed pending on ${head:0:12}, restarting run with label $label"
+          echo "preMergeStatus $ctx: status stayed pending, restarting run on ${head:0:12}"
+          start_pre_merge_run "$ctx" "$label" "$head"; rc=$?
+          [ $rc -eq 0 ] || return "$rc"
+        fi;;
+      none) pending_streak=0;;
       *) PM_MSG="could not read commit status $ctx on ${head:0:12} (unexpected state $st)"; echo "$PM_MSG"; return 6;;
     esac
     if [ "$started" = 0 ] && [ "$round" -ge 11 ]; then
@@ -171,7 +198,7 @@ wait_pre_merge_status() { # CONTEXT
     fi
     [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 30
   done
-  PM_MSG="preMergeStatus $ctx timed out after 45 minutes on ${head:0:12}"
+  PM_MSG="preMergeStatus $ctx timed out after ${wait_min} minutes on ${head:0:12}"
   echo "$PM_MSG"; return 1
 }
 # merge.requires code-reviewer-approved: the PR must carry the factory review comment (bin/review-comment.sh) with verdict
@@ -417,11 +444,13 @@ fi
 
 "$B/claimctl.sh" set-stage "$K" merge-queue
 # Wait longer than one holder can hold the queue: two wait_ci budgets (about 40 minutes each), the branch update grace
-# minute and the 45 minute preMergeStatus wait add up to more than two hours, so the old 120 minute bound could time out
-# a legitimate queue before the refreshed holder released it. refresh_locks renews the claim lock in this loop too, so
-# the watchdog cannot take the claim over and release it at its hard cap while the merge still waits for the queue.
-end=$(( $(now_epoch) + 240*60 ))
-until "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 60; do
+# minute, the default 180 minute preMergeStatus wait and its unstable retry add up to about 265 minutes, so the bound is
+# 300 minutes. refresh_locks renews the claim, PR and merge-queue locks in this loop too, so the watchdog cannot take
+# the claim over and release it at its hard cap while the merge still waits for the queue. The merge-queue lock's 90
+# minute stale age is only for crash recovery: every wait round refreshes it well within that age, including each
+# 180 minute preMergeStatus wait, so it cannot expire during a live merge.
+end=$(( $(now_epoch) + 300*60 ))
+until "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 90; do
   refresh_locks
   "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
   [ "$(now_epoch)" -ge "$end" ] && fail "merge queue wait timeout"
@@ -440,6 +469,7 @@ if [ "$UBS" = conflict ]; then fail "merge conflicts with $BASE_BRANCH, remediat
 sleep 60
 wait_ci || fail "CI not green after update-branch: $WAIT_CI_MSG"
 PMS_CTX=$(pre_merge_status)
+PMS_GATED=0
 if [ -n "$PMS_CTX" ]; then
   if [ "$FORGE" = gitlab ]; then
     log "$K" merge "preMergeStatus ignored on GitLab"
@@ -451,18 +481,20 @@ if [ -n "$PMS_CTX" ]; then
     wait_pre_merge_status "$PMS_CTX"; pm_rc=$?
     if [ "$pm_rc" -eq 6 ]; then api_error "$PM_MSG"; fi
     [ "$pm_rc" -eq 0 ] || fail "$PM_MSG"
+    PMS_GATED=1
   fi
 fi
 # A pending non-required check run (the ci-macos.yml report job finishing right after it posts tests macOS=success)
 # makes GitHub report mergeStateStatus UNSTABLE, which forge-github.sh maps to "unstable", until that run completes.
-# Retry it as well as "unknown", each for a bounded time, so a passing macOS gate never ends as needs human over a check
-# that finishes a few seconds later. 6 unknown reads and 12 unstable reads at 15 seconds each.
+# Retry it as well as "unknown" only when the preMergeStatus gate ran, each for a bounded time, so a passing macOS gate
+# never ends as needs human over a check that finishes a few seconds later while repositories without the gate keep
+# failing on unstable immediately as before. 6 unknown reads and 12 unstable reads at 15 seconds each.
 unknown_reads=0; unstable_reads=0
 while :; do
   st=$(retry cr_view "$R" "$PR" mergeable | jq -r .mergeable)
   case "$st" in
     unknown) unknown_reads=$((unknown_reads + 1)); [ "$unknown_reads" -ge 6 ] && break;;
-    unstable) unstable_reads=$((unstable_reads + 1)); [ "$unstable_reads" -ge 12 ] && break;;
+    unstable) [ "$PMS_GATED" = 1 ] || break; unstable_reads=$((unstable_reads + 1)); [ "$unstable_reads" -ge 12 ] && break;;
     *) break;;
   esac
   [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 15

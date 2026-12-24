@@ -1113,13 +1113,19 @@ unset STUB_APPROVED
 
 echo "--- DEV-605: preMergeStatus requires a passing commit status on the exact merged head"
 pms_pol() {
-  set_repo_pol '.merge.allowBotMerge=true | .merge.mode="onApproval" | del(.merge.reviewWait) | .repositories["Test App"].preMergeStatus="tests macOS" | del(.repositories["Test App"].preMergeStatusLabel)'
+  set_repo_pol '.merge.allowBotMerge=true | .merge.mode="onApproval" | del(.merge.reviewWait) | .repositories["Test App"].preMergeStatus="tests macOS" | del(.repositories["Test App"].preMergeStatusLabel, .repositories["Test App"].preMergeStatusWaitMinutes)'
 }
 # No preMergeStatus in the policy: the gate is off, no status is read and no label is touched.
-set_repo_pol '.merge.allowBotMerge=true | .merge.mode="onApproval" | del(.merge.reviewWait) | del(.repositories["Test App"].preMergeStatus, .repositories["Test App"].preMergeStatusLabel)'
+set_repo_pol '.merge.allowBotMerge=true | .merge.mode="onApproval" | del(.merge.reviewWait) | del(.repositories["Test App"].preMergeStatus, .repositories["Test App"].preMergeStatusLabel, .repositories["Test App"].preMergeStatusWaitMinutes)'
 fresh_claim
 rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 run)
 ok "no preMergeStatus: reaches DRY_MERGE with no status read and no ci: macos label" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && ! grep -q '/commits/.*/status' '$STUB_LOG' && ! grep -q 'ci: macos' '$STUB_LOG'"
+
+# Without preMergeStatus an unstable merge state still fails immediately, exactly as before the gate existed.
+rm -f "$T/mergeable-count"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MERGEABLE=unstable STUB_MERGEABLE_COUNTER="$T/mergeable-count" run)
+ok "no preMergeStatus: unstable fails immediately with one mergeable read, exit 2, no merge" "[ $rc = 2 ] && grep -q 'not clean: unstable' '$T/out' && [ \"\$(cat '$T/mergeable-count')\" = 1 ] && ! grep -q 'DRY_MERGE' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
 
 pms_pol
 
@@ -1162,6 +1168,22 @@ fresh_claim
 rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_MACOS_PENDING_READS=2 STUB_MACOS_COUNTER="$T/macos-count" run)
 ok "pending then passing status across reads: reaches DRY_MERGE without adding the label" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && grep -q 'preMergeStatus tests macOS passed on abc123' '$T/out' && ! grep -q -- '--add-label ci: macos' '$STUB_LOG'"
 
+# The wait is configurable (preMergeStatusWaitMinutes, default 180) and a status stuck pending is restarted once after
+# half the wait by removing and re-adding the label, because a run whose report job failed to post leaves it pending.
+set_repo_pol '.repositories["Test App"].preMergeStatusWaitMinutes=1'
+rm -f "$T/macos-count"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_LABELS_PRE='["ci: macos"]' STUB_MACOS_STATUS=success STUB_MACOS_PENDING_READS=2 STUB_MACOS_COUNTER="$T/macos-count" run)
+ok "stuck pending status is restarted once by relabeling and then passes to DRY_MERGE" "[ $rc = 0 ] && grep -q 'preMergeStatus tests macOS: status stayed pending, restarting run on abc123' '$T/out' && [ \"\$(grep -c -- '--remove-label ci: macos' '$STUB_LOG')\" = 1 ] && [ \"\$(grep -c -- '--add-label ci: macos' '$STUB_LOG')\" = 1 ] && grep -q 'preMergeStatus tests macOS passed on abc123' '$T/out' && grep -q 'DRY_MERGE' '$T/out'"
+
+# A permanently pending status restarts only once and then times out at the configured total wait, never looping.
+rm -f "$T/macos-count"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_LABELS_PRE='["ci: macos"]' STUB_MACOS_STATUS=pending STUB_MACOS_COUNTER="$T/macos-count" run)
+ok "a permanently pending status restarts the run once, then times out at the configured wait, exit 2, no merge" "[ $rc = 2 ] && grep -q 'preMergeStatus tests macOS: status stayed pending, restarting run on abc123' '$T/out' && grep -q 'preMergeStatus tests macOS timed out after 1 minutes on abc123' '$T/out' && [ \"\$(grep -c -- '--remove-label ci: macos' '$STUB_LOG')\" = 1 ] && [ \"\$(grep -c -- '--add-label ci: macos' '$STUB_LOG')\" = 1 ] && ! grep -q 'DRY_MERGE' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+pms_pol
+ok "preMergeStatus wait defaults to 180 minutes when unset" "[ \"\$(FACTORY_PROJECT='Test App' bash -c '. \"\$1/bin/lib.sh\"; pre_merge_status_wait_minutes' _ '$SF')\" = 180 ]"
+
 # Head moves while waiting for the status: exit 6 (API error) so the next sweep starts over, never a merge.
 rm -f "$T/macos-count"
 fresh_claim
@@ -1199,6 +1221,18 @@ rc=$(STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success run)
 ok "auto mode merge call pins the gated head with --match-head-commit" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -q 'preMergeStatus tests macOS already passed on abc123' '$T/out' && grep -qF 'pr merge 5 -R acme/test-app --squash --subject Test (#5) --body Authored by AI --match-head-commit abc123' '$STUB_LOG'"
 
 pms_pol
+# Every merge lock owner name carries the process PID, so two merge.sh runs for the same ticket never share an owner.
+cat > "$T/owner-pids.sh" <<'EOS'
+#!/bin/bash
+d="$HOME/.orca/software-factory/state/locks"
+for f in "$d/pr-5/owner.json" "$d/merge-queue/owner.json" "$d/claim-test-app-ENG-1/owner.json"; do jq -r .owner "$f"; done > "$STUB_OWNER_FILE"
+EOS
+chmod +x "$T/owner-pids.sh"
+rm -f "$T/owner-pids"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_ON_UPDATE_BRANCH="$T/owner-pids.sh" STUB_OWNER_FILE="$T/owner-pids" run)
+ok "merge.sh lock owners include the process PID" "[ $rc = 0 ] && [ \"\$(wc -l < '$T/owner-pids' | tr -d ' ')\" = 3 ] && grep -Eq '^merge-ENG-1-pr5-[0-9]+$' '$T/owner-pids' && grep -Eq '^merge-ENG-1-[0-9]+$' '$T/owner-pids' && grep -Eq '^merge-ENG-1-claim-[0-9]+$' '$T/owner-pids' && [ \"\$(sed -E 's/.*-([0-9]+)$/\\1/' '$T/owner-pids' | sort -u | wc -l | tr -d ' ')\" = 1 ]"
+
 rm -rf "$SF/state/locks/dev-605-refresh"
 ok "lock acquire for refresh test" "'$SF/bin/lock.sh' acquire dev-605-refresh owner-one 60"
 printf '{"owner":"owner-one","since":"2020-01-01T00:00:00Z"}\n' > "$SF/state/locks/dev-605-refresh/owner.json"
@@ -1212,6 +1246,20 @@ rc=0; "$SF/bin/lock.sh" release dev-605-refresh owner-two >/dev/null 2>&1 || rc=
 ok "release by another owner leaves the lock in place" "[ $rc = 1 ] && [ -d '$SF/state/locks/dev-605-refresh' ]"
 "$SF/bin/lock.sh" release dev-605-refresh owner-one
 ok "release by the owner removes the lock" "[ ! -d '$SF/state/locks/dev-605-refresh' ]"
+
+# An old merge process whose lock was taken over by a newer process with a different PID owner cannot refresh or release
+# the new holder's lock.
+old_owner="merge-ENG-1-claim-11111"; new_owner="merge-ENG-1-claim-22222"
+rm -rf "$SF/state/locks/claim-test-app-ENG-1"
+ok "old process acquires the claim lock" "'$SF/bin/lock.sh' acquire claim-test-app-ENG-1 '$old_owner' 60"
+printf '{"owner":"%s","since":"2020-01-01T00:00:00Z"}\n' "$old_owner" > "$SF/state/locks/claim-test-app-ENG-1/owner.json"
+rc=0; "$SF/bin/lock.sh" acquire claim-test-app-ENG-1 "$new_owner" 60 >/dev/null 2>&1 || rc=$?
+ok "a second process takes over a stale claim lock with a new PID owner" "[ $rc = 0 ] && jq -e --arg o '$new_owner' '.owner==\$o' '$SF/state/locks/claim-test-app-ENG-1/owner.json' >/dev/null"
+rc=0; "$SF/bin/lock.sh" refresh claim-test-app-ENG-1 "$old_owner" >/dev/null 2>&1 || rc=$?
+ok "the old process owner cannot refresh the new holder's claim lock" "[ $rc = 1 ] && jq -e --arg o '$new_owner' '.owner==\$o' '$SF/state/locks/claim-test-app-ENG-1/owner.json' >/dev/null && grep -q '2020-01-01T00:00:00Z' '$SF/state/locks/claim-test-app-ENG-1/owner.json'"
+rc=0; "$SF/bin/lock.sh" release claim-test-app-ENG-1 "$old_owner" >/dev/null 2>&1 || rc=$?
+ok "the old process owner cannot release the new holder's claim lock" "[ $rc = 1 ] && [ -d '$SF/state/locks/claim-test-app-ENG-1' ] && jq -e --arg o '$new_owner' '.owner==\$o' '$SF/state/locks/claim-test-app-ENG-1/owner.json' >/dev/null"
+ok "the new holder can refresh and release its own claim lock" "'$SF/bin/lock.sh' refresh claim-test-app-ENG-1 '$new_owner' >/dev/null 2>&1 && '$SF/bin/lock.sh' release claim-test-app-ENG-1 '$new_owner' >/dev/null 2>&1 && [ ! -d '$SF/state/locks/claim-test-app-ENG-1' ]"
 
 # A stale since on the merge-queue lock is renewed in the preMergeStatus wait loop before the next status read.
 rm -f "$T/macos-count" "$T/lock-since"
@@ -1230,15 +1278,15 @@ ok "the per-ticket claim lock since is refreshed in the preMergeStatus wait loop
 cat > "$T/takeover-merge-lock.sh" <<'EOS'
 #!/bin/bash
 lf="$HOME/.orca/software-factory/state/locks/merge-queue/owner.json"
-[ -f "$lf" ] && jq '.owner="merge-other-pr6"' "$lf" > "$lf.tmp" && mv "$lf.tmp" "$lf"
+[ -f "$lf" ] && jq '.owner="merge-ENG-1-pr5-99999"' "$lf" > "$lf.tmp" && mv "$lf.tmp" "$lf"
 EOS
 chmod +x "$T/takeover-merge-lock.sh"
 rm -f "$T/macos-count"
 fresh_claim
 rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_ON_UPDATE_BRANCH="$T/takeover-merge-lock.sh" run)
 ok "a merge-queue lock taken over mid-run stops the first run (exit 6) instead of merging" "[ $rc = 6 ] && grep -q 'lost lock merge-queue' '$T/out' && ! grep -q 'DRY_MERGE' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
-ok "cleanup leaves the takeover owner's merge-queue lock in place" "jq -e '.owner==\"merge-other-pr6\"' '$SF/state/locks/merge-queue/owner.json' >/dev/null 2>&1"
-"$SF/bin/lock.sh" release merge-queue merge-other-pr6
+ok "cleanup leaves the takeover owner's merge-queue lock in place" "jq -e '.owner==\"merge-ENG-1-pr5-99999\"' '$SF/state/locks/merge-queue/owner.json' >/dev/null 2>&1"
+"$SF/bin/lock.sh" release merge-queue merge-ENG-1-pr5-99999
 rm -f "$T/macos-count" "$T/lock-since"
 
 # A second owner takes over the claim lock during a wait: the run stops with exit 6, cleanup does not delete the new
@@ -1246,7 +1294,7 @@ rm -f "$T/macos-count" "$T/lock-since"
 cat > "$T/takeover-claim-lock.sh" <<'EOS'
 #!/bin/bash
 ld="$HOME/.orca/software-factory/state/locks/claim-test-app-ENG-1"
-jq '.owner="merge-other-claim"' "$ld/owner.json" > "$ld/owner.json.tmp" && mv "$ld/owner.json.tmp" "$ld/owner.json"
+jq '.owner="merge-ENG-1-claim-99999"' "$ld/owner.json" > "$ld/owner.json.tmp" && mv "$ld/owner.json.tmp" "$ld/owner.json"
 cp "$HOME/.orca/software-factory/state/claims/test-app/ENG-1/state.json" "$STUB_CLAIM_STATE_BEFORE"
 EOS
 chmod +x "$T/takeover-claim-lock.sh"
@@ -1255,9 +1303,9 @@ fresh_claim
 jq '.reviewWaitHead="abc123" | .reviewWaitUntil="9999999999"' "$SF/state/claims/test-app/ENG-1/state.json" > "$T/claim" && mv "$T/claim" "$SF/state/claims/test-app/ENG-1/state.json"
 rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_ON_UPDATE_BRANCH="$T/takeover-claim-lock.sh" STUB_CLAIM_STATE_BEFORE="$T/claim-state-before" run)
 ok "a claim lock taken over during a wait stops the run (exit 6) instead of merging" "[ $rc = 6 ] && grep -q 'lost lock claim-test-app-ENG-1' '$T/out' && ! grep -q 'DRY_MERGE' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
-ok "cleanup leaves the takeover owner's claim lock in place" "[ -f '$SF/state/locks/claim-test-app-ENG-1/owner.json' ] && jq -e '.owner==\"merge-other-claim\"' '$SF/state/locks/claim-test-app-ENG-1/owner.json' >/dev/null"
+ok "cleanup leaves the takeover owner's claim lock in place" "[ -f '$SF/state/locks/claim-test-app-ENG-1/owner.json' ] && jq -e '.owner==\"merge-ENG-1-claim-99999\"' '$SF/state/locks/claim-test-app-ENG-1/owner.json' >/dev/null"
 ok "no claim state is written after the claim lock is lost" "cmp -s '$T/claim-state-before' '$SF/state/claims/test-app/ENG-1/state.json'"
-"$SF/bin/lock.sh" release claim-test-app-ENG-1 merge-other-claim
+"$SF/bin/lock.sh" release claim-test-app-ENG-1 merge-ENG-1-claim-99999
 
 # A normal exit still releases the claim lock it owns (and the PR and merge-queue locks).
 fresh_claim
