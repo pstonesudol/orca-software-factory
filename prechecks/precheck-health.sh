@@ -345,7 +345,7 @@ while IFS= read -r FACTORY_PROJECT; do
       conflict)
         if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
         exit 0;;
-      behind|unknown)
+      unknown)
         # A factory-parked needs-human pull request that is only behind or of unknown merge state has no blocker
         # bin/remediate.sh acts on, so keep checking its other blockers instead of waking every sweep.
         if [ "$PR_NEEDS_HUMAN" = 1 ]; then
@@ -354,6 +354,8 @@ while IFS= read -r FACTORY_PROJECT; do
           if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
           exit 0
         fi;;
+      # A pull request that is only behind its base is not a blocker on its own: keep checking other blockers and
+      # stay quiet when it is otherwise healthy (DEV-593).
     esac
     CHECKS=$(cr_checks "$REPO" "$NUM" 2>"$ERRF"); RC=$?
     FAIL=false

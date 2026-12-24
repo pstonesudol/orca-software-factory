@@ -95,18 +95,19 @@ ok "conflict: origin has no factory/ENG-2 ref" "! origin_has factory/ENG-2"
 ok "conflict: claim stage is not ci-wait" "[ \"\$(state_field ENG-2 stage)\" != ci-wait ]"
 ok "conflict: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-2' ]"
 
-echo "--- behind: origin/main moved ahead with a clean merge refuses and pushes nothing"
+echo "--- behind: origin/main moved ahead with a clean merge opens the PR anyway and pushes nothing else"
 W3=$(make_wt ENG-3 "$I0")
 printf 'behind\n' > "$W3/behind.txt"
 git -C "$W3" add behind.txt && git -C "$W3" commit -q -m "feat: non-overlapping change"
 "$B/claimctl.sh" claim ENG-3 || exit 1
-: > "$STUB_LOG"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; GH_TRY_FAST=1 "$B/pr.sh" ENG-3 "feat: behind (ENG-3)" "$T/body" > "$T/log/pr-behind.out" 2>&1 || rc=$?
-ok "behind: pr.sh exits 2" "[ $rc = 2 ]"
-ok "behind: message names the update-branch step" "grep -q '^refusing to open the PR for ENG-3: factory/ENG-3 is behind origin/main (state: behind). Nothing was pushed.' '$T/log/pr-behind.out' && grep -q 'Nothing was pushed' '$T/log/pr-behind.out' && grep -q 'Update the branch from the base first' '$T/log/pr-behind.out' && grep -q 'then run bin/pr.sh again' '$T/log/pr-behind.out'"
-ok "behind: gh pr create is not called" "! grep -q '^gh pr create ' '$STUB_LOG'"
-ok "behind: origin has no factory/ENG-3 ref" "! origin_has factory/ENG-3"
-ok "behind: claim stage is not ci-wait" "[ \"\$(state_field ENG-3 stage)\" != ci-wait ]"
+ok "behind: pr.sh exits 0" "[ $rc = 0 ]"
+ok "behind: message says it merges cleanly and opens the PR anyway" "grep -q '^factory/ENG-3 is behind origin/main (state: behind) but merges cleanly; opening the PR anyway. The branch is updated from the base once, at merge time.$' '$T/log/pr-behind.out' && ! grep -q 'refusing' '$T/log/pr-behind.out'"
+ok "behind: gh pr create is called" "grep -q '^gh pr create ' '$STUB_LOG'"
+ok "behind: branch is pushed to the origin" "origin_has factory/ENG-3"
+ok "behind: claim advances to ci-wait" "[ \"\$(state_field ENG-3 stage)\" = ci-wait ]"
+ok "behind: logs one mergeability line naming behind" "[ \$(grep -c '\"stage\":\"mergeability\"' '$SFT/logs/factory.jsonl') = 1 ] && grep -q 'behind the base but merges cleanly; proceeding to open the PR' '$SFT/logs/factory.jsonl'"
 ok "behind: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-3' ]"
 
 echo "--- unknown: an unreadable base prints the unknown line and still opens the PR"

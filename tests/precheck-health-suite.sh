@@ -761,7 +761,7 @@ ok "mergeable conflict exits 0" "[ $rc = 0 ] && [ ! -s '$T/err' ] && ! grep -q '
 
 healthy
 run STUB_PR_LIST_JSON="$(factory_pr '[]' behind)"
-ok "mergeable behind exits 0" "[ $rc = 0 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
+ok "mergeable behind with healthy checks exits 1 and reads the checks" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'statusCheckRollup' '$STUB_LOG'"
 
 healthy
 run STUB_PR_LIST_JSON="$(factory_pr '[]' unknown)"
