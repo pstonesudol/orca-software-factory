@@ -268,7 +268,7 @@ while [ "$i" -lt "$COUNT" ]; do
   # worker that moved the claim into a pipeline stage cannot hide the retry. The retry changes only the label record
   # and makes no other claim change; --dry performs no retry and writes nothing.
   TICKET_LABEL_RETRIED=0
-  PR_LABEL_RETRIED=0
+  PR_LABEL_RETRIED_PR=""
   TICKET_LABEL_REMOVED=0
   PENDING_TICKET_LABEL=$(jq -r '.factoryLabelRemovalTicketPending // false' "$F")
   PENDING_PR_LABEL=$(jq -r '.factoryLabelRemovalPrPending // false' "$F")
@@ -373,7 +373,7 @@ while [ "$i" -lt "$COUNT" ]; do
       fi
     fi
     if [ "$PENDING_PR_LABEL" = true ] && [ "$HOLD_PRECEDENCE" = 0 ] && [ "$TARGET_LABELS_READ" = 1 ]; then
-      PR_LABEL_RETRIED=1
+      PR_LABEL_RETRIED_PR=$REMOVAL_PR
       if retry cr_label_remove "$REPO_GH" "$REMOVAL_PR" needs-human >/dev/null 2>&1; then
         "$SF/bin/claimctl.sh" set-field "$K" factoryLabelRemovalPrPending false
         "$SF/bin/claimctl.sh" set-field "$K" factoryLabelRemovalPr null
@@ -844,14 +844,22 @@ while [ "$i" -lt "$COUNT" ]; do
       fi
     fi
   fi
-  if [ "$PR_NEEDS_HUMAN" = 1 ] && [ "$PR_LABEL_RETRIED" = 0 ]; then
+  if [ "$PR_NEEDS_HUMAN" = 1 ] && [ "$PR_LABEL_RETRIED_PR" != "$PR" ]; then
+    # A pending removal record can name another open pull request on the same branch, so only touch the record when it
+    # is this pull request's own (or absent); a retry for another pull request does not skip this removal.
+    PR_RECORD_OTHER=0
+    if jq -e --arg pr "$PR" '(.factoryLabelRemovalPrPending == true) and (((.factoryLabelRemovalPr // "") | tostring) as $p | ($p | test("^[0-9]+$")) and ($p != $pr))' "$F" >/dev/null 2>&1; then
+      PR_RECORD_OTHER=1
+    fi
     if retry cr_label_remove "$REPO_GH" "$PR" needs-human >/dev/null 2>&1; then
       log "$K" remediate "removed factory-added needs-human label from PR $PR while restarting"
-      set_label_removal_record "$K" factoryLabelRemovalPrPending false null || true
+      [ "$PR_RECORD_OTHER" = 1 ] || set_label_removal_record "$K" factoryLabelRemovalPrPending false null || true
     else
       echo "warning: failed to remove factory-added needs-human label from PR $PR"
       log "$K" remediate "failed to remove factory-added needs-human label from PR $PR"
-      if ! set_label_removal_record "$K" factoryLabelRemovalPrPending true "$PR"; then
+      if [ "$PR_RECORD_OTHER" = 1 ]; then
+        log "$K" remediate "kept pending factory pull request label removal record for another pull request; failed to record PR $PR"
+      elif ! set_label_removal_record "$K" factoryLabelRemovalPrPending true "$PR"; then
         log "$K" remediate "could not record pending factory label removal for PR $PR"
       fi
     fi

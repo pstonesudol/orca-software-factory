@@ -71,6 +71,9 @@ case "$*" in
     case "$args" in *"--add-label "*) has_add=1;; esac
     case "$args" in *"--remove-label "*) has_remove=1;; esac
     [ "$has_remove" = 1 ] && [ "${STUB_PR_LABEL_REMOVE_FAIL:-0}" = 1 ] && exit 1
+    if [ "$has_remove" = 1 ] && [ -n "${STUB_PR_LABEL_REMOVE_FAIL_PR:-}" ]; then
+      case "$args" in *"pr edit ${STUB_PR_LABEL_REMOVE_FAIL_PR} "*) exit 1;; esac
+    fi
     if [ "$has_add" = 1 ] && [ "$has_remove" = 1 ]; then
       add_name=$(expr "$args" : '.*--add-label \([^ ]*\)')
       rm_name=$(expr "$args" : '.*--remove-label \([^ ]*\)')
@@ -766,6 +769,29 @@ rc=$(STUB_UNRESOLVED_THREADS=1 run)
 ok "only the matching PR 5 restarts after its label removal succeeds, never owner-labelled PR 6" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && grep -q 'fix worker started for PR 5:' '$SFT/logs/factory.jsonl' && ! grep -q 'fix worker started for PR 6:' '$SFT/logs/factory.jsonl' && ! grep -q -- 'pr edit 6 -R acme/test-app --remove-label needs-human' '$STUB_LOG'"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 "$SFT/bin/lock.sh" release pr-6 >/dev/null 2>&1
+
+echo "--- 27r: a pending pull request label removal for another PR on the branch does not skip or clear the current PR"
+claim released 0
+jq '.factoryReleaseReason="stage fix made no progress" | .factoryLabelRemovalPrPending=true | .factoryLabelRemovalPr=5' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LABELS_FILE" "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 6 factory/ENG-1 '["needs-human"]' clean), $(entry 5 factory/ENG-1 '["needs-human"]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_PR_LABEL_REMOVE_FAIL_PR=5 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "the current PR 6 label is still removed when the retry for PR 5 failed" "grep -q -- 'pr edit 6 -R acme/test-app --remove-label needs-human' '$STUB_LOG' && grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "the successful removal for PR 6 keeps the pending record for PR 5" "jq -e '.factoryLabelRemovalPrPending==true and .factoryLabelRemovalPr==5' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-6 >/dev/null 2>&1
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+claim released 0
+jq '.factoryReleaseReason="stage fix made no progress" | .factoryLabelRemovalPrPending=true | .factoryLabelRemovalPr=5' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LABELS_FILE" "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 6 factory/ENG-1 '["needs-human"]' clean), $(entry 5 factory/ENG-1 '["needs-human"]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_PR_LABEL_REMOVE_FAIL_PR=6 run)
+ok "exits 0" "[ $rc = 0 ]"
+ok "a successful retry for PR 5 does not skip removing the current PR 6 label" "grep -q -- 'pr edit 6 -R acme/test-app --remove-label needs-human' '$STUB_LOG'"
+ok "a failed restart removal records PR 6 after PR 5's record was cleared" "jq -e '.factoryLabelRemovalPrPending==true and .factoryLabelRemovalPr==6' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-6 >/dev/null 2>&1
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
 echo "--- 27n: a pull request pending label removal checks the target pull request's own labels"
 claim released 0
