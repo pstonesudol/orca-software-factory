@@ -8,6 +8,9 @@
 # hold or unanswered owner question taking precedence, the label is factory-added and the pull request is checked
 # like an unlabelled one. A pending owner notification is not proof the pull request label is factory-added (ask_owner
 # only adds the Linear ticket label), but still wakes the sweep on its own so the unfinished notification is retried.
+# A factory-parked needs-human pull request wakes only for blockers bin/remediate.sh acts on (conflict, unresolved
+# threads, changes-requested review or stale review/approval), not for being behind, an unknown merge state or failing
+# CI alone, and not for an old head. A pending factory label removal still wakes the sweep.
 # A security label is always ignored, and a needs-human pull request with no claim directory or without the factory
 # proof still does not wake the sweep.
 # The hold conditions bin/remediate.sh reports for a factory-parked claim keep the precheck quiet on every path that
@@ -133,11 +136,6 @@ ensure_ticket_labels() { # KEY: sets TICKET_LABELS_OK, TICKET_LABELS and TICKET_
   TICKET_STATE=$(printf '%s' "$out" | jq -r '(.result.issue.state | if type=="object" then .name else . end) // empty' 2>/dev/null) || TICKET_STATE=""
   TICKET_LABELS="$labels"
   TICKET_LABELS_OK=1
-}
-ticket_has_security() { # KEY -> 0 only when readable Linear labels carry security
-  ensure_ticket_labels "$1"
-  [ "$TICKET_LABELS_OK" = 1 ] || return 1
-  printf '%s\n' "$TICKET_LABELS" | grep -qx 'security'
 }
 check_pending_pr_target() { # KEY CS CURRENT_NUM: sets TARGET_PR_HELD when the pending removal target cannot be changed
   local key=$1 cs=$2 num=$3 target recorded view labels marker
@@ -344,22 +342,39 @@ while IFS= read -r FACTORY_PROJECT; do
     fi
     MERGEABLE=$(printf '%s\n' "$PR" | jq -r '.mergeable // empty') || err "cannot read mergeability of $REPO#$NUM"
     case "$MERGEABLE" in
-      conflict|behind|unknown)
+      conflict)
         if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
         exit 0;;
+      behind|unknown)
+        # A factory-parked needs-human pull request that is only behind or of unknown merge state has no blocker
+        # bin/remediate.sh acts on, so keep checking its other blockers instead of waking every sweep.
+        if [ "$PR_NEEDS_HUMAN" = 1 ]; then
+          :
+        else
+          if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
+          exit 0
+        fi;;
     esac
     CHECKS=$(cr_checks "$REPO" "$NUM" 2>"$ERRF"); RC=$?
+    FAIL=false
     # GitLab's FG_CHECKS_FATAL (3) is a permanent, actionable CI failure (a pipeline that ended with no jobs, or
     # CI switched off), not a transient read error: wake the sweep so remediation can run instead of exiting 2.
     if [ "$FORGE" = gitlab ] && [ $RC -eq "${FG_CHECKS_FATAL:-3}" ]; then
-      if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
-      exit 0
+      if [ "$PR_NEEDS_HUMAN" != 1 ]; then
+        if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
+        exit 0
+      fi
+    else
+      [ $RC -eq 0 ] || { MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cr_checks failed for $REPO#$NUM (exit $RC): $MSG"; }
+      FAIL=$(printf '%s\n' "$CHECKS" | jq -r 'if type=="array" then any(.[]; (.state // "") == "fail") else error("not an array") end' 2>"$ERRF") || err "cannot parse checks for $REPO#$NUM: $(head -c 300 "$ERRF")"
     fi
-    [ $RC -eq 0 ] || { MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cr_checks failed for $REPO#$NUM (exit $RC): $MSG"; }
-    FAIL=$(printf '%s\n' "$CHECKS" | jq -r 'if type=="array" then any(.[]; (.state // "") == "fail") else error("not an array") end' 2>"$ERRF") || err "cannot parse checks for $REPO#$NUM: $(head -c 300 "$ERRF")"
     if [ "$FAIL" = true ]; then
-      if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
-      exit 0
+      # Failing CI is not a blocker bin/remediate.sh acts on, so a factory-parked needs-human pull request keeps
+      # checking its other blockers instead of waking on CI alone.
+      if [ "$PR_NEEDS_HUMAN" != 1 ]; then
+        if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
+        exit 0
+      fi
     fi
     THREADS=$(cr_unresolved_threads "$REPO" "$NUM" 2>"$ERRF"); RC=$?
     [ $RC -eq 0 ] || { MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cr_unresolved_threads failed for $REPO#$NUM (exit $RC): $MSG"; }

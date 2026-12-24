@@ -449,6 +449,35 @@ open_prs "$(factory_pr '["needs-human"]' conflict)"
 run
 ok "marker with a needs-human label and a conflict exits 0 without reading checks" "[ $rc = 0 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
 
+# A factory-parked needs-human pull request wakes only for blockers bin/remediate.sh acts on: being behind main,
+# an unknown merge state or failing CI alone stay quiet, while an unresolved thread behind main still wakes, and a
+# pending factory label removal still wakes whatever the blocker state.
+for mstate in behind unknown; do
+  defaults; claims_reset
+  claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress"}'
+  open_prs "$(factory_pr '["needs-human"]' "$mstate")"
+  run
+  ok "marker with a needs-human label and mergeable $mstate alone exits 1" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+done
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress"}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]'
+ok "marker with a needs-human label and failing CI alone exits 1" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'statusCheckRollup' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress"}'
+open_prs "$(factory_pr '["needs-human"]' behind)"
+run STUB_THREADS=1
+ok "marker with a needs-human label, behind main and an unresolved thread exits 0" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'graphql' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalPrPending":true,"factoryLabelRemovalPr":7}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]'
+ok "a pending pull request label removal still wakes the sweep on a failing check" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
 defaults; claims_reset
 claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress","onHold":true}'
 open_prs "$(factory_pr '["needs-human"]' clean)"
