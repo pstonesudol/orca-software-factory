@@ -278,6 +278,77 @@ out="$(bash "$SCRIPT" --check "$T/quotelist/code.md" 2>&1)" || rc=$?
 bash "$SCRIPT" --write "$T/quotelist/code.md"
 ok "a top-level indented code block after a quoted list passes check and write unchanged" "[ $rc = 0 ] && [ -z \"\$out\" ] && cmp -s '$T/quotelist/before.md' '$T/quotelist/code.md'"
 
+echo "--- tab-indented literal fence line"
+mkdir -p "$T/tabfence"
+printf '```\ncode\n\t```\nStill inside. Two sentences.\n```\nAfter one. After two.\n' > "$T/tabfence/fence.md"
+sed -n '1,5p' "$T/tabfence/fence.md" > "$T/tabfence/before.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/tabfence/fence.md" 2>&1)" || rc=$?
+ok "a tab-indented fence line is literal code and not a closing fence" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'fence.md:6:' && ! printf '%s\n' \"\$out\" | grep -q 'fence.md:4:'"
+bash "$SCRIPT" --write "$T/tabfence/fence.md"
+sed -n '1,5p' "$T/tabfence/fence.md" > "$T/tabfence/after.md"
+ok "a tab-indented fence line stays inside the fence after write" "cmp -s '$T/tabfence/before.md' '$T/tabfence/after.md' && grep -qx 'After two\.' '$T/tabfence/fence.md'"
+
+echo "--- relative filenames with equals signs"
+mkdir -p "$T/filename"
+printf 'First sentence. Second sentence.\n' > "$T/filename/draft=notes.md"
+rc=0
+out="$(cd "$T/filename" && bash "$SCRIPT" --check "draft=notes.md" 2>&1)" || rc=$?
+ok "a relative filename with an equals sign is checked as a file" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'draft=notes\.md:1:'"
+(cd "$T/filename" && bash "$SCRIPT" --write "draft=notes.md")
+rc=0
+out="$(cd "$T/filename" && bash "$SCRIPT" --check "draft=notes.md" 2>&1)" || rc=$?
+ok "a relative filename with an equals sign is rewritten by write" "[ $rc = 0 ] && [ -z \"\$out\" ] && grep -qx 'Second sentence\.' '$T/filename/draft=notes.md'"
+
+echo "--- blockquote after a table"
+mkdir -p "$T/tablequote"
+printf 'A | b\n--- | ---\n> Quote one. Quote | two.\n' > "$T/tablequote/quote.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/tablequote/quote.md" 2>&1)" || rc=$?
+ok "a blockquote after a table is checked as prose, not more table rows" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'quote.md:3:' && ! printf '%s\n' \"\$out\" | grep -q 'quote.md:1:'"
+bash "$SCRIPT" --write "$T/tablequote/quote.md"
+ok "the blockquote sentences after a table are split with quote prefixes" "grep -qx '> Quote one\.' '$T/tablequote/quote.md' && grep -qx '> Quote | two\.' '$T/tablequote/quote.md'"
+
+echo "--- lazy indented paragraph continuation"
+mkdir -p "$T/lazy"
+printf 'Para one.\n    lazy one. Lazy two.\n' > "$T/lazy/lazy.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/lazy/lazy.md" 2>&1)" || rc=$?
+ok "a four-space paragraph continuation outside a list is checked as prose" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'lazy.md:2:'"
+bash "$SCRIPT" --write "$T/lazy/lazy.md"
+ok "a four-space paragraph continuation keeps its indentation when split" "grep -qx '    lazy one\.' '$T/lazy/lazy.md' && grep -qx '    Lazy two\.' '$T/lazy/lazy.md'"
+
+echo "--- pre block opened on a list marker line"
+mkdir -p "$T/listpre"
+printf -- '- <pre>\nFirst. Second.\n</pre>\nAfter one. After two.\n' > "$T/listpre/pre.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/listpre/pre.md" 2>&1)" || rc=$?
+ok "a pre element opened on a list marker line protects its contents" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'pre.md:4:' && ! printf '%s\n' \"\$out\" | grep -q 'pre.md:2:'"
+bash "$SCRIPT" --write "$T/listpre/pre.md"
+ok "a pre element on a list marker line is unchanged by write" "grep -qx -- '- <pre>' '$T/listpre/pre.md' && grep -qx 'First\. Second\.' '$T/listpre/pre.md' && grep -qx 'After two\.' '$T/listpre/pre.md'"
+
+echo "--- fence inside a blockquote in a list item"
+mkdir -p "$T/listquote"
+printf -- '- > ```\n  > code. More code.\n  > ```\n\nOne here. Two here.\n' > "$T/listquote/fence.md"
+sed -n '1,3p' "$T/listquote/fence.md" > "$T/listquote/before.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/listquote/fence.md" 2>&1)" || rc=$?
+ok "a fence opened after a list marker and blockquote protects its code and prose after it is checked" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'fence.md:5:' && ! printf '%s\n' \"\$out\" | grep -q 'fence.md:2:'"
+bash "$SCRIPT" --write "$T/listquote/fence.md"
+sed -n '1,3p' "$T/listquote/fence.md" > "$T/listquote/after.md"
+ok "a list blockquote fence is unchanged by write and later prose is split" "cmp -s '$T/listquote/before.md' '$T/listquote/after.md' && grep -qx 'One here\.' '$T/listquote/fence.md' && grep -qx 'Two here\.' '$T/listquote/fence.md'"
+
+echo "--- quoted code line inside a list item fence"
+mkdir -p "$T/listfencequote"
+printf -- '- item\n\n  ```md\n  > quoted. Second.\n  const a = "One. Two.";\n  ```\n\nAfter one. After two.\n' > "$T/listfencequote/code.md"
+sed -n '1,6p' "$T/listfencequote/code.md" > "$T/listfencequote/before.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/listfencequote/code.md" 2>&1)" || rc=$?
+ok "a quoted code line inside a list item fence does not end the fence" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'code.md:8:' && ! printf '%s\n' \"\$out\" | grep -q 'code.md:4:' && ! printf '%s\n' \"\$out\" | grep -q 'code.md:5:'"
+bash "$SCRIPT" --write "$T/listfencequote/code.md"
+sed -n '1,6p' "$T/listfencequote/code.md" > "$T/listfencequote/after.md"
+ok "a list item fence with a quoted code line is unchanged by write" "cmp -s '$T/listfencequote/before.md' '$T/listfencequote/after.md' && grep -qx 'After two\.' '$T/listfencequote/code.md'"
+
 echo "--- marker-leading sentences"
 printf 'Run the stages. 3. Then check. Also this. - not a list. Heading next. # tag.\n' > "$T/markers/markers.md"
 bash "$SCRIPT" --write "$T/markers/markers.md"

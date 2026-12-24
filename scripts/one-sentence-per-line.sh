@@ -8,6 +8,7 @@
 # With --write, rewrite each file in place, splitting sentences onto their own lines and
 # preserving headings, tables, code fences, HTML lines, link definitions, list markers,
 # list continuation indentation and blockquote prefixes.
+# Tabs in leading indentation count as columns at tab stops of 4.
 set -euo pipefail
 
 LIMIT=1500
@@ -109,12 +110,34 @@ function quote_depth(s,   n) {
   return n
 }
 
-function fence_scan(s, base,   t, lead, ch, n) {
+function line_quote_depth(s,   t, n) {
+  n = 0
+  t = s
+  while (1) {
+    if (match(t, /^[ \t]{0,3}> ?/)) {
+      t = substr(t, RSTART + RLENGTH)
+      n++
+      continue
+    }
+    if (match(t, /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+/)) {
+      t = substr(t, RSTART + RLENGTH)
+      continue
+    }
+    break
+  }
+  return n
+}
+
+function fence_scan(s, base,   t, lead, lead_cols, ch, n) {
   t = dequote(s)
-  if (match(t, /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+/)) t = substr(t, RSTART + RLENGTH)
+  if (match(t, /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+/)) {
+    t = substr(t, RSTART + RLENGTH)
+    t = dequote(t)
+  }
   match(t, /^[ \t]*/)
   lead = RLENGTH
-  if (lead > base + 3) return 0
+  lead_cols = indent_width(t)
+  if (lead_cols > base + 3) return 0
   t = substr(t, lead + 1)
   ch = substr(t, 1, 1)
   if (ch != "`" && ch != "~") return 0
@@ -130,11 +153,12 @@ function fence_scan(s, base,   t, lead, ch, n) {
   return 1
 }
 
-function fence_close_scan(s, base,   t, lead, ch, n) {
+function fence_close_scan(s, base,   t, lead, lead_cols, ch, n) {
   t = dequote(s)
   match(t, /^[ \t]*/)
   lead = RLENGTH
-  if (lead > base + 3) return 0
+  lead_cols = indent_width(t)
+  if (lead_cols > base + 3) return 0
   t = substr(t, lead + 1)
   ch = substr(t, 1, 1)
   if (ch != "`" && ch != "~") return 0
@@ -150,10 +174,9 @@ function fence_close_scan(s, base,   t, lead, ch, n) {
   return 1
 }
 
-function list_container_ended(s, min_ind,   t, lead) {
-  t = dequote(s)
-  if (t ~ /^[ \t]*$/) return 0
-  lead = indent_width(t)
+function list_container_ended(s, min_ind,   lead) {
+  if (s ~ /^[ \t]*$/) return 0
+  lead = indent_width(s)
   return lead < min_ind
 }
 
@@ -261,8 +284,9 @@ function split_prose(content, out,   len, i, c, in_code, code_len, depth, start,
   return n
 }
 
-function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen, mlen, indent, rest, base, cont_base, content, first_prefix, cont_prefix, n, line, k, rb, fence_container, comment_open, qdepth) {
+function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen, mlen, indent, rest, base, cont_base, content, first_prefix, cont_prefix, n, line, k, rb, fence_container, comment_open, qdepth, lazy_cont, html_check) {
   if (in_fence) {
+    in_paragraph = 0
     if (quote_depth(raw) < fence_quote) {
       in_fence = 0
     } else if (fence_list_ind > 0 && list_container_ended(raw, fence_list_ind)) {
@@ -275,12 +299,14 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
   }
 
   if (in_raw_block) {
+    in_paragraph = 0
     if (has_raw_block_end(raw, raw_block_name)) in_raw_block = 0
     if (mode == "write") print raw
     return
   }
 
   if (in_html_comment) {
+    in_paragraph = 0
     if (index(raw, "-->") > 0) in_html_comment = 0
     if (mode == "write") print raw
     return
@@ -293,6 +319,7 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
 
   if (dqrest == "") {
     in_table = 0
+    in_paragraph = 0
     if (mode == "write") print raw
     return
   }
@@ -300,12 +327,14 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
   comment_open = index(dq, "<!--")
   if (comment_open > 0 && index(substr(dq, comment_open + 4), "-->") == 0) {
     in_html_comment = 1
+    in_paragraph = 0
     if (mode == "write") print raw
     return
   }
 
   if (in_table) {
-    if (index(dqrest, "|") > 0) {
+    if (quote_depth(raw) == 0 && index(dqrest, "|") > 0) {
+      in_paragraph = 0
       if (mode == "write") print raw
       return
     }
@@ -319,14 +348,21 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
 
   while (list_depth > 0 && (lead_cols < list_ind[list_depth] || list_quote[list_depth] > qdepth)) list_depth--
 
+  lazy_cont = 0
   if (list_depth > 0) {
     if (lead_cols >= list_ind[list_depth] + 4) {
+      if (!in_paragraph) {
+        if (mode == "write") print raw
+        return
+      }
+      lazy_cont = 1
+    }
+  } else if (lead_cols >= 4) {
+    if (!in_paragraph) {
       if (mode == "write") print raw
       return
     }
-  } else if (lead_cols >= 4) {
-    if (mode == "write") print raw
-    return
+    lazy_cont = 1
   }
 
   if (list_item) {
@@ -336,25 +372,33 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
   }
 
   fence_container = (list_depth > 0 ? list_ind[list_depth] : 0)
-  if (fence_scan(raw, fence_container)) {
+  if (!lazy_cont && fence_scan(raw, fence_container)) {
     in_fence = 1
     fence_ch = FCH
     fence_len = FLEN
     fence_base = fence_container
     fence_list_ind = fence_container
-    fence_quote = quote_depth(raw)
+    fence_quote = line_quote_depth(raw)
+    in_paragraph = 0
     if (mode == "write") print raw
     return
   }
 
-  if (substr(dqrest, 1, 1) == "#" || substr(dqrest, 1, 1) == "|" || is_html(dqrest) || dqrest ~ /^\[[^][]*\]:/ || is_rule(dqrest)) {
-    if (is_html(dqrest)) {
-      rb = raw_block_tag(dqrest)
-      if (rb != "" && !has_raw_block_end(dqrest, rb)) {
+  html_check = dqrest
+  if (item_mlen > 0) {
+    html_check = substr(dqrest, item_mlen + 1)
+    sub(/^[ \t]+/, "", html_check)
+  }
+
+  if (!lazy_cont && (substr(dqrest, 1, 1) == "#" || substr(dqrest, 1, 1) == "|" || is_html(dqrest) || is_html(html_check) || dqrest ~ /^\[[^][]*\]:/ || is_rule(dqrest))) {
+    if (is_html(html_check)) {
+      rb = raw_block_tag(html_check)
+      if (rb != "" && !has_raw_block_end(html_check, rb)) {
         in_raw_block = 1
         raw_block_name = rb
       }
     }
+    in_paragraph = 0
     if (mode == "write") print raw
     return
   }
@@ -396,6 +440,7 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
       printf "%s:%d: line is %d characters (limit %d)\n", cur_file, cur_fnr, length(raw), limit
       bad = 1
     }
+    in_paragraph = 1
     return
   }
 
@@ -409,6 +454,7 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
     }
   }
   print line
+  in_paragraph = 1
 }
 
 BEGIN {
@@ -418,6 +464,7 @@ BEGIN {
   in_table = 0
   in_raw_block = 0
   in_html_comment = 0
+  in_paragraph = 0
   list_depth = 0
   have_pending = 0
   bad = 0
@@ -436,6 +483,7 @@ BEGIN {
           print raw
         }
         in_table = 1
+        in_paragraph = 0
         have_pending = 0
         next
       }
@@ -446,7 +494,7 @@ BEGIN {
   }
   pending_raw = raw
   pending_nr = FNR
-  pending_file = FILENAME
+  pending_file = source_name
   have_pending = 1
 }
 
@@ -468,7 +516,11 @@ if [ "$mode" = check ]; then
       status=2
       continue
     fi
-    if ! awk -v mode=check -v limit="$LIMIT" -f "$program" "$f"; then
+    case "$f" in
+      /*) awk_file=$f ;;
+      *) awk_file="./$f" ;;
+    esac
+    if ! awk -v mode=check -v limit="$LIMIT" -v source_name="$f" -f "$program" "$awk_file"; then
       status=1
     fi
   done
@@ -481,7 +533,11 @@ for f in "$@"; do
     echo "one-sentence-per-line: not a file: $f" >&2
     exit 2
   fi
-  awk -v mode=write -v limit="$LIMIT" -f "$program" "$f" > "$tmp"
+  case "$f" in
+    /*) awk_file=$f ;;
+    *) awk_file="./$f" ;;
+  esac
+  awk -v mode=write -v limit="$LIMIT" -v source_name="$f" -f "$program" "$awk_file" > "$tmp"
   if ! cmp -s "$tmp" "$f"; then
     cat "$tmp" > "$f"
   fi
