@@ -284,7 +284,43 @@ function split_prose(content, out,   len, i, c, in_code, code_len, depth, start,
   return n
 }
 
-function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen, mlen, indent, rest, base, cont_base, content, first_prefix, cont_prefix, n, line, k, rb, fence_container, comment_open, qdepth, lazy_cont, html_check) {
+function emit_tail_prose(raw, endpos, tail,   content, prefix_text, n, out, k, line) {
+  content = tail
+  sub(/^[ \t]+/, "", content)
+  if (content == "") {
+    in_paragraph = 0
+    if (mode == "write") print raw
+    return
+  }
+  n = split_prose(content, out)
+  prefix_text = substr(raw, 1, endpos)
+  if (mode == "check") {
+    if (n > 1) {
+      printf "%s:%d: line holds %d sentences (one sentence per line required)\n", cur_file, cur_fnr, n
+      bad = 1
+    }
+    in_paragraph = 1
+    return
+  }
+  if (n == 1) {
+    in_paragraph = 1
+    print raw
+    return
+  }
+  line = prefix_text " " out[1]
+  for (k = 2; k <= n; k++) {
+    if (unsafe_start(out[k])) {
+      line = line " " out[k]
+    } else {
+      print line
+      line = out[k]
+    }
+  }
+  print line
+  in_paragraph = 1
+}
+
+function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen, mlen, indent, rest, base, cont_base, content, first_prefix, cont_prefix, n, line, k, rb, fence_container, qdepth, lazy_cont, html_check, cpos, epos, tail) {
   if (in_fence) {
     in_paragraph = 0
     if (quote_depth(raw) < fence_quote) {
@@ -307,7 +343,15 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
 
   if (in_html_comment) {
     in_paragraph = 0
-    if (index(raw, "-->") > 0) in_html_comment = 0
+    cpos = index(raw, "-->")
+    if (cpos > 0) {
+      in_html_comment = 0
+      tail = substr(raw, cpos + 3)
+      if (tail ~ /[^ \t]/) {
+        emit_tail_prose(raw, cpos + 2, tail)
+        return
+      }
+    }
     if (mode == "write") print raw
     return
   }
@@ -324,16 +368,8 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
     return
   }
 
-  comment_open = index(dq, "<!--")
-  if (comment_open > 0 && index(substr(dq, comment_open + 4), "-->") == 0) {
-    in_html_comment = 1
-    in_paragraph = 0
-    if (mode == "write") print raw
-    return
-  }
-
   if (in_table) {
-    if (quote_depth(raw) == 0 && index(dqrest, "|") > 0) {
+    if (quote_depth(raw) == 0 && index(dqrest, "|") > 0 && substr(dqrest, 1, 4) != "<!--") {
       in_paragraph = 0
       if (mode == "write") print raw
       return
@@ -369,6 +405,25 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
     list_depth++
     list_ind[list_depth] = lead_cols + item_mlen
     list_quote[list_depth] = qdepth
+  }
+
+  if (!lazy_cont && substr(dqrest, 1, 4) == "<!--") {
+    in_paragraph = 0
+    if (index(dqrest, "-->") == 0) {
+      in_html_comment = 1
+      if (mode == "write") print raw
+      return
+    }
+    epos = index(raw, "-->")
+    if (epos > 0) {
+      tail = substr(raw, epos + 3)
+      if (tail ~ /[^ \t]/) {
+        emit_tail_prose(raw, epos + 2, tail)
+        return
+      }
+    }
+    if (mode == "write") print raw
+    return
   }
 
   fence_container = (list_depth > 0 ? list_ind[list_depth] : 0)

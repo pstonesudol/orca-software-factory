@@ -269,6 +269,56 @@ rc=0
 out="$(bash "$SCRIPT" --check "$T/comment/comment.md" 2>&1)" || rc=$?
 ok "the rewritten multiline HTML comment fixture passes check" "[ $rc = 0 ] && [ -z \"\$out\" ]"
 
+echo "--- HTML comment openers outside code"
+mkdir -p "$T/commentcode"
+printf 'Use `<!--` to begin an HTML comment.\n\nLater one. Later two.\n' > "$T/commentcode/inline.md"
+head -n 1 "$T/commentcode/inline.md" > "$T/commentcode/first-inline.txt"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/commentcode/inline.md" 2>&1)" || rc=$?
+ok "a comment opener inside a code span does not start comment state" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'inline.md:3:' && ! printf '%s\n' \"\$out\" | grep -q 'inline.md:1:'"
+bash "$SCRIPT" --write "$T/commentcode/inline.md"
+ok "a code span comment opener is unchanged by write and later prose is split" "head -n 1 '$T/commentcode/inline.md' | cmp -s - '$T/commentcode/first-inline.txt' && grep -qx 'Later one\.' '$T/commentcode/inline.md' && grep -qx 'Later two\.' '$T/commentcode/inline.md'"
+
+printf '    echo "<!--"\n\nLater one. Later two.\n' > "$T/commentcode/code.md"
+head -n 1 "$T/commentcode/code.md" > "$T/commentcode/first-code.txt"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/commentcode/code.md" 2>&1)" || rc=$?
+ok "a comment opener inside an indented code block does not start comment state" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'code.md:3:' && ! printf '%s\n' \"\$out\" | grep -q 'code.md:1:'"
+bash "$SCRIPT" --write "$T/commentcode/code.md"
+ok "an indented code comment opener is unchanged by write and later prose is split" "head -n 1 '$T/commentcode/code.md' | cmp -s - '$T/commentcode/first-code.txt' && grep -qx 'Later one\.' '$T/commentcode/code.md' && grep -qx 'Later two\.' '$T/commentcode/code.md'"
+
+printf '<!-- note --> After one. After two.\n' > "$T/commentcode/single.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/commentcode/single.md" 2>&1)" || rc=$?
+ok "a single-line HTML comment does not exempt text after its closing marker" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'single.md:1:'"
+bash "$SCRIPT" --write "$T/commentcode/single.md"
+ok "text after a single-line HTML comment is split onto its own line" "grep -qx '<!-- note --> After one\.' '$T/commentcode/single.md' && grep -qx 'After two\.' '$T/commentcode/single.md'"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/commentcode/single.md" 2>&1)" || rc=$?
+ok "the rewritten single-line HTML comment fixture passes check" "[ $rc = 0 ] && [ -z \"\$out\" ]"
+
+printf '<!-- note -->\n' > "$T/commentcode/alone.md"
+cp "$T/commentcode/alone.md" "$T/commentcode/before-alone.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/commentcode/alone.md" 2>&1)" || rc=$?
+bash "$SCRIPT" --write "$T/commentcode/alone.md"
+ok "a single-line HTML comment alone passes check and write unchanged" "[ $rc = 0 ] && [ -z \"\$out\" ] && cmp -s '$T/commentcode/before-alone.md' '$T/commentcode/alone.md'"
+
+printf '<!-- note\nmore --> After one. After two.\n' > "$T/commentcode/closing.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/commentcode/closing.md" 2>&1)" || rc=$?
+ok "text after the line that closes a multiline HTML comment is checked as prose" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'closing.md:2:'"
+bash "$SCRIPT" --write "$T/commentcode/closing.md"
+ok "text after a multiline HTML comment closing marker is split onto its own line" "grep -qx 'more --> After one\.' '$T/commentcode/closing.md' && grep -qx 'After two\.' '$T/commentcode/closing.md'"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/commentcode/closing.md" 2>&1)" || rc=$?
+ok "the rewritten multiline closing comment fixture passes check" "[ $rc = 0 ] && [ -z \"\$out\" ]"
+
+printf 'Text <!-- note\nmore --> After one. After two.\n' > "$T/commentcode/notopener.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/commentcode/notopener.md" 2>&1)" || rc=$?
+ok "a comment opener after text does not start comment state and the closing line is checked" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'notopener.md:2:'"
+
 echo "--- quoted list context"
 mkdir -p "$T/quotelist"
 printf -- '> - quoted item\n\n    printf "First. Second."\n' > "$T/quotelist/code.md"
