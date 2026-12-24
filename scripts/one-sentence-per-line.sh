@@ -22,7 +22,7 @@ EOF
 mode=""
 case "${1:-}" in
   --check|--write)
-    mode=$1
+    mode=${1#--}
     shift
     ;;
   -h|--help)
