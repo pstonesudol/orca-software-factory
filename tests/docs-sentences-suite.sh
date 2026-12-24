@@ -175,6 +175,32 @@ rc=0
 out="$(bash "$SCRIPT" --check "$T/more/listfence.md" 2>&1)" || rc=$?
 ok "the prose after a list fence passes check after rewrite" "[ $rc = 0 ] && [ -z \"\$out\" ]"
 
+echo "--- list fences relative to their container"
+mkdir -p "$T/listfence" "$T/htmlpre"
+printf '10. ```sh\n    echo hi. More.\n    ```\nAfter one. After two.\n' > "$T/listfence/ten.md"
+sed -n '1,3p' "$T/listfence/ten.md" > "$T/listfence/before-ten.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/listfence/ten.md" 2>&1)" || rc=$?
+ok "a 10. list fence closes on its four-space fence and prose after it is checked" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'ten.md:4:' && ! printf '%s\n' \"\$out\" | grep -q 'ten.md:2:'"
+bash "$SCRIPT" --write "$T/listfence/ten.md"
+sed -n '1,3p' "$T/listfence/ten.md" > "$T/listfence/after-ten.md"
+ok "the four-space closing fence stays inside the numbered item" "cmp -s '$T/listfence/before-ten.md' '$T/listfence/after-ten.md' && grep -qx 'After two\.' '$T/listfence/ten.md'"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/listfence/ten.md" 2>&1)" || rc=$?
+ok "the rewritten 10. list fence fixture passes check" "[ $rc = 0 ] && [ -z \"\$out\" ]"
+
+printf -- '- Parent.\n  - Child.\n    ```js\n    const message = "First. Second.";\n    ```\nAfter one. After two.\n' > "$T/listfence/nested.md"
+sed -n '1,5p' "$T/listfence/nested.md" > "$T/listfence/before-nested.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/listfence/nested.md" 2>&1)" || rc=$?
+ok "a nested-list fence on a four-space continuation line closes and prose after it is checked" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'nested.md:6:' && ! printf '%s\n' \"\$out\" | grep -q 'nested.md:4:'"
+bash "$SCRIPT" --write "$T/listfence/nested.md"
+sed -n '1,5p' "$T/listfence/nested.md" > "$T/listfence/after-nested.md"
+ok "the nested-list fence on a four-space continuation line is left unchanged" "cmp -s '$T/listfence/before-nested.md' '$T/listfence/after-nested.md' && grep -qx 'After two\.' '$T/listfence/nested.md'"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/listfence/nested.md" 2>&1)" || rc=$?
+ok "the rewritten nested-list fence fixture passes check" "[ $rc = 0 ] && [ -z \"\$out\" ]"
+
 echo "--- marker-leading sentences"
 printf 'Run the stages. 3. Then check. Also this. - not a list. Heading next. # tag.\n' > "$T/markers/markers.md"
 bash "$SCRIPT" --write "$T/markers/markers.md"

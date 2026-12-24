@@ -100,12 +100,12 @@ function dequote(t,   m) {
   return m
 }
 
-function fence_scan(s,   t, lead, ch, n) {
+function fence_scan(s, base,   t, lead, ch, n) {
   t = dequote(s)
   if (match(t, /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+/)) t = substr(t, RSTART + RLENGTH)
   match(t, /^[ \t]*/)
   lead = RLENGTH
-  if (lead > 3) return 0
+  if (lead > base + 3) return 0
   t = substr(t, lead + 1)
   ch = substr(t, 1, 1)
   if (ch != "`" && ch != "~") return 0
@@ -211,9 +211,9 @@ function split_prose(content, out,   len, i, c, in_code, code_len, depth, start,
   return n
 }
 
-function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen, mlen, indent, rest, base, cont_base, content, first_prefix, cont_prefix, n, line, k) {
+function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen, mlen, indent, rest, base, cont_base, content, first_prefix, cont_prefix, n, line, k, fence_container) {
   if (in_fence) {
-    if (fence_scan(raw) && FCH == fence_ch && FLEN >= fence_len && FREST ~ /^[ \t]*$/) in_fence = 0
+    if (fence_scan(raw, fence_base) && FCH == fence_ch && FLEN >= fence_len && FREST ~ /^[ \t]*$/) in_fence = 0
     if (mode == "write") print raw
     return
   }
@@ -258,10 +258,12 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
     list_ind[list_depth] = lead_cols + item_mlen
   }
 
-  if (fence_scan(raw)) {
+  fence_container = (list_depth > 0 ? list_ind[list_depth] : 0)
+  if (fence_scan(raw, fence_container)) {
     in_fence = 1
     fence_ch = FCH
     fence_len = FLEN
+    fence_base = fence_container
     if (mode == "write") print raw
     return
   }
@@ -338,7 +340,7 @@ BEGIN {
       pdq = dequote(pending_raw)
       match(pdq, /^[ \t]*/)
       plead = RLENGTH
-      if (plead <= 3 && index(pdq, "|") > 0 && substr(pdq, plead + 1, 1) != "#" && !fence_scan(pending_raw)) {
+      if (plead <= 3 && index(pdq, "|") > 0 && substr(pdq, plead + 1, 1) != "#" && !fence_scan(pending_raw, (list_depth > 0 ? list_ind[list_depth] : 0))) {
         if (mode == "write") {
           print pending_raw
           print raw
