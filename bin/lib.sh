@@ -1208,7 +1208,8 @@ checks_by_name() {
     | sort_by(.name)
     | group_by(.name)[]
     | . as $runs
-    | (if ($runs | any(.state == "pending")) then "pending"
+    | (if ($runs | any(.state == "pending" and (.queued != true))) then "pending"
+       elif ($runs | any(.state == "pending")) then "queued"
        else closed_state($runs) end) as $state
     | "\($state)\t\(.[0].name)"'
 }
@@ -1221,6 +1222,18 @@ checks_ok() { # LINES
   [ "$(printf '%s\n' "$lines" | wc -l | tr -d ' ')" -ge "$need" ] || [ "$FACTORY_ALLOW_NO_CHECKS" = 1 ] || return 1
   ! printf '%s\n' "$lines" | grep -qv $'^pass\t'
 }
+# checks_queued_wait LINES: true only when every unfinished required check is waiting for a machine: at least one line
+# is queued and no line is pending (actively running) or other (stuck terminal). A pure queue wait freezes wait_ci's
+# active CI timeout clock; a running or stuck check keeps it running.
+checks_queued_wait() { # LINES
+  local lines=${1:-}
+  printf '%s\n' "$lines" | grep -q $'^queued\t' || return 1
+  printf '%s\n' "$lines" | grep -qE $'^(pending|other)\t' && return 1
+  return 0
+}
+# Minutes for the whole wait_ci wait, including time jobs spend queued: merge.ciTotalWaitMaxMinutes when it is a whole
+# number of at least 1, otherwise 60 (missing, null, non-numeric, fractional or below 1).
+ci_total_wait_minutes() { policy '(.merge.ciTotalWaitMaxMinutes // 60) as $m | if ($m|type)=="number" and $m==($m|floor) and $m>=1 then $m else 60 end'; }
 # checks_re_names: prints the literal required check names when CHECKS_RE is a fully anchored literal alternation
 # ("^(a|b)$" or "^a$"), one per line. Prints nothing for an unanchored or metacharacter bearing regex such as
 # "^(build|test)", because a prefix regex cannot tell which real check names are required.
