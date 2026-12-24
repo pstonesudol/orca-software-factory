@@ -52,11 +52,21 @@ This command and the installed factory are both 0.1.0.
 
 If an older factory is installed without `snapshot/manifest.json`, `orca-factory version` reports the installed version as unknown and describes the recovery path: save `intake-policy.json`, then run `orca-factory install --force`, which moves old files into `backups/init-<timestamp>/` and writes a fresh snapshot.
 
-Until the Homebrew formula is published, run the command as `setup/orca-factory.sh` from this clone, or make a symlink of your own:
+Install the `orca-factory` command with Homebrew in one command:
+
+```bash
+brew install pstonesudol/tap/orca-factory
+```
+
+The full tap name taps and trusts that one formula. Homebrew 6.0.0 and later require trust for third party taps, and a short name install such as `brew install orca-factory` does not grant it.
+
+The tap repository is published separately. Until then, run the command as `setup/orca-factory.sh` from this clone, or make a symlink of your own:
 
 ```bash
 ln -s "$PWD/setup/orca-factory.sh" /usr/local/bin/orca-factory
 ```
+
+The formula installs `jq` and `gh` and links the `orca-factory` command only. `brew install` and `brew upgrade` never change `~/.orca/software-factory`; only `orca-factory install` and `orca-factory upgrade` do.
 
 `setup/init.sh` and `setup/doctor.sh` keep working exactly as before. `orca-factory` only wraps them.
 

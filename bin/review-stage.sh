@@ -97,15 +97,15 @@ Mark each finding as blocking or non-blocking. Include every blocking finding in
 EOT
   if [ -n "$DIGEST" ]; then printf '\n%s\n' "$DIGEST" >> "$BODY"; fi
   # Capture the previous review state so a failed send can restore it exactly.
-  PRIOR=$(jq -c '{reviewRoute, botReplyAt, botVerdict, botModel, botMsgId, botChatId, botSentAt, botHead, reviewPostedHead, reviewPostedAt} | with_entries(select(.value != null))' "$F")
-  # Reset the reply state, mark the request in flight and stamp the fresh send time
+  PRIOR=$(jq -c '{reviewRoute, reviewApproved, botReplyAt, botVerdict, botModel, botMsgId, botChatId, botSentAt, botHead, reviewPostedHead, reviewPostedAt} | with_entries(select(.value != null))' "$F")
+  # Reset the reply state and any earlier approval, mark the request in flight and stamp the fresh send time
   # in one atomic update, before the send, so a concurrent check or recover never
-  # sees the previous request's bot route with an expired botSentAt. Clear the
-  # posted-review marker so an explicit new request for the same head is not ignored.
+  # sees the previous request's bot route with an expired botSentAt or a stale approval.
+  # Clear the posted-review marker so an explicit new request for the same head is not ignored.
   NOW=$(date -u +%FT%TZ)
   jq --arg n "$NOW" --arg h "$HEAD" '
     del(.botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId, .reviewPostedHead, .reviewPostedAt)
-    | .reviewRoute="bot" | .botSentAt=$n | .botHead=$h
+    | .reviewRoute="bot" | .botSentAt=$n | .botHead=$h | .reviewApproved=false
   ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
   OUT=$(orca orchestration send --to "bot:$BOT" --chat new --type question --subject "Code review for $K PR $PR head ${HEAD:0:7}" --body-file "$BODY" --json 2>&1)
   MID=$(echo "$OUT" | jq -r '.result.messageId // empty'); CID=$(echo "$OUT" | jq -r '.result.chatId // .result.chat // empty')
@@ -113,7 +113,7 @@ EOT
     # Restore the captured state atomically: no request is in flight, and any
     # earlier review metadata must not be lost to a transient send failure.
     jq --argjson p "$PRIOR" '
-      del(.reviewRoute, .botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId, .botSentAt, .botHead, .reviewPostedHead, .reviewPostedAt) + $p
+      del(.reviewRoute, .reviewApproved, .botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId, .botSentAt, .botHead, .reviewPostedHead, .reviewPostedAt) + $p
     ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
     echo "send failed: $OUT" | head -3; log "$K" review "bot review request FAILED to send"; exit 1
   fi
