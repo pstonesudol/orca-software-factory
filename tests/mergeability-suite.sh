@@ -18,6 +18,14 @@ echo "gh $*" >> "$STUB_LOG"
 case "$*" in
   "auth status") echo "Logged in"; exit 0;;
 esac
+if [ "$1" = pr ] && [ "$2" = list ]; then
+  case "${STUB_PR_LIST_MODE:-none}" in
+    one) echo '[{"url":"https://github.com/acme/test-app/pull/7"}]';;
+    two) echo '[{"url":"https://github.com/acme/test-app/pull/7"},{"url":"https://github.com/acme/test-app/pull/8"}]';;
+    *) echo '[]';;
+  esac
+  exit 0
+fi
 if [ "$1" = pr ] && [ "$2" = create ]; then
   prev=""
   for a in "$@"; do
@@ -110,6 +118,34 @@ ok "create-fail: stderr reports the error" "grep -q 'could not open PR for ENG-6
 ok "create-fail: no PR opened log line" "! grep -q '\"issue\":\"ENG-6\".*PR opened' '$SFT/logs/factory.jsonl'"
 ok "create-fail: claim does not advance to ci-wait" "[ \"\$(state_field ENG-6 stage)\" != ci-wait ]"
 ok "create-fail: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-6' ]"
+ok "create-fail: open PR lookup uses the branch head" "grep -q '^gh pr list .*--head factory/ENG-6' '$STUB_LOG'"
+
+echo "--- create-exists: a failed create recovers the single open PR for the branch"
+W7=$(make_wt ENG-7 main)
+printf 'create exists\n' > "$W7/exists.txt"
+git -C "$W7" add exists.txt && git -C "$W7" commit -q -m "feat: existing pr create"
+"$B/claimctl.sh" claim ENG-7 || exit 1
+: > "$STUB_LOG"
+rc=0; STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE=one "$B/pr.sh" ENG-7 "feat: create exists (ENG-7)" "$T/body" > "$T/log/pr-exists.out" 2> "$T/log/pr-exists.err" || rc=$?
+ok "create-exists: pr.sh exits 0" "[ $rc = 0 ]"
+ok "create-exists: stdout last line is the existing PR URL" "[ \"\$(tail -n 1 '$T/log/pr-exists.out')\" = 'https://github.com/acme/test-app/pull/7' ]"
+ok "create-exists: looks up the open PR for the branch" "grep -q '^gh pr list .*--head factory/ENG-7.*--state open' '$STUB_LOG'"
+ok "create-exists: claim advances to ci-wait" "[ \"\$(state_field ENG-7 stage)\" = ci-wait ]"
+ok "create-exists: log records the existing PR URL" "grep -q 'PR opened https://github.com/acme/test-app/pull/7' '$SFT/logs/factory.jsonl'"
+ok "create-exists: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-7' ]"
+
+echo "--- create-many: a failed create does not advance when several open PRs match the branch"
+W8=$(make_wt ENG-8 main)
+printf 'create many\n' > "$W8/many.txt"
+git -C "$W8" add many.txt && git -C "$W8" commit -q -m "feat: multiple pr create"
+"$B/claimctl.sh" claim ENG-8 || exit 1
+: > "$STUB_LOG"
+rc=0; STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE=two "$B/pr.sh" ENG-8 "feat: create many (ENG-8)" "$T/body" > "$T/log/pr-many.out" 2> "$T/log/pr-many.err" || rc=$?
+ok "create-many: pr.sh exits 1" "[ $rc = 1 ]"
+ok "create-many: stderr reports the create error" "grep -q 'could not open PR for ENG-8' '$T/log/pr-many.err'"
+ok "create-many: stdout has no PR URL" "! grep -q 'https://github.com/acme/test-app/pull/' '$T/log/pr-many.out'"
+ok "create-many: claim does not advance to ci-wait" "[ \"\$(state_field ENG-8 stage)\" != ci-wait ]"
+ok "create-many: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-8' ]"
 
 echo "--- conflict: same line changed on main and the branch refuses and pushes nothing"
 W2=$(make_wt ENG-2 main)

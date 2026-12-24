@@ -120,12 +120,23 @@ CREATE_ERR="$TMP/pr-create-$$.err"
 CREATE_RC=0
 CREATE_OUT=$(cr_create "$REPO_GH" "$BASE_BRANCH" "factory/$K" "$T" "$B" 2>"$CREATE_ERR") || CREATE_RC=$?
 if [ "$CREATE_RC" -ne 0 ]; then
-  REASON=$(tr '\n' ' ' < "$CREATE_ERR" 2>/dev/null | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
-  echo "could not open PR for $K: ${REASON:-cr_create failed}" >&2
-  exit 1
+  # A create can fail because an open PR already exists for the branch (for example after a crash between create
+  # and set-stage). Recover only when the branch has exactly one open PR.
+  EXISTING_URL=""
+  if EXISTING_OUT=$(cr_list "$REPO_GH" "url" --head "factory/$K" --state open --limit 2 2>/dev/null); then
+    EXISTING_URL=$(printf '%s\n' "$EXISTING_OUT" | jq -r 'if type == "array" and length == 1 then (.[0].url // "") else "" end' 2>/dev/null) || EXISTING_URL=""
+  fi
+  if [ -n "$EXISTING_URL" ]; then
+    URL=$EXISTING_URL
+  else
+    REASON=$(tr '\n' ' ' < "$CREATE_ERR" 2>/dev/null | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
+    echo "could not open PR for $K: ${REASON:-cr_create failed}" >&2
+    exit 1
+  fi
+else
+  URL=$(printf '%s\n' "$CREATE_OUT" | tail -1)
+  [ -s "$CREATE_ERR" ] && cat "$CREATE_ERR" >&2
 fi
-URL=$(printf '%s\n' "$CREATE_OUT" | tail -1)
-[ -s "$CREATE_ERR" ] && cat "$CREATE_ERR" >&2
 echo "$URL"
 # Link the worktree to the GitLab merge request, the same way orca worktree set --pr links it to a GitHub PR (not wired
 # in here: no script currently does that for GitHub, so GitHub behaviour is unchanged).
