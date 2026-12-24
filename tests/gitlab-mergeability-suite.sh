@@ -55,6 +55,14 @@ ok "install exits 0" "[ $rc = 0 ]"
 SFT="$HOME/.orca/software-factory"; P="$SFT/intake-policy.json"
 jq '.enabled=true | .models |= with_entries(.value=["stub/a","stub/b"]) | .models["code-reviewer"]=["stub/reviewer-model","stub/other-model"] | .stageRouting.codeReviewer="bot" | .repositories["Widgets"] |= (del(.github) + {forge:"gitlab",host:"gitlab.example.com",project:"acme/widgets"})' "$P" > "$T/pol" && mv "$T/pol" "$P"
 
+echo "--- merge_state_pr: unstable and blocked are decided by ancestry on GitLab"
+GLREPO="https://gitlab.example.com/acme/widgets"
+for dms in unstable blocked; do
+  ok "gitlab merge_state_pr maps $dms to clean when ancestry is up to date" "[ \"\$(GH_TRY_FAST=1 STUB_DMS=$dms STUB_BASE_SHA=basehead1 STUB_TARGET_HEAD=basehead1 bash -c '. \"\$1/bin/lib.sh\" >/dev/null 2>&1; merge_state_pr \"\$2\" 9' _ '$SFT' '$GLREPO')\" = clean ]"
+  ok "gitlab merge_state_pr maps $dms to behind when ancestry is behind" "[ \"\$(GH_TRY_FAST=1 STUB_DMS=$dms STUB_BASE_SHA=oldbase STUB_TARGET_HEAD=newhead bash -c '. \"\$1/bin/lib.sh\" >/dev/null 2>&1; merge_state_pr \"\$2\" 9' _ '$SFT' '$GLREPO')\" = behind ]"
+done
+ok "gitlab merge_state_pr keeps an unreadable state unknown" "[ \"\$(GH_TRY_FAST=1 STUB_DMS=checking STUB_BASE_SHA=basehead1 STUB_TARGET_HEAD=basehead1 bash -c '. \"\$1/bin/lib.sh\" >/dev/null 2>&1; merge_state_pr \"\$2\" 9' _ '$SFT' '$GLREPO')\" = unknown ]"
+
 fresh_claim() { # KEY
   local k
   for k in $("$SFT/bin/claimctl.sh" active); do "$SFT/bin/claimctl.sh" set-stage "$k" "done"; done

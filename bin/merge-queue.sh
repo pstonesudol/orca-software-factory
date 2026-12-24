@@ -1,0 +1,400 @@
+#!/bin/bash
+# merge-queue.sh: advisory ordering for the global merge queue, shared by bin/merge.sh and unit-tested directly.
+# The merge-queue lock is still the only thing that grants a merge: entries here only tell waiting processes which
+# waiter should try that lock next. Every function is side-effect free at source time.
+#
+# Rule 2: the front one is the holder of the merge-queue lock. Before a turn begins the next pull request is chosen by
+# the order alone (forced entries, then groups 1, 2 and 3). Once a pull request holds the lock, nobody goes ahead of it
+# until it releases the lock or the existing stale-lock takeover applies; waiters only try the lock when the order picks
+# them, and the lock refuses them while a fresh holder has it.
+
+# mq_dir: print the queue state directory and create it unless FACTORY_READONLY=1.
+mq_dir() {
+  local d="$SF/state/merge-queue"
+  [ "${FACTORY_READONLY:-0}" = 1 ] || mkdir -p "$d" 2>/dev/null
+  printf '%s\n' "$d"
+}
+
+# mq_id KEY PR: the stable entry id (<slug>-<PR>) used as the JSON file name.
+mq_id() {
+  local key=$1 pr=$2 slug=${PROJECT_SLUG:-}
+  [ -n "$slug" ] || slug=$(printf '%s' "$key" | tr '[:upper:]' '[:lower:]')
+  printf '%s-%s\n' "$slug" "$pr"
+}
+
+# _mq_file KEY PR: the entry file path for this waiter.
+_mq_file() {
+  printf '%s/%s.json\n' "$(mq_dir)" "$(mq_id "$1" "$2")"
+}
+
+# _mq_entry_file ID: the entry file path for an entry id.
+_mq_entry_file() {
+  printf '%s/%s.json\n' "$(mq_dir)" "$1"
+}
+
+# _mq_write ID JSON: replace this waiter's entry atomically.
+_mq_write() {
+  local id=$1 json=$2 dir tmp
+  dir=$(mq_dir)
+  tmp=$(mktemp "$dir/.$id.XXXXXX") || return 1
+  if printf '%s\n' "$json" > "$tmp" && mv -f "$tmp" "$dir/$id.json"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+_mq_now() {
+  if declare -F now_epoch >/dev/null 2>&1; then now_epoch; else date -u +%s; fi
+}
+
+_mq_iso_epoch() {
+  local e
+  if declare -F ts_to_epoch >/dev/null 2>&1; then
+    e=$(ts_to_epoch "$1" 2>/dev/null) && { printf '%s\n' "$e"; return 0; }
+  elif declare -F iso_to_epoch >/dev/null 2>&1; then
+    e=$(iso_to_epoch "$1" 2>/dev/null) && { printf '%s\n' "$e"; return 0; }
+  fi
+  date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$1" +%s 2>/dev/null || date -u -d "$1" +%s 2>/dev/null
+}
+
+_mq_iso_from_epoch() {
+  local e=$1
+  date -u -r "$e" +%FT%TZ 2>/dev/null || date -u -d "@$e" +%FT%TZ 2>/dev/null
+}
+
+# _mq_norm_time TIMESTAMP: print TIMESTAMP in one UTC format (YYYY-MM-DDTHH:MM:SSZ), or return 1 when unusable.
+_mq_norm_time() {
+  local t=$1 e
+  [ -n "$t" ] || return 1
+  e=$(_mq_iso_epoch "$t" 2>/dev/null) || return 1
+  [[ "$e" =~ ^[0-9]+$ ]] || return 1
+  _mq_iso_from_epoch "$e"
+}
+
+_mq_stale_minutes() {
+  local m=${FACTORY_MERGE_QUEUE_ENTRY_STALE_MINUTES:-5}
+  [[ "$m" =~ ^[1-9][0-9]*$ ]] || m=5
+  printf '%s\n' "$m"
+}
+
+# _mq_live FILE: true while the entry's updatedAt is younger than the stale limit and readable.
+_mq_live() {
+  local f=$1 upd epoch now stale
+  [ -f "$f" ] || return 1
+  upd=$(jq -r '.updatedAt // empty' "$f" 2>/dev/null) || return 1
+  [ -n "$upd" ] || return 1
+  epoch=$(_mq_iso_epoch "$upd") || return 1
+  [[ "$epoch" =~ ^[0-9]+$ ]] || return 1
+  stale=$(_mq_stale_minutes)
+  now=$(_mq_now)
+  [ $(( now - epoch )) -lt $(( stale * 60 )) ]
+}
+
+# Process-local memory for this waiter's own registration, so a pruned entry can be recreated with the readySince and
+# seqAtWait it first registered with. Keyed by entry id and never written to disk.
+_mq_mem_var() { # ID KIND
+  local id=$1 kind=$2 safe
+  safe=$(printf '%s' "$id" | tr -c 'a-zA-Z0-9_' '_')
+  printf '_MQ_MEM_%s_%s\n' "$safe" "$kind"
+}
+
+_mq_mem_set() { # ID KIND VALUE
+  local v
+  v=$(_mq_mem_var "$1" "$2")
+  printf -v "$v" '%s' "$3"
+}
+
+_mq_mem_get() { # ID KIND
+  local v
+  v=$(_mq_mem_var "$1" "$2")
+  printf '%s' "${!v:-}"
+}
+
+# mq_prune: delete entries whose waiter is gone (updatedAt older than the stale limit or unreadable).
+mq_prune() {
+  local dir f
+  dir=$(mq_dir)
+  for f in "$dir"/*.json; do
+    [ -e "$f" ] || continue
+    _mq_live "$f" || rm -f "$f"
+  done
+  return 0
+}
+
+# mq_seq: print the shared turn sequence: the seq of the last line in state/merge-queue/turns, or 0 when absent,
+# unreadable or damaged.
+mq_seq() {
+  local dir f line v
+  dir=$(mq_dir)
+  f="$dir/turns"
+  [ -f "$f" ] || { printf '0\n'; return 0; }
+  line=$(tail -n 1 "$f" 2>/dev/null) || line=""
+  v=$(printf '%s' "$line" | jq -r 'if type=="object" and (.seq|type)=="number" then .seq else empty end' 2>/dev/null) || v=""
+  [[ "$v" =~ ^[0-9]+$ ]] || v=0
+  printf '%s\n' "$v"
+}
+
+# mq_record_turn ID PR READY_SINCE: called once by the waiter that has just taken the merge-queue lock. Appends one
+# JSON line {seq, id, pr, readySince} with the last seq plus 1, through a temp file and mv, keeping the newest 500 lines.
+mq_record_turn() {
+  local id=$1 pr=$2 ready=$3 dir f v line tmp
+  dir=$(mq_dir)
+  f="$dir/turns"
+  [ ! -e "$f" ] || [ -f "$f" ] || return 1
+  ready=$(_mq_norm_time "$ready") || ready=""
+  [ -n "$ready" ] || ready=$(date -u +%FT%TZ)
+  v=$(mq_seq)
+  v=$((v + 1))
+  line=$(jq -cn --argjson seq "$v" --arg id "$id" --arg pr "$pr" --arg ready "$ready" \
+    '{seq:$seq,id:$id,pr:($pr|tonumber? // $pr),readySince:$ready}') || return 1
+  tmp=$(mktemp "$dir/.turns.XXXXXX") || return 1
+  if [ -f "$f" ]; then
+    { jq -R -c 'fromjson? // empty
+        | select(type=="object" and (.seq|type)=="number" and (.id|type)=="string"
+            and (.pr|type)=="number" and (.readySince|type)=="string")' "$f" 2>/dev/null
+      printf '%s\n' "$line"; } | tail -n 500 > "$tmp" || { rm -f "$tmp"; return 1; }
+  else
+    printf '%s\n' "$line" > "$tmp" || { rm -f "$tmp"; return 1; }
+  fi
+  if mv -f "$tmp" "$f"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+# mq_max_pass_overs: effective merge.queue.maxPassOvers, default 3. A present but unusable value falls back to 3
+# with one logged line per process; an absent key silently uses the default.
+mq_max_pass_overs() {
+  local present raw ok val
+  present=$(jq -r 'if ((.merge|type)=="object") and (.merge|has("queue")) and ((.merge.queue|type)=="object") and (.merge.queue|has("maxPassOvers")) then "yes" else "no" end' "$POL" 2>/dev/null) || present=no
+  if [ "$present" != yes ]; then _MQ_MAX_PASS_OVERS_VALUE=3; printf '3\n'; return 0; fi
+  raw=$(jq -r '.merge.queue.maxPassOvers | if type=="string" then . else tojson end' "$POL" 2>/dev/null)
+  ok=$(jq -r '.merge.queue.maxPassOvers | (type=="number") and (.>=1) and (.==floor)' "$POL" 2>/dev/null)
+  if [ "$ok" != true ]; then
+    if [ "${_MQ_MAX_PASS_OVERS_LOGGED:-0}" != 1 ]; then
+      declare -F log >/dev/null 2>&1 && log "" merge "ignored merge.queue.maxPassOvers: $raw"
+      _MQ_MAX_PASS_OVERS_LOGGED=1
+    fi
+    _MQ_MAX_PASS_OVERS_VALUE=3
+    printf '3\n'
+    return 0
+  fi
+  val=$(jq -r '.merge.queue.maxPassOvers' "$POL" 2>/dev/null)
+  [[ "$val" =~ ^[1-9][0-9]*$ ]] || val=3
+  _MQ_MAX_PASS_OVERS_VALUE=$val
+  printf '%s\n' "$val"
+}
+
+# mq_register KEY PR READY_SINCE: publish this waiter's entry, then clear stale entries. readySince is normalised to
+# UTC and never empty: an unusable or absent claim time falls back to the registration time. Sets MQ_REGISTERED_READY
+# in this process to the stored readySince.
+mq_register() {
+  local key=$1 pr=$2 ready_since=$3 id seq now ready json
+  id=$(mq_id "$key" "$pr")
+  seq=$(mq_seq)
+  now=$(date -u +%FT%TZ)
+  ready=$(_mq_norm_time "$ready_since") || ready=""
+  [ -n "$ready" ] || ready=$now
+  _mq_mem_set "$id" READY "$ready"
+  _mq_mem_set "$id" SEQAT "$seq"
+  # shellcheck disable=SC2034 # read by bin/merge.sh after mq_register returns
+  MQ_REGISTERED_READY="$ready"
+  json=$(jq -cn --arg id "$id" --arg repo "${REPO_GH:-}" --arg project "${FACTORY_PROJECT:-}" \
+    --arg key "$key" --arg pr "$pr" --arg pid "$$" --arg ready "$ready" \
+    --argjson seqat "$seq" --arg now "$now" '
+    {id:$id, status:"waiting", repo:$repo, project:$project, key:$key,
+     pr:($pr|tonumber? // $pr), pid:($pid|tonumber? // $pid), readySince:$ready,
+     seqAtWait:$seqat, updatedAt:$now,
+     testState:"unknown", mergeState:"unknown", head:""}')
+  _mq_write "$id" "$json" || return 1
+  mq_prune
+}
+
+# _mq_facts PR: gather read-only readiness facts into _MQ_TEST_STATE, _MQ_MERGE_STATE, _MQ_HEAD.
+_mq_facts() {
+  local pr=$1 out rc lines
+  _MQ_MERGE_STATE=$(merge_state_pr "$REPO_GH" "$pr" 2>/dev/null) || _MQ_MERGE_STATE=unknown
+  case "$_MQ_MERGE_STATE" in clean|behind|conflict) ;; *) _MQ_MERGE_STATE=unknown;; esac
+
+  _MQ_TEST_STATE=unknown
+  out=$(retry cr_checks "$REPO_GH" "$pr" 2>/dev/null); rc=$?
+  if [ $rc -eq 0 ] && printf '%s' "$out" | jq -e 'type=="array"' >/dev/null 2>&1; then
+    lines=$(printf '%s' "$out" | checks_by_name)
+    if printf '%s\n' "$lines" | grep -q $'^fail\t'; then
+      _MQ_TEST_STATE=fail
+    elif checks_ok "$lines"; then
+      _MQ_TEST_STATE=pass
+    else
+      _MQ_TEST_STATE=pending
+    fi
+  fi
+
+  _MQ_HEAD=""
+  out=$(retry cr_view "$REPO_GH" "$pr" headSha 2>/dev/null) || out=""
+  _MQ_HEAD=$(printf '%s' "$out" | jq -r '.headSha // empty' 2>/dev/null) || _MQ_HEAD=""
+}
+
+# mq_refresh KEY PR: re-read readiness facts from the forge and rewrite this waiter's entry, keeping readySince and
+# seqAtWait from the existing entry. When the entry was pruned, recreate it with the readySince and seqAtWait this
+# process first registered with.
+mq_refresh() {
+  local key=$1 pr=$2 id f base obj seq now ready seq_at status repo project json mem_ready mem_seq_at
+  id=$(mq_id "$key" "$pr")
+  f=$(_mq_file "$key" "$pr")
+  base=""
+  [ -f "$f" ] && base=$(cat "$f" 2>/dev/null)
+  if [ -n "$base" ] && ! printf '%s' "$base" | jq -e . >/dev/null 2>&1; then base=""; fi
+  obj=${base:-'{}'}
+  seq=$(mq_seq)
+  now=$(date -u +%FT%TZ)
+  ready=$(printf '%s' "$obj" | jq -r '.readySince // empty' 2>/dev/null)
+  if [ -n "$ready" ]; then ready=$(_mq_norm_time "$ready") || ready=""; fi
+  mem_ready=$(_mq_mem_get "$id" READY)
+  [ -n "$ready" ] || ready=$mem_ready
+  [ -n "$ready" ] || ready=$now
+  seq_at=$(printf '%s' "$obj" | jq -r 'if (.seqAtWait|type)=="number" then .seqAtWait else empty end' 2>/dev/null)
+  mem_seq_at=$(_mq_mem_get "$id" SEQAT)
+  [[ "$seq_at" =~ ^[0-9]+$ ]] || seq_at=$mem_seq_at
+  [[ "$seq_at" =~ ^[0-9]+$ ]] || seq_at=$seq
+  _mq_mem_set "$id" READY "$ready"
+  _mq_mem_set "$id" SEQAT "$seq_at"
+  status=$(printf '%s' "$obj" | jq -r '.status // "waiting"' 2>/dev/null)
+  [ -n "$status" ] || status=waiting
+  repo=$(printf '%s' "$obj" | jq -r '.repo // empty' 2>/dev/null)
+  [ -n "$repo" ] || repo=${REPO_GH:-}
+  project=$(printf '%s' "$obj" | jq -r '.project // empty' 2>/dev/null)
+  [ -n "$project" ] || project=${FACTORY_PROJECT:-}
+
+  _mq_facts "$pr"
+
+  json=$(jq -cn --arg id "$id" --arg repo "$repo" --arg project "$project" \
+    --arg key "$key" --arg pr "$pr" --arg pid "$$" --arg ready "$ready" --arg status "$status" \
+    --argjson seq_at "$seq_at" --arg now "$now" \
+    --arg test_state "$_MQ_TEST_STATE" --arg merge_state "$_MQ_MERGE_STATE" \
+    --arg head "$_MQ_HEAD" '
+    {id:$id, status:$status, repo:$repo, project:$project, key:$key,
+     pr:($pr|tonumber? // $pr), pid:($pid|tonumber? // $pid), readySince:$ready,
+     seqAtWait:$seq_at, updatedAt:$now,
+     testState:$test_state, mergeState:$merge_state, head:$head}')
+  _mq_write "$id" "$json"
+}
+
+# mq_touch KEY PR: cheap heartbeat for the entry's updatedAt, no forge calls.
+mq_touch() {
+  local key=$1 pr=$2 id f now json
+  id=$(mq_id "$key" "$pr")
+  f=$(_mq_file "$key" "$pr")
+  [ -f "$f" ] || return 0
+  now=$(date -u +%FT%TZ)
+  json=$(jq -c --arg now "$now" '.updatedAt=$now' "$f" 2>/dev/null) || return 0
+  _mq_write "$id" "$json"
+}
+
+# mq_status_merging KEY PR: mark the entry as the lock holder, not a waiting candidate.
+mq_status_merging() {
+  local key=$1 pr=$2 id f now json
+  id=$(mq_id "$key" "$pr")
+  f=$(_mq_file "$key" "$pr")
+  [ -f "$f" ] || return 0
+  now=$(date -u +%FT%TZ)
+  json=$(jq -c --arg now "$now" '.status="merging" | .updatedAt=$now' "$f" 2>/dev/null) || return 0
+  _mq_write "$id" "$json"
+}
+
+# mq_remove KEY PR: delete only this waiter's entry.
+mq_remove() {
+  rm -f "$(_mq_file "$1" "$2")" 2>/dev/null || true
+}
+
+# mq_live_others KEY PR: ids of other live entries, one per line.
+mq_live_others() {
+  local key=$1 pr=$2 self dir f id
+  self=$(mq_id "$key" "$pr")
+  dir=$(mq_dir)
+  for f in "$dir"/*.json; do
+    [ -e "$f" ] || continue
+    id=${f##*/}
+    id=${id%.json}
+    [ "$id" = "$self" ] && continue
+    _mq_live "$f" && printf '%s\n' "$id"
+  done
+  return 0
+}
+
+# mq_pass_overs ID: number of turns in state/merge-queue/turns that took place after this entry registered (seq greater
+# than its seqAtWait), by another entry, and by a pull request that comes after it sorted by (readySince, pr). Missing,
+# unreadable or damaged turns give 0. mq_next uses this same function for every entry.
+mq_pass_overs() {
+  local id=$1 f dir tf at ready pr out
+  f=$(_mq_entry_file "$id")
+  dir=$(mq_dir)
+  tf="$dir/turns"
+  at=$(jq -r 'if (.seqAtWait|type)=="number" then .seqAtWait else 0 end' "$f" 2>/dev/null) || at=0
+  [[ "$at" =~ ^[0-9]+$ ]] || at=0
+  ready=$(jq -r 'if (.readySince|type)=="string" then .readySince else "" end' "$f" 2>/dev/null) || ready=""
+  if [ -n "$ready" ]; then ready=$(_mq_norm_time "$ready") || ready=""; fi
+  pr=$(jq -r 'if (.pr|type)=="number" then .pr else ((.pr|tostring|tonumber?) // 0) end' "$f" 2>/dev/null) || pr=0
+  [[ "$pr" =~ ^[0-9]+$ ]] || pr=0
+  [ -f "$tf" ] || { printf '0\n'; return 0; }
+  out=$(jq -R -s -r --argjson at "$at" --arg id "$id" --arg ready "$ready" --argjson pr "$pr" '
+    split("\n") | map(select(length > 0)) as $ls
+    | if ($ls | all(. as $l | try ((fromjson) as $t
+        | ($t|type)=="object" and ($t.seq|type)=="number" and ($t.id|type)=="string"
+          and ($t.pr|type)=="number" and ($t.readySince|type)=="string") catch false) | not)
+      then 0
+      else
+        [ $ls[] | fromjson
+          | select(.seq > $at and .id != $id
+              and ((.readySince > $ready)
+                   or (.readySince == $ready and .pr > $pr))) ]
+        | length
+      end
+  ' "$tf" 2>/dev/null) || out=""
+  [[ "$out" =~ ^[0-9]+$ ]] || out=0
+  printf '%s\n' "$out"
+}
+
+# mq_next: print the id of the live waiting entry that should try the merge-queue lock next.
+# Order: forced entries first (pass-overs reach merge.queue.maxPassOvers), picked by oldest readySince then lowest PR;
+# otherwise group 1 (tests pass, clean), group 2 (tests pass, behind), group 3 (everything else), and within a group
+# oldest readySince then lowest PR. There is no jump: once a pull request holds the lock, nobody goes ahead of it.
+mq_next() {
+  local dir max_overs entries=() f id overs
+  dir=$(mq_dir)
+  max_overs=${MQ_MAX_PASS_OVERS:-}
+  if ! [[ "$max_overs" =~ ^[1-9][0-9]*$ ]]; then
+    mq_max_pass_overs >/dev/null
+    max_overs=${_MQ_MAX_PASS_OVERS_VALUE:-3}
+  fi
+  for f in "$dir"/*.json; do
+    [ -e "$f" ] || continue
+    _mq_live "$f" || continue
+    id=${f##*/}
+    id=${id%.json}
+    if jq -e '.status == "waiting"' "$f" >/dev/null 2>&1; then
+      overs=$(mq_pass_overs "$id")
+      entries+=("$(jq -c --arg id "$id" --argjson overs "$overs" '
+        def n: if type=="number" then . else (tostring|tonumber? // 999999999) end;
+        . + {
+          id: $id,
+          _group: (if .testState=="pass" and .mergeState=="clean" then 1
+                   elif .testState=="pass" and .mergeState=="behind" then 2
+                   else 3 end),
+          _passOvers: $overs,
+          _ready: ((if (.readySince|type)=="string" and length>0 then .readySince else "9999-12-31T23:59:59Z" end)),
+          _pr: ((.pr // 999999999) | n)
+        }' "$f" 2>/dev/null)") || continue
+    fi
+  done
+  [ ${#entries[@]} -gt 0 ] || return 0
+  printf '%s\n' "${entries[@]}" | jq -s -r --argjson max "$max_overs" '
+    def by_group_age_pr: sort_by([._group, ._ready, ._pr]);
+    def by_forced: sort_by([._ready, ._pr]);
+    . as $all
+    | ($all | map(select(._passOvers >= $max)) | by_forced | .[0]) as $forced
+    | (($forced // ($all | by_group_age_pr | .[0])) // null) as $chosen
+    | if $chosen == null then empty else $chosen.id end
+  '
+}
