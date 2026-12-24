@@ -1253,7 +1253,7 @@ checks_queued_wait() { # LINES
 }
 # Minutes for the whole wait_ci wait, including time jobs spend queued: merge.ciTotalWaitMaxMinutes when it is a whole
 # number of at least 1, otherwise 60 (missing, null, non-numeric, fractional or below 1).
-ci_total_wait_minutes() { policy '(.merge.ciTotalWaitMaxMinutes // 60) as $m | if ($m|type)=="number" and $m==($m|floor) and $m>=1 then $m else 60 end'; }
+ci_total_wait_minutes() { policy '(.merge.ciTotalWaitMaxMinutes // 60) as $m | if ($m|type)=="number" and $m==($m|floor) and $m>=1 then ($m|floor) else 60 end'; }
 # checks_re_names: prints the literal required check names when CHECKS_RE is a fully anchored literal alternation
 # ("^(a|b)$" or "^a$"), one per line. Prints nothing for an unanchored or metacharacter bearing regex such as
 # "^(build|test)", because a prefix regex cannot tell which real check names are required.

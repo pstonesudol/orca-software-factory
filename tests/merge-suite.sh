@@ -1650,6 +1650,8 @@ for bad in 0 12.5 '"x"' null; do
   ok "unit: ci_total_wait_minutes falls back to 60 for $bad" "[ \"\$(ci_total_for \".merge.ciTotalWaitMaxMinutes=\$bad\")\" = 60 ]"
 done
 ok "unit: ci_total_wait_minutes returns a valid value" "[ \"\$(ci_total_for '.merge.ciTotalWaitMaxMinutes=90')\" = 90 ]"
+ok "unit: ci_total_wait_minutes normalizes a decimal whole number to a plain integer" "[ \"\$(ci_total_for '.merge.ciTotalWaitMaxMinutes=90.0')\" = 90 ]"
+ok "unit: ci_total_wait_minutes normalizes scientific notation to a plain integer" "[ \"\$(ci_total_for '.merge.ciTotalWaitMaxMinutes=1e2')\" = 100 ]"
 
 # End to end through bin/merge.sh: PR 92 shape with the required tests check absent must not park.
 set_check_policy "$LIT_RE" 4
