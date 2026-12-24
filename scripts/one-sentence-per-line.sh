@@ -174,10 +174,19 @@ function fence_close_scan(s, base,   t, lead, lead_cols, ch, n) {
   return 1
 }
 
-function list_container_ended(s, min_ind,   lead) {
+function strip_quotes(s, n,   i, t) {
+  t = s
+  for (i = 0; i < n; i++) {
+    if (match(t, /^[ \t]{0,3}> ?/)) t = substr(t, RSTART + RLENGTH)
+  }
+  return t
+}
+
+function list_container_ended(s, min_ind, qdepth,   t) {
   if (s ~ /^[ \t]*$/) return 0
-  lead = indent_width(s)
-  return lead < min_ind
+  t = strip_quotes(s, qdepth)
+  if (t ~ /^[ \t]*$/) return 0
+  return indent_width(t) < min_ind
 }
 
 function is_html(t) {
@@ -214,7 +223,7 @@ function unsafe_start(s) {
   return 0
 }
 
-function split_prose(content, out,   len, i, c, in_code, code_len, depth, start, n, j, k, tok, core, lead, skip, end, q, allow, run) {
+function split_prose(content, out,   len, i, c, in_code, code_len, depth, start, n, j, k, tok, core, lead, skip, end, q, allow, run, nextc) {
   len = length(content)
   in_code = span_code
   code_len = span_len
@@ -223,6 +232,13 @@ function split_prose(content, out,   len, i, c, in_code, code_len, depth, start,
   n = 0
   for (i = 1; i <= len; i++) {
     c = substr(content, i, 1)
+    if (!in_code && c == "\\" && i < len) {
+      nextc = substr(content, i + 1, 1)
+      if (nextc == "\\" || nextc == "`" || index("*_{}[]()#+-.!", nextc) > 0) {
+        i++
+        continue
+      }
+    }
     if (c == "`") {
       run = 1
       while (i + run <= len && substr(content, i + run, 1) == "`") run++
@@ -329,7 +345,7 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
     span_len = 0
     if (quote_depth(raw) < fence_quote) {
       in_fence = 0
-    } else if (fence_list_ind > 0 && list_container_ended(raw, fence_list_ind)) {
+    } else if (fence_list_ind > 0 && list_container_ended(raw, fence_list_ind, fence_list_quote)) {
       in_fence = 0
     } else {
       if (quote_depth(raw) == fence_quote && fence_close_scan(raw, fence_base) && FCH == fence_ch && FLEN >= fence_len && FREST ~ /^[ \t]*$/) in_fence = 0
@@ -425,6 +441,19 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
     span_len = 0
   }
 
+  fence_container = (list_depth > 0 ? list_ind[list_depth] : 0)
+  if (!lazy_cont && span_code) {
+    html_check = dqrest
+    if (item_mlen > 0) {
+      html_check = substr(dqrest, item_mlen + 1)
+      sub(/^[ \t]+/, "", html_check)
+    }
+    if (substr(dqrest, 1, 4) == "<!--" || substr(dqrest, 1, 1) == "#" || substr(dqrest, 1, 1) == "|" || is_html(dqrest) || is_html(html_check) || dqrest ~ /^\[[^][]*\]:/ || is_rule(dqrest) || fence_scan(raw, fence_container)) {
+      span_code = 0
+      span_len = 0
+    }
+  }
+
   if (!lazy_cont && !span_code && substr(dqrest, 1, 4) == "<!--") {
     in_paragraph = 0
     span_code = 0
@@ -453,6 +482,7 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
     fence_len = FLEN
     fence_base = fence_container
     fence_list_ind = fence_container
+    fence_list_quote = (list_depth > 0 ? list_quote[list_depth] : 0)
     fence_quote = line_quote_depth(raw)
     in_paragraph = 0
     span_code = 0
@@ -540,6 +570,7 @@ BEGIN {
   in_fence = 0
   fence_quote = 0
   fence_list_ind = 0
+  fence_list_quote = 0
   in_table = 0
   in_raw_block = 0
   in_html_comment = 0

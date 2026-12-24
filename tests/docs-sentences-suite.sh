@@ -410,10 +410,51 @@ bash "$SCRIPT" --write "$T/spans/span.md"
 rc=0
 out="$(bash "$SCRIPT" --check "$T/spans/span.md" 2>&1)" || rc=$?
 ok "the wrapped code span fixture passes check after write" "[ $rc = 0 ] && [ -z \"\$out\" ] && grep -qx 'bar\` now\.' '$T/spans/span.md' && grep -qx 'Second one\.' '$T/spans/span.md' && grep -qx 'Third \`x\`\.' '$T/spans/span.md'"
-printf 'See `foo\n<!-- bar` now. Second here.\n' > "$T/spans/comment.md"
+printf 'See `foo\nbar <!-- baz` now. Second here.\n' > "$T/spans/comment.md"
 rc=0
 out="$(bash "$SCRIPT" --check "$T/spans/comment.md" 2>&1)" || rc=$?
-ok "a comment opener on a line inside a wrapped code span is still code" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'comment.md:2:'"
+ok "a comment marker on a continuation line inside a wrapped code span is still code" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'comment.md:2:'"
+
+echo "--- escaped backticks and paragraph boundaries"
+printf 'Use \\` for a literal backtick. Next sentence.\n' > "$T/spans/escaped.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/spans/escaped.md" 2>&1)" || rc=$?
+ok "an escaped backtick does not open a code span" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'escaped.md:1:'"
+bash "$SCRIPT" --write "$T/spans/escaped.md"
+ok "an escaped backtick line is split at the sentence break" "grep -Fxq 'Use \\\` for a literal backtick.' '$T/spans/escaped.md' && grep -qx 'Next sentence\\.' '$T/spans/escaped.md'"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/spans/escaped.md" 2>&1)" || rc=$?
+ok "the escaped backtick fixture passes check after write" "[ $rc = 0 ] && [ -z \"\$out\" ]"
+
+printf 'A stray ` tick here\n```sh\n\necho "One. Two."\n```\nAfter one. After two.\n' > "$T/spans/strayfence.md"
+sed -n '1,5p' "$T/spans/strayfence.md" > "$T/spans/before-strayfence.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/spans/strayfence.md" 2>&1)" || rc=$?
+ok "a stray backtick does not disable fence detection and prose after the fence is reported" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'strayfence.md:6:' && ! printf '%s\n' \"\$out\" | grep -q 'strayfence.md:4:'"
+bash "$SCRIPT" --write "$T/spans/strayfence.md"
+sed -n '1,5p' "$T/spans/strayfence.md" > "$T/spans/after-strayfence.md"
+ok "the stray backtick fence fixture stays unchanged inside the fence" "cmp -s '$T/spans/before-strayfence.md' '$T/spans/after-strayfence.md' && grep -qx 'After two\.' '$T/spans/strayfence.md'"
+
+printf 'A stray ` tick here\n# Head\nOne. Two.\n' > "$T/spans/strayheading.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/spans/strayheading.md" 2>&1)" || rc=$?
+ok "a stray backtick does not disable heading detection and the next prose line is reported" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'strayheading.md:3:' && ! printf '%s\n' \"\$out\" | grep -q 'strayheading.md:1:'"
+
+printf 'A stray ` tick here\n<!-- note\n-->\nOne. Two.\n' > "$T/spans/straycomment.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/spans/straycomment.md" 2>&1)" || rc=$?
+ok "a stray backtick does not disable comment detection and prose after the comment is reported" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'straycomment.md:4:' && ! printf '%s\n' \"\$out\" | grep -q 'straycomment.md:2:'"
+
+echo "--- blockquote list fence indentation"
+mkdir -p "$T/quotelistfence"
+printf '> - ```sh\n>   printf "First. Second."\n>   ```\n\nAfter one. After two.\n' > "$T/quotelistfence/fence.md"
+sed -n '1,3p' "$T/quotelistfence/fence.md" > "$T/quotelistfence/before.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/quotelistfence/fence.md" 2>&1)" || rc=$?
+ok "a quoted list fence keeps its quoted code line inside the fence" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'fence.md:5:' && ! printf '%s\n' \"\$out\" | grep -q 'fence.md:2:'"
+bash "$SCRIPT" --write "$T/quotelistfence/fence.md"
+sed -n '1,3p' "$T/quotelistfence/fence.md" > "$T/quotelistfence/after.md"
+ok "a quoted list fence is unchanged by write and later prose is split" "cmp -s '$T/quotelistfence/before.md' '$T/quotelistfence/after.md' && grep -qx 'After two\.' '$T/quotelistfence/fence.md'"
 
 echo "--- marker-leading sentences"
 printf 'Run the stages. 3. Then check. Also this. - not a list. Heading next. # tag.\n' > "$T/markers/markers.md"
