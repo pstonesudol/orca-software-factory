@@ -30,7 +30,8 @@ if [ $rc -ne 0 ]; then
 fi
 "$B/lock.sh" acquire "pr-$PR" "$PR_LOCK_OWNER" 90 || { echo "PR $PR is locked: $(cat "$(lock_dir "pr-$PR")/owner.json")"; "$B/claimctl.sh" unlock "$K" "$CLAIM_LOCK_OWNER"; exit 3; }
 HAVE_Q=0
-cleanup() { mq_remove "$K" "$PR"; rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$TMP/reviewwait-$$.out" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; "$B/lock.sh" release "pr-$PR" "$PR_LOCK_OWNER"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue "$QUEUE_LOCK_OWNER"; "$B/claimctl.sh" unlock "$K" "$CLAIM_LOCK_OWNER"; }
+RW_FILE="$TMP/reviewwait-$$.out"; RW_ERR_FILE="$TMP/reviewwait-$$.err"
+cleanup() { mq_remove "$K" "$PR"; rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$RW_FILE" "$RW_ERR_FILE" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; "$B/lock.sh" release "pr-$PR" "$PR_LOCK_OWNER"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue "$QUEUE_LOCK_OWNER"; "$B/claimctl.sh" unlock "$K" "$CLAIM_LOCK_OWNER"; }
 trap cleanup EXIT
 # True only while this process still owns the per-ticket claim lock. A stale claim lock can be taken over during a long
 # wait, after which this process must neither write claim state nor remove the new holder's lock.
@@ -303,6 +304,7 @@ review_wait_state() {
   local cfg checks bots maxi head short now deadline existing_until existing_head
   local checks_out checks_rc reviews_out reviews_rc pushed_out pushed_rc pushed pushed_epoch pushed_err=""
   local item err read_err="" missing="" combined pending_bots="" comments_out comments_rc comments_ok=false result
+  local checks_raw reviews_raw pushed_raw comments_raw
   RW_UNTIL=""; RW_NOTE=""
   cfg=$(review_wait)
   case "$cfg" in ""|null) echo settled; return 0;; esac
@@ -315,7 +317,7 @@ review_wait_state() {
   [ -n "$head" ] || { head="unknown"; short="unknown"; read_err="could not determine the current head"; }
 
   checks_rc=0
-  checks_out=$(cr_checks "$R" "$PR" 2>&1) || checks_rc=$?
+  checks_out=$(cr_checks "$R" "$PR" 2>"$RW_ERR_FILE") || checks_rc=$?
   if [ $checks_rc -eq 0 ] && printf '%s' "$checks_out" | jq -e 'type=="array"' >/dev/null 2>&1; then
     while IFS= read -r item; do
       [ -n "$item" ] || continue
@@ -331,22 +333,24 @@ review_wait_state() {
         || missing="${missing:+$missing; }check $item did not complete on head $short within $maxi minutes"
     done <<< "$checks"
   else
-    err=$(printf '%s' "$checks_out" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
+    if [ $checks_rc -ne 0 ]; then checks_raw=$(cat "$RW_ERR_FILE" 2>/dev/null); else checks_raw=$checks_out; fi
+    err=$(printf '%s' "$checks_raw" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
     read_err="could not read checks for head $short within $maxi minutes: ${err:-cr_checks failed}"
   fi
 
   pushed_rc=0
-  pushed_out=$(cr_head_pushed "$R" "$PR" 2>&1) || pushed_rc=$?
+  pushed_out=$(cr_head_pushed "$R" "$PR" 2>"$RW_ERR_FILE") || pushed_rc=$?
   pushed=$(printf '%s' "$pushed_out" | head -n1 | tr -d '\r' | sed 's/^ //; s/ $//')
   pushed_epoch=""
   [ $pushed_rc -eq 0 ] && [ -n "$pushed" ] && pushed_epoch=$(iso_to_epoch "$pushed")
   if [ -z "$pushed_epoch" ]; then
-    err=$(printf '%s' "$pushed_out" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
+    if [ $pushed_rc -ne 0 ]; then pushed_raw=$(cat "$RW_ERR_FILE" 2>/dev/null); else pushed_raw=$pushed_out; fi
+    err=$(printf '%s' "$pushed_raw" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
     pushed_err="could not read head push time for head $short within $maxi minutes: ${err:-cr_head_pushed failed}"
   fi
 
   reviews_rc=0
-  reviews_out=$(cr_list_reviews "$R" "$PR" 2>&1) || reviews_rc=$?
+  reviews_out=$(cr_list_reviews "$R" "$PR" 2>"$RW_ERR_FILE") || reviews_rc=$?
   if [ $reviews_rc -eq 0 ] && printf '%s' "$reviews_out" | jq -e 'type=="array"' >/dev/null 2>&1; then
     while IFS= read -r item; do
       [ -n "$item" ] || continue
@@ -357,18 +361,20 @@ review_wait_state() {
       fi
     done <<< "$bots"
   else
-    err=$(printf '%s' "$reviews_out" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
+    if [ $reviews_rc -ne 0 ]; then reviews_raw=$(cat "$RW_ERR_FILE" 2>/dev/null); else reviews_raw=$reviews_out; fi
+    err=$(printf '%s' "$reviews_raw" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
     read_err="${read_err:+$read_err; }could not read reviews for head $short within $maxi minutes: ${err:-cr_list_reviews failed}"
   fi
   [ -z "$pushed_err" ] || read_err="${read_err:+$read_err; }$pushed_err"
 
   if [ -n "$pending_bots" ]; then
     comments_rc=0
-    comments_out=$(cr_list_comments "$R" "$PR" 2>&1) || comments_rc=$?
+    comments_out=$(cr_list_comments "$R" "$PR" 2>"$RW_ERR_FILE") || comments_rc=$?
     if [ $comments_rc -eq 0 ] && printf '%s' "$comments_out" | jq -e 'type=="array"' >/dev/null 2>&1; then
       comments_ok=true
     else
-      err=$(printf '%s' "$comments_out" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
+      if [ $comments_rc -ne 0 ]; then comments_raw=$(cat "$RW_ERR_FILE" 2>/dev/null); else comments_raw=$comments_out; fi
+      err=$(printf '%s' "$comments_raw" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
       read_err="${read_err:+$read_err; }could not read comments for head $short within $maxi minutes: ${err:-cr_list_comments failed}"
     fi
     while IFS= read -r item; do
@@ -459,7 +465,6 @@ if [ "$BOT_MERGE" = false ] || [ "$MODE" = "onApproval" ]; then
     # the approved merge path above, so an already approved PR (including a base-only update) merges without waiting.
     RW_NOTE=""
     if [ "$BOT_MERGE" = true ] && [ "$STAGE" != "awaiting-approval" ]; then
-      RW_FILE="$TMP/reviewwait-$$.out"
       review_wait_state > "$RW_FILE"
       RW_TOKEN=$(cat "$RW_FILE")
       case "$RW_TOKEN" in
