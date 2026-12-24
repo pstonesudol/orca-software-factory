@@ -175,6 +175,20 @@ rc=0
 out="$(bash "$SCRIPT" --check "$T/more/listfence.md" 2>&1)" || rc=$?
 ok "the prose after a list fence passes check after rewrite" "[ $rc = 0 ] && [ -z \"\$out\" ]"
 
+echo "--- fenced code inside a blockquote"
+mkdir -p "$T/quotefence"
+printf '> ```sh\n> echo hello\n\nAfter one. After two.\n' > "$T/quotefence/quote.md"
+sed -n '1,3p' "$T/quotefence/quote.md" > "$T/quotefence/before-quote.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/quotefence/quote.md" 2>&1)" || rc=$?
+ok "a blockquote fence ends with its blockquote and prose after it is reported" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'quote.md:4:' && ! printf '%s\n' \"\$out\" | grep -q 'quote.md:2:'"
+bash "$SCRIPT" --write "$T/quotefence/quote.md"
+sed -n '1,3p' "$T/quotefence/quote.md" > "$T/quotefence/after-quote.md"
+ok "a blockquote fence closed by its blockquote is unchanged by write" "cmp -s '$T/quotefence/before-quote.md' '$T/quotefence/after-quote.md' && grep -qx 'After two\.' '$T/quotefence/quote.md'"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/quotefence/quote.md" 2>&1)" || rc=$?
+ok "the rewritten blockquote fence fixture passes check" "[ $rc = 0 ] && [ -z \"\$out\" ]"
+
 echo "--- list fences relative to their container"
 mkdir -p "$T/listfence" "$T/htmlpre"
 printf '10. ```sh\n    echo hi. More.\n    ```\nAfter one. After two.\n' > "$T/listfence/ten.md"

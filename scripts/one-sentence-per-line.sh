@@ -256,9 +256,13 @@ function split_prose(content, out,   len, i, c, in_code, code_len, depth, start,
 
 function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen, mlen, indent, rest, base, cont_base, content, first_prefix, cont_prefix, n, line, k, rb, fence_container) {
   if (in_fence) {
-    if (quote_depth(raw) == fence_quote && fence_close_scan(raw, fence_base) && FCH == fence_ch && FLEN >= fence_len && FREST ~ /^[ \t]*$/) in_fence = 0
-    if (mode == "write") print raw
-    return
+    if (quote_depth(raw) < fence_quote) {
+      in_fence = 0
+    } else {
+      if (quote_depth(raw) == fence_quote && fence_close_scan(raw, fence_base) && FCH == fence_ch && FLEN >= fence_len && FREST ~ /^[ \t]*$/) in_fence = 0
+      if (mode == "write") print raw
+      return
+    }
   }
 
   if (in_raw_block) {
