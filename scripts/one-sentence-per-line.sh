@@ -53,6 +53,47 @@ function is_rule(t,   compact) {
   return compact ~ /^[-*_]+$/
 }
 
+function indent_width(s,   i, n, c, w) {
+  w = 0
+  n = length(s)
+  for (i = 1; i <= n; i++) {
+    c = substr(s, i, 1)
+    if (c == " ") {
+      w++
+    } else if (c == "\t") {
+      w += 4 - (w % 4)
+    } else {
+      break
+    }
+  }
+  return w
+}
+
+function marker_width(t,   m) {
+  if (match(t, /^[-*+][ \t]/)) return RLENGTH
+  if (match(t, /^[0-9]+[.)][ \t]/)) return RLENGTH
+  return 0
+}
+
+function is_table_delimiter(s,   lead, t, n, i, cell, cells) {
+  match(s, /^[ \t]*/)
+  lead = RLENGTH
+  if (lead > 3) return 0
+  t = substr(s, lead + 1)
+  sub(/[ \t]+$/, "", t)
+  if (index(t, "|") == 0) return 0
+  sub(/^\|/, "", t)
+  sub(/\|$/, "", t)
+  n = split(t, cells, "|")
+  if (n == 0) return 0
+  for (i = 1; i <= n; i++) {
+    cell = cells[i]
+    gsub(/[ \t]/, "", cell)
+    if (cell !~ /^:?-+:?$/) return 0
+  }
+  return 1
+}
+
 function dequote(t,   m) {
   m = t
   while (match(m, /^[ \t]{0,3}> ?/)) m = substr(m, RSTART + RLENGTH)
@@ -90,7 +131,7 @@ function is_html(t) {
 }
 
 function unsafe_start(s) {
-  if (s ~ /^#([ \t]|$)/) return 1
+  if (s ~ /^#{1,6}([ \t]|$)/) return 1
   if (substr(s, 1, 1) == ">" || substr(s, 1, 1) == "|") return 1
   if (s ~ /^([-*+]|[0-9]+[.)])[ \t]/ || s ~ /^([-*+]|[0-9]+[.)])$/) return 1
   if (s ~ /^(```|~~~)/) return 1
@@ -170,19 +211,11 @@ function split_prose(content, out,   len, i, c, in_code, code_len, depth, start,
   return n
 }
 
-BEGIN {
-  in_fence = 0
-  in_list = 0
-  bad = 0
-}
-
-{
-  raw = $0
-
+function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen, mlen, indent, rest, base, cont_base, content, first_prefix, cont_prefix, n, line, k) {
   if (in_fence) {
     if (fence_scan(raw) && FCH == fence_ch && FLEN >= fence_len && FREST ~ /^[ \t]*$/) in_fence = 0
     if (mode == "write") print raw
-    next
+    return
   }
 
   dq = dequote(raw)
@@ -191,33 +224,51 @@ BEGIN {
   dqrest = substr(dq, dqlead + 1)
 
   if (dqrest == "") {
+    in_table = 0
     if (mode == "write") print raw
-    next
+    return
   }
 
-  list_item = 0
-  if (dqrest ~ /^([-*+]|[0-9]+[.)])[ \t]/) list_item = 1
-
-  if (dqlead == 0 && !list_item) in_list = 0
-
-  if (!in_list && dq ~ /^(\t|    )/) {
-    if (mode == "write") print raw
-    next
+  if (in_table) {
+    if (index(dqrest, "|") > 0) {
+      if (mode == "write") print raw
+      return
+    }
+    in_table = 0
   }
 
-  if (list_item) in_list = 1
+  lead_cols = indent_width(dq)
+  item_mlen = marker_width(dqrest)
+  list_item = (item_mlen > 0)
+
+  while (list_depth > 0 && lead_cols < list_ind[list_depth]) list_depth--
+
+  if (list_depth > 0) {
+    if (lead_cols >= list_ind[list_depth] + 4) {
+      if (mode == "write") print raw
+      return
+    }
+  } else if (lead_cols >= 4) {
+    if (mode == "write") print raw
+    return
+  }
+
+  if (list_item) {
+    list_depth++
+    list_ind[list_depth] = lead_cols + item_mlen
+  }
 
   if (fence_scan(raw)) {
     in_fence = 1
     fence_ch = FCH
     fence_len = FLEN
     if (mode == "write") print raw
-    next
+    return
   }
 
   if (substr(dqrest, 1, 1) == "#" || substr(dqrest, 1, 1) == "|" || is_html(dqrest) || dqrest ~ /^\[[^][]*\]:/ || is_rule(dqrest)) {
     if (mode == "write") print raw
-    next
+    return
   }
 
   match(raw, /^[ \t]*/)
@@ -235,16 +286,7 @@ BEGIN {
   }
   cont_base = base
 
-  mlen = 0
-  if (rest ~ /^[-*+] /) {
-    mlen = 2
-  } else if (rest ~ /^[0-9]+\. /) {
-    match(rest, /^[0-9]+\. /)
-    mlen = RLENGTH
-  } else if (rest ~ /^[0-9]+\) /) {
-    match(rest, /^[0-9]+\) /)
-    mlen = RLENGTH
-  }
+  mlen = marker_width(rest)
   if (mlen > 0) {
     first_prefix = base substr(rest, 1, mlen)
     cont_prefix = cont_base blanks(mlen)
@@ -259,14 +301,14 @@ BEGIN {
 
   if (mode == "check") {
     if (n > 1) {
-      printf "%s:%d: line holds %d sentences (one sentence per line required)\n", FILENAME, FNR, n
+      printf "%s:%d: line holds %d sentences (one sentence per line required)\n", cur_file, cur_fnr, n
       bad = 1
     }
     if (length(raw) > limit) {
-      printf "%s:%d: line is %d characters (limit %d)\n", FILENAME, FNR, length(raw), limit
+      printf "%s:%d: line is %d characters (limit %d)\n", cur_file, cur_fnr, length(raw), limit
       bad = 1
     }
-    next
+    return
   }
 
   line = first_prefix parts[1]
@@ -281,7 +323,47 @@ BEGIN {
   print line
 }
 
+BEGIN {
+  in_fence = 0
+  in_table = 0
+  list_depth = 0
+  have_pending = 0
+  bad = 0
+}
+
+{
+  raw = $0
+  if (have_pending) {
+    if (!in_fence && is_table_delimiter(dequote(raw))) {
+      pdq = dequote(pending_raw)
+      match(pdq, /^[ \t]*/)
+      plead = RLENGTH
+      if (plead <= 3 && index(pdq, "|") > 0 && substr(pdq, plead + 1, 1) != "#" && !fence_scan(pending_raw)) {
+        if (mode == "write") {
+          print pending_raw
+          print raw
+        }
+        in_table = 1
+        have_pending = 0
+        next
+      }
+    }
+    cur_file = pending_file
+    cur_fnr = pending_nr
+    handle_line(pending_raw)
+  }
+  pending_raw = raw
+  pending_nr = FNR
+  pending_file = FILENAME
+  have_pending = 1
+}
+
 END {
+  if (have_pending) {
+    cur_file = pending_file
+    cur_fnr = pending_nr
+    handle_line(pending_raw)
+  }
   if (mode == "check" && bad) exit 1
 }
 AWK

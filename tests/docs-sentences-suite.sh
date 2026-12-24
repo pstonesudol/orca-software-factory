@@ -102,6 +102,42 @@ out="$(bash "$SCRIPT" --check "$T/protected/protected.md" 2>&1)" || rc=$?
 bash "$SCRIPT" --write "$T/protected/protected.md"
 ok "protected shapes pass check and write unchanged" "[ $rc = 0 ] && [ -z \"\$out\" ] && cmp -s '$T/protected/before.md' '$T/protected/protected.md'"
 
+echo "--- tables without outer pipes"
+mkdir -p "$T/tables"
+printf 'Head one. Two | Head two. More\n--- | ---\nRow one. Two | Row two. More\n\nAfter table one. After table two.\n' > "$T/tables/nopipe.md"
+sed -n '1,3p' "$T/tables/nopipe.md" > "$T/tables/before-table.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/tables/nopipe.md" 2>&1)" || rc=$?
+ok "a table without leading pipes is left out of check and prose after it is reported" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'nopipe.md:5:' && ! printf '%s\n' \"\$out\" | grep -q 'nopipe.md:3:'"
+bash "$SCRIPT" --write "$T/tables/nopipe.md"
+sed -n '1,3p' "$T/tables/nopipe.md" > "$T/tables/after-table.md"
+ok "a table without leading pipes is unchanged by write" "cmp -s '$T/tables/before-table.md' '$T/tables/after-table.md'"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/tables/nopipe.md" 2>&1)" || rc=$?
+ok "the rewritten table fixture passes check" "[ $rc = 0 ] && [ -z \"\$out\" ]"
+
+echo "--- heading levels"
+mkdir -p "$T/headings"
+printf 'Alpha. ## two\nAlpha. ### three\nAlpha. #### four\nAlpha. ##### five\nAlpha. ###### six\n' > "$T/headings/levels.md"
+cp "$T/headings/levels.md" "$T/headings/before.md"
+bash "$SCRIPT" --write "$T/headings/levels.md"
+ok "a sentence split does not create a level 2 to 6 heading" "cmp -s '$T/headings/before.md' '$T/headings/levels.md' && ! grep -qE '^#{2,6}[[:space:]]' '$T/headings/levels.md'"
+
+echo "--- indented code in list items"
+mkdir -p "$T/listcode"
+printf -- '- item\n\n      x = "a. B";\n' > "$T/listcode/code.md"
+cp "$T/listcode/code.md" "$T/listcode/before.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/listcode/code.md" 2>&1)" || rc=$?
+bash "$SCRIPT" --write "$T/listcode/code.md"
+ok "an indented code block inside a list item passes check and write unchanged" "[ $rc = 0 ] && [ -z \"\$out\" ] && cmp -s '$T/listcode/before.md' '$T/listcode/code.md'"
+printf -- '- item\n\n  First continuation. Second continuation.\n' > "$T/listcode/prose.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/listcode/prose.md" 2>&1)" || rc=$?
+ok "a prose continuation inside a list item is still reported" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'prose.md:3:'"
+bash "$SCRIPT" --write "$T/listcode/prose.md"
+ok "a prose continuation inside a list item is split with its indentation" "grep -qx '  First continuation\.' '$T/listcode/prose.md' && grep -qx '  Second continuation\.' '$T/listcode/prose.md'"
+
 echo "--- nested lists and continuations"
 mkdir -p "$T/nested" "$T/more" "$T/markers"
 printf -- '- Parent.\n  - Child.\n    - Grandchild one. Grandchild two.\n' > "$T/nested/deep.md"
