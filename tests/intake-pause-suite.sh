@@ -12,6 +12,7 @@ export PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
 for p in setup bin shim prechecks automations bots; do cp -R "$D/$p" "$T/template/$p" || exit 2; done
 cp -R "$D/ofs/scorers" "$T/template/ofs/scorers" || exit 2
 cp "$D/docs/PLAYBOOK.md" "$T/template/docs/PLAYBOOK.md" || exit 2
+cp -R "$D/docs/playbook" "$T/template/docs/playbook" || exit 2
 cp -R "$D/policy/." "$T/template/policy/" || exit 2
 cp "$D/VERSION" "$T/template/VERSION" || exit 2
 git -C "$T/template" init -q -b main || exit 2

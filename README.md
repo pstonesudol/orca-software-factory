@@ -16,7 +16,7 @@ This is for a solo developer or small team on macOS that runs Linear for tickets
 
 ## What you need
 
-See [setup/INSTALL.md](setup/INSTALL.md) for the step-by-step install and [docs/GUIDE.md](docs/GUIDE.md) for the labels, bots and automations.
+See [setup/INSTALL.md](setup/INSTALL.md) for the step-by-step install and [docs/GUIDE.md](docs/GUIDE.md), an index of the topic files under `docs/guide/`, for the labels, bots and automations.
 
 - macOS, the only platform tested.
 - Orca installed and signed in, with the `orca` command on your PATH (`orca --version`).
@@ -28,8 +28,8 @@ See [setup/INSTALL.md](setup/INSTALL.md) for the step-by-step install and [docs/
 - A local clone of your repo, added to Orca as a repo, with dependencies installed once.
 - CI on your repo with named checks, and ideally branch protection requiring them.
 - The Linear labels created in the team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. The GitHub pull request labels `awaiting-merge-approval`, `merge-approved` and `factory-watch` are created on first use.
-- Ten Orca bots created with the OpenCode harness (Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation, Installer), each with a model set in the Orca UI to the exact id from the table in [docs/GUIDE.md](docs/GUIDE.md).
-- The Orca automations created (four scheduled sweeps and four event automations, which are automatic wake-ups triggered by an event such as a failed check or a review comment), as described in [docs/GUIDE.md](docs/GUIDE.md).
+- Ten Orca bots created with the OpenCode harness (Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation, Installer), each with a model set in the Orca UI to the exact id from the table in [Bot setup](docs/guide/bot-setup.md#bot-setup-one-time-manual).
+- The Orca automations created (four scheduled sweeps and four event automations, which are automatic wake-ups triggered by an event such as a failed check or a review comment), as described in [How it runs](docs/guide/how-it-runs.md#how-it-runs) and [Event chats and text rules](docs/guide/events.md#event-chats-and-text-rules).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ticket-journey.dark.svg">
@@ -75,7 +75,7 @@ The template targets **macOS**, with a forge layer for **GitHub and GitLab** (`b
 
 ## Meet the bots
 
-A **bot** is a standing role in Orca, with its own chat and its own model setting. A **worker** is a short-lived OpenCode session started for one **stage** (one step of a ticket's pipeline) of one ticket, in that ticket's own **worktree** (a separate checkout of the repository). A **sweep** is a scheduled check the factory runs, and the **policy** is the factory's `intake-policy.json` settings file. A **claim** is the factory's record that it has taken a ticket and which stage that ticket is in. Most stages run as workers. Code review can run as either a worker or the Code Reviewer bot, chosen by `stageRouting.codeReviewer` in the policy (default `worker`; see [stage routing](docs/GUIDE.md#stage-routing-code-review-by-worker-or-by-bot) and the [playbook](docs/PLAYBOOK.md#stage-routing-code-review-by-worker-or-by-bot)).
+A **bot** is a standing role in Orca, with its own chat and its own model setting. A **worker** is a short-lived OpenCode session started for one **stage** (one step of a ticket's pipeline) of one ticket, in that ticket's own **worktree** (a separate checkout of the repository). A **sweep** is a scheduled check the factory runs, and the **policy** is the factory's `intake-policy.json` settings file. A **claim** is the factory's record that it has taken a ticket and which stage that ticket is in. Most stages run as workers. Code review can run as either a worker or the Code Reviewer bot, chosen by `stageRouting.codeReviewer` in the policy (default `worker`; see [stage routing](docs/guide/stage-routing.md#stage-routing-code-review-by-worker-or-by-bot) and the [playbook](docs/playbook/stage-routing.md#stage-routing-code-review-by-worker-or-by-bot)).
 
 Every project term and every setting a user can change is defined in the [glossary](docs/GLOSSARY.md).
 
@@ -92,7 +92,7 @@ Every project term and every setting a user can change is defined in the [glossa
 | **Complex Escalation** | Takes one hard problem a normal stage could not finish, and may fix, commit and push on a factory branch that has an active claim. | Once, after a stage has failed twice. It is not part of a normal ticket. | Factory Lead, with `RESULT: NEEDS HUMAN` when the fix is unclear or out of scope. | Merge, push to `main`, touch a branch outside an active claim, or change the policy or branch protection. |
 | **Installer** | Carries one owner-approved merged fix from this template into the live factory at `~/.orca/software-factory` with `bin/install-fix.sh`, after the safety and approval gates. It reports the backup path and the one-line rollback command. | Only when the owner asks and the factory is idle. It is not part of a normal ticket. | The owner, in its own bot channel, and through Factory Lead for anything written to Linear. | Add `install-approved` itself, run while a claim, a merge or a PR Maintenance fix is active, touch `intake-policy.json`, `logs/` or the owner's bot folders, or push or merge. |
 
-Model settings and setup are in [Bot setup](docs/GUIDE.md#bot-setup-one-time-manual), [Model roster](docs/GUIDE.md#model-roster) and [Stage routing](docs/GUIDE.md#stage-routing-code-review-by-worker-or-by-bot) in the guide. The detailed procedure is in the [playbook](docs/PLAYBOOK.md).
+Model settings and setup are in [Bot setup](docs/guide/bot-setup.md#bot-setup-one-time-manual), [Model roster](docs/guide/models.md#model-roster) and [Stage routing](docs/guide/stage-routing.md#stage-routing-code-review-by-worker-or-by-bot) under `docs/guide/`. The detailed procedure is in [docs/PLAYBOOK.md](docs/PLAYBOOK.md) and the topic files under `docs/playbook/`.
 
 ### How they work together
 
@@ -107,7 +107,7 @@ This walkthrough follows one example ticket from release to merge. `ENG-1` and `
 7. The Developer implements the plan on branch `factory/ENG-1`, adds tests and `changelog.d/ENG-1.md`, runs the pre-handoff checks (the repository's local lint, typecheck and test commands) and reports one line per check.
 8. The QA Validator re-runs the checks and reports the exact command, result and PASS or FAIL for every acceptance criterion.
 9. In the worker route, the Code Reviewer reviews the diff and reports a verdict. On APPROVED, Factory Lead opens the pull request and posts the verdict, findings and QA evidence as one review comment. On CHANGES REQUESTED, Factory Lead does not open or merge the pull request: the findings are fixed, the diff is reviewed again, and the pull request is opened only after a review approves it. In the bot route, Factory Lead opens the pull request first, then asks the Code Reviewer bot to review, and posts its verdict, findings and QA evidence as one review comment. If the bot returns CHANGES REQUESTED, the pull request exists but is not merged, and the findings go to PR Maintenance (stage `fix`) to fix, push and be reviewed again.
-10. The merge. By default bot merging is off, so a person merges the pull request. If both the policy and the repository allow bot merging, the merge mode decides. In `onApproval` mode the owner adds `merge-approved` or comments `/merge`, then Factory Lead merges. In `auto` mode there is no further owner decision: Factory Lead merges once every merge rule holds, with green checks, an approved review and no conflicts. Afterwards Factory Lead sets the ticket to Done and removes the worktree and branch. See [merge mode and owner approval](docs/PLAYBOOK.md#merge-mode-and-owner-approval).
+10. The merge. By default bot merging is off, so a person merges the pull request. If both the policy and the repository allow bot merging, the merge mode decides. In `onApproval` mode the owner adds `merge-approved` or comments `/merge`, then Factory Lead merges. In `auto` mode there is no further owner decision: Factory Lead merges once every merge rule holds, with green checks, an approved review and no conflicts. Afterwards Factory Lead sets the ticket to Done and removes the worktree and branch. See [merge mode and owner approval](docs/playbook/merge.md#merge-mode-and-owner-approval).
 
 **Every result goes back to Factory Lead.** Each stage reports its result to Factory Lead, which starts the next stage. The other bots never pass work directly to each other.
 
@@ -185,17 +185,17 @@ This is a template extracted from one working setup. Every project value is a pl
 - **It runs on Orca with OpenCode.** The scripts call the `orca` CLI (worktrees, workers, bots, automations, Linear) and, through the forge layer, `gh` for GitHub repositories or `glab` for GitLab ones. Without Orca and OpenCode, it does nothing.
 - **Unaffiliated.** This project is not affiliated with, endorsed by or supported by Orca, OpenCode, Linear, GitHub, Anthropic, Warp or any model provider. Product names are used only to say what this works with.
 - **Tested on one project.** One repository, one Linear team, one macOS machine, about ten days of use, a handful of tickets. Treat it as a worked example, not a proven system.
-- **Safe defaults.** The policy ships with `enabled: false`, `merge.allowBotMerge: false` and `merge.mode: onApproval`. With those, the factory can open and review a PR but never merges it. A human merges. Turning on bot merges is an explicit choice (see `docs/GUIDE.md`, "Merge mode choices").
+- **Safe defaults.** The policy ships with `enabled: false`, `merge.allowBotMerge: false` and `merge.mode: onApproval`. With those, the factory can open and review a PR but never merges it. A human merges. Turning on bot merges is an explicit choice (see [Merge mode choices](docs/guide/merge.md#merge-mode-choices)).
 - **No secrets, no tokens.** Nothing in this repo asks for a token. `gh` and `orca` keep their own sign-ins on your machine. `setup/init.sh` refuses any value that looks like a secret.
 
 ## What is unproven
 
-- Any repository, language or CI setup other than the one it was built on. GitLab support (`bin/forge-gitlab.sh`) is built from the real GitLab API and `glab` 1.134.0 output and was driven end to end against a real, disposable GitLab project (comments, labels, a rebase, a real pipeline, review, approval and a squash merge), but not yet through a real Linear ticket run; see `docs/GUIDE.md`, "Forge layer". Any forge other than GitHub and GitLab is untested.
+- Any repository, language or CI setup other than the one it was built on. GitLab support (`bin/forge-gitlab.sh`) is built from the real GitLab API and `glab` 1.134.0 output and was driven end to end against a real, disposable GitLab project (comments, labels, a rebase, a real pipeline, review, approval and a squash merge), but not yet through a real Linear ticket run; see [Forge layer](docs/guide/forge.md#forge-layer). Any forge other than GitHub and GitLab is untested.
 - Any operating system other than macOS. The scripts use BSD `date` and macOS paths in places.
 - Multiple projects in live use (two projects are covered by stub tests), or more than a couple of tickets in parallel. The concurrency limit is configurable, but only low numbers were exercised.
 - Long unattended runs. It has been supervised throughout. Machine sleep, Orca restarts and API outages were handled ad hoc (see the recovery and watchdog scripts), not tested systematically.
 - The Orca event automations. The event rules (CI failed, review comment, issue created or moved) were scoped in the Orca UI, and the exact scope syntax was never verified from the CLI.
-- Repos that do not use Conventional Commits or a pull request template. The stage prompts assume both and say so; edit `bin/stage.sh`, `docs/PLAYBOOK.md` and `ofs/stages/` if yours differ.
+- Repos that do not use Conventional Commits or a pull request template. The stage prompts assume both and say so; edit `bin/stage.sh`, `docs/playbook/pipeline.md` and `ofs/stages/` if yours differ.
 - Model quality and routing. The model list in the policy is an example. Failover paths were barely exercised, and one model was a trial.
 - The scorers (`ofs/scorers/`, `bin/score-pr.sh`). They ran once on one PR, all three said "excellent", and the author thought two scores were too generous. Scores are advisory, judged by a different model family than the builder, and not benchmarked. When `scoring.enabled` is true and the repository is in `scoring.repositories`, `bin/finish.sh` starts the scorer in the background after a merge; a failing or stopped scorer is logged, reported in the next health sweep, and changes nothing else. There is no scheduled scorer sweep yet.
 - Read-only rules for the judge and idea-lane workers are instructions in a prompt, not permissions anyone enforces.
@@ -217,8 +217,10 @@ It does **not** load in Warp Factories. Warp's validator rejects `schemaVersion:
 
 | Path | What it is |
 |---|---|
-| `docs/GUIDE.md` | The full operating guide: layout, first-run checklist, bot setup, merge modes, idea lane, adding projects, caveats, lessons |
-| `docs/PLAYBOOK.md` | The procedure the Factory Lead follows. Installed as `PLAYBOOK.md` |
+| `docs/GUIDE.md` | Index of the operating guide topics under `docs/guide/` |
+| `docs/guide/` | The operating guide topic files: layout, first-run checklist, bot setup, merge modes, idea lane, adding projects, caveats, lessons |
+| `docs/PLAYBOOK.md` | Index of the Factory Lead procedure topics under `docs/playbook/`. Installed as `PLAYBOOK.md` with `playbook/` |
+| `docs/playbook/` | The playbook topic files: repositories and claims, pipeline, overlap gate, events, idea lane, release and holds, stage routing, merge, locks and ports, installer, health sweep, conventions, models. Installed as `playbook/` with `PLAYBOOK.md` |
 | `docs/STATUS-JSON.md` | The read-only JSON contract for `bin/status.sh --json` and its eight invented example outputs |
 | `docs/GLOSSARY.md` | The single glossary: every project term and every setting a user can change, with where to change it |
 | `policy/intake-policy.example.json` | The policy: scope, labels, limits, models, merge rules. Installed as `intake-policy.json` |
@@ -233,7 +235,7 @@ It does **not** load in Warp Factories. Warp's validator rejects `schemaVersion:
 ## Quick start
 
 1. Read `setup/INSTALL.md`.
-2. Run `setup/init.sh` from the root of this clone (use `--dry-run` first). It needs six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, `CHECKOUT_PATH`, `LINEAR_WORKSPACE`, `CHECKS_RE`), as environment variables or answers in a terminal, and takes two optional values: `PROJECT_SLUG` (lowercase name used in file names, defaults to the repo name) and `FACTORY_LEAD_BOT_ID` (the Orca bot id of the Factory Lead, filled into the Architect template). See `setup/INSTALL.md` section 2. For another project in the same workspace, use `setup/init.sh add-repo --dry-run` with its six values, then repeat without `--dry-run`. See [per-repo settings and claims](docs/GUIDE.md#adding-another-linear-project-and-github-repo). The initial install fills in your project values and installs into `~/.orca/software-factory/` without touching your Orca bots or tokens. To refresh an existing install from this template, use `setup/init.sh upgrade --dry-run` then `setup/init.sh upgrade`; see `setup/INSTALL.md`. To pause intake, wait for running work, upgrade, run doctor and turn intake back on in one command, use `orca-factory update --dry-run` then `orca-factory update`. `orca-factory` is the single entry point for these setup commands.
+2. Run `setup/init.sh` from the root of this clone (use `--dry-run` first). It needs six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, `CHECKOUT_PATH`, `LINEAR_WORKSPACE`, `CHECKS_RE`), as environment variables or answers in a terminal, and takes two optional values: `PROJECT_SLUG` (lowercase name used in file names, defaults to the repo name) and `FACTORY_LEAD_BOT_ID` (the Orca bot id of the Factory Lead, filled into the Architect template). See `setup/INSTALL.md` section 2. For another project in the same workspace, use `setup/init.sh add-repo --dry-run` with its six values, then repeat without `--dry-run`. See [per-repo settings and claims](docs/guide/multi-project.md#adding-another-linear-project-and-github-repo). The initial install fills in your project values and installs into `~/.orca/software-factory/` without touching your Orca bots or tokens. To refresh an existing install from this template, use `setup/init.sh upgrade --dry-run` then `setup/init.sh upgrade`; see `setup/INSTALL.md`. To pause intake, wait for running work, upgrade, run doctor and turn intake back on in one command, use `orca-factory update --dry-run` then `orca-factory update`. `orca-factory` is the single entry point for these setup commands.
 3. Create the labels, bots and automations as described in the install guide, with the master switch off.
 4. Dry run every script, then drive one low-risk ticket by hand with `merge.mode` set to `onApproval`.
 
