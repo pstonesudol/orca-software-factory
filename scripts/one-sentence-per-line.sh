@@ -395,7 +395,7 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
   }
 
   if (in_table) {
-    if (quote_depth(raw) == 0 && index(dqrest, "|") > 0 && substr(dqrest, 1, 4) != "<!--") {
+    if (quote_depth(raw) == table_quote && index(dqrest, "|") > 0 && substr(dqrest, 1, 4) != "<!--") {
       in_paragraph = 0
       span_code = 0
       span_len = 0
@@ -403,6 +403,7 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
       return
     }
     in_table = 0
+    table_quote = 0
   }
 
   lead_cols = indent_width(dq)
@@ -572,6 +573,7 @@ BEGIN {
   fence_list_ind = 0
   fence_list_quote = 0
   in_table = 0
+  table_quote = 0
   in_raw_block = 0
   in_html_comment = 0
   in_paragraph = 0
@@ -589,12 +591,13 @@ BEGIN {
       pdq = dequote(pending_raw)
       match(pdq, /^[ \t]*/)
       plead = RLENGTH
-      if (plead <= 3 && index(pdq, "|") > 0 && substr(pdq, plead + 1, 1) != "#" && !fence_scan(pending_raw, (list_depth > 0 ? list_ind[list_depth] : 0))) {
+      if (plead <= 3 && index(pdq, "|") > 0 && substr(pdq, plead + 1, 1) != "#" && !fence_scan(pending_raw, (list_depth > 0 ? list_ind[list_depth] : 0)) && quote_depth(raw) == quote_depth(pending_raw)) {
         if (mode == "write") {
           print pending_raw
           print raw
         }
         in_table = 1
+        table_quote = quote_depth(pending_raw)
         in_paragraph = 0
         span_code = 0
         span_len = 0

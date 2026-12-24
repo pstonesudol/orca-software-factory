@@ -117,6 +117,20 @@ rc=0
 out="$(bash "$SCRIPT" --check "$T/tables/nopipe.md" 2>&1)" || rc=$?
 ok "the rewritten table fixture passes check" "[ $rc = 0 ] && [ -z \"\$out\" ]"
 
+echo "--- quoted tables without outer pipes"
+mkdir -p "$T/quotetable"
+printf '> Name | Description\n> --- | ---\n> One | First sentence. Second sentence.\n\nAfter one. After two.\n' > "$T/quotetable/table.md"
+sed -n '1,3p' "$T/quotetable/table.md" > "$T/quotetable/before-table.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/quotetable/table.md" 2>&1)" || rc=$?
+ok "a blockquoted table without outer pipes protects its body rows and later prose is reported" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'table.md:5:' && ! printf '%s\n' \"\$out\" | grep -q 'table.md:3:'"
+bash "$SCRIPT" --write "$T/quotetable/table.md"
+sed -n '1,3p' "$T/quotetable/table.md" > "$T/quotetable/after-table.md"
+ok "a blockquoted table without outer pipes is unchanged by write" "cmp -s '$T/quotetable/before-table.md' '$T/quotetable/after-table.md' && grep -qx 'After two\.' '$T/quotetable/table.md'"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/quotetable/table.md" 2>&1)" || rc=$?
+ok "the rewritten quoted table fixture passes check" "[ $rc = 0 ] && [ -z \"\$out\" ]"
+
 echo "--- heading levels"
 mkdir -p "$T/headings"
 printf 'Alpha. ## two\nAlpha. ### three\nAlpha. #### four\nAlpha. ##### five\nAlpha. ###### six\n' > "$T/headings/levels.md"
