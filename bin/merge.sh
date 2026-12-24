@@ -138,29 +138,32 @@ Review carried over to head \`${head:0:12}\`: the PR's own change has the same p
 # claim keeps its stage, so approvals.sh (stage awaiting-approval) or recover.sh (stage merging) runs merge.sh again on the next sweep.
 api_error() { clear_review_wait; echo "api error, will retry on next sweep: $1"; log "$K" merge "api error, will retry on next sweep: $1"; exit 6; }
 # bot_finished_by_comment BOT HEAD COMMENTS_JSON PUSHED_EPOCH: prints completed or usage-limit and returns 0 when the
-# listed bot counts as done from its conversation comments, returns 1 otherwise. A completed codex-review-state line
-# authored by the bot for the current head ends the wait (the connector submits no review when it has no findings).
-# A usage-limit answer authored by the bot after the head push also ends it. Neither is an approval: the factory review
-# comment and the open review threads gates live in verify_common and still apply.
+# listed bot counts as done from its conversation comments, returns 1 otherwise. Any comment authored by the bot whose
+# last codex-review-state line reports a completed review for the current head ends the wait (the connector submits no
+# review when it has no findings). A comment authored by the bot after the head push carrying the Codex usage-limit
+# answer also ends it. Neither is an approval: the factory review comment and the open review threads gates live in
+# verify_common and still apply.
 bot_finished_by_comment() {
   local bot="$1" head="$2" comments="$3" pushed_epoch="$4"
-  local state_line inner times t ep
-  state_line=$(printf '%s' "$comments" | jq -r --arg b "$bot" '
-    [.[] | select(.author==$b) | (.body // "") | split("\n")[]
-     | select(startswith("<!-- codex-review-state:v1 ") and endswith(" -->"))] | last // empty' 2>/dev/null)
-  if [ -n "$state_line" ]; then
+  local state_lines state_line inner times t ep
+  state_lines=$(printf '%s' "$comments" | jq -r --arg b "$bot" '
+    .[] | select(.author==$b) | (.body // "") | split("\n")
+    | map(select(startswith("<!-- codex-review-state:v1 ") and endswith(" -->")))
+    | last // empty' 2>/dev/null)
+  while IFS= read -r state_line; do
+    [ -n "$state_line" ] || continue
     inner="${state_line#<!-- codex-review-state:v1 }"
     inner="${inner% -->}"
     if printf '%s' "$inner" | jq -e --arg h "$head" \
       '.code_review.status == "completed" and .code_review.commit_sha == $h' >/dev/null 2>&1; then
       echo completed; return 0
     fi
-  fi
+  done <<< "$state_lines"
   if [ -n "$pushed_epoch" ]; then
     times=$(printf '%s' "$comments" | jq -r --arg b "$bot" '
       .[] | select(.author==$b)
       | select((((.body // "") | startswith("<!-- codex-pull-request-review-summary -->")) | not))
-      | select((((.body // "") | ascii_downcase) | contains("usage limit")))
+      | select((((.body // "") | ascii_downcase) | contains("you have reached your codex usage limits for code reviews")))
       | .createdAt // empty' 2>/dev/null)
     while IFS= read -r t; do
       [ -n "$t" ] || continue
