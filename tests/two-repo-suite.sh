@@ -74,7 +74,7 @@ mkdir -p "$HOME/orca/workspaces/"{one,two}/ops-1-test
   printf 'Address the failing CI check from the event.\n' > "$T/fix-extra"
   spec=$("$B/stage.sh" OPS-1 fix "$T/fix-extra")
   grep -q 'never force push' "$spec"
-  grep -q 'wait for CI' "$spec"
+  grep -q 'do not wait for or watch remote checks' "$spec"
   grep -q 'report the new head' "$spec"
   grep -q 'Never request a review from an app' "$spec"
   grep -q 'review-stage.sh start' "$spec"
