@@ -72,9 +72,7 @@ ref_problems() { # ROOT NAME  (index is ROOT/docs/NAME.md)
 index_shape_problems() { # INDEX TOPIC_DIR
   local index=$1 topic=$2 lines count ln rest link path anchor target
   lines=$(awk 'END { print NR + 0 }' "$index")
-  # 160 leaves room for the one sentence per line reflow (GUIDE.md is about 116 lines) while
-  # still keeping the index a short pointer list.
-  [ "$lines" -lt 160 ] || echo "index has $lines lines (must be under 160)"
+  [ "$lines" -lt 120 ] || echo "index has $lines lines (must be under 120)"
   count=$(grep -c '^## ' "$index" || true)
   [ "$count" -ge 12 ] || echo "index has $count ## headings (at least 12 required)"
   while IFS= read -r ln; do
@@ -321,10 +319,10 @@ ok "every GUIDE.md anchor reference in the repository resolves in the index" "[ 
 [ -z "$out" ] || printf '%s\n' "$out"
 
 out="$(index_shape_problems "$D/docs/PLAYBOOK.md" playbook)"
-ok "docs/PLAYBOOK.md is an index under 160 lines with at least 12 headings, each with a working pointer" "[ -z \"\$out\" ]"
+ok "docs/PLAYBOOK.md is an index under 120 lines with at least 12 headings, each with a working pointer" "[ -z \"\$out\" ]"
 [ -z "$out" ] || printf '%s\n' "$out"
 out="$(index_shape_problems "$D/docs/GUIDE.md" guide)"
-ok "docs/GUIDE.md is an index under 160 lines with at least 12 headings, each with a working pointer" "[ -z \"\$out\" ]"
+ok "docs/GUIDE.md is an index under 120 lines with at least 12 headings, each with a working pointer" "[ -z \"\$out\" ]"
 [ -z "$out" ] || printf '%s\n' "$out"
 
 out=""
