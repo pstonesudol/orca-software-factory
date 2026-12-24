@@ -15,7 +15,8 @@ concurrency:
 jobs:
   pending:
     name: macOS pending
-    if: "github.event.label.name == 'ci: macos'"
+    # A run cancelled by a newer run for the same pull request must not post over that newer run's status.
+    if: "!cancelled() && github.event.label.name == 'ci: macos'"
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -71,7 +72,9 @@ jobs:
           exit "$failed"
   report:
     name: macOS report
-    if: "always() && github.event.label.name == 'ci: macos'"
+    # Never report for a cancelled run: a relabel on the same head cancels the earlier run through the concurrency
+    # group, and that cancelled run must not post a false failure over the newer run's pending status.
+    if: "!cancelled() && needs.suites.result != 'cancelled' && github.event.label.name == 'ci: macos'"
     needs: [suites]
     runs-on: ubuntu-latest
     timeout-minutes: 5
