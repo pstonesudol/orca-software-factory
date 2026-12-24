@@ -481,10 +481,11 @@ if [ "$BOT_MERGE" = false ] || [ "$MODE" = "onApproval" ]; then
 fi
 
 "$B/claimctl.sh" set-stage "$K" merge-queue
-# Wait longer than one holder can hold the queue: two wait_ci budgets (about 40 minutes each), the branch update grace
-# minute, the default 180 minute preMergeStatus wait and its unstable retry add up to about 265 minutes, so the bound is
-# 300 minutes. refresh_locks renews the claim, PR and merge-queue locks in this loop too, so the watchdog cannot take
-# the claim over and release it at its hard cap while the merge still waits for the queue. The merge-queue lock's 90
+# Wait longer than one holder can hold the queue: two wait_ci total budgets (60 minutes each by default), the branch
+# update grace minute, the default 180 minute preMergeStatus wait and the 5 minute unstable merge-state retry add up to
+# about 305 minutes, so the bound is 330 minutes. refresh_locks renews the claim, PR and merge-queue locks in this loop
+# too, so the watchdog cannot take the claim over and release it at its hard cap while the merge still waits for the
+# queue. The merge-queue lock's 90
 # minute stale age is only for crash recovery: every wait round refreshes it well within that age, including each
 # 180 minute preMergeStatus wait, so it cannot expire during a live merge.
 MQ_READY_SINCE=$(jq -r '.awaitingSince // .reviewPostedAt // .stageStartedAt // empty' "$(claim_dir "$K")/state.json" 2>/dev/null)
@@ -494,8 +495,8 @@ MQ_SELF_ID=$(mq_id "$K" "$PR")
 # Resolve merge.queue.maxPassOvers once in this process (logging a bad value at most once); mq_next inherits the value.
 # shellcheck disable=SC2034 # read by mq_next in the command-substitution subshells below
 MQ_MAX_PASS_OVERS=$(mq_max_pass_overs)
-MQ_WAIT_MIN=${FACTORY_MERGE_QUEUE_WAIT_MINUTES:-300}
-[[ "$MQ_WAIT_MIN" =~ ^[0-9]+$ ]] || MQ_WAIT_MIN=300
+MQ_WAIT_MIN=${FACTORY_MERGE_QUEUE_WAIT_MINUTES:-330}
+[[ "$MQ_WAIT_MIN" =~ ^[0-9]+$ ]] || MQ_WAIT_MIN=330
 MQ_REFRESH_SEC=${MQ_REFRESH_SEC:-60}
 [[ "$MQ_REFRESH_SEC" =~ ^[0-9]+$ ]] || MQ_REFRESH_SEC=60
 MQ_LAST_REFRESH=0
