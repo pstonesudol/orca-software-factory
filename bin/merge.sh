@@ -306,15 +306,21 @@ if [ "$BOT_MERGE" = false ] || [ "$MODE" = "onApproval" ]; then
       "$B/claimctl.sh" set-field "$K" awaitingHead "$PATCH_HEAD"
       "$B/claimctl.sh" set-field "$K" awaitingPatchId "$PATCH_ID"
       "$B/claimctl.sh" set-field "$K" awaitingPatchShape "$PATCH_SHAPE"
+      # A manual-merge park does not update the branch, so say when the branch is behind the base: the branch rule
+      # requires branches to be up to date and will block the owner's merge until someone updates the branch.
+      PARK_BEHIND_NOTE=""
+      if [ "$BOT_MERGE" = false ] && [ "$(merge_state_pr "$R" "$PR")" = behind ]; then
+        PARK_BEHIND_NOTE=" The branch is behind $BASE_BRANCH and the branch rule requires it to be up to date, so update it from $BASE_BRANCH before merging."
+      fi
       if [ "$BOT_MERGE" = true ]; then
         MSG="This PR is green, reviewed and conflict free. The Software Factory is waiting for the owner's merge approval before it squash merges. To approve, add the label $AP or comment exactly $CMD on this PR.${RW_NOTE} Authored by AI"
         LINEAR_MSG="Waiting for merge approval on $(change_request_url "$PR"). Add the label $AP or comment exactly $CMD on the PR to approve.${RW_NOTE} Authored by AI"
       elif global_allow_bot_merge; then
-        MSG="This PR is green, reviewed and conflict free: it is ready for the owner to merge. Bot merging is switched off for this repository in the policy (allowBotMerge is false for this repository), so the Software Factory will not merge it; please merge it yourself. Authored by AI"
-        LINEAR_MSG="$(change_request_url "$PR") is ready for manual merge. Bot merging is switched off for this repository in the policy (allowBotMerge is false for this repository). Authored by AI"
+        MSG="This PR is green, reviewed and conflict free: it is ready for the owner to merge. Bot merging is switched off for this repository in the policy (allowBotMerge is false for this repository), so the Software Factory will not merge it; please merge it yourself.${PARK_BEHIND_NOTE} Authored by AI"
+        LINEAR_MSG="$(change_request_url "$PR") is ready for manual merge. Bot merging is switched off for this repository in the policy (allowBotMerge is false for this repository).${PARK_BEHIND_NOTE} Authored by AI"
       else
-        MSG="This PR is green, reviewed and conflict free: it is ready for the owner to merge. Bot merging is switched off in the policy (merge.allowBotMerge is false), so the Software Factory will not merge it; please merge it yourself. Authored by AI"
-        LINEAR_MSG="$(change_request_url "$PR") is ready for manual merge. Bot merging is switched off. Authored by AI"
+        MSG="This PR is green, reviewed and conflict free: it is ready for the owner to merge. Bot merging is switched off in the policy (merge.allowBotMerge is false), so the Software Factory will not merge it; please merge it yourself.${PARK_BEHIND_NOTE} Authored by AI"
+        LINEAR_MSG="$(change_request_url "$PR") is ready for manual merge. Bot merging is switched off.${PARK_BEHIND_NOTE} Authored by AI"
       fi
       retry cr_comment "$R" "$PR" --body "$MSG" >/dev/null 2>&1
       retry orca linear comment add "$K" --body "$LINEAR_MSG" >/dev/null 2>&1
