@@ -147,12 +147,14 @@ fresh_claim ENG-4
 "$SFT/bin/claimctl.sh" set-field ENG-4 botReplyAt "$(utc_ago 18 M)"
 "$SFT/bin/claimctl.sh" set-field ENG-4 botVerdict APPROVED
 "$SFT/bin/claimctl.sh" set-field ENG-4 botModel stub/old-model
+"$SFT/bin/claimctl.sh" set-field ENG-4 reviewApproved true
 : > "$STUB_LOG"
 "$SFT/bin/review-stage.sh" start ENG-4 12 > "$T/log/r4" 2>&1; rc=$?
 ok "second request: start exits 0" "[ $rc = 0 ]"
 ok "second request: clears botReplyAt" "[ -z \"\$(field ENG-4 botReplyAt)\" ]"
 ok "second request: clears botVerdict" "[ -z \"\$(field ENG-4 botVerdict)\" ]"
 ok "second request: clears botModel" "[ -z \"\$(field ENG-4 botModel)\" ]"
+ok "second request: clears the earlier review approval" "jq -e '.reviewApproved==false' '$SFT/state/claims/test-app/ENG-4/state.json' >/dev/null"
 ok "second request: resets reviewRoute to bot" "[ \"\$(field ENG-4 reviewRoute)\" = bot ]"
 ok "second request: records a fresh request time and message" "[ -n \"\$(field ENG-4 botSentAt)\" ] && [ \"\$(field ENG-4 botMsgId)\" = msg-1 ]"
 ISSUE_LINE=$(grep -n '^- Linear issue:' "$STUB_BODY" | head -1 | cut -d: -f1)
@@ -215,10 +217,12 @@ fresh_claim ENG-8
 "$SFT/bin/claimctl.sh" set-field ENG-8 botHead bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 "$SFT/bin/claimctl.sh" set-field ENG-8 reviewPostedHead bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 "$SFT/bin/claimctl.sh" set-field ENG-8 reviewPostedAt "2026-12-14T10:01:00Z"
+"$SFT/bin/claimctl.sh" set-field ENG-8 reviewApproved true
 : > "$STUB_LOG"
 REVIEW_SEND_FAIL=1 "$SFT/bin/review-stage.sh" start ENG-8 12 > "$T/log/r8" 2>&1; rc=$?
 ok "failed send: start exits 1" "[ $rc = 1 ]"
 ok "failed send: reports send failed" "grep -q 'send failed' '$T/log/r8'"
+ok "failed send: preserves reviewApproved" "[ \"\$(field ENG-8 reviewApproved)\" = true ]"
 ok "failed send: preserves reviewRoute" "[ \"\$(field ENG-8 reviewRoute)\" = worker-fallback ]"
 ok "failed send: preserves botReplyAt" "[ \"\$(field ENG-8 botReplyAt)\" = 2026-12-14T10:00:00Z ]"
 ok "failed send: preserves botVerdict" "[ \"\$(field ENG-8 botVerdict)\" = APPROVED ]"
@@ -324,7 +328,7 @@ ok "late changes requested while worker runs: posts exactly one PR comment" "[ \
 ok "late changes requested while worker runs: stops the fallback worker" "grep -q '^orca orchestration worker-stop --dispatch disp-1 ' '$STUB_LOG'"
 ok "late changes requested while worker runs: records botVerdict CHANGES_REQUESTED" "[ \"\$(field ENG-14 botVerdict)\" = CHANGES_REQUESTED ]"
 ok "late changes requested while worker runs: sets reviewRoute back to bot" "[ \"\$(field ENG-14 reviewRoute)\" = bot ]"
-ok "late changes requested while worker runs: records no approval" "[ -z \"\$(field ENG-14 reviewApproved)\" ]"
+ok "late changes requested while worker runs: records no approval" "jq -e '.reviewApproved==false' '$SFT/state/claims/test-app/ENG-14/state.json' >/dev/null"
 
 # 15. The bot reply timeout is read from stageRouting.botReplyTimeoutMinutes and validated.
 fresh_claim ENG-15

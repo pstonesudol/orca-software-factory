@@ -19,6 +19,7 @@ This is the single glossary for the Software Factory. It defines every project t
 | forge | The code host the repository lives on, GitHub by default or GitLab when the repository sets forge to gitlab. | [Forge layer](GUIDE.md#forge-layer) |
 | held claim | A parked claim held by an overlap, an owner decision or a blockerIssue blocker ticket, which frees its implementation slot and counts against the held claim limit. | [Overlap gate](PLAYBOOK.md#overlap-gate-before-developer), [Health sweep](PLAYBOOK.md#health-sweep-watchdog-and-restart-recovery) |
 | idea lane | The optional path that turns a rough idea into a spec and proposed tickets or a project, released with approve-split or approve-project. | [Idea lane](GUIDE.md#idea-lane) |
+| intake pause | A temporary flag at state/intake-pause.json with an owner, reason and expiry that stops new intake while running work drains for an upgrade, without turning off the policy master switch. | [Intake pause and one-command update](GUIDE.md#intake-pause-and-one-command-update) |
 | label | A marker on a Linear ticket or pull request that controls intake, conflicts, approval or installs. | [the README Labels tables](../README.md#labels) |
 | live factory | The installed copy of the factory at ~/.orca/software-factory that the Installer updates. | [Installer role](GUIDE.md#installer-role) |
 | lock | A marker under state/locks that lets only one worker or sweep touch a claim, pull request or shared resource at a time. | [Locks](PLAYBOOK.md#locks-statelocks) |

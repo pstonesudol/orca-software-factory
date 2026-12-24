@@ -3,7 +3,7 @@
 # Posts the code-reviewer verdict and findings and the QA evidence on the PR as one comment ending with "Authored by AI".
 # The factory pushes as the owner, so GitHub's Approve is impossible and this comment is the review record.
 # The hidden marker carries the reviewed head and diff hash; merge.sh requires an APPROVED marker for the latest head.
-# Also records reviewApproved=true on the claim when VERDICT is APPROVED.
+# Also records reviewApproved on the claim: true when VERDICT is APPROVED, false when CHANGES_REQUESTED so an earlier approval never survives a later request for changes.
 . "$(dirname "$0")/lib.sh"
 K=$1; PR=$2; V=$3; RF=$4; QF=$5; RM=${6:-unknown}; QM=${7:-unknown}
 [ "$V" = "APPROVED" ] || [ "$V" = "CHANGES_REQUESTED" ] || { echo "verdict must be APPROVED or CHANGES_REQUESTED" >&2; exit 1; }
@@ -26,7 +26,8 @@ BODY="$TMP/review-comment-$K-$PR.md"
 # Hard check: the comment text must have no em dash or en dash (the clean function rewrites the inputs; the shim rewrites again on post).
 if grep -q -e $'\xe2\x80\x94' -e $'\xe2\x80\x93' "$BODY"; then echo "em dash found in the comment body, refusing to post" >&2; exit 1; fi
 retry cr_comment "$REPO_GH" "$PR" --body-file "$BODY" >/dev/null || exit 1
-[ "$V" = "APPROVED" ] && "$SF/bin/claimctl.sh" set-field "$K" reviewApproved true
+if [ "$V" = "APPROVED" ]; then "$SF/bin/claimctl.sh" set-field "$K" reviewApproved true
+else "$SF/bin/claimctl.sh" set-field "$K" reviewApproved false; fi
 "$SF/bin/claimctl.sh" set-field "$K" reviewPostedHead "$HEAD"
 "$SF/bin/claimctl.sh" set-field "$K" reviewPostedAt "$(date -u +%FT%TZ)"
 ROUND=0; FINDINGS=0; BLOCKING=0; NEW=0; REPEATED=0; CHANGES_REQUESTED=0

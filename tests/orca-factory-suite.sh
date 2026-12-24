@@ -89,6 +89,10 @@ run_as "$H1" app "$WRAP" upgrade --dry-run </dev/null > "$T/d-upgrade-wrap.out" 
 run_as "$H1" app "$T/tpl/setup/init.sh" upgrade --dry-run </dev/null > "$T/d-upgrade-direct.out" 2>&1; drc=$?
 ok "upgrade --dry-run exits 0 and reports" "[ $wrc = 0 ] && grep -q 'dry run: ' '$T/d-upgrade-wrap.out'"
 ok "upgrade --dry-run matches setup/init.sh output and exit code" "[ $wrc = $drc ] && cmp -s '$T/d-upgrade-wrap.out' '$T/d-upgrade-direct.out'"
+run_as "$H1" app "$WRAP" update --dry-run </dev/null > "$T/d-update-wrap.out" 2>&1; wrc=$?
+run_as "$H1" app "$T/tpl/setup/update.sh" --dry-run </dev/null > "$T/d-update-direct.out" 2>&1; drc=$?
+ok "update --dry-run exits 0 and reports" "[ $wrc = 0 ] && grep -q 'update dry run: target' '$T/d-update-wrap.out' && grep -q 'nothing written' '$T/d-update-wrap.out'"
+ok "update --dry-run matches setup/update.sh output and exit code" "[ $wrc = $drc ] && cmp -s '$T/d-update-wrap.out' '$T/d-update-direct.out'"
 run_as "$H1" app "$WRAP" doctor --offline --sf "$SFT1" </dev/null > "$T/d-doctor-wrap.out" 2>&1; wrc=$?
 run_as "$H1" app "$T/tpl/setup/doctor.sh" --offline --sf "$SFT1" </dev/null > "$T/d-doctor-direct.out" 2>&1; drc=$?
 ok "doctor --offline --sf DIR exits with doctor's own code and prints RESULT" "[ $wrc = $drc ] && grep -q '^RESULT: ' '$T/d-doctor-wrap.out'"
@@ -109,6 +113,10 @@ run_as "$H1" app "$WRAP" install upgrade </dev/null > "$T/e-mix.out" 2>&1; rc=$?
 ok "install followed by a bare upgrade word is refused with exit 2" "[ $rc = 2 ] && grep -qF \"unexpected subcommand 'upgrade'\" '$T/e-mix.out'"
 run_as "$H1" app "$WRAP" upgrade add-repo </dev/null > "$T/e-mix2.out" 2>&1; rc=$?
 ok "upgrade followed by a bare add-repo word is refused with exit 2" "[ $rc = 2 ] && grep -qF \"unexpected subcommand 'add-repo'\" '$T/e-mix2.out'"
+run_as "$H1" app "$WRAP" upgrade update </dev/null > "$T/e-mix3.out" 2>&1; rc=$?
+ok "upgrade followed by a bare update word is refused with exit 2" "[ $rc = 2 ] && grep -qF \"unexpected subcommand 'update'\" '$T/e-mix3.out'"
+run_as "$H1" app "$WRAP" install update </dev/null > "$T/e-mix4.out" 2>&1; rc=$?
+ok "install followed by a bare update word is refused with exit 2" "[ $rc = 2 ] && grep -qF \"unexpected subcommand 'update'\" '$T/e-mix4.out'"
 
 echo "--- any current folder"
 check_folders "help" "$H1" app help
@@ -116,6 +124,7 @@ check_folders "version" "$H1" app version
 check_folders "install --dry-run" "$H1" app install --dry-run
 check_folders "add-repo --dry-run" "$H1" other add-repo --dry-run
 check_folders "upgrade --dry-run" "$H1" app upgrade --dry-run
+check_folders "update --dry-run" "$H1" app update --dry-run
 check_folders "doctor --offline" "$H1" app doctor --offline --sf "$SFT1"
 
 echo "--- symbolic links and PATH"
@@ -238,7 +247,7 @@ ok "version still prints its own version and reports jq missing for the install"
 echo "--- help"
 run_as "$H1" app "$WRAP" help </dev/null > "$T/help.out" 2>&1; rc=$?
 ok "help exits 0" "[ $rc = 0 ]"
-for c in install add-repo upgrade doctor version help; do
+for c in install add-repo upgrade update doctor version help; do
   ok "help lists $c" "grep -qE '(^| )$c( |$)' '$T/help.out'"
 done
 run_as "$H1" app "$WRAP" </dev/null > "$T/help-none.out" 2>&1; rc=$?
@@ -258,7 +267,7 @@ H_CLAIM="$T/h-claim"; copy_home "$H1" "$H_CLAIM"; SFT_CLAIM="$H_CLAIM/.orca/soft
 mkdir -p "$SFT_CLAIM/state/claims/DEV-1"
 printf '%s\n' '{"issue":"DEV-1","repo":"acme/test-app","owner":"factory-lead","startedAt":"2026-01-01T00:00:00Z","attempts":0,"stage":"dev","stageStartedAt":"2026-01-01T00:00:00Z"}' > "$SFT_CLAIM/state/claims/DEV-1/state.json"
 run_as "$H_CLAIM" app "$WRAP" upgrade </dev/null > "$T/claim.out" 2>&1; rc=$?
-ok "upgrade refuses with exit 1 while a claim is active" "[ $rc = 1 ] && grep -q 'refusing: active claim(s)' '$T/claim.out' && grep -q 'DEV-1' '$T/claim.out'"
+ok "upgrade refuses with exit 1 while a claim is active" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/claim.out' && grep -q 'DEV-1' '$T/claim.out'"
 H_UP="$T/h-up"; copy_home "$H1" "$H_UP"; SFT_UP="$H_UP/.orca/software-factory"
 cp "$SFT_UP/intake-policy.json" "$T/policy.before"
 run_as "$H_UP" app "$T/tpl2/setup/orca-factory.sh" upgrade </dev/null > "$T/up.out" 2>&1; rc=$?
