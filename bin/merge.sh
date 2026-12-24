@@ -15,6 +15,7 @@
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/diff-checks.sh" || exit 2
 . "$(dirname "$0")/approval-diff.sh" || exit 2
+. "$(dirname "$0")/merge-queue.sh" || exit 2
 K=$1; PR=$2; SUBJ=$3; R=$REPO_GH; B="$SF/bin"
 "$B/claimctl.sh" lock "$K"; rc=$?
 if [ $rc -ne 0 ]; then
@@ -23,7 +24,7 @@ if [ $rc -ne 0 ]; then
 fi
 "$B/lock.sh" acquire "pr-$PR" "merge-$K" 90 || { echo "PR $PR is locked: $(cat "$(lock_dir "pr-$PR")/owner.json")"; "$B/claimctl.sh" unlock "$K"; exit 3; }
 HAVE_Q=0
-cleanup() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$TMP/reviewwait-$$.out" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; "$B/lock.sh" release "pr-$PR"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue; "$B/claimctl.sh" unlock "$K"; }
+cleanup() { mq_remove "$K" "$PR"; rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$TMP/reviewwait-$$.out" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; "$B/lock.sh" release "pr-$PR"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue; "$B/claimctl.sh" unlock "$K"; }
 trap cleanup EXIT
 # Leaving the review wait through any terminal outcome (needs human, conflict, API error, or a successful merge started by
 # a background review-wait relaunch) restores normal claim recovery and stale-claim handling: clear the wait ownership
@@ -84,7 +85,8 @@ wait_ci() {
 # APPROVED for the latest head. update-branch only adds a merge commit, so a comment whose reviewed diff hash still equals the
 # PR diff hash is carried over to the new head with a short comment instead of being rejected. When only the base branch moved
 # the literal PR diff hash changes, so a comment whose PR own-change patch id and shape still match, and whose hunk line shifts
-# are explained by the base branch's own history, is carried over too.
+# are explained by the base branch's own history, is carried over too. A new head that is only a clean, automatic merge of
+# the base branch into the approved head (no new code) is carried over with its own short comment as well.
 # review_comment_ok returns 0 (approved review for the latest head), 1 (review comment missing, not APPROVED, or stale: a real
 # failure) or 3 (forge API or network error after 3 attempts: not a verdict on the review, retried by the next sweep).
 # Sets VERIFIED_HEAD to the head sha it just read, before anything else can move the branch: the squash merge step
@@ -119,6 +121,12 @@ Review carried over to head \`${head:0:12}\`: the PR diff is unchanged since the
     3) return 3;;
     *) return 1;; # mismatch or an unreachable old review head (force-push, rebase, 404): stale review, not an API retry
   esac
+  if [ "${CARRY_CLEAN_MERGE:-0}" = 1 ]; then
+    gh_try cr_comment "$R" "$PR" --body "<!-- factory-review:v1 head=$head diff=$ds verdict=APPROVED -->
+Review carried over to head \`${head:0:12}\`: the new head is only a clean, automatic merge of the base branch into the approved head \`${chead:0:12}\`, with no new code. Authored by AI" || return 3
+    log "$K" merge "review kept: clean merge of the base branch, no new code"
+    return 0
+  fi
   if [ -n "$PATCH_ID" ] && [ -n "$PATCH_SHAPE" ]; then
     gh_try cr_comment "$R" "$PR" --body "<!-- factory-review:v1 head=$head diff=$ds verdict=APPROVED -->
 Review carried over to head \`${head:0:12}\`: the PR's own change has the same patch id, changed files and hunk structure, and base-window hunk positions, as the approved review of \`${chead:0:12}\` (only the base branch moved). Authored by AI" && return 0
@@ -384,9 +392,54 @@ if [ "$BOT_MERGE" = false ] || [ "$MODE" = "onApproval" ]; then
 fi
 
 "$B/claimctl.sh" set-stage "$K" merge-queue
-end=$(( $(now_epoch) + 120*60 ))
-until "$B/lock.sh" acquire merge-queue "merge-$K-pr$PR" 60; do "$B/claimctl.sh" heartbeat "$K" 2>/dev/null; [ "$(now_epoch)" -ge "$end" ] && fail "merge queue wait timeout"; sleep 20; done
-HAVE_Q=1
+MQ_READY_SINCE=$(jq -r '.awaitingSince // .reviewPostedAt // .stageStartedAt // empty' "$(claim_dir "$K")/state.json" 2>/dev/null)
+mq_register "$K" "$PR" "$MQ_READY_SINCE"
+MQ_READY_SINCE="$MQ_REGISTERED_READY"
+MQ_SELF_ID=$(mq_id "$K" "$PR")
+# Resolve merge.queue.maxPassOvers once in this process (logging a bad value at most once); mq_next inherits the value.
+# shellcheck disable=SC2034 # read by mq_next in the command-substitution subshells below
+MQ_MAX_PASS_OVERS=$(mq_max_pass_overs)
+MQ_WAIT_MIN=${FACTORY_MERGE_QUEUE_WAIT_MINUTES:-120}
+[[ "$MQ_WAIT_MIN" =~ ^[0-9]+$ ]] || MQ_WAIT_MIN=120
+MQ_REFRESH_SEC=${MQ_REFRESH_SEC:-60}
+[[ "$MQ_REFRESH_SEC" =~ ^[0-9]+$ ]] || MQ_REFRESH_SEC=60
+MQ_LAST_REFRESH=0
+end=$(( $(now_epoch) + MQ_WAIT_MIN*60 ))
+while :; do
+  "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
+  mq_touch "$K" "$PR" 2>/dev/null || true
+  mq_prune 2>/dev/null || true
+  if [ -z "$(mq_live_others "$K" "$PR")" ]; then
+    # Lone waiter (or every other entry is stale): try the lock with no forge fact read, keeping the fast path unchanged.
+    if "$B/lock.sh" acquire merge-queue "merge-$K-pr$PR" 60; then HAVE_Q=1; break; fi
+    # Someone else holds the lock without a live entry (for example an older waiter or an external holder):
+    # still refresh facts so a new conflict leaves at once, but do not compute order since there are no peers.
+    now=$(now_epoch)
+    if [ $(( now - MQ_LAST_REFRESH )) -ge "$MQ_REFRESH_SEC" ]; then
+      mq_refresh "$K" "$PR"
+      MQ_LAST_REFRESH=$(now_epoch)
+      MQ_STATE=$(jq -r '.mergeState // empty' "$(mq_dir)/$MQ_SELF_ID.json" 2>/dev/null)
+      [ "$MQ_STATE" = conflict ] && fail "merge conflicts with $BASE_BRANCH, remediation needed" 4
+    fi
+  else
+    now=$(now_epoch)
+    if [ $(( now - MQ_LAST_REFRESH )) -ge "$MQ_REFRESH_SEC" ]; then
+      mq_refresh "$K" "$PR"
+      MQ_LAST_REFRESH=$(now_epoch)
+      MQ_STATE=$(jq -r '.mergeState // empty' "$(mq_dir)/$MQ_SELF_ID.json" 2>/dev/null)
+      [ "$MQ_STATE" = conflict ] && fail "merge conflicts with $BASE_BRANCH, remediation needed" 4
+    fi
+    if [ "$(mq_next)" = "$MQ_SELF_ID" ]; then
+      if "$B/lock.sh" acquire merge-queue "merge-$K-pr$PR" 60; then HAVE_Q=1; break; fi
+    fi
+  fi
+  [ "$(now_epoch)" -ge "$end" ] && fail "merge queue wait timeout"
+  sleep 20
+done
+if ! mq_record_turn "$MQ_SELF_ID" "$PR" "$MQ_READY_SINCE"; then
+  log "$K" merge "could not record merge queue turn"
+fi
+mq_status_merging "$K" "$PR"
 "$B/claimctl.sh" set-stage "$K" merging
 wait_ci || fail "CI not green before update: $WAIT_CI_MSG"
 UBS=$(cr_update_from_base "$R" "$PR"); ubs_rc=$?
@@ -442,8 +495,12 @@ if [ "$MODE" = "onApproval" ]; then
     # approved head (4, force-push or rebase) is not transient: it can never be read, so treat it as a mismatch (void)
     # below, the same as the review path does, instead of retrying forever.
     [ "$prc" = 3 ] && api_error "could not read the compare diff of PR $PR after 3 attempts, approval kept, not merging"
-    if [ "$prc" = 0 ] && [ -n "$WANT_PID" ] && [ -n "$WANT_SHAPE" ] && [ "$PATCH_ID" = "$WANT_PID" ] && [ "$PATCH_SHAPE" = "$WANT_SHAPE" ]; then
-      log "$K" merge "approval kept: only base moved"; echo "approval kept: only base moved"
+    if [ "$prc" = 0 ] && { [ "${CARRY_CLEAN_MERGE:-0}" = 1 ] || { [ -n "$WANT_PID" ] && [ -n "$WANT_SHAPE" ] && [ "$PATCH_ID" = "$WANT_PID" ] && [ "$PATCH_SHAPE" = "$WANT_SHAPE" ]; }; }; then
+      if [ "${CARRY_CLEAN_MERGE:-0}" = 1 ]; then
+        log "$K" merge "approval kept: clean merge of the base branch, no new code"; echo "approval kept: clean merge of the base branch, no new code"
+      else
+        log "$K" merge "approval kept: only base moved"; echo "approval kept: only base moved"
+      fi
     else
       if [ -z "$CARRY_REASON" ]; then
         if [ -z "$WANT_PID" ] || [ -z "$WANT_SHAPE" ]; then CARRY_REASON="recorded approval fingerprints are missing"

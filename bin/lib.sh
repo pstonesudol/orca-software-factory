@@ -795,11 +795,13 @@ merge_state_local() {
 # compared with the target branch's current head (the same comparison forge_gitlab_update_from_base makes); on GitHub
 # the current base branch tip must be contained in the pull request head (the merge base of the two equals the base
 # branch tip). Conflict and behind keep priority and are returned without an ancestry read, so a failing
-# supplemental read can never downgrade a definitive behind to unknown; an up to date ancestry returns any other
-# reported state unchanged, and an unreadable ancestry check for such a state becomes unknown, retried and then
-# logged by the caller the same way as any other unreadable state.
+# supplemental read can never downgrade a definitive behind to unknown; an up to date ancestry returns other reported
+# states unchanged except unstable and blocked, which become clean once ancestry confirms the branch is up to date (so
+# a pull request whose required tests passed is not ranked as unknown just because an optional check is pending); an
+# unreadable ancestry check for such a state becomes unknown, retried and then logged by the caller the same way as any
+# other unreadable state.
 merge_state_pr() {
-  local REPO=$1 NUM=$2 i=0 OUT ST FIELDS DB BASE TIP HEAD MB
+  local REPO=$1 NUM=$2 i=0 OUT ST ORIG FIELDS DB BASE TIP HEAD MB
   FIELDS=mergeable
   [ "$FORGE" = gitlab ] && FIELDS="mergeable,diffBaseSha,baseBranch"
   [ "$FORGE" = github ] && FIELDS="mergeable,baseBranch,headSha"
@@ -813,6 +815,7 @@ merge_state_pr() {
         if [ "$i" -lt 3 ]; then [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 5; fi
         continue;;
     esac
+    ORIG=$ST
     BASE=$(printf '%s\n' "$OUT" | jq -r '.baseBranch // empty' 2>/dev/null) || BASE=""
     BASE=${BASE:-$BASE_BRANCH}
     if [ "$FORGE" = gitlab ]; then
@@ -825,6 +828,8 @@ merge_state_pr() {
         ST=unknown
       elif [ "$DB" != "$TIP" ]; then
         ST=behind
+      elif [ "$ORIG" = unstable ] || [ "$ORIG" = blocked ]; then
+        ST=clean
       fi
     elif [ "$FORGE" = github ]; then
       HEAD=$(printf '%s\n' "$OUT" | jq -r '.headSha // empty' 2>/dev/null) || HEAD=""
@@ -840,6 +845,8 @@ merge_state_pr() {
         ST=unknown
       elif [ "$MB" != "$TIP" ]; then
         ST=behind
+      elif [ "$ORIG" = unstable ] || [ "$ORIG" = blocked ]; then
+        ST=clean
       fi
     fi
     case "$ST" in

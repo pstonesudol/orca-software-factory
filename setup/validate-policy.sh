@@ -91,6 +91,8 @@ chk FAIL "merge.method is squash (the only supported method)" '.merge.method=="s
 chk FAIL "merge.requiredCheckCount is a whole number of at least 1" '.merge.requiredCheckCount|(type=="number" and .>=1 and .==floor)'
 chk FAIL "optional merge.reviewWait, if present, has checks, bots and a positive integer maxMinutes" '
   (((.merge // {})|has("reviewWait")|not) or ((.merge.reviewWait|type=="object") and (.merge.reviewWait.checks|'"$STRS"') and (.merge.reviewWait.bots|'"$STRS"') and (.merge.reviewWait.maxMinutes|(type=="number" and .>=1 and .==floor))))'
+chk FAIL "optional merge.queue, if present, has a positive integer maxPassOvers" '
+  (((.merge // {})|has("queue")|not) or (((.merge.queue|type)=="object") and (.merge.queue.maxPassOvers|(type=="number" and .>=1 and .==floor))))'
 chk FAIL "merge.requires is a non-empty list" '.merge.requires|(type=="array" and length>0)'
 chk FAIL "watch, when present, has enabled true or false" '(has("watch")|not) or ((.watch|type=="object") and ((.watch|has("enabled")|not) or (.watch.enabled|type=="boolean")))'
 chk FAIL "watch.label, when present, is a non-empty label name with no comma or control character" '(.watch|type)!="object" or ((.watch|has("label")|not) or (.watch.label|type=="string" and length>0 and test("[^[:space:]]") and (test(",")|not) and (test("[[:cntrl:]]")|not)))'

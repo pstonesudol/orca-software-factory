@@ -71,6 +71,7 @@ repositories.<project>.reviewWait
 repositories.<project>.overlap.enabled
 repositories.<project>.approval.command
 merge.reviewWait
+merge.queue.maxPassOvers
 merge.approval.commandByForge
 scoring.judgeModels
 EOF
