@@ -559,13 +559,14 @@ _gl_pipeline_failure_reason() {
 # skipped -> other (terminal, but neither a pass nor one of the fail-fast results; checks_ok treats this the same as
 # pending, so the gate waits rather than guessing). every other status (pending, running, created, preparing,
 # scheduled, waiting_for_callback, waiting_for_resource) -> pending.
-# queued is true for created, pending and waiting_for_resource: GitLab's pending is exactly waiting for a runner, and
-# created or waiting_for_resource have not started either. preparing, running, scheduled and waiting_for_callback stay
-# queued false, so they keep the ordinary CI timeout running.
+# queued is true for pending and waiting_for_resource: GitLab's pending is exactly waiting for a runner, and
+# waiting_for_resource has not started either. created stays queued false because it can also mean the job is waiting
+# for an earlier stage rather than a runner, and preparing, running, scheduled and waiting_for_callback stay queued
+# false, so they keep the ordinary CI timeout running.
 # at is when the job began (started_at, falling back to created_at for a job that has not started yet), never
 # finished_at: ordering runs by finish time lets an older run that finished late override a newer one and turn a real
 # failure into a false green. The zero timestamp "0001-01-01T00:00:00Z" is treated as missing, never as a real time.
-_GL_JOB_STATE_FILTER='[.[] | {name, state: (if .status=="success" then "pass" elif .status=="failed" or .status=="canceled" or .status=="canceling" then "fail" elif .status=="manual" or .status=="skipped" then "other" else "pending" end), queued: (.status=="created" or .status=="pending" or .status=="waiting_for_resource"), at: ([.started_at, .created_at] | map(select(. != null and . != "" and . != "0001-01-01T00:00:00Z")) | first // null)}]'
+_GL_JOB_STATE_FILTER='[.[] | {name, state: (if .status=="success" then "pass" elif .status=="failed" or .status=="canceled" or .status=="canceling" then "fail" elif .status=="manual" or .status=="skipped" then "other" else "pending" end), queued: (.status=="pending" or .status=="waiting_for_resource"), at: ([.started_at, .created_at] | map(select(. != null and . != "" and . != "0001-01-01T00:00:00Z")) | first // null)}]'
 # _gl_pipeline_jobs PROJECT_REF PID DEPTH -> normalised [{name,state}] for that pipeline's own jobs, plus, at depth 0
 # only, one level of child (downstream) pipelines reached through trigger (bridge) jobs. PROJECT_REF is either the
 # current repository's URL-encoded path or a bare numeric project id (GitLab's :id placeholder accepts either); a
