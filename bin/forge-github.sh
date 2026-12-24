@@ -108,7 +108,8 @@ forge_github_checks() { # REPO NUM -> [{name,state: pass|fail|pending|other,queu
   # its result is in .state, so read the first non-null, non-empty of conclusion, status and state.
   # queued is true only when the run is waiting for a machine (status QUEUED or REQUESTED): IN_PROGRESS, WAITING,
   # PENDING, EXPECTED and a null status stay queued false, because WAITING is a deployment or environment gate and a
-  # commit status's PENDING cannot be told apart from running, so neither counts as a machine wait.
+  # commit status's PENDING cannot be told apart from running, so neither counts as a machine wait. gh reports
+  # conclusion as an empty string for an unfinished check run, so the status is read after skipping null and empty.
   # at is when the run began (startedAt, falling back to createdAt), never completedAt: ordering runs by finish time lets
   # an older run that finished late override a newer one and turn a real failure into a false green. GitHub reports the
   # zero timestamp "0001-01-01T00:00:00Z" for fields it has not set (completedAt on an unfinished check run), so the
@@ -118,7 +119,7 @@ forge_github_checks() { # REPO NUM -> [{name,state: pass|fail|pending|other,queu
       if $v=="SUCCESS" then "pass"
       elif ($v=="FAILURE" or $v=="CANCELLED" or $v=="TIMED_OUT" or $v=="ERROR") then "fail"
       elif ($v==null or $v=="IN_PROGRESS" or $v=="QUEUED" or $v=="PENDING" or $v=="WAITING" or $v=="REQUESTED" or $v=="EXPECTED") then "pending"
-      else "other" end), queued: ((.conclusion // .status) as $v | $v=="QUEUED" or $v=="REQUESTED"), at: ([.startedAt, .createdAt] | map(select(. != null and . != "" and . != "0001-01-01T00:00:00Z")) | first // null)}]'
+      else "other" end), queued: (([.conclusion, .status] | map(select(. != null and . != "")) | .[0]) as $v | $v=="QUEUED" or $v=="REQUESTED"), at: ([.startedAt, .createdAt] | map(select(. != null and . != "" and . != "0001-01-01T00:00:00Z")) | first // null)}]'
 }
 
 forge_github_commit_status() { # REPO SHA CONTEXT -> pass|fail|pending|none
