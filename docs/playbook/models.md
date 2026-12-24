@@ -20,4 +20,7 @@ Each list is ordered primary first, then the fallback used on failure, rate limi
 
 A stage that fails twice escalates once to models.escalation; after that label the ticket needs-human, comment, release the claim and stop.
 The Installer is a maintenance bot with no policy model key.
-A `claude/<model>` entry runs that stage worker in Claude Code itself with `--agent claude --model <model>`; every other id runs through OpenCode. When the first entry of a role list fails to start with a clear error, `bin/run.sh` logs it with its reason and tries the next entry; an unknown or timed out start logs and starts nothing else. `ideas.models` and the scorer stay on OpenCode. To allow standalone Claude Code for a role, remove or narrow its `forbiddenProviders` entry (documentation only, no script enforces it).
+A `claude/<model>` entry runs that stage worker in Claude Code itself with `--agent claude --model <model>`; every other id runs through OpenCode.
+When the first entry of a role list fails to start with a clear error, `bin/run.sh` logs it with its reason and tries the next entry; an unknown or timed out start logs and starts nothing else.
+`ideas.models` and the scorer stay on OpenCode.
+To allow standalone Claude Code for a role, remove or narrow its `forbiddenProviders` entry (documentation only, no script enforces it).
