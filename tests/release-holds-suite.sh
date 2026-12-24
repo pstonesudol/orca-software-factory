@@ -507,4 +507,19 @@ ok "gate release exit 6: sweep exits 0 and calls run.sh with no worker started" 
 ok "gate release exit 6: charges no attempt and parks the claim onHold at dev" "jq -e '.attempts==1 and .stage==\"dev\" and .onHold==true and (.overlapPr // null)==null and (.overlapFiles // null)==null' '$(state_file)' >/dev/null"
 ok "gate release exit 6: releases the claim lock and logs no failure" "[ ! -d '$SF/state/locks/claim-test-app-DEV-254' ] && grep -q 'skip DEV-254: stage dev at the review round limit' '$T/out' && ! grep -qi 'failed' '$T/out' && ! grep -qi 'failed' '$SF/logs/factory.jsonl'"
 
+echo "--- the install lock fences parked claim resumes"
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
+set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.sh
+cp "$(state_file)" "$T/before.json"
+"$SF/bin/lock.sh" acquire install suite-owner 90 || exit 2
+run_release STUB_PR_STATES='{"19":"merged"}'
+ok "install lock held: release-holds skips the parked claim and starts no worker" "[ \$rc = 0 ] && cmp -s '$(state_file)' '$T/before.json' && [ \$(worker_count) = 0 ] && grep -q 'skip DEV-254: capacity lock busy' '$T/out'"
+rc=0; "$SF/bin/lock.sh" acquire start-test-app-DEV-254 runactor >/dev/null 2>&1 || rc=$?
+ok "worker start lock acquisition refuses while the install lock is held" "[ $rc = 1 ] && [ ! -d '$SF/state/locks/start-test-app-DEV-254' ]"
+rc=0; "$SF/bin/lock.sh" acquire capacity cap-actor >/dev/null 2>&1 || rc=$?
+ok "capacity lock acquisition refuses while the install lock is held" "[ $rc = 1 ] && [ ! -d '$SF/state/locks/capacity' ]"
+"$SF/bin/lock.sh" release install suite-owner
+run_release STUB_PR_STATES='{"19":"merged"}'
+ok "install lock released: the parked claim resumes and starts one worker" "[ \$rc = 0 ] && jq -e '.onHold==false and .stage==\"dev\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 1 ]"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
