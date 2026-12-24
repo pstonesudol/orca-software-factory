@@ -18,7 +18,8 @@
 K=$1; PR=$2; SUBJ=$3; R=$REPO_GH; B="$SF/bin"
 PR_LOCK_OWNER="merge-$K"
 QUEUE_LOCK_OWNER="merge-$K-pr$PR"
-"$B/claimctl.sh" lock "$K"; rc=$?
+CLAIM_LOCK_OWNER="merge-$K-claim"
+CLAIM_LOCK_OWNER="$CLAIM_LOCK_OWNER" "$B/claimctl.sh" lock "$K"; rc=$?
 if [ $rc -ne 0 ]; then
   [ $rc -eq 1 ] || exit $rc
   echo "claim busy: $K"; exit 3
@@ -42,9 +43,11 @@ fail() { clear_review_wait; echo "$1"; log "$K" merge "NEEDS HUMAN: $1"; exit ${
 # An API or network error is not a failed merge rule: log it without NEEDS HUMAN, release the locks (EXIT trap) and exit 6. The
 # claim keeps its stage, so approvals.sh (stage awaiting-approval) or recover.sh (stage merging) runs merge.sh again on the next sweep.
 api_error() { clear_review_wait; echo "api error, will retry on next sweep: $1"; log "$K" merge "api error, will retry on next sweep: $1"; exit 6; }
-# Refresh both held locks in every wait round: the merge-queue and PR locks have stale ages for crash recovery, so a long
-# CI wait plus the macOS run must keep renewing since instead of expiring and letting a second merge.sh take over.
+# Refresh every held lock in each wait round: the claim, merge-queue and PR locks have stale ages for crash recovery, so a
+# long CI wait, the macOS run or an extended merge queue wait must keep renewing since instead of expiring. A stale claim
+# lock would let the watchdog take the claim over and release it at its worker hard cap while this merge is still waiting.
 refresh_locks() {
+  "$B/lock.sh" refresh "claim-$PROJECT_SLUG-$K" "$CLAIM_LOCK_OWNER" || api_error "lost lock claim-$PROJECT_SLUG-$K (owner $CLAIM_LOCK_OWNER)"
   "$B/lock.sh" refresh "pr-$PR" "$PR_LOCK_OWNER" || api_error "lost lock pr-$PR (owner $PR_LOCK_OWNER)"
   if [ "$HAVE_Q" = 1 ]; then
     "$B/lock.sh" refresh merge-queue "$QUEUE_LOCK_OWNER" || api_error "lost lock merge-queue (owner $QUEUE_LOCK_OWNER)"
@@ -408,7 +411,8 @@ fi
 "$B/claimctl.sh" set-stage "$K" merge-queue
 # Wait longer than one holder can hold the queue: two wait_ci budgets (about 40 minutes each), the branch update grace
 # minute and the 45 minute preMergeStatus wait add up to more than two hours, so the old 120 minute bound could time out
-# a legitimate queue before the refreshed holder released it.
+# a legitimate queue before the refreshed holder released it. refresh_locks renews the claim lock in this loop too, so
+# the watchdog cannot take the claim over and release it at its hard cap while the merge still waits for the queue.
 end=$(( $(now_epoch) + 240*60 ))
 until "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 60; do
   "$B/claimctl.sh" heartbeat "$K" 2>/dev/null

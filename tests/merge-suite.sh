@@ -404,6 +404,13 @@ case "$*" in
     if [ -n "${STUB_MACOS_LOCK_SEEN:-}" ] && [ "$cnt" = "${STUB_MACOS_LOCK_SEEN_AT:-0}" ] && [ -f "$lf" ]; then
       jq -r .since "$lf" > "$STUB_MACOS_LOCK_SEEN"
     fi
+    clf="$HOME/.orca/software-factory/state/locks/claim-test-app-ENG-1/owner.json"
+    if [ -n "${STUB_MACOS_AGE_CLAIM_LOCK_AT:-}" ] && [ "$cnt" = "$STUB_MACOS_AGE_CLAIM_LOCK_AT" ] && [ -f "$clf" ]; then
+      jq '.since="2020-01-01T00:00:00Z"' "$clf" > "$clf.tmp" && mv "$clf.tmp" "$clf"
+    fi
+    if [ -n "${STUB_MACOS_CLAIM_LOCK_SEEN:-}" ] && [ "$cnt" = "${STUB_MACOS_CLAIM_LOCK_SEEN_AT:-0}" ] && [ -f "$clf" ]; then
+      jq -r .since "$clf" > "$STUB_MACOS_CLAIM_LOCK_SEEN"
+    fi
     if [ -n "${STUB_MACOS_MOVE_HEAD:-}" ] && [ "$cnt" = "${STUB_MACOS_MOVE_AFTER:-1}" ]; then echo "$STUB_MACOS_MOVE_HEAD" > "$STUB_HEAD_FILE"; fi
     ctxs='[]'
     if [ -n "$st" ] && [ "$reqsha" = "${STUB_MACOS_STATUS_SHA:-abc123}" ]; then
@@ -1212,6 +1219,12 @@ fresh_claim
 rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_MACOS_PENDING_READS=1 STUB_MACOS_COUNTER="$T/macos-count" STUB_MACOS_AGE_LOCK_AT=1 STUB_MACOS_LOCK_SEEN="$T/lock-since" STUB_MACOS_LOCK_SEEN_AT=2 run)
 ok "the merge-queue lock since is refreshed in the preMergeStatus wait loop" "[ $rc = 0 ] && [ -s '$T/lock-since' ] && ! grep -qx '2020-01-01T00:00:00Z' '$T/lock-since' && grep -q 'preMergeStatus tests macOS passed on abc123' '$T/out' && grep -q 'DRY_MERGE' '$T/out'"
 
+# The per-ticket claim lock is renewed in the same wait rounds, so the watchdog cannot take the claim over at its hard cap.
+rm -f "$T/macos-count" "$T/claim-lock-since"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_MACOS_PENDING_READS=1 STUB_MACOS_COUNTER="$T/macos-count" STUB_MACOS_AGE_CLAIM_LOCK_AT=1 STUB_MACOS_CLAIM_LOCK_SEEN="$T/claim-lock-since" STUB_MACOS_CLAIM_LOCK_SEEN_AT=2 run)
+ok "the per-ticket claim lock since is refreshed in the preMergeStatus wait loop" "[ $rc = 0 ] && [ -s '$T/claim-lock-since' ] && ! grep -qx '2020-01-01T00:00:00Z' '$T/claim-lock-since' && grep -q 'preMergeStatus tests macOS passed on abc123' '$T/out' && grep -q 'DRY_MERGE' '$T/out'"
+
 # A second run takes over the merge-queue lock mid-run: the first run stops with exit 6 and its cleanup does not delete the
 # takeover owner's lock.
 cat > "$T/takeover-merge-lock.sh" <<'EOS'
@@ -1242,7 +1255,7 @@ rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MERGEABLE_UNSTABLE_FROM=2 ST
 ok "persistent unstable is retried 12 times after the gate, then exit 2, no merge" "[ $rc = 2 ] && grep -q 'not clean: unstable' '$T/out' && [ \"\$(cat '$T/mergeable-count')\" = 13 ] && [ ! -e '$STUB_LOG.merge' ]"
 rm -f "$T/mergeable-count"
 
-unset STUB_MACOS_STATUS STUB_MACOS_STATUS_SHA STUB_MACOS_CONTEXT STUB_MACOS_PENDING_READS STUB_MACOS_NONE_READS STUB_MACOS_COUNTER STUB_MACOS_MOVE_HEAD STUB_MACOS_MOVE_AFTER STUB_MACOS_AGE_LOCK_AT STUB_MACOS_LOCK_SEEN STUB_MACOS_LOCK_SEEN_AT STUB_LABELS_PRE STUB_REVIEW_HEAD STUB_MERGEABLE STUB_MERGEABLE_COUNTER STUB_MERGEABLE_UNSTABLE_READS STUB_MERGEABLE_UNSTABLE_FROM
+unset STUB_MACOS_STATUS STUB_MACOS_STATUS_SHA STUB_MACOS_CONTEXT STUB_MACOS_PENDING_READS STUB_MACOS_NONE_READS STUB_MACOS_COUNTER STUB_MACOS_MOVE_HEAD STUB_MACOS_MOVE_AFTER STUB_MACOS_AGE_LOCK_AT STUB_MACOS_LOCK_SEEN STUB_MACOS_LOCK_SEEN_AT STUB_MACOS_AGE_CLAIM_LOCK_AT STUB_MACOS_CLAIM_LOCK_SEEN STUB_MACOS_CLAIM_LOCK_SEEN_AT STUB_LABELS_PRE STUB_REVIEW_HEAD STUB_MERGEABLE STUB_MERGEABLE_COUNTER STUB_MERGEABLE_UNSTABLE_READS STUB_MERGEABLE_UNSTABLE_FROM
 echo "--- DEV-591: distinct check names, newest run per name"
 set_check_policy() { jq --arg re "$1" --argjson n "$2" '.repositories["Test App"].checksRe=$re | .repositories["Test App"].requiredCheckCount=$n' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"; }
 checks_lines() { FACTORY_CHECKS_RE="$1" bash -c '. "$1/bin/lib.sh"; checks_by_name' _ "$SF" <<< "$2"; }
