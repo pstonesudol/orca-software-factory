@@ -40,6 +40,17 @@ case "$*" in
   "api repos/"*"/comments"*)
     echo "{\"id\":1,\"author\":\"owner\",\"authorIsBot\":false,\"body\":\"<!-- factory-review:v1 head=abc123 diff=$(gh_diff | shasum -a 256 | cut -c1-16) verdict=APPROVED -->\",\"createdAt\":\"2026-01-01T00:00:00Z\"}"; exit 0;;
   "api repos/"*"/branches/"*) echo "basetip"; exit 0;;
+  "api repos/"*"/commits/"*"/status")
+    if [ -n "${STUB_MACOS_LOCK_SEEN:-}" ] && [ -f "$HOME/.orca/software-factory/state/locks/merge-queue/owner.json" ]; then
+      jq -r .owner "$HOME/.orca/software-factory/state/locks/merge-queue/owner.json" > "$STUB_MACOS_LOCK_SEEN"
+    fi
+    st="${STUB_MACOS_STATUS:-success}"
+    if [ "$st" = none ]; then
+      printf '{"state":"pending","statuses":[]}\n'
+    else
+      printf '{"state":"pending","statuses":[{"context":"tests macOS","state":"%s"}]}\n' "$st"
+    fi
+    exit 0;;
   "api repos/"*"/compare/"*"--jq .merge_base_commit.sha"*) echo "${STUB_MERGE_BASE:-basetip}"; exit 0;;
   "pr diff"*) gh_diff; exit 0;;
   "pr edit"*|"pr comment"*|"label create"*|"api"*) exit 0;;
@@ -454,5 +465,28 @@ ok "the second waiter left no entry or pr lock behind" "[ ! -e '$SF/state/merge-
 rc1=0; wait "$p1" || rc1=$?
 ok "first merge finishes after the second timed out" "[ $rc1 = 0 ] && grep -q 'DRY_MERGE' '$T/out1' && [ \"\$(grep -c 'pr update-branch' '$T/calls1')\" = 1 ]"
 ok "both locks and the queue entry are gone after the first merge exits" "[ ! -d '$SF/state/locks/merge-queue' ] && [ ! -d '$SF/state/locks/pr-test-app-5' ] && [ ! -e '$SF/state/merge-queue/test-app-5.json' ]"
+
+echo "--- integration: ready-first selection still applies with preMergeStatus set, and the gate runs under the queue lock"
+reset_state
+claim_at ENG-1 review
+jq '.awaitingSince="2026-01-01T00:00:05Z"' "$SF/state/claims/test-app/ENG-1/state.json" > "$T/c" && mv "$T/c" "$SF/state/claims/test-app/ENG-1/state.json"
+qsetpass '.repositories["Test App"].preMergeStatus="tests macOS"'
+live_other_entry test-app-4 4 "2026-01-01T00:00:00Z" pass clean waiting
+: > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
+rc=$(GH_TRY_FAST=1 FACTORY_MERGE_QUEUE_WAIT_MINUTES=0 run_merge ENG-1 5 "Test (#5)")
+ok "an older ready peer still wins the queue while preMergeStatus is set" "[ $rc = 2 ] && grep -q 'merge queue wait timeout' '$T/out' && ! grep -q '/commits/abc123/status' '$STUB_LOG' && ! grep -q -- '--add-label ci: macos' '$STUB_LOG'"
+ok "the passed-over waiter never updates the branch or takes the queue lock" "! grep -q 'pr update-branch' '$STUB_LOG' && [ ! -d '$SF/state/locks/merge-queue' ] && [ -e '$SF/state/merge-queue/test-app-4.json' ]"
+
+reset_state
+claim_at ENG-1 review
+jq '.awaitingSince="2026-01-01T00:00:05Z"' "$SF/state/claims/test-app/ENG-1/state.json" > "$T/c" && mv "$T/c" "$SF/state/claims/test-app/ENG-1/state.json"
+live_other_entry test-app-4 4 "2026-01-01T00:00:00Z" pass behind waiting
+rm -f "$T/gate-lock-owner"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
+rc=$(GH_TRY_FAST=1 DRY_MERGE=1 STUB_MACOS_STATUS=success STUB_MACOS_LOCK_SEEN="$T/gate-lock-owner" run_merge ENG-1 5 "Test (#5)")
+ok "a readier waiter is picked over an older behind peer and passes the gate to DRY_MERGE" "[ $rc = 0 ] && grep -q 'preMergeStatus tests macOS already passed on abc123' '$T/out' && grep -q 'DRY_MERGE' '$T/out' && ! grep -q -- '--add-label ci: macos' '$STUB_LOG'"
+ok "the preMergeStatus gate reads the status while this process holds the merge-queue lock" "[ -s '$T/gate-lock-owner' ] && grep -Eq '^merge-ENG-1-pr5-[0-9]+\$' '$T/gate-lock-owner'"
+ok "the gated run leaves its own entry and locks gone but keeps the waiting peer entry" "[ ! -e '$SF/state/merge-queue/test-app-5.json' ] && [ ! -d '$SF/state/locks/merge-queue' ] && [ ! -d '$SF/state/locks/pr-test-app-5' ] && [ -e '$SF/state/merge-queue/test-app-4.json' ]"
+cp "$T/policy.base" "$POLFILE"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
