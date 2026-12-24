@@ -2,7 +2,7 @@
 # idea-run.sh KEY design|criteria [DESIGN_FILE]   start one read-only idea worker in the main checkout (no worktree or branch is created).
 # design   : Architect model (ideas.models.design[0]); criteria: Spec Validator model (ideas.models.criteria[0]), needs the design file.
 # The worker replies with its sections in worker_done; Factory Lead saves them to files and assembles the comment (see PLAYBOOK, Idea lane).
-# Exit 0 worker started; exit 2 invalid issue key; exit 5 the per-ticket claim lock is busy (no worker started, retry next sweep); other nonzero = failure.
+# Exit 0 worker started; exit 2 invalid issue key; exit 5 the per-ticket claim lock or worker start reservation is busy (no worker started, retry next sweep); other nonzero = failure.
 . "$(dirname "$0")/lib.sh"
 K=$1; S=$2; DF=$3
 [[ "$K" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] || exit 2
@@ -12,6 +12,28 @@ if [ $rc -ne 0 ]; then
   echo "claim busy: $K"; exit 5
 fi
 trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
+START_LOCK_NAME="start-${PROJECT_SLUG}-${K}"
+START_LOCK_OWNER="idea-run-${K}-$$"
+START_OK=0; START_TRIES=0
+while [ "$START_TRIES" -lt 20 ]; do
+  if "$SF/bin/lock.sh" acquire "$START_LOCK_NAME" "$START_LOCK_OWNER" 90; then START_OK=1; break; fi
+  if "$SF/bin/lock.sh" show install >/dev/null 2>&1; then
+    sleep 0.1 2>/dev/null || sleep 1
+    START_TRIES=$((START_TRIES+1))
+    continue
+  fi
+  break
+done
+if [ "$START_OK" != 1 ]; then
+  echo "claim busy: $K"
+  log "$K" "idea-$S" "claim busy: install is running or another idea worker start is in progress"
+  exit 5
+fi
+cleanup_idea_start() {
+  "$SF/bin/lock.sh" release "$START_LOCK_NAME" "$START_LOCK_OWNER" >/dev/null 2>&1 || true
+  "$SF/bin/claimctl.sh" unlock "$K"
+}
+trap cleanup_idea_start EXIT
 if [ "$S" = design ]; then
   rm -f "$TMP/$K-project.json" || exit 1
 fi

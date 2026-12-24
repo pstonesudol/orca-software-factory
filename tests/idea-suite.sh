@@ -143,6 +143,15 @@ rc=0; "$B/idea-run.sh" ENG-1 criteria "$T/design" > "$T/idea-busy.out" 2>&1 || r
 grep -q 'claim busy' "$T/idea-busy.out"
 ! grep -q '^orchestration worker-start ' "$T/calls"
 echo "PASS  idea-run exits 5 and starts no worker when the claim lock is busy"
+"$SF/bin/lock.sh" acquire install blocker 90 || exit 2
+: > "$T/calls"
+rc=0; "$B/idea-run.sh" ENG-1 criteria "$T/design" > "$T/idea-install.out" 2>&1 || rc=$?
+"$SF/bin/lock.sh" release install blocker
+[ "$rc" = 5 ] || { echo "idea-run install-busy exit was $rc, want 5" >&2; exit 1; }
+grep -q 'claim busy' "$T/idea-install.out"
+! grep -q '^orchestration worker-start ' "$T/calls"
+[ ! -d "$SF/state/locks/claim-app-ENG-1" ] && [ ! -d "$SF/state/locks/start-app-ENG-1" ]
+echo "PASS  idea-run exits 5 and starts no worker while the install lock is held"
 update "$P" '.stages.skip=[]'
 # Lose the response after the shim has normalized and stored the project comment.
 update "$plan" '.project.summary="Show\u2014results\u2013now"'
@@ -346,3 +355,20 @@ echo '{"kind":"idea","stage":"idea-criteria","dispatchId":"disp-idea-13"}' > "$S
 ! grep -qE '^orchestration worker-(stop|release) ' "$T/calls"
 jq -e '.stage=="done" and .dispatchId=="disp-idea-13" and (has("stoppedDispatchId")|not)' "$SF/state/claims/app/ENG-13/state.json" >/dev/null
 echo "PASS  idea-post leaves an unreported live idea worker alone"
+
+# DEV-588: the idea lane obeys the intake pause.
+"$B/intake-pause.sh" set suite-owner "pausing ideas" 60
+if "$B/idea-claim.sh" ENG-14 > "$T/idea-pause.out" 2>&1; then echo "idea-claim unexpectedly succeeded while paused" >&2; exit 1; fi
+grep -q 'idea claim ENG-14 refused: intake is paused by suite-owner until' "$T/idea-pause.out"
+grep -q '(pausing ideas)' "$T/idea-pause.out"
+[ ! -d "$SF/state/claims/app/ENG-14" ]
+"$B/intake-pause.sh" clear suite-owner
+"$B/idea-claim.sh" ENG-14 >/dev/null
+jq -e '.kind=="idea" and .stage=="idea-design"' "$SF/state/claims/app/ENG-14/state.json" >/dev/null
+echo "PASS  idea-claim is refused while a pause is live and succeeds once it is cleared"
+rm -f "$SF/state/intake-pause.json"; mkdir "$SF/state/intake-pause.json"
+if "$B/idea-claim.sh" ENG-15 > "$T/idea-pause-unreadable.out" 2>&1; then echo "idea-claim unexpectedly succeeded with unreadable pause" >&2; exit 1; fi
+grep -q 'idea claim ENG-15 refused: cannot read intake pause state' "$T/idea-pause-unreadable.out"
+[ ! -d "$SF/state/claims/app/ENG-15" ]
+rmdir "$SF/state/intake-pause.json"
+echo "PASS  idea-claim is refused when the pause state cannot be read"

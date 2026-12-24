@@ -18,6 +18,17 @@ if [ -x "$SF/bin/lock.sh" ] && "$SF/bin/lock.sh" show install >/dev/null 2>&1; t
   echo "precheck-intake: install-fix is running (lock install is held); skipping intake sweep" >&2
   exit 1
 fi
+if [ -x "$SF/bin/intake-pause.sh" ]; then
+  P_INFO=$("$SF/bin/intake-pause.sh" show 2>/dev/null); P_RC=$?
+  case "$P_RC" in
+    0)
+      P_OWNER=${P_INFO%% *}; P_EXP=${P_INFO##* }; P_REASON=${P_INFO#* }; P_REASON=${P_REASON% *}
+      echo "precheck-intake: intake is paused by $P_OWNER until $P_EXP ($P_REASON); skipping intake sweep" >&2
+      exit 1;;
+    1) ;;
+    *) err "cannot read intake pause state";;
+  esac
+fi
 . "$SF/bin/projects.sh" || err "cannot load projects.sh"
 # shellcheck disable=SC2034 # read by sourced forge.sh helpers
 FORGE_READONLY=1   # this precheck only reads pull request state, labels and comments
