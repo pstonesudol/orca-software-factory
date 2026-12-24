@@ -38,6 +38,28 @@ else
   fi
 fi
 trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
+START_LOCK_NAME="start-${PROJECT_SLUG}-${K}"
+START_LOCK_OWNER="run-${K}-$$"
+START_OK=0; START_TRIES=0
+while [ "$START_TRIES" -lt 20 ]; do
+  if "$SF/bin/lock.sh" acquire "$START_LOCK_NAME" "$START_LOCK_OWNER" 90; then START_OK=1; break; fi
+  if "$SF/bin/lock.sh" show install >/dev/null 2>&1; then
+    sleep 0.1 2>/dev/null || sleep 1
+    START_TRIES=$((START_TRIES+1))
+    continue
+  fi
+  break
+done
+if [ "$START_OK" != 1 ]; then
+  echo "claim busy: $K"
+  log "$K" "$S" "claim busy: install is running or another worker start is in progress"
+  exit 5
+fi
+cleanup_start() {
+  "$SF/bin/lock.sh" release "$START_LOCK_NAME" "$START_LOCK_OWNER" >/dev/null 2>&1 || true
+  "$SF/bin/claimctl.sh" unlock "$K"
+}
+trap cleanup_start EXIT
 if { [ "$S" = fix ] || [ "$S" = review ]; } && jq -e '.reviewRounds.stop == true' "$(claim_dir "$K")/state.json" >/dev/null 2>&1; then
   # A stop is an owner decision: park the claim so watchdog and recover skip it until findings.sh resume.
   if ! jq -e '.onHold == true' "$(claim_dir "$K")/state.json" >/dev/null 2>&1; then
