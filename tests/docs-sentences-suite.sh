@@ -269,6 +269,15 @@ rc=0
 out="$(bash "$SCRIPT" --check "$T/comment/comment.md" 2>&1)" || rc=$?
 ok "the rewritten multiline HTML comment fixture passes check" "[ $rc = 0 ] && [ -z \"\$out\" ]"
 
+echo "--- quoted list context"
+mkdir -p "$T/quotelist"
+printf -- '> - quoted item\n\n    printf "First. Second."\n' > "$T/quotelist/code.md"
+cp "$T/quotelist/code.md" "$T/quotelist/before.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/quotelist/code.md" 2>&1)" || rc=$?
+bash "$SCRIPT" --write "$T/quotelist/code.md"
+ok "a top-level indented code block after a quoted list passes check and write unchanged" "[ $rc = 0 ] && [ -z \"\$out\" ] && cmp -s '$T/quotelist/before.md' '$T/quotelist/code.md'"
+
 echo "--- marker-leading sentences"
 printf 'Run the stages. 3. Then check. Also this. - not a list. Heading next. # tag.\n' > "$T/markers/markers.md"
 bash "$SCRIPT" --write "$T/markers/markers.md"

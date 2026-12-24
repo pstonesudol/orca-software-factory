@@ -261,7 +261,7 @@ function split_prose(content, out,   len, i, c, in_code, code_len, depth, start,
   return n
 }
 
-function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen, mlen, indent, rest, base, cont_base, content, first_prefix, cont_prefix, n, line, k, rb, fence_container, comment_open) {
+function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen, mlen, indent, rest, base, cont_base, content, first_prefix, cont_prefix, n, line, k, rb, fence_container, comment_open, qdepth) {
   if (in_fence) {
     if (quote_depth(raw) < fence_quote) {
       in_fence = 0
@@ -315,8 +315,9 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
   lead_cols = indent_width(dq)
   item_mlen = marker_width(dqrest)
   list_item = (item_mlen > 0)
+  qdepth = quote_depth(raw)
 
-  while (list_depth > 0 && lead_cols < list_ind[list_depth]) list_depth--
+  while (list_depth > 0 && (lead_cols < list_ind[list_depth] || list_quote[list_depth] > qdepth)) list_depth--
 
   if (list_depth > 0) {
     if (lead_cols >= list_ind[list_depth] + 4) {
@@ -331,6 +332,7 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
   if (list_item) {
     list_depth++
     list_ind[list_depth] = lead_cols + item_mlen
+    list_quote[list_depth] = qdepth
   }
 
   fence_container = (list_depth > 0 ? list_ind[list_depth] : 0)
