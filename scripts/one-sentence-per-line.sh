@@ -261,7 +261,7 @@ function split_prose(content, out,   len, i, c, in_code, code_len, depth, start,
   return n
 }
 
-function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen, mlen, indent, rest, base, cont_base, content, first_prefix, cont_prefix, n, line, k, rb, fence_container) {
+function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen, mlen, indent, rest, base, cont_base, content, first_prefix, cont_prefix, n, line, k, rb, fence_container, comment_open) {
   if (in_fence) {
     if (quote_depth(raw) < fence_quote) {
       in_fence = 0
@@ -280,6 +280,12 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
     return
   }
 
+  if (in_html_comment) {
+    if (index(raw, "-->") > 0) in_html_comment = 0
+    if (mode == "write") print raw
+    return
+  }
+
   dq = dequote(raw)
   match(dq, /^[ \t]*/)
   dqlead = RLENGTH
@@ -287,6 +293,13 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
 
   if (dqrest == "") {
     in_table = 0
+    if (mode == "write") print raw
+    return
+  }
+
+  comment_open = index(dq, "<!--")
+  if (comment_open > 0 && index(substr(dq, comment_open + 4), "-->") == 0) {
+    in_html_comment = 1
     if (mode == "write") print raw
     return
   }
@@ -402,6 +415,7 @@ BEGIN {
   fence_list_ind = 0
   in_table = 0
   in_raw_block = 0
+  in_html_comment = 0
   list_depth = 0
   have_pending = 0
   bad = 0

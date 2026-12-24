@@ -255,6 +255,20 @@ rc=0
 out="$(bash "$SCRIPT" --check "$T/htmlpre/pre.md" 2>&1)" || rc=$?
 ok "the rewritten pre block fixture passes check" "[ $rc = 0 ] && [ -z \"\$out\" ]"
 
+echo "--- multiline HTML comments"
+mkdir -p "$T/comment"
+printf '<!--\n```sh\n-->\nAfter one. After two.\n' > "$T/comment/comment.md"
+sed -n '1,3p' "$T/comment/comment.md" > "$T/comment/before-comment.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/comment/comment.md" 2>&1)" || rc=$?
+ok "a fence inside a multiline HTML comment does not exempt later prose" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'comment.md:4:' && ! printf '%s\n' \"\$out\" | grep -q 'comment.md:2:'"
+bash "$SCRIPT" --write "$T/comment/comment.md"
+sed -n '1,3p' "$T/comment/comment.md" > "$T/comment/after-comment.md"
+ok "a multiline HTML comment is unchanged by write" "cmp -s '$T/comment/before-comment.md' '$T/comment/after-comment.md' && grep -qx 'After two\.' '$T/comment/comment.md'"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/comment/comment.md" 2>&1)" || rc=$?
+ok "the rewritten multiline HTML comment fixture passes check" "[ $rc = 0 ] && [ -z \"\$out\" ]"
+
 echo "--- marker-leading sentences"
 printf 'Run the stages. 3. Then check. Also this. - not a list. Heading next. # tag.\n' > "$T/markers/markers.md"
 bash "$SCRIPT" --write "$T/markers/markers.md"
