@@ -223,6 +223,46 @@ function unsafe_start(s) {
   return 0
 }
 
+function line_starts_block(s,   t) {
+  t = dequote(s)
+  if (t ~ /^[ \t]*$/) return 1
+  if (t ~ /^[ \t]*#{1,6}([ \t]|$)/) return 1
+  if (t ~ /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+/) return 1
+  if (t ~ /^[ \t]*([-*+]|[0-9]+[.)])[ \t]*$/) return 1
+  if (is_rule(t)) return 1
+  if (is_html(t)) return 1
+  if (t ~ /^[ \t]*\[[^][]*\]:/) return 1
+  if (fence_scan(s, 0)) return 1
+  return 0
+}
+
+function has_code_close(s, from, want,   len, i, run) {
+  len = length(s)
+  i = from
+  while (i <= len) {
+    if (substr(s, i, 1) != "`") {
+      i++
+      continue
+    }
+    run = 0
+    while (i + run <= len && substr(s, i + run, 1) == "`") run++
+    if (run == want) return 1
+    i += run
+  }
+  return 0
+}
+
+function has_paragraph_code_close(content, from, want,   ln, raw, t) {
+  if (has_code_close(content, from, want)) return 1
+  for (ln = cur_fnr + 1; ln <= file_lines; ln++) {
+    raw = FL[ln]
+    if (line_starts_block(raw)) return 0
+    t = dequote(raw)
+    if (has_code_close(t, 1, want)) return 1
+  }
+  return 0
+}
+
 function split_prose(content, out,   len, i, c, in_code, code_len, depth, start, n, j, k, tok, core, lead, skip, end, q, allow, run, nextc) {
   len = length(content)
   in_code = span_code
@@ -243,8 +283,10 @@ function split_prose(content, out,   len, i, c, in_code, code_len, depth, start,
       run = 1
       while (i + run <= len && substr(content, i + run, 1) == "`") run++
       if (!in_code) {
-        in_code = 1
-        code_len = run
+        if (has_paragraph_code_close(content, i + run, run)) {
+          in_code = 1
+          code_len = run
+        }
       } else if (run == code_len) {
         in_code = 0
         code_len = 0
@@ -449,7 +491,7 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
       html_check = substr(dqrest, item_mlen + 1)
       sub(/^[ \t]+/, "", html_check)
     }
-    if (substr(dqrest, 1, 4) == "<!--" || substr(dqrest, 1, 1) == "#" || substr(dqrest, 1, 1) == "|" || is_html(dqrest) || is_html(html_check) || dqrest ~ /^\[[^][]*\]:/ || is_rule(dqrest) || fence_scan(raw, fence_container)) {
+    if (substr(dqrest, 1, 4) == "<!--" || dqrest ~ /^#{1,6}([ \t]|$)/ || is_html(dqrest) || is_html(html_check) || dqrest ~ /^\[[^][]*\]:/ || is_rule(dqrest) || fence_scan(raw, fence_container)) {
       span_code = 0
       span_len = 0
     }
@@ -582,6 +624,12 @@ BEGIN {
   list_depth = 0
   have_pending = 0
   bad = 0
+  file_lines = 0
+  while ((getline file_line < ARGV[1]) > 0) {
+    file_lines++
+    FL[file_lines] = file_line
+  }
+  close(ARGV[1])
 }
 
 {

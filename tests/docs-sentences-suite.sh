@@ -429,6 +429,36 @@ rc=0
 out="$(bash "$SCRIPT" --check "$T/spans/comment.md" 2>&1)" || rc=$?
 ok "a comment marker on a continuation line inside a wrapped code span is still code" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'comment.md:2:'"
 
+printf 'See `foo\n#12 bar` now. Second one.\n' > "$T/spans/hashspan.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/spans/hashspan.md" 2>&1)" || rc=$?
+ok "a hash-starting continuation line inside a wrapped code span is not a heading" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'hashspan.md:2:' && ! printf '%s\n' \"\$out\" | grep -q 'hashspan.md:1:'"
+bash "$SCRIPT" --write "$T/spans/hashspan.md"
+ok "a hash-starting continuation line is split after its closing backtick" "grep -qx '#12 bar\` now\.' '$T/spans/hashspan.md' && grep -qx 'Second one\.' '$T/spans/hashspan.md'"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/spans/hashspan.md" 2>&1)" || rc=$?
+ok "the rewritten hash-starting wrapped span fixture passes check" "[ $rc = 0 ] && [ -z \"\$out\" ]"
+
+printf 'See `foo\n| bar` now. Second one.\n' > "$T/spans/pipespan.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/spans/pipespan.md" 2>&1)" || rc=$?
+ok "a pipe-starting continuation line inside a wrapped code span is not a table row" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'pipespan.md:2:' && ! printf '%s\n' \"\$out\" | grep -q 'pipespan.md:1:'"
+bash "$SCRIPT" --write "$T/spans/pipespan.md"
+ok "a pipe-starting continuation line is split after its closing backtick" "grep -qx '| bar\` now\.' '$T/spans/pipespan.md' && grep -qx 'Second one\.' '$T/spans/pipespan.md'"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/spans/pipespan.md" 2>&1)" || rc=$?
+ok "the rewritten pipe-starting wrapped span fixture passes check" "[ $rc = 0 ] && [ -z \"\$out\" ]"
+
+printf 'A literal ` character. Next sentence.\nStill prose. Another sentence.\n' > "$T/spans/unmatched.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/spans/unmatched.md" 2>&1)" || rc=$?
+ok "an unmatched backtick does not suppress sentence breaks on its line or the next" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'unmatched.md:1:' && printf '%s\n' \"\$out\" | grep -q 'unmatched.md:2:'"
+bash "$SCRIPT" --write "$T/spans/unmatched.md"
+ok "lines after an unmatched backtick are split onto their own lines" "grep -qx 'A literal \` character\.' '$T/spans/unmatched.md' && grep -qx 'Next sentence\.' '$T/spans/unmatched.md' && grep -qx 'Still prose\.' '$T/spans/unmatched.md' && grep -qx 'Another sentence\.' '$T/spans/unmatched.md'"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/spans/unmatched.md" 2>&1)" || rc=$?
+ok "the rewritten unmatched backtick fixture passes check" "[ $rc = 0 ] && [ -z \"\$out\" ]"
+
 echo "--- escaped backticks and paragraph boundaries"
 printf 'Use \\` for a literal backtick. Next sentence.\n' > "$T/spans/escaped.md"
 rc=0
