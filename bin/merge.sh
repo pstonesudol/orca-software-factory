@@ -435,7 +435,7 @@ if [ -n "$PMS_CTX" ]; then
     echo "preMergeStatus ignored on GitLab"
   else
     # Check reviews, unresolved threads, changes requested and blocking labels before starting the gated run, so an
-    # unapproved pull request never requests a macOS machine. The later verify_common still runs after the gate.
+    # unapproved pull request never requests the gated macOS suite run. The later verify_common still runs after the gate.
     verify_common
     wait_pre_merge_status "$PMS_CTX"; pm_rc=$?
     if [ "$pm_rc" -eq 6 ]; then api_error "$PM_MSG"; fi

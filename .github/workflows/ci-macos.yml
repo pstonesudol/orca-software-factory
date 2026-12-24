@@ -1,7 +1,7 @@
 name: CI macOS
 # Runs the full macOS suite shards only when a pull request gets the ci: macos label. bin/merge.sh adds that label
-# inside the merge queue lock, after updating the branch, so an unapproved pull request never uses a macOS machine and
-# every merged commit has a passing macOS run on its exact head. The result is posted as the commit status tests macOS.
+# inside the merge queue lock, after updating the branch, so an unapproved pull request never starts the full macOS suite
+# run and every merged commit has a passing macOS run on its exact head. The result is posted as the commit status tests macOS.
 on:
   pull_request:
     types: [labeled]
