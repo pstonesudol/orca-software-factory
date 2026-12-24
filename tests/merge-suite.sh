@@ -1241,6 +1241,30 @@ ok "cleanup leaves the takeover owner's merge-queue lock in place" "jq -e '.owne
 "$SF/bin/lock.sh" release merge-queue merge-other-pr6
 rm -f "$T/macos-count" "$T/lock-since"
 
+# A second owner takes over the claim lock during a wait: the run stops with exit 6, cleanup does not delete the new
+# owner's lock, and no claim state is written after the takeover (not even clear_review_wait clearing wait fields).
+cat > "$T/takeover-claim-lock.sh" <<'EOS'
+#!/bin/bash
+ld="$HOME/.orca/software-factory/state/locks/claim-test-app-ENG-1"
+jq '.owner="merge-other-claim"' "$ld/owner.json" > "$ld/owner.json.tmp" && mv "$ld/owner.json.tmp" "$ld/owner.json"
+cp "$HOME/.orca/software-factory/state/claims/test-app/ENG-1/state.json" "$STUB_CLAIM_STATE_BEFORE"
+EOS
+chmod +x "$T/takeover-claim-lock.sh"
+rm -f "$T/macos-count" "$T/claim-state-before"
+fresh_claim
+jq '.reviewWaitHead="abc123" | .reviewWaitUntil="9999999999"' "$SF/state/claims/test-app/ENG-1/state.json" > "$T/claim" && mv "$T/claim" "$SF/state/claims/test-app/ENG-1/state.json"
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_ON_UPDATE_BRANCH="$T/takeover-claim-lock.sh" STUB_CLAIM_STATE_BEFORE="$T/claim-state-before" run)
+ok "a claim lock taken over during a wait stops the run (exit 6) instead of merging" "[ $rc = 6 ] && grep -q 'lost lock claim-test-app-ENG-1' '$T/out' && ! grep -q 'DRY_MERGE' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+ok "cleanup leaves the takeover owner's claim lock in place" "[ -f '$SF/state/locks/claim-test-app-ENG-1/owner.json' ] && jq -e '.owner==\"merge-other-claim\"' '$SF/state/locks/claim-test-app-ENG-1/owner.json' >/dev/null"
+ok "no claim state is written after the claim lock is lost" "cmp -s '$T/claim-state-before' '$SF/state/claims/test-app/ENG-1/state.json'"
+"$SF/bin/lock.sh" release claim-test-app-ENG-1 merge-other-claim
+
+# A normal exit still releases the claim lock it owns (and the PR and merge-queue locks).
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success run)
+ok "a normal exit still releases the claim lock it owns" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && [ ! -d '$SF/state/locks/claim-test-app-ENG-1' ] && [ ! -d '$SF/state/locks/pr-5' ] && [ ! -d '$SF/state/locks/merge-queue' ]"
+rm -f "$T/macos-count" "$T/lock-since"
+
 echo "--- DEV-605 round 4: unstable mergeStateStatus after the macOS gate"
 # The first mergeable read happens before the merge queue (call 1); unstable begins on the post-gate read (call 2).
 rm -f "$T/mergeable-count"
