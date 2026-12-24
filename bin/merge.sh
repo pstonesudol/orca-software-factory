@@ -93,7 +93,7 @@ req() {
 # every return (success or failure) so a caller never has to call req() a second time just to redisplay it.
 WAIT_CI_MSG=""
 wait_ci() {
-  local s rc lasterr="" poll active_budget total_budget active=0 total=0 total_minutes
+  local s rc lasterr="" poll active_budget total_budget active=0 total=0 total_minutes last_queued=0
   poll=${FACTORY_CI_POLL_SECONDS:-30}
   [[ "$poll" =~ ^[1-9][0-9]*$ ]] || poll=30
   active_budget=$(( 40 * 60 / poll ))
@@ -109,19 +109,24 @@ wait_ci() {
     "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
     if [ $rc -ne 0 ]; then
       active=$((active+1))
+      last_queued=0
       lasterr=$(cat "$CI_ERR_FILE" 2>/dev/null)
       if [ $rc -eq 3 ]; then WAIT_CI_MSG="CI error: $lasterr"; echo "$WAIT_CI_MSG"; return 1; fi
       [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 30; continue
     fi
     if printf '%s\n' "$s" | grep -q $'^fail\t'; then WAIT_CI_MSG="CI failed: $(checks_brief "$s")"; echo "$WAIT_CI_MSG"; return 1; fi
     checks_ok "$s" && { WAIT_CI_MSG=""; return 0; }
-    if ! checks_queued_wait "$s"; then active=$((active+1)); fi
+    if checks_queued_wait "$s"; then last_queued=1; else active=$((active+1)); last_queued=0; fi
     [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 30
   done
   if [ "$active" -ge "$active_budget" ]; then
     if [ -n "$s" ]; then WAIT_CI_MSG="CI timeout: $(checks_brief "$s")"; else WAIT_CI_MSG="CI timeout, last error: $lasterr"; fi
-  else
+  elif [ "$last_queued" = 1 ]; then
     WAIT_CI_MSG="CI queue timeout after $total_minutes minutes: required jobs never got a machine: $(checks_brief "$s")"
+  elif [ -n "$s" ]; then
+    WAIT_CI_MSG="CI timeout: $(checks_brief "$s")"
+  else
+    WAIT_CI_MSG="CI timeout, last error: $lasterr"
   fi
   echo "$WAIT_CI_MSG"; return 1
 }

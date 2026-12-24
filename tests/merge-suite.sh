@@ -482,6 +482,9 @@ case "$*" in
     if [ -n "${STUB_CHECKS_QUEUED_POLLS:-}" ] && [ "$CC" -le "$STUB_CHECKS_QUEUED_POLLS" ]; then
       echo '[{"name":"build","state":"pending","queued":true},{"name":"test","state":"pending","queued":true}]'; exit 0
     fi
+    if [ -n "${STUB_CHECKS_AFTER_QUEUED_JSON:-}" ] && [ -n "${STUB_CHECKS_QUEUED_POLLS:-}" ] && [ "$CC" -gt "$STUB_CHECKS_QUEUED_POLLS" ]; then
+      echo "$STUB_CHECKS_AFTER_QUEUED_JSON"; exit 0
+    fi
     if [ -n "${STUB_CHECKS_RED_AFTER:-}" ] && [ "$CC" -gt "$STUB_CHECKS_RED_AFTER" ]; then
       echo '[{"name":"build","state":"fail"},{"name":"test","state":"pass"}]'; exit 0
     fi
@@ -1688,6 +1691,12 @@ fresh_claim
 rc=$(GH_TRY_FAST=1 FACTORY_CI_POLL_SECONDS=300 STUB_CHECKS_QUEUED_POLLS=100 run)
 ok "e2e: a job queued for the whole wait ends at the total limit with the queue timeout message and exit 2" "[ $rc = 2 ] && grep -q 'CI queue timeout after 90 minutes: required jobs never got a machine' '$T/out' && grep -q 'build=queued' '$T/out' && ! grep -q 'CI timeout:' '$T/out'"
 ok "e2e: the queued whole-wait case polled exactly the 90 minute total budget" "[ \"\$(cat '$STUB_CHECKS_COUNTER')\" = 18 ]"
+fresh_claim
+rc=$(GH_TRY_FAST=1 FACTORY_CI_POLL_SECONDS=300 STUB_CHECKS_QUEUED_POLLS=12 STUB_CHECKS_AFTER_QUEUED_JSON='[{"name":"build","state":"pending"},{"name":"test","state":"pass"}]' run)
+ok "e2e: queued then running past the total limit fails with CI timeout, not the queue message" "[ $rc = 2 ] && grep -q 'CI timeout:.*build=pending' '$T/out' && ! grep -q 'queue timeout' '$T/out' && [ \"\$(cat '$STUB_CHECKS_COUNTER')\" = 18 ]"
+fresh_claim
+rc=$(GH_TRY_FAST=1 FACTORY_CI_POLL_SECONDS=300 STUB_CHECKS_QUEUED_POLLS=12 STUB_CHECKS_FAIL_AFTER=12 run)
+ok "e2e: queued polls then a failed read past the total limit do not claim the jobs never got a machine" "[ $rc = 2 ] && grep -q 'CI timeout, last error:' '$T/out' && ! grep -q 'queue timeout' '$T/out'"
 jq 'del(.merge.ciTotalWaitMaxMinutes)' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
 fresh_claim
 rc=$(GH_TRY_FAST=1 FACTORY_CI_POLL_SECONDS=300 STUB_CHECKS_JSON='[{"name":"build","state":"pending","queued":true},{"name":"test","state":"pending","queued":false}]' run)
