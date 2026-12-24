@@ -27,6 +27,7 @@ case "$*" in
   *"--json mergeStateStatus,mergeable,baseRefName,headRefOid"*)
     if [ ! -f "$HOME/.orca/software-factory/state/locks/merge-queue/owner.json" ]; then
       echo "queue-fact-read-before-lock" >> "$STUB_LOG"
+      printf '{"mergeable":"%s","baseBranch":"main","headSha":"abc123"}\n' "${STUB_QUEUE_STATE:-${STUB_MERGEABLE:-clean}}"; exit 0
     fi
     printf '{"mergeable":"%s","baseBranch":"main","headSha":"abc123"}\n' "${STUB_MERGE_STATE_PR:-${STUB_MERGEABLE:-behind}}"; exit 0;;
   *"--json mergeStateStatus,mergeable"*)
@@ -394,7 +395,7 @@ jq '.awaitingSince="2026-01-01T00:00:00Z"' "$SF/state/claims/test-app/ENG-1/stat
 live_other_entry test-app-4 4 "2026-01-01T00:00:05Z" fail clean waiting
 "$SF/bin/lock.sh" acquire merge-queue other-owner 90 || exit 2
 : > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
-rc=$(GH_TRY_FAST=1 DRY_MERGE=1 FACTORY_MERGE_QUEUE_WAIT_MINUTES=0 run_merge ENG-1 5 "Test (#5)")
+rc=$(GH_TRY_FAST=1 DRY_MERGE=1 STUB_MERGE_STATE_PR=clean FACTORY_MERGE_QUEUE_WAIT_MINUTES=0 run_merge ENG-1 5 "Test (#5)")
 ok "a picked group 1 waiter times out while a fresh lock is held" "[ $rc = 2 ] && grep -q 'merge queue wait timeout' '$T/out'"
 ok "a picked waiter under a held lock makes no update-branch or merge call" "! grep -q 'pr update-branch' '$STUB_LOG' && [ ! -e '$STUB_LOG.merge' ]"
 ok "the other owner still holds the merge-queue lock" "jq -e '.owner==\"other-owner\"' '$SF/state/locks/merge-queue/owner.json' >/dev/null"
