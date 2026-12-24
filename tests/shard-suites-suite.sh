@@ -118,15 +118,10 @@ job_block suites > "$T/job-suites.yml"
 job_block formula > "$T/job-formula.yml"
 job_block tests > "$T/job-tests.yml"
 ok "suites job declares shard matrix [1, 2, 3, 4] matching the planner default" 'grep -Fq "shard: [1, 2, 3, 4]" "$T/job-suites.yml"'
-runner_for() { # JOB_FILE EVENT -> the runner label the job gets for that event; fails on any other runs-on form
-  local re="^    runs-on: \\$\\{\\{ github\\.event_name == '([a-z_]+)' && '([a-z0-9.-]+)' \\|\\| '([a-z0-9.-]+)' \\}\\}\$" line
-  line="$(grep -E '^    runs-on:' "$1")" || return 1
-  [[ "$line" =~ $re ]] || return 1
-  if [ "$2" = "${BASH_REMATCH[1]}" ]; then echo "${BASH_REMATCH[2]}"; else echo "${BASH_REMATCH[3]}"; fi
-}
-ok "suites job runs on ubuntu-latest for a pull request" '[ "$(runner_for "$T/job-suites.yml" pull_request)" = ubuntu-latest ]'
-ok "suites job runs on macos-latest for a push to main" '[ "$(runner_for "$T/job-suites.yml" push)" = macos-latest ]'
-ok "only the suites and formula jobs can use a macOS machine" '[ "$(grep -v "^#" "$ci" | grep -c macos)" = 2 ] && [ "$(grep -v "^#" "$T/job-suites.yml" | grep -c macos)" = 1 ] && [ "$(grep -v "^#" "$T/job-formula.yml" | grep -c macos)" = 1 ]'
+ok "ci.yml uses macOS only for the formula job" '[ "$(grep -v "^#" "$ci" | grep -i macos)" = "    runs-on: macos-latest" ]'
+ok "suites job runs on plain ubuntu-latest" '[ "$(grep -E "^    runs-on:" "$T/job-suites.yml")" = "    runs-on: ubuntu-latest" ]'
+ok "formula job runs on plain macos-latest" '[ "$(grep -E "^    runs-on:" "$T/job-formula.yml")" = "    runs-on: macos-latest" ]'
+ok "tests job runs on plain ubuntu-latest" '[ "$(grep -E "^    runs-on:" "$T/job-tests.yml")" = "    runs-on: ubuntu-latest" ]'
 ok "CI runs on pull requests and on push to main only" 'grep -Eq "^  pull_request:$" "$ci" && [ "$(grep -A1 -E "^  push:$" "$ci" | tail -n 1)" = "    branches: [main]" ]'
 ok "job names stay suites N" 'grep -Fxq "    name: suites \${{ matrix.shard }}" "$T/job-suites.yml"'
 ok "suites job keeps fail-fast false" 'grep -Fxq "      fail-fast: false" "$T/job-suites.yml"'
@@ -137,7 +132,7 @@ ok "tests gate verifies the suite coverage" 'grep -Fq "shard-suites.sh --shards 
 ok "ci.yml declares no syntax job" '! grep -Eq "^  syntax:" "$ci"'
 ok "ci.yml has no job named scripts syntax" '! grep -Eq "^    name: scripts syntax[[:space:]]*$" "$ci"'
 macos_jobs="$(grep -E "^    runs-on:" "$ci" | grep -c macos || true)"
-ok "ci.yml declares exactly two jobs that can use macOS: suites and formula" '[ "$macos_jobs" = 2 ] && [ "$(runner_for "$T/job-suites.yml" push)" = macos-latest ] && [ "$(runner_for "$T/job-suites.yml" pull_request)" = ubuntu-latest ] && grep -Fxq "    runs-on: macos-latest" "$T/job-formula.yml"'
+ok "ci.yml declares exactly one job that can use macOS: formula" '[ "$macos_jobs" = 1 ] && grep -Fxq "    runs-on: macos-latest" "$T/job-formula.yml" && grep -Fxq "    runs-on: ubuntu-latest" "$T/job-suites.yml"'
 step_syntax="$(awk '/^      - name: Syntax check every script$/ { inside = 1; next } inside && /^      - / { exit } inside { print }' "$T/job-suites.yml")"
 syntax_step_ok=0
 if [ -n "$step_syntax" ] && printf '%s\n' "$step_syntax" | grep -Fq 'bash -n "$f"'; then
@@ -187,6 +182,51 @@ if grep -Eq '^ *(run:|- run:).*matrix\.shard' "$T/job-suites.yml"; then run_inte
 ok "suites job passes the shard through env SHARD, not run interpolation" '[ "$shard_env" = 1 ] && [ "$run_interp" = 0 ]'
 matched_names="$(sed -n 's/^    name:[[:space:]]*//p' "$ci" | sed 's/[[:space:]]*$//' | grep -E '^(tests|lint|PR title|PR description)$' | sort | tr '\n' ' ')"
 ok "only tests and lint job names match the factory checksRe" '[ "$matched_names" = "lint tests " ]'
+
+echo "--- ci-macos.yml workflow statics"
+mac="$D/.github/workflows/ci-macos.yml"
+ok "ci-macos.yml exists" '[ -f "$mac" ]'
+ok "ci-macos is triggered only by pull_request labeled" 'grep -Eq "^  pull_request:$" "$mac" && grep -A1 -E "^  pull_request:$" "$mac" | grep -Fq "    types: [labeled]" && ! grep -Eq "^  (push|workflow_run|workflow_dispatch|schedule):" "$mac"'
+ok "ci-macos never uses pull_request_target" '! grep -q "pull_request_target" "$mac"'
+mac_job_block() { # JOB_ID
+  awk -v id="$1" '$0 == "  " id ":" { inside = 1; next } inside && /^  [A-Za-z0-9_-]+:/ { exit } inside { print }' "$mac"
+}
+mac_jobs="$(awk '/^jobs:$/ { in_jobs=1; next } in_jobs && /^[^ ]/ { exit } in_jobs && /^  [A-Za-z0-9_-]+:$/ { gsub(/[: ]/, "", $0); print }' "$mac" | tr '\n' ' ')"
+ok "ci-macos has pending, suites and report jobs" '[ "$mac_jobs" = "pending suites report " ]'
+all_guarded=1
+for j in $mac_jobs; do
+  mac_job_block "$j" > "$T/mac-$j.yml"
+  grep -Eq "^    if: .*github\.event\.label\.name == 'ci: macos'" "$T/mac-$j.yml" || all_guarded=0
+done
+ok "every ci-macos job is guarded on the ci: macos label name in an if" '[ "$all_guarded" = 1 ]'
+ok "the label name is never interpolated into a run block or expression except the concurrency guard" '! grep -n "github\.event\.label\.name" "$mac" | grep -Ev "^[0-9]+:    if: .*github\.event\.label\.name == '"'"'ci: macos'"'"'|^[0-9]+:  group: .*github\.event\.label\.name == '"'"'ci: macos'"'"'"'
+ok "concurrency group is shared only by ci: macos label events and keyed by run id for other labels" 'grep -Fxq "  group: \"ci-macos-\${{ github.event.label.name == '"'"'ci: macos'"'"' && github.event.pull_request.number || github.run_id }}\"" "$mac"'
+ok "macOS suites job runs on macos-latest" '[ "$(grep -E "^    runs-on:" "$T/mac-suites.yml")" = "    runs-on: macos-latest" ]'
+ok "macOS suites job declares shard matrix [1, 2, 3, 4]" 'grep -Fq "shard: [1, 2, 3, 4]" "$T/mac-suites.yml"'
+ok "macOS suites job keeps fail-fast false" 'grep -Fxq "      fail-fast: false" "$T/mac-suites.yml"'
+ok "macOS suites job checks out the pull request head sha explicitly" 'grep -Fq "ref: \${{ github.event.pull_request.head.sha }}" "$T/mac-suites.yml"'
+ok "macOS suites job passes the shard through env SHARD, not run interpolation" 'grep -Fq "SHARD: \${{ matrix.shard }}" "$T/mac-suites.yml" && ! grep -Eq "^ *(run:|- run:).*matrix\.shard" "$T/mac-suites.yml"'
+ok "macOS suites job runs the shard loop from shard-suites.sh with four shards" 'grep -Fq "scripts/shard-suites.sh --shards 4" "$T/mac-suites.yml"'
+mac_syntax_line="$(grep -n -E "^      - name: Syntax check every script$" "$T/mac-suites.yml" | head -n 1 | cut -d: -f1)"
+mac_shard_line="$(grep -n -E "^      - name: Test suites shard$" "$T/mac-suites.yml" | head -n 1 | cut -d: -f1)"
+ok "macOS suites job runs the syntax check before the shard loop" '[ -n "$mac_syntax_line" ] && [ -n "$mac_shard_line" ] && [ "$mac_syntax_line" -lt "$mac_shard_line" ]'
+ok "macOS pending job posts the pending tests macOS status" 'grep -Fq "state=pending" "$T/mac-pending.yml" && grep -Fq "context=\"tests macOS\"" "$T/mac-pending.yml" && grep -Fq "HEAD_SHA: \${{ github.event.pull_request.head.sha }}" "$T/mac-pending.yml"'
+ok "macOS suites job waits for the pending status to be posted" 'grep -Eq "^    needs:.*pending" "$T/mac-suites.yml"'
+ok "macOS report job waits for suites and runs under the label guard unless cancelled" 'grep -Eq "^    needs:.*suites" "$T/mac-report.yml" && grep -Fq "if: \"!cancelled() && needs.suites.result != '"'"'cancelled'"'"' && github.event.label.name == '"'"'ci: macos'"'"'\"" "$T/mac-report.yml"'
+ok "macOS pending job skips a cancelled run so a superseded run cannot post over a newer status" 'grep -Fq "if: \"!cancelled() && github.event.label.name == '"'"'ci: macos'"'"'\"" "$T/mac-pending.yml"'
+ok "macOS report job never posts a failure for a cancelled run or cancelled shards" 'grep -Fq "!cancelled()" "$T/mac-report.yml" && grep -Fq "needs.suites.result != '"'"'cancelled'"'"'" "$T/mac-report.yml" && ! grep -q "if: \"always()" "$T/mac-report.yml"'
+ok "macOS report job posts success or failure for the tests macOS context on the pull request head sha" 'grep -Fq "state=success" "$T/mac-report.yml" && grep -Fq "state=failure" "$T/mac-report.yml" && grep -Fq "context=\"tests macOS\"" "$T/mac-report.yml" && grep -Fq "HEAD_SHA: \${{ github.event.pull_request.head.sha }}" "$T/mac-report.yml"'
+ok "macOS report job maps every shard result and never treats a skipped run as success" 'grep -Fq "RESULT: \${{ needs.suites.result }}" "$T/mac-report.yml" && grep -Fq "if [ \"\$RESULT\" = \"success\" ]; then" "$T/mac-report.yml"'
+status_jobs=""
+for j in $mac_jobs; do
+  if grep -q "statuses: write" "$T/mac-$j.yml"; then status_jobs="$status_jobs $j"; fi
+done
+status_jobs="$(printf '%s\n' $status_jobs | sort | tr '\n' ' ' | sed 's/ $//')"
+ok "statuses: write is declared only in the status jobs (pending and report)" '[ "$status_jobs" = "pending report" ]'
+mac_matched_names="$(sed -n 's/^    name:[[:space:]]*//p' "$mac" | sed 's/[[:space:]]*$//' | grep -E '^(tests|lint|PR title|PR description)$' | sort | tr '\n' ' ' || true)"
+ok "no ci-macos job name matches the factory checksRe" '[ -z "$mac_matched_names" ]'
+ok "ci-macos job names are macOS pending, macOS suites N and macOS report" 'grep -Fxq "    name: macOS pending" "$T/mac-pending.yml" && grep -Fq "    name: macOS suites \${{ matrix.shard }}" "$T/mac-suites.yml" && grep -Fxq "    name: macOS report" "$T/mac-report.yml"'
+ok "macOS pending and report jobs run on ubuntu-latest" '[ "$(grep -E "^    runs-on:" "$T/mac-pending.yml")" = "    runs-on: ubuntu-latest" ] && [ "$(grep -E "^    runs-on:" "$T/mac-report.yml")" = "    runs-on: ubuntu-latest" ]'
 
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" = 0 ]

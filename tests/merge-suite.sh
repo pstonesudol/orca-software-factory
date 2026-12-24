@@ -278,6 +278,154 @@ diff --git a/f.py b/f.py
 EOF
 rc=0; hunk_positions_ok "$U/before.old" "$U/before.new" "$U/base_files.txt" "$U/malformed.base" || rc=$?
 ok "unit: an unparseable base diff is an unknown/retry exit 3, never a match" "[ $rc = 3 ]"
+echo "--- unit: git_clean_base_merge_ok accepts only clean automatic merges of the base branch"
+GP="$T/gitproof"; mkdir -p "$GP"
+git init -q --bare -b main "$GP/origin.git"
+git -C "$GP/origin.git" config uploadpack.allowAnySHA1InWant true
+git clone -q "$GP/origin.git" "$GP/co" 2>/dev/null
+git -C "$GP/co" config user.email tester@example.com
+git -C "$GP/co" config user.name Tester
+gp_edit() { awk -v n="$2" -v t="$3" 'NR==n{print t; next}{print}' "$1" > "$1.tmp" && mv "$1.tmp" "$1"; }
+i=1; : > "$GP/co/f.txt"; while [ "$i" -le 10 ]; do echo "line$i" >> "$GP/co/f.txt"; i=$((i+1)); done
+git -C "$GP/co" add f.txt
+git -C "$GP/co" commit -q -m base
+git -C "$GP/co" branch -M main
+git -C "$GP/co" push -q -u origin main
+GP_BASE=$(git -C "$GP/co" rev-parse HEAD)
+git -C "$GP/co" checkout -q -b pr
+gp_edit "$GP/co/f.txt" 5 "line5-pr"
+git -C "$GP/co" commit -q -am "pr change"
+git -C "$GP/co" push -q -u origin pr
+GP_OLD=$(git -C "$GP/co" rev-parse HEAD)
+git -C "$GP/co" checkout -q main
+gp_edit "$GP/co/f.txt" 7 "line7-main"
+git -C "$GP/co" commit -q -am "main nearby"
+GP_MAIN1=$(git -C "$GP/co" rev-parse HEAD)
+git -C "$GP/co" push -q origin main
+git -C "$GP/co" checkout -q pr
+git -C "$GP/co" merge -q --no-edit main
+GP_CLEAN1=$(git -C "$GP/co" rev-parse HEAD)
+rc=0; out=$(git_clean_base_merge_ok "$GP/co" origin main "$GP_OLD" "$GP_CLEAN1") || rc=$?
+ok "unit: clean merge of main into the pull request branch is accepted" "[ $rc = 0 ] && [ -z \"\$out\" ]"
+git -C "$GP/co" checkout -q main
+gp_edit "$GP/co/f.txt" 8 "line8-main"
+git -C "$GP/co" commit -q -am "main second change"
+GP_MAIN2=$(git -C "$GP/co" rev-parse HEAD)
+git -C "$GP/co" push -q origin main
+git -C "$GP/co" checkout -q pr
+git -C "$GP/co" merge -q --no-edit main
+GP_CLEAN2=$(git -C "$GP/co" rev-parse HEAD)
+rc=0; git_clean_base_merge_ok "$GP/co" origin main "$GP_OLD" "$GP_CLEAN2" || rc=$?
+ok "unit: two clean merges of main in a row are accepted from the approved head" "[ $rc = 0 ]"
+rc=0; git_clean_base_merge_ok "$GP/co" origin main "$GP_CLEAN1" "$GP_CLEAN2" || rc=$?
+ok "unit: two clean merges of main in a row are accepted from the first merge" "[ $rc = 0 ]"
+git -C "$GP/co" checkout -q -b conflict-pr "$GP_OLD"
+git -C "$GP/co" checkout -q main
+gp_edit "$GP/co/f.txt" 5 "line5-main-conflict"
+git -C "$GP/co" commit -q -am "main conflicting change"
+git -C "$GP/co" push -q origin main
+git -C "$GP/co" checkout -q conflict-pr
+git -C "$GP/co" merge main >/dev/null 2>&1 || true
+gp_edit "$GP/co/f.txt" 5 "line5-resolved"
+git -C "$GP/co" add f.txt
+git -C "$GP/co" commit -q -m "hand resolved merge"
+GP_CONFLICT=$(git -C "$GP/co" rev-parse HEAD)
+rc=0; git_clean_base_merge_ok "$GP/co" origin main "$GP_OLD" "$GP_CONFLICT" || rc=$?
+ok "unit: a merge with a conflict resolved by hand is rejected" "[ $rc = 1 ]"
+git -C "$GP/co" checkout -q -b extra-pr "$GP_OLD"
+git -C "$GP/co" merge -q --no-edit "$GP_MAIN1"
+printf 'extra\n' > "$GP/co/extra.txt"
+git -C "$GP/co" add extra.txt
+git -C "$GP/co" commit -q --amend --no-edit
+GP_EXTRA=$(git -C "$GP/co" rev-parse HEAD)
+rc=0; git_clean_base_merge_ok "$GP/co" origin main "$GP_OLD" "$GP_EXTRA" || rc=$?
+ok "unit: a merge commit whose tree carries one extra edit git would not have made is rejected" "[ $rc = 1 ]"
+git -C "$GP/co" checkout -q -b after-pr "$GP_CLEAN1"
+gp_edit "$GP/co/f.txt" 10 "line10-after"
+git -C "$GP/co" commit -q -am "normal commit after merge"
+GP_AFTER=$(git -C "$GP/co" rev-parse HEAD)
+rc=0; git_clean_base_merge_ok "$GP/co" origin main "$GP_OLD" "$GP_AFTER" || rc=$?
+ok "unit: a normal commit after a clean merge is rejected" "[ $rc = 1 ]"
+git -C "$GP/co" checkout -q -b between-pr "$GP_CLEAN1"
+gp_edit "$GP/co/f.txt" 10 "line10-between"
+git -C "$GP/co" commit -q -am "normal commit between merges"
+git -C "$GP/co" merge -q --no-edit "$GP_MAIN2"
+GP_BETWEEN=$(git -C "$GP/co" rev-parse HEAD)
+rc=0; git_clean_base_merge_ok "$GP/co" origin main "$GP_OLD" "$GP_BETWEEN" || rc=$?
+ok "unit: a normal commit between two clean merges is rejected" "[ $rc = 1 ]"
+git -C "$GP/co" checkout -q -b rebase-pr "$GP_MAIN1"
+git -C "$GP/co" cherry-pick "$GP_OLD" >/dev/null 2>&1
+GP_REBASE=$(git -C "$GP/co" rev-parse HEAD)
+rc=0; git_clean_base_merge_ok "$GP/co" origin main "$GP_OLD" "$GP_REBASE" || rc=$?
+ok "unit: a branch rebased onto main instead of merged is rejected" "[ $rc = 1 ]"
+git -C "$GP/co" checkout -q -b side "$GP_BASE"
+printf 'side\n' > "$GP/co/side.txt"
+git -C "$GP/co" add side.txt
+git -C "$GP/co" commit -q -m "unrelated side commit"
+git -C "$GP/co" checkout -q -b unrelated-pr "$GP_OLD"
+git -C "$GP/co" merge -q --no-edit side
+GP_UNRELATED=$(git -C "$GP/co" rev-parse HEAD)
+rc=0; git_clean_base_merge_ok "$GP/co" origin main "$GP_OLD" "$GP_UNRELATED" || rc=$?
+ok "unit: a merge whose second parent is not on the base branch is rejected" "[ $rc = 1 ]"
+GP_MISSING=0123456789abcdef0123456789abcdef01234567
+rc=0; git_clean_base_merge_ok "$GP/co" origin main "$GP_MISSING" "$GP_CLEAN1" || rc=$?
+ok "unit: an approved head object absent from both the clone and the origin is rejected" "[ $rc = 1 ]"
+git init -q --bare -b main "$GP/origin2.git"
+git clone -q "$GP/origin2.git" "$GP/maker2" 2>/dev/null
+git -C "$GP/maker2" config user.email tester@example.com
+git -C "$GP/maker2" config user.name Tester
+echo one > "$GP/maker2/f.txt"
+git -C "$GP/maker2" add f.txt
+git -C "$GP/maker2" commit -q -m base
+git -C "$GP/maker2" branch -M main
+git -C "$GP/maker2" push -q -u origin main
+git -C "$GP/maker2" checkout -q -b pr
+echo pr > "$GP/maker2/pr.txt"
+git -C "$GP/maker2" add pr.txt
+git -C "$GP/maker2" commit -q -m "pr change"
+GP_OLD2=$(git -C "$GP/maker2" rev-parse HEAD)
+git -C "$GP/maker2" push -q -u origin pr
+git -C "$GP/maker2" checkout -q main
+echo two > "$GP/maker2/m.txt"
+git -C "$GP/maker2" add m.txt
+git -C "$GP/maker2" commit -q -m "main change"
+git -C "$GP/maker2" push -q origin main
+git -C "$GP/maker2" checkout -q pr
+git -C "$GP/maker2" merge -q --no-edit main
+GP_NEW2=$(git -C "$GP/maker2" rev-parse HEAD)
+git clone -q --single-branch --branch main "$GP/origin2.git" "$GP/view2" 2>/dev/null
+mv "$GP/origin2.git" "$GP/origin2.gone"
+rc=0
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+out=$(git_clean_base_merge_ok "$GP/view2" origin main "$GP_OLD2" "$GP_NEW2") || rc=$?
+ok "unit: a failed fetch with objects missing locally is rejected and prints no keep" "[ $rc = 1 ] && [ -z \"\$out\" ]"
+GP_REAL_GIT=$(command -v git)
+mkdir -p "$T/gitwrap-base"
+cat > "$T/gitwrap-base/git" <<EOF
+#!/bin/bash
+case " \$* " in *" fetch "*"refs/heads/main:"*) exit 1;; esac
+exec "$GP_REAL_GIT" "\$@"
+EOF
+chmod +x "$T/gitwrap-base/git"
+rc=0
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+out=$(PATH="$T/gitwrap-base:$PATH" git_clean_base_merge_ok "$GP/co" origin main "$GP_OLD" "$GP_CLEAN1") || rc=$?
+ok "unit: a failed base fetch is rejected even when both heads are already local (no stale tracking ref fallback)" "[ $rc = 1 ] && [ -z \"\$out\" ]"
+mkdir -p "$T/gitwrap"
+cat > "$T/gitwrap/git" <<EOF
+#!/bin/bash
+case " \$* " in *" merge-tree "*"--write-tree"*) exit 129;; esac
+exec "$GP_REAL_GIT" "\$@"
+EOF
+chmod +x "$T/gitwrap/git"
+rc=0; PATH="$T/gitwrap:$PATH" git_clean_base_merge_ok "$GP/co" origin main "$GP_OLD" "$GP_CLEAN1" || rc=$?
+ok "unit: a git without merge-tree --write-tree (exit 129) is rejected even for a really clean merge" "[ $rc = 1 ]"
+rc=0; git_clean_base_merge_ok "$GP/co" origin main "$GP_OLD" "$GP_OLD" || rc=$?
+ok "unit: the same sha for both heads is rejected" "[ $rc = 1 ]"
+rc=0; git_clean_base_merge_ok "$GP/co" origin main "" "$GP_CLEAN1" || rc=$?
+ok "unit: an empty argument is rejected" "[ $rc = 1 ]"
+rc=0; git_clean_base_merge_ok "$GP/co" origin main "not-a-sha" "$GP_CLEAN1" || rc=$?
+ok "unit: a non-hex approved head is rejected" "[ $rc = 1 ]"
 cat > "$T/stub/gh" <<'EOS'
 #!/bin/bash
 echo "gh $*" >> "$STUB_LOG"
@@ -315,6 +463,9 @@ case "$*" in
   *"--json labels "*)
     LBL_JSON='[]'
     [ "${STUB_APPROVED:-0}" = 1 ] && LBL_JSON='["merge-approved"]'
+    if [ -n "${STUB_LABELS_PRE:-}" ]; then
+      LBL_JSON=$(printf '%s' "$LBL_JSON" | jq -c --argjson extra "$STUB_LABELS_PRE" '. + $extra')
+    fi
     if [ -f "$STUB_LABEL_REMOVED" ]; then
       LBL_JSON=$(printf '%s' "$LBL_JSON" | jq -c --rawfile rm "$STUB_LABEL_REMOVED" 'map(select(. as $l | ($rm | split("\n") | index($l)) | not))')
     fi
@@ -342,7 +493,13 @@ case "$*" in
     if [ -f "$STUB_HEAD_FILE" ]; then HN=$(cat "$STUB_HEAD_FILE"); else HN=abc123; fi
     echo '{"mergeable":"'"${STUB_MERGE_STATE_PR:-behind}"'","baseBranch":"main","headSha":"'"$HN"'"}'; exit 0;;
   "api repos/acme/test-app/branches/"*" --jq .commit.sha") echo "${STUB_BRANCH_TIP:-${STUB_NEW_MB:-newmb}}"; exit 0;;
-  *"--json mergeStateStatus,mergeable"*) echo '{"mergeable":"clean"}'; exit 0;;
+  *"--json mergeStateStatus,mergeable"*)
+    if [ -n "${STUB_MERGEABLE_COUNTER:-}" ]; then
+      MCNT=$(cat "$STUB_MERGEABLE_COUNTER" 2>/dev/null || echo 0); MCNT=$((MCNT+1)); echo "$MCNT" > "$STUB_MERGEABLE_COUNTER"
+      MFROM=${STUB_MERGEABLE_UNSTABLE_FROM:-1}
+      if [ -n "${STUB_MERGEABLE_UNSTABLE_READS:-}" ] && [ "$MCNT" -ge "$MFROM" ] && [ "$MCNT" -lt $((MFROM + STUB_MERGEABLE_UNSTABLE_READS)) ]; then echo '{"mergeable":"unstable"}'; exit 0; fi
+    fi
+    echo "{\"mergeable\":\"${STUB_MERGEABLE:-clean}\"}"; exit 0;;
   *"--json baseRefName"*) echo '{"baseBranch":"main"}'; exit 0;;
   *"--json headRefOid"*) echo "{\"headSha\":\"$(gh_head)\"}"; exit 0;;
   "api -H"*"compare/"*)
@@ -384,6 +541,34 @@ case "$*" in
     [ "$STUB_NOREVIEW" = 1 ] && exit 0
     echo "{\"id\":1,\"author\":\"owner\",\"authorIsBot\":false,\"body\":\"<!-- factory-review:v1 head=${STUB_REVIEW_HEAD:-abc123} diff=$(gh_diff "${STUB_REVIEW_DIFF:-same}" | shasum -a 256 | cut -c1-16) verdict=${STUB_VERDICT:-APPROVED} -->\",\"createdAt\":\"2026-01-01T00:00:00Z\"}"
     exit 0;;
+  "api repos/"*"/commits/"*"/status")
+    reqsha="${2#*/commits/}"; reqsha="${reqsha%/status}"
+    st="$STUB_MACOS_STATUS"; cnt=""
+    if [ -n "${STUB_MACOS_COUNTER:-}" ]; then
+      cnt=$(cat "$STUB_MACOS_COUNTER" 2>/dev/null || echo 0); cnt=$((cnt+1)); echo "$cnt" > "$STUB_MACOS_COUNTER"
+      if [ -n "${STUB_MACOS_PENDING_READS:-}" ] && [ "$cnt" -le "$STUB_MACOS_PENDING_READS" ]; then st=pending; fi
+      if [ -n "${STUB_MACOS_NONE_READS:-}" ] && [ "$cnt" -le "$STUB_MACOS_NONE_READS" ]; then st=""; fi
+    fi
+    lf="$HOME/.orca/software-factory/state/locks/merge-queue/owner.json"
+    if [ -n "${STUB_MACOS_AGE_LOCK_AT:-}" ] && [ "$cnt" = "$STUB_MACOS_AGE_LOCK_AT" ] && [ -f "$lf" ]; then
+      jq '.since="2020-01-01T00:00:00Z"' "$lf" > "$lf.tmp" && mv "$lf.tmp" "$lf"
+    fi
+    if [ -n "${STUB_MACOS_LOCK_SEEN:-}" ] && [ "$cnt" = "${STUB_MACOS_LOCK_SEEN_AT:-0}" ] && [ -f "$lf" ]; then
+      jq -r .since "$lf" > "$STUB_MACOS_LOCK_SEEN"
+    fi
+    clf="$HOME/.orca/software-factory/state/locks/claim-test-app-ENG-1/owner.json"
+    if [ -n "${STUB_MACOS_AGE_CLAIM_LOCK_AT:-}" ] && [ "$cnt" = "$STUB_MACOS_AGE_CLAIM_LOCK_AT" ] && [ -f "$clf" ]; then
+      jq '.since="2020-01-01T00:00:00Z"' "$clf" > "$clf.tmp" && mv "$clf.tmp" "$clf"
+    fi
+    if [ -n "${STUB_MACOS_CLAIM_LOCK_SEEN:-}" ] && [ "$cnt" = "${STUB_MACOS_CLAIM_LOCK_SEEN_AT:-0}" ] && [ -f "$clf" ]; then
+      jq -r .since "$clf" > "$STUB_MACOS_CLAIM_LOCK_SEEN"
+    fi
+    if [ -n "${STUB_MACOS_MOVE_HEAD:-}" ] && [ "$cnt" = "${STUB_MACOS_MOVE_AFTER:-1}" ]; then echo "$STUB_MACOS_MOVE_HEAD" > "$STUB_HEAD_FILE"; fi
+    ctxs='[]'
+    if [ -n "$st" ] && [ "$reqsha" = "${STUB_MACOS_STATUS_SHA:-abc123}" ]; then
+      ctxs=$(jq -cn --arg c "${STUB_MACOS_CONTEXT:-tests macOS}" --arg s "$st" '[{context:$c,state:$s}]')
+    fi
+    printf '{"state":"pending","statuses":%s}\n' "$ctxs"; exit 0;;
   "api user "*) echo "${STUB_WHOAMI:-factory-bot}"; exit 0;;
   "api repos/"*"/pulls/"*"/reviews"*)
     [ "$STUB_REVIEWS_FAIL" = 1 ] && { echo "stub reviews failure" >&2; exit 1; }
@@ -484,6 +669,7 @@ ok "bot merging off, green and reviewed: parks as ready, exit 5, no merge" "[ $r
 ok "it tells the owner to merge it by hand (not to approve a bot merge)" "grep -q 'ready for the owner to merge' '$STUB_LOG' && ! grep -q 'policy forbids' '$T/out'"
 ok "a behind manual-merge comment says the branch must be updated from main before merging" "grep -q 'The branch is behind main and the branch rule requires it to be up to date, so update it from main before merging' '$STUB_LOG'"
 ok "the claim is parked at awaiting-approval" "[ \"\$(jq -r .stage '$SF/state/claims/test-app/ENG-1/state.json')\" = awaiting-approval ]"
+ok "no merge-queue entry is left behind after the approval stop" "[ ! -e '$SF/state/merge-queue/test-app-5.json' ]"
 ok "Linear asks for manual merge only" "grep -q 'linear comment add .*ready for manual merge' '$STUB_LOG' && ! grep -E 'linear comment add .*merge-approved|linear comment add .*/merge' '$STUB_LOG'"
 export STUB_APPROVED=1
 ok "approval signal exists" "'$SF/bin/approval.sh' ENG-1 5 | grep -q merge-approved"
@@ -518,6 +704,7 @@ set_repo_pol '.merge.allowBotMerge=true | .merge.mode="onApproval" | .repositori
 fresh_claim
 rc=$(DRY_MERGE=1 STUB_APPROVED=1 run)
 ok "repository allowBotMerge true with global true: approved PR reaches the merge step" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && grep -q 'pr update-branch' '$STUB_LOG'"
+ok "no merge-queue entry is left behind after a DRY_MERGE run" "[ ! -e '$SF/state/merge-queue/test-app-5.json' ]"
 
 # false with global true: builds, reviews and readies the PR, then stops for manual merge
 set_repo_pol '.merge.allowBotMerge=true | .merge.mode="onApproval" | .repositories["Test App"].allowBotMerge=false'
@@ -1085,6 +1272,224 @@ rc=$(GH_TRY_FAST=1 STUB_DIFF=changed STUB_REVIEW_HEAD=def456 STUB_REVIEW_DIFF=ch
 ok "case U: transient base-window compare failure during the approval re-check keeps approval, exit 6, no merge" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && ! grep -q 'approval voided' '$T/out' && jq -e '.stage!=\"awaiting-approval\"' '$ST' >/dev/null && grep -q 'approval kept, not merging' '$T/out'"
 unset STUB_APPROVED
 
+echo "--- DEV-605: preMergeStatus requires a passing commit status on the exact merged head"
+pms_pol() {
+  set_repo_pol '.merge.allowBotMerge=true | .merge.mode="onApproval" | del(.merge.reviewWait) | .repositories["Test App"].preMergeStatus="tests macOS" | del(.repositories["Test App"].preMergeStatusLabel, .repositories["Test App"].preMergeStatusWaitMinutes)'
+}
+# No preMergeStatus in the policy: the gate is off, no status is read and no label is touched.
+set_repo_pol '.merge.allowBotMerge=true | .merge.mode="onApproval" | del(.merge.reviewWait) | del(.repositories["Test App"].preMergeStatus, .repositories["Test App"].preMergeStatusLabel, .repositories["Test App"].preMergeStatusWaitMinutes)'
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 run)
+ok "no preMergeStatus: reaches DRY_MERGE with no status read and no ci: macos label" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && ! grep -q '/commits/.*/status' '$STUB_LOG' && ! grep -q 'ci: macos' '$STUB_LOG'"
+
+# Without preMergeStatus an unstable merge state still fails immediately, exactly as before the gate existed.
+rm -f "$T/mergeable-count"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MERGEABLE=unstable STUB_MERGEABLE_COUNTER="$T/mergeable-count" run)
+ok "no preMergeStatus: unstable fails immediately without retry, exit 2, no merge" "[ $rc = 2 ] && grep -q 'not clean: unstable' '$T/out' && [ \"\$(cat '$T/mergeable-count')\" = 2 ] && ! grep -q 'DRY_MERGE' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+
+pms_pol
+
+# Missing status, label added, then the requested run passes: proceeds to merge without requesting a second run.
+rm -f "$T/macos-count"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_MACOS_NONE_READS=1 STUB_MACOS_COUNTER="$T/macos-count" run)
+ok "missing macOS status: label added once, then the run passes and reaches DRY_MERGE" "[ $rc = 0 ] && grep -q 'preMergeStatus tests macOS: requested run on abc123' '$T/out' && grep -q 'preMergeStatus tests macOS passed on abc123' '$T/out' && [ \"\$(grep -c -- '--add-label ci: macos' '$STUB_LOG')\" = 1 ] && grep -q 'DRY_MERGE' '$T/out'"
+rm -f "$T/macos-count"
+
+# Status already passing on the head: merge proceeds and no second macOS run is requested.
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success run)
+ok "passing macOS status on the head: reaches DRY_MERGE and never adds the label" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && [ ! -e '$STUB_LOG.merge' ] && grep -q '/commits/abc123/status' '$STUB_LOG' && ! grep -q -- '--add-label ci: macos' '$STUB_LOG'"
+
+# Missing status: remove an existing label and re-add it once, wait out the start grace period, exit 2.
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_LABELS_PRE='["ci: macos"]' run)
+ok "missing macOS status: label removed and re-added once, wait times out, exit 2, no merge" "[ $rc = 2 ] && grep -q 'preMergeStatus tests macOS: no run reported within 5 minutes' '$T/out' && [ \"\$(grep -c -- '--remove-label ci: macos' '$STUB_LOG')\" = 1 ] && [ \"\$(grep -c -- '--add-label ci: macos' '$STUB_LOG')\" = 1 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'DRY_MERGE' '$T/out'"
+
+# Failed status: exit 2 at once, message names the context, no merge and no new run.
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=failure run)
+ok "failing macOS status: exit 2, message names tests macOS, no label and no merge" "[ $rc = 2 ] && grep -q 'preMergeStatus tests macOS failed on abc123' '$T/out' && [ ! -e '$STUB_LOG.merge' ] && ! grep -q -- '--add-label ci: macos' '$STUB_LOG'"
+
+# Cancelled run (reported as error) and GitHub's own error state: exit 2, no merge.
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=error run)
+ok "error macOS status (cancelled run): exit 2, message names tests macOS, no merge" "[ $rc = 2 ] && grep -q 'preMergeStatus tests macOS failed on abc123' '$T/out' && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'DRY_MERGE' '$T/out'"
+
+# Outdated run: the status exists only for the old head sha while update-branch moved the head, so the merged commit
+# has no status and the gate never merges it.
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_UPDATE_HEAD=def456 STUB_MACOS_STATUS=success STUB_MACOS_STATUS_SHA=abc123 run)
+ok "outdated macOS status only on the old head: new head has none, exit 2, no merge" "[ $rc = 2 ] && grep -q 'preMergeStatus tests macOS: no run reported within 5 minutes on def456' '$T/out' && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'DRY_MERGE' '$T/out'"
+
+# A status that starts pending and passes a few reads later merges without requesting another run.
+rm -f "$T/macos-count"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_MACOS_PENDING_READS=2 STUB_MACOS_COUNTER="$T/macos-count" run)
+ok "pending then passing status across reads: reaches DRY_MERGE without adding the label" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && grep -q 'preMergeStatus tests macOS passed on abc123' '$T/out' && ! grep -q -- '--add-label ci: macos' '$STUB_LOG'"
+
+# The wait is configurable (preMergeStatusWaitMinutes, default 180) and a status stuck pending is restarted once after
+# half the wait by removing and re-adding the label, because a run whose report job failed to post leaves it pending.
+set_repo_pol '.repositories["Test App"].preMergeStatusWaitMinutes=1'
+rm -f "$T/macos-count"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_LABELS_PRE='["ci: macos"]' STUB_MACOS_STATUS=success STUB_MACOS_PENDING_READS=2 STUB_MACOS_COUNTER="$T/macos-count" run)
+ok "stuck pending status is restarted once by relabeling and then passes to DRY_MERGE" "[ $rc = 0 ] && grep -q 'preMergeStatus tests macOS: status stayed pending, restarting run on abc123' '$T/out' && [ \"\$(grep -c -- '--remove-label ci: macos' '$STUB_LOG')\" = 1 ] && [ \"\$(grep -c -- '--add-label ci: macos' '$STUB_LOG')\" = 1 ] && grep -q 'preMergeStatus tests macOS passed on abc123' '$T/out' && grep -q 'DRY_MERGE' '$T/out'"
+
+# A permanently pending status restarts only once and then times out at the configured total wait, never looping.
+rm -f "$T/macos-count"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_LABELS_PRE='["ci: macos"]' STUB_MACOS_STATUS=pending STUB_MACOS_COUNTER="$T/macos-count" run)
+ok "a permanently pending status restarts the run once, then times out at the configured wait, exit 2, no merge" "[ $rc = 2 ] && grep -q 'preMergeStatus tests macOS: status stayed pending, restarting run on abc123' '$T/out' && grep -q 'preMergeStatus tests macOS timed out after 1 minutes on abc123' '$T/out' && [ \"\$(grep -c -- '--remove-label ci: macos' '$STUB_LOG')\" = 1 ] && [ \"\$(grep -c -- '--add-label ci: macos' '$STUB_LOG')\" = 1 ] && ! grep -q 'DRY_MERGE' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+pms_pol
+ok "preMergeStatus wait defaults to 180 minutes when unset" "[ \"\$(FACTORY_PROJECT='Test App' bash -c '. \"\$1/bin/lib.sh\"; pre_merge_status_wait_minutes' _ '$SF')\" = 180 ]"
+
+# Head moves while waiting for the status: exit 6 (API error) so the next sweep starts over, never a merge.
+rm -f "$T/macos-count"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=pending STUB_MACOS_COUNTER="$T/macos-count" STUB_MACOS_MOVE_HEAD=def456 STUB_MACOS_MOVE_AFTER=2 run)
+ok "head moving during the macOS wait: exit 6, names the move, no merge" "[ $rc = 6 ] && grep -q 'head moved from abc123 to def456 while waiting for tests macOS' '$T/out' && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'DRY_MERGE' '$T/out' && jq -e '.stage!=\"awaiting-approval\"' '$ST' >/dev/null"
+rm -f "$T/macos-count"
+# A push after the status gate passed (status already pass, head moves before verify_common re-reads it with the same
+# diff and a fresh review on the new head): exit 6, never merge the un-gated head.
+rm -f "$T/macos-count"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_MACOS_COUNTER="$T/macos-count" STUB_MACOS_MOVE_HEAD=def456 STUB_MACOS_MOVE_AFTER=1 STUB_REVIEW_HEAD=def456 run)
+ok "head moves after the macOS status passed: exit 6, names both heads, no merge" "[ $rc = 6 ] && grep -q \"head moved after preMergeStatus tests macOS passed on abc123 (now def456)\" '$T/out' && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'DRY_MERGE' '$T/out'"
+rm -f "$T/macos-count"
+
+# The real merge call is pinned to the gated and verified head with --match-head-commit.
+fresh_claim
+rc=$(STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success run)
+ok "merge call pins the GitHub squash merge to the gated head with --match-head-commit" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -q -- 'gh pr merge 5 -R acme/test-app --squash --subject Test (#5) --body Authored by AI --match-head-commit abc123' '$STUB_LOG'"
+
+# A refused merge call after the macOS gate on an unchanged head reports the refusal reason and ends as needs human.
+fresh_claim
+rc=$(STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_MERGE_RC=1 STUB_MERGE_OUT='Protected branch update failed: approvals required.' run)
+ok "refused merge after the macOS gate reports its reason, keeps the gated pin and exits 2" "[ $rc = 2 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'preMergeStatus tests macOS already passed on abc123' '$T/out' && grep -q 'merge did not complete: open.* (merge call exit 1: Protected branch update failed: approvals required.)' '$T/out' && grep -qF 'pr merge 5 -R acme/test-app --squash --subject Test (#5) --body Authored by AI --match-head-commit abc123' '$STUB_LOG'"
+
+echo "--- DEV-605 round 2: auto mode checks review before the macOS gate, locks refresh and release by owner"
+# Auto mode previously skipped the pre-queue block and started the macOS run before verify_common checked the review.
+set_repo_pol '.merge.allowBotMerge=true | .merge.mode="auto" | del(.merge.reviewWait) | .repositories["Test App"].preMergeStatus="tests macOS" | del(.repositories["Test App"].preMergeStatusLabel)'
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 STUB_VERDICT=CHANGES_REQUESTED GH_TRY_FAST=1 run)
+ok "auto mode without an approved review stops before the gate: exit 2, no macOS label, no status read" "[ $rc = 2 ] && grep -q 'no factory review comment' '$T/out' && ! grep -q -- '--add-label ci: macos' '$STUB_LOG' && ! grep -q '/commits/abc123/status' '$STUB_LOG' && ! grep -q 'DRY_MERGE' '$T/out'"
+
+# Auto mode with a passing macOS gate merges pinned to the gated verified head.
+fresh_claim
+rc=$(STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success run)
+ok "auto mode merge call pins the gated head with --match-head-commit" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -q 'preMergeStatus tests macOS already passed on abc123' '$T/out' && grep -qF 'pr merge 5 -R acme/test-app --squash --subject Test (#5) --body Authored by AI --match-head-commit abc123' '$STUB_LOG'"
+
+pms_pol
+# Every merge lock owner name carries the process PID, so two merge.sh runs for the same ticket never share an owner.
+cat > "$T/owner-pids.sh" <<'EOS'
+#!/bin/bash
+d="$HOME/.orca/software-factory/state/locks"
+for f in "$d/pr-test-app-5/owner.json" "$d/merge-queue/owner.json" "$d/claim-test-app-ENG-1/owner.json"; do jq -r .owner "$f"; done > "$STUB_OWNER_FILE"
+EOS
+chmod +x "$T/owner-pids.sh"
+rm -f "$T/owner-pids"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_ON_UPDATE_BRANCH="$T/owner-pids.sh" STUB_OWNER_FILE="$T/owner-pids" run)
+ok "merge.sh lock owners include the process PID" "[ $rc = 0 ] && [ \"\$(wc -l < '$T/owner-pids' | tr -d ' ')\" = 3 ] && grep -Eq '^merge-ENG-1-pr5-[0-9]+$' '$T/owner-pids' && grep -Eq '^merge-ENG-1-[0-9]+$' '$T/owner-pids' && grep -Eq '^merge-ENG-1-claim-[0-9]+$' '$T/owner-pids' && [ \"\$(sed -E 's/.*-([0-9]+)$/\\1/' '$T/owner-pids' | sort -u | wc -l | tr -d ' ')\" = 1 ]"
+
+rm -rf "$SF/state/locks/dev-605-refresh"
+ok "lock acquire for refresh test" "'$SF/bin/lock.sh' acquire dev-605-refresh owner-one 60"
+printf '{"owner":"owner-one","since":"2020-01-01T00:00:00Z"}\n' > "$SF/state/locks/dev-605-refresh/owner.json"
+rc=0; "$SF/bin/lock.sh" refresh dev-605-refresh owner-two >/dev/null 2>&1 || rc=$?
+ok "refresh by another owner is refused and leaves since untouched" "[ $rc = 1 ] && grep -q '2020-01-01T00:00:00Z' '$SF/state/locks/dev-605-refresh/owner.json' && jq -e '.owner==\"owner-one\"' '$SF/state/locks/dev-605-refresh/owner.json' >/dev/null"
+rc=0; "$SF/bin/lock.sh" refresh dev-605-refresh owner-one >/dev/null 2>&1 || rc=$?
+ok "refresh by the owner renews since so the lock does not turn stale" "[ $rc = 0 ] && ! grep -q '2020-01-01T00:00:00Z' '$SF/state/locks/dev-605-refresh/owner.json' && jq -e '.owner==\"owner-one\"' '$SF/state/locks/dev-605-refresh/owner.json' >/dev/null"
+rc=0; "$SF/bin/lock.sh" acquire dev-605-refresh owner-two 60 >/dev/null 2>&1 || rc=$?
+ok "a renewed lock rejects a second acquirer" "[ $rc = 1 ] && jq -e '.owner==\"owner-one\"' '$SF/state/locks/dev-605-refresh/owner.json' >/dev/null"
+rc=0; "$SF/bin/lock.sh" release dev-605-refresh owner-two >/dev/null 2>&1 || rc=$?
+ok "release by another owner leaves the lock in place" "[ $rc = 1 ] && [ -d '$SF/state/locks/dev-605-refresh' ]"
+"$SF/bin/lock.sh" release dev-605-refresh owner-one
+ok "release by the owner removes the lock" "[ ! -d '$SF/state/locks/dev-605-refresh' ]"
+
+# An old merge process whose lock was taken over by a newer process with a different PID owner cannot refresh or release
+# the new holder's lock.
+old_owner="merge-ENG-1-claim-11111"; new_owner="merge-ENG-1-claim-22222"
+rm -rf "$SF/state/locks/claim-test-app-ENG-1"
+ok "old process acquires the claim lock" "'$SF/bin/lock.sh' acquire claim-test-app-ENG-1 '$old_owner' 60"
+printf '{"owner":"%s","since":"2020-01-01T00:00:00Z"}\n' "$old_owner" > "$SF/state/locks/claim-test-app-ENG-1/owner.json"
+rc=0; "$SF/bin/lock.sh" acquire claim-test-app-ENG-1 "$new_owner" 60 >/dev/null 2>&1 || rc=$?
+ok "a second process takes over a stale claim lock with a new PID owner" "[ $rc = 0 ] && jq -e --arg o '$new_owner' '.owner==\$o' '$SF/state/locks/claim-test-app-ENG-1/owner.json' >/dev/null"
+since_before=$(jq -r .since "$SF/state/locks/claim-test-app-ENG-1/owner.json")
+rc=0; "$SF/bin/lock.sh" refresh claim-test-app-ENG-1 "$old_owner" >/dev/null 2>&1 || rc=$?
+ok "the old process owner cannot refresh the new holder's claim lock" "[ $rc = 1 ] && jq -e --arg o '$new_owner' '.owner==\$o' '$SF/state/locks/claim-test-app-ENG-1/owner.json' >/dev/null && [ \"\$(jq -r .since '$SF/state/locks/claim-test-app-ENG-1/owner.json')\" = '$since_before' ]"
+rc=0; "$SF/bin/lock.sh" release claim-test-app-ENG-1 "$old_owner" >/dev/null 2>&1 || rc=$?
+ok "the old process owner cannot release the new holder's claim lock" "[ $rc = 1 ] && [ -d '$SF/state/locks/claim-test-app-ENG-1' ] && jq -e --arg o '$new_owner' '.owner==\$o' '$SF/state/locks/claim-test-app-ENG-1/owner.json' >/dev/null"
+ok "the new holder can refresh and release its own claim lock" "'$SF/bin/lock.sh' refresh claim-test-app-ENG-1 '$new_owner' >/dev/null 2>&1 && '$SF/bin/lock.sh' release claim-test-app-ENG-1 '$new_owner' >/dev/null 2>&1 && [ ! -d '$SF/state/locks/claim-test-app-ENG-1' ]"
+
+# A stale since on the merge-queue lock is renewed in the preMergeStatus wait loop before the next status read.
+rm -f "$T/macos-count" "$T/lock-since"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_MACOS_PENDING_READS=1 STUB_MACOS_COUNTER="$T/macos-count" STUB_MACOS_AGE_LOCK_AT=1 STUB_MACOS_LOCK_SEEN="$T/lock-since" STUB_MACOS_LOCK_SEEN_AT=2 run)
+ok "the merge-queue lock since is refreshed in the preMergeStatus wait loop" "[ $rc = 0 ] && [ -s '$T/lock-since' ] && ! grep -qx '2020-01-01T00:00:00Z' '$T/lock-since' && grep -q 'preMergeStatus tests macOS passed on abc123' '$T/out' && grep -q 'DRY_MERGE' '$T/out'"
+
+# The per-ticket claim lock is renewed in the same wait rounds, so the watchdog cannot take the claim over at its hard cap.
+rm -f "$T/macos-count" "$T/claim-lock-since"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_MACOS_PENDING_READS=1 STUB_MACOS_COUNTER="$T/macos-count" STUB_MACOS_AGE_CLAIM_LOCK_AT=1 STUB_MACOS_CLAIM_LOCK_SEEN="$T/claim-lock-since" STUB_MACOS_CLAIM_LOCK_SEEN_AT=2 run)
+ok "the per-ticket claim lock since is refreshed in the preMergeStatus wait loop" "[ $rc = 0 ] && [ -s '$T/claim-lock-since' ] && ! grep -qx '2020-01-01T00:00:00Z' '$T/claim-lock-since' && grep -q 'preMergeStatus tests macOS passed on abc123' '$T/out' && grep -q 'DRY_MERGE' '$T/out'"
+
+# A second run takes over the merge-queue lock mid-run: the first run stops with exit 6 and its cleanup does not delete the
+# takeover owner's lock.
+cat > "$T/takeover-merge-lock.sh" <<'EOS'
+#!/bin/bash
+lf="$HOME/.orca/software-factory/state/locks/merge-queue/owner.json"
+[ -f "$lf" ] && jq '.owner="merge-ENG-1-pr5-99999"' "$lf" > "$lf.tmp" && mv "$lf.tmp" "$lf"
+EOS
+chmod +x "$T/takeover-merge-lock.sh"
+rm -f "$T/macos-count"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_ON_UPDATE_BRANCH="$T/takeover-merge-lock.sh" run)
+ok "a merge-queue lock taken over mid-run stops the first run (exit 6) instead of merging" "[ $rc = 6 ] && grep -q 'lost lock merge-queue' '$T/out' && ! grep -q 'DRY_MERGE' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+ok "cleanup leaves the takeover owner's merge-queue lock in place" "jq -e '.owner==\"merge-ENG-1-pr5-99999\"' '$SF/state/locks/merge-queue/owner.json' >/dev/null 2>&1"
+"$SF/bin/lock.sh" release merge-queue merge-ENG-1-pr5-99999
+rm -f "$T/macos-count" "$T/lock-since"
+
+# A second owner takes over the claim lock during a wait: the run stops with exit 6, cleanup does not delete the new
+# owner's lock, and no claim state is written after the takeover (not even clear_review_wait clearing wait fields).
+cat > "$T/takeover-claim-lock.sh" <<'EOS'
+#!/bin/bash
+ld="$HOME/.orca/software-factory/state/locks/claim-test-app-ENG-1"
+jq '.owner="merge-ENG-1-claim-99999"' "$ld/owner.json" > "$ld/owner.json.tmp" && mv "$ld/owner.json.tmp" "$ld/owner.json"
+cp "$HOME/.orca/software-factory/state/claims/test-app/ENG-1/state.json" "$STUB_CLAIM_STATE_BEFORE"
+EOS
+chmod +x "$T/takeover-claim-lock.sh"
+rm -f "$T/macos-count" "$T/claim-state-before"
+fresh_claim
+jq '.reviewWaitHead="abc123" | .reviewWaitUntil="9999999999"' "$SF/state/claims/test-app/ENG-1/state.json" > "$T/claim" && mv "$T/claim" "$SF/state/claims/test-app/ENG-1/state.json"
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_ON_UPDATE_BRANCH="$T/takeover-claim-lock.sh" STUB_CLAIM_STATE_BEFORE="$T/claim-state-before" run)
+ok "a claim lock taken over during a wait stops the run (exit 6) instead of merging" "[ $rc = 6 ] && grep -q 'lost lock claim-test-app-ENG-1' '$T/out' && ! grep -q 'DRY_MERGE' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+ok "cleanup leaves the takeover owner's claim lock in place" "[ -f '$SF/state/locks/claim-test-app-ENG-1/owner.json' ] && jq -e '.owner==\"merge-ENG-1-claim-99999\"' '$SF/state/locks/claim-test-app-ENG-1/owner.json' >/dev/null"
+ok "no claim state is written after the claim lock is lost" "cmp -s '$T/claim-state-before' '$SF/state/claims/test-app/ENG-1/state.json'"
+"$SF/bin/lock.sh" release claim-test-app-ENG-1 merge-ENG-1-claim-99999
+
+# A normal exit still releases the claim lock it owns (and the PR and merge-queue locks).
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success run)
+ok "a normal exit still releases the claim lock it owns" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && [ ! -d '$SF/state/locks/claim-test-app-ENG-1' ] && [ ! -d '$SF/state/locks/pr-test-app-5' ] && [ ! -d '$SF/state/locks/merge-queue' ]"
+rm -f "$T/macos-count" "$T/lock-since"
+
+echo "--- DEV-605 round 4: unstable mergeStateStatus after the macOS gate"
+# The first mergeable read happens before the merge queue (call 1); unstable begins on the post-gate read (call 2).
+rm -f "$T/mergeable-count"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MERGEABLE_UNSTABLE_FROM=2 STUB_MERGEABLE_UNSTABLE_READS=3 STUB_MERGEABLE_COUNTER="$T/mergeable-count" STUB_MACOS_STATUS=success run)
+ok "unstable after the macOS gate is retried until clean and reaches DRY_MERGE" "[ $rc = 0 ] && grep -q 'state: clean' '$T/out' && grep -q 'DRY_MERGE' '$T/out' && [ \"\$(cat '$T/mergeable-count')\" = 5 ]"
+
+# Persistent unstable is retried a bounded number of times, then fails as not clean with exit 2 and no merge.
+rm -f "$T/mergeable-count"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MERGEABLE_UNSTABLE_FROM=2 STUB_MERGEABLE_UNSTABLE_READS=99 STUB_MERGEABLE_COUNTER="$T/mergeable-count" STUB_MACOS_STATUS=success run)
+ok "persistent unstable is retried 12 times after the gate, then exit 2, no merge" "[ $rc = 2 ] && grep -q 'not clean: unstable' '$T/out' && [ \"\$(cat '$T/mergeable-count')\" = 13 ] && [ ! -e '$STUB_LOG.merge' ]"
+rm -f "$T/mergeable-count"
+
+unset STUB_MACOS_STATUS STUB_MACOS_STATUS_SHA STUB_MACOS_CONTEXT STUB_MACOS_PENDING_READS STUB_MACOS_NONE_READS STUB_MACOS_COUNTER STUB_MACOS_MOVE_HEAD STUB_MACOS_MOVE_AFTER STUB_MACOS_AGE_LOCK_AT STUB_MACOS_LOCK_SEEN STUB_MACOS_LOCK_SEEN_AT STUB_MACOS_AGE_CLAIM_LOCK_AT STUB_MACOS_CLAIM_LOCK_SEEN STUB_MACOS_CLAIM_LOCK_SEEN_AT STUB_LABELS_PRE STUB_REVIEW_HEAD STUB_MERGEABLE STUB_MERGEABLE_COUNTER STUB_MERGEABLE_UNSTABLE_READS STUB_MERGEABLE_UNSTABLE_FROM
 echo "--- DEV-591: distinct check names, newest run per name"
 set_check_policy() { jq --arg re "$1" --argjson n "$2" '.repositories["Test App"].checksRe=$re | .repositories["Test App"].requiredCheckCount=$n' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"; }
 checks_lines() { FACTORY_CHECKS_RE="$1" bash -c '. "$1/bin/lib.sh"; checks_by_name' _ "$SF" <<< "$2"; }
@@ -1201,7 +1606,7 @@ rc=$(GH_TRY_FAST=1 STUB_CHECKS_JSON="$START_FINISH_E2E" run)
 ok "e2e: a newer failure whose predecessor passed later stops with CI failed" "[ $rc != 5 ] && grep -q 'CI failed' '$T/out' && jq -e '.stage!=\"awaiting-approval\"' '$ST' >/dev/null"
 
 echo "--- DEV-592: merge only the verified commit on GitHub"
-jq '.merge.allowBotMerge=true | .merge.mode="onApproval" | .repositories["Test App"].checksRe="^(build|test)" | .repositories["Test App"].requiredCheckCount=2' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
+jq '.merge.allowBotMerge=true | .merge.mode="onApproval" | del(.merge.reviewWait) | del(.repositories["Test App"].preMergeStatus, .repositories["Test App"].preMergeStatusLabel) | .repositories["Test App"].checksRe="^(build|test)" | .repositories["Test App"].requiredCheckCount=2' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
 ST592="$SF/state/claims/test-app/ENG-1/state.json"
 dev592_fresh() { echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST592"; rm -f "$STUB_HEAD_FILE"; : > "$SF/logs/factory.jsonl"; }
 export STUB_APPROVED=1
@@ -1260,6 +1665,67 @@ ok "(c) a conflict reported before the update exits 4 with no update call and no
 dev593_fresh
 rc=$(GH_TRY_FAST=1 STUB_MERGE_STATE_PR=unknown run)
 ok "(d) unknown at merge time still updates the branch, waits 60 seconds and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -q 'pr update-branch' '$STUB_LOG' && grep -qx 'sleep 60' '$STUB_LOG'"
+unset STUB_APPROVED
+
+echo "--- DEV-614: a clean base merge keeps the review and approval in onApproval"
+rm -rf "$T/co"
+git init -q --bare -b main "$T/e2e-origin.git"
+git -C "$T/e2e-origin.git" config uploadpack.allowAnySHA1InWant true
+git clone -q "$T/e2e-origin.git" "$T/co" 2>/dev/null
+git -C "$T/co" config user.email tester@example.com
+git -C "$T/co" config user.name Tester
+i=1; : > "$T/co/f.txt"; while [ "$i" -le 10 ]; do echo "line$i" >> "$T/co/f.txt"; i=$((i+1)); done
+git -C "$T/co" add f.txt
+git -C "$T/co" commit -q -m base
+git -C "$T/co" branch -M main
+git -C "$T/co" push -q -u origin main
+git -C "$T/co" checkout -q -b pr
+gp_edit "$T/co/f.txt" 5 "line5-pr"
+git -C "$T/co" commit -q -am "pr change"
+git -C "$T/co" push -q -u origin pr
+E2E_OLD=$(git -C "$T/co" rev-parse HEAD)
+git -C "$T/co" checkout -q main
+gp_edit "$T/co/f.txt" 7 "line7-main"
+git -C "$T/co" commit -q -am "main nearby change"
+git -C "$T/co" push -q origin main
+git -C "$T/co" checkout -q pr
+git -C "$T/co" merge -q --no-edit main
+E2E_NEW=$(git -C "$T/co" rev-parse HEAD)
+git -C "$T/co" checkout -q -b conflict-pr "$E2E_OLD"
+git -C "$T/co" checkout -q main
+gp_edit "$T/co/f.txt" 5 "line5-main-conflict"
+git -C "$T/co" commit -q -am "main conflicting change"
+git -C "$T/co" push -q origin main
+git -C "$T/co" checkout -q conflict-pr
+git -C "$T/co" merge main >/dev/null 2>&1 || true
+gp_edit "$T/co/f.txt" 5 "line5-resolved"
+git -C "$T/co" add f.txt
+git -C "$T/co" commit -q -m "hand resolved merge"
+E2E_DIRTY=$(git -C "$T/co" rev-parse HEAD)
+ST="$SF/state/claims/test-app/ENG-1/state.json"
+e2e_park() {
+  unset STUB_APPROVED
+  echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$ST"
+  echo "$E2E_OLD" > "$STUB_HEAD_FILE"
+  : > "$SF/logs/factory.jsonl"
+  STUB_DIFF='' STUB_COMPARE=shift-a STUB_OLD_HEAD="$E2E_OLD" STUB_REVIEW_HEAD="$E2E_OLD" run
+}
+rc=$(e2e_park)
+ok "DEV-614 e2e: park records the approved head as awaitingHead" "[ $rc = 5 ] && jq -e --arg h '$E2E_OLD' '.stage==\"awaiting-approval\" and .awaitingHead==\$h' '$ST' >/dev/null"
+E2E_DIFF=$(jq -r '.awaitingDiffSha' "$ST"); E2E_PID=$(jq -r '.awaitingPatchId' "$ST"); E2E_SHAPE=$(jq -r '.awaitingPatchShape' "$ST"); E2E_SINCE=$(jq -r '.awaitingSince' "$ST")
+export STUB_APPROVED=1
+rc=$(GH_TRY_FAST=1 STUB_DIFF=changed STUB_REVIEW_HEAD="$E2E_OLD" STUB_REVIEW_DIFF=same STUB_OLD_HEAD="$E2E_OLD" STUB_UPDATE_HEAD="$E2E_NEW" STUB_COMPARE_OLD=shift-a STUB_COMPARE_NEW=changed run)
+ok "DEV-614 e2e: clean base merge keeps review and approval and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && jq -e '.stage!=\"awaiting-approval\"' '$ST' >/dev/null"
+ok "DEV-614 e2e: the carried review comment names the clean automatic base merge with no new code" "grep -q 'factory-review:v1 head=$E2E_NEW' '$STUB_LOG' && grep -q 'clean, automatic merge of the base branch' '$STUB_LOG' && grep -q 'with no new code' '$STUB_LOG'"
+ok "DEV-614 e2e: kept approval leaves merge-approved untouched and posts no void comment" "! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && ! grep -q 'earlier approval is void' '$STUB_LOG' && ! grep -q 'own code changed after the review' '$STUB_LOG'"
+ok "DEV-614 e2e: the awaiting baseline is not rewritten on a clean-merge keep" "jq -e --arg d '$E2E_DIFF' --arg h '$E2E_OLD' --arg p '$E2E_PID' --arg sh '$E2E_SHAPE' --arg s '$E2E_SINCE' '.awaitingDiffSha==\$d and .awaitingHead==\$h and .awaitingPatchId==\$p and .awaitingPatchShape==\$sh and .awaitingSince==\$s' '$ST' >/dev/null"
+ok "DEV-614 e2e: log and output name the clean base merge keep reason" "grep -q 'approval kept: clean merge of the base branch, no new code' '$SF/logs/factory.jsonl' && grep -q 'approval kept: clean merge of the base branch, no new code' '$T/out'"
+ok "DEV-614 e2e: log names the clean base merge review keep reason" "grep -q 'review kept: clean merge of the base branch, no new code' '$SF/logs/factory.jsonl'"
+rc=$(e2e_park)
+ok "DEV-614 e2e: the dirty-merge twin parks again at the approved head" "[ $rc = 5 ] && jq -e --arg h '$E2E_OLD' '.awaitingHead==\$h' '$ST' >/dev/null"
+rc=$(GH_TRY_FAST=1 STUB_DIFF=changed STUB_REVIEW_HEAD="$E2E_DIRTY" STUB_REVIEW_DIFF=changed STUB_OLD_HEAD="$E2E_OLD" STUB_UPDATE_HEAD="$E2E_DIRTY" STUB_COMPARE_OLD=shift-a STUB_COMPARE_NEW=changed run)
+ok "DEV-614 e2e: hand-resolved merge head still voids approval, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
+ok "DEV-614 e2e: hand-resolved merge head logs approval voided (patch id differs)" "grep -q 'approval voided: PR diff changed (patch id differs)' '$SF/logs/factory.jsonl' && grep -q 'reason: patch id differs' '$STUB_LOG' && ! grep -q 'approval kept: clean merge' '$SF/logs/factory.jsonl'"
 unset STUB_APPROVED
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
