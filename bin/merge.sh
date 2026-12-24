@@ -24,15 +24,22 @@ if [ $rc -ne 0 ]; then
   [ $rc -eq 1 ] || exit $rc
   echo "claim busy: $K"; exit 3
 fi
-"$B/lock.sh" acquire "pr-$PR" "$PR_LOCK_OWNER" 90 || { echo "PR $PR is locked: $(cat "$(lock_dir "pr-$PR")/owner.json")"; "$B/claimctl.sh" unlock "$K"; exit 3; }
+"$B/lock.sh" acquire "pr-$PR" "$PR_LOCK_OWNER" 90 || { echo "PR $PR is locked: $(cat "$(lock_dir "pr-$PR")/owner.json")"; "$B/claimctl.sh" unlock "$K" "$CLAIM_LOCK_OWNER"; exit 3; }
 HAVE_Q=0
-cleanup() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$TMP/reviewwait-$$.out" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; "$B/lock.sh" release "pr-$PR" "$PR_LOCK_OWNER"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue "$QUEUE_LOCK_OWNER"; "$B/claimctl.sh" unlock "$K"; }
+cleanup() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$TMP/reviewwait-$$.out" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; "$B/lock.sh" release "pr-$PR" "$PR_LOCK_OWNER"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue "$QUEUE_LOCK_OWNER"; "$B/claimctl.sh" unlock "$K" "$CLAIM_LOCK_OWNER"; }
 trap cleanup EXIT
+# True only while this process still owns the per-ticket claim lock. A stale claim lock can be taken over during a long
+# wait, after which this process must neither write claim state nor remove the new holder's lock.
+claim_lock_owned() {
+  [ "$(jq -r .owner "$(lock_dir "claim-$PROJECT_SLUG-$K")/owner.json" 2>/dev/null)" = "$CLAIM_LOCK_OWNER" ]
+}
 # Leaving the review wait through any terminal outcome (needs human, conflict, API error, or a successful merge started by
 # a background review-wait relaunch) restores normal claim recovery and stale-claim handling: clear the wait ownership
-# fields so recover.sh/watchdog.sh no longer treat this claim as waiting for automated reviews.
+# fields so recover.sh/watchdog.sh no longer treat this claim as waiting for automated reviews. Never write after the
+# claim lock has been lost: the new holder owns the claim state.
 clear_review_wait() {
   local f
+  claim_lock_owned || return 0
   f="$(claim_dir "$K")/state.json"
   if jq -e '((.reviewWaitUntil // null) != null) or ((.reviewWaitHead // null) != null)' "$f" >/dev/null 2>&1; then
     "$B/claimctl.sh" set-field "$K" reviewWaitUntil null
@@ -415,8 +422,8 @@ fi
 # the watchdog cannot take the claim over and release it at its hard cap while the merge still waits for the queue.
 end=$(( $(now_epoch) + 240*60 ))
 until "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 60; do
-  "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
   refresh_locks
+  "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
   [ "$(now_epoch)" -ge "$end" ] && fail "merge queue wait timeout"
   sleep 20
 done
