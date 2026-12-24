@@ -43,12 +43,15 @@ printf '**Aliases drift.** Provider aliases point at the newest model.\n' > "$T/
 printf 'Worktrees share ports. e2e suites run under the lock.\n' > "$T/shapes/lower.md"
 printf 'It exits 2. Exit 0 is fine.\n' > "$T/shapes/number.md"
 printf 'Run the stages. 3 spec-validator checks the plan.\n' > "$T/shapes/step.md"
-for name in slash bold lower number step; do
+printf '(Note.) Next one.\n' > "$T/shapes/paren.md"
+printf '<KEY> is the ticket. Second sentence.\n' > "$T/shapes/html.md"
+printf 'First sentence.  Second sentence.\n' > "$T/shapes/multispace.md"
+for name in slash bold lower number step paren html multispace; do
   rc=0
   out="$(bash "$SCRIPT" --check "$T/shapes/$name.md" 2>&1)" || rc=$?
   ok "a two-sentence line with the $name shape is reported" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q '$name.md:1:'"
 done
-for name in slash bold lower number step; do
+for name in slash bold lower number step paren html multispace; do
   bash "$SCRIPT" --write "$T/shapes/$name.md"
 done
 rc=0
@@ -57,6 +60,9 @@ ok "the rewritten shape fixtures pass check" "[ $rc = 0 ] && [ -z \"\$out\" ]"
 ok "a bold lead-in keeps its closing mark on the first line" "grep -qx '\*\*Aliases drift\.\*\*' '$T/shapes/bold.md'"
 ok "a lowercase next sentence starts on its own line" "grep -qx 'e2e suites run under the lock.' '$T/shapes/lower.md'"
 ok "a step-number sentence starts on its own line" "grep -qx '3 spec-validator checks the plan.' '$T/shapes/step.md'"
+ok "a sentence ending inside parentheses keeps its closing mark on the first line" "grep -qx '(Note\.)' '$T/shapes/paren.md'"
+ok "a line starting with a placeholder is checked as prose" "grep -qx '<KEY> is the ticket\.' '$T/shapes/html.md'"
+ok "a later sentence after multiple spaces starts on its own line" "grep -qx 'Second sentence\.' '$T/shapes/multispace.md'"
 
 cat > "$T/protected/protected.md" <<'EOF'
 # Heading. Another sentence.
@@ -64,6 +70,7 @@ cat > "$T/protected/protected.md" <<'EOF'
 Abbreviation, e.g. This stays on one line.
 
 Run `bin/run.sh <ISSUE> fix` and `echo one. Two` now.
+Use ``printf "First. Second."`` here.
 
 | a. B | c. D |
 [ref]: https://example.com/a. B
@@ -84,12 +91,59 @@ Two sentences. Right here.
 
 - First item.
   Indented continuation sentence.
+
+- ```js
+  const message = "First. Second.";
+  ```
 EOF
 cp "$T/protected/protected.md" "$T/protected/before.md"
 rc=0
 out="$(bash "$SCRIPT" --check "$T/protected/protected.md" 2>&1)" || rc=$?
 bash "$SCRIPT" --write "$T/protected/protected.md"
 ok "protected shapes pass check and write unchanged" "[ $rc = 0 ] && [ -z \"\$out\" ] && cmp -s '$T/protected/before.md' '$T/protected/protected.md'"
+
+echo "--- nested lists and continuations"
+mkdir -p "$T/nested" "$T/more" "$T/markers"
+printf -- '- Parent.\n  - Child.\n    - Grandchild one. Grandchild two.\n' > "$T/nested/deep.md"
+printf '10. Item.\n    Later one. Later two.\n' > "$T/nested/ten.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/nested/deep.md" 2>&1)" || rc=$?
+ok "a nested list item line with two sentences is reported" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'deep.md:3:'"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/nested/ten.md" 2>&1)" || rc=$?
+ok "a four-space continuation of a numbered item is reported" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'ten.md:2:'"
+bash "$SCRIPT" --write "$T/nested/deep.md" "$T/nested/ten.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/nested/deep.md" "$T/nested/ten.md" 2>&1)" || rc=$?
+ok "the rewritten nested lists and continuations pass check" "[ $rc = 0 ] && [ -z \"\$out\" ]"
+ok "a nested list continuation keeps the grandchild indentation" "grep -qx '      Grandchild two\.' '$T/nested/deep.md'"
+ok "a four-space continuation of a numbered item stays in the item" "grep -qx '    Later two\.' '$T/nested/ten.md'"
+
+echo "--- blockquote and list fences"
+printf '> First sentence. Second sentence.\n' > "$T/more/quote.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/more/quote.md" 2>&1)" || rc=$?
+ok "a blockquote prose line with two sentences is reported" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'quote.md:1:'"
+bash "$SCRIPT" --write "$T/more/quote.md"
+ok "both blockquote sentences keep the quote prefix" "grep -qx '> First sentence\.' '$T/more/quote.md' && grep -qx '> Second sentence\.' '$T/more/quote.md'"
+
+printf -- '- ```js\n  const message = "First. Second.";\n  ```\n- Later prose. More prose.\n' > "$T/more/listfence.md"
+sed -n '1,3p' "$T/more/listfence.md" > "$T/more/before-fence.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/more/listfence.md" 2>&1)" || rc=$?
+ok "a fence opened after a list marker is skipped and the prose after it is checked" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'listfence.md:4:'"
+bash "$SCRIPT" --write "$T/more/listfence.md"
+sed -n '1,3p' "$T/more/listfence.md" > "$T/more/after-fence.md"
+ok "a fenced block opened after a list marker is left unchanged" "cmp -s '$T/more/before-fence.md' '$T/more/after-fence.md'"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/more/listfence.md" 2>&1)" || rc=$?
+ok "the prose after a list fence passes check after rewrite" "[ $rc = 0 ] && [ -z \"\$out\" ]"
+
+echo "--- marker-leading sentences"
+printf 'Run the stages. 3. Then check. Also this. - not a list. Heading next. # tag.\n' > "$T/markers/markers.md"
+bash "$SCRIPT" --write "$T/markers/markers.md"
+ok "--write does not start a line with a list or heading marker" "! grep -qE '^([-*+]|[0-9]+[.)])[[:space:]]|^#' '$T/markers/markers.md'"
+ok "--write does not start a line with a blockquote or table marker" "! grep -qE '^[>|]' '$T/markers/markers.md'"
 
 cat > "$T/idem/idem.md" <<'EOF'
 # Title
