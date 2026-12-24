@@ -130,6 +130,20 @@ function is_html(t) {
   return 0
 }
 
+function raw_block_tag(t,   low) {
+  low = tolower(t)
+  if (low ~ /^<pre[ \t>]/ || low == "<pre") return "pre"
+  if (low ~ /^<script[ \t>]/ || low == "<script") return "script"
+  if (low ~ /^<style[ \t>]/ || low == "<style") return "style"
+  if (low ~ /^<textarea[ \t>]/ || low == "<textarea") return "textarea"
+  return ""
+}
+
+function has_raw_block_end(s, tag,   low) {
+  low = tolower(s)
+  return index(low, "</" tag) > 0
+}
+
 function unsafe_start(s) {
   if (s ~ /^#{1,6}([ \t]|$)/) return 1
   if (substr(s, 1, 1) == ">" || substr(s, 1, 1) == "|") return 1
@@ -211,9 +225,15 @@ function split_prose(content, out,   len, i, c, in_code, code_len, depth, start,
   return n
 }
 
-function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen, mlen, indent, rest, base, cont_base, content, first_prefix, cont_prefix, n, line, k, fence_container) {
+function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen, mlen, indent, rest, base, cont_base, content, first_prefix, cont_prefix, n, line, k, rb, fence_container) {
   if (in_fence) {
     if (fence_scan(raw, fence_base) && FCH == fence_ch && FLEN >= fence_len && FREST ~ /^[ \t]*$/) in_fence = 0
+    if (mode == "write") print raw
+    return
+  }
+
+  if (in_raw_block) {
+    if (has_raw_block_end(raw, raw_block_name)) in_raw_block = 0
     if (mode == "write") print raw
     return
   }
@@ -269,6 +289,13 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
   }
 
   if (substr(dqrest, 1, 1) == "#" || substr(dqrest, 1, 1) == "|" || is_html(dqrest) || dqrest ~ /^\[[^][]*\]:/ || is_rule(dqrest)) {
+    if (is_html(dqrest)) {
+      rb = raw_block_tag(dqrest)
+      if (rb != "" && !has_raw_block_end(dqrest, rb)) {
+        in_raw_block = 1
+        raw_block_name = rb
+      }
+    }
     if (mode == "write") print raw
     return
   }
@@ -328,6 +355,7 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
 BEGIN {
   in_fence = 0
   in_table = 0
+  in_raw_block = 0
   list_depth = 0
   have_pending = 0
   bad = 0

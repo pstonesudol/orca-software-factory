@@ -201,6 +201,19 @@ rc=0
 out="$(bash "$SCRIPT" --check "$T/listfence/nested.md" 2>&1)" || rc=$?
 ok "the rewritten nested-list fence fixture passes check" "[ $rc = 0 ] && [ -z \"\$out\" ]"
 
+echo "--- raw HTML code blocks"
+printf '<pre>\nFirst. Second.\n</pre>\nAfter one. After two.\n' > "$T/htmlpre/pre.md"
+sed -n '1,3p' "$T/htmlpre/pre.md" > "$T/htmlpre/before-pre.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/htmlpre/pre.md" 2>&1)" || rc=$?
+ok "a multi-line pre block keeps its contents out of check and prose after it is reported" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'pre.md:4:' && ! printf '%s\n' \"\$out\" | grep -q 'pre.md:2:'"
+bash "$SCRIPT" --write "$T/htmlpre/pre.md"
+sed -n '1,3p' "$T/htmlpre/pre.md" > "$T/htmlpre/after-pre.md"
+ok "a multi-line pre block is unchanged by write" "cmp -s '$T/htmlpre/before-pre.md' '$T/htmlpre/after-pre.md' && grep -qx 'After two\.' '$T/htmlpre/pre.md'"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/htmlpre/pre.md" 2>&1)" || rc=$?
+ok "the rewritten pre block fixture passes check" "[ $rc = 0 ] && [ -z \"\$out\" ]"
+
 echo "--- marker-leading sentences"
 printf 'Run the stages. 3. Then check. Also this. - not a list. Heading next. # tag.\n' > "$T/markers/markers.md"
 bash "$SCRIPT" --write "$T/markers/markers.md"
