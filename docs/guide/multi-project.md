@@ -11,7 +11,8 @@
 
 ## Adding another Linear project and GitHub repo
 
-1. **Policy**: run `setup/init.sh add-repo --dry-run` with the new values, then repeat without `--dry-run` (see [INIT](../INIT.md)). Keep `enabled` false while testing.
+1. **Policy**: run `setup/init.sh add-repo --dry-run` with the new values, then repeat without `--dry-run` (see [INIT](../INIT.md)).
+   Keep `enabled` false while testing.
    Give each project a unique, stable `PROJECT_SLUG` for its claim directory.
 2. **Repo in Orca**: add the checkout as a repo in Orca so `orca worktree create --repo name:<repo name>` works.
    Install dependencies once in the checkout.

@@ -2,7 +2,8 @@
 
 ## Caveats
 
-- One checkout per ticket, but one machine: parallel worktrees share ports. e2e suites that bind fixed ports must run through `bin/with-lock.sh e2e -- <command>`, one at a time.
+- One checkout per ticket, but one machine: parallel worktrees share ports.
+  e2e suites that bind fixed ports must run through `bin/with-lock.sh e2e -- <command>`, one at a time.
 - Squash merges only, never GitHub auto-merge, never bypass branch protection.
   The branch must be up to date before merging, so overlapping PRs are re-tested in turn.
   Ignoring files in the overlap check (`overlap.ignore`) or turning it off (`overlap.enabled` false) means some pull requests will conflict at merge time, which costs a fix round, a fresh review and sometimes a new owner approval.

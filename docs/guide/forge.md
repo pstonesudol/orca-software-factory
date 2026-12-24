@@ -37,7 +37,8 @@ on GitHub `bin/merge.sh` passes the verified head to `gh pr merge --match-head-c
 GitLab's `/merge` note is a
 built-in quick action that
 merges the request on its own, so `merge.approval.command` defaults to a plain word (`factory-approve`) on a GitLab
-repository instead of GitHub's default `/merge`. The command can also be set per repository
+repository instead of GitHub's default `/merge`.
+The command can also be set per repository
 (`repositories[name].approval.command`) or per forge (`merge.approval.commandByForge.<forge>`), checked in that
 order before the policy-wide `merge.approval.command`; whichever one wins, `bin/lib.sh`'s `approval_cmd()` itself
 refuses to hand a GitLab repository a command starting with `/`, falling back to `factory-approve` instead, and

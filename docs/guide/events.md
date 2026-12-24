@@ -2,7 +2,8 @@
 
 ## Event chats and text rules
 
-Event automations (CI failed, review comment, Linear issue created or moved) start with `bin/event-guard.sh`. It reports BUSY and the chat exits silently when the PR has an active `pr-<N>` lock, the ticket has an active claim (implementation, idea lane or test), the ticket belongs to the idea lane or has an excluded title prefix, or the PR is neither on a `factory/<KEY>` branch nor carrying the watch label while watching is on.
+Event automations (CI failed, review comment, Linear issue created or moved) start with `bin/event-guard.sh`.
+It reports BUSY and the chat exits silently when the PR has an active `pr-<N>` lock, the ticket has an active claim (implementation, idea lane or test), the ticket belongs to the idea lane or has an excluded title prefix, or the PR is neither on a `factory/<KEY>` branch nor carrying the watch label while watching is on.
 Only a FREE result lets the chat act, and then it takes the PR lock first, including when the pull request is a labelled outside one.
 The merged pull request event is the one event that does not call `bin/event-guard.sh`: the merged pull request is finished, so it re-reads the pull request, confirms the merge into its base branch, runs `bin/post-merge-check.sh` once, hands a conflict on a `factory/<KEY>` branch to `bin/remediate.sh` once, only reports a labelled non-factory pull request, and never merges, approves or pushes.
 The live `github.pr_merged` automation is created by hand after an install, once the owner agrees and with `OWNER_REPO` filled in, and an existing GitLab webhook automation needs its prompt updated to the new `event-gitlab-webhook.txt` text.

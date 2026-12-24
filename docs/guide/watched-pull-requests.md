@@ -3,7 +3,8 @@
 ## Watched pull requests
 
 The top-level `watch` block in `intake-policy.json` names pull requests the factory did not open but must keep up to date with the base branch.
-It has three keys: `enabled` (off by default), `label` (default `factory-watch`) and `stateDir` (default `state/watch`). The label never allows a merge.
+It has three keys: `enabled` (off by default), `label` (default `factory-watch`) and `stateDir` (default `state/watch`).
+The label never allows a merge.
 Each watched pull request's own state is kept at `state/watch/<slug>/pr-<N>.json` under `~/.orca/software-factory`, and the label is created on the forge on first use.
 `bin/event-guard.sh` lets a pull request event chat act on a labelled pull request when watching is on.
 `bin/post-merge-check.sh [--dry]` checks one repository per call (set `FACTORY_PROJECT` when the policy has more than one): it covers open `factory/<TEAM>-<N>` branches from this repository (not forks), and with `watch.enabled` true watch-labelled pull requests, skips drafts, forks it cannot push to, and prints `conflict <slug> <PR> <head> <base tip>` for each conflicted pull request whose head or base branch tip changed since its last listing.

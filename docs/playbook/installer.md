@@ -2,7 +2,8 @@
 
 ## Installer role
 The Installer is a maintenance role, not a ticket-pipeline stage.
-It carries one owner-approved merged fix from the template repository into the live factory at ~/.orca/software-factory. Its SOUL.md is bots/installer/SOUL.md (installed copy bots-rendered/installer/SOUL.md), and its command is bin/install-fix.sh <PR or commit> [TICKET] run from the template checkout at that merged commit.
+It carries one owner-approved merged fix from the template repository into the live factory at ~/.orca/software-factory.
+Its SOUL.md is bots/installer/SOUL.md (installed copy bots-rendered/installer/SOUL.md), and its command is bin/install-fix.sh <PR or commit> [TICKET] run from the template checkout at that merged commit.
 Template pull requests and main are tested on Linux, and a merge requires a passing full macOS run on the pull request head reported as the tests macOS commit status, so install only from a merged pull request whose tests macOS run passed: check the commit status on the pull request head commit or the CI macOS workflow run for that pull request, and stop when that run is missing, unfinished, cancelled or failed.
 The target defaults to ~/.orca/software-factory and SF_TARGET overrides it for tests.
 
@@ -24,7 +25,8 @@ Runbook and checklist:
 3. Resolve the fix: for a PR, gh pr view and git fetch give the changed files.
    For a merged PR whose head is already an ancestor of the base branch, use the recorded merge commit and its pre-merge parent, or the forge changed-file list; the merge-base..head diff remains valid for open and squash-merged PRs.
    For a commit, use its parent diff.
-   Only installer-owned files are allowed: scripts under bin/, shim/, prechecks/, docs/PLAYBOOK.md and docs/playbook/, prompts, scorers, rendered bots (bots-rendered/) and ofs/. Anything outside that set is refused; fix the scope or install by hand.
+   Only installer-owned files are allowed: scripts under bin/, shim/, prechecks/, docs/PLAYBOOK.md and docs/playbook/, prompts, scorers, rendered bots (bots-rendered/) and ofs/.
+   Anything outside that set is refused; fix the scope or install by hand.
 4. Backup: the command copies every changed live and snapshot file and the prior snapshot/manifest.json into backups/install-<UTC-stamp>/ preserving relative paths, creating the snapshot backup folder even for a fix that only adds new files.
 5. Apply only that fix: re-render only the affected files through the setup/init.sh upgrade path, never a blanket copy.
    The staged forge helpers are only there to run setup/init.sh and are excluded from the upgrade file set unless the fix selects them.
@@ -35,7 +37,9 @@ Runbook and checklist:
    On success it prints the backup path and the same one-line rollback command.
    Report both on the ticket and in the Installer bot channel.
 
-The installer never changes intake-policy.json, logs/ or the owner's bot folders under ~/.orca/bots/. It writes only the install lock under state/locks/ and its approval record under state/install-approvals/. The merge gate still uses the PR label merge-approved or the /merge comment; the install and merge approvals are separate.
+The installer never changes intake-policy.json, logs/ or the owner's bot folders under ~/.orca/bots/.
+It writes only the install lock under state/locks/ and its approval record under state/install-approvals/.
+The merge gate still uses the PR label merge-approved or the /merge comment; the install and merge approvals are separate.
 
 ## Intake pause and one-command update
 `orca-factory update` (or `setup/update.sh` from the template checkout) pauses new intake, waits for running work, takes the install lock and checks again, backs up the files the upgrade will change, runs `setup/init.sh upgrade`, runs `setup/doctor.sh` and turns intake back on.

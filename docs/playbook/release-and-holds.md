@@ -3,7 +3,8 @@
 ## Release rule, ops-only tickets, linear access, precheck codes
 - Releasing a child ticket from the idea lane to the factory takes TWO changes by the owner: remove plan-approval-required (that is the plan approval) AND add agent-ready.
   With plan-approval-required still on, intake never claims it, even with agent-ready present (excludedLabels).
-- Ops-only tickets: when the split contains a ticket that is not a code change (a console or infrastructure setting, a permission, an owner action), start its description with "[ops only]" in the split checklist ("- [ ] Title (size: XS) :: [ops only] what is done"). bin/idea-split.sh then creates it with needs-human as well as plan-approval-required, so neither intake nor triage wastes a run on it.
+- Ops-only tickets: when the split contains a ticket that is not a code change (a console or infrastructure setting, a permission, an owner action), start its description with "[ops only]" in the split checklist ("- [ ] Title (size: XS) :: [ops only] what is done").
+  bin/idea-split.sh then creates it with needs-human as well as plan-approval-required, so neither intake nor triage wastes a run on it.
   A triage worker that finds a ticket is not a code change labels it needs-human, comments why, releases the claim, and the issue returns to Todo; remove agent-ready from it so it is not reclaimed.
 - Linear access: every bot may read Linear with orca linear.
   Only Factory Lead writes to it (status, labels, comments, assignee, issues); other bots report to Factory Lead by reply or handoff.

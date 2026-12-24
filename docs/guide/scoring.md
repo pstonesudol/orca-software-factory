@@ -2,11 +2,13 @@
 
 ## Scoring (phase 1, advisory)
 
-`bin/score-pr.sh <PR>` scores one factory PR against the rubrics in `ofs/scorers/` (install them at `~/.orca/software-factory/scorers/`). Scores are advisory, judged by a different model family than the builder, and not yet benchmarked.
+`bin/score-pr.sh <PR>` scores one factory PR against the rubrics in `ofs/scorers/` (install them at `~/.orca/software-factory/scorers/`).
+Scores are advisory, judged by a different model family than the builder, and not yet benchmarked.
 A judge must be from a different known family than the builder and never from a provider in `forbiddenProviders`.
 The allowed judges come from `scoring.judgeModels` when that list is present; when it is absent, the values in `scoring.judgeFor` are allowed, or the script's built-in defaults when neither `scoring.families` nor `scoring.judgeFor` is set.
 A judge is never required to be listed in `models.spec-validator`.
-The script only reads GitHub and Linear and writes `logs/scores.jsonl`. Scoring is no longer manual only: when `scoring.enabled` is true and the repository's policy key is in `scoring.repositories`, `bin/finish.sh` starts the scorer in the background after the ticket is Done.
+The script only reads GitHub and Linear and writes `logs/scores.jsonl`.
+Scoring is no longer manual only: when `scoring.enabled` is true and the repository's policy key is in `scoring.repositories`, `bin/finish.sh` starts the scorer in the background after the ticket is Done.
 Every score line names the repository in a `repo` field.
 A per-repository, per-PR lock and a per-rubric check of `scores.jsonl` keep a repeated finish from scoring the same rubric twice on a PR, while a later run can still fill in a missing rubric.
 If one scorer has no usable judge, that scorer is recorded as failed with its reason in `logs/factory.jsonl` and writes no score line, while the other scorers still run.
@@ -38,6 +40,7 @@ Every metric carries `value`, `n`, `missing` and `reason` in JSON; a metric with
 Median and slowest tenth are p50 and p90 by nearest rank.
 On GitLab, updates from main have no equivalent (GitLab rebases instead of merging the base in) and the runner queue wait has no equivalent (merge request pipelines do not report a runner start time); both report no data rather than zero.
 Only GitLab's 403 on `/pipelines` (CI switched off) is treated as a refused read: the CI runs and wait metrics then report no data and say how many merged pull requests the refusal left out.
-Any other failed read exits 1 with the reason on stderr and no numbers on stdout; a bad argument exits 2. A full page of `--limit` fetched pull requests is reported as possibly truncated, because the list is ordered by creation date rather than merge date (so an older pull request merged inside the window can be missing); on GitLab a `--limit` above 100 is read across pages of 100 rather than cut off at one page.
+Any other failed read exits 1 with the reason on stderr and no numbers on stdout; a bad argument exits 2.
+A full page of `--limit` fetched pull requests is reported as possibly truncated, because the list is ordered by creation date rather than merge date (so an older pull request merged inside the window can be missing); on GitLab a `--limit` above 100 is read across pages of 100 rather than cut off at one page.
 An absent or unreadable `logs/factory.jsonl`, or one with no parseable JSON lines, makes the approval counts unknown; unparseable lines in an otherwise readable log (for example pretty-printed multi-line entries) are skipped and counted in the report.
 There is no sweep or automation for this report yet; run it by hand.

@@ -21,5 +21,6 @@ Install it at `~/.orca/software-factory/`:
 ## ofs/ folder
 
 `ofs/` describes this factory in the Open Factory Spec v0.1 format.
-It is documentation and a portability layer only: Orca runs the factory from `intake-policy.json`, the `SOUL.md` files, `PLAYBOOK.md` and the Orca automations, and nothing in Orca reads `ofs/`. It does not load in Warp Factories (Warp requires `v1alpha1` and rejects `0.1`).
+It is documentation and a portability layer only: Orca runs the factory from `intake-policy.json`, the `SOUL.md` files, `PLAYBOOK.md` and the Orca automations, and nothing in Orca reads `ofs/`.
+It does not load in Warp Factories (Warp requires `v1alpha1` and rejects `0.1`).
 See `ofs/README.md` for what was checked and what would have to change.

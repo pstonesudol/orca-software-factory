@@ -22,21 +22,29 @@ Set these exact ids:
 
 Pitfalls found in practice:
 
-- **Aliases drift.** Provider aliases such as `latest` or a bare family name point at the newest model of a family.
+- **Aliases drift.**
+  Provider aliases such as `latest` or a bare family name point at the newest model of a family.
   A bot set to an alias can report a newer model id than the one on your approved list, and the review is then refused.
   Always pick the full id, never the alias.
-- **The prefix is invisible to the bot.** A bot can only report `<model-name>`, not `<provider>/<model-name>`. Compare the part after the provider prefix, and read the real setting from Orca if you need proof.
-- **Duplicate entries.** The model list often shows the same model twice (an alias and a full id for the same model).
+- **The prefix is invisible to the bot.**
+  A bot can only report `<model-name>`, not `<provider>/<model-name>`.
+  Compare the part after the provider prefix, and read the real setting from Orca if you need proof.
+- **Duplicate entries.**
+  The model list often shows the same model twice (an alias and a full id for the same model).
   Only the ids in your policy are approved.
   Never use a metered or unapproved provider.
-- **Two bots with one name.** An old setup can leave two folders named Factory Lead in `~/.orca/bots`. Address bots by id (`orca bot list`), and delete the stale one.
-- **Read-only SOUL rule.** Template SOUL.md files say "change nothing until my owner says so".
+- **Two bots with one name.**
+  An old setup can leave two folders named Factory Lead in `~/.orca/bots`.
+  Address bots by id (`orca bot list`), and delete the stale one.
+- **Read-only SOUL rule.**
+  Template SOUL.md files say "change nothing until my owner says so".
   A bot with that rule asks you for approval even when Factory Lead says you approved, and then waits.
   Approve in the bot's chat, or write the permission into its SOUL.md.
 - **Models used by stage workers** come from `models.<role>` in the policy, not from the bot settings.
   Keep the two lists the same.
 
-Templates for every bot SOUL.md are in `bots/`. Fill `<Project Name>`, `<TEAM>` and `<github-owner>/<repo>`.
+Templates for every bot SOUL.md are in `bots/`.
+Fill `<Project Name>`, `<TEAM>` and `<github-owner>/<repo>`.
 
 ## Escalation bot permission
 
