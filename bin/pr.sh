@@ -117,7 +117,14 @@ if [ -n "$SHOT_BLOCK" ]; then
 fi
 git -C "$W" push -u origin "factory/$K" 2>&1 | tail -1
 CREATE_ERR="$TMP/pr-create-$$.err"
-URL=$(cr_create "$REPO_GH" "$BASE_BRANCH" "factory/$K" "$T" "$B" 2>"$CREATE_ERR" | tail -1)
+CREATE_RC=0
+CREATE_OUT=$(cr_create "$REPO_GH" "$BASE_BRANCH" "factory/$K" "$T" "$B" 2>"$CREATE_ERR") || CREATE_RC=$?
+if [ "$CREATE_RC" -ne 0 ]; then
+  REASON=$(tr '\n' ' ' < "$CREATE_ERR" 2>/dev/null | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
+  echo "could not open PR for $K: ${REASON:-cr_create failed}" >&2
+  exit 1
+fi
+URL=$(printf '%s\n' "$CREATE_OUT" | tail -1)
 [ -s "$CREATE_ERR" ] && cat "$CREATE_ERR" >&2
 echo "$URL"
 # Link the worktree to the GitLab merge request, the same way orca worktree set --pr links it to a GitHub PR (not wired

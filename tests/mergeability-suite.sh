@@ -97,6 +97,20 @@ ok "noise: the hint text is forwarded on stderr" "grep -q 'hint: gh detected an 
 ok "noise: the log records the stdout URL, not the hint" "grep -q 'PR opened https://github.com/acme/test-app/pull/1' '$SFT/logs/factory.jsonl' && ! grep -q 'PR opened hint:' '$SFT/logs/factory.jsonl'"
 ok "noise: claim advances to ci-wait" "[ \"\$(state_field ENG-5 stage)\" = ci-wait ]"
 
+echo "--- create-fail: a failed gh pr create exits nonzero and does not advance to ci-wait"
+W6=$(make_wt ENG-6 main)
+printf 'create fail\n' > "$W6/fail.txt"
+git -C "$W6" add fail.txt && git -C "$W6" commit -q -m "feat: failed pr create"
+"$B/claimctl.sh" claim ENG-6 || exit 1
+: > "$STUB_LOG"
+rc=0; STUB_PR_CREATE_FAIL=1 "$B/pr.sh" ENG-6 "feat: create fail (ENG-6)" "$T/body" > "$T/log/pr-fail.out" 2> "$T/log/pr-fail.err" || rc=$?
+ok "create-fail: pr.sh exits 1" "[ $rc = 1 ]"
+ok "create-fail: stdout has no PR URL" "! grep -q 'https://github.com/acme/test-app/pull/1' '$T/log/pr-fail.out'"
+ok "create-fail: stderr reports the error" "grep -q 'could not open PR for ENG-6' '$T/log/pr-fail.err' && grep -q 'HTTP 500 could not create pull request' '$T/log/pr-fail.err'"
+ok "create-fail: no PR opened log line" "! grep -q '\"issue\":\"ENG-6\".*PR opened' '$SFT/logs/factory.jsonl'"
+ok "create-fail: claim does not advance to ci-wait" "[ \"\$(state_field ENG-6 stage)\" != ci-wait ]"
+ok "create-fail: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-6' ]"
+
 echo "--- conflict: same line changed on main and the branch refuses and pushes nothing"
 W2=$(make_wt ENG-2 main)
 printf 'line one branch\nline two\n' > "$W2/a.txt"
