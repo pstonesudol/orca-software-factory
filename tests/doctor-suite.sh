@@ -420,7 +420,7 @@ done
 [ -z "$MISSING_MAP" ] || echo "  missing from the PLAYBOOK role to model map:$MISSING_MAP"
 ok "every policy model key is a row in the PLAYBOOK role to model map" "[ -z '$MISSING_MAP' ]"
 # shellcheck disable=SC2034 # used inside the eval'd ok() assertion
-ESC_LINE=$(grep 'Escalate to the escalation model once if a stage fails twice' "$D/docs/playbook/pipeline.md")
+ESC_LINE=$(grep -A1 'Escalate to the escalation model once if a stage fails twice' "$D/docs/playbook/pipeline.md" | tr '\n' ' ')
 ok "the playbook states a stage that fails twice escalates to the escalation model" "[ -n \"\$ESC_LINE\" ]"
 ok "the playbook escalation rule labels the ticket needs-human after the second failure" "printf '%s\n' \"\$ESC_LINE\" | grep -q 'needs-human'"
 ok "the playbook model map names models.escalation as the escalation target" "awk '/^## Model IDs/{f=1} f' '$PB' | grep -Fq 'models.escalation'"
