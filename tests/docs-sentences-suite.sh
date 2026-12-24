@@ -201,6 +201,20 @@ rc=0
 out="$(bash "$SCRIPT" --check "$T/listfence/nested.md" 2>&1)" || rc=$?
 ok "the rewritten nested-list fence fixture passes check" "[ $rc = 0 ] && [ -z \"\$out\" ]"
 
+echo "--- literal fences inside a top-level fence"
+mkdir -p "$T/topfence"
+printf '```markdown\n- ```\n  const message = "First. Second.";\n```\nAfter one. After two.\n' > "$T/topfence/literal.md"
+sed -n '1,4p' "$T/topfence/literal.md" > "$T/topfence/before.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/topfence/literal.md" 2>&1)" || rc=$?
+ok "a literal list fence inside a top-level fence does not close it and prose after it is reported" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'literal.md:5:' && ! printf '%s\n' \"\$out\" | grep -q 'literal.md:3:'"
+bash "$SCRIPT" --write "$T/topfence/literal.md"
+sed -n '1,4p' "$T/topfence/literal.md" > "$T/topfence/after.md"
+ok "the literal fence and JavaScript string in the top-level fence are unchanged by write" "cmp -s '$T/topfence/before.md' '$T/topfence/after.md' && grep -qx 'After two\.' '$T/topfence/literal.md'"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/topfence/literal.md" 2>&1)" || rc=$?
+ok "the rewritten top-level fence fixture passes check" "[ $rc = 0 ] && [ -z \"\$out\" ]"
+
 echo "--- raw HTML code blocks"
 printf '<pre>\nFirst. Second.\n</pre>\nAfter one. After two.\n' > "$T/htmlpre/pre.md"
 sed -n '1,3p' "$T/htmlpre/pre.md" > "$T/htmlpre/before-pre.md"

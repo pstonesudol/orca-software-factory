@@ -100,9 +100,38 @@ function dequote(t,   m) {
   return m
 }
 
+function quote_depth(s,   n) {
+  n = 0
+  while (match(s, /^[ \t]{0,3}> ?/)) {
+    s = substr(s, RSTART + RLENGTH)
+    n++
+  }
+  return n
+}
+
 function fence_scan(s, base,   t, lead, ch, n) {
   t = dequote(s)
   if (match(t, /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+/)) t = substr(t, RSTART + RLENGTH)
+  match(t, /^[ \t]*/)
+  lead = RLENGTH
+  if (lead > base + 3) return 0
+  t = substr(t, lead + 1)
+  ch = substr(t, 1, 1)
+  if (ch != "`" && ch != "~") return 0
+  n = 0
+  while (substr(t, 1, 1) == ch) {
+    n++
+    t = substr(t, 2)
+  }
+  if (n < 3) return 0
+  FCH = ch
+  FLEN = n
+  FREST = t
+  return 1
+}
+
+function fence_close_scan(s, base,   t, lead, ch, n) {
+  t = dequote(s)
   match(t, /^[ \t]*/)
   lead = RLENGTH
   if (lead > base + 3) return 0
@@ -227,7 +256,7 @@ function split_prose(content, out,   len, i, c, in_code, code_len, depth, start,
 
 function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen, mlen, indent, rest, base, cont_base, content, first_prefix, cont_prefix, n, line, k, rb, fence_container) {
   if (in_fence) {
-    if (fence_scan(raw, fence_base) && FCH == fence_ch && FLEN >= fence_len && FREST ~ /^[ \t]*$/) in_fence = 0
+    if (quote_depth(raw) == fence_quote && fence_close_scan(raw, fence_base) && FCH == fence_ch && FLEN >= fence_len && FREST ~ /^[ \t]*$/) in_fence = 0
     if (mode == "write") print raw
     return
   }
@@ -284,6 +313,7 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
     fence_ch = FCH
     fence_len = FLEN
     fence_base = fence_container
+    fence_quote = quote_depth(raw)
     if (mode == "write") print raw
     return
   }
@@ -354,6 +384,7 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
 
 BEGIN {
   in_fence = 0
+  fence_quote = 0
   in_table = 0
   in_raw_block = 0
   list_depth = 0
