@@ -36,6 +36,28 @@ rc=0
 out="$(bash "$SCRIPT" --check "$T/good/good.md" 2>&1)" || rc=$?
 ok "a correct file passes" "[ $rc = 0 ] && [ -z \"\$out\" ]"
 
+echo "--- sentence shapes"
+mkdir -p "$T/shapes"
+printf 'See docs/guide/cost.md. It is short.\n' > "$T/shapes/slash.md"
+printf '**Aliases drift.** Provider aliases point at the newest model.\n' > "$T/shapes/bold.md"
+printf 'Worktrees share ports. e2e suites run under the lock.\n' > "$T/shapes/lower.md"
+printf 'It exits 2. Exit 0 is fine.\n' > "$T/shapes/number.md"
+printf 'Run the stages. 3 spec-validator checks the plan.\n' > "$T/shapes/step.md"
+for name in slash bold lower number step; do
+  rc=0
+  out="$(bash "$SCRIPT" --check "$T/shapes/$name.md" 2>&1)" || rc=$?
+  ok "a two-sentence line with the $name shape is reported" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q '$name.md:1:'"
+done
+for name in slash bold lower number step; do
+  bash "$SCRIPT" --write "$T/shapes/$name.md"
+done
+rc=0
+out="$(bash "$SCRIPT" --check "$T"/shapes/*.md 2>&1)" || rc=$?
+ok "the rewritten shape fixtures pass check" "[ $rc = 0 ] && [ -z \"\$out\" ]"
+ok "a bold lead-in keeps its closing mark on the first line" "grep -qx '\*\*Aliases drift\.\*\*' '$T/shapes/bold.md'"
+ok "a lowercase next sentence starts on its own line" "grep -qx 'e2e suites run under the lock.' '$T/shapes/lower.md'"
+ok "a step-number sentence starts on its own line" "grep -qx '3 spec-validator checks the plan.' '$T/shapes/step.md'"
+
 cat > "$T/protected/protected.md" <<'EOF'
 # Heading. Another sentence.
 
@@ -49,6 +71,16 @@ Run `bin/run.sh <ISSUE> fix` and `echo one. Two` now.
 ```text
 Two sentences. Right here.
 ```
+
+> ```
+> Two sentences. Right here.
+> ```
+
+~~~
+Two sentences. Right here.
+~~~
+
+    Two sentences. Right here.
 
 - First item.
   Indented continuation sentence.

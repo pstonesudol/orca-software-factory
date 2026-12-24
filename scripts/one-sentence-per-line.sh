@@ -53,7 +53,33 @@ function is_rule(t,   compact) {
   return compact ~ /^[-*_]+$/
 }
 
-function split_prose(content, out,   len, i, c, in_code, depth, start, n, j, tok, core, lead, skip, rest) {
+function dequote(t,   m) {
+  m = t
+  while (match(m, /^[ \t]{0,3}> ?/)) m = substr(m, RSTART + RLENGTH)
+  return m
+}
+
+function fence_scan(s,   t, lead, ch, n) {
+  t = dequote(s)
+  match(t, /^[ \t]*/)
+  lead = RLENGTH
+  if (lead > 3) return 0
+  t = substr(t, lead + 1)
+  ch = substr(t, 1, 1)
+  if (ch != "`" && ch != "~") return 0
+  n = 0
+  while (substr(t, 1, 1) == ch) {
+    n++
+    t = substr(t, 2)
+  }
+  if (n < 3) return 0
+  FCH = ch
+  FLEN = n
+  FREST = t
+  return 1
+}
+
+function split_prose(content, out,   len, i, c, in_code, depth, start, n, j, k, tok, core, lead, skip, end) {
   len = length(content)
   in_code = 0
   depth = 0
@@ -76,29 +102,26 @@ function split_prose(content, out,   len, i, c, in_code, depth, start, n, j, tok
       }
     }
     if (!in_code && depth == 0 && (c == "." || c == "!" || c == "?") && i + 2 <= len) {
-      if (substr(content, i + 1, 1) == " " && substr(content, i + 2, 1) ~ /[A-Z`"(]/) {
-        skip = 0
-        if (c == ".") {
-          j = i - 1
-          while (j >= 1 && substr(content, j, 1) !~ /[ \t]/) j--
-          tok = substr(content, j + 1, i - j - 1)
-          core = tok
+      skip = 0
+      if (c == ".") {
+        j = i - 1
+        while (j >= 1 && substr(content, j, 1) !~ /[ \t]/) j--
+        tok = substr(content, j + 1, i - j - 1)
+        core = tok
+        lead = substr(core, 1, 1)
+        while (lead == "(" || lead == "[" || lead == "\"" || lead == "'" || lead == "*" || lead == "_") {
+          core = substr(core, 2)
           lead = substr(core, 1, 1)
-          while (lead == "(" || lead == "[" || lead == "\"" || lead == "'") {
-            core = substr(core, 2)
-            lead = substr(core, 1, 1)
-          }
-          if (core == "e.g" || core == "i.e" || core == "etc" || core == "vs" || core == "cf" || core == "approx" || core == "No") skip = 1
-          if (index(tok, "/") > 0) skip = 1
-          if (core ~ /^[0-9]+$/) skip = 1
-          rest = substr(content, i)
-          if (rest ~ /^\.(sh|md|json|tsv|txt|yml|jsonl)([^A-Za-z0-9_-]|$)/) skip = 1
         }
-        if (!skip) {
-          n++
-          out[n] = substr(content, start, i - start + 1)
-          start = i + 2
-        }
+        if (core == "e.g" || core == "i.e" || core == "etc" || core == "vs" || core == "cf" || core == "approx" || core == "No") skip = 1
+      }
+      j = i + 1
+      while (j <= len && substr(content, j, 1) ~ /[*_\"'\])]/) j++
+      if (!skip && j + 1 <= len && substr(content, j, 1) == " " && substr(content, j + 1, 1) !~ /[ \t]/) {
+        n++
+        end = j - 1
+        out[n] = substr(content, start, end - start + 1)
+        start = j + 1
       }
     }
   }
@@ -114,19 +137,26 @@ BEGIN {
 
 {
   raw = $0
-  trimmed = raw
-  sub(/^[ \t]+/, "", trimmed)
 
   if (in_fence) {
-    if (substr(trimmed, 1, 3) == "```") in_fence = 0
+    if (fence_scan(raw) && FCH == fence_ch && FLEN >= fence_len && FREST ~ /^[ \t]*$/) in_fence = 0
     if (mode == "write") print raw
     next
   }
-  if (substr(trimmed, 1, 3) == "```") {
+  if (fence_scan(raw)) {
     in_fence = 1
+    fence_ch = FCH
+    fence_len = FLEN
     if (mode == "write") print raw
     next
   }
+  if (raw ~ /^(    |\t)/) {
+    if (mode == "write") print raw
+    next
+  }
+
+  trimmed = raw
+  sub(/^[ \t]+/, "", trimmed)
   if (trimmed == "" || substr(trimmed, 1, 1) == "#" || substr(trimmed, 1, 1) == "|" || substr(trimmed, 1, 1) == "<" || trimmed ~ /^\[[^][]*\]:/ || is_rule(trimmed)) {
     if (mode == "write") print raw
     next
