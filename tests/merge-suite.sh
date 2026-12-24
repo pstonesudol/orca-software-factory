@@ -663,6 +663,7 @@ rc=$(run)
 ok "bot merging off, green and reviewed: parks as ready, exit 5, no merge" "[ $rc = 5 ] && grep -q 'awaiting approval' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
 ok "it tells the owner to merge it by hand (not to approve a bot merge)" "grep -q 'ready for the owner to merge' '$STUB_LOG' && ! grep -q 'policy forbids' '$T/out'"
 ok "the claim is parked at awaiting-approval" "[ \"\$(jq -r .stage '$SF/state/claims/test-app/ENG-1/state.json')\" = awaiting-approval ]"
+ok "no merge-queue entry is left behind after the approval stop" "[ ! -e '$SF/state/merge-queue/test-app-5.json' ]"
 ok "Linear asks for manual merge only" "grep -q 'linear comment add .*ready for manual merge' '$STUB_LOG' && ! grep -E 'linear comment add .*merge-approved|linear comment add .*/merge' '$STUB_LOG'"
 export STUB_APPROVED=1
 ok "approval signal exists" "'$SF/bin/approval.sh' ENG-1 5 | grep -q merge-approved"
@@ -697,6 +698,7 @@ set_repo_pol '.merge.allowBotMerge=true | .merge.mode="onApproval" | .repositori
 fresh_claim
 rc=$(DRY_MERGE=1 STUB_APPROVED=1 run)
 ok "repository allowBotMerge true with global true: approved PR reaches the merge step" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && grep -q 'pr update-branch' '$STUB_LOG'"
+ok "no merge-queue entry is left behind after a DRY_MERGE run" "[ ! -e '$SF/state/merge-queue/test-app-5.json' ]"
 
 # false with global true: builds, reviews and readies the PR, then stops for manual merge
 set_repo_pol '.merge.allowBotMerge=true | .merge.mode="onApproval" | .repositories["Test App"].allowBotMerge=false'

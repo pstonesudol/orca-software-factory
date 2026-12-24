@@ -15,6 +15,7 @@
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/diff-checks.sh" || exit 2
 . "$(dirname "$0")/approval-diff.sh" || exit 2
+. "$(dirname "$0")/merge-queue.sh" || exit 2
 K=$1; PR=$2; SUBJ=$3; R=$REPO_GH; B="$SF/bin"
 # Include this process's PID in every lock owner name: a second merge.sh for the same ticket that takes over a stale lock
 # (for example after a long sleep) gets a different owner, so the old process can neither refresh nor release the new
@@ -29,7 +30,7 @@ if [ $rc -ne 0 ]; then
 fi
 "$B/lock.sh" acquire "pr-$PR" "$PR_LOCK_OWNER" 90 || { echo "PR $PR is locked: $(cat "$(lock_dir "pr-$PR")/owner.json")"; "$B/claimctl.sh" unlock "$K" "$CLAIM_LOCK_OWNER"; exit 3; }
 HAVE_Q=0
-cleanup() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$TMP/reviewwait-$$.out" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; "$B/lock.sh" release "pr-$PR" "$PR_LOCK_OWNER"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue "$QUEUE_LOCK_OWNER"; "$B/claimctl.sh" unlock "$K" "$CLAIM_LOCK_OWNER"; }
+cleanup() { mq_remove "$K" "$PR"; rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$TMP/reviewwait-$$.out" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; "$B/lock.sh" release "pr-$PR" "$PR_LOCK_OWNER"; [ "$HAVE_Q" = 1 ] && "$B/lock.sh" release merge-queue "$QUEUE_LOCK_OWNER"; "$B/claimctl.sh" unlock "$K" "$CLAIM_LOCK_OWNER"; }
 trap cleanup EXIT
 # True only while this process still owns the per-ticket claim lock. A stale claim lock can be taken over during a long
 # wait, after which this process must neither write claim state nor remove the new holder's lock.
@@ -456,14 +457,55 @@ fi
 # the claim over and release it at its hard cap while the merge still waits for the queue. The merge-queue lock's 90
 # minute stale age is only for crash recovery: every wait round refreshes it well within that age, including each
 # 180 minute preMergeStatus wait, so it cannot expire during a live merge.
-end=$(( $(now_epoch) + 300*60 ))
-until "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 90; do
+MQ_READY_SINCE=$(jq -r '.awaitingSince // .reviewPostedAt // .stageStartedAt // empty' "$(claim_dir "$K")/state.json" 2>/dev/null)
+mq_register "$K" "$PR" "$MQ_READY_SINCE"
+MQ_READY_SINCE="$MQ_REGISTERED_READY"
+MQ_SELF_ID=$(mq_id "$K" "$PR")
+# Resolve merge.queue.maxPassOvers once in this process (logging a bad value at most once); mq_next inherits the value.
+# shellcheck disable=SC2034 # read by mq_next in the command-substitution subshells below
+MQ_MAX_PASS_OVERS=$(mq_max_pass_overs)
+MQ_WAIT_MIN=${FACTORY_MERGE_QUEUE_WAIT_MINUTES:-300}
+[[ "$MQ_WAIT_MIN" =~ ^[0-9]+$ ]] || MQ_WAIT_MIN=300
+MQ_REFRESH_SEC=${MQ_REFRESH_SEC:-60}
+[[ "$MQ_REFRESH_SEC" =~ ^[0-9]+$ ]] || MQ_REFRESH_SEC=60
+MQ_LAST_REFRESH=0
+end=$(( $(now_epoch) + MQ_WAIT_MIN*60 ))
+while :; do
   refresh_locks
   "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
+  mq_touch "$K" "$PR" 2>/dev/null || true
+  mq_prune 2>/dev/null || true
+  if [ -z "$(mq_live_others "$K" "$PR")" ]; then
+    # Lone waiter (or every other entry is stale): try the lock with no forge fact read, keeping the fast path unchanged.
+    if "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 90; then HAVE_Q=1; break; fi
+    # Someone else holds the lock without a live entry (for example an older waiter or an external holder):
+    # still refresh facts so a new conflict leaves at once, but do not compute order since there are no peers.
+    now=$(now_epoch)
+    if [ $(( now - MQ_LAST_REFRESH )) -ge "$MQ_REFRESH_SEC" ]; then
+      mq_refresh "$K" "$PR"
+      MQ_LAST_REFRESH=$(now_epoch)
+      MQ_STATE=$(jq -r '.mergeState // empty' "$(mq_dir)/$MQ_SELF_ID.json" 2>/dev/null)
+      [ "$MQ_STATE" = conflict ] && fail "merge conflicts with $BASE_BRANCH, remediation needed" 4
+    fi
+  else
+    now=$(now_epoch)
+    if [ $(( now - MQ_LAST_REFRESH )) -ge "$MQ_REFRESH_SEC" ]; then
+      mq_refresh "$K" "$PR"
+      MQ_LAST_REFRESH=$(now_epoch)
+      MQ_STATE=$(jq -r '.mergeState // empty' "$(mq_dir)/$MQ_SELF_ID.json" 2>/dev/null)
+      [ "$MQ_STATE" = conflict ] && fail "merge conflicts with $BASE_BRANCH, remediation needed" 4
+    fi
+    if [ "$(mq_next)" = "$MQ_SELF_ID" ]; then
+      if "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 90; then HAVE_Q=1; break; fi
+    fi
+  fi
   [ "$(now_epoch)" -ge "$end" ] && fail "merge queue wait timeout"
   sleep 20
 done
-HAVE_Q=1
+if ! mq_record_turn "$MQ_SELF_ID" "$PR" "$MQ_READY_SINCE"; then
+  log "$K" merge "could not record merge queue turn"
+fi
+mq_status_merging "$K" "$PR"
 "$B/claimctl.sh" set-stage "$K" merging
 wait_ci || fail "CI not green before update: $WAIT_CI_MSG"
 UBS=$(cr_update_from_base "$R" "$PR"); ubs_rc=$?
