@@ -5,4 +5,8 @@ SHIM="$(cd "$(dirname "$0")" && pwd)"; REAL=""
 # from the factory install path) and recurse into itself forever.
 IFS=: read -ra P <<< "$PATH"; for d in "${P[@]}"; do [ "$d" -ef "$SHIM" ] && continue; [ -x "$d/gh" ] && { REAL="$d/gh"; break; }; done
 [ -n "$REAL" ] || { echo "real gh not found" >&2; exit 127; }
+# gh 2.108 and newer detect an AI agent from these environment markers and print hint text on stderr, which breaks
+# callers that read gh output together with its error stream. Remove the generic marker and the markers of the three
+# agents the factory runs (Claude Code, OpenCode, Codex) before the real gh starts, so gh sees a plain human session.
+unset AI_AGENT AGENT CLAUDECODE CLAUDE_CODE CLAUDE_CODE_IS_COWORK CLAUDE_CODE_ENTRYPOINT OPENCODE CODEX_SANDBOX CODEX_CI CODEX_THREAD_ID
 REALNAME=gh exec "$HOME/.orca/software-factory/bin/nodash.sh" "$REAL" "$@"

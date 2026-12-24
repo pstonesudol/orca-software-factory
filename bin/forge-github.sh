@@ -99,10 +99,13 @@ forge_github_checks() { # REPO NUM -> [{name,state: pass|fail|pending|other,queu
   # This is the merge gate (bin/merge.sh), so it uses exactly the call and the result list merge.sh used before this layer
   # existed: gh pr view --json statusCheckRollup (not "gh pr checks", which removes older duplicate check runs for the
   # same name that statusCheckRollup still lists, and buckets ACTION_REQUIRED as a failure instead of leaving it for
-  # wait_ci to wait out). pass: conclusion SUCCESS. fail: the three results that already made wait_ci fail fast (FAILURE,
-  # CANCELLED, TIMED_OUT). pending: no conclusion yet (still running or queued). other: every other terminal conclusion
-  # (ACTION_REQUIRED, NEUTRAL, SKIPPED, STALE, ...), which checks_ok treats the same as pending (not a pass, not a
-  # fail-fast), exactly like the old code's "loop until timeout" fallback for anything that was not literally SUCCESS.
+  # wait_ci to wait out). pass: conclusion SUCCESS. fail: the terminal results that already made wait_ci fail fast
+  # (FAILURE, CANCELLED, TIMED_OUT, and ERROR from a commit status). pending: no conclusion yet (still running or
+  # queued), an in progress check run whose conclusion is an empty string, or a pending commit status. other: every
+  # other terminal conclusion (ACTION_REQUIRED, NEUTRAL, SKIPPED, STALE, ...), which checks_ok treats the same as
+  # pending (not a pass, not a fail-fast), exactly like the old code's "loop until timeout" fallback for anything that
+  # was not literally SUCCESS. A StatusContext entry (a commit status, not a check run) has no conclusion or status:
+  # its result is in .state, so read the first non-null, non-empty of conclusion, status and state.
   # queued is true only when the run is waiting for a machine (status QUEUED or REQUESTED): IN_PROGRESS, WAITING,
   # PENDING, EXPECTED and a null status stay queued false, because WAITING is a deployment or environment gate and a
   # commit status's PENDING cannot be told apart from running, so neither counts as a machine wait.
@@ -111,11 +114,24 @@ forge_github_checks() { # REPO NUM -> [{name,state: pass|fail|pending|other,queu
   # zero timestamp "0001-01-01T00:00:00Z" for fields it has not set (completedAt on an unfinished check run), so the
   # zero value is treated as missing, never as a real time.
   gh pr view "$2" -R "$1" --json statusCheckRollup --jq \
-    '[.statusCheckRollup[] | {name: (.name // .context // "?"), state: ((.conclusion // .status) as $v |
+    '[.statusCheckRollup[] | {name: (.name // .context // "?"), state: (([.conclusion, .status, .state] | map(select(. != null and . != "")) | .[0]) as $v |
       if $v=="SUCCESS" then "pass"
-      elif ($v=="FAILURE" or $v=="CANCELLED" or $v=="TIMED_OUT") then "fail"
+      elif ($v=="FAILURE" or $v=="CANCELLED" or $v=="TIMED_OUT" or $v=="ERROR") then "fail"
       elif ($v==null or $v=="IN_PROGRESS" or $v=="QUEUED" or $v=="PENDING" or $v=="WAITING" or $v=="REQUESTED" or $v=="EXPECTED") then "pending"
       else "other" end), queued: ((.conclusion // .status) as $v | $v=="QUEUED" or $v=="REQUESTED"), at: ([.startedAt, .createdAt] | map(select(. != null and . != "" and . != "0001-01-01T00:00:00Z")) | first // null)}]'
+}
+
+forge_github_commit_status() { # REPO SHA CONTEXT -> pass|fail|pending|none
+  local raw rc out
+  raw=$(gh api "repos/$1/commits/$2/status"); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  out=$(printf '%s' "$raw" | jq -r --arg c "$3" '
+    ([.statuses[]? | select(.context == $c) | .state] | last) as $s |
+    if $s == null then "none"
+    elif $s == "success" then "pass"
+    elif ($s == "failure" or $s == "error") then "fail"
+    else "pending" end') || return 1
+  printf '%s\n' "$out"
 }
 
 forge_github_diff() { gh pr diff "$2" -R "$1"; }
@@ -362,8 +378,8 @@ forge_github_update_from_base() { # REPO NUM -> prints updated or conflict on ex
 }
 
 # EXPECTED_HEAD_SHA is required, not optional: it is the exact commit bin/merge.sh already verified clean, reviewed and
-# approved, never read fresh here, and gh's own --match-head-commit refuses the merge if the head has moved since.
-# Keep gh's exit code: piping straight into tail would report tail's own 0 and hide a refused merge from bin/merge.sh.
+# preMergeStatus-gated, never read fresh here, and gh's own --match-head-commit refuses the merge if the head has moved
+# since. Keep gh's exit code: piping straight into tail would report tail's own 0 and hide a refused merge from bin/merge.sh.
 forge_github_squash_merge() { # REPO NUM SUBJECT BODY EXPECTED_HEAD_SHA
   local sha="${5:-}" out rc
   if ! [[ "$sha" =~ ^[0-9a-f]+$ ]]; then

@@ -117,6 +117,15 @@ case "$*" in
     [ -n "$AJ" ] || AJ='[{"activity_type":"push","after":"abc123","timestamp":"2026-01-02T00:00:00Z"}]'
     if [ -n "$JQEXPR" ]; then echo "$AJ" | jq -r "$JQEXPR"; else echo "$AJ"; fi
     exit 0;;
+  "api repos/acme/repo/commits/abc123/status")
+    [ "$STUB_COMMIT_STATUS_FAIL" = 1 ] && { echo "stub commit status failure" >&2; exit 1; }
+    S="$STUB_COMMIT_STATUS_STATE"
+    if [ -n "$S" ]; then
+      echo '{"state":"'"$S"'","statuses":[{"context":"tests macOS","state":"'"$S"'"},{"context":"other","state":"success"}]}'
+    else
+      echo '{"state":"pending","statuses":[{"context":"other","state":"success"}]}'
+    fi
+    exit 0;;
   "api repos/acme/repo/commits/abc123 "*)
     echo "1999-01-01T00:00:00Z"; exit 0;;
   "api graphql "*) echo 2; exit 0;;
@@ -182,6 +191,24 @@ STUB_CHECKS_JSON='[{"name":"build","conclusion":"SUCCESS"},{"name":"test","concl
 OUT=$(STUB_CHECKS_JSON="$STUB_CHECKS_JSON" run 'cr_checks acme/repo 5')
 ok "cr_checks returns [{name,state}] with state pass or fail" "echo \"\$OUT\" | jq -e '.[0].name==\"build\" and .[0].state==\"pass\" and .[1].name==\"test\" and .[1].state==\"fail\"' >/dev/null"
 ok "cr_checks uses statusCheckRollup, not gh pr checks" "grep -q 'statusCheckRollup' '$STUB_LOG' && ! grep -q '^gh pr checks' '$STUB_LOG'"
+OUT=$(STUB_CHECKS_JSON='[{"context":"tests macOS","state":"SUCCESS"},{"context":"lint","state":"FAILURE"},{"context":"old","state":"ERROR"},{"context":"queued","state":"PENDING"}]' run 'cr_checks acme/repo 5')
+ok "cr_checks reads a commit status entry from .state (pass, fail, fail for ERROR, pending)" "echo \"\$OUT\" | jq -e '.[0].name==\"tests macOS\" and .[0].state==\"pass\" and .[1].name==\"lint\" and .[1].state==\"fail\" and .[2].name==\"old\" and .[2].state==\"fail\" and .[3].name==\"queued\" and .[3].state==\"pending\"' >/dev/null"
+OUT=$(STUB_CHECKS_JSON='[{"name":"build","conclusion":"","status":"IN_PROGRESS"}]' run 'cr_checks acme/repo 5')
+ok "an in progress check run with an empty conclusion is pending, not other" "echo \"\$OUT\" | jq -e '.[0].name==\"build\" and .[0].state==\"pending\"' >/dev/null"
+OUT=$(STUB_CHECKS_JSON='[{"name":"build","conclusion":"SUCCESS","status":"COMPLETED"}]' run 'cr_checks acme/repo 5')
+ok "a completed successful check run still reads pass from conclusion" "echo \"\$OUT\" | jq -e '.[0].state==\"pass\"' >/dev/null"
+OUT=$(STUB_COMMIT_STATUS_STATE=success run 'cr_commit_status acme/repo abc123 "tests macOS"')
+ok "cr_commit_status maps a success status for the context to pass" "[ \"\$OUT\" = pass ] && grep -q '^gh api repos/acme/repo/commits/abc123/status' '$STUB_LOG'"
+OUT=$(STUB_COMMIT_STATUS_STATE=failure run 'cr_commit_status acme/repo abc123 "tests macOS"')
+ok "cr_commit_status maps failure to fail" "[ \"\$OUT\" = fail ]"
+OUT=$(STUB_COMMIT_STATUS_STATE=error run 'cr_commit_status acme/repo abc123 "tests macOS"')
+ok "cr_commit_status maps error (cancelled or GitHub error) to fail" "[ \"\$OUT\" = fail ]"
+OUT=$(STUB_COMMIT_STATUS_STATE=pending run 'cr_commit_status acme/repo abc123 "tests macOS"')
+ok "cr_commit_status maps pending to pending" "[ \"\$OUT\" = pending ]"
+OUT=$(run 'cr_commit_status acme/repo abc123 "tests macOS"')
+ok "cr_commit_status returns none when the context has no status on the commit" "[ \"\$OUT\" = none ]"
+rc=0; STUB_COMMIT_STATUS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_commit_status acme/repo abc123 x" >/dev/null 2>"$T/err" || rc=$?
+ok "cr_commit_status propagates a failed gh call" "[ $rc -ne 0 ]"
 STUB_CHECKS_JSON='[{"name":"build","conclusion":"SUCCESS","completedAt":"2026-12-22T10:05:00Z","startedAt":"2026-12-22T10:00:00Z"},{"name":"test","conclusion":"FAILURE","completedAt":"2026-12-22T10:02:00Z","startedAt":"2026-12-22T10:01:00Z"},{"name":"unfinished","status":"IN_PROGRESS","completedAt":"0001-01-01T00:00:00Z","startedAt":"2026-12-22T10:03:00Z"},{"name":"queued","status":"QUEUED","createdAt":"2026-12-22T10:04:00Z"},{"name":"unknown","status":"QUEUED"}]'
 OUT=$(STUB_CHECKS_JSON="$STUB_CHECKS_JSON" run 'cr_checks acme/repo 5')
 ok "cr_checks carries at from when the run started (startedAt, then createdAt), not completedAt, ignores the zero timestamp, and is null when none is present" "echo \"\$OUT\" | jq -e '.[0].at==\"2026-12-22T10:00:00Z\" and .[1].at==\"2026-12-22T10:01:00Z\" and .[2].name==\"unfinished\" and .[2].at==\"2026-12-22T10:03:00Z\" and .[3].at==\"2026-12-22T10:04:00Z\" and .[4].name==\"unknown\" and .[4].at==null' >/dev/null"
@@ -271,6 +298,12 @@ echo "--- writes reach gh normally"
 bash -c ". '$D/bin/forge.sh'; cr_comment acme/repo 5 --body hi; cr_label_add acme/repo 5 bug; cr_label_swap acme/repo 5 waiting approved; cr_squash_merge acme/repo 5 subj body abc123def" >/dev/null 2>&1
 ok "writes go through when FORGE_READONLY is unset" "[ -e '$STUB_LOG.write' ] && [ \"\$(wc -l < '$STUB_LOG.write' | tr -d ' ')\" = 4 ]"
 ok "cr_label_swap sends one gh call carrying both flags" "grep -q -- 'pr edit 5 -R acme/repo --add-label waiting --remove-label approved' '$STUB_LOG'"
+: > "$STUB_LOG"
+bash -c ". '$D/bin/forge.sh'; cr_squash_merge acme/repo 5 subj body deadbeef" >/dev/null 2>&1
+ok "cr_squash_merge pins the GitHub merge with --match-head-commit when an expected head is given" "grep -q -- 'gh pr merge 5 -R acme/repo --squash --subject subj --body body --match-head-commit deadbeef' '$STUB_LOG'"
+: > "$STUB_LOG"
+rc=0; bash -c ". '$D/bin/forge.sh'; cr_squash_merge acme/repo 5 subj body" >/dev/null 2>&1 || rc=$?
+ok "cr_squash_merge refuses a missing expected head without calling gh" "[ $rc = 2 ] && [ ! -s '$STUB_LOG' ]"
 
 echo "--- FORGE_READONLY guard"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.write"

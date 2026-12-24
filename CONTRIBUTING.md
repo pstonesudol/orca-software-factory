@@ -28,17 +28,17 @@ There are no build steps and no package installs for this repository. It is shel
 
 Run these from the repository root. They mirror the `.github/workflows/ci.yml` jobs.
 
-CI tests pull requests on Linux and every push to `main` on macOS, with the same suite shard jobs and required `tests` check. Each suite shard job runs the script syntax check as its first step, so it runs on both systems. The `formula` job is the exception: Homebrew is macOS only, so it runs on `macos-latest` for pull requests too. It builds the release archive locally, generates the formula with `scripts/brew-formula.sh`, taps a temporary local tap to install it and runs `brew test`; `tests/brew-formula-suite.sh` covers the generator and the job shape. Scripts and suites must therefore work with macOS bash 3.2 and BSD tools and with the Linux tools: `date` and `stat` take different options, so use `iso_to_epoch` from `bin/lib.sh` in scripts and the helpers in `tests/portable.sh` in suites. Run the suites you change on a Mac before you open the pull request, because CI finds a macOS-only problem only after the merge.
+CI tests every push to a pull request and every push to `main` on Linux, with the four suite shard jobs and the required `tests` check. The full macOS suite run happens before a merge instead: `ci-macos.yml` starts only when a pull request gets the `ci: macos` label, which `bin/merge.sh` adds inside the merge queue lock after updating the branch, and it posts the result as the commit status `tests macOS` on the pull request head. A push to an unapproved pull request therefore starts no full macOS suite run. Each suite shard job in both workflows runs the script syntax check as its first step. The `formula` job is the one job that still uses a macOS runner on a pull request push, because Homebrew is macOS only: it runs on `macos-latest` for pull requests too. It builds the release archive locally, generates the formula with `scripts/brew-formula.sh`, taps a temporary local tap to install it and runs `brew test`; `tests/brew-formula-suite.sh` covers the generator and the job shape. Scripts and suites must therefore work with macOS bash 3.2 and BSD tools and with the Linux tools: `date` and `stat` take different options, so use `iso_to_epoch` from `bin/lib.sh` in scripts and the helpers in `tests/portable.sh` in suites. Run the suites you change on a Mac before you open the pull request, because Linux CI cannot find a macOS-only problem.
 
 ```bash
-# 1. Syntax-check every script (first step of the ci.yml "suites" jobs)
+# 1. Syntax-check every script (first step of the ci.yml and ci-macos.yml "suites" jobs)
 for f in setup/*.sh tests/*.sh prechecks/*.sh bin/*.sh shim/* scripts/*.sh automations/*.sh docs/assets/*.sh; do bash -n "$f"; done
 
-# 2. Run every test suite (ci.yml "suites" jobs, full serial loop)
+# 2. Run every test suite (ci.yml "suites" jobs, full serial loop; ci-macos.yml runs the same shards on macOS)
 shopt -s nullglob
 for s in tests/*-suite.sh; do bash "$s"; done
 
-# 3. shellcheck (ci.yml "lint" job)
+# 3. shellcheck (ci.yml "lint" job, which also lints ci-macos.yml through actionlint below)
 docker run --rm -v "$PWD:/mnt:ro" -w /mnt \
   koalaman/shellcheck:v0.11.0 -S warning \
   automations/*.sh bin/*.sh docs/assets/*.sh prechecks/*.sh setup/*.sh \

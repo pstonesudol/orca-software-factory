@@ -1,5 +1,5 @@
 #!/bin/bash
-# claimctl.sh unblocked KEY | claim KEY | lock KEY | unlock KEY | set-stage KEY STAGE [DISPATCH_ID] | heartbeat KEY | set-field KEY NAME VALUE | set-json KEY NAME JSON | release KEY STAGE [FACTORY_RELEASE_REASON] | active [impl|idea|all] [--summary] | held [impl|idea|all] | show KEY | skip KEY
+# claimctl.sh unblocked KEY | claim KEY | lock KEY | unlock KEY [OWNER] | set-stage KEY STAGE [DISPATCH_ID] | heartbeat KEY | set-field KEY NAME VALUE | set-json KEY NAME JSON | release KEY STAGE [FACTORY_RELEASE_REASON] | active [impl|idea|all] [--summary] | held [impl|idea|all] | show KEY | skip KEY
 . "$(dirname "$0")/lib.sh"
 . "$SF/bin/blockers.sh"
 cmd=$1; K=$2
@@ -153,7 +153,7 @@ case $cmd in
   CLAIM_LOCK_OWNER="${CLAIM_LOCK_OWNER:-claimctl-$$}"
   "$(dirname "$0")/lock.sh" acquire "claim-$PROJECT_SLUG-$K" "$CLAIM_LOCK_OWNER" 90;;
  unlock)
-  "$(dirname "$0")/lock.sh" release "claim-$PROJECT_SLUG-$K";;
+  "$(dirname "$0")/lock.sh" release "claim-$PROJECT_SLUG-$K" "${3:-}";;
  set-stage)
   F="$(claim_dir "$K")/state.json"; [ -f "$F" ] || { echo "no claim $K" >&2; exit 1; }
   NEW_D="${4:-}"

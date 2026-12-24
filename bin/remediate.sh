@@ -204,21 +204,24 @@ ask_owner() {
     echo "could not ask the owner for $k: notification delivery failed, will retry next sweep"
   fi
 }
+LIST_ERR=$(mktemp "${TMPDIR:-/tmp}/remediate-list.XXXXXX")
 LIST_RC=0
 if [ "$FORGE" = gitlab ]; then
   # forge_gitlab_list treats --limit as a single-page cap, not a total count: omit it so every page of open
   # merge requests is read, the same split prechecks/precheck-health.sh uses.
-  RAW=$(retry cr_list "$REPO_GH" number,headBranch,labels,mergeable,title --state open 2>&1) || LIST_RC=$?
+  RAW=$(retry cr_list "$REPO_GH" number,headBranch,labels,mergeable,title --state open 2>"$LIST_ERR") || LIST_RC=$?
 else
-  RAW=$(retry cr_list "$REPO_GH" number,headBranch,labels,mergeable,title --state open --limit 100 2>&1) || LIST_RC=$?
+  RAW=$(retry cr_list "$REPO_GH" number,headBranch,labels,mergeable,title --state open --limit 100 2>"$LIST_ERR") || LIST_RC=$?
 fi
+LIST_ERR_TEXT=$(cat "$LIST_ERR" 2>/dev/null)
+rm -f "$LIST_ERR"
 if [ "$LIST_RC" -ne 0 ]; then
-  REASON="could not list open pull requests for $REPO_GH: $(printf '%s' "$RAW" | head -c 300 | tr '\n' ' ')"
+  REASON="could not list open pull requests for $REPO_GH: $(printf '%s' "$LIST_ERR_TEXT" | head -c 300 | tr '\n' ' ')"
   echo "skip: $REASON"; log "" remediate "$REASON"
   exit 0
 fi
 if ! printf '%s' "$RAW" | jq -e 'type=="array"' >/dev/null 2>&1; then
-  REASON="pull request list for $REPO_GH is not an array"
+  REASON="pull request list for $REPO_GH is not an array: $(printf '%s' "$RAW" | head -c 200 | tr '\n' ' ')"
   echo "skip: $REASON"; log "" remediate "$REASON"
   exit 0
 fi
