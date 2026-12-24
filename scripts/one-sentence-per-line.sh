@@ -116,7 +116,7 @@ function split_prose(content, out,   len, i, c, in_code, depth, start, n, j, k, 
         if (core == "e.g" || core == "i.e" || core == "etc" || core == "vs" || core == "cf" || core == "approx" || core == "No") skip = 1
       }
       j = i + 1
-      while (j <= len && substr(content, j, 1) ~ /[*_\"'\])]/) j++
+      while (j <= len && substr(content, j, 1) ~ /[]*_"')]/) j++
       if (!skip && j + 1 <= len && substr(content, j, 1) == " " && substr(content, j + 1, 1) !~ /[ \t]/) {
         n++
         end = j - 1
