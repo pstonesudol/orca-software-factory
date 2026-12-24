@@ -1032,6 +1032,13 @@ ensure_watch_label() {
 }
 # Effective merge.reviewWait object for the current repository, or empty when unset (per-repository override wins).
 review_wait() { repo_value '.reviewWait // $policy.merge.reviewWait // empty'; }
+# Optional pre-merge commit status gate: the context that must pass on the exact commit being merged (absent or empty
+# means no gate), the pull request label that starts that run (default ci: macos), and the total wait in minutes for the
+# status to pass (default 180, covering a one hour macOS queue plus the run). All are per repository, so a repository
+# without the gate keeps merging unchanged.
+pre_merge_status() { repo_value '.preMergeStatus // empty'; }
+pre_merge_status_label() { repo_value '.preMergeStatusLabel | if type=="string" and length>0 then . else "ci: macos" end'; }
+pre_merge_status_wait_minutes() { repo_value '.preMergeStatusWaitMinutes | if type=="number" and .>=1 and .==floor then . else 180 end'; }
 # The default approval command is per forge: GitLab's "/merge" note is a built-in quick action that merges on its own,
 # so a GitLab repository without an explicit command falls back to a plain word instead of GitHub's "/merge" default.
 # The command can be overridden per repository (repositories[name].approval.command), per forge
