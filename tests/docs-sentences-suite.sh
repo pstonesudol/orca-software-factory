@@ -399,6 +399,17 @@ bash "$SCRIPT" --write "$T/listfencequote/code.md"
 sed -n '1,6p' "$T/listfencequote/code.md" > "$T/listfencequote/after.md"
 ok "a list item fence with a quoted code line is unchanged by write" "cmp -s '$T/listfencequote/before.md' '$T/listfencequote/after.md' && grep -qx 'After two\.' '$T/listfencequote/code.md'"
 
+echo "--- inline code spans wrapped across lines"
+mkdir -p "$T/spans"
+printf 'See `foo\nbar` now. Second one. Third `x`.\n' > "$T/spans/span.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/spans/span.md" 2>&1)" || rc=$?
+ok "a code span wrapped across lines protects the first line and checks the second" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'span.md:2:' && ! printf '%s\n' \"\$out\" | grep -q 'span.md:1:'"
+bash "$SCRIPT" --write "$T/spans/span.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/spans/span.md" 2>&1)" || rc=$?
+ok "the wrapped code span fixture passes check after write" "[ $rc = 0 ] && [ -z \"\$out\" ] && grep -qx 'bar\` now\.' '$T/spans/span.md' && grep -qx 'Second one\.' '$T/spans/span.md' && grep -qx 'Third \`x\`\.' '$T/spans/span.md'"
+
 echo "--- marker-leading sentences"
 printf 'Run the stages. 3. Then check. Also this. - not a list. Heading next. # tag.\n' > "$T/markers/markers.md"
 bash "$SCRIPT" --write "$T/markers/markers.md"

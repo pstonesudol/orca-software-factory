@@ -216,8 +216,8 @@ function unsafe_start(s) {
 
 function split_prose(content, out,   len, i, c, in_code, code_len, depth, start, n, j, k, tok, core, lead, skip, end, q, allow, run) {
   len = length(content)
-  in_code = 0
-  code_len = 0
+  in_code = span_code
+  code_len = span_len
   depth = 0
   start = 1
   n = 0
@@ -281,6 +281,8 @@ function split_prose(content, out,   len, i, c, in_code, code_len, depth, start,
   }
   n++
   out[n] = substr(content, start)
+  span_code = in_code
+  span_len = code_len
   return n
 }
 
@@ -323,6 +325,8 @@ function emit_tail_prose(raw, endpos, tail,   content, prefix_text, n, out, k, l
 function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen, mlen, indent, rest, base, cont_base, content, first_prefix, cont_prefix, n, line, k, rb, fence_container, qdepth, lazy_cont, html_check, cpos, epos, tail) {
   if (in_fence) {
     in_paragraph = 0
+    span_code = 0
+    span_len = 0
     if (quote_depth(raw) < fence_quote) {
       in_fence = 0
     } else if (fence_list_ind > 0 && list_container_ended(raw, fence_list_ind)) {
@@ -336,6 +340,8 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
 
   if (in_raw_block) {
     in_paragraph = 0
+    span_code = 0
+    span_len = 0
     if (has_raw_block_end(raw, raw_block_name)) in_raw_block = 0
     if (mode == "write") print raw
     return
@@ -343,6 +349,8 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
 
   if (in_html_comment) {
     in_paragraph = 0
+    span_code = 0
+    span_len = 0
     cpos = index(raw, "-->")
     if (cpos > 0) {
       in_html_comment = 0
@@ -364,6 +372,8 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
   if (dqrest == "") {
     in_table = 0
     in_paragraph = 0
+    span_code = 0
+    span_len = 0
     if (mode == "write") print raw
     return
   }
@@ -371,6 +381,8 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
   if (in_table) {
     if (quote_depth(raw) == 0 && index(dqrest, "|") > 0 && substr(dqrest, 1, 4) != "<!--") {
       in_paragraph = 0
+      span_code = 0
+      span_len = 0
       if (mode == "write") print raw
       return
     }
@@ -388,6 +400,8 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
   if (list_depth > 0) {
     if (lead_cols >= list_ind[list_depth] + 4) {
       if (!in_paragraph) {
+        span_code = 0
+        span_len = 0
         if (mode == "write") print raw
         return
       }
@@ -395,6 +409,8 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
     }
   } else if (lead_cols >= 4) {
     if (!in_paragraph) {
+      span_code = 0
+      span_len = 0
       if (mode == "write") print raw
       return
     }
@@ -405,10 +421,14 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
     list_depth++
     list_ind[list_depth] = lead_cols + item_mlen
     list_quote[list_depth] = qdepth
+    span_code = 0
+    span_len = 0
   }
 
   if (!lazy_cont && substr(dqrest, 1, 4) == "<!--") {
     in_paragraph = 0
+    span_code = 0
+    span_len = 0
     if (index(dqrest, "-->") == 0) {
       in_html_comment = 1
       if (mode == "write") print raw
@@ -435,6 +455,8 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
     fence_list_ind = fence_container
     fence_quote = line_quote_depth(raw)
     in_paragraph = 0
+    span_code = 0
+    span_len = 0
     if (mode == "write") print raw
     return
   }
@@ -454,6 +476,8 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
       }
     }
     in_paragraph = 0
+    span_code = 0
+    span_len = 0
     if (mode == "write") print raw
     return
   }
@@ -520,6 +544,8 @@ BEGIN {
   in_raw_block = 0
   in_html_comment = 0
   in_paragraph = 0
+  span_code = 0
+  span_len = 0
   list_depth = 0
   have_pending = 0
   bad = 0
@@ -539,6 +565,8 @@ BEGIN {
         }
         in_table = 1
         in_paragraph = 0
+        span_code = 0
+        span_len = 0
         have_pending = 0
         next
       }
