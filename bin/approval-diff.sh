@@ -33,16 +33,17 @@ diff_sha_checked() {
   DIFF_SHA=$(shasum -a 256 < "$GH_TRY_FILE" | cut -c1-16)
   [ -n "$DIFF_SHA" ]
 }
-# clean_base_merge_ok OLD_HEAD NEW_HEAD: the single shared entry point every caller uses to prove that NEW_HEAD is only
-# a clean, automatic merge of the base branch into the approved head OLD_HEAD. Reads $CHECKOUT and $BASE_BRANCH, uses
-# remote origin, and returns the result of git_clean_base_merge_ok in bin/diff-checks.sh; an empty or missing $CHECKOUT
-# returns 1. Prints one short line to the script log when it keeps, like gh_try's diagnostics. GitLab updates a merge
-# request by rebasing, so its new head is never a merge commit and this check simply never matches there: GitLab keeps
-# today's behavior.
-clean_base_merge_ok() { # OLD_HEAD NEW_HEAD
-  local old_head=$1 new_head=$2
+# clean_base_merge_ok OLD_HEAD NEW_HEAD [READ_ONLY]: the single shared entry point every caller uses to prove that
+# NEW_HEAD is only a clean, automatic merge of the base branch into the approved head OLD_HEAD. Reads $CHECKOUT and
+# $BASE_BRANCH, uses remote origin, and returns the result of git_clean_base_merge_ok in bin/diff-checks.sh; an empty or
+# missing $CHECKOUT returns 1. READ_ONLY=1 runs the proof in a throwaway git dir so read-only callers write nothing to
+# the checkout; the default real mode fetches into the checkout as before. Prints one short line to the script log when
+# it keeps, like gh_try's diagnostics. GitLab updates a merge request by rebasing, so its new head is never a merge
+# commit and this check simply never matches there: GitLab keeps today's behavior.
+clean_base_merge_ok() { # OLD_HEAD NEW_HEAD [READ_ONLY]
+  local old_head=$1 new_head=$2 read_only=${3:-0}
   [ -n "${CHECKOUT:-}" ] || return 1
-  git_clean_base_merge_ok "$CHECKOUT" origin "$BASE_BRANCH" "$old_head" "$new_head" || return 1
+  git_clean_base_merge_ok "$CHECKOUT" origin "$BASE_BRANCH" "$old_head" "$new_head" "$read_only" || return 1
   echo "clean merge of the base branch, no new code"
   return 0
 }
@@ -66,8 +67,8 @@ clean_base_merge_ok() { # OLD_HEAD NEW_HEAD
 CARRY_REASON=""
 # shellcheck disable=SC2034 # read by bin/merge.sh and bin/clear-approval.sh after base_only_carry_ok decides
 CARRY_CLEAN_MERGE=0
-base_only_carry_ok() {
-  local old_head=$1 new_head=$2
+base_only_carry_ok() { # OLD_HEAD NEW_HEAD [READ_ONLY]
+  local old_head=$1 new_head=$2 read_only=${3:-0}
   local old_diff="$TMP/cmp-old-$$.diff" new_diff="$TMP/cmp-new-$$.diff" base_files="$TMP/cmp-base-$$.txt" base_diff="$TMP/cmp-base-$$.diff"
   local old_pid old_shape old_hunks new_hunks old_mb new_mb new_rc hprc base_diff_rc hunk_reason
   PATCH_ID=""; PATCH_SHAPE=""; CARRY_REASON=""; CARRY_CLEAN_MERGE=0
@@ -92,13 +93,13 @@ base_only_carry_ok() {
   new_hunks=$(raw_hunk_hash "$new_diff")
   if [ -z "$old_pid" ] || [ -z "$old_shape" ] || [ -z "$PATCH_ID" ] || [ -z "$PATCH_SHAPE" ]; then CARRY_REASON="patch shape differs"; return 1; fi
   if [ "$PATCH_ID" != "$old_pid" ]; then
-    if clean_base_merge_ok "$old_head" "$new_head"; then
+    if clean_base_merge_ok "$old_head" "$new_head" "$read_only"; then
       CARRY_CLEAN_MERGE=1; CARRY_REASON="clean merge of the base branch, no new code"; return 0
     fi
     CARRY_REASON="patch id differs"; return 1
   fi
   if [ "$PATCH_SHAPE" != "$old_shape" ]; then
-    if clean_base_merge_ok "$old_head" "$new_head"; then
+    if clean_base_merge_ok "$old_head" "$new_head" "$read_only"; then
       CARRY_CLEAN_MERGE=1; CARRY_REASON="clean merge of the base branch, no new code"; return 0
     fi
     CARRY_REASON="patch shape differs"; return 1
@@ -154,8 +155,8 @@ base_only_carry_ok() {
 REVIEW_STATE=""
 # shellcheck disable=SC2034 # read by bin/clear-approval.sh after review_marker_state decides
 REVIEW_CLEAN_MERGE=0
-review_marker_state() {
-  local head="${CUR_HEAD:-}" line chead cdiff cverdict token=unknown prc
+review_marker_state() { # [READ_ONLY]
+  local head="${CUR_HEAD:-}" line chead cdiff cverdict token=unknown prc read_only=${1:-0}
   PATCH_ID=""; PATCH_SHAPE=""; CARRY_CLEAN_MERGE=0; REVIEW_CLEAN_MERGE=0
   if [ -n "$head" ] && gh_try cr_list_comments "$R" "$PR"; then
     if line=$(jq -r '[.[]|select(.body|startswith("<!-- factory-review:v1 "))|.body|split("\n")[0]]|last // empty' < "$GH_TRY_FILE" 2>/dev/null); then
@@ -172,7 +173,7 @@ review_marker_state() {
         elif [ "$cdiff" = "$DIFF_SHA" ]; then
           token=same
         else
-          base_only_carry_ok "$chead" "$head"; prc=$?
+          base_only_carry_ok "$chead" "$head" "$read_only"; prc=$?
           case $prc in
             0)
               token=same

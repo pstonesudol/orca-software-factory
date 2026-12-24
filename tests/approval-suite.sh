@@ -424,4 +424,27 @@ claim "$AP_OLD" "$SAME_SHA" "$SHIFT_PID" "$SHIFT_SHAPE"; echo "$AP_CLEAN" > "$ST
 rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_OLD_HEAD="$AP_OLD" STUB_COMPARE_OLD=shift-a STUB_COMPARE_NEW=changed run)
 ok "DEV-614: clean merge in a checkout with no origin and no objects still voids as today" "[ $rc = 0 ] && ! grep -qx merge-approved '$STUB_LABELS_FILE' && grep -q 'reason: patch id differs' '$STUB_LOG' && grep -q 'approval cleared: PR diff changed (patch id differs)' '$SF/logs/factory.jsonl' && ! grep -q 'approval kept: clean merge' '$SF/logs/factory.jsonl'"
 
+# Read-only dry sweep: clone only main before advancing origin/main, so proving the clean merge needs a base fetch plus
+# fetches of both heads and a merge-tree write, all of which a dry run must keep out of the checkout.
+git -C "$APG/co" push -q origin "$AP_CLEAN:refs/heads/pr-clean"
+git clone -q --single-branch --branch main "file://$APG/origin.git" "$APG/dryco" 2>/dev/null
+git -C "$APG/co" checkout -q main
+ap_edit "$APG/co/f.txt" 9 "line9-main-later"
+git -C "$APG/co" commit -q -am "main later change for dry fetch"
+git -C "$APG/co" push -q origin main
+ap_snap() {
+  {
+    git -C "$1" for-each-ref --format='%(refname) %(objectname)'
+    find "$1/.git/objects" -type f -print | LC_ALL=C sort | while IFS= read -r f; do shasum -a 256 "$f"; done
+    if [ -f "$1/.git/FETCH_HEAD" ]; then shasum -a 256 "$1/.git/FETCH_HEAD"; else echo no-fetch-head; fi
+  } | shasum -a 256 | awk '{print $1}'
+}
+ap_policy_path "$APG/dryco"
+claim "$AP_OLD" "$SAME_SHA" "$SHIFT_PID" "$SHIFT_SHAPE"; echo "$AP_CLEAN" > "$STUB_HEAD_FILE"
+DRY_MAIN_REF=$(git -C "$APG/dryco" rev-parse refs/remotes/origin/main)
+DRY_SNAP_BEFORE=$(ap_snap "$APG/dryco")
+rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_OLD_HEAD="$AP_OLD" STUB_COMPARE_OLD=shift-a STUB_COMPARE_NEW=changed STUB_REVIEW_HEAD="$AP_OLD" STUB_REVIEW_DIFF=same run_dry)
+ok "DEV-614: --dry clean merge with objects missing locally still keeps via a throwaway git dir" "[ $rc = 0 ] && ! grep -q 'WOULD clear' '$T/out' && grep -q 'approval kept: clean merge of the base branch, no new code' '$T/out'"
+ok "DEV-614: --dry clean merge leaves the checkout refs and object store untouched" "[ \"\$(ap_snap '$APG/dryco')\" = '$DRY_SNAP_BEFORE' ] && [ \"\$(git -C '$APG/dryco' rev-parse refs/remotes/origin/main)\" = '$DRY_MAIN_REF' ] && ! git -C '$APG/dryco' cat-file -e \"$AP_CLEAN^{commit}\" 2>/dev/null && ! git -C '$APG/dryco' cat-file -e \"$AP_OLD^{commit}\" 2>/dev/null"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

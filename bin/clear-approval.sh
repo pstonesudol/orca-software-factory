@@ -4,6 +4,8 @@
 # and restore awaiting-merge-approval. Idempotent; a real run always exits 0 (the authoritative verdict stays in
 # bin/merge.sh). A new head that is only a clean, automatic merge of the base branch into the approved head keeps both
 # the review and the approval through the shared clean_base_merge_ok check in bin/approval-diff.sh and logs that reason.
+# --dry passes READ_ONLY=1 through that check so the clean base merge proof runs in a throwaway git dir and writes
+# nothing to the checkout's refs or object store.
 # In --dry mode any forge read that fails exits 2 instead of looking like "nothing to do", so a sweep
 # precheck never treats an unreadable approval state as quiet.
 . "$(dirname "$0")/lib.sh"
@@ -51,7 +53,7 @@ if [ "$REVIEW_APPROVED" = "true" ]; then
     CUR_HEAD=$(jq -r '.headSha // empty' < "$GH_TRY_FILE" 2>/dev/null) || { CUR_HEAD=""; READ_ERR="cannot parse the PR head for PR $PR"; }
     if [ -n "$CUR_HEAD" ]; then
       if diff_sha_checked; then
-        review_marker_state
+        review_marker_state "$DRY"
       else
         READ_ERR="cannot read the PR diff for PR $PR"
       fi
@@ -138,7 +140,7 @@ KEEP=0; CLEAN_KEEP=0; CARRY_CLEAN_MERGE=0
 if [ "$DIFF_SHA" = "$WANT" ]; then
   KEEP=1
 elif [ -n "$WANT_HEAD" ]; then
-  base_only_carry_ok "$WANT_HEAD" "$CUR_HEAD"; prc=$?
+  base_only_carry_ok "$WANT_HEAD" "$CUR_HEAD" "$DRY"; prc=$?
   if [ "$prc" = 3 ]; then dry_read_failed "cannot read the compare diff for PR $PR"; fi
   if [ "$prc" = 0 ] && { [ "${CARRY_CLEAN_MERGE:-0}" = 1 ] || { [ -n "$WANT_PID" ] && [ -n "$WANT_SHAPE" ] && [ "$PATCH_ID" = "$WANT_PID" ] && [ "$PATCH_SHAPE" = "$WANT_SHAPE" ]; }; }; then
     KEEP=1
