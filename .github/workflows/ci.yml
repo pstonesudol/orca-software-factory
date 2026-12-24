@@ -6,8 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push to a pull request cancels the older run for that pull request, sharing one group per ref.
+  # Each push to main gets its own group keyed by its commit, so a newer push to main never cancels
+  # another main run and cannot show a superseded commit as failed.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 # Every push to a pull request and to main runs the suites jobs on Linux, because few macOS machines run at once. A full
 # macOS run happens before a merge through ci-macos.yml, on the label that bin/merge.sh adds inside the merge queue lock.
 # Each suites job runs the script syntax check before the test suites. The formula job is the exception: Homebrew is

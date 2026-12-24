@@ -182,6 +182,31 @@ if grep -Eq '^ *(run:|- run:).*matrix\.shard' "$T/job-suites.yml"; then run_inte
 ok "suites job passes the shard through env SHARD, not run interpolation" '[ "$shard_env" = 1 ] && [ "$run_interp" = 0 ]'
 matched_names="$(sed -n 's/^    name:[[:space:]]*//p' "$ci" | sed 's/[[:space:]]*$//' | grep -E '^(tests|lint|PR title|PR description)$' | sort | tr '\n' ' ')"
 ok "only tests and lint job names match the factory checksRe" '[ "$matched_names" = "lint tests " ]'
+concurrency_block="$(awk '/^jobs:$/ { exit } { print }' "$ci")"
+ok "ci.yml keeps one concurrency group per pull request ref and a separate group per main push commit" 'grep -Fxq "  group: ci-\${{ github.event_name == '"'"'pull_request'"'"' && github.ref || github.sha }}" "$ci"'
+ok "ci.yml declares a cancel-in-progress expression instead of a fixed boolean" 'printf "%s\n" "$concurrency_block" | grep -Eq "^  cancel-in-progress: [$][{][{] .* [}][}]$" && ! printf "%s\n" "$concurrency_block" | grep -Eq "^  cancel-in-progress: (true|false)[[:space:]]*$"'
+cancel_expr="$(printf '%s\n' "$concurrency_block" | sed -n 's/^  cancel-in-progress: \${{ \(.*\) }}$/\1/p')"
+cancel_cases="$(printf '%s\n' "$cancel_expr" | grep -c . || true)"
+# Evaluate a "field == 'literal'" rule for a given event name. Only the supported shape is accepted.
+cancel_rule_result() { # EVENT; prints true, false or malformed
+  local event="$1" left right lval rval
+  left="${cancel_expr%% == *}"
+  right="${cancel_expr#* == }"
+  if [ "$cancel_cases" != 1 ] || [ "$cancel_expr" != "$left == $right" ]; then
+    printf 'malformed'
+    return 0
+  fi
+  case "$left" in
+    github.event_name) lval="$event" ;;
+    *) printf 'malformed'; return 0 ;;
+  esac
+  case "$right" in
+    \'*\') rval="${right#\'}"; rval="${rval%\'}" ;;
+    *) printf 'malformed'; return 0 ;;
+  esac
+  if [ "$lval" = "$rval" ]; then printf 'true'; else printf 'false'; fi
+}
+ok "the ci.yml cancel rule evaluates true for pull_request and false for push" '[ "$(cancel_rule_result pull_request)" = true ] && [ "$(cancel_rule_result push)" = false ]'
 
 echo "--- ci-macos.yml workflow statics"
 mac="$D/.github/workflows/ci-macos.yml"

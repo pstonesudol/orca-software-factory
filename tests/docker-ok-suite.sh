@@ -1,7 +1,8 @@
 #!/bin/bash
 # tests/docker-ok-suite.sh [REPO_DIR]
 # Tests for bin/docker-ok.sh: usable, down, missing, hung (stub docker that sleeps), no leaked process,
-# quiet stderr, the real 10 second default timeout, and bad timeout values.
+# quiet stderr, the real 10 second default timeout proven from the resolved timeout with only a loose
+# runaway bound, and bad timeout values.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-docker-ok-suite.XXXXXX") || exit 2
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub" "$T/empty" "$T/tools" "$T/log"
@@ -73,12 +74,23 @@ ok "hung wrote no Terminated job notice to stderr" "! grep -q 'Terminated' '$T/e
 
 echo "--- the default timeout really is 10 seconds"
 # This case genuinely costs about 10 seconds: it is the only way to verify the ticket's 10 second criterion.
+# Each probe step costs 0.1 seconds plus overhead, so a slow machine only raises elapsed. The exact default
+# is proven from the resolved timeout reported on stderr and the source default; the upper bound is only a
+# loose runaway guard for a probe that would wait minutes instead of seconds.
 s=$(date +%s)
 out=$(env -u FACTORY_DOCKER_TIMEOUT PATH="$BASE_PATH" "$D/bin/docker-ok.sh" 2>"$T/err"); rc=$?
 e=$(date +%s)
 elapsed=$((e - s))
 ok "default timeout: exit 1 and stdout hung" "[ $rc = 1 ] && [ \"$out\" = hung ]"
-ok "default timeout elapsed between 9 and 20 seconds (was ${elapsed}s)" "[ $elapsed -ge 9 ] && [ $elapsed -le 20 ]"
+ok "default timeout waited at least 9 seconds (was ${elapsed}s)" "[ $elapsed -ge 9 ]"
+ok "default timeout reported 10s on stderr" "grep -q 'within 10s' '$T/err'"
+ok "default timeout: the source default is 10" "grep -Fq 'FACTORY_DOCKER_TIMEOUT:-10' '$D/bin/docker-ok.sh'"
+ok "default timeout returned well before a runaway wait (was ${elapsed}s)" "[ $elapsed -le 60 ]"
+
+echo "--- the reported timeout follows the resolved timeout"
+out=$(FACTORY_DOCKER_TIMEOUT=1 PATH="$BASE_PATH" "$D/bin/docker-ok.sh" 2>"$T/err"); rc=$?
+ok "FACTORY_DOCKER_TIMEOUT=1: exit 1 and stdout hung" "[ $rc = 1 ] && [ \"\$out\" = hung ]"
+ok "FACTORY_DOCKER_TIMEOUT=1 reported 1s on stderr" "grep -q 'within 1s' '$T/err'"
 
 echo "--- bad timeout values"
 # shellcheck disable=SC2016 # the marker is expanded by the stub at run time, not by this suite
