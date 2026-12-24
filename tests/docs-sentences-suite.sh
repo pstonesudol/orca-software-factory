@@ -470,6 +470,16 @@ rc=0
 out="$(bash "$SCRIPT" --check "$T/spans/escaped.md" 2>&1)" || rc=$?
 ok "the escaped backtick fixture passes check after write" "[ $rc = 0 ] && [ -z \"\$out\" ]"
 
+printf 'First one\\. Second one.\nWow\\! Next one.\nReally\\? Last one.\n' > "$T/spans/escapedpunct.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/spans/escapedpunct.md" 2>&1)" || rc=$?
+ok "escaped sentence-ending punctuation still marks a sentence boundary" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'escapedpunct.md:1:' && printf '%s\n' \"\$out\" | grep -q 'escapedpunct.md:2:' && printf '%s\n' \"\$out\" | grep -q 'escapedpunct.md:3:'"
+bash "$SCRIPT" --write "$T/spans/escapedpunct.md"
+ok "escaped sentence-ending punctuation stays on the sentence line when split" "grep -Fxq 'First one\\.' '$T/spans/escapedpunct.md' && grep -Fxq 'Wow\\!' '$T/spans/escapedpunct.md' && grep -Fxq 'Really\\?' '$T/spans/escapedpunct.md'"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/spans/escapedpunct.md" 2>&1)" || rc=$?
+ok "the escaped punctuation fixture passes check after write" "[ $rc = 0 ] && [ -z \"\$out\" ]"
+
 printf 'A stray ` tick here\n```sh\n\necho "One. Two."\n```\nAfter one. After two.\n' > "$T/spans/strayfence.md"
 sed -n '1,5p' "$T/spans/strayfence.md" > "$T/spans/before-strayfence.md"
 rc=0

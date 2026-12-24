@@ -274,7 +274,7 @@ function split_prose(content, out,   len, i, c, in_code, code_len, depth, start,
     c = substr(content, i, 1)
     if (!in_code && c == "\\" && i < len) {
       nextc = substr(content, i + 1, 1)
-      if (nextc == "\\" || nextc == "`" || index("*_{}[]()#+-.!", nextc) > 0) {
+      if (nextc == "\\" || nextc == "`" || index("*_{}[]()#+-", nextc) > 0) {
         i++
         continue
       }
