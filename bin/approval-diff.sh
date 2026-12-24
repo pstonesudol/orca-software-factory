@@ -149,11 +149,14 @@ base_only_carry_ok() {
 # or unknown (forge or network error after retries, including base_only_carry_ok returning 3). Call it directly, not in
 # a command substitution: gh_try and base_only_carry_ok write diagnostics to stdout and they must stay in the script log.
 # It posts nothing and leaves PATCH_ID, PATCH_SHAPE and CARRY_CLEAN_MERGE cleared on every return so approval work after
-# it never reads fingerprints or a clean-merge keep from the reviewed head.
+# it never reads fingerprints or a clean-merge keep from the reviewed head. Sets REVIEW_CLEAN_MERGE to 1 only when the
+# review was kept because the new head is a clean, automatic merge of the base branch, so clear-approval.sh can log it.
 REVIEW_STATE=""
+# shellcheck disable=SC2034 # read by bin/clear-approval.sh after review_marker_state decides
+REVIEW_CLEAN_MERGE=0
 review_marker_state() {
   local head="${CUR_HEAD:-}" line chead cdiff cverdict token=unknown prc
-  PATCH_ID=""; PATCH_SHAPE=""; CARRY_CLEAN_MERGE=0
+  PATCH_ID=""; PATCH_SHAPE=""; CARRY_CLEAN_MERGE=0; REVIEW_CLEAN_MERGE=0
   if [ -n "$head" ] && gh_try cr_list_comments "$R" "$PR"; then
     if line=$(jq -r '[.[]|select(.body|startswith("<!-- factory-review:v1 "))|.body|split("\n")[0]]|last // empty' < "$GH_TRY_FILE" 2>/dev/null); then
       if [ -z "$line" ]; then
@@ -171,7 +174,11 @@ review_marker_state() {
         else
           base_only_carry_ok "$chead" "$head"; prc=$?
           case $prc in
-            0) token=same;;
+            0)
+              token=same
+              # shellcheck disable=SC2034 # read by bin/clear-approval.sh after review_marker_state decides
+              [ "${CARRY_CLEAN_MERGE:-0}" = 1 ] && REVIEW_CLEAN_MERGE=1
+              ;;
             3) token=unknown;;
             *) token=changed;;
           esac

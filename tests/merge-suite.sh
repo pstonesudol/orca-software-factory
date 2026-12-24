@@ -399,8 +399,19 @@ rc=0
 # shellcheck disable=SC2034 # referenced by the ok assertion below
 out=$(git_clean_base_merge_ok "$GP/view2" origin main "$GP_OLD2" "$GP_NEW2") || rc=$?
 ok "unit: a failed fetch with objects missing locally is rejected and prints no keep" "[ $rc = 1 ] && [ -z \"\$out\" ]"
-mkdir -p "$T/gitwrap"
 GP_REAL_GIT=$(command -v git)
+mkdir -p "$T/gitwrap-base"
+cat > "$T/gitwrap-base/git" <<EOF
+#!/bin/bash
+case " \$* " in *" fetch "*"refs/heads/main:"*) exit 1;; esac
+exec "$GP_REAL_GIT" "\$@"
+EOF
+chmod +x "$T/gitwrap-base/git"
+rc=0
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+out=$(PATH="$T/gitwrap-base:$PATH" git_clean_base_merge_ok "$GP/co" origin main "$GP_OLD" "$GP_CLEAN1") || rc=$?
+ok "unit: a failed base fetch is rejected even when both heads are already local (no stale tracking ref fallback)" "[ $rc = 1 ] && [ -z \"\$out\" ]"
+mkdir -p "$T/gitwrap"
 cat > "$T/gitwrap/git" <<EOF
 #!/bin/bash
 case " \$* " in *" merge-tree "*"--write-tree"*) exit 129;; esac
@@ -1425,6 +1436,7 @@ ok "DEV-614 e2e: the carried review comment names the clean automatic base merge
 ok "DEV-614 e2e: kept approval leaves merge-approved untouched and posts no void comment" "! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && ! grep -q 'earlier approval is void' '$STUB_LOG' && ! grep -q 'own code changed after the review' '$STUB_LOG'"
 ok "DEV-614 e2e: the awaiting baseline is not rewritten on a clean-merge keep" "jq -e --arg d '$E2E_DIFF' --arg h '$E2E_OLD' --arg p '$E2E_PID' --arg sh '$E2E_SHAPE' --arg s '$E2E_SINCE' '.awaitingDiffSha==\$d and .awaitingHead==\$h and .awaitingPatchId==\$p and .awaitingPatchShape==\$sh and .awaitingSince==\$s' '$ST' >/dev/null"
 ok "DEV-614 e2e: log and output name the clean base merge keep reason" "grep -q 'approval kept: clean merge of the base branch, no new code' '$SF/logs/factory.jsonl' && grep -q 'approval kept: clean merge of the base branch, no new code' '$T/out'"
+ok "DEV-614 e2e: log names the clean base merge review keep reason" "grep -q 'review kept: clean merge of the base branch, no new code' '$SF/logs/factory.jsonl'"
 rc=$(e2e_park)
 ok "DEV-614 e2e: the dirty-merge twin parks again at the approved head" "[ $rc = 5 ] && jq -e --arg h '$E2E_OLD' '.awaitingHead==\$h' '$ST' >/dev/null"
 rc=$(GH_TRY_FAST=1 STUB_DIFF=changed STUB_REVIEW_HEAD="$E2E_DIRTY" STUB_REVIEW_DIFF=changed STUB_OLD_HEAD="$E2E_OLD" STUB_UPDATE_HEAD="$E2E_DIRTY" STUB_COMPARE_OLD=shift-a STUB_COMPARE_NEW=changed run)

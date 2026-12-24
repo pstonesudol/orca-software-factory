@@ -225,8 +225,9 @@ hunk_positions_ok() { # OLD_DIFF NEW_DIFF BASE_FILES BASE_DIFF
 # --write-tree is the same mechanism merge_state_local in bin/lib.sh already relies on, including the rule that exit 2
 # or higher (for example a git older than 2.38, which has no --write-tree) is unknown and never a match. The fetches
 # only write objects and refs/remotes/<remote>/<base> plus FETCH_HEAD in the checkout, never the working tree or any
-# local branch. A failed base fetch falls back to the existing tracking ref, which can only make the ancestry test fail,
-# never wrongly pass; a missing head gets a single fetch attempt, never retry, so a sweep never sleeps on every void.
+# local branch. A failed base fetch returns 1 (it never falls back to a stale tracking ref: if the base was force pushed,
+# a commit removed from the base would still pass the ancestry test); a missing head gets a single fetch attempt, never
+# retry, so a sweep never sleeps on every void.
 git_clean_base_merge_ok() { # REPO_DIR REMOTE BASE_BRANCH OLD_HEAD NEW_HEAD
   local repo=$1 remote=$2 base_branch=$3 old_head=$4 new_head=$5
   local base_ref base_tip cur parsed p1 p2 tree commit_tree rc steps=0 h
@@ -236,7 +237,7 @@ git_clean_base_merge_ok() { # REPO_DIR REMOTE BASE_BRANCH OLD_HEAD NEW_HEAD
   [ "$old_head" != "$new_head" ] || return 1
   git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || return 1
   base_ref="refs/remotes/$remote/$base_branch"
-  git -C "$repo" fetch -q --no-tags "$remote" "+refs/heads/$base_branch:$base_ref" >/dev/null 2>&1 || true
+  git -C "$repo" fetch -q --no-tags "$remote" "+refs/heads/$base_branch:$base_ref" >/dev/null 2>&1 || return 1
   base_tip=$(git -C "$repo" rev-parse --verify -q "$base_ref^{commit}" 2>/dev/null) || return 1
   [ -n "$base_tip" ] || return 1
   for h in "$new_head" "$old_head"; do

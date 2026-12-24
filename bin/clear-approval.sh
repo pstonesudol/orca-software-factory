@@ -45,6 +45,7 @@ REVIEW_APPROVED=$(jq -r '.reviewApproved // false' "$F" 2>/dev/null)
 RV_PENDING=$(jq -r '.reviewVoidCommentPending // false' "$F" 2>/dev/null)
 if [ "$REVIEW_APPROVED" = "true" ]; then
   REVIEW_STATE=unknown
+  REVIEW_CLEAN_MERGE=0
   READ_ERR=""
   if gh_try cr_view "$R" "$PR" headSha; then
     CUR_HEAD=$(jq -r '.headSha // empty' < "$GH_TRY_FILE" 2>/dev/null) || { CUR_HEAD=""; READ_ERR="cannot parse the PR head for PR $PR"; }
@@ -83,6 +84,8 @@ if [ "$REVIEW_APPROVED" = "true" ]; then
         log "$K" clear-approval "failed to post the new-review notice on PR $PR; will retry next sweep"
       fi
     fi
+  elif [ "$REVIEW_STATE" = "same" ] && [ "${REVIEW_CLEAN_MERGE:-0}" = 1 ] && [ "$DRY" = 0 ]; then
+    log "$K" clear-approval "review kept: clean merge of the base branch, no new code"
   fi
 elif [ "$REVIEW_APPROVED" = "false" ] && [ "$RV_PENDING" = "true" ]; then
   if [ "$DRY" = 1 ]; then

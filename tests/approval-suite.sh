@@ -412,6 +412,7 @@ ok "DEV-614: clean merge keeps the awaiting baseline untouched and is logged and
 claim "$AP_OLD" "$SAME_SHA" "$SHIFT_PID" "$SHIFT_SHAPE"; echo "$AP_CLEAN" > "$STUB_HEAD_FILE"
 rc=$(STUB_HAS_APPROVED=0 STUB_DIFF=changed STUB_OLD_HEAD="$AP_OLD" STUB_COMPARE_OLD=shift-a STUB_COMPARE_NEW=changed STUB_REVIEW_HEAD="$AP_OLD" STUB_REVIEW_DIFF=same run)
 ok "DEV-614: recorded review marker on the old head is kept across a clean merge with no new-review comment" "[ $rc = 0 ] && jq -e '.reviewApproved == true' '$ST' >/dev/null && ! grep -q 'a new review is needed' '$STUB_LOG' && ! grep -q '^gh pr comment' '$STUB_LOG' && ! grep -q 'review void' '$SF/logs/factory.jsonl'"
+ok "DEV-614: review-only clean merge keep logs the reason to factory.jsonl" "grep -q 'review kept: clean merge of the base branch, no new code' '$SF/logs/factory.jsonl'"
 claim "$AP_OLD" "$SAME_SHA" "$SHIFT_PID" "$SHIFT_SHAPE"; echo "$AP_CLEAN" > "$STUB_HEAD_FILE"
 rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_OLD_HEAD="$AP_OLD" STUB_COMPARE_OLD=shift-a STUB_COMPARE_NEW=changed run_dry)
 ok "DEV-614: --dry on a clean merge prints the keep line and no WOULD clear line" "[ $rc = 0 ] && ! grep -q 'WOULD clear' '$T/out' && grep -q 'approval kept: clean merge of the base branch, no new code' '$T/out' && grep -qx merge-approved '$STUB_LABELS_FILE' && ! grep -q -- '--remove-label' '$STUB_LOG' && jq -e --arg h '$AP_OLD' '.awaitingHead==\$h and .awaitingDiffSha==\"$SAME_SHA\"' '$ST' >/dev/null"

@@ -122,8 +122,9 @@ Review carried over to head \`${head:0:12}\`: the PR diff is unchanged since the
   esac
   if [ "${CARRY_CLEAN_MERGE:-0}" = 1 ]; then
     gh_try cr_comment "$R" "$PR" --body "<!-- factory-review:v1 head=$head diff=$ds verdict=APPROVED -->
-Review carried over to head \`${head:0:12}\`: the new head is only a clean, automatic merge of the base branch into the approved head \`${chead:0:12}\`, with no new code. Authored by AI" && return 0
-    return 3
+Review carried over to head \`${head:0:12}\`: the new head is only a clean, automatic merge of the base branch into the approved head \`${chead:0:12}\`, with no new code. Authored by AI" || return 3
+    log "$K" merge "review kept: clean merge of the base branch, no new code"
+    return 0
   fi
   if [ -n "$PATCH_ID" ] && [ -n "$PATCH_SHAPE" ]; then
     gh_try cr_comment "$R" "$PR" --body "<!-- factory-review:v1 head=$head diff=$ds verdict=APPROVED -->
