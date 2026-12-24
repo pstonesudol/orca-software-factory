@@ -215,6 +215,19 @@ rc=0
 out="$(bash "$SCRIPT" --check "$T/listfence/nested.md" 2>&1)" || rc=$?
 ok "the rewritten nested-list fence fixture passes check" "[ $rc = 0 ] && [ -z \"\$out\" ]"
 
+echo "--- unclosed fences inside a list item"
+printf -- '- ```sh\n  echo hi\n\nAfter one. After two.\n' > "$T/listfence/unclosed.md"
+sed -n '1,3p' "$T/listfence/unclosed.md" > "$T/listfence/before-unclosed.md"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/listfence/unclosed.md" 2>&1)" || rc=$?
+ok "a list fence ended by leaving its list stops at the unindented prose" "[ $rc = 1 ] && printf '%s\n' \"\$out\" | grep -q 'unclosed.md:4:' && ! printf '%s\n' \"\$out\" | grep -q 'unclosed.md:2:'"
+bash "$SCRIPT" --write "$T/listfence/unclosed.md"
+sed -n '1,3p' "$T/listfence/unclosed.md" > "$T/listfence/after-unclosed.md"
+ok "an unclosed list fence is unchanged by write and the prose after it is split" "cmp -s '$T/listfence/before-unclosed.md' '$T/listfence/after-unclosed.md' && grep -qx 'After one\.' '$T/listfence/unclosed.md' && grep -qx 'After two\.' '$T/listfence/unclosed.md'"
+rc=0
+out="$(bash "$SCRIPT" --check "$T/listfence/unclosed.md" 2>&1)" || rc=$?
+ok "the rewritten unclosed list fence fixture passes check" "[ $rc = 0 ] && [ -z \"\$out\" ]"
+
 echo "--- literal fences inside a top-level fence"
 mkdir -p "$T/topfence"
 printf '```markdown\n- ```\n  const message = "First. Second.";\n```\nAfter one. After two.\n' > "$T/topfence/literal.md"

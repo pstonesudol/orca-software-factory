@@ -150,6 +150,13 @@ function fence_close_scan(s, base,   t, lead, ch, n) {
   return 1
 }
 
+function list_container_ended(s, min_ind,   t, lead) {
+  t = dequote(s)
+  if (t ~ /^[ \t]*$/) return 0
+  lead = indent_width(t)
+  return lead < min_ind
+}
+
 function is_html(t) {
   if (substr(t, 1, 1) != "<") return 0
   if (substr(t, 1, 4) == "<!--") return 1
@@ -258,6 +265,8 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
   if (in_fence) {
     if (quote_depth(raw) < fence_quote) {
       in_fence = 0
+    } else if (fence_list_ind > 0 && list_container_ended(raw, fence_list_ind)) {
+      in_fence = 0
     } else {
       if (quote_depth(raw) == fence_quote && fence_close_scan(raw, fence_base) && FCH == fence_ch && FLEN >= fence_len && FREST ~ /^[ \t]*$/) in_fence = 0
       if (mode == "write") print raw
@@ -317,6 +326,7 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
     fence_ch = FCH
     fence_len = FLEN
     fence_base = fence_container
+    fence_list_ind = fence_container
     fence_quote = quote_depth(raw)
     if (mode == "write") print raw
     return
@@ -389,6 +399,7 @@ function handle_line(raw,   dq, dqlead, dqrest, list_item, lead_cols, item_mlen,
 BEGIN {
   in_fence = 0
   fence_quote = 0
+  fence_list_ind = 0
   in_table = 0
   in_raw_block = 0
   list_depth = 0
