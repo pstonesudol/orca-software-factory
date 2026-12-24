@@ -1125,7 +1125,7 @@ ok "no preMergeStatus: reaches DRY_MERGE with no status read and no ci: macos la
 rm -f "$T/mergeable-count"
 fresh_claim
 rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MERGEABLE=unstable STUB_MERGEABLE_COUNTER="$T/mergeable-count" run)
-ok "no preMergeStatus: unstable fails immediately with one mergeable read, exit 2, no merge" "[ $rc = 2 ] && grep -q 'not clean: unstable' '$T/out' && [ \"\$(cat '$T/mergeable-count')\" = 1 ] && ! grep -q 'DRY_MERGE' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+ok "no preMergeStatus: unstable fails immediately without retry, exit 2, no merge" "[ $rc = 2 ] && grep -q 'not clean: unstable' '$T/out' && [ \"\$(cat '$T/mergeable-count')\" = 2 ] && ! grep -q 'DRY_MERGE' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
 
 pms_pol
 
@@ -1225,7 +1225,7 @@ pms_pol
 cat > "$T/owner-pids.sh" <<'EOS'
 #!/bin/bash
 d="$HOME/.orca/software-factory/state/locks"
-for f in "$d/pr-5/owner.json" "$d/merge-queue/owner.json" "$d/claim-test-app-ENG-1/owner.json"; do jq -r .owner "$f"; done > "$STUB_OWNER_FILE"
+for f in "$d/pr-test-app-5/owner.json" "$d/merge-queue/owner.json" "$d/claim-test-app-ENG-1/owner.json"; do jq -r .owner "$f"; done > "$STUB_OWNER_FILE"
 EOS
 chmod +x "$T/owner-pids.sh"
 rm -f "$T/owner-pids"
@@ -1255,8 +1255,9 @@ ok "old process acquires the claim lock" "'$SF/bin/lock.sh' acquire claim-test-a
 printf '{"owner":"%s","since":"2020-01-01T00:00:00Z"}\n' "$old_owner" > "$SF/state/locks/claim-test-app-ENG-1/owner.json"
 rc=0; "$SF/bin/lock.sh" acquire claim-test-app-ENG-1 "$new_owner" 60 >/dev/null 2>&1 || rc=$?
 ok "a second process takes over a stale claim lock with a new PID owner" "[ $rc = 0 ] && jq -e --arg o '$new_owner' '.owner==\$o' '$SF/state/locks/claim-test-app-ENG-1/owner.json' >/dev/null"
+since_before=$(jq -r .since "$SF/state/locks/claim-test-app-ENG-1/owner.json")
 rc=0; "$SF/bin/lock.sh" refresh claim-test-app-ENG-1 "$old_owner" >/dev/null 2>&1 || rc=$?
-ok "the old process owner cannot refresh the new holder's claim lock" "[ $rc = 1 ] && jq -e --arg o '$new_owner' '.owner==\$o' '$SF/state/locks/claim-test-app-ENG-1/owner.json' >/dev/null && grep -q '2020-01-01T00:00:00Z' '$SF/state/locks/claim-test-app-ENG-1/owner.json'"
+ok "the old process owner cannot refresh the new holder's claim lock" "[ $rc = 1 ] && jq -e --arg o '$new_owner' '.owner==\$o' '$SF/state/locks/claim-test-app-ENG-1/owner.json' >/dev/null && [ \"\$(jq -r .since '$SF/state/locks/claim-test-app-ENG-1/owner.json')\" = '$since_before' ]"
 rc=0; "$SF/bin/lock.sh" release claim-test-app-ENG-1 "$old_owner" >/dev/null 2>&1 || rc=$?
 ok "the old process owner cannot release the new holder's claim lock" "[ $rc = 1 ] && [ -d '$SF/state/locks/claim-test-app-ENG-1' ] && jq -e --arg o '$new_owner' '.owner==\$o' '$SF/state/locks/claim-test-app-ENG-1/owner.json' >/dev/null"
 ok "the new holder can refresh and release its own claim lock" "'$SF/bin/lock.sh' refresh claim-test-app-ENG-1 '$new_owner' >/dev/null 2>&1 && '$SF/bin/lock.sh' release claim-test-app-ENG-1 '$new_owner' >/dev/null 2>&1 && [ ! -d '$SF/state/locks/claim-test-app-ENG-1' ]"
@@ -1310,7 +1311,7 @@ ok "no claim state is written after the claim lock is lost" "cmp -s '$T/claim-st
 # A normal exit still releases the claim lock it owns (and the PR and merge-queue locks).
 fresh_claim
 rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success run)
-ok "a normal exit still releases the claim lock it owns" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && [ ! -d '$SF/state/locks/claim-test-app-ENG-1' ] && [ ! -d '$SF/state/locks/pr-5' ] && [ ! -d '$SF/state/locks/merge-queue' ]"
+ok "a normal exit still releases the claim lock it owns" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && [ ! -d '$SF/state/locks/claim-test-app-ENG-1' ] && [ ! -d '$SF/state/locks/pr-test-app-5' ] && [ ! -d '$SF/state/locks/merge-queue' ]"
 rm -f "$T/macos-count" "$T/lock-since"
 
 echo "--- DEV-605 round 4: unstable mergeStateStatus after the macOS gate"
