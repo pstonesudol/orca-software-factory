@@ -179,18 +179,24 @@ _mq_mem_get() { # ID KIND
   printf '%s' "${!v:-}"
 }
 
-# mq_wake_check KEY PR: the only place that advances this process's last-seen time. It reads the clock, compares it with
-# the last-seen time, stores the new time and, when the difference is at least the gap threshold (half the stale limit),
-# records the wake in the shared marker and arms this process's grace window once, returning 0, as long as fewer than
-# _mq_max_wake_windows windows have been armed in a row. Repeated gaps in every round are our own slow forge calls, so
-# once the cap is reached it arms nothing, writes no marker and returns 1, letting the waiter prune and take a free
-# lock again. A gap free check after the grace window has ended resets the count, so a later real sleep still gets its
-# window. Otherwise it writes no marker and returns 1. A time is never stored without being compared first, so a stall
-# inside a round cannot be hidden.
+# mq_wake_check KEY PR [RESET]: the only place that advances this process's last-seen time. It reads the clock,
+# compares it with the last-seen time, stores the new time and, when the difference is at least the gap threshold
+# (half the stale limit), records the wake in the shared marker and arms this process's grace window once, returning
+# 0, as long as fewer than _mq_max_wake_windows windows have been armed in a row. Repeated gaps in every round are our
+# own slow forge calls, so once the cap is reached it arms nothing, writes no marker, touches the count in no way and
+# returns 1, letting the waiter prune and take a free lock again. Reaching the cap this way never resets it either:
+# only a bin/merge.sh caller that passes RESET 1 (the default, used only at the one check made right before the wait
+# loop's deadline test, the round's true outcome) may reset the count back to 0 on a gap free check, and only once the
+# grace window has ended; a caller mid round that merely wants to know whether to hold off, including every check
+# inside take_queue_lock and the two earlier checks in the wait loop, passes RESET 0 so that a gap free moment early in
+# a round (before this round's own refresh, which may still turn out slow, has even run) cannot erase a cap reached on
+# an earlier round and let a lock attempt be held off by the same pattern again. A gap always arms (or, once capped,
+# leaves the count alone) regardless of RESET; only the no gap branch reads it. Otherwise it writes no marker and
+# returns 1. A time is never stored without being compared first, so a stall inside a round cannot be hidden.
 # The first call after mq_register has no earlier time to compare. The entry file is advisory and may be missing or
 # unwritable, so gap detection never reads it and its absence never counts as a gap by itself.
 mq_wake_check() {
-  local key=$1 pr=$2 id last now gap windows max
+  local key=$1 pr=$2 reset=${3:-1} id last now gap windows max
   id=$(mq_id "$key" "$pr")
   now=$(_mq_now)
   last=$(_mq_mem_get "$id" LASTROUND)
@@ -202,11 +208,12 @@ mq_wake_check() {
   if [ $(( now - last )) -lt "$gap" ]; then
     # While this process's own grace window is still active, a gap free check is part of the same wake round (or
     # the short sleep between rounds) and must not erase the count of windows armed in a row. Once the window has
-    # ended, a gap free check resets the count so a later real sleep still gets its window.
+    # ended, a gap free check resets the count only when this is the round's authoritative check (RESET 1), so a
+    # later real sleep still gets its window without an earlier, mid round check undoing a reached cap first.
     if [[ "${_MQ_GRACE_UNTIL:-}" =~ ^[0-9]+$ ]] && [ "$now" -lt "$_MQ_GRACE_UNTIL" ]; then
       return 1
     fi
-    _mq_mem_set "$id" WINDOWS 0
+    [ "$reset" = 1 ] && _mq_mem_set "$id" WINDOWS 0
     return 1
   fi
   windows=$(_mq_mem_get "$id" WINDOWS)
@@ -369,11 +376,14 @@ mq_register() {
   mq_prune
 }
 
-# _mq_facts PR: gather read-only readiness facts into _MQ_TEST_STATE, _MQ_MERGE_STATE, _MQ_HEAD.
+# _mq_facts KEY PR: gather read-only readiness facts into _MQ_TEST_STATE, _MQ_MERGE_STATE, _MQ_HEAD. Heartbeats the
+# entry with mq_touch between each slow forge read (never with mq_wake_check's clock, see its comment), so a real
+# sleep that lands between two reads still leaves the entry fresh even when every remaining read then fails.
 _mq_facts() {
-  local pr=$1 out rc lines
+  local key=$1 pr=$2 out rc lines
   _MQ_MERGE_STATE=$(merge_state_pr "$REPO_GH" "$pr" 2>/dev/null) || _MQ_MERGE_STATE=unknown
   case "$_MQ_MERGE_STATE" in clean|behind|conflict) ;; *) _MQ_MERGE_STATE=unknown;; esac
+  mq_touch "$key" "$pr"
 
   _MQ_TEST_STATE=unknown
   out=$(retry cr_checks "$REPO_GH" "$pr" 2>/dev/null); rc=$?
@@ -387,6 +397,7 @@ _mq_facts() {
       _MQ_TEST_STATE=pending
     fi
   fi
+  mq_touch "$key" "$pr"
 
   _MQ_HEAD=""
   out=$(retry cr_view "$REPO_GH" "$pr" headSha 2>/dev/null) || out=""
@@ -432,8 +443,12 @@ mq_refresh() {
     [ -n "$pre_json" ] && _mq_write "$id" "$pre_json"
   fi
 
-  _mq_facts "$pr"
+  _mq_facts "$key" "$pr"
 
+  # A fresh clock reading here, never the now captured before the reads above, so a real sleep that landed during
+  # this refresh (the pre-reads heartbeat, a read between two heartbeats, or a read after the last one) is reflected
+  # in this final write too, instead of leaving the entry dated to before the sleep.
+  now=$(date -u +%FT%TZ)
   json=$(jq -cn --arg id "$id" --arg repo "$repo" --arg project "$project" \
     --arg key "$key" --arg pr "$pr" --arg pid "$$" --arg ready "$ready" --arg status "$status" \
     --argjson seq_at "$seq_at" --arg now "$now" \

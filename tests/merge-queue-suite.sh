@@ -13,6 +13,7 @@ cat > "$T/stub/gh" <<'EOS'
 #!/bin/bash
 echo "gh $*" >> "$STUB_LOG"
 if [ -n "${STUB_GH_HOOK:-}" ] && [ -x "$STUB_GH_HOOK" ]; then "$STUB_GH_HOOK" "$*" || true; fi
+if [ -n "${STUB_GH_FAIL_FILE:-}" ] && [ -e "$STUB_GH_FAIL_FILE" ]; then exit 1; fi
 gh_diff() { printf 'diff --git a b\n'; }
 case "$*" in
   "pr merge"*)
@@ -561,6 +562,36 @@ ok "unit: mq_refresh advances the entry's updatedAt before the forge reads" "[ -
 qreset
 ( _mq_facts() { if [ -e "$QDIR/test-app-6.json" ]; then printf 'present\n' > "$T/mid-missing"; else printf 'absent\n' > "$T/mid-missing"; fi; _MQ_TEST_STATE=unknown; _MQ_MERGE_STATE=unknown; _MQ_HEAD=""; }; mq_refresh ENG-6 6 )
 ok "unit: mq_refresh does not create a missing entry before the forge reads" "[ \"\$(cat '$T/mid-missing' 2>/dev/null)\" = absent ] && [ -e '$QDIR/test-app-6.json' ]"
+
+echo "--- unit: a sleep inside a refresh with the network still failing after waking keeps the entry fresh (F1)"
+qreset
+FACTORY_MERGE_QUEUE_ENTRY_STALE_MINUTES=1
+entry test-app-5 5 "2026-01-01T00:00:00Z" pass clean 0 waiting "$(nowiso)"
+f1_before=$(date -u +%s)
+printf '%s\n' "$f1_before" > "$T/f1-clock"
+rm -f "$T/f1-fail"
+cat > "$T/f1-hook" <<EOS
+#!/bin/bash
+case "\$*" in
+  *"mergeStateStatus,mergeable,baseRefName,headRefOid"*)
+    if [ ! -e "$T/f1-fail" ]; then
+      now=\$(cat "$T/f1-clock")
+      printf '%s\n' "\$((now + 50))" > "$T/f1-clock"
+      : > "$T/f1-fail"
+    fi
+    ;;
+esac
+EOS
+chmod +x "$T/f1-hook"
+PATH="$T/fakebin:$PATH" FAKE_CLOCK_FILE="$T/f1-clock" STUB_GH_HOOK="$T/f1-hook" STUB_GH_FAIL_FILE="$T/f1-fail" GH_TRY_FAST=1 mq_refresh ENG-5 5
+f1_after=$(cat "$T/f1-clock")
+f1_final=$(jq -r '.updatedAt // empty' "$QDIR/test-app-5.json" 2>/dev/null)
+f1_final_epoch=$(_mq_iso_epoch "$f1_final" 2>/dev/null || echo 0)
+ok "unit: a sleep inside the first read, with every remaining read then failing, still ends mq_refresh with a fresh final write, not the time from before the sleep" "[ \"$f1_final_epoch\" = \"$f1_after\" ] && [ \"$f1_final_epoch\" -ge \$(( f1_before + 50 )) ]"
+printf '%s\n' "$(( f1_after + 15 ))" > "$T/f1-clock"
+PATH="$T/fakebin:$PATH" FAKE_CLOCK_FILE="$T/f1-clock" mq_prune
+ok "unit: the peer's entry is fresh again within the 60 second stale window and is not pruned by another waiter 15 seconds later" "[ -e '$QDIR/test-app-5.json' ]"
+unset FACTORY_MERGE_QUEUE_ENTRY_STALE_MINUTES
 
 echo "--- unit: merge_state_pr decides unstable and blocked by ancestry on GitHub"
 for st in unstable blocked; do
