@@ -159,4 +159,6 @@ Review `~/.orca/software-factory/prompts/create-automations.sh`, then run its co
 
 ## 8. If something goes wrong
 
+Read [docs/guide/troubleshooting.md](../docs/guide/troubleshooting.md#troubleshooting) for what you see, how to confirm the cause with a read-only command and the safe fix.
+
 Set `"enabled": false` in the policy: every sweep then only reports. Claims live in `state/claims/<KEY>/`; `bin/claimctl.sh` lists and releases them. Logs are in `logs/factory.jsonl`.

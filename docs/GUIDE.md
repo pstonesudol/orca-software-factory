@@ -1,5 +1,4 @@
 # Software Factory operating guide
-
 > Paths in this guide are the installed layout under `~/.orca/software-factory/`.
 In this repository `policy/intake-policy.example.json` is installed as `intake-policy.json`, `docs/PLAYBOOK.md` as `PLAYBOOK.md`, `docs/playbook/` as `playbook/`, `automations/` as `prompts/` and `prechecks/` at the top level; `setup/init.sh` does the copying and fills in your project values.
 Anything in this guide that names a bot id, ticket, repository or check is a placeholder.
@@ -12,7 +11,6 @@ It ran end to end for the first time on 2026-12-01: one test ticket and then rea
 `docs/role-usage-notes.md` covers the whole first day (six small tickets); the other figures in this guide come from different windows of the same early use.
 
 See [Meet the bots](../README.md#meet-the-bots) in the README for what each bot does and how work moves between them; this guide keeps the model settings and the detailed rules.
-
 ## Worker runs and cost
 
 See [guide/cost.md](guide/cost.md#worker-runs-and-cost).
@@ -108,6 +106,9 @@ See [guide/multi-project.md](guide/multi-project.md#adding-another-linear-projec
 ## Intake pause and one-command update
 
 See [guide/installer.md](guide/installer.md#intake-pause-and-one-command-update).
+## Troubleshooting
+
+See [guide/troubleshooting.md](guide/troubleshooting.md#troubleshooting).
 
 ## Caveats
 
