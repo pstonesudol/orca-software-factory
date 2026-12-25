@@ -7,9 +7,10 @@
 # in its tree, there are no em or en dashes, every playbook topic file is covered by the install
 # loops in setup/init.sh and the installer-owned arms in bin/install-fix.sh, and the
 # troubleshooting guide is linked from README.md and setup/INSTALL.md, has its nine symptom
-# entries with the three lead-ins, names only scripts that exist in the repository, and shows a
-# command run from the installed folder only when setup/init.sh installs it there (a command
-# outside that layout must say to run from a clone of the repository).
+# entries with the three lead-ins, a Confirm line with a command in backticks, names only
+# scripts that exist in the repository, and shows a command run from the installed folder only
+# when setup/init.sh installs it there (a command outside that layout must say to run from a
+# clone of the repository).
 set -eo pipefail
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-docs-split.XXXXXX") || exit 2
@@ -204,6 +205,12 @@ troubleshooting_problems() { # ROOT
       printf 'troubleshooting.md entry is missing an ordered Confirm, Fix or Stop and ask lead-in: %s\n' "$line"
     done <<< "$entry"
   fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    if ! printf '%s\n' "$line" | grep -qE '`[^`]*( |/)[^`]*`'; then
+      printf 'troubleshooting.md Confirm line has no command in backticks: %s\n' "$line"
+    fi
+  done < <(grep '^\*\*Confirm:\*\*' "$f" || true)
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     for entry in $(printf '%s\n' "$line" | grep -oE '(\./)?[A-Za-z0-9_./-]+\.(sh|txt)' | sort -u); do
@@ -405,6 +412,11 @@ cp "$T/trouble-page.good" "$TP"
 awk 'BEGIN { removed = 0 } /^\*\*Fix:\*\*/ && !removed { removed = 1; next } { print }' "$TP" > "$TP.tmp"; mv "$TP.tmp" "$TP"
 out="$(troubleshooting_problems "$T/trouble")"
 ok "a troubleshooting entry missing a lead-in is reported" "printf '%s\n' \"\$out\" | grep -q 'missing an ordered Confirm, Fix or Stop and ask lead-in: ### Nothing is being picked up'"
+cp "$T/trouble-page.good" "$TP"
+
+sed 's|^\*\*Confirm:\*\*.*|**Confirm:** Read the status.|' "$TP" > "$TP.tmp"; mv "$TP.tmp" "$TP"
+out="$(troubleshooting_problems "$T/trouble")"
+ok "a troubleshooting Confirm line without a command in backticks is reported" "printf '%s\n' \"\$out\" | grep -q 'Confirm line has no command in backticks'"
 cp "$T/trouble-page.good" "$TP"
 
 sed 's|bin/tool.sh|bin/missing.sh|g' "$TP" > "$TP.tmp"; mv "$TP.tmp" "$TP"
