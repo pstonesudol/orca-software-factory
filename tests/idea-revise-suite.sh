@@ -54,6 +54,7 @@ case "$*" in
   "linear label remove "*)
     k=$4; l=""; shift 4
     while [ $# -gt 0 ]; do case "$1" in --label) l=$2; shift 2;; *) shift;; esac; done
+    if [ -n "$FAIL_LABEL_REMOVE" ] && [ "$l" = "${FAIL_LABEL_REMOVE_LABEL:-needs-revision}" ]; then exit 1; fi
     if [ -f "$T/$k" ]; then
       jq --arg l "$l" '.result.issue.labels |= map(select(.name != $l))' "$T/$k" > "$T/$k.tmp" && mv "$T/$k.tmp" "$T/$k"
     fi
@@ -61,7 +62,11 @@ case "$*" in
       jq --arg k "$k" --arg l "$l" '(.result.issues[] | select(.identifier == $k) | .labels) |= map(select(.name != $l))' "$T/spec-list" > "$T/sl.tmp" && mv "$T/sl.tmp" "$T/spec-list"
     fi
     exit 0;;
-  "linear create "*) echo '{"result":{"issue":{"identifier":"ENG-99"}}}'; exit 0;;
+  "linear create "*)
+    n=$(( $(cat "$T/create-count" 2>/dev/null || echo 98) + 1 ))
+    echo "$n" > "$T/create-count"
+    printf '{"result":{"issue":{"identifier":"ENG-%s"}}}\n' "$n"
+    exit 0;;
   "orchestration worker-start "*)
     spec=""; prev=""
     for a in "$@"; do [ "$prev" = --spec-file ] && spec="$a"; prev="$a"; done
@@ -339,5 +344,180 @@ done
 mk_ticket ENG-41 '["spec-ready","needs-revision"]' "$(base_comments)" '{"displayName":""}'
 rc=0; "$B/idea-revise.sh" ENG-41 > "$T/rev41.out" 2> "$T/rev41.err" || rc=$?
 ok "a missing or unreadable assignee exits 1" "[ $rc = 1 ]"
+
+mk_rev() { # ROUND BODY TS
+  jq -n --arg b "$2" --arg ts "$3" '{body:$b,createdAt:$ts,user:{id:"u-owner",displayName:"Owner",email:"owner@example.com"}}'
+}
+
+echo "--- 12. approve-split uses the newest revision's Proposed split checklist only"
+old_spec_12=$(spec_comment '<!-- factory-idea-spec:v1 -->
+## Spec for this idea
+Old spec text
+
+Authored by AI' '2026-01-01T00:00:01Z')
+old_split_12=$(spec_comment '<!-- factory-idea-split:v1 -->
+## Proposed split
+- [ ] Old Ticket (size: S) :: old description
+
+Authored by AI' '2026-01-01T00:00:02Z')
+rev1_12=$(mk_rev 1 '<!-- factory-idea-revision:v1 round=1 plan=none -->
+## Revised spec (round 1)
+
+### What changed
+- Round one change
+
+## Problem
+- [ ] Spec text checkbox (size: S) :: ignore me
+
+### Proposed split
+- [ ] Round One Ticket (size: S) :: round one description
+
+## Plan
+- [ ] Plan checkbox (size: S) :: ignore me
+
+Authored by AI' '2026-01-01T00:00:03Z')
+rev2_12=$(mk_rev 2 '<!-- factory-idea-revision:v1 round=2 plan=none -->
+## Revised spec (round 2)
+
+### What changed
+- Round two change
+
+## Problem
+- [ ] Another spec checkbox (size: S) :: ignore me too
+
+### Proposed split
+- [ ] New Ticket Alpha (size: S) :: alpha done
+- [ ] New Ticket Beta (size: M) :: beta done
+
+## Project plan
+- [ ] Plan acceptance checkbox (size: S) :: ignore me
+
+Authored by AI' '2026-01-01T00:00:04Z')
+comments_12=$(jq -n --argjson a "$old_spec_12" --argjson b "$old_split_12" --argjson c "$rev1_12" --argjson d "$rev2_12" '[$a,$b,$c,$d]')
+mk_ticket ENG-50 '["spec-ready","approve-split"]' "$comments_12"
+: > "$T/calls"; rm -f "$T/create-count" "$SF/state/ideas/ENG-50.split.json"
+"$B/idea-split.sh" ENG-50 > "$T/s50.out" 2> "$T/s50.err"
+ok "approve-split after revisions creates only the newest round checklist tickets" "grep -q 'linear create --title New Ticket Alpha' '$T/calls' && grep -q 'linear create --title New Ticket Beta' '$T/calls' && ! grep -q 'Old Ticket' '$T/calls' && ! grep -q 'Round One Ticket' '$T/calls'"
+ok "checkbox lines in the spec text above and the plan below are ignored" "! grep -q 'Spec text checkbox' '$T/calls' && ! grep -q 'Another spec checkbox' '$T/calls' && ! grep -q 'Plan checkbox' '$T/calls' && ! grep -q 'Plan acceptance checkbox' '$T/calls'"
+ok "the split state records both new children and is complete" "jq -e '.complete and (.children|length)==2 and ([.children[].title]|sort)==[\"New Ticket Alpha\",\"New Ticket Beta\"]' '$SF/state/ideas/ENG-50.split.json' >/dev/null"
+mk_ticket ENG-51 '["spec-ready","approve-split"]' "$(jq -n --argjson a "$old_spec_12" --argjson b "$old_split_12" '[$a,$b]')"
+: > "$T/calls"; rm -f "$T/create-count" "$SF/state/ideas/ENG-51.split.json"
+"$B/idea-split.sh" ENG-51 > "$T/s51.out" 2> "$T/s51.err"
+ok "without a revision comment approve-split still uses the original split comment" "grep -q 'linear create --title Old Ticket' '$T/calls' && ! grep -q 'New Ticket' '$T/calls'"
+tie_a=$(mk_rev 2 '<!-- factory-idea-revision:v1 round=2 plan=none -->
+## Revised spec (round 2)
+
+### Proposed split
+- [ ] Early Tie (size: S) :: early
+
+Authored by AI' '2026-01-01T00:00:03Z')
+tie_b=$(mk_rev 2 '<!-- factory-idea-revision:v1 round=2 plan=none -->
+## Revised spec (round 2)
+
+### Proposed split
+- [ ] Late Tie (size: S) :: late
+
+Authored by AI' '2026-01-01T00:00:06Z')
+mk_ticket ENG-52 '["spec-ready","approve-split"]' "$(jq -n --argjson a "$old_spec_12" --argjson b "$old_split_12" --argjson c "$tie_a" --argjson d "$tie_b" '[$a,$b,$c,$d]')"
+: > "$T/calls"; rm -f "$T/create-count" "$SF/state/ideas/ENG-52.split.json"
+"$B/idea-split.sh" ENG-52 > "$T/s52.out" 2> "$T/s52.err"
+ok "the same highest round uses the newest createdAt revision" "grep -q 'linear create --title Late Tie' '$T/calls' && ! grep -q 'Early Tie' '$T/calls'"
+bad_rev_54=$(mk_rev 1 '<!-- factory-idea-revision:v1 round=1 plan=none -->
+## Revised spec (round 1)
+
+### Proposed split
+- [ ] Missing size line
+
+Authored by AI' '2026-01-01T00:00:03Z')
+mk_ticket ENG-54 '["spec-ready","approve-split"]' "$(jq -n --argjson a "$old_spec_12" --argjson b "$old_split_12" --argjson c "$bad_rev_54" '[$a,$b,$c]')"
+: > "$T/calls"; rm -f "$T/create-count" "$SF/state/ideas/ENG-54.split.json"
+rc=0; "$B/idea-split.sh" ENG-54 > "$T/s54.out" 2> "$T/s54.err" || rc=$?
+ok "a revision without a valid checklist line stops clearly and never falls back" "[ $rc = 1 ] && grep -q 'no valid checklist line' '$T/s54.err' && ! grep -q '^linear create ' '$T/calls' && jq -e '.children==[]' '$SF/state/ideas/ENG-54.split.json' >/dev/null"
+mk_ticket ENG-55 '["spec-ready","approve-split"]' "$comments_12"
+echo '{"children":[{"title":"Old Ticket","key":"ENG-77","size":"S"}],"complete":false}' > "$SF/state/ideas/ENG-55.split.json"
+: > "$T/calls"; rm -f "$T/create-count"
+rc=0; "$B/idea-split.sh" ENG-55 > "$T/s55.out" 2> "$T/s55.err" || rc=$?
+ok "existing children from an older checklist stop the split instead of mixing" "[ $rc = 1 ] && grep -q 'older checklist' '$T/s55.err' && ! grep -q '^linear create ' '$T/calls' && [ \$(jq '.children|length' '$SF/state/ideas/ENG-55.split.json') = 1 ]"
+mk_ticket ENG-57 '["spec-ready","approve-split"]' "$(jq -n --argjson a "$old_spec_12" --argjson b "$old_split_12" --argjson c "$rev1_12" '[$a,$b,$c]')"
+update "$T/ENG-57" '.result.comments[2].bodyTruncated=true'
+: > "$T/calls"; rm -f "$T/create-count" "$SF/state/ideas/ENG-57.split.json"
+rc=0; "$B/idea-split.sh" ENG-57 > "$T/s57.out" 2> "$T/s57.err" || rc=$?
+ok "a truncated newest revision comment stops idea-split" "[ $rc = 1 ] && grep -q 'truncated' '$T/s57.err' && ! grep -q '^linear create ' '$T/calls'"
+mk_ticket ENG-58 '["spec-ready","approve-split"]' "$(jq -n --argjson a "$old_spec_12" --argjson b "$old_split_12" '[$a,$b]')"
+update "$T/ENG-58" '.result.comments[1].bodyTruncated=true'
+: > "$T/calls"; rm -f "$T/create-count" "$SF/state/ideas/ENG-58.split.json"
+rc=0; "$B/idea-split.sh" ENG-58 > "$T/s58.out" 2> "$T/s58.err" || rc=$?
+ok "a truncated original split comment stops idea-split" "[ $rc = 1 ] && grep -q 'truncated' '$T/s58.err' && ! grep -q '^linear create ' '$T/calls'"
+for change_name in partial includeErrors hasMore capReached; do
+  mk_ticket ENG-59 '["spec-ready","approve-split"]' "$(jq -n --argjson a "$old_spec_12" --argjson b "$old_split_12" '[$a,$b]')"
+  case "$change_name" in
+    partial) update "$T/ENG-59" '.result.meta.partial=true';;
+    includeErrors) update "$T/ENG-59" '.result.meta.includeErrors=["comments read failed"]';;
+    hasMore) update "$T/ENG-59" '.result.meta.sections.comments.hasMore=true';;
+    capReached) update "$T/ENG-59" '.result.meta.sections.comments.capReached=true';;
+  esac
+  : > "$T/calls"; rm -f "$T/create-count" "$SF/state/ideas/ENG-59.split.json"
+  rc=0; "$B/idea-split.sh" ENG-59 > "$T/s59.out" 2> "$T/s59.err" || rc=$?
+  ok "incomplete comment read ($change_name) stops idea-split" "[ $rc = 1 ] && grep -q 'cannot read complete idea comments' '$T/s59.err' && ! grep -q '^linear create ' '$T/calls'"
+done
+
+echo "--- 13. bodyTruncated true on a used comment stops revise, project prepare and post"
+mk_ticket ENG-60 '["spec-ready","needs-revision"]' "$(base_comments)"
+update "$T/ENG-60" '.result.comments[2].bodyTruncated=true'
+: > "$T/calls"; rm -f "$SF/tmp/ENG-60-revision.md"
+rc=0; "$B/idea-revise.sh" ENG-60 > "$T/rev60.out" 2> "$T/rev60.err" || rc=$?
+ok "truncated owner feedback stops idea-revise" "[ $rc = 1 ] && grep -q 'truncated' '$T/rev60.err' && ! grep -qE 'linear (comment|label)' '$T/calls' && [ ! -e '$SF/tmp/ENG-60-revision.md' ]"
+mk_ticket ENG-61 '["spec-ready","needs-revision"]' "$(jq -n --argjson a "$old_spec_12" --argjson b "$old_split_12" --argjson c "$rev1_12" '[$a,$b,$c]')"
+update "$T/ENG-61" '.result.comments[2].bodyTruncated=true'
+: > "$T/calls"; rm -f "$SF/tmp/ENG-61-revision.md"
+rc=0; "$B/idea-revise.sh" ENG-61 > "$T/rev61.out" 2> "$T/rev61.err" || rc=$?
+ok "a truncated newest revision comment stops idea-revise" "[ $rc = 1 ] && grep -q 'truncated' '$T/rev61.err' && ! grep -qE 'linear (comment|label)' '$T/calls' && [ ! -e '$SF/tmp/ENG-61-revision.md' ]"
+mk_ticket ENG-62 '["spec-ready","needs-revision"]' "$(base_comments)"
+update "$T/ENG-62" '.result.comments[0].bodyTruncated=true'
+: > "$T/calls"; rm -f "$SF/tmp/ENG-62-revision.md"
+rc=0; "$B/idea-revise.sh" ENG-62 > "$T/rev62.out" 2> "$T/rev62.err" || rc=$?
+ok "a truncated spec comment stops idea-revise" "[ $rc = 1 ] && grep -q 'truncated' '$T/rev62.err' && ! grep -qE 'linear (comment|label)' '$T/calls' && [ ! -e '$SF/tmp/ENG-62-revision.md' ]"
+proj_trunc=$(jq -n '{body:"<!-- factory-idea-project:v1 -->\nPlan\n```json\n{\"project\":{\"name\":\"Base\"}}\n```\nAuthored by AI",createdAt:"2026-01-01T00:00:01Z",bodyTruncated:true}')
+mk_ticket ENG-63 '["spec-ready","approve-project"]' "[$proj_trunc]"
+rc=0; "$B/idea-project-prepare.sh" ENG-63 > "$T/pp63.out" 2> "$T/pp63.err" || rc=$?
+ok "a truncated project plan comment stops idea-project-prepare" "[ $rc = 1 ] && grep -q 'truncated' '$T/pp63.err' && [ ! -e '$SF/state/ideas/ENG-63.project.json' ]"
+mk_ticket ENG-66 '["spec-ready","approve-project"]' "$(jq -n --argjson c "$rev1_12" '[$c] | map(. + {bodyTruncated:true})')"
+rc=0; "$B/idea-project-prepare.sh" ENG-66 > "$T/pp66.out" 2> "$T/pp66.err" || rc=$?
+ok "a truncated revision plan comment stops idea-project-prepare" "[ $rc = 1 ] && grep -q 'truncated' '$T/pp66.err' && [ ! -e '$SF/state/ideas/ENG-66.project.json' ]"
+
+echo "--- 14. a second different body for the same round posts nothing and still finishes label and claim"
+mk_ticket ENG-64 '["spec-ready","needs-revision"]' "$(base_comments)"
+mkdir -p "$SF/state/claims/app/ENG-64"
+echo '{"kind":"idea","issue":"ENG-64","stage":"idea-design","owner":"factory-lead"}' > "$SF/state/claims/app/ENG-64/state.json"
+printf '## Problem\nFirst attempt text \342\200\224 one.\n\n## Recommendation\nDo it.\n' > "$T/post-spec-a.md"
+printf '## Problem\nSecond attempt different text.\n\n## Recommendation\nDo something else.\n' > "$T/post-spec-b.md"
+"$B/idea-revise-post.sh" ENG-64 1 "$T/post-spec-a.md" "$T/post-split.md" "$T/post-changes.md" >/dev/null 2>&1
+before_64=$(jq '.result.comments|length' "$T/ENG-64")
+update "$T/ENG-64" '.result.issue.labels += [{name:"needs-revision"}]'
+echo '{"kind":"idea","issue":"ENG-64","stage":"idea-design","owner":"factory-lead"}' > "$SF/state/claims/app/ENG-64/state.json"
+: > "$T/calls"
+rc=0; "$B/idea-revise-post.sh" ENG-64 1 "$T/post-spec-b.md" "$T/post-split.md" "$T/post-changes.md" > "$T/p64.out" 2> "$T/p64.err" || rc=$?
+ok "a different body for the same round posts nothing and says so" "[ $rc = 0 ] && grep -q 'already exists with a different body' '$T/p64.err' && [ \$(jq '[.result.comments[] | select(.body | startswith(\"<!-- factory-idea-revision:v1\"))] | length' '$T/ENG-64') = 1 ] && [ \$(jq '.result.comments|length' '$T/ENG-64') = $before_64 ]"
+ok "the existing revision comment body is kept" "jq -r '.result.comments[-1].body' '$T/ENG-64' | grep -q 'First attempt text' && ! jq -r '.result.comments[-1].body' '$T/ENG-64' | grep -q 'Second attempt'"
+ok "the second call still removes needs-revision, releases the claim and clears the pending record" "jq -e '.result.issue.labels | map(.name) | (index(\"needs-revision\") == null and index(\"spec-ready\") != null)' '$T/ENG-64' >/dev/null && jq -e '.stage == \"done\"' '$SF/state/claims/app/ENG-64/state.json' >/dev/null && [ ! -e '$SF/state/ideas/ENG-64.revision-pending.json' ]"
+
+echo "--- 15. a failed label removal is finished by the next sweep; a fresh label addition is still asked"
+mk_ticket ENG-65 '["spec-ready","needs-revision"]' "$(base_comments)"
+mkdir -p "$SF/state/claims/app/ENG-65"
+echo '{"kind":"idea","issue":"ENG-65","stage":"idea-criteria","owner":"factory-lead"}' > "$SF/state/claims/app/ENG-65/state.json"
+rc=0; FAIL_LABEL_REMOVE=1 "$B/idea-revise-post.sh" ENG-65 1 "$T/post-spec.md" "$T/post-split.md" "$T/post-changes.md" > "$T/p65.out" 2> "$T/p65.err" || rc=$?
+ok "failed label removal posts once, keeps needs-revision, releases the claim and keeps a pending record" "[ $rc = 1 ] && jq -e '.result.issue.labels | map(.name) | index(\"needs-revision\") != null' '$T/ENG-65' >/dev/null && [ \$(jq '[.result.comments[] | select(.body | startswith(\"<!-- factory-idea-revision:v1\"))] | length' '$T/ENG-65') = 1 ] && jq -e '.stage == \"done\"' '$SF/state/claims/app/ENG-65/state.json' >/dev/null && [ -f '$SF/state/ideas/ENG-65.revision-pending.json' ]"
+set_spec_list "[$(issue_entry ENG-65 '["spec-ready","needs-revision"]')]"
+# shellcheck disable=SC2034 # used inside the eval'd assertion below
+out=$("$B/idea-list.sh")
+ok "the next sweep lists the ticket as REVISE" "[ \"\$out\" = 'REVISE ENG-65' ]"
+"$B/idea-claim.sh" ENG-65 >/dev/null
+rc=0; "$B/idea-revise.sh" ENG-65 > "$T/r65.out" 2> "$T/r65.err" || rc=$?
+ok "idea-revise removes the leftover label and reports label removed without needs-human" "[ $rc = 0 ] && jq -e '.label == \"removed\" and .round == 1' '$T/r65.out' >/dev/null && jq -e '.result.issue.labels | map(.name) | (index(\"needs-revision\") == null and index(\"spec-ready\") != null and index(\"needs-human\") == null)' '$T/ENG-65' >/dev/null && [ ! -e '$SF/state/ideas/ENG-65.revision-pending.json' ] && [ ! -e '$SF/tmp/ENG-65-revision.md' ]"
+ok "idea-revise did not ask the owner for a comment and released the claim" "! grep -q 'No comment from the ticket owner' '$T/comments-ENG-65' && jq -e '.stage == \"done\"' '$SF/state/claims/app/ENG-65/state.json' >/dev/null"
+update "$T/ENG-65" '.result.issue.labels += [{name:"needs-revision"}]'
+"$B/idea-claim.sh" ENG-65 >/dev/null
+rc=0; "$B/idea-revise.sh" ENG-65 > "$T/r65b.out" 2> "$T/r65b.err" || rc=$?
+ok "owner re-adding needs-revision without a comment is still asked for feedback" "[ $rc = 3 ] && jq -e '.result.issue.labels | map(.name) | (index(\"needs-human\") != null and index(\"needs-revision\") != null)' '$T/ENG-65' >/dev/null && grep -q 'No comment from the ticket owner' '$T/comments-ENG-65'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
