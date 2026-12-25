@@ -903,6 +903,25 @@ run_cleanup
 FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" release merge-queue merge-DEV-205-pr205
 ok "idle worker under a merge queue lock for its pull request is not stopped" "[ $rc = 0 ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e 'has(\"stoppedDispatchId\")|not' '$SF/state/claims/test-app/DEV-205/state.json' >/dev/null"
 
+echo "--- F2 (DEV-596 fix round 1): a lock.sh exit other than 0 or 1 counts as held, idle worker left alone"
+reset_fixtures
+set_claim_worker DEV-238 "done" disp-238
+set_worker_show disp-238 "$(worker_show_json idle 2026-01-01T00:00:00Z)"
+set_idle_marker DEV-238 disp-238 "$OLD_IDLE_EPOCH"
+cp "$SF/bin/lock.sh" "$SF/bin/lock.sh.real"
+cat > "$SF/bin/lock.sh" <<'EOS'
+#!/bin/bash
+if [ "$1" = show ] && [ "$2" = merge-queue ]; then
+  echo "simulated lock.sh failure" >&2
+  exit 3
+fi
+exec "$(dirname "$0")/lock.sh.real" "$@"
+EOS
+chmod +x "$SF/bin/lock.sh"
+run_cleanup
+mv "$SF/bin/lock.sh.real" "$SF/bin/lock.sh"
+ok "a lock.sh exit other than 0 or 1 for merge-queue counts as held and leaves the idle worker alone" "[ $rc = 0 ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e 'has(\"stoppedDispatchId\")|not' '$SF/state/claims/test-app/DEV-238/state.json' >/dev/null"
+
 echo "--- DEV-571 AC3: a working worker is not stopped"
 reset_fixtures
 set_claim_worker DEV-206 released disp-6
