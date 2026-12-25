@@ -97,30 +97,6 @@ workspace_dirty_state() { # DIR
   return 0
 }
 
-# 0 a worker is running for KEY, 1 none, 2 unreadable. Check the current dispatch and every
-# stranded dispatch id (staleDispatchIds and the legacy single staleDispatchId); an id equal to
-# stoppedDispatchId is already stopped. Any unreadable status fails closed.
-claim_worker_running() { # KEY
-  local F STOPPED IDS D
-  F="$(claim_dir "$1")/state.json"
-  [ -e "$F" ] || return 1
-  [ -f "$F" ] || return 2
-  STOPPED=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null) || return 2
-  IDS=$(jq -r '
-    [(.dispatchId // ""), (.staleDispatchId // "")]
-    + (if (.staleDispatchIds // null) == null then []
-       elif (.staleDispatchIds | type) == "array" then .staleDispatchIds
-       else error("malformed staleDispatchIds") end)
-    | map(select(type == "string" and . != "")) | unique | .[]' "$F" 2>/dev/null) || return 2
-  while IFS= read -r D; do
-    [ -n "$D" ] || continue
-    [ "$STOPPED" != "$D" ] || continue
-    worker_show_fields "$D" || return 2
-    if ! worker_state_settled; then return 0; fi
-  done <<< "$IDS"
-  return 1
-}
-
 score_workspace_pr() { # NAME -> sets SW_PR
   local rest
   case "$1" in

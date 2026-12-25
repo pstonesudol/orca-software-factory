@@ -1,6 +1,10 @@
 #!/bin/bash
 # finish.sh ISSUE PR   after a verified merge: Linear Done + comment, claim done, worktree removed
 # Exit 0 finished; exit 5 the per-ticket claim lock is busy (nothing was marked Done, retry next sweep); other nonzero = failure.
+# A branch tip or workspace HEAD accepted only by content identity (an identical tree to the merged PR head, not
+# ancestry) is removed only when, checked right before removal, no worker is running for the ticket and no change
+# request is open on factory/<ISSUE>; a running or unreadable worker, or an open or unreadable change request list,
+# keeps the worktree and both branches and is a normal wait for bin/cleanup.sh to retry, never a needs-human flag.
 . "$(dirname "$0")/lib.sh"
 K=$1; PR=$2
 "$SF/bin/claimctl.sh" lock "$K"; rc=$?
@@ -152,6 +156,7 @@ if [ "$BRANCH_EXISTS" = 1 ] || [ "${#BRANCH_TIPS[@]}" -gt 0 ] || [ "$REMOTE_CHEC
 fi
 W=$(worktree_of "$K")
 WS_UNSAFE=""
+WS_IDENTITY=0
 if [ -n "$W" ] && [ "$BRANCH_UNSAFE" = 0 ]; then
   if [ -z "$PR_HEAD" ] && [ "$REMOTE_CHECK_OK" = 1 ]; then
     PR_HEAD=$(retry cr_view "$REPO_GH" "$PR" headSha 2>/dev/null | jq -r '.headSha // empty' 2>/dev/null)
@@ -168,6 +173,7 @@ if [ -n "$W" ] && [ "$BRANCH_UNSAFE" = 0 ]; then
   elif branch_is_merged "$WS_TIP" "$PR_HEAD"; then
     :
   elif trees_identical "$WS_TIP" "$PR_HEAD"; then
+    WS_IDENTITY=1
     log "$K" finish "workspace HEAD accepted: identical tree to merged PR #$PR"
   else
     WS_UNSAFE="changed"
@@ -183,12 +189,38 @@ elif [ "$WS_UNSAFE" = changed ]; then
   finish_fail "workspace HEAD has commits not in the merged PR"
   log "$K" finish "worktree kept at $W because workspace HEAD has commits not in the merged PR"
 fi
+# Acceptance by content identity (never by ancestry) is a weaker proof: nothing confirms those
+# extra commits were actually reviewed and merged, only that they left no trace in the tree. So,
+# right before the removal below, re-check for a running worker and an open change request one
+# more time; a worker started or a change request opened after the ancestry/identity checks
+# above is still caught here. This never gates a tip accepted by ancestry: branch_is_merged
+# proves the merged PR itself already contains those commits, so today's live-worker behavior
+# for an ancestry-accepted finish is unchanged.
+IDENTITY_HOLD=""
+if [ "$BRANCH_UNSAFE" = 0 ] && [ -z "$WS_UNSAFE" ] && { [ "$CONTENT_IDENTITY" = 1 ] || [ "$WS_IDENTITY" = 1 ]; }; then
+  claim_worker_running "$K"; IDENTITY_WORKER=$?
+  if [ "$IDENTITY_WORKER" -eq 2 ]; then
+    IDENTITY_HOLD="worker status for $K could not be read"
+  elif [ "$IDENTITY_WORKER" -eq 0 ]; then
+    IDENTITY_HOLD="a worker is still running for $K"
+  else
+    change_request_open "$K"; IDENTITY_CR=$?
+    if [ "$IDENTITY_CR" -eq 2 ]; then
+      IDENTITY_HOLD="change requests for factory/$K could not be read"
+    elif [ "$IDENTITY_CR" -eq 0 ]; then
+      IDENTITY_HOLD="an open change request on factory/$K"
+    fi
+  fi
+fi
 REMOVED="no worktree found"; KEEP=0
 if [ -n "$W" ]; then
   if [ "$BRANCH_UNSAFE" = 1 ]; then
     log "$K" finish "worktree kept at $W because branch factory/$K has commits not in the merged PR"
     KEEP=1; REMOVED="worktree kept; branch kept"
   elif [ -n "$WS_UNSAFE" ]; then
+    KEEP=1; REMOVED="worktree kept; branch kept"
+  elif [ -n "$IDENTITY_HOLD" ]; then
+    log "$K" finish "worktree kept at $W because $IDENTITY_HOLD"
     KEEP=1; REMOVED="worktree kept; branch kept"
   elif "$SF/bin/backup-worktree.sh" "$W" "$K"; then
     rm -f "$W/FACTORY_PLAN.md"
@@ -201,8 +233,11 @@ if [ -n "$W" ]; then
   fi
 elif [ "$BRANCH_UNSAFE" = 1 ]; then
   REMOVED="branch kept"
+elif [ -n "$IDENTITY_HOLD" ]; then
+  log "$K" finish "branch factory/$K kept because $IDENTITY_HOLD"
+  REMOVED="branch kept"
 fi
-if [ "$KEEP" = 0 ] && [ "$BRANCH_UNSAFE" = 0 ]; then
+if [ "$KEEP" = 0 ] && [ "$BRANCH_UNSAFE" = 0 ] && [ -z "$IDENTITY_HOLD" ]; then
   if git -C "$CHECKOUT" show-ref --verify --quiet "refs/heads/factory/$K"; then
     if ! git -C "$CHECKOUT" branch -D "factory/$K" >/dev/null 2>&1 \
        && git -C "$CHECKOUT" show-ref --verify --quiet "refs/heads/factory/$K"; then

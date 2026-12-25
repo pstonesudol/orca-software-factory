@@ -198,6 +198,46 @@ worker_settled() { # DISPATCH -> 0 only if confirmed settled
   worker_show_fields "$1" || return 1
   worker_state_settled
 }
+# 0 a worker is running for KEY, 1 none, 2 unreadable. Check the current dispatch and every
+# stranded dispatch id (staleDispatchIds and the legacy single staleDispatchId); an id equal to
+# stoppedDispatchId is already stopped. Any unreadable status fails closed. Shared by
+# bin/cleanup.sh and bin/finish.sh so both scripts gate a workspace or branch removal that
+# rests on tree identity rather than ancestry on the same running-worker check.
+claim_worker_running() { # KEY
+  local F STOPPED IDS D
+  F="$(claim_dir "$1")/state.json"
+  [ -e "$F" ] || return 1
+  [ -f "$F" ] || return 2
+  STOPPED=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null) || return 2
+  IDS=$(jq -r '
+    [(.dispatchId // ""), (.staleDispatchId // "")]
+    + (if (.staleDispatchIds // null) == null then []
+       elif (.staleDispatchIds | type) == "array" then .staleDispatchIds
+       else error("malformed staleDispatchIds") end)
+    | map(select(type == "string" and . != "")) | unique | .[]' "$F" 2>/dev/null) || return 2
+  while IFS= read -r D; do
+    [ -n "$D" ] || continue
+    [ "$STOPPED" != "$D" ] || continue
+    worker_show_fields "$D" || return 2
+    if ! worker_state_settled; then return 0; fi
+  done <<< "$IDS"
+  return 1
+}
+# 0 an open change request exists on factory/KEY, 1 none, 2 the change request list for that
+# branch could not be read or parsed. Same read and open-state test bin/cleanup.sh uses for its
+# own change request check, shared here so bin/finish.sh can reuse it for a removal that rests
+# on tree identity rather than ancestry.
+change_request_open() { # KEY
+  local key=$1 crs rc open
+  crs=$(cr_list "$REPO_GH" number,state --head "factory/$key" --state all 2>/dev/null); rc=$?
+  if [ $rc -ne 0 ] || ! printf '%s\n' "$crs" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    return 2
+  fi
+  open=$(printf '%s\n' "$crs" | jq -r '[.[] | select(((.state // "") | ascii_downcase) == "open")] | length' 2>/dev/null)
+  [ -n "$open" ] || return 2
+  [ "$open" = "0" ] && return 1
+  return 0
+}
 # Normalize the timestamp shapes Orca returns (a space or T separator, optional fractional
 # seconds and trailing Z) to %Y-%m-%dT%H:%M:%SZ and parse it as UTC epoch seconds.
 ts_to_epoch() { # TIMESTAMP
