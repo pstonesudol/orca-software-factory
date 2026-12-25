@@ -59,7 +59,7 @@ STAMP=""
 LABEL_STATUS=""; LABEL_NEXT=""; LABEL_DETAIL=""
 BOTS_STATUS=""; BOTS_NEXT=""; BOT_MISSING=""; BOT_DUP_ALL=""
 INSTR_STATUS=""; INSTR_NEXT=""; INSTR_MISSING=""; INSTR_EMPTY=""; INSTR_CHANGED=""
-INSTR_UNKNOWN=""; INSTR_OK=""; INSTR_NOFOLDER=""; PLACEHOLDER_REMAINS=""
+INSTR_UNKNOWN=""; INSTR_OK=""; INSTR_NOFOLDER=""; PLACEHOLDER_REMAINS=""; INSTR_SYMLINK=""
 MATCHED=""; FOLDER_NOTES=""; AMBIG_ROLES=""
 
 ask_yes_no() { # PROMPT -> 0 on yes, 1 otherwise (default no)
@@ -315,17 +315,21 @@ is_ambig_role() { printf '%s\n' "$AMBIG_ROLES" | grep -qxF -- "$1"; }
 eval_instructions() {
   local b slug rendered folder d file id name idcount existing dir
   INSTR_STATUS=""; INSTR_NEXT=""; INSTR_MISSING=""; INSTR_EMPTY=""; INSTR_CHANGED=""
-  INSTR_UNKNOWN=""; INSTR_OK=""; INSTR_NOFOLDER=""; PLACEHOLDER_REMAINS=""
+  INSTR_UNKNOWN=""; INSTR_OK=""; INSTR_NOFOLDER=""; PLACEHOLDER_REMAINS=""; INSTR_SYMLINK=""
   MATCHED=""; FOLDER_NOTES=""; AMBIG_ROLES=""
   if [ "$BOTS_OK" != 1 ]; then
     INSTR_STATUS="unknown"; INSTR_NEXT="check the Orca CLI and bot list, then run setup again"
     return 0
   fi
   BOT_ROWS=$(bot_rows)
-  for dir in "$HOME"/.orca/bots/*/; do
-    [ -d "$dir" ] || continue
+  for dir in "$HOME"/.orca/bots/*; do
+    [ -d "$dir" ] || [ -L "$dir" ] || continue
     d="${dir%/}"
     folder=$(basename "$d")
+    if [ -L "$d" ]; then
+      FOLDER_NOTES="${FOLDER_NOTES}unmatched|${folder}|unknown (bot folder is a symlink; never written)"$'\n'
+      continue
+    fi
     if [ ! -f "$d/bot.json" ] || [ ! -r "$d/bot.json" ]; then
       FOLDER_NOTES="${FOLDER_NOTES}unmatched|${folder}|unknown (no readable bot.json; never written)"$'\n'
       continue
@@ -385,6 +389,10 @@ eval_instructions() {
       INSTR_UNKNOWN="${INSTR_UNKNOWN}${b}|rendered file is missing or unreadable: ${rendered}"$'\n'
       continue
     fi
+    if [ -L "$file" ]; then
+      INSTR_SYMLINK="${INSTR_SYMLINK}${slug}|${b}|${folder}|${file}"$'\n'
+      continue
+    fi
     if [ ! -e "$file" ]; then
       INSTR_MISSING="${INSTR_MISSING}${slug}|${b}|${folder}|${file}|${rendered}"$'\n'
       continue
@@ -413,7 +421,7 @@ eval_instructions() {
   fi
   if [ -n "$INSTR_UNKNOWN" ] || [ -n "$AMBIG_ROLES" ]; then
     INSTR_STATUS="unknown"; INSTR_NEXT="check the files and Orca bot list, then run setup again"
-  elif [ -n "$INSTR_MISSING" ] || [ -n "$INSTR_EMPTY" ] || [ -n "$INSTR_CHANGED" ] || [ -n "$INSTR_NOFOLDER" ]; then
+  elif [ -n "$INSTR_MISSING" ] || [ -n "$INSTR_EMPTY" ] || [ -n "$INSTR_CHANGED" ] || [ -n "$INSTR_NOFOLDER" ] || [ -n "$INSTR_SYMLINK" ]; then
     INSTR_STATUS="not done"; INSTR_NEXT="confirm the bot instruction changes (or run setup again), then fix the remaining files"
   else
     INSTR_STATUS="done"; INSTR_NEXT="none"
@@ -447,6 +455,11 @@ print_instructions_detail() {
     IFS='|' read -r slug role folder file rendered <<< "$rec"
     echo "   ${role}: SOUL.md differs from bots-rendered/${slug}/SOUL.md"
   done <<< "$INSTR_CHANGED"
+  while IFS= read -r rec; do
+    [ -n "$rec" ] || continue
+    IFS='|' read -r slug role folder file <<< "$rec"
+    echo "   ${role}: SOUL.md is a symlink at ${file}; never written"
+  done <<< "$INSTR_SYMLINK"
   while IFS= read -r rec; do
     [ -n "$rec" ] || continue
     IFS='|' read -r role msg <<< "$rec"
@@ -594,6 +607,13 @@ if [ -n "$PLACEHOLDER_REMAINS" ]; then
     [ -n "$rec" ] || continue
     LEFT="${LEFT}- ${rec}"$'\n'
   done <<< "$PLACEHOLDER_REMAINS"
+fi
+if [ -n "$INSTR_SYMLINK" ]; then
+  while IFS= read -r rec; do
+    [ -n "$rec" ] || continue
+    IFS='|' read -r slug role folder file <<< "$rec"
+    LEFT="${LEFT}- ${role}: SOUL.md is a symlink at ${file}; never written"$'\n'
+  done <<< "$INSTR_SYMLINK"
 fi
 if [ -n "$DOCTOR_FAILS" ]; then
   while IFS= read -r rec; do

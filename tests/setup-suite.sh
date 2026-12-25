@@ -389,6 +389,32 @@ ok "ambiguous role keeps one entry per line and later roles still match" "[ $rc 
 ok "ambiguous role reports both folders and step 3 unknown" "grep -q 'bot folder b-dev1: unknown' '$T/ambig.out' && grep -q 'bot folder c-dev2: unknown' '$T/ambig.out' && grep -q '^3\\. Bot instructions: unknown' '$T/ambig.out'"
 ok "ambiguous role writes nothing to either folder" "cmp -s '$CASEHOME/.orca/bots/b-dev1/SOUL.md' '$SFT/bots-rendered/developer/SOUL.md' && cmp -s '$CASEHOME/.orca/bots/c-dev2/SOUL.md' '$SFT/bots-rendered/developer/SOUL.md' && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
 
+echo "--- symlinks are never written through"
+new_home symsoul; write_all_labels; write_all_bots; all_folders id-lead
+rm -f "$CASEHOME/.orca/bots/folder-3/SOUL.md"
+printf 'outside target\n' > "$T/outside-soul"
+ln -s "$T/outside-soul" "$CASEHOME/.orca/bots/folder-3/SOUL.md"
+rm -f "$CASEHOME/.orca/bots/folder-4/SOUL.md"
+ln -s "$T/no-such-target" "$CASEHOME/.orca/bots/folder-4/SOUL.md"
+find "$CASEHOME" | sort > "$T/symsoul.before"
+rc=$(run_setup "$T/symsoul.out" --yes --offline)
+ok "live and dangling SOUL.md symlinks are reported and listed as remaining" "[ $rc = 1 ] && grep -q 'Developer: SOUL.md is a symlink at .*folder-3/SOUL.md; never written' '$T/symsoul.out' && grep -q 'QA Validator: SOUL.md is a symlink at .*folder-4/SOUL.md; never written' '$T/symsoul.out' && grep -q '^3\\. Bot instructions: not done' '$T/symsoul.out' && grep -q -- '- Developer: SOUL.md is a symlink' '$T/symsoul.out'"
+ok "live SOUL.md symlink target is unchanged and dangling target is not created" "grep -qx 'outside target' '$T/outside-soul' && [ ! -e '$T/no-such-target' ] && [ -L '$CASEHOME/.orca/bots/folder-3/SOUL.md' ] && [ -L '$CASEHOME/.orca/bots/folder-4/SOUL.md' ]"
+ok "symlinked SOUL.md makes no backup and leaves the tree unchanged" "! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1 && find '$CASEHOME' | sort | cmp -s - '$T/symsoul.before'"
+
+new_home symfolder; write_all_labels; write_all_bots
+mkdir -p "$T/outside-bot"
+printf '{"id":"id-dev","name":"x","agent":"opencode","avatar":"","members":[]}\n' > "$T/outside-bot/bot.json"
+printf 'outside folder soul\n' > "$T/outside-bot/SOUL.md"
+for i in 0 1 2 4 5 6 7 8 9; do
+  make_folder "folder-$i" "${BOT_SPECS[$i]%%|*}"
+  if [ "$i" = 1 ]; then copy_soul "folder-$i" "${ROLE_SLUGS[$i]}" id-lead; else copy_soul "folder-$i" "${ROLE_SLUGS[$i]}"; fi
+done
+ln -s "$T/outside-bot" "$CASEHOME/.orca/bots/link-dev"
+rc=$(run_setup "$T/symfolder.out" --yes --offline)
+ok "a symlinked bot folder is reported, not matched and listed as remaining" "[ $rc = 1 ] && grep -q 'bot folder link-dev: unknown (bot folder is a symlink; never written)' '$T/symfolder.out' && grep -q 'Developer: no bot folder matched' '$T/symfolder.out' && grep -q -- '- bot folder link-dev: unknown (bot folder is a symlink; never written)' '$T/symfolder.out'"
+ok "a symlinked bot folder never writes through to its target" "grep -qx 'outside folder soul' '$T/outside-bot/SOUL.md' && [ -L '$CASEHOME/.orca/bots/link-dev' ] && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
+
 echo "--- ten role names and thirteen label names match setup/doctor.sh"
 doc_labels=$(grep -m1 'for l in ' "$D/setup/doctor.sh" | sed -E 's/.*for l in ([^;]*); do.*/\1/')
 setup_labels=$(grep -m1 'for l in ' "$D/setup/setup.sh" | sed -E 's/.*for l in ([^;]*); do.*/\1/')
