@@ -101,11 +101,11 @@ linear_issue_labels() { # JSON
 # handback_check KEY FILE DRY: check whether an owner-asked claim was handed back
 # by the owner removing the needs-human label from the Linear ticket. The caller
 # holds the per-ticket claim lock. Returns 0 = handed back, 1 = still with the
-# owner (or no owner ask), 2 = labels unreadable. Reads Linear only for an owner
-# ask whose label delivery is not still pending, and caches the labels in
-# SF_HANDBACK_LABELS / SF_HANDBACK_LABELS_KEY for the caller. With DRY=1 it only
-# prints the WOULD line and changes nothing. Otherwise it clears the five owner
-# ask fields and resets attempts to 0 in one write.
+# owner (or no owner ask), 2 = labels or state unreadable. Reads Linear only for
+# an owner ask whose label delivery is not still pending, and caches the labels
+# in SF_HANDBACK_LABELS / SF_HANDBACK_LABELS_KEY for the caller. With DRY=1 it
+# only prints the WOULD line and changes nothing. Otherwise it clears the five
+# owner ask fields and resets attempts to 0 in one write.
 handback_check() { # KEY FILE DRY
   local key=$1 file=$2 dry=${3:-0} out labels state
   if jq -e '.ownerAskLabelPending == true' "$file" >/dev/null 2>&1; then return 1; fi
@@ -115,6 +115,10 @@ handback_check() { # KEY FILE DRY
   out=$(retry orca linear issue "$key" --json 2>/dev/null) || return 2
   labels=$(linear_issue_labels "$out") || return 2
   state=$(printf '%s' "$out" | jq -r '(.result.issue.state | if type=="object" then .name else . end) // empty' 2>/dev/null)
+  # An empty or missing state is treated the same as a failed read (return 2), before any write and
+  # before the labels/state are cached, so a claim whose ticket state cannot be confirmed is never
+  # changed here, even under DRY=1: the caller's own finished-ticket gate needs a state it can trust.
+  [ -n "$state" ] || return 2
   SF_HANDBACK_LABELS="$labels"
   SF_HANDBACK_LABELS_KEY="$key"
   SF_HANDBACK_STATE="$state"

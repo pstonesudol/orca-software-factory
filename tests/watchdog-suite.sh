@@ -31,7 +31,7 @@ cat > "$T/stub/orca" <<'EOF'
 #!/bin/bash
 echo "orca $*" >> "$STUB_LOG"
 case "$*" in
-  "linear issue "*) echo '{"result":{"issue":{"identifier":"ENG-1","labels":[],"title":"Stuck check","description":"Test claim."},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}';;
+  "linear issue "*) echo '{"result":{"issue":{"identifier":"ENG-1","labels":[],"title":"Stuck check","state":{"name":"In Progress"},"description":"Test claim."},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}';;
   "orchestration worker-show "*)
     d=""; shift 2
     while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
