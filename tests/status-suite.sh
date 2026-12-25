@@ -1054,6 +1054,39 @@ run_ml "$FX"
 okj "two repositories appear in one line with their own repository slugs" '.mergeLine | map({place, issue, repository}) == [{"place":1,"issue":"ENG-781","repository":"test-app"},{"place":2,"issue":"ENG-782","repository":"billing"}]' "$T/log/out"
 
 new_fx
+jq '.repositories["Billing App"] = {github:"acme/billing",slug:"billing",mergeMode:"onApproval",allowBotMerge:true}' "$FX/intake-policy.json" > "$T/pol" && mv "$T/pol" "$FX/intake-policy.json"
+ml_turn "$FX" 1 "test-app-150" 150 "2026-12-21T13:00:00Z"
+ml_turn "$FX" 2 "billing-150" 150 "2026-12-21T13:05:00Z"
+ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-715 150 Title"
+ml_lock "$FX" "merge-ENG-715-pr150-$ml_p1"
+run_ml "$FX"
+okj "turns with the same pull request in two repositories are ambiguous and fall back to null" '.mergeLine | length == 1 and .[0].issue == "ENG-715" and .[0].repository == null and .[0].waitingSince == null' "$T/log/out"
+
+new_fx
+jq '.repositories["Billing App"] = {github:"acme/billing",slug:"billing",mergeMode:"onApproval",allowBotMerge:true}' "$FX/intake-policy.json" > "$T/pol" && mv "$T/pol" "$FX/intake-policy.json"
+ml_claim "$FX" billing ENG-716 "$(jq -nc '{issue:"ENG-716",repo:"acme/billing",stage:"merging",prNumber:151,awaitingSince:"2026-12-21T13:30:00Z"}')"
+ml_turn "$FX" 1 "billing-151" 151 "2026-12-21T13:07:00Z"
+ml_turn "$FX" 2 "test-app-151" 151 "2026-12-21T13:59:00Z"
+ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-716 151 Title"
+ml_lock "$FX" "merge-ENG-716-pr151-$ml_p1"
+run_ml "$FX"
+okj "holder with one matching claim uses only the turn id with that repository slug" '.mergeLine == [{"place":1,"status":"merging","issue":"ENG-716","repository":"billing","pr":151,"waitingSince":"2026-12-21T13:07:00Z"}]' "$T/log/out"
+
+new_fx
+ml_turn "$FX" 1 "test-app-152" 152 "2026-12-21T13:08:00Z"
+ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-717 152 Title"
+ml_lock "$FX" "merge-ENG-717-pr152-$ml_p1"
+run_ml "$FX"
+okj "holder with no claim uses the turn time when exactly one repository matches" '.mergeLine | length == 1 and .[0].issue == "ENG-717" and .[0].waitingSince == "2026-12-21T13:08:00Z"' "$T/log/out"
+
+new_fx
+ml_turn "$FX" 1 "other-152" 152 "2026-12-21T13:09:00Z"
+ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-718 152 Title"
+ml_lock "$FX" "merge-ENG-718-pr152-$ml_p1"
+run_ml "$FX"
+okj "turn id with a different repository slug does not match" '.mergeLine | length == 1 and .[0].issue == "ENG-718" and .[0].waitingSince == null' "$T/log/out"
+
+new_fx
 ro_dead=$(ml_dead_pid)
 ml_entry "$FX" test-app-191 ENG-791 191 "$ml_p1" waiting "2026-12-21T13:01:00Z"
 ml_entry "$FX" test-app-192 ENG-792 192 "$ml_p2" waiting "2026-12-21T13:02:00Z"
