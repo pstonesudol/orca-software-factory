@@ -808,13 +808,16 @@ idle_observe_live() { # KEY DISPATCH
 # look idle immediately and progress after an old observation protects it again. A missing or
 # unreadable progress time is ignored. Sets IDLE_DUE_D, IDLE_DUE_AGE_H, IDLE_LIVE_D (the
 # dispatch observed live and idle, due or not) and IDLE_LIVE_SINCE (the epoch its age is measured
-# from when live). Pure read: takes no lock and changes nothing.
+# from when live). Also resets WORKER_GONE=0 up front, before any early return that skips the
+# worker-show read, so a caller checking WORKER_GONE after a 1 never sees a leftover value from
+# an earlier dispatch or ticket. Pure read: takes no lock and changes nothing.
 idle_dispatch_due() { # KEY DISPATCH
   local K=$1 D=$2 F ONHOLD STAGE PR OWNER RWU NOW STAMPS T E NEWEST BAD_TS AGE ELIGIBLE=0 M SINCE PROG
   IDLE_DUE_D=""
   IDLE_DUE_AGE_H=""
   IDLE_LIVE_D=""
   IDLE_LIVE_SINCE=""
+  WORKER_GONE=0
   F="$(claim_dir "$K")/state.json"
   [ -f "$F" ] || return 1
   [ -n "$D" ] || return 1

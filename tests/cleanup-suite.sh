@@ -1950,6 +1950,30 @@ ok "pending exits 1 for a worker-show error other than dispatch_not_found" "[ $r
 run_cleanup_659
 ok "any other worker-show error code still keeps the claim naming the worker and slot" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-845: worker disp-845 status could not be read; slot stays taken until it can be read$' && claim_same DEV-845 && [ \$(grep -c 'kept claim: worker disp-845 status could not be read; slot stays taken until it can be read' '$SF/logs/factory.jsonl') = 1 ]"
 
+echo "--- DEV-659 round 3: idle_dispatch_due resets WORKER_GONE before every early return"
+reset_fixtures
+set_claim DEV-860 dev
+jq '.staleDispatchIds=["disp-stale-860"]' "$SF/state/claims/test-app/DEV-860/state.json" > "$T/dev659.tmp" && mv "$T/dev659.tmp" "$SF/state/claims/test-app/DEV-860/state.json"
+mkdir -p "$STUB_CTRL/worker-show"; : > "$STUB_CTRL/worker-show/disp-stale-860.gone"
+set_ticket DEV-860 Canceled
+set_claim DEV-861 dev
+set_pr_number DEV-861 861
+jq '.staleDispatchIds=["disp-stale-861"]' "$SF/state/claims/test-app/DEV-861/state.json" > "$T/dev659.tmp" && mv "$T/dev659.tmp" "$SF/state/claims/test-app/DEV-861/state.json"
+set_worker_show disp-stale-861 "$(worker_show_json working "$(date -u +%FT%TZ)")"
+set_ticket DEV-861 "In Progress"
+FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" acquire pr-861 suite-owner 90 || exit 2
+run_cleanup
+FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" release pr-861 suite-owner
+ok "a confirmed gone stranded worker on one ticket leaves no WORKER_GONE leftover for the next ticket's held pr lock" "[ $rc = 0 ] && jq -e 'has(\"staleDispatchIds\")|not' '$SF/state/claims/test-app/DEV-860/state.json' >/dev/null && jq -e '.staleDispatchIds==[\"disp-stale-861\"]' '$SF/state/claims/test-app/DEV-861/state.json' >/dev/null && ! grep -qE '^orca orchestration worker-(stop|release) --dispatch disp-stale-861 ' '$STUB_LOG'"
+
+reset_fixtures
+set_claim DEV-862 dev
+jq '.onHold=true | .staleDispatchIds=["disp-862-a-live","disp-862-b-gone"]' "$SF/state/claims/test-app/DEV-862/state.json" > "$T/dev659.tmp" && mv "$T/dev659.tmp" "$SF/state/claims/test-app/DEV-862/state.json"
+set_worker_show disp-862-a-live "$(worker_show_json working "$(date -u +%FT%TZ)")"
+mkdir -p "$STUB_CTRL/worker-show"; : > "$STUB_CTRL/worker-show/disp-862-b-gone.gone"
+run_cleanup
+ok "an onHold claim with one live and one gone stranded id drops only the gone one" "[ $rc = 0 ] && jq -e '.staleDispatchIds==[\"disp-862-a-live\"]' '$SF/state/claims/test-app/DEV-862/state.json' >/dev/null && ! grep -qE '^orca orchestration worker-(stop|release) --dispatch disp-862-a-live ' '$STUB_LOG'"
+
 echo "--- DEV-659 round 2: finished-claim worker combination table"
 for cur in none settled working idle gone unreadable; do
   for stale in none settled working idle gone unreadable; do
