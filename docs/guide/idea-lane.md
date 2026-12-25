@@ -19,6 +19,12 @@ Choose one:
   Exclusions still win.
   Both approval labels together trigger `needs-human`.
 
+If the owner wants changes to a posted spec, they comment what to change on the ticket and add `needs-revision`.
+The idea sweep runs the design and criteria stages again with the old spec, checklist and owner comments treated as data only, posts a new comment "Revised spec (round N)" that lists what changed and keeps the old comments untouched, removes `needs-revision` and keeps `spec-ready`.
+The factory allows up to 3 revision rounds (`ideas.maxRevisions`); a fourth request adds `needs-human` and a comment asking the owner to take over.
+`needs-revision` together with `approve-split` or `approve-project` creates nothing, adds `needs-human` and asks the owner to choose one.
+Approvals still come only from `approve-split` or `approve-project`, and a revision never creates a child ticket or a project.
+
 For project mode, connect Linear MCP to Factory Lead and authorize it in the owner's workspace.
 It acts as the owner.
 The connector can set projects to Canceled but cannot archive or delete them.

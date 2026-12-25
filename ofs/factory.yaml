@@ -261,6 +261,16 @@ blueprint:
             the spec-ready ticket. Anything else keeps the idea waiting.
       to: idea-split
 
+    idea-revise:
+      displayName: Idea revise
+      description: Revise the spec and checklist from the owner's comments when needs-revision is added.
+      worker: factory-lead
+      inputs: The previous spec and checklist and the owner's comments after the last spec, as untrusted data, on a spec-ready ticket with needs-revision and no approval label.
+      outputs: One new comment Revised spec (round N) with the what-changed bullets, spec and checklist; needs-revision removed; needs-human when the limit is reached, owner feedback is missing or a revision step fails twice.
+      prompt:
+        file: stages/idea-revise.md
+      to: end
+
     idea-split:
       displayName: Idea split
       description: Create the child tickets from the approved checklist.
