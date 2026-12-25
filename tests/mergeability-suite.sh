@@ -26,6 +26,9 @@ if [ "$1" = pr ] && [ "$2" = list ]; then
     missingfork) echo '[{"number":7,"url":"https://github.com/acme/test-app/pull/7","baseBranch":"main"}]';;
     nullfork) echo '[{"number":7,"url":"https://github.com/acme/test-app/pull/7","baseBranch":"main","isFork":null}]';;
     wrongbase) echo '[{"number":7,"url":"https://github.com/acme/test-app/pull/7","baseBranch":"develop","isFork":false}]';;
+    missingurl) echo '[{"number":7,"baseBranch":"main","isFork":false}]';;
+    badnumber) echo '[{"number":7.5,"url":"https://github.com/acme/test-app/pull/7","baseBranch":"main","isFork":false}]';;
+    nonarray) echo '{"number":7,"url":"https://github.com/acme/test-app/pull/7","baseBranch":"main","isFork":false}';;
     lookupfail) echo "gh: HTTP 503 could not list pull requests" >&2; exit 1;;
     *) echo '[]';;
   esac
@@ -56,6 +59,37 @@ if [ "$1" = pr ] && [ "$2" = edit ]; then
   fi
 fi
 exit 0
+EOF
+cat > "$T/stub/glab" <<'EOF'
+#!/bin/bash
+echo "glab $*" >> "$STUB_LOG"
+echo "A new release of glab is available: 1.135.0" >&2
+METHOD=""; INPUTFILE=""; prev=""
+for a in "$@"; do
+  case "$prev" in -X) METHOD="$a";; --input) INPUTFILE="$a";; esac
+  prev=$a
+done
+if [ "$1" = api ] && [ -n "$METHOD" ]; then
+  case "$2 $METHOD" in
+    "projects/acme%2Ftest-app/merge_requests POST")
+      if [ "${STUB_GL_CREATE_FAIL:-0}" = 1 ]; then
+        echo "glab: HTTP 500 could not create merge request" >&2
+        exit 1
+      fi
+      echo '{"iid":9,"web_url":"https://gitlab.example.com/acme/test-app/-/merge_requests/9"}'
+      exit 0;;
+    "projects/acme%2Ftest-app/merge_requests/9 PUT")
+      [ -n "${STUB_GL_BODY:-}" ] && [ -f "$INPUTFILE" ] && cp "$INPUTFILE" "$STUB_GL_BODY"
+      echo '{"iid":9}'
+      exit 0;;
+  esac
+fi
+case "$*" in
+  "api projects/acme%2Ftest-app/merge_requests?per_page=2&source_branch=factory/ENG-19&state=opened --hostname gitlab.example.com")
+    echo '[{"iid":9,"web_url":"https://gitlab.example.com/acme/test-app/-/merge_requests/9","target_branch":"main","source_project_id":42,"target_project_id":42}]'
+    exit 0;;
+esac
+echo "UNEXPECTED glab $*" >> "$STUB_LOG.bad"; exit 99
 EOF
 cat > "$T/stub/orca" <<'EOF'
 #!/bin/bash
@@ -249,6 +283,23 @@ ok "create-exists-wrong-base: stdout has no PR URL" "! grep -q 'https://github.c
 ok "create-exists-wrong-base: claim does not advance to ci-wait" "[ \"\$(state_field ENG-11 stage)\" != ci-wait ]"
 ok "create-exists-wrong-base: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-11' ]"
 
+echo "--- create-exists-unusable: unusable lookup entries are refused and do not advance"
+for spec in "ENG-16 missingurl" "ENG-17 badnumber" "ENG-18 nonarray"; do
+  set -- $spec; key=$1; mode=$2
+  W=$(make_wt "$key" main)
+  printf '%s\n' "$mode" > "$W/$mode.txt"
+  git -C "$W" add "$mode.txt" && git -C "$W" commit -q -m "feat: unusable entry $mode"
+  "$B/claimctl.sh" claim "$key" || exit 1
+  : > "$STUB_LOG"
+  rc=0; STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE="$mode" "$B/pr.sh" "$key" "feat: unusable $mode ($key)" "$T/body" > "$T/log/pr-$mode.out" 2> "$T/log/pr-$mode.err" || rc=$?
+  ok "create-exists-unusable-$mode: pr.sh exits 1" "[ $rc = 1 ]"
+  ok "create-exists-unusable-$mode: stderr names the unusable-entry refusal next to the create error" "grep -q 'could not open PR for $key:.*HTTP 500 could not create pull request.*not reused: unusable entry' '$T/log/pr-$mode.err'"
+  ok "create-exists-unusable-$mode: no gh pr edit call is made" "! grep -q '^gh pr edit ' '$STUB_LOG'"
+  ok "create-exists-unusable-$mode: stdout has no PR URL" "! grep -q 'https://github.com/acme/test-app/pull/' '$T/log/pr-$mode.out'"
+  ok "create-exists-unusable-$mode: claim does not advance to ci-wait" "[ \"\$(state_field $key stage)\" != ci-wait ]"
+  ok "create-exists-unusable-$mode: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-$key' ]"
+done
+
 echo "--- create-exists-lookup-fail: a failed lookup reports both the create and lookup errors"
 W12=$(make_wt ENG-12 main)
 printf 'lookup fail\n' > "$W12/lookupfail.txt"
@@ -319,5 +370,24 @@ ok "unknown: pr.sh exits 0" "[ $rc = 0 ]"
 ok "unknown: prints the unknown line" "grep -q 'mergeability of factory/ENG-4 against origin/missing-base could not be read (state: unknown); opening the PR anyway' '$T/log/pr-unknown.out'"
 ok "unknown: gh pr create is called" "grep -q '^gh pr create ' '$STUB_LOG'"
 ok "unknown: claim advances to ci-wait" "[ \"\$(state_field ENG-4 stage)\" = ci-wait ]"
+
+echo "--- gitlab-create-exists: FORGE=gitlab recovery runs bin/pr.sh end to end against the glab stub"
+jq '.repositories["Test App"] = ((.repositories["Test App"] | del(.github)) + {forge:"gitlab",host:"gitlab.example.com",project:"acme/test-app",baseBranch:"main"})' "$P" > "$T/pol" && mv "$T/pol" "$P"
+W19=$(make_wt ENG-19 main)
+printf 'gitlab recovery\n' > "$W19/gitlab.txt"
+git -C "$W19" add gitlab.txt && git -C "$W19" commit -q -m "feat: gitlab recovery"
+"$B/claimctl.sh" claim ENG-19 || exit 1
+: > "$STUB_LOG"; rm -f "$T/log/gl-edit-body"
+rc=0; STUB_GL_CREATE_FAIL=1 STUB_GL_BODY="$T/log/gl-edit-body" "$B/pr.sh" ENG-19 "feat: gitlab exists (ENG-19)" "$T/body" > "$T/log/pr-gitlab.out" 2> "$T/log/pr-gitlab.err" || rc=$?
+ok "gitlab-create-exists: pr.sh exits 0" "[ $rc = 0 ]"
+ok "gitlab-create-exists: no gh call is made" "! grep -q '^gh ' '$STUB_LOG'"
+ok "gitlab-create-exists: create POST is attempted through glab api" "grep -q '^glab api projects/acme%2Ftest-app/merge_requests -X POST ' '$STUB_LOG'"
+ok "gitlab-create-exists: the open merge request lookup uses the branch head and normalised fields" "grep -q '^glab api projects/acme%2Ftest-app/merge_requests?per_page=2&source_branch=factory/ENG-19&state=opened --hostname gitlab.example.com$' '$STUB_LOG'"
+ok "gitlab-create-exists: the recovered merge request gets the new title and description through PUT" "grep -q '^glab api projects/acme%2Ftest-app/merge_requests/9 -X PUT ' '$STUB_LOG' && [ \"\$(jq -r .title '$T/log/gl-edit-body')\" = 'feat: gitlab exists (ENG-19)' ] && [ \"\$(jq -r .description '$T/log/gl-edit-body')\" = \"\$(cat '$T/body')\" ]"
+ok "gitlab-create-exists: stdout last line is the existing merge request URL" "[ \"\$(tail -n 1 '$T/log/pr-gitlab.out')\" = 'https://gitlab.example.com/acme/test-app/-/merge_requests/9' ]"
+ok "gitlab-create-exists: the worktree is linked to merge request 9" "grep -q '^orca worktree set .*--gitlab-mr 9' '$STUB_LOG'"
+ok "gitlab-create-exists: claim advances to ci-wait" "[ \"\$(state_field ENG-19 stage)\" = ci-wait ]"
+ok "gitlab-create-exists: log records that the title and body were applied" "grep -q 'recovered PR https://gitlab.example.com/acme/test-app/-/merge_requests/9: applied the new title and body' '$SFT/logs/factory.jsonl'"
+ok "gitlab-create-exists: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-19' ]"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
