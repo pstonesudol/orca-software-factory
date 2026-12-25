@@ -531,4 +531,26 @@ rc=0; bash "$REPORT" --sf "$SF" --out "$T/unset.md" > "$T/unset.out" 2> "$T/unse
 ok "an absent policy setting is shown as unset while an unrecognised value stays unknown" "[ $rc = 0 ] && grep -q '^mode: unset\$' '$T/unset.md' && grep -q '^merge.method: unset\$' '$T/unset.md' && grep -q '^prScreenshots: unset\$' '$T/unset.md' && grep -q '^merge.allowBotMerge: unset\$' '$T/unset.md' && grep -q '^prComments.noEmDashes: <unknown>\$' '$T/unset.md'"
 mv "$T/policy.keep-unset" "$P" || exit 2
 
+echo "--- the last write step never overwrites a file that exists when it writes (review: TOCTOU on mv)"
+cat > "$T/stub/date" <<'EOF'
+#!/bin/bash
+if [ "$1" = -u ] && [ "$2" = "+%Y%m%d-%H%M%SZ" ]; then echo "20261225-000000Z"; exit 0; fi
+command -p date "$@"
+EOF
+chmod +x "$T/stub/date"
+mkdir -p "$SF/reports"
+rm -f "$SF/reports/factory-report-20261225-000000Z.md" "$SF/reports/factory-report-20261225-000000Z-2.md"
+printf 'SENTINEL-DO-NOT-OVERWRITE\n' > "$SF/reports/factory-report-20261225-000000Z.md"
+rc=0; bash "$REPORT" --sf "$SF" > "$T/race-default.out" 2> "$T/race-default.err" || rc=$?
+RACE_PATH=$(sed -n '1p' "$T/race-default.out")
+ok "default path: a name that already exists when the file is written is not overwritten, and a free name is used instead" \
+  "[ $rc = 0 ] && [ -f '$RACE_PATH' ] && [ '$RACE_PATH' != '$SF/reports/factory-report-20261225-000000Z.md' ] && grep -qxF SENTINEL-DO-NOT-OVERWRITE '$SF/reports/factory-report-20261225-000000Z.md'"
+ok "no temporary report file is left behind after the collision" "[ -z \"\$(find '$SF/reports' -maxdepth 1 -name '.factory-report.*' -print)\" ]"
+rm -f "$SF/reports/factory-report-20261225-000000Z.md" "$RACE_PATH"
+printf 'SENTINEL-DO-NOT-OVERWRITE\n' > "$T/race-out.md"
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/race-out.md" > "$T/race-out.out" 2> "$T/race-out.err" || rc=$?
+ok "--out: refuses to overwrite a file that exists when it writes" "[ $rc = 1 ] && grep -qi 'refus' '$T/race-out.err' && grep -qxF SENTINEL-DO-NOT-OVERWRITE '$T/race-out.md'"
+ok "no temporary report file is left behind after --out refuses" "[ -z \"\$(find '$T' -maxdepth 1 -name '.factory-report.*' -print)\" ]"
+rm -f "$T/race-out.md" "$T/stub/date"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

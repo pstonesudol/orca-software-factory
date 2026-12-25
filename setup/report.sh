@@ -24,8 +24,8 @@ command -v jq >/dev/null 2>&1 || { echo "report: jq not installed; cannot build 
 . "$HERE/lib-secret.sh" || { echo "missing setup/lib-secret.sh next to setup/report.sh" >&2; exit 1; }
 
 POLICY="$SF/intake-policy.json"
-DRAFT=""; GATE=""; UNKNOWN_POLICY=0
-trap '[ -n "$DRAFT" ] && [ -f "$DRAFT" ] && rm -f "$DRAFT"; [ -n "$GATE" ] && [ -f "$GATE" ] && rm -f "$GATE"' EXIT
+DRAFT=""; GATE=""; LINKSRC=""; UNKNOWN_POLICY=0
+trap '[ -n "$DRAFT" ] && [ -f "$DRAFT" ] && rm -f "$DRAFT"; [ -n "$GATE" ] && [ -f "$GATE" ] && rm -f "$GATE"; [ -n "$LINKSRC" ] && [ -f "$LINKSRC" ] && rm -f "$LINKSRC"' EXIT
 
 if [ -n "$OUT" ]; then
   case "$OUT" in /*) ;; *) OUT="$PWD/$OUT";; esac
@@ -799,20 +799,36 @@ else
   fi
   case "$OUT_DIR" in /*) ;; *) OUT_DIR="$PWD/$OUT_DIR";; esac
   OUT_PATH="$OUT_DIR/factory-report-$STAMP.md"
-  if [ -e "$OUT_PATH" ]; then
-    sleep 1
-    STAMP=$(date -u +%Y%m%d-%H%M%SZ)
-    OUT_PATH="$OUT_DIR/factory-report-$STAMP.md"
-    n=2
-    while [ -e "$OUT_PATH" ]; do OUT_PATH="$OUT_DIR/factory-report-$STAMP-$n.md"; n=$((n+1)); done
-  fi
 fi
 OUT_PARENT=$(dirname "$OUT_PATH")
 mkdir -p "$OUT_PARENT" 2>/dev/null || { echo "report: cannot create folder: $OUT_PARENT" >&2; rm -f "$DRAFT"; DRAFT=""; exit 1; }
-if ! mv "$DRAFT" "$OUT_PATH"; then
-  echo "report: cannot write report file: $OUT_PATH" >&2; rm -f "$DRAFT"; DRAFT=""; exit 1
+
+# Move the draft next to its final name, then link it into place with ln, which fails atomically
+# when the destination name already exists. A separate "does it exist" check followed by a plain
+# mv can both be beaten by a file created in between, which mv then overwrites (the review's
+# finding on this last step); ln never overwrites an existing target on macOS or Linux.
+LINKSRC=$(mktemp "$OUT_PARENT/.factory-report.XXXXXX" 2>/dev/null) || { echo "report: cannot create a temporary file in $OUT_PARENT" >&2; rm -f "$DRAFT"; DRAFT=""; exit 1; }
+chmod 600 "$LINKSRC" 2>/dev/null || true
+if ! mv "$DRAFT" "$LINKSRC"; then
+  echo "report: cannot write report file: $OUT_PATH" >&2; rm -f "$DRAFT" "$LINKSRC"; DRAFT=""; LINKSRC=""; exit 1
 fi
 DRAFT=""
+if [ -n "$OUT" ]; then
+  if ! ln "$LINKSRC" "$OUT_PATH" 2>/dev/null; then
+    echo "report: refusing to overwrite existing file: $OUT_PATH" >&2
+    rm -f "$LINKSRC"; LINKSRC=""
+    exit 1
+  fi
+else
+  n=1
+  while ! ln "$LINKSRC" "$OUT_PATH" 2>/dev/null; do
+    n=$((n+1))
+    [ "$n" -le 1000 ] || { echo "report: cannot find a free report file name in $OUT_DIR" >&2; rm -f "$LINKSRC"; LINKSRC=""; exit 1; }
+    STAMP=$(date -u +%Y%m%d-%H%M%SZ)
+    OUT_PATH="$OUT_DIR/factory-report-$STAMP-$n.md"
+  done
+fi
+rm -f "$LINKSRC"; LINKSRC=""
 printf '%s\n' "$OUT_PATH"
 printf '%s\n' "Read the report file before sharing it. It was not uploaded anywhere."
 exit 0
