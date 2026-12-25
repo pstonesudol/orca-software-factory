@@ -191,7 +191,7 @@ defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-
 set_field onHold true; set_field blockerIssue DEV-271
 run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
 ok "blockerIssue Done at fix clears the hold and keeps the claim at stage fix for remediation" "[ \$rc = 0 ] && jq -e '.onHold==false and (.blockerIssue // null)==null and .stage==\"fix\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 0 ]"
-ok "blockerIssue Done at fix prints and logs the bin/remediate.sh wording" "grep -q 'released DEV-254: DEV-271 settled, stage fix is restarted by bin/remediate.sh' '$T/out' && [ \$(release_log_count) = 1 ] && grep -q 'stage fix is restarted by bin/remediate.sh' '$SF/logs/factory.jsonl' && ! grep -q 'did not start a worker' '$T/out' && ! grep -q 'did not start a worker' '$SF/logs/factory.jsonl'"
+ok "blockerIssue Done at fix prints and logs the bin/remediate.sh wording" "grep -q 'released DEV-254: DEV-271 settled, stage fix is handled by bin/remediate.sh' '$T/out' && [ \$(release_log_count) = 1 ] && grep -q 'stage fix is handled by bin/remediate.sh' '$SF/logs/factory.jsonl' && ! grep -q 'did not start a worker' '$T/out' && ! grep -q 'did not start a worker' '$SF/logs/factory.jsonl'"
 
 defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
 "$SF/bin/claimctl.sh" set-stage DEV-254 fix

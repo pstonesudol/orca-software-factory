@@ -194,6 +194,24 @@ open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"cle
 run STUB_THREADS=1
 ok "an unresolved thread on a factory pull request exits 0" "[ $rc = 0 ] && grep -q 'graphql' '$STUB_LOG'"
 
+defaults; claim_record ENG-4 "fix"
+open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"fail"}]\n' > "$T/checks-4.json"
+run
+ok "DEV-658 (F2b): a failing check on a stage fix pull request still wakes the sweep" "[ $rc = 0 ]"
+
+defaults; claim_record ENG-4 "fix"
+open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-4.json"
+run
+ok "DEV-658 (F2d): a green stage fix pull request with no other blocker wakes the sweep" "[ $rc = 0 ]"
+
+defaults; claim_record ENG-4 "review"
+open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-4.json"
+run
+ok "a green stage review pull request with no blocker is quiet (the new wake is stage fix only)" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
 # A stale claim makes the real watchdog --dry print WOULD release.
 defaults
 claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"dev","stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'

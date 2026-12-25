@@ -8,11 +8,12 @@
 # why. For a blocker hold recorded before a plan exists (any other stage, for example triage's "wait for DEV-271"),
 # skip the gate and resume straight at the next non-skipped stage after the held one, starting that stage's worker
 # with no human step. A blocker hold recorded at stage fix has no next stage, so the hold is cleared and the claim is
-# left active at stage fix for bin/remediate.sh, which rebuilds the blocker file and starts the fix worker itself.
+# left active at stage fix for bin/remediate.sh, which decides the next step itself (restarts the fix worker, waits
+# on CI, continues the merge queue, starts a review, or reports a blocker it cannot fix).
 # A blocker hold is never cleared before this decision runs, so a failed or interrupted release cannot leave an
 # owner-decision hold behind. An owner-decision hold (onHold true with none of those three fields) is never touched.
 # A failed worker start is reported and logged, its claim lock is released, and the claim is left active at its new
-# stage with the hold already cleared for bin/recover.sh on the next sweep (stage fix is restarted by bin/remediate.sh).
+# stage with the hold already cleared for bin/recover.sh on the next sweep (stage fix is handled by bin/remediate.sh).
 # An unknown start result (bin/run.sh exit 7 or an exit by signal, 128 or higher) keeps the claim active with nothing
 # restored and no second worker started, because a worker may already be running.
 . "$(dirname "$0")/lib.sh"
@@ -243,9 +244,9 @@ for K in $ACTIVE; do
     fi
     if [ -z "$NEXT" ]; then
       if [ "$STAGE" = "fix" ]; then
-        # Stage fix is restarted by bin/remediate.sh, which rebuilds the blocker file itself.
-        log "$K" release-holds "released: $LABEL settled, stage fix is restarted by bin/remediate.sh"
-        echo "released $K: $LABEL settled, stage fix is restarted by bin/remediate.sh"
+        # Stage fix is handled by bin/remediate.sh, which decides the next step itself.
+        log "$K" release-holds "released: $LABEL settled, stage fix is handled by bin/remediate.sh"
+        echo "released $K: $LABEL settled, stage fix is handled by bin/remediate.sh"
       else
         # STAGE is not a recognised pipeline stage: fall back to resuming the recorded
         # stage itself, as recover.sh would.
