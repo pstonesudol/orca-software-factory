@@ -85,6 +85,10 @@ _mq_wake_grace_seconds() {
   printf '%s\n' "$s"
 }
 
+# mq_wake_grace_seconds: public accessor for _mq_wake_grace_seconds, for callers outside this file such as
+# bin/merge.sh, which must not read a private helper directly.
+mq_wake_grace_seconds() { _mq_wake_grace_seconds; }
+
 # _mq_gap_seconds: gap threshold in seconds, half the stale limit (150 with the default 5 minutes).
 # The interval between two checks includes the 20 second sleep and a refresh whose forge reads all fail their retries
 # (merge_state_pr up to 55 seconds of retry waits, cr_checks and cr_view 15 each), about 105 seconds in all, so a slow

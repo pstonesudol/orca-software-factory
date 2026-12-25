@@ -647,8 +647,8 @@ chmod +x "$T/hook-f2"
 rc=$(PATH="$T/fakebin:$PATH" FAKE_CLOCK_FILE="$T/fake-clock" STUB_SLEEP_HOOK="$T/hook-f2" \
   GH_TRY_FAST=1 DRY_MERGE=1 FACTORY_MERGE_QUEUE_WAIT_MINUTES=4 \
   "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?)
-ok "a running waiter that detects its own gap mid wait times out instead of jumping a stale peer" "[ $rc = 2 ] && grep -q 'merge queue wait timeout' '$T/out'"
-ok "the mid-wait gap wakes once, logs it, leaves the free lock and keeps the stale peer entry" "[ \"\$(cat '$T/hook-f2.count' 2>/dev/null || echo 0)\" -ge 1 ] && [ \"\$(grep -c 'merge queue wake after a gap' '$SF/logs/factory.jsonl')\" = 1 ] && [ ! -d '$SF/state/locks/merge-queue' ] && [ -e '$SF/state/merge-queue/test-app-4.json' ] && ! grep -q 'pr update-branch' '$STUB_LOG' && [ ! -e '$STUB_LOG.merge' ]"
+ok "a running waiter that detects its own gap mid wait holds the order through the grace window, then reaches DRY_MERGE once the now-dead peer is pruned" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out'"
+ok "the mid-wait gap wakes once, logs it, and the peer is pruned only after the window instead of being jumped" "[ \"\$(cat '$T/hook-f2.count' 2>/dev/null || echo 0)\" -ge 4 ] && [ \"\$(grep -c 'merge queue wake after a gap' '$SF/logs/factory.jsonl')\" = 1 ] && [ ! -e '$SF/state/merge-queue/test-app-4.json' ] && [ ! -d '$SF/state/locks/merge-queue' ]"
 
 echo "--- integration: a 600 second clock jump during the refresh cannot take the free lock ahead of a stale live peer"
 reset_state
@@ -661,7 +661,7 @@ printf '%s\n' "$T0" > "$T/fake-clock"
 live_other_entry test-app-4 4 "2026-01-01T00:00:00Z" pass clean waiting
 jq --argjson pid "$live_pid" --arg upd "$(wake_iso $(( T0 - 400 )))" '.pid=$pid | .updatedAt=$upd' \
   "$SF/state/merge-queue/test-app-4.json" > "$T/e" && mv "$T/e" "$SF/state/merge-queue/test-app-4.json"
-rm -f "$T/jump-done-1"
+rm -f "$T/jump-done-1" "$T/tick-count-1"
 cat > "$T/hook-jump-1" <<EOS
 #!/bin/bash
 if [ -e "$T/jump-done-1" ]; then exit 0; fi
@@ -669,14 +669,23 @@ if [ -e "$T/jump-done-1" ]; then exit 0; fi
 printf '%s\n' "$(( T0 + 600 ))" > "$T/fake-clock"
 EOS
 chmod +x "$T/hook-jump-1"
+cat > "$T/hook-tick-1" <<EOS
+#!/bin/bash
+n=\$(cat "$T/tick-count-1" 2>/dev/null || echo 0)
+n=\$((n+1))
+printf '%s\n' "\$n" > "$T/tick-count-1"
+now=\$(cat "$T/fake-clock")
+printf '%s\n' "\$((now + 25))" > "$T/fake-clock"
+EOS
+chmod +x "$T/hook-tick-1"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
-rc=$(PATH="$T/fakebin:$PATH" FAKE_CLOCK_FILE="$T/fake-clock" STUB_GH_HOOK="$T/hook-jump-1" \
+rc=$(PATH="$T/fakebin:$PATH" FAKE_CLOCK_FILE="$T/fake-clock" STUB_GH_HOOK="$T/hook-jump-1" STUB_SLEEP_HOOK="$T/hook-tick-1" \
   GH_TRY_FAST=1 DRY_MERGE=1 FACTORY_MERGE_QUEUE_ENTRY_STALE_MINUTES=15 FACTORY_MERGE_QUEUE_WAIT_MINUTES=10 \
   "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?)
 kill "$live_pid" 2>/dev/null; wait "$live_pid" 2>/dev/null || true
-ok "refresh jump with a stale live peer: the waiter times out without taking the free lock" "[ $rc = 2 ] && grep -q 'merge queue wait timeout' '$T/out'"
-ok "refresh jump with a stale live peer: the wake is logged once and the free lock stays free" "[ \"\$(grep -c 'merge queue wake after a gap' '$SF/logs/factory.jsonl')\" = 1 ] && [ ! -d '$SF/state/locks/merge-queue' ]"
-ok "refresh jump with a stale live peer: no update-branch or merge call is made and the peer entry stays" "! grep -q 'pr update-branch' '$STUB_LOG' && [ ! -e '$STUB_LOG.merge' ] && [ -e '$SF/state/merge-queue/test-app-4.json' ]"
+ok "refresh jump with a stale live peer: it waits several rounds past the gap instead of resolving at once" "[ \"\$(cat '$T/tick-count-1' 2>/dev/null || echo 0)\" -ge 4 ]"
+ok "refresh jump with a stale live peer: it holds the order through the window, then reaches DRY_MERGE once the peer is pruned by elapsed time" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out'"
+ok "refresh jump with a stale live peer: the wake is logged once and both locks are released after the merge" "[ \"\$(grep -c 'merge queue wake after a gap' '$SF/logs/factory.jsonl')\" = 1 ] && [ ! -d '$SF/state/locks/merge-queue' ] && [ ! -e '$SF/state/merge-queue/test-app-4.json' ] && [ ! -e '$SF/state/merge-queue/test-app-5.json' ]"
 
 echo "--- integration: a 600 second clock jump during the refresh with no peers waits one window then merges"
 reset_state
@@ -718,21 +727,150 @@ jq '.awaitingSince="2026-01-01T00:00:05Z"' "$SF/state/claims/test-app/ENG-1/stat
 live_other_entry test-app-4 4 "2026-01-01T00:00:00Z" pass clean waiting
 T0=$(date -u +%s)
 printf '%s\n' "$T0" > "$T/fake-clock"
-rm -f "$T/sleep-jump-done-3"
+rm -f "$T/sleep-jump-done-3" "$T/sleep-count-3"
 cat > "$T/hook-sleep-3" <<EOS
 #!/bin/bash
-if [ -e "$T/sleep-jump-done-3" ]; then exit 0; fi
-: > "$T/sleep-jump-done-3"
-printf '%s\n' "$(( T0 + 600 ))" > "$T/fake-clock"
-jq -nc --arg old "2020-01-01T00:00:00Z" '{id:"test-app-4",status:"waiting",pr:4,readySince:"2026-01-01T00:00:00Z",testState:"pass",mergeState:"clean",seqAtWait:0,updatedAt:\$old,repo:"acme/test-app",project:"Test App",key:"ENG-4"}' > "$SF/state/merge-queue/test-app-4.json"
+n=\$(cat "$T/sleep-count-3" 2>/dev/null || echo 0)
+n=\$((n+1))
+printf '%s\n' "\$n" > "$T/sleep-count-3"
+if [ ! -e "$T/sleep-jump-done-3" ]; then
+  : > "$T/sleep-jump-done-3"
+  printf '%s\n' "$(( T0 + 600 ))" > "$T/fake-clock"
+  jq -nc --arg old "2020-01-01T00:00:00Z" '{id:"test-app-4",status:"waiting",pr:4,readySince:"2026-01-01T00:00:00Z",testState:"pass",mergeState:"clean",seqAtWait:0,updatedAt:\$old,repo:"acme/test-app",project:"Test App",key:"ENG-4"}' > "$SF/state/merge-queue/test-app-4.json"
+else
+  now=\$(cat "$T/fake-clock")
+  printf '%s\n' "\$((now + 25))" > "$T/fake-clock"
+fi
 EOS
 chmod +x "$T/hook-sleep-3"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
 rc=$(PATH="$T/fakebin:$PATH" FAKE_CLOCK_FILE="$T/fake-clock" STUB_SLEEP_HOOK="$T/hook-sleep-3" \
   GH_TRY_FAST=1 DRY_MERGE=1 FACTORY_MERGE_QUEUE_WAIT_MINUTES=10 \
   "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?)
-ok "a 600 second jump during the 20 second sleep still times out instead of jumping a stale peer" "[ $rc = 2 ] && grep -q 'merge queue wait timeout' '$T/out'"
-ok "a 600 second jump during the sleep logs one wake, leaves the free lock alone and keeps the peer entry" "[ \"\$(grep -c 'merge queue wake after a gap' '$SF/logs/factory.jsonl')\" = 1 ] && [ ! -d '$SF/state/locks/merge-queue' ] && [ -e '$SF/state/merge-queue/test-app-4.json' ] && ! grep -q 'pr update-branch' '$STUB_LOG' && [ ! -e '$STUB_LOG.merge' ]"
+ok "a 600 second jump during the 20 second sleep holds the order instead of jumping the stale-looking peer at once" "[ \"\$(cat '$T/sleep-count-3' 2>/dev/null || echo 0)\" -ge 4 ]"
+ok "a 600 second jump during the sleep reaches DRY_MERGE once the grace window ends and the dead-looking peer is pruned" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out'"
+ok "a 600 second jump during the sleep logs one wake and leaves no lock or entry behind" "[ \"\$(grep -c 'merge queue wake after a gap' '$SF/logs/factory.jsonl')\" = 1 ] && [ ! -d '$SF/state/locks/merge-queue' ] && [ ! -e '$SF/state/merge-queue/test-app-4.json' ] && [ ! -e '$SF/state/merge-queue/test-app-5.json' ]"
+
+echo "--- integration: a sleep past the queue wait deadline with the lock held then released, no peers, still reaches DRY_MERGE"
+reset_state
+claim_at ENG-1 review
+"$SF/bin/lock.sh" acquire merge-queue other-owner 90 || exit 2
+T0=$(date -u +%s)
+printf '%s\n' "$T0" > "$T/fake-clock"
+rm -f "$T/sleep-count-n1"
+cat > "$T/hook-sleep-n1" <<EOS
+#!/bin/bash
+n=\$(cat "$T/sleep-count-n1" 2>/dev/null || echo 0)
+n=\$((n+1))
+printf '%s\n' "\$n" > "$T/sleep-count-n1"
+now=\$(cat "$T/fake-clock")
+if [ "\$n" = 1 ]; then
+  printf '%s\n' "\$((now + 600))" > "$T/fake-clock"
+  rm -rf "$SF/state/locks/merge-queue"
+else
+  printf '%s\n' "\$((now + 25))" > "$T/fake-clock"
+fi
+EOS
+chmod +x "$T/hook-sleep-n1"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
+rc=$(PATH="$T/fakebin:$PATH" FAKE_CLOCK_FILE="$T/fake-clock" STUB_SLEEP_HOOK="$T/hook-sleep-n1" \
+  GH_TRY_FAST=1 DRY_MERGE=1 FACTORY_MERGE_QUEUE_WAIT_MINUTES=5 \
+  "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?)
+ok "a sleep past the deadline with the lock released and no peers reaches DRY_MERGE instead of timing out" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && ! grep -q 'merge queue wait timeout' '$T/out'"
+ok "that run waited several rounds past the gap before the free lock was taken" "[ \"\$(cat '$T/sleep-count-n1' 2>/dev/null || echo 0)\" -ge 4 ] && [ \"\$(grep -c 'merge queue wake after a gap' '$SF/logs/factory.jsonl')\" = 1 ]"
+ok "both locks and the queue entry are gone after the merge" "[ ! -d '$SF/state/locks/merge-queue' ] && [ ! -d '$SF/state/locks/pr-test-app-5' ] && [ ! -e '$SF/state/merge-queue/test-app-5.json' ]"
+
+echo "--- integration: the same sleep past the deadline with an older sleeping peer keeps the order"
+reset_state
+claim_at ENG-1 review
+jq '.awaitingSince="2026-01-01T00:00:05Z"' "$SF/state/claims/test-app/ENG-1/state.json" > "$T/c" && mv "$T/c" "$SF/state/claims/test-app/ENG-1/state.json"
+"$SF/bin/lock.sh" acquire merge-queue other-owner 90 || exit 2
+( trap - EXIT; exec /bin/sleep 30 ) &
+live_pid=$!
+live_other_entry test-app-4 4 "2026-01-01T00:00:00Z" pass clean waiting
+jq --argjson pid "$live_pid" '.pid=$pid' "$SF/state/merge-queue/test-app-4.json" > "$T/e" && mv "$T/e" "$SF/state/merge-queue/test-app-4.json"
+T0=$(date -u +%s)
+printf '%s\n' "$T0" > "$T/fake-clock"
+rm -f "$T/sleep-count-n2" "$T/lock-at-sleep-n2" "$T/peer-at-sleep-n2"
+cat > "$T/hook-sleep-n2" <<EOS
+#!/bin/bash
+n=\$(cat "$T/sleep-count-n2" 2>/dev/null || echo 0)
+n=\$((n+1))
+printf '%s\n' "\$n" > "$T/sleep-count-n2"
+now=\$(cat "$T/fake-clock")
+if [ "\$n" = 1 ]; then
+  printf '%s\n' "\$((now + 600))" > "$T/fake-clock"
+  rm -rf "$SF/state/locks/merge-queue"
+elif [ "\$n" = 2 ]; then
+  if [ -d "$SF/state/locks/merge-queue" ]; then printf 'present\n' > "$T/lock-at-sleep-n2"; else printf 'absent\n' > "$T/lock-at-sleep-n2"; fi
+  if [ -e "$SF/state/merge-queue/test-app-4.json" ]; then printf 'present\n' > "$T/peer-at-sleep-n2"; else printf 'absent\n' > "$T/peer-at-sleep-n2"; fi
+  printf '%s\n' "\$((now + 25))" > "$T/fake-clock"
+else
+  printf '%s\n' "\$((now + 25))" > "$T/fake-clock"
+fi
+EOS
+chmod +x "$T/hook-sleep-n2"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
+rc=$(PATH="$T/fakebin:$PATH" FAKE_CLOCK_FILE="$T/fake-clock" STUB_SLEEP_HOOK="$T/hook-sleep-n2" \
+  GH_TRY_FAST=1 DRY_MERGE=1 FACTORY_MERGE_QUEUE_WAIT_MINUTES=5 \
+  "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?)
+kill "$live_pid" 2>/dev/null; wait "$live_pid" 2>/dev/null || true
+ok "with an older sleeping peer, the free lock is still untaken one round into the grace window" "[ \"\$(cat '$T/lock-at-sleep-n2' 2>/dev/null)\" = absent ] && [ \"\$(cat '$T/peer-at-sleep-n2' 2>/dev/null)\" = present ]"
+ok "the order is kept and the run still reaches DRY_MERGE instead of timing out" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && ! grep -q 'merge queue wait timeout' '$T/out'"
+ok "the wake is logged once and no lock or entry is left behind" "[ \"\$(grep -c 'merge queue wake after a gap' '$SF/logs/factory.jsonl')\" = 1 ] && [ ! -d '$SF/state/locks/merge-queue' ] && [ ! -e '$SF/state/merge-queue/test-app-5.json' ]"
+
+echo "--- integration: a sleep past the deadline while the lock stays held still times out after the extra window"
+reset_state
+claim_at ENG-1 review
+"$SF/bin/lock.sh" acquire merge-queue other-owner 90 || exit 2
+T0=$(date -u +%s)
+printf '%s\n' "$T0" > "$T/fake-clock"
+rm -f "$T/sleep-count-n3"
+cat > "$T/hook-sleep-n3" <<EOS
+#!/bin/bash
+n=\$(cat "$T/sleep-count-n3" 2>/dev/null || echo 0)
+n=\$((n+1))
+printf '%s\n' "\$n" > "$T/sleep-count-n3"
+now=\$(cat "$T/fake-clock")
+if [ "\$n" = 1 ]; then
+  printf '%s\n' "\$((now + 600))" > "$T/fake-clock"
+else
+  printf '%s\n' "\$((now + 25))" > "$T/fake-clock"
+fi
+EOS
+chmod +x "$T/hook-sleep-n3"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
+rc=$(PATH="$T/fakebin:$PATH" FAKE_CLOCK_FILE="$T/fake-clock" STUB_SLEEP_HOOK="$T/hook-sleep-n3" \
+  GH_TRY_FAST=1 DRY_MERGE=1 FACTORY_MERGE_QUEUE_WAIT_MINUTES=5 \
+  "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?)
+ok "a sleep past the deadline with the lock still held does not fail in the same round the grace window opens" "[ \"\$(cat '$T/sleep-count-n3' 2>/dev/null || echo 0)\" -ge 5 ]"
+ok "the wait still ends with the timeout after the extra window rather than running forever" "[ $rc = 2 ] && grep -q 'merge queue wait timeout' '$T/out'"
+ok "the wake is logged once and the other owner's held lock is untouched" "[ \"\$(grep -c 'merge queue wake after a gap' '$SF/logs/factory.jsonl')\" = 1 ] && grep -q other-owner '$SF/state/locks/merge-queue/owner.json' && ! grep -q 'pr update-branch' '$STUB_LOG' && [ ! -e '$STUB_LOG.merge' ]"
+rm -rf "$SF/state/locks/merge-queue"
+
+echo "--- integration: with no sleep the queue wait timeout still fires at the same moment as before"
+reset_state
+claim_at ENG-1 review
+"$SF/bin/lock.sh" acquire merge-queue other-owner 90 || exit 2
+T0=$(date -u +%s)
+printf '%s\n' "$T0" > "$T/fake-clock"
+rm -f "$T/sleep-count-n4"
+cat > "$T/hook-sleep-n4" <<EOS
+#!/bin/bash
+n=\$(cat "$T/sleep-count-n4" 2>/dev/null || echo 0)
+n=\$((n+1))
+printf '%s\n' "\$n" > "$T/sleep-count-n4"
+now=\$(cat "$T/fake-clock")
+printf '%s\n' "\$((now + 20))" > "$T/fake-clock"
+EOS
+chmod +x "$T/hook-sleep-n4"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
+rc=$(PATH="$T/fakebin:$PATH" FAKE_CLOCK_FILE="$T/fake-clock" STUB_SLEEP_HOOK="$T/hook-sleep-n4" \
+  GH_TRY_FAST=1 DRY_MERGE=1 FACTORY_MERGE_QUEUE_WAIT_MINUTES=2 \
+  "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?)
+ok "with no gap ever detected the timeout fires at exactly FACTORY_MERGE_QUEUE_WAIT_MINUTES, unmoved" "[ $rc = 2 ] && grep -q 'merge queue wait timeout' '$T/out' && [ \"\$(cat '$T/sleep-count-n4' 2>/dev/null || echo 0)\" = 6 ]"
+ok "no wake was logged on the gap-free path" "[ \"\$(grep -c 'merge queue wake after a gap' '$SF/logs/factory.jsonl')\" = 0 ]"
+rm -rf "$SF/state/locks/merge-queue"
 
 echo "--- integration: a marker written by another waiter during the refresh holds the lock until the window ends"
 reset_state
