@@ -587,7 +587,7 @@ print_instructions_detail() {
   done <<< "$INSTR_UNKNOWN"
   while IFS= read -r rec; do
     [ -n "$rec" ] || continue
-    IFS='|' read -r kind folder msg <<< "$rec"
+    IFS='|' read -r _ folder msg <<< "$rec"
     echo "   bot folder ${folder}: ${msg}"
   done <<< "$FOLDER_NOTES"
 }
@@ -777,7 +777,7 @@ LEFT="${LEFT}- 6. First dry run: not done, see setup/INSTALL.md section 7"$'\n'
 if [ -n "$FOLDER_NOTES" ]; then
   while IFS= read -r rec; do
     [ -n "$rec" ] || continue
-    IFS='|' read -r kind folder msg <<< "$rec"
+    IFS='|' read -r _ folder msg <<< "$rec"
     LEFT="${LEFT}- bot folder ${folder}: ${msg}"$'\n'
   done <<< "$FOLDER_NOTES"
 fi
