@@ -746,14 +746,31 @@ idle_dispatch_due() { # KEY DISPATCH
 }
 
 process_idle_worker() { # KEY [FIN_STATE]
-  local K=$1 FIN=${2:-} F D D2 STOPPED STOPPED2 STAGE OUTCOME M CUR
+  local K=$1 FIN=${2:-} F D D2 STOPPED STOPPED2 STAGE OUTCOME M CUR LJ
   F="$(claim_dir "$K")/state.json"
   [ -f "$F" ] || return 0
   D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || return 0
   [ -n "$D" ] || return 0
   STOPPED=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)
   [ "$STOPPED" != "$D" ] || return 0
-  claim_worker_not_at_stage "$K" "$FIN" || return 0
+  if ! claim_worker_not_at_stage "$K" "$FIN"; then
+    # process_finished_claim checks worker liveness before any Linear read so a live worker
+    # rules out a release without a network call, leaving FIN_STATE empty here. Only when the
+    # worker is actually due to be closed do we read the ticket state to see whether the claim's
+    # ticket is finished, because a finished ticket counts as not at stage for the idle path.
+    [ -z "$FIN" ] || return 0
+    [ "$PENDING" = 1 ] && return 0
+    idle_dispatch_due "$K" "$D" || return 0
+    FIN=""
+    if LJ=$(retry orca linear issue "$K" --json 2>/dev/null); then
+      FIN=$(printf '%s\n' "$LJ" | jq -r '(.result.issue.state | if type=="object" then . else {name:.} end) as $s
+        | if ((($s.type // "") | tostring | ascii_downcase) == "canceled") or (($s.name // "") == "Canceled") then "Canceled"
+          elif (($s.name // "") == "Done") then "Done"
+          else (($s.name // "") | tostring) end' 2>/dev/null) || FIN=""
+    fi
+    case "$FIN" in Done|Canceled) ;; *) return 0;; esac
+    claim_worker_not_at_stage "$K" "$FIN" || return 0
+  fi
   if ! "$CLAIMCTL" lock "$K" >/dev/null 2>&1; then return 0; fi
   CLEANUP_LOCKED_KEY=$K
   trap cleanup_release_lock EXIT
