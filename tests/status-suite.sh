@@ -803,6 +803,10 @@ for a in "$@"; do
   if [ "$prev" = "-p" ]; then pid="$a"; fi
   prev="$a"
 done
+if [ -n "${STUB_PS_ONCE_OWNER:-}" ] && [ -n "${STUB_PS_OWNER_FILE:-}" ] && [ ! -e "${STUB_PS_ONCE_MARK:-/nonexistent}" ]; then
+  : > "$STUB_PS_ONCE_MARK"
+  jq -nc --arg o "$STUB_PS_ONCE_OWNER" '{owner:$o,since:"2026-12-21T13:00:00Z"}' > "$STUB_PS_OWNER_FILE"
+fi
 if [ -n "${STUB_PS_FILE:-}" ] && [ -f "$STUB_PS_FILE" ]; then
   jq -r --arg p "$pid" '.[$p] // empty' "$STUB_PS_FILE" 2>/dev/null
 fi
@@ -891,6 +895,15 @@ run_ml "$FX"
 okj "holder without an entry and no matching claim has a null repository" '.mergeLine | length == 1 and .[0].issue == "ENG-702" and .[0].repository == null and .[0].pr == 142 and .[0].waitingSince == "2026-12-21T13:49:00Z"' "$T/log/out"
 
 new_fx
+jq '.repositories["Billing App"] = {github:"acme/billing",slug:"billing",mergeMode:"onApproval",allowBotMerge:true}' "$FX/intake-policy.json" > "$T/pol" && mv "$T/pol" "$FX/intake-policy.json"
+ml_claim "$FX" test-app ENG-720 "$(jq -nc '{issue:"ENG-720",repo:"acme/test-app",stage:"merging",prNumber:160,awaitingSince:"2026-12-21T13:40:00Z"}')"
+ml_claim "$FX" billing ENG-720 "$(jq -nc '{issue:"ENG-720",repo:"acme/billing",stage:"merging",prNumber:160,awaitingSince:"2026-12-21T13:41:00Z"}')"
+ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-720 160 Title"
+ml_lock "$FX" "merge-ENG-720-pr160-$ml_p1"
+run_ml "$FX"
+okj "lock holder with two matching claims has a null repository and no claim time" '.mergeLine | length == 1 and .[0].issue == "ENG-720" and .[0].repository == null and .[0].waitingSince == null' "$T/log/out"
+
+new_fx
 ml_claim "$FX" test-app ENG-703 "$(jq -nc --arg a "2026-12-21T13:50:00Z" --arg r "2026-12-21T13:40:00Z" --arg t "2026-12-21T13:30:00Z" '{issue:"ENG-703",repo:"acme/test-app",stage:"merging",prNumber:143,awaitingSince:$a,reviewPostedAt:$r,stageStartedAt:$t}')"
 ml_ps "$ml_p1" "/bin/bash /factory/bin/merge.sh ENG-703 143 Title"
 ml_lock "$FX" "merge-ENG-703-pr143-$ml_p1"
@@ -973,6 +986,22 @@ run_ml "$FX"
 okj "merge.queue.maxPassOvers from the policy is honoured" '.mergeLine | map(.issue) == ["ENG-766","ENG-765"]' "$T/log/out"
 
 new_fx
+ml_entry "$FX" test-app-167 ENG-767 167 "$ml_p1" waiting "2026-01-01T00:00:05Z" fail clean 0
+ml_entry "$FX" test-app-168 ENG-768 168 "$ml_p2" waiting "2026-01-01T00:00:00Z" pass clean 3
+for i in 1 2 3; do ml_turn "$FX" "$i" "test-app-$((180 + i))" "$((180 + i))" "2026-01-01T00:00:0$((5 + i))Z"; done
+ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-767 167 Title" "$ml_p2" "bash /factory/bin/merge.sh ENG-768 168 Title"
+run_ml "$FX"
+okj "default pass-over limit of 3 forces an entry passed over three times" '.mergeLine | map(.issue) == ["ENG-767","ENG-768"]' "$T/log/out"
+
+new_fx
+ml_entry "$FX" test-app-169 ENG-769 169 "$ml_p1" waiting "2026-01-01T00:00:05Z" fail clean 0
+ml_entry "$FX" test-app-170 ENG-770 170 "$ml_p2" waiting "2026-01-01T00:00:00Z" pass clean 2
+for i in 1 2; do ml_turn "$FX" "$i" "test-app-$((190 + i))" "$((190 + i))" "2026-01-01T00:00:0$((5 + i))Z"; done
+ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-769 169 Title" "$ml_p2" "bash /factory/bin/merge.sh ENG-770 170 Title"
+run_ml "$FX"
+okj "with two pass-overs the readier group 1 entry still goes first" '.mergeLine | map(.issue) == ["ENG-770","ENG-769"]' "$T/log/out"
+
+new_fx
 ml_entry "$FX" test-app-171 ENG-771 171 "$ml_p1" merging "2026-12-21T14:00:00Z"
 ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-771 171 Title"
 run_ml "$FX"
@@ -1036,6 +1065,26 @@ new_fx
 mkdir -p "$FX/state/locks/merge-queue"
 run_ml "$FX"
 okj "fresh ownerless lock gives mergeLine null" '.mergeLine == null' "$T/log/out"
+
+new_fx
+ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-721 161 Title one" "$ml_p2" "bash /factory/bin/merge.sh ENG-722 162 Title two"
+ml_lock "$FX" "merge-ENG-721-pr161-$ml_p1"
+export STUB_PS_ONCE_OWNER="merge-ENG-722-pr162-$ml_p2"
+export STUB_PS_OWNER_FILE="$FX/state/locks/merge-queue/owner.json"
+export STUB_PS_ONCE_MARK="$T/ps-once"
+run_ml "$FX"
+unset STUB_PS_ONCE_OWNER STUB_PS_OWNER_FILE STUB_PS_ONCE_MARK
+okj "read retries when the lock holder changes and reports the new holder" '.mergeLine | length == 1 and .[0].issue == "ENG-722" and .[0].pr == 162 and .[0].status == "merging"' "$T/log/out"
+ok "holder change stub ran once" "[ -e '$T/ps-once' ]"
+
+new_fx
+mkdir -p "$T/nolib"
+cp "$STATUS" "$T/nolib/status.sh"
+chmod +x "$T/nolib/status.sh"
+printf 'return 1\n' > "$T/nolib/merge-queue.sh"
+"$T/nolib/status.sh" --json --sf "$FX" > "$T/log/out" 2> "$T/log/err"; RC=$?
+ok "queue library that cannot be loaded exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+okj "queue library that cannot be loaded gives mergeLine null with factory-files ok" '.mergeLine == null and (.features | index("merge-line") != null) and (.sources | map(select(.name == "factory-files")) | .[0].state == "ok")' "$T/log/out"
 
 new_fx
 ml_entry "$FX" test-app-205 ENG-805 205 "$ml_p1" waiting "2026-12-21T13:00:00Z"

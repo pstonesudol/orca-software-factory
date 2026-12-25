@@ -1384,6 +1384,17 @@ def claim_out:
         _reviewPostedAt: ($s.reviewPostedAt | ts)
       }
   )) as $all_claims
+| ($claims_in | map(
+    . as $rec
+    | ($rec.state // {}) as $s
+    | (if $rec.origin == "new" then find_repo_new($repos; $rec)
+       else find_repo_old($repos; $first_project; $s) end) as $repo
+    | { _issue: $rec.key,
+        _pr: ($s.prNumber | int_or_null),
+        _repository: (($repo // {}).slug // null),
+        _awaitingSince: ($s.awaitingSince | ts),
+        _reviewPostedAt: ($s.reviewPostedAt | ts) }
+  )) as $raw_claims
 | ([$all_claims[] | select(.kind != "idea" and .stage != null and .stage != "done" and .stage != "released")]) as $impl_live
 | ($impl_live | map(select(._onHold | not)) | length) as $slots_used
 | ($impl_live | map(select(._onHold)) | length) as $held_count
@@ -1459,13 +1470,13 @@ def claim_out:
       ($merge_line | to_entries | map(
         . as $e
         | ($e.value) as $r
-        | ([ $all_claims[] | select(.issue == $r.issue and .pr.number == $r.pr) ]) as $matches
+        | ([ $raw_claims[] | select(._issue == $r.issue and ._pr == $r.pr) ]) as $matches
         | {
             place: ($e.key + 1),
             status: $r.status,
             issue: $r.issue,
             repository: (if $r.repository != null then $r.repository
-                         elif ($matches | length) == 1 then ($matches[0].repository // null)
+                         elif ($matches | length) == 1 then ($matches[0]._repository // null)
                          else null end),
             pr: $r.pr,
             waitingSince: (if $r.waitingSince != null then $r.waitingSince
