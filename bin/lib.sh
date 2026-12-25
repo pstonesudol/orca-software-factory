@@ -152,16 +152,29 @@ policy() { jq -r "$1" "$POL"; }
 # Minutes to wait for the Code Reviewer bot: stageRouting.botReplyTimeoutMinutes when it is a whole
 # number from 3 to 30, otherwise 10 (missing, non-numeric or out of range).
 bot_reply_timeout() { policy '(.stageRouting.botReplyTimeoutMinutes // 10) as $t | if ($t|type)=="number" and $t==($t|floor) and $t>=3 and $t<=30 then $t else 10 end'; }
+# True (0) when worker-show JSON says the dispatch no longer exists: ok false with error.code
+# dispatch_not_found, the response real worker-show writes before exiting 1 for a gone worker.
+worker_show_missing() { # JSON
+  [ -n "$1" ] || return 1
+  printf '%s' "$1" | jq -e '.ok == false and .error.code == "dispatch_not_found"' >/dev/null 2>&1
+}
 # Read one worker through worker-show --json --full and fill the WORKER_* variables from both
 # the full shape (worker.state/stage, projection.stage.detail/activity, projection.resource.terminalState)
 # and the concise shape. Succeeds (0) only when worker-show returns JSON with .ok true; a failed,
-# empty or unreadable status query never reports a worker state.
+# empty or unreadable status query never reports a worker state. Sets WORKER_GONE=1 when
+# worker_show_missing recognises a confirmed gone worker, so callers can tell gone from unreadable.
 worker_show_fields() { # DISPATCH
-  local o line
+  local o line rc=0
   WORKER_STATE=""; WORKER_STAGE=""; WORKER_DETAIL=""; WORKER_ACTIVITY=""
   WORKER_TERMINAL=""; WORKER_LIVENESS=""; WORKER_UPDATED=""; WORKER_COMPLETED=""; WORKER_PROGRESS=""
+  WORKER_GONE=0
   [ -n "$1" ] || return 1
-  o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || return 1
+  o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || rc=$?
+  if [ -n "$o" ] && worker_show_missing "$o"; then
+    WORKER_GONE=1
+    return 1
+  fi
+  [ "$rc" -eq 0 ] || return 1
   [ -n "$o" ] || return 1
   printf '%s' "$o" | jq -e '.ok == true and (.result | type == "object")' >/dev/null 2>&1 || return 1
   line=$(printf '%s' "$o" | jq -r '
@@ -472,7 +485,7 @@ worker_probe() { # DISPATCH
   o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || rc=$?
   # worker-show exits 1 for a missing dispatch, with error.code dispatch_not_found in the JSON.
   # Read that response before rejecting a non-zero exit: a missing worker is gone, not unreadable.
-  if [ "$rc" -ne 0 ] && printf '%s' "$o" | jq -e '.ok == false and .error.code == "dispatch_not_found"' >/dev/null 2>&1; then
+  if [ "$rc" -ne 0 ] && worker_show_missing "$o"; then
     WORKER_STATUS=exited
     return 0
   fi
