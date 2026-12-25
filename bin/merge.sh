@@ -565,33 +565,82 @@ MQ_REFRESH_SEC=${MQ_REFRESH_SEC:-60}
 [[ "$MQ_REFRESH_SEC" =~ ^[0-9]+$ ]] || MQ_REFRESH_SEC=60
 MQ_LAST_REFRESH=0
 end=$(( $(now_epoch) + MQ_WAIT_MIN*60 ))
+# mq_wake_gap pushes end out to now + the wake grace window + one more waiting round whenever it detects a newly
+# armed own gap (a sleep or stall longer than the gap threshold), so this deadline cannot fire in the very round the
+# grace window opens, while the lock is still free. It never moves on a later round of the same grace window, and it
+# never moves for a waiter that only sees the shared marker from a peer's gap without a gap of its own.
+# queue_refresh_tick: refresh this waiter's forge facts at most every MQ_REFRESH_SEC and leave at once on a conflict.
+queue_refresh_tick() {
+  local now state
+  now=$(now_epoch)
+  if [ $(( now - MQ_LAST_REFRESH )) -ge "$MQ_REFRESH_SEC" ]; then
+    mq_refresh "$K" "$PR"
+    MQ_LAST_REFRESH=$(now_epoch)
+    state=$(jq -r '.mergeState // empty' "$(mq_dir)/$MQ_SELF_ID.json" 2>/dev/null)
+    [ "$state" = conflict ] && fail "merge conflicts with $BASE_BRANCH, remediation needed" 4
+  fi
+}
+# mq_wake_gap: run the one gap check; when it fires, reset the refresh timer, push the deadline out so the grace
+# window plus one more waiting round always fits before it, and log the wake once. Returns 0 on a gap. The deadline
+# only moves here, on a newly detected own gap, never on a later round of the same grace window, so a waiter that
+# merely sees the shared marker from a peer's gap never extends its own deadline.
+mq_wake_gap() {
+  if mq_wake_check "$K" "$PR"; then
+    MQ_LAST_REFRESH=0
+    local room
+    room=$(( $(now_epoch) + $(mq_wake_grace_seconds) + 20 ))
+    [ "$room" -gt "$end" ] && end=$room
+    log "$K" merge "merge queue wake after a gap, holding the order for one waiting round"
+    return 0
+  fi
+  return 1
+}
+# take_queue_lock: take the merge-queue lock only when neither a shared or local grace window nor the gap check just
+# before it holds this waiter off, then check once more right after acquisition; a grace window or gap seen after taking
+# it releases our own lock and leaves this waiter waiting. In grace this neither logs a wake nor rewrites or re-arms the
+# marker, so windows cannot chain. Keeps HAVE_Q set while the lock is held. Returns 0 with the lock held, 2 when held
+# off by a gap or grace and 1 when another process holds it.
+take_queue_lock() {
+  if mq_in_grace || mq_wake_gap; then
+    return 2
+  fi
+  "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 90 || return 1
+  HAVE_Q=1
+  if mq_in_grace || mq_wake_gap; then
+    "$B/lock.sh" release merge-queue "$QUEUE_LOCK_OWNER" >/dev/null 2>&1 || true
+    HAVE_Q=0
+    return 2
+  fi
+  return 0
+}
 while :; do
   refresh_locks
   "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
+  mq_wake_gap || true
   mq_touch "$K" "$PR" 2>/dev/null || true
-  mq_prune 2>/dev/null || true
-  if [ -z "$(mq_live_others "$K" "$PR")" ]; then
-    # Lone waiter (or every other entry is stale): try the lock with no forge fact read, keeping the fast path unchanged.
-    if "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 90; then HAVE_Q=1; break; fi
-    # Someone else holds the lock without a live entry (for example an older waiter or an external holder):
-    # still refresh facts so a new conflict leaves at once, but do not compute order since there are no peers.
-    now=$(now_epoch)
-    if [ $(( now - MQ_LAST_REFRESH )) -ge "$MQ_REFRESH_SEC" ]; then
-      mq_refresh "$K" "$PR"
-      MQ_LAST_REFRESH=$(now_epoch)
-      MQ_STATE=$(jq -r '.mergeState // empty' "$(mq_dir)/$MQ_SELF_ID.json" 2>/dev/null)
-      [ "$MQ_STATE" = conflict ] && fail "merge conflicts with $BASE_BRANCH, remediation needed" 4
-    fi
+  if mq_in_grace; then
+    # After a sleep or a long stall, hold the order for one waiting round so sleeping peers can refresh before we prune
+    # them or take the lone waiter fast path. A conflict found by the refresh still leaves at once with exit 4.
+    queue_refresh_tick
+  elif mq_wake_gap; then
+    # A gap found right before the prune skips the prune and every lock attempt in this round.
+    queue_refresh_tick
   else
-    now=$(now_epoch)
-    if [ $(( now - MQ_LAST_REFRESH )) -ge "$MQ_REFRESH_SEC" ]; then
-      mq_refresh "$K" "$PR"
-      MQ_LAST_REFRESH=$(now_epoch)
-      MQ_STATE=$(jq -r '.mergeState // empty' "$(mq_dir)/$MQ_SELF_ID.json" 2>/dev/null)
-      [ "$MQ_STATE" = conflict ] && fail "merge conflicts with $BASE_BRANCH, remediation needed" 4
-    fi
-    if [ "$(mq_next)" = "$MQ_SELF_ID" ]; then
-      if "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 90; then HAVE_Q=1; break; fi
+    mq_prune 2>/dev/null || true
+    if [ -z "$(mq_live_others "$K" "$PR")" ]; then
+      # Lone waiter (or every other entry is stale): try the lock with no forge fact read, keeping the fast path unchanged.
+      take_queue_lock; qrc=$?
+      if [ "$qrc" = 0 ]; then break; fi
+      # Someone else holds the lock without a live entry (for example an older waiter or an external holder), or a gap
+      # was seen: still refresh facts so a new conflict leaves at once, but do not compute order since there are no peers.
+      queue_refresh_tick
+    else
+      queue_refresh_tick
+      if [ "$(mq_next)" = "$MQ_SELF_ID" ]; then
+        take_queue_lock; qrc=$?
+        if [ "$qrc" = 0 ]; then break; fi
+        if [ "$qrc" = 2 ]; then queue_refresh_tick; fi
+      fi
     fi
   fi
   [ "$(now_epoch)" -ge "$end" ] && fail "merge queue wait timeout"
