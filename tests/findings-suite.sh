@@ -553,7 +553,7 @@ ok "worker-finish incomplete reply: exits 7, posts nothing and records no round"
 ok "worker-finish incomplete reply: prints INCOMPLETE-FILES, the missing path and the next step" "printf '%s\n' \"\$out\" | grep -q '^INCOMPLETE-FILES:$' && printf '%s\n' \"\$out\" | grep -qxF 'notes.txt' && printf '%s\n' \"\$out\" | grep -q 'Next step: bin/run.sh ENG-31 review'"
 ok "worker-finish incomplete reply: writes the missing paths to the filecheck file" "[ -s '$SF/tmp/ENG-31-filecheck.md' ] && grep -qxF 'notes.txt' '$SF/tmp/ENG-31-filecheck.md'"
 ok "worker-finish incomplete reply: filecheck file explains what is missing and what to do" "grep -qF \"The reply for head \$H31 does not account for every changed file.\" '$SF/tmp/ENG-31-filecheck.md' && grep -qx 'No FILE line:' '$SF/tmp/ENG-31-filecheck.md' && grep -qx 'FILE <path>: reviewed' '$SF/tmp/ENG-31-filecheck.md' && grep -qx 'FILE <path>: skipped - <reason>' '$SF/tmp/ENG-31-filecheck.md' && grep -q 'Send the complete review again' '$SF/tmp/ENG-31-filecheck.md' && grep -q 'Read the missing files before marking them reviewed.' '$SF/tmp/ENG-31-filecheck.md'"
-ok "worker-finish incomplete reply: records fileCheckSentHead and fileCheckSentAt" "jq -e --arg h '$H31' '.fileCheckSentHead==\$h and (.fileCheckSentAt|type)==\"string\"' '$SF/state/claims/test-app/ENG-31/state.json' >/dev/null"
+ok "worker-finish incomplete reply: records fileCheckSentHead, fileCheckSentRoute and fileCheckSentAt" "jq -e --arg h '$H31' '.fileCheckSentHead==\$h and .fileCheckSentRoute==\"worker\" and (.fileCheckSentAt|type)==\"string\"' '$SF/state/claims/test-app/ENG-31/state.json' >/dev/null"
 ok "worker-finish incomplete reply: logs the incomplete reply" "grep -q 'is incomplete: missing FILE lines written' '$SF/logs/factory.jsonl'"
 : > "$STUB_LOG"
 rc=0; out=$(STUB_GH_HEAD="$H31" "$SF/bin/review-stage.sh" worker-finish ENG-31 96 "$T/worker-reply-incomplete.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
@@ -593,6 +593,20 @@ ok "worker-finish no-reason and extra reply: prints and writes missing, no-reaso
 rc=0; out=$(STUB_GH_HEAD="$H33" "$SF/bin/review-stage.sh" worker-finish ENG-33 99 "$T/worker-reply-noreason-extra.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
 BODY33="$SF/tmp/review-comment-ENG-33-99.md"
 ok "worker-finish no-reason and extra reply: second call posts with the bad paths named" "[ $rc = 0 ] && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && grep -q '^Files: 0 of 2 accounted for, 0 skipped, 2 not accounted for: notes.txt, a.sh, 1 not in the diff: ghost.sh.$' '$BODY33'"
+
+claim ENG-34 review
+W34=$(prep_findings_wt ENG-34); H34=$(git -C "$W34" rev-parse HEAD)
+"$SF/bin/review-rules.sh" list ENG-34 "$H34" >/dev/null
+"$SF/bin/claimctl.sh" set-field ENG-34 fileCheckSentHead "$H34"
+"$SF/bin/claimctl.sh" set-field ENG-34 fileCheckSentRoute bot
+"$SF/bin/claimctl.sh" set-field ENG-34 fileCheckSentAt "2026-12-14T09:00:00Z"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: worker-reviewer\nFILE a.sh: reviewed\nNo findings.\n' "$H34" > "$T/worker-reply-own-route.md"
+: > "$STUB_LOG"
+rc=0; out=$(STUB_GH_HEAD="$H34" "$SF/bin/review-stage.sh" worker-finish ENG-34 100 "$T/worker-reply-own-route.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
+ok "worker route after a bot send-back on the same head: gets its own single send-back" "[ $rc = 7 ] && printf '%s\n' \"\$out\" | grep -q '^INCOMPLETE-FILES:' && jq -e --arg h '$H34' '.fileCheckSentHead==\$h and .fileCheckSentRoute==\"worker\"' '$SF/state/claims/test-app/ENG-34/state.json' >/dev/null"
+: > "$STUB_LOG"
+rc=0; out=$(STUB_GH_HEAD="$H34" "$SF/bin/review-stage.sh" worker-finish ENG-34 100 "$T/worker-reply-own-route.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
+ok "worker route after a bot send-back on the same head: the second worker reply posts and does not send back again" "[ $rc = 0 ] && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && ! printf '%s\n' \"\$out\" | grep -q '^INCOMPLETE-FILES:' && jq -e '.fileCheckSentRoute==\"worker\"' '$SF/state/claims/test-app/ENG-34/state.json' >/dev/null"
 
 echo "--- 13. no em dash or en dash in the new script, suite or changed docs"
 DASH=$(LC_ALL=C grep -nE $'\xe2\x80\x94|\xe2\x80\x93' "$D/bin/findings.sh" "$D/tests/findings-suite.sh" "$D/docs/PLAYBOOK.md" "$D/docs/GUIDE.md" "$D/ofs/stages/code-review.md" "$D/ofs/stages/remediate.md" "$D/bots/code-reviewer/SOUL.md" "$D/changelog.d/DEV-572.md" 2>/dev/null || true)

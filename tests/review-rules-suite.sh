@@ -92,6 +92,7 @@ ok "block lists the deleted file with an annotation" "printf '%s\n' \"\$BLOCK1\"
 ok "block lists the renamed file with its old path" "printf '%s\n' \"\$BLOCK1\" | grep -qxF -- '- new name.ts (renamed from old name.ts)'"
 ok "block lists a path with spaces verbatim" "printf '%s\n' \"\$BLOCK1\" | grep -qxF -- '- src/with space.txt'"
 ok "block lists the lock file so it can be skipped" "printf '%s\n' \"\$BLOCK1\" | grep -qxF -- '- package-lock.json'"
+ok "block tells the reviewer to write only the path without the bracketed note" "printf '%s\n' \"\$BLOCK1\" | grep -q 'Write only the path in the FILE line, without the note in brackets.'"
 ok "block carries the concrete failure closing rule" "printf '%s\n' \"\$BLOCK1\" | grep -q 'Report only a problem you can explain with a concrete failure'"
 
 echo "--- verify accepts a complete list and summary prints one line"
@@ -129,6 +130,7 @@ ok "followup: groups the missing path under a plain heading" "printf '%s\n' \"\$
 ok "followup: groups the extra path under a plain heading" "printf '%s\n' \"\$FOLLOWUP\" | grep -qx 'Not in the diff:' && printf '%s\n' \"\$FOLLOWUP\" | grep -qxF 'ghost.txt'"
 ok "followup: names the exact two FILE line shapes" "printf '%s\n' \"\$FOLLOWUP\" | grep -qx 'FILE <path>: reviewed' && printf '%s\n' \"\$FOLLOWUP\" | grep -qx 'FILE <path>: skipped - <reason>'"
 ok "followup: asks for the complete review again and to read missing files first" "printf '%s\n' \"\$FOLLOWUP\" | grep -q 'Send the complete review again' && printf '%s\n' \"\$FOLLOWUP\" | grep -q 'Read the missing files before marking them reviewed.'"
+ok "followup: tells the reviewer to write only the path without the bracketed note" "printf '%s\n' \"\$FOLLOWUP\" | grep -qx 'Write only the path in the FILE line, without the note in brackets.'"
 printf 'FILE package-lock.json: skipped - \n' > "$T/reply-noreason"
 OUT=$("$SF/bin/review-rules.sh" verify ENG-1 "$HEAD1" "$T/reply-noreason"); rc=$?
 ok "skipped without a reason: verify exits 3 and names NOREASON" "[ $rc = 3 ] && printf '%s\n' \"\$OUT\" | grep -qx 'NOREASON package-lock.json' && printf '%s\n' \"\$OUT\" | grep -q 'NOREASON package-lock.json'"
@@ -181,6 +183,7 @@ ok "list with no worktree and no PR exits 4 and prints no path" "[ $rc = 4 ] && 
 BLOCK4=$("$SF/bin/review-rules.sh" block ENG-4 "" 2>&1); rc=$?
 ok "block without a list still exits 0" "[ $rc = 0 ]"
 ok "block fallback says the list could not be read and asks for FILE lines" "printf '%s\n' \"\$BLOCK4\" | grep -q 'changed file list could not be read automatically' && printf '%s\n' \"\$BLOCK4\" | grep -qx 'FILE <path>: reviewed' && printf '%s\n' \"\$BLOCK4\" | grep -qx 'FILE <path>: skipped - <reason>'"
+ok "block fallback tells the reviewer to write only the path without the bracketed note" "printf '%s\n' \"\$BLOCK4\" | grep -q 'Write only the path in the FILE line, without the note in brackets.'"
 ok "block fallback keeps the concrete failure closing rule once" "[ \$(printf '%s\n' \"\$BLOCK4\" | grep -c 'Report only a problem you can explain with a concrete failure') = 1 ]"
 OUT=$("$SF/bin/review-rules.sh" verify ENG-4 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "$T/reply3" 2>&1); rc=$?
 ok "verify without a list or worktree exits 4" "[ $rc = 4 ] && [ -z \"\$OUT\" ]"
