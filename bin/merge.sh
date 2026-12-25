@@ -576,34 +576,61 @@ queue_refresh_tick() {
     [ "$state" = conflict ] && fail "merge conflicts with $BASE_BRANCH, remediation needed" 4
   fi
 }
-while :; do
-  refresh_locks
-  "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
+# mq_wake_gap: run the one gap check; when it fires, reset the refresh timer and log the wake once. Returns 0 on a gap.
+mq_wake_gap() {
   if mq_wake_check "$K" "$PR"; then
     MQ_LAST_REFRESH=0
     log "$K" merge "merge queue wake after a gap, holding the order for one waiting round"
+    return 0
   fi
+  return 1
+}
+# take_queue_lock: take the merge-queue lock only when the check just before it finds no gap, then check once more right
+# after acquisition; a gap seen after taking it releases our own lock and leaves this waiter in grace. Keeps HAVE_Q set
+# while the lock is held. Returns 0 with the lock held, 2 when a gap was seen and 1 when another process holds it.
+take_queue_lock() {
+  if mq_wake_gap; then
+    return 2
+  fi
+  "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 90 || return 1
+  HAVE_Q=1
+  if mq_wake_gap; then
+    "$B/lock.sh" release merge-queue "$QUEUE_LOCK_OWNER" >/dev/null 2>&1 || true
+    HAVE_Q=0
+    return 2
+  fi
+  return 0
+}
+while :; do
+  refresh_locks
+  "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
+  mq_wake_gap || true
   mq_touch "$K" "$PR" 2>/dev/null || true
   if mq_in_grace; then
     # After a sleep or a long stall, hold the order for one waiting round so sleeping peers can refresh before we prune
     # them or take the lone waiter fast path. A conflict found by the refresh still leaves at once with exit 4.
     queue_refresh_tick
+  elif mq_wake_gap; then
+    # A gap found right before the prune skips the prune and every lock attempt in this round.
+    queue_refresh_tick
   else
     mq_prune 2>/dev/null || true
     if [ -z "$(mq_live_others "$K" "$PR")" ]; then
       # Lone waiter (or every other entry is stale): try the lock with no forge fact read, keeping the fast path unchanged.
-      if "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 90; then HAVE_Q=1; break; fi
-      # Someone else holds the lock without a live entry (for example an older waiter or an external holder):
-      # still refresh facts so a new conflict leaves at once, but do not compute order since there are no peers.
+      take_queue_lock; qrc=$?
+      if [ "$qrc" = 0 ]; then break; fi
+      # Someone else holds the lock without a live entry (for example an older waiter or an external holder), or a gap
+      # was seen: still refresh facts so a new conflict leaves at once, but do not compute order since there are no peers.
       queue_refresh_tick
     else
       queue_refresh_tick
       if [ "$(mq_next)" = "$MQ_SELF_ID" ]; then
-        if "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 90; then HAVE_Q=1; break; fi
+        take_queue_lock; qrc=$?
+        if [ "$qrc" = 0 ]; then break; fi
+        if [ "$qrc" = 2 ]; then queue_refresh_tick; fi
       fi
     fi
   fi
-  mq_round_mark "$K" "$PR"
   [ "$(now_epoch)" -ge "$end" ] && fail "merge queue wait timeout"
   sleep 20
 done

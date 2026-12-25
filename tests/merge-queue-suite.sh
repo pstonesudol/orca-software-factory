@@ -305,6 +305,14 @@ mq_prune
 ok "unit: a recent last waiting round makes mq_wake_check return 1, writes no marker and prunes a stale peer as before" "[ $rc = 1 ] && [ ! -e '$QDIR/wake' ] && [ ! -e '$QDIR/test-app-4.json' ]"
 
 qreset
+entry test-app-5 5 "2026-01-01T00:00:00Z" pass clean 0 waiting
+now=$(date -u +%s)
+_mq_mem_set test-app-5 LASTROUND $(( now - 20 ))
+rc=0; mq_wake_check test-app-5 5 || rc=$?
+last=$(_mq_mem_get test-app-5 LASTROUND)
+ok "unit: a check with no gap stores the new last-seen time" "[ $rc = 1 ] && [ -n '$last' ] && [ '$last' -ge '$now' ]"
+
+qreset
 entry test-app-5 5 "2026-01-01T00:00:00Z" pass clean 0 waiting "2020-01-01T00:00:00Z"
 _mq_mem_set test-app-5 LASTROUND "$(date -u +%s)"
 rc=0; mq_wake_check test-app-5 5 || rc=$?
@@ -356,7 +364,6 @@ now=$(date -u +%s)
 _mq_mem_set test-app-5 LASTROUND $(( now - 200 ))
 mq_wake_check test-app-5 5
 marker=$(cat "$QDIR/wake")
-mq_round_mark test-app-5 5
 rc=0; mq_wake_check test-app-5 5 || rc=$?
 ok "unit: a gap arms the grace once; the next round within the window returns 1 and keeps the marker" "[ $rc = 1 ] && [ \"\$(cat '$QDIR/wake')\" = '$marker' ]"
 printf '%s\n' "$(wake_iso $(( now - 120 )))" > "$QDIR/wake"

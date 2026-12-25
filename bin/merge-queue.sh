@@ -86,8 +86,9 @@ _mq_wake_grace_seconds() {
 }
 
 # _mq_gap_seconds: gap threshold in seconds, half the stale limit (150 with the default 5 minutes).
-# A waiting round in bin/merge.sh sleeps 20 seconds; even a refresh whose forge reads all fail their retries
-# (merge_state_pr up to 55 seconds of retry waits, cr_checks and cr_view 15 each) stays under this threshold.
+# The interval between two checks includes the 20 second sleep and a refresh whose forge reads all fail their retries
+# (merge_state_pr up to 55 seconds of retry waits, cr_checks and cr_view 15 each), about 105 seconds in all, so a slow
+# but normal round still stays under this threshold.
 _mq_gap_seconds() {
   local s
   s=$(( $(_mq_stale_minutes) * 30 ))
@@ -157,26 +158,19 @@ _mq_mem_get() { # ID KIND
   printf '%s' "${!v:-}"
 }
 
-# mq_round_mark KEY PR: remember in process memory that a waiting round just finished; mq_register calls this too.
-# The entry file is advisory and may be missing or unwritable, so gap detection never reads it.
-mq_round_mark() {
-  local id now
-  id=$(mq_id "$1" "$2")
-  now=$(_mq_now)
-  _mq_mem_set "$id" LASTROUND "$now"
-}
-
-# mq_wake_check KEY PR: called once per waiting round before mq_touch. When at least the gap threshold (half the stale
-# limit) has passed since this process's last waiting round, record the wake in the shared marker, arm this process's
-# grace window once and return 0. Otherwise write nothing and return 1. A missing, unreadable or unwritable own entry
-# never counts as a gap by itself.
+# mq_wake_check KEY PR: the only place that advances this process's last-seen time. It reads the clock, compares it with
+# the last-seen time, stores the new time and, when the difference is at least the gap threshold (half the stale limit),
+# records the wake in the shared marker and arms this process's grace window once, returning 0. Otherwise it writes no
+# marker and returns 1. A time is never stored without being compared first, so a stall inside a round cannot be hidden.
+# The first call after mq_register has no earlier time to compare. The entry file is advisory and may be missing or
+# unwritable, so gap detection never reads it and its absence never counts as a gap by itself.
 mq_wake_check() {
   local key=$1 pr=$2 id last now gap
   id=$(mq_id "$key" "$pr")
   now=$(_mq_now)
   last=$(_mq_mem_get "$id" LASTROUND)
+  _mq_mem_set "$id" LASTROUND "$now"
   if ! [[ "$last" =~ ^[0-9]+$ ]]; then
-    _mq_mem_set "$id" LASTROUND "$now"
     return 1
   fi
   gap=$(_mq_gap_seconds)
@@ -303,8 +297,8 @@ _mq_live_sleeping_peer() {
 # mq_register KEY PR READY_SINCE: publish this waiter's entry, then clear stale entries. readySince is normalised to
 # UTC and never empty: an unusable or absent claim time falls back to the registration time. Sets MQ_REGISTERED_READY
 # in this process to the stored readySince. When a stale entry belongs to a process still alive on this computer, it
-# writes the wake marker once and starts in grace instead of pruning a sleeping peer. It also sets this process's last
-# waiting round time for gap detection.
+# writes the wake marker once and starts in grace instead of pruning a sleeping peer. It also sets this process's first
+# last-seen time for gap detection.
 mq_register() {
   local key=$1 pr=$2 ready_since=$3 id seq now ready json
   id=$(mq_id "$key" "$pr")
@@ -314,7 +308,7 @@ mq_register() {
   [ -n "$ready" ] || ready=$now
   _mq_mem_set "$id" READY "$ready"
   _mq_mem_set "$id" SEQAT "$seq"
-  mq_round_mark "$key" "$pr"
+  _mq_mem_set "$id" LASTROUND "$(_mq_now)"
   # shellcheck disable=SC2034 # read by bin/merge.sh after mq_register returns
   MQ_REGISTERED_READY="$ready"
   json=$(jq -cn --arg id "$id" --arg repo "${REPO_GH:-}" --arg project "${FACTORY_PROJECT:-}" \
