@@ -42,11 +42,11 @@ for spec in "1 60" "4 240" "12 720"; do
   set -- $spec
   hours=$1; want=$2
   rm -f "$PFILE"
-  rc=0; out=$(pause start "$hours" 2>"$T/start-$hours.err") || rc=$?
+  rc=0; pause start "$hours" >"$T/start-$hours.out" 2>"$T/start-$hours.err" || rc=$?
   ok "start $hours exits 0 with empty stderr" "[ $rc = 0 ] && [ ! -s '$T/start-$hours.err' ]"
   ok "start $hours writes a live pause owned by owner" "jq -e 'type==\"object\" and .owner==\"owner\" and .reason==\"owner paused new work\" and (.setAt|type)==\"string\" and (.expiresAt|type)==\"string\"' '$PFILE' >/dev/null"
   ok "start $hours expiry is about $want minutes after setAt" "[ \$(( \$(iso_epoch \"\$(val expiresAt)\") - \$(iso_epoch \"\$(val setAt)\") )) -ge $((want * 60 - 10)) ] && [ \$(( \$(iso_epoch \"\$(val expiresAt)\") - \$(iso_epoch \"\$(val setAt)\") )) -le $((want * 60 + 10)) ]"
-  ok "start $hours prints the expiry" "[ \"\$out\" = \"new work is paused until \$(val expiresAt)\" ]"
+  ok "start $hours prints the expiry" "[ \"\$(cat '$T/start-$hours.out')\" = \"new work is paused until \$(val expiresAt)\" ]"
 done
 
 echo "--- bad start arguments exit 2 and change nothing"
@@ -76,17 +76,17 @@ FACTORY_SF="$SFT" "$T/template/bin/intake-pause.sh" clear >/dev/null 2>&1
 rm -f "$PFILE"
 rc=0; pause start 1 >/dev/null 2>&1 || rc=$?
 exp1=$(val expiresAt)
-rc=0; out=$(pause start 4 2>"$T/start-rearm.err") || rc=$?
+rc=0; pause start 4 >"$T/start-rearm.out" 2>"$T/start-rearm.err" || rc=$?
 exp2=$(val expiresAt)
 ok "start while the owner's own pause is live exits 0" "[ $rc = 0 ] && [ ! -s '$T/start-rearm.err' ]"
 ok "start while the owner's own pause is live extends the expiry" "[ \$(iso_epoch '$exp2') -gt \$(iso_epoch '$exp1') ] && [ \"\$(val owner)\" = owner ]"
-ok "re-armed start prints the new expiry" "[ \"\$out\" = \"new work is paused until $exp2\" ]"
+ok "re-armed start prints the new expiry" "[ \"\$(cat '$T/start-rearm.out')\" = \"new work is paused until $exp2\" ]"
 
 echo "--- stop"
 rc=0; pause stop >/dev/null 2>&1 || rc=$?
 ok "stop after start exits 0 and removes the file" "[ $rc = 0 ] && [ ! -e '$PFILE' ]"
-rc=0; out=$(pause stop 2>/dev/null) || rc=$?
-ok "stop with no pause exits 0 and says no pause is active" "[ $rc = 0 ] && [ \"\$out\" = \"no pause is active\" ]"
+rc=0; pause stop >"$T/stop-none.out" 2>/dev/null || rc=$?
+ok "stop with no pause exits 0 and says no pause is active" "[ $rc = 0 ] && [ \"\$(cat '$T/stop-none.out')\" = \"no pause is active\" ]"
 FACTORY_SF="$SFT" "$T/template/bin/intake-pause.sh" set orca-factory-update:123 "factory update" 60 >/dev/null 2>&1
 cp "$PFILE" "$T/update-stop.before"
 rc=0; pause stop >"$T/stop-refuse.out" 2>"$T/stop-refuse.err" || rc=$?
@@ -95,19 +95,19 @@ ok "stop refusal names the update owner, expiry and reason" "grep -q 'orca-facto
 ok "a refused stop leaves the pause file in place" "cmp -s '$T/update-stop.before' '$PFILE'"
 FACTORY_SF="$SFT" "$T/template/bin/intake-pause.sh" clear >/dev/null 2>&1
 expired_json owner > "$PFILE"
-rc=0; out=$(pause stop 2>/dev/null) || rc=$?
-ok "an expired owner pause makes stop exit 0 and report no pause" "[ $rc = 0 ] && [ \"\$out\" = \"no pause is active\" ]"
+rc=0; pause stop >"$T/stop-expired.out" 2>/dev/null || rc=$?
+ok "an expired owner pause makes stop exit 0 and report no pause" "[ $rc = 0 ] && [ \"\$(cat '$T/stop-expired.out')\" = \"no pause is active\" ]"
 ok "an expired owner pause leaves no file behind" "[ ! -e '$PFILE' ]"
 
 echo "--- usage and unknown commands"
 rm -f "$PFILE"
-rc=0; out=$(pause 2>&1) || rc=$?
-ok "no argument prints the usage and writes no pause" "[ $rc = 2 ] && printf '%s\n' \"\$out\" | grep -q 'owner-pause.sh start 1|4|12' && [ ! -e '$PFILE' ]"
-rc=0; out=$(pause -h 2>&1) || rc=$?
-ok "-h prints the usage and exits 0" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -q 'owner-pause.sh stop'"
-rc=0; out=$(pause --help 2>&1) || rc=$?
-ok "--help prints the usage and exits 0" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -q 'owner-pause.sh stop'"
-rc=0; out=$(pause bogus >"$T/unknown.out" 2>"$T/unknown.err") || rc=$?
+rc=0; pause >"$T/noarg.out" 2>&1 || rc=$?
+ok "no argument prints the usage and writes no pause" "[ $rc = 2 ] && grep -q 'owner-pause.sh start 1|4|12' '$T/noarg.out' && [ ! -e '$PFILE' ]"
+rc=0; pause -h >"$T/help.out" 2>&1 || rc=$?
+ok "-h prints the usage and exits 0" "[ $rc = 0 ] && grep -q 'owner-pause.sh stop' '$T/help.out'"
+rc=0; pause --help >"$T/help2.out" 2>&1 || rc=$?
+ok "--help prints the usage and exits 0" "[ $rc = 0 ] && grep -q 'owner-pause.sh stop' '$T/help2.out'"
+rc=0; pause bogus >"$T/unknown.out" 2>"$T/unknown.err" || rc=$?
 ok "an unknown subcommand prints the usage to stderr and exits 2" "[ $rc = 2 ] && [ ! -s '$T/unknown.out' ] && grep -q 'owner-pause.sh start 1|4|12' '$T/unknown.err' && ! grep -q 'owner-pause.sh unknown' '$T/unknown.out'"
 
 echo "--- missing sibling intake-pause.sh"
