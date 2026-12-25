@@ -10,6 +10,12 @@
 # Exit 0 = every step is done, 1 = anything is left (including a doctor FAIL), 2 = usage or read error.
 set -u
 exec 3<&0
+TMP_FILE=""
+cleanup_tmp() { if [ -n "${TMP_FILE:-}" ]; then rm -f -- "$TMP_FILE"; TMP_FILE=""; fi; }
+trap cleanup_tmp EXIT
+trap 'cleanup_tmp; exit 130' INT
+trap 'cleanup_tmp; exit 143' TERM
+trap 'cleanup_tmp; exit 129' HUP
 CAN_PROMPT=0
 if [ -t 0 ]; then CAN_PROMPT=1; fi
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -95,6 +101,30 @@ render_expected() { # RENDERED_FILE -> rendered content with the Factory Lead id
   else
     cat "$1"
   fi
+}
+file_mode() { # FILE -> octal mode, empty when stat fails
+  stat -f '%Lp' "$1" 2>/dev/null || stat -c '%a' "$1" 2>/dev/null || true
+}
+write_soul_atomic() { # DEST RENDERED fill|placeholder -> write temp in same folder, keep mode, then mv
+  local dest=$1 rendered=$2 mode=$3 dir base tmp oldmode
+  dir=$(dirname "$dest"); base=$(basename "$dest")
+  tmp=$(mktemp "${dir}/.${base}.setup.XXXXXX") || return 1
+  TMP_FILE="$tmp"
+  case "$mode" in
+    fill)
+      if ! render_expected "$rendered" > "$tmp"; then rm -f -- "$tmp"; TMP_FILE=""; return 1; fi;;
+    placeholder)
+      if ! sed "s|<factory-lead-bot-id>|${LEAD_ESC}|g" "$dest" > "$tmp"; then rm -f -- "$tmp"; TMP_FILE=""; return 1; fi;;
+    *)
+      rm -f -- "$tmp"; TMP_FILE=""; return 1;;
+  esac
+  if [ -e "$dest" ] && [ ! -L "$dest" ]; then
+    oldmode=$(file_mode "$dest")
+    if [ -n "$oldmode" ]; then chmod "$oldmode" "$tmp" 2>/dev/null || true; fi
+  fi
+  if ! mv -f "$tmp" "$dest"; then rm -f -- "$tmp"; TMP_FILE=""; return 1; fi
+  TMP_FILE=""
+  return 0
 }
 
 role_slug() {
@@ -459,7 +489,7 @@ run_step_instructions() {
         while IFS= read -r rec; do
           [ -n "$rec" ] || continue
           IFS='|' read -r slug role folder file rendered <<< "$rec"
-          if render_expected "$rendered" > "$file"; then
+          if write_soul_atomic "$file" "$rendered" fill; then
             echo "   filled ${role}: ${file}"
           else
             echo "   could not write ${role}: ${file}" >&2
@@ -481,7 +511,7 @@ run_step_instructions() {
         timestamp="$STAMP"
         bdir="${SF}/backups/setup-${timestamp}/${folder}"
         if mkdir -p "$bdir" && cp "$file" "${bdir}/SOUL.md"; then
-          if render_expected "$rendered" > "$file"; then
+          if write_soul_atomic "$file" "$rendered" fill; then
             echo "   replaced ${role}: ${file} (backup: ${bdir}/SOUL.md)"
           else
             echo "   could not write ${role}: ${file}" >&2

@@ -183,6 +183,7 @@ allowed_calls() {
   ! grep -vE '^orca (bot list --json|linear team labels --team [^ ]+ --json)$' "$STUB_LOG" | grep -q .
 }
 policy_same() { cmp -s "$T/policy.before" "$SFT/intake-policy.json"; }
+file_mode() { stat -f '%Lp' "$1" 2>/dev/null || stat -c '%a' "$1" 2>/dev/null; }
 make_folder() { # FOLDER ID
   mkdir -p "$CASEHOME/.orca/bots/$1"
   printf '{"id":"%s","name":"x","agent":"opencode","avatar":"","members":[]}\n' "$2" > "$CASEHOME/.orca/bots/$1/bot.json"
@@ -249,7 +250,7 @@ make_folder folder-lead id-lead; copy_soul folder-lead factory-lead
 make_folder folder-arch id-arch; copy_soul folder-arch architect id-lead
 make_folder folder-spec id-spec; copy_soul folder-spec spec-validator
 make_folder folder-dev id-dev
-make_folder folder-qa id-qa; : > "$CASEHOME/.orca/bots/folder-qa/SOUL.md"
+make_folder folder-qa id-qa; : > "$CASEHOME/.orca/bots/folder-qa/SOUL.md"; chmod 640 "$CASEHOME/.orca/bots/folder-qa/SOUL.md"
 make_folder folder-prm id-prm; copy_soul folder-prm pr-maintenance
 make_folder folder-rev id-rev; printf 'custom changed code reviewer instructions\n' > "$CASEHOME/.orca/bots/folder-rev/SOUL.md"
 make_folder folder-triage id-triage; copy_soul folder-triage lightweight-triage
@@ -258,6 +259,7 @@ ok "partly finished with --yes exits 1 while steps remain" "[ $rc = 1 ]"
 ok "partly finished lists only the missing labels" "grep -q '^1\\. Labels: not done' '$T/partial.out' && grep -q 'team ENG missing labels:.*security' '$T/partial.out' && ! grep -q 'missing labels:.*agent-ready' '$T/partial.out'"
 ok "partly finished lists the two missing bots" "grep -q '^2\\. Bots: not done' '$T/partial.out' && grep -q 'Complex Escalation' '$T/partial.out' && grep -q 'Installer' '$T/partial.out'"
 ok "partly finished fills the missing and empty SOUL.md files after --yes" "cmp -s '$CASEHOME/.orca/bots/folder-dev/SOUL.md' '$SFT/bots-rendered/developer/SOUL.md' && cmp -s '$CASEHOME/.orca/bots/folder-qa/SOUL.md' '$SFT/bots-rendered/qa-validator/SOUL.md'"
+ok "filling an existing empty SOUL.md keeps its file mode and leaves no temporary file" "[ \"\$(file_mode '$CASEHOME/.orca/bots/folder-qa/SOUL.md')\" = 640 ] && ! find '$CASEHOME/.orca/bots' -name '.SOUL.md.setup.*' | grep -q ."
 ok "partly finished leaves the changed SOUL.md alone with --yes and lists it remaining" "grep -qx 'custom changed code reviewer instructions' '$CASEHOME/.orca/bots/folder-rev/SOUL.md' && grep -q '^3\\. Bot instructions: not done' '$T/partial.out' && grep -q 'Code Reviewer: SOUL.md differs' '$T/partial.out'"
 ok "partly finished writes a backup only for a replacement actually made (none here)" "! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
 ok "partly finished leaves the policy byte-identical and makes only allowed calls" "policy_same && allowed_calls"
@@ -266,11 +268,13 @@ echo "--- changed SOUL.md with an explicit yes on a pseudo terminal"
 new_home changed; write_all_labels; write_all_bots; all_folders id-lead
 mkdir -p "$CASEHOME/.orca/bots/folder-3"
 printf 'my old custom instructions\n' > "$CASEHOME/.orca/bots/folder-3/SOUL.md"
+chmod 640 "$CASEHOME/.orca/bots/folder-3/SOUL.md"
 printf 'y\n' > "$T/changed.ans"
 rc=$(run_setup_pty "$T/changed.out" "$T/changed.ans" --offline)
 ok "changed SOUL.md with a terminal yes exits 1 (steps 4 to 6 remain)" "[ $rc = 1 ]"
 ok "changed SOUL.md asks on the terminal and prints the first 40 lines of a unified diff" "grep -q '\\[y/N\\]' '$T/changed.out' && grep -q 'diff for Developer' '$T/changed.out' && grep -q '^--- ' '$T/changed.out' && grep -q '^+++ ' '$T/changed.out' && grep -q '^@@' '$T/changed.out'"
 ok "changed SOUL.md replaces the file with the rendered content" "cmp -s '$CASEHOME/.orca/bots/folder-3/SOUL.md' '$SFT/bots-rendered/developer/SOUL.md'"
+ok "replacing a SOUL.md keeps its file mode and leaves no temporary file" "[ \"\$(file_mode '$CASEHOME/.orca/bots/folder-3/SOUL.md')\" = 640 ] && ! find '$CASEHOME/.orca/bots' -name '.SOUL.md.setup.*' | grep -q ."
 ok "changed SOUL.md writes the old content under backups/setup-<timestamp>/<folder>/SOUL.md" "[ \"\$(find '$SFT/backups' -path '*/setup-*/*/SOUL.md' 2>/dev/null | wc -l | tr -d ' ')\" = 1 ] && grep -rqx 'my old custom instructions' '$SFT/backups'"
 ok "changed SOUL.md never modifies bots-rendered and leaves the policy identical" "grep -q '<factory-lead-bot-id>' '$SFT/bots-rendered/architect/SOUL.md' && policy_same && allowed_calls"
 
