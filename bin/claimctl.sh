@@ -229,12 +229,13 @@ case $cmd in
      elif $k == "onHold" and $v == "true"
      then del(.overlapPr, .overlapIssue, .blockerIssue)
      else . end)
-    | .[$k] = ($v
-      | if . == "null" then null
-        elif . == "true" then true
-        elif . == "false" then false
-        elif test("^(0|-?[1-9][0-9]{0,14})$") then tonumber
-        else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
+    | (if $k == "startInProgress" and $v == "null" then del(.startInProgress)
+       else .[$k] = ($v
+         | if . == "null" then null
+           elif . == "true" then true
+           elif . == "false" then false
+           elif test("^(0|-?[1-9][0-9]{0,14})$") then tonumber
+           else . end) end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  set-json)
   F="$(claim_dir "$K")/state.json"
   N="${3:-}"; V="${4:-}"

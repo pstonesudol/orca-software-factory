@@ -221,7 +221,7 @@ start_mark_probe() { # KEY
       else . end;
     if (type != "object") or (.ok != true) or ((.result | type) != "object") then "unreadable\t"
     elif (.result.scope.source // "") != "all" then "unreadable\t"
-    elif (.result.nextCursor // null) != null then "unreadable\t"
+    elif .result.nextCursor != null then "unreadable\t"
     elif (.result.workers | type) != "array" then "unreadable\t"
     else
       (.result.workers | map(select((.workspace | ws_path) == $w))) as $own
