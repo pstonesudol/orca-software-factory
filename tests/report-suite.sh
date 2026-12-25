@@ -333,6 +333,10 @@ ord_lines=(
   "triage|TRIAGE: PROCEED. Request error handling and timeout behavior are testable with local checks."
   "review|bot review APPROVED for head abcd123 (claude/model posted on PR 12, 1 non-blocking finding; macOS timeout raised)"
   "handback|resumed: handed back by the owner (needs-human removed), attempts reset to 0"
+  "fix|fix worker fix-12 finished"
+  "fix|fix worker fix-13 finished cleanly"
+  "fix|fix worker started for PR 13: blocker 1 unresolved review thread(s), round 2 of 3"
+  "watchdog|rechecking automated reviews, rerunning merge for PR 14 (deadline 1700000000 pinned on the claim)"
 )
 fail_lines=(
   "merge|merge blocked: changes requested by owner"
@@ -346,6 +350,10 @@ fail_lines=(
   "watchdog|released with needs-human: stage qa made no progress for 50 minutes (limit 45)"
   "review|STOP: ZZQ-11 is at the review round limit, no review requested (question: /tmp/q.md)"
   "review|worker start timed out waiting for model stub/model-a"
+  "cleanup|cleanup: removed 2 workspace(s), 1 scoring folder(s), held 0, failed 1"
+  "fix|fix worker fix-14 finished FAILED: push rejected"
+  "fix|fix worker started for PR 15 failed to push"
+  "watchdog|rechecking automated reviews, rerunning merge for PR 15 failed: merge blocked"
 )
 : > "$SF/logs/factory.jsonl"
 i=0
@@ -382,7 +390,9 @@ done
 ok "no ordinary result appears in the error table" "[ -z '$ORD_LEAK' ]"
 ok "planned skips, both sweep summaries, cleanup summary and score report mention do not count" "! grep -q '^| 2026-12-25T00:00:01Z |' '$T/ordinary.md' && ! grep -q '^| 2026-12-25T00:00:02Z |' '$T/ordinary.md' && ! grep -q '^| 2026-12-25T00:00:03Z |' '$T/ordinary.md' && ! grep -q '^| 2026-12-25T00:00:04Z |' '$T/ordinary.md' && ! grep -q '^| 2026-12-25T00:00:05Z |' '$T/ordinary.md' && ! grep -q '^| 2026-12-25T00:00:06Z |' '$T/ordinary.md' && ! grep -q '^| 2026-12-25T00:00:07Z |' '$T/ordinary.md'"
 ok "real failures are still counted with their categories" "grep -q '^| 2026-12-25T00:00:31Z | merge | merge-blocked |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:32Z | develop | worker-start-failed |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:33Z | qa | merge-blocked |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:34Z | code-review | model-failed |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:35Z | cleanup | removal-failed |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:36Z | recover | worker-start-failed |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:37Z | remediate | claim-busy |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:38Z | architect | unreadable-state |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:39Z | watchdog | needs-human |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:40Z | review | stop |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:41Z | review | stage-timeout |\$' '$T/ordinary.md'"
-ok "real failures are listed newest first" "awk '/^\\| 2026-12-25T00:00:/{print; exit}' '$T/ordinary.md' | grep -qF '2026-12-25T00:00:41Z'"
+ok "real failures are listed newest first" "awk '/^\\| 2026-12-25T00:00:/{print; exit}' '$T/ordinary.md' | grep -qF '2026-12-25T00:00:45Z'"
+ok "cleanup summary with failed 0 is ordinary while failed 1 or higher is removal-failed" "! grep -q '^| 2026-12-25T00:00:06Z |' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:42Z | cleanup | removal-failed |\$' '$T/ordinary.md'"
+ok "a finished fix worker with a failed result, a failed start and a failed recheck are counted" "grep -q '^| 2026-12-25T00:00:43Z | fix | other |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:44Z | fix | worker-start-failed |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:45Z | watchdog | merge-blocked |\$' '$T/ordinary.md'"
 mv "$T/log.keep-ordinary" "$SF/logs/factory.jsonl" || exit 2
 
 echo "--- unset settings"

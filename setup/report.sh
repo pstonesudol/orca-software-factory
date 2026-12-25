@@ -548,8 +548,8 @@ else
         (.stage // "") as $s |
         ($s == "" or ($s | IN("health","health_sweep","health-sweep","held","held-answer","hold","policy","install","intake-sweep","idea-sweep","approval-sweep","score-summary-sweep")));
       def ordinary_result:
-        test("^[[:space:]]*\"?(Intake|Health|Idea|Approval|Score) sweep\\b"; "i")
-        or test("^cleanup: removed [0-9]+ workspace\\(s\\), [0-9]+ scoring folder\\(s\\), held [0-9]+, failed [0-9]+$"; "i")
+        test("^[[:space:]]*\"?(Intake|Health|Idea|Approval|Score) sweep:"; "i")
+        or test("^cleanup: removed [0-9]+ workspace\\(s\\), [0-9]+ scoring folder\\(s\\), held [0-9]+, failed 0$"; "i")
         or test("^score failure reported for PR [0-9]+$"; "i")
         or test("^project plan skipped: missing or invalid$"; "i")
         or test("^skip: blocked by [A-Za-z0-9]+-[0-9]+ \\([^()]*\\)$"; "i")
@@ -557,22 +557,23 @@ else
         or test("^claim busy: install is running or another worker start is in progress$"; "i")
         or test("^skip: capacity lock busy for PR [0-9]+$"; "i")
         or test("^waiting for reviews: "; "i")
-        or test("^rechecking automated reviews, rerunning merge for PR [0-9]+"; "i")
+        or test("^rechecking automated reviews, rerunning merge for PR [0-9]+ \\(deadline [0-9]+ pinned on the claim\\)$"; "i")
         or test("^review wait window passed, rerunning merge for PR [0-9]+ \\(park on timeout, no release\\)$"; "i")
         or test("^late bot reply ignored: "; "i")
         or test("^resumed: handed back by the owner \\(needs-human removed\\), attempts reset to 0$"; "i")
-        or test("^restored .+ after an earlier failed add$"; "i")
+        or test("^restored [A-Za-z0-9_-]+ on PR [0-9]+ after an earlier failed add$"; "i")
         or test("^TRIAGE: PROCEED\\b"; "i")
         or test("^bot review APPROVED\\b"; "i")
-        or test("^fix worker started for PR [0-9]+"; "i")
-        or test("^fix worker [A-Za-z0-9_.-]+ finished\\b"; "i");
+        or test("^fix worker started for PR [0-9]+(: blocker .*, round [0-9]+ of [0-9]+| \\(round [0-9]+ of [0-9]+\\): .*)$"; "i")
+        or test("^fix worker [A-Za-z0-9_.-]+ finished( ok| cleanly)?$"; "i");
       def errlike:
         (test("fail|error|unreadable|timeout|timed out|time limit|removal[ _-]*failed|blocked|busy|stop:|could not|cannot|warning|invalid|refused|denied"; "i")
          or test("result unknown|mergeability unknown|outcome_unknown|status (is )?unknown"; "i")
          or (test("needs[-_ ]human"; "i") and (test("needs[-_ ]human label"; "i") | not)))
         and (ordinary_result | not);
       def cat:
-        if test("removal[ _-]*failed"; "i") then "removal-failed"
+        if (test("removal[ _-]*failed"; "i")
+            or test("^cleanup: removed [0-9]+ workspace\\(s\\), [0-9]+ scoring folder\\(s\\), held [0-9]+, failed [1-9][0-9]*$"; "i")) then "removal-failed"
         elif test("claim[ _-]*busy|lock[ _-]*busy|\\bbusy\\b"; "i") then "claim-busy"
         elif test("model[^;]*(failed|fail)|failed to start"; "i") then "model-failed"
         elif test("worker[ _-]*start[^;]*(fail|unknown)|worker-start-failed"; "i") then "worker-start-failed"
