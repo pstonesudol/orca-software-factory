@@ -20,8 +20,9 @@
 # exit 6 for stage fix or review when the claim's reviewRounds.stop is true (review round limit reached, no worker
 # was started, owner question at tmp/<KEY>-review-rounds-question.md);
 # exit 7 the worker start result is unknown and a worker may be running (no other model was started; any recorded
-# dispatch is kept at the stage so it counts as an active claim); other nonzero = clear failure (no worker was
-# started, retry next sweep).
+# dispatch is kept at the stage so it counts as an active claim); an exit of 128 or higher (killed by a signal) is
+# read by its callers as the same unknown start result, because run.sh died before it could report or record
+# anything; other nonzero = clear failure (no worker was started, retry next sweep).
 . "$(dirname "$0")/lib.sh"
 K=$1; S=$2; M=$3; X=$4
 HANDOVER_OWNER="${RUN_SH_LOCK_OWNER:-}"

@@ -288,6 +288,26 @@ cp "$T/real-run.sh" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
 ok "recover.sh treats run.sh exit 7 as unknown and leaves the claim active" "[ $rc = 0 ] && grep -q 'start result unknown' '$T/log/recover-run-unknown' && jq -e '.stage==\"dev\" and .dispatchId==\"disp-unknown-1\" and .attempts==1 and (has(\"releasedAt\")|not)' '$F' >/dev/null"
 ok "recover.sh does not report an unknown start as resumed or as a clean failure" "! grep -q 'resumed ENG-1' '$T/log/recover-run-unknown' && ! grep -q 'resume of ENG-1 failed' '$T/log/recover-run-unknown'"
 
+echo "--- run.sh killed by a signal (exit 143) is also an unknown start result"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 dev
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+cp "$SFT/bin/run.sh" "$T/real-run.sh"
+cat > "$SFT/bin/run.sh" <<'EOS'
+#!/bin/bash
+. "$(dirname "$0")/lib.sh"
+"$SF/bin/claimctl.sh" set-stage "$1" "$2" "disp-unknown-sig"
+exit 143
+EOS
+chmod +x "$SFT/bin/run.sh"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-run-signal" 2>&1; rc=$?
+cp "$T/real-run.sh" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+ok "recover.sh treats run.sh exit 143 as unknown and leaves the claim active with one attempt" "[ $rc = 0 ] && grep -q 'start result unknown' '$T/log/recover-run-signal' && jq -e '.stage==\"dev\" and .dispatchId==\"disp-unknown-sig\" and .attempts==1 and (has(\"releasedAt\")|not)' '$F' >/dev/null"
+ok "recover.sh names the signal exit and a possibly running worker in the output and log" "grep -q 'killed by signal, exit 143; worker may be running' '$T/log/recover-run-signal' && grep -q 'killed by signal, exit 143; worker may be running' '$SFT/logs/factory.jsonl'"
+ok "recover.sh does not report a signal-killed start as resumed or as a clean failure" "! grep -q 'resumed ENG-1' '$T/log/recover-run-signal' && ! grep -q 'resume of ENG-1 failed' '$T/log/recover-run-signal'"
+
 echo "--- DEV-582: shared stage_role maps the fix stage to pr-maintenance"
 rc=0
 # shellcheck disable=SC2034 # used inside the eval'd ok() assertion below
@@ -619,5 +639,59 @@ cp "$F" "$T/claim-ci-finished.before"
 STUB_LINEAR_STATE=Done STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$OLD" GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-ci-finished" 2>&1; rc=$?
 ok "a finished ticket past the age bound is skipped as finished" "[ $rc = 0 ] && grep -q 'skip ENG-1: ticket is Done, leaving the claim for cleanup/finish' '$T/log/recover-ci-finished' && [ \$(wc -l < '$SFT/logs/factory.jsonl' | tr -d ' ') = 1 ]"
 ok "a finished ticket keeps its CI wait fields untouched" "cmp -s '$F' '$T/claim-ci-finished.before' && ! grep -q 'orca linear label' '$STUB_LOG' && ! grep -q 'orca linear status set' '$STUB_LOG' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+echo "--- DEV-658: start_rc_unknown covers exit 7, signal exits 128 and above, and rejects other values"
+for v in 0 1 5 7 128 143 junk; do
+  rc=0
+  ( cd "$SFT/bin" && bash -c ". ./lib.sh; start_rc_unknown $v" ) >/dev/null 2>&1 || rc=$?
+  case "$v" in 7|128|143) exp=0;; *) exp=1;; esac
+  ok "start_rc_unknown $v returns $exp" "[ \$rc = $exp ]"
+done
+
+echo "--- DEV-658: a fix claim with an open PR is handed to bin/remediate.sh"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 fix
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_PR_STATE=open "$SFT/bin/recover.sh" > "$T/log/recover-fix-open" 2>&1; rc=$?
+ok "fix with an open PR prints and logs the handoff to bin/remediate.sh" "[ $rc = 0 ] && grep -q 'skip ENG-1: stage fix, PR 5 is owned by bin/remediate.sh (it rebuilds the blocker file and restarts the fix worker)' '$T/log/recover-fix-open' && grep -q 'stage fix, PR 5 handed to bin/remediate.sh' '$SFT/logs/factory.jsonl'"
+ok "fix handoff starts no worker, reruns no merge and charges no attempt" "! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && ! grep -q 'merge.sh' '$STUB_LOG' && jq -e '.stage==\"fix\" and .attempts==0 and (has(\"dispatchId\")|not)' '$F' >/dev/null"
+ok "fix with an open PR never reports unknown stage fix" "! grep -q 'unknown stage fix' '$T/log/recover-fix-open'"
+
+cp "$F" "$T/fix-open.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_PR_STATE=open "$SFT/bin/recover.sh" --dry > "$T/log/recover-fix-open-dry" 2>&1; rc=$?
+ok "fix --dry prints the WOULD hand line to bin/remediate.sh and changes nothing" "[ $rc = 0 ] && grep -q 'WOULD hand ENG-1 at stage fix to bin/remediate.sh (PR 5)' '$T/log/recover-fix-open-dry' && cmp -s '$F' '$T/fix-open.before' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+ok "fix --dry never reports unknown stage fix" "! grep -q 'unknown stage fix' '$T/log/recover-fix-open-dry'"
+
+echo "--- DEV-658: a fix claim whose pr-5 lock is held is skipped without starting anything"
+"$SFT/bin/lock.sh" acquire pr-5 "fix-ENG-1" 90
+cp "$F" "$T/fix-held.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_PR_STATE=open "$SFT/bin/recover.sh" > "$T/log/recover-fix-held" 2>&1; rc=$?
+"$SFT/bin/lock.sh" release pr-5
+ok "held pr-5 lock skips the fix claim with the held-lock message" "[ $rc = 0 ] && grep -q 'skip ENG-1: PR 5 is held by a live merge or remediation (stage fix)' '$T/log/recover-fix-held'"
+ok "held pr-5 lock starts no worker and leaves the fix claim unchanged" "! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && cmp -s '$F' '$T/fix-held.before'"
+
+echo "--- DEV-658: a fix claim with a merged PR is finished"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 fix
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1 || true
+rm -rf "$HOME/orca/workspaces/test-app/eng-1-recovered"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_PR_STATE=merged GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-fix-merged" 2>&1; rc=$?
+ok "merged fix claim reaches bin/finish.sh" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/log/recover-fix-merged' && jq -e '.stage==\"done\"' '$F' >/dev/null"
+
+echo "--- DEV-658: a fix claim with no PR is reset"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 fix
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_PR_LIST_EMPTY=1 "$SFT/bin/recover.sh" > "$T/log/recover-fix-no-pr" 2>&1; rc=$?
+ok "fix claim with no PR is reset and starts no worker" "[ $rc = 0 ] && grep -q 'reset ENG-1' '$T/log/recover-fix-no-pr' && grep -q 'reset: stage fix but no pull request exists' '$SFT/logs/factory.jsonl' && jq -e '.stage==\"released\"' '$F' >/dev/null && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

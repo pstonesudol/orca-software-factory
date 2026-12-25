@@ -2,6 +2,8 @@
 # recover.sh [--dry]   restart recovery. For every active claim with no live worker (no dispatch, or the dispatch is settled):
 #   stage claimed..review : relaunch that stage's worker (idempotent stages), attempts+1
 #   stage ci-wait/pr-maintenance/merge-queue/merging : PR merged -> finish.sh; PR open -> rerun merge.sh in background; no PR -> reset
+#   stage fix : PR merged -> finish.sh; PR open -> hand to bin/remediate.sh (it rebuilds the blocker file and starts the
+#     fix worker; no attempt is charged here and no merge is rerun); closed or no PR -> reset
 #   stage review, reviewRoute bot, no botReplyAt : bot review running inside stageRouting.botReplyTimeoutMinutes -> skip
 #     and use no attempt; past the timeout -> fall back to the worker route once. Decided before the attempt cap.
 #   stage review with reviewApproved true for the current PR head, or with no PR at all : finished review,
@@ -87,12 +89,19 @@ relaunch_worker() { # KEY STAGE ATTEMPTS (claim lock held; released before run.s
     echo "skip $K: stage $NS at the review round limit (owner question open); retry after bin/findings.sh resume $K"
     return 0
   fi
-  if [ "$RC" = 7 ]; then
+  if start_rc_unknown "$RC"; then
     # The start result is unknown and a worker may be running (with any recorded dispatch kept at its stage).
     # Do not report the pause as resumed or as a clean failure; keep the claim active for the next sweep.
+    if [ "$RC" = 7 ]; then
+      UNKNOWN_DETAIL="worker may be running"
+      UNKNOWN_SHORT=""
+    else
+      UNKNOWN_DETAIL="killed by signal, exit $RC; worker may be running"
+      UNKNOWN_SHORT=" (killed by signal, exit $RC; worker may be running)"
+    fi
     jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
-    log "$K" recover "stage $NS worker start result unknown (attempt $((A+1))); leaving the claim active for the next sweep"
-    echo "skip $K: stage $NS start result unknown (worker may be running); leaving the claim active for the next sweep"
+    log "$K" recover "stage $NS worker start result unknown$UNKNOWN_SHORT (attempt $((A+1))); leaving the claim active for the next sweep"
+    echo "skip $K: stage $NS start result unknown ($UNKNOWN_DETAIL); leaving the claim active for the next sweep"
     return 0
   fi
   jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
@@ -163,7 +172,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
   # it). A stale approval for an earlier head is ignored so the needed review is relaunched instead. The PR list
   # (with headSha) is read once here for the merge-queue stages and for a recorded review approval.
   MSTAGE=$STAGE; REVIEW_APPROVED=0; MPRJ=""; MPR=""; NEED_LIST=0; REVIEW_APPROVAL_RECORDED=0
-  case $MSTAGE in ci-wait|pr-maintenance|merge-queue|merging) NEED_LIST=1;; esac
+  case $MSTAGE in ci-wait|pr-maintenance|merge-queue|merging|fix) NEED_LIST=1;; esac
   if [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewApproved // false' "$F")" = "true" ]; then
     NEED_LIST=1; REVIEW_APPROVAL_RECORDED=1
   fi
@@ -216,7 +225,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
   fi
   LOCKCHECK=0
   case $MSTAGE in
-   ci-wait|pr-maintenance|merge-queue|merging) LOCKCHECK=1;;
+   ci-wait|pr-maintenance|merge-queue|merging|fix) LOCKCHECK=1;;
    *) [ "$REVIEW_APPROVAL_RECORDED" = 1 ] && LOCKCHECK=1;;
   esac
   if [ "$LOCKCHECK" = 1 ] && [ -n "$MPR" ] && pr_locked "$MPR"; then
@@ -251,7 +260,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
   case "$TSTATE" in
     Done|Canceled)
       case $MSTAGE in
-        ci-wait|pr-maintenance|merge-queue|merging)
+        ci-wait|pr-maintenance|merge-queue|merging|fix)
           if [ "$TSTATE" = "Done" ] && [ -n "$MPRJ" ] && [ "$(printf '%s\n' "$MPRJ" | jq -r '.state // empty' 2>/dev/null)" = "merged" ]; then
             MERGED_EXCEPTION=1
           fi;;
@@ -297,7 +306,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
        fi
      fi
      relaunch_worker "$K" "$STAGE" "$A";;
-   ci-wait|pr-maintenance|merge-queue|merging)
+   ci-wait|pr-maintenance|merge-queue|merging|fix)
      PRJ="$MPRJ"
      if [ -z "$PRJ" ]; then
        if [ $DRY = 1 ]; then echo "WOULD reset $K: stage $STAGE but no PR exists"; unlock_claim; else reset_claim "$K" "stage $STAGE but no pull request exists"; unlock_claim; echo "reset $K"; fi; continue; fi
@@ -310,7 +319,12 @@ for K in $("$SF/bin/claimctl.sh" active); do
          [ "$FRC" = 5 ] && echo "skip $K: finish busy (per-ticket claim lock held); retry next sweep"
        fi
      elif [ "$PS" = "open" ]; then
-       if [ $DRY = 1 ]; then echo "WOULD rerun merge queue for $K PR $PR"; else
+       if [ "$STAGE" = "fix" ]; then
+         if [ $DRY = 1 ]; then echo "WOULD hand $K at stage fix to bin/remediate.sh (PR $PR)"; else
+           log "$K" recover "stage fix, PR $PR handed to bin/remediate.sh (it rebuilds the blocker file and restarts the fix worker)"
+           echo "skip $K: stage fix, PR $PR is owned by bin/remediate.sh (it rebuilds the blocker file and restarts the fix worker)"
+         fi
+       elif [ $DRY = 1 ]; then echo "WOULD rerun merge queue for $K PR $PR"; else
          jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
          unlock_claim
          nohup "$SF/bin/merge.sh" "$K" "$PR" "$PT (#$PR)" > "$SF/logs/merge-$K.log" 2>&1 &

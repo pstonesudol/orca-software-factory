@@ -1246,6 +1246,24 @@ ok "exits 0" "[ $rc = 0 ]"
 ok "unknown without a dispatch stays at stage fix and is not restored to released" "jq -e '.stage==\"fix\" and (has(\"dispatchId\")|not) and .attempts==0 and .factoryReleaseReason==\"stage review made no progress\"' '$F' >/dev/null"
 ok "the unknown start without a dispatch is reported distinctly" "grep -q 'stage fix start result unknown' '$T/log/out'"
 
+echo "--- 45b: a fix start killed by a signal keeps the claim at stage fix as an unknown start result"
+claim released 0
+jq '.factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$SFT/bin/run.sh" "$T/run.sh.real"
+cat > "$SFT/bin/run.sh" <<EOS
+#!/bin/bash
+exit 143
+EOS
+chmod +x "$SFT/bin/run.sh"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+ok "signal exits 0" "[ $rc = 0 ]"
+ok "a signal-killed fix start is not restored to released and keeps the factory release reason" "jq -e '.stage==\"fix\" and (has(\"releasedAt\")|not) and .attempts==0 and .factoryReleaseReason==\"stage review made no progress\"' '$F' >/dev/null"
+ok "the signal-killed fix start prints and logs the unknown-start line naming the signal and a possibly running worker" "grep -q 'skip ENG-1 PR 5: stage fix start result unknown (killed by signal, exit 143; worker may be running)' '$T/log/out' && grep -q 'fix start result unknown for PR 5 (killed by signal, exit 143; worker may be running)' '$SFT/logs/factory.jsonl'"
+ok "the signal-killed fix start releases the pr-5 lock and logs no worker_start event" "! '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1 && ! grep -q '\"event\":\"worker_start\"' '$SFT/logs/factory.jsonl'"
+
 echo "--- 46: restore skips a claim another process changed while the restore lock was busy"
 claim released 0
 jq '.factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"

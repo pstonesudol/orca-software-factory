@@ -29,8 +29,8 @@
 # its owner ask fields cleared and attempts reset; a released claim is marked stage fix under the claim lock and
 # capacity reservation before the lock is released so a second sweep cannot take the same implementation slot; a busy
 # or clear-failure start restores the released stage and the factory release reason under the claim lock so a later
-# sweep can retry, while an unknown start result keeps the claim at stage fix with any recorded dispatch so it still
-# counts as a used slot.
+# sweep can retry, while an unknown start result (bin/run.sh exit 7, or an exit by signal, 128 or higher) keeps the
+# claim at stage fix with any recorded dispatch so it still counts as a used slot.
 # Exit codes: 0 for every reported, started, asked or skipped item. 2 only when the script itself cannot run.
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/diff-checks.sh" || exit 2
@@ -763,12 +763,17 @@ while [ "$i" -lt "$COUNT" ]; do
     echo "skip $K PR $PR: stage fix busy (per-ticket claim lock held); retry next sweep"
     continue
   fi
-  if [ "$RC" = 7 ]; then
+  if start_rc_unknown "$RC"; then
     # The start result is unknown and a worker may be running with its dispatch recorded at stage fix.
     # Never restore the released stage: keep the claim active at stage fix so it still counts as a slot.
     "$SF/bin/lock.sh" release "pr-$PR"
-    echo "skip $K PR $PR: stage fix start result unknown (worker may be running); leaving the claim active for the next sweep"
-    log "$K" remediate "fix start result unknown for PR $PR: blocker $BLOCKER_DESC; leaving the claim active"
+    if [ "$RC" = 7 ]; then
+      echo "skip $K PR $PR: stage fix start result unknown (worker may be running); leaving the claim active for the next sweep"
+      log "$K" remediate "fix start result unknown for PR $PR: blocker $BLOCKER_DESC; leaving the claim active"
+    else
+      echo "skip $K PR $PR: stage fix start result unknown (killed by signal, exit $RC; worker may be running); leaving the claim active for the next sweep"
+      log "$K" remediate "fix start result unknown for PR $PR (killed by signal, exit $RC; worker may be running): blocker $BLOCKER_DESC; leaving the claim active"
+    fi
     continue
   fi
   if [ "$RC" = 6 ]; then

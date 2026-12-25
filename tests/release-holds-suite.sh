@@ -189,17 +189,16 @@ ok "blockerIssue no-plan release logs one release-holds line naming the next sta
 defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
 "$SF/bin/claimctl.sh" set-stage DEV-254 fix
 set_field onHold true; set_field blockerIssue DEV-271
-cp "$(state_file)" "$T/before.json"
 run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
-ok "blockerIssue Done at fix, the last stage, leaves the hold in place with no worker started" "[ \$rc = 0 ] && cmp -s '$(state_file)' '$T/before.json' && [ \$(worker_count) = 0 ]"
-ok "blockerIssue Done at fix logs one skip line naming what is needed to resume" "grep -q 'skip DEV-254: DEV-271 settled but stage fix has no automatic resume' '$T/out' && grep -q 'run bin/run.sh DEV-254 fix' '$T/out' && [ \$(release_log_count) = 1 ] && ! grep -q '\"result\":\"released' '$SF/logs/factory.jsonl'"
+ok "blockerIssue Done at fix clears the hold and keeps the claim at stage fix for remediation" "[ \$rc = 0 ] && jq -e '.onHold==false and (.blockerIssue // null)==null and .stage==\"fix\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 0 ]"
+ok "blockerIssue Done at fix prints and logs the bin/remediate.sh wording" "grep -q 'released DEV-254: DEV-271 settled, stage fix is restarted by bin/remediate.sh' '$T/out' && [ \$(release_log_count) = 1 ] && grep -q 'stage fix is restarted by bin/remediate.sh' '$SF/logs/factory.jsonl' && ! grep -q 'did not start a worker' '$T/out' && ! grep -q 'did not start a worker' '$SF/logs/factory.jsonl'"
 
 defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
 "$SF/bin/claimctl.sh" set-stage DEV-254 fix
 set_field onHold true; set_field blockerIssue DEV-271
 cp "$(state_file)" "$T/before.json"
 env GH_TRY_FAST=1 STUB_LINEAR_STATES='{"DEV-271":"Done"}' "$SF/bin/release-holds.sh" --dry > "$T/dry-fix" 2>&1
-ok "--dry on a settled blocker hold at fix also leaves the hold in place" "grep -q 'skip DEV-254: DEV-271 settled but stage fix has no automatic resume' '$T/dry-fix' && cmp -s '$(state_file)' '$T/before.json' && [ \$(worker_count) = 0 ]"
+ok "--dry on a settled blocker hold at fix prints the WOULD release line naming remediation and changes nothing" "grep -q 'WOULD release DEV-254: DEV-271 settled (stage fix handed to bin/remediate.sh)' '$T/dry-fix' && cmp -s '$(state_file)' '$T/before.json' && [ \$(worker_count) = 0 ] && [ \$(release_log_count) = 0 ]"
 
 defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
 "$SF/bin/claimctl.sh" set-stage DEV-254 architect
@@ -534,6 +533,39 @@ run_release STUB_PR_STATES='{"19":"merged"}'
 cp "$T/run.sh.real" "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
 ok "gate failed start keeps a claim lock another sweep owns" "[ \$rc = 0 ] && [ \$(worker_count) = 0 ] && [ -d '$SF/state/locks/claim-test-app-DEV-254' ] && [ \"\$(jq -r .owner '$SF/state/locks/claim-test-app-DEV-254/owner.json')\" = other-sweep ] && grep -q 'did not start a worker' '$T/out'"
 rm -rf "$SF/state/locks/claim-test-app-DEV-254"
+
+# 5g. A run.sh killed by a signal (exit 143) is an unknown start result: keep the claim active at
+# the new stage with the hold cleared, start nothing else, and never report a clean failure.
+defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
+"$SF/bin/claimctl.sh" set-stage DEV-254 triage
+set_field onHold true; set_field blockerIssue DEV-271
+cp "$SF/bin/run.sh" "$T/run.sh.real"
+cat > "$SF/bin/run.sh" <<EOS
+#!/bin/bash
+"$SF/bin/claimctl.sh" unlock "\$1" "\${RUN_SH_LOCK_OWNER:-}"
+exit 143
+EOS
+chmod +x "$SF/bin/run.sh"
+run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
+cp "$T/run.sh.real" "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
+ok "no-plan signal exit 143 keeps the claim active at architect with the hold cleared and no worker started" "[ \$rc = 0 ] && [ \$(worker_count) = 0 ] && jq -e '.onHold==false and .stage==\"architect\" and (.blockerIssue // null)==null' '$(state_file)' >/dev/null && [ ! -d '$SF/state/locks/claim-test-app-DEV-254' ]"
+ok "no-plan signal exit 143 prints and logs one unknown start line naming a possibly running worker" "grep -q 'skip DEV-254: stage architect start result unknown (killed by signal, exit 143; worker may be running); leaving the claim active for the next sweep' '$T/out' && [ \$(release_log_count) = 1 ] && grep -q 'start result unknown (killed by signal, exit 143; worker may be running)' '$SF/logs/factory.jsonl'"
+ok "no-plan signal exit 143 prints and logs no did not start a worker line" "! grep -q 'did not start a worker' '$T/out' && ! grep -q 'did not start a worker' '$SF/logs/factory.jsonl'"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
+set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.sh
+cp "$SF/bin/run.sh" "$T/run.sh.real"
+cat > "$SF/bin/run.sh" <<EOS
+#!/bin/bash
+"$SF/bin/claimctl.sh" unlock "\$1" "\${RUN_SH_LOCK_OWNER:-}"
+exit 143
+EOS
+chmod +x "$SF/bin/run.sh"
+run_release STUB_PR_STATES='{"19":"merged"}'
+cp "$T/run.sh.real" "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
+ok "gate signal exit 143 keeps the claim active at dev with the hold cleared and no worker started" "[ \$rc = 0 ] && [ \$(worker_count) = 0 ] && jq -e '.onHold==false and .stage==\"dev\" and (.overlapPr // null)==null and (.overlapFiles // null)==null' '$(state_file)' >/dev/null && [ ! -d '$SF/state/locks/claim-test-app-DEV-254' ]"
+ok "gate signal exit 143 prints and logs one unknown start line naming a possibly running worker" "grep -q 'skip DEV-254: stage dev start result unknown (killed by signal, exit 143; worker may be running); leaving the claim active for the next sweep' '$T/out' && [ \$(release_log_count) = 1 ] && grep -q 'start result unknown (killed by signal, exit 143; worker may be running)' '$SF/logs/factory.jsonl'"
+ok "gate signal exit 143 prints and logs no did not start a worker line" "! grep -q 'did not start a worker' '$T/out' && ! grep -q 'did not start a worker' '$SF/logs/factory.jsonl'"
 
 defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
 set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.sh

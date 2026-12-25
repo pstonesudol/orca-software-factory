@@ -583,6 +583,14 @@ worker_start_kind() {
     else "unknown" end
   ' 2>/dev/null || echo unknown
 }
+# start_rc_unknown RC: true when a bin/run.sh exit code means the start result is unknown and a
+# worker may already be running: exit 7, or an exit by signal (128 or higher), where run.sh was
+# killed before it could report or record anything. The caller must keep the claim active at its
+# stage and start nothing else.
+start_rc_unknown() {
+  case $1 in ''|*[!0-9]*) return 1;; esac
+  [ "$1" = 7 ] || [ "$1" -ge 128 ]
+}
 # start_failure_kind OUTPUT RC: error or unknown for a start that did not begin (started
 # responses map to unknown here; bin/run.sh uses worker_start_kind to detect a started worker).
 start_failure_kind() {
