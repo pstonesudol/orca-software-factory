@@ -603,6 +603,7 @@ while :; do
       fi
     fi
   fi
+  mq_round_mark "$K" "$PR"
   [ "$(now_epoch)" -ge "$end" ] && fail "merge queue wait timeout"
   sleep 20
 done
