@@ -421,7 +421,11 @@ FINDINGS14=$(jq -n '[
   {id: "F2", blocking: false, status: "open", text: "see /Users/bob/Library/Application Support/orca/x.json for the cache", answer: null, note: null, firstRound: 1, lastRound: 1},
   {id: "F3", blocking: false, status: "open", text: "relative paths bin/status.sh and docs/guide.md stay as is", answer: null, note: null, firstRound: 1, lastRound: 1},
   {id: "F4", blocking: false, status: "open", text: "see https://github.com/acme/widgets/blob/main/src/app.py for context", answer: null, note: null, firstRound: 1, lastRound: 1},
-  {id: "F5", blocking: false, status: "open", text: "config~/dotfile.local was skipped", answer: null, note: null, firstRound: 1, lastRound: 1}
+  {id: "F5", blocking: false, status: "open", text: "config~/dotfile.local was skipped", answer: null, note: null, firstRound: 1, lastRound: 1},
+  {id: "F6", blocking: false, status: "open", text: "see /Users/bob/Library/Application Support today for context", answer: null, note: null, firstRound: 1, lastRound: 1},
+  {id: "F7", blocking: false, status: "open", text: "/Users/bob/My Documents/notes.txt was skipped", answer: null, note: null, firstRound: 1, lastRound: 1},
+  {id: "F8", blocking: false, status: "open", text: "edit src/home/page.tsx next", answer: null, note: null, firstRound: 1, lastRound: 1},
+  {id: "F9", blocking: false, status: "open", text: "see https://example.com/home/docs for context", answer: null, note: null, firstRound: 1, lastRound: 1}
 ]')
 CLAIM14=$(jq -nc --argjson rounds "$ROUNDS14" --argjson findings "$FINDINGS14" '{issue:"ENG-60",repo:"acme/alpha",stage:"review",dispatchId:"disp-60",dispatchStage:"review",startedAt:"2026-12-21T09:00:00Z",reviewRounds:{pr:90,stop:false,rounds:$rounds,findings:$findings}}')
 put_claim "$FX" alpha ENG-60 "$CLAIM14"
@@ -429,10 +433,14 @@ add_log "$FX" "$(log_start 2026-12-21T09:00:00Z "Alpha App" ENG-60 review acme/m
 run_td "$FX" ENG-60
 ok "path redaction fixture: exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
 okj "a path glued to a dash flag is redacted" '.review.findings[0].text == "flag -I[path] is unused"' "$T/log/out"
-okj "a path with an embedded space redacts only up to the first space" '.review.findings[1].text == "see [path] Support/orca/x.json for the cache"' "$T/log/out"
+okj "Application Support's embedded space does not end the path" '.review.findings[1].text == "see [path] for the cache"' "$T/log/out"
 okj "relative paths stay unredacted" '.review.findings[2].text == "relative paths bin/status.sh and docs/guide.md stay as is"' "$T/log/out"
 okj "a plain web address stays unredacted" '.review.findings[3].text == "see https://github.com/acme/widgets/blob/main/src/app.py for context"' "$T/log/out"
 okj "a tilde path glued to other text is redacted" '.review.findings[4].text == "config[path] was skipped"' "$T/log/out"
+okj "an ordinary word after Application Support stays outside the path" '.review.findings[5].text == "see [path] today for context"' "$T/log/out"
+okj "another folder name with a space still keeps the documented limit" '.review.findings[6].text == "[path] Documents/notes.txt was skipped"' "$T/log/out"
+okj "a relative path containing a marker folder is still redacted" '.review.findings[7].text == "edit src[path] next"' "$T/log/out"
+okj "a web address containing a marker folder is still redacted" '.review.findings[8].text == "see https://example.com[path] for context"' "$T/log/out"
 
 echo "--- 15. unreadable state and logs folders are never read as absent"
 new_sf fx15c

@@ -178,18 +178,19 @@ Origin: the claim `reviewRounds` object written by `bin/findings.sh`. `review` i
 Text handling for `text`, `answer` and `note`, in this order:
 
 1. Turn control characters and line breaks into spaces.
-2. Replace absolute and home paths starting with `/Users/`, `/home/`, `/private/`, `/var/`, `/tmp/` or `~/` and their remainder with `[path]`. Repository-relative paths stay.
+2. Replace absolute and home paths starting with `/Users/`, `/home/`, `/private/`, `/var/`, `/tmp/` or `~/` and their remainder with `[path]`.
 3. Cut to at most 2000 characters, counted by `jq` `length`.
 
 The matching shortened boolean records only whether the cut happened. No marker text is added, so the text is never altered by a marker.
 
 The path match starts at the marker itself, so a path glued to other text, such as `-I/Users/bob/inc`, is still redacted and becomes `-I[path]`.
-Repository-relative paths such as `bin/status.sh` have no leading `/Users/`, `/home/`, `/private/`, `/var/`, `/tmp/` or `~/` segment, so they stay.
-A web address with no such segment in its path also stays.
+A repository-relative path or a web address with no marker segment in it, such as `bin/status.sh` or `https://github.com/acme/widgets/blob/main/src/app.py`, has nothing to match and stays.
+A relative path or web address that happens to contain one of the marker segments is redacted too, the same as a glued path that cannot be told apart from it, so `src/home/page.tsx` becomes `src[path]` and `https://example.com/home/docs` becomes `https://example.com[path]`.
 
-Known limit: the path remainder stops at the first space, so a path segment with an embedded space only has its first word redacted.
-For example, `/Users/bob/Library/Application Support/orca/x.json` becomes `[path] Support/orca/x.json`.
-A rule that kept matching across every space would also swallow ordinary sentence words after an unrelated path, so this command stops at the first space instead.
+Known limit: the path remainder stops at the first space, so a path segment with an embedded space only has its first word redacted, except for the literal folder name `Application Support`, which is matched whole so a macOS `~/Library/Application Support/...` path does not leak its second word.
+For example, `/Users/bob/Library/Application Support/orca/x.json` becomes `[path]`, and `/Users/bob/Library/Application Support today` becomes `[path] today`.
+Any other folder name with a space keeps the limit: `/Users/bob/My Documents/notes.txt` becomes `[path] Documents/notes.txt`.
+A rule that kept matching across every space would also swallow ordinary sentence words after an unrelated path, so this command stops at the first space instead, other than that one named exception.
 
 ### `sources[]`
 
