@@ -682,7 +682,7 @@ F="$SFT/state/claims/test-app/ENG-1/state.json"
 git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1 || true
 rm -rf "$HOME/orca/workspaces/test-app/eng-1-recovered"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
-STUB_PR_STATE=merged GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-fix-merged" 2>&1; rc=$?
+STUB_LINEAR_STATE=Done STUB_PR_STATE=merged GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-fix-merged" 2>&1; rc=$?
 ok "merged fix claim reaches bin/finish.sh" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/log/recover-fix-merged' && jq -e '.stage==\"done\"' '$F' >/dev/null"
 
 echo "--- DEV-658: a fix claim with no PR is reset"

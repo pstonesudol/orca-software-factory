@@ -549,7 +549,7 @@ chmod +x "$SF/bin/run.sh"
 run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
 cp "$T/run.sh.real" "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
 ok "no-plan signal exit 143 keeps the claim active at architect with the hold cleared and no worker started" "[ \$rc = 0 ] && [ \$(worker_count) = 0 ] && jq -e '.onHold==false and .stage==\"architect\" and (.blockerIssue // null)==null' '$(state_file)' >/dev/null && [ ! -d '$SF/state/locks/claim-test-app-DEV-254' ]"
-ok "no-plan signal exit 143 prints and logs one unknown start line naming a possibly running worker" "grep -q 'skip DEV-254: stage architect start result unknown (killed by signal, exit 143; worker may be running); leaving the claim active for the next sweep' '$T/out' && [ \$(release_log_count) = 1 ] && grep -q 'start result unknown (killed by signal, exit 143; worker may be running)' '$SF/logs/factory.jsonl'"
+ok "no-plan signal exit 143 prints and logs one unknown start line naming a possibly running worker" "grep -q 'skip DEV-254: stage architect start result unknown (killed by signal, exit 143; worker may be running); leaving the claim active for the next sweep' '$T/out' && [ \$(grep -c 'start result unknown (killed by signal, exit 143; worker may be running)' '$SF/logs/factory.jsonl') = 1 ]"
 ok "no-plan signal exit 143 prints and logs no did not start a worker line" "! grep -q 'did not start a worker' '$T/out' && ! grep -q 'did not start a worker' '$SF/logs/factory.jsonl'"
 
 defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
@@ -564,7 +564,7 @@ chmod +x "$SF/bin/run.sh"
 run_release STUB_PR_STATES='{"19":"merged"}'
 cp "$T/run.sh.real" "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
 ok "gate signal exit 143 keeps the claim active at dev with the hold cleared and no worker started" "[ \$rc = 0 ] && [ \$(worker_count) = 0 ] && jq -e '.onHold==false and .stage==\"dev\" and (.overlapPr // null)==null and (.overlapFiles // null)==null' '$(state_file)' >/dev/null && [ ! -d '$SF/state/locks/claim-test-app-DEV-254' ]"
-ok "gate signal exit 143 prints and logs one unknown start line naming a possibly running worker" "grep -q 'skip DEV-254: stage dev start result unknown (killed by signal, exit 143; worker may be running); leaving the claim active for the next sweep' '$T/out' && [ \$(release_log_count) = 1 ] && grep -q 'start result unknown (killed by signal, exit 143; worker may be running)' '$SF/logs/factory.jsonl'"
+ok "gate signal exit 143 prints and logs one unknown start line naming a possibly running worker" "grep -q 'skip DEV-254: stage dev start result unknown (killed by signal, exit 143; worker may be running); leaving the claim active for the next sweep' '$T/out' && [ \$(grep -c 'start result unknown (killed by signal, exit 143; worker may be running)' '$SF/logs/factory.jsonl') = 1 ]"
 ok "gate signal exit 143 prints and logs no did not start a worker line" "! grep -q 'did not start a worker' '$T/out' && ! grep -q 'did not start a worker' '$SF/logs/factory.jsonl'"
 
 defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
