@@ -326,13 +326,17 @@ eval_instructions() {
     fi
     existing=$(matched_folder "$slug")
     if [ -n "$existing" ] && [ "$existing" != "$folder" ]; then
-      MATCHED=$(printf '%s' "$MATCHED" | awk -F '|' -v r="$slug" '$1 != r')
+      MATCHED=$(printf '%s\n' "$MATCHED" | awk -F '|' -v r="$slug" '$1 != r { print }')
       AMBIG_ROLES="${AMBIG_ROLES}${slug}"$'\n'
       FOLDER_NOTES="${FOLDER_NOTES}unmatched|${existing}|unknown (multiple folders match role ${name}; never written)"$'\n'
       FOLDER_NOTES="${FOLDER_NOTES}unmatched|${folder}|unknown (multiple folders match role ${name}; never written)"$'\n'
       continue
     fi
-    MATCHED="${MATCHED}${slug}|${folder}|${d}"$'\n'
+    if [ -n "$MATCHED" ]; then
+      MATCHED="${MATCHED}"$'\n'"${slug}|${folder}|${d}"
+    else
+      MATCHED="${slug}|${folder}|${d}"
+    fi
   done
   for b in "Factory Lead" "Architect" "Spec Validator" "Developer" "QA Validator" "PR Maintenance" "Code Reviewer" "Lightweight Triage" "Complex Escalation" "Installer"; do
     slug=$(role_slug "$b") || continue
@@ -420,7 +424,7 @@ print_instructions_detail() {
   done <<< "$INSTR_UNKNOWN"
   while IFS= read -r rec; do
     [ -n "$rec" ] || continue
-    IFS='|' read -r folder msg <<< "$rec"
+    IFS='|' read -r kind folder msg <<< "$rec"
     echo "   bot folder ${folder}: ${msg}"
   done <<< "$FOLDER_NOTES"
 }
@@ -538,7 +542,7 @@ LEFT="${LEFT}- 6. First dry run: not done, see setup/INSTALL.md section 7"$'\n'
 if [ -n "$FOLDER_NOTES" ]; then
   while IFS= read -r rec; do
     [ -n "$rec" ] || continue
-    IFS='|' read -r folder msg <<< "$rec"
+    IFS='|' read -r kind folder msg <<< "$rec"
     LEFT="${LEFT}- bot folder ${folder}: ${msg}"$'\n'
   done <<< "$FOLDER_NOTES"
 fi

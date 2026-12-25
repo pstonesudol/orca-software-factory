@@ -305,6 +305,17 @@ ok "a leftover folder does not keep bot instructions open and is reported" "[ $r
 ok "a leftover folder is never written and is not counted as a duplicate bot" "grep -qx 'stale leftover content' '$CASEHOME/.orca/bots/stale-lead/SOUL.md' && ! grep -q 'duplicate bot name' '$T/leftover.out'"
 ok "a leftover folder creates no backup and only allowed calls happen" "! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1 && allowed_calls"
 
+echo "--- two folders matching one role, then another role"
+new_home ambig; write_all_labels; write_all_bots
+make_folder a-arch id-arch; copy_soul a-arch architect id-lead
+make_folder b-dev1 id-dev; copy_soul b-dev1 developer
+make_folder c-dev2 id-dev; copy_soul c-dev2 developer
+make_folder d-qa id-qa; copy_soul d-qa qa-validator
+rc=$(run_setup "$T/ambig.out" --yes --offline)
+ok "ambiguous role keeps one entry per line and later roles still match" "[ $rc = 1 ] && grep -q '   Architect: done' '$T/ambig.out' && grep -q '   QA Validator: done' '$T/ambig.out' && grep -q 'Developer: unknown (multiple bot folders match this role' '$T/ambig.out'"
+ok "ambiguous role reports both folders and step 3 unknown" "grep -q 'bot folder b-dev1: unknown' '$T/ambig.out' && grep -q 'bot folder c-dev2: unknown' '$T/ambig.out' && grep -q '^3\\. Bot instructions: unknown' '$T/ambig.out'"
+ok "ambiguous role writes nothing to either folder" "cmp -s '$CASEHOME/.orca/bots/b-dev1/SOUL.md' '$SFT/bots-rendered/developer/SOUL.md' && cmp -s '$CASEHOME/.orca/bots/c-dev2/SOUL.md' '$SFT/bots-rendered/developer/SOUL.md' && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
+
 echo "--- ten role names and thirteen label names match setup/doctor.sh"
 doc_labels=$(grep -m1 'for l in ' "$D/setup/doctor.sh" | sed -E 's/.*for l in ([^;]*); do.*/\1/')
 setup_labels=$(grep -m1 'for l in ' "$D/setup/setup.sh" | sed -E 's/.*for l in ([^;]*); do.*/\1/')
