@@ -734,6 +734,96 @@ rc=$(PATH="$T/fakebin:$PATH" FAKE_CLOCK_FILE="$T/fake-clock" STUB_SLEEP_HOOK="$T
 ok "a 600 second jump during the 20 second sleep still times out instead of jumping a stale peer" "[ $rc = 2 ] && grep -q 'merge queue wait timeout' '$T/out'"
 ok "a 600 second jump during the sleep logs one wake, leaves the free lock alone and keeps the peer entry" "[ \"\$(grep -c 'merge queue wake after a gap' '$SF/logs/factory.jsonl')\" = 1 ] && [ ! -d '$SF/state/locks/merge-queue' ] && [ -e '$SF/state/merge-queue/test-app-4.json' ] && ! grep -q 'pr update-branch' '$STUB_LOG' && [ ! -e '$STUB_LOG.merge' ]"
 
+echo "--- integration: a marker written by another waiter during the refresh holds the lock until the window ends"
+reset_state
+claim_at ENG-1 review
+jq '.awaitingSince="2026-01-01T00:00:05Z"' "$SF/state/claims/test-app/ENG-1/state.json" > "$T/c" && mv "$T/c" "$SF/state/claims/test-app/ENG-1/state.json"
+( trap - EXIT; exec /bin/sleep 30 ) &
+live_pid=$!
+T0=$(date -u +%s)
+printf '%s\n' "$T0" > "$T/fake-clock"
+live_other_entry test-app-4 4 "2026-01-01T00:00:00Z" pass clean waiting
+jq --argjson pid "$live_pid" --arg upd "$(wake_iso $(( T0 - 250 )))" '.pid=$pid | .updatedAt=$upd' \
+  "$SF/state/merge-queue/test-app-4.json" > "$T/e" && mv "$T/e" "$SF/state/merge-queue/test-app-4.json"
+marker1=$(wake_iso $(( T0 + 100 )))
+rm -f "$T/marker-done-1" "$T/sleep-count-4" "$T/lock-at-sleep-4" "$T/peer-at-sleep-4" "$T/marker-at-sleep-4" "$T/update-at-sleep-4"
+cat > "$T/hook-marker-1" <<EOS
+#!/bin/bash
+if [ -e "$T/marker-done-1" ]; then exit 0; fi
+: > "$T/marker-done-1"
+printf '%s\n' "$(( T0 + 100 ))" > "$T/fake-clock"
+printf '%s\n' "$marker1" > "$SF/state/merge-queue/wake"
+EOS
+cat > "$T/hook-sleep-4" <<EOS
+#!/bin/bash
+n=\$(cat "$T/sleep-count-4" 2>/dev/null || echo 0)
+n=\$((n+1))
+printf '%s\n' "\$n" > "$T/sleep-count-4"
+if [ "\$n" = 1 ]; then
+  if [ -d "$SF/state/locks/merge-queue" ]; then printf 'present\n' > "$T/lock-at-sleep-4"; else printf 'absent\n' > "$T/lock-at-sleep-4"; fi
+  if [ -e "$SF/state/merge-queue/test-app-4.json" ]; then printf 'present\n' > "$T/peer-at-sleep-4"; else printf 'absent\n' > "$T/peer-at-sleep-4"; fi
+  cat "$SF/state/merge-queue/wake" > "$T/marker-at-sleep-4"
+  if grep -q 'pr update-branch' '$STUB_LOG'; then printf 'present\n' > "$T/update-at-sleep-4"; else printf 'absent\n' > "$T/update-at-sleep-4"; fi
+fi
+now=\$(cat "$T/fake-clock")
+printf '%s\n' "\$((now + 30))" > "$T/fake-clock"
+EOS
+chmod +x "$T/hook-marker-1" "$T/hook-sleep-4"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
+rc=$(PATH="$T/fakebin:$PATH" FAKE_CLOCK_FILE="$T/fake-clock" STUB_GH_HOOK="$T/hook-marker-1" STUB_SLEEP_HOOK="$T/hook-sleep-4" \
+  GH_TRY_FAST=1 DRY_MERGE=1 FACTORY_MERGE_QUEUE_WAIT_MINUTES=10 \
+  "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?)
+kill "$live_pid" 2>/dev/null; wait "$live_pid" 2>/dev/null || true
+marker_now1=$(head -n 1 "$SF/state/merge-queue/wake" 2>/dev/null)
+ok "refresh marker: the waiter does not take the free lock in that round, keeps the stale live peer entry and makes no write" "[ -e '$T/marker-done-1' ] && [ \"\$(cat '$T/lock-at-sleep-4' 2>/dev/null)\" = absent ] && [ \"\$(cat '$T/peer-at-sleep-4' 2>/dev/null)\" = present ] && [ \"\$(cat '$T/update-at-sleep-4' 2>/dev/null)\" = absent ] && [ \"\$(cat '$T/marker-at-sleep-4' 2>/dev/null)\" = '$marker1' ]"
+ok "refresh marker: after the shared window ends the waiter prunes the stale peer and merges" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && [ ! -e '$SF/state/merge-queue/test-app-4.json' ] && [ ! -e '$SF/state/merge-queue/test-app-5.json' ]"
+ok "refresh marker: the shared marker is not rewritten, no wake is logged and both locks are released" "[ \"\$(grep -c 'merge queue wake after a gap' '$SF/logs/factory.jsonl')\" = 0 ] && [ \"$marker_now1\" = '$marker1' ] && [ ! -d '$SF/state/locks/merge-queue' ] && [ ! -d '$SF/state/locks/pr-test-app-5' ]"
+
+echo "--- integration: a marker written between taking the lock and the check after it releases the lock until the window ends"
+reset_state
+claim_at ENG-1 review
+T0=$(date -u +%s)
+printf '%s\n' "$T0" > "$T/fake-clock"
+marker2=$(wake_iso "$T0")
+mkdir -p "$T/datebin"
+rm -f "$T/marker-locked" "$T/sleep-count-5" "$T/lock-at-sleep-5" "$T/marker-at-sleep-5" "$T/update-at-sleep-5"
+cat > "$T/datebin/date" <<EOS
+#!/bin/bash
+if [ "\$1" = "-u" ] && [ "\$2" = "+%s" ] && [ ! -e "$T/marker-locked" ] && [ -f "$SF/state/locks/merge-queue/owner.json" ]; then
+  owner=\$(jq -r .owner "$SF/state/locks/merge-queue/owner.json" 2>/dev/null)
+  case "\$owner" in
+    merge-ENG-1-pr5-*)
+      now=\$(cat "$T/fake-clock")
+      : > "$T/marker-locked"
+      printf '%s\n' "\$(/bin/date -u -r "\$now" +%FT%TZ 2>/dev/null || /bin/date -u -d "@\$now" +%FT%TZ)" > "$SF/state/merge-queue/wake"
+      ;;
+  esac
+fi
+exec "$T/fakebin/date" "\$@"
+EOS
+cat > "$T/hook-sleep-5" <<EOS
+#!/bin/bash
+n=\$(cat "$T/sleep-count-5" 2>/dev/null || echo 0)
+n=\$((n+1))
+printf '%s\n' "\$n" > "$T/sleep-count-5"
+if [ "\$n" = 1 ]; then
+  if [ -d "$SF/state/locks/merge-queue" ]; then printf 'present\n' > "$T/lock-at-sleep-5"; else printf 'absent\n' > "$T/lock-at-sleep-5"; fi
+  cat "$SF/state/merge-queue/wake" > "$T/marker-at-sleep-5"
+  if grep -q 'pr update-branch' '$STUB_LOG'; then printf 'present\n' > "$T/update-at-sleep-5"; else printf 'absent\n' > "$T/update-at-sleep-5"; fi
+fi
+now=\$(cat "$T/fake-clock")
+printf '%s\n' "\$((now + 30))" > "$T/fake-clock"
+EOS
+chmod +x "$T/datebin/date" "$T/hook-sleep-5"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
+rc=$(PATH="$T/datebin:$T/fakebin:$PATH" FAKE_CLOCK_FILE="$T/fake-clock" STUB_SLEEP_HOOK="$T/hook-sleep-5" \
+  GH_TRY_FAST=1 DRY_MERGE=1 FACTORY_MERGE_QUEUE_WAIT_MINUTES=10 \
+  "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?)
+marker_now2=$(head -n 1 "$SF/state/merge-queue/wake" 2>/dev/null)
+ok "post-lock marker: the waiter took and released the lock without writing and stayed in the shared window" "[ -e '$T/marker-locked' ] && [ \"\$(cat '$T/lock-at-sleep-5' 2>/dev/null)\" = absent ] && [ \"\$(cat '$T/update-at-sleep-5' 2>/dev/null)\" = absent ] && [ \"\$(cat '$T/marker-at-sleep-5' 2>/dev/null)\" = '$marker2' ]"
+ok "post-lock marker: after the shared window ends the waiter takes the free lock again and merges" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && [ ! -e '$SF/state/merge-queue/test-app-5.json' ]"
+ok "post-lock marker: the marker is not rewritten, no wake is logged and both locks are released" "[ \"\$(grep -c 'merge queue wake after a gap' '$SF/logs/factory.jsonl')\" = 0 ] && [ \"$marker_now2\" = '$marker2' ] && [ ! -d '$SF/state/locks/merge-queue' ] && [ ! -d '$SF/state/locks/pr-test-app-5' ]"
+
 if [ "$(id -u)" = 0 ]; then
   echo "SKIP  integration: unwritable queue directory over several rounds (running as root can still write)"
 else
