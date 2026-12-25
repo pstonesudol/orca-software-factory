@@ -52,19 +52,19 @@ This command and the installed factory are both 0.1.0.
 
 If an older factory is installed without `snapshot/manifest.json`, `orca-factory version` reports the installed version as unknown and describes the recovery path: save `intake-policy.json`, then run `orca-factory install --force`, which moves old files into `backups/init-<timestamp>/` and writes a fresh snapshot.
 
-Install the `orca-factory` command with Homebrew in one command:
+Run the command as `setup/orca-factory.sh` from this clone, or make a symlink of your own:
+
+```bash
+ln -s "$PWD/setup/orca-factory.sh" /usr/local/bin/orca-factory
+```
+
+The Homebrew formula is not available yet: DEV-579 publishes the `pstonesudol/homebrew-tap` tap repository separately. Once that lands, install the `orca-factory` command with Homebrew in one command:
 
 ```bash
 brew install pstonesudol/tap/orca-factory
 ```
 
 The full tap name taps and trusts that one formula. Homebrew 6.0.0 and later require trust for third party taps, and a short name install such as `brew install orca-factory` does not grant it.
-
-The tap repository is published separately. Until then, run the command as `setup/orca-factory.sh` from this clone, or make a symlink of your own:
-
-```bash
-ln -s "$PWD/setup/orca-factory.sh" /usr/local/bin/orca-factory
-```
 
 The formula installs `jq` and `gh` and links the `orca-factory` command only. `brew install` and `brew upgrade` never change `~/.orca/software-factory`; only `orca-factory install` and `orca-factory upgrade` do.
 
@@ -131,13 +131,13 @@ Enable `ideas.enabled` for the idea sweep. On `spec-ready` choose `approve-split
 
 ## 5. Bots
 
-Create ten Orca bots with the OpenCode harness: Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation and Installer. Copy each rendered `SOUL.md` into its bot folder, and set each bot's model in the Orca UI to the exact id in your policy. See `docs/guide/bot-setup.md`, "Bot setup", for the pitfalls found in practice. Put the Factory Lead's bot id into the Architect SOUL.md where it says `<factory-lead-bot-id>`. Set `FACTORY_LEAD_BOT_ID` at install time only when the id is already known; otherwise, after creating the bots, replace `<factory-lead-bot-id>` by hand in the Architect SOUL.md under `~/.orca/bots/`.
+Create ten Orca bots: Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation and Installer. OpenCode is the default harness, and a role whose policy list uses `claude/<model>` entries runs in Claude Code; see `docs/guide/bot-setup.md` for the details. Copy each rendered `SOUL.md` into its bot folder, and set each bot's agent and model with the commands in `docs/guide/bot-setup.md`. See `docs/guide/bot-setup.md`, "Bot setup", for the pitfalls found in practice. Put the Factory Lead's bot id into the Architect SOUL.md where it says `<factory-lead-bot-id>`. Set `FACTORY_LEAD_BOT_ID` at install time only when the id is already known; otherwise, after creating the bots, replace `<factory-lead-bot-id>` by hand in the Architect SOUL.md under `~/.orca/bots/`.
 
 The default is that bots never merge, which needs nothing from you. If your global agent instructions also say agents must never merge a pull request, that stays true. Only add a narrow carve-out (see `docs/guide/merge.md`, "Merge mode choices") if you decide to let the factory merge.
 
 ### Installer bot and install approval
 
-The Installer is a maintenance bot, not a pipeline stage. Create its Orca bot from `bots-rendered/installer/SOUL.md` like the others and give it a model in the Orca UI. It installs one merged fix at a time into the live factory from the template checkout at that merged commit with:
+The Installer is a maintenance bot, not a pipeline stage. Create its Orca bot from `bots-rendered/installer/SOUL.md` like the others and set its model as in `docs/guide/bot-setup.md`. It installs one merged fix at a time into the live factory from the template checkout at that merged commit with:
 
 ```bash
 bin/install-fix.sh <PR or commit> [TICKET]

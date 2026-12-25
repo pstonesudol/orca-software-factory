@@ -2,8 +2,12 @@
 
 ## Bot setup (one time, manual)
 
-Bots are created in Orca (one per role, harness `opencode`).
-A bot's model is a UI setting stored by Orca; there is no CLI to change it.
+Bots are created in Orca, one per role.
+A bot's agent is `opencode` by default, and a role whose policy list uses `claude/<model>` entries runs in Claude Code, so that bot's agent is `claude`.
+`orca agent installed` lists the agent ids and `orca bot set --agent` changes one; [guide/models.md](models.md) covers the policy form.
+A bot's model, agent and reasoning effort are changed with `orca bot set --bot <name> --agent <agent> --model <id>`.
+`orca agent models --agent <agent>` lists the valid model ids, and `--model default` resets the model and options to defaults.
+The Orca UI shows the same setting, so either way works.
 
 Set these exact ids:
 
