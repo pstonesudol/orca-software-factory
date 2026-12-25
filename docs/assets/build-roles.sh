@@ -94,7 +94,11 @@ inspect_package "@openflowkit/openflowkit-mcp" \
 npx --yes "openflowkit@$VERSION" validate "$SPEC"
 npx --yes "openflowkit@$VERSION" convert "$SPEC" -o "$work/journey.openflow.json"
 # openflowkit gives each converted document a random id; pin it so a re-run is byte identical.
-jq '.id = "00000000-0000-4000-8000-000000000543" | .pages[0].id = "00000000-0000-4000-8000-000000000543:page-1"' \
+# openflowkit also caps box labels at four lines by default. The code review box
+# holds both review ways and is the one box allowed more lines, so raise only its limit.
+jq '.id = "00000000-0000-4000-8000-000000000543"
+    | .pages[0].id = "00000000-0000-4000-8000-000000000543:page-1"
+    | .pages[0].nodes |= map(if .id == "rev" then .content.sizingPolicy = {version: 1, mode: "fixed", minSize: {width: 24, height: 24}, maxSize: {width: 1600, height: 1200}, overflow: "wrap", clipContent: false, maxLines: 20} else . end)' \
   "$work/journey.openflow.json" > "$work/journey.fixed.json"
 mv "$work/journey.fixed.json" "$work/journey.openflow.json"
 
@@ -107,7 +111,12 @@ for theme in light dark; do
     || die "could not extract the $theme animated SVG"
 done
 
-npx --yes "openflowkit@$VERSION" render "$SPEC" -o "$work/$BASE.still.svg" --theme light
+npx --yes "openflowkit@$VERSION" op export \
+  --doc "$work/journey.openflow.json" \
+  --args '{"format":"svg","theme":"light"}' \
+  > "$work/still.json"
+jq -er '.output.files[0].text' "$work/still.json" > "$work/$BASE.still.svg" \
+  || die "could not extract the still SVG"
 
 for f in "$work/$BASE.light.svg" "$work/$BASE.dark.svg" "$work/$BASE.still.svg"; do
   [ -s "$f" ] || die "missing or empty output $f"

@@ -4,27 +4,21 @@ title: Who does what in the factory
 icons: off
 
 group "Main path" {
-  linear = "Linear tickets and labels, intake sweep script\nclaim script\noverlap gate script" [width: 220, height: 90, pin: "39,54"]
-  fl = "Factory Lead bot starts each stage and gets every result" [width: 200, height: 77, pin: "49,164"]
-  arch = "Architect bot\nanswers design questions for Factory Lead bot" [width: 218, height: 70, pin: "40,261"]
-  run = "run script starts stage workers" [width: 210, height: 60, pin: "44,351"]
-  s1 = "triage worker\narchitect worker\nspec validator worker developer worker" [width: 194, height: 90, pin: "52,431"]
-  s2 = "QA validator worker" [width: 190, height: 46, pin: "54,541"]
-  rvs = "review-stage script asks for the review" [width: 180, height: 60, pin: "59,607"]
-  cr = "Code Reviewer bot reviews only if bot review is on" [width: 223, height: 60, pin: "37.5,687"]
-  s3 = "code reviewer worker\nreviews if bot review off, or Code Reviewer bot fails for 10 minutes (default)" [width: 224, height: 90, pin: "37,767"]
-  s4 = "PR maintenance worker only when a fix is needed" [width: 212, height: 60, pin: "43,877"]
-  gh = "GitHub: pull requests, checks, app reviewers\nOwner adds merge-approved" [width: 234, height: 77, pin: "32,957"]
-  ap = "approvals script, merge script, finish script" [width: 160, height: 70, pin: "69,1054"]
+  linear = "Linear tickets and labels\nintake sweep script\nclaim script" [width: 180, height: 90]
+  fl = "Factory Lead bot starts each stage with the run script and gets every result" [width: 200, height: 90]
+  s1 = "triage worker architect worker spec validator worker" [width: 190, height: 90]
+  ov = "overlap gate script checks that no other work touches the same files" [width: 180, height: 90]
+  s2 = "developer worker QA validator worker" [width: 180, height: 60]
+  rev = "Code review, one of two ways\nBot review off (default):\ncode reviewer worker\nreviews first;\npull request opens\nafter it approves\nBot review on:\npull request opens first;\nreview-stage script asks\nCode Reviewer bot;\nno answer in 10 minutes\n(default), code reviewer\nworker reviews" [width: 228, height: 270]
+  s4 = "PR maintenance worker only when a fix is needed" [width: 212, height: 60]
+  gh = "GitHub: pull requests, checks, app reviewers\nOwner adds merge-approved" [width: 228, height: 90]
+  ap = "approvals script, merge script, finish script" [width: 160, height: 70]
   linear -> fl
-  fl -> arch
-  arch -> run
-  run -> s1
-  s1 -> s2
-  s2 -> rvs
-  rvs -> cr
-  cr -> s3
-  s3 -> s4
+  fl -> s1
+  s1 -> ov
+  ov -> s2
+  s2 -> rev
+  rev -> s4
   s4 -> gh
   s4 -> fl [from: left, to: left]
   gh -> ap
@@ -32,24 +26,25 @@ group "Main path" {
 "Main path" -> "Other bots and workers" [invisible]
 group "Other bots and workers" {
   o1 = "Lightweight Triage bot Spec Validator bot\nDeveloper bot\nQA Validator bot" [width: 198, height: 90]
+  arch = "Architect bot answers design questions for the Factory Lead bot" [width: 200, height: 77]
   o2 = "Complex Escalation bot\none extra try after a stage fails twice" [width: 198, height: 70]
   o3 = "PR Maintenance bot\nInstaller bot\nIdea design worker Idea criteria worker" [width: 184, height: 90]
   o4 = "idea sweep script, health sweep script, watchdog script, recover script" [width: 198, height: 90]
-  o1 -> o2 [invisible]
+  o1 -> arch [invisible]
+  arch -> o2 [invisible]
   o2 -> o3 [invisible]
   o3 -> o4 [invisible]
 }
 
 animate build 20s loop {
   step linear
-  step fl, arch
-  step run
+  step fl
   step s1
+  step ov
   step s2
-  step rvs, cr
-  step s3
+  step rev
   step s4
   step gh
   step ap
-  step o1, o2, o3, o4
+  step o1, arch, o2, o3, o4
 }
