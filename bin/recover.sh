@@ -43,6 +43,11 @@ unlock_claim() { # release the per-ticket lock held for the current claim, once
   "$SF/bin/claimctl.sh" unlock "$K"
   LOCK_HELD=0
 }
+restore_ci_snapshot() { # put the claim back exactly as it was before ci_wait_info wrote any CI wait fields
+  [ -n "$CI_CLAIM_SNAPSHOT" ] || return 0
+  printf '%s' "${CI_CLAIM_SNAPSHOT%x}" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  CI_CLAIM_SNAPSHOT=""
+}
 read_capacity() { # sets CAP_ACTIVE and CAP_MAX; exits 1 when global counts or the limit cannot be read
   local out
   CAP_ACTIVE=""; CAP_MAX=""
@@ -101,6 +106,9 @@ for K in $("$SF/bin/claimctl.sh" active); do
     continue
   fi
   LOCK_HELD=1
+  MERGED_EXCEPTION=0
+  STALE_REVIEW_IGNORED=0
+  CI_CLAIM_SNAPSHOT=""
   F="$(claim_dir "$K")/state.json"; STAGE=$(jq -r .stage "$F"); D=$(jq -r '.dispatchId // empty' "$F"); A=$(jq -r '.attempts // 0' "$F")
   SINCE=$(progress_since "$F"); AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
   SINCE_NOHB=$(progress_since_no_heartbeat "$F"); SINCE_NOHB=${SINCE_NOHB:-$SINCE}
@@ -133,6 +141,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
       CPR=$(printf '%s' "$CPL" | jq -r '.[0].number // empty' 2>/dev/null) || CPR=""
     fi
     if [[ "$CPR" =~ ^[0-9]+$ ]]; then
+      [ "$DRY" = 1 ] || CI_CLAIM_SNAPSHOT=$(cat "$F"; printf x)
       ci_wait_info "$K" "$F" "$CPR" "$DRY"; CI_RC=$?
       if [ "$CI_RC" = 13 ] || [ "$CI_RC" = 14 ]; then
         if [ "$CI_RC" = 13 ]; then echo "skip $K: stage $STAGE idle ${AGE_NOHB}m but PR $CPR checks could not be read, not released"
@@ -201,7 +210,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
         echo "$K: review approved for current head, stage review handled as the merge queue"
       else
         echo "$K: stale review approval ignored (reviewed head ${RPHEAD:-none}, current head ${CUR_HEAD:0:7}); stage review handled normally"
-        log "$K" recover "stale review approval ignored: reviewed head ${RPHEAD:-none}, current head ${CUR_HEAD:0:7}"
+        STALE_REVIEW_IGNORED=1
       fi
     fi
   fi
@@ -241,7 +250,6 @@ for K in $("$SF/bin/claimctl.sh" active); do
   fi
   case "$TSTATE" in
     Done|Canceled)
-      MERGED_EXCEPTION=0
       case $MSTAGE in
         ci-wait|pr-maintenance|merge-queue|merging)
           if [ "$TSTATE" = "Done" ] && [ -n "$MPRJ" ] && [ "$(printf '%s\n' "$MPRJ" | jq -r '.state // empty' 2>/dev/null)" = "merged" ]; then
@@ -249,20 +257,25 @@ for K in $("$SF/bin/claimctl.sh" active); do
           fi;;
       esac
       if [ "$MERGED_EXCEPTION" = 0 ]; then
+        restore_ci_snapshot
         echo "skip $K: ticket is $TSTATE, leaving the claim for cleanup/finish"
         [ "$DRY" = 1 ] || log "$K" recover "skip: ticket is $TSTATE, leaving the claim for cleanup/finish"
         unlock_claim; continue
       fi;;
     ""|null)
+      restore_ci_snapshot
       echo "skip $K: could not read the Linear state of $K"
-      log "$K" recover "could not read the Linear state of $K, skipping"
+      [ "$DRY" = 1 ] || log "$K" recover "could not read the Linear state of $K, skipping"
       unlock_claim; continue;;
   esac
+  if [ "$STALE_REVIEW_IGNORED" = 1 ]; then
+    log "$K" recover "stale review approval ignored: reviewed head ${RPHEAD:-none}, current head ${CUR_HEAD:0:7}"
+  fi
   if [ "$HANDBACK_RC" = 0 ]; then
     if [ "$DRY" = 1 ]; then unlock_claim; continue; fi
     A=$(jq -r '.attempts // 0' "$F")
   fi
-  if [ "$A" -ge "$MAXA" ]; then
+  if [ "$MERGED_EXCEPTION" = 0 ] && [ "$A" -ge "$MAXA" ]; then
     if [ $DRY = 1 ]; then echo "WOULD release $K with needs-human: $A recovery attempts used"; unlock_claim; else reset_claim "$K" "no live worker after $A recovery attempts" needs-human; unlock_claim; echo "released $K (needs-human)"; fi; continue; fi
   case $MSTAGE in
    claimed|triage|architect|spec|dev|qa)
