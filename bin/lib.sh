@@ -949,35 +949,69 @@ branch_is_merged() { # TIP HEAD_SHA [READ_ONLY]
   git -C "$CHECKOUT" fetch -q origin "$head" >/dev/null 2>&1 || true
   git -C "$CHECKOUT" merge-base --is-ancestor "$tip" "$head" >/dev/null 2>&1
 }
-branch_is_merged_readonly() { # TIP HEAD_SHA
-  local tip=$1 head=$2 tmp objects url base rc=1 entry key val
+# Create a throwaway bare git dir that alternates to the checkout's objects, carry over the
+# same transport and credential config keys, fetch HEAD_SHA, and print the directory path.
+# The caller removes the directory. Returns 1 without printing on setup failure.
+proof_fetch_gitdir() { # HEAD_SHA
+  local head=$1 tmp objects url base entry key val
+  [ -n "$head" ] || return 1
   base=${TMP:-${TMPDIR:-/tmp}}; base=${base%/}
   if [ ! -d "$base" ] || [ ! -w "$base" ]; then base=${TMPDIR:-/tmp}; base=${base%/}; fi
   tmp=$(mktemp -d "$base/ofs-merge-proof.XXXXXX") || return 1
   objects=$(git -C "$CHECKOUT" rev-parse --path-format=absolute --git-path objects 2>/dev/null) || { rm -rf "$tmp"; return 1; }
   url=$(git -C "$CHECKOUT" remote get-url origin 2>/dev/null) || { rm -rf "$tmp"; return 1; }
-  if git init -q --bare "$tmp" >/dev/null 2>&1 \
+  if ! { git init -q --bare "$tmp" >/dev/null 2>&1 \
      && printf '%s\n' "$objects" > "$tmp/objects/info/alternates" 2>/dev/null \
-     && git -C "$CHECKOUT" config --local --null --list > "$tmp/local-config" 2>/dev/null; then
-    # The throwaway --git-dir does not read the checkout's local config, so carry over the
-    # transport and authentication settings the fetch would otherwise lose.
-    while IFS= read -r -d '' entry; do
-      case "$entry" in
-        *$'\n'*) key=${entry%%$'\n'*}; val=${entry#*$'\n'};;
-        *) key=$entry; val=;;
-      esac
-      case "$key" in
-        core.sshcommand|core.askpass|core.gitproxy|core.sshvariant|credential.*|http.*|url.*|remote.*.proxy|remote.*.proxyauthmethod|protocol.*)
-          git --git-dir="$tmp" config --local --add "$key" "$val" >/dev/null 2>&1 || true;;
-      esac
-    done < "$tmp/local-config"
-    rm -f "$tmp/local-config"
-    ( cd "$CHECKOUT" 2>/dev/null && git --git-dir="$tmp" fetch -q "$url" "$head" >/dev/null 2>&1 ) || true
-    git --git-dir="$tmp" merge-base --is-ancestor "$tip" "$head" >/dev/null 2>&1
-    rc=$?
+     && git -C "$CHECKOUT" config --local --null --list > "$tmp/local-config" 2>/dev/null; }; then
+    rm -rf "$tmp"
+    return 1
   fi
+  # The throwaway --git-dir does not read the checkout's local config, so carry over the
+  # transport and authentication settings the fetch would otherwise lose.
+  while IFS= read -r -d '' entry; do
+    case "$entry" in
+      *$'\n'*) key=${entry%%$'\n'*}; val=${entry#*$'\n'};;
+      *) key=$entry; val=;;
+    esac
+    case "$key" in
+      core.sshcommand|core.askpass|core.gitproxy|core.sshvariant|credential.*|http.*|url.*|remote.*.proxy|remote.*.proxyauthmethod|protocol.*)
+        git --git-dir="$tmp" config --local --add "$key" "$val" >/dev/null 2>&1 || true;;
+    esac
+  done < "$tmp/local-config"
+  rm -f "$tmp/local-config"
+  ( cd "$CHECKOUT" 2>/dev/null && git --git-dir="$tmp" fetch -q "$url" "$head" >/dev/null 2>&1 ) || true
+  printf '%s\n' "$tmp"
+  return 0
+}
+branch_is_merged_readonly() { # TIP HEAD_SHA
+  local tip=$1 head=$2 tmp rc
+  tmp=$(proof_fetch_gitdir "$head") || return 1
+  git --git-dir="$tmp" merge-base --is-ancestor "$tip" "$head" >/dev/null 2>&1
+  rc=$?
   rm -rf "$tmp"
   return $rc
+}
+# True when TIP and HEAD_SHA resolve to the same tree object id in the checkout's object
+# store, so their committed files are byte-identical even when HEAD_SHA is missing locally.
+# READ_ONLY=1 proves a missing head through proof_fetch_gitdir without touching the
+# checkout; a real run fetches the head. Any unresolved object returns 1, so callers hold.
+trees_identical() { # TIP HEAD_SHA [READ_ONLY]
+  local tip=$1 head=$2 read_only=${3:-0} tip_tree head_tree tmp
+  [ -n "$tip" ] && [ -n "$head" ] || return 1
+  tip_tree=$(git -C "$CHECKOUT" rev-parse --verify -q "$tip^{tree}" 2>/dev/null) || return 1
+  [ -n "$tip_tree" ] || return 1
+  if git -C "$CHECKOUT" cat-file -e "$head^{commit}" 2>/dev/null; then
+    head_tree=$(git -C "$CHECKOUT" rev-parse --verify -q "$head^{tree}" 2>/dev/null) || return 1
+  elif [ "$read_only" = 1 ]; then
+    tmp=$(proof_fetch_gitdir "$head") || return 1
+    head_tree=$(git --git-dir="$tmp" rev-parse --verify -q "$head^{tree}" 2>/dev/null) || head_tree=""
+    rm -rf "$tmp"
+    [ -n "$head_tree" ] || return 1
+  else
+    git -C "$CHECKOUT" fetch -q origin "$head" >/dev/null 2>&1 || true
+    head_tree=$(git -C "$CHECKOUT" rev-parse --verify -q "$head^{tree}" 2>/dev/null) || return 1
+  fi
+  [ -n "$head_tree" ] && [ "$tip_tree" = "$head_tree" ]
 }
 
 # Merge mode for one ticket: policy merge.mode (auto or onApproval, default auto), overridden per ticket by the Linear

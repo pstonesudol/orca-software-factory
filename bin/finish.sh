@@ -128,12 +128,21 @@ if [ "$BRANCH_EXISTS" = 1 ] || [ "${#BRANCH_TIPS[@]}" -gt 0 ] || [ "$REMOTE_CHEC
     fi
   fi
   UNSAFE_TIP=""
+  CONTENT_IDENTITY=0
   if [ "$REMOTE_CHECK_OK" = 0 ]; then
     UNSAFE_TIP="remote branch factory/$K tip could not be read"
   else
     for tip in "${BRANCH_TIPS[@]}"; do
-      if ! branch_is_merged "$tip" "$PR_HEAD"; then UNSAFE_TIP="$tip"; break; fi
+      if branch_is_merged "$tip" "$PR_HEAD"; then continue; fi
+      if trees_identical "$tip" "$PR_HEAD"; then
+        CONTENT_IDENTITY=1
+        continue
+      fi
+      UNSAFE_TIP="$tip"; break
     done
+  fi
+  if [ -z "$UNSAFE_TIP" ] && [ "$CONTENT_IDENTITY" = 1 ]; then
+    log "$K" finish "branch accepted by content identity: identical tree to merged PR #$PR"
   fi
   if [ -n "$UNSAFE_TIP" ]; then
     BRANCH_UNSAFE=1
