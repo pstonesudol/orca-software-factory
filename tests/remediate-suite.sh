@@ -75,6 +75,13 @@ case "$*" in
     if [ "$has_remove" = 1 ] && [ -n "${STUB_PR_LABEL_REMOVE_FAIL_PR:-}" ]; then
       case "$args" in *"pr edit ${STUB_PR_LABEL_REMOVE_FAIL_PR} "*) exit 1;; esac
     fi
+    if [ "$has_remove" = 1 ] && [ -n "${STUB_PR_LABEL_REMOVE_FAIL_ONCE_PR:-}" ]; then
+      case "$args" in
+        *"pr edit ${STUB_PR_LABEL_REMOVE_FAIL_ONCE_PR} "*)
+          once_marker="$STUB_FAIL_ONCE_DIR/fail-once-${STUB_PR_LABEL_REMOVE_FAIL_ONCE_PR}"
+          if [ ! -e "$once_marker" ]; then : > "$once_marker"; exit 1; fi;;
+      esac
+    fi
     if [ "$has_add" = 1 ] && [ "$has_remove" = 1 ]; then
       add_name=$(expr "$args" : '.*--add-label \([^ ]*\)')
       rm_name=$(expr "$args" : '.*--remove-label \([^ ]*\)')
@@ -131,7 +138,8 @@ esac
 exit 0
 EOS
 chmod +x "$T/stub/"*
-export STUB_LOG="$T/log/calls" STUB_LABELS_FILE="$T/labels" STUB_PRLIST_FILE="$T/prlist.json" STUB_LINEAR_LABELS_FILE="$T/linear-labels.json" STUB_WORKER_STARTED_FILE="$T/worker-started" STUB_COMMENTS_FILE="$T/comments"
+export STUB_LOG="$T/log/calls" STUB_LABELS_FILE="$T/labels" STUB_PRLIST_FILE="$T/prlist.json" STUB_LINEAR_LABELS_FILE="$T/linear-labels.json" STUB_WORKER_STARTED_FILE="$T/worker-started" STUB_COMMENTS_FILE="$T/comments" STUB_FAIL_ONCE_DIR="$T/once"
+mkdir -p "$STUB_FAIL_ONCE_DIR"
 
 git init -q -b main "$T/co"
 git -C "$T/co" -c user.email=factory@example.com -c user.name="Software Factory" commit -q --allow-empty -m init
@@ -161,6 +169,7 @@ entry() { # NUMBER BRANCH LABELS_JSON MERGEABLE
 reset_env() {
   : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"; : > "$STUB_COMMENTS_FILE"
   rm -f "$STUB_WORKER_STARTED_FILE"
+  rm -rf "$STUB_FAIL_ONCE_DIR"; mkdir -p "$STUB_FAIL_ONCE_DIR"
 }
 run() { reset_env; GH_TRY_FAST=1 "$SFT/bin/remediate.sh" > "$T/log/out" 2>&1 </dev/null; echo $?; }
 run_dry() { reset_env; GH_TRY_FAST=1 "$SFT/bin/remediate.sh" --dry > "$T/log/out" 2>&1 </dev/null; echo $?; }
@@ -823,6 +832,17 @@ prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 rc=$(STUB_UNRESOLVED_THREADS=0 STUB_PR_LABEL_REMOVE_FAIL_PR=6 run)
 ok "exits 0 when only PR 5 succeeds" "[ $rc = 0 ]"
 ok "a sweep where only PR 5 succeeds leaves PR 6 as primary and alone in the pending set" "jq -e '.factoryLabelRemovalPrPending==true and .factoryLabelRemovalPr==6 and (.factoryLabelRemovalPrs == [6])' '$F' >/dev/null"
+
+echo "--- 27s2: DEV-617: a successful restart removal for the primary PR drops only that PR from the pending set"
+claim released 0
+jq '.factoryLabelRemovalPrPending=true | .factoryLabelRemovalPr=5 | .factoryLabelRemovalPrs=[5,6]' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LABELS_FILE" "$STUB_LINEAR_LABELS_FILE"
+printf 'needs-human\n' > "$STUB_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '["needs-human"]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_PR_LABEL_REMOVE_FAIL_PR=6 STUB_PR_LABEL_REMOVE_FAIL_ONCE_PR=5 run)
+ok "exits 0 when the second try for PR 5 succeeds after both retries failed" "[ $rc = 0 ]"
+ok "both targets were retried once and the restart retried PR 5 again" "[ \$(grep -c -- 'pr edit 5 -R acme/test-app --remove-label needs-human' '$STUB_LOG') = 2 ] && [ \$(grep -c -- 'pr edit 6 -R acme/test-app --remove-label needs-human' '$STUB_LOG') = 1 ]"
+ok "PR 5 is dropped from the pending set and PR 6 is promoted" "jq -e '.factoryLabelRemovalPrPending==true and .factoryLabelRemovalPr==6 and (.factoryLabelRemovalPrs == [6])' '$F' >/dev/null"
 
 echo "--- 27n: a pull request pending label removal checks the target pull request's own labels"
 claim released 0
