@@ -3,19 +3,19 @@ flowchart down
 title: Who does what in the factory
 icons: off
 
-group "Main path: bots and workers" {
-  linear = "Linear tickets, labels intake sweep, claim\noverlap gate" [width: 190, height: 77, pin: "54,54"]
-  fl = "Factory Lead bot" [width: 160, height: 46, pin: "69,151"]
-  arch = "Architect bot\nanswers design questions for Factory Lead bot" [width: 218, height: 77, pin: "40,217"]
-  run = "run starts stage workers" [width: 222, height: 46, pin: "38,314"]
-  s1 = "triage worker\narchitect worker\nspec validator worker developer worker" [width: 194, height: 94, pin: "52,380"]
-  s2 = "QA validator worker" [width: 190, height: 46, pin: "54,494"]
-  rvs = "review-stage" [width: 130, height: 46, pin: "84,560"]
-  cr = "Code Reviewer bot\nanswers review requests only if bot review is on" [width: 214, height: 77, pin: "42,626"]
-  s3 = "code reviewer worker\nreviews if bot review is off, or Code Reviewer bot has not answered in 10 minutes" [width: 242, height: 94, pin: "28,723"]
-  s4 = "PR maintenance worker only when a fix is needed" [width: 212, height: 60, pin: "43,837"]
-  gh = "GitHub: pull requests, checks, app reviewers\nOwner approves with merge-approved" [width: 194, height: 94, pin: "52,917"]
-  ap = "approvals, merge, finish" [width: 208, height: 46, pin: "45,1031"]
+group "Main path" {
+  linear = "Linear tickets and labels, intake sweep script\nclaim script\noverlap gate script" [width: 220, height: 90, pin: "39,54"]
+  fl = "Factory Lead bot starts each stage and gets every result" [width: 200, height: 77, pin: "49,164"]
+  arch = "Architect bot\nanswers design questions for Factory Lead bot" [width: 218, height: 70, pin: "40,261"]
+  run = "run script starts stage workers" [width: 210, height: 60, pin: "44,351"]
+  s1 = "triage worker\narchitect worker\nspec validator worker developer worker" [width: 194, height: 90, pin: "52,431"]
+  s2 = "QA validator worker" [width: 190, height: 46, pin: "54,541"]
+  rvs = "review-stage script asks for the review" [width: 180, height: 60, pin: "59,607"]
+  cr = "Code Reviewer bot reviews only if bot review is on" [width: 223, height: 60, pin: "37.5,687"]
+  s3 = "code reviewer worker\nreviews if bot review off, or Code Reviewer bot fails for 10 minutes (default)" [width: 224, height: 90, pin: "37,767"]
+  s4 = "PR maintenance worker only when a fix is needed" [width: 212, height: 60, pin: "43,877"]
+  gh = "GitHub: pull requests, checks, app reviewers\nOwner adds merge-approved" [width: 234, height: 77, pin: "32,957"]
+  ap = "approvals script, merge script, finish script" [width: 160, height: 70, pin: "69,1054"]
   linear -> fl
   fl -> arch
   arch -> run
@@ -29,12 +29,12 @@ group "Main path: bots and workers" {
   s4 -> fl [from: left, to: left]
   gh -> ap
 }
-"Main path: bots and workers" -> "Other bots and workers"
+"Main path" -> "Other bots and workers" [invisible]
 group "Other bots and workers" {
-  o1 = "Lightweight Triage bot Spec Validator bot\nDeveloper bot\nQA Validator bot" [width: 198, height: 100]
-  o2 = "PR Maintenance bot\nComplex Escalation bot one extra try after\na stage fails twice" [width: 198, height: 100]
-  o3 = "Installer bot\nIdea design worker Idea criteria worker" [width: 181, height: 83]
-  o4 = "idea sweep, watchdog health sweep, recover" [width: 193, height: 66]
+  o1 = "Lightweight Triage bot Spec Validator bot\nDeveloper bot\nQA Validator bot" [width: 198, height: 90]
+  o2 = "Complex Escalation bot\none extra try after a stage fails twice" [width: 198, height: 70]
+  o3 = "PR Maintenance bot\nInstaller bot\nIdea design worker Idea criteria worker" [width: 184, height: 90]
+  o4 = "idea sweep script, health sweep script, watchdog script, recover script" [width: 198, height: 90]
   o1 -> o2 [invisible]
   o2 -> o3 [invisible]
   o3 -> o4 [invisible]
