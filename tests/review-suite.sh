@@ -69,6 +69,16 @@ case "$1 $2" in
     else
       echo '{"ok":true,"result":{"messageId":"msg-1","chatId":"chat-1"}}'
     fi;;
+  "bot chats")
+    if [ -n "${REVIEW_CHATS_FAIL:-}" ]; then
+      echo '{"ok":false,"error":"stub chats failure"}'
+      exit 0
+    fi
+    if [ -n "${REVIEW_CHATS_JSON:-}" ] && [ -f "${REVIEW_CHATS_JSON:-}" ]; then
+      cat "$REVIEW_CHATS_JSON"
+    else
+      echo '{"ok":true,"result":{"chats":[]}}'
+    fi;;
   "orchestration worker-show")
     if [ -n "${REVIEW_SHOW_FAIL:-}" ] && grep -q '^orca orchestration worker-stop ' "$STUB_LOG" 2>/dev/null; then
       if [ "$REVIEW_SHOW_FAIL" = invalid ]; then echo 'not-json'; exit 0; fi
@@ -761,5 +771,122 @@ printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: 
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$H66" "$SFT/bin/review-stage.sh" finish ENG-66 12 "$T/reply66" "$T/qa61" stub/qa-model > "$T/log/r66b" 2>&1 || rc=$?
 ok "DEV-673 reply after a missing chat id: send-back falls back to a new chat and exits 7" "[ $rc = 7 ] && grep -q -- '--chat new --type question' '$STUB_LOG' && ! grep -q -- '--chat unknown' '$STUB_LOG'"
+
+echo "--- DEV-673: the send-back looks the bot chat up when the stored chat id is missing"
+chats_json() { # writes $1 as a chats JSON file: each following arg is ID|TITLE|LASTACTIVITY|CLOSED
+  local out=$1; shift
+  {
+    printf '{"ok":true,"result":{"chats":['
+    local first=1 row id title ts closed
+    for row in "$@"; do
+      IFS='|' read -r id title ts closed <<< "$row"
+      [ "$first" = 1 ] || printf ','
+      first=0
+      jq -nc --arg id "$id" --arg title "$title" --argjson ts "$ts" --argjson closed "$closed" '{id:$id,title:$title,lastActivityAt:$ts,closed:$closed}'
+    done
+    printf ']}}'
+  } > "$out"
+}
+clear_chat_id() { jq 'del(.botChatId)' "$SFT/state/claims/test-app/$1/state.json" > "$T/clear-$1.tmp" && mv "$T/clear-$1.tmp" "$SFT/state/claims/test-app/$1/state.json"; }
+
+fresh_claim ENG-67
+W67=$(prep_bot_repo ENG-67); H67=$(git -C "$W67" rev-parse HEAD)
+"$SFT/bin/claimctl.sh" set-field ENG-67 reviewRoute bot
+"$SFT/bin/claimctl.sh" set-field ENG-67 botSentAt "$(date -u +%FT%TZ)"
+clear_chat_id ENG-67
+"$SFT/bin/review-rules.sh" list ENG-67 "$H67" >/dev/null
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H67" > "$T/reply67"
+chats_json "$T/chats67.json" "c-67|Factory Lead: Code review for ENG-67 PR 12 head ${H67:0:7}|1798239648566|false"
+: > "$STUB_LOG"; rm -f "$T/fcbody67"
+rc=0; STUB_PR_HEAD="$H67" REVIEW_CHATS_JSON="$T/chats67.json" STUB_BODY="$T/fcbody67" "$SFT/bin/review-stage.sh" finish ENG-67 12 "$T/reply67" "$T/qa61" stub/qa-model > "$T/log/r67" 2>&1 || rc=$?
+ok "chat found by title: looks the chat up and sends back to that chat, exits 7" "[ $rc = 7 ] && grep -q -- '^orca bot chats --bot ' '$STUB_LOG' && grep -q -- '--chat c-67 --type question' '$STUB_LOG'"
+ok "chat found by title: a chat that already saw the request gets only the follow-up, not the full request again" "[ -s '$T/fcbody67' ] && ! grep -q 'Code review request from Factory Lead' '$T/fcbody67'"
+
+fresh_claim ENG-68
+W68=$(prep_bot_repo ENG-68); H68=$(git -C "$W68" rev-parse HEAD)
+"$SFT/bin/claimctl.sh" set-field ENG-68 reviewRoute bot
+"$SFT/bin/claimctl.sh" set-field ENG-68 botChatId unknown
+"$SFT/bin/claimctl.sh" set-field ENG-68 botSentAt "$(date -u +%FT%TZ)"
+"$SFT/bin/review-rules.sh" list ENG-68 "$H68" >/dev/null
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H68" > "$T/reply68"
+chats_json "$T/chats68.json" "c-68|Factory Lead: Code review for ENG-68 PR 12 head ${H68:0:7}|1798239648566|false"
+: > "$STUB_LOG"
+rc=0; STUB_PR_HEAD="$H68" REVIEW_CHATS_JSON="$T/chats68.json" "$SFT/bin/review-stage.sh" finish ENG-68 12 "$T/reply68" "$T/qa61" stub/qa-model > "$T/log/r68" 2>&1 || rc=$?
+ok "unknown placeholder: looked up and sent to the real chat, exits 7" "[ $rc = 7 ] && grep -q -- '--chat c-68 --type question' '$STUB_LOG'"
+
+fresh_claim ENG-69
+W69=$(prep_bot_repo ENG-69); H69=$(git -C "$W69" rev-parse HEAD)
+: > "$STUB_LOG"; rm -f "$STUB_BODY"
+rc=0; STUB_PR_HEAD="$H69" "$SFT/bin/review-stage.sh" start ENG-69 12 > "$T/log/r69start" 2>&1 || rc=$?
+clear_chat_id ENG-69
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H69" > "$T/reply69"
+chats_json "$T/chats69.json" "c-other-key|Factory Lead: Code review for ENG-999 PR 12 head ${H69:0:7}|1798239648566|false" "c-other-pr|Factory Lead: Code review for ENG-69 PR 99 head ${H69:0:7}|1798239648566|false" "c-other-head|Factory Lead: Code review for ENG-69 PR 12 head aaaaaaa|1798239648566|false"
+: > "$STUB_LOG"; rm -f "$T/fcbody69"
+rc=0; STUB_PR_HEAD="$H69" REVIEW_CHATS_JSON="$T/chats69.json" STUB_BODY="$T/fcbody69" "$SFT/bin/review-stage.sh" finish ENG-69 12 "$T/reply69" "$T/qa61" stub/qa-model > "$T/log/r69" 2>&1 || rc=$?
+ok "another ticket, pull request or head does not match: falls back to a new chat" "[ $rc = 7 ] && grep -q -- '--chat new --type question' '$STUB_LOG'"
+ok "no match: the new chat body carries the full original request and the follow-up" "[ -s '$T/fcbody69' ] && grep -q 'Code review request from Factory Lead' '$T/fcbody69' && grep -q -- '- Pull request: #12' '$T/fcbody69' && grep -qF \"The reply for head \$H69 does not account for every changed file.\" '$T/fcbody69'"
+
+fresh_claim ENG-70
+W70=$(prep_bot_repo ENG-70); H70=$(git -C "$W70" rev-parse HEAD)
+: > "$STUB_LOG"; rm -f "$STUB_BODY"
+rc=0; STUB_PR_HEAD="$H70" "$SFT/bin/review-stage.sh" start ENG-70 12 > "$T/log/r70start" 2>&1 || rc=$?
+clear_chat_id ENG-70
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H70" > "$T/reply70"
+chats_json "$T/chats70.json" "c-closed|Factory Lead: Code review for ENG-70 PR 12 head ${H70:0:7}|1798239648566|true"
+: > "$STUB_LOG"
+rc=0; STUB_PR_HEAD="$H70" REVIEW_CHATS_JSON="$T/chats70.json" "$SFT/bin/review-stage.sh" finish ENG-70 12 "$T/reply70" "$T/qa61" stub/qa-model > "$T/log/r70" 2>&1 || rc=$?
+ok "a closed chat is ignored: does not send to it and falls back to a new chat" "[ $rc = 7 ] && ! grep -q -- '--chat c-closed' '$STUB_LOG' && grep -q -- '--chat new --type question' '$STUB_LOG'"
+
+fresh_claim ENG-71
+W71=$(prep_bot_repo ENG-71); H71=$(git -C "$W71" rev-parse HEAD)
+"$SFT/bin/claimctl.sh" set-field ENG-71 reviewRoute bot
+"$SFT/bin/claimctl.sh" set-field ENG-71 botSentAt "$(date -u +%FT%TZ)"
+clear_chat_id ENG-71
+"$SFT/bin/review-rules.sh" list ENG-71 "$H71" >/dev/null
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H71" > "$T/reply71"
+chats_json "$T/chats71.json" "c-71-older|Factory Lead: Code review for ENG-71 PR 12 head ${H71:0:7}|1798239600000|false" "c-71-newer|Factory Lead: Code review for ENG-71 PR 12 head ${H71:0:7}|1798239700000|false"
+: > "$STUB_LOG"
+rc=0; STUB_PR_HEAD="$H71" REVIEW_CHATS_JSON="$T/chats71.json" "$SFT/bin/review-stage.sh" finish ENG-71 12 "$T/reply71" "$T/qa61" stub/qa-model > "$T/log/r71" 2>&1 || rc=$?
+ok "newest of two matching chats: sends to the chat with the newer lastActivityAt" "[ $rc = 7 ] && grep -q -- '--chat c-71-newer --type question' '$STUB_LOG' && ! grep -q -- '--chat c-71-older' '$STUB_LOG'"
+
+fresh_claim ENG-72
+W72=$(prep_bot_repo ENG-72); H72=$(git -C "$W72" rev-parse HEAD)
+"$SFT/bin/claimctl.sh" set-field ENG-72 reviewRoute bot
+"$SFT/bin/claimctl.sh" set-field ENG-72 botSentAt "$(date -u +%FT%TZ)"
+clear_chat_id ENG-72
+"$SFT/bin/review-rules.sh" list ENG-72 "$H72" >/dev/null
+: > "$STUB_LOG"; rm -f "$STUB_BODY"
+rc=0; STUB_PR_HEAD="$H72" "$SFT/bin/review-stage.sh" start ENG-72 12 > "$T/log/r72start" 2>&1 || rc=$?
+clear_chat_id ENG-72
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H72" > "$T/reply72"
+: > "$STUB_LOG"; rm -f "$T/fcbody72"
+rc=0; STUB_PR_HEAD="$H72" REVIEW_CHATS_FAIL=1 STUB_BODY="$T/fcbody72" "$SFT/bin/review-stage.sh" finish ENG-72 12 "$T/reply72" "$T/qa61" stub/qa-model > "$T/log/r72" 2>&1 || rc=$?
+ok "lookup error: a failed chat lookup never blocks and falls back to a new chat with the full request" "[ $rc = 7 ] && grep -q -- '--chat new --type question' '$STUB_LOG' && [ -s '$T/fcbody72' ] && grep -q 'Code review request from Factory Lead' '$T/fcbody72'"
+
+fresh_claim ENG-73
+W73=$(prep_bot_repo ENG-73); H73=$(git -C "$W73" rev-parse HEAD)
+"$SFT/bin/claimctl.sh" set-field ENG-73 reviewRoute bot
+"$SFT/bin/claimctl.sh" set-field ENG-73 botSentAt "$(date -u +%FT%TZ)"
+clear_chat_id ENG-73
+"$SFT/bin/review-rules.sh" list ENG-73 "$H73" >/dev/null
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H73" > "$T/reply73"
+rm -f "$SFT/tmp/review-request-ENG-73-12.md"
+: > "$STUB_LOG"
+rc=0; STUB_PR_HEAD="$H73" "$SFT/bin/review-stage.sh" finish ENG-73 12 "$T/reply73" "$T/qa61" stub/qa-model > "$T/log/r73" 2>&1 || rc=$?
+BODY73="$SFT/tmp/review-comment-ENG-73-12.md"
+ok "missing request file: treated as a failed send-back and posts the first reply" "[ $rc = 0 ] && ! grep -q -- '^orca orchestration send --to bot:' '$STUB_LOG' && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && grep -q '^Files: 1 of 2 accounted for, 0 skipped, 1 not accounted for: notes.txt.$' '$BODY73'"
+
+fresh_claim ENG-74
+W74=$(prep_bot_repo ENG-74); H74=$(git -C "$W74" rev-parse HEAD)
+"$SFT/bin/claimctl.sh" set-field ENG-74 reviewRoute bot
+"$SFT/bin/claimctl.sh" set-field ENG-74 botSentAt "$(date -u +%FT%TZ)"
+clear_chat_id ENG-74
+"$SFT/bin/review-rules.sh" list ENG-74 "$H74" >/dev/null
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H74" > "$T/reply74"
+printf -- '- Head commit to review: deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n' > "$SFT/tmp/review-request-ENG-74-12.md"
+: > "$STUB_LOG"
+rc=0; STUB_PR_HEAD="$H74" "$SFT/bin/review-stage.sh" finish ENG-74 12 "$T/reply74" "$T/qa61" stub/qa-model > "$T/log/r74" 2>&1 || rc=$?
+BODY74="$SFT/tmp/review-comment-ENG-74-12.md"
+ok "request file for another head: treated as a failed send-back and posts the first reply" "[ $rc = 0 ] && ! grep -q -- '^orca orchestration send --to bot:' '$STUB_LOG' && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && grep -q '^Files: 1 of 2 accounted for, 0 skipped, 1 not accounted for: notes.txt.$' '$BODY74'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

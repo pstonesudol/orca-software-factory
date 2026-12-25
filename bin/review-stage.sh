@@ -53,6 +53,24 @@ file_check_followup() { # HEAD VERIFY_OUTPUT -> the shared send-back explanation
   "$SF/bin/review-rules.sh" followup "$1" "$raw"
   rm -f "$raw"
 }
+review_request_subject() { # KEY PR HEAD7 -> the subject start uses, shared with the chat lookup below
+  printf 'Code review for %s PR %s head %s' "$1" "$2" "$3"
+}
+lookup_bot_chat() { # BOT SUBJECT -> an open chat id whose title ends with SUBJECT, newest first, or nothing; a failed lookup exits 1 and never retries
+  local bot=$1 subj=$2 out
+  out=$(orca bot chats --bot "$bot" --json 2>/dev/null) || return 1
+  printf '%s' "$out" | jq -e '.ok != false' >/dev/null 2>&1 || return 1
+  printf '%s' "$out" | jq -r --arg s "$subj" '
+    [(.result.chats // [])[] | select(.closed != true) | select((.title // "") | endswith($s))]
+    | sort_by(.lastActivityAt) | if length > 0 then (last | .id) else empty end
+  '
+}
+original_request_for_head() { # REQUEST_FILE HEAD -> true when the file exists and names this exact head
+  [ -s "$1" ] || return 1
+  local h
+  h=$(sed -n 's/^- Head commit to review: //p' "$1" | head -1)
+  [ -n "$h" ] && [ "$h" = "$2" ]
+}
 case $CMD in
  start)
   "$SF/bin/claimctl.sh" lock "$K"; rc=$?
@@ -133,7 +151,7 @@ EOT
     del(.botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId, .reviewPostedHead, .reviewPostedAt)
     | .reviewRoute="bot" | .botSentAt=$n | .botHead=$h | .reviewApproved=false
   ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
-  OUT=$(orca orchestration send --to "bot:$BOT" --chat new --type question --subject "Code review for $K PR $PR head ${HEAD:0:7}" --body-file "$BODY" --json 2>&1)
+  OUT=$(orca orchestration send --to "bot:$BOT" --chat new --type question --subject "$(review_request_subject "$K" "$PR" "${HEAD:0:7}")" --body-file "$BODY" --json 2>&1)
   MID=$(echo "$OUT" | jq -r '.result.messageId // empty'); CID=$(echo "$OUT" | jq -r '.result.chatId // .result.chat // empty')
   if [ -z "$MID" ]; then
     # Restore the captured state atomically: no request is in flight, and any
@@ -206,13 +224,38 @@ EOT
     FSENT=$(jq -r '.fileCheckSentHead // empty' "$F")
     if [ "$FSENT" != "$CH" ]; then
       FCBODY="$TMP/review-filecheck-$K-$PR.md"
-      file_check_followup "$CH" "$FVOUT" > "$FCBODY"
-      FCID=$(jq -r '.botChatId // empty' "$F"); [ -n "$FCID" ] || FCID="new"
-      FCSUBJECT="Code review for $K PR $PR head ${CH:0:7}: file checklist incomplete"
-      FCOUT=$(orca orchestration send --to "bot:$BOT" --chat "$FCID" --type question --subject "$FCSUBJECT" --body-file "$FCBODY" --json 2>&1); FCRC=$?
+      FCID=$(jq -r '.botChatId // empty' "$F")
+      FCFAIL=0
+      if [ -z "$FCID" ] || [ "$FCID" = "unknown" ]; then
+        # The stored chat id is missing or the old placeholder: look the real chat up by its
+        # subject suffix (data compared with jq endswith, never a shell or regex pattern) instead
+        # of guessing, and never retry a failed lookup, so a bad read falls straight to a new chat.
+        RSUBJ=$(review_request_subject "$K" "$PR" "${CH:0:7}")
+        FOUND=$(lookup_bot_chat "$BOT" "$RSUBJ" 2>/dev/null)
+        if [ -n "$FOUND" ]; then FCID="$FOUND"; else FCID="new"; fi
+      fi
+      if [ "$FCID" = "new" ]; then
+        # A brand new chat never saw the original request, so it is prepended ahead of the
+        # follow-up text; without that request for this exact head, the send-back is treated
+        # as failed, which posts the first reply with the missing files named, as today.
+        ORIGREQ="$TMP/review-request-$K-$PR.md"
+        if original_request_for_head "$ORIGREQ" "$CH"; then
+          { cat "$ORIGREQ"; printf '\n'; file_check_followup "$CH" "$FVOUT"; } > "$FCBODY"
+        else
+          FCFAIL=1
+        fi
+      else
+        file_check_followup "$CH" "$FVOUT" > "$FCBODY"
+      fi
       FCOK=0
-      if [ $FCRC -eq 0 ] && printf '%s' "$FCOUT" | jq -e '.ok != false' >/dev/null 2>&1; then FCOK=1; fi
+      if [ "$FCFAIL" != 1 ]; then
+        FCSUBJECT="Code review for $K PR $PR head ${CH:0:7}: file checklist incomplete"
+        FCOUT=$(orca orchestration send --to "bot:$BOT" --chat "$FCID" --type question --subject "$FCSUBJECT" --body-file "$FCBODY" --json 2>&1); FCRC=$?
+        if [ $FCRC -eq 0 ] && printf '%s' "$FCOUT" | jq -e '.ok != false' >/dev/null 2>&1; then FCOK=1; fi
+      fi
       if [ "$FCOK" = 1 ]; then
+        NEWCID=$(printf '%s' "$FCOUT" | jq -r '.result.chatId // .result.chat // empty')
+        [ -n "$NEWCID" ] && "$SF/bin/claimctl.sh" set-field "$K" botChatId "$NEWCID"
         NOWFC=$(date -u +%FT%TZ)
         "$SF/bin/claimctl.sh" set-field "$K" fileCheckSentHead "$CH"
         "$SF/bin/claimctl.sh" set-field "$K" fileCheckSentAt "$NOWFC"
