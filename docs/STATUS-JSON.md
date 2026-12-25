@@ -95,8 +95,8 @@ Origin: `state/intake-pause.json`, written by `bin/intake-pause.sh` and the owne
 
 | Field | Type | Meaning | Mode | Null meaning |
 | -- | -- | -- | -- | -- |
-| `owner` | string | Pause owner from `owner`, control characters replaced by a space and capped at 200 characters | both | Never null when `intakePause` is an object |
-| `reason` | string or null | Pause reason from `reason`, control characters replaced by a space and capped at 200 characters | both | Missing, non-string or empty after cleaning |
+| `owner` | string | Pause owner from `owner`, control characters replaced by a space, any `/Users/` or local home directory path removed, and capped at 200 characters | both | Never null when `intakePause` is an object |
+| `reason` | string or null | Pause reason from `reason`, control characters replaced by a space, any `/Users/` or local home directory path removed, and capped at 200 characters | both | Missing, non-string or empty after cleaning |
 | `setAt` | string time or null | When the pause was set, from `setAt` | both | Missing or malformed |
 | `expiresAt` | string time | When the pause ends, from `expiresAt`, strictly after `generatedAt` | both | Never null when `intakePause` is an object |
 

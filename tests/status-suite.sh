@@ -818,8 +818,8 @@ run_sf "$FX"
 okj "corrupt pause reads null and factory-files stays ok" '.factory.intakePause == null and .sources[0].state == "ok" and .sources[0].message == null' "$T/log/out"
 ok "corrupt pause exits 0 and leaves the file untouched" "[ $RC = 0 ] && cmp -s '$T/pause-corrupt.before' '$FX/state/intake-pause.json'"
 
-LONG_OWNER=$(printf 'own\ter'; printf 'o%.0s' $(seq 1 300))
-LONG_REASON=$(printf 'a\tb\nc'; printf 'x%.0s' $(seq 1 300); printf '/Users/alice/private')
+LONG_OWNER=$(printf 'own\ter'; printf ' %s ' "$HOME/secret"; printf 'o%.0s' $(seq 1 300))
+LONG_REASON=$(printf 'a\tb\nc'; printf ' /Users/alice/private %s ' "$HOME/secret"; printf 'x%.0s' $(seq 1 300))
 jq -nc --arg o "$LONG_OWNER" --arg r "$LONG_REASON" --arg s "$(ago 2)" --arg e "$(iso_at $((NOW_EPOCH + 600)))" '{owner:$o,reason:$r,setAt:$s,expiresAt:$e}' > "$FX/state/intake-pause.json"
 run_sf "$FX"
 okj "owner and reason are cleaned and capped at 200 characters" "(.factory.intakePause.owner | length == 200) and (.factory.intakePause.owner | startswith(\"own er\")) and (.factory.intakePause.owner | test(\"[[:cntrl:]]\") | not) and (.factory.intakePause.reason | length == 200) and (.factory.intakePause.reason | startswith(\"a b c\")) and (.factory.intakePause.reason | test(\"[[:cntrl:]]\") | not)" "$T/log/out"

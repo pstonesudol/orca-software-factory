@@ -805,6 +805,7 @@ jq -n \
   --argjson policy "$policy_json" \
   --argjson intake_pause "$intake_pause_json" \
   --arg template_commit "$template_commit" \
+  --arg home "$HOME" \
   --slurpfile claims_in <(printf '%s' "$claims_ndjson") \
   --slurpfile workers_in <(printf '%s' "$worker_ndjson") \
   --slurpfile workspaces_in <(printf '%s' "$workspace_ndjson") \
@@ -833,6 +834,9 @@ def nonempty_str: if (type == "string") and length > 0 then . else null end;
 def key_str: if (type == "string") and test(KEY_RE) then . else null end;
 def slug_str: if (type == "string") and length <= 64 and test(SLUG) then . else null end;
 def model_str: if (type == "string") and length <= 128 and (contains("..") | not) and (contains("/Users/") | not) and test(MODEL_RE) then . else null end;
+def strip_paths($home):
+  gsub("/Users/\\S+"; "")
+  | (if ($home | length) > 0 then split($home) | join("") else . end);
 def iso_of: if . == null then null else (try todateiso8601 catch null) end;
 def ms_iso: if (type == "number") and . >= 0 then (try ((. / 1000) | floor | todateiso8601) catch null) else null end;
 
@@ -911,9 +915,9 @@ def claim_out:
       (.expiresAt | ts | epoch_of) as $exp
       | if $exp != null and $exp > $now_epoch then
           {
-            owner: (.owner | gsub("[[:cntrl:]]+"; " ") | .[0:200]),
+            owner: (.owner | gsub("[[:cntrl:]]+"; " ") | strip_paths($home) | .[0:200]),
             reason: (if (.reason | type) == "string"
-                     then (.reason | gsub("[[:cntrl:]]+"; " ") | .[0:200]) as $r
+                     then (.reason | gsub("[[:cntrl:]]+"; " ") | strip_paths($home) | .[0:200]) as $r
                        | if ($r | length) == 0 then null else $r end
                      else null end),
             setAt: (.setAt | ts),
