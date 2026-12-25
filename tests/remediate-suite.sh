@@ -802,6 +802,28 @@ ok "a failed restart removal records PR 6 after PR 5's record was cleared" "jq -
 "$SFT/bin/lock.sh" release pr-6 >/dev/null 2>&1
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
+echo "--- 27s: DEV-617: a failed label removal on the current PR keeps both pull request records on one branch"
+claim released 0
+jq '.factoryReleaseReason="stage fix made no progress" | .factoryLabelRemovalPrPending=true | .factoryLabelRemovalPr=5' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LABELS_FILE" "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 6 factory/ENG-1 '["needs-human"]' clean), $(entry 5 factory/ENG-1 '["needs-human"]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_PR_LABEL_REMOVE_FAIL=1 run)
+ok "exits 0 when both the retry for PR 5 and the restart removal for PR 6 fail" "[ $rc = 0 ]"
+ok "both failed removals keep one pending record naming PR 5 and PR 6" "jq -e '.factoryLabelRemovalPrPending==true and .factoryLabelRemovalPr==5 and ((.factoryLabelRemovalPrs | sort) == [5,6])' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-6 >/dev/null 2>&1
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "a following sweep attempts both pending pull requests" "[ $rc = 0 ] && grep -q -- 'pr edit 5 -R acme/test-app --remove-label needs-human' '$STUB_LOG' && grep -q -- 'pr edit 6 -R acme/test-app --remove-label needs-human' '$STUB_LOG'"
+ok "a following sweep clears the pending flag, primary and set after both removals succeed" "jq -e '(.factoryLabelRemovalPrPending // false) == false and (.factoryLabelRemovalPr // null) == null and (.factoryLabelRemovalPrs // null) == null' '$F' >/dev/null"
+
+claim released 0
+jq '.factoryLabelRemovalPrPending=true | .factoryLabelRemovalPr=5 | .factoryLabelRemovalPrs=[5,6]' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LABELS_FILE" "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_PR_LABEL_REMOVE_FAIL_PR=6 run)
+ok "exits 0 when only PR 5 succeeds" "[ $rc = 0 ]"
+ok "a sweep where only PR 5 succeeds leaves PR 6 as primary and alone in the pending set" "jq -e '.factoryLabelRemovalPrPending==true and .factoryLabelRemovalPr==6 and (.factoryLabelRemovalPrs == [6])' '$F' >/dev/null"
+
 echo "--- 27n: a pull request pending label removal checks the target pull request's own labels"
 claim released 0
 jq '.factoryLabelRemovalPrPending=true | .factoryLabelRemovalPr=5' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
