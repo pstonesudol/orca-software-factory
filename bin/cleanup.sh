@@ -87,28 +87,38 @@ workspace_head_unmerged() { # DIR -> sets WH_COUNT, fails when the count cannot 
   return 0
 }
 
-# 0 clean, 1 has uncommitted or untracked files, 2 status unreadable.
+# 0 clean, 1 has uncommitted or untracked files, 2 status unreadable. The factory plan file is
+# never committed, so an untracked FACTORY_PLAN.md in the workspace root is the one ignored path.
 workspace_dirty_state() { # DIR
   local out
   out=$(git -C "$1" status --porcelain=v1 --untracked-files=all 2>/dev/null) || return 2
+  out=$(printf '%s\n' "$out" | grep -vxF '?? FACTORY_PLAN.md')
   [ -z "$out" ] || return 1
   return 0
 }
 
-# 0 a worker is running for KEY, 1 none, 2 unreadable. No dispatchId, or stoppedDispatchId equal
-# to it, counts as none; otherwise worker-show plus the settled shape decides.
+# 0 a worker is running for KEY, 1 none, 2 unreadable. Check the current dispatch and every
+# stranded dispatch id (staleDispatchIds and the legacy single staleDispatchId); an id equal to
+# stoppedDispatchId is already stopped. Any unreadable status fails closed.
 claim_worker_running() { # KEY
-  local F D STOPPED
+  local F STOPPED IDS D
   F="$(claim_dir "$1")/state.json"
   [ -e "$F" ] || return 1
   [ -f "$F" ] || return 2
-  D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || return 2
-  [ -n "$D" ] || return 1
   STOPPED=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null) || return 2
-  [ "$STOPPED" != "$D" ] || return 1
-  worker_show_fields "$D" || return 2
-  if worker_state_settled; then return 1; fi
-  return 0
+  IDS=$(jq -r '
+    [(.dispatchId // ""), (.staleDispatchId // "")]
+    + (if (.staleDispatchIds // null) == null then []
+       elif (.staleDispatchIds | type) == "array" then .staleDispatchIds
+       else error("malformed staleDispatchIds") end)
+    | map(select(type == "string" and . != "")) | unique | .[]' "$F" 2>/dev/null) || return 2
+  while IFS= read -r D; do
+    [ -n "$D" ] || continue
+    [ "$STOPPED" != "$D" ] || continue
+    worker_show_fields "$D" || return 2
+    if ! worker_state_settled; then return 0; fi
+  done <<< "$IDS"
+  return 1
 }
 
 score_workspace_pr() { # NAME -> sets SW_PR
@@ -256,7 +266,7 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
   fi
   LATEST_S=$(printf '%s\n' "$CRS" | jq -r '((.[0].state // "") | ascii_downcase)' 2>/dev/null)
 
-  if [ "$STAGE" = "done" ] && [ -n "$LATEST_N" ] && [ "$LATEST_S" = "merged" ]; then
+  if [ -n "$LATEST_N" ] && [ "$LATEST_S" = "merged" ] && [ "$STAGE" = "done" ]; then
     VIEW=$(cr_view "$REPO_GH" "$LATEST_N" state,headSha 2>/dev/null); VRC=$?
     if [ $VRC -ne 0 ] || ! VSTATE=$(printf '%s\n' "$VIEW" | jq -r '((.state // "") | ascii_downcase)' 2>/dev/null) || [ -z "$VSTATE" ]; then
       WS_DECISION=hold; WS_REASON="failed to read change request #$LATEST_N state for factory/$KEY"
@@ -282,6 +292,15 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
       fi
       if ! branch_is_merged "$TIP" "$PR_HEAD" "$READONLY"; then
         if trees_identical "$TIP" "$PR_HEAD" "$READONLY"; then
+          claim_worker_running "$KEY"; WORKER=$?
+          if [ "$WORKER" -eq 2 ]; then
+            WS_DECISION=hold; WS_REASON="failed to read worker status for $KEY"
+            return 0
+          fi
+          if [ "$WORKER" -eq 0 ]; then
+            WS_DECISION=hold; WS_REASON="worker is still running for $KEY"
+            return 0
+          fi
           WS_MERGED_HEAD=$PR_HEAD
           WS_DECISION=remove; WS_REASON=merged-identical
           return 0
@@ -293,6 +312,47 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
     WS_MERGED_HEAD=$PR_HEAD
     WS_DECISION=remove; WS_REASON=merged-done
     return 0
+  fi
+
+  if [ -n "$LATEST_N" ] && [ "$LATEST_S" = "merged" ] && { [ "$STAGE" = "released" ] || [ ! -e "$F" ]; }; then
+    if ! workspace_head_unmerged "$W"; then
+      WS_DECISION=hold; WS_REASON="failed to read unmerged commits of workspace HEAD"
+      return 0
+    fi
+    if [ "$WH_COUNT" -gt 0 ]; then
+      if ! TIP=$(git -C "$W" rev-parse --verify HEAD 2>/dev/null) || [ -z "$TIP" ]; then
+        WS_DECISION=hold; WS_REASON="failed to read workspace HEAD"
+        return 0
+      fi
+      VIEW=$(cr_view "$REPO_GH" "$LATEST_N" state,headSha 2>/dev/null); VRC=$?
+      if [ $VRC -ne 0 ] || ! VSTATE=$(printf '%s\n' "$VIEW" | jq -r '((.state // "") | ascii_downcase)' 2>/dev/null) || [ -z "$VSTATE" ]; then
+        WS_DECISION=hold; WS_REASON="failed to read change request #$LATEST_N state for factory/$KEY"
+        return 0
+      fi
+      if [ "$VSTATE" != "merged" ]; then
+        WS_DECISION=hold; WS_REASON="change request #$LATEST_N is $VSTATE, not merged"
+        return 0
+      fi
+      PR_HEAD=$(printf '%s\n' "$VIEW" | jq -r '.headSha // empty' 2>/dev/null)
+      if [ -z "$PR_HEAD" ]; then
+        WS_DECISION=hold; WS_REASON="failed to read change request #$LATEST_N head for factory/$KEY"
+        return 0
+      fi
+      if trees_identical "$TIP" "$PR_HEAD" "$READONLY"; then
+        claim_worker_running "$KEY"; WORKER=$?
+        if [ "$WORKER" -eq 2 ]; then
+          WS_DECISION=hold; WS_REASON="failed to read worker status for $KEY"
+          return 0
+        fi
+        if [ "$WORKER" -eq 0 ]; then
+          WS_DECISION=hold; WS_REASON="worker is still running for $KEY"
+          return 0
+        fi
+        WS_MERGED_HEAD=$PR_HEAD
+        WS_DECISION=remove; WS_REASON=merged-identical
+        return 0
+      fi
+    fi
   fi
 
   git -C "$CHECKOUT" show-ref --verify --quiet "refs/heads/factory/$KEY"; SRC=$?

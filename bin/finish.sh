@@ -151,10 +151,44 @@ if [ "$BRANCH_EXISTS" = 1 ] || [ "${#BRANCH_TIPS[@]}" -gt 0 ] || [ "$REMOTE_CHEC
   fi
 fi
 W=$(worktree_of "$K")
+WS_UNSAFE=""
+if [ -n "$W" ] && [ "$BRANCH_UNSAFE" = 0 ]; then
+  if [ -z "$PR_HEAD" ] && [ "$REMOTE_CHECK_OK" = 1 ]; then
+    PR_HEAD=$(retry cr_view "$REPO_GH" "$PR" headSha 2>/dev/null | jq -r '.headSha // empty' 2>/dev/null)
+    if [ -z "$PR_HEAD" ]; then
+      PR_HEAD=$(jq -r '.awaitingHead // .reviewWaitHead // .botHead // empty' \
+        "$SF/state/claims/$PROJECT_SLUG/$K/state.json" 2>/dev/null)
+    fi
+  fi
+  WS_TIP=$(git -C "$W" rev-parse --verify HEAD 2>/dev/null) || WS_TIP=""
+  if [ -z "$WS_TIP" ]; then
+    WS_UNSAFE="unreadable"
+  elif [ -z "$PR_HEAD" ]; then
+    WS_UNSAFE="unverified"
+  elif branch_is_merged "$WS_TIP" "$PR_HEAD"; then
+    :
+  elif trees_identical "$WS_TIP" "$PR_HEAD"; then
+    log "$K" finish "workspace HEAD accepted: identical tree to merged PR #$PR"
+  else
+    WS_UNSAFE="changed"
+  fi
+fi
+if [ "$WS_UNSAFE" = unreadable ]; then
+  finish_fail "worktree HEAD could not be read"
+  log "$K" finish "worktree kept at $W because its HEAD could not be read"
+elif [ "$WS_UNSAFE" = unverified ]; then
+  finish_fail "workspace HEAD could not be checked against the merged PR"
+  log "$K" finish "worktree kept at $W because the merged PR head could not be read"
+elif [ "$WS_UNSAFE" = changed ]; then
+  finish_fail "workspace HEAD has commits not in the merged PR"
+  log "$K" finish "worktree kept at $W because workspace HEAD has commits not in the merged PR"
+fi
 REMOVED="no worktree found"; KEEP=0
 if [ -n "$W" ]; then
   if [ "$BRANCH_UNSAFE" = 1 ]; then
     log "$K" finish "worktree kept at $W because branch factory/$K has commits not in the merged PR"
+    KEEP=1; REMOVED="worktree kept; branch kept"
+  elif [ -n "$WS_UNSAFE" ]; then
     KEEP=1; REMOVED="worktree kept; branch kept"
   elif "$SF/bin/backup-worktree.sh" "$W" "$K"; then
     rm -f "$W/FACTORY_PLAN.md"
