@@ -120,6 +120,15 @@ ok "incomplete reply: names the path that is not in the diff" "printf '%s\n' \"\
 ok "incomplete reply: summary line counts accounted files and names the missing paths" "printf '%s\n' \"\$OUT\" | grep -q '^SUMMARY: Files: 11 of 12 accounted for, 1 skipped, 1 not accounted for: src/with space.txt, 1 not in the diff: ghost.txt.$'"
 SUM=$("$SF/bin/review-rules.sh" summary ENG-1 "$HEAD1" "$REPLY2"); rc=$?
 ok "incomplete reply: summary still prints one line and exits 0" "[ $rc = 0 ] && printf '%s\n' \"\$SUM\" | grep -q '11 of 12 accounted for' && ! printf '%s\n' \"\$SUM\" | grep -q '^FILE '"
+
+echo "--- followup prints the shared explanation grouped under plain headings"
+printf '%s\n' "$OUT" > "$T/verify-out"
+FOLLOWUP=$("$SF/bin/review-rules.sh" followup "$HEAD1" "$T/verify-out")
+ok "followup: states the full head does not account for every changed file" "printf '%s\n' \"\$FOLLOWUP\" | grep -qF \"The reply for head \$HEAD1 does not account for every changed file.\""
+ok "followup: groups the missing path under a plain heading" "printf '%s\n' \"\$FOLLOWUP\" | grep -qx 'No FILE line:' && printf '%s\n' \"\$FOLLOWUP\" | grep -qxF 'src/with space.txt'"
+ok "followup: groups the extra path under a plain heading" "printf '%s\n' \"\$FOLLOWUP\" | grep -qx 'Not in the diff:' && printf '%s\n' \"\$FOLLOWUP\" | grep -qxF 'ghost.txt'"
+ok "followup: names the exact two FILE line shapes" "printf '%s\n' \"\$FOLLOWUP\" | grep -qx 'FILE <path>: reviewed' && printf '%s\n' \"\$FOLLOWUP\" | grep -qx 'FILE <path>: skipped - <reason>'"
+ok "followup: asks for the complete review again and to read missing files first" "printf '%s\n' \"\$FOLLOWUP\" | grep -q 'Send the complete review again' && printf '%s\n' \"\$FOLLOWUP\" | grep -q 'Read the missing files before marking them reviewed.'"
 printf 'FILE package-lock.json: skipped - \n' > "$T/reply-noreason"
 OUT=$("$SF/bin/review-rules.sh" verify ENG-1 "$HEAD1" "$T/reply-noreason"); rc=$?
 ok "skipped without a reason: verify exits 3 and names NOREASON" "[ $rc = 3 ] && printf '%s\n' \"\$OUT\" | grep -qx 'NOREASON package-lock.json' && printf '%s\n' \"\$OUT\" | grep -q 'NOREASON package-lock.json'"

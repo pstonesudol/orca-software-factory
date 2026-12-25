@@ -44,10 +44,19 @@ case "$1 $2" in
   "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Recover the claim","state":{"name":"In Progress"},"description":"A worktree must exist before the review worker starts."},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}';;
   "orchestration send")
     shift 2
+    HAS_SUBJECT=0
     while [ $# -gt 0 ]; do
-      if [ "$1" = --body-file ] && [ -n "${2:-}" ] && [ -n "${STUB_BODY:-}" ]; then cp "$2" "$STUB_BODY"; shift; fi
-      shift
+      case "$1" in
+        --body-file) [ -n "${2:-}" ] && [ -n "${STUB_BODY:-}" ] && cp "$2" "$STUB_BODY"; shift 2; continue;;
+        --subject) [ -n "${2:-}" ] && HAS_SUBJECT=1; shift 2; continue;;
+        --to|--chat|--type) shift 2; continue;;
+        *) shift; continue;;
+      esac
     done
+    if [ "$HAS_SUBJECT" != 1 ]; then
+      echo '{"ok":false,"error":"missing required flag: --subject"}'
+      exit 1
+    fi
     if [ -n "${REVIEW_SEND_FAIL:-}" ]; then
       echo '{"ok":false,"error":"stub send failure"}'
       exit 0
@@ -55,7 +64,11 @@ case "$1 $2" in
     if [ -n "${REVIEW_RACE_KEY:-}" ]; then
       "$HOME/.orca/software-factory/bin/review-stage.sh" check "$REVIEW_RACE_KEY" > "$STUB_LOG.check" 2>&1
     fi
-    echo '{"ok":true,"result":{"messageId":"msg-1","chatId":"chat-1"}}';;
+    if [ -n "${REVIEW_SEND_NO_CHATID:-}" ]; then
+      echo '{"ok":true,"result":{"messageId":"msg-1"}}'
+    else
+      echo '{"ok":true,"result":{"messageId":"msg-1","chatId":"chat-1"}}'
+    fi;;
   "orchestration worker-show")
     if [ -n "${REVIEW_SHOW_FAIL:-}" ] && grep -q '^orca orchestration worker-stop ' "$STUB_LOG" 2>/dev/null; then
       if [ "$REVIEW_SHOW_FAIL" = invalid ]; then echo 'not-json'; exit 0; fi
@@ -691,7 +704,9 @@ printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: 
 rc=0; STUB_PR_HEAD="$H62" STUB_BODY="$T/sendback62" "$SFT/bin/review-stage.sh" finish ENG-62 12 "$T/reply62" "$T/qa61" stub/qa-model > "$T/log/r62a" 2>&1 || rc=$?
 ok "DEV-673 first incomplete reply: exits 7 and prints RESENT" "[ $rc = 7 ] && grep -q '^RESENT:' '$T/log/r62a'"
 ok "DEV-673 first incomplete reply: posts no comment" "! grep -q '^gh pr comment ' '$STUB_LOG'"
-ok "DEV-673 first incomplete reply: sends one follow-up to the same bot chat" "[ \$(grep -c '^orca orchestration send --to bot:' '$STUB_LOG') = 1 ] && grep -q '^orca orchestration send --to bot:.* --chat chat-1 --type question --body-file ' '$STUB_LOG'"
+ok "DEV-673 first incomplete reply: sends one follow-up to the same bot chat with a subject" "[ \$(grep -c '^orca orchestration send --to bot:' '$STUB_LOG') = 1 ] && grep -q -- '^orca orchestration send --to bot:.* --chat chat-1 --type question --subject .* --body-file ' '$STUB_LOG'"
+ok "DEV-673 first incomplete reply: subject names the key, PR, head and the reason" "grep -qF -- '--subject Code review for ENG-62 PR 12 head ${H62:0:7}: file checklist incomplete --body-file' '$STUB_LOG'"
+ok "DEV-673 first incomplete reply: follow-up body explains what is missing and what to do" "grep -qF \"The reply for head \$H62 does not account for every changed file.\" '$T/sendback62' && grep -qx 'No FILE line:' '$T/sendback62' && grep -qx 'FILE <path>: reviewed' '$T/sendback62' && grep -qx 'FILE <path>: skipped - <reason>' '$T/sendback62' && grep -q 'Send the complete review again' '$T/sendback62' && grep -q 'Read the missing files before marking them reviewed.' '$T/sendback62'"
 ok "DEV-673 first incomplete reply: follow-up body names the missing path" "grep -qxF 'notes.txt' '$T/sendback62'"
 ok "DEV-673 first incomplete reply: records fileCheckSentHead and fileCheckSentAt" "[ \"\$(field ENG-62 fileCheckSentHead)\" = '$H62' ] && [ -n \"\$(field ENG-62 fileCheckSentAt)\" ]"
 ok "DEV-673 first incomplete reply: refreshes botSentAt" "[ \"\$(field ENG-62 botSentAt)\" != '2026-12-14T09:00:00Z' ]"
@@ -735,5 +750,16 @@ ok "DEV-673 failed send-back: posts the first reply at once and exits 0" "[ $rc 
 ok "DEV-673 failed send-back: summary names the missing file" "grep -q '^Files: 1 of 2 accounted for, 0 skipped, 1 not accounted for: notes.txt.$' '$BODY65'"
 ok "DEV-673 failed send-back: does not record fileCheckSentHead and records the reply" "[ -z \"\$(field ENG-65 fileCheckSentHead)\" ] && [ -n \"\$(field ENG-65 botReplyAt)\" ] && [ \"\$(field ENG-65 reviewPostedHead)\" = '$H65' ]"
 ok "DEV-673 failed send-back: logs the failed follow-up send" "grep -q 'file checklist follow-up FAILED to send' '$SFT/logs/factory.jsonl'"
+
+fresh_claim ENG-66
+W66=$(prep_bot_repo ENG-66); H66=$(git -C "$W66" rev-parse HEAD)
+: > "$STUB_LOG"; rm -f "$STUB_BODY"
+rc=0; STUB_PR_HEAD="$H66" REVIEW_SEND_NO_CHATID=1 "$SFT/bin/review-stage.sh" start ENG-66 12 > "$T/log/r66" 2>&1 || rc=$?
+ok "DEV-673 send response with no chat id: start still exits 0" "[ $rc = 0 ]"
+ok "DEV-673 send response with no chat id: does not store the sentinel unknown as botChatId" "[ -z \"\$(field ENG-66 botChatId)\" ]"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H66" > "$T/reply66"
+: > "$STUB_LOG"
+rc=0; STUB_PR_HEAD="$H66" "$SFT/bin/review-stage.sh" finish ENG-66 12 "$T/reply66" "$T/qa61" stub/qa-model > "$T/log/r66b" 2>&1 || rc=$?
+ok "DEV-673 reply after a missing chat id: send-back falls back to a new chat and exits 7" "[ $rc = 7 ] && grep -q -- '--chat new --type question' '$STUB_LOG' && ! grep -q -- '--chat unknown' '$STUB_LOG'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
