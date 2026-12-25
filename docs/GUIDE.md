@@ -14,15 +14,12 @@ It ran end to end for the first time on 2026-12-01: one test ticket and then rea
 See [Meet the bots](../README.md#meet-the-bots) in the README for what each bot does and how work moves between them; this guide keeps the model settings and the detailed rules.
 
 ## Policy reference
-
-See [POLICY.md](POLICY.md).
+See [the installed layout](guide/layout.md#layout) and [POLICY.md](POLICY.md) for the full key-by-key reference.
 
 ## Worker runs and cost
-
 See [guide/cost.md](guide/cost.md#worker-runs-and-cost).
 
 ## Layout
-
 See [guide/layout.md](guide/layout.md#layout).
 
 ## ofs/ folder
