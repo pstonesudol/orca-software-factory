@@ -724,6 +724,37 @@ open_prs "$(factory_pr '["needs-human"]' clean)"
 run STUB_THREADS=1 STUB_LINEAR_FAIL=1
 ok "an unreadable ticket state keeps a factory-parked needs-human pull request quiet on an unresolved thread" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-1 --json' '$STUB_LOG' && grep -q 'graphql' '$STUB_LOG'"
 
+# A factory-parked claim with a stale-review marker also goes through the terminal-state check: a Done or Canceled
+# ticket stays quiet even with 0 unresolved threads, while an open ticket still wakes.
+for state in Done Canceled; do
+  defaults; claims_reset
+  claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress","staleReviewPending":true}'
+  open_prs "$(factory_pr '["needs-human"]' clean)"
+  run STUB_THREADS=0 STUB_LINEAR_RAW='{"result":{"issue":{"identifier":"ENG-1","labels":[],"state":{"name":"'"$state"'"}}}}'
+  ok "a $state ticket keeps a factory-parked needs-human pull request quiet on a stale review" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-1 --json' '$STUB_LOG'"
+done
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress","staleReviewPending":true}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_THREADS=0 STUB_LINEAR_RAW='{"result":{"issue":{"identifier":"ENG-1","labels":[],"state":{"name":"In Progress"}}}}'
+ok "an open ticket still wakes a factory-parked needs-human pull request on a stale review" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-1 --json' '$STUB_LOG'"
+
+# factory_parked_held's own notify_pending check also needs the terminal-state gate: a Done or Canceled ticket must
+# not wake the sweep for a pending owner notification parked behind a real blocker either. A security-held ticket
+# still wakes because bin/remediate.sh retries the notification regardless of a security label.
+for state in Done Canceled; do
+  defaults; claims_reset
+  claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress","ownerAskCommentPending":true,"ownerAskBlocker":"1 unresolved review thread(s)"}'
+  open_prs "$(factory_pr '[]' clean)"
+  run STUB_THREADS=1 STUB_LINEAR_RAW='{"result":{"issue":{"identifier":"ENG-1","labels":[],"state":{"name":"'"$state"'"}}}}'
+  ok "a $state ticket keeps a factory-parked claim with a pending owner notification quiet on an unresolved thread" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-1 --json' '$STUB_LOG'"
+done
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress","ownerAskCommentPending":true,"ownerAskBlocker":"1 unresolved review thread(s)"}'
+open_prs "$(factory_pr '[]' clean)"
+run STUB_THREADS=1 STUB_LINEAR_LABELS_JSON='[{"name":"security"}]'
+ok "a security-held ticket still wakes a factory-parked claim for a pending owner notification" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
 # A pending Linear ticket label removal wakes the sweep before a needs-human pull request label check skips the pull
 # request, while owner hold gates and a Done ticket keep it quiet.
 defaults; claims_reset
@@ -748,25 +779,38 @@ open_prs "$(factory_pr '["needs-human"]' clean)"
 run STUB_THREADS=1 STUB_LINEAR_RAW='{"result":{"issue":{"identifier":"ENG-1","labels":[],"state":{"name":"Done"}}}}'
 ok "a pending ticket label removal with a Done ticket stays quiet on a needs-human pull request" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-1 --json' '$STUB_LOG'"
 
-# A pending owner notification still wakes the sweep when a pending ticket label removal record exists too, even on
-# a needs-human pull request whose ticket is Done, unreadable or security-held.
-for tcase in completed unreadable security; do
+# A pending owner notification still wakes the sweep when a pending ticket label removal record exists too, on a
+# needs-human pull request whose ticket is unreadable or security-held, because bin/remediate.sh still retries the
+# notification for those. A Done ticket stays quiet instead: bin/remediate.sh's finished-ticket report runs before
+# it ever reaches the ask_owner retry, and the pending ticket label removal falls through to the same Done gate the
+# removal retry already has.
+for tcase in unreadable security; do
   defaults; claims_reset
   claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalTicketPending":true,"ownerAskCommentPending":true,"ownerAskBlocker":"1 unresolved review thread(s)"}'
   open_prs "$(factory_pr '["needs-human"]' clean)"
   case "$tcase" in
-    completed) run STUB_THREADS=1 STUB_LINEAR_RAW='{"result":{"issue":{"identifier":"ENG-1","labels":[],"state":{"name":"Done"}}}}';;
     unreadable) run STUB_THREADS=1 STUB_LINEAR_FAIL=1;;
     security) run STUB_THREADS=1 STUB_LINEAR_LABELS_JSON='[{"name":"security"}]';;
   esac
   ok "a pending owner notification with a pending ticket label removal still wakes on a needs-human $tcase ticket" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
 done
+for state in Done Canceled; do
+  defaults; claims_reset
+  claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalTicketPending":true,"ownerAskCommentPending":true,"ownerAskBlocker":"1 unresolved review thread(s)"}'
+  open_prs "$(factory_pr '["needs-human"]' clean)"
+  run STUB_THREADS=1 STUB_LINEAR_RAW='{"result":{"issue":{"identifier":"ENG-1","labels":[],"state":{"name":"'"$state"'"}}}}'
+  ok "a pending owner notification with a pending ticket label removal stays quiet on a needs-human $state ticket" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-1 --json' '$STUB_LOG'"
+done
 
-defaults; claims_reset
-claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalTicketPending":true,"ownerAskLabelPending":true,"ownerAskBlocker":"1 unresolved review thread(s)"}'
-open_prs "$(factory_pr '["needs-human"]' clean)"
-run STUB_THREADS=1 STUB_LINEAR_RAW='{"result":{"issue":{"identifier":"ENG-1","labels":[],"state":{"name":"Done"}}}}'
-ok "a pending owner label notification with a pending ticket label removal still wakes on a Done ticket" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+# bin/remediate.sh's finished-ticket report runs before it ever reaches the ask_owner retry, so a pending owner
+# label notification with a pending ticket label removal stays quiet on a Done or Canceled ticket too.
+for state in Done Canceled; do
+  defaults; claims_reset
+  claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalTicketPending":true,"ownerAskLabelPending":true,"ownerAskBlocker":"1 unresolved review thread(s)"}'
+  open_prs "$(factory_pr '["needs-human"]' clean)"
+  run STUB_THREADS=1 STUB_LINEAR_RAW='{"result":{"issue":{"identifier":"ENG-1","labels":[],"state":{"name":"'"$state"'"}}}}'
+  ok "a pending owner label notification with a pending ticket label removal stays quiet on a $state ticket" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+done
 
 defaults; claims_reset
 claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalPrPending":true,"factoryLabelRemovalPr":5,"factoryLabelRemovalPrs":[5,7]}'
@@ -948,6 +992,17 @@ printf '[]\n' > "$STUB_LINEAR_LABELS_FILE"
 run
 ok "an asked claim wakes when needs-human is gone from the ticket" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-28 --json' '$STUB_LOG'"
 
+# bin/remediate.sh's handback_check never resumes a Done or Canceled ticket even once needs-human is gone, so that
+# hand-back must not wake the sweep either.
+for state in Done Canceled; do
+  defaults; claims_reset
+  claim ENG-28 '{"issue":"ENG-28","repo":"acme/test-app","stage":"released","staleReviewPending":true,"ownerAskedAt":"2020-01-01T00:00:00Z","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
+  open_prs '[{"number":28,"headBranch":"factory/ENG-28","labels":[],"mergeable":"clean"}]'
+  printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-28.json"
+  run STUB_LINEAR_RAW='{"result":{"issue":{"identifier":"ENG-28","labels":[],"state":{"name":"'"$state"'"}}}}'
+  ok "a $state ticket with needs-human gone stays quiet instead of waking as a hand-back" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-28 --json' '$STUB_LOG'"
+done
+
 defaults; claims_reset
 claim ENG-29 '{"issue":"ENG-29","repo":"acme/test-app","stage":"released","staleReviewPending":true,"ownerAskedAt":"2020-01-01T00:00:00Z","stageStartedAt":"'"$(now)"'","updatedAt":"'"$(now)"'"}'
 open_prs '[{"number":29,"headBranch":"factory/ENG-29","labels":[],"mergeable":"clean"}]'
@@ -986,6 +1041,23 @@ open_prs '[{"number":25,"headBranch":"factory/ENG-25","labels":[],"mergeable":"c
 printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-25.json"
 run
 ok "a pending owner notification wakes the sweep so it can be retried" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+# Same notification, no needs-human pull request label: a Done or Canceled ticket stays quiet because
+# bin/remediate.sh's finished-ticket report runs before it ever reaches the ask_owner retry.
+for state in Done Canceled; do
+  defaults; claims_reset
+  claim ENG-25 '{"issue":"ENG-25","repo":"acme/test-app","stage":"released","ownerAskCommentPending":true,"stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'
+  open_prs '[{"number":25,"headBranch":"factory/ENG-25","labels":[],"mergeable":"clean"}]'
+  printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-25.json"
+  run STUB_LINEAR_RAW='{"result":{"issue":{"identifier":"ENG-25","labels":[],"state":{"name":"'"$state"'"}}}}'
+  ok "a pending owner notification stays quiet on a $state ticket" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-25 --json' '$STUB_LOG'"
+done
+defaults; claims_reset
+claim ENG-25 '{"issue":"ENG-25","repo":"acme/test-app","stage":"released","ownerAskCommentPending":true,"stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'
+open_prs '[{"number":25,"headBranch":"factory/ENG-25","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-25.json"
+run STUB_LINEAR_FAIL=1
+ok "a pending owner notification still wakes when the ticket state is unreadable" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
 
 defaults; claims_reset
 claim ENG-28 '{"issue":"ENG-28","repo":"acme/test-app","stage":"released","ownerAskCommentPending":true,"heldQuestions":["Which billing plan should apply?"],"stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'

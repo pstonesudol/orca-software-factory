@@ -8,7 +8,9 @@
 # hold or unanswered owner question taking precedence, the label is factory-added and the pull request is checked
 # like an unlabelled one. A pending owner notification is not proof the pull request label is factory-added (ask_owner
 # only adds the Linear ticket label), but still wakes the sweep on its own, even when a pending ticket label removal
-# record exists too, so the unfinished notification is retried.
+# record exists too, so the unfinished notification is retried, unless the Linear ticket is already Done or Canceled:
+# bin/remediate.sh's finished-ticket report runs before it ever reaches the ask_owner retry, so that state stays
+# quiet while an unreadable ticket state or a security label still let the notification wake the sweep.
 # A factory-parked needs-human pull request wakes only for blockers bin/remediate.sh acts on (conflict, unresolved
 # threads, changes-requested review or stale review/approval), not for being behind, an unknown merge state or failing
 # CI alone, and not for an old head. A factory-parked claim whose ticket is Done or Canceled stays quiet for a blocker
@@ -33,7 +35,8 @@
 # asks the session to report those, never to act on them, so waking on them would wake every sweep forever.
 # A claim left with the owner (ownerAskedAt set, or only the owner comment pending after the label was delivered) reads
 # the Linear ticket labels and wakes when the owner removed needs-human, while a ticket still carrying the label stays
-# quiet. An unreadable label read is not a hand-back and falls through to the remaining checks.
+# quiet. An unreadable label read is not a hand-back and falls through to the remaining checks, and neither is a Done
+# or Canceled ticket, since bin/remediate.sh's own hand-back check never resumes a finished ticket.
 # Exit codes: 0 = work exists, wake the AI. 1 = nothing to do (a normal skip). 2 = the precheck itself failed; the reason is printed on stderr.
 # An error never looks like "no work".
 # The automation runner has a minimal PATH, so add the places jq, gh and orca live (appended, so nothing already on PATH is overridden).
@@ -195,14 +198,24 @@ factory_parked_held() { # KEY CS NUM -> 0 when bin/remediate.sh would only repor
   owner_asked=$(jq -r '.ownerAskedAt // empty' "$cs" 2>/dev/null)
   check_pending_pr_target "$key" "$cs" "$num"
   [ "$TARGET_PR_HELD" = 1 ] && return 0
-  # An unfinished owner notification is retried before remediate reads the Linear labels, so let that wake through.
+  # An unfinished owner notification is retried before remediate reads the Linear labels, so let that wake through,
+  # unless the ticket is already Done or Canceled: bin/remediate.sh's finished-ticket report runs before it ever
+  # reaches the ask_owner retry, so a finished ticket falls through to the same terminal-state check below instead
+  # of returning here. An unreadable ticket state keeps waking so the notification delivery is retried.
   notify_pending=$(jq -r '
     ((.ownerAskLabelPending // false) == true or (.ownerAskCommentPending // false) == true)
     and (.onHold != true)
     and ((.ownerAskedAt // "") == "")
     and (((((.heldQuestions // []) | type) == "array") and (((.heldQuestions // []) | length) > 0) and ((.heldAnswer // "") == "")) | not)
   ' "$cs" 2>/dev/null) || notify_pending=false
-  [ "$notify_pending" = true ] && return 1
+  if [ "$notify_pending" = true ]; then
+    ensure_ticket_labels "$key"
+    if [ "$TICKET_LABELS_OK" != 1 ]; then return 1; fi
+    case "$TICKET_STATE" in
+      Done|Canceled) ;;
+      *) return 1;;
+    esac
+  fi
   ensure_ticket_labels "$key"
   [ "$TICKET_LABELS_OK" = 1 ] || return 0
   if printf '%s\n' "$TICKET_LABELS" | grep -qx 'security'; then return 0; fi
@@ -324,7 +337,20 @@ while IFS= read -r FACTORY_PROJECT; do
                   and (($s.heldQuestions // []) | length) > 0
                   and (($s.heldAnswer // "") == "")) | not)
         ' "$CS" 2>/dev/null) || OWNER_NOTIFY_PENDING=false
-        if [ "$OWNER_NOTIFY_PENDING" = true ]; then exit 0; fi
+        if [ "$OWNER_NOTIFY_PENDING" = true ]; then
+          # bin/remediate.sh's finished-ticket report runs before it ever reaches the ask_owner retry, so a Done or
+          # Canceled ticket must not wake every sweep for this notification either. An unreadable ticket state keeps
+          # waking so the notification delivery is retried, and a security ticket is not Done or Canceled so it still
+          # wakes below (remediate retries the notification regardless of a security label).
+          ensure_ticket_labels "$KEY"
+          if [ "$TICKET_LABELS_OK" != 1 ]; then
+            exit 0
+          fi
+          case "$TICKET_STATE" in
+            Done|Canceled) ;;
+            *) exit 0;;
+          esac
+        fi
         if [ "$PENDING_TICKET_ONLY" != true ]; then
           i=$((i+1)); continue
         fi
@@ -450,12 +476,35 @@ while IFS= read -r FACTORY_PROJECT; do
             if [ -n "$ASK_AT" ] || { [ "$ASK_LP" = false ] && [ "$ASK_CP" = true ]; }; then
               ensure_ticket_labels "$KEY"
               # Only a readable labels array with needs-human gone is a hand-back; held stays with the owner, and
-              # unreadable, missing or non-array labels fall through to the remaining checks.
-              if [ "$TICKET_LABELS_OK" = 1 ] && ! printf '%s\n' "$TICKET_LABELS" | grep -qx 'needs-human'; then exit 0; fi
+              # unreadable, missing or non-array labels fall through to the remaining checks. bin/remediate.sh's
+              # handback_check never resumes a Done or Canceled ticket even once needs-human is gone, so that state
+              # must not wake the sweep either.
+              if [ "$TICKET_LABELS_OK" = 1 ] && ! printf '%s\n' "$TICKET_LABELS" | grep -qx 'needs-human'; then
+                case "$TICKET_STATE" in
+                  Done|Canceled) ;;
+                  *) exit 0;;
+                esac
+              fi
             fi
             if [ -z "$ASK_AT" ]; then
-              if [ "$ASK_LP" = true ] || [ "$ASK_CP" = true ]; then exit 0; fi
-              if [ "$(jq -r '.staleReviewPending // false' "$CS" 2>"$ERRF")" = true ]; then exit 0; fi
+              if [ "$ASK_LP" = true ] || [ "$ASK_CP" = true ]; then
+                # Same finished-ticket gate as the needs-human OWNER_NOTIFY_PENDING check: bin/remediate.sh's report
+                # runs before the ask_owner retry, so a Done or Canceled ticket stays quiet while an unreadable
+                # state keeps waking so the notification is retried.
+                ensure_ticket_labels "$KEY"
+                if [ "$TICKET_LABELS_OK" != 1 ]; then
+                  exit 0
+                fi
+                case "$TICKET_STATE" in
+                  Done|Canceled) ;;
+                  *) exit 0;;
+                esac
+              fi
+              if [ "$(jq -r '.staleReviewPending // false' "$CS" 2>"$ERRF")" = true ]; then
+                # Same factory_parked_held gate as the changes-requested-review check just below: a Done or Canceled
+                # ticket means bin/remediate.sh only reports "ticket is Done" and leaves the stale marker alone.
+                if [ -z "$CS" ] || ! factory_parked_held "$KEY" "$CS" "$NUM"; then exit 0; fi
+              fi
               REVS=$(cr_latest_reviews "$REPO" "$NUM" 2>"$ERRF"); RC=$?
               [ $RC -eq 0 ] || { MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cr_latest_reviews failed for $REPO#$NUM (exit $RC): $MSG"; }
               if [ -n "$REVS" ] && [ "$REVS" != "[]" ]; then
