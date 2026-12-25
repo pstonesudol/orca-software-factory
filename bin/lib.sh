@@ -566,6 +566,28 @@ stage_role() {
     fix) echo pr-maintenance;;
   esac
 }
+# stage_model_field STAGE: claim field that records the model a stage worker started with (empty for other stages).
+stage_model_field() {
+  case $1 in
+    dev) echo devModel;;
+    qa) echo qaModel;;
+    architect) echo architectModel;;
+  esac
+}
+# builtin_model_family MODEL: built-in scoring model family (empty when unknown; never guessed).
+builtin_model_family() {
+  case $1 in
+    claude-agent/*|claude/*|claude-*) echo claude;;
+    opencode-go/deepseek*|deepseek*) echo deepseek;;
+  esac
+}
+# builtin_judge_for FAMILY: built-in default judge model for a builder family (empty when none).
+builtin_judge_for() {
+  case $1 in
+    deepseek) echo claude-agent/claude-sonnet-5;;
+    claude) echo opencode-go/deepseek-v4.1-flash;;
+  esac
+}
 # worker_agent_args MODEL: worker-start agent and model flags, one word per line.
 # claude/<model> runs in Claude Code with the prefix stripped; every other id uses OpenCode.
 worker_agent_args() {
