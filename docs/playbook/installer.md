@@ -16,10 +16,11 @@ A PR ticket must be linked to the PR: the PR URL must appear in the Linear issue
 The installer records the approved head SHA in state/install-approvals/<TICKET>.json and refuses when the PR or commit head SHA differs from that record or when the same ticket is reused for a different PR or commit.
 
 Runbook and checklist:
-1. Safety gate: take the atomic state/locks/install lock for the whole install and refuse while bin/claimctl.sh active all reports any implementation or idea claim, or while bin/lock.sh show merge-queue, bin/lock.sh show e2e or any held per-PR lock under state/locks/pr-* reports a lock.
+1. Safety gate: take the atomic state/locks/install lock for the whole install and refuse while bin/claimctl.sh active all reports any implementation or idea claim, or while bin/lock.sh show reports a held lock for e2e, any per-repository merge-queue-<slug> (or a legacy merge-queue) found under state/locks/merge-queue* or any per-PR lock under state/locks/pr-*.
+   The logical merge-queue name maps to this repository's merge-queue-<slug> lock, and the scan covers every merge-queue* directory so an install refuses while any repository is merging.
    Re-check claims and locks immediately before setup/init.sh upgrade.
    The install lock is released by an EXIT trap.
-   New pr-<N>, merge-queue, e2e, start-<slug>-<KEY> or capacity lock acquisitions refuse while the install lock is held, so another actor cannot start during the upgrade, checks or rollback.
+   New pr-<N>, merge-queue, merge-queue-<slug>, e2e, start-<slug>-<KEY> or capacity lock acquisitions refuse while the install lock is held, so another actor cannot start during the upgrade, checks or rollback.
    Never release another actor's claim or lock; wait until the factory is idle.
 2. Approval gate: confirm the owner added install-approved and removed install-approval-required on the install ticket, confirm the linked PR URL in the ticket's attachments, and confirm the recorded approved head SHA matches.
 3. Resolve the fix: for a PR, gh pr view and git fetch give the changed files.
