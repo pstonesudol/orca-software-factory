@@ -140,6 +140,8 @@ with open(ans_path, "r") as f:
     answers = [line.rstrip("\n") for line in f]
 pid, fd = pty.fork()
 if pid == 0:
+    if "CHILD_HOME" in os.environ:
+        os.environ["HOME"] = os.environ["CHILD_HOME"]
     os.execvp(cmd[0], cmd)
 buf = b""
 idx = 0
@@ -170,7 +172,8 @@ sys.exit(1)
 PY
 run_setup_pty() { # OUT ANSWERS_FILE ARGS...
   local out=$1 ans=$2; shift 2
-  ( cd "$T" && env HOME="$CASEHOME" python3 "$T/pty_run.py" "$out" "$ans" "$D/setup/setup.sh" --sf "$SFT" "$@" )
+  mkdir -p "$T/pyhome"
+  ( cd "$T" && env HOME="$T/pyhome" CHILD_HOME="$CASEHOME" python3 "$T/pty_run.py" "$out" "$ans" "$D/setup/setup.sh" --sf "$SFT" "$@" )
   echo $?
 }
 run_setup_file() { # OUT INPUT_FILE ARGS...
@@ -333,6 +336,38 @@ ok "no terminal without --yes does not prompt or wait" "! grep -q '\\[y/N\\]' '$
 rc=$(run_setup "$T/yes.out" --yes --offline)
 ok "no terminal with --yes fills the allowed missing file and exits 1" "[ $rc = 1 ] && cmp -s '$CASEHOME/.orca/bots/folder-3/SOUL.md' '$SFT/bots-rendered/developer/SOUL.md'"
 ok "no terminal with --yes still never replaces changed instructions and writes no backup" "grep -qx 'changed no terminal' '$CASEHOME/.orca/bots/folder-6/SOUL.md' && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1 && allowed_calls && policy_same"
+
+echo "--- labels check again and skip for now on a pseudo terminal"
+new_home labelrecheck; write_labels ENG agent-ready; write_all_bots; all_folders id-lead
+printf 'y\nn\n' > "$T/labelrecheck.ans"
+rc=$(run_setup_pty "$T/labelrecheck.out" "$T/labelrecheck.ans" --offline)
+ok "labels check again asks again and re-reads the labels before skipping" "[ $rc = 1 ] && grep -q '^1\\. Labels: not done' '$T/labelrecheck.out' && [ \"\$(grep -c 'check again now (y) or skip for now' '$T/labelrecheck.out')\" -ge 2 ] && [ \"\$(grep -c '^orca linear team labels --team ENG --json$' '$STUB_LOG')\" = 2 ]"
+new_home labelskip; write_labels ENG agent-ready; write_all_bots; all_folders id-lead
+tree_stat "$CASEHOME" > "$T/labelskip.before"
+printf 'n\n' > "$T/labelskip.ans"
+rc=$(run_setup_pty "$T/labelskip.out" "$T/labelskip.ans" --offline)
+tree_stat "$CASEHOME" > "$T/labelskip.after"
+ok "labels skip for now asks once, reads once and changes nothing" "[ $rc = 1 ] && grep -q '^1\\. Labels: not done' '$T/labelskip.out' && [ \"\$(grep -c 'check again now (y) or skip for now' '$T/labelskip.out')\" = 1 ] && [ \"\$(grep -c '^orca linear team labels --team ENG --json$' '$STUB_LOG')\" = 1 ] && cmp -s '$T/labelskip.before' '$T/labelskip.after'"
+
+echo "--- bots check again and skip for now on a pseudo terminal"
+new_home botrecheck; write_all_labels; make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[0]}" "${BOT_SPECS[1]}" "${BOT_SPECS[2]}" "${BOT_SPECS[3]}" "${BOT_SPECS[4]}" "${BOT_SPECS[5]}" "${BOT_SPECS[6]}" "${BOT_SPECS[7]}" "${BOT_SPECS[8]}"
+for i in 0 1 2 3 4 5 6 7 8; do
+  make_folder "folder-$i" "${BOT_SPECS[$i]%%|*}"
+  if [ "$i" = 1 ]; then copy_soul "folder-$i" "${ROLE_SLUGS[$i]}" id-lead; else copy_soul "folder-$i" "${ROLE_SLUGS[$i]}"; fi
+done
+printf 'y\nn\n' > "$T/botrecheck.ans"
+rc=$(run_setup_pty "$T/botrecheck.out" "$T/botrecheck.ans" --offline)
+ok "bots check again asks again and re-reads the bot list before skipping" "[ $rc = 1 ] && grep -q '^2\\. Bots: not done' '$T/botrecheck.out' && grep -q 'Installer' '$T/botrecheck.out' && [ \"\$(grep -c 'check again now (y) or skip for now' '$T/botrecheck.out')\" -ge 2 ] && [ \"\$(grep -c '^orca bot list --json$' '$STUB_LOG')\" = 2 ]"
+new_home botsskip; write_all_labels; make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[0]}" "${BOT_SPECS[1]}" "${BOT_SPECS[2]}" "${BOT_SPECS[3]}" "${BOT_SPECS[4]}" "${BOT_SPECS[5]}" "${BOT_SPECS[6]}" "${BOT_SPECS[7]}" "${BOT_SPECS[8]}"
+for i in 0 1 2 3 4 5 6 7 8; do
+  make_folder "folder-$i" "${BOT_SPECS[$i]%%|*}"
+  if [ "$i" = 1 ]; then copy_soul "folder-$i" "${ROLE_SLUGS[$i]}" id-lead; else copy_soul "folder-$i" "${ROLE_SLUGS[$i]}"; fi
+done
+tree_stat "$CASEHOME" > "$T/botsskip.before"
+printf 'n\n' > "$T/botsskip.ans"
+rc=$(run_setup_pty "$T/botsskip.out" "$T/botsskip.ans" --offline)
+tree_stat "$CASEHOME" > "$T/botsskip.after"
+ok "bots skip for now asks once, reads once and changes nothing" "[ $rc = 1 ] && grep -q '^2\\. Bots: not done' '$T/botsskip.out' && [ \"\$(grep -c 'check again now (y) or skip for now' '$T/botsskip.out')\" = 1 ] && [ \"\$(grep -c '^orca bot list --json$' '$STUB_LOG')\" = 1 ] && cmp -s '$T/botsskip.before' '$T/botsskip.after'"
 
 echo "--- unreadable reads"
 new_home unreadable; write_all_labels; write_all_bots; all_folders id-lead
