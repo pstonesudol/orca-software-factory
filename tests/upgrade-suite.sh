@@ -319,10 +319,15 @@ fresh h18
 install
 append_line bin/merge.sh '# TEMPLATE LOCK CHANGE' "template lock change"
 cp "$SFT/bin/merge.sh" "$T/merge18.before"
-"$SFT/bin/lock.sh" acquire merge-queue blocker 90 || exit 2
+FACTORY_PROJECT="Test App" "$SFT/bin/lock.sh" acquire merge-queue blocker 90 || exit 2
 upgrade >"$T/u18a" 2>&1; rc=$?
-ok "a held merge-queue lock blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18a' && grep -q 'merge-queue' '$T/u18a'"
-"$SFT/bin/lock.sh" release merge-queue blocker
+ok "a held merge-queue lock blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18a' && grep -q 'merge-queue-test-app' '$T/u18a'"
+FACTORY_PROJECT="Test App" "$SFT/bin/lock.sh" release merge-queue blocker
+mkdir -p "$SFT/state/locks/merge-queue"
+printf '{"owner":"blocker","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/state/locks/merge-queue/owner.json"
+upgrade >"$T/u18legacy" 2>&1; rc=$?
+ok "a held bare legacy merge-queue lock directory blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18legacy' && grep -q 'merge-queue' '$T/u18legacy'"
+rm -rf "$SFT/state/locks/merge-queue"
 "$SFT/bin/lock.sh" acquire e2e blocker 90 || exit 2
 upgrade >"$T/u18b" 2>&1; rc=$?
 ok "a held e2e lock blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18b' && grep -q 'e2e' '$T/u18b'"
@@ -501,11 +506,11 @@ mkdir -p "$T/hb6-alt"
 base env SF_TARGET="$T/hb6-alt" "$T/template/setup/init.sh" </dev/null >"$T/hb6-install.log" 2>&1 || { cat "$T/hb6-install.log" >&2; exit 2; }
 ALTSFT="$T/hb6-alt"
 append_line bin/merge.sh '# TEMPLATE ALT TARGET CHANGE' "template alt target change"
-FACTORY_SF="$ALTSFT" "$ALTSFT/bin/lock.sh" acquire merge-queue blocker 90 || exit 2
+FACTORY_PROJECT="Test App" FACTORY_SF="$ALTSFT" "$ALTSFT/bin/lock.sh" acquire merge-queue blocker 90 || exit 2
 env SF_TARGET="$ALTSFT" "$T/template/setup/init.sh" upgrade </dev/null >"$T/ub6" 2>&1; rc=$?
-ok "standalone upgrade finds a held lock in the SF_TARGET installation" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/ub6' && grep -q 'merge-queue' '$T/ub6'"
+ok "standalone upgrade finds a held lock in the SF_TARGET installation" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/ub6' && grep -q 'merge-queue-test-app' '$T/ub6'"
 ok "standalone upgrade lock operations do not touch the default HOME factory" "[ ! -d '$HOME/.orca/software-factory' ]"
-FACTORY_SF="$ALTSFT" "$ALTSFT/bin/lock.sh" release merge-queue blocker
+FACTORY_PROJECT="Test App" FACTORY_SF="$ALTSFT" "$ALTSFT/bin/lock.sh" release merge-queue blocker
 
 echo "--- scan restores the nullglob setting"
 mkdir -p "$T/empty-target"

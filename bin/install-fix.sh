@@ -7,8 +7,8 @@
 # PR (the PR URL appears in the Linear issue's attachments). The approved head SHA is recorded under
 # state/install-approvals/<TICKET>.json and a different head is refused.
 # Safety gate: holds the atomic state/locks/install lock for the whole install and refuses while any implementation or
-# idea claim is active, or while the merge-queue, e2e or any per-PR lock is held. Also re-checks claims and locks
-# immediately before setup/init.sh upgrade. claimctl.sh claim, the intake sweep and new pr-<N>, merge-queue, e2e,
+# idea claim is active, or while any merge-queue-<slug> (or legacy merge-queue), e2e or per-PR lock is held. Also re-checks claims and locks
+# immediately before setup/init.sh upgrade. claimctl.sh claim, the intake sweep and new pr-<N>, merge-queue, merge-queue-<slug>, e2e,
 # start-<slug>-<KEY> or capacity lock acquisitions refuse while the install lock is held, and an acquire re-checks
 # the install lock after creating its directory so it yields if an install started in between.
 # Approval gate: the Linear ticket must carry install-approved and must not carry install-approval-required.
@@ -104,18 +104,29 @@ safety_problem() {
     echo "active claim(s) present: $(printf '%s' "$active" | tr '\n' ' ')"
     return 0
   fi
-  for l in merge-queue e2e; do
+  if [ -x "$TARGET/bin/lock.sh" ]; then
+    if owner=$(FACTORY_SF="$TARGET" "$TARGET/bin/lock.sh" show e2e 2>/dev/null); then
+      echo "lock e2e is held by ${owner:-unknown}"
+      return 0
+    fi
+  elif [ -d "$TARGET/state/locks/e2e" ]; then
+    echo "lock e2e is held"
+    return 0
+  fi
+  shopt -s nullglob
+  for d in "$TARGET"/state/locks/merge-queue*; do
+    [ -d "$d" ] || continue
+    name=${d##*/}
     if [ -x "$TARGET/bin/lock.sh" ]; then
-      if owner=$(FACTORY_SF="$TARGET" "$TARGET/bin/lock.sh" show "$l" 2>/dev/null); then
-        echo "lock $l is held by ${owner:-unknown}"
+      if owner=$(FACTORY_SF="$TARGET" "$TARGET/bin/lock.sh" show "$name" 2>/dev/null); then
+        echo "lock $name is held by ${owner:-unknown}"
         return 0
       fi
-    elif [ -d "$TARGET/state/locks/$l" ]; then
-      echo "lock $l is held"
+    elif [ -d "$d" ]; then
+      echo "lock $name is held"
       return 0
     fi
   done
-  shopt -s nullglob
   for d in "$TARGET"/state/locks/pr-*; do
     [ -d "$d" ] || continue
     name=${d##*/}

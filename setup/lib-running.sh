@@ -118,10 +118,13 @@ scan_running_work() { # TARGET
       fi
     done < <(find "$target/state/claims" -type f -name state.json -print 2>/dev/null | sort)
   fi
-  for l in merge-queue e2e; do
-    if _scan_lock_held "$target" "$l"; then names+="$l"$'\n'; fi
-  done
+  if _scan_lock_held "$target" e2e; then names+="e2e"$'\n'; fi
   shopt -s nullglob
+  for d in "$target"/state/locks/merge-queue*; do
+    [ -d "$d" ] || continue
+    name=${d##*/}
+    if _scan_lock_held "$target" "$name"; then names+="$name"$'\n'; fi
+  done
   for d in "$target"/state/locks/pr-*; do
     [ -d "$d" ] || continue
     name=${d##*/}

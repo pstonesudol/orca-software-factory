@@ -636,6 +636,12 @@ start_outcome_note() {
 lock_dir() {
   if [[ "$1" =~ ^pr-[0-9]+$ ]]; then
     printf '%s/pr-%s-%s\n' "$LOCKS" "$PROJECT_SLUG" "${1#pr-}"
+  elif [ "$1" = merge-queue ]; then
+    if [ -z "${PROJECT_SLUG:-}" ]; then
+      echo "Set FACTORY_PROJECT to select the repository for the merge-queue lock" >&2
+      return 2
+    fi
+    printf '%s/merge-queue-%s\n' "$LOCKS" "$PROJECT_SLUG"
   else
     printf '%s/%s\n' "$LOCKS" "$1"
   fi
@@ -679,7 +685,7 @@ claim_summary_sweep() {
   exit "$rc"
 }
 case "${0##*/}" in
-  lock.sh) [[ "${2:-}" =~ ^pr-[0-9]+$ ]] || return 0;; # Global locks need no project.
+  lock.sh) [[ "${2:-}" =~ ^(pr-[0-9]+|merge-queue)$ ]] || return 0;; # Only per-repository locks need a project.
   approvals.sh|release-holds.sh|recover.sh|watchdog.sh|remediate.sh|idea-list.sh) sweep_projects "$@";;
   cleanup.sh)
     for _sf_arg in "$@"; do

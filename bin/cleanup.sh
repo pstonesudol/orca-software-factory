@@ -519,6 +519,7 @@ idle_dispatch_due() { # KEY DISPATCH
   [ -n "$STAGE" ] || return 1
   PR=$(jq -r '.prNumber // empty | select(type=="number")' "$F" 2>/dev/null)
   if [[ "$PR" =~ ^[0-9]+$ ]] && "$LOCK_BIN" show "pr-$PR" >/dev/null 2>&1; then return 1; fi
+  # The sweep selects a project, so this show checks this repository's merge-queue-<slug> lock.
   OWNER=$("$LOCK_BIN" show merge-queue 2>/dev/null) || OWNER=""
   case "$OWNER" in merge-"$K"-pr*) return 1;; esac
   RWU=$(jq -r '.reviewWaitUntil // empty' "$F" 2>/dev/null)

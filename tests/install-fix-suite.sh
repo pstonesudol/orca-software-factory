@@ -149,8 +149,13 @@ reset_home
 mkdir -p "$SFT/state/locks/merge-queue"
 printf '{"owner":"tester","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/state/locks/merge-queue/owner.json"
 run_install 1; rc=$?
-ok "refuses while the merge-queue lock is held" "[ $rc != 0 ] && grep -q 'lock merge-queue is held' '$T/err' && ! ls -d '$SFT'/backups/install-* >/dev/null 2>&1"
+ok "refuses while the legacy merge-queue lock is held" "[ $rc != 0 ] && grep -q 'lock merge-queue is held' '$T/err' && ! ls -d '$SFT'/backups/install-* >/dev/null 2>&1"
 rm -rf "$SFT/state/locks/merge-queue"
+mkdir -p "$SFT/state/locks/merge-queue-test-app"
+printf '{"owner":"tester","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/state/locks/merge-queue-test-app/owner.json"
+run_install 1; rc=$?
+ok "refuses while the per-repository merge-queue-test-app lock is held" "[ $rc != 0 ] && grep -q 'lock merge-queue-test-app is held' '$T/err' && ! ls -d '$SFT'/backups/install-* >/dev/null 2>&1"
+rm -rf "$SFT/state/locks/merge-queue-test-app"
 mkdir -p "$SFT/state/locks/e2e"
 printf '{"owner":"tester","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/state/locks/e2e/owner.json"
 run_install 1; rc=$?
@@ -233,7 +238,7 @@ ok "per-PR lock acquisition refuses while the install lock is held" "[ $rc = 1 ]
 rc=0; "$SFT/bin/lock.sh" acquire e2e e2e-actor > "$T/lockout" 2> "$T/lockerr" || rc=$?
 ok "e2e lock acquisition refuses while the install lock is held" "[ $rc = 1 ] && [ ! -d '$SFT/state/locks/e2e' ]"
 rc=0; "$SFT/bin/lock.sh" acquire merge-queue merge-actor > "$T/lockout" 2> "$T/lockerr" || rc=$?
-ok "merge-queue lock acquisition refuses while the install lock is held" "[ $rc = 1 ] && [ ! -d '$SFT/state/locks/merge-queue' ]"
+ok "merge-queue lock acquisition refuses while the install lock is held" "[ $rc = 1 ] && [ ! -d '$SFT/state/locks/merge-queue-test-app' ]"
 rc=0; "$SFT/bin/lock.sh" with e2e 0 -- touch "$T/should-not-run" > "$T/without" 2> "$T/witherr" || rc=$?
 ok "with-lock e2e does not run its command while the install lock is held" "[ $rc = 75 ] && [ ! -e '$T/should-not-run' ]"
 rm -rf "$SFT/state/locks/install"

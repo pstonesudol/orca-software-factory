@@ -152,7 +152,7 @@ reset_fixtures() {
   rm -rf "$STUB_CTRL/worker-show" "$STUB_CTRL/worker-stop" "$STUB_CTRL/worker-release" 2>/dev/null
   rm -f "$STUB_CTRL/list_fail" "$STUB_CTRL/open_list_fail" "$STUB_CTRL/rm_fail" "$STUB_CTRL/linear_fail" "$STUB_CTRL/open.json" 2>/dev/null
   for d in "$SF/state/claims/test-app"/*; do [ -e "$d" ] && rm -rf "$d"; done
-  for d in "$SF/state/locks"/pr-* "$SF/state/locks/merge-queue"; do [ -e "$d" ] && rm -rf "$d"; done
+  for d in "$SF/state/locks"/pr-* "$SF/state/locks/merge-queue-test-app"; do [ -e "$d" ] && rm -rf "$d"; done
   : > "$STUB_LOG"
   : > "$SF/logs/factory.jsonl"
 }

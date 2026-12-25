@@ -5,10 +5,14 @@
 # lock.sh show NAME [MAX_AGE_MIN]   print owner, exit 0 if held and not stale, 1 otherwise
 # lock.sh with NAME MAX_WAIT_MIN -- COMMAND...   run COMMAND while holding the lock (waits up to MAX_WAIT_MIN)
 # Locks are directories under state/locks; a lock older than MAX_AGE_MIN (default 90) is stale and is taken over.
-# While the install lock is held, acquiring a pr-<N>, merge-queue, e2e, start-<slug>-<KEY> or capacity lock refuses
+# The logical merge-queue lock is per repository (state/locks/merge-queue-<slug>), so each repository merges on its own
+# while one merge at a time still holds within a repository. An upgrade keeps honouring an old shared
+# state/locks/merge-queue directory: a held one refuses every repository, and an in-flight old holder can still refresh and release it.
+# While the install lock is held, acquiring a pr-<N>, merge-queue or merge-queue-<slug>, e2e, start-<slug>-<KEY> or capacity lock refuses
 # and re-checks after creating its directory, releasing it if an install started in between, so no new lock holder starts during an installation.
 . "$(dirname "$0")/lib.sh"
-LOCK_DIR=$(lock_dir "$2")
+LOCK_DIR=$(lock_dir "$2") || exit 2
+LEGACY_MERGE_DIR="$LOCKS/merge-queue"
 ACQUIRE_GRACE_SEC=${ACQUIRE_GRACE_SEC:-10}
 # Write owner.json via a temp file in the same directory and mv it into place, so a
 # concurrent reader only ever sees it missing or complete, never truncated/empty.
@@ -27,11 +31,30 @@ ownerless_within_grace() { # DIR
   local mtime; mtime=$(date -r "$1" +%s 2>/dev/null) || return 1
   [ $(( $(now_epoch) - mtime )) -lt "$ACQUIRE_GRACE_SEC" ]
 }
-# The install lock excludes new pr-<N>, merge-queue, e2e, worker start and capacity holders for its whole critical section, not only at a scan.
+# lock_check DIR MAX_AGE_MIN: classify a lock directory with the same rules as show. Returns 0 when held and
+# fresh, 2 when stale by owner since (LOCK_CHECK_AGE minutes old), 3 when ownerless after the grace period,
+# and 1 when the directory is absent.
+lock_check() { # DIR MAX_AGE_MIN
+  local d=$1 max=${2:-90} since age
+  LOCK_CHECK_AGE=""
+  [ -d "$d" ] || return 1
+  if [ -f "$d/owner.json" ]; then
+    since=$(jq -r .since "$d/owner.json" 2>/dev/null)
+    if [ -n "$since" ] && [ "$since" != null ]; then
+      age=$(( ( $(now_epoch) - $(iso_to_epoch "$since") ) / 60 ))
+      if [ "$age" -lt "$max" ]; then return 0; fi
+      LOCK_CHECK_AGE=$age
+      return 2
+    fi
+  fi
+  ownerless_within_grace "$d" && return 0
+  return 3
+}
+# The install lock excludes new pr-<N>, merge-queue and merge-queue-<slug>, e2e, worker start and capacity holders for its whole critical section, not only at a scan.
 blocked_by_install() { # NAME
   case "$1" in
     install) return 1;;
-    pr-*|merge-queue|e2e|start-*|capacity) ;;
+    pr-*|merge-queue|merge-queue-*|e2e|start-*|capacity) ;;
     *) return 1;;
   esac
   local LOCK_DIR
@@ -41,6 +64,14 @@ blocked_by_install() { # NAME
 acquire() { # NAME OWNER MAXAGE
   local d="$LOCK_DIR" max=${3:-90} name="$1" owner="$2"
   blocked_by_install "$name" && return 1
+  if [ "$name" = merge-queue ]; then
+    lock_check "$LEGACY_MERGE_DIR" "$max"
+    case $? in
+      0) return 1;;
+      2) rm -rf "$LEGACY_MERGE_DIR"; log "" lock "stale lock merge-queue (age ${LOCK_CHECK_AGE}m) taken over by $owner";;
+      3) rm -rf "$LEGACY_MERGE_DIR"; log "" lock "stale ownerless lock merge-queue taken over by $owner";;
+    esac
+  fi
   if mkdir_lock "$d"; then
     write_owner "$d" "$owner" || return 1
   else
@@ -72,6 +103,7 @@ acquire() { # NAME OWNER MAXAGE
 }
 show() { # NAME MAX_AGE_MIN  print owner, exit 0 if held and not stale
   local d="$LOCK_DIR" max=${2:-90} since age
+  if [ "$1" = merge-queue ] && [ ! -d "$d" ] && [ -d "$LEGACY_MERGE_DIR" ]; then d="$LEGACY_MERGE_DIR"; fi
   [ -d "$d" ] || return 1
   if [ -f "$d/owner.json" ]; then
     since=$(jq -r .since "$d/owner.json" 2>/dev/null)
@@ -87,17 +119,21 @@ show() { # NAME MAX_AGE_MIN  print owner, exit 0 if held and not stale
   echo "unknown"; return 0
 }
 release() { # NAME [OWNER]
-  [ -d "$LOCK_DIR" ] || return 0
+  local d="$LOCK_DIR"
+  if [ "$1" = merge-queue ] && [ ! -d "$d" ] && [ -d "$LEGACY_MERGE_DIR" ]; then d="$LEGACY_MERGE_DIR"; fi
+  [ -d "$d" ] || return 0
   if [ -n "${2:-}" ]; then
-    [ "$(jq -r .owner "$LOCK_DIR/owner.json" 2>/dev/null)" = "$2" ] || return 1
+    [ "$(jq -r .owner "$d/owner.json" 2>/dev/null)" = "$2" ] || return 1
   fi
-  rm -rf "$LOCK_DIR"
+  rm -rf "$d"
 }
 refresh() { # NAME OWNER
+  local d="$LOCK_DIR"
   [ -n "${2:-}" ] || return 1
-  [ -d "$LOCK_DIR" ] || return 1
-  [ "$(jq -r .owner "$LOCK_DIR/owner.json" 2>/dev/null)" = "$2" ] || return 1
-  write_owner "$LOCK_DIR" "$2"
+  if [ "$1" = merge-queue ] && [ ! -d "$d" ] && [ -d "$LEGACY_MERGE_DIR" ]; then d="$LEGACY_MERGE_DIR"; fi
+  [ -d "$d" ] || return 1
+  [ "$(jq -r .owner "$d/owner.json" 2>/dev/null)" = "$2" ] || return 1
+  write_owner "$d" "$2"
 }
 case $1 in
  acquire) acquire "$2" "$3" "$4";;
