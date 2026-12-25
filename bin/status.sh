@@ -43,13 +43,14 @@ done
 [ "$JSON" = 1 ] || { usage >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || { echo "status.sh: jq is not installed" >&2; exit 1; }
 
+STATUS_DIR=${0%/*}
+[ "$STATUS_DIR" != "$0" ] || STATUS_DIR=.
 REMOTE_JSON=false
 [ "$REMOTE" = 1 ] && REMOTE_JSON=true
 forge_load_failed=0
 if [ "$REMOTE" = 1 ]; then
   export FORGE_READONLY=1
   FORGE=github
-  STATUS_DIR=$(dirname "$0")
   if [ -r "$STATUS_DIR/forge.sh" ]; then
     . "$STATUS_DIR/forge.sh" 2>/dev/null || forge_load_failed=1
   else
@@ -790,6 +791,222 @@ orca_failed_json=false
 sweeps_available_json=false
 [ "$sweeps_available" = 1 ] && sweeps_available_json=true
 
+# mergeLine: read the merge queue and the merge-queue lock holder without writing anything.
+# Rows carry status, issue, repository, pr, waitingSince and an internal _waitingFallback flag.
+# The final jq assigns place from row order and fills a missing repository and claim time.
+_merge_line_turn_ready() { # PR
+  local pr=$1 f="$SF/state/merge-queue/turns" out
+  [ -f "$f" ] && [ -r "$f" ] || return 0
+  out=$(jq -R -s -r --argjson pr "$pr" '
+    def TS: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$";
+    split("\n") | map(select(length > 0)) as $lines
+    | if ($lines | length) == 0 then empty
+      elif ($lines | all(. as $l | try ((fromjson) as $t
+          | ($t | type) == "object" and ($t.seq | type) == "number"
+            and ($t.id | type) == "string" and ($t.pr | type) == "number"
+            and ($t.readySince | type) == "string" and ($t.readySince | test(TS)))
+          catch false) | not)
+      then empty
+      else
+        [ $lines[] | fromjson
+          | select(.pr == $pr and (.id | endswith("-" + ($pr | tostring)))) ]
+        | sort_by(.seq) | if length == 0 then empty else (last | .readySince) end
+      end
+  ' "$f" 2>/dev/null) || out=""
+  printf '%s\n' "$out"
+}
+
+# Returns 0 on success (sets merge_line_json), 2 when the holder changed and the read must
+# start over, 3 when an entry is malformed or liveness is unknown, and 1 for another failure.
+_merge_line_attempt() {
+  local qdir="$SF/state/merge-queue"
+  local holder_json holder_rc before_key after_json after_rc
+  holder_json=$(mq_lock_holder 2>/dev/null)
+  holder_rc=$?
+  if [ "$holder_rc" = 2 ] || { [ "$holder_rc" != 0 ] && [ "$holder_rc" != 1 ]; }; then
+    return 1
+  fi
+  before_key="$holder_rc|$holder_json"
+
+  local e_id e_key e_pr e_pid e_status e_ready
+  e_id=(); e_key=(); e_pr=(); e_pid=(); e_status=(); e_ready=()
+  local f id json parsed vkey vpr vpid vstatus vready
+  if [ -e "$qdir" ]; then
+    if [ ! -d "$qdir" ] || [ ! -r "$qdir" ] || [ ! -x "$qdir" ]; then return 1; fi
+    for f in "$qdir"/*.json; do
+      [ -e "$f" ] || continue
+      id=${f##*/}
+      id=${id%.json}
+      if [ ! -r "$f" ]; then
+        [ -e "$f" ] || continue
+        return 3
+      fi
+      json=$(cat "$f" 2>/dev/null) || { [ -e "$f" ] || continue; return 3; }
+      if ! parsed=$(printf '%s' "$json" | jq -re --arg id "$id" '
+        def TS: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$";
+        def KEY_RE: "^[A-Za-z0-9]+-[0-9]+$";
+        def SLUG: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$";
+        if type != "object" then error("entry")
+        elif ((.id | type) != "string") or (.id != $id) then error("id")
+        elif ((.key | type) != "string") or (.key | test(KEY_RE) | not) then error("key")
+        elif ((.pr | type) != "number") or (.pr != (.pr | floor)) or (.pr < 1) then error("pr")
+        elif ((.pid | type) != "number") or (.pid != (.pid | floor)) or (.pid < 1) then error("pid")
+        elif ((.status | type) != "string") or (.status != "waiting" and .status != "merging") then error("status")
+        elif ((.pr | tostring) as $prs
+              | ((.id | endswith("-" + $prs)) | not)
+                or ((.id | length) <= (($prs | length) + 1))
+                or ((.id[0 : ((.id | length) - ($prs | length) - 1)] | test(SLUG)) | not))
+          then error("id")
+        else
+          [
+            .key,
+            (.pr | tostring),
+            (.pid | tostring),
+            .status,
+            (if ((.readySince | type) == "string") and (.readySince | test(TS)) then .readySince else "-" end)
+          ] | @tsv
+        end
+      ' 2>/dev/null); then
+        [ -e "$f" ] || continue
+        return 3
+      fi
+      IFS=$'\t' read -r vkey vpr vpid vstatus vready <<< "$parsed"
+      [ "$vready" = "-" ] && vready=""
+      e_id+=("$id")
+      e_key+=("$vkey")
+      e_pr+=("$vpr")
+      e_pid+=("$vpid")
+      e_status+=("$vstatus")
+      e_ready+=("$vready")
+    done
+  fi
+
+  local h_issue="" h_pr="" h_pid="" holder_active=0 holder_idx=-1 h_alive_rc
+  if [ "$holder_rc" = 0 ]; then
+    h_issue=$(printf '%s' "$holder_json" | jq -r '.issue // empty' 2>/dev/null) || h_issue=""
+    h_pr=$(printf '%s' "$holder_json" | jq -r '.pr // empty' 2>/dev/null) || h_pr=""
+    h_pid=$(printf '%s' "$holder_json" | jq -r '.pid // empty' 2>/dev/null) || h_pid=""
+    if ! [[ "$h_pr" =~ ^[0-9]+$ ]] || ! [[ "$h_pid" =~ ^[1-9][0-9]*$ ]] || [ -z "$h_issue" ]; then
+      return 1
+    fi
+    _mq_process_alive "$h_pid" "$h_issue" "$h_pr"
+    h_alive_rc=$?
+    if [ "$h_alive_rc" = 2 ]; then return 3; fi
+    if [ "$h_alive_rc" = 0 ]; then holder_active=1; fi
+  fi
+
+  local i
+  if [ "$holder_active" = 1 ]; then
+    for ((i = 0; i < ${#e_id[@]}; i++)); do
+      if [ "${e_key[$i]}" = "$h_issue" ] && [ "${e_pr[$i]}" = "$h_pr" ] && [ "${e_pid[$i]}" = "$h_pid" ]; then
+        holder_idx=$i
+        break
+      fi
+    done
+  fi
+
+  local order_ids alive_rc
+  order_ids=()
+  for ((i = 0; i < ${#e_id[@]}; i++)); do
+    [ "${e_status[$i]}" = "waiting" ] || continue
+    if [ "$holder_active" = 1 ] && [ "$i" = "$holder_idx" ]; then continue; fi
+    mq_entry_alive "${e_id[$i]}" 2>/dev/null
+    alive_rc=$?
+    if [ "$alive_rc" = 2 ]; then
+      [ -e "$qdir/${e_id[$i]}.json" ] || continue
+      return 3
+    fi
+    [ "$alive_rc" = 0 ] && order_ids+=("${e_id[$i]}")
+  done
+
+  local ordered=""
+  if [ ${#order_ids[@]} -gt 0 ]; then
+    ordered=$(mq_order "${order_ids[@]}" 2>/dev/null) || return 3
+  fi
+
+  local rows=() row ready repo fallback sidx
+  if [ "$holder_active" = 1 ]; then
+    fallback=false
+    if [ "$holder_idx" -ge 0 ]; then
+      ready=${e_ready[$holder_idx]}
+      repo="${e_id[$holder_idx]%-$h_pr}"
+    else
+      ready=$(_merge_line_turn_ready "$h_pr")
+      [ -n "$ready" ] || fallback=true
+      repo=""
+    fi
+    row=$(jq -cn --arg status "merging" --arg issue "$h_issue" --arg repository "$repo" \
+      --argjson pr "$h_pr" --arg ready "$ready" --argjson fallback "$fallback" '
+      {status: $status, issue: $issue,
+       repository: (if $repository == "" then null else $repository end),
+       pr: $pr, waitingSince: (if $ready == "" then null else $ready end),
+       _waitingFallback: $fallback}
+    ' 2>/dev/null) || return 1
+    rows+=("$row")
+  fi
+
+  local wid
+  while IFS= read -r wid; do
+    [ -n "$wid" ] || continue
+    sidx=-1
+    for ((i = 0; i < ${#e_id[@]}; i++)); do
+      if [ "${e_id[$i]}" = "$wid" ]; then sidx=$i; break; fi
+    done
+    [ "$sidx" -ge 0 ] || return 3
+    ready=${e_ready[$sidx]}
+    repo="${wid%-${e_pr[$sidx]}}"
+    row=$(jq -cn --arg status "waiting" --arg issue "${e_key[$sidx]}" --arg repository "$repo" \
+      --argjson pr "${e_pr[$sidx]}" --arg ready "$ready" '
+      {status: $status, issue: $issue, repository: $repository,
+       pr: $pr, waitingSince: (if $ready == "" then null else $ready end),
+       _waitingFallback: false}
+    ' 2>/dev/null) || return 1
+    rows+=("$row")
+  done <<< "$ordered"
+
+  after_json=$(mq_lock_holder 2>/dev/null)
+  after_rc=$?
+  if [ "$after_rc" = 2 ] || { [ "$after_rc" != 0 ] && [ "$after_rc" != 1 ]; }; then
+    return 1
+  fi
+  if [ "$after_rc|$after_json" != "$before_key" ]; then return 2; fi
+
+  if [ ${#rows[@]} -eq 0 ]; then
+    merge_line_json="[]"
+  else
+    merge_line_json=$(printf '%s\n' "${rows[@]}" | jq -sc '.' 2>/dev/null) || return 1
+  fi
+  return 0
+}
+
+merge_line_json="null"
+if [ -r "$STATUS_DIR/merge-queue.sh" ]; then
+  POL="$POLICY_FILE"
+  export POL
+  export SF
+  export FACTORY_READONLY=1
+  if . "$STATUS_DIR/merge-queue.sh" 2>/dev/null; then
+    ml_attempt=0
+    ml_malformed_retries=0
+    ml_ok=0
+    while [ "$ml_attempt" -lt 3 ]; do
+      ml_attempt=$((ml_attempt + 1))
+      _merge_line_attempt
+      ml_rc=$?
+      case "$ml_rc" in
+        0) ml_ok=1; break;;
+        2) continue;;
+        3) ml_malformed_retries=$((ml_malformed_retries + 1))
+           [ "$ml_malformed_retries" -lt 2 ] && continue
+           break;;
+        *) [ "$ml_attempt" -lt 2 ] && continue
+           break;;
+      esac
+    done
+    [ "$ml_ok" = 1 ] || merge_line_json="null"
+  fi
+fi
+
 jq -n \
   --arg now "$NOW" \
   --argjson now_epoch "$NOW_EPOCH" \
@@ -810,6 +1027,7 @@ jq -n \
   --argjson log_failed "$log_failed_json" \
   --argjson claims_failed "$claims_failed_json" \
   --argjson orca_failed "$orca_failed_json" \
+  --argjson merge_line "$merge_line_json" \
 '
 def TS: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$";
 def SLUG: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$";
@@ -1098,7 +1316,8 @@ def claim_out:
         _finished: ($stage == "done" or $stage == "released"),
         _onHold: $on_hold,
         _noBlockers: $no_blockers,
-        _awaitingSince: ($s.awaitingSince | ts)
+        _awaitingSince: ($s.awaitingSince | ts),
+        _reviewPostedAt: ($s.reviewPostedAt | ts)
       }
   )) as $all_claims
 | ([$all_claims[] | select(.kind != "idea" and .stage != null and .stage != "done" and .stage != "released")]) as $impl_live
@@ -1150,6 +1369,7 @@ def claim_out:
 | {
     schemaVersion: 1,
     generatedAt: $now,
+    features: ["merge-line"],
     factory: {
       enabled: (if $pok and ($p.enabled | type) == "boolean" then $p.enabled else null end),
       templateCommit: (if $template_commit == "" then null else $template_commit end)
@@ -1171,6 +1391,26 @@ def claim_out:
     repositories: (if $pok then ($repos | map({name: .name, slug: .slug, forge: .forge, url: .url, mergeMode: .mergeMode})) else null end),
     claims: (if $pok and ($claims_failed | not) then ($shown | map(claim_out)) else null end),
     ownerQueue: (if $pok and ($claims_failed | not) then $queue else null end),
+    mergeLine: (if $merge_line == null then null else
+      ($merge_line | to_entries | map(
+        . as $e
+        | ($e.value) as $r
+        | ([ $all_claims[] | select(.issue == $r.issue and .pr.number == $r.pr) ]) as $matches
+        | {
+            place: ($e.key + 1),
+            status: $r.status,
+            issue: $r.issue,
+            repository: (if $r.repository != null then $r.repository
+                         elif ($matches | length) == 1 then ($matches[0].repository // null)
+                         else null end),
+            pr: $r.pr,
+            waitingSince: (if $r.waitingSince != null then $r.waitingSince
+                           elif ($r._waitingFallback == true) and (($matches | length) == 1)
+                             then ($matches[0]._awaitingSince // $matches[0]._reviewPostedAt // null)
+                           else null end)
+          }
+      ))
+    end),
     sweeps: (if $sweeps_available then
       ($sweeps_in | map({name: .name, enabled: .enabled, lastRunAt: (.lastRunAt | ms_iso), lastStatus: .lastStatus}))
     else null end),

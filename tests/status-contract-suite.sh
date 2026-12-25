@@ -89,6 +89,12 @@ ok "doc includes blockerIssue in blockedBy.issue" "grep -Fq 'from \`overlapIssue
 ok "doc bounds the bot review wait by the bot reply deadline" "grep -Fq 'still inside the bot reply timeout' '$DOC' && grep -Fq 'bot_reply_timeout' '$DOC'"
 ok "doc lets merge-queue and merging reach stuck after their deadline" "grep -Fq 'not past its time limit' '$DOC' && grep -Fq 'these stages are not exempt from timing out' '$DOC'"
 ok "doc states rule 10's CI and fresh-push exemptions are not proposals" "grep -Fq 'are not proposals' '$DOC'"
+ok "doc states place is the order as things stand now" "grep -Fq 'the order as things stand now' '$DOC'"
+ok "doc tells consumers to use status not place to tell what is merging" "grep -Fq 'use \`status\`, not \`place\`, to tell what is merging' '$DOC'"
+ok "doc explains waitingSince counts from ready for approval and includes time until approval" "grep -Fq 'became ready for approval' '$DOC' && grep -Fq 'includes the time until the owner approved' '$DOC'"
+ok "doc says unreadable mergeLine is null never empty" "grep -Fq '\`mergeLine: null\` means the line could not be read' '$DOC' && grep -Fq 'never an empty line' '$DOC'"
+ok "doc says all repositories share one line today and DEV-596 splits it" "grep -Fq 'Today all repositories share one line' '$DOC' && grep -Fq 'DEV-596' '$DOC'"
+ok "doc says dead process entries are left out" "grep -Fq 'Entries of dead processes are left out' '$DOC'"
 
 block_headings=(
   '### Top level'
@@ -103,13 +109,14 @@ block_headings=(
   '### `claims[].pr`'
   '### `claims[].worker`'
   '### `claims[].workspace`'
+  '### `mergeLine[]`'
   '### `ownerQueue[]`'
   '### `sweeps[]`'
   '### `recent[]`'
   '### `sources[]`'
 )
 block_fields=(
-  'schemaVersion generatedAt factory limits repositories claims ownerQueue sweeps recent sources'
+  'schemaVersion generatedAt features factory limits repositories claims ownerQueue mergeLine sweeps recent sources'
   'enabled templateCommit'
   'slots slotsUsed held maxHeld stageTimeoutMinutes ciWaitMaxMinutes maxAttempts'
   'name slug forge url mergeMode'
@@ -121,6 +128,7 @@ block_fields=(
   'number url state checks'
   'role live model'
   'name branch'
+  'place status issue repository pr waitingSince'
   'type issue title since url'
   'name enabled lastRunAt lastStatus'
   'time issue type stage'
@@ -151,7 +159,9 @@ for f in "${files[@]}"; do
   ok "$base: valid JSON object" "jq -e 'type == \"object\"' '$f' >/dev/null"
   ok "$base: schemaVersion is 1" "jq -e '.schemaVersion == 1' '$f' >/dev/null"
   ok "$base: all top-level blocks present and no extra top-level keys" \
-    "jq -e 'keys == [\"claims\",\"factory\",\"generatedAt\",\"limits\",\"ownerQueue\",\"recent\",\"repositories\",\"schemaVersion\",\"sources\",\"sweeps\"]' '$f' >/dev/null"
+    "jq -e 'keys == [\"claims\",\"factory\",\"features\",\"generatedAt\",\"limits\",\"mergeLine\",\"ownerQueue\",\"recent\",\"repositories\",\"schemaVersion\",\"sources\",\"sweeps\"]' '$f' >/dev/null"
+  ok "$base: features is an array of strings containing merge-line" \
+    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"merge-line\") != null))' '$f' >/dev/null"
   ok "$base: factory keys match documented set" \
     "jq -e '(.factory | type == \"object\" and (keys == [\"enabled\",\"templateCommit\"]))' '$f' >/dev/null"
   ok "$base: limits keys match documented set" \
@@ -170,6 +180,8 @@ for f in "${files[@]}"; do
     "jq -e '(.claims == null) or (.claims | all(.[]; (.worker | type == \"object\" and (keys == [\"live\",\"model\",\"role\"]))))' '$f' >/dev/null"
   ok "$base: claim workspace keys match documented set" \
     "jq -e '(.claims == null) or (.claims | all(.[]; (.workspace | type == \"object\" and (keys == [\"branch\",\"name\"]))))' '$f' >/dev/null"
+  ok "$base: mergeLine rows match documented keys" \
+    "jq -e '(.mergeLine == null) or (.mergeLine | type == \"array\" and all(.[]; type == \"object\" and (keys == [\"issue\",\"place\",\"pr\",\"repository\",\"status\",\"waitingSince\"])))' '$f' >/dev/null"
   ok "$base: ownerQueue rows match documented keys" \
     "jq -e '(.ownerQueue == null) or (.ownerQueue | type == \"array\" and all(.[]; type == \"object\" and (keys == [\"issue\",\"since\",\"title\",\"type\",\"url\"])))' '$f' >/dev/null"
   ok "$base: sweeps rows match documented keys" \
@@ -187,6 +199,7 @@ for f in "${files[@]}"; do
         (.startedAt | ts_ok) and (.stageStartedAt | ts_ok) and (.lastProgressAt | ts_ok) and
         (.waitingSince | ts_ok) and (.timeoutAt | ts_ok) and (.review.waitUntil | ts_ok))) and
       ((.ownerQueue // []) | all(.[]; (.since | ts_ok))) and
+      ((.mergeLine // []) | all(.[]; (.waitingSince | ts_ok))) and
       ((.sweeps // []) | all(.[]; (.lastRunAt | ts_ok))) and
       ((.recent // []) | all(.[]; (.time | ts_ok))) and
       ((.sources // []) | all(.[]; (.readAt | ts_ok)))
@@ -252,6 +265,12 @@ for f in "${files[@]}"; do
         (.workspace | (.name | str_or_null) and (.branch | str_or_null))))) and
       (.ownerQueue == null or (.ownerQueue | all(.[];
         (.type | str) and (.issue | str) and (.title | str_or_null) and (.url | str_or_null)))) and
+      (.mergeLine == null or (.mergeLine | all(.[];
+        ((.place | type) == \"number\" and .place == (.place | floor) and .place >= 1) and
+        (.status | type == \"string\" and (. == \"merging\" or . == \"waiting\")) and
+        (.issue | str) and (.repository | str_or_null) and
+        ((.pr | type) == \"number\" and .pr == (.pr | floor)) and
+        (.waitingSince | str_or_null)))) and
       (.sweeps == null or (.sweeps | all(.[];
         (.name | str) and (.enabled | bool_or_null) and (.lastStatus | str_or_null)))) and
       (.recent == null or (.recent | all(.[];

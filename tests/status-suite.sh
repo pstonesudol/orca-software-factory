@@ -128,8 +128,10 @@ run_sf() { # DIR [EXTRA_ARGS...]
 
 check_shape() { # LABEL FILE
   local L=$1 F=$2
-  okj "$L: valid JSON object with the exact ten top-level keys" 'type == "object" and keys == ["claims","factory","generatedAt","limits","ownerQueue","recent","repositories","schemaVersion","sources","sweeps"]' "$F"
+  okj "$L: valid JSON object with the exact twelve top-level keys" 'type == "object" and keys == ["claims","factory","features","generatedAt","limits","mergeLine","ownerQueue","recent","repositories","schemaVersion","sources","sweeps"]' "$F"
   okj "$L: schemaVersion is 1" '.schemaVersion == 1' "$F"
+  okj "$L: features contains merge-line" '.features | type == "array" and all(.[]; type == "string") and (index("merge-line") != null)' "$F"
+  okj "$L: mergeLine is null or rows match documented keys" '(.mergeLine == null) or (.mergeLine | type == "array" and all(.[]; type == "object" and keys == ["issue","place","pr","repository","status","waitingSince"]))' "$F"
   okj "$L: factory keys match documented set" '(.factory | type == "object" and keys == ["enabled","templateCommit"])' "$F"
   okj "$L: limits keys match documented set" '(.limits | type == "object" and keys == ["ciWaitMaxMinutes","held","maxAttempts","maxHeld","slots","slotsUsed","stageTimeoutMinutes"])' "$F"
   okj "$L: repository rows match documented keys" '(.repositories == null) or (.repositories | type == "array" and all(.[]; type == "object" and keys == ["forge","mergeMode","name","slug","url"]))' "$F"
@@ -150,6 +152,7 @@ check_shape() { # LABEL FILE
       (.startedAt | tsok) and (.stageStartedAt | tsok) and (.lastProgressAt | tsok) and
       (.waitingSince | tsok) and (.timeoutAt | tsok) and (.review.waitUntil | tsok))) and
     ((.ownerQueue // []) | all(.[]; (.since | tsok))) and
+    ((.mergeLine // []) | all(.[]; (.waitingSince | tsok))) and
     ((.sweeps // []) | all(.[]; (.lastRunAt | tsok))) and
     ((.recent // []) | all(.[]; (.time | tsok))) and
     ((.sources // []) | all(.[]; (.readAt | tsok)))
@@ -790,6 +793,279 @@ ok "lookup cap fixture exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log
 ok "lookup cap issues at most 40 worker-show calls" "[ \"\$(grep -c '^orca orchestration worker-show --dispatch ' '$STUB_LOG')\" = 40 ]"
 okj "lookup cap: 40 claims live true and 20 keep live null with all 60 present" '(.claims | length) == 60 and ([.claims[] | select(.worker.live == true)] | length) == 40 and ([.claims[] | select(.worker.live == null)] | length) == 20' "$T/log/out"
 okj "lookup cap: orca source stays ok" '.sources | map(select(.name == "orca")) | .[0].state == "ok"' "$T/log/out"
+
+echo "--- 27. mergeLine from the merge queue and lock holder"
+mkdir -p "$T/psstub"
+cat > "$T/psstub/ps" <<'STUB'
+#!/bin/bash
+pid=""; prev=""
+for a in "$@"; do
+  if [ "$prev" = "-p" ]; then pid="$a"; fi
+  prev="$a"
+done
+if [ -n "${STUB_PS_FILE:-}" ] && [ -f "$STUB_PS_FILE" ]; then
+  jq -r --arg p "$pid" '.[$p] // empty' "$STUB_PS_FILE" 2>/dev/null
+fi
+exit 0
+STUB
+chmod +x "$T/psstub/ps"
+
+/bin/sleep 30 >/dev/null 2>&1 & ml_p1=$!
+/bin/sleep 30 >/dev/null 2>&1 & ml_p2=$!
+/bin/sleep 30 >/dev/null 2>&1 & ml_p3=$!
+/bin/sleep 30 >/dev/null 2>&1 & ml_p4=$!
+ML_PIDS="$ml_p1 $ml_p2 $ml_p3 $ml_p4"
+cleanup_status_suite() {
+  local p
+  for p in $ML_PIDS; do kill "$p" 2>/dev/null || true; done
+  for p in $ML_PIDS; do wait "$p" 2>/dev/null || true; done
+  rm -rf "$T"
+}
+trap cleanup_status_suite EXIT
+
+ml_entry() { # DIR ID KEY PR PID STATUS READY [TEST] [MERGE] [SEQAT] [UPDATED]
+  local dir=$1 id=$2 key=$3 pr=$4 pid=$5 status=$6 ready=$7 test=${8:-pass} merge=${9:-clean} seqat=${10:-0} updated=${11:-}
+  [ -n "$updated" ] || updated=$(date -u +%FT%TZ)
+  mkdir -p "$dir/state/merge-queue"
+  jq -nc --arg id "$id" --arg key "$key" --argjson pr "$pr" --argjson pid "$pid" \
+    --arg status "$status" --arg ready "$ready" --arg test "$test" --arg merge "$merge" \
+    --argjson seqat "$seqat" --arg updated "$updated" '
+    {id:$id,status:$status,key:$key,pr:$pr,pid:$pid,readySince:$ready,
+     testState:$test,mergeState:$merge,seqAtWait:$seqat,updatedAt:$updated}' > "$dir/state/merge-queue/$id.json"
+}
+ml_claim() { # DIR SLUG KEY JSON
+  mkdir -p "$1/state/claims/$2/$3"
+  printf '%s\n' "$4" > "$1/state/claims/$2/$3/state.json"
+}
+ml_lock() { # DIR OWNER [SINCE]
+  local since=${3:-$(date -u +%FT%TZ)}
+  mkdir -p "$1/state/locks/merge-queue"
+  jq -nc --arg o "$2" --arg s "$since" '{owner:$o,since:$s}' > "$1/state/locks/merge-queue/owner.json"
+}
+ml_turn() { # DIR SEQ ID PR READY
+  mkdir -p "$1/state/merge-queue"
+  jq -nc --argjson seq "$2" --arg id "$3" --argjson pr "$4" --arg ready "$5" \
+    '{seq:$seq,id:$id,pr:$pr,readySince:$ready}' >> "$1/state/merge-queue/turns"
+}
+ml_ps() { # PID COMMAND [PID COMMAND...]
+  local json='{}' p c
+  while [ $# -ge 2 ]; do
+    p=$1; c=$2; shift 2
+    json=$(printf '%s' "$json" | jq -c --arg p "$p" --arg c "$c" '.[$p] = $c')
+  done
+  printf '%s\n' "$json" > "$T/psmap.json"
+}
+ml_dead_pid() {
+  /bin/sleep 0 >/dev/null 2>&1 &
+  local p=$!
+  wait "$p" 2>/dev/null || true
+  printf '%s\n' "$p"
+}
+run_ml() {
+  local dir=$1; shift
+  PATH="$T/psstub:$PATH" STUB_PS_FILE="$T/psmap.json" "$STATUS" --json --sf "$dir" "$@" > "$T/log/out" 2> "$T/log/err"
+  RC=$?
+}
+
+new_fx
+ml_claim "$FX" test-app ENG-701 "$(jq -nc --arg a "2026-12-21T13:50:00Z" --arg r "2026-12-21T13:40:00Z" '{issue:"ENG-701",repo:"acme/test-app",stage:"merging",prNumber:141,awaitingSince:$a,reviewPostedAt:$r}')"
+mkdir -p "$FX/state/merge-queue"
+ml_turn "$FX" 1 "test-app-141" 141 "2026-12-21T13:00:00Z"
+ml_turn "$FX" 2 "test-app-141" 141 "2026-12-21T13:48:59Z"
+ml_turn "$FX" 3 "billing-999" 999 "2026-12-21T14:00:00Z"
+ml_ps "$ml_p1" "/bin/bash /factory/bin/merge.sh ENG-701 141 SECRET_PR_TITLE"
+ml_lock "$FX" "merge-ENG-701-pr141-$ml_p1"
+run_ml "$FX"
+ok "merge line fixture exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+okj "holder without an entry is place 1 merging with claim repository and newest turns waitingSince" '.mergeLine == [{"place":1,"status":"merging","issue":"ENG-701","repository":"test-app","pr":141,"waitingSince":"2026-12-21T13:48:59Z"}]' "$T/log/out"
+check_shape "merge line holder" "$T/log/out"
+okj "merge line rows carry only the six documented fields" '.mergeLine | all(.[]; keys == ["issue","place","pr","repository","status","waitingSince"])' "$T/log/out"
+ok "merge line output carries no command line, queue title or pid value" "! grep -Fq 'SECRET_PR_TITLE' '$T/log/out' && ! grep -Fq 'merge.sh' '$T/log/out' && ! grep -Fq '$ml_p1' '$T/log/out'"
+
+new_fx
+mkdir -p "$FX/state/merge-queue"
+ml_turn "$FX" 1 "test-app-142" 142 "2026-12-21T13:49:00Z"
+ml_ps "$ml_p1" "/bin/bash /factory/bin/merge.sh ENG-702 142 Title"
+ml_lock "$FX" "merge-ENG-702-pr142-$ml_p1"
+run_ml "$FX"
+okj "holder without an entry and no matching claim has a null repository" '.mergeLine | length == 1 and .[0].issue == "ENG-702" and .[0].repository == null and .[0].pr == 142 and .[0].waitingSince == "2026-12-21T13:49:00Z"' "$T/log/out"
+
+new_fx
+ml_claim "$FX" test-app ENG-703 "$(jq -nc --arg a "2026-12-21T13:50:00Z" --arg r "2026-12-21T13:40:00Z" --arg t "2026-12-21T13:30:00Z" '{issue:"ENG-703",repo:"acme/test-app",stage:"merging",prNumber:143,awaitingSince:$a,reviewPostedAt:$r,stageStartedAt:$t}')"
+ml_ps "$ml_p1" "/bin/bash /factory/bin/merge.sh ENG-703 143 Title"
+ml_lock "$FX" "merge-ENG-703-pr143-$ml_p1"
+run_ml "$FX"
+okj "holder without an entry and no turns uses the claim awaitingSince" '.mergeLine == [{"place":1,"status":"merging","issue":"ENG-703","repository":"test-app","pr":143,"waitingSince":"2026-12-21T13:50:00Z"}]' "$T/log/out"
+
+new_fx
+ml_claim "$FX" test-app ENG-704 "$(jq -nc --arg r "2026-12-21T13:40:00Z" --arg t "2026-12-21T13:30:00Z" '{issue:"ENG-704",repo:"acme/test-app",stage:"merging",prNumber:144,reviewPostedAt:$r,stageStartedAt:$t}')"
+ml_ps "$ml_p1" "/bin/bash /factory/bin/merge.sh ENG-704 144 Title"
+ml_lock "$FX" "merge-ENG-704-pr144-$ml_p1"
+run_ml "$FX"
+okj "holder without an entry falls back to reviewPostedAt when awaitingSince is absent" '.mergeLine == [{"place":1,"status":"merging","issue":"ENG-704","repository":"test-app","pr":144,"waitingSince":"2026-12-21T13:40:00Z"}]' "$T/log/out"
+
+new_fx
+ml_claim "$FX" test-app ENG-705 "$(jq -nc --arg t "2026-12-21T13:30:00Z" '{issue:"ENG-705",repo:"acme/test-app",stage:"merging",prNumber:145,stageStartedAt:$t}')"
+ml_ps "$ml_p1" "/bin/bash /factory/bin/merge.sh ENG-705 145 Title"
+ml_lock "$FX" "merge-ENG-705-pr145-$ml_p1"
+run_ml "$FX"
+okj "holder waitingSince never uses the claim stageStartedAt" '.mergeLine == [{"place":1,"status":"merging","issue":"ENG-705","repository":"test-app","pr":145,"waitingSince":null}]' "$T/log/out"
+
+new_fx
+ml_entry "$FX" test-app-146 ENG-706 146 "$ml_p1" waiting "2026-12-21T13:46:00Z"
+ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-706 146 Title"
+ml_lock "$FX" "merge-ENG-706-pr146-$ml_p1"
+run_ml "$FX"
+okj "holder entry that still says waiting appears once as merging at place 1" '.mergeLine == [{"place":1,"status":"merging","issue":"ENG-706","repository":"test-app","pr":146,"waitingSince":"2026-12-21T13:46:00Z"}]' "$T/log/out"
+
+new_fx
+dead_holder=$(ml_dead_pid)
+ml_entry "$FX" test-app-147 ENG-707 147 "$ml_p1" waiting "2026-12-21T13:47:00Z"
+ml_entry "$FX" test-app-148 ENG-708 148 "$dead_holder" merging "2026-12-21T13:40:00Z"
+ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-707 147 Title" "$dead_holder" "unrelated command"
+ml_lock "$FX" "merge-ENG-708-pr148-$dead_holder"
+run_ml "$FX"
+okj "dead lock holder is left out and the live waiter starts at place 1 as waiting" '.mergeLine == [{"place":1,"status":"waiting","issue":"ENG-707","repository":"test-app","pr":147,"waitingSince":"2026-12-21T13:47:00Z"}]' "$T/log/out"
+
+new_fx
+dead_waiter=$(ml_dead_pid)
+ml_entry "$FX" test-app-151 ENG-751 151 "$ml_p1" waiting "2026-12-21T13:00:03Z"
+ml_entry "$FX" test-app-152 ENG-752 152 "$dead_waiter" waiting "2026-12-21T13:00:01Z"
+ml_entry "$FX" test-app-153 ENG-753 153 "$ml_p2" waiting "2026-12-21T13:00:02Z"
+ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-751 151 Title" "$ml_p2" "bash /factory/bin/merge.sh ENG-753 153 Title" "$dead_waiter" "unrelated command"
+run_ml "$FX"
+okj "dead waiter is left out and the live waiters close up with places 1 and 2" '.mergeLine == [{"place":1,"status":"waiting","issue":"ENG-753","repository":"test-app","pr":153,"waitingSince":"2026-12-21T13:00:02Z"},{"place":2,"status":"waiting","issue":"ENG-751","repository":"test-app","pr":151,"waitingSince":"2026-12-21T13:00:03Z"}]' "$T/log/out"
+
+new_fx
+ml_entry "$FX" test-app-154 ENG-754 154 "$ml_p1" waiting "2026-12-21T13:54:00Z"
+ml_ps "$ml_p1" "/bin/sleep 30"
+run_ml "$FX"
+okj "reused process number with another command line is left out" '.mergeLine == []' "$T/log/out"
+
+new_fx
+ml_entry "$FX" test-app-155 ENG-755 155 "$ml_p1" waiting "2026-12-21T13:55:00Z" pass clean 0 "2020-01-01T00:00:00Z"
+ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-755 155 Title"
+run_ml "$FX"
+okj "live waiter with an old updatedAt is still shown" '.mergeLine == [{"place":1,"status":"waiting","issue":"ENG-755","repository":"test-app","pr":155,"waitingSince":"2026-12-21T13:55:00Z"}]' "$T/log/out"
+
+new_fx
+ml_entry "$FX" test-app-161 ENG-761 161 "$ml_p1" waiting "2026-01-01T00:00:05Z" fail clean 0
+ml_entry "$FX" test-app-162 ENG-762 162 "$ml_p2" waiting "2026-01-01T00:00:00Z" fail clean 0
+ml_entry "$FX" test-app-163 ENG-763 163 "$ml_p3" waiting "2026-01-01T00:00:01Z" pass clean 10
+ml_entry "$FX" test-app-164 ENG-764 164 "$ml_p4" waiting "2025-12-31T23:59:59Z" unknown unknown 10
+for i in 1 2 3; do ml_turn "$FX" "$i" "test-app-$((170 + i))" "$((170 + i))" "2026-01-01T00:00:0$((5 + i))Z"; done
+ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-761 161 Title" "$ml_p2" "bash /factory/bin/merge.sh ENG-762 162 Title" "$ml_p3" "bash /factory/bin/merge.sh ENG-763 163 Title" "$ml_p4" "bash /factory/bin/merge.sh ENG-764 164 Title"
+run_ml "$FX"
+expected_ids=$(SF="$FX" POL="$FX/intake-policy.json" FACTORY_READONLY=1 bash -c '. "$1/bin/merge-queue.sh"; shift; mq_order "$@"' _ "$D" test-app-161 test-app-162 test-app-163 test-app-164 | tr '\n' ' ')
+expected_issues=""
+for id in $expected_ids; do expected_issues="$expected_issues $(jq -r .key "$FX/state/merge-queue/$id.json")"; done
+actual_issues=""
+for issue in $(jq -r '.mergeLine[].issue' "$T/log/out"); do actual_issues="$actual_issues $issue"; done
+ok "forced merge line order matches mq_order" "[ \"$actual_issues\" = \"$expected_issues\" ] && [ \"$actual_issues\" = ' ENG-762 ENG-761 ENG-763 ENG-764' ]"
+okj "forced merge line places are 1 to 4 with waiting status" '.mergeLine | map(.place) == [1,2,3,4] and all(.[]; .status == "waiting")' "$T/log/out"
+
+new_fx '.merge.queue.maxPassOvers=1'
+ml_entry "$FX" test-app-165 ENG-765 165 "$ml_p1" waiting "2026-01-01T00:00:05Z" pass clean 0
+ml_entry "$FX" test-app-166 ENG-766 166 "$ml_p2" waiting "2026-01-01T00:00:00Z" fail clean 0
+ml_turn "$FX" 1 "test-app-177" 177 "2026-01-01T00:00:06Z"
+ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-765 165 Title" "$ml_p2" "bash /factory/bin/merge.sh ENG-766 166 Title"
+run_ml "$FX"
+okj "merge.queue.maxPassOvers from the policy is honoured" '.mergeLine | map(.issue) == ["ENG-766","ENG-765"]' "$T/log/out"
+
+new_fx
+ml_entry "$FX" test-app-171 ENG-771 171 "$ml_p1" merging "2026-12-21T14:00:00Z"
+ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-771 171 Title"
+run_ml "$FX"
+okj "entry with status merging without the lock is left out" '.mergeLine == []' "$T/log/out"
+
+new_fx
+mkdir -p "$FX/state/merge-queue"
+printf 'not json\n' > "$FX/state/merge-queue/test-app-201.json"
+run_ml "$FX"
+ok "malformed merge entry fixture exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+okj "malformed entry gives mergeLine null" '.mergeLine == null' "$T/log/out"
+okj "mergeLine null keeps schemaVersion 1, features merge-line and factory-files ok" '.schemaVersion == 1 and (.features | index("merge-line") != null) and (.sources | map(select(.name == "factory-files")) | .[0].state == "ok")' "$T/log/out"
+
+for bad_case in missing_key bad_status bad_id bad_pid bad_pr not_object; do
+  new_fx
+  ml_entry "$FX" test-app-202 ENG-802 202 "$ml_p1" waiting "2026-12-21T13:00:00Z"
+  f="$FX/state/merge-queue/test-app-202.json"
+  case "$bad_case" in
+    missing_key) jq 'del(.key)' "$f" > "$T/e" && mv "$T/e" "$f";;
+    bad_status) jq '.status="paused"' "$f" > "$T/e" && mv "$T/e" "$f";;
+    bad_id) jq '.id="other-202"' "$f" > "$T/e" && mv "$T/e" "$f";;
+    bad_pid) jq '.pid=0' "$f" > "$T/e" && mv "$T/e" "$f";;
+    bad_pr) jq '.pr="202"' "$f" > "$T/e" && mv "$T/e" "$f";;
+    not_object) printf '[]\n' > "$f";;
+  esac
+  run_ml "$FX"
+  okj "malformed merge entry ($bad_case) gives mergeLine null" '.mergeLine == null' "$T/log/out"
+done
+
+new_fx
+ml_entry "$FX" test-app-203 ENG-803 203 "$ml_p1" waiting "2026-12-21T10:00:00Z"
+ml_entry "$FX" test-app-204 ENG-804 204 "$ml_p2" waiting "not-a-time"
+ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-803 203 Title" "$ml_p2" "bash /factory/bin/merge.sh ENG-804 204 Title"
+run_ml "$FX"
+okj "bad readySince keeps the entry with waitingSince null and sorts it last" '.mergeLine == [{"place":1,"status":"waiting","issue":"ENG-803","repository":"test-app","pr":203,"waitingSince":"2026-12-21T10:00:00Z"},{"place":2,"status":"waiting","issue":"ENG-804","repository":"test-app","pr":204,"waitingSince":null}]' "$T/log/out"
+
+new_fx
+run_ml "$FX"
+okj "missing merge queue directory gives mergeLine []" '.mergeLine == []' "$T/log/out"
+
+new_fx
+mkdir -p "$FX/state/merge-queue"
+chmod 000 "$FX/state/merge-queue"
+run_ml "$FX"
+chmod 755 "$FX/state/merge-queue"
+okj "unreadable merge queue directory gives mergeLine null" '.mergeLine == null' "$T/log/out"
+
+new_fx
+mkdir -p "$FX/state/locks/merge-queue"
+chmod 000 "$FX/state/locks/merge-queue"
+run_ml "$FX"
+chmod 755 "$FX/state/locks/merge-queue"
+okj "unreadable lock directory gives mergeLine null" '.mergeLine == null' "$T/log/out"
+
+new_fx
+ml_lock "$FX" "other-owner"
+run_ml "$FX"
+okj "owner that does not match the lock pattern gives mergeLine null" '.mergeLine == null' "$T/log/out"
+
+new_fx
+mkdir -p "$FX/state/locks/merge-queue"
+run_ml "$FX"
+okj "fresh ownerless lock gives mergeLine null" '.mergeLine == null' "$T/log/out"
+
+new_fx
+ml_entry "$FX" test-app-205 ENG-805 205 "$ml_p1" waiting "2026-12-21T13:00:00Z"
+mkdir -p "$FX/state/merge-queue"
+printf 'not json\n' > "$FX/state/merge-queue/turns"
+ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-805 205 Title"
+run_ml "$FX"
+okj "damaged turns file does not make mergeLine null and still shows a live waiter" '.mergeLine | length == 1 and .[0].issue == "ENG-805" and .[0].status == "waiting"' "$T/log/out"
+
+new_fx
+jq '.repositories["Billing App"] = {github:"acme/billing",slug:"billing",mergeMode:"onApproval",allowBotMerge:true}' "$FX/intake-policy.json" > "$T/pol" && mv "$T/pol" "$FX/intake-policy.json"
+ml_entry "$FX" test-app-181 ENG-781 181 "$ml_p1" waiting "2026-12-21T13:01:00Z"
+ml_entry "$FX" billing-182 ENG-782 182 "$ml_p2" waiting "2026-12-21T13:02:00Z"
+ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-781 181 Title" "$ml_p2" "bash /factory/bin/merge.sh ENG-782 182 Title"
+run_ml "$FX"
+okj "two repositories appear in one line with their own repository slugs" '.mergeLine | map({place, issue, repository}) == [{"place":1,"issue":"ENG-781","repository":"test-app"},{"place":2,"issue":"ENG-782","repository":"billing"}]' "$T/log/out"
+
+new_fx
+ro_dead=$(ml_dead_pid)
+ml_entry "$FX" test-app-191 ENG-791 191 "$ml_p1" waiting "2026-12-21T13:01:00Z"
+ml_entry "$FX" test-app-192 ENG-792 192 "$ml_p2" waiting "2026-12-21T13:02:00Z"
+ml_entry "$FX" test-app-193 ENG-793 193 "$ro_dead" waiting "2020-01-01T00:00:00Z" pass clean 0 "2020-01-01T00:00:00Z"
+ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-791 191 Title" "$ml_p2" "bash /factory/bin/merge.sh ENG-792 192 Title" "$ro_dead" "unrelated command"
+ml_lock "$FX" "merge-ENG-791-pr191-$ml_p1"
+ml_turn "$FX" 1 "test-app-191" 191 "2026-12-21T13:01:00Z"
+before_ml=$(snapshot "$FX")
+run_ml "$FX"
+after_ml=$(snapshot "$FX")
+ok "read-only merge line run exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+ok "merge line read creates, changes or deletes no factory file under state/merge-queue or state/locks" "[ '$before_ml' = '$after_ml' ] && [ -e '$FX/state/merge-queue/test-app-193.json' ]"
 
 echo
 echo "RESULT: $pass passed, $fail failed"
