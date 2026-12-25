@@ -500,6 +500,99 @@ ok "recover exit 6: starts no worker" "! grep -q '^orca orchestration worker-sta
 "$SF/bin/recover.sh" > "$T/recover6b.out" 2>&1
 ok "after the stop parks the claim, recover skips it as parked on the owner decision" "grep -q 'skip ENG-12: parked on owner decision' '$T/recover6b.out' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
 
+echo "--- 11m. DEV-673 FILE lines are not findings and worker-finish gates the file checklist"
+git init -q --bare -b main "$T/rules-origin.git"
+git init -q -b main "$T/rules-seed"
+git -C "$T/rules-seed" config user.email factory@example.com
+git -C "$T/rules-seed" config user.name "Software Factory"
+printf 'base\n' > "$T/rules-seed/base.txt"
+git -C "$T/rules-seed" add base.txt
+git -C "$T/rules-seed" commit -q -m init
+git -C "$T/rules-seed" remote add origin "$T/rules-origin.git"
+git -C "$T/rules-seed" push -q origin main
+prep_findings_wt() { # KEY -> prints worktree path with a.sh and notes.txt committed
+  local k=$1 w
+  w="$HOME/orca/workspaces/test-app/$(echo "$k" | tr A-Z a-z)-wt"
+  mkdir -p "$(dirname "$w")"
+  rm -rf "$w"
+  git clone -q "$T/rules-origin.git" "$w"
+  git -C "$w" config user.email factory@example.com
+  git -C "$w" config user.name "Software Factory"
+  printf '#!/bin/bash\necho one\n' > "$w/a.sh"
+  printf 'note\n' > "$w/notes.txt"
+  git -C "$w" add a.sh notes.txt
+  git -C "$w" commit -q -m "add files"
+  printf '%s\n' "$w"
+}
+
+claim ENG-30 review
+: > "$SF/logs/factory.jsonl"
+cat > "$T/file-lines-record.md" <<'EOF'
+REVIEW: CHANGES_REQUESTED
+HEAD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+MODEL: worker-reviewer
+FILE a.sh: reviewed
+FILE notes.txt: skipped - generated lock file
+FINDING 1 [blocking]: First real finding
+FILE src/c.ts: reviewed
+  continuation after a FILE line must not join the previous finding
+FINDING 2 [non-blocking]: Second real finding
+EOF
+rc=0; out=$("$SF/bin/findings.sh" record ENG-30 50 CHANGES_REQUESTED "$T/file-lines-record.md" aaaa130 2>"$T/file-lines-record.err") || rc=$?
+ok "FILE lines record: exits 0 and records only the two FINDING lines" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -qx 'round=1 findings=2 blocking=1 new=2 repeated=0 changesRequested=1' && jq -e '(.reviewRounds.findings|length)==2 and .reviewRounds.findings[0].text==\"First real finding\" and .reviewRounds.findings[1].text==\"Second real finding\"' '$SF/state/claims/test-app/ENG-30/state.json' >/dev/null"
+ok "FILE lines record: logs no near-miss warning for a FILE line" "! grep -q 'did not parse' '$T/file-lines-record.err' && ! grep -q 'did not parse' '$SF/logs/factory.jsonl'"
+ok "FILE lines record: a FILE line does not join the previous finding text" "jq -e '.reviewRounds.findings[0].text==\"First real finding\" and (.reviewRounds.findings[0].text|test(\"FILE|continuation\")|not)' '$SF/state/claims/test-app/ENG-30/state.json' >/dev/null"
+
+claim ENG-31 review
+W31=$(prep_findings_wt ENG-31); H31=$(git -C "$W31" rev-parse HEAD)
+"$SF/bin/review-rules.sh" list ENG-31 "$H31" >/dev/null
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: worker-reviewer\nFILE a.sh: reviewed\nNo findings.\n' "$H31" > "$T/worker-reply-incomplete.md"
+: > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"; rm -f "$SF/tmp/ENG-31-filecheck.md"
+rc=0; out=$(STUB_GH_HEAD="$H31" "$SF/bin/review-stage.sh" worker-finish ENG-31 96 "$T/worker-reply-incomplete.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
+ok "worker-finish incomplete reply: exits 7, posts nothing and records no round" "[ $rc = 7 ] && ! grep -q '^gh pr comment ' '$STUB_LOG' && jq -e '(.reviewRounds // null)==null and (.reviewPostedHead // null)==null' '$SF/state/claims/test-app/ENG-31/state.json' >/dev/null"
+ok "worker-finish incomplete reply: prints INCOMPLETE-FILES, the missing path and the next step" "printf '%s\n' \"\$out\" | grep -q '^INCOMPLETE-FILES:$' && printf '%s\n' \"\$out\" | grep -qxF 'notes.txt' && printf '%s\n' \"\$out\" | grep -q 'Next step: bin/run.sh ENG-31 review'"
+ok "worker-finish incomplete reply: writes the missing paths to the filecheck file" "[ -s '$SF/tmp/ENG-31-filecheck.md' ] && grep -qxF 'notes.txt' '$SF/tmp/ENG-31-filecheck.md'"
+ok "worker-finish incomplete reply: records fileCheckSentHead and fileCheckSentAt" "jq -e --arg h '$H31' '.fileCheckSentHead==\$h and (.fileCheckSentAt|type)==\"string\"' '$SF/state/claims/test-app/ENG-31/state.json' >/dev/null"
+ok "worker-finish incomplete reply: logs the incomplete reply" "grep -q 'is incomplete: missing FILE lines written' '$SF/logs/factory.jsonl'"
+: > "$STUB_LOG"
+rc=0; out=$(STUB_GH_HEAD="$H31" "$SF/bin/review-stage.sh" worker-finish ENG-31 96 "$T/worker-reply-incomplete.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
+BODY31="$SF/tmp/review-comment-ENG-31-96.md"
+ok "worker-finish second incomplete reply: posts and exits 0 as the verdict says" "[ $rc = 0 ] && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && ! printf '%s\n' \"\$out\" | grep -q '^INCOMPLETE-FILES:'"
+ok "worker-finish second incomplete reply: comment summary names the missing file" "grep -q '^Files: 1 of 2 accounted for, 0 skipped, 1 not accounted for: notes.txt.$' '$BODY31' && ! grep -q '^FILE ' '$BODY31'"
+ok "worker-finish second incomplete reply: records the round as today" "jq -e '(.reviewRounds.rounds|length)==1 and .reviewRounds.rounds[0].verdict==\"APPROVED\" and .reviewPostedHead==\"'$H31'\"' '$SF/state/claims/test-app/ENG-31/state.json' >/dev/null"
+
+claim ENG-32 review
+W32=$(prep_findings_wt ENG-32); H32=$(git -C "$W32" rev-parse HEAD)
+"$SF/bin/review-rules.sh" list ENG-32 "$H32" >/dev/null
+cat > "$T/worker-reply-complete-files.md" <<EOF
+REVIEW: CHANGES REQUESTED
+HEAD: $H32
+MODEL: worker-reviewer
+FILE a.sh: reviewed
+FILE notes.txt: skipped - generated lock file
+FINDING 1 [blocking]: Real finding after the file list
+EOF
+: > "$STUB_LOG"; : > "$SF/logs/factory.jsonl"
+rc=0; out=$(STUB_GH_HEAD="$H32" "$SF/bin/review-stage.sh" worker-finish ENG-32 98 "$T/worker-reply-complete-files.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
+BODY32="$SF/tmp/review-comment-ENG-32-98.md"
+ok "worker-finish complete FILE list: exits 3, posts and does not send back" "[ $rc = 3 ] && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && ! printf '%s\n' \"\$out\" | grep -q '^INCOMPLETE-FILES:'"
+ok "worker-finish complete FILE list: comment summary counts skipped and keeps the finding" "grep -q '^Files: 2 of 2 accounted for, 1 skipped.$' '$BODY32' && grep -q 'Real finding after the file list' '$BODY32'"
+ok "worker-finish complete FILE list: FILE lines are stripped from the findings" "! grep -q '^FILE a.sh' '$BODY32' && ! grep -q '^FILE notes.txt' '$BODY32'"
+ok "worker-finish complete FILE list: records one finding and no fileCheckSentHead" "jq -e '.reviewRounds.rounds[0].count==1 and (.reviewRounds.findings|length)==1 and (.fileCheckSentHead // null)==null' '$SF/state/claims/test-app/ENG-32/state.json' >/dev/null"
+
+claim ENG-33 review
+W33=$(prep_findings_wt ENG-33); H33=$(git -C "$W33" rev-parse HEAD)
+"$SF/bin/review-rules.sh" list ENG-33 "$H33" >/dev/null
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: worker-reviewer\nFILE a.sh: skipped - \nFILE ghost.sh: reviewed\nNo findings.\n' "$H33" > "$T/worker-reply-noreason-extra.md"
+: > "$STUB_LOG"; rm -f "$SF/tmp/ENG-33-filecheck.md"
+rc=0; out=$(STUB_GH_HEAD="$H33" "$SF/bin/review-stage.sh" worker-finish ENG-33 99 "$T/worker-reply-noreason-extra.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
+ok "worker-finish no-reason and extra reply: exits 7 and posts nothing" "[ $rc = 7 ] && ! grep -q '^gh pr comment ' '$STUB_LOG'"
+ok "worker-finish no-reason and extra reply: prints and writes missing, no-reason and extra paths" "printf '%s\n' \"\$out\" | grep -qxF 'notes.txt' && printf '%s\n' \"\$out\" | grep -qxF 'a.sh' && printf '%s\n' \"\$out\" | grep -qxF 'ghost.sh' && grep -qxF 'notes.txt' '$SF/tmp/ENG-33-filecheck.md' && grep -qxF 'a.sh' '$SF/tmp/ENG-33-filecheck.md' && grep -qxF 'ghost.sh' '$SF/tmp/ENG-33-filecheck.md'"
+: > "$STUB_LOG"
+rc=0; out=$(STUB_GH_HEAD="$H33" "$SF/bin/review-stage.sh" worker-finish ENG-33 99 "$T/worker-reply-noreason-extra.md" "$T/qa.md" worker-reviewer qa-model 2>&1) || rc=$?
+BODY33="$SF/tmp/review-comment-ENG-33-99.md"
+ok "worker-finish no-reason and extra reply: second call posts with the bad paths named" "[ $rc = 0 ] && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && grep -q '^Files: 0 of 2 accounted for, 0 skipped, 2 not accounted for: notes.txt, a.sh, 1 not in the diff: ghost.sh.$' '$BODY33'"
+
 echo "--- 13. no em dash or en dash in the new script, suite or changed docs"
 DASH=$(LC_ALL=C grep -nE $'\xe2\x80\x94|\xe2\x80\x93' "$D/bin/findings.sh" "$D/tests/findings-suite.sh" "$D/docs/PLAYBOOK.md" "$D/docs/GUIDE.md" "$D/ofs/stages/code-review.md" "$D/ofs/stages/remediate.md" "$D/bots/code-reviewer/SOUL.md" "$D/changelog.d/DEV-572.md" 2>/dev/null || true)
 if [ -z "$DASH" ]; then

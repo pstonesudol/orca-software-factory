@@ -639,4 +639,100 @@ for spec in "50 claude-sonnet-5-6 claude/claude-sonnet-5-6" "51 claude-opus-5-6 
   ok "claude finish $bare: records the canonical policy id $canon" "[ \"\$(field ENG-$n botModel)\" = '$canon' ] && [ \"\$(field ENG-$n botVerdict)\" = APPROVED ]"
 done
 
+echo "--- DEV-673: bot route request, file checklist and send-back"
+prep_bot_repo() { # KEY -> prints worktree path with script.sh and notes.txt committed on top of origin/main
+  local k=$1 w
+  w="$HOME/orca/workspaces/test-app/$(echo "$k" | tr A-Z a-z)-wt"
+  rm -rf "$w"
+  git clone -q "$T/origin.git" "$w"
+  git -C "$w" config user.email factory@example.com
+  git -C "$w" config user.name "Software Factory"
+  printf '#!/bin/bash\necho one\n' > "$w/script.sh"
+  printf 'note\n' > "$w/notes.txt"
+  git -C "$w" add script.sh notes.txt
+  git -C "$w" commit -q -m "add script and note"
+  printf '%s\n' "$w"
+}
+
+fresh_claim ENG-60
+W60=$(prep_bot_repo ENG-60); H60=$(git -C "$W60" rev-parse HEAD)
+: > "$STUB_LOG"; rm -f "$STUB_BODY"
+rc=0; STUB_PR_HEAD="$H60" "$SFT/bin/review-stage.sh" start ENG-60 12 > "$T/log/r60" 2>&1 || rc=$?
+ok "DEV-673 start: exits 0 and sends the request" "[ $rc = 0 ] && grep -q '^orca orchestration send ' '$STUB_LOG'"
+ok "DEV-673 request body: shows the FILE reply shapes" "grep -qx 'FILE <path>: reviewed' '$STUB_BODY' && grep -qx 'FILE <path>: skipped - <reason>' '$STUB_BODY'"
+ok "DEV-673 request body: lists one checklist line per changed file" "grep -qxF -- '- script.sh' '$STUB_BODY' && grep -qxF -- '- notes.txt' '$STUB_BODY'"
+ok "DEV-673 request body: shell-only diff gets the shell rules and no other language rules" "grep -q '^### Shell review rules$' '$STUB_BODY' && ! grep -q '^### Python review rules$' '$STUB_BODY' && ! grep -q '^### TypeScript and JavaScript review rules$' '$STUB_BODY'"
+
+fresh_claim ENG-61
+W61=$(prep_bot_repo ENG-61); H61=$(git -C "$W61" rev-parse HEAD)
+"$SFT/bin/claimctl.sh" set-field ENG-61 reviewRoute bot
+"$SFT/bin/claimctl.sh" set-field ENG-61 botChatId chat-1
+"$SFT/bin/claimctl.sh" set-field ENG-61 botSentAt "$(date -u +%FT%TZ)"
+"$SFT/bin/review-rules.sh" list ENG-61 "$H61" >/dev/null
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nFILE notes.txt: reviewed\nNo findings.\n' "$H61" > "$T/reply61"
+printf 'QA: PASS\nQA evidence\n' > "$T/qa61"
+: > "$STUB_LOG"
+rc=0; STUB_PR_HEAD="$H61" "$SFT/bin/review-stage.sh" finish ENG-61 12 "$T/reply61" "$T/qa61" stub/qa-model > "$T/log/r61" 2>&1 || rc=$?
+BODY61="$SFT/tmp/review-comment-ENG-61-12.md"
+ok "DEV-673 complete reply: finishes 0, posts one comment and sends no follow-up" "[ $rc = 0 ] && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && ! grep -q '^orca orchestration send ' '$STUB_LOG'"
+ok "DEV-673 complete reply: comment holds the summary line and no FILE lines" "grep -q '^Files: 2 of 2 accounted for, 0 skipped.$' '$BODY61' && ! grep -q '^FILE ' '$BODY61'"
+ok "DEV-673 complete reply: records no fileCheckSentHead" "[ -z \"\$(field ENG-61 fileCheckSentHead)\" ]"
+
+fresh_claim ENG-62
+W62=$(prep_bot_repo ENG-62); H62=$(git -C "$W62" rev-parse HEAD)
+"$SFT/bin/claimctl.sh" set-field ENG-62 reviewRoute bot
+"$SFT/bin/claimctl.sh" set-field ENG-62 botChatId chat-1
+"$SFT/bin/claimctl.sh" set-field ENG-62 botSentAt "2026-12-14T09:00:00Z"
+jq '.reviewRounds={"pr":12,"stop":false,"ownerQuestionAt":null,"findings":[],"rounds":[]}' "$SFT/state/claims/test-app/ENG-62/state.json" > "$T/eng62.tmp" && mv "$T/eng62.tmp" "$SFT/state/claims/test-app/ENG-62/state.json"
+"$SFT/bin/review-rules.sh" list ENG-62 "$H62" >/dev/null
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H62" > "$T/reply62"
+: > "$STUB_LOG"; rm -f "$T/sendback62"
+rc=0; STUB_PR_HEAD="$H62" STUB_BODY="$T/sendback62" "$SFT/bin/review-stage.sh" finish ENG-62 12 "$T/reply62" "$T/qa61" stub/qa-model > "$T/log/r62a" 2>&1 || rc=$?
+ok "DEV-673 first incomplete reply: exits 7 and prints RESENT" "[ $rc = 7 ] && grep -q '^RESENT:' '$T/log/r62a'"
+ok "DEV-673 first incomplete reply: posts no comment" "! grep -q '^gh pr comment ' '$STUB_LOG'"
+ok "DEV-673 first incomplete reply: sends one follow-up to the same bot chat" "[ \$(grep -c '^orca orchestration send --to bot:' '$STUB_LOG') = 1 ] && grep -q '^orca orchestration send --to bot:.* --chat chat-1 --type question --body-file ' '$STUB_LOG'"
+ok "DEV-673 first incomplete reply: follow-up body names the missing path" "grep -qxF 'notes.txt' '$T/sendback62'"
+ok "DEV-673 first incomplete reply: records fileCheckSentHead and fileCheckSentAt" "[ \"\$(field ENG-62 fileCheckSentHead)\" = '$H62' ] && [ -n \"\$(field ENG-62 fileCheckSentAt)\" ]"
+ok "DEV-673 first incomplete reply: refreshes botSentAt" "[ \"\$(field ENG-62 botSentAt)\" != '2026-12-14T09:00:00Z' ]"
+ok "DEV-673 first incomplete reply: records no review round and leaves stop false" "jq -e '.reviewRounds.stop==false and (.reviewRounds.rounds|length)==0' '$SFT/state/claims/test-app/ENG-62/state.json' >/dev/null"
+ok "DEV-673 first incomplete reply: logs the send-back" "grep -q 'missing FILE lines sent back' '$SFT/logs/factory.jsonl'"
+printf 'REVIEW: CHANGES REQUESTED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nFINDING 1 [blocking]: Missing note check\n' "$H62" > "$T/reply62b"
+: > "$STUB_LOG"
+rc=0; STUB_PR_HEAD="$H62" "$SFT/bin/review-stage.sh" finish ENG-62 12 "$T/reply62b" "$T/qa61" stub/qa-model > "$T/log/r62b" 2>&1 || rc=$?
+BODY62="$SFT/tmp/review-comment-ENG-62-12.md"
+ok "DEV-673 second incomplete reply: posts and exits 3 as the verdict says" "[ $rc = 3 ] && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && ! grep -q '^orca orchestration send ' '$STUB_LOG'"
+ok "DEV-673 second incomplete reply: summary names the missing file and not the full list" "grep -q '^Files: 1 of 2 accounted for, 0 skipped, 1 not accounted for: notes.txt.$' '$BODY62' && ! grep -q '^FILE ' '$BODY62'"
+ok "DEV-673 second incomplete reply: records one round with the verdict as today" "jq -e '(.reviewRounds.rounds|length)==1 and .reviewRounds.rounds[0].verdict==\"CHANGES_REQUESTED\" and .reviewRounds.rounds[0].count==1' '$SFT/state/claims/test-app/ENG-62/state.json' >/dev/null"
+
+fresh_claim ENG-63
+W63=$(prep_bot_repo ENG-63); H63=$(git -C "$W63" rev-parse HEAD)
+"$SFT/bin/claimctl.sh" set-field ENG-63 reviewRoute bot
+"$SFT/bin/claimctl.sh" set-field ENG-63 botChatId chat-1
+"$SFT/bin/claimctl.sh" set-field ENG-63 botSentAt "$(date -u +%FT%TZ)"
+"$SFT/bin/review-rules.sh" list ENG-63 "$H63" >/dev/null
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: skipped - \nFILE ghost.sh: reviewed\nNo findings.\n' "$H63" > "$T/reply63"
+: > "$STUB_LOG"; rm -f "$SFT/tmp/review-filecheck-ENG-63-12.md"
+rc=0; STUB_PR_HEAD="$H63" "$SFT/bin/review-stage.sh" finish ENG-63 12 "$T/reply63" "$T/qa61" stub/qa-model > "$T/log/r63a" 2>&1 || rc=$?
+ok "DEV-673 no-reason and extra reply: first reply exits 7 and posts nothing" "[ $rc = 7 ] && ! grep -q '^gh pr comment ' '$STUB_LOG'"
+ok "DEV-673 no-reason and extra reply: follow-up body names missing, no-reason and extra paths" "grep -qxF 'notes.txt' '$SFT/tmp/review-filecheck-ENG-63-12.md' && grep -qxF 'script.sh' '$SFT/tmp/review-filecheck-ENG-63-12.md' && grep -qxF 'ghost.sh' '$SFT/tmp/review-filecheck-ENG-63-12.md'"
+: > "$STUB_LOG"
+rc=0; STUB_PR_HEAD="$H63" "$SFT/bin/review-stage.sh" finish ENG-63 12 "$T/reply63" "$T/qa61" stub/qa-model > "$T/log/r63b" 2>&1 || rc=$?
+BODY63="$SFT/tmp/review-comment-ENG-63-12.md"
+ok "DEV-673 no-reason and extra reply: second reply posts and names the bad paths" "[ $rc = 0 ] && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && grep -q '^Files: 0 of 2 accounted for, 0 skipped, 2 not accounted for: notes.txt, script.sh, 1 not in the diff: ghost.sh.$' '$BODY63'"
+
+fresh_claim ENG-65
+W65=$(prep_bot_repo ENG-65); H65=$(git -C "$W65" rev-parse HEAD)
+"$SFT/bin/claimctl.sh" set-field ENG-65 reviewRoute bot
+"$SFT/bin/claimctl.sh" set-field ENG-65 botChatId chat-1
+"$SFT/bin/claimctl.sh" set-field ENG-65 botSentAt "$(date -u +%FT%TZ)"
+"$SFT/bin/review-rules.sh" list ENG-65 "$H65" >/dev/null
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H65" > "$T/reply65"
+: > "$STUB_LOG"
+rc=0; STUB_PR_HEAD="$H65" REVIEW_SEND_FAIL=1 "$SFT/bin/review-stage.sh" finish ENG-65 12 "$T/reply65" "$T/qa61" stub/qa-model > "$T/log/r65" 2>&1 || rc=$?
+BODY65="$SFT/tmp/review-comment-ENG-65-12.md"
+ok "DEV-673 failed send-back: posts the first reply at once and exits 0" "[ $rc = 0 ] && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ]"
+ok "DEV-673 failed send-back: summary names the missing file" "grep -q '^Files: 1 of 2 accounted for, 0 skipped, 1 not accounted for: notes.txt.$' '$BODY65'"
+ok "DEV-673 failed send-back: does not record fileCheckSentHead and records the reply" "[ -z \"\$(field ENG-65 fileCheckSentHead)\" ] && [ -n \"\$(field ENG-65 botReplyAt)\" ] && [ \"\$(field ENG-65 reviewPostedHead)\" = '$H65' ]"
+ok "DEV-673 failed send-back: logs the failed follow-up send" "grep -q 'file checklist follow-up FAILED to send' '$SFT/logs/factory.jsonl'"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
