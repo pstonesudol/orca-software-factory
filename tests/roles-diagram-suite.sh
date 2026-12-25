@@ -18,9 +18,10 @@ svg_text() { # FILE   strip tags, replace each line break with a space, collapse
 
 required_names() {
   printf '%s\n' \
-    'Main path: bots and workers' \
+    'Main path' \
     'Other bots and workers' \
     'Factory Lead bot' \
+    'starts each stage and gets every result' \
     'Architect bot' \
     'Code Reviewer bot' \
     'triage worker' \
@@ -39,18 +40,18 @@ required_names() {
     'Installer bot' \
     'Idea design worker' \
     'Idea criteria worker' \
-    'intake sweep' \
-    'claim' \
-    'overlap gate' \
-    'run' \
-    'review-stage' \
-    'approvals' \
-    'merge' \
-    'finish' \
-    'idea sweep' \
-    'health sweep' \
-    'watchdog' \
-    'recover' \
+    'intake sweep script' \
+    'claim script' \
+    'overlap gate script' \
+    'run script starts stage workers' \
+    'review-stage script asks for the review' \
+    'approvals script' \
+    'merge script' \
+    'finish script' \
+    'idea sweep script' \
+    'health sweep script' \
+    'watchdog script' \
+    'recover script' \
     'Linear' \
     'GitHub' \
     'app reviewers' \
@@ -58,7 +59,8 @@ required_names() {
     'merge-approved' \
     'one extra try after a stage fails twice' \
     'only if bot review is on' \
-    'reviews if bot review is off, or Code Reviewer bot has not answered in 10 minutes' \
+    '10 minutes (default)' \
+    'reviews if bot review off, or Code Reviewer bot fails for 10 minutes (default)' \
     'only when a fix is needed'
 }
 
@@ -70,17 +72,19 @@ file_problems() { # FILE   exists, non-empty, starts with <svg and ends with </s
   if [ "$tailbytes" != '</svg>' ]; then echo "$f does not end with </svg>"; fi
 }
 
-number_problems() { # FILE   viewBox width, minimum font size and narrow-column readability
-  local f=$1 vb width fonts min
+number_problems() { # FILE   viewBox width and height, minimum font size and narrow-column readability
+  local f=$1 vb width height fonts min
   vb=$(sed -n 's/.*viewBox="\([^"]*\)".*/\1/p' "$f" | head -n 1)
   if [ -z "$vb" ]; then echo "$f has no viewBox"; return 0; fi
   width=$(printf '%s\n' "$vb" | awk '{ print $3 }')
+  height=$(printf '%s\n' "$vb" | awk '{ print $4 }')
   fonts=$(grep -o 'font-size="[0-9.]*"' "$f" | sed -E 's/.*="([0-9.]+)"/\1/')
   if [ -z "$fonts" ]; then echo "$f has no font size"; return 0; fi
   min=$(printf '%s\n' "$fonts" | sort -n | head -n 1)
-  awk -v f="$f" -v w="$width" -v min="$min" 'BEGIN {
+  awk -v f="$f" -v w="$width" -v h="$height" -v min="$min" 'BEGIN {
     if (w + 0 <= 0) { print f ": bad viewBox width"; exit 0 }
     if (w + 0 > 412) printf "%s: viewBox width %s is over 412\n", f, w
+    if (h + 0 > 1850) printf "%s: viewBox height %s is over 1850\n", f, h
     if (min + 0 < 14) printf "%s: minimum font size %s is under 14\n", f, min
     px = min * 324 / w
     if (px < 11) printf "%s: smallest text is %.2f px at 324 px wide\n", f, px
@@ -95,6 +99,28 @@ safety_problems() { # FILE   no script, external load, or external image
 
 ellipsis_problems() { # FILE
   LC_ALL=C grep -n $'\xe2\x80\xa6' "$1" || true
+}
+
+box_line_problems() { # FILE   every node label renders in at most four lines
+  sed 's/></>\n</g' "$1" | awk -v f="$1" '
+    function check() {
+      if (id != "" && has) {
+        n = spans > 0 ? spans : 1
+        if (n > 4) printf "%s: box %s has %d rendered lines\n", f, id, n
+      }
+    }
+    /<g data-node-id="/ {
+      check()
+      id = $0
+      sub(/^.*data-node-id="/, "", id)
+      sub(/".*$/, "", id)
+      has = 0; spans = 0
+      next
+    }
+    /<text / { has = 1 }
+    /<tspan/ { spans++ }
+    END { check() }
+  '
 }
 
 group_title_problems() { # FILE   estimate title width against each framed box
@@ -125,17 +151,104 @@ group_title_problems() { # FILE   estimate title width against each framed box
   '
 }
 
-source_order_problems() {
-  local f="$D/docs/assets/src/roles.ofk" line_rvs line_cr line_worker
-  line_rvs=$(grep -n 'rvs = "review-stage"' "$f" | cut -d: -f1 | head -n 1)
-  line_cr=$(grep -n 'cr = "Code Reviewer bot' "$f" | cut -d: -f1 | head -n 1)
-  line_worker=$(grep -n 's3 = "code reviewer worker' "$f" | cut -d: -f1 | head -n 1)
-  if [ -z "$line_rvs" ] || [ -z "$line_cr" ] || [ -z "$line_worker" ]; then
-    echo "roles.ofk does not define review-stage, Code Reviewer bot and code reviewer worker nodes"
-    return 0
-  fi
-  if [ "$line_rvs" -ge "$line_worker" ] || [ "$line_cr" -ge "$line_worker" ]; then
-    echo "roles.ofk does not place review-stage and the Code Reviewer bot before the code reviewer worker"
+source_edge_problems() { # FILE   read the directed edges of the main path in source order
+  local f=${1:-$D/docs/assets/src/roles.ofk}
+  awk -v f="$f" '
+    /^[ \t]*group "Main path"/ { inmain = 1; next }
+    inmain && /^[ \t]*}/ { inmain = 0; next }
+    inmain && /->/ {
+      line = $0
+      sub(/\[.*$/, "", line)
+      n = split(line, p, "->")
+      if (n != 2) next
+      src = p[1]; dst = p[2]
+      gsub(/^[ \t]+|[ \t]+$/, "", src)
+      gsub(/^[ \t]+|[ \t]+$/, "", dst)
+      edges[src SUBSEP dst] = 1
+      total++
+    }
+    END {
+      n = split("linear fl arch run s1 s2 rvs cr s3 s4 gh ap", chain, " ")
+      needed = 0
+      for (i = 1; i < n; i++) {
+        k = chain[i] SUBSEP chain[i + 1]
+        wanted[k] = 1
+        needed++
+      }
+      k = "s4" SUBSEP "fl"
+      wanted[k] = 1
+      needed++
+      for (k in wanted) {
+        split(k, q, SUBSEP)
+        if (!(k in edges)) printf "%s: missing edge %s -> %s\n", f, q[1], q[2]
+      }
+      for (k in edges) {
+        if (!(k in wanted)) {
+          split(k, q, SUBSEP)
+          printf "%s: unexpected edge %s -> %s\n", f, q[1], q[2]
+        }
+      }
+      if (total != needed) printf "%s: expected %d main path edges, found %d\n", f, needed, total
+    }
+  ' "$f"
+}
+
+other_group_edge_problems() { # FILE   no visible edge leaves or enters the other group
+  local f=${1:-$D/docs/assets/src/roles.ofk}
+  awk -v f="$f" '
+    /^[ \t]*group "Other bots and workers"/ { inother = 1; next }
+    inother && /^[ \t]*}/ { inother = 0; next }
+    inother && /^[ \t]*[A-Za-z0-9_]+[ \t]*=/ {
+      id = $0
+      sub(/^[ \t]+/, "", id)
+      sub(/[ \t]*=.*$/, "", id)
+      other[id] = 1
+    }
+    /->/ {
+      line = $0
+      sub(/\[.*$/, "", line)
+      n = split(line, p, "->")
+      if (n != 2) next
+      src = p[1]; dst = p[2]
+      gsub(/^[ \t]+|[ \t]+$/, "", src)
+      gsub(/^[ \t]+|[ \t]+$/, "", dst)
+      ec++
+      esrc[ec] = src; edst[ec] = dst; eline[ec] = $0; enr[ec] = NR
+      einv[ec] = ($0 ~ /\[invisible\]/)
+    }
+    END {
+      for (i = 1; i <= ec; i++) {
+        s = esrc[i]; d = edst[i]
+        touches = (s in other) || (d in other) || s ~ /^"Other bots and workers"$/ || d ~ /^"Other bots and workers"$/
+        if (touches && !einv[i]) {
+          printf "%s:%d: visible edge touches Other bots and workers: %s\n", f, enr[i], eline[i]
+        }
+      }
+    }
+  ' "$f"
+}
+
+complex_box_problems() { # FILE   Complex Escalation bot has a colon or its own box
+  local f=${1:-$D/docs/assets/src/roles.ofk}
+  awk -v f="$f" '
+    index($0, "Complex Escalation bot") {
+      has_phrase = ($0 ~ /one extra try after a stage fails twice/)
+      colon = ($0 ~ /Complex Escalation bot:/)
+      shares_pr = ($0 ~ /PR Maintenance bot/)
+      if (!has_phrase) printf "%s: Complex Escalation bot does not name one extra try after a stage fails twice\n", f
+      if (!colon && shares_pr) printf "%s: Complex Escalation bot has no colon and is not in its own box\n", f
+    }
+  ' "$f"
+}
+
+merge_word_problems() { # FILE   merge must appear as its own word, not only in merge-approved
+  local f=$1 text
+  case "$f" in
+    *.svg) text=$(svg_text "$f") ;;
+    *) text=$(cat "$f") ;;
+  esac
+  if ! printf '%s\n' "$text" | LC_ALL=C grep -Eq '(^|[^A-Za-z0-9_-])merge([^A-Za-z0-9_-]|$)'; then
+    echo "$f does not name merge as its own word"
   fi
 }
 
@@ -170,7 +283,19 @@ readme_image_problems() {
   fi
   if ! grep -Fq 'docs/assets/roles.still.svg' "$D/README.md"; then echo "README does not link roles.still.svg"; fi
   if ! grep -Fq 'Text description of the diagram' "$D/README.md"; then echo "README has no text description"; fi
-  if ! grep -Fq 'has not answered within 10 minutes' "$D/README.md"; then echo "README does not give the code reviewer worker wording"; fi
+  if ! grep -Fq 'has not answered within 10 minutes (default)' "$D/README.md"; then echo "README does not give the code reviewer worker wording with the default"; fi
+  if ! printf '%s\n' "$line" | grep -Fq '10 minutes (default)'; then echo "README alt text does not say 10 minutes (default)"; fi
+  if ! printf '%s\n' "$line" | grep -Fq 'starts each stage and gets every result'; then echo "README alt text does not say starts each stage and gets every result"; fi
+  if [ "$(grep -Fc 'stageRouting.botReplyTimeoutMinutes' "$D/README.md" || true)" != 1 ]; then
+    echo "README does not name stageRouting.botReplyTimeoutMinutes exactly once"
+  fi
+  desc=$(sed -n '/<summary>Text description of the diagram<\/summary>/,/<\/details>/p' "$D/README.md")
+  if ! printf '%s\n' "$desc" | grep -Fq 'stageRouting.botReplyTimeoutMinutes'; then
+    echo "README text description does not name stageRouting.botReplyTimeoutMinutes"
+  fi
+  if ! printf '%s\n' "$desc" | grep -Fq '10 minutes (default)'; then
+    echo "README text description does not say 10 minutes (default)"
+  fi
 }
 
 readme_link_problems() {
@@ -200,17 +325,23 @@ for f in $SVGS; do
   ok "$f exists and starts and ends with the svg root tags" '[ -z "$out" ]'
   [ -z "$out" ] || printf '%s\n' "$out"
   out="$(number_problems "$D/$f")"
-  ok "$f fits 412 px, uses font 14 at least, and reads at 11 px in a 324 px column" '[ -z "$out" ]'
+  ok "$f fits 412 px, is at most 1850 px high, uses font 14 at least, and reads at 11 px in a 324 px column" '[ -z "$out" ]'
   [ -z "$out" ] || printf '%s\n' "$out"
   out="$(safety_problems "$D/$f")"
   ok "$f has no script or external load" '[ -z "$out" ]'
   out="$(ellipsis_problems "$D/$f")"
   ok "$f has no ellipsis, so no label was cut off" '[ -z "$out" ]'
+  out="$(box_line_problems "$D/$f")"
+  ok "$f keeps every box to at most four rendered lines" '[ -z "$out" ]'
+  [ -z "$out" ] || printf '%s\n' "$out"
   out="$(group_title_problems "$D/$f")"
   ok "$f keeps every group title inside its box" '[ -z "$out" ]'
   [ -z "$out" ] || printf '%s\n' "$out"
   out="$(missing_names "$D/$f")"
   ok "$f rendered text names every required actor and role" '[ -z "$out" ]'
+  [ -z "$out" ] || printf '%s\n' "$out"
+  out="$(merge_word_problems "$D/$f")"
+  ok "$f names merge as its own word" '[ -z "$out" ]'
   [ -z "$out" ] || printf '%s\n' "$out"
   out="$(negative_role_problems "$D/$f")"
   ok "$f has no escalation stage worker" '[ -z "$out" ]'
@@ -219,9 +350,22 @@ for f in $SVGS; do
 done
 
 echo "--- source and script plain text"
-out="$(source_order_problems)"
-ok "roles.ofk puts review-stage and the Code Reviewer bot before the code reviewer worker" '[ -z "$out" ]'
+out="$(source_edge_problems)"
+ok "roles.ofk main path edges follow the expected order" '[ -z "$out" ]'
 [ -z "$out" ] || printf '%s\n' "$out"
+out="$(other_group_edge_problems)"
+ok "roles.ofk has no visible edge leaving or entering the Other bots and workers group" '[ -z "$out" ]'
+[ -z "$out" ] || printf '%s\n' "$out"
+out="$(complex_box_problems)"
+ok "roles.ofk puts Complex Escalation bot in its own box or follows its name with a colon" '[ -z "$out" ]'
+[ -z "$out" ] || printf '%s\n' "$out"
+out="$(merge_word_problems "$D/docs/assets/src/roles.ofk")"
+ok "roles.ofk names merge as its own word" '[ -z "$out" ]'
+[ -z "$out" ] || printf '%s\n' "$out"
+printf 'merge-approved\n' > "$T/only-merge-approved.txt"
+out="$(merge_word_problems "$T/only-merge-approved.txt")"
+ok "the merge word check is not satisfied by merge-approved alone" '[ -n "$out" ]'
+[ -n "$out" ] || printf '%s\n' "merge_word_problems accepted merge-approved alone"
 for f in docs/assets/src/roles.ofk docs/assets/build-roles.sh tests/roles-diagram-suite.sh; do
   out="$(dash_problems "$D/$f")"
   ok "$f has no em or en dash" '[ -z "$out" ]'
