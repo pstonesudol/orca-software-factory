@@ -307,6 +307,83 @@ rc=0; bash "$REPORT" --sf "$SF" --out "$T/normal-lines.md" > "$T/normal-lines.ou
 ok "ordinary success results, including chat unknown, are not listed as errors while a real unknown result is" "[ $rc = 0 ] && grep -q '^log lines: 7\$' '$T/normal-lines.md' && grep -q '^error entries in window: 1\$' '$T/normal-lines.md' && grep -q '^errors shown: 1\$' '$T/normal-lines.md' && grep -q '| recover | worker-start-failed |' '$T/normal-lines.md' && ! grep -q '| review |' '$T/normal-lines.md'"
 mv "$T/log.keep-normal" "$SF/logs/factory.jsonl" || exit 2
 
+echo "--- ordinary results with error words are not counted while real failures are"
+cp "$SF/logs/factory.jsonl" "$T/log.keep-ordinary"
+ord_lines=(
+  "intake|skip: blocked by ZZQ-1 (Todo)"
+  "intake|skip: blocked by ZZQ-2 (In Progress)"
+  "intake|Intake sweep: 2 active, 1 held at start; limit 5; all 2 bin/projects.sh names visited. Claimed ZZQ-3; ZZQ-1 blocked by ZZQ-2 (Todo); no failures."
+  "health_sweep|Health sweep: 0 active, 1 held (ZZQ-1 parked on owner decision), limit 5; cleanup held 0, failed 0, blocked 0."
+  "|owner-only topics matched; claim released needs-human; blocked until the owner replies"
+  "cleanup|cleanup: removed 2 workspace(s), 1 scoring folder(s), held 1, failed 0"
+  "score|score failure reported for PR 12"
+  "idea-post|project plan skipped: missing or invalid"
+  "remediate|PR 12 carries an owner needs-human label, leaving the pending factory label removal in place"
+  "remediate|removed factory-added needs-human label from ZZQ-11 while restarting PR 12"
+  "remediate|cleared pending ticket factory label removal for ZZQ-11; the owner ask keeps the ticket needs-human label"
+  "idea-design|claim busy: install is running or another worker start is in progress"
+  "develop|claim busy"
+  "remediate|skip: capacity lock busy for PR 12"
+  "clear-approval|restored merge-approved on PR 12 after an earlier failed add"
+  "merge|waiting for reviews: could not read checks for head abcd1234 within 20 minutes"
+  "watchdog|review wait window passed, rerunning merge for PR 12 (park on timeout, no release)"
+  "watchdog|rechecking automated reviews, rerunning merge for PR 12 (deadline 1700000000 pinned on the claim)"
+  "review|late bot reply ignored: invalid reply while fallback worker ctx_1 is still live: no verdict"
+  "fix|fix worker started for PR 12 (round 1 of 2): merge.sh exited NEEDS HUMAN, preMergeStatus tests timed out"
+  "triage|TRIAGE: PROCEED. Request error handling and timeout behavior are testable with local checks."
+  "review|bot review APPROVED for head abcd123 (claude/model posted on PR 12, 1 non-blocking finding; macOS timeout raised)"
+)
+fail_lines=(
+  "merge|merge blocked: changes requested by owner"
+  "develop|worker start FAILED"
+  "qa|NEEDS HUMAN: merge did not complete: conflicts"
+  "code-review|model stub/model-b failed to start: no provider"
+  "cleanup|REMOVAL FAILED: workspace still exists after removal"
+  "recover|stage review worker start result unknown (attempt 1); leaving the claim active for the next sweep"
+  "remediate|could not restore the released stage after a failed fix start: claim lock busy"
+  "architect|recorded answers unreadable: heldAnswer is not a string"
+  "watchdog|released with needs-human: stage qa made no progress for 50 minutes (limit 45)"
+  "review|STOP: ZZQ-11 is at the review round limit, no review requested (question: /tmp/q.md)"
+  "review|worker start timed out waiting for model stub/model-a"
+)
+: > "$SF/logs/factory.jsonl"
+i=0
+while IFS= read -r row; do
+  [ -n "$row" ] || continue
+  i=$((i+1))
+  st="${row%%|*}"; res="${row#*|}"
+  ts=$(printf '2026-12-25T00:00:%02dZ' "$i")
+  if [ -n "$st" ]; then
+    printf '{"time":"%s","stage":"%s","result":"%s"}\n' "$ts" "$st" "$res" >> "$SF/logs/factory.jsonl"
+  else
+    printf '{"time":"%s","result":"%s"}\n' "$ts" "$res" >> "$SF/logs/factory.jsonl"
+  fi
+done < <(printf '%s\n' "${ord_lines[@]}")
+ORD_COUNT=$i
+i=0
+while IFS= read -r row; do
+  [ -n "$row" ] || continue
+  i=$((i+1))
+  st="${row%%|*}"; res="${row#*|}"
+  ts=$(printf '2026-12-25T00:00:%02dZ' $((30 + i)))
+  printf '{"time":"%s","stage":"%s","result":"%s"}\n' "$ts" "$st" "$res" >> "$SF/logs/factory.jsonl"
+done < <(printf '%s\n' "${fail_lines[@]}")
+FAIL_COUNT=$i
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/ordinary.md" > "$T/ordinary.out" 2> "$T/ordinary.err" || rc=$?
+ok "ordinary results with error words are not error entries" "[ $rc = 0 ] && grep -q '^log lines: $((ORD_COUNT + FAIL_COUNT))\$' '$T/ordinary.md' && grep -q '^error entries in window: $FAIL_COUNT\$' '$T/ordinary.md' && grep -q '^errors shown: $FAIL_COUNT\$' '$T/ordinary.md'"
+ORD_LEAK=""
+i=0
+while [ $i -lt "$ORD_COUNT" ]; do
+  i=$((i+1))
+  ts=$(printf '2026-12-25T00:00:%02dZ' "$i")
+  grep -q "^| $ts |" "$T/ordinary.md" && ORD_LEAK="$ORD_LEAK $ts"
+done
+ok "no ordinary result appears in the error table" "[ -z '$ORD_LEAK' ]"
+ok "planned skips, both sweep summaries, cleanup summary and score report mention do not count" "! grep -q '^| 2026-12-25T00:00:01Z |' '$T/ordinary.md' && ! grep -q '^| 2026-12-25T00:00:02Z |' '$T/ordinary.md' && ! grep -q '^| 2026-12-25T00:00:03Z |' '$T/ordinary.md' && ! grep -q '^| 2026-12-25T00:00:04Z |' '$T/ordinary.md' && ! grep -q '^| 2026-12-25T00:00:05Z |' '$T/ordinary.md' && ! grep -q '^| 2026-12-25T00:00:06Z |' '$T/ordinary.md' && ! grep -q '^| 2026-12-25T00:00:07Z |' '$T/ordinary.md'"
+ok "real failures are still counted with their categories" "grep -q '^| 2026-12-25T00:00:31Z | merge | merge-blocked |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:32Z | develop | worker-start-failed |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:33Z | qa | merge-blocked |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:34Z | code-review | model-failed |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:35Z | cleanup | removal-failed |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:36Z | recover | worker-start-failed |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:37Z | remediate | claim-busy |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:38Z | architect | unreadable-state |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:39Z | watchdog | needs-human |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:40Z | review | stop |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:41Z | review | stage-timeout |\$' '$T/ordinary.md'"
+ok "real failures are listed newest first" "awk '/^\\| 2026-12-25T00:00:/{print; exit}' '$T/ordinary.md' | grep -qF '2026-12-25T00:00:41Z'"
+mv "$T/log.keep-ordinary" "$SF/logs/factory.jsonl" || exit 2
+
 echo "--- unset settings"
 cp "$P" "$T/policy.keep-unset"
 jq 'del(.mode) | del(.merge.method) | del(.prScreenshots) | del(.merge.allowBotMerge) | .prComments.noEmDashes="bogus"' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
