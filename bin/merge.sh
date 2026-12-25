@@ -565,10 +565,12 @@ MQ_REFRESH_SEC=${MQ_REFRESH_SEC:-60}
 [[ "$MQ_REFRESH_SEC" =~ ^[0-9]+$ ]] || MQ_REFRESH_SEC=60
 MQ_LAST_REFRESH=0
 end=$(( $(now_epoch) + MQ_WAIT_MIN*60 ))
-# mq_wake_gap pushes end out to now + the wake grace window + one more waiting round whenever it detects a newly
-# armed own gap (a sleep or stall longer than the gap threshold), so this deadline cannot fire in the very round the
-# grace window opens, while the lock is still free. It never moves on a later round of the same grace window, and it
-# never moves for a waiter that only sees the shared marker from a peer's gap without a gap of its own.
+# mq_wake_gap pushes end out to now + the wake grace window + one worst case waiting round (mq_gap_seconds, the
+# gap threshold) + 20 seconds whenever it detects a newly armed own gap (a sleep or stall longer than the gap
+# threshold), so this deadline cannot fire in the very round the grace window opens, while the lock is still free,
+# and an 80 second or slower forced refresh right after waking still fits before the deadline. It never moves on a
+# later round of the same grace window, and it never moves for a waiter that only sees the shared marker from a peer's
+# gap without a gap of its own.
 # queue_refresh_tick: refresh this waiter's forge facts at most every MQ_REFRESH_SEC and leave at once on a conflict.
 queue_refresh_tick() {
   local now state
@@ -581,14 +583,16 @@ queue_refresh_tick() {
   fi
 }
 # mq_wake_gap: run the one gap check; when it fires, reset the refresh timer, push the deadline out so the grace
-# window plus one more waiting round always fits before it, and log the wake once. Returns 0 on a gap. The deadline
-# only moves here, on a newly detected own gap, never on a later round of the same grace window, so a waiter that
-# merely sees the shared marker from a peer's gap never extends its own deadline.
+# window plus one worst case round always fits before it (230 seconds with the defaults: 60 + 150 + 20), and log the
+# wake once. Returns 0 on a gap. The deadline only moves here, on a newly detected own gap, never on a later round of
+# the same grace window, so a waiter that merely sees the shared marker from a peer's gap never extends its own
+# deadline. A waiter whose own refreshes are always slow arms at most FACTORY_MERGE_QUEUE_MAX_WAKE_WINDOWS windows in
+# a row (default 3), after which mq_wake_check returns 1 and the waiter resumes the normal path.
 mq_wake_gap() {
   if mq_wake_check "$K" "$PR"; then
     MQ_LAST_REFRESH=0
     local room
-    room=$(( $(now_epoch) + $(mq_wake_grace_seconds) + 20 ))
+    room=$(( $(now_epoch) + $(mq_wake_grace_seconds) + $(mq_gap_seconds) + 20 ))
     [ "$room" -gt "$end" ] && end=$room
     log "$K" merge "merge queue wake after a gap, holding the order for one waiting round"
     return 0
@@ -643,6 +647,9 @@ while :; do
       fi
     fi
   fi
+  # Check once more right before the deadline test, so a sleep that fell inside this round's refresh is still
+  # noticed and extends the deadline whatever branch the round took (a fresh peer marker or mq_next picking a peer).
+  mq_wake_gap || true
   [ "$(now_epoch)" -ge "$end" ] && fail "merge queue wait timeout"
   sleep 20
 done

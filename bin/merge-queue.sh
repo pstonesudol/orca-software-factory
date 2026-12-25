@@ -89,16 +89,33 @@ _mq_wake_grace_seconds() {
 # bin/merge.sh, which must not read a private helper directly.
 mq_wake_grace_seconds() { _mq_wake_grace_seconds; }
 
+# _mq_max_wake_windows: maximum number of wake windows this waiter arms in a row, default 3. A non positive or non
+# numeric value falls back to 3, the same shape as FACTORY_MERGE_QUEUE_WAKE_GRACE_SECONDS.
+_mq_max_wake_windows() {
+  local m=${FACTORY_MERGE_QUEUE_MAX_WAKE_WINDOWS:-3}
+  [[ "$m" =~ ^[1-9][0-9]*$ ]] || m=3
+  printf '%s\n' "$m"
+}
+
+# mq_max_wake_windows: public accessor for _mq_max_wake_windows.
+mq_max_wake_windows() { _mq_max_wake_windows; }
+
 # _mq_gap_seconds: gap threshold in seconds, half the stale limit (150 with the default 5 minutes).
-# The interval between two checks includes the 20 second sleep and a refresh whose forge reads all fail their retries
-# (merge_state_pr up to 55 seconds of retry waits, cr_checks and cr_view 15 each), about 105 seconds in all, so a slow
-# but normal round still stays under this threshold.
+# The worst case waiting round is the 20 second sleep plus a refresh that makes up to 20 forge calls (merge_state_pr
+# 3 rounds of retry cr_view, so 12 calls; retry cr_checks 4; retry cr_view headSha 4) plus 85 seconds of retry pauses
+# (55 + 15 + 15), which is about 105 seconds plus the time those calls take. No forge call has a hard timeout, so the
+# round time is not bounded by this threshold: once the calls themselves average more than about 2 to 3 seconds the
+# round passes 150 seconds, which is why mq_wake_check caps the number of windows armed in a row.
 _mq_gap_seconds() {
   local s
   s=$(( $(_mq_stale_minutes) * 30 ))
   [ "$s" -ge 1 ] || s=1
   printf '%s\n' "$s"
 }
+
+# mq_gap_seconds: public accessor for _mq_gap_seconds, so bin/merge.sh can size the deadline extension without reading
+# a private helper directly.
+mq_gap_seconds() { _mq_gap_seconds; }
 
 # _mq_wake_file: path of the shared one-line UTC wake marker. No .json suffix, so the entry loops ignore it.
 _mq_wake_file() {
@@ -164,12 +181,15 @@ _mq_mem_get() { # ID KIND
 
 # mq_wake_check KEY PR: the only place that advances this process's last-seen time. It reads the clock, compares it with
 # the last-seen time, stores the new time and, when the difference is at least the gap threshold (half the stale limit),
-# records the wake in the shared marker and arms this process's grace window once, returning 0. Otherwise it writes no
+# records the wake in the shared marker and arms this process's grace window once, returning 0, as long as fewer than
+# _mq_max_wake_windows windows have been armed in a row. Repeated gaps in every round are our own slow forge calls, so
+# once the cap is reached it arms nothing, writes no marker and returns 1, letting the waiter prune and take a free
+# lock again. A gap free round resets the count, so a later real sleep still gets its window. Otherwise it writes no
 # marker and returns 1. A time is never stored without being compared first, so a stall inside a round cannot be hidden.
 # The first call after mq_register has no earlier time to compare. The entry file is advisory and may be missing or
 # unwritable, so gap detection never reads it and its absence never counts as a gap by itself.
 mq_wake_check() {
-  local key=$1 pr=$2 id last now gap
+  local key=$1 pr=$2 id last now gap windows max
   id=$(mq_id "$key" "$pr")
   now=$(_mq_now)
   last=$(_mq_mem_get "$id" LASTROUND)
@@ -179,8 +199,16 @@ mq_wake_check() {
   fi
   gap=$(_mq_gap_seconds)
   if [ $(( now - last )) -lt "$gap" ]; then
+    _mq_mem_set "$id" WINDOWS 0
     return 1
   fi
+  windows=$(_mq_mem_get "$id" WINDOWS)
+  [[ "$windows" =~ ^[0-9]+$ ]] || windows=0
+  max=$(_mq_max_wake_windows)
+  if [ "$windows" -ge "$max" ]; then
+    return 1
+  fi
+  _mq_mem_set "$id" WINDOWS "$(( windows + 1 ))"
   _mq_arm_grace "$now"
   return 0
 }
@@ -285,12 +313,16 @@ mq_max_pass_overs() {
 }
 
 # _mq_live_sleeping_peer DIR: true when any entry in DIR is stale but records a pid that is still alive on this
-# computer. Only mq_register calls this, so a reused pid can cost one grace window at most.
+# computer. An entry with status merging is the merge queue lock holder, not a sleeping waiter: the lock itself keeps
+# new waiters out, so its staleness never arms a window. Only mq_register calls this, so a reused pid can cost one
+# grace window at most.
 _mq_live_sleeping_peer() {
-  local dir=$1 f pid
+  local dir=$1 f pid status
   for f in "$dir"/*.json; do
     [ -e "$f" ] || continue
     _mq_live "$f" && continue
+    status=$(jq -r '.status // empty' "$f" 2>/dev/null) || status=""
+    [ "$status" = merging ] && continue
     pid=$(jq -r '.pid // empty' "$f" 2>/dev/null) || pid=""
     [[ "$pid" =~ ^[1-9][0-9]*$ ]] || continue
     kill -0 "$pid" 2>/dev/null && return 0
@@ -313,6 +345,7 @@ mq_register() {
   _mq_mem_set "$id" READY "$ready"
   _mq_mem_set "$id" SEQAT "$seq"
   _mq_mem_set "$id" LASTROUND "$(_mq_now)"
+  _mq_mem_set "$id" WINDOWS 0
   # shellcheck disable=SC2034 # read by bin/merge.sh after mq_register returns
   MQ_REGISTERED_READY="$ready"
   json=$(jq -cn --arg id "$id" --arg repo "${REPO_GH:-}" --arg project "${FACTORY_PROJECT:-}" \
@@ -357,7 +390,7 @@ _mq_facts() {
 # seqAtWait from the existing entry. When the entry was pruned, recreate it with the readySince and seqAtWait this
 # process first registered with.
 mq_refresh() {
-  local key=$1 pr=$2 id f base obj seq now ready seq_at status repo project json mem_ready mem_seq_at
+  local key=$1 pr=$2 id f base obj seq now ready seq_at status repo project json mem_ready mem_seq_at pre_json
   id=$(mq_id "$key" "$pr")
   f=$(_mq_file "$key" "$pr")
   base=""
@@ -383,6 +416,14 @@ mq_refresh() {
   [ -n "$repo" ] || repo=${REPO_GH:-}
   project=$(printf '%s' "$obj" | jq -r '.project // empty' 2>/dev/null)
   [ -n "$project" ] || project=${FACTORY_PROJECT:-}
+
+  # Heartbeat before the slow forge reads, so a woken peer keeps its place for the full stale limit measured from the
+  # refresh start. A pruned entry is still recreated after the facts below, as before.
+  if [ -n "$base" ]; then
+    pre_json=$(printf '%s' "$obj" | jq -c --arg now "$now" --arg pid "$$" \
+      '.updatedAt=$now | .pid=($pid|tonumber? // $pid)' 2>/dev/null) || pre_json=""
+    [ -n "$pre_json" ] && _mq_write "$id" "$pre_json"
+  fi
 
   _mq_facts "$pr"
 
