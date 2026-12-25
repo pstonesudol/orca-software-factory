@@ -81,7 +81,7 @@ A **bot** is a standing role in Orca, with its own chat and its own model settin
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/roles.dark.svg">
-  <img alt="A single column shows who does what in the factory. A Linear ticket moves through intake sweep, claim and overlap gate to the Factory Lead bot and Architect bot. The run script starts the stage workers in order: triage worker, architect worker, spec validator worker, developer worker, QA validator worker, code reviewer worker and PR maintenance worker. Each stage worker reports back to the Factory Lead bot. Then review-stage and the Code Reviewer bot lead to GitHub, the owner approving with merge-approved, approvals, merge and finish. A second group lists the other bots and workers: Lightweight Triage bot, Spec Validator bot, Developer bot, QA Validator bot, PR Maintenance bot, Complex Escalation bot, Installer bot, Idea design worker, Idea criteria worker, idea sweep, health sweep, watchdog and recover." src="docs/assets/roles.light.svg" width="420">
+  <img alt="A single column shows who does what in the factory. A Linear ticket moves through intake sweep, claim and overlap gate to the Factory Lead bot and Architect bot. The run script starts the stage workers in order: triage worker, architect worker, spec validator worker, developer worker, QA validator worker, code reviewer worker and PR maintenance worker. The code reviewer worker does the review when bot review is off, or when the Code Reviewer bot has not answered within 10 minutes. Each stage worker reports back to the Factory Lead bot. Then review-stage and the Code Reviewer bot lead to GitHub, the owner approving with merge-approved, approvals, merge and finish. A second group lists the other bots and workers: Lightweight Triage bot, Spec Validator bot, Developer bot, QA Validator bot, PR Maintenance bot, Complex Escalation bot, Installer bot, Idea design worker, Idea criteria worker, idea sweep, health sweep, watchdog and recover." src="docs/assets/roles.light.svg" width="420">
 </picture>
 
 [Static view: who does what](docs/assets/roles.still.svg)
@@ -97,7 +97,7 @@ The scheduled checks start the sweeps, and the result of every stage goes back t
 - The Factory Lead bot is the standing bot that starts each stage. The run script starts one short-lived worker for the stage.
 - The Architect bot answers design questions for the Factory Lead bot. The idea lane has its own short-lived Idea design worker and Idea criteria worker.
 - The stage workers run in order: triage worker, architect worker, spec validator worker, developer worker, QA validator worker, code reviewer worker and PR maintenance worker. PR maintenance runs only when a fix is needed.
-- The code reviewer worker is the default and takes over after 10 minutes. The Code Reviewer bot answers review requests only if bot review is on.
+- The code reviewer worker does the review when bot review is off, or when the Code Reviewer bot has not answered within 10 minutes. The Code Reviewer bot answers review requests only if bot review is on.
 - Every stage worker reports back to the Factory Lead bot. The other bots never pass work directly to each other.
 - review-stage records the review. GitHub holds pull requests, checks and the app reviewers. The owner approves with the `merge-approved` label.
 - Then approvals, merge and finish close the ticket.

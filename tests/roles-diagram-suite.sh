@@ -18,8 +18,8 @@ svg_text() { # FILE   strip tags, replace each line break with a space, collapse
 
 required_names() {
   printf '%s\n' \
-    'Main path: bots, workers, outside systems' \
-    'Other bots and workers not on the main path' \
+    'Main path: bots and workers' \
+    'Other bots and workers' \
     'Factory Lead bot' \
     'Architect bot' \
     'Code Reviewer bot' \
@@ -58,7 +58,7 @@ required_names() {
     'merge-approved' \
     'one extra try after a stage fails twice' \
     'only if bot review is on' \
-    'default; takes over after 10 minutes' \
+    'reviews if bot review is off, or Code Reviewer bot has not answered in 10 minutes' \
     'only when a fix is needed'
 }
 
@@ -97,6 +97,34 @@ ellipsis_problems() { # FILE
   LC_ALL=C grep -n $'\xe2\x80\xa6' "$1" || true
 }
 
+group_title_problems() { # FILE   estimate title width against each framed box
+  # The renderer clips or overflows a frame title wider than its box. Estimate
+  # 9 px per character at font 14, deliberately above the Inter average, and
+  # require 16 px of padding on each side.
+  sed 's/></>\n</g' "$1" | awk -v f="$1" '
+    /<g data-node-id="/ {
+      is_frame = 0; width = 0
+    }
+    /<rect / && /rx="12"/ {
+      if (match($0, /width="[0-9.]+"/)) {
+        width = substr($0, RSTART + 7, RLENGTH - 8) + 0
+        is_frame = 1
+      }
+    }
+    is_frame && /<text / && /font-weight="700"/ {
+      title = $0
+      sub(/^.*font-weight="700">/, "", title)
+      sub(/<\/text>.*$/, "", title)
+      estimated = length(title) * 9
+      available = width - 32
+      if (estimated > available) {
+        printf "%s: group title \"%s\" needs about %d px, the box has %d px inside (width %d)\n", f, title, estimated, available, width
+      }
+      is_frame = 0
+    }
+  '
+}
+
 dash_problems() { # FILE
   LC_ALL=C grep -nE $'\xe2\x80\x94|\xe2\x80\x93' "$1" || true
 }
@@ -128,6 +156,7 @@ readme_image_problems() {
   fi
   if ! grep -Fq 'docs/assets/roles.still.svg' "$D/README.md"; then echo "README does not link roles.still.svg"; fi
   if ! grep -Fq 'Text description of the diagram' "$D/README.md"; then echo "README has no text description"; fi
+  if ! grep -Fq 'has not answered within 10 minutes' "$D/README.md"; then echo "README does not give the code reviewer worker wording"; fi
 }
 
 readme_link_problems() {
@@ -163,6 +192,9 @@ for f in $SVGS; do
   ok "$f has no script or external load" '[ -z "$out" ]'
   out="$(ellipsis_problems "$D/$f")"
   ok "$f has no ellipsis, so no label was cut off" '[ -z "$out" ]'
+  out="$(group_title_problems "$D/$f")"
+  ok "$f keeps every group title inside its box" '[ -z "$out" ]'
+  [ -z "$out" ] || printf '%s\n' "$out"
   out="$(missing_names "$D/$f")"
   ok "$f rendered text names every required actor and role" '[ -z "$out" ]'
   [ -z "$out" ] || printf '%s\n' "$out"

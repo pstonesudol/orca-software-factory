@@ -3,32 +3,34 @@ flowchart down
 title: Who does what in the factory
 icons: off
 
-group "Main path: bots, workers, outside systems" {
-  linear = "Linear tickets, labels intake sweep, claim\noverlap gate" [width: 190, height: 83]
-  fl = "Factory Lead bot"
-  run = "run starts stage workers"
-  arch = "Architect bot\nanswers design questions for Factory Lead bot" [width: 218, height: 83]
-  s1 = "triage worker\narchitect worker\nspec validator worker developer worker" [width: 193, height: 100]
-  s2 = "QA validator worker\ncode reviewer worker\ndefault; takes over after 10 minutes" [width: 189, height: 100]
-  s3 = "PR maintenance worker only when a fix is needed" [width: 212, height: 66]
-  rvs = "review-stage"
-  cr = "Code Reviewer bot\nanswers review requests only if bot review is on" [width: 214, height: 83]
-  gh = "GitHub: pull requests, checks, app reviewers\nOwner approves with merge-approved" [width: 194, height: 100]
-  ap = "approvals, merge, finish"
+group "Main path: bots and workers" {
+  linear = "Linear tickets, labels intake sweep, claim\noverlap gate" [width: 190, height: 77, pin: "54,54"]
+  fl = "Factory Lead bot" [width: 160, height: 46, pin: "69,151"]
+  arch = "Architect bot\nanswers design questions for Factory Lead bot" [width: 218, height: 77, pin: "40,217"]
+  run = "run starts stage workers" [width: 222, height: 46, pin: "38,314"]
+  s1 = "triage worker\narchitect worker\nspec validator worker developer worker" [width: 194, height: 94, pin: "52,380"]
+  s2 = "QA validator worker" [width: 190, height: 46, pin: "54,494"]
+  s3 = "code reviewer worker\nreviews if bot review is off, or Code Reviewer bot has not answered in 10 minutes" [width: 242, height: 94, pin: "28,560"]
+  s4 = "PR maintenance worker only when a fix is needed" [width: 212, height: 60, pin: "43,674"]
+  rvs = "review-stage" [width: 130, height: 46, pin: "84,754"]
+  cr = "Code Reviewer bot\nanswers review requests only if bot review is on" [width: 214, height: 77, pin: "42,820"]
+  gh = "GitHub: pull requests, checks, app reviewers\nOwner approves with merge-approved" [width: 194, height: 94, pin: "52,917"]
+  ap = "approvals, merge, finish" [width: 208, height: 46, pin: "45,1031"]
   linear -> fl
   fl -> arch
   arch -> run
   run -> s1
   s1 -> s2
   s2 -> s3
-  s3 -> rvs
+  s3 -> s4
+  s4 -> rvs
   rvs -> cr
-  s3 -> fl
+  s4 -> fl [from: left, to: left]
   cr -> gh
   gh -> ap
 }
-"Main path: bots, workers, outside systems" -> "Other bots and workers not on the main path"
-group "Other bots and workers not on the main path" {
+"Main path: bots and workers" -> "Other bots and workers"
+group "Other bots and workers" {
   o1 = "Lightweight Triage bot Spec Validator bot\nDeveloper bot\nQA Validator bot" [width: 198, height: 100]
   o2 = "PR Maintenance bot\nComplex Escalation bot one extra try after\na stage fails twice" [width: 198, height: 100]
   o3 = "Installer bot\nIdea design worker Idea criteria worker" [width: 181, height: 83]
@@ -45,6 +47,7 @@ animate build 20s loop {
   step s1
   step s2
   step s3
+  step s4
   step rvs, cr
   step gh
   step ap
