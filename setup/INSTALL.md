@@ -148,7 +148,7 @@ Each install needs the owner's approval on its Linear ticket: the owner adds the
 
 ## 6. Automations
 
-Review `~/.orca/software-factory/prompts/create-automations.sh`, then run its commands from `~/.orca/software-factory/`. The four scheduled sweeps (intake, health, idea, approval) can be created from the CLI. The four event automations (CI failed, review comment, issue created, issue moved) were scoped in the Orca UI, and the exact CLI scope syntax is not verified, so create those in the UI.
+Review `~/.orca/software-factory/prompts/create-automations.sh`, then run its commands from `~/.orca/software-factory/`. The scheduled sweeps (intake, health, idea, approval and the weekly score summary) can be created from the CLI. The four event automations (CI failed, review comment, issue created, issue moved) were scoped in the Orca UI, and the exact CLI scope syntax is not verified, so create those in the UI.
 
 ## 7. Dry runs, then one ticket
 
@@ -160,4 +160,4 @@ Review `~/.orca/software-factory/prompts/create-automations.sh`, then run its co
 
 ## 8. If something goes wrong
 
-Set `"enabled": false` in the policy: every sweep then only reports. Claims live in `state/claims/<KEY>/`; `bin/claimctl.sh` lists and releases them. Logs are in `logs/factory.jsonl`.
+Set `"enabled": false` in the policy: every sweep then only reports. Claims live in `state/claims/<KEY>/`; `bin/claimctl.sh active` lists them and `bin/claimctl.sh release <KEY> <STAGE>` releases one. Logs are in `logs/factory.jsonl`.
