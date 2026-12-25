@@ -413,4 +413,111 @@ ok "contract documents link each other" "grep -Fq '](STATUS-JSON.md)' '$DOC' && 
 ok "contract document has documented field rows for every key" "for f in schemaVersion generatedAt error issue repository kind stage sessions sessionsOmitted sessionHistory review sources dispatchId role model startedAt running source pr stopped rounds roundsOmitted findings findingsOmitted verdict head at count blocking new repeated id status text textShortened answer answerShortened note noteShortened firstRound lastRound readAt message repositories; do grep -Fq \"\\\`\$f\\\`\" '$DOC' || exit 1; done"
 ok "contract document known limit records status.sh key-only dedupe" "grep -Fq 'bin/status.sh' '$DOC' && grep -Fq 'dedupes claims by key alone' '$DOC' && grep -Fq 'always pass \`--repo\`' '$DOC'"
 
+echo "--- 14. path redaction: glued paths, spaces, relative paths and web addresses"
+new_sf fx14
+ROUNDS14=$(jq -n '[{round: 1, verdict: "CHANGES_REQUESTED", head: "abc1234", at: "2026-12-21T09:30:00Z", count: 5, blocking: 1, new: 5, repeated: 0}]')
+FINDINGS14=$(jq -n '[
+  {id: "F1", blocking: true, status: "open", text: "flag -I/Users/bob/inc is unused", answer: null, note: null, firstRound: 1, lastRound: 1},
+  {id: "F2", blocking: false, status: "open", text: "see /Users/bob/Library/Application Support/orca/x.json for the cache", answer: null, note: null, firstRound: 1, lastRound: 1},
+  {id: "F3", blocking: false, status: "open", text: "relative paths bin/status.sh and docs/guide.md stay as is", answer: null, note: null, firstRound: 1, lastRound: 1},
+  {id: "F4", blocking: false, status: "open", text: "see https://github.com/acme/widgets/blob/main/src/app.py for context", answer: null, note: null, firstRound: 1, lastRound: 1},
+  {id: "F5", blocking: false, status: "open", text: "config~/dotfile.local was skipped", answer: null, note: null, firstRound: 1, lastRound: 1}
+]')
+CLAIM14=$(jq -nc --argjson rounds "$ROUNDS14" --argjson findings "$FINDINGS14" '{issue:"ENG-60",repo:"acme/alpha",stage:"review",dispatchId:"disp-60",dispatchStage:"review",startedAt:"2026-12-21T09:00:00Z",reviewRounds:{pr:90,stop:false,rounds:$rounds,findings:$findings}}')
+put_claim "$FX" alpha ENG-60 "$CLAIM14"
+add_log "$FX" "$(log_start 2026-12-21T09:00:00Z "Alpha App" ENG-60 review acme/model-b disp-60)"
+run_td "$FX" ENG-60
+ok "path redaction fixture: exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+okj "a path glued to a dash flag is redacted" '.review.findings[0].text == "flag -I[path] is unused"' "$T/log/out"
+okj "a path with an embedded space redacts only up to the first space" '.review.findings[1].text == "see [path] Support/orca/x.json for the cache"' "$T/log/out"
+okj "relative paths stay unredacted" '.review.findings[2].text == "relative paths bin/status.sh and docs/guide.md stay as is"' "$T/log/out"
+okj "a plain web address stays unredacted" '.review.findings[3].text == "see https://github.com/acme/widgets/blob/main/src/app.py for context"' "$T/log/out"
+okj "a tilde path glued to other text is redacted" '.review.findings[4].text == "config[path] was skipped"' "$T/log/out"
+
+echo "--- 15. unreadable state and logs folders are never read as absent"
+new_sf fx15c
+run_td "$FX" ENG-99
+ok "state folder truly missing: exits 3 not-found, today's result" "[ $RC = 3 ]"
+okj "state folder truly missing: not-found code" '.error.code == "not-found"' "$T/log/out"
+
+if [ "$(id -u)" != 0 ]; then
+  new_sf fx15
+  put_claim "$FX" alpha ENG-61 '{"issue":"ENG-61","repo":"acme/alpha","stage":"dev"}'
+  chmod 000 "$FX/state"
+  run_td "$FX" ENG-61
+  chmod 755 "$FX/state"
+  ok "unreadable state folder: exits 1 with factory-unreadable, never not-found" "[ $RC = 1 ] && jq -e '.error.code == \"factory-unreadable\"' '$T/log/out' >/dev/null"
+
+  new_sf fx15b
+  put_claim "$FX" alpha ENG-62 '{"issue":"ENG-62","repo":"acme/alpha","stage":"dev","dispatchId":"disp-62","dispatchStage":"dev","startedAt":"2026-12-21T09:00:00Z"}'
+  mkdir -p "$FX/logs"
+  printf '%s\n' "$(log_start 2026-12-21T09:00:00Z "Alpha App" ENG-62 dev acme/model-a disp-62)" > "$FX/logs/factory.jsonl"
+  chmod 000 "$FX/logs"
+  run_td "$FX" ENG-62
+  chmod 755 "$FX/logs"
+  ok "unreadable logs folder: exits 0" "[ $RC = 0 ]"
+  okj "unreadable logs folder: history unknown and factory-log failed, never complete and ok" '.sessionHistory.state == "unknown" and .sessionHistory.message == "session log could not be read" and (.sources | map(select(.name == "factory-log"))[0] | .state == "failed" and .message == "session log could not be read")' "$T/log/out"
+else
+  echo "SKIP  unreadable state and logs folder permission tests (running as root)"
+fi
+
+echo "--- 16. a claim over 1 MB is read without --argjson"
+new_sf fx16
+jq -n '[range(600) | {id: ("F" + (. | tostring)), blocking: false, status: "open", text: ("x" * 1800), answer: null, note: null, firstRound: 1, lastRound: 1}]' > "$T/big_findings.json"
+jq -n '[{round: 1, verdict: "CHANGES_REQUESTED", head: "abc1234", at: "2026-12-21T09:30:00Z", count: 600, blocking: 0, new: 600, repeated: 0}]' > "$T/big_rounds.json"
+jq -nc --slurpfile rounds "$T/big_rounds.json" --slurpfile findings "$T/big_findings.json" '{issue:"ENG-70",repo:"acme/alpha",stage:"review",dispatchId:"disp-70",dispatchStage:"review",startedAt:"2026-12-21T09:00:00Z",reviewRounds:{pr:95,stop:false,rounds:$rounds[0],findings:$findings[0]}}' > "$T/claim16.json"
+mkdir -p "$FX/state/claims/alpha/ENG-70"
+cp "$T/claim16.json" "$FX/state/claims/alpha/ENG-70/state.json"
+ok "fixture claim is over 1 MB" "[ \$(wc -c < '$FX/state/claims/alpha/ENG-70/state.json') -gt 1048576 ]"
+add_log "$FX" "$(log_start 2026-12-21T09:00:00Z "Alpha App" ENG-70 review acme/model-b disp-70)"
+run_td "$FX" ENG-70
+ok "a claim over 1 MB (600 findings): exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+okj "a claim over 1 MB: findings still cap at 100 with the rest omitted" '(.review.findings | length) == 100 and .review.findingsOmitted == 500' "$T/log/out"
+
+echo "--- 17. limits: 100 sessions, 50 rounds, 100 findings and 40 worker lookups"
+new_sf fx17
+unset STUB_ORCA_WORKER_MAP
+: > "$STUB_LOG"
+for i in $(seq -w 1 110); do
+  min=$((10#$i))
+  hh=$((9 + min / 60))
+  mm=$((min % 60))
+  t=$(printf '2026-12-21T%02d:%02d:00Z' "$hh" "$mm")
+  add_log "$FX" "$(log_start "$t" "Alpha App" ENG-80 dev acme/model-a "d$i")"
+done
+LIM_ROUNDS=$(jq -n '[range(1;61) | {round: ., verdict: "APPROVED", head: ("abc" + ((. + 1000) | tostring)), at: "2026-12-21T09:00:00Z", count: 0, blocking: 0, new: 0, repeated: 0}]')
+LIM_FINDINGS=$(jq -n '
+  ([range(1;51) | {id: ("C" + (. | tostring)), blocking: false, status: "closed", text: "closed finding", answer: null, note: null, firstRound: 1, lastRound: 1}]) as $closed
+  | ([range(1;71) | {id: ("F" + (. | tostring)), blocking: false, status: "open", text: "open finding", answer: null, note: null, firstRound: 1, lastRound: 1}]) as $open
+  | $closed + $open
+')
+CLAIM17=$(jq -nc --argjson rounds "$LIM_ROUNDS" --argjson findings "$LIM_FINDINGS" '{issue:"ENG-80",repo:"acme/alpha",stage:"review",startedAt:"2026-12-21T09:00:00Z",reviewRounds:{pr:100,stop:false,rounds:$rounds,findings:$findings}}')
+put_claim "$FX" alpha ENG-80 "$CLAIM17"
+run_td "$FX" ENG-80
+ok "limits fixture (110 sessions, 60 rounds, 120 findings): exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+check_shape "limits" "$T/log/out"
+okj "sessions cap at 100 with sessionsOmitted 10" '(.sessions | length) == 100 and .sessionsOmitted == 10' "$T/log/out"
+okj "sessions kept are the newest, newest first" '.sessions[0].dispatchId == "d110" and .sessions[99].dispatchId == "d011"' "$T/log/out"
+okj "worker lookups cap at 40: only the newest 40 shown sessions are looked up" '([.sessions[0:40][] | .running] | all(.[]; . == "yes")) and ([.sessions[40:100][] | .running] | all(.[]; . == "unknown"))' "$T/log/out"
+okj "review rounds cap at 50 with roundsOmitted 10, newest kept, oldest first among those" '(.review.rounds | length) == 50 and .review.roundsOmitted == 10 and .review.rounds[0].round == 11 and .review.rounds[49].round == 60' "$T/log/out"
+okj "findings cap at 100 with findingsOmitted 20, open findings kept first" '(.review.findings | length) == 100 and .review.findingsOmitted == 20 and ([.review.findings[] | select(.status == "open")] | length) == 70 and ([.review.findings[] | select(.id == "C31" or .id == "C50")] | length) == 0' "$T/log/out"
+okj "surviving findings remain in stored order" '.review.findings[0].id == "C1" and .review.findings[29].id == "C30" and .review.findings[30].id == "F1" and .review.findings[99].id == "F70"' "$T/log/out"
+
+echo "--- 18. bad_key matches the exact ticket key"
+new_sf fx18
+put_claim "$FX" alpha ENG-1 '{"issue":"ENG-1","repo":"acme/alpha","stage":"dev","dispatchId":"disp-1","dispatchStage":"dev","startedAt":"2026-12-21T09:00:00Z"}'
+add_log "$FX" "$(log_start 2026-12-21T09:00:00Z "Alpha App" ENG-1 dev acme/model-a disp-1)"
+add_log "$FX" "not valid json mentioning ENG-10 only"
+run_td "$FX" ENG-1
+ok "bad_key for a different ticket key: exits 0" "[ $RC = 0 ]"
+okj "an unreadable log line for ENG-10 does not mark ENG-1 incomplete" '.sessionHistory.state == "complete" and .sessionHistory.message == null' "$T/log/out"
+
+new_sf fx18b
+put_claim "$FX" alpha ENG-1 '{"issue":"ENG-1","repo":"acme/alpha","stage":"dev","dispatchId":"disp-1","dispatchStage":"dev","startedAt":"2026-12-21T09:00:00Z"}'
+add_log "$FX" "$(log_start 2026-12-21T09:00:00Z "Alpha App" ENG-1 dev acme/model-a disp-1)"
+add_log "$FX" "not valid json mentioning ENG-1 exactly"
+run_td "$FX" ENG-1
+ok "bad_key for the exact ticket key: exits 0" "[ $RC = 0 ]"
+okj "an unreadable log line for the exact key marks history incomplete" '.sessionHistory.state == "incomplete" and .sessionHistory.message == "older sessions not recorded"' "$T/log/out"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ "$fail" = 0 ]
