@@ -53,6 +53,7 @@ The same text also has every em
 and en dash rewritten to a plain hyphen, the same cleaning `bin/nodash.sh` does for `gh` and `orca`: `bin/forge-gitlab.sh`
 does this itself, since its own writes are now raw `glab api` calls that `bin/nodash.sh` (run through `shim/glab`)
 never sees text inside at all.
+An attachment passed with `--file` is never rewritten, and a text file that cannot be cleaned stops the command with an error instead of posting a broken copy.
 See `setup/INSTALL.md`, "GitLab repositories", for the policy block.
 
 GitLab's own default permissions let anyone with at least the Reporter role add a label to a merge request (GitLab's
