@@ -162,6 +162,26 @@ run_install 1; rc=$?
 ok "refuses while the e2e lock is held" "[ $rc != 0 ] && grep -q 'lock e2e is held' '$T/err'"
 rm -rf "$SFT/state/locks/e2e"
 
+echo "--- safety gate: on-disk merge locks with no project selected"
+reset_home
+env PROJECT_NAME="Other App" GITHUB_REPO=acme/other-app TEAM=ENG LINEAR_WORKSPACE=acme-ws \
+  CHECKOUT_PATH="$T/checkout" CHECKS_RE='^(build|test)' "$T/template/setup/init.sh" add-repo </dev/null >"$T/add-repo.log" 2>&1 || { cat "$T/add-repo.log" >&2; exit 2; }
+unset FACTORY_PROJECT
+mkdir -p "$SFT/state/locks/merge-queue" "$SFT/state/locks/merge-queue-test-app"
+printf '{"owner":"legacy-tester","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/state/locks/merge-queue/owner.json"
+printf '{"owner":"repo-tester","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/state/locks/merge-queue-test-app/owner.json"
+run_install 1; rc=$?
+ok "refuses the legacy merge-queue lock itself and names its owner when a per-repository lock also exists" "[ $rc != 0 ] && grep -q 'lock merge-queue is held by legacy-tester' '$T/err' && ! ls -d '$SFT'/backups/install-* >/dev/null 2>&1"
+rm -rf "$SFT/state/locks/merge-queue"
+run_install 1; rc=$?
+ok "refuses a held merge-queue-<slug> lock with no project selected and names it" "[ $rc != 0 ] && grep -q 'lock merge-queue-test-app is held by repo-tester' '$T/err' && ! ls -d '$SFT'/backups/install-* >/dev/null 2>&1"
+rm -rf "$SFT/state/locks/merge-queue-test-app"
+mkdir -p "$SFT/state/locks/merge-queue"
+printf '{"owner":"stale-tester","since":"2000-01-01T00:00:00Z"}\n' > "$SFT/state/locks/merge-queue/owner.json"
+run_install 1; rc=$?
+ok "a legacy merge-queue directory older than 90 minutes does not block install with no project selected" "[ $rc = 0 ] && grep -q 'INSTALL FIX MARKER' '$SFT/bin/merge.sh'"
+rm -rf "$SFT/state/locks/merge-queue"
+
 echo "--- approval gate"
 reset_home
 STUB_LABELS="" run_install 1; rc=$?

@@ -1249,6 +1249,13 @@ mkdir -p "$LEG"
 printf '{"owner":"old-holder","since":"%s"}\n' "$(nowiso)" > "$LEG/owner.json"
 owner=$(FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" show merge-queue 2>/dev/null) || owner=""
 ok "show acts on the legacy directory when the per-repository directory is absent" "[ '$owner' = old-holder ]"
+owner=$(env -u FACTORY_PROJECT "$SF/bin/lock.sh" show-dir merge-queue 2>/dev/null) || owner=""
+ok "show-dir judges the legacy directory itself with no project selected" "[ '$owner' = old-holder ]"
+mkdir -p "$PER"
+printf '{"owner":"repo-holder","since":"%s"}\n' "$(nowiso)" > "$PER/owner.json"
+owner=$(FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" show-dir merge-queue 2>/dev/null) || owner=""
+ok "show-dir keeps naming the legacy owner when the per-repository directory also exists" "[ '$owner' = old-holder ]"
+rm -rf "$PER"
 rc=0; FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" acquire merge-queue new-holder 90 || rc=$?
 ok "a held legacy merge-queue lock refuses acquire and creates no per-repository directory" "[ $rc = 1 ] && [ ! -d '$PER' ] && [ -d '$LEG' ]"
 old='2020-01-01T00:00:00Z'
