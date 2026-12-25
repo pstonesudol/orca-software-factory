@@ -23,6 +23,10 @@
 # CI cannot hold a slot forever.
 # awaiting-approval, onHold and reviewWaitUntil claims return before this gate, and CI wait limits and permanent CI
 # failures release regardless of the worker, so the DEV-547 guarantees stay intact.
+# A Done or Canceled ticket is left alone: the watchdog prints and logs one skip line and changes nothing, and an
+# unreadable, null or missing state fails closed the same way. The gate runs before the review-wait rerun and the
+# stage timeout, so a finished ticket costs one Linear read and no forge read, worker probe, stop, heartbeat or claim
+# change; a healthy claim inside the stage limit makes no Linear read at all.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
 LIMIT=$(policy '.limits.stageTimeoutMinutes // 45')
@@ -147,6 +151,8 @@ unlock_claim() { # release the per-ticket lock held for the current claim, once
   "$SF/bin/claimctl.sh" unlock "$K"
   LOCK_HELD=0
 }
+ERRF=$(mktemp "${TMPDIR:-/tmp}/watchdog-err.XXXXXX" 2>/dev/null) || ERRF="$TMP/watchdog-err.$$"
+trap 'rm -f "$ERRF"' EXIT
 for K in $("$SF/bin/claimctl.sh" active all); do
   "$SF/bin/claimctl.sh" lock "$K"; rc=$?
   if [ $rc -ne 0 ]; then
@@ -169,6 +175,30 @@ for K in $("$SF/bin/claimctl.sh" active all); do
     unlock_claim; continue
   fi
   RWU=$(jq -r '.reviewWaitUntil // empty' "$F")
+  if [ "$AGE_NOHB" -gt "$LIMIT" ] || { [ -n "$RWU" ] && [[ "$RWU" =~ ^[0-9]+$ ]]; }; then
+    : > "$ERRF"
+    if OUT=$(retry orca linear issue "$K" --json 2>"$ERRF"); then
+      TSTATE=$(printf '%s\n' "$OUT" | jq -r '(.result.issue.state | if type=="object" then . else {name:.} end) as $s
+        | if ((($s.type // "") | tostring | ascii_downcase) == "canceled") or (($s.name // "") == "Canceled") then "Canceled"
+          elif (($s.name // "") == "Done") then "Done"
+          else (($s.name // "") | tostring) end' 2>/dev/null)
+    else
+      TSTATE=""
+    fi
+    case "$TSTATE" in
+      Done|Canceled)
+        echo "skip $K: ticket is $TSTATE, leaving the claim for cleanup/finish"
+        [ $DRY = 1 ] || log "$K" watchdog "skip: ticket is $TSTATE, leaving the claim for cleanup/finish"
+        unlock_claim; continue;;
+      ""|null)
+        REASON="cannot read Linear issue $K"
+        DETAIL=$(head -n 1 "$ERRF" 2>/dev/null | tr -d '\r' | cut -c1-200)
+        [ -n "$DETAIL" ] || DETAIL="unreadable state"
+        echo "skip $K: $REASON ($DETAIL)"
+        [ $DRY = 1 ] || log "$K" watchdog "skip: $REASON ($DETAIL)"
+        unlock_claim; continue;;
+    esac
+  fi
   if [ -n "$RWU" ] && [[ "$RWU" =~ ^[0-9]+$ ]]; then
     NOW=$(now_epoch)
     RWPR=$(jq -r '.prNumber // empty' "$F"); RWS=$(jq -r '.mergeSubject // empty' "$F")

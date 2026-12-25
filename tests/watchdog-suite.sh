@@ -15,6 +15,7 @@ cat > "$T/stub/gh" <<'EOF'
 echo "gh $*" >> "$STUB_LOG"
 case "$*" in
   "auth status") echo "Logged in"; exit 0;;
+  *"--json state "*) echo '{"state":"merged"}'; exit 0;;
   "pr list "*)
     [ "$STUB_PR_LIST_FAIL" = 1 ] && exit 1
     [ -n "$STUB_PR_LIST_JSON" ] && echo "$STUB_PR_LIST_JSON"; exit 0;;
@@ -31,7 +32,16 @@ cat > "$T/stub/orca" <<'EOF'
 #!/bin/bash
 echo "orca $*" >> "$STUB_LOG"
 case "$*" in
-  "linear issue "*) echo '{"result":{"issue":{"identifier":"ENG-1","labels":[],"title":"Stuck check","state":{"name":"In Progress"},"description":"Test claim."},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}';;
+  "linear issue "*)
+    [ "${STUB_LINEAR_FAIL:-0}" = 1 ] && { echo 'simulated linear read failure' >&2; exit 1; }
+    ST="${STUB_LINEAR_STATE-In Progress}"
+    STATE_JSON=",\"state\":{\"name\":\"$ST\"}"
+    case "${STUB_LINEAR_STATE_MISSING:-0}" in
+      1) STATE_JSON=',"state":null';;
+      missing) STATE_JSON="";;
+    esac
+    printf '{"result":{"issue":{"identifier":"ENG-1","labels":[],"title":"Stuck check","description":"Test claim."%s},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}\n' "$STATE_JSON";;
+  "linear status set "*) echo "Set $4 to ${6:-Done}";;
   "orchestration worker-show "*)
     d=""; shift 2
     while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
@@ -706,5 +716,84 @@ for kind in open already; do
   WATCHDOG_WORKER_MODE=working WATCHDOG_WORKER_FAIL_AFTER=3 WATCHDOG_WORKER_STOP_RESULT=$kind "$SFT/bin/watchdog.sh" > "$T/log/watchdog-worker-refresh-$kind" 2>&1
   ok "an unreadable status after the watchdog worker-stop ($kind) releases without a second stop" "grep -q '^orca orchestration worker-stop --dispatch disp-refresh-$kind ' '$STUB_LOG' && [ \"\$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG')\" = 1 ] && grep -q '^orca orchestration worker-release --dispatch disp-refresh-$kind ' '$STUB_LOG' && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-refresh-'$kind'\"' '$F' >/dev/null"
 done
+
+echo "--- DEV-659: the watchdog leaves a finished ticket alone"
+state dev "$OLD" "$OLD" "$OLD"
+cp "$F" "$T/wd-before.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_LINEAR_STATE=Done "$SFT/bin/watchdog.sh" > "$T/log/wd-finished-done" 2>&1; rc=$?
+ok "Done ticket: skip line, exit 0, claim unchanged, no label/comment/status/stop, one log line" "[ $rc = 0 ] && grep -q '^skip ENG-1: ticket is Done, leaving the claim for cleanup/finish$' '$T/log/wd-finished-done' && cmp -s '$F' '$T/wd-before.json' && ! grep -qE '^(orca linear (label|comment|status set)|orca orchestration worker-stop)' '$STUB_LOG' && [ \$(grep -c 'skip: ticket is Done, leaving the claim for cleanup/finish' '$SFT/logs/factory.jsonl') = 1 ]"
+ok "Done ticket: no worker probe, heartbeat or claim release call" "! grep -qE 'orca orchestration worker-show|orca orchestration worker-stop|orca linear heartbeat' '$STUB_LOG' && jq -e '.stage==\"dev\"' '$F' >/dev/null"
+
+state dev "$OLD" "$OLD" "$OLD"
+cp "$F" "$T/wd-before.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_LINEAR_STATE=Canceled "$SFT/bin/watchdog.sh" > "$T/log/wd-finished-canceled" 2>&1; rc=$?
+ok "Canceled ticket: skip line, exit 0, claim unchanged, no label/comment/status/stop, one log line" "[ $rc = 0 ] && grep -q '^skip ENG-1: ticket is Canceled, leaving the claim for cleanup/finish$' '$T/log/wd-finished-canceled' && cmp -s '$F' '$T/wd-before.json' && ! grep -qE '^(orca linear (label|comment|status set)|orca orchestration worker-stop)' '$STUB_LOG' && [ \$(grep -c 'skip: ticket is Canceled, leaving the claim for cleanup/finish' '$SFT/logs/factory.jsonl') = 1 ]"
+
+for shape in null missing fail; do
+  state dev "$OLD" "$OLD" "$OLD"
+  cp "$F" "$T/wd-before.json"
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  case "$shape" in
+    null) STUB_LINEAR_STATE_MISSING=1 "$SFT/bin/watchdog.sh" > "$T/log/wd-unreadable-$shape" 2>&1; rc=$?;;
+    missing) STUB_LINEAR_STATE_MISSING=missing "$SFT/bin/watchdog.sh" > "$T/log/wd-unreadable-$shape" 2>&1; rc=$?;;
+    fail) STUB_LINEAR_FAIL=1 "$SFT/bin/watchdog.sh" > "$T/log/wd-unreadable-$shape" 2>&1; rc=$?;;
+  esac
+  ok "unreadable state ($shape): skipped, exit 0, claim unchanged, no writes, one log line" "[ $rc = 0 ] && grep -q '^skip ENG-1: cannot read Linear issue ENG-1' '$T/log/wd-unreadable-$shape' && cmp -s '$F' '$T/wd-before.json' && ! grep -qE '^(orca linear (label|comment|status set)|orca orchestration worker-stop)' '$STUB_LOG' && [ \$(grep -c 'skip: cannot read Linear issue ENG-1' '$SFT/logs/factory.jsonl') = 1 ]"
+  if [ "$shape" = fail ]; then
+    ok "failed read shows the stub error text" "grep -q 'simulated linear read failure' '$T/log/wd-unreadable-$shape'"
+  fi
+done
+
+for shape in Done Canceled null; do
+  state dev "$OLD" "$OLD" "$OLD"
+  cp "$F" "$T/wd-before.json"
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  case "$shape" in
+    null) STUB_LINEAR_STATE_MISSING=1 "$SFT/bin/watchdog.sh" --dry > "$T/log/wd-dry-$shape" 2>&1; rc=$?;;
+    *) STUB_LINEAR_STATE=$shape "$SFT/bin/watchdog.sh" --dry > "$T/log/wd-dry-$shape" 2>&1; rc=$?;;
+  esac
+  if [ "$shape" = null ]; then
+    DRY_PAT='skip ENG-1: cannot read Linear issue ENG-1'
+  else
+    DRY_PAT="skip ENG-1: ticket is $shape, leaving the claim for cleanup/finish"
+  fi
+  ok "dry $shape: same skip line, no WOULD release, claim unchanged, no log line" "[ $rc = 0 ] && grep -q '$DRY_PAT' '$T/log/wd-dry-$shape' && ! grep -q 'WOULD release' '$T/log/wd-dry-$shape' && cmp -s '$F' '$T/wd-before.json' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+done
+
+state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
+cp "$F" "$T/wd-before.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_LINEAR_STATE=Done WATCHDOG_WORKER_MODE=working "$SFT/bin/watchdog.sh" > "$T/log/wd-finished-live" 2>&1; rc=$?
+ok "live worker on a Done ticket is left alone: no probe or stop, claim unchanged" "[ $rc = 0 ] && grep -q '^skip ENG-1: ticket is Done, leaving the claim for cleanup/finish$' '$T/log/wd-finished-live' && ! grep -q 'orca orchestration worker-show --dispatch disp-1' '$STUB_LOG' && ! grep -q 'orca orchestration worker-stop --dispatch disp-1' '$STUB_LOG' && cmp -s '$F' '$T/wd-before.json'"
+
+state ci-wait "$OLD" "$OLD" "$OLD"; set_rw_claim "$RW_FUTURE"
+cp "$F" "$T/wd-before.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"; rm -f "$SFT/logs/merge-ENG-1.log"
+STUB_LINEAR_STATE=Done "$SFT/bin/watchdog.sh" > "$T/log/wd-finished-rw" 2>&1; rc=$?
+ok "finished ticket with reviewWaitUntil skips before the merge rerun" "[ $rc = 0 ] && grep -q '^skip ENG-1: ticket is Done, leaving the claim for cleanup/finish$' '$T/log/wd-finished-rw' && ! grep -q 'rerun merge for ENG-1' '$T/log/wd-finished-rw' && [ ! -e '$SFT/logs/merge-ENG-1.log' ] && cmp -s '$F' '$T/wd-before.json'"
+
+state dev "$NOW" "" "$NOW"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/watchdog.sh" --dry > "$T/log/wd-healthy" 2>&1; rc=$?
+ok "healthy claim inside the stage limit makes no Linear read" "[ $rc = 0 ] && grep -q '^ok ENG-1: stage dev, [0-9]*m of 45m$' '$T/log/wd-healthy' && ! grep -q 'orca linear issue ENG-1' '$STUB_LOG'"
+
+state dev "$OLD" "$OLD" "$OLD"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_LINEAR_STATE=Done "$SFT/bin/watchdog.sh" --dry > "$T/log/wd-merged-done-skip" 2>&1
+ok "merged-done path starts with the watchdog leaving the Done claim" "grep -q '^skip ENG-1: ticket is Done, leaving the claim for cleanup/finish$' '$T/log/wd-merged-done-skip'"
+STUB_LINEAR_STATE=Done "$SFT/bin/finish.sh" ENG-1 7 > "$T/log/wd-finish" 2>&1 || true
+ok "finish.sh moves the Done claim to stage done" "jq -e '.stage==\"done\"' '$F' >/dev/null"
+: > "$STUB_LOG"
+STUB_LINEAR_STATE=Done "$SFT/bin/watchdog.sh" --dry > "$T/log/wd-after-finish" 2>&1; rc=$?
+ok "following watchdog sweep prints no line for the finished claim" "[ $rc = 0 ] && ! grep -q 'ENG-1' '$T/log/wd-after-finish'"
+
+state dev "$OLD" "$OLD" "$OLD"
+jq '.kind="idea"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+cp "$F" "$T/wd-before.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_LINEAR_STATE=Done "$SFT/bin/watchdog.sh" > "$T/log/wd-finished-idea" 2>&1; rc=$?
+ok "idea claim with a Done ticket gets the same skip and no status change" "[ $rc = 0 ] && grep -q '^skip ENG-1: ticket is Done, leaving the claim for cleanup/finish$' '$T/log/wd-finished-idea' && ! grep -q 'orca linear status set' '$STUB_LOG' && cmp -s '$F' '$T/wd-before.json'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
