@@ -98,6 +98,10 @@ run_as "$H1" app "$WRAP" doctor --offline --sf "$SFT1" </dev/null > "$T/d-doctor
 run_as "$H1" app "$T/tpl/setup/doctor.sh" --offline --sf "$SFT1" </dev/null > "$T/d-doctor-direct.out" 2>&1; drc=$?
 ok "doctor --offline --sf DIR exits with doctor's own code and prints RESULT" "[ $wrc = $drc ] && grep -q '^RESULT: ' '$T/d-doctor-wrap.out'"
 ok "doctor matches setup/doctor.sh output and exit code" "[ $wrc = $drc ] && cmp -s '$T/d-doctor-wrap.out' '$T/d-doctor-direct.out'"
+run_as "$H1" app "$WRAP" setup --dry-run --sf "$SFT1" </dev/null > "$T/d-setup-wrap.out" 2>&1; wrc=$?
+run_as "$H1" app "$T/tpl/setup/setup.sh" --dry-run --sf "$SFT1" </dev/null > "$T/d-setup-direct.out" 2>&1; drc=$?
+ok "setup --dry-run exits 1 while steps remain and prints the step list" "[ $wrc = 1 ] && grep -q '^1\\. Labels:' '$T/d-setup-wrap.out'"
+ok "setup --dry-run matches setup/setup.sh output and exit code" "[ $wrc = $drc ] && cmp -s '$T/d-setup-wrap.out' '$T/d-setup-direct.out'"
 
 echo "--- options and exit codes pass through"
 run_as "$H1" app "$WRAP" install </dev/null > "$T/e-exists.out" 2>&1; rc=$?
@@ -110,6 +114,10 @@ run_as "$H1" other "$WRAP" add-repo --force </dev/null > "$T/e-af.out" 2>&1; rc=
 ok "add-repo --force exits 2" "[ $rc = 2 ] && grep -q 'add-repo does not accept --force' '$T/e-af.out'"
 run_as "$H1" app "$WRAP" doctor --bogus </dev/null > "$T/e-db.out" 2>&1; rc=$?
 ok "doctor --bogus exits 2" "[ $rc = 2 ] && grep -q 'unknown option: --bogus' '$T/e-db.out'"
+run_as "$H1" app "$WRAP" setup --bogus --sf "$SFT1" </dev/null > "$T/e-sb.out" 2>&1; rc=$?
+ok "setup --bogus exits 2 with setup.sh's unknown option message" "[ $rc = 2 ] && grep -q 'unknown option: --bogus' '$T/e-sb.out'"
+run_as "$H1" app "$WRAP" setup upgrade --sf "$SFT1" </dev/null > "$T/e-su.out" 2>&1; rc=$?
+ok "setup followed by a bare upgrade word is refused with exit 2" "[ $rc = 2 ] && grep -qF \"unexpected subcommand 'upgrade'\" '$T/e-su.out'"
 run_as "$H1" app "$WRAP" install upgrade </dev/null > "$T/e-mix.out" 2>&1; rc=$?
 ok "install followed by a bare upgrade word is refused with exit 2" "[ $rc = 2 ] && grep -qF \"unexpected subcommand 'upgrade'\" '$T/e-mix.out'"
 run_as "$H1" app "$WRAP" upgrade add-repo </dev/null > "$T/e-mix2.out" 2>&1; rc=$?
@@ -127,6 +135,7 @@ check_folders "add-repo --dry-run" "$H1" other add-repo --dry-run
 check_folders "upgrade --dry-run" "$H1" app upgrade --dry-run
 check_folders "update --dry-run" "$H1" app update --dry-run
 check_folders "doctor --offline" "$H1" app doctor --offline --sf "$SFT1"
+check_folders "setup --dry-run" "$H1" app setup --dry-run --sf "$SFT1"
 
 echo "--- symbolic links and PATH"
 mkdir -p "$T/links" "$T/h-sym1"
@@ -248,7 +257,7 @@ ok "version still prints its own version and reports jq missing for the install"
 echo "--- help"
 run_as "$H1" app "$WRAP" help </dev/null > "$T/help.out" 2>&1; rc=$?
 ok "help exits 0" "[ $rc = 0 ]"
-for c in install add-repo upgrade update doctor version help; do
+for c in install add-repo upgrade update doctor setup version help; do
   ok "help lists $c" "grep -qE '(^| )$c( |$)' '$T/help.out'"
 done
 run_as "$H1" app "$WRAP" </dev/null > "$T/help-none.out" 2>&1; rc=$?
@@ -282,5 +291,8 @@ ok "setup/lib-version.sh exists" "[ -f '$D/setup/lib-version.sh' ]"
 make_template "$T/tpl-broken"; rm -f "$T/tpl-broken/setup/init.sh"
 run_as "$H1" app "$T/tpl-broken/setup/orca-factory.sh" help </dev/null > "$T/broken.out" 2>&1; rc=$?
 ok "a broken install exits 1 with a readable message naming the root" "[ $rc = 1 ] && grep -qF 'broken install at $T/tpl-broken' '$T/broken.out'"
+make_template "$T/tpl-broken-setup"; rm -f "$T/tpl-broken-setup/setup/setup.sh"
+run_as "$H1" app "$T/tpl-broken-setup/setup/orca-factory.sh" help </dev/null > "$T/broken-setup.out" 2>&1; rc=$?
+ok "a broken install missing setup/setup.sh exits 1 with a readable message naming the root" "[ $rc = 1 ] && grep -qF 'broken install at $T/tpl-broken-setup' '$T/broken-setup.out'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

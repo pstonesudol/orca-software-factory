@@ -1,0 +1,316 @@
+#!/bin/bash
+# tests/setup-suite.sh [REPO_DIR]
+# Stub test suite for setup/setup.sh. Uses a temporary HOME, a stub orca whose output is driven by
+# fixture files, and a real install made by setup/init.sh into that temporary HOME. Never touches
+# the real ~/.orca, real bots, real Linear labels, or the network.
+set -u
+D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
+T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-setup-suite.XXXXXX") || exit 2
+T=$(cd "$T" && pwd -P) || exit 2
+. "$(dirname "$0")/portable.sh" || exit 2
+trap 'rm -rf "$T"' EXIT
+pass=0; fail=0
+ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+
+mkdir -p "$T/home" "$T/stub" "$T/co" "$T/fixtures/labels" "$T/log"
+git init -q -b main "$T/co" && git -C "$T/co" remote add origin https://github.com/acme/test-app.git
+export PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/sbin"
+export STUB_LOG="$T/log/calls"
+export STUB_BOT_JSON="$T/fixtures/bots.json"
+export STUB_BOT_FAIL="$T/fixtures/bot.fail"
+export STUB_LABELS_DIR="$T/fixtures/labels"
+export STUB_LABELS_FAIL="$T/fixtures/labels.fail"
+
+cat > "$T/stub/orca" <<'EOF'
+#!/bin/bash
+printf 'orca %s\n' "$*" >> "$STUB_LOG"
+if [ "$1" = bot ] && [ "$2" = list ] && [ "$3" = --json ]; then
+  [ -f "$STUB_BOT_FAIL" ] && exit 1
+  cat "$STUB_BOT_JSON"
+  exit 0
+fi
+if [ "$1" = linear ] && [ "$2" = team ] && [ "$3" = labels ]; then
+  team=""
+  prev=""
+  for a in "$@"; do
+    if [ "$prev" = "--team" ]; then team="$a"; fi
+    prev="$a"
+  done
+  [ -f "$STUB_LABELS_FAIL" ] && exit 1
+  if [ -n "$team" ] && [ -f "$STUB_LABELS_DIR/$team.json" ]; then
+    cat "$STUB_LABELS_DIR/$team.json"
+  else
+    echo '{"result":{"labels":[]}}'
+  fi
+  exit 0
+fi
+echo "UNEXPECTED orca $*" >> "$STUB_LOG.bad"
+exit 99
+EOF
+chmod +x "$T/stub/orca"
+
+cat > "$T/stub/docker" <<'EOF'
+#!/bin/bash
+echo "Server Version: stub"
+exit 0
+EOF
+chmod +x "$T/stub/docker"
+cat > "$T/stub/gh" <<'EOF'
+#!/bin/bash
+echo "gitlab stub"
+EOF
+chmod +x "$T/stub/gh"
+
+ALL_LABELS="agent-ready needs-human plan-approval-required aspirational security idea spec-ready approve-split approve-project merge-approval-required auto-merge-ok install-approved install-approval-required"
+BOT_SPECS=(
+  "id-lead|Factory Lead"
+  "id-arch|Architect"
+  "id-spec|Spec Validator"
+  "id-dev|Developer"
+  "id-qa|QA Validator"
+  "id-prm|PR Maintenance"
+  "id-rev|Code Reviewer"
+  "id-triage|Lightweight Triage"
+  "id-esc|Complex Escalation"
+  "id-inst|Installer"
+)
+ROLE_SLUGS=(factory-lead architect spec-validator developer qa-validator pr-maintenance code-reviewer lightweight-triage complex-escalation installer)
+
+make_bots_json() { # DEST SPEC...
+  local dest=$1; shift
+  local first=1 spec id name
+  {
+    printf '{"result":{"bots":['
+    for spec in "$@"; do
+      [ $first = 1 ] || printf ','
+      first=0
+      id=${spec%%|*}; name=${spec#*|}
+      printf '{"id":"%s","name":"%s","agent":"opencode"}' "$id" "$name"
+    done
+    printf '],"unreachable":[]}}\n'
+  } > "$dest"
+}
+write_labels() { # TEAM LABELS...
+  local team=$1; shift
+  local first=1 l
+  {
+    printf '{"result":{"labels":['
+    for l in "$@"; do
+      [ $first = 1 ] || printf ','
+      first=0
+      printf '{"name":"%s"}' "$l"
+    done
+    printf ']}}\n'
+  } > "$STUB_LABELS_DIR/$team.json"
+}
+write_all_labels() { write_labels ENG $ALL_LABELS; }
+write_all_bots() { make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[@]}"; }
+
+BASESF="$T/base-home/.orca/software-factory"
+mkdir -p "$T/base-home"
+env HOME="$T/base-home" PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=acme-ws \
+  CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null > "$T/base-install.log" 2>&1 || {
+  echo "baseline install failed:" >&2; cat "$T/base-install.log" >&2; exit 2; }
+
+CASEHOME=""; SFT=""
+new_home() { # NAME
+  CASEHOME="$T/home-$1"
+  mkdir -p "$CASEHOME/.orca"
+  cp -R "$BASESF" "$CASEHOME/.orca/software-factory" || exit 2
+  SFT="$CASEHOME/.orca/software-factory"
+  cp "$SFT/intake-policy.json" "$T/policy.before"
+  : > "$STUB_LOG"; rm -f "$STUB_LOG.bad" "$STUB_BOT_FAIL" "$STUB_LABELS_FAIL"
+  rm -f "$STUB_LABELS_DIR"/*.json
+}
+run_setup() { # OUT ARGS...
+  local out=$1; shift
+  ( cd "$T" && env HOME="$CASEHOME" "$D/setup/setup.sh" --sf "$SFT" "$@" ) </dev/null > "$out" 2>&1
+  echo $?
+}
+run_setup_feed() { # OUT INPUT ARGS...
+  local out=$1 input=$2; shift 2
+  ( cd "$T" && printf '%s' "$input" | env HOME="$CASEHOME" "$D/setup/setup.sh" --sf "$SFT" "$@" ) > "$out" 2>&1
+  echo $?
+}
+allowed_calls() {
+  [ ! -e "$STUB_LOG.bad" ] || return 1
+  ! grep -vE '^orca (bot list --json|linear team labels --team [^ ]+ --json)$' "$STUB_LOG" | grep -q .
+}
+policy_same() { cmp -s "$T/policy.before" "$SFT/intake-policy.json"; }
+make_folder() { # FOLDER ID
+  mkdir -p "$CASEHOME/.orca/bots/$1"
+  printf '{"id":"%s","name":"x","agent":"opencode","avatar":"","members":[]}\n' "$2" > "$CASEHOME/.orca/bots/$1/bot.json"
+}
+copy_soul() { # FOLDER ROLE [LEAD_ID]
+  if [ "${3:-}" = "" ]; then
+    cp "$SFT/bots-rendered/$2/SOUL.md" "$CASEHOME/.orca/bots/$1/SOUL.md"
+  else
+    sed "s|<factory-lead-bot-id>|$3|g" "$SFT/bots-rendered/$2/SOUL.md" > "$CASEHOME/.orca/bots/$1/SOUL.md"
+  fi
+}
+all_folders() { # [LEAD_TO_FILL]
+  local i
+  for i in 0 1 2 3 4 5 6 7 8 9; do
+    make_folder "folder-$i" "${BOT_SPECS[$i]%%|*}"
+    if [ "$i" = 1 ] && [ -n "${1:-}" ]; then
+      copy_soul "folder-$i" "${ROLE_SLUGS[$i]}" "$1"
+    else
+      copy_soul "folder-$i" "${ROLE_SLUGS[$i]}"
+    fi
+  done
+}
+step_lines() { grep -E '^[1-6]\. ' "$1"; }
+
+echo "--- fresh start"
+new_home fresh; write_labels ENG; make_bots_json "$STUB_BOT_JSON"
+find "$CASEHOME" | sort > "$T/fresh.before"
+rc=$(run_setup "$T/fresh.out" --offline)
+ok "fresh start exits 1" "[ $rc = 1 ]"
+ok "fresh start prints six numbered steps in order" "[ \"\$(grep -c '^[1-6]\\. ' '$T/fresh.out')\" = 6 ] && [ \"\$(grep '^[1-6]\\. ' '$T/fresh.out' | sed -n 1p | cut -d. -f1)\" = 1 ] && [ \"\$(grep '^[1-6]\\. ' '$T/fresh.out' | sed -n 6p | cut -d. -f1)\" = 6 ]"
+ok "fresh start shows labels not done with exact missing names and place" "grep -q '^1\\. Labels: not done' '$T/fresh.out' && grep -q 'team ENG missing labels:.*agent-ready' '$T/fresh.out' && grep -q 'Team settings, Labels' '$T/fresh.out'"
+ok "fresh start shows bots not done with missing names and manual steps" "grep -q '^2\\. Bots: not done' '$T/fresh.out' && grep -q 'Factory Lead' '$T/fresh.out' && grep -q 'Installer' '$T/fresh.out' && grep -q 'manual steps' '$T/fresh.out'"
+ok "fresh start shows bot instructions not done" "grep -q '^3\\. Bot instructions: not done' '$T/fresh.out'"
+ok "fresh start shows steps 4 to 6 as not done with the guide pages" "grep -q '^4\\. Models: not done, see docs/guide/bot-setup.md' '$T/fresh.out' && grep -q '^5\\. Automations: not done, see automations/README.md and docs/guide/how-it-runs.md' '$T/fresh.out' && grep -q '^6\\. First dry run: not done, see setup/INSTALL.md section 7' '$T/fresh.out'"
+ok "fresh start ends with doctor and a list of what is left" "grep -q '== setup/doctor.sh' '$T/fresh.out' && grep -q '^What is left:' '$T/fresh.out' && grep -q '4\\. Models: not done' '$T/fresh.out'"
+ok "fresh start writes nothing under HOME" "find '$CASEHOME' | sort | cmp -s - '$T/fresh.before'"
+ok "fresh start leaves the policy byte-identical" "policy_same"
+ok "fresh start only makes the two allow-listed read calls" "allowed_calls && grep -q '^orca bot list --json$' '$STUB_LOG' && grep -q '^orca linear team labels --team ENG --json$' '$STUB_LOG'"
+
+echo "--- rerun after a finished part 1"
+new_home rerun; write_all_labels; write_all_bots; all_folders id-lead
+tree_stat "$CASEHOME" > "$T/rerun.before"
+rc1=$(run_setup "$T/rerun1.out" --offline)
+tree_stat "$CASEHOME" > "$T/rerun.mid"
+rc2=$(run_setup "$T/rerun2.out" --offline)
+tree_stat "$CASEHOME" > "$T/rerun.after"
+ok "rerun shows steps 1 to 3 done" "grep -q '^1\\. Labels: done' '$T/rerun1.out' && grep -q '^2\\. Bots: done' '$T/rerun1.out' && grep -q '^3\\. Bot instructions: done' '$T/rerun1.out'"
+ok "rerun asks no prompt" "! grep -q '\\[y/N\\]' '$T/rerun1.out'"
+ok "rerun rewrites no file (mtime and bytes unchanged)" "cmp -s '$T/rerun.before' '$T/rerun.mid' && cmp -s '$T/rerun.mid' '$T/rerun.after'"
+ok "rerun is idempotent (same output and exit code twice)" "[ $rc1 = $rc2 ] && cmp -s '$T/rerun1.out' '$T/rerun2.out'"
+ok "rerun leaves the policy byte-identical and makes only allowed calls" "policy_same && allowed_calls"
+ok "rerun creates no backup" "! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
+# An architect SOUL.md copied literally from bots-rendered with the placeholder is also done and not rewritten.
+new_home rerun-literal; write_all_labels; write_all_bots; all_folders
+tree_stat "$CASEHOME" > "$T/rerun-lit.before"
+rc=$(run_setup "$T/rerun-lit.out" --offline)
+tree_stat "$CASEHOME" > "$T/rerun-lit.after"
+ok "rerun accepts a literal rendered Architect SOUL.md as done without rewriting" "[ $rc = 1 ] && grep -q '^3\\. Bot instructions: done' '$T/rerun-lit.out' && cmp -s '$T/rerun-lit.before' '$T/rerun-lit.after'"
+
+echo "--- partly finished setup with --yes"
+new_home partial; write_labels ENG agent-ready needs-human idea
+make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[0]}" "${BOT_SPECS[1]}" "${BOT_SPECS[2]}" "${BOT_SPECS[3]}" "${BOT_SPECS[4]}" "${BOT_SPECS[5]}" "${BOT_SPECS[6]}" "${BOT_SPECS[7]}"
+make_folder folder-lead id-lead; copy_soul folder-lead factory-lead
+make_folder folder-arch id-arch; copy_soul folder-arch architect id-lead
+make_folder folder-spec id-spec; copy_soul folder-spec spec-validator
+make_folder folder-dev id-dev
+make_folder folder-qa id-qa; : > "$CASEHOME/.orca/bots/folder-qa/SOUL.md"
+make_folder folder-prm id-prm; copy_soul folder-prm pr-maintenance
+make_folder folder-rev id-rev; printf 'custom changed code reviewer instructions\n' > "$CASEHOME/.orca/bots/folder-rev/SOUL.md"
+make_folder folder-triage id-triage; copy_soul folder-triage lightweight-triage
+rc=$(run_setup "$T/partial.out" --yes --offline)
+ok "partly finished with --yes exits 1 while steps remain" "[ $rc = 1 ]"
+ok "partly finished lists only the missing labels" "grep -q '^1\\. Labels: not done' '$T/partial.out' && grep -q 'team ENG missing labels:.*security' '$T/partial.out' && ! grep -q 'missing labels:.*agent-ready' '$T/partial.out'"
+ok "partly finished lists the two missing bots" "grep -q '^2\\. Bots: not done' '$T/partial.out' && grep -q 'Complex Escalation' '$T/partial.out' && grep -q 'Installer' '$T/partial.out'"
+ok "partly finished fills the missing and empty SOUL.md files after --yes" "cmp -s '$CASEHOME/.orca/bots/folder-dev/SOUL.md' '$SFT/bots-rendered/developer/SOUL.md' && cmp -s '$CASEHOME/.orca/bots/folder-qa/SOUL.md' '$SFT/bots-rendered/qa-validator/SOUL.md'"
+ok "partly finished leaves the changed SOUL.md alone with --yes and lists it remaining" "grep -qx 'custom changed code reviewer instructions' '$CASEHOME/.orca/bots/folder-rev/SOUL.md' && grep -q '^3\\. Bot instructions: not done' '$T/partial.out' && grep -q 'Code Reviewer: SOUL.md differs' '$T/partial.out'"
+ok "partly finished writes a backup only for a replacement actually made (none here)" "! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
+ok "partly finished leaves the policy byte-identical and makes only allowed calls" "policy_same && allowed_calls"
+
+echo "--- changed SOUL.md with an explicit fed yes"
+new_home changed; write_all_labels; write_all_bots; all_folders id-lead
+mkdir -p "$CASEHOME/.orca/bots/folder-3"
+printf 'my old custom instructions\n' > "$CASEHOME/.orca/bots/folder-3/SOUL.md"
+rc=$(run_setup_feed "$T/changed.out" "y
+" --offline)
+ok "changed SOUL.md with fed yes exits 1 (steps 4 to 6 remain)" "[ $rc = 1 ]"
+ok "changed SOUL.md prints the first 40 lines of a unified diff" "grep -q 'diff for Developer' '$T/changed.out' && grep -q '^--- ' '$T/changed.out' && grep -q '^+++ ' '$T/changed.out' && grep -q '^@@' '$T/changed.out'"
+ok "changed SOUL.md replaces the file with the rendered content" "cmp -s '$CASEHOME/.orca/bots/folder-3/SOUL.md' '$SFT/bots-rendered/developer/SOUL.md'"
+ok "changed SOUL.md writes the old content under backups/setup-<timestamp>/<folder>/SOUL.md" "[ \"\$(find '$SFT/backups' -path '*/setup-*/*/SOUL.md' 2>/dev/null | wc -l | tr -d ' ')\" = 1 ] && grep -rqx 'my old custom instructions' '$SFT/backups'"
+ok "changed SOUL.md never modifies bots-rendered and leaves the policy identical" "grep -q '<factory-lead-bot-id>' '$SFT/bots-rendered/architect/SOUL.md' && policy_same && allowed_calls"
+
+echo "--- dry run"
+new_home dry; write_labels ENG agent-ready needs-human
+make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[0]}" "${BOT_SPECS[1]}" "${BOT_SPECS[2]}" "${BOT_SPECS[3]}" "${BOT_SPECS[4]}" "${BOT_SPECS[5]}" "${BOT_SPECS[6]}" "${BOT_SPECS[7]}" "${BOT_SPECS[8]}"
+all_folders id-lead
+rm -f "$CASEHOME/.orca/bots/folder-3/SOUL.md"
+: > "$CASEHOME/.orca/bots/folder-4/SOUL.md"
+printf 'changed dry run content\n' > "$CASEHOME/.orca/bots/folder-6/SOUL.md"
+rm -rf "$CASEHOME/.orca/bots/folder-9"
+find "$CASEHOME" | sort > "$T/dry.before"
+rc=$(run_setup "$T/dry.out" --dry-run --offline)
+find "$CASEHOME" | sort > "$T/dry.after"
+ok "dry run exits 1 while steps remain" "[ $rc = 1 ]"
+ok "dry run prints the same numbered step list as a real run" "grep -E '^[1-6]\\. ' '$T/dry.out' > '$T/dry.steps' && run_setup '$T/dry-real.out' --offline >/dev/null && grep -E '^[1-6]\\. ' '$T/dry-real.out' > '$T/dry-real.steps' && cmp -s '$T/dry.steps' '$T/dry-real.steps'"
+ok "dry run describes the actions it would take without doing them" "grep -q 'dry run: would fill' '$T/dry.out' && grep -q 'dry run: would show a diff' '$T/dry.out' && grep -q 'dry run: would run: bash' '$T/dry.out' && grep -q 'setup/doctor.sh' '$T/dry.out'"
+ok "dry run prompts for nothing and does not run doctor" "! grep -q '\\[y/N\\]' '$T/dry.out' && ! grep -q '^RESULT: ' '$T/dry.out' && ! grep -q '== setup/doctor.sh' '$T/dry.out'"
+ok "dry run creates or changes no file under HOME" "cmp -s '$T/dry.before' '$T/dry.after'"
+ok "dry run leaves the policy identical" "policy_same"
+
+echo "--- no terminal: without and with --yes"
+new_home notty; write_all_labels; write_all_bots; all_folders id-lead
+rm -f "$CASEHOME/.orca/bots/folder-3/SOUL.md"
+printf 'changed no terminal\n' > "$CASEHOME/.orca/bots/folder-6/SOUL.md"
+find "$CASEHOME" | sort > "$T/notty.before"
+rc=$(run_setup "$T/notty.out" --offline)
+find "$CASEHOME" | sort > "$T/notty.after"
+ok "no terminal without --yes changes nothing, prints the list and exits 1" "[ $rc = 1 ] && cmp -s '$T/notty.before' '$T/notty.after' && grep -q '^What is left:' '$T/notty.out'"
+ok "no terminal without --yes does not prompt or wait" "! grep -q '\\[y/N\\]' '$T/notty.out' && grep -q 'without a terminal or --yes' '$T/notty.out'"
+rc=$(run_setup "$T/yes.out" --yes --offline)
+ok "no terminal with --yes fills the allowed missing file and exits 1" "[ $rc = 1 ] && cmp -s '$CASEHOME/.orca/bots/folder-3/SOUL.md' '$SFT/bots-rendered/developer/SOUL.md'"
+ok "no terminal with --yes still never replaces changed instructions and writes no backup" "grep -qx 'changed no terminal' '$CASEHOME/.orca/bots/folder-6/SOUL.md' && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1 && allowed_calls && policy_same"
+
+echo "--- unreadable reads"
+new_home unreadable; write_all_labels; write_all_bots; all_folders id-lead
+: > "$STUB_BOT_FAIL"; : > "$STUB_LABELS_FAIL"
+rm -rf "$CASEHOME/.orca/bots"; mkdir -p "$CASEHOME/.orca/bots/folder-3"
+find "$CASEHOME" | sort > "$T/unread.before"
+rc=$(run_setup "$T/unread.out" --yes --offline)
+find "$CASEHOME" | sort > "$T/unread.after"
+ok "failing reads show unknown, never not done" "[ $rc = 1 ] && grep -q '^1\\. Labels: unknown' '$T/unread.out' && grep -q '^2\\. Bots: unknown' '$T/unread.out' && grep -q '^3\\. Bot instructions: unknown' '$T/unread.out' && ! grep -qE '^[123]\\. (Labels|Bots|Bot instructions): not done' '$T/unread.out'"
+ok "failing reads create nothing" "cmp -s '$T/unread.before' '$T/unread.after' && policy_same && allowed_calls"
+
+echo "--- guards"
+new_home guard; write_all_labels; write_all_bots
+rc=$(run_setup "$T/noinstall.out" --offline --sf "$T/no-such-install")
+ok "no install exits 2 and names orca-factory install as the next step" "[ $rc = 2 ] && grep -q 'orca-factory install' '$T/noinstall.out'"
+rc=$(run_setup "$T/bogus.out" --bogus)
+ok "--bogus exits 2 with unknown option" "[ $rc = 2 ] && grep -q 'unknown option: --bogus' '$T/bogus.out'"
+rc=$(run_setup "$T/sfmiss.out" --sf)
+ok "--sf with no value exits 2" "[ $rc = 2 ]"
+ok "guards change no file and leave the policy identical" "policy_same && [ ! -d '$T/no-such-install' ]"
+
+echo "--- factory-lead-bot-id"
+new_home lead1; write_all_labels; write_all_bots; all_folders id-lead
+rm -f "$CASEHOME/.orca/bots/folder-1/SOUL.md"
+rc=$(run_setup "$T/lead1.out" --yes --offline)
+ok "exactly one Factory Lead fills the id when setup writes the Architect file" "[ $rc = 1 ] && grep -q 'bot:id-lead' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && ! grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-1/SOUL.md'"
+ok "the rendered Architect file keeps its placeholder" "grep -q '<factory-lead-bot-id>' '$SFT/bots-rendered/architect/SOUL.md'"
+new_home lead0; write_all_labels
+make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[1]}" "${BOT_SPECS[2]}" "${BOT_SPECS[3]}" "${BOT_SPECS[4]}" "${BOT_SPECS[5]}" "${BOT_SPECS[6]}" "${BOT_SPECS[7]}" "${BOT_SPECS[8]}" "${BOT_SPECS[9]}"
+make_folder folder-arch id-arch
+rc=$(run_setup "$T/lead0.out" --yes --offline)
+ok "zero Factory Lead bots leaves the placeholder and reports it remaining" "[ $rc = 1 ] && grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-arch/SOUL.md' && grep -q '<factory-lead-bot-id>' '$T/lead0.out'"
+new_home lead2; write_all_labels
+make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[@]}" "id-lead-2|Factory Lead"
+make_folder folder-arch id-arch
+rc=$(run_setup "$T/lead2.out" --yes --offline)
+ok "two Factory Lead bots leaves the placeholder, reports it remaining and reports the duplicate" "[ $rc = 1 ] && grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-arch/SOUL.md' && grep -q '<factory-lead-bot-id>' '$T/lead2.out' && grep -q 'duplicate bot name.*Factory Lead' '$T/lead2.out'"
+
+echo "--- leftover folder"
+new_home leftover; write_all_labels; write_all_bots; all_folders id-lead
+make_folder stale-lead old-removed-id
+printf 'stale leftover content\n' > "$CASEHOME/.orca/bots/stale-lead/SOUL.md"
+rc=$(run_setup "$T/leftover.out" --offline)
+ok "a leftover folder does not keep bot instructions open and is reported" "[ $rc = 1 ] && grep -q '^3\\. Bot instructions: done' '$T/leftover.out' && grep -q 'stale-lead' '$T/leftover.out' && grep -q 'leftover' '$T/leftover.out'"
+ok "a leftover folder is never written and is not counted as a duplicate bot" "grep -qx 'stale leftover content' '$CASEHOME/.orca/bots/stale-lead/SOUL.md' && ! grep -q 'duplicate bot name' '$T/leftover.out'"
+ok "a leftover folder creates no backup and only allowed calls happen" "! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1 && allowed_calls"
+
+echo "--- ten role names and thirteen label names match setup/doctor.sh"
+doc_labels=$(grep -m1 'for l in ' "$D/setup/doctor.sh" | sed -E 's/.*for l in ([^;]*); do.*/\1/')
+setup_labels=$(grep -m1 'for l in ' "$D/setup/setup.sh" | sed -E 's/.*for l in ([^;]*); do.*/\1/')
+doc_bots=$(grep -m1 'for b in ' "$D/setup/doctor.sh" | sed -E 's/.*for b in ([^;]*); do.*/\1/')
+setup_bots=$(grep -m1 'for b in ' "$D/setup/setup.sh" | sed -E 's/.*for b in ([^;]*); do.*/\1/')
+ok "setup.sh and doctor.sh check the same thirteen label names" "[ -n '$doc_labels' ] && [ '$doc_labels' = '$setup_labels' ]"
+ok "setup.sh and doctor.sh check the same ten bot names" "[ -n '$doc_bots' ] && [ '$doc_bots' = '$setup_bots' ]"
+
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
