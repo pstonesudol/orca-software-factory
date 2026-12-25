@@ -765,36 +765,46 @@ else
         or test("^bot review APPROVED\\b"; "i")
         or test("^fix worker started for PR [0-9]+(: blocker .*, round [0-9]+ of [0-9]+| \\(round [0-9]+ of [0-9]+\\): .*)$"; "i")
         or test("^fix worker [A-Za-z0-9_.-]+ finished( ok| cleanly)?$"; "i")
-        or test("^owner-only topic(s)? matched; claim released needs-human; blocked until the owner replies$"; "i");
+        or test("^owner-only topic(s)? matched; claim released needs-human; blocked until the owner replies$"; "i")
+        or test("^PR opened https?://\\S+$"; "i");
       def errlike:
         (test("fail|error|unreadable|timeout|timed out|time limit|removal[ _-]*failed|blocked|busy|stop:|could not|cannot|warning|invalid|refused|denied"; "i")
          or test("result unknown|mergeability unknown|outcome_unknown|status (is )?unknown"; "i")
          or (test("needs[-_ ]human"; "i") and (test("needs[-_ ]human label"; "i") | not)))
         and (ordinary_result | not);
+      # A scoring run that bin/score-pr.sh:score_fail or score_stopped recorded always carries the
+      # structured event:"score_failed" field, even when its own result text (for example
+      # "STOPPED: scorer killed by SIGTERM for PR 12") holds no word errlike above matches
+      # (PRRT_kwDOWSLb787I5ADq); checking the event directly, instead of only the text, also
+      # keeps working if score-pr.sh ever rewords either message.
+      def score_failed_event: (.event? // "") == "score_failed";
       def cat:
-        if (test("removal[ _-]*failed"; "i")
-            or test("^cleanup: removed [0-9]+ workspace\\(s\\), [0-9]+ scoring folder\\(s\\), held [0-9]+, failed [1-9][0-9]*$"; "i")) then "removal-failed"
-        elif test("claim[ _-]*busy|lock[ _-]*busy|\\bbusy\\b"; "i") then "claim-busy"
-        elif test("model[^;]*(failed|fail)|failed to start"; "i") then "model-failed"
-        elif test("worker[ _-]*start[^;]*(fail|unknown)|worker-start-failed"; "i") then "worker-start-failed"
-        elif test("timeout|timed out|time limit"; "i") then "stage-timeout"
-        elif test("merge[^;]*(did not complete|blocked|failed)|merge-blocked"; "i") then "merge-blocked"
-        elif test("needs[-_ ]human"; "i") then "needs-human"
-        elif test("unreadable|result unknown|could not read|cannot read|invalid|malformed"; "i") then "unreadable-state"
-        elif test("(^|[^a-z])stop(ped|ping)?([^a-z]|$)|stop:"; "i") then "stop"
+        . as $entry | ($entry.result // "") as $r |
+        if ($entry | score_failed_event) then
+          (if ($r | test("^STOPPED\\b"; "i")) then "stop" else "other" end)
+        elif ($r | test("removal[ _-]*failed"; "i")
+            or ($r | test("^cleanup: removed [0-9]+ workspace\\(s\\), [0-9]+ scoring folder\\(s\\), held [0-9]+, failed [1-9][0-9]*$"; "i"))) then "removal-failed"
+        elif ($r | test("claim[ _-]*busy|lock[ _-]*busy|\\bbusy\\b"; "i")) then "claim-busy"
+        elif ($r | test("model[^;]*(failed|fail)|failed to start"; "i")) then "model-failed"
+        elif ($r | test("worker[ _-]*start[^;]*(fail|unknown)|worker-start-failed"; "i")) then "worker-start-failed"
+        elif ($r | test("timeout|timed out|time limit"; "i")) then "stage-timeout"
+        elif ($r | test("merge[^;]*(did not complete|blocked|failed)|merge-blocked"; "i")) then "merge-blocked"
+        elif ($r | test("needs[-_ ]human"; "i")) then "needs-human"
+        elif ($r | test("unreadable|result unknown|could not read|cannot read|invalid|malformed"; "i")) then "unreadable-state"
+        elif ($r | test("(^|[^a-z])stop(ped|ping)?([^a-z]|$)|stop:"; "i")) then "stop"
         else "other" end;
       (split("\n") | map(select(length>0))) as $rawlines |
       ($rawlines | map(fromjson? // null)) as $parsed0 |
       ($parsed0 | map(select(type=="object"))) as $entries |
       (($rawlines | length) - ($entries | length)) as $badcount |
-      ($entries | map(select((.result | type) == "string" and (.result | errlike)))) as $errs |
+      ($entries | map(select((.result | type) == "string" and ((.result | errlike) or score_failed_event)))) as $errs |
       ($errs | length | tostring) as $total |
       "TOTAL\t\($total)",
       "BADCOUNT\t\($badcount)",
       ($errs | reverse | .[:20] | .[] |
         [(.time | if type=="string" then . else "<none>" end),
          (.stage | if (type=="string" and length>0) then . else "<none>" end),
-         (.result | cat)] | @tsv)
+         (. | cat)] | @tsv)
     ' 2>/dev/null)
     ERR_RC=$?
     if [ "$ERR_RC" -ne 0 ]; then
