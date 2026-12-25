@@ -11,6 +11,8 @@
 # pr-maintenance with, so the hold is left in place with a message instead of being cleared with nothing running.
 # A blocker hold is never cleared before this decision runs, so a failed or interrupted release cannot leave an
 # owner-decision hold behind. An owner-decision hold (onHold true with none of those three fields) is never touched.
+# A failed worker start leaves the claim active at its new stage with the hold already cleared for bin/recover.sh on
+# the next sweep, and a handover bin/run.sh rejects releases the claim lock here instead of leaking it.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
 FOUND=0
@@ -27,8 +29,11 @@ release_capacity() { # release the global capacity reservation held for the curr
 unlock_claim() { # release the per-ticket lock and any capacity reservation held for the current claim, once
   release_capacity
   [ "$LOCK_HELD" = 1 ] || return 0
-  "$SF/bin/claimctl.sh" unlock "$K"
+  "$SF/bin/claimctl.sh" unlock "$K" "$LOCK_OWNER"
   LOCK_HELD=0
+}
+unlock_claim_if_ours() { # release the per-ticket claim lock only when this sweep still owns it
+  "$SF/bin/claimctl.sh" unlock "$K" "$LOCK_OWNER"
 }
 read_capacity() { # sets CAP_ACTIVE and CAP_MAX; exits 1 when global counts or the limit cannot be read
   local out
@@ -257,7 +262,9 @@ for K in $ACTIVE; do
     release_capacity
     LOCK_HELD=0
     RUN_SH_LOCK_OWNER="$LOCK_OWNER" "$SF/bin/run.sh" "$K" "$NEXT" "$MODEL"; RRC=$?
-    if [ "$RRC" = 5 ]; then echo "skip $K: stage $NEXT busy (per-ticket claim lock held); retry next sweep"
+    if [ "$RRC" = 5 ]; then
+      unlock_claim_if_ours
+      echo "skip $K: stage $NEXT busy (per-ticket claim lock held); retry next sweep"
     elif [ "$RRC" = 6 ]; then
       "$SF/bin/claimctl.sh" set-field "$K" onHold true
       log "$K" release-holds "stage $NEXT at the review round limit; no worker started (owner question open)"
@@ -265,6 +272,9 @@ for K in $ACTIVE; do
     elif [ "$RRC" = 7 ]; then
       log "$K" release-holds "stage $NEXT start result unknown; leaving the claim active for the next sweep"
       echo "skip $K: stage $NEXT start result unknown (worker may be running); leaving the claim active for the next sweep"
+    elif [ "$RRC" != 0 ]; then
+      log "$K" release-holds "skip: $LABEL settled, stage $NEXT did not start a worker (bin/recover.sh retries it next sweep)"
+      echo "skip $K: $LABEL settled, stage $NEXT did not start a worker (bin/recover.sh retries it next sweep)"
     fi
     continue
   fi
@@ -307,7 +317,9 @@ for K in $ACTIVE; do
       release_capacity
       LOCK_HELD=0
       RUN_SH_LOCK_OWNER="$LOCK_OWNER" "$SF/bin/run.sh" "$K" "$NEXT" "$MODEL"; RRC=$?
-      if [ "$RRC" = 5 ]; then echo "skip $K: stage $NEXT busy (per-ticket claim lock held); retry next sweep"
+      if [ "$RRC" = 5 ]; then
+        unlock_claim_if_ours
+        echo "skip $K: stage $NEXT busy (per-ticket claim lock held); retry next sweep"
       elif [ "$RRC" = 6 ]; then
         "$SF/bin/claimctl.sh" set-field "$K" onHold true
         log "$K" release-holds "stage $NEXT at the review round limit; no worker started (owner question open)"
@@ -315,6 +327,9 @@ for K in $ACTIVE; do
       elif [ "$RRC" = 7 ]; then
         log "$K" release-holds "stage $NEXT start result unknown; leaving the claim active for the next sweep"
         echo "skip $K: stage $NEXT start result unknown (worker may be running); leaving the claim active for the next sweep"
+      elif [ "$RRC" != 0 ]; then
+        log "$K" release-holds "skip: $LABEL settled, stage $NEXT did not start a worker (bin/recover.sh retries it next sweep)"
+        echo "skip $K: $LABEL settled, stage $NEXT did not start a worker (bin/recover.sh retries it next sweep)"
       fi
       ;;
     1)
