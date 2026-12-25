@@ -120,7 +120,7 @@ emit() { # FIELD VALUE: the one writer for every dynamic value in the draft
       if [[ "$value" =~ ^[0-9]+\ passed,\ [0-9]+\ warnings,\ [0-9]+\ failed$ ]] || [ "$value" = unknown ]; then out="$value"; else out="<unknown>"; fi
       printf 'RESULT: %s\n' "$out" >> "$DRAFT";;
     doctor_section)
-      if [[ "$value" =~ ^[0-9A-Za-z][0-9A-Za-z\ .-]*:\ [0-9]+\ pass,\ [0-9]+\ warn,\ [0-9]+\ fail$ ]]; then out="$value"; else out="<unknown>"; fi
+      if [[ "$value" =~ ^[0-9A-Za-z][0-9A-Za-z\ .,()_-]*:\ [0-9]+\ pass,\ [0-9]+\ warn,\ [0-9]+\ fail$ ]]; then out="$value"; else out="<unknown>"; fi
       printf -- '- %s\n' "$out" >> "$DRAFT";;
     doctor_finding)
       out="<unknown>"
@@ -132,7 +132,7 @@ emit() { # FIELD VALUE: the one writer for every dynamic value in the draft
       if [ -n "$lvl" ] && doctor_message_allowed "$msg"; then out="$value"; fi
       printf -- '- %s\n' "$out" >> "$DRAFT";;
     doctor_other)
-      if [[ "$value" =~ ^[0-9]+\ other\ findings?\ in\ [0-9A-Za-z][0-9A-Za-z\ .-]*$ ]]; then out="$value"; else out="<unknown>"; fi
+      if [[ "$value" =~ ^[0-9]+\ other\ findings?\ in\ [0-9A-Za-z][0-9A-Za-z\ .,()_-]*$ ]]; then out="$value"; else out="<unknown>"; fi
       printf -- '- %s\n' "$out" >> "$DRAFT";;
     policy)
       case "$value" in missing|unreadable|ok) out="$value";; *) out="<unknown>";; esac
