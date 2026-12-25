@@ -46,6 +46,13 @@ case "$1 $2" in
   "linear status set") echo "Set $4 to ${6:-Done}";;
   "worktree create") mkdir -p "$HOME/orca/workspaces/test-app/eng-1-recovered";;
   "orchestration worker-start") echo '{"ok":true,"result":{"dispatchId":"disp-1"}}';;
+  "orchestration worker-list")
+    echo "worker-list-env ${ORCA_AGENT_SESSION_ID:-unset}" >> "$STUB_LOG"
+    [ "${STUB_WORKER_LIST_FAIL:-0}" = 1 ] && exit 1
+    [ "${STUB_WORKER_LIST_EMPTY:-0}" = 1 ] && exit 0
+    if [ "${STUB_WORKER_LIST_RAW+set}" = set ]; then printf '%s\n' "$STUB_WORKER_LIST_RAW"; exit 0; fi
+    if [ -n "${STUB_WORKER_LIST:-}" ]; then printf '%s\n' "$STUB_WORKER_LIST"; exit 0; fi
+    printf '{"ok":true,"result":{"workers":[],"scope":{"source":"all"},"nextCursor":null}}\n';;
 esac
 exit 0
 EOF
@@ -693,5 +700,199 @@ F="$SFT/state/claims/test-app/ENG-1/state.json"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_PR_LIST_EMPTY=1 "$SFT/bin/recover.sh" > "$T/log/recover-fix-no-pr" 2>&1; rc=$?
 ok "fix claim with no PR is reset and starts no worker" "[ $rc = 0 ] && grep -q 'reset ENG-1' '$T/log/recover-fix-no-pr' && grep -q 'reset: stage fix but no pull request exists' '$SFT/logs/factory.jsonl' && jq -e '.stage==\"released\"' '$F' >/dev/null && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+
+echo "--- DEV-658: a killed start with a live worker is adopted on the next sweep"
+WT="$HOME/orca/workspaces/test-app/eng-1-recovered"
+mkdir -p "$WT"
+marker_row() { # WORKSPACE LIVENESS DISPATCH
+  jq -nc --arg w "$1" --arg l "$2" --arg d "$3" '{workspace:$w,liveness:$l,dispatchId:$d,terminalState:"active"}'
+}
+marker_list() { # ROWS_JSON [SCOPE] [NEXTCURSOR_JSON]
+  jq -nc --argjson rows "$1" --arg scope "${2:-all}" --argjson next "${3:-null}" \
+    '{ok:true,result:{workers:$rows,scope:{source:$scope},nextCursor:$next}}'
+}
+sweep1_signal() { # SIGNAL
+  local sig=$1
+  rm -rf "$SFT/state/claims/test-app/ENG-1"
+  "$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+  "$SFT/bin/claimctl.sh" set-stage ENG-1 dev
+  mkdir -p "$WT"
+  cp "$SFT/bin/run.sh" "$T/run.sh.real"
+  cat > "$SFT/bin/run.sh" <<EOS
+#!/bin/bash
+. "\$(dirname "\$0")/lib.sh"
+W=\$(worktree_of "\$1")
+"\$SF/bin/claimctl.sh" set-json "\$1" startInProgress "\$(jq -nc --arg s "\$2" --arg w "\$W" --arg at "\$(date -u +%FT%TZ)" --arg by "run-\$1-\$\$" '{stage:\$s,worktree:\$w,at:\$at,by:\$by}')"
+orca orchestration worker-start --worktree "path:\$W" --spec-file /dev/null --for exit --timeout-ms 1800000 --json >/dev/null
+kill -$sig \$\$
+EOS
+  chmod +x "$SFT/bin/run.sh"
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  "$SFT/bin/recover.sh" > "$T/log/sweep1" 2>&1 || true
+  cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+}
+for sig in TERM KILL; do
+  sweep1_signal "$sig"
+  F="$SFT/state/claims/test-app/ENG-1/state.json"
+  ok "signal $sig sweep 1: keeps the mark and stage with one attempt and no dispatch" "jq -e '.stage==\"dev\" and .attempts==1 and .startInProgress.stage==\"dev\" and .startInProgress.worktree==\"$WT\" and (has(\"dispatchId\")|not)' '$F' >/dev/null"
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  STUB_WORKER_LIST="$(marker_list "[$(marker_row "repo-id::${WT}" live "disp-adopt-$sig")]")"
+  export STUB_WORKER_LIST
+  ORCA_AGENT_SESSION_ID="bound-chat" "$SFT/bin/recover.sh" > "$T/log/live-$sig" 2>&1; rc=$?
+  unset STUB_WORKER_LIST
+  ok "$sig live sweep 2: adopts the dispatch, clears the mark and charges no attempt" "[ $rc = 0 ] && jq -e '.stage==\"dev\" and .dispatchId==\"disp-adopt-$sig\" and .attempts==1 and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+  ok "$sig live sweep 2: no second worker-start and no worker_start event" "! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && ! grep -q '\"event\":\"worker_start\"' '$SFT/logs/factory.jsonl'"
+  ok "$sig live sweep 2: the adopt line is printed and logged once" "[ \$(grep -c '^skip ENG-1: adopted dispatch disp-adopt-$sig for stage dev start in progress; no second worker started' '$T/log/live-$sig') = 1 ] && [ \$(grep -c 'adopted dispatch disp-adopt-$sig for stage dev start in progress; no second worker started' '$SFT/logs/factory.jsonl') = 1 ]"
+  ok "$sig live sweep 2: worker-list ran without ORCA_AGENT_SESSION_ID" "grep -qx 'worker-list-env unset' '$STUB_LOG' && ! grep -q 'worker-list-env bound-chat' '$STUB_LOG'"
+done
+
+echo "--- DEV-658: a killed start with no live worker relaunches exactly once"
+for variant in absent exited; do
+  sweep1_signal TERM
+  F="$SFT/state/claims/test-app/ENG-1/state.json"
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  if [ "$variant" = absent ]; then ROWS="[]"; else ROWS="[$(marker_row "repo-id::${WT}" exited disp-old)]"; fi
+  STUB_WORKER_LIST="$(marker_list "$ROWS")"
+  export STUB_WORKER_LIST
+  "$SFT/bin/recover.sh" > "$T/log/gone-$variant" 2>&1; rc=$?
+  unset STUB_WORKER_LIST
+  ok "worker gone ($variant): one relaunch, mark cleared, attempts+1, resumed ENG-1 at dev" "[ $rc = 0 ] && grep -q '^resumed ENG-1 at dev' '$T/log/gone-$variant' && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"dev\" and .attempts==2 and .dispatchId==\"disp-1\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+done
+
+echo "--- DEV-658: an unreadable Orca list starts nothing and keeps the mark"
+for variant in nonzero empty okfalse nonjson scope nextcursor nonlive; do
+  sweep1_signal TERM
+  F="$SFT/state/claims/test-app/ENG-1/state.json"
+  cp "$F" "$T/unreadable-$variant.before"
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  unset STUB_WORKER_LIST_FAIL STUB_WORKER_LIST_EMPTY STUB_WORKER_LIST_RAW
+  case "$variant" in
+    nonzero) export STUB_WORKER_LIST_FAIL=1;;
+    empty) export STUB_WORKER_LIST_EMPTY=1;;
+    okfalse) export STUB_WORKER_LIST_RAW='{"ok":false}';;
+    nonjson) export STUB_WORKER_LIST_RAW='not json';;
+    scope) STUB_WORKER_LIST_RAW="$(marker_list '[]' bound)"; export STUB_WORKER_LIST_RAW;;
+    nextcursor) STUB_WORKER_LIST_RAW="$(marker_list '[]' all '"cur"')"; export STUB_WORKER_LIST_RAW;;
+    nonlive) STUB_WORKER_LIST_RAW="$(marker_list "[$(marker_row "repo-id::${WT}" pending disp-pending)]")"; export STUB_WORKER_LIST_RAW;;
+  esac
+  "$SFT/bin/recover.sh" > "$T/log/unreadable-$variant" 2>&1; rc=$?
+  unset STUB_WORKER_LIST_FAIL STUB_WORKER_LIST_EMPTY STUB_WORKER_LIST_RAW
+  ok "unreadable ($variant): no worker-start, mark kept, attempts unchanged" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && cmp -s '$F' '$T/unreadable-$variant.before' && jq -e '.stage==\"dev\" and .attempts==1 and .startInProgress.worktree==\"$WT\" and (has(\"dispatchId\")|not)' '$F' >/dev/null"
+  ok "unreadable ($variant): one skip line printed and logged" "[ \$(grep -c '^skip ENG-1: start in progress at stage dev and Orca could not be read; starting nothing$' '$T/log/unreadable-$variant') = 1 ] && [ \$(grep -c 'start in progress at stage dev and Orca could not be read; starting nothing' '$SFT/logs/factory.jsonl') = 1 ]"
+done
+
+echo "--- DEV-658: a live row for another worktree does not block this claim"
+sweep1_signal TERM
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(marker_list "[$(marker_row "$HOME/orca/workspaces/test-app/other-wt" live disp-other)]")"
+ export STUB_WORKER_LIST
+"$SFT/bin/recover.sh" > "$T/log/other-worktree" 2>&1; rc=$?
+unset STUB_WORKER_LIST
+ok "other worktree live row: one relaunch happens and the other dispatch is not adopted" "[ $rc = 0 ] && grep -q '^resumed ENG-1 at dev' '$T/log/other-worktree' && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.dispatchId==\"disp-1\" and .attempts==2 and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+
+echo "--- DEV-658: a claim with no mark makes no worker-list call and relaunches as today"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 dev
+mkdir -p "$WT"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+export STUB_WORKER_LIST_RAW='not json'
+"$SFT/bin/recover.sh" > "$T/log/no-mark" 2>&1; rc=$?
+unset STUB_WORKER_LIST_RAW
+ok "no mark: relaunches with one worker-start and no worker-list call" "[ $rc = 0 ] && grep -q '^resumed ENG-1 at dev' '$T/log/no-mark' && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'orca orchestration worker-list' '$STUB_LOG' && ! grep -q '^worker-list-env' '$STUB_LOG'"
+ok "no mark: the claim ends with the dispatch and no startInProgress field" "jq -e '.stage==\"dev\" and .dispatchId==\"disp-1\" and (has(\"startInProgress\")|not)' "$SFT/state/claims/test-app/ENG-1/state.json" >/dev/null"
+
+echo "--- DEV-658: an ageing marked claim with an unreadable list is left to the watchdog"
+sweep1_signal TERM
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+OLDAGE=$(utc_ago 120 M)
+jq --arg o "$OLDAGE" '.stageStartedAt=$o | .updatedAt=$o | .startedAt=$o | del(.heartbeatAt)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+cp "$F" "$T/aged-mark.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+export STUB_WORKER_LIST_RAW='not json'
+"$SFT/bin/recover.sh" > "$T/log/aged-mark" 2>&1; rc=$?
+unset STUB_WORKER_LIST_RAW
+ok "ageing marked claim: left to the watchdog with today's message and nothing started" "[ $rc = 0 ] && grep -q 'skip ENG-1: idle [0-9]*m, the watchdog handles it' '$T/log/aged-mark' && cmp -s '$F' '$T/aged-mark.before' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+
+echo "--- DEV-658: --dry prints WOULD for live, unreadable and none and writes nothing"
+for outcome in live unreadable none; do
+  sweep1_signal TERM
+  F="$SFT/state/claims/test-app/ENG-1/state.json"
+  cp "$F" "$T/dry-$outcome.before"
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  unset STUB_WORKER_LIST STUB_WORKER_LIST_RAW STUB_WORKER_LIST_FAIL
+  case "$outcome" in
+    live)
+      STUB_WORKER_LIST="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-dry)]")"
+      export STUB_WORKER_LIST
+      expected='WOULD adopt ENG-1 at dev: live dispatch disp-dry found for a start in progress';;
+    unreadable)
+      export STUB_WORKER_LIST_RAW='not json'
+      expected='WOULD keep ENG-1 at dev: start in progress and Orca could not be read';;
+    none)
+      STUB_WORKER_LIST="$(marker_list '[]')"
+      export STUB_WORKER_LIST
+      expected='WOULD resume ENG-1: relaunch stage dev with stub/a';;
+  esac
+  "$SFT/bin/recover.sh" --dry > "$T/log/dry-$outcome" 2>&1; rc=$?
+  unset STUB_WORKER_LIST STUB_WORKER_LIST_RAW STUB_WORKER_LIST_FAIL
+  ok "$outcome --dry: prints the WOULD line, leaves the claim byte-for-byte unchanged and starts nothing" "[ $rc = 0 ] && grep -qF '$expected' '$T/log/dry-$outcome' && cmp -s '$F' '$T/dry-$outcome.before' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+done
+
+echo "--- DEV-658: direct start_mark_probe verdicts"
+direct_probe() {
+  ( cd "$SFT/bin" && bash -c '. ./lib.sh; start_mark_probe ENG-1; printf "%s|%s" "$SF_START_PROBE" "$SF_START_PROBE_DISPATCH"' )
+}
+seed_marked() { # WORKTREE STAGE AT
+  rm -rf "$SFT/state/claims/test-app/ENG-1"
+  "$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+  "$SFT/bin/claimctl.sh" set-stage ENG-1 "${2:-dev}"
+  "$SFT/bin/claimctl.sh" set-json ENG-1 startInProgress "$(jq -nc --arg s "${2:-dev}" --arg w "$1" --arg at "${3:-2026-12-25T17:00:00Z}" --arg by run-ENG-1-1 '{stage:$s,worktree:$w,at:$at,by:$by}')"
+}
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 dev
+: > "$STUB_LOG"
+out=$(direct_probe)
+ok "probe no mark: none with no Orca call" "[ \"\$out\" = 'none|' ] && [ ! -s '$STUB_LOG' ]"
+"$SFT/bin/claimctl.sh" set-json ENG-1 startInProgress '{"stage":"dev","worktree":"/tmp/wt"}'
+: > "$STUB_LOG"
+out=$(direct_probe)
+ok "probe mark without at: none with no Orca call" "[ \"\$out\" = 'none|' ] && [ ! -s '$STUB_LOG' ]"
+"$SFT/bin/claimctl.sh" set-json ENG-1 startInProgress '{"stage":"dev","at":"2026-12-25T17:00:00Z"}'
+: > "$STUB_LOG"
+out=$(direct_probe)
+ok "probe mark without worktree: none with no Orca call" "[ \"\$out\" = 'none|' ] && [ ! -s '$STUB_LOG' ]"
+
+seed_marked "$WT" dev
+: > "$STUB_LOG"
+LIST_NEW="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-new), $(marker_row "repo-id::${WT}" live disp-old), $(marker_row "repo-id::${WT}" exited disp-gone)]")"
+out=$( export ORCA_AGENT_SESSION_ID=bound-chat STUB_WORKER_LIST="$LIST_NEW"; direct_probe )
+ok "probe live: newest live row in the claim worktree wins and ORCA_AGENT_SESSION_ID is unset for the call" "[ \"\$out\" = 'live|disp-new' ] && grep -qx 'worker-list-env unset' '$STUB_LOG' && ! grep -q 'bound-chat' '$STUB_LOG' && grep -q 'orca orchestration worker-list --terminal-state active --json --limit 100' '$STUB_LOG'"
+LIST_BARE="$(marker_list "[$(marker_row "$WT" live disp-bare)]")"
+out=$( export STUB_WORKER_LIST="$LIST_BARE"; direct_probe )
+ok "probe live: bare path workspace matches too" "[ \"\$out\" = 'live|disp-bare' ]"
+LIST_OTHER="$(marker_list "[$(marker_row "$HOME/orca/workspaces/test-app/other-wt" live disp-other)]")"
+out=$( export STUB_WORKER_LIST="$LIST_OTHER"; direct_probe )
+ok "probe: live row for another worktree gives none" "[ \"\$out\" = 'none|' ]"
+LIST_EXITED="$(marker_list "[$(marker_row "repo-id::${WT}" exited disp-gone)]")"
+out=$( export STUB_WORKER_LIST="$LIST_EXITED"; direct_probe )
+ok "probe: exited row for the worktree gives none" "[ \"\$out\" = 'none|' ]"
+LIST_PENDING="$(marker_list "[$(marker_row "repo-id::${WT}" pending disp-p)]")"
+out=$( export STUB_WORKER_LIST="$LIST_PENDING"; direct_probe )
+ok "probe: unknown liveness for the worktree gives unreadable" "[ \"\$out\" = 'unreadable|' ]"
+# shellcheck disable=SC2034 # out is used inside the eval'd ok() assertions below
+for variant in fail empty okfalse nonjson scope nextcursor; do
+  case "$variant" in
+    fail) out=$( export STUB_WORKER_LIST_FAIL=1; direct_probe );;
+    empty) out=$( export STUB_WORKER_LIST_EMPTY=1; direct_probe );;
+    okfalse) out=$( export STUB_WORKER_LIST_RAW='{"ok":false}'; direct_probe );;
+    nonjson) out=$( export STUB_WORKER_LIST_RAW='not json'; direct_probe );;
+    scope) out=$( STUB_WORKER_LIST_RAW="$(marker_list '[]' bound)"; export STUB_WORKER_LIST_RAW; direct_probe );;
+    nextcursor) out=$( STUB_WORKER_LIST_RAW="$(marker_list '[]' all '"cur"')"; export STUB_WORKER_LIST_RAW; direct_probe );;
+  esac
+  ok "probe unreadable ($variant): gives unreadable" "[ \"\$out\" = 'unreadable|' ]"
+done
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

@@ -24,6 +24,9 @@ echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
   "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Run one stage worker","description":"A description long enough for the run stage stub to accept."},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}';;
   "orchestration worker-start")
+    if [ -n "${MARK_LOG:-}" ] && [ -n "${MARK_STATE:-}" ]; then
+      jq -c '.startInProgress // null' "$MARK_STATE" >> "$MARK_LOG" 2>/dev/null || true
+    fi
     if [ -n "${WORKER_HOLD_DIR:-}" ]; then
       touch "$WORKER_HOLD_DIR/started"
       i=0
@@ -624,5 +627,51 @@ new_claim ENG-233
 F233="$SFT/state/claims/test-app/ENG-233/state.json"
 rc=0; WORKER_OUTCOME_UNKNOWN_RECEIPT_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-233 review claude/claude-sonnet-5-6 > "$T/run233.out" 2>&1 || rc=$?
 ok "DEV-241 unknown start with dispatch: exits 7, records the dispatch and clears the earlier approval" "[ $rc = 7 ] && jq -e '.stage==\"review\" and .reviewApproved==false and .dispatchId==\"disp-unknown-1\"' '$F233' >/dev/null"
+
+echo "--- DEV-658: the startInProgress mark is written before worker-start and cleared on known results"
+new_claim ENG-300
+F300="$SFT/state/claims/test-app/ENG-300/state.json"
+WT300="$HOME/orca/workspaces/test-app/eng-300-wt"
+: > "$T/mark300.log"; : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; MARK_LOG="$T/mark300.log" MARK_STATE="$F300" "$SFT/bin/run.sh" ENG-300 dev stub/a > "$T/run300.out" 2>&1 || rc=$?
+ok "clean start: exits 0 and worker-start saw the mark before starting" "[ $rc = 0 ] && [ \$(wc -l < '$T/mark300.log' | tr -d ' ') = 1 ] && jq -e --arg w '$WT300' '.stage==\"dev\" and .worktree==\$w and (.at|type)==\"string\" and (.by|test(\"^run-ENG-300-[0-9]+$\"))' '$T/mark300.log' >/dev/null"
+ok "clean start: the mark is cleared and the dispatch is recorded" "jq -e '(.startInProgress // null)==null and .dispatchId==\"disp-run-1\"' '$F300' >/dev/null"
+
+new_claim ENG-301
+F301="$SFT/state/claims/test-app/ENG-301/state.json"
+: > "$T/mark301.log"; : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; MARK_LOG="$T/mark301.log" MARK_STATE="$F301" WORKER_FAIL_MODELS="stub/a stub/b" "$SFT/bin/run.sh" ENG-301 dev stub/a > "$T/run301.out" 2>&1 || rc=$?
+ok "clear failure: exits 1 and worker-start saw the mark" "[ $rc = 1 ] && [ \$(wc -l < '$T/mark301.log' | tr -d ' ') -ge 1 ] && jq -e '.stage==\"dev\" and .worktree!=null' '$T/mark301.log' >/dev/null"
+ok "clear failure: the mark is cleared" "jq -e 'has(\"startInProgress\") | not' '$F301' >/dev/null"
+
+new_claim ENG-302
+F302="$SFT/state/claims/test-app/ENG-302/state.json"
+: > "$T/mark302.log"; : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; MARK_LOG="$T/mark302.log" MARK_STATE="$F302" WORKER_OUTCOME_UNKNOWN_RECEIPT_MODELS="stub/a" "$SFT/bin/run.sh" ENG-302 dev stub/a > "$T/run302.out" 2>&1 || rc=$?
+ok "unknown with dispatch: exits 7, saw the mark and recorded the dispatch" "[ $rc = 7 ] && [ -s '$T/mark302.log' ] && jq -e '.dispatchId==\"disp-unknown-1\" and .stage==\"dev\"' '$F302' >/dev/null"
+ok "unknown with dispatch: the mark is cleared" "jq -e 'has(\"startInProgress\") | not' '$F302' >/dev/null"
+
+new_claim ENG-303
+F303="$SFT/state/claims/test-app/ENG-303/state.json"
+: > "$T/mark303.log"; : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; MARK_LOG="$T/mark303.log" MARK_STATE="$F303" WORKER_UNKNOWN_MODELS="stub/a" "$SFT/bin/run.sh" ENG-303 dev stub/a > "$T/run303.out" 2>&1 || rc=$?
+ok "unknown without dispatch: exits 7, saw the mark and kept it naming stage and worktree" "[ $rc = 7 ] && jq -e --arg w '$HOME/orca/workspaces/test-app/eng-303-wt' '.startInProgress.stage==\"dev\" and .startInProgress.worktree==\$w and (has(\"dispatchId\")|not)' '$F303' >/dev/null"
+ok "unknown without dispatch: the mark names the caller as run-ENG-303-pid" "jq -e '.startInProgress.by | test(\"^run-ENG-303-[0-9]+$\")' '$F303' >/dev/null"
+
+new_claim ENG-304
+F304="$SFT/state/claims/test-app/ENG-304/state.json"
+"$SFT/bin/claimctl.sh" lock ENG-304 || exit 1
+: > "$T/mark304.log"; : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; MARK_LOG="$T/mark304.log" MARK_STATE="$F304" "$SFT/bin/run.sh" ENG-304 dev stub/a > "$T/run304.out" 2>&1 || rc=$?
+"$SFT/bin/claimctl.sh" unlock ENG-304
+ok "busy exit 5 never writes the mark and starts no worker" "[ $rc = 5 ] && jq -e 'has(\"startInProgress\") | not' '$F304' >/dev/null && [ ! -s '$T/mark304.log' ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+
+new_claim ENG-305
+F305="$SFT/state/claims/test-app/ENG-305/state.json"
+"$SFT/bin/claimctl.sh" set-stage ENG-305 review
+"$SFT/bin/claimctl.sh" set-json ENG-305 reviewRounds '{"stop":true}'
+: > "$T/mark305.log"; : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; MARK_LOG="$T/mark305.log" MARK_STATE="$F305" "$SFT/bin/run.sh" ENG-305 review stub/a > "$T/run305.out" 2>&1 || rc=$?
+ok "review round stop exit 6 never writes the mark and starts no worker" "[ $rc = 6 ] && jq -e 'has(\"startInProgress\") | not' '$F305' >/dev/null && [ ! -s '$T/mark305.log' ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
