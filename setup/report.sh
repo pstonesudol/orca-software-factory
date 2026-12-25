@@ -60,15 +60,21 @@ is_num() { [[ "$1" =~ ^-?[0-9]+(\.[0-9]+)?$ ]]; }
 is_bool() { case "$1" in true|false) return 0;; *) return 1;; esac; }
 is_stage_item() { [[ "$1" =~ ^([a-z][a-z0-9-]*|<unknown>)$ ]]; }
 is_stage_list() {
-  local item first=1
   case "$1" in none) return 0;; esac
-  local IFS=','
-  for item in $1; do
-    item="${item# }"
-    is_stage_item "$item" || return 1
-    first=0
-  done
-  [ "$first" = 0 ]
+  # Runs the word split in a subshell so "set -f" (needed because an unquoted $val would otherwise
+  # glob-expand a literal * or [ against files in the current folder) never leaks past this call,
+  # even when an item fails and the loop exits early.
+  local val="$1"
+  (
+    local IFS=',' item first=1
+    set -f
+    for item in $val; do
+      item="${item# }"
+      is_stage_item "$item" || exit 1
+      first=0
+    done
+    [ "$first" = 0 ]
+  )
 }
 
 # The only limits.* and reconciliation.* keys this command names, taken from policy/intake-policy.example.json,
@@ -230,7 +236,7 @@ emit() { # FIELD VALUE: the one writer for every dynamic value in the draft
       if is_int "$k"; then idx="$k"; else idx=0; fi
       if [ "$idx" -gt 0 ] 2>/dev/null; then printf 'repository %s %s: %s\n' "$idx" "$field" "$out" >> "$DRAFT"; else printf 'repository <unknown> %s: %s\n' "$field" "$out" >> "$DRAFT"; fi;;
     claim_row)
-      if [[ "$value" =~ ^([a-z][a-z0-9-]*|other)\ (impl|idea)\ [0-9]+\ [0-9]+$ ]]; then out="$value"; else out="other impl 0 0"; fi
+      if [[ "$value" =~ ^([a-z][a-z0-9-]*|other|<unknown>)\ (impl|idea)\ [0-9]+\ [0-9]+$ ]]; then out="$value"; else out="other impl 0 0"; fi
       read -r a1 a2 a3 a4 <<< "$out"
       printf '| %s | %s | %s | %s |\n' "$a1" "$a2" "$a3" "$a4" >> "$DRAFT";;
     hold_count)
@@ -309,6 +315,20 @@ norm_stage_text() {
 DRAFT=$(mktemp "${TMPDIR:-/tmp}/factory-report.XXXXXX") || { echo "report: cannot create a temporary draft" >&2; exit 1; }
 GATE=$(mktemp "${TMPDIR:-/tmp}/factory-report.XXXXXX") || { rm -f "$DRAFT"; DRAFT=""; echo "report: cannot create a temporary draft" >&2; exit 1; }
 chmod 600 "$DRAFT" "$GATE" 2>/dev/null || true
+
+# Values read from the install that could carry private data, collected into the deny list used by
+# the private-value gate near the end of the script. Declared here, ahead of the Policy section,
+# so the model id gate below can tell whether this harvest actually succeeded.
+PRIV_VALUES=""
+priv_add() {
+  local v="$1"
+  [ -n "$v" ] || return 0
+  [ "${#v}" -ge 2 ] || return 0
+  case "$v" in "/"|"~"|".") return 0;; esac
+  PRIV_VALUES="$PRIV_VALUES$v"$'\n'
+}
+priv_add "$HOME"
+priv_add "$(id -un 2>/dev/null)"
 
 # Run setup/doctor.sh once, before any section is written, so its Linear read (online only) can back the
 # linear sign-in line next to gh sign-in below; its own counts are emitted later, under "## Doctor".
@@ -428,13 +448,38 @@ printf '%s\n' "Run orca-factory doctor for the full detail." >> "$DRAFT"
 
 # 3. Policy
 printf '%s\n' "" "## Policy" >> "$DRAFT"
-pol_scalar() { jq -r "($1) as \$v | if (\$v|type) == \"null\" then \"__UNSET__\" elif (\$v|type) == \"boolean\" or (\$v|type) == \"number\" then (\$v|tostring) elif (\$v|type) == \"string\" then \$v else \"\" end" "$POLICY" 2>/dev/null || true; }
+# try/catch keeps a parent block of the wrong type (limits.* as text, overlap as a number, and so
+# on) from throwing a jq index error: it is simply treated as though the child key were absent.
+pol_scalar() { jq -r "(try ($1) catch null) as \$v | if (\$v|type) == \"null\" then \"__UNSET__\" elif (\$v|type) == \"boolean\" or (\$v|type) == \"number\" then (\$v|tostring) elif (\$v|type) == \"string\" then \$v else \"\" end" "$POLICY" 2>/dev/null || true; }
 if [ ! -e "$POLICY" ]; then
   emit policy missing
 elif ! jq -e . "$POLICY" >/dev/null 2>&1; then
   emit policy unreadable
 else
   emit policy ok
+  # Harvest the install's own private values before anything that depends on them (the model id
+  # gate below) is decided. A wrongly typed block here (repositories as a list, linear or overlap
+  # as a scalar, a null) is already guarded field by field, but if this read ever fails anyway,
+  # the safer choice that still lets the report finish is to leave the model ids out rather than
+  # print them against an incomplete deny list (part 3 of the claims/logs/policy robustness fix).
+  PRIV_READABLE=1
+  PRIV_RAW=$(jq -r '
+    (.repositories // {} | if type=="object" then . else {} end) as $repos |
+    ($repos | keys[]),
+    ($repos | .[] | if type=="object" then (.github, .gitlab, .project, .host, .path, .checksRe) else empty end),
+    ((.linear // {} | if type=="object" then . else {} end)) as $lin |
+    ($lin.workspace // empty),
+    (($lin.teams // [] | if type=="array" then . else [] end)[]?),
+    (($lin.projects // [] | if type=="array" then . else [] end)[]?),
+    (($lin.excludedTitlePrefixes // [] | if type=="array" then . else [] end)[]?),
+    (($lin.excludedProjects // [] | if type=="array" then . else [] end)[]?),
+    ((.overlap // {} | if type=="object" then . else {} end)) as $ov |
+    (($ov.ignore // [] | if type=="array" then . else [] end)[]?),
+    ($repos | .[] | if type=="object" then ((.overlap // {} | if type=="object" then . else {} end).ignore // [] | if type=="array" then . else [] end)[]? else empty end)
+  ' "$POLICY" 2>/dev/null)
+  if [ $? -ne 0 ]; then PRIV_READABLE=0; else
+    while IFS= read -r v; do priv_add "$v"; done <<< "$PRIV_RAW"
+  fi
   emit policy_scalar "version=$(pol_scalar '.version')"
   emit policy_scalar "enabled=$(pol_scalar '.enabled')"
   emit policy_scalar "mode=$(pol_scalar '.mode')"
@@ -460,18 +505,18 @@ else
     emit policy_scalar "reconciliation.$k=$v"
   done <<< "$(jq -r '.reconciliation // {} | if type=="object" then to_entries[] | select(.value != null and (.value|type)!="object" and (.value|type)!="array") | [(.key|tostring), (.value|tostring)] | @tsv else empty end' "$POLICY" 2>/dev/null)"
   emit policy_count "repositories=$(jq -r '(.repositories // {}) | if type=="object" then length else 0 end' "$POLICY" 2>/dev/null)"
-  emit policy_count "linear.teams=$(jq -r '(.linear.teams // []) | if type=="array" then length else 0 end' "$POLICY" 2>/dev/null)"
-  emit policy_count "linear.projects=$(jq -r '(.linear.projects // []) | if type=="array" then length else 0 end' "$POLICY" 2>/dev/null)"
-  emit policy_count "stages.skip count=$(jq -r '(.stages.skip // []) | if type=="array" then length else 0 end' "$POLICY" 2>/dev/null)"
+  emit policy_count "linear.teams=$(jq -r '((.linear // {} | if type=="object" then . else {} end).teams // []) | if type=="array" then length else 0 end' "$POLICY" 2>/dev/null)"
+  emit policy_count "linear.projects=$(jq -r '((.linear // {} | if type=="object" then . else {} end).projects // []) | if type=="array" then length else 0 end' "$POLICY" 2>/dev/null)"
+  emit policy_count "stages.skip count=$(jq -r '((.stages // {} | if type=="object" then . else {} end).skip // []) | if type=="array" then length else 0 end' "$POLICY" 2>/dev/null)"
 
-  emit stage_list "stages.skip=$(norm_stage_text "$(jq -r '.stages.skip // [] | if type=="array" then .[] else empty end | tostring' "$POLICY" 2>/dev/null)")"
+  emit stage_list "stages.skip=$(norm_stage_text "$(jq -r '(.stages // {} | if type=="object" then . else {} end).skip // [] | if type=="array" then .[] else empty end | tostring' "$POLICY" 2>/dev/null)")"
 
   repo_idx=0
   while IFS= read -r repo_name; do
     [ -n "$repo_name" ] || continue
     repo_idx=$((repo_idx+1))
     rf=$(jq -r --arg k "$repo_name" '
-      ((.repositories // {})[$k]) as $r |
+      (((.repositories // {})[$k]) | if type=="object" then . else {} end) as $r |
       [
         ($r.forge // "github" | if . == "github" or . == "gitlab" then . else "<unknown>" end),
         (if ($r | has("allowBotMerge")) then ($r.allowBotMerge | if type == "boolean" then tostring else "<unknown>" end) else "not set" end),
@@ -487,23 +532,28 @@ else
     emit repo_field "$repo_idx allowBotMerge $rallow"
     emit repo_field "$repo_idx requiredCheckCount $rcount"
     emit repo_field "$repo_idx preMergeStatus $rpre"
-    emit repo_field "$repo_idx stages.skip $(norm_stage_text "$(jq -r --arg k "$repo_name" '((.repositories // {})[$k].stages.skip) // [] | if type=="array" then .[] else empty end | tostring' "$POLICY" 2>/dev/null)")"
+    emit repo_field "$repo_idx stages.skip $(norm_stage_text "$(jq -r --arg k "$repo_name" '(((.repositories // {})[$k]) | if type=="object" then . else {} end) as $r | ((($r.stages // {}) | if type=="object" then . else {} end).skip // []) | if type=="array" then .[] else empty end | tostring' "$POLICY" 2>/dev/null)")"
   done <<< "$(jq -r '(.repositories // {}) | if type=="object" then keys_unsorted[] else empty end' "$POLICY" 2>/dev/null)"
 
-  while IFS=$'\t' read -r root role vals; do
-    [ -n "$role" ] || continue
-    if [ "$root" = "ideas" ]; then emit model_list "ideas.models.$role=$vals"; else emit model_list "models.$role=$vals"; fi
-  done <<< "$(jq -r '
-    (.models // {}) as $m | (.ideas.models // {}) as $im |
-    ([($m | if type=="object" then to_entries[] | ["models", .key] else empty end),
-      ($im | if type=="object" then to_entries[] | ["ideas", .key] else empty end)])[] |
-    .[0] as $root | .[1] as $key |
-    select(($key|type)=="string" and ($key|test("^[A-Za-z][A-Za-z0-9_-]*$"))) |
-    (if $root == "models" then $m[$key] else $im[$key] end) as $raw |
-    ($raw | if type=="array" then . else [.] end |
-      map(if (type=="string") and test("^[A-Za-z0-9][A-Za-z0-9._/-]*$") then . else "<model>" end)) as $vals |
-    [$root, $key, (if ($vals|length)==0 then "none" else ($vals|join(", ")) end)] | @tsv
-  ' "$POLICY" 2>/dev/null)"
+  if [ "$PRIV_READABLE" -eq 1 ]; then
+    while IFS=$'\t' read -r root role vals; do
+      [ -n "$role" ] || continue
+      if [ "$root" = "ideas" ]; then emit model_list "ideas.models.$role=$vals"; else emit model_list "models.$role=$vals"; fi
+    done <<< "$(jq -r '
+      (.models // {} | if type=="object" then . else {} end) as $m |
+      ((.ideas // {} | if type=="object" then . else {} end).models // {} | if type=="object" then . else {} end) as $im |
+      ([($m | to_entries[] | ["models", .key]),
+        ($im | to_entries[] | ["ideas", .key])])[] |
+      .[0] as $root | .[1] as $key |
+      select(($key|type)=="string" and ($key|test("^[A-Za-z][A-Za-z0-9_-]*$"))) |
+      (if $root == "models" then $m[$key] else $im[$key] end) as $raw |
+      ($raw | if type=="array" then . else [.] end |
+        map(if (type=="string") and test("^[A-Za-z0-9][A-Za-z0-9._/-]*$") then . else "<model>" end)) as $vals |
+      [$root, $key, (if ($vals|length)==0 then "none" else ($vals|join(", ")) end)] | @tsv
+    ' "$POLICY" 2>/dev/null)"
+  else
+    printf 'model ids: withheld (could not read the install'"'"'s private values to check them safely)\n' >> "$DRAFT"
+  fi
 fi
 if [ "$UNKNOWN_POLICY" -gt 0 ]; then
   printf 'unknown policy settings: %s\n' "$UNKNOWN_POLICY" >> "$DRAFT"
@@ -515,7 +565,6 @@ CLAIMS_DIR="$SF/state/claims"
 if [ ! -d "$CLAIMS_DIR" ]; then
   emit claims missing
 else
-  emit claims ok
   # Which repository (project slug) a legacy flat claim belongs to, mirroring bin/lib.sh's
   # claim_dir(): the repository whose REPO_GH equals the claim's own "repo" field, or, when
   # "repo" is empty, the first repository named in linear.projects. Best effort only: a missing
@@ -528,7 +577,7 @@ else
     POLICY_PROJECT_ROWS=$(jq -r '
       (.repositories // {}) as $repos |
       ($repos | if type=="object" then keys_unsorted[] else empty end) as $pname |
-      ($repos[$pname]) as $r |
+      (($repos[$pname]) | if type=="object" then . else {} end) as $r |
       ($r.forge // "github") as $forge |
       (if $forge == "gitlab" then
          (($r.host // "gitlab.com") as $h | ($r.project // "") as $p |
@@ -558,12 +607,37 @@ else
     done <<< "$POLICY_PROJECT_ROWS"
     return 1
   }
-  claim_record() { jq -c 'select(type=="object") | {stage:(.stage // ""), kind:(.kind // ""), onHold:(.onHold // false), overlapPr:(.overlapPr // null), overlapIssue:(.overlapIssue // null), blockerIssue:(.blockerIssue // null)}' "$1" 2>/dev/null; }
-  CLAIM_RECORDS=""
+  # One record per claim file, every field coerced to a safe, known type regardless of what the
+  # file actually holds, so a single malformed record (a non-string stage such as 42, a null, a
+  # list) can never abort the aggregation jq below for every other claim. A present-but-unusable
+  # stage still counts as one live claim, shown as "<unknown>"; a genuinely absent stage keeps the
+  # existing "not yet claimed" exclusion. claim_record prints nothing and fails for a file that is
+  # not valid JSON or whose top level is not an object, so the caller can count it as unreadable.
+  claim_record() {
+    local out rc
+    out=$(jq -c '
+      if type != "object" then empty else {
+        stage: (if (has("stage")|not) then "" elif (.stage|type)=="string" then .stage else "<unknown>" end),
+        kind: (if (.kind|type)=="string" then .kind else "" end),
+        onHold: (if (.onHold|type)=="boolean" then .onHold else false end),
+        overlapPr: (.overlapPr // null),
+        overlapIssue: (.overlapIssue // null),
+        blockerIssue: (.blockerIssue // null),
+        repo: (if (.repo|type)=="string" then .repo else "" end)
+      } end
+    ' "$1" 2>/dev/null)
+    rc=$?
+    [ "$rc" -eq 0 ] && [ -n "$out" ] || return 1
+    printf '%s\n' "$out"
+  }
+  CLAIM_RECORDS=""; CLAIM_BAD=0
   for cf in "$CLAIMS_DIR"/*/*/state.json; do
     [ -f "$cf" ] || continue
-    rec=$(claim_record "$cf") || continue
-    [ -n "$rec" ] && CLAIM_RECORDS="$CLAIM_RECORDS$rec"$'\n'
+    if rec=$(claim_record "$cf"); then
+      CLAIM_RECORDS="$CLAIM_RECORDS$rec"$'\n'
+    else
+      CLAIM_BAD=$((CLAIM_BAD+1))
+    fi
   done
   # A legacy flat claim (state/claims/<KEY>/state.json) is counted only when its owning repository
   # has no scoped claim of its own for the same key; once that repository's scoped claim exists,
@@ -574,12 +648,19 @@ else
   for cf in "$CLAIMS_DIR"/*/state.json; do
     [ -f "$cf" ] || continue
     cdir=${cf%/*}; ckey=${cdir##*/}
-    cowner=$(jq -r '.repo // empty' "$cf" 2>/dev/null)
+    if ! rec=$(claim_record "$cf"); then
+      CLAIM_BAD=$((CLAIM_BAD+1))
+      continue
+    fi
+    cowner=$(jq -r 'if (.repo|type)=="string" then .repo else empty end' "$cf" 2>/dev/null)
     cslug=$(legacy_claim_owning_slug "$cowner") || continue
     [ -d "$CLAIMS_DIR/$cslug/$ckey" ] && continue
-    rec=$(claim_record "$cf") || continue
-    [ -n "$rec" ] && CLAIM_RECORDS="$CLAIM_RECORDS$rec"$'\n'
+    CLAIM_RECORDS="$CLAIM_RECORDS$rec"$'\n'
   done
+  # $st is always a string by construction of claim_record above (either a real stage, "" for a
+  # genuinely unclaimed record, or the literal "<unknown>" for a present-but-unusable stage), so
+  # startswith() below can never throw; "<unknown>" is kept distinct from "other" (a recognised
+  # type whose value is simply outside the known stage vocabulary).
   CLAIM_OUT=$(printf '%s' "$CLAIM_RECORDS" | jq -rn --argjson stages "$STAGES_JSON" '
     def holdkind: if .onHold != true then "none"
       elif .overlapPr != null then "overlap-pr"
@@ -589,7 +670,7 @@ else
     [ inputs | select(type=="object") |
       (.stage // "") as $st |
       select($st != "" and $st != "done" and $st != "released") |
-      { stage: (if ($stages | index($st)) != null then $st else "other" end),
+      { stage: (if $st == "<unknown>" then "<unknown>" elif ($stages | index($st)) != null then $st else "other" end),
         kind: (if .kind == "idea" or ($st | startswith("idea-")) then "idea" else "impl" end),
         held: (.onHold == true),
         hold: holdkind } ] as $live |
@@ -598,25 +679,32 @@ else
       "ROW\t\(.[0].stage)\t\(.[0].kind)\t\(map(select(.held|not))|length)\t\(map(select(.held))|length)"),
     ($live | map(select(.held)) | group_by(.hold) | .[] | "HOLD\t\(.[0].hold)\t\(length)")
   ' 2>/dev/null)
-  printf '%s\n' "| stage | kind | active | held |" "| --- | --- | --- | --- |" >> "$DRAFT"
-  h_overlap_pr=0; h_overlap_issue=0; h_blocker=0; h_owner=0
-  while IFS=$'\t' read -r tag a b c d; do
-    case "$tag" in
-      TOTAL) emit claim_total "$a";;
-      ROW) emit claim_row "$a $b $c $d";;
-      HOLD)
-        case "$a" in
-          overlap-pr) h_overlap_pr="$b";;
-          overlap-issue) h_overlap_issue="$b";;
-          blocker) h_blocker="$b";;
-          owner) h_owner="$b";;
-        esac;;
-    esac
-  done <<< "$CLAIM_OUT"
-  emit hold_count "overlap-pr $h_overlap_pr"
-  emit hold_count "overlap-issue $h_overlap_issue"
-  emit hold_count "blocker $h_blocker"
-  emit hold_count "owner $h_owner"
+  CLAIM_RC=$?
+  if [ "$CLAIM_RC" -ne 0 ]; then
+    emit claims unreadable
+  else
+    emit claims ok
+    printf '%s\n' "| stage | kind | active | held |" "| --- | --- | --- | --- |" >> "$DRAFT"
+    h_overlap_pr=0; h_overlap_issue=0; h_blocker=0; h_owner=0
+    while IFS=$'\t' read -r tag a b c d; do
+      case "$tag" in
+        TOTAL) emit claim_total "$a";;
+        ROW) emit claim_row "$a $b $c $d";;
+        HOLD)
+          case "$a" in
+            overlap-pr) h_overlap_pr="$b";;
+            overlap-issue) h_overlap_issue="$b";;
+            blocker) h_blocker="$b";;
+            owner) h_owner="$b";;
+          esac;;
+      esac
+    done <<< "$CLAIM_OUT"
+    emit hold_count "overlap-pr $h_overlap_pr"
+    emit hold_count "overlap-issue $h_overlap_issue"
+    emit hold_count "blocker $h_blocker"
+    emit hold_count "owner $h_owner"
+  fi
+  if [ "$CLAIM_BAD" -gt 0 ]; then printf 'unreadable claims: %s\n' "$CLAIM_BAD" >> "$DRAFT"; fi
 fi
 
 # 5. Recent errors
@@ -635,12 +723,18 @@ elif [ ! -f "$LOG" ] || [ ! -r "$LOG" ]; then
 else
   LOG_LINES=$(wc -l < "$LOG" 2>/dev/null | tr -d ' ')
   is_int "${LOG_LINES:-}" || LOG_LINES=0
-  if [ "$LOG_LINES" -eq 0 ]; then emit logs empty; else emit logs ok; fi
   emit log_lines "$LOG_LINES"
   if [ "$LOG_LINES" -eq 0 ]; then
+    emit logs empty
     emit error_total 0
     emit errors_shown 0
   else
+    # Every line in the window is either valid JSON holding an object or it is not: fromjson? and
+    # the type=="object" check already keep a malformed line (not JSON, or JSON but an array,
+    # string or number) from crashing the whole pipeline, and $badcount below counts those lines
+    # instead of letting them vanish without a trace. .time, .stage and .result already fall back
+    # to a safe placeholder per field when their type is wrong, so one record with a bad field can
+    # never empty the rest of the table the way an untyped claim stage once could.
     ERR_OUT=$(tail -n 400 "$LOG" 2>/dev/null | jq -Rrs '
       def ordinary_result:
         test("^[[:space:]]*\"?(Intake|Health|Idea|Approval|Score) sweep:"; "i")
@@ -679,30 +773,45 @@ else
         elif test("unreadable|result unknown|could not read|cannot read|invalid|malformed"; "i") then "unreadable-state"
         elif test("(^|[^a-z])stop(ped|ping)?([^a-z]|$)|stop:"; "i") then "stop"
         else "other" end;
-      (split("\n") | map(fromjson? // empty) | map(select(type=="object"))) as $entries |
+      (split("\n") | map(select(length>0))) as $rawlines |
+      ($rawlines | map(fromjson? // null)) as $parsed0 |
+      ($parsed0 | map(select(type=="object"))) as $entries |
+      (($rawlines | length) - ($entries | length)) as $badcount |
       ($entries | map(select((.result | type) == "string" and (.result | errlike)))) as $errs |
       ($errs | length | tostring) as $total |
       "TOTAL\t\($total)",
+      "BADCOUNT\t\($badcount)",
       ($errs | reverse | .[:20] | .[] |
         [(.time | if type=="string" then . else "<none>" end),
          (.stage | if (type=="string" and length>0) then . else "<none>" end),
          (.result | cat)] | @tsv)
     ' 2>/dev/null)
-    printf '%s\n' "| time | stage | category |" "| --- | --- | --- |" >> "$DRAFT"
-    shown=0
-    while IFS=$'\t' read -r a b c; do
-      case "$a" in
-        ""|TOTAL) continue;;
-        *)
-          shown=$((shown+1))
-          t=$(printf '%s' "$a" | tr -d '\r')
-          st=$(printf '%s' "${b:-}" | tr -d '\r')
-          emit error_row "$t $st ${c:-other}";;
-      esac
-    done <<< "$ERR_OUT"
-    ERR_TOTAL=$(printf '%s\n' "$ERR_OUT" | sed -n 's/^TOTAL\t//p' | head -n 1)
-    emit error_total "${ERR_TOTAL:-0}"
-    emit errors_shown "$shown"
+    ERR_RC=$?
+    if [ "$ERR_RC" -ne 0 ]; then
+      emit logs unreadable
+      emit error_total 0
+      emit errors_shown 0
+    else
+      emit logs ok
+      printf '%s\n' "| time | stage | category |" "| --- | --- | --- |" >> "$DRAFT"
+      shown=0
+      while IFS=$'\t' read -r a b c; do
+        case "$a" in
+          ""|TOTAL|BADCOUNT) continue;;
+          *)
+            shown=$((shown+1))
+            t=$(printf '%s' "$a" | tr -d '\r')
+            st=$(printf '%s' "${b:-}" | tr -d '\r')
+            emit error_row "$t $st ${c:-other}";;
+        esac
+      done <<< "$ERR_OUT"
+      ERR_TOTAL=$(printf '%s\n' "$ERR_OUT" | sed -n 's/^TOTAL\t//p' | head -n 1)
+      emit error_total "${ERR_TOTAL:-0}"
+      emit errors_shown "$shown"
+      LOG_BAD=$(printf '%s\n' "$ERR_OUT" | sed -n 's/^BADCOUNT\t//p' | head -n 1)
+      is_int "${LOG_BAD:-}" || LOG_BAD=0
+      if [ "$LOG_BAD" -gt 0 ]; then printf 'unreadable log lines: %s\n' "$LOG_BAD" >> "$DRAFT"; fi
+    fi
   fi
 fi
 
@@ -713,31 +822,6 @@ if looks_like_secret "$(cat "$DRAFT")"; then
   [ -n "$match_line" ] && sec=$(head -n "$match_line" "$DRAFT" | grep '^## ' | tail -n 1 | sed 's/^## //')
   echo "report: refusing to write: a value in section '${sec:-unknown}' looks like a secret; nothing was written" >&2
   rm -f "$DRAFT"; DRAFT=""; exit 1
-fi
-
-PRIV_VALUES=""
-priv_add() {
-  local v="$1"
-  [ -n "$v" ] || return 0
-  [ "${#v}" -ge 2 ] || return 0
-  case "$v" in "/"|"~"|".") return 0;; esac
-  PRIV_VALUES="$PRIV_VALUES$v"$'\n'
-}
-priv_add "$HOME"
-priv_add "$(id -un 2>/dev/null)"
-if [ -f "$POLICY" ] && jq -e . "$POLICY" >/dev/null 2>&1; then
-  while IFS= read -r v; do priv_add "$v"; done <<< "$(jq -r '
-    (.repositories // {}) as $r |
-    ($r | if type=="object" then keys[] else empty end),
-    ($r | if type=="object" then .[] else empty end | if type=="object" then (.github, .gitlab, .project, .host, .path, .checksRe) else empty end),
-    (.linear.workspace // empty),
-    ((.linear.teams // [])[]?),
-    ((.linear.projects // [])[]?),
-    ((.linear.excludedTitlePrefixes // [])[]?),
-    ((.linear.excludedProjects // [])[]?),
-    ((.overlap.ignore // [])[]?),
-    ($r | if type=="object" then .[] else empty end | if type=="object" then ((.overlap.ignore // [])[]?) else empty end)
-  ' "$POLICY" 2>/dev/null)"
 fi
 
 priv_section_at_line() { head -n "$1" "$DRAFT" | grep '^## ' | tail -n 1 | sed 's/^## //'; }
@@ -778,10 +862,14 @@ model_id_private_hit() { # MODEL_ID PRIV_VALUE: 0 only when PRIV_VALUE is a whol
   [ "$found" = 0 ] || return 1
   local part all_known=1 parts=0
   local IFS='/-._:'
+  # set -f (noglob) stops bash from pathname-expanding priv_lc against files in the current folder
+  # when it holds a literal * or [...]; it is always re-enabled right below, before any return.
+  set -f
   for part in $priv_lc; do
     parts=$((parts+1))
     is_known_model_word_or_number "$part" || all_known=0
   done
+  set +f
   if [ "$parts" -le 1 ]; then
     case "$KNOWN_MODEL_TOKENS" in *" $priv_lc "*) return 1;; esac
     return 0
