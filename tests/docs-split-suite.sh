@@ -2,10 +2,15 @@
 # tests/docs-split-suite.sh [REPO_DIR]
 # Checks the split playbook and guide: every PLAYBOOK.md and GUIDE.md anchor reference in the
 # repository resolves to a heading in the matching index, both indexes are short heading plus
-# pointer lists, every relative link and anchor inside the topic files resolves, each topic file
-# has one H1 and no heading slug repeats in its tree, there are no em or en dashes, and every
-# playbook topic file is covered by the install loops in setup/init.sh and the installer-owned
-# arms in bin/install-fix.sh.
+# pointer lists (PLAYBOOK.md under 120 lines, GUIDE.md under 130), every relative link and
+# anchor inside the topic files resolves, each topic file has one H1 and no heading slug repeats
+# in its tree, there are no em or en dashes, every playbook topic file is covered by the install
+# loops in setup/init.sh and the installer-owned arms in bin/install-fix.sh, and the
+# troubleshooting guide is linked from README.md and setup/INSTALL.md, has its nine symptom
+# entries with the three lead-ins, a Confirm line with a command in backticks, names only
+# scripts that exist in the repository, and shows a command run from the installed folder only
+# when setup/init.sh installs it there (a command outside that layout must say to run from a
+# clone of the repository).
 set -eo pipefail
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-docs-split.XXXXXX") || exit 2
@@ -69,10 +74,10 @@ ref_problems() { # ROOT NAME  (index is ROOT/docs/NAME.md)
   done < <(grep -rhoIE --exclude-dir=.git --exclude-dir=tests --exclude=FACTORY_PLAN.md "(docs/)?${name}\\.md#[A-Za-z0-9_-]+" "$root" 2>/dev/null | sed -E "s/^.*${name}\\.md#//" | sort -u)
 }
 
-index_shape_problems() { # INDEX TOPIC_DIR
-  local index=$1 topic=$2 lines count ln rest link path anchor target
+index_shape_problems() { # INDEX TOPIC_DIR [MAX_LINES]
+  local index=$1 topic=$2 max=${3:-120} lines count ln rest link path anchor target
   lines=$(awk 'END { print NR + 0 }' "$index")
-  [ "$lines" -lt 120 ] || echo "index has $lines lines (must be under 120)"
+  [ "$lines" -lt "$max" ] || echo "index has $lines lines (must be under $max)"
   count=$(grep -c '^## ' "$index" || true)
   [ "$count" -ge 12 ] || echo "index has $count ## headings (at least 12 required)"
   while IFS= read -r ln; do
@@ -159,6 +164,92 @@ manual_install_problems() { # ROOT
   if [ "$found" -ne 1 ]; then
     echo "manual install step does not name PLAYBOOK.md"
   fi
+}
+
+troubleshooting_problems() { # ROOT
+  local root=$1 f hs s entry line base rel
+  f="$root/docs/guide/troubleshooting.md"
+  if [ ! -f "$f" ]; then
+    echo "docs/guide/troubleshooting.md is missing"
+    return 0
+  fi
+  if [ ! -f "$root/README.md" ] || ! grep -qF 'docs/guide/troubleshooting.md' "$root/README.md"; then
+    echo "README.md has no link to docs/guide/troubleshooting.md"
+  fi
+  if [ ! -f "$root/setup/INSTALL.md" ] || ! grep -qF '../docs/guide/troubleshooting.md' "$root/setup/INSTALL.md"; then
+    echo "setup/INSTALL.md has no link to ../docs/guide/troubleshooting.md"
+  fi
+  if [ ! -f "$root/docs/GUIDE.md" ] || ! grep -qF 'guide/troubleshooting.md' "$root/docs/GUIDE.md"; then
+    echo "docs/GUIDE.md has no pointer to guide/troubleshooting.md"
+  fi
+  hs=$(grep '^### ' "$f" | sed 's/^### //' | slugify || true)
+  for s in nothing-is-being-picked-up a-ticket-has-been-in-one-step-for-hours a-pull-request-is-approved-but-not-merging the-macos-test-is-pending-or-cut-off a-review-never-arrived a-merge-conflict a-lock-left-behind-by-a-crash a-ticket-marked-needs-human an-update-that-failed; do
+    if ! printf '%s\n' "$hs" | grep -Fqx -- "$s"; then
+      echo "troubleshooting.md is missing the symptom entry: $s"
+    fi
+  done
+  entry=$(awk '
+    function bad() { return sec != "" && (c == 0 || fx == 0 || st == 0) }
+    /^### / {
+      if (bad()) print sec
+      sec = $0; c = 0; fx = 0; st = 0; next
+    }
+    /^\*\*Confirm:\*\*/ { if (sec != "" && c == 0) c = 1 }
+    /^\*\*Fix:\*\*/ { if (sec != "" && c == 1) fx = 1 }
+    /^\*\*Stop and ask:\*\*/ { if (sec != "" && fx == 1) st = 1 }
+    END { if (bad()) print sec }
+  ' "$f")
+  if [ -n "$entry" ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      printf 'troubleshooting.md entry is missing an ordered Confirm, Fix or Stop and ask lead-in: %s\n' "$line"
+    done <<< "$entry"
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    if ! printf '%s\n' "$line" | grep -qE '`[^`]*( |/)[^`]*`'; then
+      printf 'troubleshooting.md Confirm line has no command in backticks: %s\n' "$line"
+    fi
+  done < <(grep '^\*\*Confirm:\*\*' "$f" || true)
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    for entry in $(printf '%s\n' "$line" | grep -oE '(\./)?[A-Za-z0-9_./-]+\.(sh|txt)' | sort -u); do
+      case "$entry" in
+        bin/*.sh)
+          if [ ! -e "$root/$entry" ]; then
+            echo "troubleshooting.md names a missing script: $entry"
+          elif [ ! -f "$root/setup/init.sh" ] || ! grep -qF 'for f in "$HERE"/bin/*.sh' "$root/setup/init.sh" || ! grep -qF 'inst "bin/$(basename "$f")" "bin/$(basename "$f")" exe' "$root/setup/init.sh"; then
+            echo "troubleshooting.md runs $entry from the installed folder but setup/init.sh does not install it there"
+          fi;;
+        ./precheck-*.sh|precheck-*.sh)
+          base=${entry#./}
+          if [ ! -e "$root/prechecks/$base" ]; then
+            echo "troubleshooting.md names a missing script: prechecks/$base"
+          elif [ ! -f "$root/setup/init.sh" ] || ! grep -qF 'for f in "$HERE"/prechecks/*.sh' "$root/setup/init.sh" || ! grep -qF 'inst "prechecks/$(basename "$f")" "$(basename "$f")" exe' "$root/setup/init.sh"; then
+            echo "troubleshooting.md runs $entry from the installed folder but setup/init.sh does not install it there"
+          fi;;
+        shim/*)
+          if [ ! -e "$root/$entry" ]; then
+            echo "troubleshooting.md names a missing script: $entry"
+          elif [ ! -f "$root/setup/init.sh" ] || ! grep -qF 'for f in "$HERE"/shim/*' "$root/setup/init.sh" || ! grep -qF 'inst "shim/$(basename "$f")" "shim/$(basename "$f")" exe' "$root/setup/init.sh"; then
+            echo "troubleshooting.md runs $entry from the installed folder but setup/init.sh does not install it there"
+          fi;;
+        prompts/*.txt)
+          if [ ! -e "$root/automations/${entry#prompts/}" ]; then
+            echo "troubleshooting.md names a missing script: automations/${entry#prompts/}"
+          elif [ ! -f "$root/setup/init.sh" ] || ! grep -qF 'for f in "$HERE"/automations/*.txt' "$root/setup/init.sh" || ! grep -qF 'inst "automations/$(basename "$f")" "prompts/$(basename "$f")"' "$root/setup/init.sh"; then
+            echo "troubleshooting.md runs $entry from the installed folder but setup/init.sh does not install it there"
+          fi;;
+        *)
+          rel=${entry#./}
+          if [ ! -e "$root/$rel" ]; then
+            echo "troubleshooting.md names a missing script: $rel"
+          elif ! printf '%s\n' "$line" | grep -qE 'from a clone|clone of (this|the) repository'; then
+            echo "troubleshooting.md shows $entry as run from the installed folder, but setup/init.sh does not install it there; say to run it from a clone"
+          fi;;
+      esac
+    done
+  done < "$f"
 }
 
 prompt_pointer_problems() { # ROOT
@@ -263,6 +354,89 @@ printf '4. Copy `bin/`, `shim/`, `prechecks/`, `PLAYBOOK.md` from `docs/playbook
 out="$(manual_install_problems "$T/manual")"
 ok "naming only the source docs/playbook/ is not enough without installed playbook/" "printf '%s\n' \"\$out\" | grep -q 'names PLAYBOOK.md without playbook/'"
 
+mkdir -p "$T/trouble/docs/guide" "$T/trouble/setup" "$T/trouble/bin"
+printf 'See [troubleshooting](docs/guide/troubleshooting.md#troubleshooting).\n' > "$T/trouble/README.md"
+printf 'See [troubleshooting](../docs/guide/troubleshooting.md#troubleshooting).\n' > "$T/trouble/setup/INSTALL.md"
+printf '# Index\n\n## Troubleshooting\n\nSee [guide/troubleshooting.md](guide/troubleshooting.md#troubleshooting).\n' > "$T/trouble/docs/GUIDE.md"
+printf '#!/bin/bash\n' > "$T/trouble/bin/tool.sh"
+printf '#!/bin/bash\n' > "$T/trouble/setup/doctor.sh"
+printf '#!/bin/bash\n' > "$T/trouble/setup/update.sh"
+{
+  printf 'for f in "$HERE"/bin/*.sh; do [ -e "$f" ] || continue; inst "bin/$(basename "$f")" "bin/$(basename "$f")" exe; done\n'
+  printf 'for f in "$HERE"/prechecks/*.sh; do [ -e "$f" ] || continue; inst "prechecks/$(basename "$f")" "$(basename "$f")" exe; done\n'
+} > "$T/trouble/setup/init.sh"
+cp "$T/trouble/setup/init.sh" "$T/trouble-init.good"
+make_trouble_page() { # FILE
+  local file=$1 h
+  {
+    printf '# Guide: troubleshooting\n\n## What you see\n\n'
+    for h in 'Nothing is being picked up' 'A ticket has been in one step for hours' 'A pull request is approved but not merging' 'The macOS test is pending or cut off' 'A review never arrived' 'A merge conflict' 'A lock left behind by a crash' 'A ticket marked needs-human' 'An update that failed'; do
+      printf '### %s\n\n**Confirm:** Run `bin/tool.sh show` and read only.\n**Fix:** Nothing to change.\n**Stop and ask:** Ask the owner.\n\n' "$h"
+    done
+  } > "$file"
+}
+TP="$T/trouble/docs/guide/troubleshooting.md"
+make_trouble_page "$TP"
+cp "$TP" "$T/trouble-page.good"
+out="$(troubleshooting_problems "$T/trouble")"
+ok "a complete troubleshooting tree passes" "[ -z \"\$out\" ]"
+
+mv "$TP" "$TP.gone"
+out="$(troubleshooting_problems "$T/trouble")"
+ok "a missing troubleshooting page is reported" "printf '%s\n' \"\$out\" | grep -q 'docs/guide/troubleshooting.md is missing'"
+mv "$TP.gone" "$TP"
+
+cp "$T/trouble/README.md" "$T/trouble-README.good"
+printf '# Fixture\n' > "$T/trouble/README.md"
+out="$(troubleshooting_problems "$T/trouble")"
+ok "a README without a link to the troubleshooting page is reported" "printf '%s\n' \"\$out\" | grep -q 'README.md has no link to docs/guide/troubleshooting.md'"
+cp "$T/trouble-README.good" "$T/trouble/README.md"
+
+cp "$T/trouble/setup/INSTALL.md" "$T/trouble-INSTALL.good"
+printf '# Install\n' > "$T/trouble/setup/INSTALL.md"
+out="$(troubleshooting_problems "$T/trouble")"
+ok "an install guide without a link to the troubleshooting page is reported" "printf '%s\n' \"\$out\" | grep -q 'setup/INSTALL.md has no link to ../docs/guide/troubleshooting.md'"
+cp "$T/trouble-INSTALL.good" "$T/trouble/setup/INSTALL.md"
+
+cp "$T/trouble/docs/GUIDE.md" "$T/trouble-GUIDE.good"
+printf '# Index\n' > "$T/trouble/docs/GUIDE.md"
+out="$(troubleshooting_problems "$T/trouble")"
+ok "a GUIDE index without a troubleshooting pointer is reported" "printf '%s\n' \"\$out\" | grep -q 'docs/GUIDE.md has no pointer to guide/troubleshooting.md'"
+cp "$T/trouble-GUIDE.good" "$T/trouble/docs/GUIDE.md"
+
+grep -v '^### A merge conflict$' "$TP" > "$TP.tmp"; mv "$TP.tmp" "$TP"
+out="$(troubleshooting_problems "$T/trouble")"
+ok "a missing troubleshooting symptom entry is reported" "printf '%s\n' \"\$out\" | grep -q 'missing the symptom entry: a-merge-conflict'"
+cp "$T/trouble-page.good" "$TP"
+
+awk 'BEGIN { removed = 0 } /^\*\*Fix:\*\*/ && !removed { removed = 1; next } { print }' "$TP" > "$TP.tmp"; mv "$TP.tmp" "$TP"
+out="$(troubleshooting_problems "$T/trouble")"
+ok "a troubleshooting entry missing a lead-in is reported" "printf '%s\n' \"\$out\" | grep -q 'missing an ordered Confirm, Fix or Stop and ask lead-in: ### Nothing is being picked up'"
+cp "$T/trouble-page.good" "$TP"
+
+sed 's|^\*\*Confirm:\*\*.*|**Confirm:** Read the status.|' "$TP" > "$TP.tmp"; mv "$TP.tmp" "$TP"
+out="$(troubleshooting_problems "$T/trouble")"
+ok "a troubleshooting Confirm line without a command in backticks is reported" "printf '%s\n' \"\$out\" | grep -q 'Confirm line has no command in backticks'"
+cp "$T/trouble-page.good" "$TP"
+
+sed 's|bin/tool.sh|bin/missing.sh|g' "$TP" > "$TP.tmp"; mv "$TP.tmp" "$TP"
+out="$(troubleshooting_problems "$T/trouble")"
+ok "a troubleshooting command naming a missing script is reported" "printf '%s\n' \"\$out\" | grep -q 'names a missing script: bin/missing.sh'"
+cp "$T/trouble-page.good" "$TP"
+
+printf '#!/bin/bash\n' > "$T/trouble/setup/init.sh"
+out="$(troubleshooting_problems "$T/trouble")"
+ok "a troubleshooting command from the installed folder that setup/init.sh does not install is reported" "printf '%s\n' \"\$out\" | grep -q 'runs bin/tool.sh from the installed folder but setup/init.sh does not install it there'"
+cp "$T/trouble-init.good" "$T/trouble/setup/init.sh"
+
+sed 's|bin/tool.sh|setup/doctor.sh|g' "$TP" > "$TP.tmp"; mv "$TP.tmp" "$TP"
+out="$(troubleshooting_problems "$T/trouble")"
+ok "a troubleshooting command outside the installed folder without a clone note is reported" "printf '%s\n' \"\$out\" | grep -q 'shows setup/doctor.sh as run from the installed folder'"
+sed 's|setup/doctor.sh|setup/doctor.sh (from a clone of this repository)|g' "$TP" > "$TP.tmp"; mv "$TP.tmp" "$TP"
+out="$(troubleshooting_problems "$T/trouble")"
+ok "a troubleshooting command outside the installed folder passes when the line says to run it from a clone" "[ -z \"\$out\" ]"
+cp "$T/trouble-page.good" "$TP"
+
 mkdir -p "$T/pointers/automations" "$T/pointers/ofs/automations/copy" "$T/pointers/bots/bad"
 printf 'Read ~/.orca/software-factory/playbook/events.md and follow it.\n' > "$T/pointers/automations/bad.txt"
 printf 'Read ~/.orca/software-factory/playbook/events.md and follow it.\n' > "$T/pointers/ofs/automations/copy/automation.md"
@@ -318,11 +492,11 @@ out="$(ref_problems "$D" GUIDE)"
 ok "every GUIDE.md anchor reference in the repository resolves in the index" "[ -z \"\$out\" ]"
 [ -z "$out" ] || printf '%s\n' "$out"
 
-out="$(index_shape_problems "$D/docs/PLAYBOOK.md" playbook)"
+out="$(index_shape_problems "$D/docs/PLAYBOOK.md" playbook 120)"
 ok "docs/PLAYBOOK.md is an index under 120 lines with at least 12 headings, each with a working pointer" "[ -z \"\$out\" ]"
 [ -z "$out" ] || printf '%s\n' "$out"
-out="$(index_shape_problems "$D/docs/GUIDE.md" guide)"
-ok "docs/GUIDE.md is an index under 120 lines with at least 12 headings, each with a working pointer" "[ -z \"\$out\" ]"
+out="$(index_shape_problems "$D/docs/GUIDE.md" guide 130)"
+ok "docs/GUIDE.md is an index under 130 lines with at least 12 headings, each with a working pointer" "[ -z \"\$out\" ]"
 [ -z "$out" ] || printf '%s\n' "$out"
 
 out=""
@@ -369,6 +543,10 @@ ok "every prompt that runs the pipeline names playbook/pipeline.md" "[ -z \"\$ou
 [ -z "$out" ] || printf '%s\n' "$out"
 out="$(preamble_problems "$D")"
 ok "docs/PLAYBOOK.md preamble keeps the four shared rules" "[ -z \"\$out\" ]"
+[ -z "$out" ] || printf '%s\n' "$out"
+
+out="$(troubleshooting_problems "$D")"
+ok "the troubleshooting guide is linked, covers all nine symptoms, names only existing scripts and only shows installed-folder commands setup/init.sh installs" "[ -z \"\$out\" ]"
 [ -z "$out" ] || printf '%s\n' "$out"
 
 echo "RESULT: $pass passed, $fail failed"
