@@ -1563,7 +1563,7 @@ set_claim DEV-780 dev
 set_ticket DEV-780 Canceled
 set_claim DEV-781 dev
 set_ticket DEV-781 Canceled
-cp "$SF/bin/claimctl.sh" "$T/claimctl.real"
+cp "$SF/bin/claimctl.sh" "$SF/bin/claimctl.real"
 cat > "$SF/bin/claimctl.sh" <<'EOS'
 #!/bin/bash
 if [ "$1" = release ] && [ "$2" = DEV-780 ]; then echo "simulated release failure" >&2; exit 1; fi
@@ -1571,7 +1571,7 @@ exec "$(dirname "$0")/claimctl.real" "$@"
 EOS
 chmod +x "$SF/bin/claimctl.sh"
 run_cleanup_659
-mv "$T/claimctl.real" "$SF/bin/claimctl.sh"
+mv "$SF/bin/claimctl.real" "$SF/bin/claimctl.sh"
 ok "failed claim release is printed and logged as failed, never as released" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^failed to release claim DEV-780 (ticket Canceled)$' && ! printf '%s\n' '$out' | grep -q 'released claim DEV-780' && jq -s -e 'any(.[]; .issue==\"DEV-780\" and (.result|contains(\"release failed\"))) and all(.[]; (.issue!=\"DEV-780\") or (.result|contains(\"released claim\")|not))' '$SF/logs/factory.jsonl' >/dev/null"
 ok "failed claim release leaves that claim active and the sweep still releases the next claim" "jq -e '.stage==\"dev\"' '$SF/state/claims/test-app/DEV-780/state.json' >/dev/null && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/DEV-781/state.json' >/dev/null && printf '%s\n' '$out' | grep -q '^released claim DEV-781 (ticket Canceled)$'"
 
