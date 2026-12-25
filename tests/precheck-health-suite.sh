@@ -76,7 +76,7 @@ case "$1 $2" in
     if [ -n "${STUB_LINEAR_RAW:-}" ]; then printf '%s\n' "$STUB_LINEAR_RAW"; exit 0; fi
     labels="${STUB_LINEAR_LABELS_JSON:-[]}"
     if [ -n "${STUB_LINEAR_LABELS_FILE:-}" ] && [ -f "$STUB_LINEAR_LABELS_FILE" ]; then labels=$(cat "$STUB_LINEAR_LABELS_FILE"); fi
-    jq -cn --arg k "$3" --argjson labels "$labels" '{ok:true,result:{issue:{identifier:$k,labels:$labels}}}' || exit 1
+    jq -cn --arg k "$3" --argjson labels "$labels" '{ok:true,result:{issue:{identifier:$k,labels:$labels,state:{name:"In Progress"}}}}' || exit 1
     exit 0;;
 esac
 exit 99
