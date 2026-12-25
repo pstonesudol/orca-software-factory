@@ -6,6 +6,9 @@
 Scores are advisory, judged by a different model family than the builder, and not yet benchmarked.
 A judge must be from a different known family than the builder and never from a provider in `forbiddenProviders`.
 The allowed judges come from `scoring.judgeModels` when that list is present; when it is absent, the values in `scoring.judgeFor` are allowed, or the script's built-in defaults when neither `scoring.families` nor `scoring.judgeFor` is set.
+The built-in families recognise `claude-agent/`, `claude/` and bare `claude-` model ids as the `claude` family, and `opencode-go/deepseek*` and `deepseek*` ids as the `deepseek` family.
+The Developer, QA Validator and Architect models are read from the ticket's claim record first (`devModel`, `qaModel`, `architectModel`) and from `logs/factory.jsonl` second, so a rewritten log no longer loses a score.
+An unknown model is still reported as a failure and no family is ever guessed.
 A judge is never required to be listed in `models.spec-validator`.
 The script only reads GitHub and Linear and writes `logs/scores.jsonl`.
 Scoring is no longer manual only: when `scoring.enabled` is true and the repository's policy key is in `scoring.repositories`, `bin/finish.sh` starts the scorer in the background after the ticket is Done.

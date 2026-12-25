@@ -257,19 +257,20 @@ It does **not** load in Warp Factories. Warp's validator rejects `schemaVersion:
 | `docs/playbook/` | The playbook topic files: repositories and claims, pipeline, overlap gate, events, idea lane, release and holds, stage routing, merge, locks and ports, installer, health sweep, conventions, models. Installed as `playbook/` with `PLAYBOOK.md` |
 | `docs/STATUS-JSON.md` | The read-only JSON contract for `bin/status.sh --json` and its eight invented example outputs |
 | `docs/GLOSSARY.md` | The single glossary: every project term and every setting a user can change, with where to change it |
-| `policy/intake-policy.example.json` | The policy: scope, labels, limits, models, merge rules. Installed as `intake-policy.json` |
+| `docs/POLICY.md` | The key-by-key reference for `intake-policy.json`: every key with its type, default, readers and validator coverage |
+| `policy/intake-policy.example.json` | The policy: scope, labels, limits, models, merge rules. Installed as `intake-policy.json`. Every key is explained in [docs/POLICY.md](docs/POLICY.md) |
 | `bots/<name>/SOUL.md` | Ten bot templates (Factory Lead plus eight pipeline roles and the Installer maintenance role). Copy each into its Orca bot folder |
 | `bin/` | Claims, locks, worker launch, PR, merge queue, finish, watchdog, recovery, idea lane, scoring, live-fix installer |
 | `prechecks/` | Cheap gates that decide whether an AI sweep wakes at all (exit 0 work, 1 nothing, 2 broken) |
 | `shim/` | `gh`, `glab` and `orca` wrappers that rewrite em and en dashes in posted text |
 | `automations/` | The Orca automation prompts as plain text, plus a script with the create commands |
 | `ofs/` | Open Factory Spec v0.1 description (see above), including three scorer rubrics |
-| `setup/` | `INSTALL.md`, `init.sh`, `doctor.sh` and `orca-factory.sh` |
+| `setup/` | `INSTALL.md`, `init.sh`, `doctor.sh`, `report.sh` and `orca-factory.sh` |
 
 ## Quick start
 
 1. Read `setup/INSTALL.md`.
-2. Run `setup/init.sh` from the root of this clone (use `--dry-run` first). It needs six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, `CHECKOUT_PATH`, `LINEAR_WORKSPACE`, `CHECKS_RE`), as environment variables or answers in a terminal, and takes two optional values: `PROJECT_SLUG` (lowercase name used in file names, defaults to the repo name) and `FACTORY_LEAD_BOT_ID` (the Orca bot id of the Factory Lead, filled into the Architect template). See `setup/INSTALL.md` section 2. For another project in the same workspace, use `setup/init.sh add-repo --dry-run` with its six values, then repeat without `--dry-run`. See [per-repo settings and claims](docs/guide/multi-project.md#adding-another-linear-project-and-github-repo). The initial install fills in your project values and installs into `~/.orca/software-factory/` without touching your Orca bots or tokens. To refresh an existing install from this template, use `setup/init.sh upgrade --dry-run` then `setup/init.sh upgrade`; see `setup/INSTALL.md`. To pause intake, wait for running work, upgrade, run doctor and turn intake back on in one command, use `orca-factory update --dry-run` then `orca-factory update`. `orca-factory` is the single entry point for these setup commands.
+2. Run `setup/init.sh` from the root of this clone (use `--dry-run` first). It needs six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, `CHECKOUT_PATH`, `LINEAR_WORKSPACE`, `CHECKS_RE`), as environment variables or answers in a terminal, and takes two optional values: `PROJECT_SLUG` (lowercase name used in file names, defaults to the repo name) and `FACTORY_LEAD_BOT_ID` (the Orca bot id of the Factory Lead, filled into the Architect template). See `setup/INSTALL.md` section 2. For another project in the same workspace, use `setup/init.sh add-repo --dry-run` with its six values, then repeat without `--dry-run`. See [per-repo settings and claims](docs/guide/multi-project.md#adding-another-linear-project-and-github-repo). The initial install fills in your project values and installs into `~/.orca/software-factory/` without touching your Orca bots or tokens. To refresh an existing install from this template, use `setup/init.sh upgrade --dry-run` then `setup/init.sh upgrade`; see `setup/INSTALL.md`. To pause intake, wait for running work, upgrade, run doctor and turn intake back on in one command, use `orca-factory update --dry-run` then `orca-factory update`. `orca-factory` is the single entry point for these setup commands. To file a bug report, run `orca-factory report` and read the file it writes before sharing it.
 3. Create the labels, bots and automations as described in the install guide, with the master switch off.
 4. Dry run every script, then drive one low-risk ticket by hand with `merge.mode` set to `onApproval`.
 

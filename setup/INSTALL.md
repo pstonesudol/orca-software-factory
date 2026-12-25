@@ -32,17 +32,18 @@ The installer takes six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, 
 
 ### The `orca-factory` command
 
-`setup/orca-factory.sh` is one entry point for the setup scripts. It has seven subcommands:
+`setup/orca-factory.sh` is one entry point for the setup scripts. It has eight subcommands:
 
 - `install` runs `setup/init.sh`.
 - `add-repo` runs `setup/init.sh add-repo`.
 - `upgrade` runs `setup/init.sh upgrade`.
 - `update` runs `setup/update.sh`: pauses intake, waits for running work, upgrades, runs doctor and turns intake back on.
 - `doctor` runs `setup/doctor.sh`.
+- `report` runs `setup/report.sh`: writes one local bug report file with allowlisted facts about this machine and install, and uploads nothing.
 - `version` shows the version of the command and of the installed factory.
 - `help` shows the usage text.
 
-The options and exit codes are those of `setup/init.sh`, `setup/update.sh` and `setup/doctor.sh`, passed through unchanged: `--dry-run` works with `install`, `add-repo`, `upgrade` and `update`; `--force` only with `install` (`upgrade`, `add-repo` and `update` reject it with exit 2); `--offline` with `update` and `doctor`; `--yes` with `update`; and `--sf DIR` only with `doctor`. `orca-factory version` prints both versions and, when they differ, names `orca-factory upgrade` as the next step:
+The options and exit codes are those of `setup/init.sh`, `setup/update.sh`, `setup/doctor.sh` and `setup/report.sh`, passed through unchanged: `--dry-run` works with `install`, `add-repo`, `upgrade` and `update`; `--force` only with `install` (`upgrade`, `add-repo` and `update` reject it with exit 2); `--offline` with `update` and `doctor`; `--yes` with `update`; `--sf DIR` only with `doctor` and `report`; and `--out FILE` and `--online` only with `report`. `orca-factory version` prints both versions and, when they differ, names `orca-factory upgrade` as the next step:
 
 ```text
 orca-factory 0.1.0 (/opt/homebrew/Cellar/orca-factory/0.1.0/libexec/setup/orca-factory.sh)

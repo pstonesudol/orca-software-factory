@@ -156,6 +156,8 @@ fi
 # A new review request on the worker route clears any earlier approval until this review records its own verdict.
 [ "$S" = "review" ] && "$SF/bin/claimctl.sh" set-field "$K" reviewApproved false
 "$SF/bin/claimctl.sh" set-stage "$K" "$S" "$D"
+MF=$(stage_model_field "$S")
+[ -z "$MF" ] || "$SF/bin/claimctl.sh" set-field "$K" "$MF" "$M"
 C=$(echo "$OUT" | jq -r '(.result.cost // .result.usage.cost // empty) | tostring' 2>/dev/null)
 log_worker "$K" "$S" "$M" "$D" "$C"
 echo "{\"k\":\"$K\",\"s\":\"$S\",\"d\":\"$D\"}"
