@@ -428,7 +428,8 @@ cp "$T/run.sh.real" "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
 ok "gate released claim whose worker start fails stays active at dev with no lock" "[ \$rc = 0 ] && [ \$(worker_count) = 0 ] && jq -e '.onHold==false and .stage==\"dev\" and (.overlapPr // null)==null and (.overlapFiles // null)==null and (.blockerIssue // null)==null' '$(state_file)' >/dev/null && [ ! -d '$SF/state/locks/claim-test-app-DEV-254' ]"
 ok "gate failed start prints and logs one did not start a worker line and recover resumes it" "grep -q 'skip DEV-254: PR 19 settled, stage dev did not start a worker (bin/recover.sh retries it next sweep)' '$T/out' && [ \$(grep -c 'did not start a worker' '$SF/logs/factory.jsonl') = 1 ] && grep -q 'WOULD resume DEV-254' '$T/recover-fail-gate'"
 
-# 5e. A handover run.sh rejects without touching the lock must not leak the claim lock.
+# 5e. Safety net: an exit 5 stub that leaves the lock behind (the handover-check shape run.sh has before
+# its trap) must still end with the lock gone and recovery able to resume.
 defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
 "$SF/bin/claimctl.sh" set-stage DEV-254 triage
 set_field onHold true; set_field blockerIssue DEV-271
@@ -436,7 +437,9 @@ cp "$SF/bin/run.sh" "$T/run.sh.real"
 printf '#!/bin/bash\nexit 5\n' > "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
 run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
 cp "$T/run.sh.real" "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
-ok "no-plan rejected handover releases the claim lock instead of leaking it" "[ \$rc = 0 ] && [ \$(worker_count) = 0 ] && grep -q 'skip DEV-254: stage architect busy (per-ticket claim lock held); retry next sweep' '$T/out' && [ ! -d '$SF/state/locks/claim-test-app-DEV-254' ] && jq -e '.onHold==false and .stage==\"architect\"' '$(state_file)' >/dev/null"
+"$SF/bin/recover.sh" --dry > "$T/recover-busy-noplan" 2>&1
+ok "safety net: no-plan rejected handover releases the claim lock instead of leaking it" "[ \$rc = 0 ] && [ \$(worker_count) = 0 ] && grep -q 'skip DEV-254: stage architect busy; bin/recover.sh retries it on the next sweep' '$T/out' && grep -q 'stage architect busy; bin/recover.sh retries it on the next sweep' '$SF/logs/factory.jsonl' && [ ! -d '$SF/state/locks/claim-test-app-DEV-254' ] && jq -e '.onHold==false and .stage==\"architect\"' '$(state_file)' >/dev/null"
+ok "safety net: no-plan exit 5 leaves the claim for recover to resume" "grep -q 'WOULD resume DEV-254' '$T/recover-busy-noplan'"
 
 defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
 set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.sh
@@ -444,7 +447,93 @@ cp "$SF/bin/run.sh" "$T/run.sh.real"
 printf '#!/bin/bash\nexit 5\n' > "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
 run_release STUB_PR_STATES='{"19":"merged"}'
 cp "$T/run.sh.real" "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
-ok "gate rejected handover releases the claim lock instead of leaking it" "[ \$rc = 0 ] && [ \$(worker_count) = 0 ] && grep -q 'skip DEV-254: stage dev busy (per-ticket claim lock held); retry next sweep' '$T/out' && [ ! -d '$SF/state/locks/claim-test-app-DEV-254' ] && jq -e '.onHold==false and .stage==\"dev\"' '$(state_file)' >/dev/null"
+"$SF/bin/recover.sh" --dry > "$T/recover-busy-gate" 2>&1
+ok "safety net: gate rejected handover releases the claim lock instead of leaking it" "[ \$rc = 0 ] && [ \$(worker_count) = 0 ] && grep -q 'skip DEV-254: stage dev busy; bin/recover.sh retries it on the next sweep' '$T/out' && grep -q 'stage dev busy; bin/recover.sh retries it on the next sweep' '$SF/logs/factory.jsonl' && [ ! -d '$SF/state/locks/claim-test-app-DEV-254' ] && jq -e '.onHold==false and .stage==\"dev\"' '$(state_file)' >/dev/null"
+ok "safety net: gate exit 5 leaves the claim for recover to resume" "grep -q 'WOULD resume DEV-254' '$T/recover-busy-gate'"
+
+# 5e-bis. Exit 5 after run.sh already released the claim lock, as the real busy install or start lock path does.
+defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
+"$SF/bin/claimctl.sh" set-stage DEV-254 triage
+set_field onHold true; set_field blockerIssue DEV-271
+cp "$SF/bin/run.sh" "$T/run.sh.real"
+cat > "$SF/bin/run.sh" <<EOS
+#!/bin/bash
+"$SF/bin/claimctl.sh" unlock "\$1" "\${RUN_SH_LOCK_OWNER:-}"
+exit 5
+EOS
+chmod +x "$SF/bin/run.sh"
+run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
+cp "$T/run.sh.real" "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
+"$SF/bin/recover.sh" --dry > "$T/recover-exit5-noplan" 2>&1
+ok "no-plan exit 5 from a busy lock reports the busy stage and logs it, leaving no lock" "[ \$rc = 0 ] && [ \$(worker_count) = 0 ] && grep -q 'skip DEV-254: stage architect busy; bin/recover.sh retries it on the next sweep' '$T/out' && grep -q 'stage architect busy; bin/recover.sh retries it on the next sweep' '$SF/logs/factory.jsonl' && [ ! -d '$SF/state/locks/claim-test-app-DEV-254' ] && jq -e '.onHold==false and .stage==\"architect\"' '$(state_file)' >/dev/null"
+ok "no-plan exit 5 leaves the claim for recover to resume" "grep -q 'WOULD resume DEV-254' '$T/recover-exit5-noplan'"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
+set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.sh
+cp "$SF/bin/run.sh" "$T/run.sh.real"
+cat > "$SF/bin/run.sh" <<EOS
+#!/bin/bash
+"$SF/bin/claimctl.sh" unlock "\$1" "\${RUN_SH_LOCK_OWNER:-}"
+exit 5
+EOS
+chmod +x "$SF/bin/run.sh"
+run_release STUB_PR_STATES='{"19":"merged"}'
+cp "$T/run.sh.real" "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
+"$SF/bin/recover.sh" --dry > "$T/recover-exit5-gate" 2>&1
+ok "gate exit 5 from a busy lock reports the busy stage and logs it, leaving no lock" "[ \$rc = 0 ] && [ \$(worker_count) = 0 ] && grep -q 'skip DEV-254: stage dev busy; bin/recover.sh retries it on the next sweep' '$T/out' && grep -q 'stage dev busy; bin/recover.sh retries it on the next sweep' '$SF/logs/factory.jsonl' && [ ! -d '$SF/state/locks/claim-test-app-DEV-254' ] && jq -e '.onHold==false and .stage==\"dev\"' '$(state_file)' >/dev/null"
+ok "gate exit 5 leaves the claim for recover to resume" "grep -q 'WOULD resume DEV-254' '$T/recover-exit5-gate'"
+
+# 5f. A run.sh stub that dies before releasing the claim lock: release-holds must release it, report the failure
+# and leave the claim for recover, while a lock another sweep now owns must stay.
+defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
+"$SF/bin/claimctl.sh" set-stage DEV-254 triage
+set_field onHold true; set_field blockerIssue DEV-271
+cp "$SF/bin/run.sh" "$T/run.sh.real"
+printf '#!/bin/bash\nexit 1\n' > "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
+run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
+cp "$T/run.sh.real" "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
+"$SF/bin/recover.sh" --dry > "$T/recover-died-noplan" 2>&1
+ok "no-plan stub that dies without releasing the lock leaves no lock and recover resumes it" "[ \$rc = 0 ] && [ \$(worker_count) = 0 ] && grep -q 'skip DEV-254: DEV-271 settled, stage architect did not start a worker (bin/recover.sh retries it next sweep)' '$T/out' && grep -q 'did not start a worker' '$SF/logs/factory.jsonl' && [ ! -d '$SF/state/locks/claim-test-app-DEV-254' ] && jq -e '.onHold==false and .stage==\"architect\"' '$(state_file)' >/dev/null && grep -q 'WOULD resume DEV-254' '$T/recover-died-noplan'"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
+set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.sh
+cp "$SF/bin/run.sh" "$T/run.sh.real"
+printf '#!/bin/bash\nexit 1\n' > "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
+run_release STUB_PR_STATES='{"19":"merged"}'
+cp "$T/run.sh.real" "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
+"$SF/bin/recover.sh" --dry > "$T/recover-died-gate" 2>&1
+ok "gate stub that dies without releasing the lock leaves no lock and recover resumes it" "[ \$rc = 0 ] && [ \$(worker_count) = 0 ] && grep -q 'skip DEV-254: PR 19 settled, stage dev did not start a worker (bin/recover.sh retries it next sweep)' '$T/out' && grep -q 'did not start a worker' '$SF/logs/factory.jsonl' && [ ! -d '$SF/state/locks/claim-test-app-DEV-254' ] && jq -e '.onHold==false and .stage==\"dev\"' '$(state_file)' >/dev/null && grep -q 'WOULD resume DEV-254' '$T/recover-died-gate'"
+
+defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
+"$SF/bin/claimctl.sh" set-stage DEV-254 triage
+set_field onHold true; set_field blockerIssue DEV-271
+cp "$SF/bin/run.sh" "$T/run.sh.real"
+cat > "$SF/bin/run.sh" <<EOS
+#!/bin/bash
+"$SF/bin/claimctl.sh" unlock "\$1" "\$RUN_SH_LOCK_OWNER"
+CLAIM_LOCK_OWNER=other-sweep "$SF/bin/claimctl.sh" lock "\$1"
+exit 1
+EOS
+chmod +x "$SF/bin/run.sh"
+run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
+cp "$T/run.sh.real" "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
+ok "no-plan failed start keeps a claim lock another sweep owns" "[ \$rc = 0 ] && [ \$(worker_count) = 0 ] && [ -d '$SF/state/locks/claim-test-app-DEV-254' ] && [ \"\$(jq -r .owner '$SF/state/locks/claim-test-app-DEV-254/owner.json')\" = other-sweep ] && grep -q 'did not start a worker' '$T/out'"
+rm -rf "$SF/state/locks/claim-test-app-DEV-254"
+
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
+set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.sh
+cp "$SF/bin/run.sh" "$T/run.sh.real"
+cat > "$SF/bin/run.sh" <<EOS
+#!/bin/bash
+"$SF/bin/claimctl.sh" unlock "\$1" "\$RUN_SH_LOCK_OWNER"
+CLAIM_LOCK_OWNER=other-sweep "$SF/bin/claimctl.sh" lock "\$1"
+exit 1
+EOS
+chmod +x "$SF/bin/run.sh"
+run_release STUB_PR_STATES='{"19":"merged"}'
+cp "$T/run.sh.real" "$SF/bin/run.sh"; chmod +x "$SF/bin/run.sh"
+ok "gate failed start keeps a claim lock another sweep owns" "[ \$rc = 0 ] && [ \$(worker_count) = 0 ] && [ -d '$SF/state/locks/claim-test-app-DEV-254' ] && [ \"\$(jq -r .owner '$SF/state/locks/claim-test-app-DEV-254/owner.json')\" = other-sweep ] && grep -q 'did not start a worker' '$T/out'"
+rm -rf "$SF/state/locks/claim-test-app-DEV-254"
 
 defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
 set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.sh
