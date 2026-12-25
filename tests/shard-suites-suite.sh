@@ -248,7 +248,7 @@ ok "macOS suites job keeps the 40 minute job limit" '[ "$(grep -c -E "^    timeo
 mac_shard_block="$(awk '/^      - name: Test suites shard$/ { inside = 1; next } inside && /^      - / { exit } inside { print }' "$T/mac-suites.yml")"
 mac_shard_timeout="$(printf "%s\n" "$mac_shard_block" | sed -n 's/^        timeout-minutes: \([0-9][0-9]*\)$/\1/p')"
 ok "the shard step has its own time limit below the job limit and at least 35 minutes" '[ -n "$mac_shard_timeout" ] && [ "$(printf "%s\n" "$mac_shard_block" | grep -c -E "^        timeout-minutes:")" = 1 ] && [ "$mac_shard_timeout" -ge 35 ] && [ "$mac_shard_timeout" -lt 40 ]'
-ok "a shard that runs out of time fails the job instead of being cancelled" '! printf "%s\n" "$mac_shard_block" | grep -Eq "^[[:space:]]*continue-on-error:"'
+ok "a shard that runs out of time fails the job instead of being cancelled, with no job or step continue-on-error" '! grep -Eq "^[[:space:]]*continue-on-error:" "$T/mac-suites.yml"'
 
 mac_report_if="$(sed -n 's/^    if: "\(.*\)"$/\1/p' "$T/mac-report.yml")"
 report_rule_result() { # CANCELLED RESULT LABEL; prints true, false or malformed
