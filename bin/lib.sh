@@ -946,15 +946,29 @@ idea_newest_revision() { # JSON
   printf '%s\n' "$out"
 }
 # Print true or false before each issue comment write, including retries after
-# a lost response. An incomplete or truncated read must never be treated as a missing comment.
+# a lost response. An incomplete read must never be treated as a missing comment.
+# A comment with bodyTruncated true only blocks when its returned body, dash
+# normalized and without a trailing ellipsis, could be a prefix of the text to post.
 issue_comment_present() {
   local issue found
   issue=$(retry orca linear issue "$1" --comments --json) || return 1
   idea_comments_complete "$issue" || return 1
   found=$(jq -r --arg body "$2" '
-    .result | select(all(.comments[]; ((.bodyTruncated // false) != true)))
-    | ($body|gsub("[\u2013\u2014]";"-")) as $sent
-    | any(.comments[]; .body==$sent or .body==($sent+"\n"))' <<< "$issue") || return 1
+    def dash: gsub("[\u2013\u2014]"; "-");
+    def cutellipsis:
+      if endswith("...") then .[0:-3]
+      elif endswith("\u2026") then .[0:-1]
+      else . end;
+    ($body | dash) as $sent
+    | .result
+    | if any(.comments[];
+        ((.bodyTruncated // false) == true)
+        and (((.body // "") | dash | cutellipsis) as $prefix | ($sent | startswith($prefix))))
+      then error("truncated prefix")
+      else any(.comments[];
+        ((.bodyTruncated // false) != true)
+        and ((.body | dash) == $sent or (.body | dash) == ($sent + "\n")))
+      end' <<< "$issue") || return 1
   case "$found" in true|false) echo "$found";; *) return 1;; esac
 }
 # Backwards-compatible name for the idea lane callers.

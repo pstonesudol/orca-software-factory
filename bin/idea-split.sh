@@ -3,15 +3,15 @@
 # When the idea has a revised spec, the checklist comes only from the newest revision comment's "### Proposed split" section.
 # Children: team and project of the idea, state ideas.childState (Todo), label plan-approval-required, assigned to the owner, sub-issue of the idea.
 # Never adds agent-ready. Idempotent: state/ideas/KEY.split.json records created children; reruns only create the missing ones.
-# Refuses an incomplete comment read, a truncated newest revision comment, a revision without a valid checklist line, or
-# existing children created from an older checklist.
+# Refuses an incomplete comment read, a truncated newest revision comment, a revision checklist with any invalid line,
+# or existing children created from an older checklist, before writing split.json or creating anything.
 . "$(dirname "$0")/lib.sh"
 K=$1
 AP=$(policy '.ideas.labels.approveProject // "approve-project"')
 [ ! -f "$SF/state/ideas/$K.project.json" ] || { echo "project already prepared"; exit 1; }
 AS=$(policy '.ideas.labels.approveSplit // "approve-split"'); SR=$(policy '.ideas.labels.specReady // "spec-ready"'); PL=$(policy '.ideas.labels.childPlanLabel // "plan-approval-required"')
 CS=$(policy '.ideas.childState // "Todo"'); PROJ="$FACTORY_PROJECT"
-mkdir -p "$SF/state/ideas"; SF_FILE="$SF/state/ideas/$K.split.json"; [ -f "$SF_FILE" ] || echo '{"children":[],"complete":false}' > "$SF_FILE"
+SF_FILE="$SF/state/ideas/$K.split.json"
 J=$(retry orca linear issue "$K" --comments --json) || exit 1
 idea_comments_complete "$J" || { echo "$K: cannot read complete idea comments" >&2; exit 1; }
 LABELS=$(echo "$J" | jq -r '[.result.issue.labels[].name]|join(",")')
@@ -29,10 +29,16 @@ if [ -n "$REV_META" ]; then
     .result.comments[$i].body
     | split("### Proposed split")
     | if length > 1 then .[-1] | split("\n## ")[0] else "" end')
-  CHECKLIST=$(printf '%s\n' "$SECTION" | grep -E '^- \[ \] ' || true)
-  VALID=$(printf '%s\n' "$CHECKLIST" | grep -E '^- \[ \] .+ \(size: (XS|S|M|L)\)' || true)
-  [ -n "$VALID" ] || { echo "$K: newest revision comment (round $REV_ROUND) has no valid checklist line in its ### Proposed split section" >&2; exit 1; }
-  CHECKLIST=$VALID
+  CHECKLIST=$(printf '%s\n' "$SECTION" | grep -E '^- \[ \]' || true)
+  [ -n "$CHECKLIST" ] || { echo "$K: newest revision comment (round $REV_ROUND) has no valid checklist line in its ### Proposed split section" >&2; exit 1; }
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    if ! printf '%s\n' "$line" | grep -qE '^- \[ \] .+ \(size: (XS|S|M|L)\)'; then
+      echo "$K: newest revision comment (round $REV_ROUND) has an invalid checklist line in its ### Proposed split section (no valid checklist line): $line" >&2
+      exit 1
+    fi
+  done <<< "$CHECKLIST"
+  mkdir -p "$SF/state/ideas"; [ -f "$SF_FILE" ] || echo '{"children":[],"complete":false}' > "$SF_FILE"
   HAVE=$(jq '.children|length' "$SF_FILE")
   if [ "$HAVE" -gt 0 ]; then
     SAME=$(jq -r --argjson r "$REV_ROUND" --arg cl "$CHECKLIST" '((.revisionRound // null) == $r) and ((.checklist // null) == $cl)' "$SF_FILE")
@@ -43,6 +49,7 @@ if [ -n "$REV_META" ]; then
   fi
   jq --argjson r "$REV_ROUND" --arg cl "$CHECKLIST" '.revisionRound=$r | .checklist=$cl' "$SF_FILE" > "$SF_FILE.tmp" && mv "$SF_FILE.tmp" "$SF_FILE"
 else
+  mkdir -p "$SF/state/ideas"; [ -f "$SF_FILE" ] || echo '{"children":[],"complete":false}' > "$SF_FILE"
   SPLIT_IDX=$(echo "$J" | jq -r '[.result.comments | to_entries[] | select((.value.body // "") | contains("<!-- factory-idea-split:v1 -->")) | .key] | last // empty')
   [ -n "$SPLIT_IDX" ] || { echo "no proposed split comment on $K"; exit 1; }
   TRUNC=$(echo "$J" | jq -r --argjson i "$SPLIT_IDX" '.result.comments[$i].bodyTruncated // false')

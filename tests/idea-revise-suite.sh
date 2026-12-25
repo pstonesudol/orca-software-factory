@@ -432,7 +432,28 @@ Authored by AI' '2026-01-01T00:00:03Z')
 mk_ticket ENG-54 '["spec-ready","approve-split"]' "$(jq -n --argjson a "$old_spec_12" --argjson b "$old_split_12" --argjson c "$bad_rev_54" '[$a,$b,$c]')"
 : > "$T/calls"; rm -f "$T/create-count" "$SF/state/ideas/ENG-54.split.json"
 rc=0; "$B/idea-split.sh" ENG-54 > "$T/s54.out" 2> "$T/s54.err" || rc=$?
-ok "a revision without a valid checklist line stops clearly and never falls back" "[ $rc = 1 ] && grep -q 'no valid checklist line' '$T/s54.err' && ! grep -q '^linear create ' '$T/calls' && jq -e '.children==[]' '$SF/state/ideas/ENG-54.split.json' >/dev/null"
+ok "a revision without a valid checklist line stops clearly and never falls back" "[ $rc = 1 ] && grep -q 'no valid checklist line' '$T/s54.err' && ! grep -q '^linear create ' '$T/calls' && [ ! -e '$SF/state/ideas/ENG-54.split.json' ]"
+mixed_rev_67=$(mk_rev 1 '<!-- factory-idea-revision:v1 round=1 plan=none -->
+## Revised spec (round 1)
+
+### Proposed split
+- [ ] Good Ticket (size: S) :: valid line
+- [ ] Bad Ticket (size: XL) :: bad size line
+
+Authored by AI' '2026-01-01T00:00:03Z')
+mixed_comments_67=$(jq -n --argjson a "$old_spec_12" --argjson b "$old_split_12" --argjson c "$mixed_rev_67" '[$a,$b,$c]')
+mk_ticket ENG-67 '["spec-ready","approve-split"]' "$mixed_comments_67"
+printf '%s\n' '{"children":[],"complete":false,"keep":"old"}' > "$SF/state/ideas/ENG-67.split.json"
+cp "$SF/state/ideas/ENG-67.split.json" "$T/ENG-67.before"
+: > "$T/calls"; rm -f "$T/create-count"
+rc=0; "$B/idea-split.sh" ENG-67 > "$T/s67.out" 2> "$T/s67.err" || rc=$?
+ok "idea-split stops on one valid and one invalid revision checklist line and shows the line" "[ $rc = 1 ] && grep -q 'invalid checklist line' '$T/s67.err' && grep -q -- '- \[ \] Bad Ticket (size: XL)' '$T/s67.err' && ! grep -q '^linear create ' '$T/calls'"
+ok "idea-split leaves an existing split.json unchanged on an invalid revision line" "cmp -s '$T/ENG-67.before' '$SF/state/ideas/ENG-67.split.json'"
+mk_ticket ENG-68 '["spec-ready","approve-split"]' "$mixed_comments_67"
+rm -f "$SF/state/ideas/ENG-68.split.json"
+: > "$T/calls"; rm -f "$T/create-count"
+rc=0; "$B/idea-split.sh" ENG-68 > "$T/s68.out" 2> "$T/s68.err" || rc=$?
+ok "idea-split writes no split.json and creates nothing on an invalid revision line" "[ $rc = 1 ] && ! grep -q '^linear create ' '$T/calls' && [ ! -e '$SF/state/ideas/ENG-68.split.json' ]"
 mk_ticket ENG-55 '["spec-ready","approve-split"]' "$comments_12"
 echo '{"children":[{"title":"Old Ticket","key":"ENG-77","size":"S"}],"complete":false}' > "$SF/state/ideas/ENG-55.split.json"
 : > "$T/calls"; rm -f "$T/create-count"
@@ -500,6 +521,16 @@ rc=0; "$B/idea-revise-post.sh" ENG-64 1 "$T/post-spec-b.md" "$T/post-split.md" "
 ok "a different body for the same round posts nothing and says so" "[ $rc = 0 ] && grep -q 'already exists with a different body' '$T/p64.err' && [ \$(jq '[.result.comments[] | select(.body | startswith(\"<!-- factory-idea-revision:v1\"))] | length' '$T/ENG-64') = 1 ] && [ \$(jq '.result.comments|length' '$T/ENG-64') = $before_64 ]"
 ok "the existing revision comment body is kept" "jq -r '.result.comments[-1].body' '$T/ENG-64' | grep -q 'First attempt text' && ! jq -r '.result.comments[-1].body' '$T/ENG-64' | grep -q 'Second attempt'"
 ok "the second call still removes needs-revision, releases the claim and clears the pending record" "jq -e '.result.issue.labels | map(.name) | (index(\"needs-revision\") == null and index(\"spec-ready\") != null)' '$T/ENG-64' >/dev/null && jq -e '.stage == \"done\"' '$SF/state/claims/app/ENG-64/state.json' >/dev/null && [ ! -e '$SF/state/ideas/ENG-64.revision-pending.json' ]"
+
+echo "--- 14b. idea-revise-post refuses a split file with one valid and one invalid checklist line"
+mk_ticket ENG-69 '["spec-ready","needs-revision"]' "$(base_comments)"
+mkdir -p "$SF/state/claims/app/ENG-69"
+echo '{"kind":"idea","issue":"ENG-69","stage":"idea-design","owner":"factory-lead"}' > "$SF/state/claims/app/ENG-69/state.json"
+printf '%s\n' '- [ ] Good Ticket (size: S) :: valid line' '- [ ] Bad Ticket (size: XL) :: bad size line' > "$T/split-mixed.md"
+: > "$T/calls"
+rc=0; "$B/idea-revise-post.sh" ENG-69 1 "$T/post-spec.md" "$T/split-mixed.md" "$T/post-changes.md" > "$T/p69.out" 2> "$T/p69.err" || rc=$?
+ok "idea-revise-post refuses one valid and one invalid split line and shows the bad line" "[ $rc = 1 ] && grep -q 'invalid checklist line' '$T/p69.err' && grep -q -- '- \[ \] Bad Ticket (size: XL)' '$T/p69.err' && ! grep -q 'linear comment add ENG-69' '$T/calls'"
+ok "the refused split posts nothing, keeps needs-revision and leaves the claim untouched" "[ \$(jq '.result.comments|length' '$T/ENG-69') = 3 ] && jq -e '.result.issue.labels | map(.name) | index(\"needs-revision\") != null' '$T/ENG-69' >/dev/null && jq -e '.stage == \"idea-design\"' '$SF/state/claims/app/ENG-69/state.json' >/dev/null && [ ! -e '$SF/state/ideas/ENG-69.revision-pending.json' ]"
 
 echo "--- 15. a failed label removal is finished by the next sweep; a fresh label addition is still asked"
 mk_ticket ENG-65 '["spec-ready","needs-revision"]' "$(base_comments)"

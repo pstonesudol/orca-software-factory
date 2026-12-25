@@ -47,6 +47,7 @@ The ticket has spec-ready and needs-revision, with no approve-split or approve-p
    Both keep what still holds and change only what the comments ask for.
 4. Assemble tmp/<KEY>-spec.md, tmp/<KEY>-split.md and tmp/<KEY>-changes.md (one "- " bullet per change and why).
 5. bin/idea-revise-post.sh <KEY> <ROUND> tmp/<KEY>-spec.md tmp/<KEY>-split.md tmp/<KEY>-changes.md [tmp/<KEY>-project.json] posts one new comment "Revised spec (round N)" with the what-changed list, the full updated spec, the checklist and the plan when it passes bin/idea-plan-check.sh.
+   It refuses a split file when any "- [ ]" line is not a valid "- [ ] Title (size: XS|S|M|L) :: what is done" line and shows the bad line.
    Then it removes only needs-revision, releases the claim with done and logs the round.
    It writes state/ideas/<KEY>.revision-pending.json before removing needs-revision and clears it only after the removal succeeds, so a failed removal is finished by the next sweep.
    If a revision comment for this round already exists with a different body, it posts nothing, says so, and still removes needs-revision and releases the claim.
@@ -59,7 +60,8 @@ The ticket has spec-ready and needs-revision, with no approve-split or approve-p
 
 For each "SPLIT <KEY>" line: bin/idea-split.sh <KEY> creates the checklist children in Todo with plan-approval-required, assigned to the owner, as sub-issues of the idea, never with agent-ready, removes approve-split and comments the list.
 When the idea has a revision comment, bin/idea-split.sh takes the checklist only from the newest revision comment's "### Proposed split" section, using the same shared helper as approve-project and revise.
-It stops on an incomplete comment read, a truncated used comment body, a revision comment without a valid checklist line, or state/ideas/<KEY>.split.json children created from an older checklist, and never falls back to the older checklist.
+It stops on an incomplete comment read, a truncated used comment body, a revision comment without a valid checklist line, any invalid "- [ ]" line in that section (showing the line), or state/ideas/<KEY>.split.json children created from an older checklist, and never falls back to the older checklist.
+An invalid checklist line creates nothing and leaves state/ideas/<KEY>.split.json unwritten; the path without a revision comment is unchanged.
 
 For each "PROJECT <KEY>" line:
 

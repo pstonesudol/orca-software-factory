@@ -14,7 +14,14 @@ MAXR=$(policy '.ideas.maxRevisions // 3')
 case "$MAXR" in ''|*[!0-9]*|0) MAXR=3;; esac
 [[ "$ROUND" =~ ^[0-9]+$ ]] && [ "$ROUND" -ge 1 ] && [ "$ROUND" -le "$MAXR" ] || { echo "$K: revision round must be a whole number from 1 to $MAXR" >&2; exit 1; }
 [ -s "$SPEC" ] || { echo "$K: spec file must exist and not be empty" >&2; exit 1; }
-grep -qE '^- \[ \] .+ \(size: (XS|S|M|L)\)' "$SPLIT" 2>/dev/null || { echo "$K: split has no valid checklist lines (- [ ] Title (size: S) :: what is done)" >&2; exit 1; }
+CHECKLIST_ANY=$(grep -E '^- \[ \]' "$SPLIT" 2>/dev/null || true)
+[ -n "$CHECKLIST_ANY" ] || { echo "$K: split has no valid checklist lines (- [ ] Title (size: S) :: what is done)" >&2; exit 1; }
+BAD_LINE=""
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  if ! printf '%s\n' "$line" | grep -qE '^- \[ \] .+ \(size: (XS|S|M|L)\)'; then BAD_LINE=$line; break; fi
+done <<< "$CHECKLIST_ANY"
+[ -z "$BAD_LINE" ] || { echo "$K: split has an invalid checklist line: $BAD_LINE (- [ ] Title (size: S) :: what is done)" >&2; exit 1; }
 grep -q '^- ' "$CHANGES" 2>/dev/null || { echo "$K: changes file has no - bullet" >&2; exit 1; }
 NR=$(policy '.ideas.labels.needsRevision // "needs-revision"')
 PLAN="$TMP/$K-project.json"; [ -z "$PLANC" ] || PLAN=$PLANC
