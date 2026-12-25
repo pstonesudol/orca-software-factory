@@ -307,6 +307,13 @@ ok "dry run describes the actions it would take without doing them" "grep -q 'dr
 ok "dry run prompts for nothing and does not run doctor" "! grep -q '\\[y/N\\]' '$T/dry.out' && ! grep -q '^RESULT: ' '$T/dry.out' && ! grep -q '== setup/doctor.sh' '$T/dry.out'"
 ok "dry run creates or changes no file under HOME" "cmp -s '$T/dry.before' '$T/dry.after'"
 ok "dry run leaves the policy identical" "policy_same"
+# With steps 1 to 3 done the dry run still exits 1, because steps 4 to 6 remain and doctor is not run.
+new_home drydone; write_all_labels; write_all_bots; all_folders id-lead
+find "$CASEHOME" | sort > "$T/drydone.before"
+rc=$(run_setup "$T/drydone.out" --dry-run --offline)
+find "$CASEHOME" | sort > "$T/drydone.after"
+ok "dry run exits 1 when steps 1 to 3 are done but steps 4 to 6 remain" "[ $rc = 1 ] && grep -q '^1\\. Labels: done' '$T/drydone.out' && grep -q '^3\\. Bot instructions: done' '$T/drydone.out' && grep -q '^4\\. Models: not done' '$T/drydone.out'"
+ok "dry run with steps 1 to 3 done runs no doctor, prompts nothing and changes nothing" "! grep -q '== setup/doctor.sh' '$T/drydone.out' && ! grep -q 'RESULT: ' '$T/drydone.out' && ! grep -q '\\[y/N\\]' '$T/drydone.out' && cmp -s '$T/drydone.before' '$T/drydone.after'"
 
 echo "--- no terminal: without and with --yes"
 new_home notty; write_all_labels; write_all_bots; all_folders id-lead

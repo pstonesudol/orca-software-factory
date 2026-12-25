@@ -515,7 +515,12 @@ if [ "$DRY" = 1 ]; then
   else
     echo "dry run: would run: bash \"$HERE/doctor.sh\" --sf \"$SF\""
   fi
-  if [ "$LABEL_STATUS" = "done" ] && [ "$BOTS_STATUS" = "done" ] && [ "$INSTR_STATUS" = "done" ]; then exit 0; fi
+  DRY_LEFT=0
+  [ "$LABEL_STATUS" = "done" ] || DRY_LEFT=1
+  [ "$BOTS_STATUS" = "done" ] || DRY_LEFT=1
+  [ "$INSTR_STATUS" = "done" ] || DRY_LEFT=1
+  [ "$DRY_LEFT" = 0 ] || exit 1
+  # Steps 4 to 6 are always not done in part 1, so a dry run exits 1 just like a real run.
   exit 1
 fi
 
