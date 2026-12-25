@@ -197,7 +197,7 @@ pipeline_pointer_problems() { # ROOT
 
 preamble_problems() { # ROOT
   local root=$1 pre label rule
-  pre=$(awk '/^## / { exit } { print }' "$root/docs/PLAYBOOK.md")
+  pre=$(awk '/^## / { exit } { print }' "$root/docs/PLAYBOOK.md" | tr '\n' ' ' | tr -s ' ')
   while IFS='|' read -r label rule; do
     [ -n "$label" ] || continue
     if ! printf '%s\n' "$pre" | grep -qF -- "$rule"; then

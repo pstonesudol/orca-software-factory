@@ -24,6 +24,8 @@ The prerequisites are copied from [docs/INIT.md](docs/INIT.md) section 1:
 
 There are no build steps and no package installs for this repository. It is shell scripts plus markdown.
 
+Write one sentence per line in `docs/PLAYBOOK.md`, `docs/GUIDE.md`, `docs/playbook/` and `docs/guide/` so two pull requests editing different sentences of the same paragraph do not conflict. `bash scripts/one-sentence-per-line.sh --check <files>` reports a line that breaks the rule and `--write` fixes it.
+
 ## Local checks
 
 Run these from the repository root. They mirror the `.github/workflows/ci.yml` jobs.

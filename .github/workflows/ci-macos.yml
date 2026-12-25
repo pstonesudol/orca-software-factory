@@ -39,7 +39,8 @@ jobs:
     if: "github.event.label.name == 'ci: macos'"
     needs: [pending]
     runs-on: macos-latest
-    timeout-minutes: 20
+    # Shard 3 runs 17 suites and needs more than 20 minutes on macos-latest.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
