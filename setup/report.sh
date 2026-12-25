@@ -24,7 +24,7 @@ command -v jq >/dev/null 2>&1 || { echo "report: jq not installed; cannot build 
 . "$HERE/lib-secret.sh" || { echo "missing setup/lib-secret.sh next to setup/report.sh" >&2; exit 1; }
 
 POLICY="$SF/intake-policy.json"
-DRAFT=""; GATE=""
+DRAFT=""; GATE=""; UNKNOWN_POLICY=0
 trap '[ -n "$DRAFT" ] && [ -f "$DRAFT" ] && rm -f "$DRAFT"; [ -n "$GATE" ] && [ -f "$GATE" ] && rm -f "$GATE"' EXIT
 
 if [ -n "$OUT" ]; then
@@ -58,7 +58,6 @@ is_ver() { [[ "$1" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; }
 is_int() { [[ "$1" =~ ^[0-9]+$ ]]; }
 is_num() { [[ "$1" =~ ^-?[0-9]+(\.[0-9]+)?$ ]]; }
 is_bool() { case "$1" in true|false) return 0;; *) return 1;; esac; }
-is_safe_word() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._/:/-]*$ ]]; }
 is_stage_item() { [[ "$1" =~ ^([a-z][a-z0-9-]*|<unknown>)$ ]]; }
 is_stage_list() {
   local item first=1
@@ -70,6 +69,19 @@ is_stage_list() {
     first=0
   done
   [ "$first" = 0 ]
+}
+
+# The only limits.* and reconciliation.* keys this command names, taken from policy/intake-policy.example.json,
+# docs/GLOSSARY.md and the scripts that read them (bin/findings.sh reads limits.maxReviewRounds, which the example
+# policy omits). Any other key under limits or reconciliation is never printed by name (F1).
+policy_known_limit() {
+  case "$1" in
+    limits.ciWaitMaxMinutes|limits.hours|limits.maxConcurrentImplementations|limits.maxHeldClaims|\
+    limits.maxRemediationAttempts|limits.maxReviewRounds|limits.stageTimeoutMinutes|\
+    limits.workerHardCapMinutes|limits.workerSilenceMinutes|\
+    reconciliation.healthEveryMinutes|reconciliation.intakeEveryMinutes) return 0;;
+    *) return 1;;
+  esac
 }
 
 doctor_message_allowed() {
@@ -143,31 +155,33 @@ emit() { # FIELD VALUE: the one writer for every dynamic value in the draft
       printf 'policy: %s\n' "$out" >> "$DRAFT";;
     policy_scalar)
       key="${value%%=*}"; val="${value#*=}"; out="<unknown>"; k="$key"
-      if [ "$val" = __UNSET__ ]; then
-        out="unset"
-      else
-        case "$key" in
-          version|merge.requiredCheckCount|stageRouting.botReplyTimeoutMinutes)
-            if is_int "$val"; then out="$val"; fi;;
-          enabled|overlap.enabled|watch.enabled|ideas.enabled|scoring.enabled|merge.humanApprovalRequired|merge.allowBotMerge|prComments.noEmDashes)
-            if is_bool "$val"; then out="$val"; fi;;
-          mode) if [ "$val" = hybrid ]; then out="$val"; fi;;
-          prScreenshots) case "$val" in off|ui-only|always) out="$val";; esac;;
-          merge.method) if [ "$val" = squash ]; then out="$val"; fi;;
-          merge.mode) case "$val" in auto|onApproval) out="$val";; esac;;
-          stageRouting.codeReviewer) case "$val" in worker|bot) out="$val";; esac;;
-          limits.*|reconciliation.*)
-            if [[ "$key" =~ ^(limits|reconciliation)\.[A-Za-z][A-Za-z0-9_-]*$ ]]; then
-              if is_num "$val" || is_safe_word "$val"; then out="$val"; fi
-            else k="<unknown>"; fi;;
-          *) k="<unknown>";;
-        esac
-        case "$key" in
-          limits.*|reconciliation.*)
-            if [ "$out" = "$val" ] && [ -n "$val" ] && ! is_num "$val"; then gate_add "$val"; fi;;
-        esac
-      fi
-      printf '%s: %s\n' "$k" "$out" >> "$DRAFT";;
+      case "$key" in
+        limits.*|reconciliation.*)
+          if ! policy_known_limit "$key"; then
+            UNKNOWN_POLICY=$((UNKNOWN_POLICY+1)); k="<unknown>"
+          elif [ "$val" = __UNSET__ ]; then out="unset"
+          elif is_num "$val"; then out="$val"
+          elif is_bool "$val"; then out="$val"
+          else out="<set>"; fi;;
+        *)
+          if [ "$val" = __UNSET__ ]; then
+            out="unset"
+          else
+            case "$key" in
+              version|merge.requiredCheckCount|stageRouting.botReplyTimeoutMinutes)
+                if is_int "$val"; then out="$val"; fi;;
+              enabled|overlap.enabled|watch.enabled|ideas.enabled|scoring.enabled|merge.humanApprovalRequired|merge.allowBotMerge|prComments.noEmDashes)
+                if is_bool "$val"; then out="$val"; fi;;
+              mode) if [ "$val" = hybrid ]; then out="$val"; fi;;
+              prScreenshots) case "$val" in off|ui-only|always) out="$val";; esac;;
+              merge.method) if [ "$val" = squash ]; then out="$val"; fi;;
+              merge.mode) case "$val" in auto|onApproval) out="$val";; esac;;
+              stageRouting.codeReviewer) case "$val" in worker|bot) out="$val";; esac;;
+              *) k="<unknown>";;
+            esac
+          fi;;
+      esac
+      [ "$k" = "<unknown>" ] || printf '%s: %s\n' "$k" "$out" >> "$DRAFT";;
     policy_count)
       key="${value%%=*}"; val="${value#*=}"
       case "$key" in repositories|linear.teams|linear.projects|stages.skip|"stages.skip count") ;; *) key="<unknown>";; esac
@@ -183,7 +197,11 @@ emit() { # FIELD VALUE: the one writer for every dynamic value in the draft
       printf '%s: %s\n' "$key" "$out" >> "$DRAFT";;
     model_list)
       key="${value%%=*}"; val="${value#*=}"
-      if [[ "$key" =~ ^(models|ideas\.models)\.[A-Za-z][A-Za-z0-9_-]*$ ]]; then :; else key="<unknown>"; fi
+      if [[ "$key" =~ ^models\.([A-Za-z][A-Za-z0-9_-]*)$ ]] && model_role_known "${BASH_REMATCH[1]}"; then :
+      elif [[ "$key" =~ ^ideas\.models\.([A-Za-z][A-Za-z0-9_-]*)$ ]] && idea_model_role_known "${BASH_REMATCH[1]}"; then :
+      else
+        UNKNOWN_POLICY=$((UNKNOWN_POLICY+1)); return 0
+      fi
       if [ "$val" = none ] || [[ "$val" =~ ^([A-Za-z0-9][A-Za-z0-9._/-]*|<model>)(,\ ([A-Za-z0-9][A-Za-z0-9._/-]*|<model>))*$ ]]; then out="$val"; else out="<unknown>"; fi
       if [ "$out" != none ] && [ "$out" != "<unknown>" ]; then
         oldifs="$IFS"; IFS=','
@@ -232,12 +250,9 @@ emit() { # FIELD VALUE: the one writer for every dynamic value in the draft
       printf '%s: %s\n' "$key" "$out" >> "$DRAFT";;
     error_row)
       k="${value%% *}"; val="${value#* }"; field="${val%% *}"; val="${val#* }"
-      if [[ "$k" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ || "$k" = "<unknown>" ]]; then :; else k="<unknown>"; fi
-      if [[ "$field" =~ ^[A-Za-z][A-Za-z0-9_-]{0,32}$ || "$field" = "<unknown>" ]]; then :; else field="<unknown>"; fi
+      if [[ "$k" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then :; else k="<unknown>"; fi
+      log_stage_known "$field" || field="other"
       case "$val" in worker-start-failed|claim-busy|stage-timeout|needs-human|removal-failed|merge-blocked|unreadable-state|model-failed|stop|other) ;; *) val="other";; esac
-      if [ "$field" != "<unknown>" ] && ! stage_known "$field"; then
-        case " $KNOWN_LOG_STAGES " in *" $field "*) ;; *) gate_add "$field";; esac
-      fi
       printf '| %s | %s | %s |\n' "$k" "$field" "$val" >> "$DRAFT";;
     *) printf '<unknown>: <unknown>\n' >> "$DRAFT";;
   esac
@@ -265,6 +280,15 @@ for extra_stage in spec claimed awaiting-approval merge-queue merging ci-wait re
 done
 STAGE_VOCAB="${STAGE_VOCAB# }"
 KNOWN_LOG_STAGES="approvals backup cleanup clear-approval finish fix handback idea-claim idea-criteria idea-design idea-list idea-post idea-project idea-split intake intake-pause lock merge mergeability overlap pr recover release-holds remediate resolve-threads review review-comment score skip watch watchdog worker"
+# A log line's stage is printed only when it is a claim stage or one of the stage names bin/ and prechecks/ log
+# writers use; anything else (an agent-written value, a stray ticket key, no stage at all) prints as "other" (F2).
+log_stage_known() { stage_known "$1" && return 0; case " $KNOWN_LOG_STAGES " in *" $1 "*) return 0;; *) return 1;; esac; }
+# The model roles the installed policy template defines under models and ideas.models. A role outside this
+# vocabulary is counted as an unknown policy setting instead of being printed by name (F1).
+MODEL_ROLES=" factory-lead architect spec-validator developer qa-validator code-reviewer pr-maintenance triage escalation "
+IDEA_MODEL_ROLES=" design criteria "
+model_role_known() { case "$MODEL_ROLES" in *" $1 "*) return 0;; *) return 1;; esac; }
+idea_model_role_known() { case "$IDEA_MODEL_ROLES" in *" $1 "*) return 0;; *) return 1;; esac; }
 STAGES_JSON=$(printf '%s' "$STAGE_VOCAB" | tr ' ' '\n' | jq -Rsc 'split("\n") | map(select(length>0))')
 stage_norm() { case " $STAGE_VOCAB " in *" $1 "*) printf '%s' "$1";; *) printf '<unknown>';; esac; }
 stage_known() { case " $STAGE_VOCAB " in *" $1 "*) return 0;; *) return 1;; esac; }
@@ -468,6 +492,9 @@ else
     [$root, $key, (if ($vals|length)==0 then "none" else ($vals|join(", ")) end)] | @tsv
   ' "$POLICY" 2>/dev/null)"
 fi
+if [ "$UNKNOWN_POLICY" -gt 0 ]; then
+  printf 'unknown policy settings: %s\n' "$UNKNOWN_POLICY" >> "$DRAFT"
+fi
 
 # 4. Claim counts by step
 printf '%s\n' "" "## Claims" >> "$DRAFT"
@@ -544,9 +571,6 @@ else
     emit errors_shown 0
   else
     ERR_OUT=$(tail -n 400 "$LOG" 2>/dev/null | jq -Rrs '
-      def summary_stage:
-        (.stage // "") as $s |
-        ($s == "" or ($s | IN("health","health_sweep","health-sweep","held","held-answer","hold","policy","install","intake-sweep","idea-sweep","approval-sweep","score-summary-sweep")));
       def ordinary_result:
         test("^[[:space:]]*\"?(Intake|Health|Idea|Approval|Score) sweep:"; "i")
         or test("^cleanup: removed [0-9]+ workspace\\(s\\), [0-9]+ scoring folder\\(s\\), held [0-9]+, failed 0$"; "i")
@@ -565,7 +589,8 @@ else
         or test("^TRIAGE: PROCEED\\b"; "i")
         or test("^bot review APPROVED\\b"; "i")
         or test("^fix worker started for PR [0-9]+(: blocker .*, round [0-9]+ of [0-9]+| \\(round [0-9]+ of [0-9]+\\): .*)$"; "i")
-        or test("^fix worker [A-Za-z0-9_.-]+ finished( ok| cleanly)?$"; "i");
+        or test("^fix worker [A-Za-z0-9_.-]+ finished( ok| cleanly)?$"; "i")
+        or test("^owner-only topic(s)? matched; claim released needs-human; blocked until the owner replies$"; "i");
       def errlike:
         (test("fail|error|unreadable|timeout|timed out|time limit|removal[ _-]*failed|blocked|busy|stop:|could not|cannot|warning|invalid|refused|denied"; "i")
          or test("result unknown|mergeability unknown|outcome_unknown|status (is )?unknown"; "i")
@@ -584,12 +609,12 @@ else
         elif test("(^|[^a-z])stop(ped|ping)?([^a-z]|$)|stop:"; "i") then "stop"
         else "other" end;
       (split("\n") | map(fromjson? // empty) | map(select(type=="object"))) as $entries |
-      ($entries | map(select((.result | type) == "string" and (summary_stage | not) and (.result | errlike)))) as $errs |
+      ($entries | map(select((.result | type) == "string" and (.result | errlike)))) as $errs |
       ($errs | length | tostring) as $total |
       "TOTAL\t\($total)",
       ($errs | reverse | .[:20] | .[] |
-        [(.time | if type=="string" then . else "" end),
-         (.stage | if type=="string" then . else "" end),
+        [(.time | if type=="string" then . else "<none>" end),
+         (.stage | if (type=="string" and length>0) then . else "<none>" end),
          (.result | cat)] | @tsv)
     ' 2>/dev/null)
     printf '%s\n' "| time | stage | category |" "| --- | --- | --- |" >> "$DRAFT"
@@ -645,14 +670,36 @@ if [ -f "$POLICY" ] && jq -e . "$POLICY" >/dev/null 2>&1; then
 fi
 
 priv_section_at_line() { head -n "$1" "$DRAFT" | grep '^## ' | tail -n 1 | sed 's/^## //'; }
+# Common provider and model-family words. A private value that matches a model id only through one of these
+# whole parts names no person or repository, so it must not refuse the report (F4); a private value that is a
+# whole part of a model id for any other reason still does.
+KNOWN_MODEL_TOKENS=" anthropic claude openai gpt chatgpt o1 o3 o4 google gemini deepseek meta llama mistral mixtral grok xai cohere command qwen alibaba glm zhipu kimi moonshot perplexity sonar groq bedrock vertex azure opencode sonnet opus haiku instant turbo flash pro mini nano agent go "
+model_id_private_hit() { # MODEL_ID PRIV_VALUE: 0 only when PRIV_VALUE is the whole id or a whole / - . _ : part of it, and is not a known model word
+  local id="$1" priv="$2" tok lower hit=1
+  [ -n "$priv" ] || return 1
+  if [ "$id" = "$priv" ]; then hit=0; fi
+  if [ "$hit" = 1 ]; then
+    local IFS='/-._:'
+    for tok in $id; do
+      if [ "$tok" = "$priv" ]; then hit=0; break; fi
+    done
+  fi
+  [ "$hit" = 0 ] || return 1
+  lower=$(printf '%s' "$priv" | tr 'A-Z' 'a-z')
+  case "$KNOWN_MODEL_TOKENS" in *" $lower "*) return 1;; esac
+  return 0
+}
 PRIV_HIT=0; PRIV_SEC=""
-if [ -n "$PRIV_VALUES" ]; then
+if [ -n "$PRIV_VALUES" ] && [ -s "$GATE" ]; then
   while IFS= read -r v; do
     [ -n "$v" ] || continue
-    if grep -Fq -- "$v" "$GATE"; then
-      ln=$(grep -nF -- "$v" "$DRAFT" | tail -n 1 | cut -d: -f1)
-      PRIV_SEC=$(priv_section_at_line "$ln"); PRIV_HIT=1; break
-    fi
+    while IFS= read -r g; do
+      [ -n "$g" ] || continue
+      if model_id_private_hit "$g" "$v"; then
+        ln=$(grep -nF -- "$g" "$DRAFT" | tail -n 1 | cut -d: -f1)
+        PRIV_SEC=$(priv_section_at_line "$ln"); PRIV_HIT=1; break 2
+      fi
+    done < "$GATE"
   done <<< "$PRIV_VALUES"
 fi
 if [ "$PRIV_HIT" = 0 ] && grep -Eq '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' "$DRAFT"; then
