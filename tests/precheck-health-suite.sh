@@ -29,7 +29,12 @@ if [ "$1" = pr ] && [ "$2" = view ]; then
       if [ -f "$T/checks-$num.json" ]; then cat "$T/checks-$num.json"; else checks=${STUB_CHECKS_JSON:-}; [ -n "$checks" ] || checks='[{"name":"build","state":"pass"}]'; printf '%s\n' "$checks"; fi; exit 0;;
     *" --json labels "*)
       if [ "${STUB_LABELS_FAIL:-0}" = 1 ]; then echo "gh: simulated labels read failure" >&2; exit 1; fi
-      printf '{"labels":%s}\n' "${STUB_LABELS_JSON:-[]}"; exit 0;;
+      case "$num" in
+        5) printf '{"labels":%s}\n' "${STUB_PR_5_LABELS_JSON:-${STUB_LABELS_JSON:-[]}}";;
+        6) printf '{"labels":%s}\n' "${STUB_PR_6_LABELS_JSON:-${STUB_LABELS_JSON:-[]}}";;
+        *) printf '{"labels":%s}\n' "${STUB_LABELS_JSON:-[]}";;
+      esac
+      exit 0;;
     *" --json state "*)
       if [ "${STUB_STATE_FAIL:-0}" = 1 ]; then echo "gh: simulated state read failure" >&2; exit 1; fi
       printf '{"state":"%s"}\n' "${STUB_STATE:-open}"; exit 0;;
@@ -117,7 +122,7 @@ defaults() {
   rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app"
   rm -f "$T"/checks-*.json "$T"/checks-*.fail
   rm -f "$SF/logs/factory.jsonl" "$SF/state/score-failures-reported.json"
-  unset STUB_LIST_FAIL STUB_CHECKS_FAIL STUB_LABELS_FAIL STUB_WHOAMI_FAIL STUB_COMMENTS_FAIL STUB_THREADS_FAIL STUB_ACTIVITY_FAIL STUB_PUSHED_FAIL STUB_STATE_FAIL STUB_WORKER_DOWN STUB_WORKER_RC STUB_WORKER_JSON STUB_PUSHED_AT STUB_HEAD_FAIL STUB_REVIEWS_FAIL STUB_LATEST_REVIEWS_JSON STUB_LINEAR_FAIL STUB_LINEAR_LABELS_JSON STUB_LINEAR_RAW
+  unset STUB_LIST_FAIL STUB_CHECKS_FAIL STUB_LABELS_FAIL STUB_WHOAMI_FAIL STUB_COMMENTS_FAIL STUB_THREADS_FAIL STUB_ACTIVITY_FAIL STUB_PUSHED_FAIL STUB_STATE_FAIL STUB_WORKER_DOWN STUB_WORKER_RC STUB_WORKER_JSON STUB_PUSHED_AT STUB_HEAD_FAIL STUB_REVIEWS_FAIL STUB_LATEST_REVIEWS_JSON STUB_LINEAR_FAIL STUB_LINEAR_LABELS_JSON STUB_LINEAR_RAW STUB_PR_5_LABELS_JSON STUB_PR_6_LABELS_JSON
   rm -f "$STUB_LINEAR_LABELS_FILE"
   export STUB_PR_LIST_JSON='[]' STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_THREADS=0
   STUB_PUSHED_AT="$(ago 600)"; export STUB_HEAD_SHA=abc123 STUB_PUSHED_AT
@@ -743,11 +748,45 @@ open_prs "$(factory_pr '["needs-human"]' clean)"
 run STUB_THREADS=1 STUB_LINEAR_RAW='{"result":{"issue":{"identifier":"ENG-1","labels":[],"state":{"name":"Done"}}}}'
 ok "a pending ticket label removal with a Done ticket stays quiet on a needs-human pull request" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-1 --json' '$STUB_LOG'"
 
+# A pending owner notification still wakes the sweep when a pending ticket label removal record exists too, even on
+# a needs-human pull request whose ticket is Done, unreadable or security-held.
+for tcase in completed unreadable security; do
+  defaults; claims_reset
+  claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalTicketPending":true,"ownerAskCommentPending":true,"ownerAskBlocker":"1 unresolved review thread(s)"}'
+  open_prs "$(factory_pr '["needs-human"]' clean)"
+  case "$tcase" in
+    completed) run STUB_THREADS=1 STUB_LINEAR_RAW='{"result":{"issue":{"identifier":"ENG-1","labels":[],"state":{"name":"Done"}}}}';;
+    unreadable) run STUB_THREADS=1 STUB_LINEAR_FAIL=1;;
+    security) run STUB_THREADS=1 STUB_LINEAR_LABELS_JSON='[{"name":"security"}]';;
+  esac
+  ok "a pending owner notification with a pending ticket label removal still wakes on a needs-human $tcase ticket" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+done
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalTicketPending":true,"ownerAskLabelPending":true,"ownerAskBlocker":"1 unresolved review thread(s)"}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_THREADS=1 STUB_LINEAR_RAW='{"result":{"issue":{"identifier":"ENG-1","labels":[],"state":{"name":"Done"}}}}'
+ok "a pending owner label notification with a pending ticket label removal still wakes on a Done ticket" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
 defaults; claims_reset
 claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalPrPending":true,"factoryLabelRemovalPr":5,"factoryLabelRemovalPrs":[5,7]}'
 open_prs "$(factory_pr '[]' clean)"
 run
 ok "a pending pull request label removal set naming this pull request wakes the sweep" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+# A pending pull request removal checks every target in its pending set, not only the primary: a held second
+# target keeps the sweep quiet like bin/remediate.sh, while a set whose targets are all clean still wakes.
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalPrPending":true,"factoryLabelRemovalPr":5,"factoryLabelRemovalPrs":[5,6]}'
+open_prs '[{"number":5,"headBranch":"factory/ENG-1","labels":[],"mergeable":"clean"}]'
+run STUB_PR_5_LABELS_JSON='[]' STUB_PR_6_LABELS_JSON='["security"]'
+ok "a security-held second pending removal target keeps the sweep quiet" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'pr view 5 -R acme/test-app --json labels' '$STUB_LOG' && grep -q 'pr view 6 -R acme/test-app --json labels' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalPrPending":true,"factoryLabelRemovalPr":5,"factoryLabelRemovalPrs":[5,6]}'
+open_prs '[{"number":5,"headBranch":"factory/ENG-1","labels":[],"mergeable":"clean"}]'
+run STUB_PR_5_LABELS_JSON='[]' STUB_PR_6_LABELS_JSON='[]'
+ok "a pending removal set whose targets are all clean still wakes the sweep" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'pr view 5 -R acme/test-app --json labels' '$STUB_LOG' && grep -q 'pr view 6 -R acme/test-app --json labels' '$STUB_LOG'"
 
 defaults; claims_reset
 claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress"}'

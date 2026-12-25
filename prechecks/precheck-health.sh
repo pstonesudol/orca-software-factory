@@ -7,7 +7,8 @@
 # marker (before an owner ask) or a pending factory pull request label removal for this pull request, with no owner
 # hold or unanswered owner question taking precedence, the label is factory-added and the pull request is checked
 # like an unlabelled one. A pending owner notification is not proof the pull request label is factory-added (ask_owner
-# only adds the Linear ticket label), but still wakes the sweep on its own so the unfinished notification is retried.
+# only adds the Linear ticket label), but still wakes the sweep on its own, even when a pending ticket label removal
+# record exists too, so the unfinished notification is retried.
 # A factory-parked needs-human pull request wakes only for blockers bin/remediate.sh acts on (conflict, unresolved
 # threads, changes-requested review or stale review/approval), not for being behind, an unknown merge state or failing
 # CI alone, and not for an old head. A factory-parked claim whose ticket is Done or Canceled stays quiet for a blocker
@@ -18,15 +19,15 @@
 # proof still does not wake the sweep.
 # The hold conditions bin/remediate.sh reports for a factory-parked claim keep the precheck quiet on every path that
 # would otherwise admit it: onHold, an unanswered owner question, ownerAskedAt while the ticket still carries
-# needs-human or its labels cannot be read, a security label on the pull request or its pending removal target, and a
-# Linear ticket that carries security or whose labels cannot be read. Linear labels are read lazily, only for a claim
-# that would otherwise wake. A claim with a pending factory label removal wakes the sweep even when its pull request is
-# otherwise green and quiet, so the removal retry gets a session, unless its ticket is already Done or Canceled (left
-# for cleanup/finish); a pending pull request removal still wakes after an owner ask because bin/remediate.sh keeps
-# retrying it, while onHold and an unanswered owner question keep precedence for both and ownerAskedAt keeps precedence
-# for a pending ticket removal. Pending records journaled while the claim lock was busy count as pending too, and a
-# security-held or unreadable Linear ticket, or a held or unreadable removal target, does not wake for a pending
-# removal the remediation sweep skips.
+# needs-human or its labels cannot be read, a security label on the pull request or on any target of its pending
+# removal set, and a Linear ticket that carries security or whose labels cannot be read. Linear labels are read
+# lazily, only for a claim that would otherwise wake. A claim with a pending factory label removal wakes the sweep
+# even when its pull request is otherwise green and quiet, so the removal retry gets a session, unless its ticket is
+# already Done or Canceled (left for cleanup/finish); a pending pull request removal still wakes after an owner ask
+# because bin/remediate.sh keeps retrying it, while onHold and an unanswered owner question keep precedence for both
+# and ownerAskedAt keeps precedence for a pending ticket removal. Pending records journaled while the claim lock was
+# busy count as pending too, and a security-held or unreadable Linear ticket, or a held or unreadable removal target in
+# the pending set, does not wake for a pending removal the remediation sweep skips.
 # A quiet factory starts no session: healthy in-flight claims, held claims, awaiting approval with no signal and human
 # pull requests all exit 1. A Linear ticket In Progress with no claim directory is deliberately not counted: the playbook
 # asks the session to report those, never to act on them, so waking on them would wake every sweep forever.
@@ -140,8 +141,8 @@ ensure_ticket_labels() { # KEY: sets TICKET_LABELS_OK, TICKET_LABELS and TICKET_
   TICKET_LABELS="$labels"
   TICKET_LABELS_OK=1
 }
-check_pending_pr_target() { # KEY CS CURRENT_NUM: sets TARGET_PR_HELD when the pending removal target cannot be changed
-  local key=$1 cs=$2 num=$3 target recorded view labels marker
+check_pending_pr_target() { # KEY CS CURRENT_NUM: sets TARGET_PR_HELD when any pending removal target cannot be changed
+  local cs=$2 num=$3 targets target confirmed view labels marker
   [ "$TARGET_PR_CHECKED" = 1 ] && return 0
   TARGET_PR_CHECKED=1
   TARGET_PR_HELD=0
@@ -151,18 +152,38 @@ check_pending_pr_target() { # KEY CS CURRENT_NUM: sets TARGET_PR_HELD when the p
     || [ "$(jq -r '(. as $s | (($s.heldQuestions // []) | type) == "array" and (($s.heldQuestions // []) | length) > 0 and (($s.heldAnswer // "") == ""))' "$cs" 2>/dev/null)" = true ]; then
     return 0
   fi
-  target=$(jq -r '.factoryLabelRemovalPr // empty' "$cs" 2>/dev/null)
-  recorded=0
-  if [[ "$target" =~ ^[0-9]+$ ]]; then recorded=1; else target=$num; fi
-  view=$(cr_view "$REPO" "$target" labels 2>/dev/null) || { TARGET_PR_HELD=1; return 0; }
-  labels=$(printf '%s' "$view" | jq -r 'if (.labels | type) == "array" then (.labels[]? // empty) else error("bad labels") end' 2>/dev/null) \
-    || { TARGET_PR_HELD=1; return 0; }
-  if printf '%s\n' "$labels" | grep -qx 'security'; then TARGET_PR_HELD=1; return 0; fi
+  # Same target order and fallback as bin/remediate.sh pending_pr_targets: the numeric primary first, then the rest of
+  # the pending set, falling back to the current pull request when the record names none.
+  targets=$(jq -r --arg num "$num" '
+    . as $s
+    | (($s.factoryLabelRemovalPr // "") | tostring) as $primary
+    | (if ($primary | test("^[0-9]+$")) then $primary else null end) as $p
+    | ([($s.factoryLabelRemovalPrs // [])
+        | if type == "array" then .[] else empty end
+        | tostring | select(test("^[0-9]+$")) | tonumber] | unique | sort) as $arr
+    | ((if $p != null then [$p | tonumber] else [] end)
+       + ($arr | map(select($p == null or (tostring) != $p))))
+    | if length == 0 then [$num | tonumber] else . end
+    | .[] | tostring
+  ' "$cs" 2>/dev/null) || targets=""
+  if [ -z "$targets" ]; then targets=$num; fi
   marker=$(jq -r '.factoryReleaseReason // empty' "$cs" 2>/dev/null)
-  if printf '%s\n' "$labels" | grep -qx 'needs-human' && [ "$recorded" != 1 ] && [ -z "$marker" ]; then
-    TARGET_PR_HELD=1
-    return 0
-  fi
+  while IFS= read -r target; do
+    [ -n "$target" ] || continue
+    confirmed=0
+    if jq -e --arg t "$target" '
+      ((((.factoryLabelRemovalPr // "") | tostring) | test("^[0-9]+$")) and (((.factoryLabelRemovalPr // "") | tostring) == $t))
+      or ((.factoryLabelRemovalPrs // []) | if type == "array" then any(.[]; (tostring) == $t) else false end)
+    ' "$cs" >/dev/null 2>&1; then confirmed=1; fi
+    view=$(cr_view "$REPO" "$target" labels 2>/dev/null) || { TARGET_PR_HELD=1; return 0; }
+    labels=$(printf '%s' "$view" | jq -r 'if (.labels | type) == "array" then (.labels[]? // empty) else error("bad labels") end' 2>/dev/null) \
+      || { TARGET_PR_HELD=1; return 0; }
+    if printf '%s\n' "$labels" | grep -qx 'security'; then TARGET_PR_HELD=1; return 0; fi
+    if printf '%s\n' "$labels" | grep -qx 'needs-human' && [ "$confirmed" != 1 ] && [ -z "$marker" ]; then
+      TARGET_PR_HELD=1
+      return 0
+    fi
+  done <<< "$targets"
   return 0
 }
 factory_parked_held() { # KEY CS NUM -> 0 when bin/remediate.sh would only report a hold and change nothing
@@ -290,21 +311,21 @@ while IFS= read -r FACTORY_PROJECT; do
             and ((.ownerAskedAt // "") == "")
             and (((((.heldQuestions // []) | type) == "array") and (((.heldQuestions // []) | length) > 0) and ((.heldAnswer // "") == "")) | not)
         ' "$CS" 2>/dev/null) || PENDING_TICKET_ONLY=false
+        OWNER_NOTIFY_PENDING=$(jq -r '
+          . as $s
+          | ((.stage // "") != "done" and (.stage // "") != "claimed" and (.stage // "") != "triage"
+              and (.stage // "") != "architect" and (.stage // "") != "spec" and (.stage // "") != "dev"
+              and (.stage // "") != "qa")
+            and ((.ownerAskLabelPending // false) == true
+              or (.ownerAskCommentPending // false) == true)
+            and (.onHold != true)
+            and ((.ownerAskedAt // "") == "")
+            and (((($s.heldQuestions // []) | type) == "array"
+                  and (($s.heldQuestions // []) | length) > 0
+                  and (($s.heldAnswer // "") == "")) | not)
+        ' "$CS" 2>/dev/null) || OWNER_NOTIFY_PENDING=false
+        if [ "$OWNER_NOTIFY_PENDING" = true ]; then exit 0; fi
         if [ "$PENDING_TICKET_ONLY" != true ]; then
-          OWNER_NOTIFY_PENDING=$(jq -r '
-            . as $s
-            | ((.stage // "") != "done" and (.stage // "") != "claimed" and (.stage // "") != "triage"
-                and (.stage // "") != "architect" and (.stage // "") != "spec" and (.stage // "") != "dev"
-                and (.stage // "") != "qa")
-              and ((.ownerAskLabelPending // false) == true
-                or (.ownerAskCommentPending // false) == true)
-              and (.onHold != true)
-              and ((.ownerAskedAt // "") == "")
-              and (((($s.heldQuestions // []) | type) == "array"
-                    and (($s.heldQuestions // []) | length) > 0
-                    and (($s.heldAnswer // "") == "")) | not)
-          ' "$CS" 2>/dev/null) || OWNER_NOTIFY_PENDING=false
-          if [ "$OWNER_NOTIFY_PENDING" = true ]; then exit 0; fi
           i=$((i+1)); continue
         fi
       fi
