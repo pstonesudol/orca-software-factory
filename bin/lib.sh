@@ -913,15 +913,46 @@ refuse_if_unmergeable() {
   esac
   return 0
 }
+# True when a Linear issue --comments response is a complete comment read: valid result and issue,
+# an array of comments with string bodies, no partial or include errors, and no more pages or cap.
+idea_comments_complete() { # JSON
+  printf '%s' "$1" | jq -e '
+    ((.result | type) == "object") and ((.result.issue | type) == "object")
+    and ((.result.comments | type) == "array") and all(.result.comments[]; (.body | type) == "string")
+    and ((.result.meta.partial // false) == false)
+    and (((.result.meta.includeErrors // []) | length) == 0)
+    and ((.result.meta.sections.comments.hasMore // false) == false)
+    and ((.result.meta.sections.comments.capReached // false) == false)
+  ' >/dev/null 2>&1
+}
+# Pick the newest factory-idea-revision:v1 comment in one shared place for approve-split,
+# approve-project and revise: highest round first, then newest createdAt, then later index.
+# Prints INDEX<TAB>ROUND<TAB>PLAN<TAB>TRUNCATED and returns 1 when no revision comment exists.
+idea_newest_revision() { # JSON
+  local out
+  out=$(printf '%s' "$1" | jq -r '
+    [.result.comments | to_entries[] | .key as $i | .value as $c
+     | select((($c.body // "") | type) == "string")
+     | select($c.body | startswith("<!-- factory-idea-revision:v1 "))
+     | {i:$i,
+        round: ((($c.body | split("\n")[0] | capture("round=(?<r>[0-9]+)").r)? // "0" | tonumber)),
+        ts: (($c.createdAt // "") | tostring),
+        plan: (if (($c.body | split("\n")[0]) | contains(" plan=ok ")) then "ok" else "none" end),
+        truncated: (($c.bodyTruncated // false) == true)}]
+    | sort_by([.round, .ts, .i]) | last // empty
+    | [.i, .round, .plan, (if .truncated then "true" else "false" end)] | map(tostring) | join("\t")
+  ' 2>/dev/null) || return 1
+  [ -n "$out" ] || return 1
+  printf '%s\n' "$out"
+}
 # Print true or false before each issue comment write, including retries after
-# a lost response. An incomplete read must never be treated as a missing comment.
+# a lost response. An incomplete or truncated read must never be treated as a missing comment.
 issue_comment_present() {
   local issue found
   issue=$(retry orca linear issue "$1" --comments --json) || return 1
+  idea_comments_complete "$issue" || return 1
   found=$(jq -r --arg body "$2" '
-    .result | select((.comments|type=="array" and all(.[]; .body|type=="string")) and
-      ((.meta.partial or (.meta.includeErrors // [] | length>0) or
-        .meta.sections.comments.hasMore or .meta.sections.comments.capReached)|not))
+    .result | select(all(.comments[]; ((.bodyTruncated // false) != true)))
     | ($body|gsub("[\u2013\u2014]";"-")) as $sent
     | any(.comments[]; .body==$sent or .body==($sent+"\n"))' <<< "$issue") || return 1
   case "$found" in true|false) echo "$found";; *) return 1;; esac
