@@ -25,7 +25,7 @@ cat > "$T/stub/orca" <<'EOS'
 echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
   "linear issue")
-    echo '{"result":{"issue":{"identifier":"ENG-1","title":"Review rounds converge","description":"A description long enough for the stage prompt stub to accept it."},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}'
+    echo '{"result":{"issue":{"identifier":"ENG-1","title":"Review rounds converge","state":{"name":"In Progress"},"description":"A description long enough for the stage prompt stub to accept it."},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}'
     exit 0;;
   "orchestration send")
     if [ -n "${STUB_BODY:-}" ]; then

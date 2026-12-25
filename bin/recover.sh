@@ -230,6 +230,34 @@ for K in $("$SF/bin/claimctl.sh" active); do
     log "$K" recover "could not read the Linear labels of $K, skipping"
     unlock_claim; continue
   fi
+  # Never relaunch, reset or release a claim whose Linear ticket is already Done or Canceled, and fail closed when its
+  # state cannot be read (the same gate as bin/remediate.sh). The one exception is a Done ticket at a merge-queue stage
+  # whose PR is already merged: bin/finish.sh sets the ticket Done itself, so a half-finished merge is still completed.
+  if [ "${SF_HANDBACK_LABELS_KEY:-}" = "$K" ]; then
+    TSTATE="${SF_HANDBACK_STATE:-}"
+  else
+    LJ=$(retry orca linear issue "$K" --json 2>/dev/null) || LJ=""
+    TSTATE=$(printf '%s' "$LJ" | jq -r '(.result.issue.state | if type=="object" then .name else . end) // empty' 2>/dev/null)
+  fi
+  case "$TSTATE" in
+    Done|Canceled)
+      MERGED_EXCEPTION=0
+      case $MSTAGE in
+        ci-wait|pr-maintenance|merge-queue|merging)
+          if [ "$TSTATE" = "Done" ] && [ -n "$MPRJ" ] && [ "$(printf '%s\n' "$MPRJ" | jq -r '.state // empty' 2>/dev/null)" = "merged" ]; then
+            MERGED_EXCEPTION=1
+          fi;;
+      esac
+      if [ "$MERGED_EXCEPTION" = 0 ]; then
+        echo "skip $K: ticket is $TSTATE, leaving the claim for cleanup/finish"
+        [ "$DRY" = 1 ] || log "$K" recover "skip: ticket is $TSTATE, leaving the claim for cleanup/finish"
+        unlock_claim; continue
+      fi;;
+    ""|null)
+      echo "skip $K: could not read the Linear state of $K"
+      log "$K" recover "could not read the Linear state of $K, skipping"
+      unlock_claim; continue;;
+  esac
   if [ "$HANDBACK_RC" = 0 ]; then
     if [ "$DRY" = 1 ]; then unlock_claim; continue; fi
     A=$(jq -r '.attempts // 0' "$F")
