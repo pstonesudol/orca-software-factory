@@ -132,6 +132,52 @@ run_setup_feed() { # OUT INPUT ARGS...
   ( cd "$T" && printf '%s' "$input" | env HOME="$CASEHOME" "$D/setup/setup.sh" --sf "$SFT" "$@" ) > "$out" 2>&1
   echo $?
 }
+cat > "$T/pty_run.py" <<'PY'
+import os, pty, select, sys
+out_path, ans_path = sys.argv[1], sys.argv[2]
+cmd = sys.argv[3:]
+with open(ans_path, "r") as f:
+    answers = [line.rstrip("\n") for line in f]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(cmd[0], cmd)
+buf = b""
+idx = 0
+while True:
+    r, _, _ = select.select([fd], [], [], 30)
+    if not r:
+        try:
+            os.kill(pid, 9)
+        except OSError:
+            pass
+        break
+    try:
+        data = os.read(fd, 4096)
+    except OSError:
+        break
+    if not data:
+        break
+    buf += data
+    if idx < len(answers) and buf.endswith(b"[y/N] "):
+        os.write(fd, (answers[idx] + "\n").encode())
+        idx += 1
+_, status = os.waitpid(pid, 0)
+with open(out_path, "wb") as f:
+    f.write(buf.replace(b"\r\n", b"\n"))
+if os.WIFEXITED(status):
+    sys.exit(os.WEXITSTATUS(status))
+sys.exit(1)
+PY
+run_setup_pty() { # OUT ANSWERS_FILE ARGS...
+  local out=$1 ans=$2; shift 2
+  ( cd "$T" && env HOME="$CASEHOME" python3 "$T/pty_run.py" "$out" "$ans" "$D/setup/setup.sh" --sf "$SFT" "$@" )
+  echo $?
+}
+run_setup_file() { # OUT INPUT_FILE ARGS...
+  local out=$1 input=$2; shift 2
+  ( cd "$T" && env HOME="$CASEHOME" "$D/setup/setup.sh" --sf "$SFT" "$@" < "$input" ) > "$out" 2>&1
+  echo $?
+}
 allowed_calls() {
   [ ! -e "$STUB_LOG.bad" ] || return 1
   ! grep -vE '^orca (bot list --json|linear team labels --team [^ ]+ --json)$' "$STUB_LOG" | grep -q .
@@ -216,17 +262,33 @@ ok "partly finished leaves the changed SOUL.md alone with --yes and lists it rem
 ok "partly finished writes a backup only for a replacement actually made (none here)" "! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
 ok "partly finished leaves the policy byte-identical and makes only allowed calls" "policy_same && allowed_calls"
 
-echo "--- changed SOUL.md with an explicit fed yes"
+echo "--- changed SOUL.md with an explicit yes on a pseudo terminal"
 new_home changed; write_all_labels; write_all_bots; all_folders id-lead
 mkdir -p "$CASEHOME/.orca/bots/folder-3"
 printf 'my old custom instructions\n' > "$CASEHOME/.orca/bots/folder-3/SOUL.md"
-rc=$(run_setup_feed "$T/changed.out" "y
-" --offline)
-ok "changed SOUL.md with fed yes exits 1 (steps 4 to 6 remain)" "[ $rc = 1 ]"
-ok "changed SOUL.md prints the first 40 lines of a unified diff" "grep -q 'diff for Developer' '$T/changed.out' && grep -q '^--- ' '$T/changed.out' && grep -q '^+++ ' '$T/changed.out' && grep -q '^@@' '$T/changed.out'"
+printf 'y\n' > "$T/changed.ans"
+rc=$(run_setup_pty "$T/changed.out" "$T/changed.ans" --offline)
+ok "changed SOUL.md with a terminal yes exits 1 (steps 4 to 6 remain)" "[ $rc = 1 ]"
+ok "changed SOUL.md asks on the terminal and prints the first 40 lines of a unified diff" "grep -q '\\[y/N\\]' '$T/changed.out' && grep -q 'diff for Developer' '$T/changed.out' && grep -q '^--- ' '$T/changed.out' && grep -q '^+++ ' '$T/changed.out' && grep -q '^@@' '$T/changed.out'"
 ok "changed SOUL.md replaces the file with the rendered content" "cmp -s '$CASEHOME/.orca/bots/folder-3/SOUL.md' '$SFT/bots-rendered/developer/SOUL.md'"
 ok "changed SOUL.md writes the old content under backups/setup-<timestamp>/<folder>/SOUL.md" "[ \"\$(find '$SFT/backups' -path '*/setup-*/*/SOUL.md' 2>/dev/null | wc -l | tr -d ' ')\" = 1 ] && grep -rqx 'my old custom instructions' '$SFT/backups'"
 ok "changed SOUL.md never modifies bots-rendered and leaves the policy identical" "grep -q '<factory-lead-bot-id>' '$SFT/bots-rendered/architect/SOUL.md' && policy_same && allowed_calls"
+
+echo "--- piped and file stdin without a terminal change nothing"
+new_home pipe; write_all_labels; write_all_bots; all_folders id-lead
+rm -f "$CASEHOME/.orca/bots/folder-3/SOUL.md"
+printf 'changed piped content\n' > "$CASEHOME/.orca/bots/folder-6/SOUL.md"
+find "$CASEHOME" | sort > "$T/pipe.before"
+rc=$(run_setup_feed "$T/pipe.out" "yes
+yes
+yes
+" --offline)
+find "$CASEHOME" | sort > "$T/pipe.after"
+ok "piped yes without --yes changes nothing and exits 1" "[ $rc = 1 ] && cmp -s '$T/pipe.before' '$T/pipe.after' && [ ! -e '$CASEHOME/.orca/bots/folder-3/SOUL.md' ] && grep -qx 'changed piped content' '$CASEHOME/.orca/bots/folder-6/SOUL.md'"
+ok "piped yes without a terminal prompts for nothing, prints what is left and leaves no backup" "! grep -q '\\[y/N\\]' '$T/pipe.out' && grep -q '^What is left:' '$T/pipe.out' && grep -q 'without a terminal or --yes' '$T/pipe.out' && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1 && policy_same && allowed_calls"
+printf 'yes\nyes\nyes\n' > "$T/file.ans"
+rc=$(run_setup_file "$T/file.out" "$T/file.ans" --offline)
+ok "file stdin yes without --yes changes nothing and exits 1" "[ $rc = 1 ] && cmp -s '$T/pipe.before' '$T/pipe.after' && grep -q '^What is left:' '$T/file.out' && ! grep -q '\\[y/N\\]' '$T/file.out'"
 
 echo "--- dry run"
 new_home dry; write_labels ENG agent-ready needs-human

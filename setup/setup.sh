@@ -11,7 +11,7 @@
 set -u
 exec 3<&0
 CAN_PROMPT=0
-if [ -t 0 ] || [ -p /dev/stdin ] || [ -f /dev/stdin ]; then CAN_PROMPT=1; fi
+if [ -t 0 ]; then CAN_PROMPT=1; fi
 HERE="$(cd "$(dirname "$0")" && pwd)"
 DRY=0; YES=0; OFFLINE=0; SF="$HOME/.orca/software-factory"
 usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; }
