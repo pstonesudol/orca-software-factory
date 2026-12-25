@@ -15,7 +15,9 @@ An unreadable claim, change request list, change request, ticket state, workspac
 After removal the local branch factory/<KEY> is deleted only when the same proof holds, its committed content is identical to the merged head, or it has no commits beyond origin/<base>, and kept with a logged note otherwise.
 `bin/finish.sh` checks every branch tip and the worktree HEAD with the same merged-or-identical-tree proof, and treats an unreadable worktree HEAD as unsafe by keeping the worktree and branches and flagging the ticket needs-human.
 When any of those checks accepts a tip only by identical tree rather than by ancestry, `bin/finish.sh` checks once more, right before removing the worktree or the branches, whether a worker is running for the ticket or a change request is open on `factory/<KEY>`.
-A running or unreadable worker, or an open or unreadable change request list, keeps the worktree and both branches with a logged reason and no needs-human flag, and `bin/cleanup.sh` retries the same workspace on a later sweep under its own gates.
+A running or unreadable worker, or an open or unreadable change request list, keeps the worktree and both branches with a logged reason and no needs-human flag.
+When the worktree still exists, a later `bin/cleanup.sh` sweep retries it under its own gates and then removes the workspace and the local branch, never the remote branch.
+When no worktree exists and only the branches were kept, no sweep retries them, and they stay with the logged reason until removed by hand.
 This check never applies to a tip accepted by ancestry, so the existing behaviour for a live worker on an ancestry-accepted finish is unchanged.
 A failed backup on this path still keeps the workspace, logs `REMOVAL FAILED` and flags the ticket needs-human, exactly as any other finish removal.
 A workspace with unmerged commits is never removed.

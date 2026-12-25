@@ -3,8 +3,13 @@
 # Exit 0 finished; exit 5 the per-ticket claim lock is busy (nothing was marked Done, retry next sweep); other nonzero = failure.
 # A branch tip or workspace HEAD accepted only by content identity (an identical tree to the merged PR head, not
 # ancestry) is removed only when, checked right before removal, no worker is running for the ticket and no change
-# request is open on factory/<ISSUE>; a running or unreadable worker, or an open or unreadable change request list,
-# keeps the worktree and both branches and is a normal wait for bin/cleanup.sh to retry, never a needs-human flag.
+# request is open on factory/<ISSUE>.
+# A running or unreadable worker, or an open or unreadable change request list, keeps the worktree and both
+# branches, logged with a clear reason and no needs-human flag.
+# When the worktree still exists, a later bin/cleanup.sh sweep retries it under its own gates and then removes
+# the workspace and the local branch, never the remote branch.
+# When no worktree exists and only the branches were kept, no sweep retries them, and they stay with the
+# logged reason until removed by hand.
 . "$(dirname "$0")/lib.sh"
 K=$1; PR=$2
 "$SF/bin/claimctl.sh" lock "$K"; rc=$?
