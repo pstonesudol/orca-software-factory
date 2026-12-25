@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2034 # test variables are used inside the eval'd ok() assertions
 # tests/review-rules-suite.sh [REPO_DIR]
 # Stub test for bin/review-rules.sh: the canonical changed-file list, the review request block,
 # language rule selection, and the verify and summary comparison. Uses a fake HOME, a real local
@@ -35,7 +36,8 @@ jq '.enabled=true' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-po
 mkdir -p "$SF/state/claims/test-app"
 claim() { mkdir -p "$SF/state/claims/test-app/$1"; echo '{"issue":"'"$1"'","stage":"review"}' > "$SF/state/claims/test-app/$1/state.json"; }
 worktree() { # KEY -> prints the worktree path, a clone of the local origin
-  local w="$HOME/orca/workspaces/test-app/$(echo "$1" | tr A-Z a-z)-wt"
+  local w
+  w="$HOME/orca/workspaces/test-app/$(echo "$1" | tr A-Z a-z)-wt"
   git clone -q "$T/origin.git" "$w"
   git -C "$w" config user.email factory@example.com
   git -C "$w" config user.name "Software Factory"
