@@ -895,6 +895,9 @@ _merge_line_attempt() {
   local e_id e_key e_pr e_pid e_status e_ready
   e_id=(); e_key=(); e_pr=(); e_pid=(); e_status=(); e_ready=()
   local f id json parsed vkey vpr vpid vstatus vready
+  if [ -e "$SF/state" ] && { [ ! -d "$SF/state" ] || [ ! -r "$SF/state" ] || [ ! -x "$SF/state" ]; }; then
+    return 1
+  fi
   if [ -e "$qdir" ]; then
     if [ ! -d "$qdir" ] || [ ! -r "$qdir" ] || [ ! -x "$qdir" ]; then return 1; fi
     for f in "$qdir"/*.json; do

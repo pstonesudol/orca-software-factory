@@ -1056,6 +1056,29 @@ run_ml "$FX"
 chmod 755 "$FX/state/locks/merge-queue"
 okj "unreadable lock directory gives mergeLine null" '.mergeLine == null' "$T/log/out"
 
+if [ "$(id -u)" = 0 ]; then
+  echo "SKIP  unreadable state/ folder gives mergeLine null, not [] or a line without its holder (running as root)"
+  echo "SKIP  unreadable state/locks folder gives mergeLine null, not [] or a line without its holder (running as root)"
+else
+  new_fx
+  ml_entry "$FX" test-app-206 ENG-806 206 "$ml_p1" waiting "2026-12-21T13:03:00Z"
+  ml_lock "$FX" "merge-ENG-806-pr206-$ml_p1"
+  ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-806 206 Title"
+  chmod 000 "$FX/state"
+  run_ml "$FX"
+  chmod 755 "$FX/state"
+  okj "a state/ folder that cannot be searched gives mergeLine null, not [] or a line without its holder" '.mergeLine == null' "$T/log/out"
+
+  new_fx
+  ml_entry "$FX" test-app-207 ENG-807 207 "$ml_p1" waiting "2026-12-21T13:04:00Z"
+  ml_lock "$FX" "merge-ENG-807-pr207-$ml_p1"
+  ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-807 207 Title"
+  chmod 000 "$FX/state/locks"
+  run_ml "$FX"
+  chmod 755 "$FX/state/locks"
+  okj "a state/locks folder that cannot be searched gives mergeLine null, not [] or a line without its holder" '.mergeLine == null' "$T/log/out"
+fi
+
 new_fx
 ml_lock "$FX" "other-owner"
 run_ml "$FX"

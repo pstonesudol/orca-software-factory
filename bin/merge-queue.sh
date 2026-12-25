@@ -16,6 +16,12 @@
 # merge-<KEY>-pr<PR>-<PID>. DEV-596 changes this one function when each repository gets its own lock.
 mq_lock_holder() {
   local d="$SF/state/locks/merge-queue" f owner grace mtime now
+  if [ -e "$SF/state" ] && { [ ! -d "$SF/state" ] || [ ! -r "$SF/state" ] || [ ! -x "$SF/state" ]; }; then
+    return 2
+  fi
+  if [ -e "$SF/state/locks" ] && { [ ! -d "$SF/state/locks" ] || [ ! -r "$SF/state/locks" ] || [ ! -x "$SF/state/locks" ]; }; then
+    return 2
+  fi
   [ -e "$d" ] || return 1
   if [ ! -d "$d" ] || [ ! -r "$d" ] || [ ! -x "$d" ]; then return 2; fi
   grace=${ACQUIRE_GRACE_SEC:-10}

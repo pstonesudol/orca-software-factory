@@ -406,6 +406,27 @@ chmod 755 "$lockdir"
 ok "unit: mq_lock_holder cannot tell for an unreadable lock directory" "[ $rc = 2 ] && [ -z \"\$out\" ]"
 lreset
 
+if [ "$(id -u)" = 0 ]; then
+  echo "SKIP  unit: mq_lock_holder cannot tell when state/ cannot be searched (running as root)"
+  echo "SKIP  unit: mq_lock_holder cannot tell when state/locks cannot be searched (running as root)"
+else
+  lreset
+  mkdir -p "$lockdir"
+  printf '{"owner":"merge-DEV-643-pr141-81855","since":"2026-01-01T00:00:00Z"}\n' > "$lockdir/owner.json"
+  chmod 000 "$SF/state"
+  out=$(mq_lock_holder); rc=$?
+  chmod 755 "$SF/state"
+  ok "unit: mq_lock_holder cannot tell when state/ cannot be searched" "[ $rc = 2 ] && [ -z \"\$out\" ]"
+  lreset
+  mkdir -p "$lockdir"
+  printf '{"owner":"merge-DEV-643-pr141-81855","since":"2026-01-01T00:00:00Z"}\n' > "$lockdir/owner.json"
+  chmod 000 "$SF/state/locks"
+  out=$(mq_lock_holder); rc=$?
+  chmod 755 "$SF/state/locks"
+  ok "unit: mq_lock_holder cannot tell when state/locks cannot be searched" "[ $rc = 2 ] && [ -z \"\$out\" ]"
+  lreset
+fi
+
 mkdir -p "$T/psstub"
 cat > "$T/psstub/ps" <<'EOS'
 #!/bin/bash
