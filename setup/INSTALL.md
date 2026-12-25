@@ -97,6 +97,7 @@ Open `~/.orca/software-factory/intake-policy.json` and fill the rest by hand:
 
 - `approvedByUser`: the date you approved this policy.
 - `linear.excludedProjects`: projects the factory must never touch.
+- `forbiddenProviders`: providers or harnesses the factory must never use. No script enforces it; it is documentation only, and removing or narrowing a provider's entry is what allows standalone Claude Code for a role (see [guide/models.md](../docs/guide/models.md#model-roster)).
 - `models.<role>` and `ideas.models`: exact model ids, first choice then failover. Check each OpenCode id against `opencode models`; for a `claude/<model>` entry, which runs in Claude Code with the prefix stripped, check the model id in Claude Code instead. Use full ids, never aliases. Only list providers you are willing to use and pay for.
 - `scoring` (optional, only for `bin/score-pr.sh`): `enabled` (off by default) and `repositories` (each matching a key under `repositories`) are validated now but not yet enforced by any scorer; enforcement is a separate, later change. Map each model family to id substrings, and each family to a judge model from another family. Optionally list the allowed judge model ids in `scoring.judgeModels`; when that list is absent, the values in `scoring.judgeFor` are the allowed judges (or the script defaults when neither `scoring.families` nor `scoring.judgeFor` is set). A judge must be from a different known family than the builder and never from a provider in `forbiddenProviders`; it does not need to be listed in `models.spec-validator`. Until you fill it in, the script refuses to run.
 - Keep `"enabled": false`, `merge.mode` `onApproval` and `merge.allowBotMerge` false for now.
@@ -131,13 +132,13 @@ Enable `ideas.enabled` for the idea sweep. On `spec-ready` choose `approve-split
 
 ## 5. Bots
 
-Create ten Orca bots: Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation and Installer. OpenCode is the default harness, and a role whose policy list uses `claude/<model>` entries runs in Claude Code; see `docs/guide/bot-setup.md` for the details. Copy each rendered `SOUL.md` into its bot folder, and set each bot's agent and model with the commands in `docs/guide/bot-setup.md`. See `docs/guide/bot-setup.md`, "Bot setup", for the pitfalls found in practice. Put the Factory Lead's bot id into the Architect SOUL.md where it says `<factory-lead-bot-id>`. Set `FACTORY_LEAD_BOT_ID` at install time only when the id is already known; otherwise, after creating the bots, replace `<factory-lead-bot-id>` by hand in the Architect SOUL.md under `~/.orca/bots/`.
+Create ten Orca bots: Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation and Installer. `bin/run.sh` decides per policy entry: an entry written as `claude/<model>` starts in Claude Code with `--agent claude --model <model>` (the `claude/` prefix stripped), and every other entry starts through OpenCode with `--agent opencode --model <id>`. See [guide/bot-setup.md](../docs/guide/bot-setup.md#bot-setup-one-time-manual) for which agent and model to set on each bot, the mixed-list rule, the commands, and the pitfalls found in practice. Copy each rendered `SOUL.md` into its bot folder, and set each bot's agent and model with the commands in that guide. Put the Factory Lead's bot id into the Architect SOUL.md where it says `<factory-lead-bot-id>`. Set `FACTORY_LEAD_BOT_ID` at install time only when the id is already known; otherwise, after creating the bots, replace `<factory-lead-bot-id>` by hand in the Architect SOUL.md under `~/.orca/bots/`.
 
 The default is that bots never merge, which needs nothing from you. If your global agent instructions also say agents must never merge a pull request, that stays true. Only add a narrow carve-out (see `docs/guide/merge.md`, "Merge mode choices") if you decide to let the factory merge.
 
 ### Installer bot and install approval
 
-The Installer is a maintenance bot, not a pipeline stage. Create its Orca bot from `bots-rendered/installer/SOUL.md` like the others and set its model as in `docs/guide/bot-setup.md`. It installs one merged fix at a time into the live factory from the template checkout at that merged commit with:
+The Installer is a maintenance bot, not a pipeline stage. Create its Orca bot from `bots-rendered/installer/SOUL.md` like the others and set its agent and model as in [guide/bot-setup.md](../docs/guide/bot-setup.md#bot-setup-one-time-manual). It installs one merged fix at a time into the live factory from the template checkout at that merged commit with:
 
 ```bash
 bin/install-fix.sh <PR or commit> [TICKET]
