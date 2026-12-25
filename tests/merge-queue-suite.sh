@@ -862,6 +862,77 @@ EOS
   ok "unwritable queue dir: the waiter ends with the merge-queue lock released and no merge call" "[ ! -d '$SF/state/locks/merge-queue' ] && [ ! -e '$STUB_LOG.merge' ]"
 fi
 
+echo "--- integration: an own entry deleted once mid-wait is recreated and does not re-arm the wake"
+reset_state
+claim_at ENG-1 review
+jq '.awaitingSince="2026-01-01T00:00:05Z"' "$SF/state/claims/test-app/ENG-1/state.json" > "$T/c" && mv "$T/c" "$SF/state/claims/test-app/ENG-1/state.json"
+mkdir -p "$SF/state/merge-queue"
+live_other_entry test-app-4 4 "2026-01-01T00:00:00Z" pass clean waiting
+T0=$(date -u +%s)
+printf '%s\n' "$T0" > "$T/fake-clock"
+jump1=$(( T0 + 320 ))
+rm -f "$T/hook-del1.count" "$T/recreated-once.json"
+cat > "$T/hook-del1" <<EOS
+#!/bin/bash
+n=\$(cat "$T/hook-del1.count" 2>/dev/null || echo 0)
+n=\$((n+1))
+printf '%s\n' "\$n" > "$T/hook-del1.count"
+if [ "\$n" = 2 ]; then
+  rm -f "$SF/state/merge-queue/test-app-5.json"
+elif [ "\$n" = 3 ]; then
+  cp "$SF/state/merge-queue/test-app-5.json" "$T/recreated-once.json" 2>/dev/null
+fi
+if [ "\$n" = 1 ]; then
+  printf '%s\n' "$jump1" > "$T/fake-clock"
+else
+  now=\$(cat "$T/fake-clock")
+  printf '%s\n' "\$((now + 25))" > "$T/fake-clock"
+fi
+EOS
+chmod +x "$T/hook-del1"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
+rc=$(PATH="$T/fakebin:$PATH" FAKE_CLOCK_FILE="$T/fake-clock" STUB_SLEEP_HOOK="$T/hook-del1" \
+  GH_TRY_FAST=1 DRY_MERGE=1 FACTORY_MERGE_QUEUE_WAIT_MINUTES=10 MQ_REFRESH_SEC=10 \
+  "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?)
+rounds=$(cat "$T/hook-del1.count" 2>/dev/null || echo 0)
+marker_epoch=$(_mq_iso_epoch "$(head -n 1 "$SF/state/merge-queue/wake" 2>/dev/null)" 2>/dev/null || echo 0)
+ok "own entry deleted once: the waiter still takes the free lock and reaches DRY_MERGE over several rounds" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && [ \"$rounds\" -ge 4 ]"
+ok "own entry deleted once: the wake is armed once by the real gap and not re-armed while the entry stays missing" "[ \"$marker_epoch\" = \"$jump1\" ] && [ \"\$(grep -c 'merge queue wake after a gap' '$SF/logs/factory.jsonl')\" = 1 ]"
+ok "own entry deleted once: mq_touch left it missing and mq_refresh recreated it with its original readySince and seqAtWait" "jq -e '.readySince==\"2026-01-01T00:00:05Z\" and .seqAtWait==0' '$T/recreated-once.json' >/dev/null 2>&1"
+
+echo "--- integration: an own entry deleted every round for four rounds does not re-arm the wake"
+reset_state
+claim_at ENG-1 review
+jq '.awaitingSince="2026-01-01T00:00:05Z"' "$SF/state/claims/test-app/ENG-1/state.json" > "$T/c" && mv "$T/c" "$SF/state/claims/test-app/ENG-1/state.json"
+mkdir -p "$SF/state/merge-queue"
+live_other_entry test-app-4 4 "2026-01-01T00:00:00Z" pass clean waiting
+T0=$(date -u +%s)
+printf '%s\n' "$T0" > "$T/fake-clock"
+jump1=$(( T0 + 320 ))
+rm -f "$T/hook-del2.count"
+cat > "$T/hook-del2" <<EOS
+#!/bin/bash
+n=\$(cat "$T/hook-del2.count" 2>/dev/null || echo 0)
+n=\$((n+1))
+printf '%s\n' "\$n" > "$T/hook-del2.count"
+rm -f "$SF/state/merge-queue/test-app-5.json"
+if [ "\$n" = 1 ]; then
+  printf '%s\n' "$jump1" > "$T/fake-clock"
+else
+  now=\$(cat "$T/fake-clock")
+  printf '%s\n' "\$((now + 25))" > "$T/fake-clock"
+fi
+EOS
+chmod +x "$T/hook-del2"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
+rc=$(PATH="$T/fakebin:$PATH" FAKE_CLOCK_FILE="$T/fake-clock" STUB_SLEEP_HOOK="$T/hook-del2" \
+  GH_TRY_FAST=1 DRY_MERGE=1 FACTORY_MERGE_QUEUE_WAIT_MINUTES=10 MQ_REFRESH_SEC=10 \
+  "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?)
+rounds=$(cat "$T/hook-del2.count" 2>/dev/null || echo 0)
+marker_epoch=$(_mq_iso_epoch "$(head -n 1 "$SF/state/merge-queue/wake" 2>/dev/null)" 2>/dev/null || echo 0)
+ok "own entry deleted every round: the waiter still takes the free lock and reaches DRY_MERGE after at least four rounds missing" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && [ \"$rounds\" -ge 4 ]"
+ok "own entry deleted every round: the wake is armed once by the real gap and not re-armed on every round the entry is missing" "[ \"$marker_epoch\" = \"$jump1\" ] && [ \"\$(grep -c 'merge queue wake after a gap' '$SF/logs/factory.jsonl')\" = 1 ]"
+
 echo "--- integration: only the entry write fails while the marker write works"
 reset_state
 claim_at ENG-1 review

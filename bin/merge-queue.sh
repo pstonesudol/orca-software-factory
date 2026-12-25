@@ -394,7 +394,8 @@ mq_refresh() {
   _mq_write "$id" "$json"
 }
 
-# mq_touch KEY PR: cheap heartbeat for the entry's updatedAt, no forge calls.
+# mq_touch KEY PR: cheap heartbeat for the entry's updatedAt, no forge calls. A missing entry is left alone here, is
+# not a gap for mq_wake_check, and is recreated by mq_refresh.
 mq_touch() {
   local key=$1 pr=$2 id f now json
   id=$(mq_id "$key" "$pr")
