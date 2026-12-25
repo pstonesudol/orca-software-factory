@@ -51,7 +51,7 @@ case "$*" in
     fi
     printf '%s\n' '{"ok":true,"result":{"runs":[]}}'
     ;;
-  "orchestration worker-show --dispatch "*" --json")
+  "orchestration worker-show --dispatch "*" --json --full")
     disp=$4
     if [ -n "${STUB_ORCA_WORKER_MAP:-}" ]; then
       resp=$(printf '%s' "$STUB_ORCA_WORKER_MAP" | jq -c --arg d "$disp" '.[$d] // empty' 2>/dev/null)
@@ -177,7 +177,7 @@ okj "fresh install: recent is empty" '.recent == []' "$T/log/out"
 okj "fresh install: sweeps is five rows with null fields when no automation is listed" '.sweeps | type == "array" and length == 5 and map(.name) == ["intake-sweep","health-sweep","idea-sweep","approval-sweep","score-summary-sweep"] and all(.[]; .enabled == null and .lastRunAt == null and .lastStatus == null)' "$T/log/out"
 okj "fresh install: factory-files source is ok with null message" '.sources | map(select(.name == "factory-files")) | .[0].state == "ok" and .[0].message == null' "$T/log/out"
 okj "fresh install: schemaVersion is 1 and factory has templateCommit" '.schemaVersion == 1 and (.factory.templateCommit | type) == "string" and (.factory.templateCommit | length) > 0' "$T/log/out"
-ok "fresh install: no gh or glab call, only read-only orca reads" "! grep -Eq '^(gh|glab) ' '$STUB_LOG' && ! grep '^orca ' '$STUB_LOG' | grep -Ev '^orca (automations list --json|automations runs --id [A-Za-z0-9_.:-]+ --limit 1 --json|orchestration worker-show --dispatch [A-Za-z0-9_.:-]+ --json)$' | grep -q . && grep -q '^orca automations list --json$' '$STUB_LOG'"
+ok "fresh install: no gh or glab call, only read-only orca reads" "! grep -Eq '^(gh|glab) ' '$STUB_LOG' && ! grep '^orca ' '$STUB_LOG' | grep -Ev '^orca (automations list --json|automations runs --id [A-Za-z0-9_.:-]+ --limit 1 --json|orchestration worker-show --dispatch [A-Za-z0-9_.:-]+ --json --full)$' | grep -q . && grep -q '^orca automations list --json$' '$STUB_LOG'"
 
 echo "--- 2. changes nothing"
 before=$(snapshot "$HOME")
@@ -194,7 +194,7 @@ min_after=$(snapshot "$MINFX")
 ok "minimal install with no claims, logs, tmp or locks exits 0" "[ $RC = 0 ]"
 ok "minimal install snapshot is byte-identical before and after status" "[ '$min_before' = '$min_after' ]"
 ok "minimal install: no file or directory was created" "[ \"\$(find '$MINFX' -mindepth 1 | wc -l | tr -d ' ')\" = 1 ] && [ -f '$MINFX/intake-policy.json' ]"
-ok "minimal install: no gh or glab call, only read-only orca reads" "! grep -Eq '^(gh|glab) ' '$STUB_LOG' && ! grep '^orca ' '$STUB_LOG' | grep -Ev '^orca (automations list --json|automations runs --id [A-Za-z0-9_.:-]+ --limit 1 --json|orchestration worker-show --dispatch [A-Za-z0-9_.:-]+ --json)$' | grep -q . && grep -q '^orca automations list --json$' '$STUB_LOG'"
+ok "minimal install: no gh or glab call, only read-only orca reads" "! grep -Eq '^(gh|glab) ' '$STUB_LOG' && ! grep '^orca ' '$STUB_LOG' | grep -Ev '^orca (automations list --json|automations runs --id [A-Za-z0-9_.:-]+ --limit 1 --json|orchestration worker-show --dispatch [A-Za-z0-9_.:-]+ --json --full)$' | grep -q . && grep -q '^orca automations list --json$' '$STUB_LOG'"
 okj "minimal install: empty claims, ownerQueue and recent with factory-files ok" '.claims == [] and .ownerQueue == [] and .recent == [] and .sources[0].state == "ok"' "$T/log/out"
 
 echo "--- 3 and 4. documented key sets and source rows"
@@ -626,6 +626,88 @@ okj "abandoned worker state gives live false and stuck" '.claims | any(.[]; .iss
 okj "claim with no dispatchId keeps live null and null status" '.claims | any(.[]; .issue == "ENG-506" and .worker.live == null and .status == null and .statusReason == null)' "$T/log/out"
 ok "worker-show workspace path never appears in output" "! grep -Fq '/Users/alice/secret' '$T/log/out'"
 
+echo "--- 20b. handover window"
+new_fx
+mkdir -p "$FX/state/claims/test-app"
+for spec in \
+  "ENG-601:dev:disp-handover-stage" \
+  "ENG-602:dev:disp-handover-completed" \
+  "ENG-605:dev:disp-handover-past" \
+  "ENG-606:dev:disp-handover-heartbeat" \
+  "ENG-607:dev:disp-handover-updated" \
+  "ENG-608:dev:disp-handover-future-60" \
+  "ENG-609:dev:disp-handover-future-5"; do
+  IFS=: read -r key st disp <<< "$spec"
+  case "$key" in
+    ENG-601) stage_at=$(ago_s 30);;
+    ENG-605) stage_at=$(ago_s 3600);;
+    *) stage_at=$(ago_s 300);;
+  esac
+  case "$key" in
+    ENG-606) extra=$(jq -nc --arg hb "$(ago_s 20)" '{heartbeatAt: $hb}');;
+    ENG-607) extra=$(jq -nc --arg up "$(ago_s 20)" '{updatedAt: $up}');;
+    *) extra='{}';;
+  esac
+  jq -nc --arg key "$key" --arg st "$st" --arg t "$stage_at" --arg d "$disp" --argjson extra "$extra" \
+    '{issue: $key, repo: "acme/test-app", stage: $st, stageStartedAt: $t, dispatchId: $d} + $extra' \
+    > "$FX/state/claims/test-app/$key/state.json"
+done
+mkdir -p "$FX/state/claims/test-app/ENG-603" "$FX/state/claims/test-app/ENG-604"
+jq -nc --arg t "$(ago_s 300)" --arg r "$(ago_s 20)" '{issue: "ENG-603", repo: "acme/test-app", stage: "review", reviewRoute: "worker-fallback", reviewRouteAt: $r, stageStartedAt: $t, dispatchId: "disp-handover-route"}' > "$FX/state/claims/test-app/ENG-603/state.json"
+jq -nc --arg t "$(ago_s 300)" --arg r "$(ago_s 200)" '{issue: "ENG-604", repo: "acme/test-app", stage: "review", reviewRoute: "worker-fallback", reviewRouteAt: $r, stageStartedAt: $t, dispatchId: "disp-handover-old"}' > "$FX/state/claims/test-app/ENG-604/state.json"
+COMPLETED_MS=$(jq -n --arg t "$(ago_s 20)" '$t | sub("Z$"; ".123Z")')
+FUTURE_60=$(epoch_to_iso $((NOW_EPOCH + 60)))
+FUTURE_5=$(epoch_to_iso $((NOW_EPOCH + 5)))
+WMAP=$(jq -nc \
+  --arg completed_ms "$COMPLETED_MS" \
+  --arg old_completed "$(ago_s 250)" \
+  --arg past_completed "$(ago_s 20)" \
+  --arg future60 "$FUTURE_60" \
+  --arg future5 "$FUTURE_5" \
+  '{
+    "disp-handover-stage": {ok: true, result: {stage: "settled"}},
+    "disp-handover-completed": {ok: true, result: {
+      dispatch: {id: "disp-handover-completed", status: "completed", completedAt: $completed_ms},
+      worker: {state: "succeeded", stage: "settled"},
+      projection: {stage: {detail: "settled"}}
+    }},
+    "disp-handover-route": {ok: true, result: {stage: "settled"}},
+    "disp-handover-old": {ok: true, result: {
+      dispatch: {completedAt: $old_completed},
+      worker: {state: "succeeded", stage: "settled"},
+      projection: {stage: {detail: "settled"}}
+    }},
+    "disp-handover-past": {ok: true, result: {
+      dispatch: {completedAt: $past_completed},
+      worker: {state: "succeeded", stage: "settled"},
+      projection: {stage: {detail: "settled"}}
+    }},
+    "disp-handover-heartbeat": {ok: true, result: {stage: "settled"}},
+    "disp-handover-updated": {ok: true, result: {stage: "settled"}},
+    "disp-handover-future-60": {ok: true, result: {
+      dispatch: {completedAt: $future60},
+      worker: {state: "succeeded", stage: "settled"},
+      projection: {stage: {detail: "settled"}}
+    }},
+    "disp-handover-future-5": {ok: true, result: {
+      dispatch: {completedAt: $future5},
+      worker: {state: "succeeded", stage: "settled"},
+      projection: {stage: {detail: "settled"}}
+    }}
+  }')
+STUB_ORCA_WORKER_MAP="$WMAP" run_sf "$FX"
+ok "handover window fixture exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+check_shape "handover window" "$T/log/out"
+okj "recent stage change with settled worker gives working and handover reason" '.claims | any(.[]; .issue == "ENG-601" and .status == "working" and .statusReason == "handing over to the next worker" and .worker.live == false and .needsOwner == false)' "$T/log/out"
+okj "old stage with worker completed 20 seconds ago (milliseconds) gives working and handover reason" '.claims | any(.[]; .issue == "ENG-602" and .status == "working" and .statusReason == "handing over to the next worker" and .worker.live == false and .needsOwner == false)' "$T/log/out"
+okj "old stage with recent reviewRouteAt on worker-fallback gives working and handover reason" '.claims | any(.[]; .issue == "ENG-603" and .status == "working" and .statusReason == "handing over to the next worker" and .worker.live == false and .needsOwner == false)' "$T/log/out"
+okj "all three change times older than 120 seconds gives stuck" '.claims | any(.[]; .issue == "ENG-604" and .status == "stuck" and .statusReason == "worker stage with no live worker")' "$T/log/out"
+okj "recent handover past the stage time limit gives stuck at once" '.claims | any(.[]; .issue == "ENG-605" and .status == "stuck" and .statusReason == "worker stage with no live worker")' "$T/log/out"
+okj "recent heartbeatAt alone with an old stage gives stuck" '.claims | any(.[]; .issue == "ENG-606" and .status == "stuck" and .statusReason == "worker stage with no live worker")' "$T/log/out"
+okj "recent updatedAt alone with an old stage gives stuck" '.claims | any(.[]; .issue == "ENG-607" and .status == "stuck" and .statusReason == "worker stage with no live worker")' "$T/log/out"
+okj "completedAt 60 seconds in the future is ignored and gives stuck" '.claims | any(.[]; .issue == "ENG-608" and .status == "stuck" and .statusReason == "worker stage with no live worker")' "$T/log/out"
+okj "completedAt 5 seconds in the future counts as now and gives working with handover reason" '.claims | any(.[]; .issue == "ENG-609" and .status == "working" and .statusReason == "handing over to the next worker")' "$T/log/out"
+
 echo "--- 21. Orca closed or missing"
 new_fx
 mkdir -p "$FX/state/claims/test-app/ENG-510"
@@ -768,7 +850,7 @@ STUB_ORCA_AUTOMATIONS="$AUTOS_RO" STUB_ORCA_RUNS_MAP="$RUNS_RO" STUB_ORCA_WORKER
 after_home=$(snapshot "$HOME")
 after_ro=$(snapshot "$FX")
 ok "read only Orca run exits 0" "[ $RC = 0 ]"
-ok "read only Orca run calls all three read-only subcommands" "grep -q '^orca automations list --json$' '$STUB_LOG' && grep -q '^orca orchestration worker-show --dispatch disp-610 --json$' '$STUB_LOG' && grep -q '^orca automations runs --id ro-auto --limit 1 --json$' '$STUB_LOG'"
+ok "read only Orca run calls all three read-only subcommands" "grep -q '^orca automations list --json$' '$STUB_LOG' && grep -q '^orca orchestration worker-show --dispatch disp-610 --json --full$' '$STUB_LOG' && grep -q '^orca automations runs --id ro-auto --limit 1 --json$' '$STUB_LOG'"
 ok "HOME snapshot is byte-identical across an Orca-reading status run" "[ '$before_home' = '$after_home' ]"
 ok "fixture snapshot is byte-identical across an Orca-reading status run" "[ '$before_ro' = '$after_ro' ]"
 SCRATCH="$T/scratchdir"
@@ -787,7 +869,7 @@ done
 : > "$STUB_LOG"
 run_sf "$FX"
 ok "lookup cap fixture exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
-ok "lookup cap issues at most 40 worker-show calls" "[ \"\$(grep -c '^orca orchestration worker-show --dispatch ' '$STUB_LOG')\" = 40 ]"
+ok "lookup cap issues at most 40 worker-show calls" "[ \"\$(grep -c '^orca orchestration worker-show --dispatch .* --json --full$' '$STUB_LOG')\" = 40 ]"
 okj "lookup cap: 40 claims live true and 20 keep live null with all 60 present" '(.claims | length) == 60 and ([.claims[] | select(.worker.live == true)] | length) == 40 and ([.claims[] | select(.worker.live == null)] | length) == 20' "$T/log/out"
 okj "lookup cap: orca source stays ok" '.sources | map(select(.name == "orca")) | .[0].state == "ok"' "$T/log/out"
 

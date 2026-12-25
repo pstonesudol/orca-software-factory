@@ -57,7 +57,7 @@ case "$*" in
   "automations runs --id "*" --limit 1 --json")
     printf '%s\n' '{"ok":true,"result":{"runs":[]}}'
     ;;
-  "orchestration worker-show --dispatch "*" --json")
+  "orchestration worker-show --dispatch "*" --json --full")
     printf '%s\n' '{"ok":true,"result":{"stage":"running"}}'
     ;;
   "linear issue "*" --json")
