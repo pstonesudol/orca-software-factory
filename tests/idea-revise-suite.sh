@@ -174,6 +174,7 @@ comments=$(jq --argjson c "$comments" --argjson r "$prev_rev" '
     {body:"<!-- factory-idea-project:v1 -->\nOld project plan\n```json\n{\"project\":{\"name\":\"Old\"}}\n```\nAuthored by AI",createdAt:"2026-01-01T00:00:02Z",user:{id:"u-owner"}}
   ]' <<< '[]')
 mk_ticket ENG-1 '["spec-ready","needs-revision"]' "$comments"
+# shellcheck disable=SC2034 # used inside the eval'd assertion below
 out=$("$B/idea-revise.sh" ENG-1)
 ok "idea-revise prints round 2 with one owner comment and plan ok" "printf '%s' \"\$out\" | jq -e '.k == \"ENG-1\" and .round == 2 and .comments == 1 and .plan == \"ok\"' >/dev/null"
 rev="$SF/tmp/ENG-1-revision.md"
@@ -236,6 +237,7 @@ mkdir -p "$SF/state/claims/app/ENG-20"
 echo '{"kind":"idea","issue":"ENG-20","stage":"idea-criteria","dispatchId":"disp-live","owner":"factory-lead"}' > "$SF/state/claims/app/ENG-20/state.json"
 : > "$T/calls"
 "$B/idea-revise-post.sh" ENG-20 2 "$T/post-spec.md" "$T/post-split.md" "$T/post-changes.md" "$plan_file" >/dev/null
+# shellcheck disable=SC2034 # used inside the eval'd assertions below
 body=$(jq -r '.result.comments[-1].body' "$T/ENG-20")
 ok "one revision comment was added and earlier comments were kept" "[ \$(jq '.result.comments|length' '$T/ENG-20') = $((before_count + 1)) ] && jq -e '.result.comments[0].body | contains(\"Old spec text\")' '$T/ENG-20' >/dev/null"
 ok "the revision comment has the marker, heading, changes, spec, checklist, plan fence and signature in order" "grep -q '^<!-- factory-idea-revision:v1 round=2 plan=ok -->' <<< \"\$body\" && grep -q '^## Revised spec (round 2)\$' <<< \"\$body\" && grep -q '^### What changed\$' <<< \"\$body\" && grep -q '^- Renamed the second ticket' <<< \"\$body\" && grep -q 'visitor sees a broken - page' <<< \"\$body\" && grep -q '^### Proposed split\$' <<< \"\$body\" && grep -q '^- \[ \] Publish the results (size: M)' <<< \"\$body\" && grep -q '^\`\`\`json\$' <<< \"\$body\" && grep -q '\"name\":\"New App\"' <<< \"\$body\" && grep -q '^Authored by AI\$' <<< \"\$body\""
