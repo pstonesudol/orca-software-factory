@@ -160,4 +160,4 @@ Review `~/.orca/software-factory/prompts/create-automations.sh`, then run its co
 
 ## 8. If something goes wrong
 
-Set `"enabled": false` in the policy: every sweep then only reports. Claims live in `state/claims/<KEY>/`; `bin/claimctl.sh active` lists them and `bin/claimctl.sh release <KEY> <STAGE>` releases one. Logs are in `logs/factory.jsonl`.
+Set `"enabled": false` in the policy: every sweep then only reports. Claims live in `state/claims/<KEY>/`; `bin/claimctl.sh` lists and releases them. Logs are in `logs/factory.jsonl`.
