@@ -11,7 +11,7 @@ Everything the factory knows lives in one policy file, one playbook, a few shell
 It ran end to end for the first time on 2026-12-01: one test ticket and then real tickets, all merged by the factory.
 `docs/role-usage-notes.md` covers the whole first day (six small tickets); the other figures in this guide come from different windows of the same early use.
 
-See [Meet the bots](../README.md#meet-the-bots) in the README for what each bot does and how work moves between them; this guide keeps the model settings and the detailed rules.
+See [Meet the bots](../README.md#meet-the-bots) in the README for what each bot does, how work moves between them and a diagram of who does what; this guide keeps the model settings and the detailed rules.
 
 ## Worker runs and cost
 
@@ -108,6 +108,10 @@ See [guide/multi-project.md](guide/multi-project.md#adding-another-linear-projec
 ## Intake pause and one-command update
 
 See [guide/installer.md](guide/installer.md#intake-pause-and-one-command-update).
+
+## Troubleshooting
+
+See [guide/troubleshooting.md](guide/troubleshooting.md#troubleshooting).
 
 ## Caveats
 

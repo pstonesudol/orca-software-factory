@@ -398,7 +398,8 @@ mkdir -p "$STAGE/setup" "$STAGE/bin" || fail_install "could not stage setup and 
 cp "$HERE/setup/init.sh" "$STAGE/setup/init.sh" || fail_install "missing setup/init.sh in template checkout"
 cp "$HERE/setup/lib-version.sh" "$STAGE/setup/lib-version.sh" || fail_install "missing setup/lib-version.sh in template checkout"
 cp "$HERE/setup/lib-running.sh" "$STAGE/setup/lib-running.sh" || fail_install "missing setup/lib-running.sh in template checkout"
-# These three helpers are only needed to execute the staged setup/init.sh. SF_UPGRADE_ALLOW keeps them out of the
+cp "$HERE/setup/lib-secret.sh" "$STAGE/setup/lib-secret.sh" || fail_install "missing setup/lib-secret.sh in template checkout"
+# These four helpers are only needed to execute the staged setup/init.sh. SF_UPGRADE_ALLOW keeps them out of the
 # upgrade file set unless they are part of the chosen fix.
 for f in forge.sh forge-github.sh forge-gitlab.sh; do
   cp "$HERE/bin/$f" "$STAGE/bin/$f" || fail_install "missing bin/$f in template checkout"
