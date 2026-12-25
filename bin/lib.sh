@@ -194,12 +194,14 @@ worker_live() { # DISPATCH -> 0 if worker is still running
 }
 # start_mark_probe KEY: resolve a claim's startInProgress mark against Orca. Sets
 # SF_START_PROBE to live, none or unreadable, SF_START_PROBE_DISPATCH to the live
-# dispatch found in the claim's worktree, and SF_START_PROBE_MARK to 1 when the claim
-# carried a usable mark. Never exits.
+# dispatch found in the claim's worktree, SF_START_PROBE_STAGE to the stage the mark names
+# (the stage to adopt a live worker under, read here so every caller shares one place that
+# reads it), and SF_START_PROBE_MARK to 1 when the claim carried a usable mark. Never exits.
 start_mark_probe() { # KEY
-  local key=$1 f w at out rc res verdict disp
+  local key=$1 f w at st out rc res verdict disp
   SF_START_PROBE=none
   SF_START_PROBE_DISPATCH=""
+  SF_START_PROBE_STAGE=""
   SF_START_PROBE_MARK=0
   f="$(claim_dir "$key")/state.json"
   [ -f "$f" ] || return 0
@@ -207,6 +209,14 @@ start_mark_probe() { # KEY
   at=$(jq -r 'if (.startInProgress | type) == "object" and (.startInProgress.at | type) == "string" then .startInProgress.at else "" end' "$f" 2>/dev/null) || at=""
   [ -n "$w" ] && [ -n "$at" ] || return 0
   SF_START_PROBE_MARK=1
+  st=$(jq -r 'if (.startInProgress | type) == "object" and (.startInProgress.stage | type) == "string" and (.startInProgress.stage != "") then .startInProgress.stage else "" end' "$f" 2>/dev/null) || st=""
+  if [ -z "$st" ]; then
+    # No stage name to adopt a live worker under: treat exactly like an unreadable probe
+    # (start nothing, keep the mark) instead of guessing from the claim's own stage.
+    SF_START_PROBE=unreadable
+    return 0
+  fi
+  SF_START_PROBE_STAGE=$st
   # Unset the caller chat session for this one read so Orca returns every Run instead of
   # only the Run bound to the calling terminal; a narrowed list can hide the worker.
   out=$(env -u ORCA_AGENT_SESSION_ID orca orchestration worker-list --terminal-state active --json --limit 100 2>/dev/null); rc=$?

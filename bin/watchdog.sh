@@ -52,12 +52,13 @@ worker_gate() { # K F STAGE IDLE_AGE DRY
     start_mark_probe "$K"
     if [ "$SF_START_PROBE" = live ]; then
       D=$SF_START_PROBE_DISPATCH
+      MARK_STAGE=$SF_START_PROBE_STAGE
       if [ "$DRY" = 1 ]; then
-        echo "WOULD adopt $K: live dispatch $D for stage $S start in progress"
+        echo "WOULD adopt $K: live dispatch $D for stage $MARK_STAGE start in progress"
       else
-        "$SF/bin/claimctl.sh" set-stage "$K" "$S" "$D" >/dev/null 2>&1 || true
-        log "$K" watchdog "adopted live dispatch $D for stage $S start in progress"
-        echo "adopted $K: live dispatch $D for stage $S start in progress"
+        "$SF/bin/claimctl.sh" set-stage "$K" "$MARK_STAGE" "$D" >/dev/null 2>&1 || true
+        log "$K" watchdog "adopted live dispatch $D for stage $MARK_STAGE start in progress"
+        echo "adopted $K: live dispatch $D for stage $MARK_STAGE start in progress"
       fi
       PROBED=1
     fi

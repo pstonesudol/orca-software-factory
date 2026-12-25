@@ -44,6 +44,9 @@ case "$*" in
     printf '{"labels":%s}\n' "$(jq -Rn '[inputs]' < "$lf")"
     exit 0;;
   *"--json headRefOid"*) printf '{"headSha":"%s"}\n' "${STUB_HEAD_SHA:-def456}"; exit 0;;
+  *"--json statusCheckRollup"*)
+    [ "${STUB_CHECKS_FAIL:-0}" = 1 ] && exit 1
+    printf '%s\n' "${STUB_CHECKS_JSON:-[]}"; exit 0;;
   "pr diff"*) echo "${STUB_DIFF_TEXT:-diff --git a b}"; exit 0;;
   "api repos/"*"/compare/"*) exit 1;;
   "api repos/"*"/issues/"*"/comments"*)
@@ -1406,6 +1409,104 @@ ok "fix start exit 6: charges no attempt" "jq -e '.attempts==0' '$F' >/dev/null"
 ok "fix start exit 6: parks the released claim at stage fix with onHold true and keeps the release reason" "jq -e '.stage==\"fix\" and .onHold==true and .factoryReleaseReason==\"stage review made no progress\"' '$F' >/dev/null"
 ok "fix start exit 6: reports the review round limit and logs no failure" "grep -q 'review round limit reached for PR 5' '$SFT/logs/factory.jsonl' && ! grep -qi 'failed' '$T/log/out' && ! grep -qi 'failed' '$SFT/logs/factory.jsonl'"
 
+echo "--- DEV-658 (F2b): failing required checks are a fixable blocker only at stage fix"
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"fail"},{"name":"test","state":"pass"}]' run)
+ok "F2b: failing checks start one fix worker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ]"
+ok "F2b: the blocker file names the failed check" "grep -q 'failing required checks: build' '$SFT/tmp/ENG-1-fix.md'"
+ok "F2b: the attempt is charged" "jq -e '.attempts==1' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-658 (F2): failing checks stay ignored at every other stage"
+claim ci-wait 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' run)
+ok "F2 other stage: failing checks start no worker and are not reported as a blocker" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'report ENG-1 PR 5: no fixable blocker' '$T/log/out'"
+
+echo "--- DEV-658 (F2c): checks still running at stage fix wait and say so"
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$F" "$T/f2c.before"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' run)
+ok "F2c: waits on CI and says so, changes nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'waiting on CI' '$T/log/out' && cmp -s '$F' '$T/f2c.before'"
+
+echo "--- DEV-658 (F2e): checks that cannot be read are skipped with a reason, changing nothing"
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$F" "$T/f2e.before"
+rc=$(STUB_CHECKS_FAIL=1 run)
+ok "F2e: checks unreadable: skip with a reason and change nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'skip ENG-1 PR 5: could not read the required checks' '$T/log/out' && cmp -s '$F' '$T/f2e.before'"
+
+echo "--- DEV-658 (F2d): no blocker, checks passed, approved for the current head: continues the merge queue"
+claim fix 0
+H40=$(printf 'a%.0s' {1..40})
+jq --arg h "$H40" '.reviewApproved=true | .reviewPostedHead=$h' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA="$H40" run)
+ok "F2d approved: continues the merge queue and starts no worker" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'continued merge queue for ENG-1 PR 5' '$T/log/out'"
+ok "F2d approved: charges an attempt the way bin/recover.sh does for an approved review" "jq -e '.attempts==1 and .stage==\"fix\"' '$F' >/dev/null"
+sleep 0.3
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-658 (F2d): no blocker, checks passed, no approval for the current head: starts a review worker"
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' run)
+ok "F2d no approval: starts a review worker and moves the claim to stage review" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"review\"' '$F' >/dev/null"
+ok "F2d no approval: the fix attempt is not charged" "jq -e '.attempts==0' '$F' >/dev/null"
+
+echo "--- DEV-658 (F2 b and d): recover.sh followed by remediate.sh starts exactly one worker"
+# recover.sh's own PR list and Linear reads need a shape remediate.sh's stub gh/orca do not return
+# (headSha and a bare ticket state object), so recover.sh runs with a second, minimal stub directory
+# just for this one call; remediate.sh runs right after with this file's normal stubs.
+mkdir -p "$T/recstub"
+cat > "$T/recstub/gh" <<'EOS'
+#!/bin/bash
+echo "recgh $*" >> "$STUB_LOG"
+case "$*" in
+  "auth status") echo "Logged in"; exit 0;;
+  "pr list "*) printf '[{"number":5,"state":"open","title":"fix: recover","headSha":"deadbeef"}]\n'; exit 0;;
+esac
+exit 0
+EOS
+cat > "$T/recstub/orca" <<'EOS'
+#!/bin/bash
+echo "recorca $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Fix the thing that needs fixing","labels":[],"state":{"name":"In Progress"}}}}';;
+esac
+exit 0
+EOS
+chmod +x "$T/recstub/gh" "$T/recstub/orca"
+run_recover_then_remediate() { # expects CHECKS_JSON set by the caller
+  claim fix 0
+  NOW=$(date -u +%FT%TZ)
+  jq --arg n "$NOW" '.stageStartedAt=$n | .updatedAt=$n | .startedAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  rm -f "$STUB_LINEAR_LABELS_FILE"
+  prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+  reset_env
+  # shellcheck disable=SC2034 # REC_OUT is read by the eval'd ok() assertions below
+  REC_OUT=$(PATH="$T/recstub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin" GH_TRY_FAST=1 "$SFT/bin/recover.sh" 2>&1)
+  rc=$(STUB_CHECKS_JSON="$CHECKS_JSON" run)
+}
+CHECKS_JSON='[{"name":"build","state":"fail"}]'
+run_recover_then_remediate
+ok "F2b via recover+remediate: recover.sh hands stage fix to bin/remediate.sh and starts no worker" "printf '%s\n' \"\$REC_OUT\" | grep -q 'PR 5 is owned by bin/remediate.sh' && ! printf '%s\n' \"\$REC_OUT\" | grep -q '^orca orchestration worker-start '"
+ok "F2b via recover+remediate: remediate.sh then starts exactly one worker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ]"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+CHECKS_JSON='[{"name":"build","state":"pass"}]'
+run_recover_then_remediate
+ok "F2d via recover+remediate: recover.sh hands stage fix to bin/remediate.sh and starts no worker" "printf '%s\n' \"\$REC_OUT\" | grep -q 'PR 5 is owned by bin/remediate.sh' && ! printf '%s\n' \"\$REC_OUT\" | grep -q '^orca orchestration worker-start '"
+ok "F2d via recover+remediate: remediate.sh then starts exactly one worker (the review worker)" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"review\"' '$F' >/dev/null"
+
 echo "--- DEV-658: a killed fix start with a live worker is adopted on the next sweep"
 WT="$HOME/orca/workspaces/test-app/eng-1-work"
 rem_row() { # WORKSPACE LIVENESS DISPATCH
@@ -1457,6 +1558,21 @@ cp "$F" "$T/rem-fix-unreadable.before"
 rc=$(STUB_UNRESOLVED_THREADS=1 STUB_WORKER_LIST_RAW='not json' run)
 ok "unreadable sweep 2: no worker-start, claim unchanged, mark kept, pr-5 lock released" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && cmp -s '$F' '$T/rem-fix-unreadable.before' && jq -e '.stage==\"fix\" and .attempts==0 and .startInProgress.worktree==\"$WT\" and (has(\"dispatchId\")|not)' '$F' >/dev/null && ! '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1"
 ok "unreadable sweep 2: no worker_start event and one skip line printed and logged" "! grep -q '\"event\":\"worker_start\"' '$SFT/logs/factory.jsonl' && [ \$(grep -c '^skip ENG-1 PR 5: start in progress and Orca could not be read; starting nothing$' '$T/log/out') = 1 ] && [ \$(grep -c 'start in progress for PR 5 and Orca could not be read; starting nothing' '$SFT/logs/factory.jsonl') = 1 ]"
+
+echo "--- DEV-658: a mark stage that differs from the claim stage is adopted under the mark's stage"
+for mstage in review ci-wait; do
+  rem_sweep1_signal TERM "$mstage"
+  ok "$mstage mismatch setup: sweep 1 keeps the claim at $mstage with a fix mark, no dispatch" "jq -e --arg s \"$mstage\" '.stage==\$s and .attempts==0 and .startInProgress.stage==\"fix\" and .startInProgress.worktree==\"$WT\" and (has(\"dispatchId\")|not)' '$F' >/dev/null"
+  rc=$(STUB_UNRESOLVED_THREADS=1 STUB_WORKER_LIST="$(rem_list "[$(rem_row "repo-id::${WT}" live "disp-mismatch-$mstage")]")" run)
+  ok "$mstage mismatch live sweep 2: adopts under stage fix, not $mstage, charges no attempt and starts nothing" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and .dispatchId==\"disp-mismatch-$mstage\" and .attempts==0 and (has(\"startInProgress\")|not)' '$F' >/dev/null && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+  ok "$mstage mismatch live sweep 2: the adopt line names stage fix" "grep -q \"adopted dispatch disp-mismatch-$mstage for stage fix start in progress\" '$T/log/out'"
+  "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+  rem_sweep1_signal TERM "$mstage"
+  rc=$(STUB_UNRESOLVED_THREADS=1 STUB_WORKER_LIST="$(rem_list '[]')" run)
+  ok "$mstage mismatch none sweep 2: starts exactly one fix worker and clears the mark" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .attempts==1 and .dispatchId==\"disp-1\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+  "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+done
 
 echo "--- DEV-658: a previously released claim is not restored on the adopt and unreadable paths"
 rem_sweep1_signal TERM released "stage review made no progress"

@@ -1,9 +1,14 @@
 #!/bin/bash
 # remediate.sh [--dry]   Deterministic pull request remediation. Walks the open factory/<KEY> pull requests of the
 # current project and, for each one whose only blocker is fixable (an unresolved review thread, a conflict with the
-# base branch, a changes-requested review from someone other than the factory account, or a stale factory review or
-# owner approval after a head change) and that has no live worker and no pr-<N> lock, starts one pr-maintenance fix
-# worker under the pr-<N> lock. The start counts one round against limits.maxRemediationAttempts. Blocker detection is
+# base branch, a changes-requested review from someone other than the factory account, a stale factory review or
+# owner approval after a head change, or, at stage fix only, failing required checks) and that has no live worker
+# and no pr-<N> lock, starts one pr-maintenance fix worker under the pr-<N> lock. At stage fix with no live worker
+# and no blocker at all, a claim whose checks are still pending waits and says so; one whose checks passed had its
+# fix already finished with nobody moving it on, so it continues the merge queue (an approval recorded for the
+# current head) or starts a review worker (no such approval), the same way bin/recover.sh does for those cases.
+# Failing checks stay ignored at every other stage, as today. The start counts one round against
+# limits.maxRemediationAttempts. Blocker detection is
 # read-only (clear-approval.sh --dry); the real review/approval clear runs only after the round cap and pr-<N> lock are
 # settled, and a clear persists staleReviewPending so a later sweep (for example after approvals.sh already ran the
 # clear) still sees the stale blocker; it is cleared only once the PR head moves past the head and PR recorded at
@@ -466,8 +471,7 @@ while [ "$i" -lt "$COUNT" ]; do
   start_mark_probe "$K"
   case "$SF_START_PROBE" in
     live)
-      ADOPT_STAGE=$STAGE
-      [ "$ADOPT_STAGE" = released ] && ADOPT_STAGE=fix
+      ADOPT_STAGE=$SF_START_PROBE_STAGE
       if [ "$DRY" = 1 ]; then
         echo "WOULD adopt $K PR $PR at $ADOPT_STAGE: live dispatch $SF_START_PROBE_DISPATCH found for a start in progress"
         unlock_claim; continue
@@ -648,8 +652,110 @@ while [ "$i" -lt "$COUNT" ]; do
     BLOCKERS+=("a stale factory review or owner approval after a head change")
     STALE_INVOLVED=1
   fi
+  # Failing required checks are a fixable blocker only at stage fix with no live worker (every other
+  # stage still leaves CI failures alone, as today: bin/recover.sh and the ci_failed event own them there).
+  CHECKS_FAILED_NAMES=""
+  CHECKS_RUNNING_COUNT=0
+  CHECKS_READ_FAILED=0
+  if [ "$STAGE" = fix ]; then
+    CHECKS_RAW=$(retry cr_checks "$REPO_GH" "$PR" 2>/dev/null); CHECKS_RC=$?
+    if [ "$CHECKS_RC" -eq 3 ]; then
+      CHECKS_FAILED_NAMES="the pipeline ended with no required check able to make progress"
+    elif [ "$CHECKS_RC" -ne 0 ] || ! printf '%s' "$CHECKS_RAW" | jq -e 'type=="array"' >/dev/null 2>&1; then
+      CHECKS_READ_FAILED=1
+    else
+      CHECKS_FAILED_NAMES=$(printf '%s' "$CHECKS_RAW" | jq -r '[.[] | select((.state // "") == "fail") | (.name // "unnamed check")] | join(", ")' 2>/dev/null) || CHECKS_READ_FAILED=1
+      if [ "$CHECKS_READ_FAILED" = 0 ]; then
+        CHECKS_RUNNING_COUNT=$(printf '%s' "$CHECKS_RAW" | jq '[.[] | select((.state // "") == "pending")] | length' 2>/dev/null) || CHECKS_READ_FAILED=1
+        [[ "$CHECKS_RUNNING_COUNT" =~ ^[0-9]+$ ]] || CHECKS_READ_FAILED=1
+      fi
+    fi
+    if [ "$CHECKS_READ_FAILED" = 1 ]; then
+      echo "skip $K PR $PR: could not read the required checks"
+      log "$K" remediate "could not read the required checks of PR $PR, skipping"
+      unlock_claim; continue
+    fi
+    [ -n "$CHECKS_FAILED_NAMES" ] && BLOCKERS+=("failing required checks: $CHECKS_FAILED_NAMES")
+  fi
   if [ "${#BLOCKERS[@]}" -eq 0 ]; then
-    echo "report $K PR $PR: no fixable blocker"; unlock_claim; continue
+    if [ "$STAGE" != fix ]; then
+      echo "report $K PR $PR: no fixable blocker"; unlock_claim; continue
+    fi
+    if [ "$CHECKS_RUNNING_COUNT" -gt 0 ]; then
+      echo "skip $K PR $PR: waiting on CI ($CHECKS_RUNNING_COUNT checks running), no fixable blocker"
+      log "$K" remediate "stage fix: waiting on CI for PR $PR ($CHECKS_RUNNING_COUNT checks running), no fixable blocker"
+      unlock_claim; continue
+    fi
+    # No blocker and checks passed: the fix already finished but nobody moved the claim on. If the
+    # recorded review approval is for the current head, continue the merge queue the way bin/recover.sh
+    # does for an approved review; otherwise move the claim to stage review and start one the way
+    # bin/recover.sh already relaunches a review worker.
+    if "$SF/bin/lock.sh" show "pr-$PR" >/dev/null 2>&1; then
+      echo "report $K PR $PR: the pr-$PR lock is held"; unlock_claim; continue
+    fi
+    CUR_HEAD=$(retry cr_view "$REPO_GH" "$PR" headSha 2>/dev/null | jq -r '.headSha // empty' 2>/dev/null)
+    if [ -z "$CUR_HEAD" ]; then
+      echo "skip $K PR $PR: could not read the PR head"
+      log "$K" remediate "could not read the head of PR $PR to decide the next step after a finished fix, skipping"
+      unlock_claim; continue
+    fi
+    RPHEAD=$(jq -r '.reviewPostedHead // empty' "$F")
+    if [ "$(jq -r '.reviewApproved // false' "$F")" = true ] && [ -n "$RPHEAD" ] && [ "$RPHEAD" = "$CUR_HEAD" ]; then
+      if [ "$DRY" = 1 ]; then
+        echo "WOULD continue the merge queue for $K: PR $PR has no fixable blocker and is approved for the current head"
+        unlock_claim; continue
+      fi
+      jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+      unlock_claim
+      nohup "$SF/bin/merge.sh" "$K" "$PR" "$PT (#$PR)" > "$SF/logs/merge-$K.log" 2>&1 &
+      log "$K" remediate "stage fix finished with no blocker and the review approved for the current head; continuing the merge queue for PR $PR (log logs/merge-$K.log)"
+      echo "continued merge queue for $K PR $PR: review already approved for the current head"
+      continue
+    fi
+    if [ "$DRY" = 1 ]; then
+      echo "WOULD move $K to stage review: PR $PR has no fixable blocker and no approval for the current head"
+      unlock_claim; continue
+    fi
+    if ! read_capacity; then
+      echo "skip $K PR $PR: cannot read global implementation capacity"
+      log "$K" remediate "skip: cannot read global implementation capacity for PR $PR"
+      unlock_claim; continue
+    fi
+    if [ "$CAP_ACTIVE" -gt "$CAP_MAX" ]; then
+      echo "skip $K: over global implementation cap ($CAP_ACTIVE active, limit $CAP_MAX)"
+      log "$K" remediate "skip: over global implementation cap for PR $PR"
+      unlock_claim; continue
+    fi
+    REVIEW_ROLE=$(stage_role review)
+    REVIEW_MODEL=$(jq -r --arg r "$REVIEW_ROLE" '.models[$r][0]' "$POL")
+    unlock_claim
+    "$SF/bin/run.sh" "$K" review "$REVIEW_MODEL"; RRC=$?
+    if [ "$RRC" = 5 ]; then
+      echo "skip $K PR $PR: stage review busy (per-ticket claim lock held); retry next sweep"
+      continue
+    fi
+    if [ "$RRC" = 6 ]; then
+      echo "skip $K PR $PR: stage review at the review round limit (owner question open); retry after bin/findings.sh resume $K"
+      continue
+    fi
+    if start_rc_unknown "$RRC"; then
+      if [ "$RRC" = 7 ]; then
+        echo "skip $K PR $PR: stage review start result unknown (worker may be running); leaving the claim active for the next sweep"
+        log "$K" remediate "review start result unknown for PR $PR after a finished fix; leaving the claim active"
+      else
+        echo "skip $K PR $PR: stage review start result unknown (killed by signal, exit $RRC; worker may be running); leaving the claim active for the next sweep"
+        log "$K" remediate "review start result unknown for PR $PR after a finished fix (killed by signal, exit $RRC; worker may be running); leaving the claim active"
+      fi
+      continue
+    fi
+    if [ "$RRC" != 0 ]; then
+      echo "failed to start a review worker for $K PR $PR after a finished fix"
+      log "$K" remediate "failed to start a review worker for PR $PR after a finished fix"
+      continue
+    fi
+    log "$K" remediate "stage fix finished with no blocker and no current approval; moved to stage review for PR $PR"
+    echo "moved $K to stage review: PR $PR fix finished with no blocker"
+    continue
   fi
   BLOCKER_DESC=$(IFS='; '; echo "${BLOCKERS[*]}")
   ATTEMPTS=$(( $(jq -r '.attempts // 0' "$F") + PENDING_ATTEMPTS ))

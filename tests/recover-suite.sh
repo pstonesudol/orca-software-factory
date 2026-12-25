@@ -662,7 +662,7 @@ rm -rf "$SFT/state/claims/test-app/ENG-1"
 F="$SFT/state/claims/test-app/ENG-1/state.json"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_PR_STATE=open "$SFT/bin/recover.sh" > "$T/log/recover-fix-open" 2>&1; rc=$?
-ok "fix with an open PR prints and logs the handoff to bin/remediate.sh" "[ $rc = 0 ] && grep -q 'skip ENG-1: stage fix, PR 5 is owned by bin/remediate.sh (it rebuilds the blocker file and restarts the fix worker)' '$T/log/recover-fix-open' && grep -q 'stage fix, PR 5 handed to bin/remediate.sh' '$SFT/logs/factory.jsonl'"
+ok "fix with an open PR prints and logs the handoff to bin/remediate.sh" "[ $rc = 0 ] && grep -q 'skip ENG-1: stage fix, PR 5 is owned by bin/remediate.sh (it decides the next step' '$T/log/recover-fix-open' && grep -q 'stage fix, PR 5 handed to bin/remediate.sh (it decides the next step)' '$SFT/logs/factory.jsonl'"
 ok "fix handoff starts no worker, reruns no merge and charges no attempt" "! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && ! grep -q 'merge.sh' '$STUB_LOG' && jq -e '.stage==\"fix\" and .attempts==0 and (has(\"dispatchId\")|not)' '$F' >/dev/null"
 ok "fix with an open PR never reports unknown stage fix" "! grep -q 'unknown stage fix' '$T/log/recover-fix-open'"
 
@@ -840,6 +840,81 @@ for outcome in live unreadable none; do
   ok "$outcome --dry: prints the WOULD line, leaves the claim byte-for-byte unchanged and starts nothing" "[ $rc = 0 ] && grep -qF '$expected' '$T/log/dry-$outcome' && cmp -s '$F' '$T/dry-$outcome.before' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && [ ! -s '$SFT/logs/factory.jsonl' ]"
 done
 
+echo "--- DEV-658: a mark stage that differs from the claim stage is adopted under the mark's stage"
+recover_mismatch_signal() { # SIGNAL CLAIM_STAGE MARK_STAGE
+  local sig=$1 cstage=$2 mstage=$3
+  rm -rf "$SFT/state/claims/test-app/ENG-1"
+  "$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+  "$SFT/bin/claimctl.sh" set-stage ENG-1 "$cstage"
+  mkdir -p "$WT"
+  cp "$SFT/bin/run.sh" "$T/run.sh.real"
+  cat > "$SFT/bin/run.sh" <<EOS
+#!/bin/bash
+. "\$(dirname "\$0")/lib.sh"
+W=\$(worktree_of "\$1")
+"\$SF/bin/claimctl.sh" set-json "\$1" startInProgress "\$(jq -nc --arg s "$mstage" --arg w "\$W" --arg at "\$(date -u +%FT%TZ)" --arg by "run-\$1-\$\$" '{stage:\$s,worktree:\$w,at:\$at,by:\$by}')"
+orca orchestration worker-start --worktree "path:\$W" --spec-file /dev/null --for exit --timeout-ms 1800000 --json >/dev/null
+kill -$sig \$\$
+EOS
+  chmod +x "$SFT/bin/run.sh"
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  "$SFT/bin/run.sh" ENG-1 "$mstage" stub/a >/dev/null 2>&1 || true
+  cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+}
+recover_mismatch_signal TERM dev qa
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+ok "mismatch setup: claim stays at dev with a qa mark and no dispatch" "jq -e '.stage==\"dev\" and .startInProgress.stage==\"qa\" and .startInProgress.worktree==\"$WT\" and (has(\"dispatchId\")|not)' '$F' >/dev/null"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-mismatch-live)]")"
+export STUB_WORKER_LIST
+"$SFT/bin/recover.sh" > "$T/log/mismatch-live" 2>&1; rc=$?
+unset STUB_WORKER_LIST
+ok "mismatch live: adopts under stage qa, not dev, charges no attempt and starts nothing" "[ $rc = 0 ] && jq -e '.stage==\"qa\" and .dispatchId==\"disp-mismatch-live\" and .attempts==0 and (has(\"startInProgress\")|not)' '$F' >/dev/null && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+ok "mismatch live: the adopt line names stage qa" "grep -q 'adopted dispatch disp-mismatch-live for stage qa start in progress' '$T/log/mismatch-live'"
+
+recover_mismatch_signal TERM dev qa
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(marker_list '[]')"
+export STUB_WORKER_LIST
+"$SFT/bin/recover.sh" > "$T/log/mismatch-none" 2>&1; rc=$?
+unset STUB_WORKER_LIST
+ok "mismatch none: relaunches the marked stage qa, not the claim's dev, with one worker-start" "[ $rc = 0 ] && grep -q '^resumed ENG-1 at qa' '$T/log/mismatch-none' && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"qa\" and .attempts==1 and .dispatchId==\"disp-1\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+
+echo "--- DEV-658 (F3): recover.sh probes the mark before acting on a merge stage or a closed pull request"
+seed_merge_marked() { # CLAIM_STAGE MARK_STAGE
+  rm -rf "$SFT/state/claims/test-app/ENG-1"
+  "$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+  "$SFT/bin/claimctl.sh" set-stage ENG-1 "$1"
+  mkdir -p "$WT"
+  "$SFT/bin/claimctl.sh" set-json ENG-1 startInProgress "$(jq -nc --arg s "$2" --arg w "$WT" --arg at "2026-12-25T17:00:00Z" --arg by run-ENG-1-1 '{stage:$s,worktree:$w,at:$at,by:$by}')"
+}
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+seed_merge_marked ci-wait fix
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-merge-live)]")"
+export STUB_WORKER_LIST
+STUB_PR_STATE=open "$SFT/bin/recover.sh" > "$T/log/f3-merge-live" 2>&1; rc=$?
+unset STUB_WORKER_LIST
+ok "F3 merge stage (ci-wait) with a live mark: adopts under fix, no merge rerun" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and .dispatchId==\"disp-merge-live\" and (has(\"startInProgress\")|not)' '$F' >/dev/null && ! grep -q 'restarted merge' '$T/log/f3-merge-live' && ! grep -q 'merge.sh' '$STUB_LOG'"
+
+seed_merge_marked ci-wait fix
+cp "$F" "$T/f3-merge-unreadable.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST_RAW='not json'
+export STUB_WORKER_LIST_RAW
+STUB_PR_STATE=open "$SFT/bin/recover.sh" > "$T/log/f3-merge-unreadable" 2>&1; rc=$?
+unset STUB_WORKER_LIST_RAW
+ok "F3 merge stage (ci-wait) with an unreadable mark: no merge rerun, claim unchanged" "[ $rc = 0 ] && cmp -s '$F' '$T/f3-merge-unreadable.before' && ! grep -q 'restarted merge' '$T/log/f3-merge-unreadable' && ! grep -q 'merge.sh' '$STUB_LOG'"
+
+seed_merge_marked fix fix
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-closed-live)]")"
+export STUB_WORKER_LIST
+STUB_PR_STATE=closed "$SFT/bin/recover.sh" > "$T/log/f3-closed-live" 2>&1; rc=$?
+unset STUB_WORKER_LIST
+ok "F3 a closed pull request with a live mark: adopts, never reset" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and .dispatchId==\"disp-closed-live\" and (has(\"startInProgress\")|not) and (has(\"releasedAt\")|not)' '$F' >/dev/null && ! grep -q 'reset ENG-1' '$T/log/f3-closed-live' && ! grep -q '^orca linear status set' '$STUB_LOG'"
+
 echo "--- DEV-658: direct start_mark_probe verdicts"
 direct_probe() {
   ( cd "$SFT/bin" && bash -c '. ./lib.sh; start_mark_probe ENG-1; printf "%s|%s" "$SF_START_PROBE" "$SF_START_PROBE_DISPATCH"' )
@@ -864,6 +939,10 @@ ok "probe mark without at: none with no Orca call" "[ \"\$out\" = 'none|' ] && [
 : > "$STUB_LOG"
 out=$(direct_probe)
 ok "probe mark without worktree: none with no Orca call" "[ \"\$out\" = 'none|' ] && [ ! -s '$STUB_LOG' ]"
+"$SFT/bin/claimctl.sh" set-json ENG-1 startInProgress "$(jq -nc --arg w "$WT" --arg at "2026-12-25T17:00:00Z" '{worktree:$w,at:$at}')"
+: > "$STUB_LOG"
+out=$(direct_probe)
+ok "probe mark without a usable stage: unreadable with no Orca call" "[ \"\$out\" = 'unreadable|' ] && [ ! -s '$STUB_LOG' ]"
 
 seed_marked "$WT" dev
 : > "$STUB_LOG"
