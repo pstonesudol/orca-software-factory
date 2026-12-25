@@ -355,6 +355,22 @@ ok "unit: mq_order breaks a forced tie by pr" "[ \"\$ordered\" = 'test-app-3 tes
 ok "unit: mq_order fails for a missing entry" "! mq_order test-app-999 >/dev/null 2>&1"
 printf 'not json\n' > "$QDIR/test-app-99.json"
 ok "unit: mq_order fails for an unparsable entry" "! mq_order test-app-99 >/dev/null 2>&1"
+
+qreset
+entry test-app-10 10 "2026-01-01T00:00:00Z" pass clean 0
+printf 'not json\n' > "$QDIR/test-app-11.json"
+ok "unit: mq_next skips a malformed waiting entry next to a good one" "[ \"\$(mq_next)\" = test-app-10 ]"
+ok "unit: _mq_order_ready skips a malformed entry that passed the listing" "[ \"\$(_mq_order_ready test-app-10 test-app-11 | tr '\n' ' ')\" = 'test-app-10 ' ]"
+ok "unit: _mq_order_ready skips an entry removed during the read" "[ \"\$(_mq_order_ready test-app-10 test-app-gone | tr '\n' ' ')\" = 'test-app-10 ' ]"
+
+qreset
+entry test-app-1 1 "2026-01-01T00:00:05Z" pass clean 3
+entry test-app-2 2 "not-a-time" fail clean 0
+turn 1 test-app-20 20 "2026-01-01T00:00:06Z"
+turn 2 test-app-21 21 "2026-01-01T00:00:07Z"
+turn 3 test-app-22 22 "2026-01-01T00:00:08Z"
+ok "unit: an unusable readySince still counts later turns as pass-overs and is forced after the limit" "[ \"\$(mq_pass_overs test-app-2)\" = 3 ] && [ \"\$(mq_order test-app-1 test-app-2 | head -n 1)\" = test-app-2 ] && [ \"\$(mq_next)\" = test-app-2 ]"
+
 qreset
 
 lreset() { rm -rf "$SF/state/locks/merge-queue"; }

@@ -410,7 +410,6 @@ mq_pass_overs() {
   [[ "$at" =~ ^[0-9]+$ ]] || at=0
   ready=$(jq -r 'if (.readySince|type)=="string" then .readySince else "" end' "$f" 2>/dev/null) || ready=""
   if [ -n "$ready" ]; then ready=$(_mq_norm_time "$ready") || ready=""; fi
-  [ -n "$ready" ] || ready="9999-12-31T23:59:59Z"
   pr=$(jq -r 'if (.pr|type)=="number" then .pr else ((.pr|tostring|tonumber?) // 0) end' "$f" 2>/dev/null) || pr=0
   [[ "$pr" =~ ^[0-9]+$ ]] || pr=0
   [ -f "$tf" ] || { printf '0\n'; return 0; }
@@ -455,7 +454,7 @@ mq_order() {
                    elif .testState=="pass" and .mergeState=="behind" then 2
                    else 3 end),
           _passOvers: $overs,
-          _ready: ((if (.readySince|type)=="string" and (.readySince|test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) then .readySince else "9999-12-31T23:59:59Z" end)),
+          _ready: ((if (.readySince|type)=="string" and length>0 then .readySince else "9999-12-31T23:59:59Z" end)),
           _pr: ((.pr // 999999999) | (if type=="number" then . else (tostring|tonumber? // 999999999) end))
         }
       end
@@ -472,11 +471,36 @@ mq_order() {
   '
 }
 
+# _mq_order_ready ID...: like mq_order, but skips any entry that cannot be read or parsed, for example
+# one that disappeared between listing and ordering. Prints the readable ids in mq_order order.
+_mq_order_ready() {
+  local id ids=("$@") kept=() ordered dropped
+  while [ ${#ids[@]} -gt 0 ]; do
+    if ordered=$(mq_order "${ids[@]}" 2>/dev/null); then
+      printf '%s\n' "$ordered"
+      return 0
+    fi
+    kept=()
+    dropped=0
+    for id in "${ids[@]}"; do
+      if mq_order "$id" >/dev/null 2>&1; then
+        kept+=("$id")
+      else
+        dropped=1
+      fi
+    done
+    [ "$dropped" = 1 ] || return 1
+    ids=("${kept[@]}")
+  done
+  return 0
+}
+
 # mq_next: print the id of the live waiting entry that should try the merge-queue lock next: the first
-# line of mq_order over the live waiting entry ids. There is no jump: once a pull request holds the
+# line of mq_order over the live waiting entry ids, skipping an entry that cannot be read or parsed so
+# one damaged or vanished entry never stalls the rest. There is no jump: once a pull request holds the
 # lock, nobody goes ahead of it until it releases the lock or the existing stale-lock takeover applies.
 mq_next() {
-  local dir f id ids=() ordered first max_overs
+  local dir f id ids=() ordered max_overs
   max_overs=${MQ_MAX_PASS_OVERS:-}
   if ! [[ "$max_overs" =~ ^[1-9][0-9]*$ ]]; then
     mq_max_pass_overs >/dev/null
@@ -487,13 +511,12 @@ mq_next() {
     _mq_live "$f" || continue
     id=${f##*/}
     id=${id%.json}
-    if jq -e '.status == "waiting"' "$f" >/dev/null 2>&1; then
+    if jq -e 'type == "object" and .status == "waiting"' "$f" >/dev/null 2>&1; then
       ids+=("$id")
     fi
   done
   [ ${#ids[@]} -gt 0 ] || return 0
-  ordered=$(mq_order "${ids[@]}" 2>/dev/null) || return 0
+  ordered=$(_mq_order_ready "${ids[@]}" 2>/dev/null) || return 0
   [ -n "$ordered" ] || return 0
-  first=${ordered%%$'\n'*}
-  printf '%s\n' "$first"
+  printf '%s\n' "${ordered%%$'\n'*}"
 }
