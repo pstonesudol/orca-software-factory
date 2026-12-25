@@ -714,6 +714,35 @@ okj "completedAt 60 seconds in the future is ignored and gives stuck" '.claims |
 okj "completedAt 5 seconds in the future counts as now and gives working with handover reason" '.claims | any(.[]; .issue == "ENG-609" and .status == "working" and .statusReason == "handing over to the next worker")' "$T/log/out"
 okj "unknown worker state with a recent stage change keeps null status, not the handover reason" '.claims | any(.[]; .issue == "ENG-611" and .worker.live == null and .status == null and .statusReason == null)' "$T/log/out"
 
+echo "--- 20c. worker response shape guards"
+new_fx
+mkdir -p "$FX/state/claims/test-app"
+for spec in \
+  "ENG-612:disp-guard-result" \
+  "ENG-613:disp-guard-worker" \
+  "ENG-614:disp-guard-projection" \
+  "ENG-615:disp-guard-projstage"; do
+  IFS=: read -r key disp <<< "$spec"
+  mkdir -p "$FX/state/claims/test-app/$key"
+  jq -nc --arg key "$key" --arg t "$(ago 5)" --arg d "$disp" \
+    '{issue: $key, repo: "acme/test-app", stage: "dev", stageStartedAt: $t, dispatchId: $d}' \
+    > "$FX/state/claims/test-app/$key/state.json"
+done
+WMAP_GUARDS=$(jq -nc '{
+  "disp-guard-result": {ok: true, result: "not-an-object"},
+  "disp-guard-worker": {ok: true, result: {worker: "not-an-object"}},
+  "disp-guard-projection": {ok: true, result: {projection: "not-an-object"}},
+  "disp-guard-projstage": {ok: true, result: {projection: {stage: "not-an-object"}}}
+}')
+STUB_ORCA_WORKER_MAP="$WMAP_GUARDS" run_sf "$FX"
+ok "worker shape guards fixture exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+check_shape "worker shape guards" "$T/log/out"
+okj "ok:true with a non-object result gives live true and working" '.claims | any(.[]; .issue == "ENG-612" and .worker.live == true and .status == "working" and .statusReason == "worker live")' "$T/log/out"
+okj "ok:true with a non-object result.worker gives live true and working" '.claims | any(.[]; .issue == "ENG-613" and .worker.live == true and .status == "working" and .statusReason == "worker live")' "$T/log/out"
+okj "ok:true with a non-object result.projection gives live true and working" '.claims | any(.[]; .issue == "ENG-614" and .worker.live == true and .status == "working" and .statusReason == "worker live")' "$T/log/out"
+okj "ok:true with a non-object result.projection.stage gives live true and working" '.claims | any(.[]; .issue == "ENG-615" and .worker.live == true and .status == "working" and .statusReason == "worker live")' "$T/log/out"
+okj "non-object worker shapes keep the orca source ok" '.sources | map(select(.name == "orca")) | .[0].state == "ok" and .[0].message == null' "$T/log/out"
+
 echo "--- 21. Orca closed or missing"
 new_fx
 mkdir -p "$FX/state/claims/test-app/ENG-510"

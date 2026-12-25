@@ -357,14 +357,18 @@ for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do
               | (if ($t0 | endswith("Z")) then $t0 else ($t0 + "Z") end) as $t
               | if ($t | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) then $t else null end
             end;
+          def obj: if type == "object" then . else {} end;
           if type != "object" then {live: "bad", completedAt: null}
           else
-            (.result.worker.state // .result.state // null) as $state
-            | (.result.worker.stage // .result.stage // null) as $stage
-            | (.result.projection.stage.detail // .result.stage // null) as $detail
+            (.result | obj) as $res
+            | ($res.worker | obj) as $worker
+            | ($res.projection | obj) as $projection
+            | ($worker.state // $res.state // null) as $state
+            | ($worker.stage // $res.stage // null) as $stage
+            | (($projection.stage | obj).detail // $res.stage // null) as $detail
             | if .ok == true then
                 {live: (if (($state | state_settled) or ($stage | stage_settled) or ($detail | stage_settled)) then "false" else "true" end),
-                 completedAt: ((.result.dispatch.completedAt // null) | norm_completed)}
+                 completedAt: ((($res.dispatch | obj).completedAt // null) | norm_completed)}
               elif .ok == false and (.error | type) == "object" and .error.code == "dispatch_not_found" then
                 {live: "false", completedAt: null}
               else {live: "bad", completedAt: null} end
