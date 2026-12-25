@@ -10,7 +10,10 @@
 # only adds the Linear ticket label), but still wakes the sweep on its own so the unfinished notification is retried.
 # A factory-parked needs-human pull request wakes only for blockers bin/remediate.sh acts on (conflict, unresolved
 # threads, changes-requested review or stale review/approval), not for being behind, an unknown merge state or failing
-# CI alone, and not for an old head. A pending factory label removal still wakes the sweep.
+# CI alone, and not for an old head. A factory-parked claim whose ticket is Done or Canceled stays quiet for a blocker
+# too, using the same terminal-state check as the pending label removal path. A pending factory label removal still
+# wakes the sweep, and a pending Linear ticket label removal wakes the sweep before a needs-human pull request label
+# check can skip the pull request, without treating that as permission to remove the pull request label or start a worker.
 # A security label is always ignored, and a needs-human pull request with no claim directory or without the factory
 # proof still does not wake the sweep.
 # The hold conditions bin/remediate.sh reports for a factory-parked claim keep the precheck quiet on every path that
@@ -167,7 +170,7 @@ factory_parked_held() { # KEY CS NUM -> 0 when bin/remediate.sh would only repor
   jq -e '(.stage // "") == "released" and ((.factoryReleaseReason // "") != "")' "$cs" >/dev/null 2>&1 || return 1
   if [ "$(jq -r '.onHold // false' "$cs" 2>/dev/null)" = true ]; then return 0; fi
   if [ "$(jq -r '(. as $s | (($s.heldQuestions // []) | type) == "array" and (($s.heldQuestions // []) | length) > 0 and (($s.heldAnswer // "") == ""))' "$cs" 2>/dev/null)" = true ]; then return 0; fi
-  pending_pr=$(jq -r --arg num "$num" '((.factoryLabelRemovalPrPending // false) == true) and ((((.factoryLabelRemovalPr // "") | tostring) as $p | (($p | test("^[0-9]+$")) | not) or ($p == $num)))' "$cs" 2>/dev/null) || pending_pr=false
+  pending_pr=$(jq -r --arg num "$num" '((.factoryLabelRemovalPrPending // false) == true) and (((((.factoryLabelRemovalPr // "") | tostring) as $p | (($p | test("^[0-9]+$")) | not) or ($p == $num))) or ((.factoryLabelRemovalPrs // []) | if type == "array" then any(.[]; (tostring) == $num) else false end))' "$cs" 2>/dev/null) || pending_pr=false
   owner_asked=$(jq -r '.ownerAskedAt // empty' "$cs" 2>/dev/null)
   check_pending_pr_target "$key" "$cs" "$num"
   [ "$TARGET_PR_HELD" = 1 ] && return 0
@@ -182,6 +185,11 @@ factory_parked_held() { # KEY CS NUM -> 0 when bin/remediate.sh would only repor
   ensure_ticket_labels "$key"
   [ "$TICKET_LABELS_OK" = 1 ] || return 0
   if printf '%s\n' "$TICKET_LABELS" | grep -qx 'security'; then return 0; fi
+  # A Done or Canceled ticket is left for cleanup/finish by bin/remediate.sh, so a factory-parked claim must not wake
+  # every sweep for a blocker either. An empty or unreadable state falls through unchanged.
+  case "$TICKET_STATE" in
+    Done|Canceled) return 0;;
+  esac
   # An owner ask is a hold only while the ticket still carries needs-human; once the owner removes it the claim is
   # handed back and a fixable blocker wakes the sweep again. A pending pull request label removal still wins.
   if [ -n "$owner_asked" ] && [ "$pending_pr" != true ] \
@@ -266,25 +274,39 @@ while IFS= read -r FACTORY_PROJECT; do
           and ((((.factoryReleaseReason // "") != "")
                 and ((.ownerAskedAt // "") == ""))
             or ((.factoryLabelRemovalPrPending == true)
-                and ((((.factoryLabelRemovalPr // "") | tostring) as $p
-                      | (($p | test("^[0-9]+$")) | not) or ($p == $num)))))
+                and (((((.factoryLabelRemovalPr // "") | tostring) as $p
+                      | (($p | test("^[0-9]+$")) | not) or ($p == $num)))
+                  or ((.factoryLabelRemovalPrs // []) | if type == "array" then any(.[]; (tostring) == $num) else false end))))
       ' "$CS" 2>/dev/null) || FACTORY_LABEL=false
       if [ "$FACTORY_LABEL" != true ]; then
-        OWNER_NOTIFY_PENDING=$(jq -r '
+        # A pending Linear ticket label removal wakes the sweep even when the pull request label check would skip
+        # this needs-human pull request, as long as the same gates bin/remediate.sh applies allow the retry. The
+        # PENDING_LABEL_REMOVAL block below then applies its own target, security and terminal-state gates, so this
+        # is never permission to remove the pull request label or start a worker.
+        PENDING_TICKET_ONLY=$(jq -r '
           . as $s
-          | ((.stage // "") != "done" and (.stage // "") != "claimed" and (.stage // "") != "triage"
-              and (.stage // "") != "architect" and (.stage // "") != "spec" and (.stage // "") != "dev"
-              and (.stage // "") != "qa")
-            and ((.ownerAskLabelPending // false) == true
-              or (.ownerAskCommentPending // false) == true)
+          | ((.factoryLabelRemovalTicketPending // false) == true)
             and (.onHold != true)
             and ((.ownerAskedAt // "") == "")
-            and (((($s.heldQuestions // []) | type) == "array"
-                  and (($s.heldQuestions // []) | length) > 0
-                  and (($s.heldAnswer // "") == "")) | not)
-        ' "$CS" 2>/dev/null) || OWNER_NOTIFY_PENDING=false
-        if [ "$OWNER_NOTIFY_PENDING" = true ]; then exit 0; fi
-        i=$((i+1)); continue
+            and (((((.heldQuestions // []) | type) == "array") and (((.heldQuestions // []) | length) > 0) and ((.heldAnswer // "") == "")) | not)
+        ' "$CS" 2>/dev/null) || PENDING_TICKET_ONLY=false
+        if [ "$PENDING_TICKET_ONLY" != true ]; then
+          OWNER_NOTIFY_PENDING=$(jq -r '
+            . as $s
+            | ((.stage // "") != "done" and (.stage // "") != "claimed" and (.stage // "") != "triage"
+                and (.stage // "") != "architect" and (.stage // "") != "spec" and (.stage // "") != "dev"
+                and (.stage // "") != "qa")
+              and ((.ownerAskLabelPending // false) == true
+                or (.ownerAskCommentPending // false) == true)
+              and (.onHold != true)
+              and ((.ownerAskedAt // "") == "")
+              and (((($s.heldQuestions // []) | type) == "array"
+                    and (($s.heldQuestions // []) | length) > 0
+                    and (($s.heldAnswer // "") == "")) | not)
+          ' "$CS" 2>/dev/null) || OWNER_NOTIFY_PENDING=false
+          if [ "$OWNER_NOTIFY_PENDING" = true ]; then exit 0; fi
+          i=$((i+1)); continue
+        fi
       fi
     fi
     if [ -n "$CS" ]; then
@@ -302,8 +324,9 @@ while IFS= read -r FACTORY_PROJECT; do
           and (((.factoryLabelRemovalTicketPending // false) == true
                 and ((.ownerAskedAt // "") == ""))
             or ((.factoryLabelRemovalPrPending // false) == true
-                and ((((.factoryLabelRemovalPr // "") | tostring) as $p
-                      | (($p | test("^[0-9]+$")) | not) or ($p == $num)))))
+                and (((((.factoryLabelRemovalPr // "") | tostring) as $p
+                      | (($p | test("^[0-9]+$")) | not) or ($p == $num)))
+                  or ((.factoryLabelRemovalPrs // []) | if type == "array" then any(.[]; (tostring) == $num) else false end))))
       ' "$CS" 2>/dev/null) || PENDING_LABEL_REMOVAL=false
       if [ "$PENDING_LABEL_REMOVAL" = true ]; then
         # Match bin/remediate.sh: the removal target's own labels are checked first, then the Linear ticket labels.

@@ -592,11 +592,13 @@ open_prs "$(factory_pr '[]' clean)"
 run STUB_LINEAR_LABELS_JSON='[{"name":"needs-human"}]'
 ok "a pending ticket label removal does not wake after an owner ask" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
 
+# A pending Linear ticket label removal wakes the sweep even when the pull request carries an owner needs-human label
+# and no factory release marker, before the pull request label check can skip it.
 defaults; claims_reset
 claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalTicketPending":true}'
 open_prs "$(factory_pr '["needs-human"]' clean)"
 run STUB_THREADS=1
-ok "a ticket pending label removal does not vouch for a needs-human pull request label" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
+ok "a pending ticket label removal wakes the sweep before a needs-human pull request label skip" "[ $rc = 0 ] && [ ! -s '$T/err' ] && ! grep -q 'graphql' '$STUB_LOG' && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
 
 defaults; claims_reset
 claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalTicketPending":true,"heldQuestions":["Which billing plan should apply?"]}'
@@ -696,6 +698,56 @@ claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factory
 open_prs "$(factory_pr '["needs-human"]' clean)"
 run STUB_THREADS=1 STUB_LINEAR_LABELS_JSON='[]'
 ok "a factory-parked claim without a hold still wakes for an unresolved thread" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-1 --json' '$STUB_LOG' && grep -q 'graphql' '$STUB_LOG'"
+
+# A factory-parked claim whose ticket is Done or Canceled stays quiet for a blocker too, like the pending removal path,
+# while an open ticket still wakes and an unreadable state keeps the post-PR-108 quiet behaviour.
+for state in Done Canceled; do
+  defaults; claims_reset
+  claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress"}'
+  open_prs "$(factory_pr '["needs-human"]' clean)"
+  run STUB_THREADS=1 STUB_LINEAR_RAW='{"result":{"issue":{"identifier":"ENG-1","labels":[],"state":{"name":"'"$state"'"}}}}'
+  ok "a $state ticket keeps a factory-parked needs-human pull request quiet on an unresolved thread" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-1 --json' '$STUB_LOG' && grep -q 'graphql' '$STUB_LOG'"
+done
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress"}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_THREADS=1 STUB_LINEAR_RAW='{"result":{"issue":{"identifier":"ENG-1","labels":[],"state":{"name":"In Progress"}}}}'
+ok "an In Progress ticket still wakes a factory-parked needs-human pull request on an unresolved thread" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-1 --json' '$STUB_LOG' && grep -q 'graphql' '$STUB_LOG'"
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress"}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_THREADS=1 STUB_LINEAR_FAIL=1
+ok "an unreadable ticket state keeps a factory-parked needs-human pull request quiet on an unresolved thread" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-1 --json' '$STUB_LOG' && grep -q 'graphql' '$STUB_LOG'"
+
+# A pending Linear ticket label removal wakes the sweep before a needs-human pull request label check skips the pull
+# request, while owner hold gates and a Done ticket keep it quiet.
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalTicketPending":true}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_THREADS=1
+ok "a pending ticket label removal wakes the sweep on a needs-human pull request without the factory marker" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-1 --json' '$STUB_LOG' && ! grep -q 'graphql' '$STUB_LOG'"
+ok "the precheck removes no label and starts no worker for the pending ticket label removal" "! grep -q 'linear label remove' '$STUB_LOG' && ! grep -q 'worker-start' '$STUB_LOG'"
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalTicketPending":true,"ownerAskedAt":"2020-01-01T00:00:00Z"}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_THREADS=1
+ok "a pending ticket label removal with ownerAskedAt stays quiet on a needs-human pull request" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalTicketPending":true,"onHold":true}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_THREADS=1
+ok "a pending ticket label removal with onHold stays quiet on a needs-human pull request" "[ $rc = 1 ] && [ ! -s '$T/err' ] && ! grep -q 'statusCheckRollup' '$STUB_LOG'"
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalTicketPending":true}'
+open_prs "$(factory_pr '["needs-human"]' clean)"
+run STUB_THREADS=1 STUB_LINEAR_RAW='{"result":{"issue":{"identifier":"ENG-1","labels":[],"state":{"name":"Done"}}}}'
+ok "a pending ticket label removal with a Done ticket stays quiet on a needs-human pull request" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'orca linear issue ENG-1 --json' '$STUB_LOG'"
+
+defaults; claims_reset
+claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryLabelRemovalPrPending":true,"factoryLabelRemovalPr":5,"factoryLabelRemovalPrs":[5,7]}'
+open_prs "$(factory_pr '[]' clean)"
+run
+ok "a pending pull request label removal set naming this pull request wakes the sweep" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
 
 defaults; claims_reset
 claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"released","factoryReleaseReason":"stage fix made no progress"}'
