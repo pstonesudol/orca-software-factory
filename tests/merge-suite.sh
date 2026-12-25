@@ -479,6 +479,12 @@ case "$*" in
   *"--json number,title,"*) echo '{"headBranch":"factory/ENG-1","headSha":"abc123","files":[]}'; exit 0;;
   *"--json statusCheckRollup"*)
     CC=$(cat "$STUB_CHECKS_COUNTER" 2>/dev/null || echo 0); CC=$((CC+1)); echo "$CC" > "$STUB_CHECKS_COUNTER"
+    if [ -n "${STUB_CHECKS_QUEUED_POLLS:-}" ] && [ "$CC" -le "$STUB_CHECKS_QUEUED_POLLS" ]; then
+      echo '[{"name":"build","state":"pending","queued":true},{"name":"test","state":"pending","queued":true}]'; exit 0
+    fi
+    if [ -n "${STUB_CHECKS_AFTER_QUEUED_JSON:-}" ] && [ -n "${STUB_CHECKS_QUEUED_POLLS:-}" ] && [ "$CC" -gt "$STUB_CHECKS_QUEUED_POLLS" ]; then
+      echo "$STUB_CHECKS_AFTER_QUEUED_JSON"; exit 0
+    fi
     if [ -n "${STUB_CHECKS_RED_AFTER:-}" ] && [ "$CC" -gt "$STUB_CHECKS_RED_AFTER" ]; then
       echo '[{"name":"build","state":"fail"},{"name":"test","state":"pass"}]'; exit 0
     fi
@@ -1714,6 +1720,46 @@ set_check_policy '^(build|test)' 4
 brief=$(checks_brief_for '^(build|test)' '[{"name":"build","state":"pass"}]')
 ok "unit: checks_brief reports the shortfall count when names are not literal" "printf '%s\\n' \"\$brief\" | grep -q '1 of 4 required checks reported'"
 
+echo "--- DEV-606: queued runs, checks_queued_wait and ci_total_wait_minutes"
+set_check_policy '^(lint|tests)$' 2
+QUEUED_ONLY='[{"name":"lint","state":"pending","queued":true},{"name":"tests","state":"pass"}]'
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+lines=$(checks_lines '^(lint|tests)$' "$QUEUED_ONLY")
+ok "unit: a name whose only run is queued prints queued" "printf '%s\\n' \"\$lines\" | grep -qxF \$'queued\tlint'"
+rc=0; checks_green '^(lint|tests)$' "$QUEUED_ONLY" || rc=$?
+ok "unit: a queued required check is not green" "[ $rc -ne 0 ]"
+QUEUED_AND_RUNNING='[{"name":"lint","state":"pending","queued":true},{"name":"lint","state":"pending"},{"name":"tests","state":"pass"}]'
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+lines=$(checks_lines '^(lint|tests)$' "$QUEUED_AND_RUNNING")
+ok "unit: a name with a queued run and a running run prints pending" "printf '%s\\n' \"\$lines\" | grep -qxF \$'pending\tlint'"
+rc=0; checks_green '^(lint|tests)$' "$QUEUED_AND_RUNNING" || rc=$?
+ok "unit: a queued run next to a running run is not green" "[ $rc -ne 0 ]"
+NO_QUEUED_FIELD='[{"name":"lint","state":"pending"},{"name":"tests","state":"pass"}]'
+# shellcheck disable=SC2034 # referenced by the ok assertion below
+lines=$(checks_lines '^(lint|tests)$' "$NO_QUEUED_FIELD")
+ok "unit: a fixture with no queued field keeps printing pending" "printf '%s\\n' \"\$lines\" | grep -qxF \$'pending\tlint'"
+rc=0; checks_green '^(lint|tests)$' "$NO_QUEUED_FIELD" || rc=$?
+ok "unit: a pending run without a queued field is not green" "[ $rc -ne 0 ]"
+queued_wait() { bash -c '. "$1/bin/lib.sh"; checks_queued_wait "$2"' _ "$SF" "$1"; }
+rc=0; queued_wait $'queued\tlint\nqueued\ttests' || rc=$?
+ok "unit: checks_queued_wait is true when every unfinished check is queued" "[ $rc = 0 ]"
+rc=0; queued_wait $'queued\tlint\npending\ttests' || rc=$?
+ok "unit: checks_queued_wait is false for queued plus pending" "[ $rc = 1 ]"
+rc=0; queued_wait $'queued\tlint\nother\ttests' || rc=$?
+ok "unit: checks_queued_wait is false for queued plus other" "[ $rc = 1 ]"
+rc=0; queued_wait $'pass\tlint\npass\ttests' || rc=$?
+ok "unit: checks_queued_wait is false when all checks pass" "[ $rc = 1 ]"
+rc=0; queued_wait '' || rc=$?
+ok "unit: checks_queued_wait is false for empty input" "[ $rc = 1 ]"
+ci_total_for() { jq "$1" "$SF/intake-policy.json" > "$T/ctp.json" && FACTORY_POLICY="$T/ctp.json" bash -c '. "$1/bin/lib.sh"; ci_total_wait_minutes' _ "$SF"; }
+ok "unit: ci_total_wait_minutes falls back to 60 when the setting is missing" "[ \"\$(ci_total_for 'del(.merge.ciTotalWaitMaxMinutes)')\" = 60 ]"
+for bad in 0 12.5 '"x"' null; do
+  ok "unit: ci_total_wait_minutes falls back to 60 for $bad" "[ \"\$(ci_total_for \".merge.ciTotalWaitMaxMinutes=\$bad\")\" = 60 ]"
+done
+ok "unit: ci_total_wait_minutes returns a valid value" "[ \"\$(ci_total_for '.merge.ciTotalWaitMaxMinutes=90')\" = 90 ]"
+ok "unit: ci_total_wait_minutes normalizes a decimal whole number to a plain integer" "[ \"\$(ci_total_for '.merge.ciTotalWaitMaxMinutes=90.0')\" = 90 ]"
+ok "unit: ci_total_wait_minutes normalizes scientific notation to a plain integer" "[ \"\$(ci_total_for '.merge.ciTotalWaitMaxMinutes=1e2')\" = 100 ]"
+
 # End to end through bin/merge.sh: PR 92 shape with the required tests check absent must not park.
 set_check_policy "$LIT_RE" 4
 fresh_claim
@@ -1739,6 +1785,34 @@ set_check_policy '^(lint|tests)$' 2
 START_FINISH_E2E='[{"name":"lint","state":"pass","at":"2026-12-22T10:00:00Z"},{"name":"lint","state":"fail","at":"2026-12-22T10:01:00Z"},{"name":"tests","state":"pass","at":"2026-12-22T10:00:00Z"}]'
 rc=$(GH_TRY_FAST=1 STUB_CHECKS_JSON="$START_FINISH_E2E" run)
 ok "e2e: a newer failure whose predecessor passed later stops with CI failed" "[ $rc != 5 ] && grep -q 'CI failed' '$T/out' && jq -e '.stage!=\"awaiting-approval\"' '$ST' >/dev/null"
+
+echo "--- DEV-606: queued required jobs do not count toward the 40 minute CI timeout"
+set_check_policy '^(build|test)' 2
+jq '.merge.allowBotMerge=false | del(.merge.ciTotalWaitMaxMinutes)' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
+fresh_claim
+rc=$(GH_TRY_FAST=1 FACTORY_CI_POLL_SECONDS=300 STUB_CHECKS_QUEUED_POLLS=10 run)
+ok "e2e: a required job queued past the active budget then passing still parks without CI timeout or NEEDS HUMAN" "[ $rc = 5 ] && ! grep -q 'CI timeout' '$T/out' && ! grep -q 'NEEDS HUMAN' '$T/out' && grep -q 'awaiting approval' '$T/out'"
+fresh_claim
+rc=$(GH_TRY_FAST=1 FACTORY_CI_POLL_SECONDS=300 STUB_CHECKS_JSON='[{"name":"build","state":"pending"},{"name":"test","state":"pass"}]' run)
+ok "e2e: a running required job past the active budget still fails with CI timeout and exit 2" "[ $rc = 2 ] && grep -q 'CI timeout' '$T/out' && grep -q 'build=pending' '$T/out'"
+jq '.merge.ciTotalWaitMaxMinutes=90' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
+fresh_claim
+rc=$(GH_TRY_FAST=1 FACTORY_CI_POLL_SECONDS=300 STUB_CHECKS_QUEUED_POLLS=100 run)
+ok "e2e: a job queued for the whole wait ends at the total limit with the queue timeout message and exit 2" "[ $rc = 2 ] && grep -q 'CI queue timeout after 90 minutes: required jobs never got a machine' '$T/out' && grep -q 'build=queued' '$T/out' && ! grep -q 'CI timeout:' '$T/out'"
+ok "e2e: the queued whole-wait case polled exactly the 90 minute total budget" "[ \"\$(cat '$STUB_CHECKS_COUNTER')\" = 18 ]"
+fresh_claim
+rc=$(GH_TRY_FAST=1 FACTORY_CI_POLL_SECONDS=300 STUB_CHECKS_QUEUED_POLLS=12 STUB_CHECKS_AFTER_QUEUED_JSON='[{"name":"build","state":"pending"},{"name":"test","state":"pass"}]' run)
+ok "e2e: queued then running past the total limit fails with CI timeout, not the queue message" "[ $rc = 2 ] && grep -q 'CI timeout:.*build=pending' '$T/out' && ! grep -q 'queue timeout' '$T/out' && [ \"\$(cat '$STUB_CHECKS_COUNTER')\" = 18 ]"
+fresh_claim
+rc=$(GH_TRY_FAST=1 FACTORY_CI_POLL_SECONDS=300 STUB_CHECKS_QUEUED_POLLS=12 STUB_CHECKS_FAIL_AFTER=12 run)
+ok "e2e: queued polls then a failed read past the total limit do not claim the jobs never got a machine" "[ $rc = 2 ] && grep -q 'CI timeout, last error:' '$T/out' && ! grep -q 'queue timeout' '$T/out'"
+jq 'del(.merge.ciTotalWaitMaxMinutes)' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
+fresh_claim
+rc=$(GH_TRY_FAST=1 FACTORY_CI_POLL_SECONDS=300 STUB_CHECKS_JSON='[{"name":"build","state":"pending","queued":true},{"name":"test","state":"pending","queued":false}]' run)
+ok "e2e: a running job is not sheltered by a queued sibling and hits CI timeout" "[ $rc = 2 ] && grep -q 'CI timeout' '$T/out' && ! grep -q 'queue timeout' '$T/out'"
+fresh_claim
+rc=$(GH_TRY_FAST=1 FACTORY_CI_POLL_SECONDS=300 STUB_CHECKS_QUEUED_POLLS=100 run)
+ok "e2e: with merge.ciTotalWaitMaxMinutes missing the wait ends at the 60 minute default with the new message" "[ $rc = 2 ] && grep -q 'CI queue timeout after 60 minutes: required jobs never got a machine' '$T/out' && [ \"\$(cat '$STUB_CHECKS_COUNTER')\" = 12 ]"
 
 echo "--- DEV-592: merge only the verified commit on GitHub"
 jq '.merge.allowBotMerge=true | .merge.mode="onApproval" | del(.merge.reviewWait) | del(.repositories["Test App"].preMergeStatus, .repositories["Test App"].preMergeStatusLabel) | .repositories["Test App"].checksRe="^(build|test)" | .repositories["Test App"].requiredCheckCount=2' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"

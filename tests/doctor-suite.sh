@@ -82,6 +82,15 @@ jq 'del(.limits.workerSilenceMinutes, .limits.workerHardCapMinutes)' "$SFT/intak
 ok "a policy with neither worker limit validates (exit 0)" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/nolimits584'"
 jq '.limits.workerHardCapMinutes=30' "$SFT/intake-policy.json" > "$T/capwarn.json"; "$V" "$T/capwarn.json" >"$T/log/capwarn" 2>&1; rc=$?
 ok "workerHardCapMinutes at or below stageTimeoutMinutes is a WARN, not a FAIL" "[ $rc = 0 ] && grep -q '^WARN  limits.workerHardCapMinutes should be greater' '$T/log/capwarn' && ! grep -q '^FAIL' '$T/log/capwarn'"
+echo "--- DEV-606: validate-policy.sh checks merge.ciTotalWaitMaxMinutes"
+jq '.merge.ciTotalWaitMaxMinutes=45' "$SFT/intake-policy.json" > "$T/ctw-ok.json"; "$V" "$T/ctw-ok.json" >"$T/log/ctw-ok" 2>&1; rc=$?
+ok "a valid merge.ciTotalWaitMaxMinutes validates" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/ctw-ok' && grep -q '^PASS  merge.ciTotalWaitMaxMinutes' '$T/log/ctw-ok'"
+for bad in 0 '"soon"'; do
+  jq ".merge.ciTotalWaitMaxMinutes=$bad" "$SFT/intake-policy.json" > "$T/ctw-bad.json"; "$V" "$T/ctw-bad.json" >"$T/log/ctw-bad" 2>&1; rc=$?
+  ok "merge.ciTotalWaitMaxMinutes=$bad FAILs validation" "[ $rc = 1 ] && grep -q '^FAIL  merge.ciTotalWaitMaxMinutes' '$T/log/ctw-bad'"
+done
+jq '.merge.ciTotalWaitMaxMinutes=90 | .limits.ciWaitMaxMinutes=30' "$SFT/intake-policy.json" > "$T/ctw-warn.json"; "$V" "$T/ctw-warn.json" >"$T/log/ctw-warn" 2>&1; rc=$?
+ok "merge.ciTotalWaitMaxMinutes above limits.ciWaitMaxMinutes is a WARN, not a FAIL" "[ $rc = 0 ] && grep -q '^WARN  merge.ciTotalWaitMaxMinutes should not exceed limits.ciWaitMaxMinutes' '$T/log/ctw-warn' && ! grep -q '^FAIL' '$T/log/ctw-warn'"
 for sk in '.stages.skip=["triage"]' '.stages.skip=["spec"]' '.stages.skip=["triage","spec"]' '.repositories["Test App"].stages.skip=["spec"]' '.repositories["Test App"].stages.skip=[]'; do
   jq "$sk" "$SFT/intake-policy.json" > "$T/sk.json"; "$V" "$T/sk.json" >"$T/log/sk" 2>&1; rc=$?
   ok "skip setting validates: $sk" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/sk'"
