@@ -235,8 +235,8 @@ for K in $("$SF/bin/claimctl.sh" active); do
   HANDBACK_RC=0
   handback_check "$K" "$F" "$DRY" || HANDBACK_RC=$?
   if [ "$HANDBACK_RC" = 2 ]; then
-    echo "skip $K: could not read the Linear labels of $K"
-    log "$K" recover "could not read the Linear labels of $K, skipping"
+    echo "skip $K: could not read the Linear labels or state of $K"
+    log "$K" recover "could not read the Linear labels or state of $K, skipping"
     unlock_claim; continue
   fi
   # Never relaunch, reset or release a claim whose Linear ticket is already Done or Canceled, and fail closed when its
