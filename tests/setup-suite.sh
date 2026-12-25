@@ -14,6 +14,8 @@ ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1
 
 mkdir -p "$T/home" "$T/stub" "$T/co" "$T/fixtures/labels" "$T/log"
 git init -q -b main "$T/co" && git -C "$T/co" remote add origin https://github.com/acme/test-app.git
+REAL_JQ=$(command -v jq) || { echo "jq is needed for tests" >&2; exit 2; }
+REAL_AWK=$(command -v awk) || { echo "awk is needed for tests" >&2; exit 2; }
 export PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/sbin"
 export STUB_LOG="$T/log/calls"
 export STUB_BOT_JSON="$T/fixtures/bots.json"
@@ -60,6 +62,26 @@ cat > "$T/stub/gh" <<'EOF'
 echo "gitlab stub"
 EOF
 chmod +x "$T/stub/gh"
+cat > "$T/stub/jq" <<EOF
+#!/bin/bash
+if [ -n "\${STUB_JQ_FAIL:-}" ]; then
+  for a in "\$@"; do
+    case "\$a" in *"\$STUB_JQ_FAIL"*) exit 1;; esac
+  done
+fi
+exec "$REAL_JQ" "\$@"
+EOF
+chmod +x "$T/stub/jq"
+cat > "$T/stub/awk" <<EOF
+#!/bin/bash
+if [ -n "\${STUB_AWK_FAIL:-}" ]; then
+  for a in "\$@"; do
+    case "\$a" in *"\$STUB_AWK_FAIL"*) exit 1;; esac
+  done
+fi
+exec "$REAL_AWK" "\$@"
+EOF
+chmod +x "$T/stub/awk"
 
 ALL_LABELS="agent-ready needs-human plan-approval-required aspirational security idea spec-ready approve-split approve-project merge-approval-required auto-merge-ok install-approved install-approval-required"
 BOT_SPECS=(
@@ -121,6 +143,7 @@ new_home() { # NAME
   cp "$SFT/intake-policy.json" "$T/policy.before"
   : > "$STUB_LOG"; rm -f "$STUB_LOG.bad" "$STUB_BOT_FAIL" "$STUB_LABELS_FAIL"
   rm -f "$STUB_LABELS_DIR"/*.json
+  unset STUB_JQ_FAIL STUB_AWK_FAIL 2>/dev/null || true
 }
 run_setup() { # OUT ARGS...
   local out=$1; shift
@@ -379,8 +402,47 @@ find "$CASEHOME" | sort > "$T/unread.after"
 ok "failing reads show unknown, never not done" "[ $rc = 1 ] && grep -q '^1\\. Labels: unknown' '$T/unread.out' && grep -q '^2\\. Bots: unknown' '$T/unread.out' && grep -q '^3\\. Bot instructions: unknown' '$T/unread.out' && ! grep -qE '^[123]\\. (Labels|Bots|Bot instructions): not done' '$T/unread.out'"
 ok "failing reads create nothing" "cmp -s '$T/unread.before' '$T/unread.after' && policy_same && allowed_calls"
 
+echo "--- failed jq or awk gives unknown, never missing or no duplicates"
+new_home jqlabels; write_all_labels; write_all_bots; all_folders id-lead
+export STUB_JQ_FAIL='.result.labels'
+rc=$(run_setup "$T/jqlabels.out" --offline)
+unset STUB_JQ_FAIL
+ok "failed jq on labels shows Labels unknown, not not done" "[ $rc = 1 ] && grep -q '^1\\. Labels: unknown' '$T/jqlabels.out' && ! grep -q '^1\\. Labels: not done' '$T/jqlabels.out' && ! grep -q 'missing labels' '$T/jqlabels.out'"
+
+new_home jqteams; write_all_labels; write_all_bots; all_folders id-lead
+export STUB_JQ_FAIL='.repositories[]?'
+rc=$(run_setup "$T/jqteams.out" --offline)
+unset STUB_JQ_FAIL
+ok "failed jq reading teams shows Labels unknown, not not done with no team" "[ $rc = 1 ] && grep -q '^1\\. Labels: unknown' '$T/jqteams.out' && ! grep -q 'no team found' '$T/jqteams.out'"
+
+new_home jqbots; write_all_labels; write_all_bots; all_folders id-lead
+export STUB_JQ_FAIL='.result.bots[]?'
+rc=$(run_setup "$T/jqbots.out" --offline)
+unset STUB_JQ_FAIL
+ok "failed jq on bot rows shows Bots and Bot instructions unknown, not missing" "[ $rc = 1 ] && grep -q '^2\\. Bots: unknown' '$T/jqbots.out' && grep -q '^3\\. Bot instructions: unknown' '$T/jqbots.out' && ! grep -q 'missing bots' '$T/jqbots.out'"
+
+new_home awkcnt; write_all_labels; write_all_bots; all_folders id-lead
+export STUB_AWK_FAIL='$2 == n'
+rc=$(run_setup "$T/awkcnt.out" --offline)
+unset STUB_AWK_FAIL
+ok "failed awk counting bots shows Bots unknown, not done or missing" "[ $rc = 1 ] && grep -q '^2\\. Bots: unknown' '$T/awkcnt.out' && ! grep -q '^2\\. Bots: \\(done\\|not done\\)' '$T/awkcnt.out' && ! grep -q 'missing bots' '$T/awkcnt.out'"
+
+new_home awkdup; write_all_labels; write_all_bots; all_folders id-lead
+export STUB_AWK_FAIL='for (n in c)'
+rc=$(run_setup "$T/awkdup.out" --offline)
+unset STUB_AWK_FAIL
+ok "failed awk for duplicates shows Bots unknown, not done with no duplicates" "[ $rc = 1 ] && grep -q '^2\\. Bots: unknown' '$T/awkdup.out' && ! grep -q '^2\\. Bots: done' '$T/awkdup.out' && ! grep -q 'duplicate bot name' '$T/awkdup.out'"
+
+new_home awklead; write_all_labels; write_all_bots; all_folders id-lead
+export STUB_AWK_FAIL='Factory Lead'
+rc=$(run_setup "$T/awklead.out" --offline)
+unset STUB_AWK_FAIL
+ok "failed awk resolving the Factory Lead shows Bots and Bot instructions unknown" "[ $rc = 1 ] && grep -q '^2\\. Bots: unknown' '$T/awklead.out' && grep -q '^3\\. Bot instructions: unknown' '$T/awklead.out' && ! grep -q '^2\\. Bots: \\(done\\|not done\\)' '$T/awklead.out'"
+
 echo "--- guards"
 new_home guard; write_all_labels; write_all_bots
+rc=$(run_setup "$T/help.out" --help)
+ok "--help header matches the real exit codes" "[ $rc = 0 ] && grep -q 'Exit 0 = every step is done and setup/doctor.sh passes' '$T/help.out' && grep -q '2 = usage error or unreadable install' '$T/help.out' && grep -q '1 = anything is left' '$T/help.out'"
 rc=$(run_setup "$T/noinstall.out" --offline --sf "$T/no-such-install")
 ok "no install exits 2 and names orca-factory install as the next step" "[ $rc = 2 ] && grep -q 'orca-factory install' '$T/noinstall.out'"
 rc=$(run_setup "$T/bogus.out" --bogus)

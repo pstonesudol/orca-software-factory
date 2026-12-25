@@ -7,7 +7,7 @@
 #   --yes       accept the yes/no prompts (never replaces changed bot instructions)
 #   --sf DIR    use another install folder (default ~/.orca/software-factory)
 #   --offline   pass --offline to setup/doctor.sh at the end
-# Exit 0 = every step is done, 1 = anything is left (including a doctor FAIL), 2 = usage or read error.
+# Exit 0 = every step is done and setup/doctor.sh passes, 1 = anything is left (including unknown or a doctor FAIL), 2 = usage error or unreadable install.
 set -u
 exec 3<&0
 TMP_FILE=""
@@ -52,7 +52,7 @@ ro_orca() {
   esac
 }
 
-TEAMS=""
+TEAMS=""; TEAMS_OK=0
 BOTS_JSON=""; BOTS_OK=0; BOT_ROWS=""
 LEAD_ID=""; LEAD_ESC=""
 STAMP=""
@@ -85,16 +85,17 @@ read_bots() {
   BOTS_JSON="$out"; BOTS_OK=1
   return 0
 }
-resolve_lead() { # fill LEAD_ID only when exactly one Factory Lead bot exists
+resolve_lead() { # fill LEAD_ID only when exactly one Factory Lead bot exists, 1 when awk fails
   local count id
   LEAD_ID=""; LEAD_ESC=""
   [ "$BOTS_OK" = 1 ] || return 0
-  count=$(printf '%s\n' "$BOT_ROWS" | awk -F '\t' '$2 == "Factory Lead" { c++ } END { print c + 0 }')
+  count=$(printf '%s\n' "$BOT_ROWS" | awk -F '\t' '$2 == "Factory Lead" { c++ } END { print c + 0 }') || return 1
   [ "$count" = 1 ] || return 0
-  id=$(printf '%s\n' "$BOT_ROWS" | awk -F '\t' '$2 == "Factory Lead" { print $1; exit }')
+  id=$(printf '%s\n' "$BOT_ROWS" | awk -F '\t' '$2 == "Factory Lead" { print $1; exit }') || return 1
   [ -n "$id" ] || return 0
   LEAD_ID="$id"
-  LEAD_ESC=$(printf '%s' "$LEAD_ID" | sed -e 's/[\\|&]/\\&/g')
+  LEAD_ESC=$(printf '%s' "$LEAD_ID" | sed -e 's/[\\|&]/\\&/g') || return 1
+  return 0
 }
 render_expected() { # RENDERED_FILE -> rendered content with the Factory Lead id filled when resolved
   if [ -n "$LEAD_ESC" ]; then
@@ -172,6 +173,11 @@ bot_purpose() {
 check_labels_once() {
   local team out rc labels miss l
   LABEL_ANY_UNKNOWN=0; LABEL_ALL_DONE=1; LABEL_DETAIL=""; LABEL_TEAM_COUNT=0
+  if [ "$TEAMS_OK" != 1 ]; then
+    LABEL_STATUS="unknown"; LABEL_NEXT="fix the read error in intake-policy.json, then run setup again"
+    LABEL_DETAIL="   unknown: could not read .repositories[].team from intake-policy.json"$'\n'
+    return 0
+  fi
   while IFS= read -r team; do
     [ -n "$team" ] || continue
     LABEL_TEAM_COUNT=$((LABEL_TEAM_COUNT + 1))
@@ -181,7 +187,11 @@ check_labels_once() {
       LABEL_DETAIL="${LABEL_DETAIL}   team ${team}: unknown (could not read labels with orca)"$'\n'
       continue
     fi
-    labels=$(printf '%s' "$out" | jq -r '.result.labels[]? | select(type == "object") | (.name // empty)')
+    if ! labels=$(printf '%s' "$out" | jq -r '.result.labels[]? | select(type == "object") | (.name // empty)'); then
+      LABEL_ANY_UNKNOWN=1; LABEL_ALL_DONE=0
+      LABEL_DETAIL="${LABEL_DETAIL}   team ${team}: unknown (could not parse labels with jq)"$'\n'
+      continue
+    fi
     miss=""
     for l in agent-ready needs-human plan-approval-required aspirational security idea spec-ready approve-split approve-project merge-approval-required auto-merge-ok install-approved install-approval-required; do
       printf '%s\n' "$labels" | grep -qxF -- "$l" || miss="${miss} $l"
@@ -238,19 +248,33 @@ run_step_labels() {
 
 # ---- step 2: bots ----
 eval_bots_state() {
-  local b c
+  local b c dup_raw
   BOT_MISSING=""; BOT_DUP_ALL=""; BOT_DUP_REQUIRED=0
   if [ "$BOTS_OK" != 1 ]; then
     BOTS_STATUS="unknown"; BOTS_NEXT="check the Orca CLI and bot list, then run setup again"
     return 0
   fi
-  BOT_ROWS=$(bot_rows)
+  if ! BOT_ROWS=$(bot_rows); then
+    BOTS_STATUS="unknown"; BOTS_NEXT="check the Orca CLI and bot list, then run setup again"
+    return 0
+  fi
   for b in "Factory Lead" "Architect" "Spec Validator" "Developer" "QA Validator" "PR Maintenance" "Code Reviewer" "Lightweight Triage" "Complex Escalation" "Installer"; do
-    c=$(printf '%s\n' "$BOT_ROWS" | awk -F '\t' -v n="$b" '$2 == n { c++ } END { print c + 0 }')
+    if ! c=$(printf '%s\n' "$BOT_ROWS" | awk -F '\t' -v n="$b" '$2 == n { c++ } END { print c + 0 }'); then
+      BOTS_STATUS="unknown"; BOTS_NEXT="check the Orca CLI and bot list, then run setup again"
+      return 0
+    fi
+    case "$c" in ''|*[!0-9]*) BOTS_STATUS="unknown"; BOTS_NEXT="check the Orca CLI and bot list, then run setup again"; return 0;; esac
     if [ "$c" = 0 ]; then BOT_MISSING="${BOT_MISSING}${b}"$'\n'; fi
     if [ "$c" -gt 1 ]; then BOT_DUP_REQUIRED=1; fi
   done
-  BOT_DUP_ALL=$(printf '%s\n' "$BOT_ROWS" | awk -F '\t' '$2 != "" { c[$2]++ } END { for (n in c) if (c[n] > 1) print n "\t" c[n] }' | LC_ALL=C sort)
+  if ! dup_raw=$(printf '%s\n' "$BOT_ROWS" | awk -F '\t' '$2 != "" { c[$2]++ } END { for (n in c) if (c[n] > 1) print n "\t" c[n] }'); then
+    BOTS_STATUS="unknown"; BOTS_NEXT="check the Orca CLI and bot list, then run setup again"
+    return 0
+  fi
+  if ! BOT_DUP_ALL=$(printf '%s\n' "$dup_raw" | LC_ALL=C sort); then
+    BOTS_STATUS="unknown"; BOTS_NEXT="check the Orca CLI and bot list, then run setup again"
+    return 0
+  fi
   if [ -n "$BOT_MISSING" ]; then
     BOTS_STATUS="not done"; BOTS_NEXT="create the missing bots in Orca, then run setup again"
   elif [ "$BOT_DUP_REQUIRED" = 1 ]; then
@@ -278,8 +302,8 @@ print_bots_detail() {
   if [ -n "$BOT_DUP_ALL" ]; then
     while IFS= read -r rec; do
       [ -n "$rec" ] || continue
-      name=$(printf '%s' "$rec" | awk -F '\t' '{ print $1 }')
-      count=$(printf '%s' "$rec" | awk -F '\t' '{ print $2 }')
+      name=$(printf '%s' "$rec" | awk -F '\t' '{ print $1 }') || name="unknown"
+      count=$(printf '%s' "$rec" | awk -F '\t' '{ print $2 }') || count="unknown"
       echo "   warning: duplicate bot name in Orca: ${name} (${count} bots); setup never fixes duplicates automatically"
     done <<< "$BOT_DUP_ALL"
   fi
@@ -305,7 +329,11 @@ run_step_bots() {
         ask_yes_no "   check again now (y) or skip for now (N)?" || break
       fi
       if ! read_bots; then BOTS_JSON=""; BOTS_OK=0; fi
-      if [ "$BOTS_OK" = 1 ]; then resolve_lead; else LEAD_ID=""; LEAD_ESC=""; fi
+      if [ "$BOTS_OK" = 1 ]; then
+        if ! BOT_ROWS=$(bot_rows) || ! resolve_lead; then BOTS_OK=0; BOT_ROWS=""; LEAD_ID=""; LEAD_ESC=""; fi
+      else
+        BOT_ROWS=""; LEAD_ID=""; LEAD_ESC=""
+      fi
       eval_bots_state
       if [ "$BOTS_STATUS" != "not done" ]; then
         echo "   check again: bots are now ${BOTS_STATUS}"
@@ -696,8 +724,14 @@ run_step_instructions() {
 }
 
 echo "orca-factory setup: $SF"
-TEAMS=$(jq -r '[.repositories[]? | .team | select(type == "string" and length > 0)] | unique[]' "$P" 2>/dev/null)
-if read_bots; then BOT_ROWS=$(bot_rows); resolve_lead; fi
+if TEAMS=$(jq -r '[.repositories[]? | .team | select(type == "string" and length > 0)] | unique[]' "$P" 2>/dev/null); then
+  TEAMS_OK=1
+else
+  TEAMS=""; TEAMS_OK=0
+fi
+if read_bots; then
+  if BOT_ROWS=$(bot_rows) && resolve_lead; then :; else BOTS_JSON=""; BOTS_OK=0; BOT_ROWS=""; LEAD_ID=""; LEAD_ESC=""; fi
+fi
 run_step_labels
 run_step_bots
 run_step_instructions
@@ -750,8 +784,8 @@ fi
 if [ -n "$BOT_DUP_ALL" ]; then
   while IFS= read -r rec; do
     [ -n "$rec" ] || continue
-    name=$(printf '%s' "$rec" | awk -F '\t' '{ print $1 }')
-    count=$(printf '%s' "$rec" | awk -F '\t' '{ print $2 }')
+    name=$(printf '%s' "$rec" | awk -F '\t' '{ print $1 }') || name="unknown"
+    count=$(printf '%s' "$rec" | awk -F '\t' '{ print $2 }') || count="unknown"
     LEFT="${LEFT}- duplicate bot name: ${name} (${count} bots)"$'\n'
   done <<< "$BOT_DUP_ALL"
 fi
