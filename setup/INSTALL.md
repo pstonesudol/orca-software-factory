@@ -99,14 +99,27 @@ Each step shows `done`, `not done`, `unknown` or `skipped` from the real state, 
 Steps 4 to 6 are shown as not done with the guide page to follow; setting models, creating automations and running the first dry run are a follow-up.
 
 - Labels: lists the exact missing names per Linear team and where to create them in Linear (Team settings, Labels); it never creates a label and never asks for a Linear token.
-- Bots: lists the missing bots by name and purpose and the manual steps; it never calls `orca bot create`, and checks the result with `orca bot list`.
-- Bot instructions: compares each rendered `bots-rendered/<role>/SOUL.md` with the copy in the bot folder matched by the id in `bot.json`. A missing or empty file is filled after a yes, a changed file shows a diff and asks first, and `--yes` never replaces changed instructions. A replacement is backed up under `backups/setup-<timestamp>/<folder>/SOUL.md`.
+- Bots: lists the missing bots by name and purpose and the manual steps; it never calls `orca bot create`, reports a duplicate name and never fixes it, and checks the result with `orca bot list`.
+- Prompts: labels and bots on a terminal offer "check again" or "skip for now" and never poll.
+  Prompting needs a real terminal on stdin: a pipe or file on stdin without `--yes` changes nothing, prints what is left and exits 1.
+  With `--yes` and no terminal setup does what is allowed, never waits, and exits 1 while steps remain.
+- Bot instructions: compares each rendered `bots-rendered/<role>/SOUL.md` with the copy in the bot folder matched by the id in `bot.json`, not by the folder name.
+  A missing or empty file is filled after a yes, and a changed file shows a unified diff from the current file to the rendered file and asks first; `--yes` never replaces changed instructions.
+  The diff is cut at 40 lines, with the number of lines not shown and a command to see the full diff printed before the question.
+  A replacement is backed up under `backups/setup-<timestamp>/<folder>/SOUL.md`, written to a temporary file in the same folder, moved into place, and keeps the file mode of an existing file.
+  A symlinked `SOUL.md` or bot folder, live or dangling, is reported and never written through, and an unreadable or invalid `bot.json` makes step 3 `unknown`.
+- `<factory-lead-bot-id>`: when exactly one Factory Lead exists and the Architect `SOUL.md` still holds the placeholder, step 3 is not done.
+  If the file is otherwise identical to the rendered one, a terminal yes or `--yes` fills the id, with a backup; if it has other changes setup offers to replace only the placeholder, with a backup, and keeps the rest.
+  With zero or two Factory Lead bots the placeholder is left, listed as remaining with a clear next step, and a placeholder is never written over a real id.
+  When the id cannot be resolved, an Architect file that differs from the rendered one only by a real id in place of the placeholder counts as done.
 - `--dry-run` prints the steps and what it would do, prompts for nothing, writes nothing and prints the `setup/doctor.sh` command instead of running it.
-- `--yes` accepts the yes or no prompts, except replacing changed bot instructions.
+  It uses the same exit rule as a real run: exit 1 while any step is not done or unknown, and doctor does not count because it is not run.
+- `--yes` accepts the yes or no prompts, except replacing changed bot instructions, and accepts filling or replacing only the Factory Lead id in the Architect `SOUL.md`.
 - `--sf DIR` points at another install folder, and `--offline` is passed to `setup/doctor.sh`.
 
-Exit 0 means every step is done, 1 means anything is left (including a `setup/doctor.sh` FAIL), and 2 means a usage error or an unreadable install.
-The command never sets `enabled` to true, never turns on merging, never changes `intake-policy.json`, and writes nothing outside `~/.orca/bots/<folder>/SOUL.md` and `backups/setup-<timestamp>/`.
+Exit 0 means every step is done and `setup/doctor.sh` passes, 1 means anything is left (including an unknown status or a `setup/doctor.sh` FAIL), and 2 means a usage error or an unreadable install.
+A failed read inside a step is shown as `unknown` and never as missing.
+The command never sets `enabled` to true, never turns on merging, never changes `intake-policy.json`, and writes nothing outside `~/.orca/bots/<folder>/SOUL.md` (never through a symlink) and `backups/setup-<timestamp>/`.
 
 ## 3. Edit the policy
 
