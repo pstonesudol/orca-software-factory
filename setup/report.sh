@@ -516,10 +516,68 @@ if [ ! -d "$CLAIMS_DIR" ]; then
   emit claims missing
 else
   emit claims ok
+  # Which repository (project slug) a legacy flat claim belongs to, mirroring bin/lib.sh's
+  # claim_dir(): the repository whose REPO_GH equals the claim's own "repo" field, or, when
+  # "repo" is empty, the first repository named in linear.projects. Best effort only: a missing
+  # or unreadable policy, or an unreadable repositories block, simply means no legacy claim
+  # resolves to a repository here, so none is counted, the same as it never writing a scoped
+  # claim without a readable policy.
+  POLICY_PROJECT_ROWS=""; POLICY_DEFAULT_PROJECT=""
+  if [ -f "$POLICY" ] && jq -e . "$POLICY" >/dev/null 2>&1; then
+    POLICY_DEFAULT_PROJECT=$(jq -r '.linear.projects[0] // empty' "$POLICY" 2>/dev/null)
+    POLICY_PROJECT_ROWS=$(jq -r '
+      (.repositories // {}) as $repos |
+      ($repos | if type=="object" then keys_unsorted[] else empty end) as $pname |
+      ($repos[$pname]) as $r |
+      ($r.forge // "github") as $forge |
+      (if $forge == "gitlab" then
+         (($r.host // "gitlab.com") as $h | ($r.project // "") as $p |
+          if ($h|length)>0 and ($p|length)>0 then "https://\($h)/\($p)" else "" end)
+       else ($r.github // "") end) as $rg |
+      ($r.slug // (
+         if $forge == "gitlab" then (($r.project // "") | if length>0 then (split("/") | last | ascii_downcase) else "" end)
+         else (($r.github // "") | if length>0 then (split("/") | last | ascii_downcase) else "" end) end
+      )) as $slug |
+      select(($rg|length)>0 and ($slug|length)>0) |
+      [$rg, $slug, $pname] | @tsv
+    ' "$POLICY" 2>/dev/null)
+  fi
+  legacy_claim_owning_slug() { # REPO_FIELD (may be empty) -> prints the owning project slug, fails when none
+    local owner="$1" rg slug pname
+    if [ -n "$owner" ]; then
+      while IFS=$'\t' read -r rg slug pname; do
+        [ -n "$rg" ] || continue
+        [ "$rg" = "$owner" ] && { printf '%s\n' "$slug"; return 0; }
+      done <<< "$POLICY_PROJECT_ROWS"
+      return 1
+    fi
+    [ -n "$POLICY_DEFAULT_PROJECT" ] || return 1
+    while IFS=$'\t' read -r rg slug pname; do
+      [ -n "$rg" ] || continue
+      [ "$pname" = "$POLICY_DEFAULT_PROJECT" ] && { printf '%s\n' "$slug"; return 0; }
+    done <<< "$POLICY_PROJECT_ROWS"
+    return 1
+  }
+  claim_record() { jq -c 'select(type=="object") | {stage:(.stage // ""), kind:(.kind // ""), onHold:(.onHold // false), overlapPr:(.overlapPr // null), overlapIssue:(.overlapIssue // null), blockerIssue:(.blockerIssue // null)}' "$1" 2>/dev/null; }
   CLAIM_RECORDS=""
-  for cf in "$CLAIMS_DIR"/*/state.json "$CLAIMS_DIR"/*/*/state.json; do
+  for cf in "$CLAIMS_DIR"/*/*/state.json; do
     [ -f "$cf" ] || continue
-    rec=$(jq -c 'select(type=="object") | {stage:(.stage // ""), kind:(.kind // ""), onHold:(.onHold // false), overlapPr:(.overlapPr // null), overlapIssue:(.overlapIssue // null), blockerIssue:(.blockerIssue // null)}' "$cf" 2>/dev/null) || continue
+    rec=$(claim_record "$cf") || continue
+    [ -n "$rec" ] && CLAIM_RECORDS="$CLAIM_RECORDS$rec"$'\n'
+  done
+  # A legacy flat claim (state/claims/<KEY>/state.json) is counted only when its owning repository
+  # has no scoped claim of its own for the same key; once that repository's scoped claim exists,
+  # bin/lib.sh's claim_dir() always uses it instead, and bin/claimctl.sh's claim_rows() never
+  # counts the legacy one in its place. A key with no owning repository is never counted, same as
+  # claim_rows(). The same key scoped under two different repositories still counts twice: this
+  # loop only ever drops a legacy entry, never a scoped one.
+  for cf in "$CLAIMS_DIR"/*/state.json; do
+    [ -f "$cf" ] || continue
+    cdir=${cf%/*}; ckey=${cdir##*/}
+    cowner=$(jq -r '.repo // empty' "$cf" 2>/dev/null)
+    cslug=$(legacy_claim_owning_slug "$cowner") || continue
+    [ -d "$CLAIMS_DIR/$cslug/$ckey" ] && continue
+    rec=$(claim_record "$cf") || continue
     [ -n "$rec" ] && CLAIM_RECORDS="$CLAIM_RECORDS$rec"$'\n'
   done
   CLAIM_OUT=$(printf '%s' "$CLAIM_RECORDS" | jq -rn --argjson stages "$STAGES_JSON" '

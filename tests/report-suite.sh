@@ -253,6 +253,47 @@ ok "known model roles still print normally" "grep -q '^models.developer: stub/mo
 ok "the unknown model roles are only counted" "grep -q '^unknown policy settings: 2\$' '$T/roles.md'"
 mv "$T/policy.keep-role" "$P" || exit 2
 
+echo "--- a legacy flat claim is ignored once its owning repository has its own scoped claim (PR review)"
+git init -q -b main "$T/mixed-co" || exit 2
+git -C "$T/mixed-co" -c user.email=factory@example.com -c user.name="Software Factory" commit -q --allow-empty -m init
+git init -q --bare -b main "$T/mixed-origin.git" || exit 2
+git -C "$T/mixed-co" remote add origin "$T/mixed-origin.git" || exit 2
+git -C "$T/mixed-co" push -q origin main || exit 2
+MIXED_SF="$T/mixed-sf"
+rc=0; env SF_TARGET="$MIXED_SF" PROJECT_NAME="Mixed Project A" GITHUB_REPO=acme/mixed-repo-a TEAM=MXA \
+  LINEAR_WORKSPACE=mixed-ws CHECKOUT_PATH="$T/mixed-co" CHECKS_RE='^(build|test)' \
+  bash "$D/setup/init.sh" </dev/null > "$T/mixed-install.log" 2>&1 || rc=$?
+ok "a second, isolated install for the mixed legacy/scoped claim set exits 0" "[ $rc = 0 ]"
+jq '.repositories["Mixed Project B"] = {"github":"acme/mixed-repo-b"}' "$MIXED_SF/intake-policy.json" > "$T/mixed-pol.tmp" \
+  && mv "$T/mixed-pol.tmp" "$MIXED_SF/intake-policy.json" || exit 2
+mk_legacy() { # KEY REPO STAGE KIND [EXTRA_JSON]
+  mkdir -p "$MIXED_SF/state/claims/$1" || exit 2
+  printf '{"issue":"%s","repo":"%s","stage":"%s","kind":"%s"%s}\n' "$1" "$2" "$3" "$4" "${5:+,$5}" \
+    > "$MIXED_SF/state/claims/$1/state.json"
+}
+mk_scoped() { # SLUG KEY REPO STAGE KIND [EXTRA_JSON]
+  mkdir -p "$MIXED_SF/state/claims/$1/$2" || exit 2
+  printf '{"issue":"%s","repo":"%s","stage":"%s","kind":"%s"%s}\n' "$2" "$3" "$4" "$5" "${6:+,$6}" \
+    > "$MIXED_SF/state/claims/$1/$2/state.json"
+}
+mk_legacy MIX-1 acme/mixed-repo-a develop impl
+mk_legacy MIX-2 acme/mixed-repo-a spec impl '"onHold":true,"blockerIssue":"MIX-98"'
+mk_scoped mixed-repo-a MIX-2 acme/mixed-repo-a done impl
+mk_scoped mixed-repo-a MIX-3 acme/mixed-repo-a qa impl
+mk_scoped mixed-repo-b MIX-3 acme/mixed-repo-b qa impl
+mk_legacy MIX-4 acme/mixed-repo-b code-review impl '"onHold":true,"blockerIssue":"MIX-99"'
+rc=0; bash "$REPORT" --sf "$MIXED_SF" --out "$T/mixed.md" > "$T/mixed.out" 2> "$T/mixed.err" || rc=$?
+ok "the mixed legacy/scoped set reports exit 0" "[ $rc = 0 ]"
+ok "a legacy claim alone is still counted" "grep -q '^| develop | impl | 1 | 0 |\$' '$T/mixed.md'"
+ok "a legacy held claim next to its repository's own scoped done claim gives no live and no held claim" "! grep -q '| spec |' '$T/mixed.md' && ! grep -qF 'MIX-98' '$T/mixed.md'"
+ok "the same key scoped under two different repositories counts twice" "grep -q '^| qa | impl | 2 | 0 |\$' '$T/mixed.md'"
+ok "a legacy claim owned by the second repository is still counted, held, as blocker" "grep -q '^| code-review | impl | 0 | 1 |\$' '$T/mixed.md' && grep -q '^hold kind blocker: 1\$' '$T/mixed.md'"
+ok "the report's claim totals match the counted rows (4 live, 1 held)" "grep -q '^live claims: 4\$' '$T/mixed.md'"
+rc=0; CLAIMCTL_SUM=$(FACTORY_SF="$MIXED_SF" "$MIXED_SF/bin/claimctl.sh" active --summary 2> "$T/mixed-claimctl.err") || rc=$?
+ok "bin/claimctl.sh active --summary runs across both repositories" "[ $rc = 0 ]"
+ok "the report's totals equal bin/claimctl.sh active --summary for the same mixed set" "[ \"\$CLAIMCTL_SUM\" = '3 active, 1 held' ]"
+unset -f mk_legacy mk_scoped
+
 echo "--- an unrecognised log stage is shown as other, never by name (F2)"
 cp "$SF/logs/factory.jsonl" "$T/log.keep-stage"
 TBAD=$(utc_ago 3 M)
