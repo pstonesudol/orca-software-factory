@@ -335,6 +335,51 @@ rc=0; bash "$REPORT" --sf "$SF" --out "$T/modelpart.md" > "$T/modelpart.out" 2> 
 ok "a private team key that is a whole part of an unknown model id is still refused" "[ $rc = 1 ] && grep -qi 'private value' '$T/modelpart.err' && [ ! -e '$T/modelpart.md' ]"
 mv "$T/policy.keep-modelpart" "$P" || exit 2
 
+echo "--- a private value that itself contains / - . _ : is matched as a whole run in a model id, literally and case-insensitively, never as a substring or a pattern (F4 continued)"
+cp "$P" "$T/policy.keep-modelcompound"
+
+jq '.linear.projects=["acme-store"] | .models.developer=["acme-store/large-1"]' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/modelcompound-start.md" > "$T/modelcompound-start.out" 2> "$T/modelcompound-start.err" || rc=$?
+ok "a compound private value at the start of a model id is refused" "[ $rc = 1 ] && grep -qi 'private value' '$T/modelcompound-start.err' && [ ! -e '$T/modelcompound-start.md' ] && ! grep -qF 'acme-store' '$T/modelcompound-start.err'"
+
+jq '.linear.projects=["team-beta"] | .models.developer=["x/team-beta-v2"]' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/modelcompound-mid.md" > "$T/modelcompound-mid.out" 2> "$T/modelcompound-mid.err" || rc=$?
+ok "a compound private value in the middle of a model id is refused" "[ $rc = 1 ] && grep -qi 'private value' '$T/modelcompound-mid.err' && [ ! -e '$T/modelcompound-mid.md' ] && ! grep -qF 'team-beta' '$T/modelcompound-mid.err'"
+
+jq '.linear.projects=["store-nine"] | .models.developer=["custom/foo-store-nine"]' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/modelcompound-end.md" > "$T/modelcompound-end.out" 2> "$T/modelcompound-end.err" || rc=$?
+ok "a compound private value at the end of a model id is refused" "[ $rc = 1 ] && grep -qi 'private value' '$T/modelcompound-end.err' && [ ! -e '$T/modelcompound-end.md' ] && ! grep -qF 'store-nine' '$T/modelcompound-end.err'"
+
+jq '.linear.projects=["Acme-Store"] | .models.developer=["acme-store/foo"]' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/modelcompound-case.md" > "$T/modelcompound-case.out" 2> "$T/modelcompound-case.err" || rc=$?
+ok "a private value matches a model id run regardless of letter case" "[ $rc = 1 ] && grep -qi 'private value' '$T/modelcompound-case.err' && [ ! -e '$T/modelcompound-case.md' ] && ! grep -qF 'Acme-Store' '$T/modelcompound-case.err'"
+
+jq '.linear.projects=["lab.one"] | .models.developer=["lab.one/alpha"]' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/modeldot-hit.md" > "$T/modeldot-hit.out" 2> "$T/modeldot-hit.err" || rc=$?
+ok "a private value with a literal dot is refused when the model id holds that same literal text" "[ $rc = 1 ] && [ ! -e '$T/modeldot-hit.md' ]"
+
+jq '.linear.projects=["lab.one"] | .models.developer=["labXone/alpha"]' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/modeldot-miss.md" > "$T/modeldot-miss.out" 2> "$T/modeldot-miss.err" || rc=$?
+ok "a literal dot in a private value does not match a different character in a model id" "[ $rc = 0 ] && [ -f '$T/modeldot-miss.md' ]"
+
+jq '.linear.projects=["lab*01"] | .models.developer=["stub/model-a"]' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/modelstar.md" > "$T/modelstar.out" 2> "$T/modelstar.err" || rc=$?
+ok "a private value holding an asterisk is compared literally, never as a pattern, and does not falsely refuse" "[ $rc = 0 ] && [ -f '$T/modelstar.md' ]"
+
+jq '.linear.projects=["lab[1]"] | .models.developer=["stub/model-a"]' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/modelbracket.md" > "$T/modelbracket.out" 2> "$T/modelbracket.err" || rc=$?
+ok "a private value holding a bracket is compared literally, never as a pattern, and does not falsely refuse" "[ $rc = 0 ] && [ -f '$T/modelbracket.md' ]"
+
+jq '.linear.projects=["acme"] | .models.developer=["acmelarge/foo"]' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/modelpartword.md" > "$T/modelpartword.out" 2> "$T/modelpartword.err" || rc=$?
+ok "a private value that is only part of a word in a model id is not refused" "[ $rc = 0 ] && [ -f '$T/modelpartword.md' ]"
+
+jq '.linear.projects=["claude-opus"] | .models.developer=["provider/claude-opus-2"]' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/modelcompoundknown.md" > "$T/modelcompoundknown.out" 2> "$T/modelcompoundknown.err" || rc=$?
+ok "a compound of known model words does not refuse" "[ $rc = 0 ] && [ -f '$T/modelcompoundknown.md' ]"
+
+mv "$T/policy.keep-modelcompound" "$P" || exit 2
+
 echo "--- doctor allowlist stays in step with setup/doctor.sh"
 awk '/^DOCTOR_STATIC_MESSAGES=\(/{f=1;next} f&&/^\)/{exit} f' "$REPORT" | sed -nE 's/^  "(.*)"$/\1/p' > "$T/allowlist"
 ok "the allowlist is non-empty" "[ -s '$T/allowlist' ]"
