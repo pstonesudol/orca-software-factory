@@ -60,8 +60,8 @@ ok "the missing worktree is created on branch factory/ENG-1" "grep -q '^orca wor
 ok "worktree set --no-parent follows the create immediately" "awk '/^orca worktree create /{c=NR} /^orca worktree set .*--no-parent/{s=NR} END{exit !(c && s && s==c+1)}' '$STUB_LOG'"
 ok "the set command names the worktree that was just created" "grep -qx 'orca worktree set --worktree path:$HOME/orca/workspaces/test-app/eng-1-recovered --no-parent' '$STUB_LOG'"
 ok "starting the stage worker only reuses the worktree, no create flags" "grep -q '^orca orchestration worker-start --worktree path:$HOME/orca/workspaces/test-app/eng-1-recovered ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-start .*--repo' '$STUB_LOG'"
-ok "PLAYBOOK tells the lead to clear the parent after the manual create" "grep -q 'orca worktree set --worktree path:' '$D/docs/PLAYBOOK.md'"
-ok "GUIDE explains why the set command is needed" "grep -q 'orca worktree set --worktree path:' '$D/docs/GUIDE.md'"
+ok "playbook pipeline tells the lead to clear the parent after the manual create" "grep -q 'orca worktree set --worktree path:' '$D/docs/playbook/pipeline.md'"
+ok "guide how-it-runs explains why the set command is needed" "grep -q 'orca worktree set --worktree path:' '$D/docs/guide/how-it-runs.md'"
 
 jq '.stages.skip=["spec","review"]' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 "$SFT/bin/claimctl.sh" set-stage ENG-1 spec

@@ -24,13 +24,13 @@ Not included yet, on purpose: benchmarks, webhooks. We have no `skills/` either:
 
 | OFS file | Describes | Our source |
 |---|---|---|
-| `factory.yaml` | name, repository, defaults, the blueprint, governance | `intake-policy.json` (limits, merge rules, models), `PLAYBOOK.md` (stage order), `README.md` |
+| `factory.yaml` | name, repository, defaults, the blueprint, governance | `intake-policy.json` (limits, merge rules, models), `playbook/pipeline.md` (stage order), `README.md` |
 | `factory.yaml` `workerDefaults` | the model every worker gets unless it overrides | `models` in `intake-policy.json` (your cheap default model) |
-| `factory.yaml` `blueprint` | claim, the pipeline, the idea lane | `PLAYBOOK.md` sections Claim, Pipeline per issue, Idea lane, Merge queue |
+| `factory.yaml` `blueprint` | claim, the pipeline, the idea lane | `playbook/repositories-and-claims.md` (Claim), `playbook/pipeline.md` (Pipeline per issue), `playbook/idea-lane.md` (Idea lane), `playbook/merge.md` (Merge queue) |
 | `factory.yaml` gates | `merge_approval`, `approve_split`, `plan_approval`, `install_approval` | `merge` block and `ideas.labels` in `intake-policy.json`; `bin/approvals.sh`, `bin/idea-split.sh`, `bin/install-fix.sh` |
 | `factory.yaml` `x-governance` | merge rules, install rules, limits, forbidden providers, text rules | `intake-policy.json` and `bin/install-fix.sh` (copied, not authoritative) |
 | `workers/<name>/worker.md` | one per Orca bot; body is the bot's `SOUL.md` | `~/.orca/bots/<bot>/SOUL.md` (live copy), templates in `bots/<name>/SOUL.md` |
-| `stages/<name>.md` | what each blueprint stage does | `PLAYBOOK.md`, `bin/run.sh`, `bin/pr.sh`, `bin/merge.sh`, `bin/finish.sh`, `bin/idea-*.sh` |
+| `stages/<name>.md` | what each blueprint stage does | `playbook/*.md`, `bin/run.sh`, `bin/pr.sh`, `bin/merge.sh`, `bin/finish.sh`, `bin/idea-*.sh` |
 | `automations/<name>/automation.md` | the 7 Orca automations; body is the exact prompt | `prompts/*.txt`, `prompts/create-automations.sh` |
 | `runners/mac.yaml` | the machine the workers run on | this Mac (Apple silicon, 10 cores, 32 GB) |
 
@@ -75,7 +75,7 @@ Values we could not take from our own files or from the spec text. Check them be
 4. `harness.type: opencode` and the model ids. The type is free text in the spec. Model ids are the exact provider-prefixed ids from `intake-policy.json`.
 5. Worker roles for `spec-validator` (verify), `pr-maintenance` and `complex-escalation` (custom). The enum has no better fit.
 6. `runners/mac.yaml`: `aarch64`, 10 vcpus, 32 GB, macOS `27.2`, and a `setupCommands` PATH line. OFS runners are meant as sandboxes, and this one is a real machine.
-7. Blueprint transition wording (the natural-language `when` conditions) is ours, written from `PLAYBOOK.md`. The code-review stage follows the bot route; the worker route is a fallback.
+7. Blueprint transition wording (the natural-language `when` conditions) is ours, written from `playbook/*.md`. The code-review stage follows the bot route; the worker route is a fallback.
 8. Worker bodies are the live `SOUL.md` files, which differ from the templates in `bots/` for factory-lead, architect, developer and complex-escalation. Each body says "change nothing until my owner says so", which is true of the live bots and should be read with the Factory handoffs and playbook rules.
 9. Prompt text in `automations/` comes from `prompts/*.txt` in this repo, not from the live Orca automation list.
 

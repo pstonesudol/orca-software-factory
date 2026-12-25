@@ -317,6 +317,7 @@ if [ "$UPGRADE" = 1 ]; then
   for f in "$HERE"/shim/*; do [ -e "$f" ] || continue; upgrade_one "shim/$(basename "$f")" "shim/$(basename "$f")" exe; done
   for f in "$HERE"/prechecks/*.sh; do [ -e "$f" ] || continue; upgrade_one "prechecks/$(basename "$f")" "$(basename "$f")" exe; done
   upgrade_one docs/PLAYBOOK.md PLAYBOOK.md
+  for f in "$HERE"/docs/playbook/*.md; do [ -e "$f" ] || continue; upgrade_one "docs/playbook/$(basename "$f")" "playbook/$(basename "$f")"; done
   for f in "$HERE"/automations/*.txt; do [ -e "$f" ] || continue; upgrade_one "automations/$(basename "$f")" "prompts/$(basename "$f")"; done
   upgrade_one automations/create-automations.sh prompts/create-automations.sh exe
   for d in "$HERE"/ofs/scorers/*/; do [ -d "$d" ] || continue; n=$(basename "$d"); upgrade_one "ofs/scorers/$n/scorer.md" "scorers/$n/scorer.md"; done
@@ -336,7 +337,7 @@ if [ "$UPGRADE" = 1 ]; then
     [ -e "$f" ] || continue
     bash -n "$f" 2>/dev/null || { echo "syntax error: $f" >&2; BAD=1; }
   done
-  LEFT=$(grep -rhoE '<(Project Name|TEAM|repo|github-owner|path-to-checkout|linear-workspace|CHECKS_RE|project-slug)>' "$TARGET/bin" "$TARGET"/precheck-*.sh "$TARGET/PLAYBOOK.md" "$TARGET/prompts" "$TARGET/scorers" "$TARGET/bots-rendered" 2>/dev/null | sort -u | tr '\n' ' ')
+  LEFT=$(grep -rhoE '<(Project Name|TEAM|repo|github-owner|path-to-checkout|linear-workspace|CHECKS_RE|project-slug)>' "$TARGET/bin" "$TARGET"/precheck-*.sh "$TARGET/PLAYBOOK.md" "$TARGET/playbook" "$TARGET/prompts" "$TARGET/scorers" "$TARGET/bots-rendered" 2>/dev/null | sort -u | tr '\n' ' ')
   [ -z "$LEFT" ] || { echo "unreplaced placeholders: $LEFT" >&2; BAD=1; }
   NEW_VERSION=$(template_version)
   RECORD_VERSION="$PREV_VERSION"
@@ -443,11 +444,11 @@ if [ "$ADD" = 1 ]; then
 fi
 if [ $DRY = 1 ]; then   # a dry run changes nothing at all, also when an install already exists
   if [ -f "$TARGET/intake-policy.json" ] && [ $FORCE = 1 ]; then
-    echo "dry run: an install exists. --force would move its files into $TARGET/backups/init-<timestamp>/ and install bin/ shim/ prechecks, PLAYBOOK.md, intake-policy.json (enabled false), prompts/, scorers/ and bots-rendered/. A real install writes snapshot/ with rendered copies and snapshot/manifest.json. Nothing written."
+    echo "dry run: an install exists. --force would move its files into $TARGET/backups/init-<timestamp>/ and install bin/ shim/ prechecks, PLAYBOOK.md, playbook/, intake-policy.json (enabled false), prompts/, scorers/ and bots-rendered/. A real install writes snapshot/ with rendered copies and snapshot/manifest.json. Nothing written."
   elif [ -f "$TARGET/intake-policy.json" ]; then
     echo "dry run: an install already exists, so a real run would refuse without --force. A real install writes snapshot/ with rendered copies and snapshot/manifest.json. Nothing written."
   else
-    echo "dry run: would install bin/ shim/ prechecks, PLAYBOOK.md, intake-policy.json (enabled false), prompts/, scorers/ and bots-rendered/ into $TARGET. A real install writes snapshot/ with rendered copies and snapshot/manifest.json. Nothing written."
+    echo "dry run: would install bin/ shim/ prechecks, PLAYBOOK.md, playbook/, intake-policy.json (enabled false), prompts/, scorers/ and bots-rendered/ into $TARGET. A real install writes snapshot/ with rendered copies and snapshot/manifest.json. Nothing written."
   fi
   exit 0
 fi
@@ -477,6 +478,7 @@ for f in "$HERE"/bin/*.sh; do [ -e "$f" ] || continue; inst "bin/$(basename "$f"
 for f in "$HERE"/shim/*; do [ -e "$f" ] || continue; inst "shim/$(basename "$f")" "shim/$(basename "$f")" exe; done
 for f in "$HERE"/prechecks/*.sh; do [ -e "$f" ] || continue; inst "prechecks/$(basename "$f")" "$(basename "$f")" exe; done
 inst docs/PLAYBOOK.md PLAYBOOK.md
+for f in "$HERE"/docs/playbook/*.md; do [ -e "$f" ] || continue; inst "docs/playbook/$(basename "$f")" "playbook/$(basename "$f")"; done
 initial=$(jq --arg p "$PROJECT_NAME" --arg w "$LINEAR_WORKSPACE" --argjson b "$block" '
   .linear.workspace=$w | .linear.projects=[$p] | .linear.teams=[$b.team] | .repositories={($p):$b}
 ' "$HERE/policy/intake-policy.example.json") || exit 1
@@ -496,7 +498,7 @@ for f in "$TARGET"/bin/*.sh "$TARGET"/precheck-*.sh "$TARGET"/prompts/create-aut
   [ -e "$f" ] || continue
   bash -n "$f" 2>/dev/null || { echo "syntax error: $f" >&2; BAD=1; }
 done
-LEFT=$(grep -rhoE '<(Project Name|TEAM|repo|github-owner|path-to-checkout|linear-workspace|CHECKS_RE|project-slug)>' "$TARGET/bin" "$TARGET"/precheck-*.sh "$TARGET/intake-policy.json" "$TARGET/PLAYBOOK.md" "$TARGET/prompts" "$TARGET/scorers" "$TARGET/bots-rendered" 2>/dev/null | sort -u | tr '\n' ' ')
+LEFT=$(grep -rhoE '<(Project Name|TEAM|repo|github-owner|path-to-checkout|linear-workspace|CHECKS_RE|project-slug)>' "$TARGET/bin" "$TARGET"/precheck-*.sh "$TARGET/intake-policy.json" "$TARGET/PLAYBOOK.md" "$TARGET/playbook" "$TARGET/prompts" "$TARGET/scorers" "$TARGET/bots-rendered" 2>/dev/null | sort -u | tr '\n' ' ')
 [ -z "$LEFT" ] || { echo "unreplaced placeholders: $LEFT" >&2; BAD=1; }
 echo "policy: enabled=$(jq -r .enabled "$TARGET/intake-policy.json"), merge.mode=$(jq -r .merge.mode "$TARGET/intake-policy.json"), allowBotMerge=$(jq -r .merge.allowBotMerge "$TARGET/intake-policy.json")"
 echo "Remaining placeholders in the policy you must fill by hand (models, the owner approval date, excluded projects):"

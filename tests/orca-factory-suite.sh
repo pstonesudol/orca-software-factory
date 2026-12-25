@@ -22,6 +22,7 @@ make_template() { # DIR - copy the template without any git metadata
   for p in setup bin shim prechecks automations bots; do cp -R "$D/$p" "$d/$p" || exit 2; done
   cp -R "$D/ofs/scorers" "$d/ofs/scorers" || exit 2
   cp "$D/docs/PLAYBOOK.md" "$d/docs/PLAYBOOK.md" || exit 2
+  cp -R "$D/docs/playbook" "$d/docs/playbook" || exit 2
   cp -R "$D/policy/." "$d/policy/" || exit 2
   cp "$D/VERSION" "$d/VERSION" || exit 2
 }

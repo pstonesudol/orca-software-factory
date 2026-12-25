@@ -550,9 +550,12 @@ case "$*" in
     [ "${STUB_HEAD_PUSHED_EMPTY:-0}" = 1 ] && exit 0
     echo "${STUB_HEAD_PUSHED:-$(date -u +%FT%TZ)}"; exit 0;;
   "api repos/"*"/comments"*)
+    CMCNT=$(cat "$STUB_COMMENTS_COUNTER" 2>/dev/null || echo 0); CMCNT=$((CMCNT+1)); echo "$CMCNT" > "$STUB_COMMENTS_COUNTER"
     [ "$STUB_COMMENTS_FAIL" = 1 ] && { echo "stub comments api failure" >&2; exit 1; }
+    if [ -n "${STUB_COMMENTS_FAIL_ON:-}" ] && [ "$CMCNT" -ge "$STUB_COMMENTS_FAIL_ON" ]; then echo "stub comments api failure" >&2; exit 1; fi
     [ "$STUB_NOREVIEW" = 1 ] && exit 0
     echo "{\"id\":1,\"author\":\"owner\",\"authorIsBot\":false,\"body\":\"<!-- factory-review:v1 head=${STUB_REVIEW_HEAD:-abc123} diff=$(gh_diff "${STUB_REVIEW_DIFF:-same}" | shasum -a 256 | cut -c1-16) verdict=${STUB_VERDICT:-APPROVED} -->\",\"createdAt\":\"2026-01-01T00:00:00Z\"}"
+    printf '%s' "${STUB_PR_COMMENTS_JSON:-[]}" | jq -c '.[]'
     exit 0;;
   "api repos/"*"/commits/"*"/status")
     reqsha="${2#*/commits/}"; reqsha="${reqsha%/status}"
@@ -663,13 +666,13 @@ echo "sleep $*" >> "$STUB_LOG"
 if [ "${STUB_JUDGE_BLOCK:-0}" = 1 ]; then /bin/sleep 0.05; fi
 exit 0
 EOS
-chmod +x "$T/stub/"*; export STUB_LOG="$T/calls" STUB_HEAD_FILE="$T/head" STUB_LABEL_REMOVED="$T/labels-removed" STUB_LABEL_ADDED="$T/labels-added" STUB_HEAD_COUNTER="$T/head-count" STUB_CHECKS_COUNTER="$T/checks-count"
+chmod +x "$T/stub/"*; export STUB_LOG="$T/calls" STUB_HEAD_FILE="$T/head" STUB_LABEL_REMOVED="$T/labels-removed" STUB_LABEL_ADDED="$T/labels-added" STUB_HEAD_COUNTER="$T/head-count" STUB_CHECKS_COUNTER="$T/checks-count" STUB_COMMENTS_COUNTER="$T/comments-count"
 git init -q -b main "$T/co"
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=w CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
 jq '.enabled=true' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
 # the stub diff hash must match what bin/lib.sh or merge.sh computes; the review comment line is rebuilt from the real hash below
 mkdir -p "$SF/state/claims/test-app/ENG-1"; echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"
-run() { : > "$STUB_LOG"; : > "$STUB_LABEL_REMOVED"; : > "$STUB_LABEL_ADDED"; rm -f "$STUB_LOG.merge" "$STUB_HEAD_COUNTER" "$STUB_CHECKS_COUNTER"; "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?; }
+run() { : > "$STUB_LOG"; : > "$STUB_LABEL_REMOVED"; : > "$STUB_LABEL_ADDED"; rm -f "$STUB_LOG.merge" "$STUB_HEAD_COUNTER" "$STUB_CHECKS_COUNTER" "$STUB_COMMENTS_COUNTER"; "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?; }
 rc=$(STUB_NOREVIEW=1 run)
 ok "no factory review comment: still fails (needs human)" "[ $rc = 2 ] && grep -q 'no factory review comment' '$T/out'"
 ok "bot merging off, no review: the failure is the review, not the policy" "! grep -q 'policy forbids merge' '$T/out'"
@@ -1086,6 +1089,110 @@ rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_HEAD_PUSHED_FAIL=1 run)
 ok "(m) past the deadline a failing head push read times out and names the stderr error" "[ $rc = 5 ] && grep -q 'Review wait timed out: could not read head push time for head abc123 within 20 minutes: stub activity api failure' '$STUB_LOG'"
 
 set_rw_policy 'del(.merge.reviewWait) | .merge.allowBotMerge=true | .merge.mode="onApproval"'
+
+echo "--- DEV-619: a listed bot counts as done when its comment reports a completed review for the head or a usage limit"
+codex_comment() { # SHA STATUS HAS_FINDINGS AUTHOR [CREATED_AT]
+  local sha="$1" st="$2" findings="$3" author="$4" created="${5:-$(date -u +%FT%TZ)}" body
+  body=$(jq -rn --arg sha "$sha" --arg st "$st" --argjson f "$findings" \
+    '"<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 " + ({code_review:{commit_sha:$sha,has_any_findings:$f,has_unresolved_findings:$f,status:$st}} | tojson) + " -->"')
+  jq -cn --arg a "$author" --arg b "$body" --arg c "$created" '{id:2,author:$a,authorIsBot:true,body:$b,createdAt:$c}'
+}
+set_rw_policy "$RW_POL"; : > "$SF/logs/factory.jsonl"
+
+# 1. completed state line for the current head: parks at once, exit 5.
+set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" STUB_PR_COMMENTS_JSON="[$(codex_comment abc123 completed false 'chatgpt-codex-connector[bot]')]" run)
+ok "DEV-619 (1) completed for the current head: parks at once, exit 5" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\"' '$CH' >/dev/null && grep -q 'awaiting approval' '$T/out'"
+ok "DEV-619 (1) PR comment carries no did not review head text" "! grep -q 'did not review head' '$STUB_LOG'"
+ok "DEV-619 (1) log names the completed comment" "grep -q 'chatgpt-codex-connector\\[bot\\] reported its review complete on head abc123 with no review submitted' '$SF/logs/factory.jsonl'"
+
+# 2. completed state line for an older head: still waits, exit 7.
+set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" STUB_PR_COMMENTS_JSON="[$(codex_comment old456 completed false 'chatgpt-codex-connector[bot]')]" run)
+ok "DEV-619 (2) completed for an older head: still waits, exit 7" "[ $rc = 7 ] && jq -e '.stage==\"ci-wait\" and (.reviewWaitUntil != null)' '$CH' >/dev/null"
+
+# 3. running for the current head: still waits, exit 7.
+set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" STUB_PR_COMMENTS_JSON="[$(codex_comment abc123 running false 'chatgpt-codex-connector[bot]')]" run)
+ok "DEV-619 (3) status running for the current head: still waits, exit 7" "[ $rc = 7 ] && jq -e '.stage==\"ci-wait\"' '$CH' >/dev/null"
+
+# 4. a byte for byte copy of a completed comment by another account: still waits, exit 7.
+set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" STUB_PR_COMMENTS_JSON="[$(codex_comment abc123 completed false 'someone-else')]" run)
+ok "DEV-619 (4) same comment authored by another account: still waits, exit 7" "[ $rc = 7 ] && jq -e '.stage==\"ci-wait\"' '$CH' >/dev/null"
+
+# 5. a state line whose JSON is broken: still waits, exit 7.
+set_rw_claim "$RW_CLAIM"
+BROKEN_BODY=$(printf '%s\n%s' '<!-- codex-pull-request-review-summary -->' '<!-- codex-review-state:v1 {"code_review":{"status":"completed","commit_sha":"abc123" -->')
+BROKEN_COMMENT=$(jq -cn --arg b "$BROKEN_BODY" '{id:2,author:"chatgpt-codex-connector[bot]",authorIsBot:true,body:$b,createdAt:"2026-01-01T00:00:00Z"}')
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" STUB_PR_COMMENTS_JSON="[$BROKEN_COMMENT]" run)
+ok "DEV-619 (5) broken JSON in the state line: still waits, exit 7" "[ $rc = 7 ] && jq -e '.stage==\"ci-wait\"' '$CH' >/dev/null"
+
+# 6. a usage limit answer created after a recent head push: stops the wait early, exit 5, parks, log names the usage limit.
+PUSH_RECENT=$(jq -rn 'now - 120 | strftime("%Y-%m-%dT%H:%M:%SZ")')
+COMMENT_LATER=$(jq -rn 'now - 60 | strftime("%Y-%m-%dT%H:%M:%SZ")')
+set_rw_claim "$RW_CLAIM"
+USAGE_AFTER=$(jq -cn --arg a 'chatgpt-codex-connector[bot]' --arg b 'You have reached your Codex usage limits for code reviews. Please try again later.' --arg c "$COMMENT_LATER" '{id:3,author:$a,authorIsBot:true,body:$b,createdAt:$c}')
+: > "$SF/logs/factory.jsonl"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' STUB_HEAD_PUSHED="$PUSH_RECENT" STUB_PR_COMMENTS_JSON="[$USAGE_AFTER]" run)
+ok "DEV-619 (6) usage limit answer after a recent head push: stops waiting early, parks, exit 5" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\"' '$CH' >/dev/null && ! grep -q 'did not review head' '$STUB_LOG' && ! grep -q 'Review wait timed out' '$STUB_LOG'"
+ok "DEV-619 (6) the log names the usage limit and the bot" "grep -q 'stopped waiting for chatgpt-codex-connector\\[bot\\]: it reported its usage limit reached after head abc123 was pushed' '$SF/logs/factory.jsonl'"
+
+# 7. the same usage limit answer created before the head push time: still waits, exit 7.
+set_rw_claim "$RW_CLAIM"
+USAGE_BEFORE=$(jq -cn --arg a 'chatgpt-codex-connector[bot]' --arg b 'You have reached your Codex usage limits for code reviews. Please try again later.' --arg c '2020-01-01T00:00:00Z' '{id:4,author:$a,authorIsBot:true,body:$b,createdAt:$c}')
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" STUB_PR_COMMENTS_JSON="[$USAGE_BEFORE]" run)
+ok "DEV-619 (7) usage limit answer before the head push: still waits, exit 7" "[ $rc = 7 ] && jq -e '.stage==\"ci-wait\"' '$CH' >/dev/null"
+
+# 8. a completed review with findings plus an open thread: exit 2 needs human, not parked, wait fields cleared.
+set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' STUB_HEAD_PUSHED="$(date -u +%FT%TZ)" STUB_UNRESOLVED_THREADS=1 STUB_PR_COMMENTS_JSON="[$(codex_comment abc123 completed true 'chatgpt-codex-connector[bot]')]" run)
+ok "DEV-619 (8) completed with findings and an open thread: exit 2 needs human, not parked, wait fields cleared" "[ $rc = 2 ] && grep -q 'unresolved review threads: 1' '$T/out' && jq -e '.stage==\"ci-wait\" and (.reviewWaitUntil==null)' '$CH' >/dev/null && ! grep -q 'awaiting-merge-approval' '$STUB_LOG'"
+
+# 9. a non qualifying comment (older head) past the deadline: parks on timeout and names the bot as today.
+set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' STUB_HEAD_PUSHED="2020-01-01T00:00:00Z" STUB_PR_COMMENTS_JSON="[$(codex_comment old456 completed false 'chatgpt-codex-connector[bot]')]" run)
+ok "DEV-619 (9) non qualifying comment past the deadline: parks on timeout, exit 5" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\" and (.reviewWaitUntil==null)' '$CH' >/dev/null"
+ok "DEV-619 (9) timeout PR comment names the bot, head and limit" "grep -q 'chatgpt-codex-connector\\[bot\\] did not review head abc123 within 20 minutes' '$STUB_LOG'"
+
+# 10. a failed comments read during the review wait leaves the bot missing: still waits, exit 7, names the read error.
+set_rw_claim "$RW_CLAIM"
+: > "$SF/logs/factory.jsonl"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' STUB_HEAD_PUSHED="$PUSH_RECENT" STUB_COMMENTS_FAIL_ON=2 STUB_PR_COMMENTS_JSON="[$(codex_comment abc123 completed false 'chatgpt-codex-connector[bot]')]" run)
+ok "DEV-619 (10) failed comments read during the wait: still waits, exit 7, reviewWaitUntil recorded" "[ $rc = 7 ] && jq -e '.stage==\"ci-wait\" and (.reviewWaitUntil != null)' '$CH' >/dev/null"
+ok "DEV-619 (10) the comments read error is named and the completed comment is not used" "grep -q 'could not read comments for head abc123 within 20 minutes: stub comments api failure' '$SF/logs/factory.jsonl' && ! grep -q 'reported its review complete' '$SF/logs/factory.jsonl' && ! grep -q 'awaiting-merge-approval' '$STUB_LOG'"
+
+# 11. an unreadable head push time disables the usage-limit rule even with a recent bot usage-limit answer: still waits, exit 7.
+set_rw_claim "$RW_CLAIM"
+: > "$SF/logs/factory.jsonl"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' STUB_HEAD_PUSHED_FAIL=1 STUB_PR_COMMENTS_JSON="[$USAGE_AFTER]" run)
+ok "DEV-619 (11) unreadable head push time with a usage limit answer: still waits, exit 7" "[ $rc = 7 ] && jq -e '.stage==\"ci-wait\" and (.reviewWaitUntil != null)' '$CH' >/dev/null"
+ok "DEV-619 (11) the push time read error is named and the usage limit rule did not apply" "grep -q 'could not read head push time for head abc123 within 20 minutes: stub activity api failure' '$SF/logs/factory.jsonl' && ! grep -q 'stopped waiting for' '$SF/logs/factory.jsonl' && ! grep -q 'awaiting-merge-approval' '$STUB_LOG'"
+
+# 12. a later comment with a state line for another commit does not hide an earlier completed comment for the head.
+CODEX_BOT='chatgpt-codex-connector[bot]'
+LATER_OTHER=$(codex_comment old456 completed false "$CODEX_BOT" "$COMMENT_LATER")
+COMPLETED_HEAD=$(codex_comment abc123 completed false "$CODEX_BOT" "$COMMENT_LATER")
+set_rw_claim "$RW_CLAIM"
+: > "$SF/logs/factory.jsonl"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' STUB_HEAD_PUSHED="$PUSH_RECENT" STUB_PR_COMMENTS_JSON="[$COMPLETED_HEAD,$LATER_OTHER]" run)
+ok "DEV-619 (12) a later state line for another commit does not hide a completed comment: parks, exit 5" "[ $rc = 5 ] && jq -e '.stage==\"awaiting-approval\"' '$CH' >/dev/null && grep -q 'reported its review complete' '$SF/logs/factory.jsonl'"
+
+# 13. within one comment the last state line wins: a completed line followed by running still waits, exit 7.
+MULTI_BODY=$(printf '%s\n%s\n%s' '<!-- codex-pull-request-review-summary -->' '<!-- codex-review-state:v1 {"code_review":{"commit_sha":"abc123","status":"completed"}} -->' '<!-- codex-review-state:v1 {"code_review":{"commit_sha":"abc123","status":"running"}} -->')
+MULTI_COMMENT=$(jq -cn --arg a "$CODEX_BOT" --arg b "$MULTI_BODY" --arg c "$COMMENT_LATER" '{id:5,author:$a,authorIsBot:true,body:$b,createdAt:$c}')
+set_rw_claim "$RW_CLAIM"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' STUB_HEAD_PUSHED="$PUSH_RECENT" STUB_PR_COMMENTS_JSON="[$MULTI_COMMENT]" run)
+ok "DEV-619 (13) last state line wins within one comment: completed then running still waits, exit 7" "[ $rc = 7 ] && jq -e '.stage==\"ci-wait\"' '$CH' >/dev/null"
+
+# 14. a bot comment that only discusses usage limits in the code is not the usage-limit answer: still waits, exit 7.
+USAGE_DISCUSSION=$(jq -cn --arg a "$CODEX_BOT" --arg b 'This change handles usage limit responses and adds tests for usage limits in the code.' --arg c "$COMMENT_LATER" '{id:6,author:$a,authorIsBot:true,body:$b,createdAt:$c}')
+set_rw_claim "$RW_CLAIM"
+: > "$SF/logs/factory.jsonl"
+rc=$(STUB_CHECKS_JSON="$CLAUDE_CHECKS" STUB_REVIEWS_JSON='[]' STUB_HEAD_PUSHED="$PUSH_RECENT" STUB_PR_COMMENTS_JSON="[$USAGE_DISCUSSION]" run)
+ok "DEV-619 (14) a comment only mentioning usage limits in the code does not stop the wait: exit 7" "[ $rc = 7 ] && jq -e '.stage==\"ci-wait\"' '$CH' >/dev/null && ! grep -q 'stopped waiting for' '$SF/logs/factory.jsonl'"
+
+set_rw_policy 'del(.merge.reviewWait) | .merge.allowBotMerge=true | .merge.mode="onApproval"'; set_rw_claim "$RW_CLAIM"
 
 # Approval fingerprint cases: park a fresh claim, approve, then re-run with the stub diff, compare diff and head changed or failing.
 ST="$SF/state/claims/test-app/ENG-1/state.json"

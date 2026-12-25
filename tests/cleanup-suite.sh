@@ -854,7 +854,9 @@ git -C "$CO" config --unset core.sshCommand
 git -C "$CO" remote set-url origin "$T/origin.git"
 
 echo "--- AC14: no em dash or en dash in added script, test or documentation text"
-DASH=$(LC_ALL=C grep -nE $'\xe2\x80\x94|\xe2\x80\x93' "$D/bin/cleanup.sh" "$D/bin/finish.sh" "$D/tests/cleanup-suite.sh" "$D/docs/PLAYBOOK.md" "$D/docs/GUIDE.md" "$D/automations/health-sweep.txt" "$D/prechecks/precheck-health.sh" "$D/bin/lib.sh" 2>/dev/null || true)
+DASH_FILES=("$D/bin/cleanup.sh" "$D/bin/finish.sh" "$D/tests/cleanup-suite.sh" "$D/docs/PLAYBOOK.md" "$D/docs/GUIDE.md" "$D/automations/health-sweep.txt" "$D/prechecks/precheck-health.sh" "$D/bin/lib.sh")
+for f in "$D"/docs/playbook/*.md "$D"/docs/guide/*.md; do if [ -e "$f" ]; then DASH_FILES+=("$f"); fi; done
+DASH=$(LC_ALL=C grep -nE $'\xe2\x80\x94|\xe2\x80\x93' "${DASH_FILES[@]}" 2>/dev/null || true)
 ok "no added script, test or documentation text contains an em dash or en dash" "[ -z '$DASH' ]"
 
 OLD_IDLE_EPOCH=$(( $(date -u +%s) - 7 * 3600 ))

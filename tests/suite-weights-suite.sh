@@ -277,7 +277,7 @@ bash "$D/scripts/shard-suites.sh" --shards 4 --verify >/dev/null 2>&1
 ok "shard coverage verifies with the new suite included" "[ $? = 0 ]"
 
 echo "--- acceptance: docs and stage prompts say not to edit the weights file"
-for doc in CONTRIBUTING.md docs/PLAYBOOK.md ofs/stages/develop.md ofs/stages/remediate.md bin/stage.sh; do
+for doc in CONTRIBUTING.md docs/playbook/pipeline.md ofs/stages/develop.md ofs/stages/remediate.md bin/stage.sh; do
   ok "$doc says a pull request must not edit tests/suite-weights.tsv and names the refresh script" "grep -q 'must not edit' '$D/$doc' && grep -q 'tests/suite-weights.tsv' '$D/$doc' && grep -q 'scripts/refresh-suite-weights.sh' '$D/$doc'"
 done
 

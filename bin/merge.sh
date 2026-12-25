@@ -277,17 +277,55 @@ Review carried over to head \`${head:0:12}\`: the PR's own change has the same p
   fi
   return 1
 }
+# bot_finished_by_comment BOT HEAD COMMENTS_JSON PUSHED_EPOCH: prints completed or usage-limit and returns 0 when the
+# listed bot counts as done from its conversation comments, returns 1 otherwise. Any comment authored by the bot whose
+# last codex-review-state line reports a completed review for the current head ends the wait (the connector submits no
+# review when it has no findings). A comment authored by the bot after the head push carrying the Codex usage-limit
+# answer also ends it. Neither is an approval: the factory review comment and the open review threads gates live in
+# verify_common and still apply.
+bot_finished_by_comment() {
+  local bot="$1" head="$2" comments="$3" pushed_epoch="$4"
+  local state_lines state_line inner times t ep
+  state_lines=$(printf '%s' "$comments" | jq -r --arg b "$bot" '
+    .[] | select(.author==$b) | (.body // "") | split("\n")
+    | map(select(startswith("<!-- codex-review-state:v1 ") and endswith(" -->")))
+    | last // empty' 2>/dev/null)
+  while IFS= read -r state_line; do
+    [ -n "$state_line" ] || continue
+    inner="${state_line#<!-- codex-review-state:v1 }"
+    inner="${inner% -->}"
+    if printf '%s' "$inner" | jq -e --arg h "$head" \
+      '.code_review.status == "completed" and .code_review.commit_sha == $h' >/dev/null 2>&1; then
+      echo completed; return 0
+    fi
+  done <<< "$state_lines"
+  if [ -n "$pushed_epoch" ]; then
+    times=$(printf '%s' "$comments" | jq -r --arg b "$bot" '
+      .[] | select(.author==$b)
+      | select((((.body // "") | startswith("<!-- codex-pull-request-review-summary -->")) | not))
+      | select((((.body // "") | ascii_downcase) | contains("you have reached your codex usage limits for code reviews")))
+      | .createdAt // empty' 2>/dev/null)
+    while IFS= read -r t; do
+      [ -n "$t" ] || continue
+      ep=$(iso_to_epoch "$t" 2>/dev/null) || continue
+      [[ "$ep" =~ ^[0-9]+$ ]] || continue
+      if [ "$ep" -ge "$pushed_epoch" ]; then echo usage-limit; return 0; fi
+    done <<< "$times"
+  fi
+  return 1
+}
 # review_wait_state: prints one token line and sets RW_UNTIL and RW_NOTE. Tokens:
-#   settled              no reviewWait, GitLab (ignored with a log line), or every listed check completed and every listed bot reviewed head
+#   settled              no reviewWait, GitLab (ignored with a log line), or every listed check completed and every listed bot reviewed head or reported completion by comment
 #   wait:<missing>       not settled yet and the deadline has not passed
 #   timeout:<missing>    not settled and maxMinutes since the head was pushed (or the first-observed fallback) have passed
-# Any read error from cr_checks, cr_list_reviews or cr_head_pushed counts as not settled until the deadline, then as a timeout
+# Any read error from cr_checks, cr_list_reviews, cr_list_comments or cr_head_pushed counts as not settled until the deadline, then as a timeout
 # with the error text named. The deadline is stored once per head on the claim as reviewWaitUntil so sweeps never extend it.
 RW_UNTIL=""; RW_NOTE=""
 review_wait_state() {
   local cfg checks bots maxi head short now deadline existing_until existing_head
-  local checks_out checks_rc reviews_out reviews_rc pushed_out pushed_rc pushed pushed_epoch
-  local item err read_err="" missing="" combined checks_raw reviews_raw pushed_raw
+  local checks_out checks_rc reviews_out reviews_rc pushed_out pushed_rc pushed pushed_epoch pushed_err=""
+  local item err read_err="" missing="" combined pending_bots="" comments_out comments_rc comments_ok=false result
+  local checks_raw reviews_raw pushed_raw comments_raw
   RW_UNTIL=""; RW_NOTE=""
   cfg=$(review_wait)
   case "$cfg" in ""|null) echo settled; return 0;; esac
@@ -321,21 +359,6 @@ review_wait_state() {
     read_err="could not read checks for head $short within $maxi minutes: ${err:-cr_checks failed}"
   fi
 
-  reviews_rc=0
-  reviews_out=$(cr_list_reviews "$R" "$PR" 2>"$RW_ERR_FILE") || reviews_rc=$?
-  if [ $reviews_rc -eq 0 ] && printf '%s' "$reviews_out" | jq -e 'type=="array"' >/dev/null 2>&1; then
-    while IFS= read -r item; do
-      [ -n "$item" ] || continue
-      printf '%s' "$reviews_out" | jq -e --arg b "$item" --arg h "$head" \
-        'any(.[]; .author==$b and .commitId==$h)' >/dev/null 2>&1 \
-        || missing="${missing:+$missing; }$item did not review head $short within $maxi minutes"
-    done <<< "$bots"
-  else
-    if [ $reviews_rc -ne 0 ]; then reviews_raw=$(cat "$RW_ERR_FILE" 2>/dev/null); else reviews_raw=$reviews_out; fi
-    err=$(printf '%s' "$reviews_raw" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
-    read_err="${read_err:+$read_err; }could not read reviews for head $short within $maxi minutes: ${err:-cr_list_reviews failed}"
-  fi
-
   pushed_rc=0
   pushed_out=$(cr_head_pushed "$R" "$PR" 2>"$RW_ERR_FILE") || pushed_rc=$?
   pushed=$(printf '%s' "$pushed_out" | head -n1 | tr -d '\r' | sed 's/^ //; s/ $//')
@@ -344,7 +367,48 @@ review_wait_state() {
   if [ -z "$pushed_epoch" ]; then
     if [ $pushed_rc -ne 0 ]; then pushed_raw=$(cat "$RW_ERR_FILE" 2>/dev/null); else pushed_raw=$pushed_out; fi
     err=$(printf '%s' "$pushed_raw" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
-    read_err="${read_err:+$read_err; }could not read head push time for head $short within $maxi minutes: ${err:-cr_head_pushed failed}"
+    pushed_err="could not read head push time for head $short within $maxi minutes: ${err:-cr_head_pushed failed}"
+  fi
+
+  reviews_rc=0
+  reviews_out=$(cr_list_reviews "$R" "$PR" 2>"$RW_ERR_FILE") || reviews_rc=$?
+  if [ $reviews_rc -eq 0 ] && printf '%s' "$reviews_out" | jq -e 'type=="array"' >/dev/null 2>&1; then
+    while IFS= read -r item; do
+      [ -n "$item" ] || continue
+      if ! printf '%s' "$reviews_out" | jq -e --arg b "$item" --arg h "$head" \
+        'any(.[]; .author==$b and .commitId==$h)' >/dev/null 2>&1; then
+        pending_bots="${pending_bots:+$pending_bots
+}$item"
+      fi
+    done <<< "$bots"
+  else
+    if [ $reviews_rc -ne 0 ]; then reviews_raw=$(cat "$RW_ERR_FILE" 2>/dev/null); else reviews_raw=$reviews_out; fi
+    err=$(printf '%s' "$reviews_raw" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
+    read_err="${read_err:+$read_err; }could not read reviews for head $short within $maxi minutes: ${err:-cr_list_reviews failed}"
+  fi
+  [ -z "$pushed_err" ] || read_err="${read_err:+$read_err; }$pushed_err"
+
+  if [ -n "$pending_bots" ]; then
+    comments_rc=0
+    comments_out=$(cr_list_comments "$R" "$PR" 2>"$RW_ERR_FILE") || comments_rc=$?
+    if [ $comments_rc -eq 0 ] && printf '%s' "$comments_out" | jq -e 'type=="array"' >/dev/null 2>&1; then
+      comments_ok=true
+    else
+      if [ $comments_rc -ne 0 ]; then comments_raw=$(cat "$RW_ERR_FILE" 2>/dev/null); else comments_raw=$comments_out; fi
+      err=$(printf '%s' "$comments_raw" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
+      read_err="${read_err:+$read_err; }could not read comments for head $short within $maxi minutes: ${err:-cr_list_comments failed}"
+    fi
+    while IFS= read -r item; do
+      [ -n "$item" ] || continue
+      if [ "$comments_ok" = true ]; then
+        result=$(bot_finished_by_comment "$item" "$head" "$comments_out" "$pushed_epoch")
+        case "$result" in
+          completed) log "$K" merge "$item reported its review complete on head $short with no review submitted"; continue;;
+          usage-limit) log "$K" merge "stopped waiting for $item: it reported its usage limit reached after head $short was pushed"; continue;;
+        esac
+      fi
+      missing="${missing:+$missing; }$item did not review head $short within $maxi minutes"
+    done <<< "$pending_bots"
   fi
 
   if [ -z "$missing" ] && [ -z "$read_err" ]; then echo settled; return 0; fi
