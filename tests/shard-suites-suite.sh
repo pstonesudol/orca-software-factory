@@ -242,6 +242,82 @@ ok "macOS pending job skips a cancelled run so a superseded run cannot post over
 ok "macOS report job never posts a failure for a cancelled run or cancelled shards" 'grep -Fq "!cancelled()" "$T/mac-report.yml" && grep -Fq "needs.suites.result != '"'"'cancelled'"'"'" "$T/mac-report.yml" && ! grep -q "if: \"always()" "$T/mac-report.yml"'
 ok "macOS report job posts success or failure for the tests macOS context on the pull request head sha" 'grep -Fq "state=success" "$T/mac-report.yml" && grep -Fq "state=failure" "$T/mac-report.yml" && grep -Fq "context=\"tests macOS\"" "$T/mac-report.yml" && grep -Fq "HEAD_SHA: \${{ github.event.pull_request.head.sha }}" "$T/mac-report.yml"'
 ok "macOS report job maps every shard result and never treats a skipped run as success" 'grep -Fq "RESULT: \${{ needs.suites.result }}" "$T/mac-report.yml" && grep -Fq "if [ \"\$RESULT\" = \"success\" ]; then" "$T/mac-report.yml"'
+
+echo "--- ci-macos.yml time limits and report rules"
+ok "macOS suites job keeps the 40 minute job limit" '[ "$(grep -c -E "^    timeout-minutes:" "$T/mac-suites.yml")" = 1 ] && grep -Fxq "    timeout-minutes: 40" "$T/mac-suites.yml"'
+mac_shard_block="$(awk '/^      - name: Test suites shard$/ { inside = 1; next } inside && /^      - / { exit } inside { print }' "$T/mac-suites.yml")"
+mac_shard_timeout="$(printf "%s\n" "$mac_shard_block" | sed -n 's/^        timeout-minutes: \([0-9][0-9]*\)$/\1/p')"
+ok "the shard step has its own time limit below the job limit and at least 35 minutes" '[ -n "$mac_shard_timeout" ] && [ "$(printf "%s\n" "$mac_shard_block" | grep -c -E "^        timeout-minutes:")" = 1 ] && [ "$mac_shard_timeout" -ge 35 ] && [ "$mac_shard_timeout" -lt 40 ]'
+ok "a shard that runs out of time fails the job instead of being cancelled" '! printf "%s\n" "$mac_shard_block" | grep -Eq "^[[:space:]]*continue-on-error:"'
+
+mac_report_if="$(sed -n 's/^    if: "\(.*\)"$/\1/p' "$T/mac-report.yml")"
+report_rule_result() { # CANCELLED RESULT LABEL; prints true, false or malformed
+  local cancelled="$1" result="$2" label="$3" rest="$mac_report_if" cond op lval rval val ok=1
+  [ -n "$rest" ] || { printf 'malformed'; return 0; }
+  while [ -n "$rest" ]; do
+    case "$rest" in
+      *' && '*)
+        cond="${rest%% && *}"
+        rest="${rest#* && }";;
+      *)
+        cond="$rest"
+        rest="";;
+    esac
+    case "$cond" in
+      '!cancelled()')
+        [ "$cancelled" = no ] || ok=0
+        continue;;
+      *" != '"*)
+        op='!='
+        lval="${cond%% != *}"
+        rval="${cond#* != }";;
+      *" == '"*)
+        op='=='
+        lval="${cond%% == *}"
+        rval="${cond#* == }";;
+      *) printf 'malformed'; return 0;;
+    esac
+    case "$rval" in
+      \'*\' ) rval="${rval#\'}"; rval="${rval%\'}" ;;
+      *) printf 'malformed'; return 0;;
+    esac
+    case "$lval" in
+      needs.suites.result) val="$result" ;;
+      github.event.label.name) val="$label" ;;
+      *) printf 'malformed'; return 0;;
+    esac
+    if [ "$op" = '==' ]; then
+      [ "$val" = "$rval" ] || ok=0
+    else
+      [ "$val" != "$rval" ] || ok=0
+    fi
+  done
+  if [ "$ok" = 1 ]; then printf 'true'; else printf 'false'; fi
+}
+ok "report rule posts a failed suites result on the ci: macos label" '[ "$(report_rule_result no failure "ci: macos")" = true ]'
+ok "report rule posts nothing for a cancelled run" '[ "$(report_rule_result yes failure "ci: macos")" = false ] && [ "$(report_rule_result no cancelled "ci: macos")" = false ]'
+ok "report rule posts a successful suites result" '[ "$(report_rule_result no success "ci: macos")" = true ]'
+
+mac_report_run="$T/mac-report-run.sh"
+awk '/^        run: \|$/ { inside = 1; next } inside && /^          / { print }' "$T/mac-report.yml" | sed 's/^          //' > "$mac_report_run"
+mkdir -p "$T/report-bin"
+cat > "$T/report-bin/gh" <<'STUBEOF'
+#!/bin/bash
+printf '%s\n' "$@" >> "$STUB_LOG"
+STUBEOF
+chmod +x "$T/report-bin/gh"
+report_desc_ok() { # RESULT EXPECTED_STATE EXPECTED_DESCRIPTION
+  local result="$1" state="$2" desc="$3" log="$T/report-$1.log"
+  : > "$log"
+  PATH="$T/report-bin:$PATH" STUB_LOG="$log" REPO=acme/repo HEAD_SHA=abc123 RUN_URL=https://example.invalid/run RESULT="$result" bash "$mac_report_run" || return 1
+  grep -Fxq "state=$state" "$log" && grep -Fxq 'context=tests macOS' "$log" && grep -Fxq "description=$desc" "$log" && grep -Fxq "repos/acme/repo/statuses/abc123" "$log"
+}
+ok "report description for failure names both a failure and the time limit" 'report_desc_ok failure failure "macOS suites failed or ran out of time"'
+ok "report description for success stays macOS suites passed" 'report_desc_ok success success "macOS suites passed"'
+ok "report description for an empty result maps to did not run" 'report_desc_ok "" failure "macOS suites did not run"'
+
+ok "merge.sh pre-merge comment names the 40 minute shard timeout and not 20" 'grep -Fq "40 minute shard timeout" "$D/bin/merge.sh" && ! grep -Fq "20 minute shard timeout" "$D/bin/merge.sh"'
+
 status_jobs=""
 for j in $mac_jobs; do
   if grep -q "statuses: write" "$T/mac-$j.yml"; then status_jobs="$status_jobs $j"; fi
