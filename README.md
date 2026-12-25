@@ -81,7 +81,7 @@ A **bot** is a standing role in Orca, with its own chat and its own model settin
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/roles.dark.svg">
-  <img alt="A single column shows who does what in the factory. A Linear ticket moves through intake sweep, claim and overlap gate to the Factory Lead bot and Architect bot. The run script starts the stage workers in order: triage worker, architect worker, spec validator worker, developer worker, QA validator worker, code reviewer worker and PR maintenance worker. After the QA validator worker, review-stage asks for the review. The Code Reviewer bot answers review requests only if bot review is on. The code reviewer worker does the review when bot review is off, or when the Code Reviewer bot has not answered within 10 minutes. The PR maintenance worker runs only when a fix is needed. Each stage worker reports back to the Factory Lead bot. Then GitHub holds pull requests, checks and the app reviewers, the owner approves with merge-approved, and approvals, merge and finish close the ticket. A second group lists the other bots and workers: Lightweight Triage bot, Spec Validator bot, Developer bot, QA Validator bot, PR Maintenance bot, Complex Escalation bot, Installer bot, Idea design worker, Idea criteria worker, idea sweep, health sweep, watchdog and recover." src="docs/assets/roles.light.svg" width="420">
+  <img alt="A single column shows who does what in the factory. The main path starts with Linear tickets and labels, the intake sweep script, the claim script and the overlap gate script. A ticket reaches the Factory Lead bot, which starts each stage and gets every result, and the Architect bot, which answers design questions for the Factory Lead bot. The run script starts the stage workers in order: triage worker, architect worker, spec validator worker, developer worker, QA validator worker, code reviewer worker and PR maintenance worker. After the QA validator worker, the review-stage script asks for the review. The Code Reviewer bot reviews only if bot review is on. The code reviewer worker does the review when bot review is off, or when the Code Reviewer bot has not answered within 10 minutes (default). The PR maintenance worker runs only when a fix is needed. Each stage worker reports back to the Factory Lead bot, and the arrow from the PR maintenance worker stands for the next round after a fix. Then GitHub holds pull requests, checks and the app reviewers, the owner adds merge-approved, and the approvals script, merge script and finish script close the ticket. A second group holds the other bots and workers, the idea sweep script, health sweep script, watchdog script and recover script: Lightweight Triage bot, Spec Validator bot, Developer bot, QA Validator bot, PR Maintenance bot, Complex Escalation bot in its own box (one extra try after a stage fails twice), Installer bot, Idea design worker and Idea criteria worker." src="docs/assets/roles.light.svg" width="420">
 </picture>
 
 [Static view: who does what](docs/assets/roles.still.svg)
@@ -92,19 +92,19 @@ The scheduled checks start the sweeps, and the result of every stage goes back t
 <summary>Text description of the diagram</summary>
 
 - The diagram has two groups: the main path and the other bots and workers.
-- On the main path, Linear holds the tickets and labels. A ticket reaches intake sweep, claim and overlap gate.
-- The overlap gate checks whether another open pull request or active ticket touches the same files.
-- The Factory Lead bot is the standing bot that starts each stage. The run script starts one short-lived worker for the stage.
+- On the main path, Linear holds the tickets and labels. A ticket reaches the intake sweep script, the claim script and the overlap gate script.
+- The overlap gate script checks whether another open pull request or active ticket touches the same files.
+- The Factory Lead bot is the standing bot that starts each stage and gets every result. The run script starts one short-lived worker for the stage.
 - The Architect bot answers design questions for the Factory Lead bot. The idea lane has its own short-lived Idea design worker and Idea criteria worker.
 - The stage workers run in order: triage worker, architect worker, spec validator worker, developer worker, QA validator worker, code reviewer worker and PR maintenance worker.
-- After the QA validator worker, review-stage asks for the review. The Code Reviewer bot answers review requests only if bot review is on.
-- The code reviewer worker does the review when bot review is off, or when the Code Reviewer bot has not answered within 10 minutes. The PR maintenance worker runs only when a fix is needed.
-- Every stage worker reports back to the Factory Lead bot. The other bots never pass work directly to each other.
-- GitHub holds pull requests, checks and the app reviewers. The owner approves with the `merge-approved` label.
-- Then approvals, merge and finish close the ticket.
-- The other group holds the bots and workers that are not on the main path: Lightweight Triage bot, Spec Validator bot, Developer bot, QA Validator bot, PR Maintenance bot, Complex Escalation bot, Installer bot, Idea design worker, Idea criteria worker, idea sweep, health sweep, watchdog and recover.
-- Complex Escalation bot is one extra try after a stage fails twice. It is not a stage worker.
-- The scheduled checks start the idea and health sweeps. Watchdog and recover clean up stuck work.
+- After the QA validator worker, the review-stage script asks for the review. The Code Reviewer bot reviews only if bot review is on.
+- The code reviewer worker does the review when bot review is off, or when the Code Reviewer bot has not answered within 10 minutes (default). The setting `stageRouting.botReplyTimeoutMinutes` sets that default. The PR maintenance worker runs only when a fix is needed.
+- Every stage worker reports back to the Factory Lead bot. The arrow from the PR maintenance worker back to the Factory Lead bot stands for the next round after a fix. The other bots never pass work directly to each other.
+- GitHub holds pull requests, checks and the app reviewers. The owner adds the `merge-approved` label.
+- Then the approvals script, the merge script and the finish script close the ticket.
+- The other group holds the bots and workers that are not on the main path: Lightweight Triage bot, Spec Validator bot, Developer bot, QA Validator bot, PR Maintenance bot, Installer bot, Idea design worker and Idea criteria worker. It also holds the idea sweep script, the health sweep script, the watchdog script and the recover script.
+- Complex Escalation bot has its own box: one extra try after a stage fails twice. It is not a stage worker.
+- The scheduled checks start the idea and health sweeps. The watchdog script and the recover script clean up stuck work.
 
 </details>
 
