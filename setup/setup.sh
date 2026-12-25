@@ -61,7 +61,10 @@ BOTS_STATUS=""; BOTS_NEXT=""; BOT_MISSING=""; BOT_DUP_ALL=""
 INSTR_STATUS=""; INSTR_NEXT=""; INSTR_MISSING=""; INSTR_EMPTY=""; INSTR_CHANGED=""
 INSTR_UNKNOWN=""; INSTR_OK=""; INSTR_NOFOLDER=""; INSTR_SYMLINK=""
 INSTR_PLACEHOLDER_FILL=""; INSTR_PLACEHOLDER_KEEP=""; INSTR_PLACEHOLDER_NEXT=""
-MATCHED=""; FOLDER_NOTES=""; AMBIG_ROLES=""
+MATCHED=""; FOLDER_NOTES=""; FOLDER_STRAY=""; AMBIG_ROLES=""
+
+# Pick the stat form once: GNU stat reads -f as file system status, so -f cannot be tried first.
+if stat -c '%a' / >/dev/null 2>&1; then STAT_MODE=gnu; else STAT_MODE=bsd; fi
 
 ask_yes_no() { # PROMPT -> 0 on yes, 1 otherwise (default no)
   local ans=""
@@ -104,12 +107,26 @@ render_expected() { # RENDERED_FILE -> rendered content with the Factory Lead id
     cat "$1"
   fi
 }
-file_mode() { # FILE -> octal mode, empty when stat fails
-  stat -f '%Lp' "$1" 2>/dev/null || stat -c '%a' "$1" 2>/dev/null || true
+file_mode() { # FILE -> octal mode on stdout, return 1 when stat fails or the result is not octal
+  local m
+  if [ "$STAT_MODE" = gnu ]; then
+    m=$(stat -c '%a' "$1" 2>/dev/null) || return 1
+  else
+    m=$(stat -f '%Lp' "$1" 2>/dev/null) || return 1
+  fi
+  case "$m" in ''|*[!0-7]*) return 1;; esac
+  printf '%s\n' "$m"
 }
-write_soul_atomic() { # DEST RENDERED fill|placeholder -> write temp in same folder, keep mode, then mv
-  local dest=$1 rendered=$2 mode=$3 dir base tmp oldmode
+new_file_mode() { # -> 0666 with the current umask applied
+  local um
+  um=$(umask) || return 1
+  case "$um" in ''|*[!0-7]*) return 1;; esac
+  printf '%03o\n' $(( 0666 & ~0$um ))
+}
+write_soul_atomic() { # DEST RENDERED fill|placeholder -> write temp in same folder, set mode, then mv
+  local dest=$1 rendered=$2 mode=$3 dir base tmp oldmode newmode
   dir=$(dirname "$dest"); base=$(basename "$dest")
+  if [ -L "$dest" ]; then return 1; fi
   tmp=$(mktemp "${dir}/.${base}.setup.XXXXXX") || return 1
   TMP_FILE="$tmp"
   case "$mode" in
@@ -120,9 +137,12 @@ write_soul_atomic() { # DEST RENDERED fill|placeholder -> write temp in same fol
     *)
       rm -f -- "$tmp"; TMP_FILE=""; return 1;;
   esac
-  if [ -e "$dest" ] && [ ! -L "$dest" ]; then
-    oldmode=$(file_mode "$dest")
-    if [ -n "$oldmode" ]; then chmod "$oldmode" "$tmp" 2>/dev/null || true; fi
+  if [ -e "$dest" ]; then
+    oldmode=$(file_mode "$dest") || { rm -f -- "$tmp"; TMP_FILE=""; return 1; }
+    if ! chmod "$oldmode" "$tmp" 2>/dev/null; then rm -f -- "$tmp"; TMP_FILE=""; return 1; fi
+  else
+    newmode=$(new_file_mode) || { rm -f -- "$tmp"; TMP_FILE=""; return 1; }
+    if ! chmod "$newmode" "$tmp" 2>/dev/null; then rm -f -- "$tmp"; TMP_FILE=""; return 1; fi
   fi
   if ! mv -f "$tmp" "$dest"; then rm -f -- "$tmp"; TMP_FILE=""; return 1; fi
   TMP_FILE=""
@@ -374,6 +394,35 @@ is_real_id_architect() { # FILE RENDERED -> 0 when file differs from rendered on
     }
   ' "$rendered" "$file"
 }
+architect_holds_real_id() { # FILE RENDERED -> 0 when file has a real token where the rendered placeholder is
+  local file=$1 rendered=$2
+  awk -v rf="$rendered" '
+    BEGIN {
+      ph = "<factory-lead-bot-id>"
+      while ((getline line < rf) > 0) {
+        p = index(line, ph)
+        if (p > 0) {
+          left = substr(line, 1, p - 1)
+          right = substr(line, p + length(ph))
+          found = 1
+          break
+        }
+      }
+      close(rf)
+      if (!found) exit 1
+    }
+    {
+      i = index($0, left)
+      if (i == 0) next
+      rest = substr($0, i + length(left))
+      j = index(rest, right)
+      if (j == 0) next
+      mid = substr(rest, 1, j - 1)
+      if (mid != "" && mid != ph && mid !~ /[[:space:]]/) { hit = 1; exit 0 }
+    }
+    END { if (hit) exit 0; exit 1 }
+  ' "$file"
+}
 
 eval_instructions() {
   local b slug rendered folder d file id name idcount existing dir is_real_rc
@@ -381,7 +430,7 @@ eval_instructions() {
   INSTR_UNKNOWN=""; INSTR_OK=""; INSTR_NOFOLDER=""; INSTR_SYMLINK=""
   INSTR_PLACEHOLDER_FILL=""; INSTR_PLACEHOLDER_KEEP=""; INSTR_PLACEHOLDER_NEXT=""
   INSTR_BAD_JSON=0; INSTR_AWK_ERR=0
-  MATCHED=""; FOLDER_NOTES=""; AMBIG_ROLES=""
+  MATCHED=""; FOLDER_NOTES=""; FOLDER_STRAY=""; AMBIG_ROLES=""
   if [ "$BOTS_OK" != 1 ]; then
     INSTR_STATUS="unknown"; INSTR_NEXT="check the Orca CLI and bot list, then run setup again"
     return 0
@@ -396,6 +445,10 @@ eval_instructions() {
     folder=$(basename "$d")
     if [ -L "$d" ]; then
       FOLDER_NOTES="${FOLDER_NOTES}unmatched|${folder}|unknown (bot folder is a symlink; never written)"$'\n'
+      continue
+    fi
+    if [ ! -e "$d/bot.json" ] && [ ! -L "$d/bot.json" ]; then
+      FOLDER_STRAY="${FOLDER_STRAY}${folder}"$'\n'
       continue
     fi
     if [ ! -f "$d/bot.json" ] || [ ! -r "$d/bot.json" ]; then
@@ -590,6 +643,10 @@ print_instructions_detail() {
     IFS='|' read -r _ folder msg <<< "$rec"
     echo "   bot folder ${folder}: ${msg}"
   done <<< "$FOLDER_NOTES"
+  while IFS= read -r folder; do
+    [ -n "$folder" ] || continue
+    echo "   bot folder ${folder}: stray folder with no bot.json; skipped, never written"
+  done <<< "$FOLDER_STRAY"
 }
 
 run_step_instructions() {
@@ -662,9 +719,17 @@ run_step_instructions() {
   while IFS= read -r rec; do
     [ -n "$rec" ] || continue
     IFS='|' read -r slug role folder file rendered <<< "$rec"
+    echo "   diff for ${role} (current to placeholder filled, first 40 lines):"
+    full_diff=$(diff -u -L "${HOME}/.orca/bots/${folder}/SOUL.md" -L "${HOME}/.orca/bots/${folder}/SOUL.md (placeholder filled)" "$file" <(sed "s|<factory-lead-bot-id>|${LEAD_ESC}|g" "$file") 2>/dev/null || true)
+    total=$(printf '%s\n' "$full_diff" | wc -l | tr -d ' ')
+    printf '%s\n' "$full_diff" | head -n 40
+    if [ "$total" -gt 40 ]; then
+      hidden=$((total - 40))
+      echo "   (${hidden} more diff lines not shown; see all of it with: diff -u '${file}' <(sed 's|<factory-lead-bot-id>|${LEAD_ID}|g' '${file}'))"
+    fi
     ok=0
     if [ "$YES" = 1 ]; then
-      ok=1
+      echo "   leaving changed ${role} unchanged: --yes never replaces changed bot instructions"
     elif can_prompt; then
       if ask_yes_no "   Replace only <factory-lead-bot-id> in changed ${role} SOUL.md with the Factory Lead id, keeping the rest? A backup of the old file is kept first."; then ok=1; else echo "   left changed ${role} unchanged"; fi
     else
@@ -698,12 +763,12 @@ run_step_instructions() {
       fi
       echo "   (${hidden} more diff lines not shown; see all of it with: ${view_cmd})"
     fi
-    if [ "$YES" = 1 ]; then
+    if [ "$slug" = "architect" ] && [ -z "$LEAD_ID" ] && architect_holds_real_id "$file" "$rendered"; then
+      echo "   not replacing changed ${role}: it holds a real bot id where <factory-lead-bot-id> goes; set exactly one Factory Lead bot in Orca or update it by hand"
+    elif [ "$YES" = 1 ]; then
       echo "   leaving changed ${role} unchanged: --yes never replaces changed bot instructions"
     elif can_prompt; then
-      if [ "$slug" = "architect" ] && [ -z "$LEAD_ID" ] && ! grep -qF '<factory-lead-bot-id>' "$file" 2>/dev/null && grep -qF '<factory-lead-bot-id>' "$rendered" 2>/dev/null; then
-        echo "   not replacing changed ${role}: it would put <factory-lead-bot-id> over the existing id; set exactly one Factory Lead bot in Orca or update it by hand"
-      elif ask_yes_no "   Replace changed ${role} SOUL.md with the rendered file? A backup of the old file is kept first."; then
+      if ask_yes_no "   Replace changed ${role} SOUL.md with the rendered file? A backup of the old file is kept first."; then
         if backup_soul "$file" "$folder"; then
           if write_soul_atomic "$file" "$rendered" fill; then
             echo "   replaced ${role}: ${file} (backup: ${BACKUP_PATH})"

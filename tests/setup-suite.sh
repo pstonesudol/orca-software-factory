@@ -16,6 +16,8 @@ mkdir -p "$T/home" "$T/stub" "$T/co" "$T/fixtures/labels" "$T/log"
 git init -q -b main "$T/co" && git -C "$T/co" remote add origin https://github.com/acme/test-app.git
 REAL_JQ=$(command -v jq) || { echo "jq is needed for tests" >&2; exit 2; }
 REAL_AWK=$(command -v awk) || { echo "awk is needed for tests" >&2; exit 2; }
+REAL_STAT=$(command -v stat) || { echo "stat is needed for tests" >&2; exit 2; }
+export SUITE_REAL_STAT="$REAL_STAT"
 export PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/sbin"
 export STUB_LOG="$T/log/calls"
 export STUB_BOT_JSON="$T/fixtures/bots.json"
@@ -86,6 +88,23 @@ fi
 exec "$REAL_AWK" "\$@"
 EOF
 chmod +x "$T/stub/awk"
+mkdir -p "$T/gnustat"
+cat > "$T/gnustat/stat" <<'EOF'
+#!/bin/bash
+if [ "$1" = "-c" ]; then
+  if [ -n "${SUITE_REAL_STAT:-}" ] && "$SUITE_REAL_STAT" -c '%a' / >/dev/null 2>&1; then
+    exec "$SUITE_REAL_STAT" "$@"
+  fi
+  case "$2" in
+    '%a') exec "$SUITE_REAL_STAT" -f '%Lp' "$3";;
+    *) exit 1;;
+  esac
+fi
+echo '  File: "/"'
+echo '    ID: 00000000 Namelen: 255 Type: fakefs'
+exit 1
+EOF
+chmod +x "$T/gnustat/stat"
 
 ALL_LABELS="agent-ready needs-human plan-approval-required aspirational security idea spec-ready approve-split approve-project merge-approval-required auto-merge-ok install-approved install-approval-required"
 BOT_SPECS=(
@@ -101,6 +120,7 @@ BOT_SPECS=(
   "id-inst|Installer"
 )
 ROLE_SLUGS=(factory-lead architect spec-validator developer qa-validator pr-maintenance code-reviewer lightweight-triage complex-escalation installer)
+expected_new_mode=$(printf '%03o' $(( 0666 & ~0$(umask) )))
 
 make_bots_json() { # DEST SPEC...
   local dest=$1; shift
@@ -213,7 +233,18 @@ allowed_calls() {
   ! grep -vE '^orca (bot list --json|linear team labels --team [^ ]+ --json)$' "$STUB_LOG" | grep -q .
 }
 policy_same() { cmp -s "$T/policy.before" "$SFT/intake-policy.json"; }
-file_mode() { stat -f '%Lp' "$1" 2>/dev/null || stat -c '%a' "$1" 2>/dev/null; }
+# GNU stat reads -f as file system status, so the format flag is picked once instead of tried per call.
+if stat -c '%a' / >/dev/null 2>&1; then SUITE_STAT_MODE=gnu; else SUITE_STAT_MODE=bsd; fi
+file_mode() { # FILE -> octal mode, returning 1 when stat fails or the result is not octal
+  local m
+  if [ "$SUITE_STAT_MODE" = gnu ]; then
+    m=$(stat -c '%a' "$1" 2>/dev/null) || return 1
+  else
+    m=$(stat -f '%Lp' "$1" 2>/dev/null) || return 1
+  fi
+  case "$m" in ''|*[!0-7]*) return 1;; esac
+  printf '%s\n' "$m"
+}
 make_folder() { # FOLDER ID
   mkdir -p "$CASEHOME/.orca/bots/$1"
   printf '{"id":"%s","name":"x","agent":"opencode","avatar":"","members":[]}\n' "$2" > "$CASEHOME/.orca/bots/$1/bot.json"
@@ -291,9 +322,25 @@ ok "partly finished lists only the missing labels" "grep -q '^1\\. Labels: not d
 ok "partly finished lists the two missing bots" "grep -q '^2\\. Bots: not done' '$T/partial.out' && grep -q 'Complex Escalation' '$T/partial.out' && grep -q 'Installer' '$T/partial.out'"
 ok "partly finished fills the missing and empty SOUL.md files after --yes" "cmp -s '$CASEHOME/.orca/bots/folder-dev/SOUL.md' '$SFT/bots-rendered/developer/SOUL.md' && cmp -s '$CASEHOME/.orca/bots/folder-qa/SOUL.md' '$SFT/bots-rendered/qa-validator/SOUL.md'"
 ok "filling an existing empty SOUL.md keeps its file mode and leaves no temporary file" "[ \"\$(file_mode '$CASEHOME/.orca/bots/folder-qa/SOUL.md')\" = 640 ] && ! find '$CASEHOME/.orca/bots' -name '.SOUL.md.setup.*' | grep -q ."
+ok "filling a previously missing SOUL.md gets the normal new-file mode from 0666 and the umask" "[ \"\$(file_mode '$CASEHOME/.orca/bots/folder-dev/SOUL.md')\" = '$expected_new_mode' ]"
 ok "partly finished leaves the changed SOUL.md alone with --yes and lists it remaining" "grep -qx 'custom changed code reviewer instructions' '$CASEHOME/.orca/bots/folder-rev/SOUL.md' && grep -q '^3\\. Bot instructions: not done' '$T/partial.out' && grep -q 'Code Reviewer: SOUL.md differs' '$T/partial.out'"
 ok "partly finished writes a backup only for a replacement actually made (none here)" "! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
 ok "partly finished leaves the policy byte-identical and makes only allowed calls" "policy_same && allowed_calls"
+
+echo "--- GNU-style stat first in PATH"
+new_home gnustat; write_all_labels; write_all_bots; all_folders id-lead
+rm -f "$CASEHOME/.orca/bots/folder-3/SOUL.md"
+: > "$CASEHOME/.orca/bots/folder-4/SOUL.md"; chmod 640 "$CASEHOME/.orca/bots/folder-4/SOUL.md"
+printf 'old gnu stat changed\n' > "$CASEHOME/.orca/bots/folder-6/SOUL.md"; chmod 640 "$CASEHOME/.orca/bots/folder-6/SOUL.md"
+ok "fake GNU stat prints text and fails for -f, and works for -c" "! PATH='$T/gnustat:$PATH' stat -f '%Lp' '$CASEHOME' >/dev/null 2>&1 && [ \"\$(PATH='$T/gnustat:$PATH' stat -c '%a' '$CASEHOME/.orca/bots/folder-4/SOUL.md')\" = 640 ]"
+printf 'y\ny\n' > "$T/gnustat.ans"
+old_path=$PATH; PATH="$T/gnustat:$PATH"; export PATH
+rc=$(run_setup_pty "$T/gnustat.out" "$T/gnustat.ans" --offline)
+PATH=$old_path; export PATH
+ok "GNU-style stat first in PATH exits 1 while steps remain and asks both questions" "[ $rc = 1 ] && grep -q '\\[y/N\\]' '$T/gnustat.out' && grep -q '^3\\. Bot instructions: not done' '$T/gnustat.out'"
+ok "GNU-style stat first in PATH keeps the mode of an existing empty SOUL.md" "[ \"\$(file_mode '$CASEHOME/.orca/bots/folder-4/SOUL.md')\" = 640 ] && cmp -s '$CASEHOME/.orca/bots/folder-4/SOUL.md' '$SFT/bots-rendered/qa-validator/SOUL.md'"
+ok "GNU-style stat first in PATH fills a missing SOUL.md with the new-file mode, not 0600" "[ \"\$(file_mode '$CASEHOME/.orca/bots/folder-3/SOUL.md')\" = '$expected_new_mode' ]"
+ok "GNU-style stat first in PATH keeps the mode of a replaced changed SOUL.md" "[ \"\$(file_mode '$CASEHOME/.orca/bots/folder-6/SOUL.md')\" = 640 ] && cmp -s '$CASEHOME/.orca/bots/folder-6/SOUL.md' '$SFT/bots-rendered/code-reviewer/SOUL.md' && ! find '$CASEHOME/.orca/bots' -name '.SOUL.md.setup.*' | grep -q ."
 
 echo "--- changed SOUL.md with an explicit yes on a pseudo terminal"
 new_home changed; write_all_labels; write_all_bots; all_folders id-lead
@@ -560,6 +607,13 @@ rc=$(run_setup_pty "$T/phkeep.out" "$T/phkeep.ans" --offline)
 ok "changed Architect file with a placeholder is offered placeholder-only replacement and keeps the rest" "[ $rc = 1 ] && grep -q 'bot:id-lead' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -qx 'custom architect preamble' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && ! grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -q 'replaced only <factory-lead-bot-id> in Architect' '$T/phkeep.out'"
 ok "placeholder-only replacement writes a backup of the old file" "grep -rqx 'custom architect preamble' '$SFT/backups' && grep -rq '<factory-lead-bot-id>' '$SFT/backups'"
 
+new_home phkeepyes; write_all_labels; write_all_bots; all_folders id-lead
+{ printf 'custom architect preamble\n'; cat "$SFT/bots-rendered/architect/SOUL.md"; } > "$CASEHOME/.orca/bots/folder-1/SOUL.md"
+cp "$CASEHOME/.orca/bots/folder-1/SOUL.md" "$T/phkeepyes.before"
+rc=$(run_setup "$T/phkeepyes.out" --yes --offline)
+ok "--yes never changes an Architect SOUL.md that has other content and holds the placeholder" "[ $rc = 1 ] && cmp -s '$CASEHOME/.orca/bots/folder-1/SOUL.md' '$T/phkeepyes.before' && grep -qx 'custom architect preamble' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -q '^3\\. Bot instructions: not done' '$T/phkeepyes.out' && grep -q -- '- Architect: <factory-lead-bot-id> remains' '$T/phkeepyes.out'"
+ok "--yes changed placeholder Architect file creates no backup for it" "! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1 && policy_same && allowed_calls"
+
 echo "--- real id in Architect SOUL.md when the Factory Lead id cannot be resolved"
 new_home realid; write_all_labels
 make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[1]}" "${BOT_SPECS[2]}" "${BOT_SPECS[3]}" "${BOT_SPECS[4]}" "${BOT_SPECS[5]}" "${BOT_SPECS[6]}" "${BOT_SPECS[7]}" "${BOT_SPECS[8]}" "${BOT_SPECS[9]}"
@@ -582,6 +636,39 @@ printf 'extra architect change\n' >> "$CASEHOME/.orca/bots/folder-1/SOUL.md"
 printf 'n\n' > "$T/realchange.ans"
 rc=$(run_setup_pty "$T/realchange.out" "$T/realchange.ans" --offline)
 ok "a changed Architect file with a real id is never replaced by a placeholder" "[ $rc = 1 ] && grep -q 'some-real-id' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && ! grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -qx 'extra architect change' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -q 'not replacing changed Architect' '$T/realchange.out' && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
+
+new_home realchange2; write_all_labels
+make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[@]}" "id-lead-2|Factory Lead"
+for i in 1 2 3 4 5 6 7 8 9; do
+  make_folder "folder-$i" "${BOT_SPECS[$i]%%|*}"
+  if [ "$i" = 1 ]; then copy_soul "folder-$i" "${ROLE_SLUGS[$i]}" some-real-id; else copy_soul "folder-$i" "${ROLE_SLUGS[$i]}"; fi
+done
+printf 'extra architect change\n' >> "$CASEHOME/.orca/bots/folder-1/SOUL.md"
+cp "$CASEHOME/.orca/bots/folder-1/SOUL.md" "$T/realchange2.before"
+rc=$(run_setup "$T/realchange2.out" --yes --offline)
+ok "with two Factory Leads a changed Architect file holding a real bot id stays byte-for-byte untouched" "[ $rc = 1 ] && cmp -s '$CASEHOME/.orca/bots/folder-1/SOUL.md' '$T/realchange2.before' && grep -q 'not replacing changed Architect' '$T/realchange2.out' && ! grep -q 'over the existing id' '$T/realchange2.out' && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
+
+new_home realnoid; write_all_labels
+make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[1]}" "${BOT_SPECS[2]}" "${BOT_SPECS[3]}" "${BOT_SPECS[4]}" "${BOT_SPECS[5]}" "${BOT_SPECS[6]}" "${BOT_SPECS[7]}" "${BOT_SPECS[8]}" "${BOT_SPECS[9]}"
+for i in 1 2 3 4 5 6 7 8 9; do
+  make_folder "folder-$i" "${BOT_SPECS[$i]%%|*}"
+  copy_soul "folder-$i" "${ROLE_SLUGS[$i]}"
+done
+printf 'default architect instructions\n' > "$CASEHOME/.orca/bots/folder-1/SOUL.md"
+printf 'n\ny\n' > "$T/realnoid.ans"
+rc=$(run_setup_pty "$T/realnoid.out" "$T/realnoid.ans" --offline)
+ok "with no Factory Lead a changed Architect file with no real id gets the normal diff and question, never the over-existing-id message" "[ $rc = 1 ] && grep -q 'diff for Architect' '$T/realnoid.out' && grep -q 'Replace changed Architect SOUL.md' '$T/realnoid.out' && ! grep -q 'over the existing id' '$T/realnoid.out' && ! grep -q 'not replacing changed Architect' '$T/realnoid.out' && grep -q 'replaced Architect:' '$T/realnoid.out'"
+ok "the changed Architect file with no real id is replaced with the rendered file after the terminal yes and backed up" "grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && ! grep -q 'default architect instructions' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -rqx 'default architect instructions' '$SFT/backups'"
+
+echo "--- stray folder with no bot.json"
+new_home stray; write_all_labels; write_all_bots; all_folders id-lead
+mkdir -p "$CASEHOME/.orca/bots/stray-folder"
+printf 'stray folder soul\n' > "$CASEHOME/.orca/bots/stray-folder/SOUL.md"
+find "$CASEHOME/.orca/bots/stray-folder" | sort > "$T/stray.before"
+rc=$(run_setup "$T/stray.out" --yes --offline)
+ok "a stray folder with no bot.json does not make step 3 unknown and all ten roles match" "[ $rc = 1 ] && grep -q '^3\\. Bot instructions: done' '$T/stray.out' && ! grep -q '^3\\. Bot instructions: unknown' '$T/stray.out'"
+ok "the stray folder is named in a short note and is not listed as remaining" "grep -q 'bot folder stray-folder: stray folder with no bot.json' '$T/stray.out' && ! grep -q -- '- bot folder stray-folder' '$T/stray.out'"
+ok "the stray folder is never written and creates no backup" "grep -qx 'stray folder soul' '$CASEHOME/.orca/bots/stray-folder/SOUL.md' && find '$CASEHOME/.orca/bots/stray-folder' | sort | cmp -s - '$T/stray.before' && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
 
 echo "--- diff cut at 40 lines"
 new_home longdiff; write_all_labels; write_all_bots; all_folders id-lead

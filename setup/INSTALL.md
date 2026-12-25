@@ -108,14 +108,18 @@ Steps 4 to 6 are shown as not done with the guide page to follow; setting models
   A missing or empty file is filled after a yes, and a changed file shows a unified diff from the current file to the rendered file and asks first; `--yes` never replaces changed instructions.
   The diff is cut at 40 lines, with the number of lines not shown and a command to see the full diff printed before the question.
   A replacement is backed up under `backups/setup-<timestamp>/<folder>/SOUL.md`, written to a temporary file in the same folder, moved into place, and keeps the file mode of an existing file.
+  A previously missing file gets the normal new-file mode, 0666 with the umask applied, not the temporary file's 0600.
   A symlinked `SOUL.md` or bot folder, live or dangling, is reported and never written through, and an unreadable or invalid `bot.json` makes step 3 `unknown`.
+  A folder under `~/.orca/bots/` with no `bot.json` is named in a short note and skipped; it never makes step 3 `unknown` by itself.
 - `<factory-lead-bot-id>`: when exactly one Factory Lead exists and the Architect `SOUL.md` still holds the placeholder, step 3 is not done.
-  If the file is otherwise identical to the rendered one, a terminal yes or `--yes` fills the id, with a backup; if it has other changes setup offers to replace only the placeholder, with a backup, and keeps the rest.
-  With zero or two Factory Lead bots the placeholder is left, listed as remaining with a clear next step, and a placeholder is never written over a real id.
+  If the file equals the rendered template apart from that placeholder, a terminal yes or `--yes` fills the id, with a backup.
+  If it has other content as well, setup shows a diff and asks at a terminal before replacing only the placeholder, with a backup; `--yes` never changes that file and without a terminal it is left and listed as remaining.
+  With zero or two Factory Lead bots the placeholder is left, listed as remaining with a clear next step, and a changed Architect file that holds a real bot id is never replaced.
+  A changed Architect file with no real id gets the normal diff and question.
   When the id cannot be resolved, an Architect file that differs from the rendered one only by a real id in place of the placeholder counts as done.
 - `--dry-run` prints the steps and what it would do, prompts for nothing, writes nothing and prints the `setup/doctor.sh` command instead of running it.
   It uses the same exit rule as a real run: exit 1 while any step is not done or unknown, and doctor does not count because it is not run.
-- `--yes` accepts the yes or no prompts, except replacing changed bot instructions, and accepts filling or replacing only the Factory Lead id in the Architect `SOUL.md`.
+- `--yes` accepts the yes or no prompts, except replacing changed bot instructions (including an Architect `SOUL.md` with the placeholder and other content), and accepts filling the placeholder only when the Architect file is otherwise identical to the rendered template.
 - `--sf DIR` points at another install folder, and `--offline` is passed to `setup/doctor.sh`.
 
 Exit 0 means every step is done and `setup/doctor.sh` passes, 1 means anything is left (including an unknown status or a `setup/doctor.sh` FAIL), and 2 means a usage error or an unreadable install.
