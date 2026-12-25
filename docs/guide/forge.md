@@ -12,7 +12,6 @@ implementation: `github` (the default, so an existing policy with no `forge` fie
 Only
 `bin/forge-github.sh`, `shim/gh` and `bin/nodash.sh` run `gh`; only `bin/forge-gitlab.sh`, `shim/glab` and
 `bin/nodash.sh` run `glab`; everything else calls `cr_*`.
-`bin/forge.sh` also defines `cr_set_title_body`, which replaces an existing change request's title and body, and `bin/pr.sh` uses it when it recovers an existing pull request after a failed create.
 `bin/score-pr.sh`, `setup/doctor.sh` and
 `prechecks/precheck-health.sh` set `FORGE_READONLY=1`, which makes every write function refuse and return 99, so they
 can never comment, label, merge or otherwise change a pull request or merge request.
