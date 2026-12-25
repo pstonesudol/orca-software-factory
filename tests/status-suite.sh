@@ -628,6 +628,8 @@ ok "worker-show workspace path never appears in output" "! grep -Fq '/Users/alic
 
 echo "--- 20b. handover window"
 new_fx
+HG_NOW=$(date -u +%s)
+hago_s() { epoch_to_iso $((HG_NOW - $1)); }
 mkdir -p "$FX/state/claims/test-app"
 for spec in \
   "ENG-601:dev:disp-handover-stage" \
@@ -638,14 +640,15 @@ for spec in \
   "ENG-608:dev:disp-handover-future-60" \
   "ENG-609:dev:disp-handover-future-5"; do
   IFS=: read -r key st disp <<< "$spec"
+  mkdir -p "$FX/state/claims/test-app/$key"
   case "$key" in
-    ENG-601) stage_at=$(ago_s 30);;
-    ENG-605) stage_at=$(ago_s 3600);;
-    *) stage_at=$(ago_s 300);;
+    ENG-601) stage_at=$(hago_s 30);;
+    ENG-605) stage_at=$(hago_s 3600);;
+    *) stage_at=$(hago_s 300);;
   esac
   case "$key" in
-    ENG-606) extra=$(jq -nc --arg hb "$(ago_s 20)" '{heartbeatAt: $hb}');;
-    ENG-607) extra=$(jq -nc --arg up "$(ago_s 20)" '{updatedAt: $up}');;
+    ENG-606) extra=$(jq -nc --arg hb "$(hago_s 20)" '{heartbeatAt: $hb}');;
+    ENG-607) extra=$(jq -nc --arg up "$(hago_s 20)" '{updatedAt: $up}');;
     *) extra='{}';;
   esac
   jq -nc --arg key "$key" --arg st "$st" --arg t "$stage_at" --arg d "$disp" --argjson extra "$extra" \
@@ -653,15 +656,15 @@ for spec in \
     > "$FX/state/claims/test-app/$key/state.json"
 done
 mkdir -p "$FX/state/claims/test-app/ENG-603" "$FX/state/claims/test-app/ENG-604"
-jq -nc --arg t "$(ago_s 300)" --arg r "$(ago_s 20)" '{issue: "ENG-603", repo: "acme/test-app", stage: "review", reviewRoute: "worker-fallback", reviewRouteAt: $r, stageStartedAt: $t, dispatchId: "disp-handover-route"}' > "$FX/state/claims/test-app/ENG-603/state.json"
-jq -nc --arg t "$(ago_s 300)" --arg r "$(ago_s 200)" '{issue: "ENG-604", repo: "acme/test-app", stage: "review", reviewRoute: "worker-fallback", reviewRouteAt: $r, stageStartedAt: $t, dispatchId: "disp-handover-old"}' > "$FX/state/claims/test-app/ENG-604/state.json"
-COMPLETED_MS=$(jq -n --arg t "$(ago_s 20)" '$t | sub("Z$"; ".123Z")')
-FUTURE_60=$(epoch_to_iso $((NOW_EPOCH + 60)))
-FUTURE_5=$(epoch_to_iso $((NOW_EPOCH + 5)))
+jq -nc --arg t "$(hago_s 300)" --arg r "$(hago_s 20)" '{issue: "ENG-603", repo: "acme/test-app", stage: "review", reviewRoute: "worker-fallback", reviewRouteAt: $r, stageStartedAt: $t, dispatchId: "disp-handover-route"}' > "$FX/state/claims/test-app/ENG-603/state.json"
+jq -nc --arg t "$(hago_s 300)" --arg r "$(hago_s 200)" '{issue: "ENG-604", repo: "acme/test-app", stage: "review", reviewRoute: "worker-fallback", reviewRouteAt: $r, stageStartedAt: $t, dispatchId: "disp-handover-old"}' > "$FX/state/claims/test-app/ENG-604/state.json"
+COMPLETED_MS=$(jq -n --arg t "$(hago_s 20)" '$t | sub("Z$"; ".123Z")')
+FUTURE_60=$(epoch_to_iso $((HG_NOW + 60)))
+FUTURE_5=$(epoch_to_iso $((HG_NOW + 5)))
 WMAP=$(jq -nc \
   --arg completed_ms "$COMPLETED_MS" \
-  --arg old_completed "$(ago_s 250)" \
-  --arg past_completed "$(ago_s 20)" \
+  --arg old_completed "$(hago_s 250)" \
+  --arg past_completed "$(hago_s 20)" \
   --arg future60 "$FUTURE_60" \
   --arg future5 "$FUTURE_5" \
   '{
