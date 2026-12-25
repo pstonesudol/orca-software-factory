@@ -5,7 +5,7 @@
 Bots are created in Orca, one per role.
 A bot's agent is `opencode` by default.
 `bin/run.sh` decides per policy entry: an entry written as `claude/<model>` starts in Claude Code with `--agent claude --model <model>` (the `claude/` prefix stripped), and every other entry starts through OpenCode with `--agent opencode --model <id>`.
-When a role's list is mixed, set the bot's agent to match the first entry: `bin/run.sh` uses the first entry first and tries later entries with their own agents if it fails to start.
+When a role's list is mixed, set the bot's agent to match the first entry: when asked for the role's first entry, `bin/run.sh` tries the entries in order with each entry's own agent, and tries the next entry only after a clear start error.
 `orca agent installed` lists the agent ids and `orca bot set --agent` changes one; [guide/models.md](models.md) covers the policy form.
 A bot's model, agent and reasoning effort are changed with `orca bot set --bot <name> --agent <agent> --model <id>`.
 `orca agent models --agent <agent>` lists the valid model ids, and `--model default` resets the model and options to defaults.
