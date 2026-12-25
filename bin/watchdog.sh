@@ -26,9 +26,11 @@
 # A Done or Canceled ticket is left alone: the watchdog prints and logs one skip line and changes nothing, and an
 # unreadable, null or missing state fails closed the same way. The gate runs before the review-wait rerun and the
 # stage timeout, so a finished ticket costs one Linear read and no forge read, worker probe, stop, heartbeat or claim
-# change; a healthy claim inside the stage limit makes no Linear read at all. The claim is left for cleanup/finish:
-# bin/finish.sh closes a Done ticket with a merged change request and bin/cleanup.sh closes the rest, and a live
-# worker on a finished ticket is left alone here rather than probed or stopped.
+# change; a healthy claim inside the stage limit makes no Linear read unless it carries reviewWaitUntil, because a
+# claim with reviewWaitUntil is read on every sweep even when its stage is fresh. The claim is left for cleanup/finish:
+# bin/cleanup.sh releases a finished ticket's claim when no other sweep finishes it, while bin/approvals.sh at
+# awaiting-approval and bin/recover.sh at the merge-queue stages or an accepted review approval finish a Done ticket
+# with a merged change request; a live worker on a finished ticket is left alone here rather than probed or stopped.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
 LIMIT=$(policy '.limits.stageTimeoutMinutes // 45')

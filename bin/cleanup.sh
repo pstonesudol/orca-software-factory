@@ -2,17 +2,23 @@
 # cleanup.sh [--dry] [--pending]
 # Remove finished factory workspaces (merged-done or canceled-clean) after backing up uncommitted files,
 # and remove stale scoring leftovers whose scorer lock is not held and that are older than the age threshold.
-# --dry prints the same decisions and changes nothing. --pending is the local-only read-only gate: exit 0 when a
-# workspace cleanup would actually remove, an aged unlocked scoring leftover exists or a finished ticket's claim is
-# due to be released, 1 when nothing is pending, 2 on its own failure.
-# It also closes the claim of a finished Linear ticket (Done or Canceled): a Done ticket with a merged change
-# request is finished by bin/finish.sh and cleanup leaves that claim alone, while cleanup itself closes the rest
-# on the sweep after any live idle worker has been stopped. An unreadable ticket state or worker status is kept
-# fail-closed, a live worker keeps the claim except that an idle live worker on a finished ticket is closed through
-# the idle path first because a finished ticket counts as not at stage, and the release makes no Linear label,
-# comment or status change, takes the per-ticket claim lock, respects the pr-<N> and merge-queue locks and a future
-# review wait, and is reported by --pending so the sweep wakes for it. A live working worker on a finished ticket
-# is left until its turn ends, then the idle path or the next sweep releases the claim.
+# --dry prints the same decisions and changes nothing. --pending is the read-only gate used by the health
+# precheck: exit 0 when a workspace cleanup would actually remove, an aged unlocked scoring leftover exists or a
+# finished ticket's claim is due to be released, 1 when nothing is pending, 2 on its own failure. It takes the
+# per-ticket claim lock and makes Linear and forge reads; local guards that rule out a release run before any Linear
+# read, and in --pending each ticket is read once without retry sleeps and a failed read counts as nothing due.
+# It also closes the claim of a finished Linear ticket (Done or Canceled). A Done ticket with a merged change
+# request is left alone only when another sweep really finishes it: stage awaiting-approval (bin/approvals.sh), the
+# merge stages ci-wait, pr-maintenance, merge-queue and merging (bin/recover.sh), or stage review with
+# reviewApproved true for the current change request head (bin/recover.sh). Every other finished stage releases the
+# claim itself with bin/claimctl.sh release and never calls bin/finish.sh, whose comment claims CI was green and a
+# reviewer approved, which may be untrue when somebody merged by hand. A failed release is printed and logged and
+# the sweep continues with the other claims. An unreadable ticket state or worker status is kept fail-closed, a
+# live worker keeps the claim except that an idle live worker on a finished ticket is closed through the idle path
+# first because a finished ticket counts as not at stage, and the release makes no Linear label, comment or status
+# change, takes the per-ticket claim lock, respects the pr-<N> and merge-queue locks and a future review wait, and
+# is reported by --pending so the sweep wakes for it. A live working worker on a finished ticket is left until its
+# turn ends, then the idle path or the next sweep releases the claim.
 # Exit codes for the sweep: 0 ran (held items are normal), 1 a backup or removal failed, 2 a setup failure.
 . "$(dirname "$0")/lib.sh"
 # shellcheck disable=SC2034 # read by bin/forge.sh's cr_* functions at call time
@@ -324,74 +330,18 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
 
 # Read-only assessor for the claim of a finished Linear ticket. Must run under the per-ticket claim lock.
 # Sets FIN_STATE to the normalised ticket state (empty when unreadable or not read), FC_DECISION to release,
-# keep or none, and FC_REASON. Writes nothing and logs nothing.
+# keep or none, and FC_REASON. Writes nothing and logs nothing. Local guards that can rule out a release run
+# before the Linear read. In --pending the Linear read is tried once without retry sleeps and a failed read is
+# treated as nothing due.
 assess_finished_claim_locked() { # KEY
-  local K=$1 F STAGE OUT PR CRS CRC CR_COUNT CR_STATE VIEW VRC VSTATE OWNER RWU NOW D STOPPED
+  local K=$1 F STAGE OUT PR CRS CRC CR_COUNT CR_STATE CR_HEAD VIEW VRC VSTATE OWNER RWU NOW D STOPPED
+  local APPROVED RPHEAD CR_REPO
   FC_DECISION=none; FC_REASON=""; FIN_STATE=""
   F="$(claim_dir "$K")/state.json"
   [ -f "$F" ] || return 0
   STAGE=$(jq -r '.stage // empty' "$F" 2>/dev/null) || STAGE=""
   case "$STAGE" in ""|done|released) return 0;; esac
-  if OUT=$(retry orca linear issue "$K" --json 2>/dev/null); then
-    FIN_STATE=$(printf '%s\n' "$OUT" | jq -r '(.result.issue.state | if type=="object" then . else {name:.} end) as $s
-      | if ((($s.type // "") | tostring | ascii_downcase) == "canceled") or (($s.name // "") == "Canceled") then "Canceled"
-        elif (($s.name // "") == "Done") then "Done"
-        else (($s.name // "") | tostring) end' 2>/dev/null)
-  else
-    FIN_STATE=""
-  fi
-  case "$FIN_STATE" in
-    Done|Canceled) ;;
-    ""|null)
-      FIN_STATE=""
-      FC_DECISION=keep; FC_REASON="cannot read Linear issue $K"
-      return 0;;
-    *)
-      FC_DECISION=none; FC_REASON=""
-      return 0;;
-  esac
   PR=$(jq -r '.prNumber // empty | select(type=="number")' "$F" 2>/dev/null)
-  if [ "$FIN_STATE" = "Done" ]; then
-    if [[ "$PR" =~ ^[0-9]+$ ]]; then
-      VIEW=$(cr_view "$REPO_GH" "$PR" state 2>/dev/null); VRC=$?
-      VSTATE=""
-      if [ $VRC -eq 0 ]; then
-        VSTATE=$(printf '%s\n' "$VIEW" | jq -r '((.state // "") | tostring | ascii_downcase)' 2>/dev/null) || VSTATE=""
-      fi
-      if [ -z "$VSTATE" ]; then
-        FC_DECISION=keep; FC_REASON="cannot read change request #$PR state"
-        return 0
-      fi
-      if [ "$VSTATE" = "merged" ]; then
-        FC_DECISION=keep; FC_REASON="change request #$PR is merged, leaving it to bin/finish.sh"
-        return 0
-      fi
-    else
-      CRS=$(cr_list "$REPO_GH" number,state --head "factory/$K" --state all 2>/dev/null); CRC=$?
-      if [ $CRC -ne 0 ] || ! printf '%s\n' "$CRS" | jq -e 'type == "array"' >/dev/null 2>&1; then
-        FC_DECISION=keep; FC_REASON="cannot read change requests for factory/$K"
-        return 0
-      fi
-      CR_COUNT=$(printf '%s\n' "$CRS" | jq -r 'length' 2>/dev/null) || CR_COUNT=""
-      case "$CR_COUNT" in
-        ''|*[!0-9]*) FC_DECISION=keep; FC_REASON="cannot parse change requests for factory/$K"; return 0;;
-      esac
-      if [ "$CR_COUNT" -gt 0 ]; then
-        PR=$(printf '%s\n' "$CRS" | jq -r '.[0].number // empty' 2>/dev/null) || PR=""
-        CR_STATE=$(printf '%s\n' "$CRS" | jq -r '((.[0].state // "") | tostring | ascii_downcase)' 2>/dev/null) || CR_STATE=""
-        if ! [[ "$PR" =~ ^[0-9]+$ ]] || [ -z "$CR_STATE" ]; then
-          FC_DECISION=keep; FC_REASON="cannot parse change requests for factory/$K"
-          return 0
-        fi
-        if [ "$CR_STATE" = "merged" ]; then
-          FC_DECISION=keep; FC_REASON="change request #$PR is merged, leaving it to bin/finish.sh"
-          return 0
-        fi
-      else
-        PR=""
-      fi
-    fi
-  fi
   if [[ "$PR" =~ ^[0-9]+$ ]] && "$LOCK_BIN" show "pr-$PR" >/dev/null 2>&1; then
     FC_DECISION=keep; FC_REASON="pr-$PR lock is held"
     return 0
@@ -419,6 +369,121 @@ assess_finished_claim_locked() { # KEY
       FC_DECISION=keep; FC_REASON="worker $D is live"
       return 0
     fi
+  fi
+  if [ "$PENDING" = 1 ]; then
+    OUT=$(orca linear issue "$K" --json 2>/dev/null) || OUT=""
+  else
+    OUT=$(retry orca linear issue "$K" --json 2>/dev/null) || OUT=""
+  fi
+  if [ -n "$OUT" ]; then
+    FIN_STATE=$(printf '%s\n' "$OUT" | jq -r '(.result.issue.state | if type=="object" then . else {name:.} end) as $s
+      | if ((($s.type // "") | tostring | ascii_downcase) == "canceled") or (($s.name // "") == "Canceled") then "Canceled"
+        elif (($s.name // "") == "Done") then "Done"
+        else (($s.name // "") | tostring) end' 2>/dev/null) || FIN_STATE=""
+  else
+    FIN_STATE=""
+  fi
+  case "$FIN_STATE" in
+    Done|Canceled) ;;
+    ""|null)
+      FIN_STATE=""
+      if [ "$PENDING" = 1 ]; then
+        FC_DECISION=none; FC_REASON=""
+      else
+        FC_DECISION=keep; FC_REASON="cannot read Linear issue $K"
+      fi
+      return 0;;
+    *)
+      FC_DECISION=none; FC_REASON=""
+      return 0;;
+  esac
+  if [ "$FIN_STATE" = "Done" ]; then
+    case "$STAGE" in
+      awaiting-approval)
+        # bin/approvals.sh finishes this claim only when it carries a prNumber for a merged change request in this repo.
+        if [[ "$PR" =~ ^[0-9]+$ ]]; then
+          CR_REPO=$(jq -r '.repo // empty' "$F" 2>/dev/null)
+          if [ -z "$CR_REPO" ] || [ "$CR_REPO" = "$REPO_GH" ]; then
+            VIEW=$(cr_view "$REPO_GH" "$PR" state 2>/dev/null); VRC=$?
+            VSTATE=""
+            if [ $VRC -eq 0 ]; then
+              VSTATE=$(printf '%s\n' "$VIEW" | jq -r '((.state // "") | tostring | ascii_downcase)' 2>/dev/null) || VSTATE=""
+            fi
+            if [ -z "$VSTATE" ]; then
+              FC_DECISION=keep; FC_REASON="cannot read change request #$PR state"
+              return 0
+            fi
+            if [ "$VSTATE" = "merged" ]; then
+              FC_DECISION=keep; FC_REASON="change request #$PR is merged, leaving it to bin/approvals.sh"
+              return 0
+            fi
+          fi
+        fi;;
+      ci-wait|pr-maintenance|merge-queue|merging)
+        # bin/recover.sh finishes these stages when the newest change request on the branch is merged.
+        CRS=$(cr_list "$REPO_GH" number,state --head "factory/$K" --state all 2>/dev/null); CRC=$?
+        if [ $CRC -ne 0 ] || ! printf '%s\n' "$CRS" | jq -e 'type == "array"' >/dev/null 2>&1; then
+          FC_DECISION=keep; FC_REASON="cannot read change requests for factory/$K"
+          return 0
+        fi
+        CR_COUNT=$(printf '%s\n' "$CRS" | jq -r 'length' 2>/dev/null) || CR_COUNT=""
+        case "$CR_COUNT" in
+          ''|*[!0-9]*) FC_DECISION=keep; FC_REASON="cannot parse change requests for factory/$K"; return 0;;
+        esac
+        if [ "$CR_COUNT" -gt 0 ]; then
+          PR=$(printf '%s\n' "$CRS" | jq -r '.[0].number // empty' 2>/dev/null) || PR=""
+          CR_STATE=$(printf '%s\n' "$CRS" | jq -r '((.[0].state // "") | tostring | ascii_downcase)' 2>/dev/null) || CR_STATE=""
+          if ! [[ "$PR" =~ ^[0-9]+$ ]] || [ -z "$CR_STATE" ]; then
+            FC_DECISION=keep; FC_REASON="cannot parse change requests for factory/$K"
+            return 0
+          fi
+          if [ "$CR_STATE" = "merged" ]; then
+            if "$LOCK_BIN" show "pr-$PR" >/dev/null 2>&1; then
+              FC_DECISION=keep; FC_REASON="pr-$PR lock is held"
+              return 0
+            fi
+            FC_DECISION=keep; FC_REASON="change request #$PR is merged, leaving it to bin/recover.sh"
+            return 0
+          fi
+        fi;;
+      review)
+        # bin/recover.sh finishes an approved review only when reviewApproved is true and reviewPostedHead
+        # is the current head of the newest change request, and that change request is merged.
+        APPROVED=$(jq -r '.reviewApproved // false' "$F" 2>/dev/null)
+        if [ "$APPROVED" = "true" ]; then
+          RPHEAD=$(jq -r '.reviewPostedHead // empty' "$F" 2>/dev/null)
+          CRS=$(cr_list "$REPO_GH" number,state,headSha --head "factory/$K" --state all 2>/dev/null); CRC=$?
+          if [ $CRC -ne 0 ] || ! printf '%s\n' "$CRS" | jq -e 'type == "array"' >/dev/null 2>&1; then
+            FC_DECISION=keep; FC_REASON="cannot read change requests for factory/$K"
+            return 0
+          fi
+          CR_COUNT=$(printf '%s\n' "$CRS" | jq -r 'length' 2>/dev/null) || CR_COUNT=""
+          case "$CR_COUNT" in
+            ''|*[!0-9]*) FC_DECISION=keep; FC_REASON="cannot parse change requests for factory/$K"; return 0;;
+          esac
+          if [ "$CR_COUNT" -gt 0 ]; then
+            PR=$(printf '%s\n' "$CRS" | jq -r '.[0].number // empty' 2>/dev/null) || PR=""
+            CR_STATE=$(printf '%s\n' "$CRS" | jq -r '((.[0].state // "") | tostring | ascii_downcase)' 2>/dev/null) || CR_STATE=""
+            CR_HEAD=$(printf '%s\n' "$CRS" | jq -r '.[0].headSha // empty' 2>/dev/null) || CR_HEAD=""
+            if ! [[ "$PR" =~ ^[0-9]+$ ]] || [ -z "$CR_STATE" ]; then
+              FC_DECISION=keep; FC_REASON="cannot parse change requests for factory/$K"
+              return 0
+            fi
+            if [ -z "$CR_HEAD" ]; then
+              FC_DECISION=keep; FC_REASON="cannot read change request #$PR head"
+              return 0
+            fi
+            if [ "$CR_STATE" = "merged" ] && [ -n "$RPHEAD" ] && [ "$RPHEAD" = "$CR_HEAD" ]; then
+              if "$LOCK_BIN" show "pr-$PR" >/dev/null 2>&1; then
+                FC_DECISION=keep; FC_REASON="pr-$PR lock is held"
+                return 0
+              fi
+              FC_DECISION=keep; FC_REASON="change request #$PR is merged, leaving it to bin/recover.sh"
+              return 0
+            fi
+          fi
+        fi;;
+    esac
   fi
   FC_DECISION=release; FC_REASON="ticket $FIN_STATE"
   return 0
@@ -852,10 +917,12 @@ process_finished_claim() { # KEY
     release)
       if [ "$DRY" = 1 ]; then
         echo "would release claim $K (ticket $FIN_STATE)"
-      else
-        "$CLAIMCTL" release "$K" released
+      elif "$CLAIMCTL" release "$K" released; then
         echo "released claim $K (ticket $FIN_STATE)"
         log "$K" cleanup "released claim: ticket $FIN_STATE (no label, comment or status change)"
+      else
+        echo "failed to release claim $K (ticket $FIN_STATE)"
+        log "$K" cleanup "release failed: claim $K (ticket $FIN_STATE)"
       fi;;
     keep)
       echo "kept claim $K: $FC_REASON"
