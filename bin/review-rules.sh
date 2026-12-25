@@ -4,6 +4,8 @@
 # review-rules.sh rules LIST_FILE            print only the language rule blocks that apply to the files in LIST_FILE
 # review-rules.sh verify KEY HEAD REPLY_FILE compare the FILE lines in REPLY_FILE with the canonical list
 # review-rules.sh summary KEY HEAD REPLY_FILE print only the one-line file summary for the posted review comment
+# review-rules.sh followup HEAD VERIFY_OUTPUT_FILE print the shared send-back body for an incomplete FILE checklist,
+#                                                  given the verify output (MISSING/NOREASON/EXTRA lines) in a file
 #
 # The canonical list is a TSV cache at $TMP/review-files-<KEY>-<head12>.tsv with one
 # status<TAB>path row per file: A, M, D, or R <oldpath>. Git is authoritative and supplies
@@ -12,7 +14,7 @@
 # are dropped, counted in $TMP/review-files-<KEY>-<head12>.tsv.unlistable, and reported.
 #
 # Exit codes: list 0 written, 4 no list; block 0 printed (with a fallback request when no list);
-# rules 0; verify 0 complete, 3 incomplete, 4 no list; summary 0 printed, 4 no list.
+# rules 0; verify 0 complete, 3 incomplete, 4 no list; summary 0 printed, 4 no list; followup always 0.
 # This script is read only: it writes only under $TMP and treats every path and rule line as data.
 . "$(dirname "$0")/lib.sh"
 
@@ -409,6 +411,26 @@ cmd_summary() { # KEY HEAD REPLY_FILE
   return 0
 }
 
+cmd_followup() { # HEAD VERIFY_OUTPUT_FILE
+  local head=${1:-} vfile=${2:-}
+  local missing="" noreason="" extra=""
+  if [ -n "$vfile" ] && [ -f "$vfile" ]; then
+    missing=$(sed -n 's/^MISSING //p' "$vfile")
+    noreason=$(sed -n 's/^NOREASON //p' "$vfile")
+    extra=$(sed -n 's/^EXTRA //p' "$vfile")
+  fi
+  printf '%s\n' "The reply for head $head does not account for every changed file."
+  if [ -n "$missing" ]; then printf '\n%s\n' "No FILE line:"; printf '%s\n' "$missing"; fi
+  if [ -n "$noreason" ]; then printf '\n%s\n' "Skipped without a reason:"; printf '%s\n' "$noreason"; fi
+  if [ -n "$extra" ]; then printf '\n%s\n' "Not in the diff:"; printf '%s\n' "$extra"; fi
+  printf '\n%s\n' "Reply with exactly one line per file, in one of these shapes:"
+  printf '%s\n' "FILE <path>: reviewed"
+  printf '%s\n' "FILE <path>: skipped - <reason>"
+  printf '\n%s\n' "Send the complete review again: the REVIEW, HEAD and MODEL lines, one FILE line for every changed file, not only the missing ones, then all findings. The second reply is what gets posted, so a reply with only the missing lines would be rejected or would lose the findings."
+  printf '\n%s\n' "Read the missing files before marking them reviewed."
+  return 0
+}
+
 CMD=${1:-}
 case "$CMD" in
   list) cmd_list "${2:-}" "${3:-}" "${4:-}";;
@@ -416,5 +438,6 @@ case "$CMD" in
   rules) cmd_rules "${2:-}";;
   verify) cmd_verify "$@";;
   summary) cmd_summary "$@";;
-  *) echo "usage: review-rules.sh list|block|rules|verify|summary ..." >&2; exit 1;;
+  followup) cmd_followup "${2:-}" "${3:-}";;
+  *) echo "usage: review-rules.sh list|block|rules|verify|summary|followup ..." >&2; exit 1;;
 esac

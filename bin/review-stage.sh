@@ -47,6 +47,12 @@ BOT=$(jq -r '.stageRouting.codeReviewerBot // "Code Reviewer"' "$POL")
 file_check_paths() { # VERIFY_OUTPUT -> one incomplete path per line
   printf '%s\n' "$1" | sed -n -E 's/^(MISSING|NOREASON|EXTRA) //p'
 }
+file_check_followup() { # HEAD VERIFY_OUTPUT -> the shared send-back explanation and grouped paths
+  local raw="$TMP/review-filecheck-raw-$$.txt"
+  printf '%s\n' "$2" > "$raw"
+  "$SF/bin/review-rules.sh" followup "$1" "$raw"
+  rm -f "$raw"
+}
 case $CMD in
  start)
   "$SF/bin/claimctl.sh" lock "$K"; rc=$?
@@ -138,7 +144,10 @@ EOT
     echo "send failed: $OUT" | head -3; log "$K" review "bot review request FAILED to send"; exit 1
   fi
   "$SF/bin/claimctl.sh" set-stage "$K" review
-  for kv in "botMsgId=$MID" "botChatId=${CID:-unknown}"; do "$SF/bin/claimctl.sh" set-field "$K" "${kv%%=*}" "${kv#*=}"; done
+  "$SF/bin/claimctl.sh" set-field "$K" botMsgId "$MID"
+  # Only a real chat id is stored: the "unknown" fallback below is for the log and the
+  # echo line only, so a blank read never gets treated as a usable send-back target.
+  [ -n "$CID" ] && "$SF/bin/claimctl.sh" set-field "$K" botChatId "$CID"
   log "$K" review "bot review requested from $BOT: message $MID chat ${CID:-unknown} head ${HEAD:0:7}"
   echo "sent $MID chat ${CID:-unknown} head $HEAD";;
  finish)
@@ -197,9 +206,10 @@ EOT
     FSENT=$(jq -r '.fileCheckSentHead // empty' "$F")
     if [ "$FSENT" != "$CH" ]; then
       FCBODY="$TMP/review-filecheck-$K-$PR.md"
-      file_check_paths "$FVOUT" > "$FCBODY"
+      file_check_followup "$CH" "$FVOUT" > "$FCBODY"
       FCID=$(jq -r '.botChatId // empty' "$F"); [ -n "$FCID" ] || FCID="new"
-      FCOUT=$(orca orchestration send --to "bot:$BOT" --chat "$FCID" --type question --body-file "$FCBODY" --json 2>&1); FCRC=$?
+      FCSUBJECT="Code review for $K PR $PR head ${CH:0:7}: file checklist incomplete"
+      FCOUT=$(orca orchestration send --to "bot:$BOT" --chat "$FCID" --type question --subject "$FCSUBJECT" --body-file "$FCBODY" --json 2>&1); FCRC=$?
       FCOK=0
       if [ $FCRC -eq 0 ] && printf '%s' "$FCOUT" | jq -e '.ok != false' >/dev/null 2>&1; then FCOK=1; fi
       if [ "$FCOK" = 1 ]; then
@@ -283,7 +293,7 @@ EOT
     FSENT=$(jq -r '.fileCheckSentHead // empty' "$F")
     if [ "$FSENT" != "$CH" ]; then
       FCBODY="$TMP/$K-filecheck.md"
-      file_check_paths "$FVOUT" > "$FCBODY"
+      file_check_followup "$CH" "$FVOUT" > "$FCBODY"
       NOWFC=$(date -u +%FT%TZ)
       "$SF/bin/claimctl.sh" set-field "$K" fileCheckSentHead "$CH"
       "$SF/bin/claimctl.sh" set-field "$K" fileCheckSentAt "$NOWFC"
