@@ -742,22 +742,51 @@ fi
 
 priv_section_at_line() { head -n "$1" "$DRAFT" | grep '^## ' | tail -n 1 | sed 's/^## //'; }
 # Common provider and model-family words. A private value that matches a model id only through one of these
-# whole parts names no person or repository, so it must not refuse the report (F4); a private value that is a
-# whole part of a model id for any other reason still does.
+# whole parts (or, for a value of several parts, where every part is one of these words or a plain number)
+# names no person or repository, so it must not refuse the report (F4); a private value that is a whole
+# / - . _ : run in a model id for any other reason still does.
 KNOWN_MODEL_TOKENS=" anthropic claude openai gpt chatgpt o1 o3 o4 google gemini deepseek meta llama mistral mixtral grok xai cohere command qwen alibaba glm zhipu kimi moonshot perplexity sonar groq bedrock vertex azure opencode sonnet opus haiku instant turbo flash pro mini nano agent go "
-model_id_private_hit() { # MODEL_ID PRIV_VALUE: 0 only when PRIV_VALUE is the whole id or a whole / - . _ : part of it, and is not a known model word
-  local id="$1" priv="$2" tok lower hit=1
+is_model_id_sep() { case "$1" in /|-|.|_|:) return 0;; *) return 1;; esac; }
+is_known_model_word_or_number() {
+  case "$1" in *[!0-9]*) ;; *) [ -n "$1" ] && return 0;; esac
+  case "$KNOWN_MODEL_TOKENS" in *" $1 "*) return 0;; esac
+  return 1
+}
+model_id_private_hit() { # MODEL_ID PRIV_VALUE: 0 only when PRIV_VALUE is a whole / - . _ : run in MODEL_ID
+  # (case-insensitive, matched literally, never as a pattern) that is not exempt as a known model word, or,
+  # for a value of several / - . _ : parts, as a compound where every part is a known model word or a number.
+  local id="$1" priv="$2" id_lc priv_lc idlen privlen i sub bc ac before after found=1
   [ -n "$priv" ] || return 1
-  if [ "$id" = "$priv" ]; then hit=0; fi
-  if [ "$hit" = 1 ]; then
-    local IFS='/-._:'
-    for tok in $id; do
-      if [ "$tok" = "$priv" ]; then hit=0; break; fi
-    done
+  id_lc=$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]')
+  priv_lc=$(printf '%s' "$priv" | tr '[:upper:]' '[:lower:]')
+  idlen=${#id_lc}; privlen=${#priv_lc}
+  [ "$privlen" -gt 0 ] && [ "$privlen" -le "$idlen" ] || return 1
+  i=0
+  while [ "$i" -le "$((idlen - privlen))" ]; do
+    sub=${id_lc:i:privlen}
+    if [ "$sub" = "$priv_lc" ]; then
+      before=0
+      if [ "$i" -gt 0 ]; then bc=${id_lc:$((i-1)):1}; is_model_id_sep "$bc" || before=1; fi
+      if [ "$before" = 0 ]; then
+        after=0
+        if [ "$((i+privlen))" -lt "$idlen" ]; then ac=${id_lc:$((i+privlen)):1}; is_model_id_sep "$ac" || after=1; fi
+        if [ "$after" = 0 ]; then found=0; break; fi
+      fi
+    fi
+    i=$((i+1))
+  done
+  [ "$found" = 0 ] || return 1
+  local part all_known=1 parts=0
+  local IFS='/-._:'
+  for part in $priv_lc; do
+    parts=$((parts+1))
+    is_known_model_word_or_number "$part" || all_known=0
+  done
+  if [ "$parts" -le 1 ]; then
+    case "$KNOWN_MODEL_TOKENS" in *" $priv_lc "*) return 1;; esac
+    return 0
   fi
-  [ "$hit" = 0 ] || return 1
-  lower=$(printf '%s' "$priv" | tr 'A-Z' 'a-z')
-  case "$KNOWN_MODEL_TOKENS" in *" $lower "*) return 1;; esac
+  [ "$all_known" = 1 ] && return 1
   return 0
 }
 PRIV_HIT=0; PRIV_SEC=""
