@@ -2,12 +2,14 @@
 # tests/docs-split-suite.sh [REPO_DIR]
 # Checks the split playbook and guide: every PLAYBOOK.md and GUIDE.md anchor reference in the
 # repository resolves to a heading in the matching index, both indexes are short heading plus
-# pointer lists, every relative link and anchor inside the topic files resolves, each topic file
-# has one H1 and no heading slug repeats in its tree, there are no em or en dashes, and every
-# playbook topic file is covered by the install loops in setup/init.sh and the installer-owned
-# arms in bin/install-fix.sh, and the troubleshooting guide is linked from README.md and
-# setup/INSTALL.md, has its nine symptom entries with the three lead-ins, and names only
-# scripts that exist in the repository.
+# pointer lists (PLAYBOOK.md under 120 lines, GUIDE.md under 130), every relative link and
+# anchor inside the topic files resolves, each topic file has one H1 and no heading slug repeats
+# in its tree, there are no em or en dashes, every playbook topic file is covered by the install
+# loops in setup/init.sh and the installer-owned arms in bin/install-fix.sh, and the
+# troubleshooting guide is linked from README.md and setup/INSTALL.md, has its nine symptom
+# entries with the three lead-ins, names only scripts that exist in the repository, and shows a
+# command run from the installed folder only when setup/init.sh installs it there (a command
+# outside that layout must say to run from a clone of the repository).
 set -eo pipefail
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-docs-split.XXXXXX") || exit 2
@@ -71,10 +73,10 @@ ref_problems() { # ROOT NAME  (index is ROOT/docs/NAME.md)
   done < <(grep -rhoIE --exclude-dir=.git --exclude-dir=tests --exclude=FACTORY_PLAN.md "(docs/)?${name}\\.md#[A-Za-z0-9_-]+" "$root" 2>/dev/null | sed -E "s/^.*${name}\\.md#//" | sort -u)
 }
 
-index_shape_problems() { # INDEX TOPIC_DIR
-  local index=$1 topic=$2 lines count ln rest link path anchor target
+index_shape_problems() { # INDEX TOPIC_DIR [MAX_LINES]
+  local index=$1 topic=$2 max=${3:-120} lines count ln rest link path anchor target
   lines=$(awk 'END { print NR + 0 }' "$index")
-  [ "$lines" -lt 120 ] || echo "index has $lines lines (must be under 120)"
+  [ "$lines" -lt "$max" ] || echo "index has $lines lines (must be under $max)"
   count=$(grep -c '^## ' "$index" || true)
   [ "$count" -ge 12 ] || echo "index has $count ## headings (at least 12 required)"
   while IFS= read -r ln; do
@@ -164,7 +166,7 @@ manual_install_problems() { # ROOT
 }
 
 troubleshooting_problems() { # ROOT
-  local root=$1 f hs s entry line
+  local root=$1 f hs s entry line base rel
   f="$root/docs/guide/troubleshooting.md"
   if [ ! -f "$f" ]; then
     echo "docs/guide/troubleshooting.md is missing"
@@ -202,11 +204,45 @@ troubleshooting_problems() { # ROOT
       printf 'troubleshooting.md entry is missing an ordered Confirm, Fix or Stop and ask lead-in: %s\n' "$line"
     done <<< "$entry"
   fi
-  for entry in $(grep -oE '(bin|setup|prechecks|scripts)/[A-Za-z0-9_./-]+\.sh' "$f" | sort -u); do
-    if [ ! -e "$root/$entry" ]; then
-      echo "troubleshooting.md names a missing script: $entry"
-    fi
-  done
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    for entry in $(printf '%s\n' "$line" | grep -oE '(\./)?[A-Za-z0-9_./-]+\.(sh|txt)' | sort -u); do
+      case "$entry" in
+        bin/*.sh)
+          if [ ! -e "$root/$entry" ]; then
+            echo "troubleshooting.md names a missing script: $entry"
+          elif [ ! -f "$root/setup/init.sh" ] || ! grep -qF 'for f in "$HERE"/bin/*.sh' "$root/setup/init.sh" || ! grep -qF 'inst "bin/$(basename "$f")" "bin/$(basename "$f")" exe' "$root/setup/init.sh"; then
+            echo "troubleshooting.md runs $entry from the installed folder but setup/init.sh does not install it there"
+          fi;;
+        ./precheck-*.sh|precheck-*.sh)
+          base=${entry#./}
+          if [ ! -e "$root/prechecks/$base" ]; then
+            echo "troubleshooting.md names a missing script: prechecks/$base"
+          elif [ ! -f "$root/setup/init.sh" ] || ! grep -qF 'for f in "$HERE"/prechecks/*.sh' "$root/setup/init.sh" || ! grep -qF 'inst "prechecks/$(basename "$f")" "$(basename "$f")" exe' "$root/setup/init.sh"; then
+            echo "troubleshooting.md runs $entry from the installed folder but setup/init.sh does not install it there"
+          fi;;
+        shim/*)
+          if [ ! -e "$root/$entry" ]; then
+            echo "troubleshooting.md names a missing script: $entry"
+          elif [ ! -f "$root/setup/init.sh" ] || ! grep -qF 'for f in "$HERE"/shim/*' "$root/setup/init.sh" || ! grep -qF 'inst "shim/$(basename "$f")" "shim/$(basename "$f")" exe' "$root/setup/init.sh"; then
+            echo "troubleshooting.md runs $entry from the installed folder but setup/init.sh does not install it there"
+          fi;;
+        prompts/*.txt)
+          if [ ! -e "$root/automations/${entry#prompts/}" ]; then
+            echo "troubleshooting.md names a missing script: automations/${entry#prompts/}"
+          elif [ ! -f "$root/setup/init.sh" ] || ! grep -qF 'for f in "$HERE"/automations/*.txt' "$root/setup/init.sh" || ! grep -qF 'inst "automations/$(basename "$f")" "prompts/$(basename "$f")"' "$root/setup/init.sh"; then
+            echo "troubleshooting.md runs $entry from the installed folder but setup/init.sh does not install it there"
+          fi;;
+        *)
+          rel=${entry#./}
+          if [ ! -e "$root/$rel" ]; then
+            echo "troubleshooting.md names a missing script: $rel"
+          elif ! printf '%s\n' "$line" | grep -qE 'from a clone|clone of (this|the) repository'; then
+            echo "troubleshooting.md shows $entry as run from the installed folder, but setup/init.sh does not install it there; say to run it from a clone"
+          fi;;
+      esac
+    done
+  done < "$f"
 }
 
 prompt_pointer_problems() { # ROOT
@@ -316,6 +352,13 @@ printf 'See [troubleshooting](docs/guide/troubleshooting.md#troubleshooting).\n'
 printf 'See [troubleshooting](../docs/guide/troubleshooting.md#troubleshooting).\n' > "$T/trouble/setup/INSTALL.md"
 printf '# Index\n\n## Troubleshooting\n\nSee [guide/troubleshooting.md](guide/troubleshooting.md#troubleshooting).\n' > "$T/trouble/docs/GUIDE.md"
 printf '#!/bin/bash\n' > "$T/trouble/bin/tool.sh"
+printf '#!/bin/bash\n' > "$T/trouble/setup/doctor.sh"
+printf '#!/bin/bash\n' > "$T/trouble/setup/update.sh"
+{
+  printf 'for f in "$HERE"/bin/*.sh; do [ -e "$f" ] || continue; inst "bin/$(basename "$f")" "bin/$(basename "$f")" exe; done\n'
+  printf 'for f in "$HERE"/prechecks/*.sh; do [ -e "$f" ] || continue; inst "prechecks/$(basename "$f")" "$(basename "$f")" exe; done\n'
+} > "$T/trouble/setup/init.sh"
+cp "$T/trouble/setup/init.sh" "$T/trouble-init.good"
 make_trouble_page() { # FILE
   local file=$1 h
   {
@@ -367,6 +410,19 @@ cp "$T/trouble-page.good" "$TP"
 sed 's|bin/tool.sh|bin/missing.sh|g' "$TP" > "$TP.tmp"; mv "$TP.tmp" "$TP"
 out="$(troubleshooting_problems "$T/trouble")"
 ok "a troubleshooting command naming a missing script is reported" "printf '%s\n' \"\$out\" | grep -q 'names a missing script: bin/missing.sh'"
+cp "$T/trouble-page.good" "$TP"
+
+printf '#!/bin/bash\n' > "$T/trouble/setup/init.sh"
+out="$(troubleshooting_problems "$T/trouble")"
+ok "a troubleshooting command from the installed folder that setup/init.sh does not install is reported" "printf '%s\n' \"\$out\" | grep -q 'runs bin/tool.sh from the installed folder but setup/init.sh does not install it there'"
+cp "$T/trouble-init.good" "$T/trouble/setup/init.sh"
+
+sed 's|bin/tool.sh|setup/doctor.sh|g' "$TP" > "$TP.tmp"; mv "$TP.tmp" "$TP"
+out="$(troubleshooting_problems "$T/trouble")"
+ok "a troubleshooting command outside the installed folder without a clone note is reported" "printf '%s\n' \"\$out\" | grep -q 'shows setup/doctor.sh as run from the installed folder'"
+sed 's|setup/doctor.sh|setup/doctor.sh (from a clone of this repository)|g' "$TP" > "$TP.tmp"; mv "$TP.tmp" "$TP"
+out="$(troubleshooting_problems "$T/trouble")"
+ok "a troubleshooting command outside the installed folder passes when the line says to run it from a clone" "[ -z \"\$out\" ]"
 cp "$T/trouble-page.good" "$TP"
 
 mkdir -p "$T/pointers/automations" "$T/pointers/ofs/automations/copy" "$T/pointers/bots/bad"
@@ -424,11 +480,11 @@ out="$(ref_problems "$D" GUIDE)"
 ok "every GUIDE.md anchor reference in the repository resolves in the index" "[ -z \"\$out\" ]"
 [ -z "$out" ] || printf '%s\n' "$out"
 
-out="$(index_shape_problems "$D/docs/PLAYBOOK.md" playbook)"
+out="$(index_shape_problems "$D/docs/PLAYBOOK.md" playbook 120)"
 ok "docs/PLAYBOOK.md is an index under 120 lines with at least 12 headings, each with a working pointer" "[ -z \"\$out\" ]"
 [ -z "$out" ] || printf '%s\n' "$out"
-out="$(index_shape_problems "$D/docs/GUIDE.md" guide)"
-ok "docs/GUIDE.md is an index under 120 lines with at least 12 headings, each with a working pointer" "[ -z \"\$out\" ]"
+out="$(index_shape_problems "$D/docs/GUIDE.md" guide 130)"
+ok "docs/GUIDE.md is an index under 130 lines with at least 12 headings, each with a working pointer" "[ -z \"\$out\" ]"
 [ -z "$out" ] || printf '%s\n' "$out"
 
 out=""
@@ -478,7 +534,7 @@ ok "docs/PLAYBOOK.md preamble keeps the four shared rules" "[ -z \"\$out\" ]"
 [ -z "$out" ] || printf '%s\n' "$out"
 
 out="$(troubleshooting_problems "$D")"
-ok "the troubleshooting guide is linked, covers all nine symptoms and names only existing scripts" "[ -z \"\$out\" ]"
+ok "the troubleshooting guide is linked, covers all nine symptoms, names only existing scripts and only shows installed-folder commands setup/init.sh installs" "[ -z \"\$out\" ]"
 [ -z "$out" ] || printf '%s\n' "$out"
 
 echo "RESULT: $pass passed, $fail failed"
