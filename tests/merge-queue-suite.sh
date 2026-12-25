@@ -429,12 +429,13 @@ unset FACTORY_MERGE_QUEUE_MAX_WAKE_WINDOWS
 qreset
 entry test-app-5 5 "2026-01-01T00:00:00Z" pass clean 0 waiting
 now=$(date -u +%s)
-for _ in 1 2 3; do _mq_mem_set test-app-5 LASTROUND $(( now - 200 )); done
 # Three gaps in a row each arm a window while the count is below the default maximum of 3.
 _mq_mem_set test-app-5 LASTROUND $(( now - 200 )); r1=0; mq_wake_check test-app-5 5 || r1=$?
 _mq_mem_set test-app-5 LASTROUND $(( now - 200 )); r2=0; mq_wake_check test-app-5 5 || r2=$?
 _mq_mem_set test-app-5 LASTROUND $(( now - 200 )); r3=0; mq_wake_check test-app-5 5 || r3=$?
 ok "unit: three gaps in a row each arm a wake window" "[ $r1 = 0 ] && [ $r2 = 0 ] && [ $r3 = 0 ] && [ \"\$(_mq_mem_get test-app-5 WINDOWS)\" = 3 ]"
+_mq_mem_set test-app-5 LASTROUND $(( now - 20 )); r_quiet=0; mq_wake_check test-app-5 5 || r_quiet=$?
+ok "unit: a gap free check inside the active grace window keeps the window count" "[ $r_quiet = 1 ] && [ \"\$(_mq_mem_get test-app-5 WINDOWS)\" = 3 ]"
 printf '%s\n' "$(wake_iso $(( now - 120 )))" > "$QDIR/wake"
 _MQ_GRACE_UNTIL=$(( now - 1 ))
 marker=$(cat "$QDIR/wake")
@@ -457,12 +458,12 @@ entry test-app-5 5 "2026-01-01T00:00:00Z" pass clean 0 waiting
 now=$(date -u +%s)
 _mq_mem_set test-app-5 LASTROUND $(( now - 200 )); r1=0; mq_wake_check test-app-5 5 || r1=$?
 _mq_mem_set test-app-5 LASTROUND $(( now - 200 )); r2=0; mq_wake_check test-app-5 5 || r2=$?
+_mq_mem_set test-app-5 LASTROUND $(( now - 200 )); r3=0; mq_wake_check test-app-5 5 || r3=$?
+# Once the last grace window has ended, a gap free round resets the count so a later real gap gets its window again.
 _MQ_GRACE_UNTIL=$(( now - 1 ))
 printf '%s\n' "$(wake_iso $(( now - 120 )))" > "$QDIR/wake"
-_mq_mem_set test-app-5 LASTROUND $(( now - 200 )); r3=0; mq_wake_check test-app-5 5 || r3=$?
-# A gap free round resets the count so a later real gap gets its window again.
-_mq_mem_set test-app-5 LASTROUND "$(( $(date -u +%s) - 20 ))"; r4=0; mq_wake_check test-app-5 5 || r4=$?
-ok "unit: a gap free round resets the wake window count to 0" "[ $r4 = 1 ] && [ \"\$(_mq_mem_get test-app-5 WINDOWS)\" = 0 ]"
+_mq_mem_set test-app-5 LASTROUND $(( now - 20 )); r4=0; mq_wake_check test-app-5 5 || r4=$?
+ok "unit: a gap free round after the window ended resets the wake window count to 0" "[ $r4 = 1 ] && [ \"\$(_mq_mem_get test-app-5 WINDOWS)\" = 0 ]"
 now2=$(date -u +%s)
 _mq_mem_set test-app-5 LASTROUND $(( now2 - 200 )); r5=0; mq_wake_check test-app-5 5 || r5=$?
 ok "unit: a real gap after a gap free round arms a window again" "[ $r5 = 0 ] && [ \"\$(_mq_mem_get test-app-5 WINDOWS)\" = 1 ] && [ -s '$QDIR/wake' ] && mq_in_grace"
@@ -1136,7 +1137,7 @@ EOS
 chmod +x "$T/hook-slow80-5" "$T/hook-sleep-5b"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
 rc=$(PATH="$T/fakebin:$PATH" FAKE_CLOCK_FILE="$T/fake-clock" STUB_GH_HOOK="$T/hook-slow80-5" STUB_SLEEP_HOOK="$T/hook-sleep-5b" \
-  GH_TRY_FAST=1 DRY_MERGE=1 FACTORY_MERGE_QUEUE_WAIT_MINUTES=10 \
+  GH_TRY_FAST=1 DRY_MERGE=1 FACTORY_MERGE_QUEUE_WAIT_MINUTES=4 \
   "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?)
 ok "an 80 second refresh in the round right after waking does not hit the wait timeout and reaches DRY_MERGE" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && ! grep -q 'merge queue wait timeout' '$T/out'"
 ok "an 80 second refresh right after waking logs the wake once and leaves no lock or entry" "[ \"\$(grep -c 'merge queue wake after a gap' '$SF/logs/factory.jsonl')\" = 1 ] && [ ! -d '$SF/state/locks/merge-queue' ] && [ ! -e '$SF/state/merge-queue/test-app-5.json' ]"

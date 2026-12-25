@@ -184,8 +184,9 @@ _mq_mem_get() { # ID KIND
 # records the wake in the shared marker and arms this process's grace window once, returning 0, as long as fewer than
 # _mq_max_wake_windows windows have been armed in a row. Repeated gaps in every round are our own slow forge calls, so
 # once the cap is reached it arms nothing, writes no marker and returns 1, letting the waiter prune and take a free
-# lock again. A gap free round resets the count, so a later real sleep still gets its window. Otherwise it writes no
-# marker and returns 1. A time is never stored without being compared first, so a stall inside a round cannot be hidden.
+# lock again. A gap free check after the grace window has ended resets the count, so a later real sleep still gets its
+# window. Otherwise it writes no marker and returns 1. A time is never stored without being compared first, so a stall
+# inside a round cannot be hidden.
 # The first call after mq_register has no earlier time to compare. The entry file is advisory and may be missing or
 # unwritable, so gap detection never reads it and its absence never counts as a gap by itself.
 mq_wake_check() {
@@ -199,6 +200,12 @@ mq_wake_check() {
   fi
   gap=$(_mq_gap_seconds)
   if [ $(( now - last )) -lt "$gap" ]; then
+    # While this process's own grace window is still active, a gap free check is part of the same wake round (or
+    # the short sleep between rounds) and must not erase the count of windows armed in a row. Once the window has
+    # ended, a gap free check resets the count so a later real sleep still gets its window.
+    if [[ "${_MQ_GRACE_UNTIL:-}" =~ ^[0-9]+$ ]] && [ "$now" -lt "$_MQ_GRACE_UNTIL" ]; then
+      return 1
+    fi
     _mq_mem_set "$id" WINDOWS 0
     return 1
   fi
