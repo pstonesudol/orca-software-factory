@@ -434,6 +434,44 @@ rm -f "$STUB_LINEAR_LABELS_FILE"
 ok "recover --dry prints WOULD resume for the hand-back" "[ $rc = 0 ] && grep -q 'WOULD resume ENG-1: handed back by the owner (needs-human removed)' '$T/log/recover-handback-dry' && ! grep -q 'WOULD release ENG-1' '$T/log/recover-handback-dry'"
 ok "recover --dry leaves the claim byte-for-byte unchanged" "cmp -s '$F' '$T/claim.before'"
 
+echo "--- DEV-616: handback_check fails closed when an owner ask's ticket state is missing or null"
+for shape in 1 missing; do
+  shape_name=null; [ "$shape" = missing ] && shape_name=missing
+  rm -rf "$SFT/state/claims/test-app/ENG-1"
+  "$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+  "$SFT/bin/claimctl.sh" set-stage ENG-1 fix
+  "$SFT/bin/claimctl.sh" set-field ENG-1 attempts 3
+  "$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskedAt "2026-01-02T03:04:05Z"
+  "$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskBlocker "1 unresolved review thread(s)"
+  "$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskLabelPending false
+  "$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskCommentPending false
+  "$SFT/bin/claimctl.sh" set-field ENG-1 factoryReleaseReason "stage review made no progress"
+  F="$SFT/state/claims/test-app/ENG-1/state.json"
+  mkdir -p "$(dirname "$F")/pending-updates"
+  printf '{"attemptsDelta":1,"set":{"probe":"kept"}}\n' > "$(dirname "$F")/pending-updates/update-probe.json"
+  rm -f "$STUB_LINEAR_LABELS_FILE"
+  cp "$F" "$T/handback-missing-$shape.before"
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  STUB_LINEAR_STATE_MISSING="$shape" "$SFT/bin/recover.sh" > "$T/log/recover-handback-missing-$shape" 2>&1; rc=$?
+  ok "$shape_name state: a handed-back owner ask is skipped as unreadable, not resumed" "[ $rc = 0 ] && grep -q 'skip ENG-1: could not read the Linear labels or state of ENG-1' '$T/log/recover-handback-missing-$shape'"
+  ok "$shape_name state: the claim file is byte for byte unchanged" "cmp -s '$F' '$T/handback-missing-$shape.before'"
+  ok "$shape_name state: pending-updates is still there" "[ -f '$(dirname "$F")/pending-updates/update-probe.json' ]"
+  ok "$shape_name state: no worker, label or status change" "! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'orca linear label' '$STUB_LOG' && ! grep -q 'orca linear status set' '$STUB_LOG'"
+
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  STUB_LINEAR_STATE_MISSING="$shape" "$SFT/bin/recover.sh" --dry > "$T/log/recover-handback-missing-$shape-dry" 2>&1; rc=$?
+  ok "$shape_name state --dry: the same unreadable skip" "[ $rc = 0 ] && grep -q 'skip ENG-1: could not read the Linear labels or state of ENG-1' '$T/log/recover-handback-missing-$shape-dry'"
+  ok "$shape_name state --dry: the claim file is byte for byte unchanged" "cmp -s '$F' '$T/handback-missing-$shape.before'"
+  ok "$shape_name state --dry: pending-updates is still there" "[ -f '$(dirname "$F")/pending-updates/update-probe.json' ]"
+  ok "$shape_name state --dry: no worker, label or status change" "! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'orca linear label' '$STUB_LOG' && ! grep -q 'orca linear status set' '$STUB_LOG'"
+done
+
+rm -rf "$(dirname "$F")/pending-updates"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-handback-resolved" 2>&1; rc=$?
+ok "once the ticket state is readable again the hand-back resumes" "[ $rc = 0 ] && grep -q 'resumed: handed back by the owner (needs-human removed), attempts reset to 0' '$SFT/logs/factory.jsonl'"
+ok "the hand-back clears the owner ask fields and resets attempts" "jq -e '.attempts==0 and (has(\"ownerAskedAt\")|not) and (has(\"ownerAskBlocker\")|not) and (has(\"ownerAskLabelPending\")|not) and (has(\"ownerAskCommentPending\")|not) and (has(\"factoryReleaseReason\")|not)' '$F' >/dev/null"
+
 echo "--- DEV-616: recovery leaves a finished ticket alone"
 for st in Done Canceled; do
   rm -rf "$SFT/state/claims/test-app/ENG-1"
