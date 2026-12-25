@@ -278,7 +278,7 @@ mk_scoped() { # SLUG KEY REPO STAGE KIND [EXTRA_JSON]
 }
 mk_legacy MIX-1 acme/mixed-repo-a develop impl
 mk_legacy MIX-2 acme/mixed-repo-a spec impl '"onHold":true,"blockerIssue":"MIX-98"'
-mk_scoped mixed-repo-a MIX-2 acme/mixed-repo-a done impl
+mk_scoped mixed-repo-a MIX-2 acme/mixed-repo-a "done" impl
 mk_scoped mixed-repo-a MIX-3 acme/mixed-repo-a qa impl
 mk_scoped mixed-repo-b MIX-3 acme/mixed-repo-b qa impl
 mk_legacy MIX-4 acme/mixed-repo-b code-review impl '"onHold":true,"blockerIssue":"MIX-99"'
@@ -291,7 +291,7 @@ ok "a legacy claim owned by the second repository is still counted, held, as blo
 ok "the report's claim totals match the counted rows (4 live, 1 held)" "grep -q '^live claims: 4\$' '$T/mixed.md'"
 rc=0; CLAIMCTL_SUM=$(FACTORY_SF="$MIXED_SF" "$MIXED_SF/bin/claimctl.sh" active --summary 2> "$T/mixed-claimctl.err") || rc=$?
 ok "bin/claimctl.sh active --summary runs across both repositories" "[ $rc = 0 ]"
-ok "the report's totals equal bin/claimctl.sh active --summary for the same mixed set" "[ \"\$CLAIMCTL_SUM\" = '3 active, 1 held' ]"
+ok "the report's totals equal bin/claimctl.sh active --summary for the same mixed set" "[ \"$CLAIMCTL_SUM\" = '3 active, 1 held' ]"
 unset -f mk_legacy mk_scoped
 
 echo "--- a custom key or role named after a private project name is never printed, even when that name is also in linear.projects (F1)"
