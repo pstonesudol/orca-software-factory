@@ -1699,11 +1699,17 @@ run_cleanup_659 --pending
 ok "pending exits 1 for a live idle worker inside the threshold" "[ $rc = 1 ] && [ -z '$out' ] && [ \"\$(grep -c '^orca linear issue DEV-813 --json$' '$STUB_LOG')\" = 1 ]"
 
 reset_fixtures
-set_claim_worker DEV-814 dev disp-814
+set_claim_worker DEV-814 dev disp-814 '.dispatchStage="dev"'
 set_ticket DEV-814 Canceled
 set_worker_show disp-814 "$(worker_show_json idle "$(date -u +%FT%TZ)")"
+claim_before DEV-814
 run_cleanup_659
-ok "a real sweep records the first idle observation for a finished ticket without stopping the worker" "[ $rc = 0 ] && jq -e '.dispatchId==\"disp-814\" and (.firstIdleAt|type)==\"number\"' '$SF/state/claims/test-app/DEV-814/idle-worker-disp-814.json' >/dev/null && jq -e 'has(\"stoppedDispatchId\")|not' '$SF/state/claims/test-app/DEV-814/state.json' >/dev/null && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG'"
+ok "a real sweep records the first idle observation for a live idle worker on a Canceled ticket and keeps the claim" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-814: worker disp-814 is live$' && jq -e '.dispatchId==\"disp-814\" and (.firstIdleAt|type)==\"number\"' '$SF/state/claims/test-app/DEV-814/idle-worker-disp-814.json' >/dev/null && claim_same DEV-814 && jq -e '.stage==\"dev\" and (has(\"stoppedDispatchId\")|not)' '$SF/state/claims/test-app/DEV-814/state.json' >/dev/null && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG'"
+set_idle_marker DEV-814 disp-814 "$OLD_IDLE_EPOCH"
+run_cleanup_659
+ok "with the idle marker aged past the threshold the next sweep stops the worker and keeps the claim" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^stopped worker disp-814 for DEV-814 ' && jq -e '.stage==\"dev\" and .stoppedDispatchId==\"disp-814\"' '$SF/state/claims/test-app/DEV-814/state.json' >/dev/null && grep -q '^orca orchestration worker-stop --dispatch disp-814 ' '$STUB_LOG'"
+run_cleanup_659
+ok "the sweep after the stop releases the Canceled ticket's claim" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim DEV-814 (ticket Canceled)$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/DEV-814/state.json' >/dev/null && ! grep -q '^orca orchestration worker-stop' '$STUB_LOG'"
 
 echo "--- DEV-659 round 2: dry run remembers planned claim releases for workspace decisions"
 reset_fixtures
