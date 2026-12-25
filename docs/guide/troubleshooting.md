@@ -94,10 +94,11 @@ Do not force push and do not resolve the conflict on `main`.
 
 ### A lock left behind by a crash
 
-**Confirm:** Run `bin/lock.sh show <name>`, and run `bin/lock.sh show <name> 5` for the short-lived `capacity` and `intake-pause` locks, where exit 0 means held and not stale and exit 1 means missing or stale; the names include `claim-<slug>-<KEY>`, `start-<slug>-<KEY>`, `pr-<N>`, `merge-queue`, `e2e`, `install`, `capacity` and `intake-pause`.
-**Fix:** First find out why the lock is held with the Confirm commands: read the owner and age, and check whether the named worker or command is still running.
+**Confirm:** Run `bin/lock.sh show <name>` to print the owner of a lock that is held and not stale (exit 0); it prints nothing and exits 1 for a missing or stale lock, and for the short-lived `capacity` and `intake-pause` locks pass the 5-minute max age as in `bin/lock.sh show <name> 5`; the names include `claim-<slug>-<KEY>`, `start-<slug>-<KEY>`, `pr-<N>`, `merge-queue`, `e2e`, `install`, `capacity` and `intake-pause`.
+To read the owner and start time (`since`) also for a stale lock, list the folders with `ls state/locks/` and read the folder's `owner.json` with `jq '{owner, since}' state/locks/<folder>/owner.json`, where a `pr-<N>` lock lives in the folder `pr-<slug>-<N>` with the project slug included and the other names use their own name as the folder.
+**Fix:** First find out why the lock is held with the Confirm commands: read the owner and start time from `owner.json`, and check whether the named worker or command is still running.
 A lock older than its max age is stale and is taken over automatically (the default is 90 minutes, and `capacity` and `intake-pause` are acquired with 5, so use `bin/lock.sh show <name> 5` for those two), so wait first.
-Release by hand with `bin/lock.sh release <name> <owner>` after confirming no live worker holds it, passing the owner that `show` printed, through the claim's `dispatchId` and `orca orchestration worker-show --dispatch <id> --json`.
+Release by hand with `bin/lock.sh release <name> <owner>` after confirming no live worker holds it, passing the owner read from `owner.json` as above, through the claim's `dispatchId` and `orca orchestration worker-show --dispatch <id> --json`.
 **Stop and ask:** Stop and ask the owner before releasing `install` or `merge-queue`, before releasing any lock whose owner cannot be confirmed settled, and if someone else may have set the lock on purpose.
 
 ### A ticket marked needs-human
