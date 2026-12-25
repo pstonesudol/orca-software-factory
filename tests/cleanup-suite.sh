@@ -51,6 +51,26 @@ cat > "$T/stub/orca" <<'EOS'
 #!/bin/bash
 echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
+  "worktree create")
+    shift 2; repo=""; name=""; base=""; branch=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --repo) repo=${2#name:}; shift;;
+        --name) name=$2; shift;;
+        --base-branch) base=$2; shift;;
+        --branch) branch=$2; shift;;
+      esac
+      shift
+    done
+    p="$HOME/orca/workspaces/$repo/$name"
+    co="$HOME/orca/workspaces/$repo/dev-99-main"
+    if git -C "$co" show-ref --verify --quiet "refs/heads/$branch"; then
+      git -C "$co" worktree add -q "$p" "$branch" || exit 1
+    else
+      git -C "$co" worktree add -q -b "$branch" "$p" "$base" || exit 1
+    fi
+    printf '{"ok":true,"result":{"path":"%s"}}\n' "$p"
+    exit 0;;
   "worktree rm")
     shift 2; p=""
     while [ $# -gt 0 ]; do case "$1" in --worktree) p=${2#path:};; esac; shift; done
@@ -924,6 +944,200 @@ set_ticket DEV-307 Done
 run_cleanup
 ok "done workspace whose claim records a prNumber is held as no merged change request" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-307-prnum: claim stage done but no merged change request for factory/DEV-307$' && [ -d '$WORKSPACES/dev-307-prnum' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
 
+dev646_remerged() { # NAME KEY
+  local name=$1 key=$2 base
+  reset_fixtures
+  make_ws "$name" "$key" || return 1
+  base=$(git -C "$WORKSPACES/$name" rev-parse HEAD) || return 1
+  printf 'temporary\n' > "$WORKSPACES/$name/temp.txt" || return 1
+  git -C "$WORKSPACES/$name" add temp.txt || return 1
+  git -C "$WORKSPACES/$name" commit -qm "add temporary file" || return 1
+  rm "$WORKSPACES/$name/temp.txt" || return 1
+  git -C "$WORKSPACES/$name" add -A || return 1
+  git -C "$WORKSPACES/$name" commit -qm "remove temporary file" || return 1
+  set_claim "$key" "done"
+  set_pr_merged "$key" "${key#DEV-}" "$base"
+}
+
+reset_fixtures
+make_ws dev-401-planrel DEV-401 || exit 2
+set_claim DEV-401 released
+set_pr_list DEV-401 '[]'
+set_ticket DEV-401 "In Progress"
+printf 'DEV-401 plan\n' > "$WORKSPACES/dev-401-planrel/FACTORY_PLAN.md"
+run_cleanup
+BK_401=$(ls -d "$SF"/backups/workspace-* 2>/dev/null | head -1)
+ok "released-clean removal ignores only an untracked root FACTORY_PLAN.md and backs it up" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-401-planrel (released-clean)$' && [ ! -e '$WORKSPACES/dev-401-planrel' ] && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-401 && [ -n '$BK_401' ] && grep -qx 'DEV-401 plan' '$BK_401/FACTORY_PLAN.md'"
+
+reset_fixtures
+make_ws dev-402-plandone DEV-402 || exit 2
+set_claim DEV-402 "done"
+set_pr_list DEV-402 '[]'
+set_ticket DEV-402 Done
+printf 'DEV-402 plan\n' > "$WORKSPACES/dev-402-plandone/FACTORY_PLAN.md"
+run_cleanup
+BK_402=$(ls -d "$SF"/backups/workspace-* 2>/dev/null | head -1)
+ok "done-no-change-request removal ignores the root plan file and backs it up" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-402-plandone (done-no-change-request)$' && [ ! -e '$WORKSPACES/dev-402-plandone' ] && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-402 && [ -n '$BK_402' ] && grep -qx 'DEV-402 plan' '$BK_402/FACTORY_PLAN.md'"
+
+reset_fixtures
+make_ws dev-403-planplus DEV-403 || exit 2
+set_claim DEV-403 released
+set_pr_list DEV-403 '[]'
+set_ticket DEV-403 "In Progress"
+printf 'DEV-403 plan\n' > "$WORKSPACES/dev-403-planplus/FACTORY_PLAN.md"
+printf 'other untracked\n' > "$WORKSPACES/dev-403-planplus/other.txt"
+run_cleanup
+ok "workspace with FACTORY_PLAN.md plus another untracked file is still held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-403-planplus: workspace has uncommitted or untracked files$' && [ -d '$WORKSPACES/dev-403-planplus' ] && [ -f '$WORKSPACES/dev-403-planplus/FACTORY_PLAN.md' ] && [ -z \"\$(ls -A '$SF/backups' 2>/dev/null)\" ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+dev646_remerged dev-404-idworker DEV-404 || exit 2
+set_claim_worker DEV-404 done disp-404
+set_worker_show disp-404 "$(worker_show_json working 2026-01-01T00:00:00Z)"
+run_cleanup
+ok "merged-identical with a running worker is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-404-idworker: worker is still running for DEV-404$' && [ -d '$WORKSPACES/dev-404-idworker' ] && git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-404 && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+dev646_remerged dev-405-idopen DEV-405 || exit 2
+set_pr_list DEV-405 '[{"number":405,"state":"merged"},{"number":406,"state":"open"}]'
+run_cleanup
+ok "merged-identical with an open change request is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-405-idopen: open pull request on factory/DEV-405$' && [ -d '$WORKSPACES/dev-405-idopen' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+dev646_remerged dev-406-idbackupfail DEV-406 || exit 2
+cp "$SF/bin/backup-worktree.sh" "$T/backup-dev646-id.real"
+printf '#!/bin/bash\necho "backup-worktree: simulated failure" >&2\nexit 1\n' > "$SF/bin/backup-worktree.sh"
+chmod +x "$SF/bin/backup-worktree.sh"
+run_cleanup
+cp "$T/backup-dev646-id.real" "$SF/bin/backup-worktree.sh"
+chmod +x "$SF/bin/backup-worktree.sh"
+ok "merged-identical is kept with a failed backup" "[ $rc = 1 ] && printf '%s\n' '$out' | grep -q '^failed dev-406-idbackupfail: backup failed' && [ -d '$WORKSPACES/dev-406-idbackupfail' ] && git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-406 && grep -q 'REMOVAL FAILED: backup failed' '$SF/logs/factory.jsonl'"
+
+dev646_remerged dev-407-idworkerfail DEV-407 || exit 2
+set_claim_worker DEV-407 done disp-407
+mkdir -p "$STUB_CTRL/worker-show"
+: > "$STUB_CTRL/worker-show/disp-407.fail"
+run_cleanup
+ok "merged-identical with unreadable worker status is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-407-idworkerfail: failed to read worker status for DEV-407$' && [ -d '$WORKSPACES/dev-407-idworkerfail' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+dev646_remerged dev-408-idviewfail DEV-408 || exit 2
+printf 'fail\n' > "$STUB_CTRL/view/408.fail"
+run_cleanup
+ok "merged-identical with unreadable change request state is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-408-idviewfail: failed to read change request #408 state for factory/DEV-408$' && [ -d '$WORKSPACES/dev-408-idviewfail' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+dev646_remerged dev-409-idlistfail DEV-409 || exit 2
+printf 'fail\n' > "$STUB_CTRL/list/factory_DEV-409.json.fail"
+run_cleanup
+ok "merged-identical with unreadable change request list is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-409-idlistfail: failed to read change requests for factory/DEV-409$' && [ -d '$WORKSPACES/dev-409-idlistfail' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+reset_fixtures
+make_ws dev-410-mdoneworker DEV-410 || exit 2
+HEAD_410=$(git -C "$WORKSPACES/dev-410-mdoneworker" rev-parse HEAD)
+set_claim_worker DEV-410 done disp-410
+set_pr_merged DEV-410 410 "$HEAD_410"
+set_worker_show disp-410 "$(worker_show_json working 2026-01-01T00:00:00Z)"
+run_cleanup
+ok "merged-done still removes with a running worker" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-410-mdoneworker (merged-done)$' && [ ! -e '$WORKSPACES/dev-410-mdoneworker' ] && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-410"
+
+reset_fixtures
+make_ws dev-411-mdoneworkerfail DEV-411 || exit 2
+HEAD_411=$(git -C "$WORKSPACES/dev-411-mdoneworkerfail" rev-parse HEAD)
+set_claim_worker DEV-411 done disp-411
+set_pr_merged DEV-411 411 "$HEAD_411"
+mkdir -p "$STUB_CTRL/worker-show"
+: > "$STUB_CTRL/worker-show/disp-411.fail"
+run_cleanup
+ok "merged-done still removes with unreadable worker status" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-411-mdoneworkerfail (merged-done)$' && [ ! -e '$WORKSPACES/dev-411-mdoneworkerfail' ] && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-411"
+
+reset_fixtures
+make_ws dev-412-stalearray DEV-412 || exit 2
+set_claim DEV-412 released
+set_pr_list DEV-412 '[]'
+set_ticket DEV-412 "In Progress"
+set_claim_worker DEV-412 released disp-412cur
+jq '.staleDispatchIds=["disp-412stale"]' "$SF/state/claims/test-app/DEV-412/state.json" > "$T/state-dev646.json" && mv "$T/state-dev646.json" "$SF/state/claims/test-app/DEV-412/state.json"
+set_worker_show disp-412stale "$(worker_show_json working 2026-01-01T00:00:00Z)"
+run_cleanup
+ok "released-clean with a live worker in staleDispatchIds is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-412-stalearray: worker is still running for DEV-412$' && [ -d '$WORKSPACES/dev-412-stalearray' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+reset_fixtures
+make_ws dev-413-stalelegacy DEV-413 || exit 2
+set_claim DEV-413 released
+set_pr_list DEV-413 '[]'
+set_ticket DEV-413 "In Progress"
+set_claim_worker DEV-413 released disp-413cur
+jq '.staleDispatchId="disp-413old"' "$SF/state/claims/test-app/DEV-413/state.json" > "$T/state-dev646.json" && mv "$T/state-dev646.json" "$SF/state/claims/test-app/DEV-413/state.json"
+set_worker_show disp-413old "$(worker_show_json working 2026-01-01T00:00:00Z)"
+run_cleanup
+ok "released-clean with a live legacy staleDispatchId worker is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-413-stalelegacy: worker is still running for DEV-413$' && [ -d '$WORKSPACES/dev-413-stalelegacy' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+reset_fixtures
+make_ws dev-414-stalefail DEV-414 || exit 2
+set_claim DEV-414 released
+set_pr_list DEV-414 '[]'
+set_ticket DEV-414 "In Progress"
+set_claim_worker DEV-414 released disp-414cur
+jq '.staleDispatchIds=["disp-414stale"]' "$SF/state/claims/test-app/DEV-414/state.json" > "$T/state-dev646.json" && mv "$T/state-dev646.json" "$SF/state/claims/test-app/DEV-414/state.json"
+mkdir -p "$STUB_CTRL/worker-show"
+: > "$STUB_CTRL/worker-show/disp-414stale.fail"
+run_cleanup
+ok "released-clean with unreadable stale worker status is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-414-stalefail: failed to read worker status for DEV-414$' && [ -d '$WORKSPACES/dev-414-stalefail' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+reset_fixtures
+make_ws dev-415-stalelegacyfail DEV-415 || exit 2
+set_claim DEV-415 released
+set_pr_list DEV-415 '[]'
+set_ticket DEV-415 "In Progress"
+set_claim_worker DEV-415 released disp-415cur
+jq '.staleDispatchId="disp-415old"' "$SF/state/claims/test-app/DEV-415/state.json" > "$T/state-dev646.json" && mv "$T/state-dev646.json" "$SF/state/claims/test-app/DEV-415/state.json"
+mkdir -p "$STUB_CTRL/worker-show"
+: > "$STUB_CTRL/worker-show/disp-415old.fail"
+run_cleanup
+ok "released-clean with unreadable legacy stale worker status is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-415-stalelegacyfail: failed to read worker status for DEV-415$' && [ -d '$WORKSPACES/dev-415-stalelegacyfail' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+reset_fixtures
+make_ws dev-416-stalesettled DEV-416 || exit 2
+set_claim DEV-416 released
+set_pr_list DEV-416 '[]'
+set_ticket DEV-416 "In Progress"
+set_claim_worker DEV-416 released disp-416cur
+jq '.staleDispatchIds=["disp-416stale"]' "$SF/state/claims/test-app/DEV-416/state.json" > "$T/state-dev646.json" && mv "$T/state-dev646.json" "$SF/state/claims/test-app/DEV-416/state.json"
+run_cleanup
+ok "released-clean removes when recorded stale dispatch workers are settled" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-416-stalesettled (released-clean)$' && [ ! -e '$WORKSPACES/dev-416-stalesettled' ] && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-416 && grep -q 'worker-show --dispatch disp-416stale' '$STUB_LOG'"
+
+dev646_remerged dev-417-relid DEV-417 || exit 2
+set_claim DEV-417 released
+set_ticket DEV-417 "In Progress"
+run_cleanup
+ok "released claim with merged change request and identical tree is removed as merged-identical" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-417-relid (merged-identical)$' && [ ! -e '$WORKSPACES/dev-417-relid' ] && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-417"
+
+dev646_remerged dev-418-noclaimid DEV-418 || exit 2
+rm -rf "$SF/state/claims/test-app/DEV-418"
+run_cleanup
+ok "claimless workspace with merged change request and identical tree is removed as merged-identical" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-418-noclaimid (merged-identical)$' && [ ! -e '$WORKSPACES/dev-418-noclaimid' ] && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-418"
+
+dev646_remerged dev-419-relidworker DEV-419 || exit 2
+set_claim DEV-419 released
+set_ticket DEV-419 "In Progress"
+set_claim_worker DEV-419 released disp-419
+set_worker_show disp-419 "$(worker_show_json working 2026-01-01T00:00:00Z)"
+run_cleanup
+ok "released merged-identical with a running worker is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-419-relidworker: worker is still running for DEV-419$' && [ -d '$WORKSPACES/dev-419-relidworker' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+dev646_remerged dev-420-noclaimviewfail DEV-420 || exit 2
+rm -rf "$SF/state/claims/test-app/DEV-420"
+printf 'fail\n' > "$STUB_CTRL/view/420.fail"
+run_cleanup
+ok "claimless merged-identical with unreadable change request state is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-420-noclaimviewfail: failed to read change request #420 state for factory/DEV-420$' && [ -d '$WORKSPACES/dev-420-noclaimviewfail' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+dev646_remerged dev-421-activeclaim DEV-421 || exit 2
+set_claim DEV-421 review
+run_cleanup
+ok "active claim on any other stage always holds a merged-identical workspace" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-421-activeclaim: active claim (stage review)$' && [ -d '$WORKSPACES/dev-421-activeclaim' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+reset_fixtures
+make_ws dev-422-noclaimchanged DEV-422 1 || exit 2
+BASE_422=$(git -C "$WORKSPACES/dev-422-noclaimchanged" rev-parse HEAD~1)
+set_pr_merged DEV-422 422 "$BASE_422"
+run_cleanup
+ok "claimless workspace whose later merged commit changes content is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-422-noclaimchanged: .*unmerged commit' && [ -d '$WORKSPACES/dev-422-noclaimchanged' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
 dev646_make() { # KIND NAME KEY [AHEAD]
   local kind=$1 name=$2 key=$3 ahead=${4:-0}
   reset_fixtures
@@ -1122,8 +1336,9 @@ ok "removed workspace leaves no worktree entry" "! git -C '$CO' worktree list --
 printf '%s\n' '{"result":{"issue":{"identifier":"DEV-381","state":{"name":"In Progress"}},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}' > "$STUB_CTRL/linear/DEV-381.raw"
 FACTORY_PROJECT="Test App" "$SF/bin/claimctl.sh" claim DEV-381 > "$T/claim381.out" 2>&1; claim_rc=$?
 ok "released ticket can be claimed again after removal" "[ $claim_rc = 0 ] && jq -e '.stage==\"claimed\"' '$SF/state/claims/test-app/DEV-381/state.json' >/dev/null"
-git -C "$CO" worktree add -q -b factory/DEV-381 "$WORKSPACES/dev-381-fresh" origin/main; wrc=$?
-ok "fresh worktree for factory/DEV-381 can be created after branch deletion" "[ $wrc = 0 ] && [ -d '$WORKSPACES/dev-381-fresh' ] && git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-381"
+: > "$STUB_LOG"
+W_OUT=$(orca worktree create --repo name:test-app --name dev-381-fresh --base-branch origin/main --branch factory/DEV-381 --setup skip --json 2>&1); wrc=$?
+ok "fresh worktree for factory/DEV-381 is created through orca worktree create after branch deletion" "[ $wrc = 0 ] && [ -d '$WORKSPACES/dev-381-fresh' ] && git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-381 && grep -q '^orca worktree create .*--branch factory/DEV-381' '$STUB_LOG' && [ \"\$(git -C '$WORKSPACES/dev-381-fresh' rev-parse --abbrev-ref HEAD)\" = 'factory/DEV-381' ]"
 
 reset_fixtures
 make_ws dev-382-reclaim DEV-382 || exit 2
@@ -1137,8 +1352,9 @@ ok "old local branch recreated after a simulated failed branch delete" "git -C '
 printf '%s\n' '{"result":{"issue":{"identifier":"DEV-382","state":{"name":"In Progress"}},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}' > "$STUB_CTRL/linear/DEV-382.raw"
 FACTORY_PROJECT="Test App" "$SF/bin/claimctl.sh" claim DEV-382 > "$T/claim382.out" 2>&1; claim_rc=$?
 ok "released ticket can be claimed again when its old local branch still exists" "[ $claim_rc = 0 ] && jq -e '.stage==\"claimed\"' '$SF/state/claims/test-app/DEV-382/state.json' >/dev/null"
-git -C "$CO" worktree add -q "$WORKSPACES/dev-382-fresh" factory/DEV-382; wrc=$?
-ok "fresh worktree can be created on the existing factory/DEV-382 branch" "[ $wrc = 0 ] && [ -d '$WORKSPACES/dev-382-fresh' ] && [ \"\$(git -C '$CO' rev-parse factory/DEV-382)\" = \"\$(git -C '$CO' rev-parse origin/main)\" ]"
+: > "$STUB_LOG"
+W_OUT=$(orca worktree create --repo name:test-app --name dev-382-fresh --base-branch origin/main --branch factory/DEV-382 --setup skip --json 2>&1); wrc=$?
+ok "fresh worktree on the existing factory/DEV-382 branch is created through orca worktree create" "[ $wrc = 0 ] && [ -d '$WORKSPACES/dev-382-fresh' ] && grep -q '^orca worktree create .*--branch factory/DEV-382' '$STUB_LOG' && [ \"\$(git -C '$WORKSPACES/dev-382-fresh' rev-parse --abbrev-ref HEAD)\" = 'factory/DEV-382' ] && [ \"\$(git -C '$WORKSPACES/dev-382-fresh' rev-parse HEAD)\" = \"\$(git -C '$CO' rev-parse origin/main)\" ]"
 
 echo "--- AC14: no em dash or en dash in added script, test or documentation text"
 DASH_FILES=("$D/bin/cleanup.sh" "$D/bin/finish.sh" "$D/tests/cleanup-suite.sh" "$D/docs/PLAYBOOK.md" "$D/docs/GUIDE.md" "$D/automations/health-sweep.txt" "$D/prechecks/precheck-health.sh" "$D/bin/lib.sh")

@@ -57,7 +57,16 @@ case "$1 $2" in
   "worktree rm")
     shift 2
     [ "${STUB_RM_FAIL:-0}" = 1 ] && exit 1
-    while [ $# -gt 0 ]; do case "$1" in --worktree) rm -rf "${2#path:}";; esac; shift; done;;
+    _p=""
+    while [ $# -gt 0 ]; do case "$1" in --worktree) _p=${2#path:};; esac; shift; done
+    if [ -n "$_p" ]; then
+      _common=$(git -C "$_p" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || _common=""
+      if [ -n "$_common" ]; then
+        git -C "${_common%/.git}" worktree remove --force "$_p" >/dev/null 2>&1 || rm -rf "$_p"
+      else
+        rm -rf "$_p"
+      fi
+    fi;;
   "orchestration worker-start") echo '{"result":{"dispatchId":"stub-dispatch-1"}}';;
   "orchestration worker-read")
     if [ "${SCORE_BLOCK:-0}" = 1 ]; then
@@ -261,10 +270,13 @@ ok "SIGKILL to the real scorer logs exactly one FAILED record and releases the l
 
 echo "--- finish backs up uncommitted worktree files before removing the worktree"
 set_policy '.scoring.enabled=false'
+git -C "$T/co" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+git init -q --bare "$T/origin.git"; git -C "$T/co" remote add origin "$T/origin.git"
+export STUB_PR_HEAD="$(git -C "$T/co" rev-parse main)"
 WT="$HOME/orca/workspaces/test-app/eng-1-wt"
 rm -rf "$WT" "$SF"/backups/workspace-*
-mkdir -p "$WT"
-git init -q -b main "$WT"
+git -C "$T/co" worktree prune >/dev/null 2>&1
+git -C "$T/co" worktree add -q --detach "$WT" main
 printf 'precious work\n' > "$WT/uncommitted.txt"
 run_finish; rc=$?
 BK=$(find "$SF/backups" -mindepth 1 -maxdepth 1 -type d -name 'workspace-*' 2>/dev/null | sort | tail -1)
@@ -274,8 +286,8 @@ ok "finish removes the worktree after the backup" "[ ! -e '$WT' ] && grep -q '^o
 echo "--- finish keeps the worktree when the backup fails"
 set_policy '.scoring.enabled=false'
 WT2="$HOME/orca/workspaces/test-app/eng-1-wt2"
-rm -rf "$WT2"; mkdir -p "$WT2"
-git init -q -b main "$WT2"
+rm -rf "$WT2"
+git -C "$T/co" worktree add -q --detach "$WT2" main
 printf 'must survive\n' > "$WT2/uncommitted2.txt"
 cp "$SF/bin/backup-worktree.sh" "$T/real-backup-worktree.sh"
 cat > "$SF/bin/backup-worktree.sh" <<'EOS'
@@ -293,15 +305,19 @@ ok "finish's own summary log reports the worktree was kept, not removed" "grep -
 labelled() { grep -q '^orca linear label add ENG-1 --label needs-human' "$STUB_LOG"; }
 ok "a failed backup logs REMOVAL FAILED and flags needs-human" "grep -q 'REMOVAL FAILED' '$SF/logs/factory.jsonl' && labelled"
 cp "$T/real-backup-worktree.sh" "$SF/bin/backup-worktree.sh"; chmod +x "$SF/bin/backup-worktree.sh"
-rm -rf "$WT2"
+git -C "$T/co" worktree remove --force "$WT2" >/dev/null 2>&1 || rm -rf "$WT2"
 
 echo "--- finish removes the branches and reports failed removal"
-git -C "$T/co" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
-git init -q --bare "$T/origin.git"; git -C "$T/co" remote add origin "$T/origin.git"
 WS="$HOME/orca/workspaces/test-app/eng-1-cleanup"
-mk_ws() { rm -rf "$WS"; mkdir -p "$WS"; git init -q -b main "$WS"; echo code > "$WS/a.txt"
-  git -C "$T/co" branch -f factory/ENG-1 >/dev/null 2>&1; git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null
-  STUB_PR_HEAD=$(git -C "$T/co" rev-parse factory/ENG-1); export STUB_PR_HEAD; }
+mk_ws() {
+  git -C "$T/co" worktree remove --force "$WS" >/dev/null 2>&1 || rm -rf "$WS"
+  git -C "$T/co" worktree prune >/dev/null 2>&1
+  git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1 || true
+  git -C "$T/co" worktree add -q -b factory/ENG-1 "$WS" main || return 1
+  echo code > "$WS/a.txt"
+  git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null
+  STUB_PR_HEAD=$(git -C "$T/co" rev-parse factory/ENG-1); export STUB_PR_HEAD
+}
 mk_ws
 run_finish; rc=$?
 ok "finish removes the worktree with --force" "[ $rc = 0 ] && [ ! -d '$WS' ] && grep -q '^orca worktree rm --worktree path:$WS --force' '$STUB_LOG'"
@@ -312,7 +328,9 @@ ok "second finish with no worktree and no branch is idempotent and adds no needs
 mk_ws
 run_finish STUB_RM_FAIL=1; rc=$?
 ok "failed workspace removal logs REMOVAL FAILED, flags needs-human, exits 0 with the ticket Done" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && grep -q 'REMOVAL FAILED: workspace removal failed' '$SF/logs/factory.jsonl' && labelled && grep -q 'Authored by AI' '$STUB_LOG'"
-rm -rf "$WS"; git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1
+git -C "$T/co" worktree remove --force "$WS" >/dev/null 2>&1 || rm -rf "$WS"
+git -C "$T/co" worktree prune >/dev/null 2>&1
+git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1
 
 echo "--- finish deletes a branch whose tip is an ancestor of the merged PR head"
 git -C "$T/co" branch -f factory/ENG-1 main
@@ -347,23 +365,64 @@ rm -rf "$WS_U"; git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "
 echo "--- finish removes a branch whose tip is content-identical to the merged PR head"
 set_policy '.scoring.enabled=false'
 WS_C="$HOME/orca/workspaces/test-app/eng-1-content"
-rm -rf "$WS_C"; mkdir -p "$WS_C"; git init -q -b main "$WS_C"; echo code > "$WS_C/a.txt"
+rm -rf "$WS_C"
+git -C "$T/co" worktree prune >/dev/null 2>&1
+git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1 || true
 MERGED_C=$(git -C "$T/co" rev-parse main)
 TREE_C=$(git -C "$T/co" rev-parse "$MERGED_C^{tree}")
 EXTRA_C=$(printf 'extra after merge\n' | git -C "$T/co" -c user.name=t -c user.email=t@t commit-tree "$TREE_C" -p "$MERGED_C")
 git -C "$T/co" branch -f factory/ENG-1 "$EXTRA_C"
 git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null
+git -C "$T/co" worktree add -q "$WS_C" factory/ENG-1
 export STUB_PR_HEAD="$MERGED_C"
 : > "$STUB_COMMENTS"
 run_finish; rc=$?
 ok "finish removes a worktree and both branches whose tip is content-identical to the merged PR head" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ ! -d '$WS_C' ] && ! git -C '$T/co' show-ref --verify --quiet refs/heads/factory/ENG-1 && ! git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1"
 ok "content-identical finish logs the content-identity acceptance and adds no needs-human label" "! labelled && ! grep -q 'REMOVAL FAILED' '$SF/logs/factory.jsonl' && jq -es 'map(select(.stage==\"finish\" and .issue==\"ENG-1\" and (.result|test(\"content identity\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
 
+echo "--- finish checks the worktree HEAD with the same merged or identical-tree proof"
+set_policy '.scoring.enabled=false'
+WS_WI="$HOME/orca/workspaces/test-app/eng-1-wsident"
+rm -rf "$WS_WI"; git -C "$T/co" worktree prune >/dev/null 2>&1
+git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1 || true
+MERGED_WI=$(git -C "$T/co" rev-parse main)
+TREE_WI=$(git -C "$T/co" rev-parse "$MERGED_WI^{tree}")
+EXTRA_WI=$(printf 'same tree\n' | git -C "$T/co" -c user.name=t -c user.email=t@t commit-tree "$TREE_WI" -p "$MERGED_WI")
+git -C "$T/co" branch -f factory/ENG-1 "$MERGED_WI"
+git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null
+git -C "$T/co" worktree add -q --detach "$WS_WI" "$EXTRA_WI"
+export STUB_PR_HEAD="$MERGED_WI"
+: > "$STUB_COMMENTS"
+run_finish; rc=$?
+ok "finish removes a worktree whose HEAD tree is identical to the merged PR head" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ ! -d '$WS_WI' ] && ! git -C '$T/co' show-ref --verify --quiet refs/heads/factory/ENG-1 && ! git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1 && ! labelled && ! grep -q 'REMOVAL FAILED' '$SF/logs/factory.jsonl'"
+ok "identical-tree worktree finish logs the workspace HEAD acceptance" "jq -es 'map(select(.stage==\"finish\" and .issue==\"ENG-1\" and (.result|test(\"workspace HEAD accepted\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
+
+WS_WB="$HOME/orca/workspaces/test-app/eng-1-wschanged"
+rm -rf "$WS_WB"; git -C "$T/co" worktree prune >/dev/null 2>&1
+git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1 || true
+MERGED_WB=$(git -C "$T/co" rev-parse main)
+BLOB_WB=$(printf 'changed content\n' | git -C "$T/co" hash-object -w --stdin)
+TREE_WB=$(printf '100644 blob %s\ta.txt\n' "$BLOB_WB" | git -C "$T/co" mktree)
+EXTRA_WB=$(printf 'changed after merge\n' | git -C "$T/co" -c user.name=t -c user.email=t@t commit-tree "$TREE_WB" -p "$MERGED_WB")
+git -C "$T/co" branch -f factory/ENG-1 "$MERGED_WB"
+git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null
+git -C "$T/co" worktree add -q --detach "$WS_WB" "$EXTRA_WB"
+export STUB_PR_HEAD="$MERGED_WB"
+: > "$STUB_COMMENTS"
+run_finish; rc=$?
+ok "finish keeps a worktree whose HEAD changes content after the merge" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ -d '$WS_WB' ] && git -C '$T/co' show-ref --verify --quiet refs/heads/factory/ENG-1 && git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1 && labelled && grep -q 'REMOVAL FAILED: workspace HEAD has commits not in the merged PR' '$SF/logs/factory.jsonl'"
+ok "finish does not remove a worktree whose HEAD changed content" "! grep -q '^orca worktree rm ' '$STUB_LOG'"
+git -C "$T/co" worktree remove --force "$WS_WB" >/dev/null 2>&1 || rm -rf "$WS_WB"
+git -C "$T/co" worktree prune >/dev/null 2>&1
+git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1
+
 echo "--- finish keeps the remote branch if its tip moves after the check"
 WS_R="$HOME/orca/workspaces/test-app/eng-1-race"
-rm -rf "$WS_R"; mkdir -p "$WS_R"; git init -q -b main "$WS_R"; echo code > "$WS_R/a.txt"
+rm -rf "$WS_R"; git -C "$T/co" worktree prune >/dev/null 2>&1
+git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1 || true
 git -C "$T/co" branch -f factory/ENG-1 main
 git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null
+git -C "$T/co" worktree add -q "$WS_R" factory/ENG-1
 RACE_OLD=$(git -C "$T/co" rev-parse factory/ENG-1)
 RACE_NEW=$(git -C "$T/co" -c user.name=t -c user.email=t@t commit-tree 'HEAD^{tree}' -p "$RACE_OLD" -m "pushed after the tip check")
 git -C "$T/co" push -q origin "$RACE_NEW:refs/heads/race-hold" 2>/dev/null
@@ -385,11 +444,15 @@ run_finish STUB_PR_HEAD="$RACE_OLD" RACE_CHECKOUT="$T/co" RACE_ORIGIN="$T/origin
 rm -f "$T/stub/git"
 ok "finish keeps the remote branch when its tip moves after the check" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1 && [ \"\$(git -C '$T/origin.git' rev-parse refs/heads/factory/ENG-1)\" = '$RACE_NEW' ]"
 ok "a moved remote tip logs REMOVAL FAILED and flags needs-human" "grep -q 'REMOVAL FAILED: remote branch factory/ENG-1 deletion failed' '$SF/logs/factory.jsonl' && labelled && grep -q 'remote branch factory/ENG-1 deletion failed' '$STUB_COMMENTS'"
-rm -rf "$WS_R"; git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1
+git -C "$T/co" worktree remove --force "$WS_R" >/dev/null 2>&1 || rm -rf "$WS_R"
+git -C "$T/co" worktree prune >/dev/null 2>&1
+git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1
 
 echo "--- finish_fail comment is idempotent and warns when Linear writes fail"
 WS_F="$HOME/orca/workspaces/test-app/eng-1-fail"
-rm -rf "$WS_F"; mkdir -p "$WS_F"; git init -q -b main "$WS_F"
+rm -rf "$WS_F"; git -C "$T/co" worktree prune >/dev/null 2>&1
+git -C "$T/co" worktree add -q --detach "$WS_F" main
+export STUB_PR_HEAD="$(git -C "$T/co" rev-parse main)"
 : > "$STUB_COMMENTS"
 run_finish STUB_RM_FAIL=1; rc1=$?
 run_finish STUB_RM_FAIL=1; rc2=$?
@@ -398,7 +461,8 @@ ok "a repeated failure still logs REMOVAL FAILED and does not add a second comme
 : > "$STUB_COMMENTS"; : > "$SF/logs/factory.jsonl"
 env GH_TRY_FAST=1 STUB_RM_FAIL=1 STUB_LABEL_FAIL=1 STUB_COMMENT_FAIL=1 "$SF/bin/finish.sh" ENG-1 5 > "$T/out" 2>&1; rc=$?
 ok "finish_fail logs a warning when the needs-human label and comment still fail" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && grep -q 'WARNING: could not add needs-human label' '$SF/logs/factory.jsonl' && grep -q 'WARNING: could not add needs-human comment' '$SF/logs/factory.jsonl'"
-rm -rf "$WS_F"
+git -C "$T/co" worktree remove --force "$WS_F" >/dev/null 2>&1 || rm -rf "$WS_F"
+git -C "$T/co" worktree prune >/dev/null 2>&1
 
 echo "--- no merge rule or approval step reads a score"
 for f in bin/merge.sh bin/approval.sh bin/approvals.sh; do
