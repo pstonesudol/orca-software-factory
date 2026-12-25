@@ -499,7 +499,7 @@ reset_fixtures
 make_ws dev-104-active DEV-104 || exit 2
 set_claim DEV-104 dev
 run_cleanup --pending
-ok "pending exits 1 when only an active claim exists" "[ $rc = 1 ] && [ ! -s '$STUB_LOG' ]"
+ok "pending exits 1 when only an active claim exists, after one read and no write" "[ $rc = 1 ] && [ \"\$(grep -c '^orca linear issue DEV-104 --json$' '$STUB_LOG')\" = 1 ] && [ \"\$(wc -l < '$STUB_LOG' | tr -d ' ')\" = 1 ] && ! grep -qE '^(orca (worktree|linear (status|comment|label)|orchestration)|gh pr (comment|edit|merge|close))' '$STUB_LOG'"
 
 reset_fixtures
 make_detached_ws score-test-app-105-1050 || exit 2
@@ -1247,5 +1247,203 @@ for okcalls in 2 3; do
   run_cleanup
   ok "idle-only cleanup attempts no stop when worker-show becomes unreadable after $okcalls reads" "[ $rc = 0 ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e 'has(\"stoppedDispatchId\")|not' '$SF/state/claims/test-app/$key/state.json' >/dev/null && ! printf '%s\n' '$out' | grep -q 'stopped worker'"
 done
+
+echo "--- DEV-659: cleanup closes a finished ticket's claim"
+export GH_TRY_FAST=1
+DEV659_LOG="$T/dev659-calls.log"; : > "$DEV659_LOG"
+run_cleanup_659() {
+  : > "$STUB_LOG"
+  out=$("$CLEANUP" "$@" 2>&1); rc=$?
+  cat "$STUB_LOG" >> "$DEV659_LOG"
+}
+claim_before() { cp "$SF/state/claims/test-app/$1/state.json" "$T/dev659-before.json"; }
+claim_same() { cmp -s "$SF/state/claims/test-app/$1/state.json" "$T/dev659-before.json"; }
+set_pr_number() { # KEY NUMBER
+  local f="$SF/state/claims/test-app/$1/state.json"
+  jq --argjson n "$2" '.prNumber=$n' "$f" > "$T/dev659.tmp" && mv "$T/dev659.tmp" "$f"
+}
+
+reset_fixtures
+make_ws dev-701-canceled DEV-701 || exit 2
+set_claim DEV-701 dev
+set_ticket DEV-701 Canceled
+run_cleanup_659
+ok "Canceled ticket: claim released and clean workspace removed in the same sweep" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim DEV-701 (ticket Canceled)$' && printf '%s\n' '$out' | grep -q '^removed dev-701-canceled (canceled-clean)$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/DEV-701/state.json' >/dev/null && [ ! -e '$WORKSPACES/dev-701-canceled' ]"
+ok "Canceled ticket: no Linear label, comment or status write" "! grep -qE '^orca linear (label|comment|status set) ' '$STUB_LOG'"
+ok "Canceled ticket: release logged one line and summary unchanged" "grep -q 'released claim: ticket Canceled (no label, comment or status change)' '$SF/logs/factory.jsonl' && printf '%s\n' '$out' | grep -q '^cleanup: removed 1 workspace(s), 0 scoring folder(s), held 0, failed 0$'"
+
+reset_fixtures
+make_ws dev-702-done DEV-702 || exit 2
+set_claim DEV-702 dev
+set_ticket DEV-702 Done
+set_pr_list DEV-702 '[]'
+run_cleanup_659
+ok "Done ticket without a merged change request releases its claim" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim DEV-702 (ticket Done)$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/DEV-702/state.json' >/dev/null"
+ok "Done ticket workspace is held as released and not Canceled, work kept" "printf '%s\n' '$out' | grep -q '^hold dev-702-done: claim stage released and ticket is not Canceled$' && [ -d '$WORKSPACES/dev-702-done' ]"
+
+reset_fixtures
+set_claim DEV-703 dev
+set_pr_number DEV-703 703
+set_ticket DEV-703 Done
+set_pr_view 703 merged
+claim_before DEV-703
+run_cleanup_659
+ok "Done ticket with a merged change request is left to bin/finish.sh" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-703: change request #703 is merged, leaving it to bin/finish.sh$' && claim_same DEV-703"
+
+reset_fixtures
+set_claim DEV-704 dev
+set_pr_number DEV-704 704
+set_ticket DEV-704 Done
+: > "$STUB_CTRL/view/704.fail"
+claim_before DEV-704
+run_cleanup_659
+ok "Done ticket whose change request read fails is kept fail-closed" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-704: cannot read change request #704 state$' && claim_same DEV-704"
+
+for shape in fail null; do
+  if [ "$shape" = fail ]; then key=DEV-705; else key=DEV-706; fi
+  reset_fixtures
+  set_claim "$key" dev
+  if [ "$shape" = fail ]; then
+    : > "$STUB_CTRL/linear/$key.fail"
+  else
+    printf '{"result":{"issue":{"state":null}}}\n' > "$STUB_CTRL/linear/$key.raw"
+  fi
+  claim_before "$key"
+  run_cleanup_659
+  ok "unreadable ticket state ($shape): kept fail-closed, unchanged, one logged kept line, exit 0" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim $key: cannot read Linear issue $key$' && claim_same '$key' && ! grep -qE '^orca linear (label|comment|status set) ' '$STUB_LOG' && [ \$(grep -c 'kept claim: cannot read Linear issue $key' '$SF/logs/factory.jsonl') = 1 ]"
+done
+
+reset_fixtures
+set_claim_worker DEV-707 dev disp-7
+set_ticket DEV-707 Done
+set_pr_list DEV-707 '[]'
+set_worker_show disp-7 "$(worker_show_json working "$(date -u +%FT%TZ)")"
+claim_before DEV-707
+run_cleanup_659
+ok "live working worker on a Done ticket keeps the claim with no stop call" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-707: worker disp-7 is live$' && claim_same DEV-707 && ! grep -q '^orca orchestration worker-stop --dispatch disp-7 ' '$STUB_LOG'"
+
+reset_fixtures
+set_claim_worker DEV-708 dev disp-8
+set_ticket DEV-708 Canceled
+mkdir -p "$STUB_CTRL/worker-show"; : > "$STUB_CTRL/worker-show/disp-8.fail"
+claim_before DEV-708
+run_cleanup_659
+ok "unreadable worker status keeps the claim fail-closed with one logged kept line" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-708: worker disp-8 status could not be read$' && claim_same DEV-708 && ! grep -q '^orca orchestration worker-stop' '$STUB_LOG' && [ \$(grep -c 'kept claim: worker disp-8 status could not be read' '$SF/logs/factory.jsonl') = 1 ]"
+
+reset_fixtures
+set_claim_worker DEV-709 dev disp-9
+set_ticket DEV-709 Canceled
+set_worker_show disp-9 "$(worker_show_json settled "$(date -u +%FT%TZ)")"
+run_cleanup_659
+ok "settled worker on a Canceled ticket: claim released and terminal closed by claimctl release" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim DEV-709 (ticket Canceled)$' && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-9\"' '$SF/state/claims/test-app/DEV-709/state.json' >/dev/null && grep -q '^orca orchestration worker-release --dispatch disp-9 ' '$STUB_LOG' && ! grep -qE '^orca linear (label|comment|status set) ' '$STUB_LOG'"
+
+reset_fixtures
+set_claim_worker DEV-710 dev disp-10
+set_ticket DEV-710 Canceled
+set_worker_show disp-10 "$(worker_show_json idle "$(date -u +%FT%TZ)")"
+set_idle_marker DEV-710 disp-10 "$OLD_IDLE_EPOCH"
+run_cleanup_659
+OUT1=$out
+ok "live idle worker past threshold on a Canceled ticket is stopped and claim kept on first sweep" "[ $rc = 0 ] && printf '%s\n' '$OUT1' | grep -q '^stopped worker disp-10 for DEV-710 ' && jq -e '.stage==\"dev\" and .stoppedDispatchId==\"disp-10\"' '$SF/state/claims/test-app/DEV-710/state.json' >/dev/null && grep -q '^orca orchestration worker-stop --dispatch disp-10 ' '$STUB_LOG'"
+run_cleanup_659
+ok "the next sweep releases the stopped worker's Canceled claim" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim DEV-710 (ticket Canceled)$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/DEV-710/state.json' >/dev/null && ! grep -qE '^orca linear (label|comment|status set) ' '$STUB_LOG'"
+
+reset_fixtures
+set_claim_worker DEV-711 dev disp-11
+set_ticket DEV-711 Canceled
+set_worker_show disp-11 "$(worker_show_json idle "$(date -u +%FT%TZ)")"
+set_idle_marker DEV-711 disp-11 "$YOUNG_IDLE_EPOCH"
+claim_before DEV-711
+run_cleanup_659
+ok "live idle worker inside the threshold is not stopped and keeps the claim" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-711: worker disp-11 is live$' && claim_same DEV-711 && ! grep -q '^orca orchestration worker-stop' '$STUB_LOG'"
+
+reset_fixtures
+set_claim DEV-712 dev
+set_pr_number DEV-712 712
+set_ticket DEV-712 Done
+set_pr_view 712 open
+FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" acquire pr-712 suite-owner 90 || exit 2
+claim_before DEV-712
+run_cleanup_659
+FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" release pr-712 suite-owner
+ok "live pr-<N> lock keeps a finished ticket's claim" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-712: pr-712 lock is held$' && claim_same DEV-712"
+
+reset_fixtures
+set_claim DEV-713 dev
+set_ticket DEV-713 Canceled
+FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" acquire merge-queue merge-DEV-713-pr5 90 || exit 2
+claim_before DEV-713
+run_cleanup_659
+FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" release merge-queue merge-DEV-713-pr5
+ok "merge queue lock owned by the ticket keeps its claim" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-713: merge queue lock merge-DEV-713-pr5 is held$' && claim_same DEV-713"
+
+reset_fixtures
+set_claim DEV-714 dev
+set_ticket DEV-714 Canceled
+RWU_FUT=$(( $(date -u +%s) + 600 ))
+jq --argjson u "$RWU_FUT" '.reviewWaitUntil=$u' "$SF/state/claims/test-app/DEV-714/state.json" > "$T/dev659.tmp" && mv "$T/dev659.tmp" "$SF/state/claims/test-app/DEV-714/state.json"
+claim_before DEV-714
+run_cleanup_659
+ok "future review wait keeps a finished ticket's claim" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-714: review wait until [0-9]* is in the future' && claim_same DEV-714"
+
+reset_fixtures
+set_claim DEV-715 dev
+set_ticket DEV-715 Canceled
+claim_before DEV-715
+: > "$SF/logs/factory.jsonl"
+run_cleanup_659 --dry
+ok "dry run reports the claim release and changes nothing" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^would release claim DEV-715 (ticket Canceled)$' && claim_same DEV-715 && ! grep -q '^orca worktree rm' '$STUB_LOG' && [ ! -s '$SF/logs/factory.jsonl' ]"
+
+reset_fixtures
+set_claim DEV-716 dev
+set_ticket DEV-716 Canceled
+FACTORY_PROJECT="Test App" "$SF/bin/claimctl.sh" lock DEV-716 || exit 2
+claim_before DEV-716
+run_cleanup_659
+FACTORY_PROJECT="Test App" "$SF/bin/claimctl.sh" unlock DEV-716
+ok "busy claim lock keeps the claim with one line and no changes" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-716: claim lock busy$' && claim_same DEV-716"
+
+reset_fixtures
+set_claim DEV-717 dev
+set_ticket DEV-717 Canceled
+run_cleanup_659 --pending
+ok "pending exits 0 for a due finished-claim release with no write call" "[ $rc = 0 ] && [ -z '$out' ] && ! grep -qE '^orca (worktree rm|linear (label|comment|status set)|orchestration worker-(stop|release))' '$STUB_LOG'"
+
+reset_fixtures
+set_claim DEV-718 dev
+set_pr_number DEV-718 718
+set_ticket DEV-718 Done
+set_pr_view 718 merged
+run_cleanup_659 --pending
+ok "pending exits 1 for a Done ticket left to bin/finish.sh" "[ $rc = 1 ] && [ -z '$out' ]"
+
+reset_fixtures
+set_claim_worker DEV-719 dev disp-19
+set_ticket DEV-719 Canceled
+set_worker_show disp-19 "$(worker_show_json working "$(date -u +%FT%TZ)")"
+run_cleanup_659 --pending
+ok "pending exits 1 for a live worker on a finished ticket" "[ $rc = 1 ] && [ -z '$out' ] && ! grep -q '^orca orchestration worker-stop' '$STUB_LOG'"
+
+reset_fixtures
+set_claim DEV-720 dev
+: > "$STUB_CTRL/linear/DEV-720.fail"
+run_cleanup_659 --pending
+ok "pending exits 1 (not 2) for an unreadable ticket state" "[ $rc = 1 ] && [ -z '$out' ]"
+
+reset_fixtures
+set_claim DEV-721 dev
+set_ticket DEV-721 "In Progress"
+claim_before DEV-721
+run_cleanup_659
+ok "an In Progress active claim prints no kept or released line and is unchanged" "[ $rc = 0 ] && ! printf '%s\n' '$out' | grep -qE '^(kept|released) claim ' && claim_same DEV-721 && ! printf '%s\n' '$out' | grep -q 'DEV-721'"
+
+reset_fixtures
+set_claim DEV-722 dev
+jq '.kind="idea"' "$SF/state/claims/test-app/DEV-722/state.json" > "$T/dev659.tmp" && mv "$T/dev659.tmp" "$SF/state/claims/test-app/DEV-722/state.json"
+set_ticket DEV-722 Canceled
+run_cleanup_659
+ok "idea claim with a Canceled ticket is released with no status change" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim DEV-722 (ticket Canceled)$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/DEV-722/state.json' >/dev/null && ! grep -q '^orca linear status set' '$STUB_LOG'"
+
+ok "no cleanup sweep in the new section writes a Linear label, comment or status" "! grep -qE '^orca linear (label|comment|status set)' '$DEV659_LOG'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

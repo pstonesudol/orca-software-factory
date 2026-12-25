@@ -3,8 +3,15 @@
 # Remove finished factory workspaces (merged-done or canceled-clean) after backing up uncommitted files,
 # and remove stale scoring leftovers whose scorer lock is not held and that are older than the age threshold.
 # --dry prints the same decisions and changes nothing. --pending is the local-only read-only gate: exit 0 when a
-# workspace cleanup would actually remove or an aged unlocked scoring leftover exists, 1 when nothing is pending,
-# 2 on its own failure.
+# workspace cleanup would actually remove, an aged unlocked scoring leftover exists or a finished ticket's claim is
+# due to be released, 1 when nothing is pending, 2 on its own failure.
+# It also closes the claim of a finished Linear ticket (Done or Canceled): a Done ticket with a merged change
+# request is left to bin/finish.sh, an unreadable ticket state or worker status is kept fail-closed, a live worker
+# keeps the claim except that an idle live worker on a finished ticket is closed through the idle path first
+# because a finished ticket counts as not at stage, and the release makes no Linear label, comment or status
+# change, takes the per-ticket claim lock, respects the pr-<N> and merge-queue locks and a future review wait,
+# and is reported by --pending so the sweep wakes for it. A live working worker on a finished ticket is left until
+# its turn ends, then the idle path or the next sweep releases the claim.
 # Exit codes for the sweep: 0 ran (held items are normal), 1 a backup or removal failed, 2 a setup failure.
 . "$(dirname "$0")/lib.sh"
 # shellcheck disable=SC2034 # read by bin/forge.sh's cr_* functions at call time
@@ -49,6 +56,9 @@ WS_DECISION=""
 WS_REASON=""
 WS_ERR=""
 WS_MERGED_HEAD=""
+FC_DECISION=""
+FC_REASON=""
+FIN_STATE=""
 
 is_checkout() { # PATH
   local a b
@@ -311,6 +321,108 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
   return 0
 }
 
+# Read-only assessor for the claim of a finished Linear ticket. Must run under the per-ticket claim lock.
+# Sets FIN_STATE to the normalised ticket state (empty when unreadable or not read), FC_DECISION to release,
+# keep or none, and FC_REASON. Writes nothing and logs nothing.
+assess_finished_claim_locked() { # KEY
+  local K=$1 F STAGE OUT PR CRS CRC CR_COUNT CR_STATE VIEW VRC VSTATE OWNER RWU NOW D STOPPED
+  FC_DECISION=none; FC_REASON=""; FIN_STATE=""
+  F="$(claim_dir "$K")/state.json"
+  [ -f "$F" ] || return 0
+  STAGE=$(jq -r '.stage // empty' "$F" 2>/dev/null) || STAGE=""
+  case "$STAGE" in ""|done|released) return 0;; esac
+  if OUT=$(retry orca linear issue "$K" --json 2>/dev/null); then
+    FIN_STATE=$(printf '%s\n' "$OUT" | jq -r '(.result.issue.state | if type=="object" then . else {name:.} end) as $s
+      | if ((($s.type // "") | tostring | ascii_downcase) == "canceled") or (($s.name // "") == "Canceled") then "Canceled"
+        elif (($s.name // "") == "Done") then "Done"
+        else (($s.name // "") | tostring) end' 2>/dev/null)
+  else
+    FIN_STATE=""
+  fi
+  case "$FIN_STATE" in
+    Done|Canceled) ;;
+    ""|null)
+      FIN_STATE=""
+      FC_DECISION=keep; FC_REASON="cannot read Linear issue $K"
+      return 0;;
+    *)
+      FC_DECISION=none; FC_REASON=""
+      return 0;;
+  esac
+  PR=$(jq -r '.prNumber // empty | select(type=="number")' "$F" 2>/dev/null)
+  if [ "$FIN_STATE" = "Done" ]; then
+    if [[ "$PR" =~ ^[0-9]+$ ]]; then
+      VIEW=$(cr_view "$REPO_GH" "$PR" state 2>/dev/null); VRC=$?
+      VSTATE=""
+      if [ $VRC -eq 0 ]; then
+        VSTATE=$(printf '%s\n' "$VIEW" | jq -r '((.state // "") | tostring | ascii_downcase)' 2>/dev/null) || VSTATE=""
+      fi
+      if [ -z "$VSTATE" ]; then
+        FC_DECISION=keep; FC_REASON="cannot read change request #$PR state"
+        return 0
+      fi
+      if [ "$VSTATE" = "merged" ]; then
+        FC_DECISION=keep; FC_REASON="change request #$PR is merged, leaving it to bin/finish.sh"
+        return 0
+      fi
+    else
+      CRS=$(cr_list "$REPO_GH" number,state --head "factory/$K" --state all 2>/dev/null); CRC=$?
+      if [ $CRC -ne 0 ] || ! printf '%s\n' "$CRS" | jq -e 'type == "array"' >/dev/null 2>&1; then
+        FC_DECISION=keep; FC_REASON="cannot read change requests for factory/$K"
+        return 0
+      fi
+      CR_COUNT=$(printf '%s\n' "$CRS" | jq -r 'length' 2>/dev/null) || CR_COUNT=""
+      case "$CR_COUNT" in
+        ''|*[!0-9]*) FC_DECISION=keep; FC_REASON="cannot parse change requests for factory/$K"; return 0;;
+      esac
+      if [ "$CR_COUNT" -gt 0 ]; then
+        PR=$(printf '%s\n' "$CRS" | jq -r '.[0].number // empty' 2>/dev/null) || PR=""
+        CR_STATE=$(printf '%s\n' "$CRS" | jq -r '((.[0].state // "") | tostring | ascii_downcase)' 2>/dev/null) || CR_STATE=""
+        if ! [[ "$PR" =~ ^[0-9]+$ ]] || [ -z "$CR_STATE" ]; then
+          FC_DECISION=keep; FC_REASON="cannot parse change requests for factory/$K"
+          return 0
+        fi
+        if [ "$CR_STATE" = "merged" ]; then
+          FC_DECISION=keep; FC_REASON="change request #$PR is merged, leaving it to bin/finish.sh"
+          return 0
+        fi
+      else
+        PR=""
+      fi
+    fi
+  fi
+  if [[ "$PR" =~ ^[0-9]+$ ]] && "$LOCK_BIN" show "pr-$PR" >/dev/null 2>&1; then
+    FC_DECISION=keep; FC_REASON="pr-$PR lock is held"
+    return 0
+  fi
+  OWNER=$("$LOCK_BIN" show merge-queue 2>/dev/null) || OWNER=""
+  case "$OWNER" in
+    merge-"$K"-pr*) FC_DECISION=keep; FC_REASON="merge queue lock $OWNER is held"; return 0;;
+  esac
+  RWU=$(jq -r '.reviewWaitUntil // empty' "$F" 2>/dev/null)
+  if [[ "$RWU" =~ ^[0-9]+$ ]]; then
+    NOW=$(now_epoch)
+    if [ "$RWU" -gt "$NOW" ]; then
+      FC_DECISION=keep; FC_REASON="review wait until $RWU is in the future"
+      return 0
+    fi
+  fi
+  D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null)
+  STOPPED=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)
+  if [ -n "$D" ] && [ "$STOPPED" != "$D" ]; then
+    if ! worker_show_fields "$D"; then
+      FC_DECISION=keep; FC_REASON="worker $D status could not be read"
+      return 0
+    fi
+    if ! worker_state_settled; then
+      FC_DECISION=keep; FC_REASON="worker $D is live"
+      return 0
+    fi
+  fi
+  FC_DECISION=release; FC_REASON="ticket $FIN_STATE"
+  return 0
+}
+
 process_workspace() { # NAME DIR
   local name=$1 W=$2 base num KEY
   if ! [[ "$name" =~ ^([a-z0-9]+)-([0-9]+)(-.*)?$ ]]; then
@@ -419,11 +531,14 @@ process_evidence() { # NAME DIR
 }
 
 # True (0) when KEY's claim is no longer at the stage the current dispatch worker belongs to:
-# the claim is done or released, or its recorded dispatchStage differs from the current stage.
-claim_worker_not_at_stage() { # KEY
+# the claim is done or released, the ticket is already finished (Done or Canceled, passed as the
+# second argument because a finished ticket counts as not at stage), or its recorded dispatchStage
+# differs from the current stage.
+claim_worker_not_at_stage() { # KEY [FIN_STATE]
   local F STAGE DSTAGE
   F="$(claim_dir "$1")/state.json"
   [ -f "$F" ] || return 1
+  case "${2:-}" in Done|Canceled) return 0;; esac
   STAGE=$(jq -r '.stage // empty' "$F" 2>/dev/null) || return 1
   case "$STAGE" in done|released) return 0;; esac
   DSTAGE=$(jq -r '.dispatchStage // empty' "$F" 2>/dev/null)
@@ -564,15 +679,15 @@ idle_dispatch_due() { # KEY DISPATCH
   return 0
 }
 
-process_idle_worker() { # KEY
-  local K=$1 F D D2 STOPPED STOPPED2 STAGE OUTCOME M CUR
+process_idle_worker() { # KEY [FIN_STATE]
+  local K=$1 FIN=${2:-} F D D2 STOPPED STOPPED2 STAGE OUTCOME M CUR
   F="$(claim_dir "$K")/state.json"
   [ -f "$F" ] || return 0
   D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || return 0
   [ -n "$D" ] || return 0
   STOPPED=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null)
   [ "$STOPPED" != "$D" ] || return 0
-  claim_worker_not_at_stage "$K" || return 0
+  claim_worker_not_at_stage "$K" "$FIN" || return 0
   if ! "$CLAIMCTL" lock "$K" >/dev/null 2>&1; then return 0; fi
   CLEANUP_LOCKED_KEY=$K
   trap cleanup_release_lock EXIT
@@ -599,7 +714,7 @@ process_idle_worker() { # KEY
   fi
   IDLE_LIVE_D=""
   IDLE_LIVE_SINCE=""
-  if claim_worker_not_at_stage "$K" && idle_dispatch_due "$K" "$D2"; then
+  if claim_worker_not_at_stage "$K" "$FIN" && idle_dispatch_due "$K" "$D2"; then
     STAGE=$(jq -r '.stage // empty' "$F" 2>/dev/null)
     if [ "$DRY" = 1 ]; then
       echo "would stop worker $IDLE_DUE_D for $K (claim $STAGE, idle ${IDLE_DUE_AGE_H}h)"
@@ -714,8 +829,49 @@ retry_stale_dispatch() { # KEY
   return 0
 }
 
+# Close the claim of a finished ticket under the per-ticket claim lock. The assessor makes the decision;
+# this actor only reports it (and logs the unreadable keeps), releases the claim with no Linear write
+# on a real sweep, or changes nothing under --dry. A busy lock prints a kept line and leaves the claim.
+process_finished_claim() { # KEY
+  local K=$1 F
+  F="$(claim_dir "$K")/state.json"
+  FIN_STATE=""; FC_DECISION=""; FC_REASON=""
+  if ! "$CLAIMCTL" lock "$K" >/dev/null 2>&1; then
+    echo "kept claim $K: claim lock busy"
+    return 0
+  fi
+  CLEANUP_LOCKED_KEY=$K
+  trap cleanup_release_lock EXIT
+  if [ -f "$F" ]; then
+    assess_finished_claim_locked "$K"
+  else
+    FC_DECISION=none; FC_REASON=""
+  fi
+  case "$FC_DECISION" in
+    release)
+      if [ "$DRY" = 1 ]; then
+        echo "would release claim $K (ticket $FIN_STATE)"
+      else
+        "$CLAIMCTL" release "$K" released
+        echo "released claim $K (ticket $FIN_STATE)"
+        log "$K" cleanup "released claim: ticket $FIN_STATE (no label, comment or status change)"
+      fi;;
+    keep)
+      echo "kept claim $K: $FC_REASON"
+      if [ "$DRY" = 0 ]; then
+        case "$FC_REASON" in
+          "cannot read Linear issue "*|worker*" status could not be read")
+            log "$K" cleanup "kept claim: $FC_REASON";;
+        esac
+      fi;;
+  esac
+  cleanup_release_lock
+  trap - EXIT
+  return 0
+}
+
 check_pending() {
-  local W name base num key rc aged P own
+  local W name base num key rc aged P own CF CD CKEY
   if [ -d "$WORKSPACES" ]; then
     for W in "$WORKSPACES"/*; do
       [ -d "$W" ] && [ ! -L "$W" ] || continue
@@ -760,6 +916,21 @@ check_pending() {
       [ $aged -eq 0 ] && return 0
     done
   fi
+  for CF in "$CLAIMS"/*/state.json "$CLAIM_ROOT"/*/state.json; do
+    [ -f "$CF" ] || continue
+    CD=${CF%/*}
+    CKEY=${CD##*/}
+    [ "$CD" = "$(claim_dir "$CKEY")" ] || continue
+    if ! "$CLAIMCTL" lock "$CKEY" >/dev/null 2>&1; then
+      continue
+    fi
+    CLEANUP_LOCKED_KEY=$CKEY
+    trap cleanup_release_lock EXIT
+    assess_finished_claim_locked "$CKEY"
+    cleanup_release_lock
+    trap - EXIT
+    [ "$FC_DECISION" = "release" ] && return 0
+  done
   if [ -d "$TMP" ]; then
     for P in "$TMP"/score-*; do
       [ -d "$P" ] && [ ! -L "$P" ] || continue
@@ -809,6 +980,15 @@ if [ "$DRY" = 0 ]; then
   git -C "$CHECKOUT" fetch -q origin "$BASE_BRANCH" >/dev/null 2>&1 || true
 fi
 
+for FIN_F in "$CLAIMS"/*/state.json "$CLAIM_ROOT"/*/state.json; do
+  [ -f "$FIN_F" ] || continue
+  FIN_DIR=${FIN_F%/*}
+  FIN_KEY=${FIN_DIR##*/}
+  [ "$FIN_DIR" = "$(claim_dir "$FIN_KEY")" ] || continue
+  process_finished_claim "$FIN_KEY"
+  process_idle_worker "$FIN_KEY" "$FIN_STATE"
+  retry_stale_dispatch "$FIN_KEY"
+done
 if [ -d "$WORKSPACES" ]; then
   for W in "$WORKSPACES"/*; do
     [ -d "$W" ] && [ ! -L "$W" ] || continue
@@ -830,14 +1010,6 @@ if [ -d "$TMP" ]; then
     process_evidence "${P##*/}" "$P"
   done
 fi
-for IDLE_F in "$CLAIMS"/*/state.json "$CLAIM_ROOT"/*/state.json; do
-  [ -f "$IDLE_F" ] || continue
-  IDLE_DIR=${IDLE_F%/*}
-  IDLE_KEY=${IDLE_DIR##*/}
-  [ "$IDLE_DIR" = "$(claim_dir "$IDLE_KEY")" ] || continue
-  process_idle_worker "$IDLE_KEY"
-  retry_stale_dispatch "$IDLE_KEY"
-done
 
 SUMMARY="cleanup: removed $REMOVED_WS workspace(s), $REMOVED_SCORE scoring folder(s), held $HELD, failed $FAILED"
 echo "$SUMMARY"
