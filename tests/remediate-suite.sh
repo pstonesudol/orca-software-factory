@@ -75,11 +75,15 @@ case "$*" in
     if [ "$has_remove" = 1 ] && [ -n "${STUB_PR_LABEL_REMOVE_FAIL_PR:-}" ]; then
       case "$args" in *"pr edit ${STUB_PR_LABEL_REMOVE_FAIL_PR} "*) exit 1;; esac
     fi
-    if [ "$has_remove" = 1 ] && [ -n "${STUB_PR_LABEL_REMOVE_FAIL_ONCE_PR:-}" ]; then
+    if [ "$has_remove" = 1 ] && [ -n "${STUB_PR_LABEL_REMOVE_FAIL_COUNT_PR:-}" ] && [ -n "${STUB_PR_LABEL_REMOVE_FAIL_COUNT:-}" ]; then
       case "$args" in
-        *"pr edit ${STUB_PR_LABEL_REMOVE_FAIL_ONCE_PR} "*)
-          once_marker="$STUB_FAIL_ONCE_DIR/fail-once-${STUB_PR_LABEL_REMOVE_FAIL_ONCE_PR}"
-          if [ ! -e "$once_marker" ]; then : > "$once_marker"; exit 1; fi;;
+        *"pr edit ${STUB_PR_LABEL_REMOVE_FAIL_COUNT_PR} "*)
+          count_file="$STUB_FAIL_ONCE_DIR/count-${STUB_PR_LABEL_REMOVE_FAIL_COUNT_PR}"
+          count_now=$(cat "$count_file" 2>/dev/null || echo 0)
+          if [ "$count_now" -lt "$STUB_PR_LABEL_REMOVE_FAIL_COUNT" ]; then
+            echo $((count_now + 1)) > "$count_file"
+            exit 1
+          fi;;
       esac
     fi
     if [ "$has_add" = 1 ] && [ "$has_remove" = 1 ]; then
@@ -839,9 +843,10 @@ jq '.factoryLabelRemovalPrPending=true | .factoryLabelRemovalPr=5 | .factoryLabe
 rm -f "$STUB_LABELS_FILE" "$STUB_LINEAR_LABELS_FILE"
 printf 'needs-human\n' > "$STUB_LABELS_FILE"
 prlist "[$(entry 5 factory/ENG-1 '["needs-human"]' clean)]"
-rc=$(STUB_UNRESOLVED_THREADS=1 STUB_PR_LABEL_REMOVE_FAIL_PR=6 STUB_PR_LABEL_REMOVE_FAIL_ONCE_PR=5 run)
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_PR_LABEL_REMOVE_FAIL_PR=6 STUB_PR_LABEL_REMOVE_FAIL_COUNT_PR=5 STUB_PR_LABEL_REMOVE_FAIL_COUNT=4 run)
 ok "exits 0 when the second try for PR 5 succeeds after both retries failed" "[ $rc = 0 ]"
-ok "both targets were retried once and the restart retried PR 5 again" "[ \$(grep -c -- 'pr edit 5 -R acme/test-app --remove-label needs-human' '$STUB_LOG') = 2 ] && [ \$(grep -c -- 'pr edit 6 -R acme/test-app --remove-label needs-human' '$STUB_LOG') = 1 ]"
+ok "the early retry for PR 5 failed all four tries and the restart removed PR 5 on the next try" "[ \$(grep -c -- 'pr edit 5 -R acme/test-app --remove-label needs-human' '$STUB_LOG') = 5 ]"
+ok "the early retry for PR 6 failed all four tries" "[ \$(grep -c -- 'pr edit 6 -R acme/test-app --remove-label needs-human' '$STUB_LOG') = 4 ]"
 ok "PR 5 is dropped from the pending set and PR 6 is promoted" "jq -e '.factoryLabelRemovalPrPending==true and .factoryLabelRemovalPr==6 and (.factoryLabelRemovalPrs == [6])' '$F' >/dev/null"
 
 echo "--- 27n: a pull request pending label removal checks the target pull request's own labels"
