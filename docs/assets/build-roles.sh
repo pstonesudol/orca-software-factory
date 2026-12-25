@@ -94,11 +94,15 @@ inspect_package "@openflowkit/openflowkit-mcp" \
 npx --yes "openflowkit@$VERSION" validate "$SPEC"
 npx --yes "openflowkit@$VERSION" convert "$SPEC" -o "$work/journey.openflow.json"
 # openflowkit gives each converted document a random id; pin it so a re-run is byte identical.
-# openflowkit also caps box labels at four lines by default. The code review box
-# holds both review ways and is the one box allowed more lines, so raise only its limit.
+# openflowkit also caps box labels at four lines by default, and silently drops a label's
+# explicit \n line breaks (rendering them as one run-on line) whenever every \n-separated
+# part already fits the box width on its own, with no further wrapping needed. Both the two
+# review-way boxes (more than four lines) and the plain name-list boxes below force the
+# renderer's wrap mode so every explicit line break actually renders, not just the ones that
+# would have wrapped anyway.
 jq '.id = "00000000-0000-4000-8000-000000000543"
     | .pages[0].id = "00000000-0000-4000-8000-000000000543:page-1"
-    | .pages[0].nodes |= map(if .id == "rev" then .content.sizingPolicy = {version: 1, mode: "fixed", minSize: {width: 24, height: 24}, maxSize: {width: 1600, height: 1200}, overflow: "wrap", clipContent: false, maxLines: 20} else . end)' \
+    | .pages[0].nodes |= map(if (.id == "linear" or .id == "s1" or .id == "s2" or .id == "revA" or .id == "revB" or .id == "gh" or .id == "o1" or .id == "o3") then .content.sizingPolicy = {version: 1, mode: "fixed", minSize: {width: 24, height: 24}, maxSize: {width: 1600, height: 1200}, overflow: "wrap", clipContent: false, maxLines: 20} else . end)' \
   "$work/journey.openflow.json" > "$work/journey.fixed.json"
 mv "$work/journey.fixed.json" "$work/journey.openflow.json"
 
