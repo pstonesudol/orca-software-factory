@@ -585,16 +585,18 @@ mq_wake_gap() {
   fi
   return 1
 }
-# take_queue_lock: take the merge-queue lock only when the check just before it finds no gap, then check once more right
-# after acquisition; a gap seen after taking it releases our own lock and leaves this waiter in grace. Keeps HAVE_Q set
-# while the lock is held. Returns 0 with the lock held, 2 when a gap was seen and 1 when another process holds it.
+# take_queue_lock: take the merge-queue lock only when neither a shared or local grace window nor the gap check just
+# before it holds this waiter off, then check once more right after acquisition; a grace window or gap seen after taking
+# it releases our own lock and leaves this waiter waiting. In grace this neither logs a wake nor rewrites or re-arms the
+# marker, so windows cannot chain. Keeps HAVE_Q set while the lock is held. Returns 0 with the lock held, 2 when held
+# off by a gap or grace and 1 when another process holds it.
 take_queue_lock() {
-  if mq_wake_gap; then
+  if mq_in_grace || mq_wake_gap; then
     return 2
   fi
   "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 90 || return 1
   HAVE_Q=1
-  if mq_wake_gap; then
+  if mq_in_grace || mq_wake_gap; then
     "$B/lock.sh" release merge-queue "$QUEUE_LOCK_OWNER" >/dev/null 2>&1 || true
     HAVE_Q=0
     return 2
