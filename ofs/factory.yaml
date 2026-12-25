@@ -325,9 +325,9 @@ x-governance:
     safety:
       - hold the atomic state/locks/install lock for the whole install and release it on exit
       - refuse while any implementation or idea claim is active
-      - refuse while the merge-queue, e2e or any per-PR lock is held
+      - refuse while any repository's merge-queue-<slug> lock (or a legacy merge-queue lock), e2e or any per-PR lock is held
       - re-check claims and locks immediately before setup/init.sh upgrade
-      - claimctl.sh claim, the intake sweep and new pr-<N>, merge-queue or e2e lock acquisitions refuse while the install lock is held
+      - claimctl.sh claim, the intake sweep and new pr-<N>, merge-queue, merge-queue-<slug> or e2e lock acquisitions refuse while the install lock is held
       - back up every changed file and snapshot/manifest.json under backups/install-<UTC-stamp>/
       - apply only installer-owned files through setup/init.sh upgrade
       - keep staging-only forge helpers out of the upgrade file set

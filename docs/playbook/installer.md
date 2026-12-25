@@ -18,6 +18,7 @@ The installer records the approved head SHA in state/install-approvals/<TICKET>.
 Runbook and checklist:
 1. Safety gate: take the atomic state/locks/install lock for the whole install and refuse while bin/claimctl.sh active all reports any implementation or idea claim, or while bin/lock.sh show reports a held lock for e2e, any per-repository merge-queue-<slug> (or a legacy merge-queue) found under state/locks/merge-queue* or any per-PR lock under state/locks/pr-*.
    The logical merge-queue name maps to this repository's merge-queue-<slug> lock, and the scan covers every merge-queue* directory so an install refuses while any repository is merging.
+   The scan judges each on-disk lock name itself (lock.sh show-dir) with no project selected, and any lock state that cannot be read counts as held.
    Re-check claims and locks immediately before setup/init.sh upgrade.
    The install lock is released by an EXIT trap.
    New pr-<N>, merge-queue, merge-queue-<slug>, e2e, start-<slug>-<KEY> or capacity lock acquisitions refuse while the install lock is held, so another actor cannot start during the upgrade, checks or rollback.
