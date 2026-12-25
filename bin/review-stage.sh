@@ -20,8 +20,9 @@
 #                                 7 resent (the first reply is incomplete on the FILE checklist and the missing paths were sent back
 #                                   once to the same bot chat; nothing was posted and no review round was recorded).
 #                                 The reply is also checked against the changed-file list from review-rules.sh; the first incomplete
-#                                 reply for a head and route (bot or worker) is sent back once, and the second incomplete
-#                                 reply on that route, or a failed send-back, posts with the missing files named in the summary.
+#                                 reply is sent back once per route and head: the bot route records fileCheckSentBotHead and the
+#                                 worker route records fileCheckSentWorkerHead, so the two routes never overwrite each other, and a
+#                                 second incomplete reply on that route, or a failed send-back, posts with the missing files named.
 #                                 A late reply for the current head that arrives while a fallback worker reviewer is still running is
 #                                 accepted: first the worker is stopped, then reviewRoute is set back to bot, then an incomplete reply
 #                                 is sent back on the bot route (exit 7); a complete reply is posted through the normal path. If the stop
@@ -41,8 +42,8 @@
 #                                 posts with the missing files named. A bot send-back does not use up the worker route's send-back.
 #   check  KEY                    prints FALLBACK and records it when the bot has not replied within stageRouting.botReplyTimeoutMinutes
 #                                 (3 to 30, default 10); the chat that sees FALLBACK then starts the worker route with run.sh KEY review.
-#                                 start clears fileCheckSentHead, fileCheckSentAt and fileCheckSentRoute with the other reply fields, and
-#                                 restores them if the request send fails, so the send-back is allowed once per review request and route.
+#                                 start clears fileCheckSentBotHead and fileCheckSentWorkerHead with the other reply fields, and
+#                                 restores both if the request send fails, so each route sends back once per review request.
 #                                 run.sh KEY review does not clear the file checklist markers, so a second worker round started with the
 #                                 filecheck file gets no further send-back.
 #
@@ -148,7 +149,7 @@ EOT
   if [ -n "$R_BLOCK" ]; then printf '\n%s\n' "$R_BLOCK" >> "$BODY"; fi
   if [ -n "$DIGEST" ]; then printf '\n%s\n' "$DIGEST" >> "$BODY"; fi
   # Capture the previous review state so a failed send can restore it exactly.
-  PRIOR=$(jq -c '{reviewRoute, reviewApproved, botReplyAt, botVerdict, botModel, botMsgId, botChatId, botSentAt, botHead, reviewPostedHead, reviewPostedAt, fileCheckSentHead, fileCheckSentAt, fileCheckSentRoute} | with_entries(select(.value != null))' "$F")
+  PRIOR=$(jq -c '{reviewRoute, reviewApproved, botReplyAt, botVerdict, botModel, botMsgId, botChatId, botSentAt, botHead, reviewPostedHead, reviewPostedAt, fileCheckSentBotHead, fileCheckSentWorkerHead} | with_entries(select(.value != null))' "$F")
   # Reset the reply state, any earlier approval and the file checklist send-back markers
   # (one send-back per route, not per head) and stamp the fresh send time in one atomic
   # update, before the send, so a concurrent check or recover never sees the previous
@@ -156,7 +157,7 @@ EOT
   # Clear the posted-review marker so an explicit new request for the same head is not ignored.
   NOW=$(date -u +%FT%TZ)
   jq --arg n "$NOW" --arg h "$HEAD" '
-    del(.botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId, .reviewPostedHead, .reviewPostedAt, .fileCheckSentHead, .fileCheckSentAt, .fileCheckSentRoute)
+    del(.botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId, .reviewPostedHead, .reviewPostedAt, .fileCheckSentBotHead, .fileCheckSentWorkerHead)
     | .reviewRoute="bot" | .botSentAt=$n | .botHead=$h | .reviewApproved=false
   ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
   OUT=$(orca orchestration send --to "bot:$BOT" --chat new --type question --subject "$(review_request_subject "$K" "$PR" "${HEAD:0:7}")" --body-file "$BODY" --json 2>&1)
@@ -165,7 +166,7 @@ EOT
     # Restore the captured state atomically: no request is in flight, and any
     # earlier review or checklist send-back metadata must not be lost to a transient send failure.
     jq --argjson p "$PRIOR" '
-      del(.reviewRoute, .reviewApproved, .botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId, .botSentAt, .botHead, .reviewPostedHead, .reviewPostedAt, .fileCheckSentHead, .fileCheckSentAt, .fileCheckSentRoute) + $p
+      del(.reviewRoute, .reviewApproved, .botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId, .botSentAt, .botHead, .reviewPostedHead, .reviewPostedAt, .fileCheckSentBotHead, .fileCheckSentWorkerHead) + $p
     ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
     echo "send failed: $OUT" | head -3; log "$K" review "bot review request FAILED to send"; exit 1
   fi
@@ -249,8 +250,8 @@ EOT
   fi
   FVOUT=$("$SF/bin/review-rules.sh" verify "$K" "$CH" "$REPLY" 2>/dev/null); FVRC=$?
   if [ "$FVRC" = 3 ]; then
-    FSENT=$(jq -r '.fileCheckSentHead // empty' "$F"); FSROUTE=$(jq -r '.fileCheckSentRoute // empty' "$F")
-    if [ "$FSENT" != "$CH" ] || [ "$FSROUTE" != bot ]; then
+    FBOTSENT=$(jq -r '.fileCheckSentBotHead // empty' "$F")
+    if [ "$FBOTSENT" != "$CH" ]; then
       FCBODY="$TMP/review-filecheck-$K-$PR.md"
       FCID=$(jq -r '.botChatId // empty' "$F")
       FCFAIL=0
@@ -285,9 +286,7 @@ EOT
         NEWCID=$(printf '%s' "$FCOUT" | jq -r '.result.chatId // .result.chat // empty')
         [ -n "$NEWCID" ] && "$SF/bin/claimctl.sh" set-field "$K" botChatId "$NEWCID"
         NOWFC=$(date -u +%FT%TZ)
-        "$SF/bin/claimctl.sh" set-field "$K" fileCheckSentHead "$CH"
-        "$SF/bin/claimctl.sh" set-field "$K" fileCheckSentRoute bot
-        "$SF/bin/claimctl.sh" set-field "$K" fileCheckSentAt "$NOWFC"
+        "$SF/bin/claimctl.sh" set-field "$K" fileCheckSentBotHead "$CH"
         "$SF/bin/claimctl.sh" set-field "$K" botSentAt "$NOWFC"
         log "$K" review "bot review reply for head ${CH:0:7} is incomplete: missing FILE lines sent back to $BOT chat $FCID"
         echo "RESENT: $K review reply for head ${CH:0:7} is missing FILE lines; follow-up sent to $BOT chat $FCID"
@@ -346,14 +345,11 @@ EOT
   FIND="$TMP/review-findings-$K-$PR.md"
   FVOUT=$("$SF/bin/review-rules.sh" verify "$K" "$CH" "$REPLY" 2>/dev/null); FVRC=$?
   if [ "$FVRC" = 3 ]; then
-    FSENT=$(jq -r '.fileCheckSentHead // empty' "$F"); FSROUTE=$(jq -r '.fileCheckSentRoute // empty' "$F")
-    if [ "$FSENT" != "$CH" ] || [ "$FSROUTE" != worker ]; then
+    FWKRSENT=$(jq -r '.fileCheckSentWorkerHead // empty' "$F")
+    if [ "$FWKRSENT" != "$CH" ]; then
       FCBODY="$TMP/$K-filecheck.md"
       file_check_followup "$CH" "$FVOUT" > "$FCBODY"
-      NOWFC=$(date -u +%FT%TZ)
-      "$SF/bin/claimctl.sh" set-field "$K" fileCheckSentHead "$CH"
-      "$SF/bin/claimctl.sh" set-field "$K" fileCheckSentRoute worker
-      "$SF/bin/claimctl.sh" set-field "$K" fileCheckSentAt "$NOWFC"
+      "$SF/bin/claimctl.sh" set-field "$K" fileCheckSentWorkerHead "$CH"
       log "$K" review "worker review reply for head ${CH:0:7} is incomplete: missing FILE lines written to $FCBODY; start another review round"
       echo "INCOMPLETE-FILES:"
       file_check_paths "$FVOUT"

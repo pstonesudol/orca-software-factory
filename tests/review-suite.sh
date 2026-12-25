@@ -700,7 +700,7 @@ rc=0; STUB_PR_HEAD="$H61" "$SFT/bin/review-stage.sh" finish ENG-61 12 "$T/reply6
 BODY61="$SFT/tmp/review-comment-ENG-61-12.md"
 ok "DEV-673 complete reply: finishes 0, posts one comment and sends no follow-up" "[ $rc = 0 ] && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && ! grep -q '^orca orchestration send ' '$STUB_LOG'"
 ok "DEV-673 complete reply: comment holds the summary line and no FILE lines" "grep -q '^Files: 2 of 2 accounted for, 0 skipped.$' '$BODY61' && ! grep -q '^FILE ' '$BODY61'"
-ok "DEV-673 complete reply: records no fileCheckSentHead" "[ -z \"\$(field ENG-61 fileCheckSentHead)\" ]"
+ok "DEV-673 complete reply: records no file checklist send-back markers" "[ -z \"\$(field ENG-61 fileCheckSentBotHead)\" ] && [ -z \"\$(field ENG-61 fileCheckSentWorkerHead)\" ]"
 
 fresh_claim ENG-62
 W62=$(prep_bot_repo ENG-62); H62=$(git -C "$W62" rev-parse HEAD)
@@ -718,7 +718,7 @@ ok "DEV-673 first incomplete reply: sends one follow-up to the same bot chat wit
 ok "DEV-673 first incomplete reply: subject names the key, PR, head and the reason" "grep -qF -- '--subject Code review for ENG-62 PR 12 head ${H62:0:7}: file checklist incomplete --body-file' '$STUB_LOG'"
 ok "DEV-673 first incomplete reply: follow-up body explains what is missing and what to do" "grep -qF \"The reply for head \$H62 does not account for every changed file.\" '$T/sendback62' && grep -qx 'No FILE line:' '$T/sendback62' && grep -qx 'FILE <path>: reviewed' '$T/sendback62' && grep -qx 'FILE <path>: skipped - <reason>' '$T/sendback62' && grep -qx 'Write only the path in the FILE line, without the note in brackets.' '$T/sendback62' && grep -q 'Send the complete review again' '$T/sendback62' && grep -q 'Read the missing files before marking them reviewed.' '$T/sendback62'"
 ok "DEV-673 first incomplete reply: follow-up body names the missing path" "grep -qxF 'notes.txt' '$T/sendback62'"
-ok "DEV-673 first incomplete reply: records fileCheckSentHead, fileCheckSentRoute and fileCheckSentAt" "[ \"\$(field ENG-62 fileCheckSentHead)\" = '$H62' ] && [ \"\$(field ENG-62 fileCheckSentRoute)\" = bot ] && [ -n \"\$(field ENG-62 fileCheckSentAt)\" ]"
+ok "DEV-673 first incomplete reply: records fileCheckSentBotHead only" "[ \"\$(field ENG-62 fileCheckSentBotHead)\" = '$H62' ] && [ -z \"\$(field ENG-62 fileCheckSentWorkerHead)\" ]"
 ok "DEV-673 first incomplete reply: prints the next step to replace the one-off check" "grep -q '^Next step: replace the one-off check with a new one that runs bin/review-stage.sh check ENG-62 in 10 minutes from now$' '$T/log/r62a'"
 ok "DEV-673 first incomplete reply: refreshes botSentAt" "[ \"\$(field ENG-62 botSentAt)\" != '2026-12-14T09:00:00Z' ]"
 ok "DEV-673 first incomplete reply: records no review round and leaves stop false" "jq -e '.reviewRounds.stop==false and (.reviewRounds.rounds|length)==0' '$SFT/state/claims/test-app/ENG-62/state.json' >/dev/null"
@@ -759,7 +759,7 @@ rc=0; STUB_PR_HEAD="$H65" REVIEW_SEND_FAIL=1 "$SFT/bin/review-stage.sh" finish E
 BODY65="$SFT/tmp/review-comment-ENG-65-12.md"
 ok "DEV-673 failed send-back: posts the first reply at once and exits 0" "[ $rc = 0 ] && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ]"
 ok "DEV-673 failed send-back: summary names the missing file" "grep -q '^Files: 1 of 2 accounted for, 0 skipped, 1 not accounted for: notes.txt.$' '$BODY65'"
-ok "DEV-673 failed send-back: does not record fileCheckSentHead and records the reply" "[ -z \"\$(field ENG-65 fileCheckSentHead)\" ] && [ -n \"\$(field ENG-65 botReplyAt)\" ] && [ \"\$(field ENG-65 reviewPostedHead)\" = '$H65' ]"
+ok "DEV-673 failed send-back: does not record fileCheckSentBotHead and records the reply" "[ -z \"\$(field ENG-65 fileCheckSentBotHead)\" ] && [ -n \"\$(field ENG-65 botReplyAt)\" ] && [ \"\$(field ENG-65 reviewPostedHead)\" = '$H65' ]"
 ok "DEV-673 failed send-back: logs the failed follow-up send" "grep -q 'file checklist follow-up FAILED to send' '$SFT/logs/factory.jsonl'"
 
 fresh_claim ENG-66
@@ -892,20 +892,18 @@ ok "request file for another head: treated as a failed send-back and posts the f
 
 echo "--- DEV-673: start clears the file check send-back markers and restores them on a failed send"
 fresh_claim ENG-75
-"$SFT/bin/claimctl.sh" set-field ENG-75 fileCheckSentHead bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-"$SFT/bin/claimctl.sh" set-field ENG-75 fileCheckSentAt "2026-12-14T09:00:00Z"
-"$SFT/bin/claimctl.sh" set-field ENG-75 fileCheckSentRoute bot
+"$SFT/bin/claimctl.sh" set-field ENG-75 fileCheckSentBotHead bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+"$SFT/bin/claimctl.sh" set-field ENG-75 fileCheckSentWorkerHead cccccccccccccccccccccccccccccccccccccccc
 : > "$STUB_LOG"; rm -f "$STUB_BODY"
 rc=0; STUB_PR_HEAD="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" "$SFT/bin/review-stage.sh" start ENG-75 12 > "$T/log/r75" 2>&1 || rc=$?
-ok "DEV-673 start clears fileCheckSentHead, fileCheckSentAt and fileCheckSentRoute" "[ $rc = 0 ] && [ -z \"\$(field ENG-75 fileCheckSentHead)\" ] && [ -z \"\$(field ENG-75 fileCheckSentAt)\" ] && [ -z \"\$(field ENG-75 fileCheckSentRoute)\" ]"
+ok "DEV-673 start clears fileCheckSentBotHead and fileCheckSentWorkerHead" "[ $rc = 0 ] && [ -z \"\$(field ENG-75 fileCheckSentBotHead)\" ] && [ -z \"\$(field ENG-75 fileCheckSentWorkerHead)\" ]"
 
 fresh_claim ENG-76
-"$SFT/bin/claimctl.sh" set-field ENG-76 fileCheckSentHead bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-"$SFT/bin/claimctl.sh" set-field ENG-76 fileCheckSentAt "2026-12-14T09:00:00Z"
-"$SFT/bin/claimctl.sh" set-field ENG-76 fileCheckSentRoute bot
+"$SFT/bin/claimctl.sh" set-field ENG-76 fileCheckSentBotHead bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+"$SFT/bin/claimctl.sh" set-field ENG-76 fileCheckSentWorkerHead cccccccccccccccccccccccccccccccccccccccc
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" REVIEW_SEND_FAIL=1 "$SFT/bin/review-stage.sh" start ENG-76 12 > "$T/log/r76" 2>&1 || rc=$?
-ok "DEV-673 failed start send restores fileCheckSentHead, fileCheckSentAt and fileCheckSentRoute" "[ $rc = 1 ] && [ \"\$(field ENG-76 fileCheckSentHead)\" = bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ] && [ \"\$(field ENG-76 fileCheckSentAt)\" = 2026-12-14T09:00:00Z ] && [ \"\$(field ENG-76 fileCheckSentRoute)\" = bot ]"
+ok "DEV-673 failed start send restores fileCheckSentBotHead and fileCheckSentWorkerHead" "[ $rc = 1 ] && [ \"\$(field ENG-76 fileCheckSentBotHead)\" = bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ] && [ \"\$(field ENG-76 fileCheckSentWorkerHead)\" = cccccccccccccccccccccccccccccccccccccccc ]"
 
 echo "--- DEV-673: a fallback worker after a bot send-back gets its own single send-back and no more"
 fresh_claim ENG-77
@@ -918,13 +916,13 @@ printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: 
 printf 'QA: PASS\nQA evidence\n' > "$T/qa77"
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$H77" "$SFT/bin/review-stage.sh" finish ENG-77 12 "$T/reply77" "$T/qa77" stub/qa-model > "$T/log/r77bot" 2>&1 || rc=$?
-ok "DEV-673 bot send-back then fallback: bot route sends back once and records route bot" "[ $rc = 7 ] && [ \"\$(field ENG-77 fileCheckSentHead)\" = '$H77' ] && [ \"\$(field ENG-77 fileCheckSentRoute)\" = bot ]"
+ok "DEV-673 bot send-back then fallback: bot route sends back once and records fileCheckSentBotHead" "[ $rc = 7 ] && [ \"\$(field ENG-77 fileCheckSentBotHead)\" = '$H77' ] && [ -z \"\$(field ENG-77 fileCheckSentWorkerHead)\" ]"
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$H77" "$SFT/bin/review-stage.sh" worker-finish ENG-77 12 "$T/reply77" "$T/qa77" worker-reviewer qa-model > "$T/log/r77worker1" 2>&1 || rc=$?
-ok "DEV-673 bot send-back then fallback: worker route gets its own single send-back" "[ $rc = 7 ] && ! grep -q '^orca orchestration send ' '$STUB_LOG' && [ \"\$(field ENG-77 fileCheckSentHead)\" = '$H77' ] && [ \"\$(field ENG-77 fileCheckSentRoute)\" = worker ] && [ -s '$SFT/tmp/ENG-77-filecheck.md' ]"
+ok "DEV-673 bot send-back then fallback: worker route gets its own single send-back" "[ $rc = 7 ] && ! grep -q '^orca orchestration send ' '$STUB_LOG' && [ \"\$(field ENG-77 fileCheckSentWorkerHead)\" = '$H77' ] && [ \"\$(field ENG-77 fileCheckSentBotHead)\" = '$H77' ] && [ -s '$SFT/tmp/ENG-77-filecheck.md' ]"
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$H77" "$SFT/bin/review-stage.sh" worker-finish ENG-77 12 "$T/reply77" "$T/qa77" worker-reviewer qa-model > "$T/log/r77worker2" 2>&1 || rc=$?
-ok "DEV-673 bot send-back then fallback: the second worker reply posts and no route sends back again" "[ $rc = 0 ] && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && ! grep -q '^orca orchestration send ' '$STUB_LOG' && [ \"\$(field ENG-77 fileCheckSentRoute)\" = worker ] && grep -q '^Files: 1 of 2 accounted for, 0 skipped, 1 not accounted for: notes.txt.$' '$SFT/tmp/review-comment-ENG-77-12.md'"
+ok "DEV-673 bot send-back then fallback: the second worker reply posts and no route sends back again" "[ $rc = 0 ] && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && ! grep -q '^orca orchestration send ' '$STUB_LOG' && [ \"\$(field ENG-77 fileCheckSentWorkerHead)\" = '$H77' ] && [ \"\$(field ENG-77 fileCheckSentBotHead)\" = '$H77' ] && grep -q '^Files: 1 of 2 accounted for, 0 skipped, 1 not accounted for: notes.txt.$' '$SFT/tmp/review-comment-ENG-77-12.md'"
 
 echo "--- DEV-673: a late incomplete bot reply stops the fallback worker first, then sends back"
 fresh_claim ENG-78
@@ -938,7 +936,7 @@ printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: 
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$H78" REVIEW_STOP_FAIL=1 "$SFT/bin/review-stage.sh" finish ENG-78 12 "$T/reply78" "$T/qa77" stub/qa-model > "$T/log/r78busy" 2>&1 || rc=$?
 ok "late incomplete reply, failed stop: exits 5 busy, sends nothing and posts nothing" "[ $rc = 5 ] && [ \$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG') = 1 ] && ! grep -q '^orca orchestration send ' '$STUB_LOG' && ! grep -q '^gh pr comment ' '$STUB_LOG'"
-ok "late incomplete reply, failed stop: keeps worker-fallback and records no send-back or acceptance" "[ \"\$(field ENG-78 reviewRoute)\" = worker-fallback ] && [ -z \"\$(field ENG-78 fileCheckSentHead)\" ] && [ -z \"\$(field ENG-78 botLateAccepted)\" ]"
+ok "late incomplete reply, failed stop: keeps worker-fallback and records no send-back or acceptance" "[ \"\$(field ENG-78 reviewRoute)\" = worker-fallback ] && [ -z \"\$(field ENG-78 fileCheckSentBotHead)\" ] && [ -z \"\$(field ENG-78 fileCheckSentWorkerHead)\" ] && [ -z \"\$(field ENG-78 botLateAccepted)\" ]"
 
 fresh_claim ENG-79
 W79=$(prep_bot_repo ENG-79); H79=$(git -C "$W79" rev-parse HEAD)
@@ -951,7 +949,7 @@ printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: 
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$H79" REVIEW_SEND_FAIL=1 "$SFT/bin/review-stage.sh" finish ENG-79 12 "$T/reply79" "$T/qa77" stub/qa-model > "$T/log/r79" 2>&1 || rc=$?
 ok "late incomplete reply, failed send-back: stops the worker once, posts the reply and exits 0" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG') = 1 ] && [ \$(grep -c '^orca orchestration send ' '$STUB_LOG') = 1 ] && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ]"
-ok "late incomplete reply, failed send-back: sets route bot, keeps no marker and names the missing file" "[ \"\$(field ENG-79 reviewRoute)\" = bot ] && [ -n \"\$(field ENG-79 botLateAccepted)\" ] && [ -z \"\$(field ENG-79 fileCheckSentHead)\" ] && grep -q '^Files: 1 of 2 accounted for, 0 skipped, 1 not accounted for: notes.txt.$' '$SFT/tmp/review-comment-ENG-79-12.md'"
+ok "late incomplete reply, failed send-back: sets route bot, keeps no marker and names the missing file" "[ \"\$(field ENG-79 reviewRoute)\" = bot ] && [ -n \"\$(field ENG-79 botLateAccepted)\" ] && [ -z \"\$(field ENG-79 fileCheckSentBotHead)\" ] && [ -z \"\$(field ENG-79 fileCheckSentWorkerHead)\" ] && grep -q '^Files: 1 of 2 accounted for, 0 skipped, 1 not accounted for: notes.txt.$' '$SFT/tmp/review-comment-ENG-79-12.md'"
 
 fresh_claim ENG-80
 W80=$(prep_bot_repo ENG-80); H80=$(git -C "$W80" rev-parse HEAD)
@@ -968,7 +966,7 @@ STOP_LINE=$(grep -n '^orca orchestration worker-stop ' "$STUB_LOG" | head -1 | c
 SEND_LINE=$(grep -n '^orca orchestration send ' "$STUB_LOG" | head -1 | cut -d: -f1)
 ok "late incomplete reply accepted: exits 7 RESENT and posts nothing" "[ $rc = 7 ] && grep -q '^RESENT:' '$T/log/r80a' && grep -q '^Next step: replace the one-off check with a new one that runs bin/review-stage.sh check ENG-80 in 10 minutes from now$' '$T/log/r80a' && ! grep -q '^gh pr comment ' '$STUB_LOG'"
 ok "late incomplete reply accepted: stops the worker once before setting route bot and sending back" "[ -n '$STOP_LINE' ] && [ -n '$SEND_LINE' ] && [ '$STOP_LINE' -lt '$SEND_LINE' ] && [ \$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG') = 1 ] && [ \"\$(field ENG-80 reviewRoute)\" = bot ] && [ -n \"\$(field ENG-80 botLateAccepted)\" ]"
-ok "late incomplete reply accepted: records route bot marker, refreshes botSentAt and sends the follow-up" "[ \"\$(field ENG-80 fileCheckSentHead)\" = '$H80' ] && [ \"\$(field ENG-80 fileCheckSentRoute)\" = bot ] && [ \"\$(field ENG-80 botSentAt)\" != '$OLD80' ] && [ -s '$T/sendback80' ] && grep -qxF 'notes.txt' '$T/sendback80'"
+ok "late incomplete reply accepted: records fileCheckSentBotHead, refreshes botSentAt and sends the follow-up" "[ \"\$(field ENG-80 fileCheckSentBotHead)\" = '$H80' ] && [ -z \"\$(field ENG-80 fileCheckSentWorkerHead)\" ] && [ \"\$(field ENG-80 botSentAt)\" != '$OLD80' ] && [ -s '$T/sendback80' ] && grep -qxF 'notes.txt' '$T/sendback80'"
 printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nFILE notes.txt: reviewed\nNo findings.\n' "$H80" > "$T/reply80b"
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$H80" "$SFT/bin/review-stage.sh" finish ENG-80 12 "$T/reply80b" "$T/qa77" stub/qa-model > "$T/log/r80b" 2>&1 || rc=$?
@@ -999,5 +997,48 @@ printf 'REVIEW: CHANGES REQUESTED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE sc
 : > "$STUB_LOG"
 rc=0; STUB_PR_HEAD="$H82" "$SFT/bin/review-stage.sh" finish ENG-82 12 "$T/reply82" "$T/qa77" stub/qa-model > "$T/log/r82" 2>&1 || rc=$?
 ok "complete late reply accepted: stops the worker once, posts and exits 3 as today" "[ $rc = 3 ] && [ \$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG') = 1 ] && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && ! grep -q '^orca orchestration send ' '$STUB_LOG' && [ \"\$(field ENG-82 reviewRoute)\" = bot ] && [ \"\$(field ENG-82 botVerdict)\" = CHANGES_REQUESTED ]"
+
+echo "--- DEV-673: per route send-back markers do not let the two routes reset each other"
+fresh_claim ENG-83
+W83=$(prep_bot_repo ENG-83); H83=$(git -C "$W83" rev-parse HEAD)
+"$SFT/bin/claimctl.sh" set-field ENG-83 reviewRoute bot
+"$SFT/bin/claimctl.sh" set-field ENG-83 botChatId chat-1
+"$SFT/bin/claimctl.sh" set-field ENG-83 botSentAt "$(date -u +%FT%TZ)"
+"$SFT/bin/claimctl.sh" set-field ENG-83 dispatchId disp-1
+"$SFT/bin/review-rules.sh" list ENG-83 "$H83" >/dev/null
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H83" > "$T/reply83"
+: > "$STUB_LOG"
+rc=0; STUB_PR_HEAD="$H83" "$SFT/bin/review-stage.sh" finish ENG-83 12 "$T/reply83" "$T/qa77" stub/qa-model > "$T/log/r83a" 2>&1 || rc=$?
+ok "route markers sequence: bot first incomplete reply is sent back and records fileCheckSentBotHead" "[ $rc = 7 ] && [ \"\$(field ENG-83 fileCheckSentBotHead)\" = '$H83' ] && [ -z \"\$(field ENG-83 fileCheckSentWorkerHead)\" ]"
+"$SFT/bin/claimctl.sh" set-field ENG-83 botSentAt "$(utc_ago 11 M)"
+"$SFT/bin/review-stage.sh" check ENG-83 > "$T/log/r83check" 2>&1; rc=$?
+ok "route markers sequence: silent bot falls back to worker route" "[ $rc = 0 ] && grep -q 'FALLBACK' '$T/log/r83check' && [ \"\$(field ENG-83 reviewRoute)\" = worker-fallback ]"
+: > "$STUB_LOG"
+rc=0; out=$(STUB_PR_HEAD="$H83" "$SFT/bin/review-stage.sh" worker-finish ENG-83 12 "$T/reply83" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
+ok "route markers sequence: fallback worker incomplete reply gets its own send-back and leaves bot marker intact" "[ $rc = 7 ] && [ \"\$(field ENG-83 fileCheckSentWorkerHead)\" = '$H83' ] && [ \"\$(field ENG-83 fileCheckSentBotHead)\" = '$H83' ]"
+: > "$STUB_LOG"; rm -f "$T/sendback83"
+rc=0; STUB_PR_HEAD="$H83" STUB_BODY="$T/sendback83" "$SFT/bin/review-stage.sh" finish ENG-83 12 "$T/reply83" "$T/qa77" stub/qa-model > "$T/log/r83c" 2>&1 || rc=$?
+BODY83="$SFT/tmp/review-comment-ENG-83-12.md"
+ok "route markers sequence: second bot incomplete reply posts instead of sending back again" "[ $rc = 0 ] && ! grep -q '^orca orchestration send ' '$STUB_LOG' && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && [ \$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG') = 1 ] && grep -q '^Files: 1 of 2 accounted for, 0 skipped, 1 not accounted for: notes.txt.$' '$BODY83'"
+ok "route markers sequence: second bot incomplete reply records exactly one review round" "jq -e '(.reviewRounds.rounds|length)==1 and .reviewRounds.rounds[0].verdict==\"APPROVED\" and .reviewRounds.rounds[0].count==0' '$SFT/state/claims/test-app/ENG-83/state.json' >/dev/null"
+
+fresh_claim ENG-84
+W84=$(prep_bot_repo ENG-84); H84=$(git -C "$W84" rev-parse HEAD)
+"$SFT/bin/review-rules.sh" list ENG-84 "$H84" >/dev/null
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE script.sh: reviewed\nNo findings.\n' "$H84" > "$T/reply84"
+: > "$STUB_LOG"
+rc=0; out=$(STUB_PR_HEAD="$H84" "$SFT/bin/review-stage.sh" worker-finish ENG-84 12 "$T/reply84" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
+ok "route markers mirrored worker case: worker first incomplete reply records fileCheckSentWorkerHead" "[ $rc = 7 ] && [ \"\$(field ENG-84 fileCheckSentWorkerHead)\" = '$H84' ] && [ -z \"\$(field ENG-84 fileCheckSentBotHead)\" ]"
+"$SFT/bin/claimctl.sh" set-field ENG-84 reviewRoute bot
+"$SFT/bin/claimctl.sh" set-field ENG-84 botChatId chat-1
+"$SFT/bin/claimctl.sh" set-field ENG-84 botSentAt "$(date -u +%FT%TZ)"
+: > "$STUB_LOG"
+rc=0; STUB_PR_HEAD="$H84" "$SFT/bin/review-stage.sh" finish ENG-84 12 "$T/reply84" "$T/qa77" stub/qa-model > "$T/log/r84b" 2>&1 || rc=$?
+ok "route markers mirrored worker case: bot incomplete reply records its own marker and keeps the worker marker" "[ $rc = 7 ] && [ \"\$(field ENG-84 fileCheckSentBotHead)\" = '$H84' ] && [ \"\$(field ENG-84 fileCheckSentWorkerHead)\" = '$H84' ]"
+: > "$STUB_LOG"
+rc=0; out=$(STUB_PR_HEAD="$H84" "$SFT/bin/review-stage.sh" worker-finish ENG-84 12 "$T/reply84" "$T/qa77" worker-reviewer qa-model 2>&1) || rc=$?
+BODY84="$SFT/tmp/review-comment-ENG-84-12.md"
+ok "route markers mirrored worker case: second worker incomplete reply posts instead of sending back again" "[ $rc = 0 ] && ! printf '%s\n' \"\$out\" | grep -q '^INCOMPLETE-FILES:' && [ \$(grep -c '^gh pr comment ' '$STUB_LOG') = 1 ] && [ \"\$(field ENG-84 fileCheckSentWorkerHead)\" = '$H84' ] && [ \"\$(field ENG-84 fileCheckSentBotHead)\" = '$H84' ] && grep -q '^Files: 1 of 2 accounted for, 0 skipped, 1 not accounted for: notes.txt.$' '$BODY84'"
+ok "route markers mirrored worker case: second worker incomplete reply records exactly one review round" "jq -e '(.reviewRounds.rounds|length)==1 and .reviewRounds.rounds[0].verdict==\"APPROVED\"' '$SFT/state/claims/test-app/ENG-84/state.json' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

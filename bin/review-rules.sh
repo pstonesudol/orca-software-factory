@@ -319,7 +319,7 @@ parse_reply() { # REPLY_FILE -> TSV code<TAB>path rows (R reviewed, S skipped wi
   awk '
     {
       line=$0
-      sub(/\r$/, "", line)
+      sub(/[[:space:]]+$/, "", line)
       if (substr(line, 1, 5) != "FILE ") next
       rest=substr(line, 6)
       if (length(rest) >= 10 && substr(rest, length(rest) - 9) == ": reviewed") {

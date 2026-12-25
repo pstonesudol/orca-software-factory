@@ -214,6 +214,40 @@ ok "forge fallback writes a list with M and rename source" "[ $rc = 0 ] && grep 
 BLOCK6=$(STUB_FILES_JSON='[{"path":"src/changed.py"},{"path":"src/new name.ts","previousPath":"src/old name.ts"}]' "$SF/bin/review-rules.sh" block ENG-6 "abcdef1234567890" 9 2>&1)
 ok "forge fallback block annotates the rename from previousPath" "printf '%s\n' \"\$BLOCK6\" | grep -qxF -- '- src/new name.ts (renamed from src/old name.ts)'"
 
+echo "--- trailing whitespace on FILE lines is ignored while the path stays byte for byte"
+claim ENG-12
+W12=$(worktree ENG-12)
+git -C "$W12" pull -q origin main
+printf 'edge\n' > "$W12/ edge.txt"
+printf 'trail\n' > "$W12/trail "
+printf 'plain\n' > "$W12/plain.txt"
+printf '{}\n' > "$W12/deps.lock"
+git -C "$W12" add -A
+git -C "$W12" commit -q -m "paths with edge spaces and a lock file"
+HEAD12=$(git -C "$W12" rev-parse HEAD)
+"$SF/bin/review-rules.sh" block ENG-12 "$HEAD12" >/dev/null 2>&1
+LIST12=$("$SF/bin/review-rules.sh" list ENG-12 "$HEAD12")
+ok "trailing whitespace scenario: the list keeps the leading and trailing space paths byte for byte" "grep -qxF 'A	 edge.txt' '$LIST12' && grep -qxF 'A	trail ' '$LIST12' && grep -qxF 'A	plain.txt' '$LIST12' && grep -qxF 'A	deps.lock' '$LIST12'"
+{
+  printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\n' "$HEAD12"
+  printf 'FILE  edge.txt: reviewed \r   \n'
+  printf 'FILE trail : reviewed\t\n'
+  printf 'FILE plain.txt: reviewed   \r\n'
+  printf 'FILE deps.lock: skipped - generated lock file \r  \n'
+} > "$T/reply12"
+OUT=$("$SF/bin/review-rules.sh" verify ENG-12 "$HEAD12" "$T/reply12"); rc=$?
+ok "trailing whitespace: reviewed lines with trailing spaces, a tab and CR plus spaces verify complete" "[ $rc = 0 ] && printf '%s\n' \"\$OUT\" | grep -q 'Files: 4 of 4 accounted for, 1 skipped.'"
+ok "trailing whitespace: the skipped line with trailing CR plus spaces keeps its reason" "! printf '%s\n' \"\$OUT\" | grep -q -E '^(MISSING|NOREASON|EXTRA) '"
+{
+  printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\n' "$HEAD12"
+  printf 'FILE  edge.txt: reviewed\n'
+  printf 'FILE trail : reviewed\n'
+  printf 'FILE plain.txt: reviewed\n'
+  printf 'FILE deps.lock: skipped -   \n'
+} > "$T/reply12b"
+OUT=$("$SF/bin/review-rules.sh" verify ENG-12 "$HEAD12" "$T/reply12b"); rc=$?
+ok "trailing whitespace: a skipped line with only trailing spaces is NOREASON, not missing" "[ $rc = 3 ] && printf '%s\n' \"\$OUT\" | grep -qx 'NOREASON deps.lock' && ! printf '%s\n' \"\$OUT\" | grep -q -E '^(MISSING|EXTRA) '"
+
 echo "--- block refreshes the base branch and rebuilds the list; verify and summary use the shown list"
 worktree_on() { # KEY ORIGIN -> prints the worktree path, a fresh clone of ORIGIN
   local w
