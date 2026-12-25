@@ -9,7 +9,7 @@ group "Main path" {
   s1 = "triage worker architect worker spec validator worker" [width: 190, height: 90]
   ov = "overlap gate script checks that no other work touches the same files" [width: 180, height: 90]
   s2 = "developer worker QA validator worker" [width: 180, height: 60]
-  rev = "Code review, one of two ways\nBot review off (default):\ncode reviewer worker\nreviews first;\npull request opens\nafter it approves\nBot review on:\npull request opens first;\nreview-stage script asks\nCode Reviewer bot;\nno answer in 10 minutes\n(default), code reviewer\nworker reviews" [width: 228, height: 270]
+  rev = "Code review, one of two ways\nBot review off (default):\ncode reviewer worker\nreviews first;\npull request opens\nafter it approves\nBot review on:\npull request opens first;\nreview-stage script asks\nCode Reviewer bot;\nhas not answered\nwithin 10 minutes\n(default), code reviewer\nworker reviews" [width: 228, height: 280]
   s4 = "PR maintenance worker only when a fix is needed" [width: 212, height: 60]
   gh = "GitHub: pull requests, checks, app reviewers\nOwner adds merge-approved" [width: 228, height: 90]
   ap = "approvals script, merge script, finish script" [width: 160, height: 70]
