@@ -638,11 +638,12 @@ for spec in \
   "ENG-606:dev:disp-handover-heartbeat" \
   "ENG-607:dev:disp-handover-updated" \
   "ENG-608:dev:disp-handover-future-60" \
-  "ENG-609:dev:disp-handover-future-5"; do
+  "ENG-609:dev:disp-handover-future-5" \
+  "ENG-611:dev:disp-handover-unknown"; do
   IFS=: read -r key st disp <<< "$spec"
   mkdir -p "$FX/state/claims/test-app/$key"
   case "$key" in
-    ENG-601) stage_at=$(hago_s 30);;
+    ENG-601|ENG-611) stage_at=$(hago_s 30);;
     ENG-605) stage_at=$(hago_s 3600);;
     *) stage_at=$(hago_s 300);;
   esac
@@ -696,7 +697,8 @@ WMAP=$(jq -nc \
       dispatch: {completedAt: $future5},
       worker: {state: "succeeded", stage: "settled"},
       projection: {stage: {detail: "settled"}}
-    }}
+    }},
+    "disp-handover-unknown": {ok: false, error: {code: "internal_error"}}
   }')
 STUB_ORCA_WORKER_MAP="$WMAP" run_sf "$FX"
 ok "handover window fixture exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
@@ -710,6 +712,7 @@ okj "recent heartbeatAt alone with an old stage gives stuck" '.claims | any(.[];
 okj "recent updatedAt alone with an old stage gives stuck" '.claims | any(.[]; .issue == "ENG-607" and .status == "stuck" and .statusReason == "worker stage with no live worker")' "$T/log/out"
 okj "completedAt 60 seconds in the future is ignored and gives stuck" '.claims | any(.[]; .issue == "ENG-608" and .status == "stuck" and .statusReason == "worker stage with no live worker")' "$T/log/out"
 okj "completedAt 5 seconds in the future counts as now and gives working with handover reason" '.claims | any(.[]; .issue == "ENG-609" and .status == "working" and .statusReason == "handing over to the next worker")' "$T/log/out"
+okj "unknown worker state with a recent stage change keeps null status, not the handover reason" '.claims | any(.[]; .issue == "ENG-611" and .worker.live == null and .status == null and .statusReason == null)' "$T/log/out"
 
 echo "--- 21. Orca closed or missing"
 new_fx
