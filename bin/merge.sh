@@ -11,7 +11,8 @@
 # the PR is ready for the owner to merge by hand (nothing ever merges it).
 # Exit: 0 merged, 2 needs human, 3 PR locked by someone else, 4 conflicts, 5 awaiting approval, 6 GitHub API error (retried next sweep),
 #       7 waiting for automated reviewers, retry next sweep (merge.reviewWait configured and the head is not settled yet).
-# Test hooks: DRY_MERGE=1 stops just before the real gh pr merge (exit 0, prints DRY_MERGE).
+# Test hooks: DRY_MERGE=1 stops just before the real gh pr merge (exit 0, prints DRY_MERGE); FACTORY_CI_POLL_SECONDS
+# overrides wait_ci's 30 second poll interval (tests only).
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/diff-checks.sh" || exit 2
 . "$(dirname "$0")/approval-diff.sh" || exit 2
@@ -92,21 +93,41 @@ req() {
 # every return (success or failure) so a caller never has to call req() a second time just to redisplay it.
 WAIT_CI_MSG=""
 wait_ci() {
-  local s rc lasterr=""
-  for _ in $(seq 1 80); do
+  local s rc lasterr="" poll active_budget total_budget active=0 total=0 total_minutes last_queued=0
+  poll=${FACTORY_CI_POLL_SECONDS:-30}
+  [[ "$poll" =~ ^[1-9][0-9]*$ ]] || poll=30
+  active_budget=$(( 40 * 60 / poll ))
+  [ "$active_budget" -ge 1 ] || active_budget=1
+  total_budget=$(( $(ci_total_wait_minutes) * 60 / poll ))
+  [ "$total_budget" -ge $((active_budget + 1)) ] || total_budget=$((active_budget + 1))
+  total_minutes=$(( total_budget * poll / 60 ))
+  [ "$total_minutes" -ge 1 ] || total_minutes=1
+  while [ "$active" -lt "$active_budget" ] && [ "$total" -lt "$total_budget" ]; do
+    total=$((total+1))
     refresh_locks
     s=$(req); rc=$?
     "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
     if [ $rc -ne 0 ]; then
+      active=$((active+1))
+      last_queued=0
       lasterr=$(cat "$CI_ERR_FILE" 2>/dev/null)
       if [ $rc -eq 3 ]; then WAIT_CI_MSG="CI error: $lasterr"; echo "$WAIT_CI_MSG"; return 1; fi
       [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 30; continue
     fi
     if printf '%s\n' "$s" | grep -q $'^fail\t'; then WAIT_CI_MSG="CI failed: $(checks_brief "$s")"; echo "$WAIT_CI_MSG"; return 1; fi
     checks_ok "$s" && { WAIT_CI_MSG=""; return 0; }
+    if checks_queued_wait "$s"; then last_queued=1; else active=$((active+1)); last_queued=0; fi
     [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 30
   done
-  if [ -n "$s" ]; then WAIT_CI_MSG="CI timeout: $(checks_brief "$s")"; else WAIT_CI_MSG="CI timeout, last error: $lasterr"; fi
+  if [ "$active" -ge "$active_budget" ]; then
+    if [ -n "$s" ]; then WAIT_CI_MSG="CI timeout: $(checks_brief "$s")"; else WAIT_CI_MSG="CI timeout, last error: $lasterr"; fi
+  elif [ "$last_queued" = 1 ]; then
+    WAIT_CI_MSG="CI queue timeout after $total_minutes minutes: required jobs never got a machine: $(checks_brief "$s")"
+  elif [ -n "$s" ]; then
+    WAIT_CI_MSG="CI timeout: $(checks_brief "$s")"
+  else
+    WAIT_CI_MSG="CI timeout, last error: $lasterr"
+  fi
   echo "$WAIT_CI_MSG"; return 1
 }
 # Optional repository setting preMergeStatus: the commit status context that must pass on the exact commit being merged,
@@ -524,10 +545,11 @@ if [ "$BOT_MERGE" = false ] || [ "$MODE" = "onApproval" ]; then
 fi
 
 "$B/claimctl.sh" set-stage "$K" merge-queue
-# Wait longer than one holder can hold the queue: two wait_ci budgets (about 40 minutes each), the branch update grace
-# minute, the default 180 minute preMergeStatus wait and its unstable retry add up to about 265 minutes, so the bound is
-# 300 minutes. refresh_locks renews the claim, PR and merge-queue locks in this loop too, so the watchdog cannot take
-# the claim over and release it at its hard cap while the merge still waits for the queue. The merge-queue lock's 90
+# Wait longer than one holder can hold the queue: two wait_ci total budgets (60 minutes each by default), the branch
+# update grace minute, the default 180 minute preMergeStatus wait and the 5 minute unstable merge-state retry add up to
+# about 305 minutes, so the bound is 330 minutes. refresh_locks renews the claim, PR and merge-queue locks in this loop
+# too, so the watchdog cannot take the claim over and release it at its hard cap while the merge still waits for the
+# queue. The merge-queue lock's 90
 # minute stale age is only for crash recovery: every wait round refreshes it well within that age, including each
 # 180 minute preMergeStatus wait, so it cannot expire during a live merge.
 MQ_READY_SINCE=$(jq -r '.awaitingSince // .reviewPostedAt // .stageStartedAt // empty' "$(claim_dir "$K")/state.json" 2>/dev/null)
@@ -537,8 +559,8 @@ MQ_SELF_ID=$(mq_id "$K" "$PR")
 # Resolve merge.queue.maxPassOvers once in this process (logging a bad value at most once); mq_next inherits the value.
 # shellcheck disable=SC2034 # read by mq_next in the command-substitution subshells below
 MQ_MAX_PASS_OVERS=$(mq_max_pass_overs)
-MQ_WAIT_MIN=${FACTORY_MERGE_QUEUE_WAIT_MINUTES:-300}
-[[ "$MQ_WAIT_MIN" =~ ^[0-9]+$ ]] || MQ_WAIT_MIN=300
+MQ_WAIT_MIN=${FACTORY_MERGE_QUEUE_WAIT_MINUTES:-330}
+[[ "$MQ_WAIT_MIN" =~ ^[0-9]+$ ]] || MQ_WAIT_MIN=330
 MQ_REFRESH_SEC=${MQ_REFRESH_SEC:-60}
 [[ "$MQ_REFRESH_SEC" =~ ^[0-9]+$ ]] || MQ_REFRESH_SEC=60
 MQ_LAST_REFRESH=0

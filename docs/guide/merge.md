@@ -90,6 +90,19 @@ On GitLab `reviewWait` is ignored with a log line.
 Rollout: the template repository ships with `reviewWait` unset.
 Set it for the running orca-software-factory policy only after the owner approves; leave pdcdemscheckin and honeysummer unset until asked.
 
+### CI wait limits in the merge queue (`merge.ciTotalWaitMaxMinutes`)
+
+`bin/merge.sh`'s wait for the required checks on the new head uses two limits.
+The ordinary CI timeout is 40 minutes of time during which at least one required check is actually running or stuck; time while every unfinished required check is only waiting for a machine does not count toward it, so a required job that stays queued past 40 minutes no longer fails the merge.
+On GitHub a run counts as queued when its status is `QUEUED` or `REQUESTED`; `IN_PROGRESS`, `WAITING`, `PENDING`, `EXPECTED` and a missing status are not queued.
+On GitLab a job counts as queued when its status is `pending` or `waiting_for_resource`; `created` (which can also mean the job is waiting for an earlier stage rather than a runner), `preparing`, `running`, `scheduled` and `waiting_for_callback` are not queued.
+A name with both a queued run and a running run is treated as running, so a queued sibling never shelters an active or stuck check from the 40 minute clock.
+
+`merge.ciTotalWaitMaxMinutes` is an optional global setting under `merge` that caps the whole wait, including queued time.
+It defaults to 60 minutes when missing, null, non-numeric, fractional or below 1, and a value smaller than the 40 minute active timeout never shortens today's wait.
+When the total limit ends the wait while the required jobs are still queued, the failure message says `CI queue timeout after <N> minutes: required jobs never got a machine` and names the checks instead of the usual `CI timeout` message, and the pull request still ends as needs human as before.
+`setup/validate-policy.sh` fails when the value is present and not a whole number of at least 1, and warns when it exceeds `limits.ciWaitMaxMinutes` (default 60): the watchdog stops heartbeating and releases a claim once pending CI passes that limit, so a total wait longer than it would be cut short by the watchdog rather than ending with the queue timeout message.
+
 Two rules for the owner's part:
 
 - The lead may repair claim state without asking only through `bin/claimctl.sh` where it can express the repair (a raw edit of `state.json` only when it cannot), after confirming no worker is live on that claim (check `dispatchId` and confirm with `orca orchestration worker-show --dispatch <dispatchId> --json` that the worker is settled) and no other sweep is mid-write on it (for example, the claim's `updatedAt` is not from the last few seconds); the `claim-<PROJECT_SLUG>-<KEY>` lock does not exclude `bin/claimctl.sh`'s set-stage, release, heartbeat, set-field and skip, which do read-modify-write without taking it (for example, `bin/watchdog.sh` calls the unlocked release command), so holding that lock does not protect a raw edit.
