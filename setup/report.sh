@@ -466,7 +466,14 @@ else
   PRIV_RAW=$(jq -r '
     (.repositories // {} | if type=="object" then . else {} end) as $repos |
     ($repos | keys[]),
-    ($repos | .[] | if type=="object" then (.github, .gitlab, .project, .host, .path, .checksRe) else empty end),
+    ($repos | .[] | if type=="object" then (.github, .gitlab, .project, .host, .path, .checksRe, .slug) else empty end),
+    # Each "/"-separated part of github, gitlab and project (the account or group name, any
+    # subgroup, and the repository basename) is added on its own, not only as the whole value,
+    # so a model id naming just the basename or just the account still hits the deny list (F1
+    # continued: PRRT_kwDOWSLb787I5ADm).
+    ($repos | .[] | if type=="object" then ((.github // "") | select(length>0) | splits("/")) else empty end),
+    ($repos | .[] | if type=="object" then ((.gitlab // "") | select(length>0) | splits("/")) else empty end),
+    ($repos | .[] | if type=="object" then ((.project // "") | select(length>0) | splits("/")) else empty end),
     ((.linear // {} | if type=="object" then . else {} end)) as $lin |
     ($lin.workspace // empty),
     (($lin.teams // [] | if type=="array" then . else [] end)[]?),
