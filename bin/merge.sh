@@ -582,14 +582,21 @@ queue_refresh_tick() {
     [ "$state" = conflict ] && fail "merge conflicts with $BASE_BRANCH, remediation needed" 4
   fi
 }
-# mq_wake_gap: run the one gap check; when it fires, reset the refresh timer, push the deadline out so the grace
-# window plus one worst case round always fits before it (230 seconds with the defaults: 60 + 150 + 20), and log the
-# wake once. Returns 0 on a gap. The deadline only moves here, on a newly detected own gap, never on a later round of
-# the same grace window, so a waiter that merely sees the shared marker from a peer's gap never extends its own
-# deadline. A waiter whose own refreshes are always slow arms at most FACTORY_MERGE_QUEUE_MAX_WAKE_WINDOWS windows in
-# a row (default 3), after which mq_wake_check returns 1 and the waiter resumes the normal path.
+# mq_wake_gap [RESET]: run the one gap check; when it fires, reset the refresh timer, push the deadline out so the
+# grace window plus one worst case round always fits before it (230 seconds with the defaults: 60 + 150 + 20), and
+# log the wake once. Returns 0 on a gap. The deadline only moves here, on a newly detected own gap, never on a later
+# round of the same grace window, so a waiter that merely sees the shared marker from a peer's gap never extends its
+# own deadline. A waiter whose own refreshes are always slow arms at most FACTORY_MERGE_QUEUE_MAX_WAKE_WINDOWS windows
+# in a row (default 3), after which mq_wake_check returns 1 and the waiter resumes the normal path. RESET (passed
+# through to mq_wake_check, default 1) must be 0 at every call in the wait loop except the last one right before the
+# deadline test: that is the only call made after this round's own refresh has had the chance to run, so it is the
+# only one allowed to clear a reached cap back to 0 on a gap free round; every earlier call in the same round, and
+# every call inside take_queue_lock, passes 0 so a quiet moment before this round's own (possibly slow) refresh runs
+# cannot clear a cap reached on an earlier round and let the pattern hold off a lock attempt all over again, whatever
+# MQ_REFRESH_SEC is and however many peers are waiting.
 mq_wake_gap() {
-  if mq_wake_check "$K" "$PR"; then
+  local reset=${1:-1}
+  if mq_wake_check "$K" "$PR" "$reset"; then
     MQ_LAST_REFRESH=0
     local room
     room=$(( $(now_epoch) + $(mq_wake_grace_seconds) + $(mq_gap_seconds) + 20 ))
@@ -603,14 +610,14 @@ mq_wake_gap() {
 # before it holds this waiter off, then check once more right after acquisition; a grace window or gap seen after taking
 # it releases our own lock and leaves this waiter waiting. In grace this neither logs a wake nor rewrites or re-arms the
 # marker, so windows cannot chain. Keeps HAVE_Q set while the lock is held. Returns 0 with the lock held, 2 when held
-# off by a gap or grace and 1 when another process holds it.
+# off by a gap or grace and 1 when another process holds it. Both gap checks pass RESET 0: see mq_wake_gap.
 take_queue_lock() {
-  if mq_in_grace || mq_wake_gap; then
+  if mq_in_grace || mq_wake_gap 0; then
     return 2
   fi
   "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 90 || return 1
   HAVE_Q=1
-  if mq_in_grace || mq_wake_gap; then
+  if mq_in_grace || mq_wake_gap 0; then
     "$B/lock.sh" release merge-queue "$QUEUE_LOCK_OWNER" >/dev/null 2>&1 || true
     HAVE_Q=0
     return 2
@@ -620,13 +627,13 @@ take_queue_lock() {
 while :; do
   refresh_locks
   "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
-  mq_wake_gap || true
+  mq_wake_gap 0 || true
   mq_touch "$K" "$PR" 2>/dev/null || true
   if mq_in_grace; then
     # After a sleep or a long stall, hold the order for one waiting round so sleeping peers can refresh before we prune
     # them or take the lone waiter fast path. A conflict found by the refresh still leaves at once with exit 4.
     queue_refresh_tick
-  elif mq_wake_gap; then
+  elif mq_wake_gap 0; then
     # A gap found right before the prune skips the prune and every lock attempt in this round.
     queue_refresh_tick
   else
@@ -649,6 +656,8 @@ while :; do
   fi
   # Check once more right before the deadline test, so a sleep that fell inside this round's refresh is still
   # noticed and extends the deadline whatever branch the round took (a fresh peer marker or mq_next picking a peer).
+  # This is the one call in the loop left at the default RESET 1: it runs after this round's own refresh, if any, so
+  # a gap free result here is the round's true outcome and may clear a cap reached on an earlier round.
   mq_wake_gap || true
   [ "$(now_epoch)" -ge "$end" ] && fail "merge queue wait timeout"
   sleep 20

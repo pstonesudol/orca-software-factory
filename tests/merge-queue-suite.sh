@@ -1101,6 +1101,46 @@ ok "always slow refreshes: the waiter reaches DRY_MERGE instead of timing out" "
 ok "always slow refreshes: the wake is logged at most three times" "[ \"$wakes\" -ge 1 ] && [ \"$wakes\" -le 3 ]"
 ok "always slow refreshes: both locks and the own entry are gone" "[ ! -d '$SF/state/locks/merge-queue' ] && [ ! -d '$SF/state/locks/pr-test-app-5' ] && [ ! -e '$SF/state/merge-queue/test-app-5.json' ]"
 
+for sec in 60 20; do
+echo "--- integration: always slow refreshes with a live waiting peer still reach a real lock attempt after the cap (MQ_REFRESH_SEC=$sec) (F2)"
+reset_state
+claim_at ENG-1 review
+jq '.awaitingSince="2026-01-01T00:00:00Z"' "$SF/state/claims/test-app/ENG-1/state.json" > "$T/c" && mv "$T/c" "$SF/state/claims/test-app/ENG-1/state.json"
+live_other_entry test-app-4 4 "2026-01-01T00:00:05Z" pass clean waiting
+mkdir -p "$SF/state/merge-queue"
+T0=$(date -u +%s)
+printf '%s\n' "$T0" > "$T/fake-clock"
+printf '%s\n' "$(wake_iso "$T0")" > "$SF/state/merge-queue/wake"
+rm -f "$T/slow-count-f2-$sec"
+cat > "$T/hook-slow-f2-$sec" <<EOS
+#!/bin/bash
+case "\$*" in
+  *statusCheckRollup*)
+    n=\$(cat "$T/slow-count-f2-$sec" 2>/dev/null || echo 0)
+    n=\$((n+1))
+    printf '%s\n' "\$n" > "$T/slow-count-f2-$sec"
+    newclock=\$(( $T0 + 200 * n ))
+    printf '%s\n' "\$newclock" > "$T/fake-clock"
+    iso=\$(/bin/date -u -r "\$newclock" +%FT%TZ 2>/dev/null || /bin/date -u -d "@\$newclock" +%FT%TZ)
+    jq --arg now "\$iso" '.updatedAt=\$now' "$SF/state/merge-queue/test-app-4.json" > "$T/f2-peer-$sec.tmp" 2>/dev/null && mv "$T/f2-peer-$sec.tmp" "$SF/state/merge-queue/test-app-4.json"
+    ;;
+esac
+EOS
+chmod +x "$T/hook-slow-f2-$sec"
+cat > "$T/hook-sleep-f2-$sec" <<EOS
+#!/bin/bash
+now=\$(cat "$T/fake-clock")
+printf '%s\n' "\$((now + 20))" > "$T/fake-clock"
+EOS
+chmod +x "$T/hook-sleep-f2-$sec"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
+rc=$(PATH="$T/fakebin:$PATH" FAKE_CLOCK_FILE="$T/fake-clock" STUB_GH_HOOK="$T/hook-slow-f2-$sec" STUB_SLEEP_HOOK="$T/hook-sleep-f2-$sec" \
+  GH_TRY_FAST=1 DRY_MERGE=1 FACTORY_MERGE_QUEUE_WAIT_MINUTES=10 MQ_REFRESH_SEC=$sec \
+  "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?)
+ok "always slow refreshes with a live peer (MQ_REFRESH_SEC=$sec): the waiter reaches DRY_MERGE instead of timing out" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && ! grep -q 'merge queue wait timeout' '$T/out'"
+ok "always slow refreshes with a live peer (MQ_REFRESH_SEC=$sec): both locks and the own entry are gone" "[ ! -d '$SF/state/locks/merge-queue' ] && [ ! -d '$SF/state/locks/pr-test-app-5' ] && [ ! -e '$SF/state/merge-queue/test-app-5.json' ]"
+done
+
 echo "--- integration: a 24000 second refresh jump with a fresh peer marker still reaches DRY_MERGE"
 reset_state
 claim_at ENG-1 review
