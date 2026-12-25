@@ -560,6 +560,7 @@ else
         or test("^rechecking automated reviews, rerunning merge for PR [0-9]+"; "i")
         or test("^review wait window passed, rerunning merge for PR [0-9]+ \\(park on timeout, no release\\)$"; "i")
         or test("^late bot reply ignored: "; "i")
+        or test("^resumed: handed back by the owner \\(needs-human removed\\), attempts reset to 0$"; "i")
         or test("^restored .+ after an earlier failed add$"; "i")
         or test("^TRIAGE: PROCEED\\b"; "i")
         or test("^bot review APPROVED\\b"; "i")

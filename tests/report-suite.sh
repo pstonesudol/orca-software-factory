@@ -332,6 +332,7 @@ ord_lines=(
   "fix|fix worker started for PR 12 (round 1 of 2): merge.sh exited NEEDS HUMAN, preMergeStatus tests timed out"
   "triage|TRIAGE: PROCEED. Request error handling and timeout behavior are testable with local checks."
   "review|bot review APPROVED for head abcd123 (claude/model posted on PR 12, 1 non-blocking finding; macOS timeout raised)"
+  "handback|resumed: handed back by the owner (needs-human removed), attempts reset to 0"
 )
 fail_lines=(
   "merge|merge blocked: changes requested by owner"
