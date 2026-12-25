@@ -8,6 +8,81 @@
 # until it releases the lock or the existing stale-lock takeover applies; waiters only try the lock when the order picks
 # them, and the lock refuses them while a fresh holder has it.
 
+# mq_lock_holder: read the holder of the merge-queue lock.
+# Prints one compact JSON object {"issue":"...","pr":N,"pid":N} and returns 0 when the owner parses.
+# Returns 1 when there is no lock directory, or the lock is ownerless and older than the acquisition grace
+# period, which means nobody is merging. Returns 2 when the state cannot be determined: unreadable lock
+# directory, owner missing or unreadable inside the grace window, or an owner that does not match
+# merge-<KEY>-pr<PR>-<PID>. DEV-596 changes this one function when each repository gets its own lock.
+mq_lock_holder() {
+  local d="$SF/state/locks/merge-queue" f owner grace mtime now
+  [ -e "$d" ] || return 1
+  if [ ! -d "$d" ] || [ ! -r "$d" ] || [ ! -x "$d" ]; then return 2; fi
+  grace=${ACQUIRE_GRACE_SEC:-10}
+  [[ "$grace" =~ ^[0-9]+$ ]] || grace=10
+  f="$d/owner.json"
+  if [ -f "$f" ] && [ -r "$f" ]; then
+    owner=$(jq -r 'if type == "object" and has("owner") then
+        (if (.owner | type) == "string" and length > 0 then .owner else "__invalid_owner__" end)
+      else "" end' "$f" 2>/dev/null) || owner=""
+    if [ -n "$owner" ]; then
+      if [[ "$owner" =~ ^merge-([A-Za-z0-9]+-[0-9]+)-pr([0-9]+)-([0-9]+)$ ]]; then
+        jq -cn --arg issue "${BASH_REMATCH[1]}" --arg pr "${BASH_REMATCH[2]}" --arg pid "${BASH_REMATCH[3]}" \
+          '{issue:$issue, pr:($pr|tonumber), pid:($pid|tonumber)}'
+        return 0
+      fi
+      return 2
+    fi
+  fi
+  mtime=$(date -r "$d" +%s 2>/dev/null) || return 2
+  now=$(_mq_now)
+  [[ "$now" =~ ^[0-9]+$ ]] || now=$(date -u +%s)
+  if [ $(( now - mtime )) -lt "$grace" ]; then return 2; fi
+  return 1
+}
+
+# _mq_process_alive PID KEY PR: 0 when PID is alive and its command line contains merge.sh KEY PR
+# followed by a space or the end of the line, 1 when the process is gone or another process owns the PID,
+# and 2 when the process exists but its command line could not be read after one retry. Never prints
+# the command line, because it carries the pull request title.
+_mq_process_alive() {
+  local pid=$1 key=$2 pr=$3 cmd
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 2
+  [[ "$key" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] || return 2
+  [[ "$pr" =~ ^[0-9]+$ ]] || return 2
+  kill -0 "$pid" 2>/dev/null || return 1
+  cmd=$(ps -p "$pid" -o command= 2>/dev/null) || cmd=""
+  if [ -z "$cmd" ]; then
+    cmd=$(ps -p "$pid" -o command= 2>/dev/null) || cmd=""
+    if [ -z "$cmd" ]; then return 2; fi
+  fi
+  case "$cmd" in
+    *"merge.sh $key $pr "*|*"merge.sh $key $pr") return 0;;
+    *) return 1;;
+  esac
+}
+
+# mq_entry_alive ID: 0 when the entry's process is alive and its command line is merge.sh KEY PR,
+# 1 when the process is dead or the PID was reused by another command, 2 when liveness cannot be
+# determined. updatedAt is deliberately not used.
+mq_entry_alive() {
+  local id=$1 f fields pid key pr
+  f=$(_mq_entry_file "$id")
+  [ -f "$f" ] && [ -r "$f" ] || return 2
+  fields=$(jq -r '
+    if type != "object" then error("bad") else
+      [
+        (if (.pid | type) == "number" and (.pid == (.pid | floor)) and (.pid > 0) then (.pid | tostring) else "" end),
+        (if (.key | type) == "string" then .key else "" end),
+        (if (.pr | type) == "number" and (.pr == (.pr | floor)) and (.pr >= 1) then (.pr | tostring) else "" end)
+      ] | @tsv
+    end
+  ' "$f" 2>/dev/null) || return 2
+  IFS=$'\t' read -r pid key pr <<< "$fields"
+  [ -n "$pid" ] && [ -n "$key" ] && [ -n "$pr" ] || return 2
+  _mq_process_alive "$pid" "$key" "$pr"
+}
+
 # mq_dir: print the queue state directory and create it unless FACTORY_READONLY=1.
 mq_dir() {
   local d="$SF/state/merge-queue"
@@ -335,6 +410,7 @@ mq_pass_overs() {
   [[ "$at" =~ ^[0-9]+$ ]] || at=0
   ready=$(jq -r 'if (.readySince|type)=="string" then .readySince else "" end' "$f" 2>/dev/null) || ready=""
   if [ -n "$ready" ]; then ready=$(_mq_norm_time "$ready") || ready=""; fi
+  [ -n "$ready" ] || ready="9999-12-31T23:59:59Z"
   pr=$(jq -r 'if (.pr|type)=="number" then .pr else ((.pr|tostring|tonumber?) // 0) end' "$f" 2>/dev/null) || pr=0
   [[ "$pr" =~ ^[0-9]+$ ]] || pr=0
   [ -f "$tf" ] || { printf '0\n'; return 0; }
@@ -356,45 +432,68 @@ mq_pass_overs() {
   printf '%s\n' "$out"
 }
 
-# mq_next: print the id of the live waiting entry that should try the merge-queue lock next.
-# Order: forced entries first (pass-overs reach merge.queue.maxPassOvers), picked by oldest readySince then lowest PR;
-# otherwise group 1 (tests pass, clean), group 2 (tests pass, behind), group 3 (everything else), and within a group
-# oldest readySince then lowest PR. There is no jump: once a pull request holds the lock, nobody goes ahead of it.
-mq_next() {
-  local dir max_overs entries=() f id overs
-  dir=$(mq_dir)
+# mq_order ID...: print the given entry ids in merge queue line order, one per line.
+# Forced entries first (pass-overs at or above merge.queue.maxPassOvers), by oldest readySince then lowest PR;
+# then the rest by group (1: tests pass and clean, 2: tests pass and behind, 3: everything else), then
+# oldest readySince then lowest PR. Returns non-zero when an entry cannot be read or parsed.
+mq_order() {
+  [ $# -gt 0 ] || return 0
+  local max_overs id f entry entries=()
   max_overs=${MQ_MAX_PASS_OVERS:-}
   if ! [[ "$max_overs" =~ ^[1-9][0-9]*$ ]]; then
     mq_max_pass_overs >/dev/null
     max_overs=${_MQ_MAX_PASS_OVERS_VALUE:-3}
   fi
-  for f in "$dir"/*.json; do
-    [ -e "$f" ] || continue
-    _mq_live "$f" || continue
-    id=${f##*/}
-    id=${id%.json}
-    if jq -e '.status == "waiting"' "$f" >/dev/null 2>&1; then
-      overs=$(mq_pass_overs "$id")
-      entries+=("$(jq -c --arg id "$id" --argjson overs "$overs" '
-        def n: if type=="number" then . else (tostring|tonumber? // 999999999) end;
+  for id in "$@"; do
+    f=$(_mq_entry_file "$id")
+    [ -f "$f" ] && [ -r "$f" ] || return 1
+    entry=$(jq -c --arg id "$id" --argjson overs "$(mq_pass_overs "$id")" '
+      if type != "object" then error("bad entry") else
         . + {
           id: $id,
           _group: (if .testState=="pass" and .mergeState=="clean" then 1
                    elif .testState=="pass" and .mergeState=="behind" then 2
                    else 3 end),
           _passOvers: $overs,
-          _ready: ((if (.readySince|type)=="string" and length>0 then .readySince else "9999-12-31T23:59:59Z" end)),
-          _pr: ((.pr // 999999999) | n)
-        }' "$f" 2>/dev/null)") || continue
-    fi
+          _ready: ((if (.readySince|type)=="string" and (.readySince|test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) then .readySince else "9999-12-31T23:59:59Z" end)),
+          _pr: ((.pr // 999999999) | (if type=="number" then . else (tostring|tonumber? // 999999999) end))
+        }
+      end
+    ' "$f" 2>/dev/null) || return 1
+    entries+=("$entry")
   done
-  [ ${#entries[@]} -gt 0 ] || return 0
   printf '%s\n' "${entries[@]}" | jq -s -r --argjson max "$max_overs" '
     def by_group_age_pr: sort_by([._group, ._ready, ._pr]);
     def by_forced: sort_by([._ready, ._pr]);
     . as $all
-    | ($all | map(select(._passOvers >= $max)) | by_forced | .[0]) as $forced
-    | (($forced // ($all | by_group_age_pr | .[0])) // null) as $chosen
-    | if $chosen == null then empty else $chosen.id end
+    | (($all | map(select(._passOvers >= $max)) | by_forced)
+       + ($all | map(select(._passOvers < $max)) | by_group_age_pr))
+    | .[].id
   '
+}
+
+# mq_next: print the id of the live waiting entry that should try the merge-queue lock next: the first
+# line of mq_order over the live waiting entry ids. There is no jump: once a pull request holds the
+# lock, nobody goes ahead of it until it releases the lock or the existing stale-lock takeover applies.
+mq_next() {
+  local dir f id ids=() ordered first max_overs
+  max_overs=${MQ_MAX_PASS_OVERS:-}
+  if ! [[ "$max_overs" =~ ^[1-9][0-9]*$ ]]; then
+    mq_max_pass_overs >/dev/null
+  fi
+  dir=$(mq_dir)
+  for f in "$dir"/*.json; do
+    [ -e "$f" ] || continue
+    _mq_live "$f" || continue
+    id=${f##*/}
+    id=${id%.json}
+    if jq -e '.status == "waiting"' "$f" >/dev/null 2>&1; then
+      ids+=("$id")
+    fi
+  done
+  [ ${#ids[@]} -gt 0 ] || return 0
+  ordered=$(mq_order "${ids[@]}" 2>/dev/null) || return 0
+  [ -n "$ordered" ] || return 0
+  first=${ordered%%$'\n'*}
+  printf '%s\n' "$first"
 }
