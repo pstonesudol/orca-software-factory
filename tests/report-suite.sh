@@ -135,6 +135,15 @@ ok "recent errors show time, stage and category without raw result text" "grep -
 ok "the output has no em dashes or en dashes" "! grep -q \"\$(printf '\\342\\200\\224')\" '$T/base.md' && ! grep -q \"\$(printf '\\342\\200\\223')\" '$T/base.md'"
 ok "error rows are newest first" "awk '/^\\| 20/{print; exit}' '$T/base.md' | grep -qF '$T4'"
 
+echo "--- live claims: N is not printed between the Claims table header and its rows (layout fix, PR review)"
+CLAIMS_BLOCK=$(awk '/^## Claims$/{f=1;next} /^## /{f=0} f' "$T/base.md")
+CLAIMS_HEADER_LINE=$(printf '%s\n' "$CLAIMS_BLOCK" | grep -n '^| --- | --- | --- | --- |$' | head -n 1 | cut -d: -f1)
+CLAIMS_FIRST_ROW_LINE=$(printf '%s\n' "$CLAIMS_BLOCK" | grep -n '^| [a-z][a-z0-9-]* | \(impl\|idea\) |' | head -n 1 | cut -d: -f1)
+CLAIMS_LAST_ROW_LINE=$(printf '%s\n' "$CLAIMS_BLOCK" | grep -n '^| [a-z][a-z0-9-]* | \(impl\|idea\) |' | tail -n 1 | cut -d: -f1)
+CLAIMS_TOTAL_LINE=$(printf '%s\n' "$CLAIMS_BLOCK" | grep -n '^live claims: ' | head -n 1 | cut -d: -f1)
+ok "the first claim row follows the table header line directly" "[ -n '$CLAIMS_HEADER_LINE' ] && [ -n '$CLAIMS_FIRST_ROW_LINE' ] && [ '$CLAIMS_FIRST_ROW_LINE' -eq \$((CLAIMS_HEADER_LINE + 1)) ]"
+ok "live claims: N is printed after every claim row, never in the middle of the table" "[ -n '$CLAIMS_TOTAL_LINE' ] && [ -n '$CLAIMS_LAST_ROW_LINE' ] && [ '$CLAIMS_TOTAL_LINE' -gt '$CLAIMS_LAST_ROW_LINE' ]"
+
 echo "--- uploads nothing"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.bad"
 rc=0; bash "$REPORT" --sf "$SF" --out "$T/upload.md" > "$T/upload.out" 2>&1 || rc=$?
@@ -693,5 +702,52 @@ rc=0; ( cd "$T/globcwd" && bash "$REPORT" --sf "$SF" --out "$T/globstage.md" > "
 ok "a stages.skip entry holding a glob character does not pick up file names from the current folder" "[ $rc = 0 ] && grep -qx 'stages.skip: <unknown>' '$T/globstage.md' && ! grep -qF 'zzq-leftover' '$T/globstage.md'"
 mv "$T/policy.keep-globstage" "$P" || exit 2
 rm -rf "$T/globcwd"
+
+echo "--- a repository slug, basename and account name are in the private-value set, not only the whole github/gitlab/project value (PR review)"
+cp "$P" "$T/policy.keep-slugparts"
+jq '.repositories["Zed Project"]={"github":"zdacct/zd-made-up-base","slug":"zd-made-up-slug"}' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+cp "$P" "$T/policy.keep-slugparts-base"
+
+jq '.models.developer=["custom/zd-made-up-slug-v1"]' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/slughit.md" > "$T/slughit.out" 2> "$T/slughit.err" || rc=$?
+ok "a repository slug that differs from its key and project name refuses a model id naming it" "[ $rc = 1 ] && grep -qi 'private value' '$T/slughit.err' && [ ! -e '$T/slughit.md' ] && ! grep -qF 'zd-made-up-slug' '$T/slughit.err'"
+cp "$T/policy.keep-slugparts-base" "$P" || exit 2
+
+jq '.models.developer=["custom/zd-made-up-base-v1"]' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/basehit.md" > "$T/basehit.out" 2> "$T/basehit.err" || rc=$?
+ok "a repository basename, the last part of github, refuses a model id naming it even though the whole github value does not match" "[ $rc = 1 ] && grep -qi 'private value' '$T/basehit.err' && [ ! -e '$T/basehit.md' ]"
+cp "$T/policy.keep-slugparts-base" "$P" || exit 2
+
+jq '.models.developer=["custom/zdacct-v1"]' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/accthit.md" > "$T/accthit.out" 2> "$T/accthit.err" || rc=$?
+ok "the account name before the basename in github refuses a model id naming it" "[ $rc = 1 ] && grep -qi 'private value' '$T/accthit.err' && [ ! -e '$T/accthit.md' ]"
+
+mv "$T/policy.keep-slugparts" "$P" || exit 2
+
+echo "--- a STOPPED scoring result and the structured score_failed event are listed as errors, with no reason text copied (PRRT_kwDOWSLb787I5ADq)"
+cp "$SF/logs/factory.jsonl" "$T/log.keep-scorefailed"
+TS1=$(utc_ago 5 M); TS2=$(utc_ago 4 M); TS3=$(utc_ago 3 M)
+{
+  printf '{"time":"%s","stage":"score","result":"STOPPED: scorer killed by SIGTERM for PR 12","event":"score_failed","pr":12,"scorer":null,"reason":"scorer killed by SIGTERM for PR 12"}\n' "$TS1"
+  printf '{"time":"%s","stage":"score","result":"FAILED: no review comment found","event":"score_failed","pr":12,"scorer":"review-quality","reason":"no review comment found"}\n' "$TS2"
+  printf '{"time":"%s","stage":"score","result":"score failure reported for PR 12","event":"score_failure_reported","pr":12}\n' "$TS3"
+} > "$SF/logs/factory.jsonl"
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/scorefailed.md" > "$T/scorefailed.out" 2> "$T/scorefailed.err" || rc=$?
+ok "a STOPPED scoring result is listed as an error under category stop, never the reason text" "[ $rc = 0 ] && grep -q '^| $TS1 | score | stop |\$' '$T/scorefailed.md' && ! grep -qF 'SIGTERM' '$T/scorefailed.md'"
+ok "a structured score_failed FAILED result is listed as an error under a fixed category, never the reason text" "grep -q '^| $TS2 | score | other |\$' '$T/scorefailed.md' && ! grep -qF 'no review comment found' '$T/scorefailed.md'"
+ok "the unrelated score_failure_reported sweep summary still does not count as an error" "! grep -q \"| $TS3 |\" '$T/scorefailed.md'"
+ok "error entries in window counts exactly the two score_failed lines" "grep -q '^error entries in window: 2\$' '$T/scorefailed.md'"
+mv "$T/log.keep-scorefailed" "$SF/logs/factory.jsonl" || exit 2
+
+echo "--- a PR-opened success line is never an error, even when the repository name holds an error word, while a real failure for it still is (PRRT_kwDOWSLb787I5YZr)"
+cp "$SF/logs/factory.jsonl" "$T/log.keep-propened"
+printf '{"time":"%s","stage":"open-pr","result":"PR opened https://github.com/acme/error-tracker/pull/7"}\n' "$(utc_ago 5 M)" > "$SF/logs/factory.jsonl"
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/propenedonly.md" > "$T/propenedonly.out" 2> "$T/propenedonly.err" || rc=$?
+ok "a log with only a PR-opened success line naming a repository with an error word reports 0 errors and lists none" "[ $rc = 0 ] && grep -q '^error entries in window: 0\$' '$T/propenedonly.md' && grep -q '^errors shown: 0\$' '$T/propenedonly.md' && ! grep -q '^| 20' '$T/propenedonly.md'"
+TS4=$(utc_ago 4 M)
+printf '{"time":"%s","stage":"open-pr","result":"PR open FAILED: push rejected for error-tracker"}\n' "$TS4" >> "$SF/logs/factory.jsonl"
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/propenedreal.md" > "$T/propenedreal.out" 2> "$T/propenedreal.err" || rc=$?
+ok "a real failure for the same repository is still listed as an error next to the ignored success line" "[ $rc = 0 ] && grep -q '^| $TS4 | open-pr | other |\$' '$T/propenedreal.md' && grep -q '^error entries in window: 1\$' '$T/propenedreal.md'"
+mv "$T/log.keep-propened" "$SF/logs/factory.jsonl" || exit 2
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
