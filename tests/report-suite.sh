@@ -1,0 +1,246 @@
+#!/bin/bash
+# tests/report-suite.sh [REPO_DIR]
+# Stub test suite for setup/report.sh. Uses a fake HOME, stub gh, orca, docker and sw_vers, a temp install,
+# seeded private values and no network. Exit 0 only if every test passes.
+D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-report-suite.XXXXXX") || exit 2
+. "$(dirname "$0")/portable.sh" || exit 2
+trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/home" "$T/stub" "$T/co" "$T/log"
+export HOME="$T/home"
+REPORT="$D/setup/report.sh"
+SF="$HOME/.orca/software-factory"
+BASE_PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/sbin"
+export PATH="$BASE_PATH"
+export STUB_LOG="$T/log/calls"
+pass=0; fail=0
+ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+
+cat > "$T/stub/gh" <<'EOF'
+#!/bin/bash
+echo "gh $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "--version "*) printf 'gh version 2.99.0 (2026-01-01)\nhttps://github.com/cli/cli/releases/tag/v2.99.0\n'; exit 0;;
+  "auth status") [ "${STUB_NOAUTH:-0}" = 1 ] && exit 1; echo "Logged in"; exit 0;;
+esac
+echo "UNEXPECTED gh $*" >> "$STUB_LOG.bad"; exit 99
+EOF
+cat > "$T/stub/orca" <<'EOF'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+case "$1" in
+  --version) echo "orca version 0.9.1"; exit 0;;
+esac
+echo "UNEXPECTED orca $*" >> "$STUB_LOG.bad"; exit 99
+EOF
+cat > "$T/stub/docker" <<'EOF'
+#!/bin/bash
+echo "Server Version: stub"
+exit 0
+EOF
+cat > "$T/stub/sw_vers" <<'EOF'
+#!/bin/bash
+if [ "$1" = "-productVersion" ]; then echo "14.5"; exit 0; fi
+echo "14.5"
+exit 0
+EOF
+chmod +x "$T/stub/"* || exit 2
+
+# Checkout outside HOME, linked at the private path seeded in the policy.
+git init -q -b main "$T/co" || exit 2
+git -C "$T/co" remote add origin https://github.com/privco/secret-repo-xyz.git || exit 2
+mkdir -p "$HOME/Code"
+ln -s "$T/co" "$HOME/Code/secret-repo-xyz" || exit 2
+
+env PROJECT_NAME="Secret Project Alpha" GITHUB_REPO=privco/secret-repo-xyz TEAM=ZZQ \
+  LINEAR_WORKSPACE=privco-internal-ws CHECKOUT_PATH="$HOME/Code/secret-repo-xyz" \
+  CHECKS_RE='^(secret-check-name)' bash "$D/setup/init.sh" </dev/null > "$T/install.log" 2>&1 || { cat "$T/install.log" >&2; exit 2; }
+P="$SF/intake-policy.json"
+jq '.approvedByUser="2026-01-01"
+  | .merge.approvedByUser="2026-01-01"
+  | .linear.excludedProjects=[]
+  | .linear.excludedTitlePrefixes=["[SECRET-PREFIX]"]
+  | .forbiddenProviders=["none"]
+  | .models |= with_entries(.value=["stub/model-a","stub/model-b"])
+  | .ideas.models |= with_entries(.value=["stub/model-c","stub/model-d"])
+  | .limits.maxConcurrentImplementations=1
+  | .limits.maxHeldClaims=10
+  | .merge.requiredCheckCount=2
+  | .enabled=false
+  | .mode="hybrid"
+  | .prScreenshots="off"
+  | .overlap.enabled=true
+  | .overlap.ignore=["secret/path/one"]
+  | .watch.enabled=false
+  | .ideas.enabled=false
+  | .scoring.enabled=false
+  | .merge.humanApprovalRequired=true
+  | .merge.allowBotMerge=false
+  | .merge.method="squash"
+  | .merge.mode="onApproval"
+  | .stageRouting.codeReviewer="worker"
+  | .stageRouting.botReplyTimeoutMinutes=10
+  | .prComments.noEmDashes=true
+  | .stages.skip=["triage"]
+  | .repositories["Secret Project Alpha"].allowBotMerge=false
+  | .repositories["Secret Project Alpha"].requiredCheckCount=2
+  | .repositories["Secret Project Alpha"].preMergeStatus="ci: macos"
+  | .repositories["Secret Project Alpha"].stages.skip=["spec"]' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+
+mkclaim() { # KEY STAGE KIND EXTRA_JSON
+  mkdir -p "$SF/state/claims/secret-repo-xyz/$1" || exit 2
+  printf '{"issue":"%s","repo":"privco/secret-repo-xyz","stage":"%s","kind":"%s","title":"Secret ticket title","branch":"factory/%s","worktree":"%s/orca/workspaces/secret-repo-xyz/%s-worktree","dispatchId":"secret-dispatch-%s"%s}\n' \
+    "$1" "$2" "$3" "$1" "$HOME" "$1" "$1" "${4:+,$4}" > "$SF/state/claims/secret-repo-xyz/$1/state.json"
+}
+mkclaim ZZQ-11 develop impl '"prUrl":"https://linear.app/privco-internal-ws/issue/ZZQ-11"'
+mkclaim ZZQ-12 qa impl '"onHold":true,"overlapPr":99,"prUrl":"https://linear.app/privco-internal-ws/issue/ZZQ-12"'
+mkclaim ZZQ-13 code-review impl '"onHold":true,"blockerIssue":"ZZQ-99","prUrl":"https://linear.app/privco-internal-ws/issue/ZZQ-13"'
+mkclaim ZZQ-14 open-pr impl '"onHold":true'
+mkclaim ZZQ-15 idea-design idea '"prUrl":"https://linear.app/privco-internal-ws/issue/ZZQ-15"'
+
+T1=$(utc_ago 10 M); T2=$(utc_ago 8 M); T3=$(utc_ago 6 M); T4=$(utc_ago 4 M)
+printf '{"time":"%s","project":"Secret Project Alpha","issue":"ZZQ-11","stage":"develop","result":"worker started stub/model-a dispatch secret-dispatch-11"}\n' "$T1" > "$SF/logs/factory.jsonl"
+printf '{"time":"%s","project":"Secret Project Alpha","issue":"ZZQ-11","stage":"develop","result":"worker start FAILED: Secret ticket title privco/secret-repo-xyz /Users/alice/Code/secret-repo-xyz jane.doe@example.invalid WORKER OUTPUT SECRET SNIPPET"}\n' "$T1" >> "$SF/logs/factory.jsonl"
+printf '{"time":"%s","project":"Secret Project Alpha","issue":"ZZQ-12","stage":"qa","result":"NEEDS HUMAN: merge did not complete for Secret ticket title privco/secret-repo-xyz jane.doe@example.invalid"}\n' "$T2" >> "$SF/logs/factory.jsonl"
+printf '{"time":"%s","project":"Secret Project Alpha","issue":"ZZQ-13","stage":"code-review","result":"model stub/model-b failed to start: Secret ticket title branch factory/ZZQ-13"}\n' "$T3" >> "$SF/logs/factory.jsonl"
+printf '{"time":"%s","project":"Secret Project Alpha","issue":"ZZQ-14","stage":"cleanup","result":"REMOVAL FAILED: workspace /Users/alice/secret WORKER OUTPUT SECRET SNIPPET"}\n' "$T4" >> "$SF/logs/factory.jsonl"
+
+echo "--- report basics and privacy"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.bad"
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/base.md" > "$T/base.out" 2> "$T/base.err" || rc=$?
+ok "report exits 0" "[ $rc = 0 ]"
+ok "report prints the absolute output path" "grep -qxF '$T/base.md' '$T/base.out'"
+ok "report tells the user to read the file before sharing it" "grep -qi 'read.*before sharing' '$T/base.out'"
+ok "the printed path exists" "[ -f '$T/base.md' ]"
+printf '%s\n' "Secret Project Alpha" "privco/secret-repo-xyz" "$HOME/Code/secret-repo-xyz" "ZZQ" "privco-internal-ws" "[SECRET-PREFIX]" "secret/path/one" "^(secret-check-name)" "Secret ticket title" "https://linear.app/privco-internal-ws/issue/ZZQ-11" "jane.doe@example.invalid" "secret-dispatch-" "WORKER OUTPUT SECRET SNIPPET" "/Users/" "$HOME" "$(id -un)" "@example.invalid" "https://" | while IFS= read -r s; do
+  [ -n "$s" ] || continue
+  grep -Fq -- "$s" "$T/base.md" && printf '%s\n' "$s"
+done > "$T/leaks"
+ok "none of the seeded private values, HOME, user name, email or link reaches the report" "[ ! -s '$T/leaks' ]"
+ok "the report names factory version and template commit" "grep -q '^factory version: 0.1.0\$' '$T/base.md' && grep -qE '^factory template commit: [0-9a-f]{40}\$' '$T/base.md'"
+ok "the report names the installed version" "grep -q '^installed version: 0.1.0\$' '$T/base.md'"
+ok "the report names macOS, architecture, orca, gh, jq and bash versions" "grep -q '^macOS: 14.5\$' '$T/base.md' && grep -q '^architecture: ' '$T/base.md' && grep -q '^orca: 0.9.1\$' '$T/base.md' && grep -q '^gh: 2.99.0\$' '$T/base.md' && grep -q '^jq: ' '$T/base.md' && grep -q '^bash: ' '$T/base.md'"
+JQV=$(jq --version | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)*' | head -1)
+ok "the jq version is reduced to its version token" "grep -qxF 'jq: $JQV' '$T/base.md'"
+ok "the gh release URL on the second line is not copied" "grep -qxF 'gh: 2.99.0' '$T/base.md' && ! grep -q 'github.com/cli' '$T/base.md'"
+ok "the report names the doctor mode, exit code and RESULT counts" "grep -q '^doctor mode: offline\$' '$T/base.md' && grep -q '^doctor exit code: 0\$' '$T/base.md' && grep -qE '^RESULT: [0-9]+ passed, [0-9]+ warnings, 0 failed\$' '$T/base.md'"
+ok "the report has per-section doctor counts" "grep -qE '^- 1\\. Tools: [0-9]+ pass, [0-9]+ warn, [0-9]+ fail\$' '$T/base.md' && grep -qE '^- 2\\. Install files: [0-9]+ pass, [0-9]+ warn, [0-9]+ fail\$' '$T/base.md' && grep -qE '^- 3\\. Policy: [0-9]+ pass, [0-9]+ warn, [0-9]+ fail\$' '$T/base.md'"
+ok "a non-allowlisted doctor finding is counted, not copied" "grep -qE '^- [0-9]+ other findings? in 8\\. Bot folders\$' '$T/base.md'"
+ok "the report names the policy switches and limits" "grep -q '^enabled: false\$' '$T/base.md' && grep -q '^mode: hybrid\$' '$T/base.md' && grep -q '^merge.allowBotMerge: false\$' '$T/base.md' && grep -q '^limits.maxConcurrentImplementations: 1\$' '$T/base.md' && grep -q '^limits.maxHeldClaims: 10\$' '$T/base.md' && grep -q '^limits.stageTimeoutMinutes: ' '$T/base.md' && grep -q '^reconciliation.healthEveryMinutes: 60\$' '$T/base.md'"
+ok "the report names the repository count and per-repository allowlisted fields only" "grep -q '^repositories: 1\$' '$T/base.md' && grep -q '^repository 1 forge: github\$' '$T/base.md' && grep -q '^repository 1 allowBotMerge: false\$' '$T/base.md' && grep -q '^repository 1 requiredCheckCount: 2\$' '$T/base.md' && grep -q '^repository 1 preMergeStatus: set\$' '$T/base.md' && grep -q '^repository 1 stages.skip: spec\$' '$T/base.md'"
+ok "stages.skip is emitted with known names" "grep -q '^stages.skip: triage\$' '$T/base.md' && grep -q '^stages.skip count: 1\$' '$T/base.md'"
+ok "models and ideas.models are emitted when safe" "grep -q '^models.developer: stub/model-a, stub/model-b\$' '$T/base.md' && grep -q '^ideas.models.design: stub/model-c, stub/model-d\$' '$T/base.md'"
+ok "the claim table has each seeded stage with active and held counts" "grep -q '^| develop | impl | 1 | 0 |\$' '$T/base.md' && grep -q '^| qa | impl | 0 | 1 |\$' '$T/base.md' && grep -q '^| code-review | impl | 0 | 1 |\$' '$T/base.md' && grep -q '^| open-pr | impl | 0 | 1 |\$' '$T/base.md' && grep -q '^| idea-design | idea | 1 | 0 |\$' '$T/base.md'"
+ok "hold kinds are counted the same way as bin/lib.sh hold_kind" "grep -q '^hold kind overlap-pr: 1\$' '$T/base.md' && grep -q '^hold kind overlap-issue: 0\$' '$T/base.md' && grep -q '^hold kind blocker: 1\$' '$T/base.md' && grep -q '^hold kind owner: 1\$' '$T/base.md'"
+ok "recent errors show time, stage and category without raw result text" "grep -q '^log lines: 5\$' '$T/base.md' && grep -q '^error entries in window: 4\$' '$T/base.md' && grep -q '| $T4 | cleanup | removal-failed |' '$T/base.md' && grep -q '| $T1 | develop | worker-start-failed |' '$T/base.md' && grep -q '| $T2 | qa | merge-blocked |' '$T/base.md' && grep -q '| $T3 | code-review | model-failed |' '$T/base.md'"
+ok "the output has no em dashes or en dashes" "! grep -q \"\$(printf '\\342\\200\\224')\" '$T/base.md' && ! grep -q \"\$(printf '\\342\\200\\223')\" '$T/base.md'"
+ok "error rows are newest first" "awk '/^\\| 20/{print; exit}' '$T/base.md' | grep -qF '$T4'"
+
+echo "--- uploads nothing"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.bad"
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/upload.md" > "$T/upload.out" 2>&1 || rc=$?
+ok "report run for the upload check exits 0" "[ $rc = 0 ]"
+BAD_CALLS=$(grep -vE '^(gh --version|gh auth status|orca --version)$' "$STUB_LOG")
+ok "the stub log holds only version reads and auth status checks" "[ -z '$BAD_CALLS' ] && grep -q '^gh --version\$' '$STUB_LOG' && grep -q '^gh auth status\$' '$STUB_LOG' && grep -q '^orca --version\$' '$STUB_LOG'"
+ok "no gh api, gh issue or orca write call was made and the .bad log is empty" "! grep -qE '^gh (api|issue)|^orca .*(start|send|create|add|set|remove|comment|worktree)' '$STUB_LOG' && [ ! -s '$STUB_LOG.bad' ]"
+ok "the report says it was not uploaded" "grep -q 'not uploaded' '$T/upload.md'"
+
+echo "--- secret refusal"
+cp "$P" "$T/policy.keep"
+jq '.models.developer[0]="sk-NOTAREALKEY0000000000000000"' "$P" > "$T/secret-pol.json" && mv "$T/secret-pol.json" "$P" || exit 2
+mkdir -p "$T/rtmp"; : > "$T/rtmp/before"
+rc=0; TMPDIR="$T/rtmp" bash "$REPORT" --sf "$SF" --out "$T/refused.md" > "$T/refused.out" 2> "$T/refused.err" || rc=$?
+ok "a secret-shaped model id makes report exit 1" "[ $rc = 1 ]"
+ok "the refusal names the section, never the matched text" "grep -qi 'refus' '$T/refused.err' && grep -q \"section 'Policy'\" '$T/refused.err' && ! grep -q 'sk-NOTAREALKEY' '$T/refused.err'"
+ok "no output file and no draft temp file is left behind" "[ ! -e '$T/refused.md' ] && [ -z \"\$(find '$T/rtmp' -name 'factory-report.*' -print)\" ]"
+mv "$T/policy.keep" "$P" || exit 2
+
+echo "--- writes only its own file"
+tree_stat "$HOME" | awk '{print $1}' | sort > "$T/home.before"
+rc=0; bash "$REPORT" --sf "$SF" > "$T/default.out" 2> "$T/default.err" || rc=$?
+DEFAULT_REPORT=$(sed -n '1p' "$T/default.out")
+ok "the default run exits 0 and prints an absolute path under reports/" "[ $rc = 0 ] && case '$DEFAULT_REPORT' in '$SF'/reports/factory-report-*.md) true;; *) false;; esac && [ -f '$DEFAULT_REPORT' ]"
+tree_stat "$HOME" | awk '{print $1}' | sort > "$T/home.after"
+diff -u "$T/home.before" "$T/home.after" | grep '^+' | grep -v '^+++' | sed 's/^+//' | sort > "$T/home.added"
+ok "the only new paths under HOME are the report file and the reports folder" "[ \"\$(cat '$T/home.added')\" = \"\$(printf '%s\\n' './.orca/software-factory/reports' './.orca/software-factory/reports/${DEFAULT_REPORT##*/}' | sort)\" ]"
+
+echo "--- --out"
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/custom-report.md" > "$T/custom.out" 2>&1 || rc=$?
+ok "--out writes to the named path and prints it" "[ $rc = 0 ] && [ -f '$T/custom-report.md' ] && grep -qxF '$T/custom-report.md' '$T/custom.out'"
+BEFORE_SUM=$(shasum "$T/custom-report.md" 2>/dev/null | awk '{print $1}' || cksum "$T/custom-report.md")
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/custom-report.md" > "$T/custom2.out" 2> "$T/custom2.err" || rc=$?
+AFTER_SUM=$(shasum "$T/custom-report.md" 2>/dev/null | awk '{print $1}' || cksum "$T/custom-report.md")
+ok "--out refuses to overwrite an existing file" "[ $rc = 1 ] && grep -qi 'refus' '$T/custom2.err' && [ '$BEFORE_SUM' = '$AFTER_SUM' ]"
+rc1=0; bash "$REPORT" --sf "$SF" > "$T/two1.out" 2>&1 || rc1=$?
+rc2=0; bash "$REPORT" --sf "$SF" > "$T/two2.out" 2>&1 || rc2=$?
+P1=$(sed -n '1p' "$T/two1.out"); P2=$(sed -n '1p' "$T/two2.out")
+ok "two runs in a row write two different files" "[ $rc1 = 0 ] && [ $rc2 = 0 ] && [ -f '$P1' ] && [ -f '$P2' ] && [ '$P1' != '$P2' ]"
+
+echo "--- degraded modes"
+rc=0; bash "$REPORT" --sf "$T/no-such-sf" --out "$T/deg-nosf.md" > "$T/deg-nosf.out" 2>&1 || rc=$?
+ok "no install folder: exit 0 and names the missing parts" "[ $rc = 0 ] && grep -q '^snapshot: missing\$' '$T/deg-nosf.md' && grep -q '^policy: missing\$' '$T/deg-nosf.md' && grep -q '^logs: missing\$' '$T/deg-nosf.md' && grep -q '^claims: missing\$' '$T/deg-nosf.md'"
+ok "the missing install folder message from doctor is allowlisted and copied verbatim" "grep -qF 'install folder does not exist' '$T/deg-nosf.md'"
+ALT="$T/alt-sf"; cp -R "$SF" "$ALT" || exit 2
+rm -rf "$ALT/snapshot"
+rc=0; bash "$REPORT" --sf "$ALT" --out "$T/deg-nosnap.md" > "$T/deg-nosnap.out" 2>&1 || rc=$?
+ok "install without a snapshot: exit 0 and says snapshot missing" "[ $rc = 0 ] && grep -q '^snapshot: missing\$' '$T/deg-nosnap.md' && grep -q '^installed version: missing\$' '$T/deg-nosnap.md'"
+printf '%s\n' '{ not json' > "$ALT/intake-policy.json"
+rc=0; bash "$REPORT" --sf "$ALT" --out "$T/deg-badpol.md" > "$T/deg-badpol.out" 2>&1 || rc=$?
+ok "policy that is not valid JSON: exit 0 and says policy unreadable" "[ $rc = 0 ] && grep -q '^policy: unreadable\$' '$T/deg-badpol.md'"
+rm -f "$ALT/intake-policy.json"
+rc=0; bash "$REPORT" --sf "$ALT" --out "$T/deg-misspol.md" > "$T/deg-misspol.out" 2>&1 || rc=$?
+ok "missing policy: exit 0 and says policy missing" "[ $rc = 0 ] && grep -q '^policy: missing\$' '$T/deg-misspol.md'"
+: > "$ALT/logs/factory.jsonl"
+rc=0; bash "$REPORT" --sf "$ALT" --out "$T/deg-emptylog.md" > "$T/deg-emptylog.out" 2>&1 || rc=$?
+ok "empty factory log: exit 0 and says logs empty" "[ $rc = 0 ] && grep -q '^logs: empty\$' '$T/deg-emptylog.md'"
+rm -f "$ALT/logs/factory.jsonl"
+rc=0; bash "$REPORT" --sf "$ALT" --out "$T/deg-nolog.md" > "$T/deg-nolog.out" 2>&1 || rc=$?
+ok "missing factory log: exit 0 and says logs missing" "[ $rc = 0 ] && grep -q '^logs: missing\$' '$T/deg-nolog.md'"
+rm -rf "$ALT/state/claims"
+rc=0; bash "$REPORT" --sf "$ALT" --out "$T/deg-noclaims.md" > "$T/deg-noclaims.out" 2>&1 || rc=$?
+ok "no claims folder: exit 0 and says claims missing" "[ $rc = 0 ] && grep -q '^claims: missing\$' '$T/deg-noclaims.md'"
+rc=0; STUB_NOAUTH=1 bash "$REPORT" --sf "$SF" --out "$T/deg-noauth.md" > "$T/deg-noauth.out" 2>&1 || rc=$?
+ok "gh signed out: exit 0 and says signed out" "[ $rc = 0 ] && grep -q '^gh sign-in: signed out\$' '$T/deg-noauth.md'"
+system_tools_without_gh "$T/nogh" || exit 2
+[ -x "$T/nogh/jq" ] || ln -s "$(command -v jq)" "$T/nogh/jq"
+rc=0; PATH="$T/nogh" bash "$REPORT" --sf "$SF" --out "$T/deg-nogh.md" > "$T/deg-nogh.out" 2>&1 || rc=$?
+ok "gh absent from PATH: exit 0 and says gh not installed" "[ $rc = 0 ] && grep -q '^gh: not installed\$' '$T/deg-nogh.md' && grep -q '^gh sign-in: not installed\$' '$T/deg-nogh.md'"
+mkdir -p "$T/noorca"
+for p in /usr/bin/* /bin/*; do ln -sf "$p" "$T/noorca/" 2>/dev/null || true; done
+[ /bin -ef /usr/bin ] || true
+rm -f "$T/noorca/orca"
+ln -sf "$T/stub/gh" "$T/noorca/gh"; ln -sf "$T/stub/docker" "$T/noorca/docker"; ln -sf "$T/stub/sw_vers" "$T/noorca/sw_vers"
+[ -x "$T/noorca/jq" ] || ln -sf "$(command -v jq)" "$T/noorca/jq"
+rc=0; PATH="$T/noorca" bash "$REPORT" --sf "$SF" --out "$T/deg-noorca.md" > "$T/deg-noorca.out" 2>&1 || rc=$?
+ok "orca absent from PATH: exit 0 and says orca not installed" "[ $rc = 0 ] && grep -q '^orca: not installed\$' '$T/deg-noorca.md'"
+
+echo "--- no jq hard stop"
+mkdir -p "$T/nojq"
+ln -sf "$(command -v bash)" "$T/nojq/bash"
+ln -sf "$(command -v dirname)" "$T/nojq/dirname"
+rc=0; PATH="$T/nojq" bash "$REPORT" --sf "$SF" --out "$T/nojq.md" > "$T/nojq.out" 2> "$T/nojq.err" || rc=$?
+ok "missing jq: exit 1, clear message and no file" "[ $rc = 1 ] && grep -qi 'jq' '$T/nojq.err' && [ ! -e '$T/nojq.md' ]"
+
+echo "--- placeholders and limits"
+cp "$P" "$T/policy.keep"
+jq '.mode="bogus" | .merge.method="bogus" | .prScreenshots="bogus" | .models.developer=["bad model!"] | .stages.skip=["triage","not-a-stage"]' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/placeholders.md" > "$T/placeholders.out" 2>&1 || rc=$?
+ok "unknown vocabulary and bad model ids become neutral placeholders" "[ $rc = 0 ] && grep -q '^mode: <unknown>\$' '$T/placeholders.md' && grep -q '^merge.method: <unknown>\$' '$T/placeholders.md' && grep -q '^prScreenshots: <unknown>\$' '$T/placeholders.md' && grep -q '^models.developer: <model>\$' '$T/placeholders.md' && grep -q '^stages.skip: triage, <unknown>\$' '$T/placeholders.md'"
+mv "$T/policy.keep" "$P" || exit 2
+cp "$SF/logs/factory.jsonl" "$T/log.keep"
+T0=$(utc_ago 30 M)
+i=1; while [ $i -le 25 ]; do printf '{"time":"%s","stage":"develop","result":"worker start FAILED line %s"}\n' "$T0" "$i" >> "$SF/logs/factory.jsonl"; i=$((i+1)); done
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/many-errors.md" > "$T/many-errors.out" 2>&1 || rc=$?
+ok "more than 20 errors are capped at 20 with the full count shown" "[ $rc = 0 ] && grep -q '^errors shown: 20\$' '$T/many-errors.md' && grep -q '^error entries in window: 29\$' '$T/many-errors.md'"
+mv "$T/log.keep" "$SF/logs/factory.jsonl"
+
+echo "--- doctor allowlist stays in step with setup/doctor.sh"
+awk '/^DOCTOR_STATIC_MESSAGES=\(/{f=1;next} f&&/^\)/{exit} f' "$REPORT" | sed -nE 's/^  "(.*)"$/\1/p' > "$T/allowlist"
+ok "the allowlist is non-empty" "[ -s '$T/allowlist' ]"
+MISSING_MSG=""
+while IFS= read -r m; do
+  [ -n "$m" ] || continue
+  grep -Fq -- "$m" "$D/setup/doctor.sh" || MISSING_MSG="$MISSING_MSG [$m]"
+done < "$T/allowlist"
+ok "every allowlisted doctor message appears literally in setup/doctor.sh" "[ -z '$MISSING_MSG' ]"
+
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
