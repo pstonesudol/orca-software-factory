@@ -314,6 +314,7 @@ POL_LABELS=$(jq -r '[
   .ideas.labels.approveSplit,
   .ideas.labels.approveProject,
   .ideas.labels.childPlanLabel,
+  .ideas.labels.needsRevision,
   .watch.label
 ] | map(select(type == "string" and length > 0)) | unique[]' "$D/policy/intake-policy.example.json")
 README_LABELS=$(awk '/^## Labels$/{f=1;next} f&&/^## /{exit} f' "$D/README.md" | sed -nE 's/^\| `([^`]+)` \|.*/\1/p')
