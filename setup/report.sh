@@ -692,10 +692,12 @@ else
   else
     emit claims ok
     printf '%s\n' "| stage | kind | active | held |" "| --- | --- | --- | --- |" >> "$DRAFT"
-    h_overlap_pr=0; h_overlap_issue=0; h_blocker=0; h_owner=0
+    h_overlap_pr=0; h_overlap_issue=0; h_blocker=0; h_owner=0; claim_total_val=0
+    # TOTAL is deferred to after every ROW line instead of emitted as soon as it is read, so
+    # "live claims: N" never lands between the table header and its first row (layout fix).
     while IFS=$'\t' read -r tag a b c d; do
       case "$tag" in
-        TOTAL) emit claim_total "$a";;
+        TOTAL) claim_total_val="$a";;
         ROW) emit claim_row "$a $b $c $d";;
         HOLD)
           case "$a" in
@@ -706,6 +708,7 @@ else
           esac;;
       esac
     done <<< "$CLAIM_OUT"
+    emit claim_total "$claim_total_val"
     emit hold_count "overlap-pr $h_overlap_pr"
     emit hold_count "overlap-issue $h_overlap_issue"
     emit hold_count "blocker $h_blocker"
