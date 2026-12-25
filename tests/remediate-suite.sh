@@ -1092,7 +1092,7 @@ rm -f "$STUB_LINEAR_LABELS_FILE"
 prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_FAIL=1 run)
 ok "exits 0 and starts nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
-ok "the unreadable labels skip is reported" "grep -q 'skip ENG-1 PR 5: could not read the Linear labels of ENG-1' '$T/log/out'"
+ok "the unreadable labels skip is reported" "grep -q 'skip ENG-1 PR 5: could not read the Linear labels or state of ENG-1' '$T/log/out'"
 ok "the claim is byte-for-byte unchanged" "cmp -s '$F' '$T/claim.before'"
 
 echo "--- 36: a pending owner comment with the label removed is a hand-back: fields clear and no late comment is sent"
@@ -1294,7 +1294,7 @@ for shape in missing null string object parse; do
   prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
   rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_RAW="$RAW_JSON" run)
   ok "unreadable labels ($shape): skip without starting or notifying" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'linear comment add' '$STUB_LOG' && ! grep -q 'linear label add' '$STUB_LOG'"
-  ok "unreadable labels ($shape): reported as unreadable and claim unchanged" "grep -q 'could not read the Linear labels of ENG-1' '$T/log/out' && cmp -s '$F' '$T/claim.before'"
+  ok "unreadable labels ($shape): reported as unreadable and claim unchanged" "grep -q 'could not read the Linear labels or state of ENG-1' '$T/log/out' && cmp -s '$F' '$T/claim.before'"
 done
 
 echo "--- 48: a fresh review, a cleared stale approval and the owner approving the current head complete the stale record"
@@ -1343,6 +1343,21 @@ for st in Done Canceled; do
   ok "$st handed-back ticket exits 0, starts no worker and changes no claim field" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && cmp -s '$F' '$T/claim.before'"
   ok "$st handed-back ticket reports the finished ticket and writes no Linear status or owner notification" "grep -q 'ticket is $st, leaving the claim for cleanup/finish' '$T/log/out' && ! grep -q 'orca linear status set' '$STUB_LOG' && ! grep -q 'orca linear label' '$STUB_LOG' && ! grep -q 'orca linear comment' '$STUB_LOG'"
 done
+
+echo "--- 50b: handback_check fails closed when an owner ask's ticket state is missing or null"
+claim released 2
+jq '.ownerAskedAt="2020-01-01T00:00:00Z" | .ownerAskBlocker="1 unresolved review thread(s)" | .ownerAskLabelPending=false | .ownerAskCommentPending=false | .factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+cp "$F" "$T/claim.before"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_STATE_MISSING=1 run)
+ok "a null ticket state exits 0, starts no worker and leaves the claim unchanged" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && cmp -s '$F' '$T/claim.before'"
+ok "the null-state skip is reported with a true message, not labels alone" "grep -q 'skip ENG-1 PR 5: could not read the Linear labels or state of ENG-1' '$T/log/out'"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_LINEAR_STATE_MISSING=1 run_dry)
+ok "the same null-state skip holds under --dry and changes nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && cmp -s '$F' '$T/claim.before'"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "once the ticket state is readable again the hand-back starts one fix worker as round 1" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==1 and (has(\"ownerAskedAt\")|not)' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
 echo "--- 51: a fix start at the review round limit exits 6, parks the claim and charges no attempt"
 claim released 0

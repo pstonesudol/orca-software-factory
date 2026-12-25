@@ -5,7 +5,7 @@ This installs the template into `~/.orca/software-factory/` for one project. Not
 ## 1. Prerequisites
 
 - macOS (the only platform it was used on), with `bash`, `jq`, `git`.
-- [Orca](https://github.com/stablyai/orca) installed and signed in, with the `orca` CLI on your PATH and the OpenCode harness working (`opencode models` lists the OpenCode model ids you plan to use; a `claude/<model>` policy entry runs in Claude Code instead).
+- [Orca](https://github.com/stablyai/orca) installed and signed in, with the `orca` CLI on your PATH and the OpenCode harness working (`opencode models` lists your OpenCode ids; check `claude/<model>` entries against the Claude Code models Orca offers). `bin/run.sh` decides per policy entry: an entry written as `claude/<model>` starts in Claude Code with `--agent claude --model <model>` (the `claude/` prefix stripped), and every other entry starts through OpenCode with `--agent opencode --model <id>`.
 - `gh` signed in as an account with push and PR rights on your repository (`gh auth login`, done by you).
 - Linear connected to Orca (`orca linear` works) and a Linear team and project for the tickets.
 - A local checkout of your repository, added to Orca as a repo, with dependencies installed once.
@@ -26,7 +26,7 @@ Then run it without `--dry-run`. If you leave a value out and run in a terminal,
 
 The installer takes six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, `CHECKOUT_PATH`, `LINEAR_WORKSPACE`, `CHECKS_RE`) and two optional values: `PROJECT_SLUG` (lowercase name used in file names, defaults to the repo name) and `FACTORY_LEAD_BOT_ID` (the Orca bot id of the Factory Lead, filled into the Architect template; see section 5).
 
-- `CHECKS_RE` is required. It is the regex of the CI check names the merge queue waits for, and every matching check must be SUCCESS before a merge, so do not match optional or skippable checks. List your check names with `gh pr checks <a recent PR number>`. Also set `merge.requiredCheckCount` in the policy to how many matching checks must exist.
+- `CHECKS_RE` is required. It is the regex of the CI check names the merge queue waits for, and every matching check must be SUCCESS before a merge, so do not match optional or skippable checks. List your check names with `gh pr checks <a recent PR number>`. Set `requiredCheckCount` in the repository block to how many matching checks must exist; it overrides the global `merge.requiredCheckCount`, and the fallback when neither is set is 2.
 - The installer will not overwrite an existing `intake-policy.json`. Use `--force` to replace an install; old files are moved to `backups/init-<timestamp>/`.
 - It never touches your Orca bot folders. Rendered SOUL.md files are in `~/.orca/software-factory/bots-rendered/`.
 
@@ -52,7 +52,13 @@ This command and the installed factory are both 0.1.0.
 
 If an older factory is installed without `snapshot/manifest.json`, `orca-factory version` reports the installed version as unknown and describes the recovery path: save `intake-policy.json`, then run `orca-factory install --force`, which moves old files into `backups/init-<timestamp>/` and writes a fresh snapshot.
 
-Install the `orca-factory` command with Homebrew in one command:
+Run the command as `setup/orca-factory.sh` from this clone, or make a symlink of your own:
+
+```bash
+ln -s "$PWD/setup/orca-factory.sh" /usr/local/bin/orca-factory
+```
+
+The Homebrew formula is not available yet: DEV-579 publishes the `pstonesudol/homebrew-tap` tap repository separately. Once that lands, install the `orca-factory` command with Homebrew in one command:
 
 ```bash
 brew install pstonesudol/tap/orca-factory
@@ -60,13 +66,7 @@ brew install pstonesudol/tap/orca-factory
 
 The full tap name taps and trusts that one formula. Homebrew 6.0.0 and later require trust for third party taps, and a short name install such as `brew install orca-factory` does not grant it.
 
-The tap repository is published separately. Until then, run the command as `setup/orca-factory.sh` from this clone, or make a symlink of your own:
-
-```bash
-ln -s "$PWD/setup/orca-factory.sh" /usr/local/bin/orca-factory
-```
-
-The formula installs `jq` and `gh` and links the `orca-factory` command only. `brew install` and `brew upgrade` never change `~/.orca/software-factory`; only `orca-factory install` and `orca-factory upgrade` do.
+The formula installs `jq` and `gh` and links the `orca-factory` command only. `brew install` and `brew upgrade` never change `~/.orca/software-factory`; only `orca-factory install`, `orca-factory add-repo`, `orca-factory upgrade` and `orca-factory update` do.
 
 `setup/init.sh` and `setup/doctor.sh` keep working exactly as before. `orca-factory` only wraps them.
 
@@ -83,7 +83,7 @@ setup/init.sh upgrade
 
 - Run `--dry-run` first. It lists every file that would change and writes nothing.
 - The policy is never changed by `upgrade`. It refuses to run while work is running: an active claim that is not parked, a parked claim with a live worker, or a held `merge-queue`, `e2e` or per-PR lock. A claim that is on hold or awaiting approval with no live worker does not block an upgrade. Use `orca-factory update` to pause intake, wait for work to drain, upgrade and resume in one command.
-- `orca-factory update --dry-run` shows what it would wait for and what the upgrade would change, and writes nothing. `orca-factory update` pauses intake with an owner, reason and expiry in `state/intake-pause.json` (never by changing `enabled`), waits for running work up to `--timeout-minutes` (120 by default), takes the `install` lock and checks for running work again, backs up every file the upgrade will change, runs `setup/init.sh upgrade`, runs `setup/doctor.sh`, and clears its own pause on exit, interruption or failure. An expired pause clears itself on the next read, and a pause owned by somebody else is never cleared or overwritten. A failed upgrade restores the backup and prints the restore command; a doctor FAIL exits nonzero without rolling back. The command refuses without a terminal or `--yes`, and `--reason`, `--poll-seconds` and `--offline` are available. On the first upgrade from an install that predates `bin/intake-pause.sh`, the old gates ignore the pause, so new claims can still start and extend the wait; the install lock is rechecked before the upgrade, so replacing files still waits for that running work.
+- `orca-factory update --dry-run` shows what it would wait for and what the upgrade would change, and writes nothing. `orca-factory update` pauses intake with an owner, reason and expiry in `state/intake-pause.json` (never by changing `enabled`), waits for running work up to `--timeout-minutes` (120 by default), takes the `install` lock and checks for running work again, backs up every file the upgrade will change, runs `setup/init.sh upgrade`, runs `setup/doctor.sh`, and clears its own pause on exit, interruption or failure. An expired pause clears itself on the next read, and a pause owned by somebody else is never cleared or overwritten. A failed upgrade restores the backup and prints the restore command; a doctor FAIL exits nonzero without rolling back. The command refuses without a terminal or `--yes`, and `--timeout-minutes`, `--reason`, `--poll-seconds` and `--offline` are available. On the first upgrade from an install that predates `bin/intake-pause.sh`, the old gates ignore the pause, so new claims can still start and extend the wait; the install lock is rechecked before the upgrade, so replacing files still waits for that running work.
 - Every file that is replaced is backed up first to `backups/upgrade-<timestamp>/`. Files left unchanged or in conflict are not backed up as replaced.
 - A file whose local edits cannot be merged cleanly is left unchanged and reported as `CONFLICT`; the upgrade exits nonzero and the other clean files still upgrade.
 - The snapshot is updated only for files that were actually upgraded, and `snapshot/manifest.json` is rebuilt with the new checksums, template commit and template `version` next to `templateCommit`. A clean full upgrade advances that recorded `version` to the template's `VERSION` and clears any incomplete upgrade. An upgrade that leaves conflicts keeps the previously recorded `version` and also records the version it was installing as `incompleteVersion`; it reports that the version was not advanced. A later full upgrade that finishes without conflicts records the new `version` and clears `incompleteVersion`. A selected-subset apply through `bin/install-fix.sh` keeps the recorded version fields unchanged. If an installed file already matches the new template (for example the template adopted a local edit), the installed file is left untouched and only its snapshot copy advances so the next upgrade uses the right merge base.
@@ -97,8 +97,10 @@ Open `~/.orca/software-factory/intake-policy.json` and fill the rest by hand:
 
 - `approvedByUser`: the date you approved this policy.
 - `linear.excludedProjects`: projects the factory must never touch.
-- `models.<role>` and `ideas.models`: exact model ids, first choice then failover. Check each OpenCode id against `opencode models`; for a `claude/<model>` entry, which runs in Claude Code with the prefix stripped, check the model id in Claude Code instead. Use full ids, never aliases. Only list providers you are willing to use and pay for.
-- `scoring` (optional, only for `bin/score-pr.sh`): `enabled` (off by default) and `repositories` (each matching a key under `repositories`) are validated now but not yet enforced by any scorer; enforcement is a separate, later change. Map each model family to id substrings, and each family to a judge model from another family. Optionally list the allowed judge model ids in `scoring.judgeModels`; when that list is absent, the values in `scoring.judgeFor` are the allowed judges (or the script defaults when neither `scoring.families` nor `scoring.judgeFor` is set). A judge must be from a different known family than the builder and never from a provider in `forbiddenProviders`; it does not need to be listed in `models.spec-validator`. Until you fill it in, the script refuses to run.
+- `forbiddenProviders`: providers or harnesses the factory must never use. It does not restrict which provider or harness a stage worker uses; `bin/score-pr.sh` refuses a judge from a listed provider, and `setup/validate-policy.sh` warns while it is a placeholder. Removing or narrowing a provider's entry is what allows standalone Claude Code for a role in the policy (see [guide/models.md](../docs/guide/models.md#model-roster)).
+- `models.<role>`, `ideas.models.design` and `ideas.models.criteria`: exact model ids, first choice then failover. Check each OpenCode id against `opencode models`; for a `claude/<model>` entry, which runs in Claude Code with the prefix stripped, check the model id in Claude Code instead. Use full ids, never aliases. Only list providers you are willing to use and pay for.
+- `scoring` (optional, only for `bin/score-pr.sh`): `enabled` (off by default) and `repositories` (each matching a key under `repositories`) are validated now but not yet enforced by any scorer; enforcement is a separate, later change. Map each model family to id substrings in `scoring.families`, and each family to a judge model from another family in `scoring.judgeFor`. Optionally list the allowed judge model ids in `scoring.judgeModels`; when that list is absent, the values in `scoring.judgeFor` are the allowed judges (or the script defaults when neither `scoring.families` nor `scoring.judgeFor` is set). A judge must be from a different known family than the builder and never from a provider in `forbiddenProviders`; it does not need to be listed in `models.spec-validator`. Until you fill it in, the script refuses to run.
+- `merge.approvedByUser`: the date you approved bot merges, only when you set `merge.allowBotMerge` to true.
 - Keep `"enabled": false`, `merge.mode` `onApproval` and `merge.allowBotMerge` false for now.
 
 ## 3b. GitLab repositories
@@ -119,11 +121,11 @@ The installer's wizard only fills in a GitHub repository. For a GitLab one, add 
 }
 ```
 
-`forge` defaults to `github`, so every existing policy is unchanged; set it to `gitlab` only for a GitLab repository. `host` defaults to `gitlab.com`; set it for a self-hosted instance. `project` is the path under that host, nested groups allowed (`group/sub/project`), never the full URL. `glab` must be signed in to that host (`glab auth login --hostname gitlab.example.com`), and `glab auth status` is checked per host, never once for the whole install. `checksRe` and `requiredCheckCount` mean the same as on GitHub: they match job names in the merge request's head pipeline. The GitLab labels `awaiting-merge-approval` and `merge-approved` are created on first use, the same as on GitHub. Set `merge.approval.command` only to a word that is not a GitLab quick action; the install refuses a policy that sets it to `/merge` for a GitLab repository, because that quick action would merge the request by itself.
+`forge` defaults to `github`, so every existing policy is unchanged; set it to `gitlab` only for a GitLab repository. `host` defaults to `gitlab.com`; set it for a self-hosted instance. `project` is the path under that host, nested groups allowed (`group/sub/project`), never the full URL. `glab` must be signed in to that host (`glab auth login --hostname gitlab.example.com`), and `glab auth status` is checked per host, never once for the whole install. `checksRe` and `requiredCheckCount` mean the same as on GitHub: they match job names in the merge request's head pipeline. The GitLab labels `awaiting-merge-approval`, `merge-approved` and `factory-watch` are created on first use, the same as on GitHub. Set `merge.approval.command` only to a word that is not a GitLab quick action; the install refuses a policy that sets it to `/merge` for a GitLab repository, because that quick action would merge the request by itself.
 
 ## 4. Linear labels and GitHub labels
 
-Create in your Linear team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. `docs-only` is an optional label the owner may add to a documentation-only ticket to skip `triage` and `spec`; it is not required by `setup/doctor.sh`. The GitHub PR labels `awaiting-merge-approval` and `merge-approved` are created on first use. See [Labels](../README.md#labels) in the README for what each label means and who adds it.
+Create in your Linear team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. `docs-only` is an optional label the owner may add to a documentation-only ticket to skip `triage` and `spec`; it is not required by `setup/doctor.sh`. The GitHub PR labels `awaiting-merge-approval`, `merge-approved` and `factory-watch` are created on first use. See [Labels](../README.md#labels) in the README for what each label means and who adds it.
 
 For project mode, authorize the Linear MCP connector for Factory Lead in the owner's workspace. Check that it provides `save_project`, `save_milestone`, `save_issue`, `get_issue`, `list_projects`, `list_issues` and `list_milestones`. It acts as the owner. Projects can only be canceled through this connector, not archived or deleted. Without it, project requests stop with `needs-human`.
 
@@ -131,13 +133,13 @@ Enable `ideas.enabled` for the idea sweep. On `spec-ready` choose `approve-split
 
 ## 5. Bots
 
-Create ten Orca bots with the OpenCode harness: Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation and Installer. Copy each rendered `SOUL.md` into its bot folder, and set each bot's model in the Orca UI to the exact id in your policy. See `docs/guide/bot-setup.md`, "Bot setup", for the pitfalls found in practice. Put the Factory Lead's bot id into the Architect SOUL.md where it says `<factory-lead-bot-id>`. Set `FACTORY_LEAD_BOT_ID` at install time only when the id is already known; otherwise, after creating the bots, replace `<factory-lead-bot-id>` by hand in the Architect SOUL.md under `~/.orca/bots/`.
+Create ten Orca bots: Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation and Installer. `bin/run.sh` decides per policy entry: an entry written as `claude/<model>` starts in Claude Code with `--agent claude --model <model>` (the `claude/` prefix stripped), and every other entry starts through OpenCode with `--agent opencode --model <id>`. See [guide/bot-setup.md](../docs/guide/bot-setup.md#bot-setup-one-time-manual) for which agent and model to set on each bot, the mixed-list rule, the commands, and the pitfalls found in practice. Copy each rendered `SOUL.md` from `~/.orca/software-factory/bots-rendered/` into its bot folder under `~/.orca/bots/`, and set each bot's agent and model with the commands in that guide. Put the Factory Lead's bot id into the Architect SOUL.md where it says `<factory-lead-bot-id>`. Set `FACTORY_LEAD_BOT_ID` at install time only when the id is already known; otherwise, after creating the bots, replace `<factory-lead-bot-id>` by hand in the Architect SOUL.md under `~/.orca/bots/`.
 
 The default is that bots never merge, which needs nothing from you. If your global agent instructions also say agents must never merge a pull request, that stays true. Only add a narrow carve-out (see `docs/guide/merge.md`, "Merge mode choices") if you decide to let the factory merge.
 
 ### Installer bot and install approval
 
-The Installer is a maintenance bot, not a pipeline stage. Create its Orca bot from `bots-rendered/installer/SOUL.md` like the others and give it a model in the Orca UI. It installs one merged fix at a time into the live factory from the template checkout at that merged commit with:
+The Installer is a maintenance bot, not a pipeline stage. Create its Orca bot from `~/.orca/software-factory/bots-rendered/installer/SOUL.md` like the others and set its agent and model as in [guide/bot-setup.md](../docs/guide/bot-setup.md#bot-setup-one-time-manual). It installs one merged fix at a time into the live factory from the template checkout at that merged commit with:
 
 ```bash
 bin/install-fix.sh <PR or commit> [TICKET]
@@ -147,16 +149,18 @@ Each install needs the owner's approval on its Linear ticket: the owner adds the
 
 ## 6. Automations
 
-Review `~/.orca/software-factory/prompts/create-automations.sh`, then run its commands from `~/.orca/software-factory/`. The four scheduled sweeps (intake, health, idea, approval) can be created from the CLI. The four event automations (CI failed, review comment, issue created, issue moved) were scoped in the Orca UI, and the exact CLI scope syntax is not verified, so create those in the UI.
+Review `~/.orca/software-factory/prompts/create-automations.sh`, then run its commands from `~/.orca/software-factory/`. The scheduled sweeps (intake, health, idea, approval and the weekly score summary) can be created from the CLI. The four event automations (CI failed, review comment, issue created, issue moved) were scoped in the Orca UI, and the exact CLI scope syntax is not verified, so create those in the UI.
 
 ## 7. Dry runs, then one ticket
 
 1. From `~/.orca/software-factory/`: `bin/watchdog.sh --dry`, `bin/recover.sh --dry`, `bin/approvals.sh --dry`, `bin/release-holds.sh --dry`, `bin/remediate.sh --dry`.
 2. Run each `precheck-*.sh` and read its exit code (0 work exists, 1 nothing to do, 2 broken). Test with a minimal PATH: `env -i HOME=$HOME PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin ./precheck-intake.sh`.
 3. Make a throwaway ticket whose title starts with `[FACTORY E2E TEST]` and list that prefix in `linear.excludedTitlePrefixes`.
-4. Pick one small, self-contained ticket, set `linear.onlyIssues` to it, set `enabled` to true, and watch it through. The PR will wait for you: add the PR label `merge-approved` or comment exactly `/merge` to let it merge.
-5. Clear `onlyIssues` only after that works. Consider `auto` merge mode much later, if ever.
+4. Pick one small, self-contained ticket, set `linear.onlyIssues` to it, set `enabled` to true, and watch it through. With `merge.allowBotMerge` false the factory reports the pull request as ready and you merge it by hand; the `merge-approved` label or `/merge` comment works only once bot merging is switched on (see [guide/merge.md](../docs/guide/merge.md#merge-mode-choices)).
+5. Clear `onlyIssues` only after that works. Consider `auto` merge mode much later, if ever; `auto` also needs `merge.allowBotMerge` true.
 
 ## 8. If something goes wrong
+
+Read [docs/guide/troubleshooting.md](../docs/guide/troubleshooting.md#troubleshooting) for what you see, how to confirm the cause with a read-only command and the safe fix.
 
 Set `"enabled": false` in the policy: every sweep then only reports. Claims live in `state/claims/<KEY>/`; `bin/claimctl.sh` lists and releases them. Logs are in `logs/factory.jsonl`.
