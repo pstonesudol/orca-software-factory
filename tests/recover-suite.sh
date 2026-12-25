@@ -18,7 +18,13 @@ case "$*" in
   "auth status") echo "Logged in"; exit 0;;
   "pr list "*)
     [ "${STUB_PR_LIST_EMPTY:-0}" = 1 ] && { printf '[]\n'; exit 0; }
-    printf '[{"number":5,"state":"open","title":"fix: recover","headSha":"%s"}]\n' "${STUB_PR_HEAD:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"; exit 0;;
+    printf '[{"number":5,"state":"%s","title":"fix: recover","headSha":"%s"}]\n' "${STUB_PR_STATE:-open}" "${STUB_PR_HEAD:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"; exit 0;;
+  *"statusCheckRollup"*)
+    printf '%s\n' "${STUB_CHECKS_JSON:-[]}"; exit 0;;
+  api\ repos/*activity*)
+    printf '%s\n' "${STUB_PUSHED_AT:-}"; exit 0;;
+  "pr view "*)
+    printf '{"state":"%s","headSha":"%s"}\n' "${STUB_PR_STATE:-open}" "${STUB_PR_HEAD:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"; exit 0;;
 esac
 exit 0
 EOF
@@ -30,7 +36,14 @@ case "$1 $2" in
     [ "${STUB_LINEAR_FAIL:-0}" = 1 ] && exit 1
     LBL=$(cat "${STUB_LINEAR_LABELS_FILE:-/dev/null}" 2>/dev/null) || LBL=""
     [ -n "$LBL" ] || LBL='[]'
-    printf '{"result":{"issue":{"identifier":"ENG-1","title":"Recover the claim","description":"A worktree must exist before the dev worker starts.","labels":%s},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}\n' "$LBL";;
+    ST="${STUB_LINEAR_STATE-In Progress}"
+    STATE_JSON=",\"state\":{\"name\":\"$ST\"}"
+    case "${STUB_LINEAR_STATE_MISSING:-0}" in
+      1) STATE_JSON=',"state":null';;
+      missing) STATE_JSON="";;
+    esac
+    printf '{"result":{"issue":{"identifier":"ENG-1","title":"Recover the claim","description":"A worktree must exist before the dev worker starts.","labels":%s%s},"comments":[],"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false},"comments":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}\n' "$LBL" "$STATE_JSON";;
+  "linear status set") echo "Set $4 to ${6:-Done}";;
   "worktree create") mkdir -p "$HOME/orca/workspaces/test-app/eng-1-recovered";;
   "orchestration worker-start") echo '{"ok":true,"result":{"dispatchId":"disp-1"}}';;
 esac
@@ -80,7 +93,7 @@ jq '.skipped=["spec"] | .skipReasons={"spec":"docs-only"} | .stage="spec"' "$SFT
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 "$SFT/bin/recover.sh" --dry > "$T/log/recover-docs-only-dry" 2>&1; rc=$?
 ok "recover --dry advances past the recorded docs-only skip" "[ $rc = 0 ] && grep -q 'WOULD advance ENG-1 past skipped stage spec to dev' '$T/log/recover-docs-only-dry'"
-ok "recover --dry adds no Linear issue read for the recorded skip" "! grep -q '^orca linear issue ' '$STUB_LOG'"
+ok "recover --dry reads the Linear ticket once for the finished-ticket gate" "[ \$(grep -c '^orca linear issue ' '$STUB_LOG') = 1 ]"
 "$SFT/bin/recover.sh" > "$T/log/recover-docs-only" 2>&1; rc=$?
 ok "recover.sh resumes past the skipped docs-only stage" "[ $rc = 0 ] && grep -q 'resumed ENG-1 at dev' '$T/log/recover-docs-only'"
 ok "the resumed claim's stage is dev for the docs-only skip" "jq -e '.stage==\"dev\"' '$SFT/state/claims/test-app/ENG-1/state.json' >/dev/null"
@@ -420,5 +433,191 @@ rm -f "$STUB_LINEAR_LABELS_FILE"
 "$SFT/bin/recover.sh" --dry > "$T/log/recover-handback-dry" 2>&1; rc=$?
 ok "recover --dry prints WOULD resume for the hand-back" "[ $rc = 0 ] && grep -q 'WOULD resume ENG-1: handed back by the owner (needs-human removed)' '$T/log/recover-handback-dry' && ! grep -q 'WOULD release ENG-1' '$T/log/recover-handback-dry'"
 ok "recover --dry leaves the claim byte-for-byte unchanged" "cmp -s '$F' '$T/claim.before'"
+
+echo "--- DEV-616: handback_check fails closed when an owner ask's ticket state is missing or null"
+for shape in 1 missing; do
+  shape_name=null; [ "$shape" = missing ] && shape_name=missing
+  rm -rf "$SFT/state/claims/test-app/ENG-1"
+  "$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+  "$SFT/bin/claimctl.sh" set-stage ENG-1 fix
+  "$SFT/bin/claimctl.sh" set-field ENG-1 attempts 3
+  "$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskedAt "2026-01-02T03:04:05Z"
+  "$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskBlocker "1 unresolved review thread(s)"
+  "$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskLabelPending false
+  "$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskCommentPending false
+  "$SFT/bin/claimctl.sh" set-field ENG-1 factoryReleaseReason "stage review made no progress"
+  F="$SFT/state/claims/test-app/ENG-1/state.json"
+  mkdir -p "$(dirname "$F")/pending-updates"
+  printf '{"attemptsDelta":1,"set":{"probe":"kept"}}\n' > "$(dirname "$F")/pending-updates/update-probe.json"
+  rm -f "$STUB_LINEAR_LABELS_FILE"
+  cp "$F" "$T/handback-missing-$shape.before"
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  STUB_LINEAR_STATE_MISSING="$shape" "$SFT/bin/recover.sh" > "$T/log/recover-handback-missing-$shape" 2>&1; rc=$?
+  ok "$shape_name state: a handed-back owner ask is skipped as unreadable, not resumed" "[ $rc = 0 ] && grep -q 'skip ENG-1: could not read the Linear labels or state of ENG-1' '$T/log/recover-handback-missing-$shape'"
+  ok "$shape_name state: the claim file is byte for byte unchanged" "cmp -s '$F' '$T/handback-missing-$shape.before'"
+  ok "$shape_name state: pending-updates is still there" "[ -f '$(dirname "$F")/pending-updates/update-probe.json' ]"
+  ok "$shape_name state: no worker, label or status change" "! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'orca linear label' '$STUB_LOG' && ! grep -q 'orca linear status set' '$STUB_LOG'"
+
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  STUB_LINEAR_STATE_MISSING="$shape" "$SFT/bin/recover.sh" --dry > "$T/log/recover-handback-missing-$shape-dry" 2>&1; rc=$?
+  ok "$shape_name state --dry: the same unreadable skip" "[ $rc = 0 ] && grep -q 'skip ENG-1: could not read the Linear labels or state of ENG-1' '$T/log/recover-handback-missing-$shape-dry'"
+  ok "$shape_name state --dry: the claim file is byte for byte unchanged" "cmp -s '$F' '$T/handback-missing-$shape.before'"
+  ok "$shape_name state --dry: pending-updates is still there" "[ -f '$(dirname "$F")/pending-updates/update-probe.json' ]"
+  ok "$shape_name state --dry: no worker, label or status change" "! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'orca linear label' '$STUB_LOG' && ! grep -q 'orca linear status set' '$STUB_LOG'"
+done
+
+rm -rf "$(dirname "$F")/pending-updates"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-handback-resolved" 2>&1; rc=$?
+ok "once the ticket state is readable again the hand-back resumes" "[ $rc = 0 ] && grep -q 'resumed: handed back by the owner (needs-human removed), attempts reset to 0' '$SFT/logs/factory.jsonl'"
+ok "the hand-back clears the owner ask fields and resets attempts" "jq -e '.attempts==0 and (has(\"ownerAskedAt\")|not) and (has(\"ownerAskBlocker\")|not) and (has(\"ownerAskLabelPending\")|not) and (has(\"ownerAskCommentPending\")|not) and (has(\"factoryReleaseReason\")|not)' '$F' >/dev/null"
+
+echo "--- DEV-616: recovery leaves a finished ticket alone"
+for st in Done Canceled; do
+  rm -rf "$SFT/state/claims/test-app/ENG-1"
+  "$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+  "$SFT/bin/claimctl.sh" set-stage ENG-1 fix
+  "$SFT/bin/claimctl.sh" set-field ENG-1 attempts 3
+  "$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskedAt "2026-01-02T03:04:05Z"
+  "$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskBlocker "1 unresolved review thread(s)"
+  "$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskLabelPending false
+  "$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskCommentPending false
+  "$SFT/bin/claimctl.sh" set-field ENG-1 factoryReleaseReason "stage review made no progress"
+  F="$SFT/state/claims/test-app/ENG-1/state.json"
+  rm -f "$STUB_LINEAR_LABELS_FILE"
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  STUB_LINEAR_STATE="$st" "$SFT/bin/recover.sh" > "$T/log/recover-finished-$st" 2>&1; rc=$?
+  ok "$st handed-back owner ask at the attempt cap is skipped" "[ $rc = 0 ] && grep -q 'skip ENG-1: ticket is $st, leaving the claim for cleanup/finish' '$T/log/recover-finished-$st'"
+  ok "$st handed-back owner ask starts no worker, label or status change" "! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'orca linear label add' '$STUB_LOG' && ! grep -q 'orca linear status set' '$STUB_LOG'"
+  ok "$st handed-back owner ask writes exactly one log line" "[ \$(wc -l < '$SFT/logs/factory.jsonl' | tr -d ' ') = 1 ] && grep -q 'skip: ticket is $st, leaving the claim for cleanup/finish' '$SFT/logs/factory.jsonl'"
+  ok "$st handed-back owner ask keeps attempts, owner ask and stage" "jq -e '.attempts==3 and .ownerAskedAt==\"2026-01-02T03:04:05Z\" and .stage==\"fix\"' '$F' >/dev/null"
+done
+
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 dev
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+cp "$F" "$T/claim-finished-dev.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_LINEAR_STATE=Done "$SFT/bin/recover.sh" > "$T/log/recover-finished-dev" 2>&1; rc=$?
+ok "a finished ticket with no owner ask is skipped and starts no worker" "[ $rc = 0 ] && grep -q 'skip ENG-1: ticket is Done, leaving the claim for cleanup/finish' '$T/log/recover-finished-dev' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "a finished ticket with no owner ask keeps its claim and makes no Linear write" "! grep -q 'orca linear label' '$STUB_LOG' && ! grep -q 'orca linear status set' '$STUB_LOG' && cmp -s '$F' '$T/claim-finished-dev.before'"
+
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 dev
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+cp "$F" "$T/claim-finished-read.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; GH_TRY_FAST=1 STUB_LINEAR_FAIL=1 "$SFT/bin/recover.sh" > "$T/log/recover-finished-read" 2>&1 || rc=$?
+ok "a failed ticket read exits 0 and prints the state skip" "[ $rc = 0 ] && grep -q 'skip ENG-1: could not read the Linear state of ENG-1' '$T/log/recover-finished-read'"
+ok "a failed ticket read is logged and starts no worker or Linear write" "grep -q 'could not read the Linear state of ENG-1' '$SFT/logs/factory.jsonl' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'orca linear label' '$STUB_LOG' && ! grep -q 'orca linear status set' '$STUB_LOG'"
+ok "a failed ticket read leaves the claim unchanged" "cmp -s '$F' '$T/claim-finished-read.before'"
+
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 merging
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1 || true
+rm -rf "$HOME/orca/workspaces/test-app/eng-1-recovered"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_LINEAR_STATE=Done STUB_PR_STATE=merged GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-finished-merged" 2>&1; rc=$?
+ok "a merged Done ticket is not skipped as finished" "[ $rc = 0 ] && ! grep -q 'leaving the claim for cleanup/finish' '$T/log/recover-finished-merged'"
+ok "a merged Done ticket is still finished by finish.sh" "grep -q 'ENG-1 done' '$T/log/recover-finished-merged' && grep -q '^orca linear status set ENG-1 --to Done' '$STUB_LOG' && jq -e '.stage==\"done\"' '$F' >/dev/null"
+
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 dev
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+cp "$F" "$T/claim-finished-dry.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_LINEAR_STATE=Done "$SFT/bin/recover.sh" --dry > "$T/log/recover-finished-dry" 2>&1; rc=$?
+ok "recover --dry prints the finished-ticket skip and writes no log line" "[ $rc = 0 ] && grep -q 'skip ENG-1: ticket is Done, leaving the claim for cleanup/finish' '$T/log/recover-finished-dry' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+ok "recover --dry leaves the finished ticket claim byte-for-byte unchanged" "cmp -s '$F' '$T/claim-finished-dry.before' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+echo "--- DEV-616: merged exception bypasses the attempt cap"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 merging
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+"$SFT/bin/claimctl.sh" set-field ENG-1 attempts 3
+git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1 || true
+rm -rf "$HOME/orca/workspaces/test-app/eng-1-recovered"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_LINEAR_STATE=Done STUB_PR_STATE=merged GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-merged-cap" 2>&1; rc=$?
+ok "merged Done ticket at the attempt cap is still finished by finish.sh" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/log/recover-merged-cap' && grep -q '^orca linear status set ENG-1 --to Done' '$STUB_LOG'"
+ok "merged Done ticket at the attempt cap adds no label, sets no Todo and posts no recovery comment" "! grep -q 'orca linear label add' '$STUB_LOG' && ! grep -q 'orca linear status set ENG-1 --to Todo' '$STUB_LOG' && ! grep -q 'Factory recovery:' '$STUB_LOG' && ! grep -q 'leaving the claim for cleanup/finish' '$T/log/recover-merged-cap'"
+ok "merged Done ticket at the attempt cap ends done" "jq -e '.stage==\"done\"' '$F' >/dev/null"
+
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 merging
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+"$SFT/bin/claimctl.sh" set-field ENG-1 attempts 3
+cp "$F" "$T/merged-cap-dry.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_LINEAR_STATE=Done STUB_PR_STATE=merged "$SFT/bin/recover.sh" --dry > "$T/log/recover-merged-cap-dry" 2>&1; rc=$?
+ok "merged Done ticket at the attempt cap --dry prints WOULD finish" "[ $rc = 0 ] && grep -q 'WOULD finish ENG-1: PR 5 already merged' '$T/log/recover-merged-cap-dry' && ! grep -q 'WOULD release' '$T/log/recover-merged-cap-dry' && ! grep -q 'leaving the claim for cleanup/finish' '$T/log/recover-merged-cap-dry'"
+ok "merged Done ticket at the attempt cap --dry changes nothing" "cmp -s '$F' '$T/merged-cap-dry.before' && [ ! -s '$SFT/logs/factory.jsonl' ] && ! grep -q 'orca linear label add\|orca linear status set\|orca linear comment add\|^orca orchestration worker-start' '$STUB_LOG'"
+
+echo "--- DEV-616: a missing or null ticket state fails closed"
+for shape in 1 missing; do
+  rm -rf "$SFT/state/claims/test-app/ENG-1"
+  "$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+  "$SFT/bin/claimctl.sh" set-stage ENG-1 dev
+  F="$SFT/state/claims/test-app/ENG-1/state.json"
+  cp "$F" "$T/claim-finished-missing-$shape.before"
+  shape_name=null; [ "$shape" = missing ] && shape_name=missing
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  STUB_LINEAR_STATE_MISSING="$shape" "$SFT/bin/recover.sh" > "$T/log/recover-finished-missing-$shape" 2>&1; rc=$?
+  ok "$shape_name ticket state is skipped and logged" "[ $rc = 0 ] && grep -q 'skip ENG-1: could not read the Linear state of ENG-1' '$T/log/recover-finished-missing-$shape' && [ \$(wc -l < '$SFT/logs/factory.jsonl' | tr -d ' ') = 1 ] && grep -q 'could not read the Linear state of ENG-1, skipping' '$SFT/logs/factory.jsonl'"
+  ok "$shape_name ticket state starts no worker and changes nothing" "! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'orca linear label' '$STUB_LOG' && ! grep -q 'orca linear status set' '$STUB_LOG' && cmp -s '$F' '$T/claim-finished-missing-$shape.before'"
+done
+
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 dev
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+cp "$F" "$T/claim-missing-dry.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_LINEAR_STATE_MISSING=1 "$SFT/bin/recover.sh" --dry > "$T/log/recover-missing-dry" 2>&1; rc=$?
+ok "recover --dry prints the unreadable state skip and writes no log line" "[ $rc = 0 ] && grep -q 'skip ENG-1: could not read the Linear state of ENG-1' '$T/log/recover-missing-dry' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+ok "recover --dry leaves the unreadable state claim byte-for-byte unchanged" "cmp -s '$F' '$T/claim-missing-dry.before' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+echo "--- DEV-616: a Canceled ticket with a merged pull request is still skipped"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 merging
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_LINEAR_STATE=Canceled STUB_PR_STATE=merged GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-canceled-merged" 2>&1; rc=$?
+ok "a Canceled ticket with a merged pull request is skipped as finished" "[ $rc = 0 ] && grep -q 'skip ENG-1: ticket is Canceled, leaving the claim for cleanup/finish' '$T/log/recover-canceled-merged'"
+ok "a Canceled ticket with a merged pull request is not finished by finish.sh" "! grep -q 'ENG-1 done' '$T/log/recover-canceled-merged' && ! grep -q '^orca linear status set ENG-1 --to Done' '$STUB_LOG' && ! grep -q '^orca linear comment add' '$STUB_LOG' && jq -e '.stage==\"merging\"' '$F' >/dev/null"
+ok "a Canceled ticket with a merged pull request logs exactly one skip line" "[ \$(wc -l < '$SFT/logs/factory.jsonl' | tr -d ' ') = 1 ] && grep -q 'skip: ticket is Canceled, leaving the claim for cleanup/finish' '$SFT/logs/factory.jsonl'"
+
+echo "--- DEV-616: a finished ticket writes one log line and leaves the claim alone"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 review
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq '.reviewApproved=true | .reviewPostedHead="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" | .prNumber=5 | .attempts=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+cp "$F" "$T/review-stale-finished.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_LINEAR_STATE=Done "$SFT/bin/recover.sh" > "$T/log/recover-review-stale-finished" 2>&1; rc=$?
+ok "a finished review with a stale approval is skipped and keeps the stale approval text" "[ $rc = 0 ] && grep -q 'stale review approval ignored' '$T/log/recover-review-stale-finished' && grep -q 'skip ENG-1: ticket is Done, leaving the claim for cleanup/finish' '$T/log/recover-review-stale-finished'"
+ok "a finished review with a stale approval logs only the finished-ticket line and changes nothing" "[ \$(wc -l < '$SFT/logs/factory.jsonl' | tr -d ' ') = 1 ] && grep -q 'skip: ticket is Done, leaving the claim for cleanup/finish' '$SFT/logs/factory.jsonl' && ! grep -q 'stale review approval ignored' '$SFT/logs/factory.jsonl' && cmp -s '$F' '$T/review-stale-finished.before' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+echo "--- DEV-616: a finished ticket keeps its CI wait fields"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 dev
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+OLD=$(utc_ago 120 M); NOW_S=$(date -u +%FT%TZ)
+jq --arg o "$OLD" --arg n "$NOW_S" '.stage="dev" | .stageStartedAt=$o | .updatedAt=$o | .startedAt=$o | .heartbeatAt=$n | .prNumber=5 | .attempts=0' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+cp "$F" "$T/claim-ci-finished.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_LINEAR_STATE=Done STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$OLD" GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-ci-finished" 2>&1; rc=$?
+ok "a finished ticket past the age bound is skipped as finished" "[ $rc = 0 ] && grep -q 'skip ENG-1: ticket is Done, leaving the claim for cleanup/finish' '$T/log/recover-ci-finished' && [ \$(wc -l < '$SFT/logs/factory.jsonl' | tr -d ' ') = 1 ]"
+ok "a finished ticket keeps its CI wait fields untouched" "cmp -s '$F' '$T/claim-ci-finished.before' && ! grep -q 'orca linear label' '$STUB_LOG' && ! grep -q 'orca linear status set' '$STUB_LOG' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
