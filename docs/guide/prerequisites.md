@@ -16,7 +16,7 @@ Nothing below acts on real tickets until step 9.
    Add the throwaway ticket prefix to `linear.excludedTitlePrefixes` in step 8.
 5. Create the ten bots (see Bot setup in [guide/bot-setup.md](bot-setup.md)); the installer renders each `SOUL.md` into `bots-rendered/<name>/SOUL.md` with the placeholders already filled.
    Copy each rendered `SOUL.md` into its bot folder under `~/.orca/bots/`; the only installer placeholder left is `<factory-lead-bot-id>` in the Architect SOUL.md unless `FACTORY_LEAD_BOT_ID` was set at install time.
-6. Set each bot's model with the commands in [guide/bot-setup.md](bot-setup.md).
+6. Set each bot's agent and model with the commands in [guide/bot-setup.md](bot-setup.md).
 7. Create the automations from `prompts/` (see `prompts/create-automations.sh`).
 8. Create a throwaway ticket whose title starts with `[FACTORY E2E TEST]`, unassigned, with `agent-ready`.
    List the prefix in `linear.excludedTitlePrefixes` so intake never claims it.
