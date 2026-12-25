@@ -135,7 +135,7 @@ wait_ci() {
 # repositories without it merge exactly as before. Returns 0 pass, 1 needs human (PM_MSG names the reason), 6 API error
 # (including the head moving while waiting, so the next sweep starts over on the new head). Sets PM_HEAD to the head sha
 # the passing status was gated on, so the merge can refuse a different head (exit 6) and pin the merge to it.
-# The wait defaults to preMergeStatusWaitMinutes (180 minutes: a one hour macOS queue plus the 20 minute shard timeout
+# The wait defaults to preMergeStatusWaitMinutes (180 minutes: a one hour macOS queue plus the 40 minute shard timeout
 # and margin). A status that stays pending for half that wait is restarted once by removing and re-adding the label,
 # because a run whose report job failed to post leaves the status pending forever; the total wait still bounds the retry.
 PM_MSG=""
