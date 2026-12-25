@@ -233,6 +233,54 @@ rc=0; bash "$REPORT" --sf "$SF" --out "$T/many-errors.md" > "$T/many-errors.out"
 ok "more than 20 errors are capped at 20 with the full count shown" "[ $rc = 0 ] && grep -q '^errors shown: 20\$' '$T/many-errors.md' && grep -q '^error entries in window: 29\$' '$T/many-errors.md'"
 mv "$T/log.keep" "$SF/logs/factory.jsonl"
 
+echo "--- limits and reconciliation print only known keys as numbers or booleans (F1)"
+cp "$P" "$T/policy.keep-limits"
+jq '.limits.note="Jane.Doe" | .limits["Acme-Corp"]=1 | .reconciliation.owner="ZZQ-77" | .limits.workerSilenceMinutes=true' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/limits.md" > "$T/limits.out" 2> "$T/limits.err" || rc=$?
+ok "an unknown limits or reconciliation key is never printed by name" "[ $rc = 0 ] && ! grep -q '^limits.note' '$T/limits.md' && ! grep -q '^limits.Acme-Corp' '$T/limits.md' && ! grep -q '^reconciliation.owner' '$T/limits.md'"
+ok "the made-up private values under the unknown keys never reach the report" "! grep -qF 'Jane.Doe' '$T/limits.md' && ! grep -qF 'Acme-Corp' '$T/limits.md' && ! grep -qF 'ZZQ-77' '$T/limits.md'"
+ok "the unknown limits and reconciliation keys are only counted, not named" "grep -q '^unknown policy settings: 3\$' '$T/limits.md'"
+ok "a known limits key already set to a free-text value prints <set>, never the text" "grep -q '^limits.hours: <set>\$' '$T/limits.md' && ! grep -qF '24/7' '$T/limits.md'"
+ok "a known limits key set to a boolean is emitted as the boolean" "grep -q '^limits.workerSilenceMinutes: true\$' '$T/limits.md'"
+mv "$T/policy.keep-limits" "$P" || exit 2
+
+echo "--- model roles outside the known vocabulary are not printed by name (F1)"
+cp "$P" "$T/policy.keep-role"
+jq '.models["Secret-Role"]=["stub/model-x"] | .ideas.models["secret-idea-role"]=["stub/model-y"]' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/roles.md" > "$T/roles.out" 2> "$T/roles.err" || rc=$?
+ok "an unknown model role key is never printed by name" "[ $rc = 0 ] && ! grep -q '^models.Secret-Role' '$T/roles.md' && ! grep -q '^ideas.models.secret-idea-role' '$T/roles.md' && ! grep -qF 'stub/model-x' '$T/roles.md' && ! grep -qF 'stub/model-y' '$T/roles.md'"
+ok "known model roles still print normally" "grep -q '^models.developer: stub/model-a, stub/model-b\$' '$T/roles.md'"
+ok "the unknown model roles are only counted" "grep -q '^unknown policy settings: 2\$' '$T/roles.md'"
+mv "$T/policy.keep-role" "$P" || exit 2
+
+echo "--- an unrecognised log stage is shown as other, never by name (F2)"
+cp "$SF/logs/factory.jsonl" "$T/log.keep-stage"
+TBAD=$(utc_ago 3 M)
+printf '{"time":"%s","stage":"ZZQ-77","result":"worker start FAILED"}\n' "$TBAD" > "$SF/logs/factory.jsonl"
+printf '{"time":"%s","stage":"JaneDoe","result":"model stub/model-a failed to start"}\n' "$TBAD" >> "$SF/logs/factory.jsonl"
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/badstage.md" > "$T/badstage.out" 2> "$T/badstage.err" || rc=$?
+ok "a made-up stage outside the known vocabulary is reported as other, never by its own name" "[ $rc = 0 ] && grep -q '| other | worker-start-failed |' '$T/badstage.md' && grep -q '| other | model-failed |' '$T/badstage.md' && ! grep -q 'ZZQ-77' '$T/badstage.md' && ! grep -q 'JaneDoe' '$T/badstage.md'"
+mv "$T/log.keep-stage" "$SF/logs/factory.jsonl" || exit 2
+
+echo "--- only a real UTC timestamp is printed in the error table (F2)"
+cp "$SF/logs/factory.jsonl" "$T/log.keep-time"
+printf '{"time":"made-up-timestamp","stage":"develop","result":"worker start FAILED"}\n' > "$SF/logs/factory.jsonl"
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/badtime.md" > "$T/badtime.out" 2> "$T/badtime.err" || rc=$?
+ok "a result with a made-up time value is shown with an unknown time, never the made-up text" "[ $rc = 0 ] && grep -q '^| <unknown> | develop | worker-start-failed |\$' '$T/badtime.md' && ! grep -q 'made-up-timestamp' '$T/badtime.md'"
+mv "$T/log.keep-time" "$SF/logs/factory.jsonl" || exit 2
+
+echo "--- model ids are compared to a private value as whole parts, not substrings (F4)"
+cp "$P" "$T/policy.keep-modelword"
+jq '.linear.projects=["claude"] | .models.developer=["anthropic/claude-sonnet-5","openai/gpt-5"]' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/modelword.md" > "$T/modelword.out" 2> "$T/modelword.err" || rc=$?
+ok "a project named like a known provider or model family does not refuse the report" "[ $rc = 0 ] && [ -f '$T/modelword.md' ] && grep -q '^models.developer: anthropic/claude-sonnet-5, openai/gpt-5\$' '$T/modelword.md'"
+mv "$T/policy.keep-modelword" "$P" || exit 2
+cp "$P" "$T/policy.keep-modelpart"
+jq '.models.developer=["custom/ZZQ-anything"]' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/modelpart.md" > "$T/modelpart.out" 2> "$T/modelpart.err" || rc=$?
+ok "a private team key that is a whole part of an unknown model id is still refused" "[ $rc = 1 ] && grep -qi 'private value' '$T/modelpart.err' && [ ! -e '$T/modelpart.md' ]"
+mv "$T/policy.keep-modelpart" "$P" || exit 2
+
 echo "--- doctor allowlist stays in step with setup/doctor.sh"
 awk '/^DOCTOR_STATIC_MESSAGES=\(/{f=1;next} f&&/^\)/{exit} f' "$REPORT" | sed -nE 's/^  "(.*)"$/\1/p' > "$T/allowlist"
 ok "the allowlist is non-empty" "[ -s '$T/allowlist' ]"
@@ -242,6 +290,29 @@ while IFS= read -r m; do
   grep -Fq -- "$m" "$D/setup/doctor.sh" || MISSING_MSG="$MISSING_MSG [$m]"
 done < "$T/allowlist"
 ok "every allowlisted doctor message appears literally in setup/doctor.sh" "[ -z '$MISSING_MSG' ]"
+
+echo "--- linear sign-in is reported next to gh sign-in, read only, offline by default (F5)"
+cp "$T/stub/orca" "$T/stub/orca.offline-keep"
+cat > "$T/stub/orca" <<'EOF'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+case "$1" in
+  --version) echo "orca version 0.9.1"; exit 0;;
+esac
+case "$1 $2" in
+  "linear list-issues") [ "${STUB_LINEAR_FAIL:-0}" = 1 ] && exit 1; echo '{"result":{"issues":[]}}'; exit 0;;
+esac
+echo "UNEXPECTED orca $*" >> "$STUB_LOG.bad"; exit 99
+EOF
+chmod +x "$T/stub/orca"
+rc=0; bash "$REPORT" --sf "$SF" --online --out "$T/online-in.md" > "$T/online-in.out" 2> "$T/online-in.err" || rc=$?
+ok "online with Linear reachable: signed in is reported right after gh sign-in" "[ $rc = 0 ] && grep -A1 '^gh sign-in: ' '$T/online-in.md' | grep -qx 'linear sign-in: signed in'"
+rc=0; STUB_LINEAR_FAIL=1 bash "$REPORT" --sf "$SF" --online --out "$T/online-out.md" > "$T/online-out.out" 2> "$T/online-out.err" || rc=$?
+ok "online with Linear unreachable: signed out is reported" "[ $rc = 0 ] && grep -qx 'linear sign-in: signed out' '$T/online-out.md'"
+ok "the online Linear line never names the team, project or workspace" "! grep -qF 'ZZQ' '$T/online-in.md' && ! grep -qF 'Secret Project Alpha' '$T/online-in.md' && ! grep -qF 'privco-internal-ws' '$T/online-in.md'"
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/offline-default.md" > "$T/offline-default.out" 2> "$T/offline-default.err" || rc=$?
+ok "offline (the default, no --online): linear sign-in is not checked" "[ $rc = 0 ] && grep -qx 'linear sign-in: not checked' '$T/offline-default.md'"
+mv "$T/stub/orca.offline-keep" "$T/stub/orca"
 
 echo "--- fixed text in the report does not cause a false refusal"
 cp "$P" "$T/policy.keep-fixed"
@@ -354,6 +425,9 @@ fail_lines=(
   "fix|fix worker fix-14 finished FAILED: push rejected"
   "fix|fix worker started for PR 15 failed to push"
   "watchdog|rechecking automated reviews, rerunning merge for PR 15 failed: merge blocked"
+  "install|upgrade FAILED"
+  "policy|limits invalid"
+  "|worker start FAILED"
 )
 : > "$SF/logs/factory.jsonl"
 i=0
@@ -390,9 +464,10 @@ done
 ok "no ordinary result appears in the error table" "[ -z '$ORD_LEAK' ]"
 ok "planned skips, both sweep summaries, cleanup summary and score report mention do not count" "! grep -q '^| 2026-12-25T00:00:01Z |' '$T/ordinary.md' && ! grep -q '^| 2026-12-25T00:00:02Z |' '$T/ordinary.md' && ! grep -q '^| 2026-12-25T00:00:03Z |' '$T/ordinary.md' && ! grep -q '^| 2026-12-25T00:00:04Z |' '$T/ordinary.md' && ! grep -q '^| 2026-12-25T00:00:05Z |' '$T/ordinary.md' && ! grep -q '^| 2026-12-25T00:00:06Z |' '$T/ordinary.md' && ! grep -q '^| 2026-12-25T00:00:07Z |' '$T/ordinary.md'"
 ok "real failures are still counted with their categories" "grep -q '^| 2026-12-25T00:00:31Z | merge | merge-blocked |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:32Z | develop | worker-start-failed |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:33Z | qa | merge-blocked |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:34Z | code-review | model-failed |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:35Z | cleanup | removal-failed |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:36Z | recover | worker-start-failed |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:37Z | remediate | claim-busy |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:38Z | architect | unreadable-state |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:39Z | watchdog | needs-human |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:40Z | review | stop |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:41Z | review | stage-timeout |\$' '$T/ordinary.md'"
-ok "real failures are listed newest first" "awk '/^\\| 2026-12-25T00:00:/{print; exit}' '$T/ordinary.md' | grep -qF '2026-12-25T00:00:45Z'"
+ok "real failures are listed newest first" "awk '/^\\| 2026-12-25T00:00:/{print; exit}' '$T/ordinary.md' | grep -qF '2026-12-25T00:00:48Z'"
 ok "cleanup summary with failed 0 is ordinary while failed 1 or higher is removal-failed" "! grep -q '^| 2026-12-25T00:00:06Z |' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:42Z | cleanup | removal-failed |\$' '$T/ordinary.md'"
 ok "a finished fix worker with a failed result, a failed start and a failed recheck are counted" "grep -q '^| 2026-12-25T00:00:43Z | fix | other |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:44Z | fix | worker-start-failed |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:45Z | watchdog | merge-blocked |\$' '$T/ordinary.md'"
+ok "a real failure under stage install, policy or with no stage at all is still listed and counted (F3)" "grep -q '^| 2026-12-25T00:00:46Z | other | other |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:47Z | other | unreadable-state |\$' '$T/ordinary.md' && grep -q '^| 2026-12-25T00:00:48Z | other | worker-start-failed |\$' '$T/ordinary.md'"
 mv "$T/log.keep-ordinary" "$SF/logs/factory.jsonl" || exit 2
 
 echo "--- unset settings"
