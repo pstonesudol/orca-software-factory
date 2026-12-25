@@ -598,4 +598,100 @@ ok "--out: refuses to overwrite a file that exists when it writes" "[ $rc = 1 ] 
 ok "no temporary report file is left behind after --out refuses" "[ -z \"\$(find '$T' -maxdepth 1 -name '.factory-report.*' -print)\" ]"
 rm -f "$T/race-out.md" "$T/stub/date"
 
+echo "--- a claim field of the wrong JSON type never aborts the whole claims aggregation (PR review, reproduces on 9a9bba0 with {\"stage\":42})"
+WT_SF="$T/wrongtype-sf"; mkdir -p "$WT_SF/logs"
+mkclaim_raw() { mkdir -p "$WT_SF/state/claims/wt/$1" || exit 2; printf '%s\n' "$2" > "$WT_SF/state/claims/wt/$1/state.json"; }
+mkclaim_raw WT-stage-num          '{"stage":42,"kind":"impl"}'
+mkclaim_raw WT-stage-null         '{"stage":null,"kind":"impl"}'
+mkclaim_raw WT-stage-list         '{"stage":["develop"],"kind":"impl"}'
+mkclaim_raw WT-stage-obj          '{"stage":{"a":1},"kind":"impl"}'
+mkclaim_raw WT-stage-bool         '{"stage":true,"kind":"impl"}'
+mkclaim_raw WT-kind-num           '{"stage":"develop","kind":42}'
+mkclaim_raw WT-kind-null          '{"stage":"develop","kind":null}'
+mkclaim_raw WT-onhold-list        '{"stage":"develop","kind":"impl","onHold":["x"]}'
+mkclaim_raw WT-onhold-obj         '{"stage":"develop","kind":"impl","onHold":{"a":1}}'
+mkclaim_raw WT-overlappr-obj      '{"stage":"develop","kind":"impl","onHold":true,"overlapPr":{"a":1}}'
+mkclaim_raw WT-overlapissue-bool  '{"stage":"develop","kind":"impl","onHold":true,"overlapIssue":true}'
+mkclaim_raw WT-blocker-num        '{"stage":"develop","kind":"impl","onHold":true,"blockerIssue":42}'
+mkclaim_raw WT-repo-list          '{"stage":"develop","kind":"impl","repo":["acme/x"]}'
+mkclaim_raw WT-good-held          '{"stage":"qa","kind":"impl","onHold":true,"overlapPr":5}'
+rc=0; bash "$REPORT" --sf "$WT_SF" --out "$T/wrongtype.md" > "$T/wrongtype.out" 2> "$T/wrongtype.err" || rc=$?
+ok "a wrongly typed field anywhere in a claim record never aborts the aggregation" "[ $rc = 0 ]"
+ok "claims: ok, not unreadable, when every record is at least valid JSON holding an object" "grep -qx 'claims: ok' '$T/wrongtype.md'"
+ok "the one genuinely valid held claim next to all the damaged ones is still counted" "grep -q '^| qa | impl | 0 | 1 |\$' '$T/wrongtype.md'"
+ok "a claim whose stage is not a string is still one live claim, shown as <unknown>, never dropped" "grep -q '^| <unknown> | impl | 5 | 0 |\$' '$T/wrongtype.md'"
+ok "the other damaged records (kind, onHold, overlap, blocker, repo of the wrong type) are still live and counted" "grep -q '^| develop | impl | 5 | 3 |\$' '$T/wrongtype.md'"
+ok "hold kinds still classify correctly from wrongly typed overlap and blocker values" "grep -q '^hold kind overlap-pr: 2\$' '$T/wrongtype.md' && grep -q '^hold kind overlap-issue: 1\$' '$T/wrongtype.md' && grep -q '^hold kind blocker: 1\$' '$T/wrongtype.md'"
+ok "the total live claim count adds every damaged record plus the valid one" "grep -q '^live claims: 14\$' '$T/wrongtype.md'"
+unset -f mkclaim_raw
+
+echo "--- a claim file that is not valid JSON or not an object is counted, never dropped in silence (PR review)"
+rm -rf "$WT_SF/state/claims/wt"
+mkclaim_raw() { mkdir -p "$WT_SF/state/claims/wt/$1" || exit 2; printf '%s\n' "$2" > "$WT_SF/state/claims/wt/$1/state.json"; }
+mkclaim_raw WT-good        '{"stage":"develop","kind":"impl"}'
+mkclaim_raw WT-notjson     'this is not { json at all'
+mkclaim_raw WT-array       '[1,2,3]'
+mkclaim_raw WT-scalar      '"just a string"'
+rc=0; bash "$REPORT" --sf "$WT_SF" --out "$T/brokenclaim.md" > "$T/brokenclaim.out" 2> "$T/brokenclaim.err" || rc=$?
+ok "a claims folder holding broken claim files still exits 0" "[ $rc = 0 ]"
+ok "the valid claim next to three broken files is still counted" "grep -q '^| develop | impl | 1 | 0 |\$' '$T/brokenclaim.md'"
+ok "the broken claim files are counted in a fixed unreadable claims line, not silently dropped" "grep -q '^unreadable claims: 3\$' '$T/brokenclaim.md'"
+unset -f mkclaim_raw
+
+echo "--- a log line of the wrong JSON type, or not JSON at all, never aborts the recent errors section (PR review)"
+WL_SF="$T/wronglog-sf"; mkdir -p "$WL_SF/state/claims" "$WL_SF/logs"
+{
+  printf '{"time":"2026-01-01T00:00:00Z","stage":"develop","result":"worker start FAILED"}\n'
+  printf '{"time":42,"stage":["a"],"result":{"x":1}}\n'
+  printf '{"time":null,"stage":true,"result":5}\n'
+  printf 'this line is not json\n'
+  printf '[1,2,3]\n'
+} > "$WL_SF/logs/factory.jsonl"
+rc=0; bash "$REPORT" --sf "$WL_SF" --out "$T/wronglog.md" > "$T/wronglog.out" 2> "$T/wronglog.err" || rc=$?
+ok "wrongly typed and non-JSON log lines never abort the recent errors section" "[ $rc = 0 ] && grep -qx 'logs: ok' '$T/wronglog.md'"
+ok "the one real error line next to the damaged ones is still shown" "grep -q '| develop | worker-start-failed |\$' '$T/wronglog.md'"
+ok "lines that are not JSON or not an object are counted in a fixed unreadable log lines line" "grep -q '^unreadable log lines: 2\$' '$T/wronglog.md'"
+
+echo "--- a wrongly typed policy block never empties other report lines or switches off the private value gate (PR review)"
+WP_SF="$T/wrongpolicy-sf"; mkdir -p "$WP_SF/logs" "$WP_SF/state/claims/wp/P-1"
+printf '{"stage":"develop","kind":"impl"}\n' > "$WP_SF/state/claims/wp/P-1/state.json"
+cat > "$WP_SF/intake-policy.json" <<'POLEOF'
+{
+  "version": 1,
+  "enabled": true,
+  "repositories": ["a", "b"],
+  "limits": "free text, not an object",
+  "reconciliation": null,
+  "models": ["not", "an", "object"],
+  "linear": {"projects": "free text, not an array"},
+  "overlap": 7,
+  "watch": [1, 2],
+  "ideas": 5,
+  "merge": "bad",
+  "stageRouting": null,
+  "stages": "not an object either"
+}
+POLEOF
+rc=0; bash "$REPORT" --sf "$WP_SF" --out "$T/wrongpolicy.md" > "$T/wrongpolicy.out" 2> "$T/wrongpolicy.err" || rc=$?
+ok "a wrongly typed policy block of any kind never refuses or crashes the report" "[ $rc = 0 ]"
+ok "policy: ok and the scalars that are present still print" "grep -qx 'policy: ok' '$T/wrongpolicy.md' && grep -qx 'version: 1' '$T/wrongpolicy.md' && grep -qx 'enabled: true' '$T/wrongpolicy.md'"
+ok "repositories as a list, not an object, counts zero repositories instead of crashing" "grep -qx 'repositories: 0' '$T/wrongpolicy.md'"
+ok "limits as free text never empties the rest of the policy section" "grep -qx 'linear.projects: 0' '$T/wrongpolicy.md'"
+ok "the other report sections after a wrongly typed policy block still write" "grep -qx '## Claims' '$T/wrongpolicy.md' && grep -q '^| develop | impl | 1 | 0 |\$' '$T/wrongpolicy.md' && grep -qx '## Recent errors' '$T/wrongpolicy.md'"
+
+cp "$WP_SF/intake-policy.json" "$T/wrongpolicy-pol.keep"
+jq '.linear.teams=["Made-Up-Secret-Team-Zed"] | .models={developer:["custom/Made-Up-Secret-Team-Zed-model"]}' "$WP_SF/intake-policy.json" > "$T/wp.tmp" && mv "$T/wp.tmp" "$WP_SF/intake-policy.json" || exit 2
+rc=0; bash "$REPORT" --sf "$WP_SF" --out "$T/wrongpolicy-leak.md" > "$T/wrongpolicy-leak.out" 2> "$T/wrongpolicy-leak.err" || rc=$?
+ok "a made-up private team name is still refused even while repositories, limits, models and overlap are wrongly typed nearby" "[ $rc = 1 ] && grep -qi 'private value' '$T/wrongpolicy-leak.err' && ! grep -qF 'Made-Up-Secret-Team-Zed' '$T/wrongpolicy-leak.err' && [ ! -e '$T/wrongpolicy-leak.md' ]"
+mv "$T/wrongpolicy-pol.keep" "$WP_SF/intake-policy.json" || exit 2
+
+echo "--- a private value with a glob character is never matched against files in the current folder (PR review)"
+cp "$P" "$T/policy.keep-globstage"
+mkdir -p "$T/globcwd"; : > "$T/globcwd/zzq-leftover-one"; : > "$T/globcwd/zzq-leftover-two"
+jq '.stages.skip=["*"]' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+rc=0; ( cd "$T/globcwd" && bash "$REPORT" --sf "$SF" --out "$T/globstage.md" > "$T/globstage.out" 2> "$T/globstage.err" ) || rc=$?
+ok "a stages.skip entry holding a glob character does not pick up file names from the current folder" "[ $rc = 0 ] && grep -qx 'stages.skip: <unknown>' '$T/globstage.md' && ! grep -qF 'zzq-leftover' '$T/globstage.md'"
+mv "$T/policy.keep-globstage" "$P" || exit 2
+rm -rf "$T/globcwd"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
