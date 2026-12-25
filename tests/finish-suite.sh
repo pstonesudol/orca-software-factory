@@ -272,7 +272,7 @@ echo "--- finish backs up uncommitted worktree files before removing the worktre
 set_policy '.scoring.enabled=false'
 git -C "$T/co" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
 git init -q --bare "$T/origin.git"; git -C "$T/co" remote add origin "$T/origin.git"
-export STUB_PR_HEAD="$(git -C "$T/co" rev-parse main)"
+STUB_PR_HEAD=$(git -C "$T/co" rev-parse main); export STUB_PR_HEAD
 WT="$HOME/orca/workspaces/test-app/eng-1-wt"
 rm -rf "$WT" "$SF"/backups/workspace-*
 git -C "$T/co" worktree prune >/dev/null 2>&1
@@ -452,7 +452,7 @@ echo "--- finish_fail comment is idempotent and warns when Linear writes fail"
 WS_F="$HOME/orca/workspaces/test-app/eng-1-fail"
 rm -rf "$WS_F"; git -C "$T/co" worktree prune >/dev/null 2>&1
 git -C "$T/co" worktree add -q --detach "$WS_F" main
-export STUB_PR_HEAD="$(git -C "$T/co" rev-parse main)"
+STUB_PR_HEAD=$(git -C "$T/co" rev-parse main); export STUB_PR_HEAD
 : > "$STUB_COMMENTS"
 run_finish STUB_RM_FAIL=1; rc1=$?
 run_finish STUB_RM_FAIL=1; rc2=$?

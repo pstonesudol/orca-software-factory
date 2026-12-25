@@ -990,7 +990,7 @@ run_cleanup
 ok "workspace with FACTORY_PLAN.md plus another untracked file is still held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-403-planplus: workspace has uncommitted or untracked files$' && [ -d '$WORKSPACES/dev-403-planplus' ] && [ -f '$WORKSPACES/dev-403-planplus/FACTORY_PLAN.md' ] && [ -z \"\$(ls -A '$SF/backups' 2>/dev/null)\" ] && ! printf '%s\n' '$out' | grep -q '^removed '"
 
 dev646_remerged dev-404-idworker DEV-404 || exit 2
-set_claim_worker DEV-404 done disp-404
+set_claim_worker DEV-404 "done" disp-404
 set_worker_show disp-404 "$(worker_show_json working 2026-01-01T00:00:00Z)"
 run_cleanup
 ok "merged-identical with a running worker is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-404-idworker: worker is still running for DEV-404$' && [ -d '$WORKSPACES/dev-404-idworker' ] && git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-404 && ! printf '%s\n' '$out' | grep -q '^removed '"
@@ -1010,7 +1010,7 @@ chmod +x "$SF/bin/backup-worktree.sh"
 ok "merged-identical is kept with a failed backup" "[ $rc = 1 ] && printf '%s\n' '$out' | grep -q '^failed dev-406-idbackupfail: backup failed' && [ -d '$WORKSPACES/dev-406-idbackupfail' ] && git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-406 && grep -q 'REMOVAL FAILED: backup failed' '$SF/logs/factory.jsonl'"
 
 dev646_remerged dev-407-idworkerfail DEV-407 || exit 2
-set_claim_worker DEV-407 done disp-407
+set_claim_worker DEV-407 "done" disp-407
 mkdir -p "$STUB_CTRL/worker-show"
 : > "$STUB_CTRL/worker-show/disp-407.fail"
 run_cleanup
@@ -1029,7 +1029,7 @@ ok "merged-identical with unreadable change request list is held" "[ $rc = 0 ] &
 reset_fixtures
 make_ws dev-410-mdoneworker DEV-410 || exit 2
 HEAD_410=$(git -C "$WORKSPACES/dev-410-mdoneworker" rev-parse HEAD)
-set_claim_worker DEV-410 done disp-410
+set_claim_worker DEV-410 "done" disp-410
 set_pr_merged DEV-410 410 "$HEAD_410"
 set_worker_show disp-410 "$(worker_show_json working 2026-01-01T00:00:00Z)"
 run_cleanup
@@ -1038,7 +1038,7 @@ ok "merged-done still removes with a running worker" "[ $rc = 0 ] && printf '%s\
 reset_fixtures
 make_ws dev-411-mdoneworkerfail DEV-411 || exit 2
 HEAD_411=$(git -C "$WORKSPACES/dev-411-mdoneworkerfail" rev-parse HEAD)
-set_claim_worker DEV-411 done disp-411
+set_claim_worker DEV-411 "done" disp-411
 set_pr_merged DEV-411 411 "$HEAD_411"
 mkdir -p "$STUB_CTRL/worker-show"
 : > "$STUB_CTRL/worker-show/disp-411.fail"
@@ -1337,7 +1337,7 @@ printf '%s\n' '{"result":{"issue":{"identifier":"DEV-381","state":{"name":"In Pr
 FACTORY_PROJECT="Test App" "$SF/bin/claimctl.sh" claim DEV-381 > "$T/claim381.out" 2>&1; claim_rc=$?
 ok "released ticket can be claimed again after removal" "[ $claim_rc = 0 ] && jq -e '.stage==\"claimed\"' '$SF/state/claims/test-app/DEV-381/state.json' >/dev/null"
 : > "$STUB_LOG"
-W_OUT=$(orca worktree create --repo name:test-app --name dev-381-fresh --base-branch origin/main --branch factory/DEV-381 --setup skip --json 2>&1); wrc=$?
+orca worktree create --repo name:test-app --name dev-381-fresh --base-branch origin/main --branch factory/DEV-381 --setup skip --json >/dev/null 2>&1; wrc=$?
 ok "fresh worktree for factory/DEV-381 is created through orca worktree create after branch deletion" "[ $wrc = 0 ] && [ -d '$WORKSPACES/dev-381-fresh' ] && git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-381 && grep -q '^orca worktree create .*--branch factory/DEV-381' '$STUB_LOG' && [ \"\$(git -C '$WORKSPACES/dev-381-fresh' rev-parse --abbrev-ref HEAD)\" = 'factory/DEV-381' ]"
 
 reset_fixtures
@@ -1353,7 +1353,7 @@ printf '%s\n' '{"result":{"issue":{"identifier":"DEV-382","state":{"name":"In Pr
 FACTORY_PROJECT="Test App" "$SF/bin/claimctl.sh" claim DEV-382 > "$T/claim382.out" 2>&1; claim_rc=$?
 ok "released ticket can be claimed again when its old local branch still exists" "[ $claim_rc = 0 ] && jq -e '.stage==\"claimed\"' '$SF/state/claims/test-app/DEV-382/state.json' >/dev/null"
 : > "$STUB_LOG"
-W_OUT=$(orca worktree create --repo name:test-app --name dev-382-fresh --base-branch origin/main --branch factory/DEV-382 --setup skip --json 2>&1); wrc=$?
+orca worktree create --repo name:test-app --name dev-382-fresh --base-branch origin/main --branch factory/DEV-382 --setup skip --json >/dev/null 2>&1; wrc=$?
 ok "fresh worktree on the existing factory/DEV-382 branch is created through orca worktree create" "[ $wrc = 0 ] && [ -d '$WORKSPACES/dev-382-fresh' ] && grep -q '^orca worktree create .*--branch factory/DEV-382' '$STUB_LOG' && [ \"\$(git -C '$WORKSPACES/dev-382-fresh' rev-parse --abbrev-ref HEAD)\" = 'factory/DEV-382' ] && [ \"\$(git -C '$WORKSPACES/dev-382-fresh' rev-parse HEAD)\" = \"\$(git -C '$CO' rev-parse origin/main)\" ]"
 
 echo "--- AC14: no em dash or en dash in added script, test or documentation text"
