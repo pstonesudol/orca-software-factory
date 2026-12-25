@@ -1274,4 +1274,33 @@ ok "a legacy directory older than 90 minutes is removed and the acquire succeeds
 ok "the legacy stale takeover logs the same stale lock line" "grep -q 'stale lock merge-queue (age' '$SF/logs/factory.jsonl'"
 FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" release merge-queue new-holder
 
+echo "--- F1 (DEV-596 fix round 1): an owner.json whose since cannot be parsed counts as held, not a crash"
+mkdir -p "$PER"
+printf '{"owner":"garbled-holder","since":"garbage"}\n' > "$PER/owner.json"
+out=$(FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" show merge-queue 2>"$T/f1.err"); rc=$?
+ok "show reports an owner.json with an unparsable since as held by its owner, with no shell error" "[ $rc = 0 ] && [ '$out' = garbled-holder ] && [ ! -s '$T/f1.err' ]"
+out=$(env -u FACTORY_PROJECT "$SF/bin/lock.sh" show-dir merge-queue-test-app 2>"$T/f1c.err"); rc=$?
+ok "show-dir with no project selected agrees with show on the same unparsable-since lock" "[ $rc = 0 ] && [ '$out' = garbled-holder ] && [ ! -s '$T/f1c.err' ]"
+rc=0; FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" acquire merge-queue new-owner 90 >/dev/null 2>"$T/f1b.err" || rc=$?
+ok "acquire refuses a fresh lock with an unparsable since, with no shell error" "[ $rc = 1 ] && [ ! -s '$T/f1b.err' ] && [ \"\$(jq -r .owner '$PER/owner.json')\" = garbled-holder ]"
+touch -t 202001010000 "$PER"
+out=$(FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" show merge-queue 2>"$T/f1d.err"); rc=$?
+ok "an unparsable since is judged by the lock directory's own mtime: stale past 90 minutes" "[ $rc = 1 ] && [ -z '$out' ] && [ ! -s '$T/f1d.err' ]"
+out=$(env -u FACTORY_PROJECT "$SF/bin/lock.sh" show-dir merge-queue-test-app 2>"$T/f1h.err"); rc=$?
+ok "show-dir with no project selected also reports the same aged unparsable-since lock as stale" "[ $rc = 1 ] && [ -z '$out' ] && [ ! -s '$T/f1h.err' ]"
+: > "$SF/logs/factory.jsonl"
+rc=0; FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" acquire merge-queue new-owner 90 >/dev/null 2>"$T/f1e.err" || rc=$?
+ok "acquire takes over a stale unparsable-since lock once past the directory mtime limit, with no shell error" "[ $rc = 0 ] && [ ! -s '$T/f1e.err' ] && [ \"\$(jq -r .owner '$PER/owner.json')\" = new-owner ]"
+ok "acquire logs the same stale lock takeover line for an unparsable since" "grep -q 'stale lock merge-queue (age' '$SF/logs/factory.jsonl'"
+FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" release merge-queue new-owner
+
+echo "--- F1: an owner.json that is not valid JSON is also held, not a crash"
+mkdir -p "$PER"
+printf 'not json at all' > "$PER/owner.json"
+out=$(FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" show merge-queue 2>"$T/f1f.err"); rc=$?
+ok "show reports an invalid-JSON owner.json as held by unknown, with no shell error" "[ $rc = 0 ] && [ '$out' = unknown ] && [ ! -s '$T/f1f.err' ]"
+out=$(env -u FACTORY_PROJECT "$SF/bin/lock.sh" show-dir merge-queue-test-app 2>"$T/f1g.err"); rc=$?
+ok "show-dir with no project selected agrees on the same invalid-JSON lock" "[ $rc = 0 ] && [ '$out' = unknown ] && [ ! -s '$T/f1g.err' ]"
+rm -rf "$PER"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

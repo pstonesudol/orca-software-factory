@@ -182,6 +182,18 @@ run_install 1; rc=$?
 ok "a legacy merge-queue directory older than 90 minutes does not block install with no project selected" "[ $rc = 0 ] && grep -q 'INSTALL FIX MARKER' '$SFT/bin/merge.sh'"
 rm -rf "$SFT/state/locks/merge-queue"
 
+echo "--- F1 (DEV-596 fix round 1): an owner.json whose since cannot be parsed is held, not a crash, with no project selected"
+BKCOUNT_BEFORE=$(ls -d "$SFT"/backups/install-* 2>/dev/null | wc -l | tr -d ' ')
+mkdir -p "$SFT/state/locks/merge-queue"
+printf '{"owner":"garbled-tester","since":"garbage"}\n' > "$SFT/state/locks/merge-queue/owner.json"
+run_install 1; rc=$?
+BKCOUNT_AFTER=$(ls -d "$SFT"/backups/install-* 2>/dev/null | wc -l | tr -d ' ')
+ok "refuses a fresh unparsable-since legacy merge-queue lock and names its owner, with no shell error in stderr" "[ $rc != 0 ] && grep -q 'lock merge-queue is held by garbled-tester' '$T/err' && ! grep -qi 'syntax error' '$T/err' && [ '$BKCOUNT_AFTER' = '$BKCOUNT_BEFORE' ]"
+touch -t 202001010000 "$SFT/state/locks/merge-queue"
+run_install 1; rc=$?
+ok "an unparsable since older than 90 minutes by directory mtime does not block install, with no shell error" "[ $rc = 0 ] && grep -q 'INSTALL FIX MARKER' '$SFT/bin/merge.sh' && ! grep -qi 'syntax error' '$T/err'"
+rm -rf "$SFT/state/locks/merge-queue"
+
 echo "--- approval gate"
 reset_home
 STUB_LABELS="" run_install 1; rc=$?
