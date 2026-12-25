@@ -3,26 +3,31 @@
 ## Bot setup (one time, manual)
 
 Bots are created in Orca, one per role.
-A bot's agent is `opencode` by default, and a role whose policy list uses `claude/<model>` entries runs in Claude Code, so that bot's agent is `claude`.
+A bot's agent is `opencode` by default.
+`bin/run.sh` decides per policy entry: an entry written as `claude/<model>` starts in Claude Code with `--agent claude --model <model>` (the `claude/` prefix stripped), and every other entry starts through OpenCode with `--agent opencode --model <id>`.
+When a role's list is mixed, set the bot's agent to match the first entry: `bin/run.sh` uses the first entry first and tries later entries with their own agents if it fails to start.
 `orca agent installed` lists the agent ids and `orca bot set --agent` changes one; [guide/models.md](models.md) covers the policy form.
 A bot's model, agent and reasoning effort are changed with `orca bot set --bot <name> --agent <agent> --model <id>`.
 `orca agent models --agent <agent>` lists the valid model ids, and `--model default` resets the model and options to defaults.
 The Orca UI shows the same setting, so either way works.
 
-Set these exact ids:
+For `--agent opencode`, `orca agent models --agent opencode` lists ids in `<provider>/<model-id>` form, the same as the policy entry: for the policy entry `opencode-go/deepseek-v4.1-flash`, run `orca bot set --bot "Developer" --agent opencode --model opencode-go/deepseek-v4.1-flash`.
+For `--agent claude`, the `--model` value is the policy entry without `claude/`, and `orca agent models --agent claude` lists those bare model ids: for the policy entry `claude/claude-sonnet-5-6`, run `orca bot set --bot "Code Reviewer" --agent claude --model claude-sonnet-5-6`.
 
-| Bot | Model setting (exact id) | Notes |
-|---|---|---|
-| Factory Lead | `<provider>/<model-id>` | orchestrator; its address is `bot:<id>`, use the id not the name |
-| Architect | `<provider>/<model-id>` | the planning role; a stronger model is worth it here |
-| Spec Validator | `<provider>/<model-id>` | independent check of the plan; a different model from the Architect is better |
-| Developer | `<provider>/<model-id>` | a cheaper model is enough for small tickets |
-| QA Validator | `<provider>/<model-id>` | |
-| PR Maintenance | `<provider>/<model-id>` | |
-| Code Reviewer | `<provider>/<model-id>` | independent from the Developer: use a different model family. It may report itself without the provider prefix; the script treats that as the same model |
-| Lightweight Triage | `<provider>/<model-id>` | cheap and fast |
-| Complex Escalation | `<provider>/<model-id>` | used sparingly; see the Escalation permission below |
-| Installer | `<provider>/<model-id>` | maintenance role for the live factory; see "Installer role" in [guide/installer.md](installer.md) |
+Set these exact ids, copied from the policy entry for the bot's role:
+
+| Bot | `--model` with `--agent opencode` | `--model` with `--agent claude` | Notes |
+|---|---|---|---|
+| Factory Lead | `<provider>/<model-id>` | `<model-id>` | orchestrator; its address is `bot:<id>`, use the id not the name |
+| Architect | `<provider>/<model-id>` | `<model-id>` | the planning role; a stronger model is worth it here |
+| Spec Validator | `<provider>/<model-id>` | `<model-id>` | independent check of the plan; a different model from the Architect is better |
+| Developer | `<provider>/<model-id>` | `<model-id>` | a cheaper model is enough for small tickets |
+| QA Validator | `<provider>/<model-id>` | `<model-id>` | |
+| PR Maintenance | `<provider>/<model-id>` | `<model-id>` | |
+| Code Reviewer | `<provider>/<model-id>` | `<model-id>` | independent from the Developer: use a different model family. It may report itself without the provider prefix; the script treats that as the same model |
+| Lightweight Triage | `<provider>/<model-id>` | `<model-id>` | cheap and fast |
+| Complex Escalation | `<provider>/<model-id>` | `<model-id>` | used sparingly; see the Escalation permission below |
+| Installer | `<provider>/<model-id>` | `<model-id>` | maintenance role for the live factory; see "Installer role" in [guide/installer.md](installer.md) |
 
 Pitfalls found in practice:
 
