@@ -240,7 +240,7 @@ cmd_block() { # KEY HEAD [PR]
     printf '%s\n' "The factory listed every file in the diff against origin/$BASE_BRANCH ($total files). Reply with exactly one line per file, after the REVIEW, HEAD and MODEL lines and before the findings, in one of these shapes:"
     printf '%s\n' "FILE <path>: reviewed"
     printf '%s\n' "FILE <path>: skipped - <reason>"
-    printf '%s\n' "Generated and lock files may be skipped with a reason. A deleted file is listed too. The factory compares these lines with the real diff, not with your own count."
+    printf '%s\n' "Generated and lock files may be skipped with a reason. A deleted file is listed too. A renamed file is listed under its new path with the old path shown in brackets. Write only the path in the FILE line, without the note in brackets. The factory compares these lines with the real diff, not with your own count."
     printf '\n%s\n' "Files to account for:"
     while IFS= read -r line; do
       [ -n "$line" ] || continue
@@ -270,7 +270,7 @@ cmd_block() { # KEY HEAD [PR]
     printf '%s\n' "The changed file list could not be read automatically for this review. Read the diff against origin/$BASE_BRANCH yourself and reply with exactly one line per file, after the REVIEW, HEAD and MODEL lines and before the findings, in one of these shapes:"
     printf '%s\n' "FILE <path>: reviewed"
     printf '%s\n' "FILE <path>: skipped - <reason>"
-    printf '%s\n' "Generated and lock files may be skipped with a reason. A deleted file is listed too."
+    printf '%s\n' "Generated and lock files may be skipped with a reason. A deleted file is listed too. Write only the path in the FILE line, without the note in brackets."
     printf '\n%s\n' "$(closing_rule)"
   fi
   return 0
@@ -427,6 +427,7 @@ cmd_followup() { # HEAD VERIFY_OUTPUT_FILE
   printf '%s\n' "FILE <path>: reviewed"
   printf '%s\n' "FILE <path>: skipped - <reason>"
   printf '\n%s\n' "Send the complete review again: the REVIEW, HEAD and MODEL lines, one FILE line for every changed file, not only the missing ones, then all findings. The second reply is what gets posted, so a reply with only the missing lines would be rejected or would lose the findings."
+  printf '\n%s\n' "Write only the path in the FILE line, without the note in brackets."
   printf '\n%s\n' "Read the missing files before marking them reviewed."
   return 0
 }
