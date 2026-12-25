@@ -1,0 +1,52 @@
+%% ofk 1
+flowchart down
+title: Who does what in the factory
+icons: off
+
+group "Main path: bots, workers, outside systems" {
+  linear = "Linear tickets, labels intake sweep, claim\noverlap gate" [width: 190, height: 83]
+  fl = "Factory Lead bot"
+  run = "run starts stage workers"
+  arch = "Architect bot\nanswers design questions for Factory Lead bot" [width: 218, height: 83]
+  s1 = "triage worker\narchitect worker\nspec validator worker developer worker" [width: 193, height: 100]
+  s2 = "QA validator worker\ncode reviewer worker\ndefault; takes over after 10 minutes" [width: 189, height: 100]
+  s3 = "PR maintenance worker only when a fix is needed" [width: 212, height: 66]
+  rvs = "review-stage"
+  cr = "Code Reviewer bot\nanswers review requests only if bot review is on" [width: 214, height: 83]
+  gh = "GitHub: pull requests, checks, app reviewers\nOwner approves with merge-approved" [width: 194, height: 100]
+  ap = "approvals, merge, finish"
+  linear -> fl
+  fl -> arch
+  arch -> run
+  run -> s1
+  s1 -> s2
+  s2 -> s3
+  s3 -> rvs
+  rvs -> cr
+  s3 -> fl
+  cr -> gh
+  gh -> ap
+}
+"Main path: bots, workers, outside systems" -> "Other bots and workers not on the main path"
+group "Other bots and workers not on the main path" {
+  o1 = "Lightweight Triage bot Spec Validator bot\nDeveloper bot\nQA Validator bot" [width: 198, height: 100]
+  o2 = "PR Maintenance bot\nComplex Escalation bot one extra try after\na stage fails twice" [width: 198, height: 100]
+  o3 = "Installer bot\nIdea design worker Idea criteria worker" [width: 181, height: 83]
+  o4 = "idea sweep, watchdog health sweep, recover" [width: 193, height: 66]
+  o1 -> o2 [invisible]
+  o2 -> o3 [invisible]
+  o3 -> o4 [invisible]
+}
+
+animate build 20s loop {
+  step linear
+  step fl, arch
+  step run
+  step s1
+  step s2
+  step s3
+  step rvs, cr
+  step gh
+  step ap
+  step o1, o2, o3, o4
+}

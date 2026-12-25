@@ -67,6 +67,8 @@ Rebuild it with `bash docs/assets/build-connections.sh` (Node 20.11+, npm, jq; p
 
 Rebuild the hero banner with `bash docs/assets/build-hero.sh` (Node). It copies and checks the light and dark SVGs from docs/assets/src/hero.light.svg and hero.dark.svg.
 
+Rebuild the roles diagram with `bash docs/assets/build-roles.sh` (Node 20.11+, npm, jq; pins openflowkit 0.3.0), which regenerates the three SVGs from docs/assets/src/roles.ofk.
+
 The template targets **macOS**, with a forge layer for **GitHub and GitLab** (`bin/forge.sh`; set `"forge": "gitlab"` per repository, GitHub stays the default). The GitLab side is unit-tested on stubs and was also driven end to end against a real, disposable GitLab project, through a real pipeline and a real squash merge; see Status below. Keep Orca desktop open and the Mac awake. The factory and bot merges are both off by default. The preview shows an enabled factory with bot merges explicitly allowed in `onApproval` mode.
 
 - **Before work starts:** `plan-approval-required` blocks intake. In the optional idea lane (the path that turns a rough idea into a spec and proposed tickets), choose `approve-split` for child tickets or `approve-project` for a new project with milestones and tickets. Neither starts implementation. `needs-human` blocks intake and merge.
@@ -76,6 +78,34 @@ The template targets **macOS**, with a forge layer for **GitHub and GitLab** (`b
 ## Meet the bots
 
 A **bot** is a standing role in Orca, with its own chat and its own model setting. A **worker** is a short-lived OpenCode session started for one **stage** (one step of a ticket's pipeline) of one ticket, in that ticket's own **worktree** (a separate checkout of the repository). A **sweep** is a scheduled check the factory runs, and the **policy** is the factory's `intake-policy.json` settings file. A **claim** is the factory's record that it has taken a ticket and which stage that ticket is in. Most stages run as workers. Code review can run as either a worker or the Code Reviewer bot, chosen by `stageRouting.codeReviewer` in the policy (default `worker`; see [stage routing](docs/guide/stage-routing.md#stage-routing-code-review-by-worker-or-by-bot) and the [playbook](docs/playbook/stage-routing.md#stage-routing-code-review-by-worker-or-by-bot)).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/roles.dark.svg">
+  <img alt="A single column shows who does what in the factory. A Linear ticket moves through intake sweep, claim and overlap gate to the Factory Lead bot and Architect bot. The run script starts the stage workers in order: triage worker, architect worker, spec validator worker, developer worker, QA validator worker, code reviewer worker and PR maintenance worker. Each stage worker reports back to the Factory Lead bot. Then review-stage and the Code Reviewer bot lead to GitHub, the owner approving with merge-approved, approvals, merge and finish. A second group lists the other bots and workers: Lightweight Triage bot, Spec Validator bot, Developer bot, QA Validator bot, PR Maintenance bot, Complex Escalation bot, Installer bot, Idea design worker, Idea criteria worker, idea sweep, health sweep, watchdog and recover." src="docs/assets/roles.light.svg" width="420">
+</picture>
+
+[Static view: who does what](docs/assets/roles.still.svg)
+
+The scheduled checks start the sweeps, and the result of every stage goes back to the Factory Lead bot.
+
+<details>
+<summary>Text description of the diagram</summary>
+
+- The diagram has two groups: the main path and the other bots and workers.
+- On the main path, Linear holds the tickets and labels. A ticket reaches intake sweep, claim and overlap gate.
+- The overlap gate checks whether another open pull request or active ticket touches the same files.
+- The Factory Lead bot is the standing bot that starts each stage. The run script starts one short-lived worker for the stage.
+- The Architect bot answers design questions for the Factory Lead bot. The idea lane has its own short-lived Idea design worker and Idea criteria worker.
+- The stage workers run in order: triage worker, architect worker, spec validator worker, developer worker, QA validator worker, code reviewer worker and PR maintenance worker. PR maintenance runs only when a fix is needed.
+- The code reviewer worker is the default and takes over after 10 minutes. The Code Reviewer bot answers review requests only if bot review is on.
+- Every stage worker reports back to the Factory Lead bot. The other bots never pass work directly to each other.
+- review-stage records the review. GitHub holds pull requests, checks and the app reviewers. The owner approves with the `merge-approved` label.
+- Then approvals, merge and finish close the ticket.
+- The other group holds the bots and workers that are not on the main path: Lightweight Triage bot, Spec Validator bot, Developer bot, QA Validator bot, PR Maintenance bot, Complex Escalation bot, Installer bot, Idea design worker, Idea criteria worker, idea sweep, health sweep, watchdog and recover.
+- Complex Escalation bot is one extra try after a stage fails twice. It is not a stage worker.
+- The scheduled checks start the idea and health sweeps. Watchdog and recover clean up stuck work.
+
+</details>
 
 Every project term and every setting a user can change is defined in the [glossary](docs/GLOSSARY.md).
 
