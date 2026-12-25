@@ -48,7 +48,6 @@ required_names() {
     'overlap gate script' \
     'checks that no other work touches the same files' \
     'run script' \
-    'Code review, one of two ways' \
     'Bot review off (default)' \
     'code reviewer worker reviews first' \
     'pull request opens after it approves' \
@@ -111,12 +110,12 @@ ellipsis_problems() { # FILE
   LC_ALL=C grep -n $'\xe2\x80\xa6' "$1" || true
 }
 
-box_line_problems() { # FILE   every node label renders in at most four lines, except the review box
+box_line_problems() { # FILE   every node label renders in at most four lines, except the two review-way boxes
   sed 's/></>\n</g' "$1" | awk -v f="$1" '
     function check() {
       if (id != "" && has) {
         n = spans > 0 ? spans : 1
-        limit = (id == "rev" ? 20 : 4)
+        limit = ((id == "revA" || id == "revB") ? 20 : 4)
         if (n > limit) printf "%s: box %s has %d rendered lines (limit %d)\n", f, id, n, limit
       }
     }
@@ -162,33 +161,42 @@ group_title_problems() { # FILE   estimate title width against each framed box
   '
 }
 
-source_edge_problems() { # FILE   read the directed edges of the main path in source order
+source_edge_problems() { # FILE   read the visible directed edges of the main path in source order
   local f=${1:-$D/docs/assets/src/roles.ofk}
   awk -v f="$f" '
     /^[ \t]*group "Main path"/ { inmain = 1; next }
     inmain && /^[ \t]*}/ { inmain = 0; next }
     inmain && /->/ {
       line = $0
+      inv = (line ~ /\[invisible\]/)
       sub(/\[.*$/, "", line)
       n = split(line, p, "->")
       if (n != 2) next
       src = p[1]; dst = p[2]
       gsub(/^[ \t]+|[ \t]+$/, "", src)
       gsub(/^[ \t]+|[ \t]+$/, "", dst)
+      if (inv) next
       edges[src SUBSEP dst] = 1
       total++
     }
     END {
-      n = split("linear fl s1 ov s2 rev s4 gh ap", chain, " ")
+      # linear -> fl -> s1 -> ov -> s2, then the fork/join of the two review ways
+      # (s2 feeds revA and revB, both lead to s4), then s4 -> gh -> ap, plus the
+      # back edge s4 -> fl. revA and revB have no edge to each other.
+      n = split("linear fl s1 ov s2", chain, " ")
       needed = 0
       for (i = 1; i < n; i++) {
         k = chain[i] SUBSEP chain[i + 1]
         wanted[k] = 1
         needed++
       }
-      k = "s4" SUBSEP "fl"
-      wanted[k] = 1
-      needed++
+      split("s2 revA;s2 revB;revA s4;revB s4;s4 fl;s4 gh;gh ap", extra, ";")
+      for (i = 1; i <= 7; i++) {
+        split(extra[i], q, " ")
+        k = q[1] SUBSEP q[2]
+        wanted[k] = 1
+        needed++
+      }
       for (k in wanted) {
         split(k, q, SUBSEP)
         if (!(k in edges)) printf "%s: missing edge %s -> %s\n", f, q[1], q[2]
@@ -199,7 +207,7 @@ source_edge_problems() { # FILE   read the directed edges of the main path in so
           printf "%s: unexpected edge %s -> %s\n", f, q[1], q[2]
         }
       }
-      if (total != needed) printf "%s: expected %d main path edges, found %d\n", f, needed, total
+      if (total != needed) printf "%s: expected %d visible main path edges, found %d\n", f, needed, total
     }
   ' "$f"
 }
@@ -269,6 +277,30 @@ review_edge_problems() { # FILE   no visible edge joins the two review ways
         if ((sb && dw) || (sw && db))
           printf "%s: visible edge %s -> %s joins the two review ways\n", f, s, d
       }
+    }
+  ' "$f"
+}
+
+review_split_problems() { # FILE   both review-way boxes follow QA, precede PR maintenance, and have no edge between them
+  local f=${1:-$D/docs/assets/src/roles.ofk}
+  awk -v f="$f" "$(source_nodes_and_edges_awk)"'
+    END {
+      for (id in label) {
+        if (label[id] ~ /QA validator worker/) qa = id
+        if (label[id] ~ /PR maintenance worker/) prm = id
+        if (label[id] ~ /Bot review off/) a = id
+        if (label[id] ~ /Bot review on/) b = id
+      }
+      if (qa == "" || prm == "" || a == "" || b == "") {
+        printf "%s: cannot find the QA, PR maintenance, and both review-way boxes\n", f
+        exit
+      }
+      if (a == b) printf "%s: the two review ways sit in one box\n", f
+      if (!((qa SUBSEP a) in visible)) printf "%s: no visible edge from the QA box to the %s review-way box\n", f, a
+      if (!((qa SUBSEP b) in visible)) printf "%s: no visible edge from the QA box to the %s review-way box\n", f, b
+      if (!((a SUBSEP prm) in visible)) printf "%s: no visible edge from the %s review-way box to the PR maintenance box\n", f, a
+      if (!((b SUBSEP prm) in visible)) printf "%s: no visible edge from the %s review-way box to the PR maintenance box\n", f, b
+      if (((a SUBSEP b) in visible) || ((b SUBSEP a) in visible)) printf "%s: a visible edge joins the two review-way boxes\n", f
     }
   ' "$f"
 }
@@ -439,7 +471,7 @@ for f in $SVGS; do
   out="$(ellipsis_problems "$D/$f")"
   ok "$f has no ellipsis, so no label was cut off" '[ -z "$out" ]'
   out="$(box_line_problems "$D/$f")"
-  ok "$f keeps every box to at most four rendered lines, except the review box" '[ -z "$out" ]'
+  ok "$f keeps every box to at most four rendered lines, except the two review-way boxes" '[ -z "$out" ]'
   [ -z "$out" ] || printf '%s\n' "$out"
   out="$(group_title_problems "$D/$f")"
   ok "$f keeps every group title inside its box" '[ -z "$out" ]'
@@ -465,6 +497,9 @@ ok "roles.ofk puts the overlap gate after the spec validator and before the deve
 [ -z "$out" ] || printf '%s\n' "$out"
 out="$(review_edge_problems)"
 ok "roles.ofk has no visible edge joining the two review ways" '[ -z "$out" ]'
+[ -z "$out" ] || printf '%s\n' "$out"
+out="$(review_split_problems)"
+ok "roles.ofk draws the two review ways as separate boxes that both follow QA and precede PR maintenance, with no edge between them" '[ -z "$out" ]'
 [ -z "$out" ] || printf '%s\n' "$out"
 out="$(architect_edge_problems)"
 ok "roles.ofk gives the Architect bot no visible edge to anything but the Factory Lead bot" '[ -z "$out" ]'
