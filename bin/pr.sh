@@ -139,7 +139,8 @@ if [ "$CREATE_RC" -ne 0 ]; then
       else .[0] as $p |
         if ($p | type) != "object" then "unusable entry"
         elif ($p.baseBranch // null) != $base then "wrong base branch (\($p.baseBranch // "unknown"))"
-        elif ($p.isFork // false) == true then "a fork pull request"
+        elif $p.isFork == true then "a fork pull request"
+        elif $p.isFork != false then "unusable entry"
         elif (($p.url | type) != "string") or (($p.url | length) == 0) then "unusable entry"
         elif (($p.number | type) != "number") or (($p.number | floor) != $p.number) then "unusable entry"
         else "ok~\($p.number)~\($p.url)"

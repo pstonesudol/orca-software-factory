@@ -23,6 +23,8 @@ if [ "$1" = pr ] && [ "$2" = list ]; then
     one) echo '[{"number":7,"url":"https://github.com/acme/test-app/pull/7","baseBranch":"main","isFork":false}]';;
     two) echo '[{"number":7,"url":"https://github.com/acme/test-app/pull/7","baseBranch":"main","isFork":false},{"number":8,"url":"https://github.com/acme/test-app/pull/8","baseBranch":"main","isFork":false}]';;
     fork) echo '[{"number":7,"url":"https://github.com/acme/test-app/pull/7","baseBranch":"main","isFork":true}]';;
+    missingfork) echo '[{"number":7,"url":"https://github.com/acme/test-app/pull/7","baseBranch":"main"}]';;
+    nullfork) echo '[{"number":7,"url":"https://github.com/acme/test-app/pull/7","baseBranch":"main","isFork":null}]';;
     wrongbase) echo '[{"number":7,"url":"https://github.com/acme/test-app/pull/7","baseBranch":"develop","isFork":false}]';;
     lookupfail) echo "gh: HTTP 503 could not list pull requests" >&2; exit 1;;
     *) echo '[]';;
@@ -204,6 +206,34 @@ ok "create-exists-fork: no gh pr edit call is made" "! grep -q '^gh pr edit ' '$
 ok "create-exists-fork: stdout has no PR URL" "! grep -q 'https://github.com/acme/test-app/pull/' '$T/log/pr-fork.out'"
 ok "create-exists-fork: claim does not advance to ci-wait" "[ \"\$(state_field ENG-10 stage)\" != ci-wait ]"
 ok "create-exists-fork: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-10' ]"
+
+echo "--- create-exists-missing-fork: a match with no isFork field is refused and does not advance"
+W14=$(make_wt ENG-14 main)
+printf 'missing fork\n' > "$W14/missingfork.txt"
+git -C "$W14" add missingfork.txt && git -C "$W14" commit -q -m "feat: missing fork field"
+"$B/claimctl.sh" claim ENG-14 || exit 1
+: > "$STUB_LOG"
+rc=0; STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE=missingfork "$B/pr.sh" ENG-14 "feat: missing fork (ENG-14)" "$T/body" > "$T/log/pr-missingfork.out" 2> "$T/log/pr-missingfork.err" || rc=$?
+ok "create-exists-missing-fork: pr.sh exits 1" "[ $rc = 1 ]"
+ok "create-exists-missing-fork: stderr names the unusable-entry refusal next to the create error" "grep -q 'could not open PR for ENG-14:.*HTTP 500 could not create pull request.*not reused: unusable entry' '$T/log/pr-missingfork.err'"
+ok "create-exists-missing-fork: no gh pr edit call is made" "! grep -q '^gh pr edit ' '$STUB_LOG'"
+ok "create-exists-missing-fork: stdout has no PR URL" "! grep -q 'https://github.com/acme/test-app/pull/' '$T/log/pr-missingfork.out'"
+ok "create-exists-missing-fork: claim does not advance to ci-wait" "[ \"\$(state_field ENG-14 stage)\" != ci-wait ]"
+ok "create-exists-missing-fork: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-14' ]"
+
+echo "--- create-exists-null-fork: a match with null isFork is refused and does not advance"
+W15=$(make_wt ENG-15 main)
+printf 'null fork\n' > "$W15/nullfork.txt"
+git -C "$W15" add nullfork.txt && git -C "$W15" commit -q -m "feat: null fork field"
+"$B/claimctl.sh" claim ENG-15 || exit 1
+: > "$STUB_LOG"
+rc=0; STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE=nullfork "$B/pr.sh" ENG-15 "feat: null fork (ENG-15)" "$T/body" > "$T/log/pr-nullfork.out" 2> "$T/log/pr-nullfork.err" || rc=$?
+ok "create-exists-null-fork: pr.sh exits 1" "[ $rc = 1 ]"
+ok "create-exists-null-fork: stderr names the unusable-entry refusal next to the create error" "grep -q 'could not open PR for ENG-15:.*HTTP 500 could not create pull request.*not reused: unusable entry' '$T/log/pr-nullfork.err'"
+ok "create-exists-null-fork: no gh pr edit call is made" "! grep -q '^gh pr edit ' '$STUB_LOG'"
+ok "create-exists-null-fork: stdout has no PR URL" "! grep -q 'https://github.com/acme/test-app/pull/' '$T/log/pr-nullfork.out'"
+ok "create-exists-null-fork: claim does not advance to ci-wait" "[ \"\$(state_field ENG-15 stage)\" != ci-wait ]"
+ok "create-exists-null-fork: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-15' ]"
 
 echo "--- create-exists-wrong-base: a match on another base branch is refused and does not advance"
 W11=$(make_wt ENG-11 main)
