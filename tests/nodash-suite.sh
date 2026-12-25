@@ -1,8 +1,9 @@
 #!/bin/bash
 # tests/nodash-suite.sh [REPO_DIR]
 # Tests bin/nodash.sh directly against stand-in orca and gh binaries: attachments passed with --file reach the real
-# command at their own path, under their own name, byte for byte; every text-file flag is cleaned; a failed clean makes
-# the command exit non-zero without running the real command; scalar flags, "-", "-F key=value" and non-matching
+# command at their own path, under their own name, byte for byte; every text-file flag, including its --flag=value
+# form and orca linear comment add, is cleaned; a failed clean (mktemp or sed) makes the command exit non-zero without
+# running the real command; scalar flags, "-", "-F key=value", read-only orca linear commands and non-matching
 # subcommands pass through as before.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-nodash-suite.XXXXXX") || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
@@ -32,6 +33,7 @@ n=0
 for a in "$@"; do
   n=$((n+1))
   if [ -f "$a" ]; then cp "$a" "$STUB_CAPTURE/$n"; fi
+  case "$a" in --*=*) p=${a#*=}; if [ -f "$p" ]; then cp "$p" "$STUB_CAPTURE/$n"; fi;; esac
 done
 exit "${STUB_RC:-0}"
 EOS
@@ -71,6 +73,53 @@ REALNAME=gh "$D/bin/nodash.sh" "$T/stub/gh" pr comment 5 --body-file "$T/fix/tex
 ok "gh --body-file exits 0" "[ $rc = 0 ]"
 ok "gh --body-file hands over a cleaned file" "cmp -s '$T/cap/5' '$T/fix/text.expected'"
 
+# Every text-file flag also cleans its --flag=value form, on orca and gh.
+for flag in --body-file --text-file --comment-file --note-file --description-file; do
+  reset_run
+  REALNAME=orca "$D/bin/nodash.sh" "$T/stub/orca" bot item comment 3 "$flag=$T/fix/text.txt" > "$T/log/out" 2> "$T/log/err"; rc=$?
+  ok "orca $flag= exits 0" "[ $rc = 0 ]"
+  ok "orca $flag= hands over a cleaned file" "cmp -s '$T/cap/5' '$T/fix/text.expected'"
+  ok "orca $flag= does not pass the original path" "! grep -qF '$T/fix/text.txt' '$STUB_LOG'"
+done
+reset_run
+REALNAME=gh "$D/bin/nodash.sh" "$T/stub/gh" pr comment 5 "--body-file=$T/fix/text.txt" > "$T/log/out" 2> "$T/log/err"; rc=$?
+ok "gh --body-file= exits 0" "[ $rc = 0 ]"
+ok "gh --body-file= hands over a cleaned file" "cmp -s '$T/cap/4' '$T/fix/text.expected'"
+reset_run
+REALNAME=gh "$D/bin/nodash.sh" "$T/stub/gh" issue create "--body-file=$T/fix/text.txt" > "$T/log/out" 2> "$T/log/err"; rc=$?
+ok "gh issue create --body-file= exits 0" "[ $rc = 0 ]"
+ok "gh issue create --body-file= hands over a cleaned file" "cmp -s '$T/cap/3' '$T/fix/text.expected'"
+reset_run
+REALNAME=orca "$D/bin/nodash.sh" "$T/stub/orca" bot item comment 3 "--file=$T/fix/picture.png" > "$T/log/out" 2> "$T/log/err"; rc=$?
+ok "orca --file= stays an attachment" "[ $rc = 0 ] && grep -qxF 'ARGS|bot|item|comment|3|--file=$T/fix/picture.png' '$STUB_LOG'"
+ok "orca --file= copies the picture byte for byte" "cmp -s '$T/cap/5' '$T/fix/picture.png'"
+reset_run
+REALNAME=orca "$D/bin/nodash.sh" "$T/stub/orca" bot item comment 3 "--body-file=$T/fix/missing.md" > "$T/log/out" 2> "$T/log/err"; rc=$?
+ok "a missing --body-file= passes through unchanged" "[ $rc = 0 ] && grep -qxF 'ARGS|bot|item|comment|3|--body-file=$T/fix/missing.md' '$STUB_LOG'"
+reset_run
+REALNAME=orca "$D/bin/nodash.sh" "$T/stub/orca" bot item comment 3 "--body-file=-" > "$T/log/out" 2> "$T/log/err"; rc=$?
+ok "--body-file=- passes through unchanged" "[ $rc = 0 ] && grep -qxF 'ARGS|bot|item|comment|3|--body-file=-' '$STUB_LOG'"
+
+# orca linear comment add is cleaned for both --body and --body-file; read-only linear commands pass through.
+reset_run
+REALNAME=orca "$D/bin/nodash.sh" "$T/stub/orca" linear comment add ENG-1 --body "a${EM}b" > "$T/log/out" 2> "$T/log/err"; rc=$?
+ok "orca linear comment add --body exits 0" "[ $rc = 0 ]"
+ok "orca linear comment add --body is cleaned" "grep -qxF 'ARGS|linear|comment|add|ENG-1|--body|a-b' '$STUB_LOG'"
+reset_run
+REALNAME=orca "$D/bin/nodash.sh" "$T/stub/orca" linear comment add ENG-1 --body-file "$T/fix/text.txt" > "$T/log/out" 2> "$T/log/err"; rc=$?
+ok "orca linear comment add --body-file exits 0" "[ $rc = 0 ]"
+ok "orca linear comment add --body-file hands over a cleaned file" "cmp -s '$T/cap/6' '$T/fix/text.expected'"
+reset_run
+REALNAME=orca "$D/bin/nodash.sh" "$T/stub/orca" linear comment add ENG-1 "--body-file=$T/fix/text.txt" > "$T/log/out" 2> "$T/log/err"; rc=$?
+ok "orca linear comment add --body-file= exits 0" "[ $rc = 0 ]"
+ok "orca linear comment add --body-file= hands over a cleaned file" "cmp -s '$T/cap/5' '$T/fix/text.expected'"
+reset_run
+REALNAME=orca "$D/bin/nodash.sh" "$T/stub/orca" linear issue ENG-1 --json > "$T/log/out" 2> "$T/log/err"; rc=$?
+ok "read-only orca linear issue passes through unchanged" "[ $rc = 0 ] && grep -qxF 'ARGS|linear|issue|ENG-1|--json' '$STUB_LOG'"
+reset_run
+REALNAME=orca "$D/bin/nodash.sh" "$T/stub/orca" linear list-issues --query "a${EM}b" > "$T/log/out" 2> "$T/log/err"; rc=$?
+ok "read-only orca linear list-issues is not cleaned" "[ $rc = 0 ] && grep -qxF 'ARGS|linear|list-issues|--query|a${EM}b' '$STUB_LOG'"
+
 # Scalar flags are still cleaned.
 reset_run
 REALNAME=orca "$D/bin/nodash.sh" "$T/stub/orca" bot item comment 3 --body "a${EM}b" --title "c${EN}d" > "$T/log/out" 2> "$T/log/err"; rc=$?
@@ -91,6 +140,26 @@ ok "a failed clean names the file on stderr" "grep -qF 'could not clean text fil
 ok "a failed clean does not run the real command" "[ ! -s '$STUB_LOG' ]"
 ok "a failed clean prints nothing on stdout" "[ ! -s '$T/log/out' ]"
 ok "a failed clean leaves no temporary nodash file behind" "! find '$T' -name 'nodash.*' -print -quit | grep -q ."
+
+# A failed clean of the --flag=value form behaves the same way.
+reset_run
+TMPDIR="$T/missing" REALNAME=orca "$D/bin/nodash.sh" "$T/stub/orca" bot item comment 3 "--body-file=$T/fix/text.txt" > "$T/log/out" 2> "$T/log/err"; rc=$?
+ok "a failed --body-file= clean exits non-zero" "[ $rc != 0 ]"
+ok "a failed --body-file= clean names the file on stderr" "grep -qF 'could not clean text file: $T/fix/text.txt' '$T/log/err'"
+ok "a failed --body-file= clean does not run the real command" "[ ! -s '$STUB_LOG' ]"
+ok "a failed --body-file= clean leaves no temporary nodash file behind" "! find '$T' -name 'nodash.*' -print -quit | grep -q ."
+
+# mktemp succeeds but sed fails: a stand-in sed keeps this independent of file permissions (CI may run as root).
+mkdir -p "$T/badbin"
+printf '#!/bin/bash\nexit 1\n' > "$T/badbin/sed"
+chmod +x "$T/badbin/sed"
+reset_run
+PATH="$T/badbin:$PATH" REALNAME=orca "$D/bin/nodash.sh" "$T/stub/orca" bot item comment 3 --body-file "$T/fix/text.txt" > "$T/log/out" 2> "$T/log/err"; rc=$?
+ok "a failed clean after mktemp exits non-zero" "[ $rc != 0 ]"
+ok "a failed clean after mktemp names the file on stderr" "grep -qF 'could not clean text file: $T/fix/text.txt' '$T/log/err'"
+ok "a failed clean after mktemp does not run the real command" "[ ! -s '$STUB_LOG' ]"
+ok "a failed clean after mktemp prints nothing on stdout" "[ ! -s '$T/log/out' ]"
+ok "a failed clean after mktemp leaves no temporary nodash file behind" "! find '$T' -name 'nodash.*' -print -quit | grep -q ."
 
 # "-", "-F key=value" and non-matching subcommands pass through unchanged.
 reset_run
