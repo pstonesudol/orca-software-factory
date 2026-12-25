@@ -6,12 +6,13 @@
 # workspace cleanup would actually remove, an aged unlocked scoring leftover exists or a finished ticket's claim is
 # due to be released, 1 when nothing is pending, 2 on its own failure.
 # It also closes the claim of a finished Linear ticket (Done or Canceled): a Done ticket with a merged change
-# request is left to bin/finish.sh, an unreadable ticket state or worker status is kept fail-closed, a live worker
-# keeps the claim except that an idle live worker on a finished ticket is closed through the idle path first
-# because a finished ticket counts as not at stage, and the release makes no Linear label, comment or status
-# change, takes the per-ticket claim lock, respects the pr-<N> and merge-queue locks and a future review wait,
-# and is reported by --pending so the sweep wakes for it. A live working worker on a finished ticket is left until
-# its turn ends, then the idle path or the next sweep releases the claim.
+# request is finished by bin/finish.sh and cleanup leaves that claim alone, while cleanup itself closes the rest
+# on the sweep after any live idle worker has been stopped. An unreadable ticket state or worker status is kept
+# fail-closed, a live worker keeps the claim except that an idle live worker on a finished ticket is closed through
+# the idle path first because a finished ticket counts as not at stage, and the release makes no Linear label,
+# comment or status change, takes the per-ticket claim lock, respects the pr-<N> and merge-queue locks and a future
+# review wait, and is reported by --pending so the sweep wakes for it. A live working worker on a finished ticket
+# is left until its turn ends, then the idle path or the next sweep releases the claim.
 # Exit codes for the sweep: 0 ran (held items are normal), 1 a backup or removal failed, 2 a setup failure.
 . "$(dirname "$0")/lib.sh"
 # shellcheck disable=SC2034 # read by bin/forge.sh's cr_* functions at call time
