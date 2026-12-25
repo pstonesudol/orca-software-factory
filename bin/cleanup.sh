@@ -842,7 +842,28 @@ process_idle_worker() { # KEY [FIN_STATE]
     # ticket is finished, because a finished ticket counts as not at stage for the idle path.
     [ -z "$FIN" ] || return 0
     [ "$PENDING" = 1 ] && return 0
-    idle_dispatch_due "$K" "$D" || return 0
+    if ! idle_dispatch_due "$K" "$D"; then
+      # A finished ticket's working worker is still at the claim's stage with FIN_STATE empty.
+      # When an idle marker exists for this dispatch, clear or reset it under the claim lock by
+      # the same idle_observe_live rules the idle path uses, so a later idle period starts
+      # fresh; without a marker there is nothing to change, and dry runs write nothing.
+      M=$(idle_marker_file "$K" "$D")
+      [ -f "$M" ] || return 0
+      [ "$DRY" = 0 ] || return 0
+      if ! "$CLAIMCTL" lock "$K" >/dev/null 2>&1; then return 0; fi
+      CLEANUP_LOCKED_KEY=$K
+      trap cleanup_release_lock EXIT
+      if [ -f "$F" ]; then
+        D2=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || D2=""
+        STOPPED2=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null) || STOPPED2=""
+        if [ "$D2" = "$D" ] && [ "$STOPPED2" != "$D2" ] && ! idle_dispatch_due "$K" "$D2"; then
+          idle_observe_live "$K" "$D2"
+        fi
+      fi
+      cleanup_release_lock
+      trap - EXIT
+      return 0
+    fi
     FIN=""
     if LJ=$(retry orca linear issue "$K" --json 2>/dev/null); then
       FIN=$(printf '%s\n' "$LJ" | jq -r '(.result.issue.state | if type=="object" then . else {name:.} end) as $s
@@ -998,7 +1019,7 @@ retry_stale_dispatch() { # KEY
 # this actor only reports it (and logs the unreadable keeps), releases the claim with no Linear write
 # on a real sweep, or changes nothing under --dry. A busy lock prints a kept line and leaves the claim.
 process_finished_claim() { # KEY
-  local K=$1 F
+  local K=$1 F RD
   F="$(claim_dir "$K")/state.json"
   FIN_STATE=""; FC_DECISION=""; FC_REASON=""; FC_STALE_KEEP=0; FC_IDLE_PENDING=0
   if ! "$CLAIMCTL" lock "$K" >/dev/null 2>&1; then
@@ -1020,6 +1041,8 @@ process_finished_claim() { # KEY
       elif "$CLAIMCTL" release "$K" released; then
         echo "released claim $K (ticket $FIN_STATE)"
         log "$K" cleanup "released claim: ticket $FIN_STATE (no label, comment or status change)"
+        RD=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || RD=""
+        [ -z "$RD" ] || rm -f "$(idle_marker_file "$K" "$RD")"
       else
         echo "failed to release claim $K (ticket $FIN_STATE)"
         log "$K" cleanup "release failed: claim $K (ticket $FIN_STATE)"

@@ -1711,6 +1711,48 @@ ok "with the idle marker aged past the threshold the next sweep stops the worker
 run_cleanup_659
 ok "the sweep after the stop releases the Canceled ticket's claim" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim DEV-814 (ticket Canceled)$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/DEV-814/state.json' >/dev/null && ! grep -q '^orca orchestration worker-stop' '$STUB_LOG'"
 
+echo "--- DEV-659: a working finished ticket's old idle marker is cleared before the next idle period"
+reset_fixtures
+set_claim_worker DEV-815 dev disp-815
+set_ticket DEV-815 Canceled
+set_worker_show disp-815 "$(worker_show_json working "$(date -u +%FT%TZ)")"
+set_idle_marker DEV-815 disp-815 "$OLD_IDLE_EPOCH"
+marker815="$SF/state/claims/test-app/DEV-815/idle-worker-disp-815.json"
+claim_before DEV-815
+run_cleanup_659
+ok "a real sweep sees a working worker on a Canceled ticket, clears its old idle marker and makes no Linear read" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-815: worker disp-815 is live$' && claim_same DEV-815 && [ ! -e '$marker815' ] && ! grep -q '^orca linear issue DEV-815' '$STUB_LOG' && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG'"
+set_worker_show disp-815 "$(worker_show_json idle "$(date -u +%FT%TZ)")"
+run_cleanup_659
+ok "the next sweep sees the worker idle and records a new first observation instead of stopping it" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-815: worker disp-815 is live$' && jq -e --argjson old '$OLD_IDLE_EPOCH' '.dispatchId==\"disp-815\" and (.firstIdleAt|type)==\"number\" and .firstIdleAt > \$old' '$marker815' >/dev/null && jq -e '.stage==\"dev\" and (has(\"stoppedDispatchId\")|not)' '$SF/state/claims/test-app/DEV-815/state.json' >/dev/null && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG'"
+
+reset_fixtures
+set_claim_worker DEV-816 dev disp-816
+set_ticket DEV-816 Canceled
+set_worker_show disp-816 "$(worker_show_json working "$(date -u +%FT%TZ)")"
+set_idle_marker DEV-816 disp-816 "$OLD_IDLE_EPOCH"
+marker816="$SF/state/claims/test-app/DEV-816/idle-worker-disp-816.json"
+claim_before DEV-816
+run_cleanup_659 --dry
+ok "a dry sweep leaves a working finished ticket's old idle marker unchanged" "[ $rc = 0 ] && claim_same DEV-816 && [ -f '$marker816' ] && jq -e --argjson old '$OLD_IDLE_EPOCH' '.dispatchId==\"disp-816\" and .firstIdleAt == \$old' '$marker816' >/dev/null && ! grep -q '^orca linear issue DEV-816' '$STUB_LOG'"
+
+reset_fixtures
+set_claim_worker DEV-817 dev disp-817
+set_ticket DEV-817 Canceled
+set_worker_show disp-817 "$(worker_show_json working "$(date -u +%FT%TZ)")"
+set_idle_marker DEV-817 disp-817 "$OLD_IDLE_EPOCH"
+marker817="$SF/state/claims/test-app/DEV-817/idle-worker-disp-817.json"
+run_cleanup_659 --pending
+ok "a pending sweep leaves a working finished ticket's old idle marker unchanged" "[ $rc = 1 ] && [ -z '$out' ] && [ -f '$marker817' ] && jq -e --argjson old '$OLD_IDLE_EPOCH' '.dispatchId==\"disp-817\" and .firstIdleAt == \$old' '$marker817' >/dev/null && ! grep -q '^orca linear issue DEV-817' '$STUB_LOG'"
+
+reset_fixtures
+set_claim_worker DEV-818 dev disp-818
+set_ticket DEV-818 Canceled
+set_worker_show disp-818 "$(worker_show_json settled "$(date -u +%FT%TZ)")"
+set_idle_marker DEV-818 disp-818 "$OLD_IDLE_EPOCH"
+marker818="$SF/state/claims/test-app/DEV-818/idle-worker-disp-818.json"
+run_cleanup_659
+ok "releasing a finished ticket's claim removes the current dispatch's leftover idle marker" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim DEV-818 (ticket Canceled)$' && [ ! -e '$marker818' ] && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-818\"' '$SF/state/claims/test-app/DEV-818/state.json' >/dev/null"
+
 echo "--- DEV-659 round 2: dry run remembers planned claim releases for workspace decisions"
 reset_fixtures
 make_ws dev-820-canceled DEV-820 || exit 2
