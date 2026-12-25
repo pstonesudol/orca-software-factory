@@ -658,7 +658,7 @@ done
 mkdir -p "$FX/state/claims/test-app/ENG-603" "$FX/state/claims/test-app/ENG-604"
 jq -nc --arg t "$(hago_s 300)" --arg r "$(hago_s 20)" '{issue: "ENG-603", repo: "acme/test-app", stage: "review", reviewRoute: "worker-fallback", reviewRouteAt: $r, stageStartedAt: $t, dispatchId: "disp-handover-route"}' > "$FX/state/claims/test-app/ENG-603/state.json"
 jq -nc --arg t "$(hago_s 300)" --arg r "$(hago_s 200)" '{issue: "ENG-604", repo: "acme/test-app", stage: "review", reviewRoute: "worker-fallback", reviewRouteAt: $r, stageStartedAt: $t, dispatchId: "disp-handover-old"}' > "$FX/state/claims/test-app/ENG-604/state.json"
-COMPLETED_MS=$(jq -n --arg t "$(hago_s 20)" '$t | sub("Z$"; ".123Z")')
+COMPLETED_MS=$(jq -rn --arg t "$(hago_s 20)" '$t | sub("Z$"; ".123Z")')
 FUTURE_60=$(epoch_to_iso $((HG_NOW + 60)))
 FUTURE_5=$(epoch_to_iso $((HG_NOW + 5)))
 WMAP=$(jq -nc \
