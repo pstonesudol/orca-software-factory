@@ -32,6 +32,9 @@ repositories.<project>.testCommands
 repositories.<project>.prTitleRule
 repositories.<project>.prScreenshots
 repositories.<project>.reviewWait
+repositories.<project>.reviewWait.checks
+repositories.<project>.reviewWait.bots
+repositories.<project>.reviewWait.maxMinutes
 repositories.<project>.overlap.enabled
 repositories.<project>.approval.command
 merge.reviewWait
@@ -71,7 +74,9 @@ map_repo_placeholder() {
 }
 
 normalise_repo_brackets() {
-  sed -E 's/\.repositories\[[^][]+\]/.repositories.__project__/g'
+  sed -E \
+    -e 's/\.repositories\[[^][]*\]/.repositories.__project__/g' \
+    -e 's/\.repositories\.__project__[[:space:]]*\|[[:space:]]*\(?[[:space:]]*\./.repositories.__project__./g'
 }
 
 # generic_script_paths ROOT: every dotted path whose first segment is a root of the example policy,
@@ -193,6 +198,108 @@ jq_policy_paths() { # ROOT
   done | LC_ALL=C sort -u || true
 }
 
+# $lin.x and $repo.x inside a quoted jq filter, where that filter bound the alias to
+# $policy.linear or $policy.repositories[$p] on an earlier line of the same filter.
+alias_var_paths() { # ROOT
+  local root=$1 f
+  for f in "$root"/bin/*.sh "$root"/prechecks/*.sh "$root"/setup/*.sh "$root"/automations/*.sh; do
+    [ -f "$f" ] || continue
+    awk '
+      function process_segment(seg,   lines, n, i, line, tmp, off, m, abs, pre, alias, base, rest, p) {
+        n = split(seg, lines, "\n")
+        split("", baseof)
+        for (i = 1; i <= n; i++) {
+          line = lines[i]
+          tmp = line
+          off = 0
+          while (match(tmp, /as[ \t]+\$[A-Za-z_][A-Za-z0-9_]*/)) {
+            m = substr(tmp, RSTART, RLENGTH)
+            abs = off + RSTART
+            pre = substr(line, 1, abs - 1)
+            alias = m
+            sub(/^as[ \t]+\$/, "", alias)
+            base = ""
+            if (pre ~ /(^|[^A-Za-z0-9_])\.linear([^A-Za-z0-9_]|$)/ || pre ~ /\$policy\.linear([^A-Za-z0-9_]|$)/) {
+              base = "linear"
+            } else if (pre ~ /(^|[^A-Za-z0-9_])repositories\[[^]]*\]/) {
+              base = "repositories.<project>"
+            }
+            if (base != "") baseof[alias] = base
+            off += RSTART + RLENGTH - 1
+            tmp = substr(tmp, RSTART + RLENGTH)
+          }
+          for (alias in baseof) {
+            rest = line
+            while (match(rest, "\\$" alias "\\.[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*")) {
+              p = substr(rest, RSTART, RLENGTH)
+              sub(/^\$[A-Za-z_][A-Za-z0-9_]*\./, "", p)
+              print baseof[alias] "." p
+              rest = substr(rest, RSTART + RLENGTH)
+            }
+          }
+        }
+      }
+      { src = src $0 "\n" }
+      END {
+        n = length(src); i = 1; last = ""
+        while (i <= n) {
+          c = substr(src, i, 1)
+          if (c == "#" && (last == "" || last ~ /[ \t\n;|&(]/)) {
+            j = index(substr(src, i), "\n")
+            if (j == 0) { i = n + 1 } else { i = i + j - 1 }
+            last = "\n"
+            continue
+          }
+          if (c == "\047" || c == "\"") {
+            q = c; tok = ""; i++
+            while (i <= n) {
+              d = substr(src, i, 1)
+              if (q == "\"" && d == "\\") {
+                tok = tok d substr(src, i + 1, 1); i += 2; continue
+              }
+              if (d == q) { i++; break }
+              tok = tok d; i++
+            }
+            process_segment(tok)
+            last = q
+            continue
+          }
+          if (c == "\\" && substr(src, i + 1, 1) == "\n") { i += 2; last = " "; continue }
+          last = c; i++
+        }
+      }
+    ' "$f"
+  done | LC_ALL=C sort -u || true
+}
+
+# prefix="... .repositories[$project] | " is prepended to "$prefix"'...' jq filters in
+# setup/validate-policy.sh; their relative reads are per-repository keys.
+prefix_var_paths() { # ROOT
+  local root=$1 f
+  for f in "$root"/bin/*.sh "$root"/prechecks/*.sh "$root"/setup/*.sh "$root"/automations/*.sh; do
+    [ -f "$f" ] || continue
+    grep -qE 'prefix="[^"]*\.repositories\[[^]]+\]' "$f" 2>/dev/null || continue
+    awk '
+      BEGIN { marker = "\"$prefix\"" }
+      {
+        if ($0 ~ /^[ \t]*#/) next
+        pos = index($0, marker)
+        if (pos == 0) next
+        rest = substr($0, pos + length(marker))
+        while ((q1 = index(rest, "\047")) > 0) {
+          rest = substr(rest, q1 + 1)
+          q2 = index(rest, "\047")
+          if (q2 == 0) break
+          expr = substr(rest, 1, q2 - 1)
+          rest = substr(rest, q2 + 1)
+          gsub(/\$(root|policy|pol|top)\.[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*/, "", expr)
+          print expr
+        }
+      }
+    ' "$f"
+  done | dot_paths_from_text | sed -E 's/^/repositories.<project>./' | LC_ALL=C sort -u || true
+}
+
 raw_script_paths() { # [ROOT]
   local root=${1:-$D}
   {
@@ -201,6 +308,8 @@ raw_script_paths() { # [ROOT]
     repo_helper_paths "$root"
     policy_var_paths "$root"
     jq_policy_paths "$root"
+    alias_var_paths "$root"
+    prefix_var_paths "$root"
   } | LC_ALL=C sort -u || true
 }
 
@@ -905,11 +1014,11 @@ fixture_mutate_missing_link() { # ROOT
   mv "$root/README.md.tmp" "$root/README.md"
 }
 
-drift_form_fixture() { # NAME SCRIPT EXPECTED
-  local name=$1 body=$2 expected=$3
+drift_form_fixture() { # NAME SCRIPT EXPECTED [REL_PATH]
+  local name=$1 body=$2 expected=$3 rel=${4:-bin/fake.sh}
   local root="$T/form-$name" req="$T/form-$name.req" got rep
-  mkdir -p "$root/bin"
-  printf '%s\n' "$body" > "$root/bin/fake.sh"
+  mkdir -p "$root/$(dirname "$rel")"
+  printf '%s\n' "$body" > "$root/$rel"
   got=$(raw_script_paths "$root")
   if printf '%s\n' "$got" | grep -Fqx -- "$expected"; then
     echo "PASS  the drift gate extracts $expected from $name"; pass=$((pass+1))
@@ -940,6 +1049,17 @@ drift_form_fixture limits_new_limit "jq -r '.limits.newLimit' \"\$POL\"" "limits
 drift_form_fixture jq_new_section "jq -r '.newSection.bar' \"\$POL\"" "newSection.bar"
 drift_form_fixture field_helper "field '.brandNewField'" "repositories.<project>.brandNewField"
 drift_form_fixture policy_var_new_section "jq -r '\$policy.anotherSection.baz' \"\$POL\"" "anotherSection.baz"
+drift_form_fixture repo_iteration "jq -r '.repositories[].brandNewIter' \"\$POL\"" "repositories.<project>.brandNewIter"
+drift_form_fixture repo_iter_pipe "jq -r '[.repositories[]|(.brandNewPipe)]' \"\$POL\"" "repositories.<project>.brandNewPipe"
+drift_form_fixture repo_bracket_pipe "jq -r '.repositories[\$p] | .brandNewBracket' \"\$POL\"" "repositories.<project>.brandNewBracket"
+drift_form_fixture repo_alias "jq -r '(\$policy.repositories[\$p] // {}) as \$repo | \$repo.brandNewRepo' \"\$POL\"" "repositories.<project>.brandNewRepo"
+drift_form_fixture linear_alias "jq -r '(\$policy.linear // {}) as \$lin | \$lin.brandNewLinear' \"\$POL\"" "linear.brandNewLinear"
+prefix_body=$(cat <<'EOF'
+prefix=". as \$root | .repositories[\$project] | "
+chk FAIL "x" "$prefix"'.brandNewCheck | type=="string"'
+EOF
+)
+drift_form_fixture validator_prefix "$prefix_body" "repositories.<project>.brandNewCheck" setup/validate-policy.sh
 
 clone_good removed-key
 fixture_mutate_remove_key "$T/removed-key/docs/POLICY.md"
