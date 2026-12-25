@@ -97,7 +97,7 @@ trap cleanup EXIT
 
 # ---- 1. Safety gate: no active claim, no merge, e2e or per-PR lock ----
 safety_problem() {
-  local active l owner d name
+  local active owner d name
   active=$("$TARGET/bin/claimctl.sh" active all 2>/dev/null) || { echo "could not read active claims from $TARGET/bin/claimctl.sh"; return 0; }
   active=$(printf '%s\n' "$active" | sed '/^$/d')
   if [ -n "$active" ]; then
