@@ -471,7 +471,7 @@ run_cleanup
 NORM_DEC=$(printf '%s\n' "$out" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
 ok "dry run prints the same decisions as a real run" "[ '$DRY_DEC' = '$NORM_DEC' ] && printf '%s\n' '$NORM_DEC' | grep -q '^removed dev-91-dry (merged-done)$'"
 
-echo "--- AC10: --pending is local only and exits 0, 1 or 2"
+echo "--- AC10: --pending is read-only and exits 0, 1 or 2"
 reset_fixtures
 make_ws dev-101-done DEV-101 || exit 2
 set_claim DEV-101 "done"
@@ -1286,18 +1286,87 @@ set_claim DEV-703 dev
 set_pr_number DEV-703 703
 set_ticket DEV-703 Done
 set_pr_view 703 merged
-claim_before DEV-703
+set_pr_list DEV-703 '[{"number":703,"state":"merged"}]'
 run_cleanup_659
-ok "Done ticket with a merged change request is left to bin/finish.sh" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-703: change request #703 is merged, leaving it to bin/finish.sh$' && claim_same DEV-703"
+ok "Done plus merged at dev releases its claim without bin/finish.sh" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim DEV-703 (ticket Done)$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/DEV-703/state.json' >/dev/null && ! grep -qE '^orca linear (label|comment|status set) ' '$STUB_LOG' && ! jq -s -e 'any(.[]; .stage==\"finish\")' '$SF/logs/factory.jsonl' >/dev/null"
+
+for pair in claimed:730 triage:731 architect:732 spec:733 dev:734 qa:735 fix:736 review:737; do
+  st=${pair%%:*}; n=${pair##*:}; key="DEV-$n"
+  reset_fixtures
+  set_claim "$key" "$st"
+  set_ticket "$key" Done
+  set_pr_merged "$key" "$n"
+  set_pr_number "$key" "$n"
+  run_cleanup_659
+  ok "Done plus merged at $st releases its claim without bin/finish.sh" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim $key (ticket Done)$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/$key/state.json' >/dev/null && ! grep -qE '^orca linear (label|comment|status set) ' '$STUB_LOG' && ! jq -s -e 'any(.[]; .stage==\"finish\")' '$SF/logs/factory.jsonl' >/dev/null"
+done
 
 reset_fixtures
-set_claim DEV-704 dev
+set_claim DEV-738 review
+set_ticket DEV-738 Done
+set_pr_number DEV-738 738
+set_pr_list DEV-738 '[{"number":738,"state":"merged","headSha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]'
+set_pr_view 738 merged
+jq '.reviewApproved=true | .reviewPostedHead="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"' "$SF/state/claims/test-app/DEV-738/state.json" > "$T/dev659.tmp" && mv "$T/dev659.tmp" "$SF/state/claims/test-app/DEV-738/state.json"
+run_cleanup_659
+ok "Done plus merged at review with a stale approval releases its claim" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim DEV-738 (ticket Done)$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/DEV-738/state.json' >/dev/null && ! grep -qE '^orca linear (label|comment|status set) ' '$STUB_LOG'"
+
+reset_fixtures
+set_claim DEV-704 awaiting-approval
 set_pr_number DEV-704 704
 set_ticket DEV-704 Done
 : > "$STUB_CTRL/view/704.fail"
 claim_before DEV-704
 run_cleanup_659
 ok "Done ticket whose change request read fails is kept fail-closed" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-704: cannot read change request #704 state$' && claim_same DEV-704"
+
+for pair in ci-wait:750 pr-maintenance:751 merge-queue:752 merging:753; do
+  st=${pair%%:*}; n=${pair##*:}; key="DEV-$n"
+  reset_fixtures
+  set_claim "$key" "$st"
+  set_ticket "$key" Done
+  set_pr_merged "$key" "$n"
+  claim_before "$key"
+  run_cleanup_659
+  ok "Done plus merged at $st is left to bin/recover.sh" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim $key: change request #$n is merged, leaving it to bin/recover.sh$' && claim_same '$key'"
+done
+
+reset_fixtures
+set_claim DEV-754 merging
+set_ticket DEV-754 Done
+: > "$STUB_CTRL/list/factory_DEV-754.json.fail"
+claim_before DEV-754
+run_cleanup_659
+ok "merge stage whose change request list fails is kept fail-closed" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-754: cannot read change requests for factory/DEV-754$' && claim_same DEV-754"
+
+reset_fixtures
+set_claim DEV-760 awaiting-approval
+set_ticket DEV-760 Done
+set_pr_number DEV-760 760
+set_pr_view 760 merged
+claim_before DEV-760
+run_cleanup_659
+ok "Done plus merged at awaiting-approval is left to bin/approvals.sh" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-760: change request #760 is merged, leaving it to bin/approvals.sh$' && claim_same DEV-760"
+
+reset_fixtures
+set_claim DEV-761 review
+set_ticket DEV-761 Done
+HEAD761=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+jq --arg h "$HEAD761" '.reviewApproved=true | .reviewPostedHead=$h | .prNumber=761' "$SF/state/claims/test-app/DEV-761/state.json" > "$T/dev659.tmp" && mv "$T/dev659.tmp" "$SF/state/claims/test-app/DEV-761/state.json"
+set_pr_list DEV-761 "[{\"number\":761,\"state\":\"merged\",\"headSha\":\"$HEAD761\"}]"
+set_pr_view 761 merged
+claim_before DEV-761
+run_cleanup_659
+ok "Done plus merged with a review approved for the current head is left to bin/recover.sh" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-761: change request #761 is merged, leaving it to bin/recover.sh$' && claim_same DEV-761"
+
+reset_fixtures
+set_claim_worker DEV-763 dev disp-63
+set_ticket DEV-763 Done
+set_pr_merged DEV-763 763
+set_worker_show disp-63 "$(worker_show_json working "$(date -u +%FT%TZ)")"
+claim_before DEV-763
+run_cleanup_659
+ok "live worker on Done plus merged at dev keeps the claim before any Linear read" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-763: worker disp-63 is live$' && claim_same DEV-763 && ! grep -q '^orca linear issue' '$STUB_LOG' && ! grep -q '^orca orchestration worker-stop' '$STUB_LOG'"
 
 for shape in fail null; do
   if [ "$shape" = fail ]; then key=DEV-705; else key=DEV-706; fi
@@ -1410,25 +1479,70 @@ run_cleanup_659 --pending
 ok "pending exits 0 for a due finished-claim release with no write call" "[ $rc = 0 ] && [ -z '$out' ] && ! grep -qE '^orca (worktree rm|linear (label|comment|status set)|orchestration worker-(stop|release))' '$STUB_LOG'"
 
 reset_fixtures
-set_claim DEV-718 dev
-set_pr_number DEV-718 718
-set_ticket DEV-718 Done
-set_pr_view 718 merged
+set_claim DEV-773 dev
+set_ticket DEV-773 Done
+set_pr_merged DEV-773 773
+set_pr_number DEV-773 773
 run_cleanup_659 --pending
-ok "pending exits 1 for a Done ticket left to bin/finish.sh" "[ $rc = 1 ] && [ -z '$out' ]"
+ok "pending exits 0 for Done plus merged at dev (release case)" "[ $rc = 0 ] && [ -z '$out' ] && ! grep -qE '^orca (worktree rm|linear (label|comment|status set)|orchestration worker-(stop|release))' '$STUB_LOG'"
+
+reset_fixtures
+set_claim DEV-774 review
+set_ticket DEV-774 Done
+set_pr_merged DEV-774 774
+set_pr_number DEV-774 774
+run_cleanup_659 --pending
+ok "pending exits 0 for Done plus merged at an unapproved review (release case)" "[ $rc = 0 ] && [ -z '$out' ] && ! grep -qE '^orca (worktree rm|linear (label|comment|status set)|orchestration worker-(stop|release))' '$STUB_LOG'"
+
+reset_fixtures
+set_claim DEV-718 merging
+set_ticket DEV-718 Done
+set_pr_merged DEV-718 718
+run_cleanup_659 --pending
+ok "pending exits 1 for a Done ticket left to bin/recover.sh" "[ $rc = 1 ] && [ -z '$out' ]"
 
 reset_fixtures
 set_claim_worker DEV-719 dev disp-19
 set_ticket DEV-719 Canceled
 set_worker_show disp-19 "$(worker_show_json working "$(date -u +%FT%TZ)")"
 run_cleanup_659 --pending
-ok "pending exits 1 for a live worker on a finished ticket" "[ $rc = 1 ] && [ -z '$out' ] && ! grep -q '^orca orchestration worker-stop' '$STUB_LOG'"
+ok "pending exits 1 for a live worker on a finished ticket before any Linear read" "[ $rc = 1 ] && [ -z '$out' ] && ! grep -q '^orca linear issue' '$STUB_LOG' && ! grep -q '^orca orchestration worker-stop' '$STUB_LOG'"
 
 reset_fixtures
 set_claim DEV-720 dev
 : > "$STUB_CTRL/linear/DEV-720.fail"
 run_cleanup_659 --pending
 ok "pending exits 1 (not 2) for an unreadable ticket state" "[ $rc = 1 ] && [ -z '$out' ]"
+
+reset_fixtures
+set_claim DEV-770 dev
+: > "$STUB_CTRL/linear/DEV-770.fail"
+: > "$STUB_LOG"
+T0=$(date -u +%s)
+out=$(env -u GH_TRY_FAST "$CLEANUP" --pending 2>&1); rc=$?
+ELAPSED=$(( $(date -u +%s) - T0 ))
+cat "$STUB_LOG" >> "$DEV659_LOG"
+ok "pending failed Linear read is tried once without retry sleeps and counts as nothing due" "[ $rc = 1 ] && [ -z '$out' ] && [ $ELAPSED -lt 5 ] && [ \"\$(grep -c '^orca linear issue DEV-770 --json$' '$STUB_LOG')\" = 1 ]"
+
+reset_fixtures
+set_claim DEV-771 dev
+set_ticket DEV-771 Done
+RWU_FUT=$(( $(date -u +%s) + 600 ))
+jq --argjson u "$RWU_FUT" '.reviewWaitUntil=$u' "$SF/state/claims/test-app/DEV-771/state.json" > "$T/dev659.tmp" && mv "$T/dev659.tmp" "$SF/state/claims/test-app/DEV-771/state.json"
+: > "$STUB_CTRL/linear/DEV-771.fail"
+claim_before DEV-771
+run_cleanup_659
+ok "local review-wait guard keeps a Done claim without any Linear read even when Linear fails" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-771: review wait until [0-9]* is in the future$' && claim_same DEV-771 && ! grep -q '^orca linear issue DEV-771' '$STUB_LOG'"
+
+reset_fixtures
+set_claim DEV-772 dev
+set_ticket DEV-772 Done
+RWU_FUT=$(( $(date -u +%s) + 600 ))
+jq --argjson u "$RWU_FUT" '.reviewWaitUntil=$u' "$SF/state/claims/test-app/DEV-772/state.json" > "$T/dev659.tmp" && mv "$T/dev659.tmp" "$SF/state/claims/test-app/DEV-772/state.json"
+: > "$STUB_CTRL/linear/DEV-772.fail"
+: > "$STUB_LOG"
+out=$(env -u GH_TRY_FAST "$CLEANUP" --pending 2>&1); rc=$?
+ok "pending local review-wait guard exits 1 without any Linear read" "[ $rc = 1 ] && [ -z '$out' ] && [ ! -s '$STUB_LOG' ]"
 
 reset_fixtures
 set_claim DEV-721 dev
@@ -1443,6 +1557,23 @@ jq '.kind="idea"' "$SF/state/claims/test-app/DEV-722/state.json" > "$T/dev659.tm
 set_ticket DEV-722 Canceled
 run_cleanup_659
 ok "idea claim with a Canceled ticket is released with no status change" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim DEV-722 (ticket Canceled)$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/DEV-722/state.json' >/dev/null && ! grep -q '^orca linear status set' '$STUB_LOG'"
+
+reset_fixtures
+set_claim DEV-780 dev
+set_ticket DEV-780 Canceled
+set_claim DEV-781 dev
+set_ticket DEV-781 Canceled
+cp "$SF/bin/claimctl.sh" "$T/claimctl.real"
+cat > "$SF/bin/claimctl.sh" <<'EOS'
+#!/bin/bash
+if [ "$1" = release ] && [ "$2" = DEV-780 ]; then echo "simulated release failure" >&2; exit 1; fi
+exec "$(dirname "$0")/claimctl.real" "$@"
+EOS
+chmod +x "$SF/bin/claimctl.sh"
+run_cleanup_659
+mv "$T/claimctl.real" "$SF/bin/claimctl.sh"
+ok "failed claim release is printed and logged as failed, never as released" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^failed to release claim DEV-780 (ticket Canceled)$' && ! printf '%s\n' '$out' | grep -q 'released claim DEV-780' && jq -s -e 'any(.[]; .issue==\"DEV-780\" and (.result|contains(\"release failed\"))) and all(.[]; (.issue!=\"DEV-780\") or (.result|contains(\"released claim\")|not))' '$SF/logs/factory.jsonl' >/dev/null"
+ok "failed claim release leaves that claim active and the sweep still releases the next claim" "jq -e '.stage==\"dev\"' '$SF/state/claims/test-app/DEV-780/state.json' >/dev/null && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/DEV-781/state.json' >/dev/null && printf '%s\n' '$out' | grep -q '^released claim DEV-781 (ticket Canceled)$'"
 
 ok "no cleanup sweep in the new section writes a Linear label, comment or status" "! grep -qE '^orca linear (label|comment|status set)' '$DEV659_LOG'"
 

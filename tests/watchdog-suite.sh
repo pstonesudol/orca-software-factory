@@ -779,15 +779,21 @@ state dev "$NOW" "" "$NOW"
 "$SFT/bin/watchdog.sh" --dry > "$T/log/wd-healthy" 2>&1; rc=$?
 ok "healthy claim inside the stage limit makes no Linear read" "[ $rc = 0 ] && grep -q '^ok ENG-1: stage dev, [0-9]*m of 45m$' '$T/log/wd-healthy' && ! grep -q 'orca linear issue ENG-1' '$STUB_LOG'"
 
+state dev "$NOW" "" "$NOW"; set_rw_claim "$RW_FUTURE"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_LINEAR_STATE=Done "$SFT/bin/watchdog.sh" --dry > "$T/log/wd-review-wait-fresh" 2>&1; rc=$?
+ok "claim with reviewWaitUntil is read inside the stage limit and a Done ticket is skipped before the rerun" "[ $rc = 0 ] && grep -q '^skip ENG-1: ticket is Done, leaving the claim for cleanup/finish$' '$T/log/wd-review-wait-fresh' && grep -q '^orca linear issue ENG-1 --json$' '$STUB_LOG' && ! grep -q 'rerun merge for ENG-1' '$T/log/wd-review-wait-fresh'"
+
 state dev "$OLD" "$OLD" "$OLD"
+cp "$F" "$T/wd-before.json"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_LINEAR_STATE=Done "$SFT/bin/watchdog.sh" --dry > "$T/log/wd-merged-done-skip" 2>&1
-ok "merged-done path starts with the watchdog leaving the Done claim" "grep -q '^skip ENG-1: ticket is Done, leaving the claim for cleanup/finish$' '$T/log/wd-merged-done-skip'"
+ok "merged-done path: the watchdog skips the Done claim and leaves it at dev" "grep -q '^skip ENG-1: ticket is Done, leaving the claim for cleanup/finish$' '$T/log/wd-merged-done-skip' && cmp -s '$F' '$T/wd-before.json' && jq -e '.stage==\"dev\"' '$F' >/dev/null"
 STUB_LINEAR_STATE=Done "$SFT/bin/finish.sh" ENG-1 7 > "$T/log/wd-finish" 2>&1 || true
-ok "finish.sh moves the Done claim to stage done" "jq -e '.stage==\"done\"' '$F' >/dev/null"
+ok "merged-done path: the stage-done claim here comes from calling finish.sh by hand, not from a sweep" "jq -e '.stage==\"done\"' '$F' >/dev/null"
 : > "$STUB_LOG"
 STUB_LINEAR_STATE=Done "$SFT/bin/watchdog.sh" --dry > "$T/log/wd-after-finish" 2>&1; rc=$?
-ok "following watchdog sweep prints no line for the finished claim" "[ $rc = 0 ] && ! grep -q 'ENG-1' '$T/log/wd-after-finish'"
+ok "merged-done path: a stage-done claim gets no watchdog line (cleanup owns other finished stages; see cleanup-suite)" "[ $rc = 0 ] && ! grep -q 'ENG-1' '$T/log/wd-after-finish'"
 
 state dev "$OLD" "$OLD" "$OLD"
 jq '.kind="idea"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
