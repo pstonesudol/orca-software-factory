@@ -109,7 +109,7 @@ block_headings=(
   '### `sources[]`'
 )
 block_fields=(
-  'schemaVersion generatedAt factory limits repositories claims ownerQueue sweeps recent sources'
+  'schemaVersion generatedAt features factory limits repositories claims ownerQueue sweeps recent sources'
   'enabled templateCommit'
   'slots slotsUsed held maxHeld stageTimeoutMinutes ciWaitMaxMinutes maxAttempts'
   'name slug forge url mergeMode'
@@ -150,8 +150,9 @@ for f in "${files[@]}"; do
   base="${f##*/}"
   ok "$base: valid JSON object" "jq -e 'type == \"object\"' '$f' >/dev/null"
   ok "$base: schemaVersion is 1" "jq -e '.schemaVersion == 1' '$f' >/dev/null"
+  ok "$base: features is [ticket-detail]" "jq -e '.features == [\"ticket-detail\"]' '$f' >/dev/null"
   ok "$base: all top-level blocks present and no extra top-level keys" \
-    "jq -e 'keys == [\"claims\",\"factory\",\"generatedAt\",\"limits\",\"ownerQueue\",\"recent\",\"repositories\",\"schemaVersion\",\"sources\",\"sweeps\"]' '$f' >/dev/null"
+    "jq -e 'keys == [\"claims\",\"factory\",\"features\",\"generatedAt\",\"limits\",\"ownerQueue\",\"recent\",\"repositories\",\"schemaVersion\",\"sources\",\"sweeps\"]' '$f' >/dev/null"
   ok "$base: factory keys match documented set" \
     "jq -e '(.factory | type == \"object\" and (keys == [\"enabled\",\"templateCommit\"]))' '$f' >/dev/null"
   ok "$base: limits keys match documented set" \

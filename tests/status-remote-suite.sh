@@ -130,8 +130,9 @@ run_local() { # DIR
 
 check_shape() { # LABEL FILE
   local L=$1 F=$2
-  okj "$L: valid JSON object with the exact ten top-level keys" 'type == "object" and keys == ["claims","factory","generatedAt","limits","ownerQueue","recent","repositories","schemaVersion","sources","sweeps"]' "$F"
+  okj "$L: valid JSON object with the exact eleven top-level keys" 'type == "object" and keys == ["claims","factory","features","generatedAt","limits","ownerQueue","recent","repositories","schemaVersion","sources","sweeps"]' "$F"
   okj "$L: schemaVersion is 1" '.schemaVersion == 1' "$F"
+  okj "$L: features is [ticket-detail]" '.features == ["ticket-detail"]' "$F"
   okj "$L: factory keys match documented set" '(.factory | type == "object" and keys == ["enabled","templateCommit"])' "$F"
   okj "$L: limits keys match documented set" '(.limits | type == "object" and keys == ["ciWaitMaxMinutes","held","maxAttempts","maxHeld","slots","slotsUsed","stageTimeoutMinutes"])' "$F"
   okj "$L: repository rows match documented keys" '(.repositories == null) or (.repositories | type == "array" and all(.[]; type == "object" and keys == ["forge","mergeMode","name","slug","url"]))' "$F"
@@ -177,6 +178,9 @@ STUB_PR_MAP=$(jq -nc '{
 run_remote "$FX"
 ok "--json --remote exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
 check_shape "remote" "$T/log/out"
+remote_features=$(jq -c '.features' "$T/log/out")
+ok "remote mode features is [ticket-detail]" "[ '$remote_features' = '[\"ticket-detail\"]' ]"
+okj "features sits after generatedAt" '[keys_unsorted[]] | index("features") == (index("generatedAt") + 1)' "$T/log/out"
 okj "linear and forge sources are ok with readAt equal to generatedAt" '.generatedAt as $g | (.sources | map(select(.name == "linear")) | .[0]) as $l | (.sources | map(select(.name == "forge")) | .[0]) as $f | ($l.state == "ok" and $l.readAt == $g and $l.message == null) and ($f.state == "ok" and $f.readAt == $g and $f.message == null)' "$T/log/out"
 okj "titles and issue URLs fill from the Linear reads" '.claims | (map(select(.issue == "ENG-1"))[0] | .title == "First remote ticket" and .issueUrl == "https://linear.app/acme/issue/ENG-1") and (map(select(.issue == "ENG-4"))[0] | .title == "Fourth remote ticket" and .issueUrl == "https://linear.app/acme/issue/ENG-4")' "$T/log/out"
 okj "pr.state maps merged, closed, draft and open" '.claims | map({key: .issue, value: .pr.state}) | from_entries as $s | $s["ENG-1"] == "merged" and $s["ENG-2"] == "closed" and $s["ENG-3"] == "draft" and $s["ENG-4"] == "open"' "$T/log/out"
@@ -186,6 +190,7 @@ ok "remote calls Linear issue once per claim and forge view and checks once per 
 : > "$STUB_LOG"
 run_local "$FX"
 ok "plain --json exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+ok "plain --json features is [ticket-detail] and identical to remote mode" "[ \"\$(jq -c '.features' '$T/log/out')\" = '$remote_features' ]"
 ok "plain --json makes no gh, glab or Linear call" "! grep -Eq '^(gh|glab) ' '$STUB_LOG' && ! grep -q '^orca linear ' '$STUB_LOG'"
 okj "plain --json keeps titles and URLs null and sources not-requested" '.claims | all(.[]; .title == null and .issueUrl == null and .pr.state == null and .pr.checks == null)' "$T/log/out"
 okj "plain --json keeps linear and forge not-requested with null readAt" '.sources | map(select(.name == "linear" or .name == "forge")) | all(.[]; .state == "not-requested" and .readAt == null and .message == "remote not requested")' "$T/log/out"
