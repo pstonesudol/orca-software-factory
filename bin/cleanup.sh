@@ -2,11 +2,15 @@
 # cleanup.sh [--dry] [--pending]
 # Remove finished factory workspaces (merged-done or canceled-clean) after backing up uncommitted files,
 # and remove stale scoring leftovers whose scorer lock is not held and that are older than the age threshold.
-# --dry prints the same decisions and changes nothing. --pending is the read-only gate used by the health
-# precheck: exit 0 when a workspace cleanup would actually remove, an aged unlocked scoring leftover exists or a
-# finished ticket's claim is due to be released, 1 when nothing is pending, 2 on its own failure. It takes the
-# per-ticket claim lock and makes Linear and forge reads; local guards that rule out a release run before any Linear
-# read, and in --pending each ticket is read once without retry sleeps and a failed read counts as nothing due.
+# --dry prints the same decisions and changes nothing, remembering planned claim releases in memory so the
+# workspace pass sees the released stage and prints the same removals as a real sweep without writing a claim.
+# --pending is the read-only gate used by the health precheck: exit 0 when a workspace cleanup would actually
+# remove, an aged unlocked scoring leftover exists, a finished ticket's claim is due to be released or a
+# finished ticket's live idle worker needs the idle path (a first idle observation or a due stop), 1 when nothing
+# is pending, 2 on its own failure. It takes the per-ticket claim lock and makes Linear and forge reads; local
+# guards that rule out a release run before any Linear read, and in --pending each ticket is read once without
+# retry sleeps and a failed read counts as nothing due; a working worker on a finished ticket wakes nothing and
+# makes no Linear read.
 # It also closes the claim of a finished Linear ticket (Done or Canceled). A Done ticket with a merged change
 # request is left alone only when another sweep really finishes it: stage awaiting-approval (bin/approvals.sh), the
 # merge stages ci-wait, pr-maintenance, merge-queue and merging (bin/recover.sh), or stage review with
@@ -16,9 +20,13 @@
 # the sweep continues with the other claims. An unreadable ticket state or worker status is kept fail-closed, a
 # live worker keeps the claim except that an idle live worker on a finished ticket is closed through the idle path
 # first because a finished ticket counts as not at stage, and the release makes no Linear label, comment or status
-# change, takes the per-ticket claim lock, respects the pr-<N> and merge-queue locks and a future review wait, and
-# is reported by --pending so the sweep wakes for it. A live working worker on a finished ticket is left until its
-# turn ends, then the idle path or the next sweep releases the claim.
+# change, takes the per-ticket claim lock, checks every stranded dispatch (staleDispatchIds and an older
+# staleDispatchId) as well as the current one and keeps the claim while any is live or unreadable, respects the
+# pr-<N> and merge-queue locks and a future review wait, and is reported by --pending so the sweep wakes for it,
+# as is a live idle worker on a finished ticket that needs the idle path (a first idle observation or a due stop).
+# Under --dry planned claim releases are remembered in memory so the workspace pass decides with the released
+# stage and prints the same removals as a real sweep; no claim file is written. A live working worker on a
+# finished ticket is left until its turn ends, then the idle path or the next sweep releases the claim.
 # Exit codes for the sweep: 0 ran (held items are normal), 1 a backup or removal failed, 2 a setup failure.
 . "$(dirname "$0")/lib.sh"
 # shellcheck disable=SC2034 # read by bin/forge.sh's cr_* functions at call time
@@ -66,6 +74,16 @@ WS_MERGED_HEAD=""
 FC_DECISION=""
 FC_REASON=""
 FIN_STATE=""
+FC_STALE_KEEP=0
+FC_IDLE_PENDING=0
+DRY_RELEASED_KEYS=""
+dry_claim_released() { # KEY: true when a --dry sweep already planned this claim's release
+  case $'\n'"$DRY_RELEASED_KEYS" in *$'\n'"$1"$'\n'*) return 0;; esac
+  return 1
+}
+dry_mark_claim_released() { # KEY
+  DRY_RELEASED_KEYS="${DRY_RELEASED_KEYS}$1"$'\n'
+}
 
 is_checkout() { # PATH
   local a b
@@ -218,6 +236,7 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
       WS_DECISION=hold; WS_REASON="claim $KEY has no stage"
       return 0
     fi
+    if [ "$DRY" = 1 ] && dry_claim_released "$KEY"; then STAGE=released; fi
     if [ "$STAGE" != "done" ] && [ "$STAGE" != "released" ]; then
       WS_DECISION=hold; WS_REASON="active claim (stage $STAGE)"
       return 0
@@ -330,13 +349,16 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
 
 # Read-only assessor for the claim of a finished Linear ticket. Must run under the per-ticket claim lock.
 # Sets FIN_STATE to the normalised ticket state (empty when unreadable or not read), FC_DECISION to release,
-# keep or none, and FC_REASON. Writes nothing and logs nothing. Local guards that can rule out a release run
-# before the Linear read. In --pending the Linear read is tried once without retry sleeps and a failed read is
-# treated as nothing due.
+# keep or none, and FC_REASON. A live idle worker on a finished ticket needs the idle path: FC_IDLE_PENDING
+# marks a --pending wake for a first idle observation or a due stop. A live or unreadable current or stranded
+# dispatch (staleDispatchIds and an older staleDispatchId) keeps the claim and sets FC_STALE_KEEP so the idle
+# path leaves it to retry_stale_dispatch. Writes nothing and logs nothing. Local guards that can rule out a
+# release run before the Linear read. In --pending the Linear read is tried once without retry sleeps and a
+# failed read is treated as nothing due.
 assess_finished_claim_locked() { # KEY
   local K=$1 F STAGE OUT PR CRS CRC CR_COUNT CR_STATE CR_HEAD VIEW VRC VSTATE OWNER RWU NOW D STOPPED
-  local APPROVED RPHEAD CR_REPO
-  FC_DECISION=none; FC_REASON=""; FIN_STATE=""
+  local APPROVED RPHEAD CR_REPO SD STALE_IDS CURRENT_IDLE=0 M CUR
+  FC_DECISION=none; FC_REASON=""; FIN_STATE=""; FC_STALE_KEEP=0; FC_IDLE_PENDING=0
   F="$(claim_dir "$K")/state.json"
   [ -f "$F" ] || return 0
   STAGE=$(jq -r '.stage // empty' "$F" 2>/dev/null) || STAGE=""
@@ -366,10 +388,27 @@ assess_finished_claim_locked() { # KEY
       return 0
     fi
     if ! worker_state_settled; then
-      FC_DECISION=keep; FC_REASON="worker $D is live"
-      return 0
+      if worker_activity_idle; then
+        CURRENT_IDLE=1
+      else
+        FC_DECISION=keep; FC_REASON="worker $D is live"
+        return 0
+      fi
     fi
   fi
+  STALE_IDS=$(jq -r "$SF_STALE_IDS_FILTER | .[]" "$F" 2>/dev/null) || STALE_IDS=""
+  while IFS= read -r SD; do
+    [ -n "$SD" ] || continue
+    [ "$STOPPED" != "$SD" ] || continue
+    if ! worker_show_fields "$SD"; then
+      FC_DECISION=keep; FC_REASON="worker $SD status could not be read"; FC_STALE_KEEP=1
+      return 0
+    fi
+    if ! worker_state_settled; then
+      FC_DECISION=keep; FC_REASON="worker $SD is live"; FC_STALE_KEEP=1
+      return 0
+    fi
+  done <<< "$STALE_IDS"
   if [ "$PENDING" = 1 ]; then
     OUT=$(orca linear issue "$K" --json 2>/dev/null) || OUT=""
   else
@@ -397,6 +436,23 @@ assess_finished_claim_locked() { # KEY
       FC_DECISION=none; FC_REASON=""
       return 0;;
   esac
+  if [ "$CURRENT_IDLE" = 1 ] && [ -n "$D" ]; then
+    FC_DECISION=keep; FC_REASON="worker $D is live"
+    if [ "$PENDING" = 1 ]; then
+      if idle_dispatch_due "$K" "$D"; then
+        FC_IDLE_PENDING=1
+      elif [ "${IDLE_LIVE_D:-}" = "$D" ]; then
+        M=$(idle_marker_file "$K" "$D")
+        CUR=$(idle_marker_since "$M" 2>/dev/null) || CUR=""
+        if [ -z "$CUR" ]; then
+          FC_IDLE_PENDING=1
+        elif [ -n "${IDLE_LIVE_SINCE:-}" ] && [ "$IDLE_LIVE_SINCE" -gt "$CUR" ]; then
+          FC_IDLE_PENDING=1
+        fi
+      fi
+    fi
+    return 0
+  fi
   if [ "$FIN_STATE" = "Done" ]; then
     case "$STAGE" in
       awaiting-approval)
@@ -918,7 +974,7 @@ retry_stale_dispatch() { # KEY
 process_finished_claim() { # KEY
   local K=$1 F
   F="$(claim_dir "$K")/state.json"
-  FIN_STATE=""; FC_DECISION=""; FC_REASON=""
+  FIN_STATE=""; FC_DECISION=""; FC_REASON=""; FC_STALE_KEEP=0; FC_IDLE_PENDING=0
   if ! "$CLAIMCTL" lock "$K" >/dev/null 2>&1; then
     echo "kept claim $K: claim lock busy"
     return 0
@@ -934,6 +990,7 @@ process_finished_claim() { # KEY
     release)
       if [ "$DRY" = 1 ]; then
         echo "would release claim $K (ticket $FIN_STATE)"
+        dry_mark_claim_released "$K"
       elif "$CLAIMCTL" release "$K" released; then
         echo "released claim $K (ticket $FIN_STATE)"
         log "$K" cleanup "released claim: ticket $FIN_STATE (no label, comment or status change)"
@@ -1015,6 +1072,7 @@ check_pending() {
     cleanup_release_lock
     trap - EXIT
     [ "$FC_DECISION" = "release" ] && return 0
+    [ "$FC_IDLE_PENDING" = "1" ] && return 0
   done
   if [ -d "$TMP" ]; then
     for P in "$TMP"/score-*; do
@@ -1071,7 +1129,7 @@ for FIN_F in "$CLAIMS"/*/state.json "$CLAIM_ROOT"/*/state.json; do
   FIN_KEY=${FIN_DIR##*/}
   [ "$FIN_DIR" = "$(claim_dir "$FIN_KEY")" ] || continue
   process_finished_claim "$FIN_KEY"
-  process_idle_worker "$FIN_KEY" "$FIN_STATE"
+  [ "${FC_STALE_KEEP:-0}" = 1 ] || process_idle_worker "$FIN_KEY" "$FIN_STATE"
   retry_stale_dispatch "$FIN_KEY"
 done
 if [ -d "$WORKSPACES" ]; then

@@ -1575,6 +1575,111 @@ mv "$SF/bin/claimctl.real" "$SF/bin/claimctl.sh"
 ok "failed claim release is printed and logged as failed, never as released" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^failed to release claim DEV-780 (ticket Canceled)$' && ! printf '%s\n' '$out' | grep -q 'released claim DEV-780' && jq -s -e 'any(.[]; .issue==\"DEV-780\" and (.result|contains(\"release failed\"))) and all(.[]; (.issue!=\"DEV-780\") or (.result|contains(\"released claim\")|not))' '$SF/logs/factory.jsonl' >/dev/null"
 ok "failed claim release leaves that claim active and the sweep still releases the next claim" "jq -e '.stage==\"dev\"' '$SF/state/claims/test-app/DEV-780/state.json' >/dev/null && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/DEV-781/state.json' >/dev/null && printf '%s\n' '$out' | grep -q '^released claim DEV-781 (ticket Canceled)$'"
 
+echo "--- DEV-659 round 2: cleanup checks stranded dispatches before releasing a finished claim"
+reset_fixtures
+make_ws dev-801-canceled DEV-801 || exit 2
+set_claim_worker DEV-801 dev disp-801 '.staleDispatchIds=["disp-stale-801"]'
+set_ticket DEV-801 Canceled
+set_worker_show disp-801 "$(worker_show_json settled "$(date -u +%FT%TZ)")"
+set_worker_show disp-stale-801 "$(worker_show_json working "$(date -u +%FT%TZ)")"
+claim_before DEV-801
+run_cleanup_659
+ok "a still-working staleDispatchIds worker keeps a Canceled ticket's claim and workspace before any Linear read" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-801: worker disp-stale-801 is live$' && claim_same DEV-801 && [ -d '$WORKSPACES/dev-801-canceled' ] && ! grep -q '^orca linear issue DEV-801' '$STUB_LOG' && ! grep -qE '^orca orchestration worker-(stop|release) --dispatch disp-stale-801 ' '$STUB_LOG'"
+
+reset_fixtures
+make_ws dev-802-canceled DEV-802 || exit 2
+set_claim_worker DEV-802 dev disp-802 '.staleDispatchId="disp-legacy-802"'
+set_ticket DEV-802 Canceled
+set_worker_show disp-802 "$(worker_show_json settled "$(date -u +%FT%TZ)")"
+mkdir -p "$STUB_CTRL/worker-show"; : > "$STUB_CTRL/worker-show/disp-legacy-802.fail"
+claim_before DEV-802
+run_cleanup_659
+ok "an unreadable older staleDispatchId worker keeps a Canceled ticket's claim and workspace before any Linear read" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-802: worker disp-legacy-802 status could not be read$' && claim_same DEV-802 && [ -d '$WORKSPACES/dev-802-canceled' ] && ! grep -q '^orca linear issue DEV-802' '$STUB_LOG' && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG'"
+
+reset_fixtures
+make_ws dev-803-canceled DEV-803 || exit 2
+set_claim_worker DEV-803 dev disp-803 '.staleDispatchIds=["disp-stale-803"]'
+set_ticket DEV-803 Canceled
+set_worker_show disp-803 "$(worker_show_json settled "$(date -u +%FT%TZ)")"
+set_worker_show disp-stale-803 "$(worker_show_json settled "$(date -u +%FT%TZ)")"
+run_cleanup_659
+ok "once the stranded worker has settled the Canceled ticket's claim is released and its workspace removed" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim DEV-803 (ticket Canceled)$' && printf '%s\n' '$out' | grep -q '^removed dev-803-canceled (canceled-clean)$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/DEV-803/state.json' >/dev/null && [ ! -e '$WORKSPACES/dev-803-canceled' ]"
+
+echo "--- DEV-659 round 2: pending wakes for a finished ticket's live idle worker idle path"
+reset_fixtures
+set_claim_worker DEV-810 dev disp-810
+set_ticket DEV-810 Canceled
+set_worker_show disp-810 "$(worker_show_json idle "$(date -u +%FT%TZ)")"
+set_idle_marker DEV-810 disp-810 "$OLD_IDLE_EPOCH"
+run_cleanup_659 --pending
+ok "pending exits 0 for a finished ticket's live idle worker past the threshold with one Linear read and no write" "[ $rc = 0 ] && [ -z '$out' ] && [ \"\$(grep -c '^orca linear issue DEV-810 --json$' '$STUB_LOG')\" = 1 ] && ! grep -qE '^orca (worktree rm|linear (label|comment|status set)|orchestration worker-(stop|release))' '$STUB_LOG'"
+: > "$STUB_LOG"
+"$SF/precheck-health.sh" >"$T/pre810.out" 2>"$T/pre810.err"; rc=$?
+ok "precheck-health wakes for a finished ticket's live idle worker past the threshold" "[ $rc = 0 ] && [ ! -s '$T/pre810.err' ]"
+
+reset_fixtures
+set_claim_worker DEV-811 dev disp-811
+set_ticket DEV-811 Canceled
+set_worker_show disp-811 "$(worker_show_json idle "$(date -u +%FT%TZ)")"
+run_cleanup_659 --pending
+ok "pending exits 0 for a finished ticket's live idle worker needing its first idle observation, and writes no marker" "[ $rc = 0 ] && [ -z '$out' ] && [ ! -e '$SF/state/claims/test-app/DEV-811/idle-worker-disp-811.json' ] && ! grep -qE '^orca (worktree rm|linear (label|comment|status set)|orchestration worker-(stop|release))' '$STUB_LOG'"
+
+reset_fixtures
+set_claim_worker DEV-812 dev disp-812
+set_ticket DEV-812 Canceled
+set_worker_show disp-812 "$(worker_show_json working "$(date -u +%FT%TZ)")"
+set_idle_marker DEV-812 disp-812 "$OLD_IDLE_EPOCH"
+run_cleanup_659 --pending
+ok "pending exits 1 for a working worker on a finished ticket with no Linear read and no write" "[ $rc = 1 ] && [ -z '$out' ] && ! grep -q '^orca linear issue' '$STUB_LOG' && ! grep -qE '^orca (worktree rm|linear (label|comment|status set)|orchestration worker-(stop|release))' '$STUB_LOG'"
+: > "$STUB_LOG"
+"$SF/precheck-health.sh" >"$T/pre812.out" 2>"$T/pre812.err"; rc=$?
+ok "precheck-health stays quiet for a working worker on a finished ticket" "[ $rc = 1 ] && [ ! -s '$T/pre812.err' ]"
+
+reset_fixtures
+set_claim_worker DEV-813 dev disp-813
+set_ticket DEV-813 Canceled
+set_worker_show disp-813 "$(worker_show_json idle "$(date -u +%FT%TZ)")"
+set_idle_marker DEV-813 disp-813 "$YOUNG_IDLE_EPOCH"
+run_cleanup_659 --pending
+ok "pending exits 1 for a live idle worker inside the threshold" "[ $rc = 1 ] && [ -z '$out' ] && [ \"\$(grep -c '^orca linear issue DEV-813 --json$' '$STUB_LOG')\" = 1 ]"
+
+reset_fixtures
+set_claim_worker DEV-814 dev disp-814
+set_ticket DEV-814 Canceled
+set_worker_show disp-814 "$(worker_show_json idle "$(date -u +%FT%TZ)")"
+run_cleanup_659
+ok "a real sweep records the first idle observation for a finished ticket without stopping the worker" "[ $rc = 0 ] && jq -e '.dispatchId==\"disp-814\" and (.firstIdleAt|type)==\"number\"' '$SF/state/claims/test-app/DEV-814/idle-worker-disp-814.json' >/dev/null && jq -e 'has(\"stoppedDispatchId\")|not' '$SF/state/claims/test-app/DEV-814/state.json' >/dev/null && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG'"
+
+echo "--- DEV-659 round 2: dry run remembers planned claim releases for workspace decisions"
+reset_fixtures
+make_ws dev-820-canceled DEV-820 || exit 2
+set_claim DEV-820 dev
+set_ticket DEV-820 Canceled
+S0=$(snap)
+run_cleanup_659 --dry
+DRY820_OUT=$out; DRY820_RC=$rc
+S1=$(snap)
+ok "dry run prints the planned claim release and the same canceled-clean removal" "[ $DRY820_RC = 0 ] && printf '%s\n' '$DRY820_OUT' | grep -q '^would release claim DEV-820 (ticket Canceled)$' && printf '%s\n' '$DRY820_OUT' | grep -q '^removed dev-820-canceled (canceled-clean)$'"
+ok "dry run with a planned release writes no file, keeps the claim at dev and leaves the workspace" "[ '$S0' = '$S1' ] && jq -e '.stage==\"dev\"' '$SF/state/claims/test-app/DEV-820/state.json' >/dev/null && [ -d '$WORKSPACES/dev-820-canceled' ]"
+DRY820_DEC=$(printf '%s\n' "$DRY820_OUT" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
+run_cleanup_659
+REAL820_DEC=$(printf '%s\n' "$out" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
+ok "dry run and a real run make the same workspace decision for the planned release" "[ '$DRY820_DEC' = '$REAL820_DEC' ] && printf '%s\n' '$REAL820_DEC' | grep -q '^removed dev-820-canceled (canceled-clean)$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/DEV-820/state.json' >/dev/null && [ ! -e '$WORKSPACES/dev-820-canceled' ]"
+
+reset_fixtures
+make_ws dev-821-held DEV-821 || exit 2
+set_claim DEV-821 dev
+set_ticket DEV-821 Done
+set_pr_merged DEV-821 821
+set_pr_number DEV-821 821
+run_cleanup_659 --dry
+DRY821_OUT=$out
+ok "dry run of a planned release whose workspace stays held prints the released-stage hold" "printf '%s\n' '$DRY821_OUT' | grep -q '^would release claim DEV-821 (ticket Done)$' && printf '%s\n' '$DRY821_OUT' | grep -q '^hold dev-821-held: claim stage released and ticket is not Canceled$' && jq -e '.stage==\"dev\"' '$SF/state/claims/test-app/DEV-821/state.json' >/dev/null && [ -d '$WORKSPACES/dev-821-held' ]"
+DRY821_DEC=$(printf '%s\n' "$DRY821_OUT" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
+run_cleanup_659
+REAL821_DEC=$(printf '%s\n' "$out" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
+ok "dry run and a real run make the same held decision after the planned release" "[ '$DRY821_DEC' = '$REAL821_DEC' ] && printf '%s\n' '$REAL821_DEC' | grep -q '^hold dev-821-held: claim stage released and ticket is not Canceled$' && [ -d '$WORKSPACES/dev-821-held' ]"
+
 ok "no cleanup sweep in the new section writes a Linear label, comment or status" "! grep -qE '^orca linear (label|comment|status set)' '$DEV659_LOG'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
