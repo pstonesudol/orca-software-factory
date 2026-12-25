@@ -32,7 +32,7 @@ The installer takes six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, 
 
 ### The `orca-factory` command
 
-`setup/orca-factory.sh` is one entry point for the setup scripts. It has eight subcommands:
+`setup/orca-factory.sh` is one entry point for the setup scripts. It has nine subcommands:
 
 - `install` runs `setup/init.sh`.
 - `add-repo` runs `setup/init.sh add-repo`.
@@ -40,10 +40,11 @@ The installer takes six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, 
 - `update` runs `setup/update.sh`: pauses intake, waits for running work, upgrades, runs doctor and turns intake back on.
 - `doctor` runs `setup/doctor.sh`.
 - `setup` runs `setup/setup.sh`: guided first-time setup for labels, bots and bot instructions (see [section 2c](#2c-guided-setup)).
+- `report` runs `setup/report.sh`: writes one local bug report file with allowlisted facts about this machine and install, and uploads nothing.
 - `version` shows the version of the command and of the installed factory.
 - `help` shows the usage text.
 
-The options and exit codes are those of `setup/init.sh`, `setup/update.sh`, `setup/doctor.sh` and `setup/setup.sh`, passed through unchanged: `--dry-run` works with `install`, `add-repo`, `upgrade`, `update` and `setup`; `--force` only with `install` (`upgrade`, `add-repo` and `update` reject it with exit 2); `--offline` with `update`, `doctor` and `setup`; `--yes` with `update` and `setup`; and `--sf DIR` with `doctor` and `setup`. `orca-factory version` prints both versions and, when they differ, names `orca-factory upgrade` as the next step:
+The options and exit codes are those of `setup/init.sh`, `setup/update.sh`, `setup/doctor.sh`, `setup/setup.sh` and `setup/report.sh`, passed through unchanged: `--dry-run` works with `install`, `add-repo`, `upgrade`, `update` and `setup`; `--force` only with `install` (`upgrade`, `add-repo` and `update` reject it with exit 2); `--offline` with `update`, `doctor` and `setup`; `--yes` with `update` and `setup`; `--sf DIR` with `doctor`, `setup` and `report`; and `--out FILE` and `--online` only with `report`. `orca-factory version` prints both versions and, when they differ, names `orca-factory upgrade` as the next step:
 
 ```text
 orca-factory 0.1.0 (/opt/homebrew/Cellar/orca-factory/0.1.0/libexec/setup/orca-factory.sh)

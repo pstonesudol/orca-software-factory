@@ -8,14 +8,15 @@
 #   update [options]    pause intake, wait for running work, upgrade and run doctor
 #   doctor [options]    read-only health check of an installed factory
 #   setup [options]     guided first-time setup: labels, bots and bot instructions
+#   report [options]    write a local bug report file without private details
 #   version             show the version of this command and of the installed factory
 #   help                show this help
 #
-# install, add-repo and upgrade run setup/init.sh; update runs setup/update.sh; doctor runs setup/doctor.sh; setup runs setup/setup.sh.
+# install, add-repo and upgrade run setup/init.sh; update runs setup/update.sh; doctor runs setup/doctor.sh; setup runs setup/setup.sh; report runs setup/report.sh.
 # Options and exit codes pass through unchanged, for example: orca-factory install --dry-run.
 set -u
 unset CDPATH
-usage() { sed -n '2,15p' "$SELF" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,16p' "$SELF" | sed 's/^# \{0,1\}//'; }
 resolve_self() { # print the absolute real path of this script, following symbolic links
   local self="$0" hops=0 dir link
   case "$self" in
@@ -127,6 +128,9 @@ case "$CMD" in
   setup)
     refuse_extra_subcommand "$@"
     exec bash "$ROOT/setup/setup.sh" "$@"
+    ;;
+  report)
+    exec bash "$ROOT/setup/report.sh" "$@"
     ;;
   version|--version|-V)
     print_version
