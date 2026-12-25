@@ -316,6 +316,7 @@ eval_instructions() {
   local b slug rendered folder d file id name idcount existing dir
   INSTR_STATUS=""; INSTR_NEXT=""; INSTR_MISSING=""; INSTR_EMPTY=""; INSTR_CHANGED=""
   INSTR_UNKNOWN=""; INSTR_OK=""; INSTR_NOFOLDER=""; PLACEHOLDER_REMAINS=""; INSTR_SYMLINK=""
+  INSTR_BAD_JSON=0
   MATCHED=""; FOLDER_NOTES=""; AMBIG_ROLES=""
   if [ "$BOTS_OK" != 1 ]; then
     INSTR_STATUS="unknown"; INSTR_NEXT="check the Orca CLI and bot list, then run setup again"
@@ -331,11 +332,17 @@ eval_instructions() {
       continue
     fi
     if [ ! -f "$d/bot.json" ] || [ ! -r "$d/bot.json" ]; then
+      INSTR_BAD_JSON=1
       FOLDER_NOTES="${FOLDER_NOTES}unmatched|${folder}|unknown (no readable bot.json; never written)"$'\n'
       continue
     fi
-    id=$(jq -r '.id // .botId // empty' "$d/bot.json" 2>/dev/null) || id=""
+    if ! id=$(jq -r '.id // .botId // empty' "$d/bot.json" 2>/dev/null); then
+      INSTR_BAD_JSON=1
+      FOLDER_NOTES="${FOLDER_NOTES}unmatched|${folder}|unknown (bot.json is not valid JSON; never written)"$'\n'
+      continue
+    fi
     if [ -z "$id" ]; then
+      INSTR_BAD_JSON=1
       FOLDER_NOTES="${FOLDER_NOTES}unmatched|${folder}|unknown (no bot id in bot.json; never written)"$'\n'
       continue
     fi
@@ -419,7 +426,7 @@ eval_instructions() {
       PLACEHOLDER_REMAINS="${PLACEHOLDER_REMAINS}Architect SOUL.md has changed content that setup did not replace; <factory-lead-bot-id> is left for you: ${d}/SOUL.md"$'\n'
     fi
   fi
-  if [ -n "$INSTR_UNKNOWN" ] || [ -n "$AMBIG_ROLES" ]; then
+  if [ -n "$INSTR_UNKNOWN" ] || [ -n "$AMBIG_ROLES" ] || [ "$INSTR_BAD_JSON" = 1 ]; then
     INSTR_STATUS="unknown"; INSTR_NEXT="check the files and Orca bot list, then run setup again"
   elif [ -n "$INSTR_MISSING" ] || [ -n "$INSTR_EMPTY" ] || [ -n "$INSTR_CHANGED" ] || [ -n "$INSTR_NOFOLDER" ] || [ -n "$INSTR_SYMLINK" ]; then
     INSTR_STATUS="not done"; INSTR_NEXT="confirm the bot instruction changes (or run setup again), then fix the remaining files"

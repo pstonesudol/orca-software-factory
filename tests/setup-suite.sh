@@ -415,6 +415,19 @@ rc=$(run_setup "$T/symfolder.out" --yes --offline)
 ok "a symlinked bot folder is reported, not matched and listed as remaining" "[ $rc = 1 ] && grep -q 'bot folder link-dev: unknown (bot folder is a symlink; never written)' '$T/symfolder.out' && grep -q 'Developer: no bot folder matched' '$T/symfolder.out' && grep -q -- '- bot folder link-dev: unknown (bot folder is a symlink; never written)' '$T/symfolder.out'"
 ok "a symlinked bot folder never writes through to its target" "grep -qx 'outside folder soul' '$T/outside-bot/SOUL.md' && [ -L '$CASEHOME/.orca/bots/link-dev' ] && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
 
+echo "--- unreadable or invalid bot.json makes step 3 unknown"
+new_home badjson; write_all_labels; write_all_bots; all_folders id-lead
+rm -rf "$CASEHOME/.orca/bots/folder-3"; mkdir -p "$CASEHOME/.orca/bots/folder-3"
+printf '{not json\n' > "$CASEHOME/.orca/bots/folder-3/bot.json"
+printf 'bad json soul\n' > "$CASEHOME/.orca/bots/folder-3/SOUL.md"
+rm -rf "$CASEHOME/.orca/bots/folder-4"; mkdir -p "$CASEHOME/.orca/bots/folder-4/bot.json"
+printf 'unreadable soul\n' > "$CASEHOME/.orca/bots/folder-4/SOUL.md"
+find "$CASEHOME" | sort > "$T/badjson.before"
+rc=$(run_setup "$T/badjson.out" --yes --offline)
+find "$CASEHOME" | sort > "$T/badjson.after"
+ok "invalid and unreadable bot.json make step 3 unknown and name both folders" "[ $rc = 1 ] && grep -q '^3\\. Bot instructions: unknown' '$T/badjson.out' && grep -q 'bot folder folder-3: unknown (bot.json is not valid JSON; never written)' '$T/badjson.out' && grep -q 'bot folder folder-4: unknown (no readable bot.json; never written)' '$T/badjson.out'"
+ok "invalid and unreadable bot.json folders are left untouched, listed remaining and create no backup" "cmp -s '$T/badjson.before' '$T/badjson.after' && grep -qx 'bad json soul' '$CASEHOME/.orca/bots/folder-3/SOUL.md' && grep -qx 'unreadable soul' '$CASEHOME/.orca/bots/folder-4/SOUL.md' && grep -q -- '- bot folder folder-3: unknown' '$T/badjson.out' && grep -q -- '- bot folder folder-4: unknown' '$T/badjson.out' && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
+
 echo "--- ten role names and thirteen label names match setup/doctor.sh"
 doc_labels=$(grep -m1 'for l in ' "$D/setup/doctor.sh" | sed -E 's/.*for l in ([^;]*); do.*/\1/')
 setup_labels=$(grep -m1 'for l in ' "$D/setup/setup.sh" | sed -E 's/.*for l in ([^;]*); do.*/\1/')
