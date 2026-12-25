@@ -1262,6 +1262,11 @@ set_pr_number() { # KEY NUMBER
   local f="$SF/state/claims/test-app/$1/state.json"
   jq --argjson n "$2" '.prNumber=$n' "$f" > "$T/dev659.tmp" && mv "$T/dev659.tmp" "$f"
 }
+set_claim_fresh() { # KEY STAGE
+  set_claim "$1" "$2"
+  local f="$SF/state/claims/test-app/$1/state.json"
+  jq --arg t "$(date -u +%FT%TZ)" '.stageStartedAt=$t' "$f" > "$T/dev659.tmp" && mv "$T/dev659.tmp" "$f"
+}
 
 reset_fixtures
 make_ws dev-701-canceled DEV-701 || exit 2
@@ -1323,13 +1328,39 @@ ok "Done ticket whose change request read fails is kept fail-closed" "[ $rc = 0 
 for pair in ci-wait:750 pr-maintenance:751 merge-queue:752 merging:753; do
   st=${pair%%:*}; n=${pair##*:}; key="DEV-$n"
   reset_fixtures
-  set_claim "$key" "$st"
+  set_claim_fresh "$key" "$st"
   set_ticket "$key" Done
   set_pr_merged "$key" "$n"
   claim_before "$key"
   run_cleanup_659
-  ok "Done plus merged at $st is left to bin/recover.sh" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim $key: change request #$n is merged, leaving it to bin/recover.sh$' && claim_same '$key'"
+  ok "Done plus merged at $st within the stage limit is left to bin/recover.sh" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim $key: change request #$n is merged, leaving it to bin/recover.sh$' && claim_same '$key'"
 done
+
+reset_fixtures
+set_claim DEV-762 ci-wait
+set_ticket DEV-762 Done
+set_pr_merged DEV-762 762
+run_cleanup_659 --pending
+ok "pending exits 0 for Done plus merged at ci-wait older than the stage limit" "[ $rc = 0 ] && [ -z '$out' ] && ! grep -qE '^orca linear (label|comment|status set) ' '$STUB_LOG'"
+run_cleanup_659
+ok "Done plus merged at ci-wait older than the stage limit is released" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim DEV-762 (ticket Done)$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/DEV-762/state.json' >/dev/null && ! grep -qE '^orca linear (label|comment|status set) ' '$STUB_LOG'"
+
+reset_fixtures
+set_claim_fresh DEV-765 ci-wait
+set_ticket DEV-765 Done
+set_pr_merged DEV-765 765
+RWU_PAST=$(( $(date -u +%s) - 600 ))
+jq --argjson u "$RWU_PAST" '.reviewWaitUntil=$u' "$SF/state/claims/test-app/DEV-765/state.json" > "$T/dev659.tmp" && mv "$T/dev659.tmp" "$SF/state/claims/test-app/DEV-765/state.json"
+run_cleanup_659
+ok "Done plus merged at ci-wait with a past reviewWaitUntil is released" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim DEV-765 (ticket Done)$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/DEV-765/state.json' >/dev/null && ! grep -qE '^orca linear (label|comment|status set) ' '$STUB_LOG'"
+
+reset_fixtures
+set_claim_fresh DEV-767 ci-wait
+set_ticket DEV-767 Done
+set_pr_merged DEV-767 767
+jq '.onHold=true' "$SF/state/claims/test-app/DEV-767/state.json" > "$T/dev659.tmp" && mv "$T/dev659.tmp" "$SF/state/claims/test-app/DEV-767/state.json"
+run_cleanup_659
+ok "Done plus merged at ci-wait on hold is released" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim DEV-767 (ticket Done)$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/DEV-767/state.json' >/dev/null"
 
 reset_fixtures
 set_claim DEV-754 merging
@@ -1349,7 +1380,7 @@ run_cleanup_659
 ok "Done plus merged at awaiting-approval is left to bin/approvals.sh" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-760: change request #760 is merged, leaving it to bin/approvals.sh$' && claim_same DEV-760"
 
 reset_fixtures
-set_claim DEV-761 review
+set_claim_fresh DEV-761 review
 set_ticket DEV-761 Done
 HEAD761=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 jq --arg h "$HEAD761" '.reviewApproved=true | .reviewPostedHead=$h | .prNumber=761' "$SF/state/claims/test-app/DEV-761/state.json" > "$T/dev659.tmp" && mv "$T/dev659.tmp" "$SF/state/claims/test-app/DEV-761/state.json"
@@ -1357,7 +1388,31 @@ set_pr_list DEV-761 "[{\"number\":761,\"state\":\"merged\",\"headSha\":\"$HEAD76
 set_pr_view 761 merged
 claim_before DEV-761
 run_cleanup_659
-ok "Done plus merged with a review approved for the current head is left to bin/recover.sh" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-761: change request #761 is merged, leaving it to bin/recover.sh$' && claim_same DEV-761"
+ok "Done plus merged with a review approved for the current head within the stage limit is left to bin/recover.sh" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-761: change request #761 is merged, leaving it to bin/recover.sh$' && claim_same DEV-761"
+
+reset_fixtures
+set_claim DEV-764 review
+set_ticket DEV-764 Done
+HEAD764=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+jq --arg h "$HEAD764" '.reviewApproved=true | .reviewPostedHead=$h | .prNumber=764' "$SF/state/claims/test-app/DEV-764/state.json" > "$T/dev659.tmp" && mv "$T/dev659.tmp" "$SF/state/claims/test-app/DEV-764/state.json"
+set_pr_list DEV-764 "[{\"number\":764,\"state\":\"merged\",\"headSha\":\"$HEAD764\"}]"
+set_pr_view 764 merged
+run_cleanup_659 --pending
+ok "pending exits 0 for Done plus merged with an approved review older than the stage limit" "[ $rc = 0 ] && [ -z '$out' ] && ! grep -qE '^orca linear (label|comment|status set) ' '$STUB_LOG'"
+run_cleanup_659
+ok "Done plus merged with an approved review older than the stage limit is released" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim DEV-764 (ticket Done)$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/DEV-764/state.json' >/dev/null && ! grep -qE '^orca linear (label|comment|status set) ' '$STUB_LOG'"
+
+reset_fixtures
+set_claim_fresh DEV-766 review
+set_ticket DEV-766 Done
+HEAD766=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+jq --arg h "$HEAD766" '.reviewApproved=true | .reviewPostedHead=$h | .prNumber=766' "$SF/state/claims/test-app/DEV-766/state.json" > "$T/dev659.tmp" && mv "$T/dev659.tmp" "$SF/state/claims/test-app/DEV-766/state.json"
+set_pr_list DEV-766 "[{\"number\":766,\"state\":\"merged\",\"headSha\":\"$HEAD766\"}]"
+set_pr_view 766 merged
+RWU_PAST=$(( $(date -u +%s) - 600 ))
+jq --argjson u "$RWU_PAST" '.reviewWaitUntil=$u' "$SF/state/claims/test-app/DEV-766/state.json" > "$T/dev659.tmp" && mv "$T/dev659.tmp" "$SF/state/claims/test-app/DEV-766/state.json"
+run_cleanup_659
+ok "Done plus merged with an approved review and a past reviewWaitUntil is released" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim DEV-766 (ticket Done)$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/DEV-766/state.json' >/dev/null && ! grep -qE '^orca linear (label|comment|status set) ' '$STUB_LOG'"
 
 reset_fixtures
 set_claim_worker DEV-763 dev disp-63
@@ -1495,7 +1550,7 @@ run_cleanup_659 --pending
 ok "pending exits 0 for Done plus merged at an unapproved review (release case)" "[ $rc = 0 ] && [ -z '$out' ] && ! grep -qE '^orca (worktree rm|linear (label|comment|status set)|orchestration worker-(stop|release))' '$STUB_LOG'"
 
 reset_fixtures
-set_claim DEV-718 merging
+set_claim_fresh DEV-718 merging
 set_ticket DEV-718 Done
 set_pr_merged DEV-718 718
 run_cleanup_659 --pending

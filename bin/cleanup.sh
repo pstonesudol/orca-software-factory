@@ -14,7 +14,10 @@
 # It also closes the claim of a finished Linear ticket (Done or Canceled). A Done ticket with a merged change
 # request is left alone only when another sweep really finishes it: stage awaiting-approval (bin/approvals.sh), the
 # merge stages ci-wait, pr-maintenance, merge-queue and merging (bin/recover.sh), or stage review with
-# reviewApproved true for the current change request head (bin/recover.sh). Every other finished stage releases the
+# reviewApproved true for the current change request head (bin/recover.sh). The merge stages and approved review are
+# left to bin/recover.sh only while it reaches its merged exception: not on hold, no reviewWaitUntil (even a past
+# one), and progress within limits.stageTimeoutMinutes by progress_since; otherwise cleanup releases the claim
+# through the normal path after its lock, review-wait and worker checks. Every other finished stage releases the
 # claim itself with bin/claimctl.sh release and never calls bin/finish.sh, whose comment claims CI was green and a
 # reviewer approved, which may be untrue when somebody merged by hand. A failed release is printed and logged and
 # the sweep continues with the other claims. An unreadable ticket state or worker status is kept fail-closed, a
@@ -60,6 +63,8 @@ MAX_AGE_SEC=$(( AGE_HOURS * 3600 ))
 IDLE_HOURS="${FACTORY_CLEANUP_WORKER_MAX_IDLE_HOURS:-6}"
 case "$IDLE_HOURS" in ""|*[!0-9]*|0) IDLE_HOURS=6;; esac
 MAX_IDLE_SEC=$(( IDLE_HOURS * 3600 ))
+STAGE_LIMIT=$(policy '.limits.stageTimeoutMinutes // 45')
+case "$STAGE_LIMIT" in ""|*[!0-9]*) STAGE_LIMIT=45;; esac
 
 REMOVED_WS=0
 REMOVED_SCORE=0
@@ -347,6 +352,23 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
   return 0
 }
 
+# True (0) when bin/recover.sh will reach its merged exception for this Done claim and finish it: the claim is
+# not on hold, carries no reviewWaitUntil (even a past one makes recover skip early) and its last progress
+# (progress_since) is within limits.stageTimeoutMinutes, the same age clock and limit bin/recover.sh uses.
+recover_reaches_merged_exception() { # FILE
+  local F=$1 HK RWU SINCE E AGE
+  HK=$(hold_kind "$F")
+  [ "$HK" = "none" ] || return 1
+  RWU=$(jq -r '.reviewWaitUntil // empty' "$F" 2>/dev/null)
+  [ -z "$RWU" ] || return 1
+  SINCE=$(progress_since "$F" 2>/dev/null) || SINCE=""
+  E=""
+  if [ -n "$SINCE" ]; then E=$(iso_to_epoch "$SINCE" 2>/dev/null) || E=""; fi
+  [[ "$E" =~ ^[0-9]+$ ]] || return 0
+  AGE=$(( ( $(now_epoch) - E ) / 60 ))
+  [ "$AGE" -le "$STAGE_LIMIT" ]
+}
+
 # Read-only assessor for the claim of a finished Linear ticket. Must run under the per-ticket claim lock.
 # Sets FIN_STATE to the normalised ticket state (empty when unreadable or not read), FC_DECISION to release,
 # keep or none, and FC_REASON. A live idle worker on a finished ticket needs the idle path: FC_IDLE_PENDING
@@ -498,8 +520,10 @@ assess_finished_claim_locked() { # KEY
               FC_DECISION=keep; FC_REASON="pr-$PR lock is held"
               return 0
             fi
-            FC_DECISION=keep; FC_REASON="change request #$PR is merged, leaving it to bin/recover.sh"
-            return 0
+            if recover_reaches_merged_exception "$F"; then
+              FC_DECISION=keep; FC_REASON="change request #$PR is merged, leaving it to bin/recover.sh"
+              return 0
+            fi
           fi
         fi;;
       review)
@@ -534,8 +558,10 @@ assess_finished_claim_locked() { # KEY
                 FC_DECISION=keep; FC_REASON="pr-$PR lock is held"
                 return 0
               fi
-              FC_DECISION=keep; FC_REASON="change request #$PR is merged, leaving it to bin/recover.sh"
-              return 0
+              if recover_reaches_merged_exception "$F"; then
+                FC_DECISION=keep; FC_REASON="change request #$PR is merged, leaving it to bin/recover.sh"
+                return 0
+              fi
             fi
           fi
         fi;;
