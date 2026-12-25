@@ -44,13 +44,30 @@ release_needs_human() { # KEY REASON
 worker_gate() { # K F STAGE IDLE_AGE DRY
   local K=$1 F=$2 S=$3 N=$4 DRY=$5 D FAILS REASON
   GATE_REASON=
+  D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null)
+  if [ -z "$D" ]; then
+    # A start killed before it recorded its dispatch leaves startInProgress on the claim. If a
+    # live worker is found for that mark, adopt the dispatch so the existing keep-or-stop logic
+    # below decides on the real worker instead of releasing the claim and stranding it.
+    start_mark_probe "$K"
+    if [ "$SF_START_PROBE" = live ]; then
+      D=$SF_START_PROBE_DISPATCH
+      if [ "$DRY" = 1 ]; then
+        echo "WOULD adopt $K: live dispatch $D for stage $S start in progress"
+      else
+        "$SF/bin/claimctl.sh" set-stage "$K" "$S" "$D" >/dev/null 2>&1 || true
+        log "$K" watchdog "adopted live dispatch $D for stage $S start in progress"
+        echo "adopted $K: live dispatch $D for stage $S start in progress"
+      fi
+      PROBED=1
+    fi
+  fi
   if [ "$AGE_NOHB" -gt "$WORKER_HARD_CAP" ]; then
     REASON="stage $S ran ${AGE_NOHB}m, past the ${WORKER_HARD_CAP}m hard cap"
     log "$K" watchdog "$REASON"
     GATE_REASON="$REASON"
     return 0
   fi
-  D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null)
   [ -n "$D" ] || return 0
   PROBED=1
   worker_probe "$D"

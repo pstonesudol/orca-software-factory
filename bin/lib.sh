@@ -192,6 +192,65 @@ worker_live() { # DISPATCH -> 0 if worker is still running
   worker_show_fields "$1" || return 1
   ! worker_state_settled
 }
+# start_mark_probe KEY: resolve a claim's startInProgress mark against Orca. Sets
+# SF_START_PROBE to live, none or unreadable, SF_START_PROBE_DISPATCH to the live
+# dispatch found in the claim's worktree, and SF_START_PROBE_MARK to 1 when the claim
+# carried a usable mark. Never exits.
+start_mark_probe() { # KEY
+  local key=$1 f w at out rc res verdict disp
+  SF_START_PROBE=none
+  SF_START_PROBE_DISPATCH=""
+  SF_START_PROBE_MARK=0
+  f="$(claim_dir "$key")/state.json"
+  [ -f "$f" ] || return 0
+  w=$(jq -r 'if (.startInProgress | type) == "object" and (.startInProgress.worktree | type) == "string" then .startInProgress.worktree else "" end' "$f" 2>/dev/null) || w=""
+  at=$(jq -r 'if (.startInProgress | type) == "object" and (.startInProgress.at | type) == "string" then .startInProgress.at else "" end' "$f" 2>/dev/null) || at=""
+  [ -n "$w" ] && [ -n "$at" ] || return 0
+  SF_START_PROBE_MARK=1
+  # Unset the caller chat session for this one read so Orca returns every Run instead of
+  # only the Run bound to the calling terminal; a narrowed list can hide the worker.
+  out=$(env -u ORCA_AGENT_SESSION_ID orca orchestration worker-list --terminal-state active --json --limit 100 2>/dev/null); rc=$?
+  if [ "$rc" -ne 0 ] || [ -z "$out" ]; then
+    SF_START_PROBE=unreadable
+    return 0
+  fi
+  res=$(printf '%s' "$out" | jq -r --arg w "$w" '
+    def ws_path:
+      if type != "string" then ""
+      elif index("::") != null then (split("::") | .[1:] | join("::"))
+      else . end;
+    if (type != "object") or (.ok != true) or ((.result | type) != "object") then "unreadable\t"
+    elif (.result.scope.source // "") != "all" then "unreadable\t"
+    elif (.result.nextCursor // null) != null then "unreadable\t"
+    elif (.result.workers | type) != "array" then "unreadable\t"
+    else
+      (.result.workers | map(select((.workspace | ws_path) == $w))) as $own
+      | if ($own | any((.liveness // "") != "live" and (.liveness // "") != "exited")) then "unreadable\t"
+        elif ($own | any(.liveness == "live")) then
+          ($own | map(select(.liveness == "live")) | .[0]) as $new
+          | if (($new.dispatchId // "") | type) == "string" and ($new.dispatchId // "") != ""
+            then "live\t\($new.dispatchId)"
+            else "unreadable\t" end
+        else "none\t" end
+    end
+  ' 2>/dev/null) || res=""
+  case "$res" in
+    *$'\t'*) ;;
+    *) res="unreadable"$'\t';;
+  esac
+  verdict=${res%%$'\t'*}
+  disp=${res#*$'\t'}
+  case "$verdict" in
+    live)
+      SF_START_PROBE=live
+      SF_START_PROBE_DISPATCH=$disp;;
+    none)
+      SF_START_PROBE=none;;
+    *)
+      SF_START_PROBE=unreadable;;
+  esac
+  return 0
+}
 # True only when worker-show succeeds and reports a settled worker. A failed, timed-out or
 # unreadable status query is not confirmation that the worker stopped.
 worker_settled() { # DISPATCH -> 0 only if confirmed settled

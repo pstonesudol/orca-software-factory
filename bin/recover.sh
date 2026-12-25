@@ -62,6 +62,37 @@ read_capacity() { # sets CAP_ACTIVE and CAP_MAX; exits 1 when global counts or t
 relaunch_worker() { # KEY STAGE ATTEMPTS (claim lock held; released before run.sh)
   local K=$1 STAGE=$2 A=$3 F ROLE M NS W RC
   F="$(claim_dir "$K")/state.json"
+  # A start killed before it recorded its dispatch leaves startInProgress on the claim. Resolve
+  # that mark against Orca before starting anything: adopt a live worker, wait while Orca cannot
+  # be read, or clear the mark and relaunch as today when no worker is there.
+  start_mark_probe "$K"
+  case "$SF_START_PROBE" in
+    live)
+      if [ $DRY = 1 ]; then
+        echo "WOULD adopt $K at $STAGE: live dispatch $SF_START_PROBE_DISPATCH found for a start in progress"
+        return 0
+      fi
+      if "$SF/bin/claimctl.sh" set-stage "$K" "$STAGE" "$SF_START_PROBE_DISPATCH"; then
+        log "$K" recover "adopted dispatch $SF_START_PROBE_DISPATCH for stage $STAGE start in progress; no second worker started"
+        echo "skip $K: adopted dispatch $SF_START_PROBE_DISPATCH for stage $STAGE start in progress; no second worker started"
+      else
+        log "$K" recover "could not adopt live dispatch $SF_START_PROBE_DISPATCH for stage $STAGE, skipping"
+        echo "skip $K: could not adopt live dispatch $SF_START_PROBE_DISPATCH for stage $STAGE"
+      fi
+      return 0;;
+    unreadable)
+      if [ $DRY = 1 ]; then
+        echo "WOULD keep $K at $STAGE: start in progress and Orca could not be read"
+        return 0
+      fi
+      log "$K" recover "start in progress at stage $STAGE and Orca could not be read; starting nothing"
+      echo "skip $K: start in progress at stage $STAGE and Orca could not be read; starting nothing"
+      return 0;;
+    none)
+      if [ "$SF_START_PROBE_MARK" = 1 ] && [ $DRY = 0 ]; then
+        "$SF/bin/claimctl.sh" set-field "$K" startInProgress null
+      fi;;
+  esac
   # The claim itself is already counted as active, so allow the relaunch at the cap but never above it.
   if ! read_capacity; then
     echo "skip $K: cannot read global implementation capacity"

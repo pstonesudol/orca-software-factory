@@ -461,6 +461,38 @@ while [ "$i" -lt "$COUNT" ]; do
   if [ -n "$D" ] && ! worker_settled "$D"; then
     echo "report $K PR $PR: worker $D is live or its status could not be confirmed"; unlock_claim; continue
   fi
+  # Resolve a start-in-progress mark before taking the per-PR lock or starting anything: adopt a
+  # live worker, wait while Orca cannot be read, or clear the mark and continue when none is there.
+  start_mark_probe "$K"
+  case "$SF_START_PROBE" in
+    live)
+      ADOPT_STAGE=$STAGE
+      [ "$ADOPT_STAGE" = released ] && ADOPT_STAGE=fix
+      if [ "$DRY" = 1 ]; then
+        echo "WOULD adopt $K PR $PR at $ADOPT_STAGE: live dispatch $SF_START_PROBE_DISPATCH found for a start in progress"
+        unlock_claim; continue
+      fi
+      if "$SF/bin/claimctl.sh" set-stage "$K" "$ADOPT_STAGE" "$SF_START_PROBE_DISPATCH"; then
+        log "$K" remediate "adopted dispatch $SF_START_PROBE_DISPATCH for stage $ADOPT_STAGE start in progress at PR $PR; no second worker started"
+        echo "skip $K PR $PR: adopted dispatch $SF_START_PROBE_DISPATCH for stage $ADOPT_STAGE start in progress; no second worker started"
+      else
+        log "$K" remediate "could not adopt live dispatch $SF_START_PROBE_DISPATCH for PR $PR, skipping"
+        echo "skip $K PR $PR: could not adopt live dispatch $SF_START_PROBE_DISPATCH"
+      fi
+      unlock_claim; continue;;
+    unreadable)
+      if [ "$DRY" = 1 ]; then
+        echo "WOULD keep $K PR $PR: start in progress and Orca could not be read"
+        unlock_claim; continue
+      fi
+      log "$K" remediate "start in progress for PR $PR and Orca could not be read; starting nothing"
+      echo "skip $K PR $PR: start in progress and Orca could not be read; starting nothing"
+      unlock_claim; continue;;
+    none)
+      if [ "$SF_START_PROBE_MARK" = 1 ] && [ "$DRY" = 0 ]; then
+        "$SF/bin/claimctl.sh" set-field "$K" startInProgress null
+      fi;;
+  esac
   if "$SF/bin/lock.sh" show "pr-$PR" >/dev/null 2>&1; then
     echo "report $K PR $PR: the pr-$PR lock is held"; unlock_claim; continue
   fi

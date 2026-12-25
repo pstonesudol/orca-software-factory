@@ -103,6 +103,11 @@ CANDIDATES=()
 while IFS= read -r CAND; do
   [ -n "$CAND" ] && CANDIDATES[${#CANDIDATES[@]}]="$CAND"
 done < <(model_candidates "$(stage_role "$S")" "$M")
+# Record that a worker start is under way before any candidate can start a worker. Both the
+# per-ticket claim lock and the start-<slug>-<KEY> lock are held, and one mark covers every
+# candidate because they all use the same worktree. An unknown result with no dispatch id
+# keeps this mark for a later sweep to resolve against Orca; set-stage and release drop it.
+"$SF/bin/claimctl.sh" set-json "$K" startInProgress "$(jq -nc --arg s "$S" --arg w "$W" --arg at "$(date -u +%FT%TZ)" --arg by "run-${K}-$$" '{stage:$s,worktree:$w,at:$at,by:$by}')"
 STARTED=0
 for CAND in "${CANDIDATES[@]}"; do
   AGENT_ARGS=()
@@ -142,6 +147,7 @@ for CAND in "${CANDIDATES[@]}"; do
 done
 if [ "$STARTED" != 1 ]; then
   log "$K" "$S" "worker start FAILED"
+  "$SF/bin/claimctl.sh" set-field "$K" startInProgress null
   if [ "$RP_CLEARED" = 1 ]; then
     jq --argjson p "$PRIOR_RP" '. + $p' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS"
   fi
