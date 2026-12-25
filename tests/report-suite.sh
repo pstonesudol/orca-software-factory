@@ -243,4 +243,75 @@ while IFS= read -r m; do
 done < "$T/allowlist"
 ok "every allowlisted doctor message appears literally in setup/doctor.sh" "[ -z '$MISSING_MSG' ]"
 
+echo "--- fixed text in the report does not cause a false refusal"
+cp "$P" "$T/policy.keep-fixed"
+jq '
+  .repositories["Orca Software Factory"] = .repositories["Secret Project Alpha"]
+  | del(.repositories["Secret Project Alpha"])
+  | .repositories["Policy"] = .repositories["Orca Software Factory"]
+  | .linear.projects = ["Orca Software Factory","Policy"]
+  | .linear.teams = ["QA"]
+' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+mkdir -p "$T/idstub"
+printf '#!/bin/bash\necho qa\n' > "$T/idstub/id"
+chmod +x "$T/idstub/id"
+rc=0; PATH="$T/idstub:$PATH" bash "$REPORT" --sf "$SF" --out "$T/fixedwords.md" > "$T/fixedwords.out" 2> "$T/fixedwords.err" || rc=$?
+ok "a project named Orca Software Factory or Policy, a team QA and a user named like a stage do not refuse" "[ $rc = 0 ] && [ -f '$T/fixedwords.md' ] && grep -qx '# Orca Software Factory report' '$T/fixedwords.md' && grep -q '^## Policy\$' '$T/fixedwords.md' && grep -q '^repositories: 2\$' '$T/fixedwords.md' && grep -q '^| qa | impl | 0 | 1 |\$' '$T/fixedwords.md'"
+mv "$T/policy.keep-fixed" "$P" || exit 2
+cp "$P" "$T/policy.keep-leak"
+jq '.models.developer=["privco-internal-ws"]' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/privrefused.md" > "$T/privrefused.out" 2> "$T/privrefused.err" || rc=$?
+ok "a private install value that reaches a variable field is still refused" "[ $rc = 1 ] && grep -qi 'private value' '$T/privrefused.err' && [ ! -e '$T/privrefused.md' ]"
+mv "$T/policy.keep-leak" "$P" || exit 2
+
+echo "--- claim stages written by the scripts are known"
+ST_LIST=$(
+  {
+    grep -rhoE 'set-stage "\$[A-Za-z0-9_]+" ("[a-z][a-z0-9-]*"|[a-z][a-z0-9-]*)' "$D/bin" "$D/prechecks" 2>/dev/null | sed -E 's/.* //; s/"//g'
+    grep -rhoE '\.stage[[:space:]]*=[[:space:]]*"[a-z][a-z0-9-]*"|stage[[:space:]]*:[[:space:]]*"[a-z][a-z0-9-]*"' "$D/bin" "$D/prechecks" 2>/dev/null | sed -E 's/.*"([^"]+)"$/\1/'
+    sed -n 's/^ \([a-z][a-z0-9-]*\)).*/\1/p' "$D/bin/stage.sh" 2>/dev/null
+    grep -q 'design|criteria' "$D/bin/idea-run.sh" 2>/dev/null && printf '%s\n' idea-design idea-criteria
+  } | grep -vE '^(done|released|end)$' | sort -u
+)
+ST_SF="$T/stage-sf"; mkdir -p "$ST_SF/logs"
+cp "$P" "$ST_SF/intake-policy.json" || exit 2
+i=0
+while IFS= read -r st; do
+  [ -n "$st" ] || continue
+  i=$((i+1))
+  mkdir -p "$ST_SF/state/claims/stages/ZZQ-$i"
+  printf '{"issue":"ZZQ-%s","stage":"%s","kind":"impl"}\n' "$i" "$st" > "$ST_SF/state/claims/stages/ZZQ-$i/state.json"
+done <<< "$ST_LIST"
+rc=0; bash "$REPORT" --sf "$ST_SF" --out "$T/stages.md" > "$T/stages.out" 2> "$T/stages.err" || rc=$?
+MISSING_STAGES=""
+while IFS= read -r st; do
+  [ -n "$st" ] || continue
+  case "$st" in idea-*) kind=idea;; *) kind=impl;; esac
+  grep -q "^| $st | $kind | 1 | 0 |\$" "$T/stages.md" || MISSING_STAGES="$MISSING_STAGES $st"
+done <<< "$ST_LIST"
+ok "every stage the scripts write is counted under its name, not other" "[ $rc = 0 ] && [ -n '$ST_LIST' ] && [ -z '$MISSING_STAGES' ] && ! grep -q '^| other |' '$T/stages.md'"
+
+echo "--- normal successful lines are not error entries"
+cp "$SF/logs/factory.jsonl" "$T/log.keep-normal"
+T5=$(utc_ago 2 M)
+{
+  printf '{"time":"%s","stage":"review","result":"bot review requested from Code Reviewer: message msg_x chat unknown head abc1234"}\n' "$T5"
+  printf '{"time":"%s","stage":"develop","result":"worker started stub/model-a dispatch abc123"}\n' "$T5"
+  printf '{"time":"%s","stage":"open-pr","result":"PR opened https://example.org/pr/1"}\n' "$T5"
+  printf '{"time":"%s","stage":"remediate","result":"removed factory-added needs-human label from ZZQ-11 for PR 1"}\n' "$T5"
+  printf '{"time":"%s","stage":"merge","result":"PR 1 squash merged abc123 (mode auto)"}\n' "$T5"
+  printf '{"time":"%s","stage":"review","result":"worker review verdict APPROVED (model stub/model-a, head abc1234) posted on PR 1"}\n' "$T5"
+} > "$SF/logs/factory.jsonl"
+printf '{"time":"%s","stage":"recover","result":"stage review worker start result unknown (attempt 1); leaving the claim active for the next sweep"}\n' "$T5" >> "$SF/logs/factory.jsonl"
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/normal-lines.md" > "$T/normal-lines.out" 2> "$T/normal-lines.err" || rc=$?
+ok "ordinary success results, including chat unknown, are not listed as errors while a real unknown result is" "[ $rc = 0 ] && grep -q '^log lines: 7\$' '$T/normal-lines.md' && grep -q '^error entries in window: 1\$' '$T/normal-lines.md' && grep -q '^errors shown: 1\$' '$T/normal-lines.md' && grep -q '| recover | worker-start-failed |' '$T/normal-lines.md' && ! grep -q '| review |' '$T/normal-lines.md'"
+mv "$T/log.keep-normal" "$SF/logs/factory.jsonl" || exit 2
+
+echo "--- unset settings"
+cp "$P" "$T/policy.keep-unset"
+jq 'del(.mode) | del(.merge.method) | del(.prScreenshots) | del(.merge.allowBotMerge) | .prComments.noEmDashes="bogus"' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/unset.md" > "$T/unset.out" 2> "$T/unset.err" || rc=$?
+ok "an absent policy setting is shown as unset while an unrecognised value stays unknown" "[ $rc = 0 ] && grep -q '^mode: unset\$' '$T/unset.md' && grep -q '^merge.method: unset\$' '$T/unset.md' && grep -q '^prScreenshots: unset\$' '$T/unset.md' && grep -q '^merge.allowBotMerge: unset\$' '$T/unset.md' && grep -q '^prComments.noEmDashes: <unknown>\$' '$T/unset.md'"
+mv "$T/policy.keep-unset" "$P" || exit 2
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

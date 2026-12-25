@@ -24,8 +24,8 @@ command -v jq >/dev/null 2>&1 || { echo "report: jq not installed; cannot build 
 . "$HERE/lib-secret.sh" || { echo "missing setup/lib-secret.sh next to setup/report.sh" >&2; exit 1; }
 
 POLICY="$SF/intake-policy.json"
-DRAFT=""
-trap '[ -n "$DRAFT" ] && [ -f "$DRAFT" ] && rm -f "$DRAFT"' EXIT
+DRAFT=""; GATE=""
+trap '[ -n "$DRAFT" ] && [ -f "$DRAFT" ] && rm -f "$DRAFT"; [ -n "$GATE" ] && [ -f "$GATE" ] && rm -f "$GATE"' EXIT
 
 if [ -n "$OUT" ]; then
   case "$OUT" in /*) ;; *) OUT="$PWD/$OUT";; esac
@@ -78,8 +78,12 @@ doctor_message_allowed() {
   return 1
 }
 
+# Values from the install that could carry private data. The private gate checks only these, so the
+# report's own fixed words (title, headings, field names and stage/category vocabularies) never refuse.
+gate_add() { [ -n "${1:-}" ] && printf '%s\n' "$1" >> "$GATE"; }
+
 emit() { # FIELD VALUE: the one writer for every dynamic value in the draft
-  local field="$1" value="${2-}" key val out msg lvl k a1 a2 a3 a4
+  local field="$1" value="${2-}" key val out msg lvl k a1 a2 a3 a4 m oldifs
   case "$value" in *$'\n'*|*$'\r'*) value="<unknown>";; esac
   case "$field" in
     factory_version)
@@ -139,22 +143,30 @@ emit() { # FIELD VALUE: the one writer for every dynamic value in the draft
       printf 'policy: %s\n' "$out" >> "$DRAFT";;
     policy_scalar)
       key="${value%%=*}"; val="${value#*=}"; out="<unknown>"; k="$key"
-      case "$key" in
-        version|merge.requiredCheckCount|stageRouting.botReplyTimeoutMinutes)
-          if is_int "$val"; then out="$val"; fi;;
-        enabled|overlap.enabled|watch.enabled|ideas.enabled|scoring.enabled|merge.humanApprovalRequired|merge.allowBotMerge|prComments.noEmDashes)
-          if is_bool "$val"; then out="$val"; fi;;
-        mode) if [ "$val" = hybrid ]; then out="$val"; fi;;
-        prScreenshots) case "$val" in off|ui-only|always) out="$val";; esac;;
-        merge.method) if [ "$val" = squash ]; then out="$val"; fi;;
-        merge.mode) case "$val" in auto|onApproval) out="$val";; esac;;
-        stageRouting.codeReviewer) case "$val" in worker|bot) out="$val";; esac;;
-        limits.*|reconciliation.*)
-          if [[ "$key" =~ ^(limits|reconciliation)\.[A-Za-z][A-Za-z0-9_-]*$ ]]; then
-            if is_num "$val" || is_safe_word "$val"; then out="$val"; fi
-          else k="<unknown>"; fi;;
-        *) k="<unknown>";;
-      esac
+      if [ "$val" = __UNSET__ ]; then
+        out="unset"
+      else
+        case "$key" in
+          version|merge.requiredCheckCount|stageRouting.botReplyTimeoutMinutes)
+            if is_int "$val"; then out="$val"; fi;;
+          enabled|overlap.enabled|watch.enabled|ideas.enabled|scoring.enabled|merge.humanApprovalRequired|merge.allowBotMerge|prComments.noEmDashes)
+            if is_bool "$val"; then out="$val"; fi;;
+          mode) if [ "$val" = hybrid ]; then out="$val"; fi;;
+          prScreenshots) case "$val" in off|ui-only|always) out="$val";; esac;;
+          merge.method) if [ "$val" = squash ]; then out="$val"; fi;;
+          merge.mode) case "$val" in auto|onApproval) out="$val";; esac;;
+          stageRouting.codeReviewer) case "$val" in worker|bot) out="$val";; esac;;
+          limits.*|reconciliation.*)
+            if [[ "$key" =~ ^(limits|reconciliation)\.[A-Za-z][A-Za-z0-9_-]*$ ]]; then
+              if is_num "$val" || is_safe_word "$val"; then out="$val"; fi
+            else k="<unknown>"; fi;;
+          *) k="<unknown>";;
+        esac
+        case "$key" in
+          limits.*|reconciliation.*)
+            if [ "$out" = "$val" ] && [ -n "$val" ] && ! is_num "$val"; then gate_add "$val"; fi;;
+        esac
+      fi
       printf '%s: %s\n' "$k" "$out" >> "$DRAFT";;
     policy_count)
       key="${value%%=*}"; val="${value#*=}"
@@ -173,6 +185,14 @@ emit() { # FIELD VALUE: the one writer for every dynamic value in the draft
       key="${value%%=*}"; val="${value#*=}"
       if [[ "$key" =~ ^(models|ideas\.models)\.[A-Za-z][A-Za-z0-9_-]*$ ]]; then :; else key="<unknown>"; fi
       if [ "$val" = none ] || [[ "$val" =~ ^([A-Za-z0-9][A-Za-z0-9._/-]*|<model>)(,\ ([A-Za-z0-9][A-Za-z0-9._/-]*|<model>))*$ ]]; then out="$val"; else out="<unknown>"; fi
+      if [ "$out" != none ] && [ "$out" != "<unknown>" ]; then
+        oldifs="$IFS"; IFS=','
+        for m in $out; do
+          m="${m# }"
+          case "$m" in "<model>"|"") ;; *) gate_add "$m";; esac
+        done
+        IFS="$oldifs"
+      fi
       printf '%s: %s\n' "$key" "$out" >> "$DRAFT";;
     repo_field)
       k="${value%% *}"; val="${value#* }"
@@ -215,6 +235,9 @@ emit() { # FIELD VALUE: the one writer for every dynamic value in the draft
       if [[ "$k" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ || "$k" = "<unknown>" ]]; then :; else k="<unknown>"; fi
       if [[ "$field" =~ ^[A-Za-z][A-Za-z0-9_-]{0,32}$ || "$field" = "<unknown>" ]]; then :; else field="<unknown>"; fi
       case "$val" in worker-start-failed|claim-busy|stage-timeout|needs-human|removal-failed|merge-blocked|unreadable-state|model-failed|stop|other) ;; *) val="other";; esac
+      if [ "$field" != "<unknown>" ] && ! stage_known "$field"; then
+        case " $KNOWN_LOG_STAGES " in *" $field "*) ;; *) gate_add "$field";; esac
+      fi
       printf '| %s | %s | %s |\n' "$k" "$field" "$val" >> "$DRAFT";;
     *) printf '<unknown>: <unknown>\n' >> "$DRAFT";;
   esac
@@ -237,10 +260,14 @@ for f in "$HERE"/../ofs/stages/*.md; do
   case " $STAGE_VOCAB " in *" $b "*) ;; *) STAGE_VOCAB="$STAGE_VOCAB $b";; esac
 done
 if [ -z "$STAGE_VOCAB" ]; then STAGE_VOCAB=" architect claim code-review develop escalate finish idea-claim idea-criteria idea-design idea-post idea-split install-fix merge-gate open-pr qa remediate spec-check triage"; fi
-case " $STAGE_VOCAB " in *" spec "*) ;; *) STAGE_VOCAB="$STAGE_VOCAB spec";; esac
+for extra_stage in spec claimed awaiting-approval merge-queue merging ci-wait review fix dev score; do
+  case " $STAGE_VOCAB " in *" $extra_stage "*) ;; *) STAGE_VOCAB="$STAGE_VOCAB $extra_stage";; esac
+done
 STAGE_VOCAB="${STAGE_VOCAB# }"
+KNOWN_LOG_STAGES="approvals backup cleanup clear-approval finish fix handback idea-claim idea-criteria idea-design idea-list idea-post idea-project idea-split intake intake-pause lock merge mergeability overlap pr recover release-holds remediate resolve-threads review review-comment score skip watch watchdog worker"
 STAGES_JSON=$(printf '%s' "$STAGE_VOCAB" | tr ' ' '\n' | jq -Rsc 'split("\n") | map(select(length>0))')
 stage_norm() { case " $STAGE_VOCAB " in *" $1 "*) printf '%s' "$1";; *) printf '<unknown>';; esac; }
+stage_known() { case " $STAGE_VOCAB " in *" $1 "*) return 0;; *) return 1;; esac; }
 norm_stage_text() {
   local input="$1" out="" ln n
   while IFS= read -r ln; do
@@ -253,7 +280,8 @@ norm_stage_text() {
 }
 
 DRAFT=$(mktemp "${TMPDIR:-/tmp}/factory-report.XXXXXX") || { echo "report: cannot create a temporary draft" >&2; exit 1; }
-chmod 600 "$DRAFT" 2>/dev/null || true
+GATE=$(mktemp "${TMPDIR:-/tmp}/factory-report.XXXXXX") || { rm -f "$DRAFT"; DRAFT=""; echo "report: cannot create a temporary draft" >&2; exit 1; }
+chmod 600 "$DRAFT" "$GATE" 2>/dev/null || true
 
 printf '%s\n' "# Orca Software Factory report" "" "This file is written for sharing. It was not uploaded or sent anywhere. Read it before sharing it." "" "## Versions" >> "$DRAFT"
 
@@ -363,7 +391,7 @@ printf '%s\n' "Run orca-factory doctor for the full detail." >> "$DRAFT"
 
 # 3. Policy
 printf '%s\n' "" "## Policy" >> "$DRAFT"
-pol_scalar() { jq -r "($1) as \$v | if (\$v|type) == \"boolean\" or (\$v|type) == \"number\" then (\$v|tostring) elif (\$v|type) == \"string\" then \$v else \"\" end" "$POLICY" 2>/dev/null || true; }
+pol_scalar() { jq -r "($1) as \$v | if (\$v|type) == \"null\" then \"__UNSET__\" elif (\$v|type) == \"boolean\" or (\$v|type) == \"number\" then (\$v|tostring) elif (\$v|type) == \"string\" then \$v else \"\" end" "$POLICY" 2>/dev/null || true; }
 if [ ! -e "$POLICY" ]; then
   emit policy missing
 elif ! jq -e . "$POLICY" >/dev/null 2>&1; then
@@ -516,7 +544,10 @@ else
     emit errors_shown 0
   else
     ERR_OUT=$(tail -n 400 "$LOG" 2>/dev/null | jq -Rrs '
-      def errlike: test("fail|error|unknown|unreadable|needs[-_ ]human|timeout|timed out|removal[ _-]*failed|blocked|busy|stop:|could not|cannot|warning|invalid|refused|denied"; "i");
+      def errlike:
+        (test("fail|error|unreadable|timeout|timed out|time limit|removal[ _-]*failed|blocked|busy|stop:|could not|cannot|warning|invalid|refused|denied"; "i")
+         or test("result unknown|mergeability unknown|outcome_unknown|status (is )?unknown"; "i")
+         or (test("needs[-_ ]human"; "i") and (test("needs[-_ ]human label"; "i") | not)));
       def cat:
         if test("removal[ _-]*failed"; "i") then "removal-failed"
         elif test("claim[ _-]*busy|lock[ _-]*busy|\\bbusy\\b"; "i") then "claim-busy"
@@ -594,8 +625,8 @@ PRIV_HIT=0; PRIV_SEC=""
 if [ -n "$PRIV_VALUES" ]; then
   while IFS= read -r v; do
     [ -n "$v" ] || continue
-    if grep -Fq -- "$v" "$DRAFT"; then
-      ln=$(grep -nF -- "$v" "$DRAFT" | head -n 1 | cut -d: -f1)
+    if grep -Fq -- "$v" "$GATE"; then
+      ln=$(grep -nF -- "$v" "$DRAFT" | tail -n 1 | cut -d: -f1)
       PRIV_SEC=$(priv_section_at_line "$ln"); PRIV_HIT=1; break
     fi
   done <<< "$PRIV_VALUES"
