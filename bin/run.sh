@@ -16,7 +16,12 @@
 # it returns exit 0 as soon as the worker is "ready" (the dispatch is observed) while the worker keeps running in
 # the background. --timeout-ms 1800000 is only the maximum wait for that "ready" state, not the worker's task time,
 # and the --for flag is a message-id link that does not change the return timing.
-# Exit 0 worker started; exit 5 the per-ticket claim lock is busy (no worker was started, retry next sweep);
+# Before writing its own startInProgress mark, run.sh probes for one this claim may already carry (left by a run.sh
+# that was killed before it recorded a dispatch): a live worker found for it is adopted (recorded on the claim) and
+# exit 5 is returned without starting anything, the same as an unreadable probe; only a mark-free claim goes on. A
+# failed mark write also starts nothing and exits 1, so a start is never attempted with no mark to show for it.
+# Exit 0 worker started; exit 5 the per-ticket claim lock is busy, or a start-in-progress mark already names a
+# live or unreadable worker (no worker was started, retry next sweep);
 # exit 6 for stage fix or review when the claim's reviewRounds.stop is true (review round limit reached, no worker
 # was started, owner question at tmp/<KEY>-review-rounds-question.md);
 # exit 7 the worker start result is unknown and a worker may be running (no other model was started; any recorded
@@ -103,11 +108,32 @@ CANDIDATES=()
 while IFS= read -r CAND; do
   [ -n "$CAND" ] && CANDIDATES[${#CANDIDATES[@]}]="$CAND"
 done < <(model_candidates "$(stage_role "$S")" "$M")
+# Probe for a mark this same claim may already carry, before writing a fresh one: a manual or
+# Factory Lead retry run right after a killed run.sh, before the next sweep resolves it, must not
+# start a second worker. A live worker is adopted (recorded on the claim) and nothing is started;
+# an unreadable probe starts nothing either. Both return exit 5, which every caller already treats
+# as "nothing started, claim stays, retry next sweep". Only a mark-free claim goes on to start one.
+start_mark_probe "$K"
+case "$SF_START_PROBE" in
+  live)
+    echo "claim busy: $K (dispatch $SF_START_PROBE_DISPATCH already running for stage $SF_START_PROBE_STAGE)"
+    log "$K" "$S" "claim busy: dispatch $SF_START_PROBE_DISPATCH already running for stage $SF_START_PROBE_STAGE start in progress, recorded on the claim"
+    "$SF/bin/claimctl.sh" set-stage "$K" "$SF_START_PROBE_STAGE" "$SF_START_PROBE_DISPATCH" >/dev/null 2>&1 || true
+    exit 5;;
+  unreadable)
+    echo "claim busy: $K (a start is already in progress and Orca could not be read)"
+    log "$K" "$S" "claim busy: a start is already in progress and Orca could not be read"
+    exit 5;;
+esac
 # Record that a worker start is under way before any candidate can start a worker. Both the
 # per-ticket claim lock and the start-<slug>-<KEY> lock are held, and one mark covers every
 # candidate because they all use the same worktree. An unknown result with no dispatch id
 # keeps this mark for a later sweep to resolve against Orca; set-stage and release drop it.
-"$SF/bin/claimctl.sh" set-json "$K" startInProgress "$(jq -nc --arg s "$S" --arg w "$W" --arg at "$(date -u +%FT%TZ)" --arg by "run-${K}-$$" '{stage:$s,worktree:$w,at:$at,by:$by}')"
+if ! "$SF/bin/claimctl.sh" set-json "$K" startInProgress "$(jq -nc --arg s "$S" --arg w "$W" --arg at "$(date -u +%FT%TZ)" --arg by "run-${K}-$$" '{stage:$s,worktree:$w,at:$at,by:$by}')"; then
+  echo "could not record a start mark for $K, starting no worker" >&2
+  log "$K" "$S" "could not record a start mark, starting no worker"
+  exit 1
+fi
 STARTED=0
 for CAND in "${CANDIDATES[@]}"; do
   AGENT_ARGS=()

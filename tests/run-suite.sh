@@ -146,6 +146,12 @@ case "$1 $2" in
   "orchestration worker-show")
     if [ "${WORKER_SHOW_STATE:-running}" = "settled" ]; then echo '{"ok":true,"result":{"stage":"settled","agent":"claude"}}'
     else echo '{"ok":true,"result":{"stage":"running","agent":"claude"}}'; fi;;
+  "orchestration worker-list")
+    [ "${STUB_WORKER_LIST_FAIL:-0}" = 1 ] && exit 1
+    [ "${STUB_WORKER_LIST_EMPTY:-0}" = 1 ] && exit 0
+    if [ "${STUB_WORKER_LIST_RAW+set}" = set ]; then printf '%s\n' "$STUB_WORKER_LIST_RAW"; exit 0; fi
+    if [ -n "${STUB_WORKER_LIST:-}" ]; then printf '%s\n' "$STUB_WORKER_LIST"; exit 0; fi
+    printf '{"ok":true,"result":{"workers":[],"scope":{"source":"all"},"nextCursor":null}}\n';;
 esac
 exit 0
 EOF
@@ -673,6 +679,69 @@ F305="$SFT/state/claims/test-app/ENG-305/state.json"
 : > "$T/mark305.log"; : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; MARK_LOG="$T/mark305.log" MARK_STATE="$F305" "$SFT/bin/run.sh" ENG-305 review stub/a > "$T/run305.out" 2>&1 || rc=$?
 ok "review round stop exit 6 never writes the mark and starts no worker" "[ $rc = 6 ] && jq -e 'has(\"startInProgress\") | not' '$F305' >/dev/null && [ ! -s '$T/mark305.log' ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+echo "--- DEV-658 (F4): run.sh probes an existing mark before writing its own"
+new_claim ENG-306
+F306="$SFT/state/claims/test-app/ENG-306/state.json"
+WT306="$HOME/orca/workspaces/test-app/eng-306-wt"
+"$SFT/bin/claimctl.sh" set-json ENG-306 startInProgress "$(jq -nc --arg s qa --arg w "$WT306" --arg at "2026-12-25T17:00:00Z" --arg by run-ENG-306-1 '{stage:$s,worktree:$w,at:$at,by:$by}')"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(jq -nc --arg w "repo-id::${WT306}" '{ok:true,result:{workers:[{workspace:$w,liveness:"live",dispatchId:"disp-existing-live",terminalState:"active"}],scope:{source:"all"},nextCursor:null}}')"
+rc=0; STUB_WORKER_LIST="$STUB_WORKER_LIST" "$SFT/bin/run.sh" ENG-306 dev stub/a > "$T/run306.out" 2>&1 || rc=$?
+ok "an existing live mark: exits 5, starts no worker and prints the running dispatch" "[ $rc = 5 ] && grep -q 'disp-existing-live' '$T/run306.out' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+ok "an existing live mark: records the dispatch under the marked stage, not the argument, and drops the mark" "jq -e '.stage==\"qa\" and .dispatchId==\"disp-existing-live\" and (has(\"startInProgress\")|not)' '$F306' >/dev/null"
+
+new_claim ENG-307
+F307="$SFT/state/claims/test-app/ENG-307/state.json"
+"$SFT/bin/claimctl.sh" set-json ENG-307 startInProgress "$(jq -nc --arg s qa --arg w "$HOME/orca/workspaces/test-app/eng-307-wt" --arg at "2026-12-25T17:00:00Z" --arg by run-ENG-307-1 '{stage:$s,worktree:$w,at:$at,by:$by}')"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_WORKER_LIST_RAW='not json' "$SFT/bin/run.sh" ENG-307 dev stub/a > "$T/run307.out" 2>&1 || rc=$?
+ok "an existing unreadable mark: exits 5 and starts no worker" "[ $rc = 5 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+ok "an existing unreadable mark: the claim keeps the mark, unchanged" "jq -e '.stage==\"claimed\" and .startInProgress.stage==\"qa\" and (has(\"dispatchId\")|not)' '$F307' >/dev/null"
+
+echo "--- DEV-658 (F4, PRRT_kwDOWSLb787I_Vwb): a failed mark write starts nothing and exits 1"
+new_claim ENG-308
+F308="$SFT/state/claims/test-app/ENG-308/state.json"
+cp "$SFT/bin/claimctl.sh" "$SFT/bin/claimctl.sh.real"
+cat > "$SFT/bin/claimctl.sh" <<'EOS'
+#!/bin/bash
+if [ "$1" = set-json ] && [ "$2" = ENG-308 ] && [ "$3" = startInProgress ]; then
+  exit 1
+fi
+exec "$(dirname "$0")/claimctl.sh.real" "$@"
+EOS
+chmod +x "$SFT/bin/claimctl.sh"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-308 dev stub/a > "$T/run308.out" 2>&1 || rc=$?
+cp "$SFT/bin/claimctl.sh.real" "$SFT/bin/claimctl.sh"; chmod +x "$SFT/bin/claimctl.sh"; rm -f "$SFT/bin/claimctl.sh.real"
+ok "a failed mark write: exits 1 and starts no worker" "[ $rc = 1 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+ok "a failed mark write: the claim is left with no mark at all" "jq -e 'has(\"startInProgress\") | not' '$F308' >/dev/null"
+
+echo "--- DEV-658: a real bin/run.sh killed by TERM while worker-start hangs keeps the mark"
+new_claim ENG-309
+F309="$SFT/state/claims/test-app/ENG-309/state.json"
+WT309="$HOME/orca/workspaces/test-app/eng-309-wt"
+mkdir -p "$T/hold2"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+# Job control (set -m) gives run.sh its own process group, so TERM sent to that group reaches both
+# run.sh and the orca child it is blocked on; without it bash defers the signal until that foreground
+# child returns, which the hang never lets happen.
+set -m
+WORKER_HOLD_DIR="$T/hold2" "$SFT/bin/run.sh" ENG-309 dev stub/a > "$T/run309.out" 2>&1 &
+p309=$!
+set +m
+i=0
+until [ -f "$T/hold2/started" ] || [ "$i" -ge 100 ]; do sleep 0.05; i=$((i+1)); done
+ok "run309 setup: worker-start is hanging and the mark is already written" "[ -f '$T/hold2/started' ] && jq -e --arg w \"$WT309\" '.startInProgress.stage==\"dev\" and .startInProgress.worktree==\$w and (has(\"dispatchId\")|not)' '$F309' >/dev/null"
+kill -TERM "-$p309" 2>/dev/null
+i=0
+while kill -0 "$p309" 2>/dev/null && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+DIED=1; kill -0 "$p309" 2>/dev/null && DIED=0
+touch "$T/hold2/release"
+wait "$p309" 2>/dev/null
+ok "a TERM-killed real run.sh process dies" "[ $DIED = 1 ]"
+ok "a TERM-killed real run.sh keeps the start mark and records no dispatch" "jq -e --arg w \"$WT309\" '.startInProgress.stage==\"dev\" and .startInProgress.worktree==\$w and (has(\"dispatchId\")|not)' '$F309' >/dev/null"
+ok "a TERM-killed real run.sh releases the per-ticket claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-309' ]"
+
 # 12. DEV-669: starting a stage worker records the model that actually started on the claim.
 new_claim ENG-240
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
