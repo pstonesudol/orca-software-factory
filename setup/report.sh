@@ -126,6 +126,9 @@ emit() { # FIELD VALUE: the one writer for every dynamic value in the draft
     gh_signin)
       case "$value" in "signed in"|"signed out"|"not installed"|unknown) out="$value";; *) out="<unknown>";; esac
       printf 'gh sign-in: %s\n' "$out" >> "$DRAFT";;
+    linear_signin)
+      case "$value" in "signed in"|"signed out"|"not checked") out="$value";; *) out="<unknown>";; esac
+      printf 'linear sign-in: %s\n' "$out" >> "$DRAFT";;
     doctor_mode)
       case "$value" in offline|online) out="$value";; *) out="<unknown>";; esac
       printf 'doctor mode: %s\n' "$out" >> "$DRAFT";;
@@ -307,6 +310,20 @@ DRAFT=$(mktemp "${TMPDIR:-/tmp}/factory-report.XXXXXX") || { echo "report: canno
 GATE=$(mktemp "${TMPDIR:-/tmp}/factory-report.XXXXXX") || { rm -f "$DRAFT"; DRAFT=""; echo "report: cannot create a temporary draft" >&2; exit 1; }
 chmod 600 "$DRAFT" "$GATE" 2>/dev/null || true
 
+# Run setup/doctor.sh once, before any section is written, so its Linear read (online only) can back the
+# linear sign-in line next to gh sign-in below; its own counts are emitted later, under "## Doctor".
+DOC_OUT=""; DOC_RC=unknown
+if [ -f "$HERE/doctor.sh" ]; then
+  if [ "$ONLINE" = 1 ]; then DOC_OUT=$(bash "$HERE/doctor.sh" --sf "$SF" 2>&1); DOC_RC=$?
+  else DOC_OUT=$(bash "$HERE/doctor.sh" --offline --sf "$SF" 2>&1); DOC_RC=$?; fi
+fi
+LINEAR_SIGNIN="not checked"
+if [ "$ONLINE" = 1 ]; then
+  if printf '%s\n' "$DOC_OUT" | grep -qE '^PASS  orca can read Linear team '; then LINEAR_SIGNIN="signed in"
+  elif printf '%s\n' "$DOC_OUT" | grep -qE '^FAIL  orca cannot read Linear team '; then LINEAR_SIGNIN="signed out"
+  fi
+fi
+
 printf '%s\n' "# Orca Software Factory report" "" "This file is written for sharing. It was not uploaded or sent anywhere. Read it before sharing it." "" "## Versions" >> "$DRAFT"
 
 # 1. Versions
@@ -341,15 +358,11 @@ emit tool_bash "$(version_token "$BASH_VERSION")"
 if command -v gh >/dev/null 2>&1; then
   if gh auth status >/dev/null 2>&1; then emit gh_signin "signed in"; else emit gh_signin "signed out"; fi
 else emit gh_signin "not installed"; fi
+emit linear_signin "$LINEAR_SIGNIN"
 
 # 2. Doctor result
 printf '%s\n' "" "## Doctor" >> "$DRAFT"
 if [ "$ONLINE" = 1 ]; then emit doctor_mode online; else emit doctor_mode offline; fi
-DOC_OUT=""; DOC_RC=unknown
-if [ -f "$HERE/doctor.sh" ]; then
-  if [ "$ONLINE" = 1 ]; then DOC_OUT=$(bash "$HERE/doctor.sh" --sf "$SF" 2>&1); DOC_RC=$?
-  else DOC_OUT=$(bash "$HERE/doctor.sh" --offline --sf "$SF" 2>&1); DOC_RC=$?; fi
-fi
 emit doctor_exit "$DOC_RC"
 DOC_RESULT=$(printf '%s\n' "$DOC_OUT" | sed -nE 's/^RESULT: ([0-9]+ passed, [0-9]+ warnings, [0-9]+ failed)$/\1/p' | tail -n 1)
 emit doctor_result "${DOC_RESULT:-unknown}"
