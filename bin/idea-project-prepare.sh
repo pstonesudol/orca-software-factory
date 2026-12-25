@@ -22,7 +22,8 @@ retry orca linear issue "$K" --comments --json | jq -er --arg k "$K" --arg p "$F
   | select(($labels|index($l.specReady // "spec-ready")) and ($labels|index($l.approveProject // "approve-project"))
       and ($labels|index($l.approveSplit // "approve-split") or index("agent-ready") or index("needs-human")|not))
   | select((.meta.partial or (.meta.includeErrors // [] | length>0) or .meta.sections.comments.hasMore or .meta.sections.comments.capReached)|not)
-  | [.comments[].body | select(startswith("<!-- factory-idea-revision:v1 "))]
+  | . as $root
+  | [$root.comments[] | .body | select(startswith("<!-- factory-idea-revision:v1 "))]
   | if length > 0 then
       (map(. as $b | {body: $b, round: (($b | split("round=") | .[1] // "0" | split(" ")[0] | tonumber?) // 0)})
        | sort_by(.round) | last) as $rev
@@ -30,7 +31,7 @@ retry orca linear issue "$K" --comments --json | jq -er --arg k "$K" --arg p "$F
           $rev.body | split("```json\n") | last | split("\n```")[0] | fromjson
         else "missing" end
     else
-      [.comments[].body | select(startswith("<!-- factory-idea-project:v1 -->"))] | unique
+      [$root.comments[] | .body | select(startswith("<!-- factory-idea-project:v1 -->"))] | unique
       | if length==1 then .[0] | split("```json\n") | last | split("\n```")[0] | fromjson
         elif length==0 then "missing" else "conflict" end
     end' > "$PLAN.$$" 2>/dev/null ||
