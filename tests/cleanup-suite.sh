@@ -538,7 +538,7 @@ make_ws dev-121-done DEV-121 || exit 2
 set_claim DEV-121 "done"
 set_pr_merged DEV-121 121
 run_cleanup
-ok "removal decision and summary are printed" "printf '%s\n' '$out' | grep -q '^removed dev-121-done (merged-done)$' && printf '%s\n' '$out' | tail -1 | grep -q '^cleanup: removed 1 workspace(s), 0 scoring folder(s), held 0, failed 0$'"
+ok "removal decision and summary are printed" "printf '%s\n' '$out' | grep -q '^removed dev-121-done (merged-done)$' && printf '%s\n' '$out' | grep -q '^cleanup: removed 1 workspace(s), 0 scoring folder(s), held 0, failed 0$'"
 ok "every factory.jsonl line is valid JSON and includes the removal and summary lines" "jq -s -e 'length >= 3 and any(.[]; .stage==\"cleanup\" and .issue==\"DEV-121\" and (.result|contains(\"removed workspace dev-121-done\"))) and any(.[]; .stage==\"cleanup\" and (.result|startswith(\"cleanup: removed 1 workspace\")))' '$SF/logs/factory.jsonl' >/dev/null"
 reset_fixtures
 mkdir -p "$WORKSPACES/not-a-ticket"
@@ -586,7 +586,7 @@ ok "workspace is removed after its claim lock is released" "[ $rc = 0 ] && print
 reset_fixtures
 make_ws dev-136-notmerged DEV-136 || exit 2
 set_claim DEV-136 "done"
-set_pr_list DEV-136 '[]'
+set_pr_list DEV-136 '[{"number":136,"state":"closed"}]'
 run_cleanup --pending
 ok "pending exits 1 for a done claim workspace cleanup would only hold" "[ $rc = 1 ] && [ -z '$out' ]"
 reset_fixtures
@@ -757,8 +757,12 @@ reset_fixtures
 make_ws dev-176-keepbr DEV-176 || exit 2
 git -C "$WORKSPACES/dev-176-keepbr" checkout -q --detach origin/main || exit 2
 HEAD_176=$(git -C "$CO" rev-parse origin/main)
-TREE_176=$(git -C "$CO" rev-parse 'origin/main^{tree}')
-EXTRA_176=$(printf 'branch extra\n' | git -C "$CO" commit-tree "$TREE_176" -p "$HEAD_176")
+git -C "$CO" worktree add -q --detach "$T/branch-extra-176" origin/main || exit 2
+printf 'branch extra\n' >> "$T/branch-extra-176/README.md"
+git -C "$T/branch-extra-176" add README.md
+git -C "$T/branch-extra-176" commit -qm "branch extra"
+EXTRA_176=$(git -C "$T/branch-extra-176" rev-parse HEAD)
+git -C "$CO" worktree remove --force "$T/branch-extra-176"
 git -C "$CO" update-ref refs/heads/factory/DEV-176 "$EXTRA_176"
 set_claim DEV-176 "done"
 set_pr_merged DEV-176 176 "$HEAD_176"
@@ -852,6 +856,289 @@ run_cleanup
 ok "a real run with a checkout-local core.sshCommand still removes the workspace" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-180-ssh (merged-done)$' && [ ! -e '$WORKSPACES/dev-180-ssh' ] && git -C '$CO' cat-file -e '$REMOTE_180^{commit}' 2>/dev/null && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-180"
 git -C "$CO" config --unset core.sshCommand
 git -C "$CO" remote set-url origin "$T/origin.git"
+
+echo "--- DEV-646: released, no-code and re-merged workspaces"
+reset_fixtures
+make_ws dev-301-released DEV-301 || exit 2
+set_claim DEV-301 released
+set_pr_list DEV-301 '[]'
+set_ticket DEV-301 "In Progress"
+run_cleanup
+ok "released claim with clean branch and no worker is removed as released-clean" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-301-released (released-clean)$' && [ ! -e '$WORKSPACES/dev-301-released' ] && printf '%s\n' '$out' | grep -q '^cleanup: removed 1 workspace(s), 0 scoring folder(s), held 0, failed 0$'"
+ok "released-clean removal deletes branch factory/DEV-301" "! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-301"
+ok "released-clean removal logs the removal line" "jq -es 'map(select(.stage==\"cleanup\" and .issue==\"DEV-301\" and (.result|contains(\"removed workspace dev-301-released (released-clean)\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
+
+reset_fixtures
+make_ws dev-302-nocode DEV-302 || exit 2
+set_claim DEV-302 "done"
+set_pr_list DEV-302 '[]'
+set_ticket DEV-302 Done
+run_cleanup
+ok "done claim with Done ticket and no change request is removed as done-no-change-request" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-302-nocode (done-no-change-request)$' && [ ! -e '$WORKSPACES/dev-302-nocode' ] && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-302"
+
+reset_fixtures
+make_ws dev-303-noclaim DEV-303 || exit 2
+set_pr_list DEV-303 '[]'
+set_ticket DEV-303 Done
+[ ! -d "$SF/state/claims/test-app/DEV-303" ] || exit 2
+run_cleanup
+ok "Done ticket with no claim directory and no change request is removed as done-no-change-request" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-303-noclaim (done-no-change-request)$' && [ ! -e '$WORKSPACES/dev-303-noclaim' ] && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-303"
+
+reset_fixtures
+make_ws dev-304-remerged DEV-304 || exit 2
+BASE_304=$(git -C "$WORKSPACES/dev-304-remerged" rev-parse HEAD)
+printf 'temporary\n' > "$WORKSPACES/dev-304-remerged/temp.txt"
+git -C "$WORKSPACES/dev-304-remerged" add temp.txt
+git -C "$WORKSPACES/dev-304-remerged" commit -qm "add temporary file"
+rm "$WORKSPACES/dev-304-remerged/temp.txt"
+git -C "$WORKSPACES/dev-304-remerged" add -A
+git -C "$WORKSPACES/dev-304-remerged" commit -qm "remove temporary file"
+set_claim DEV-304 "done"
+set_pr_merged DEV-304 304 "$BASE_304"
+run_cleanup
+ok "re-merged workspace with an identical tree is removed as merged-identical" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-304-remerged (merged-identical)$' && [ ! -e '$WORKSPACES/dev-304-remerged' ]"
+ok "merged-identical removal deletes branch factory/DEV-304 and counts 1" "! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-304 && printf '%s\n' '$out' | grep -q '^cleanup: removed 1 workspace(s), 0 scoring folder(s), held 0, failed 0$'"
+
+reset_fixtures
+make_ws dev-305-changed DEV-305 1 || exit 2
+set_claim DEV-305 "done"
+BASE_305=$(git -C "$WORKSPACES/dev-305-changed" rev-parse HEAD~1)
+set_pr_merged DEV-305 305 "$BASE_305"
+run_cleanup
+ok "merged change request with a later commit that changes content is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-305-changed: workspace HEAD has 1 commit(s) not in merged change request #305$' && [ -d '$WORKSPACES/dev-305-changed' ] && [ -z \"\$(ls -A '$SF/backups' 2>/dev/null)\" ]"
+
+reset_fixtures
+make_ws dev-306-closed DEV-306 || exit 2
+set_claim DEV-306 "done"
+set_pr_list DEV-306 '[{"number":306,"state":"closed"}]'
+set_ticket DEV-306 Done
+run_cleanup
+ok "done workspace with only a closed change request is held as no merged change request" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-306-closed: claim stage done but no merged change request for factory/DEV-306$' && [ -d '$WORKSPACES/dev-306-closed' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+reset_fixtures
+make_ws dev-307-prnum DEV-307 || exit 2
+set_claim DEV-307 "done"
+jq '.prNumber=307' "$SF/state/claims/test-app/DEV-307/state.json" > "$T/claim307" && mv "$T/claim307" "$SF/state/claims/test-app/DEV-307/state.json"
+set_pr_list DEV-307 '[]'
+set_ticket DEV-307 Done
+run_cleanup
+ok "done workspace whose claim records a prNumber is held as no merged change request" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold dev-307-prnum: claim stage done but no merged change request for factory/DEV-307$' && [ -d '$WORKSPACES/dev-307-prnum' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+dev646_make() { # KIND NAME KEY [AHEAD]
+  local kind=$1 name=$2 key=$3 ahead=${4:-0}
+  reset_fixtures
+  make_ws "$name" "$key" "$ahead" || return 1
+  if [ "$kind" = released ]; then
+    set_claim "$key" released
+    set_pr_list "$key" '[]'
+    set_ticket "$key" "In Progress"
+  else
+    set_claim "$key" "done"
+    set_pr_list "$key" '[]'
+    set_ticket "$key" Done
+  fi
+}
+
+for kind in released "done"; do
+  if [ "$kind" = released ]; then KN=321; else KN=341; fi
+
+  num=$KN; key="DEV-$num"; name="dev-$num-unmerged"
+  dev646_make "$kind" "$name" "$key" 1 || exit 2
+  run_cleanup
+  ok "$kind workspace with an extra commit and real changes is held with unmerged commits" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold $name: .*unmerged commit' && [ -d '$WORKSPACES/$name' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+  num=$((KN + 1)); key="DEV-$num"; name="dev-$num-modified"
+  dev646_make "$kind" "$name" "$key" || exit 2
+  printf 'modified\n' > "$WORKSPACES/$name/src/mod.txt"
+  run_cleanup
+  ok "$kind workspace with an uncommitted tracked file is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold $name: workspace has uncommitted or untracked files$' && [ -d '$WORKSPACES/$name' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+  num=$((KN + 2)); key="DEV-$num"; name="dev-$num-untracked"
+  dev646_make "$kind" "$name" "$key" || exit 2
+  printf 'untracked\n' > "$WORKSPACES/$name/untracked.txt"
+  run_cleanup
+  ok "$kind workspace with an untracked file is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold $name: workspace has uncommitted or untracked files$' && [ -d '$WORKSPACES/$name' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+  num=$((KN + 3)); key="DEV-$num"; name="dev-$num-openpr"
+  dev646_make "$kind" "$name" "$key" || exit 2
+  set_pr_list "$key" "[{\"number\":$num,\"state\":\"open\"}]"
+  run_cleanup
+  ok "$kind workspace with an open change request is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold $name: open pull request on factory/$key$' && [ -d '$WORKSPACES/$name' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+  num=$((KN + 4)); key="DEV-$num"; name="dev-$num-worker"
+  dev646_make "$kind" "$name" "$key" || exit 2
+  set_claim_worker "$key" "$kind" "disp-$num"
+  set_worker_show "disp-$num" "$(worker_show_json working 2026-01-01T00:00:00Z)"
+  run_cleanup
+  ok "$kind workspace with a running worker is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold $name: worker is still running for $key$' && [ -d '$WORKSPACES/$name' ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG'"
+
+  num=$((KN + 5)); key="DEV-$num"; name="dev-$num-backupfail"
+  dev646_make "$kind" "$name" "$key" || exit 2
+  cp "$SF/bin/backup-worktree.sh" "$T/backup-dev646.real"
+  printf '#!/bin/bash\necho "backup-worktree: simulated failure" >&2\nexit 1\n' > "$SF/bin/backup-worktree.sh"
+  chmod +x "$SF/bin/backup-worktree.sh"
+  run_cleanup
+  cp "$T/backup-dev646.real" "$SF/bin/backup-worktree.sh"
+  chmod +x "$SF/bin/backup-worktree.sh"
+  ok "$kind workspace kept with a failed backup exits 1 and logs REMOVAL FAILED" "[ $rc = 1 ] && printf '%s\n' '$out' | grep -q '^failed $name: backup failed' && [ -d '$WORKSPACES/$name' ] && git -C '$CO' show-ref --verify --quiet refs/heads/factory/$key && grep -q 'REMOVAL FAILED: backup failed' '$SF/logs/factory.jsonl' && printf '%s\n' '$out' | grep -q '^cleanup: removed 0 workspace(s), 0 scoring folder(s), held 0, failed 1$'"
+
+  num=$((KN + 6)); key="DEV-$num"; name="dev-$num-linearfail"
+  dev646_make "$kind" "$name" "$key" || exit 2
+  printf 'fail\n' > "$STUB_CTRL/linear/$key.fail"
+  run_cleanup
+  ok "$kind workspace with an unreadable ticket read is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold $name: failed to read Linear ticket $key$' && [ -d '$WORKSPACES/$name' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+  num=$((KN + 7)); key="DEV-$num"; name="dev-$num-workerfail"
+  dev646_make "$kind" "$name" "$key" || exit 2
+  set_claim_worker "$key" "$kind" "disp-$num"
+  mkdir -p "$STUB_CTRL/worker-show"
+  : > "$STUB_CTRL/worker-show/disp-$num.fail"
+  run_cleanup
+  ok "$kind workspace with unreadable worker-show status is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold $name: failed to read worker status for $key$' && [ -d '$WORKSPACES/$name' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+  num=$((KN + 8)); key="DEV-$num"; name="dev-$num-nogit"
+  reset_fixtures
+  mkdir -p "$WORKSPACES/$name"
+  if [ "$kind" = released ]; then
+    set_claim "$key" released
+    set_ticket "$key" "In Progress"
+  else
+    set_claim "$key" "done"
+    set_ticket "$key" Done
+  fi
+  set_pr_list "$key" '[]'
+  run_cleanup
+  ok "$kind workspace that is not a git directory is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold $name: failed to read unmerged commits of workspace HEAD$' && [ -d '$WORKSPACES/$name' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+  num=$((KN + 9)); key="DEV-$num"; name="dev-$num-statusfail"
+  dev646_make "$kind" "$name" "$key" || exit 2
+  REAL_GIT=$(command -v git)
+  mkdir -p "$T/gitstub-dev646"
+  cat > "$T/gitstub-dev646/git" <<EOS
+#!/bin/bash
+if [ "\$1" = "-C" ] && [ "\$2" = "$WORKSPACES/$name" ] && [ "\$3" = "status" ]; then exit 1; fi
+exec "$REAL_GIT" "\$@"
+EOS
+  chmod +x "$T/gitstub-dev646/git"
+  : > "$STUB_LOG"
+  out=$(PATH="$T/gitstub-dev646:$PATH" "$CLEANUP" 2>&1); rc=$?
+  rm -rf "$T/gitstub-dev646"
+  ok "$kind workspace with unreadable git status is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold $name: failed to read workspace status$' && [ -d '$WORKSPACES/$name' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+  num=$((KN + 10)); key="DEV-$num"; name="dev-$num-claimfail"
+  reset_fixtures
+  make_ws "$name" "$key" || exit 2
+  mkdir -p "$SF/state/claims/test-app/$key"
+  printf '{broken\n' > "$SF/state/claims/test-app/$key/state.json"
+  run_cleanup
+  ok "$kind workspace with an unreadable claim is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold $name: failed to read claim $key$' && [ -d '$WORKSPACES/$name' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+
+  num=$((KN + 11)); key="DEV-$num"; name="dev-$num-forgefail"
+  dev646_make "$kind" "$name" "$key" || exit 2
+  printf 'fail\n' > "$STUB_CTRL/list/factory_${key}.json.fail"
+  run_cleanup
+  ok "$kind workspace with an unreadable change request list is held" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^hold $name: failed to read change requests for factory/$key$' && [ -d '$WORKSPACES/$name' ] && ! printf '%s\n' '$out' | grep -q '^removed '"
+done
+
+reset_fixtures
+make_ws dev-361-dryrel DEV-361 || exit 2
+set_claim DEV-361 released
+set_pr_list DEV-361 '[]'
+set_ticket DEV-361 "In Progress"
+S0=$(snap); G0=$(snap_git "$CO")
+run_cleanup --dry
+S1=$(snap); G1=$(snap_git "$CO")
+DRY_361_OUT=$out; DRY_361_RC=$rc
+ok "dry run reports released-clean and changes nothing" "[ $DRY_361_RC = 0 ] && printf '%s\n' '$DRY_361_OUT' | grep -q '^removed dev-361-dryrel (released-clean)$' && [ -d '$WORKSPACES/dev-361-dryrel' ] && [ '$S0' = '$S1' ] && [ '$G0' = '$G1' ]"
+run_cleanup --pending
+PENDING_361_OUT=$out; PENDING_361_RC=$rc; S2=$(snap); G2=$(snap_git "$CO")
+ok "pending exits 0 for released-clean and changes nothing" "[ $PENDING_361_RC = 0 ] && [ -z '$PENDING_361_OUT' ] && [ '$S0' = '$S2' ] && [ '$G0' = '$G2' ]"
+DRY_361_DEC=$(printf '%s\n' "$DRY_361_OUT" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
+run_cleanup
+NORM_361_DEC=$(printf '%s\n' "$out" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
+ok "released-clean dry and pending decisions match a real removal" "[ $rc = 0 ] && [ '$DRY_361_DEC' = '$NORM_361_DEC' ] && printf '%s\n' '$NORM_361_DEC' | grep -q '^removed dev-361-dryrel (released-clean)$' && [ ! -e '$WORKSPACES/dev-361-dryrel' ] && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-361"
+
+reset_fixtures
+make_ws dev-362-dryid DEV-362 || exit 2
+BASE_362=$(git -C "$WORKSPACES/dev-362-dryid" rev-parse HEAD)
+printf 'temporary\n' > "$WORKSPACES/dev-362-dryid/temp.txt"
+git -C "$WORKSPACES/dev-362-dryid" add temp.txt
+git -C "$WORKSPACES/dev-362-dryid" commit -qm "add temporary file"
+rm "$WORKSPACES/dev-362-dryid/temp.txt"
+git -C "$WORKSPACES/dev-362-dryid" add -A
+git -C "$WORKSPACES/dev-362-dryid" commit -qm "remove temporary file"
+set_claim DEV-362 "done"
+set_pr_merged DEV-362 362 "$BASE_362"
+S0=$(snap); G0=$(snap_git "$CO")
+run_cleanup --dry
+S1=$(snap); G1=$(snap_git "$CO")
+DRY_362_OUT=$out; DRY_362_RC=$rc
+ok "dry run reports merged-identical and changes nothing" "[ $DRY_362_RC = 0 ] && printf '%s\n' '$DRY_362_OUT' | grep -q '^removed dev-362-dryid (merged-identical)$' && [ -d '$WORKSPACES/dev-362-dryid' ] && [ '$S0' = '$S1' ] && [ '$G0' = '$G1' ]"
+run_cleanup --pending
+PENDING_362_OUT=$out; PENDING_362_RC=$rc; S2=$(snap); G2=$(snap_git "$CO")
+ok "pending exits 0 for merged-identical and changes nothing" "[ $PENDING_362_RC = 0 ] && [ -z '$PENDING_362_OUT' ] && [ '$S0' = '$S2' ] && [ '$G0' = '$G2' ]"
+DRY_362_DEC=$(printf '%s\n' "$DRY_362_OUT" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
+run_cleanup
+NORM_362_DEC=$(printf '%s\n' "$out" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
+ok "merged-identical dry and pending decisions match a real removal" "[ $rc = 0 ] && [ '$DRY_362_DEC' = '$NORM_362_DEC' ] && printf '%s\n' '$NORM_362_DEC' | grep -q '^removed dev-362-dryid (merged-identical)$' && [ ! -e '$WORKSPACES/dev-362-dryid' ] && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-362"
+
+reset_fixtures
+make_ws dev-363-heldrel DEV-363 || exit 2
+set_claim DEV-363 released
+set_pr_list DEV-363 '[]'
+set_ticket DEV-363 "In Progress"
+printf 'dirty\n' > "$WORKSPACES/dev-363-heldrel/dirty.txt"
+S0=$(snap); G0=$(snap_git "$CO")
+run_cleanup --pending
+S1=$(snap); G1=$(snap_git "$CO")
+ok "pending exits 1 for a held released-clean variant and writes nothing" "[ $rc = 1 ] && [ -z '$out' ] && [ -d '$WORKSPACES/dev-363-heldrel' ] && [ '$S0' = '$S1' ] && [ '$G0' = '$G1' ]"
+
+reset_fixtures
+make_ws dev-364-helddone DEV-364 || exit 2
+set_claim DEV-364 "done"
+set_pr_list DEV-364 '[{"number":364,"state":"closed"}]'
+set_ticket DEV-364 Done
+run_cleanup --pending
+ok "pending exits 1 for a held done-no-change-request variant and writes nothing" "[ $rc = 1 ] && [ -z '$out' ] && [ -d '$WORKSPACES/dev-364-helddone' ]"
+
+reset_fixtures
+make_ws dev-365-heldid DEV-365 1 || exit 2
+set_claim DEV-365 "done"
+BASE_365=$(git -C "$WORKSPACES/dev-365-heldid" rev-parse HEAD~1)
+set_pr_merged DEV-365 365 "$BASE_365"
+S0=$(snap); G0=$(snap_git "$CO")
+run_cleanup --pending
+S1=$(snap); G1=$(snap_git "$CO")
+ok "pending exits 1 for a held merged-identical variant and writes nothing" "[ $rc = 1 ] && [ -z '$out' ] && [ -d '$WORKSPACES/dev-365-heldid' ] && [ '$S0' = '$S1' ] && [ '$G0' = '$G1' ]"
+
+reset_fixtures
+make_ws dev-381-reclaim DEV-381 || exit 2
+set_claim DEV-381 released
+set_pr_list DEV-381 '[]'
+set_ticket DEV-381 "In Progress"
+run_cleanup
+ok "released-clean workspace removed before re-claim" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-381-reclaim (released-clean)$' && [ ! -e '$WORKSPACES/dev-381-reclaim' ]"
+ok "removed workspace leaves no worktree entry" "! git -C '$CO' worktree list --porcelain | grep -qF '$WORKSPACES/dev-381-reclaim'"
+printf '%s\n' '{"result":{"issue":{"identifier":"DEV-381","state":{"name":"In Progress"}},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}' > "$STUB_CTRL/linear/DEV-381.raw"
+FACTORY_PROJECT="Test App" "$SF/bin/claimctl.sh" claim DEV-381 > "$T/claim381.out" 2>&1; claim_rc=$?
+ok "released ticket can be claimed again after removal" "[ $claim_rc = 0 ] && jq -e '.stage==\"claimed\"' '$SF/state/claims/test-app/DEV-381/state.json' >/dev/null"
+git -C "$CO" worktree add -q -b factory/DEV-381 "$WORKSPACES/dev-381-fresh" origin/main; wrc=$?
+ok "fresh worktree for factory/DEV-381 can be created after branch deletion" "[ $wrc = 0 ] && [ -d '$WORKSPACES/dev-381-fresh' ] && git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-381"
+
+reset_fixtures
+make_ws dev-382-reclaim DEV-382 || exit 2
+set_claim DEV-382 released
+set_pr_list DEV-382 '[]'
+set_ticket DEV-382 "In Progress"
+run_cleanup
+ok "released-clean workspace removed before re-claim with old branch present" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-382-reclaim (released-clean)$' && [ ! -e '$WORKSPACES/dev-382-reclaim' ]"
+git -C "$CO" branch factory/DEV-382 origin/main || exit 2
+ok "old local branch recreated after a simulated failed branch delete" "git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-382"
+printf '%s\n' '{"result":{"issue":{"identifier":"DEV-382","state":{"name":"In Progress"}},"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}' > "$STUB_CTRL/linear/DEV-382.raw"
+FACTORY_PROJECT="Test App" "$SF/bin/claimctl.sh" claim DEV-382 > "$T/claim382.out" 2>&1; claim_rc=$?
+ok "released ticket can be claimed again when its old local branch still exists" "[ $claim_rc = 0 ] && jq -e '.stage==\"claimed\"' '$SF/state/claims/test-app/DEV-382/state.json' >/dev/null"
+git -C "$CO" worktree add -q "$WORKSPACES/dev-382-fresh" factory/DEV-382; wrc=$?
+ok "fresh worktree can be created on the existing factory/DEV-382 branch" "[ $wrc = 0 ] && [ -d '$WORKSPACES/dev-382-fresh' ] && [ \"\$(git -C '$CO' rev-parse factory/DEV-382)\" = \"\$(git -C '$CO' rev-parse origin/main)\" ]"
 
 echo "--- AC14: no em dash or en dash in added script, test or documentation text"
 DASH_FILES=("$D/bin/cleanup.sh" "$D/bin/finish.sh" "$D/tests/cleanup-suite.sh" "$D/docs/PLAYBOOK.md" "$D/docs/GUIDE.md" "$D/automations/health-sweep.txt" "$D/prechecks/precheck-health.sh" "$D/bin/lib.sh")

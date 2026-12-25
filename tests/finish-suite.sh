@@ -329,7 +329,9 @@ git -C "$T/co" branch -f factory/ENG-1 main
 git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null
 MERGED_HEAD=$(git -C "$T/co" rev-parse factory/ENG-1)
 git -C "$T/co" -c user.name=t -c user.email=t@t checkout -q factory/ENG-1
-git -C "$T/co" -c user.name=t -c user.email=t@t commit -q --allow-empty -m "unpushed commit after merge"
+echo "unpushed change" > "$T/co/unpushed.txt"
+git -C "$T/co" add unpushed.txt
+git -C "$T/co" -c user.name=t -c user.email=t@t commit -q -m "unpushed commit after merge"
 UNPUSHED_HEAD=$(git -C "$T/co" rev-parse factory/ENG-1)
 git -C "$T/co" checkout -q main
 export STUB_PR_HEAD="$MERGED_HEAD"
@@ -341,6 +343,21 @@ ok "the merged line carries event merged and the PR number" "jq -se 'map(select(
 ok "finish with an unpushed commit logs REMOVAL FAILED and flags needs-human" "grep -q 'REMOVAL FAILED: factory/ENG-1 has commits not in the merged PR' '$SF/logs/factory.jsonl' && labelled && grep -q '^orca linear comment add ENG-1' '$STUB_LOG'"
 ok "finish with an unpushed commit does not force-remove the worktree" "! grep -q '^orca worktree rm ' '$STUB_LOG'"
 rm -rf "$WS_U"; git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1
+
+echo "--- finish removes a branch whose tip is content-identical to the merged PR head"
+set_policy '.scoring.enabled=false'
+WS_C="$HOME/orca/workspaces/test-app/eng-1-content"
+rm -rf "$WS_C"; mkdir -p "$WS_C"; git init -q -b main "$WS_C"; echo code > "$WS_C/a.txt"
+MERGED_C=$(git -C "$T/co" rev-parse main)
+TREE_C=$(git -C "$T/co" rev-parse "$MERGED_C^{tree}")
+EXTRA_C=$(printf 'extra after merge\n' | git -C "$T/co" -c user.name=t -c user.email=t@t commit-tree "$TREE_C" -p "$MERGED_C")
+git -C "$T/co" branch -f factory/ENG-1 "$EXTRA_C"
+git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null
+export STUB_PR_HEAD="$MERGED_C"
+: > "$STUB_COMMENTS"
+run_finish; rc=$?
+ok "finish removes a worktree and both branches whose tip is content-identical to the merged PR head" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ ! -d '$WS_C' ] && ! git -C '$T/co' show-ref --verify --quiet refs/heads/factory/ENG-1 && ! git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1"
+ok "content-identical finish logs the content-identity acceptance and adds no needs-human label" "! labelled && ! grep -q 'REMOVAL FAILED' '$SF/logs/factory.jsonl' && jq -es 'map(select(.stage==\"finish\" and .issue==\"ENG-1\" and (.result|test(\"content identity\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
 
 echo "--- finish keeps the remote branch if its tip moves after the check"
 WS_R="$HOME/orca/workspaces/test-app/eng-1-race"
