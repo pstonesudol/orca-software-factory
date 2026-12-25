@@ -11,8 +11,8 @@
 # pr-maintenance with, so the hold is left in place with a message instead of being cleared with nothing running.
 # A blocker hold is never cleared before this decision runs, so a failed or interrupted release cannot leave an
 # owner-decision hold behind. An owner-decision hold (onHold true with none of those three fields) is never touched.
-# A failed worker start leaves the claim active at its new stage with the hold already cleared for bin/recover.sh on
-# the next sweep, and a handover bin/run.sh rejects releases the claim lock here instead of leaking it.
+# A failed worker start is reported and logged, its claim lock is released, and the claim is left active at its new
+# stage with the hold already cleared for bin/recover.sh on the next sweep.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
 FOUND=0
@@ -263,8 +263,11 @@ for K in $ACTIVE; do
     LOCK_HELD=0
     RUN_SH_LOCK_OWNER="$LOCK_OWNER" "$SF/bin/run.sh" "$K" "$NEXT" "$MODEL"; RRC=$?
     if [ "$RRC" = 5 ]; then
+      # Safety net: the real bin/run.sh already releases the handed-over lock on its exit 5 paths;
+      # this owner-checked unlock only clears a lock left behind by a stub or a death before that trap.
       unlock_claim_if_ours
-      echo "skip $K: stage $NEXT busy (per-ticket claim lock held); retry next sweep"
+      log "$K" release-holds "skip: stage $NEXT busy; bin/recover.sh retries it on the next sweep"
+      echo "skip $K: stage $NEXT busy; bin/recover.sh retries it on the next sweep"
     elif [ "$RRC" = 6 ]; then
       "$SF/bin/claimctl.sh" set-field "$K" onHold true
       log "$K" release-holds "stage $NEXT at the review round limit; no worker started (owner question open)"
@@ -273,6 +276,7 @@ for K in $ACTIVE; do
       log "$K" release-holds "stage $NEXT start result unknown; leaving the claim active for the next sweep"
       echo "skip $K: stage $NEXT start result unknown (worker may be running); leaving the claim active for the next sweep"
     elif [ "$RRC" != 0 ]; then
+      unlock_claim_if_ours
       log "$K" release-holds "skip: $LABEL settled, stage $NEXT did not start a worker (bin/recover.sh retries it next sweep)"
       echo "skip $K: $LABEL settled, stage $NEXT did not start a worker (bin/recover.sh retries it next sweep)"
     fi
@@ -318,8 +322,11 @@ for K in $ACTIVE; do
       LOCK_HELD=0
       RUN_SH_LOCK_OWNER="$LOCK_OWNER" "$SF/bin/run.sh" "$K" "$NEXT" "$MODEL"; RRC=$?
       if [ "$RRC" = 5 ]; then
+        # Safety net: the real bin/run.sh already releases the handed-over lock on its exit 5 paths;
+        # this owner-checked unlock only clears a lock left behind by a stub or a death before that trap.
         unlock_claim_if_ours
-        echo "skip $K: stage $NEXT busy (per-ticket claim lock held); retry next sweep"
+        log "$K" release-holds "skip: stage $NEXT busy; bin/recover.sh retries it on the next sweep"
+        echo "skip $K: stage $NEXT busy; bin/recover.sh retries it on the next sweep"
       elif [ "$RRC" = 6 ]; then
         "$SF/bin/claimctl.sh" set-field "$K" onHold true
         log "$K" release-holds "stage $NEXT at the review round limit; no worker started (owner question open)"
@@ -328,6 +335,7 @@ for K in $ACTIVE; do
         log "$K" release-holds "stage $NEXT start result unknown; leaving the claim active for the next sweep"
         echo "skip $K: stage $NEXT start result unknown (worker may be running); leaving the claim active for the next sweep"
       elif [ "$RRC" != 0 ]; then
+        unlock_claim_if_ours
         log "$K" release-holds "skip: $LABEL settled, stage $NEXT did not start a worker (bin/recover.sh retries it next sweep)"
         echo "skip $K: $LABEL settled, stage $NEXT did not start a worker (bin/recover.sh retries it next sweep)"
       fi
