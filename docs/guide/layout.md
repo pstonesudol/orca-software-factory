@@ -16,7 +16,7 @@ Install it at `~/.orca/software-factory/`:
 | `state/locks/` | Lock directories: `pr-<slug>-<N>` (pass `pr-<N>` to `lock.sh`), global `merge-queue` and `e2e`. |
 | `state/merge-queue/<slug>-<N>.json` | Advisory merge queue registry state, one file per waiting pull request, holding its readiness facts and queue timestamps. Not a lock. |
 | `state/merge-queue/turns` | Shared merge queue turn log, one JSON line `{seq, id, pr, readySince}` per turn taken under the lock (newest 500 kept), used to count pass-overs. Not a lock. |
-| `state/merge-queue/wake` | Shared merge queue wake marker: one UTC timestamp line written when a waiter wakes after a gap of at least the stale limit, so peers get one wake grace window (default 60 seconds) before stale entries are pruned. Not a lock. |
+| `state/merge-queue/wake` | Shared merge queue wake marker: one UTC timestamp line written when a waiter detects a gap from process memory since its last waiting round, or when a new waiter registers beside a stale entry whose recorded pid is still alive, so peers get one wake grace window (default 60 seconds) before stale entries are pruned. Not a lock. |
 | `logs/factory.jsonl` | One JSON line per action. |
 
 ## ofs/ folder
