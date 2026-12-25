@@ -183,6 +183,14 @@ Text handling for `text`, `answer` and `note`, in this order:
 
 The matching shortened boolean records only whether the cut happened. No marker text is added, so the text is never altered by a marker.
 
+The path match starts at the marker itself, so a path glued to other text, such as `-I/Users/bob/inc`, is still redacted and becomes `-I[path]`.
+Repository-relative paths such as `bin/status.sh` have no leading `/Users/`, `/home/`, `/private/`, `/var/`, `/tmp/` or `~/` segment, so they stay.
+A web address with no such segment in its path also stays.
+
+Known limit: the path remainder stops at the first space, so a path segment with an embedded space only has its first word redacted.
+For example, `/Users/bob/Library/Application Support/orca/x.json` becomes `[path] Support/orca/x.json`.
+A rule that kept matching across every space would also swallow ordinary sentence words after an unrelated path, so this command stops at the first space instead.
+
 ### `sources[]`
 
 The array always has one row each for `factory-files`, `factory-log` and `orca`, in that order.
@@ -254,20 +262,20 @@ Success example:
   "stage": "review",
   "sessions": [
     {
-      "dispatchId": "disp-example-3",
-      "role": "developer",
-      "stage": "dev",
-      "model": "acme/model-a",
-      "startedAt": "2026-12-21T09:10:00Z",
-      "running": "no",
-      "source": "log"
-    },
-    {
       "dispatchId": "disp-example-2",
       "role": "code-reviewer",
       "stage": "review",
       "model": "acme/model-b",
       "startedAt": "2026-12-21T09:40:00Z",
+      "running": "no",
+      "source": "log"
+    },
+    {
+      "dispatchId": "disp-example-3",
+      "role": "developer",
+      "stage": "dev",
+      "model": "acme/model-a",
+      "startedAt": "2026-12-21T09:10:00Z",
       "running": "no",
       "source": "log"
     }
