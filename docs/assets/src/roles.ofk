@@ -10,10 +10,10 @@ group "Main path: bots and workers" {
   run = "run starts stage workers" [width: 222, height: 46, pin: "38,314"]
   s1 = "triage worker\narchitect worker\nspec validator worker developer worker" [width: 194, height: 94, pin: "52,380"]
   s2 = "QA validator worker" [width: 190, height: 46, pin: "54,494"]
-  s3 = "code reviewer worker\nreviews if bot review is off, or Code Reviewer bot has not answered in 10 minutes" [width: 242, height: 94, pin: "28,560"]
-  s4 = "PR maintenance worker only when a fix is needed" [width: 212, height: 60, pin: "43,674"]
-  rvs = "review-stage" [width: 130, height: 46, pin: "84,754"]
-  cr = "Code Reviewer bot\nanswers review requests only if bot review is on" [width: 214, height: 77, pin: "42,820"]
+  rvs = "review-stage" [width: 130, height: 46, pin: "84,560"]
+  cr = "Code Reviewer bot\nanswers review requests only if bot review is on" [width: 214, height: 77, pin: "42,626"]
+  s3 = "code reviewer worker\nreviews if bot review is off, or Code Reviewer bot has not answered in 10 minutes" [width: 242, height: 94, pin: "28,723"]
+  s4 = "PR maintenance worker only when a fix is needed" [width: 212, height: 60, pin: "43,837"]
   gh = "GitHub: pull requests, checks, app reviewers\nOwner approves with merge-approved" [width: 194, height: 94, pin: "52,917"]
   ap = "approvals, merge, finish" [width: 208, height: 46, pin: "45,1031"]
   linear -> fl
@@ -21,12 +21,12 @@ group "Main path: bots and workers" {
   arch -> run
   run -> s1
   s1 -> s2
-  s2 -> s3
-  s3 -> s4
-  s4 -> rvs
+  s2 -> rvs
   rvs -> cr
+  cr -> s3
+  s3 -> s4
+  s4 -> gh
   s4 -> fl [from: left, to: left]
-  cr -> gh
   gh -> ap
 }
 "Main path: bots and workers" -> "Other bots and workers"
@@ -46,9 +46,9 @@ animate build 20s loop {
   step run
   step s1
   step s2
+  step rvs, cr
   step s3
   step s4
-  step rvs, cr
   step gh
   step ap
   step o1, o2, o3, o4

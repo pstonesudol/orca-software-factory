@@ -125,6 +125,20 @@ group_title_problems() { # FILE   estimate title width against each framed box
   '
 }
 
+source_order_problems() {
+  local f="$D/docs/assets/src/roles.ofk" line_rvs line_cr line_worker
+  line_rvs=$(grep -n 'rvs = "review-stage"' "$f" | cut -d: -f1 | head -n 1)
+  line_cr=$(grep -n 'cr = "Code Reviewer bot' "$f" | cut -d: -f1 | head -n 1)
+  line_worker=$(grep -n 's3 = "code reviewer worker' "$f" | cut -d: -f1 | head -n 1)
+  if [ -z "$line_rvs" ] || [ -z "$line_cr" ] || [ -z "$line_worker" ]; then
+    echo "roles.ofk does not define review-stage, Code Reviewer bot and code reviewer worker nodes"
+    return 0
+  fi
+  if [ "$line_rvs" -ge "$line_worker" ] || [ "$line_cr" -ge "$line_worker" ]; then
+    echo "roles.ofk does not place review-stage and the Code Reviewer bot before the code reviewer worker"
+  fi
+}
+
 dash_problems() { # FILE
   LC_ALL=C grep -nE $'\xe2\x80\x94|\xe2\x80\x93' "$1" || true
 }
@@ -205,6 +219,9 @@ for f in $SVGS; do
 done
 
 echo "--- source and script plain text"
+out="$(source_order_problems)"
+ok "roles.ofk puts review-stage and the Code Reviewer bot before the code reviewer worker" '[ -z "$out" ]'
+[ -z "$out" ] || printf '%s\n' "$out"
 for f in docs/assets/src/roles.ofk docs/assets/build-roles.sh tests/roles-diagram-suite.sh; do
   out="$(dash_problems "$D/$f")"
   ok "$f has no em or en dash" '[ -z "$out" ]'
