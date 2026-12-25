@@ -19,6 +19,10 @@ case "$*" in
   *"--json labels "*) echo '{"labels":[]}'; exit 0;;
   *"--json number,title,"*) echo '{"headBranch":"factory/ENG-1","headSha":"abc123","title":"Test","body":"Body","state":"merged","baseBranch":"main","mergedAt":"2026-01-01T00:00:00Z","files":[]}'; exit 0;;
   *"--json statusCheckRollup"*) echo '[{"name":"build","state":"pass"},{"name":"test","state":"pass"}]'; exit 0;;
+  "pr list "*)
+    if [ "${STUB_CR_LIST_FAIL:-0}" = 1 ]; then echo "simulated gh pr list failure" >&2; exit 1; fi
+    echo "${STUB_CR_LIST:-[]}"
+    exit 0;;
   "pr diff"*) echo "diff --git a b"; exit 0;;
   "api repos/"*"/comments"*)
     echo '{"id":1,"author":"owner","authorIsBot":false,"body":"<!-- factory-review:v1 head=abc123 verdict=APPROVED -->","createdAt":"2026-01-01T00:00:00Z"}'
@@ -77,6 +81,7 @@ case "$1 $2" in
   "orchestration worker-show")
     case "$*" in
       *--full*)
+        if [ "${STUB_WORKER_SHOW_FAIL:-0}" = 1 ]; then exit 1; fi
         d=""; shift 2
         while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
         if [ "${STUB_WORKER_WORKING:-0}" = 1 ]; then
@@ -396,6 +401,114 @@ export STUB_PR_HEAD="$MERGED_WI"
 run_finish; rc=$?
 ok "finish removes a worktree whose HEAD tree is identical to the merged PR head" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ ! -d '$WS_WI' ] && ! git -C '$T/co' show-ref --verify --quiet refs/heads/factory/ENG-1 && ! git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1 && ! labelled && ! grep -q 'REMOVAL FAILED' '$SF/logs/factory.jsonl'"
 ok "identical-tree worktree finish logs the workspace HEAD acceptance" "jq -es 'map(select(.stage==\"finish\" and .issue==\"ENG-1\" and (.result|test(\"workspace HEAD accepted\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
+
+echo "--- DEV-646: identical-tree finish checks for a running worker or an open change request right before removal"
+set_policy '.scoring.enabled=false'
+CLAIM_F="$SF/state/claims/test-app/ENG-1/state.json"
+WS_ID="$HOME/orca/workspaces/test-app/eng-1-identity"
+mk_identity_fixture() {
+  git -C "$T/co" worktree remove --force "$WS_ID" >/dev/null 2>&1 || rm -rf "$WS_ID"
+  git -C "$T/co" worktree prune >/dev/null 2>&1
+  git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1 || true
+  git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1 || true
+  MERGED_ID=$(git -C "$T/co" rev-parse main)
+  TREE_ID=$(git -C "$T/co" rev-parse "$MERGED_ID^{tree}")
+  EXTRA_ID=$(printf 'identity gate fixture\n' | git -C "$T/co" -c user.name=t -c user.email=t@t commit-tree "$TREE_ID" -p "$MERGED_ID")
+  git -C "$T/co" branch -f factory/ENG-1 "$EXTRA_ID"
+  git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null
+  git -C "$T/co" worktree add -q "$WS_ID" factory/ENG-1
+  export STUB_PR_HEAD="$MERGED_ID"
+}
+reset_claim_worker_fields() {
+  jq 'del(.dispatchId, .staleDispatchId, .staleDispatchIds, .stoppedDispatchId, .workerStoppedAt)' "$CLAIM_F" > "$T/claim-tmp.$$" && mv "$T/claim-tmp.$$" "$CLAIM_F"
+}
+kept_identity_asserts() { # LABEL REASON
+  ok "$1: finish still reaches Done" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out'"
+  ok "$1: keeps the worktree" "[ -d '$WS_ID' ]"
+  ok "$1: keeps the local branch" "git -C '$T/co' show-ref --verify --quiet refs/heads/factory/ENG-1"
+  ok "$1: keeps the remote branch" "git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1"
+  ok "$1: adds no needs-human label and logs no REMOVAL FAILED" "! labelled && ! grep -q 'REMOVAL FAILED' '$SF/logs/factory.jsonl'"
+  ok "$1: logs a clear kept reason" "grep -qF \"worktree kept at $WS_ID because $2\" '$SF/logs/factory.jsonl'"
+}
+
+mk_identity_fixture
+reset_claim_worker_fields
+jq '.dispatchId="dev646-current"' "$CLAIM_F" > "$T/claim-tmp.$$" && mv "$T/claim-tmp.$$" "$CLAIM_F"
+run_finish STUB_WORKER_WORKING=1; rc=$?
+kept_identity_asserts "identical-tree finish with a running current worker" "a worker is still running for ENG-1"
+
+mk_identity_fixture
+reset_claim_worker_fields
+jq '.staleDispatchIds=["dev646-stale"]' "$CLAIM_F" > "$T/claim-tmp.$$" && mv "$T/claim-tmp.$$" "$CLAIM_F"
+run_finish STUB_WORKER_WORKING=1; rc=$?
+kept_identity_asserts "identical-tree finish with a running stale worker" "a worker is still running for ENG-1"
+
+mk_identity_fixture
+reset_claim_worker_fields
+jq '.dispatchId="dev646-unreadable"' "$CLAIM_F" > "$T/claim-tmp.$$" && mv "$T/claim-tmp.$$" "$CLAIM_F"
+run_finish STUB_WORKER_SHOW_FAIL=1; rc=$?
+kept_identity_asserts "identical-tree finish with an unreadable worker status" "worker status for ENG-1 could not be read"
+
+mk_identity_fixture
+reset_claim_worker_fields
+run_finish STUB_CR_LIST='[{"number":9,"state":"open"}]'; rc=$?
+kept_identity_asserts "identical-tree finish with an open change request" "an open change request on factory/ENG-1"
+
+mk_identity_fixture
+reset_claim_worker_fields
+run_finish STUB_CR_LIST_FAIL=1; rc=$?
+kept_identity_asserts "identical-tree finish with an unreadable change request list" "change requests for factory/ENG-1 could not be read"
+
+mk_identity_fixture
+reset_claim_worker_fields
+cat > "$SF/bin/backup-worktree.sh" <<'EOS'
+#!/bin/bash
+echo "backup-worktree: simulated failure" >&2
+exit 1
+EOS
+chmod +x "$SF/bin/backup-worktree.sh"
+run_finish; rc=$?
+ok "identical-tree finish with a failed backup still reaches Done" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out'"
+ok "identical-tree finish with a failed backup keeps the worktree and both branches" "[ -d '$WS_ID' ] && git -C '$T/co' show-ref --verify --quiet refs/heads/factory/ENG-1 && git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1"
+BK_MSG="backup failed; worktree kept at $WS_ID"
+ok "identical-tree finish with a failed backup logs REMOVAL FAILED and flags needs-human" "grep -q 'REMOVAL FAILED' '$SF/logs/factory.jsonl' && labelled && grep -qF '$BK_MSG' '$SF/logs/factory.jsonl'"
+cp "$T/real-backup-worktree.sh" "$SF/bin/backup-worktree.sh"; chmod +x "$SF/bin/backup-worktree.sh"
+
+mk_identity_fixture
+cp "$CLAIM_F" "$T/claim-backup-identity.json"
+printf 'not valid json\n' > "$CLAIM_F"
+run_finish; rc=$?
+kept_identity_asserts "identical-tree finish with an unreadable claim state" "worker status for ENG-1 could not be read"
+cp "$T/claim-backup-identity.json" "$CLAIM_F"
+
+mk_identity_fixture
+reset_claim_worker_fields
+run_finish; rc=$?
+ok "identical tree with no running worker and no open change request is still removed" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ ! -d '$WS_ID' ] && ! git -C '$T/co' show-ref --verify --quiet refs/heads/factory/ENG-1 && ! git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1 && ! labelled && ! grep -q 'REMOVAL FAILED' '$SF/logs/factory.jsonl'"
+
+echo "--- DEV-646: identical-tree branch-only removal (no worktree) is gated the same way"
+set_policy '.scoring.enabled=false'
+mk_branch_only_identity_fixture() {
+  git -C "$T/co" worktree prune >/dev/null 2>&1
+  git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1 || true
+  git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1 || true
+  MERGED_BO=$(git -C "$T/co" rev-parse main)
+  TREE_BO=$(git -C "$T/co" rev-parse "$MERGED_BO^{tree}")
+  EXTRA_BO=$(printf 'branch only identity fixture\n' | git -C "$T/co" -c user.name=t -c user.email=t@t commit-tree "$TREE_BO" -p "$MERGED_BO")
+  git -C "$T/co" branch -f factory/ENG-1 "$EXTRA_BO"
+  git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null
+  export STUB_PR_HEAD="$MERGED_BO"
+}
+mk_branch_only_identity_fixture
+reset_claim_worker_fields
+jq '.dispatchId="dev646-branch-only"' "$CLAIM_F" > "$T/claim-tmp.$$" && mv "$T/claim-tmp.$$" "$CLAIM_F"
+run_finish STUB_WORKER_WORKING=1; rc=$?
+ok "branch-only identical tree keeps both branches for a running worker" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && git -C '$T/co' show-ref --verify --quiet refs/heads/factory/ENG-1 && git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1 && ! labelled && ! grep -q 'REMOVAL FAILED' '$SF/logs/factory.jsonl'"
+ok "branch-only identical tree logs a clear kept reason" "grep -qF 'branch factory/ENG-1 kept because a worker is still running for ENG-1' '$SF/logs/factory.jsonl'"
+reset_claim_worker_fields
+run_finish; rc=$?
+ok "branch-only identical tree removes both branches with no running worker and no open change request" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && ! git -C '$T/co' show-ref --verify --quiet refs/heads/factory/ENG-1 && ! git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1"
+git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1
 
 WS_WB="$HOME/orca/workspaces/test-app/eng-1-wschanged"
 rm -rf "$WS_WB"; git -C "$T/co" worktree prune >/dev/null 2>&1
