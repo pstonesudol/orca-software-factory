@@ -1,8 +1,10 @@
 #!/bin/bash
 # idea-revise.sh KEY   prepare the inputs for one revision round of a spec-ready idea, printing one JSON line
 # like {"k":"ENG-1","round":2,"comments":2,"plan":"ok"}. Reads the ticket and its comments once and fails closed on an
-# incomplete comment read, a missing assignee, or a missing previous spec. Adds needs-human and exits 3 when the
-# revision limit is reached or the owner left no comment asking for changes. Writes tmp/KEY-revision.md, data only.
+# incomplete comment read, a truncated used comment, a missing assignee, or a missing previous spec. Adds needs-human and
+# exits 3 when the revision limit is reached or the owner left no comment asking for changes. Writes tmp/KEY-revision.md, data only.
+# When the newest revision comment is already posted and only its needs-revision removal is pending, it finishes that
+# removal, releases the claim and prints a JSON line with "label":"removed" instead of asking for feedback again.
 . "$(dirname "$0")/lib.sh"
 K=$1
 [[ "$K" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] || exit 2
@@ -11,18 +13,9 @@ REV="$TMP/$K-revision.md"
 rm -f "$REV"
 MAXR=$(policy '.ideas.maxRevisions // 3')
 case "$MAXR" in ''|*[!0-9]*|0) MAXR=3;; esac
+NR=$(policy '.ideas.labels.needsRevision // "needs-revision"')
 J=$(retry orca linear issue "$K" --comments --json 2>/dev/null) || { echo "$K: cannot read ticket" >&2; exit 1; }
-if ! printf '%s' "$J" | jq -e '
-  ((.result | type) == "object") and ((.result.issue | type) == "object")
-  and ((.result.comments | type) == "array") and all(.result.comments[]; (.body | type) == "string")
-  and ((.result.meta.partial // false) == false)
-  and (((.result.meta.includeErrors // []) | length) == 0)
-  and ((.result.meta.sections.comments.hasMore // false) == false)
-  and ((.result.meta.sections.comments.capReached // false) == false)
-' >/dev/null 2>&1; then
-  echo "$K: cannot read complete idea comments" >&2
-  exit 1
-fi
+idea_comments_complete "$J" || { echo "$K: cannot read complete idea comments" >&2; exit 1; }
 AID=$(printf '%s' "$J" | jq -r '.result.issue.assignee | if type=="object" then ((.id // "") | tostring) elif type=="string" then . else "" end' 2>/dev/null)
 ANM=$(printf '%s' "$J" | jq -r '.result.issue.assignee | if type=="object" then ((.displayName // .name // "") | tostring) elif type=="string" then . else "" end' 2>/dev/null)
 AEM=$(printf '%s' "$J" | jq -r '.result.issue.assignee | if type=="object" then ((.email // "") | tostring) else "" end' 2>/dev/null)
@@ -30,7 +23,21 @@ if [ -z "$AID$ANM$AEM" ]; then
   echo "$K: ticket assignee missing or unreadable" >&2
   exit 1
 fi
-META=$(printf '%s' "$J" | jq -r --arg id "$AID" --arg nm "$ANM" --arg em "$AEM" '
+IS_REV=0; REV_IDX=""; REV_ROUND=""; REV_PLAN=""
+REV_META=$(idea_newest_revision "$J") || REV_META=""
+if [ -n "$REV_META" ]; then
+  IFS=$'\t' read -r REV_IDX REV_ROUND REV_PLAN REV_TRUNC <<< "$REV_META"
+  IS_REV=1
+  [ "$REV_TRUNC" != true ] || { echo "$K: cannot read complete idea comments (newest revision comment is truncated)" >&2; exit 1; }
+fi
+HAS_NR=$(printf '%s' "$J" | jq -r --arg nr "$NR" '
+  (if (.result.issue.labels | type) == "array" then .result.issue.labels
+   elif ((.result.issue.labels.nodes? // null) | type) == "array" then .result.issue.labels.nodes
+   else [] end)
+  | map(if type == "object" then .name else . end)
+  | index($nr) != null' 2>/dev/null)
+META=$(printf '%s' "$J" | jq -r --arg id "$AID" --arg nm "$ANM" --arg em "$AEM" \
+  --arg ridx "$REV_IDX" --arg rround "$REV_ROUND" --arg rplan "$REV_PLAN" '
   def cs: [.result.comments | to_entries[] | (.value + {_i: .key, _ts: ((.value.createdAt // "") | tostring)})];
   def authorof($c): ($c.user // $c.author // $c.creator // null);
   def is_owner($c; $id; $nm; $em):
@@ -49,26 +56,58 @@ META=$(printf '%s' "$J" | jq -r --arg id "$AID" --arg nm "$ANM" --arg em "$AEM" 
       else false end;
   def is_factory($b):
     (($b | contains("<!-- factory-")) or
+     ($b | startswith("Claimed by Software Factory (idea lane)")) or
      (($b | split("\n") | map(sub("\r$"; "") | sub("^[ \t]+|[ \t]+$"; "")) | map(select(length > 0)) | last // "") == "Authored by AI"));
+  def trunc($c): (($c.bodyTruncated // false) == true);
   cs as $cs
-  | [$cs[] | select(.body | startswith("<!-- factory-idea-spec:v1 -->") or startswith("<!-- factory-idea-revision:v1"))] as $marks
-  | if ($marks | length) == 0 then "nomark"
-    else
-      ($marks | sort_by([._ts, ._i]) | last) as $cut
-      | (([$cs[] | select(.body | startswith("<!-- factory-idea-revision:v1"))] | length) + 1) as $round
+  | if $ridx != "" then
+      ($ridx | tonumber) as $ci
+      | ($cs[] | select(._i == $ci)) as $cut
       | ([$cs[] | select([._ts, ._i] > [$cut._ts, $cut._i])
                 | select(is_owner(.; $id; $nm; $em))
-                | select(is_factory(.body) | not)]
-         | sort_by([._ts, ._i])) as $fb
-      | [($cut._i | tostring), ($round | tostring), ($fb | length | tostring), ($fb | map(._i | tostring) | join(",")),
-         (if ($cut.body | startswith("<!-- factory-idea-revision:v1")) then
-            (if ($cut.body | split("\n")[0] | contains(" plan=ok ")) then "ok" else "none" end)
-          elif (([$cs[] | select(.body | startswith("<!-- factory-idea-project:v1 -->"))] | length) > 0) then "ok"
-          else "none" end)] | @tsv
+                | select(is_factory(.body) | not)] | sort_by([._ts, ._i])) as $fb
+      | if trunc($cut) or any($fb[]; trunc(.)) then "truncated"
+        else [(($ci | tostring)), (((($rround | tonumber) + 1) | tostring)), ($fb | length | tostring),
+              ($fb | map(._i | tostring) | join(",") | if . == "" then "-" else . end),
+              (if $rplan == "ok" then "ok" else "none" end)] | @tsv
+        end
+    else
+      [$cs[] | select(.body | startswith("<!-- factory-idea-spec:v1 -->") or startswith("<!-- factory-idea-revision:v1"))] as $marks
+      | if ($marks | length) == 0 then "nomark"
+        else
+          ($marks | sort_by([._ts, ._i]) | last) as $cut
+          | ([$cs[] | select([._ts, ._i] > [$cut._ts, $cut._i])
+                    | select(is_owner(.; $id; $nm; $em))
+                    | select(is_factory(.body) | not)] | sort_by([._ts, ._i])) as $fb
+          | ([$cs[] | select(.body | startswith("<!-- factory-idea-split:v1 -->"))] | sort_by([._ts, ._i]) | last) as $sp
+          | ([$cs[] | select(.body | startswith("<!-- factory-idea-project:v1 -->"))]) as $pr
+          | if trunc($cut) or any($fb[]; trunc(.)) or ($sp != null and trunc($sp)) or any($pr[]; trunc(.)) then "truncated"
+            else [($cut._i | tostring), "1", ($fb | length | tostring),
+                  ($fb | map(._i | tostring) | join(",") | if . == "" then "-" else . end),
+                  (if ($pr | length) > 0 then "ok" else "none" end)] | @tsv
+            end
+        end
     end
 ' 2>/dev/null) || { echo "$K: cannot read idea comments" >&2; exit 1; }
 [ "$META" != "nomark" ] || { echo "$K: no previous spec comment to revise" >&2; exit 1; }
+[ "$META" != "truncated" ] || { echo "$K: cannot read complete idea comments (a used comment body is truncated)" >&2; exit 1; }
 IFS=$'\t' read -r CUT ROUND COUNT FB_LIST PLAN <<< "$META"
+PEND="$SF/state/ideas/$K.revision-pending.json"
+if [ -f "$PEND" ] && [ "$HAS_NR" != true ]; then rm -f "$PEND"; fi
+if [ "$COUNT" -eq 0 ] && [ "$IS_REV" = 1 ] && [ "$HAS_NR" = true ] && [ -f "$PEND" ] &&
+   jq -e --arg k "$K" --argjson r "$REV_ROUND" '.issue == $k and .round == $r' "$PEND" >/dev/null 2>&1; then
+  if retry orca linear label remove "$K" --label "$NR" >/dev/null; then
+    rm -f "$PEND"
+    if [ -f "$(claim_dir "$K")/state.json" ]; then
+      "$SF/bin/claimctl.sh" release "$K" "done" || { echo "$K: cannot release claim" >&2; exit 1; }
+    fi
+    log "$K" idea-design "revision round $REV_ROUND already posted; removed leftover $NR"
+    printf '{"k":"%s","round":%s,"comments":0,"plan":"%s","label":"removed"}\n' "$K" "$REV_ROUND" "$PLAN"
+    exit 0
+  fi
+  echo "$K: failed to remove leftover $NR" >&2
+  exit 1
+fi
 if [ "$ROUND" -gt "$MAXR" ]; then
   retry orca linear comment add "$K" --body "This idea already reached the limit of $MAXR revision rounds. Please take over the spec yourself, or edit the ticket and remove needs-human if you want another round. Authored by AI" >/dev/null || log "$K" idea-design "revision limit comment failed"
   retry orca linear label add "$K" --label needs-human >/dev/null || log "$K" idea-design "needs-human label failed"
@@ -82,11 +121,11 @@ if [ "$COUNT" -eq 0 ]; then
   exit 3
 fi
 REV="$TMP/$K-revision.md"
-if [ -n "$FB_LIST" ]; then FB_JSON="[$FB_LIST]"; else FB_JSON="[]"; fi
+if [ -n "$FB_LIST" ] && [ "$FB_LIST" != "-" ]; then FB_JSON="[$FB_LIST]"; else FB_JSON="[]"; fi
 printf '%s' "$J" | jq -r --argjson cut "$CUT" --argjson fb "$FB_JSON" --argjson round "$ROUND" '
   def cs: [.result.comments | to_entries[] | (.value + {_i: .key, _ts: ((.value.createdAt // "") | tostring)})];
   def checklist($b):
-    ($b | split("### Proposed split") | if length > 1 then .[1] | split("\n```json")[0] else "" end);
+    ($b | split("### Proposed split") | if length > 1 then .[-1] | split("\n## ")[0] else "" end);
   cs as $cs
   | ($cs[] | select(._i == $cut)) as $cutc
   | [$fb[] as $i | $cs[] | select(._i == $i)] as $fbcs

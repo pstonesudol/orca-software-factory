@@ -2,8 +2,10 @@
 # idea-revise-post.sh KEY ROUND SPEC_FILE SPLIT_FILE CHANGES_FILE [PLAN_FILE]
 # Post one revised spec comment for an idea (marker factory-idea-revision:v1, heading Revised spec (round N), what changed,
 # full spec, checklist and a valid plan in the same shape as idea-post.sh when the plan passes idea-plan-check.sh).
-# Posts once through the issue_comment_present guard, removes only needs-revision, never touches spec-ready or approval labels,
-# never edits or deletes an earlier comment, creates nothing, and releases the idea claim when one exists.
+# Posts once through the issue_comment_present guard; when a different revision comment already exists for this round it
+# posts nothing and still finishes the label and claim steps. Records a pending label removal before removing only
+# needs-revision, never touches spec-ready or approval labels, never edits or deletes an earlier comment, creates nothing,
+# and releases the idea claim when one exists.
 . "$(dirname "$0")/lib.sh"
 set -o pipefail
 K=$1; ROUND=$2; SPEC=$3; SPLIT=$4; CHANGES=$5; PLANC=${6:-}
@@ -63,10 +65,48 @@ post() {
   local use_body=false
   retry post_once "$1" || { echo "$K: failed to post ${1##*/}" >&2; exit 1; }
 }
-post "$BODY" || exit 1
-retry orca linear label remove "$K" --label "$NR" >/dev/null || exit 1
+check_round_comment() {
+  local J status TRUNC
+  J=$(retry orca linear issue "$K" --comments --json) || { echo "$K: cannot read complete idea comments; stopping" >&2; exit 1; }
+  idea_comments_complete "$J" || { echo "$K: cannot read complete idea comments; stopping" >&2; exit 1; }
+  TRUNC=$(printf '%s' "$J" | jq -r --argjson r "$ROUND" '
+    [.result.comments[] | select(((.body // "") | startswith("<!-- factory-idea-revision:v1 round=\($r) ")))
+     | select((.bodyTruncated // false) == true)] | length') || { echo "$K: cannot read complete idea comments; stopping" >&2; exit 1; }
+  [ "$TRUNC" = 0 ] || { echo "$K: cannot read complete idea comments (revision comment is truncated); stopping" >&2; exit 1; }
+  status=$(printf '%s' "$J" | jq -r --argjson r "$ROUND" --arg body "$(cat "$BODY")" '
+    ($body | gsub("[\u2013\u2014]";"-")) as $sent
+    | [.result.comments[] | select(((.body // "") | startswith("<!-- factory-idea-revision:v1 round=\($r) ")))]
+    | if length == 0 then "none"
+      elif any(.[]; ((.body | gsub("[\u2013\u2014]";"-")) == $sent) or ((.body | gsub("[\u2013\u2014]";"-")) == ($sent + "\n"))) then "same"
+      else "different" end') || status=""
+  case "$status" in
+    none|same|different) printf '%s\n' "$status";;
+    *) echo "$K: cannot read complete idea comments; stopping" >&2; exit 1;;
+  esac
+}
+PENDING="$SF/state/ideas/$K.revision-pending.json"
+write_pending() {
+  mkdir -p "$SF/state/ideas" || return 1
+  jq -n --arg k "$K" --argjson r "$ROUND" --arg t "$(date -u +%FT%TZ)" \
+    '{issue:$k,round:$r,postedAt:$t}' > "$PENDING.tmp.$$" && mv "$PENDING.tmp.$$" "$PENDING"
+}
+STATUS=$(check_round_comment) || exit 1
+case "$STATUS" in
+  none) post "$BODY" || exit 1;;
+  different)
+    echo "$K: revision round $ROUND already exists with a different body; not posting" >&2
+    log "$K" idea-post "revision round $ROUND already exists with a different body; not posting";;
+esac
+write_pending || { echo "$K: cannot record pending revision label removal" >&2; exit 1; }
+LR_OK=0
+retry orca linear label remove "$K" --label "$NR" >/dev/null && LR_OK=1
+if [ "$LR_OK" = 1 ]; then rm -f "$PENDING"; fi
 if [ -f "$(claim_dir "$K")/state.json" ]; then
   "$SF/bin/claimctl.sh" release "$K" "done" || exit 1
+fi
+if [ "$LR_OK" != 1 ]; then
+  echo "$K: failed to remove $NR; the next sweep will finish removing it" >&2
+  exit 1
 fi
 rm -f "$BODY"
 log "$K" idea-post "revision round $ROUND posted; label $NR removed; claim released"
