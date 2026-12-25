@@ -211,8 +211,160 @@ echo "--- forge file list fallback when git is unavailable and a PR is passed"
 claim ENG-6
 LIST6=$(STUB_FILES_JSON='[{"path":"src/changed.py"},{"path":"src/new name.ts","previousPath":"src/old name.ts"}]' "$SF/bin/review-rules.sh" list ENG-6 "abcdef1234567890" 9); rc=$?
 ok "forge fallback writes a list with M and rename source" "[ $rc = 0 ] && grep -qxF 'M	src/changed.py' '$LIST6' && grep -qxF 'R src/old name.ts	src/new name.ts' '$LIST6'"
-BLOCK6=$("$SF/bin/review-rules.sh" block ENG-6 "abcdef1234567890" 9 2>&1)
+BLOCK6=$(STUB_FILES_JSON='[{"path":"src/changed.py"},{"path":"src/new name.ts","previousPath":"src/old name.ts"}]' "$SF/bin/review-rules.sh" block ENG-6 "abcdef1234567890" 9 2>&1)
 ok "forge fallback block annotates the rename from previousPath" "printf '%s\n' \"\$BLOCK6\" | grep -qxF -- '- src/new name.ts (renamed from src/old name.ts)'"
+
+echo "--- block refreshes the base branch and rebuilds the list; verify and summary use the shown list"
+worktree_on() { # KEY ORIGIN -> prints the worktree path, a fresh clone of ORIGIN
+  local w
+  w="$HOME/orca/workspaces/test-app/$(echo "$1" | tr A-Z a-z)-wt"
+  rm -rf "$w"
+  git clone -q "$2" "$w"
+  git -C "$w" config user.email factory@example.com
+  git -C "$w" config user.name "Software Factory"
+  printf '%s\n' "$w"
+}
+
+# (a) stale origin/main, and (b) the same head asked twice after the base moves again.
+git init -q --bare -b main "$T/refresh-origin.git"
+git init -q -b main "$T/refresh-base"
+git -C "$T/refresh-base" config user.email factory@example.com
+git -C "$T/refresh-base" config user.name "Software Factory"
+printf 'base\n' > "$T/refresh-base/base.txt"
+git -C "$T/refresh-base" add base.txt
+git -C "$T/refresh-base" commit -q -m "base commit"
+git -C "$T/refresh-base" remote add origin "$T/refresh-origin.git"
+git -C "$T/refresh-base" push -q origin main
+
+claim ENG-7
+W7=$(worktree_on ENG-7 "$T/refresh-origin.git")
+printf 'included\n' > "$W7/included.sh"
+git -C "$W7" add included.sh
+git -C "$W7" commit -q -m "branch commit included by base later"
+git -C "$W7" branch -f stage1 HEAD
+printf 'remaining\n' > "$W7/remaining.sh"
+git -C "$W7" add remaining.sh
+git -C "$W7" commit -q -m "branch commit still on the branch"
+H7=$(git -C "$W7" rev-parse HEAD)
+# The base on the forge now contains the first branch commit; the worktree origin/main is stale.
+git -C "$T/refresh-base" fetch -q "$W7" stage1
+git -C "$T/refresh-base" merge -q --ff-only FETCH_HEAD
+git -C "$T/refresh-base" push -q origin main
+
+BLOCK7=$("$SF/bin/review-rules.sh" block ENG-7 "$H7" 2>"$T/err7"); rc=$?
+LIST7=$("$SF/bin/review-rules.sh" list ENG-7 "$H7")
+ok "stale origin/main: block fetches the base and lists only the refreshed diff" "[ $rc = 0 ] && printf '%s\n' \"\$BLOCK7\" | grep -qxF -- '- remaining.sh' && ! printf '%s\n' \"\$BLOCK7\" | grep -qF 'included.sh' && ! printf '%s\n' \"\$BLOCK7\" | grep -qF 'base.txt' && [ \$(wc -l < '$LIST7' | tr -d ' ') = 1 ]"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE remaining.sh: reviewed\nNo findings.\n' "$H7" > "$T/reply7a"
+OUT=$("$SF/bin/review-rules.sh" verify ENG-7 "$H7" "$T/reply7a"); rc=$?
+ok "stale origin/main: a complete reply for the refreshed list verifies as complete" "[ $rc = 0 ] && printf '%s\n' \"\$OUT\" | grep -q 'Files: 1 of 1 accounted for, 0 skipped.'"
+
+# Move the base again to include the second branch commit, then ask for the same head again.
+git -C "$T/refresh-base" fetch -q "$W7" main
+git -C "$T/refresh-base" merge -q --ff-only FETCH_HEAD
+git -C "$T/refresh-base" push -q origin main
+BLOCK7B=$("$SF/bin/review-rules.sh" block ENG-7 "$H7" 2>"$T/err7b"); rc=$?
+LIST7B=$("$SF/bin/review-rules.sh" list ENG-7 "$H7")
+ok "same head asked twice: the moved base rebuilds and replaces the list with the new diff" "[ $rc = 0 ] && printf '%s\n' \"\$BLOCK7B\" | grep -q '0 files' && ! printf '%s\n' \"\$BLOCK7B\" | grep -qF 'remaining.sh' && [ \$(wc -l < '$LIST7B' | tr -d ' ') = 0 ]"
+OUT=$("$SF/bin/review-rules.sh" verify ENG-7 "$H7" "$T/reply7a"); rc=$?
+ok "same head asked twice: the old complete reply is now extra against the refreshed list" "[ $rc = 3 ] && printf '%s\n' \"\$OUT\" | grep -qx 'EXTRA remaining.sh'"
+
+# (c) the base moves after block: verify and summary still accept the list that was shown.
+git init -q --bare -b main "$T/shown-origin.git"
+git init -q -b main "$T/shown-base"
+git -C "$T/shown-base" config user.email factory@example.com
+git -C "$T/shown-base" config user.name "Software Factory"
+printf 'base\n' > "$T/shown-base/base.txt"
+git -C "$T/shown-base" add base.txt
+git -C "$T/shown-base" commit -q -m "base commit"
+git -C "$T/shown-base" remote add origin "$T/shown-origin.git"
+git -C "$T/shown-base" push -q origin main
+
+claim ENG-8
+W8=$(worktree_on ENG-8 "$T/shown-origin.git")
+printf 'alpha\n' > "$W8/alpha.sh"
+git -C "$W8" add alpha.sh
+git -C "$W8" commit -q -m "add alpha"
+git -C "$W8" branch -f stage1 HEAD
+printf 'beta\n' > "$W8/beta.sh"
+git -C "$W8" add beta.sh
+git -C "$W8" commit -q -m "add beta"
+H8=$(git -C "$W8" rev-parse HEAD)
+BLOCK8=$("$SF/bin/review-rules.sh" block ENG-8 "$H8" 2>"$T/err8"); rc=$?
+LIST8=$("$SF/bin/review-rules.sh" list ENG-8 "$H8")
+ok "base moves after block: block shows both changed files" "[ $rc = 0 ] && printf '%s\n' \"\$BLOCK8\" | grep -qxF -- '- alpha.sh' && printf '%s\n' \"\$BLOCK8\" | grep -qxF -- '- beta.sh' && [ \$(wc -l < '$LIST8' | tr -d ' ') = 2 ]"
+# The base on the forge now includes alpha.sh, but the reviewer's displayed list is not refreshed.
+git -C "$T/shown-base" fetch -q "$W8" stage1
+git -C "$T/shown-base" merge -q --ff-only FETCH_HEAD
+git -C "$T/shown-base" push -q origin main
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE alpha.sh: reviewed\nFILE beta.sh: reviewed\nNo findings.\n' "$H8" > "$T/reply8"
+OUT=$("$SF/bin/review-rules.sh" verify ENG-8 "$H8" "$T/reply8"); rc=$?
+SUM=$("$SF/bin/review-rules.sh" summary ENG-8 "$H8" "$T/reply8"); src=$?
+ok "base moves after block: verify still accepts the complete reply to the shown list" "[ $rc = 0 ] && printf '%s\n' \"\$OUT\" | grep -q 'Files: 2 of 2 accounted for, 0 skipped.'"
+ok "base moves after block: summary still uses the shown list" "[ $src = 0 ] && [ '$SUM' = 'Files: 2 of 2 accounted for, 0 skipped.' ] && [ \$(wc -l < '$LIST8' | tr -d ' ') = 2 ] && grep -qxF 'A	alpha.sh' '$LIST8' && grep -qxF 'A	beta.sh' '$LIST8'"
+
+# (d) fetch fails: the list is still built from the existing origin/<base> ref.
+claim ENG-9
+W9=$(worktree_on ENG-9 "$T/shown-origin.git")
+printf 'delta\n' > "$W9/delta.sh"
+git -C "$W9" add delta.sh
+git -C "$W9" commit -q -m "add delta"
+H9=$(git -C "$W9" rev-parse HEAD)
+git -C "$W9" remote set-url origin "$T/no-such-remote.git"
+BLOCK9=$("$SF/bin/review-rules.sh" block ENG-9 "$H9" 2>"$T/err9"); rc=$?
+LIST9=$("$SF/bin/review-rules.sh" list ENG-9 "$H9")
+ok "fetch fails: block warns on stderr and still builds the list from the existing ref" "[ $rc = 0 ] && grep -q 'fetch of origin/main failed' '$T/err9' && grep -q 'using the existing ref' '$T/err9' && printf '%s\n' \"\$BLOCK9\" | grep -qxF -- '- delta.sh' && ! printf '%s\n' \"\$BLOCK9\" | grep -qF 'alpha.sh' && grep -qxF 'A	delta.sh' '$LIST9'"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE delta.sh: reviewed\nNo findings.\n' "$H9" > "$T/reply9"
+OUT=$("$SF/bin/review-rules.sh" verify ENG-9 "$H9" "$T/reply9"); rc=$?
+ok "fetch fails: a complete reply for the existing ref list verifies as complete" "[ $rc = 0 ] && printf '%s\n' \"\$OUT\" | grep -q 'Files: 1 of 1 accounted for, 0 skipped.'"
+
+# (e) the unlistable side file is removed together with the replaced list when it is no longer needed.
+git init -q --bare -b main "$T/odd-origin.git"
+git init -q -b main "$T/odd-base"
+git -C "$T/odd-base" config user.email factory@example.com
+git -C "$T/odd-base" config user.name "Software Factory"
+printf 'base\n' > "$T/odd-base/base.txt"
+git -C "$T/odd-base" add base.txt
+git -C "$T/odd-base" commit -q -m "base commit"
+git -C "$T/odd-base" remote add origin "$T/odd-origin.git"
+git -C "$T/odd-base" push -q origin main
+
+claim ENG-10
+W10=$(worktree_on ENG-10 "$T/odd-origin.git")
+printf 'odd\n' > "$W10/$(printf 'line\nbreak.txt')"
+git -C "$W10" add -A
+git -C "$W10" commit -q -m "add a path with a newline"
+git -C "$W10" branch -f stage1 HEAD
+printf 'plain\n' > "$W10/plain.txt"
+git -C "$W10" add plain.txt
+git -C "$W10" commit -q -m "add a plain file"
+H10=$(git -C "$W10" rev-parse HEAD)
+"$SF/bin/review-rules.sh" block ENG-10 "$H10" >/dev/null 2>&1
+LIST10=$("$SF/bin/review-rules.sh" list ENG-10 "$H10")
+ok "unlistable side file: the first block writes the side file with one unlistable path" "[ \"\$(cat '$LIST10.unlistable' 2>/dev/null)\" = 1 ] && grep -qxF 'A	plain.txt' '$LIST10'"
+git -C "$T/odd-base" fetch -q "$W10" stage1
+git -C "$T/odd-base" merge -q --ff-only FETCH_HEAD
+git -C "$T/odd-base" push -q origin main
+BLOCK10=$("$SF/bin/review-rules.sh" block ENG-10 "$H10" 2>"$T/err10"); rc=$?
+LIST10B=$("$SF/bin/review-rules.sh" list ENG-10 "$H10")
+ok "unlistable side file: rebuilding the list removes the stale side file together with it" "[ $rc = 0 ] && [ ! -e '$LIST10B.unlistable' ] && [ ! -e '$LIST10.unlistable' ] && ! printf '%s\n' \"\$BLOCK10\" | grep -q 'Unlistable paths' && grep -qxF 'A	plain.txt' '$LIST10B' && [ \$(wc -l < '$LIST10B' | tr -d ' ') = 1 ]"
+printf 'REVIEW: APPROVED\nHEAD: %s\nMODEL: stub/reviewer-model\nFILE plain.txt: reviewed\nNo findings.\n' "$H10" > "$T/reply10"
+OUT=$("$SF/bin/review-rules.sh" verify ENG-10 "$H10" "$T/reply10"); rc=$?
+ok "unlistable side file: verify is clean once the newline path is in the base" "[ $rc = 0 ] && printf '%s\n' \"\$OUT\" | grep -q 'Files: 1 of 1 accounted for, 0 skipped.' && ! printf '%s\n' \"\$OUT\" | grep -q 'UNLISTABLE'"
+
+# A failed rebuild behaves as no list instead of silently reusing the old cache.
+claim ENG-11
+W11=$(worktree_on ENG-11 "$T/shown-origin.git")
+printf 'old\n' > "$W11/old.sh"
+git -C "$W11" add old.sh
+git -C "$W11" commit -q -m "add old file"
+H11=$(git -C "$W11" rev-parse HEAD)
+"$SF/bin/review-rules.sh" block ENG-11 "$H11" >/dev/null 2>&1
+LIST11=$("$SF/bin/review-rules.sh" list ENG-11 "$H11")
+rm -rf "$W11"
+BLOCK11=$("$SF/bin/review-rules.sh" block ENG-11 "$H11" 2>/dev/null); rc=$?
+ok "failed rebuild: block behaves as no list instead of reusing the old cache" "[ $rc = 0 ] && printf '%s\n' \"\$BLOCK11\" | grep -q 'changed file list could not be read automatically' && [ ! -e '$LIST11' ] && ! find '$SF/tmp' -maxdepth 1 -name 'review-files-ENG-11-*.tmp.*' -print 2>/dev/null | grep -q ."
+OUT=$("$SF/bin/review-rules.sh" verify ENG-11 "$H11" "$T/reply10" 2>&1); rc=$?
+ok "failed rebuild: verify has no old list to compare against and exits 4" "[ $rc = 4 ] && [ -z \"\$OUT\" ]"
 
 echo "--- no em or en dash in the script, block or rule text"
 DASH=$(LC_ALL=C grep -nE $'\xe2\x80\x94|\xe2\x80\x93' "$D/bin/review-rules.sh" 2>/dev/null || true)

@@ -1,8 +1,9 @@
 #!/bin/bash
-# review-rules.sh list KEY HEAD [PR]         write and print the canonical changed-file list cache path
-# review-rules.sh block KEY HEAD [PR]        print the changed-files checklist and matching language rules for a review request
+# review-rules.sh list KEY HEAD [PR]         write and print the canonical changed-file list cache path (reuse an existing list)
+# review-rules.sh block KEY HEAD [PR]        print the changed-files checklist and matching language rules for a review request;
+#                                            always fetches origin/<base> first and rebuilds the list for HEAD (replacing the cache)
 # review-rules.sh rules LIST_FILE            print only the language rule blocks that apply to the files in LIST_FILE
-# review-rules.sh verify KEY HEAD REPLY_FILE compare the FILE lines in REPLY_FILE with the canonical list
+# review-rules.sh verify KEY HEAD REPLY_FILE compare the FILE lines in REPLY_FILE with the canonical list shown by block
 # review-rules.sh summary KEY HEAD REPLY_FILE print only the one-line file summary for the posted review comment
 # review-rules.sh followup HEAD VERIFY_OUTPUT_FILE print the shared send-back body for an incomplete FILE checklist,
 #                                                  given the verify output (MISSING/NOREASON/EXTRA lines) in a file
@@ -10,8 +11,14 @@
 # The canonical list is a TSV cache at $TMP/review-files-<KEY>-<head12>.tsv with one
 # status<TAB>path row per file: A, M, D, or R <oldpath>. Git is authoritative and supplies
 # the rename source; when git is unavailable and a PR number is given, the forge file list is
-# used instead. Paths containing a newline or tab cannot be stored in the line-based cache: they
-# are dropped, counted in $TMP/review-files-<KEY>-<head12>.tsv.unlistable, and reported.
+# used instead. block refreshes origin/<base> in the worktree and rebuilds the list to a
+# temporary file before replacing the cache, so a reply is checked against the list it was
+# shown; verify and summary never fetch or rebuild an existing list, and only build one when
+# none exists. If the block fetch fails it warns on stderr and uses the existing ref; if the
+# rebuild fails block behaves as no list and removes any old cache. Paths containing a newline
+# or tab cannot be stored in the line-based cache: they are dropped, counted in
+# $TMP/review-files-<KEY>-<head12>.tsv.unlistable, and reported; that side file is replaced or
+# removed together with the list.
 #
 # Exit codes: list 0 written, 4 no list; block 0 printed (with a fallback request when no list);
 # rules 0; verify 0 complete, 3 incomplete, 4 no list; summary 0 printed, 4 no list; followup always 0.
@@ -80,15 +87,12 @@ parse_forge_files() { # RAW OUT -> prints count of unlistable paths, appends sta
   printf '%s\n' "$count"
 }
 
-cmd_list() { # KEY HEAD [PR]
+write_list() { # KEY HEAD [PR] -> build the list from the worktree (or the forge) and replace the cache; prints its path
   local key=$1 head=${2:-} pr=${3:-}
   local cache
   cache=$(cache_file "$key" "$head")
-  if [ -f "$cache" ]; then
-    printf '%s\n' "$cache"
-    return 0
-  fi
   local tmp="${cache}.tmp.$$"
+  local tmp_side="${cache}.unlistable.tmp.$$"
   local raw="${cache}.raw.$$"
   local got=0 unlistable=0
   : > "$tmp" || return 4
@@ -112,21 +116,43 @@ cmd_list() { # KEY HEAD [PR]
     rm -f "$raw"
   fi
   if [ "$got" != 1 ]; then
-    rm -f "$tmp" "${cache}.unlistable"
+    rm -f "$tmp" "$tmp_side"
     return 4
   fi
   case "$unlistable" in ''|*[!0-9]*) unlistable=0;; esac
   if [ "$unlistable" -gt 0 ]; then
-    printf '%s\n' "$unlistable" > "${cache}.unlistable" || { rm -f "$tmp"; return 4; }
+    if ! printf '%s\n' "$unlistable" > "$tmp_side"; then
+      rm -f "$tmp" "$tmp_side"
+      return 4
+    fi
+  else
+    rm -f "$tmp_side"
+  fi
+  if ! mv "$tmp" "$cache"; then
+    rm -f "$tmp" "$tmp_side"
+    return 4
+  fi
+  if [ "$unlistable" -gt 0 ]; then
+    if ! mv "$tmp_side" "${cache}.unlistable"; then
+      rm -f "$tmp_side" "$cache" "${cache}.unlistable"
+      return 4
+    fi
   else
     rm -f "${cache}.unlistable"
   fi
-  if mv "$tmp" "$cache"; then
+  printf '%s\n' "$cache"
+  return 0
+}
+
+cmd_list() { # KEY HEAD [PR] -> reuse an existing list, otherwise build one
+  local key=$1 head=${2:-} pr=${3:-}
+  local cache
+  cache=$(cache_file "$key" "$head")
+  if [ -f "$cache" ]; then
     printf '%s\n' "$cache"
     return 0
   fi
-  rm -f "$tmp"
-  return 4
+  write_list "$key" "$head" "$pr" || { rm -f "${cache}.unlistable"; return 4; }
 }
 
 key_from_list_file() { # LIST_FILE -> KEY when the name matches review-files-<KEY>-<head12>.tsv
@@ -230,8 +256,21 @@ cmd_rules() { # LIST_FILE
 
 cmd_block() { # KEY HEAD [PR]
   local key=$1 head=${2:-} pr=${3:-}
-  local list="" rc=0
-  list=$(cmd_list "$key" "$head" "$pr" 2>/dev/null) || rc=$?
+  local list="" rc=0 w="" cache=""
+  cache=$(cache_file "$key" "$head")
+  w=$(worktree_of "$key")
+  if [ -n "$w" ] && [ -d "$w" ]; then
+    if ! git -C "$w" fetch --quiet origin "$BASE_BRANCH" >/dev/null 2>&1; then
+      printf '%s\n' "review-rules: fetch of origin/$BASE_BRANCH failed for $key head ${head:0:7}; using the existing ref" >&2
+    fi
+  fi
+  if list=$(write_list "$key" "$head" "$pr" 2>/dev/null); then
+    rc=0
+  else
+    rc=$?
+    rm -f "$cache" "${cache}.unlistable"
+    list=""
+  fi
   printf '%s\n' "## Changed files checklist"
   printf '\n'
   if [ "$rc" = 0 ] && [ -n "$list" ]; then
