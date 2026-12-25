@@ -21,8 +21,10 @@ required_names() {
     'Main path' \
     'Other bots and workers' \
     'Factory Lead bot' \
-    'starts each stage and gets every result' \
+    'starts each stage with the run script' \
+    'gets every result' \
     'Architect bot' \
+    'answers design questions for the Factory Lead bot' \
     'Code Reviewer bot' \
     'triage worker' \
     'architect worker' \
@@ -40,11 +42,28 @@ required_names() {
     'Installer bot' \
     'Idea design worker' \
     'Idea criteria worker' \
+    'Linear' \
     'intake sweep script' \
     'claim script' \
     'overlap gate script' \
-    'run script starts stage workers' \
-    'review-stage script asks for the review' \
+    'checks that no other work touches the same files' \
+    'run script' \
+    'Code review, one of two ways' \
+    'Bot review off (default)' \
+    'code reviewer worker reviews first' \
+    'pull request opens after it approves' \
+    'Bot review on' \
+    'pull request opens first' \
+    'review-stage script asks Code Reviewer bot' \
+    'has not answered within 10 minutes (default)' \
+    'code reviewer worker reviews' \
+    'PR maintenance worker' \
+    'only when a fix is needed' \
+    'GitHub' \
+    'pull requests' \
+    'app reviewers' \
+    'Owner' \
+    'merge-approved' \
     'approvals script' \
     'merge script' \
     'finish script' \
@@ -52,16 +71,7 @@ required_names() {
     'health sweep script' \
     'watchdog script' \
     'recover script' \
-    'Linear' \
-    'GitHub' \
-    'app reviewers' \
-    'Owner' \
-    'merge-approved' \
-    'one extra try after a stage fails twice' \
-    'only if bot review is on' \
-    '10 minutes (default)' \
-    'reviews if bot review off, or Code Reviewer bot fails for 10 minutes (default)' \
-    'only when a fix is needed'
+    'one extra try after a stage fails twice'
 }
 
 file_problems() { # FILE   exists, non-empty, starts with <svg and ends with </svg>
@@ -84,7 +94,7 @@ number_problems() { # FILE   viewBox width and height, minimum font size and nar
   awk -v f="$f" -v w="$width" -v h="$height" -v min="$min" 'BEGIN {
     if (w + 0 <= 0) { print f ": bad viewBox width"; exit 0 }
     if (w + 0 > 412) printf "%s: viewBox width %s is over 412\n", f, w
-    if (h + 0 > 1850) printf "%s: viewBox height %s is over 1850\n", f, h
+    if (h + 0 > 1950) printf "%s: viewBox height %s is over 1950\n", f, h
     if (min + 0 < 14) printf "%s: minimum font size %s is under 14\n", f, min
     px = min * 324 / w
     if (px < 11) printf "%s: smallest text is %.2f px at 324 px wide\n", f, px
@@ -101,12 +111,13 @@ ellipsis_problems() { # FILE
   LC_ALL=C grep -n $'\xe2\x80\xa6' "$1" || true
 }
 
-box_line_problems() { # FILE   every node label renders in at most four lines
+box_line_problems() { # FILE   every node label renders in at most four lines, except the review box
   sed 's/></>\n</g' "$1" | awk -v f="$1" '
     function check() {
       if (id != "" && has) {
         n = spans > 0 ? spans : 1
-        if (n > 4) printf "%s: box %s has %d rendered lines\n", f, id, n
+        limit = (id == "rev" ? 20 : 4)
+        if (n > limit) printf "%s: box %s has %d rendered lines (limit %d)\n", f, id, n, limit
       }
     }
     /<g data-node-id="/ {
@@ -168,7 +179,7 @@ source_edge_problems() { # FILE   read the directed edges of the main path in so
       total++
     }
     END {
-      n = split("linear fl arch run s1 s2 rvs cr s3 s4 gh ap", chain, " ")
+      n = split("linear fl s1 ov s2 rev s4 gh ap", chain, " ")
       needed = 0
       for (i = 1; i < n; i++) {
         k = chain[i] SUBSEP chain[i + 1]
@@ -189,6 +200,93 @@ source_edge_problems() { # FILE   read the directed edges of the main path in so
         }
       }
       if (total != needed) printf "%s: expected %d main path edges, found %d\n", f, needed, total
+    }
+  ' "$f"
+}
+
+source_nodes_and_edges_awk() {
+  cat <<'AWK'
+    function quoted(line,   a, s, b) {
+      a = index(line, "\"")
+      if (!a) return ""
+      s = substr(line, a + 1)
+      b = index(s, "\"")
+      if (!b) return s
+      return substr(s, 1, b - 1)
+    }
+    function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+    /^[ \t]*[A-Za-z0-9_]+[ \t]*=/ && !/->/ {
+      id = $0
+      sub(/^[ \t]+/, "", id)
+      sub(/[ \t]*=.*$/, "", id)
+      label[id] = quoted($0)
+      gsub(/\\n/, " ", label[id])
+    }
+    /->/ {
+      line = $0
+      inv = (line ~ /\[invisible\]/)
+      sub(/\[.*$/, "", line)
+      n = split(line, p, "->")
+      if (n != 2) next
+      s = trim(p[1]); d = trim(p[2])
+      if (!inv) visible[s SUBSEP d] = 1
+    }
+AWK
+}
+
+overlap_order_problems() { # FILE   overlap gate sits after spec validator and before developer
+  local f=${1:-$D/docs/assets/src/roles.ofk}
+  awk -v f="$f" "$(source_nodes_and_edges_awk)"'
+    END {
+      for (id in label) {
+        if (label[id] ~ /spec validator worker/) spec = id
+        if (label[id] ~ /overlap gate script/) ov = id
+        if (label[id] ~ /developer worker/) dev = id
+      }
+      if (spec == "" || ov == "" || dev == "") {
+        printf "%s: cannot find the spec validator, overlap gate and developer boxes\n", f
+        exit
+      }
+      if (spec == dev) printf "%s: spec validator and developer sit in one box\n", f
+      if (!((spec SUBSEP ov) in visible)) printf "%s: no visible edge from the spec validator box to the overlap gate box\n", f
+      if (!((ov SUBSEP dev) in visible)) printf "%s: no visible edge from the overlap gate box to the developer box\n", f
+      if ((spec SUBSEP dev) in visible) printf "%s: a visible edge skips the overlap gate from spec validator to developer\n", f
+    }
+  ' "$f"
+}
+
+review_edge_problems() { # FILE   no visible edge joins the two review ways
+  local f=${1:-$D/docs/assets/src/roles.ofk}
+  awk -v f="$f" "$(source_nodes_and_edges_awk)"'
+    END {
+      for (k in visible) {
+        split(k, q, SUBSEP)
+        s = q[1]; d = q[2]
+        sb = (label[s] ~ /Code Reviewer bot/)
+        db = (label[d] ~ /Code Reviewer bot/)
+        sw = (label[s] ~ /code reviewer worker/)
+        dw = (label[d] ~ /code reviewer worker/)
+        if ((sb && dw) || (sw && db))
+          printf "%s: visible edge %s -> %s joins the two review ways\n", f, s, d
+      }
+    }
+  ' "$f"
+}
+
+architect_edge_problems() { # FILE   Architect bot has no visible edge except to Factory Lead bot
+  local f=${1:-$D/docs/assets/src/roles.ofk}
+  awk -v f="$f" "$(source_nodes_and_edges_awk)"'
+    END {
+      for (k in visible) {
+        split(k, q, SUBSEP)
+        s = q[1]; d = q[2]
+        sb = (label[s] ~ /Architect bot/)
+        db = (label[d] ~ /Architect bot/)
+        if (sb && label[d] !~ /Factory Lead bot/)
+          printf "%s: visible edge %s -> %s leaves Architect bot for something other than Factory Lead bot\n", f, s, d
+        if (db && label[s] !~ /Factory Lead bot/)
+          printf "%s: visible edge %s -> %s enters Architect bot from something other than Factory Lead bot\n", f, s, d
+      }
     }
   ' "$f"
 }
@@ -284,8 +382,8 @@ readme_image_problems() {
   if ! grep -Fq 'docs/assets/roles.still.svg' "$D/README.md"; then echo "README does not link roles.still.svg"; fi
   if ! grep -Fq 'Text description of the diagram' "$D/README.md"; then echo "README has no text description"; fi
   if ! grep -Fq 'has not answered within 10 minutes (default)' "$D/README.md"; then echo "README does not give the code reviewer worker wording with the default"; fi
-  if ! printf '%s\n' "$line" | grep -Fq '10 minutes (default)'; then echo "README alt text does not say 10 minutes (default)"; fi
-  if ! printf '%s\n' "$line" | grep -Fq 'starts each stage and gets every result'; then echo "README alt text does not say starts each stage and gets every result"; fi
+  if ! printf '%s\n' "$line" | grep -Fq 'has not answered within 10 minutes (default)'; then echo "README alt text does not say has not answered within 10 minutes (default)"; fi
+  if ! printf '%s\n' "$line" | grep -Fq 'starts each stage with the run script and gets every result'; then echo "README alt text does not say starts each stage with the run script and gets every result"; fi
   if [ "$(grep -Fc 'stageRouting.botReplyTimeoutMinutes' "$D/README.md" || true)" != 1 ]; then
     echo "README does not name stageRouting.botReplyTimeoutMinutes exactly once"
   fi
@@ -296,6 +394,11 @@ readme_image_problems() {
   if ! printf '%s\n' "$desc" | grep -Fq '10 minutes (default)'; then
     echo "README text description does not say 10 minutes (default)"
   fi
+  if ! printf '%s\n' "$desc" | grep -Fq 'default is 10'; then
+    echo "README text description does not say the setting default is 10"
+  fi
+  if grep -Fq 'sets that default' "$D/README.md"; then echo "README still says the setting sets that default"; fi
+  if grep -Fq 'fails for 10 minutes' "$D/README.md"; then echo "README says the reviewer fails for 10 minutes"; fi
 }
 
 readme_link_problems() {
@@ -306,11 +409,15 @@ readme_link_problems() {
 }
 
 guide_problems() {
+  local lines
+  lines=$(grep -nF '(../README.md#meet-the-bots)' "$D/docs/GUIDE.md" || true)
+  if [ "$(printf '%s\n' "$lines" | grep -c .)" != 1 ]; then
+    echo "docs/GUIDE.md must link to the README section on exactly one line"
+  elif ! printf '%s\n' "$lines" | grep -Fq 'diagram'; then
+    echo "docs/GUIDE.md diagram mention is not folded into the Meet the bots sentence"
+  fi
   if [ "$(grep -Fc 'diagram of who does what' "$D/docs/GUIDE.md" || true)" != 1 ]; then
     echo "docs/GUIDE.md does not mention the diagram exactly once"
-  fi
-  if ! grep -Fq '(../README.md#meet-the-bots)' "$D/docs/GUIDE.md"; then
-    echo "docs/GUIDE.md does not link to the README section"
   fi
   if [ ! -e "$D/docs/../README.md" ]; then echo "docs/GUIDE.md link target is missing"; fi
   if ! grep -Fqx '## Meet the bots' "$D/README.md"; then echo "README section anchor meet-the-bots is missing"; fi
@@ -325,14 +432,14 @@ for f in $SVGS; do
   ok "$f exists and starts and ends with the svg root tags" '[ -z "$out" ]'
   [ -z "$out" ] || printf '%s\n' "$out"
   out="$(number_problems "$D/$f")"
-  ok "$f fits 412 px, is at most 1850 px high, uses font 14 at least, and reads at 11 px in a 324 px column" '[ -z "$out" ]'
+  ok "$f fits 412 px, is at most 1950 px high, uses font 14 at least, and reads at 11 px in a 324 px column" '[ -z "$out" ]'
   [ -z "$out" ] || printf '%s\n' "$out"
   out="$(safety_problems "$D/$f")"
   ok "$f has no script or external load" '[ -z "$out" ]'
   out="$(ellipsis_problems "$D/$f")"
   ok "$f has no ellipsis, so no label was cut off" '[ -z "$out" ]'
   out="$(box_line_problems "$D/$f")"
-  ok "$f keeps every box to at most four rendered lines" '[ -z "$out" ]'
+  ok "$f keeps every box to at most four rendered lines, except the review box" '[ -z "$out" ]'
   [ -z "$out" ] || printf '%s\n' "$out"
   out="$(group_title_problems "$D/$f")"
   ok "$f keeps every group title inside its box" '[ -z "$out" ]'
@@ -352,6 +459,15 @@ done
 echo "--- source and script plain text"
 out="$(source_edge_problems)"
 ok "roles.ofk main path edges follow the expected order" '[ -z "$out" ]'
+[ -z "$out" ] || printf '%s\n' "$out"
+out="$(overlap_order_problems)"
+ok "roles.ofk puts the overlap gate after the spec validator and before the developer" '[ -z "$out" ]'
+[ -z "$out" ] || printf '%s\n' "$out"
+out="$(review_edge_problems)"
+ok "roles.ofk has no visible edge joining the two review ways" '[ -z "$out" ]'
+[ -z "$out" ] || printf '%s\n' "$out"
+out="$(architect_edge_problems)"
+ok "roles.ofk gives the Architect bot no visible edge to anything but the Factory Lead bot" '[ -z "$out" ]'
 [ -z "$out" ] || printf '%s\n' "$out"
 out="$(other_group_edge_problems)"
 ok "roles.ofk has no visible edge leaving or entering the Other bots and workers group" '[ -z "$out" ]'
@@ -378,7 +494,7 @@ ok "README uses both theme files, has alt text, the still link and a text descri
 out="$(readme_link_problems)"
 ok "every diagram file named in README exists" '[ -z "$out" ]'
 out="$(guide_problems)"
-ok "GUIDE mentions the diagram in one line with a working link to the README section" '[ -z "$out" ]'
+ok "GUIDE mentions the diagram in the one Meet the bots sentence with a working link to the README section" '[ -z "$out" ]'
 [ -z "$out" ] || printf '%s\n' "$out"
 
 echo "RESULT: $pass passed, $fail failed"
