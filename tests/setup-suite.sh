@@ -28,7 +28,11 @@ cat > "$T/stub/orca" <<'EOF'
 printf 'orca %s\n' "$*" >> "$STUB_LOG"
 if [ "$1" = bot ] && [ "$2" = list ] && [ "$3" = --json ]; then
   [ -f "$STUB_BOT_FAIL" ] && exit 1
-  cat "$STUB_BOT_JSON"
+  if [ -n "${STUB_BOT_JSON_AFTER:-}" ] && [ "$(grep -c '^orca bot list --json$' "$STUB_LOG")" -ge "${STUB_BOT_JSON_AFTER_AT:-2}" ]; then
+    cat "$STUB_BOT_JSON_AFTER"
+  else
+    cat "$STUB_BOT_JSON"
+  fi
   exit 0
 fi
 if [ "$1" = linear ] && [ "$2" = team ] && [ "$3" = labels ]; then
@@ -143,7 +147,7 @@ new_home() { # NAME
   cp "$SFT/intake-policy.json" "$T/policy.before"
   : > "$STUB_LOG"; rm -f "$STUB_LOG.bad" "$STUB_BOT_FAIL" "$STUB_LABELS_FAIL"
   rm -f "$STUB_LABELS_DIR"/*.json
-  unset STUB_JQ_FAIL STUB_AWK_FAIL 2>/dev/null || true
+  unset STUB_JQ_FAIL STUB_AWK_FAIL STUB_BOT_JSON_AFTER STUB_BOT_JSON_AFTER_AT 2>/dev/null || true
 }
 run_setup() { # OUT ARGS...
   local out=$1; shift
@@ -391,6 +395,20 @@ printf 'n\n' > "$T/botsskip.ans"
 rc=$(run_setup_pty "$T/botsskip.out" "$T/botsskip.ans" --offline)
 tree_stat "$CASEHOME" > "$T/botsskip.after"
 ok "bots skip for now asks once, reads once and changes nothing" "[ $rc = 1 ] && grep -q '^2\\. Bots: not done' '$T/botsskip.out' && [ \"\$(grep -c 'check again now (y) or skip for now' '$T/botsskip.out')\" = 1 ] && [ \"\$(grep -c '^orca bot list --json$' '$STUB_LOG')\" = 1 ] && cmp -s '$T/botsskip.before' '$T/botsskip.after'"
+
+echo "--- bots check again picks up a newly created Factory Lead for step 3"
+new_home leadrecheck; write_all_labels
+make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[1]}" "${BOT_SPECS[2]}" "${BOT_SPECS[3]}" "${BOT_SPECS[4]}" "${BOT_SPECS[5]}" "${BOT_SPECS[6]}" "${BOT_SPECS[7]}" "${BOT_SPECS[8]}" "${BOT_SPECS[9]}"
+make_bots_json "$T/fixtures/bots-after.json" "${BOT_SPECS[@]}"
+export STUB_BOT_JSON_AFTER="$T/fixtures/bots-after.json"
+all_folders id-lead
+rm -f "$CASEHOME/.orca/bots/folder-1/SOUL.md"
+printf 'y\ny\n' > "$T/leadrecheck.ans"
+rc=$(run_setup_pty "$T/leadrecheck.out" "$T/leadrecheck.ans" --offline)
+unset STUB_BOT_JSON_AFTER
+ok "check again after the user creates the Factory Lead refreshes the bot list before step 3" "[ $rc = 1 ] && grep -q 'check again: bots are now done' '$T/leadrecheck.out' && grep -q 'filled Architect: .*folder-1/SOUL.md' '$T/leadrecheck.out' && ! grep -q -- '- 3\\. Bot instructions:' '$T/leadrecheck.out'"
+ok "step 3 fills the missing Architect SOUL.md with the refreshed Factory Lead id, not the placeholder" "grep -q 'bot:id-lead' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && ! grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && cmp -s '$CASEHOME/.orca/bots/folder-1/SOUL.md' <(sed 's|<factory-lead-bot-id>|id-lead|g' '$SFT/bots-rendered/architect/SOUL.md')"
+ok "the check again flow makes exactly two bot list reads and only allowed calls" "[ \"\$(grep -c '^orca bot list --json$' '$STUB_LOG')\" = 2 ] && allowed_calls && policy_same"
 
 echo "--- unreadable reads"
 new_home unreadable; write_all_labels; write_all_bots; all_folders id-lead
