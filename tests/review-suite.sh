@@ -640,6 +640,7 @@ for spec in "50 claude-sonnet-5-6 claude/claude-sonnet-5-6" "51 claude-opus-5-6 
 done
 
 echo "--- DEV-673: bot route request, file checklist and send-back"
+jq '.models["code-reviewer"]=["stub/reviewer-model","stub/other-model"]' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 prep_bot_repo() { # KEY -> prints worktree path with script.sh and notes.txt committed on top of origin/main
   local k=$1 w
   w="$HOME/orca/workspaces/test-app/$(echo "$k" | tr A-Z a-z)-wt"
