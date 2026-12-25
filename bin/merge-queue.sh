@@ -78,6 +78,18 @@ _mq_stale_minutes() {
   printf '%s\n' "$m"
 }
 
+# _mq_wake_grace_seconds: seconds a waiter that wakes after a gap holds off pruning and lock attempts, default 60.
+_mq_wake_grace_seconds() {
+  local s=${FACTORY_MERGE_QUEUE_WAKE_GRACE_SECONDS:-60}
+  [[ "$s" =~ ^[1-9][0-9]*$ ]] || s=60
+  printf '%s\n' "$s"
+}
+
+# _mq_wake_file: path of the shared one-line UTC wake marker. No .json suffix, so the entry loops ignore it.
+_mq_wake_file() {
+  printf '%s/wake\n' "$(mq_dir)"
+}
+
 # _mq_live FILE: true while the entry's updatedAt is younger than the stale limit and readable.
 _mq_live() {
   local f=$1 upd epoch now stale
@@ -111,9 +123,65 @@ _mq_mem_get() { # ID KIND
   printf '%s' "${!v:-}"
 }
 
-# mq_prune: delete entries whose waiter is gone (updatedAt older than the stale limit or unreadable).
+# mq_wake_check KEY PR: called once per waiting round before mq_touch. When this waiter's own entry is missing,
+# unreadable or at least the stale limit old, record the wake in the shared marker, arm this process's grace window and
+# return 0. Otherwise write nothing and return 1.
+mq_wake_check() {
+  local key=$1 pr=$2 f upd epoch now stale grace iso dir tmp
+  f=$(_mq_file "$key" "$pr")
+  now=$(_mq_now)
+  stale=$(_mq_stale_minutes)
+  epoch=""
+  if [ -f "$f" ]; then
+    upd=$(jq -r '.updatedAt // empty' "$f" 2>/dev/null) || upd=""
+    if [ -n "$upd" ]; then
+      epoch=$(_mq_iso_epoch "$upd" 2>/dev/null) || epoch=""
+      [[ "$epoch" =~ ^[0-9]+$ ]] || epoch=""
+    fi
+  fi
+  if [ -n "$epoch" ] && [ $(( now - epoch )) -lt $(( stale * 60 )) ]; then
+    return 1
+  fi
+  grace=$(_mq_wake_grace_seconds)
+  _MQ_GRACE_UNTIL=$(( now + grace ))
+  iso=$(_mq_iso_from_epoch "$now") || iso=$(date -u +%FT%TZ)
+  if [ "${FACTORY_READONLY:-0}" != 1 ]; then
+    dir=$(mq_dir)
+    if tmp=$(mktemp "$dir/.wake.XXXXXX" 2>/dev/null); then
+      if ! { printf '%s\n' "$iso" > "$tmp" 2>/dev/null && mv -f "$tmp" "$dir/wake" 2>/dev/null; }; then
+        rm -f "$tmp" 2>/dev/null
+      fi
+    fi
+  fi
+  return 0
+}
+
+# mq_in_grace: true while the shared wake marker is a valid timestamp between 0 and the grace window old, or while this
+# process's own grace window is still in the future. A missing, empty, unreadable, damaged or future-dated marker counts
+# as no grace, leaving the normal path untouched.
+mq_in_grace() {
+  local now f raw epoch age grace
+  now=$(_mq_now)
+  if [[ "${_MQ_GRACE_UNTIL:-}" =~ ^[0-9]+$ ]] && [ "$now" -lt "$_MQ_GRACE_UNTIL" ]; then
+    return 0
+  fi
+  f=$(_mq_wake_file)
+  [ -f "$f" ] && [ -r "$f" ] || return 1
+  raw=$(head -n 1 "$f" 2>/dev/null) || return 1
+  [ -n "$raw" ] || return 1
+  raw=$(_mq_norm_time "$raw" 2>/dev/null) || return 1
+  epoch=$(_mq_iso_epoch "$raw" 2>/dev/null) || return 1
+  [[ "$epoch" =~ ^[0-9]+$ ]] || return 1
+  age=$(( now - epoch ))
+  grace=$(_mq_wake_grace_seconds)
+  [ "$age" -ge 0 ] && [ "$age" -lt "$grace" ]
+}
+
+# mq_prune: delete entries whose waiter is gone (updatedAt older than the stale limit or unreadable). Holds off while a
+# wake grace window is active so a sleeping peer gets one full waiting round to refresh.
 mq_prune() {
   local dir f
+  mq_in_grace && return 0
   dir=$(mq_dir)
   for f in "$dir"/*.json; do
     [ -e "$f" ] || continue

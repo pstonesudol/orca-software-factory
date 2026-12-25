@@ -91,6 +91,7 @@ PROJECT_SLUG="test-app"
 FACTORY_PROJECT="Test App"
 QDIR="$SF/state/merge-queue"
 nowiso() { date -u +%FT%TZ; }
+wake_iso() { date -u -r "$1" +%FT%TZ 2>/dev/null || date -u -d "@$1" +%FT%TZ; }
 entry() { # id pr ready testState mergeState seqAtWait [status] [updatedAt]
   local id=$1 pr=$2 ready=$3 test=$4 merge=$5 seqat=$6 status=${7:-waiting} updated=${8:-$(nowiso)}
   mkdir -p "$QDIR"
@@ -105,7 +106,7 @@ turn() { # seq id pr readySince
   jq -nc --argjson seq "$seq" --arg id "$id" --argjson pr "$pr" --arg ready "$ready" \
     '{seq:$seq,id:$id,pr:$pr,readySince:$ready}' >> "$QDIR/turns"
 }
-qreset() { rm -rf "$QDIR"; mkdir -p "$QDIR"; unset _MQ_MAX_PASS_OVERS_LOGGED MQ_MAX_PASS_OVERS; }
+qreset() { rm -rf "$QDIR"; mkdir -p "$QDIR"; unset _MQ_MAX_PASS_OVERS_LOGGED MQ_MAX_PASS_OVERS _MQ_GRACE_UNTIL FACTORY_MERGE_QUEUE_WAKE_GRACE_SECONDS; }
 qsetpass() { jq "$1" "$POLFILE" > "$T/p" && mv "$T/p" "$POLFILE"; }
 
 qreset
@@ -265,6 +266,63 @@ mq_prune
 ok "unit: mq_prune removes the stale entry and keeps the fresh one" "[ ! -e '$QDIR/test-app-9.json' ] && [ -e '$QDIR/test-app-5.json' ]"
 
 qreset
+entry test-app-5 5 "2026-01-01T00:00:00Z" pass clean 0 waiting "2020-01-01T00:00:00Z"
+rc=0; mq_wake_check test-app-5 5 || rc=$?
+ok "unit: an own entry older than the stale limit records a wake and arms the grace window" "[ $rc = 0 ] && [ -s '$QDIR/wake' ] && mq_in_grace"
+
+qreset
+entry test-app-4 4 "2026-01-01T00:00:00Z" pass clean 0 waiting "2020-01-01T00:00:00Z"
+entry test-app-5 5 "2026-01-01T00:00:00Z" pass clean 0 waiting "2020-01-01T00:00:00Z"
+mq_wake_check test-app-5 5
+mq_prune
+ok "unit: during the wake grace window mq_prune keeps a stale peer entry and mq_in_grace is true" "[ -e '$QDIR/test-app-4.json' ] && mq_in_grace"
+
+qreset
+entry test-app-4 4 "2026-01-01T00:00:00Z" pass clean 0 waiting "2020-01-01T00:00:00Z"
+entry test-app-5 5 "2026-01-01T00:00:00Z" pass clean 0 waiting
+rc=0; mq_wake_check test-app-5 5 || rc=$?
+ok "unit: a fresh own entry makes mq_wake_check return 1 and write no marker" "[ $rc = 1 ] && [ ! -e '$QDIR/wake' ]"
+mq_prune
+ok "unit: without a wake mq_prune still removes a stale peer entry" "[ ! -e '$QDIR/test-app-4.json' ]"
+
+qreset
+entry test-app-4 4 "2026-01-01T00:00:00Z" pass clean 0 waiting "2020-01-01T00:00:00Z"
+rc=0; mq_wake_check test-app-5 5 || rc=$?
+ok "unit: a missing own entry during the wait counts as a gap and arms the window" "[ $rc = 0 ] && [ -s '$QDIR/wake' ] && mq_in_grace"
+
+qreset
+printf '%s\n' "$(wake_iso $(( $(date -u +%s) - 120 )))" > "$QDIR/wake"
+entry test-app-4 4 "2026-01-01T00:00:00Z" pass clean 0 waiting "2020-01-01T00:00:00Z"
+entry test-app-5 5 "2026-01-01T00:00:00Z" pass clean 0 waiting "2020-01-01T00:00:00Z"
+ok "unit: a wake marker older than the grace window ends the grace" "! mq_in_grace"
+mq_prune
+ok "unit: once the wake grace window ends mq_prune removes stale entries again" "[ ! -e '$QDIR/test-app-4.json' ] && [ ! -e '$QDIR/test-app-5.json' ]"
+
+qreset
+ok "unit: a missing wake marker counts as no grace" "! mq_in_grace"
+printf 'not a timestamp\n' > "$QDIR/wake"
+ok "unit: a damaged wake marker counts as no grace" "! mq_in_grace"
+: > "$QDIR/wake"
+ok "unit: an empty wake marker counts as no grace" "! mq_in_grace"
+printf '%s\n' "$(wake_iso $(( $(date -u +%s) + 600 )))" > "$QDIR/wake"
+ok "unit: a future-dated wake marker counts as no grace" "! mq_in_grace"
+
+qreset
+FACTORY_MERGE_QUEUE_WAKE_GRACE_SECONDS=3
+ok "unit: FACTORY_MERGE_QUEUE_WAKE_GRACE_SECONDS is honoured when set to a small value" "[ \"\$(_mq_wake_grace_seconds)\" = 3 ]"
+printf '%s\n' "$(nowiso)" > "$QDIR/wake"
+ok "unit: a marker inside a small wake grace window is honoured" "mq_in_grace"
+printf '%s\n' "$(wake_iso $(( $(date -u +%s) - 10 )))" > "$QDIR/wake"
+ok "unit: a marker older than a small wake grace window has expired" "! mq_in_grace"
+FACTORY_MERGE_QUEUE_WAKE_GRACE_SECONDS=bad
+ok "unit: a non-numeric wake grace value falls back to 60" "[ \"\$(_mq_wake_grace_seconds)\" = 60 ]"
+FACTORY_MERGE_QUEUE_WAKE_GRACE_SECONDS=0
+ok "unit: a zero wake grace value falls back to 60" "[ \"\$(_mq_wake_grace_seconds)\" = 60 ]"
+FACTORY_MERGE_QUEUE_WAKE_GRACE_SECONDS=-5
+ok "unit: a negative wake grace value falls back to 60" "[ \"\$(_mq_wake_grace_seconds)\" = 60 ]"
+unset FACTORY_MERGE_QUEUE_WAKE_GRACE_SECONDS
+
+qreset
 entry test-app-8 8 "2026-01-01T00:00:00Z" pass clean 0 merging
 entry test-app-9 9 "2026-01-01T00:00:10Z" pass behind 0 waiting
 ok "unit: a merging entry is not a waiting candidate" "[ \"\$(mq_next)\" = test-app-9 ]"
@@ -412,6 +470,41 @@ ok "stale dead-waiter entry does not block or win: lone waiter reaches DRY_MERGE
 ok "the stale entry and the waiter's own entry are both gone after the run" "[ ! -e '$SF/state/merge-queue/test-app-9.json' ] && [ ! -e '$SF/state/merge-queue/test-app-5.json' ]"
 ok "the lone waiter took no queue-refresh fact reads before taking the lock" "! grep -q 'queue-fact-read-before-lock' '$STUB_LOG'"
 ok "the lone waiter released both locks" "[ ! -d '$SF/state/locks/merge-queue' ] && [ ! -d '$SF/state/locks/pr-test-app-5' ]"
+
+echo "--- integration: wake after a long gap holds the order for a stale readier waiter"
+reset_state
+claim_at ENG-1 review
+mkdir -p "$SF/state/merge-queue"
+printf '%s\n' "$(nowiso)" > "$SF/state/merge-queue/wake"
+jq -nc --arg old "2020-01-01T00:00:00Z" '{id:"test-app-4",status:"waiting",pr:4,readySince:$old,testState:"pass",mergeState:"clean",seqAtWait:0,updatedAt:$old,repo:"acme/test-app",project:"Test App",key:"ENG-4"}' > "$SF/state/merge-queue/test-app-4.json"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
+rc=$(GH_TRY_FAST=1 DRY_MERGE=1 FACTORY_MERGE_QUEUE_WAIT_MINUTES=0 run_merge ENG-1 5 "Test (#5)")
+ok "wake after a gap times out with exit 2 instead of jumping a stale readier waiter" "[ $rc = 2 ] && grep -q 'merge queue wait timeout' '$T/out'"
+ok "wake after a gap makes no merge or update-branch call and leaves the free lock alone" "! grep -q 'pr update-branch' '$STUB_LOG' && [ ! -e '$STUB_LOG.merge' ] && [ ! -d '$SF/state/locks/merge-queue' ]"
+ok "wake after a gap keeps the stale peer entry on disk" "[ -e '$SF/state/merge-queue/test-app-4.json' ]"
+ok "wake after a gap leaves no own entry behind" "[ ! -e '$SF/state/merge-queue/test-app-5.json' ]"
+
+echo "--- integration: wake with only dead entries prunes them after the grace window"
+reset_state
+claim_at ENG-1 review
+mkdir -p "$SF/state/merge-queue"
+printf '%s\n' "$(wake_iso $(( $(date -u +%s) - 120 )))" > "$SF/state/merge-queue/wake"
+jq -nc --arg old "2020-01-01T00:00:00Z" '{id:"test-app-9",status:"waiting",pr:9,readySince:$old,testState:"pass",mergeState:"clean",seqAtWait:0,updatedAt:$old}' > "$SF/state/merge-queue/test-app-9.json"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
+rc=$(GH_TRY_FAST=1 DRY_MERGE=1 run_merge ENG-1 5 "Test (#5)")
+ok "an expired wake grace window lets the lone waiter prune the dead entry and reach DRY_MERGE" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out'"
+ok "the stale dead entry and the waiter's own entry are both gone after the run" "[ ! -e '$SF/state/merge-queue/test-app-9.json' ] && [ ! -e '$SF/state/merge-queue/test-app-5.json' ]"
+
+echo "--- integration: a conflict found during the wake grace window still exits 4"
+reset_state
+claim_at ENG-1 review
+mkdir -p "$SF/state/merge-queue"
+printf '%s\n' "$(nowiso)" > "$SF/state/merge-queue/wake"
+jq -nc --arg old "2020-01-01T00:00:00Z" '{id:"test-app-4",status:"waiting",pr:4,readySince:$old,testState:"pass",mergeState:"clean",seqAtWait:0,updatedAt:$old}' > "$SF/state/merge-queue/test-app-4.json"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.merge"
+rc=$(GH_TRY_FAST=1 STUB_MERGEABLE=conflict run_merge ENG-1 5 "Test (#5)")
+ok "a conflict found during the wake grace window exits 4 with the conflict message" "[ $rc = 4 ] && grep -q 'merge conflicts with main' '$T/out'"
+ok "a conflict during the wake grace window leaves no lock or own entry and keeps the peer entry" "[ ! -d '$SF/state/locks/merge-queue' ] && [ ! -d '$SF/state/locks/pr-test-app-5' ] && [ ! -e '$SF/state/merge-queue/test-app-5.json' ] && [ -e '$SF/state/merge-queue/test-app-4.json' ]"
 
 echo "--- integration: entry is gone after a needs-human run"
 reset_state

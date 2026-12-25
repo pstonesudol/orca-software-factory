@@ -565,33 +565,42 @@ MQ_REFRESH_SEC=${MQ_REFRESH_SEC:-60}
 [[ "$MQ_REFRESH_SEC" =~ ^[0-9]+$ ]] || MQ_REFRESH_SEC=60
 MQ_LAST_REFRESH=0
 end=$(( $(now_epoch) + MQ_WAIT_MIN*60 ))
+# queue_refresh_tick: refresh this waiter's forge facts at most every MQ_REFRESH_SEC and leave at once on a conflict.
+queue_refresh_tick() {
+  local now state
+  now=$(now_epoch)
+  if [ $(( now - MQ_LAST_REFRESH )) -ge "$MQ_REFRESH_SEC" ]; then
+    mq_refresh "$K" "$PR"
+    MQ_LAST_REFRESH=$(now_epoch)
+    state=$(jq -r '.mergeState // empty' "$(mq_dir)/$MQ_SELF_ID.json" 2>/dev/null)
+    [ "$state" = conflict ] && fail "merge conflicts with $BASE_BRANCH, remediation needed" 4
+  fi
+}
 while :; do
   refresh_locks
   "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
+  if mq_wake_check "$K" "$PR"; then
+    MQ_LAST_REFRESH=0
+    log "$K" merge "merge queue wake after a gap, holding the order for one waiting round"
+  fi
   mq_touch "$K" "$PR" 2>/dev/null || true
-  mq_prune 2>/dev/null || true
-  if [ -z "$(mq_live_others "$K" "$PR")" ]; then
-    # Lone waiter (or every other entry is stale): try the lock with no forge fact read, keeping the fast path unchanged.
-    if "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 90; then HAVE_Q=1; break; fi
-    # Someone else holds the lock without a live entry (for example an older waiter or an external holder):
-    # still refresh facts so a new conflict leaves at once, but do not compute order since there are no peers.
-    now=$(now_epoch)
-    if [ $(( now - MQ_LAST_REFRESH )) -ge "$MQ_REFRESH_SEC" ]; then
-      mq_refresh "$K" "$PR"
-      MQ_LAST_REFRESH=$(now_epoch)
-      MQ_STATE=$(jq -r '.mergeState // empty' "$(mq_dir)/$MQ_SELF_ID.json" 2>/dev/null)
-      [ "$MQ_STATE" = conflict ] && fail "merge conflicts with $BASE_BRANCH, remediation needed" 4
-    fi
+  if mq_in_grace; then
+    # After a sleep or a long stall, hold the order for one waiting round so sleeping peers can refresh before we prune
+    # them or take the lone waiter fast path. A conflict found by the refresh still leaves at once with exit 4.
+    queue_refresh_tick
   else
-    now=$(now_epoch)
-    if [ $(( now - MQ_LAST_REFRESH )) -ge "$MQ_REFRESH_SEC" ]; then
-      mq_refresh "$K" "$PR"
-      MQ_LAST_REFRESH=$(now_epoch)
-      MQ_STATE=$(jq -r '.mergeState // empty' "$(mq_dir)/$MQ_SELF_ID.json" 2>/dev/null)
-      [ "$MQ_STATE" = conflict ] && fail "merge conflicts with $BASE_BRANCH, remediation needed" 4
-    fi
-    if [ "$(mq_next)" = "$MQ_SELF_ID" ]; then
+    mq_prune 2>/dev/null || true
+    if [ -z "$(mq_live_others "$K" "$PR")" ]; then
+      # Lone waiter (or every other entry is stale): try the lock with no forge fact read, keeping the fast path unchanged.
       if "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 90; then HAVE_Q=1; break; fi
+      # Someone else holds the lock without a live entry (for example an older waiter or an external holder):
+      # still refresh facts so a new conflict leaves at once, but do not compute order since there are no peers.
+      queue_refresh_tick
+    else
+      queue_refresh_tick
+      if [ "$(mq_next)" = "$MQ_SELF_ID" ]; then
+        if "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 90; then HAVE_Q=1; break; fi
+      fi
     fi
   fi
   [ "$(now_epoch)" -ge "$end" ] && fail "merge queue wait timeout"
