@@ -33,7 +33,7 @@ jq '.approvedByUser="2026-01-01" | .merge.approvedByUser="2026-01-01" | .linear.
 # Every installed file from the full install stays in the skeleton and its snapshot.
 mv "$T/template" "$T/template-full"
 mkdir -p "$T/template/setup" "$T/template/bin" "$T/template/docs" "$T/template/automations"
-for f in init.sh lib-version.sh lib-running.sh validate-policy.sh doctor.sh update.sh; do cp "$T/template-full/setup/$f" "$T/template/setup/$f" || exit 2; done
+for f in init.sh lib-version.sh lib-running.sh lib-secret.sh validate-policy.sh doctor.sh update.sh; do cp "$T/template-full/setup/$f" "$T/template/setup/$f" || exit 2; done
 for f in forge.sh forge-github.sh forge-gitlab.sh lib.sh merge.sh; do cp "$T/template-full/bin/$f" "$T/template/bin/$f" || exit 2; done
 cp "$T/template-full/docs/PLAYBOOK.md" "$T/template/docs/PLAYBOOK.md" || exit 2
 cp -R "$T/template-full/docs/playbook" "$T/template/docs/playbook" || exit 2
