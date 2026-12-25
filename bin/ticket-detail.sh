@@ -84,6 +84,16 @@ fail_unreadable() {
   exit 1
 }
 
+TMPBASE="${TMPDIR:-/tmp}"
+TMPBASE="${TMPBASE%/}"
+WORK_TMP=$(mktemp -d "$TMPBASE/ofs-ticket-detail.XXXXXX" 2>/dev/null) || WORK_TMP=""
+if [ -n "$WORK_TMP" ]; then
+  trap 'rm -rf "${WORK_TMP:-}"' EXIT
+fi
+if [ -z "$WORK_TMP" ]; then
+  fail_unreadable
+fi
+
 if [ ! -f "$POLICY_FILE" ] || [ ! -r "$POLICY_FILE" ] || ! policy_json=$(jq -ce 'select(type == "object" and (.repositories | type) == "object")' "$POLICY_FILE" 2>/dev/null) || [ -z "$policy_json" ]; then
   fail_unreadable
 fi
@@ -126,6 +136,9 @@ first_project=$(printf '%s' "$policy_json" | jq -r '
 ' 2>/dev/null) || first_project=""
 
 # Claim lookup in both layouts.
+if [ -e "$SF/state" ] && { [ ! -d "$SF/state" ] || [ ! -r "$SF/state" ] || [ ! -x "$SF/state" ]; }; then
+  fail_unreadable
+fi
 if [ -e "$CLAIMS_ROOT" ] && { [ ! -d "$CLAIMS_ROOT" ] || [ ! -r "$CLAIMS_ROOT" ] || [ ! -x "$CLAIMS_ROOT" ]; }; then
   fail_unreadable
 fi
@@ -156,8 +169,9 @@ if [ -d "$CLAIMS_ROOT" ]; then
       fail_unreadable
     fi
     state_json=$(jq -ce 'select(type == "object")' "$f" 2>/dev/null) || fail_unreadable
-    rec=$(jq -nc --arg key "$KEY" --arg repo_key "$repo_name" --arg repo_slug "$name" --arg origin new --argjson state "$state_json" '
-      {key: $key, repo_key: $repo_key, repo_slug: $repo_slug, origin: $origin, state: $state}
+    printf '%s\n' "$state_json" > "$WORK_TMP/state.json"
+    rec=$(jq -nc --arg key "$KEY" --arg repo_key "$repo_name" --arg repo_slug "$name" --arg origin new --slurpfile state "$WORK_TMP/state.json" '
+      {key: $key, repo_key: $repo_key, repo_slug: $repo_slug, origin: $origin, state: $state[0]}
     ' 2>/dev/null) || fail_unreadable
     claims_ndjson="${claims_ndjson}${rec}"$'\n'
   done
@@ -185,8 +199,9 @@ if [ -d "$CLAIMS_ROOT" ]; then
       if [ -n "$old_repo" ] && [ "$old_repo" != "null" ]; then
         repo_name=$(printf '%s' "$old_repo" | jq -r '.name // empty' 2>/dev/null) || repo_name=""
         repo_slug=$(printf '%s' "$old_repo" | jq -r '.slug // empty' 2>/dev/null) || repo_slug=""
-        rec=$(jq -nc --arg key "$KEY" --arg repo_key "$repo_name" --arg repo_slug "$repo_slug" --arg origin old --argjson state "$state_json" '
-          {key: $key, repo_key: $repo_key, repo_slug: $repo_slug, origin: $origin, state: $state}
+        printf '%s\n' "$state_json" > "$WORK_TMP/state.json"
+        rec=$(jq -nc --arg key "$KEY" --arg repo_key "$repo_name" --arg repo_slug "$repo_slug" --arg origin old --slurpfile state "$WORK_TMP/state.json" '
+          {key: $key, repo_key: $repo_key, repo_slug: $repo_slug, origin: $origin, state: $state[0]}
         ' 2>/dev/null) || fail_unreadable
         claims_ndjson="${claims_ndjson}${rec}"$'\n'
       fi
@@ -251,7 +266,9 @@ log_unreadable=0
 log_missing=0
 log_empty=0
 log_parsed="{}"
-if [ ! -e "$LOG_FILE" ]; then
+if [ -e "$SF/logs" ] && { [ ! -d "$SF/logs" ] || [ ! -r "$SF/logs" ] || [ ! -x "$SF/logs" ]; }; then
+  log_unreadable=1
+elif [ ! -e "$LOG_FILE" ]; then
   log_missing=1
 elif [ ! -f "$LOG_FILE" ] || [ ! -r "$LOG_FILE" ]; then
   log_unreadable=1
@@ -266,7 +283,8 @@ else
     | [ $all[] | .parsed | select(type == "object")
         | select((.time | type) == "string") | select(.time | test(TS)) | .time ] as $times
     | {
-        bad_key: ([ $all[] | select((.parsed | type) != "object") | select(.raw | contains($key)) ] | length > 0),
+        bad_key: ([ $all[] | select((.parsed | type) != "object")
+                    | select(.raw | test("(^|[^A-Za-z0-9_-])" + $key + "([^A-Za-z0-9_-]|$)")) ] | length > 0),
         oldest: (if ($times | length) > 0 then ($times | min) else null end),
         key_lines: [
           $all | to_entries[] | .key as $i | .value.parsed
@@ -295,7 +313,9 @@ else
   fi
 fi
 
-prep_json=$(jq -cn --argjson claim "$claim_json" --argjson log "$log_parsed" --arg repo_key "$claim_repo_key" '
+printf '%s\n' "$claim_json" > "$WORK_TMP/claim.json"
+printf '%s\n' "$log_parsed" > "$WORK_TMP/log.json"
+prep_json=$(jq -cn --slurpfile claim "$WORK_TMP/claim.json" --slurpfile log "$WORK_TMP/log.json" --arg repo_key "$claim_repo_key" '
   def TS: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$";
   def SLUG: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$";
   def id_str: if (type == "string") and length >= 1 and length <= 64 and test("^[A-Za-z0-9_.:-]+$") then . else null end;
@@ -312,9 +332,10 @@ prep_json=$(jq -cn --argjson claim "$claim_json" --argjson log "$log_parsed" --a
     elif $stage == "fix" or $stage == "pr-maintenance" then "pr-maintenance"
     elif $stage == "score" then "judge"
     else null end;
-  ($claim // {}) as $c
+  ($claim[0] // {}) as $c
+  | ($log[0] // {}) as $lg
   | ($c.stage | stage_str) as $claim_stage
-  | [ ($log.key_lines // [])[]
+  | [ ($lg.key_lines // [])[]
       | select(.event == "worker_start")
       | select(.resolved == $repo_key)
       | {
@@ -376,25 +397,19 @@ prep_json=$(jq -cn --argjson claim "$claim_json" --argjson log "$log_parsed" --a
       claim_raw_ids: $claim_raw_ids,
       log_dispatch_ids: ($log_ids | unique),
       log_session_count: ($log_rows | length),
-      log_unresolved: (($log.key_lines // []) | any(.[]; .resolved == null)),
+      log_unresolved: (($lg.key_lines // []) | any(.[]; .resolved == null)),
       claim_started_at: ($c.startedAt | ts_str),
       claim_stage: $claim_stage
     }
 ' 2>/dev/null) || prep_json=""
 [ -n "$prep_json" ] || prep_json='{"sessions":[],"sessionsOmitted":0,"lookup_ids":[],"claim_raw_ids":[],"log_dispatch_ids":[],"log_session_count":0,"log_unresolved":false,"claim_started_at":null,"claim_stage":null}'
+printf '%s\n' "$prep_json" > "$WORK_TMP/prep.json"
 
 ORCA_TIMEOUT="${FACTORY_TICKET_DETAIL_ORCA_TIMEOUT:-8}"
 case "$ORCA_TIMEOUT" in ''|*[!0-9]*) ORCA_TIMEOUT=8;; esac
 [ "$ORCA_TIMEOUT" -gt 0 ] 2>/dev/null || ORCA_TIMEOUT=8
 MAX_WORKER_LOOKUPS="${FACTORY_TICKET_DETAIL_MAX_WORKER_LOOKUPS:-40}"
 case "$MAX_WORKER_LOOKUPS" in ''|*[!0-9]*) MAX_WORKER_LOOKUPS=40;; esac
-
-TMPBASE="${TMPDIR:-/tmp}"
-TMPBASE="${TMPBASE%/}"
-WORK_TMP=$(mktemp -d "$TMPBASE/ofs-ticket-detail.XXXXXX" 2>/dev/null) || WORK_TMP=""
-if [ -n "$WORK_TMP" ]; then
-  trap 'rm -rf "${WORK_TMP:-}"' EXIT
-fi
 
 JOB_PIDS=()
 JOB_IDS=()
@@ -493,13 +508,13 @@ log_unreadable_json=false
 orca_failed_json=false
 [ "$orca_failed" = 1 ] && orca_failed_json=true
 
-jq -n \
+if ! jq -n \
   --arg now "$NOW" \
   --arg key "$KEY" \
   --arg repo_slug "$claim_repo_slug" \
-  --argjson claim "$claim_json" \
-  --argjson log "$log_parsed" \
-  --argjson prep "$prep_json" \
+  --slurpfile claim "$WORK_TMP/claim.json" \
+  --slurpfile log "$WORK_TMP/log.json" \
+  --slurpfile prep "$WORK_TMP/prep.json" \
   --argjson running_map "$running_map" \
   --argjson log_missing "$log_missing_json" \
   --argjson log_empty "$log_empty_json" \
@@ -517,11 +532,13 @@ def nonneg_int: if (type == "number") and . == floor and . >= 0 then . else null
 def text_field:
   if type == "string" then
     (gsub("[[:cntrl:]]+"; " ")
-     | gsub("(?<pre>^|[^A-Za-z0-9_.~-])(?<p>/Users/|/home/|/private/|/var/|/tmp/|~/)[^[:space:],;:()\"<>]*"; "\(.pre)[path]")) as $s
+     | gsub("(?:/Users/|/home/|/private/|/var/|/tmp/|~/)[^[:space:],;:()\"<>]*"; "[path]")) as $s
     | {value: (if ($s | length) > 2000 then $s[0:2000] else $s end),
        shortened: (($s | length) > 2000)}
   else {value: null, shortened: false} end;
-($claim // {}) as $c
+($claim[0] // {}) as $c
+| ($log[0] // {}) as $lg
+| ($prep[0] // {}) as $p
 | ($c.stage | stage_str) as $stage
 | (if $c.kind == "idea" or $stage == "idea-design" or $stage == "idea-criteria" then "idea" else "impl" end) as $kind
 | (if ($c.reviewRounds == null) then
@@ -590,7 +607,7 @@ def text_field:
            } end)
        }
    end) as $rv
-| ($prep.sessions | map(
+| ($p.sessions | map(
     . as $s
     | {
         dispatchId: $s.dispatchId,
@@ -605,18 +622,18 @@ def text_field:
 | (if $log_unreadable then
      {state: "unknown", message: "session log could not be read"}
    else
-     (($prep.claim_stage == "claimed")
-      and (($prep.claim_raw_ids | length) == 0)
-      and ($prep.log_session_count == 0)
-      and (($log.bad_key // false) | not)
-      and (($prep.log_unresolved // false) | not)) as $new_claim
+     (($p.claim_stage == "claimed")
+      and (($p.claim_raw_ids | length) == 0)
+      and ($p.log_session_count == 0)
+      and (($lg.bad_key // false) | not)
+      and (($p.log_unresolved // false) | not)) as $new_claim
      | (if $new_claim then false else
-          (([ $prep.claim_raw_ids[]
-              | select(. as $id | (($prep.log_dispatch_ids | index($id)) == null)) ] | length) > 0)
-          or ($prep.claim_started_at == null)
-          or (($log.oldest // null) != null and $prep.claim_started_at != null and ($prep.claim_started_at < $log.oldest))
-          or (($log.bad_key // false) == true)
-          or (($prep.log_unresolved // false) == true)
+          (([ $p.claim_raw_ids[]
+              | select(. as $id | (($p.log_dispatch_ids | index($id)) == null)) ] | length) > 0)
+          or ($p.claim_started_at == null)
+          or (($lg.oldest // null) != null and $p.claim_started_at != null and ($p.claim_started_at < $lg.oldest))
+          or (($lg.bad_key // false) == true)
+          or (($p.log_unresolved // false) == true)
           or $log_missing
           or $log_empty
         end) as $incomplete
@@ -635,7 +652,7 @@ def text_field:
     kind: $kind,
     stage: $stage,
     sessions: $sessions_out,
-    sessionsOmitted: $prep.sessionsOmitted,
+    sessionsOmitted: $p.sessionsOmitted,
     sessionHistory: $history,
     review: $rv.review,
     sources: [
@@ -655,4 +672,7 @@ def text_field:
                  elif $orca_failed then "orca not reachable" else null end)}
     ]
   }
-'
+' > "$WORK_TMP/result.json" 2>/dev/null; then
+  fail_unreadable
+fi
+cat "$WORK_TMP/result.json"
