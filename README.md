@@ -67,6 +67,8 @@ Rebuild it with `bash docs/assets/build-connections.sh` (Node 20.11+, npm, jq; p
 
 Rebuild the hero banner with `bash docs/assets/build-hero.sh` (Node). It copies and checks the light and dark SVGs from docs/assets/src/hero.light.svg and hero.dark.svg.
 
+Rebuild the roles diagram with `bash docs/assets/build-roles.sh` (Node 20.11+, npm, jq; pins openflowkit 0.3.0), which regenerates the three SVGs from docs/assets/src/roles.ofk.
+
 The template targets **macOS**, with a forge layer for **GitHub and GitLab** (`bin/forge.sh`; set `"forge": "gitlab"` per repository, GitHub stays the default). The GitLab side is unit-tested on stubs and was also driven end to end against a real, disposable GitLab project, through a real pipeline and a real squash merge; see Status below. Keep Orca desktop open and the Mac awake. The factory and bot merges are both off by default. The preview shows an enabled factory with bot merges explicitly allowed in `onApproval` mode.
 
 - **Before work starts:** `plan-approval-required` blocks intake. In the optional idea lane (the path that turns a rough idea into a spec and proposed tickets), choose `approve-split` for child tickets or `approve-project` for a new project with milestones and tickets. Neither starts implementation. `needs-human` blocks intake and merge.
@@ -76,6 +78,38 @@ The template targets **macOS**, with a forge layer for **GitHub and GitLab** (`b
 ## Meet the bots
 
 A **bot** is a standing role in Orca, with its own chat and its own model setting. A **worker** is a short-lived OpenCode session started for one **stage** (one step of a ticket's pipeline) of one ticket, in that ticket's own **worktree** (a separate checkout of the repository). A **sweep** is a scheduled check the factory runs, and the **policy** is the factory's `intake-policy.json` settings file. A **claim** is the factory's record that it has taken a ticket and which stage that ticket is in. Most stages run as workers. Code review can run as either a worker or the Code Reviewer bot, chosen by `stageRouting.codeReviewer` in the policy (default `worker`; see [stage routing](docs/guide/stage-routing.md#stage-routing-code-review-by-worker-or-by-bot) and the [playbook](docs/playbook/stage-routing.md#stage-routing-code-review-by-worker-or-by-bot)).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/roles.dark.svg">
+  <img alt="A single column shows who does what in the factory. The main path starts with Linear tickets and labels, the intake sweep script and the claim script. The Factory Lead bot starts each stage with the run script and gets every result. In order, the run script starts the triage worker, the architect worker and the spec validator worker. The overlap gate script checks that no other work touches the same files, then the run script starts the developer worker and the QA validator worker. Code review runs in one of two ways. When bot review is off (default), the code reviewer worker reviews first, and the pull request opens after it approves. When bot review is on, the pull request opens first, the review-stage script asks the Code Reviewer bot, and if it has not answered within 10 minutes (default), the code reviewer worker reviews. The PR maintenance worker runs only when a fix is needed, and its arrow back to the Factory Lead bot stands for the next round after a fix. GitHub holds pull requests, checks and the app reviewers, the owner adds merge-approved, and the approvals script, merge script and finish script close the ticket. Every stage worker reports its result back to the Factory Lead bot. A second group holds the other bots and workers, the idea sweep script, the health sweep script, the watchdog script and the recover script: the Architect bot, which answers design questions for the Factory Lead bot, the Lightweight Triage bot, Spec Validator bot, Developer bot, QA Validator bot, PR Maintenance bot, Complex Escalation bot in its own box (one extra try after a stage fails twice), Installer bot, Idea design worker and Idea criteria worker." src="docs/assets/roles.light.svg" width="420">
+</picture>
+
+[Static view: who does what](docs/assets/roles.still.svg)
+
+The scheduled checks start the sweeps, the review-stage script asks the Code Reviewer bot only when bot review is on, and every stage worker reports its result to the Factory Lead bot.
+
+<details>
+<summary>Text description of the diagram</summary>
+
+- The diagram has two groups: the main path and the other bots and workers.
+- On the main path, Linear holds the tickets and labels. A ticket reaches the intake sweep script and the claim script.
+- The Factory Lead bot is the standing bot that starts each stage with the run script and gets every result. The run script starts one short-lived worker for the stage.
+- In order, the run script starts the triage worker, the architect worker and the spec validator worker.
+- The overlap gate script checks that no other work touches the same files. It runs after the spec validator worker and before the developer worker.
+- The run script starts the developer worker and the QA validator worker.
+- Code review runs in one of two ways.
+- Bot review off (default): the code reviewer worker reviews first, and the pull request opens after it approves.
+- Bot review on: the pull request opens first, then the review-stage script asks the Code Reviewer bot. If it has not answered within 10 minutes (default), the code reviewer worker reviews.
+- The setting `stageRouting.botReplyTimeoutMinutes` sets the waiting time; its default is 10.
+- The PR maintenance worker runs only when a fix is needed.
+- Every stage worker reports its result back to the Factory Lead bot. The arrow from the PR maintenance worker back to the Factory Lead bot stands for the next round after a fix. The other bots never pass work directly to each other.
+- GitHub holds pull requests, checks and the app reviewers. The owner adds the `merge-approved` label.
+- Then the approvals script, the merge script and the finish script close the ticket.
+- The other group holds the bots and workers that are not on the main path: the Architect bot (answers design questions for the Factory Lead bot), the Lightweight Triage bot, Spec Validator bot, Developer bot, QA Validator bot, PR Maintenance bot, Installer bot, Idea design worker and Idea criteria worker. It also holds the idea sweep script, the health sweep script, the watchdog script and the recover script.
+- Complex Escalation bot has its own box: one extra try after a stage fails twice. It is not a stage worker.
+- The scheduled checks start the idea and health sweeps. The watchdog script and the recover script clean up stuck work.
+
+</details>
 
 Every project term and every setting a user can change is defined in the [glossary](docs/GLOSSARY.md).
 
@@ -231,12 +265,12 @@ It does **not** load in Warp Factories. Warp's validator rejects `schemaVersion:
 | `shim/` | `gh`, `glab` and `orca` wrappers that rewrite em and en dashes in posted text |
 | `automations/` | The Orca automation prompts as plain text, plus a script with the create commands |
 | `ofs/` | Open Factory Spec v0.1 description (see above), including three scorer rubrics |
-| `setup/` | `INSTALL.md`, `init.sh`, `doctor.sh` and `orca-factory.sh` |
+| `setup/` | `INSTALL.md`, `init.sh`, `doctor.sh`, `report.sh` and `orca-factory.sh` |
 
 ## Quick start
 
 1. Read `setup/INSTALL.md`.
-2. Run `setup/init.sh` from the root of this clone (use `--dry-run` first). It needs six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, `CHECKOUT_PATH`, `LINEAR_WORKSPACE`, `CHECKS_RE`), as environment variables or answers in a terminal, and takes two optional values: `PROJECT_SLUG` (lowercase name used in file names, defaults to the repo name) and `FACTORY_LEAD_BOT_ID` (the Orca bot id of the Factory Lead, filled into the Architect template). See `setup/INSTALL.md` section 2. For another project in the same workspace, use `setup/init.sh add-repo --dry-run` with its six values, then repeat without `--dry-run`. See [per-repo settings and claims](docs/guide/multi-project.md#adding-another-linear-project-and-github-repo). The initial install fills in your project values and installs into `~/.orca/software-factory/` without touching your Orca bots or tokens. To refresh an existing install from this template, use `setup/init.sh upgrade --dry-run` then `setup/init.sh upgrade`; see `setup/INSTALL.md`. To pause intake, wait for running work, upgrade, run doctor and turn intake back on in one command, use `orca-factory update --dry-run` then `orca-factory update`. `orca-factory` is the single entry point for these setup commands.
+2. Run `setup/init.sh` from the root of this clone (use `--dry-run` first). It needs six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, `CHECKOUT_PATH`, `LINEAR_WORKSPACE`, `CHECKS_RE`), as environment variables or answers in a terminal, and takes two optional values: `PROJECT_SLUG` (lowercase name used in file names, defaults to the repo name) and `FACTORY_LEAD_BOT_ID` (the Orca bot id of the Factory Lead, filled into the Architect template). See `setup/INSTALL.md` section 2. For another project in the same workspace, use `setup/init.sh add-repo --dry-run` with its six values, then repeat without `--dry-run`. See [per-repo settings and claims](docs/guide/multi-project.md#adding-another-linear-project-and-github-repo). The initial install fills in your project values and installs into `~/.orca/software-factory/` without touching your Orca bots or tokens. To refresh an existing install from this template, use `setup/init.sh upgrade --dry-run` then `setup/init.sh upgrade`; see `setup/INSTALL.md`. To pause intake, wait for running work, upgrade, run doctor and turn intake back on in one command, use `orca-factory update --dry-run` then `orca-factory update`. `orca-factory` is the single entry point for these setup commands. To file a bug report, run `orca-factory report` and read the file it writes before sharing it.
 3. Create the labels, bots and automations as described in the install guide, with the master switch off.
 4. Dry run every script, then drive one low-risk ticket by hand with `merge.mode` set to `onApproval`.
 

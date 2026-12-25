@@ -6,7 +6,7 @@ Start with [setup/INSTALL.md](setup/INSTALL.md) as the single starting guide. It
 
 ## Reporting issues
 
-Open a GitHub issue using the [issue templates](.github/ISSUE_TEMPLATE/). Describe what you expected, what happened, and the steps to reproduce it. Include your macOS version and any relevant command output, but never paste tokens, keys or other secrets.
+Open a GitHub issue using the [issue templates](.github/ISSUE_TEMPLATE/). Describe what you expected, what happened, and the steps to reproduce it. For a bug in the factory itself, run `orca-factory report` and attach the file it writes, after reading the file yourself. Include your macOS version and any relevant command output, but never paste tokens, keys or other secrets.
 
 ## Reporting security problems
 

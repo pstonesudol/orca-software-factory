@@ -78,6 +78,57 @@ _mq_stale_minutes() {
   printf '%s\n' "$m"
 }
 
+# _mq_wake_grace_seconds: seconds a waiter that wakes after a gap holds off pruning and lock attempts, default 60.
+_mq_wake_grace_seconds() {
+  local s=${FACTORY_MERGE_QUEUE_WAKE_GRACE_SECONDS:-60}
+  [[ "$s" =~ ^[1-9][0-9]*$ ]] || s=60
+  printf '%s\n' "$s"
+}
+
+# mq_wake_grace_seconds: public accessor for _mq_wake_grace_seconds, for callers outside this file such as
+# bin/merge.sh, which must not read a private helper directly.
+mq_wake_grace_seconds() { _mq_wake_grace_seconds; }
+
+# _mq_gap_seconds: gap threshold in seconds, half the stale limit (150 with the default 5 minutes).
+# The interval between two checks includes the 20 second sleep and a refresh whose forge reads all fail their retries
+# (merge_state_pr up to 55 seconds of retry waits, cr_checks and cr_view 15 each), about 105 seconds in all, so a slow
+# but normal round still stays under this threshold.
+_mq_gap_seconds() {
+  local s
+  s=$(( $(_mq_stale_minutes) * 30 ))
+  [ "$s" -ge 1 ] || s=1
+  printf '%s\n' "$s"
+}
+
+# _mq_wake_file: path of the shared one-line UTC wake marker. No .json suffix, so the entry loops ignore it.
+_mq_wake_file() {
+  printf '%s/wake\n' "$(mq_dir)"
+}
+
+# _mq_write_wake NOW: replace the shared wake marker with NOW in UTC, atomically, skipped when read only.
+_mq_write_wake() {
+  local now=$1 iso dir tmp
+  [ "${FACTORY_READONLY:-0}" != 1 ] || return 1
+  iso=$(_mq_iso_from_epoch "$now" 2>/dev/null) || iso=$(date -u +%FT%TZ)
+  dir=$(mq_dir)
+  tmp=$(mktemp "$dir/.wake.XXXXXX" 2>/dev/null) || return 1
+  if printf '%s\n' "$iso" > "$tmp" 2>/dev/null && mv -f "$tmp" "$dir/wake" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$tmp" 2>/dev/null
+  return 1
+}
+
+# _mq_arm_grace NOW: start this process's grace window at NOW and write the shared wake marker once. Even when the
+# marker cannot be written (read only or unwritable directory), the process-local window still holds.
+_mq_arm_grace() {
+  local now=$1 grace
+  grace=$(_mq_wake_grace_seconds)
+  _MQ_GRACE_UNTIL=$(( now + grace ))
+  _mq_write_wake "$now" || true
+  return 0
+}
+
 # _mq_live FILE: true while the entry's updatedAt is younger than the stale limit and readable.
 _mq_live() {
   local f=$1 upd epoch now stale
@@ -111,9 +162,55 @@ _mq_mem_get() { # ID KIND
   printf '%s' "${!v:-}"
 }
 
-# mq_prune: delete entries whose waiter is gone (updatedAt older than the stale limit or unreadable).
+# mq_wake_check KEY PR: the only place that advances this process's last-seen time. It reads the clock, compares it with
+# the last-seen time, stores the new time and, when the difference is at least the gap threshold (half the stale limit),
+# records the wake in the shared marker and arms this process's grace window once, returning 0. Otherwise it writes no
+# marker and returns 1. A time is never stored without being compared first, so a stall inside a round cannot be hidden.
+# The first call after mq_register has no earlier time to compare. The entry file is advisory and may be missing or
+# unwritable, so gap detection never reads it and its absence never counts as a gap by itself.
+mq_wake_check() {
+  local key=$1 pr=$2 id last now gap
+  id=$(mq_id "$key" "$pr")
+  now=$(_mq_now)
+  last=$(_mq_mem_get "$id" LASTROUND)
+  _mq_mem_set "$id" LASTROUND "$now"
+  if ! [[ "$last" =~ ^[0-9]+$ ]]; then
+    return 1
+  fi
+  gap=$(_mq_gap_seconds)
+  if [ $(( now - last )) -lt "$gap" ]; then
+    return 1
+  fi
+  _mq_arm_grace "$now"
+  return 0
+}
+
+# mq_in_grace: true while the shared wake marker is a valid timestamp between 0 and the grace window old, or while this
+# process's own grace window is still in the future. A missing, empty, unreadable, damaged or future-dated marker counts
+# as no grace, leaving the normal path untouched.
+mq_in_grace() {
+  local now f raw epoch age grace
+  now=$(_mq_now)
+  if [[ "${_MQ_GRACE_UNTIL:-}" =~ ^[0-9]+$ ]] && [ "$now" -lt "$_MQ_GRACE_UNTIL" ]; then
+    return 0
+  fi
+  f=$(_mq_wake_file)
+  [ -f "$f" ] && [ -r "$f" ] || return 1
+  raw=$(head -n 1 "$f" 2>/dev/null) || return 1
+  [ -n "$raw" ] || return 1
+  raw=$(_mq_norm_time "$raw" 2>/dev/null) || return 1
+  epoch=$(_mq_iso_epoch "$raw" 2>/dev/null) || return 1
+  [[ "$epoch" =~ ^[0-9]+$ ]] || return 1
+  age=$(( now - epoch ))
+  grace=$(_mq_wake_grace_seconds)
+  [ "$age" -ge 0 ] && [ "$age" -lt "$grace" ]
+}
+
+# mq_prune: delete entries whose waiter is gone (updatedAt older than the stale limit or unreadable). Holds off while a
+# wake grace window is active so a sleeping peer gets one full waiting round to refresh.
 mq_prune() {
   local dir f
+  mq_in_grace && return 0
   dir=$(mq_dir)
   for f in "$dir"/*.json; do
     [ -e "$f" ] || continue
@@ -187,9 +284,25 @@ mq_max_pass_overs() {
   printf '%s\n' "$val"
 }
 
+# _mq_live_sleeping_peer DIR: true when any entry in DIR is stale but records a pid that is still alive on this
+# computer. Only mq_register calls this, so a reused pid can cost one grace window at most.
+_mq_live_sleeping_peer() {
+  local dir=$1 f pid
+  for f in "$dir"/*.json; do
+    [ -e "$f" ] || continue
+    _mq_live "$f" && continue
+    pid=$(jq -r '.pid // empty' "$f" 2>/dev/null) || pid=""
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || continue
+    kill -0 "$pid" 2>/dev/null && return 0
+  done
+  return 1
+}
+
 # mq_register KEY PR READY_SINCE: publish this waiter's entry, then clear stale entries. readySince is normalised to
 # UTC and never empty: an unusable or absent claim time falls back to the registration time. Sets MQ_REGISTERED_READY
-# in this process to the stored readySince.
+# in this process to the stored readySince. When a stale entry belongs to a process still alive on this computer, it
+# writes the wake marker once and starts in grace instead of pruning a sleeping peer. It also sets this process's first
+# last-seen time for gap detection.
 mq_register() {
   local key=$1 pr=$2 ready_since=$3 id seq now ready json
   id=$(mq_id "$key" "$pr")
@@ -199,6 +312,7 @@ mq_register() {
   [ -n "$ready" ] || ready=$now
   _mq_mem_set "$id" READY "$ready"
   _mq_mem_set "$id" SEQAT "$seq"
+  _mq_mem_set "$id" LASTROUND "$(_mq_now)"
   # shellcheck disable=SC2034 # read by bin/merge.sh after mq_register returns
   MQ_REGISTERED_READY="$ready"
   json=$(jq -cn --arg id "$id" --arg repo "${REPO_GH:-}" --arg project "${FACTORY_PROJECT:-}" \
@@ -209,6 +323,9 @@ mq_register() {
      seqAtWait:$seqat, updatedAt:$now,
      testState:"unknown", mergeState:"unknown", head:""}')
   _mq_write "$id" "$json" || return 1
+  if _mq_live_sleeping_peer "$(mq_dir)"; then
+    _mq_arm_grace "$(_mq_now)"
+  fi
   mq_prune
 }
 
@@ -281,7 +398,8 @@ mq_refresh() {
   _mq_write "$id" "$json"
 }
 
-# mq_touch KEY PR: cheap heartbeat for the entry's updatedAt, no forge calls.
+# mq_touch KEY PR: cheap heartbeat for the entry's updatedAt, no forge calls. A missing entry is left alone here, is
+# not a gap for mq_wake_check, and is recreated by mq_refresh.
 mq_touch() {
   local key=$1 pr=$2 id f now json
   id=$(mq_id "$key" "$pr")

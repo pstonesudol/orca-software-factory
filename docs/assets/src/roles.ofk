@@ -1,0 +1,54 @@
+%% ofk 1
+flowchart down
+title: Who does what in the factory
+icons: off
+
+group "Main path" {
+  linear = "Linear tickets and labels\nintake sweep script\nclaim script" [width: 220, height: 70, pin: "39,54"]
+  fl = "Factory Lead bot starts each stage with the run script and gets every result" [width: 200, height: 90, pin: "49,144"]
+  s1 = "triage worker\narchitect worker\nspec validator worker" [width: 205, height: 70, pin: "46.5,254"]
+  ov = "overlap gate script checks that no other work touches the same files" [width: 180, height: 90, pin: "59,344"]
+  s2 = "developer worker\nQA validator worker" [width: 185, height: 60, pin: "56.5,454"]
+  revA = "Bot review off (default): code reviewer worker reviews first, pull request opens after it approves" [width: 178, height: 116, pin: "60,534"]
+  revB = "Bot review on: pull request opens first, review-stage script asks Code Reviewer bot; if it has not answered within 10 minutes (default), code reviewer worker reviews" [width: 178, height: 182, pin: "60,670"]
+  s4 = "PR maintenance worker only when a fix is needed" [width: 212, height: 60, pin: "43,872"]
+  gh = "GitHub: pull requests, checks, app reviewers\nOwner adds merge-approved" [width: 210, height: 90, pin: "44,952"]
+  ap = "approvals script, merge script, finish script" [width: 160, height: 70, pin: "69,1062"]
+  linear -> fl
+  fl -> s1
+  s1 -> ov
+  ov -> s2
+  s2 -> revA
+  revA -> revB [invisible]
+  s2 -> revB [from: bottom, to: right]
+  revA -> s4 [from: left, to: top]
+  revB -> s4 [from: bottom, to: top]
+  s4 -> fl [from: left, to: top]
+  s4 -> gh
+  gh -> ap
+}
+"Main path" -> "Other bots and workers" [invisible]
+group "Other bots and workers" {
+  o1 = "Lightweight Triage bot\nSpec Validator bot\nDeveloper bot\nQA Validator bot" [width: 205, height: 85]
+  arch = "Architect bot answers design questions for the Factory Lead bot" [width: 200, height: 77]
+  o2 = "Complex Escalation bot\none extra try after a stage fails twice" [width: 198, height: 70]
+  o3 = "PR Maintenance bot\nInstaller bot\nIdea design worker\nIdea criteria worker" [width: 195, height: 85]
+  o4 = "idea sweep script, health sweep script, watchdog script, recover script" [width: 198, height: 90]
+  o1 -> arch [invisible]
+  arch -> o2 [invisible]
+  o2 -> o3 [invisible]
+  o3 -> o4 [invisible]
+}
+
+animate build 20s loop {
+  step linear
+  step fl
+  step s1
+  step ov
+  step s2
+  step revA, revB
+  step s4
+  step gh
+  step ap
+  step o1, arch, o2, o3, o4
+}
