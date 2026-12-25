@@ -109,6 +109,10 @@ See [guide/multi-project.md](guide/multi-project.md#adding-another-linear-projec
 
 See [guide/installer.md](guide/installer.md#intake-pause-and-one-command-update).
 
+## Troubleshooting
+
+See [guide/troubleshooting.md](guide/troubleshooting.md#troubleshooting).
+
 ## Caveats
 
 See [guide/caveats.md](guide/caveats.md#caveats).

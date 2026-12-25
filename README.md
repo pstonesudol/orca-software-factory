@@ -52,7 +52,7 @@ This run is a worked example from the author's own setup: `ENG-1` and `acme/stor
 
 </details>
 
-**New here? Start with [setup/INSTALL.md](setup/INSTALL.md). [docs/INIT.md](docs/INIT.md) is a secondary walkthrough for your own repo and Linear team that points back to it.**
+**New here? Start with [setup/INSTALL.md](setup/INSTALL.md). [docs/INIT.md](docs/INIT.md) is a secondary walkthrough for your own repo and Linear team that points back to it. When a ticket or pull request is not moving, read [Troubleshooting](docs/guide/troubleshooting.md#troubleshooting).**
 
 ## How it works
 
@@ -252,7 +252,7 @@ It does **not** load in Warp Factories. Warp's validator rejects `schemaVersion:
 | Path | What it is |
 |---|---|
 | `docs/GUIDE.md` | Index of the operating guide topics under `docs/guide/` |
-| `docs/guide/` | The operating guide topic files: layout, first-run checklist, bot setup, merge modes, idea lane, adding projects, caveats, lessons |
+| `docs/guide/` | The operating guide topic files: layout, first-run checklist, bot setup, merge modes, idea lane, adding projects, troubleshooting, caveats, lessons |
 | `docs/PLAYBOOK.md` | Index of the Factory Lead procedure topics under `docs/playbook/`. Installed as `PLAYBOOK.md` with `playbook/` |
 | `docs/playbook/` | The playbook topic files: repositories and claims, pipeline, overlap gate, events, idea lane, release and holds, stage routing, merge, locks and ports, installer, health sweep, conventions, models. Installed as `playbook/` with `PLAYBOOK.md` |
 | `docs/STATUS-JSON.md` | The read-only JSON contract for `bin/status.sh --json` and its eight invented example outputs |

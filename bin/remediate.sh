@@ -416,8 +416,8 @@ while [ "$i" -lt "$COUNT" ]; do
   HANDBACK_RC=0
   handback_check "$K" "$F" "$DRY" || HANDBACK_RC=$?
   if [ "$HANDBACK_RC" = 2 ]; then
-    echo "skip $K PR $PR: could not read the Linear labels of $K"
-    log "$K" remediate "could not read the Linear labels of $K, skipping PR $PR"
+    echo "skip $K PR $PR: could not read the Linear labels or state of $K"
+    log "$K" remediate "could not read the Linear labels or state of $K, skipping PR $PR"
     unlock_claim; continue
   fi
   # Reuse the ticket response handback_check already read and validated, otherwise read it once here for both the
