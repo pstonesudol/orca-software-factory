@@ -532,7 +532,9 @@ def nonneg_int: if (type == "number") and . == floor and . >= 0 then . else null
 def text_field:
   if type == "string" then
     (gsub("[[:cntrl:]]+"; " ")
-     | gsub("(?:/Users/|/home/|/private/|/var/|/tmp/|~/)[^[:space:],;:()\"<>]*"; "[path]")) as $s
+     | gsub("(?<=/)Application Support(?!\\w)"; "Application\u0001Support")
+     | gsub("(?:/Users/|/home/|/private/|/var/|/tmp/|~/)[^[:space:],;:()\"<>]*"; "[path]")
+     | gsub("\u0001"; " ")) as $s
     | {value: (if ($s | length) > 2000 then $s[0:2000] else $s end),
        shortened: (($s | length) > 2000)}
   else {value: null, shortened: false} end;
