@@ -7,6 +7,8 @@
 K=$1
 [[ "$K" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] || exit 2
 [ "$(policy '.enabled')" = "true" ] && [ "$(policy '.ideas.enabled')" = "true" ] || exit 1
+REV="$TMP/$K-revision.md"
+rm -f "$REV"
 MAXR=$(policy '.ideas.maxRevisions // 3')
 case "$MAXR" in ''|*[!0-9]*|0) MAXR=3;; esac
 J=$(retry orca linear issue "$K" --comments --json 2>/dev/null) || { echo "$K: cannot read ticket" >&2; exit 1; }
@@ -80,7 +82,6 @@ if [ "$COUNT" -eq 0 ]; then
   exit 3
 fi
 REV="$TMP/$K-revision.md"
-rm -f "$REV"
 if [ -n "$FB_LIST" ]; then FB_JSON="[$FB_LIST]"; else FB_JSON="[]"; fi
 printf '%s' "$J" | jq -r --argjson cut "$CUT" --argjson fb "$FB_JSON" --argjson round "$ROUND" '
   def cs: [.result.comments | to_entries[] | (.value + {_i: .key, _ts: ((.value.createdAt // "") | tostring)})];
