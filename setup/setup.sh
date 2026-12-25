@@ -59,7 +59,8 @@ STAMP=""
 LABEL_STATUS=""; LABEL_NEXT=""; LABEL_DETAIL=""
 BOTS_STATUS=""; BOTS_NEXT=""; BOT_MISSING=""; BOT_DUP_ALL=""
 INSTR_STATUS=""; INSTR_NEXT=""; INSTR_MISSING=""; INSTR_EMPTY=""; INSTR_CHANGED=""
-INSTR_UNKNOWN=""; INSTR_OK=""; INSTR_NOFOLDER=""; PLACEHOLDER_REMAINS=""; INSTR_SYMLINK=""
+INSTR_UNKNOWN=""; INSTR_OK=""; INSTR_NOFOLDER=""; INSTR_SYMLINK=""
+INSTR_PLACEHOLDER_FILL=""; INSTR_PLACEHOLDER_KEEP=""; INSTR_PLACEHOLDER_NEXT=""
 MATCHED=""; FOLDER_NOTES=""; AMBIG_ROLES=""
 
 ask_yes_no() { # PROMPT -> 0 on yes, 1 otherwise (default no)
@@ -124,6 +125,15 @@ write_soul_atomic() { # DEST RENDERED fill|placeholder -> write temp in same fol
   fi
   if ! mv -f "$tmp" "$dest"; then rm -f -- "$tmp"; TMP_FILE=""; return 1; fi
   TMP_FILE=""
+  return 0
+}
+BACKUP_PATH=""
+backup_soul() { # FILE FOLDER -> copy to backups/setup-<stamp>/<folder>/SOUL.md, sets BACKUP_PATH
+  local file=$1 folder=$2 bdir
+  if [ -z "$STAMP" ]; then STAMP=$(date -u +%Y%m%dT%H%M%SZ); fi
+  bdir="${SF}/backups/setup-${STAMP}/${folder}"
+  if ! mkdir -p "$bdir" || ! cp "$file" "${bdir}/SOUL.md"; then return 1; fi
+  BACKUP_PATH="${bdir}/SOUL.md"
   return 0
 }
 
@@ -308,21 +318,50 @@ run_step_bots() {
 }
 
 # ---- step 3: bot instructions ----
-matched_folder() { printf '%s' "$MATCHED" | awk -F '|' -v r="$1" '$1 == r { print $2; exit }'; }
-matched_dir() { printf '%s' "$MATCHED" | awk -F '|' -v r="$1" '$1 == r { print $3; exit }'; }
+matched_folder() { printf '%s\n' "$MATCHED" | awk -F '|' -v r="$1" '$1 == r { print $2; exit }'; }
+matched_dir() { printf '%s\n' "$MATCHED" | awk -F '|' -v r="$1" '$1 == r { print $3; exit }'; }
 is_ambig_role() { printf '%s\n' "$AMBIG_ROLES" | grep -qxF -- "$1"; }
+is_real_id_architect() { # FILE RENDERED -> 0 when file differs from rendered only by a real id at the placeholder
+  local file=$1 rendered=$2
+  awk '
+    BEGIN {
+      rf = ARGV[1]; ff = ARGV[2]
+      while ((getline line < rf) > 0) r = r line "\n"
+      close(rf)
+      while ((getline line < ff) > 0) f = f line "\n"
+      close(ff)
+      ph = "<factory-lead-bot-id>"
+      p = index(r, ph)
+      if (p == 0) exit 1
+      pre = substr(r, 1, p - 1)
+      post = substr(r, p + length(ph))
+      if (index(post, ph) > 0) exit 1
+      if (substr(f, 1, length(pre)) != pre) exit 1
+      rest = substr(f, length(pre) + 1)
+      if (length(rest) <= length(post)) exit 1
+      if (substr(rest, length(rest) - length(post) + 1) != post) exit 1
+      mid = substr(rest, 1, length(rest) - length(post))
+      if (mid == "" || mid == ph || mid ~ /[[:space:]]/) exit 1
+      exit 0
+    }
+  ' "$rendered" "$file"
+}
 
 eval_instructions() {
-  local b slug rendered folder d file id name idcount existing dir
+  local b slug rendered folder d file id name idcount existing dir is_real_rc
   INSTR_STATUS=""; INSTR_NEXT=""; INSTR_MISSING=""; INSTR_EMPTY=""; INSTR_CHANGED=""
-  INSTR_UNKNOWN=""; INSTR_OK=""; INSTR_NOFOLDER=""; PLACEHOLDER_REMAINS=""; INSTR_SYMLINK=""
-  INSTR_BAD_JSON=0
+  INSTR_UNKNOWN=""; INSTR_OK=""; INSTR_NOFOLDER=""; INSTR_SYMLINK=""
+  INSTR_PLACEHOLDER_FILL=""; INSTR_PLACEHOLDER_KEEP=""; INSTR_PLACEHOLDER_NEXT=""
+  INSTR_BAD_JSON=0; INSTR_AWK_ERR=0
   MATCHED=""; FOLDER_NOTES=""; AMBIG_ROLES=""
   if [ "$BOTS_OK" != 1 ]; then
     INSTR_STATUS="unknown"; INSTR_NEXT="check the Orca CLI and bot list, then run setup again"
     return 0
   fi
-  BOT_ROWS=$(bot_rows)
+  if ! BOT_ROWS=$(bot_rows); then
+    INSTR_STATUS="unknown"; INSTR_NEXT="check the Orca CLI and bot list, then run setup again"
+    return 0
+  fi
   for dir in "$HOME"/.orca/bots/*; do
     [ -d "$dir" ] || [ -L "$dir" ] || continue
     d="${dir%/}"
@@ -346,8 +385,16 @@ eval_instructions() {
       FOLDER_NOTES="${FOLDER_NOTES}unmatched|${folder}|unknown (no bot id in bot.json; never written)"$'\n'
       continue
     fi
-    name=$(printf '%s\n' "$BOT_ROWS" | awk -F '\t' -v id="$id" '$1 == id { print $2; exit }')
-    idcount=$(printf '%s\n' "$BOT_ROWS" | awk -F '\t' -v id="$id" '$1 == id { c++ } END { print c + 0 }')
+    if ! name=$(printf '%s\n' "$BOT_ROWS" | awk -F '\t' -v id="$id" '$1 == id { print $2; exit }'); then
+      INSTR_AWK_ERR=1
+      FOLDER_NOTES="${FOLDER_NOTES}unmatched|${folder}|unknown (could not match bot id ${id} with awk; never written)"$'\n'
+      continue
+    fi
+    if ! idcount=$(printf '%s\n' "$BOT_ROWS" | awk -F '\t' -v id="$id" '$1 == id { c++ } END { print c + 0 }'); then
+      INSTR_AWK_ERR=1
+      FOLDER_NOTES="${FOLDER_NOTES}unmatched|${folder}|unknown (could not count bot id ${id} with awk; never written)"$'\n'
+      continue
+    fi
     if [ "$idcount" = 0 ]; then
       FOLDER_NOTES="${FOLDER_NOTES}leftover|${folder}|unknown (leftover folder: bot id ${id} is not in orca bot list; never written)"$'\n'
       continue
@@ -365,9 +412,13 @@ eval_instructions() {
       FOLDER_NOTES="${FOLDER_NOTES}unmatched|${folder}|unknown (another folder also matches role ${name}; never written)"$'\n'
       continue
     fi
-    existing=$(matched_folder "$slug")
+    if ! existing=$(matched_folder "$slug"); then
+      INSTR_AWK_ERR=1
+      FOLDER_NOTES="${FOLDER_NOTES}unmatched|${folder}|unknown (could not read the matched folder list with awk; never written)"$'\n'
+      continue
+    fi
     if [ -n "$existing" ] && [ "$existing" != "$folder" ]; then
-      MATCHED=$(printf '%s\n' "$MATCHED" | awk -F '|' -v r="$slug" '$1 != r { print }')
+      if ! MATCHED=$(printf '%s\n' "$MATCHED" | awk -F '|' -v r="$slug" '$1 != r { print }'); then INSTR_AWK_ERR=1; fi
       AMBIG_ROLES="${AMBIG_ROLES}${slug}"$'\n'
       FOLDER_NOTES="${FOLDER_NOTES}unmatched|${existing}|unknown (multiple folders match role ${name}; never written)"$'\n'
       FOLDER_NOTES="${FOLDER_NOTES}unmatched|${folder}|unknown (multiple folders match role ${name}; never written)"$'\n'
@@ -386,7 +437,10 @@ eval_instructions() {
       INSTR_UNKNOWN="${INSTR_UNKNOWN}${b}|multiple bot folders match this role; nothing written"$'\n'
       continue
     fi
-    folder=$(matched_folder "$slug"); d=$(matched_dir "$slug")
+    if ! folder=$(matched_folder "$slug") || ! d=$(matched_dir "$slug"); then
+      INSTR_AWK_ERR=1
+      continue
+    fi
     if [ -z "$folder" ]; then
       INSTR_NOFOLDER="${INSTR_NOFOLDER}${b}|no bot folder matched by the id in bot.json; nothing written"$'\n'
       continue
@@ -412,24 +466,40 @@ eval_instructions() {
       INSTR_EMPTY="${INSTR_EMPTY}${slug}|${b}|${folder}|${file}|${rendered}"$'\n'
       continue
     fi
-    if cmp -s "$rendered" "$file" || cmp -s <(render_expected "$rendered") "$file"; then
+    if [ "$slug" = "architect" ] && grep -qF '<factory-lead-bot-id>' "$file" 2>/dev/null; then
+      if [ -n "$LEAD_ID" ]; then
+        if cmp -s "$rendered" "$file"; then
+          INSTR_PLACEHOLDER_FILL="${INSTR_PLACEHOLDER_FILL}${slug}|${b}|${folder}|${file}|${rendered}"$'\n'
+        else
+          INSTR_PLACEHOLDER_KEEP="${INSTR_PLACEHOLDER_KEEP}${slug}|${b}|${folder}|${file}|${rendered}"$'\n'
+        fi
+      else
+        INSTR_PLACEHOLDER_NEXT="${INSTR_PLACEHOLDER_NEXT}${slug}|${b}|${folder}|${file}|${rendered}"$'\n'
+      fi
+    elif cmp -s <(render_expected "$rendered") "$file"; then
       INSTR_OK="${INSTR_OK}${slug}|${b}|${folder}|${file}"$'\n'
+    elif [ "$slug" = "architect" ] && [ -z "$LEAD_ID" ]; then
+      is_real_id_architect "$file" "$rendered"; is_real_rc=$?
+      if [ "$is_real_rc" = 0 ]; then
+        INSTR_OK="${INSTR_OK}${slug}|${b}|${folder}|${file}"$'\n'
+      elif [ "$is_real_rc" = 1 ]; then
+        INSTR_CHANGED="${INSTR_CHANGED}${slug}|${b}|${folder}|${file}|${rendered}"$'\n'
+      else
+        INSTR_AWK_ERR=1
+      fi
     else
       INSTR_CHANGED="${INSTR_CHANGED}${slug}|${b}|${folder}|${file}|${rendered}"$'\n'
     fi
   done
-  d=$(matched_dir architect)
-  if [ -n "$d" ] && [ -f "${d}/SOUL.md" ]; then
-    if grep -qF '<factory-lead-bot-id>' "${d}/SOUL.md" 2>/dev/null; then
-      PLACEHOLDER_REMAINS="${PLACEHOLDER_REMAINS}Architect SOUL.md still holds <factory-lead-bot-id>: ${d}/SOUL.md"$'\n'
-    elif printf '%s' "$INSTR_CHANGED" | grep -q '^architect|'; then
-      PLACEHOLDER_REMAINS="${PLACEHOLDER_REMAINS}Architect SOUL.md has changed content that setup did not replace; <factory-lead-bot-id> is left for you: ${d}/SOUL.md"$'\n'
-    fi
-  fi
-  if [ -n "$INSTR_UNKNOWN" ] || [ -n "$AMBIG_ROLES" ] || [ "$INSTR_BAD_JSON" = 1 ]; then
+  if [ "$INSTR_AWK_ERR" = 1 ] || [ -n "$INSTR_UNKNOWN" ] || [ -n "$AMBIG_ROLES" ] || [ "$INSTR_BAD_JSON" = 1 ]; then
     INSTR_STATUS="unknown"; INSTR_NEXT="check the files and Orca bot list, then run setup again"
-  elif [ -n "$INSTR_MISSING" ] || [ -n "$INSTR_EMPTY" ] || [ -n "$INSTR_CHANGED" ] || [ -n "$INSTR_NOFOLDER" ] || [ -n "$INSTR_SYMLINK" ]; then
-    INSTR_STATUS="not done"; INSTR_NEXT="confirm the bot instruction changes (or run setup again), then fix the remaining files"
+  elif [ -n "$INSTR_MISSING" ] || [ -n "$INSTR_EMPTY" ] || [ -n "$INSTR_CHANGED" ] || [ -n "$INSTR_NOFOLDER" ] || [ -n "$INSTR_SYMLINK" ] || [ -n "$INSTR_PLACEHOLDER_FILL" ] || [ -n "$INSTR_PLACEHOLDER_KEEP" ] || [ -n "$INSTR_PLACEHOLDER_NEXT" ]; then
+    INSTR_STATUS="not done"
+    if [ -n "$INSTR_PLACEHOLDER_NEXT" ] && [ -z "$INSTR_MISSING$INSTR_EMPTY$INSTR_CHANGED$INSTR_NOFOLDER$INSTR_SYMLINK$INSTR_PLACEHOLDER_FILL$INSTR_PLACEHOLDER_KEEP" ]; then
+      INSTR_NEXT="make sure exactly one Factory Lead bot exists in Orca, then run setup again to fill <factory-lead-bot-id>"
+    else
+      INSTR_NEXT="confirm the bot instruction changes (or run setup again), then fix the remaining files"
+    fi
   else
     INSTR_STATUS="done"; INSTR_NEXT="none"
   fi
@@ -464,6 +534,21 @@ print_instructions_detail() {
   done <<< "$INSTR_CHANGED"
   while IFS= read -r rec; do
     [ -n "$rec" ] || continue
+    IFS='|' read -r slug role folder file rendered <<< "$rec"
+    echo "   ${role}: SOUL.md still holds <factory-lead-bot-id> and otherwise matches bots-rendered/${slug}/SOUL.md (would fill it after confirmation, with a backup)"
+  done <<< "$INSTR_PLACEHOLDER_FILL"
+  while IFS= read -r rec; do
+    [ -n "$rec" ] || continue
+    IFS='|' read -r slug role folder file rendered <<< "$rec"
+    echo "   ${role}: SOUL.md has other changes and still holds <factory-lead-bot-id> (would replace only the placeholder after confirmation, keeping the rest, with a backup)"
+  done <<< "$INSTR_PLACEHOLDER_KEEP"
+  while IFS= read -r rec; do
+    [ -n "$rec" ] || continue
+    IFS='|' read -r slug role folder file rendered <<< "$rec"
+    echo "   ${role}: <factory-lead-bot-id> remains in SOUL.md; next: make sure exactly one Factory Lead bot exists in Orca, then run setup again"
+  done <<< "$INSTR_PLACEHOLDER_NEXT"
+  while IFS= read -r rec; do
+    [ -n "$rec" ] || continue
     IFS='|' read -r slug role folder file <<< "$rec"
     echo "   ${role}: SOUL.md is a symlink at ${file}; never written"
   done <<< "$INSTR_SYMLINK"
@@ -480,7 +565,8 @@ print_instructions_detail() {
 }
 
 run_step_instructions() {
-  local n_miss n_chg fill_ok=0 rec list slug role folder file rendered bdir timestamp
+  local n_miss n_chg n_phfill n_phkeep fill_ok=0 ok=0 rec list slug role folder file rendered
+  local hidden total view_cmd full_diff
   eval_instructions
   echo "3. Bot instructions: ${INSTR_STATUS}"
   echo "   next: ${INSTR_NEXT}"
@@ -491,8 +577,12 @@ run_step_instructions() {
   print_instructions_detail
   n_miss=$(printf '%s' "${INSTR_MISSING}${INSTR_EMPTY}" | grep -c . || true)
   n_chg=$(printf '%s' "$INSTR_CHANGED" | grep -c . || true)
+  n_phfill=$(printf '%s' "$INSTR_PLACEHOLDER_FILL" | grep -c . || true)
+  n_phkeep=$(printf '%s' "$INSTR_PLACEHOLDER_KEEP" | grep -c . || true)
   if [ "$DRY" = 1 ]; then
     [ "$n_miss" = 0 ] || echo "   dry run: would fill ${n_miss} missing or empty SOUL.md file(s) from bots-rendered/ after confirmation"
+    [ "$n_phfill" = 0 ] || echo "   dry run: would fill <factory-lead-bot-id> in ${n_phfill} Architect SOUL.md file(s) after confirmation, with a backup"
+    [ "$n_phkeep" = 0 ] || echo "   dry run: would replace only <factory-lead-bot-id> in ${n_phkeep} changed Architect SOUL.md file(s) after confirmation, keeping the rest, with a backup"
     [ "$n_chg" = 0 ] || echo "   dry run: would show a diff and ask before replacing ${n_chg} changed SOUL.md file(s); a backup would be made under ${SF}/backups/setup-<timestamp>/<folder>/SOUL.md and --yes never replaces changed instructions"
     return 0
   fi
@@ -521,18 +611,74 @@ run_step_instructions() {
   while IFS= read -r rec; do
     [ -n "$rec" ] || continue
     IFS='|' read -r slug role folder file rendered <<< "$rec"
-    echo "   diff for ${role} (first 40 lines):"
-    diff -u -L "bots-rendered/${slug}/SOUL.md" -L "${HOME}/.orca/bots/${folder}/SOUL.md" <(render_expected "$rendered") "$file" 2>/dev/null | head -n 40 || true
+    ok=0
+    if [ "$YES" = 1 ]; then
+      ok=1
+    elif can_prompt; then
+      if ask_yes_no "   Fill <factory-lead-bot-id> in ${role} SOUL.md with the Factory Lead id? A backup of the old file is kept first."; then ok=1; else echo "   left ${role} unchanged"; fi
+    else
+      echo "   left ${role} unchanged: no terminal for confirmation"
+    fi
+    if [ "$ok" = 1 ]; then
+      if backup_soul "$file" "$folder"; then
+        if write_soul_atomic "$file" "$rendered" fill; then
+          echo "   filled <factory-lead-bot-id> in ${role}: ${file} (backup: ${BACKUP_PATH})"
+        else
+          echo "   could not write ${role}: ${file}" >&2
+        fi
+      else
+        echo "   could not back up ${role}; leaving it unchanged" >&2
+      fi
+    fi
+  done <<< "$INSTR_PLACEHOLDER_FILL"
+  while IFS= read -r rec; do
+    [ -n "$rec" ] || continue
+    IFS='|' read -r slug role folder file rendered <<< "$rec"
+    ok=0
+    if [ "$YES" = 1 ]; then
+      ok=1
+    elif can_prompt; then
+      if ask_yes_no "   Replace only <factory-lead-bot-id> in changed ${role} SOUL.md with the Factory Lead id, keeping the rest? A backup of the old file is kept first."; then ok=1; else echo "   left changed ${role} unchanged"; fi
+    else
+      echo "   left changed ${role} unchanged: no terminal for confirmation"
+    fi
+    if [ "$ok" = 1 ]; then
+      if backup_soul "$file" "$folder"; then
+        if write_soul_atomic "$file" "$rendered" placeholder; then
+          echo "   replaced only <factory-lead-bot-id> in ${role}: ${file} (kept the other content; backup: ${BACKUP_PATH})"
+        else
+          echo "   could not write ${role}: ${file}" >&2
+        fi
+      else
+        echo "   could not back up ${role}; leaving it unchanged" >&2
+      fi
+    fi
+  done <<< "$INSTR_PLACEHOLDER_KEEP"
+  while IFS= read -r rec; do
+    [ -n "$rec" ] || continue
+    IFS='|' read -r slug role folder file rendered <<< "$rec"
+    echo "   diff for ${role} (current to rendered, first 40 lines):"
+    full_diff=$(diff -u -L "${HOME}/.orca/bots/${folder}/SOUL.md" -L "bots-rendered/${slug}/SOUL.md" "$file" <(render_expected "$rendered") 2>/dev/null || true)
+    total=$(printf '%s\n' "$full_diff" | wc -l | tr -d ' ')
+    printf '%s\n' "$full_diff" | head -n 40
+    if [ "$total" -gt 40 ]; then
+      hidden=$((total - 40))
+      if [ -n "$LEAD_ID" ]; then
+        view_cmd="diff -u '${file}' <(sed 's|<factory-lead-bot-id>|${LEAD_ID}|g' '${rendered}')"
+      else
+        view_cmd="diff -u '${file}' '${rendered}'"
+      fi
+      echo "   (${hidden} more diff lines not shown; see all of it with: ${view_cmd})"
+    fi
     if [ "$YES" = 1 ]; then
       echo "   leaving changed ${role} unchanged: --yes never replaces changed bot instructions"
     elif can_prompt; then
-      if ask_yes_no "   Replace changed ${role} SOUL.md with the rendered file? A backup of the old file is kept first."; then
-        if [ -z "$STAMP" ]; then STAMP=$(date -u +%Y%m%dT%H%M%SZ); fi
-        timestamp="$STAMP"
-        bdir="${SF}/backups/setup-${timestamp}/${folder}"
-        if mkdir -p "$bdir" && cp "$file" "${bdir}/SOUL.md"; then
+      if [ "$slug" = "architect" ] && [ -z "$LEAD_ID" ] && ! grep -qF '<factory-lead-bot-id>' "$file" 2>/dev/null && grep -qF '<factory-lead-bot-id>' "$rendered" 2>/dev/null; then
+        echo "   not replacing changed ${role}: it would put <factory-lead-bot-id> over the existing id; set exactly one Factory Lead bot in Orca or update it by hand"
+      elif ask_yes_no "   Replace changed ${role} SOUL.md with the rendered file? A backup of the old file is kept first."; then
+        if backup_soul "$file" "$folder"; then
           if write_soul_atomic "$file" "$rendered" fill; then
-            echo "   replaced ${role}: ${file} (backup: ${bdir}/SOUL.md)"
+            echo "   replaced ${role}: ${file} (backup: ${BACKUP_PATH})"
           else
             echo "   could not write ${role}: ${file}" >&2
           fi
@@ -609,11 +755,26 @@ if [ -n "$BOT_DUP_ALL" ]; then
     LEFT="${LEFT}- duplicate bot name: ${name} (${count} bots)"$'\n'
   done <<< "$BOT_DUP_ALL"
 fi
-if [ -n "$PLACEHOLDER_REMAINS" ]; then
+if [ -n "$INSTR_PLACEHOLDER_FILL" ]; then
   while IFS= read -r rec; do
     [ -n "$rec" ] || continue
-    LEFT="${LEFT}- ${rec}"$'\n'
-  done <<< "$PLACEHOLDER_REMAINS"
+    IFS='|' read -r slug role folder file rendered <<< "$rec"
+    LEFT="${LEFT}- ${role}: <factory-lead-bot-id> remains in ${file}; next: confirm filling it from the Factory Lead id, with a backup, or fill it by hand"$'\n'
+  done <<< "$INSTR_PLACEHOLDER_FILL"
+fi
+if [ -n "$INSTR_PLACEHOLDER_KEEP" ]; then
+  while IFS= read -r rec; do
+    [ -n "$rec" ] || continue
+    IFS='|' read -r slug role folder file rendered <<< "$rec"
+    LEFT="${LEFT}- ${role}: <factory-lead-bot-id> remains in ${file}; next: confirm replacing only the placeholder, with a backup, or fill it by hand"$'\n'
+  done <<< "$INSTR_PLACEHOLDER_KEEP"
+fi
+if [ -n "$INSTR_PLACEHOLDER_NEXT" ]; then
+  while IFS= read -r rec; do
+    [ -n "$rec" ] || continue
+    IFS='|' read -r slug role folder file rendered <<< "$rec"
+    LEFT="${LEFT}- ${role}: <factory-lead-bot-id> remains in ${file}; next: make sure exactly one Factory Lead bot exists in Orca, then run setup again (or fill it by hand)"$'\n'
+  done <<< "$INSTR_PLACEHOLDER_NEXT"
 fi
 if [ -n "$INSTR_SYMLINK" ]; then
   while IFS= read -r rec; do

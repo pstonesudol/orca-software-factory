@@ -236,12 +236,13 @@ ok "rerun rewrites no file (mtime and bytes unchanged)" "cmp -s '$T/rerun.before
 ok "rerun is idempotent (same output and exit code twice)" "[ $rc1 = $rc2 ] && cmp -s '$T/rerun1.out' '$T/rerun2.out'"
 ok "rerun leaves the policy byte-identical and makes only allowed calls" "policy_same && allowed_calls"
 ok "rerun creates no backup" "! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
-# An architect SOUL.md copied literally from bots-rendered with the placeholder is also done and not rewritten.
+# An architect SOUL.md copied literally from bots-rendered with the placeholder is not done when one lead exists.
 new_home rerun-literal; write_all_labels; write_all_bots; all_folders
 tree_stat "$CASEHOME" > "$T/rerun-lit.before"
 rc=$(run_setup "$T/rerun-lit.out" --offline)
 tree_stat "$CASEHOME" > "$T/rerun-lit.after"
-ok "rerun accepts a literal rendered Architect SOUL.md as done without rewriting" "[ $rc = 1 ] && grep -q '^3\\. Bot instructions: done' '$T/rerun-lit.out' && cmp -s '$T/rerun-lit.before' '$T/rerun-lit.after'"
+ok "literal rendered Architect placeholder with one lead is not done without a terminal" "[ $rc = 1 ] && grep -q '^3\\. Bot instructions: not done' '$T/rerun-lit.out' && grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -q -- '- Architect: <factory-lead-bot-id> remains' '$T/rerun-lit.out'"
+ok "literal rendered Architect placeholder without a terminal is not rewritten" "cmp -s '$T/rerun-lit.before' '$T/rerun-lit.after' && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
 
 echo "--- partly finished setup with --yes"
 new_home partial; write_labels ENG agent-ready needs-human idea
@@ -273,6 +274,7 @@ printf 'y\n' > "$T/changed.ans"
 rc=$(run_setup_pty "$T/changed.out" "$T/changed.ans" --offline)
 ok "changed SOUL.md with a terminal yes exits 1 (steps 4 to 6 remain)" "[ $rc = 1 ]"
 ok "changed SOUL.md asks on the terminal and prints the first 40 lines of a unified diff" "grep -q '\\[y/N\\]' '$T/changed.out' && grep -q 'diff for Developer' '$T/changed.out' && grep -q '^--- ' '$T/changed.out' && grep -q '^+++ ' '$T/changed.out' && grep -q '^@@' '$T/changed.out'"
+ok "changed SOUL.md diff goes from current to rendered so plus lines are what will be added" "grep -qxF -- \"+\$(sed -n '1p' '$SFT/bots-rendered/developer/SOUL.md')\" '$T/changed.out' && grep -qxF -- '-my old custom instructions' '$T/changed.out'"
 ok "changed SOUL.md replaces the file with the rendered content" "cmp -s '$CASEHOME/.orca/bots/folder-3/SOUL.md' '$SFT/bots-rendered/developer/SOUL.md'"
 ok "replacing a SOUL.md keeps its file mode and leaves no temporary file" "[ \"\$(file_mode '$CASEHOME/.orca/bots/folder-3/SOUL.md')\" = 640 ] && ! find '$CASEHOME/.orca/bots' -name '.SOUL.md.setup.*' | grep -q ."
 ok "changed SOUL.md writes the old content under backups/setup-<timestamp>/<folder>/SOUL.md" "[ \"\$(find '$SFT/backups' -path '*/setup-*/*/SOUL.md' 2>/dev/null | wc -l | tr -d ' ')\" = 1 ] && grep -rqx 'my old custom instructions' '$SFT/backups'"
@@ -362,12 +364,12 @@ new_home lead0; write_all_labels
 make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[1]}" "${BOT_SPECS[2]}" "${BOT_SPECS[3]}" "${BOT_SPECS[4]}" "${BOT_SPECS[5]}" "${BOT_SPECS[6]}" "${BOT_SPECS[7]}" "${BOT_SPECS[8]}" "${BOT_SPECS[9]}"
 make_folder folder-arch id-arch
 rc=$(run_setup "$T/lead0.out" --yes --offline)
-ok "zero Factory Lead bots leaves the placeholder and reports it remaining" "[ $rc = 1 ] && grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-arch/SOUL.md' && grep -q '<factory-lead-bot-id>' '$T/lead0.out'"
+ok "zero Factory Lead bots leaves the placeholder and reports it remaining with a clear next step" "[ $rc = 1 ] && grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-arch/SOUL.md' && grep -q '<factory-lead-bot-id>' '$T/lead0.out' && grep -q 'exactly one Factory Lead bot exists in Orca' '$T/lead0.out'"
 new_home lead2; write_all_labels
 make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[@]}" "id-lead-2|Factory Lead"
 make_folder folder-arch id-arch
 rc=$(run_setup "$T/lead2.out" --yes --offline)
-ok "two Factory Lead bots leaves the placeholder, reports it remaining and reports the duplicate" "[ $rc = 1 ] && grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-arch/SOUL.md' && grep -q '<factory-lead-bot-id>' '$T/lead2.out' && grep -q 'duplicate bot name.*Factory Lead' '$T/lead2.out'"
+ok "two Factory Lead bots leaves the placeholder, reports it remaining with a clear next step and reports the duplicate" "[ $rc = 1 ] && grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-arch/SOUL.md' && grep -q '<factory-lead-bot-id>' '$T/lead2.out' && grep -q 'exactly one Factory Lead bot exists in Orca' '$T/lead2.out' && grep -q 'duplicate bot name.*Factory Lead' '$T/lead2.out'"
 
 echo "--- leftover folder"
 new_home leftover; write_all_labels; write_all_bots; all_folders id-lead
@@ -427,6 +429,56 @@ rc=$(run_setup "$T/badjson.out" --yes --offline)
 find "$CASEHOME" | sort > "$T/badjson.after"
 ok "invalid and unreadable bot.json make step 3 unknown and name both folders" "[ $rc = 1 ] && grep -q '^3\\. Bot instructions: unknown' '$T/badjson.out' && grep -q 'bot folder folder-3: unknown (bot.json is not valid JSON; never written)' '$T/badjson.out' && grep -q 'bot folder folder-4: unknown (no readable bot.json; never written)' '$T/badjson.out'"
 ok "invalid and unreadable bot.json folders are left untouched, listed remaining and create no backup" "cmp -s '$T/badjson.before' '$T/badjson.after' && grep -qx 'bad json soul' '$CASEHOME/.orca/bots/folder-3/SOUL.md' && grep -qx 'unreadable soul' '$CASEHOME/.orca/bots/folder-4/SOUL.md' && grep -q -- '- bot folder folder-3: unknown' '$T/badjson.out' && grep -q -- '- bot folder folder-4: unknown' '$T/badjson.out' && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
+
+echo "--- architect placeholder fills and keeps other changes"
+new_home phfill; write_all_labels; write_all_bots; all_folders
+rc=$(run_setup "$T/phfill.out" --yes --offline)
+ok "one lead fills the placeholder in the otherwise identical Architect SOUL.md with --yes and a backup" "[ $rc = 1 ] && grep -q 'bot:id-lead' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && ! grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && [ \"\$(find '$SFT/backups' -path '*/setup-*/folder-1/SOUL.md' | wc -l | tr -d ' ')\" = 1 ] && grep -rq '<factory-lead-bot-id>' '$SFT/backups'"
+ok "placeholder fill leaves the other files untouched and writes no other backup" "[ \"\$(find '$SFT/backups' -path '*/setup-*/*/SOUL.md' | wc -l | tr -d ' ')\" = 1 ] && ! ls -d '$SFT'/backups/setup-*/folder-3 >/dev/null 2>&1"
+rc2=$(run_setup "$T/phfill2.out" --offline)
+ok "after the placeholder is filled a rerun shows step 3 done and prompts nothing" "[ $rc2 = 1 ] && grep -q '^3\\. Bot instructions: done' '$T/phfill2.out' && ! grep -q '\\[y/N\\]' '$T/phfill2.out' && [ \"\$(find '$SFT/backups' -path '*/setup-*/*/SOUL.md' | wc -l | tr -d ' ')\" = 1 ]"
+
+new_home phkeep; write_all_labels; write_all_bots; all_folders id-lead
+{ printf 'custom architect preamble\n'; cat "$SFT/bots-rendered/architect/SOUL.md"; } > "$CASEHOME/.orca/bots/folder-1/SOUL.md"
+printf 'y\n' > "$T/phkeep.ans"
+rc=$(run_setup_pty "$T/phkeep.out" "$T/phkeep.ans" --offline)
+ok "changed Architect file with a placeholder is offered placeholder-only replacement and keeps the rest" "[ $rc = 1 ] && grep -q 'bot:id-lead' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -qx 'custom architect preamble' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && ! grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -q 'replaced only <factory-lead-bot-id> in Architect' '$T/phkeep.out'"
+ok "placeholder-only replacement writes a backup of the old file" "grep -rqx 'custom architect preamble' '$SFT/backups' && grep -rq '<factory-lead-bot-id>' '$SFT/backups'"
+
+echo "--- real id in Architect SOUL.md when the Factory Lead id cannot be resolved"
+new_home realid; write_all_labels
+make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[1]}" "${BOT_SPECS[2]}" "${BOT_SPECS[3]}" "${BOT_SPECS[4]}" "${BOT_SPECS[5]}" "${BOT_SPECS[6]}" "${BOT_SPECS[7]}" "${BOT_SPECS[8]}" "${BOT_SPECS[9]}"
+for i in 1 2 3 4 5 6 7 8 9; do
+  make_folder "folder-$i" "${BOT_SPECS[$i]%%|*}"
+  if [ "$i" = 1 ]; then copy_soul "folder-$i" "${ROLE_SLUGS[$i]}" some-real-id; else copy_soul "folder-$i" "${ROLE_SLUGS[$i]}"; fi
+done
+tree_stat "$CASEHOME" > "$T/realid.before"
+rc=$(run_setup "$T/realid.out" --offline)
+tree_stat "$CASEHOME" > "$T/realid.after"
+ok "zero Factory Lead bots accepts an Architect file with a real id in place of the placeholder as done" "[ $rc = 1 ] && grep -q '^3\\. Bot instructions: not done' '$T/realid.out' && grep -q '   Architect: done (SOUL.md matches' '$T/realid.out' && ! grep -q 'Architect: SOUL.md differs' '$T/realid.out' && grep -q 'some-real-id' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && ! grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && cmp -s '$T/realid.before' '$T/realid.after'"
+
+new_home realchange; write_all_labels
+make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[1]}" "${BOT_SPECS[2]}" "${BOT_SPECS[3]}" "${BOT_SPECS[4]}" "${BOT_SPECS[5]}" "${BOT_SPECS[6]}" "${BOT_SPECS[7]}" "${BOT_SPECS[8]}" "${BOT_SPECS[9]}"
+for i in 1 2 3 4 5 6 7 8 9; do
+  make_folder "folder-$i" "${BOT_SPECS[$i]%%|*}"
+  if [ "$i" = 1 ]; then copy_soul "folder-$i" "${ROLE_SLUGS[$i]}" some-real-id; else copy_soul "folder-$i" "${ROLE_SLUGS[$i]}"; fi
+done
+printf 'extra architect change\n' >> "$CASEHOME/.orca/bots/folder-1/SOUL.md"
+printf 'n\n' > "$T/realchange.ans"
+rc=$(run_setup_pty "$T/realchange.out" "$T/realchange.ans" --offline)
+ok "a changed Architect file with a real id is never replaced by a placeholder" "[ $rc = 1 ] && grep -q 'some-real-id' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && ! grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -qx 'extra architect change' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -q 'not replacing changed Architect' '$T/realchange.out' && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
+
+echo "--- diff cut at 40 lines"
+new_home longdiff; write_all_labels; write_all_bots; all_folders id-lead
+i=1; while [ $i -le 60 ]; do printf 'old custom line %s\n' "$i"; i=$((i + 1)); done > "$CASEHOME/.orca/bots/folder-3/SOUL.md"
+printf 'n\n' > "$T/long.ans"
+rc=$(run_setup_pty "$T/long.out" "$T/long.ans" --offline)
+sed "s|<factory-lead-bot-id>|id-lead|g" "$SFT/bots-rendered/developer/SOUL.md" > "$T/dev.rendered"
+total=$(diff -u "$CASEHOME/.orca/bots/folder-3/SOUL.md" "$T/dev.rendered" | wc -l | tr -d ' ')
+hidden=$((total - 40))
+ok "a long diff says how many lines are not shown and gives the command to see it all" "[ $rc = 1 ] && grep -qF \"(${hidden} more diff lines not shown; see all of it with: diff -u\" '$T/long.out' && grep -qF \"sed 's|<factory-lead-bot-id>|id-lead|g'\" '$T/long.out'"
+ok "the long diff notice and command come before the replace question" "n1=\$(grep -n 'more diff lines not shown' '$T/long.out' | cut -d: -f1); n2=\$(grep -n 'Replace changed Developer' '$T/long.out' | cut -d: -f1); [ -n \"\$n1\" ] && [ -n \"\$n2\" ] && [ \"\$n1\" -lt \"\$n2\" ]"
+ok "answering no to a long diff keeps the changed file and makes no backup" "grep -qx 'old custom line 1' '$CASEHOME/.orca/bots/folder-3/SOUL.md' && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
 
 echo "--- ten role names and thirteen label names match setup/doctor.sh"
 doc_labels=$(grep -m1 'for l in ' "$D/setup/doctor.sh" | sed -E 's/.*for l in ([^;]*); do.*/\1/')
