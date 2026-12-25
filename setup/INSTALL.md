@@ -156,8 +156,8 @@ Review `~/.orca/software-factory/prompts/create-automations.sh`, then run its co
 1. From `~/.orca/software-factory/`: `bin/watchdog.sh --dry`, `bin/recover.sh --dry`, `bin/approvals.sh --dry`, `bin/release-holds.sh --dry`, `bin/remediate.sh --dry`.
 2. Run each `precheck-*.sh` and read its exit code (0 work exists, 1 nothing to do, 2 broken). Test with a minimal PATH: `env -i HOME=$HOME PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin ./precheck-intake.sh`.
 3. Make a throwaway ticket whose title starts with `[FACTORY E2E TEST]` and list that prefix in `linear.excludedTitlePrefixes`.
-4. Pick one small, self-contained ticket, set `linear.onlyIssues` to it, set `enabled` to true, and watch it through. The PR will wait for you: add the PR label `merge-approved` or comment exactly `/merge` to let it merge.
-5. Clear `onlyIssues` only after that works. Consider `auto` merge mode much later, if ever.
+4. Pick one small, self-contained ticket, set `linear.onlyIssues` to it, set `enabled` to true, and watch it through. With `merge.allowBotMerge` false the factory reports the pull request as ready and you merge it by hand; the `merge-approved` label or `/merge` comment works only once bot merging is switched on (see [guide/merge.md](../docs/guide/merge.md#merge-mode-choices)).
+5. Clear `onlyIssues` only after that works. Consider `auto` merge mode much later, if ever; `auto` also needs `merge.allowBotMerge` true.
 
 ## 8. If something goes wrong
 
