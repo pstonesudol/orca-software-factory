@@ -53,21 +53,160 @@ version
 EOF
 }
 
-raw_script_paths() {
-  {
-    grep -hvE '^[[:space:]]*#' "$D"/bin/*.sh "$D"/prechecks/*.sh "$D"/setup/*.sh "$D"/automations/*.sh 2>/dev/null || true
-  } \
-    | grep -ohE '\.[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*' \
-    | sed -E 's/^\.//' \
-    | sed -E 's/\.[0-9]+$//' \
-    | sed -E 's/^merge\.approval\.commandByForge\..+$/merge.approval.commandByForge.<forge>/' \
-    | awk -F. 'NR == FNR { roots[$1] = 1; next } { if ($1 in roots) print }' "$T/roots" - \
-    | LC_ALL=C sort -u
+all_script_lines() { # ROOT
+  local root=$1 f
+  for f in "$root"/bin/*.sh "$root"/prechecks/*.sh "$root"/setup/*.sh "$root"/automations/*.sh; do
+    [ -f "$f" ] || continue
+    grep -hvE '^[[:space:]]*#' "$f" 2>/dev/null || true
+  done
 }
 
-script_read_paths() {
-  local raw="$T/script-raw" union="$T/script-union" ign="$T/script-ignore"
-  raw_script_paths > "$raw"
+dot_paths_from_text() {
+  grep -ohE '\.[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*' \
+    | sed -E 's/^\.//; s/\.[0-9]+$//' || true
+}
+
+map_repo_placeholder() {
+  sed -E 's/^repositories\.__project__\./repositories.<project>./; s/^repositories\.__project__$/repositories.<project>/'
+}
+
+normalise_repo_brackets() {
+  sed -E 's/\.repositories\[[^][]+\]/.repositories.__project__/g'
+}
+
+# generic_script_paths ROOT: every dotted path whose first segment is a root of the example policy,
+# after rewriting .repositories[$p].x (and .repositories[.repository].x) to repositories.<project>.x.
+generic_script_paths() { # ROOT
+  all_script_lines "$1" \
+    | normalise_repo_brackets \
+    | dot_paths_from_text \
+    | sed -E 's/^merge\.approval\.commandByForge\..+$/merge.approval.commandByForge.<forge>/' \
+    | awk -F. 'NR == FNR { roots[$1] = 1; next } { if ($1 in roots) print }' "$T/roots" - \
+    | map_repo_placeholder \
+    | LC_ALL=C sort -u || true
+}
+
+helper_args() { # ROOT HELPER_NAME
+  local name=$2
+  all_script_lines "$1" \
+    | grep -hoE "(^|[^A-Za-z0-9_])${name}[[:space:]]+'[^']*'" \
+    | sed -E "s/^.*${name}[[:space:]]+'//; s/'\$//" || true
+  all_script_lines "$1" \
+    | grep -hoE "(^|[^A-Za-z0-9_])${name}[[:space:]]+\"[^\"]*\"" \
+    | sed -E "s/^.*${name}[[:space:]]+\"//; s/\"\$//" || true
+}
+
+# policy '...' helper (bin/lib.sh): its argument is a jq filter rooted at the policy file.
+policy_helper_paths() { # ROOT
+  {
+    helper_args "$1" policy \
+      | sed -E 's/"[^"]*"//g' \
+      | normalise_repo_brackets \
+      | dot_paths_from_text \
+      | map_repo_placeholder
+  } | LC_ALL=C sort -u || true
+}
+
+# repo_value '...' (bin/projects.sh) and field '...' (setup/doctor.sh): their argument is a jq
+# filter rooted at one repository object; $policy.x inside it still reads the global policy.
+repo_helper_paths() { # ROOT
+  local raw="$T/repo-helper-args.tmp" clean="$T/repo-helper-clean.tmp"
+  {
+    helper_args "$1" repo_value
+    helper_args "$1" field
+  } > "$raw"
+  sed -E 's/"[^"]*"//g' "$raw" > "$clean"
+  {
+    grep -ohE '\$(policy|pol)\.[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*' "$clean" 2>/dev/null \
+      | sed -E 's/^\$(policy|pol)\.//'
+    sed -E 's/\$(policy|pol)\.[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*//g' "$clean" \
+      | normalise_repo_brackets \
+      | dot_paths_from_text \
+      | sed -E 's/^/repositories.<project>./'
+  } | LC_ALL=C sort -u || true
+}
+
+# Direct $policy.x and $pol.x references in jq filters, including new top-level sections.
+policy_var_paths() { # ROOT
+  all_script_lines "$1" \
+    | grep -ohE '\$(policy|pol)\.[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*' \
+    | sed -E 's/^\$(policy|pol)\.//' \
+    | LC_ALL=C sort -u || true
+}
+
+# jq filters whose input is the policy ($POL, $P, $POLICY, $POLICY_FILE, intake-policy.json or
+# --argjson policy): take the leading path so a new top-level section read that way is caught.
+jq_policy_paths() { # ROOT
+  local root=$1 f
+  for f in "$root"/bin/*.sh "$root"/prechecks/*.sh "$root"/setup/*.sh "$root"/automations/*.sh; do
+    [ -f "$f" ] || continue
+    grep -hvE '^[[:space:]]*#' "$f" 2>/dev/null | awk '
+      { src = src $0 "\n" }
+      END {
+        n = length(src); i = 1; cmd = ""; last = ""
+        while (i <= n) {
+          c = substr(src, i, 1)
+          if (c == "#" && (last == "" || last ~ /[ \t\n;|&(]/)) {
+            j = index(substr(src, i), "\n")
+            if (j == 0) { i = n + 1 } else { i = i + j - 1 }
+            last = "\n"; cmd = ""
+            continue
+          }
+          if (c == "\\" && substr(src, i + 1, 1) == "\n") {
+            cmd = cmd " "; i += 2; last = " "
+            continue
+          }
+          if (c == "\n" || c == ";" || c == "|") {
+            cmd = ""; last = c; i++
+            continue
+          }
+          if (c == "\047" || c == "\"") {
+            q = c; pre = cmd; tok = ""; i++
+            while (i <= n) {
+              d = substr(src, i, 1)
+              if (q == "\"" && d == "\\") {
+                tok = tok d substr(src, i + 1, 1); i += 2; continue
+              }
+              if (d == q) { i++; break }
+              tok = tok d; i++
+            }
+            rest = substr(src, i)
+            p = index(rest, "\n"); s = index(rest, ";")
+            if (p == 0) p = length(rest) + 1
+            if (s == 0) s = length(rest) + 1
+            if (s < p) p = s
+            suf = substr(rest, 1, p - 1)
+            if (pre ~ /(^|[^A-Za-z0-9_])jq[[:space:]]/ && (suf ~ /"\$(POL|P|POLICY|POLICY_FILE)"/ || suf ~ /intake-policy\.json/ || pre ~ /--argjson[[:space:]]+policy/ || pre ~ /--slurpfile[[:space:]]+policy/)) {
+              s2 = tok
+              while (substr(s2, 1, 1) ~ /[ \t\n(]/) s2 = substr(s2, 2)
+              if (s2 ~ /^\.[A-Za-z_]/ && match(s2, /^\.[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*/)) {
+                print substr(s2, RSTART + 1, RLENGTH - 1)
+              }
+            }
+            cmd = ""; last = q
+            continue
+          }
+          cmd = cmd c; last = c; i++
+        }
+      }
+    ' || true
+  done | LC_ALL=C sort -u || true
+}
+
+raw_script_paths() { # [ROOT]
+  local root=${1:-$D}
+  {
+    generic_script_paths "$root"
+    policy_helper_paths "$root"
+    repo_helper_paths "$root"
+    policy_var_paths "$root"
+    jq_policy_paths "$root"
+  } | LC_ALL=C sort -u || true
+}
+
+script_read_paths() { # [ROOT]
+  local root=${1:-$D} raw="$T/script-raw" union="$T/script-union" ign="$T/script-ignore"
+  raw_script_paths "$root" > "$raw"
   {
     policy_key_paths "$D/policy/intake-policy.example.json"
     optional_setting_paths
@@ -155,6 +294,35 @@ stages.skip|repositories.<project>.stages.skip|-
 overlap.enabled|repositories.<project>.overlap.enabled|-
 merge.approval.command|repositories.<project>.approval.command|merge.approval.commandByForge.<forge>
 linear.teams[0]|repositories.<project>.team|-
+EOF
+}
+
+# Rows where the example value and the absent-key fallback differ, or where a script has no
+# fallback at all, must name both sides in their Default cell (lowercase tokens to find).
+default_expectations() {
+  cat <<'EOF'
+merge.mode|onapproval|auto
+limits.maxConcurrentImplementations|3|5
+linear.excludedTitlePrefixes|[]|throwaway
+repositories.<project>.allowBotMerge|false|merge.allowbotmerge
+repositories.<project>.baseBranch|main|no script fallback
+forbiddenProviders|[]|providers or harnesses
+linear.workspace|empty|linear-workspace-slug
+linear.excludedProjects|[]|project the factory must never touch
+repositories.<project>.path|no script fallback|repo-checkout
+repositories.<project>.github|no script fallback|github-owner
+repositories.<project>.slug|derived|project-slug
+repositories.<project>.team|linear.teams[0]|<team>
+repositories.<project>.checksRe|empty|<checks_re>
+repositories.<project>.requiredCheckCount|merge.requiredcheckcount|2
+repositories.<project>.stages.skip|stages.skip|[]
+repositories.<project>.mergeMode|merge.mode|auto
+repositories.<project>.prScreenshots|prscreenshots|off
+repositories.<project>.reviewWait|merge.reviewwait|unset
+repositories.<project>.overlap.enabled|overlap.enabled|true
+repositories.<project>.approval.command|commandbyforge|forge default
+scoring.families.<family>|built-in|placeholder map
+scoring.judgeFor.<family>|built-in|placeholder map
 EOF
 }
 
@@ -286,6 +454,28 @@ default_cell_problems() { # PAGE KEY EXPECTED
   if [ "$norm" != "$want" ]; then
     printf '%s: default is %s, expected %s\n' "$key" "$def" "$want"
   fi
+  return 0
+}
+
+default_pattern_problems() { # PAGE
+  local page=$1 rowsfile="$T/default-rows.tmp" key t1 t2 t3 token count def norm
+  rows "$page" > "$rowsfile"
+  while IFS='|' read -r key t1 t2 t3; do
+    [ -n "$key" ] || continue
+    count=$(awk -F'\t' -v k="$key" '$1 == k { n++ } END { print n + 0 }' "$rowsfile")
+    if [ "$count" != 1 ]; then
+      printf '%s: %s rows\n' "$key" "$count"
+      continue
+    fi
+    def=$(awk -F'\t' -v k="$key" '$1 == k { print $3; exit }' "$rowsfile")
+    norm=$(printf '%s' "$def" | tr '[:upper:]' '[:lower:]')
+    for token in "$t1" "$t2" "$t3"; do
+      [ -n "$token" ] || continue
+      if ! printf '%s' "$norm" | grep -Fq -- "$token"; then
+        printf '%s: Default does not name %s: %s\n' "$key" "$token" "$def"
+      fi
+    done
+  done < <(default_expectations)
   return 0
 }
 
@@ -715,6 +905,26 @@ fixture_mutate_missing_link() { # ROOT
   mv "$root/README.md.tmp" "$root/README.md"
 }
 
+drift_form_fixture() { # NAME SCRIPT EXPECTED
+  local name=$1 body=$2 expected=$3
+  local root="$T/form-$name" req="$T/form-$name.req" got rep
+  mkdir -p "$root/bin"
+  printf '%s\n' "$body" > "$root/bin/fake.sh"
+  got=$(raw_script_paths "$root")
+  if printf '%s\n' "$got" | grep -Fqx -- "$expected"; then
+    echo "PASS  the drift gate extracts $expected from $name"; pass=$((pass+1))
+  else
+    echo "FAIL  the drift gate extracts $expected from $name"; fail=$((fail+1))
+  fi
+  printf '%s\n' "$expected" > "$req"
+  rep=$(required_row_problems "$T/good/docs/POLICY.md" "$req")
+  if printf '%s\n' "$rep" | grep -Fq -- "$expected: 0 rows"; then
+    echo "PASS  a missing row for $expected from $name is reported"; pass=$((pass+1))
+  else
+    echo "FAIL  a missing row for $expected from $name is reported"; fail=$((fail+1))
+  fi
+}
+
 echo "--- synthetic fixtures"
 required_key_paths > "$T/required-paths"
 fixture_docs "$T/good" "$T/required-paths"
@@ -722,6 +932,14 @@ fixture_docs "$T/good" "$T/required-paths"
 out="$(fixture_check_problems "$T/good" "$T/good/docs/POLICY.md" "$T/required-paths")"
 ok "the generated good fixture passes every check" '[ -z "$out" ]'
 [ -z "$out" ] || printf '%s\n' "$out"
+
+drift_form_fixture repo_value "X=\$(repo_value '.brandNewKey')" "repositories.<project>.brandNewKey"
+drift_form_fixture repo_bracket "jq -r '.repositories[\$p].otherNewKey' \"\$POL\"" "repositories.<project>.otherNewKey"
+drift_form_fixture policy_new_section "v=\$(policy '.newSection.foo')" "newSection.foo"
+drift_form_fixture limits_new_limit "jq -r '.limits.newLimit' \"\$POL\"" "limits.newLimit"
+drift_form_fixture jq_new_section "jq -r '.newSection.bar' \"\$POL\"" "newSection.bar"
+drift_form_fixture field_helper "field '.brandNewField'" "repositories.<project>.brandNewField"
+drift_form_fixture policy_var_new_section "jq -r '\$policy.anotherSection.baz' \"\$POL\"" "anotherSection.baz"
 
 clone_good removed-key
 fixture_mutate_remove_key "$T/removed-key/docs/POLICY.md"
@@ -793,6 +1011,10 @@ ok "the enabled row shows false as the default" '[ -z "$out" ]'
 
 out="$(default_cell_problems "$P" merge.allowBotMerge false)"
 ok "the merge.allowBotMerge row shows false as the default" '[ -z "$out" ]'
+[ -z "$out" ] || printf '%s\n' "$out"
+
+out="$(default_pattern_problems "$P")"
+ok "the Default cells name both the example value and the fallback where they differ, and say when there is no fallback" '[ -z "$out" ]'
 [ -z "$out" ] || printf '%s\n' "$out"
 
 while IFS= read -r key; do
