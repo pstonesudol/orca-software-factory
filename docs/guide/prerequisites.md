@@ -17,9 +17,8 @@ Nothing below acts on real tickets until step 9.
    Copy each rendered `SOUL.md` into its bot folder under `~/.orca/bots/`; the only installer placeholder left is `<factory-lead-bot-id>` in the Architect SOUL.md unless `FACTORY_LEAD_BOT_ID` was set at install time.
 6. Set each bot's agent and model with the commands in [guide/bot-setup.md](bot-setup.md).
 7. Create the automations from `prompts/` (see `prompts/create-automations.sh`).
-8. Create a throwaway ticket whose title starts with `[FACTORY E2E TEST]`, unassigned, with `agent-ready`.
-   List the prefix in `linear.excludedTitlePrefixes` so intake never claims it.
-   Dry run every script with `--dry` (`watchdog.sh`, `recover.sh`, `approvals.sh`, `release-holds.sh`, `remediate.sh`), run the prechecks and read their exit codes.
-9. Put the ticket in `linear.onlyIssues`, set `enabled` to true, claim it by hand, and drive one full ticket with `merge.mode` onApproval while you watch.
+8. Create a throwaway ticket whose title starts with `[FACTORY E2E TEST]` for the dry runs, and list that prefix in `linear.excludedTitlePrefixes` so intake never claims it.
+   From `~/.orca/software-factory/`, dry run `bin/watchdog.sh --dry`, `bin/recover.sh --dry`, `bin/approvals.sh --dry`, `bin/release-holds.sh --dry` and `bin/remediate.sh --dry`, run each `precheck-*.sh` and read its exit code (0 work exists, 1 nothing to do, 2 broken); see [setup/INSTALL.md section 7](../../setup/INSTALL.md#7-dry-runs-then-one-ticket) for the minimal-PATH example.
+9. Pick a separate small, self-contained ticket, put it in `linear.onlyIssues`, set `enabled` to true, and watch one full ticket with `merge.mode` onApproval as in [setup/INSTALL.md section 7](../../setup/INSTALL.md#7-dry-runs-then-one-ticket); the PR waits for you to add the `merge-approved` label or comment exactly `/merge`.
    Fix the playbook, not the ticket, when something stops it.
    Then clear `onlyIssues`, and only after that consider `auto`.
