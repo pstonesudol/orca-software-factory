@@ -47,8 +47,9 @@ Stop and ask the owner if the precheck exits 2, if the ticket needs a label or p
 
 ### A ticket has been in one step for hours
 
-**Confirm:** Run `bin/claimctl.sh show <KEY>` to read the stage, `stageStartedAt`, `onHold`, `attempts` and `dispatchId`, and run `bin/watchdog.sh --dry` to see what the watchdog would do.
+**Confirm:** Run `bin/claimctl.sh show <KEY>` to read the stage, `stageStartedAt`, `onHold`, `attempts`, `dispatchId` and `startInProgress`, and run `bin/watchdog.sh --dry` to see what the watchdog would do.
 **Fix:** First find out why it is waiting from the Confirm commands, then wait for the health sweep to act, and do not run `bin/watchdog.sh` or `bin/recover.sh` by hand.
+A claim showing `startInProgress` is parked because a worker start was killed before its dispatch was recorded and Orca could not be read to check for a live worker; it starts no second worker while Orca cannot be read, and its stage timeout hands it to the owner as `needs-human`.
 These waits are not stalls: stage `awaiting-approval` does not time out, an `onHold` claim with `overlapPr`, `overlapIssue` or `blockerIssue` waits for its blocker and is released by `bin/release-holds.sh`, and pending CI time does not count toward `limits.stageTimeoutMinutes` up to `limits.ciWaitMaxMinutes`.
 An `onHold` claim with none of those three fields is parked on an owner decision, so wait for the owner.
 **Stop and ask:** Stop and ask the owner before running `bin/watchdog.sh` or `bin/recover.sh` by hand: they act across all projects even with the master switch off and can stop a worker, release the claim, add `needs-human`, move the Linear ticket and relaunch paid workers, and a relaunch started from a terminal has no chat to receive its `worker_done`.
