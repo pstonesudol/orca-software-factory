@@ -20,10 +20,10 @@ group "Main path" {
   ov -> s2
   s2 -> revA
   revA -> revB [invisible]
-  s2 -> revB [from: right, to: right]
-  revA -> s4
-  revB -> s4
-  s4 -> fl [from: left, to: left]
+  s2 -> revB [from: bottom, to: right]
+  revA -> s4 [from: right, to: top]
+  revB -> s4 [from: bottom, to: top]
+  s4 -> fl [from: left, to: top]
   s4 -> gh
   gh -> ap
 }
