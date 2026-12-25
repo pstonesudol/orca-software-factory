@@ -130,7 +130,7 @@ check_shape() { # LABEL FILE
   local L=$1 F=$2
   okj "$L: valid JSON object with the exact ten top-level keys" 'type == "object" and keys == ["claims","factory","generatedAt","limits","ownerQueue","recent","repositories","schemaVersion","sources","sweeps"]' "$F"
   okj "$L: schemaVersion is 1" '.schemaVersion == 1' "$F"
-  okj "$L: factory keys match documented set" '(.factory | type == "object" and keys == ["enabled","templateCommit"])' "$F"
+  okj "$L: factory keys match documented set" '(.factory | type == "object" and keys == ["enabled","intakePause","templateCommit"])' "$F"
   okj "$L: limits keys match documented set" '(.limits | type == "object" and keys == ["ciWaitMaxMinutes","held","maxAttempts","maxHeld","slots","slotsUsed","stageTimeoutMinutes"])' "$F"
   okj "$L: repository rows match documented keys" '(.repositories == null) or (.repositories | type == "array" and all(.[]; type == "object" and keys == ["forge","mergeMode","name","slug","url"]))' "$F"
   okj "$L: claim rows match documented keys" '(.claims == null) or (.claims | type == "array" and all(.[]; type == "object" and keys == ["attempts","blockedBy","issue","issueUrl","kind","lastProgressAt","needsOwner","ownerAction","pr","repository","review","skipped","stage","stageStartedAt","startedAt","status","statusReason","timeoutAt","title","waitingSince","worker","workspace"]))' "$F"
@@ -790,6 +790,40 @@ ok "lookup cap fixture exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log
 ok "lookup cap issues at most 40 worker-show calls" "[ \"\$(grep -c '^orca orchestration worker-show --dispatch ' '$STUB_LOG')\" = 40 ]"
 okj "lookup cap: 40 claims live true and 20 keep live null with all 60 present" '(.claims | length) == 60 and ([.claims[] | select(.worker.live == true)] | length) == 40 and ([.claims[] | select(.worker.live == null)] | length) == 20' "$T/log/out"
 okj "lookup cap: orca source stays ok" '.sources | map(select(.name == "orca")) | .[0].state == "ok"' "$T/log/out"
+
+echo "--- 27. factory.intakePause"
+new_fx
+mkdir -p "$FX/state"
+run_sf "$FX"
+ok "no pause file exits 0" "[ $RC = 0 ]"
+okj "no pause file gives intakePause null" '.factory.intakePause == null' "$T/log/out"
+
+SET_AT=$(ago 5)
+EXPIRES_AT=$(iso_at $((NOW_EPOCH + 60 * 60)))
+jq -nc --arg s "$SET_AT" --arg e "$EXPIRES_AT" '{owner:"owner",reason:"owner paused new work",setAt:$s,expiresAt:$e}' > "$FX/state/intake-pause.json"
+run_sf "$FX"
+ok "live pause exits 0" "[ $RC = 0 ]"
+check_shape "live pause" "$T/log/out"
+okj "live pause gives intakePause with owner, reason, setAt and expiresAt" "(.factory.intakePause == {owner:\"owner\",reason:\"owner paused new work\",setAt:\"$SET_AT\",expiresAt:\"$EXPIRES_AT\"})" "$T/log/out"
+
+jq -nc --arg s "$(ago 120)" --arg e "$(ago 10)" '{owner:"owner",reason:"expired pause",setAt:$s,expiresAt:$e}' > "$FX/state/intake-pause.json"
+cp "$FX/state/intake-pause.json" "$T/pause-expired.before"
+run_sf "$FX"
+okj "expired pause reads as null" '.factory.intakePause == null' "$T/log/out"
+ok "expired pause exits 0 and leaves the file in place" "[ $RC = 0 ] && cmp -s '$T/pause-expired.before' '$FX/state/intake-pause.json'"
+
+printf '{ not json\n' > "$FX/state/intake-pause.json"
+cp "$FX/state/intake-pause.json" "$T/pause-corrupt.before"
+run_sf "$FX"
+okj "corrupt pause reads null and factory-files stays ok" '.factory.intakePause == null and .sources[0].state == "ok" and .sources[0].message == null' "$T/log/out"
+ok "corrupt pause exits 0 and leaves the file untouched" "[ $RC = 0 ] && cmp -s '$T/pause-corrupt.before' '$FX/state/intake-pause.json'"
+
+LONG_OWNER=$(printf 'own\ter'; printf 'o%.0s' $(seq 1 300))
+LONG_REASON=$(printf 'a\tb\nc'; printf 'x%.0s' $(seq 1 300); printf '/Users/alice/private')
+jq -nc --arg o "$LONG_OWNER" --arg r "$LONG_REASON" --arg s "$(ago 2)" --arg e "$(iso_at $((NOW_EPOCH + 600)))" '{owner:$o,reason:$r,setAt:$s,expiresAt:$e}' > "$FX/state/intake-pause.json"
+run_sf "$FX"
+okj "owner and reason are cleaned and capped at 200 characters" "(.factory.intakePause.owner | length == 200) and (.factory.intakePause.owner | startswith(\"own er\")) and (.factory.intakePause.owner | test(\"[[:cntrl:]]\") | not) and (.factory.intakePause.reason | length == 200) and (.factory.intakePause.reason | startswith(\"a b c\")) and (.factory.intakePause.reason | test(\"[[:cntrl:]]\") | not)" "$T/log/out"
+ok "pause reason output carries no /Users/ or HOME path" "! grep -Fq '/Users/' '$T/log/out' && ! grep -Fq '$HOME' '$T/log/out'"
 
 echo
 echo "RESULT: $pass passed, $fail failed"

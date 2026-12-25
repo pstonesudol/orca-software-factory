@@ -79,12 +79,26 @@ Each row names the field, its JSON type, its meaning, the mode that fills it, an
 
 ### `factory`
 
-Origin: `intake-policy.json` and the install manifest.
+Origin: `intake-policy.json`, the install manifest and `state/intake-pause.json`.
 
 | Field | Type | Meaning | Mode | Null meaning |
 | -- | -- | -- | -- | -- |
 | `enabled` | boolean or null | Policy `enabled` master switch | both | Policy unreadable or value missing or invalid |
+| `intakePause` | object or null | Live pause of new work, with `owner`, `reason`, `setAt` and `expiresAt` | both | No live pause, or the pause file is missing, invalid or unreadable |
 | `templateCommit` | string or null | Commit of the installed factory template | both | No install manifest or commit unknown |
+
+### `factory.intakePause`
+
+Origin: `state/intake-pause.json`, written by `bin/intake-pause.sh` and the owner commands `bin/owner-pause.sh start 1|4|12` and `bin/owner-pause.sh stop`.
+
+`intakePause` is additive under version 1. It is `null` when there is no live pause, or when the pause file is missing, invalid or unreadable. The command reads the pause file read-only: it never takes the pause lock and never clears an expired pause, so an expired pause file stays in place for `bin/intake-pause.sh` to clear on its next read and reads as `null` here. A consumer shows `owner` and `reason` as plain text with a length limit and must not render them as markup.
+
+| Field | Type | Meaning | Mode | Null meaning |
+| -- | -- | -- | -- | -- |
+| `owner` | string | Pause owner from `owner`, control characters replaced by a space and capped at 200 characters | both | Never null when `intakePause` is an object |
+| `reason` | string or null | Pause reason from `reason`, control characters replaced by a space and capped at 200 characters | both | Missing, non-string or empty after cleaning |
+| `setAt` | string time or null | When the pause was set, from `setAt` | both | Missing or malformed |
+| `expiresAt` | string time | When the pause ends, from `expiresAt`, strictly after `generatedAt` | both | Never null when `intakePause` is an object |
 
 ### `limits`
 
@@ -418,5 +432,5 @@ All example files are complete outputs of the documented shape. All data in them
 | [on-hold.json](status-examples/on-hold.json) | On hold: one claim needing an owner decision, one waiting on other work because of a file overlap, and one waiting on other work because of a blocker ticket dependency |
 | [awaiting-approval.json](status-examples/awaiting-approval.json) | Waiting for approval: a green reviewed pull request in `awaiting-approval` on an `onApproval` repository, and a second one on an `auto` repository where a per-ticket label forced approval |
 | [gave-up.json](status-examples/gave-up.json) | Gave up: a released claim whose open ticket carries `needs-human` |
-| [nothing-active.json](status-examples/nothing-active.json) | Nothing active: `claims: []` with every source `ok` |
+| [nothing-active.json](status-examples/nothing-active.json) | Nothing active: `claims: []` with every source `ok` and a live owner pause in `factory.intakePause` |
 | [failed-source.json](status-examples/failed-source.json) | Failed source: a failed Linear source with claims present and their `title` and `issueUrl` null |
