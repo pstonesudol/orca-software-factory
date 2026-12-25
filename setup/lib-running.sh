@@ -6,9 +6,11 @@
 # live worker: a current dispatchId not recorded stopped whose worker-show state is not settled, or
 # any pending staleDispatchIds or staleDispatchId entry whose worker is not settled. A finished
 # worker does not block, but an unreadable or unknown worker state counts as live so the scan fails
-# closed. Lock directories use lock.sh show when installed so stale locks do not block; directory
-# existence is only the fallback for an install without lock.sh. Legacy literal pr-N directories use
-# the same 90 minute owner age and 10 second ownerless grace as lock.sh show.
+# closed. Lock directories use lock.sh show-dir when installed so each on-disk name is judged
+# directly without selecting a project and stale locks do not block; directory existence is only the
+# fallback for an install without lock.sh. Any lock.sh exit other than 0 held or 1 not held counts as
+# held, because an unreadable lock state must refuse rather than look free. Legacy literal pr-N
+# directories use the same 90 minute owner age and 10 second ownerless grace as lock.sh show.
 
 _scan_iso_to_epoch() { # ISO -> epoch
   date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$1" +%s 2>/dev/null && return 0
@@ -44,12 +46,36 @@ _scan_literal_pr_held() { # DIR: lock.sh show rules for a legacy literal pr-<N> 
   [ $(( now - m )) -lt 10 ]
 }
 
+_scan_lock_show() { # TARGET NAME [MAX_AGE_MIN]: 0 held or unreadable, 1 only when lock.sh says not held
+  local target=$1 name=$2 max=${3:-} out rc=0
+  if [ -n "$max" ]; then
+    out=$(FACTORY_SF="$target" "$target/bin/lock.sh" show-dir "$name" "$max" 2>/dev/null) || rc=$?
+  else
+    out=$(FACTORY_SF="$target" "$target/bin/lock.sh" show-dir "$name" 2>/dev/null) || rc=$?
+  fi
+  # An older installed lock.sh does not know show-dir and exits 0 with no output. A literal ./NAME path
+  # makes show use the on-disk directory directly without selecting a project on both old and new lock.sh.
+  if [ "$rc" = 0 ] && [ -z "$out" ]; then
+    rc=0
+    if [ -n "$max" ]; then
+      out=$(FACTORY_SF="$target" "$target/bin/lock.sh" show "./$name" "$max" 2>/dev/null) || rc=$?
+    else
+      out=$(FACTORY_SF="$target" "$target/bin/lock.sh" show "./$name" 2>/dev/null) || rc=$?
+    fi
+  fi
+  case "$rc" in
+    0) return 0;;
+    1) return 1;;
+    *) return 0;;
+  esac
+}
+
 _scan_lock_held() { # TARGET NAME [DIR]
   local target=$1 name=$2 dir=${3:-}
   if [ -x "$target/bin/lock.sh" ]; then
     if [ "$name" = capacity ]; then
-      if FACTORY_SF="$target" "$target/bin/lock.sh" show "$name" 5 >/dev/null 2>&1; then return 0; fi
-    elif FACTORY_SF="$target" "$target/bin/lock.sh" show "$name" >/dev/null 2>&1; then
+      if _scan_lock_show "$target" "$name" 5; then return 0; fi
+    elif _scan_lock_show "$target" "$name"; then
       return 0
     fi
     if [ -n "$dir" ] && [[ "$name" =~ ^pr-[0-9]+$ ]]; then

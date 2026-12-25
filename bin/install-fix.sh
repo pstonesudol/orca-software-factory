@@ -96,6 +96,32 @@ fi
 trap cleanup EXIT
 
 # ---- 1. Safety gate: no active claim, no merge, e2e or per-PR lock ----
+# lock_show_on_disk NAME [MAX_AGE_MIN]: ask the target lock.sh about the on-disk lock directory NAME
+# itself, with no project selected. Sets LOCK_SHOW_OWNER. Returns 0 when held or the state cannot be
+# read, and 1 only when lock.sh reports the documented not-held exit 1.
+lock_show_on_disk() { # NAME [MAX_AGE_MIN]
+  local name=$1 max=${2:-} rc=0
+  LOCK_SHOW_OWNER=""
+  if [ -n "$max" ]; then
+    LOCK_SHOW_OWNER=$(FACTORY_SF="$TARGET" "$TARGET/bin/lock.sh" show-dir "$name" "$max" 2>/dev/null) || rc=$?
+  else
+    LOCK_SHOW_OWNER=$(FACTORY_SF="$TARGET" "$TARGET/bin/lock.sh" show-dir "$name" 2>/dev/null) || rc=$?
+  fi
+  # An older installed lock.sh does not know show-dir and exits 0 with no output. A literal ./NAME path
+  # makes show use the on-disk directory directly without selecting a project on both old and new lock.sh.
+  if [ "$rc" = 0 ] && [ -z "$LOCK_SHOW_OWNER" ]; then
+    rc=0
+    if [ -n "$max" ]; then
+      LOCK_SHOW_OWNER=$(FACTORY_SF="$TARGET" "$TARGET/bin/lock.sh" show "./$name" "$max" 2>/dev/null) || rc=$?
+    else
+      LOCK_SHOW_OWNER=$(FACTORY_SF="$TARGET" "$TARGET/bin/lock.sh" show "./$name" 2>/dev/null) || rc=$?
+    fi
+  fi
+  case "$rc" in
+    1) return 1;;
+    *) return 0;;
+  esac
+}
 safety_problem() {
   local active owner d name
   active=$("$TARGET/bin/claimctl.sh" active all 2>/dev/null) || { echo "could not read active claims from $TARGET/bin/claimctl.sh"; return 0; }
@@ -105,8 +131,8 @@ safety_problem() {
     return 0
   fi
   if [ -x "$TARGET/bin/lock.sh" ]; then
-    if owner=$(FACTORY_SF="$TARGET" "$TARGET/bin/lock.sh" show e2e 2>/dev/null); then
-      echo "lock e2e is held by ${owner:-unknown}"
+    if lock_show_on_disk e2e; then
+      echo "lock e2e is held by ${LOCK_SHOW_OWNER:-unknown}"
       return 0
     fi
   elif [ -d "$TARGET/state/locks/e2e" ]; then
@@ -118,8 +144,8 @@ safety_problem() {
     [ -d "$d" ] || continue
     name=${d##*/}
     if [ -x "$TARGET/bin/lock.sh" ]; then
-      if owner=$(FACTORY_SF="$TARGET" "$TARGET/bin/lock.sh" show "$name" 2>/dev/null); then
-        echo "lock $name is held by ${owner:-unknown}"
+      if lock_show_on_disk "$name"; then
+        echo "lock $name is held by ${LOCK_SHOW_OWNER:-unknown}"
         return 0
       fi
     elif [ -d "$d" ]; then
@@ -136,8 +162,8 @@ safety_problem() {
       return 0
     fi
     if [ -x "$TARGET/bin/lock.sh" ]; then
-      if owner=$(FACTORY_SF="$TARGET" "$TARGET/bin/lock.sh" show "$name" 2>/dev/null); then
-        echo "lock $name is held by ${owner:-unknown}"
+      if lock_show_on_disk "$name"; then
+        echo "lock $name is held by ${LOCK_SHOW_OWNER:-unknown}"
         return 0
       fi
     elif [ -d "$d" ]; then

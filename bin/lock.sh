@@ -3,6 +3,7 @@
 # lock.sh release NAME [OWNER]   with OWNER, only release when owner.json still names OWNER
 # lock.sh refresh NAME OWNER   update the lock's since time when OWNER still holds it, exit 0 refreshed, 1 otherwise
 # lock.sh show NAME [MAX_AGE_MIN]   print owner, exit 0 if held and not stale, 1 otherwise
+# lock.sh show-dir NAME [MAX_AGE_MIN]   judge the on-disk lock directory state/locks/NAME itself, with no project needed
 # lock.sh with NAME MAX_WAIT_MIN -- COMMAND...   run COMMAND while holding the lock (waits up to MAX_WAIT_MIN)
 # Locks are directories under state/locks; a lock older than MAX_AGE_MIN (default 90) is stale and is taken over.
 # The logical merge-queue lock is per repository (state/locks/merge-queue-<slug>), so each repository merges on its own
@@ -11,7 +12,14 @@
 # While the install lock is held, acquiring a pr-<N>, merge-queue or merge-queue-<slug>, e2e, start-<slug>-<KEY> or capacity lock refuses
 # and re-checks after creating its directory, releasing it if an install started in between, so no new lock holder starts during an installation.
 . "$(dirname "$0")/lib.sh"
-LOCK_DIR=$(lock_dir "$2") || exit 2
+if [ "${1:-}" = show-dir ]; then
+  case "${2:-}" in
+    ""|*/*) echo "lock.sh show-dir needs an on-disk lock name" >&2; exit 2;;
+  esac
+  LOCK_DIR="$LOCKS/$2"
+else
+  LOCK_DIR=$(lock_dir "$2") || exit 2
+fi
 LEGACY_MERGE_DIR="$LOCKS/merge-queue"
 ACQUIRE_GRACE_SEC=${ACQUIRE_GRACE_SEC:-10}
 # Write owner.json via a temp file in the same directory and mv it into place, so a
@@ -140,6 +148,7 @@ case $1 in
  release) release "$2" "${3:-}";;
  refresh) refresh "$2" "${3:-}";;
  show) show "$2" "$3";;
+ show-dir) show "$2" "$3";;
  with) NAME=$2; WAIT=$3; shift 4
    end=$(( $(now_epoch) + WAIT*60 ))
    until acquire "$NAME" "pid$$" 90; do [ "$(now_epoch)" -ge "$end" ] && { echo "lock $NAME wait timeout" >&2; exit 75; }; sleep 15; done

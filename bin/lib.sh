@@ -685,7 +685,10 @@ claim_summary_sweep() {
   exit "$rc"
 }
 case "${0##*/}" in
-  lock.sh) [[ "${2:-}" =~ ^(pr-[0-9]+|merge-queue)$ ]] || return 0;; # Only per-repository locks need a project.
+  lock.sh)
+    # Only per-repository logical names need a project; show-dir judges an on-disk directory name directly.
+    [ "${1:-}" = show-dir ] && return 0
+    [[ "${2:-}" =~ ^(pr-[0-9]+|merge-queue)$ ]] || return 0;;
   approvals.sh|release-holds.sh|recover.sh|watchdog.sh|remediate.sh|idea-list.sh) sweep_projects "$@";;
   cleanup.sh)
     for _sf_arg in "$@"; do

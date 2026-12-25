@@ -505,7 +505,7 @@ idle_observe_live() { # KEY DISPATCH
 # dispatch observed live and idle, due or not) and IDLE_LIVE_SINCE (the epoch its age is measured
 # from when live). Pure read: takes no lock and changes nothing.
 idle_dispatch_due() { # KEY DISPATCH
-  local K=$1 D=$2 F ONHOLD STAGE PR OWNER RWU NOW STAMPS T E NEWEST BAD_TS AGE ELIGIBLE=0 M SINCE PROG
+  local K=$1 D=$2 F ONHOLD STAGE PR OWNER RWU NOW STAMPS T E NEWEST BAD_TS AGE ELIGIBLE=0 M SINCE PROG RC
   IDLE_DUE_D=""
   IDLE_DUE_AGE_H=""
   IDLE_LIVE_D=""
@@ -520,7 +520,13 @@ idle_dispatch_due() { # KEY DISPATCH
   PR=$(jq -r '.prNumber // empty | select(type=="number")' "$F" 2>/dev/null)
   if [[ "$PR" =~ ^[0-9]+$ ]] && "$LOCK_BIN" show "pr-$PR" >/dev/null 2>&1; then return 1; fi
   # The sweep selects a project, so this show checks this repository's merge-queue-<slug> lock.
-  OWNER=$("$LOCK_BIN" show merge-queue 2>/dev/null) || OWNER=""
+  # An unreadable lock state counts as held so idle cleanup does not act during a merge.
+  RC=0; OWNER=$("$LOCK_BIN" show merge-queue 2>/dev/null) || RC=$?
+  case "$RC" in
+    0) ;;
+    1) OWNER="";;
+    *) return 1;;
+  esac
   case "$OWNER" in merge-"$K"-pr*) return 1;; esac
   RWU=$(jq -r '.reviewWaitUntil // empty' "$F" 2>/dev/null)
   NOW=$(now_epoch)
