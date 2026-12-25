@@ -71,6 +71,15 @@ ok "start exits 1 while an update pause is live" "[ $rc = 1 ]"
 ok "start refusal names the update owner and expiry" "grep -q 'orca-factory-update:123' '$T/start-refuse.err' && grep -q \"\$(val expiresAt)\" '$T/start-refuse.err'"
 ok "a refused start leaves the pause file byte-identical" "cmp -s '$T/update.before' '$PFILE'"
 
+echo "--- a failed pause write exits 2, not 1"
+FACTORY_SF="$SFT" "$T/template/bin/intake-pause.sh" clear >/dev/null 2>&1
+rm -f "$PFILE"
+chmod 555 "$SFT/state"
+rc=0; pause start 1 >"$T/start-nowrite.out" 2>"$T/start-nowrite.err" || rc=$?
+chmod 755 "$SFT/state"
+ok "a failed pause write exits 2, not the owner-refusal 1" "[ $rc = 2 ]"
+ok "a failed pause write prints a message and writes no pause file" "[ -s '$T/start-nowrite.err' ] && [ ! -e '$PFILE' ]"
+
 echo "--- starting again while the owner's own pause is live re-arms it"
 FACTORY_SF="$SFT" "$T/template/bin/intake-pause.sh" clear >/dev/null 2>&1
 rm -f "$PFILE"
@@ -93,6 +102,13 @@ rc=0; pause stop >"$T/stop-refuse.out" 2>"$T/stop-refuse.err" || rc=$?
 ok "stop refuses an update pause with exit 1" "[ $rc = 1 ]"
 ok "stop refusal names the update owner, expiry and reason" "grep -q 'orca-factory-update:123' '$T/stop-refuse.err' && grep -q \"\$(val expiresAt)\" '$T/stop-refuse.err' && grep -q 'refusing to stop a pause you did not set' '$T/stop-refuse.err'"
 ok "a refused stop leaves the pause file in place" "cmp -s '$T/update-stop.before' '$PFILE'"
+FACTORY_SF="$SFT" "$T/template/bin/intake-pause.sh" clear >/dev/null 2>&1
+FACTORY_SF="$SFT" "$T/template/bin/intake-pause.sh" set "owner two" "factory update" 60 >/dev/null 2>&1
+cp "$PFILE" "$T/owner-two.before"
+rc=0; pause stop >"$T/stop-owner-two.out" 2>"$T/stop-owner-two.err" || rc=$?
+ok "stop refuses a pause owned by 'owner two' with exit 1" "[ $rc = 1 ] && [ ! -s '$T/stop-owner-two.out' ]"
+ok "stop refusal names the full owner 'owner two', not just 'owner'" "grep -q 'owner two' '$T/stop-owner-two.err'"
+ok "a refused stop for 'owner two' leaves the pause file byte-identical" "cmp -s '$T/owner-two.before' '$PFILE'"
 FACTORY_SF="$SFT" "$T/template/bin/intake-pause.sh" clear >/dev/null 2>&1
 expired_json owner > "$PFILE"
 rc=0; pause stop >"$T/stop-expired.out" 2>/dev/null || rc=$?

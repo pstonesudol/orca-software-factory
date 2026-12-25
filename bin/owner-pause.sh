@@ -16,12 +16,22 @@ fi
 . "$(dirname "$0")/lib.sh"
 PAUSE_OWNER="owner"
 PAUSE_REASON="owner paused new work"
+PAUSE_FILE="$SF/state/intake-pause.json"
 
 usage() { sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; }
-pause_show() { # sets SHOW_OUT to the show line, returns show's status
-  SHOW_OUT=$("$PAUSE_CMD" show)
+pause_show() { # returns show's status, without parsing its space separated line
+  "$PAUSE_CMD" show >/dev/null
   SHOW_RC=$?
   return "$SHOW_RC"
+}
+pause_fields() { # sets FIELD_OWNER and FIELD_EXPIRES from the pause file, 0 on success, 2 on a read failure
+  FIELD_OWNER=$(jq -r 'if (.owner|type)=="string" then .owner else empty end' "$PAUSE_FILE" 2>/dev/null)
+  FIELD_EXPIRES=$(jq -r 'if (.expiresAt|type)=="string" then .expiresAt else empty end' "$PAUSE_FILE" 2>/dev/null)
+  if [ -z "$FIELD_OWNER" ] || [ -z "$FIELD_EXPIRES" ]; then
+    echo "owner-pause: cannot read the pause state: $PAUSE_FILE" >&2
+    return 2
+  fi
+  return 0
 }
 
 CMD="${1:-}"
@@ -37,11 +47,21 @@ case "$CMD" in
     esac
     "$PAUSE_CMD" set "$PAUSE_OWNER" "$PAUSE_REASON" "$MINUTES"
     rc=$?
+    if [ "$rc" -eq 1 ]; then
+      # intake-pause.sh set also exits 1 when the write itself fails, so only pass the
+      # refusal through as exit 1 when a live pause of another owner is confirmed here.
+      if pause_show; then
+        pause_fields || exit 2
+        [ "$FIELD_OWNER" != "$PAUSE_OWNER" ] && exit 1
+      fi
+      echo "owner-pause: could not start the pause: $PAUSE_FILE" >&2
+      exit 2
+    fi
     [ "$rc" -eq 0 ] || exit "$rc"
     pause_show || exit "$SHOW_RC"
-    EXPIRES_AT=${SHOW_OUT##* }
-    printf 'new work is paused until %s\n' "$EXPIRES_AT"
-    log "" owner-pause "new work is paused until $EXPIRES_AT"
+    pause_fields || exit 2
+    printf 'new work is paused until %s\n' "$FIELD_EXPIRES"
+    log "" owner-pause "new work is paused until $FIELD_EXPIRES"
     exit 0;;
   stop)
     [ $# -eq 0 ] || { usage >&2; exit 2; }
@@ -52,8 +72,9 @@ case "$CMD" in
       exit 0
     fi
     [ "$rc" -eq 0 ] || exit "$rc"
-    CUR_OWNER=${SHOW_OUT%% *}
-    EXPIRES_AT=${SHOW_OUT##* }
+    pause_fields || exit 2
+    CUR_OWNER=$FIELD_OWNER
+    EXPIRES_AT=$FIELD_EXPIRES
     if [ "$CUR_OWNER" != "$PAUSE_OWNER" ]; then
       echo "intake is paused by $CUR_OWNER until $EXPIRES_AT; refusing to stop a pause you did not set" >&2
       exit 1
@@ -63,6 +84,8 @@ case "$CMD" in
     if [ "$rc" -eq 0 ]; then
       echo "new work is no longer paused"
       log "" owner-pause "new work is no longer paused"
+    else
+      echo "owner-pause: the pause was not ended" >&2
     fi
     exit "$rc";;
   ""|-h|--help)
