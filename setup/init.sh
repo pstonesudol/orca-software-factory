@@ -50,6 +50,7 @@ fi
 [ $MISSING = 0 ] || exit 1
 . "$HERE/setup/lib-version.sh" || { echo "missing setup/lib-version.sh next to setup/init.sh" >&2; exit 1; }
 . "$HERE/setup/lib-running.sh" || { echo "missing setup/lib-running.sh next to setup/init.sh" >&2; exit 1; }
+. "$HERE/setup/lib-secret.sh" || { echo "missing setup/lib-secret.sh next to setup/init.sh" >&2; exit 1; }
 write_manifest() { # rebuild SNAP/manifest.json from the current snapshot files; $1 is the installed version, $2 the incomplete upgrade version (optional)
   local tc mf tmp v="${1:-}" inc="${2:-}"
   tc=$(template_commit)
@@ -391,10 +392,8 @@ ask CHECKS_RE "Regex of the CI check names the merge queue must wait for (list t
 [ $MISSINGV = 0 ] || exit 1
 
 # refuse anything that looks like a credential, in any value
-# Only real secret SHAPES are refused (long token bodies, private key headers), never ordinary names such as task-manager or desk-app.
-SECRET_RE='(^|[^A-Za-z0-9])(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|lin_(api|oauth)_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})|-----BEGIN [A-Z ]*PRIVATE KEY-----|[Bb]earer [A-Za-z0-9._~+/=-]{16,}'
 for v in "$PROJECT_NAME" "$GITHUB_REPO" "$TEAM" "$CHECKOUT_PATH" "$LINEAR_WORKSPACE" "$CHECKS_RE" "${PROJECT_SLUG:-}" "${FACTORY_LEAD_BOT_ID:-}"; do
-  if printf '%s' "$v" | grep -Eq "$SECRET_RE"; then echo "refusing: a value looks like a secret. This script never needs a token." >&2; exit 1; fi
+  if looks_like_secret "$v"; then echo "refusing: a value looks like a secret. This script never needs a token." >&2; exit 1; fi
 done
 echo "$GITHUB_REPO" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' || { echo "GITHUB_REPO must look like owner/repo" >&2; exit 1; }
 echo "$TEAM" | grep -Eq '^[A-Za-z0-9]+$' || { echo "TEAM must be a Linear team key such as ENG" >&2; exit 1; }
