@@ -3,7 +3,7 @@
 ## Forge layer
 
 `bin/forge.sh` defines one `cr_*` ("change request") function per operation the scripts need from a Git host: view, list,
-create, comment, read comments, diff, checks, labels, unresolved review threads, latest reviews per reviewer, update from base, squash merge, default
+create, set title and body, comment, read comments, diff, checks, labels, unresolved review threads, latest reviews per reviewer, update from base, squash merge, default
 repo info, auth check, whoami.
 Every function returns normalised JSON (the shape is documented at the top of
 `bin/forge.sh`), so a caller never sees a forge-specific field name.
@@ -12,6 +12,7 @@ implementation: `github` (the default, so an existing policy with no `forge` fie
 Only
 `bin/forge-github.sh`, `shim/gh` and `bin/nodash.sh` run `gh`; only `bin/forge-gitlab.sh`, `shim/glab` and
 `bin/nodash.sh` run `glab`; everything else calls `cr_*`.
+`bin/forge.sh` also defines `cr_set_title_body`, which replaces an existing change request's title and body, and `bin/pr.sh` uses it when it recovers an existing pull request after a failed create.
 `bin/score-pr.sh`, `setup/doctor.sh` and
 `prechecks/precheck-health.sh` set `FORGE_READONLY=1`, which makes every write function refuse and return 99, so they
 can never comment, label, merge or otherwise change a pull request or merge request.

@@ -855,6 +855,15 @@ forge_gitlab_create() { # REPO BASE HEAD TITLE BODYFILE -> the new merge request
   printf '%s\n' "$url"
 }
 
+forge_gitlab_set_title_body() { # REPO NUM TITLE BODYFILE
+  _gl_split "$1"
+  local num=$2 title body raw rc
+  title=$(_gl_safe_text "$3")
+  body=$(_gl_safe_text "$(cat "$4")")
+  raw=$(_gl_api "projects/$GL_ENC/merge_requests/$num" PUT "$(jq -nc --arg ti "$title" --arg d "$body" '{title:$ti, description:$d}')"); rc=$?
+  [ $rc -eq 0 ] || { echo "forge-gitlab: could not set the title and description of merge request $num on $GL_PROJECT: $raw" >&2; return 1; }
+}
+
 forge_gitlab_comment() { # REPO NUM --body TEXT | --body-file FILE
   _gl_split "$1"
   local num=$2 flag=$3 val=$4 text raw rc
