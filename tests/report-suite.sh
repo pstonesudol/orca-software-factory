@@ -294,6 +294,19 @@ ok "bin/claimctl.sh active --summary runs across both repositories" "[ $rc = 0 ]
 ok "the report's totals equal bin/claimctl.sh active --summary for the same mixed set" "[ \"\$CLAIMCTL_SUM\" = '3 active, 1 held' ]"
 unset -f mk_legacy mk_scoped
 
+echo "--- a custom key or role named after a private project name is never printed, even when that name is also in linear.projects (F1)"
+cp "$P" "$T/policy.keep-projectword"
+jq '.linear.projects=["Made-Up-Secret-Project"]
+  | .limits["Made-Up-Secret-Project"]=1
+  | .reconciliation["Made-Up-Secret-Project"]=1
+  | .models["Made-Up-Secret-Project"]=["stub/model-x"]
+  | .ideas.models["Made-Up-Secret-Project"]=["stub/model-y"]' "$P" > "$T/pol.tmp" && mv "$T/pol.tmp" "$P" || exit 2
+rc=0; bash "$REPORT" --sf "$SF" --out "$T/projectword.md" > "$T/projectword.out" 2> "$T/projectword.err" || rc=$?
+ok "a custom limits, reconciliation, models or ideas.models key named after a project also in linear.projects does not refuse" "[ $rc = 0 ] && [ -f '$T/projectword.md' ]"
+ok "none of those custom keys is printed by name, even though the name is also a private linear.projects value" "! grep -qF 'Made-Up-Secret-Project' '$T/projectword.md'"
+ok "the four custom settings are only counted as unknown" "grep -q '^unknown policy settings: 4\$' '$T/projectword.md'"
+mv "$T/policy.keep-projectword" "$P" || exit 2
+
 echo "--- an unrecognised log stage is shown as other, never by name (F2)"
 cp "$SF/logs/factory.jsonl" "$T/log.keep-stage"
 TBAD=$(utc_ago 3 M)
