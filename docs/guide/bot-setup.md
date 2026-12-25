@@ -52,8 +52,8 @@ Pitfalls found in practice:
 - **Models used by stage workers** come from `models.<role>` in the policy, not from the bot settings.
   Keep the two lists the same.
 
-Templates for every bot SOUL.md are in `bots/`.
-Fill `<Project Name>`, `<TEAM>` and `<github-owner>/<repo>`.
+Copy each rendered `SOUL.md` from `bots-rendered/` into its bot folder under `~/.orca/bots/` as in step 5 of the [prerequisites](prerequisites.md#prerequisites-and-first-run-checklist) page.
+The only placeholder that may remain is `<factory-lead-bot-id>` in the Architect `SOUL.md` unless `FACTORY_LEAD_BOT_ID` was set at install time.
 
 ## Escalation bot permission
 
