@@ -209,14 +209,14 @@ forge_github_list_review_threads() { # REPO NUM -> [{id,author,authorIsBot,isRes
   # on exec, most forcefully on Linux). Both files are removed when this function returns, on any exit path.
   accfile=$(mktemp "${TMPDIR:-/tmp}/forge-github-threads.XXXXXX") || { echo "forge-github: could not create a temporary file for the review threads of pull request $num" >&2; return 1; }
   pagefile=$(mktemp "${TMPDIR:-/tmp}/forge-github-threads.XXXXXX") || { rm -f "$accfile"; echo "forge-github: could not create a temporary file for the review threads of pull request $num" >&2; return 1; }
-  trap 'rm -f "$accfile" "$pagefile"' RETURN
+  trap 'rm -f "${accfile:-}" "${pagefile:-}"' RETURN
   printf '[]' > "$accfile"
   while :; do
     if [ -n "$after" ]; then
       after_json=$(printf '%s' "$after" | jq -Rs .) || return 1
-      query='query{repository(owner:"'${owner}'",name:"'${name}'"){pullRequest(number:'$num'){reviewThreads(first:100,after:'"$after_json"'){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:100){pageInfo{hasNextPage} nodes{author{login __typename} body}}}}}}}'
+      query='query{repository(owner:"'${owner}'",name:"'${name}'"){pullRequest(number:'$num'){reviewThreads(first:100,after:'"$after_json"'){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:100){pageInfo{hasNextPage} nodes{url body createdAt author{login __typename}}}}}}}}}'
     else
-      query='query{repository(owner:"'${owner}'",name:"'${name}'"){pullRequest(number:'$num'){reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:100){pageInfo{hasNextPage} nodes{author{login __typename} body}}}}}}}'
+      query='query{repository(owner:"'${owner}'",name:"'${name}'"){pullRequest(number:'$num'){reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:100){pageInfo{hasNextPage} nodes{url body createdAt author{login __typename}}}}}}}}}'
     fi
     out=$(gh api graphql -f query="$query" --jq '.data.repository.pullRequest.reviewThreads'); rc=$?
     [ $rc -eq 0 ] || return $rc
@@ -227,6 +227,9 @@ forge_github_list_review_threads() { # REPO NUM -> [{id,author,authorIsBot,isRes
     page=$(printf '%s' "$out" | jq -c '[.nodes[] | {
       id,
       author: (.comments.nodes[0].author.login // null),
+      url: (.comments.nodes[0].url // null),
+      body: (.comments.nodes[0].body // null),
+      createdAt: (.comments.nodes[0].createdAt // null),
       authorIsBot: ((.comments.nodes[0].author.__typename=="Bot") or ((.comments.nodes[0].author.login // "")|test("\\[bot\\]$"))),
       isResolved,
       path,

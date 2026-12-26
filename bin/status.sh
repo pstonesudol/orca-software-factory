@@ -1224,7 +1224,7 @@ def claim_out:
 | {
     schemaVersion: 1,
     generatedAt: $now,
-    features: ["ticket-detail"],
+    features: ["ticket-detail", "ticket-detail-remote"],
     factory: {
       enabled: (if $pok and ($p.enabled | type) == "boolean" then $p.enabled else null end),
       intakePause: $intake_pause_out,
