@@ -2,10 +2,24 @@
 
 ## Health sweep: watchdog and restart recovery
 Run bin/cleanup.sh in the sweep alongside bin/watchdog.sh and bin/recover.sh.
-Cleanup removes a workspace in only two cases: merged-done (claim stage `done` and the latest change request on `factory/<KEY>` is merged with no open change request on that head) and canceled-clean (the Linear ticket is Canceled, no claim is active, no change request is open and the branch has no commits beyond `origin/<base>`).
+Cleanup removes a workspace in five cases: merged-done (claim stage `done` and the latest change request on `factory/<KEY>` is merged with no open change request on that head), merged-identical (the latest change request is merged and the workspace's committed files are identical by tree object id to the merged head even when the workspace has later commits, at claim stage `done` or `released` or with no claim), canceled-clean (the Linear ticket is Canceled, no claim is active, no change request is open and the branch has no commits beyond `origin/<base>`), released-clean (claim stage `released` and the ticket is not Canceled), and done-no-change-request (the ticket is Done and no change request was ever recorded on `factory/<KEY>`, with or without a claim directory).
 Before removing any workspace it runs bin/backup-worktree.sh; a failed backup keeps the workspace and is reported.
 In the merged-done case the workspace HEAD counts as merged when it equals, or is an ancestor of, the merged change request head; a real run fetches a missing head from origin, and `--dry` and `--pending` prove it through a throwaway object store without touching the checkout's objects or fetch metadata, while an unreadable or unfetchable head keeps the workspace.
-After removal the local branch factory/<KEY> is deleted only when the same proof holds or it has no commits beyond origin/<base>, and kept with a logged note otherwise.
+In the merged-identical case the workspace HEAD tree object id must equal the merged change request head tree object id, so later commits that add and then remove content still remove while a later commit that changes content keeps the workspace.
+No worker may be running for a merged-identical removal, and an unreadable worker status keeps the workspace.
+An active claim in any stage other than done or released always keeps the workspace.
+Released-clean and done-no-change-request remove only when no change request is open on `factory/<KEY>`, the local branch and workspace HEAD have no commits beyond `origin/<base>`, the workspace has no uncommitted or untracked files, no worker is running for the claim, and, for done-no-change-request, the change request list is empty and the claim records no `prNumber`.
+The workspace clean check ignores only an untracked `FACTORY_PLAN.md` in the workspace root, and the backup still includes it.
+No worker is running when the current dispatch and every id in `staleDispatchIds` or the legacy `staleDispatchId` is absent, already stopped or settled, and an unreadable worker status holds the workspace.
+An unreadable claim, change request list, change request, ticket state, workspace status, workspace HEAD or worker status holds the workspace instead of removing it.
+After removal the local branch factory/<KEY> is deleted only when the same proof holds, its committed content is identical to the merged head, or it has no commits beyond origin/<base>, and kept with a logged note otherwise.
+`bin/finish.sh` checks every branch tip and the worktree HEAD with the same merged-or-identical-tree proof, and treats an unreadable worktree HEAD as unsafe by keeping the worktree and branches and flagging the ticket needs-human.
+When any of those checks accepts a tip only by identical tree rather than by ancestry, `bin/finish.sh` checks once more, right before removing the worktree or the branches, whether a worker is running for the ticket or a change request is open on `factory/<KEY>`.
+A running or unreadable worker, or an open or unreadable change request list, keeps the worktree and both branches with a logged reason and no needs-human flag.
+When the worktree still exists, a later `bin/cleanup.sh` sweep retries it under its own gates and then removes the workspace and the local branch, never the remote branch.
+When no worktree exists and only the branches were kept, no sweep retries them, and they stay with the logged reason until removed by hand.
+This check never applies to a tip accepted by ancestry, so the existing behaviour for a live worker on an ancestry-accepted finish is unchanged.
+A failed backup on this path still keeps the workspace, logs `REMOVAL FAILED` and flags the ticket needs-human, exactly as any other finish removal.
 A workspace with unmerged commits is never removed.
 Every held or failed workspace is reported to the owner with its reason in the sweep summary.
 Leftover `score-*` judge workspaces and `tmp/score-*` evidence folders are removed only when their scorer lock is not held and they are older than `FACTORY_CLEANUP_SCORE_MAX_AGE_HOURS` (default 24 hours; non-numeric or zero falls back to 24); they are not backed up.
