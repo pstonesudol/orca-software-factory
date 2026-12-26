@@ -118,7 +118,7 @@ scan_running_work() { # TARGET
       fi
     done < <(find "$target/state/claims" -type f -name state.json -print 2>/dev/null | sort)
   fi
-  for l in merge-queue e2e; do
+  for l in merge-queue e2e settings; do
     if _scan_lock_held "$target" "$l"; then names+="$l"$'\n'; fi
   done
   shopt -s nullglob
