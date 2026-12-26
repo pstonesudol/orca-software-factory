@@ -71,7 +71,7 @@ fi
 
 # Changed files: committed changes since the merge base plus tracked uncommitted
 # changes (staged or not), with both names of a rename. Then add untracked files.
-git -C "$ROOT" diff --name-status -M "$MB" > "$TMP/name-status" 2>"$TMP/diff.err" || {
+git -C "$ROOT" -c core.quotePath=false diff --name-status -M "$MB" > "$TMP/name-status" 2>"$TMP/diff.err" || {
   MSG="$(head -n 1 "$TMP/diff.err" 2>/dev/null || true)"
   die "cannot read changed files${MSG:+: $MSG}"
 }
@@ -84,7 +84,7 @@ awk -F '\t' '
   }
   NF >= 2 && $2 != "" { print $2 }
 ' "$TMP/name-status" >> "$TMP/changed.raw"
-git -C "$ROOT" ls-files --others --exclude-standard >> "$TMP/changed.raw" 2>"$TMP/ls.err" || {
+git -C "$ROOT" -c core.quotePath=false ls-files --others --exclude-standard >> "$TMP/changed.raw" 2>"$TMP/ls.err" || {
   MSG="$(head -n 1 "$TMP/ls.err" 2>/dev/null || true)"
   die "cannot list untracked files${MSG:+: $MSG}"
 }

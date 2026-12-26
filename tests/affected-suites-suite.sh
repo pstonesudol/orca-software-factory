@@ -270,6 +270,23 @@ ok "summary: exactly one summary line with the expected shape" '[ "$(grep -c "^a
 ok "summary: lists the changed file that no suite names" 'grep -q "^affected-suites: no suite names docs/notes.md$" "$ERR"'
 ok "summary: does not list a named changed file as unnamed" '! grep -q "no suite names bin/foo.sh" "$ERR"'
 
+echo "--- non-ASCII file names are read unquoted and match suites"
+new_repo non-ascii
+cafe="$(printf 'caf\303\251')"
+printf '#!/bin/bash\n# covers docs/%s.md\n' "$cafe" > "$R/tests/cafe-doc-suite.sh"
+printf '#!/bin/bash\n# covers bin/%s.sh\n' "$cafe" > "$R/tests/$cafe-suite.sh"
+printf '# base\n' > "$R/docs/readme.md"
+commit_all "$R" base
+git -C "$R" checkout -q -b feature
+printf '# changed\n' > "$R/docs/$cafe.md"
+commit_all "$R" change-doc
+printf '#!/bin/bash\necho new\n' > "$R/bin/$cafe.sh"
+run_affected "$R" main
+printf 'tests/cafe-doc-suite.sh\ntests/%s-suite.sh\n' "$cafe" > "$T/expected"
+ok "non-ASCII: exit 0" '[ "$RC" = 0 ]'
+ok "non-ASCII: committed and untracked names match their suites" 'diff -u "$T/expected" "$OUT" >/dev/null'
+ok "non-ASCII: summary selects both suites and lists no unmatched file" 'grep -q "^affected-suites: selected 2 of 2 suites, 0 left to the pull request checks, limit not used$" "$ERR" && ! grep -q "^affected-suites: no suite names" "$ERR"'
+
 echo "--- stdout holds only paths and no fixture suite runs"
 new_repo no-exec
 printf '#!/bin/bash\necho one\n' > "$R/bin/marker.sh"
