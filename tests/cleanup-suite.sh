@@ -1808,7 +1808,7 @@ set_ticket DEV-702 Done
 set_pr_list DEV-702 '[]'
 run_cleanup_659
 ok "Done ticket without a merged change request releases its claim" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim DEV-702 (ticket Done)$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/DEV-702/state.json' >/dev/null"
-ok "Done ticket workspace is held as released and not Canceled, work kept" "printf '%s\n' '$out' | grep -q '^hold dev-702-done: claim stage released and ticket is not Canceled$' && [ -d '$WORKSPACES/dev-702-done' ]"
+ok "Done ticket's clean workspace is removed as released-clean after the claim release" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^removed dev-702-done (released-clean)$' && [ ! -e '$WORKSPACES/dev-702-done' ] && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/DEV-702"
 
 reset_fixtures
 set_claim DEV-703 dev
@@ -2050,6 +2050,14 @@ claim_before DEV-716
 run_cleanup_659
 FACTORY_PROJECT="Test App" "$SF/bin/claimctl.sh" unlock DEV-716
 ok "busy claim lock keeps the claim with one line and no changes" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-716: claim lock busy$' && claim_same DEV-716"
+
+reset_fixtures
+set_claim DEV-718 released
+FACTORY_PROJECT="Test App" "$SF/bin/claimctl.sh" lock DEV-718 || exit 2
+claim_before DEV-718
+run_cleanup_659
+FACTORY_PROJECT="Test App" "$SF/bin/claimctl.sh" unlock DEV-718
+ok "busy claim lock on a released claim stays silent and changes nothing" "[ $rc = 0 ] && ! printf '%s\n' '$out' | grep -q '^kept claim ' && printf '%s\n' '$out' | grep -q '^cleanup: removed 0 workspace(s), 0 scoring folder(s), held 0, failed 0$' && claim_same DEV-718"
 
 reset_fixtures
 set_claim DEV-717 dev
@@ -2319,18 +2327,18 @@ REAL820_DEC=$(printf '%s\n' "$out" | grep -E '^(removed|hold|failed) ' | grep -v
 ok "dry run and a real run make the same workspace decision for the planned release" "[ '$DRY820_DEC' = '$REAL820_DEC' ] && printf '%s\n' '$REAL820_DEC' | grep -q '^removed dev-820-canceled (canceled-clean)$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/DEV-820/state.json' >/dev/null && [ ! -e '$WORKSPACES/dev-820-canceled' ]"
 
 reset_fixtures
-make_ws dev-821-held DEV-821 || exit 2
+make_ws dev-821-held DEV-821 1 || exit 2
 set_claim DEV-821 dev
 set_ticket DEV-821 Done
 set_pr_merged DEV-821 821
 set_pr_number DEV-821 821
 run_cleanup_659 --dry
 DRY821_OUT=$out
-ok "dry run of a planned release whose workspace stays held prints the released-stage hold" "printf '%s\n' '$DRY821_OUT' | grep -q '^would release claim DEV-821 (ticket Done)$' && printf '%s\n' '$DRY821_OUT' | grep -q '^hold dev-821-held: claim stage released and ticket is not Canceled$' && jq -e '.stage==\"dev\"' '$SF/state/claims/test-app/DEV-821/state.json' >/dev/null && [ -d '$WORKSPACES/dev-821-held' ]"
+ok "dry run of a planned release whose workspace stays held prints the released-stage hold" "printf '%s\n' '$DRY821_OUT' | grep -q '^would release claim DEV-821 (ticket Done)$' && printf '%s\n' '$DRY821_OUT' | grep -q '^hold dev-821-held: branch factory/DEV-821 has 1 unmerged commit(s)$' && jq -e '.stage==\"dev\"' '$SF/state/claims/test-app/DEV-821/state.json' >/dev/null && [ -d '$WORKSPACES/dev-821-held' ]"
 DRY821_DEC=$(printf '%s\n' "$DRY821_OUT" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
 run_cleanup_659
 REAL821_DEC=$(printf '%s\n' "$out" | grep -E '^(removed|hold|failed) ' | grep -v '^removed branch ')
-ok "dry run and a real run make the same held decision after the planned release" "[ '$DRY821_DEC' = '$REAL821_DEC' ] && printf '%s\n' '$REAL821_DEC' | grep -q '^hold dev-821-held: claim stage released and ticket is not Canceled$' && [ -d '$WORKSPACES/dev-821-held' ]"
+ok "dry run and a real run make the same held decision after the planned release" "[ '$DRY821_DEC' = '$REAL821_DEC' ] && printf '%s\n' '$REAL821_DEC' | grep -q '^hold dev-821-held: branch factory/DEV-821 has 1 unmerged commit(s)$' && [ -d '$WORKSPACES/dev-821-held' ]"
 
 echo "--- DEV-659 round 2: stranded idle workers wake --pending and precheck-health"
 reset_fixtures
