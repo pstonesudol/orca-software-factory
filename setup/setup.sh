@@ -436,6 +436,11 @@ eval_instructions() {
       FOLDER_NOTES="${FOLDER_NOTES}unmatched|${folder}|unknown (bot folder is a symlink; never written)"$'\n'
       continue
     fi
+    if [ ! -r "$d" ] || [ ! -x "$d" ]; then
+      INSTR_BAD_JSON=1
+      FOLDER_NOTES="${FOLDER_NOTES}unmatched|${folder}|unknown (bot folder cannot be read or searched; never written)"$'\n'
+      continue
+    fi
     if [ ! -e "$d/bot.json" ] && [ ! -L "$d/bot.json" ]; then
       FOLDER_STRAY="${FOLDER_STRAY}${folder}"$'\n'
       continue

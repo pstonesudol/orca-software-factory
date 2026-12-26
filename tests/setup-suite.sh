@@ -731,6 +731,16 @@ ok "a stray folder with no bot.json does not make step 3 unknown and all ten rol
 ok "the stray folder is named in a short note and is not listed as remaining" "grep -q 'bot folder stray-folder: stray folder with no bot.json' '$T/stray.out' && ! grep -q -- '- bot folder stray-folder' '$T/stray.out'"
 ok "the stray folder is never written and creates no backup" "grep -qx 'stray folder soul' '$CASEHOME/.orca/bots/stray-folder/SOUL.md' && find '$CASEHOME/.orca/bots/stray-folder' | sort | cmp -s - '$T/stray.before' && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
 
+echo "--- bot folder that cannot be searched is unknown"
+if [ "$(id -u)" != 0 ]; then
+  new_home unsearchable; write_all_labels; write_all_bots; all_folders id-lead
+  chmod 000 "$CASEHOME/.orca/bots/folder-3"
+  rc=$(run_setup "$T/unsearchable.out" --yes --offline)
+  ok "a bot folder that cannot be searched makes step 3 unknown and is named" "[ $rc = 1 ] && grep -q '^3\\. Bot instructions: unknown' '$T/unsearchable.out' && grep -q 'bot folder folder-3: unknown (bot folder cannot be read or searched; never written)' '$T/unsearchable.out' && ! grep -q 'stray folder with no bot.json' '$T/unsearchable.out' && grep -q -- '- bot folder folder-3: unknown' '$T/unsearchable.out'"
+  chmod 755 "$CASEHOME/.orca/bots/folder-3"
+  ok "an unsearchable bot folder is never written and creates no backup" "cmp -s '$CASEHOME/.orca/bots/folder-3/SOUL.md' '$SFT/bots-rendered/developer/SOUL.md' && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
+fi
+
 echo "--- diff cut at 40 lines"
 new_home longdiff; write_all_labels; write_all_bots; all_folders id-lead
 i=1; while [ $i -le 60 ]; do printf 'old custom line %s\n' "$i"; i=$((i + 1)); done > "$CASEHOME/.orca/bots/folder-3/SOUL.md"
