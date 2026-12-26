@@ -1,8 +1,8 @@
 #!/bin/bash
 # setup/setup.sh [--dry-run] [--yes] [--sf DIR] [--offline] [-h|--help]
 # Guided first-time setup after orca-factory install: checks Linear labels, Orca bots and bot instructions,
-# does the parts it can after a yes, and reports what is left. It never sets enabled or turns on merging,
-# never calls orca bot create or orca bot set, and never reads a token or Orca's private database.
+# offers the optional dashboard plugin without approving or updating it, does the parts it can after a yes and reports what is left.
+# It never sets enabled or turns on merging, never calls orca bot create or orca bot set, and never reads a token or Orca's private database.
 #   --dry-run   print the steps and what it would do, prompt for nothing and write nothing
 #   --yes       accept the yes/no prompts (never replaces changed bot instructions)
 #   --sf DIR    use another install folder (default ~/.orca/software-factory)
@@ -43,11 +43,12 @@ if [ ! -r "$P" ] || [ ! -d "$SF/bots-rendered" ] || [ ! -r "$SF/bots-rendered" ]
   exit 2
 fi
 
-# ---- read-only Orca allow-list: the only two reads this command can make ----
+# ---- read-only Orca allow-list: the only read calls this command can make ----
 ro_orca() {
   case "$*" in
     "bot list"|"bot list --json") orca "$@";;
     "linear team labels --team "*" --json") orca "$@";;
+    "plugin list --json") orca "$@";;
     *) echo "setup: blocked orca call: $*" >&2; return 99;;
   esac
 }
@@ -62,6 +63,7 @@ INSTR_STATUS=""; INSTR_NEXT=""; INSTR_MISSING=""; INSTR_EMPTY=""; INSTR_CHANGED=
 INSTR_UNKNOWN=""; INSTR_OK=""; INSTR_NOFOLDER=""; INSTR_SYMLINK=""
 INSTR_PLACEHOLDER_FILL=""; INSTR_PLACEHOLDER_KEEP=""; INSTR_PLACEHOLDER_NEXT=""
 MATCHED=""; FOLDER_NOTES=""; FOLDER_STRAY=""; AMBIG_ROLES=""
+DASH_STATUS=""; DASH_VERSION=""; DASH_OUT=""; DASH_RC=""
 
 # Pick the stat form once: GNU stat reads -f as file system status, so -f cannot be tried first.
 if stat -c '%a' / >/dev/null 2>&1; then STAT_MODE=gnu; else STAT_MODE=bsd; fi
@@ -791,6 +793,98 @@ run_step_instructions() {
   eval_instructions
 }
 
+# ---- step 7: optional dashboard plugin ----
+read_dashboard_state() {
+  local out rc matches ver
+  DASH_VERSION=""
+  if ! command -v orca >/dev/null 2>&1; then
+    DASH_STATUS="no-orca"
+    return 0
+  fi
+  out=$(ro_orca plugin list --json 2>/dev/null); rc=$?
+  if [ "$rc" != 0 ] || ! printf '%s' "$out" | jq -e '.result.plugins | type == "array"' >/dev/null 2>&1; then
+    DASH_STATUS="unreadable"
+    return 0
+  fi
+  if ! matches=$(printf '%s' "$out" | jq -r '[.result.plugins[]? | select(type == "object" and .pluginKey == "pstonesudol.software-factory")] | length' 2>/dev/null); then
+    DASH_STATUS="unreadable"
+    return 0
+  fi
+  case "$matches" in
+    ''|*[!0-9]*) DASH_STATUS="unreadable"; return 0;;
+  esac
+  if [ "$matches" -gt 0 ]; then
+    ver=$(printf '%s' "$out" | jq -r '[.result.plugins[]? | select(type == "object" and .pluginKey == "pstonesudol.software-factory") | ((.version // "") | tostring)] | first // ""' 2>/dev/null) || ver=""
+    [ -n "$ver" ] || ver="unknown"
+    DASH_VERSION="$ver"
+    DASH_STATUS="installed"
+  else
+    DASH_STATUS="absent"
+  fi
+  return 0
+}
+install_dashboard() {
+  DASH_OUT=$(orca plugin install pstonesudol/orca-software-factory-plugin 2>&1 </dev/null); DASH_RC=$?
+}
+run_step_dashboard() {
+  local do_install=0
+  if [ "$DRY" = 1 ]; then
+    echo "7. Dashboard (optional): not checked because this is a dry run"
+    echo "   dry run: would offer to install the dashboard with: orca plugin install pstonesudol/orca-software-factory-plugin"
+    return 0
+  fi
+  read_dashboard_state
+  case "$DASH_STATUS" in
+    installed)
+      echo "7. Dashboard (optional): installed (${DASH_VERSION})"
+      echo "   update: run orca plugin update pstonesudol.software-factory at a terminal; setup never updates it"
+      ;;
+    no-orca)
+      echo "7. Dashboard (optional): unknown"
+      echo "   skipped: orca is not on PATH, so the dashboard was not checked or installed"
+      ;;
+    unreadable)
+      echo "7. Dashboard (optional): unknown"
+      echo "   skipped: could not read orca plugin list --json, so the dashboard was not checked or installed"
+      ;;
+    absent)
+      if [ "$YES" = 1 ]; then
+        do_install=1
+      elif can_prompt; then
+        if ask_yes_no "   Install the latest released dashboard plugin with orca plugin install pstonesudol/orca-software-factory-plugin now?"; then
+          do_install=1
+        fi
+      fi
+      if [ "$do_install" = 1 ]; then
+        install_dashboard
+        case "$DASH_RC" in
+          0)
+            [ -z "$DASH_OUT" ] || printf '%s\n' "$DASH_OUT"
+            echo "7. Dashboard (optional): installed"
+            ;;
+          3)
+            echo "7. Dashboard (optional): not installed"
+            [ -z "$DASH_OUT" ] || printf '%s\n' "$DASH_OUT"
+            echo "Read what the dashboard is allowed to do. If you agree, run the command above yourself. Setup never approves it."
+            ;;
+          *)
+            echo "7. Dashboard (optional): not installed"
+            [ -z "$DASH_OUT" ] || printf '%s\n' "$DASH_OUT"
+            echo "   dashboard install failed: orca plugin install exited ${DASH_RC}; setup continues"
+            ;;
+        esac
+      else
+        echo "7. Dashboard (optional): not installed"
+        if [ "$YES" != 1 ] && can_prompt; then
+          echo "   skipped: run orca plugin install pstonesudol/orca-software-factory-plugin later to install the dashboard"
+        else
+          echo "   skipped: no terminal and no --yes; run orca plugin install pstonesudol/orca-software-factory-plugin later to install the dashboard"
+        fi
+      fi
+      ;;
+  esac
+}
+
 echo "orca-factory setup: $SF"
 if TEAMS=$(jq -r '[.repositories[]? | .team | select(type == "string" and length > 0)] | unique[]' "$P" 2>/dev/null); then
   TEAMS_OK=1
@@ -806,6 +900,7 @@ run_step_instructions
 echo "4. Models: not done, see docs/guide/bot-setup.md"
 echo "5. Automations: not done, see automations/README.md and docs/guide/how-it-runs.md"
 echo "6. First dry run: not done, see setup/INSTALL.md section 7"
+run_step_dashboard
 
 if [ "$DRY" = 1 ]; then
   if [ "$OFFLINE" = 1 ]; then
