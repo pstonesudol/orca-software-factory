@@ -615,17 +615,45 @@ ok "a failed claim keeps the earlier valid journal data untouched" "grep -q 'kee
 ok "a failed claim releases its claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-56' ]"
 
 echo "--- DEV-658: set-stage and release drop startInProgress"
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-58 || exit 1
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-json ENG-58 startInProgress '{"stage":"dev","worktree":"/tmp/wt","at":"2026-12-25T17:00:00Z","by":"run-ENG-58-1"}'
+ok "set-json records startInProgress on the claim" "jq -e '.startInProgress.worktree==\"/tmp/wt\" and .startInProgress.stage==\"dev\"' '$(state ENG-58)' >/dev/null"
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-stage ENG-58 dev
+ok "set-stage drops startInProgress" "jq -e 'has(\"startInProgress\") | not' '$(state ENG-58)' >/dev/null"
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-json ENG-58 startInProgress '{"stage":"fix","worktree":"/tmp/wt","at":"2026-12-25T17:00:00Z","by":"run-ENG-58-2"}'
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-58 released
+ok "release drops startInProgress" "jq -e 'has(\"startInProgress\") | not' '$(state ENG-58)' >/dev/null"
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-58 || exit 1
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-json ENG-58 startInProgress '{"stage":"dev","worktree":"/tmp/wt","at":"2026-12-25T17:00:00Z","by":"run-ENG-58-3"}'
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-field ENG-58 startInProgress null
+ok "set-field startInProgress null clears and removes startInProgress" "jq -e 'has(\"startInProgress\") | not' '$(state ENG-58)' >/dev/null"
+
+# 18. DEV-617: A failed claim must keep an update journaled by another process while the claim was running.
 FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-57 || exit 1
-FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-json ENG-57 startInProgress '{"stage":"dev","worktree":"/tmp/wt","at":"2026-12-25T17:00:00Z","by":"run-ENG-57-1"}'
-ok "set-json records startInProgress on the claim" "jq -e '.startInProgress.worktree==\"/tmp/wt\" and .startInProgress.stage==\"dev\"' '$(state ENG-57)' >/dev/null"
-FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-stage ENG-57 dev
-ok "set-stage drops startInProgress" "jq -e 'has(\"startInProgress\") | not' '$(state ENG-57)' >/dev/null"
-FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-json ENG-57 startInProgress '{"stage":"fix","worktree":"/tmp/wt","at":"2026-12-25T17:00:00Z","by":"run-ENG-57-2"}'
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-field ENG-57 attempts 2
 FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-57 released
-ok "release drops startInProgress" "jq -e 'has(\"startInProgress\") | not' '$(state ENG-57)' >/dev/null"
-FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-57 || exit 1
-FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-json ENG-57 startInProgress '{"stage":"dev","worktree":"/tmp/wt","at":"2026-12-25T17:00:00Z","by":"run-ENG-57-3"}'
-FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-field ENG-57 startInProgress null
-ok "set-field startInProgress null clears and removes startInProgress" "jq -e 'has(\"startInProgress\") | not' '$(state ENG-57)' >/dev/null"
+PD="$SFT/state/claims/test-app/ENG-57/pending-updates"
+mkdir -p "$PD"
+printf '%s\n' '{"set":{"factoryLabelRemovalTicketPending":true,"keepMe":"yes"}}' > "$PD/a-valid.json"
+printf '%s\n' '{not valid json' > "$PD/z-corrupt.json"
+cp "$PD/a-valid.json" "$T/eng57-valid.before"
+cp "$(state ENG-57)" "$T/eng57.before"
+cat > "$T/stub/cp" <<'EOF'
+#!/bin/bash
+/bin/cp "$@" || exit $?
+if [ -n "${STUB_CONCURRENT_JOURNAL:-}" ]; then
+  for a in "$@"; do dest=$a; done
+  parent=$(dirname "$dest")
+  printf '%s\n' '{"attemptsDelta":1,"set":{"keepMeConcurrent":"yes"}}' > "$parent/pending-updates/update-concurrent.json"
+fi
+exit 0
+EOF
+chmod +x "$T/stub/cp"
+rc=0; env FACTORY_PROJECT="Test App" STUB_CONCURRENT_JOURNAL=1 "$SFT/bin/claimctl.sh" claim ENG-57 > "$T/log/claim-concurrent" 2>&1 || rc=$?
+ok "claim with a corrupt journal and a concurrent journal write exits 1" "[ $rc = 1 ] && grep -q 'failed to clear journaled factory ticket label removal' '$T/log/claim-concurrent'"
+ok "a failed claim keeps the concurrently journaled update file and its content" "[ -f '$PD/update-concurrent.json' ] && jq -e '.attemptsDelta==1 and .set.keepMeConcurrent==\"yes\"' '$PD/update-concurrent.json' >/dev/null"
+ok "a failed claim restores the earlier valid journal file to its pre-clear content" "cmp -s '$PD/a-valid.json' '$T/eng57-valid.before'"
+ok "a failed claim leaves the released stage and state unchanged" "cmp -s '$(state ENG-57)' '$T/eng57.before' && jq -e '.stage==\"released\" and .attempts==2' '$(state ENG-57)' >/dev/null"
+ok "a failed claim releases its claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-57' ]"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
