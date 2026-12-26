@@ -71,8 +71,13 @@ SCRIPT_DIR=$(dirname "$0")
 POL="$POLICY_FILE"
 # shellcheck source=bin/projects.sh
 . "$SCRIPT_DIR/projects.sh" 2>/dev/null || true
-# shellcheck source=bin/checks.sh
-. "$SCRIPT_DIR/checks.sh" 2>/dev/null || true
+checks_helper_failed=0
+if [ -r "$SCRIPT_DIR/checks.sh" ]; then
+  # shellcheck source=bin/checks.sh
+  . "$SCRIPT_DIR/checks.sh" 2>/dev/null || checks_helper_failed=1
+else
+  checks_helper_failed=1
+fi
 
 REMOTE_JSON=false
 [ "$REMOTE" = 1 ] && REMOTE_JSON=true
@@ -755,15 +760,23 @@ if [ "$REMOTE" = 1 ]; then
     forge_failed=1
   fi
 fi
+if [ "$REMOTE" = 1 ] && [ "$checks_helper_failed" = 1 ]; then
+  forge_failed=1
+fi
 
 checks_green=0
+checks_eval_failed=0
 required_count_num=0
 if [ "$checks_config_ok" = 1 ]; then required_count_num=$REQUIRED_COUNT; fi
-if [ "$checks_ok" = 1 ] && [ "$checks_config_ok" = 1 ]; then
+# A failed evaluation (checks_by_name erroring on an invalid checksRe, or bin/checks.sh itself failing to load
+# above) must never read as "no checks have reported": checks_eval_failed and checks_helper_failed below keep
+# checksSummary null, and the final jq program gives the configuration reason or ready null instead of "none".
+if [ "$checks_ok" = 1 ] && [ "$checks_config_ok" = 1 ] && [ "$checks_helper_failed" != 1 ]; then
   if checks_by_name < "$WORK_TMP/remote_checks.json" > "$WORK_TMP/checks_lines.txt" 2>/dev/null; then
     checks_lines_for_ok=$(cat "$WORK_TMP/checks_lines.txt")
     if checks_ok "$checks_lines_for_ok"; then checks_green=1; fi
   else
+    checks_eval_failed=1
     : > "$WORK_TMP/checks_lines.txt"
   fi
 fi
@@ -780,6 +793,10 @@ remote_no_pr_json=false
 [ "$remote_no_pr" = 1 ] && remote_no_pr_json=true
 forge_failed_json=false
 [ "$forge_failed" = 1 ] && forge_failed_json=true
+checks_helper_failed_json=false
+[ "$checks_helper_failed" = 1 ] && checks_helper_failed_json=true
+checks_eval_failed_json=false
+[ "$checks_eval_failed" = 1 ] && checks_eval_failed_json=true
 target_num_json=0
 [ -n "$remote_num" ] && target_num_json=$remote_num
 
@@ -798,6 +815,8 @@ if ! jq -n \
   --arg whoami "$whoami_val" \
   --argjson checks_config_ok "$checks_config_ok" \
   --argjson checks_green "$checks_green" \
+  --argjson checks_helper_failed "$checks_helper_failed_json" \
+  --argjson checks_eval_failed "$checks_eval_failed_json" \
   --argjson required_count "$required_count_num" \
   --argjson remote_requested "$REMOTE_JSON" \
   --argjson remote_no_pr "$remote_no_pr_json" \
@@ -1000,7 +1019,7 @@ def text_field: text_cut(2000);
      | {
          checks: $checks_shown,
          checksOmitted: (($checks_all | length) - ($checks_shown | length)),
-         checksSummary: (if $checks_config_ok != 1 then null
+         checksSummary: (if $checks_helper_failed or $checks_eval_failed or $checks_config_ok != 1 then null
                           elif ($required_checks | length) == 0 then "none"
                           elif any($required_checks[]; .state == "fail" or .state == "other") then "failing"
                           elif any($required_checks[]; .state == "pending" or .state == "queued") then "pending"
@@ -1074,7 +1093,11 @@ def text_field: text_cut(2000);
         {ready: false, reason: "the pull request has merge conflicts", stage: $stage, headMatches: $head_matches}
       elif $changes_requested then
         {ready: false, reason: "changes were requested on the pull request", stage: $stage, headMatches: $head_matches}
-      elif $checks_config_ok != 1 then
+      elif $checks_helper_failed then
+        # The local check helper itself could not be loaded, so the required check set could not be judged at
+        # all; that is never "no checks have reported".
+        {ready: null, reason: "the forge read could not be completed", stage: $stage, headMatches: $head_matches}
+      elif ($checks_eval_failed or $checks_config_ok != 1) then
         {ready: false, reason: "the repository check configuration is missing or invalid", stage: $stage, headMatches: $head_matches}
       elif $chk_out.checksSummary == "failing" then
         {ready: false, reason: "checks are failing", stage: $stage, headMatches: $head_matches}

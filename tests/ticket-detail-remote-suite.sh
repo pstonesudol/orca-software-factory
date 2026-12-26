@@ -567,6 +567,24 @@ run_remote "$FX" ENG-12
 okj "no checksRe configuration is not ready, matching bin/merge.sh config refusal" '.remote.approval.ready == false and .remote.approval.reason == "the repository check configuration is missing or invalid" and .remote.checksSummary == null and (.remote.checks | length) == 2' "$T/log/out"
 
 new_fx
+set_checks_config '^(build' 2
+gh_ready_fixture
+put_ready_claim ENG-12 '{}'
+run_remote "$FX" ENG-12
+ok "an invalid checksRe still exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+okj "a failed evaluation of an invalid checksRe never reads as no checks: checksSummary is null with the configuration reason, and checks still list what was read" '.remote.checksSummary == null and .remote.approval.ready == false and .remote.approval.reason == "the repository check configuration is missing or invalid" and (.remote.checks | length) == 2' "$T/log/out"
+
+new_fx
+gh_ready_fixture
+put_ready_claim ENG-13 '{}'
+BINCOPY="$T/bin-no-checks"
+rm -rf "$BINCOPY"; cp -R "$D/bin" "$BINCOPY"; rm -f "$BINCOPY/checks.sh"
+"$BINCOPY/ticket-detail.sh" ENG-13 --json --remote --sf "$FX" > "$T/log/out" 2> "$T/log/err"
+RC=$?
+ok "a missing bin/checks.sh still exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+okj "a missing bin/checks.sh helper gives ready null, checksSummary null and a failed forge source, never no checks have reported" '.remote.approval.ready == null and .remote.approval.reason == "the forge read could not be completed" and .remote.checksSummary == null and (.remote.checks | length) == 2 and (.sources | map(select(.name == "forge"))[0] | .state == "failed" and .message == "forge read failed")' "$T/log/out"
+
+new_fx
 set_checks_config '^(build|test)$' ''
 gh_ready_fixture
 put_ready_claim ENG-12 '{}'
