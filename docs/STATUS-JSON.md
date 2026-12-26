@@ -25,7 +25,7 @@ The `Mode` column in the field reference uses `both` for fields filled in `--jso
 
 ## Current implementation
 
-The current implementation fills the `factory-files` source from the policy, claim state and `logs/factory.jsonl` tail under `~/.orca/software-factory`, and reads local Orca in `--json` with read-only calls to fill `claims[].worker.live`, `claims[].workspace.name` and the five `sweeps[]` rows. The `orca` source reports `ok` or `failed` with `readAt` equal to `generatedAt`; a failed or timed-out Orca read marks it `failed` with message `orca not reachable` and keeps the partial data that was read, while the command still exits 0. `claims[].workspace.name` comes from the workspace directory lookup under `~/orca/workspaces/<repo>/` matched on the lowercased issue key, so it still fills when Orca is closed.
+The current implementation fills the `factory-files` source from the policy, claim state and `logs/factory.jsonl` tail under `~/.orca/software-factory`, and reads local Orca in `--json` with read-only calls to fill `claims[].worker.live`, `claims[].workspace.name` and the five `sweeps[]` rows. The per-claim worker lookup calls `orca orchestration worker-show --dispatch <id> --json --full` so it can read the dispatch finish time, and accepts both the full and concise response shapes. The `orca` source reports `ok` or `failed` with `readAt` equal to `generatedAt`; a failed or timed-out Orca read marks it `failed` with message `orca not reachable` and keeps the partial data that was read, while the command still exits 0. `claims[].workspace.name` comes from the workspace directory lookup under `~/orca/workspaces/<repo>/` matched on the lowercased issue key, so it still fills when Orca is closed.
 
 With `--remote`, Linear titles and URLs fill `claims[].title`, `claims[].issueUrl`, `ownerQueue[].title` and `ownerQueue[].url`, open `needs-human` Linear tickets add `ownerQueue` rows (including tickets with no claim), and GitHub pull request state and check summaries fill `claims[].pr.state` and `claims[].pr.checks` through the read-only forge layer. Linear and the forge are read independently: either one can fail or time out while the other keeps its data, only its own `sources[]` row becomes `failed` with `linear read failed` or `github checks read failed`, and the command still exits 0. A GitLab repository claim keeps `pr.state` and `pr.checks` null even with `--remote`, because GitLab pipeline state is not read yet. The pull request head push time is not read yet either, so the `--json` timing fallback still applies in `--remote`. Per-claim lookup caps (`FACTORY_STATUS_MAX_LINEAR_LOOKUPS`, default 40, and `FACTORY_STATUS_MAX_FORGE_LOOKUPS`, default 20) leave further claims with null Linear and pull request fields. Without `--remote`, the `linear` and `forge` sources stay `not-requested`, `claims[].title`, `claims[].issueUrl`, `ownerQueue[].title` and `ownerQueue[].url` are `null`, and `claims[].pr.state` and `claims[].pr.checks` are `null`.
 
@@ -79,12 +79,26 @@ Each row names the field, its JSON type, its meaning, the mode that fills it, an
 
 ### `factory`
 
-Origin: `intake-policy.json` and the install manifest.
+Origin: `intake-policy.json`, the install manifest and `state/intake-pause.json`.
 
 | Field | Type | Meaning | Mode | Null meaning |
 | -- | -- | -- | -- | -- |
 | `enabled` | boolean or null | Policy `enabled` master switch | both | Policy unreadable or value missing or invalid |
+| `intakePause` | object or null | Live pause of new work, with `owner`, `reason`, `setAt` and `expiresAt` | both | No live pause, or the pause file is missing, invalid or unreadable |
 | `templateCommit` | string or null | Commit of the installed factory template | both | No install manifest or commit unknown |
+
+### `factory.intakePause`
+
+Origin: `state/intake-pause.json`, written by `bin/intake-pause.sh` and the owner commands `bin/owner-pause.sh start 1|4|12` and `bin/owner-pause.sh stop`.
+
+`intakePause` is additive under version 1. It is `null` when there is no live pause, or when the pause file is missing, invalid or unreadable. The command reads the pause file read-only: it never takes the pause lock and never clears an expired pause, so an expired pause file stays in place for `bin/intake-pause.sh` to clear on its next read and reads as `null` here. A consumer shows `owner` and `reason` as plain text with a length limit and must not render them as markup.
+
+| Field | Type | Meaning | Mode | Null meaning |
+| -- | -- | -- | -- | -- |
+| `owner` | string | Pause owner from `owner`, control characters replaced by a space, any `/Users/` or local home directory path removed, and capped at 200 characters | both | Never null when `intakePause` is an object |
+| `reason` | string or null | Pause reason from `reason`, control characters replaced by a space, any `/Users/` or local home directory path removed, and capped at 200 characters | both | Missing, non-string or empty after cleaning |
+| `setAt` | string time or null | When the pause was set, from `setAt` | both | Missing or malformed |
+| `expiresAt` | string time | When the pause ends, from `expiresAt`, strictly after `generatedAt` | both | Never null when `intakePause` is an object |
 
 ### `limits`
 
@@ -313,6 +327,8 @@ The status rules below are the contract, built from the factory code and settled
 | 11 | At risk | `at-risk` | Past 70 percent of the limit, for example 31 of 45 minutes | Elapsed time from the applicable start is past 70 percent of the applicable limit: `lastProgressAt` or, on `--remote`, the PR head push time when it is later (the fresh-push exemption), for an ordinary active stage; the CI wait start for `ci-wait` or any other active stage whose pull request has pending checks |
 | 12 | Working | `working` | Everything else: any active claim that matched no earlier rule | Includes a healthy claim with no live worker in `ci-wait`, `claimed`, `review` after the bot reply, or a worker stage waiting on pending checks within the CI limit or on a recent push, and any other active claim with a live worker that matched no earlier rule |
 
+Rule 10 has a short handover window: a worker stage with no live worker whose stage, worker finish or review route changed within the last 120 seconds reports `working` with `statusReason` `handing over to the next worker` instead of `stuck`, while `worker.live` stays false and `needsOwner` stays false. The three timestamps are `stageStartedAt`, the current worker's `dispatch.completedAt` read from `orca orchestration worker-show --dispatch <id> --json --full`, and the claim's `reviewRouteAt` written by `bin/claimctl.sh set-field` when `reviewRoute` changes value; `lastProgressAt`, `heartbeatAt`, `updatedAt` and the log are not used. A time more than 10 seconds in the future is ignored, a time up to 10 seconds in the future counts as now, and a claim past its time limit is stuck at once even inside the window.
+
 Rules 2, 3 and 4 need Linear. If Linear is `failed` or `not-requested`, a released claim has `status` `null` because the available data cannot decide between `needs-you-gave-up`, `done` and `requeued`. No later rule replaces that null.
 
 Rule 12 is the fallback for every active claim that matched no earlier rule. It extends the ticket's rule "Everything else with a live worker" to also cover a healthy claim without a live worker in `ci-wait`, `claimed` or `review` after the bot reply: the ticket's rule left those unmatched, and they are Working, not Stuck. Rule 3 keeps Done for a released claim whose ticket is closed, not only for a released claim with the `needs-human` label removed. Rule 4 adds the Requeued status for a released claim whose ticket is still open without the `needs-human` label, since `bin/recover.sh` can reset a claim back to Todo with no label for intake to claim again, which is neither Done nor a `needs-you-` status. These are settled parts of the contract, decided from how `bin/watchdog.sh`, `bin/recover.sh` and `bin/finish.sh` actually behave, not open proposals.
@@ -337,7 +353,7 @@ The thresholds are a starting proposal, not a fixed constant. In the measured ru
 | `merging` | `stage is merge-queue` or `stage is merging` |
 | `stuck` | `worker stage with no live worker` or `past the time limit` |
 | `at-risk` | `past 70 percent of the stage time limit` or `past 70 percent of the CI wait limit` |
-| `working` | `worker live` or `active claim, no earlier rule matched` |
+| `working` | `worker live`, `active claim, no earlier rule matched` or `handing over to the next worker` |
 
 `needsOwner` is true for `needs-you-gave-up`, `needs-you-approve-merge` and `needs-you-decision`, and false otherwise.
 
@@ -418,5 +434,5 @@ All example files are complete outputs of the documented shape. All data in them
 | [on-hold.json](status-examples/on-hold.json) | On hold: one claim needing an owner decision, one waiting on other work because of a file overlap, and one waiting on other work because of a blocker ticket dependency |
 | [awaiting-approval.json](status-examples/awaiting-approval.json) | Waiting for approval: a green reviewed pull request in `awaiting-approval` on an `onApproval` repository, and a second one on an `auto` repository where a per-ticket label forced approval |
 | [gave-up.json](status-examples/gave-up.json) | Gave up: a released claim whose open ticket carries `needs-human` |
-| [nothing-active.json](status-examples/nothing-active.json) | Nothing active: `claims: []` with every source `ok` |
+| [nothing-active.json](status-examples/nothing-active.json) | Nothing active: `claims: []` with every source `ok` and a live owner pause in `factory.intakePause` |
 | [failed-source.json](status-examples/failed-source.json) | Failed source: a failed Linear source with claims present and their `title` and `issueUrl` null |

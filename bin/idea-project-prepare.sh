@@ -6,25 +6,47 @@ K=$1
 refuse() { echo "$K: $1" >&2; exit 1; }
 [[ "$K" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] || refuse "invalid issue key"
 [ "$(policy '.enabled and .ideas.enabled')" = true ] || refuse "idea lane disabled"
-mkdir -p "$SF/state/ideas"
 F="$SF/state/ideas/$K.project.json"; PLAN="$TMP/$K-project.json"
 trap 'rm -f "$PLAN.$$" "$F.$$"' EXIT
 if [ -f "$SF/state/ideas/$K.split.json" ]; then
   jq -e '.children==[] and .complete==false' "$SF/state/ideas/$K.split.json" >/dev/null || refuse "split already started"
 fi
-retry orca linear issue "$K" --comments --json | jq -er --arg k "$K" --arg p "$FACTORY_PROJECT" \
-  --arg team "$TEAM" --slurpfile policy "$POL" '
+J=$(retry orca linear issue "$K" --comments --json) || refuse "cannot read ticket"
+idea_comments_complete "$J" || refuse "cannot read complete idea comments"
+NR=$(policy '.ideas.labels.needsRevision // "needs-revision"')
+LABELS=$(printf '%s' "$J" | jq -r '[.result.issue.labels? // [] | if type=="array" then .[] else (.nodes // [])[] end | if type=="object" then (.name // "") else . end] | join(",")' 2>/dev/null) || refuse "cannot read ticket labels"
+case ",$LABELS," in *",$NR,"*) refuse "has $NR with approve-project; resolve the approval conflict before preparing the project";; esac
+mkdir -p "$SF/state/ideas"
+REV_IDX=""; REV_PLAN=""
+REV_META=$(idea_newest_revision "$J") || REV_META=""
+if [ -n "$REV_META" ]; then
+  IFS=$'\t' read -r REV_IDX REV_ROUND REV_PLAN REV_TRUNC <<< "$REV_META"
+  : "$REV_ROUND"
+  [ "$REV_TRUNC" != true ] || refuse "cannot read complete idea comments (newest revision comment is truncated)"
+fi
+if [ -z "$REV_IDX" ]; then
+  TRUNC=$(printf '%s' "$J" | jq -r '[.result.comments[] | select(((.body // "") | startswith("<!-- factory-idea-project:v1 -->")) and ((.bodyTruncated // false) == true))] | length')
+  [ "$TRUNC" = 0 ] || refuse "cannot read complete idea comments (project plan comment is truncated)"
+fi
+printf '%s' "$J" | jq -er --arg k "$K" --arg p "$FACTORY_PROJECT" \
+  --arg team "$TEAM" --arg ridx "$REV_IDX" --arg rplan "$REV_PLAN" --slurpfile policy "$POL" '
   $policy[0].ideas.labels as $l | .result | .issue as $i
   | select($i.identifier==$k and (($i.project.name? // $i.project)==$p) and
       ($i.team|if type=="object" then .key==$team or .name==$team else .==$team end))
   | select(($i.state|if type=="object" then .name else . end)|IN("Done","Canceled","Cancelled","Duplicate")|not)
   | ($i.labels|.nodes? // .|map(.name)) as $labels
   | select(($labels|index($l.specReady // "spec-ready")) and ($labels|index($l.approveProject // "approve-project"))
-      and ($labels|index($l.approveSplit // "approve-split") or index("agent-ready") or index("needs-human")|not))
-  | select((.meta.partial or (.meta.includeErrors // [] | length>0) or .meta.sections.comments.hasMore or .meta.sections.comments.capReached)|not)
-  | [.comments[].body | select(startswith("<!-- factory-idea-project:v1 -->"))] | unique
-  | if length==1 then .[0] | split("```json\n") | last | split("\n```")[0] | fromjson
-    elif length==0 then "missing" else "conflict" end' > "$PLAN.$$" 2>/dev/null ||
+      and ($labels|index($l.approveSplit // "approve-split") or index("agent-ready") or index("needs-human") or index($l.needsRevision // "needs-revision")|not))
+  | . as $root
+  | if $ridx != "" then
+      if $rplan == "ok" then
+        ($root.comments[$ridx | tonumber].body | split("```json\n") | last | split("\n```")[0] | fromjson)
+      else "missing" end
+    else
+      [$root.comments[] | .body | select(startswith("<!-- factory-idea-project:v1 -->"))] | unique
+      | if length==1 then .[0] | split("```json\n") | last | split("\n```")[0] | fromjson
+        elif length==0 then "missing" else "conflict" end
+    end' > "$PLAN.$$" 2>/dev/null ||
   refuse "check team, project, approval labels, state and plan comments"
 if grep -qxE 'missing|conflict' "$PLAN.$$"; then
   if grep -qx conflict "$PLAN.$$"; then

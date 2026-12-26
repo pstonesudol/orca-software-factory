@@ -75,6 +75,11 @@ case $S in
   T="Stage 5 QA-VALIDATOR (do not change source files, no commits). Run the same local checks as the plan. For EACH acceptance criterion of the issue, give one evidence line with the exact command run, its result, and PASS or FAIL. If no command was run for a criterion (verified by reading code or the git diff), say why no command was run.$QA_AFFECTED $E2E $SHOT_TXT Reply 'QA: PASS' or 'QA: FAIL' with one evidence line per criterion. Pushing and opening the PR is the orchestrator's later step, not a QA criterion.";;
  review)
   T="Stage 6 CODE-REVIEWER (read only: change no files, no commits). Review the full diff of this branch against origin/$BASE_BRANCH (run git fetch origin $BASE_BRANCH first; git diff origin/$BASE_BRANCH...HEAD). Check correctness, scope creep, accessibility and contrast, tests, secrets, no em dashes in text. Reply with exactly these first three lines: 'REVIEW: APPROVED' or 'REVIEW: CHANGES REQUESTED', then 'HEAD: <the head commit you reviewed>' (the full head sha from git rev-parse HEAD), then 'MODEL: <your model id>'. List every blocking finding in one pass, blocking issues first, one finding per line in exactly one of these shapes: FINDING <n> [blocking]: <finding text> or FINDING <n> [non-blocking]: <finding text>. Mark each finding as blocking or non-blocking, and include every blocking finding in this one review, not only new issues. Put any continuation line of a finding on its own line, indented by two spaces. If a finding is in code that did not change since the previous review, add a why-missed: line saying why it was missed. When repeating a finding from the digest, quote its earlier text or id from the digest unchanged, using the form F<id>: <note> when quoting an id, so it is counted as repeated."
+  if [ -n "$X" ] && [ -f "$X" ]; then T="$T"$'\n\n'"$(cat "$X")"; fi
+  R_W=$(worktree_of "$K"); R_HEAD=""
+  if [ -n "$R_W" ]; then R_HEAD=$(git -C "$R_W" rev-parse HEAD 2>/dev/null || true); fi
+  R_BLOCK=$("$SF/bin/review-rules.sh" block "$K" "$R_HEAD" 2>/dev/null || true)
+  [ -n "$R_BLOCK" ] && T="$T"$'\n\n'"$R_BLOCK"
   DIGEST=$("$SF/bin/findings.sh" digest "$K" 2>/dev/null || true)
   [ -n "$DIGEST" ] && T="$T"$'\n\n'"$DIGEST"
   ;;
