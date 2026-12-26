@@ -141,6 +141,20 @@ watchdog && recover
 ok "blocker hold: watchdog names DEV-9" "grep -q 'ok ENG-1: waiting for DEV-9 (no timeout)' '$T/log/watchdog' && ! grep -q 'parked on owner decision' '$T/log/watchdog'"
 ok "blocker hold: recover names DEV-9" "grep -q 'skip ENG-1: waiting for DEV-9 (bin/release-holds.sh handles it)' '$T/log/recover' && ! grep -q 'parked on owner decision' '$T/log/recover'"
 
+# 4b1a. A recorded wait names what it waits for and is never timed out, released or relaunched.
+state review "$OLD" "$OLD" "$OLD"
+"$C" set-field ENG-1 onHold true
+"$C" set-field ENG-1 waitingForPr 144
+watchdog && recover
+ok "recorded PR wait: watchdog names PR 144 and never times out" "grep -q 'ok ENG-1: parked waiting for PR 144 (no timeout, no automatic release)' '$T/log/watchdog' && ! grep -q 'WOULD release ENG-1' '$T/log/watchdog' && ! grep -q 'parked on owner decision' '$T/log/watchdog'"
+ok "recorded PR wait: recover names PR 144 and never relaunches" "grep -q 'skip ENG-1: parked waiting for PR 144 (no recovery, no automatic release)' '$T/log/recover' && ! grep -q 'bin/release-holds.sh handles it' '$T/log/recover' && ! grep -q 'WOULD resume ENG-1' '$T/log/recover' && ! grep -q 'parked on owner decision' '$T/log/recover'"
+state review "$OLD" "$OLD" "$OLD"
+"$C" set-field ENG-1 onHold true
+"$C" set-field ENG-1 waitingForIssue DEV-9
+watchdog && recover
+ok "recorded ticket wait: watchdog names DEV-9 and never times out" "grep -q 'ok ENG-1: parked waiting for DEV-9 (no timeout, no automatic release)' '$T/log/watchdog' && ! grep -q 'WOULD release ENG-1' '$T/log/watchdog' && ! grep -q 'parked on owner decision' '$T/log/watchdog'"
+ok "recorded ticket wait: recover names DEV-9 and never relaunches" "grep -q 'skip ENG-1: parked waiting for DEV-9 (no recovery, no automatic release)' '$T/log/recover' && ! grep -q 'bin/release-holds.sh handles it' '$T/log/recover' && ! grep -q 'WOULD resume ENG-1' '$T/log/recover' && ! grep -q 'parked on owner decision' '$T/log/recover'"
+
 # 4b2. Clearing onHold after a 120 minute park refreshes progress, so neither watchdog nor recover treats it as stale.
 state review "$OLD" "$OLD" "$OLD"
 "$C" set-field ENG-1 onHold true
@@ -507,7 +521,7 @@ STUB_WORKER_RC=1 "$SFT/bin/watchdog.sh" > "$T/log/watchdog-probefail-cap" 2>&1
 ok "probe failure past hard cap: released first try, hard cap reason wins" "grep -q 'ran 24[0-9]m, past the 180m hard cap' '$T/log/watchdog-probefail-cap' && ! grep -q 'status could not be read' '$T/log/watchdog-probefail-cap' && grep -q 'needs-human' '$STUB_LOG' && grep -q 'orca orchestration worker-stop --dispatch disp-1' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null"
 
 # 8. Exempt claims still never time out and are never probed.
-for exempt in awaiting-approval owner overlap-pr overlap-issue blocker; do
+for exempt in awaiting-approval owner overlap-pr overlap-issue blocker waiting-pr waiting-issue; do
   state review "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
   case "$exempt" in
     awaiting-approval) jq '.stage="awaiting-approval"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
@@ -515,6 +529,8 @@ for exempt in awaiting-approval owner overlap-pr overlap-issue blocker; do
     overlap-pr) "$C" set-field ENG-1 onHold true; "$C" set-field ENG-1 overlapPr 19;;
     overlap-issue) "$C" set-field ENG-1 onHold true; "$C" set-field ENG-1 overlapIssue DEV-9;;
     blocker) "$C" set-field ENG-1 onHold true; "$C" set-field ENG-1 blockerIssue DEV-9;;
+    waiting-pr) "$C" set-field ENG-1 onHold true; "$C" set-field ENG-1 waitingForPr 144;;
+    waiting-issue) "$C" set-field ENG-1 onHold true; "$C" set-field ENG-1 waitingForIssue DEV-9;;
   esac
   : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
   STUB_WORKER_JSON=$(worker_json live working "$OBS2") "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-exempt-$exempt" 2>&1

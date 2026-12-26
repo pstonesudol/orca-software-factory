@@ -300,12 +300,24 @@ mk ENG-112; jq -nc --arg t "$(ago 40)" '{issue:"ENG-112",repo:"acme/test-app",st
 mk ENG-113; jq -nc --arg t "$(ago 5)" '{issue:"ENG-113",repo:"acme/test-app",stage:"dev",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-113/state.json"
 REL_TS=$(ago 5)
 mk ENG-114; jq -nc --arg t "$(ago 15)" --arg r "$REL_TS" '{issue:"ENG-114",repo:"acme/test-app",stage:"released",stageStartedAt:$t,releasedAt:$r}' > "$FX/state/claims/test-app/ENG-114/state.json"
+mk ENG-115; jq -nc --arg t "$(ago 4)" '{issue:"ENG-115",repo:"acme/test-app",stage:"dev",onHold:true,waitingForPr:144,stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-115/state.json"
+mk ENG-116; jq -nc --arg t "$(ago 4)" '{issue:"ENG-116",repo:"acme/test-app",stage:"spec",onHold:true,waitingForIssue:"ENG-271",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-116/state.json"
+mk ENG-117; jq -nc --arg t "$(ago 5)" --arg r "$(ago 3)" '{issue:"ENG-117",repo:"acme/test-app",stage:"review",reviewRoute:"bot",botSentAt:$t,botReplyAt:$r,reviewApproved:true,stageStartedAt:$t,dispatchId:"disp-approved-bot"}' > "$FX/state/claims/test-app/ENG-117/state.json"
+mk ENG-118; jq -nc --arg t "$(ago 5)" '{issue:"ENG-118",repo:"acme/test-app",stage:"review",reviewApproved:true,stageStartedAt:$t,dispatchId:"disp-approved-worker"}' > "$FX/state/claims/test-app/ENG-118/state.json"
+mk ENG-119; jq -nc --arg t "$(ago 60)" --arg r "$(ago 58)" '{issue:"ENG-119",repo:"acme/test-app",stage:"review",reviewRoute:"bot",botSentAt:$t,botReplyAt:$r,reviewApproved:true,stageStartedAt:$t,dispatchId:"disp-approved-past"}' > "$FX/state/claims/test-app/ENG-119/state.json"
+mk ENG-120; jq -nc --arg t "$(ago 5)" '{issue:"ENG-120",repo:"acme/test-app",stage:"review",reviewApproved:false,stageStartedAt:$t,dispatchId:"disp-review-live"}' > "$FX/state/claims/test-app/ENG-120/state.json"
 mkdir -p "$FX/logs"
 {
   printf '{"time":"%s","event":"worker_start","issue":"ENG-113","stage":"dev","model":"acme/model-old","result":"SECRET_RESULT"}\n' "$(ago 6)"
   printf '{"time":"%s","event":"worker_start","issue":"ENG-113","stage":"dev","model":"acme/model-zzz","result":"SECRET_RESULT"}\n' "$(ago 4)"
 } > "$FX/logs/factory.jsonl"
-run_sf "$FX"
+WLMAP_RULES=$(jq -nc '{
+  "disp-approved-bot": {ok:true,result:{stage:"settled"}},
+  "disp-approved-worker": {ok:true,result:{stage:"settled"}},
+  "disp-approved-past": {ok:true,result:{stage:"settled"}},
+  "disp-review-live": {ok:true,result:{stage:"running"}}
+}')
+STUB_ORCA_WORKER_MAP="$WLMAP_RULES" run_sf "$FX"
 ok "status rules fixture exits 0" "[ $RC = 0 ]"
 check_shape "status rules" "$T/log/out"
 okj "stage done gives done / stage is done" '.claims | any(.[]; .issue == "ENG-101" and .stage == "done" and .status == "done" and .statusReason == "stage is done" and .needsOwner == false)' "$T/log/out"
@@ -327,10 +339,17 @@ okj "ci-wait with recent ciWaitStartedAt gives working against 60 minutes, not 4
 okj "dev inside its limit gives null status, reason, needsOwner and ownerAction" '.claims | any(.[]; .issue == "ENG-113" and .status == null and .statusReason == null and .needsOwner == null and .ownerAction == null and (.timeoutAt | type) == "string")' "$T/log/out"
 okj "worker.model uses newest worker_start log line" '.claims | any(.[]; .issue == "ENG-113" and .worker.model == "acme/model-zzz")' "$T/log/out"
 okj "released claim gives null status, reason, needsOwner and ownerAction" "(.claims | any(.[]; .issue == \"ENG-114\" and .status == null and .statusReason == null and .needsOwner == null and .ownerAction == null and .waitingSince == \"$REL_TS\"))" "$T/log/out"
+okj "waitingForPr hold gives waiting-other-work with recorded wait reason, blockedBy.pr and waitingSince" '.claims | any(.[]; .issue == "ENG-115" and .status == "waiting-other-work" and .statusReason == "on hold, waiting for a recorded pull request or ticket" and .needsOwner == false and .blockedBy.pr == 144 and .blockedBy.issue == null and .waitingSince == .stageStartedAt)' "$T/log/out"
+okj "waitingForIssue hold gives waiting-other-work with recorded wait reason, blockedBy.issue and waitingSince" '.claims | any(.[]; .issue == "ENG-116" and .status == "waiting-other-work" and .statusReason == "on hold, waiting for a recorded pull request or ticket" and .needsOwner == false and .blockedBy.pr == null and .blockedBy.issue == "ENG-271" and .waitingSince == .stageStartedAt)' "$T/log/out"
+okj "approved bot review with no live worker gives merging with approved review reason" '.claims | any(.[]; .issue == "ENG-117" and .status == "merging" and .statusReason == "review approved, waiting for the tests or the merge queue" and .needsOwner == false and .worker.live == false and .review.approved == true and .review.route == "bot" and .waitingSince == .stageStartedAt)' "$T/log/out"
+okj "approved worker review with no live worker gives merging with approved review reason" '.claims | any(.[]; .issue == "ENG-118" and .status == "merging" and .statusReason == "review approved, waiting for the tests or the merge queue" and .needsOwner == false and .worker.live == false and .worker.role == "code-reviewer" and .review.approved == true and .waitingSince == .stageStartedAt)' "$T/log/out"
+okj "approved review past its time limit still gives stuck" '.claims | any(.[]; .issue == "ENG-119" and .status == "stuck" and .statusReason == "past the time limit" and .worker.live == false and .review.approved == true)' "$T/log/out"
+okj "live worker at stage review still gives working with worker live and code-reviewer role" '.claims | any(.[]; .issue == "ENG-120" and .status == "working" and .statusReason == "worker live" and .worker.live == true and .worker.role == "code-reviewer")' "$T/log/out"
 ok "status rules: no raw result log text appears" "! grep -Fq 'SECRET_RESULT' '$T/log/out'"
 okj "ownerQueue has approve-merge since awaitingSince and decision since stageStartedAt" "(.ownerQueue | map({type: .type, issue: .issue, since: .since, title: .title, url: .url}) == [{\"type\":\"approve-merge\",\"issue\":\"ENG-102\",\"since\":\"$(ago 8)\",\"title\":null,\"url\":null},{\"type\":\"decision\",\"issue\":\"ENG-103\",\"since\":\"$(ago 4)\",\"title\":null,\"url\":null}])" "$T/log/out"
+okj "recorded wait holds are absent from ownerQueue while the bare hold is present" '(.ownerQueue | map(.issue) | index("ENG-103")) != null and (.ownerQueue | map(.issue) | index("ENG-115")) == null and (.ownerQueue | map(.issue) | index("ENG-116")) == null' "$T/log/out"
 okj "ownerQueue rows are unique by issue" '((.ownerQueue | map(.issue) | length) == (.ownerQueue | map(.issue) | unique | length))' "$T/log/out"
-okj "limits slotsUsed and held count only active unheld/held implementation claims" '.limits.slotsUsed == 9 and .limits.held == 3' "$T/log/out"
+okj "limits slotsUsed and held count only active unheld/held implementation claims" '.limits.slotsUsed == 13 and .limits.held == 5' "$T/log/out"
 
 new_fx '.repositories["Test App"].allowBotMerge = false'
 mkdir -p "$FX/state/claims/test-app/ENG-120"
