@@ -44,6 +44,7 @@ use_base() { cp -p "$T/base-policy.json" "$POLF"; }
 edit_policy() { jq "$1" "$POLF" > "$T/pol.edit" && cat "$T/pol.edit" > "$POLF"; }
 run_cmd() {
   out=$(FACTORY_SF="$SFT" "$SET" "$@" 2>"$T/err"); rc=$?
+  # shellcheck disable=SC2034 # used inside the eval'd ok() assertions
   err=$(cat "$T/err")
 }
 one_json() { printf '%s' "$1" | jq -e -s 'length == 1 and (.[0] | type) == "object"' >/dev/null; }
@@ -119,6 +120,7 @@ echo "--- set happy paths"
 set_base_switch_on
 cp -p "$POLF" "$T/before.pol"
 mode_before=$(file_mode "$POLF")
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertion
 logs_before=$(log_count)
 rm -rf "$SFT"/backups/settings-*
 run_cmd set --json --key limits.maxConcurrentImplementations --old 3 --new 5
@@ -180,6 +182,7 @@ run_cmd set --json --key prScreenshots --repo test-app --old off --new off
 ok "a no-op setting exits 0 with changed false" "[ $rc = 0 ] && printf '%s' \"\$out\" | jq -e '.ok==true and .changed==false and .old==\"off\" and .new==\"off\" and .effective==\"off\" and .moreFreedom==false and .notes==[]' >/dev/null"
 
 set_base_switch_on
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertion
 before_backups=$(backups_list)
 before_mtime=$(file_mtime "$POLF")
 run_cmd set --json --key limits.maxConcurrentImplementations --old 3 --new 3
