@@ -92,7 +92,7 @@ ok "doc states rule 10's CI and fresh-push exemptions are not proposals" "grep -
 ok "doc adds rule 7b for a recorded wait hold" "grep -Fq '| 7b |' '$DOC' && grep -Fq 'on hold, waiting for a recorded pull request or ticket' '$DOC'"
 ok "doc adds rule 9b for an approved review waiting for tests or merge" "grep -Fq '| 9b |' '$DOC' && grep -Fq 'review approved, waiting for the tests or the merge queue' '$DOC'"
 ok "doc explains the letter suffix keeps the first numbering valid" "grep -Fq 'A letter suffix marks a rule added after the first numbering' '$DOC' && grep -Fq 'the existing numbers 1 to 12 and every reference to them stay valid' '$DOC'"
-ok "doc documents waitingForPr and waitingForIssue in claims[].blockedBy" "grep -Fq '\`waitingForPr\`' '$DOC' && grep -Fq '\`waitingForIssue\`' '$DOC' && grep -Fq 'from \`overlapPr\` or, when that is null, \`waitingForPr\`' '$DOC' && grep -Fq 'from \`overlapIssue\`, \`blockerIssue\` or, when both are null, \`waitingForIssue\`' '$DOC'"
+ok "doc documents waitingForPr and waitingForIssue in claims[].blockedBy" "grep -Fq '\`waitingForPr\`' '$DOC' && grep -Fq '\`waitingForIssue\`' '$DOC' && grep -Fq 'from \`overlapPr\` or, when that is null, \`waitingForPr\`' '$DOC' && grep -Fq 'or from \`waitingForIssue\` when both are null' '$DOC'"
 ok "doc extends the needs-you-decision row to all five reason fields" "grep -Fq '\`overlapPr\`, \`overlapIssue\` and \`blockerIssue\` all null, and \`waitingForPr\` and \`waitingForIssue\` also null' '$DOC'"
 ok "doc maps a really running review to its reviewer" "grep -Fq 'A review that is really running still shows the reviewer' '$DOC' && grep -Fq '\`worker.role\` \`code-reviewer\`' '$DOC'"
 

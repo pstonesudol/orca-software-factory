@@ -195,7 +195,7 @@ Origin: claim `state.json` `overlapPr`, `overlapIssue`, `blockerIssue`, `waiting
 | Field | Type | Meaning | Mode | Null meaning |
 | -- | -- | -- | -- | -- |
 | `pr` | integer or null | Pull request number this claim overlaps or waits for, from `overlapPr` or, when that is null, `waitingForPr` | both | No overlapping or waiting pull request recorded |
-| `issue` | string or null | Ticket key this claim overlaps, depends on or waits for, from `overlapIssue`, `blockerIssue` or, when both are null, `waitingForIssue` | both | No overlapping, blocking or waiting ticket recorded |
+| `issue` | string or null | Ticket key this claim overlaps, depends on or waits for, from `overlapIssue` or, when that is null, `blockerIssue`, or from `waitingForIssue` when both are null | both | No overlapping, blocking or waiting ticket recorded |
 
 A hold on other work is recorded when `pr` or `issue` is non-null. `blockerIssue` is a ticket dependency hold (for example a stage that waits for another ticket to finish first), distinct from the file-overlap hold `bin/overlap.sh` records in `overlapPr` and `overlapIssue`. `waitingForPr` and `waitingForIssue` are a recorded wait set by hand on a hold with `onHold: true` to say what the claim waits for without handing it to the automatic release sweep. `hold_kind` in `bin/lib.sh` treats all five the same way for an owner decision: none of them is an owner decision, and an overlap or blocker field wins over a recorded wait when both are set. Unlike an overlap or blocker hold, a recorded wait is never lifted, timed out or relaunched by a sweep, so the owner or Factory Lead resumes it by hand.
 
