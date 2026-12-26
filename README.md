@@ -258,6 +258,7 @@ It does **not** load in Warp Factories. Warp's validator rejects `schemaVersion:
 | `docs/PLAYBOOK.md` | Index of the Factory Lead procedure topics under `docs/playbook/`. Installed as `PLAYBOOK.md` with `playbook/` |
 | `docs/playbook/` | The playbook topic files: repositories and claims, pipeline, overlap gate, events, idea lane, release and holds, stage routing, merge, locks and ports, installer, health sweep, conventions, models. Installed as `playbook/` with `PLAYBOOK.md` |
 | `docs/STATUS-JSON.md` | The read-only JSON contract for `bin/status.sh --json` and its eight invented example outputs |
+| `docs/TICKET-DETAIL-JSON.md` | The read-only JSON contract for `bin/ticket-detail.sh`, one ticket's sessions and review |
 | `docs/GLOSSARY.md` | The single glossary: every project term and every setting a user can change, with where to change it |
 | `docs/POLICY.md` | The key-by-key reference for `intake-policy.json`: every key with its type, default, readers and validator coverage |
 | `policy/intake-policy.example.json` | The policy: scope, labels, limits, models, merge rules. Installed as `intake-policy.json`. Every key is explained in [docs/POLICY.md](docs/POLICY.md) |

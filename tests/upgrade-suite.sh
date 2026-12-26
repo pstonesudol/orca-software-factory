@@ -332,6 +332,10 @@ rm -rf "$SFT/state/locks/merge-queue"
 upgrade >"$T/u18b" 2>&1; rc=$?
 ok "a held e2e lock blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18b' && grep -q 'e2e' '$T/u18b'"
 "$SFT/bin/lock.sh" release e2e blocker
+"$SFT/bin/lock.sh" acquire settings blocker 90 || exit 2
+upgrade >"$T/u18g" 2>&1; rc=$?
+ok "a held settings lock blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18g' && grep -q 'settings' '$T/u18g'"
+"$SFT/bin/lock.sh" release settings blocker
 "$SFT/bin/lock.sh" acquire pr-12 blocker 90 || exit 2
 upgrade >"$T/u18c" 2>&1; rc=$?
 ok "a held per-PR lock blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18c' && grep -q 'pr-test-app-12' '$T/u18c'"
@@ -352,7 +356,17 @@ printf '{"owner":"stale-owner","since":"2000-01-01T00:00:00Z"}\n' > "$SFT/state/
 ok "lock refusals changed no installed file" "cmp '$T/merge18.before' '$SFT/bin/merge.sh'"
 upgrade >"$T/u18e" 2>&1; rc=$?
 ok "upgrade succeeds after the locks are released and stale per-PR locks are ignored" "[ $rc = 0 ] && grep -q 'TEMPLATE LOCK CHANGE' '$SFT/bin/merge.sh'"
-rm -rf "$SFT/state/locks/pr-12" "$SFT/state/locks/pr-test-app-13"
+mkdir -p "$SFT/state/locks/settings"
+printf '{"owner":"stale-owner","since":"2000-01-01T00:00:00Z"}\n' > "$SFT/state/locks/settings/owner.json"
+upgrade >"$T/u18h" 2>&1; rc=$?
+ok "a stale settings lock does not block upgrade" "[ $rc = 0 ] && grep -q 'TEMPLATE LOCK CHANGE' '$SFT/bin/merge.sh'"
+printf '{"owner":"old-owner","since":"%s"}\n' "$(utc_ago 10 M)" > "$SFT/state/locks/settings/owner.json"
+upgrade >"$T/u18i" 2>&1; rc=$?
+ok "a settings lock older than 5 minutes is stale and does not block upgrade" "[ $rc = 0 ] && grep -q 'TEMPLATE LOCK CHANGE' '$SFT/bin/merge.sh'"
+printf '{"owner":"young-owner","since":"%s"}\n' "$(utc_ago 4 M)" > "$SFT/state/locks/settings/owner.json"
+upgrade >"$T/u18j" 2>&1; rc=$?
+ok "a settings lock younger than 5 minutes blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18j' && grep -q 'settings' '$T/u18j'"
+rm -rf "$SFT/state/locks/pr-12" "$SFT/state/locks/pr-test-app-13" "$SFT/state/locks/settings"
 
 echo "--- legacy and per-repository merge locks block with no project selected"
 fresh h21

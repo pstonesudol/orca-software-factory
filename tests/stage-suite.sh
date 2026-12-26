@@ -260,6 +260,66 @@ sed 's/ENG-33/KEY/g' "$SPEC33" > "$T/spec33.norm"
 ok "never held claim spec matches the no-claim spec" "cmp -s '$T/spec32.norm' '$T/spec33.norm'"
 ok "never held spec has no recorded answers label" "! grep -q 'Recorded answers for this held ticket' '$SPEC32' && ! grep -q 'Recorded answers for this held ticket' '$SPEC33'"
 
+echo "--- a repository with scripts/affected-suites.sh runs only the affected suites"
+mkdir -p "$T/co/scripts"
+: > "$T/co/scripts/affected-suites.sh"
+
+ARCH_A=$("$SF/bin/stage.sh" ENG-1 architect 2>"$T/err"); rc=$?
+ok "stage.sh architect with affected suites: exit 0" "[ $rc = 0 ]"
+ok "architect spec (affected): plan lists scripts/affected-suites.sh and its suites, not the full suite set" "grep -q 'The plan lists scripts/affected-suites.sh and the suites it selects, not the full suite set' '$ARCH_A'"
+
+DEV_A=$("$SF/bin/stage.sh" ENG-1 dev 2>"$T/err"); rc=$?
+ok "stage.sh dev with affected suites: exit 0" "[ $rc = 0 ]"
+ok "dev spec (affected): names scripts/affected-suites.sh" "grep -q 'scripts/affected-suites.sh' '$DEV_A'"
+ok "dev spec (affected): runs bash scripts/affected-suites.sh with the base and only the suites it prints one after another" "grep -q 'run bash scripts/affected-suites.sh --base origin/main and then run only the suites it prints, one after another' '$DEV_A'"
+ok "dev spec (affected): does not run the full suite set locally" "grep -q 'do not run the full suite set locally' '$DEV_A'"
+ok "dev spec (affected): reports which suites ran and that the full set is left to the pull request checks" "grep -q 'Report which suites ran and that the full set is left to the pull request checks' '$DEV_A'"
+ok "dev spec (affected): falls back to the suites the plan names when the script fails" "grep -q 'If scripts/affected-suites.sh fails, run the suites FACTORY_PLAN.md names and say so' '$DEV_A'"
+ok "dev spec (affected): keeps commit before long test runs and the no test suites fallback" "grep -q 'Commit before any long test run' '$DEV_A' && grep -q 'When the repository has no test suites, say so instead of inventing one' '$DEV_A'"
+ok "dev spec (affected): keeps the shard script mention" "grep -q 'scripts/shard-suites.sh' '$DEV_A' && grep -q 'parallel shards' '$DEV_A'"
+ok "dev spec (affected): keeps the e2e lock text" "grep -q 'with-lock.sh e2e' '$DEV_A'"
+
+QA_A=$("$SF/bin/stage.sh" ENG-1 qa 2>"$T/err"); rc=$?
+ok "stage.sh qa with affected suites: exit 0" "[ $rc = 0 ]"
+ok "qa spec (affected): names scripts/affected-suites.sh" "grep -q 'scripts/affected-suites.sh' '$QA_A'"
+ok "qa spec (affected): runs bash scripts/affected-suites.sh with the base and only the suites it prints one after another" "grep -q 'run bash scripts/affected-suites.sh --base origin/main and then run only the suites it prints, one after another' '$QA_A'"
+ok "qa spec (affected): does not run the full suite set locally" "grep -q 'do not run the full suite set locally' '$QA_A'"
+ok "qa spec (affected): reports which suites ran and that the full set is left to the pull request checks" "grep -q 'report which suites ran and that the full set is left to the pull request checks' '$QA_A'"
+ok "qa spec (affected): falls back to the suites the plan names when the script fails" "grep -q 'If scripts/affected-suites.sh fails, run the suites the plan names and say so' '$QA_A'"
+ok "qa spec (affected): keeps the same local checks and e2e lock text" "grep -q 'Run the same local checks as the plan' '$QA_A' && grep -q 'with-lock.sh e2e' '$QA_A'"
+
+FIX_A=$("$SF/bin/stage.sh" ENG-1 fix "$T/fix-extra.md" 2>"$T/err"); rc=$?
+ok "stage.sh fix with affected suites: exit 0" "[ $rc = 0 ]"
+ok "fix spec (affected): names scripts/affected-suites.sh" "grep -q 'scripts/affected-suites.sh' '$FIX_A'"
+ok "fix spec (affected): runs bash scripts/affected-suites.sh with the base and only the suites it prints one after another before pushing" "grep -q '(2) before pushing' '$FIX_A' && grep -q 'run bash scripts/affected-suites.sh --base origin/main and then run only the suites it prints, one after another' '$FIX_A'"
+ok "fix spec (affected): does not run the full suite set locally" "grep -q 'do not run the full suite set locally' '$FIX_A'"
+ok "fix spec (affected): reports which suites ran and that the full set is left to the pull request checks" "grep -q 'report which suites ran and that the full set is left to the pull request checks' '$FIX_A'"
+ok "fix spec (affected): falls back to the suites FACTORY_PLAN.md names when the script fails" "grep -q 'If scripts/affected-suites.sh fails, run the suites FACTORY_PLAN.md names and say so' '$FIX_A'"
+ok "fix spec (affected): keeps the affected suites plus lint, shellcheck scope and e2e lock text" "grep -q 'run the affected suites plus lint' '$FIX_A' && grep -q 'shellcheck only when this is a shell repository' '$FIX_A' && grep -q 'with-lock.sh e2e' '$FIX_A'"
+ok "fix spec (affected): scopes the CI fallback rule to repositories without the script" "grep -q 'When the repository has no scripts/affected-suites.sh, do not run the full suite set locally before the push when CI runs every suite in its parallel jobs' '$FIX_A' && ! grep -q 'one. Do not run the full suite set locally' '$FIX_A'"
+
+echo "--- the affected suites command carries the real policy baseBranch"
+jq '.repositories["Test App"].baseBranch="release"' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
+DEV_R=$("$SF/bin/stage.sh" ENG-1 dev 2>"$T/err"); rc=$?
+QA_R=$("$SF/bin/stage.sh" ENG-1 qa 2>"$T/err"); rc=$?
+FIX_R=$("$SF/bin/stage.sh" ENG-1 fix "$T/fix-extra.md" 2>"$T/err"); rc=$?
+ok "stage.sh with release base: dev, qa and fix exit 0" "[ $rc = 0 ]"
+ok "dev spec (release base): names --base origin/release" "grep -q 'run bash scripts/affected-suites.sh --base origin/release and then run only the suites it prints, one after another' '$DEV_R'"
+ok "qa spec (release base): names --base origin/release" "grep -q 'run bash scripts/affected-suites.sh --base origin/release and then run only the suites it prints, one after another' '$QA_R'"
+ok "fix spec (release base): names --base origin/release" "grep -q '(2) before pushing' '$FIX_R' && grep -q 'run bash scripts/affected-suites.sh --base origin/release and then run only the suites it prints, one after another' '$FIX_R'"
+jq '.repositories["Test App"].baseBranch="main"' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
+
+echo "--- removing scripts/affected-suites.sh restores today's texts"
+rm -f "$T/co/scripts/affected-suites.sh"
+ARCH_B=$("$SF/bin/stage.sh" ENG-1 architect 2>"$T/err"); rc=$?
+DEV_B=$("$SF/bin/stage.sh" ENG-1 dev 2>"$T/err"); rc=$?
+QA_B=$("$SF/bin/stage.sh" ENG-1 qa 2>"$T/err"); rc=$?
+FIX_B=$("$SF/bin/stage.sh" ENG-1 fix "$T/fix-extra.md" 2>"$T/err"); rc=$?
+ok "architect spec (no script): no affected-suites.sh mention" "! grep -q 'affected-suites.sh' '$ARCH_B'"
+ok "dev spec (no script): no affected-suites.sh mention and keeps the shard and fallback sentences" "! grep -q 'affected-suites.sh' '$DEV_B' && grep -q 'run the full suite set through it in parallel shards instead of one serial loop' '$DEV_B' && grep -q 'when it does not, run the suite command its docs name' '$DEV_B' && grep -q 'when the repository has no test suites, say so instead of inventing one' '$DEV_B'"
+ok "qa spec (no script): no affected-suites.sh mention and keeps the same local checks sentence" "! grep -q 'affected-suites.sh' '$QA_B' && grep -q 'Run the same local checks as the plan' '$QA_B'"
+ok "fix spec (no script): no affected-suites.sh mention and keeps the full suite set rule for CI" "! grep -q 'affected-suites.sh' '$FIX_B' && grep -q 'Do not run the full suite set locally before the push when CI runs every suite in its parallel jobs' '$FIX_B'"
+ok "no script texts: no --base affected suites command" "! grep -q -- '--base origin/' '$DEV_B' && ! grep -q -- '--base origin/' '$QA_B' && ! grep -q -- '--base origin/' '$FIX_B'"
 echo "--- the review stage spec carries the FILE checklist and only the rules for languages in the branch diff"
 git init -q --bare -b main "$T/stage-origin.git"
 git init -q -b main "$T/stage-seed"
