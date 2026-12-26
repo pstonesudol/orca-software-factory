@@ -32,18 +32,19 @@ The installer takes six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, 
 
 ### The `orca-factory` command
 
-`setup/orca-factory.sh` is one entry point for the setup scripts. It has eight subcommands:
+`setup/orca-factory.sh` is one entry point for the setup scripts. It has nine subcommands:
 
 - `install` runs `setup/init.sh`.
 - `add-repo` runs `setup/init.sh add-repo`.
 - `upgrade` runs `setup/init.sh upgrade`.
 - `update` runs `setup/update.sh`: pauses intake, waits for running work, upgrades, runs doctor and turns intake back on.
 - `doctor` runs `setup/doctor.sh`.
+- `setup` runs `setup/setup.sh`: guided first-time setup for labels, bots and bot instructions (see [section 2c](#2c-guided-setup)).
 - `report` runs `setup/report.sh`: writes one local bug report file with allowlisted facts about this machine and install, and uploads nothing.
 - `version` shows the version of the command and of the installed factory.
 - `help` shows the usage text.
 
-The options and exit codes are those of `setup/init.sh`, `setup/update.sh`, `setup/doctor.sh` and `setup/report.sh`, passed through unchanged: `--dry-run` works with `install`, `add-repo`, `upgrade` and `update`; `--force` only with `install` (`upgrade`, `add-repo` and `update` reject it with exit 2); `--offline` with `update` and `doctor`; `--yes` with `update`; `--sf DIR` only with `doctor` and `report`; and `--out FILE` and `--online` only with `report`. `orca-factory version` prints both versions and, when they differ, names `orca-factory upgrade` as the next step:
+The options and exit codes are those of `setup/init.sh`, `setup/update.sh`, `setup/doctor.sh`, `setup/setup.sh` and `setup/report.sh`, passed through unchanged: `--dry-run` works with `install`, `add-repo`, `upgrade`, `update` and `setup`; `--force` only with `install` (`upgrade`, `add-repo` and `update` reject it with exit 2); `--offline` with `update`, `doctor` and `setup`; `--yes` with `update` and `setup`; `--sf DIR` with `doctor`, `setup` and `report`; and `--out FILE` and `--online` only with `report`. `orca-factory version` prints both versions and, when they differ, names `orca-factory upgrade` as the next step:
 
 ```text
 orca-factory 0.1.0 (/opt/homebrew/Cellar/orca-factory/0.1.0/libexec/setup/orca-factory.sh)
@@ -83,7 +84,7 @@ setup/init.sh upgrade
 `upgrade` reads the project values from your installed `intake-policy.json`, so it does not prompt or need the six environment variables. It renders each installable file from the current template and three-way merges it against your installed file using `snapshot/` as the base, so local edits are kept whenever they merge cleanly. Safety rules:
 
 - Run `--dry-run` first. It lists every file that would change and writes nothing.
-- The policy is never changed by `upgrade`. It refuses to run while work is running: an active claim that is not parked, a parked claim with a live worker, or a held `merge-queue`, `e2e` or per-PR lock. A claim that is on hold or awaiting approval with no live worker does not block an upgrade. Use `orca-factory update` to pause intake, wait for work to drain, upgrade and resume in one command.
+- The policy is never changed by `upgrade`. It refuses to run while work is running: an active claim that is not parked, a parked claim with a live worker, or a held merge-queue-<slug> lock in any repository (including a legacy `merge-queue` lock), an `e2e` lock or a per-PR lock. A claim that is on hold or awaiting approval with no live worker does not block an upgrade. Use `orca-factory update` to pause intake, wait for work to drain, upgrade and resume in one command.
 - `orca-factory update --dry-run` shows what it would wait for and what the upgrade would change, and writes nothing. `orca-factory update` pauses intake with an owner, reason and expiry in `state/intake-pause.json` (never by changing `enabled`), waits for running work up to `--timeout-minutes` (120 by default), takes the `install` lock and checks for running work again, backs up every file the upgrade will change, runs `setup/init.sh upgrade`, runs `setup/doctor.sh`, and clears its own pause on exit, interruption or failure. An expired pause clears itself on the next read, and a pause owned by somebody else is never cleared or overwritten. A failed upgrade restores the backup and prints the restore command; a doctor FAIL exits nonzero without rolling back. The command refuses without a terminal or `--yes`, and `--timeout-minutes`, `--reason`, `--poll-seconds` and `--offline` are available. On the first upgrade from an install that predates `bin/intake-pause.sh`, the old gates ignore the pause, so new claims can still start and extend the wait; the install lock is rechecked before the upgrade, so replacing files still waits for that running work.
 - Every file that is replaced is backed up first to `backups/upgrade-<timestamp>/`. Files left unchanged or in conflict are not backed up as replaced.
 - A file whose local edits cannot be merged cleanly is left unchanged and reported as `CONFLICT`; the upgrade exits nonzero and the other clean files still upgrade.
@@ -91,6 +92,39 @@ setup/init.sh upgrade
 - `setup/doctor.sh` prints the installed version and the version of this clone, and warns, without failing, when an older install has no recorded version. When an earlier upgrade did not finish, it prints both the installed version and the unfinished target, for example `0.1.0, upgrade to 0.2.0 not finished`, or `unknown` when there was no previous version.
 - If the install has no snapshot (an older install, or `snapshot/` was deleted), nothing is overwritten. `upgrade` only reports which installed files differ from the new template and exits nonzero. To move to the new template from there, run a fresh `setup/init.sh --force` install, which replaces the policy and moves old files into `backups/init-<timestamp>/`, so save your policy first.
 - After upgrading, it runs the same checks as an install: `bash -n` on the refreshed scripts and a scan for unreplaced placeholders.
+
+## 2c. Guided setup
+
+After `orca-factory install`, run `orca-factory setup` to walk through what is left in six numbered steps: labels, bots, bot instructions, models, automations and the first dry run.
+Each step shows `done`, `not done`, `unknown` or `skipped` from the real state, and the command can be stopped and run again at any time because it keeps no state of its own.
+Steps 4 to 6 are shown as not done with the guide page to follow; setting models, creating automations and running the first dry run are a follow-up.
+
+- Labels: lists the exact missing names per Linear team and where to create them in Linear (Team settings, Labels); it never creates a label and never asks for a Linear token.
+- Bots: lists the missing bots by name and purpose and the manual steps; it never calls `orca bot create`, reports a duplicate name and never fixes it, and checks the result with `orca bot list`.
+- Prompts: labels and bots on a terminal offer "check again" or "skip for now" and never poll.
+  Prompting needs a real terminal on stdin: a pipe or file on stdin without `--yes` changes nothing, prints what is left and exits 1.
+  With `--yes` and no terminal setup does what is allowed, never waits, and exits 1 while steps remain.
+- Bot instructions: compares each rendered `bots-rendered/<role>/SOUL.md` with the copy in the bot folder matched by the id in `bot.json`, not by the folder name.
+  A missing or empty file is filled after a yes, and a changed file shows a unified diff from the current file to the rendered file and asks first; `--yes` never replaces changed instructions.
+  The diff is cut at 40 lines, with the number of lines not shown and a command to see the full diff printed before the question.
+  A replacement is backed up under `backups/setup-<timestamp>/<folder>/SOUL.md`, written to a temporary file in the same folder, moved into place, and keeps the file mode of an existing file.
+  A previously missing file gets the normal new-file mode, 0666 with the umask applied, not the temporary file's 0600.
+  A symlinked `SOUL.md` or bot folder, live or dangling, is reported and never written through, and an unreadable or invalid `bot.json` makes step 3 `unknown`.
+  A folder under `~/.orca/bots/` with no `bot.json` is named in a short note and skipped; it never makes step 3 `unknown` by itself.
+- `<factory-lead-bot-id>`: when exactly one Factory Lead exists and the Architect `SOUL.md` still holds the placeholder, step 3 is not done.
+  If the file equals the rendered template apart from that placeholder, a terminal yes or `--yes` fills the id, with a backup.
+  If it has other content as well, setup shows a diff and asks at a terminal before replacing only the placeholder, with a backup; `--yes` never changes that file and without a terminal it is left and listed as remaining.
+  With zero or two Factory Lead bots the placeholder is left, listed as remaining with a clear next step, and a changed Architect file that holds a real bot id is never replaced.
+  A changed Architect file with no real id gets the normal diff and question.
+  When the id cannot be resolved, an Architect file that differs from the rendered one only by a real id in place of the placeholder counts as done.
+- `--dry-run` prints the steps and what it would do, prompts for nothing, writes nothing and prints the `setup/doctor.sh` command instead of running it.
+  It uses the same exit rule as a real run: exit 1 while any step is not done or unknown, and doctor does not count because it is not run.
+- `--yes` accepts the yes or no prompts, except replacing changed bot instructions (including an Architect `SOUL.md` with the placeholder and other content), and accepts filling the placeholder only when the Architect file is otherwise identical to the rendered template.
+- `--sf DIR` points at another install folder, and `--offline` is passed to `setup/doctor.sh`.
+
+Exit 0 means every step is done and `setup/doctor.sh` passes, 1 means anything is left (including an unknown status or a `setup/doctor.sh` FAIL), and 2 means a usage error or an unreadable install.
+A failed read inside a step is shown as `unknown` and never as missing.
+The command never sets `enabled` to true, never turns on merging, never changes `intake-policy.json`, and writes nothing outside `~/.orca/bots/<folder>/SOUL.md` (never through a symlink) and `backups/setup-<timestamp>/`.
 
 ## 3. Edit the policy
 
@@ -126,7 +160,9 @@ The installer's wizard only fills in a GitHub repository. For a GitLab one, add 
 
 ## 4. Linear labels and GitHub labels
 
-Create in your Linear team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. `docs-only` is an optional label the owner may add to a documentation-only ticket to skip `triage` and `spec`; it is not required by `setup/doctor.sh`. The GitHub PR labels `awaiting-merge-approval`, `merge-approved` and `factory-watch` are created on first use. See [Labels](../README.md#labels) in the README for what each label means and who adds it.
+Create in your Linear team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `needs-revision`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. `docs-only` is an optional label the owner may add to a documentation-only ticket to skip `triage` and `spec`; it is not required by `setup/doctor.sh`. The GitHub PR labels `awaiting-merge-approval`, `merge-approved` and `factory-watch` are created on first use. See [Labels](../README.md#labels) in the README for what each label means and who adds it.
+
+For a quicker route, run `orca-factory setup` (see [section 2c](#2c-guided-setup)): it lists the exact missing labels per team and checks the bots and bot instructions in the same pass.
 
 For project mode, authorize the Linear MCP connector for Factory Lead in the owner's workspace. Check that it provides `save_project`, `save_milestone`, `save_issue`, `get_issue`, `list_projects`, `list_issues` and `list_milestones`. It acts as the owner. Projects can only be canceled through this connector, not archived or deleted. Without it, project requests stop with `needs-human`.
 
@@ -135,6 +171,8 @@ Enable `ideas.enabled` for the idea sweep. On `spec-ready` choose `approve-split
 ## 5. Bots
 
 Create ten Orca bots: Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation and Installer. `bin/run.sh` decides per policy entry: an entry written as `claude/<model>` starts in Claude Code with `--agent claude --model <model>` (the `claude/` prefix stripped), and every other entry starts through OpenCode with `--agent opencode --model <id>`. See [guide/bot-setup.md](../docs/guide/bot-setup.md#bot-setup-one-time-manual) for which agent and model to set on each bot, the mixed-list rule, the commands, and the pitfalls found in practice. Copy each rendered `SOUL.md` from `~/.orca/software-factory/bots-rendered/` into its bot folder under `~/.orca/bots/`, and set each bot's agent and model with the commands in that guide. Put the Factory Lead's bot id into the Architect SOUL.md where it says `<factory-lead-bot-id>`. Set `FACTORY_LEAD_BOT_ID` at install time only when the id is already known; otherwise, after creating the bots, replace `<factory-lead-bot-id>` by hand in the Architect SOUL.md under `~/.orca/bots/`.
+
+For a quicker route, run `orca-factory setup` (see [section 2c](#2c-guided-setup)): it lists the missing bots by name and purpose, then checks and fills each rendered `SOUL.md` in the bot folder matched by the id in `bot.json`.
 
 The default is that bots never merge, which needs nothing from you. If your global agent instructions also say agents must never merge a pull request, that stays true. Only add a narrow carve-out (see `docs/guide/merge.md`, "Merge mode choices") if you decide to let the factory merge.
 
@@ -146,11 +184,13 @@ The Installer is a maintenance bot, not a pipeline stage. Create its Orca bot fr
 bin/install-fix.sh <PR or commit> [TICKET]
 ```
 
-Each install needs the owner's approval on its Linear ticket: the owner adds the label `install-approved` and removes `install-approval-required` if it is present. The Installer only reads those labels and never adds `install-approved` itself. Pass the ticket as the second argument or set `INSTALL_TICKET`; for a PR only the branch name may supply it, and the PR URL must appear in the ticket's Linear attachments. The approved head SHA is recorded in `state/install-approvals/<TICKET>.json` and a different head is refused. The command takes the atomic `install` lock for the whole run and refuses while any implementation or idea claim is active or while the merge-queue, e2e or any per-PR lock is held; `claimctl.sh claim`, the intake sweep and new pr-<N>, merge-queue, e2e, start-<slug>-<KEY> or capacity lock acquisitions also refuse while that lock is held. It backs up every changed live and snapshot file plus `snapshot/manifest.json` into `backups/install-<UTC-stamp>/`, applies only the installer-owned files of that fix through the `setup/init.sh upgrade` path, runs the template tests, dry-runs the sweeps and prechecks, and restores the backup on any failure. It prints the backup path and a one-line rollback command either way. It never touches `intake-policy.json`, `logs/` or your `~/.orca/bots/` folders. See `docs/playbook/installer.md`, "Installer role", for the full checklist.
+Each install needs the owner's approval on its Linear ticket: the owner adds the label `install-approved` and removes `install-approval-required` if it is present. The Installer only reads those labels and never adds `install-approved` itself. Pass the ticket as the second argument or set `INSTALL_TICKET`; for a PR only the branch name may supply it, and the PR URL must appear in the ticket's Linear attachments. The approved head SHA is recorded in `state/install-approvals/<TICKET>.json` and a different head is refused. The command takes the atomic `install` lock for the whole run and refuses while any implementation or idea claim is active or while any repository's merge-queue-<slug> lock (or a legacy `merge-queue` lock), e2e or any per-PR lock is held; `claimctl.sh claim`, the intake sweep and new pr-<N>, merge-queue, merge-queue-<slug>, e2e, start-<slug>-<KEY> or capacity lock acquisitions also refuse while that lock is held. It backs up every changed live and snapshot file plus `snapshot/manifest.json` into `backups/install-<UTC-stamp>/`, applies only the installer-owned files of that fix through the `setup/init.sh upgrade` path, runs the template tests, dry-runs the sweeps and prechecks, and restores the backup on any failure. It prints the backup path and a one-line rollback command either way. It never touches `intake-policy.json`, `logs/` or your `~/.orca/bots/` folders. See `docs/playbook/installer.md`, "Installer role", for the full checklist.
 
 ## 6. Automations
 
 Review `~/.orca/software-factory/prompts/create-automations.sh`, then run its commands from `~/.orca/software-factory/`. The scheduled sweeps (intake, health, idea, approval and the weekly score summary) can be created from the CLI. The four event automations (CI failed, review comment, issue created, issue moved) were scoped in the Orca UI, and the exact CLI scope syntax is not verified, so create those in the UI.
+
+For a quicker route, run `orca-factory setup` (see [section 2c](#2c-guided-setup)): it shows the automations step as not done with this guide to follow, and ends with `setup/doctor.sh` and a plain list of what is left.
 
 ## 7. Dry runs, then one ticket
 

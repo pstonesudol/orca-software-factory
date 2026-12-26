@@ -565,7 +565,7 @@ case "$*" in
       if [ -n "${STUB_MACOS_PENDING_READS:-}" ] && [ "$cnt" -le "$STUB_MACOS_PENDING_READS" ]; then st=pending; fi
       if [ -n "${STUB_MACOS_NONE_READS:-}" ] && [ "$cnt" -le "$STUB_MACOS_NONE_READS" ]; then st=""; fi
     fi
-    lf="$HOME/.orca/software-factory/state/locks/merge-queue/owner.json"
+    lf="$HOME/.orca/software-factory/state/locks/merge-queue-test-app/owner.json"
     if [ -n "${STUB_MACOS_AGE_LOCK_AT:-}" ] && [ "$cnt" = "$STUB_MACOS_AGE_LOCK_AT" ] && [ -f "$lf" ]; then
       jq '.since="2020-01-01T00:00:00Z"' "$lf" > "$lf.tmp" && mv "$lf.tmp" "$lf"
     fi
@@ -1527,7 +1527,7 @@ pms_pol
 cat > "$T/owner-pids.sh" <<'EOS'
 #!/bin/bash
 d="$HOME/.orca/software-factory/state/locks"
-for f in "$d/pr-test-app-5/owner.json" "$d/merge-queue/owner.json" "$d/claim-test-app-ENG-1/owner.json"; do jq -r .owner "$f"; done > "$STUB_OWNER_FILE"
+for f in "$d/pr-test-app-5/owner.json" "$d/merge-queue-test-app/owner.json" "$d/claim-test-app-ENG-1/owner.json"; do jq -r .owner "$f"; done > "$STUB_OWNER_FILE"
 EOS
 chmod +x "$T/owner-pids.sh"
 rm -f "$T/owner-pids"
@@ -1580,7 +1580,7 @@ ok "the per-ticket claim lock since is refreshed in the preMergeStatus wait loop
 # takeover owner's lock.
 cat > "$T/takeover-merge-lock.sh" <<'EOS'
 #!/bin/bash
-lf="$HOME/.orca/software-factory/state/locks/merge-queue/owner.json"
+lf="$HOME/.orca/software-factory/state/locks/merge-queue-test-app/owner.json"
 [ -f "$lf" ] && jq '.owner="merge-ENG-1-pr5-99999"' "$lf" > "$lf.tmp" && mv "$lf.tmp" "$lf"
 EOS
 chmod +x "$T/takeover-merge-lock.sh"
@@ -1588,7 +1588,7 @@ rm -f "$T/macos-count"
 fresh_claim
 rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_ON_UPDATE_BRANCH="$T/takeover-merge-lock.sh" run)
 ok "a merge-queue lock taken over mid-run stops the first run (exit 6) instead of merging" "[ $rc = 6 ] && grep -q 'lost lock merge-queue' '$T/out' && ! grep -q 'DRY_MERGE' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
-ok "cleanup leaves the takeover owner's merge-queue lock in place" "jq -e '.owner==\"merge-ENG-1-pr5-99999\"' '$SF/state/locks/merge-queue/owner.json' >/dev/null 2>&1"
+ok "cleanup leaves the takeover owner's merge-queue lock in place" "jq -e '.owner==\"merge-ENG-1-pr5-99999\"' '$SF/state/locks/merge-queue-test-app/owner.json' >/dev/null 2>&1"
 "$SF/bin/lock.sh" release merge-queue merge-ENG-1-pr5-99999
 rm -f "$T/macos-count" "$T/lock-since"
 
@@ -1613,7 +1613,7 @@ ok "no claim state is written after the claim lock is lost" "cmp -s '$T/claim-st
 # A normal exit still releases the claim lock it owns (and the PR and merge-queue locks).
 fresh_claim
 rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success run)
-ok "a normal exit still releases the claim lock it owns" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && [ ! -d '$SF/state/locks/claim-test-app-ENG-1' ] && [ ! -d '$SF/state/locks/pr-test-app-5' ] && [ ! -d '$SF/state/locks/merge-queue' ]"
+ok "a normal exit still releases the claim lock it owns" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out' && [ ! -d '$SF/state/locks/claim-test-app-ENG-1' ] && [ ! -d '$SF/state/locks/pr-test-app-5' ] && [ ! -d '$SF/state/locks/merge-queue-test-app' ]"
 rm -f "$T/macos-count" "$T/lock-since"
 
 echo "--- DEV-605 round 4: unstable mergeStateStatus after the macOS gate"
