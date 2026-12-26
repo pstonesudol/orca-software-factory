@@ -24,7 +24,7 @@ This is the single glossary for the Software Factory. It defines every project t
 | live factory | The installed copy of the factory at ~/.orca/software-factory that the Installer updates. | [Installer role](GUIDE.md#installer-role) |
 | lock | A marker under state/locks that lets only one worker or sweep touch a claim, pull request or shared resource at a time. | [Locks](PLAYBOOK.md#locks-statelocks) |
 | merge mode | Whether Factory Lead merges by itself once every rule holds (auto) or waits for the owner's approval (onApproval). | [Merge mode and owner approval](PLAYBOOK.md#merge-mode-and-owner-approval) |
-| merge queue | The step where Factory Lead merges overlapping pull requests one at a time under the global merge-queue lock, choosing the readiest pull request first, updating each branch from base and re-testing before the merge. | [Merge queue and rule](PLAYBOOK.md#merge-queue-and-rule) |
+| merge queue | The step where Factory Lead merges overlapping pull requests one at a time within a repository under that repository's merge-queue-<slug> lock, choosing the readiest pull request first, updating each branch from base and re-testing before the merge, while different repositories merge independently. | [Merge queue and rule](PLAYBOOK.md#merge-queue-and-rule) |
 | OFS | The Open Factory Spec v0.1, a documentation-only description of the factory in ofs/ that Orca does not run. | [ofs/ does not load in Warp](../README.md#ofs-does-not-load-in-warp) |
 | overlap gate | The check before dev that parks a ticket when another open pull request or active ticket touches the same files. | [Overlap gate](PLAYBOOK.md#overlap-gate-before-developer) |
 | owner | The person who runs the factory and makes the decisions reserved for a person, such as approving a merge or installing a fix. | [Merge mode and owner approval](PLAYBOOK.md#merge-mode-and-owner-approval) |
@@ -69,8 +69,10 @@ A setting is anything a user is expected to change without changing how the fact
 | `ideas.labels.approveSplit` | The Linear label the owner adds to approve creating child tickets from an idea. | `approve-split` | `~/.orca/software-factory/intake-policy.json` |
 | `ideas.labels.childPlanLabel` | The label put on idea-lane child tickets that blocks intake until the owner removes it. | `plan-approval-required` | `~/.orca/software-factory/intake-policy.json` |
 | `ideas.labels.idea` | The Linear label that marks a ticket as an idea for the idea lane. | `idea` | `~/.orca/software-factory/intake-policy.json` |
+| `ideas.labels.needsRevision` | The Linear label the owner adds to ask for a revised idea spec. | `needs-revision` | `~/.orca/software-factory/intake-policy.json` |
 | `ideas.labels.specReady` | The Linear label set on an idea after the spec and split are posted. | `spec-ready` | `~/.orca/software-factory/intake-policy.json` |
 | `ideas.maxPerSweep` | The most ideas the idea sweep handles in one run. | `2` | `~/.orca/software-factory/intake-policy.json` |
+| `ideas.maxRevisions` | The most revision rounds one idea may take before the owner takes over with needs-human. | `3` | `~/.orca/software-factory/intake-policy.json` |
 | `ideas.models.criteria` | Ordered model ids for the idea lane criteria pass, normally the Spec Validator model first. | `<provider>/<spec-validator-model-id>`, `<provider>/<spec-validator-fallback-model-id>` | `~/.orca/software-factory/intake-policy.json` |
 | `ideas.models.design` | Ordered model ids for the idea lane design pass, normally the Architect model first. | `<provider>/<architect-model-id>`, `<provider>/<architect-fallback-model-id>` | `~/.orca/software-factory/intake-policy.json` |
 | `ideas.output` | A note in the example describing what the idea lane posts to Linear. No script reads this. | Example description | `~/.orca/software-factory/intake-policy.json` |

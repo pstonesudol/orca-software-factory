@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/precheck-ideas-suite.sh [REPO_DIR]
-# Stub suite for prechecks/precheck-ideas.sh: only IDEA, SPLIT and PROJECT work lines wake the idea sweep,
+# Stub suite for prechecks/precheck-ideas.sh: only IDEA, SPLIT, PROJECT and REVISE work lines wake the idea sweep,
 # the install lock pauses it, and a broken idea list or unreachable Linear exits 2, never 1.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-precheck-ideas.XXXXXX") || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
@@ -76,6 +76,10 @@ ok "SPLIT KEY exits 0" "[ $rc = 0 ]"
 defaults
 run STUB_IDEA_OUT='PROJECT ENG-3'
 ok "PROJECT KEY exits 0" "[ $rc = 0 ]"
+
+defaults
+run STUB_IDEA_OUT='REVISE ENG-4'
+ok "REVISE KEY exits 0" "[ $rc = 0 ]"
 
 defaults
 run STUB_IDEA_LIST_FAIL=1
