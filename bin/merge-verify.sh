@@ -9,6 +9,7 @@
 # pins to this value on both forges instead of reading the head again right before merging, which would leave a
 # gap for an unreviewed push to slip through between the last check and the merge call.
 VERIFIED_HEAD=""
+# shellcheck disable=SC2034 # read by the sourcing merge scripts after review_comment_ok sets it
 review_comment_ok() {
   local head ds line chead cdiff cverdict prc
   CARRY_REASON=""

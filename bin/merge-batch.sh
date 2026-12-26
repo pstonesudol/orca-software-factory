@@ -369,15 +369,17 @@ CREATED_TEST=1
 BATCH_SHA=$BUILD_TIP
 
 OV_RE=$(printf '%s' "$BATCH_JSON" | jq -r 'if (.checksRe|type)=="string" and (.checksRe|length)>0 then .checksRe else empty end' 2>/dev/null)
+# shellcheck disable=SC2034 # read by checks_by_name from bin/lib.sh
 [ -n "$OV_RE" ] && CHECKS_RE="$OV_RE"
 OV_COUNT=$(printf '%s' "$BATCH_JSON" | jq -r 'if (.requiredCheckCount|type)=="number" and .requiredCheckCount>=1 and .requiredCheckCount==(.requiredCheckCount|floor) then (.requiredCheckCount|floor|tostring) else empty end' 2>/dev/null)
+# shellcheck disable=SC2034 # read by checks_ok from bin/lib.sh
 [ -n "$OV_COUNT" ] && REQUIRED_COUNT="$OV_COUNT"
 
 CI_ERR_FILE=$(mktemp "${TMPDIR:-/tmp}/merge-batch-checks.XXXXXX") || api_error "could not create a temporary file"
 
 wait_batch_checks() {
   local poll active_budget total_budget active=0 total=0 total_minutes last_queued=0
-  local s="" rc out lasterr="" errtext pollsecs
+  local s="" rc out lasterr=""
   poll=${FACTORY_CI_POLL_SECONDS:-30}
   [[ "$poll" =~ ^[1-9][0-9]*$ ]] || poll=30
   active_budget=$(( 40 * 60 / poll ))

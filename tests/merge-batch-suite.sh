@@ -249,7 +249,7 @@ reset_all() {
 }
 # add_claim KEY PR HEAD SINCE [LABEL_AT]
 add_claim() {
-  local key=$1 pr=$2 head=$3 since=$4 label_at=${5:-} diff hash
+  local key=$1 pr=$2 head=$3 since=$4 label_at=${5:-} hash
   mkdir -p "$SF/state/claims/test-app/$key"
   printf 'diff --git a/%s b/%s\n+change %s\n' "$key" "$key" "$key" > "$STUB_CTRL/pr-$pr.diff"
   hash=$(shasum -a 256 < "$STUB_CTRL/pr-$pr.diff" | cut -c1-16)

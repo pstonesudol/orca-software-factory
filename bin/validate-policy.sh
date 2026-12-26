@@ -145,7 +145,8 @@ chk WARN "linear.excludedTitlePrefixes has no placeholder" '.linear.excludedTitl
 # Warn when batching is enabled for a repository whose base branch still requires up to date branches.
 batch_warn_strict() { # REPO BRANCH -> prints strict, loose or unknown (read only best effort, through the forge layer)
   local repo=$1 branch=$2 out
-  out=$( ( FORGE=github; . "$VDIR/forge.sh" >/dev/null 2>&1 || exit 1; cr_base_strict "$repo" "$branch" 2>/dev/null ) ) || out=""
+  out=$( ( # shellcheck disable=SC2034 # read by the sourced forge layer
+    FORGE=github; . "$VDIR/forge.sh" >/dev/null 2>&1 || exit 1; cr_base_strict "$repo" "$branch" 2>/dev/null ) ) || out=""
   case "$out" in strict|loose|unknown) printf '%s\n' "$out";; *) echo unknown;; esac
 }
 while IFS= read -r PROJ; do
