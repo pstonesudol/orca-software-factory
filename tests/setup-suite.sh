@@ -254,6 +254,7 @@ allowed_calls() {
   ! grep -vE '^orca (bot list --json|linear team labels --team [^ ]+ --json|plugin list --json|plugin install pstonesudol/orca-software-factory-plugin)$' "$STUB_LOG" | grep -q .
 }
 no_install_call() { ! grep -q '^orca plugin install' "$STUB_LOG"; }
+no_plugin_call() { ! grep -q '^orca plugin' "$STUB_LOG"; }
 no_approve_call() { ! grep -q -- '--approve' "$STUB_LOG" && ! grep -q '^orca plugin enable' "$STUB_LOG"; }
 policy_same() { cmp -s "$T/policy.before" "$SFT/intake-policy.json"; }
 # GNU stat reads -f as file system status, so the format flag is picked once instead of tried per call.
@@ -409,7 +410,7 @@ find "$CASEHOME" | sort > "$T/dry.before"
 rc=$(run_setup "$T/dry.out" --dry-run --offline)
 find "$CASEHOME" | sort > "$T/dry.after"
 ok "dry run exits 1 while steps remain" "[ $rc = 1 ]"
-ok "dry run prints the same numbered step list as a real run" "grep -E '^[1-7]\\. ' '$T/dry.out' > '$T/dry.steps' && run_setup '$T/dry-real.out' --offline >/dev/null && grep -E '^[1-7]\\. ' '$T/dry-real.out' > '$T/dry-real.steps' && cmp -s '$T/dry.steps' '$T/dry-real.steps'"
+ok "dry run prints the same numbered step list as a real run" "grep -E '^[1-7]\\. ' '$T/dry.out' | cut -d. -f1 > '$T/dry.steps' && run_setup '$T/dry-real.out' --offline >/dev/null && grep -E '^[1-7]\\. ' '$T/dry-real.out' | cut -d. -f1 > '$T/dry-real.steps' && cmp -s '$T/dry.steps' '$T/dry-real.steps' && grep -E '^[1-6]\\. ' '$T/dry.out' > '$T/dry.steps16' && grep -E '^[1-6]\\. ' '$T/dry-real.out' > '$T/dry-real.steps16' && cmp -s '$T/dry.steps16' '$T/dry-real.steps16'"
 ok "dry run describes the actions it would take without doing them" "grep -q 'dry run: would fill' '$T/dry.out' && grep -q 'dry run: would show a diff' '$T/dry.out' && grep -q 'dry run: would run: bash' '$T/dry.out' && grep -q 'setup/doctor.sh' '$T/dry.out'"
 ok "dry run prompts for nothing and does not run doctor" "! grep -q '\\[y/N\\]' '$T/dry.out' && ! grep -q '^RESULT: ' '$T/dry.out' && ! grep -q '== setup/doctor.sh' '$T/dry.out'"
 ok "dry run creates or changes no file under HOME" "cmp -s '$T/dry.before' '$T/dry.after'"
@@ -609,10 +610,21 @@ new_home dashdry; dashboard_ready
 find "$CASEHOME" | sort > "$T/dashdry.before"
 rc=$(run_setup "$T/dashdry.out" --dry-run --offline)
 find "$CASEHOME" | sort > "$T/dashdry.after"
-ok "dashboard dry run prints step 7 and the exact install command without installing or writing" "[ $rc = 1 ] && grep -q '^7\\. Dashboard (optional): not installed$' '$T/dashdry.out' && grep -qF 'dry run: would offer to install the dashboard with: orca plugin install pstonesudol/orca-software-factory-plugin' '$T/dashdry.out' && no_install_call && no_approve_call && allowed_calls && cmp -s '$T/dashdry.before' '$T/dashdry.after' && policy_same"
+ok "dashboard dry run prints step 7 not checked and the exact install command without any plugin call or writing" "[ $rc = 1 ] && grep -q '^7\\. Dashboard (optional): not checked because this is a dry run$' '$T/dashdry.out' && grep -qF 'dry run: would offer to install the dashboard with: orca plugin install pstonesudol/orca-software-factory-plugin' '$T/dashdry.out' && no_plugin_call && no_approve_call && allowed_calls && cmp -s '$T/dashdry.before' '$T/dashdry.after' && policy_same"
 new_home dashdryyes; dashboard_ready
 rc=$(run_setup "$T/dashdryyes.out" --dry-run --yes --offline)
-ok "dashboard dry run with --yes still prints the command and makes no install call" "[ $rc = 1 ] && grep -q '^7\\. Dashboard (optional): not installed$' '$T/dashdryyes.out' && grep -qF 'orca plugin install pstonesudol/orca-software-factory-plugin' '$T/dashdryyes.out' && no_install_call && no_approve_call && allowed_calls"
+ok "dashboard dry run with --yes still prints not checked and the command and makes no plugin call" "[ $rc = 1 ] && grep -q '^7\\. Dashboard (optional): not checked because this is a dry run$' '$T/dashdryyes.out' && grep -qF 'dry run: would offer to install the dashboard with: orca plugin install pstonesudol/orca-software-factory-plugin' '$T/dashdryyes.out' && no_plugin_call && no_approve_call && allowed_calls"
+new_home dashdryinstalled; dashboard_ready
+export STUB_PLUGIN_JSON='{"result":{"plugins":[{"pluginKey":"pstonesudol.software-factory","version":"0.4.2"}]}}'
+rc=$(run_setup "$T/dashdryinstalled.out" --dry-run --offline)
+ok "dashboard dry run with the plugin installed makes no plugin call and still prints not checked and the command" "[ $rc = 1 ] && grep -q '^7\\. Dashboard (optional): not checked because this is a dry run$' '$T/dashdryinstalled.out' && grep -qF 'dry run: would offer to install the dashboard with: orca plugin install pstonesudol/orca-software-factory-plugin' '$T/dashdryinstalled.out' && no_plugin_call && no_approve_call && allowed_calls"
+new_home dashdrybadlist; dashboard_ready
+: > "$STUB_PLUGIN_LIST_FAIL"
+rc=$(run_setup "$T/dashdrybadlist.out" --dry-run --offline)
+ok "dashboard dry run with an unreadable plugin list makes no plugin call and still prints not checked and the command" "[ $rc = 1 ] && grep -q '^7\\. Dashboard (optional): not checked because this is a dry run$' '$T/dashdrybadlist.out' && grep -qF 'dry run: would offer to install the dashboard with: orca plugin install pstonesudol/orca-software-factory-plugin' '$T/dashdrybadlist.out' && no_plugin_call && no_approve_call && allowed_calls"
+new_home dashdrynoorca; dashboard_ready
+rc=$(run_setup_path "$T/dashdrynoorca.out" "$T/noorca" --dry-run --offline)
+ok "dashboard dry run without orca makes no plugin call and still prints not checked and the command" "[ $rc = 1 ] && grep -q '^7\\. Dashboard (optional): not checked because this is a dry run$' '$T/dashdrynoorca.out' && grep -qF 'dry run: would offer to install the dashboard with: orca plugin install pstonesudol/orca-software-factory-plugin' '$T/dashdrynoorca.out' && no_plugin_call && no_approve_call && ! grep -q '^orca plugin list --json$' '$STUB_LOG'"
 
 new_home dashnotty; dashboard_ready
 rc=$(run_setup "$T/dashnotty.out" --offline)

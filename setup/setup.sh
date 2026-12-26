@@ -828,6 +828,11 @@ install_dashboard() {
 }
 run_step_dashboard() {
   local do_install=0
+  if [ "$DRY" = 1 ]; then
+    echo "7. Dashboard (optional): not checked because this is a dry run"
+    echo "   dry run: would offer to install the dashboard with: orca plugin install pstonesudol/orca-software-factory-plugin"
+    return 0
+  fi
   read_dashboard_state
   case "$DASH_STATUS" in
     installed)
@@ -844,10 +849,6 @@ run_step_dashboard() {
       ;;
     absent)
       echo "7. Dashboard (optional): not installed"
-      if [ "$DRY" = 1 ]; then
-        echo "   dry run: would offer to install the dashboard with: orca plugin install pstonesudol/orca-software-factory-plugin"
-        return 0
-      fi
       if [ "$YES" = 1 ]; then
         do_install=1
       elif can_prompt; then

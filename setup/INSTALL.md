@@ -124,7 +124,7 @@ Steps 4 to 6 are shown as not done with the guide page to follow; setting models
   When `orca` is missing or `orca plugin list --json` cannot be read, setup prints one plain line, skips the question and continues.
   When the plugin is already installed, setup shows its version, asks nothing and names `orca plugin update pstonesudol.software-factory`; setup never updates it.
   Without a terminal and without `--yes` the question is skipped; `--yes` attempts the install with or without a terminal because it can never approve anything.
-  `--dry-run` prints step 7 and the exact install command with the same numbered steps and makes no `orca plugin install` call.
+  `--dry-run` makes no `orca` plugin call at all, not even `orca plugin list --json`; step 7 always prints a status saying it was not checked because this is a dry run and the exact install command, with the same numbered steps as a real run so only the step 7 status text differs.
   No dashboard outcome is added to what is left or changes the exit code.
 - `--dry-run` prints the steps and what it would do, prompts for nothing, writes nothing and prints the `setup/doctor.sh` command instead of running it.
   It uses the same exit rule as a real run: exit 1 while any step is not done or unknown, and doctor does not count because it is not run.
