@@ -914,6 +914,69 @@ _merge_line_turn_ready() { # ISSUE PR [REPOSITORY_SLUG]
   printf '%s\n' "$out"
 }
 
+# _merge_line_claim_repo ISSUE PR: print the repository slug of the single claim matching ISSUE and PR,
+# or nothing when no claim matches, more than one matches, or that claim's repository is unknown.
+_merge_line_claim_repo() { # ISSUE PR
+  local issue=$1 pr=$2 out
+  out=$(jq -r -n --arg issue "$issue" --argjson pr "$pr" \
+    --argjson policy "$policy_json" \
+    --slurpfile claims_in <(printf '%s' "$claims_ndjson") '
+    def int_or_null: if (type == "number") and . == floor then . else null end;
+    def nonempty_str: if (type == "string") and length > 0 then . else null end;
+    def SLUG: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$";
+    def repo_slug($v):
+      ($v.slug // ((if (($v.forge // "github") == "gitlab") then ($v.project // "") else ($v.github // "") end)
+        | if type == "string" then (split("/") | last // "" | ascii_downcase) else "" end))
+      | if (type == "string") and length > 0 and test(SLUG) then . else null end;
+    def repo_forge($v):
+      ($v.forge // "github") | if (type == "string") and length > 0 then . else null end;
+    def repo_url($v; $forge):
+      if $forge == "gitlab" then
+        (($v.host // "gitlab.com") | if type == "string" then . else "" end) as $h
+        | (($v.project // "") | if type == "string" then . else "" end) as $prj
+        | if ($h | test("^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$")) and ($prj | test("^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$"))
+          then "https://" + $h + "/" + $prj else null end
+      elif $forge == "github" then
+        (($v.github // "") | if type == "string" then . else "" end) as $g
+        | if $g | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$") then "https://github.com/" + $g else null end
+      else null end;
+    def find_repo_new($repos; $rec):
+      (($repos // []) | map(select(.slug != null and .slug == ($rec.repo_slug // null))) | .[0])
+      // (($repos // []) | map(select(.name == ($rec.repo_name // null))) | .[0]);
+    def find_repo_old($repos; $first_project; $s):
+      ($s.repo | nonempty_str) as $rp
+      | if $rp != null then
+          (($repos // []) | map(select(if .forge == "gitlab" then ._gitlab_url == $rp else ._github == $rp end)) | .[0])
+        else
+          (($repos // []) | map(select($first_project != null and .name == $first_project)) | .[0])
+        end;
+    ($policy // {}) as $p
+    | (if ($policy != null) and (($p.repositories | type) == "object") then
+        [ $p.repositories | to_entries[] |
+          (.key) as $name
+          | (.value | if type == "object" then . else {} end) as $v
+          | repo_forge($v) as $forge
+          | { name: (if ($name | type) == "string" then $name else "" end),
+              slug: repo_slug($v),
+              forge: $forge,
+              _github: (($v.github // null) | if (type == "string") and length > 0 then . else null end),
+              _gitlab_url: (if $forge == "gitlab" then repo_url($v; "gitlab") else null end) }
+        ]
+      else [] end) as $repos
+    | ((($p.linear // {}) | if type == "object" then . else {} end).projects) as $projects_raw
+    | (if ($projects_raw | type) == "array" then ($projects_raw[0] // null) else null end) as $first_project
+    | [ $claims_in[] | . as $rec
+        | ($rec.state // {}) as $s
+        | select(($rec.key == $issue) and (($s.prNumber | int_or_null) == $pr))
+        | (if $rec.origin == "new" then find_repo_new($repos; $rec)
+           else find_repo_old($repos; $first_project; $s) end) as $repo
+        | (($repo // {}).slug // null)
+      ] as $claim_repos
+    | if ($claim_repos | length) == 1 and ($claim_repos[0] != null) then $claim_repos[0] else empty end
+  ' 2>/dev/null) || out=""
+  printf '%s\n' "$out"
+}
+
 # _ml_read_holders: print a compact JSON array of the live merge-queue lock holders, one per lock directory,
 # each with its lock repository slug in lock_repo (null for the legacy shared merge-queue directory). Returns
 # non-zero when state/, state/locks or a lock directory cannot be read or a lock holder cannot be parsed.
@@ -1059,7 +1122,7 @@ _merge_line_attempt() {
     elif [ "${h_idx[$k]}" != "-1" ]; then
       h_group[$k]="${e_slug[${h_idx[$k]}]}"
     else
-      h_group[$k]=""
+      h_group[$k]=$(_merge_line_claim_repo "${h_issue[$k]}" "${h_pr[$k]}")
     fi
   done
 
@@ -1119,11 +1182,11 @@ _merge_line_attempt() {
       if [ "${h_idx[$k]}" != "-1" ]; then
         i=${h_idx[$k]}
         ready="${e_ready[$i]}"
-        if [ -n "${h_lock[$k]}" ]; then repo="${h_lock[$k]}"; else repo="${e_slug[$i]}"; fi
+        repo="${h_group[$k]}"
       else
         ready=$(_merge_line_turn_ready "${h_issue[$k]}" "${h_pr[$k]}" "${h_lock[$k]}")
         [ -n "$ready" ] || fallback=true
-        repo="${h_lock[$k]}"
+        repo="${h_group[$k]}"
       fi
       row=$(jq -cn --arg status "merging" --arg issue "${h_issue[$k]}" --arg repository "$repo" \
         --argjson pr "${h_pr[$k]}" --arg ready "$ready" --argjson fallback "$fallback" \

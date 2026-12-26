@@ -1009,6 +1009,14 @@ okj "merge line rows carry only the six documented fields" '.mergeLine | all(.[]
 ok "merge line output carries no command line, queue title or pid value" "! grep -Fq 'SECRET_PR_TITLE' '$T/log/out' && ! grep -Fq 'merge.sh' '$T/log/out' && ! grep -Fq '$ml_p1' '$T/log/out'"
 
 new_fx
+ml_claim "$FX" test-app ENG-750 "$(jq -nc '{issue:"ENG-750",repo:"acme/test-app",stage:"merging",prNumber:150}')"
+ml_entry "$FX" test-app-151 ENG-751 151 "$ml_p2" waiting "2026-12-21T13:51:00Z"
+ml_ps "$ml_p1" "/bin/bash /factory/bin/merge.sh ENG-750 150 SECRET_PR_TITLE" "$ml_p2" "/bin/bash /factory/bin/merge.sh ENG-751 151 Title"
+ml_lock "$FX" "merge-ENG-750-pr150-$ml_p1"
+run_ml "$FX"
+okj "legacy shared lock holder without an entry joins its claim repository line before its waiters" '.mergeLine == [{"place":1,"status":"merging","issue":"ENG-750","repository":"test-app","pr":150,"waitingSince":null},{"place":2,"status":"waiting","issue":"ENG-751","repository":"test-app","pr":151,"waitingSince":"2026-12-21T13:51:00Z"}]' "$T/log/out"
+
+new_fx
 mkdir -p "$FX/state/merge-queue"
 ml_turn "$FX" 1 "test-app-142" 142 "2026-12-21T13:49:00Z"
 ml_ps "$ml_p1" "/bin/bash /factory/bin/merge.sh ENG-702 142 Title"
