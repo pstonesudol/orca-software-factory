@@ -487,6 +487,17 @@ ok "label_swap used the merge request edit endpoint (PUT .../merge_requests/:iid
 ok "label_swap sent one PUT carrying both add_labels and remove_labels" "[ \"\$(sed -n 1p '$STUB_LOG.body' | jq -r .add_labels)\" = waiting ] && [ \"\$(sed -n 1p '$STUB_LOG.body' | jq -r .remove_labels)\" = approved ]"
 rc=0; FORGE_READONLY=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_comment $REPO 5 --body hi" >/dev/null 2>&1 || rc=$?
 ok "FORGE_READONLY refuses a GitLab write the same way as a GitHub one" "[ $rc = 99 ]"
+rc=0; FORGE_READONLY=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_set_title_body $REPO 5 t '$T/body'" >/dev/null 2>&1 || rc=$?
+ok "FORGE_READONLY refuses cr_set_title_body on GitLab with exit 99" "[ $rc = 99 ]"
+
+echo "--- cr_set_title_body: PUT .../merge_requests/:iid with title and description"
+printf '/merge\nbody text\n' > "$T/body"
+: > "$STUB_LOG"; rm -f "$STUB_LOG.write" "$STUB_LOG.body"
+bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_set_title_body $REPO 5 \$'one \xe2\x80\x94 two' '$T/body'" >/dev/null 2>&1
+ok "cr_set_title_body sends exactly one PUT to the merge request endpoint" "[ \"\$(wc -l < '$STUB_LOG' | tr -d ' ')\" = 1 ] && grep -q 'merge_requests/5 -X PUT' '$STUB_LOG' && [ \"\$(wc -l < '$STUB_LOG.write' | tr -d ' ')\" = 1 ]"
+ok "cr_set_title_body cleans the title dash and neutralises a leading slash in the description" "[ \"\$(sed -n 1p '$STUB_LOG.body' | jq -r .title)\" = 'one - two' ] && [ \"\$(sed -n 1p '$STUB_LOG.body' | jq -r .description | sed -n 1p)\" = ' /merge' ] && [ \"\$(sed -n 1p '$STUB_LOG.body' | jq -r .description | sed -n 2p)\" = 'body text' ]"
+rc=0; STUB_LABEL_EDIT_FAIL=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_set_title_body $REPO 5 t '$T/body'" >/dev/null 2>"$T/err" || rc=$?
+ok "a failed cr_set_title_body reports a clear error on stderr" "[ $rc -ne 0 ] && grep -q 'forge-gitlab: could not set the title and description of merge request 5' '$T/err'"
 
 echo "--- item 4 (round 9): write failures also print their reason on stderr"
 rc=0; STUB_COMMENT_FAIL=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_comment $REPO 5 --body hi" >/dev/null 2>"$T/err" || rc=$?

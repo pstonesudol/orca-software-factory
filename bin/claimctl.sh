@@ -25,10 +25,18 @@ kind_matches() { # KIND FILTER
     *) [ "$1" != idea ];;
   esac
 }
-clear_journaled_ticket_label_removal() { # DIR: drop a stale journaled ticket label removal left by an earlier claim
-  local pd="$1/pending-updates" f tmp out
+clear_journaled_ticket_label_removal() { # DIR [BACKUP_DIR]: drop a stale journaled ticket label removal left by an earlier claim
+  local pd="$1/pending-updates" backup=${2:-} f sf tmp out
   [ -d "$pd" ] || return 0
-  for f in "$pd"/*.json; do
+  local -a files
+  if [ -n "$backup" ]; then
+    files=("$backup"/*.json)
+  else
+    files=("$pd"/*.json)
+  fi
+  for sf in "${files[@]}"; do
+    [ -f "$sf" ] || continue
+    if [ -n "$backup" ]; then f="$pd/${sf##*/}"; else f=$sf; fi
     [ -f "$f" ] || continue
     tmp="$f.tmp.$$"
     out=$(jq -c '
@@ -46,6 +54,15 @@ clear_journaled_ticket_label_removal() { # DIR: drop a stale journaled ticket la
     fi
   done
   return 0
+}
+restore_journal_backup() { # BACKUP_DIR TARGET_DIR: put the backed-up journal files back without dropping files another process journaled meanwhile
+  local backup=$1 target=$2 f
+  mkdir -p "$target" || return 1
+  for f in "$backup"/*; do
+    [ -e "$f" ] || continue
+    mv -f "$f" "$target/${f##*/}" || return 1
+  done
+  rm -rf "$backup"
 }
 
 claim_pause_refusal() { # 0 allowed, 1 refused (message printed)
@@ -113,9 +130,8 @@ case $cmd in
                 rm -rf "$JOURNAL_BACKUP"
                 echo "claim $K: failed to clear journaled factory ticket label removal in $D/pending-updates" >&2
                 JOURNAL_OK=0
-              elif ! clear_journaled_ticket_label_removal "$D"; then
-                rm -rf "$D/pending-updates"
-                mv "$JOURNAL_BACKUP" "$D/pending-updates" || true
+              elif ! clear_journaled_ticket_label_removal "$D" "$JOURNAL_BACKUP"; then
+                restore_journal_backup "$JOURNAL_BACKUP" "$D/pending-updates" || true
                 echo "claim $K: failed to clear journaled factory ticket label removal in $D/pending-updates" >&2
                 JOURNAL_OK=0
               fi
@@ -136,8 +152,7 @@ case $cmd in
             else
               rm -f "$F.tmp.$$"
               if [ -n "$JOURNAL_BACKUP" ]; then
-                rm -rf "$D/pending-updates"
-                mv "$JOURNAL_BACKUP" "$D/pending-updates" || true
+                restore_journal_backup "$JOURNAL_BACKUP" "$D/pending-updates" || true
               fi
               echo "claim $K: failed to update $F" >&2
             fi
@@ -224,17 +239,19 @@ case $cmd in
   # from an earlier hold cycle first, so a genuine owner-decision hold is never misread as
   # an overlap or blocker hold by hold_kind. The caller sets its own field right after.
   jq --arg k "$3" --arg v "$4" --arg n "$(date -u +%FT%TZ)" '
-    (if $k == "onHold" and $v == "false" and .[$k] == true
-     then .stageStartedAt = $n | .updatedAt = $n | del(.heartbeatAt)
-     elif $k == "onHold" and $v == "true"
-     then del(.overlapPr, .overlapIssue, .blockerIssue)
-     else . end)
-    | .[$k] = ($v
+    ($v
       | if . == "null" then null
         elif . == "true" then true
         elif . == "false" then false
         elif test("^(0|-?[1-9][0-9]{0,14})$") then tonumber
-        else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
+        else . end) as $nv
+    | (if $k == "reviewRoute" and .[$k] != $nv then .reviewRouteAt = $n else . end)
+    | (if $k == "onHold" and $v == "false" and .[$k] == true
+       then .stageStartedAt = $n | .updatedAt = $n | del(.heartbeatAt)
+       elif $k == "onHold" and $v == "true"
+       then del(.overlapPr, .overlapIssue, .blockerIssue)
+       else . end)
+    | .[$k] = $nv' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  set-json)
   F="$(claim_dir "$K")/state.json"
   N="${3:-}"; V="${4:-}"
