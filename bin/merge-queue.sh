@@ -10,14 +10,24 @@
 # Selection is scoped to this repository by each entry's repo field compared with REPO_GH; an entry with no repo at
 # all counts as a peer for every repository, and the turns log stays shared while only same-repository turns count.
 
-# mq_lock_holder: read the holder of the merge-queue lock.
+# mq_lock_holder [SLUG]: read the holder of a merge-queue lock.
+# With SLUG it reads that repository's lock directory state/locks/merge-queue-<SLUG>, falling back to the
+# legacy shared state/locks/merge-queue directory only while the per-repository directory is absent, the
+# same rule bin/lock.sh show uses. With no SLUG it reads the legacy shared directory.
 # Prints one compact JSON object {"issue":"...","pr":N,"pid":N} and returns 0 when the owner parses.
 # Returns 1 when there is no lock directory, or the lock is ownerless and older than the acquisition grace
 # period, which means nobody is merging. Returns 2 when the state cannot be determined: unreadable lock
 # directory, owner missing or unreadable inside the grace window, or an owner that does not match
-# merge-<KEY>-pr<PR>-<PID>. DEV-596 changes this one function when each repository gets its own lock.
+# merge-<KEY>-pr<PR>-<PID>.
 mq_lock_holder() {
-  local d="$SF/state/locks/merge-queue" f owner grace mtime now
+  local slug=${1:-} legacy="$SF/state/locks/merge-queue" d f owner grace mtime now
+  if [ -n "$slug" ]; then
+    [[ "$slug" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || return 2
+    d="$SF/state/locks/merge-queue-$slug"
+    if [ ! -d "$d" ] && [ -d "$legacy" ]; then d="$legacy"; fi
+  else
+    d="$legacy"
+  fi
   if [ -e "$SF/state" ] && { [ ! -d "$SF/state" ] || [ ! -r "$SF/state" ] || [ ! -x "$SF/state" ]; }; then
     return 2
   fi

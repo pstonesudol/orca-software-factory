@@ -601,6 +601,23 @@ printf '{"owner":"merge-DEV-643-pr141-81855","since":"2026-01-01T00:00:00Z"}\n' 
 out=$(mq_lock_holder); rc=$?
 ok "unit: mq_lock_holder parses issue, pr and pid from the owner" "[ $rc = 0 ] && [ \"\$out\" = '{\"issue\":\"DEV-643\",\"pr\":141,\"pid\":81855}' ]"
 lreset
+rm -rf "$SF/state/locks/merge-queue-test-app"
+mkdir -p "$SF/state/locks/merge-queue-test-app"
+printf '{"owner":"merge-DEV-644-pr142-81856","since":"2026-01-01T00:00:00Z"}\n' > "$SF/state/locks/merge-queue-test-app/owner.json"
+out=$(mq_lock_holder test-app); rc=$?
+ok "unit: mq_lock_holder with a repository slug reads the per-repository lock" "[ $rc = 0 ] && [ \"\$out\" = '{\"issue\":\"DEV-644\",\"pr\":142,\"pid\":81856}' ]"
+mkdir -p "$lockdir"
+printf '{"owner":"merge-DEV-643-pr141-81855","since":"2026-01-01T00:00:00Z"}\n' > "$lockdir/owner.json"
+out=$(mq_lock_holder test-app); rc=$?
+ok "unit: mq_lock_holder with a repository slug prefers the per-repository lock over the legacy one" "[ $rc = 0 ] && [ \"\$out\" = '{\"issue\":\"DEV-644\",\"pr\":142,\"pid\":81856}' ]"
+rm -rf "$SF/state/locks/merge-queue-test-app"
+out=$(mq_lock_holder test-app); rc=$?
+ok "unit: mq_lock_holder with a repository slug falls back to the legacy lock when the per-repository directory is absent" "[ $rc = 0 ] && [ \"\$out\" = '{\"issue\":\"DEV-643\",\"pr\":141,\"pid\":81855}' ]"
+lreset
+out=$(mq_lock_holder test-app); rc=$?
+ok "unit: mq_lock_holder with a repository slug says nobody for a missing lock" "[ $rc = 1 ] && [ -z \"\$out\" ]"
+rm -rf "$SF/state/locks/merge-queue-test-app"
+lreset
 mkdir -p "$lockdir"
 chmod 000 "$lockdir"
 out=$(mq_lock_holder); rc=$?
