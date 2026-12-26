@@ -79,8 +79,9 @@ relaunch_worker() { # KEY STAGE ATTEMPTS (claim lock held; released before run.s
       fi
       # A fix start carries bookkeeping (attempts, stale-review and changes-requested fields)
       # bin/remediate.sh stored before calling bin/run.sh; apply it before recording the dispatch
-      # so an adopted start ends with the same claim as a normal one. A no-op for any other stage.
-      apply_fix_start_update "$K"
+      # so an adopted start ends with the same claim as a normal one. A stale field is dropped,
+      # never applied, when the mark names any stage other than fix.
+      apply_fix_start_update "$K" "$SF_START_PROBE_STAGE"
       if "$SF/bin/claimctl.sh" set-stage "$K" "$SF_START_PROBE_STAGE" "$SF_START_PROBE_DISPATCH"; then
         log "$K" recover "adopted dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE start in progress; no second worker started"
         echo "skip $K: adopted dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE start in progress; no second worker started"
@@ -379,7 +380,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
      case "$SF_START_PROBE" in
        live)
          if [ $DRY = 1 ]; then echo "WOULD adopt $K at $SF_START_PROBE_STAGE: live dispatch $SF_START_PROBE_DISPATCH found for a start in progress"; unlock_claim; continue; fi
-         apply_fix_start_update "$K"
+         apply_fix_start_update "$K" "$SF_START_PROBE_STAGE"
          if "$SF/bin/claimctl.sh" set-stage "$K" "$SF_START_PROBE_STAGE" "$SF_START_PROBE_DISPATCH"; then
            log "$K" recover "adopted dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE start in progress; no second worker started"
            echo "skip $K: adopted dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE start in progress; no second worker started"

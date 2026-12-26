@@ -118,7 +118,7 @@ case "$SF_START_PROBE" in
   live)
     echo "claim busy: $K (dispatch $SF_START_PROBE_DISPATCH already running for stage $SF_START_PROBE_STAGE)"
     log "$K" "$S" "claim busy: dispatch $SF_START_PROBE_DISPATCH already running for stage $SF_START_PROBE_STAGE start in progress, recorded on the claim"
-    apply_fix_start_update "$K"
+    apply_fix_start_update "$K" "$SF_START_PROBE_STAGE"
     "$SF/bin/claimctl.sh" set-stage "$K" "$SF_START_PROBE_STAGE" "$SF_START_PROBE_DISPATCH" >/dev/null 2>&1 || true
     exit 5;;
   unreadable)

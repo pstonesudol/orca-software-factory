@@ -527,19 +527,28 @@ add_stale_dispatch() { # KEY DISPATCH
     '(((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end) + [$d]) | unique) as $ids
      | .staleDispatchIds = $ids | del(.staleDispatchId)' "$F" > "$F.tmp.$$" 2>/dev/null && mv "$F.tmp.$$" "$F"
 }
-# apply_fix_start_update KEY: apply, once, the attempts and review bookkeeping a confirmed fix start
-# would have recorded (attempts+1, and the stale-review and changes-requested fields), read from the
-# claim's fixStartPending field. bin/remediate.sh writes that field before calling bin/run.sh for a
-# fix worker, so the same bookkeeping can be applied here too when recover.sh, remediate.sh,
-# watchdog.sh or run.sh later adopts a live fix-stage worker found for a startInProgress mark instead
-# of bin/remediate.sh's own confirmed-start path; either way an adopted start ends with the same claim
-# as a normal one. A no-op (returns 0) when there is nothing pending. Deletes the field once applied,
-# so it is never applied twice. The caller must already hold the per-ticket claim lock. Never exits.
-apply_fix_start_update() { # KEY
-  local key=$1 f
+# apply_fix_start_update KEY STAGE: apply, once, the attempts and review bookkeeping a confirmed fix
+# start would have recorded (attempts+1, and the stale-review and changes-requested fields), read
+# from the claim's fixStartPending field, but only when STAGE (the stage actually being confirmed or
+# adopted) is fix: that field is bin/remediate.sh's own bookkeeping for a fix start, and applying it
+# to an adopted dev, qa or review start instead would charge an attempt and write review records that
+# belong to a different, unrelated fix attempt. For any other STAGE a leftover field is dropped
+# instead, never applied. bin/remediate.sh writes fixStartPending before calling bin/run.sh for a fix
+# worker, so the same bookkeeping can be applied here too when recover.sh, remediate.sh, watchdog.sh
+# or run.sh later adopts a live fix-stage worker found for a startInProgress mark instead of
+# bin/remediate.sh's own confirmed-start path; either way an adopted start ends with the same claim as
+# a normal one. A no-op (returns 0) when there is nothing pending. Deletes the field once applied (or
+# dropped), so it is never applied twice. The caller must already hold the per-ticket claim lock.
+# Never exits.
+apply_fix_start_update() { # KEY STAGE
+  local key=$1 stage=$2 f
   f="$(claim_dir "$key")/state.json"
   [ -f "$f" ] || return 0
   jq -e '(.fixStartPending | type) == "object"' "$f" >/dev/null 2>&1 || return 0
+  if [ "$stage" != fix ]; then
+    jq 'del(.fixStartPending)' "$f" > "$f.tmp.$$" 2>/dev/null && mv "$f.tmp.$$" "$f"
+    return 0
+  fi
   jq '
     .fixStartPending as $p
     | .attempts = ((.attempts // 0) + ($p.attemptsDelta // 1))

@@ -874,6 +874,16 @@ ok "mismatch live: the adopt line names stage qa" "grep -q 'adopted dispatch dis
 
 recover_mismatch_signal TERM dev qa
 F="$SFT/state/claims/test-app/ENG-1/state.json"
+"$SFT/bin/claimctl.sh" set-json ENG-1 fixStartPending '{"attemptsDelta":1,"staleReviewPending":true,"pendingStaleReviewHead":"deadbeef","pendingStaleReviewPr":"5"}'
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-mismatch-stale)]")"
+export STUB_WORKER_LIST
+"$SFT/bin/recover.sh" > "$T/log/mismatch-stale-field" 2>&1; rc=$?
+unset STUB_WORKER_LIST
+ok "DEV-658 (review round 3): a leftover fixStartPending is dropped, not applied, when a non-fix stage is adopted" "[ $rc = 0 ] && jq -e '.stage==\"qa\" and .dispatchId==\"disp-mismatch-stale\" and .attempts==0 and (has(\"fixStartPending\")|not) and (has(\"staleReviewPending\")|not) and (has(\"pendingStaleReviewHead\")|not)' '$F' >/dev/null"
+
+recover_mismatch_signal TERM dev qa
+F="$SFT/state/claims/test-app/ENG-1/state.json"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_LIST="$(marker_list '[]')"
 export STUB_WORKER_LIST

@@ -272,6 +272,16 @@ while [ "$i" -lt "$COUNT" ]; do
     log "$K" remediate "could not reconcile pending fix updates for PR $PR, skipping"
     unlock_claim; continue
   fi
+  # A fix start whose bin/run.sh recorded a dispatch (exit 0, or exit 7 with a dispatch in the
+  # response) moves the claim with claimctl.sh set-stage, which drops the startInProgress mark on the
+  # spot; if the sweep that called bin/run.sh died before applying the fixStartPending bookkeeping
+  # (the confirmed-start path below never ran), no mark is ever left for a later probe to resolve. A
+  # pending field with no mark on a claim whose dispatchStage is fix can only mean exactly that, so
+  # apply it here, once, before the attempts and review fields below are read.
+  if [ "$DRY" = 0 ] && jq -e '(.fixStartPending | type) == "object" and (has("startInProgress") | not) and (.dispatchStage // "") == "fix"' "$F" >/dev/null 2>&1; then
+    apply_fix_start_update "$K" fix
+    log "$K" remediate "applied the pending fix start bookkeeping for PR $PR left behind by an earlier confirmed start"
+  fi
   # Retry a factory label removal left pending by an earlier failed sweep before the pipeline stage gate, so a fix
   # worker that moved the claim into a pipeline stage cannot hide the retry. The retry changes only the label record
   # and makes no other claim change; --dry performs no retry and writes nothing.
@@ -476,7 +486,7 @@ while [ "$i" -lt "$COUNT" ]; do
         echo "WOULD adopt $K PR $PR at $ADOPT_STAGE: live dispatch $SF_START_PROBE_DISPATCH found for a start in progress"
         unlock_claim; continue
       fi
-      apply_fix_start_update "$K"
+      apply_fix_start_update "$K" "$ADOPT_STAGE"
       if "$SF/bin/claimctl.sh" set-stage "$K" "$ADOPT_STAGE" "$SF_START_PROBE_DISPATCH"; then
         log "$K" remediate "adopted dispatch $SF_START_PROBE_DISPATCH for stage $ADOPT_STAGE start in progress at PR $PR; no second worker started"
         echo "skip $K PR $PR: adopted dispatch $SF_START_PROBE_DISPATCH for stage $ADOPT_STAGE start in progress; no second worker started"
@@ -925,14 +935,25 @@ while [ "$i" -lt "$COUNT" ]; do
   "$SF/bin/run.sh" "$K" fix "$FIX_MODEL" "$BLOCKER_FILE"; RC=$?
   if [ "$RC" = 5 ]; then
     [ "$PREV_STAGE" = released ] && restore_released_claim "$K" "$FACTORY_RELEASE_REASON" "$LEFT_DISPATCH"
+    # Busy means nothing started for this call: bin/run.sh's own probe already applied or dropped the
+    # pending bookkeeping when it adopted or found an unreadable mark, but a bare claim-lock-busy exit
+    # never touches it. Drop it ourselves only when no mark is left: a mark still there belongs to a
+    # start that may genuinely be in progress, so leave the field for that start to resolve instead.
+    lock_claim "$K" || true
+    if [ "$CLAIM_LOCKED" = 1 ]; then
+      jq -e 'has("startInProgress")' "$F" >/dev/null 2>&1 || clear_fix_start_update "$K"
+      "$SF/bin/claimctl.sh" unlock "$K"
+    fi
     "$SF/bin/lock.sh" release "pr-$PR"
     echo "skip $K PR $PR: stage fix busy (per-ticket claim lock held); retry next sweep"
     continue
   fi
   if start_rc_unknown "$RC"; then
-    # The start result is unknown and a worker may be running with its dispatch recorded at stage fix.
-    # Never restore the released stage, and keep the pending bookkeeping: a later sweep that adopts
-    # this worker, or confirms it is really gone, decides whether it is applied or dropped.
+    # The start result is unknown and a worker may be running. With no dispatch recorded, the mark is
+    # kept and a later sweep's mark probe decides whether the pending bookkeeping is applied (adopted)
+    # or dropped (confirmed gone), the same as for any other stage. With a dispatch recorded, set-stage
+    # already dropped the mark; bin/remediate.sh applies the pending bookkeeping itself the next time
+    # it handles this claim, before it reads the attempts or review fields.
     "$SF/bin/lock.sh" release "pr-$PR"
     if [ "$RC" = 7 ]; then
       echo "skip $K PR $PR: stage fix start result unknown (worker may be running); leaving the claim active for the next sweep"
@@ -974,7 +995,7 @@ while [ "$i" -lt "$COUNT" ]; do
   lock_claim "$K" || true
   ATTEMPT_RC=1
   if [ "$CLAIM_LOCKED" = 1 ]; then
-    if apply_fix_start_update "$K"; then ATTEMPT_RC=0; fi
+    if apply_fix_start_update "$K" fix; then ATTEMPT_RC=0; fi
     "$SF/bin/claimctl.sh" unlock "$K"
   fi
   if [ "$ATTEMPT_RC" != 0 ]; then
