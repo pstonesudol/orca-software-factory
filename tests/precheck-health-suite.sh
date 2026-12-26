@@ -1084,6 +1084,40 @@ printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-27.json"
 run STUB_THREADS=1
 ok "past the bot reply timeout the health precheck wakes again" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
 
+echo "--- DEV-659: stranded idle workers on a finished ticket wake the health precheck"
+FINISHED_LINEAR='{"result":{"issue":{"identifier":"ENG-1","labels":[],"state":{"name":"Canceled"}}}}'
+stranded_claim() {
+  claims_reset
+  claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"dev","staleDispatchIds":["disp-stale"],"stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'
+}
+stranded_marker() { # EPOCH
+  mkdir -p "$SF/state/claims/test-app/ENG-1"
+  printf '{"dispatchId":"disp-stale","firstIdleAt":%s}\n' "$1" > "$SF/state/claims/test-app/ENG-1/idle-worker-disp-stale.json"
+}
+IDLE_WORKER_JSON=$(jq -nc --arg t "$(now)" '{ok:true,result:{dispatch:{id:"disp-stale",status:"dispatched",completedAt:null,progressUpdatedAt:null},worker:{dispatchId:"disp-stale",state:"ready",stage:"input_accepted",updatedAt:$t},projection:{stage:{worker:"ready",dispatch:"dispatched",detail:"input_accepted",activity:"done"},liveness:{verdict:"live"},resource:{releaseState:"not_requested",terminalState:"active"}}}}')
+IDLE_PROGRESS_WORKER_JSON=$(jq -nc --arg t "$(now)" --arg p "$(ago 600)" '{ok:true,result:{dispatch:{id:"disp-stale",status:"dispatched",completedAt:null,progressUpdatedAt:$p},worker:{dispatchId:"disp-stale",state:"ready",stage:"input_accepted",updatedAt:$t},projection:{stage:{worker:"ready",dispatch:"dispatched",detail:"input_accepted",activity:"done"},liveness:{verdict:"live"},resource:{releaseState:"not_requested",terminalState:"active"}}}}')
+WORKING_WORKER_JSON=$(jq -nc --arg t "$(now)" '{ok:true,result:{dispatch:{id:"disp-stale",status:"dispatched",completedAt:null,progressUpdatedAt:null},worker:{dispatchId:"disp-stale",state:"ready",stage:"input_accepted",updatedAt:$t},projection:{stage:{worker:"ready",dispatch:"dispatched",detail:"input_accepted",activity:"working"},liveness:{verdict:"live"},resource:{releaseState:"not_requested",terminalState:"active"}}}}')
+
+defaults; stranded_claim
+run STUB_LINEAR_RAW="$FINISHED_LINEAR" STUB_WORKER_JSON="$IDLE_WORKER_JSON"
+ok "a finished ticket's stranded idle worker with no first observation yet wakes the health precheck" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'worker-show --dispatch disp-stale' '$STUB_LOG' && [ ! -e '$SF/state/claims/test-app/ENG-1/idle-worker-disp-stale.json' ]"
+
+defaults; stranded_claim; stranded_marker "$(( $(date -u +%s) - 3600 ))"
+run STUB_LINEAR_RAW="$FINISHED_LINEAR" STUB_WORKER_JSON="$IDLE_WORKER_JSON"
+ok "a finished ticket's young stranded idle worker with a current marker stays quiet" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'worker-show --dispatch disp-stale' '$STUB_LOG'"
+
+defaults; stranded_claim; stranded_marker "$(( $(date -u +%s) - 7 * 3600 ))"
+run STUB_LINEAR_RAW="$FINISHED_LINEAR" STUB_WORKER_JSON="$IDLE_WORKER_JSON"
+ok "a finished ticket's stranded idle worker whose stop is due wakes the health precheck" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'worker-show --dispatch disp-stale' '$STUB_LOG'"
+
+defaults; stranded_claim; stranded_marker "$(( $(date -u +%s) - 7 * 3600 ))"
+run STUB_LINEAR_RAW="$FINISHED_LINEAR" STUB_WORKER_JSON="$IDLE_PROGRESS_WORKER_JSON"
+ok "a finished ticket's stranded idle worker with newer progress than its marker wakes the health precheck" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'worker-show --dispatch disp-stale' '$STUB_LOG'"
+
+defaults; stranded_claim; stranded_marker "$(( $(date -u +%s) - 7 * 3600 ))"
+run STUB_LINEAR_RAW="$FINISHED_LINEAR" STUB_WORKER_JSON="$WORKING_WORKER_JSON"
+ok "a finished ticket's working stranded worker stays quiet in the health precheck" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'worker-show --dispatch disp-stale' '$STUB_LOG'"
+
 # GitLab forge cases: the health precheck lists open merge requests through bin/forge-gitlab.sh.
 gitlab_policy() { jq '.repositories["Test App"] |= (del(.github) + {forge:"gitlab",host:"gitlab.example.com",project:"acme/gl-app"})' "$P" > "$T/p" && mv "$T/p" "$P"; }
 gitlab_policy

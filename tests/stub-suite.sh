@@ -17,7 +17,14 @@ case "$STUB_GH" in
 esac
 echo stub
 EOS
-printf '#!/bin/bash\necho stub\n' > "$T/stub/orca"; chmod +x "$T/stub/gh" "$T/stub/orca"
+cat > "$T/stub/orca" <<'EOS'
+#!/bin/bash
+case "$1 $2" in
+  "linear issue") printf '{"result":{"issue":{"identifier":"ENG-1","state":{"name":"In Progress"}}}}\n';;
+  *) echo stub;;
+esac
+EOS
+chmod +x "$T/stub/gh" "$T/stub/orca"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
 if command -v shasum >/dev/null 2>&1; then SHA="shasum -a 256"
 elif command -v sha256sum >/dev/null 2>&1; then SHA="sha256sum"
