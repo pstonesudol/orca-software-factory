@@ -195,13 +195,16 @@ _mq_mem_get() { # ID KIND
 # own slow forge calls, so once the cap is reached it arms nothing, writes no marker, touches the count in no way and
 # returns 1, letting the waiter prune and take a free lock again. Reaching the cap this way never resets it either:
 # only a bin/merge.sh caller that passes RESET 1 (the default, used only at the one check made right before the wait
-# loop's deadline test, the round's true outcome) may reset the count back to 0 on a gap free check, and only once the
-# grace window has ended; a caller mid round that merely wants to know whether to hold off, including every check
-# inside take_queue_lock and the two earlier checks in the wait loop, passes RESET 0 so that a gap free moment early in
-# a round (before this round's own refresh, which may still turn out slow, has even run) cannot erase a cap reached on
-# an earlier round and let a lock attempt be held off by the same pattern again. A gap always arms (or, once capped,
-# leaves the count alone) regardless of RESET; only the no gap branch reads it. Otherwise it writes no marker and
-# returns 1. A time is never stored without being compared first, so a stall inside a round cannot be hidden.
+# loop's deadline test) may reset the count back to 0 on a gap free check, and only once the grace window has ended
+# and no earlier RESET 0 check in the same round already absorbed a capped gap (CAPCONSUMED): such a check returns 1
+# after consuming the gap, so the final RESET 1 then sees no gap and must not mistake that for a quiet round. A caller
+# mid round that merely wants to know whether to hold off, including every check inside take_queue_lock and the two
+# earlier checks in the wait loop, passes RESET 0 so that a gap free moment early in a round (before this round's own
+# refresh, which may still turn out slow, has even run) cannot erase a cap reached on an earlier round and let a lock
+# attempt be held off by the same pattern again. A gap always arms (or, once capped, leaves the count alone) regardless
+# of RESET; only the no gap branch reads it, and RESET 1 clears CAPCONSUMED whether it saw the gap itself or not.
+# Otherwise it writes no marker and returns 1. A time is never stored without being compared first, so a stall inside
+# a round cannot be hidden.
 # The first call after mq_register has no earlier time to compare. The entry file is advisory and may be missing or
 # unwritable, so gap detection never reads it and its absence never counts as a gap by itself.
 mq_wake_check() {
@@ -217,20 +220,33 @@ mq_wake_check() {
   if [ $(( now - last )) -lt "$gap" ]; then
     # While this process's own grace window is still active, a gap free check is part of the same wake round (or
     # the short sleep between rounds) and must not erase the count of windows armed in a row. Once the window has
-    # ended, a gap free check resets the count only when this is the round's authoritative check (RESET 1), so a
-    # later real sleep still gets its window without an earlier, mid round check undoing a reached cap first.
+    # ended, a gap free check resets the count only when this is the round's authoritative check (RESET 1) and no
+    # earlier RESET 0 check in the same round already absorbed a capped gap, so a later real sleep still gets its
+    # window without an earlier, mid round check undoing a reached cap first.
     if [[ "${_MQ_GRACE_UNTIL:-}" =~ ^[0-9]+$ ]] && [ "$now" -lt "$_MQ_GRACE_UNTIL" ]; then
       return 1
     fi
-    [ "$reset" = 1 ] && _mq_mem_set "$id" WINDOWS 0
+    if [ "$reset" = 1 ]; then
+      if [ "$(_mq_mem_get "$id" CAPCONSUMED)" = 1 ]; then
+        _mq_mem_set "$id" CAPCONSUMED 0
+      else
+        _mq_mem_set "$id" WINDOWS 0
+      fi
+    fi
     return 1
   fi
   windows=$(_mq_mem_get "$id" WINDOWS)
   [[ "$windows" =~ ^[0-9]+$ ]] || windows=0
   max=$(_mq_max_wake_windows)
   if [ "$windows" -ge "$max" ]; then
+    if [ "$reset" = 1 ]; then
+      _mq_mem_set "$id" CAPCONSUMED 0
+    else
+      _mq_mem_set "$id" CAPCONSUMED 1
+    fi
     return 1
   fi
+  _mq_mem_set "$id" CAPCONSUMED 0
   _mq_mem_set "$id" WINDOWS "$(( windows + 1 ))"
   _mq_arm_grace "$now"
   return 0
@@ -370,6 +386,7 @@ mq_register() {
   _mq_mem_set "$id" SEQAT "$seq"
   _mq_mem_set "$id" LASTROUND "$(_mq_now)"
   _mq_mem_set "$id" WINDOWS 0
+  _mq_mem_set "$id" CAPCONSUMED 0
   # shellcheck disable=SC2034 # read by bin/merge.sh after mq_register returns
   MQ_REGISTERED_READY="$ready"
   json=$(jq -cn --arg id "$id" --arg repo "${REPO_GH:-}" --arg project "${FACTORY_PROJECT:-}" \

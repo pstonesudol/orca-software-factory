@@ -593,7 +593,9 @@ queue_refresh_tick() {
 # only one allowed to clear a reached cap back to 0 on a gap free round; every earlier call in the same round, and
 # every call inside take_queue_lock, passes 0 so a quiet moment before this round's own (possibly slow) refresh runs
 # cannot clear a cap reached on an earlier round and let the pattern hold off a lock attempt all over again, whatever
-# MQ_REFRESH_SEC is and however many peers are waiting.
+# MQ_REFRESH_SEC is and however many peers are waiting. Even that final call will not clear the cap when an earlier
+# RESET 0 call in the same round already absorbed a capped gap, so a slow round with a held lock cannot reset the cap
+# and start a fresh run of windows and deadline extensions.
 mq_wake_gap() {
   local reset=${1:-1}
   if mq_wake_check "$K" "$PR" "$reset"; then
@@ -657,7 +659,9 @@ while :; do
   # Check once more right before the deadline test, so a sleep that fell inside this round's refresh is still
   # noticed and extends the deadline whatever branch the round took (a fresh peer marker or mq_next picking a peer).
   # This is the one call in the loop left at the default RESET 1: it runs after this round's own refresh, if any, so
-  # a gap free result here is the round's true outcome and may clear a cap reached on an earlier round.
+  # a gap free result here may clear a cap reached on an earlier round, except when an earlier RESET 0 check in this
+  # same round already saw and consumed a capped gap; mq_wake_check remembers that and keeps the cap until a genuinely
+  # gap free round.
   mq_wake_gap || true
   [ "$(now_epoch)" -ge "$end" ] && fail "merge queue wait timeout"
   sleep 20
