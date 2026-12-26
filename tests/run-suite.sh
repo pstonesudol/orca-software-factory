@@ -698,6 +698,18 @@ rc=0; STUB_WORKER_LIST_RAW='not json' "$SFT/bin/run.sh" ENG-307 dev stub/a > "$T
 ok "an existing unreadable mark: exits 5 and starts no worker" "[ $rc = 5 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
 ok "an existing unreadable mark: the claim keeps the mark, unchanged" "jq -e '.stage==\"claimed\" and .startInProgress.stage==\"qa\" and (has(\"dispatchId\")|not)' '$F307' >/dev/null"
 
+echo "--- DEV-658 PR 153: the two-row gap through bin/run.sh itself"
+new_claim ENG-310
+F310="$SFT/state/claims/test-app/ENG-310/state.json"
+WT310="$HOME/orca/workspaces/test-app/eng-310-wt"
+"$SFT/bin/claimctl.sh" set-json ENG-310 startInProgress "$(jq -nc --arg s qa --arg w "$WT310" --arg at "2026-12-25T17:00:00Z" --arg by run-ENG-310-1 '{stage:$s,worktree:$w,at:$at,by:$by}')"
+"$SFT/bin/claimctl.sh" set-field ENG-310 dispatchId disp-run-known
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(jq -nc --arg w "repo-id::${WT310}" '{ok:true,result:{workers:[{workspace:$w,liveness:"live",dispatchId:"disp-run-known",terminalState:"active"},{workspace:$w,liveness:"live",dispatchId:"disp-run-new",terminalState:"active"}],scope:{source:"all"},nextCursor:null}}')"
+rc=0; STUB_WORKER_LIST="$STUB_WORKER_LIST" "$SFT/bin/run.sh" ENG-310 dev stub/a > "$T/run310.out" 2>&1 || rc=$?
+ok "run.sh: the recorded dispatchId is excluded from the mark's search even though it reads live, exits 5 and starts no worker" "[ $rc = 5 ] && grep -q 'disp-run-new' '$T/run310.out' && ! grep -q 'disp-run-known' '$T/run310.out' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+ok "run.sh: the other live row is adopted under the marked stage, dropping the mark, not the excluded recorded dispatch" "jq -e '.stage==\"qa\" and .dispatchId==\"disp-run-new\" and (has(\"startInProgress\")|not)' '$F310' >/dev/null"
+
 echo "--- DEV-658 (F4, PRRT_kwDOWSLb787I_Vwb): a failed mark write starts nothing and exits 1"
 new_claim ENG-308
 F308="$SFT/state/claims/test-app/ENG-308/state.json"

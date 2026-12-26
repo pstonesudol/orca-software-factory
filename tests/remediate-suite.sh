@@ -1780,6 +1780,12 @@ rc=$(STUB_UNRESOLVED_THREADS=1 STUB_WORKER_LIST_RAW='not json' run)
 ok "unreadable sweep 2: no worker-start, claim unchanged, mark kept, pr-5 lock released" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && cmp -s '$F' '$T/rem-fix-unreadable.before' && jq -e '.stage==\"fix\" and .attempts==0 and .startInProgress.worktree==\"$WT\" and (has(\"dispatchId\")|not)' '$F' >/dev/null && ! '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1"
 ok "unreadable sweep 2: no worker_start event and one skip line printed and logged" "! grep -q '\"event\":\"worker_start\"' '$SFT/logs/factory.jsonl' && [ \$(grep -c '^skip ENG-1 PR 5: start in progress and Orca could not be read; starting nothing$' '$T/log/out') = 1 ] && [ \$(grep -c 'start in progress for PR 5 and Orca could not be read; starting nothing' '$SFT/logs/factory.jsonl') = 1 ]"
 
+echo "--- DEV-658 PR 153: the two-row gap through bin/remediate.sh itself"
+rem_sweep1_signal TERM fix
+jq '.dispatchId="disp-rem-known"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_WORKER_LIST="$(rem_list "[$(rem_row "repo-id::${WT}" live disp-rem-known), $(rem_row "repo-id::${WT}" live disp-rem-new)]")" run)
+ok "remediate.sh: the recorded dispatchId is excluded from the mark's search even though it reads live, the other live row is adopted, no second worker started" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && grep -q 'adopted dispatch disp-rem-new for stage fix start in progress at PR 5; no second worker started' '$SFT/logs/factory.jsonl' && jq -e '.stage==\"fix\" and .dispatchId==\"disp-rem-new\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+
 echo "--- DEV-658 (finding 2): a killed fix start with a changes-requested review ends with the same claim, adopted, as a normal start"
 rem_sweep1_signal_cr() { # SIGNAL [STAGE]
   local sig=$1 stage=${2:-fix}

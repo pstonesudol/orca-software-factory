@@ -1050,6 +1050,35 @@ ok "probe: exited row for the worktree gives none" "[ \"\$out\" = 'none|' ]"
 LIST_PENDING="$(marker_list "[$(marker_row "repo-id::${WT}" pending disp-p)]")"
 out=$( export STUB_WORKER_LIST="$LIST_PENDING"; direct_probe )
 ok "probe: unknown liveness for the worktree gives unreadable" "[ \"\$out\" = 'unreadable|' ]"
+
+echo "--- DEV-658 PR 153: the probe excludes dispatches the claim already names, even when they read live"
+seed_marked "$WT" dev
+"$SFT/bin/claimctl.sh" set-field ENG-1 dispatchId disp-recorded-known
+: > "$STUB_LOG"
+LIST_KNOWN_EXCLUDED="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-recorded-known), $(marker_row "repo-id::${WT}" live disp-new-unknown)]")"
+out=$( export STUB_WORKER_LIST="$LIST_KNOWN_EXCLUDED"; direct_probe )
+ok "probe excludes the claim's own recorded dispatchId even though it reads live, finds the other live row" "[ \"\$out\" = 'live|disp-new-unknown' ]"
+LIST_KNOWN_EXCLUDED_REV="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-new-unknown2), $(marker_row "repo-id::${WT}" live disp-recorded-known)]")"
+out=$( export STUB_WORKER_LIST="$LIST_KNOWN_EXCLUDED_REV"; direct_probe )
+ok "probe excludes the recorded dispatchId by identity, not position, in the opposite row order" "[ \"\$out\" = 'live|disp-new-unknown2' ]"
+LIST_KNOWN_ONLY="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-recorded-known)]")"
+out=$( export STUB_WORKER_LIST="$LIST_KNOWN_ONLY"; direct_probe )
+ok "probe: the recorded dispatchId as the only live row gives none, not live" "[ \"\$out\" = 'none|' ]"
+
+seed_marked "$WT" dev
+"$SFT/bin/claimctl.sh" set-json ENG-1 staleDispatchIds '["disp-stale-known"]'
+: > "$STUB_LOG"
+LIST_STALE_EXCLUDED="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-stale-known), $(marker_row "repo-id::${WT}" live disp-new-over-stale)]")"
+out=$( export STUB_WORKER_LIST="$LIST_STALE_EXCLUDED"; direct_probe )
+ok "probe excludes a staleDispatchIds entry even though it reads live, finds the other live row" "[ \"\$out\" = 'live|disp-new-over-stale' ]"
+
+seed_marked "$WT" dev
+"$SFT/bin/claimctl.sh" set-field ENG-1 stoppedDispatchId disp-stopped-known
+: > "$STUB_LOG"
+LIST_STOPPED_EXCLUDED="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-stopped-known), $(marker_row "repo-id::${WT}" live disp-new-over-stopped)]")"
+out=$( export STUB_WORKER_LIST="$LIST_STOPPED_EXCLUDED"; direct_probe )
+ok "probe excludes a stoppedDispatchId even though it reads live, finds the other live row" "[ \"\$out\" = 'live|disp-new-over-stopped' ]"
+
 # shellcheck disable=SC2034 # out is used inside the eval'd ok() assertions below
 for variant in fail empty okfalse nonjson scope nextcursor; do
   case "$variant" in
@@ -1062,5 +1091,15 @@ for variant in fail empty okfalse nonjson scope nextcursor; do
   esac
   ok "probe unreadable ($variant): gives unreadable" "[ \"\$out\" = 'unreadable|' ]"
 done
+
+echo "--- DEV-658 PR 153: the two-row gap through bin/recover.sh itself"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 dev disp-recovered-known
+"$SFT/bin/claimctl.sh" set-json ENG-1 startInProgress "$(jq -nc --arg w "$WT" --arg at "2026-12-25T17:00:00Z" '{stage:"dev",worktree:$w,at:$at}')"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-recovered-known), $(marker_row "repo-id::${WT}" live disp-recovered-new)]")" \
+  "$SFT/bin/recover.sh" > "$T/log/recover-two-row" 2>&1; rc=$?
+ok "recover.sh: the recorded dispatchId is excluded from the mark's search even though it reads live, the other live row is adopted, no second worker started" "[ $rc = 0 ] && grep -q 'adopted dispatch disp-recovered-new for stage dev start in progress; no second worker started' '$SFT/logs/factory.jsonl' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e '.stage==\"dev\" and .dispatchId==\"disp-recovered-new\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

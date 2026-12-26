@@ -24,11 +24,12 @@
 # awaiting-approval, onHold and reviewWaitUntil claims return before this gate, and CI wait limits and permanent CI
 # failures release regardless of the worker's own activity, so the DEV-547 guarantees stay intact; a startInProgress
 # mark is still probed first on every release path in this file, including those two, the one place they all go
-# through, since a mark left by a killed start is just as real there and must not be dropped blind. A recorded
-# dispatchId does not rule a mark out, since claimctl.sh set-stage keeps the old one when a stage moves with no new
-# one: the mark is probed whenever the recorded dispatch is not confirmed live (empty, already settled, or its own
-# status unreadable), the same as when there is no recorded dispatch at all; a confirmed-live recorded dispatch is
-# left alone and never swapped for the mark's.
+# through, since a mark left by a killed start is just as real there and must not be dropped blind. The mark is
+# probed whatever the recorded dispatch's own state (empty, settled, live, or unreadable): Orca's liveness verdict
+# tracks the terminal, not the task, so a recorded worker whose turn ended can still read "live" while a second,
+# genuinely new worker the mark is actually waiting for runs beside it; start_mark_probe leaves every dispatch the
+# claim already names out of its own search, so the recorded dispatch is never mistaken for the mark's worker and
+# never stands in the way of finding the real one.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
 LIMIT=$(policy '.limits.stageTimeoutMinutes // 45')
@@ -54,40 +55,25 @@ release_needs_human() { # KEY REASON
 # releasing it blind, the same release-without-a-probe gap bin/recover.sh had for its own attempt cap. The hard
 # cap still has to stay the way out of that keep, or a mark that never becomes readable would hold a work slot
 # forever, and it applies here whether or not a mark was ever involved, since it releases any claim however live
-# its worker. A recorded dispatchId does not rule a mark out: claimctl.sh set-stage keeps the old dispatchId when
-# a stage moves with no new one, so a claim can carry a mark for a later, killed-before-recording start while
-# dispatchId still names an earlier, already-settled worker. Whenever a mark is there and the recorded dispatch is
-# not confirmed live (empty, exited, or its own status could not be read), this probes the mark exactly as if
-# there were no recorded dispatch at all; a recorded dispatch confirmed live is left alone, and the mark is never
-# adopted in its place, so the ordinary activity rules (or a forced CI release) decide that claim from its real,
-# confirmed-live worker, never from a guess. Sets GATE_REASON when it already decided the release reason itself
-# (the hard cap), and MARK_DISPATCH_PROBED when the recorded dispatch was already probed here, so the caller does
-# not probe it again for the same, unchanged dispatch.
+# its worker. Whenever a mark is there, it is probed whatever the recorded dispatch's own state (empty, settled,
+# live, or unreadable): start_mark_probe already leaves the recorded dispatch out of its own search (see its own
+# comment), so probing it here can neither mistake that dispatch for the mark's worker nor miss a second, genuinely
+# new one sitting beside it; Orca's liveness verdict tracks the terminal, not the task, so a recorded worker whose
+# turn ended can still read "live" while its mark-born successor is the one actually in question. Sets GATE_REASON
+# when it already decided the release reason itself (the hard cap).
 # Returns 0 to let the caller decide what happens next (RESOLVED_D names the dispatch to use for the rest of the
 # decision, adopted or already on the claim, empty when there is none), 1 to keep the claim (already printed and
 # logged), 2 to release it now (GATE_REASON already set).
 resolve_start_mark() { # K F STAGE IDLE_AGE DRY
-  local K=$1 F=$2 S=$3 N=$4 DRY=$5 REASON MARK_STAGE MARK_UNREADABLE=0 HAS_MARK=0 PROBE_MARK=0
+  local K=$1 F=$2 S=$3 N=$4 DRY=$5 REASON MARK_STAGE MARK_UNREADABLE=0 HAS_MARK=0
   GATE_REASON=
-  MARK_DISPATCH_PROBED=0
   RESOLVED_D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null)
-  if [ -z "$RESOLVED_D" ]; then
-    PROBE_MARK=1
-  else
-    jq -e '(.startInProgress | type) == "object"' "$F" >/dev/null 2>&1 && HAS_MARK=1
-    if [ "$HAS_MARK" = 1 ]; then
-      worker_probe "$RESOLVED_D"
-      PROBED=1
-      MARK_DISPATCH_PROBED=1
-      [ "$WORKER_STATUS" = live ] || PROBE_MARK=1
-    fi
-  fi
-  if [ "$PROBE_MARK" = 1 ]; then
+  jq -e '(.startInProgress | type) == "object"' "$F" >/dev/null 2>&1 && HAS_MARK=1
+  if [ "$HAS_MARK" = 1 ]; then
     start_mark_probe "$K"
     if [ "$SF_START_PROBE" = live ]; then
       RESOLVED_D=$SF_START_PROBE_DISPATCH
       MARK_STAGE=$SF_START_PROBE_STAGE
-      MARK_DISPATCH_PROBED=0
       if [ "$DRY" = 1 ]; then
         echo "WOULD adopt $K: live dispatch $RESOLVED_D for stage $MARK_STAGE start in progress"
       else
@@ -132,9 +118,7 @@ worker_gate() { # K F STAGE IDLE_AGE DRY
   D=$RESOLVED_D
   [ -n "$D" ] || return 0
   PROBED=1
-  # resolve_start_mark already probed this same, unchanged dispatch (deciding whether to also probe
-  # the mark); reuse that result instead of asking Orca for it twice.
-  [ "$MARK_DISPATCH_PROBED" = 1 ] || worker_probe "$D"
+  worker_probe "$D"
   if [ "$WORKER_STATUS" = exited ]; then
     log "$K" watchdog "worker $D has exited"
     return 0

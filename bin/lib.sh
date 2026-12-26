@@ -197,8 +197,21 @@ worker_live() { # DISPATCH -> 0 if worker is still running
 # dispatch found in the claim's worktree, SF_START_PROBE_STAGE to the stage the mark names
 # (the stage to adopt a live worker under, read here so every caller shares one place that
 # reads it), and SF_START_PROBE_MARK to 1 when the claim carried a usable mark. Never exits.
+# Every dispatch the claim already names (dispatchId, stoppedDispatchId, staleDispatchIds, and the
+# legacy single-value staleDispatchId) is left out of the worker-list rows considered here:
+# claimctl.sh set-stage always deletes the mark in the same write that records a dispatch, so a
+# dispatch already named on the claim cannot be the one this mark is waiting for, however its own
+# liveness reads right now. That matters because Orca's liveness verdict tracks the terminal, not
+# the task: a worker whose turn ended keeps reading "live" while its terminal stays open, so the
+# claim's already-recorded dispatch can still show up as a live row here even though it is done.
+# Without this exclusion a live, already-recorded, merely-idle-with-an-open-terminal dispatch could
+# be mistaken for the mark's own worker (dropping track of whichever other worker the mark is
+# really for), or simply be the one live row found, in which case it would wrongly be adopted in
+# the mark's stage instead of left alone. A known dispatch's own liveness or readability is never
+# itself a reason to call the probe unreadable, exactly because it is excluded regardless of what
+# it reads: only an unknown row's unreadable liveness, or a wholly unreadable list, does that.
 start_mark_probe() { # KEY
-  local key=$1 f w at st out rc res verdict disp
+  local key=$1 f w at st known out rc res verdict disp
   SF_START_PROBE=none
   SF_START_PROBE_DISPATCH=""
   SF_START_PROBE_STAGE=""
@@ -217,6 +230,8 @@ start_mark_probe() { # KEY
     return 0
   fi
   SF_START_PROBE_STAGE=$st
+  known=$(jq -c '((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end) + (if ((.dispatchId? // "") != "") then [.dispatchId] else [] end) + (if ((.stoppedDispatchId? // "") != "") then [.stoppedDispatchId] else [] end)) | unique' "$f" 2>/dev/null) || known=""
+  case "$known" in ''|null) known="[]";; esac
   # Unset the caller chat session for this one read so Orca returns every Run instead of
   # only the Run bound to the calling terminal; a narrowed list can hide the worker.
   out=$(env -u ORCA_AGENT_SESSION_ID orca orchestration worker-list --terminal-state active --json --limit 100 2>/dev/null); rc=$?
@@ -224,7 +239,7 @@ start_mark_probe() { # KEY
     SF_START_PROBE=unreadable
     return 0
   fi
-  res=$(printf '%s' "$out" | jq -r --arg w "$w" '
+  res=$(printf '%s' "$out" | jq -r --arg w "$w" --argjson known "$known" '
     def ws_path:
       if type != "string" then ""
       elif index("::") != null then (split("::") | .[1:] | join("::"))
@@ -235,9 +250,10 @@ start_mark_probe() { # KEY
     elif (.result.workers | type) != "array" then "unreadable\t"
     else
       (.result.workers | map(select((.workspace | ws_path) == $w))) as $own
-      | if ($own | any((.liveness // "") != "live" and (.liveness // "") != "exited")) then "unreadable\t"
-        elif ($own | any(.liveness == "live")) then
-          ($own | map(select(.liveness == "live")) | .[0]) as $new
+      | ($own | map(select((.dispatchId // "") as $d | ($known | index($d)) == null))) as $other
+      | if ($other | any((.liveness // "") != "live" and (.liveness // "") != "exited")) then "unreadable\t"
+        elif ($other | any(.liveness == "live")) then
+          ($other | map(select(.liveness == "live")) | .[0]) as $new
           | if (($new.dispatchId // "") | type) == "string" and ($new.dispatchId // "") != ""
             then "live\t\($new.dispatchId)"
             else "unreadable\t" end
