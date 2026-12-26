@@ -1423,7 +1423,7 @@ set_pr_merged DEV-763 763
 set_worker_show disp-63 "$(worker_show_json working "$(date -u +%FT%TZ)")"
 claim_before DEV-763
 run_cleanup_659
-ok "live worker on Done plus merged at dev keeps the claim before any Linear read" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-763: worker disp-63 is live$' && claim_same DEV-763 && ! grep -q '^orca linear issue' '$STUB_LOG' && ! grep -q '^orca orchestration worker-stop' '$STUB_LOG'"
+ok "live worker on Done plus merged at dev keeps the claim silently before any Linear read" "[ $rc = 0 ] && ! printf '%s\n' '$out' | grep -qE '^(kept|released) claim ' && claim_same DEV-763 && ! printf '%s\n' '$out' | grep -q 'DEV-763' && ! grep -q '^orca linear issue' '$STUB_LOG' && ! grep -q '^orca orchestration worker-stop' '$STUB_LOG'"
 
 for shape in fail null; do
   if [ "$shape" = fail ]; then key=DEV-705; else key=DEV-706; fi
@@ -1446,7 +1446,7 @@ set_pr_list DEV-707 '[]'
 set_worker_show disp-7 "$(worker_show_json working "$(date -u +%FT%TZ)")"
 claim_before DEV-707
 run_cleanup_659
-ok "live working worker on a Done ticket keeps the claim with no stop call" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-707: worker disp-7 is live$' && claim_same DEV-707 && ! grep -q '^orca orchestration worker-stop --dispatch disp-7 ' '$STUB_LOG'"
+ok "live working worker on a Done ticket keeps the claim silently with no stop call" "[ $rc = 0 ] && ! printf '%s\n' '$out' | grep -qE '^(kept|released) claim ' && claim_same DEV-707 && ! printf '%s\n' '$out' | grep -q 'DEV-707' && ! grep -q '^orca orchestration worker-stop --dispatch disp-7 ' '$STUB_LOG'"
 
 reset_fixtures
 set_claim_worker DEV-708 dev disp-8
@@ -1454,7 +1454,7 @@ set_ticket DEV-708 Canceled
 mkdir -p "$STUB_CTRL/worker-show"; : > "$STUB_CTRL/worker-show/disp-8.fail"
 claim_before DEV-708
 run_cleanup_659
-ok "unreadable worker status keeps the claim fail-closed with one logged kept line" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-708: worker disp-8 status could not be read; slot stays taken until it can be read$' && claim_same DEV-708 && ! grep -q '^orca orchestration worker-stop' '$STUB_LOG' && [ \$(grep -c 'kept claim: worker disp-8 status could not be read; slot stays taken until it can be read' '$SF/logs/factory.jsonl') = 1 ]"
+ok "unreadable worker status on a Canceled ticket keeps the claim silently with no logged kept line" "[ $rc = 0 ] && ! printf '%s\n' '$out' | grep -qE '^(kept|released) claim ' && claim_same DEV-708 && ! printf '%s\n' '$out' | grep -q 'DEV-708' && ! grep -q '^orca orchestration worker-stop' '$STUB_LOG' && ! grep -q 'kept claim' '$SF/logs/factory.jsonl'"
 
 reset_fixtures
 set_claim_worker DEV-709 dev disp-9
@@ -1492,7 +1492,7 @@ FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" acquire pr-712 suite-owner 90 || ex
 claim_before DEV-712
 run_cleanup_659
 FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" release pr-712 suite-owner
-ok "live pr-<N> lock keeps a finished ticket's claim" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-712: pr-712 lock is held$' && claim_same DEV-712"
+ok "live pr-<N> lock keeps a finished ticket's claim silently" "[ $rc = 0 ] && ! printf '%s\n' '$out' | grep -qE '^(kept|released) claim ' && claim_same DEV-712 && ! grep -q '^orca linear issue' '$STUB_LOG'"
 
 reset_fixtures
 set_claim DEV-713 dev
@@ -1501,7 +1501,7 @@ FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" acquire merge-queue merge-DEV-713-p
 claim_before DEV-713
 run_cleanup_659
 FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" release merge-queue merge-DEV-713-pr5
-ok "merge queue lock owned by the ticket keeps its claim" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-713: merge queue lock merge-DEV-713-pr5 is held$' && claim_same DEV-713"
+ok "merge queue lock owned by the ticket keeps its claim silently" "[ $rc = 0 ] && ! printf '%s\n' '$out' | grep -qE '^(kept|released) claim ' && claim_same DEV-713 && ! grep -q '^orca linear issue' '$STUB_LOG'"
 
 reset_fixtures
 set_claim DEV-714 dev
@@ -1510,7 +1510,7 @@ RWU_FUT=$(( $(date -u +%s) + 600 ))
 jq --argjson u "$RWU_FUT" '.reviewWaitUntil=$u' "$SF/state/claims/test-app/DEV-714/state.json" > "$T/dev659.tmp" && mv "$T/dev659.tmp" "$SF/state/claims/test-app/DEV-714/state.json"
 claim_before DEV-714
 run_cleanup_659
-ok "future review wait keeps a finished ticket's claim" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-714: review wait until [0-9]* is in the future' && claim_same DEV-714"
+ok "future review wait keeps a finished ticket's claim silently" "[ $rc = 0 ] && ! printf '%s\n' '$out' | grep -qE '^(kept|released) claim ' && claim_same DEV-714 && ! grep -q '^orca linear issue' '$STUB_LOG'"
 
 reset_fixtures
 set_claim DEV-715 dev
@@ -1589,7 +1589,7 @@ jq --argjson u "$RWU_FUT" '.reviewWaitUntil=$u' "$SF/state/claims/test-app/DEV-7
 : > "$STUB_CTRL/linear/DEV-771.fail"
 claim_before DEV-771
 run_cleanup_659
-ok "local review-wait guard keeps a Done claim without any Linear read even when Linear fails" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-771: review wait until [0-9]* is in the future$' && claim_same DEV-771 && ! grep -q '^orca linear issue DEV-771' '$STUB_LOG'"
+ok "local review-wait guard keeps a Done claim silently without any Linear read even when Linear fails" "[ $rc = 0 ] && ! printf '%s\n' '$out' | grep -qE '^(kept|released) claim ' && claim_same DEV-771 && ! grep -q '^orca linear issue DEV-771' '$STUB_LOG'"
 
 reset_fixtures
 set_claim DEV-772 dev
@@ -1607,6 +1607,31 @@ set_ticket DEV-721 "In Progress"
 claim_before DEV-721
 run_cleanup_659
 ok "an In Progress active claim prints no kept or released line and is unchanged" "[ $rc = 0 ] && ! printf '%s\n' '$out' | grep -qE '^(kept|released) claim ' && claim_same DEV-721 && ! printf '%s\n' '$out' | grep -q 'DEV-721'"
+
+reset_fixtures
+set_claim_worker DEV-723 dev disp-723
+set_ticket DEV-723 "In Progress"
+set_worker_show disp-723 "$(worker_show_json working "$(date -u +%FT%TZ)")"
+claim_before DEV-723
+run_cleanup_659
+ok "an In Progress claim with a working worker prints no kept or released line and is unchanged" "[ $rc = 0 ] && ! printf '%s\n' '$out' | grep -qE '^(kept|released) claim ' && claim_same DEV-723 && ! printf '%s\n' '$out' | grep -q 'DEV-723' && ! grep -q '^orca linear issue DEV-723' '$STUB_LOG' && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG'"
+
+reset_fixtures
+set_claim_worker DEV-724 dev disp-724
+set_ticket DEV-724 "In Progress"
+mkdir -p "$STUB_CTRL/worker-show"; : > "$STUB_CTRL/worker-show/disp-724.fail"
+claim_before DEV-724
+run_cleanup_659
+ok "an In Progress claim with an unreadable worker prints no kept line, logs nothing and is unchanged" "[ $rc = 0 ] && ! printf '%s\n' '$out' | grep -qE '^(kept|released) claim ' && claim_same DEV-724 && ! printf '%s\n' '$out' | grep -q 'DEV-724' && ! grep -q 'kept claim' '$SF/logs/factory.jsonl' && ! grep -q '^orca linear issue DEV-724' '$STUB_LOG' && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG'"
+
+reset_fixtures
+set_claim DEV-725 dev
+set_ticket DEV-725 "In Progress"
+RWU_FUT=$(( $(date -u +%s) + 600 ))
+jq --argjson u "$RWU_FUT" '.reviewWaitUntil=$u' "$SF/state/claims/test-app/DEV-725/state.json" > "$T/dev659.tmp" && mv "$T/dev659.tmp" "$SF/state/claims/test-app/DEV-725/state.json"
+claim_before DEV-725
+run_cleanup_659
+ok "an In Progress claim with a future review wait prints no kept line and is unchanged" "[ $rc = 0 ] && ! printf '%s\n' '$out' | grep -qE '^(kept|released) claim ' && claim_same DEV-725 && ! printf '%s\n' '$out' | grep -q 'DEV-725' && ! grep -q '^orca linear issue DEV-725' '$STUB_LOG'"
 
 reset_fixtures
 set_claim DEV-722 dev
@@ -1641,7 +1666,7 @@ set_worker_show disp-801 "$(worker_show_json settled "$(date -u +%FT%TZ)")"
 set_worker_show disp-stale-801 "$(worker_show_json working "$(date -u +%FT%TZ)")"
 claim_before DEV-801
 run_cleanup_659
-ok "a still-working staleDispatchIds worker keeps a Canceled ticket's claim and workspace before any Linear read" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-801: worker disp-stale-801 is live$' && claim_same DEV-801 && [ -d '$WORKSPACES/dev-801-canceled' ] && ! grep -q '^orca linear issue DEV-801' '$STUB_LOG' && ! grep -qE '^orca orchestration worker-(stop|release) --dispatch disp-stale-801 ' '$STUB_LOG'"
+ok "a still-working staleDispatchIds worker keeps a Canceled ticket's claim and workspace silently before any Linear read" "[ $rc = 0 ] && ! printf '%s\n' '$out' | grep -qE '^(kept|released) claim ' && claim_same DEV-801 && [ -d '$WORKSPACES/dev-801-canceled' ] && ! grep -q '^orca linear issue DEV-801' '$STUB_LOG' && ! grep -qE '^orca orchestration worker-(stop|release) --dispatch disp-stale-801 ' '$STUB_LOG'"
 
 reset_fixtures
 make_ws dev-802-canceled DEV-802 || exit 2
@@ -1651,7 +1676,7 @@ set_worker_show disp-802 "$(worker_show_json settled "$(date -u +%FT%TZ)")"
 mkdir -p "$STUB_CTRL/worker-show"; : > "$STUB_CTRL/worker-show/disp-legacy-802.fail"
 claim_before DEV-802
 run_cleanup_659
-ok "an unreadable older staleDispatchId worker keeps a Canceled ticket's claim and workspace before any Linear read" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-802: worker disp-legacy-802 status could not be read; slot stays taken until it can be read$' && claim_same DEV-802 && [ -d '$WORKSPACES/dev-802-canceled' ] && ! grep -q '^orca linear issue DEV-802' '$STUB_LOG' && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG'"
+ok "an unreadable older staleDispatchId worker keeps a Canceled ticket's claim and workspace silently before any Linear read" "[ $rc = 0 ] && ! printf '%s\n' '$out' | grep -qE '^(kept|released) claim ' && claim_same DEV-802 && [ -d '$WORKSPACES/dev-802-canceled' ] && ! grep -q '^orca linear issue DEV-802' '$STUB_LOG' && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && ! grep -q 'kept claim' '$SF/logs/factory.jsonl'"
 
 reset_fixtures
 make_ws dev-803-canceled DEV-803 || exit 2
@@ -1722,7 +1747,7 @@ set_idle_marker DEV-815 disp-815 "$OLD_IDLE_EPOCH"
 marker815="$SF/state/claims/test-app/DEV-815/idle-worker-disp-815.json"
 claim_before DEV-815
 run_cleanup_659
-ok "a real sweep sees a working worker on a Canceled ticket, clears its old idle marker and makes no Linear read" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-815: worker disp-815 is live$' && claim_same DEV-815 && [ ! -e '$marker815' ] && ! grep -q '^orca linear issue DEV-815' '$STUB_LOG' && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG'"
+ok "a real sweep sees a working worker on a Canceled ticket, clears its old idle marker silently and makes no Linear read" "[ $rc = 0 ] && ! printf '%s\n' '$out' | grep -qE '^(kept|released) claim ' && claim_same DEV-815 && [ ! -e '$marker815' ] && ! grep -q '^orca linear issue DEV-815' '$STUB_LOG' && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG'"
 set_worker_show disp-815 "$(worker_show_json idle "$(date -u +%FT%TZ)")"
 run_cleanup_659
 ok "the next sweep sees the worker idle and records a new first observation instead of stopping it" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-815: worker disp-815 is live$' && jq -e --argjson old '$OLD_IDLE_EPOCH' '.dispatchId==\"disp-815\" and (.firstIdleAt|type)==\"number\" and .firstIdleAt > \$old' '$marker815' >/dev/null && jq -e '.stage==\"dev\" and (has(\"stoppedDispatchId\")|not)' '$SF/state/claims/test-app/DEV-815/state.json' >/dev/null && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG'"
@@ -1938,7 +1963,7 @@ run_cleanup_659 --pending
 ok "pending exits 1 for an unreadable stranded worker alone and wakes nothing" "[ $rc = 1 ] && [ -z '$out' ]"
 claim_before DEV-846
 run_cleanup_659
-ok "unreadable stranded worker alone keeps the claim unchanged with one logged line naming the worker and slot" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-846: worker disp-stale-846 status could not be read; slot stays taken until it can be read$' && claim_same DEV-846 && [ \$(grep -c 'kept claim: worker disp-stale-846 status could not be read; slot stays taken until it can be read' '$SF/logs/factory.jsonl') = 1 ]"
+ok "unreadable stranded worker alone keeps the claim silently and unchanged with no logged line" "[ $rc = 0 ] && ! printf '%s\n' '$out' | grep -qE '^(kept|released) claim ' && claim_same DEV-846 && ! grep -q 'kept claim' '$SF/logs/factory.jsonl' && ! grep -q '^orca linear issue DEV-846' '$STUB_LOG'"
 
 reset_fixtures
 set_claim_worker DEV-845 dev disp-845
@@ -1948,7 +1973,7 @@ claim_before DEV-845
 run_cleanup_659 --pending
 ok "pending exits 1 for a worker-show error other than dispatch_not_found" "[ $rc = 1 ] && [ -z '$out' ]"
 run_cleanup_659
-ok "any other worker-show error code still keeps the claim naming the worker and slot" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-845: worker disp-845 status could not be read; slot stays taken until it can be read$' && claim_same DEV-845 && [ \$(grep -c 'kept claim: worker disp-845 status could not be read; slot stays taken until it can be read' '$SF/logs/factory.jsonl') = 1 ]"
+ok "any other worker-show error code still keeps the claim silently with no logged line" "[ $rc = 0 ] && ! printf '%s\n' '$out' | grep -qE '^(kept|released) claim ' && claim_same DEV-845 && ! grep -q 'kept claim' '$SF/logs/factory.jsonl' && ! grep -q '^orca linear issue DEV-845' '$STUB_LOG'"
 
 echo "--- DEV-659 round 3: idle_dispatch_due resets WORKER_GONE before every early return"
 reset_fixtures
@@ -2011,7 +2036,7 @@ for cur in none settled working idle gone unreadable; do
     run_cleanup_659
     if [ "$blocker" = 0 ]; then
       ok "table $cur/$stale: the real sweep releases the finished claim" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim $key (ticket Canceled)$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/$key/state.json' >/dev/null"
-    else
+    elif [ "$cur" = idle ] || [ "$stale" = idle ]; then
       if [ "$cur" = unreadable ] || [ "$stale" = unreadable ]; then
         if [ "$cur" = unreadable ]; then unreadable_id="disp-cur"; else unreadable_id="disp-stale"; fi
         ok "table $cur/$stale: the real sweep keeps the claim naming $unreadable_id and the slot" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim $key: worker $unreadable_id status could not be read; slot stays taken until it can be read$' && jq -e '.stage==\"dev\"' '$SF/state/claims/test-app/$key/state.json' >/dev/null"
@@ -2024,6 +2049,8 @@ for cur in none settled working idle gone unreadable; do
         if [ "$stale" = idle ] && ! printf '%s\n' "$out" | grep -Fqx "stopped stranded worker disp-stale for $key"; then stopped=0; fi
         ok "table $cur/$stale: the due idle worker is stopped" "[ $stopped = 1 ]"
       fi
+    else
+      ok "table $cur/$stale: the real sweep keeps the claim silently with no Linear read" "[ $rc = 0 ] && ! printf '%s\n' '$out' | grep -qE '^(kept|released) claim ' && jq -e '.stage==\"dev\"' '$SF/state/claims/test-app/$key/state.json' >/dev/null && ! grep -q '^orca linear issue' '$STUB_LOG'"
     fi
     if [ "$stale" = gone ]; then
       ok "table $cur/$stale: the confirmed gone stranded id is dropped" "jq -e 'has(\"staleDispatchIds\")|not' '$SF/state/claims/test-app/$key/state.json' >/dev/null"

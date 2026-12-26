@@ -32,7 +32,10 @@
 # unreadable, respects the pr-<N> and merge-queue locks and a future review wait, and is reported by --pending so
 # the sweep wakes for it, as is a live idle current or stranded worker on a finished ticket that needs the idle
 # path (no first observation yet, a recorded observation reset to newer progress, or a due stop); an unreadable
-# stranded worker blocks the release but does not block the idle stop of the current worker. Under --dry planned
+# stranded worker blocks the release but does not block the idle stop of the current worker. A keep decided before
+# the Linear read (in-flight locks, a future review wait, or a working or unreadable worker) stays silent because
+# the ticket is not known to be finished; only a release, a keep after the ticket read, or an unreadable ticket
+# state prints. Under --dry planned
 # claim releases are remembered in memory so the workspace pass decides with the released stage and prints the
 # same removals as a real sweep; no claim file is written. A live working worker on a finished ticket is left
 # until its turn ends, then the idle path or the next sweep releases the claim.
@@ -376,9 +379,10 @@ recover_reaches_merged_exception() { # FILE
 }
 
 # Read-only assessor for the claim of a finished Linear ticket. Must run under the per-ticket claim lock.
-# Sets FIN_STATE to the normalised ticket state (empty when unreadable or not read), FC_DECISION to release,
-# keep or none, and FC_REASON; FC_DROP_STALE_IDS lists confirmed gone stranded ids to drop from the stale list
-# in the same real sweep. A live idle current or stranded worker on a finished ticket needs the idle path:
+# Sets FIN_STATE to the normalised ticket state (empty when unreadable or not read), FC_STATE_READ to 1 once
+# the ticket state was read, FC_DECISION to release, keep or none, and FC_REASON; FC_DROP_STALE_IDS lists
+# confirmed gone stranded ids to drop from the stale list in the same real sweep. A live idle current or stranded
+# worker on a finished ticket needs the idle path:
 # FC_IDLE_PENDING marks a --pending wake for no first idle observation yet, a recorded observation that must be
 # reset to newer progress, or a due stop, using the same shared decision for both. Every stranded dispatch
 # (staleDispatchIds and an older staleDispatchId) is checked before deciding, so one that waits does not hide
@@ -391,7 +395,7 @@ assess_finished_claim_locked() { # KEY
   local K=$1 F STAGE OUT PR CRS CRC CR_COUNT CR_STATE CR_HEAD VIEW VRC VSTATE OWNER RWU NOW D STOPPED
   local APPROVED RPHEAD CR_REPO SD STALE_IDS CURRENT_IDLE=0 CURRENT_WORKING_ID="" CURRENT_UNREADABLE=""
   local STALE_WORKING_ID="" STALE_UNREADABLE="" STALE_IDLE_IDS=""
-  FC_DECISION=none; FC_REASON=""; FIN_STATE=""; FC_IDLE_PENDING=0; FC_DROP_STALE_IDS=""
+  FC_DECISION=none; FC_REASON=""; FIN_STATE=""; FC_STATE_READ=0; FC_IDLE_PENDING=0; FC_DROP_STALE_IDS=""
   F="$(claim_dir "$K")/state.json"
   [ -f "$F" ] || return 0
   STAGE=$(jq -r '.stage // empty' "$F" 2>/dev/null) || STAGE=""
@@ -460,6 +464,7 @@ assess_finished_claim_locked() { # KEY
     fi
     return 0
   fi
+  FC_STATE_READ=1
   if [ "$PENDING" = 1 ]; then
     OUT=$(orca linear issue "$K" --json 2>/dev/null) || OUT=""
   else
@@ -1086,11 +1091,12 @@ retry_stale_dispatch() { # KEY
 
 # Close the claim of a finished ticket under the per-ticket claim lock. The assessor makes the decision;
 # this actor only reports it (and logs the unreadable keeps), releases the claim with no Linear write
-# on a real sweep, or changes nothing under --dry. A busy lock prints a kept line and leaves the claim.
+# on a real sweep, or changes nothing under --dry. A busy lock prints a kept line and leaves the claim; an
+# assessor keep decided before the ticket read prints nothing because the ticket is not known to be finished.
 process_finished_claim() { # KEY
   local K=$1 F RD SD
   F="$(claim_dir "$K")/state.json"
-  FIN_STATE=""; FC_DECISION=""; FC_REASON=""; FC_IDLE_PENDING=0; FC_DROP_STALE_IDS=""
+  FIN_STATE=""; FC_DECISION=""; FC_REASON=""; FC_STATE_READ=0; FC_IDLE_PENDING=0; FC_DROP_STALE_IDS=""
   if ! "$CLAIMCTL" lock "$K" >/dev/null 2>&1; then
     echo "kept claim $K: claim lock busy"
     return 0
@@ -1124,12 +1130,14 @@ process_finished_claim() { # KEY
         log "$K" cleanup "release failed: claim $K (ticket $FIN_STATE)"
       fi;;
     keep)
-      echo "kept claim $K: $FC_REASON"
-      if [ "$DRY" = 0 ]; then
-        case "$FC_REASON" in
-          "cannot read Linear issue "*|worker*" status could not be read"*)
-            log "$K" cleanup "kept claim: $FC_REASON";;
-        esac
+      if [ "$FC_STATE_READ" = 1 ]; then
+        echo "kept claim $K: $FC_REASON"
+        if [ "$DRY" = 0 ]; then
+          case "$FC_REASON" in
+            "cannot read Linear issue "*|worker*" status could not be read"*)
+              log "$K" cleanup "kept claim: $FC_REASON";;
+          esac
+        fi
       fi;;
   esac
   cleanup_release_lock
