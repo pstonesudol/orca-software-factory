@@ -397,6 +397,31 @@ while IFS= read -r spid; do
 done < "$PIDFILE"
 ok "ending the timed-out read ends its whole process tree, leaving no gh or sleep child behind" "[ $LEFTOVER = 0 ]"
 
+echo "--- 6b. a TERM to the command itself ends every forge job group it started"
+new_fx
+gh_ready_fixture
+put_ready_claim ENG-61 '{}'
+PIDFILE2="$T/log/sleep-pids-term"; : > "$PIDFILE2"
+STUB_GH_SLEEP=20 STUB_SLEEP_PIDFILE="$PIDFILE2" "$TD" ENG-61 --json --remote --sf "$FX" > "$T/log/out-term" 2> "$T/log/err-term" &
+TERM_PID=$!
+i=0
+while [ ! -s "$PIDFILE2" ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
+ok "the sleeping gh stub actually started before the TERM was sent" "[ -s '$PIDFILE2' ]"
+kill -TERM "$TERM_PID" 2>/dev/null
+j=0
+while kill -0 "$TERM_PID" 2>/dev/null && [ "$j" -lt 100 ]; do sleep 0.05; j=$((j + 1)); done
+ok "the command itself exits soon after a TERM" "! kill -0 '$TERM_PID' 2>/dev/null"
+wait "$TERM_PID" 2>/dev/null
+TERM_RC=$?
+ok "a TERM to the command exits nonzero" "[ $TERM_RC != 0 ]"
+LEFTOVER2=0
+while IFS= read -r spid; do
+  [ -n "$spid" ] || continue
+  kill -0 "$spid" 2>/dev/null && LEFTOVER2=1
+done < "$PIDFILE2"
+ok "a TERM to the command ends the forge job's whole process tree, leaving no gh or sleep child behind" "[ $LEFTOVER2 = 0 ]"
+ok "a TERM to the command still removes its own scratch directory" "[ -z \"\$(find '$T/scratchbase' -mindepth 1 -maxdepth 1 2>/dev/null)\" ]"
+
 echo "--- 7. readiness matrix"
 new_fx
 gh_ready_fixture

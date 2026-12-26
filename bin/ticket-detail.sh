@@ -110,6 +110,33 @@ if [ -z "$WORK_TMP" ]; then
   fail_unreadable
 fi
 
+JOB_PIDS=()
+# kill_job_groups ends only a job's own process group (pgid equal to its own pid, which only a job this
+# command started under set -m, such as one of the five forge reads, ever has), never a group it did not start.
+kill_job_groups() {
+  local i pid pgid
+  for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do
+    pid=${JOB_PIDS[$i]}
+    [ -n "$pid" ] || continue
+    pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d '[:space:]')
+    if [ -n "$pgid" ] && [ "$pgid" = "$pid" ]; then
+      kill -TERM -- "-$pid" 2>/dev/null || true
+    fi
+  done
+}
+# A consumer that times out signals this whole process group; without this trap a hung gh or glab call
+# under a forge job's own group would outlive this script. Each handler ends every job group this command
+# started, removes the scratch directory and exits nonzero with the conventional 128+signal code.
+on_terminating_signal() { # EXIT_CODE
+  kill_job_groups
+  rm -rf "${WORK_TMP:-}"
+  trap - EXIT INT TERM HUP
+  exit "$1"
+}
+trap 'on_terminating_signal 130' INT
+trap 'on_terminating_signal 143' TERM
+trap 'on_terminating_signal 129' HUP
+
 if [ ! -f "$POLICY_FILE" ] || [ ! -r "$POLICY_FILE" ] || ! policy_json=$(jq -ce 'select(type == "object" and (.repositories | type) == "object")' "$POLICY_FILE" 2>/dev/null) || [ -z "$policy_json" ]; then
   fail_unreadable
 fi
