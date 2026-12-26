@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "generatedAt": "2026-12-21T10:00:00Z",
-  "features": ["ticket-detail", "ticket-detail-remote"],
+  "features": ["ticket-detail", "merge-line", "ticket-detail-remote"],
   "factory": {
     "enabled": true,
     "intakePause": null,
@@ -138,6 +138,7 @@
       "url": "https://linear.app/acme/issue/ENG-151"
     }
   ],
+  "mergeLine": [],
   "sweeps": [
     {
       "name": "intake-sweep",
