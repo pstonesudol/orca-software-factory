@@ -213,11 +213,11 @@ check_labels_once() {
       continue
     fi
     miss=""
-    for l in agent-ready needs-human plan-approval-required aspirational security idea spec-ready approve-split approve-project merge-approval-required auto-merge-ok install-approved install-approval-required; do
+    for l in agent-ready needs-human plan-approval-required aspirational security idea spec-ready needs-revision approve-split approve-project merge-approval-required auto-merge-ok install-approved install-approval-required; do
       printf '%s\n' "$labels" | grep -qxF -- "$l" || miss="${miss} $l"
     done
     if [ -z "$miss" ]; then
-      LABEL_DETAIL="${LABEL_DETAIL}   all thirteen labels exist in team ${team}"$'\n'
+      LABEL_DETAIL="${LABEL_DETAIL}   all fourteen labels exist in team ${team}"$'\n'
     else
       LABEL_ALL_DONE=0
       LABEL_DETAIL="${LABEL_DETAIL}   team ${team} missing labels:${miss}"$'\n'

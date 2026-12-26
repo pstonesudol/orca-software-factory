@@ -160,7 +160,7 @@ The installer's wizard only fills in a GitHub repository. For a GitLab one, add 
 
 ## 4. Linear labels and GitHub labels
 
-Create in your Linear team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. `docs-only` is an optional label the owner may add to a documentation-only ticket to skip `triage` and `spec`; it is not required by `setup/doctor.sh`. The GitHub PR labels `awaiting-merge-approval`, `merge-approved` and `factory-watch` are created on first use. See [Labels](../README.md#labels) in the README for what each label means and who adds it.
+Create in your Linear team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `needs-revision`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. `docs-only` is an optional label the owner may add to a documentation-only ticket to skip `triage` and `spec`; it is not required by `setup/doctor.sh`. The GitHub PR labels `awaiting-merge-approval`, `merge-approved` and `factory-watch` are created on first use. See [Labels](../README.md#labels) in the README for what each label means and who adds it.
 
 For a quicker route, run `orca-factory setup` (see [section 2c](#2c-guided-setup)): it lists the exact missing labels per team and checks the bots and bot instructions in the same pass.
 

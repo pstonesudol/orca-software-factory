@@ -106,7 +106,7 @@ exit 1
 EOF
 chmod +x "$T/gnustat/stat"
 
-ALL_LABELS="agent-ready needs-human plan-approval-required aspirational security idea spec-ready approve-split approve-project merge-approval-required auto-merge-ok install-approved install-approval-required"
+ALL_LABELS="agent-ready needs-human plan-approval-required aspirational security idea spec-ready needs-revision approve-split approve-project merge-approval-required auto-merge-ok install-approved install-approval-required"
 BOT_SPECS=(
   "id-lead|Factory Lead"
   "id-arch|Architect"
@@ -682,12 +682,12 @@ ok "a long diff says how many lines are not shown and gives the command to see i
 ok "the long diff notice and command come before the replace question" "n1=\$(grep -n 'more diff lines not shown' '$T/long.out' | cut -d: -f1); n2=\$(grep -n 'Replace changed Developer' '$T/long.out' | cut -d: -f1); [ -n \"\$n1\" ] && [ -n \"\$n2\" ] && [ \"\$n1\" -lt \"\$n2\" ]"
 ok "answering no to a long diff keeps the changed file and makes no backup" "grep -qx 'old custom line 1' '$CASEHOME/.orca/bots/folder-3/SOUL.md' && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
 
-echo "--- ten role names and thirteen label names match setup/doctor.sh"
+echo "--- ten role names and fourteen label names match setup/doctor.sh"
 doc_labels=$(grep -m1 'for l in ' "$D/setup/doctor.sh" | sed -E 's/.*for l in ([^;]*); do.*/\1/')
 setup_labels=$(grep -m1 'for l in ' "$D/setup/setup.sh" | sed -E 's/.*for l in ([^;]*); do.*/\1/')
 doc_bots=$(grep -m1 'for b in ' "$D/setup/doctor.sh" | sed -E 's/.*for b in ([^;]*); do.*/\1/')
 setup_bots=$(grep -m1 'for b in ' "$D/setup/setup.sh" | sed -E 's/.*for b in ([^;]*); do.*/\1/')
-ok "setup.sh and doctor.sh check the same thirteen label names" "[ -n '$doc_labels' ] && [ '$doc_labels' = '$setup_labels' ]"
+ok "setup.sh and doctor.sh check the same fourteen label names" "[ -n '$doc_labels' ] && [ '$doc_labels' = '$setup_labels' ]"
 ok "setup.sh and doctor.sh check the same ten bot names" "[ -n '$doc_bots' ] && [ '$doc_bots' = '$setup_bots' ]"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
