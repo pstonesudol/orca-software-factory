@@ -526,6 +526,28 @@ stage_role() {
     fix) echo pr-maintenance;;
   esac
 }
+# stage_model_field STAGE: claim field that records the model a stage worker started with (empty for other stages).
+stage_model_field() {
+  case $1 in
+    dev) echo devModel;;
+    qa) echo qaModel;;
+    architect) echo architectModel;;
+  esac
+}
+# builtin_model_family MODEL: built-in scoring model family (empty when unknown; never guessed).
+builtin_model_family() {
+  case $1 in
+    claude-agent/*|claude/*|claude-*) echo claude;;
+    opencode-go/deepseek*|deepseek*) echo deepseek;;
+  esac
+}
+# builtin_judge_for FAMILY: built-in default judge model for a builder family (empty when none).
+builtin_judge_for() {
+  case $1 in
+    deepseek) echo claude-agent/claude-sonnet-5;;
+    claude) echo opencode-go/deepseek-v4.1-flash;;
+  esac
+}
 # worker_agent_args MODEL: worker-start agent and model flags, one word per line.
 # claude/<model> runs in Claude Code with the prefix stripped; every other id uses OpenCode.
 worker_agent_args() {
@@ -891,17 +913,117 @@ refuse_if_unmergeable() {
   esac
   return 0
 }
+# True when a Linear issue --comments response is a complete comment read: valid result and issue,
+# an array of comments with string bodies, no partial or include errors, and no more pages or cap.
+idea_comments_complete() { # JSON
+  printf '%s' "$1" | jq -e '
+    ((.result | type) == "object") and ((.result.issue | type) == "object")
+    and ((.result.comments | type) == "array") and all(.result.comments[]; (.body | type) == "string")
+    and ((.result.meta.partial // false) == false)
+    and (((.result.meta.includeErrors // []) | length) == 0)
+    and ((.result.meta.sections.comments.hasMore // false) == false)
+    and ((.result.meta.sections.comments.capReached // false) == false)
+  ' >/dev/null 2>&1
+}
+# Pick the newest factory-idea-revision:v1 comment in one shared place for approve-split,
+# approve-project and revise: highest round first, then newest createdAt, then later index.
+# Prints INDEX<TAB>ROUND<TAB>PLAN<TAB>TRUNCATED and returns 1 when no revision comment exists.
+idea_newest_revision() { # JSON
+  local out
+  out=$(printf '%s' "$1" | jq -r '
+    [.result.comments | to_entries[] | .key as $i | .value as $c
+     | select((($c.body // "") | type) == "string")
+     | select($c.body | startswith("<!-- factory-idea-revision:v1 "))
+     | {i:$i,
+        round: ((($c.body | split("\n")[0] | capture("round=(?<r>[0-9]+)").r)? // "0" | tonumber)),
+        ts: (($c.createdAt // "") | tostring),
+        plan: (if (($c.body | split("\n")[0]) | contains(" plan=ok ")) then "ok" else "none" end),
+        truncated: (($c.bodyTruncated // false) == true)}]
+    | sort_by([.round, .ts, .i]) | last // empty
+    | [.i, .round, .plan, (if .truncated then "true" else "false" end)] | map(tostring) | join("\t")
+  ' 2>/dev/null) || return 1
+  [ -n "$out" ] || return 1
+  printf '%s\n' "$out"
+}
+# Print true when an owner comment that is not factory text comes after the
+# comment with id SEEN_ID in a Linear issue --comments response. Prints false
+# when there is no newer owner comment or the seen comment cannot be found.
+idea_owner_comment_after() { # JSON SEEN_ID
+  printf '%s' "$1" | jq -r --arg seen "$2" '
+    def authorof($c): ($c.user // $c.author // $c.creator // null);
+    def is_factory($b):
+      (($b | contains("<!-- factory-")) or
+       ($b | startswith("Claimed by Software Factory (idea lane)")) or
+       (($b | split("\n") | map(sub("\r$"; "") | sub("^[ \t]+|[ \t]+$"; "")) | map(select(length > 0)) | last // "") == "Authored by AI"));
+    def owner_fields:
+      .result.issue.assignee as $a
+      | if ($a | type) == "object" then
+          {id:(($a.id // "") | tostring), nm:(($a.displayName // $a.name // $a.login // "") | tostring), em:(($a.email // "") | tostring)}
+        elif ($a | type) == "string" then {id:$a, nm:$a, em:$a}
+        else {id:"", nm:"", em:""} end;
+    def is_owner($c; $o):
+      authorof($c) as $a
+      | if $a == null then false
+        elif ($a | type) == "object" then
+          (($a.id? // "") | tostring) as $aid
+          | (($a.displayName? // $a.name? // $a.login? // "") | tostring) as $anm
+          | (($a.email? // "") | tostring) as $aem
+          | if ($o.id | length) > 0 and ($aid | length) > 0 then $aid == $o.id
+            elif ($o.nm | length) > 0 and ($anm | length) > 0 then $anm == $o.nm
+            elif ($o.em | length) > 0 and ($aem | length) > 0 then $aem == $o.em
+            else false end
+        elif ($a | type) == "string" and ($a | length) > 0 then
+          (($o.id | length) > 0 and $a == $o.id) or (($o.nm | length) > 0 and $a == $o.nm) or (($o.em | length) > 0 and $a == $o.em)
+        else false end;
+    owner_fields as $o
+    | if ($o.id + $o.nm + $o.em) == "" then "false"
+      else
+        [.result.comments | to_entries[] | {c:.value, i:.key, ts:((.value.createdAt // "") | tostring)}] as $cs
+        | ([$cs[] | select(((.c.id // "") | tostring) == $seen)] | last) as $sc
+        | if $sc == null then "false"
+          else (any($cs[]; ([.ts, .i] > [$sc.ts, $sc.i]) and is_owner(.c; $o) and (is_factory(.c.body) | not)) | tostring)
+          end
+      end
+  ' 2>/dev/null
+}
+# True when a checklist line has the exact shape "- [ ] Title (size: XS|S|M|L) :: text"
+# with a nonempty title and nonempty text after "::"; text that is only "[ops only]" is invalid.
+idea_checklist_line_valid() { # LINE
+  local line=$1 title text
+  printf '%s\n' "$line" | grep -qE '^- \[ \] .+ \(size: (XS|S|M|L)\) :: .+' || return 1
+  title=$(printf '%s\n' "$line" | sed -E 's/^- \[ \] (.*) \(size: (XS|S|M|L)\) :: .*/\1/')
+  text=$(printf '%s\n' "$line" | sed -nE 's/^- \[ \] .+ \(size: (XS|S|M|L)\) :: (.*)$/\2/p')
+  title=$(printf '%s' "$title" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+  text=$(printf '%s' "$text" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+  [ -n "$title" ] || return 1
+  [ -n "$text" ] || return 1
+  [ "$text" != "[ops only]" ] || return 1
+  return 0
+}
 # Print true or false before each issue comment write, including retries after
 # a lost response. An incomplete read must never be treated as a missing comment.
+# A comment with bodyTruncated true only blocks when its returned body, dash
+# normalized and without a trailing ellipsis, could be a prefix of the text to post.
 issue_comment_present() {
   local issue found
   issue=$(retry orca linear issue "$1" --comments --json) || return 1
+  idea_comments_complete "$issue" || return 1
   found=$(jq -r --arg body "$2" '
-    .result | select((.comments|type=="array" and all(.[]; .body|type=="string")) and
-      ((.meta.partial or (.meta.includeErrors // [] | length>0) or
-        .meta.sections.comments.hasMore or .meta.sections.comments.capReached)|not))
-    | ($body|gsub("[\u2013\u2014]";"-")) as $sent
-    | any(.comments[]; .body==$sent or .body==($sent+"\n"))' <<< "$issue") || return 1
+    def dash: gsub("[\u2013\u2014]"; "-");
+    def cutellipsis:
+      if endswith("...") then .[0:-3]
+      elif endswith("\u2026") then .[0:-1]
+      else . end;
+    ($body | dash) as $sent
+    | .result
+    | if any(.comments[];
+        ((.bodyTruncated // false) == true)
+        and (((.body // "") | dash | cutellipsis) as $prefix | ($sent | startswith($prefix))))
+      then error("truncated prefix")
+      else any(.comments[];
+        ((.bodyTruncated // false) != true)
+        and ((.body | dash) == $sent or (.body | dash) == ($sent + "\n")))
+      end' <<< "$issue") || return 1
   case "$found" in true|false) echo "$found";; *) return 1;; esac
 }
 # Backwards-compatible name for the idea lane callers.

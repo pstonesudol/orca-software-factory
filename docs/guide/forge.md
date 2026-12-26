@@ -3,7 +3,7 @@
 ## Forge layer
 
 `bin/forge.sh` defines one `cr_*` ("change request") function per operation the scripts need from a Git host: view, list,
-create, comment, read comments, diff, checks, labels, unresolved review threads, latest reviews per reviewer, update from base, squash merge, default
+create, set title and body, comment, read comments, diff, checks, labels, unresolved review threads, latest reviews per reviewer, update from base, squash merge, default
 repo info, auth check, whoami.
 Every function returns normalised JSON (the shape is documented at the top of
 `bin/forge.sh`), so a caller never sees a forge-specific field name.
