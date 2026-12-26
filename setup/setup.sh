@@ -394,31 +394,20 @@ is_real_id_architect() { # FILE RENDERED -> 0 when file differs from rendered on
     }
   ' "$rendered" "$file"
 }
-architect_holds_real_id() { # FILE RENDERED -> 0 when file has a real token where the rendered placeholder is
-  local file=$1 rendered=$2
-  awk -v rf="$rendered" '
-    BEGIN {
-      ph = "<factory-lead-bot-id>"
-      while ((getline line < rf) > 0) {
-        p = index(line, ph)
-        if (p > 0) {
-          left = substr(line, 1, p - 1)
-          right = substr(line, p + length(ph))
-          found = 1
-          break
-        }
-      }
-      close(rf)
-      if (!found) exit 1
-    }
+architect_holds_real_id() { # FILE [RENDERED] -> 0 when file has a real --to bot: id anywhere, ignoring surrounding prose
+  local file=$1
+  awk '
+    BEGIN { ph = "<factory-lead-bot-id>" }
     {
-      i = index($0, left)
-      if (i == 0) next
-      rest = substr($0, i + length(left))
-      j = index(rest, right)
-      if (j == 0) next
-      mid = substr(rest, 1, j - 1)
-      if (mid != "" && mid != ph && mid !~ /[[:space:]]/) { hit = 1; exit 0 }
+      line = $0
+      while ((i = index(line, "--to bot:")) > 0) {
+        rest = substr(line, i + 9)
+        line = rest
+        sub(/^["`]+/, "", rest)
+        tok = rest
+        sub(/[[:space:]()"`,;].*$/, "", tok)
+        if (tok != "" && tok != ph) { hit = 1; exit 0 }
+      }
     }
     END { if (hit) exit 0; exit 1 }
   ' "$file"

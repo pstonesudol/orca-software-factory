@@ -648,6 +648,37 @@ cp "$CASEHOME/.orca/bots/folder-1/SOUL.md" "$T/realchange2.before"
 rc=$(run_setup "$T/realchange2.out" --yes --offline)
 ok "with two Factory Leads a changed Architect file holding a real bot id stays byte-for-byte untouched" "[ $rc = 1 ] && cmp -s '$CASEHOME/.orca/bots/folder-1/SOUL.md' '$T/realchange2.before' && grep -q 'not replacing changed Architect' '$T/realchange2.out' && ! grep -q 'over the existing id' '$T/realchange2.out' && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
 
+new_home realprose; write_all_labels
+make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[1]}" "${BOT_SPECS[2]}" "${BOT_SPECS[3]}" "${BOT_SPECS[4]}" "${BOT_SPECS[5]}" "${BOT_SPECS[6]}" "${BOT_SPECS[7]}" "${BOT_SPECS[8]}" "${BOT_SPECS[9]}"
+for i in 1 2 3 4 5 6 7 8 9; do
+  make_folder "folder-$i" "${BOT_SPECS[$i]%%|*}"
+  if [ "$i" = 1 ]; then
+    copy_soul "folder-$i" "${ROLE_SLUGS[$i]}" some-real-id
+    sed 's|When my owner says|When the owner says|' "$CASEHOME/.orca/bots/folder-1/SOUL.md" > "$T/arch-prose"
+    cp "$T/arch-prose" "$CASEHOME/.orca/bots/folder-1/SOUL.md"
+  else
+    copy_soul "folder-$i" "${ROLE_SLUGS[$i]}"
+  fi
+done
+cp "$CASEHOME/.orca/bots/folder-1/SOUL.md" "$T/realprose.before"
+rc=$(run_setup "$T/realprose.out" --yes --offline)
+ok "with no Factory Lead changed prose around a real handoff id is never replaced by a placeholder" "[ $rc = 1 ] && cmp -s '$CASEHOME/.orca/bots/folder-1/SOUL.md' '$T/realprose.before' && grep -q 'bot:some-real-id' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -q 'not replacing changed Architect' '$T/realprose.out' && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
+
+new_home realprose2; write_all_labels
+make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[@]}" "id-lead-2|Factory Lead"
+for i in 1 2 3 4 5 6 7 8 9; do
+  make_folder "folder-$i" "${BOT_SPECS[$i]%%|*}"
+  if [ "$i" = 1 ]; then
+    copy_soul "folder-$i" "${ROLE_SLUGS[$i]}" some-real-id
+    sed 's|When my owner says|When the owner says|' "$CASEHOME/.orca/bots/folder-1/SOUL.md" > "$T/arch-prose2"
+    cp "$T/arch-prose2" "$CASEHOME/.orca/bots/folder-1/SOUL.md"
+  else
+    copy_soul "folder-$i" "${ROLE_SLUGS[$i]}"
+  fi
+done
+rc=$(run_setup "$T/realprose2.out" --yes --offline)
+ok "with two Factory Leads changed prose around a real handoff id is never replaced even after a yes" "[ $rc = 1 ] && grep -q 'bot:some-real-id' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -q 'not replacing changed Architect' '$T/realprose2.out' && ! grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
+
 new_home realnoid; write_all_labels
 make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[1]}" "${BOT_SPECS[2]}" "${BOT_SPECS[3]}" "${BOT_SPECS[4]}" "${BOT_SPECS[5]}" "${BOT_SPECS[6]}" "${BOT_SPECS[7]}" "${BOT_SPECS[8]}" "${BOT_SPECS[9]}"
 for i in 1 2 3 4 5 6 7 8 9; do
