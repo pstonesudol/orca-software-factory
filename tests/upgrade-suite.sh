@@ -319,10 +319,15 @@ fresh h18
 install
 append_line bin/merge.sh '# TEMPLATE LOCK CHANGE' "template lock change"
 cp "$SFT/bin/merge.sh" "$T/merge18.before"
-"$SFT/bin/lock.sh" acquire merge-queue blocker 90 || exit 2
+FACTORY_PROJECT="Test App" "$SFT/bin/lock.sh" acquire merge-queue blocker 90 || exit 2
 upgrade >"$T/u18a" 2>&1; rc=$?
-ok "a held merge-queue lock blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18a' && grep -q 'merge-queue' '$T/u18a'"
-"$SFT/bin/lock.sh" release merge-queue blocker
+ok "a held merge-queue lock blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18a' && grep -q 'merge-queue-test-app' '$T/u18a'"
+FACTORY_PROJECT="Test App" "$SFT/bin/lock.sh" release merge-queue blocker
+mkdir -p "$SFT/state/locks/merge-queue"
+printf '{"owner":"blocker","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/state/locks/merge-queue/owner.json"
+upgrade >"$T/u18legacy" 2>&1; rc=$?
+ok "a held bare legacy merge-queue lock directory blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18legacy' && grep -q 'merge-queue' '$T/u18legacy'"
+rm -rf "$SFT/state/locks/merge-queue"
 "$SFT/bin/lock.sh" acquire e2e blocker 90 || exit 2
 upgrade >"$T/u18b" 2>&1; rc=$?
 ok "a held e2e lock blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18b' && grep -q 'e2e' '$T/u18b'"
@@ -348,6 +353,39 @@ ok "lock refusals changed no installed file" "cmp '$T/merge18.before' '$SFT/bin/
 upgrade >"$T/u18e" 2>&1; rc=$?
 ok "upgrade succeeds after the locks are released and stale per-PR locks are ignored" "[ $rc = 0 ] && grep -q 'TEMPLATE LOCK CHANGE' '$SFT/bin/merge.sh'"
 rm -rf "$SFT/state/locks/pr-12" "$SFT/state/locks/pr-test-app-13"
+
+echo "--- legacy and per-repository merge locks block with no project selected"
+fresh h21
+install
+base env PROJECT_NAME="Other App" GITHUB_REPO=acme/other-app "$T/template/setup/init.sh" add-repo </dev/null >"$T/add21" 2>&1 || { cat "$T/add21" >&2; exit 2; }
+unset FACTORY_PROJECT
+append_line bin/merge.sh '# TEMPLATE NO PROJECT LOCK CHANGE' "template no project lock change"
+cp "$SFT/bin/merge.sh" "$T/merge21.before"
+scan_running_names() { bash -c '. "$1/setup/lib-running.sh"; scan_running_work "$2"; printf "%s\n" "$RUNNING_NAMES"' _ "$T/template" "$SFT"; }
+mkdir -p "$SFT/state/locks/merge-queue"
+printf '{"owner":"legacy-holder","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/state/locks/merge-queue/owner.json"
+legacy_names=$(scan_running_names)
+ok "a held legacy merge-queue directory blocks the running work scan with no project selected" "[ '$legacy_names' = merge-queue ]"
+upgrade >"$T/u21legacy" 2>&1; rc=$?
+ok "a held legacy merge-queue directory blocks upgrade with no project selected and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u21legacy' && grep -q 'merge-queue' '$T/u21legacy'"
+ok "legacy merge-queue refusal changes no file" "cmp '$T/merge21.before' '$SFT/bin/merge.sh'"
+mkdir -p "$SFT/state/locks/merge-queue-test-app"
+printf '{"owner":"repo-holder","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/state/locks/merge-queue-test-app/owner.json"
+both_names=$(scan_running_names)
+ok "the legacy merge-queue directory and a held merge-queue-<slug> are both blocked and named with no project selected" "printf '%s\n' '$both_names' | tr ' ' '\n' | grep -qx merge-queue && printf '%s\n' '$both_names' | tr ' ' '\n' | grep -qx merge-queue-test-app"
+rm -rf "$SFT/state/locks/merge-queue"
+slug_names=$(scan_running_names)
+ok "a held merge-queue-<slug> directory blocks the running work scan with no project selected" "[ '$slug_names' = merge-queue-test-app ]"
+upgrade >"$T/u21slug" 2>&1; rc=$?
+ok "a held merge-queue-<slug> directory blocks upgrade with no project selected and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u21slug' && grep -q 'merge-queue-test-app' '$T/u21slug'"
+rm -rf "$SFT/state/locks/merge-queue-test-app"
+mkdir -p "$SFT/state/locks/merge-queue"
+printf '{"owner":"stale-holder","since":"2000-01-01T00:00:00Z"}\n' > "$SFT/state/locks/merge-queue/owner.json"
+stale_names=$(scan_running_names)
+ok "a legacy merge-queue directory older than 90 minutes does not block the running work scan with no project selected" "[ -z '$stale_names' ]"
+upgrade >"$T/u21stale" 2>&1; rc=$?
+ok "a legacy merge-queue directory older than 90 minutes does not block upgrade with no project selected" "[ $rc = 0 ] && grep -q 'TEMPLATE NO PROJECT LOCK CHANGE' '$SFT/bin/merge.sh'"
+rm -rf "$SFT/state/locks/merge-queue"
 
 echo "--- failed replace leaves installed file intact"
 fresh h8
@@ -501,11 +539,11 @@ mkdir -p "$T/hb6-alt"
 base env SF_TARGET="$T/hb6-alt" "$T/template/setup/init.sh" </dev/null >"$T/hb6-install.log" 2>&1 || { cat "$T/hb6-install.log" >&2; exit 2; }
 ALTSFT="$T/hb6-alt"
 append_line bin/merge.sh '# TEMPLATE ALT TARGET CHANGE' "template alt target change"
-FACTORY_SF="$ALTSFT" "$ALTSFT/bin/lock.sh" acquire merge-queue blocker 90 || exit 2
+FACTORY_PROJECT="Test App" FACTORY_SF="$ALTSFT" "$ALTSFT/bin/lock.sh" acquire merge-queue blocker 90 || exit 2
 env SF_TARGET="$ALTSFT" "$T/template/setup/init.sh" upgrade </dev/null >"$T/ub6" 2>&1; rc=$?
-ok "standalone upgrade finds a held lock in the SF_TARGET installation" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/ub6' && grep -q 'merge-queue' '$T/ub6'"
+ok "standalone upgrade finds a held lock in the SF_TARGET installation" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/ub6' && grep -q 'merge-queue-test-app' '$T/ub6'"
 ok "standalone upgrade lock operations do not touch the default HOME factory" "[ ! -d '$HOME/.orca/software-factory' ]"
-FACTORY_SF="$ALTSFT" "$ALTSFT/bin/lock.sh" release merge-queue blocker
+FACTORY_PROJECT="Test App" FACTORY_SF="$ALTSFT" "$ALTSFT/bin/lock.sh" release merge-queue blocker
 
 echo "--- scan restores the nullglob setting"
 mkdir -p "$T/empty-target"
