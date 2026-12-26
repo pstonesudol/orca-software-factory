@@ -1,7 +1,7 @@
 # Software Factory operating guide
 
 > Paths in this guide are the installed layout under `~/.orca/software-factory/`.
-In this repository `policy/intake-policy.example.json` is installed as `intake-policy.json`, `docs/PLAYBOOK.md` as `PLAYBOOK.md`, `docs/playbook/` as `playbook/`, `automations/` as `prompts/` and `prechecks/` at the top level; `setup/init.sh` does the copying and fills in your project values.
+In this repository `policy/intake-policy.example.json` is installed as [`intake-policy.json`](POLICY.md), `docs/PLAYBOOK.md` as `PLAYBOOK.md`, `docs/playbook/` as `playbook/`, `automations/` as `prompts/` and `prechecks/` at the top level; `setup/init.sh` does the copying and fills in your project values.
 Anything in this guide that names a bot id, ticket, repository or check is a placeholder.
 
 A small, file-based control plane that turns Linear tickets into merged pull requests using Orca bots and OpenCode workers.

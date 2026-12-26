@@ -39,3 +39,10 @@ The pause is its own flag at `state/intake-pause.json` with an owner, a reason, 
 An expired pause clears itself on the next read, a pause owned by somebody else is left alone, and the pause expires automatically after the timeout plus a margin if a run is interrupted.
 A failed upgrade restores the backup and prints the backup path and restore command; a doctor FAIL exits nonzero without rolling back.
 On the first upgrade from an install that predates `bin/intake-pause.sh`, the old gates ignore the pause, so new claims can still start and extend the wait; the install lock is rechecked before the upgrade, so replacing files still waits for that running work.
+
+## Factory report
+
+`orca-factory report` writes one local markdown file with allowlisted facts about this machine and this install: versions, the doctor result, policy switches and limits, claim counts by stage and hold kind, and recent error categories.
+It leaves out repository names, ticket titles and text, people's names, emails, home folder paths, links, prompts and worker output, and replaces anything outside the field allowlist with neutral placeholders.
+It uploads nothing and prints the file path with a reminder to read the file before sharing it.
+It refuses to write the file when the existing secret check matches the draft or when a private value from the policy would appear in it.

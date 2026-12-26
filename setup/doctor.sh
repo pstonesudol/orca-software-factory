@@ -33,7 +33,16 @@ if [ -f "$P" ] && jq -e . "$P" >/dev/null 2>&1; then
 else ANY_GITHUB=1; fi   # no readable policy yet: assume GitHub so the tool check still runs (matches the old behaviour)
 
 echo "== 1. Tools"
-for c in bash jq git; do command -v "$c" >/dev/null 2>&1 && ok "$c is installed" || { bad "$c is not installed"; hint "brew install $c"; }; done
+for c in bash jq git; do
+  if command -v "$c" >/dev/null 2>&1; then ok "$c is installed"; else
+    case "$c" in
+      bash) bad "bash is not installed";;
+      jq) bad "jq is not installed";;
+      git) bad "git is not installed";;
+    esac
+    hint "brew install $c"
+  fi
+done
 if [ $OFFLINE = 0 ]; then
   if [ "$ANY_GITHUB" = 1 ]; then command -v gh >/dev/null 2>&1 && ok "gh is installed" || { bad "gh is not installed"; hint "brew install gh, then run gh auth login yourself"; }
   else wrn "no repository uses GitHub; skipping the gh check"; fi
@@ -301,8 +310,8 @@ if [ -n "${TEAM:-}" ]; then
   else bad "orca cannot read Linear team $TEAM project \"$PROJ\": $(echo "$LO" | head -c 160)"; hint "check the team key, the exact project name, and run: orca linear connect < keyfile"; fi
   LB=$(ro_orca linear team labels --team "$TEAM" --json 2>/dev/null | jq -r '.result.labels[]?.name' 2>/dev/null)
   if [ -n "$LB" ]; then
-    miss=""; for l in agent-ready needs-human plan-approval-required aspirational security idea spec-ready approve-split approve-project merge-approval-required auto-merge-ok install-approved install-approval-required; do echo "$LB" | grep -qxF "$l" || miss="$miss $l"; done
-    [ -z "$miss" ] && ok "all thirteen factory labels exist in team $TEAM" || { bad "missing Linear labels:$miss"; hint "create them in Linear (Team settings, Labels); the factory never creates labels itself"; }
+    miss=""; for l in agent-ready needs-human plan-approval-required aspirational security idea spec-ready needs-revision approve-split approve-project merge-approval-required auto-merge-ok install-approved install-approval-required; do echo "$LB" | grep -qxF "$l" || miss="$miss $l"; done
+    [ -z "$miss" ] && ok "all fourteen factory labels exist in team $TEAM" || { bad "missing Linear labels:$miss"; hint "create them in Linear (Team settings, Labels); the factory never creates labels itself"; }
   else wrn "could not list the labels of team $TEAM"; fi
   ST=$(ro_orca linear team states --team "$TEAM" --json 2>/dev/null | jq -r '.result.states[]?.name' 2>/dev/null)
   if [ -n "$ST" ]; then

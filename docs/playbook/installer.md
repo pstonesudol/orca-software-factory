@@ -50,3 +50,9 @@ It never changes `intake-policy.json` `enabled`, because `bin/merge.sh` needs `e
 `bin/claimctl.sh claim`, `bin/idea-claim.sh`, `precheck-intake.sh` and `precheck-ideas.sh` refuse or skip while a live pause exists; approvals, health, stages, reviews, fixes and approved merges keep running.
 An expired pause clears itself on the next read, a pause owned by somebody else is never cleared or overwritten, and a failed upgrade restores the backup and prints the restore command.
 On the first upgrade from an install that predates `bin/intake-pause.sh`, the old gates ignore the pause, so new claims can still start and extend the wait; the install lock is rechecked before the upgrade, so replacing files still waits for that running work.
+
+## Factory report
+`orca-factory report` writes one local markdown file with allowlisted facts about this machine and this install: versions, the doctor result, policy switches and limits, claim counts by stage and hold kind, and recent error categories.
+It leaves out repository names, ticket titles and text, people's names, emails, home folder paths, links, prompts and worker output, and replaces anything outside the field allowlist with neutral placeholders.
+It uploads nothing and prints the file path with a reminder to read the file before sharing it.
+It refuses to write the file when the existing secret check matches the draft or when a private value from the policy would appear in it.
