@@ -543,8 +543,10 @@ eval_instructions() {
         else
           INSTR_PLACEHOLDER_KEEP="${INSTR_PLACEHOLDER_KEEP}${slug}|${b}|${folder}|${file}|${rendered}"$'\n'
         fi
-      else
+      elif cmp -s "$rendered" "$file"; then
         INSTR_PLACEHOLDER_NEXT="${INSTR_PLACEHOLDER_NEXT}${slug}|${b}|${folder}|${file}|${rendered}"$'\n'
+      else
+        INSTR_CHANGED="${INSTR_CHANGED}${slug}|${b}|${folder}|${file}|${rendered}"$'\n'
       fi
     elif cmp -s <(render_expected "$rendered") "$file"; then
       INSTR_OK="${INSTR_OK}${slug}|${b}|${folder}|${file}"$'\n'
@@ -863,6 +865,15 @@ if [ -n "$INSTR_PLACEHOLDER_NEXT" ]; then
     IFS='|' read -r slug role folder file rendered <<< "$rec"
     LEFT="${LEFT}- ${role}: <factory-lead-bot-id> remains in ${file}; next: make sure exactly one Factory Lead bot exists in Orca, then run setup again (or fill it by hand)"$'\n'
   done <<< "$INSTR_PLACEHOLDER_NEXT"
+fi
+if [ -n "$INSTR_CHANGED" ] && [ -z "$LEAD_ID" ]; then
+  while IFS= read -r rec; do
+    [ -n "$rec" ] || continue
+    IFS='|' read -r slug role folder file rendered <<< "$rec"
+    [ "$slug" = "architect" ] || continue
+    grep -qF '<factory-lead-bot-id>' "$file" 2>/dev/null || continue
+    LEFT="${LEFT}- ${role}: <factory-lead-bot-id> remains in ${file}; next: resolve the changed Architect SOUL.md and make sure exactly one Factory Lead bot exists in Orca, then run setup again (or fill it by hand)"$'\n'
+  done <<< "$INSTR_CHANGED"
 fi
 if [ -n "$INSTR_SYMLINK" ]; then
   while IFS= read -r rec; do

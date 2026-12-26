@@ -614,6 +614,36 @@ rc=$(run_setup "$T/phkeepyes.out" --yes --offline)
 ok "--yes never changes an Architect SOUL.md that has other content and holds the placeholder" "[ $rc = 1 ] && cmp -s '$CASEHOME/.orca/bots/folder-1/SOUL.md' '$T/phkeepyes.before' && grep -qx 'custom architect preamble' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -q '^3\\. Bot instructions: not done' '$T/phkeepyes.out' && grep -q -- '- Architect: <factory-lead-bot-id> remains' '$T/phkeepyes.out'"
 ok "--yes changed placeholder Architect file creates no backup for it" "! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1 && policy_same && allowed_calls"
 
+echo "--- changed Architect placeholder with zero or two Factory Leads gets the normal diff and question"
+new_home phnext0; write_all_labels
+make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[1]}" "${BOT_SPECS[2]}" "${BOT_SPECS[3]}" "${BOT_SPECS[4]}" "${BOT_SPECS[5]}" "${BOT_SPECS[6]}" "${BOT_SPECS[7]}" "${BOT_SPECS[8]}" "${BOT_SPECS[9]}"
+for i in 1 2 3 4 5 6 7 8 9; do
+  make_folder "folder-$i" "${BOT_SPECS[$i]%%|*}"
+  if [ "$i" = 1 ]; then
+    { printf 'custom zero lead preamble\n'; cat "$SFT/bots-rendered/architect/SOUL.md"; } > "$CASEHOME/.orca/bots/folder-1/SOUL.md"
+  else
+    copy_soul "folder-$i" "${ROLE_SLUGS[$i]}"
+  fi
+done
+printf 'n\ny\n' > "$T/phnext0.ans"
+rc=$(run_setup_pty "$T/phnext0.out" "$T/phnext0.ans" --offline)
+ok "zero Factory Lead changed Architect placeholder shows the normal diff and asks" "[ $rc = 1 ] && grep -q 'diff for Architect' '$T/phnext0.out' && grep -q 'Replace changed Architect SOUL.md' '$T/phnext0.out' && grep -q 'replaced Architect:' '$T/phnext0.out'"
+ok "zero Factory Lead yes replaces with the rendered placeholder, backs up, and still lists the placeholder remaining" "cmp -s '$CASEHOME/.orca/bots/folder-1/SOUL.md' '$SFT/bots-rendered/architect/SOUL.md' && grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -rqx 'custom zero lead preamble' '$SFT/backups' && grep -q -- '- Architect: <factory-lead-bot-id> remains' '$T/phnext0.out'"
+
+new_home phnext2; write_all_labels
+make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[@]}" "id-lead-2|Factory Lead"
+for i in 1 2 3 4 5 6 7 8 9; do
+  make_folder "folder-$i" "${BOT_SPECS[$i]%%|*}"
+  if [ "$i" = 1 ]; then
+    { printf 'custom two lead preamble\n'; cat "$SFT/bots-rendered/architect/SOUL.md"; } > "$CASEHOME/.orca/bots/folder-1/SOUL.md"
+  else
+    copy_soul "folder-$i" "${ROLE_SLUGS[$i]}"
+  fi
+done
+cp "$CASEHOME/.orca/bots/folder-1/SOUL.md" "$T/phnext2.before"
+rc=$(run_setup "$T/phnext2.out" --yes --offline)
+ok "two Factory Leads changed Architect placeholder shows the normal diff and --yes leaves it unchanged" "[ $rc = 1 ] && cmp -s '$CASEHOME/.orca/bots/folder-1/SOUL.md' '$T/phnext2.before' && grep -q 'diff for Architect' '$T/phnext2.out' && grep -q 'leaving changed Architect unchanged: --yes never replaces changed bot instructions' '$T/phnext2.out' && grep -q -- '- Architect: <factory-lead-bot-id> remains' '$T/phnext2.out' && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
+
 echo "--- real id in Architect SOUL.md when the Factory Lead id cannot be resolved"
 new_home realid; write_all_labels
 make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[1]}" "${BOT_SPECS[2]}" "${BOT_SPECS[3]}" "${BOT_SPECS[4]}" "${BOT_SPECS[5]}" "${BOT_SPECS[6]}" "${BOT_SPECS[7]}" "${BOT_SPECS[8]}" "${BOT_SPECS[9]}"
