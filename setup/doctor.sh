@@ -310,8 +310,8 @@ if [ -n "${TEAM:-}" ]; then
   else bad "orca cannot read Linear team $TEAM project \"$PROJ\": $(echo "$LO" | head -c 160)"; hint "check the team key, the exact project name, and run: orca linear connect < keyfile"; fi
   LB=$(ro_orca linear team labels --team "$TEAM" --json 2>/dev/null | jq -r '.result.labels[]?.name' 2>/dev/null)
   if [ -n "$LB" ]; then
-    miss=""; for l in agent-ready needs-human plan-approval-required aspirational security idea spec-ready approve-split approve-project merge-approval-required auto-merge-ok install-approved install-approval-required; do echo "$LB" | grep -qxF "$l" || miss="$miss $l"; done
-    [ -z "$miss" ] && ok "all thirteen factory labels exist in team $TEAM" || { bad "missing Linear labels:$miss"; hint "create them in Linear (Team settings, Labels); the factory never creates labels itself"; }
+    miss=""; for l in agent-ready needs-human plan-approval-required aspirational security idea spec-ready needs-revision approve-split approve-project merge-approval-required auto-merge-ok install-approved install-approval-required; do echo "$LB" | grep -qxF "$l" || miss="$miss $l"; done
+    [ -z "$miss" ] && ok "all fourteen factory labels exist in team $TEAM" || { bad "missing Linear labels:$miss"; hint "create them in Linear (Team settings, Labels); the factory never creates labels itself"; }
   else wrn "could not list the labels of team $TEAM"; fi
   ST=$(ro_orca linear team states --team "$TEAM" --json 2>/dev/null | jq -r '.result.states[]?.name' 2>/dev/null)
   if [ -n "$ST" ]; then

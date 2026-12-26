@@ -69,8 +69,10 @@ A setting is anything a user is expected to change without changing how the fact
 | `ideas.labels.approveSplit` | The Linear label the owner adds to approve creating child tickets from an idea. | `approve-split` | `~/.orca/software-factory/intake-policy.json` |
 | `ideas.labels.childPlanLabel` | The label put on idea-lane child tickets that blocks intake until the owner removes it. | `plan-approval-required` | `~/.orca/software-factory/intake-policy.json` |
 | `ideas.labels.idea` | The Linear label that marks a ticket as an idea for the idea lane. | `idea` | `~/.orca/software-factory/intake-policy.json` |
+| `ideas.labels.needsRevision` | The Linear label the owner adds to ask for a revised idea spec. | `needs-revision` | `~/.orca/software-factory/intake-policy.json` |
 | `ideas.labels.specReady` | The Linear label set on an idea after the spec and split are posted. | `spec-ready` | `~/.orca/software-factory/intake-policy.json` |
 | `ideas.maxPerSweep` | The most ideas the idea sweep handles in one run. | `2` | `~/.orca/software-factory/intake-policy.json` |
+| `ideas.maxRevisions` | The most revision rounds one idea may take before the owner takes over with needs-human. | `3` | `~/.orca/software-factory/intake-policy.json` |
 | `ideas.models.criteria` | Ordered model ids for the idea lane criteria pass, normally the Spec Validator model first. | `<provider>/<spec-validator-model-id>`, `<provider>/<spec-validator-fallback-model-id>` | `~/.orca/software-factory/intake-policy.json` |
 | `ideas.models.design` | Ordered model ids for the idea lane design pass, normally the Architect model first. | `<provider>/<architect-model-id>`, `<provider>/<architect-fallback-model-id>` | `~/.orca/software-factory/intake-policy.json` |
 | `ideas.output` | A note in the example describing what the idea lane posts to Linear. No script reads this. | Example description | `~/.orca/software-factory/intake-policy.json` |

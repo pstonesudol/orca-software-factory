@@ -18,7 +18,11 @@ Stop and ask the owner for anything about money, model choice, limits, merge app
 
 Set `"enabled": false` in `intake-policy.json` to turn off the master switch.
 The scheduled sweeps then report and start no new work.
-Run `bin/intake-pause.sh set <owner> <reason> <minutes>` to stop new intake while running stages, reviews, fixes and approved merges finish.
+As the owner, run `bin/owner-pause.sh start 1|4|12` to pause new work for 1, 4 or 12 hours, and `bin/owner-pause.sh stop` to end your own pause early.
+Running stages, reviews, fixes and approved merges finish while new work is paused.
+The pause ends by itself at its expiry, and `bin/owner-pause.sh stop` refuses a pause set by an update instead of ending it.
+Bots do not run `bin/owner-pause.sh`.
+For lower-level control, run `bin/intake-pause.sh set <owner> <reason> <minutes>` to stop new intake while running stages, reviews, fixes and approved merges finish.
 Read the live pause with `bin/intake-pause.sh show` (exit 0 live, 1 none), which prints the owner, reason and expiry.
 Clear your own pause with `bin/intake-pause.sh clear <owner>`, and stop and ask the owner before clearing a pause you did not set.
 Turning the master switch off does not kill a worker already running and does not undo a merge that already happened.
@@ -41,7 +45,10 @@ For the narrow, backed-up claim repair that is allowed, see [Claim repair](../pl
 Re-run the precheck under a minimal PATH with `env -i HOME=$HOME PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin ./precheck-intake.sh` because automations run with a minimal PATH.
 **Fix:** First find out why it is off or paused: `bin/intake-pause.sh show` prints the pause owner, reason and expiry, and `setup/doctor.sh --offline` from a clone of this repository reports whether the master switch is off.
 If you turned the master switch off yourself, set `"enabled": true` in `intake-policy.json`.
-If you set the pause, clear your own pause with `bin/intake-pause.sh clear <owner>`, using the owner that `show` printed.
+If you paused new work yourself with `bin/owner-pause.sh start 1|4|12`, end your own pause with `bin/owner-pause.sh stop`.
+That command refuses a pause set by an update, and bots do not run `bin/owner-pause.sh`.
+Running stages, reviews, fixes and approved merges finish while new work is paused, and the pause ends by itself at its expiry.
+If you set the pause with the lower-level `bin/intake-pause.sh`, clear your own pause with `bin/intake-pause.sh clear <owner>`, using the owner that `show` printed.
 Check that the ticket really carries `agent-ready` and none of the excluded labels, an excluded project or an excluded title prefix.
 Check `bin/lock.sh show install` because an install in progress makes intake, health and ideas exit 1 on purpose.
 **Stop and ask:** Stop and ask the owner before turning the master switch on or clearing a pause you did not set; someone else may have set it on purpose.

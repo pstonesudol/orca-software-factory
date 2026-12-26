@@ -358,6 +358,7 @@ forge_github_label_events() { # REPO NUM LABEL -> [{label,action,at}]
 
 # ---- writes ----
 forge_github_create() { gh pr create -R "$1" --base "$2" --head "$3" --title "$4" --body-file "$5"; }
+forge_github_set_title_body() { gh pr edit "$2" -R "$1" --title "$3" --body-file "$4"; }
 
 forge_github_comment() { # REPO NUM FLAG VALUE
   local repo=$1 num=$2; shift 2
@@ -370,11 +371,21 @@ forge_github_label_remove() { gh pr edit "$2" -R "$1" --remove-label "$3"; }
 forge_github_label_swap()   { gh pr edit "$2" -R "$1" --add-label "$3" --remove-label "$4"; }
 
 forge_github_update_from_base() { # REPO NUM -> prints updated or conflict on exit 0; exits nonzero (retry later) otherwise
-  local out rc
-  out=$(gh pr update-branch "$2" -R "$1" 2>&1); rc=$?
-  if printf '%s' "$out" | grep -qi conflict; then echo conflict; return 0; fi
-  if [ $rc -eq 0 ]; then echo updated; return 0; fi
-  echo "forge-github: update of $2 from the base branch failed: $out" >&2
+  local out rc errf err msg
+  errf=$(mktemp "${TMPDIR:-/tmp}/forge-github-update.XXXXXX") || { echo "forge-github: could not create a temporary file for the update of $2" >&2; return 1; }
+  out=$(gh pr update-branch "$2" -R "$1" 2>"$errf"); rc=$?
+  err=$(cat "$errf" 2>/dev/null); rm -f "$errf"
+  if [ $rc -eq 0 ]; then
+    # On success read only stdout: a hint or warning on stderr containing the word conflict must not turn a successful
+    # update into a false conflict.
+    if printf '%s' "$out" | grep -qi conflict; then echo conflict; return 0; fi
+    echo updated; return 0
+  fi
+  # A real conflict is reported by gh as a failed call with the API 422 text on stderr, so on failure read both streams.
+  if printf '%s\n%s' "$out" "$err" | grep -qi conflict; then echo conflict; return 0; fi
+  msg=$out
+  if [ -n "$err" ]; then msg="${msg:+$msg; }$err"; fi
+  echo "forge-github: update of $2 from the base branch failed: $msg" >&2
   return 1
 }
 

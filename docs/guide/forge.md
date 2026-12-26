@@ -3,7 +3,7 @@
 ## Forge layer
 
 `bin/forge.sh` defines one `cr_*` ("change request") function per operation the scripts need from a Git host: view, list,
-create, comment, read comments, diff, checks, labels, unresolved review threads, latest reviews per reviewer, update from base, squash merge, default
+create, set title and body, comment, read comments, diff, checks, labels, unresolved review threads, latest reviews per reviewer, update from base, squash merge, default
 repo info, auth check, whoami.
 Every function returns normalised JSON (the shape is documented at the top of
 `bin/forge.sh`), so a caller never sees a forge-specific field name.
@@ -53,6 +53,7 @@ The same text also has every em
 and en dash rewritten to a plain hyphen, the same cleaning `bin/nodash.sh` does for `gh` and `orca`: `bin/forge-gitlab.sh`
 does this itself, since its own writes are now raw `glab api` calls that `bin/nodash.sh` (run through `shim/glab`)
 never sees text inside at all.
+An attachment passed with `--file` is never rewritten, and a text file that cannot be cleaned stops the command with an error instead of posting a broken copy.
 See `setup/INSTALL.md`, "GitLab repositories", for the policy block.
 
 GitLab's own default permissions let anyone with at least the Reporter role add a label to a merge request (GitLab's
