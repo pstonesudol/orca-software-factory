@@ -64,6 +64,10 @@ case "$*" in
     [ "$STUB_THREADS_FAIL" = 1 ] && { echo "stub threads failure" >&2; exit 1; }
     QUERY=""; prev3=""
     for a in "$@"; do [ "$prev3" = "-f" ] && case "$a" in query=*) QUERY="${a#query=}";; esac; prev3="$a"; done
+    # A real gh graphql call parses the document before any network request, and a brace mismatch anywhere in the
+    # query (first page or a later page with an after cursor) fails with an RCURLY parse error, never a response.
+    OPENCOUNT=$(printf '%s' "$QUERY" | tr -cd '{' | wc -c); CLOSECOUNT=$(printf '%s' "$QUERY" | tr -cd '}' | wc -c)
+    [ "$OPENCOUNT" -eq "$CLOSECOUNT" ] || { echo 'gh: Expected one of SCHEMA, SCALAR, TYPE, ENUM, INPUT, UNION, INTERFACE, actual: RCURLY ("}")' >&2; exit 1; }
     if [ -n "$STUB_THREADS_PAGES_JSON" ]; then
       IDX=0
       case "$QUERY" in *'after:"CUR1"'*) IDX=1;; esac

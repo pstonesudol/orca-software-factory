@@ -223,7 +223,7 @@ forge_github_list_review_threads() { # REPO NUM -> [{id,author,authorIsBot,isRes
       after_json=$(printf '%s' "$after" | jq -Rs .) || return 1
       after_clause=',after:'"$after_json"
     fi
-    query="${query_base}${after_clause}){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:100){pageInfo{hasNextPage} nodes{url body createdAt author{login __typename}}}}}}}}}"
+    query="${query_base}${after_clause}){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:100){pageInfo{hasNextPage} nodes{url body createdAt author{login __typename}}}}}}}}"
     out=$(gh api graphql -f query="$query" --jq '.data.repository.pullRequest.reviewThreads'); rc=$?
     [ $rc -eq 0 ] || return $rc
     printf '%s' "$out" | jq -e '(.nodes|type)=="array"' >/dev/null 2>&1 || { echo "forge-github: could not parse the review threads of pull request $num" >&2; return 1; }
