@@ -47,7 +47,7 @@ snap() { tree_stat "$HOME" | shasum | cut -c1-16; }
 doc() { : > "$STUB_LOG"; rm -f "$STUB_LOG.bad"; "$D/setup/doctor.sh" "$@" > "$T/log/doc.out" 2>&1; echo $?; }
 
 echo "--- validate-policy.sh"
-V="$D/setup/validate-policy.sh"
+V="$D/bin/validate-policy.sh"
 "$V" "$D/policy/intake-policy.example.json" >"$T/log/v1" 2>&1; rc=$?
 ok "the unfilled example fails (team, project and repo placeholders)" "[ $rc = 1 ] && grep -q 'FAIL  linear.teams' '$T/log/v1'"
 ok "the example policy ships empty stages.skip lists" "jq -e '.stages.skip==[] and .repositories[\"<Project Name>\"].stages.skip==[]' '$D/policy/intake-policy.example.json'"
@@ -57,6 +57,9 @@ echo '{ not json' > "$T/bad.json"; "$V" "$T/bad.json" >"$T/log/v2" 2>&1; rc=$?
 ok "invalid JSON: exit 2" "[ $rc = 2 ]"
 "$V" "$T/missing.json" >"$T/log/v3" 2>&1; rc=$?
 ok "unreadable file: exit 2" "[ $rc = 2 ]"
+"$V" "$D/policy/intake-policy.example.json" >"$T/log/vw1" 2>&1; r1=$?
+"$D/setup/validate-policy.sh" "$D/policy/intake-policy.example.json" >"$T/log/vw2" 2>&1; r2=$?
+ok "the setup wrapper runs bin/validate-policy.sh with the same exit code and summary" "[ $r1 = $r2 ] && [ \"\$(tail -n 1 '$T/log/vw1')\" = \"\$(tail -n 1 '$T/log/vw2')\" ]"
 
 echo "--- install, then fill the policy the documented way"
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null >/dev/null 2>&1
@@ -419,7 +422,7 @@ EXPECTED_ROLES="architect code-reviewer developer escalation factory-lead pr-mai
 GOT_ROLES=$(jq -r '.models | keys | sort | join(" ")' "$EX")
 ok "the example policy covers exactly the nine documented roles" "[ \"\$GOT_ROLES\" = '$EXPECTED_ROLES' ]"
 # shellcheck disable=SC2034 # used inside the eval'd ok() assertion
-VAL_ROLES=$(sed -n 's/^ *for role in \(.*\); do$/\1/p' "$D/setup/validate-policy.sh" | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')
+VAL_ROLES=$(sed -n 's/^ *for role in \(.*\); do$/\1/p' "$D/bin/validate-policy.sh" | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')
 ok "validate-policy.sh checks the same roles the example policy documents" "[ \"\$VAL_ROLES\" = '$EXPECTED_ROLES' ]"
 MAP_KEYS=$(jq -r '(.models | keys) + ["ideas.models.design", "ideas.models.criteria"] | .[]' "$EX")
 MAP_ROWS=$(awk '/^## Model IDs/{f=1;next} f' "$PB" | sed -nE 's/^\| `([^`]+)` \|.*/\1/p')

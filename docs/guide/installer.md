@@ -13,7 +13,7 @@ The owner approves each install on its Linear ticket by adding the label `instal
 The Installer only reads Linear labels and never adds `install-approved` itself.
 Pass the ticket as the second argument or set `INSTALL_TICKET`; for a PR only the branch name may supply it, and the PR URL must appear in the ticket's Linear attachments.
 The approved head SHA is recorded in `state/install-approvals/<TICKET>.json` and a different head is refused.
-The command takes the atomic `install` lock for the whole run, refuses while any implementation or idea claim is active or while any repository's `merge-queue-<slug>` lock (or a legacy `merge-queue` lock), the `e2e` lock or any per-PR lock is held, and new pr-<N>, merge-queue, merge-queue-<slug>, e2e, start-<slug>-<KEY> or capacity lock acquisitions refuse while that lock is held, backs up every changed file and the prior manifest under `backups/install-<UTC-stamp>/`, applies only the installer-owned files of that fix through `setup/init.sh upgrade`, runs the template tests, dry-runs the sweeps and prechecks, and restores the backup on any failure.
+The command takes the atomic `install` lock for the whole run, refuses while any implementation or idea claim is active or while any repository's `merge-queue-<slug>` lock (or a legacy `merge-queue` lock), the `e2e` lock, a fresh `settings` lock or any per-PR lock is held, and new pr-<N>, merge-queue, merge-queue-<slug>, e2e, settings, start-<slug>-<KEY> or capacity lock acquisitions refuse while that lock is held, backs up every changed file and the prior manifest under `backups/install-<UTC-stamp>/`, applies only the installer-owned files of that fix through `setup/init.sh upgrade`, runs the template tests, dry-runs the sweeps and prechecks, and restores the backup on any failure.
 It prints the backup path and a one-line rollback command on success and failure.
 It never touches `intake-policy.json`, `logs/` or the owner's bot folders.
 See `playbook/installer.md`, "Installer role", for the full checklist.
@@ -39,6 +39,14 @@ The pause is its own flag at `state/intake-pause.json` with an owner, a reason, 
 An expired pause clears itself on the next read, a pause owned by somebody else is left alone, and the pause expires automatically after the timeout plus a margin if a run is interrupted.
 A failed upgrade restores the backup and prints the backup path and restore command; a doctor FAIL exits nonzero without rolling back.
 On the first upgrade from an install that predates `bin/intake-pause.sh`, the old gates ignore the pause, so new claims can still start and extend the wait; the install lock is rechecked before the upgrade, so replacing files still waits for that running work.
+
+## Changing an allowed setting
+
+`bin/settings.sh show --json` reads the four allowed settings and `bin/settings.sh set --json --key KEY [--repo SLUG] --old VALUE --new VALUE` changes one of them with a lock, a backup, a policy check and one rename.
+The output contract is in [SETTINGS-JSON.md](../SETTINGS-JSON.md).
+Changes stay off until `dashboard.actions.settings` is the JSON value `true`, and turning on bot merging needs global bot merging and `onApproval` mode.
+A repository with `repositories.<project>.allowBotMergeLocked` true refuses changes to its `allowBotMerge`, and lowering a limit never stops running work.
+The policy check lives in `bin/validate-policy.sh` and `setup/validate-policy.sh` remains a wrapper for it, so install this change with the normal `setup/init.sh upgrade` or `orca-factory update` rather than `bin/install-fix.sh`.
 
 ## Factory report
 

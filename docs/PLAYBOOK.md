@@ -66,6 +66,10 @@ See [playbook/locks-and-ports.md](playbook/locks-and-ports.md#docker-checks).
 
 See [playbook/installer.md](playbook/installer.md#intake-pause-and-one-command-update).
 
+## Changing an allowed setting
+
+See [playbook/installer.md](playbook/installer.md#changing-an-allowed-setting).
+
 ## Installer role
 
 See [playbook/installer.md](playbook/installer.md#installer-role).
