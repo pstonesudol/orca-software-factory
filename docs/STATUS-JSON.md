@@ -40,6 +40,7 @@ With Linear available on `--remote`, rules 2, 3 and 4 decide released claims: a 
 - A consumer supports the current version and the previous version.
 - A consumer ignores fields it does not know.
 - A consumer renders an unknown `stage` or an unknown `status` as plain text instead of failing.
+- The top-level `features` array is a list of feature flags added in version `1`. Adding a feature name keeps version `1`. A missing `features` field means an older factory, so a consumer treats it as empty. The per-ticket detail contract is in [TICKET-DETAIL-JSON.md](TICKET-DETAIL-JSON.md).
 
 ## Time format
 
@@ -68,6 +69,7 @@ Each row names the field, its JSON type, its meaning, the mode that fills it, an
 | -- | -- | -- | -- | -- |
 | `schemaVersion` | integer | Contract version, currently `1` | both | Never null |
 | `generatedAt` | string time | When the command generated the output | both | Never null |
+| `features` | array of strings | Feature flags supported by the installed factory, currently `["ticket-detail"]`; a missing field means an older factory, so treat it as empty | both | Never null |
 | `factory` | object | Factory settings block | both | Never null; individual fields may be null |
 | `limits` | object | Policy limits block | both | Never null; individual fields may be null |
 | `repositories` | array of objects or null | Configured repositories | both | Policy could not be read |
