@@ -9,7 +9,8 @@
 # closed. Lock directories use lock.sh show-dir when installed so each on-disk name is judged
 # directly without selecting a project and stale locks do not block; directory existence is only the
 # fallback for an install without lock.sh. Any lock.sh exit other than 0 held or 1 not held counts as
-# held, because an unreadable lock state must refuse rather than look free. Legacy literal pr-N
+# held, because an unreadable lock state must refuse rather than look free. The short-lived capacity
+# and settings locks use their 5 minute max age, like bin/lock.sh show 5. Legacy literal pr-N
 # directories use the same 90 minute owner age and 10 second ownerless grace as lock.sh show.
 
 _scan_iso_to_epoch() { # ISO -> epoch
@@ -73,7 +74,7 @@ _scan_lock_show() { # TARGET NAME [MAX_AGE_MIN]: 0 held or unreadable, 1 only wh
 _scan_lock_held() { # TARGET NAME [DIR]
   local target=$1 name=$2 dir=${3:-}
   if [ -x "$target/bin/lock.sh" ]; then
-    if [ "$name" = capacity ]; then
+    if [ "$name" = capacity ] || [ "$name" = settings ]; then
       if _scan_lock_show "$target" "$name" 5; then return 0; fi
     elif _scan_lock_show "$target" "$name"; then
       return 0
@@ -107,7 +108,7 @@ _scan_worker_settled() { # DISPATCH: 0 only when worker-show confirms a settled 
 }
 
 scan_running_work() { # TARGET
-  local target=$1 f stage onhold dispatch stopped stale_ids sid parked live_worker d name l names skipped
+  local target=$1 f stage onhold dispatch stopped stale_ids sid parked live_worker d name names skipped
   local nullglob_was=0
   names=""; skipped=""
   if shopt -q nullglob; then nullglob_was=1; fi
