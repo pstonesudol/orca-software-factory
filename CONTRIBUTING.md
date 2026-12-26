@@ -52,6 +52,14 @@ docker run --rm -v "$PWD:/mnt:ro" -w /mnt rhysd/actionlint:1.7.12
 
 When docker is not usable, checks 3 and 4 can be run from local `shellcheck` and `actionlint` binaries with the same arguments, and the docker-based checks should be noted as not run.
 
+To run only the suites affected by your change, one at a time, on the Mac:
+
+```bash
+bash scripts/affected-suites.sh --base origin/main
+```
+
+`bash scripts/affected-suites.sh` prints one suite path per line on stdout and a summary on stderr, and runs nothing itself; run each printed path with `bash <path>` one after another. The full suite set is left to the pull request checks. If the script fails (for example the base ref cannot be read), run the suites named in the plan instead. The full serial loop in step 2 and the shard command below stay available for anyone who wants them.
+
 To run one CI shard locally, for example shard 2 of 4:
 
 ```bash
