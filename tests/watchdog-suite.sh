@@ -766,4 +766,35 @@ for variant in fail raw; do
   ok "marked claim with unreadable list ($variant): no worker is adopted or stopped" "! grep -q 'worker-stop' '$STUB_LOG' && ! grep -q 'adopted live dispatch' '$SFT/logs/factory.jsonl'"
 done
 
+echo "--- DEV-658: an unreadable mark stays the way out only up to the hard cap"
+CAP=$(jq -r '.limits.workerHardCapMinutes // 180' "$SFT/intake-policy.json")
+PASTCAP=$(utc_ago $((CAP + 20)) M)
+for variant in fail raw; do
+  mark_claim dev "$PASTCAP"
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  if [ "$variant" = fail ]; then
+    STUB_WORKER_LIST_FAIL=1 "$SFT/bin/watchdog.sh" > "$T/log/watchdog-mark-cap-$variant" 2>&1
+  else
+    STUB_WORKER_LIST_RAW='not json' "$SFT/bin/watchdog.sh" > "$T/log/watchdog-mark-cap-$variant" 2>&1
+  fi
+  ok "DEV-658: past the hard cap ($variant) releases with needs-human, naming the unreadable start" "grep -qE \"^released ENG-1: stage dev idle [0-9]+m \\(stage dev start in progress and Orca could not be read, ran [0-9]+m past the ${CAP}m hard cap; check for a running worker\\)\\$\" '$T/log/watchdog-mark-cap-$variant' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+  ok "past the hard cap ($variant): no worker is adopted or stopped (the mark names no dispatch to stop)" "! grep -q 'worker-stop' '$STUB_LOG' && ! grep -q 'adopted live dispatch' '$SFT/logs/factory.jsonl'"
+done
+
+echo "--- DEV-658: a mark with no usable stage is unreadable too, kept under the cap and released past it, with no Orca call"
+mark_claim_no_stage() { # TIMESTAMP
+  state dev "$1" "$1" "$1"
+  "$C" set-json ENG-1 startInProgress "$(jq -nc --arg w "$WT" --arg at "2026-12-25T17:00:00Z" --arg by "run-ENG-1-1" '{worktree:$w,at:$at,by:$by}')"
+  jq --arg t "$1" '.updatedAt=$t' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+}
+mark_claim_no_stage "$OLD"
+cp "$F" "$T/watchdog-mark-no-stage.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/watchdog.sh" > "$T/log/watchdog-mark-no-stage" 2>&1
+ok "a mark with no stage under the cap: kept, not released, no Orca worker-list call" "grep -qx 'ok ENG-1: stage dev idle [0-9]*m but a start is in progress and Orca could not be read, not released' '$T/log/watchdog-mark-no-stage' && ! grep -q 'orca orchestration worker-list' '$STUB_LOG' && cmp -s '$F' '$T/watchdog-mark-no-stage.before'"
+mark_claim_no_stage "$PASTCAP"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/watchdog.sh" > "$T/log/watchdog-mark-no-stage-cap" 2>&1
+ok "a mark with no stage past the cap: released with needs-human, no Orca worker-list call" "grep -qE \"^released ENG-1: stage dev idle [0-9]+m \\(stage dev start in progress and Orca could not be read, ran [0-9]+m past the ${CAP}m hard cap; check for a running worker\\)\\$\" '$T/log/watchdog-mark-no-stage-cap' && ! grep -q 'orca orchestration worker-list' '$STUB_LOG' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

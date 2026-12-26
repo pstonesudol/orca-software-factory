@@ -45,13 +45,17 @@ worker_gate() { # K F STAGE IDLE_AGE DRY
   local K=$1 F=$2 S=$3 N=$4 DRY=$5 D FAILS REASON
   GATE_REASON=
   D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null)
+  MARK_UNREADABLE=0
   if [ -z "$D" ]; then
     # A start killed before it recorded its dispatch leaves startInProgress on the claim. If a
     # live worker is found for that mark, adopt the dispatch so the existing keep-or-stop logic
     # below decides on the real worker instead of releasing the claim and stranding it. An
-    # unreadable probe must keep the claim too: with D still empty, falling through to the
-    # ordinary no-dispatch release below would drop the mark on a worker that may still be
-    # running, the same release-without-a-probe gap bin/recover.sh had for its own attempt cap.
+    # unreadable probe (including a mark with no usable stage, which start_mark_probe treats the
+    # same way) must keep the claim too: with D still empty, falling through to the ordinary
+    # no-dispatch release below would drop the mark on a worker that may still be running, the
+    # same release-without-a-probe gap bin/recover.sh had for its own attempt cap. The hard cap
+    # below still has to stay the way out of that keep, or a mark that never becomes readable
+    # would hold a work slot forever.
     start_mark_probe "$K"
     if [ "$SF_START_PROBE" = live ]; then
       D=$SF_START_PROBE_DISPATCH
@@ -66,18 +70,27 @@ worker_gate() { # K F STAGE IDLE_AGE DRY
       fi
       PROBED=1
     elif [ "$SF_START_PROBE" = unreadable ]; then
-      REASON="stage $S idle ${N}m but a start is in progress and Orca could not be read, not released"
-      echo "ok $K: $REASON"
-      log "$K" watchdog "$REASON"
+      MARK_UNREADABLE=1
       PROBED=1
-      return 1
     fi
   fi
   if [ "$AGE_NOHB" -gt "$WORKER_HARD_CAP" ]; then
-    REASON="stage $S ran ${AGE_NOHB}m, past the ${WORKER_HARD_CAP}m hard cap"
+    if [ "$MARK_UNREADABLE" = 1 ]; then
+      # Past the hard cap, release with needs-human as today: the mark alone cannot prove a worker
+      # is still running, and the reason names the mark so a person checks for one themselves.
+      REASON="stage $S start in progress and Orca could not be read, ran ${AGE_NOHB}m past the ${WORKER_HARD_CAP}m hard cap; check for a running worker"
+    else
+      REASON="stage $S ran ${AGE_NOHB}m, past the ${WORKER_HARD_CAP}m hard cap"
+    fi
     log "$K" watchdog "$REASON"
     GATE_REASON="$REASON"
     return 0
+  fi
+  if [ "$MARK_UNREADABLE" = 1 ]; then
+    REASON="stage $S idle ${N}m but a start is in progress and Orca could not be read, not released"
+    echo "ok $K: $REASON"
+    log "$K" watchdog "$REASON"
+    return 1
   fi
   [ -n "$D" ] || return 0
   PROBED=1

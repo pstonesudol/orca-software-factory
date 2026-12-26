@@ -7,7 +7,9 @@
 #                                   request sent, claim review fields untouched), 5 busy (another path holds the per-ticket
 #                                   claim lock; no request is sent, retry start on the next sweep), 6 stopped (the claim's
 #                                   reviewRounds.stop is true at the review round limit; no request is sent and the claim
-#                                   stays parked until findings.sh resume).
+#                                   stays parked until findings.sh resume), 7 a start may already be in progress for this
+#                                   claim (its startInProgress mark is live or could not be read against Orca), so nothing
+#                                   is touched here either; retry start on the next sweep once that start resolves.
 #   finish KEY PR REPLY QA [QAMODEL]
 #                                 bot route: REPLY is the bot's reply text, QA the QA evidence file. Checks the reply is for the current head,
 #                                 has a verdict and reports a model from policy models.code-reviewer, then posts the PR comment through
@@ -45,6 +47,22 @@ case $CMD in
     echo "claim busy: $K"; log "$K" review "claim busy"; exit 5
   fi
   trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
+  # A start killed before it recorded its dispatch leaves a startInProgress mark on the claim, and this request
+  # is not the only thing that can reach this claim right after its push: the set-stage call below drops that
+  # mark unconditionally, the same release-without-a-probe gap bin/recover.sh had for its own attempt cap, so
+  # probe it once here, before anything else, and stop with a clear message while the mark is live or unreadable
+  # instead of touching the claim.
+  start_mark_probe "$K"
+  case "$SF_START_PROBE" in
+    live)
+      echo "start in progress for $K (live dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE); not touching the claim, retry next sweep"
+      log "$K" review "start in progress (live dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE); not touching the claim"
+      exit 7;;
+    unreadable)
+      echo "start in progress for $K and Orca could not be read; not touching the claim, retry next sweep"
+      log "$K" review "start in progress and Orca could not be read; not touching the claim"
+      exit 7;;
+  esac
   if jq -e '.reviewRounds.stop == true' "$F" >/dev/null 2>&1; then
     # A stop is an owner decision: keep the claim parked so watchdog and recover skip it until findings.sh resume.
     if ! jq -e '.onHold == true' "$F" >/dev/null 2>&1; then
