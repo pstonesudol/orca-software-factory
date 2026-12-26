@@ -203,7 +203,13 @@ forge_github_unresolved_threads() { # REPO NUM -> integer
 
 forge_github_list_review_threads() { # REPO NUM -> [{id,author,authorIsBot,isResolved,path,line,repliesOk,replies}], oldest first
   local owner=${1%%/*} name=${1##*/} num=$2
-  local query out rc page after="" after_json endcursor hasnext accfile pagefile
+  local owner_json name_json query_base query after_clause out rc page after="" after_json endcursor hasnext accfile pagefile
+  [[ "$num" =~ ^[0-9]{1,18}$ ]] || { echo "forge-github: invalid pull request number for the review threads of $1" >&2; return 1; }
+  owner_json=$(printf '%s' "$owner" | jq -Rs .) || return 1
+  name_json=$(printf '%s' "$name" | jq -Rs .) || return 1
+  # Build the query once from JSON-escaped values and add only the optional after argument, so the two pages
+  # cannot drift apart in their selected fields and no repository text can break out of a GraphQL string.
+  query_base='query{repository(owner:'"$owner_json"',name:'"$name_json"'){pullRequest(number:'"$num"'){reviewThreads(first:100'
   # Review text (comment bodies) can be large; each page is combined into the running total through a temp file and
   # jq's --slurpfile, never as a command-line argument (a single argument that large risks "argument list too long"
   # on exec, most forcefully on Linux). Both files are removed when this function returns, on any exit path.
@@ -212,12 +218,12 @@ forge_github_list_review_threads() { # REPO NUM -> [{id,author,authorIsBot,isRes
   trap 'rm -f "${accfile:-}" "${pagefile:-}"' RETURN
   printf '[]' > "$accfile"
   while :; do
+    after_clause=""
     if [ -n "$after" ]; then
       after_json=$(printf '%s' "$after" | jq -Rs .) || return 1
-      query='query{repository(owner:"'${owner}'",name:"'${name}'"){pullRequest(number:'$num'){reviewThreads(first:100,after:'"$after_json"'){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:100){pageInfo{hasNextPage} nodes{url body createdAt author{login __typename}}}}}}}}}'
-    else
-      query='query{repository(owner:"'${owner}'",name:"'${name}'"){pullRequest(number:'$num'){reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:100){pageInfo{hasNextPage} nodes{url body createdAt author{login __typename}}}}}}}}}'
+      after_clause=',after:'"$after_json"
     fi
+    query="${query_base}${after_clause}){pageInfo{hasNextPage endCursor} nodes{id isResolved path line originalLine comments(first:100){pageInfo{hasNextPage} nodes{url body createdAt author{login __typename}}}}}}}}}"
     out=$(gh api graphql -f query="$query" --jq '.data.repository.pullRequest.reviewThreads'); rc=$?
     [ $rc -eq 0 ] || return $rc
     printf '%s' "$out" | jq -e '(.nodes|type)=="array"' >/dev/null 2>&1 || { echo "forge-github: could not parse the review threads of pull request $num" >&2; return 1; }
