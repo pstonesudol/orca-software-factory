@@ -1,12 +1,14 @@
 #!/bin/bash
-# merge-queue.sh: advisory ordering for the global merge queue, shared by bin/merge.sh and unit-tested directly.
-# The merge-queue lock is still the only thing that grants a merge: entries here only tell waiting processes which
-# waiter should try that lock next. Every function is side-effect free at source time.
+# merge-queue.sh: advisory ordering for the merge queue, shared by bin/merge.sh and unit-tested directly.
+# The per-repository merge-queue-<slug> lock is still the only thing that grants a merge: entries here only tell waiting
+# processes in the same repository which waiter should try that lock next. Every function is side-effect free at source time.
 #
 # Rule 2: the front one is the holder of the merge-queue lock. Before a turn begins the next pull request is chosen by
 # the order alone (forced entries, then groups 1, 2 and 3). Once a pull request holds the lock, nobody goes ahead of it
 # until it releases the lock or the existing stale-lock takeover applies; waiters only try the lock when the order picks
 # them, and the lock refuses them while a fresh holder has it.
+# Selection is scoped to this repository by each entry's repo field compared with REPO_GH; an entry with no repo at
+# all counts as a peer for every repository, and the turns log stays shared while only same-repository turns count.
 
 # mq_dir: print the queue state directory and create it unless FACTORY_READONLY=1.
 mq_dir() {
@@ -129,6 +131,13 @@ _mq_arm_grace() {
   return 0
 }
 
+# _mq_repo_of FILE: print the entry's repo, or nothing when missing or unreadable.
+_mq_repo_of() {
+  local r
+  r=$(jq -r '.repo // empty' "$1" 2>/dev/null) || r=""
+  printf '%s\n' "$r"
+}
+
 # _mq_live FILE: true while the entry's updatedAt is younger than the stale limit and readable.
 _mq_live() {
   local f=$1 upd epoch now stale
@@ -233,18 +242,19 @@ mq_seq() {
 }
 
 # mq_record_turn ID PR READY_SINCE: called once by the waiter that has just taken the merge-queue lock. Appends one
-# JSON line {seq, id, pr, readySince} with the last seq plus 1, through a temp file and mv, keeping the newest 500 lines.
+# JSON line {seq, id, pr, readySince, repo} with the last seq plus 1, through a temp file and mv, keeping the newest 500 lines.
 mq_record_turn() {
-  local id=$1 pr=$2 ready=$3 dir f v line tmp
+  local id=$1 pr=$2 ready=$3 dir f v line tmp repo
   dir=$(mq_dir)
   f="$dir/turns"
   [ ! -e "$f" ] || [ -f "$f" ] || return 1
   ready=$(_mq_norm_time "$ready") || ready=""
   [ -n "$ready" ] || ready=$(date -u +%FT%TZ)
+  repo=${REPO_GH:-}
   v=$(mq_seq)
   v=$((v + 1))
-  line=$(jq -cn --argjson seq "$v" --arg id "$id" --arg pr "$pr" --arg ready "$ready" \
-    '{seq:$seq,id:$id,pr:($pr|tonumber? // $pr),readySince:$ready}') || return 1
+  line=$(jq -cn --argjson seq "$v" --arg id "$id" --arg pr "$pr" --arg ready "$ready" --arg repo "$repo" \
+    '{seq:$seq,id:$id,pr:($pr|tonumber? // $pr),readySince:$ready,repo:$repo}') || return 1
   tmp=$(mktemp "$dir/.turns.XXXXXX") || return 1
   if [ -f "$f" ]; then
     { jq -R -c 'fromjson? // empty
@@ -426,9 +436,10 @@ mq_remove() {
   rm -f "$(_mq_file "$1" "$2")" 2>/dev/null || true
 }
 
-# mq_live_others KEY PR: ids of other live entries, one per line.
+# mq_live_others KEY PR: ids of other live entries in this repository, one per line. An entry with no repo counts as
+# a peer of every repository.
 mq_live_others() {
-  local key=$1 pr=$2 self dir f id
+  local key=$1 pr=$2 self dir f id repo
   self=$(mq_id "$key" "$pr")
   dir=$(mq_dir)
   for f in "$dir"/*.json; do
@@ -436,19 +447,24 @@ mq_live_others() {
     id=${f##*/}
     id=${id%.json}
     [ "$id" = "$self" ] && continue
-    _mq_live "$f" && printf '%s\n' "$id"
+    _mq_live "$f" || continue
+    repo=$(_mq_repo_of "$f")
+    if [ -n "$repo" ] && [ "$repo" != "${REPO_GH:-}" ]; then continue; fi
+    printf '%s\n' "$id"
   done
   return 0
 }
 
-# mq_pass_overs ID: number of turns in state/merge-queue/turns that took place after this entry registered (seq greater
-# than its seqAtWait), by another entry, and by a pull request that comes after it sorted by (readySince, pr). Missing,
-# unreadable or damaged turns give 0. mq_next uses this same function for every entry.
+# mq_pass_overs ID: number of turns in state/merge-queue/turns from this repository that took place after this entry
+# registered (seq greater than its seqAtWait), by another entry, and by a pull request that comes after it sorted by
+# (readySince, pr). Turns without a repo do not count. Missing, unreadable or damaged turns give 0. mq_next uses this
+# same function for every entry.
 mq_pass_overs() {
-  local id=$1 f dir tf at ready pr out
+  local id=$1 f dir tf at ready pr out repo
   f=$(_mq_entry_file "$id")
   dir=$(mq_dir)
   tf="$dir/turns"
+  repo=${REPO_GH:-}
   at=$(jq -r 'if (.seqAtWait|type)=="number" then .seqAtWait else 0 end' "$f" 2>/dev/null) || at=0
   [[ "$at" =~ ^[0-9]+$ ]] || at=0
   ready=$(jq -r 'if (.readySince|type)=="string" then .readySince else "" end' "$f" 2>/dev/null) || ready=""
@@ -456,7 +472,7 @@ mq_pass_overs() {
   pr=$(jq -r 'if (.pr|type)=="number" then .pr else ((.pr|tostring|tonumber?) // 0) end' "$f" 2>/dev/null) || pr=0
   [[ "$pr" =~ ^[0-9]+$ ]] || pr=0
   [ -f "$tf" ] || { printf '0\n'; return 0; }
-  out=$(jq -R -s -r --argjson at "$at" --arg id "$id" --arg ready "$ready" --argjson pr "$pr" '
+  out=$(jq -R -s -r --argjson at "$at" --arg id "$id" --arg ready "$ready" --argjson pr "$pr" --arg repo "$repo" '
     split("\n") | map(select(length > 0)) as $ls
     | if ($ls | all(. as $l | try ((fromjson) as $t
         | ($t|type)=="object" and ($t.seq|type)=="number" and ($t.id|type)=="string"
@@ -464,7 +480,7 @@ mq_pass_overs() {
       then 0
       else
         [ $ls[] | fromjson
-          | select(.seq > $at and .id != $id
+          | select(.seq > $at and .id != $id and .repo == $repo
               and ((.readySince > $ready)
                    or (.readySince == $ready and .pr > $pr))) ]
         | length
@@ -479,7 +495,7 @@ mq_pass_overs() {
 # otherwise group 1 (tests pass, clean), group 2 (tests pass, behind), group 3 (everything else), and within a group
 # oldest readySince then lowest PR. There is no jump: once a pull request holds the lock, nobody goes ahead of it.
 mq_next() {
-  local dir max_overs entries=() f id overs
+  local dir max_overs entries=() f id overs repo
   dir=$(mq_dir)
   max_overs=${MQ_MAX_PASS_OVERS:-}
   if ! [[ "$max_overs" =~ ^[1-9][0-9]*$ ]]; then
@@ -489,6 +505,8 @@ mq_next() {
   for f in "$dir"/*.json; do
     [ -e "$f" ] || continue
     _mq_live "$f" || continue
+    repo=$(_mq_repo_of "$f")
+    if [ -n "$repo" ] && [ "$repo" != "${REPO_GH:-}" ]; then continue; fi
     id=${f##*/}
     id=${id%.json}
     if jq -e '.status == "waiting"' "$f" >/dev/null 2>&1; then
