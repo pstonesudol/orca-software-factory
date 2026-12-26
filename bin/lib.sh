@@ -1213,6 +1213,28 @@ ensure_label() { # REPO NAME COLOR DESCRIPTION
 }
 approval_label() { jq -r '.merge.approval.approvedLabel // "merge-approved"' "$POL"; }
 awaiting_label() { jq -r '.merge.approval.awaitingLabel // "awaiting-merge-approval"' "$POL"; }
+# Effective merge.batch configuration for the current repository as JSON (repository override wins whole object), or empty.
+batch_config() { repo_value '.batch // $policy.merge.batch // empty'; }
+# True only when the effective merge.batch object has enabled true.
+batch_enabled() {
+  local cfg
+  cfg=$(batch_config 2>/dev/null) || return 1
+  [ -n "$cfg" ] && [ "$cfg" != null ] || return 1
+  printf '%s' "$cfg" | jq -e 'type=="object" and .enabled==true' >/dev/null 2>&1
+}
+# single_merge_command KEY PR SUBJECT: prints the shell command that runs merge.sh and then finish.sh, safely quoted.
+single_merge_command() {
+  local cmd
+  cmd="$(printf '%q ' "$SF/bin/merge.sh" "$1" "$2" "$3")&& $(printf '%q ' "$SF/bin/finish.sh" "$1" "$2")"
+  printf '%s\n' "$cmd"
+}
+# launch_single_merge KEY PR SUBJECT [LOG]: starts the normal single-path merge and finish in the background, as approvals.sh does.
+launch_single_merge() {
+  local k=$1 pr=$2 subj=$3 log=${4:-} cmd
+  [ -n "$log" ] || log="$SF/logs/approve-$k.log"
+  cmd=$(single_merge_command "$k" "$pr" "$subj")
+  nohup bash -c "$cmd" > "$log" 2>&1 &
+}
 # Watch settings (DEV-197). Every key is optional and an unusable value falls back
 # to the documented default, recorded in logs/factory.jsonl. validate-policy.sh is
 # the loud gate for a bad value; lib.sh never exits on one because every script

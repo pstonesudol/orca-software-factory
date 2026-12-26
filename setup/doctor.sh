@@ -104,7 +104,7 @@ else
     fi
   fi
 fi
-for f in bin/lib.sh bin/projects.sh bin/forge.sh bin/forge-github.sh bin/forge-gitlab.sh bin/diff-checks.sh bin/merge.sh bin/claimctl.sh bin/run.sh bin/docker-ok.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh bin/release-holds.sh bin/remediate.sh \
+for f in bin/lib.sh bin/projects.sh bin/forge.sh bin/forge-github.sh bin/forge-gitlab.sh bin/diff-checks.sh bin/merge.sh bin/merge-verify.sh bin/merge-batch.sh bin/claimctl.sh bin/run.sh bin/docker-ok.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh bin/release-holds.sh bin/remediate.sh \
   bin/blockers.sh bin/idea-plan-check.sh bin/idea-project-prepare.sh bin/idea-project-record.sh bin/idea-project-verify.sh \
   precheck-intake.sh precheck-health.sh precheck-ideas.sh precheck-approvals.sh PLAYBOOK.md intake-policy.json; do
   [ -f "$SF/$f" ] && ok "$f exists" || bad "$f is missing"
@@ -226,6 +226,20 @@ while IFS= read -r PROJ; do
   ' "$P" 2>/dev/null)
   echo "      overlap: $OV"
   field() { jq -r --arg p "$PROJ" ". as \$policy | .repositories[\$p] | $1" "$P"; }
+  BATCH_REPO=$(field '.batch // empty' 2>/dev/null)
+  BATCH_GLOBAL=$(jq -r '.merge.batch // empty' "$P" 2>/dev/null)
+  BATCH_DISP=$(jq -rn --argjson rb "${BATCH_REPO:-null}" --argjson gb "${BATCH_GLOBAL:-null}" '
+    if $rb != null then
+      (if ($rb|type)!="object" then "off (invalid value)"
+       elif ($rb.enabled|type)!="boolean" or ($rb.maxSize|type)!="number" or ($rb.maxSize<2) or ($rb.maxSize != ($rb.maxSize|floor)) then "off (invalid value)"
+       elif $rb.enabled then "on (maxSize \($rb.maxSize))" else "off (repository)" end)
+    else
+      (if $gb == null then "off (global)"
+       elif ($gb|type)!="object" then "off (invalid value)"
+       elif ($gb.enabled|type)!="boolean" or ($gb.maxSize|type)!="number" or ($gb.maxSize<2) or ($gb.maxSize != ($gb.maxSize|floor)) then "off (invalid value)"
+       elif $gb.enabled then "on (maxSize \($gb.maxSize))" else "off (global)" end)
+    end' 2>/dev/null)
+  echo "      batch: $BATCH_DISP"
   TEAM=$(field '.team // $policy.linear.teams[0]')
   CO=$(field '.path // empty'); BASE=$(field '.baseBranch // empty')
   CO="${CO/#\~/$HOME}"; REQN=$(field '.requiredCheckCount // $policy.merge.requiredCheckCount // 2')
@@ -245,6 +259,15 @@ while IFS= read -r PROJ; do
   else
     REPO=$(field '.github // empty')
   fi
+  if [ "$OFFLINE" = 1 ]; then
+    BATCH_STRICT="unknown (offline)"
+  elif [ "$FORGE" = github ] && [ -n "$REPO" ]; then
+    BATCH_STRICT=$(cr_base_strict "$REPO" "$BASE" 2>/dev/null) || BATCH_STRICT=unknown
+    [ -n "$BATCH_STRICT" ] || BATCH_STRICT=unknown
+  else
+    BATCH_STRICT=unknown
+  fi
+  echo "      base branch $BASE: up to date rule $BATCH_STRICT"
 echo "== 4. Local checkout"
 if [ -n "${CO:-}" ]; then
   [ -d "$CO" ] && ok "checkout folder exists: $CO" || bad "checkout folder not found: $CO"

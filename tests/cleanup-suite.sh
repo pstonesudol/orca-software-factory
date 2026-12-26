@@ -1770,4 +1770,25 @@ for okcalls in 2 3; do
   ok "idle-only cleanup attempts no stop when worker-show becomes unreadable after $okcalls reads" "[ $rc = 0 ] && ! grep -qE '^orca orchestration worker-(stop|release) ' '$STUB_LOG' && jq -e 'has(\"stoppedDispatchId\")|not' '$SF/state/claims/test-app/$key/state.json' >/dev/null && ! printf '%s\n' '$out' | grep -q 'stopped worker'"
 done
 
+echo "--- DEV-585: cleanup.sh removes orphan factory/batch refs when the repository merge queue lock is free"
+reset_fixtures
+MAIN_SHA=$(git -C "$CO" rev-parse origin/main)
+git -C "$T/origin.git" update-ref refs/heads/factory/batch/test-app-1 "$MAIN_SHA"
+git -C "$T/origin.git" update-ref refs/heads/factory/batch-build/test-app-1 "$MAIN_SHA"
+git -C "$CO" branch factory/batch/test-app-local "$MAIN_SHA"
+run_cleanup
+ok "cleanup deletes orphan batch and build branches on origin and locally and logs each deletion" "[ $rc = 0 ] && ! git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/batch/test-app-1 && ! git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/batch-build/test-app-1 && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/batch/test-app-local && printf '%s\n' '$out' | grep -q '^deleted orphan branch factory/batch/test-app-1\$' && printf '%s\n' '$out' | grep -q '^deleted orphan branch factory/batch-build/test-app-1\$' && grep -q 'deleted orphan branch factory/batch/test-app-local' '$SF/logs/factory.jsonl'"
+reset_fixtures
+git -C "$T/origin.git" update-ref refs/heads/factory/batch/test-app-2 "$MAIN_SHA"
+"$SF/bin/lock.sh" acquire merge-queue cleanup-holder 90 >/dev/null 2>&1
+run_cleanup
+"$SF/bin/lock.sh" release merge-queue cleanup-holder >/dev/null 2>&1
+ok "cleanup keeps an orphan batch branch while the repository merge queue lock is held" "[ $rc = 0 ] && git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/batch/test-app-2 && ! printf '%s\n' '$out' | grep -q 'test-app-2'"
+run_cleanup
+ok "cleanup deletes the orphan once the merge queue lock is free" "[ $rc = 0 ] && ! git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/batch/test-app-2 && printf '%s\n' '$out' | grep -q '^deleted orphan branch factory/batch/test-app-2\$'"
+git -C "$T/origin.git" update-ref refs/heads/factory/batch/test-app-3 "$MAIN_SHA"
+run_cleanup --dry
+ok "cleanup --dry reports an orphan branch without deleting it" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^WOULD delete orphan branch factory/batch/test-app-3\$' && git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/batch/test-app-3"
+git -C "$T/origin.git" update-ref -d refs/heads/factory/batch/test-app-3
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

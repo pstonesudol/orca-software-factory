@@ -438,6 +438,44 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
   return 0
 }
 
+orphan_batch_branches() { # print leftover factory/batch/* and factory/batch-build/* branches, local or on origin
+  {
+    git -C "$CHECKOUT" for-each-ref --format='%(refname:short)' refs/heads/factory/batch refs/heads/factory/batch-build 2>/dev/null
+    git -C "$CHECKOUT" ls-remote --heads origin 'refs/heads/factory/batch/*' 'refs/heads/factory/batch-build/*' 2>/dev/null | awk '{print $2}' | sed 's#^refs/heads/##'
+  } | sed '/^$/d' | LC_ALL=C sort -u
+}
+
+cleanup_orphan_batch_refs() {
+  local local_refs remote_refs branch had ok
+  "$LOCK_BIN" show merge-queue >/dev/null 2>&1 && return 0
+  local_refs=$(git -C "$CHECKOUT" for-each-ref --format='%(refname:short)' refs/heads/factory/batch refs/heads/factory/batch-build 2>/dev/null)
+  remote_refs=$(git -C "$CHECKOUT" ls-remote --heads origin 'refs/heads/factory/batch/*' 'refs/heads/factory/batch-build/*' 2>/dev/null | awk '{print $2}' | sed 's#^refs/heads/##')
+  while IFS= read -r branch; do
+    [ -n "$branch" ] || continue
+    if [ "$DRY" = 1 ]; then
+      echo "WOULD delete orphan branch $branch"
+      continue
+    fi
+    had=0; ok=1
+    if [ -n "$local_refs" ] && printf '%s\n' "$local_refs" | grep -qxF -- "$branch"; then
+      had=1
+      git -C "$CHECKOUT" branch -D "$branch" >/dev/null 2>&1 || ok=0
+    fi
+    if [ -n "$remote_refs" ] && printf '%s\n' "$remote_refs" | grep -qxF -- "$branch"; then
+      had=1
+      git -C "$CHECKOUT" push --quiet origin ":refs/heads/$branch" >/dev/null 2>&1 || ok=0
+    fi
+    [ "$had" = 1 ] || continue
+    if [ "$ok" = 1 ]; then
+      echo "deleted orphan branch $branch"
+      log "" cleanup "deleted orphan branch $branch"
+    else
+      echo "kept orphan branch $branch (deletion failed)"
+      log "" cleanup "kept orphan branch $branch (deletion failed)"
+    fi
+  done < <(orphan_batch_branches)
+}
+
 process_workspace() { # NAME DIR
   local name=$1 W=$2 base num KEY
   if ! [[ "$name" =~ ^([a-z0-9]+)-([0-9]+)(-.*)?$ ]]; then
@@ -942,6 +980,7 @@ fi
 if [ "$DRY" = 0 ]; then
   git -C "$CHECKOUT" fetch -q origin "$BASE_BRANCH" >/dev/null 2>&1 || true
 fi
+cleanup_orphan_batch_refs
 
 if [ -d "$WORKSPACES" ]; then
   for W in "$WORKSPACES"/*; do
