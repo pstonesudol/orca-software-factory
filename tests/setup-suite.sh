@@ -564,7 +564,7 @@ ok "dashboard --yes without a terminal attempts the install and treats exit 3 as
 new_home dash0; dashboard_ready
 STUB_PLUGIN_INSTALL_RC=0; STUB_PLUGIN_INSTALL_OUT='Installed pstonesudol.software-factory 0.4.2'
 rc=$(run_setup "$T/dash0.out" --yes --offline)
-ok "dashboard install exit 0 reports the dashboard as installed and never approves" "[ $rc = 1 ] && grep -q '^7\\. Dashboard (optional): not installed$' '$T/dash0.out' && grep -qxF 'Installed pstonesudol.software-factory 0.4.2' '$T/dash0.out' && grep -q 'the dashboard is installed' '$T/dash0.out' && ! grep -q 'Setup never approves it' '$T/dash0.out' && [ \"\$(grep -c '^orca plugin install pstonesudol/orca-software-factory-plugin$' '$STUB_LOG')\" = 1 ] && no_approve_call && allowed_calls"
+ok "dashboard install exit 0 reports the dashboard as installed, keeps one step 7 line and never approves" "[ $rc = 1 ] && grep -qx '7\\. Dashboard (optional): installed' '$T/dash0.out' && [ \"\$(grep -c '^7\\. ' '$T/dash0.out')\" = 1 ] && ! grep -q 'not installed' '$T/dash0.out' && grep -qxF 'Installed pstonesudol.software-factory 0.4.2' '$T/dash0.out' && ! grep -q 'Setup never approves it' '$T/dash0.out' && [ \"\$(grep -c '^orca plugin install pstonesudol/orca-software-factory-plugin$' '$STUB_LOG')\" = 1 ] && no_approve_call && allowed_calls"
 
 new_home dash1; dashboard_ready
 STUB_PLUGIN_INSTALL_RC=1; STUB_PLUGIN_INSTALL_OUT='Orca error: no release found for pstonesudol/orca-software-factory-plugin'

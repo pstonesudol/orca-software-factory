@@ -848,34 +848,38 @@ run_step_dashboard() {
       echo "   skipped: could not read orca plugin list --json, so the dashboard was not checked or installed"
       ;;
     absent)
-      echo "7. Dashboard (optional): not installed"
       if [ "$YES" = 1 ]; then
         do_install=1
       elif can_prompt; then
         if ask_yes_no "   Install the latest released dashboard plugin with orca plugin install pstonesudol/orca-software-factory-plugin now?"; then
           do_install=1
-        else
-          echo "   skipped: run orca plugin install pstonesudol/orca-software-factory-plugin later to install the dashboard"
         fi
-      else
-        echo "   skipped: no terminal and no --yes; run orca plugin install pstonesudol/orca-software-factory-plugin later to install the dashboard"
       fi
       if [ "$do_install" = 1 ]; then
         install_dashboard
         case "$DASH_RC" in
           0)
             [ -z "$DASH_OUT" ] || printf '%s\n' "$DASH_OUT"
-            echo "   the dashboard is installed"
+            echo "7. Dashboard (optional): installed"
             ;;
           3)
+            echo "7. Dashboard (optional): not installed"
             [ -z "$DASH_OUT" ] || printf '%s\n' "$DASH_OUT"
             echo "Read what the dashboard is allowed to do. If you agree, run the command above yourself. Setup never approves it."
             ;;
           *)
+            echo "7. Dashboard (optional): not installed"
             [ -z "$DASH_OUT" ] || printf '%s\n' "$DASH_OUT"
             echo "   dashboard install failed: orca plugin install exited ${DASH_RC}; setup continues"
             ;;
         esac
+      else
+        echo "7. Dashboard (optional): not installed"
+        if [ "$YES" != 1 ] && can_prompt; then
+          echo "   skipped: run orca plugin install pstonesudol/orca-software-factory-plugin later to install the dashboard"
+        else
+          echo "   skipped: no terminal and no --yes; run orca plugin install pstonesudol/orca-software-factory-plugin later to install the dashboard"
+        fi
       fi
       ;;
   esac

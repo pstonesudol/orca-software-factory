@@ -120,7 +120,7 @@ Steps 4 to 6 are shown as not done with the guide page to follow; setting models
 - Dashboard (optional): step 7 checks `orca plugin list --json` for `pstonesudol.software-factory` and, when it is absent, asks whether to install the latest released dashboard plugin; the default is no.
   It runs exactly `orca plugin install pstonesudol/orca-software-factory-plugin`, with no version and never with `--approve`, and stdin from `/dev/null`.
   Exit 3 is the normal path: setup prints Orca's output unchanged, including its `--approve` command and fingerprint, then prints `Read what the dashboard is allowed to do. If you agree, run the command above yourself. Setup never approves it.` and never runs the approve command.
-  Exit 0 means installed; any other exit prints Orca's error and one plain line, and setup continues.
+  Exit 0 prints Orca's output and makes the final step 7 line read `7. Dashboard (optional): installed`; any other exit prints Orca's error and one plain line, and setup continues.
   When `orca` is missing or `orca plugin list --json` cannot be read, setup prints one plain line, skips the question and continues.
   When the plugin is already installed, setup shows its version, asks nothing and names `orca plugin update pstonesudol.software-factory`; setup never updates it.
   Without a terminal and without `--yes` the question is skipped; `--yes` attempts the install with or without a terminal because it can never approve anything.
