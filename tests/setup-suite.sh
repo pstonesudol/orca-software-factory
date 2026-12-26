@@ -467,6 +467,17 @@ find "$CASEHOME" | sort > "$T/unread.after"
 ok "failing reads show unknown, never not done" "[ $rc = 1 ] && grep -q '^1\\. Labels: unknown' '$T/unread.out' && grep -q '^2\\. Bots: unknown' '$T/unread.out' && grep -q '^3\\. Bot instructions: unknown' '$T/unread.out' && ! grep -qE '^[123]\\. (Labels|Bots|Bot instructions): not done' '$T/unread.out'"
 ok "failing reads create nothing" "cmp -s '$T/unread.before' '$T/unread.after' && policy_same && allowed_calls"
 
+echo "--- unreachable Orca server"
+new_home unreachable; write_all_labels
+make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[0]}" "${BOT_SPECS[1]}" "${BOT_SPECS[2]}" "${BOT_SPECS[3]}" "${BOT_SPECS[4]}" "${BOT_SPECS[5]}" "${BOT_SPECS[6]}" "${BOT_SPECS[7]}"
+jq '.result.unreachable = [{"name":"remote","error":"connection refused"}]' "$STUB_BOT_JSON" > "$T/unreachable.json" && mv "$T/unreachable.json" "$STUB_BOT_JSON"
+all_folders id-lead
+find "$CASEHOME" | sort > "$T/unreachable.before"
+rc=$(run_setup "$T/unreachable.out" --yes --offline)
+find "$CASEHOME" | sort > "$T/unreachable.after"
+ok "an unreachable Orca server makes Bots and Bot instructions unknown, not missing or leftover" "[ $rc = 1 ] && grep -q '^2\\. Bots: unknown' '$T/unreachable.out' && grep -q '^3\\. Bot instructions: unknown' '$T/unreachable.out' && ! grep -q 'missing bots' '$T/unreachable.out' && ! grep -q 'leftover' '$T/unreachable.out' && ! grep -qE '^[23]\\. (Bots|Bot instructions): not done' '$T/unreachable.out'"
+ok "an unreachable Orca server is named as the reason and changes nothing" "grep -q 'unreachable' '$T/unreachable.out' && cmp -s '$T/unreachable.before' '$T/unreachable.after' && policy_same && allowed_calls && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
+
 echo "--- failed jq or awk gives unknown, never missing or no duplicates"
 new_home jqlabels; write_all_labels; write_all_bots; all_folders id-lead
 export STUB_JQ_FAIL='.result.labels'

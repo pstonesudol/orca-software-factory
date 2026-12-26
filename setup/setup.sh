@@ -53,7 +53,7 @@ ro_orca() {
 }
 
 TEAMS=""; TEAMS_OK=0
-BOTS_JSON=""; BOTS_OK=0; BOT_ROWS=""
+BOTS_JSON=""; BOTS_OK=0; BOT_ROWS=""; BOTS_ERR=""
 LEAD_ID=""; LEAD_ESC=""
 STAMP=""
 LABEL_STATUS=""; LABEL_NEXT=""; LABEL_DETAIL=""
@@ -80,9 +80,16 @@ bot_rows() {
 }
 read_bots() {
   local out rc
+  BOTS_ERR=""
   out=$(ro_orca bot list --json 2>/dev/null); rc=$?
   if [ "$rc" != 0 ] || ! printf '%s' "$out" | jq -e '.result.bots | type == "array"' >/dev/null 2>&1; then
     BOTS_JSON=""; BOTS_OK=0
+    BOTS_ERR="could not read bots from orca bot list --json"
+    return 1
+  fi
+  if ! printf '%s' "$out" | jq -e '(.result.unreachable // []) | if type == "array" then length == 0 elif type == "object" then length == 0 elif type == "string" then length == 0 elif type == "boolean" then . == false else . == null end' >/dev/null 2>&1; then
+    BOTS_JSON=""; BOTS_OK=0
+    BOTS_ERR="some Orca servers are unreachable (orca bot list --json reports .result.unreachable); cannot tell which bots exist"
     return 1
   fi
   BOTS_JSON="$out"; BOTS_OK=1
@@ -306,7 +313,7 @@ eval_bots_state() {
 print_bots_detail() {
   local b p rec name count
   if [ "$BOTS_OK" != 1 ]; then
-    echo "   unknown: could not read bots from orca bot list --json"
+    echo "   unknown: ${BOTS_ERR:-could not read bots from orca bot list --json}"
     return 0
   fi
   [ "$BOTS_STATUS" != "done" ] || echo "   all ten bots exist"
@@ -652,7 +659,7 @@ run_step_instructions() {
   echo "3. Bot instructions: ${INSTR_STATUS}"
   echo "   next: ${INSTR_NEXT}"
   if [ "$BOTS_OK" != 1 ]; then
-    echo "   unknown: could not read orca bot list --json, so no bot folder can be matched and nothing is written"
+    echo "   unknown: ${BOTS_ERR:-could not read orca bot list --json}, so no bot folder can be matched and nothing is written"
     return 0
   fi
   print_instructions_detail
