@@ -1029,7 +1029,9 @@ def claim_out:
     | (($s.overlapPr // null) != null) as $has_pr
     | (($s.overlapIssue // null) != null) as $has_issue
     | (($s.blockerIssue // null) != null) as $has_blocker
-    | (($has_pr or $has_issue or $has_blocker) | not) as $no_blockers
+    | (($s.waitingForPr // null) != null) as $has_waiting_pr
+    | (($s.waitingForIssue // null) != null) as $has_waiting_issue
+    | (($has_pr or $has_issue or $has_blocker or $has_waiting_pr or $has_waiting_issue) | not) as $no_blockers
     | ($s.onHold == true) as $on_hold
     | ($stage == "awaiting-approval" or $stage == "done" or $stage == "released" or $on_hold) as $exempt
     | (if $exempt then {kind: "none", timeout: null, start: null, limit: null}
@@ -1081,12 +1083,17 @@ def claim_out:
           else {status: null, reason: null} end)
        elif $stage == "awaiting-approval" then {status: "needs-you-approve-merge", reason: "stage is awaiting-approval"}
        elif $on_hold and $no_blockers then {status: "needs-you-decision", reason: "on hold, no overlap or blocker recorded"}
-       elif $on_hold then {status: "waiting-other-work", reason: "on hold, overlap or blocker recorded"}
+       elif $on_hold and ($has_pr or $has_issue or $has_blocker)
+         then {status: "waiting-other-work", reason: "on hold, overlap or blocker recorded"}
+       elif $on_hold and ($has_waiting_pr or $has_waiting_issue)
+         then {status: "waiting-other-work", reason: "on hold, waiting for a recorded pull request or ticket"}
        elif $rw_active then {status: "waiting-reviews", reason: "review wait still running"}
        elif $bot_wait and $deadline != null and $now_epoch < $deadline
          then {status: "waiting-reviews", reason: "bot review requested, no reply yet"}
        elif ($stage == "merge-queue" or $stage == "merging") and ($past | not)
          then {status: "merging", reason: (if $stage == "merge-queue" then "stage is merge-queue" else "stage is merging" end)}
+       elif $stage == "review" and $s.reviewApproved == true and $live != true and ($past | not)
+         then {status: "merging", reason: "review approved, waiting for the tests or the merge queue"}
        elif $worker_stage and $live == false and $dl.kind != "ci" and ($past | not) and $handing_over
          then {status: "working", reason: "handing over to the next worker"}
        elif $worker_stage and $live == false and $dl.kind != "ci"
@@ -1113,7 +1120,8 @@ def claim_out:
     | (if $stage == "released" then ($s.releasedAt | ts)
        elif $stage == "awaiting-approval" then (($s.awaitingSince | ts) // $stage_started)
        elif ($st.status != null and ($st.status == "waiting-reviews" or $st.status == "waiting-other-work" or
-             $st.status == "needs-you-decision" or $st.status == "needs-you-approve-merge"))
+             $st.status == "needs-you-decision" or $st.status == "needs-you-approve-merge" or
+             ($st.status == "merging" and $st.reason == "review approved, waiting for the tests or the merge queue")))
          then $stage_started
        else null end) as $waiting_since
     | worker_role($stage; $route) as $role
@@ -1141,8 +1149,8 @@ def claim_out:
         waitingSince: $waiting_since,
         timeoutAt: ($deadline | iso_of),
         blockedBy: {
-          pr: ($s.overlapPr | int_or_null),
-          issue: (($s.overlapIssue | key_str) // ($s.blockerIssue | key_str) // null)
+          pr: (($s.overlapPr | int_or_null) // ($s.waitingForPr | int_or_null)),
+          issue: (($s.overlapIssue | key_str) // ($s.blockerIssue | key_str) // ($s.waitingForIssue | key_str) // null)
         },
         review: {
           route: $route,

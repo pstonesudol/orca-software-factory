@@ -9,7 +9,7 @@
   },
   "limits": {
     "slots": 3,
-    "slotsUsed": 3,
+    "slotsUsed": 4,
     "held": 0,
     "maxHeld": 10,
     "stageTimeoutMinutes": 45,
@@ -163,6 +163,50 @@
       "workspace": {
         "name": "ENG-105",
         "branch": "factory/ENG-105"
+      }
+    },
+    {
+      "issue": "ENG-106",
+      "title": "Show pickup time on order confirmation",
+      "issueUrl": "https://linear.app/acme/issue/ENG-106",
+      "kind": "impl",
+      "repository": "storefront",
+      "stage": "review",
+      "status": "merging",
+      "statusReason": "review approved, waiting for the tests or the merge queue",
+      "needsOwner": false,
+      "ownerAction": null,
+      "attempts": 0,
+      "skipped": [],
+      "startedAt": "2026-12-21T09:38:00Z",
+      "stageStartedAt": "2026-12-21T09:53:00Z",
+      "lastProgressAt": "2026-12-21T09:56:00Z",
+      "waitingSince": "2026-12-21T09:53:00Z",
+      "timeoutAt": "2026-12-21T10:38:00Z",
+      "blockedBy": {
+        "pr": null,
+        "issue": null
+      },
+      "review": {
+        "route": "bot",
+        "verdict": "approved",
+        "approved": true,
+        "waitUntil": null
+      },
+      "pr": {
+        "number": 205,
+        "url": "https://github.com/acme/storefront/pull/205",
+        "state": "open",
+        "checks": "pending"
+      },
+      "worker": {
+        "role": null,
+        "live": false,
+        "model": null
+      },
+      "workspace": {
+        "name": "ENG-106",
+        "branch": "factory/ENG-106"
       }
     }
   ],

@@ -144,7 +144,7 @@ case $cmd in
                | (if ($stale | length) > 0 then .staleDispatchIds = $stale else del(.staleDispatchIds) end)
                | del(.staleDispatchId, .dispatchStage)
                | .kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
-               | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .skipped, .skipReasons, .factoryReleaseReason, .factoryLabelRemovalTicketPending, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending)
+               | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .skipped, .skipReasons, .factoryReleaseReason, .factoryLabelRemovalTicketPending, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending)
                | (if $reset==1 then .attempts=0 else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
               [ -z "$JOURNAL_BACKUP" ] || rm -rf "$JOURNAL_BACKUP"
               [ "$RESET" = 1 ] && rm -rf "$D/pending-updates"
@@ -206,7 +206,7 @@ case $cmd in
   jq --arg s "$3" --arg r "${4:-}" --arg n "$(date -u +%FT%TZ)" --arg sd "$STOPPED_D" '
     .stage=$s | .updatedAt=$n | .releasedAt=$n
     | (if $r != "" then .factoryReleaseReason=$r else del(.factoryReleaseReason) end)
-    | del(.onHold, .overlapPr, .overlapIssue, .blockerIssue, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails)
+    | del(.onHold, .overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails)
     | (if $sd!="" then .stoppedDispatchId=$sd else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  active|held) # active|held [impl|idea|all] [--summary]: default impl claims (these use the concurrency slots)
   filter=impl; summary=0
@@ -235,9 +235,10 @@ case $cmd in
   F="$(claim_dir "$K")/state.json"
   # Clearing onHold resumes a parked claim: refresh its progress at the same time so the
   # watchdog and recover.sh do not treat the parked time as stale progress. Setting onHold
-  # true starts a fresh hold: clear any stale overlapPr, overlapIssue or blockerIssue left
-  # from an earlier hold cycle first, so a genuine owner-decision hold is never misread as
-  # an overlap or blocker hold by hold_kind. The caller sets its own field right after.
+  # true starts a fresh hold: clear any stale overlapPr, overlapIssue, blockerIssue, waitingForPr
+  # or waitingForIssue left from an earlier hold cycle first, so a genuine owner-decision hold is
+  # never misread as an overlap, blocker or recorded wait by hold_kind. The caller sets its own
+  # field right after.
   jq --arg k "$3" --arg v "$4" --arg n "$(date -u +%FT%TZ)" '
     ($v
       | if . == "null" then null
@@ -249,7 +250,7 @@ case $cmd in
     | (if $k == "onHold" and $v == "false" and .[$k] == true
        then .stageStartedAt = $n | .updatedAt = $n | del(.heartbeatAt)
        elif $k == "onHold" and $v == "true"
-       then del(.overlapPr, .overlapIssue, .blockerIssue)
+       then del(.overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue)
        else . end)
     | .[$k] = $nv' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  set-json)

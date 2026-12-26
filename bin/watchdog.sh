@@ -165,6 +165,7 @@ for K in $("$SF/bin/claimctl.sh" active all); do
   HK=$(hold_kind "$F")
   if [ "$HK" != "none" ]; then
     if [ "$HK" = "owner" ]; then echo "ok $K: parked on owner decision (no timeout)"
+    elif [ "$HK" = "waiting-pr" ] || [ "$HK" = "waiting-issue" ]; then echo "ok $K: parked waiting for $(hold_label "$F") (no timeout, no automatic release)"
     else echo "ok $K: waiting for $(hold_label "$F") (no timeout)"; fi
     unlock_claim; continue
   fi
