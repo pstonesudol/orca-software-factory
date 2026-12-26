@@ -93,7 +93,7 @@ ok "doc states place is the order as things stand now" "grep -Fq 'the order as t
 ok "doc tells consumers to use status not place to tell what is merging" "grep -Fq 'use \`status\`, not \`place\`, to tell what is merging' '$DOC'"
 ok "doc explains waitingSince counts from ready for approval and includes time until approval" "grep -Fq 'became ready for approval' '$DOC' && grep -Fq 'includes the time until the owner approved' '$DOC'"
 ok "doc says unreadable mergeLine is null never empty" "grep -Fq '\`mergeLine: null\` means the line could not be read' '$DOC' && grep -Fq 'never an empty line' '$DOC'"
-ok "doc says all repositories share one line today and DEV-596 splits it" "grep -Fq 'Today all repositories share one line' '$DOC' && grep -Fq 'DEV-596' '$DOC'"
+ok "doc says places count per repository and several entries can be merging" "grep -Fq 'places restart at \`1\` for each repository' '$DOC' && grep -Fq 'several entries can be merging at once' '$DOC'"
 ok "doc says dead process entries are left out" "grep -Fq 'Entries of dead processes are left out' '$DOC'"
 
 block_headings=(

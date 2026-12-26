@@ -827,11 +827,11 @@ sweeps_available_json=false
 # mergeLine: read the merge queue and the merge-queue lock holder without writing anything.
 # Rows carry status, issue, repository, pr, waitingSince and an internal _waitingFallback flag.
 # The final jq assigns place from row order and fills a missing repository and claim time.
-_merge_line_turn_ready() { # ISSUE PR
-  local issue=$1 pr=$2 f="$SF/state/merge-queue/turns" out
+_merge_line_turn_ready() { # ISSUE PR [REPOSITORY_SLUG]
+  local issue=$1 pr=$2 lock_slug=${3:-} f="$SF/state/merge-queue/turns" out
   [ -f "$f" ] && [ -r "$f" ] || return 0
   out=$(jq -R -s -r --arg issue "$issue" --argjson pr "$pr" \
-    --argjson policy "$policy_json" \
+    --arg lock_slug "$lock_slug" --argjson policy "$policy_json" \
     --slurpfile claims_in <(printf '%s' "$claims_ndjson") '
     def TS: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$";
     def SLUG: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$";
@@ -886,7 +886,8 @@ _merge_line_turn_ready() { # ISSUE PR
            else find_repo_old($repos; $first_project; $s) end) as $repo
         | (($repo // {}).slug // null)
       ] as $claim_repos
-    | (if ($claim_repos | length) == 1 and ($claim_repos[0] != null) then [$claim_repos[0]]
+    | (if $lock_slug != "" then [$lock_slug]
+       elif ($claim_repos | length) == 1 and ($claim_repos[0] != null) then [$claim_repos[0]]
        else $configured_slugs end) as $candidate_slugs
     | split("\n") | map(select(length > 0)) as $lines
     | if ($lines | length) == 0 then empty
@@ -913,21 +914,56 @@ _merge_line_turn_ready() { # ISSUE PR
   printf '%s\n' "$out"
 }
 
-# Returns 0 on success (sets merge_line_json), 2 when the holder changed and the read must
+# _ml_read_holders: print a compact JSON array of the live merge-queue lock holders, one per lock directory,
+# each with its lock repository slug in lock_repo (null for the legacy shared merge-queue directory). Returns
+# non-zero when state/, state/locks or a lock directory cannot be read or a lock holder cannot be parsed.
+_ml_read_holders() {
+  local locks="$SF/state/locks" d name slug h rc rows=()
+  if [ -e "$SF/state" ] && { [ ! -d "$SF/state" ] || [ ! -r "$SF/state" ] || [ ! -x "$SF/state" ]; }; then
+    return 1
+  fi
+  if [ -e "$locks" ] && { [ ! -d "$locks" ] || [ ! -r "$locks" ] || [ ! -x "$locks" ]; }; then
+    return 1
+  fi
+  if [ -d "$locks" ]; then
+    for d in "$locks"/merge-queue "$locks"/merge-queue-*; do
+      [ -e "$d" ] || continue
+      name=${d##*/}
+      if [ "$name" = "merge-queue" ]; then
+        slug=""
+      else
+        slug=${name#merge-queue-}
+        [[ "$slug" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || return 1
+      fi
+      h=$(mq_lock_holder "$slug" 2>/dev/null); rc=$?
+      case "$rc" in
+        0)
+          rows+=("$(printf '%s' "$h" | jq -c --arg lock "$slug" \
+            '. + {lock_repo: (if $lock == "" then null else $lock end)}' 2>/dev/null)") || return 1
+          ;;
+        1) ;;
+        *) return 1;;
+      esac
+    done
+  fi
+  if [ ${#rows[@]} -eq 0 ]; then
+    printf '[]\n'
+  else
+    printf '%s\n' "${rows[@]}" | jq -sc '.'
+  fi
+}
+
+# Returns 0 on success (sets merge_line_json), 2 when a lock holder changed and the read must
 # start over, 3 when an entry is malformed or liveness is unknown, and 1 for another failure.
 _merge_line_attempt() {
   local qdir="$SF/state/merge-queue"
-  local holder_json holder_rc before_key after_json after_rc
-  holder_json=$(mq_lock_holder 2>/dev/null)
-  holder_rc=$?
-  if [ "$holder_rc" = 2 ] || { [ "$holder_rc" != 0 ] && [ "$holder_rc" != 1 ]; }; then
-    return 1
-  fi
-  before_key="$holder_rc|$holder_json"
+  local holders_before holders_after
+  holders_before=$(_ml_read_holders 2>/dev/null)
+  [ $? = 0 ] || return 1
 
-  local e_id e_key e_pr e_pid e_status e_ready
-  e_id=(); e_key=(); e_pr=(); e_pid=(); e_status=(); e_ready=()
-  local f id json parsed vkey vpr vpid vstatus vready
+  local e_id e_key e_pr e_pid e_status e_ready e_slug e_repo
+  e_id=(); e_key=(); e_pr=(); e_pid=(); e_status=(); e_ready=(); e_slug=(); e_repo=()
+  local f id json parsed vkey vpr vpid vstatus vready vrepo vslug
   if [ -e "$SF/state" ] && { [ ! -d "$SF/state" ] || [ ! -r "$SF/state" ] || [ ! -x "$SF/state" ]; }; then
     return 1
   fi
@@ -963,113 +999,178 @@ _merge_line_attempt() {
             (.pr | tostring),
             (.pid | tostring),
             .status,
-            (if ((.readySince | type) == "string") and (.readySince | test(TS)) then .readySince else "-" end)
+            (if ((.readySince | type) == "string") and (.readySince | test(TS)) then .readySince else "-" end),
+            (if ((.repo | type) == "string") and (.repo | test("^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$")) then .repo else "-" end)
           ] | @tsv
         end
       ' 2>/dev/null); then
         [ -e "$f" ] || continue
         return 3
       fi
-      IFS=$'\t' read -r vkey vpr vpid vstatus vready <<< "$parsed"
+      IFS=$'\t' read -r vkey vpr vpid vstatus vready vrepo <<< "$parsed"
       [ "$vready" = "-" ] && vready=""
+      [ "$vrepo" = "-" ] && vrepo=""
+      vslug=${id%-$vpr}
       e_id+=("$id")
       e_key+=("$vkey")
       e_pr+=("$vpr")
       e_pid+=("$vpid")
       e_status+=("$vstatus")
       e_ready+=("$vready")
+      e_slug+=("$vslug")
+      e_repo+=("$vrepo")
     done
   fi
 
-  local h_issue="" h_pr="" h_pid="" holder_active=0 holder_idx=-1 h_alive_rc
-  if [ "$holder_rc" = 0 ]; then
-    h_issue=$(printf '%s' "$holder_json" | jq -r '.issue // empty' 2>/dev/null) || h_issue=""
-    h_pr=$(printf '%s' "$holder_json" | jq -r '.pr // empty' 2>/dev/null) || h_pr=""
-    h_pid=$(printf '%s' "$holder_json" | jq -r '.pid // empty' 2>/dev/null) || h_pid=""
-    if ! [[ "$h_pr" =~ ^[0-9]+$ ]] || ! [[ "$h_pid" =~ ^[1-9][0-9]*$ ]] || [ -z "$h_issue" ]; then
-      return 1
-    fi
-    _mq_process_alive "$h_pid" "$h_issue" "$h_pr"
-    h_alive_rc=$?
-    if [ "$h_alive_rc" = 2 ]; then return 3; fi
-    if [ "$h_alive_rc" = 0 ]; then holder_active=1; fi
-  fi
-
-  local i
-  if [ "$holder_active" = 1 ]; then
-    for ((i = 0; i < ${#e_id[@]}; i++)); do
-      if [ "${e_key[$i]}" = "$h_issue" ] && [ "${e_pr[$i]}" = "$h_pr" ] && [ "${e_pid[$i]}" = "$h_pid" ]; then
-        holder_idx=$i
-        break
+  local h_lock=() h_issue=() h_pr=() h_pid=() h_active=() h_idx=() h_group=()
+  local hl hi hp hpid hrc hfields k i j s
+  if [ "$holders_before" != "[]" ]; then
+    hfields=$(printf '%s' "$holders_before" | jq -r '.[] | [(.lock_repo // "-"), .issue, (.pr | tostring), (.pid | tostring)] | @tsv' 2>/dev/null) || return 1
+    while IFS=$'\t' read -r hl hi hp hpid; do
+      [ -n "$hi" ] || continue
+      [ "$hl" = "-" ] && hl=""
+      if ! [[ "$hp" =~ ^[0-9]+$ ]] || ! [[ "$hpid" =~ ^[1-9][0-9]*$ ]]; then
+        return 1
       fi
-    done
+      _mq_process_alive "$hpid" "$hi" "$hp"
+      hrc=$?
+      if [ "$hrc" = 2 ]; then return 3; fi
+      h_lock+=("$hl")
+      h_issue+=("$hi")
+      h_pr+=("$hp")
+      h_pid+=("$hpid")
+      h_idx+=("-1")
+      if [ "$hrc" = 0 ]; then h_active+=(1); else h_active+=(0); fi
+    done <<< "$hfields"
   fi
 
-  local order_ids alive_rc
-  order_ids=()
+  for ((k = 0; k < ${#h_issue[@]}; k++)); do
+    [ "${h_active[$k]}" = 1 ] || continue
+    for ((i = 0; i < ${#e_id[@]}; i++)); do
+      [ "${e_key[$i]}" = "${h_issue[$k]}" ] || continue
+      [ "${e_pr[$i]}" = "${h_pr[$k]}" ] || continue
+      [ "${e_pid[$i]}" = "${h_pid[$k]}" ] || continue
+      if [ -n "${h_lock[$k]}" ] && [ "${e_slug[$i]}" != "${h_lock[$k]}" ]; then continue; fi
+      h_idx[$k]=$i
+      break
+    done
+    if [ -n "${h_lock[$k]}" ]; then
+      h_group[$k]="${h_lock[$k]}"
+    elif [ "${h_idx[$k]}" != "-1" ]; then
+      h_group[$k]="${e_slug[${h_idx[$k]}]}"
+    else
+      h_group[$k]=""
+    fi
+  done
+
+  local w_ok=() alive_rc is_holder
   for ((i = 0; i < ${#e_id[@]}; i++)); do
+    w_ok+=(0)
     [ "${e_status[$i]}" = "waiting" ] || continue
-    if [ "$holder_active" = 1 ] && [ "$i" = "$holder_idx" ]; then continue; fi
+    is_holder=0
+    for ((k = 0; k < ${#h_issue[@]}; k++)); do
+      if [ "${h_active[$k]}" = 1 ] && [ "${h_idx[$k]}" = "$i" ]; then is_holder=1; break; fi
+    done
+    [ "$is_holder" = 0 ] || continue
     mq_entry_alive "${e_id[$i]}" 2>/dev/null
     alive_rc=$?
     if [ "$alive_rc" = 2 ]; then
       [ -e "$qdir/${e_id[$i]}.json" ] || continue
       return 3
     fi
-    [ "$alive_rc" = 0 ] && order_ids+=("${e_id[$i]}")
+    [ "$alive_rc" = 0 ] && w_ok[$i]=1
   done
 
-  local ordered=""
-  if [ ${#order_ids[@]} -gt 0 ]; then
-    ordered=$(mq_order "${order_ids[@]}" 2>/dev/null) || return 3
-  fi
-
-  local rows=() row ready repo fallback sidx
-  if [ "$holder_active" = 1 ]; then
-    fallback=false
-    if [ "$holder_idx" -ge 0 ]; then
-      ready=${e_ready[$holder_idx]}
-      repo="${e_id[$holder_idx]%-$h_pr}"
-    else
-      ready=$(_merge_line_turn_ready "$h_issue" "$h_pr")
-      [ -n "$ready" ] || fallback=true
-      repo=""
-    fi
-    row=$(jq -cn --arg status "merging" --arg issue "$h_issue" --arg repository "$repo" \
-      --argjson pr "$h_pr" --arg ready "$ready" --argjson fallback "$fallback" '
-      {status: $status, issue: $issue,
-       repository: (if $repository == "" then null else $repository end),
-       pr: $pr, waitingSince: (if $ready == "" then null else $ready end),
-       _waitingFallback: $fallback}
-    ' 2>/dev/null) || return 1
-    rows+=("$row")
-  fi
-
-  local wid
-  while IFS= read -r wid; do
-    [ -n "$wid" ] || continue
-    sidx=-1
-    for ((i = 0; i < ${#e_id[@]}; i++)); do
-      if [ "${e_id[$i]}" = "$wid" ]; then sidx=$i; break; fi
+  local slugs=() found sorted_slugs
+  for ((i = 0; i < ${#e_id[@]}; i++)); do
+    [ "${w_ok[$i]}" = 1 ] || continue
+    s="${e_slug[$i]}"
+    found=0
+    for ((j = 0; j < ${#slugs[@]}; j++)); do
+      if [ "${slugs[$j]}" = "$s" ]; then found=1; break; fi
     done
-    [ "$sidx" -ge 0 ] || return 3
-    ready=${e_ready[$sidx]}
-    repo="${wid%-${e_pr[$sidx]}}"
-    row=$(jq -cn --arg status "waiting" --arg issue "${e_key[$sidx]}" --arg repository "$repo" \
-      --argjson pr "${e_pr[$sidx]}" --arg ready "$ready" '
-      {status: $status, issue: $issue, repository: $repository,
-       pr: $pr, waitingSince: (if $ready == "" then null else $ready end),
-       _waitingFallback: false}
-    ' 2>/dev/null) || return 1
-    rows+=("$row")
-  done <<< "$ordered"
-
-  after_json=$(mq_lock_holder 2>/dev/null)
-  after_rc=$?
-  if [ "$after_rc" = 2 ] || { [ "$after_rc" != 0 ] && [ "$after_rc" != 1 ]; }; then
-    return 1
+    [ "$found" = 1 ] || slugs+=("$s")
+  done
+  for ((k = 0; k < ${#h_issue[@]}; k++)); do
+    [ "${h_active[$k]}" = 1 ] || continue
+    s="${h_group[$k]}"
+    found=0
+    for ((j = 0; j < ${#slugs[@]}; j++)); do
+      if [ "${slugs[$j]}" = "$s" ]; then found=1; break; fi
+    done
+    [ "$found" = 1 ] || slugs+=("$s")
+  done
+  if [ ${#slugs[@]} -gt 0 ]; then
+    sorted_slugs=$(printf '%s\n' "${slugs[@]}" | LC_ALL=C sort)
+    slugs=()
+    while IFS= read -r s; do
+      slugs+=("$s")
+    done <<< "$sorted_slugs"
   fi
-  if [ "$after_rc|$after_json" != "$before_key" ]; then return 2; fi
+
+  local rows=() row ready repo fallback sidx place ordered wid w_ids=() repo_full g
+  for g in ${slugs[@]+"${slugs[@]}"}; do
+    place=0
+    for ((k = 0; k < ${#h_issue[@]}; k++)); do
+      [ "${h_active[$k]}" = 1 ] || continue
+      [ "${h_group[$k]}" = "$g" ] || continue
+      place=$((place + 1))
+      fallback=false
+      if [ "${h_idx[$k]}" != "-1" ]; then
+        i=${h_idx[$k]}
+        ready="${e_ready[$i]}"
+        if [ -n "${h_lock[$k]}" ]; then repo="${h_lock[$k]}"; else repo="${e_slug[$i]}"; fi
+      else
+        ready=$(_merge_line_turn_ready "${h_issue[$k]}" "${h_pr[$k]}" "${h_lock[$k]}")
+        [ -n "$ready" ] || fallback=true
+        repo="${h_lock[$k]}"
+      fi
+      row=$(jq -cn --arg status "merging" --arg issue "${h_issue[$k]}" --arg repository "$repo" \
+        --argjson pr "${h_pr[$k]}" --arg ready "$ready" --argjson fallback "$fallback" \
+        --argjson place "$place" '
+        {status: $status, issue: $issue,
+         repository: (if $repository == "" then null else $repository end),
+         pr: $pr, waitingSince: (if $ready == "" then null else $ready end),
+         _waitingFallback: $fallback, _place: $place}
+      ' 2>/dev/null) || return 1
+      rows+=("$row")
+    done
+
+    w_ids=()
+    repo_full=""
+    for ((i = 0; i < ${#e_id[@]}; i++)); do
+      [ "${e_slug[$i]}" = "$g" ] || continue
+      if [ -n "${e_repo[$i]}" ]; then repo_full="${e_repo[$i]}"; fi
+      [ "${w_ok[$i]}" = 1 ] || continue
+      w_ids+=("${e_id[$i]}")
+    done
+    ordered=""
+    if [ ${#w_ids[@]} -gt 0 ]; then
+      ordered=$(REPO_GH="$repo_full" mq_order "${w_ids[@]}" 2>/dev/null) || return 3
+    fi
+    while IFS= read -r wid; do
+      [ -n "$wid" ] || continue
+      sidx=-1
+      for ((i = 0; i < ${#e_id[@]}; i++)); do
+        if [ "${e_id[$i]}" = "$wid" ]; then sidx=$i; break; fi
+      done
+      [ "$sidx" -ge 0 ] || return 3
+      place=$((place + 1))
+      ready="${e_ready[$sidx]}"
+      repo="${e_slug[$sidx]}"
+      row=$(jq -cn --arg status "waiting" --arg issue "${e_key[$sidx]}" --arg repository "$repo" \
+        --argjson pr "${e_pr[$sidx]}" --arg ready "$ready" --argjson place "$place" '
+        {status: $status, issue: $issue, repository: $repository,
+         pr: $pr, waitingSince: (if $ready == "" then null else $ready end),
+         _waitingFallback: false, _place: $place}
+      ' 2>/dev/null) || return 1
+      rows+=("$row")
+    done <<< "$ordered"
+  done
+
+  holders_after=$(_ml_read_holders 2>/dev/null)
+  [ $? = 0 ] || return 1
+  [ "$holders_after" = "$holders_before" ] || return 2
 
   if [ ${#rows[@]} -eq 0 ]; then
     merge_line_json="[]"
@@ -1550,7 +1651,7 @@ def claim_out:
         | ($e.value) as $r
         | ([ $raw_claims[] | select(._issue == $r.issue and ._pr == $r.pr) ]) as $matches
         | {
-            place: ($e.key + 1),
+            place: $r._place,
             status: $r.status,
             issue: $r.issue,
             repository: (if $r.repository != null then $r.repository

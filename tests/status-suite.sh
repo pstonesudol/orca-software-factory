@@ -963,10 +963,15 @@ ml_lock() { # DIR OWNER [SINCE]
   mkdir -p "$1/state/locks/merge-queue"
   jq -nc --arg o "$2" --arg s "$since" '{owner:$o,since:$s}' > "$1/state/locks/merge-queue/owner.json"
 }
+ml_lock_repo() { # DIR SLUG OWNER [SINCE]
+  local since=${4:-$(date -u +%FT%TZ)}
+  mkdir -p "$1/state/locks/merge-queue-$2"
+  jq -nc --arg o "$3" --arg s "$since" '{owner:$o,since:$s}' > "$1/state/locks/merge-queue-$2/owner.json"
+}
 ml_turn() { # DIR SEQ ID PR READY
   mkdir -p "$1/state/merge-queue"
-  jq -nc --argjson seq "$2" --arg id "$3" --argjson pr "$4" --arg ready "$5" \
-    '{seq:$seq,id:$id,pr:$pr,readySince:$ready}' >> "$1/state/merge-queue/turns"
+  jq -nc --argjson seq "$2" --arg id "$3" --argjson pr "$4" --arg ready "$5" --arg repo "${REPO_GH:-}" \
+    '{seq:$seq,id:$id,pr:$pr,readySince:$ready,repo:$repo}' >> "$1/state/merge-queue/turns"
 }
 ml_ps() { # PID COMMAND [PID COMMAND...]
   local json='{}' p c
@@ -1240,7 +1245,31 @@ ml_entry "$FX" test-app-181 ENG-781 181 "$ml_p1" waiting "2026-12-21T13:01:00Z"
 ml_entry "$FX" billing-182 ENG-782 182 "$ml_p2" waiting "2026-12-21T13:02:00Z"
 ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-781 181 Title" "$ml_p2" "bash /factory/bin/merge.sh ENG-782 182 Title"
 run_ml "$FX"
-okj "two repositories appear in one line with their own repository slugs" '.mergeLine | map({place, issue, repository}) == [{"place":1,"issue":"ENG-781","repository":"test-app"},{"place":2,"issue":"ENG-782","repository":"billing"}]' "$T/log/out"
+okj "two repositories appear in one output with their own repository slugs and places counted per repository" '.mergeLine | map({place, issue, repository}) == [{"place":1,"issue":"ENG-782","repository":"billing"},{"place":1,"issue":"ENG-781","repository":"test-app"}]' "$T/log/out"
+
+new_fx
+jq '.repositories["Billing App"] = {github:"acme/billing",slug:"billing",mergeMode:"onApproval",allowBotMerge:true}' "$FX/intake-policy.json" > "$T/pol" && mv "$T/pol" "$FX/intake-policy.json"
+ml_entry "$FX" test-app-231 ENG-731 231 "$ml_p1" waiting "2026-12-21T13:10:00Z"
+ml_entry "$FX" billing-232 ENG-732 232 "$ml_p2" waiting "2026-12-21T13:11:00Z"
+ml_entry "$FX" test-app-233 ENG-733 233 "$ml_p3" waiting "2026-12-21T13:09:00Z"
+ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-731 231 Title" "$ml_p2" "bash /factory/bin/merge.sh ENG-732 232 Title" "$ml_p3" "bash /factory/bin/merge.sh ENG-733 233 Title"
+ml_lock_repo "$FX" test-app "merge-ENG-731-pr231-$ml_p1"
+ml_lock_repo "$FX" billing "merge-ENG-732-pr232-$ml_p2"
+run_ml "$FX"
+okj "two repositories each show their own merging holder at place 1 and their own waiters" '.mergeLine == [{"place":1,"status":"merging","issue":"ENG-732","repository":"billing","pr":232,"waitingSince":"2026-12-21T13:11:00Z"},{"place":1,"status":"merging","issue":"ENG-731","repository":"test-app","pr":231,"waitingSince":"2026-12-21T13:10:00Z"},{"place":2,"status":"waiting","issue":"ENG-733","repository":"test-app","pr":233,"waitingSince":"2026-12-21T13:09:00Z"}]' "$T/log/out"
+
+new_fx
+ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-740 240 Title"
+ml_lock_repo "$FX" test-app "merge-ENG-740-pr240-$ml_p1"
+run_ml "$FX"
+okj "per-repository holder without an entry takes its repository from the lock and merges at place 1" '.mergeLine == [{"place":1,"status":"merging","issue":"ENG-740","repository":"test-app","pr":240,"waitingSince":null}]' "$T/log/out"
+
+new_fx
+mkdir -p "$FX/state/locks/merge-queue-test-app"
+chmod 000 "$FX/state/locks/merge-queue-test-app"
+run_ml "$FX"
+chmod 755 "$FX/state/locks/merge-queue-test-app"
+okj "unreadable per-repository lock directory gives mergeLine null" '.mergeLine == null' "$T/log/out"
 
 new_fx
 jq '.repositories["Billing App"] = {github:"acme/billing",slug:"billing",mergeMode:"onApproval",allowBotMerge:true}' "$FX/intake-policy.json" > "$T/pol" && mv "$T/pol" "$FX/intake-policy.json"
