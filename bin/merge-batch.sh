@@ -586,7 +586,7 @@ fi
 NEW_TIP=$(retry cr_branch_tip "$R" "$BASE_BRANCH" 2>/dev/null) || api_error "could not read the tip of $BASE_BRANCH after the batch merges"
 [[ "$NEW_TIP" =~ ^[0-9a-f]+$ ]] || api_error "could not read the tip of $BASE_BRANCH after the batch merges"
 MAIN_TREE=$(retry cr_commit_tree "$R" "$NEW_TIP" 2>/dev/null) || api_error "could not read the tree of $NEW_TIP"
-BATCH_TREE=$(retry cr_commit_tree "$R" "$TEST_BRANCH" 2>/dev/null) || api_error "could not read the tree of $TEST_BRANCH"
+BATCH_TREE=$(retry cr_commit_tree "$R" "$BATCH_SHA" 2>/dev/null) || api_error "could not read the tree of $TEST_BRANCH"
 [ -n "$MAIN_TREE" ] && [ -n "$BATCH_TREE" ] || api_error "could not read the tree after the batch merges"
 teardown_all
 

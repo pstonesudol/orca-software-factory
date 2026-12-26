@@ -122,7 +122,7 @@ ok "ci.yml uses macOS only for the formula job" '[ "$(grep -v "^#" "$ci" | grep 
 ok "suites job runs on plain ubuntu-latest" '[ "$(grep -E "^    runs-on:" "$T/job-suites.yml")" = "    runs-on: ubuntu-latest" ]'
 ok "formula job runs on plain macos-latest" '[ "$(grep -E "^    runs-on:" "$T/job-formula.yml")" = "    runs-on: macos-latest" ]'
 ok "tests job runs on plain ubuntu-latest" '[ "$(grep -E "^    runs-on:" "$T/job-tests.yml")" = "    runs-on: ubuntu-latest" ]'
-ok "CI runs on pull requests and on push to main only" 'grep -Eq "^  pull_request:$" "$ci" && [ "$(grep -A1 -E "^  push:$" "$ci" | tail -n 1)" = "    branches: [main]" ]'
+ok "CI runs on pull requests and on push to main and factory/batch/** only" 'grep -Eq "^  pull_request:$" "$ci" && [ "$(grep -A1 -E "^  push:$" "$ci" | tail -n 1)" = "    branches: [main, '"'"'factory/batch/**'"'"']" ]'
 ok "job names stay suites N" 'grep -Fxq "    name: suites \${{ matrix.shard }}" "$T/job-suites.yml"'
 ok "suites job keeps fail-fast false" 'grep -Fxq "      fail-fast: false" "$T/job-suites.yml"'
 ok "tests gate runs with if: always()" 'grep -Eq "^    if: always\(\)$" "$T/job-tests.yml"'
@@ -211,7 +211,7 @@ ok "the ci.yml cancel rule evaluates true for pull_request and false for push" '
 echo "--- ci-macos.yml workflow statics"
 mac="$D/.github/workflows/ci-macos.yml"
 ok "ci-macos.yml exists" '[ -f "$mac" ]'
-ok "ci-macos is triggered only by pull_request labeled" 'grep -Eq "^  pull_request:$" "$mac" && grep -A1 -E "^  pull_request:$" "$mac" | grep -Fq "    types: [labeled]" && ! grep -Eq "^  (push|workflow_run|workflow_dispatch|schedule):" "$mac"'
+ok "ci-macos is triggered by pull_request labeled and push to factory/batch/** only" 'grep -Eq "^  pull_request:$" "$mac" && grep -A1 -E "^  pull_request:$" "$mac" | grep -Fq "    types: [labeled]" && [ "$(grep -A1 -E "^  push:$" "$mac" | tail -n 1)" = "    branches: ['"'"'factory/batch/**'"'"']" ] && ! grep -Eq "^  (workflow_run|workflow_dispatch|schedule):" "$mac"'
 ok "ci-macos never uses pull_request_target" '! grep -q "pull_request_target" "$mac"'
 mac_job_block() { # JOB_ID
   awk -v id="$1" '$0 == "  " id ":" { inside = 1; next } inside && /^  [A-Za-z0-9_-]+:/ { exit } inside { print }' "$mac"
@@ -229,18 +229,18 @@ ok "concurrency group is shared only by ci: macos label events and keyed by run 
 ok "macOS suites job runs on macos-latest" '[ "$(grep -E "^    runs-on:" "$T/mac-suites.yml")" = "    runs-on: macos-latest" ]'
 ok "macOS suites job declares shard matrix [1, 2, 3, 4]" 'grep -Fq "shard: [1, 2, 3, 4]" "$T/mac-suites.yml"'
 ok "macOS suites job keeps fail-fast false" 'grep -Fxq "      fail-fast: false" "$T/mac-suites.yml"'
-ok "macOS suites job checks out the pull request head sha explicitly" 'grep -Fq "ref: \${{ github.event.pull_request.head.sha }}" "$T/mac-suites.yml"'
+ok "macOS suites job checks out the pull request head sha or the push sha explicitly" 'grep -Fq "ref: \${{ github.event.pull_request.head.sha || github.sha }}" "$T/mac-suites.yml"'
 ok "macOS suites job passes the shard through env SHARD, not run interpolation" 'grep -Fq "SHARD: \${{ matrix.shard }}" "$T/mac-suites.yml" && ! grep -Eq "^ *(run:|- run:).*matrix\.shard" "$T/mac-suites.yml"'
 ok "macOS suites job runs the shard loop from shard-suites.sh with four shards" 'grep -Fq "scripts/shard-suites.sh --shards 4" "$T/mac-suites.yml"'
 mac_syntax_line="$(grep -n -E "^      - name: Syntax check every script$" "$T/mac-suites.yml" | head -n 1 | cut -d: -f1)"
 mac_shard_line="$(grep -n -E "^      - name: Test suites shard$" "$T/mac-suites.yml" | head -n 1 | cut -d: -f1)"
 ok "macOS suites job runs the syntax check before the shard loop" '[ -n "$mac_syntax_line" ] && [ -n "$mac_shard_line" ] && [ "$mac_syntax_line" -lt "$mac_shard_line" ]'
-ok "macOS pending job posts the pending tests macOS status" 'grep -Fq "state=pending" "$T/mac-pending.yml" && grep -Fq "context=\"tests macOS\"" "$T/mac-pending.yml" && grep -Fq "HEAD_SHA: \${{ github.event.pull_request.head.sha }}" "$T/mac-pending.yml"'
+ok "macOS pending job posts the pending tests macOS status" 'grep -Fq "state=pending" "$T/mac-pending.yml" && grep -Fq "context=\"tests macOS\"" "$T/mac-pending.yml" && grep -Fq "HEAD_SHA: \${{ github.event.pull_request.head.sha || github.sha }}" "$T/mac-pending.yml"'
 ok "macOS suites job waits for the pending status to be posted" 'grep -Eq "^    needs:.*pending" "$T/mac-suites.yml"'
-ok "macOS report job waits for suites and runs under the label guard unless cancelled" 'grep -Eq "^    needs:.*suites" "$T/mac-report.yml" && grep -Fq "if: \"!cancelled() && needs.suites.result != '"'"'cancelled'"'"' && github.event.label.name == '"'"'ci: macos'"'"'\"" "$T/mac-report.yml"'
-ok "macOS pending job skips a cancelled run so a superseded run cannot post over a newer status" 'grep -Fq "if: \"!cancelled() && github.event.label.name == '"'"'ci: macos'"'"'\"" "$T/mac-pending.yml"'
+ok "macOS report job waits for suites and runs under the label or push guard unless cancelled" 'grep -Eq "^    needs:.*suites" "$T/mac-report.yml" && grep -Fq "if: \"!cancelled() && needs.suites.result != '"'"'cancelled'"'"' && (github.event.label.name == '"'"'ci: macos'"'"' || github.event_name == '"'"'push'"'"')\"" "$T/mac-report.yml"'
+ok "macOS pending job skips a cancelled run so a superseded run cannot post over a newer status" 'grep -Fq "if: \"!cancelled() && (github.event.label.name == '"'"'ci: macos'"'"' || github.event_name == '"'"'push'"'"')\"" "$T/mac-pending.yml"'
 ok "macOS report job never posts a failure for a cancelled run or cancelled shards" 'grep -Fq "!cancelled()" "$T/mac-report.yml" && grep -Fq "needs.suites.result != '"'"'cancelled'"'"'" "$T/mac-report.yml" && ! grep -q "if: \"always()" "$T/mac-report.yml"'
-ok "macOS report job posts success or failure for the tests macOS context on the pull request head sha" 'grep -Fq "state=success" "$T/mac-report.yml" && grep -Fq "state=failure" "$T/mac-report.yml" && grep -Fq "context=\"tests macOS\"" "$T/mac-report.yml" && grep -Fq "HEAD_SHA: \${{ github.event.pull_request.head.sha }}" "$T/mac-report.yml"'
+ok "macOS report job posts success or failure for the tests macOS context on the pull request or push head sha" 'grep -Fq "state=success" "$T/mac-report.yml" && grep -Fq "state=failure" "$T/mac-report.yml" && grep -Fq "context=\"tests macOS\"" "$T/mac-report.yml" && grep -Fq "HEAD_SHA: \${{ github.event.pull_request.head.sha || github.sha }}" "$T/mac-report.yml"'
 ok "macOS report job maps every shard result and never treats a skipped run as success" 'grep -Fq "RESULT: \${{ needs.suites.result }}" "$T/mac-report.yml" && grep -Fq "if [ \"\$RESULT\" = \"success\" ]; then" "$T/mac-report.yml"'
 
 echo "--- ci-macos.yml time limits and report rules"
@@ -251,52 +251,79 @@ ok "the shard step has its own time limit below the job limit and at least 35 mi
 ok "a shard that runs out of time fails the job instead of being cancelled, with no job or step continue-on-error" '! grep -Eq "^[[:space:]]*continue-on-error:" "$T/mac-suites.yml"'
 
 mac_report_if="$(sed -n 's/^    if: "\(.*\)"$/\1/p' "$T/mac-report.yml")"
-report_rule_result() { # CANCELLED RESULT LABEL; prints true, false or malformed
-  local cancelled="$1" result="$2" label="$3" rest="$mac_report_if" cond op lval rval val ok=1
+report_atom_result() { # COND -> true, false or malformed
+  local cond="$1" op lval rval val
+  case "$cond" in
+    '!cancelled()')
+      if [ "$RR_CANCELLED" = no ]; then printf 'true'; else printf 'false'; fi
+      return 0;;
+  esac
+  case "$cond" in
+    *" != '"*)
+      op='!='
+      lval="${cond%% != *}"
+      rval="${cond#* != }";;
+    *" == '"*)
+      op='=='
+      lval="${cond%% == *}"
+      rval="${cond#* == }";;
+    *) printf 'malformed'; return 0;;
+  esac
+  case "$rval" in
+    \'*\') rval="${rval#\'}"; rval="${rval%\'}";;
+    *) printf 'malformed'; return 0;;
+  esac
+  case "$lval" in
+    needs.suites.result) val="$RR_RESULT";;
+    github.event.label.name) val="$RR_LABEL";;
+    github.event_name) val="$RR_EVENT";;
+    *) printf 'malformed'; return 0;;
+  esac
+  if [ "$op" = '==' ]; then
+    if [ "$val" = "$rval" ]; then printf 'true'; else printf 'false'; fi
+  else
+    if [ "$val" != "$rval" ]; then printf 'true'; else printf 'false'; fi
+  fi
+}
+report_cond_result() { # COND -> true, false or malformed
+  local cond="$1" r1 r2
+  case "$cond" in
+    '('*')')
+      cond="${cond#(}"; cond="${cond%)}"
+      case "$cond" in *' || '*) ;; *) printf 'malformed'; return 0;; esac
+      r1=$(report_atom_result "${cond%% || *}")
+      r2=$(report_atom_result "${cond#* || }")
+      case "$r1:$r2" in
+        malformed:*|*:malformed) printf 'malformed';;
+        true:*|*:true) printf 'true';;
+        *) printf 'false';;
+      esac;;
+    *) report_atom_result "$cond";;
+  esac
+}
+report_rule_result() { # CANCELLED RESULT LABEL [EVENT]; prints true, false or malformed
+  local rest="$mac_report_if" ok=1 atom res
+  RR_CANCELLED="$1"; RR_RESULT="$2"; RR_LABEL="$3"; RR_EVENT="${4:-pull_request}"
   [ -n "$rest" ] || { printf 'malformed'; return 0; }
   while [ -n "$rest" ]; do
     case "$rest" in
       *' && '*)
-        cond="${rest%% && *}"
+        atom="${rest%% && *}"
         rest="${rest#* && }";;
       *)
-        cond="$rest"
+        atom="$rest"
         rest="";;
     esac
-    case "$cond" in
-      '!cancelled()')
-        [ "$cancelled" = no ] || ok=0
-        continue;;
-      *" != '"*)
-        op='!='
-        lval="${cond%% != *}"
-        rval="${cond#* != }";;
-      *" == '"*)
-        op='=='
-        lval="${cond%% == *}"
-        rval="${cond#* == }";;
-      *) printf 'malformed'; return 0;;
-    esac
-    case "$rval" in
-      \'*\' ) rval="${rval#\'}"; rval="${rval%\'}" ;;
-      *) printf 'malformed'; return 0;;
-    esac
-    case "$lval" in
-      needs.suites.result) val="$result" ;;
-      github.event.label.name) val="$label" ;;
-      *) printf 'malformed'; return 0;;
-    esac
-    if [ "$op" = '==' ]; then
-      [ "$val" = "$rval" ] || ok=0
-    else
-      [ "$val" != "$rval" ] || ok=0
-    fi
+    res=$(report_cond_result "$atom")
+    [ "$res" = malformed ] && { printf 'malformed'; return 0; }
+    [ "$res" = true ] || ok=0
   done
   if [ "$ok" = 1 ]; then printf 'true'; else printf 'false'; fi
 }
 ok "report rule posts a failed suites result on the ci: macos label" '[ "$(report_rule_result no failure "ci: macos")" = true ]'
 ok "report rule posts nothing for a cancelled run" '[ "$(report_rule_result yes failure "ci: macos")" = false ] && [ "$(report_rule_result no cancelled "ci: macos")" = false ]'
 ok "report rule posts a successful suites result" '[ "$(report_rule_result no success "ci: macos")" = true ]'
+ok "report rule posts a batch push result without the label" '[ "$(report_rule_result no success "" push)" = true ] && [ "$(report_rule_result yes success "" push)" = false ]'
 
 mac_report_run="$T/mac-report-run.sh"
 awk '/^        run: \|$/ { inside = 1; next } inside && /^          / { print }' "$T/mac-report.yml" | sed 's/^          //' > "$mac_report_run"

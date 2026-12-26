@@ -459,15 +459,25 @@ forge_github_base_strict() { # REPO BRANCH -> strict|loose|unknown
   else
     rules_state=unknown
   fi
-  if [ "$rules_state" = strict ]; then echo strict; return 0; fi
   prot_out=$(gh api "repos/$repo/branches/$branch/protection" 2>&1); prot_rc=$?
   if [ $prot_rc -eq 0 ]; then
-    if printf '%s' "$prot_out" | jq -e '.required_status_checks.strict == true' >/dev/null 2>&1; then echo strict; return 0; fi
-    if printf '%s' "$prot_out" | jq -e 'type=="object"' >/dev/null 2>&1; then prot_state=loose; else prot_state=unknown; fi
+    if printf '%s' "$prot_out" | jq -e '.required_status_checks.strict == true' >/dev/null 2>&1; then
+      prot_state=strict
+    elif printf '%s' "$prot_out" | jq -e 'type=="object"' >/dev/null 2>&1; then
+      prot_state=loose
+    else
+      prot_state=unknown
+    fi
   elif printf '%s' "$prot_out" | grep -qE 'HTTP 404|404 Not Found|Branch not protected'; then
     prot_state=loose
   else
     prot_state=unknown
   fi
-  if [ "$rules_state" = unknown ] || [ "$prot_state" = unknown ]; then echo unknown; else echo loose; fi
+  if [ "$rules_state" = strict ] || [ "$prot_state" = strict ]; then
+    echo strict
+  elif [ "$rules_state" = unknown ] || [ "$prot_state" = unknown ]; then
+    echo unknown
+  else
+    echo loose
+  fi
 }
