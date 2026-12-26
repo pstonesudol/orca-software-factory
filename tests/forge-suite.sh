@@ -136,6 +136,7 @@ case "$*" in
   "pr update-branch 5 -R acme/repo")
     echo "WRITE-CALLED" >> "$STUB_LOG.write"
     if [ -n "${STUB_UPDATE_OUT:-}" ]; then echo "$STUB_UPDATE_OUT"; else echo "Updated branch"; fi
+    if [ -n "${STUB_UPDATE_ERR:-}" ]; then printf '%s\n' "$STUB_UPDATE_ERR" >&2; fi
     exit "${STUB_UPDATE_RC:-0}";;
   "pr comment"*|"pr create"*|"label create"*|"pr edit"*) echo "WRITE-CALLED" >> "$STUB_LOG.write"; exit 0;;
   "pr merge"*)
@@ -299,6 +300,10 @@ bash -c ". '$D/bin/forge.sh'; cr_comment acme/repo 5 --body hi; cr_label_add acm
 ok "writes go through when FORGE_READONLY is unset" "[ -e '$STUB_LOG.write' ] && [ \"\$(wc -l < '$STUB_LOG.write' | tr -d ' ')\" = 4 ]"
 ok "cr_label_swap sends one gh call carrying both flags" "grep -q -- 'pr edit 5 -R acme/repo --add-label waiting --remove-label approved' '$STUB_LOG'"
 : > "$STUB_LOG"
+printf 'new body\n' > "$T/body"
+bash -c ". '$D/bin/forge.sh'; cr_set_title_body acme/repo 5 t '$T/body'" >/dev/null 2>&1
+ok "cr_set_title_body calls gh pr edit with the title and body file" "grep -q -- '^gh pr edit 5 -R acme/repo --title t --body-file $T/body\$' '$STUB_LOG'"
+: > "$STUB_LOG"
 bash -c ". '$D/bin/forge.sh'; cr_squash_merge acme/repo 5 subj body deadbeef" >/dev/null 2>&1
 ok "cr_squash_merge pins the GitHub merge with --match-head-commit when an expected head is given" "grep -q -- 'gh pr merge 5 -R acme/repo --squash --subject subj --body body --match-head-commit deadbeef' '$STUB_LOG'"
 : > "$STUB_LOG"
@@ -310,7 +315,7 @@ echo "--- FORGE_READONLY guard"
 # shellcheck disable=SC2034 # referenced by the ok/eval assertion below
 ERR=$(FORGE_READONLY=1 bash -c ". '$D/bin/forge.sh'; cr_comment acme/repo 5 --body hi" 2>&1); rc=$?
 ok "a write is refused: exit 99, a message, no gh call" "[ $rc = 99 ] && echo \"\$ERR\" | grep -q 'blocked write' && [ ! -e '$STUB_LOG.write' ] && [ ! -s '$STUB_LOG' ]"
-for op in cr_create cr_label_create cr_label_add cr_label_remove cr_label_swap cr_update_from_base cr_squash_merge; do
+for op in cr_create cr_set_title_body cr_label_create cr_label_add cr_label_remove cr_label_swap cr_update_from_base cr_squash_merge; do
   rc=0; FORGE_READONLY=1 bash -c ". '$D/bin/forge.sh'; $op acme/repo 5 x x x" >/dev/null 2>&1 || rc=$?
   ok "$op is refused when read only" "[ $rc = 99 ]"
 done
@@ -373,10 +378,14 @@ rc=0; bash -c ". '$D/bin/forge.sh'; cr_squash_merge acme/repo 5 subj body not-a-
 ok "a non-hex expected sha is refused with exit 2 before any gh write" "[ $rc = 2 ] && [ ! -s '$T/out' ] && grep -q 'refusing to squash merge 5' '$T/err' && [ ! -s '$STUB_LOG' ] && [ ! -e '$STUB_LOG.write' ]"
 OUT=$(run 'cr_update_from_base acme/repo 5'); rc=$?
 ok "cr_update_from_base prints updated and exits 0 when gh succeeds" "[ $rc = 0 ] && [ \"\$OUT\" = updated ]"
+OUT=$(STUB_UPDATE_ERR='hint: conflict detection is disabled for this branch' run 'cr_update_from_base acme/repo 5'); rc=$?
+ok "a successful update whose stderr mentions conflict still prints updated, not conflict" "[ $rc = 0 ] && [ \"\$OUT\" = updated ]"
 OUT=$(STUB_UPDATE_RC=1 STUB_UPDATE_OUT='Rebase conflict, manual resolution needed' run 'cr_update_from_base acme/repo 5'); rc=$?
 ok "a failure that names a conflict still prints conflict and exits 0" "[ $rc = 0 ] && [ \"\$OUT\" = conflict ]"
-OUT=$(STUB_UPDATE_RC=1 STUB_UPDATE_OUT='HTTP 500' run 'cr_update_from_base acme/repo 5'); rc=$?
-ok "any other update failure exits nonzero, prints nothing on stdout and reports the message on stderr" "[ $rc -ne 0 ] && [ -z \"\$OUT\" ] && grep -q 'forge-github: update of 5 from the base branch failed: HTTP 500' '$T/err'"
+OUT=$(STUB_UPDATE_RC=1 STUB_UPDATE_ERR='GraphQL: merge conflict between base and head (HTTP 422)' run 'cr_update_from_base acme/repo 5'); rc=$?
+ok "a real failure whose conflict message is on stderr only still prints conflict and exits 0" "[ $rc = 0 ] && [ \"\$OUT\" = conflict ]"
+OUT=$(STUB_UPDATE_RC=1 STUB_UPDATE_OUT='HTTP 500' STUB_UPDATE_ERR='api rejected the update' run 'cr_update_from_base acme/repo 5'); rc=$?
+ok "any other update failure exits nonzero, prints nothing on stdout and reports both streams on stderr" "[ $rc -ne 0 ] && [ -z \"\$OUT\" ] && grep -q 'forge-github: update of 5 from the base branch failed: HTTP 500; api rejected the update' '$T/err'"
 
 echo "--- no script outside the allowed files runs gh or glab"
 # Strip heredoc bodies (review-stage.sh and others post example "gh ..." or "glab ..." text to a bot or a PR) and
