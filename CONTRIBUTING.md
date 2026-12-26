@@ -58,7 +58,7 @@ To run only the suites affected by your change, one at a time, on the Mac:
 bash scripts/affected-suites.sh --base origin/main
 ```
 
-`bash scripts/affected-suites.sh` prints one suite path per line on stdout and a summary on stderr, and runs nothing itself; run each printed path with `bash <path>` one after another. The full suite set is left to the pull request checks. If the script fails (for example the base ref cannot be read), run the suites named in the plan instead. The full serial loop in step 2 and the shard command below stay available for anyone who wants them.
+`bash scripts/affected-suites.sh --base origin/main` prints one suite path per line on stdout and a summary on stderr, and runs nothing itself; run each printed path with `bash <path>` one after another. The full suite set is left to the pull request checks. If the script fails (for example the base ref cannot be read), run the suites named in the plan instead. The full serial loop in step 2 and the shard command below stay available for anyone who wants them.
 
 To run one CI shard locally, for example shard 2 of 4:
 
