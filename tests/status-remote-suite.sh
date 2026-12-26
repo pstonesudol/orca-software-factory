@@ -130,8 +130,10 @@ run_local() { # DIR
 
 check_shape() { # LABEL FILE
   local L=$1 F=$2
-  okj "$L: valid JSON object with the exact ten top-level keys" 'type == "object" and keys == ["claims","factory","generatedAt","limits","ownerQueue","recent","repositories","schemaVersion","sources","sweeps"]' "$F"
+  okj "$L: valid JSON object with the exact twelve top-level keys" 'type == "object" and keys == ["claims","factory","features","generatedAt","limits","mergeLine","ownerQueue","recent","repositories","schemaVersion","sources","sweeps"]' "$F"
   okj "$L: schemaVersion is 1" '.schemaVersion == 1' "$F"
+  okj "$L: features contains merge-line" '.features | type == "array" and all(.[]; type == "string") and (index("merge-line") != null)' "$F"
+  okj "$L: mergeLine is null or rows match documented keys" '(.mergeLine == null) or (.mergeLine | type == "array" and all(.[]; type == "object" and keys == ["issue","place","pr","repository","status","waitingSince"]))' "$F"
   okj "$L: factory keys match documented set" '(.factory | type == "object" and keys == ["enabled","intakePause","templateCommit"])' "$F"
   okj "$L: limits keys match documented set" '(.limits | type == "object" and keys == ["ciWaitMaxMinutes","held","maxAttempts","maxHeld","slots","slotsUsed","stageTimeoutMinutes"])' "$F"
   okj "$L: repository rows match documented keys" '(.repositories == null) or (.repositories | type == "array" and all(.[]; type == "object" and keys == ["forge","mergeMode","name","slug","url"]))' "$F"
@@ -148,6 +150,7 @@ check_shape() { # LABEL FILE
       (.startedAt | tsok) and (.stageStartedAt | tsok) and (.lastProgressAt | tsok) and
       (.waitingSince | tsok) and (.timeoutAt | tsok) and (.review.waitUntil | tsok))) and
     ((.ownerQueue // []) | all(.[]; (.since | tsok))) and
+    ((.mergeLine // []) | all(.[]; (.waitingSince | tsok))) and
     ((.sweeps // []) | all(.[]; (.lastRunAt | tsok))) and
     ((.recent // []) | all(.[]; (.time | tsok))) and
     ((.sources // []) | all(.[]; (.readAt | tsok)))

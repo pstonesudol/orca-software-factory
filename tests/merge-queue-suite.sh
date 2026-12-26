@@ -512,6 +512,210 @@ mq_refresh ENG-5 5
 ok "unit: a recreated entry keeps its readySince and seqAtWait" "jq -e '.readySince==\"2026-01-01T00:00:00Z\" and .seqAtWait==1' '$QDIR/test-app-5.json' >/dev/null"
 ok "unit: a recreated entry keeps its pass-over count" "[ \"\$(mq_pass_overs test-app-5)\" = 3 ]"
 
+# ---- unit tests for mq_order, mq_lock_holder and mq_entry_alive ----
+qreset
+entry test-app-1 1 "2026-01-01T00:00:01Z" pass behind 0
+entry test-app-2 2 "2026-01-01T00:00:03Z" pass clean 0
+entry test-app-3 3 "2026-01-01T00:00:00Z" fail clean 0
+ordered=$(mq_order test-app-1 test-app-2 test-app-3 | tr '\n' ' ')
+ok "unit: mq_order orders a plain queue by group, readySince and pr" "[ \"\$ordered\" = 'test-app-2 test-app-1 test-app-3 ' ]"
+first_line=$(mq_order test-app-1 test-app-2 test-app-3 | head -n 1)
+ok "unit: mq_next equals the first line of mq_order for a plain queue" "[ \"\$(mq_next)\" = \"\$first_line\" ]"
+
+qreset
+entry test-app-10 10 "2026-01-01T00:00:00Z" pass clean 0
+entry test-app-2 2 "2026-01-01T00:00:00Z" pass clean 0
+entry test-app-4 4 "2025-12-31T23:59:59Z" pass behind 0
+entry test-app-6 6 "2025-12-31T23:59:59Z" unknown clean 0
+ordered=$(mq_order test-app-10 test-app-2 test-app-4 test-app-6 | tr '\n' ' ')
+ok "unit: mq_order orders a mixed-group queue and breaks ties by pr" "[ \"\$ordered\" = 'test-app-2 test-app-10 test-app-4 test-app-6 ' ]"
+first_line=$(mq_order test-app-10 test-app-2 test-app-4 test-app-6 | head -n 1)
+ok "unit: mq_next equals the first line of mq_order for a mixed-group queue" "[ \"\$(mq_next)\" = \"\$first_line\" ]"
+
+qreset
+entry test-app-7 7 "2026-01-01T00:00:00Z" fail clean 0
+entry test-app-10 10 "2026-01-01T00:00:05Z" fail clean 0
+entry test-app-8 8 "2026-01-01T00:00:01Z" pass clean 6
+for i in 1 2 3 4 5 6; do
+  turn "$i" "test-app-$((10 + i))" "$((10 + i))" "2026-01-01T00:00:0$((5 + i))Z"
+done
+ordered=$(mq_order test-app-7 test-app-10 test-app-8 | tr '\n' ' ')
+ok "unit: mq_order puts forced entries first by readySince and pr, then the rest by group" "[ \"\$ordered\" = 'test-app-7 test-app-10 test-app-8 ' ]"
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertion below
+first_line=$(mq_order test-app-7 test-app-10 test-app-8 | head -n 1)
+ok "unit: mq_next equals the first line of mq_order for a forced queue" "[ \"\$(mq_next)\" = \"\$first_line\" ]"
+
+qreset
+entry test-app-5 5 "2026-01-01T00:00:05Z" fail clean 0
+entry test-app-3 3 "2026-01-01T00:00:05Z" fail clean 0
+for i in 1 2 3; do
+  turn "$i" "test-app-$((20 + i))" "$((20 + i))" "2026-01-01T00:00:0$((5 + i))Z"
+done
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertion below
+ordered=$(mq_order test-app-5 test-app-3 | tr '\n' ' ')
+ok "unit: mq_order breaks a forced tie by pr" "[ \"\$ordered\" = 'test-app-3 test-app-5 ' ]"
+ok "unit: mq_order fails for a missing entry" "! mq_order test-app-999 >/dev/null 2>&1"
+printf 'not json\n' > "$QDIR/test-app-99.json"
+ok "unit: mq_order fails for an unparsable entry" "! mq_order test-app-99 >/dev/null 2>&1"
+
+qreset
+entry test-app-10 10 "2026-01-01T00:00:00Z" pass clean 0
+printf 'not json\n' > "$QDIR/test-app-11.json"
+ok "unit: mq_next skips a malformed waiting entry next to a good one" "[ \"\$(mq_next)\" = test-app-10 ]"
+ok "unit: _mq_order_ready skips a malformed entry that passed the listing" "[ \"\$(_mq_order_ready test-app-10 test-app-11 | tr '\n' ' ')\" = 'test-app-10 ' ]"
+ok "unit: _mq_order_ready skips an entry removed during the read" "[ \"\$(_mq_order_ready test-app-10 test-app-gone | tr '\n' ' ')\" = 'test-app-10 ' ]"
+
+qreset
+entry test-app-1 1 "2026-01-01T00:00:05Z" pass clean 3
+entry test-app-2 2 "not-a-time" fail clean 0
+turn 1 test-app-20 20 "2026-01-01T00:00:06Z"
+turn 2 test-app-21 21 "2026-01-01T00:00:07Z"
+turn 3 test-app-22 22 "2026-01-01T00:00:08Z"
+ok "unit: an unusable readySince still counts later turns as pass-overs and is forced after the limit" "[ \"\$(mq_pass_overs test-app-2)\" = 3 ] && [ \"\$(mq_order test-app-1 test-app-2 | head -n 1)\" = test-app-2 ] && [ \"\$(mq_next)\" = test-app-2 ]"
+
+qreset
+
+lreset() { rm -rf "$SF/state/locks/merge-queue"; }
+lockdir="$SF/state/locks/merge-queue"
+lreset
+out=$(mq_lock_holder); rc=$?
+ok "unit: mq_lock_holder says nobody for a missing lock" "[ $rc = 1 ] && [ -z \"\$out\" ]"
+lreset
+mkdir -p "$lockdir"
+touch -t 202001010000 "$lockdir"
+out=$(mq_lock_holder); rc=$?
+ok "unit: mq_lock_holder says nobody for an ownerless lock older than the grace window" "[ $rc = 1 ] && [ -z \"\$out\" ]"
+lreset
+mkdir -p "$lockdir"
+# shellcheck disable=SC2034 # used inside the eval'd ok() assertion below
+out=$(ACQUIRE_GRACE_SEC=60 mq_lock_holder); rc=$?
+ok "unit: mq_lock_holder cannot tell for a fresh ownerless lock" "[ $rc = 2 ] && [ -z \"\$out\" ]"
+lreset
+mkdir -p "$lockdir"
+printf '{"owner":"other-owner","since":"2026-01-01T00:00:00Z"}\n' > "$lockdir/owner.json"
+out=$(mq_lock_holder); rc=$?
+ok "unit: mq_lock_holder cannot tell for an owner that does not match the pattern" "[ $rc = 2 ] && [ -z \"\$out\" ]"
+lreset
+mkdir -p "$lockdir"
+printf '{"owner":"merge-DEV-643-pr141-81855","since":"2026-01-01T00:00:00Z"}\n' > "$lockdir/owner.json"
+out=$(mq_lock_holder); rc=$?
+ok "unit: mq_lock_holder parses issue, pr and pid from the owner" "[ $rc = 0 ] && [ \"\$out\" = '{\"issue\":\"DEV-643\",\"pr\":141,\"pid\":81855}' ]"
+lreset
+rm -rf "$SF/state/locks/merge-queue-test-app"
+mkdir -p "$SF/state/locks/merge-queue-test-app"
+printf '{"owner":"merge-DEV-644-pr142-81856","since":"2026-01-01T00:00:00Z"}\n' > "$SF/state/locks/merge-queue-test-app/owner.json"
+out=$(mq_lock_holder test-app); rc=$?
+ok "unit: mq_lock_holder with a repository slug reads the per-repository lock" "[ $rc = 0 ] && [ \"\$out\" = '{\"issue\":\"DEV-644\",\"pr\":142,\"pid\":81856}' ]"
+mkdir -p "$lockdir"
+printf '{"owner":"merge-DEV-643-pr141-81855","since":"2026-01-01T00:00:00Z"}\n' > "$lockdir/owner.json"
+out=$(mq_lock_holder test-app); rc=$?
+ok "unit: mq_lock_holder with a repository slug prefers the per-repository lock over the legacy one" "[ $rc = 0 ] && [ \"\$out\" = '{\"issue\":\"DEV-644\",\"pr\":142,\"pid\":81856}' ]"
+rm -rf "$SF/state/locks/merge-queue-test-app"
+out=$(mq_lock_holder test-app); rc=$?
+ok "unit: mq_lock_holder with a repository slug falls back to the legacy lock when the per-repository directory is absent" "[ $rc = 0 ] && [ \"\$out\" = '{\"issue\":\"DEV-643\",\"pr\":141,\"pid\":81855}' ]"
+lreset
+out=$(mq_lock_holder test-app); rc=$?
+ok "unit: mq_lock_holder with a repository slug says nobody for a missing lock" "[ $rc = 1 ] && [ -z \"\$out\" ]"
+rm -rf "$SF/state/locks/merge-queue-test-app"
+lreset
+mkdir -p "$lockdir"
+chmod 000 "$lockdir"
+out=$(mq_lock_holder); rc=$?
+chmod 755 "$lockdir"
+ok "unit: mq_lock_holder cannot tell for an unreadable lock directory" "[ $rc = 2 ] && [ -z \"\$out\" ]"
+lreset
+
+if [ "$(id -u)" = 0 ]; then
+  echo "SKIP  unit: mq_lock_holder cannot tell when state/ cannot be searched (running as root)"
+  echo "SKIP  unit: mq_lock_holder cannot tell when state/locks cannot be searched (running as root)"
+else
+  lreset
+  mkdir -p "$lockdir"
+  printf '{"owner":"merge-DEV-643-pr141-81855","since":"2026-01-01T00:00:00Z"}\n' > "$lockdir/owner.json"
+  chmod 000 "$SF/state"
+  out=$(mq_lock_holder); rc=$?
+  chmod 755 "$SF/state"
+  ok "unit: mq_lock_holder cannot tell when state/ cannot be searched" "[ $rc = 2 ] && [ -z \"\$out\" ]"
+  lreset
+  mkdir -p "$lockdir"
+  printf '{"owner":"merge-DEV-643-pr141-81855","since":"2026-01-01T00:00:00Z"}\n' > "$lockdir/owner.json"
+  chmod 000 "$SF/state/locks"
+  out=$(mq_lock_holder); rc=$?
+  chmod 755 "$SF/state/locks"
+  ok "unit: mq_lock_holder cannot tell when state/locks cannot be searched" "[ $rc = 2 ] && [ -z \"\$out\" ]"
+  lreset
+fi
+
+mkdir -p "$T/psstub"
+cat > "$T/psstub/ps" <<'EOS'
+#!/bin/bash
+pid=""; prev=""
+for a in "$@"; do
+  if [ "$prev" = "-p" ]; then pid="$a"; fi
+  prev="$a"
+done
+if [ -n "${STUB_PS_LOG:-}" ]; then printf '%s\n' "$pid" >> "$STUB_PS_LOG"; fi
+if [ -n "${STUB_PS_FILE:-}" ] && [ -f "$STUB_PS_FILE" ]; then
+  jq -r --arg p "$pid" '.[$p] // empty' "$STUB_PS_FILE" 2>/dev/null
+fi
+exit 0
+EOS
+chmod +x "$T/psstub/ps"
+export STUB_PS_FILE="$T/psmap.json"
+alive_entry() { # id key pr pid
+  local id=$1 key=$2 pr=$3 pid=$4
+  mkdir -p "$QDIR"
+  jq -nc --arg id "$id" --arg key "$key" --argjson pr "$pr" --argjson pid "$pid" --arg ready "2026-01-01T00:00:00Z" '
+    {id:$id,status:"waiting",key:$key,pr:$pr,pid:$pid,readySince:$ready,
+     testState:"pass",mergeState:"clean",seqAtWait:0,updatedAt:$ready}' > "$QDIR/$id.json"
+}
+alive_call() { # id
+  local oldpath=$PATH rc
+  PATH="$T/psstub:$PATH"
+  mq_entry_alive "$1"; rc=$?
+  PATH=$oldpath
+  return $rc
+}
+qreset
+/bin/sleep 30 &
+live_pid=$!
+/bin/sleep 0 &
+dead_pid=$!
+wait "$dead_pid" 2>/dev/null || true
+alive_entry test-app-42 ENG-42 42 "$live_pid"
+printf '%s\n' "$(jq -nc --arg p "$live_pid" '{($p): "/bin/bash /factory/bin/merge.sh ENG-42 42 Add widget"}')" > "$STUB_PS_FILE"
+alive_call test-app-42
+rc=$?
+ok "unit: mq_entry_alive is true for a live pid with merge.sh KEY PR followed by a space" "[ $rc = 0 ]"
+printf '%s\n' "$(jq -nc --arg p "$live_pid" '{($p): "/bin/bash /factory/bin/merge.sh ENG-42 42"}')" > "$STUB_PS_FILE"
+alive_call test-app-42
+rc=$?
+ok "unit: mq_entry_alive is true for a live pid with merge.sh KEY PR at the end of the command line" "[ $rc = 0 ]"
+printf '%s\n' "$(jq -nc --arg p "$live_pid" '{($p): "/bin/bash /factory/bin/merge.sh ENG-42 420 Add widget"}')" > "$STUB_PS_FILE"
+alive_call test-app-42
+rc=$?
+ok "unit: mq_entry_alive requires a boundary after the pull request number" "[ $rc = 1 ]"
+alive_entry test-app-43 ENG-43 43 "$dead_pid"
+printf '%s\n' "$(jq -nc --arg p "$dead_pid" '{($p): "/bin/bash /factory/bin/merge.sh ENG-43 43 Add widget"}')" > "$STUB_PS_FILE"
+alive_call test-app-43
+rc=$?
+ok "unit: mq_entry_alive is false for a dead pid" "[ $rc = 1 ]"
+alive_entry test-app-44 ENG-44 44 "$live_pid"
+printf '%s\n' "$(jq -nc --arg p "$live_pid" '{($p): "/bin/sleep 30"}')" > "$STUB_PS_FILE"
+alive_call test-app-44
+rc=$?
+ok "unit: mq_entry_alive is false for a reused process number with another command line" "[ $rc = 1 ]"
+alive_entry test-app-45 ENG-45 45 "$live_pid"
+: > "$STUB_PS_FILE"
+: > "$T/pscount"
+STUB_PS_LOG="$T/pscount" alive_call test-app-45
+rc=$?
+ok "unit: mq_entry_alive cannot tell after ps prints nothing twice" "[ $rc = 2 ] && [ \"\$(wc -l < '$T/pscount' | tr -d ' ')\" = 2 ]"
+kill "$live_pid" 2>/dev/null
+wait "$live_pid" 2>/dev/null || true
+unset STUB_PS_FILE
+qreset
+
 echo "--- unit: merge_state_pr decides unstable and blocked by ancestry on GitHub"
 for st in unstable blocked; do
   ok "unit: GitHub merge_state_pr maps $st to clean when ancestry is up to date" "[ \"\$(GH_TRY_FAST=1 STUB_MERGEABLE=$st STUB_MERGE_BASE=basetip merge_state_pr acme/test-app 5)\" = clean ]"

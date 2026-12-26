@@ -68,11 +68,13 @@ Each row names the field, its JSON type, its meaning, the mode that fills it, an
 | -- | -- | -- | -- | -- |
 | `schemaVersion` | integer | Contract version, currently `1` | both | Never null |
 | `generatedAt` | string time | When the command generated the output | both | Never null |
+| `features` | array of strings | Top-level feature names this factory supports; contains `merge-line` when `mergeLine` is present | both | Never null |
 | `factory` | object | Factory settings block | both | Never null; individual fields may be null |
 | `limits` | object | Policy limits block | both | Never null; individual fields may be null |
 | `repositories` | array of objects or null | Configured repositories | both | Policy could not be read |
 | `claims` | array of objects or null | One entry per claim `state.json` under `state/claims`: every active claim, plus at most the 50 most recently updated `done` and `released` claims, newest first by `lastProgressAt` | both | Claims could not be read |
 | `ownerQueue` | array of objects or null | Tickets waiting on the owner, one row per ticket; can be empty or partial when Linear or Orca is unavailable (see `ownerQueue` rules) | both | Claims could not be read |
+| `mergeLine` | array of objects or null | Live merge lines per repository: each repository's merging pull request first, then its live waiting pull requests in queue order, grouped by repository slug (see `mergeLine[]`) | both | Merge line could not be read, for example a malformed entry, an unreadable queue or lock directory, an unparsable lock owner or a missing queue library |
 | `sweeps` | array of objects or null | The five factory automations and their last run | both | Orca could not be read |
 | `recent` | array of objects or null | Newest entries from the tail of `logs/factory.jsonl`, at most 20, newest first | both | Logs could not be read |
 | `sources` | array of objects | Per-source read result; always an array so a failure is visible | both | Never null |
@@ -239,6 +241,27 @@ Origin: `worktree_of()` in `bin/lib.sh` (a local Orca workspace directory lookup
 | -- | -- | -- | -- | -- |
 | `name` | string or null | Worktree directory name from `worktree_of()` | both | No matching workspace directory found |
 | `branch` | string or null | Claim branch, usually `factory/<issue>`; null for idea claims, which create no branch | both | No matching workspace directory or branch recorded |
+
+### `mergeLine[]`
+
+Origin: live entries under `state/merge-queue` and the holders of each repository's `state/locks/merge-queue-<slug>` lock (or the legacy shared `state/locks/merge-queue` lock while a repository has no per-repository lock directory).
+
+| Field | Type | Meaning | Mode | Null meaning |
+| -- | -- | -- | -- | -- |
+| `place` | integer | Position in the line of its repository, starting at `1` with no gaps. It is the order as things stand now, because test results and pass-overs can change it. Consumers must use `status`, not `place`, to tell what is merging. Each repository has its own line and places restart at `1` for each repository, so several entries can be merging at once, one per repository; rows are grouped by repository slug in ascending order. | both | Never null |
+| `status` | string | `merging` for the lock holder or `waiting` for a live waiting entry | both | Never null |
+| `issue` | string | Ticket key, for example `ENG-101` | both | Never null |
+| `repository` | string or null | Repository slug used in `claims[].repository`. For an entry it is the entry id without its final `-<pr>`. For a holder of a per-repository lock it is that lock's repository slug; for a holder of the legacy shared lock with no entry it comes from the single matching claim | both | A legacy shared-lock holder has no entry and no single claim matches its issue and pull request |
+| `pr` | integer | Pull request number | both | Never null |
+| `waitingSince` | string time or null | When the pull request became ready for approval: `readySince` for both merging and waiting entries. For a lock holder whose entry is gone, the newest line in `state/merge-queue/turns` whose full id is `<slug>-<pr>` for the lock's repository, or for the legacy lock the single matching claim's repository slug, or when no single claim settles the slug, the time only when exactly one configured repository has such a line; then the matching claim's `awaitingSince`, then `reviewPostedAt`. It counts from when the pull request became ready for approval, so it includes the time until the owner approved, and it is not the time the pull request joined the line. | both | Time unknown or unusable |
+
+The lock holder decides what is merging in its repository. It appears at place 1 of that repository's line with status `merging` even when its queue entry was already pruned or still says `waiting`. An entry that says `merging` without holding the lock is left out. With no lock in a repository nothing there is merging and its first live waiting entry is place 1, so consumers read `status`, not `place`, to tell what is merging.
+
+Entries of dead processes are left out by checking the process and its command line, not `updatedAt`, so a machine sleep does not make live entries look dead. A dead lock holder is left out too, and its repository's waiting entries keep their order starting at place 1 as `waiting`.
+
+`mergeLine: []` means the merge queue was read and is empty. `mergeLine: null` means the line could not be read, never an empty line for unreadable data: a malformed entry, an unreadable queue or lock directory, an owner that does not fit the lock pattern, or a missing `bin/merge-queue.sh` gives `null` after a retry. A missing queue directory gives `[]`. A single malformed entry makes the whole line `null` rather than silently shifting every place, and an entry that disappears between listing and reading simply leaves the line. A bad `readySince` alone keeps the entry with `waitingSince: null`.
+
+The line reflects live merge processes and does not have to agree with `claims[].status` or `claims[].stage`: a claim can show `merging` from its stage while its merge process is gone, or before it takes the lock, so DEV-683 checks against this list rather than claim stages. `mergeLine` carries no process id, no process command line, no pull request title and no estimate of the remaining time. The line is announced by `merge-line` in the top-level `features` array; a plugin that requires it shows "Update the factory to use this" when the name is absent. Each repository has its own line: rows are grouped by repository slug, places count from `1` within each repository, and several repositories can show a merging entry at the same time with the same fields.
 
 ### `ownerQueue[]`
 
@@ -428,11 +451,11 @@ All example files are complete outputs of the documented shape. All data in them
 
 | Example file | What it shows |
 | -- | -- |
-| [working.json](status-examples/working.json) | Working: a live developer on a build stage, a bot code review awaiting its reply, and a claim in a merge-stage review wait with a converted review wait deadline |
+| [working.json](status-examples/working.json) | Working: a live developer on a build stage, a bot code review awaiting its reply, a claim in a merge-stage review wait with a converted review wait deadline, and a two-row merge line with one merging and one waiting pull request |
 | [at-risk.json](status-examples/at-risk.json) | At risk: a live worker past 70 percent of the stage time limit |
 | [stuck.json](status-examples/stuck.json) | Stuck: a worker stage with no live worker |
 | [on-hold.json](status-examples/on-hold.json) | On hold: one claim needing an owner decision, one waiting on other work because of a file overlap, and one waiting on other work because of a blocker ticket dependency |
 | [awaiting-approval.json](status-examples/awaiting-approval.json) | Waiting for approval: a green reviewed pull request in `awaiting-approval` on an `onApproval` repository, and a second one on an `auto` repository where a per-ticket label forced approval |
 | [gave-up.json](status-examples/gave-up.json) | Gave up: a released claim whose open ticket carries `needs-human` |
 | [nothing-active.json](status-examples/nothing-active.json) | Nothing active: `claims: []` with every source `ok` and a live owner pause in `factory.intakePause` |
-| [failed-source.json](status-examples/failed-source.json) | Failed source: a failed Linear source with claims present and their `title` and `issueUrl` null |
+| [failed-source.json](status-examples/failed-source.json) | Failed source: a failed Linear source with claims present and their `title` and `issueUrl` null, and `mergeLine` null |

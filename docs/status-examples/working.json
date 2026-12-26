@@ -1,6 +1,9 @@
 {
   "schemaVersion": 1,
   "generatedAt": "2026-12-21T10:00:00Z",
+  "features": [
+    "merge-line"
+  ],
   "factory": {
     "enabled": true,
     "intakePause": null,
@@ -166,6 +169,24 @@
     }
   ],
   "ownerQueue": [],
+  "mergeLine": [
+    {
+      "place": 1,
+      "status": "merging",
+      "issue": "ENG-105",
+      "repository": "storefront",
+      "pr": 204,
+      "waitingSince": "2026-12-21T09:54:00Z"
+    },
+    {
+      "place": 2,
+      "status": "waiting",
+      "issue": "ENG-104",
+      "repository": "storefront",
+      "pr": 203,
+      "waitingSince": "2026-12-21T09:52:00Z"
+    }
+  ],
   "sweeps": [
     {
       "name": "intake-sweep",
