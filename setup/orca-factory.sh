@@ -1,18 +1,18 @@
 #!/bin/bash
 # orca-factory: one entry point for the factory setup scripts.
 # Usage: orca-factory <command> [options]
-#
 # Commands:
 #   install [options]   install the factory into ~/.orca/software-factory
 #   add-repo [options]  append one project to an existing install
 #   upgrade [options]   refresh an existing install from this template
 #   update [options]    pause intake, wait for running work, upgrade and run doctor
 #   doctor [options]    read-only health check of an installed factory
+#   setup [options]     guided first-time setup: labels, bots and bot instructions
 #   report [options]    write a local bug report file without private details
 #   version             show the version of this command and of the installed factory
 #   help                show this help
 #
-# install, add-repo and upgrade run setup/init.sh; update runs setup/update.sh; doctor runs setup/doctor.sh; report runs setup/report.sh.
+# install, add-repo and upgrade run setup/init.sh; update runs setup/update.sh; doctor runs setup/doctor.sh; setup runs setup/setup.sh; report runs setup/report.sh.
 # Options and exit codes pass through unchanged, for example: orca-factory install --dry-run.
 set -u
 unset CDPATH
@@ -41,8 +41,8 @@ resolve_self() { # print the absolute real path of this script, following symbol
 }
 SELF="$(resolve_self)" || exit 1
 ROOT="$(cd "$(dirname "$SELF")/.." && pwd -P)" || exit 1
-if [ ! -f "$ROOT/setup/init.sh" ] || [ ! -f "$ROOT/setup/doctor.sh" ]; then
-  echo "orca-factory: broken install at $ROOT: missing setup/init.sh or setup/doctor.sh" >&2
+if [ ! -f "$ROOT/setup/init.sh" ] || [ ! -f "$ROOT/setup/doctor.sh" ] || [ ! -f "$ROOT/setup/setup.sh" ]; then
+  echo "orca-factory: broken install at $ROOT: missing setup/init.sh, setup/doctor.sh or setup/setup.sh" >&2
   exit 1
 fi
 . "$ROOT/setup/lib-version.sh" || { echo "orca-factory: missing setup/lib-version.sh under $ROOT" >&2; exit 1; }
@@ -124,6 +124,10 @@ case "$CMD" in
     ;;
   doctor)
     exec bash "$ROOT/setup/doctor.sh" "$@"
+    ;;
+  setup)
+    refuse_extra_subcommand "$@"
+    exec bash "$ROOT/setup/setup.sh" "$@"
     ;;
   report)
     exec bash "$ROOT/setup/report.sh" "$@"
