@@ -27,7 +27,7 @@ See [setup/INSTALL.md](setup/INSTALL.md) for the step-by-step install and [docs/
 - Linear connected to Orca, with a team and project, and workflow states named Todo, In Progress and Done in your team.
 - A local clone of your repo, added to Orca as a repo, with dependencies installed once.
 - CI on your repo with named checks, and ideally branch protection requiring them.
-- The Linear labels created in the team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. The GitHub pull request labels `awaiting-merge-approval`, `merge-approved` and `factory-watch` are created on first use.
+- The Linear labels created in the team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `needs-revision`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. The GitHub pull request labels `awaiting-merge-approval`, `merge-approved` and `factory-watch` are created on first use.
 - Ten Orca bots created with the OpenCode harness (Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation, Installer), each with a model set in the Orca UI to the exact id from the table in [Bot setup](docs/guide/bot-setup.md#bot-setup-one-time-manual).
 - The Orca automations created (four scheduled sweeps and four event automations, which are automatic wake-ups triggered by an event such as a failed check or a review comment), as described in [How it runs](docs/guide/how-it-runs.md#how-it-runs) and [Event chats and text rules](docs/guide/events.md#event-chats-and-text-rules).
 
@@ -167,6 +167,7 @@ These are the default label names. Most can be changed in `intake-policy.json` u
 | -- | -- | -- |
 | `idea` | A rough idea that needs a spec | Owner, or Factory Lead when asked |
 | `spec-ready` | The spec is written and waits for approval | Factory |
+| `needs-revision` | The owner asks for changes to the posted spec; the factory posts a revised spec and keeps the old one | Owner |
 | `approve-split` | Create the proposed tickets | Owner |
 | `approve-project` | Create a Linear project with milestones and tickets instead | Owner |
 | `plan-approval-required` | New ticket, not approved yet. The factory skips it | Factory. The owner removes it |
@@ -180,7 +181,7 @@ These are the default label names. Most can be changed in `intake-policy.json` u
 | `install-approved` | The owner approves installing a merged fix into the live factory | Owner only, never a bot |
 | `install-approval-required` | Blocks the install until the owner removes it | Owner |
 
-`docs-only` is optional and is not part of the thirteen labels `setup/doctor.sh` requires; a ticket without it runs every stage.
+`docs-only` is optional and is not part of the fourteen labels `setup/doctor.sh` requires; a ticket without it runs every stage.
 
 ### GitHub labels, on pull requests
 
@@ -201,6 +202,7 @@ These are the default label names. Most can be changed in `intake-policy.json` u
 
 - `merge-approval-required` wins over `auto-merge-ok`.
 - With both `approve-split` and `approve-project`, the factory creates nothing, adds `needs-human` and asks for one choice.
+- With `needs-revision` and either `approve-split` or `approve-project`, the factory creates nothing, adds `needs-human` and asks the owner to choose one.
 - A ticket with `agent-ready` and a blocking label such as `plan-approval-required` is not started.
 - With `allowBotMerge` off, which is the default, the factory never merges, whatever the labels say.
 

@@ -4,7 +4,7 @@
 # local bare origin and real worktrees. Fake HOME, stub gh and orca; never touches real GitHub or the network.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-mergeability-suite.XXXXXX") || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/home" "$T/stub" "$T/co" "$T/log"
+mkdir -p "$T/home" "$T/stub" "$T/co" "$T/log" "$T/shots"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
 export GIT_AUTHOR_NAME="Software Factory" GIT_AUTHOR_EMAIL="factory@example.com"
 export GIT_COMMITTER_NAME="Software Factory" GIT_COMMITTER_EMAIL="factory@example.com"
@@ -20,8 +20,16 @@ case "$*" in
 esac
 if [ "$1" = pr ] && [ "$2" = list ]; then
   case "${STUB_PR_LIST_MODE:-none}" in
-    one) echo '[{"url":"https://github.com/acme/test-app/pull/7"}]';;
-    two) echo '[{"url":"https://github.com/acme/test-app/pull/7"},{"url":"https://github.com/acme/test-app/pull/8"}]';;
+    one) echo '[{"number":7,"url":"https://github.com/acme/test-app/pull/7","baseBranch":"main","isFork":false}]';;
+    two) echo '[{"number":7,"url":"https://github.com/acme/test-app/pull/7","baseBranch":"main","isFork":false},{"number":8,"url":"https://github.com/acme/test-app/pull/8","baseBranch":"main","isFork":false}]';;
+    fork) echo '[{"number":7,"url":"https://github.com/acme/test-app/pull/7","baseBranch":"main","isFork":true}]';;
+    missingfork) echo '[{"number":7,"url":"https://github.com/acme/test-app/pull/7","baseBranch":"main"}]';;
+    nullfork) echo '[{"number":7,"url":"https://github.com/acme/test-app/pull/7","baseBranch":"main","isFork":null}]';;
+    wrongbase) echo '[{"number":7,"url":"https://github.com/acme/test-app/pull/7","baseBranch":"develop","isFork":false}]';;
+    missingurl) echo '[{"number":7,"baseBranch":"main","isFork":false}]';;
+    badnumber) echo '[{"number":7.5,"url":"https://github.com/acme/test-app/pull/7","baseBranch":"main","isFork":false}]';;
+    nonarray) echo '{"number":7,"url":"https://github.com/acme/test-app/pull/7","baseBranch":"main","isFork":false}';;
+    lookupfail) echo "gh: HTTP 503 could not list pull requests" >&2; exit 1;;
     *) echo '[]';;
   esac
   exit 0
@@ -39,7 +47,49 @@ if [ "$1" = pr ] && [ "$2" = create ]; then
   echo "https://github.com/acme/test-app/pull/1"
   [ "${STUB_PR_CREATE_NOISE:-0}" = 1 ] && echo "hint: gh detected an AI agent" >&2
 fi
+if [ "$1" = pr ] && [ "$2" = edit ]; then
+  prev=""
+  for a in "$@"; do
+    [ "$prev" = --body-file ] && [ -n "${STUB_PR_EDIT_BODY:-}" ] && cp "$a" "$STUB_PR_EDIT_BODY"
+    prev=$a
+  done
+  if [ "${STUB_PR_EDIT_FAIL:-0}" = 1 ]; then
+    echo "gh: HTTP 500 could not edit pull request" >&2
+    exit 1
+  fi
+fi
 exit 0
+EOF
+cat > "$T/stub/glab" <<'EOF'
+#!/bin/bash
+echo "glab $*" >> "$STUB_LOG"
+echo "A new release of glab is available: 1.135.0" >&2
+METHOD=""; INPUTFILE=""; prev=""
+for a in "$@"; do
+  case "$prev" in -X) METHOD="$a";; --input) INPUTFILE="$a";; esac
+  prev=$a
+done
+if [ "$1" = api ] && [ -n "$METHOD" ]; then
+  case "$2 $METHOD" in
+    "projects/acme%2Ftest-app/merge_requests POST")
+      if [ "${STUB_GL_CREATE_FAIL:-0}" = 1 ]; then
+        echo "glab: HTTP 500 could not create merge request" >&2
+        exit 1
+      fi
+      echo '{"iid":9,"web_url":"https://gitlab.example.com/acme/test-app/-/merge_requests/9"}'
+      exit 0;;
+    "projects/acme%2Ftest-app/merge_requests/9 PUT")
+      [ -n "${STUB_GL_BODY:-}" ] && [ -f "$INPUTFILE" ] && cp "$INPUTFILE" "$STUB_GL_BODY"
+      echo '{"iid":9}'
+      exit 0;;
+  esac
+fi
+case "$*" in
+  "api projects/acme%2Ftest-app/merge_requests?per_page=2&source_branch=factory/ENG-19&state=opened --hostname gitlab.example.com")
+    echo '[{"iid":9,"web_url":"https://gitlab.example.com/acme/test-app/-/merge_requests/9","target_branch":"main","source_project_id":42,"target_project_id":42}]'
+    exit 0;;
+esac
+echo "UNEXPECTED glab $*" >> "$STUB_LOG.bad"; exit 99
 EOF
 cat > "$T/stub/orca" <<'EOF'
 #!/bin/bash
@@ -50,11 +100,21 @@ case "$1" in
       *"--relations --json"*)
         echo '{"result":{"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}';;
     esac; exit 0;;
+  tab)
+    case "$2" in
+      create) echo '{"ok":true,"result":{"browserPageId":"page-1"}}';;
+      close) echo '{"ok":true,"result":{"closed":true}}';;
+    esac; exit 0;;
+  viewport|eval|reload|wait) echo '{"ok":true}'; exit 0;;
+  full-screenshot)
+    p=$(mktemp "${STUB_SHOTS}/shot.XXXXXX") || exit 1
+    printf 'PNG\n' > "$p"
+    printf '{"ok":true,"result":{"path":"%s"}}\n' "$p"; exit 0;;
 esac
 exit 0
 EOF
 chmod +x "$T/stub/"*
-export STUB_PR_BODY="$T/log/pr-body"
+export STUB_PR_BODY="$T/log/pr-body" STUB_SHOTS="$T/shots"
 
 git init -q -b main "$T/co"
 printf 'line one\nline two\n' > "$T/co/a.txt"
@@ -120,19 +180,38 @@ ok "create-fail: claim does not advance to ci-wait" "[ \"\$(state_field ENG-6 st
 ok "create-fail: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-6' ]"
 ok "create-fail: open PR lookup uses the branch head" "grep -q '^gh pr list .*--head factory/ENG-6' '$STUB_LOG'"
 
-echo "--- create-exists: a failed create recovers the single open PR for the branch"
+echo "--- create-exists: a failed create recovers the single open PR for the branch and applies the new title and body"
 W7=$(make_wt ENG-7 main)
 printf 'create exists\n' > "$W7/exists.txt"
 git -C "$W7" add exists.txt && git -C "$W7" commit -q -m "feat: existing pr create"
 "$B/claimctl.sh" claim ENG-7 || exit 1
-: > "$STUB_LOG"
-rc=0; STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE=one "$B/pr.sh" ENG-7 "feat: create exists (ENG-7)" "$T/body" > "$T/log/pr-exists.out" 2> "$T/log/pr-exists.err" || rc=$?
+: > "$STUB_LOG"; rm -f "$T/log/edit-body"
+rc=0; STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE=one STUB_PR_EDIT_BODY="$T/log/edit-body" "$B/pr.sh" ENG-7 "feat: create exists (ENG-7)" "$T/body" > "$T/log/pr-exists.out" 2> "$T/log/pr-exists.err" || rc=$?
 ok "create-exists: pr.sh exits 0" "[ $rc = 0 ]"
 ok "create-exists: stdout last line is the existing PR URL" "[ \"\$(tail -n 1 '$T/log/pr-exists.out')\" = 'https://github.com/acme/test-app/pull/7' ]"
-ok "create-exists: looks up the open PR for the branch" "grep -q '^gh pr list .*--head factory/ENG-7.*--state open' '$STUB_LOG'"
+ok "create-exists: looks up the open PR for the branch with the normalised fields and limit 2" "grep -q '^gh pr list .*--head factory/ENG-7.*--state open' '$STUB_LOG' && grep -q '^gh pr list .*--limit 2' '$STUB_LOG' && grep -q '^gh pr list .*--json number,url,baseRefName,isCrossRepository' '$STUB_LOG'"
+ok "create-exists: applies the new title and body to the recovered PR with gh pr edit" "grep -q '^gh pr edit 7 -R acme/test-app --title feat: create exists (ENG-7) --body-file ' '$STUB_LOG'"
+ok "create-exists: the body file sent to gh pr edit carries the body" "grep -q '^Summary' '$T/log/edit-body' && grep -q '^Authored by AI' '$T/log/edit-body'"
 ok "create-exists: claim advances to ci-wait" "[ \"\$(state_field ENG-7 stage)\" = ci-wait ]"
 ok "create-exists: log records the existing PR URL" "grep -q 'PR opened https://github.com/acme/test-app/pull/7' '$SFT/logs/factory.jsonl'"
+ok "create-exists: log records that the title and body were applied" "grep -q 'recovered PR https://github.com/acme/test-app/pull/7: applied the new title and body' '$SFT/logs/factory.jsonl'"
 ok "create-exists: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-7' ]"
+
+echo "--- create-exists-shots: a recovered PR gets the screenshot block when prScreenshots is on"
+jq '.prScreenshots="always"' "$P" > "$T/pol" && mv "$T/pol" "$P"
+W9=$(make_wt ENG-9 main)
+mkdir -p "$W9/docs/assets"
+printf '<svg>hero light</svg>\n' > "$W9/docs/assets/hero.light.svg"
+git -C "$W9" add docs/assets/hero.light.svg && git -C "$W9" commit -q -m "feat: existing pr create with screenshots"
+printf '{"targets":[{"name":"hero","target":"docs/assets/hero.light.svg","variant":"light"}]}\n' > "$SFT/tmp/ENG-9-shots.json"
+"$B/claimctl.sh" claim ENG-9 || exit 1
+: > "$STUB_LOG"; rm -f "$T/log/edit-body-shots"
+rc=0; STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE=one STUB_PR_EDIT_BODY="$T/log/edit-body-shots" "$B/pr.sh" ENG-9 "feat: create exists shots (ENG-9)" "$T/body" > "$T/log/pr-exists-shots.out" 2> "$T/log/pr-exists-shots.err" || rc=$?
+ok "create-exists-shots: pr.sh exits 0" "[ $rc = 0 ]"
+ok "create-exists-shots: applies the title to the recovered PR" "grep -q '^gh pr edit 7 -R acme/test-app --title feat: create exists shots (ENG-9) --body-file ' '$STUB_LOG'"
+ok "create-exists-shots: the edited body carries the Screenshots block above Authored by AI" "grep -q '^## Screenshots\$' '$T/log/edit-body-shots' && grep -q '^!\\[hero-light\\]' '$T/log/edit-body-shots' && awk 'BEGIN{s=0;a=0} /^## Screenshots\$/{s=NR} /^Authored by AI\$/{a=NR} END{exit !(s>0 && a>0 && s<a)}' '$T/log/edit-body-shots'"
+ok "create-exists-shots: the original body file is unchanged" "! grep -q 'Screenshots' '$T/body'"
+jq '.prScreenshots="off"' "$P" > "$T/pol" && mv "$T/pol" "$P"
 
 echo "--- create-many: a failed create does not advance when several open PRs match the branch"
 W8=$(make_wt ENG-8 main)
@@ -143,9 +222,109 @@ git -C "$W8" add many.txt && git -C "$W8" commit -q -m "feat: multiple pr create
 rc=0; STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE=two "$B/pr.sh" ENG-8 "feat: create many (ENG-8)" "$T/body" > "$T/log/pr-many.out" 2> "$T/log/pr-many.err" || rc=$?
 ok "create-many: pr.sh exits 1" "[ $rc = 1 ]"
 ok "create-many: stderr reports the create error" "grep -q 'could not open PR for ENG-8' '$T/log/pr-many.err'"
+ok "create-many: stderr names the several-matches refusal" "grep -q 'several open pull requests match' '$T/log/pr-many.err'"
 ok "create-many: stdout has no PR URL" "! grep -q 'https://github.com/acme/test-app/pull/' '$T/log/pr-many.out'"
 ok "create-many: claim does not advance to ci-wait" "[ \"\$(state_field ENG-8 stage)\" != ci-wait ]"
 ok "create-many: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-8' ]"
+
+echo "--- create-exists-fork: a fork match is refused and does not advance"
+W10=$(make_wt ENG-10 main)
+printf 'fork\n' > "$W10/fork.txt"
+git -C "$W10" add fork.txt && git -C "$W10" commit -q -m "feat: fork match"
+"$B/claimctl.sh" claim ENG-10 || exit 1
+: > "$STUB_LOG"
+rc=0; STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE=fork "$B/pr.sh" ENG-10 "feat: fork (ENG-10)" "$T/body" > "$T/log/pr-fork.out" 2> "$T/log/pr-fork.err" || rc=$?
+ok "create-exists-fork: pr.sh exits 1" "[ $rc = 1 ]"
+ok "create-exists-fork: stderr names the fork refusal next to the create error" "grep -q 'could not open PR for ENG-10:.*HTTP 500 could not create pull request.*not reused: a fork pull request' '$T/log/pr-fork.err'"
+ok "create-exists-fork: no gh pr edit call is made" "! grep -q '^gh pr edit ' '$STUB_LOG'"
+ok "create-exists-fork: stdout has no PR URL" "! grep -q 'https://github.com/acme/test-app/pull/' '$T/log/pr-fork.out'"
+ok "create-exists-fork: claim does not advance to ci-wait" "[ \"\$(state_field ENG-10 stage)\" != ci-wait ]"
+ok "create-exists-fork: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-10' ]"
+
+echo "--- create-exists-missing-fork: a match with no isFork field is refused and does not advance"
+W14=$(make_wt ENG-14 main)
+printf 'missing fork\n' > "$W14/missingfork.txt"
+git -C "$W14" add missingfork.txt && git -C "$W14" commit -q -m "feat: missing fork field"
+"$B/claimctl.sh" claim ENG-14 || exit 1
+: > "$STUB_LOG"
+rc=0; STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE=missingfork "$B/pr.sh" ENG-14 "feat: missing fork (ENG-14)" "$T/body" > "$T/log/pr-missingfork.out" 2> "$T/log/pr-missingfork.err" || rc=$?
+ok "create-exists-missing-fork: pr.sh exits 1" "[ $rc = 1 ]"
+ok "create-exists-missing-fork: stderr names the unusable-entry refusal next to the create error" "grep -q 'could not open PR for ENG-14:.*HTTP 500 could not create pull request.*not reused: unusable entry' '$T/log/pr-missingfork.err'"
+ok "create-exists-missing-fork: no gh pr edit call is made" "! grep -q '^gh pr edit ' '$STUB_LOG'"
+ok "create-exists-missing-fork: stdout has no PR URL" "! grep -q 'https://github.com/acme/test-app/pull/' '$T/log/pr-missingfork.out'"
+ok "create-exists-missing-fork: claim does not advance to ci-wait" "[ \"\$(state_field ENG-14 stage)\" != ci-wait ]"
+ok "create-exists-missing-fork: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-14' ]"
+
+echo "--- create-exists-null-fork: a match with null isFork is refused and does not advance"
+W15=$(make_wt ENG-15 main)
+printf 'null fork\n' > "$W15/nullfork.txt"
+git -C "$W15" add nullfork.txt && git -C "$W15" commit -q -m "feat: null fork field"
+"$B/claimctl.sh" claim ENG-15 || exit 1
+: > "$STUB_LOG"
+rc=0; STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE=nullfork "$B/pr.sh" ENG-15 "feat: null fork (ENG-15)" "$T/body" > "$T/log/pr-nullfork.out" 2> "$T/log/pr-nullfork.err" || rc=$?
+ok "create-exists-null-fork: pr.sh exits 1" "[ $rc = 1 ]"
+ok "create-exists-null-fork: stderr names the unusable-entry refusal next to the create error" "grep -q 'could not open PR for ENG-15:.*HTTP 500 could not create pull request.*not reused: unusable entry' '$T/log/pr-nullfork.err'"
+ok "create-exists-null-fork: no gh pr edit call is made" "! grep -q '^gh pr edit ' '$STUB_LOG'"
+ok "create-exists-null-fork: stdout has no PR URL" "! grep -q 'https://github.com/acme/test-app/pull/' '$T/log/pr-nullfork.out'"
+ok "create-exists-null-fork: claim does not advance to ci-wait" "[ \"\$(state_field ENG-15 stage)\" != ci-wait ]"
+ok "create-exists-null-fork: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-15' ]"
+
+echo "--- create-exists-wrong-base: a match on another base branch is refused and does not advance"
+W11=$(make_wt ENG-11 main)
+printf 'wrong base\n' > "$W11/wrongbase.txt"
+git -C "$W11" add wrongbase.txt && git -C "$W11" commit -q -m "feat: wrong base match"
+"$B/claimctl.sh" claim ENG-11 || exit 1
+: > "$STUB_LOG"
+rc=0; STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE=wrongbase "$B/pr.sh" ENG-11 "feat: wrong base (ENG-11)" "$T/body" > "$T/log/pr-wrongbase.out" 2> "$T/log/pr-wrongbase.err" || rc=$?
+ok "create-exists-wrong-base: pr.sh exits 1" "[ $rc = 1 ]"
+ok "create-exists-wrong-base: stderr names the wrong-base refusal next to the create error" "grep -q 'could not open PR for ENG-11:.*HTTP 500 could not create pull request.*not reused: wrong base branch (develop)' '$T/log/pr-wrongbase.err'"
+ok "create-exists-wrong-base: no gh pr edit call is made" "! grep -q '^gh pr edit ' '$STUB_LOG'"
+ok "create-exists-wrong-base: stdout has no PR URL" "! grep -q 'https://github.com/acme/test-app/pull/' '$T/log/pr-wrongbase.out'"
+ok "create-exists-wrong-base: claim does not advance to ci-wait" "[ \"\$(state_field ENG-11 stage)\" != ci-wait ]"
+ok "create-exists-wrong-base: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-11' ]"
+
+echo "--- create-exists-unusable: unusable lookup entries are refused and do not advance"
+for spec in "ENG-16 missingurl" "ENG-17 badnumber" "ENG-18 nonarray"; do
+  set -- $spec; key=$1; mode=$2
+  W=$(make_wt "$key" main)
+  printf '%s\n' "$mode" > "$W/$mode.txt"
+  git -C "$W" add "$mode.txt" && git -C "$W" commit -q -m "feat: unusable entry $mode"
+  "$B/claimctl.sh" claim "$key" || exit 1
+  : > "$STUB_LOG"
+  rc=0; STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE="$mode" "$B/pr.sh" "$key" "feat: unusable $mode ($key)" "$T/body" > "$T/log/pr-$mode.out" 2> "$T/log/pr-$mode.err" || rc=$?
+  ok "create-exists-unusable-$mode: pr.sh exits 1" "[ $rc = 1 ]"
+  ok "create-exists-unusable-$mode: stderr names the unusable-entry refusal next to the create error" "grep -q 'could not open PR for $key:.*HTTP 500 could not create pull request.*not reused: unusable entry' '$T/log/pr-$mode.err'"
+  ok "create-exists-unusable-$mode: no gh pr edit call is made" "! grep -q '^gh pr edit ' '$STUB_LOG'"
+  ok "create-exists-unusable-$mode: stdout has no PR URL" "! grep -q 'https://github.com/acme/test-app/pull/' '$T/log/pr-$mode.out'"
+  ok "create-exists-unusable-$mode: claim does not advance to ci-wait" "[ \"\$(state_field $key stage)\" != ci-wait ]"
+  ok "create-exists-unusable-$mode: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-$key' ]"
+done
+
+echo "--- create-exists-lookup-fail: a failed lookup reports both the create and lookup errors"
+W12=$(make_wt ENG-12 main)
+printf 'lookup fail\n' > "$W12/lookupfail.txt"
+git -C "$W12" add lookupfail.txt && git -C "$W12" commit -q -m "feat: lookup failure"
+"$B/claimctl.sh" claim ENG-12 || exit 1
+: > "$STUB_LOG"
+rc=0; STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE=lookupfail "$B/pr.sh" ENG-12 "feat: lookup fail (ENG-12)" "$T/body" > "$T/log/pr-lookupfail.out" 2> "$T/log/pr-lookupfail.err" || rc=$?
+ok "create-exists-lookup-fail: pr.sh exits 1" "[ $rc = 1 ]"
+ok "create-exists-lookup-fail: stderr carries both the create error and the lookup error in one line" "grep -q 'could not open PR for ENG-12: gh: HTTP 500 could not create pull request; the open pull request lookup also failed: gh: HTTP 503 could not list pull requests' '$T/log/pr-lookupfail.err' && [ \$(wc -l < '$T/log/pr-lookupfail.err' | tr -d ' ') = 1 ]"
+ok "create-exists-lookup-fail: stdout has no PR URL" "! grep -q 'https://github.com/acme/test-app/pull/' '$T/log/pr-lookupfail.out'"
+ok "create-exists-lookup-fail: claim does not advance to ci-wait" "[ \"\$(state_field ENG-12 stage)\" != ci-wait ]"
+ok "create-exists-lookup-fail: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-12' ]"
+
+echo "--- create-exists-edit-fail: a failed title and body update is reported but still advances the recovered PR"
+W13=$(make_wt ENG-13 main)
+printf 'edit fail\n' > "$W13/editfail.txt"
+git -C "$W13" add editfail.txt && git -C "$W13" commit -q -m "feat: edit failure after recovery"
+"$B/claimctl.sh" claim ENG-13 || exit 1
+: > "$STUB_LOG"
+rc=0; STUB_PR_CREATE_FAIL=1 STUB_PR_LIST_MODE=one STUB_PR_EDIT_FAIL=1 "$B/pr.sh" ENG-13 "feat: edit fail (ENG-13)" "$T/body" > "$T/log/pr-editfail.out" 2> "$T/log/pr-editfail.err" || rc=$?
+ok "create-exists-edit-fail: pr.sh still exits 0" "[ $rc = 0 ]"
+ok "create-exists-edit-fail: prints the existing PR URL" "[ \"\$(tail -n 1 '$T/log/pr-editfail.out')\" = 'https://github.com/acme/test-app/pull/7' ]"
+ok "create-exists-edit-fail: stderr and the log report that the title and body could not be applied" "grep -q 'recovered PR https://github.com/acme/test-app/pull/7: could not apply the new title and body: gh: HTTP 500 could not edit pull request' '$T/log/pr-editfail.err' && grep -q 'recovered PR https://github.com/acme/test-app/pull/7: could not apply the new title and body' '$SFT/logs/factory.jsonl'"
+ok "create-exists-edit-fail: claim still advances to ci-wait" "[ \"\$(state_field ENG-13 stage)\" = ci-wait ]"
+ok "create-exists-edit-fail: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-13' ]"
 
 echo "--- conflict: same line changed on main and the branch refuses and pushes nothing"
 W2=$(make_wt ENG-2 main)
@@ -191,5 +370,24 @@ ok "unknown: pr.sh exits 0" "[ $rc = 0 ]"
 ok "unknown: prints the unknown line" "grep -q 'mergeability of factory/ENG-4 against origin/missing-base could not be read (state: unknown); opening the PR anyway' '$T/log/pr-unknown.out'"
 ok "unknown: gh pr create is called" "grep -q '^gh pr create ' '$STUB_LOG'"
 ok "unknown: claim advances to ci-wait" "[ \"\$(state_field ENG-4 stage)\" = ci-wait ]"
+
+echo "--- gitlab-create-exists: FORGE=gitlab recovery runs bin/pr.sh end to end against the glab stub"
+jq '.repositories["Test App"] = ((.repositories["Test App"] | del(.github)) + {forge:"gitlab",host:"gitlab.example.com",project:"acme/test-app",baseBranch:"main"})' "$P" > "$T/pol" && mv "$T/pol" "$P"
+W19=$(make_wt ENG-19 main)
+printf 'gitlab recovery\n' > "$W19/gitlab.txt"
+git -C "$W19" add gitlab.txt && git -C "$W19" commit -q -m "feat: gitlab recovery"
+"$B/claimctl.sh" claim ENG-19 || exit 1
+: > "$STUB_LOG"; rm -f "$T/log/gl-edit-body"
+rc=0; STUB_GL_CREATE_FAIL=1 STUB_GL_BODY="$T/log/gl-edit-body" "$B/pr.sh" ENG-19 "feat: gitlab exists (ENG-19)" "$T/body" > "$T/log/pr-gitlab.out" 2> "$T/log/pr-gitlab.err" || rc=$?
+ok "gitlab-create-exists: pr.sh exits 0" "[ $rc = 0 ]"
+ok "gitlab-create-exists: no gh call is made" "! grep -q '^gh ' '$STUB_LOG'"
+ok "gitlab-create-exists: create POST is attempted through glab api" "grep -q '^glab api projects/acme%2Ftest-app/merge_requests -X POST ' '$STUB_LOG'"
+ok "gitlab-create-exists: the open merge request lookup uses the branch head and normalised fields" "grep -q '^glab api projects/acme%2Ftest-app/merge_requests?per_page=2&source_branch=factory/ENG-19&state=opened --hostname gitlab.example.com$' '$STUB_LOG'"
+ok "gitlab-create-exists: the recovered merge request gets the new title and description through PUT" "grep -q '^glab api projects/acme%2Ftest-app/merge_requests/9 -X PUT ' '$STUB_LOG' && [ \"\$(jq -r .title '$T/log/gl-edit-body')\" = 'feat: gitlab exists (ENG-19)' ] && [ \"\$(jq -r .description '$T/log/gl-edit-body')\" = \"\$(cat '$T/body')\" ]"
+ok "gitlab-create-exists: stdout last line is the existing merge request URL" "[ \"\$(tail -n 1 '$T/log/pr-gitlab.out')\" = 'https://gitlab.example.com/acme/test-app/-/merge_requests/9' ]"
+ok "gitlab-create-exists: the worktree is linked to merge request 9" "grep -q '^orca worktree set .*--gitlab-mr 9' '$STUB_LOG'"
+ok "gitlab-create-exists: claim advances to ci-wait" "[ \"\$(state_field ENG-19 stage)\" = ci-wait ]"
+ok "gitlab-create-exists: log records that the title and body were applied" "grep -q 'recovered PR https://gitlab.example.com/acme/test-app/-/merge_requests/9: applied the new title and body' '$SFT/logs/factory.jsonl'"
+ok "gitlab-create-exists: claim lock is released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-19' ]"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

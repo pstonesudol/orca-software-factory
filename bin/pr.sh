@@ -9,12 +9,13 @@ if [ $rc -ne 0 ]; then
   [ $rc -eq 1 ] || exit $rc
   echo "claim busy: $K"; exit 5
 fi
-NF=""; SHOT_TMP=""; SHOT_ERR=""; CREATE_ERR=""
+NF=""; SHOT_TMP=""; SHOT_ERR=""; CREATE_ERR=""; LIST_ERR=""
 cleanup() {
   [ -n "$NF" ] && rm -f "$NF"
   [ -n "$SHOT_TMP" ] && rm -f "$SHOT_TMP"
   [ -n "$SHOT_ERR" ] && rm -f "$SHOT_ERR"
   [ -n "$CREATE_ERR" ] && rm -f "$CREATE_ERR"
+  [ -n "$LIST_ERR" ] && rm -f "$LIST_ERR"
   "$SF/bin/claimctl.sh" unlock "$K"
   return 0
 }
@@ -121,16 +122,58 @@ CREATE_RC=0
 CREATE_OUT=$(cr_create "$REPO_GH" "$BASE_BRANCH" "factory/$K" "$T" "$B" 2>"$CREATE_ERR") || CREATE_RC=$?
 if [ "$CREATE_RC" -ne 0 ]; then
   # A create can fail because an open PR already exists for the branch (for example after a crash between create
-  # and set-stage). Recover only when the branch has exactly one open PR.
-  EXISTING_URL=""
-  if EXISTING_OUT=$(cr_list "$REPO_GH" "url" --head "factory/$K" --state open --limit 2 2>/dev/null); then
-    EXISTING_URL=$(printf '%s\n' "$EXISTING_OUT" | jq -r 'if type == "array" and length == 1 then (.[0].url // "") else "" end' 2>/dev/null) || EXISTING_URL=""
+  # and set-stage). Recover only when the branch has exactly one open PR on the configured base branch from this
+  # repository, never a fork or an ambiguous match.
+  EXISTING_URL=""; EXISTING_NUM=""; REJECT_REASON=""; LOOKUP_FAIL=""
+  LIST_ERR="$TMP/pr-list-$$.err"
+  LIST_RC=0
+  LIST_OUT=$(cr_list "$REPO_GH" "number,url,baseBranch,isFork" --head "factory/$K" --state open --limit 2 2>"$LIST_ERR") || LIST_RC=$?
+  if [ "$LIST_RC" -ne 0 ]; then
+    LOOKUP_FAIL=$(tr '\n' ' ' < "$LIST_ERR" 2>/dev/null | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
+    [ -n "$LOOKUP_FAIL" ] || LOOKUP_FAIL="cr_list failed with exit code $LIST_RC"
+  else
+    GATE=$(printf '%s\n' "$LIST_OUT" | jq -r --arg base "$BASE_BRANCH" '
+      if type != "array" then "unusable entry"
+      elif length == 0 then "no open pull request matches the branch"
+      elif length > 1 then "several open pull requests match the branch"
+      else .[0] as $p |
+        if ($p | type) != "object" then "unusable entry"
+        elif ($p.baseBranch // null) != $base then "wrong base branch (\($p.baseBranch // "unknown"))"
+        elif $p.isFork == true then "a fork pull request"
+        elif $p.isFork != false then "unusable entry"
+        elif (($p.url | type) != "string") or (($p.url | length) == 0) then "unusable entry"
+        elif (($p.number | type) != "number") or (($p.number | floor) != $p.number) then "unusable entry"
+        else "ok~\($p.number)~\($p.url)"
+        end
+      end' 2>/dev/null) || GATE="unusable entry"
+    case "$GATE" in
+      ok~*~*)
+        IFS='~' read -r GATE_STATUS EXISTING_NUM EXISTING_URL <<< "$GATE"
+        [ "$GATE_STATUS" = ok ] || { EXISTING_URL=""; REJECT_REASON="unusable entry"; }
+        ;;
+      *) REJECT_REASON=${GATE:-unusable entry};;
+    esac
   fi
   if [ -n "$EXISTING_URL" ]; then
     URL=$EXISTING_URL
+    if EDIT_OUT=$(cr_set_title_body "$REPO_GH" "$EXISTING_NUM" "$T" "$B" 2>&1); then
+      log "$K" pr "recovered PR $URL: applied the new title and body"
+    else
+      EDIT_RC=$?
+      EDIT_REASON=$(printf '%s\n' "$EDIT_OUT" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
+      [ -n "$EDIT_REASON" ] || EDIT_REASON="exit code $EDIT_RC"
+      echo "recovered PR $URL: could not apply the new title and body: $EDIT_REASON" >&2
+      log "$K" pr "recovered PR $URL: could not apply the new title and body: $EDIT_REASON"
+    fi
   else
     REASON=$(tr '\n' ' ' < "$CREATE_ERR" 2>/dev/null | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-200)
-    echo "could not open PR for $K: ${REASON:-cr_create failed}" >&2
+    DETAIL=""
+    if [ "$LIST_RC" -ne 0 ]; then
+      DETAIL="; the open pull request lookup also failed: $LOOKUP_FAIL"
+    elif [ -n "$REJECT_REASON" ]; then
+      DETAIL="; the open pull request was not reused: $REJECT_REASON"
+    fi
+    echo "could not open PR for $K: ${REASON:-cr_create failed}${DETAIL}" >&2
     exit 1
   fi
 else
