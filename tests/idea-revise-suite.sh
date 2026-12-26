@@ -31,13 +31,18 @@ case "$*" in
       esac
     done
     printf '%s\n---\n' "$body" >> "$T/comments-$k"
+    stored_body=$body; stored_trunc=false
+    if [[ "$body" == *"factory-idea-revision:v1"* ]]; then
+      if [ -n "${TRUNCATE_REVISION_POST:-}" ]; then stored_body="${body:0:80}..."; stored_trunc=true; fi
+      if [ -n "${MANGLE_REVISION_POST:-}" ]; then stored_body="${body} extra text"; fi
+    fi
     if [ -f "$T/$k" ]; then
       seqn=$(( $(cat "$T/ts-counter" 2>/dev/null || echo 100) + 1 ))
       echo "$seqn" > "$T/ts-counter"
       ts=$(printf '2026-01-02T%02d:%02d:%02dZ' $((seqn / 3600)) $(((seqn / 60) % 60)) $((seqn % 60)))
       author=$(jq -c '.result.issue.assignee // {displayName:"Owner"}' "$T/$k")
-      jq --arg body "$body" --arg ts "$ts" --argjson author "$author" \
-        '.result.comments += [{body:$body,createdAt:$ts,user:(if ($author|type)=="object" then $author else {displayName:($author|tostring)} end)}]' \
+      jq --arg body "$stored_body" --argjson trunc "$stored_trunc" --arg ts "$ts" --argjson author "$author" \
+        '.result.comments += [{body:$body,createdAt:$ts,user:(if ($author|type)=="object" then $author else {displayName:($author|tostring)} end),bodyTruncated:$trunc}]' \
         "$T/$k" > "$T/$k.tmp" && mv "$T/$k.tmp" "$T/$k"
     fi
     if [ -n "$LOSE_REVISION_REPLY" ] && [[ "$body" == *"factory-idea-revision:v1"* ]] && [ ! -f "$T/lost-revision" ]; then
@@ -47,6 +52,7 @@ case "$*" in
   "linear label add "*)
     k=$4; l=""; shift 4
     while [ $# -gt 0 ]; do case "$1" in --label) l=$2; shift 2;; *) shift;; esac; done
+    if [ -n "${FAIL_LABEL_ADD:-}" ] && [ "$l" = "${FAIL_LABEL_ADD_LABEL:-needs-human}" ]; then exit 1; fi
     if [ -f "$T/$k" ]; then
       jq --arg l "$l" 'if ([.result.issue.labels[].name] | index($l)) == null then .result.issue.labels += [{name:$l}] else . end' "$T/$k" > "$T/$k.tmp" && mv "$T/$k.tmp" "$T/$k"
     fi
@@ -550,5 +556,110 @@ update "$T/ENG-65" '.result.issue.labels += [{name:"needs-revision"}]'
 "$B/idea-claim.sh" ENG-65 >/dev/null
 rc=0; "$B/idea-revise.sh" ENG-65 > "$T/r65b.out" 2> "$T/r65b.err" || rc=$?
 ok "owner re-adding needs-revision without a comment is still asked for feedback" "[ $rc = 3 ] && jq -e '.result.issue.labels | map(.name) | (index(\"needs-human\") != null and index(\"needs-revision\") != null)' '$T/ENG-65' >/dev/null && grep -q 'No comment from the ticket owner' '$T/comments-ENG-65'"
+
+echo "--- 16. F1: both exit 3 refusals release the claim with done"
+rev_comments_70=$(jq -n --argjson a "$(spec_comment '<!-- factory-idea-spec:v1 -->
+Old spec' '2026-01-01T00:00:01Z')" --argjson b "$(rev_comment 1 ok)" --argjson c "$(rev_comment 2 ok)" --argjson d "$(rev_comment 3 ok)" --argjson e "$(jq -n '{id:"c-70",body:"Please try a fourth change",createdAt:"2026-01-01T00:00:09Z",user:{id:"u-owner",displayName:"Owner"}}')" '[$a,$b,$c,$d,$e]')
+mk_ticket ENG-70 '["spec-ready","needs-revision"]' "$rev_comments_70"
+mkdir -p "$SF/state/claims/app/ENG-70"
+echo '{"kind":"idea","issue":"ENG-70","stage":"idea-design","owner":"factory-lead"}' > "$SF/state/claims/app/ENG-70/state.json"
+rc=0; "$B/idea-revise.sh" ENG-70 > "$T/r70.out" 2> "$T/r70.err" || rc=$?
+ok "the revision limit refusal exits 3, adds needs-human, releases the claim with done and runs no further round" "[ $rc = 3 ] && jq -e '.result.issue.labels | map(.name) | (index(\"needs-human\") != null and index(\"needs-revision\") != null)' '$T/ENG-70' >/dev/null && jq -e '.stage == \"done\"' '$SF/state/claims/app/ENG-70/state.json' >/dev/null && grep -q 'No further automatic revision runs' '$T/comments-ENG-70' && ! grep -q 'another round' '$T/comments-ENG-70'"
+mk_ticket ENG-71 '["spec-ready","needs-revision"]' "$(jq -n --argjson a "$(spec_comment '<!-- factory-idea-spec:v1 -->
+Old spec' '2026-01-01T00:00:01Z')" --argjson b "$(spec_comment '<!-- factory-idea-split:v1 -->
+## Proposed split
+- [ ] Old Ticket (size: S) :: old' '2026-01-01T00:00:02Z')" '[$a,$b]')"
+mkdir -p "$SF/state/claims/app/ENG-71"
+echo '{"kind":"idea","issue":"ENG-71","stage":"idea-design","owner":"factory-lead"}' > "$SF/state/claims/app/ENG-71/state.json"
+rc=0; "$B/idea-revise.sh" ENG-71 > "$T/r71.out" 2> "$T/r71.err" || rc=$?
+ok "the no-owner-feedback refusal exits 3, asks for a comment, adds needs-human and releases the claim with done" "[ $rc = 3 ] && jq -e '.result.issue.labels | map(.name) | index(\"needs-human\") != null' '$T/ENG-71' >/dev/null && grep -q 'No comment from the ticket owner' '$T/comments-ENG-71' && jq -e '.stage == \"done\"' '$SF/state/claims/app/ENG-71/state.json' >/dev/null"
+for code_name in limit feedback; do
+  k=ENG-72; [ "$code_name" = feedback ] && k=ENG-73
+  if [ "$code_name" = limit ]; then comments="$rev_comments_70"; else comments=$(jq -n --argjson a "$(spec_comment '<!-- factory-idea-spec:v1 -->
+Old spec' '2026-01-01T00:00:01Z')" --argjson b "$(spec_comment '<!-- factory-idea-split:v1 -->
+## Proposed split
+- [ ] Old Ticket (size: S) :: old' '2026-01-01T00:00:02Z')" '[$a,$b]'); fi
+  mk_ticket "$k" '["spec-ready","needs-revision"]' "$comments"
+  mkdir -p "$SF/state/claims/app/$k"
+  echo "{\"kind\":\"idea\",\"issue\":\"$k\",\"stage\":\"idea-design\",\"owner\":\"factory-lead\"}" > "$SF/state/claims/app/$k/state.json"
+  rc=0; FAIL_LABEL_ADD=1 "$B/idea-revise.sh" "$k" > "$T/r72.out" 2> "$T/r72.err" || rc=$?
+  ok "the $code_name refusal exits 1 and keeps the claim held when needs-human cannot be added" "[ $rc = 1 ] && grep -q 'could not add needs-human label' '$T/r72.err' && jq -e '.stage == \"idea-design\"' '$SF/state/claims/app/$k/state.json' >/dev/null && jq -e '.result.issue.labels | map(.name) | index(\"needs-human\") == null' '$T/$k' >/dev/null"
+done
+
+echo "--- 17. F2: wrong labels print nothing to revise, change nothing and release the claim"
+f2_cases="ENG-74:spec-ready ENG-75:needs-revision ENG-76:spec-ready,needs-revision,approve-split ENG-77:spec-ready,needs-revision,needs-human ENG-78:spec-ready,needs-revision,approve-project"
+for item in $f2_cases; do
+  k=${item%%:*}; raw=${item#*:}
+  labels_json=$(printf '%s' "$raw" | jq -Rc 'split(",")')
+  mk_ticket "$k" "$labels_json" "$(base_comments)"
+  mkdir -p "$SF/state/claims/app/$k"
+  echo "{\"kind\":\"idea\",\"issue\":\"$k\",\"stage\":\"idea-design\",\"owner\":\"factory-lead\"}" > "$SF/state/claims/app/$k/state.json"
+  if [ "$k" = ENG-74 ]; then echo '{"issue":"ENG-74","round":1}' > "$SF/state/ideas/ENG-74.revision-pending.json"; fi
+  before_labels=$(jq -c '.result.issue.labels' "$T/$k")
+  before_n=$(jq '.result.comments|length' "$T/$k")
+  : > "$T/calls"
+  rc=0; "$B/idea-revise.sh" "$k" > "$T/rf2.out" 2> "$T/rf2.err" || rc=$?
+  ok "F2 labels [$raw] exits 4 with nothing to revise, no comment or label write, and releases the claim" "[ $rc = 4 ] && grep -q 'nothing to revise' '$T/rf2.out' && [ \"\$(jq -c '.result.issue.labels' '$T/$k')\" = '$before_labels' ] && [ \$(jq '.result.comments|length' '$T/$k') = $before_n ] && ! grep -qE 'linear (comment|label)' '$T/calls' && jq -e '.stage == \"done\"' '$SF/state/claims/app/$k/state.json' >/dev/null"
+  if [ "$k" = ENG-74 ]; then
+    ok "F2 cleanup removes an old revision-pending.json when needs-revision is off" "[ ! -e '$SF/state/ideas/ENG-74.revision-pending.json' ]"
+  fi
+done
+
+echo "--- 18. F8: a stale second REVISE sweep after a finished revision changes nothing"
+mk_ticket ENG-79 '["spec-ready","needs-revision"]' "$(base_comments)"
+set_spec_list "[$(issue_entry ENG-79 '["spec-ready","needs-revision"]')]"
+: > "$T/calls"
+# shellcheck disable=SC2034 # used inside the eval'd assertion below
+first=$("$B/idea-list.sh")
+"$B/idea-claim.sh" ENG-79 >/dev/null
+rc=0; "$B/idea-revise.sh" ENG-79 > "$T/r79.out" 2> "$T/r79.err" || rc=$?
+"$B/idea-revise-post.sh" ENG-79 1 "$T/post-spec.md" "$T/post-split.md" "$T/post-changes.md" >/dev/null
+ok "the first REVISE sweep prepares and posts round 1" "[ \"\$first\" = 'REVISE ENG-79' ] && [ $rc = 0 ] && [ \$(jq '[.result.comments[] | select(.body | startswith(\"<!-- factory-idea-revision:v1\"))] | length' '$T/ENG-79') = 1 ]"
+before_labels79=$(jq -c '.result.issue.labels' "$T/ENG-79")
+"$B/idea-claim.sh" ENG-79 >/dev/null
+rc=0; "$B/idea-revise.sh" ENG-79 > "$T/r79b.out" 2> "$T/r79b.err" || rc=$?
+ok "the stale second REVISE sweep prints nothing to revise, posts no revision, adds no needs-human and releases the claim" "[ $rc = 4 ] && grep -q 'nothing to revise' '$T/r79b.out' && [ \"\$(jq -c '.result.issue.labels' '$T/ENG-79')\" = '$before_labels79' ] && jq -e '.result.issue.labels | map(.name) | index(\"needs-human\") == null' '$T/ENG-79' >/dev/null && [ \$(jq '[.result.comments[] | select(.body | startswith(\"<!-- factory-idea-revision:v1\"))] | length' '$T/ENG-79') = 1 ] && jq -e '.stage == \"done\"' '$SF/state/claims/app/ENG-79/state.json' >/dev/null"
+
+echo "--- 19. F3: a valid project file posts plan=ok and approve-project reads the revised plan"
+mk_ticket ENG-80 '["spec-ready","needs-revision"]' "$(base_comments)"
+mkdir -p "$SF/state/claims/app/ENG-80"
+echo '{"kind":"idea","issue":"ENG-80","stage":"idea-design","owner":"factory-lead"}' > "$SF/state/claims/app/ENG-80/state.json"
+"$B/idea-revise.sh" ENG-80 >/dev/null
+"$B/idea-revise-post.sh" ENG-80 1 "$T/post-spec.md" "$T/post-split.md" "$T/post-changes.md" "$plan_file" >/dev/null
+ok "a revision posted with a valid plan carries plan=ok and the plan fence" "jq -r '.result.comments[-1].body' '$T/ENG-80' | grep -q '^<!-- factory-idea-revision:v1 round=1 plan=ok' && jq -r '.result.comments[-1].body' '$T/ENG-80' | grep -q '\"name\":\"New App\"'"
+update "$T/ENG-80" '.result.issue.labels += [{name:"approve-project"}]'
+"$B/idea-project-prepare.sh" ENG-80 >/dev/null
+ok "approve-project reads the revised plan from the newest revision comment" "jq -e '.project.name == \"New App\"' '$SF/tmp/ENG-80-project.json' >/dev/null && jq -e '.plan.project.name == \"New App\"' '$SF/state/ideas/ENG-80.project.json' >/dev/null"
+
+echo "--- 20. F5: owner feedback during a revision is seen and needs-revision stays for the next round"
+owner_obj='{"id":"u-owner","displayName":"Owner","email":"owner@example.com"}'
+id_spec=$(jq -n --argjson u "$owner_obj" '{id:"c-spec",body:"<!-- factory-idea-spec:v1 -->\nOld spec",createdAt:"2026-01-01T00:00:01Z",user:$u}')
+id_split=$(jq -n --argjson u "$owner_obj" '{id:"c-split",body:"<!-- factory-idea-split:v1 -->\n## Proposed split\n- [ ] Old Ticket (size: S) :: old",createdAt:"2026-01-01T00:00:02Z",user:$u}')
+id_a=$(jq -n --argjson u "$owner_obj" '{id:"c-a",body:"Please change Alpha",createdAt:"2026-01-01T00:00:03Z",user:$u}')
+comments_81=$(jq -n --argjson a "$id_spec" --argjson b "$id_split" --argjson c "$id_a" '[$a,$b,$c]')
+mk_ticket ENG-81 '["spec-ready","needs-revision"]' "$comments_81"
+mkdir -p "$SF/state/claims/app/ENG-81"
+echo '{"kind":"idea","issue":"ENG-81","stage":"idea-design","owner":"factory-lead"}' > "$SF/state/claims/app/ENG-81/state.json"
+rc=0; "$B/idea-revise.sh" ENG-81 > "$T/r81.out" 2> "$T/r81.err" || rc=$?
+ok "idea-revise records the last owner comment id in seen" "[ $rc = 0 ] && jq -e '.round == 1 and .seen == \"c-a\"' '$T/r81.out' >/dev/null && grep -qx 'c-a' '$SF/tmp/ENG-81-revision-seen.txt'"
+update "$T/ENG-81" '.result.comments += [{id:"c-b",body:"Also change Beta",createdAt:"2026-01-01T00:00:09Z",user:{id:"u-owner",displayName:"Owner",email:"owner@example.com"}}]'
+rc=0; "$B/idea-revise-post.sh" ENG-81 1 "$T/post-spec.md" "$T/post-split.md" "$T/post-changes.md" > "$T/p81.out" 2> "$T/p81.err" || rc=$?
+# shellcheck disable=SC2034 # used inside the eval'd assertion below
+body81=$(jq -r '.result.comments[-1].body' "$T/ENG-81")
+ok "the revision marker records seen and the comment says a newer owner comment arrived" "[ $rc = 0 ] && grep -q '^<!-- factory-idea-revision:v1 round=1 plan=none seen=c-a -->' <<< \"\$body81\" && grep -q 'new owner comment arrived' <<< \"\$body81\""
+ok "needs-revision stays on, no pending record is left and the claim is released done" "jq -e '.result.issue.labels | map(.name) | (index(\"needs-revision\") != null and index(\"spec-ready\") != null and index(\"needs-human\") == null)' '$T/ENG-81' >/dev/null && [ ! -e '$SF/state/ideas/ENG-81.revision-pending.json' ] && jq -e '.stage == \"done\"' '$SF/state/claims/app/ENG-81/state.json' >/dev/null"
+rc=0; "$B/idea-revise.sh" ENG-81 > "$T/r81b.out" 2> "$T/r81b.err" || rc=$?
+ok "the next round reads the owner comment posted during the previous revision" "[ $rc = 0 ] && jq -e '.round == 2 and .comments == 1 and .seen == \"c-b\"' '$T/r81b.out' >/dev/null && grep -q 'Also change Beta' '$SF/tmp/ENG-81-revision.md'"
+
+echo "--- 21. F6: a truncated or mismatched posted revision adds needs-human with a plain comment"
+for mode in TRUNCATE_REVISION_POST MANGLE_REVISION_POST; do
+  if [ "$mode" = TRUNCATE_REVISION_POST ]; then k=ENG-82; else k=ENG-83; fi
+  mk_ticket "$k" '["spec-ready","needs-revision"]' "$(base_comments)"
+  mkdir -p "$SF/state/claims/app/$k"
+  echo "{\"kind\":\"idea\",\"issue\":\"$k\",\"stage\":\"idea-design\",\"owner\":\"factory-lead\"}" > "$SF/state/claims/app/$k/state.json"
+  "$B/idea-revise.sh" "$k" >/dev/null
+  rc=0; env "$mode=1" "$B/idea-revise-post.sh" "$k" 1 "$T/post-spec.md" "$T/post-split.md" "$T/post-changes.md" > "$T/p6.out" 2> "$T/p6.err" || rc=$?
+  ok "F6 $mode exits 1, adds needs-human with a plain warning comment, keeps needs-revision and releases the claim" "[ $rc = 1 ] && jq -e '.result.issue.labels | map(.name) | (index(\"needs-human\") != null and index(\"needs-revision\") != null)' '$T/$k' >/dev/null && jq -e '.result.comments[-1].body | (startswith(\"<!-- factory-idea-revision:v1\") | not) and contains(\"could not be read back\")' '$T/$k' >/dev/null && [ ! -e '$SF/state/ideas/$k.revision-pending.json' ] && jq -e '.stage == \"done\"' '$SF/state/claims/app/$k/state.json' >/dev/null"
+done
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

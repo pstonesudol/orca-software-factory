@@ -945,6 +945,47 @@ idea_newest_revision() { # JSON
   [ -n "$out" ] || return 1
   printf '%s\n' "$out"
 }
+# Print true when an owner comment that is not factory text comes after the
+# comment with id SEEN_ID in a Linear issue --comments response. Prints false
+# when there is no newer owner comment or the seen comment cannot be found.
+idea_owner_comment_after() { # JSON SEEN_ID
+  printf '%s' "$1" | jq -r --arg seen "$2" '
+    def authorof($c): ($c.user // $c.author // $c.creator // null);
+    def is_factory($b):
+      (($b | contains("<!-- factory-")) or
+       ($b | startswith("Claimed by Software Factory (idea lane)")) or
+       (($b | split("\n") | map(sub("\r$"; "") | sub("^[ \t]+|[ \t]+$"; "")) | map(select(length > 0)) | last // "") == "Authored by AI"));
+    def owner_fields:
+      .result.issue.assignee as $a
+      | if ($a | type) == "object" then
+          {id:(($a.id // "") | tostring), nm:(($a.displayName // $a.name // $a.login // "") | tostring), em:(($a.email // "") | tostring)}
+        elif ($a | type) == "string" then {id:$a, nm:$a, em:$a}
+        else {id:"", nm:"", em:""} end;
+    def is_owner($c; $o):
+      authorof($c) as $a
+      | if $a == null then false
+        elif ($a | type) == "object" then
+          (($a.id? // "") | tostring) as $aid
+          | (($a.displayName? // $a.name? // $a.login? // "") | tostring) as $anm
+          | (($a.email? // "") | tostring) as $aem
+          | if ($o.id | length) > 0 and ($aid | length) > 0 then $aid == $o.id
+            elif ($o.nm | length) > 0 and ($anm | length) > 0 then $anm == $o.nm
+            elif ($o.em | length) > 0 and ($aem | length) > 0 then $aem == $o.em
+            else false end
+        elif ($a | type) == "string" and ($a | length) > 0 then
+          (($o.id | length) > 0 and $a == $o.id) or (($o.nm | length) > 0 and $a == $o.nm) or (($o.em | length) > 0 and $a == $o.em)
+        else false end;
+    owner_fields as $o
+    | if ($o.id + $o.nm + $o.em) == "" then "false"
+      else
+        [.result.comments | to_entries[] | {c:.value, i:.key, ts:((.value.createdAt // "") | tostring)}] as $cs
+        | ([$cs[] | select(((.c.id // "") | tostring) == $seen)] | last) as $sc
+        | if $sc == null then "false"
+          else (any($cs[]; ([.ts, .i] > [$sc.ts, $sc.i]) and is_owner(.c; $o) and (is_factory(.c.body) | not)) | tostring)
+          end
+      end
+  ' 2>/dev/null
+}
 # Print true or false before each issue comment write, including retries after
 # a lost response. An incomplete read must never be treated as a missing comment.
 # A comment with bodyTruncated true only blocks when its returned body, dash
