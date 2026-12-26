@@ -726,6 +726,34 @@ ok "Done ticket: skip line, exit 0, claim unchanged, no label/comment/status/sto
 ok "Done ticket: no worker probe, heartbeat or claim release call" "! grep -qE 'orca orchestration worker-show|orca orchestration worker-stop|orca linear heartbeat' '$STUB_LOG' && jq -e '.stage==\"dev\"' '$F' >/dev/null"
 
 state dev "$OLD" "$OLD" "$OLD"
+jq '.workerProbeFails=1' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+cp "$F" "$T/wd-before.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_LINEAR_STATE=Done "$SFT/bin/watchdog.sh" > "$T/log/wd-finished-probefails" 2>&1; rc=$?
+ok "Done ticket with a stale workerProbeFails leaves the counter unchanged and prints no clear line" "[ $rc = 0 ] && grep -q '^skip ENG-1: ticket is Done, leaving the claim for cleanup/finish$' '$T/log/wd-finished-probefails' && cmp -s '$F' '$T/wd-before.json' && ! grep -q 'WOULD clear' '$T/log/wd-finished-probefails'"
+
+state dev "$OLD" "$OLD" "$OLD"
+jq '.workerProbeFails=1' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+cp "$F" "$T/wd-before.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_LINEAR_STATE=Done "$SFT/bin/watchdog.sh" --dry > "$T/log/wd-finished-probefails-dry" 2>&1; rc=$?
+ok "dry Done ticket with a stale workerProbeFails leaves the claim unchanged and prints no WOULD clear" "[ $rc = 0 ] && grep -q '^skip ENG-1: ticket is Done, leaving the claim for cleanup/finish$' '$T/log/wd-finished-probefails-dry' && ! grep -q 'WOULD clear' '$T/log/wd-finished-probefails-dry' && cmp -s '$F' '$T/wd-before.json'"
+
+state dev "$OLD" "$OLD" "$OLD"
+jq '.workerProbeFails=1' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+cp "$F" "$T/wd-before.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_LINEAR_STATE_MISSING=1 "$SFT/bin/watchdog.sh" > "$T/log/wd-unreadable-probefails" 2>&1; rc=$?
+ok "unreadable state with a stale workerProbeFails leaves the counter unchanged" "[ $rc = 0 ] && grep -q '^skip ENG-1: cannot read Linear issue ENG-1' '$T/log/wd-unreadable-probefails' && cmp -s '$F' '$T/wd-before.json'"
+
+state dev "$OLD" "$OLD" "$OLD"
+jq '.workerProbeFails=1' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+cp "$F" "$T/wd-before.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_LINEAR_STATE_MISSING=1 "$SFT/bin/watchdog.sh" --dry > "$T/log/wd-unreadable-probefails-dry" 2>&1; rc=$?
+ok "dry unreadable state with a stale workerProbeFails prints no WOULD clear and changes nothing" "[ $rc = 0 ] && grep -q '^skip ENG-1: cannot read Linear issue ENG-1' '$T/log/wd-unreadable-probefails-dry' && ! grep -q 'WOULD clear' '$T/log/wd-unreadable-probefails-dry' && cmp -s '$F' '$T/wd-before.json'"
+
+state dev "$OLD" "$OLD" "$OLD"
 cp "$F" "$T/wd-before.json"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_LINEAR_STATE=Canceled "$SFT/bin/watchdog.sh" > "$T/log/wd-finished-canceled" 2>&1; rc=$?

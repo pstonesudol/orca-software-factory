@@ -18,9 +18,10 @@
 # projection.stage.backgroundWait is treated as active even when its last observation is old, so a long background
 # command is not mistaken for silence; the hard cap still releases it. Activity "done" counts as finished only when the
 # dispatch is also completed or failed; otherwise the silence limit applies. An unreadable worker status keeps the
-# claim for one sweep and releases on the next, and a sweep that skips the probe clears the stale retry counter. The
-# hard cap is checked before the fresh push and pending-CI exemptions, so a worker that keeps pushing or waiting on
-# CI cannot hold a slot forever.
+# claim for one sweep and releases on the next, and a sweep that skips the probe clears the stale retry counter except
+# the finished-ticket gate below, which releases only the claim lock and leaves the counter as it was. The hard cap is
+# checked before the fresh push and pending-CI exemptions, so a worker that keeps pushing or waiting on CI cannot
+# hold a slot forever.
 # awaiting-approval, onHold and reviewWaitUntil claims return before this gate, and CI wait limits and permanent CI
 # failures release regardless of the worker, so the DEV-547 guarantees stay intact.
 # A Done or Canceled ticket is left alone: the watchdog prints and logs one skip line and changes nothing, and an
@@ -134,6 +135,11 @@ worker_gate() { # K F STAGE IDLE_AGE DRY
 LOCK_HELD=0
 READ_FAILED=0
 PROBED=0
+unlock_claim_lock_only() { # release the per-ticket lock without probe-counter maintenance
+  [ "$LOCK_HELD" = 1 ] || return 0
+  "$SF/bin/claimctl.sh" unlock "$K"
+  LOCK_HELD=0
+}
 unlock_claim() { # release the per-ticket lock held for the current claim, once
   [ "$LOCK_HELD" = 1 ] || return 0
   # A sweep that never probed the worker breaks the chain of unreadable probes, so the next
@@ -152,8 +158,7 @@ unlock_claim() { # release the per-ticket lock held for the current claim, once
       fi
     fi
   fi
-  "$SF/bin/claimctl.sh" unlock "$K"
-  LOCK_HELD=0
+  unlock_claim_lock_only
 }
 ERRF=$(mktemp "${TMPDIR:-/tmp}/watchdog-err.XXXXXX" 2>/dev/null) || ERRF="$TMP/watchdog-err.$$"
 trap 'rm -f "$ERRF"' EXIT
@@ -193,14 +198,14 @@ for K in $("$SF/bin/claimctl.sh" active all); do
       Done|Canceled)
         echo "skip $K: ticket is $TSTATE, leaving the claim for cleanup/finish"
         [ $DRY = 1 ] || log "$K" watchdog "skip: ticket is $TSTATE, leaving the claim for cleanup/finish"
-        unlock_claim; continue;;
+        unlock_claim_lock_only; continue;;
       ""|null)
         REASON="cannot read Linear issue $K"
         DETAIL=$(head -n 1 "$ERRF" 2>/dev/null | tr -d '\r' | cut -c1-200)
         [ -n "$DETAIL" ] || DETAIL="unreadable state"
         echo "skip $K: $REASON ($DETAIL)"
         [ $DRY = 1 ] || log "$K" watchdog "skip: $REASON ($DETAIL)"
-        unlock_claim; continue;;
+        unlock_claim_lock_only; continue;;
     esac
   fi
   if [ -n "$RWU" ] && [[ "$RWU" =~ ^[0-9]+$ ]]; then
