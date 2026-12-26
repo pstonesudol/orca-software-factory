@@ -116,6 +116,7 @@ Origin: `intake-policy.json` `limits` and the active claim summary.
 | `stageTimeoutMinutes` | integer or null | Policy `limits.stageTimeoutMinutes`, default 45 | both | Policy unreadable |
 | `ciWaitMaxMinutes` | integer or null | Policy `limits.ciWaitMaxMinutes`, default 60 | both | Policy unreadable |
 | `maxAttempts` | integer or null | Policy `limits.maxRemediationAttempts`, default 3 | both | Policy unreadable |
+| `maxClashRounds` | integer or null | Policy `limits.maxClashRounds`, default 10 | both | Policy unreadable |
 
 ### `repositories[]`
 
@@ -159,6 +160,7 @@ Origin: claim `state.json` and the status rules below.
 | `needsOwner` | boolean or null | True when the status starts with `needs-you-` | both | `status` is null |
 | `ownerAction` | string or null | Short phrase telling the owner what to do; when `stage` is `awaiting-approval`, select it by the repository `mergeMode` as described below | both | No owner action applies |
 | `attempts` | integer or null | Recovery attempts from `state.json` `attempts` | both | Field absent or claim state unreadable |
+| `clashRounds` | integer or null | Base branch clash repair rounds from `state.json` `clashRounds`, 0 when absent | both | Claim state unreadable or stored value is not an integer |
 | `skipped` | array of strings or null | Stage names skipped for this claim from `state.json` `skipped` | both | Claim state unreadable |
 
 `ownerAction` uses one of these phrases, or `null`:

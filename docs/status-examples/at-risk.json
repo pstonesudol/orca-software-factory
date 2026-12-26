@@ -1,7 +1,10 @@
 {
   "schemaVersion": 1,
   "generatedAt": "2026-12-21T10:00:00Z",
-  "features": ["ticket-detail", "merge-line"],
+  "features": [
+    "ticket-detail",
+    "merge-line"
+  ],
   "factory": {
     "enabled": true,
     "intakePause": null,
@@ -14,7 +17,8 @@
     "maxHeld": 10,
     "stageTimeoutMinutes": 45,
     "ciWaitMaxMinutes": 60,
-    "maxAttempts": 3
+    "maxAttempts": 3,
+    "maxClashRounds": 10
   },
   "repositories": [
     {
@@ -75,7 +79,8 @@
       "workspace": {
         "name": "ENG-102",
         "branch": "factory/ENG-102"
-      }
+      },
+      "clashRounds": 0
     }
   ],
   "ownerQueue": [],
