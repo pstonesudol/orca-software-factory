@@ -6,7 +6,7 @@
 #                 comments on the PR and the Linear issue, claim stage "awaiting-approval" (exit 5). The owner approves with the PR
 #                 label merge-approved or a PR comment that is exactly /merge. bin/approvals.sh sees the signal and reruns this
 #                 script, which then re-verifies every condition on the latest head, updates the branch, re-tests and merges.
-# Merge queue: one PR at a time under the global merge-queue lock; per-PR lock so only one remediator or merger touches a PR.
+# Merge queue: one PR at a time per repository under its merge-queue lock (state/locks/merge-queue-<slug>); per-PR lock so only one remediator or merger touches a PR.
 # With merge.allowBotMerge false, or the repository's own allowBotMerge false, the onApproval stop still happens but says
 # the PR is ready for the owner to merge by hand (nothing ever merges it).
 # Exit: 0 merged, 2 needs human, 3 PR locked by someone else, 4 conflicts, 5 awaiting approval, 6 GitHub API error (retried next sweep),
@@ -56,9 +56,9 @@ fail() { clear_review_wait; echo "$1"; log "$K" merge "NEEDS HUMAN: $1"; exit ${
 # An API or network error is not a failed merge rule: log it without NEEDS HUMAN, release the locks (EXIT trap) and exit 6. The
 # claim keeps its stage, so approvals.sh (stage awaiting-approval) or recover.sh (stage merging) runs merge.sh again on the next sweep.
 api_error() { clear_review_wait; echo "api error, will retry on next sweep: $1"; log "$K" merge "api error, will retry on next sweep: $1"; exit 6; }
-# Refresh every held lock in each wait round: the claim, merge-queue and PR locks have stale ages for crash recovery, so a
-# long CI wait, the macOS run or an extended merge queue wait must keep renewing since instead of expiring. A stale claim
-# lock would let the watchdog take the claim over and release it at its worker hard cap while this merge is still waiting.
+# Refresh every held lock in each wait round: the claim, this repository's merge-queue-<slug> and PR locks have stale ages
+# for crash recovery, so a long CI wait, the macOS run or an extended merge queue wait must keep renewing since instead of
+# expiring. A stale claim lock would let the watchdog take the claim over and release it at its worker hard cap while this merge is still waiting.
 refresh_locks() {
   "$B/lock.sh" refresh "claim-$PROJECT_SLUG-$K" "$CLAIM_LOCK_OWNER" || api_error "lost lock claim-$PROJECT_SLUG-$K (owner $CLAIM_LOCK_OWNER)"
   "$B/lock.sh" refresh "pr-$PR" "$PR_LOCK_OWNER" || api_error "lost lock pr-$PR (owner $PR_LOCK_OWNER)"
@@ -547,9 +547,9 @@ fi
 "$B/claimctl.sh" set-stage "$K" merge-queue
 # Wait longer than one holder can hold the queue: two wait_ci total budgets (60 minutes each by default), the branch
 # update grace minute, the default 180 minute preMergeStatus wait and the 5 minute unstable merge-state retry add up to
-# about 305 minutes, so the bound is 330 minutes. refresh_locks renews the claim, PR and merge-queue locks in this loop
-# too, so the watchdog cannot take the claim over and release it at its hard cap while the merge still waits for the
-# queue. The merge-queue lock's 90
+# about 305 minutes, so the bound is 330 minutes. refresh_locks renews the claim, PR and merge-queue-<slug> locks in this
+# loop too, so the watchdog cannot take the claim over and release it at its hard cap while the merge still waits for the
+# queue. The merge-queue-<slug> lock's 90
 # minute stale age is only for crash recovery: every wait round refreshes it well within that age, including each
 # 180 minute preMergeStatus wait, so it cannot expire during a live merge.
 MQ_READY_SINCE=$(jq -r '.awaitingSince // .reviewPostedAt // .stageStartedAt // empty' "$(claim_dir "$K")/state.json" 2>/dev/null)
@@ -595,7 +595,7 @@ mq_wake_gap() {
   fi
   return 1
 }
-# take_queue_lock: take the merge-queue lock only when neither a shared or local grace window nor the gap check just
+# take_queue_lock: take this repository's merge-queue lock only when neither a shared or local grace window nor the gap check just
 # before it holds this waiter off, then check once more right after acquisition; a grace window or gap seen after taking
 # it releases our own lock and leaves this waiter waiting. In grace this neither logs a wake nor rewrites or re-arms the
 # marker, so windows cannot chain. Keeps HAVE_Q set while the lock is held. Returns 0 with the lock held, 2 when held
