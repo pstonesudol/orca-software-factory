@@ -6,7 +6,6 @@ K=$1
 refuse() { echo "$K: $1" >&2; exit 1; }
 [[ "$K" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] || refuse "invalid issue key"
 [ "$(policy '.enabled and .ideas.enabled')" = true ] || refuse "idea lane disabled"
-mkdir -p "$SF/state/ideas"
 F="$SF/state/ideas/$K.project.json"; PLAN="$TMP/$K-project.json"
 trap 'rm -f "$PLAN.$$" "$F.$$"' EXIT
 if [ -f "$SF/state/ideas/$K.split.json" ]; then
@@ -14,6 +13,10 @@ if [ -f "$SF/state/ideas/$K.split.json" ]; then
 fi
 J=$(retry orca linear issue "$K" --comments --json) || refuse "cannot read ticket"
 idea_comments_complete "$J" || refuse "cannot read complete idea comments"
+NR=$(policy '.ideas.labels.needsRevision // "needs-revision"')
+LABELS=$(printf '%s' "$J" | jq -r '[.result.issue.labels? // [] | if type=="array" then .[] else (.nodes // [])[] end | if type=="object" then (.name // "") else . end] | join(",")' 2>/dev/null) || refuse "cannot read ticket labels"
+case ",$LABELS," in *",$NR,"*) refuse "has $NR with approve-project; resolve the approval conflict before preparing the project";; esac
+mkdir -p "$SF/state/ideas"
 REV_IDX=""; REV_PLAN=""
 REV_META=$(idea_newest_revision "$J") || REV_META=""
 if [ -n "$REV_META" ]; then
@@ -33,7 +36,7 @@ printf '%s' "$J" | jq -er --arg k "$K" --arg p "$FACTORY_PROJECT" \
   | select(($i.state|if type=="object" then .name else . end)|IN("Done","Canceled","Cancelled","Duplicate")|not)
   | ($i.labels|.nodes? // .|map(.name)) as $labels
   | select(($labels|index($l.specReady // "spec-ready")) and ($labels|index($l.approveProject // "approve-project"))
-      and ($labels|index($l.approveSplit // "approve-split") or index("agent-ready") or index("needs-human")|not))
+      and ($labels|index($l.approveSplit // "approve-split") or index("agent-ready") or index("needs-human") or index($l.needsRevision // "needs-revision")|not))
   | . as $root
   | if $ridx != "" then
       if $rplan == "ok" then

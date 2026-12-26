@@ -3,18 +3,20 @@
 # When the idea has a revised spec, the checklist comes only from the newest revision comment's "### Proposed split" section.
 # Children: team and project of the idea, state ideas.childState (Todo), label plan-approval-required, assigned to the owner, sub-issue of the idea.
 # Never adds agent-ready. Idempotent: state/ideas/KEY.split.json records created children; reruns only create the missing ones.
-# Refuses an incomplete comment read, a truncated newest revision comment, a revision checklist with any invalid line,
-# or existing children created from an older checklist, before writing split.json or creating anything.
+# Refuses needs-revision, an incomplete comment read, a truncated newest revision comment, a revision checklist with any
+# invalid line, or existing children created from an older checklist, before writing split.json or creating anything.
 . "$(dirname "$0")/lib.sh"
 K=$1
 AP=$(policy '.ideas.labels.approveProject // "approve-project"')
 [ ! -f "$SF/state/ideas/$K.project.json" ] || { echo "project already prepared"; exit 1; }
 AS=$(policy '.ideas.labels.approveSplit // "approve-split"'); SR=$(policy '.ideas.labels.specReady // "spec-ready"'); PL=$(policy '.ideas.labels.childPlanLabel // "plan-approval-required"')
+NR=$(policy '.ideas.labels.needsRevision // "needs-revision"')
 CS=$(policy '.ideas.childState // "Todo"'); PROJ="$FACTORY_PROJECT"
 SF_FILE="$SF/state/ideas/$K.split.json"
 J=$(retry orca linear issue "$K" --comments --json) || exit 1
 idea_comments_complete "$J" || { echo "$K: cannot read complete idea comments" >&2; exit 1; }
 LABELS=$(echo "$J" | jq -r '[.result.issue.labels[].name]|join(",")')
+case ",$LABELS," in *",$NR,"*) echo "$K has $NR with an approval label; resolve the conflict before splitting" >&2; exit 1;; esac
 case ",$LABELS," in *",$AP,"*|*",needs-human,"*) echo "resolve approval before splitting"; exit 1;; esac
 case ",$LABELS," in *",$AS,"*) ;; *) echo "$K has no $AS label"; exit 1;; esac
 case ",$LABELS," in *",$SR,"*) ;; *) echo "$K is not $SR"; exit 1;; esac
@@ -33,7 +35,7 @@ if [ -n "$REV_META" ]; then
   [ -n "$CHECKLIST" ] || { echo "$K: newest revision comment (round $REV_ROUND) has no valid checklist line in its ### Proposed split section" >&2; exit 1; }
   while IFS= read -r line; do
     [ -n "$line" ] || continue
-    if ! printf '%s\n' "$line" | grep -qE '^- \[ \] .+ \(size: (XS|S|M|L)\)'; then
+    if ! idea_checklist_line_valid "$line"; then
       echo "$K: newest revision comment (round $REV_ROUND) has an invalid checklist line in its ### Proposed split section (no valid checklist line): $line" >&2
       exit 1
     fi

@@ -986,6 +986,20 @@ idea_owner_comment_after() { # JSON SEEN_ID
       end
   ' 2>/dev/null
 }
+# True when a checklist line has the exact shape "- [ ] Title (size: XS|S|M|L) :: text"
+# with a nonempty title and nonempty text after "::"; text that is only "[ops only]" is invalid.
+idea_checklist_line_valid() { # LINE
+  local line=$1 title text
+  printf '%s\n' "$line" | grep -qE '^- \[ \] .+ \(size: (XS|S|M|L)\) :: .+' || return 1
+  title=$(printf '%s\n' "$line" | sed -E 's/^- \[ \] (.*) \(size: (XS|S|M|L)\) :: .*/\1/')
+  text=$(printf '%s\n' "$line" | sed -nE 's/^- \[ \] .+ \(size: (XS|S|M|L)\) :: (.*)$/\2/p')
+  title=$(printf '%s' "$title" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+  text=$(printf '%s' "$text" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+  [ -n "$title" ] || return 1
+  [ -n "$text" ] || return 1
+  [ "$text" != "[ops only]" ] || return 1
+  return 0
+}
 # Print true or false before each issue comment write, including retries after
 # a lost response. An incomplete read must never be treated as a missing comment.
 # A comment with bodyTruncated true only blocks when its returned body, dash

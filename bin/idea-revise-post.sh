@@ -3,11 +3,13 @@
 # Post one revised spec comment for an idea (marker factory-idea-revision:v1, heading Revised spec (round N), what changed,
 # full spec, checklist and a valid plan in the same shape as idea-post.sh when the plan passes idea-plan-check.sh).
 # Posts once through the issue_comment_present guard; when a different revision comment already exists for this round it
-# posts nothing and still finishes the label and claim steps. Records a pending label removal before removing only
-# needs-revision, never touches spec-ready or approval labels, never edits or deletes an earlier comment, creates nothing,
-# and releases the idea claim when one exists. Reads the posted comment back and adds needs-human with a plain comment when
-# it is truncated or does not match. When an owner comment arrived after the one last read by bin/idea-revise.sh, it keeps
-# needs-revision on for another round and says so in the comment.
+# posts nothing and still finishes the label and claim steps. Rereads the ticket just before posting and again after
+# posting; stops without writes when spec-ready or needs-revision is off or needs-human or agent-ready is on, and turns
+# an approve-split or approve-project label into needs-human with a choose-one comment and keeps needs-revision.
+# Records a pending label removal before removing only needs-revision, never touches spec-ready or approval labels, never
+# edits or deletes an earlier comment, creates nothing, and releases the idea claim when one exists. Reads the posted
+# comment back and adds needs-human with a plain comment when it is truncated or does not match. When an owner comment
+# arrived after the one last read by bin/idea-revise.sh, it keeps needs-revision on and says so in the comment.
 . "$(dirname "$0")/lib.sh"
 set -o pipefail
 K=$1; ROUND=$2; SPEC=$3; SPLIT=$4; CHANGES=$5; PLANC=${6:-}
@@ -21,21 +23,45 @@ CHECKLIST_ANY=$(grep -E '^- \[ \]' "$SPLIT" 2>/dev/null || true)
 BAD_LINE=""
 while IFS= read -r line; do
   [ -n "$line" ] || continue
-  if ! printf '%s\n' "$line" | grep -qE '^- \[ \] .+ \(size: (XS|S|M|L)\)'; then BAD_LINE=$line; break; fi
+  if ! idea_checklist_line_valid "$line"; then BAD_LINE=$line; break; fi
 done <<< "$CHECKLIST_ANY"
 [ -z "$BAD_LINE" ] || { echo "$K: split has an invalid checklist line: $BAD_LINE (- [ ] Title (size: S) :: what is done)" >&2; exit 1; }
 grep -q '^- ' "$CHANGES" 2>/dev/null || { echo "$K: changes file has no - bullet" >&2; exit 1; }
 NR=$(policy '.ideas.labels.needsRevision // "needs-revision"')
+SR=$(policy '.ideas.labels.specReady // "spec-ready"')
+AS=$(policy '.ideas.labels.approveSplit // "approve-split"')
+AP=$(policy '.ideas.labels.approveProject // "approve-project"')
+PENDING="$SF/state/ideas/$K.revision-pending.json"
 PLAN="$TMP/$K-project.json"; [ -z "$PLANC" ] || PLAN=$PLANC
 PLAN_OK=0
 if [ -s "$PLAN" ] && "$SF/bin/idea-plan-check.sh" "$PLAN" >/dev/null 2>&1; then PLAN_OK=1; fi
 SEEN_FILE="$TMP/$K-revision-seen.txt"; SEEN=""
 [ -f "$SEEN_FILE" ] && SEEN=$(head -n 1 "$SEEN_FILE" 2>/dev/null || true)
+refresh_ticket() {
+  FRESH_J=$(retry orca linear issue "$K" --comments --json) || return 1
+  idea_comments_complete "$FRESH_J" || return 1
+  return 0
+}
+label_bits_from() { # JSON
+  printf '%s' "$1" | jq -r --arg sr "$SR" --arg nr "$NR" --arg as "$AS" --arg ap "$AP" '
+    (if (.result.issue.labels | type) == "array" then .result.issue.labels
+     elif ((.result.issue.labels.nodes? // null) | type) == "array" then .result.issue.labels.nodes
+     else [] end)
+    | map(if type == "object" then (.name // "") else . end)
+    | [ (index($sr) != null), (index($nr) != null), (index("needs-human") != null),
+        (index("agent-ready") != null), (index($as) != null), (index($ap) != null) ]
+    | map(if . then "1" else "0" end) | join("")' 2>/dev/null
+}
+release_claim_done() {
+  if [ -f "$(claim_dir "$K")/state.json" ]; then
+    "$SF/bin/claimctl.sh" release "$K" "done" || { echo "$K: cannot release claim" >&2; return 1; }
+  fi
+  return 0
+}
 NEWER=0
 if [ -n "$SEEN" ]; then
-  J=$(retry orca linear issue "$K" --comments --json) || { echo "$K: cannot read complete idea comments; stopping" >&2; exit 1; }
-  idea_comments_complete "$J" || { echo "$K: cannot read complete idea comments; stopping" >&2; exit 1; }
-  AFTER=$(idea_owner_comment_after "$J" "$SEEN")
+  refresh_ticket || { echo "$K: cannot read complete idea comments; stopping" >&2; exit 1; }
+  AFTER=$(idea_owner_comment_after "$FRESH_J" "$SEEN")
   [ -n "$AFTER" ] || { echo "$K: cannot read complete idea comments; stopping" >&2; exit 1; }
   [ "$AFTER" != true ] || NEWER=1
 fi
@@ -68,7 +94,11 @@ MARKER="$MARKER -->"
   fi
   if [ "$NEWER" = 1 ]; then
     echo
-    echo "A new owner comment arrived while this revision was prepared. It was not read in this round, so needs-revision stays on for another round."
+    if [ "$ROUND" -ge "$MAXR" ]; then
+      echo "A new owner comment arrived while this revision was prepared. It was not read in this round, and no further automatic revision runs, so the owner can approve this version or take over the spec."
+    else
+      echo "A new owner comment arrived while this revision was prepared. It was not read in this round, so needs-revision stays on for another round."
+    fi
   fi
   echo
   echo "Authored by AI"
@@ -106,15 +136,13 @@ check_round_comment() {
       elif any(.[]; ((.body | gsub("[\u2013\u2014]";"-")) == $sent) or ((.body | gsub("[\u2013\u2014]";"-")) == ($sent + "\n"))) then "same"
       else "different" end') || status=""
   case "$status" in
-    none|same|different) printf '%s\n' "$status";;
+    none|same|different) STATUS=$status; CHECK_J=$J;;
     *) echo "$K: cannot read complete idea comments; stopping" >&2; exit 1;;
   esac
 }
-readback_ok() {
-  local J found
-  J=$(retry orca linear issue "$K" --comments --json) || return 1
-  idea_comments_complete "$J" || return 1
-  found=$(printf '%s' "$J" | jq -r --argjson r "$ROUND" --arg body "$(cat "$BODY")" '
+readback_ok_from() { # JSON
+  local found
+  found=$(printf '%s' "$1" | jq -r --argjson r "$ROUND" --arg body "$(cat "$BODY")" '
     ($body | gsub("[\u2013\u2014]";"-")) as $sent
     | [.result.comments[] | select(((.body // "") | startswith("<!-- factory-idea-revision:v1 round=\($r) ")))] as $cs
     | (($cs | length) == 1)
@@ -136,34 +164,82 @@ readback_failed() {
     echo "$K: could not add readback warning comment" >&2
     exit 1
   fi
-  if [ -f "$(claim_dir "$K")/state.json" ]; then
-    "$SF/bin/claimctl.sh" release "$K" "done" || { echo "$K: cannot release claim" >&2; exit 1; }
-  fi
   rm -f "$PENDING" "$BODY" "$SEEN_FILE"
+  release_claim_done || exit 1
   log "$K" idea-post "revision round $ROUND readback failed; needs-human added; claim released"
   exit 1
 }
-PENDING="$SF/state/ideas/$K.revision-pending.json"
+stop_silently() { # REASON LOG_SUFFIX
+  rm -f "$PENDING" "$BODY" "$SEEN_FILE"
+  release_claim_done || exit 1
+  log "$K" idea-post "revision round $ROUND stopped without posting: $1"
+  echo "$K: stopped revision without posting: $1"
+  exit 0
+}
+conflict_stop() { # AS_ON AP_ON STAGE
+  local as_on=$1 ap_on=$2 stage=$3 msg
+  rm -f "$PENDING"
+  if ! retry orca linear label add "$K" --label needs-human >/dev/null; then
+    log "$K" idea-post "revision round $ROUND approval conflict ($stage) needs-human label failed"
+    echo "$K: could not add needs-human label" >&2
+    exit 1
+  fi
+  if [ "$as_on" = 1 ] && [ "$ap_on" = 1 ]; then
+    msg="This ticket has $NR with both $AS and $AP. Choose only one of $AS and $AP, then remove needs-human. Authored by AI"
+  elif [ "$as_on" = 1 ]; then
+    msg="This ticket has both $NR and $AS. Choose one: remove $NR to keep the approval, or remove $AS to ask for a revision, then remove needs-human. Authored by AI"
+  else
+    msg="This ticket has both $NR and $AP. Choose one: remove $NR to keep the approval, or remove $AP to ask for a revision, then remove needs-human. Authored by AI"
+  fi
+  if ! retry orca linear comment add "$K" --body "$msg" >/dev/null; then
+    log "$K" idea-post "revision round $ROUND approval conflict ($stage) comment failed"
+    echo "$K: could not add conflict comment" >&2
+    exit 1
+  fi
+  rm -f "$BODY" "$SEEN_FILE"
+  release_claim_done || exit 1
+  log "$K" idea-post "revision round $ROUND approval conflict ($stage); needs-human added; label $NR kept; claim released"
+  echo "$K: approval conflict; needs-human added"
+  exit 0
+}
+check_labels_or_stop() { # BITS STAGE
+  local bits=$1 stage=$2 as_on=0 ap_on=0
+  [ "${#bits}" = 6 ] || { echo "$K: cannot read ticket labels" >&2; exit 1; }
+  if [ "${bits:0:1}" != 1 ] || [ "${bits:1:1}" != 1 ] || [ "${bits:2:1}" = 1 ] || [ "${bits:3:1}" = 1 ]; then
+    stop_silently "$stage blocking labels"
+  fi
+  [ "${bits:4:1}" = 1 ] && as_on=1
+  [ "${bits:5:1}" = 1 ] && ap_on=1
+  if [ "$as_on" = 1 ] || [ "$ap_on" = 1 ]; then conflict_stop "$as_on" "$ap_on" "$stage"; fi
+}
 write_pending() {
   mkdir -p "$SF/state/ideas" || return 1
   jq -n --arg k "$K" --argjson r "$ROUND" --arg t "$(date -u +%FT%TZ)" \
     '{issue:$k,round:$r,postedAt:$t}' > "$PENDING.tmp.$$" && mv "$PENDING.tmp.$$" "$PENDING"
 }
-STATUS=$(check_round_comment) || exit 1
+check_round_comment || exit 1
+check_labels_or_stop "$(label_bits_from "$CHECK_J")" before-post
 case "$STATUS" in
   none) post "$BODY" || exit 1;;
   different)
     echo "$K: revision round $ROUND already exists with a different body; not posting" >&2
     log "$K" idea-post "revision round $ROUND already exists with a different body; not posting";;
 esac
+refresh_ticket || readback_failed
+JPOST=$FRESH_J
 if [ "$STATUS" != different ]; then
-  readback_ok || readback_failed
+  readback_ok_from "$JPOST" || readback_failed
 fi
+if [ -n "$SEEN" ]; then
+  AFTER2=$(idea_owner_comment_after "$JPOST" "$SEEN")
+  [ -n "$AFTER2" ] || { echo "$K: cannot read complete idea comments; stopping" >&2; exit 1; }
+  [ "$AFTER2" != true ] || NEWER=1
+fi
+POST_BITS=$(label_bits_from "$JPOST")
+check_labels_or_stop "$POST_BITS" after-post
 if [ "$NEWER" = 1 ]; then
   rm -f "$PENDING"
-  if [ -f "$(claim_dir "$K")/state.json" ]; then
-    "$SF/bin/claimctl.sh" release "$K" "done" || exit 1
-  fi
+  release_claim_done || exit 1
   rm -f "$BODY" "$SEEN_FILE"
   log "$K" idea-post "revision round $ROUND posted; newer owner comment found; label $NR kept; claim released"
   echo "revised $K round $ROUND (newer owner comment; label $NR kept)"
@@ -173,9 +249,7 @@ write_pending || { echo "$K: cannot record pending revision label removal" >&2; 
 LR_OK=0
 retry orca linear label remove "$K" --label "$NR" >/dev/null && LR_OK=1
 if [ "$LR_OK" = 1 ]; then rm -f "$PENDING"; fi
-if [ -f "$(claim_dir "$K")/state.json" ]; then
-  "$SF/bin/claimctl.sh" release "$K" "done" || exit 1
-fi
+release_claim_done || exit 1
 if [ "$LR_OK" != 1 ]; then
   echo "$K: failed to remove $NR; the next sweep will finish removing it" >&2
   exit 1
