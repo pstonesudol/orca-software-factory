@@ -1823,7 +1823,7 @@ dev592_fresh
 rc=$(GH_TRY_FAST=1 run)
 ok "approved GitHub merge pins the verified head as --match-head-commit" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -qF 'pr merge 5 -R acme/test-app --squash --subject Test (#5) --body Authored by AI --match-head-commit abc123' '$STUB_LOG'"
 dev592_fresh
-rc=$(GH_TRY_FAST=1 STUB_MERGE_RC=1 STUB_MERGE_OUT='Head branch was modified. Review and try the merge again.' STUB_HEAD_MOVE_AFTER=3 STUB_HEAD_MOVED_TO=def456 run)
+rc=$(GH_TRY_FAST=1 STUB_MERGE_RC=1 STUB_MERGE_OUT='Head branch was modified. Review and try the merge again.' STUB_HEAD_MOVE_AFTER=4 STUB_HEAD_MOVED_TO=def456 run)
 ok "a refused merge call after a push (head moved during the merge call) exits 6, logs the reason and never merges" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'NEEDS HUMAN' '$T/out' && grep -q 'api error, will retry on next sweep: squash merge of PR 5 failed (exit 1): Head branch was modified. Review and try the merge again.; PR head moved from abc123 to def456, will re-verify on next sweep' '$T/out' && jq -e '.stage==\"merging\"' '$ST592' >/dev/null"
 ok "the refused merge reason and exit code are logged" "grep -q 'api error, will retry on next sweep: squash merge of PR 5 failed (exit 1): Head branch was modified. Review and try the merge again.; PR head moved from abc123 to def456' '$SF/logs/factory.jsonl' && ! grep -q 'NEEDS HUMAN' '$SF/logs/factory.jsonl'"
 ok "the refused merge call still carried the verified head pin" "grep -qF 'pr merge 5 -R acme/test-app --squash --subject Test (#5) --body Authored by AI --match-head-commit abc123' '$STUB_LOG'"
@@ -1833,17 +1833,17 @@ ok "a refused GitHub merge call on an unchanged head exits 2 as needs human, not
 ok "the refused GitHub merge reason and exit code are logged as needs human" "grep -q 'NEEDS HUMAN: merge did not complete: open.* (merge call exit 1: Protected branch update failed: approvals required.)' '$SF/logs/factory.jsonl' && ! grep -q 'api error' '$SF/logs/factory.jsonl'"
 ok "the refused GitHub merge call still carried the verified head pin" "grep -qF 'pr merge 5 -R acme/test-app --squash --subject Test (#5) --body Authored by AI --match-head-commit abc123' '$STUB_LOG'"
 dev592_fresh
-rc=$(GH_TRY_FAST=1 STUB_MERGE_RC=1 STUB_MERGE_OUT='Head branch was modified. Review and try the merge again.' STUB_HEAD_MOVE_AFTER=3 STUB_HEAD_MOVED_TO='' run)
+rc=$(GH_TRY_FAST=1 STUB_MERGE_RC=1 STUB_MERGE_OUT='Head branch was modified. Review and try the merge again.' STUB_HEAD_MOVE_AFTER=4 STUB_HEAD_MOVED_TO='' run)
 ok "an unreadable head after a refused GitHub merge call exits 6 and never retries a permanent refusal as unchanged" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'could not read the PR head to check whether it moved' '$T/out'"
 dev592_fresh
-rc=$(GH_TRY_FAST=1 STUB_HEAD_MOVE_AFTER=2 STUB_HEAD_MOVED_TO=def456 run)
+rc=$(GH_TRY_FAST=1 STUB_HEAD_MOVE_AFTER=3 STUB_HEAD_MOVED_TO=def456 run)
 ok "a head that moves between verify_common and the final recheck exits 6 and never merges" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'head moved after the last check' '$T/out'"
 ok "the moved head reason is logged" "grep -q 'head moved after the last check (was abc123, now def456)' '$SF/logs/factory.jsonl'"
 dev592_fresh
 rc=$(GH_TRY_FAST=1 STUB_CHECKS_RED_AFTER=3 run)
 ok "CI no longer green at the final recheck exits 6 and never merges" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q 'CI is no longer green on PR 5 before merging' '$T/out'"
 dev592_fresh
-rc=$(GH_TRY_FAST=1 STUB_HEAD_MOVE_AFTER=2 STUB_HEAD_MOVED_TO='' run)
+rc=$(GH_TRY_FAST=1 STUB_HEAD_MOVE_AFTER=3 STUB_HEAD_MOVED_TO='' run)
 ok "an unreadable head at the final recheck exits 6, says the read was empty and never merges" "[ $rc = 6 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q \"could not read PR 5's head before the final check: the answer was empty\" '$T/out' && ! grep -q 'head moved after the last check' '$T/out'"
 dev592_fresh
 rc=$(GH_TRY_FAST=1 STUB_UPDATE_RC=1 STUB_UPDATE_OUT='HTTP 500' run)
@@ -1874,6 +1874,14 @@ ok "(c) a conflict reported before the update exits 4 with no update call and no
 dev593_fresh
 rc=$(GH_TRY_FAST=1 STUB_MERGE_STATE_PR=unknown run)
 ok "(d) unknown at merge time still updates the branch, waits 60 seconds and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && grep -q 'pr update-branch' '$STUB_LOG' && grep -qx 'sleep 60' '$STUB_LOG'"
+
+echo "--- DEV-741: checksGreenHead and checksGreenAt are recorded after the pre-update green CI wait"
+dev593_fresh
+rc=$(GH_TRY_FAST=1 STUB_UPDATE_RC=1 STUB_UPDATE_OUT='HTTP 500' run)
+ok "checksGreenHead and checksGreenAt are recorded before a branch update" "[ $rc = 6 ] && jq -e \".checksGreenHead==\\\"abc123\\\" and (.checksGreenAt | type) == \\\"string\\\" and (.checksGreenAt | length) == 20\" '$ST592' >/dev/null"
+dev593_fresh
+rc=$(GH_TRY_FAST=1 STUB_CHECKS_RED_AFTER=1 run)
+ok "checksGreenHead and checksGreenAt are not written when the pre-update CI wait fails" "[ $rc = 2 ] && ! grep -q 'pr update-branch' '$STUB_LOG' && jq -e \"(has(\\\"checksGreenHead\\\")|not) and (has(\\\"checksGreenAt\\\")|not)\" '$ST592' >/dev/null"
 unset STUB_APPROVED
 
 echo "--- DEV-614: a clean base merge keeps the review and approval in onApproval"

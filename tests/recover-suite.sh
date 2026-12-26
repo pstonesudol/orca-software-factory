@@ -23,6 +23,19 @@ case "$*" in
     printf '%s\n' "${STUB_CHECKS_JSON:-[]}"; exit 0;;
   api\ repos/*activity*)
     printf '%s\n' "${STUB_PUSHED_AT:-}"; exit 0;;
+  "pr view "*"--json labels"*)
+    if [ "${STUB_APPROVED:-0}" = 1 ]; then printf '{"labels":["merge-approved"]}\n'; else printf '{"labels":[]}\n'; fi; exit 0;;
+  "api user "*)
+    echo "${STUB_WHOAMI:-factory-bot}"; exit 0;;
+  "api -H"*"compare/"*)
+    if [ "${STUB_COMPARE_FAIL:-0}" = 1 ]; then echo "stub compare failure" >&2; exit 1; fi
+    case "$*" in
+      *"compare/main...${STUB_GREEN_HEAD:-greenhead}"*) printf '%s\n' "${STUB_OLD_DIFF:-diff --git a b}";;
+      *"compare/main...${STUB_NEW_HEAD:-newhead}"*) printf '%s\n' "${STUB_NEW_DIFF:-diff --git a b}";;
+      *) printf 'diff --git a b\n';;
+    esac; exit 0;;
+  "api repos/"*"/compare/"*"--jq .merge_base_commit.sha"*)
+    echo "${STUB_MERGE_BASE:-mb}"; exit 0;;
   "pr view "*)
     printf '{"state":"%s","headSha":"%s"}\n' "${STUB_PR_STATE:-open}" "${STUB_PR_HEAD:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"; exit 0;;
 esac
@@ -619,5 +632,72 @@ cp "$F" "$T/claim-ci-finished.before"
 STUB_LINEAR_STATE=Done STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$OLD" GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-ci-finished" 2>&1; rc=$?
 ok "a finished ticket past the age bound is skipped as finished" "[ $rc = 0 ] && grep -q 'skip ENG-1: ticket is Done, leaving the claim for cleanup/finish' '$T/log/recover-ci-finished' && [ \$(wc -l < '$SFT/logs/factory.jsonl' | tr -d ' ') = 1 ]"
 ok "a finished ticket keeps its CI wait fields untouched" "cmp -s '$F' '$T/claim-ci-finished.before' && ! grep -q 'orca linear label' '$STUB_LOG' && ! grep -q 'orca linear status set' '$STUB_LOG' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+echo "--- DEV-741: merge stage recovery counts a proven base clash round separately from real attempts"
+# Replace merge.sh with a stub that only records its start so the increment assertions do not race the real merge.
+cp "$SFT/bin/merge.sh" "$T/merge.real"
+cat > "$SFT/bin/merge.sh" <<'EOS'
+#!/bin/bash
+echo "merge-stub $*" >> "$STUB_LOG"
+exit 0
+EOS
+chmod +x "$SFT/bin/merge.sh"
+merge_claim() { # ATTEMPTS CLASH [EXTRA_JQ]
+  rm -rf "$SFT/state/claims/test-app/ENG-1"
+  "$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+  "$SFT/bin/claimctl.sh" set-stage ENG-1 merging
+  F="$SFT/state/claims/test-app/ENG-1/state.json"
+  jq --argjson a "$1" --argjson c "$2" '.attempts=$a | .clashRounds=$c | .prNumber=5 |
+    .awaitingSince="2026-01-01T00:00:00Z" | .awaitingHead="greenhead" | .checksGreenHead="greenhead" |
+    .checksGreenAt="2026-01-01T00:00:00Z"'"${3:+ | }${3:-}" "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+  "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
+}
+RECOVER_ENV=(
+  STUB_APPROVED=1 STUB_PR_HEAD=newhead STUB_GREEN_HEAD=greenhead STUB_NEW_HEAD=newhead
+  'STUB_OLD_DIFF=diff --git a b' 'STUB_NEW_DIFF=diff --git a b'
+  'STUB_CHECKS_JSON=[{"name":"build","state":"fail"},{"name":"test","state":"pass"}]'
+  GH_TRY_FAST=1
+)
+run_recover_env() {
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  env "${RECOVER_ENV[@]}" "$@" "$SFT/bin/recover.sh" > "$T/log/recover-741" 2>&1; rc=$?
+}
+
+merge_claim 3 0
+run_recover_env
+ok "a proven base clash at three used attempts restarts merge with no release" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && ! grep -q 'released ENG-1' '$T/log/recover-741'"
+ok "the proven base clash round increments clashRounds and leaves attempts unchanged" "jq -e '.attempts==3 and .clashRounds==1 and .stage==\"merging\"' '$F' >/dev/null"
+ok "a proven base clash does not add a needs-human label or recovery comment" "! grep -q 'orca linear label add' '$STUB_LOG' && ! grep -q 'orca linear comment add' '$STUB_LOG'"
+
+merge_claim 0 0 '.checksGreenHead=null | del(.checksGreenHead)'
+run_recover_env
+ok "without a recorded checksGreenHead the merge rerun counts a real attempt" "[ $rc = 0 ] && jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null"
+
+merge_claim 0 0
+run_recover_env 'STUB_NEW_DIFF=diff --git a c'
+ok "when the pull request own change moved the merge rerun counts a real attempt" "[ $rc = 0 ] && jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null"
+
+merge_claim 0 0
+run_recover_env STUB_COMPARE_FAIL=1
+ok "when the base-only compare is unreadable the merge rerun counts a real attempt" "[ $rc = 0 ] && jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null"
+
+# A dead stage worker restart still counts an attempt, never a clash round.
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 dev
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq '.attempts=0 | .clashRounds=0 | .awaitingHead="greenhead" | .checksGreenHead="greenhead" | .prNumber=5' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+: > "$STUB_LOG"
+env "${RECOVER_ENV[@]}" "$SFT/bin/recover.sh" > "$T/log/recover-741-dev" 2>&1; rc=$?
+ok "a dead stage worker restart still counts a real attempt and not a clash round" "[ $rc = 0 ] && grep -q 'resumed ENG-1 at dev' '$T/log/recover-741-dev' && jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null"
+
+# The clash limit releases with needs-human and the reason names limits.maxClashRounds.
+merge_claim 0 10
+run_recover_env
+ok "at the clash limit recover releases the claim with needs-human and names limits.maxClashRounds" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-741' && jq -e '.stage==\"released\" and ((.factoryReleaseReason // \"\") | contains(\"limits.maxClashRounds\"))' '$F' >/dev/null"
+ok "the clash limit release posts one needs-human label and comment naming limits.maxClashRounds" "[ \$(grep -c 'orca linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'orca linear comment add ENG-1.*limits.maxClashRounds' '$STUB_LOG'"
+ok "the clash limit release starts no merge and adds no attempt" "! grep -q 'merge-stub' '$STUB_LOG' && jq -e '.attempts==0 and .clashRounds==10' '$F' >/dev/null"
+
+cp "$T/merge.real" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

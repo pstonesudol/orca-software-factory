@@ -229,6 +229,7 @@ ok "exits 0" "[ $rc = 0 ]"
 ok "the swap call carries both labels in one call" "grep -q -- 'pr edit 5 -R acme/test-app --add-label awaiting-merge-approval --remove-label merge-approved' '$STUB_LOG'"
 ok "merge-approved is gone and awaiting-merge-approval is present" "! grep -qx merge-approved '$STUB_LABELS_FILE' && grep -qx awaiting-merge-approval '$STUB_LABELS_FILE'"
 ok "a fix worker is started for the stale-approval blocker" "grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'stale factory review or owner approval' '$SFT/logs/factory.jsonl'"
+ok "the voided approval round counts as a real-problem attempt and leaves clashRounds at 0" "jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null"
 
 echo "--- 6: two open pull requests on the same branch, and a repeat visit to the same pull request, start no second worker"
 claim released 0
@@ -1427,5 +1428,118 @@ ok "fix start exit 6: releases the pr-5 lock" "! '$SFT/bin/lock.sh' show pr-5 >/
 ok "fix start exit 6: charges no attempt" "jq -e '.attempts==0' '$F' >/dev/null"
 ok "fix start exit 6: parks the released claim at stage fix with onHold true and keeps the release reason" "jq -e '.stage==\"fix\" and .onHold==true and .factoryReleaseReason==\"stage review made no progress\"' '$F' >/dev/null"
 ok "fix start exit 6: reports the review round limit and logs no failure" "grep -q 'review round limit reached for PR 5' '$SFT/logs/factory.jsonl' && ! grep -qi 'failed' '$T/log/out' && ! grep -qi 'failed' '$SFT/logs/factory.jsonl'"
+
+echo "--- 52: DEV-741 clash-only rounds use limits.maxClashRounds and leave real-problem attempts unchanged"
+cp "$SFT/intake-policy.json" "$T/pol.before-741"
+jq '.limits.maxRemediationAttempts=3 | .limits.maxClashRounds=10' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+
+# AC 1 and AC 2, and AC 6 on a claim without the new field.
+claim released 3
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "three used attempts plus a conflict-only blocker starts one fix worker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ]"
+ok "the conflict-only round asks no owner question" "! grep -q 'linear comment add' '$STUB_LOG' && ! grep -q 'linear label add' '$STUB_LOG'"
+ok "the conflict-only round leaves attempts at 3 and writes clashRounds 1" "jq -e '.attempts==3 and .clashRounds==1 and .stage==\"fix\"' '$F' >/dev/null"
+ok "the start log names the clash round kind and limits.maxClashRounds" "grep -q 'fix worker started for PR 5: blocker a conflict with the base branch, round 1 of 10, clash round, limit limits.maxClashRounds' '$SFT/logs/factory.jsonl'"
+ok "the conflict-only round does not add a journaled attempt" "! find '$SFT/state/claims/test-app/ENG-1/pending-updates' -name '*.json' 2>/dev/null | grep -q ."
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+# Dry run also names the clash kind and limit.
+claim released 3
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run_dry)
+ok "the dry run names the clash round kind and limits.maxClashRounds" "[ $rc = 0 ] && grep -q 'round 1 of 10, clash round, limit limits.maxClashRounds' '$T/log/out'"
+
+# AC 3: three used attempts plus a real blocker still asks the owner once and starts no worker.
+claim released 3
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "three used attempts plus an unresolved review thread asks the owner once and starts no worker" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && [ \$(grep -c 'linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ]"
+claim released 3
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot run)
+ok "three used attempts plus a changes-requested review asks the owner once and starts no worker" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && jq -e '.ownerAskedAt != null and .attempts==3' '$F' >/dev/null"
+
+# AC 4: a mixed round is a real-problem round.
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "a conflict together with an unresolved review thread starts one worker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ]"
+ok "the mixed round increments attempts only and leaves clashRounds at 0" "jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+# AC 5: the clash limit asks the owner once, names the limit and starts no worker.
+claim released 1
+jq '.clashRounds=10' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "reaching the clash limit starts no worker and asks once" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && [ \$(grep -c 'linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && jq -e '.ownerAskedAt != null' '$F' >/dev/null"
+ok "the clash owner comment names limits.maxClashRounds and the used count" "grep -q 'limits.maxClashRounds (10 of 10 base branch repair rounds used)' '$STUB_LOG' && grep -q 'linear comment add ENG-1.*limits.maxClashRounds (10 of 10 base branch repair rounds used)' '$STUB_LOG'"
+ok "the clash owner log line names limits.maxClashRounds and the used count" "grep -q 'left with the owner: limits.maxClashRounds (10 of 10 base branch repair rounds used)' '$SFT/logs/factory.jsonl'"
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "a second sweep at the clash limit asks no second question" "[ $rc = 0 ] && ! grep -q 'linear comment add ENG-1' '$STUB_LOG' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+claim released 1
+jq '.clashRounds=10' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run_dry)
+ok "the dry run would ask the owner naming limits.maxClashRounds" "[ $rc = 0 ] && grep -q 'WOULD ask the owner for ENG-1: limits.maxClashRounds (10 of 10 base branch repair rounds used)' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+# Wording guard for the real-problem limit question.
+claim released 3
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "the attempts limit question names limits.maxRemediationAttempts and the used count" "grep -q 'limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG' && grep -q 'linear comment add ENG-1.*limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG' && grep -q 'left with the owner: limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$SFT/logs/factory.jsonl'"
+
+# Clash journal rescued after a busy claim lock.
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+cp "$SFT/bin/run.sh" "$T/run.sh.real"
+cat > "$SFT/bin/run.sh" <<'EOS'
+#!/bin/bash
+. "$(dirname "$0")/lib.sh"
+"$SF/bin/claimctl.sh" lock "$1" || exit $?
+orca orchestration worker-start --worktree test --agent opencode --model test --spec-file /dev/null --for exit --timeout-ms 1 --json >/dev/null 2>&1
+exit 0
+EOS
+chmod +x "$SFT/bin/run.sh"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+"$SFT/bin/lock.sh" release "claim-test-app-ENG-1"
+ok "a busy claim lock journals clashRoundsDelta without touching attempts" "[ $rc = 0 ] && grep -rq '\"clashRoundsDelta\":1' '$SFT/state/claims/test-app/ENG-1/pending-updates' && jq -e '(.attempts // 0)==0 and (.clashRounds // 0)==0' '$F' >/dev/null"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "the next sweep folds the journaled clash round into clashRounds" "[ $rc = 0 ] && jq -e '.clashRounds==1 and (.attempts // 0)==0' '$F' >/dev/null"
+ok "the reconciled clash journal is cleared" "! find '$SFT/state/claims/test-app/ENG-1/pending-updates' -name '*.json' 2>/dev/null | grep -q ."
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+# Hand back resets both counters.
+claim released 3
+jq '.clashRounds=4 | .ownerAskedAt="2020-01-01T00:00:00Z" | .ownerAskBlocker="a conflict with the base branch" | .ownerAskLabelPending=false | .ownerAskCommentPending=false | .factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "an owner hand back resets both attempts and clashRounds to 0" "[ $rc = 0 ] && jq -e '.attempts==0 and .clashRounds==0 and (has(\"ownerAskedAt\")|not)' '$F' >/dev/null"
+
+# Custom policy value and fallback for a bad value.
+jq '.limits.maxClashRounds=5' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+claim released 0
+jq '.clashRounds=5' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "a custom limits.maxClashRounds=5 is honoured at its limit" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'limits.maxClashRounds (5 of 5 base branch repair rounds used)' '$STUB_LOG'"
+jq '.limits.maxClashRounds="many"' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+claim released 0
+jq '.clashRounds=9' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "a bad limits.maxClashRounds value falls back to 10 and still allows round 10" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.clashRounds==10 and (.attempts // 0)==0' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+claim released 0
+jq '.clashRounds=10' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "a bad limits.maxClashRounds value reaches the default clash limit at 10" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'limits.maxClashRounds (10 of 10 base branch repair rounds used)' '$STUB_LOG'"
+cp "$T/pol.before-741" "$SFT/intake-policy.json"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
