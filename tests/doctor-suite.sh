@@ -10,7 +10,7 @@ export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/s
 SFT="$HOME/.orca/software-factory"; pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
 git init -q -b main "$T/co" && git -C "$T/co" remote add origin https://github.com/acme/test-app.git
-LABELS='agent-ready needs-human plan-approval-required aspirational security idea spec-ready approve-split approve-project merge-approval-required auto-merge-ok install-approved install-approval-required'
+LABELS='agent-ready needs-human plan-approval-required aspirational security idea spec-ready needs-revision approve-split approve-project merge-approval-required auto-merge-ok install-approved install-approval-required'
 cat > "$T/stub/gh" <<'EOF'
 #!/bin/bash
 echo "gh $*" >> "$STUB_LOG"
@@ -314,6 +314,7 @@ POL_LABELS=$(jq -r '[
   .ideas.labels.approveSplit,
   .ideas.labels.approveProject,
   .ideas.labels.childPlanLabel,
+  .ideas.labels.needsRevision,
   .watch.label
 ] | map(select(type == "string" and length > 0)) | unique[]' "$D/policy/intake-policy.example.json")
 README_LABELS=$(awk '/^## Labels$/{f=1;next} f&&/^## /{exit} f' "$D/README.md" | sed -nE 's/^\| `([^`]+)` \|.*/\1/p')

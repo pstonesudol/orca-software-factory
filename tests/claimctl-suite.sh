@@ -101,6 +101,12 @@ ok "set-field keeps true as a boolean" "jq -e '(.flag|type)==\"boolean\" and .fl
 ok "set-field stores null as null" "jq -e '.note==null and (has(\"note\"))' '$(state ENG-1)' >/dev/null"
 "$SFT/bin/claimctl.sh" set-field ENG-1 sha 0123
 ok "set-field keeps a leading-zero digit string as a string" "jq -e '(.sha|type)==\"string\" and .sha==\"0123\"' '$(state ENG-1)' >/dev/null"
+"$SFT/bin/claimctl.sh" set-field ENG-1 updatedAt "2026-01-02T03:04:05Z"
+"$SFT/bin/claimctl.sh" set-field ENG-1 reviewRoute worker-fallback
+ok "set-field reviewRoute on a changed value records reviewRouteAt and leaves updatedAt untouched" "jq -e '.reviewRoute==\"worker-fallback\" and (.reviewRouteAt|type)==\"string\" and (.reviewRouteAt|test(\"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$\")) and .updatedAt==\"2026-01-02T03:04:05Z\"' '$(state ENG-1)' >/dev/null"
+"$SFT/bin/claimctl.sh" set-field ENG-1 reviewRouteAt "2000-01-01T00:00:00Z"
+"$SFT/bin/claimctl.sh" set-field ENG-1 reviewRoute worker-fallback
+ok "set-field reviewRoute with the same value writes no new reviewRouteAt" "jq -e '.reviewRouteAt==\"2000-01-01T00:00:00Z\"' '$(state ENG-1)' >/dev/null"
 
 # 4. claim re-claims a released claim in place, keeping history.
 "$SFT/bin/claimctl.sh" claim ENG-2 || exit 1
@@ -613,5 +619,33 @@ ok "claim with a corrupt journal exits 1" "[ $rc = 1 ] && grep -q 'failed to cle
 ok "a failed claim leaves the released stage and state unchanged" "cmp -s '$(state ENG-56)' '$T/eng56.before' && jq -e '.stage==\"released\" and .attempts==2' '$(state ENG-56)' >/dev/null"
 ok "a failed claim keeps the earlier valid journal data untouched" "grep -q 'keepMe' '$PD/a-valid.json' && grep -q 'factoryLabelRemovalTicketPending' '$PD/a-valid.json'"
 ok "a failed claim releases its claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-56' ]"
+
+# 18. DEV-617: A failed claim must keep an update journaled by another process while the claim was running.
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-57 || exit 1
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-field ENG-57 attempts 2
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-57 released
+PD="$SFT/state/claims/test-app/ENG-57/pending-updates"
+mkdir -p "$PD"
+printf '%s\n' '{"set":{"factoryLabelRemovalTicketPending":true,"keepMe":"yes"}}' > "$PD/a-valid.json"
+printf '%s\n' '{not valid json' > "$PD/z-corrupt.json"
+cp "$PD/a-valid.json" "$T/eng57-valid.before"
+cp "$(state ENG-57)" "$T/eng57.before"
+cat > "$T/stub/cp" <<'EOF'
+#!/bin/bash
+/bin/cp "$@" || exit $?
+if [ -n "${STUB_CONCURRENT_JOURNAL:-}" ]; then
+  for a in "$@"; do dest=$a; done
+  parent=$(dirname "$dest")
+  printf '%s\n' '{"attemptsDelta":1,"set":{"keepMeConcurrent":"yes"}}' > "$parent/pending-updates/update-concurrent.json"
+fi
+exit 0
+EOF
+chmod +x "$T/stub/cp"
+rc=0; env FACTORY_PROJECT="Test App" STUB_CONCURRENT_JOURNAL=1 "$SFT/bin/claimctl.sh" claim ENG-57 > "$T/log/claim-concurrent" 2>&1 || rc=$?
+ok "claim with a corrupt journal and a concurrent journal write exits 1" "[ $rc = 1 ] && grep -q 'failed to clear journaled factory ticket label removal' '$T/log/claim-concurrent'"
+ok "a failed claim keeps the concurrently journaled update file and its content" "[ -f '$PD/update-concurrent.json' ] && jq -e '.attemptsDelta==1 and .set.keepMeConcurrent==\"yes\"' '$PD/update-concurrent.json' >/dev/null"
+ok "a failed claim restores the earlier valid journal file to its pre-clear content" "cmp -s '$PD/a-valid.json' '$T/eng57-valid.before'"
+ok "a failed claim leaves the released stage and state unchanged" "cmp -s '$(state ENG-57)' '$T/eng57.before' && jq -e '.stage==\"released\" and .attempts==2' '$(state ENG-57)' >/dev/null"
+ok "a failed claim releases its claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-57' ]"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

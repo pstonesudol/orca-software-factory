@@ -56,10 +56,13 @@ run_at() { # DIR OUT HOME KIND CMD...
 }
 check_folders() { # LABEL HOME KIND CMD...
   local label="$1" home="$2" kind="$3"; shift 3
-  local base_rc base_out="$T/cwd-base" i=0 bad=0 dir rc
+  local base_rc base_out="$T/cwd-base" i=0 bad=0 dir rc outarg="" prev="" a
+  for a in "$@"; do [ "$prev" = "--out" ] && outarg="$a"; prev="$a"; done
+  [ -z "$outarg" ] || rm -f "$outarg"
   base_rc=$(run_at "$T" "$base_out" "$home" "$kind" "$@")
   for dir in / "$T/scratch" "$T/tpl"; do
     i=$((i+1))
+    [ -z "$outarg" ] || rm -f "$outarg"
     rc=$(run_at "$dir" "$T/cwd-$i" "$home" "$kind" "$@")
     if [ "$rc" != "$base_rc" ] || ! cmp -s "$base_out" "$T/cwd-$i"; then bad=1; fi
   done
@@ -98,6 +101,13 @@ run_as "$H1" app "$WRAP" doctor --offline --sf "$SFT1" </dev/null > "$T/d-doctor
 run_as "$H1" app "$T/tpl/setup/doctor.sh" --offline --sf "$SFT1" </dev/null > "$T/d-doctor-direct.out" 2>&1; drc=$?
 ok "doctor --offline --sf DIR exits with doctor's own code and prints RESULT" "[ $wrc = $drc ] && grep -q '^RESULT: ' '$T/d-doctor-wrap.out'"
 ok "doctor matches setup/doctor.sh output and exit code" "[ $wrc = $drc ] && cmp -s '$T/d-doctor-wrap.out' '$T/d-doctor-direct.out'"
+rm -f "$T/d-report.md"
+run_as "$H1" app "$WRAP" report --sf "$SFT1" --out "$T/d-report.md" </dev/null > "$T/d-report-wrap.out" 2>&1; wrc=$?
+cp "$T/d-report.md" "$T/d-report-wrap.md" 2>/dev/null || true
+rm -f "$T/d-report.md"
+run_as "$H1" app "$T/tpl/setup/report.sh" --sf "$SFT1" --out "$T/d-report.md" </dev/null > "$T/d-report-direct.out" 2>&1; drc=$?
+ok "report --sf DIR --out FILE exits with report's own code and prints a path" "[ $wrc = 0 ] && [ $wrc = $drc ] && grep -q '^$T/d-report.md\$' '$T/d-report-wrap.out'"
+ok "report matches setup/report.sh output, exit code and file" "[ $wrc = $drc ] && cmp -s '$T/d-report-wrap.out' '$T/d-report-direct.out' && cmp -s '$T/d-report-wrap.md' '$T/d-report.md'"
 
 echo "--- options and exit codes pass through"
 run_as "$H1" app "$WRAP" install </dev/null > "$T/e-exists.out" 2>&1; rc=$?
@@ -127,6 +137,7 @@ check_folders "add-repo --dry-run" "$H1" other add-repo --dry-run
 check_folders "upgrade --dry-run" "$H1" app upgrade --dry-run
 check_folders "update --dry-run" "$H1" app update --dry-run
 check_folders "doctor --offline" "$H1" app doctor --offline --sf "$SFT1"
+check_folders "report" "$H1" app report --sf "$SFT1" --out "$T/cwd-report.md"
 
 echo "--- symbolic links and PATH"
 mkdir -p "$T/links" "$T/h-sym1"
@@ -248,7 +259,7 @@ ok "version still prints its own version and reports jq missing for the install"
 echo "--- help"
 run_as "$H1" app "$WRAP" help </dev/null > "$T/help.out" 2>&1; rc=$?
 ok "help exits 0" "[ $rc = 0 ]"
-for c in install add-repo upgrade update doctor version help; do
+for c in install add-repo upgrade update doctor report version help; do
   ok "help lists $c" "grep -qE '(^| )$c( |$)' '$T/help.out'"
 done
 run_as "$H1" app "$WRAP" </dev/null > "$T/help-none.out" 2>&1; rc=$?

@@ -192,9 +192,11 @@
       "specReady": "spec-ready",
       "approveSplit": "approve-split",
       "approveProject": "approve-project",
-      "childPlanLabel": "plan-approval-required"
+      "childPlanLabel": "plan-approval-required",
+      "needsRevision": "needs-revision"
     },
     "maxPerSweep": 2,
+    "maxRevisions": 3,
     "childState": "Todo",
     "models": {
       "design": [
