@@ -7,9 +7,9 @@
 # PR (the PR URL appears in the Linear issue's attachments). The approved head SHA is recorded under
 # state/install-approvals/<TICKET>.json and a different head is refused.
 # Safety gate: holds the atomic state/locks/install lock for the whole install and refuses while any implementation or
-# idea claim is active, or while any merge-queue-<slug> (or legacy merge-queue), e2e or per-PR lock is held. Also re-checks claims and locks
+# idea claim is active, or while any merge-queue-<slug> (or legacy merge-queue), e2e, settings or per-PR lock is held. Also re-checks claims and locks
 # immediately before setup/init.sh upgrade. claimctl.sh claim, the intake sweep and new pr-<N>, merge-queue, merge-queue-<slug>, e2e,
-# start-<slug>-<KEY> or capacity lock acquisitions refuse while the install lock is held, and an acquire re-checks
+# settings, start-<slug>-<KEY> or capacity lock acquisitions refuse while the install lock is held, and an acquire re-checks
 # the install lock after creating its directory so it yields if an install started in between.
 # Approval gate: the Linear ticket must carry install-approved and must not carry install-approval-required.
 # The fix may change only files the installer owns (template files that install into the live factory and ofs/ docs).
@@ -95,7 +95,7 @@ else
 fi
 trap cleanup EXIT
 
-# ---- 1. Safety gate: no active claim, no merge, e2e or per-PR lock ----
+# ---- 1. Safety gate: no active claim, no merge, e2e, settings or per-PR lock ----
 # lock_show_on_disk NAME [MAX_AGE_MIN]: ask the target lock.sh about the on-disk lock directory NAME
 # itself, with no project selected. Sets LOCK_SHOW_OWNER. Returns 0 when held or the state cannot be
 # read, and 1 only when lock.sh reports the documented not-held exit 1.
@@ -135,8 +135,15 @@ safety_problem() {
       echo "lock e2e is held by ${LOCK_SHOW_OWNER:-unknown}"
       return 0
     fi
+    if lock_show_on_disk settings 5; then
+      echo "lock settings is held by ${LOCK_SHOW_OWNER:-unknown}"
+      return 0
+    fi
   elif [ -d "$TARGET/state/locks/e2e" ]; then
     echo "lock e2e is held"
+    return 0
+  elif [ -d "$TARGET/state/locks/settings" ]; then
+    echo "lock settings is held"
     return 0
   fi
   shopt -s nullglob
