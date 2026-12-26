@@ -222,7 +222,9 @@ case "$CMD" in
     else . end
     )
     | (if .reviewRounds.stop == true and (.reviewRounds.ownerQuestionAt // "") == $now and .onHold != true
-       then .onHold = true | .updatedAt = $now else . end)
+       then .onHold = true | .updatedAt = $now
+            | del(.overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue)
+       else . end)
   ' "$F" > "$F.tmp.$$" || { rm -f "$F.tmp.$$"; exit 1; }
   mv "$F.tmp.$$" "$F" || exit 1
   CHANGES=$(jq -r '[.reviewRounds.rounds[] | select(.verdict=="CHANGES_REQUESTED")] | length' "$F")
@@ -340,6 +342,7 @@ case "$CMD" in
   jq --arg n "$(date -u +%FT%TZ)" '
     if (.reviewRounds|type)=="object" then
       .reviewRounds.stop=false | .reviewRounds.ownerQuestionAt=null |
+      del(.waitingForPr, .waitingForIssue) |
       (if .onHold == true then .onHold=false | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt) else . end)
     else . end' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F" || { rm -f "$F.tmp.$$"; exit 1; }
   log "$K" review "review rounds resumed after owner answer"

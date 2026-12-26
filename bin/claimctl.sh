@@ -234,7 +234,8 @@ case $cmd in
  set-field)
   F="$(claim_dir "$K")/state.json"
   # Clearing onHold resumes a parked claim: refresh its progress at the same time so the
-  # watchdog and recover.sh do not treat the parked time as stale progress. Setting onHold
+  # watchdog and recover.sh do not treat the parked time as stale progress, and delete any recorded
+  # wait fields so the resumed claim is not still reported as waiting on other work. Setting onHold
   # true starts a fresh hold: clear any stale overlapPr, overlapIssue, blockerIssue, waitingForPr
   # or waitingForIssue left from an earlier hold cycle first, so a genuine owner-decision hold is
   # never misread as an overlap, blocker or recorded wait by hold_kind. The caller sets its own
@@ -247,8 +248,11 @@ case $cmd in
         elif test("^(0|-?[1-9][0-9]{0,14})$") then tonumber
         else . end) as $nv
     | (if $k == "reviewRoute" and .[$k] != $nv then .reviewRouteAt = $n else . end)
-    | (if $k == "onHold" and $v == "false" and .[$k] == true
-       then .stageStartedAt = $n | .updatedAt = $n | del(.heartbeatAt)
+    | (if $k == "onHold" and $v == "false"
+       then del(.waitingForPr, .waitingForIssue)
+            | (if .[$k] == true
+               then .stageStartedAt = $n | .updatedAt = $n | del(.heartbeatAt)
+               else . end)
        elif $k == "onHold" and $v == "true"
        then del(.overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue)
        else . end)
