@@ -2,9 +2,9 @@
 # status.sh --json [--remote] [--sf DIR]
 # Read-only status output for the factory's own files, local Orca and, with --remote, Linear and the forge,
 # following docs/STATUS-JSON.md.
-# Reads intake-policy.json, snapshot/manifest.json, claim state.json files, the tail of
-# logs/factory.jsonl, local Orca workspace directories and read-only Orca automation and worker
-# listings. With --remote it also reads Linear titles and labels and GitHub pull request state and
+# Reads intake-policy.json, state/intake-pause.json, snapshot/manifest.json, claim state.json files,
+# the tail of logs/factory.jsonl, local Orca workspace directories and read-only Orca automation and
+# worker listings. With --remote it also reads Linear titles and labels and GitHub pull request state and
 # checks through the read-only forge layer. It never writes factory files, never calls git, and
 # removes its temporary scratch directory on exit.
 set -uo pipefail
@@ -60,12 +60,21 @@ fi
 NOW=$(date -u +%FT%TZ)
 NOW_EPOCH=$(date -u +%s)
 POLICY_FILE="$SF/intake-policy.json"
+PAUSE_FILE="$SF/state/intake-pause.json"
 MANIFEST_FILE="$SF/snapshot/manifest.json"
 LOG_FILE="$SF/logs/factory.jsonl"
 
 policy_json="null"
 if [ -f "$POLICY_FILE" ] && jq -e 'type == "object" and (.repositories | type) == "object"' "$POLICY_FILE" >/dev/null 2>&1; then
   policy_json=$(jq -c . "$POLICY_FILE" 2>/dev/null) || policy_json="null"
+fi
+
+intake_pause_json="null"
+if [ -f "$PAUSE_FILE" ] && [ -r "$PAUSE_FILE" ]; then
+  intake_pause_json=$(jq -c . "$PAUSE_FILE" 2>/dev/null) || intake_pause_json="null"
+  case "$intake_pause_json" in
+    ""|*$'\n'*) intake_pause_json="null";;
+  esac
 fi
 
 template_commit=""
@@ -820,7 +829,9 @@ jq -n \
   --argjson handover_grace "$HANDOVER_GRACE_SECONDS" \
   --argjson handover_slack "$HANDOVER_CLOCK_SLACK_SECONDS" \
   --argjson policy "$policy_json" \
+  --argjson intake_pause "$intake_pause_json" \
   --arg template_commit "$template_commit" \
+  --arg home "$HOME" \
   --slurpfile claims_in <(printf '%s' "$claims_ndjson") \
   --slurpfile workers_in <(printf '%s' "$worker_ndjson") \
   --slurpfile workspaces_in <(printf '%s' "$workspace_ndjson") \
@@ -849,6 +860,9 @@ def nonempty_str: if (type == "string") and length > 0 then . else null end;
 def key_str: if (type == "string") and test(KEY_RE) then . else null end;
 def slug_str: if (type == "string") and length <= 64 and test(SLUG) then . else null end;
 def model_str: if (type == "string") and length <= 128 and (contains("..") | not) and (contains("/Users/") | not) and test(MODEL_RE) then . else null end;
+def strip_paths($home):
+  gsub("/Users/\\S+"; "")
+  | (if ($home | length) > 0 then split($home) | join("") else . end);
 def iso_of: if . == null then null else (try todateiso8601 catch null) end;
 def ms_iso: if (type == "number") and . >= 0 then (try ((. / 1000) | floor | todateiso8601) catch null) else null end;
 
@@ -920,6 +934,23 @@ def claim_out:
    timeoutAt, blockedBy, review, pr, worker, workspace};
 
 ($policy != null) as $pok
+| ($intake_pause |
+    if type != "object" then null
+    elif ((.owner | type) != "string") or ((.expiresAt | type) != "string") then null
+    else
+      (.expiresAt | ts | epoch_of) as $exp
+      | if $exp != null and $exp > $now_epoch then
+          {
+            owner: (.owner | gsub("[[:cntrl:]]+"; " ") | strip_paths($home) | .[0:200]),
+            reason: (if (.reason | type) == "string"
+                     then (.reason | gsub("[[:cntrl:]]+"; " ") | strip_paths($home) | .[0:200]) as $r
+                       | if ($r | length) == 0 then null else $r end
+                     else null end),
+            setAt: (.setAt | ts),
+            expiresAt: (.expiresAt | ts)
+          }
+        else null end
+    end) as $intake_pause_out
 | ($policy // {}) as $p
 | ($p.limits | if type == "object" then . else {} end) as $l
 | ($p.merge | if type == "object" then . else {} end) as $merge
@@ -1195,6 +1226,7 @@ def claim_out:
     generatedAt: $now,
     factory: {
       enabled: (if $pok and ($p.enabled | type) == "boolean" then $p.enabled else null end),
+      intakePause: $intake_pause_out,
       templateCommit: (if $template_commit == "" then null else $template_commit end)
     },
     limits: (if $pok then
