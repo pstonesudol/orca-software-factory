@@ -527,6 +527,46 @@ add_stale_dispatch() { # KEY DISPATCH
     '(((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end) + [$d]) | unique) as $ids
      | .staleDispatchIds = $ids | del(.staleDispatchId)' "$F" > "$F.tmp.$$" 2>/dev/null && mv "$F.tmp.$$" "$F"
 }
+# apply_fix_start_update KEY: apply, once, the attempts and review bookkeeping a confirmed fix start
+# would have recorded (attempts+1, and the stale-review and changes-requested fields), read from the
+# claim's fixStartPending field. bin/remediate.sh writes that field before calling bin/run.sh for a
+# fix worker, so the same bookkeeping can be applied here too when recover.sh, remediate.sh,
+# watchdog.sh or run.sh later adopts a live fix-stage worker found for a startInProgress mark instead
+# of bin/remediate.sh's own confirmed-start path; either way an adopted start ends with the same claim
+# as a normal one. A no-op (returns 0) when there is nothing pending. Deletes the field once applied,
+# so it is never applied twice. The caller must already hold the per-ticket claim lock. Never exits.
+apply_fix_start_update() { # KEY
+  local key=$1 f
+  f="$(claim_dir "$key")/state.json"
+  [ -f "$f" ] || return 0
+  jq -e '(.fixStartPending | type) == "object"' "$f" >/dev/null 2>&1 || return 0
+  jq '
+    .fixStartPending as $p
+    | .attempts = ((.attempts // 0) + ($p.attemptsDelta // 1))
+    | (if ($p.staleReviewPending // false) == true
+       then .staleReviewPending = true
+          | .pendingStaleReviewHead = ($p.pendingStaleReviewHead // null)
+          | .pendingStaleReviewPr = ($p.pendingStaleReviewPr // null)
+       else .staleReviewPending = false end)
+    | del(.factoryReleaseReason)
+    | (if (($p.pendingChangesRequested // "") != "")
+       then .pendingChangesRequested = $p.pendingChangesRequested
+          | .pendingChangesRequestedHead = ($p.pendingChangesRequestedHead // null)
+          | .pendingChangesRequestedPr = ($p.pendingChangesRequestedPr // null)
+       else . end)
+    | del(.fixStartPending)
+  ' "$f" > "$f.tmp.$$" 2>/dev/null && mv "$f.tmp.$$" "$f"
+}
+# clear_fix_start_update KEY: drop a pending fixStartPending without applying it, for a fix start
+# that clearly failed, was never found live, or is handed off with no worker started. The caller
+# must already hold the per-ticket claim lock. Never exits.
+clear_fix_start_update() { # KEY
+  local key=$1 f
+  f="$(claim_dir "$key")/state.json"
+  [ -f "$f" ] || return 0
+  jq -e 'has("fixStartPending")' "$f" >/dev/null 2>&1 || return 0
+  jq 'del(.fixStartPending)' "$f" > "$f.tmp.$$" 2>/dev/null && mv "$f.tmp.$$" "$f"
+}
 # Probe a worker for the watchdog gate. One worker-show --json --full call sets:
 #   WORKER_STATUS          live, exited, unknown, or gone when DISPATCH is empty
 #   WORKER_ACTIVITY        the reported activity word, or unknown

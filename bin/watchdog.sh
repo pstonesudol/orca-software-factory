@@ -56,6 +56,7 @@ worker_gate() { # K F STAGE IDLE_AGE DRY
       if [ "$DRY" = 1 ]; then
         echo "WOULD adopt $K: live dispatch $D for stage $MARK_STAGE start in progress"
       else
+        apply_fix_start_update "$K"
         "$SF/bin/claimctl.sh" set-stage "$K" "$MARK_STAGE" "$D" >/dev/null 2>&1 || true
         log "$K" watchdog "adopted live dispatch $D for stage $MARK_STAGE start in progress"
         echo "adopted $K: live dispatch $D for stage $MARK_STAGE start in progress"

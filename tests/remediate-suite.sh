@@ -1481,6 +1481,10 @@ cat > "$T/recstub/orca" <<'EOS'
 echo "recorca $*" >> "$STUB_LOG"
 case "$1 $2" in
   "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Fix the thing that needs fixing","labels":[],"state":{"name":"In Progress"}}}}';;
+  "orchestration worker-list")
+    if [ -n "${STUB_WORKER_LIST:-}" ]; then printf '%s\n' "$STUB_WORKER_LIST"; exit 0; fi
+    if [ "${STUB_WORKER_LIST_RAW+set}" = set ]; then printf '%s\n' "$STUB_WORKER_LIST_RAW"; exit 0; fi
+    printf '{"ok":true,"result":{"workers":[],"scope":{"source":"all"},"nextCursor":null}}\n';;
 esac
 exit 0
 EOS
@@ -1542,7 +1546,7 @@ rem_sweep1_signal TERM fix
 ok "adopt setup: sweep 1 keeps the claim at stage fix with mark kept, no dispatch and pr-5 lock released" "jq -e '.stage==\"fix\" and .attempts==0 and .startInProgress.stage==\"fix\" and .startInProgress.worktree==\"$WT\" and (has(\"dispatchId\")|not) and (has(\"releasedAt\")|not)' '$F' >/dev/null && ! '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1"
 rc=$(STUB_UNRESOLVED_THREADS=1 ORCA_AGENT_SESSION_ID=bound-chat STUB_WORKER_LIST="$(rem_list "[$(rem_row "repo-id::${WT}" live disp-adopt-1)]")" run)
 ok "adopt sweep 2: exits 0, no second worker-start, pr-5 lock not held" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && ! '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1"
-ok "adopt sweep 2: records the dispatch at fix, clears the mark, charges no attempt and logs no worker_start event" "jq -e '.stage==\"fix\" and .dispatchId==\"disp-adopt-1\" and .attempts==0 and (has(\"startInProgress\")|not)' '$F' >/dev/null && ! grep -q '\"event\":\"worker_start\"' '$SFT/logs/factory.jsonl'"
+ok "adopt sweep 2: records the dispatch at fix, clears the mark, applies the pending bookkeeping as one attempt and logs no worker_start event" "jq -e '.stage==\"fix\" and .dispatchId==\"disp-adopt-1\" and .attempts==1 and .staleReviewPending==false and (has(\"startInProgress\")|not) and (has(\"fixStartPending\")|not)' '$F' >/dev/null && ! grep -q '\"event\":\"worker_start\"' '$SFT/logs/factory.jsonl'"
 ok "adopt sweep 2: the adopt line is printed and logged once" "[ \$(grep -c '^skip ENG-1 PR 5: adopted dispatch disp-adopt-1 for stage fix start in progress; no second worker started' '$T/log/out') = 1 ] && [ \$(grep -c 'adopted dispatch disp-adopt-1 for stage fix start in progress at PR 5; no second worker started' '$SFT/logs/factory.jsonl') = 1 ]"
 ok "adopt sweep 2: worker-list did not see ORCA_AGENT_SESSION_ID" "grep -qx 'worker-list-env unset' '$STUB_LOG' && ! grep -q 'worker-list-env bound-chat' '$STUB_LOG'"
 
@@ -1559,12 +1563,60 @@ rc=$(STUB_UNRESOLVED_THREADS=1 STUB_WORKER_LIST_RAW='not json' run)
 ok "unreadable sweep 2: no worker-start, claim unchanged, mark kept, pr-5 lock released" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && cmp -s '$F' '$T/rem-fix-unreadable.before' && jq -e '.stage==\"fix\" and .attempts==0 and .startInProgress.worktree==\"$WT\" and (has(\"dispatchId\")|not)' '$F' >/dev/null && ! '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1"
 ok "unreadable sweep 2: no worker_start event and one skip line printed and logged" "! grep -q '\"event\":\"worker_start\"' '$SFT/logs/factory.jsonl' && [ \$(grep -c '^skip ENG-1 PR 5: start in progress and Orca could not be read; starting nothing$' '$T/log/out') = 1 ] && [ \$(grep -c 'start in progress for PR 5 and Orca could not be read; starting nothing' '$SFT/logs/factory.jsonl') = 1 ]"
 
+echo "--- DEV-658 (finding 2): a killed fix start with a changes-requested review ends with the same claim, adopted, as a normal start"
+rem_sweep1_signal_cr() { # SIGNAL [STAGE]
+  local sig=$1 stage=${2:-fix}
+  claim "$stage" 0
+  rm -f "$STUB_LINEAR_LABELS_FILE"
+  prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+  cp "$SFT/bin/run.sh" "$T/run.sh.real"
+  cat > "$SFT/bin/run.sh" <<EOS
+#!/bin/bash
+. "\$(dirname "\$0")/lib.sh"
+W=\$(worktree_of "\$1")
+"\$SF/bin/claimctl.sh" set-json "\$1" startInProgress "\$(jq -nc --arg s "\$2" --arg w "\$W" --arg at "\$(date -u +%FT%TZ)" --arg by "run-\$1-\$\$" '{stage:\$s,worktree:\$w,at:\$at,by:\$by}')"
+orca orchestration worker-start --worktree "path:\$W" --spec-file /dev/null --for exit --timeout-ms 1800000 --json >/dev/null
+kill -$sig \$\$
+EOS
+  chmod +x "$SFT/bin/run.sh"
+  STUB_UNRESOLVED_THREADS=0 STUB_HEAD_SHA=aaa111 STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot run >/dev/null
+  cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+}
+CR_TOKEN=$(jq -cn '{login:"alice",state:"CHANGES_REQUESTED",at:"2026-01-01T00:00:00Z",id:""}' | shasum -a 256 | cut -c1-16)
+
+# Baseline: a normal (not killed) fix start for the same review, to compare the adopted paths against.
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_HEAD_SHA=aaa111 STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot run)
+ok "baseline: a normal fix start charges one attempt and records the pending review and head" "[ $rc = 0 ] && jq -e --arg t \"$CR_TOKEN\" '.attempts==1 and .staleReviewPending==false and .pendingChangesRequested==\$t and .pendingChangesRequestedHead==\"aaa111\" and .pendingChangesRequestedPr==\"5\"' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+# Adopted by bin/remediate.sh's own next sweep.
+rem_sweep1_signal_cr TERM fix
+ok "cr adopt setup: sweep 1 keeps the claim at fix with a fix mark, no dispatch, attempts unchanged" "jq -e '.stage==\"fix\" and .attempts==0 and .startInProgress.stage==\"fix\" and (has(\"dispatchId\")|not)' '$F' >/dev/null"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_HEAD_SHA=aaa111 STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot STUB_WORKER_LIST="$(rem_list "[$(rem_row "repo-id::${WT}" live disp-cr-remediate)]")" run)
+ok "cr adopted by bin/remediate.sh: ends with the same claim as the normal start, no second worker" "[ $rc = 0 ] && jq -e --arg t \"$CR_TOKEN\" '.stage==\"fix\" and .dispatchId==\"disp-cr-remediate\" and .attempts==1 and .staleReviewPending==false and .pendingChangesRequested==\$t and .pendingChangesRequestedHead==\"aaa111\" and .pendingChangesRequestedPr==\"5\" and (has(\"startInProgress\")|not) and (has(\"fixStartPending\")|not)' '$F' >/dev/null && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_HEAD_SHA=bbb222 STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot run)
+ok "once the pull request head moves the next sweep reconciles the review as handled and starts no second fix worker" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e --arg t \"$CR_TOKEN\" '(.handledChangesRequested // \"\") == \$t and (.pendingChangesRequested // null) == null and (.pendingChangesRequestedHead // null) == null and .stage==\"fix\"' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+# The same killed start, this time adopted by the real bin/recover.sh (claim already at stage fix,
+# so recover.sh's own merge-stage probe is the one that finds it, not bin/remediate.sh).
+rem_sweep1_signal_cr TERM fix
+NOW=$(date -u +%FT%TZ)
+jq --arg n "$NOW" '.stageStartedAt=$n | .updatedAt=$n | .startedAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+# shellcheck disable=SC2034 # REC_OUT is read by the eval'd ok() assertions below
+REC_OUT=$(PATH="$T/recstub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin" STUB_WORKER_LIST="$(rem_list "[$(rem_row "repo-id::${WT}" live disp-cr-recover)]")" GH_TRY_FAST=1 "$SFT/bin/recover.sh" 2>&1)
+ok "cr adopted by bin/recover.sh: adopts under fix and starts no worker" "printf '%s\n' \"\$REC_OUT\" | grep -q 'adopted dispatch disp-cr-recover for stage fix' && ! printf '%s\n' \"\$REC_OUT\" | grep -q '^orca orchestration worker-start '"
+ok "cr adopted by bin/recover.sh: ends with the same claim as the normal start" "jq -e --arg t \"$CR_TOKEN\" '.stage==\"fix\" and .dispatchId==\"disp-cr-recover\" and .attempts==1 and .staleReviewPending==false and .pendingChangesRequested==\$t and .pendingChangesRequestedHead==\"aaa111\" and .pendingChangesRequestedPr==\"5\" and (has(\"startInProgress\")|not) and (has(\"fixStartPending\")|not)' '$F' >/dev/null"
+
 echo "--- DEV-658: a mark stage that differs from the claim stage is adopted under the mark's stage"
 for mstage in review ci-wait; do
   rem_sweep1_signal TERM "$mstage"
   ok "$mstage mismatch setup: sweep 1 keeps the claim at $mstage with a fix mark, no dispatch" "jq -e --arg s \"$mstage\" '.stage==\$s and .attempts==0 and .startInProgress.stage==\"fix\" and .startInProgress.worktree==\"$WT\" and (has(\"dispatchId\")|not)' '$F' >/dev/null"
   rc=$(STUB_UNRESOLVED_THREADS=1 STUB_WORKER_LIST="$(rem_list "[$(rem_row "repo-id::${WT}" live "disp-mismatch-$mstage")]")" run)
-  ok "$mstage mismatch live sweep 2: adopts under stage fix, not $mstage, charges no attempt and starts nothing" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and .dispatchId==\"disp-mismatch-$mstage\" and .attempts==0 and (has(\"startInProgress\")|not)' '$F' >/dev/null && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+  ok "$mstage mismatch live sweep 2: adopts under stage fix, not $mstage, applies the pending bookkeeping as one attempt and starts nothing" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and .dispatchId==\"disp-mismatch-$mstage\" and .attempts==1 and (has(\"startInProgress\")|not) and (has(\"fixStartPending\")|not)' '$F' >/dev/null && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
   ok "$mstage mismatch live sweep 2: the adopt line names stage fix" "grep -q \"adopted dispatch disp-mismatch-$mstage for stage fix start in progress\" '$T/log/out'"
   "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
@@ -1574,11 +1626,35 @@ for mstage in review ci-wait; do
   "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 done
 
+echo "--- DEV-658 (F1): a claim at review with a fix mark is probed by the real recover.sh before bin/remediate.sh"
+rem_sweep1_signal TERM review
+NOW=$(date -u +%FT%TZ)
+jq --arg n "$NOW" '.stageStartedAt=$n | .updatedAt=$n | .startedAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+reset_env
+# shellcheck disable=SC2034 # REC_OUT is read by the eval'd ok() assertions below
+REC_OUT=$(PATH="$T/recstub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin" STUB_WORKER_LIST="$(rem_list '[]')" GH_TRY_FAST=1 "$SFT/bin/recover.sh" 2>&1)
+ok "F1 none: recover.sh starts no worker and hands the claim to bin/remediate.sh at stage fix" "printf '%s\n' \"\$REC_OUT\" | grep -q 'bin/remediate.sh decides the next step' && ! printf '%s\n' \"\$REC_OUT\" | grep -q '^orca orchestration worker-start '"
+ok "F1 none: recover.sh moves the claim to stage fix, clears the mark, charges no attempt" "jq -e '.stage==\"fix\" and .attempts==0 and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_WORKER_LIST="$(rem_list '[]')" run)
+ok "F1 none: bin/remediate.sh then starts exactly one fix worker with the blocker file" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && [ -f '$SFT/tmp/ENG-1-fix.md' ] && grep -q 'blocked by' '$SFT/tmp/ENG-1-fix.md'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+rem_sweep1_signal TERM review
+NOW=$(date -u +%FT%TZ)
+jq --arg n "$NOW" '.stageStartedAt=$n | .updatedAt=$n | .startedAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+reset_env
+# shellcheck disable=SC2034 # REC_OUT is read by the eval'd ok() assertions below
+REC_OUT=$(PATH="$T/recstub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin" STUB_WORKER_LIST="$(rem_list "[$(rem_row "repo-id::${WT}" live disp-f1-live)]")" GH_TRY_FAST=1 "$SFT/bin/recover.sh" 2>&1)
+ok "F1 live: recover.sh adopts the dispatch under stage fix and starts no worker" "printf '%s\n' \"\$REC_OUT\" | grep -q 'adopted dispatch disp-f1-live for stage fix' && ! printf '%s\n' \"\$REC_OUT\" | grep -q '^orca orchestration worker-start '"
+ok "F1 live: the claim ends at stage fix with the adopted dispatch" "jq -e '.stage==\"fix\" and .dispatchId==\"disp-f1-live\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_WORKER_LIVE=1 run)
+ok "F1 live: bin/remediate.sh then starts nothing (the worker is already live)" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+
 echo "--- DEV-658: a previously released claim is not restored on the adopt and unreadable paths"
 rem_sweep1_signal TERM released "stage review made no progress"
 ok "released setup: sweep 1 keeps the claim at fix with its release reason and mark, no dispatch" "jq -e '.stage==\"fix\" and .attempts==0 and .factoryReleaseReason==\"stage review made no progress\" and .startInProgress.worktree==\"$WT\" and (has(\"dispatchId\")|not) and (has(\"releasedAt\")|not)' '$F' >/dev/null"
 rc=$(STUB_UNRESOLVED_THREADS=1 STUB_WORKER_LIST="$(rem_list "[$(rem_row "repo-id::${WT}" live disp-adopt-rel)]")" run)
-ok "released previous adopt: stays at fix with the adopted dispatch, mark cleared, not restored to released, no worker_start" "jq -e '.stage==\"fix\" and .dispatchId==\"disp-adopt-rel\" and .attempts==0 and (has(\"releasedAt\")|not) and (has(\"startInProgress\")|not)' '$F' >/dev/null && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && ! grep -q '\"event\":\"worker_start\"' '$SFT/logs/factory.jsonl' && ! '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1"
+ok "released previous adopt: stays at fix with the adopted dispatch, mark cleared, applies the pending bookkeeping as one attempt, not restored to released, no worker_start" "jq -e '.stage==\"fix\" and .dispatchId==\"disp-adopt-rel\" and .attempts==1 and (has(\"releasedAt\")|not) and (has(\"startInProgress\")|not) and (has(\"fixStartPending\")|not) and (has(\"factoryReleaseReason\")|not)' '$F' >/dev/null && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && ! grep -q '\"event\":\"worker_start\"' '$SFT/logs/factory.jsonl' && ! '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1"
 
 rem_sweep1_signal KILL released "stage review made no progress"
 rc=$(STUB_UNRESOLVED_THREADS=1 STUB_WORKER_LIST_RAW='not json' run)

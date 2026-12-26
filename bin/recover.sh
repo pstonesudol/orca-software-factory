@@ -77,6 +77,10 @@ relaunch_worker() { # KEY STAGE ATTEMPTS (claim lock held; released before run.s
         echo "WOULD adopt $K at $SF_START_PROBE_STAGE: live dispatch $SF_START_PROBE_DISPATCH found for a start in progress"
         return 0
       fi
+      # A fix start carries bookkeeping (attempts, stale-review and changes-requested fields)
+      # bin/remediate.sh stored before calling bin/run.sh; apply it before recording the dispatch
+      # so an adopted start ends with the same claim as a normal one. A no-op for any other stage.
+      apply_fix_start_update "$K"
       if "$SF/bin/claimctl.sh" set-stage "$K" "$SF_START_PROBE_STAGE" "$SF_START_PROBE_DISPATCH"; then
         log "$K" recover "adopted dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE start in progress; no second worker started"
         echo "skip $K: adopted dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE start in progress; no second worker started"
@@ -94,11 +98,32 @@ relaunch_worker() { # KEY STAGE ATTEMPTS (claim lock held; released before run.s
       echo "skip $K: start in progress at stage $STAGE and Orca could not be read; starting nothing"
       return 0;;
     none)
+      if [ "$SF_START_PROBE_MARK" = 1 ] && [ "$SF_START_PROBE_STAGE" = fix ]; then
+        # Stage fix is owned by bin/remediate.sh (the blocker file, the pr-<N> lock and the review
+        # records it keeps), never by this function's own relaunch: a start killed with no trace
+        # just hands the claim to bin/remediate.sh instead of starting bin/run.sh fix itself.
+        if [ $DRY = 1 ]; then
+          echo "WOULD clear $K: stage fix start in progress found no worker; bin/remediate.sh decides the next step"
+          return 0
+        fi
+        clear_fix_start_update "$K"
+        if "$SF/bin/claimctl.sh" set-stage "$K" fix; then
+          log "$K" recover "stage fix start in progress found no worker; cleared the mark and left the claim at stage fix for bin/remediate.sh to decide the next step"
+          echo "skip $K: stage fix start in progress found no worker; bin/remediate.sh decides the next step"
+        else
+          log "$K" recover "could not move $K to stage fix after a stage fix start in progress found no worker"
+          echo "skip $K: could not move $K to stage fix after a stage fix start in progress found no worker"
+        fi
+        return 0
+      fi
       if [ "$SF_START_PROBE_MARK" = 1 ]; then
         # The worker is gone with no trace: relaunch the stage the mark names (what the killed
         # start was actually for), not the claim's own, possibly older, stage field.
         STAGE=$SF_START_PROBE_STAGE
-        [ $DRY = 0 ] && "$SF/bin/claimctl.sh" set-field "$K" startInProgress null
+        if [ $DRY = 0 ]; then
+          "$SF/bin/claimctl.sh" set-field "$K" startInProgress null
+          clear_fix_start_update "$K"
+        fi
       fi;;
   esac
   # The claim itself is already counted as active, so allow the relaunch at the cap but never above it.
@@ -354,6 +379,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
      case "$SF_START_PROBE" in
        live)
          if [ $DRY = 1 ]; then echo "WOULD adopt $K at $SF_START_PROBE_STAGE: live dispatch $SF_START_PROBE_DISPATCH found for a start in progress"; unlock_claim; continue; fi
+         apply_fix_start_update "$K"
          if "$SF/bin/claimctl.sh" set-stage "$K" "$SF_START_PROBE_STAGE" "$SF_START_PROBE_DISPATCH"; then
            log "$K" recover "adopted dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE start in progress; no second worker started"
            echo "skip $K: adopted dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE start in progress; no second worker started"
@@ -370,6 +396,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
        none)
          if [ "$SF_START_PROBE_MARK" = 1 ] && [ $DRY = 0 ]; then
            "$SF/bin/claimctl.sh" set-field "$K" startInProgress null
+           clear_fix_start_update "$K"
          fi;;
      esac
      PRJ="$MPRJ"

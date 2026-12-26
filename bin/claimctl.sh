@@ -128,7 +128,7 @@ case $cmd in
                | (if ($stale | length) > 0 then .staleDispatchIds = $stale else del(.staleDispatchIds) end)
                | del(.staleDispatchId, .dispatchStage)
                | .kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
-               | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .skipped, .skipReasons, .factoryReleaseReason, .factoryLabelRemovalTicketPending, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .startInProgress)
+               | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .skipped, .skipReasons, .factoryReleaseReason, .factoryLabelRemovalTicketPending, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .startInProgress, .fixStartPending)
                | (if $reset==1 then .attempts=0 else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
               [ -z "$JOURNAL_BACKUP" ] || rm -rf "$JOURNAL_BACKUP"
               [ "$RESET" = 1 ] && rm -rf "$D/pending-updates"
@@ -191,7 +191,7 @@ case $cmd in
   jq --arg s "$3" --arg r "${4:-}" --arg n "$(date -u +%FT%TZ)" --arg sd "$STOPPED_D" '
     .stage=$s | .updatedAt=$n | .releasedAt=$n
     | (if $r != "" then .factoryReleaseReason=$r else del(.factoryReleaseReason) end)
-    | del(.onHold, .overlapPr, .overlapIssue, .blockerIssue, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .startInProgress)
+    | del(.onHold, .overlapPr, .overlapIssue, .blockerIssue, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .startInProgress, .fixStartPending)
     | (if $sd!="" then .stoppedDispatchId=$sd else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  active|held) # active|held [impl|idea|all] [--summary]: default impl claims (these use the concurrency slots)
   filter=impl; summary=0

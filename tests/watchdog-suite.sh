@@ -741,6 +741,18 @@ STUB_WORKER_LIST="$(mark_list "[$(mark_row live disp-adopt-active)]")" STUB_WORK
 ok "marked recently active worker: dispatch adopted and claim kept active" "jq -e '.stage==\"dev\" and .dispatchId==\"disp-adopt-active\" and (has(\"startInProgress\")|not)' '$F' >/dev/null && '$C' active all | grep -qx ENG-1"
 ok "marked recently active worker: no stop, no needs-human, reason names the dispatch" "! grep -q 'worker-stop' '$STUB_LOG' && ! grep -q 'needs-human' '$STUB_LOG' && grep -q 'ok ENG-1: stage dev idle [0-9]*m but worker disp-adopt-active is live and active [0-9]*m ago, not released' '$T/log/watchdog-mark-active' && grep -q 'adopted live dispatch disp-adopt-active' '$SFT/logs/factory.jsonl'"
 
+mark_claim_mismatch() { # CLAIM_STAGE MARK_STAGE TIMESTAMP
+  state "$1" "$3" "$3" "$3"
+  "$C" set-json ENG-1 startInProgress "$(jq -nc --arg s "$2" --arg w "$WT" --arg at "2026-12-25T17:00:00Z" --arg by "run-ENG-1-1" '{stage:$s,worktree:$w,at:$at,by:$by}')"
+  jq --arg t "$3" '.updatedAt=$t' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+}
+mark_claim_mismatch dev qa "$OLD"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(mark_list "[$(mark_row live disp-adopt-mismatch)]")" STUB_WORKER_JSON=$(worker_json live working "$OBS2") \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-mark-mismatch" 2>&1
+ok "marked claim with a mismatched mark stage: adopts under the mark's stage qa, not the claim's own dev" "jq -e '.stage==\"qa\" and .dispatchId==\"disp-adopt-mismatch\" and (has(\"startInProgress\")|not)' '$F' >/dev/null && '$C' active all | grep -qx ENG-1"
+ok "marked claim with a mismatched mark stage: no stop, no needs-human, reason names the dispatch and the mark's stage" "! grep -q 'worker-stop' '$STUB_LOG' && ! grep -q 'needs-human' '$STUB_LOG' && grep -q 'adopted live dispatch disp-adopt-mismatch for stage qa start in progress' '$SFT/logs/factory.jsonl'"
+
 for variant in fail raw; do
   mark_claim dev "$OLD"
   : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
