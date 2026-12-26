@@ -1937,4 +1937,6 @@ ok "DEV-614 e2e: hand-resolved merge head still voids approval, exit 5, no merge
 ok "DEV-614 e2e: hand-resolved merge head logs approval voided (patch id differs)" "grep -q 'approval voided: PR diff changed (patch id differs)' '$SF/logs/factory.jsonl' && grep -q 'reason: patch id differs' '$STUB_LOG' && ! grep -q 'approval kept: clean merge' '$SF/logs/factory.jsonl'"
 unset STUB_APPROVED
 
+ok "merge.sh sources the shared bin/merge-verify.sh with verify_common and review_comment_ok" "grep -q 'merge-verify.sh' '$D/bin/merge.sh' && grep -q 'verify_common()' '$D/bin/merge-verify.sh' && grep -q 'review_comment_ok()' '$D/bin/merge-verify.sh'"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

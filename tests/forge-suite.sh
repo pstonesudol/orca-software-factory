@@ -87,6 +87,35 @@ case "$*" in
   "api repos/acme/repo/branches/main --jq .commit.sha")
     [ "$STUB_BRANCH_TIP_FAIL" = 1 ] && { echo "stub branch tip failure" >&2; exit 1; }
     echo "${STUB_BRANCH_TIP_SHA:-basetip000}"; exit 0;;
+  "api repos/acme/repo/rules/branches/main")
+    [ "${STUB_RULES_FAIL:-0}" = 1 ] && { echo "stub rules failure" >&2; exit 1; }
+    if [ -n "${STUB_RULES_JSON:-}" ]; then printf '%s\n' "$STUB_RULES_JSON"; else echo "[]"; fi
+    exit 0;;
+  "api repos/acme/repo/branches/main/protection")
+    [ "${STUB_PROTECTION_FAIL:-0}" = 1 ] && { echo "stub protection failure" >&2; exit 1; }
+    if [ -n "${STUB_PROTECTION_JSON:-}" ]; then printf '%s\n' "$STUB_PROTECTION_JSON"; else echo '{"required_status_checks":{"strict":false}}'; fi
+    exit 0;;
+  "api -X POST repos/acme/repo/git/refs "*)
+    echo "WRITE-CALLED" >> "$STUB_LOG.write"
+    echo '{"ref":"refs/heads/factory/batch/test-app-1","object":{"sha":"basetip000"}}'; exit 0;;
+  "api -X DELETE repos/acme/repo/git/refs/heads/"*)
+    echo "WRITE-CALLED" >> "$STUB_LOG.write"
+    exit 0;;
+  "api -X POST repos/acme/repo/merges "*)
+    echo "WRITE-CALLED" >> "$STUB_LOG.write"
+    case "${STUB_MERGE_INTO_MODE:-merged}" in
+      conflict) echo 'gh: Merge conflict (HTTP 409)' >&2; exit 1;;
+      error) echo 'gh: server error (HTTP 500)' >&2; exit 1;;
+      uptodate) exit 0;;
+      *) echo '{"sha":"mergedsha"}'; exit 0;;
+    esac;;
+  "api repos/acme/repo/commits/abc123/check-runs?per_page=100 --paginate --jq "*)
+    CRJ="$STUB_COMMIT_CHECKS_RAW"
+    [ -n "$CRJ" ] || CRJ='{"total_count":2,"check_runs":[{"name":"build","status":"completed","conclusion":"SUCCESS","started_at":"2026-01-01T00:00:00Z"},{"name":"test","status":"queued","conclusion":null,"started_at":null,"created_at":"2026-01-01T00:00:05Z"}]}' 
+    printf '%s' "$CRJ" | jq -c "$JQEXPR"; exit 0;;
+  "api repos/acme/repo/commits/abc123 --jq .commit.tree.sha")
+    [ "${STUB_COMMIT_TREE_FAIL:-0}" = 1 ] && { echo "stub commit tree failure" >&2; exit 1; }
+    echo "${STUB_COMMIT_TREE_SHA:-tree123}"; exit 0;;
   "api repos/acme/repo/compare/main...abc123 --jq .files[].filename")
     [ "$STUB_COMPARE_FILES_FAIL" = 1 ] && { echo "stub compare files failure" >&2; exit 1; }
     for f in ${STUB_COMPARE_FILES:-a.txt b.txt}; do echo "$f"; done; exit 0;;
@@ -293,6 +322,48 @@ ok "cr_label_events keeps only labeled events for the requested label" "echo \"\
 ok "cr_label_events asks the issue events endpoint with --paginate" "grep -q 'api repos/acme/repo/issues/5/events --paginate' '$STUB_LOG'"
 rc=0; STUB_LABEL_EVENTS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_label_events acme/repo 5 merge-approved" >/dev/null 2>"$T/err" || rc=$?
 ok "a failed cr_label_events call propagates failure, not an empty array" "[ $rc -ne 0 ]"
+
+echo "--- batch merge forge functions (DEV-585)"
+: > "$STUB_LOG"
+OUT=$(run 'cr_create_branch acme/repo factory/batch/test-app-1 basetip000'); rc=$?
+ok "cr_create_branch posts the ref and sha and prints nothing" "[ $rc = 0 ] && [ -z \"\$OUT\" ] && grep -q 'api -X POST repos/acme/repo/git/refs -f ref=refs/heads/factory/batch/test-app-1 -f sha=basetip000' '$STUB_LOG'"
+OUT=$(run 'cr_delete_branch acme/repo factory/batch/test-app-1'); rc=$?
+ok "cr_delete_branch deletes the branch ref" "[ $rc = 0 ] && grep -q 'api -X DELETE repos/acme/repo/git/refs/heads/factory/batch/test-app-1' '$STUB_LOG'"
+OUT=$(run 'cr_merge_into acme/repo main head1 msg'); rc=$?
+ok "cr_merge_into prints merged on a created merge" "[ $rc = 0 ] && [ \"\$OUT\" = merged ] && grep -q 'api -X POST repos/acme/repo/merges -f base=main -f head=head1 -f commit_message=msg' '$STUB_LOG'"
+OUT=$(STUB_MERGE_INTO_MODE=uptodate run 'cr_merge_into acme/repo main head1 msg'); rc=$?
+ok "cr_merge_into prints uptodate when GitHub answers 204 with no body" "[ $rc = 0 ] && [ \"\$OUT\" = uptodate ]"
+OUT=$(STUB_MERGE_INTO_MODE=conflict run 'cr_merge_into acme/repo main head1 msg'); rc=$?
+ok "cr_merge_into maps HTTP 409 to conflict with exit 0" "[ $rc = 0 ] && [ \"\$OUT\" = conflict ]"
+OUT=$(STUB_MERGE_INTO_MODE=error run 'cr_merge_into acme/repo main head1 msg' 2>"$T/err"); rc=$?
+ok "cr_merge_into returns nonzero on any other API failure" "[ $rc -ne 0 ] && grep -q 'forge-github: could not merge head1 into main' '$T/err'"
+OUT=$(run 'cr_commit_checks acme/repo abc123'); rc=$?
+ok "cr_commit_checks normalises check runs into name, state, queued and at" "[ $rc = 0 ] && echo \"\$OUT\" | jq -e 'length==2 and .[0].name==\"build\" and .[0].state==\"pass\" and .[0].queued==false and .[0].at==\"2026-01-01T00:00:00Z\" and .[1].name==\"test\" and .[1].state==\"pending\" and .[1].queued==true and .[1].at==\"2026-01-01T00:00:05Z\"' >/dev/null"
+OUT=$(STUB_COMMIT_CHECKS_RAW='{"total_count":4,"check_runs":[{"name":"bad","status":"completed","conclusion":"FAILURE"},{"name":"cancelled","status":"completed","conclusion":"CANCELLED"},{"name":"odd","status":"completed","conclusion":"ACTION_REQUIRED"},{"name":"running","status":"in_progress","conclusion":null}]}' run 'cr_commit_checks acme/repo abc123')
+ok "cr_commit_checks buckets failure, cancelled, other and running like cr_checks" "echo \"\$OUT\" | jq -e '.[0].state==\"fail\" and .[1].state==\"fail\" and .[2].state==\"other\" and .[3].state==\"pending\" and .[3].queued==false' >/dev/null"
+OUT=$(run 'cr_commit_tree acme/repo abc123')
+ok "cr_commit_tree prints the commit tree sha" "[ \"\$OUT\" = tree123 ]"
+OUT=$(STUB_RULES_JSON='[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true}}]' STUB_PROTECTION_FAIL=1 run 'cr_base_strict acme/repo main')
+ok "cr_base_strict reads strict from the rules endpoint even when protection answers 404" "[ \"\$OUT\" = strict ]"
+OUT=$(STUB_RULES_JSON='[]' STUB_PROTECTION_JSON='{"required_status_checks":{"strict":true}}' run 'cr_base_strict acme/repo main')
+ok "cr_base_strict reads strict from classic branch protection too" "[ \"\$OUT\" = strict ]"
+OUT=$(STUB_RULES_JSON='[]' STUB_PROTECTION_JSON='{"required_status_checks":{"strict":false}}' run 'cr_base_strict acme/repo main')
+ok "cr_base_strict reports loose when both endpoints are readable and not strict" "[ \"\$OUT\" = loose ]"
+OUT=$(STUB_RULES_FAIL=1 STUB_PROTECTION_JSON='{"required_status_checks":{"strict":false}}' run 'cr_base_strict acme/repo main')
+ok "cr_base_strict reports unknown when a rule answer is unreadable" "[ \"\$OUT\" = unknown ]"
+for op in cr_create_branch cr_delete_branch cr_merge_into cr_commit_checks cr_commit_tree cr_base_strict; do
+  case "$op" in
+    cr_commit_checks|cr_commit_tree|cr_base_strict) args="acme/repo abc123" ;;
+    cr_merge_into) args="acme/repo main head1 msg" ;;
+    *) args="acme/repo branch sha" ;;
+  esac
+  OUT=$(FORGE=gitlab bash -c ". '$D/bin/forge.sh'; $op $args" 2>"$T/err"); rc=$?
+  ok "FORGE=gitlab $op exits unsupported (5) with a clear message" "[ $rc = 5 ] && [ -z \"\$OUT\" ] && grep -q 'not supported on GitLab' '$T/err'"
+done
+for op in cr_create_branch cr_delete_branch cr_merge_into; do
+  rc=0; FORGE_READONLY=1 bash -c ". '$D/bin/forge.sh'; $op acme/repo x y z" >/dev/null 2>&1 || rc=$?
+  ok "$op is refused when read only" "[ $rc = 99 ]"
+done
 
 echo "--- writes reach gh normally"
 : > "$STUB_LOG"; rm -f "$STUB_LOG.write"
