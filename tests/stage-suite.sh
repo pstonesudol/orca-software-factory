@@ -296,6 +296,7 @@ ok "fix spec (affected): does not run the full suite set locally" "grep -q 'do n
 ok "fix spec (affected): reports which suites ran and that the full set is left to the pull request checks" "grep -q 'report which suites ran and that the full set is left to the pull request checks' '$FIX_A'"
 ok "fix spec (affected): falls back to the suites FACTORY_PLAN.md names when the script fails" "grep -q 'If scripts/affected-suites.sh fails, run the suites FACTORY_PLAN.md names and say so' '$FIX_A'"
 ok "fix spec (affected): keeps the affected suites plus lint, shellcheck scope and e2e lock text" "grep -q 'run the affected suites plus lint' '$FIX_A' && grep -q 'shellcheck only when this is a shell repository' '$FIX_A' && grep -q 'with-lock.sh e2e' '$FIX_A'"
+ok "fix spec (affected): scopes the CI fallback rule to repositories without the script" "grep -q 'When the repository has no scripts/affected-suites.sh, do not run the full suite set locally before the push when CI runs every suite in its parallel jobs' '$FIX_A' && ! grep -q 'one. Do not run the full suite set locally' '$FIX_A'"
 
 echo "--- the affected suites command carries the real policy baseBranch"
 jq '.repositories["Test App"].baseBranch="release"' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"
