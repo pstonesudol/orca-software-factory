@@ -95,7 +95,7 @@ setup/init.sh upgrade
 
 ## 2c. Guided setup
 
-After `orca-factory install`, run `orca-factory setup` to walk through what is left in six numbered steps: labels, bots, bot instructions, models, automations and the first dry run.
+After `orca-factory install`, run `orca-factory setup` to walk through what is left in seven numbered steps: labels, bots, bot instructions, models, automations, the first dry run and the optional dashboard.
 Each step shows `done`, `not done`, `unknown` or `skipped` from the real state, and the command can be stopped and run again at any time because it keeps no state of its own.
 Steps 4 to 6 are shown as not done with the guide page to follow; setting models, creating automations and running the first dry run are a follow-up.
 
@@ -117,9 +117,18 @@ Steps 4 to 6 are shown as not done with the guide page to follow; setting models
   With zero or two Factory Lead bots the placeholder is left, listed as remaining with a clear next step, and a changed Architect file that holds a real bot id is never replaced.
   A changed Architect file with no real id gets the normal diff and question.
   When the id cannot be resolved, an Architect file that differs from the rendered one only by a real id in place of the placeholder counts as done.
+- Dashboard (optional): step 7 checks `orca plugin list --json` for `pstonesudol.software-factory` and, when it is absent, asks whether to install the latest released dashboard plugin; the default is no.
+  It runs exactly `orca plugin install pstonesudol/orca-software-factory-plugin`, with no version and never with `--approve`, and stdin from `/dev/null`.
+  Exit 3 is the normal path: setup prints Orca's output unchanged, including its `--approve` command and fingerprint, then prints `Read what the dashboard is allowed to do. If you agree, run the command above yourself. Setup never approves it.` and never runs the approve command.
+  Exit 0 means installed; any other exit prints Orca's error and one plain line, and setup continues.
+  When `orca` is missing or `orca plugin list --json` cannot be read, setup prints one plain line, skips the question and continues.
+  When the plugin is already installed, setup shows its version, asks nothing and names `orca plugin update pstonesudol.software-factory`; setup never updates it.
+  Without a terminal and without `--yes` the question is skipped; `--yes` attempts the install with or without a terminal because it can never approve anything.
+  `--dry-run` prints step 7 and the exact install command with the same numbered steps and makes no `orca plugin install` call.
+  No dashboard outcome is added to what is left or changes the exit code.
 - `--dry-run` prints the steps and what it would do, prompts for nothing, writes nothing and prints the `setup/doctor.sh` command instead of running it.
   It uses the same exit rule as a real run: exit 1 while any step is not done or unknown, and doctor does not count because it is not run.
-- `--yes` accepts the yes or no prompts, except replacing changed bot instructions (including an Architect `SOUL.md` with the placeholder and other content), and accepts filling the placeholder only when the Architect file is otherwise identical to the rendered template.
+- `--yes` accepts the yes or no prompts, except replacing changed bot instructions (including an Architect `SOUL.md` with the placeholder and other content), accepts filling the placeholder only when the Architect file is otherwise identical to the rendered template, and attempts the optional dashboard install.
 - `--sf DIR` points at another install folder, and `--offline` is passed to `setup/doctor.sh`.
 
 Exit 0 means every step is done and `setup/doctor.sh` passes, 1 means anything is left (including an unknown status or a `setup/doctor.sh` FAIL), and 2 means a usage error or an unreadable install.
