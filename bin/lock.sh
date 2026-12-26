@@ -9,7 +9,7 @@
 # The logical merge-queue lock is per repository (state/locks/merge-queue-<slug>), so each repository merges on its own
 # while one merge at a time still holds within a repository. An upgrade keeps honouring an old shared
 # state/locks/merge-queue directory: a held one refuses every repository, and an in-flight old holder can still refresh and release it.
-# While the install lock is held, acquiring a pr-<N>, merge-queue or merge-queue-<slug>, e2e, start-<slug>-<KEY> or capacity lock refuses
+# While the install lock is held, acquiring a pr-<N>, merge-queue or merge-queue-<slug>, e2e, settings, start-<slug>-<KEY> or capacity lock refuses
 # and re-checks after creating its directory, releasing it if an install started in between, so no new lock holder starts during an installation.
 . "$(dirname "$0")/lib.sh"
 if [ "${1:-}" = show-dir ]; then
@@ -77,11 +77,11 @@ lock_check() { # DIR MAX_AGE_MIN
   ownerless_within_grace "$d" && return 0
   return 3
 }
-# The install lock excludes new pr-<N>, merge-queue and merge-queue-<slug>, e2e, worker start and capacity holders for its whole critical section, not only at a scan.
+# The install lock excludes new pr-<N>, merge-queue and merge-queue-<slug>, e2e, settings, worker start and capacity holders for its whole critical section, not only at a scan.
 blocked_by_install() { # NAME
   case "$1" in
     install) return 1;;
-    pr-*|merge-queue|merge-queue-*|e2e|start-*|capacity) ;;
+    pr-*|merge-queue|merge-queue-*|e2e|settings|start-*|capacity) ;;
     *) return 1;;
   esac
   local LOCK_DIR
