@@ -3,6 +3,11 @@
   "enabled": false,
   "mode": "hybrid",
   "prScreenshots": "off",
+  "dashboard": {
+    "actions": {
+      "settings": false
+    }
+  },
   "stages": {
     "skip": [],
     "docsOnlyLabel": "docs-only"

@@ -67,6 +67,7 @@ repositories.<project>.mergeMode
 repositories.<project>.testCommands
 repositories.<project>.prTitleRule
 repositories.<project>.prScreenshots
+repositories.<project>.allowBotMergeLocked
 repositories.<project>.reviewWait
 repositories.<project>.overlap.enabled
 repositories.<project>.approval.command
