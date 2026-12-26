@@ -152,7 +152,7 @@ for f in "${files[@]}"; do
   base="${f##*/}"
   ok "$base: valid JSON object" "jq -e 'type == \"object\"' '$f' >/dev/null"
   ok "$base: schemaVersion is 1" "jq -e '.schemaVersion == 1' '$f' >/dev/null"
-  ok "$base: features is [ticket-detail]" "jq -e '.features == [\"ticket-detail\"]' '$f' >/dev/null"
+  ok "$base: features is [ticket-detail, ticket-detail-remote]" "jq -e '.features == [\"ticket-detail\",\"ticket-detail-remote\"]' '$f' >/dev/null"
   ok "$base: all top-level blocks present and no extra top-level keys" \
     "jq -e 'keys == [\"claims\",\"factory\",\"features\",\"generatedAt\",\"limits\",\"ownerQueue\",\"recent\",\"repositories\",\"schemaVersion\",\"sources\",\"sweeps\"]' '$f' >/dev/null"
   ok "$base: factory keys match documented set" \

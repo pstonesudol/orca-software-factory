@@ -106,6 +106,10 @@ case "$*" in
     [ "$STUB_DISC_FAIL" = 1 ] && { echo "stub discussions failure" >&2; exit 1; }
     RAW="$STUB_DISC_JSON"; [ -n "$RAW" ] || RAW='[{"id":"d1","notes":[{"resolvable":true,"resolved":false}]},{"id":"d2","notes":[{"resolvable":true,"resolved":true}]},{"id":"d3","notes":[{"resolvable":false,"resolved":false}]}]'
     echo "$RAW" | jq -c '.[]'; exit 0;;
+  "api users/201 --hostname gitlab.example.com")
+    echo '{"id":201,"username":"factory-bot","bot":true}'; exit 0;;
+  "api users/202 --hostname gitlab.example.com")
+    echo '{"id":202,"username":"alice-bot","bot":false}'; exit 0;;
   "api projects/acme%2Fstorefront/labels?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
     [ "$STUB_LABELS_LIST_FAIL" = 1 ] && { echo "stub labels fetch failure" >&2; exit 1; }
     RAW="$STUB_LABELS_LIST_JSON"; [ -n "$RAW" ] || RAW='[{"name":"bug"}]'
@@ -432,6 +436,14 @@ ok "only the discussion with a resolvable, unresolved note counts (one of three)
 rc=0; STUB_DISC_FAIL=1 bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_unresolved_threads $REPO 5" >/dev/null 2>"$T/err" || rc=$?
 ok "a failed discussions call propagates failure" "[ $rc -ne 0 ]"
 ok "item 4 (round 9): the reason is printed on stderr" "[ -s '$T/err' ]"
+
+echo "--- cr_list_review_threads carries body, createdAt and the composed note link"
+DISC_BODY='[{"id":"d1","notes":[{"id":101,"resolvable":true,"resolved":false,"author":{"id":201,"username":"factory-bot"},"position":{"new_path":"bin/a.sh","new_line":5},"body":"please fix this","created_at":"2026-01-01T00:00:00Z"}]}]'
+OUT=$(STUB_DISC_JSON="$DISC_BODY" run "cr_list_review_threads $REPO 5")
+ok "the thread body is read from the first note" "echo \"\$OUT\" | jq -e '.[0].body==\"please fix this\"' >/dev/null"
+ok "the thread createdAt is read from the first note" "echo \"\$OUT\" | jq -e '.[0].createdAt==\"2026-01-01T00:00:00Z\"' >/dev/null"
+ok "the thread url is the merge request note link built from REPO and the note id" "echo \"\$OUT\" | jq -e '.[0].url==\"https://gitlab.example.com/acme/storefront/-/merge_requests/5#note_101\"' >/dev/null"
+ok "the thread author is still classified through the Users API bot field" "echo \"\$OUT\" | jq -e '.[0].author==\"factory-bot\" and .[0].authorIsBot==true' >/dev/null"
 
 echo "--- cr_commit_status is unsupported on GitLab and says so"
 rc=0; OUT=$(bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_commit_status $REPO abc123 'tests macOS'" 2>"$T/err") || rc=$?

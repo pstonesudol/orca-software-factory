@@ -375,6 +375,18 @@ ok "exit 0: the oversized reply never hits argument list too long" "[ $RC = 0 ]"
 ok "the human-authored reason is reported, proving the big reply body was actually read" "echo \"\$OUT\" | grep -q 'a person replied to this thread'"
 ok "no mutation, since the big non-bot reply keeps the thread open" "! grep -qx PRRT_BIG '$STUB_LOG.resolved'"
 
+echo "--- 20d: a GitHub thread node without url or body still resolves and maps both new fields to null"
+claim ENG-20D
+T20D_NODES=$(printf '%s' "$BOTFIRST" | jq -c '[del(.body)]')
+T20D=$(gh_thread PRRT_20D '"bin/g.sh"' 8 false false "$T20D_NODES")
+STUB_THREADS_JSON=$(json_array "$T20D")
+THREADS_SHAPE=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" bash -c "FORGE=github; . '$D/bin/forge.sh'; cr_list_review_threads acme/test-app 72" 2>/dev/null)
+ok "the thread shape keeps url and body null when the stub node omits them" "printf '%s' '$THREADS_SHAPE' | jq -e '.[0].id==\"PRRT_20D\" and .[0].url==null and .[0].body==null and .[0].createdAt==null' >/dev/null"
+F=$(fixed_file PRRT_20D)
+OUT=$(STUB_THREADS_JSON="$STUB_THREADS_JSON" run ENG-20D 72 --fixed "$F"); RC=$?
+ok "exit 0 with the omitted fields" "[ $RC = 0 ]"
+ok "the thread still resolves normally" "grep -qx PRRT_20D '$STUB_LOG.resolved'"
+
 echo "--- 21: usage errors exit 2"
 rc=0; "$SF/bin/resolve-threads.sh" ENG-21 >/dev/null 2>&1 || rc=$?
 ok "missing PR: exit 2" "[ $rc = 2 ]"
