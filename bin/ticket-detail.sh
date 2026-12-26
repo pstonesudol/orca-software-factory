@@ -520,8 +520,16 @@ wait_round() { # TIMEOUT_SECONDS
       for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do
         [ "${JOB_STATUS[i]}" = "-1" ] || continue
         pid=${JOB_PIDS[$i]}
-        kill "$pid" 2>/dev/null || true
-        wait "$pid" 2>/dev/null || true
+        # A job launched under job control (set -m) is the leader of its own process group, so its own pgid equals
+        # its own pid; killing that negative pid ends the whole tree it started (the subshell and any gh/glab it ran),
+        # never a process outside it. A job sharing this script's own process group (pgid != pid) still gets a plain
+        # kill of just that pid, exactly as before.
+        pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d '[:space:]')
+        if [ -n "$pgid" ] && [ "$pgid" = "$pid" ]; then
+          { kill -TERM -- "-$pid"; wait "$pid"; } 2>/dev/null || true
+        else
+          { kill "$pid"; wait "$pid"; } 2>/dev/null || true
+        fi
         JOB_STATUS[i]=124
       done
       break
@@ -605,6 +613,10 @@ if [ "$REMOTE" = 1 ]; then
     JOB_FILES=()
     JOB_STATUS=()
     mkdir -p "$WORK_TMP/remote_tmp"
+    # Job control (set -m) is on only while these five jobs are forked, so each becomes the leader of its own new
+    # process group instead of sharing this script's; wait_round then ends a timed-out job's whole tree (gh or glab
+    # included) by signalling that group, never any process outside it.
+    set -m
     vfile="$WORK_TMP/forge_view.out"
     # Each job's temporary files live under the scratch directory, so a timed-out job can never leave a temp file behind.
     # shellcheck disable=SC2034 # bin/forge.sh's cr_* functions read FORGE at call time
@@ -626,6 +638,7 @@ if [ "$REMOTE" = 1 ]; then
     # shellcheck disable=SC2034 # bin/forge.sh's cr_* functions read FORGE at call time
     ( TMPDIR="$WORK_TMP/remote_tmp"; export TMPDIR; FORGE="$remote_forge"; cr_whoami "$remote_repo_id" ) > "$wfile" 2>"$WORK_TMP/forge_whoami.err" &
     JOB_PIDS+=("$!"); JOB_IDS+=("whoami"); JOB_FILES+=("$wfile")
+    set +m
     wait_round "$REMOTE_TIMEOUT"
     for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do
       kind=${JOB_IDS[i]}

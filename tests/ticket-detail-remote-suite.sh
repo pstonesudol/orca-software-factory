@@ -22,7 +22,12 @@ okj() { if jq -e "$2" "$3" >/dev/null 2>&1; then echo "PASS  $1"; pass=$((pass+1
 cat > "$T/stub/gh" <<'STUB'
 #!/bin/bash
 echo "gh $*" >> "$STUB_LOG"
-if [ -n "${STUB_GH_SLEEP:-}" ]; then sleep "$STUB_GH_SLEEP"; fi
+if [ -n "${STUB_GH_SLEEP:-}" ]; then
+  sleep "$STUB_GH_SLEEP" &
+  spid=$!
+  [ -n "${STUB_SLEEP_PIDFILE:-}" ] && echo "$spid" >> "$STUB_SLEEP_PIDFILE"
+  wait "$spid"
+fi
 JQEXPR=""; JSONFIELDS=""; prev=""
 for a in "$@"; do
   [ "$prev" = "--jq" ] && JQEXPR="$a"
@@ -377,12 +382,20 @@ echo "--- 6. remote timeout is a failed source, not a hang"
 new_fx
 gh_ready_fixture
 put_ready_claim ENG-6 '{}'
+PIDFILE="$T/log/sleep-pids"; : > "$PIDFILE"
 start_s=$(date +%s)
-STUB_GH_SLEEP=5 FACTORY_TICKET_DETAIL_REMOTE_TIMEOUT=1 run_remote "$FX" ENG-6
+STUB_GH_SLEEP=5 STUB_SLEEP_PIDFILE="$PIDFILE" FACTORY_TICKET_DETAIL_REMOTE_TIMEOUT=1 run_remote "$FX" ENG-6
 end_s=$(date +%s); elapsed=$((end_s - start_s))
 ok "timed-out remote read exits 0 with empty stderr in under 4 seconds" "[ $RC = 0 ] && [ ! -s '$T/log/err' ] && [ $elapsed -lt 4 ]"
 check_remote_shape "remote timeout" "$T/log/out"
 okj "timed-out reads give null parts, failed forge source and null ready with the forge read reason" '.remote.pullRequest == null and .remote.diff == null and .remote.checks == null and .remote.checksSummary == null and .remote.threads == null and .remote.unresolvedThreads == null and .remote.approval.ready == null and .remote.approval.reason == "the forge read could not be completed" and (.sources | map(select(.name == "forge"))[0] | .state == "failed" and .message == "forge read failed")' "$T/log/out"
+ok "the sleeping gh stub actually ran (a sleep child pid was recorded)" "[ -s '$PIDFILE' ]"
+LEFTOVER=0
+while IFS= read -r spid; do
+  [ -n "$spid" ] || continue
+  kill -0 "$spid" 2>/dev/null && LEFTOVER=1
+done < "$PIDFILE"
+ok "ending the timed-out read ends its whole process tree, leaving no gh or sleep child behind" "[ $LEFTOVER = 0 ]"
 
 echo "--- 7. readiness matrix"
 new_fx
