@@ -977,6 +977,27 @@ ok "manifest with malformed version exits 0" "[ $RC = 0 ]"
 
 new_fx
 mkdir -p "$FX/snapshot"
+printf '{"version":"v1.2.3"}\n' > "$FX/snapshot/manifest.json"
+run_sf "$FX"
+okj "manifest with prefixed version v1.2.3 reports null" '.factory.version == null' "$T/log/out"
+ok "manifest with prefixed version v1.2.3 exits 0" "[ $RC = 0 ]"
+
+new_fx
+mkdir -p "$FX/snapshot"
+printf '{"version":"1.2.3-rc1"}\n' > "$FX/snapshot/manifest.json"
+run_sf "$FX"
+okj "manifest with suffixed version 1.2.3-rc1 reports null" '.factory.version == null' "$T/log/out"
+ok "manifest with suffixed version 1.2.3-rc1 exits 0" "[ $RC = 0 ]"
+
+new_fx
+mkdir -p "$FX/snapshot"
+printf '{"version":"123456789012345678901234567890.1.2"}\n' > "$FX/snapshot/manifest.json"
+run_sf "$FX"
+okj "manifest with over-length X.Y.Z version reports null" '.factory.version == null' "$T/log/out"
+ok "manifest with over-length X.Y.Z version exits 0" "[ $RC = 0 ]"
+
+new_fx
+mkdir -p "$FX/snapshot"
 printf '{"version":2}\n' > "$FX/snapshot/manifest.json"
 run_sf "$FX"
 okj "manifest with non-string version reports null" '.factory.version == null' "$T/log/out"
