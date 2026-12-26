@@ -206,6 +206,13 @@ printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-4.json"
 run
 ok "DEV-658 (F2d): a green stage fix pull request with no other blocker wakes the sweep" "[ $rc = 0 ]"
 
+defaults; claim ENG-4 '{"issue":"ENG-4","repo":"acme/test-app","stage":"fix","ownerAskedAt":"2020-01-01T00:00:00Z"}'
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-4.json"
+run
+ok "DEV-658 (F9): a green stage fix pull request already with the owner (ownerAskedAt set, ticket still needs-human) stays quiet" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
 defaults; claim_record ENG-4 "review"
 open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"clean"}]'
 printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-4.json"

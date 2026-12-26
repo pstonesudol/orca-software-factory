@@ -755,13 +755,14 @@ ok "marked claim with a mismatched mark stage: no stop, no needs-human, reason n
 
 for variant in fail raw; do
   mark_claim dev "$OLD"
+  cp "$F" "$T/watchdog-mark-unreadable-$variant.before"
   : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
   if [ "$variant" = fail ]; then
     STUB_WORKER_LIST_FAIL=1 "$SFT/bin/watchdog.sh" > "$T/log/watchdog-mark-unreadable-$variant" 2>&1
   else
     STUB_WORKER_LIST_RAW='not json' "$SFT/bin/watchdog.sh" > "$T/log/watchdog-mark-unreadable-$variant" 2>&1
   fi
-  ok "marked claim with unreadable list ($variant): released with today's wording and needs-human" "grep -q '^released ENG-1: stage dev idle [0-9]*m' '$T/log/watchdog-mark-unreadable-$variant' && grep -q 'released with needs-human: stage dev made no progress for [0-9]* minutes (limit 45)' '$SFT/logs/factory.jsonl' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\" and (has(\"startInProgress\")|not) and (has(\"stoppedDispatchId\")|not)' '$F' >/dev/null"
+  ok "DEV-658 (F6): marked claim with unreadable list ($variant): kept, not released, claim byte-for-byte unchanged" "grep -qx 'ok ENG-1: stage dev idle [0-9]*m but a start is in progress and Orca could not be read, not released' '$T/log/watchdog-mark-unreadable-$variant' && ! grep -q '^released ENG-1' '$T/log/watchdog-mark-unreadable-$variant' && ! grep -q 'needs-human' '$STUB_LOG' && cmp -s '$F' '$T/watchdog-mark-unreadable-$variant.before'"
   ok "marked claim with unreadable list ($variant): no worker is adopted or stopped" "! grep -q 'worker-stop' '$STUB_LOG' && ! grep -q 'adopted live dispatch' '$SFT/logs/factory.jsonl'"
 done
 

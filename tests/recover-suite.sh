@@ -925,6 +925,85 @@ STUB_PR_STATE=closed "$SFT/bin/recover.sh" > "$T/log/f3-closed-live" 2>&1; rc=$?
 unset STUB_WORKER_LIST
 ok "F3 a closed pull request with a live mark: adopts, never reset" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and .dispatchId==\"disp-closed-live\" and (has(\"startInProgress\")|not) and (has(\"releasedAt\")|not)' '$F' >/dev/null && ! grep -q 'reset ENG-1' '$T/log/f3-closed-live' && ! grep -q '^orca linear status set' '$STUB_LOG'"
 
+echo "--- DEV-658 (F6): the mark is probed once per claim before the attempt cap can release it"
+MAXA=$(jq -r '.limits.maxRemediationAttempts // 3' "$SFT/intake-policy.json")
+f6_prime() { # bring the claim to attempts MAXA-1, stage dev, no mark
+  rm -rf "$SFT/state/claims/test-app/ENG-1"
+  "$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+  "$SFT/bin/claimctl.sh" set-stage ENG-1 dev
+  F="$SFT/state/claims/test-app/ENG-1/state.json"
+  jq --argjson a "$((MAXA-1))" '.attempts=$a' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+}
+f6_kill_sweep() { # SIGNAL: a relaunch killed by signal charges one attempt (reaching the cap) and leaves a mark
+  local sig=$1
+  mkdir -p "$WT"
+  cp "$SFT/bin/run.sh" "$T/run.sh.real"
+  cat > "$SFT/bin/run.sh" <<EOS
+#!/bin/bash
+. "\$(dirname "\$0")/lib.sh"
+W=\$(worktree_of "\$1")
+"\$SF/bin/claimctl.sh" set-json "\$1" startInProgress "\$(jq -nc --arg s "\$2" --arg w "\$W" --arg at "\$(date -u +%FT%TZ)" --arg by "run-\$1-\$\$" '{stage:\$s,worktree:\$w,at:\$at,by:\$by}')"
+orca orchestration worker-start --worktree "path:\$W" --spec-file /dev/null --for exit --timeout-ms 1800000 --json >/dev/null
+kill -$sig \$\$
+EOS
+  chmod +x "$SFT/bin/run.sh"
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  "$SFT/bin/recover.sh" > "$T/log/f6-sweep1" 2>&1 || true
+  cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+}
+for variant in live unreadable none; do
+  f6_prime
+  f6_kill_sweep TERM
+  F="$SFT/state/claims/test-app/ENG-1/state.json"
+  ok "F6 $variant: sweep 1 at attempts $((MAXA-1)) charges one attempt and leaves a mark, reaching the cap" "jq -e --argjson a $MAXA '.stage==\"dev\" and .attempts==\$a and .startInProgress.stage==\"dev\" and (has(\"dispatchId\")|not)' '$F' >/dev/null"
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  unset STUB_WORKER_LIST STUB_WORKER_LIST_RAW
+  case "$variant" in
+    live)
+      STUB_WORKER_LIST="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-f6-live)]")"
+      export STUB_WORKER_LIST;;
+    unreadable)
+      export STUB_WORKER_LIST_RAW='not json';;
+    none)
+      STUB_WORKER_LIST="$(marker_list '[]')"
+      export STUB_WORKER_LIST;;
+  esac
+  "$SFT/bin/recover.sh" > "$T/log/f6-sweep2-$variant" 2>&1; rc=$?
+  unset STUB_WORKER_LIST STUB_WORKER_LIST_RAW
+  case "$variant" in
+    live)
+      ok "F6 live: sweep 2 at the cap adopts the live worker instead of releasing the claim" "[ $rc = 0 ] && jq -e --argjson a $MAXA '.stage==\"dev\" and .dispatchId==\"disp-f6-live\" and .attempts==\$a and (has(\"startInProgress\")|not)' '$F' >/dev/null && ! grep -q '^released ENG-1' '$T/log/f6-sweep2-$variant' && ! grep -q '^orca linear label add' '$STUB_LOG'";;
+    unreadable)
+      ok "F6 unreadable: sweep 2 at the cap keeps the claim and the mark instead of releasing it" "[ $rc = 0 ] && jq -e --argjson a $MAXA '.stage==\"dev\" and .attempts==\$a and .startInProgress.stage==\"dev\" and (has(\"dispatchId\")|not)' '$F' >/dev/null && ! grep -q '^released ENG-1' '$T/log/f6-sweep2-$variant' && ! grep -q '^orca linear label add' '$STUB_LOG'";;
+    none)
+      ok "F6 none: sweep 2 at the cap releases the claim needs-human, since no worker was ever found" "[ $rc = 0 ] && grep -q '^released ENG-1 (needs-human)' '$T/log/f6-sweep2-$variant' && jq -e '.stage==\"released\" and (has(\"startInProgress\")|not)' '$F' >/dev/null && grep -q '^orca linear label add ENG-1 --label needs-human' '$STUB_LOG'";;
+  esac
+done
+
+echo "--- DEV-658 (F8): a mark cleared while capacity blocks the relaunch still starts the marked stage next sweep"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 dev
+mkdir -p "$WT"
+"$SFT/bin/claimctl.sh" set-json ENG-1 startInProgress "$(jq -nc --arg s qa --arg w "$WT" --arg at "2026-12-25T17:00:00Z" --arg by run-ENG-1-1 '{stage:$s,worktree:$w,at:$at,by:$by}')"
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq '.limits.maxConcurrentImplementations=0' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(marker_list '[]')"
+export STUB_WORKER_LIST
+"$SFT/bin/recover.sh" > "$T/log/f8-sweep1" 2>&1; rc=$?
+unset STUB_WORKER_LIST
+ok "F8 sweep 1: capacity full blocks the relaunch but the mark's stage qa is already persisted" "[ $rc = 0 ] && grep -q '^skip ENG-1: over global implementation cap' '$T/log/f8-sweep1' && jq -e '.stage==\"qa\" and .attempts==0 and (has(\"startInProgress\")|not) and (has(\"dispatchId\")|not)' '$F' >/dev/null && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+
+jq '.limits.maxConcurrentImplementations=5' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(marker_list '[]')"
+export STUB_WORKER_LIST
+"$SFT/bin/recover.sh" > "$T/log/f8-sweep2" 2>&1; rc=$?
+unset STUB_WORKER_LIST
+ok "F8 sweep 2: capacity available starts the marked stage qa, not the claim's old stage dev" "[ $rc = 0 ] && grep -q '^resumed ENG-1 at qa' '$T/log/f8-sweep2' && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"qa\" and .attempts==1 and .dispatchId==\"disp-1\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+jq '.limits.maxConcurrentImplementations=3' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+
 echo "--- DEV-658: direct start_mark_probe verdicts"
 direct_probe() {
   ( cd "$SFT/bin" && bash -c '. ./lib.sh; start_mark_probe ENG-1; printf "%s|%s" "$SF_START_PROBE" "$SF_START_PROBE_DISPATCH"' )

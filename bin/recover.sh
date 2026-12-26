@@ -67,66 +67,39 @@ read_capacity() { # sets CAP_ACTIVE and CAP_MAX; exits 1 when global counts or t
 relaunch_worker() { # KEY STAGE ATTEMPTS (claim lock held; released before run.sh)
   local K=$1 STAGE=$2 A=$3 F ROLE M NS W RC
   F="$(claim_dir "$K")/state.json"
-  # A start killed before it recorded its dispatch leaves startInProgress on the claim. Resolve
-  # that mark against Orca before starting anything: adopt a live worker, wait while Orca cannot
-  # be read, or clear the mark and relaunch as today when no worker is there.
-  start_mark_probe "$K"
-  case "$SF_START_PROBE" in
-    live)
-      if [ $DRY = 1 ]; then
-        echo "WOULD adopt $K at $SF_START_PROBE_STAGE: live dispatch $SF_START_PROBE_DISPATCH found for a start in progress"
-        return 0
-      fi
-      # A fix start carries bookkeeping (attempts, stale-review and changes-requested fields)
-      # bin/remediate.sh stored before calling bin/run.sh; apply it before recording the dispatch
-      # so an adopted start ends with the same claim as a normal one. A stale field is dropped,
-      # never applied, when the mark names any stage other than fix.
-      apply_fix_start_update "$K" "$SF_START_PROBE_STAGE"
-      if "$SF/bin/claimctl.sh" set-stage "$K" "$SF_START_PROBE_STAGE" "$SF_START_PROBE_DISPATCH"; then
-        log "$K" recover "adopted dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE start in progress; no second worker started"
-        echo "skip $K: adopted dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE start in progress; no second worker started"
-      else
-        log "$K" recover "could not adopt live dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE, skipping"
-        echo "skip $K: could not adopt live dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE"
-      fi
-      return 0;;
-    unreadable)
-      if [ $DRY = 1 ]; then
-        echo "WOULD keep $K at $STAGE: start in progress and Orca could not be read"
-        return 0
-      fi
-      log "$K" recover "start in progress at stage $STAGE and Orca could not be read; starting nothing"
-      echo "skip $K: start in progress at stage $STAGE and Orca could not be read; starting nothing"
-      return 0;;
-    none)
-      if [ "$SF_START_PROBE_MARK" = 1 ] && [ "$SF_START_PROBE_STAGE" = fix ]; then
-        # Stage fix is owned by bin/remediate.sh (the blocker file, the pr-<N> lock and the review
-        # records it keeps), never by this function's own relaunch: a start killed with no trace
-        # just hands the claim to bin/remediate.sh instead of starting bin/run.sh fix itself.
-        if [ $DRY = 1 ]; then
-          echo "WOULD clear $K: stage fix start in progress found no worker; bin/remediate.sh decides the next step"
-          return 0
-        fi
-        clear_fix_start_update "$K"
-        if "$SF/bin/claimctl.sh" set-stage "$K" fix; then
-          log "$K" recover "stage fix start in progress found no worker; cleared the mark and left the claim at stage fix for bin/remediate.sh to decide the next step"
-          echo "skip $K: stage fix start in progress found no worker; bin/remediate.sh decides the next step"
-        else
-          log "$K" recover "could not move $K to stage fix after a stage fix start in progress found no worker"
-          echo "skip $K: could not move $K to stage fix after a stage fix start in progress found no worker"
-        fi
-        return 0
-      fi
-      if [ "$SF_START_PROBE_MARK" = 1 ]; then
-        # The worker is gone with no trace: relaunch the stage the mark names (what the killed
-        # start was actually for), not the claim's own, possibly older, stage field.
-        STAGE=$SF_START_PROBE_STAGE
-        if [ $DRY = 0 ]; then
-          "$SF/bin/claimctl.sh" set-field "$K" startInProgress null
-          clear_fix_start_update "$K"
-        fi
-      fi;;
-  esac
+  # The main loop below already resolved any startInProgress mark before the attempt cap, once per
+  # claim: live was adopted and unreadable kept the claim there already, so only a none verdict (the
+  # worker is gone with no trace, or there was no mark at all) ever reaches this function.
+  if [ "$SF_START_PROBE_MARK" = 1 ] && [ "$SF_START_PROBE_STAGE" = fix ]; then
+    # Stage fix is owned by bin/remediate.sh (the blocker file, the pr-<N> lock and the review
+    # records it keeps), never by this function's own relaunch: a start killed with no trace
+    # just hands the claim to bin/remediate.sh instead of starting bin/run.sh fix itself.
+    if [ $DRY = 1 ]; then
+      echo "WOULD clear $K: stage fix start in progress found no worker; bin/remediate.sh decides the next step"
+      return 0
+    fi
+    clear_fix_start_update "$K"
+    if "$SF/bin/claimctl.sh" set-stage "$K" fix; then
+      log "$K" recover "stage fix start in progress found no worker; cleared the mark and left the claim at stage fix for bin/remediate.sh to decide the next step"
+      echo "skip $K: stage fix start in progress found no worker; bin/remediate.sh decides the next step"
+    else
+      log "$K" recover "could not move $K to stage fix after a stage fix start in progress found no worker"
+      echo "skip $K: could not move $K to stage fix after a stage fix start in progress found no worker"
+    fi
+    return 0
+  fi
+  if [ "$SF_START_PROBE_MARK" = 1 ]; then
+    # The worker is gone with no trace: relaunch the stage the mark names (what the killed start
+    # was actually for), not the claim's own, possibly older, stage field. set-stage with no
+    # dispatch records that stage on the claim and clears the mark in the same write, so a relaunch
+    # that is blocked or fails below still starts from the marked stage on the next sweep instead
+    # of reverting to the claim's older stage.
+    STAGE=$SF_START_PROBE_STAGE
+    if [ $DRY = 0 ]; then
+      "$SF/bin/claimctl.sh" set-stage "$K" "$STAGE"
+      clear_fix_start_update "$K"
+    fi
+  fi
   # The claim itself is already counted as active, so allow the relaunch at the cap but never above it.
   if ! read_capacity; then
     echo "skip $K: cannot read global implementation capacity"
@@ -349,6 +322,30 @@ for K in $("$SF/bin/claimctl.sh" active); do
     if [ "$DRY" = 1 ]; then unlock_claim; continue; fi
     A=$(jq -r '.attempts // 0' "$F")
   fi
+  # A start killed before it recorded its dispatch leaves startInProgress on the claim. Resolve it
+  # once here, before the attempt cap can release the claim: a cap release (claimctl.sh release)
+  # deletes the mark, which would lose track of a worker that may still be running. This single
+  # probe replaces the ones relaunch_worker and the merge-stage branch below used to make on their
+  # own, both of which ran only after this same cap check had already passed.
+  start_mark_probe "$K"
+  case "$SF_START_PROBE" in
+    live)
+      if [ $DRY = 1 ]; then echo "WOULD adopt $K at $SF_START_PROBE_STAGE: live dispatch $SF_START_PROBE_DISPATCH found for a start in progress"; unlock_claim; continue; fi
+      apply_fix_start_update "$K" "$SF_START_PROBE_STAGE"
+      if "$SF/bin/claimctl.sh" set-stage "$K" "$SF_START_PROBE_STAGE" "$SF_START_PROBE_DISPATCH"; then
+        log "$K" recover "adopted dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE start in progress; no second worker started"
+        echo "skip $K: adopted dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE start in progress; no second worker started"
+      else
+        log "$K" recover "could not adopt live dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE, skipping"
+        echo "skip $K: could not adopt live dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE"
+      fi
+      unlock_claim; continue;;
+    unreadable)
+      if [ $DRY = 1 ]; then echo "WOULD keep $K at $STAGE: start in progress and Orca could not be read"; unlock_claim; continue; fi
+      log "$K" recover "start in progress at stage $STAGE and Orca could not be read; starting nothing"
+      echo "skip $K: start in progress at stage $STAGE and Orca could not be read; starting nothing"
+      unlock_claim; continue;;
+  esac
   if [ "$MERGED_EXCEPTION" = 0 ] && [ "$A" -ge "$MAXA" ]; then
     if [ $DRY = 1 ]; then echo "WOULD release $K with needs-human: $A recovery attempts used"; unlock_claim; else reset_claim "$K" "no live worker after $A recovery attempts" needs-human; unlock_claim; echo "released $K (needs-human)"; fi; continue; fi
   case $MSTAGE in
@@ -373,33 +370,13 @@ for K in $("$SF/bin/claimctl.sh" active); do
      relaunch_worker "$K" "$STAGE" "$A";;
    ci-wait|pr-maintenance|merge-queue|merging|fix)
      # A start killed before it recorded its dispatch can leave a mark here too (bin/remediate.sh
-     # starts fix workers for claims at these stages without moving the claim to fix first).
-     # Resolve it before resetting the claim or rerunning the merge queue: adopt a live worker,
-     # wait while Orca cannot be read, or clear the mark and act normally when none is there.
-     start_mark_probe "$K"
-     case "$SF_START_PROBE" in
-       live)
-         if [ $DRY = 1 ]; then echo "WOULD adopt $K at $SF_START_PROBE_STAGE: live dispatch $SF_START_PROBE_DISPATCH found for a start in progress"; unlock_claim; continue; fi
-         apply_fix_start_update "$K" "$SF_START_PROBE_STAGE"
-         if "$SF/bin/claimctl.sh" set-stage "$K" "$SF_START_PROBE_STAGE" "$SF_START_PROBE_DISPATCH"; then
-           log "$K" recover "adopted dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE start in progress; no second worker started"
-           echo "skip $K: adopted dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE start in progress; no second worker started"
-         else
-           log "$K" recover "could not adopt live dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE, skipping"
-           echo "skip $K: could not adopt live dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE"
-         fi
-         unlock_claim; continue;;
-       unreadable)
-         if [ $DRY = 1 ]; then echo "WOULD keep $K at $STAGE: start in progress and Orca could not be read"; unlock_claim; continue; fi
-         log "$K" recover "start in progress at stage $STAGE and Orca could not be read; starting nothing"
-         echo "skip $K: start in progress at stage $STAGE and Orca could not be read; starting nothing"
-         unlock_claim; continue;;
-       none)
-         if [ "$SF_START_PROBE_MARK" = 1 ] && [ $DRY = 0 ]; then
-           "$SF/bin/claimctl.sh" set-field "$K" startInProgress null
-           clear_fix_start_update "$K"
-         fi;;
-     esac
+     # starts fix workers for claims at these stages without moving the claim to fix first); the
+     # main loop above already resolved it before the attempt cap, so only a none verdict (the
+     # worker is gone with no trace, or there was no mark) ever reaches here.
+     if [ "$SF_START_PROBE_MARK" = 1 ] && [ $DRY = 0 ]; then
+       "$SF/bin/claimctl.sh" set-field "$K" startInProgress null
+       clear_fix_start_update "$K"
+     fi
      PRJ="$MPRJ"
      if [ -z "$PRJ" ]; then
        if [ $DRY = 1 ]; then echo "WOULD reset $K: stage $STAGE but no PR exists"; unlock_claim; else reset_claim "$K" "stage $STAGE but no pull request exists"; unlock_claim; echo "reset $K"; fi; continue; fi

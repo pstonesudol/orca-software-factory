@@ -361,6 +361,25 @@ cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
 ok "a mark left by the busy run.sh keeps the pending bookkeeping for that start to resolve" "[ $rc = 0 ] && jq -e '(.fixStartPending|type)==\"object\" and .startInProgress.stage==\"fix\"' '$F' >/dev/null"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
+echo "--- DEV-658 (F6): bin/run.sh exit 5 with a mark left by a concurrent start is never restored to released"
+claim released 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$SFT/bin/run.sh" "$T/run.sh.real"
+cat > "$SFT/bin/run.sh" <<EOS
+#!/bin/bash
+"$SFT/bin/claimctl.sh" set-json "\$1" startInProgress '{"stage":"fix","worktree":"/tmp/wt","at":"2026-12-25T17:00:00Z","by":"run-ENG-1-1"}'
+echo "claim busy: \$1"
+exit 5
+EOS
+chmod +x "$SFT/bin/run.sh"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+ok "exits 0" "[ $rc = 0 ]"
+ok "the claim is left at stage fix with the mark kept, not restored to released" "jq -e '.stage==\"fix\" and .attempts==0 and .startInProgress.stage==\"fix\" and (has(\"releasedAt\")|not)' '$F' >/dev/null"
+ok "the Linear status is never set, since no restore happened" "! grep -q 'orca linear status set ENG-1' '$STUB_LOG'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
 echo "--- 13: forge_gitlab_label_swap sends one PUT carrying both add_labels and remove_labels"
 mkdir -p "$T/glabstub"
 cat > "$T/glabstub/glab" <<'EOS'
@@ -1480,6 +1499,45 @@ rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' run)
 ok "F2d no approval: starts a review worker and moves the claim to stage review" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"review\"' '$F' >/dev/null"
 ok "F2d no approval: the fix attempt is not charged" "jq -e '.attempts==0' '$F' >/dev/null"
 
+echo "--- DEV-658 (F9): a finished fix at the attempts cap approved for the current head asks the owner instead of continuing the merge queue"
+claim fix 2
+H40=$(printf 'a%.0s' {1..40})
+jq --arg h "$H40" '.reviewApproved=true | .reviewPostedHead=$h' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA="$H40" run)
+ok "exits 0 and starts nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'continued merge queue' '$T/log/out'"
+ok "the owner is asked once instead" "[ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && [ \$(grep -c 'linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ]"
+ok "ownerAskedAt is recorded and attempts stay at the cap" "jq -e '.ownerAskedAt != null and .attempts==2 and .stage==\"fix\"' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-658 (F9): a finished fix at the attempts cap with no approval asks the owner instead of starting a review worker"
+claim fix 2
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' run)
+ok "exits 0 and starts nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "the owner is asked once and the claim stays at stage fix" "[ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && [ \$(grep -c 'linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\"' '$F' >/dev/null"
+ok "ownerAskedAt is recorded and attempts stay at the cap" "jq -e '.ownerAskedAt != null and .attempts==2' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-658 (F9): a review start that fails clearly charges one attempt, so repeated failures reach the owner"
+claim fix 1
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$SFT/bin/run.sh" "$T/run.sh.real"
+printf '#!/bin/bash\nexit 1\n' > "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' run)
+cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+ok "exits 0 and reports the failed review start" "[ $rc = 0 ] && grep -q 'failed to start a review worker for ENG-1 PR 5 after a finished fix' '$T/log/out'"
+ok "the clear failure charges one attempt, reaching the cap" "jq -e '.attempts==2 and .stage==\"fix\"' '$F' >/dev/null"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' run)
+ok "exits 0 and starts nothing on the next sweep" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "the owner is asked once attempts reach the cap" "[ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && [ \$(grep -c 'linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && jq -e '.ownerAskedAt != null and .attempts==2' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
 echo "--- DEV-658 (F2 b and d): recover.sh followed by remediate.sh starts exactly one worker"
 # recover.sh's own PR list and Linear reads need a shape remediate.sh's stub gh/orca do not return
 # (headSha and a bare ticket state object), so recover.sh runs with a second, minimal stub directory
@@ -1563,6 +1621,28 @@ ok "sweep 1: applies the pending bookkeeping once, before the attempts and revie
 ok "sweep 1: the application is logged" "grep -q 'applied the pending fix start bookkeeping for PR 5' '$SFT/logs/factory.jsonl'"
 rc=$(STUB_WORKER_LIVE=1 run)
 ok "sweep 2: the field is already gone, so it is not applied a second time and attempts is unchanged" "[ $rc = 0 ] && jq -e '.attempts==1 and (has(\"fixStartPending\")|not)' '$F' >/dev/null && ! grep -q 'applied the pending fix start bookkeeping' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-658 (F7): the backfill applies only once the claim's dispatchId has moved on from fixStartPending.priorDispatchId"
+claim fix 0
+jq '.dispatchId="disp-new-1" | .dispatchStage="fix"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/claimctl.sh" set-json ENG-1 fixStartPending '{"attemptsDelta":1,"staleReviewPending":false,"priorDispatchId":"disp-old-1"}'
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_WORKER_LIVE=1 run)
+ok "a moved-on dispatchId with dispatchStage fix applies the pending bookkeeping" "[ $rc = 0 ] && jq -e '.attempts==1 and .staleReviewPending==false and (has(\"fixStartPending\")|not) and .dispatchId==\"disp-new-1\"' '$F' >/dev/null && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+ok "the application is logged" "grep -q 'applied the pending fix start bookkeeping for PR 5' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-658 (F7): the same dispatchId as priorDispatchId means the start never happened, so the field is dropped and nothing is charged"
+claim fix 0
+jq '.dispatchId="disp-old-1" | .dispatchStage="fix"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/claimctl.sh" set-json ENG-1 fixStartPending '{"attemptsDelta":1,"staleReviewPending":false,"priorDispatchId":"disp-old-1"}'
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_WORKER_LIVE=1 run)
+ok "an unmoved dispatchId drops the pending bookkeeping and charges no attempt" "[ $rc = 0 ] && jq -e '.attempts==0 and (has(\"fixStartPending\")|not) and .dispatchId==\"disp-old-1\"' '$F' >/dev/null && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+ok "the drop is logged, not the apply" "grep -q 'dropped a pending fix start bookkeeping for PR 5 left behind by an attempt that never started a worker' '$SFT/logs/factory.jsonl' && ! grep -q 'applied the pending fix start bookkeeping' '$SFT/logs/factory.jsonl'"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
 echo "--- DEV-658: a killed fix start with a live worker is adopted on the next sweep"

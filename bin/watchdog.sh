@@ -48,7 +48,10 @@ worker_gate() { # K F STAGE IDLE_AGE DRY
   if [ -z "$D" ]; then
     # A start killed before it recorded its dispatch leaves startInProgress on the claim. If a
     # live worker is found for that mark, adopt the dispatch so the existing keep-or-stop logic
-    # below decides on the real worker instead of releasing the claim and stranding it.
+    # below decides on the real worker instead of releasing the claim and stranding it. An
+    # unreadable probe must keep the claim too: with D still empty, falling through to the
+    # ordinary no-dispatch release below would drop the mark on a worker that may still be
+    # running, the same release-without-a-probe gap bin/recover.sh had for its own attempt cap.
     start_mark_probe "$K"
     if [ "$SF_START_PROBE" = live ]; then
       D=$SF_START_PROBE_DISPATCH
@@ -62,6 +65,12 @@ worker_gate() { # K F STAGE IDLE_AGE DRY
         echo "adopted $K: live dispatch $D for stage $MARK_STAGE start in progress"
       fi
       PROBED=1
+    elif [ "$SF_START_PROBE" = unreadable ]; then
+      REASON="stage $S idle ${N}m but a start is in progress and Orca could not be read, not released"
+      echo "ok $K: $REASON"
+      log "$K" watchdog "$REASON"
+      PROBED=1
+      return 1
     fi
   fi
   if [ "$AGE_NOHB" -gt "$WORKER_HARD_CAP" ]; then
