@@ -177,7 +177,7 @@ Origin: claim `state.json`, converted to the single UTC format.
 | `startedAt` | string time or null | Claim creation time from `startedAt` | both | Field absent or claim state unreadable |
 | `stageStartedAt` | string time or null | Time the current stage began from `stageStartedAt` | both | Field absent or claim state unreadable |
 | `lastProgressAt` | string time or null | Newest of `heartbeatAt`, `stageStartedAt`, `updatedAt` and `startedAt` | both | None of those fields is present |
-| `waitingSince` | string time or null | When the current wait began, from `awaitingSince` for stage `awaiting-approval`, `releasedAt` for a released claim, or `stageStartedAt` otherwise. An on hold claim records no hold time, and a review wait stores only its deadline (`reviewWaitUntil`) and head (`reviewWaitHead`), not its start, so both use `stageStartedAt` | both | Claim is not waiting or the start time is unknown |
+| `waitingSince` | string time or null | When the current wait began, from `awaitingSince` for stage `awaiting-approval`, `releasedAt` for a released claim, or `stageStartedAt` otherwise. An on hold claim records no hold time, and a review wait stores only its deadline (`reviewWaitUntil`) and head (`reviewWaitHead`), not its start, so both use `stageStartedAt`. A claim at stage `review` with an approved review and no live worker is waiting for the tests or the merge queue, so it also uses `stageStartedAt` | both | Claim is not waiting or the start time is unknown |
 | `timeoutAt` | string time or null | When the current stage, CI wait or bot reply limit ends: `lastProgressAt` plus `stageTimeoutMinutes` for an ordinary active stage, or the PR head push time plus `stageTimeoutMinutes` on `--remote` when that push time is later (the fresh-push exemption), the CI limit for `ci-wait` or any other active stage whose pull request has pending checks, the review wait deadline converted from `reviewWaitUntil`, or `botSentAt` plus the bot reply timeout for stage `review` with `reviewRoute` `bot` and no `botReplyAt` | both | No timeout applies or the deadline is unknown |
 
 Stages `awaiting-approval`, `done` and `released` never time out. A held claim on `onHold: true` is exempt from the stage timeout. A claim with an active review wait uses the review wait deadline as `timeoutAt` and is not stalled while that wait runs.
@@ -190,14 +190,14 @@ For `ci-wait`, and for any other active stage whose pull request has pending che
 
 ### `claims[].blockedBy`
 
-Origin: claim `state.json` `overlapPr`, `overlapIssue` and `blockerIssue`.
+Origin: claim `state.json` `overlapPr`, `overlapIssue`, `blockerIssue`, `waitingForPr` and `waitingForIssue`.
 
 | Field | Type | Meaning | Mode | Null meaning |
 | -- | -- | -- | -- | -- |
-| `pr` | integer or null | Pull request number this claim overlaps | both | No overlapping pull request recorded |
-| `issue` | string or null | Ticket key this claim overlaps or depends on, from `overlapIssue` or, when that is null, `blockerIssue` | both | No overlapping or blocking ticket recorded |
+| `pr` | integer or null | Pull request number this claim overlaps or waits for, from `overlapPr` or, when that is null, `waitingForPr` | both | No overlapping or waiting pull request recorded |
+| `issue` | string or null | Ticket key this claim overlaps, depends on or waits for, from `overlapIssue`, `blockerIssue` or, when both are null, `waitingForIssue` | both | No overlapping, blocking or waiting ticket recorded |
 
-A hold on other work is recorded when `pr` or `issue` is non-null. `blockerIssue` is a ticket dependency hold (for example a stage that waits for another ticket to finish first), distinct from the file-overlap hold `bin/overlap.sh` records in `overlapPr` and `overlapIssue`, but `hold_kind` in `bin/lib.sh` treats all three the same way: none of them is an owner decision.
+A hold on other work is recorded when `pr` or `issue` is non-null. `blockerIssue` is a ticket dependency hold (for example a stage that waits for another ticket to finish first), distinct from the file-overlap hold `bin/overlap.sh` records in `overlapPr` and `overlapIssue`. `waitingForPr` and `waitingForIssue` are a recorded wait set by hand on a hold with `onHold: true` to say what the claim waits for without handing it to the automatic release sweep. `hold_kind` in `bin/lib.sh` treats all five the same way for an owner decision: none of them is an owner decision, and an overlap or blocker field wins over a recorded wait when both are set. Unlike an overlap or blocker hold, a recorded wait is never lifted, timed out or relaunched by a sweep, so the owner or Factory Lead resumes it by hand.
 
 ### `claims[].review`
 
@@ -312,7 +312,7 @@ Other small closed lists:
 
 ## Status rules
 
-The status rules below are the contract, built from the factory code and settled against it. Evaluate them in order and take the first match. The 70 percent at-risk threshold is the one part of this table still open to tuning; see the note after the table.
+The status rules below are the contract, built from the factory code and settled against it. Evaluate them in order and take the first match. A letter suffix marks a rule added after the first numbering, and the table is still read top to bottom, so the existing numbers 1 to 12 and every reference to them stay valid. The 70 percent at-risk threshold is the one part of this table still open to tuning; see the note after the table.
 
 | Order | Shown as | `claims[].status` | Rule | Factory evidence |
 | -- | -- | -- | -- | -- |
@@ -321,10 +321,12 @@ The status rules below are the contract, built from the factory code and settled
 | 3 | Done | `done` | Released, Linear is `ok`, and the ticket is closed | A closed ticket is finished and inactive regardless of its labels |
 | 4 | Requeued | `requeued` | Released, Linear is `ok`, ticket still open, and it does not carry `needs-human` | A released claim is not finished while its ticket is still open; for example `bin/recover.sh` resets a claim with no pull request and returns the issue to Todo with no label so intake can claim it again |
 | 5 | Needs you: approve merge | `needs-you-approve-merge` | Stage is `awaiting-approval` | `bin/merge.sh` stops at `awaiting-approval` until the owner approves with the effective label or command, or merges the pull request by hand when bot merging is off (`mergeMode` `never`, where `bin/approvals.sh` ignores the label and command) |
-| 6 | Needs you: decision | `needs-you-decision` | On hold with no overlap or blocker recorded | `onHold: true` with `overlapPr`, `overlapIssue` and `blockerIssue` all null (`hold_kind` `owner` in `bin/lib.sh`); an Orca item asks the owner a question |
+| 6 | Needs you: decision | `needs-you-decision` | On hold with no overlap, blocker or recorded wait: `overlapPr`, `overlapIssue` and `blockerIssue` all null, and `waitingForPr` and `waitingForIssue` also null | `onHold: true` with none of those five reason fields (`hold_kind` `owner` in `bin/lib.sh`); an Orca item asks the owner a question |
 | 7 | Waiting: other work | `waiting-other-work` | On hold with an overlap or blocker recorded | `onHold: true` with `overlapPr` or `overlapIssue` non-null from `bin/overlap.sh`, or `blockerIssue` non-null for a ticket dependency hold (`hold_kind` `overlap-pr`, `overlap-issue` or `blocker` in `bin/lib.sh`) |
+| 7b | Waiting: other work | `waiting-other-work` | On hold with a recorded wait for another pull request or ticket: no overlap or blocker field is set, and `waitingForPr` or `waitingForIssue` is non-null | `onHold: true` with `waitingForPr` or `waitingForIssue` set by hand (`hold_kind` `waiting-pr` or `waiting-issue` in `bin/lib.sh`); `blockedBy` names what the hold waits for, and `bin/release-holds.sh`, `bin/watchdog.sh` and `bin/recover.sh` never lift, time out or relaunch it, so the owner or Factory Lead resumes it by hand |
 | 8 | Waiting: reviews | `waiting-reviews` | Review wait still running, or bot review requested with no reply yet and still inside the bot reply timeout | `reviewWaitUntil` is in the future, or stage `review` has `reviewRoute` `bot` with no `botReplyAt` and `now` is before `botSentAt` plus the bot reply timeout (`bot_reply_timeout` in `bin/lib.sh`); past that deadline `bin/recover.sh` falls the claim back to `worker-fallback` instead of leaving it waiting |
 | 9 | Merging | `merging` | Stage is `merge-queue` or `merging`, and not past its time limit | `bin/merge.sh` sets `merge-queue`, then `merging` before the squash merge; `bin/watchdog.sh` and `bin/recover.sh` apply the same idle-time check to these stages as any other, releasing or relaunching a merge-queue or merging claim that made no progress for `limits.stageTimeoutMinutes` (subject to the same pending-CI and fresh-push exemptions as rule 10), so these stages are not exempt from timing out |
+| 9b | Merging | `merging` | Stage is `review`, `reviewApproved` is true, `worker.live` is not true, and not past its time limit | `bin/review-comment.sh` records `reviewApproved` true when a review approves the pull request for the current head; once the review is approved, stage `review` needs no worker, so the claim waits for the automatic checks or its turn in the merge queue; a live worker still reports `working` with reason `worker live`, and a claim past `limits.stageTimeoutMinutes` falls through to rule 10 `stuck` |
 | 10 | Stuck | `stuck` | A worker stage with no live worker, or an active claim past its time limit, except while the claim is healthy work in flight: pending checks within the CI limit, a pull request head pushed within `limits.stageTimeoutMinutes` (the fresh-push exemption), or an active review wait | A worker stage from the list above has `worker.live` false, or an active claim is past `timeoutAt`, unless the pull request has pending checks within `limits.ciWaitMaxMinutes`, its head was pushed within `limits.stageTimeoutMinutes` on `--remote` (`CI_PUSH_AGE`), or a review wait is running; `bin/watchdog.sh` and `bin/recover.sh` keep such claims alive instead of releasing or relaunching them |
 | 11 | At risk | `at-risk` | Past 70 percent of the limit, for example 31 of 45 minutes | Elapsed time from the applicable start is past 70 percent of the applicable limit: `lastProgressAt` or, on `--remote`, the PR head push time when it is later (the fresh-push exemption), for an ordinary active stage; the CI wait start for `ci-wait` or any other active stage whose pull request has pending checks |
 | 12 | Working | `working` | Everything else: any active claim that matched no earlier rule | Includes a healthy claim with no live worker in `ci-wait`, `claimed`, `review` after the bot reply, or a worker stage waiting on pending checks within the CI limit or on a recent push, and any other active claim with a live worker that matched no earlier rule |
@@ -332,6 +334,10 @@ The status rules below are the contract, built from the factory code and settled
 Rule 10 has a short handover window: a worker stage with no live worker whose stage, worker finish or review route changed within the last 120 seconds reports `working` with `statusReason` `handing over to the next worker` instead of `stuck`, while `worker.live` stays false and `needsOwner` stays false. The three timestamps are `stageStartedAt`, the current worker's `dispatch.completedAt` read from `orca orchestration worker-show --dispatch <id> --json --full`, and the claim's `reviewRouteAt` written by `bin/claimctl.sh set-field` when `reviewRoute` changes value; `lastProgressAt`, `heartbeatAt`, `updatedAt` and the log are not used. A time more than 10 seconds in the future is ignored, a time up to 10 seconds in the future counts as now, and a claim past its time limit is stuck at once even inside the window.
 
 Rules 2, 3 and 4 need Linear. If Linear is `failed` or `not-requested`, a released claim has `status` `null` because the available data cannot decide between `needs-you-gave-up`, `done` and `requeued`. No later rule replaces that null.
+
+Rule 7b covers a hold with `waitingForPr` or `waitingForIssue` and no overlap or blocker field. Such a hold is waiting on the named pull request or ticket in the report, and an overlap or blocker field still wins over a recorded wait when both are set, so an existing overlap or blocker hold keeps rule 7 and its reason. The recorded wait is never released by `bin/release-holds.sh`, never timed out by `bin/watchdog.sh` and never relaunched by `bin/recover.sh`; the owner or Factory Lead records `onHold false` by hand after doing the work it waited for.
+
+Rule 9b reports an approved review at stage `review` with no live worker as `merging` with reason `review approved, waiting for the tests or the merge queue`, because the approval is finished work and the claim is waiting for the automatic checks or its turn in the merge queue. A live worker, for example a late fix push, still reports `working` with reason `worker live`. A review that is really running still shows the reviewer: on the bot route with no `botReplyAt` yet and inside the bot reply timeout the claim is `waiting-reviews` with reason `bot review requested, no reply yet` and `review.route` `bot`, and on the worker route with a live worker it is `working` with reason `worker live` and `worker.role` `code-reviewer`; `worker.role` stays null for the bot route.
 
 Rule 12 is the fallback for every active claim that matched no earlier rule. It extends the ticket's rule "Everything else with a live worker" to also cover a healthy claim without a live worker in `ci-wait`, `claimed` or `review` after the bot reply: the ticket's rule left those unmatched, and they are Working, not Stuck. Rule 3 keeps Done for a released claim whose ticket is closed, not only for a released claim with the `needs-human` label removed. Rule 4 adds the Requeued status for a released claim whose ticket is still open without the `needs-human` label, since `bin/recover.sh` can reset a claim back to Todo with no label for intake to claim again, which is neither Done nor a `needs-you-` status. These are settled parts of the contract, decided from how `bin/watchdog.sh`, `bin/recover.sh` and `bin/finish.sh` actually behave, not open proposals.
 
@@ -350,9 +356,9 @@ The thresholds are a starting proposal, not a fixed constant. In the measured ru
 | `requeued` | `requeued, ticket open without needs-human label` |
 | `needs-you-approve-merge` | `stage is awaiting-approval` |
 | `needs-you-decision` | `on hold, no overlap or blocker recorded` |
-| `waiting-other-work` | `on hold, overlap or blocker recorded` |
+| `waiting-other-work` | `on hold, overlap or blocker recorded` or `on hold, waiting for a recorded pull request or ticket` |
 | `waiting-reviews` | `review wait still running` or `bot review requested, no reply yet` |
-| `merging` | `stage is merge-queue` or `stage is merging` |
+| `merging` | `stage is merge-queue` or `stage is merging` or `review approved, waiting for the tests or the merge queue` |
 | `stuck` | `worker stage with no live worker` or `past the time limit` |
 | `at-risk` | `past 70 percent of the stage time limit` or `past 70 percent of the CI wait limit` |
 | `working` | `worker live`, `active claim, no earlier rule matched` or `handing over to the next worker` |
@@ -380,7 +386,7 @@ Running checks can extend the wait to `limits.ciWaitMaxMinutes`, which is 60 min
 Sources:
 
 - `needs-human`: an open Linear ticket with the `needs-human` label, whether or not it has a released claim. This includes ops-only child tickets created by `bin/idea-split.sh`, which adds `needs-human` so intake never claims them.
-- `decision`: an Orca item waiting for an owner reply, or a claim parked on `onHold: true` with no overlap or blocker recorded (`hold_kind` `owner` in `bin/lib.sh`).
+- `decision`: an Orca item waiting for an owner reply, or a claim parked on `onHold: true` with none of `overlapPr`, `overlapIssue`, `blockerIssue`, `waitingForPr` or `waitingForIssue` (`hold_kind` `owner` in `bin/lib.sh`). A recorded wait with `waitingForPr` or `waitingForIssue` is not a `decision` and does not appear in `ownerQueue`.
 - `approve-merge`: a claim in stage `awaiting-approval`.
 
 When more than one source points at the same ticket, keep one row and choose `type` by this precedence, first match wins:
@@ -430,10 +436,10 @@ All example files are complete outputs of the documented shape. All data in them
 
 | Example file | What it shows |
 | -- | -- |
-| [working.json](status-examples/working.json) | Working: a live developer on a build stage, a bot code review awaiting its reply, and a claim in a merge-stage review wait with a converted review wait deadline |
+| [working.json](status-examples/working.json) | Working: a live developer on a build stage, a bot code review awaiting its reply, a claim in a merge-stage review wait with a converted review wait deadline, and an approved review waiting for the tests or the merge queue |
 | [at-risk.json](status-examples/at-risk.json) | At risk: a live worker past 70 percent of the stage time limit |
 | [stuck.json](status-examples/stuck.json) | Stuck: a worker stage with no live worker |
-| [on-hold.json](status-examples/on-hold.json) | On hold: one claim needing an owner decision, one waiting on other work because of a file overlap, and one waiting on other work because of a blocker ticket dependency |
+| [on-hold.json](status-examples/on-hold.json) | On hold: one claim needing an owner decision, one waiting on other work because of a file overlap, one waiting on other work because of a blocker ticket dependency, and one waiting on other work on a recorded pull request wait |
 | [awaiting-approval.json](status-examples/awaiting-approval.json) | Waiting for approval: a green reviewed pull request in `awaiting-approval` on an `onApproval` repository, and a second one on an `auto` repository where a per-ticket label forced approval |
 | [gave-up.json](status-examples/gave-up.json) | Gave up: a released claim whose open ticket carries `needs-human` |
 | [nothing-active.json](status-examples/nothing-active.json) | Nothing active: `claims: []` with every source `ok` and a live owner pause in `factory.intakePause` |
