@@ -148,6 +148,7 @@ def limit_row($root; $on; $key; $field; $min; $max; $default):
       | (if (.value | type) == "object" then .value else {} end) as $r
       | repo_slug($r) as $slug
       | (if ($r | has("allowBotMerge")) then $r.allowBotMerge else null end) as $merge_val
+      | (if ($r | has("allowBotMerge")) then (($merge_val | type) == "boolean") else true end) as $merge_usable
       | locked($r) as $is_locked
       | can_allow_true($root; $r) as $can_true
       | (if global_merge_on($root) then
@@ -156,6 +157,7 @@ def limit_row($root; $on; $key; $field; $min; $max; $default):
             else {effective:true, source:"policy"} end)
          else {effective:false, source:"policy"} end) as $merge_eff
       | (if ($r | has("prScreenshots")) then $r.prScreenshots else null end) as $rv
+      | (if ($r | has("prScreenshots")) then valid_shots($rv) else true end) as $shots_usable
       | (if ($root | has("prScreenshots")) then $root.prScreenshots else null end) as $gv
       | (if $rv != null then $rv elif $gv != null then $gv else "off" end) as $cand
       | (if valid_shots($cand) then
@@ -167,14 +169,14 @@ def limit_row($root; $on; $key; $field; $min; $max; $default):
           options:(if $can_true then [true,false] else [false] end),
           value:$merge_val, effective:$merge_eff.effective, source:$merge_eff.source,
           locked:$is_locked,
-          editable:($on and ($is_locked | not)),
-          notEditableReason:(if $is_locked then "locked" elif ($on | not) then "switch-off" else null end),
+          editable:($on and ($is_locked | not) and $merge_usable),
+          notEditableReason:(if $is_locked then "locked" elif ($merge_usable | not) then "missing" elif ($on | not) then "switch-off" else null end),
           moreFreedomWhen:true},
          {key:"prScreenshots", repository:{slug:$slug, name:$name}, type:"string",
           options:["off","ui-only","always"],
           value:$rv, effective:$shots_eff.effective, source:$shots_eff.source,
-          editable:$on,
-          notEditableReason:(if $on then null else "switch-off" end),
+          editable:($on and $shots_usable),
+          notEditableReason:(if ($shots_usable | not) then "missing" elif ($on | not) then "switch-off" else null end),
           moreFreedomWhen:null}]
     ) | add // []) as $repos
 | {schemaVersion:1, ok:true, actionsEnabled:$on, settings:($limits + $repos)}

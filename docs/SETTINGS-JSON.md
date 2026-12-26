@@ -80,7 +80,7 @@ The `settings` array has one row for each of the two limits, then one `allowBotM
 - `locked` appears only on `allowBotMerge` rows; other settings of a locked repository stay editable.
 - `notEditableReason` is `null`, `switch-off`, `locked` or `missing`.
   `locked` wins over `switch-off`, because turning the switch on would not help.
-  `missing` marks a factory limit row whose stored value is missing or is not a whole number of 0 or more, so `--old` can never match it and `set` would refuse; it also wins over `switch-off`.
+  `missing` marks a factory limit row whose stored value is missing or is not a whole number of 0 or more, or a repository row whose stored value is present but is not one of its allowed values, so `--old` can never match it and `set` would refuse; it also wins over `switch-off`, except that `locked` still wins on an `allowBotMerge` row.
 - `moreFreedomWhen` is `increase` for the two limits, `true` for `allowBotMerge` and `null` for `prScreenshots`.
 - For an `allowBotMerge` row, `true` is left out of `options` unless global `merge.allowBotMerge` is true and the merge mode that applies to that repository is `onApproval`.
 

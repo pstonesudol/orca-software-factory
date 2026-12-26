@@ -126,6 +126,29 @@ edit_policy '.repositories["Test App"].allowBotMergeLocked="yes"'
 run_cmd show --json
 ok "any value other than false marks a repository as locked" "printf '%s' \"\$out\" | jq -e '.settings[]|select(.key==\"allowBotMerge\")|.locked==true and .notEditableReason==\"locked\"' >/dev/null"
 
+set_base_switch_on
+edit_policy '.repositories["Test App"].allowBotMerge="yes"'
+run_cmd show --json
+ok "an invalid stored allowBotMerge reports not editable with reason missing" "printf '%s' \"\$out\" | jq -e '.settings[]|select(.key==\"allowBotMerge\")|.value==\"yes\" and .editable==false and .notEditableReason==\"missing\"' >/dev/null"
+edit_policy '.repositories["Test App"].allowBotMergeLocked=true'
+run_cmd show --json
+ok "locked still wins on allowBotMerge when the stored value is invalid" "printf '%s' \"\$out\" | jq -e '.settings[]|select(.key==\"allowBotMerge\")|.editable==false and .notEditableReason==\"locked\"' >/dev/null"
+
+set_base_switch_on
+edit_policy '.repositories["Test App"].prScreenshots="on"'
+run_cmd show --json
+ok "an invalid stored prScreenshots reports not editable with reason missing" "printf '%s' \"\$out\" | jq -e '.settings[]|select(.key==\"prScreenshots\")|.value==\"on\" and .editable==false and .notEditableReason==\"missing\"' >/dev/null"
+
+use_base
+edit_policy '.repositories["Test App"].allowBotMerge="yes" | .repositories["Test App"].prScreenshots="on"'
+run_cmd show --json
+ok "an invalid stored repository value wins over switch-off in notEditableReason" "printf '%s' \"\$out\" | jq -e '.actionsEnabled==false and (.settings[]|select(.key==\"allowBotMerge\")|.editable==false and .notEditableReason==\"missing\") and (.settings[]|select(.key==\"prScreenshots\")|.editable==false and .notEditableReason==\"missing\")' >/dev/null"
+
+set_base_switch_on
+edit_policy 'del(.repositories["Test App"].allowBotMerge) | del(.repositories["Test App"].prScreenshots)'
+run_cmd show --json
+ok "missing repository keys stay editable with the switch on because --old unset can match them" "printf '%s' \"\$out\" | jq -e '(.settings[]|select(.key==\"allowBotMerge\")|.value==null and .editable==true and .notEditableReason==null) and (.settings[]|select(.key==\"prScreenshots\")|.value==null and .editable==true and .notEditableReason==null)' >/dev/null"
+
 echo "--- set happy paths"
 set_base_switch_on
 cp -p "$POLF" "$T/before.pol"
