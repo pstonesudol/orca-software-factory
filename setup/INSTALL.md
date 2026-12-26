@@ -32,18 +32,19 @@ The installer takes six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, 
 
 ### The `orca-factory` command
 
-`setup/orca-factory.sh` is one entry point for the setup scripts. It has eight subcommands:
+`setup/orca-factory.sh` is one entry point for the setup scripts. It has nine subcommands:
 
 - `install` runs `setup/init.sh`.
 - `add-repo` runs `setup/init.sh add-repo`.
 - `upgrade` runs `setup/init.sh upgrade`.
 - `update` runs `setup/update.sh`: pauses intake, waits for running work, upgrades, runs doctor and turns intake back on.
 - `doctor` runs `setup/doctor.sh`.
+- `setup` runs `setup/setup.sh`: guided first-time setup for labels, bots and bot instructions (see [section 2c](#2c-guided-setup)).
 - `report` runs `setup/report.sh`: writes one local bug report file with allowlisted facts about this machine and install, and uploads nothing.
 - `version` shows the version of the command and of the installed factory.
 - `help` shows the usage text.
 
-The options and exit codes are those of `setup/init.sh`, `setup/update.sh`, `setup/doctor.sh` and `setup/report.sh`, passed through unchanged: `--dry-run` works with `install`, `add-repo`, `upgrade` and `update`; `--force` only with `install` (`upgrade`, `add-repo` and `update` reject it with exit 2); `--offline` with `update` and `doctor`; `--yes` with `update`; `--sf DIR` only with `doctor` and `report`; and `--out FILE` and `--online` only with `report`. `orca-factory version` prints both versions and, when they differ, names `orca-factory upgrade` as the next step:
+The options and exit codes are those of `setup/init.sh`, `setup/update.sh`, `setup/doctor.sh`, `setup/setup.sh` and `setup/report.sh`, passed through unchanged: `--dry-run` works with `install`, `add-repo`, `upgrade`, `update` and `setup`; `--force` only with `install` (`upgrade`, `add-repo` and `update` reject it with exit 2); `--offline` with `update`, `doctor` and `setup`; `--yes` with `update` and `setup`; `--sf DIR` with `doctor`, `setup` and `report`; and `--out FILE` and `--online` only with `report`. `orca-factory version` prints both versions and, when they differ, names `orca-factory upgrade` as the next step:
 
 ```text
 orca-factory 0.1.0 (/opt/homebrew/Cellar/orca-factory/0.1.0/libexec/setup/orca-factory.sh)
@@ -92,6 +93,39 @@ setup/init.sh upgrade
 - If the install has no snapshot (an older install, or `snapshot/` was deleted), nothing is overwritten. `upgrade` only reports which installed files differ from the new template and exits nonzero. To move to the new template from there, run a fresh `setup/init.sh --force` install, which replaces the policy and moves old files into `backups/init-<timestamp>/`, so save your policy first.
 - After upgrading, it runs the same checks as an install: `bash -n` on the refreshed scripts and a scan for unreplaced placeholders.
 
+## 2c. Guided setup
+
+After `orca-factory install`, run `orca-factory setup` to walk through what is left in six numbered steps: labels, bots, bot instructions, models, automations and the first dry run.
+Each step shows `done`, `not done`, `unknown` or `skipped` from the real state, and the command can be stopped and run again at any time because it keeps no state of its own.
+Steps 4 to 6 are shown as not done with the guide page to follow; setting models, creating automations and running the first dry run are a follow-up.
+
+- Labels: lists the exact missing names per Linear team and where to create them in Linear (Team settings, Labels); it never creates a label and never asks for a Linear token.
+- Bots: lists the missing bots by name and purpose and the manual steps; it never calls `orca bot create`, reports a duplicate name and never fixes it, and checks the result with `orca bot list`.
+- Prompts: labels and bots on a terminal offer "check again" or "skip for now" and never poll.
+  Prompting needs a real terminal on stdin: a pipe or file on stdin without `--yes` changes nothing, prints what is left and exits 1.
+  With `--yes` and no terminal setup does what is allowed, never waits, and exits 1 while steps remain.
+- Bot instructions: compares each rendered `bots-rendered/<role>/SOUL.md` with the copy in the bot folder matched by the id in `bot.json`, not by the folder name.
+  A missing or empty file is filled after a yes, and a changed file shows a unified diff from the current file to the rendered file and asks first; `--yes` never replaces changed instructions.
+  The diff is cut at 40 lines, with the number of lines not shown and a command to see the full diff printed before the question.
+  A replacement is backed up under `backups/setup-<timestamp>/<folder>/SOUL.md`, written to a temporary file in the same folder, moved into place, and keeps the file mode of an existing file.
+  A previously missing file gets the normal new-file mode, 0666 with the umask applied, not the temporary file's 0600.
+  A symlinked `SOUL.md` or bot folder, live or dangling, is reported and never written through, and an unreadable or invalid `bot.json` makes step 3 `unknown`.
+  A folder under `~/.orca/bots/` with no `bot.json` is named in a short note and skipped; it never makes step 3 `unknown` by itself.
+- `<factory-lead-bot-id>`: when exactly one Factory Lead exists and the Architect `SOUL.md` still holds the placeholder, step 3 is not done.
+  If the file equals the rendered template apart from that placeholder, a terminal yes or `--yes` fills the id, with a backup.
+  If it has other content as well, setup shows a diff and asks at a terminal before replacing only the placeholder, with a backup; `--yes` never changes that file and without a terminal it is left and listed as remaining.
+  With zero or two Factory Lead bots the placeholder is left, listed as remaining with a clear next step, and a changed Architect file that holds a real bot id is never replaced.
+  A changed Architect file with no real id gets the normal diff and question.
+  When the id cannot be resolved, an Architect file that differs from the rendered one only by a real id in place of the placeholder counts as done.
+- `--dry-run` prints the steps and what it would do, prompts for nothing, writes nothing and prints the `setup/doctor.sh` command instead of running it.
+  It uses the same exit rule as a real run: exit 1 while any step is not done or unknown, and doctor does not count because it is not run.
+- `--yes` accepts the yes or no prompts, except replacing changed bot instructions (including an Architect `SOUL.md` with the placeholder and other content), and accepts filling the placeholder only when the Architect file is otherwise identical to the rendered template.
+- `--sf DIR` points at another install folder, and `--offline` is passed to `setup/doctor.sh`.
+
+Exit 0 means every step is done and `setup/doctor.sh` passes, 1 means anything is left (including an unknown status or a `setup/doctor.sh` FAIL), and 2 means a usage error or an unreadable install.
+A failed read inside a step is shown as `unknown` and never as missing.
+The command never sets `enabled` to true, never turns on merging, never changes `intake-policy.json`, and writes nothing outside `~/.orca/bots/<folder>/SOUL.md` (never through a symlink) and `backups/setup-<timestamp>/`.
+
 ## 3. Edit the policy
 
 Open `~/.orca/software-factory/intake-policy.json` and fill the rest by hand:
@@ -126,7 +160,9 @@ The installer's wizard only fills in a GitHub repository. For a GitLab one, add 
 
 ## 4. Linear labels and GitHub labels
 
-Create in your Linear team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. `docs-only` is an optional label the owner may add to a documentation-only ticket to skip `triage` and `spec`; it is not required by `setup/doctor.sh`. The GitHub PR labels `awaiting-merge-approval`, `merge-approved` and `factory-watch` are created on first use. See [Labels](../README.md#labels) in the README for what each label means and who adds it.
+Create in your Linear team: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `needs-revision`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. `docs-only` is an optional label the owner may add to a documentation-only ticket to skip `triage` and `spec`; it is not required by `setup/doctor.sh`. The GitHub PR labels `awaiting-merge-approval`, `merge-approved` and `factory-watch` are created on first use. See [Labels](../README.md#labels) in the README for what each label means and who adds it.
+
+For a quicker route, run `orca-factory setup` (see [section 2c](#2c-guided-setup)): it lists the exact missing labels per team and checks the bots and bot instructions in the same pass.
 
 For project mode, authorize the Linear MCP connector for Factory Lead in the owner's workspace. Check that it provides `save_project`, `save_milestone`, `save_issue`, `get_issue`, `list_projects`, `list_issues` and `list_milestones`. It acts as the owner. Projects can only be canceled through this connector, not archived or deleted. Without it, project requests stop with `needs-human`.
 
@@ -135,6 +171,8 @@ Enable `ideas.enabled` for the idea sweep. On `spec-ready` choose `approve-split
 ## 5. Bots
 
 Create ten Orca bots: Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation and Installer. `bin/run.sh` decides per policy entry: an entry written as `claude/<model>` starts in Claude Code with `--agent claude --model <model>` (the `claude/` prefix stripped), and every other entry starts through OpenCode with `--agent opencode --model <id>`. See [guide/bot-setup.md](../docs/guide/bot-setup.md#bot-setup-one-time-manual) for which agent and model to set on each bot, the mixed-list rule, the commands, and the pitfalls found in practice. Copy each rendered `SOUL.md` from `~/.orca/software-factory/bots-rendered/` into its bot folder under `~/.orca/bots/`, and set each bot's agent and model with the commands in that guide. Put the Factory Lead's bot id into the Architect SOUL.md where it says `<factory-lead-bot-id>`. Set `FACTORY_LEAD_BOT_ID` at install time only when the id is already known; otherwise, after creating the bots, replace `<factory-lead-bot-id>` by hand in the Architect SOUL.md under `~/.orca/bots/`.
+
+For a quicker route, run `orca-factory setup` (see [section 2c](#2c-guided-setup)): it lists the missing bots by name and purpose, then checks and fills each rendered `SOUL.md` in the bot folder matched by the id in `bot.json`.
 
 The default is that bots never merge, which needs nothing from you. If your global agent instructions also say agents must never merge a pull request, that stays true. Only add a narrow carve-out (see `docs/guide/merge.md`, "Merge mode choices") if you decide to let the factory merge.
 
@@ -151,6 +189,8 @@ Each install needs the owner's approval on its Linear ticket: the owner adds the
 ## 6. Automations
 
 Review `~/.orca/software-factory/prompts/create-automations.sh`, then run its commands from `~/.orca/software-factory/`. The scheduled sweeps (intake, health, idea, approval and the weekly score summary) can be created from the CLI. The four event automations (CI failed, review comment, issue created, issue moved) were scoped in the Orca UI, and the exact CLI scope syntax is not verified, so create those in the UI.
+
+For a quicker route, run `orca-factory setup` (see [section 2c](#2c-guided-setup)): it shows the automations step as not done with this guide to follow, and ends with `setup/doctor.sh` and a plain list of what is left.
 
 ## 7. Dry runs, then one ticket
 
