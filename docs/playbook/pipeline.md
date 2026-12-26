@@ -42,6 +42,7 @@ When the plan lists screenshot targets, QA writes the manifest to tmp/<ISSUE>-sh
 Keep the worker reports: the reviewer verdict and findings, and the QA evidence per criterion, are posted on the PR (step 7).
 7 PR: write the body to a file from the repo's own PR or MR template (<repo.path from the policy>/.github/pull_request_template.md on GitHub, or .gitlab/merge_request_templates/default.md on GitLab, if one exists: every section filled, no TODO left, last line "Authored by AI"), then bin/pr.sh <ISSUE> "<type>: <summary> (<ISSUE>)" <bodyfile>.
 bin/pr.sh adds the skip line and, when policy prScreenshots is on, the Screenshots section itself, so the lead does not hand-write them.
+When a create fails and an existing open pull request is recovered, bin/pr.sh reuses it only when it is the single open pull request for the branch, targets the configured base branch and comes from this repository, then applies the new title and body to it; otherwise it fails closed and reports the create error alongside the lookup or refusal reason.
 bin/pr.sh refuses, exit 2, only when the branch conflicts with the base, and nothing is pushed; run the conflict pr-maintenance step first, and a branch that is merely behind is opened with a note that it is updated once, at merge time, while an unreadable merge state proceeds with a log line.
 Immediately after the PR exists, post the review record.
 On the bot route bin/review-stage.sh finish does this.

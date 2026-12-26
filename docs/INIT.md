@@ -48,7 +48,7 @@ Review the plan and repeat without `--dry-run`. This appends the project, its te
 
 ## 3. Fill in the policy
 
-Edit `~/.orca/software-factory/intake-policy.json`, using `policy/intake-policy.example.json` as the guide:
+Edit `~/.orca/software-factory/intake-policy.json`, using `policy/intake-policy.example.json` as the guide and [POLICY.md](POLICY.md) for the full key-by-key reference:
 
 - `linear.teams`, `linear.projects`: your team key and project name. `add-repo` checks that `linear.workspace` matches.
 - Labels: create these in your Linear team first: `agent-ready`, `needs-human`, `plan-approval-required`, `aspirational`, `security`, `idea`, `spec-ready`, `approve-split`, `approve-project`, `merge-approval-required`, `auto-merge-ok`, `install-approved`, `install-approval-required`. They are spread over `linear.excludedLabels`, `ideas.labels` and `merge.approval.ticketLabels`. `linear.requiredLabels` is informational: `precheck-intake.sh` hardcodes `--label agent-ready`, so renaming that label also means editing that script, the prompts and the docs. Keep the example names. The GitHub PR labels `awaiting-merge-approval` and `merge-approved` are created on first use. See [Labels](../README.md#labels) in the README for what each label means and who adds it.

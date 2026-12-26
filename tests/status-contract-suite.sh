@@ -99,6 +99,7 @@ ok "doc says dead process entries are left out" "grep -Fq 'Entries of dead proce
 block_headings=(
   '### Top level'
   '### `factory`'
+  '### `factory.intakePause`'
   '### `limits`'
   '### `repositories[]`'
   '### `claims[]` identity'
@@ -117,7 +118,8 @@ block_headings=(
 )
 block_fields=(
   'schemaVersion generatedAt features factory limits repositories claims ownerQueue mergeLine sweeps recent sources'
-  'enabled templateCommit'
+  'enabled intakePause templateCommit'
+  'owner reason setAt expiresAt'
   'slots slotsUsed held maxHeld stageTimeoutMinutes ciWaitMaxMinutes maxAttempts'
   'name slug forge url mergeMode'
   'issue title issueUrl kind repository'
@@ -163,7 +165,7 @@ for f in "${files[@]}"; do
   ok "$base: features is an array of strings containing merge-line" \
     "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"merge-line\") != null))' '$f' >/dev/null"
   ok "$base: factory keys match documented set" \
-    "jq -e '(.factory | type == \"object\" and (keys == [\"enabled\",\"templateCommit\"]))' '$f' >/dev/null"
+    "jq -e '(.factory | type == \"object\" and (keys == [\"enabled\",\"intakePause\",\"templateCommit\"]))' '$f' >/dev/null"
   ok "$base: limits keys match documented set" \
     "jq -e '(.limits | type == \"object\" and (keys == [\"ciWaitMaxMinutes\",\"held\",\"maxAttempts\",\"maxHeld\",\"slots\",\"slotsUsed\",\"stageTimeoutMinutes\"]))' '$f' >/dev/null"
   ok "$base: repository rows match documented keys" \
@@ -244,7 +246,9 @@ for f in "${files[@]}"; do
       def bool_or_null: . == null or type == \"boolean\";
       def str: type == \"string\";
       (.schemaVersion | type == \"number\" and . == 1) and
-      (.factory | (.enabled | bool_or_null) and (.templateCommit | str_or_null)) and
+      (.factory | (.enabled | bool_or_null) and (.templateCommit | str_or_null) and
+        (.intakePause == null or (.intakePause | type == \"object\" and
+          (.owner | str) and (.reason | str_or_null) and (.setAt | str_or_null) and (.expiresAt | str)))) and
       (.limits | (.slots | int_or_null) and (.slotsUsed | int_or_null) and (.held | int_or_null) and
         (.maxHeld | int_or_null) and (.stageTimeoutMinutes | int_or_null) and
         (.ciWaitMaxMinutes | int_or_null) and (.maxAttempts | int_or_null)) and
@@ -336,7 +340,7 @@ for f in "${files[@]}"; do
         elif \$s == \"merging\" then (\$r == \"stage is merge-queue\" or \$r == \"stage is merging\")
         elif \$s == \"stuck\" then (\$r == \"worker stage with no live worker\" or \$r == \"past the time limit\")
         elif \$s == \"at-risk\" then (\$r == \"past 70 percent of the stage time limit\" or \$r == \"past 70 percent of the CI wait limit\")
-        elif \$s == \"working\" then (\$r == \"worker live\" or \$r == \"active claim, no earlier rule matched\")
+        elif \$s == \"working\" then (\$r == \"worker live\" or \$r == \"active claim, no earlier rule matched\" or \$r == \"handing over to the next worker\")
         else true end
       )
     ' '$f' >/dev/null"
@@ -389,5 +393,9 @@ ok "failed-source.json has a failed linear source with the fixed phrase" \
   "jq -e 'any(.sources[]; .name == \"linear\" and .state == \"failed\" and .message == \"linear read failed\")' '$EX/failed-source.json' >/dev/null"
 ok "failed-source.json has claims present with null title and issueUrl" \
   "jq -e '(.claims | length > 0) and all(.claims[]; .title == null and .issueUrl == null)' '$EX/failed-source.json' >/dev/null"
+ok "exactly one example carries a live intakePause object" \
+  "[ \"\$(jq -s '[.[] | select(.factory.intakePause != null and (.factory.intakePause | type) == \"object\")] | length' '$EX'/*.json)\" = 1 ]"
+ok "nothing-active.json carries the live owner pause" \
+  "jq -e '.factory.intakePause.owner == \"owner\" and .factory.intakePause.reason == \"owner paused new work\" and (.factory.intakePause.setAt | type) == \"string\" and (.factory.intakePause.expiresAt | type) == \"string\"' '$EX/nothing-active.json' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ "$fail" = 0 ]

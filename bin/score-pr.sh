@@ -21,6 +21,8 @@
 # from scoring.judgeFor values, or the built-in defaults only for policies without mappings.
 #   scope-adherence and test-and-migration-quality score the Developer's work  -> builder = Developer model
 #   review-quality scores the Code Reviewer's comment                          -> builder = Code Reviewer model
+# Each stage model comes from the ticket's claim record first (devModel, qaModel, architectModel, botModel) and
+# from the "worker started" lines in logs/factory.jsonl second, so a rewritten factory log does not lose the model.
 #
 # NOTE ON "READ ONLY": the read-only rule in the judge prompt below is a defense-in-depth INSTRUCTION to the judge model, NOT a
 # permission that Orca or OpenCode enforces. Each judge runs in an isolated throwaway worktree copy created for this run and
@@ -108,15 +110,21 @@ CI=$(echo "$CHK" | jq -r '[.[]|"- "+.name+": "+.state]|join("\n")')
 # additions/deletions is null, not 0, for a file GitLab would not give a complete diff for (collapsed, too large):
 # shown as "size not available" rather than a false "+0 -0", which would misreport it as unchanged or trivial.
 FILES=$(echo "$META" | jq -r '[.files[]?|"- "+.path+" "+(if .additions==null then "(size not available)" else "(+"+(.additions|tostring)+" -"+(.deletions|tostring)+")" end)]|join("\n")')
-# builder models: from the factory log (stage workers) and the claim and review comment (code reviewer)
+# builder models: from the claim record first (devModel, qaModel, architectModel, botModel) and the factory log second
 stage_model() { jq -R 'fromjson?' "$SF/logs/factory.jsonl" | jq -rs --arg k "$K" --arg s "$1" '[.[]|select(.issue==$k and .stage==$s)|.result|capture("worker started (?<m>[^ ]+)")?|.m]|last // ""'; }
-DEVM=$(stage_model dev); QAM=$(stage_model qa); ARCHM=$(stage_model architect)
+claim_stage_model() { # STAGE
+  local f; f=$(stage_model_field "$1"); [ -n "$f" ] || return 0
+  jq -r --arg f "$f" '.[$f] // ""' "$(claim_dir "$K")/state.json" 2>/dev/null
+}
+DEVM=$(claim_stage_model dev); [ -n "$DEVM" ] || DEVM=$(stage_model dev)
+QAM=$(claim_stage_model qa); [ -n "$QAM" ] || QAM=$(stage_model qa)
+ARCHM=$(claim_stage_model architect); [ -n "$ARCHM" ] || ARCHM=$(stage_model architect)
 [ -z "$BMOVR" ] || DEVM="$BMOVR"
 REVM=$(jq -r '.botModel // ""' "$(claim_dir "$K")/state.json" 2>/dev/null)
 [ -n "$REVM" ] || REVM=$(sed -n 's/.*Code reviewer model: `\([^`]*\)`.*/\1/p' "$D/review-comment.txt" | tail -1)
 if jq -e '(.scoring.families|length)==0 and (.scoring.judgeFor|length)==0' "$POL" >/dev/null; then
-  family() { case "$1" in claude-agent/*|claude-*) echo claude;; opencode-go/deepseek*|deepseek*) echo deepseek;; esac; }
-  judge_for() { case "$1" in deepseek) echo claude-agent/claude-sonnet-5;; claude) echo opencode-go/deepseek-v4.1-flash;; esac; }
+  family() { builtin_model_family "$1"; }
+  judge_for() { builtin_judge_for "$1"; }
 else
   family() {
     jq -r --arg model "$1" '

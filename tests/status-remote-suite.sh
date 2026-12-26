@@ -57,7 +57,7 @@ case "$*" in
   "automations runs --id "*" --limit 1 --json")
     printf '%s\n' '{"ok":true,"result":{"runs":[]}}'
     ;;
-  "orchestration worker-show --dispatch "*" --json")
+  "orchestration worker-show --dispatch "*" --json --full")
     printf '%s\n' '{"ok":true,"result":{"stage":"running"}}'
     ;;
   "linear issue "*" --json")
@@ -134,7 +134,7 @@ check_shape() { # LABEL FILE
   okj "$L: schemaVersion is 1" '.schemaVersion == 1' "$F"
   okj "$L: features contains merge-line" '.features | type == "array" and all(.[]; type == "string") and (index("merge-line") != null)' "$F"
   okj "$L: mergeLine is null or rows match documented keys" '(.mergeLine == null) or (.mergeLine | type == "array" and all(.[]; type == "object" and keys == ["issue","place","pr","repository","status","waitingSince"]))' "$F"
-  okj "$L: factory keys match documented set" '(.factory | type == "object" and keys == ["enabled","templateCommit"])' "$F"
+  okj "$L: factory keys match documented set" '(.factory | type == "object" and keys == ["enabled","intakePause","templateCommit"])' "$F"
   okj "$L: limits keys match documented set" '(.limits | type == "object" and keys == ["ciWaitMaxMinutes","held","maxAttempts","maxHeld","slots","slotsUsed","stageTimeoutMinutes"])' "$F"
   okj "$L: repository rows match documented keys" '(.repositories == null) or (.repositories | type == "array" and all(.[]; type == "object" and keys == ["forge","mergeMode","name","slug","url"]))' "$F"
   okj "$L: claim rows match documented keys" '(.claims == null) or (.claims | type == "array" and all(.[]; type == "object" and keys == ["attempts","blockedBy","issue","issueUrl","kind","lastProgressAt","needsOwner","ownerAction","pr","repository","review","skipped","stage","stageStartedAt","startedAt","status","statusReason","timeoutAt","title","waitingSince","worker","workspace"]))' "$F"
