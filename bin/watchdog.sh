@@ -22,7 +22,14 @@
 # hard cap is checked before the fresh push and pending-CI exemptions, so a worker that keeps pushing or waiting on
 # CI cannot hold a slot forever.
 # awaiting-approval, onHold and reviewWaitUntil claims return before this gate, and CI wait limits and permanent CI
-# failures release regardless of the worker, so the DEV-547 guarantees stay intact.
+# failures release regardless of the worker's own activity, so the DEV-547 guarantees stay intact; a startInProgress
+# mark is still probed first on every release path in this file, including those two, the one place they all go
+# through, since a mark left by a killed start is just as real there and must not be dropped blind. The mark is
+# probed whatever the recorded dispatch's own state (empty, settled, live, or unreadable): Orca's liveness verdict
+# tracks the terminal, not the task, so a recorded worker whose turn ended can still read "live" while a second,
+# genuinely new worker the mark is actually waiting for runs beside it; start_mark_probe leaves every dispatch the
+# claim already names out of its own search, so the recorded dispatch is never mistaken for the mark's worker and
+# never stands in the way of finding the real one.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
 LIMIT=$(policy '.limits.stageTimeoutMinutes // 45')
@@ -39,18 +46,76 @@ release_needs_human() { # KEY REASON
   "$SF/bin/claimctl.sh" release "$K" released "$REASON"
   log "$K" watchdog "released with needs-human: $REASON"
 }
+# Resolve a claim's startInProgress mark before any release decision in this file, the one place every release
+# path goes through (the ordinary stage timeout through worker_gate below, and the CI wait limit and permanent
+# check failure paths, which skip worker_gate's activity checks on purpose but must not skip this): with no
+# recorded dispatch, a live mark is adopted (its dispatch and stage written onto the claim with claimctl.sh
+# set-stage, so whichever release follows stops the real worker instead of stranding it) and an unreadable probe
+# (including a mark with no usable stage, which start_mark_probe treats the same way) keeps the claim instead of
+# releasing it blind, the same release-without-a-probe gap bin/recover.sh had for its own attempt cap. The hard
+# cap still has to stay the way out of that keep, or a mark that never becomes readable would hold a work slot
+# forever, and it applies here whether or not a mark was ever involved, since it releases any claim however live
+# its worker. Whenever a mark is there, it is probed whatever the recorded dispatch's own state (empty, settled,
+# live, or unreadable): start_mark_probe already leaves the recorded dispatch out of its own search (see its own
+# comment), so probing it here can neither mistake that dispatch for the mark's worker nor miss a second, genuinely
+# new one sitting beside it; Orca's liveness verdict tracks the terminal, not the task, so a recorded worker whose
+# turn ended can still read "live" while its mark-born successor is the one actually in question. Sets GATE_REASON
+# when it already decided the release reason itself (the hard cap).
+# Returns 0 to let the caller decide what happens next (RESOLVED_D names the dispatch to use for the rest of the
+# decision, adopted or already on the claim, empty when there is none), 1 to keep the claim (already printed and
+# logged), 2 to release it now (GATE_REASON already set).
+resolve_start_mark() { # K F STAGE IDLE_AGE DRY
+  local K=$1 F=$2 S=$3 N=$4 DRY=$5 REASON MARK_STAGE MARK_UNREADABLE=0 HAS_MARK=0
+  GATE_REASON=
+  RESOLVED_D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null)
+  jq -e '(.startInProgress | type) == "object"' "$F" >/dev/null 2>&1 && HAS_MARK=1
+  if [ "$HAS_MARK" = 1 ]; then
+    start_mark_probe "$K"
+    if [ "$SF_START_PROBE" = live ]; then
+      RESOLVED_D=$SF_START_PROBE_DISPATCH
+      MARK_STAGE=$SF_START_PROBE_STAGE
+      if [ "$DRY" = 1 ]; then
+        echo "WOULD adopt $K: live dispatch $RESOLVED_D for stage $MARK_STAGE start in progress"
+      else
+        apply_fix_start_update "$K" "$MARK_STAGE"
+        "$SF/bin/claimctl.sh" set-stage "$K" "$MARK_STAGE" "$RESOLVED_D" >/dev/null 2>&1 || true
+        log "$K" watchdog "adopted live dispatch $RESOLVED_D for stage $MARK_STAGE start in progress"
+        echo "adopted $K: live dispatch $RESOLVED_D for stage $MARK_STAGE start in progress"
+      fi
+      PROBED=1
+    elif [ "$SF_START_PROBE" = unreadable ]; then
+      MARK_UNREADABLE=1
+      PROBED=1
+    fi
+  fi
+  if [ "$AGE_NOHB" -gt "$WORKER_HARD_CAP" ]; then
+    if [ "$MARK_UNREADABLE" = 1 ]; then
+      # Past the hard cap, release with needs-human as today: the mark alone cannot prove a worker
+      # is still running, and the reason names the mark so a person checks for one themselves.
+      REASON="stage $S start in progress and Orca could not be read, ran ${AGE_NOHB}m past the ${WORKER_HARD_CAP}m hard cap; check for a running worker"
+    else
+      REASON="stage $S ran ${AGE_NOHB}m, past the ${WORKER_HARD_CAP}m hard cap"
+    fi
+    log "$K" watchdog "$REASON"
+    GATE_REASON="$REASON"
+    return 2
+  fi
+  if [ "$MARK_UNREADABLE" = 1 ]; then
+    REASON="stage $S idle ${N}m but a start is in progress and Orca could not be read, not released"
+    echo "ok $K: $REASON"
+    log "$K" watchdog "$REASON"
+    return 1
+  fi
+  return 0
+}
 # Decide whether an ordinary stage timeout may release. Returns 0 to release, 1 to keep the claim.
 # Prints and logs its own reason; GATE_REASON carries a release reason that should be named by the caller.
 worker_gate() { # K F STAGE IDLE_AGE DRY
-  local K=$1 F=$2 S=$3 N=$4 DRY=$5 D FAILS REASON
-  GATE_REASON=
-  if [ "$AGE_NOHB" -gt "$WORKER_HARD_CAP" ]; then
-    REASON="stage $S ran ${AGE_NOHB}m, past the ${WORKER_HARD_CAP}m hard cap"
-    log "$K" watchdog "$REASON"
-    GATE_REASON="$REASON"
-    return 0
-  fi
-  D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null)
+  local K=$1 F=$2 S=$3 N=$4 DRY=$5 D FAILS REASON MRC
+  resolve_start_mark "$K" "$F" "$S" "$N" "$DRY"; MRC=$?
+  [ "$MRC" = 1 ] && return 1
+  [ "$MRC" = 2 ] && return 0
+  D=$RESOLVED_D
   [ -n "$D" ] || return 0
   PROBED=1
   worker_probe "$D"
@@ -258,7 +323,15 @@ for K in $("$SF/bin/claimctl.sh" active all); do
       IDLE_AGE=$AGE
       if [ "$RELEASE_CI" = 1 ] && [ "$AGE_NOHB" -gt "$AGE" ]; then IDLE_AGE=$AGE_NOHB; fi
       GATE_REASON=
-      if [ "$RELEASE_CI" = 0 ] && ! worker_gate "$K" "$F" "$STAGE" "$IDLE_AGE" "$DRY"; then unlock_claim; continue; fi
+      if [ "$RELEASE_CI" = 1 ]; then
+        # The CI wait limit and a permanent check failure release regardless of the worker's own activity, on
+        # purpose, so worker_gate's activity checks are skipped here; resolve_start_mark is not, since a mark left
+        # by a killed start is just as real on this path and the release below must not drop it blind.
+        resolve_start_mark "$K" "$F" "$STAGE" "$IDLE_AGE" "$DRY"; MRC=$?
+        [ "$MRC" = 1 ] && { unlock_claim; continue; }
+      elif ! worker_gate "$K" "$F" "$STAGE" "$IDLE_AGE" "$DRY"; then
+        unlock_claim; continue
+      fi
       if [ $DRY = 1 ]; then
         if [ -n "$GATE_REASON" ]; then echo "WOULD release $K: stage $STAGE idle ${IDLE_AGE}m (limit ${LIMIT}m; $GATE_REASON)"
         else echo "WOULD release $K: stage $STAGE idle ${IDLE_AGE}m (limit ${LIMIT}m)"; fi

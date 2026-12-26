@@ -527,6 +527,10 @@ while IFS= read -r FACTORY_PROJECT; do
                   fi
                 fi
               fi
+              # Checks passed (handled above) and no thread, conflict, changes-requested or stale-review
+              # blocker was found: at stage fix the fix already finished and nobody moved the claim on
+              # (bin/remediate.sh continues the merge queue or starts a review), so wake every time.
+              if [ "$CSTAGE" = fix ]; then exit 0; fi
             fi
           fi;;
       esac

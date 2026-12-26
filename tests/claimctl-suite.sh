@@ -620,6 +620,20 @@ ok "a failed claim leaves the released stage and state unchanged" "cmp -s '$(sta
 ok "a failed claim keeps the earlier valid journal data untouched" "grep -q 'keepMe' '$PD/a-valid.json' && grep -q 'factoryLabelRemovalTicketPending' '$PD/a-valid.json'"
 ok "a failed claim releases its claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-56' ]"
 
+echo "--- DEV-658: set-stage and release drop startInProgress"
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-58 || exit 1
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-json ENG-58 startInProgress '{"stage":"dev","worktree":"/tmp/wt","at":"2026-12-25T17:00:00Z","by":"run-ENG-58-1"}'
+ok "set-json records startInProgress on the claim" "jq -e '.startInProgress.worktree==\"/tmp/wt\" and .startInProgress.stage==\"dev\"' '$(state ENG-58)' >/dev/null"
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-stage ENG-58 dev
+ok "set-stage drops startInProgress" "jq -e 'has(\"startInProgress\") | not' '$(state ENG-58)' >/dev/null"
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-json ENG-58 startInProgress '{"stage":"fix","worktree":"/tmp/wt","at":"2026-12-25T17:00:00Z","by":"run-ENG-58-2"}'
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" release ENG-58 released
+ok "release drops startInProgress" "jq -e 'has(\"startInProgress\") | not' '$(state ENG-58)' >/dev/null"
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-58 || exit 1
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-json ENG-58 startInProgress '{"stage":"dev","worktree":"/tmp/wt","at":"2026-12-25T17:00:00Z","by":"run-ENG-58-3"}'
+FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-field ENG-58 startInProgress null
+ok "set-field startInProgress null clears and removes startInProgress" "jq -e 'has(\"startInProgress\") | not' '$(state ENG-58)' >/dev/null"
+
 # 18. DEV-617: A failed claim must keep an update journaled by another process while the claim was running.
 FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" claim ENG-57 || exit 1
 FACTORY_PROJECT="Test App" "$SFT/bin/claimctl.sh" set-field ENG-57 attempts 2

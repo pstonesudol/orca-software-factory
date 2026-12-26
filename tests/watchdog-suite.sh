@@ -41,7 +41,17 @@ case "$*" in
       printf '%s\n' "$c" > "$STUB_LOG.ws-count"
       if [ "$c" -gt "$WATCHDOG_WORKER_FAIL_AFTER" ]; then echo 'simulated worker-show failure' >&2; exit 1; fi
     fi
-    if [ -n "$STUB_WORKER_JSON" ]; then
+    if [ "$d" = disp-old-settled ]; then
+      # A recorded dispatch that already settled before a later, killed-before-recording start
+      # left its own mark: always exited here, regardless of STUB_WORKER_JSON, which answers for
+      # whichever dispatch the mark itself resolves to instead.
+      printf '{"ok":true,"result":{"dispatch":{"id":"%s","status":"completed","completedAt":"2026-01-01T00:00:00Z","progressUpdatedAt":null},"worker":{"dispatchId":"%s","state":"succeeded","stage":"settled","updatedAt":"2026-01-01T00:00:00Z"},"projection":{"stage":{"worker":"succeeded","dispatch":"completed","detail":"settled","activity":"unknown"},"liveness":{"verdict":"exited","source":"execution_host"},"resource":{"releaseState":"not_requested","terminalState":"reclaimable"},"nextAction":{"kind":"release","argv":["orchestration","worker-release","--dispatch","%s"]}},"terminalResource":{"releaseState":"not_requested"}}}' "$d" "$d" "$d"
+    elif [ "$d" = disp-old-unreadable ]; then
+      # A recorded dispatch whose own status cannot be read, with a mark also on the claim: always
+      # a read failure here, regardless of STUB_WORKER_JSON.
+      echo 'simulated worker-show failure for the recorded dispatch' >&2
+      exit 1
+    elif [ -n "$STUB_WORKER_JSON" ]; then
       printf '%s\n' "$STUB_WORKER_JSON"
     else
       case "${WATCHDOG_WORKER_MODE:-none}" in
@@ -68,6 +78,12 @@ case "$*" in
     d=""; shift 2
     while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
     printf '{"ok":true,"result":{"dispatchId":"%s","state":"released","processAction":"none"}}\n' "$d";;
+  "orchestration worker-list "*)
+    echo "worker-list-env ${ORCA_AGENT_SESSION_ID:-unset}" >> "$STUB_LOG"
+    [ "${STUB_WORKER_LIST_FAIL:-0}" = 1 ] && exit 1
+    if [ "${STUB_WORKER_LIST_RAW+set}" = set ]; then printf '%s\n' "$STUB_WORKER_LIST_RAW"; exit 0; fi
+    if [ -n "${STUB_WORKER_LIST:-}" ]; then printf '%s\n' "$STUB_WORKER_LIST"; exit 0; fi
+    printf '{"ok":true,"result":{"workers":[],"scope":{"source":"all"},"nextCursor":null}}\n';;
 esac
 exit 0
 EOF
@@ -706,5 +722,229 @@ for kind in open already; do
   WATCHDOG_WORKER_MODE=working WATCHDOG_WORKER_FAIL_AFTER=3 WATCHDOG_WORKER_STOP_RESULT=$kind "$SFT/bin/watchdog.sh" > "$T/log/watchdog-worker-refresh-$kind" 2>&1
   ok "an unreadable status after the watchdog worker-stop ($kind) releases without a second stop" "grep -q '^orca orchestration worker-stop --dispatch disp-refresh-$kind ' '$STUB_LOG' && [ \"\$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG')\" = 1 ] && grep -q '^orca orchestration worker-release --dispatch disp-refresh-$kind ' '$STUB_LOG' && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-refresh-'$kind'\"' '$F' >/dev/null"
 done
+
+echo "--- DEV-658: a stalled marked claim adopts a live worker before the stage timeout release"
+WT="$HOME/orca/workspaces/test-app/eng-1-wt"
+mark_claim() { # STAGE TIMESTAMP
+  state "$1" "$2" "$2" "$2"
+  "$C" set-json ENG-1 startInProgress "$(jq -nc --arg s "$1" --arg w "$WT" --arg at "2026-12-25T17:00:00Z" --arg by "run-ENG-1-1" '{stage:$s,worktree:$w,at:$at,by:$by}')"
+  jq --arg t "$2" '.updatedAt=$t' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+}
+mark_row() { # LIVENESS DISPATCH
+  jq -nc --arg w "repo-id::$WT" --arg l "$1" --arg d "$2" '{workspace:$w,liveness:$l,dispatchId:$d,terminalState:"active"}'
+}
+mark_list() { # ROWS_JSON
+  jq -nc --argjson rows "$1" '{ok:true,result:{workers:$rows,scope:{source:"all"},nextCursor:null}}'
+}
+
+mark_claim dev "$OLD"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(mark_list "[$(mark_row live disp-adopt-silent)]")" STUB_WORKER_JSON=$(worker_json live working "$BGW_OBS90") \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-mark-silent" 2>&1
+ok "marked silent worker: dispatch adopted, stopped once and claim released" "grep -q '^orca orchestration worker-stop --dispatch disp-adopt-silent ' '$STUB_LOG' && [ \$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-adopt-silent\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+ok "marked silent worker: adoption is logged and the release names the silence limit" "grep -q 'adopted live dispatch disp-adopt-silent for stage dev start in progress' '$SFT/logs/factory.jsonl' && grep -q 'live but silent for [0-9]*m (silence limit 30m)' '$T/log/watchdog-mark-silent' && grep -q 'needs-human' '$STUB_LOG'"
+
+mark_claim dev "$OLD"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(mark_list "[$(mark_row live disp-adopt-active)]")" STUB_WORKER_JSON=$(worker_json live working "$OBS2") \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-mark-active" 2>&1
+ok "marked recently active worker: dispatch adopted and claim kept active" "jq -e '.stage==\"dev\" and .dispatchId==\"disp-adopt-active\" and (has(\"startInProgress\")|not)' '$F' >/dev/null && '$C' active all | grep -qx ENG-1"
+ok "marked recently active worker: no stop, no needs-human, reason names the dispatch" "! grep -q 'worker-stop' '$STUB_LOG' && ! grep -q 'needs-human' '$STUB_LOG' && grep -q 'ok ENG-1: stage dev idle [0-9]*m but worker disp-adopt-active is live and active [0-9]*m ago, not released' '$T/log/watchdog-mark-active' && grep -q 'adopted live dispatch disp-adopt-active' '$SFT/logs/factory.jsonl'"
+
+mark_claim_mismatch() { # CLAIM_STAGE MARK_STAGE TIMESTAMP
+  state "$1" "$3" "$3" "$3"
+  "$C" set-json ENG-1 startInProgress "$(jq -nc --arg s "$2" --arg w "$WT" --arg at "2026-12-25T17:00:00Z" --arg by "run-ENG-1-1" '{stage:$s,worktree:$w,at:$at,by:$by}')"
+  jq --arg t "$3" '.updatedAt=$t' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+}
+mark_claim_mismatch dev qa "$OLD"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(mark_list "[$(mark_row live disp-adopt-mismatch)]")" STUB_WORKER_JSON=$(worker_json live working "$OBS2") \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-mark-mismatch" 2>&1
+ok "marked claim with a mismatched mark stage: adopts under the mark's stage qa, not the claim's own dev" "jq -e '.stage==\"qa\" and .dispatchId==\"disp-adopt-mismatch\" and (has(\"startInProgress\")|not)' '$F' >/dev/null && '$C' active all | grep -qx ENG-1"
+ok "marked claim with a mismatched mark stage: no stop, no needs-human, reason names the dispatch and the mark's stage" "! grep -q 'worker-stop' '$STUB_LOG' && ! grep -q 'needs-human' '$STUB_LOG' && grep -q 'adopted live dispatch disp-adopt-mismatch for stage qa start in progress' '$SFT/logs/factory.jsonl'"
+
+for variant in fail raw; do
+  mark_claim dev "$OLD"
+  cp "$F" "$T/watchdog-mark-unreadable-$variant.before"
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  if [ "$variant" = fail ]; then
+    STUB_WORKER_LIST_FAIL=1 "$SFT/bin/watchdog.sh" > "$T/log/watchdog-mark-unreadable-$variant" 2>&1
+  else
+    STUB_WORKER_LIST_RAW='not json' "$SFT/bin/watchdog.sh" > "$T/log/watchdog-mark-unreadable-$variant" 2>&1
+  fi
+  ok "DEV-658 (F6): marked claim with unreadable list ($variant): kept, not released, claim byte-for-byte unchanged" "grep -qx 'ok ENG-1: stage dev idle [0-9]*m but a start is in progress and Orca could not be read, not released' '$T/log/watchdog-mark-unreadable-$variant' && ! grep -q '^released ENG-1' '$T/log/watchdog-mark-unreadable-$variant' && ! grep -q 'needs-human' '$STUB_LOG' && cmp -s '$F' '$T/watchdog-mark-unreadable-$variant.before'"
+  ok "marked claim with unreadable list ($variant): no worker is adopted or stopped" "! grep -q 'worker-stop' '$STUB_LOG' && ! grep -q 'adopted live dispatch' '$SFT/logs/factory.jsonl'"
+done
+
+echo "--- DEV-658: an unreadable mark stays the way out only up to the hard cap"
+CAP=$(jq -r '.limits.workerHardCapMinutes // 180' "$SFT/intake-policy.json")
+PASTCAP=$(utc_ago $((CAP + 20)) M)
+for variant in fail raw; do
+  mark_claim dev "$PASTCAP"
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  if [ "$variant" = fail ]; then
+    STUB_WORKER_LIST_FAIL=1 "$SFT/bin/watchdog.sh" > "$T/log/watchdog-mark-cap-$variant" 2>&1
+  else
+    STUB_WORKER_LIST_RAW='not json' "$SFT/bin/watchdog.sh" > "$T/log/watchdog-mark-cap-$variant" 2>&1
+  fi
+  ok "DEV-658: past the hard cap ($variant) releases with needs-human, naming the unreadable start" "grep -qE \"^released ENG-1: stage dev idle [0-9]+m \\(stage dev start in progress and Orca could not be read, ran [0-9]+m past the ${CAP}m hard cap; check for a running worker\\)\\$\" '$T/log/watchdog-mark-cap-$variant' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+  ok "past the hard cap ($variant): no worker is adopted or stopped (the mark names no dispatch to stop)" "! grep -q 'worker-stop' '$STUB_LOG' && ! grep -q 'adopted live dispatch' '$SFT/logs/factory.jsonl'"
+done
+
+echo "--- DEV-658: a mark with no usable stage is unreadable too, kept under the cap and released past it, with no Orca call"
+mark_claim_no_stage() { # TIMESTAMP
+  state dev "$1" "$1" "$1"
+  "$C" set-json ENG-1 startInProgress "$(jq -nc --arg w "$WT" --arg at "2026-12-25T17:00:00Z" --arg by "run-ENG-1-1" '{worktree:$w,at:$at,by:$by}')"
+  jq --arg t "$1" '.updatedAt=$t' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+}
+mark_claim_no_stage "$OLD"
+cp "$F" "$T/watchdog-mark-no-stage.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/watchdog.sh" > "$T/log/watchdog-mark-no-stage" 2>&1
+ok "a mark with no stage under the cap: kept, not released, no Orca worker-list call" "grep -qx 'ok ENG-1: stage dev idle [0-9]*m but a start is in progress and Orca could not be read, not released' '$T/log/watchdog-mark-no-stage' && ! grep -q 'orca orchestration worker-list' '$STUB_LOG' && cmp -s '$F' '$T/watchdog-mark-no-stage.before'"
+mark_claim_no_stage "$PASTCAP"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/watchdog.sh" > "$T/log/watchdog-mark-no-stage-cap" 2>&1
+ok "a mark with no stage past the cap: released with needs-human, no Orca worker-list call" "grep -qE \"^released ENG-1: stage dev idle [0-9]+m \\(stage dev start in progress and Orca could not be read, ran [0-9]+m past the ${CAP}m hard cap; check for a running worker\\)\\$\" '$T/log/watchdog-mark-no-stage-cap' && ! grep -q 'orca orchestration worker-list' '$STUB_LOG' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+
+echo "--- DEV-658 (F11): the CI release path probes the mark too, the one place every release in this file goes through"
+mark_claim qa "$OLD"; set_pr 5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(mark_list "[$(mark_row live disp-ci-wait-live)]")" STUB_WORKER_JSON=$(worker_json live working "$OBS2") \
+  STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-ci-wait-mark-live" 2>&1
+ok "CI wait limit with a live mark: adopts the dispatch, stops it and releases" "grep -q 'adopted live dispatch disp-ci-wait-live for stage qa start in progress' '$SFT/logs/factory.jsonl' && grep -q '^orca orchestration worker-stop --dispatch disp-ci-wait-live ' '$STUB_LOG' && grep -q '^released ENG-1: stage qa idle' '$T/log/watchdog-ci-wait-mark-live' && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-ci-wait-live\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+
+mark_claim qa "$OLD"; set_pr 5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST_FAIL=1 STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-ci-wait-mark-unreadable" 2>&1
+ok "CI wait limit with an unreadable mark: kept, not released, the mark is still there" "grep -qx 'ok ENG-1: stage qa idle [0-9]*m but a start is in progress and Orca could not be read, not released' '$T/log/watchdog-ci-wait-mark-unreadable' && ! grep -q '^released ENG-1' '$T/log/watchdog-ci-wait-mark-unreadable' && ! grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"qa\" and (has(\"dispatchId\")|not) and (has(\"stoppedDispatchId\")|not) and .startInProgress.stage==\"qa\"' '$F' >/dev/null"
+
+mark_claim qa "$OLD"; set_pr 5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(mark_list "[$(mark_row live disp-ci-permanent-live)]")" STUB_WORKER_JSON=$(worker_json live working "$OBS2") \
+  STUB_CHECKS_RC=3 STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-ci-permanent-mark-live" 2>&1
+ok "permanent check failure with a live mark: adopts the dispatch, stops it and releases" "grep -q 'adopted live dispatch disp-ci-permanent-live for stage qa start in progress' '$SFT/logs/factory.jsonl' && grep -q '^orca orchestration worker-stop --dispatch disp-ci-permanent-live ' '$STUB_LOG' && grep -q '^released ENG-1: stage qa idle' '$T/log/watchdog-ci-permanent-mark-live' && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-ci-permanent-live\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+
+mark_claim qa "$OLD"; set_pr 5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST_RAW='not json' STUB_CHECKS_RC=3 STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-ci-permanent-mark-unreadable" 2>&1
+ok "permanent check failure with an unreadable mark: kept, not released, the mark is still there" "grep -qx 'ok ENG-1: stage qa idle [0-9]*m but a start is in progress and Orca could not be read, not released' '$T/log/watchdog-ci-permanent-mark-unreadable' && ! grep -q '^released ENG-1' '$T/log/watchdog-ci-permanent-mark-unreadable' && ! grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"qa\" and (has(\"dispatchId\")|not) and (has(\"stoppedDispatchId\")|not) and .startInProgress.stage==\"qa\"' '$F' >/dev/null"
+
+echo "--- DEV-658 (F11): a settled dispatchId claimctl.sh set-stage left behind does not rule out a mark; probe it the same as an empty one, on every release path"
+mark_claim_with_dispatch() { # STAGE TIMESTAMP DISPATCH
+  mark_claim "$1" "$2"
+  set_dispatch "$3"
+}
+
+mark_claim_with_dispatch dev "$OLD" disp-old-settled
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(mark_list "[$(mark_row live disp-stale-timeout-live)]")" STUB_WORKER_JSON=$(worker_json live working "$BGW_OBS90") \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-stale-timeout-live" 2>&1
+ok "settled dispatchId, stage timeout, live mark: adopts, stops it and releases" "grep -q 'adopted live dispatch disp-stale-timeout-live for stage dev start in progress' '$SFT/logs/factory.jsonl' && grep -q '^orca orchestration worker-stop --dispatch disp-stale-timeout-live ' '$STUB_LOG' && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-stale-timeout-live\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+
+mark_claim_with_dispatch dev "$OLD" disp-old-settled
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST_FAIL=1 "$SFT/bin/watchdog.sh" > "$T/log/watchdog-stale-timeout-unreadable" 2>&1
+ok "settled dispatchId, stage timeout, unreadable mark: kept, not released, the mark is still there" "grep -qx 'ok ENG-1: stage dev idle [0-9]*m but a start is in progress and Orca could not be read, not released' '$T/log/watchdog-stale-timeout-unreadable' && ! grep -q '^released ENG-1' '$T/log/watchdog-stale-timeout-unreadable' && ! grep -q 'needs-human' '$STUB_LOG' && jq -e '.dispatchId==\"disp-old-settled\" and .startInProgress.stage==\"dev\"' '$F' >/dev/null"
+
+mark_claim_with_dispatch dev "$OLD" disp-old-settled
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(mark_list '[]')" "$SFT/bin/watchdog.sh" > "$T/log/watchdog-stale-timeout-none" 2>&1
+ok "settled dispatchId, stage timeout, no worker found for the mark: still releases (the reported bug)" "grep -q '^released ENG-1: stage dev idle [0-9]*m' '$T/log/watchdog-stale-timeout-none' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+
+mark_claim_with_dispatch qa "$OLD" disp-old-settled; set_pr 5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(mark_list "[$(mark_row live disp-stale-ciwait-live)]")" STUB_WORKER_JSON=$(worker_json live working "$OBS2") \
+  STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-stale-ciwait-live" 2>&1
+ok "settled dispatchId, CI wait limit, live mark: adopts, stops it and releases" "grep -q 'adopted live dispatch disp-stale-ciwait-live for stage qa start in progress' '$SFT/logs/factory.jsonl' && grep -q '^orca orchestration worker-stop --dispatch disp-stale-ciwait-live ' '$STUB_LOG' && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-stale-ciwait-live\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+
+mark_claim_with_dispatch qa "$OLD" disp-old-settled; set_pr 5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST_FAIL=1 STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-stale-ciwait-unreadable" 2>&1
+ok "settled dispatchId, CI wait limit, unreadable mark: kept, not released, the mark is still there" "grep -qx 'ok ENG-1: stage qa idle [0-9]*m but a start is in progress and Orca could not be read, not released' '$T/log/watchdog-stale-ciwait-unreadable' && ! grep -q '^released ENG-1' '$T/log/watchdog-stale-ciwait-unreadable' && ! grep -q 'needs-human' '$STUB_LOG' && jq -e '.dispatchId==\"disp-old-settled\" and .startInProgress.stage==\"qa\"' '$F' >/dev/null"
+
+mark_claim_with_dispatch qa "$OLD" disp-old-settled; set_pr 5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(mark_list '[]')" STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-stale-ciwait-none" 2>&1
+ok "settled dispatchId, CI wait limit, no worker found for the mark: still releases" "grep -q '^released ENG-1: stage qa idle' '$T/log/watchdog-stale-ciwait-none' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+
+mark_claim_with_dispatch qa "$OLD" disp-old-settled; set_pr 5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(mark_list "[$(mark_row live disp-stale-permanent-live)]")" STUB_WORKER_JSON=$(worker_json live working "$OBS2") \
+  STUB_CHECKS_RC=3 STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-stale-permanent-live" 2>&1
+ok "settled dispatchId, permanent check failure, live mark: adopts, stops it and releases" "grep -q 'adopted live dispatch disp-stale-permanent-live for stage qa start in progress' '$SFT/logs/factory.jsonl' && grep -q '^orca orchestration worker-stop --dispatch disp-stale-permanent-live ' '$STUB_LOG' && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-stale-permanent-live\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+
+mark_claim_with_dispatch qa "$OLD" disp-old-settled; set_pr 5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST_RAW='not json' STUB_CHECKS_RC=3 STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-stale-permanent-unreadable" 2>&1
+ok "settled dispatchId, permanent check failure, unreadable mark: kept, not released, the mark is still there" "grep -qx 'ok ENG-1: stage qa idle [0-9]*m but a start is in progress and Orca could not be read, not released' '$T/log/watchdog-stale-permanent-unreadable' && ! grep -q '^released ENG-1' '$T/log/watchdog-stale-permanent-unreadable' && ! grep -q 'needs-human' '$STUB_LOG' && jq -e '.dispatchId==\"disp-old-settled\" and .startInProgress.stage==\"qa\"' '$F' >/dev/null"
+
+mark_claim_with_dispatch qa "$OLD" disp-old-settled; set_pr 5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(mark_list '[]')" STUB_CHECKS_RC=3 STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-stale-permanent-none" 2>&1
+ok "settled dispatchId, permanent check failure, no worker found for the mark: still releases" "grep -q '^released ENG-1: stage qa idle' '$T/log/watchdog-stale-permanent-none' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+
+echo "--- DEV-658 (F11): a confirmed-live recorded dispatch is left alone when the mark finds no other worker"
+mark_claim_with_dispatch dev "$OLD" disp-live-recorded
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(mark_list '[]')" STUB_WORKER_JSON=$(worker_json live working "$BGW_OBS90") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-live-recorded-with-mark" 2>&1
+ok "a live recorded dispatch with a mark present but no other worker: the mark is probed, finds nothing new, and the recorded worker decides" "grep -q 'orca orchestration worker-list' '$STUB_LOG' && ! grep -q 'adopted live dispatch' '$SFT/logs/factory.jsonl' && grep -q '^orca orchestration worker-stop --dispatch disp-live-recorded ' '$STUB_LOG' && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-live-recorded\"' '$F' >/dev/null"
+
+echo "--- DEV-658 PR 153: a live recorded dispatch is excluded from the mark's own search, so it is not mistaken for the mark's worker"
+mark_claim_with_dispatch dev "$OLD" disp-live-recorded
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(mark_list "[$(mark_row live disp-live-recorded)]")" STUB_WORKER_JSON=$(worker_json live working "$BGW_OBS90") \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-live-recorded-is-only-row" 2>&1
+ok "a live recorded dispatch as the only worker-list row: excluded from the mark's search, result none, the recorded worker still decides" "grep -q 'orca orchestration worker-list' '$STUB_LOG' && ! grep -q 'adopted live dispatch' '$SFT/logs/factory.jsonl' && grep -q '^orca orchestration worker-stop --dispatch disp-live-recorded ' '$STUB_LOG' && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-live-recorded\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+
+echo "--- DEV-658 (F11): an unreadable recorded dispatch, with a mark present, is probed the same as a settled one"
+mark_claim_with_dispatch dev "$OLD" disp-old-unreadable
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(mark_list "[$(mark_row live disp-stale-unreadable-recorded-live)]")" STUB_WORKER_JSON=$(worker_json live working "$BGW_OBS90") \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-unreadable-recorded-live-mark" 2>&1
+ok "an unreadable recorded dispatch with a live mark: adopts the mark's dispatch, stops it and releases" "grep -q 'adopted live dispatch disp-stale-unreadable-recorded-live for stage dev start in progress' '$SFT/logs/factory.jsonl' && grep -q '^orca orchestration worker-stop --dispatch disp-stale-unreadable-recorded-live ' '$STUB_LOG' && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-stale-unreadable-recorded-live\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+
+echo "--- DEV-658 PR 153: the mark's own search excludes the recorded dispatch even when it also reads live (terminal open, task done), so a second, genuinely new worker beside it is still found and adopted, and the old one is not lost"
+mark_claim_with_dispatch dev "$OLD" disp-old-settled
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(mark_list "[$(mark_row live disp-old-settled), $(mark_row live disp-two-row-timeout-new)]")" STUB_WORKER_JSON=$(worker_json live working "$BGW_OBS90") \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-two-row-timeout" 2>&1
+ok "stage timeout, two rows (recorded then new): the recorded dispatch is excluded, the new one is adopted, stopped and released, the old one released too" "grep -q 'adopted live dispatch disp-two-row-timeout-new for stage dev start in progress' '$SFT/logs/factory.jsonl' && grep -q '^orca orchestration worker-stop --dispatch disp-two-row-timeout-new ' '$STUB_LOG' && grep -q '^orca orchestration worker-release --dispatch disp-old-settled ' '$STUB_LOG' && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-two-row-timeout-new\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+
+mark_claim_with_dispatch dev "$OLD" disp-old-settled
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(mark_list "[$(mark_row live disp-two-row-timeout-new2), $(mark_row live disp-old-settled)]")" STUB_WORKER_JSON=$(worker_json live working "$BGW_OBS90") \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-two-row-timeout-reversed" 2>&1
+ok "stage timeout, the same two rows in the opposite order: the recorded dispatch is excluded by identity, not position, the new one is adopted" "grep -q 'adopted live dispatch disp-two-row-timeout-new2 for stage dev start in progress' '$SFT/logs/factory.jsonl' && grep -q '^orca orchestration worker-stop --dispatch disp-two-row-timeout-new2 ' '$STUB_LOG' && grep -q '^orca orchestration worker-release --dispatch disp-old-settled ' '$STUB_LOG' && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-two-row-timeout-new2\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+
+mark_claim_with_dispatch qa "$OLD" disp-old-settled; set_pr 5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(mark_list "[$(mark_row live disp-old-settled), $(mark_row live disp-two-row-ciwait-new)]")" STUB_WORKER_JSON=$(worker_json live working "$OBS2") \
+  STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-two-row-ciwait" 2>&1
+ok "CI wait limit, two rows: the recorded dispatch is excluded, the new one is adopted, stopped and released, the old one released too" "grep -q 'adopted live dispatch disp-two-row-ciwait-new for stage qa start in progress' '$SFT/logs/factory.jsonl' && grep -q '^orca orchestration worker-stop --dispatch disp-two-row-ciwait-new ' '$STUB_LOG' && grep -q '^orca orchestration worker-release --dispatch disp-old-settled ' '$STUB_LOG' && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-two-row-ciwait-new\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+
+mark_claim_with_dispatch qa "$OLD" disp-old-settled; set_pr 5
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(mark_list "[$(mark_row live disp-old-settled), $(mark_row live disp-two-row-permanent-new)]")" STUB_WORKER_JSON=$(worker_json live working "$OBS2") \
+  STUB_CHECKS_RC=3 STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-two-row-permanent" 2>&1
+ok "permanent check failure, two rows: the recorded dispatch is excluded, the new one is adopted, stopped and released, the old one released too" "grep -q 'adopted live dispatch disp-two-row-permanent-new for stage qa start in progress' '$SFT/logs/factory.jsonl' && grep -q '^orca orchestration worker-stop --dispatch disp-two-row-permanent-new ' '$STUB_LOG' && grep -q '^orca orchestration worker-release --dispatch disp-old-settled ' '$STUB_LOG' && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-two-row-permanent-new\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+
+mark_claim_with_dispatch dev "$PASTCAP" disp-old-settled
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(mark_list "[$(mark_row live disp-old-settled), $(mark_row live disp-two-row-hardcap-new)]")" STUB_WORKER_JSON=$(worker_json live working "$BGW_OBS90") \
+  "$SFT/bin/watchdog.sh" > "$T/log/watchdog-two-row-hardcap" 2>&1
+ok "past the hard cap, two rows: the new worker is still adopted first, then force-released by the cap, not left under the excluded recorded dispatch" "grep -q 'adopted live dispatch disp-two-row-hardcap-new for stage dev start in progress' '$SFT/logs/factory.jsonl' && grep -q \"ran [0-9]*m, past the ${CAP}m hard cap\" '$T/log/watchdog-two-row-hardcap' && grep -q '^orca orchestration worker-stop --dispatch disp-two-row-hardcap-new ' '$STUB_LOG' && grep -q '^orca orchestration worker-release --dispatch disp-old-settled ' '$STUB_LOG' && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-two-row-hardcap-new\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

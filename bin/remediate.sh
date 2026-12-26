@@ -1,9 +1,15 @@
 #!/bin/bash
 # remediate.sh [--dry]   Deterministic pull request remediation. Walks the open factory/<KEY> pull requests of the
 # current project and, for each one whose only blocker is fixable (an unresolved review thread, a conflict with the
-# base branch, a changes-requested review from someone other than the factory account, or a stale factory review or
-# owner approval after a head change) and that has no live worker and no pr-<N> lock, starts one pr-maintenance fix
-# worker under the pr-<N> lock. The start counts one round against limits.maxRemediationAttempts. Blocker detection is
+# base branch, a changes-requested review from someone other than the factory account, a stale factory review or
+# owner approval after a head change, or, at stage fix only, failing required checks) and that has no live worker
+# and no pr-<N> lock, starts one pr-maintenance fix worker under the pr-<N> lock. At stage fix with no live worker
+# and no blocker at all, a claim whose checks are still pending waits and says so; one whose checks passed had its
+# fix already finished with nobody moving it on, so it continues the merge queue (an approval recorded for the
+# current head) or starts a review worker (no such approval), the same way bin/recover.sh does for those cases,
+# under the same attempts cap as the fix path itself (a review start that fails clearly still charges one attempt).
+# Failing checks stay ignored at every other stage, as today. The start counts one round against
+# limits.maxRemediationAttempts. Blocker detection is
 # read-only (clear-approval.sh --dry); the real review/approval clear runs only after the round cap and pr-<N> lock are
 # settled, and a clear persists staleReviewPending so a later sweep (for example after approvals.sh already ran the
 # clear) still sees the stale blocker; it is cleared only once the PR head moves past the head and PR recorded at
@@ -32,8 +38,8 @@
 # its owner ask fields cleared and attempts reset; a released claim is marked stage fix under the claim lock and
 # capacity reservation before the lock is released so a second sweep cannot take the same implementation slot; a busy
 # or clear-failure start restores the released stage and the factory release reason under the claim lock so a later
-# sweep can retry, while an unknown start result keeps the claim at stage fix with any recorded dispatch so it still
-# counts as a used slot.
+# sweep can retry, while an unknown start result (bin/run.sh exit 7, or an exit by signal, 128 or higher) keeps the
+# claim at stage fix with any recorded dispatch so it still counts as a used slot.
 # Exit codes: 0 for every reported, started, asked or skipped item. 2 only when the script itself cannot run.
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/diff-checks.sh" || exit 2
@@ -341,6 +347,26 @@ while [ "$i" -lt "$COUNT" ]; do
     log "$K" remediate "could not reconcile pending fix updates for PR $PR, skipping"
     unlock_claim; continue
   fi
+  # A fix start whose bin/run.sh recorded a dispatch (exit 0, or exit 7 with a dispatch in the
+  # response) moves the claim with claimctl.sh set-stage, which drops the startInProgress mark on the
+  # spot; if the sweep that called bin/run.sh died before applying the fixStartPending bookkeeping
+  # (the confirmed-start path below never ran), no mark is ever left for a later probe to resolve.
+  # dispatchStage alone is not enough to tell that this particular pending field's start really
+  # happened: it can still read fix from an earlier round even when this attempt never reached
+  # bin/run.sh, or bin/run.sh never recorded a dispatch, so the field and dispatchStage are both
+  # stale leftovers. fixStartPending.priorDispatchId is the dispatchId the claim had before this
+  # attempt; applying is only safe once the claim's dispatchId has actually moved on from that
+  # value, with no mark, and with dispatchStage fix. The same dispatchId and no mark instead means
+  # nothing ever started for this field: drop it and charge nothing.
+  if [ "$DRY" = 0 ] && jq -e '(.fixStartPending | type) == "object" and (has("startInProgress") | not)' "$F" >/dev/null 2>&1; then
+    if jq -e '(.dispatchStage // "") == "fix" and (.dispatchId // "") != (.fixStartPending.priorDispatchId // "")' "$F" >/dev/null 2>&1; then
+      apply_fix_start_update "$K" fix
+      log "$K" remediate "applied the pending fix start bookkeeping for PR $PR left behind by an earlier confirmed start"
+    else
+      clear_fix_start_update "$K"
+      log "$K" remediate "dropped a pending fix start bookkeeping for PR $PR left behind by an attempt that never started a worker"
+    fi
+  fi
   # Retry a factory label removal left pending by an earlier failed sweep before the pipeline stage gate, so a fix
   # worker that moved the claim into a pipeline stage cannot hide the retry. The retry changes only the label record
   # and makes no other claim change; --dry performs no retry and writes nothing.
@@ -480,6 +506,15 @@ while [ "$i" -lt "$COUNT" ]; do
     done|claimed|triage|architect|spec|dev|qa)
       echo "report $K PR $PR: claim stage $STAGE, the normal pipeline owns it"; unlock_claim; continue;;
   esac
+  # A claim waiting for automated reviews is owned by bin/watchdog.sh (it reruns bin/merge.sh on each sweep to
+  # recheck whether the reviews settled, or to park on timeout, with the deadline pinned per head), the same
+  # exemption bin/recover.sh applies: without it, a merge.sh this sweep itself started in the background (the
+  # continue-merge-queue step below) that is still waiting leaves the claim at stage fix, so the next sweep
+  # reruns merge.sh again, charges another attempt and eventually asks the owner while the wait still runs.
+  if [ -n "$(jq -r '.reviewWaitUntil // empty' "$F")" ]; then
+    echo "skip $K PR $PR: waiting for automated reviews (the watchdog handles it)"
+    unlock_claim; continue
+  fi
   # A bot code review inside its reply window is healthy work in flight (the same BOTWAIT guard as recover.sh):
   # do not start a fix worker for its claim until the bot replies or the reply timeout passes.
   if [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] && [ -z "$(jq -r '.botReplyAt // empty' "$F")" ]; then
@@ -545,6 +580,39 @@ while [ "$i" -lt "$COUNT" ]; do
   if [ -n "$D" ] && ! worker_settled "$D"; then
     echo "report $K PR $PR: worker $D is live or its status could not be confirmed"; unlock_claim; continue
   fi
+  # Resolve a start-in-progress mark before taking the per-PR lock or starting anything: adopt a
+  # live worker, wait while Orca cannot be read, or clear the mark and continue when none is there.
+  start_mark_probe "$K"
+  case "$SF_START_PROBE" in
+    live)
+      ADOPT_STAGE=$SF_START_PROBE_STAGE
+      if [ "$DRY" = 1 ]; then
+        echo "WOULD adopt $K PR $PR at $ADOPT_STAGE: live dispatch $SF_START_PROBE_DISPATCH found for a start in progress"
+        unlock_claim; continue
+      fi
+      apply_fix_start_update "$K" "$ADOPT_STAGE"
+      if "$SF/bin/claimctl.sh" set-stage "$K" "$ADOPT_STAGE" "$SF_START_PROBE_DISPATCH"; then
+        log "$K" remediate "adopted dispatch $SF_START_PROBE_DISPATCH for stage $ADOPT_STAGE start in progress at PR $PR; no second worker started"
+        echo "skip $K PR $PR: adopted dispatch $SF_START_PROBE_DISPATCH for stage $ADOPT_STAGE start in progress; no second worker started"
+      else
+        log "$K" remediate "could not adopt live dispatch $SF_START_PROBE_DISPATCH for PR $PR, skipping"
+        echo "skip $K PR $PR: could not adopt live dispatch $SF_START_PROBE_DISPATCH"
+      fi
+      unlock_claim; continue;;
+    unreadable)
+      if [ "$DRY" = 1 ]; then
+        echo "WOULD keep $K PR $PR: start in progress and Orca could not be read"
+        unlock_claim; continue
+      fi
+      log "$K" remediate "start in progress for PR $PR and Orca could not be read; starting nothing"
+      echo "skip $K PR $PR: start in progress and Orca could not be read; starting nothing"
+      unlock_claim; continue;;
+    none)
+      if [ "$SF_START_PROBE_MARK" = 1 ] && [ "$DRY" = 0 ]; then
+        "$SF/bin/claimctl.sh" set-field "$K" startInProgress null
+        clear_fix_start_update "$K"
+      fi;;
+  esac
   if "$SF/bin/lock.sh" show "pr-$PR" >/dev/null 2>&1; then
     echo "report $K PR $PR: the pr-$PR lock is held"; unlock_claim; continue
   fi
@@ -700,8 +768,127 @@ while [ "$i" -lt "$COUNT" ]; do
     BLOCKERS+=("a stale factory review or owner approval after a head change")
     STALE_INVOLVED=1
   fi
+  # Failing required checks are a fixable blocker only at stage fix with no live worker (every other
+  # stage still leaves CI failures alone, as today: bin/recover.sh and the ci_failed event own them there).
+  CHECKS_FAILED_NAMES=""
+  CHECKS_RUNNING_COUNT=0
+  CHECKS_READ_FAILED=0
+  if [ "$STAGE" = fix ]; then
+    CHECKS_RAW=$(retry cr_checks "$REPO_GH" "$PR" 2>/dev/null); CHECKS_RC=$?
+    if [ "$CHECKS_RC" -eq 3 ]; then
+      CHECKS_FAILED_NAMES="the pipeline ended with no required check able to make progress"
+    elif [ "$CHECKS_RC" -ne 0 ] || ! printf '%s' "$CHECKS_RAW" | jq -e 'type=="array"' >/dev/null 2>&1; then
+      CHECKS_READ_FAILED=1
+    else
+      CHECKS_FAILED_NAMES=$(printf '%s' "$CHECKS_RAW" | jq -r '[.[] | select((.state // "") == "fail") | (.name // "unnamed check")] | join(", ")' 2>/dev/null) || CHECKS_READ_FAILED=1
+      if [ "$CHECKS_READ_FAILED" = 0 ]; then
+        CHECKS_RUNNING_COUNT=$(printf '%s' "$CHECKS_RAW" | jq '[.[] | select((.state // "") == "pending")] | length' 2>/dev/null) || CHECKS_READ_FAILED=1
+        [[ "$CHECKS_RUNNING_COUNT" =~ ^[0-9]+$ ]] || CHECKS_READ_FAILED=1
+      fi
+    fi
+    if [ "$CHECKS_READ_FAILED" = 1 ]; then
+      echo "skip $K PR $PR: could not read the required checks"
+      log "$K" remediate "could not read the required checks of PR $PR, skipping"
+      unlock_claim; continue
+    fi
+    [ -n "$CHECKS_FAILED_NAMES" ] && BLOCKERS+=("failing required checks: $CHECKS_FAILED_NAMES")
+  fi
   if [ "${#BLOCKERS[@]}" -eq 0 ]; then
-    echo "report $K PR $PR: no fixable blocker"; unlock_claim; continue
+    if [ "$STAGE" != fix ]; then
+      echo "report $K PR $PR: no fixable blocker"; unlock_claim; continue
+    fi
+    if [ "$CHECKS_RUNNING_COUNT" -gt 0 ]; then
+      echo "skip $K PR $PR: waiting on CI ($CHECKS_RUNNING_COUNT checks running), no fixable blocker"
+      log "$K" remediate "stage fix: waiting on CI for PR $PR ($CHECKS_RUNNING_COUNT checks running), no fixable blocker"
+      unlock_claim; continue
+    fi
+    # A finished fix that nobody can move on to review or merge needs the same attempt cap as the
+    # fix path itself, or a claim stuck here (a review start that keeps failing, say) retries forever
+    # instead of ever reaching the owner.
+    ATTEMPTS=$(( $(jq -r '.attempts // 0' "$F") + PENDING_ATTEMPTS ))
+    if [ "$ATTEMPTS" -ge "$MAXA" ]; then
+      ask_owner "$K" "$PR" "a finished fix that could not be moved on to review or merge" "$ATTEMPTS"
+      unlock_claim; continue
+    fi
+    # No blocker and checks passed: the fix already finished but nobody moved the claim on. If the
+    # recorded review approval is for the current head, continue the merge queue the way bin/recover.sh
+    # does for an approved review; otherwise move the claim to stage review and start one the way
+    # bin/recover.sh already relaunches a review worker.
+    if "$SF/bin/lock.sh" show "pr-$PR" >/dev/null 2>&1; then
+      echo "report $K PR $PR: the pr-$PR lock is held"; unlock_claim; continue
+    fi
+    CUR_HEAD=$(retry cr_view "$REPO_GH" "$PR" headSha 2>/dev/null | jq -r '.headSha // empty' 2>/dev/null)
+    if [ -z "$CUR_HEAD" ]; then
+      echo "skip $K PR $PR: could not read the PR head"
+      log "$K" remediate "could not read the head of PR $PR to decide the next step after a finished fix, skipping"
+      unlock_claim; continue
+    fi
+    RPHEAD=$(jq -r '.reviewPostedHead // empty' "$F")
+    if [ "$(jq -r '.reviewApproved // false' "$F")" = true ] && [ -n "$RPHEAD" ] && [ "$RPHEAD" = "$CUR_HEAD" ]; then
+      if [ "$DRY" = 1 ]; then
+        echo "WOULD continue the merge queue for $K: PR $PR has no fixable blocker and is approved for the current head"
+        unlock_claim; continue
+      fi
+      jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+      unlock_claim
+      nohup "$SF/bin/merge.sh" "$K" "$PR" "$PT (#$PR)" > "$SF/logs/merge-$K.log" 2>&1 &
+      log "$K" remediate "stage fix finished with no blocker and the review approved for the current head; continuing the merge queue for PR $PR (log logs/merge-$K.log)"
+      echo "continued merge queue for $K PR $PR: review already approved for the current head"
+      continue
+    fi
+    if [ "$DRY" = 1 ]; then
+      echo "WOULD move $K to stage review: PR $PR has no fixable blocker and no approval for the current head"
+      unlock_claim; continue
+    fi
+    if ! read_capacity; then
+      echo "skip $K PR $PR: cannot read global implementation capacity"
+      log "$K" remediate "skip: cannot read global implementation capacity for PR $PR"
+      unlock_claim; continue
+    fi
+    if [ "$CAP_ACTIVE" -gt "$CAP_MAX" ]; then
+      echo "skip $K: over global implementation cap ($CAP_ACTIVE active, limit $CAP_MAX)"
+      log "$K" remediate "skip: over global implementation cap for PR $PR"
+      unlock_claim; continue
+    fi
+    REVIEW_ROLE=$(stage_role review)
+    REVIEW_MODEL=$(jq -r --arg r "$REVIEW_ROLE" '.models[$r][0]' "$POL")
+    unlock_claim
+    "$SF/bin/run.sh" "$K" review "$REVIEW_MODEL"; RRC=$?
+    if [ "$RRC" = 5 ]; then
+      echo "skip $K PR $PR: stage review busy (per-ticket claim lock held); retry next sweep"
+      continue
+    fi
+    if [ "$RRC" = 6 ]; then
+      "$SF/bin/claimctl.sh" set-field "$K" onHold true
+      log "$K" remediate "stage review at the review round limit after a finished fix; no worker started (owner question open)"
+      echo "skip $K PR $PR: stage review at the review round limit (owner question open); retry after bin/findings.sh resume $K"
+      continue
+    fi
+    if start_rc_unknown "$RRC"; then
+      if [ "$RRC" = 7 ]; then
+        echo "skip $K PR $PR: stage review start result unknown (worker may be running); leaving the claim active for the next sweep"
+        log "$K" remediate "review start result unknown for PR $PR after a finished fix; leaving the claim active"
+      else
+        echo "skip $K PR $PR: stage review start result unknown (killed by signal, exit $RRC; worker may be running); leaving the claim active for the next sweep"
+        log "$K" remediate "review start result unknown for PR $PR after a finished fix (killed by signal, exit $RRC; worker may be running); leaving the claim active"
+      fi
+      continue
+    fi
+    if [ "$RRC" != 0 ]; then
+      # A clear failure: no worker started, but unlike run.sh's own fix-start bookkeeping this path
+      # carries nothing pending to drop, so charge the attempt directly so it cannot retry forever.
+      lock_claim "$K" || true
+      if [ "$CLAIM_LOCKED" = 1 ]; then
+        jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+        "$SF/bin/claimctl.sh" unlock "$K"
+      fi
+      echo "failed to start a review worker for $K PR $PR after a finished fix"
+      log "$K" remediate "failed to start a review worker for PR $PR after a finished fix"
+      continue
+    fi
+    log "$K" remediate "stage fix finished with no blocker and no current approval; moved to stage review for PR $PR"
+    echo "moved $K to stage review: PR $PR fix finished with no blocker"
+    continue
   fi
   BLOCKER_DESC=$(IFS='; '; echo "${BLOCKERS[*]}")
   ATTEMPTS=$(( $(jq -r '.attempts // 0' "$F") + PENDING_ATTEMPTS ))
@@ -791,6 +978,16 @@ while [ "$i" -lt "$COUNT" ]; do
       unlock_claim; continue
     fi
   fi
+  # Remember the review and the head seen at worker start; handledChangesRequested is written by a later sweep only
+  # once the PR head has moved past that head.
+  PENDING_TOKENS=""
+  if [ "$CR_UNHANDLED" = 1 ] && [ -n "$CR_TOKENS" ]; then
+    PENDING_TOKENS=$(printf '%s\n' "$CR_TOKENS" | tr ' ' '\n' | sed '/^$/d' | sort -u | tr '\n' ' ' | sed 's/ $//')
+  fi
+  SET_CR=0
+  if [ -n "$PENDING_TOKENS" ]; then SET_CR=1; fi
+  SET_STALE=0
+  if [ "$STALE_INVOLVED" = 1 ]; then SET_STALE=1; fi
   if ! "$SF/bin/lock.sh" acquire "pr-$PR" "fix-$K" 90; then
     echo "skip $K PR $PR: could not acquire the pr-$PR lock"
     unlock_claim; continue
@@ -809,6 +1006,26 @@ while [ "$i" -lt "$COUNT" ]; do
     # about to start will carry the fix). Keep the pending flag ourselves until run.sh actually confirms
     # a worker started below, so a failed start does not lose the blocker.
     [ "$STAGE" = fix ] && "$SF/bin/claimctl.sh" set-field "$K" staleReviewPending true
+  fi
+  # Store what a confirmed start would record on the claim (one attempt, and the stale-review and
+  # changes-requested bookkeeping) before calling bin/run.sh, under the claim lock, so the same
+  # bookkeeping can still be applied by apply_fix_start_update even when a different, later sweep
+  # (bin/recover.sh, bin/remediate.sh, bin/watchdog.sh or bin/run.sh itself) is the one that finds
+  # this start's worker alive and adopts it, instead of this process living to see RC=0 below.
+  # priorDispatchId is the claim's own dispatchId right now, before this start: dispatchStage can
+  # stay fix from an earlier round even when this particular attempt never ran at all (bin/run.sh
+  # was never reached, or it never recorded a dispatch), so the backfill below only trusts a
+  # dispatchStage of fix once the claim's dispatchId has actually moved on from this value.
+  FIX_START_PENDING_JSON=$(jq -nc --argjson cr "$SET_CR" --arg pt "$PENDING_TOKENS" --arg ph "$CR_START_HEAD" --arg ppr "$PR" --argjson sr "$SET_STALE" --arg sh "$CR_START_HEAD" --arg pd "$D" '
+    {attemptsDelta:1, priorDispatchId:$pd}
+    + (if $sr==1 then {staleReviewPending:true,pendingStaleReviewHead:$sh,pendingStaleReviewPr:$ppr} else {staleReviewPending:false} end)
+    + (if $cr==1 then {pendingChangesRequested:$pt,pendingChangesRequestedHead:$ph,pendingChangesRequestedPr:$ppr} else {} end)
+  ')
+  if ! "$SF/bin/claimctl.sh" set-json "$K" fixStartPending "$FIX_START_PENDING_JSON"; then
+    "$SF/bin/lock.sh" release "pr-$PR"
+    echo "skip $K PR $PR: could not record the fix start bookkeeping before starting"
+    log "$K" remediate "could not record the fix start bookkeeping for PR $PR before starting, skipping"
+    unlock_claim; continue
   fi
   BLOCKER_FILE="$TMP/$K-fix-blocker.md"
   {
@@ -842,29 +1059,60 @@ while [ "$i" -lt "$COUNT" ]; do
   unlock_claim
   "$SF/bin/run.sh" "$K" fix "$FIX_MODEL" "$BLOCKER_FILE"; RC=$?
   if [ "$RC" = 5 ]; then
-    [ "$PREV_STAGE" = released ] && restore_released_claim "$K" "$FACTORY_RELEASE_REASON" "$LEFT_DISPATCH"
+    # Busy means nothing started for this call: bin/run.sh's own probe already applied or dropped the
+    # pending bookkeeping when it adopted or found an unreadable mark, but a bare claim-lock-busy exit
+    # never touches it, and a busy claim lock or start lock (bin/run.sh's own header names a manual or
+    # Factory Lead retry right after a killed run.sh as exactly this race) means this call never even
+    # reached its own probe. Check under the claim lock before doing anything else: a mark still there
+    # belongs to a start that may genuinely be in progress, so leave the field alone and skip restoring
+    # a released claim, which would otherwise release it and drop a mark that is not this call's own.
+    lock_claim "$K" || true
+    HAS_MARK=1
+    if [ "$CLAIM_LOCKED" = 1 ]; then
+      if jq -e 'has("startInProgress")' "$F" >/dev/null 2>&1; then HAS_MARK=1; else HAS_MARK=0; clear_fix_start_update "$K"; fi
+      "$SF/bin/claimctl.sh" unlock "$K"
+    fi
+    if [ "$PREV_STAGE" = released ] && [ "$HAS_MARK" = 0 ]; then
+      restore_released_claim "$K" "$FACTORY_RELEASE_REASON" "$LEFT_DISPATCH"
+    fi
     "$SF/bin/lock.sh" release "pr-$PR"
     echo "skip $K PR $PR: stage fix busy (per-ticket claim lock held); retry next sweep"
     continue
   fi
-  if [ "$RC" = 7 ]; then
-    # The start result is unknown and a worker may be running with its dispatch recorded at stage fix.
-    # Never restore the released stage: keep the claim active at stage fix so it still counts as a slot.
+  if start_rc_unknown "$RC"; then
+    # The start result is unknown and a worker may be running. With no dispatch recorded, the mark is
+    # kept and a later sweep's mark probe decides whether the pending bookkeeping is applied (adopted)
+    # or dropped (confirmed gone), the same as for any other stage. With a dispatch recorded, set-stage
+    # already dropped the mark; bin/remediate.sh applies the pending bookkeeping itself the next time
+    # it handles this claim, before it reads the attempts or review fields.
     "$SF/bin/lock.sh" release "pr-$PR"
-    echo "skip $K PR $PR: stage fix start result unknown (worker may be running); leaving the claim active for the next sweep"
-    log "$K" remediate "fix start result unknown for PR $PR: blocker $BLOCKER_DESC; leaving the claim active"
+    if [ "$RC" = 7 ]; then
+      echo "skip $K PR $PR: stage fix start result unknown (worker may be running); leaving the claim active for the next sweep"
+      log "$K" remediate "fix start result unknown for PR $PR: blocker $BLOCKER_DESC; leaving the claim active"
+    else
+      echo "skip $K PR $PR: stage fix start result unknown (killed by signal, exit $RC; worker may be running); leaving the claim active for the next sweep"
+      log "$K" remediate "fix start result unknown for PR $PR (killed by signal, exit $RC; worker may be running): blocker $BLOCKER_DESC; leaving the claim active"
+    fi
     continue
   fi
   if [ "$RC" = 6 ]; then
-    # The review round limit is reached: run.sh started no worker; park the claim onHold.
+    # The review round limit is reached: run.sh started no worker; park the claim onHold and drop
+    # the pending bookkeeping without charging, since no start was attempted at all.
     "$SF/bin/claimctl.sh" set-field "$K" onHold true
+    lock_claim "$K" || true
+    [ "$CLAIM_LOCKED" = 1 ] && clear_fix_start_update "$K"
+    [ "$CLAIM_LOCKED" = 1 ] && "$SF/bin/claimctl.sh" unlock "$K"
     "$SF/bin/lock.sh" release "pr-$PR"
     echo "skip $K PR $PR: review round limit reached (owner question open); no fix worker started"
     log "$K" remediate "review round limit reached for PR $PR: blocker $BLOCKER_DESC; no fix worker started"
     continue
   fi
   if [ "$RC" != 0 ]; then
+    # A clear failure: no worker started at all, so the pending bookkeeping is dropped, never charged.
     [ "$PREV_STAGE" = released ] && restore_released_claim "$K" "$FACTORY_RELEASE_REASON" "$LEFT_DISPATCH"
+    lock_claim "$K" || true
+    [ "$CLAIM_LOCKED" = 1 ] && clear_fix_start_update "$K"
+    [ "$CLAIM_LOCKED" = 1 ] && "$SF/bin/claimctl.sh" unlock "$K"
     "$SF/bin/lock.sh" release "pr-$PR"
     echo "failed to start a fix worker for $K PR $PR"
     log "$K" remediate "failed to start a fix worker for PR $PR: blocker $BLOCKER_DESC"
@@ -872,47 +1120,23 @@ while [ "$i" -lt "$COUNT" ]; do
   fi
   # run.sh has already released the per-ticket claim lock (it only holds it until the worker is
   # observed ready), so re-acquire it here: without the lock this write can lose or overwrite fields
-  # the worker (or another script) just wrote to the same state.json.
-  PENDING_TOKENS=""
-  if [ "$CR_UNHANDLED" = 1 ] && [ -n "$CR_TOKENS" ]; then
-    # Remember the review and the head seen at worker start; handledChangesRequested is written by a later sweep only
-    # once the PR head has moved past that head.
-    PENDING_TOKENS=$(printf '%s\n' "$CR_TOKENS" | tr ' ' '\n' | sed '/^$/d' | sort -u | tr '\n' ' ' | sed 's/ $//')
-  fi
-  SET_CR=0
-  if [ -n "$PENDING_TOKENS" ]; then SET_CR=1; fi
-  SET_STALE=0
-  if [ "$STALE_INVOLVED" = 1 ]; then SET_STALE=1; fi
+  # the worker (or another script) just wrote to the same state.json. apply_fix_start_update reads and
+  # applies the fixStartPending field recorded on the claim before run.sh was called, the same helper
+  # used when a later sweep adopts this same start instead, so either way it ends with the same claim.
   lock_claim "$K" || true
   ATTEMPT_RC=1
   if [ "$CLAIM_LOCKED" = 1 ]; then
-    if jq --argjson cr "$SET_CR" --arg pt "$PENDING_TOKENS" --arg ph "$CR_START_HEAD" --arg ppr "$PR" --argjson sr "$SET_STALE" --arg sh "$CR_START_HEAD" '
-        .attempts=((.attempts//0)+1)
-        | (if $sr==1
-          then .staleReviewPending=true | .pendingStaleReviewHead=$sh | .pendingStaleReviewPr=$ppr
-          else .staleReviewPending=false end)
-        | del(.factoryReleaseReason)
-        | if $cr==1 then .pendingChangesRequested=$pt | .pendingChangesRequestedHead=$ph | .pendingChangesRequestedPr=$ppr else . end
-      ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
-      ATTEMPT_RC=0
-    else
-      rm -f "$F.tmp.$$"
-    fi
+    if apply_fix_start_update "$K" fix; then ATTEMPT_RC=0; fi
     "$SF/bin/claimctl.sh" unlock "$K"
   fi
   if [ "$ATTEMPT_RC" != 0 ]; then
     # A worker started, so the attempt must still be counted even when another process holds the per-ticket claim
     # lock after run.sh returns (or the locked write fails). Never rewrite state.json without the lock: journal the
-    # attempt and post-start claim fields in a separate place, reconciled under the lock before the next start.
-    UPDATE_JSON=$(jq -nc --argjson cr "$SET_CR" --arg pt "$PENDING_TOKENS" --arg ph "$CR_START_HEAD" --arg ppr "$PR" --argjson sr "$SET_STALE" --arg sh "$CR_START_HEAD" '
-      {attemptsDelta:1, set:(
-        (if $sr==1
-          then {staleReviewPending:true,pendingStaleReviewHead:$sh,pendingStaleReviewPr:$ppr}
-          else {staleReviewPending:false} end)
-        + {factoryReleaseReason:null}
-        + (if $cr==1
-          then {pendingChangesRequested:$pt,pendingChangesRequestedHead:$ph,pendingChangesRequestedPr:$ppr}
-          else {} end))}')
+    # same fixStartPending effect in a separate place, reconciled under the lock before the next start, and
+    # neutralize the field itself so a later reconcile cannot apply it a second time.
+    UPDATE_JSON=$(printf '%s' "$FIX_START_PENDING_JSON" | jq -c '
+      {attemptsDelta: (.attemptsDelta // 1), set: (del(.attemptsDelta, .priorDispatchId) + {fixStartPending:null, factoryReleaseReason:null})}
+    ')
     if write_pending_update "$K" "$UPDATE_JSON"; then ATTEMPT_RC=0; fi
   fi
   if [ "$ATTEMPT_RC" != 0 ]; then

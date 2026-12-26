@@ -10,7 +10,9 @@
 # With merge.allowBotMerge false, or the repository's own allowBotMerge false, the onApproval stop still happens but says
 # the PR is ready for the owner to merge by hand (nothing ever merges it).
 # Exit: 0 merged, 2 needs human, 3 PR locked by someone else, 4 conflicts, 5 awaiting approval, 6 GitHub API error (retried next sweep),
-#       7 waiting for automated reviewers, retry next sweep (merge.reviewWait configured and the head is not settled yet).
+#       7 waiting for automated reviewers, retry next sweep (merge.reviewWait configured and the head is not settled yet),
+#       8 a start may already be in progress for this claim (its startInProgress mark is live or could not be read against
+#         Orca), so nothing is touched here either; retry next sweep once that start resolves.
 # Test hooks: DRY_MERGE=1 stops just before the real gh pr merge (exit 0, prints DRY_MERGE); FACTORY_CI_POLL_SECONDS
 # overrides wait_ci's 30 second poll interval (tests only).
 . "$(dirname "$0")/lib.sh"
@@ -66,6 +68,24 @@ refresh_locks() {
     "$B/lock.sh" refresh merge-queue "$QUEUE_LOCK_OWNER" || api_error "lost lock merge-queue (owner $QUEUE_LOCK_OWNER)"
   fi
 }
+# A start killed before it recorded its dispatch leaves a startInProgress mark on the claim, and merge.sh can be
+# called while one is still there: bin/remediate.sh starts a fix worker on a claim whose stage is still one of this
+# script's own merge-queue stages, without moving it to fix first, and a manual or Factory Lead retry of bin/run.sh
+# can land on this same claim between a caller's own probe and this process actually acquiring the claim lock. Every
+# set-stage call below drops that mark unconditionally, the same release-without-a-probe gap bin/recover.sh had for
+# its own attempt cap, so probe it once here, before anything else, and stop with a clear message while the mark
+# is live or unreadable instead of touching the claim.
+start_mark_probe "$K"
+case "$SF_START_PROBE" in
+  live)
+    echo "start in progress for $K (live dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE); not touching the claim, retry next sweep"
+    log "$K" merge "start in progress (live dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE); not touching the claim"
+    exit 8;;
+  unreadable)
+    echo "start in progress for $K and Orca could not be read; not touching the claim, retry next sweep"
+    log "$K" merge "start in progress and Orca could not be read; not touching the claim"
+    exit 8;;
+esac
 [ -n "$CHECKS_RE" ] && [[ "$REQUIRED_COUNT" =~ ^[1-9][0-9]*$ ]] || fail "missing or invalid repository CI configuration"
 # CI_ERR_FILE: cr_checks's own stderr for the most recent req() call, as a real file, never a variable req() sets:
 # req() is normally called as "s=$(req)", a command substitution, which runs the whole function in a subshell, so any

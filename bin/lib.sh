@@ -192,6 +192,91 @@ worker_live() { # DISPATCH -> 0 if worker is still running
   worker_show_fields "$1" || return 1
   ! worker_state_settled
 }
+# start_mark_probe KEY: resolve a claim's startInProgress mark against Orca. Sets
+# SF_START_PROBE to live, none or unreadable, SF_START_PROBE_DISPATCH to the live
+# dispatch found in the claim's worktree, SF_START_PROBE_STAGE to the stage the mark names
+# (the stage to adopt a live worker under, read here so every caller shares one place that
+# reads it), and SF_START_PROBE_MARK to 1 when the claim carried a usable mark. Never exits.
+# Every dispatch the claim already names (dispatchId, stoppedDispatchId, staleDispatchIds, and the
+# legacy single-value staleDispatchId) is left out of the worker-list rows considered here:
+# claimctl.sh set-stage always deletes the mark in the same write that records a dispatch, so a
+# dispatch already named on the claim cannot be the one this mark is waiting for, however its own
+# liveness reads right now. That matters because Orca's liveness verdict tracks the terminal, not
+# the task: a worker whose turn ended keeps reading "live" while its terminal stays open, so the
+# claim's already-recorded dispatch can still show up as a live row here even though it is done.
+# Without this exclusion a live, already-recorded, merely-idle-with-an-open-terminal dispatch could
+# be mistaken for the mark's own worker (dropping track of whichever other worker the mark is
+# really for), or simply be the one live row found, in which case it would wrongly be adopted in
+# the mark's stage instead of left alone. A known dispatch's own liveness or readability is never
+# itself a reason to call the probe unreadable, exactly because it is excluded regardless of what
+# it reads: only an unknown row's unreadable liveness, or a wholly unreadable list, does that.
+start_mark_probe() { # KEY
+  local key=$1 f w at st known out rc res verdict disp
+  SF_START_PROBE=none
+  SF_START_PROBE_DISPATCH=""
+  SF_START_PROBE_STAGE=""
+  SF_START_PROBE_MARK=0
+  f="$(claim_dir "$key")/state.json"
+  [ -f "$f" ] || return 0
+  w=$(jq -r 'if (.startInProgress | type) == "object" and (.startInProgress.worktree | type) == "string" then .startInProgress.worktree else "" end' "$f" 2>/dev/null) || w=""
+  at=$(jq -r 'if (.startInProgress | type) == "object" and (.startInProgress.at | type) == "string" then .startInProgress.at else "" end' "$f" 2>/dev/null) || at=""
+  [ -n "$w" ] && [ -n "$at" ] || return 0
+  SF_START_PROBE_MARK=1
+  st=$(jq -r 'if (.startInProgress | type) == "object" and (.startInProgress.stage | type) == "string" and (.startInProgress.stage != "") then .startInProgress.stage else "" end' "$f" 2>/dev/null) || st=""
+  if [ -z "$st" ]; then
+    # No stage name to adopt a live worker under: treat exactly like an unreadable probe
+    # (start nothing, keep the mark) instead of guessing from the claim's own stage.
+    SF_START_PROBE=unreadable
+    return 0
+  fi
+  SF_START_PROBE_STAGE=$st
+  known=$(jq -c '((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end) + (if ((.dispatchId? // "") != "") then [.dispatchId] else [] end) + (if ((.stoppedDispatchId? // "") != "") then [.stoppedDispatchId] else [] end)) | unique' "$f" 2>/dev/null) || known=""
+  case "$known" in ''|null) known="[]";; esac
+  # Unset the caller chat session for this one read so Orca returns every Run instead of
+  # only the Run bound to the calling terminal; a narrowed list can hide the worker.
+  out=$(env -u ORCA_AGENT_SESSION_ID orca orchestration worker-list --terminal-state active --json --limit 100 2>/dev/null); rc=$?
+  if [ "$rc" -ne 0 ] || [ -z "$out" ]; then
+    SF_START_PROBE=unreadable
+    return 0
+  fi
+  res=$(printf '%s' "$out" | jq -r --arg w "$w" --argjson known "$known" '
+    def ws_path:
+      if type != "string" then ""
+      elif index("::") != null then (split("::") | .[1:] | join("::"))
+      else . end;
+    if (type != "object") or (.ok != true) or ((.result | type) != "object") then "unreadable\t"
+    elif (.result.scope.source // "") != "all" then "unreadable\t"
+    elif .result.nextCursor != null then "unreadable\t"
+    elif (.result.workers | type) != "array" then "unreadable\t"
+    else
+      (.result.workers | map(select((.workspace | ws_path) == $w))) as $own
+      | ($own | map(select((.dispatchId // "") as $d | ($known | index($d)) == null))) as $other
+      | if ($other | any((.liveness // "") != "live" and (.liveness // "") != "exited")) then "unreadable\t"
+        elif ($other | any(.liveness == "live")) then
+          ($other | map(select(.liveness == "live")) | .[0]) as $new
+          | if (($new.dispatchId // "") | type) == "string" and ($new.dispatchId // "") != ""
+            then "live\t\($new.dispatchId)"
+            else "unreadable\t" end
+        else "none\t" end
+    end
+  ' 2>/dev/null) || res=""
+  case "$res" in
+    *$'\t'*) ;;
+    *) res="unreadable"$'\t';;
+  esac
+  verdict=${res%%$'\t'*}
+  disp=${res#*$'\t'}
+  case "$verdict" in
+    live)
+      SF_START_PROBE=live
+      SF_START_PROBE_DISPATCH=$disp;;
+    none)
+      SF_START_PROBE=none;;
+    *)
+      SF_START_PROBE=unreadable;;
+  esac
+  return 0
+}
 # True only when worker-show succeeds and reports a settled worker. A failed, timed-out or
 # unreadable status query is not confirmation that the worker stopped.
 worker_settled() { # DISPATCH -> 0 only if confirmed settled
@@ -458,6 +543,55 @@ add_stale_dispatch() { # KEY DISPATCH
     '(((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end) + [$d]) | unique) as $ids
      | .staleDispatchIds = $ids | del(.staleDispatchId)' "$F" > "$F.tmp.$$" 2>/dev/null && mv "$F.tmp.$$" "$F"
 }
+# apply_fix_start_update KEY STAGE: apply, once, the attempts and review bookkeeping a confirmed fix
+# start would have recorded (attempts+1, and the stale-review and changes-requested fields), read
+# from the claim's fixStartPending field, but only when STAGE (the stage actually being confirmed or
+# adopted) is fix: that field is bin/remediate.sh's own bookkeeping for a fix start, and applying it
+# to an adopted dev, qa or review start instead would charge an attempt and write review records that
+# belong to a different, unrelated fix attempt. For any other STAGE a leftover field is dropped
+# instead, never applied. bin/remediate.sh writes fixStartPending before calling bin/run.sh for a fix
+# worker, so the same bookkeeping can be applied here too when recover.sh, remediate.sh, watchdog.sh
+# or run.sh later adopts a live fix-stage worker found for a startInProgress mark instead of
+# bin/remediate.sh's own confirmed-start path; either way an adopted start ends with the same claim as
+# a normal one. A no-op (returns 0) when there is nothing pending. Deletes the field once applied (or
+# dropped), so it is never applied twice. The caller must already hold the per-ticket claim lock.
+# Never exits.
+apply_fix_start_update() { # KEY STAGE
+  local key=$1 stage=$2 f
+  f="$(claim_dir "$key")/state.json"
+  [ -f "$f" ] || return 0
+  jq -e '(.fixStartPending | type) == "object"' "$f" >/dev/null 2>&1 || return 0
+  if [ "$stage" != fix ]; then
+    jq 'del(.fixStartPending)' "$f" > "$f.tmp.$$" 2>/dev/null && mv "$f.tmp.$$" "$f"
+    return 0
+  fi
+  jq '
+    .fixStartPending as $p
+    | .attempts = ((.attempts // 0) + ($p.attemptsDelta // 1))
+    | (if ($p.staleReviewPending // false) == true
+       then .staleReviewPending = true
+          | .pendingStaleReviewHead = ($p.pendingStaleReviewHead // null)
+          | .pendingStaleReviewPr = ($p.pendingStaleReviewPr // null)
+       else .staleReviewPending = false end)
+    | del(.factoryReleaseReason)
+    | (if (($p.pendingChangesRequested // "") != "")
+       then .pendingChangesRequested = $p.pendingChangesRequested
+          | .pendingChangesRequestedHead = ($p.pendingChangesRequestedHead // null)
+          | .pendingChangesRequestedPr = ($p.pendingChangesRequestedPr // null)
+       else . end)
+    | del(.fixStartPending)
+  ' "$f" > "$f.tmp.$$" 2>/dev/null && mv "$f.tmp.$$" "$f"
+}
+# clear_fix_start_update KEY: drop a pending fixStartPending without applying it, for a fix start
+# that clearly failed, was never found live, or is handed off with no worker started. The caller
+# must already hold the per-ticket claim lock. Never exits.
+clear_fix_start_update() { # KEY
+  local key=$1 f
+  f="$(claim_dir "$key")/state.json"
+  [ -f "$f" ] || return 0
+  jq -e 'has("fixStartPending")' "$f" >/dev/null 2>&1 || return 0
+  jq 'del(.fixStartPending)' "$f" > "$f.tmp.$$" 2>/dev/null && mv "$f.tmp.$$" "$f"
+}
 # Probe a worker for the watchdog gate. One worker-show --json --full call sets:
 #   WORKER_STATUS          live, exited, unknown, or gone when DISPATCH is empty
 #   WORKER_ACTIVITY        the reported activity word, or unknown
@@ -604,6 +738,14 @@ worker_start_kind() {
       (if (tokens or messages) then "unknown" else "error" end)
     else "unknown" end
   ' 2>/dev/null || echo unknown
+}
+# start_rc_unknown RC: true when a bin/run.sh exit code means the start result is unknown and a
+# worker may already be running: exit 7, or an exit by signal (128 or higher), where run.sh was
+# killed before it could report or record anything. The caller must keep the claim active at its
+# stage and start nothing else.
+start_rc_unknown() {
+  case $1 in ''|*[!0-9]*) return 1;; esac
+  [ "$1" = 7 ] || [ "$1" -ge 128 ]
 }
 # start_failure_kind OUTPUT RC: error or unknown for a start that did not begin (started
 # responses map to unknown here; bin/run.sh uses worker_start_kind to detect a started worker).

@@ -7,12 +7,15 @@
 # the developer worker; if it exits 1 the claim stays held behind the new blocker; if it exits 2 leave the hold and log
 # why. For a blocker hold recorded before a plan exists (any other stage, for example triage's "wait for DEV-271"),
 # skip the gate and resume straight at the next non-skipped stage after the held one, starting that stage's worker
-# with no human step. A blocker hold recorded at stage fix has no next stage and no findings file to resume
-# pr-maintenance with, so the hold is left in place with a message instead of being cleared with nothing running.
+# with no human step. A blocker hold recorded at stage fix has no next stage, so the hold is cleared and the claim is
+# left active at stage fix for bin/remediate.sh, which decides the next step itself (restarts the fix worker, waits
+# on CI, continues the merge queue, starts a review, or reports a blocker it cannot fix).
 # A blocker hold is never cleared before this decision runs, so a failed or interrupted release cannot leave an
 # owner-decision hold behind. An owner-decision hold (onHold true with none of those three fields) is never touched.
 # A failed worker start is reported and logged, its claim lock is released, and the claim is left active at its new
-# stage with the hold already cleared for bin/recover.sh on the next sweep.
+# stage with the hold already cleared for bin/recover.sh on the next sweep (stage fix is handled by bin/remediate.sh).
+# An unknown start result (bin/run.sh exit 7 or an exit by signal, 128 or higher) keeps the claim active with nothing
+# restored and no second worker started, because a worker may already be running.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
 FOUND=0
@@ -217,16 +220,11 @@ for K in $ACTIVE; do
   if [ "$KIND" = "blocker" ] && [ "$GATE" = 0 ]; then
     claim_skip_list "$K" "$F"
     NEXT=$(next_stage "$STAGE" "$K")
-    if [ -z "$NEXT" ] && [ "$STAGE" = "fix" ]; then
-      # recover.sh has no case for stage fix: starting it needs a findings file this sweep
-      # cannot produce, so leave the hold in place rather than strand the claim with no worker.
-      echo "skip $K: $LABEL settled but stage fix has no automatic resume; run bin/run.sh $K fix <model> <findings-file> by hand"
-      [ $DRY = 1 ] || log "$K" release-holds "skip: $LABEL settled, stage fix needs a findings file to resume, left held"
-      unlock_claim; continue
-    fi
     if [ $DRY = 1 ]; then
       if [ -n "$NEXT" ]; then
         echo "WOULD release $K: $LABEL settled (resume stage $NEXT)"
+      elif [ "$STAGE" = "fix" ]; then
+        echo "WOULD release $K: $LABEL settled (stage fix handed to bin/remediate.sh)"
       else
         echo "WOULD release $K: $LABEL settled (resume stage $STAGE)"
       fi
@@ -245,10 +243,16 @@ for K in $ACTIVE; do
       unlock_claim; continue
     fi
     if [ -z "$NEXT" ]; then
-      # STAGE is not a recognised pipeline stage: fall back to resuming the recorded
-      # stage itself, as recover.sh would.
-      log "$K" release-holds "released: $LABEL settled, resume stage $STAGE"
-      echo "released $K: $LABEL settled, resume stage $STAGE"
+      if [ "$STAGE" = "fix" ]; then
+        # Stage fix is handled by bin/remediate.sh, which decides the next step itself.
+        log "$K" release-holds "released: $LABEL settled, stage fix is handled by bin/remediate.sh"
+        echo "released $K: $LABEL settled, stage fix is handled by bin/remediate.sh"
+      else
+        # STAGE is not a recognised pipeline stage: fall back to resuming the recorded
+        # stage itself, as recover.sh would.
+        log "$K" release-holds "released: $LABEL settled, resume stage $STAGE"
+        echo "released $K: $LABEL settled, resume stage $STAGE"
+      fi
       unlock_claim; continue
     fi
     # Triage sets a blocker hold only after it already decided PROCEED, so the ticket
@@ -272,9 +276,14 @@ for K in $ACTIVE; do
       "$SF/bin/claimctl.sh" set-field "$K" onHold true
       log "$K" release-holds "stage $NEXT at the review round limit; no worker started (owner question open)"
       echo "skip $K: stage $NEXT at the review round limit (owner question open); retry after bin/findings.sh resume $K"
-    elif [ "$RRC" = 7 ]; then
-      log "$K" release-holds "stage $NEXT start result unknown; leaving the claim active for the next sweep"
-      echo "skip $K: stage $NEXT start result unknown (worker may be running); leaving the claim active for the next sweep"
+    elif start_rc_unknown "$RRC"; then
+      if [ "$RRC" = 7 ]; then
+        log "$K" release-holds "stage $NEXT start result unknown; leaving the claim active for the next sweep"
+        echo "skip $K: stage $NEXT start result unknown (worker may be running); leaving the claim active for the next sweep"
+      else
+        log "$K" release-holds "stage $NEXT start result unknown (killed by signal, exit $RRC; worker may be running); leaving the claim active for the next sweep"
+        echo "skip $K: stage $NEXT start result unknown (killed by signal, exit $RRC; worker may be running); leaving the claim active for the next sweep"
+      fi
     elif [ "$RRC" != 0 ]; then
       unlock_claim_if_ours
       log "$K" release-holds "skip: $LABEL settled, stage $NEXT did not start a worker (bin/recover.sh retries it next sweep)"
@@ -331,9 +340,14 @@ for K in $ACTIVE; do
         "$SF/bin/claimctl.sh" set-field "$K" onHold true
         log "$K" release-holds "stage $NEXT at the review round limit; no worker started (owner question open)"
         echo "skip $K: stage $NEXT at the review round limit (owner question open); retry after bin/findings.sh resume $K"
-      elif [ "$RRC" = 7 ]; then
-        log "$K" release-holds "stage $NEXT start result unknown; leaving the claim active for the next sweep"
-        echo "skip $K: stage $NEXT start result unknown (worker may be running); leaving the claim active for the next sweep"
+      elif start_rc_unknown "$RRC"; then
+        if [ "$RRC" = 7 ]; then
+          log "$K" release-holds "stage $NEXT start result unknown; leaving the claim active for the next sweep"
+          echo "skip $K: stage $NEXT start result unknown (worker may be running); leaving the claim active for the next sweep"
+        else
+          log "$K" release-holds "stage $NEXT start result unknown (killed by signal, exit $RRC; worker may be running); leaving the claim active for the next sweep"
+          echo "skip $K: stage $NEXT start result unknown (killed by signal, exit $RRC; worker may be running); leaving the claim active for the next sweep"
+        fi
       elif [ "$RRC" != 0 ]; then
         unlock_claim_if_ours
         log "$K" release-holds "skip: $LABEL settled, stage $NEXT did not start a worker (bin/recover.sh retries it next sweep)"

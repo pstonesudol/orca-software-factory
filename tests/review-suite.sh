@@ -71,6 +71,9 @@ case "$1 $2" in
     fi
     echo '{"ok":true}';;
   "orchestration worker-start") echo '{"ok":true,"result":{"dispatchId":"disp-1"}}';;
+  "orchestration worker-list")
+    if [ -n "${STUB_WORKER_LIST:-}" ]; then printf '%s\n' "$STUB_WORKER_LIST"; exit 0; fi
+    printf '{"ok":true,"result":{"workers":[],"scope":{"source":"all"},"nextCursor":null}}\n';;
 esac
 exit 0
 EOF
@@ -165,6 +168,17 @@ ok "second request: review request names the conflict rule" "grep -q 'if the Lin
 "$SFT/bin/review-stage.sh" check ENG-4 > "$T/log/r4check" 2>&1; rc=$?
 ok "second request: check exits 0" "[ $rc = 0 ]"
 ok "second request: check waits instead of reporting bot already replied" "grep -q 'waiting:' '$T/log/r4check' && ! grep -q 'bot already replied' '$T/log/r4check'"
+
+# 4b. DEV-658: a start killed before it recorded its dispatch leaves a live mark, so start stops without touching the claim.
+fresh_claim ENG-50
+WT50=$(ls -d "$HOME/orca/workspaces/test-app/eng-50-"* | head -1)
+"$SFT/bin/claimctl.sh" set-json ENG-50 startInProgress "$(jq -nc --arg w "$WT50" --arg at "2026-12-25T17:00:00Z" --arg by run-ENG-50-1 '{stage:"fix",worktree:$w,at:$at,by:$by}')"
+cp "$SFT/state/claims/test-app/ENG-50/state.json" "$T/eng50.before"
+: > "$STUB_LOG"
+STUB_WORKER_LIST=$(jq -nc --arg w "$WT50" '{ok:true,result:{workers:[{workspace:$w,liveness:"live",dispatchId:"disp-mark-50",terminalState:"active"}],scope:{source:"all"},nextCursor:null}}') \
+  "$SFT/bin/review-stage.sh" start ENG-50 12 > "$T/log/r50" 2>&1; rc=$?
+ok "a live mark: start exits 7 and does not touch the claim" "[ $rc = 7 ] && cmp -s '$SFT/state/claims/test-app/ENG-50/state.json' '$T/eng50.before'"
+ok "a live mark: no review request is sent and the stop is logged" "! grep -q '^orca orchestration send ' '$STUB_LOG' && grep -q 'start in progress (live dispatch disp-mark-50 for stage fix); not touching the claim' '$SFT/logs/factory.jsonl'"
 
 # 5. Late reply after the fallback.
 fresh_claim ENG-5
