@@ -88,6 +88,9 @@ Origin: `intake-policy.json`, the install manifest and `state/intake-pause.json`
 | `enabled` | boolean or null | Policy `enabled` master switch | both | Policy unreadable or value missing or invalid |
 | `intakePause` | object or null | Live pause of new work, with `owner`, `reason`, `setAt` and `expiresAt` | both | No live pause, or the pause file is missing, invalid or unreadable |
 | `templateCommit` | string or null | Commit of the installed factory template | both | No install manifest or commit unknown |
+| `version` | string or null | Installed factory template version, `X.Y.Z` from the install manifest | both | No install manifest, or the recorded version is missing or invalid |
+
+`version` is additive under version `1`. It is read from `version` in `snapshot/manifest.json`, is reported only when it is an `X.Y.Z` value, and is `null` otherwise, including while an interrupted upgrade has not advanced the recorded version.
 
 ### `factory.intakePause`
 

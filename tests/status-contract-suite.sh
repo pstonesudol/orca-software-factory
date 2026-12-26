@@ -89,6 +89,7 @@ ok "doc includes blockerIssue in blockedBy.issue" "grep -Fq 'from \`overlapIssue
 ok "doc bounds the bot review wait by the bot reply deadline" "grep -Fq 'still inside the bot reply timeout' '$DOC' && grep -Fq 'bot_reply_timeout' '$DOC'"
 ok "doc lets merge-queue and merging reach stuck after their deadline" "grep -Fq 'not past its time limit' '$DOC' && grep -Fq 'these stages are not exempt from timing out' '$DOC'"
 ok "doc states rule 10's CI and fresh-push exemptions are not proposals" "grep -Fq 'are not proposals' '$DOC'"
+ok "doc names snapshot/manifest.json as the origin of factory.version" "grep -Fq 'read from \`version\` in \`snapshot/manifest.json\`' '$DOC'"
 
 block_headings=(
   '### Top level'
@@ -111,7 +112,7 @@ block_headings=(
 )
 block_fields=(
   'schemaVersion generatedAt features factory limits repositories claims ownerQueue sweeps recent sources'
-  'enabled intakePause templateCommit'
+  'enabled intakePause templateCommit version'
   'owner reason setAt expiresAt'
   'slots slotsUsed held maxHeld stageTimeoutMinutes ciWaitMaxMinutes maxAttempts'
   'name slug forge url mergeMode'
@@ -156,7 +157,7 @@ for f in "${files[@]}"; do
   ok "$base: all top-level blocks present and no extra top-level keys" \
     "jq -e 'keys == [\"claims\",\"factory\",\"features\",\"generatedAt\",\"limits\",\"ownerQueue\",\"recent\",\"repositories\",\"schemaVersion\",\"sources\",\"sweeps\"]' '$f' >/dev/null"
   ok "$base: factory keys match documented set" \
-    "jq -e '(.factory | type == \"object\" and (keys == [\"enabled\",\"intakePause\",\"templateCommit\"]))' '$f' >/dev/null"
+    "jq -e '(.factory | type == \"object\" and (keys == [\"enabled\",\"intakePause\",\"templateCommit\",\"version\"]))' '$f' >/dev/null"
   ok "$base: limits keys match documented set" \
     "jq -e '(.limits | type == \"object\" and (keys == [\"ciWaitMaxMinutes\",\"held\",\"maxAttempts\",\"maxHeld\",\"slots\",\"slotsUsed\",\"stageTimeoutMinutes\"]))' '$f' >/dev/null"
   ok "$base: repository rows match documented keys" \
@@ -234,7 +235,7 @@ for f in "${files[@]}"; do
       def bool_or_null: . == null or type == \"boolean\";
       def str: type == \"string\";
       (.schemaVersion | type == \"number\" and . == 1) and
-      (.factory | (.enabled | bool_or_null) and (.templateCommit | str_or_null) and
+      (.factory | (.enabled | bool_or_null) and (.templateCommit | str_or_null) and (.version | str_or_null) and
         (.intakePause == null or (.intakePause | type == \"object\" and
           (.owner | str) and (.reason | str_or_null) and (.setAt | str_or_null) and (.expiresAt | str)))) and
       (.limits | (.slots | int_or_null) and (.slotsUsed | int_or_null) and (.held | int_or_null) and
