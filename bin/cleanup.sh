@@ -1232,6 +1232,7 @@ process_finished_claim() { # KEY
   F="$(claim_dir "$K")/state.json"
   FIN_STATE=""; FC_DECISION=""; FC_REASON=""; FC_STATE_READ=0; FC_IDLE_PENDING=0; FC_DROP_STALE_IDS=""
   if ! "$CLAIMCTL" lock "$K" >/dev/null 2>&1; then
+    case "$(jq -r '.stage // empty' "$F" 2>/dev/null)" in ""|done|released) return 0;; esac
     echo "kept claim $K: claim lock busy"
     return 0
   fi
