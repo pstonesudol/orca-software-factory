@@ -16,11 +16,18 @@
 #                                 4 ignored (late reply after the worker review was posted for the head, an invalid late reply while the
 #                                   fallback worker is still live, or no review worker is live, do nothing),
 #                                 5 busy (another path holds the per-ticket claim lock, or the fallback worker is not confirmed settled
-#                                   after a failed worker-stop; the reply is not posted, keep the reply file and retry on the next sweep).
+#                                   after a failed worker-stop; the reply is not posted, keep the reply file and retry on the next sweep),
+#                                 7 resent (the first reply is incomplete on the FILE checklist and the missing paths were sent back
+#                                   once to the same bot chat; nothing was posted and no review round was recorded).
+#                                 The reply is also checked against the changed-file list from review-rules.sh; the first incomplete
+#                                 reply is sent back once per route and head: the bot route records fileCheckSentBotHead and the
+#                                 worker route records fileCheckSentWorkerHead, so the two routes never overwrite each other, and a
+#                                 second incomplete reply on that route, or a failed send-back, posts with the missing files named.
 #                                 A late reply for the current head that arrives while a fallback worker reviewer is still running is
-#                                 accepted: the worker is stopped and the reply is posted through the normal path. If the stop fails,
-#                                 the reply is accepted only when worker-show successfully reports the worker settled; otherwise finish
-#                                 exits 5 and posts nothing.
+#                                 accepted: first the worker is stopped, then reviewRoute is set back to bot, then an incomplete reply
+#                                 is sent back on the bot route (exit 7); a complete reply is posted through the normal path. If the stop
+#                                 fails, the reply is accepted only when worker-show successfully reports the worker settled; otherwise
+#                                 finish exits 5 and posts or sends nothing. The RESENT output prints the next step of replacing the one-off check.
 #   worker-finish KEY PR REPLY QA [REVIEW_MODEL] [QA_MODEL]
 #                                 worker route: REPLY is the worker reviewer's reply text, QA the QA evidence file. Takes the per-ticket
 #                                 claim lock (exit 5 busy). Ignores a repeat for the head already posted (exit 4), rejects a reply
@@ -28,15 +35,50 @@
 #                                 REVIEW, HEAD and MODEL lines into the findings file, and posts the PR comment through
 #                                 review-comment.sh for both APPROVED and CHANGES_REQUESTED, so every verdict on an open pull request
 #                                 is recorded on the claim and logged as review_verdict. Exit 0 posted APPROVED, 3 posted
-#                                 CHANGES_REQUESTED, 2 rejected (missing reply, no verdict line, mismatched head) or posting failed.
+#                                 CHANGES_REQUESTED, 2 rejected (missing reply, no verdict line, mismatched head) or posting failed,
+#                                 7 the first reply for this head and the worker route is incomplete on the FILE checklist: the
+#                                 missing paths are written to $TMP/<KEY>-filecheck.md and printed after INCOMPLETE-FILES: for one
+#                                 more review round, nothing is posted and no round is recorded; the second reply for that route
+#                                 posts with the missing files named. A bot send-back does not use up the worker route's send-back.
 #   check  KEY                    prints FALLBACK and records it when the bot has not replied within stageRouting.botReplyTimeoutMinutes
 #                                 (3 to 30, default 10); the chat that sees FALLBACK then starts the worker route with run.sh KEY review.
+#                                 start clears fileCheckSentBotHead and fileCheckSentWorkerHead with the other reply fields, and
+#                                 restores both if the request send fails, so each route sends back once per review request.
+#                                 run.sh KEY review does not clear the file checklist markers, so a second worker round started with the
+#                                 filecheck file gets no further send-back.
 #
 # The bot is read only: it never comments on GitHub or Linear, never pushes and never merges. Factory Lead posts everything.
 . "$(dirname "$0")/lib.sh"
 CMD=$1; K=$2; PR=$3
 F="$(claim_dir "$K")/state.json"
 BOT=$(jq -r '.stageRouting.codeReviewerBot // "Code Reviewer"' "$POL")
+file_check_paths() { # VERIFY_OUTPUT -> one incomplete path per line
+  printf '%s\n' "$1" | sed -n -E 's/^(MISSING|NOREASON|EXTRA) //p'
+}
+file_check_followup() { # HEAD VERIFY_OUTPUT -> the shared send-back explanation and grouped paths
+  local raw="$TMP/review-filecheck-raw-$$.txt"
+  printf '%s\n' "$2" > "$raw"
+  "$SF/bin/review-rules.sh" followup "$1" "$raw"
+  rm -f "$raw"
+}
+review_request_subject() { # KEY PR HEAD7 -> the subject start uses, shared with the chat lookup below
+  printf 'Code review for %s PR %s head %s' "$1" "$2" "$3"
+}
+lookup_bot_chat() { # BOT SUBJECT -> an open chat id whose title ends with SUBJECT, newest first, or nothing; a failed lookup exits 1 and never retries
+  local bot=$1 subj=$2 out
+  out=$(orca bot chats --bot "$bot" --json 2>/dev/null) || return 1
+  printf '%s' "$out" | jq -e '.ok != false' >/dev/null 2>&1 || return 1
+  printf '%s' "$out" | jq -r --arg s "$subj" '
+    [(.result.chats // [])[] | select(.closed != true) | select((.title // "") | endswith($s))]
+    | sort_by(.lastActivityAt) | if length > 0 then (last | .id) else empty end
+  '
+}
+original_request_for_head() { # REQUEST_FILE HEAD -> true when the file exists and names this exact head
+  [ -s "$1" ] || return 1
+  local h
+  h=$(sed -n 's/^- Head commit to review: //p' "$1" | head -1)
+  [ -n "$h" ] && [ "$h" = "$2" ]
+}
 case $CMD in
  start)
   "$SF/bin/claimctl.sh" lock "$K"; rc=$?
@@ -103,30 +145,36 @@ FINDING <n> [blocking]: <finding text>
 FINDING <n> [non-blocking]: <finding text>
 Mark each finding as blocking or non-blocking. Include every blocking finding in this one review, not only new issues. Put any continuation line of a finding on its own line, indented by two spaces. If a finding is in code that did not change since the previous review, add a why-missed: line saying why it was missed. When repeating a finding from the digest, quote its earlier text or id from the digest unchanged, using the form F<id>: <note> when quoting an id, so it is counted as repeated. Keep it short. Do not use em dashes.
 EOT
+  R_BLOCK=$("$SF/bin/review-rules.sh" block "$K" "$HEAD" "$PR" 2>/dev/null || true)
+  if [ -n "$R_BLOCK" ]; then printf '\n%s\n' "$R_BLOCK" >> "$BODY"; fi
   if [ -n "$DIGEST" ]; then printf '\n%s\n' "$DIGEST" >> "$BODY"; fi
   # Capture the previous review state so a failed send can restore it exactly.
-  PRIOR=$(jq -c '{reviewRoute, reviewApproved, botReplyAt, botVerdict, botModel, botMsgId, botChatId, botSentAt, botHead, reviewPostedHead, reviewPostedAt} | with_entries(select(.value != null))' "$F")
-  # Reset the reply state and any earlier approval, mark the request in flight and stamp the fresh send time
-  # in one atomic update, before the send, so a concurrent check or recover never
-  # sees the previous request's bot route with an expired botSentAt or a stale approval.
+  PRIOR=$(jq -c '{reviewRoute, reviewApproved, botReplyAt, botVerdict, botModel, botMsgId, botChatId, botSentAt, botHead, reviewPostedHead, reviewPostedAt, fileCheckSentBotHead, fileCheckSentWorkerHead} | with_entries(select(.value != null))' "$F")
+  # Reset the reply state, any earlier approval and the file checklist send-back markers
+  # (one send-back per route, not per head) and stamp the fresh send time in one atomic
+  # update, before the send, so a concurrent check or recover never sees the previous
+  # request's bot route with an expired botSentAt or a stale approval.
   # Clear the posted-review marker so an explicit new request for the same head is not ignored.
   NOW=$(date -u +%FT%TZ)
   jq --arg n "$NOW" --arg h "$HEAD" '
-    del(.botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId, .reviewPostedHead, .reviewPostedAt)
+    del(.botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId, .reviewPostedHead, .reviewPostedAt, .fileCheckSentBotHead, .fileCheckSentWorkerHead)
     | .reviewRoute="bot" | .botSentAt=$n | .botHead=$h | .reviewApproved=false
   ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
-  OUT=$(orca orchestration send --to "bot:$BOT" --chat new --type question --subject "Code review for $K PR $PR head ${HEAD:0:7}" --body-file "$BODY" --json 2>&1)
+  OUT=$(orca orchestration send --to "bot:$BOT" --chat new --type question --subject "$(review_request_subject "$K" "$PR" "${HEAD:0:7}")" --body-file "$BODY" --json 2>&1)
   MID=$(echo "$OUT" | jq -r '.result.messageId // empty'); CID=$(echo "$OUT" | jq -r '.result.chatId // .result.chat // empty')
   if [ -z "$MID" ]; then
     # Restore the captured state atomically: no request is in flight, and any
-    # earlier review metadata must not be lost to a transient send failure.
+    # earlier review or checklist send-back metadata must not be lost to a transient send failure.
     jq --argjson p "$PRIOR" '
-      del(.reviewRoute, .reviewApproved, .botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId, .botSentAt, .botHead, .reviewPostedHead, .reviewPostedAt) + $p
+      del(.reviewRoute, .reviewApproved, .botReplyAt, .botVerdict, .botModel, .botMsgId, .botChatId, .botSentAt, .botHead, .reviewPostedHead, .reviewPostedAt, .fileCheckSentBotHead, .fileCheckSentWorkerHead) + $p
     ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
     echo "send failed: $OUT" | head -3; log "$K" review "bot review request FAILED to send"; exit 1
   fi
   "$SF/bin/claimctl.sh" set-stage "$K" review
-  for kv in "botMsgId=$MID" "botChatId=${CID:-unknown}"; do "$SF/bin/claimctl.sh" set-field "$K" "${kv%%=*}" "${kv#*=}"; done
+  "$SF/bin/claimctl.sh" set-field "$K" botMsgId "$MID"
+  # Only a real chat id is stored: the "unknown" fallback below is for the log and the
+  # echo line only, so a blank read never gets treated as a usable send-back target.
+  [ -n "$CID" ] && "$SF/bin/claimctl.sh" set-field "$K" botChatId "$CID"
   log "$K" review "bot review requested from $BOT: message $MID chat ${CID:-unknown} head ${HEAD:0:7}"
   echo "sent $MID chat ${CID:-unknown} head $HEAD";;
  finish)
@@ -181,6 +229,9 @@ EOT
   [ -n "$CANON" ] || rej "model ${RMODEL:-none} is not in policy models.code-reviewer"
   RMODEL="$CANON"
   if [ "$ACCEPT_LATE" = 1 ]; then
+    # A late reply with a live fallback worker stops the worker and returns to the bot
+    # route before the checklist send-back, so the send-back goes out on the bot route
+    # and the worker is stopped once. A failed stop keeps the busy result and sends nothing.
     STOP_OK=0
     STOP_OUT=$(orca orchestration worker-stop --dispatch "$DISP" --json 2>/dev/null); STOP_RC=$?
     if [ $STOP_RC -eq 0 ] && printf '%s' "$STOP_OUT" | jq -e '.ok != false' >/dev/null 2>&1; then STOP_OK=1; fi
@@ -197,7 +248,62 @@ EOT
       log "$K" review "late bot reply accepted for head $CH: fallback worker $DISP no longer live"
     fi
   fi
-  FIND="$TMP/review-findings-$K-$PR.md"; grep -v -E '^(REVIEW|HEAD|MODEL):' "$REPLY" | sed '/./,$!d' > "$FIND"; [ -s "$FIND" ] || echo "No findings reported." > "$FIND"
+  FVOUT=$("$SF/bin/review-rules.sh" verify "$K" "$CH" "$REPLY" 2>/dev/null); FVRC=$?
+  if [ "$FVRC" = 3 ]; then
+    FBOTSENT=$(jq -r '.fileCheckSentBotHead // empty' "$F")
+    if [ "$FBOTSENT" != "$CH" ]; then
+      FCBODY="$TMP/review-filecheck-$K-$PR.md"
+      FCID=$(jq -r '.botChatId // empty' "$F")
+      FCFAIL=0
+      if [ -z "$FCID" ] || [ "$FCID" = "unknown" ]; then
+        # The stored chat id is missing or the old placeholder: look the real chat up by its
+        # subject suffix (data compared with jq endswith, never a shell or regex pattern) instead
+        # of guessing, and never retry a failed lookup, so a bad read falls straight to a new chat.
+        RSUBJ=$(review_request_subject "$K" "$PR" "${CH:0:7}")
+        FOUND=$(lookup_bot_chat "$BOT" "$RSUBJ" 2>/dev/null)
+        if [ -n "$FOUND" ]; then FCID="$FOUND"; else FCID="new"; fi
+      fi
+      if [ "$FCID" = "new" ]; then
+        # A brand new chat never saw the original request, so it is prepended ahead of the
+        # follow-up text; without that request for this exact head, the send-back is treated
+        # as failed, which posts the first reply with the missing files named, as today.
+        ORIGREQ="$TMP/review-request-$K-$PR.md"
+        if original_request_for_head "$ORIGREQ" "$CH"; then
+          { cat "$ORIGREQ"; printf '\n'; file_check_followup "$CH" "$FVOUT"; } > "$FCBODY"
+        else
+          FCFAIL=1
+        fi
+      else
+        file_check_followup "$CH" "$FVOUT" > "$FCBODY"
+      fi
+      FCOK=0
+      if [ "$FCFAIL" != 1 ]; then
+        FCSUBJECT="Code review for $K PR $PR head ${CH:0:7}: file checklist incomplete"
+        FCOUT=$(orca orchestration send --to "bot:$BOT" --chat "$FCID" --type question --subject "$FCSUBJECT" --body-file "$FCBODY" --json 2>&1); FCRC=$?
+        if [ $FCRC -eq 0 ] && printf '%s' "$FCOUT" | jq -e '.ok != false' >/dev/null 2>&1; then FCOK=1; fi
+      fi
+      if [ "$FCOK" = 1 ]; then
+        NEWCID=$(printf '%s' "$FCOUT" | jq -r '.result.chatId // .result.chat // empty')
+        [ -n "$NEWCID" ] && "$SF/bin/claimctl.sh" set-field "$K" botChatId "$NEWCID"
+        NOWFC=$(date -u +%FT%TZ)
+        "$SF/bin/claimctl.sh" set-field "$K" fileCheckSentBotHead "$CH"
+        "$SF/bin/claimctl.sh" set-field "$K" botSentAt "$NOWFC"
+        log "$K" review "bot review reply for head ${CH:0:7} is incomplete: missing FILE lines sent back to $BOT chat $FCID"
+        echo "RESENT: $K review reply for head ${CH:0:7} is missing FILE lines; follow-up sent to $BOT chat $FCID"
+        echo "Next step: replace the one-off check with a new one that runs bin/review-stage.sh check $K in $(bot_reply_timeout) minutes from now"
+        exit 7
+      fi
+      log "$K" review "bot review file checklist follow-up FAILED to send; posting the first reply with missing files named"
+    else
+      log "$K" review "second bot review reply for head ${CH:0:7} is still incomplete; posting it with missing files named"
+    fi
+  fi
+  FIND="$TMP/review-findings-$K-$PR.md"; grep -v -E '^(REVIEW|HEAD|MODEL):|^FILE ' "$REPLY" | sed '/./,$!d' > "$FIND"; [ -s "$FIND" ] || echo "No findings reported." > "$FIND"
+  if [ "$FVRC" = 4 ]; then FCHECK_SUMMARY="Files: checklist could not be checked."; else
+    FCHECK_SUMMARY=$("$SF/bin/review-rules.sh" summary "$K" "$CH" "$REPLY" 2>/dev/null || true)
+    [ -n "$FCHECK_SUMMARY" ] || FCHECK_SUMMARY="Files: checklist could not be checked."
+  fi
+  { printf '%s\n\n' "$FCHECK_SUMMARY"; cat "$FIND"; } > "$FIND.tmp.$$" && mv "$FIND.tmp.$$" "$FIND"
   V=$([ "$VERD" = "APPROVED" ] && echo APPROVED || echo CHANGES_REQUESTED)
   "$SF/bin/review-comment.sh" "$K" "$PR" "$V" "$FIND" "$QA" "$RMODEL" "$QAM" || exit 2
   "$SF/bin/claimctl.sh" set-field "$K" botReplyAt "$(date -u +%FT%TZ)"; "$SF/bin/claimctl.sh" set-field "$K" botVerdict "$V"; "$SF/bin/claimctl.sh" set-field "$K" botModel "$RMODEL"
@@ -237,8 +343,28 @@ EOT
     exit 2
   fi
   FIND="$TMP/review-findings-$K-$PR.md"
-  { grep -v -E '^(REVIEW|HEAD|MODEL):' "$REPLY" || true; } | sed '/./,$!d' > "$FIND"
+  FVOUT=$("$SF/bin/review-rules.sh" verify "$K" "$CH" "$REPLY" 2>/dev/null); FVRC=$?
+  if [ "$FVRC" = 3 ]; then
+    FWKRSENT=$(jq -r '.fileCheckSentWorkerHead // empty' "$F")
+    if [ "$FWKRSENT" != "$CH" ]; then
+      FCBODY="$TMP/$K-filecheck.md"
+      file_check_followup "$CH" "$FVOUT" > "$FCBODY"
+      "$SF/bin/claimctl.sh" set-field "$K" fileCheckSentWorkerHead "$CH"
+      log "$K" review "worker review reply for head ${CH:0:7} is incomplete: missing FILE lines written to $FCBODY; start another review round"
+      echo "INCOMPLETE-FILES:"
+      file_check_paths "$FVOUT"
+      echo "Next step: bin/run.sh $K review <model> $FCBODY"
+      exit 7
+    fi
+    log "$K" review "second worker review reply for head ${CH:0:7} is still incomplete; posting it with missing files named"
+  fi
+  { grep -v -E '^(REVIEW|HEAD|MODEL):|^FILE ' "$REPLY" || true; } | sed '/./,$!d' > "$FIND"
   [ -s "$FIND" ] || echo "No findings reported." > "$FIND"
+  if [ "$FVRC" = 4 ]; then FCHECK_SUMMARY="Files: checklist could not be checked."; else
+    FCHECK_SUMMARY=$("$SF/bin/review-rules.sh" summary "$K" "$CH" "$REPLY" 2>/dev/null || true)
+    [ -n "$FCHECK_SUMMARY" ] || FCHECK_SUMMARY="Files: checklist could not be checked."
+  fi
+  { printf '%s\n\n' "$FCHECK_SUMMARY"; cat "$FIND"; } > "$FIND.tmp.$$" && mv "$FIND.tmp.$$" "$FIND"
   V=$([ "$VERD" = "APPROVED" ] && echo APPROVED || echo CHANGES_REQUESTED)
   "$SF/bin/review-comment.sh" "$K" "$PR" "$V" "$FIND" "$QA" "$RMODEL" "$QAM" || exit 2
   log "$K" review "worker review verdict $V (model $RMODEL, head ${RHEAD:0:7}) posted on PR $PR"
