@@ -349,7 +349,7 @@ ok "finish deletes an ancestor local and remote branch without flagging needs-hu
 
 echo "--- finish keeps a branch with commits not in the merged PR"
 WS_U="$HOME/orca/workspaces/test-app/eng-1-unpushed"
-rm -rf "$WS_U"; mkdir -p "$WS_U"; git init -q -b main "$WS_U"; echo code > "$WS_U/a.txt"
+rm -rf "$WS_U"; git -C "$T/co" worktree prune >/dev/null 2>&1
 git -C "$T/co" branch -f factory/ENG-1 main
 git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null
 MERGED_HEAD=$(git -C "$T/co" rev-parse factory/ENG-1)
@@ -359,6 +359,8 @@ git -C "$T/co" add unpushed.txt
 git -C "$T/co" -c user.name=t -c user.email=t@t commit -q -m "unpushed commit after merge"
 UNPUSHED_HEAD=$(git -C "$T/co" rev-parse factory/ENG-1)
 git -C "$T/co" checkout -q main
+git -C "$T/co" worktree add -q --detach "$WS_U" main
+echo code > "$WS_U/a.txt"
 export STUB_PR_HEAD="$MERGED_HEAD"
 : > "$STUB_COMMENTS"
 run_finish; rc=$?
@@ -367,7 +369,9 @@ ok "finish with an unpushed commit keeps the remote branch" "git -C '$T/origin.g
 ok "the merged line carries event merged and the PR number" "jq -se 'map(select(.event==\"merged\")) | length>=1 and (.[0].issue==\"ENG-1\") and (.[0].pr|type)==\"number\"' '$SF/logs/factory.jsonl' >/dev/null"
 ok "finish with an unpushed commit logs REMOVAL FAILED and flags needs-human" "grep -q 'REMOVAL FAILED: factory/ENG-1 has commits not in the merged PR' '$SF/logs/factory.jsonl' && labelled && grep -q '^orca linear comment add ENG-1' '$STUB_LOG'"
 ok "finish with an unpushed commit does not force-remove the worktree" "! grep -q '^orca worktree rm ' '$STUB_LOG'"
-rm -rf "$WS_U"; git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1
+git -C "$T/co" worktree remove --force "$WS_U" >/dev/null 2>&1 || rm -rf "$WS_U"
+git -C "$T/co" worktree prune >/dev/null 2>&1
+git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1
 
 echo "--- finish removes a branch whose tip is content-identical to the merged PR head"
 set_policy '.scoring.enabled=false'
@@ -581,7 +585,9 @@ git -C "$T/co" worktree prune >/dev/null 2>&1
 
 echo "--- an unrelated truncated comment does not block but a truncated prefix of the posted text does"
 WS_TR="$HOME/orca/workspaces/test-app/eng-1-trunc"
-rm -rf "$WS_TR"; mkdir -p "$WS_TR"; git init -q -b main "$WS_TR"
+rm -rf "$WS_TR"; git -C "$T/co" worktree prune >/dev/null 2>&1
+git -C "$T/co" worktree add -q --detach "$WS_TR" main
+STUB_PR_HEAD=$(git -C "$T/co" rev-parse main); export STUB_PR_HEAD
 trunc_json() { # BODY
   jq -n --arg b "$1" '{result:{issue:{identifier:"ENG-1"},comments:[{body:$b,bodyTruncated:true}],meta:{partial:false,includeErrors:[],sections:{comments:{hasMore:false,capReached:false}}}}}'
 }
@@ -594,7 +600,8 @@ trunc_json 'Factory finish: workspace removal failed...' > "$T/trunc-prefix.json
 : > "$STUB_COMMENTS"; : > "$SF/logs/factory.jsonl"
 run_finish STUB_RM_FAIL=1 STUB_COMMENTS_JSON="$T/trunc-prefix.json"; rc2=$?
 ok "an unrelated truncated comment does not block but a truncated prefix of the posted text does" "[ $unrelated_ok = 1 ] && [ $rc2 = 0 ] && [ \$(grep -c '^Factory finish:' '$STUB_COMMENTS') = 0 ] && grep -q 'WARNING: could not add needs-human comment' '$SF/logs/factory.jsonl'"
-rm -rf "$WS_TR"
+git -C "$T/co" worktree remove --force "$WS_TR" >/dev/null 2>&1 || rm -rf "$WS_TR"
+git -C "$T/co" worktree prune >/dev/null 2>&1
 
 echo "--- no merge rule or approval step reads a score"
 for f in bin/merge.sh bin/approval.sh bin/approvals.sh; do
