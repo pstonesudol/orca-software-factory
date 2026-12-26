@@ -16,12 +16,13 @@ A PR ticket must be linked to the PR: the PR URL must appear in the Linear issue
 The installer records the approved head SHA in state/install-approvals/<TICKET>.json and refuses when the PR or commit head SHA differs from that record or when the same ticket is reused for a different PR or commit.
 
 Runbook and checklist:
-1. Safety gate: take the atomic state/locks/install lock for the whole install and refuse while bin/claimctl.sh active all reports any implementation or idea claim, or while bin/lock.sh show reports a held lock for e2e, any per-repository merge-queue-<slug> (or a legacy merge-queue) found under state/locks/merge-queue* or any per-PR lock under state/locks/pr-*.
+1. Safety gate: take the atomic state/locks/install lock for the whole install and refuse while bin/claimctl.sh active all reports any implementation or idea claim, or while bin/lock.sh show reports a held lock for e2e, a fresh settings lock, any per-repository merge-queue-<slug> (or a legacy merge-queue) found under state/locks/merge-queue* or any per-PR lock under state/locks/pr-*.
    The logical merge-queue name maps to this repository's merge-queue-<slug> lock, and the scan covers every merge-queue* directory so an install refuses while any repository is merging.
    The scan judges each on-disk lock name itself (lock.sh show-dir) with no project selected, and any lock state that cannot be read counts as held.
+   The settings lock is judged with its 5 minute max age, matching bin/settings.sh.
    Re-check claims and locks immediately before setup/init.sh upgrade.
    The install lock is released by an EXIT trap.
-   New pr-<N>, merge-queue, merge-queue-<slug>, e2e, start-<slug>-<KEY> or capacity lock acquisitions refuse while the install lock is held, so another actor cannot start during the upgrade, checks or rollback.
+   New pr-<N>, merge-queue, merge-queue-<slug>, e2e, settings, start-<slug>-<KEY> or capacity lock acquisitions refuse while the install lock is held, so another actor cannot start during the upgrade, checks or rollback.
    Never release another actor's claim or lock; wait until the factory is idle.
 2. Approval gate: confirm the owner added install-approved and removed install-approval-required on the install ticket, confirm the linked PR URL in the ticket's attachments, and confirm the recorded approved head SHA matches.
 3. Resolve the fix: for a PR, gh pr view and git fetch give the changed files.
@@ -52,6 +53,13 @@ It never changes `intake-policy.json` `enabled`, because `bin/merge.sh` needs `e
 `bin/claimctl.sh claim`, `bin/idea-claim.sh`, `precheck-intake.sh` and `precheck-ideas.sh` refuse or skip while a live pause exists; approvals, health, stages, reviews, fixes and approved merges keep running.
 An expired pause clears itself on the next read, a pause owned by somebody else is never cleared or overwritten, and a failed upgrade restores the backup and prints the restore command.
 On the first upgrade from an install that predates `bin/intake-pause.sh`, the old gates ignore the pause, so new claims can still start and extend the wait; the install lock is rechecked before the upgrade, so replacing files still waits for that running work.
+
+## Changing an allowed setting
+
+`bin/settings.sh show --json` reads the four allowed settings and `bin/settings.sh set --json --key KEY [--repo SLUG] --old VALUE --new VALUE` changes one with a lock, a backup, a policy check and one rename.
+The output contract is in [SETTINGS-JSON.md](../SETTINGS-JSON.md).
+Changes stay off until `dashboard.actions.settings` is the JSON value `true`, `allowBotMergeLocked` true refuses that repository's merge change, and turning on bot merging needs global bot merging and `onApproval` mode.
+Lowering a limit stops no running work, and the policy check lives in `bin/validate-policy.sh` with `setup/validate-policy.sh` as its wrapper, so install this change with the normal update rather than `bin/install-fix.sh`.
 
 ## Factory report
 `orca-factory report` writes one local markdown file with allowlisted facts about this machine and this install: versions, the doctor result, policy switches and limits, claim counts by stage and hold kind, and recent error categories.
