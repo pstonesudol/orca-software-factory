@@ -69,7 +69,7 @@ Each row names the field, its JSON type, its meaning, the mode that fills it, an
 | -- | -- | -- | -- | -- |
 | `schemaVersion` | integer | Contract version, currently `1` | both | Never null |
 | `generatedAt` | string time | When the command generated the output | both | Never null |
-| `features` | array of strings | Feature flags supported by the installed factory; the head reports `ticket-detail` and `merge-line`, where `merge-line` is present when `mergeLine` is present; a missing field means an older factory, so treat it as empty | both | Never null |
+| `features` | array of strings | Feature flags supported by the installed factory, currently `ticket-detail` and `merge-line`; `merge-line` is present when `mergeLine` is present; a missing field means an older factory, so treat it as empty | both | Never null |
 | `factory` | object | Factory settings block | both | Never null; individual fields may be null |
 | `limits` | object | Policy limits block | both | Never null; individual fields may be null |
 | `repositories` | array of objects or null | Configured repositories | both | Policy could not be read |
