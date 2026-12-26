@@ -38,7 +38,9 @@ case "$1 $2" in
   "linear issue")
     case "$*" in
       *"--comments"*)
-        if [ -s "${STUB_COMMENTS:-/dev/null}" ]; then
+        if [ -n "${STUB_COMMENTS_JSON:-}" ] && [ -f "$STUB_COMMENTS_JSON" ]; then
+          cat "$STUB_COMMENTS_JSON"
+        elif [ -s "${STUB_COMMENTS:-/dev/null}" ]; then
           jq -Rs '{result:{issue:{identifier:"ENG-1"},comments:(split("\n")|map(select(length>0))|map({body:.})),meta:{partial:false,includeErrors:[],sections:{comments:{hasMore:false,capReached:false}}}}}' "$STUB_COMMENTS"
         else
           echo '{"result":{"issue":{"identifier":"ENG-1","title":"Test","state":{"name":"Done"},"labels":[],"description":"Test ticket"},"comments":[],"meta":{"partial":false,"includeErrors":[],"sections":{"comments":{"hasMore":false,"capReached":false}}}}}'
@@ -576,6 +578,23 @@ env GH_TRY_FAST=1 STUB_RM_FAIL=1 STUB_LABEL_FAIL=1 STUB_COMMENT_FAIL=1 "$SF/bin/
 ok "finish_fail logs a warning when the needs-human label and comment still fail" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && grep -q 'WARNING: could not add needs-human label' '$SF/logs/factory.jsonl' && grep -q 'WARNING: could not add needs-human comment' '$SF/logs/factory.jsonl'"
 git -C "$T/co" worktree remove --force "$WS_F" >/dev/null 2>&1 || rm -rf "$WS_F"
 git -C "$T/co" worktree prune >/dev/null 2>&1
+
+echo "--- an unrelated truncated comment does not block but a truncated prefix of the posted text does"
+WS_TR="$HOME/orca/workspaces/test-app/eng-1-trunc"
+rm -rf "$WS_TR"; mkdir -p "$WS_TR"; git init -q -b main "$WS_TR"
+trunc_json() { # BODY
+  jq -n --arg b "$1" '{result:{issue:{identifier:"ENG-1"},comments:[{body:$b,bodyTruncated:true}],meta:{partial:false,includeErrors:[],sections:{comments:{hasMore:false,capReached:false}}}}}'
+}
+trunc_json 'A long unrelated comment that Linear cut short before the end...' > "$T/trunc-unrelated.json"
+: > "$STUB_COMMENTS"; : > "$SF/logs/factory.jsonl"
+run_finish STUB_RM_FAIL=1 STUB_COMMENTS_JSON="$T/trunc-unrelated.json"; rc1=$?
+unrelated_ok=0
+if [ "$rc1" = 0 ] && [ "$(grep -c '^Factory finish:' "$STUB_COMMENTS")" = 1 ] && ! grep -q 'WARNING: could not add needs-human comment' "$SF/logs/factory.jsonl"; then unrelated_ok=1; fi
+trunc_json 'Factory finish: workspace removal failed...' > "$T/trunc-prefix.json"
+: > "$STUB_COMMENTS"; : > "$SF/logs/factory.jsonl"
+run_finish STUB_RM_FAIL=1 STUB_COMMENTS_JSON="$T/trunc-prefix.json"; rc2=$?
+ok "an unrelated truncated comment does not block but a truncated prefix of the posted text does" "[ $unrelated_ok = 1 ] && [ $rc2 = 0 ] && [ \$(grep -c '^Factory finish:' '$STUB_COMMENTS') = 0 ] && grep -q 'WARNING: could not add needs-human comment' '$SF/logs/factory.jsonl'"
+rm -rf "$WS_TR"
 
 echo "--- no merge rule or approval step reads a score"
 for f in bin/merge.sh bin/approval.sh bin/approvals.sh; do

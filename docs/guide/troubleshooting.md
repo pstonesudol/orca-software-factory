@@ -9,14 +9,20 @@ Each **Confirm:** step below is safe to run and changes no ticket, pull request 
 The small exceptions to read-only: `bin/watchdog.sh --dry` can append to `logs/factory.jsonl` and briefly takes claim locks, `bin/intake-pause.sh show` takes the intake pause lock and deletes an expired pause file, and the other dry sweeps such as `bin/remediate.sh --dry` also briefly take claim locks.
 With more than one entry under `repositories` in `intake-policy.json`, set `FACTORY_PROJECT` to the Linear project name before any per-ticket or per-pull-request command below, for example `export FACTORY_PROJECT="My App"`.
 Without it those commands, including `bin/claimctl.sh show <KEY>`, `bin/approval.sh <KEY> <PR>`, `bin/claimctl.sh set-field`, and `bin/lock.sh show pr-<N>` or `bin/lock.sh release pr-<N>`, exit 2 with `Set FACTORY_PROJECT`.
-With a single repository the scripts select it for you, and sweeps and global locks (`install`, `merge-queue`, `e2e`, `capacity`, `intake-pause`) do not need it.
+With a single repository the scripts select it for you, and sweeps and global locks (`install`, `e2e`, `capacity`, `intake-pause`) do not need it.
+The logical `merge-queue` lock is one per repository (`merge-queue-<slug>`), so like `pr-<N>` it needs `FACTORY_PROJECT` when more than one repository is configured.
+One merge at a time still holds within a repository, while different repositories merge independently.
 Stop and ask the owner for anything about money, model choice, limits, merge approval, security, production or priorities, and for any write outside claim state.
 
 ## Stop everything safely
 
 Set `"enabled": false` in `intake-policy.json` to turn off the master switch.
 The scheduled sweeps then report and start no new work.
-Run `bin/intake-pause.sh set <owner> <reason> <minutes>` to stop new intake while running stages, reviews, fixes and approved merges finish.
+As the owner, run `bin/owner-pause.sh start 1|4|12` to pause new work for 1, 4 or 12 hours, and `bin/owner-pause.sh stop` to end your own pause early.
+Running stages, reviews, fixes and approved merges finish while new work is paused.
+The pause ends by itself at its expiry, and `bin/owner-pause.sh stop` refuses a pause set by an update instead of ending it.
+Bots do not run `bin/owner-pause.sh`.
+For lower-level control, run `bin/intake-pause.sh set <owner> <reason> <minutes>` to stop new intake while running stages, reviews, fixes and approved merges finish.
 Read the live pause with `bin/intake-pause.sh show` (exit 0 live, 1 none), which prints the owner, reason and expiry.
 Clear your own pause with `bin/intake-pause.sh clear <owner>`, and stop and ask the owner before clearing a pause you did not set.
 Turning the master switch off does not kill a worker already running and does not undo a merge that already happened.
@@ -39,7 +45,10 @@ For the narrow, backed-up claim repair that is allowed, see [Claim repair](../pl
 Re-run the precheck under a minimal PATH with `env -i HOME=$HOME PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin ./precheck-intake.sh` because automations run with a minimal PATH.
 **Fix:** First find out why it is off or paused: `bin/intake-pause.sh show` prints the pause owner, reason and expiry, and `setup/doctor.sh --offline` from a clone of this repository reports whether the master switch is off.
 If you turned the master switch off yourself, set `"enabled": true` in `intake-policy.json`.
-If you set the pause, clear your own pause with `bin/intake-pause.sh clear <owner>`, using the owner that `show` printed.
+If you paused new work yourself with `bin/owner-pause.sh start 1|4|12`, end your own pause with `bin/owner-pause.sh stop`.
+That command refuses a pause set by an update, and bots do not run `bin/owner-pause.sh`.
+Running stages, reviews, fixes and approved merges finish while new work is paused, and the pause ends by itself at its expiry.
+If you set the pause with the lower-level `bin/intake-pause.sh`, clear your own pause with `bin/intake-pause.sh clear <owner>`, using the owner that `show` printed.
 Check that the ticket really carries `agent-ready` and none of the excluded labels, an excluded project or an excluded title prefix.
 Check `bin/lock.sh show install` because an install in progress makes intake, health and ideas exit 1 on purpose.
 **Stop and ask:** Stop and ask the owner before turning the master switch on or clearing a pause you did not set; someone else may have set it on purpose.
@@ -60,7 +69,7 @@ Stop and ask the owner before changing any limit, before releasing a claim by ha
 **Fix:** First check what is blocking the merge with the Confirm commands and these settings.
 Check `merge.allowBotMerge` in the policy and `repositories.<name>.allowBotMerge` for the repository, because with bot merging off the factory does not merge the pull request and a person merges it by hand.
 Check `merge.mode` and check that the approval signal is the label `merge-approved` or a comment that is exactly `/merge` from the owner after the pull request entered `awaiting-approval` (or the configured label and command).
-Check `bin/lock.sh show merge-queue` and `bin/lock.sh show pr-<N>`.
+Check `bin/lock.sh show merge-queue` (with the project selected; it checks this repository's `merge-queue-<slug>` lock) and `bin/lock.sh show pr-<N>`.
 A head change after approval voids it on purpose, and the factory asks again.
 **Stop and ask:** Stop and ask the owner about merge approval, merge mode or bot merging settings, about anything that needs a manual merge decision, and if someone else may have changed a merge setting, approval label or lock on purpose.
 
@@ -94,12 +103,12 @@ Do not force push and do not resolve the conflict on `main`.
 
 ### A lock left behind by a crash
 
-**Confirm:** Run `bin/lock.sh show <name>` to print the owner of a lock that is held and not stale (exit 0); it prints nothing and exits 1 for a missing or stale lock, and for the short-lived `capacity` and `intake-pause` locks pass the 5-minute max age as in `bin/lock.sh show <name> 5`; the names include `claim-<slug>-<KEY>`, `start-<slug>-<KEY>`, `pr-<N>`, `merge-queue`, `e2e`, `install`, `capacity` and `intake-pause`.
-To read the owner and start time (`since`) also for a stale lock, list the folders with `ls state/locks/` and read the folder's `owner.json` with `jq '{owner, since}' state/locks/<folder>/owner.json`, where a `pr-<N>` lock lives in the folder `pr-<slug>-<N>` with the project slug included and the other names use their own name as the folder.
+**Confirm:** Run `bin/lock.sh show <name>` to print the owner of a lock that is held and not stale (exit 0); it prints nothing and exits 1 for a missing or stale lock, and for the short-lived `capacity` and `intake-pause` locks pass the 5-minute max age as in `bin/lock.sh show <name> 5`; the names include `claim-<slug>-<KEY>`, `start-<slug>-<KEY>`, `pr-<N>`, `merge-queue` (one per repository, stored as `merge-queue-<slug>` and still one merge at a time within a repository), `e2e`, `install`, `capacity` and `intake-pause`.
+To read the owner and start time (`since`) also for a stale lock, list the folders with `ls state/locks/` and read the folder's `owner.json` with `jq '{owner, since}' state/locks/<folder>/owner.json`, where a `pr-<N>` lock lives in the folder `pr-<slug>-<N>` and the logical `merge-queue` lock lives in `merge-queue-<slug>`, both with the project slug included, and the other names use their own name as the folder.
 **Fix:** First find out why the lock is held with the Confirm commands: read the owner and start time from `owner.json`, and check whether the named worker or command is still running.
 A lock older than its max age is stale and is taken over automatically (the default is 90 minutes, and `capacity` and `intake-pause` are acquired with 5, so use `bin/lock.sh show <name> 5` for those two), so wait first.
 Release by hand with `bin/lock.sh release <name> <owner>` after confirming no live worker holds it, passing the owner read from `owner.json` as above, through the claim's `dispatchId` and `orca orchestration worker-show --dispatch <id> --json`.
-**Stop and ask:** Stop and ask the owner before releasing `install` or `merge-queue`, before releasing any lock whose owner cannot be confirmed settled, and if someone else may have set the lock on purpose.
+**Stop and ask:** Stop and ask the owner before releasing `install` or a `merge-queue-<slug>` lock, before releasing any lock whose owner cannot be confirmed settled, and if someone else may have set the lock on purpose.
 
 ### A ticket marked needs-human
 

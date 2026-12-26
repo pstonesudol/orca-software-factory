@@ -309,10 +309,10 @@ cp -R "$T/skeleton/." "$HOME/" || exit 2
 mkdir -p "$HOME/.orca"; mv "$HOME/.orca/software-factory" "$HOME/.orca/other-factory"
 SFT="$HOME/.orca/other-factory"
 append_template bin/merge.sh '# UPDATE ALT TARGET MARKER' "template alt target change"
-FACTORY_SF="$SFT" "$SFT/bin/lock.sh" acquire merge-queue blocker 90 || exit 2
+FACTORY_PROJECT="Test App" FACTORY_SF="$SFT" "$SFT/bin/lock.sh" acquire merge-queue blocker 90 || exit 2
 run_update altlock.out --dry-run --offline; r=$rc
-ok "update dry run scans locks in the SF_TARGET-selected installation" "[ $r = 0 ] && grep -q 'would wait for: .*merge-queue' '$T/altlock.out'"
-FACTORY_SF="$SFT" "$SFT/bin/lock.sh" release merge-queue blocker
+ok "update dry run scans locks in the SF_TARGET-selected installation" "[ $r = 0 ] && grep -q 'would wait for: .*merge-queue-test-app' '$T/altlock.out'"
+FACTORY_PROJECT="Test App" FACTORY_SF="$SFT" "$SFT/bin/lock.sh" release merge-queue blocker
 cp "$T/template/setup/init.sh" "$T/template/setup/init.real.sh"
 cat > "$T/template/setup/init.sh" <<EOF
 #!/bin/bash
