@@ -82,7 +82,7 @@ is_stage_list() {
 # policy omits). Any other key under limits or reconciliation is never printed by name (F1).
 policy_known_limit() {
   case "$1" in
-    limits.ciWaitMaxMinutes|limits.hours|limits.maxConcurrentImplementations|limits.maxHeldClaims|\
+    limits.ciWaitMaxMinutes|limits.hours|limits.maxClashRounds|limits.maxConcurrentImplementations|limits.maxHeldClaims|\
     limits.maxRemediationAttempts|limits.maxReviewRounds|limits.stageTimeoutMinutes|\
     limits.workerHardCapMinutes|limits.workerSilenceMinutes|\
     reconciliation.healthEveryMinutes|reconciliation.intakeEveryMinutes) return 0;;
@@ -763,7 +763,7 @@ else
         or test("^restored [A-Za-z0-9_-]+ on PR [0-9]+ after an earlier failed add$"; "i")
         or test("^TRIAGE: PROCEED\\b"; "i")
         or test("^bot review APPROVED\\b"; "i")
-        or test("^fix worker started for PR [0-9]+(: blocker .*, round [0-9]+ of [0-9]+| \\(round [0-9]+ of [0-9]+\\): .*)$"; "i")
+        or test("^fix worker started for PR [0-9]+(: blocker .*, round [0-9]+ of [0-9]+(, [a-z-]+ round, limit limits\\.[A-Za-z]+)?| \\(round [0-9]+ of [0-9]+\\): .*)$"; "i")
         or test("^fix worker [A-Za-z0-9_.-]+ finished( ok| cleanly)?$"; "i")
         or test("^owner-only topic(s)? matched; claim released needs-human; blocked until the owner replies$"; "i")
         or test("^PR opened https?://\\S+$"; "i");

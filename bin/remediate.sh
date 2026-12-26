@@ -39,7 +39,6 @@
 . "$(dirname "$0")/diff-checks.sh" || exit 2
 . "$(dirname "$0")/approval-diff.sh" || exit 2
 DRY=0; [ "$1" = "--dry" ] && DRY=1
-MAXA=$(policy '.limits.maxRemediationAttempts // 3')
 FIX_MODEL=$(policy '.models["pr-maintenance"][0]')
 CLAIM_STATE=$(policy '.linear.claimState // "In Progress"')
 LOCK_HELD=0
@@ -48,6 +47,7 @@ CAP_OWNER=""
 CAP_ACTIVE=""
 CAP_MAX=""
 PENDING_ATTEMPTS=0
+PENDING_CLASH=0
 K=""
 release_capacity() { # release the global capacity reservation held for the current claim, once
   [ "$CAP_LOCK_HELD" = 1 ] || return 0
@@ -230,18 +230,21 @@ reconcile_pending_updates() { # KEY: under the held claim lock, compute pending 
     local -a files=("$dir"/*.json)
     [ -e "${files[0]}" ] || return 0
     PENDING_ATTEMPTS=$(jq -s 'map(.attemptsDelta // 0) | add // 0' "${files[@]}" 2>/dev/null) || PENDING_ATTEMPTS=0
+    PENDING_CLASH=$(jq -s 'map(.clashRoundsDelta // 0) | add // 0' "${files[@]}" 2>/dev/null) || PENDING_CLASH=0
     return 0
   fi
   fold_pending_updates "$dir" "$F"
 }
-# ask_owner KEY PR BLOCKER ATTEMPTS
+# ask_owner KEY PR BLOCKER LIMIT_KEY USED MAX
 # Record the escalation as complete only after both Linear notifications succeed. Each write keeps its own pending
 # flag, so a temporary Linear outage retries the unfinished part on the next sweep without a duplicate label or comment.
-# The blocker text is persisted (ownerAskBlocker) so a later sweep that only needs to retry a pending notification
-# does not have to redo blocker detection to know what to say.
+# The blocker text is persisted (ownerAskBlocker) and the limit key (ownerAskLimitKey) so a later sweep that only needs
+# to retry a pending notification names the same limit without redoing blocker detection.
 ask_owner() {
-  local k=$1 pr=$2 blocker=$3 a=$4 url lp cp
-  if [ "$DRY" = 1 ]; then echo "WOULD ask the owner for $k: $a of $MAXA fix attempts used, blocker: $blocker"; return 0; fi
+  local k=$1 pr=$2 blocker=$3 limit_key=$4 used=$5 max=$6 url lp cp label limit_desc
+  if [ "$limit_key" = limits.maxClashRounds ]; then label="base branch repair rounds"; else label="fix rounds"; fi
+  limit_desc="$limit_key ($used of $max $label used)"
+  if [ "$DRY" = 1 ]; then echo "WOULD ask the owner for $k: $limit_desc, blocker: $blocker"; return 0; fi
   # Once the ticket is handed to the owner the Linear needs-human label belongs to the owner ask, not to an earlier
   # factory removal that still owed a retry: clear only the ticket pending removal record so no later sweep removes
   # that escalation label. ask_owner never adds the pull request label, so keep any pending pull request removal.
@@ -250,6 +253,7 @@ ask_owner() {
     log "$k" remediate "cleared pending ticket factory label removal for $k; the owner ask keeps the ticket needs-human label"
   fi
   "$SF/bin/claimctl.sh" set-field "$k" ownerAskBlocker "$blocker"
+  "$SF/bin/claimctl.sh" set-field "$k" ownerAskLimitKey "$limit_key"
   url=$(change_request_url "$pr")
   lp=$(jq -r 'if has("ownerAskLabelPending") then (.ownerAskLabelPending|tostring) else "true" end' "$F")
   cp=$(jq -r 'if has("ownerAskCommentPending") then (.ownerAskCommentPending|tostring) else "true" end' "$F")
@@ -262,7 +266,7 @@ ask_owner() {
     fi
   fi
   if [ "$cp" = true ]; then
-    if retry orca linear comment add "$k" --body "Factory remediation: pull request $url is blocked by $blocker and $a of $MAXA fix attempts have already been used. A person needs to look at this. Authored by AI" >/dev/null 2>&1; then
+    if retry orca linear comment add "$k" --body "Factory remediation: pull request $url is blocked by $blocker and $limit_desc. A person needs to look at this. Authored by AI" >/dev/null 2>&1; then
       "$SF/bin/claimctl.sh" set-field "$k" ownerAskCommentPending false
       cp=false
     else
@@ -271,8 +275,8 @@ ask_owner() {
   fi
   if [ "$lp" = false ] && [ "$cp" = false ]; then
     "$SF/bin/claimctl.sh" set-field "$k" ownerAskedAt "$(date -u +%FT%TZ)"
-    log "$k" remediate "left with the owner: $a of $MAXA fix attempts used, blocker: $blocker"
-    echo "asked the owner for $k: PR $pr blocker $blocker ($a of $MAXA fix attempts used)"
+    log "$k" remediate "left with the owner: $limit_desc, blocker: $blocker"
+    echo "asked the owner for $k: PR $pr blocker $blocker ($limit_desc)"
   else
     log "$k" remediate "failed to notify the owner about PR $pr (blocker: $blocker); will retry next sweep"
     echo "could not ask the owner for $k: notification delivery failed, will retry next sweep"
@@ -336,6 +340,7 @@ while [ "$i" -lt "$COUNT" ]; do
   fi
   LOCK_HELD=1
   PENDING_ATTEMPTS=0
+  PENDING_CLASH=0
   if ! reconcile_pending_updates "$K"; then
     echo "skip $K PR $PR: could not reconcile pending fix updates"
     log "$K" remediate "could not reconcile pending fix updates for PR $PR, skipping"
@@ -538,6 +543,7 @@ while [ "$i" -lt "$COUNT" ]; do
     [ "$DRY" = 1 ] && { unlock_claim; continue; }
     FACTORY_RELEASE_REASON=""
     PENDING_ATTEMPTS=0
+    PENDING_CLASH=0
   elif [ -n "$(jq -r '.ownerAskedAt // empty' "$F")" ]; then
     echo "report $K PR $PR: already with the owner"; unlock_claim; continue
   fi
@@ -553,7 +559,11 @@ while [ "$i" -lt "$COUNT" ]; do
     # went through but the comment did not, or the reverse) must be retried here, before the Linear
     # ticket label is read below: once the label is on, that read alone would hold the ticket forever
     # without ever finishing the comment. Still never starts a worker for a held ticket.
-    ask_owner "$K" "$PR" "$(jq -r '.ownerAskBlocker // empty' "$F")" "$(( $(jq -r '.attempts // 0' "$F") + PENDING_ATTEMPTS ))"
+    PENDING_LIMIT_KEY=$(jq -r '.ownerAskLimitKey // "limits.maxRemediationAttempts"' "$F" 2>/dev/null)
+    if [ "$PENDING_LIMIT_KEY" = limits.maxClashRounds ]; then PENDING_KIND=clash; else PENDING_KIND=real; fi
+    if [ "$PENDING_KIND" = clash ]; then PENDING_EXTRA=$PENDING_CLASH; else PENDING_EXTRA=$PENDING_ATTEMPTS; fi
+    round_budget_ok "$F" "$PENDING_KIND" "$PENDING_EXTRA" || true
+    ask_owner "$K" "$PR" "$(jq -r '.ownerAskBlocker // empty' "$F")" "$ROUND_LIMIT_KEY" "$ROUND_USED" "$ROUND_MAX"
     unlock_claim; continue
   fi
   if [ "$PR_NEEDS_HUMAN" = 1 ] && [ -z "$FACTORY_RELEASE_REASON" ] && [ "$PENDING_PR_MATCH" != 1 ]; then
@@ -636,15 +646,23 @@ while [ "$i" -lt "$COUNT" ]; do
   # Blockers, cheapest and most specific first. Failing CI is never a trigger here (bin/recover.sh and the ci_failed
   # event already own it); it is not read at all.
   BLOCKERS=()
+  HAS_CLASH=0
+  HAS_NON_CLASH=0
   THR=$(retry cr_unresolved_threads "$REPO_GH" "$PR" 2>/dev/null); THRRC=$?
   if [ $THRRC -ne 0 ] || ! [[ "$THR" =~ ^[0-9]+$ ]]; then
     echo "skip $K PR $PR: could not read the unresolved review threads"
     log "$K" remediate "could not read the unresolved review threads of PR $PR, skipping"
     unlock_claim; continue
   fi
-  [ "$THR" -gt 0 ] && BLOCKERS+=("$THR unresolved review thread(s)")
+  if [ "$THR" -gt 0 ]; then
+    BLOCKERS+=("$THR unresolved review thread(s)")
+    HAS_NON_CLASH=1
+  fi
   MERGEABLE=$(printf '%s' "$ROW" | jq -r '.mergeable // empty')
-  [ "$MERGEABLE" = conflict ] && BLOCKERS+=("a conflict with the base branch")
+  if [ "$MERGEABLE" = conflict ]; then
+    BLOCKERS+=("a conflict with the base branch")
+    HAS_CLASH=1
+  fi
   REVS=$(retry cr_latest_reviews "$REPO_GH" "$PR" 2>/dev/null)
   CR_BLOCKED_BY=""; CR_TOKENS=""; HANDLED_CR=""; CR_UNHANDLED=0
   if [ -n "$REVS" ] && [ "$REVS" != "[]" ] && printf '%s' "$REVS" | jq -e 'type=="array"' >/dev/null 2>&1; then
@@ -669,6 +687,7 @@ while [ "$i" -lt "$COUNT" ]; do
   fi
   if [ "$CR_UNHANDLED" = 1 ]; then
     BLOCKERS+=("changes requested by $CR_BLOCKED_BY")
+    HAS_NON_CLASH=1
   fi
   # Always detect with --dry: never let blocker detection mutate PR labels or the claim before the attempts cap, the
   # pr-N lock and a successful start are decided. A marker persisted by an earlier real clear (for example
@@ -699,13 +718,23 @@ while [ "$i" -lt "$COUNT" ]; do
   if [ "$STALE_BLOCK" = 1 ] || [ "$STALE_PENDING" = true ]; then
     BLOCKERS+=("a stale factory review or owner approval after a head change")
     STALE_INVOLVED=1
+    HAS_NON_CLASH=1
   fi
   if [ "${#BLOCKERS[@]}" -eq 0 ]; then
     echo "report $K PR $PR: no fixable blocker"; unlock_claim; continue
   fi
   BLOCKER_DESC=$(IFS='; '; echo "${BLOCKERS[*]}")
-  ATTEMPTS=$(( $(jq -r '.attempts // 0' "$F") + PENDING_ATTEMPTS ))
-  if [ "$ATTEMPTS" -ge "$MAXA" ]; then
+  # A round is a base branch clash round only when the base branch conflict is the sole blocker.
+  ROUND_KIND=real
+  if [ "$HAS_CLASH" = 1 ] && [ "$HAS_NON_CLASH" = 0 ]; then ROUND_KIND=clash; fi
+  if [ "$ROUND_KIND" = clash ]; then
+    ROUND_EXTRA=$PENDING_CLASH
+    ROUND_WORD="clash round"
+  else
+    ROUND_EXTRA=$PENDING_ATTEMPTS
+    ROUND_WORD="real-problem round"
+  fi
+  if ! round_budget_ok "$F" "$ROUND_KIND" "$ROUND_EXTRA"; then
     # The PR still needs its void-approval label fixed even though no worker will run; do the real clear only under
     # the pr-N lock (and after the cap has decided the owner path).
     if [ "$DRY" = 0 ] && { [ "$STALE_BLOCK" = 1 ] || [ "$STALE_PENDING" = true ]; }; then
@@ -718,10 +747,10 @@ while [ "$i" -lt "$COUNT" ]; do
       # the pending flag ourselves or the stale blocker is lost for good.
       [ "$STAGE" = fix ] && "$SF/bin/claimctl.sh" set-field "$K" staleReviewPending true
     fi
-    ask_owner "$K" "$PR" "$BLOCKER_DESC" "$ATTEMPTS"
+    ask_owner "$K" "$PR" "$BLOCKER_DESC" "$ROUND_LIMIT_KEY" "$ROUND_USED" "$ROUND_MAX"
     unlock_claim; continue
   fi
-  ROUND=$((ATTEMPTS+1))
+  ROUND=$((ROUND_USED+1))
   # Reviving a released claim needs a free global implementation slot (release-holds.sh reserves one under the capacity
   # lock); an active claim is already counted, so allow it at the cap but never above it (as recover.sh does).
   if [ "$DRY" = 1 ]; then
@@ -779,7 +808,7 @@ while [ "$i" -lt "$COUNT" ]; do
     fi
   fi
   if [ "$DRY" = 1 ]; then
-    echo "WOULD start a fix worker for $K: PR $PR blocked by $BLOCKER_DESC (round $ROUND of $MAXA)"
+    echo "WOULD start a fix worker for $K: PR $PR blocked by $BLOCKER_DESC (round $ROUND of $ROUND_MAX, $ROUND_WORD, limit $ROUND_LIMIT_KEY)"
     unlock_claim; continue
   fi
   CR_START_HEAD=""
@@ -886,8 +915,8 @@ while [ "$i" -lt "$COUNT" ]; do
   lock_claim "$K" || true
   ATTEMPT_RC=1
   if [ "$CLAIM_LOCKED" = 1 ]; then
-    if jq --argjson cr "$SET_CR" --arg pt "$PENDING_TOKENS" --arg ph "$CR_START_HEAD" --arg ppr "$PR" --argjson sr "$SET_STALE" --arg sh "$CR_START_HEAD" '
-        .attempts=((.attempts//0)+1)
+    if jq --argjson cr "$SET_CR" --arg pt "$PENDING_TOKENS" --arg ph "$CR_START_HEAD" --arg ppr "$PR" --argjson sr "$SET_STALE" --arg sh "$CR_START_HEAD" --arg kind "$ROUND_KIND" '
+        (if $kind=="clash" then .clashRounds=((.clashRounds//0)+1) else .attempts=((.attempts//0)+1) end)
         | (if $sr==1
           then .staleReviewPending=true | .pendingStaleReviewHead=$sh | .pendingStaleReviewPr=$ppr
           else .staleReviewPending=false end)
@@ -904,8 +933,8 @@ while [ "$i" -lt "$COUNT" ]; do
     # A worker started, so the attempt must still be counted even when another process holds the per-ticket claim
     # lock after run.sh returns (or the locked write fails). Never rewrite state.json without the lock: journal the
     # attempt and post-start claim fields in a separate place, reconciled under the lock before the next start.
-    UPDATE_JSON=$(jq -nc --argjson cr "$SET_CR" --arg pt "$PENDING_TOKENS" --arg ph "$CR_START_HEAD" --arg ppr "$PR" --argjson sr "$SET_STALE" --arg sh "$CR_START_HEAD" '
-      {attemptsDelta:1, set:(
+    UPDATE_JSON=$(jq -nc --argjson cr "$SET_CR" --arg pt "$PENDING_TOKENS" --arg ph "$CR_START_HEAD" --arg ppr "$PR" --argjson sr "$SET_STALE" --arg sh "$CR_START_HEAD" --arg df "$(round_delta_field "$ROUND_KIND")" '
+      {($df):1, set:(
         (if $sr==1
           then {staleReviewPending:true,pendingStaleReviewHead:$sh,pendingStaleReviewPr:$ppr}
           else {staleReviewPending:false} end)
@@ -973,8 +1002,8 @@ while [ "$i" -lt "$COUNT" ]; do
     fi
   fi
   [ "$PREV_STAGE" = released ] && retry orca linear status set "$K" --to "$CLAIM_STATE" >/dev/null 2>&1
-  log "$K" fix "fix worker started for PR $PR: blocker $BLOCKER_DESC, round $ROUND of $MAXA"
-  echo "fix worker started for $K PR $PR: blocker $BLOCKER_DESC, round $ROUND of $MAXA"
+  log "$K" fix "fix worker started for PR $PR: blocker $BLOCKER_DESC, round $ROUND of $ROUND_MAX, $ROUND_WORD, limit $ROUND_LIMIT_KEY"
+  echo "fix worker started for $K PR $PR: blocker $BLOCKER_DESC, round $ROUND of $ROUND_MAX, $ROUND_WORD, limit $ROUND_LIMIT_KEY"
   STARTED="$STARTED $PR"
 done
 exit 0

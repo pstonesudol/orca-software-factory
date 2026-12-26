@@ -63,7 +63,7 @@ owner_ask_signal() { # FILE -> 0 when the claim had been left with the owner
     or (.ownerAskLabelPending == false)
     or ((.factoryReleaseReason // "") != "")' "$1" >/dev/null 2>&1
 }
-# fold_pending_updates DIR FILE: fold journaled post-start updates (attemptsDelta and set fields)
+# fold_pending_updates DIR FILE: fold journaled post-start updates (attemptsDelta, clashRoundsDelta and set fields)
 # from DIR/*.json into FILE, then remove the journal files. Caller holds the claim lock.
 fold_pending_updates() { # DIR FILE
   local dir=$1 file=$2
@@ -73,8 +73,9 @@ fold_pending_updates() { # DIR FILE
   if jq -s '
       .[0] as $s
       | (.[1:] | map(.attemptsDelta // 0) | add // 0) as $delta
+      | (.[1:] | map(.clashRoundsDelta // 0) | add // 0) as $clash_delta
       | (.[1:] | map(.set // {}) | add // {}) as $sets
-      | ($s | .attempts = ((.attempts // 0) + $delta)) + $sets
+      | ($s | .attempts = ((.attempts // 0) + $delta) | .clashRounds = ((.clashRounds // 0) + $clash_delta)) + $sets
     ' "$file" "${files[@]}" > "$file.tmp.$$" && mv "$file.tmp.$$" "$file"; then
     rm -f "${files[@]}"
     return 0
@@ -105,7 +106,7 @@ linear_issue_labels() { # JSON
 # an owner ask whose label delivery is not still pending, and caches the labels
 # in SF_HANDBACK_LABELS / SF_HANDBACK_LABELS_KEY for the caller. With DRY=1 it
 # only prints the WOULD line and changes nothing. Otherwise it clears the five
-# owner ask fields and resets attempts to 0 in one write.
+# owner ask fields and resets attempts and clashRounds to 0 in one write.
 handback_check() { # KEY FILE DRY
   local key=$1 file=$2 dry=${3:-0} out labels state
   if jq -e '.ownerAskLabelPending == true' "$file" >/dev/null 2>&1; then return 1; fi
@@ -136,8 +137,8 @@ handback_check() { # KEY FILE DRY
   if ! fold_pending_updates "$(dirname "$file")/pending-updates" "$file"; then
     return 1
   fi
-  if jq '.attempts=0
-      | del(.ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .factoryReleaseReason)
+  if jq '.attempts=0 | .clashRounds=0
+      | del(.ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .ownerAskLimitKey, .factoryReleaseReason)
     ' "$file" > "$file.tmp.$$"; then
     if mv "$file.tmp.$$" "$file"; then
       rm -rf "$(dirname "$file")/pending-updates"
@@ -152,6 +153,57 @@ policy() { jq -r "$1" "$POL"; }
 # Minutes to wait for the Code Reviewer bot: stageRouting.botReplyTimeoutMinutes when it is a whole
 # number from 3 to 30, otherwise 10 (missing, non-numeric or out of range).
 bot_reply_timeout() { policy '(.stageRouting.botReplyTimeoutMinutes // 10) as $t | if ($t|type)=="number" and $t==($t|floor) and $t>=3 and $t<=30 then $t else 10 end'; }
+# Real-problem fix round limit: limits.maxRemediationAttempts when it is a whole number of at least 1,
+# otherwise 3 (missing, non-numeric, fractional or below 1).
+max_remediation_attempts() { policy '(.limits.maxRemediationAttempts // 3) as $m | if ($m|type)=="number" and $m==($m|floor) and $m>=1 then $m else 3 end'; }
+# Base branch clash repair limit: limits.maxClashRounds when it is a whole number of at least 1,
+# otherwise 10 (missing, non-numeric, fractional or below 1).
+max_clash_rounds() { policy '(.limits.maxClashRounds // 10) as $m | if ($m|type)=="number" and $m==($m|floor) and $m>=1 then $m else 10 end'; }
+# round_counter_field KIND: claim field holding the count for a round kind (real or clash).
+round_counter_field() {
+  case "$1" in
+    clash) echo clashRounds;;
+    *) echo attempts;;
+  esac
+}
+# round_delta_field KIND: journal field for a round of this kind.
+round_delta_field() {
+  case "$1" in
+    clash) echo clashRoundsDelta;;
+    *) echo attemptsDelta;;
+  esac
+}
+# rounds_used FILE KIND: used rounds of that kind, reading a missing field as 0.
+rounds_used() {
+  local file=$1 kind=${2:-real} field value
+  field=$(round_counter_field "$kind")
+  value=$(jq -r --arg f "$field" '.[$f] // 0' "$file" 2>/dev/null) || value=0
+  case "$value" in ''|*[!0-9]*) value=0;; esac
+  printf '%s\n' "$value"
+}
+# round_budget_ok FILE KIND [EXTRA_USED]: 0 when a round of KIND may start, 1 when its own limit is
+# reached. A real round is gated only by limits.maxRemediationAttempts, a clash round only by
+# limits.maxClashRounds. Sets ROUND_LIMIT_KEY, ROUND_USED and ROUND_MAX for the caller.
+round_budget_ok() { # FILE KIND [EXTRA_USED]
+  local file=$1 kind=${2:-real} extra=${3:-0} used max key
+  [[ "$extra" =~ ^[0-9]+$ ]] || extra=0
+  used=$(rounds_used "$file" "$kind")
+  used=$((used + extra))
+  if [ "$kind" = clash ]; then
+    key=limits.maxClashRounds
+    max=$(max_clash_rounds)
+  else
+    key=limits.maxRemediationAttempts
+    max=$(max_remediation_attempts)
+  fi
+  # shellcheck disable=SC2034 # read by callers for the owner question, log line and dry run text
+  ROUND_LIMIT_KEY=$key
+  # shellcheck disable=SC2034 # read by callers for the owner question, log line and dry run text
+  ROUND_USED=$used
+  # shellcheck disable=SC2034 # read by callers for the owner question, log line and dry run text
+  ROUND_MAX=$max
+  [ "$used" -lt "$max" ]
+}
 # Read one worker through worker-show --json --full and fill the WORKER_* variables from both
 # the full shape (worker.state/stage, projection.stage.detail/activity, projection.resource.terminalState)
 # and the concise shape. Succeeds (0) only when worker-show returns JSON with .ok true; a failed,

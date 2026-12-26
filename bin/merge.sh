@@ -672,6 +672,15 @@ fi
 mq_status_merging "$K" "$PR"
 "$B/claimctl.sh" set-stage "$K" merging
 wait_ci || fail "CI not green before update: $WAIT_CI_MSG"
+# Record the head whose required checks were green just before any branch update, so recover.sh can later prove
+# that a failed check after an automatic base-only update came from another merge (base_clash_proof).
+if GREEN_JSON=$(cr_view "$R" "$PR" headSha 2>/dev/null); then
+  GREEN_HEAD=$(printf '%s' "$GREEN_JSON" | jq -r '.headSha // empty' 2>/dev/null) || GREEN_HEAD=""
+  if [ -n "$GREEN_HEAD" ]; then
+    "$B/claimctl.sh" set-field "$K" checksGreenHead "$GREEN_HEAD"
+    "$B/claimctl.sh" set-field "$K" checksGreenAt "$(date -u +%FT%TZ)"
+  fi
+fi
 MST=$(merge_state_pr "$R" "$PR")
 case "$MST" in
   conflict) fail "merge conflicts with $BASE_BRANCH, remediation needed" 4;;

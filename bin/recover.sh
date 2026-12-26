@@ -10,12 +10,15 @@
 #     unless a live merge or remediation still holds the pr-<N> lock (a recorded approval with a PR always
 #     defers to a held lock, matching head or not)
 #   attempts >= limits.maxRemediationAttempts : released with needs-human
-#   a handed-back owner ask (needs-human removed from the Linear ticket) : owner ask fields cleared, attempts reset to 0, resume as today
+#   base branch clash repair rounds >= limits.maxClashRounds : released with needs-human, naming that limit
+#   a handed-back owner ask (needs-human removed from the Linear ticket) : owner ask fields cleared, attempts and clashRounds reset to 0, resume as today
 # Reset = comment, issue back to $RESET_STATE, claim released (intake may claim it again and reuses the worktree).
 # The chat that relaunches a stage receives its worker_done mail and continues the pipeline per PLAYBOOK.md.
 . "$(dirname "$0")/lib.sh"
+. "$(dirname "$0")/diff-checks.sh" || exit 2
+. "$(dirname "$0")/approval-diff.sh" || exit 2
 DRY=0; [ "$1" = "--dry" ] && DRY=1
-MAXA=$(policy '.limits.maxRemediationAttempts // 3'); LIMIT=$(policy '.limits.stageTimeoutMinutes // 45')
+LIMIT=$(policy '.limits.stageTimeoutMinutes // 45')
 # shellcheck disable=SC2034 # read by ci_wait_info in lib.sh
 CI_WAIT_MAX=$(policy '.limits.ciWaitMaxMinutes // 60')
 role_of() { stage_role "$1"; }
@@ -275,7 +278,29 @@ for K in $("$SF/bin/claimctl.sh" active); do
     if [ "$DRY" = 1 ]; then unlock_claim; continue; fi
     A=$(jq -r '.attempts // 0' "$F")
   fi
-  if [ "$MERGED_EXCEPTION" = 0 ] && [ "$A" -ge "$MAXA" ]; then
+  # Only the merge stage rerun for an open pull request can be a base branch clash round, and only when
+  # base_clash_proof proves the failed check came from a base-only update. Everything else is a real round.
+  ROUND_KIND=real
+  if [ "$MERGED_EXCEPTION" = 0 ]; then
+    case "$MSTAGE" in
+      ci-wait|pr-maintenance|merge-queue|merging)
+        if [ -n "$MPR" ] && [ -n "$MPRJ" ] && [ "$(printf '%s\n' "$MPRJ" | jq -r '.state // empty' 2>/dev/null)" = open ] && base_clash_proof "$K" "$MPR"; then
+          ROUND_KIND=clash
+        fi;;
+    esac
+  fi
+  if [ "$MERGED_EXCEPTION" = 0 ] && ! round_budget_ok "$F" "$ROUND_KIND"; then
+    if [ "$ROUND_KIND" = clash ]; then
+      if [ $DRY = 1 ]; then
+        echo "WOULD release $K with needs-human: $ROUND_USED of $ROUND_MAX base branch repair rounds used ($ROUND_LIMIT_KEY)"
+        unlock_claim
+      else
+        reset_claim "$K" "no live worker after $ROUND_USED of $ROUND_MAX base branch repair rounds used ($ROUND_LIMIT_KEY)" needs-human
+        unlock_claim
+        echo "released $K (needs-human)"
+      fi
+      continue
+    fi
     if [ $DRY = 1 ]; then echo "WOULD release $K with needs-human: $A recovery attempts used"; unlock_claim; else reset_claim "$K" "no live worker after $A recovery attempts" needs-human; unlock_claim; echo "released $K (needs-human)"; fi; continue; fi
   case $MSTAGE in
    claimed|triage|architect|spec|dev|qa)
@@ -311,7 +336,8 @@ for K in $("$SF/bin/claimctl.sh" active); do
        fi
      elif [ "$PS" = "open" ]; then
        if [ $DRY = 1 ]; then echo "WOULD rerun merge queue for $K PR $PR"; else
-         jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+         ROUND_FIELD=$(round_counter_field "$ROUND_KIND")
+         jq --arg f "$ROUND_FIELD" '.[$f]=((.[$f]//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
          unlock_claim
          nohup "$SF/bin/merge.sh" "$K" "$PR" "$PT (#$PR)" > "$SF/logs/merge-$K.log" 2>&1 &
          log "$K" recover "merge queue restarted for PR $PR (log logs/merge-$K.log)"; echo "restarted merge for $K PR $PR"; fi
