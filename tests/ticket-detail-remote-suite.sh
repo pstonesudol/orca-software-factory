@@ -453,6 +453,7 @@ run_remote "$FX" ENG-12
 ok "skipped and neutral non-required checks exit 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
 okj "skipped and neutral non-required checks leave ready true with checksSummary passing" '.remote.approval == {ready: true, reason: null, stage: "awaiting-approval", headMatches: true} and .remote.checksSummary == "passing"' "$T/log/out"
 okj "the displayed checks still list the skipped and neutral runs as other" '([.remote.checks[] | select(.name == "macOS report" and .state == "other")] | length) == 1 and ([.remote.checks[] | select(.name == "neutral report" and .state == "other")] | length) == 1' "$T/log/out"
+# shellcheck disable=SC2034 # referenced by the ok assertion below
 SKIPPED_CHECKS=$(normalized_checks)
 ok "lib.sh checks_ok agrees the skipped and neutral case is green" "[ \"\$(lib_checks_green \"\$SKIPPED_CHECKS\")\" = green ]"
 
@@ -479,6 +480,7 @@ put_ready_claim ENG-12 '{}'
 run_remote "$FX" ENG-12
 ok "superseded cancelled run exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
 okj "a cancelled run superseded by a newer success of the same name is ready and passing" '.remote.checksSummary == "passing" and .remote.approval.ready == true and .remote.approval.reason == null' "$T/log/out"
+# shellcheck disable=SC2034 # referenced by the ok assertion below
 SUPERSEDED_CHECKS=$(normalized_checks)
 ok "lib.sh checks_ok agrees the superseded cancelled case is green" "[ \"\$(lib_checks_green \"\$SUPERSEDED_CHECKS\")\" = green ]"
 
@@ -494,6 +496,7 @@ gh_pr_patch '.["acme/alpha#11"].statusCheckRollup = [
 put_ready_claim ENG-12 '{}'
 run_remote "$FX" ENG-12
 okj "a newer failure after an older pass gives failing and not ready" '.remote.checksSummary == "failing" and .remote.approval.ready == false and .remote.approval.reason == "checks are failing"' "$T/log/out"
+# shellcheck disable=SC2034 # referenced by the ok assertion below
 NEWER_FAIL_CHECKS=$(normalized_checks)
 ok "lib.sh checks_ok agrees the newer failure case is not green" "[ \"\$(lib_checks_green \"\$NEWER_FAIL_CHECKS\")\" = notgreen ]"
 
@@ -505,6 +508,7 @@ gh_pr_patch '.["acme/alpha#11"].statusCheckRollup = [
 put_ready_claim ENG-12 '{}'
 run_remote "$FX" ENG-12
 okj "too few required checks reported gives pending and checks have not finished" '.remote.checksSummary == "pending" and .remote.approval.ready == false and .remote.approval.reason == "checks have not finished"' "$T/log/out"
+# shellcheck disable=SC2034 # referenced by the ok assertion below
 SHORT_CHECKS=$(normalized_checks)
 ok "lib.sh checks_ok agrees the shortfall is not green" "[ \"\$(lib_checks_green \"\$SHORT_CHECKS\")\" = notgreen ]"
 
