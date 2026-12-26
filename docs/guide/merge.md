@@ -111,3 +111,22 @@ Two rules for the owner's part:
   This covers claim state only: never the policy, the scripts, approval labels or merges, and never approval-related fields (stage `awaiting-approval`, any recorded approved head or patch-id/fingerprint, or the review record such as `reviewApproved`, `botVerdict`, `botHead`), which still go through the scripts (`review-stage.sh`, which sets `reviewApproved`, `botVerdict` and `botHead`, and `approvals.sh`/`merge.sh`/`watchdog.sh`, which handle the awaiting-approval stage).
 - The lead asks the owner for an action only when work is blocked on the owner's decision.
   Offers and ideas go in the normal report, not as action items.
+
+## Batch merges (`merge.batch`)
+
+Batch merging lets the factory take two or more approved, ready pull requests of one repository, build one temporary branch from the base branch, run the required checks once on that branch, and then squash merge each pull request separately so every ticket keeps its own commit on main.
+It is off by default with `"batch": {"enabled": false, "maxSize": 5}` under `merge`, and a repository's `repositories.<project>.batch` object replaces the whole global object when present.
+The optional `checksRe` and `requiredCheckCount` keys inside a batch object override the repository's own values for the batch run only, for repositories whose required checks include contexts that only a pull request can report.
+Batching is GitHub only and GitLab logs one line and never batches.
+Every pull request still needs its own review, passing checks, no unresolved review threads, no changes-requested review, no blocking label, recorded review approval, the owner's approval signal and matching approval diff fingerprints before it enters a batch.
+A batch starts only while the base branch is reported as `loose` by `cr_base_strict`.
+While the base branch still requires branches to be up to date, batching stays off with the log line `batching off: <base> still requires branches to be up to date`, and when the rule cannot be read it logs `batching off: <base> could not be read`; either way single merges work as they do today and nothing in this feature changes the branch rule.
+The repository needs CI to run on pushes to `factory/batch/**`, because `bin/merge-batch.sh` builds on the unwatched `factory/batch-build/<slug>-<epoch>` prefix and then creates the watched `factory/batch/<slug>-<epoch>` branch at the finished build tip so exactly one run starts on the complete batch.
+Approved pull requests are ordered oldest approval first by the `merge-approved` label event time, falling back to the claim's `awaitingSince`, and capped at `maxSize`.
+A pull request that conflicts while the temporary branch is built is left out, released and merged by the normal single path later while the rest of the batch continues.
+When the batch checks fail or a later check of main or any batched pull request shows a change, the batch merges nothing, deletes both temporary branches, releases its locks and starts today's single path for the candidates, so a bad pull request stops alone.
+Each pull request is then squash merged pinned to its verified head; if a merge is refused on an unchanged head the batch stops there, the already merged tickets are finished, and the rest fall back to the single path.
+After every pull request in the batch merged, the factory compares the tree of the new base tip with the tree of the tested batch branch, finishes the merged tickets either way, and on a difference logs NEEDS HUMAN, comments once per ticket in Linear and exits 2.
+The temporary branches are deleted in every case, and `bin/cleanup.sh` removes leftover `factory/batch/*` and `factory/batch-build/*` branches when the merge queue lock for the repository is free.
+After the owner switches the up to date rule off, a merge by hand is no longer forced to retest, while single merges by the factory still require an up to date, tested branch and still update and retest before merging.
+GitHub's own merge queue is not available on a repository owned by a personal account, and the factory does not switch it on; it would replace this feature if the repository ever moved to an organization, at the cost of `merge_group` support, one merge method and the factory's own approval gates.
