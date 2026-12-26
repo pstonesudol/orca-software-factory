@@ -269,7 +269,7 @@ The check rule covers only the checks whose name matches the repository `checksR
 
 A failed evaluation of the required check set is never read as `none`. When `checksRe` is non-empty but is not a valid regular expression, matching it fails the same way a missing configuration does: `checksSummary` is `null` and `ready` is `false` with reason `the repository check configuration is missing or invalid`, even though `checks` still lists what `cr_checks` actually read. When `bin/checks.sh` itself, the file defining `checks_by_name` and `checks_ok`, could not be loaded, the required check set cannot be judged at all, so `checksSummary` is `null` and `ready` is `null` with reason `the forge read could not be completed`, and the `forge` source row is marked `failed`.
 
-`ready` also checks the two read-only forge signals available through the forge layer. A standing merge conflict (`cr_view` `mergeable` `conflict`, from GitHub `mergeStateStatus` or GitLab `detailed_merge_status`) gives `ready` false with reason `the pull request has merge conflicts`, and a standing `CHANGES_REQUESTED` review by any reviewer other than the signed-in factory account gives `ready` false with reason `changes were requested on the pull request`; both follow `bin/merge.sh`. An unreadable merge state (`mergeable` `unknown`, for example while GitHub is still computing it) gives `ready` null with reason `the pull request merge state is unknown`, never ready. An unreadable review list, or an unreadable signed-in account when a `CHANGES_REQUESTED` review exists, gives `ready` null with reason `the forge read could not be completed` and marks the `forge` source failed, never ready.
+`ready` also checks the two read-only forge signals available through the forge layer. A standing merge conflict (`cr_view` `mergeable` `conflict`, from GitHub `mergeStateStatus` or GitLab `detailed_merge_status`) gives `ready` false with reason `the pull request has merge conflicts`, and a standing `CHANGES_REQUESTED` review by any reviewer other than the signed-in factory account gives `ready` false with reason `changes were requested on the pull request`; both follow `bin/merge.sh`. An unreadable merge state (`mergeable` `unknown`, for example while GitHub is still computing it) gives `ready` null with reason `the pull request merge state is unknown`, never ready, but only once the pull request state itself is confirmed `open`: GitHub reports `mergeable` `UNKNOWN` for a merged or closed pull request too, so this check runs after the claim stage, the recorded review, the approval baseline and the pull request state checks below, never before them. An unreadable review list, or an unreadable signed-in account when a `CHANGES_REQUESTED` review exists, gives `ready` null with reason `the forge read could not be completed` and marks the `forge` source failed, never ready.
 
 `ready` does not check the ticket labels `needs-human` and `security`. This command makes no Linear call, so those labels cannot be read here; `bin/merge.sh` does check them and refuses to merge a ticket that carries either label.
 
@@ -277,14 +277,14 @@ A failed evaluation of the required check set is never read as `none`. When `che
 
 | Field | Type | Meaning | Null meaning |
 | -- | -- | -- | -- |
-| `ready` | boolean or null | Whether the ticket is ready for the owner to approve | Any forge read failed or was unreadable, a needed `cr_whoami` read failed, `bin/checks.sh` could not be loaded, or the merge state is `unknown`; no pull request is `false` with reason `no pull request on the claim` |
-| `reason` | string or null | First matching fixed reason when `ready` is false; `the forge read could not be completed` when `ready` is null because a read failed or the check helper could not be loaded, or `the pull request merge state is unknown` when `ready` is null; `null` when ready | `ready` is true |
+| `ready` | boolean or null | Whether the ticket is ready for the owner to approve | Any forge read failed or was unreadable, a needed `cr_whoami` read failed, `bin/checks.sh` could not be loaded, or (for an otherwise open pull request) the merge state is `unknown`; no pull request is `false` with reason `no pull request on the claim` |
+| `reason` | string or null | First matching fixed reason when `ready` is false; `the forge read could not be completed` when `ready` is null because a read failed or the check helper could not be loaded, or `the pull request merge state is unknown` when `ready` is null because an open pull request's merge state could not be read; `null` when ready | `ready` is true |
 | `stage` | string or null | Claim stage used by the readiness rule | Stage missing or invalid |
 | `headMatches` | boolean or null | Whether claim `awaitingHead` equals the live head | Missing head or baseline, or no pull request |
 
 `ready` is `true` only when all of these hold: claim `stage` is `awaiting-approval` and `reviewApproved` is `true`; `awaitingDiffSha` is a non-empty string and `awaitingHead` equals the change request `headSha`; the change request state is `open`; the change request has no merge conflict; no other reviewer has a standing `CHANGES_REQUESTED` review; the repository check configuration is valid; `checksSummary` is `passing`; `unresolvedThreads` is `0`; and the approval label is not already on the change request.
 
-When any forge read failed or a needed value is unreadable, `ready` is `null` with reason `the forge read could not be completed`; an `unknown` merge state gives `ready` null with reason `the pull request merge state is unknown`. A claim with no valid pull request number gives `ready` false with reason `no pull request on the claim`. Otherwise `ready` is `false` with the first matching reason in this order:
+When any forge read failed or a needed value is unreadable, `ready` is `null` with reason `the forge read could not be completed`. A claim with no valid pull request number gives `ready` false with reason `no pull request on the claim`. Otherwise `ready` is `false` with the first matching reason in this order, checked before the merge state is read at all:
 
 1. `no pull request on the claim`
 2. `the claim is not waiting for approval`
@@ -293,6 +293,9 @@ When any forge read failed or a needed value is unreadable, `ready` is `null` wi
 5. `the pull request is merged`
 6. `the pull request is closed`
 7. `the pull request is a draft`
+
+Only once the pull request state is confirmed `open` does an unreadable merge state (`mergeable` `unknown`, for example while GitHub is still computing it, or while GitHub still reports it on a pull request this command has by then already classified as merged or closed above) give `ready` `null` with reason `the pull request merge state is unknown`, never ready. Otherwise `ready` is `false` with the remaining reasons, still in order:
+
 8. `the head moved after the approval baseline`
 9. `the pull request has merge conflicts`
 10. `changes were requested on the pull request`

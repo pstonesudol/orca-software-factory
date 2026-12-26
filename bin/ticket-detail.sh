@@ -1071,8 +1071,6 @@ def text_field: text_cut(2000);
         {ready: false, reason: "no pull request on the claim", stage: $stage, headMatches: $head_matches}
       elif ($rvw == null or $rch == null or $rth == null or $reviews_unknown) then
         {ready: null, reason: "the forge read could not be completed", stage: $stage, headMatches: $head_matches}
-      elif $merge_unknown then
-        {ready: null, reason: "the pull request merge state is unknown", stage: $stage, headMatches: $head_matches}
       elif $stage != "awaiting-approval" then
         {ready: false, reason: "the claim is not waiting for approval", stage: $stage, headMatches: $head_matches}
       elif ($review_approved | not) then
@@ -1087,6 +1085,10 @@ def text_field: text_cut(2000);
         {ready: false, reason: "the pull request is a draft", stage: $stage, headMatches: $head_matches}
       elif $pr_state != "open" then
         {ready: false, reason: "the pull request is closed", stage: $stage, headMatches: $head_matches}
+      elif $merge_unknown then
+        # GitHub reports mergeable UNKNOWN for a merged or closed pull request too, so this is reached only
+        # once the pull request state is confirmed open, after the stage, review, baseline and state checks.
+        {ready: null, reason: "the pull request merge state is unknown", stage: $stage, headMatches: $head_matches}
       elif (($head_matches == true) | not) then
         {ready: false, reason: "the head moved after the approval baseline", stage: $stage, headMatches: $head_matches}
       elif $pr_mergeable == "conflict" then

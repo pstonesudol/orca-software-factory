@@ -446,11 +446,14 @@ okj "moved head gives the head moved reason and headMatches false" '.remote.appr
 gh_ready_fixture; gh_pr_patch '.["acme/alpha#11"].isDraft = true'; put_ready_claim ENG-7 '{}'; run_remote "$FX" ENG-7
 okj "draft gives state draft and the draft reason" '.remote.pullRequest.state == "draft" and .remote.approval.ready == false and .remote.approval.reason == "the pull request is a draft"' "$T/log/out"
 
-gh_ready_fixture; gh_pr_patch '.["acme/alpha#11"].state = "CLOSED"'; put_ready_claim ENG-7 '{}'; run_remote "$FX" ENG-7
-okj "closed gives the closed reason" '.remote.pullRequest.state == "closed" and .remote.approval.ready == false and .remote.approval.reason == "the pull request is closed"' "$T/log/out"
+gh_ready_fixture; gh_pr_patch '.["acme/alpha#11"].state = "CLOSED" | .["acme/alpha#11"].mergeable = "UNKNOWN"'; put_ready_claim ENG-7 '{}'; run_remote "$FX" ENG-7
+okj "a closed pull request with mergeable UNKNOWN (what GitHub really returns) still gives the closed reason, never the unknown merge state" '.remote.pullRequest.state == "closed" and .remote.approval.ready == false and .remote.approval.reason == "the pull request is closed"' "$T/log/out"
 
-gh_ready_fixture; gh_pr_patch '.["acme/alpha#11"].state = "MERGED"'; put_ready_claim ENG-7 '{}'; run_remote "$FX" ENG-7
-okj "merged gives the merged reason" '.remote.pullRequest.state == "merged" and .remote.approval.ready == false and .remote.approval.reason == "the pull request is merged"' "$T/log/out"
+gh_ready_fixture; gh_pr_patch '.["acme/alpha#11"].state = "MERGED" | .["acme/alpha#11"].mergeable = "UNKNOWN"'; put_ready_claim ENG-7 '{}'; run_remote "$FX" ENG-7
+okj "a merged pull request with mergeable UNKNOWN (what GitHub really returns) still gives the merged reason, never the unknown merge state" '.remote.pullRequest.state == "merged" and .remote.approval.ready == false and .remote.approval.reason == "the pull request is merged"' "$T/log/out"
+
+gh_ready_fixture; gh_pr_patch '.["acme/alpha#11"].state = "MERGED" | .["acme/alpha#11"].mergeable = "UNKNOWN"'; put_ready_claim ENG-7 '{"stage":"dev"}'; run_remote "$FX" ENG-7
+okj "a claim in another stage with a merged, mergeable-UNKNOWN pull request still gets the stage reason, never null" '.remote.approval.ready == false and .remote.approval.reason == "the claim is not waiting for approval"' "$T/log/out"
 
 gh_ready_fixture; gh_pr_patch '.["acme/alpha#11"].statusCheckRollup = [{"name":"build","conclusion":"FAILURE","status":"COMPLETED","startedAt":"2026-12-21T09:30:00Z"}]'; put_ready_claim ENG-7 '{}'; run_remote "$FX" ENG-7
 okj "failing checks give checks are failing" '.remote.checksSummary == "failing" and .remote.approval.ready == false and .remote.approval.reason == "checks are failing"' "$T/log/out"
