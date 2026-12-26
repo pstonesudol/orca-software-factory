@@ -625,4 +625,26 @@ F233="$SFT/state/claims/test-app/ENG-233/state.json"
 rc=0; WORKER_OUTCOME_UNKNOWN_RECEIPT_MODELS="claude/claude-sonnet-5-6" "$SFT/bin/run.sh" ENG-233 review claude/claude-sonnet-5-6 > "$T/run233.out" 2>&1 || rc=$?
 ok "DEV-241 unknown start with dispatch: exits 7, records the dispatch and clears the earlier approval" "[ $rc = 7 ] && jq -e '.stage==\"review\" and .reviewApproved==false and .dispatchId==\"disp-unknown-1\"' '$F233' >/dev/null"
 
+# 12. DEV-669: starting a stage worker records the model that actually started on the claim.
+new_claim ENG-240
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-240 dev stub/a > "$T/run240.out" 2>&1 || rc=$?
+ok "stage model: a dev start exits 0 and records devModel with the started model" "[ $rc = 0 ] && jq -e '.devModel==\"stub/a\"' '$SFT/state/claims/test-app/ENG-240/state.json' >/dev/null"
+new_claim ENG-241
+rc=0; "$SFT/bin/run.sh" ENG-241 qa stub/a > "$T/run241.out" 2>&1 || rc=$?
+ok "stage model: a qa start exits 0 and records qaModel with the started model" "[ $rc = 0 ] && jq -e '.qaModel==\"stub/a\"' '$SFT/state/claims/test-app/ENG-241/state.json' >/dev/null"
+new_claim ENG-242
+rc=0; "$SFT/bin/run.sh" ENG-242 architect stub/a > "$T/run242.out" 2>&1 || rc=$?
+ok "stage model: an architect start exits 0 and records architectModel with the started model" "[ $rc = 0 ] && jq -e '.architectModel==\"stub/a\"' '$SFT/state/claims/test-app/ENG-242/state.json' >/dev/null"
+new_claim ENG-243
+rc=0; WORKER_FAIL_MODELS="stub/a" "$SFT/bin/run.sh" ENG-243 dev stub/a > "$T/run243.out" 2>&1 || rc=$?
+ok "stage model: a dev fallback records the second model that started, not the failed first one" "[ $rc = 0 ] && jq -e '.devModel==\"stub/b\"' '$SFT/state/claims/test-app/ENG-243/state.json' >/dev/null"
+new_claim ENG-244
+rc=0; WORKER_FAIL_MODELS="stub/a stub/b" "$SFT/bin/run.sh" ENG-244 dev stub/a > "$T/run244.out" 2>&1 || rc=$?
+ok "stage model: a failed dev start records no stage model field" "[ $rc = 1 ] && jq -e 'has(\"devModel\")|not' '$SFT/state/claims/test-app/ENG-244/state.json' >/dev/null"
+new_claim ENG-245
+rc=0; WORKER_UNKNOWN_MODELS="stub/a" "$SFT/bin/run.sh" ENG-245 dev stub/a > "$T/run245.out" 2>&1 || rc=$?
+ok "stage model: an unknown dev start records no stage model field" "[ $rc = 7 ] && jq -e 'has(\"devModel\")|not' '$SFT/state/claims/test-app/ENG-245/state.json' >/dev/null"
+ok "stage model: a review start records no devModel (that route keeps botModel)" "jq -e 'has(\"devModel\")|not' '$F230' >/dev/null"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

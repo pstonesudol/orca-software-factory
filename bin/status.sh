@@ -191,6 +191,8 @@ case "$ORCA_TIMEOUT" in ''|*[!0-9]*) ORCA_TIMEOUT=8;; esac
 [ "$ORCA_TIMEOUT" -gt 0 ] 2>/dev/null || ORCA_TIMEOUT=8
 MAX_WORKER_LOOKUPS="${FACTORY_STATUS_MAX_WORKER_LOOKUPS:-40}"
 case "$MAX_WORKER_LOOKUPS" in ''|*[!0-9]*) MAX_WORKER_LOOKUPS=40;; esac
+HANDOVER_GRACE_SECONDS=120
+HANDOVER_CLOCK_SLACK_SECONDS=10
 REMOTE_TIMEOUT="${FACTORY_STATUS_REMOTE_TIMEOUT:-25}"
 case "$REMOTE_TIMEOUT" in ''|*[!0-9]*) REMOTE_TIMEOUT=25;; esac
 [ "$REMOTE_TIMEOUT" -gt 0 ] 2>/dev/null || REMOTE_TIMEOUT=25
@@ -302,7 +304,7 @@ while IFS=$'\t' read -r key dispatch ideaflag; do
   if [ -n "$ORCA_TMP" ] && [ "$dispatch" != "~" ] && [ "$worker_lookups" -lt "$MAX_WORKER_LOOKUPS" ]; then
     worker_lookups=$((worker_lookups + 1))
     wfile="$ORCA_TMP/job_w${worker_lookups}.out"
-    orca orchestration worker-show --dispatch "$dispatch" --json > "$wfile" 2>/dev/null &
+    orca orchestration worker-show --dispatch "$dispatch" --json --full > "$wfile" 2>/dev/null &
     JOB_PIDS+=("$!")
     JOB_KIND+=("worker")
     JOB_KEY+=("$key")
@@ -349,6 +351,7 @@ for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do
       ;;
     worker)
       live=null
+      completed_at=""
       wfailed=0
       if [ "${JOB_STATUS[i]}" = "124" ]; then
         wfailed=1
@@ -356,23 +359,44 @@ for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do
         val=$(jq -r '
           def state_settled: type == "string" and (. == "succeeded" or . == "failed" or . == "stopped" or . == "abandoned");
           def stage_settled: type == "string" and (. == "settled" or . == "process_stopped" or . == "released");
-          if type != "object" then "bad"
-          elif .ok == true then
-            (if ((.result? | type) == "object")
-                and (((.result.state // null) | state_settled) or ((.result.stage // null) | stage_settled))
-             then "false" else "true" end)
-          elif .ok == false and (.error | type) == "object" and .error.code == "dispatch_not_found" then "false"
-          else "bad" end
+          def norm_completed:
+            if type != "string" then null
+            else
+              (gsub(" "; "T") | sub("\\.[0-9]+"; "")) as $t0
+              | (if ($t0 | endswith("Z")) then $t0 else ($t0 + "Z") end) as $t
+              | if ($t | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) then $t else null end
+            end;
+          def obj: if type == "object" then . else {} end;
+          if type != "object" then {live: "bad", completedAt: null}
+          else
+            (.result | obj) as $res
+            | ($res.worker | obj) as $worker
+            | ($res.projection | obj) as $projection
+            | ($worker.state // $res.state // null) as $state
+            | ($worker.stage // $res.stage // null) as $stage
+            | (($projection.stage | obj).detail // $res.stage // null) as $detail
+            | if .ok == true then
+                {live: (if (($state | state_settled) or ($stage | stage_settled) or ($detail | stage_settled)) then "false" else "true" end),
+                 completedAt: ((($res.dispatch | obj).completedAt // null) | norm_completed)}
+              elif .ok == false and (.error | type) == "object" and .error.code == "dispatch_not_found" then
+                {live: "false", completedAt: null}
+              else {live: "bad", completedAt: null} end
+          end
+          | [(.live // "bad"), (.completedAt // "")] | @tsv
         ' "${JOB_FILE[i]}" 2>/dev/null) || val="bad"
+        lval=${val%%$'\t'*}
         case "$val" in
-          true|false) live=$val;;
+          *$'\t'*) completed_at=${val#*$'\t'};;
+        esac
+        case "$lval" in
+          true|false) live=$lval;;
           *) wfailed=1;;
         esac
       else
         wfailed=1
       fi
-      if [ "$wfailed" = 1 ]; then orca_failed=1; fi
-      worker_ndjson="${worker_ndjson}$(jq -nc --arg key "${JOB_KEY[i]}" --argjson live "$live" '{key: $key, live: $live}')"$'\n'
+      if [ "$wfailed" = 1 ]; then orca_failed=1; completed_at=""; fi
+      worker_ndjson="${worker_ndjson}$(jq -nc --arg key "${JOB_KEY[i]}" --argjson live "$live" --arg completed "$completed_at" '{key: $key, live: $live, completedAt: (if $completed == "" then null else $completed end)}')"$'\n'
       ;;
   esac
 done
@@ -802,6 +826,8 @@ sweeps_available_json=false
 jq -n \
   --arg now "$NOW" \
   --argjson now_epoch "$NOW_EPOCH" \
+  --argjson handover_grace "$HANDOVER_GRACE_SECONDS" \
+  --argjson handover_slack "$HANDOVER_CLOCK_SLACK_SECONDS" \
   --argjson policy "$policy_json" \
   --argjson intake_pause "$intake_pause_json" \
   --arg template_commit "$template_commit" \
@@ -969,6 +995,7 @@ def claim_out:
 | ($needs_in | reduce .[] as $r ({}; .[$r.issue] = $r)) as $nmap
 | ($forge_in | reduce .[] as $r ({}; .[$r.key] = $r)) as $pmap
 | ($workers_in | reduce .[] as $w ({}; .[$w.key] = $w.live)) as $live_by_key
+| ($workers_in | reduce .[] as $w ({}; .[$w.key] = $w.completedAt)) as $completed_by_key
 | (reduce $claims_in[] as $rec ({seen: {}, list: []};
     if .seen[$rec.key] then .
     else .seen[$rec.key] = true | .list += [$rec]
@@ -1031,6 +1058,20 @@ def claim_out:
     | ($stage == "claimed" or $stage == "ci-wait" or $stage == "pr-maintenance" or
        $stage == "merge-queue" or $stage == "merging" or
        ($stage == "review" and $route == "bot" and $has_bot_reply)) as $nonworker_working
+    | (def handover_time:
+         if . == null then null
+         elif . > $now_epoch + $handover_slack then null
+         elif . > $now_epoch then $now_epoch
+         else . end;
+       [ ($stage_started | epoch_of),
+         ($completed_by_key[$key] | epoch_of),
+         ($s.reviewRouteAt | epoch_of) ]
+       | map(select(. != null))
+       | map(handover_time)
+       | map(select(. != null))
+      ) as $change_times
+    | (if ($change_times | length) > 0 then ($change_times | max) else null end) as $last_change
+    | ($last_change != null and ($now_epoch - $last_change) <= $handover_grace) as $handing_over
     | (if $stage == "done" then {status: "done", reason: "stage is done"}
        elif $stage == "released" then
          (if ($linear_failed | not) and $lin != null and $lin.found == true and ($lin.open != null) then
@@ -1046,6 +1087,8 @@ def claim_out:
          then {status: "waiting-reviews", reason: "bot review requested, no reply yet"}
        elif ($stage == "merge-queue" or $stage == "merging") and ($past | not)
          then {status: "merging", reason: (if $stage == "merge-queue" then "stage is merge-queue" else "stage is merging" end)}
+       elif $worker_stage and $live == false and $dl.kind != "ci" and ($past | not) and $handing_over
+         then {status: "working", reason: "handing over to the next worker"}
        elif $worker_stage and $live == false and $dl.kind != "ci"
          then {status: "stuck", reason: "worker stage with no live worker"}
        elif $past then {status: "stuck", reason: "past the time limit"}

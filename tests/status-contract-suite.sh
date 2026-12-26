@@ -321,7 +321,7 @@ for f in "${files[@]}"; do
         elif \$s == \"merging\" then (\$r == \"stage is merge-queue\" or \$r == \"stage is merging\")
         elif \$s == \"stuck\" then (\$r == \"worker stage with no live worker\" or \$r == \"past the time limit\")
         elif \$s == \"at-risk\" then (\$r == \"past 70 percent of the stage time limit\" or \$r == \"past 70 percent of the CI wait limit\")
-        elif \$s == \"working\" then (\$r == \"worker live\" or \$r == \"active claim, no earlier rule matched\")
+        elif \$s == \"working\" then (\$r == \"worker live\" or \$r == \"active claim, no earlier rule matched\" or \$r == \"handing over to the next worker\")
         else true end
       )
     ' '$f' >/dev/null"
