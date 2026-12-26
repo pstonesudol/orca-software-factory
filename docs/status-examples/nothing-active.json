@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "generatedAt": "2026-12-21T10:00:00Z",
-  "features": ["ticket-detail"],
+  "features": ["ticket-detail", "merge-line"],
   "factory": {
     "enabled": true,
     "intakePause": {
@@ -40,6 +40,7 @@
   ],
   "claims": [],
   "ownerQueue": [],
+  "mergeLine": [],
   "sweeps": [
     {
       "name": "intake-sweep",

@@ -19,6 +19,10 @@ case "$*" in
   *"--json labels "*) echo '{"labels":[]}'; exit 0;;
   *"--json number,title,"*) echo '{"headBranch":"factory/ENG-1","headSha":"abc123","title":"Test","body":"Body","state":"merged","baseBranch":"main","mergedAt":"2026-01-01T00:00:00Z","files":[]}'; exit 0;;
   *"--json statusCheckRollup"*) echo '[{"name":"build","state":"pass"},{"name":"test","state":"pass"}]'; exit 0;;
+  "pr list "*)
+    if [ "${STUB_CR_LIST_FAIL:-0}" = 1 ]; then echo "simulated gh pr list failure" >&2; exit 1; fi
+    echo "${STUB_CR_LIST:-[]}"
+    exit 0;;
   "pr diff"*) echo "diff --git a b"; exit 0;;
   "api repos/"*"/comments"*)
     echo '{"id":1,"author":"owner","authorIsBot":false,"body":"<!-- factory-review:v1 head=abc123 verdict=APPROVED -->","createdAt":"2026-01-01T00:00:00Z"}'
@@ -59,7 +63,16 @@ case "$1 $2" in
   "worktree rm")
     shift 2
     [ "${STUB_RM_FAIL:-0}" = 1 ] && exit 1
-    while [ $# -gt 0 ]; do case "$1" in --worktree) rm -rf "${2#path:}";; esac; shift; done;;
+    _p=""
+    while [ $# -gt 0 ]; do case "$1" in --worktree) _p=${2#path:};; esac; shift; done
+    if [ -n "$_p" ]; then
+      _common=$(git -C "$_p" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || _common=""
+      if [ -n "$_common" ]; then
+        git -C "${_common%/.git}" worktree remove --force "$_p" >/dev/null 2>&1 || rm -rf "$_p"
+      else
+        rm -rf "$_p"
+      fi
+    fi;;
   "orchestration worker-start") echo '{"result":{"dispatchId":"stub-dispatch-1"}}';;
   "orchestration worker-read")
     if [ "${SCORE_BLOCK:-0}" = 1 ]; then
@@ -70,6 +83,7 @@ case "$1 $2" in
   "orchestration worker-show")
     case "$*" in
       *--full*)
+        if [ "${STUB_WORKER_SHOW_FAIL:-0}" = 1 ]; then exit 1; fi
         d=""; shift 2
         while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
         if [ "${STUB_WORKER_WORKING:-0}" = 1 ]; then
@@ -263,10 +277,13 @@ ok "SIGKILL to the real scorer logs exactly one FAILED record and releases the l
 
 echo "--- finish backs up uncommitted worktree files before removing the worktree"
 set_policy '.scoring.enabled=false'
+git -C "$T/co" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+git init -q --bare "$T/origin.git"; git -C "$T/co" remote add origin "$T/origin.git"
+STUB_PR_HEAD=$(git -C "$T/co" rev-parse main); export STUB_PR_HEAD
 WT="$HOME/orca/workspaces/test-app/eng-1-wt"
 rm -rf "$WT" "$SF"/backups/workspace-*
-mkdir -p "$WT"
-git init -q -b main "$WT"
+git -C "$T/co" worktree prune >/dev/null 2>&1
+git -C "$T/co" worktree add -q --detach "$WT" main
 printf 'precious work\n' > "$WT/uncommitted.txt"
 run_finish; rc=$?
 BK=$(find "$SF/backups" -mindepth 1 -maxdepth 1 -type d -name 'workspace-*' 2>/dev/null | sort | tail -1)
@@ -276,8 +293,8 @@ ok "finish removes the worktree after the backup" "[ ! -e '$WT' ] && grep -q '^o
 echo "--- finish keeps the worktree when the backup fails"
 set_policy '.scoring.enabled=false'
 WT2="$HOME/orca/workspaces/test-app/eng-1-wt2"
-rm -rf "$WT2"; mkdir -p "$WT2"
-git init -q -b main "$WT2"
+rm -rf "$WT2"
+git -C "$T/co" worktree add -q --detach "$WT2" main
 printf 'must survive\n' > "$WT2/uncommitted2.txt"
 cp "$SF/bin/backup-worktree.sh" "$T/real-backup-worktree.sh"
 cat > "$SF/bin/backup-worktree.sh" <<'EOS'
@@ -295,15 +312,19 @@ ok "finish's own summary log reports the worktree was kept, not removed" "grep -
 labelled() { grep -q '^orca linear label add ENG-1 --label needs-human' "$STUB_LOG"; }
 ok "a failed backup logs REMOVAL FAILED and flags needs-human" "grep -q 'REMOVAL FAILED' '$SF/logs/factory.jsonl' && labelled"
 cp "$T/real-backup-worktree.sh" "$SF/bin/backup-worktree.sh"; chmod +x "$SF/bin/backup-worktree.sh"
-rm -rf "$WT2"
+git -C "$T/co" worktree remove --force "$WT2" >/dev/null 2>&1 || rm -rf "$WT2"
 
 echo "--- finish removes the branches and reports failed removal"
-git -C "$T/co" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
-git init -q --bare "$T/origin.git"; git -C "$T/co" remote add origin "$T/origin.git"
 WS="$HOME/orca/workspaces/test-app/eng-1-cleanup"
-mk_ws() { rm -rf "$WS"; mkdir -p "$WS"; git init -q -b main "$WS"; echo code > "$WS/a.txt"
-  git -C "$T/co" branch -f factory/ENG-1 >/dev/null 2>&1; git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null
-  STUB_PR_HEAD=$(git -C "$T/co" rev-parse factory/ENG-1); export STUB_PR_HEAD; }
+mk_ws() {
+  git -C "$T/co" worktree remove --force "$WS" >/dev/null 2>&1 || rm -rf "$WS"
+  git -C "$T/co" worktree prune >/dev/null 2>&1
+  git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1 || true
+  git -C "$T/co" worktree add -q -b factory/ENG-1 "$WS" main || return 1
+  echo code > "$WS/a.txt"
+  git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null
+  STUB_PR_HEAD=$(git -C "$T/co" rev-parse factory/ENG-1); export STUB_PR_HEAD
+}
 mk_ws
 run_finish; rc=$?
 ok "finish removes the worktree with --force" "[ $rc = 0 ] && [ ! -d '$WS' ] && grep -q '^orca worktree rm --worktree path:$WS --force' '$STUB_LOG'"
@@ -314,7 +335,9 @@ ok "second finish with no worktree and no branch is idempotent and adds no needs
 mk_ws
 run_finish STUB_RM_FAIL=1; rc=$?
 ok "failed workspace removal logs REMOVAL FAILED, flags needs-human, exits 0 with the ticket Done" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && grep -q 'REMOVAL FAILED: workspace removal failed' '$SF/logs/factory.jsonl' && labelled && grep -q 'Authored by AI' '$STUB_LOG'"
-rm -rf "$WS"; git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1
+git -C "$T/co" worktree remove --force "$WS" >/dev/null 2>&1 || rm -rf "$WS"
+git -C "$T/co" worktree prune >/dev/null 2>&1
+git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1
 
 echo "--- finish deletes a branch whose tip is an ancestor of the merged PR head"
 git -C "$T/co" branch -f factory/ENG-1 main
@@ -326,14 +349,18 @@ ok "finish deletes an ancestor local and remote branch without flagging needs-hu
 
 echo "--- finish keeps a branch with commits not in the merged PR"
 WS_U="$HOME/orca/workspaces/test-app/eng-1-unpushed"
-rm -rf "$WS_U"; mkdir -p "$WS_U"; git init -q -b main "$WS_U"; echo code > "$WS_U/a.txt"
+rm -rf "$WS_U"; git -C "$T/co" worktree prune >/dev/null 2>&1
 git -C "$T/co" branch -f factory/ENG-1 main
 git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null
 MERGED_HEAD=$(git -C "$T/co" rev-parse factory/ENG-1)
 git -C "$T/co" -c user.name=t -c user.email=t@t checkout -q factory/ENG-1
-git -C "$T/co" -c user.name=t -c user.email=t@t commit -q --allow-empty -m "unpushed commit after merge"
+echo "unpushed change" > "$T/co/unpushed.txt"
+git -C "$T/co" add unpushed.txt
+git -C "$T/co" -c user.name=t -c user.email=t@t commit -q -m "unpushed commit after merge"
 UNPUSHED_HEAD=$(git -C "$T/co" rev-parse factory/ENG-1)
 git -C "$T/co" checkout -q main
+git -C "$T/co" worktree add -q --detach "$WS_U" main
+echo code > "$WS_U/a.txt"
 export STUB_PR_HEAD="$MERGED_HEAD"
 : > "$STUB_COMMENTS"
 run_finish; rc=$?
@@ -342,13 +369,179 @@ ok "finish with an unpushed commit keeps the remote branch" "git -C '$T/origin.g
 ok "the merged line carries event merged and the PR number" "jq -se 'map(select(.event==\"merged\")) | length>=1 and (.[0].issue==\"ENG-1\") and (.[0].pr|type)==\"number\"' '$SF/logs/factory.jsonl' >/dev/null"
 ok "finish with an unpushed commit logs REMOVAL FAILED and flags needs-human" "grep -q 'REMOVAL FAILED: factory/ENG-1 has commits not in the merged PR' '$SF/logs/factory.jsonl' && labelled && grep -q '^orca linear comment add ENG-1' '$STUB_LOG'"
 ok "finish with an unpushed commit does not force-remove the worktree" "! grep -q '^orca worktree rm ' '$STUB_LOG'"
-rm -rf "$WS_U"; git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1
+git -C "$T/co" worktree remove --force "$WS_U" >/dev/null 2>&1 || rm -rf "$WS_U"
+git -C "$T/co" worktree prune >/dev/null 2>&1
+git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1
+
+echo "--- finish removes a branch whose tip is content-identical to the merged PR head"
+set_policy '.scoring.enabled=false'
+WS_C="$HOME/orca/workspaces/test-app/eng-1-content"
+rm -rf "$WS_C"
+git -C "$T/co" worktree prune >/dev/null 2>&1
+git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1 || true
+MERGED_C=$(git -C "$T/co" rev-parse main)
+TREE_C=$(git -C "$T/co" rev-parse "$MERGED_C^{tree}")
+EXTRA_C=$(printf 'extra after merge\n' | git -C "$T/co" -c user.name=t -c user.email=t@t commit-tree "$TREE_C" -p "$MERGED_C")
+git -C "$T/co" branch -f factory/ENG-1 "$EXTRA_C"
+git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null
+git -C "$T/co" worktree add -q "$WS_C" factory/ENG-1
+export STUB_PR_HEAD="$MERGED_C"
+: > "$STUB_COMMENTS"
+run_finish; rc=$?
+ok "finish removes a worktree and both branches whose tip is content-identical to the merged PR head" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ ! -d '$WS_C' ] && ! git -C '$T/co' show-ref --verify --quiet refs/heads/factory/ENG-1 && ! git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1"
+ok "content-identical finish logs the content-identity acceptance and adds no needs-human label" "! labelled && ! grep -q 'REMOVAL FAILED' '$SF/logs/factory.jsonl' && jq -es 'map(select(.stage==\"finish\" and .issue==\"ENG-1\" and (.result|test(\"content identity\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
+
+echo "--- finish checks the worktree HEAD with the same merged or identical-tree proof"
+set_policy '.scoring.enabled=false'
+WS_WI="$HOME/orca/workspaces/test-app/eng-1-wsident"
+rm -rf "$WS_WI"; git -C "$T/co" worktree prune >/dev/null 2>&1
+git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1 || true
+MERGED_WI=$(git -C "$T/co" rev-parse main)
+TREE_WI=$(git -C "$T/co" rev-parse "$MERGED_WI^{tree}")
+EXTRA_WI=$(printf 'same tree\n' | git -C "$T/co" -c user.name=t -c user.email=t@t commit-tree "$TREE_WI" -p "$MERGED_WI")
+git -C "$T/co" branch -f factory/ENG-1 "$MERGED_WI"
+git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null
+git -C "$T/co" worktree add -q --detach "$WS_WI" "$EXTRA_WI"
+export STUB_PR_HEAD="$MERGED_WI"
+: > "$STUB_COMMENTS"
+run_finish; rc=$?
+ok "finish removes a worktree whose HEAD tree is identical to the merged PR head" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ ! -d '$WS_WI' ] && ! git -C '$T/co' show-ref --verify --quiet refs/heads/factory/ENG-1 && ! git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1 && ! labelled && ! grep -q 'REMOVAL FAILED' '$SF/logs/factory.jsonl'"
+ok "identical-tree worktree finish logs the workspace HEAD acceptance" "jq -es 'map(select(.stage==\"finish\" and .issue==\"ENG-1\" and (.result|test(\"workspace HEAD accepted\"))))|length==1' '$SF/logs/factory.jsonl' >/dev/null"
+
+echo "--- DEV-646: identical-tree finish checks for a running worker or an open change request right before removal"
+set_policy '.scoring.enabled=false'
+CLAIM_F="$SF/state/claims/test-app/ENG-1/state.json"
+WS_ID="$HOME/orca/workspaces/test-app/eng-1-identity"
+mk_identity_fixture() {
+  git -C "$T/co" worktree remove --force "$WS_ID" >/dev/null 2>&1 || rm -rf "$WS_ID"
+  git -C "$T/co" worktree prune >/dev/null 2>&1
+  git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1 || true
+  git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1 || true
+  MERGED_ID=$(git -C "$T/co" rev-parse main)
+  TREE_ID=$(git -C "$T/co" rev-parse "$MERGED_ID^{tree}")
+  EXTRA_ID=$(printf 'identity gate fixture\n' | git -C "$T/co" -c user.name=t -c user.email=t@t commit-tree "$TREE_ID" -p "$MERGED_ID")
+  git -C "$T/co" branch -f factory/ENG-1 "$EXTRA_ID"
+  git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null
+  git -C "$T/co" worktree add -q "$WS_ID" factory/ENG-1
+  export STUB_PR_HEAD="$MERGED_ID"
+}
+reset_claim_worker_fields() {
+  jq 'del(.dispatchId, .staleDispatchId, .staleDispatchIds, .stoppedDispatchId, .workerStoppedAt)' "$CLAIM_F" > "$T/claim-tmp.$$" && mv "$T/claim-tmp.$$" "$CLAIM_F"
+}
+kept_identity_asserts() { # LABEL REASON
+  ok "$1: finish still reaches Done" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out'"
+  ok "$1: keeps the worktree" "[ -d '$WS_ID' ]"
+  ok "$1: keeps the local branch" "git -C '$T/co' show-ref --verify --quiet refs/heads/factory/ENG-1"
+  ok "$1: keeps the remote branch" "git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1"
+  ok "$1: adds no needs-human label and logs no REMOVAL FAILED" "! labelled && ! grep -q 'REMOVAL FAILED' '$SF/logs/factory.jsonl'"
+  ok "$1: logs a clear kept reason" "grep -qF \"worktree kept at $WS_ID because $2\" '$SF/logs/factory.jsonl'"
+}
+
+mk_identity_fixture
+reset_claim_worker_fields
+jq '.dispatchId="dev646-current"' "$CLAIM_F" > "$T/claim-tmp.$$" && mv "$T/claim-tmp.$$" "$CLAIM_F"
+run_finish STUB_WORKER_WORKING=1; rc=$?
+kept_identity_asserts "identical-tree finish with a running current worker" "a worker is still running for ENG-1"
+
+mk_identity_fixture
+reset_claim_worker_fields
+jq '.staleDispatchIds=["dev646-stale"]' "$CLAIM_F" > "$T/claim-tmp.$$" && mv "$T/claim-tmp.$$" "$CLAIM_F"
+run_finish STUB_WORKER_WORKING=1; rc=$?
+kept_identity_asserts "identical-tree finish with a running stale worker" "a worker is still running for ENG-1"
+
+mk_identity_fixture
+reset_claim_worker_fields
+jq '.dispatchId="dev646-unreadable"' "$CLAIM_F" > "$T/claim-tmp.$$" && mv "$T/claim-tmp.$$" "$CLAIM_F"
+run_finish STUB_WORKER_SHOW_FAIL=1; rc=$?
+kept_identity_asserts "identical-tree finish with an unreadable worker status" "worker status for ENG-1 could not be read"
+
+mk_identity_fixture
+reset_claim_worker_fields
+run_finish STUB_CR_LIST='[{"number":9,"state":"open"}]'; rc=$?
+kept_identity_asserts "identical-tree finish with an open change request" "an open change request on factory/ENG-1"
+
+mk_identity_fixture
+reset_claim_worker_fields
+run_finish STUB_CR_LIST_FAIL=1; rc=$?
+kept_identity_asserts "identical-tree finish with an unreadable change request list" "change requests for factory/ENG-1 could not be read"
+
+mk_identity_fixture
+reset_claim_worker_fields
+cat > "$SF/bin/backup-worktree.sh" <<'EOS'
+#!/bin/bash
+echo "backup-worktree: simulated failure" >&2
+exit 1
+EOS
+chmod +x "$SF/bin/backup-worktree.sh"
+run_finish; rc=$?
+ok "identical-tree finish with a failed backup still reaches Done" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out'"
+ok "identical-tree finish with a failed backup keeps the worktree and both branches" "[ -d '$WS_ID' ] && git -C '$T/co' show-ref --verify --quiet refs/heads/factory/ENG-1 && git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1"
+BK_MSG="backup failed; worktree kept at $WS_ID"
+ok "identical-tree finish with a failed backup logs REMOVAL FAILED and flags needs-human" "grep -q 'REMOVAL FAILED' '$SF/logs/factory.jsonl' && labelled && grep -qF '$BK_MSG' '$SF/logs/factory.jsonl'"
+cp "$T/real-backup-worktree.sh" "$SF/bin/backup-worktree.sh"; chmod +x "$SF/bin/backup-worktree.sh"
+
+mk_identity_fixture
+cp "$CLAIM_F" "$T/claim-backup-identity.json"
+printf 'not valid json\n' > "$CLAIM_F"
+run_finish; rc=$?
+kept_identity_asserts "identical-tree finish with an unreadable claim state" "worker status for ENG-1 could not be read"
+cp "$T/claim-backup-identity.json" "$CLAIM_F"
+
+mk_identity_fixture
+reset_claim_worker_fields
+run_finish; rc=$?
+ok "identical tree with no running worker and no open change request is still removed" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ ! -d '$WS_ID' ] && ! git -C '$T/co' show-ref --verify --quiet refs/heads/factory/ENG-1 && ! git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1 && ! labelled && ! grep -q 'REMOVAL FAILED' '$SF/logs/factory.jsonl'"
+
+echo "--- DEV-646: identical-tree branch-only removal (no worktree) is gated the same way"
+set_policy '.scoring.enabled=false'
+mk_branch_only_identity_fixture() {
+  git -C "$T/co" worktree prune >/dev/null 2>&1
+  git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1 || true
+  git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1 || true
+  MERGED_BO=$(git -C "$T/co" rev-parse main)
+  TREE_BO=$(git -C "$T/co" rev-parse "$MERGED_BO^{tree}")
+  EXTRA_BO=$(printf 'branch only identity fixture\n' | git -C "$T/co" -c user.name=t -c user.email=t@t commit-tree "$TREE_BO" -p "$MERGED_BO")
+  git -C "$T/co" branch -f factory/ENG-1 "$EXTRA_BO"
+  git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null
+  export STUB_PR_HEAD="$MERGED_BO"
+}
+mk_branch_only_identity_fixture
+reset_claim_worker_fields
+jq '.dispatchId="dev646-branch-only"' "$CLAIM_F" > "$T/claim-tmp.$$" && mv "$T/claim-tmp.$$" "$CLAIM_F"
+run_finish STUB_WORKER_WORKING=1; rc=$?
+ok "branch-only identical tree keeps both branches for a running worker" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && git -C '$T/co' show-ref --verify --quiet refs/heads/factory/ENG-1 && git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1 && ! labelled && ! grep -q 'REMOVAL FAILED' '$SF/logs/factory.jsonl'"
+ok "branch-only identical tree logs a clear kept reason" "grep -qF 'branch factory/ENG-1 kept because a worker is still running for ENG-1' '$SF/logs/factory.jsonl'"
+reset_claim_worker_fields
+run_finish; rc=$?
+ok "branch-only identical tree removes both branches with no running worker and no open change request" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && ! git -C '$T/co' show-ref --verify --quiet refs/heads/factory/ENG-1 && ! git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1"
+git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1
+
+WS_WB="$HOME/orca/workspaces/test-app/eng-1-wschanged"
+rm -rf "$WS_WB"; git -C "$T/co" worktree prune >/dev/null 2>&1
+git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1 || true
+MERGED_WB=$(git -C "$T/co" rev-parse main)
+BLOB_WB=$(printf 'changed content\n' | git -C "$T/co" hash-object -w --stdin)
+TREE_WB=$(printf '100644 blob %s\ta.txt\n' "$BLOB_WB" | git -C "$T/co" mktree)
+EXTRA_WB=$(printf 'changed after merge\n' | git -C "$T/co" -c user.name=t -c user.email=t@t commit-tree "$TREE_WB" -p "$MERGED_WB")
+git -C "$T/co" branch -f factory/ENG-1 "$MERGED_WB"
+git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null
+git -C "$T/co" worktree add -q --detach "$WS_WB" "$EXTRA_WB"
+export STUB_PR_HEAD="$MERGED_WB"
+: > "$STUB_COMMENTS"
+run_finish; rc=$?
+ok "finish keeps a worktree whose HEAD changes content after the merge" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ -d '$WS_WB' ] && git -C '$T/co' show-ref --verify --quiet refs/heads/factory/ENG-1 && git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1 && labelled && grep -q 'REMOVAL FAILED: workspace HEAD has commits not in the merged PR' '$SF/logs/factory.jsonl'"
+ok "finish does not remove a worktree whose HEAD changed content" "! grep -q '^orca worktree rm ' '$STUB_LOG'"
+git -C "$T/co" worktree remove --force "$WS_WB" >/dev/null 2>&1 || rm -rf "$WS_WB"
+git -C "$T/co" worktree prune >/dev/null 2>&1
+git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1
 
 echo "--- finish keeps the remote branch if its tip moves after the check"
 WS_R="$HOME/orca/workspaces/test-app/eng-1-race"
-rm -rf "$WS_R"; mkdir -p "$WS_R"; git init -q -b main "$WS_R"; echo code > "$WS_R/a.txt"
+rm -rf "$WS_R"; git -C "$T/co" worktree prune >/dev/null 2>&1
+git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1 || true
 git -C "$T/co" branch -f factory/ENG-1 main
 git -C "$T/co" push -q origin factory/ENG-1 2>/dev/null
+git -C "$T/co" worktree add -q "$WS_R" factory/ENG-1
 RACE_OLD=$(git -C "$T/co" rev-parse factory/ENG-1)
 RACE_NEW=$(git -C "$T/co" -c user.name=t -c user.email=t@t commit-tree 'HEAD^{tree}' -p "$RACE_OLD" -m "pushed after the tip check")
 git -C "$T/co" push -q origin "$RACE_NEW:refs/heads/race-hold" 2>/dev/null
@@ -370,11 +563,15 @@ run_finish STUB_PR_HEAD="$RACE_OLD" RACE_CHECKOUT="$T/co" RACE_ORIGIN="$T/origin
 rm -f "$T/stub/git"
 ok "finish keeps the remote branch when its tip moves after the check" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/ENG-1 && [ \"\$(git -C '$T/origin.git' rev-parse refs/heads/factory/ENG-1)\" = '$RACE_NEW' ]"
 ok "a moved remote tip logs REMOVAL FAILED and flags needs-human" "grep -q 'REMOVAL FAILED: remote branch factory/ENG-1 deletion failed' '$SF/logs/factory.jsonl' && labelled && grep -q 'remote branch factory/ENG-1 deletion failed' '$STUB_COMMENTS'"
-rm -rf "$WS_R"; git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1
+git -C "$T/co" worktree remove --force "$WS_R" >/dev/null 2>&1 || rm -rf "$WS_R"
+git -C "$T/co" worktree prune >/dev/null 2>&1
+git -C "$T/co" branch -D factory/ENG-1 >/dev/null 2>&1; git -C "$T/origin.git" branch -D factory/ENG-1 >/dev/null 2>&1
 
 echo "--- finish_fail comment is idempotent and warns when Linear writes fail"
 WS_F="$HOME/orca/workspaces/test-app/eng-1-fail"
-rm -rf "$WS_F"; mkdir -p "$WS_F"; git init -q -b main "$WS_F"
+rm -rf "$WS_F"; git -C "$T/co" worktree prune >/dev/null 2>&1
+git -C "$T/co" worktree add -q --detach "$WS_F" main
+STUB_PR_HEAD=$(git -C "$T/co" rev-parse main); export STUB_PR_HEAD
 : > "$STUB_COMMENTS"
 run_finish STUB_RM_FAIL=1; rc1=$?
 run_finish STUB_RM_FAIL=1; rc2=$?
@@ -383,11 +580,14 @@ ok "a repeated failure still logs REMOVAL FAILED and does not add a second comme
 : > "$STUB_COMMENTS"; : > "$SF/logs/factory.jsonl"
 env GH_TRY_FAST=1 STUB_RM_FAIL=1 STUB_LABEL_FAIL=1 STUB_COMMENT_FAIL=1 "$SF/bin/finish.sh" ENG-1 5 > "$T/out" 2>&1; rc=$?
 ok "finish_fail logs a warning when the needs-human label and comment still fail" "[ $rc = 0 ] && grep -q 'ENG-1 done' '$T/out' && grep -q 'WARNING: could not add needs-human label' '$SF/logs/factory.jsonl' && grep -q 'WARNING: could not add needs-human comment' '$SF/logs/factory.jsonl'"
-rm -rf "$WS_F"
+git -C "$T/co" worktree remove --force "$WS_F" >/dev/null 2>&1 || rm -rf "$WS_F"
+git -C "$T/co" worktree prune >/dev/null 2>&1
 
 echo "--- an unrelated truncated comment does not block but a truncated prefix of the posted text does"
 WS_TR="$HOME/orca/workspaces/test-app/eng-1-trunc"
-rm -rf "$WS_TR"; mkdir -p "$WS_TR"; git init -q -b main "$WS_TR"
+rm -rf "$WS_TR"; git -C "$T/co" worktree prune >/dev/null 2>&1
+git -C "$T/co" worktree add -q --detach "$WS_TR" main
+STUB_PR_HEAD=$(git -C "$T/co" rev-parse main); export STUB_PR_HEAD
 trunc_json() { # BODY
   jq -n --arg b "$1" '{result:{issue:{identifier:"ENG-1"},comments:[{body:$b,bodyTruncated:true}],meta:{partial:false,includeErrors:[],sections:{comments:{hasMore:false,capReached:false}}}}}'
 }
@@ -400,7 +600,8 @@ trunc_json 'Factory finish: workspace removal failed...' > "$T/trunc-prefix.json
 : > "$STUB_COMMENTS"; : > "$SF/logs/factory.jsonl"
 run_finish STUB_RM_FAIL=1 STUB_COMMENTS_JSON="$T/trunc-prefix.json"; rc2=$?
 ok "an unrelated truncated comment does not block but a truncated prefix of the posted text does" "[ $unrelated_ok = 1 ] && [ $rc2 = 0 ] && [ \$(grep -c '^Factory finish:' '$STUB_COMMENTS') = 0 ] && grep -q 'WARNING: could not add needs-human comment' '$SF/logs/factory.jsonl'"
-rm -rf "$WS_TR"
+git -C "$T/co" worktree remove --force "$WS_TR" >/dev/null 2>&1 || rm -rf "$WS_TR"
+git -C "$T/co" worktree prune >/dev/null 2>&1
 
 echo "--- no merge rule or approval step reads a score"
 for f in bin/merge.sh bin/approval.sh bin/approvals.sh; do

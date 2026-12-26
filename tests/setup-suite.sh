@@ -24,6 +24,10 @@ export STUB_BOT_JSON="$T/fixtures/bots.json"
 export STUB_BOT_FAIL="$T/fixtures/bot.fail"
 export STUB_LABELS_DIR="$T/fixtures/labels"
 export STUB_LABELS_FAIL="$T/fixtures/labels.fail"
+export STUB_PLUGIN_LIST_FAIL="$T/fixtures/plugin-list.fail"
+export STUB_PLUGIN_JSON='{"result":{"plugins":[]}}'
+export STUB_PLUGIN_INSTALL_OUT='Orca needs approval: orca plugin approve pstonesudol.software-factory --approve stub-fingerprint-1234'
+export STUB_PLUGIN_INSTALL_RC=3
 
 cat > "$T/stub/orca" <<'EOF'
 #!/bin/bash
@@ -51,6 +55,15 @@ if [ "$1" = linear ] && [ "$2" = team ] && [ "$3" = labels ]; then
     echo '{"result":{"labels":[]}}'
   fi
   exit 0
+fi
+if [ "$1" = plugin ] && [ "$2" = list ] && [ "$3" = --json ]; then
+  [ -f "$STUB_PLUGIN_LIST_FAIL" ] && exit 1
+  printf '%s' "${STUB_PLUGIN_JSON:-}"
+  exit 0
+fi
+if [ "$1" = plugin ] && [ "$2" = install ]; then
+  printf '%s' "${STUB_PLUGIN_INSTALL_OUT:-}"
+  exit "${STUB_PLUGIN_INSTALL_RC:-3}"
 fi
 echo "UNEXPECTED orca $*" >> "$STUB_LOG.bad"
 exit 99
@@ -165,13 +178,21 @@ new_home() { # NAME
   cp -R "$BASESF" "$CASEHOME/.orca/software-factory" || exit 2
   SFT="$CASEHOME/.orca/software-factory"
   cp "$SFT/intake-policy.json" "$T/policy.before"
-  : > "$STUB_LOG"; rm -f "$STUB_LOG.bad" "$STUB_BOT_FAIL" "$STUB_LABELS_FAIL"
+  : > "$STUB_LOG"; rm -f "$STUB_LOG.bad" "$STUB_BOT_FAIL" "$STUB_LABELS_FAIL" "$STUB_PLUGIN_LIST_FAIL"
   rm -f "$STUB_LABELS_DIR"/*.json
   unset STUB_JQ_FAIL STUB_AWK_FAIL STUB_BOT_JSON_AFTER STUB_BOT_JSON_AFTER_AT 2>/dev/null || true
+  export STUB_PLUGIN_JSON='{"result":{"plugins":[]}}'
+  export STUB_PLUGIN_INSTALL_OUT='Orca needs approval: orca plugin approve pstonesudol.software-factory --approve stub-fingerprint-1234'
+  export STUB_PLUGIN_INSTALL_RC=3
 }
 run_setup() { # OUT ARGS...
   local out=$1; shift
   ( cd "$T" && env HOME="$CASEHOME" "$D/setup/setup.sh" --sf "$SFT" "$@" ) </dev/null > "$out" 2>&1
+  echo $?
+}
+run_setup_path() { # OUT PATH_VALUE ARGS...
+  local out=$1 p=$2; shift 2
+  ( cd "$T" && env HOME="$CASEHOME" PATH="$p" "$D/setup/setup.sh" --sf "$SFT" "$@" ) </dev/null > "$out" 2>&1
   echo $?
 }
 run_setup_feed() { # OUT INPUT ARGS...
@@ -230,8 +251,11 @@ run_setup_file() { # OUT INPUT_FILE ARGS...
 }
 allowed_calls() {
   [ ! -e "$STUB_LOG.bad" ] || return 1
-  ! grep -vE '^orca (bot list --json|linear team labels --team [^ ]+ --json)$' "$STUB_LOG" | grep -q .
+  ! grep -vE '^orca (bot list --json|linear team labels --team [^ ]+ --json|plugin list --json|plugin install pstonesudol/orca-software-factory-plugin)$' "$STUB_LOG" | grep -q .
 }
+no_install_call() { ! grep -q '^orca plugin install' "$STUB_LOG"; }
+no_plugin_call() { ! grep -q '^orca plugin' "$STUB_LOG"; }
+no_approve_call() { ! grep -q -- '--approve' "$STUB_LOG" && ! grep -q '^orca plugin enable' "$STUB_LOG"; }
 policy_same() { cmp -s "$T/policy.before" "$SFT/intake-policy.json"; }
 # GNU stat reads -f as file system status, so the format flag is picked once instead of tried per call.
 if stat -c '%a' / >/dev/null 2>&1; then SUITE_STAT_MODE=gnu; else SUITE_STAT_MODE=bsd; fi
@@ -267,14 +291,15 @@ all_folders() { # [LEAD_TO_FILL]
     fi
   done
 }
-step_lines() { grep -E '^[1-6]\. ' "$1"; }
+dashboard_ready() { write_all_labels; write_all_bots; all_folders id-lead; }
+step_lines() { grep -E '^[1-7]\. ' "$1"; }
 
 echo "--- fresh start"
 new_home fresh; write_labels ENG; make_bots_json "$STUB_BOT_JSON"
 find "$CASEHOME" | sort > "$T/fresh.before"
 rc=$(run_setup "$T/fresh.out" --offline)
 ok "fresh start exits 1" "[ $rc = 1 ]"
-ok "fresh start prints six numbered steps in order" "[ \"\$(grep -c '^[1-6]\\. ' '$T/fresh.out')\" = 6 ] && [ \"\$(grep '^[1-6]\\. ' '$T/fresh.out' | sed -n 1p | cut -d. -f1)\" = 1 ] && [ \"\$(grep '^[1-6]\\. ' '$T/fresh.out' | sed -n 6p | cut -d. -f1)\" = 6 ]"
+ok "fresh start prints seven numbered steps in order" "[ \"\$(grep -c '^[1-7]\\. ' '$T/fresh.out')\" = 7 ] && [ \"\$(grep '^[1-7]\\. ' '$T/fresh.out' | sed -n 1p | cut -d. -f1)\" = 1 ] && [ \"\$(grep '^[1-7]\\. ' '$T/fresh.out' | sed -n 7p | cut -d. -f1)\" = 7 ]"
 ok "fresh start shows labels not done with exact missing names and place" "grep -q '^1\\. Labels: not done' '$T/fresh.out' && grep -q 'team ENG missing labels:.*agent-ready' '$T/fresh.out' && grep -q 'Team settings, Labels' '$T/fresh.out'"
 ok "fresh start shows bots not done with missing names and manual steps" "grep -q '^2\\. Bots: not done' '$T/fresh.out' && grep -q 'Factory Lead' '$T/fresh.out' && grep -q 'Installer' '$T/fresh.out' && grep -q 'manual steps' '$T/fresh.out'"
 ok "fresh start shows bot instructions not done" "grep -q '^3\\. Bot instructions: not done' '$T/fresh.out'"
@@ -282,7 +307,7 @@ ok "fresh start shows steps 4 to 6 as not done with the guide pages" "grep -q '^
 ok "fresh start ends with doctor and a list of what is left" "grep -q '== setup/doctor.sh' '$T/fresh.out' && grep -q '^What is left:' '$T/fresh.out' && grep -q '4\\. Models: not done' '$T/fresh.out'"
 ok "fresh start writes nothing under HOME" "find '$CASEHOME' | sort | cmp -s - '$T/fresh.before'"
 ok "fresh start leaves the policy byte-identical" "policy_same"
-ok "fresh start only makes the two allow-listed read calls" "allowed_calls && grep -q '^orca bot list --json$' '$STUB_LOG' && grep -q '^orca linear team labels --team ENG --json$' '$STUB_LOG'"
+ok "fresh start only makes the allowed read calls" "allowed_calls && grep -q '^orca bot list --json$' '$STUB_LOG' && grep -q '^orca linear team labels --team ENG --json$' '$STUB_LOG' && grep -q '^orca plugin list --json$' '$STUB_LOG'"
 
 echo "--- rerun after a finished part 1"
 new_home rerun; write_all_labels; write_all_bots; all_folders id-lead
@@ -333,7 +358,7 @@ rm -f "$CASEHOME/.orca/bots/folder-3/SOUL.md"
 : > "$CASEHOME/.orca/bots/folder-4/SOUL.md"; chmod 640 "$CASEHOME/.orca/bots/folder-4/SOUL.md"
 printf 'old gnu stat changed\n' > "$CASEHOME/.orca/bots/folder-6/SOUL.md"; chmod 640 "$CASEHOME/.orca/bots/folder-6/SOUL.md"
 ok "fake GNU stat prints text and fails for -f, and works for -c" "! PATH='$T/gnustat:$PATH' stat -f '%Lp' '$CASEHOME' >/dev/null 2>&1 && [ \"\$(PATH='$T/gnustat:$PATH' stat -c '%a' '$CASEHOME/.orca/bots/folder-4/SOUL.md')\" = 640 ]"
-printf 'y\ny\n' > "$T/gnustat.ans"
+printf 'y\ny\nn\n' > "$T/gnustat.ans"
 old_path=$PATH; PATH="$T/gnustat:$PATH"; export PATH
 rc=$(run_setup_pty "$T/gnustat.out" "$T/gnustat.ans" --offline)
 PATH=$old_path; export PATH
@@ -347,7 +372,7 @@ new_home changed; write_all_labels; write_all_bots; all_folders id-lead
 mkdir -p "$CASEHOME/.orca/bots/folder-3"
 printf 'my old custom instructions\n' > "$CASEHOME/.orca/bots/folder-3/SOUL.md"
 chmod 640 "$CASEHOME/.orca/bots/folder-3/SOUL.md"
-printf 'y\n' > "$T/changed.ans"
+printf 'y\nn\n' > "$T/changed.ans"
 rc=$(run_setup_pty "$T/changed.out" "$T/changed.ans" --offline)
 ok "changed SOUL.md with a terminal yes exits 1 (steps 4 to 6 remain)" "[ $rc = 1 ]"
 ok "changed SOUL.md asks on the terminal and prints the first 40 lines of a unified diff" "grep -q '\\[y/N\\]' '$T/changed.out' && grep -q 'diff for Developer' '$T/changed.out' && grep -q '^--- ' '$T/changed.out' && grep -q '^+++ ' '$T/changed.out' && grep -q '^@@' '$T/changed.out'"
@@ -385,7 +410,7 @@ find "$CASEHOME" | sort > "$T/dry.before"
 rc=$(run_setup "$T/dry.out" --dry-run --offline)
 find "$CASEHOME" | sort > "$T/dry.after"
 ok "dry run exits 1 while steps remain" "[ $rc = 1 ]"
-ok "dry run prints the same numbered step list as a real run" "grep -E '^[1-6]\\. ' '$T/dry.out' > '$T/dry.steps' && run_setup '$T/dry-real.out' --offline >/dev/null && grep -E '^[1-6]\\. ' '$T/dry-real.out' > '$T/dry-real.steps' && cmp -s '$T/dry.steps' '$T/dry-real.steps'"
+ok "dry run prints the same numbered step list as a real run" "grep -E '^[1-7]\\. ' '$T/dry.out' | cut -d. -f1 > '$T/dry.steps' && run_setup '$T/dry-real.out' --offline >/dev/null && grep -E '^[1-7]\\. ' '$T/dry-real.out' | cut -d. -f1 > '$T/dry-real.steps' && cmp -s '$T/dry.steps' '$T/dry-real.steps' && grep -E '^[1-6]\\. ' '$T/dry.out' > '$T/dry.steps16' && grep -E '^[1-6]\\. ' '$T/dry-real.out' > '$T/dry-real.steps16' && cmp -s '$T/dry.steps16' '$T/dry-real.steps16'"
 ok "dry run describes the actions it would take without doing them" "grep -q 'dry run: would fill' '$T/dry.out' && grep -q 'dry run: would show a diff' '$T/dry.out' && grep -q 'dry run: would run: bash' '$T/dry.out' && grep -q 'setup/doctor.sh' '$T/dry.out'"
 ok "dry run prompts for nothing and does not run doctor" "! grep -q '\\[y/N\\]' '$T/dry.out' && ! grep -q '^RESULT: ' '$T/dry.out' && ! grep -q '== setup/doctor.sh' '$T/dry.out'"
 ok "dry run creates or changes no file under HOME" "cmp -s '$T/dry.before' '$T/dry.after'"
@@ -413,12 +438,12 @@ ok "no terminal with --yes still never replaces changed instructions and writes 
 
 echo "--- labels check again and skip for now on a pseudo terminal"
 new_home labelrecheck; write_labels ENG agent-ready; write_all_bots; all_folders id-lead
-printf 'y\nn\n' > "$T/labelrecheck.ans"
+printf 'y\nn\nn\n' > "$T/labelrecheck.ans"
 rc=$(run_setup_pty "$T/labelrecheck.out" "$T/labelrecheck.ans" --offline)
 ok "labels check again asks again and re-reads the labels before skipping" "[ $rc = 1 ] && grep -q '^1\\. Labels: not done' '$T/labelrecheck.out' && [ \"\$(grep -c 'check again now (y) or skip for now' '$T/labelrecheck.out')\" -ge 2 ] && [ \"\$(grep -c '^orca linear team labels --team ENG --json$' '$STUB_LOG')\" = 2 ]"
 new_home labelskip; write_labels ENG agent-ready; write_all_bots; all_folders id-lead
 tree_stat "$CASEHOME" > "$T/labelskip.before"
-printf 'n\n' > "$T/labelskip.ans"
+printf 'n\nn\n' > "$T/labelskip.ans"
 rc=$(run_setup_pty "$T/labelskip.out" "$T/labelskip.ans" --offline)
 tree_stat "$CASEHOME" > "$T/labelskip.after"
 ok "labels skip for now asks once, reads once and changes nothing" "[ $rc = 1 ] && grep -q '^1\\. Labels: not done' '$T/labelskip.out' && [ \"\$(grep -c 'check again now (y) or skip for now' '$T/labelskip.out')\" = 1 ] && [ \"\$(grep -c '^orca linear team labels --team ENG --json$' '$STUB_LOG')\" = 1 ] && cmp -s '$T/labelskip.before' '$T/labelskip.after'"
@@ -429,7 +454,7 @@ for i in 0 1 2 3 4 5 6 7 8; do
   make_folder "folder-$i" "${BOT_SPECS[$i]%%|*}"
   if [ "$i" = 1 ]; then copy_soul "folder-$i" "${ROLE_SLUGS[$i]}" id-lead; else copy_soul "folder-$i" "${ROLE_SLUGS[$i]}"; fi
 done
-printf 'y\nn\n' > "$T/botrecheck.ans"
+printf 'y\nn\nn\n' > "$T/botrecheck.ans"
 rc=$(run_setup_pty "$T/botrecheck.out" "$T/botrecheck.ans" --offline)
 ok "bots check again asks again and re-reads the bot list before skipping" "[ $rc = 1 ] && grep -q '^2\\. Bots: not done' '$T/botrecheck.out' && grep -q 'Installer' '$T/botrecheck.out' && [ \"\$(grep -c 'check again now (y) or skip for now' '$T/botrecheck.out')\" -ge 2 ] && [ \"\$(grep -c '^orca bot list --json$' '$STUB_LOG')\" = 2 ]"
 new_home botsskip; write_all_labels; make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[0]}" "${BOT_SPECS[1]}" "${BOT_SPECS[2]}" "${BOT_SPECS[3]}" "${BOT_SPECS[4]}" "${BOT_SPECS[5]}" "${BOT_SPECS[6]}" "${BOT_SPECS[7]}" "${BOT_SPECS[8]}"
@@ -438,7 +463,7 @@ for i in 0 1 2 3 4 5 6 7 8; do
   if [ "$i" = 1 ]; then copy_soul "folder-$i" "${ROLE_SLUGS[$i]}" id-lead; else copy_soul "folder-$i" "${ROLE_SLUGS[$i]}"; fi
 done
 tree_stat "$CASEHOME" > "$T/botsskip.before"
-printf 'n\n' > "$T/botsskip.ans"
+printf 'n\nn\n' > "$T/botsskip.ans"
 rc=$(run_setup_pty "$T/botsskip.out" "$T/botsskip.ans" --offline)
 tree_stat "$CASEHOME" > "$T/botsskip.after"
 ok "bots skip for now asks once, reads once and changes nothing" "[ $rc = 1 ] && grep -q '^2\\. Bots: not done' '$T/botsskip.out' && [ \"\$(grep -c 'check again now (y) or skip for now' '$T/botsskip.out')\" = 1 ] && [ \"\$(grep -c '^orca bot list --json$' '$STUB_LOG')\" = 1 ] && cmp -s '$T/botsskip.before' '$T/botsskip.after'"
@@ -450,7 +475,7 @@ make_bots_json "$T/fixtures/bots-after.json" "${BOT_SPECS[@]}"
 export STUB_BOT_JSON_AFTER="$T/fixtures/bots-after.json"
 all_folders id-lead
 rm -f "$CASEHOME/.orca/bots/folder-1/SOUL.md"
-printf 'y\ny\n' > "$T/leadrecheck.ans"
+printf 'y\ny\nn\n' > "$T/leadrecheck.ans"
 rc=$(run_setup_pty "$T/leadrecheck.out" "$T/leadrecheck.ans" --offline)
 unset STUB_BOT_JSON_AFTER
 ok "check again after the user creates the Factory Lead refreshes the bot list before step 3" "[ $rc = 1 ] && grep -q 'check again: bots are now done' '$T/leadrecheck.out' && grep -q 'filled Architect: .*folder-1/SOUL.md' '$T/leadrecheck.out' && ! grep -q -- '- 3\\. Bot instructions:' '$T/leadrecheck.out'"
@@ -514,6 +539,143 @@ export STUB_AWK_FAIL='Factory Lead'
 rc=$(run_setup "$T/awklead.out" --offline)
 unset STUB_AWK_FAIL
 ok "failed awk resolving the Factory Lead shows Bots and Bot instructions unknown" "[ $rc = 1 ] && grep -q '^2\\. Bots: unknown' '$T/awklead.out' && grep -q '^3\\. Bot instructions: unknown' '$T/awklead.out' && ! grep -q '^2\\. Bots: \\(done\\|not done\\)' '$T/awklead.out'"
+
+echo "--- dashboard (optional) step"
+new_home dashno; dashboard_ready
+printf '\n' > "$T/dashno.ans"
+rc=$(run_setup_pty "$T/dashno.out" "$T/dashno.ans" --offline)
+ok "dashboard default no on a terminal asks once and installs nothing" "[ $rc = 1 ] && grep -q '^7\\. Dashboard (optional): not installed$' '$T/dashno.out' && [ \"\$(grep -c '\\[y/N\\]' '$T/dashno.out')\" = 1 ] && grep -q 'orca plugin install pstonesudol/orca-software-factory-plugin later' '$T/dashno.out' && no_install_call && no_approve_call && allowed_calls"
+ok "dashboard step sits after step 6 and before setup/doctor.sh" "n6=\$(grep -n '^6\\. First dry run: ' '$T/dashno.out' | cut -d: -f1); n7=\$(grep -n '^7\\. Dashboard (optional): ' '$T/dashno.out' | cut -d: -f1); nd=\$(grep -n '^== setup/doctor.sh' '$T/dashno.out' | cut -d: -f1); [ -n \"\$n6\" ] && [ -n \"\$n7\" ] && [ -n \"\$nd\" ] && [ \"\$n6\" -lt \"\$n7\" ] && [ \"\$n7\" -lt \"\$nd\" ]"
+new_home dashn; dashboard_ready
+printf 'n\n' > "$T/dashn.ans"
+rc=$(run_setup_pty "$T/dashn.out" "$T/dashn.ans" --offline)
+ok "dashboard answering n installs nothing and prints the install command for later" "[ $rc = 1 ] && grep -q '^7\\. Dashboard (optional): not installed$' '$T/dashn.out' && grep -q 'orca plugin install pstonesudol/orca-software-factory-plugin later' '$T/dashn.out' && [ \"\$(grep -c '\\[y/N\\]' '$T/dashn.out')\" = 1 ] && no_install_call && no_approve_call && allowed_calls"
+
+new_home dashyes; dashboard_ready
+printf 'y\n' > "$T/dashyes.ans"
+rc=$(run_setup_pty "$T/dashyes.out" "$T/dashyes.ans" --offline)
+ok "dashboard answering y runs the exact install once and never passes --approve" "[ $rc = 1 ] && grep -q '^7\\. Dashboard (optional): not installed$' '$T/dashyes.out' && [ \"\$(grep -c '^orca plugin install pstonesudol/orca-software-factory-plugin$' '$STUB_LOG')\" = 1 ] && no_approve_call && allowed_calls"
+ok "dashboard install exit 3 prints Orca output unchanged, its approve command and fingerprint, and the exact approval line" "grep -qxF '$STUB_PLUGIN_INSTALL_OUT' '$T/dashyes.out' && grep -qF 'orca plugin approve pstonesudol.software-factory --approve stub-fingerprint-1234' '$T/dashyes.out' && grep -qxF 'Read what the dashboard is allowed to do. If you agree, run the command above yourself. Setup never approves it.' '$T/dashyes.out' && no_approve_call"
+
+new_home dash3yes; dashboard_ready
+rc=$(run_setup "$T/dash3yes.out" --yes --offline)
+ok "dashboard --yes without a terminal attempts the install and treats exit 3 as the normal approval path" "[ $rc = 1 ] && grep -qxF '$STUB_PLUGIN_INSTALL_OUT' '$T/dash3yes.out' && grep -qxF 'Read what the dashboard is allowed to do. If you agree, run the command above yourself. Setup never approves it.' '$T/dash3yes.out' && [ \"\$(grep -c '^orca plugin install pstonesudol/orca-software-factory-plugin$' '$STUB_LOG')\" = 1 ] && no_approve_call && allowed_calls"
+
+new_home dash0; dashboard_ready
+STUB_PLUGIN_INSTALL_RC=0; STUB_PLUGIN_INSTALL_OUT='Installed pstonesudol.software-factory 0.4.2'
+rc=$(run_setup "$T/dash0.out" --yes --offline)
+ok "dashboard install exit 0 reports the dashboard as installed, keeps one step 7 line and never approves" "[ $rc = 1 ] && grep -qx '7\\. Dashboard (optional): installed' '$T/dash0.out' && [ \"\$(grep -c '^7\\. ' '$T/dash0.out')\" = 1 ] && ! grep -q 'not installed' '$T/dash0.out' && grep -qxF 'Installed pstonesudol.software-factory 0.4.2' '$T/dash0.out' && ! grep -q 'Setup never approves it' '$T/dash0.out' && [ \"\$(grep -c '^orca plugin install pstonesudol/orca-software-factory-plugin$' '$STUB_LOG')\" = 1 ] && no_approve_call && allowed_calls"
+
+new_home dash1; dashboard_ready
+STUB_PLUGIN_INSTALL_RC=1; STUB_PLUGIN_INSTALL_OUT='Orca error: no release found for pstonesudol/orca-software-factory-plugin'
+rc=$(run_setup "$T/dash1.out" --yes --offline)
+ok "dashboard install failure prints Orca error and a plain line naming the exit code and continues" "[ $rc = 1 ] && grep -qxF 'Orca error: no release found for pstonesudol/orca-software-factory-plugin' '$T/dash1.out' && grep -q 'dashboard install failed: orca plugin install exited 1; setup continues' '$T/dash1.out' && grep -q '^== setup/doctor.sh' '$T/dash1.out' && grep -q '^What is left:' '$T/dash1.out' && ! grep -q 'Setup never approves it' '$T/dash1.out' && ! grep -q 'the dashboard is installed' '$T/dash1.out' && no_approve_call && allowed_calls"
+
+mkdir -p "$T/noorca"
+for f in /bin/* /usr/bin/*; do
+  [ -x "$f" ] && [ ! -d "$f" ] || continue
+  b=${f##*/}
+  [ "$b" = orca ] && continue
+  [ -e "$T/noorca/$b" ] || ln -s "$f" "$T/noorca/$b"
+done
+for c in jq awk docker gh; do ln -sf "$T/stub/$c" "$T/noorca/$c"; done
+ok "the no-orca test PATH really has no orca command" "! PATH='$T/noorca' command -v orca >/dev/null 2>&1"
+new_home dashnoorca; dashboard_ready
+rc=$(run_setup_path "$T/dashnoorca.out" "$T/noorca" --offline)
+ok "dashboard missing orca prints a plain reason, asks nothing and installs nothing" "[ $rc = 1 ] && grep -q '^7\\. Dashboard (optional): unknown$' '$T/dashnoorca.out' && grep -q 'skipped: orca is not on PATH' '$T/dashnoorca.out' && ! grep -q '\\[y/N\\]' '$T/dashnoorca.out' && no_install_call && no_approve_call && ! grep -q '^orca plugin list --json$' '$STUB_LOG'"
+
+new_home dashbadlist; dashboard_ready
+: > "$STUB_PLUGIN_LIST_FAIL"
+rc=$(run_setup "$T/dashbadlist.out" --yes --offline)
+ok "dashboard unreadable plugin list from a failed read prints a plain reason, asks nothing and installs nothing" "[ $rc = 1 ] && grep -q '^7\\. Dashboard (optional): unknown$' '$T/dashbadlist.out' && grep -q 'skipped: could not read orca plugin list --json' '$T/dashbadlist.out' && ! grep -q '\\[y/N\\]' '$T/dashbadlist.out' && no_install_call && no_approve_call && allowed_calls"
+new_home dashbadjson; dashboard_ready
+export STUB_PLUGIN_JSON='not json'
+rc=$(run_setup "$T/dashbadjson.out" --yes --offline)
+ok "dashboard malformed plugin list prints a plain reason, asks nothing and installs nothing" "[ $rc = 1 ] && grep -q '^7\\. Dashboard (optional): unknown$' '$T/dashbadjson.out' && grep -q 'skipped: could not read orca plugin list --json' '$T/dashbadjson.out' && ! grep -q '\\[y/N\\]' '$T/dashbadjson.out' && no_install_call && no_approve_call && allowed_calls"
+new_home dashbadshape; dashboard_ready
+export STUB_PLUGIN_JSON='{"result":{"plugins":"not an array"}}'
+rc=$(run_setup "$T/dashbadshape.out" --yes --offline)
+ok "dashboard plugin list whose plugins field is not an array prints a plain reason and installs nothing" "[ $rc = 1 ] && grep -q '^7\\. Dashboard (optional): unknown$' '$T/dashbadshape.out' && grep -q 'skipped: could not read orca plugin list --json' '$T/dashbadshape.out' && ! grep -q '\\[y/N\\]' '$T/dashbadshape.out' && no_install_call && no_approve_call && allowed_calls"
+
+new_home dashinstalled; dashboard_ready
+export STUB_PLUGIN_JSON='{"result":{"plugins":[{"pluginKey":"pstonesudol.software-factory","version":"0.4.2"}]}}'
+rc=$(run_setup "$T/dashinstalled.out" --yes --offline)
+ok "dashboard already installed shows its version, asks nothing, installs nothing and names the update command" "[ $rc = 1 ] && grep -q '^7\\. Dashboard (optional): installed (0\\.4\\.2)$' '$T/dashinstalled.out' && grep -q 'orca plugin update pstonesudol\\.software-factory' '$T/dashinstalled.out' && grep -q 'setup never updates it' '$T/dashinstalled.out' && ! grep -q '\\[y/N\\]' '$T/dashinstalled.out' && no_install_call && no_approve_call && allowed_calls && [ \"\$(grep -c '^orca plugin list --json$' '$STUB_LOG')\" = 1 ]"
+new_home dashinstalledunknown; dashboard_ready
+export STUB_PLUGIN_JSON='{"result":{"plugins":[{"pluginKey":"pstonesudol.software-factory"}]}}'
+rc=$(run_setup "$T/dashinstalledunknown.out" --offline)
+ok "dashboard already installed without a version shows unknown as its version" "[ $rc = 1 ] && grep -q '^7\\. Dashboard (optional): installed (unknown)$' '$T/dashinstalledunknown.out' && grep -q 'orca plugin update pstonesudol\\.software-factory' '$T/dashinstalledunknown.out' && no_install_call && no_approve_call && allowed_calls"
+
+new_home dashdry; dashboard_ready
+find "$CASEHOME" | sort > "$T/dashdry.before"
+rc=$(run_setup "$T/dashdry.out" --dry-run --offline)
+find "$CASEHOME" | sort > "$T/dashdry.after"
+ok "dashboard dry run prints step 7 not checked and the exact install command without any plugin call or writing" "[ $rc = 1 ] && grep -q '^7\\. Dashboard (optional): not checked because this is a dry run$' '$T/dashdry.out' && grep -qF 'dry run: would offer to install the dashboard with: orca plugin install pstonesudol/orca-software-factory-plugin' '$T/dashdry.out' && no_plugin_call && no_approve_call && allowed_calls && cmp -s '$T/dashdry.before' '$T/dashdry.after' && policy_same"
+new_home dashdryyes; dashboard_ready
+rc=$(run_setup "$T/dashdryyes.out" --dry-run --yes --offline)
+ok "dashboard dry run with --yes still prints not checked and the command and makes no plugin call" "[ $rc = 1 ] && grep -q '^7\\. Dashboard (optional): not checked because this is a dry run$' '$T/dashdryyes.out' && grep -qF 'dry run: would offer to install the dashboard with: orca plugin install pstonesudol/orca-software-factory-plugin' '$T/dashdryyes.out' && no_plugin_call && no_approve_call && allowed_calls"
+new_home dashdryinstalled; dashboard_ready
+export STUB_PLUGIN_JSON='{"result":{"plugins":[{"pluginKey":"pstonesudol.software-factory","version":"0.4.2"}]}}'
+rc=$(run_setup "$T/dashdryinstalled.out" --dry-run --offline)
+ok "dashboard dry run with the plugin installed makes no plugin call and still prints not checked and the command" "[ $rc = 1 ] && grep -q '^7\\. Dashboard (optional): not checked because this is a dry run$' '$T/dashdryinstalled.out' && grep -qF 'dry run: would offer to install the dashboard with: orca plugin install pstonesudol/orca-software-factory-plugin' '$T/dashdryinstalled.out' && no_plugin_call && no_approve_call && allowed_calls"
+new_home dashdrybadlist; dashboard_ready
+: > "$STUB_PLUGIN_LIST_FAIL"
+rc=$(run_setup "$T/dashdrybadlist.out" --dry-run --offline)
+ok "dashboard dry run with an unreadable plugin list makes no plugin call and still prints not checked and the command" "[ $rc = 1 ] && grep -q '^7\\. Dashboard (optional): not checked because this is a dry run$' '$T/dashdrybadlist.out' && grep -qF 'dry run: would offer to install the dashboard with: orca plugin install pstonesudol/orca-software-factory-plugin' '$T/dashdrybadlist.out' && no_plugin_call && no_approve_call && allowed_calls"
+new_home dashdrynoorca; dashboard_ready
+rc=$(run_setup_path "$T/dashdrynoorca.out" "$T/noorca" --dry-run --offline)
+ok "dashboard dry run without orca makes no plugin call and still prints not checked and the command" "[ $rc = 1 ] && grep -q '^7\\. Dashboard (optional): not checked because this is a dry run$' '$T/dashdrynoorca.out' && grep -qF 'dry run: would offer to install the dashboard with: orca plugin install pstonesudol/orca-software-factory-plugin' '$T/dashdrynoorca.out' && no_plugin_call && no_approve_call && ! grep -q '^orca plugin list --json$' '$STUB_LOG'"
+
+new_home dashnotty; dashboard_ready
+rc=$(run_setup "$T/dashnotty.out" --offline)
+ok "dashboard without a terminal and without --yes skips the question, names the install command and installs nothing" "[ $rc = 1 ] && grep -q '^7\\. Dashboard (optional): not installed$' '$T/dashnotty.out' && grep -qF 'skipped: no terminal and no --yes; run orca plugin install pstonesudol/orca-software-factory-plugin later' '$T/dashnotty.out' && ! grep -q '\\[y/N\\]' '$T/dashnotty.out' && no_install_call && no_approve_call && allowed_calls"
+new_home dashpipe; dashboard_ready
+printf 'y\ny\ny\ny\n' > "$T/dashpipe.feed"
+rc=$(run_setup_file "$T/dashpipe.out" "$T/dashpipe.feed" --offline)
+ok "dashboard file stdin with yes but no terminal skips the question and installs nothing" "[ $rc = 1 ] && grep -q '^7\\. Dashboard (optional): not installed$' '$T/dashpipe.out' && ! grep -q '\\[y/N\\]' '$T/dashpipe.out' && no_install_call && no_approve_call && allowed_calls"
+
+echo "--- dashboard changes neither What is left nor the exit code"
+new_home eq-base; dashboard_ready
+rc=$(run_setup "$T/eq-base.out" --offline)
+printf '%s\n' "$rc" > "$T/eq.base.rc"; sed -n '/^What is left:/,$p' "$T/eq-base.out" > "$T/eq.base.left"
+new_home eq-0; dashboard_ready
+STUB_PLUGIN_INSTALL_RC=0; STUB_PLUGIN_INSTALL_OUT='Installed pstonesudol.software-factory 0.4.2'
+rc=$(run_setup "$T/eq-0.out" --yes --offline)
+printf '%s\n' "$rc" > "$T/eq-0.rc"; sed -n '/^What is left:/,$p' "$T/eq-0.out" > "$T/eq-0.left"
+new_home eq-3; dashboard_ready
+rc=$(run_setup "$T/eq-3.out" --yes --offline)
+printf '%s\n' "$rc" > "$T/eq-3.rc"; sed -n '/^What is left:/,$p' "$T/eq-3.out" > "$T/eq-3.left"
+new_home eq-1; dashboard_ready
+STUB_PLUGIN_INSTALL_RC=1; STUB_PLUGIN_INSTALL_OUT='Orca error: install failed'
+rc=$(run_setup "$T/eq-1.out" --yes --offline)
+printf '%s\n' "$rc" > "$T/eq-1.rc"; sed -n '/^What is left:/,$p' "$T/eq-1.out" > "$T/eq-1.left"
+new_home eq-badlist; dashboard_ready
+: > "$STUB_PLUGIN_LIST_FAIL"
+rc=$(run_setup "$T/eq-badlist.out" --offline)
+printf '%s\n' "$rc" > "$T/eq-badlist.rc"; sed -n '/^What is left:/,$p' "$T/eq-badlist.out" > "$T/eq-badlist.left"
+new_home eq-installed; dashboard_ready
+export STUB_PLUGIN_JSON='{"result":{"plugins":[{"pluginKey":"pstonesudol.software-factory","version":"0.4.2"}]}}'
+rc=$(run_setup "$T/eq-installed.out" --offline)
+printf '%s\n' "$rc" > "$T/eq-installed.rc"; sed -n '/^What is left:/,$p' "$T/eq-installed.out" > "$T/eq-installed.left"
+mkdir -p "$T/eqnoorca"
+for f in "$T"/noorca/*; do ln -s "$f" "$T/eqnoorca/${f##*/}"; done
+cat > "$T/eqnoorca/orca" <<EOF
+#!/bin/bash
+if [ -e "\${STUB_PLUGIN_SELF_REMOVE_MARKER:-}" ]; then
+  rm -f -- "\$0"
+else
+  : > "\${STUB_PLUGIN_SELF_REMOVE_MARKER:-/dev/null}"
+fi
+exec "$T/stub/orca" "\$@"
+EOF
+chmod +x "$T/eqnoorca/orca"
+new_home eq-noorca; dashboard_ready
+export STUB_PLUGIN_SELF_REMOVE_MARKER="$T/eq-self-remove.marker"; rm -f "$STUB_PLUGIN_SELF_REMOVE_MARKER"
+rc=$(run_setup_path "$T/eq-noorca.out" "$T/eqnoorca" --offline)
+unset STUB_PLUGIN_SELF_REMOVE_MARKER
+printf '%s\n' "$rc" > "$T/eq-noorca.rc"; sed -n '/^What is left:/,$p' "$T/eq-noorca.out" > "$T/eq-noorca.left"
+ok "dashboard outcomes 0, 3, other, unreadable list, installed and missing orca leave What is left and the exit code identical" "eqok=1; for f in 0 3 1 badlist installed noorca; do cmp -s '$T/eq.base.left' '$T/eq-'\${f}'.left' && cmp -s '$T/eq.base.rc' '$T/eq-'\${f}'.rc' || eqok=0; done; [ \"\$eqok\" = 1 ]"
+ok "a missing orca during the dashboard step still leaves what is left identical to a normal run" "grep -q '^7\\. Dashboard (optional): unknown$' '$T/eq-noorca.out' && grep -q 'skipped: orca is not on PATH' '$T/eq-noorca.out'"
 
 echo "--- guards"
 new_home guard; write_all_labels; write_all_bots
@@ -613,7 +775,7 @@ ok "after the placeholder is filled a rerun shows step 3 done and prompts nothin
 
 new_home phkeep; write_all_labels; write_all_bots; all_folders id-lead
 { printf 'custom architect preamble\n'; cat "$SFT/bots-rendered/architect/SOUL.md"; } > "$CASEHOME/.orca/bots/folder-1/SOUL.md"
-printf 'y\n' > "$T/phkeep.ans"
+printf 'y\nn\n' > "$T/phkeep.ans"
 rc=$(run_setup_pty "$T/phkeep.out" "$T/phkeep.ans" --offline)
 ok "changed Architect file with a placeholder is offered placeholder-only replacement and keeps the rest" "[ $rc = 1 ] && grep -q 'bot:id-lead' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -qx 'custom architect preamble' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && ! grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -q 'replaced only <factory-lead-bot-id> in Architect' '$T/phkeep.out'"
 ok "placeholder-only replacement writes a backup of the old file" "grep -rqx 'custom architect preamble' '$SFT/backups' && grep -rq '<factory-lead-bot-id>' '$SFT/backups'"
@@ -636,7 +798,7 @@ for i in 1 2 3 4 5 6 7 8 9; do
     copy_soul "folder-$i" "${ROLE_SLUGS[$i]}"
   fi
 done
-printf 'n\ny\n' > "$T/phnext0.ans"
+printf 'n\ny\nn\n' > "$T/phnext0.ans"
 rc=$(run_setup_pty "$T/phnext0.out" "$T/phnext0.ans" --offline)
 ok "zero Factory Lead changed Architect placeholder shows the normal diff and asks" "[ $rc = 1 ] && grep -q 'diff for Architect' '$T/phnext0.out' && grep -q 'Replace changed Architect SOUL.md' '$T/phnext0.out' && grep -q 'replaced Architect:' '$T/phnext0.out'"
 ok "zero Factory Lead yes replaces with the rendered placeholder, backs up, and still lists the placeholder remaining" "cmp -s '$CASEHOME/.orca/bots/folder-1/SOUL.md' '$SFT/bots-rendered/architect/SOUL.md' && grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -rqx 'custom zero lead preamble' '$SFT/backups' && grep -q -- '- Architect: <factory-lead-bot-id> remains' '$T/phnext0.out'"
@@ -674,7 +836,7 @@ for i in 1 2 3 4 5 6 7 8 9; do
   if [ "$i" = 1 ]; then copy_soul "folder-$i" "${ROLE_SLUGS[$i]}" some-real-id; else copy_soul "folder-$i" "${ROLE_SLUGS[$i]}"; fi
 done
 printf 'extra architect change\n' >> "$CASEHOME/.orca/bots/folder-1/SOUL.md"
-printf 'n\n' > "$T/realchange.ans"
+printf 'n\nn\n' > "$T/realchange.ans"
 rc=$(run_setup_pty "$T/realchange.out" "$T/realchange.ans" --offline)
 ok "a changed Architect file with a real id is never replaced by a placeholder" "[ $rc = 1 ] && grep -q 'some-real-id' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && ! grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -qx 'extra architect change' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -q 'not replacing changed Architect' '$T/realchange.out' && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
 
@@ -727,7 +889,7 @@ for i in 1 2 3 4 5 6 7 8 9; do
   copy_soul "folder-$i" "${ROLE_SLUGS[$i]}"
 done
 printf 'default architect instructions\n' > "$CASEHOME/.orca/bots/folder-1/SOUL.md"
-printf 'n\ny\n' > "$T/realnoid.ans"
+printf 'n\ny\nn\n' > "$T/realnoid.ans"
 rc=$(run_setup_pty "$T/realnoid.out" "$T/realnoid.ans" --offline)
 ok "with no Factory Lead a changed Architect file with no real id gets the normal diff and question, never the over-existing-id message" "[ $rc = 1 ] && grep -q 'diff for Architect' '$T/realnoid.out' && grep -q 'Replace changed Architect SOUL.md' '$T/realnoid.out' && ! grep -q 'over the existing id' '$T/realnoid.out' && ! grep -q 'not replacing changed Architect' '$T/realnoid.out' && grep -q 'replaced Architect:' '$T/realnoid.out'"
 ok "the changed Architect file with no real id is replaced with the rendered file after the terminal yes and backed up" "grep -q '<factory-lead-bot-id>' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && ! grep -q 'default architect instructions' '$CASEHOME/.orca/bots/folder-1/SOUL.md' && grep -rqx 'default architect instructions' '$SFT/backups'"
@@ -755,7 +917,7 @@ fi
 echo "--- diff cut at 40 lines"
 new_home longdiff; write_all_labels; write_all_bots; all_folders id-lead
 i=1; while [ $i -le 60 ]; do printf 'old custom line %s\n' "$i"; i=$((i + 1)); done > "$CASEHOME/.orca/bots/folder-3/SOUL.md"
-printf 'n\n' > "$T/long.ans"
+printf 'n\nn\n' > "$T/long.ans"
 rc=$(run_setup_pty "$T/long.out" "$T/long.ans" --offline)
 sed "s|<factory-lead-bot-id>|id-lead|g" "$SFT/bots-rendered/developer/SOUL.md" > "$T/dev.rendered"
 total=$(diff -u "$CASEHOME/.orca/bots/folder-3/SOUL.md" "$T/dev.rendered" | wc -l | tr -d ' ')
