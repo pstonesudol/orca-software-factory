@@ -1585,6 +1585,42 @@ ok "exits 0 and starts nothing on the next sweep" "[ $rc = 0 ] && ! grep -q '^or
 ok "the owner is asked once attempts reach the cap" "[ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && [ \$(grep -c 'linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && jq -e '.ownerAskedAt != null and .attempts==2' '$F' >/dev/null"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
+echo "--- DEV-658 (F12): the finished-fix review start at the review round limit is parked onHold, like the fix path and release-holds.sh"
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$SFT/bin/run.sh" "$T/run.sh.real"
+printf '#!/bin/bash\nexit 6\n' > "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' run)
+cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+ok "exits 0 and reports the review round limit" "[ $rc = 0 ] && grep -q 'stage review at the review round limit' '$T/log/out'"
+ok "the claim is parked onHold, like the fix path and release-holds.sh" "jq -e '.onHold==true and .stage==\"fix\" and .attempts==0' '$F' >/dev/null"
+ok "the park is logged" "grep -q 'stage review at the review round limit after a finished fix; no worker started (owner question open)' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-658 (F10): a finished fix waiting for automated reviews is skipped, not rerun, before the attempts cap"
+claim fix 0
+H40=$(printf 'a%.0s' {1..40})
+jq --arg h "$H40" '.reviewApproved=true | .reviewPostedHead=$h' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$SFT/bin/merge.sh" "$T/merge.sh.real"
+cat > "$SFT/bin/merge.sh" <<EOS
+#!/bin/bash
+"$SFT/bin/claimctl.sh" set-field "\$1" reviewWaitUntil "\$(( \$(date -u +%s) + 600 ))"
+exit 7
+EOS
+chmod +x "$SFT/bin/merge.sh"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA="$H40" run)
+sleep 0.3
+ok "sweep 1: continues the merge queue and the stand-in merge.sh sets reviewWaitUntil" "[ $rc = 0 ] && grep -q 'continued merge queue for ENG-1 PR 5' '$T/log/out' && jq -e '(.reviewWaitUntil|type)==\"number\" and .attempts==1' '$F' >/dev/null"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA="$H40" run)
+ok "sweep 2: reviewWaitUntil skips the claim before the cap, charges no attempt, reruns no merge" "[ $rc = 0 ] && grep -q 'skip ENG-1 PR 5: waiting for automated reviews' '$T/log/out' && ! grep -q 'continued merge queue' '$T/log/out' && jq -e '.attempts==1' '$F' >/dev/null"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA="$H40" run)
+ok "sweep 3: still skipped, one merge run total across all three sweeps, no owner question" "[ $rc = 0 ] && grep -q 'skip ENG-1 PR 5: waiting for automated reviews' '$T/log/out' && [ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 0 ] && [ \$(grep -c 'linear label add ENG-1 --label needs-human' '$STUB_LOG') = 0 ] && jq -e '.attempts==1 and ((.ownerAskedAt//null)==null)' '$F' >/dev/null"
+cp "$T/merge.sh.real" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
 echo "--- DEV-658 (F2 b and d): recover.sh followed by remediate.sh starts exactly one worker"
 # recover.sh's own PR list and Linear reads need a shape remediate.sh's stub gh/orca do not return
 # (headSha and a bare ticket state object), so recover.sh runs with a second, minimal stub directory

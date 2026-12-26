@@ -506,6 +506,15 @@ while [ "$i" -lt "$COUNT" ]; do
     done|claimed|triage|architect|spec|dev|qa)
       echo "report $K PR $PR: claim stage $STAGE, the normal pipeline owns it"; unlock_claim; continue;;
   esac
+  # A claim waiting for automated reviews is owned by bin/watchdog.sh (it reruns bin/merge.sh on each sweep to
+  # recheck whether the reviews settled, or to park on timeout, with the deadline pinned per head), the same
+  # exemption bin/recover.sh applies: without it, a merge.sh this sweep itself started in the background (the
+  # continue-merge-queue step below) that is still waiting leaves the claim at stage fix, so the next sweep
+  # reruns merge.sh again, charges another attempt and eventually asks the owner while the wait still runs.
+  if [ -n "$(jq -r '.reviewWaitUntil // empty' "$F")" ]; then
+    echo "skip $K PR $PR: waiting for automated reviews (the watchdog handles it)"
+    unlock_claim; continue
+  fi
   # A bot code review inside its reply window is healthy work in flight (the same BOTWAIT guard as recover.sh):
   # do not start a fix worker for its claim until the bot replies or the reply timeout passes.
   if [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] && [ -z "$(jq -r '.botReplyAt // empty' "$F")" ]; then
@@ -850,6 +859,8 @@ while [ "$i" -lt "$COUNT" ]; do
       continue
     fi
     if [ "$RRC" = 6 ]; then
+      "$SF/bin/claimctl.sh" set-field "$K" onHold true
+      log "$K" remediate "stage review at the review round limit after a finished fix; no worker started (owner question open)"
       echo "skip $K PR $PR: stage review at the review round limit (owner question open); retry after bin/findings.sh resume $K"
       continue
     fi
