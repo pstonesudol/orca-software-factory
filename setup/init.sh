@@ -20,7 +20,7 @@
 #          Replaced files are backed up to backups/upgrade-<timestamp>/ first. Local edits that merge cleanly
 #          are kept; conflicting files are left unchanged and reported. The policy is never changed, and
 #          upgrade refuses while work is running: an active claim with a live worker, an unparked active claim,
-#          or a held merge-queue, e2e or per-PR lock. A parked claim with no live worker (onHold or
+#          or a held merge-queue-<slug> (or legacy merge-queue), e2e or per-PR lock. A parked claim with no live worker (onHold or
 #          awaiting-approval) does not block. The install lock is held from the scan through replacement.
 #          With no snapshot it only reports differences and exits nonzero.
 # Options: --dry-run (print the plan, write nothing), --force (replace an existing install, old files go to backups/).
