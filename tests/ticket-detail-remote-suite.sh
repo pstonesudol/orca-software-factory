@@ -40,6 +40,14 @@ if [ "$1" = "api" ]; then
       fi
       if [ -n "$JQEXPR" ]; then printf '%s' "$RAW" | jq -c "$JQEXPR"; else printf '%s\n' "$RAW"; fi
       exit 0;;
+    user)
+      if [ "${STUB_GH_FAIL_WHOAMI:-0}" = "1" ]; then echo "stub whoami failure" >&2; exit 1; fi
+      echo "${STUB_GH_WHOAMI:-factory-bot}"; exit 0;;
+    repos/*/pulls/*/reviews*)
+      if [ "${STUB_GH_FAIL_REVIEWS:-0}" = "1" ] || [ "${STUB_GH_FAIL_ALL:-0}" = "1" ]; then echo "stub reviews failure" >&2; exit 1; fi
+      raw="${STUB_GH_REVIEWS_JSON:-[]}"
+      if [ -n "$JQEXPR" ]; then printf '%s' "$raw" | jq -c "$JQEXPR"; else printf '%s\n' "$raw"; fi
+      exit 0;;
     repos/*/pulls/*/files*)
       if [ "${STUB_GH_FAIL_FILES:-0}" = "1" ] || [ "${STUB_GH_FAIL_ALL:-0}" = "1" ]; then echo "stub files failure" >&2; exit 1; fi
       repo=${2#repos/}; repo=${repo%%/pulls/*}
@@ -59,7 +67,7 @@ fi
 if [ "$1 $2" = "pr view" ]; then
   num=$3; repo=$5; key="$repo#$num"
   entry=$(printf '%s' "${STUB_GH_PR_MAP:-{}}" | jq -c --arg k "$key" '.[$k] // empty' 2>/dev/null)
-  [ -n "$entry" ] || entry='{"state":"OPEN","isDraft":false,"headRefOid":"","labels":[],"statusCheckRollup":[],"url":null,"number":0}'
+  [ -n "$entry" ] || entry='{"state":"OPEN","isDraft":false,"headRefOid":"","labels":[],"statusCheckRollup":[],"url":null,"number":0,"mergeStateStatus":"CLEAN","mergeable":"MERGEABLE"}'
   case "$JSONFIELDS" in
     *statusCheckRollup*)
       if [ "${STUB_GH_FAIL_CHECKS:-0}" = "1" ] || [ "${STUB_GH_FAIL_ALL:-0}" = "1" ]; then echo "stub checks failure" >&2; exit 1; fi
@@ -68,7 +76,7 @@ if [ "$1 $2" = "pr view" ]; then
     *)
       if [ "${STUB_GH_FAIL_VIEW:-0}" = "1" ] || [ "${STUB_GH_FAIL_ALL:-0}" = "1" ]; then echo "stub view failure" >&2; exit 1; fi
       if [ "${STUB_GH_MALFORMED_VIEW:-0}" = "1" ]; then printf 'not json\n'; exit 0; fi
-      raw=$(printf '%s' "$entry" | jq -c '{number: (.number // 0), url: (.url // null), state: (.state // "OPEN"), isDraft: (.isDraft // false), headRefOid: (.headRefOid // ""), labels: (.labels // []), files: []}')
+      raw=$(printf '%s' "$entry" | jq -c '{number: (.number // 0), url: (.url // null), state: (.state // "OPEN"), isDraft: (.isDraft // false), headRefOid: (.headRefOid // ""), labels: (.labels // []), files: [], mergeStateStatus: (.mergeStateStatus // "CLEAN"), mergeable: (.mergeable // "MERGEABLE")}')
       ;;
   esac
   if [ -n "$JQEXPR" ]; then printf '%s' "$raw" | jq -c "$JQEXPR"; else printf '%s\n' "$raw"; fi
@@ -83,8 +91,11 @@ if [ -n "${STUB_GLAB_SLEEP:-}" ]; then sleep "$STUB_GLAB_SLEEP"; fi
 case "$*" in
   "api projects/group%2Fproj/merge_requests/30 --hostname gitlab.example.com")
     if [ "${STUB_GLAB_FAIL_VIEW:-0}" = "1" ]; then echo "stub mr failure" >&2; exit 1; fi
-    echo '{"iid":30,"web_url":"https://gitlab.example.com/group/proj/-/merge_requests/30","state":"opened","draft":false,"sha":"cafebabe1234567890cafebabe1234567890cafe","labels":[],"head_pipeline":{"id":900,"sha":"cafebabe1234567890cafebabe1234567890cafe","status":"success"}}'
+    echo '{"iid":30,"web_url":"https://gitlab.example.com/group/proj/-/merge_requests/30","state":"opened","draft":false,"sha":"cafebabe1234567890cafebabe1234567890cafe","labels":[],"detailed_merge_status":"mergeable","head_pipeline":{"id":900,"sha":"cafebabe1234567890cafebabe1234567890cafe","status":"success"}}'
     exit 0;;
+  "api user --hostname gitlab.example.com")
+    if [ "${STUB_GLAB_FAIL_WHOAMI:-0}" = "1" ]; then echo "stub whoami failure" >&2; exit 1; fi
+    echo '{"id":201,"username":"factory-bot"}'; exit 0;;
   "api projects/group%2Fproj/merge_requests/30/diffs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
     printf '%s' "${STUB_GLAB_FILES_JSON:-[]}" | jq -c '.[]'; exit 0;;
   "api projects/group%2Fproj/pipelines/900/jobs?per_page=100 --hostname gitlab.example.com --paginate --output ndjson")
@@ -126,15 +137,21 @@ STUB_GH_FAIL_ALL=0
 STUB_GH_MALFORMED_VIEW=0
 STUB_GH_MALFORMED_THREADS=0
 STUB_GH_SLEEP=''
+STUB_GH_REVIEWS_JSON='[]'
+STUB_GH_WHOAMI='factory-bot'
+STUB_GH_FAIL_REVIEWS=0
+STUB_GH_FAIL_WHOAMI=0
 STUB_GLAB_FILES_JSON='[]'
 STUB_GLAB_JOBS_JSON='[]'
 STUB_GLAB_TRIGGERS_JSON='[]'
 STUB_GLAB_DISCUSSIONS_JSON='[]'
 STUB_GLAB_FAIL_VIEW=0
+STUB_GLAB_FAIL_WHOAMI=0
 STUB_GLAB_SLEEP=''
 export STUB_GH_PR_MAP STUB_GH_FILES_MAP STUB_GH_THREADS_JSON STUB_GH_FAIL_VIEW STUB_GH_FAIL_CHECKS
 export STUB_GH_FAIL_THREADS STUB_GH_FAIL_FILES STUB_GH_FAIL_ALL STUB_GH_MALFORMED_VIEW STUB_GH_MALFORMED_THREADS STUB_GH_SLEEP
-export STUB_GLAB_FILES_JSON STUB_GLAB_JOBS_JSON STUB_GLAB_TRIGGERS_JSON STUB_GLAB_DISCUSSIONS_JSON STUB_GLAB_FAIL_VIEW STUB_GLAB_SLEEP
+export STUB_GH_REVIEWS_JSON STUB_GH_WHOAMI STUB_GH_FAIL_REVIEWS STUB_GH_FAIL_WHOAMI
+export STUB_GLAB_FILES_JSON STUB_GLAB_JOBS_JSON STUB_GLAB_TRIGGERS_JSON STUB_GLAB_DISCUSSIONS_JSON STUB_GLAB_FAIL_VIEW STUB_GLAB_FAIL_WHOAMI STUB_GLAB_SLEEP
 
 HEAD="0123456789abcdef0123456789abcdef01234567"
 HEAD2="fedcba9876543210fedcba9876543210fedcba98"
@@ -145,13 +162,35 @@ write_policy() { # DIR
     enabled: true,
     linear: {teams: ["ENG"], projects: ["Alpha App"], excludedProjects: []},
     repositories: {
-      "Alpha App": {github: "acme/alpha", slug: "alpha", mergeMode: "onApproval"},
-      "GitLab App": {forge: "gitlab", host: "gitlab.example.com", project: "group/proj", slug: "gitlab-app", mergeMode: "onApproval"}
+      "Alpha App": {github: "acme/alpha", slug: "alpha", mergeMode: "onApproval", checksRe: "^(build|test)$", requiredCheckCount: 2},
+      "GitLab App": {forge: "gitlab", host: "gitlab.example.com", project: "group/proj", slug: "gitlab-app", mergeMode: "onApproval", checksRe: "^(build|test)$", requiredCheckCount: 2}
     },
     limits: {maxConcurrentImplementations: 3, maxHeldClaims: 10, stageTimeoutMinutes: 45, ciWaitMaxMinutes: 60, maxRemediationAttempts: 3},
     models: {developer: ["acme/model-a"]},
     merge: {allowBotMerge: true, mode: "onApproval", approval: {approvedLabel: "merge-approved", command: "/merge"}}
   }' > "$1/intake-policy.json"
+}
+set_checks_config() { # RE (empty removes checksRe) COUNT (empty removes requiredCheckCount)
+  local re=${1:-} n=${2:-}
+  if [ -n "$re" ]; then re_json=$(printf '%s' "$re" | jq -Rs .); else re_json=null; fi
+  if [ -n "$n" ]; then n_json=$n; else n_json=null; fi
+  if [ "$re_json" = null ]; then
+    jq --argjson n "$n_json" '.repositories["Alpha App"] |= (del(.checksRe) | if $n == null then del(.requiredCheckCount) else .requiredCheckCount=$n end)' "$FX/intake-policy.json" > "$FX/policy.tmp" && mv "$FX/policy.tmp" "$FX/intake-policy.json"
+  elif [ "$n_json" = null ]; then
+    jq --arg re "$re" '.repositories["Alpha App"] |= (.checksRe=$re | del(.requiredCheckCount))' "$FX/intake-policy.json" > "$FX/policy.tmp" && mv "$FX/policy.tmp" "$FX/intake-policy.json"
+  else
+    jq --arg re "$re" --argjson n "$n_json" '.repositories["Alpha App"] |= (.checksRe=$re | .requiredCheckCount=$n)' "$FX/intake-policy.json" > "$FX/policy.tmp" && mv "$FX/policy.tmp" "$FX/intake-policy.json"
+  fi
+}
+normalized_checks() { # GitHub fixture -> cr_checks JSON through the real forge layer
+  FORGE=github TMPDIR="$T/scratchbase" bash -c '. "$1/bin/forge.sh" || exit 2; cr_checks acme/alpha 11' _ "$D"
+}
+lib_checks_green() { # NORMALIZED_JSON -> "green" or "notgreen" from bin/lib.sh checks_by_name and checks_ok
+  FACTORY_READONLY=1 FACTORY_SF="$FX" FACTORY_PROJECT="Alpha App" bash -c '
+    . "$1/bin/lib.sh" || exit 2
+    lines=$(checks_by_name) || exit 2
+    if checks_ok "$lines"; then echo green; else echo notgreen; fi
+  ' _ "$D" <<< "$1"
 }
 FXN=0
 new_fx() {
@@ -159,8 +198,9 @@ new_fx() {
   STUB_GH_PR_MAP='{}'; STUB_GH_FILES_MAP=''; STUB_GH_THREADS_JSON='[]'
   STUB_GH_FAIL_VIEW=0; STUB_GH_FAIL_CHECKS=0; STUB_GH_FAIL_THREADS=0; STUB_GH_FAIL_FILES=0; STUB_GH_FAIL_ALL=0
   STUB_GH_MALFORMED_VIEW=0; STUB_GH_MALFORMED_THREADS=0; STUB_GH_SLEEP=''
+  STUB_GH_REVIEWS_JSON='[]'; STUB_GH_WHOAMI='factory-bot'; STUB_GH_FAIL_REVIEWS=0; STUB_GH_FAIL_WHOAMI=0
   STUB_GLAB_FILES_JSON='[]'; STUB_GLAB_JOBS_JSON='[]'; STUB_GLAB_TRIGGERS_JSON='[]'; STUB_GLAB_DISCUSSIONS_JSON='[]'
-  STUB_GLAB_FAIL_VIEW=0; STUB_GLAB_SLEEP=''
+  STUB_GLAB_FAIL_VIEW=0; STUB_GLAB_FAIL_WHOAMI=0; STUB_GLAB_SLEEP=''
   : > "$STUB_LOG"
 }
 mk_claim() { # SLUG KEY JSON
@@ -401,10 +441,143 @@ check_remote_shape "no pull request" "$T/log/out"
 okj "missing prNumber gives no pull request reason, null remote parts and no-pull-request forge row" '.remote.pullRequest == null and .remote.diff == null and .remote.checks == null and .remote.checksSummary == null and .remote.threads == null and .remote.unresolvedThreads == null and .remote.approval == {ready: false, reason: "no pull request on the claim", stage: "awaiting-approval", headMatches: null} and (.sources | map(select(.name == "forge"))[0] | .state == "not-requested" and .readAt == null and .message == "no pull request")' "$T/log/out"
 ok "missing prNumber makes no forge call" "! grep -Eq '^(gh|glab) ' '$STUB_LOG'"
 
+echo "--- 7b. merge gate check rules, conflicts and standing changes-requested reviews"
+new_fx
+gh_ready_fixture
+gh_pr_patch '.["acme/alpha#11"].statusCheckRollup += [
+  {"name":"macOS report","conclusion":"SKIPPED","status":"COMPLETED","startedAt":"2026-12-21T09:32:00Z"},
+  {"name":"neutral report","conclusion":"NEUTRAL","status":"COMPLETED","startedAt":"2026-12-21T09:33:00Z"}
+]'
+put_ready_claim ENG-12 '{}'
+run_remote "$FX" ENG-12
+ok "skipped and neutral non-required checks exit 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+okj "skipped and neutral non-required checks leave ready true with checksSummary passing" '.remote.approval == {ready: true, reason: null, stage: "awaiting-approval", headMatches: true} and .remote.checksSummary == "passing"' "$T/log/out"
+okj "the displayed checks still list the skipped and neutral runs as other" '([.remote.checks[] | select(.name == "macOS report" and .state == "other")] | length) == 1 and ([.remote.checks[] | select(.name == "neutral report" and .state == "other")] | length) == 1' "$T/log/out"
+SKIPPED_CHECKS=$(normalized_checks)
+ok "lib.sh checks_ok agrees the skipped and neutral case is green" "[ \"\$(lib_checks_green \"\$SKIPPED_CHECKS\")\" = green ]"
+
+new_fx
+gh_ready_fixture
+gh_pr_patch '.["acme/alpha#11"].statusCheckRollup = [
+  {"name":"build","conclusion":"SUCCESS","status":"COMPLETED","startedAt":"2026-12-21T09:30:00Z"},
+  {"name":"test","conclusion":"SKIPPED","status":"COMPLETED","startedAt":"2026-12-21T09:31:00Z"}
+]'
+put_ready_claim ENG-12 '{}'
+run_remote "$FX" ENG-12
+okj "a required skipped check is finished and not ready, never reported as pending" '.remote.checksSummary == "failing" and .remote.approval.ready == false and .remote.approval.reason == "checks are failing"' "$T/log/out"
+
+new_fx
+set_checks_config '^(build|test|PR title)$' 3
+gh_ready_fixture
+gh_pr_patch '.["acme/alpha#11"].statusCheckRollup = [
+  {"name":"build","conclusion":"SUCCESS","status":"COMPLETED","startedAt":"2026-12-21T09:30:00Z"},
+  {"name":"test","conclusion":"SUCCESS","status":"COMPLETED","startedAt":"2026-12-21T09:31:00Z"},
+  {"name":"PR title","conclusion":"CANCELLED","status":"COMPLETED","startedAt":"2026-12-21T10:00:00Z"},
+  {"name":"PR title","conclusion":"SUCCESS","status":"COMPLETED","startedAt":"2026-12-21T10:05:00Z"}
+]'
+put_ready_claim ENG-12 '{}'
+run_remote "$FX" ENG-12
+ok "superseded cancelled run exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+okj "a cancelled run superseded by a newer success of the same name is ready and passing" '.remote.checksSummary == "passing" and .remote.approval.ready == true and .remote.approval.reason == null' "$T/log/out"
+SUPERSEDED_CHECKS=$(normalized_checks)
+ok "lib.sh checks_ok agrees the superseded cancelled case is green" "[ \"\$(lib_checks_green \"\$SUPERSEDED_CHECKS\")\" = green ]"
+
+new_fx
+set_checks_config '^(build|test|PR title)$' 3
+gh_ready_fixture
+gh_pr_patch '.["acme/alpha#11"].statusCheckRollup = [
+  {"name":"build","conclusion":"SUCCESS","status":"COMPLETED","startedAt":"2026-12-21T09:30:00Z"},
+  {"name":"test","conclusion":"SUCCESS","status":"COMPLETED","startedAt":"2026-12-21T09:31:00Z"},
+  {"name":"PR title","conclusion":"SUCCESS","status":"COMPLETED","startedAt":"2026-12-21T10:00:00Z"},
+  {"name":"PR title","conclusion":"FAILURE","status":"COMPLETED","startedAt":"2026-12-21T10:05:00Z"}
+]'
+put_ready_claim ENG-12 '{}'
+run_remote "$FX" ENG-12
+okj "a newer failure after an older pass gives failing and not ready" '.remote.checksSummary == "failing" and .remote.approval.ready == false and .remote.approval.reason == "checks are failing"' "$T/log/out"
+NEWER_FAIL_CHECKS=$(normalized_checks)
+ok "lib.sh checks_ok agrees the newer failure case is not green" "[ \"\$(lib_checks_green \"\$NEWER_FAIL_CHECKS\")\" = notgreen ]"
+
+new_fx
+gh_ready_fixture
+gh_pr_patch '.["acme/alpha#11"].statusCheckRollup = [
+  {"name":"build","conclusion":"SUCCESS","status":"COMPLETED","startedAt":"2026-12-21T09:30:00Z"}
+]'
+put_ready_claim ENG-12 '{}'
+run_remote "$FX" ENG-12
+okj "too few required checks reported gives pending and checks have not finished" '.remote.checksSummary == "pending" and .remote.approval.ready == false and .remote.approval.reason == "checks have not finished"' "$T/log/out"
+SHORT_CHECKS=$(normalized_checks)
+ok "lib.sh checks_ok agrees the shortfall is not green" "[ \"\$(lib_checks_green \"\$SHORT_CHECKS\")\" = notgreen ]"
+
+new_fx
+gh_ready_fixture
+gh_pr_patch '.["acme/alpha#11"].statusCheckRollup = [
+  {"name":"macOS report","conclusion":"SUCCESS","status":"COMPLETED","startedAt":"2026-12-21T09:30:00Z"}
+]'
+put_ready_claim ENG-12 '{}'
+run_remote "$FX" ENG-12
+okj "checks that match no required name give summary none and no checks have reported" '.remote.checksSummary == "none" and .remote.approval.ready == false and .remote.approval.reason == "no checks have reported"' "$T/log/out"
+
+new_fx
+set_checks_config '' ''
+gh_ready_fixture
+put_ready_claim ENG-12 '{}'
+run_remote "$FX" ENG-12
+okj "no checksRe configuration is not ready, matching bin/merge.sh config refusal" '.remote.approval.ready == false and .remote.approval.reason == "the repository check configuration is missing or invalid" and .remote.checksSummary == null and (.remote.checks | length) == 2' "$T/log/out"
+
+new_fx
+set_checks_config '^(build|test)$' ''
+gh_ready_fixture
+put_ready_claim ENG-12 '{}'
+run_remote "$FX" ENG-12
+okj "no requiredCheckCount uses the merge.sh default of two required names" '.remote.checksSummary == "passing" and .remote.approval.ready == true' "$T/log/out"
+
+new_fx
+gh_ready_fixture
+gh_pr_patch '.["acme/alpha#11"].mergeStateStatus = "DIRTY"'
+put_ready_claim ENG-12 '{}'
+run_remote "$FX" ENG-12
+okj "merge conflicts give ready false with its own fixed reason" '.remote.approval.ready == false and .remote.approval.reason == "the pull request has merge conflicts"' "$T/log/out"
+
+new_fx
+gh_ready_fixture
+gh_pr_patch '.["acme/alpha#11"].mergeable = "UNKNOWN"'
+put_ready_claim ENG-12 '{}'
+run_remote "$FX" ENG-12
+okj "an unknown merge state gives ready null, never ready" '.remote.approval.ready == null and .remote.approval.reason == "the pull request merge state is unknown"' "$T/log/out"
+
+new_fx
+gh_ready_fixture
+STUB_GH_REVIEWS_JSON='[{"user":{"login":"reviewer"},"state":"CHANGES_REQUESTED","submitted_at":"2026-12-21T09:40:00Z"}]'
+put_ready_claim ENG-12 '{}'
+run_remote "$FX" ENG-12
+okj "a standing changes-requested review gives ready false with its own fixed reason" '.remote.approval.ready == false and .remote.approval.reason == "changes were requested on the pull request"' "$T/log/out"
+
+new_fx
+gh_ready_fixture
+STUB_GH_REVIEWS_JSON='[{"user":{"login":"factory-bot"},"state":"CHANGES_REQUESTED","submitted_at":"2026-12-21T09:40:00Z"}]'
+put_ready_claim ENG-12 '{}'
+run_remote "$FX" ENG-12
+okj "the factory account's own changes-requested review does not block ready" '.remote.approval.ready == true and .remote.approval.reason == null' "$T/log/out"
+
+new_fx
+gh_ready_fixture
+STUB_GH_REVIEWS_JSON='[{"user":{"login":"reviewer"},"state":"CHANGES_REQUESTED","submitted_at":"2026-12-21T09:40:00Z"}]'
+STUB_GH_FAIL_WHOAMI=1
+put_ready_claim ENG-12 '{}'
+run_remote "$FX" ENG-12
+okj "an unreadable whoami with a changes-requested review gives ready null and failed forge source" '.remote.approval.ready == null and .remote.approval.reason == "the forge read could not be completed" and (.sources | map(select(.name == "forge"))[0] | .state == "failed")' "$T/log/out"
+
+new_fx
+gh_ready_fixture
+STUB_GH_FAIL_REVIEWS=1
+put_ready_claim ENG-12 '{}'
+run_remote "$FX" ENG-12
+okj "an unreadable review list gives ready null, never ready" '.remote.approval.ready == null and .remote.approval.reason == "the forge read could not be completed" and (.sources | map(select(.name == "forge"))[0] | .state == "failed")' "$T/log/out"
+
 echo "--- 8. GitLab repository reads through glab"
 new_fx
 STUB_GLAB_FILES_JSON='[{"old_path":"bin/a.sh","new_path":"bin/a.sh","diff":"@@ -0,0 +1,2 @@\n+one\n+two\n"},{"old_path":"bin/b.sh","new_path":"bin/b.sh","diff":"@@ -1 +0,0 @@\n-gone\n"}]'
-STUB_GLAB_JOBS_JSON='[{"name":"build","status":"success","started_at":"2026-01-02T00:05:00Z","created_at":"2026-01-02T00:00:00Z"}]'
+STUB_GLAB_JOBS_JSON='[{"name":"build","status":"success","started_at":"2026-01-02T00:05:00Z","created_at":"2026-01-02T00:00:00Z"},{"name":"test","status":"success","started_at":"2026-01-02T00:04:00Z","created_at":"2026-01-02T00:00:00Z"}]'
 STUB_GLAB_DISCUSSIONS_JSON='[{"id":"d1","notes":[{"id":501,"resolvable":true,"resolved":false,"author":{"id":201,"username":"factory-bot"},"position":{"new_path":"bin/a.sh","new_line":5},"body":"Please fix /home/alice/secret in this line","created_at":"2026-01-02T00:00:00Z"}]},{"id":"d2","notes":[{"id":502,"resolvable":true,"resolved":true,"author":{"id":202,"username":"alice-bot"},"position":{"new_path":"bin/b.sh","new_line":9},"body":"resolved one","created_at":"2026-01-01T00:00:00Z"}]}]'
 mk_claim gitlab-app ENG-30 '{"issue":"ENG-30","repo":"https://gitlab.example.com/group/proj","stage":"dev","prNumber":30}'
 : > "$STUB_LOG"
@@ -419,6 +592,21 @@ okj "GitLab thread fields match the fixture" '.remote.threads[0] | .id == "d1" a
 okj "GitLab unresolvedThreads is 1 and the forge source is ok" '.remote.unresolvedThreads == 1 and (.sources | map(select(.name == "forge"))[0] | .state == "ok")' "$T/log/out"
 ok "GitLab run calls glab and never gh" "grep -q '^glab api projects/group%2Fproj/merge_requests/30 ' '$STUB_LOG' && grep -q '^glab api projects/group%2Fproj/merge_requests/30/discussions' '$STUB_LOG' && ! grep -q '^gh ' '$STUB_LOG'"
 ok "GitLab run makes no unexpected stub call" "! grep -q '^UNEXPECTED' '$STUB_LOG'"
+
+new_fx
+GITLAB_HEAD="cafebabe1234567890cafebabe1234567890cafe"
+STUB_GLAB_JOBS_JSON='[{"name":"build","status":"success","started_at":"2026-01-02T00:05:00Z","created_at":"2026-01-02T00:00:00Z"},{"name":"test","status":"success","started_at":"2026-01-02T00:04:00Z","created_at":"2026-01-02T00:00:00Z"},{"name":"macOS report","status":"manual","started_at":"2026-01-02T00:03:00Z","created_at":"2026-01-02T00:00:00Z"},{"name":"docs job","status":"skipped","started_at":"2026-01-02T00:02:00Z","created_at":"2026-01-02T00:00:00Z"}]'
+mk_claim gitlab-app ENG-31 '{"issue":"ENG-31","repo":"https://gitlab.example.com/group/proj","stage":"awaiting-approval","prNumber":30,"reviewApproved":true,"awaitingDiffSha":"diff-sha-1","awaitingHead":"'"$GITLAB_HEAD"'"}'
+run_remote "$FX" ENG-31
+ok "GitLab skipped and manual non-required jobs exit 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+okj "GitLab manual and skipped non-required jobs leave ready true and checksSummary passing" '.remote.approval.ready == true and .remote.approval.reason == null and .remote.checksSummary == "passing" and ([.remote.checks[] | select(.name == "macOS report" and .state == "other")] | length) == 1 and ([.remote.checks[] | select(.name == "docs job" and .state == "other")] | length) == 1' "$T/log/out"
+ok "GitLab run reads whoami and reviews through glab only" "grep -q '^glab api user --hostname gitlab.example.com' '$STUB_LOG' && ! grep -q '^gh ' '$STUB_LOG'"
+
+new_fx
+STUB_GLAB_JOBS_JSON='[{"name":"build","status":"success","started_at":"2026-01-02T00:05:00Z","created_at":"2026-01-02T00:00:00Z"},{"name":"test","status":"manual","started_at":"2026-01-02T00:04:00Z","created_at":"2026-01-02T00:00:00Z"}]'
+mk_claim gitlab-app ENG-32 '{"issue":"ENG-32","repo":"https://gitlab.example.com/group/proj","stage":"awaiting-approval","prNumber":30,"reviewApproved":true,"awaitingDiffSha":"diff-sha-1","awaitingHead":"'"$GITLAB_HEAD"'"}'
+run_remote "$FX" ENG-32
+okj "a GitLab required manual job is finished, failing and never pending" '.remote.checksSummary == "failing" and .remote.approval.ready == false and .remote.approval.reason == "checks are failing"' "$T/log/out"
 
 echo "--- 9. privacy and limits"
 new_fx
@@ -479,7 +667,7 @@ EN_DASH=$(printf '\342\200\223')
 ok "contract document exists" "[ -f '$DOC' ]"
 ok "contract document has no em dash" "! grep -Fq '$EM_DASH' '$DOC'"
 ok "contract document has no en dash" "! grep -Fq '$EN_DASH' '$DOC'"
-ok "contract document documents --remote and the new limits and reasons" "for s in '--remote' 'remote.pullRequest' 'remote.diff' 'remote.checks' 'remote.threads' 'remote.approval' 'the forge read could not be completed' 'no pull request on the claim' 'the claim is not waiting for approval' 'the code review is not recorded as approved' 'the approval baseline is missing' 'the pull request is merged' 'the pull request is closed' 'the pull request is a draft' 'the head moved after the approval baseline' 'checks are failing' 'checks have not finished' 'no checks have reported' 'review threads are unresolved' 'already approved' 'FACTORY_TICKET_DETAIL_REMOTE_TIMEOUT' 'forge read failed' 'no pull request' 'not requested' '1000' '50' 'ticket-detail-remote'; do grep -Fq -- \"\$s\" '$DOC' || exit 1; done"
+ok "contract document documents --remote and the new limits and reasons" "for s in '--remote' 'remote.pullRequest' 'remote.diff' 'remote.checks' 'remote.threads' 'remote.approval' 'the forge read could not be completed' 'the pull request merge state is unknown' 'no pull request on the claim' 'the claim is not waiting for approval' 'the code review is not recorded as approved' 'the approval baseline is missing' 'the pull request is merged' 'the pull request is closed' 'the pull request is a draft' 'the head moved after the approval baseline' 'the pull request has merge conflicts' 'changes were requested on the pull request' 'the repository check configuration is missing or invalid' 'checks are failing' 'checks have not finished' 'no checks have reported' 'review threads are unresolved' 'already approved' 'FACTORY_TICKET_DETAIL_REMOTE_TIMEOUT' 'forge read failed' 'no pull request' 'not requested' '1000' '50' 'ticket-detail-remote' 'base branch' 'needs-human' 'bin/merge.sh'; do grep -Fq -- \"\$s\" '$DOC' || exit 1; done"
 ok "status contract documents the two feature flags" "grep -Fq 'ticket-detail-remote' '$D/docs/STATUS-JSON.md'"
 ok "contract example JSON is valid and has remote" "sed -n '/^Remote mode example/,\$p' '$DOC' | sed -n '/^\`\`\`json\$/,/^\`\`\`\$/p' | sed '1d;\$d' | jq -e '.schemaVersion == 1 and .remote.approval.ready == false' >/dev/null"
 

@@ -205,7 +205,7 @@ Present as `null` when `--remote` is not given. With `--remote`, `remote` is an 
 | `diff` | object or null | Changed file and line counts from `cr_view` `files` | No pull request on the claim, or the `cr_view` read failed or was malformed |
 | `checks` | array of objects or null | Checks, at most the newest 50 by `at`, newest first | The `cr_checks` read failed, timed out or was malformed, or no pull request |
 | `checksOmitted` | integer or null | Number of checks left out by the 50 check limit | The `cr_checks` read failed, timed out or was malformed, or no pull request |
-| `checksSummary` | string or null | `passing`, `failing`, `pending` or `none`, using the same vocabulary as `parse_prchecks` in `bin/status.sh` | The `cr_checks` read failed, timed out or was malformed, or no pull request |
+| `checksSummary` | string or null | `passing`, `failing`, `pending` or `none`, using the same vocabulary as `parse_prchecks` in `bin/status.sh` but judged only on the required checks exactly as `bin/merge.sh` judges them (see the check rule below) | The `cr_checks` read failed, timed out or was malformed, no pull request, or the repository check configuration is missing or invalid |
 | `threads` | array of objects or null | Unresolved review threads only, oldest first, at most 50 | The `cr_list_review_threads` read failed, timed out or was malformed, or no pull request |
 | `threadsOmitted` | integer or null | Number of unresolved threads left out by the 50 thread limit | The `cr_list_review_threads` read failed, timed out or was malformed, or no pull request |
 | `unresolvedThreads` | integer or null | Full unresolved thread count before the cap | The `cr_list_review_threads` read failed, timed out or was malformed, or no pull request |
@@ -263,18 +263,26 @@ Text handling for `body`, `author` and `path` is the same cleaner used for findi
 
 ### `remote.approval`
 
-`ready` is the read-only approximation of the approval path: it compares the same claim fields the approval path uses (`stage` `awaiting-approval`, `reviewApproved` true, a recorded non-empty `awaitingDiffSha`, `awaitingHead` equal to the live head) and the live change request state. It never recomputes a diff fingerprint because that needs `git` and this command never calls `git`, so `bin/merge.sh` stays the authoritative gate.
+`ready` is the read-only approximation of the approval path: it compares the same claim fields the approval path uses (`stage` `awaiting-approval`, `reviewApproved` true, a recorded non-empty `awaitingDiffSha`, `awaitingHead` equal to the live head), the live change request state and the same required check set and per-name rule that `bin/merge.sh` applies (`checksRe`, `requiredCheckCount`, `checks_by_name` and `checks_ok`). The pure check functions live in `bin/checks.sh`, sourced by both `bin/ticket-detail.sh` and `bin/lib.sh`, so the two paths cannot drift apart.
+
+The check rule covers only the checks whose name matches the repository `checksRe` pattern (the same pattern `bin/lib.sh` loads, with `FACTORY_CHECKS_RE` overriding it as in the merge gate) and that match at least `requiredCheckCount` distinct names. `requiredCheckCount` falls back to `merge.requiredCheckCount`, then to `2`, as in `bin/lib.sh`. Repeated runs of one check name count once, by the newest started run (an older failure followed by a newer pass is a pass, and an older pass cannot hide a newer failure, with the fail-closed rules of `checks_by_name`). A skipped, neutral or otherwise terminal non-passing run (`other`) is finished, not pending; it is never counted as pending and leaves the name not passing. `checksSummary` summarises only that required-check result: `passing` when every required name is a pass and at least `requiredCheckCount` names reported, `failing` when any required name is a fail or another finished non-passing state (`other`), `pending` when a required name is pending or queued or fewer required names reported than `requiredCheckCount`, and `none` when no required name reported. The displayed `checks` list still shows every reported check, including non-required checks such as a skipped report job, so a consumer can see them without them affecting `ready`. A repository with no `checksRe` or an invalid `requiredCheckCount` is not ready with the fixed reason `the repository check configuration is missing or invalid` and `checksSummary` is null, matching `bin/merge.sh` refusing to run without a valid repository CI configuration.
+
+`ready` also checks the two read-only forge signals available through the forge layer. A standing merge conflict (`cr_view` `mergeable` `conflict`, from GitHub `mergeStateStatus` or GitLab `detailed_merge_status`) gives `ready` false with reason `the pull request has merge conflicts`, and a standing `CHANGES_REQUESTED` review by any reviewer other than the signed-in factory account gives `ready` false with reason `changes were requested on the pull request`; both follow `bin/merge.sh`. An unreadable merge state (`mergeable` `unknown`, for example while GitHub is still computing it) gives `ready` null with reason `the pull request merge state is unknown`, never ready. An unreadable review list, or an unreadable signed-in account when a `CHANGES_REQUESTED` review exists, gives `ready` null with reason `the forge read could not be completed` and marks the `forge` source failed, never ready.
+
+`ready` does not check the ticket labels `needs-human` and `security`. This command makes no Linear call, so those labels cannot be read here; `bin/merge.sh` does check them and refuses to merge a ticket that carries either label.
+
+`awaitingDiffSha` is checked only as a non-empty recorded string; this command never calls `git` and never recomputes a diff fingerprint. A moved base branch can change the pull request diff while its head commit stays the same, so `awaitingHead` can still match `headSha` and `ready` can stay true. That is deliberate: `bin/merge.sh` recomputes the diff fingerprint against the base branch when it runs and decides whether the recorded approval still holds or must be voided. `ready` is an approximation for the owner; `bin/merge.sh` is the authoritative gate.
 
 | Field | Type | Meaning | Null meaning |
 | -- | -- | -- | -- |
-| `ready` | boolean or null | Whether the ticket is ready for the owner to approve | No pull request, or any remote read failed |
-| `reason` | string or null | First matching fixed reason when `ready` is false; `the forge read could not be completed` when `ready` is null; `null` when ready | `ready` is true |
+| `ready` | boolean or null | Whether the ticket is ready for the owner to approve | Any forge read failed or was unreadable, a needed `cr_whoami` read failed, or the merge state is `unknown`; no pull request is `false` with reason `no pull request on the claim` |
+| `reason` | string or null | First matching fixed reason when `ready` is false; `the forge read could not be completed` or `the pull request merge state is unknown` when `ready` is null; `null` when ready | `ready` is true |
 | `stage` | string or null | Claim stage used by the readiness rule | Stage missing or invalid |
 | `headMatches` | boolean or null | Whether claim `awaitingHead` equals the live head | Missing head or baseline, or no pull request |
 
-`ready` is `true` only when all of these hold: claim `stage` is `awaiting-approval` and `reviewApproved` is `true`; `awaitingDiffSha` is a non-empty string and `awaitingHead` equals the change request `headSha`; the change request state is `open`; `checksSummary` is `passing`; `unresolvedThreads` is `0`; and the approval label is not already on the change request.
+`ready` is `true` only when all of these hold: claim `stage` is `awaiting-approval` and `reviewApproved` is `true`; `awaitingDiffSha` is a non-empty string and `awaitingHead` equals the change request `headSha`; the change request state is `open`; the change request has no merge conflict; no other reviewer has a standing `CHANGES_REQUESTED` review; the repository check configuration is valid; `checksSummary` is `passing`; `unresolvedThreads` is `0`; and the approval label is not already on the change request.
 
-When any of the three reads failed, `ready` is `null` with reason `the forge read could not be completed`. Otherwise `ready` is `false` with the first matching reason in this order:
+When any forge read failed or a needed value is unreadable, `ready` is `null` with reason `the forge read could not be completed`; an `unknown` merge state gives `ready` null with reason `the pull request merge state is unknown`. A claim with no valid pull request number gives `ready` false with reason `no pull request on the claim`. Otherwise `ready` is `false` with the first matching reason in this order:
 
 1. `no pull request on the claim`
 2. `the claim is not waiting for approval`
@@ -284,11 +292,14 @@ When any of the three reads failed, `ready` is `null` with reason `the forge rea
 6. `the pull request is closed`
 7. `the pull request is a draft`
 8. `the head moved after the approval baseline`
-9. `checks are failing`
-10. `checks have not finished`
-11. `no checks have reported`
-12. `review threads are unresolved`
-13. `already approved`
+9. `the pull request has merge conflicts`
+10. `changes were requested on the pull request`
+11. `the repository check configuration is missing or invalid`
+12. `checks are failing`
+13. `checks have not finished`
+14. `no checks have reported`
+15. `review threads are unresolved`
+16. `already approved`
 
 ### `sources[]`
 
@@ -304,7 +315,7 @@ The array always has one row each for `factory-files`, `factory-log`, `orca` and
 - `factory-files` is `failed` when the claim `reviewRounds` is malformed, with message `factory files read failed`.
 - `factory-log` is `failed` when the log exists but cannot be read, with message `session log could not be read`. A missing or empty log is `ok`.
 - `orca` is `not-requested` when there is no session to look up. It is `failed` with message `orca not reachable` when any worker lookup timed out, could not reach Orca, or returned an unreadable or malformed answer. The command still exits 0.
-- `forge` is `not-requested` with message `not requested` when `--remote` is not given, and `not-requested` with message `no pull request` when the claim has no valid pull request number. It is `failed` with message `forge read failed` when the forge layer could not be loaded or any of the three reads failed, timed out or was malformed. Otherwise it is `ok`. The command still exits 0 on every forge failure.
+- `forge` is `not-requested` with message `not requested` when `--remote` is not given, and `not-requested` with message `no pull request` when the claim has no valid pull request number. It is `failed` with message `forge read failed` when the forge layer could not be loaded or any forge read failed, timed out or was malformed, or when a `CHANGES_REQUESTED` review exists and `cr_whoami` could not be read. Otherwise it is `ok`. The command still exits 0 on every forge failure.
 
 ## Running rule
 
@@ -316,7 +327,7 @@ For sessions in the output, the command looks up the newest 40 dispatch ids with
 
 Any failed lookup sets the `orca` source to `failed`; the command still exits 0. The timeout and lookup cap are overridable through `FACTORY_TICKET_DETAIL_ORCA_TIMEOUT` (default 8 seconds) and `FACTORY_TICKET_DETAIL_MAX_WORKER_LOOKUPS` (default 40), validated the same way as the status environment settings.
 
-With `--remote`, the three forge reads (`cr_view` for `number,url,state,isDraft,headSha,labels,files`, `cr_checks` and `cr_list_review_threads`) run in parallel with a 25 second timeout, overridable through `FACTORY_TICKET_DETAIL_REMOTE_TIMEOUT` (default 25 seconds), validated the same way as the other timeout settings. Each read is independent: one failed read nulls only its own fields and marks the `forge` source `failed`.
+With `--remote`, the forge reads (`cr_view` for `number,url,state,isDraft,headSha,labels,files,mergeable`, `cr_checks`, `cr_list_review_threads`, `cr_latest_reviews` and `cr_whoami`) run in parallel with a 25 second timeout, overridable through `FACTORY_TICKET_DETAIL_REMOTE_TIMEOUT` (default 25 seconds), validated the same way as the other timeout settings. All are read-only. Each read is independent: a failed read nulls only the fields it owns, leaves the other parts populated, and marks the `forge` source `failed`; an unreadable review list or a needed unreadable account also makes `ready` null.
 
 ## Limits and truncation
 

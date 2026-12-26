@@ -71,6 +71,8 @@ SCRIPT_DIR=$(dirname "$0")
 POL="$POLICY_FILE"
 # shellcheck source=bin/projects.sh
 . "$SCRIPT_DIR/projects.sh" 2>/dev/null || true
+# shellcheck source=bin/checks.sh
+. "$SCRIPT_DIR/checks.sh" 2>/dev/null || true
 
 REMOTE_JSON=false
 [ "$REMOTE" = 1 ] && REMOTE_JSON=true
@@ -113,7 +115,8 @@ if [ ! -f "$POLICY_FILE" ] || [ ! -r "$POLICY_FILE" ] || ! policy_json=$(jq -ce 
 fi
 
 repos_json=$(printf '%s' "$policy_json" | jq -c '
-  def SLUG: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$";
+  . as $policy
+  | def SLUG: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$";
   def repo_slug($v):
     ($v.slug // ((if (($v.forge // "github") == "gitlab") then ($v.project // "") else ($v.github // "") end)
       | if type == "string" then (split("/") | last // "" | ascii_downcase) else "" end))
@@ -138,7 +141,9 @@ repos_json=$(printf '%s' "$policy_json" | jq -c '
        slug: repo_slug($v),
        forge: $forge,
        github: (($v.github // null) | if type == "string" and length > 0 then . else null end),
-       gitlab_url: (if $forge == "gitlab" then repo_url($v; "gitlab") else null end)}
+       gitlab_url: (if $forge == "gitlab" then repo_url($v; "gitlab") else null end),
+       checks_re: (($v.checksRe // "") | if type == "string" then . else "" end),
+       required_check_count: ($v.requiredCheckCount // $policy.merge.requiredCheckCount // 2)}
   ]
 ') || fail_unreadable
 [ -n "$repos_json" ] || fail_unreadable
@@ -260,6 +265,28 @@ APPROVAL_LABEL=$(printf '%s' "$policy_json" | jq -r '
   | (($a.approvedLabel // "merge-approved") | if type == "string" and length > 0 then . else "merge-approved" end)
 ' 2>/dev/null) || APPROVAL_LABEL="merge-approved"
 [ -n "$APPROVAL_LABEL" ] || APPROVAL_LABEL="merge-approved"
+
+CHECKS_RE=""
+REQUIRED_COUNT=""
+checks_config_ok=0
+if [ "$REMOTE" = 1 ]; then
+  repo_check_cfg=$(printf '%s' "$repos_json" | jq -r --arg name "$claim_repo_key" '
+    ((map(select(.name == $name)) | .[0]) // null) as $r
+    | if $r == null then ""
+      else ((($r.checks_re // "") | if type == "string" then . else "" end) + "\t" +
+            (($r.required_check_count // "") | if type == "number" then tostring elif type == "string" then . else "" end))
+      end
+  ' 2>/dev/null) || repo_check_cfg=""
+  repo_checks_re="${repo_check_cfg%%$'\t'*}"
+  if [ "$repo_check_cfg" = "$repo_checks_re" ]; then repo_required_count=""; else repo_required_count="${repo_check_cfg#*$'\t'}"; fi
+  # Same precedence as bin/lib.sh's sf_load_project: FACTORY_CHECKS_RE overrides the repository regex,
+  # and merge.sh requires both a non-empty checksRe and a positive whole requiredCheckCount.
+  CHECKS_RE="${FACTORY_CHECKS_RE:-$repo_checks_re}"
+  REQUIRED_COUNT="$repo_required_count"
+  if [ -n "$CHECKS_RE" ] && [[ "$REQUIRED_COUNT" =~ ^[1-9][0-9]*$ ]]; then
+    checks_config_ok=1
+  fi
+fi
 
 remote_num=""
 remote_forge=""
@@ -558,10 +585,15 @@ running_map=$(printf '%s' "$running_ndjson" | jq -sc 'map({key: .d, value: .runn
 view_ok=0
 checks_ok=0
 threads_ok=0
+reviews_ok=0
+whoami_ok=0
+whoami_val=""
 forge_failed=0
 printf 'null\n' > "$WORK_TMP/remote_view.json"
 printf 'null\n' > "$WORK_TMP/remote_checks.json"
 printf 'null\n' > "$WORK_TMP/remote_threads.json"
+printf 'null\n' > "$WORK_TMP/remote_reviews.json"
+: > "$WORK_TMP/checks_lines.txt"
 if [ "$REMOTE" = 1 ]; then
   if [ "$forge_load_failed" = 1 ]; then
     forge_failed=1
@@ -576,7 +608,7 @@ if [ "$REMOTE" = 1 ]; then
     vfile="$WORK_TMP/forge_view.out"
     # Each job's temporary files live under the scratch directory, so a timed-out job can never leave a temp file behind.
     # shellcheck disable=SC2034 # bin/forge.sh's cr_* functions read FORGE at call time
-    ( TMPDIR="$WORK_TMP/remote_tmp"; export TMPDIR; FORGE="$remote_forge"; cr_view "$remote_repo_id" "$remote_num" "number,url,state,isDraft,headSha,labels,files" ) > "$vfile" 2>"$WORK_TMP/forge_view.err" &
+    ( TMPDIR="$WORK_TMP/remote_tmp"; export TMPDIR; FORGE="$remote_forge"; cr_view "$remote_repo_id" "$remote_num" "number,url,state,isDraft,headSha,labels,files,mergeable" ) > "$vfile" 2>"$WORK_TMP/forge_view.err" &
     JOB_PIDS+=("$!"); JOB_IDS+=("view"); JOB_FILES+=("$vfile")
     cfile="$WORK_TMP/forge_checks.out"
     # shellcheck disable=SC2034 # bin/forge.sh's cr_* functions read FORGE at call time
@@ -586,6 +618,14 @@ if [ "$REMOTE" = 1 ]; then
     # shellcheck disable=SC2034 # bin/forge.sh's cr_* functions read FORGE at call time
     ( TMPDIR="$WORK_TMP/remote_tmp"; export TMPDIR; FORGE="$remote_forge"; cr_list_review_threads "$remote_repo_id" "$remote_num" ) > "$tfile" 2>"$WORK_TMP/forge_threads.err" &
     JOB_PIDS+=("$!"); JOB_IDS+=("threads"); JOB_FILES+=("$tfile")
+    rfile="$WORK_TMP/forge_reviews.out"
+    # shellcheck disable=SC2034 # bin/forge.sh's cr_* functions read FORGE at call time
+    ( TMPDIR="$WORK_TMP/remote_tmp"; export TMPDIR; FORGE="$remote_forge"; cr_latest_reviews "$remote_repo_id" "$remote_num" ) > "$rfile" 2>"$WORK_TMP/forge_reviews.err" &
+    JOB_PIDS+=("$!"); JOB_IDS+=("reviews"); JOB_FILES+=("$rfile")
+    wfile="$WORK_TMP/forge_whoami.out"
+    # shellcheck disable=SC2034 # bin/forge.sh's cr_* functions read FORGE at call time
+    ( TMPDIR="$WORK_TMP/remote_tmp"; export TMPDIR; FORGE="$remote_forge"; cr_whoami "$remote_repo_id" ) > "$wfile" 2>"$WORK_TMP/forge_whoami.err" &
+    JOB_PIDS+=("$!"); JOB_IDS+=("whoami"); JOB_FILES+=("$wfile")
     wait_round "$REMOTE_TIMEOUT"
     for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do
       kind=${JOB_IDS[i]}
@@ -600,6 +640,8 @@ if [ "$REMOTE" = 1 ]; then
                and ((.files | type) == "array")
                and (all(.files[]; type == "object"))
                and ((.labels | type) == "array")
+               and ((.mergeable | type) == "string")
+               and ((.mergeable | length) > 0)
             then . else error("shape") end
           ' "$file" > "$WORK_TMP/remote_view.json" 2>/dev/null; then
             view_ok=1
@@ -630,13 +672,59 @@ if [ "$REMOTE" = 1 ]; then
             printf 'null\n' > "$WORK_TMP/remote_threads.json"
           fi
           ;;
+        reviews)
+          if [ "$status" = "0" ]; then
+            if [ ! -s "$file" ] || ! LC_ALL=C grep -q '[^[:space:]]' "$file" 2>/dev/null; then
+              printf '[]\n' > "$WORK_TMP/remote_reviews.json"
+              reviews_ok=1
+            elif jq -ce '
+              if type == "array"
+                 and all(.[]; (type == "object") and ((.state | type) == "string")
+                                and (((.login // null) == null) or ((.login | type) == "string")))
+              then . else error("shape") end
+            ' "$file" > "$WORK_TMP/remote_reviews.json" 2>/dev/null; then
+              reviews_ok=1
+            else
+              printf 'null\n' > "$WORK_TMP/remote_reviews.json"
+            fi
+          else
+            printf 'null\n' > "$WORK_TMP/remote_reviews.json"
+          fi
+          ;;
+        whoami)
+          if [ "$status" = "0" ] && [ -s "$file" ]; then
+            raw_whoami=$(tr -d '\r\n' < "$file" 2>/dev/null) || raw_whoami=""
+            if [[ "$raw_whoami" =~ ^[A-Za-z0-9_.-]{1,128}$ ]]; then
+              whoami_val="$raw_whoami"
+              whoami_ok=1
+            fi
+          fi
+          ;;
       esac
     done
-    if [ "$view_ok" != 1 ] || [ "$checks_ok" != 1 ] || [ "$threads_ok" != 1 ]; then
+    if [ "$view_ok" != 1 ] || [ "$checks_ok" != 1 ] || [ "$threads_ok" != 1 ] || [ "$reviews_ok" != 1 ]; then
       forge_failed=1
+    fi
+    if [ "$reviews_ok" = 1 ]; then
+      has_cr=$(jq -r 'any(.[]; .state == "CHANGES_REQUESTED")' "$WORK_TMP/remote_reviews.json" 2>/dev/null) || has_cr="false"
+      if [ "$has_cr" = "true" ] && [ "$whoami_ok" != 1 ]; then
+        forge_failed=1
+      fi
     fi
   else
     forge_failed=1
+  fi
+fi
+
+checks_green=0
+required_count_num=0
+if [ "$checks_config_ok" = 1 ]; then required_count_num=$REQUIRED_COUNT; fi
+if [ "$checks_ok" = 1 ] && [ "$checks_config_ok" = 1 ]; then
+  if checks_by_name < "$WORK_TMP/remote_checks.json" > "$WORK_TMP/checks_lines.txt" 2>/dev/null; then
+    checks_lines_for_ok=$(cat "$WORK_TMP/checks_lines.txt")
+    if checks_ok "$checks_lines_for_ok"; then checks_green=1; fi
+  else
+    : > "$WORK_TMP/checks_lines.txt"
   fi
 fi
 
@@ -665,6 +753,12 @@ if ! jq -n \
   --slurpfile rview "$WORK_TMP/remote_view.json" \
   --slurpfile rchecks "$WORK_TMP/remote_checks.json" \
   --slurpfile rthreads "$WORK_TMP/remote_threads.json" \
+  --slurpfile rreviews "$WORK_TMP/remote_reviews.json" \
+  --rawfile checks_lines "$WORK_TMP/checks_lines.txt" \
+  --arg whoami "$whoami_val" \
+  --argjson checks_config_ok "$checks_config_ok" \
+  --argjson checks_green "$checks_green" \
+  --argjson required_count "$required_count_num" \
   --argjson remote_requested "$REMOTE_JSON" \
   --argjson remote_no_pr "$remote_no_pr_json" \
   --argjson forge_failed "$forge_failed_json" \
@@ -804,6 +898,18 @@ def text_field: text_cut(2000);
 | ($rview[0] // null) as $rvw
 | ($rchecks[0] // null) as $rch
 | ($rthreads[0] // null) as $rth
+| ($rreviews[0] // null) as $rrv
+| ([ ($rrv // [])[] | select(type == "object" and .state == "CHANGES_REQUESTED") ]) as $cr_reviews
+| ($whoami // "") as $me
+| (if $rrv == null then true
+   elif (($cr_reviews | length) > 0) and ($me == "") then true
+   else false end) as $reviews_unknown
+| (if (($cr_reviews | length) > 0) and ($me != "")
+   then any($cr_reviews[]; (.login // "") != $me)
+   else false end) as $changes_requested
+| ($rvw.mergeable // null) as $pr_mergeable
+| (if $rvw == null then false else ($pr_mergeable == "unknown") end) as $merge_unknown
+| ($checks_lines | split("\n") | map(select(length > 0) | split("\t") | {state: .[0], name: (.[1:] | join("\t"))})) as $required_checks
 | (if $rvw != null then
      ($rvw.state) as $st_raw
      | ($rvw.isDraft == true) as $draft
@@ -845,11 +951,13 @@ def text_field: text_cut(2000);
      | {
          checks: $checks_shown,
          checksOmitted: (($checks_all | length) - ($checks_shown | length)),
-         checksSummary: (if ($checks_all | length) == 0 then "none"
-                          elif any($checks_all[]; .state == "fail") then "failing"
-                          elif any($checks_all[]; .state == "pending" or .state == "other") then "pending"
-                          elif all($checks_all[]; .state == "pass") then "passing"
-                          else null end)
+         checksSummary: (if $checks_config_ok != 1 then null
+                          elif ($required_checks | length) == 0 then "none"
+                          elif any($required_checks[]; .state == "fail" or .state == "other") then "failing"
+                          elif any($required_checks[]; .state == "pending" or .state == "queued") then "pending"
+                          elif ($required_checks | length) < $required_count then "pending"
+                          elif $checks_green == 1 then "passing"
+                          else "failing" end)
        }
    else {checks: null, checksOmitted: null, checksSummary: null} end) as $chk_out
 | (if $rth != null then
@@ -893,8 +1001,10 @@ def text_field: text_cut(2000);
    else
      (if $remote_no_pr then
         {ready: false, reason: "no pull request on the claim", stage: $stage, headMatches: $head_matches}
-      elif ($rvw == null or $rch == null or $rth == null) then
+      elif ($rvw == null or $rch == null or $rth == null or $reviews_unknown) then
         {ready: null, reason: "the forge read could not be completed", stage: $stage, headMatches: $head_matches}
+      elif $merge_unknown then
+        {ready: null, reason: "the pull request merge state is unknown", stage: $stage, headMatches: $head_matches}
       elif $stage != "awaiting-approval" then
         {ready: false, reason: "the claim is not waiting for approval", stage: $stage, headMatches: $head_matches}
       elif ($review_approved | not) then
@@ -911,6 +1021,12 @@ def text_field: text_cut(2000);
         {ready: false, reason: "the pull request is closed", stage: $stage, headMatches: $head_matches}
       elif (($head_matches == true) | not) then
         {ready: false, reason: "the head moved after the approval baseline", stage: $stage, headMatches: $head_matches}
+      elif $pr_mergeable == "conflict" then
+        {ready: false, reason: "the pull request has merge conflicts", stage: $stage, headMatches: $head_matches}
+      elif $changes_requested then
+        {ready: false, reason: "changes were requested on the pull request", stage: $stage, headMatches: $head_matches}
+      elif $checks_config_ok != 1 then
+        {ready: false, reason: "the repository check configuration is missing or invalid", stage: $stage, headMatches: $head_matches}
       elif $chk_out.checksSummary == "failing" then
         {ready: false, reason: "checks are failing", stage: $stage, headMatches: $head_matches}
       elif $chk_out.checksSummary == "pending" then
