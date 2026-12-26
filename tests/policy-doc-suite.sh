@@ -31,6 +31,7 @@ repositories.<project>.mergeMode
 repositories.<project>.testCommands
 repositories.<project>.prTitleRule
 repositories.<project>.prScreenshots
+repositories.<project>.allowBotMergeLocked
 repositories.<project>.reviewWait
 repositories.<project>.reviewWait.checks
 repositories.<project>.reviewWait.bots
@@ -373,6 +374,7 @@ EOF
 policy_sections() {
   cat <<'EOF'
 Top level
+dashboard
 stages
 overlap
 linear
@@ -504,7 +506,7 @@ structure_problems() { # PAGE
     }
   ' "$page"
   hcount=$(grep -Fxc -- '| Key | Type | Default | What it does | Read by | Validated |' "$page" || true)
-  want=16
+  want=17
   [ "$hcount" = "$want" ] || echo "expected $want six-column policy table headers, found $hcount"
   return 0
 }

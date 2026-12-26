@@ -161,6 +161,11 @@ printf '{"owner":"tester","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/state/lo
 run_install 1; rc=$?
 ok "refuses while the e2e lock is held" "[ $rc != 0 ] && grep -q 'lock e2e is held' '$T/err'"
 rm -rf "$SFT/state/locks/e2e"
+mkdir -p "$SFT/state/locks/settings"
+printf '{"owner":"settings-actor","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/state/locks/settings/owner.json"
+run_install 1; rc=$?
+ok "refuses while the settings lock is held and names its owner" "[ $rc != 0 ] && grep -q 'lock settings is held by settings-actor' '$T/err' && ! ls -d '$SFT'/backups/install-* >/dev/null 2>&1"
+rm -rf "$SFT/state/locks/settings"
 
 echo "--- safety gate: on-disk merge locks with no project selected"
 reset_home
@@ -271,6 +276,8 @@ rc=0; "$SFT/bin/lock.sh" acquire e2e e2e-actor > "$T/lockout" 2> "$T/lockerr" ||
 ok "e2e lock acquisition refuses while the install lock is held" "[ $rc = 1 ] && [ ! -d '$SFT/state/locks/e2e' ]"
 rc=0; "$SFT/bin/lock.sh" acquire merge-queue merge-actor > "$T/lockout" 2> "$T/lockerr" || rc=$?
 ok "merge-queue lock acquisition refuses while the install lock is held" "[ $rc = 1 ] && [ ! -d '$SFT/state/locks/merge-queue-test-app' ]"
+rc=0; "$SFT/bin/lock.sh" acquire settings settings-actor > "$T/lockout" 2> "$T/lockerr" || rc=$?
+ok "settings lock acquisition refuses while the install lock is held" "[ $rc = 1 ] && [ ! -d '$SFT/state/locks/settings' ]"
 rc=0; "$SFT/bin/lock.sh" with e2e 0 -- touch "$T/should-not-run" > "$T/without" 2> "$T/witherr" || rc=$?
 ok "with-lock e2e does not run its command while the install lock is held" "[ $rc = 75 ] && [ ! -e '$T/should-not-run' ]"
 rm -rf "$SFT/state/locks/install"
