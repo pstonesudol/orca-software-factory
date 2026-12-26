@@ -353,6 +353,14 @@ okj "recorded wait holds are absent from ownerQueue while the bare hold is prese
 okj "ownerQueue rows are unique by issue" '((.ownerQueue | map(.issue) | length) == (.ownerQueue | map(.issue) | unique | length))' "$T/log/out"
 okj "limits slotsUsed and held count only active unheld/held implementation claims" '.limits.slotsUsed == 13 and .limits.held == 5' "$T/log/out"
 
+echo "--- 8b. recorded wait fields on a claim that is not on hold never fill blockedBy"
+new_fx
+mkdir -p "$FX/state/claims/test-app"
+mk ENG-121; jq -nc --arg t "$(ago 4)" '{issue:"ENG-121",repo:"acme/test-app",stage:"dev",onHold:false,waitingForPr:144,waitingForIssue:"ENG-271",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-121/state.json"
+run_sf "$FX"
+ok "stale recorded wait fields with onHold false: status exits 0" "[ $RC = 0 ]"
+okj "resumed claim with stale wait fields reports no blockedBy and is not waiting-other-work" '.claims | any(.[]; .issue == "ENG-121" and .blockedBy.pr == null and .blockedBy.issue == null and .status != "waiting-other-work")' "$T/log/out"
+
 new_fx '.repositories["Test App"].allowBotMerge = false'
 mkdir -p "$FX/state/claims/test-app/ENG-120"
 jq -nc '{issue:"ENG-120",repo:"acme/test-app",stage:"awaiting-approval"}' > "$FX/state/claims/test-app/ENG-120/state.json"

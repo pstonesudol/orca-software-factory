@@ -1598,8 +1598,8 @@ def claim_out:
         waitingSince: $waiting_since,
         timeoutAt: ($deadline | iso_of),
         blockedBy: {
-          pr: (($s.overlapPr | int_or_null) // ($s.waitingForPr | int_or_null)),
-          issue: (($s.overlapIssue | key_str) // ($s.blockerIssue | key_str) // ($s.waitingForIssue | key_str) // null)
+          pr: (($s.overlapPr | int_or_null) // (if $on_hold then ($s.waitingForPr | int_or_null) else null end)),
+          issue: (($s.overlapIssue | key_str) // ($s.blockerIssue | key_str) // (if $on_hold then ($s.waitingForIssue | key_str) else null end))
         },
         review: {
           route: $route,
