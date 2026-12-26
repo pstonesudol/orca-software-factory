@@ -40,6 +40,14 @@ An expired pause clears itself on the next read, a pause owned by somebody else 
 A failed upgrade restores the backup and prints the backup path and restore command; a doctor FAIL exits nonzero without rolling back.
 On the first upgrade from an install that predates `bin/intake-pause.sh`, the old gates ignore the pause, so new claims can still start and extend the wait; the install lock is rechecked before the upgrade, so replacing files still waits for that running work.
 
+## Changing an allowed setting
+
+`bin/settings.sh show --json` reads the four allowed settings and `bin/settings.sh set --json --key KEY [--repo SLUG] --old VALUE --new VALUE` changes one of them with a lock, a backup, a policy check and one rename.
+The output contract is in [SETTINGS-JSON.md](../SETTINGS-JSON.md).
+Changes stay off until `dashboard.actions.settings` is the JSON value `true`, and turning on bot merging needs global bot merging and `onApproval` mode.
+A repository with `repositories.<project>.allowBotMergeLocked` true refuses changes to its `allowBotMerge`, and lowering a limit never stops running work.
+The policy check lives in `bin/validate-policy.sh` and `setup/validate-policy.sh` remains a wrapper for it, so install this change with the normal `setup/init.sh upgrade` or `orca-factory update` rather than `bin/install-fix.sh`.
+
 ## Factory report
 
 `orca-factory report` writes one local markdown file with allowlisted facts about this machine and this install: versions, the doctor result, policy switches and limits, claim counts by stage and hold kind, and recent error categories.

@@ -51,6 +51,13 @@ It never changes `intake-policy.json` `enabled`, because `bin/merge.sh` needs `e
 An expired pause clears itself on the next read, a pause owned by somebody else is never cleared or overwritten, and a failed upgrade restores the backup and prints the restore command.
 On the first upgrade from an install that predates `bin/intake-pause.sh`, the old gates ignore the pause, so new claims can still start and extend the wait; the install lock is rechecked before the upgrade, so replacing files still waits for that running work.
 
+## Changing an allowed setting
+
+`bin/settings.sh show --json` reads the four allowed settings and `bin/settings.sh set --json --key KEY [--repo SLUG] --old VALUE --new VALUE` changes one with a lock, a backup, a policy check and one rename.
+The output contract is in [SETTINGS-JSON.md](../SETTINGS-JSON.md).
+Changes stay off until `dashboard.actions.settings` is the JSON value `true`, `allowBotMergeLocked` true refuses that repository's merge change, and turning on bot merging needs global bot merging and `onApproval` mode.
+Lowering a limit stops no running work, and the policy check lives in `bin/validate-policy.sh` with `setup/validate-policy.sh` as its wrapper, so install this change with the normal update rather than `bin/install-fix.sh`.
+
 ## Factory report
 `orca-factory report` writes one local markdown file with allowlisted facts about this machine and this install: versions, the doctor result, policy switches and limits, claim counts by stage and hold kind, and recent error categories.
 It leaves out repository names, ticket titles and text, people's names, emails, home folder paths, links, prompts and worker output, and replaces anything outside the field allowlist with neutral placeholders.
