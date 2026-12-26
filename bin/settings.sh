@@ -129,12 +129,14 @@ def can_allow_true($root; $r):
   else false end;
 def limit_row($root; $on; $key; $field; $min; $max; $default):
   (if ($root.limits | type) == "object" and ($root.limits | has($field)) then $root.limits[$field] else null end) as $val
+  | ((($root.limits | type) == "object") and ($root.limits | has($field))
+     and (($val | type) == "number") and $val >= 0 and $val == ($val | floor)) as $usable
   | (if valid_limit($val) then $val else $default end) as $eff
   | {key:$key, repository:null, type:"integer", min:$min, max:$max,
      value:$val, effective:$eff,
      source:(if valid_limit($val) then "policy" else "default" end),
-     editable:$on,
-     notEditableReason:(if $on then null else "switch-off" end),
+     editable:($on and $usable),
+     notEditableReason:(if ($usable | not) then "missing" elif ($on | not) then "switch-off" else null end),
      moreFreedomWhen:"increase"};
 . as $root
 | actions_on($root) as $on
@@ -373,7 +375,8 @@ run_set() {
     backup_dir="$SF/backups/settings-$stamp-$n"
     n=$((n+1))
   done
-  if ! mkdir -p "$backup_dir" || ! cp -p "$POL" "$backup_dir/intake-policy.json"; then
+  if ! mkdir -p "$backup_dir" 2>/dev/null || ! cp -p "$POL" "$backup_dir/intake-policy.json" 2>/dev/null; then
+    echo "settings: could not back up the policy file" >&2
     emit_error 3 write-failed "Could not back up the policy file." "$key" "$repo_out"
   fi
   pol_dir=$(dirname "$POL")
@@ -384,13 +387,15 @@ run_set() {
     TMPFILE="$tmp_base.$n"
     n=$((n+1))
   done
-  if ! cp -p "$POL" "$TMPFILE"; then
+  if ! cp -p "$POL" "$TMPFILE" 2>/dev/null; then
+    echo "settings: could not create the new policy file" >&2
     emit_error 3 write-failed "Could not create the new policy file." "$key" "$repo_out"
   fi
   if [ "$is_limit" = 1 ]; then
     if ! jq --arg k "$field" --argjson v "$new_json" '
       if (.limits | type) == "object" then .limits[$k] = $v else .limits = {($k): $v} end
     ' "$POL" > "$TMPFILE" 2>/dev/null; then
+      echo "settings: could not write the new policy file" >&2
       emit_error 3 write-failed "Could not write the new policy file." "$key" "$repo_out"
     fi
   else
@@ -399,6 +404,7 @@ run_set() {
         .repositories[$p][$k] = $v
       else error("missing repository") end
     ' "$POL" > "$TMPFILE" 2>/dev/null; then
+      echo "settings: could not write the new policy file" >&2
       emit_error 3 write-failed "Could not write the new policy file." "$key" "$repo_out"
     fi
   fi
@@ -412,7 +418,8 @@ run_set() {
     printf '%s\n' "$val_out" | sed "s|$TMPFILE|intake-policy.json|g" >&2
     emit_error 3 policy-check-failed "The policy check failed on the new file." "$key" "$repo_out"
   fi
-  if ! mv -f "$TMPFILE" "$POL"; then
+  if ! mv -f "$TMPFILE" "$POL" 2>/dev/null; then
+    echo "settings: could not replace the policy file" >&2
     emit_error 3 write-failed "Could not replace the policy file." "$key" "$repo_out"
   fi
   TMPFILE=""

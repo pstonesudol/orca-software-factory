@@ -7,7 +7,7 @@ This document defines the output of `bin/settings.sh`, the command the dashboard
 `bin/settings.sh` implements version 1 of this contract.
 
 The command changes only the four settings in the table below.
-It never changes `merge.requires`, `merge.mode`, labels, models, paths, the `dashboard.actions` switches or the merge lock, and it cannot remove a repository key.
+It never changes `merge.requires`, `merge.mode`, labels, models, paths, the `dashboard.actions` switches or `repositories.<project>.allowBotMergeLocked`, and it cannot remove a repository key.
 Each change is validated by the installed `bin/validate-policy.sh` before it replaces the policy.
 Every other key keeps its value and the policy file permissions stay the same.
 
@@ -78,7 +78,9 @@ The `settings` array has one row for each of the two limits, then one `allowBotM
 - `effective` is what the factory uses.
 - `source` is `repository`, `policy` or `default`.
 - `locked` appears only on `allowBotMerge` rows; other settings of a locked repository stay editable.
-- `notEditableReason` is `null`, `switch-off` or `locked`; `locked` wins when both apply.
+- `notEditableReason` is `null`, `switch-off`, `locked` or `missing`.
+  `locked` wins over `switch-off`, because turning the switch on would not help.
+  `missing` marks a factory limit row whose stored value is missing or is not a whole number of 0 or more, so `--old` can never match it and `set` would refuse; it also wins over `switch-off`.
 - `moreFreedomWhen` is `increase` for the two limits, `true` for `allowBotMerge` and `null` for `prScreenshots`.
 - For an `allowBotMerge` row, `true` is left out of `options` unless global `merge.allowBotMerge` is true and the merge mode that applies to that repository is `onApproval`.
 

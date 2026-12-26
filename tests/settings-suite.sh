@@ -43,7 +43,7 @@ cp -p "$POLF" "$T/base-policy.json"
 use_base() { cp -p "$T/base-policy.json" "$POLF"; }
 edit_policy() { jq "$1" "$POLF" > "$T/pol.edit" && cat "$T/pol.edit" > "$POLF"; }
 run_cmd() {
-  out=$(FACTORY_SF="$SFT" "$SET" "$@" 2>"$T/err"); rc=$?
+  out=$(PATH="${RUN_PATH:+$RUN_PATH:}$PATH" FACTORY_SF="$SFT" "$SET" "$@" 2>"$T/err"); rc=$?
   # shellcheck disable=SC2034 # used inside the eval'd ok() assertions
   err=$(cat "$T/err")
 }
@@ -77,9 +77,19 @@ ok "allowBotMerge options omit true while global merging is off" "[ \"\$(row all
 use_base
 edit_policy 'del(.limits.maxRemediationAttempts) | del(.repositories["Test App"].allowBotMerge) | del(.repositories["Test App"].prScreenshots) | .merge.allowBotMerge=true | .prScreenshots="ui-only"'
 run_cmd show --json
-ok "missing limit reports value null with default effective 3 and source default" "printf '%s' \"\$out\" | jq -e '.settings[]|select(.key==\"limits.maxRemediationAttempts\")|.value==null and .effective==3 and .source==\"default\"' >/dev/null"
+ok "missing limit reports value null with default effective 3 and source default" "printf '%s' \"\$out\" | jq -e '.settings[]|select(.key==\"limits.maxRemediationAttempts\")|.value==null and .effective==3 and .source==\"default\" and .editable==false and .notEditableReason==\"missing\"' >/dev/null"
 ok "missing allowBotMerge reports value null, inherited effective true and source policy" "printf '%s' \"\$out\" | jq -e '.settings[]|select(.key==\"allowBotMerge\")|.value==null and .effective==true and .source==\"policy\" and .options==[true,false]' >/dev/null"
 ok "missing prScreenshots reports value null, inherited ui-only and source policy" "printf '%s' \"\$out\" | jq -e '.settings[]|select(.key==\"prScreenshots\")|.value==null and .effective==\"ui-only\" and .source==\"policy\"' >/dev/null"
+
+use_base
+edit_policy 'del(.limits.maxRemediationAttempts) | .dashboard.actions.settings=true'
+run_cmd show --json
+ok "missing limit stays not editable with reason missing while the switch is on" "printf '%s' \"\$out\" | jq -e '.actionsEnabled==true and (.settings[]|select(.key==\"limits.maxRemediationAttempts\")|.editable==false and .notEditableReason==\"missing\") and (.settings[]|select(.key==\"limits.maxConcurrentImplementations\")|.editable==true and .notEditableReason==null)' >/dev/null"
+cp -p "$POLF" "$T/before.pol"
+rm -rf "$SFT"/backups/settings-*
+run_cmd set --json --key limits.maxRemediationAttempts --old 3 --new 4
+ok "setting a missing limit refuses with value-changed current null and effective 3" "[ $rc = 1 ] && printf '%s' \"\$out\" | jq -e '.code==\"value-changed\" and .current==null and .effective==3' >/dev/null"
+ok "a refused missing limit leaves the policy unchanged and writes no backup" "cmp -s '$T/before.pol' '$POLF' && [ \"\$(backup_count)\" = 0 ]"
 
 use_base
 edit_policy 'del(.prScreenshots) | del(.repositories["Test App"].prScreenshots)'
@@ -324,6 +334,51 @@ chmod -x "$SFT/bin/validate-policy.sh"
 run_cmd set --json --key limits.maxConcurrentImplementations --old 3 --new 4
 chmod +x "$SFT/bin/validate-policy.sh"
 ok "a non-executable policy check refuses with exit 3 policy-check-failed" "[ $rc = 3 ] && printf '%s' \"\$out\" | jq -e '.code==\"policy-check-failed\"' >/dev/null && cmp -s '$T/before.pol' '$POLF'"
+
+echo "--- write failures keep full paths out of output"
+real_mkdir=$(command -v mkdir); real_cp=$(command -v cp); real_mv=$(command -v mv)
+mkdir -p "$T/fail-mkdir" "$T/fail-cp-backup" "$T/fail-cp-tmp" "$T/fail-mv"
+cat > "$T/fail-mkdir/mkdir" <<EOF
+#!/bin/bash
+case "\$*" in
+  *backups/settings-*) echo "mkdir: /secret/full/backup/path: Permission denied" >&2; exit 1;;
+esac
+exec "$real_mkdir" "\$@"
+EOF
+cat > "$T/fail-cp-backup/cp" <<EOF
+#!/bin/bash
+case "\$*" in
+  *backups/settings-*) echo "cp: /secret/full/backup/path: Permission denied" >&2; exit 1;;
+esac
+exec "$real_cp" "\$@"
+EOF
+cat > "$T/fail-cp-tmp/cp" <<EOF
+#!/bin/bash
+case "\$*" in
+  *intake-policy.json.tmp*) echo "cp: /secret/full/temp/path: Permission denied" >&2; exit 1;;
+esac
+exec "$real_cp" "\$@"
+EOF
+cat > "$T/fail-mv/mv" <<EOF
+#!/bin/bash
+case "\$*" in
+  *intake-policy.json) echo "mv: /secret/full/policy/path: Permission denied" >&2; exit 1;;
+esac
+exec "$real_mv" "\$@"
+EOF
+chmod +x "$T/fail-mkdir/mkdir" "$T/fail-cp-backup/cp" "$T/fail-cp-tmp/cp" "$T/fail-mv/mv"
+for fail_case in fail-mkdir fail-cp-backup fail-cp-tmp fail-mv; do
+  set_base_switch_on
+  cp -p "$POLF" "$T/before.pol"
+  rm -rf "$SFT"/backups/settings-*
+  RUN_PATH="$T/$fail_case"
+  run_cmd set --json --key limits.maxConcurrentImplementations --old 3 --new 4
+  RUN_PATH=""
+  ok "a failed $fail_case exits 3 write-failed with one JSON object and a short plain message" "[ $rc = 3 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"write-failed\" and (.message|length)>0' >/dev/null && printf '%s' \"\$err\" | grep -q '^settings: could not '"
+  ok "a failed $fail_case keeps full paths out of stdout and stderr" "! printf '%s%s' \"\$out\" \"\$err\" | grep -Eq '/secret/full/|$T/|$SFT/' && ! printf '%s' \"\$err\" | grep -q '/'"
+  ok "a failed $fail_case leaves the policy unchanged" "cmp -s '$T/before.pol' '$POLF'"
+done
+ok "a failed mv leaves no temporary policy file behind" "! find '$SFT' -maxdepth 1 -name '.intake-policy.json.tmp.*' | grep -q ."
 
 set_base_switch_on
 cp -p "$POLF" "$T/before.pol"
