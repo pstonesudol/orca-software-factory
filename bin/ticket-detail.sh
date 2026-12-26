@@ -784,10 +784,18 @@ if ! jq -n \
   --argjson orca_failed "$orca_failed_json" \
 '
 def TS: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$";
+# GitLab reports job timestamps with fractional seconds (started_at, created_at); TS_FRAC accepts that form too, so a
+# real check time is never discarded as null, which would otherwise let the 50 check limit and the newest-first sort
+# both run on insertion order instead of real time.
+def TS_FRAC: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$";
 def SLUG: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$";
 def id_str: if (type == "string") and length >= 1 and length <= 64 and test("^[A-Za-z0-9_.:-]+$") then . else null end;
 def stage_str: if (type == "string") and length <= 64 and test(SLUG) then . else null end;
 def ts_str: if (type == "string") and test(TS) then . else null end;
+# ts_sort keeps the full-precision timestamp (fractional seconds included) for ordering only, never for display.
+def ts_sort: if (type == "string") and test(TS_FRAC) then . else null end;
+# ts_display is ts_sort with any fractional seconds cut, so the printed check time is always whole seconds.
+def ts_display: if (type == "string") and test(TS_FRAC) then sub("\\.[0-9]+Z$"; "Z") else null end;
 def head_str: if (type == "string") and test("^[0-9a-fA-F]{7,64}$") then . else null end;
 def int_or_null: if (type == "number") and . == floor then . else null end;
 def nonneg_int: if (type == "number") and . == floor and . >= 0 then . else null end;
@@ -956,11 +964,12 @@ def text_field: text_cut(2000);
         | ($ck.name | text_cut(200)) as $cn
         | { name: $cn.value,
             state: $ck.state,
-            at: ($ck.at | ts_str),
+            at: ($ck.at | ts_display),
+            _sort: ($ck.at | ts_sort),
             _i: $idx }
      )) as $checks_all
-     | ($checks_all | sort_by([(.at // ""), ._i]) | reverse) as $checks_sorted
-     | ($checks_sorted[0:50] | map(del(._i))) as $checks_shown
+     | ($checks_all | sort_by([(._sort // ""), ._i]) | reverse) as $checks_sorted
+     | ($checks_sorted[0:50] | map(del(._sort, ._i))) as $checks_shown
      | {
          checks: $checks_shown,
          checksOmitted: (($checks_all | length) - ($checks_shown | length)),

@@ -625,6 +625,24 @@ mk_claim gitlab-app ENG-32 '{"issue":"ENG-32","repo":"https://gitlab.example.com
 run_remote "$FX" ENG-32
 okj "a GitLab required manual job is finished, failing and never pending" '.remote.checksSummary == "failing" and .remote.approval.ready == false and .remote.approval.reason == "checks are failing"' "$T/log/out"
 
+echo "--- 8b. GitLab, more than 50 jobs with fractional-second timestamps are capped and sorted by real time, not insertion order"
+new_fx
+PADDING=$(jq -nc '[range(0;53) | {name: ("job" + (. | tostring)), status: "success",
+  started_at: ("2026-01-02T00:00:10." + ((999999 - .) | tostring | (("000000") as $z | $z[0:6 - length] + .)) + "Z"),
+  created_at: "2026-01-02T00:00:00Z"}]')
+STUB_GLAB_JOBS_JSON=$(printf '%s' "$PADDING" | jq -c '. + [
+  {name:"build", status:"success", started_at:"2026-01-02T00:00:20.500000Z", created_at:"2026-01-02T00:00:00Z"},
+  {name:"test", status:"success", started_at:"2026-01-02T00:00:21.500000Z", created_at:"2026-01-02T00:00:00Z"}
+]')
+mk_claim gitlab-app ENG-33 '{"issue":"ENG-33","repo":"https://gitlab.example.com/group/proj","stage":"dev","prNumber":30}'
+run_remote "$FX" ENG-33
+ok "55 fractional-second jobs exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+okj "exactly 50 checks are shown with 5 omitted" '(.remote.checks | length) == 50 and .remote.checksOmitted == 5' "$T/log/out"
+okj "none of the shown check times keep a fractional part" '.remote.checks | all(.[]; (.at | contains(".") | not))' "$T/log/out"
+okj "the 48 chronologically newest padding jobs plus build and test are kept, by real time, not insertion order" \
+  '([.remote.checks[].name]) as $n | ($n | index("build")) != null and ($n | index("test")) != null and ($n | index("job0")) != null and ($n | index("job47")) != null and ($n | index("job48")) == null and ($n | index("job52")) == null' "$T/log/out"
+okj "checksSummary stays passing with both required names finished" '.remote.checksSummary == "passing"' "$T/log/out"
+
 echo "--- 9. privacy and limits"
 new_fx
 gh_ready_fixture
