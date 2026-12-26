@@ -239,18 +239,20 @@ case $cmd in
   # from an earlier hold cycle first, so a genuine owner-decision hold is never misread as
   # an overlap or blocker hold by hold_kind. The caller sets its own field right after.
   jq --arg k "$3" --arg v "$4" --arg n "$(date -u +%FT%TZ)" '
-    (if $k == "onHold" and $v == "false" and .[$k] == true
-     then .stageStartedAt = $n | .updatedAt = $n | del(.heartbeatAt)
-     elif $k == "onHold" and $v == "true"
-     then del(.overlapPr, .overlapIssue, .blockerIssue)
-     else . end)
+    ($v
+      | if . == "null" then null
+        elif . == "true" then true
+        elif . == "false" then false
+        elif test("^(0|-?[1-9][0-9]{0,14})$") then tonumber
+        else . end) as $nv
+    | (if $k == "reviewRoute" and .[$k] != $nv then .reviewRouteAt = $n else . end)
+    | (if $k == "onHold" and $v == "false" and .[$k] == true
+       then .stageStartedAt = $n | .updatedAt = $n | del(.heartbeatAt)
+       elif $k == "onHold" and $v == "true"
+       then del(.overlapPr, .overlapIssue, .blockerIssue)
+       else . end)
     | (if $k == "startInProgress" and $v == "null" then del(.startInProgress)
-       else .[$k] = ($v
-         | if . == "null" then null
-           elif . == "true" then true
-           elif . == "false" then false
-           elif test("^(0|-?[1-9][0-9]{0,14})$") then tonumber
-           else . end) end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
+       else .[$k] = $nv end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
  set-json)
   F="$(claim_dir "$K")/state.json"
   N="${3:-}"; V="${4:-}"
