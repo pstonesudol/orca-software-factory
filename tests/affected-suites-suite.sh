@@ -132,6 +132,35 @@ printf '%s\n' tests/tracked-suite.sh tests/untracked-suite.sh > "$T/expected"
 ok "uncommitted and untracked: exit 0" '[ "$RC" = 0 ]'
 ok "uncommitted and untracked: both suites are selected" 'diff -u "$T/expected" "$OUT" >/dev/null'
 
+echo "--- the root FACTORY_PLAN.md is not a changed file but other untracked files count"
+new_repo factory-plan-root
+printf '#!/bin/bash\n# plain foo\n' > "$R/tests/foo-suite.sh"
+printf '#!/bin/bash\n# names FACTORY_PLAN.md\n' > "$R/tests/plan-suite.sh"
+printf '# readme\n' > "$R/README.md"
+commit_all "$R" base
+git -C "$R" checkout -q -b feature
+printf '# plan\n' > "$R/FACTORY_PLAN.md"
+printf '#!/bin/bash\necho new\n' > "$R/bin/foo.sh"
+run_affected "$R" main
+printf '%s\n' tests/foo-suite.sh > "$T/expected"
+ok "root FACTORY_PLAN.md: exit 0" '[ "$RC" = 0 ]'
+ok "root FACTORY_PLAN.md: not selected while another untracked file still is" 'diff -u "$T/expected" "$OUT" >/dev/null'
+ok "root FACTORY_PLAN.md: suite naming it is not selected" '! grep -q "plan-suite.sh" "$OUT"'
+ok "root FACTORY_PLAN.md: not listed on stderr" '! grep -q "FACTORY_PLAN.md" "$ERR"'
+
+echo "--- a subfolder FACTORY_PLAN.md still counts as a changed file"
+new_repo factory-plan-subfolder
+printf '#!/bin/bash\n# names FACTORY_PLAN.md\n' > "$R/tests/plan-suite.sh"
+printf '# readme\n' > "$R/README.md"
+commit_all "$R" base
+git -C "$R" checkout -q -b feature
+printf '# sub plan\n' > "$R/docs/FACTORY_PLAN.md"
+run_affected "$R" main
+printf '%s\n' tests/plan-suite.sh > "$T/expected"
+ok "subfolder FACTORY_PLAN.md: exit 0" '[ "$RC" = 0 ]'
+ok "subfolder FACTORY_PLAN.md: suite naming it is selected" 'diff -u "$T/expected" "$OUT" >/dev/null'
+ok "subfolder FACTORY_PLAN.md: not listed as unmatched" '! grep -q "no suite names docs/FACTORY_PLAN.md" "$ERR"'
+
 echo "--- a docs-only change prints nothing and exits 0"
 new_repo docs-only
 printf '# notes\n' > "$R/docs/readme.md"
@@ -183,7 +212,23 @@ printf '%s\n' tests/changed-suite.sh tests/match-suite.sh > "$T/expected"
 ok "over limit: exit 0" '[ "$RC" = 0 ]'
 ok "over limit: only changed or new and name matched suites are printed" 'diff -u "$T/expected" "$OUT" >/dev/null'
 ok "over limit: rule 3 matches are dropped" '! grep -q "shared-" "$OUT"'
-ok "over limit: summary counts and says the limit was used" 'grep -q "^affected-suites: selected 2 of 15 suites, 13 left to the pull request checks, limit used$" "$ERR"'
+ok "over limit: summary counts, says the limit was used and reports dropped suites" 'grep -q "^affected-suites: selected 2 of 15 suites, 13 left to the pull request checks, limit used, 13 suites naming a changed file dropped$" "$ERR"'
+
+echo "--- more than 12 text matches with no changed suite prints nothing and reports the dropped count"
+new_repo over-limit-text-only
+printf '# shared\n' > "$R/setup/shared-only.sh"
+for n in 01 02 03 04 05 06 07 08 09 10 11 12 13; do
+  printf '#!/bin/bash\n# covers setup/shared-only.sh\n' > "$R/tests/shared-only-$n-suite.sh"
+done
+commit_all "$R" base
+git -C "$R" checkout -q -b feature
+printf '# shared changed\n' > "$R/setup/shared-only.sh"
+commit_all "$R" over-limit-text-only
+run_affected "$R" main
+: > "$T/expected"
+ok "over limit text only: exit 0" '[ "$RC" = 0 ]'
+ok "over limit text only: prints no suite" 'diff -u "$T/expected" "$OUT" >/dev/null'
+ok "over limit text only: summary carries the dropped count" 'grep -q "^affected-suites: selected 0 of 13 suites, 13 left to the pull request checks, limit used, 13 suites naming a changed file dropped$" "$ERR"'
 
 echo "--- a base that cannot be read fails with no stdout"
 new_repo bad-base

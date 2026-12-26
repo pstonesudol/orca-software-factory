@@ -88,7 +88,11 @@ git -C "$ROOT" ls-files --others --exclude-standard >> "$TMP/changed.raw" 2>"$TM
   MSG="$(head -n 1 "$TMP/ls.err" 2>/dev/null || true)"
   die "cannot list untracked files${MSG:+: $MSG}"
 }
-sort -u "$TMP/changed.raw" > "$TMP/changed"
+# The factory writes an uncommitted FACTORY_PLAN.md in every worktree root (never
+# committed, not ignored), so the root file is not part of the change. A file of
+# the same name in a subfolder still counts.
+grep -v -x 'FACTORY_PLAN.md' "$TMP/changed.raw" > "$TMP/changed.keep" || true
+sort -u "$TMP/changed.keep" > "$TMP/changed"
 
 shopt -s nullglob
 suites=("$ROOT"/tests/*-suite.sh)
@@ -147,7 +151,9 @@ selected_count="$(wc -l < "$TMP/all" | tr -d ' ')"
 limit_note="limit not used"
 if [ "$selected_count" -gt "$LIMIT" ]; then
   cp "$TMP/rule12" "$TMP/selected"
-  limit_note="limit used"
+  comm -23 "$TMP/rule3" "$TMP/rule12" > "$TMP/dropped"
+  dropped_count="$(wc -l < "$TMP/dropped" | tr -d ' ')"
+  limit_note="limit used, $dropped_count suites naming a changed file dropped"
 else
   cp "$TMP/all" "$TMP/selected"
 fi
