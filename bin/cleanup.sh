@@ -87,6 +87,16 @@ workspace_head_unmerged() { # DIR -> sets WH_COUNT, fails when the count cannot 
   return 0
 }
 
+# 0 clean, 1 has uncommitted or untracked files, 2 status unreadable. The factory plan file is
+# never committed, so an untracked FACTORY_PLAN.md in the workspace root is the one ignored path.
+workspace_dirty_state() { # DIR
+  local out
+  out=$(git -C "$1" status --porcelain=v1 --untracked-files=all 2>/dev/null) || return 2
+  out=$(printf '%s\n' "$out" | grep -vxF '?? FACTORY_PLAN.md')
+  [ -z "$out" ] || return 1
+  return 0
+}
+
 score_workspace_pr() { # NAME -> sets SW_PR
   local rest
   case "$1" in
@@ -160,7 +170,7 @@ remove_workspace() { # NAME DIR KEY REASON
       BR_COUNT=$(git -C "$CHECKOUT" rev-list --count "origin/$BASE_BRANCH..$BR_REF" 2>/dev/null)
       if [[ "$BR_COUNT" =~ ^[0-9]+$ ]] && [ "$BR_COUNT" -eq 0 ]; then
         BR_DELETE=1
-      elif [ -n "${WS_MERGED_HEAD:-}" ] && branch_is_merged "$BR_TIP" "$WS_MERGED_HEAD"; then
+      elif [ -n "${WS_MERGED_HEAD:-}" ] && { branch_is_merged "$BR_TIP" "$WS_MERGED_HEAD" || trees_identical "$BR_TIP" "$WS_MERGED_HEAD"; }; then
         BR_DELETE=1
       else
         BR_REASON="commits not in merged change request"
@@ -185,7 +195,7 @@ remove_workspace() { # NAME DIR KEY REASON
 
 assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|error), WS_REASON, WS_ERR
   local name=$1 W=$2 KEY=$3 F STAGE CRS CRC OPEN LATEST_N LATEST_S VIEW VRC VSTATE
-  local SRC COUNT TJ CANCELED PR_HEAD TIP READONLY=0
+  local SRC COUNT TJ CANCELED DONE PR_HEAD TIP READONLY=0 CR_COUNT CLAIM_PR CANDIDATE DIRTY WORKER
   WS_DECISION=""; WS_REASON=""; WS_ERR=""; WS_MERGED_HEAD=""
   if [ "$DRY" = 1 ] || [ "$PENDING" = 1 ]; then READONLY=1; fi
   F="$(claim_dir "$KEY")/state.json"
@@ -217,6 +227,11 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
     WS_DECISION=hold; WS_REASON="failed to parse change requests for factory/$KEY"
     return 0
   fi
+  CR_COUNT=$(printf '%s\n' "$CRS" | jq -r 'length' 2>/dev/null)
+  if ! [[ "$CR_COUNT" =~ ^[0-9]+$ ]]; then
+    WS_DECISION=hold; WS_REASON="failed to parse change requests for factory/$KEY"
+    return 0
+  fi
   if [ "$OPEN" != "0" ]; then
     WS_DECISION=hold; WS_REASON="open pull request on factory/$KEY"
     return 0
@@ -227,7 +242,7 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
   fi
   LATEST_S=$(printf '%s\n' "$CRS" | jq -r '((.[0].state // "") | ascii_downcase)' 2>/dev/null)
 
-  if [ "$STAGE" = "done" ] && [ -n "$LATEST_N" ] && [ "$LATEST_S" = "merged" ]; then
+  if [ -n "$LATEST_N" ] && [ "$LATEST_S" = "merged" ] && [ "$STAGE" = "done" ]; then
     VIEW=$(cr_view "$REPO_GH" "$LATEST_N" state,headSha 2>/dev/null); VRC=$?
     if [ $VRC -ne 0 ] || ! VSTATE=$(printf '%s\n' "$VIEW" | jq -r '((.state // "") | ascii_downcase)' 2>/dev/null) || [ -z "$VSTATE" ]; then
       WS_DECISION=hold; WS_REASON="failed to read change request #$LATEST_N state for factory/$KEY"
@@ -252,6 +267,20 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
         return 0
       fi
       if ! branch_is_merged "$TIP" "$PR_HEAD" "$READONLY"; then
+        if trees_identical "$TIP" "$PR_HEAD" "$READONLY"; then
+          claim_worker_running "$KEY"; WORKER=$?
+          if [ "$WORKER" -eq 2 ]; then
+            WS_DECISION=hold; WS_REASON="failed to read worker status for $KEY"
+            return 0
+          fi
+          if [ "$WORKER" -eq 0 ]; then
+            WS_DECISION=hold; WS_REASON="worker is still running for $KEY"
+            return 0
+          fi
+          WS_MERGED_HEAD=$PR_HEAD
+          WS_DECISION=remove; WS_REASON=merged-identical
+          return 0
+        fi
         WS_DECISION=hold; WS_REASON="workspace HEAD has $WH_COUNT commit(s) not in merged change request #$LATEST_N"
         return 0
       fi
@@ -259,6 +288,47 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
     WS_MERGED_HEAD=$PR_HEAD
     WS_DECISION=remove; WS_REASON=merged-done
     return 0
+  fi
+
+  if [ -n "$LATEST_N" ] && [ "$LATEST_S" = "merged" ] && { [ "$STAGE" = "released" ] || [ ! -e "$F" ]; }; then
+    if ! workspace_head_unmerged "$W"; then
+      WS_DECISION=hold; WS_REASON="failed to read unmerged commits of workspace HEAD"
+      return 0
+    fi
+    if [ "$WH_COUNT" -gt 0 ]; then
+      if ! TIP=$(git -C "$W" rev-parse --verify HEAD 2>/dev/null) || [ -z "$TIP" ]; then
+        WS_DECISION=hold; WS_REASON="failed to read workspace HEAD"
+        return 0
+      fi
+      VIEW=$(cr_view "$REPO_GH" "$LATEST_N" state,headSha 2>/dev/null); VRC=$?
+      if [ $VRC -ne 0 ] || ! VSTATE=$(printf '%s\n' "$VIEW" | jq -r '((.state // "") | ascii_downcase)' 2>/dev/null) || [ -z "$VSTATE" ]; then
+        WS_DECISION=hold; WS_REASON="failed to read change request #$LATEST_N state for factory/$KEY"
+        return 0
+      fi
+      if [ "$VSTATE" != "merged" ]; then
+        WS_DECISION=hold; WS_REASON="change request #$LATEST_N is $VSTATE, not merged"
+        return 0
+      fi
+      PR_HEAD=$(printf '%s\n' "$VIEW" | jq -r '.headSha // empty' 2>/dev/null)
+      if [ -z "$PR_HEAD" ]; then
+        WS_DECISION=hold; WS_REASON="failed to read change request #$LATEST_N head for factory/$KEY"
+        return 0
+      fi
+      if trees_identical "$TIP" "$PR_HEAD" "$READONLY"; then
+        claim_worker_running "$KEY"; WORKER=$?
+        if [ "$WORKER" -eq 2 ]; then
+          WS_DECISION=hold; WS_REASON="failed to read worker status for $KEY"
+          return 0
+        fi
+        if [ "$WORKER" -eq 0 ]; then
+          WS_DECISION=hold; WS_REASON="worker is still running for $KEY"
+          return 0
+        fi
+        WS_MERGED_HEAD=$PR_HEAD
+        WS_DECISION=remove; WS_REASON=merged-identical
+        return 0
+      fi
+    fi
   fi
 
   git -C "$CHECKOUT" show-ref --verify --quiet "refs/heads/factory/$KEY"; SRC=$?
@@ -278,6 +348,14 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
     fi
   fi
 
+  CLAIM_PR=""
+  if [ -e "$F" ]; then
+    if ! CLAIM_PR=$(jq -r 'if (.prNumber // null) == null then "" else (.prNumber | tostring) end' "$F" 2>/dev/null); then
+      WS_DECISION=hold; WS_REASON="failed to read claim $KEY"
+      return 0
+    fi
+  fi
+
   if ! TJ=$(orca linear issue "$KEY" --json 2>/dev/null); then
     WS_DECISION=hold; WS_REASON="failed to read Linear ticket $KEY"
     return 0
@@ -291,12 +369,61 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
     WS_DECISION=hold; WS_REASON="failed to read Linear ticket $KEY state"
     return 0
   fi
+  DONE=$(printf '%s\n' "$TJ" | jq -r '((.result.issue.state.name // "") == "Done") or (((.result.issue.state.type? // "") | ascii_downcase) == "completed")' 2>/dev/null)
+  if [ "$DONE" != "true" ] && [ "$DONE" != "false" ]; then
+    WS_DECISION=hold; WS_REASON="failed to read Linear ticket $KEY state"
+    return 0
+  fi
   if [ "$CANCELED" != "true" ]; then
+    CANDIDATE=""
     case "$STAGE" in
-      done) WS_DECISION=hold; WS_REASON="claim stage done but no merged change request for factory/$KEY" ;;
-      released) WS_DECISION=hold; WS_REASON="claim stage released and ticket is not Canceled" ;;
-      *) WS_DECISION=hold; WS_REASON="no claim and ticket is not Canceled" ;;
+      released)
+        CANDIDATE=released-clean
+        ;;
+      done)
+        if [ "$CR_COUNT" -eq 0 ] && [ -z "$CLAIM_PR" ] && [ "$DONE" = "true" ]; then
+          CANDIDATE=done-no-change-request
+        else
+          WS_DECISION=hold; WS_REASON="claim stage done but no merged change request for factory/$KEY"
+          return 0
+        fi
+        ;;
+      *)
+        if [ "$CR_COUNT" -eq 0 ] && [ "$DONE" = "true" ]; then
+          CANDIDATE=done-no-change-request
+        else
+          WS_DECISION=hold; WS_REASON="no claim and ticket is not Canceled"
+          return 0
+        fi
+        ;;
     esac
+    if ! workspace_head_unmerged "$W"; then
+      WS_DECISION=hold; WS_REASON="failed to read unmerged commits of workspace HEAD"
+      return 0
+    fi
+    if [ "$WH_COUNT" -gt 0 ]; then
+      WS_DECISION=hold; WS_REASON="workspace HEAD has $WH_COUNT unmerged commit(s)"
+      return 0
+    fi
+    workspace_dirty_state "$W"; DIRTY=$?
+    if [ "$DIRTY" -eq 2 ]; then
+      WS_DECISION=hold; WS_REASON="failed to read workspace status"
+      return 0
+    fi
+    if [ "$DIRTY" -eq 1 ]; then
+      WS_DECISION=hold; WS_REASON="workspace has uncommitted or untracked files"
+      return 0
+    fi
+    claim_worker_running "$KEY"; WORKER=$?
+    if [ "$WORKER" -eq 2 ]; then
+      WS_DECISION=hold; WS_REASON="failed to read worker status for $KEY"
+      return 0
+    fi
+    if [ "$WORKER" -eq 0 ]; then
+      WS_DECISION=hold; WS_REASON="worker is still running for $KEY"
+      return 0
+    fi
+    WS_DECISION=remove; WS_REASON=$CANDIDATE
     return 0
   fi
   if ! workspace_head_unmerged "$W"; then

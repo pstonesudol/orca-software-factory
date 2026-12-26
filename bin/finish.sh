@@ -1,6 +1,15 @@
 #!/bin/bash
 # finish.sh ISSUE PR   after a verified merge: Linear Done + comment, claim done, worktree removed
 # Exit 0 finished; exit 5 the per-ticket claim lock is busy (nothing was marked Done, retry next sweep); other nonzero = failure.
+# A branch tip or workspace HEAD accepted only by content identity (an identical tree to the merged PR head, not
+# ancestry) is removed only when, checked right before removal, no worker is running for the ticket and no change
+# request is open on factory/<ISSUE>.
+# A running or unreadable worker, or an open or unreadable change request list, keeps the worktree and both
+# branches, logged with a clear reason and no needs-human flag.
+# When the worktree still exists, a later bin/cleanup.sh sweep retries it under its own gates and then removes
+# the workspace and the local branch, never the remote branch.
+# When no worktree exists and only the branches were kept, no sweep retries them, and they stay with the
+# logged reason until removed by hand.
 . "$(dirname "$0")/lib.sh"
 K=$1; PR=$2
 "$SF/bin/claimctl.sh" lock "$K"; rc=$?
@@ -128,12 +137,21 @@ if [ "$BRANCH_EXISTS" = 1 ] || [ "${#BRANCH_TIPS[@]}" -gt 0 ] || [ "$REMOTE_CHEC
     fi
   fi
   UNSAFE_TIP=""
+  CONTENT_IDENTITY=0
   if [ "$REMOTE_CHECK_OK" = 0 ]; then
     UNSAFE_TIP="remote branch factory/$K tip could not be read"
   else
     for tip in "${BRANCH_TIPS[@]}"; do
-      if ! branch_is_merged "$tip" "$PR_HEAD"; then UNSAFE_TIP="$tip"; break; fi
+      if branch_is_merged "$tip" "$PR_HEAD"; then continue; fi
+      if trees_identical "$tip" "$PR_HEAD"; then
+        CONTENT_IDENTITY=1
+        continue
+      fi
+      UNSAFE_TIP="$tip"; break
     done
+  fi
+  if [ -z "$UNSAFE_TIP" ] && [ "$CONTENT_IDENTITY" = 1 ]; then
+    log "$K" finish "branch accepted by content identity: identical tree to merged PR #$PR"
   fi
   if [ -n "$UNSAFE_TIP" ]; then
     BRANCH_UNSAFE=1
@@ -142,10 +160,72 @@ if [ "$BRANCH_EXISTS" = 1 ] || [ "${#BRANCH_TIPS[@]}" -gt 0 ] || [ "$REMOTE_CHEC
   fi
 fi
 W=$(worktree_of "$K")
+WS_UNSAFE=""
+WS_IDENTITY=0
+if [ -n "$W" ] && [ "$BRANCH_UNSAFE" = 0 ]; then
+  if [ -z "$PR_HEAD" ] && [ "$REMOTE_CHECK_OK" = 1 ]; then
+    PR_HEAD=$(retry cr_view "$REPO_GH" "$PR" headSha 2>/dev/null | jq -r '.headSha // empty' 2>/dev/null)
+    if [ -z "$PR_HEAD" ]; then
+      PR_HEAD=$(jq -r '.awaitingHead // .reviewWaitHead // .botHead // empty' \
+        "$SF/state/claims/$PROJECT_SLUG/$K/state.json" 2>/dev/null)
+    fi
+  fi
+  WS_TIP=$(git -C "$W" rev-parse --verify HEAD 2>/dev/null) || WS_TIP=""
+  if [ -z "$WS_TIP" ]; then
+    WS_UNSAFE="unreadable"
+  elif [ -z "$PR_HEAD" ]; then
+    WS_UNSAFE="unverified"
+  elif branch_is_merged "$WS_TIP" "$PR_HEAD"; then
+    :
+  elif trees_identical "$WS_TIP" "$PR_HEAD"; then
+    WS_IDENTITY=1
+    log "$K" finish "workspace HEAD accepted: identical tree to merged PR #$PR"
+  else
+    WS_UNSAFE="changed"
+  fi
+fi
+if [ "$WS_UNSAFE" = unreadable ]; then
+  finish_fail "worktree HEAD could not be read"
+  log "$K" finish "worktree kept at $W because its HEAD could not be read"
+elif [ "$WS_UNSAFE" = unverified ]; then
+  finish_fail "workspace HEAD could not be checked against the merged PR"
+  log "$K" finish "worktree kept at $W because the merged PR head could not be read"
+elif [ "$WS_UNSAFE" = changed ]; then
+  finish_fail "workspace HEAD has commits not in the merged PR"
+  log "$K" finish "worktree kept at $W because workspace HEAD has commits not in the merged PR"
+fi
+# Acceptance by content identity (never by ancestry) is a weaker proof: nothing confirms those
+# extra commits were actually reviewed and merged, only that they left no trace in the tree. So,
+# right before the removal below, re-check for a running worker and an open change request one
+# more time; a worker started or a change request opened after the ancestry/identity checks
+# above is still caught here. This never gates a tip accepted by ancestry: branch_is_merged
+# proves the merged PR itself already contains those commits, so today's live-worker behavior
+# for an ancestry-accepted finish is unchanged.
+IDENTITY_HOLD=""
+if [ "$BRANCH_UNSAFE" = 0 ] && [ -z "$WS_UNSAFE" ] && { [ "$CONTENT_IDENTITY" = 1 ] || [ "$WS_IDENTITY" = 1 ]; }; then
+  claim_worker_running "$K"; IDENTITY_WORKER=$?
+  if [ "$IDENTITY_WORKER" -eq 2 ]; then
+    IDENTITY_HOLD="worker status for $K could not be read"
+  elif [ "$IDENTITY_WORKER" -eq 0 ]; then
+    IDENTITY_HOLD="a worker is still running for $K"
+  else
+    change_request_open "$K"; IDENTITY_CR=$?
+    if [ "$IDENTITY_CR" -eq 2 ]; then
+      IDENTITY_HOLD="change requests for factory/$K could not be read"
+    elif [ "$IDENTITY_CR" -eq 0 ]; then
+      IDENTITY_HOLD="an open change request on factory/$K"
+    fi
+  fi
+fi
 REMOVED="no worktree found"; KEEP=0
 if [ -n "$W" ]; then
   if [ "$BRANCH_UNSAFE" = 1 ]; then
     log "$K" finish "worktree kept at $W because branch factory/$K has commits not in the merged PR"
+    KEEP=1; REMOVED="worktree kept; branch kept"
+  elif [ -n "$WS_UNSAFE" ]; then
+    KEEP=1; REMOVED="worktree kept; branch kept"
+  elif [ -n "$IDENTITY_HOLD" ]; then
+    log "$K" finish "worktree kept at $W because $IDENTITY_HOLD"
     KEEP=1; REMOVED="worktree kept; branch kept"
   elif "$SF/bin/backup-worktree.sh" "$W" "$K"; then
     rm -f "$W/FACTORY_PLAN.md"
@@ -158,8 +238,11 @@ if [ -n "$W" ]; then
   fi
 elif [ "$BRANCH_UNSAFE" = 1 ]; then
   REMOVED="branch kept"
+elif [ -n "$IDENTITY_HOLD" ]; then
+  log "$K" finish "branch factory/$K kept because $IDENTITY_HOLD"
+  REMOVED="branch kept"
 fi
-if [ "$KEEP" = 0 ] && [ "$BRANCH_UNSAFE" = 0 ]; then
+if [ "$KEEP" = 0 ] && [ "$BRANCH_UNSAFE" = 0 ] && [ -z "$IDENTITY_HOLD" ]; then
   if git -C "$CHECKOUT" show-ref --verify --quiet "refs/heads/factory/$K"; then
     if ! git -C "$CHECKOUT" branch -D "factory/$K" >/dev/null 2>&1 \
        && git -C "$CHECKOUT" show-ref --verify --quiet "refs/heads/factory/$K"; then
