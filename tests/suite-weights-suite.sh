@@ -37,10 +37,10 @@ export STUB_LOG="$T/stub.log"
 REAL="$D/tests/suite-weights.tsv"
 REAL_BEFORE=$(cksum "$REAL")
 
-# Fixture suite directory and four shard logs. Expected seconds: alpha 5 (4.6 rounded),
+# Fixture suite directory and five shard logs. Expected seconds: alpha 5 (4.6 rounded),
 # beta 1 (sub-second), delta 1 (sub-second), epsilon 30, eta 2, gamma 13 (12.5 rounded),
-# theta 5 (5.4 rounded), zeta 1.
-for s in alpha beta delta epsilon eta gamma theta zeta; do
+# iota 7, theta 5 (5.4 rounded), zeta 1.
+for s in alpha beta delta epsilon eta gamma iota theta zeta; do
   : > "$T/tests/$s-suite.sh"
 done
 cat > "$T/fixture/logs/1_suites 1.txt" <<'EOF'
@@ -64,6 +64,10 @@ cat > "$T/fixture/logs/4_suites 4.txt" <<'EOF'
 2025-12-21T10:00:02.0000000Z ==> tests/theta-suite.sh
 2025-12-21T10:00:07.4000000Z PASS theta
 EOF
+cat > "$T/fixture/logs/5_suites 5.txt" <<'EOF'
+2025-12-21T10:00:00.0000000Z ==> tests/iota-suite.sh
+2025-12-21T10:00:07.0000000Z PASS iota
+EOF
 
 printf '%s\t%s\n' \
   alpha-suite 5 \
@@ -72,6 +76,7 @@ printf '%s\t%s\n' \
   epsilon-suite 30 \
   eta-suite 2 \
   gamma-suite 13 \
+  iota-suite 7 \
   theta-suite 5 \
   zeta-suite 1 > "$T/expected-rows.tsv"
 
@@ -96,6 +101,7 @@ cat > "$T/jobs-ok.json" <<'EOF'
   {"name": "suites 2", "conclusion": "success"},
   {"name": "suites 3", "conclusion": "success"},
   {"name": "suites 4", "conclusion": "success"},
+  {"name": "suites 5", "conclusion": "success"},
   {"name": "tests", "conclusion": "success"},
   {"name": "lint", "conclusion": "success"}
 ]}
@@ -106,6 +112,7 @@ jq '.head_branch = "feature/other"' "$T/run-ok.json" > "$T/run-other-branch.json
 jq '.event = "pull_request"' "$T/run-ok.json" > "$T/run-pull-request.json"
 jq '.head_repository.full_name = "fork/app"' "$T/run-ok.json" > "$T/run-fork.json"
 jq '.jobs |= map(select(.name != "suites 4"))' "$T/jobs-ok.json" > "$T/jobs-missing.json"
+jq '.jobs |= map(select(.name != "suites 5"))' "$T/jobs-ok.json" > "$T/jobs-four.json"
 jq '(.jobs[] | select(.name == "suites 2")) .conclusion = "failure"' "$T/jobs-ok.json" > "$T/jobs-failure.json"
 jq '(.jobs[] | select(.name == "suites 3")) .conclusion = "skipped"' "$T/jobs-ok.json" > "$T/jobs-skipped.json"
 printf 'previous contents\n' > "$T/sentinel.tsv"
@@ -127,11 +134,26 @@ OUT1="$T/out/ok.tsv"
 refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --out "$OUT1"
 ok "refresh via --logs exits 0" "[ $RC = 0 ]"
 ok "rows are rounded to whole seconds and sorted by name" "grep -v '^#' '$OUT1' > '$T/actual1.tsv' && cmp -s '$T/actual1.tsv' '$T/expected-rows.tsv'"
-ok "header names the run id, URL, UTC completion date, default weight and regeneration command" "grep -q '12345' '$OUT1' && grep -q 'https://github.com/acme/test-app/actions/runs/12345' '$OUT1' && grep -q '2025-12-21' '$OUT1' && grep -q 'default weight of 60' '$OUT1' && grep -q 'refresh-suite-weights.sh --run 12345' '$OUT1'"
+ok "header names the run id, URL, UTC completion date, default weight and regeneration command" "grep -q '12345' '$OUT1' && grep -q 'https://github.com/acme/test-app/actions/runs/12345' '$OUT1' && grep -q '2025-12-21' '$OUT1' && grep -q 'default weight of 60' '$OUT1' && grep -q 'refresh-suite-weights.sh --run 12345 --shards 5' '$OUT1'"
 ok "sub-second deltas are recorded as 1" "[ \"\$(row_val beta-suite '$OUT1')\" = 1 ] && [ \"\$(row_val delta-suite '$OUT1')\" = 1 ]"
 ok "--logs makes no logs download call" "! grep -q 'actions/runs/12345/logs' '$STUB_LOG'"
 ok "stderr is quiet when every suite in --dir has timing" "[ ! -s '$T/err.txt' ]"
 ok "no staging file is left beside the output" "[ -z \"\$(find '$T/out' -maxdepth 1 -name '.suite-weights.*')\" ]"
+
+echo "--- four-group compatibility for an older run"
+cp -R "$T/fixture/logs" "$T/logs-four"
+rm -f "$T/logs-four/5_suites 5.txt"
+OUT4="$T/out/four.tsv"
+STUB_JOBS_JSON="$T/jobs-four.json" refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/logs-four" --shards 4 --out "$OUT4"
+ok "--shards 4 over four shard logs exits 0" "[ $RC = 0 ]"
+ok "--shards 4 writes the expected rows minus iota-suite" "grep -v '^#' '$OUT4' > '$T/actual4.tsv' && grep -v '^iota-suite' '$T/expected-rows.tsv' > '$T/expected-four.tsv' && cmp -s '$T/actual4.tsv' '$T/expected-four.tsv'"
+ok "--shards 4 names its own shard count in the regenerate line" "grep -q 'refresh-suite-weights.sh --run 12345 --shards 4' '$OUT4'"
+ok "--shards 4 reports iota-suite as keeping the default weight" "grep -q 'iota-suite' '$T/err.txt' && grep -q 'no timing in run 12345, keeping the default weight' '$T/err.txt'"
+
+echo "--- a five-group run with --shards 4 fails closed"
+copy_sentinel
+refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/fixture/logs" --shards 4 --out "$T/out/target.tsv"
+ok "a five-group run with --shards 4 exits 3, names suites 5 and --shards 5, and leaves the target byte identical" "[ $RC = 3 ] && unchanged && grep -q 'suites 5' '$T/err.txt' && grep -q -- '--shards 5' '$T/err.txt'"
 
 echo "--- idempotence"
 OUT2="$T/out/ok2.tsv"
@@ -188,7 +210,7 @@ rm -f "$T/logs-missing/4_suites 4.txt"
 copy_sentinel
 refresh --run 12345 --repo acme/test-app --dir "$T/tests" --logs "$T/logs-missing" --out "$T/out/target.tsv"
 ok "a missing shard log exits 3 and leaves the target byte identical" "[ $RC = 3 ] && unchanged"
-ok "a missing shard log says how many shard logs were found" "grep -q '4' '$T/err.txt'"
+ok "a missing shard log names the missing shard" "grep -q 'suites 4' '$T/err.txt'"
 
 mkdir -p "$T/logs-empty"
 copy_sentinel
@@ -259,21 +281,21 @@ mkdir -p "$T/no-row"
 printf '# Fixture weights with no row for new-suite.\nold-suite\t5\n' > "$T/no-row/suite-weights.tsv"
 : > "$T/no-row-list.txt"
 NO_ROW_OK=1
-for n in 1 2 3 4; do
-  bash "$D/scripts/shard-suites.sh" --shards 4 --dir "$T/no-row" "$n" >> "$T/no-row-list.txt" || NO_ROW_OK=0
+for n in 1 2 3 4 5; do
+  bash "$D/scripts/shard-suites.sh" --shards 5 --dir "$T/no-row" "$n" >> "$T/no-row-list.txt" || NO_ROW_OK=0
 done
 ok "every shard listing works for an untimed suite" "[ $NO_ROW_OK = 1 ]"
-ok "the four shard listings include the untimed suite exactly once" "[ \"\$(grep -c 'new-suite.sh$' '$T/no-row-list.txt')\" = 1 ]"
-bash "$D/scripts/shard-suites.sh" --shards 4 --dir "$T/no-row" --verify >/dev/null 2>&1
+ok "the five shard listings include the untimed suite exactly once" "[ \"\$(grep -c 'new-suite.sh$' '$T/no-row-list.txt')\" = 1 ]"
+bash "$D/scripts/shard-suites.sh" --shards 5 --dir "$T/no-row" --verify >/dev/null 2>&1
 ok "shard coverage verifies with the untimed suite included" "[ $? = 0 ]"
 : > "$T/shard-list.txt"
 SHARD_OK=1
-for n in 1 2 3 4; do
-  bash "$D/scripts/shard-suites.sh" --shards 4 "$n" >> "$T/shard-list.txt" || SHARD_OK=0
+for n in 1 2 3 4 5; do
+  bash "$D/scripts/shard-suites.sh" --shards 5 "$n" >> "$T/shard-list.txt" || SHARD_OK=0
 done
 ok "every shard listing works" "[ $SHARD_OK = 1 ]"
-ok "the four shard listings include tests/suite-weights-suite.sh exactly once" "[ \"\$(grep -c 'tests/suite-weights-suite.sh$' '$T/shard-list.txt')\" = 1 ]"
-bash "$D/scripts/shard-suites.sh" --shards 4 --verify >/dev/null 2>&1
+ok "the five shard listings include tests/suite-weights-suite.sh exactly once" "[ \"\$(grep -c 'tests/suite-weights-suite.sh$' '$T/shard-list.txt')\" = 1 ]"
+bash "$D/scripts/shard-suites.sh" --shards 5 --verify >/dev/null 2>&1
 ok "shard coverage verifies with the new suite included" "[ $? = 0 ]"
 
 echo "--- acceptance: docs and stage prompts say not to edit the weights file"

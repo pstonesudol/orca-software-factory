@@ -28,13 +28,22 @@ EOF
 
 echo "--- real repository coverage"
 real_expected="$(cd "$D" && printf '%s\n' tests/*-suite.sh | sort)"
-real_union="$(for i in 1 2 3 4; do bash "$PLANNER" --shards 4 "$i"; done | sort)"
-ok "union of shards 1 to 4 equals tests/*-suite.sh exactly" '[ "$real_union" = "$real_expected" ]'
-ok "no duplicate suite path across the four shards" '[ "$(printf "%s\n" "$real_union" | wc -l | tr -d " ")" = "$(printf "%s\n" "$real_union" | sort -u | wc -l | tr -d " ")" ]'
+real_union="$(for i in 1 2 3 4 5; do bash "$PLANNER" --shards 5 "$i"; done | sort)"
+ok "union of shards 1 to 5 equals tests/*-suite.sh exactly" '[ "$real_union" = "$real_expected" ]'
+ok "no duplicate suite path across the five shards" '[ "$(printf "%s\n" "$real_union" | wc -l | tr -d " ")" = "$(printf "%s\n" "$real_union" | sort -u | wc -l | tr -d " ")" ]'
+
+echo "--- default planner group count"
+default_lines="$(bash "$PLANNER" --plan | grep -c "^shard ")"
+ok "planner default --plan prints exactly five shard lines" '[ "$default_lines" = 5 ]'
+ok "planner --help says --shards 5" 'bash "$PLANNER" --help | grep -Fq -- "--shards 5"'
 
 echo "--- verify"
-if bash "$PLANNER" --shards 4 --verify > "$T/verify-real.out" 2>&1; then verify_real=0; else verify_real=$?; fi
+if bash "$PLANNER" --shards 5 --verify > "$T/verify-real.out" 2>&1; then verify_real=0; else verify_real=$?; fi
 ok "--verify exits 0 on the real repository" '[ "$verify_real" = 0 ]'
+if bash "$PLANNER" --shards 4 --verify > "$T/verify-real-4.out" 2>&1; then verify_real4=0; else verify_real4=$?; fi
+ok "--shards 4 --verify still exits 0 on the real repository" '[ "$verify_real4" = 0 ]'
+plan_real_4="$(for i in 1 2 3 4; do bash "$PLANNER" --shards 4 "$i"; done | sort)"
+ok "--shards 4 still plans every real suite exactly once" '[ "$plan_real_4" = "$real_expected" ]'
 
 mkdir -p "$T/drop/tests" "$T/drop-sort"
 : > "$T/drop/tests/alpha-suite.sh"
@@ -90,21 +99,23 @@ max_shard="$(printf '%s\n' "$real_plan" | sed -n 's/^shard [0-9][0-9]*: total \(
 total_weight="$(printf '%s\n' "$real_plan" | sed -n 's/^shard [0-9][0-9]*: total \([0-9][0-9]*\)s$/\1/p' | awk '{ s += $1 } END { print s + 0 }')"
 max_suite="$(awk -F '\t' '!/^[[:space:]]*#/ && NF >= 2 { v = $2; gsub(/[[:space:]]/, "", v); if (v ~ /^[0-9]+$/ && v > m) m = v } END { print m + 0 }' "$D/tests/suite-weights.tsv")"
 balanced=0
-if awk -v m="$max_shard" -v s="$max_suite" -v t="$total_weight" 'BEGIN { limit = 1.35 * t / 4; if (s > limit) limit = s; exit !(m > 0 && m <= limit) }'; then
+if awk -v m="$max_shard" -v s="$max_suite" -v t="$total_weight" 'BEGIN { limit = 1.35 * t / 5; if (s > limit) limit = s; exit !(m > 0 && m <= limit) }'; then
   balanced=1
 fi
-ok "heaviest shard is no more than max(heaviest suite, 1.35 * total / 4)" '[ "$balanced" = 1 ]'
+ok "heaviest shard is no more than max(heaviest suite, 1.35 * total / 5)" '[ "$balanced" = 1 ]'
 
 echo "--- edge cases"
 fixture_expected="$(printf '%s\n' "$fixture"/*-suite.sh | sort)"
 fixture_union="$(bash "$PLANNER" --shards 1 --dir "$fixture" 1 | sort)"
 ok "--shards 1 returns every fixture suite" '[ "$fixture_union" = "$fixture_expected" ]'
-if bash "$PLANNER" --shards 4 --dir "$fixture" 0 >/dev/null 2>&1; then idx_zero=0; else idx_zero=$?; fi
+if bash "$PLANNER" --shards 5 --dir "$fixture" 0 >/dev/null 2>&1; then idx_zero=0; else idx_zero=$?; fi
 ok "index 0 exits non-zero" '[ "$idx_zero" != 0 ]'
-if bash "$PLANNER" --shards 4 --dir "$fixture" 5 >/dev/null 2>&1; then idx_five=0; else idx_five=$?; fi
-ok "index 5 exits non-zero" '[ "$idx_five" != 0 ]'
-if bash "$PLANNER" --shards 4 --dir "$fixture" abc >/dev/null 2>&1; then idx_alpha=0; else idx_alpha=$?; fi
+if bash "$PLANNER" --shards 5 --dir "$fixture" 6 >/dev/null 2>&1; then idx_six=0; else idx_six=$?; fi
+ok "index 6 exits non-zero with five shards" '[ "$idx_six" != 0 ]'
+if bash "$PLANNER" --shards 5 --dir "$fixture" abc >/dev/null 2>&1; then idx_alpha=0; else idx_alpha=$?; fi
 ok "non-numeric index exits non-zero" '[ "$idx_alpha" != 0 ]'
+if bash "$PLANNER" --shards 4 --dir "$fixture" 5 >/dev/null 2>&1; then idx_five=0; else idx_five=$?; fi
+ok "index 5 exits non-zero with four shards" '[ "$idx_five" != 0 ]'
 mkdir -p "$T/empty/tests"
 if bash "$PLANNER" --dir "$T/empty/tests" 1 >/dev/null 2>&1; then empty_rc=0; else empty_rc=$?; fi
 ok "empty suite directory exits non-zero" '[ "$empty_rc" != 0 ]'
@@ -117,7 +128,7 @@ job_block() { # JOB_ID
 job_block suites > "$T/job-suites.yml"
 job_block formula > "$T/job-formula.yml"
 job_block tests > "$T/job-tests.yml"
-ok "suites job declares shard matrix [1, 2, 3, 4] matching the planner default" 'grep -Fq "shard: [1, 2, 3, 4]" "$T/job-suites.yml"'
+ok "suites job declares shard matrix [1, 2, 3, 4, 5] matching the planner default" 'grep -Fq "shard: [1, 2, 3, 4, 5]" "$T/job-suites.yml"'
 ok "ci.yml uses macOS only for the formula job" '[ "$(grep -v "^#" "$ci" | grep -i macos)" = "    runs-on: macos-latest" ]'
 ok "suites job runs on plain ubuntu-latest" '[ "$(grep -E "^    runs-on:" "$T/job-suites.yml")" = "    runs-on: ubuntu-latest" ]'
 ok "suites job keeps the 30 minute job limit" '[ "$(grep -c -E "^    timeout-minutes:" "$T/job-suites.yml")" = 1 ] && grep -Fxq "    timeout-minutes: 30" "$T/job-suites.yml"'
@@ -129,7 +140,7 @@ ok "suites job keeps fail-fast false" 'grep -Fxq "      fail-fast: false" "$T/jo
 ok "tests gate runs with if: always()" 'grep -Eq "^    if: always\(\)$" "$T/job-tests.yml"'
 ok "tests gate needs suites and formula" 'grep -Eq "^    needs: \[suites, formula\]$" "$T/job-tests.yml"'
 ok "tests gate no longer names syntax" '! grep -Eq "syntax" "$T/job-tests.yml"'
-ok "tests gate verifies the suite coverage" 'grep -Fq "shard-suites.sh --shards 4 --verify" "$T/job-tests.yml"'
+ok "tests gate verifies the suite coverage" 'grep -Fq "shard-suites.sh --shards 5 --verify" "$T/job-tests.yml"'
 ok "ci.yml declares no syntax job" '! grep -Eq "^  syntax:" "$ci"'
 ok "ci.yml has no job named scripts syntax" '! grep -Eq "^    name: scripts syntax[[:space:]]*$" "$ci"'
 macos_jobs="$(grep -E "^    runs-on:" "$ci" | grep -c macos || true)"
