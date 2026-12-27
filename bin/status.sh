@@ -20,6 +20,52 @@ REMOTE=0
 
 usage() { echo "usage: status.sh --json [--remote] [--sf DIR]"; }
 
+# read_local_branch_head REPO_DIR BRANCH: print the commit id of refs/heads/BRANCH from the repository's git
+# metadata, without running git or touching the network. Handles a linked worktree (.git file plus commondir) and
+# packed-refs. Prints nothing and returns 1 when the ref cannot be read safely.
+read_local_branch_head() {
+  local repo=$1 branch=$2 gitdir common ref val
+  [ -n "$repo" ] && [ -d "$repo" ] || return 1
+  if [ -d "$repo/.git" ]; then
+    gitdir="$repo/.git"
+  elif [ -f "$repo/.git" ]; then
+    val=$(head -n 1 "$repo/.git" 2>/dev/null) || return 1
+    case "$val" in
+      "gitdir: "*) gitdir=${val#gitdir: }; gitdir=${gitdir%/}; ;;
+      *) return 1; ;;
+    esac
+    case "$gitdir" in
+      /*) ;;
+      *) gitdir="$repo/$gitdir"; ;;
+    esac
+  else
+    return 1
+  fi
+  common="$gitdir"
+  if [ -f "$gitdir/commondir" ]; then
+    val=$(head -n 1 "$gitdir/commondir" 2>/dev/null) || return 1
+    [ -n "$val" ] || return 1
+    val=${val%/}
+    case "$val" in
+      /*) common="$val"; ;;
+      *) common="$gitdir/$val"; ;;
+    esac
+  fi
+  ref="refs/heads/$branch"
+  val=""
+  if [ -f "$common/$ref" ]; then
+    val=$(head -n 1 "$common/$ref" 2>/dev/null) || val=""
+  elif [ -f "$gitdir/$ref" ]; then
+    val=$(head -n 1 "$gitdir/$ref" 2>/dev/null) || val=""
+  elif [ -f "$common/packed-refs" ]; then
+    val=$(awk -v r="$ref" '$2 == r && $1 ~ /^[0-9a-fA-F]+$/ { print $1; exit }' "$common/packed-refs" 2>/dev/null) || val=""
+  fi
+  val=$(printf '%s' "$val" | tr -d '[:space:]')
+  [ -n "$val" ] || return 1
+  case "$val" in ref:*) return 1;; esac
+  printf '%s\n' "$val"
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --json) JSON=1; shift;;
@@ -186,6 +232,97 @@ log_failed_json=false
 [ "$log_failed" = 1 ] && log_failed_json=true
 claims_failed_json=false
 [ "$claims_failed" = 1 ] && claims_failed_json=true
+
+# Local review heads for approved-review claims: read refs/heads/factory/<KEY> from the policy checkout path (or a
+# matching local Orca workspace) directly as files. This is how plain --json gets a current head without any network
+# call and without running git; when no ref is readable the head stays unknown.
+local_head_ndjson=""
+if [ "$claims_failed" = 0 ] && [ -n "$claims_ndjson" ]; then
+  head_reqs=""
+  if [ "$policy_json" != "null" ]; then
+    head_reqs=$(printf '%s' "$claims_ndjson" | jq -nr --argjson policy "$policy_json" '
+      def SLUG: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$";
+      def nonempty_str: if (type == "string") and length > 0 then . else null end;
+      def repo_slug($v):
+        ($v.slug // ((if (($v.forge // "github") == "gitlab") then ($v.project // "") else ($v.github // "") end)
+          | if type == "string" then (split("/") | last // "" | ascii_downcase) else "" end))
+        | if (type == "string") and length > 0 and test(SLUG) then . else null end;
+      def repo_forge($v):
+        ($v.forge // "github") | if (type == "string") and length > 0 then . else null end;
+      def repo_url($v; $forge):
+        if $forge == "gitlab" then
+          (($v.host // "gitlab.com") | if type == "string" then . else "" end) as $h
+          | (($v.project // "") | if type == "string" then . else "" end) as $pr
+          | if ($h | test("^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$")) and ($pr | test("^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$"))
+            then "https://" + $h + "/" + $pr else null end
+        elif $forge == "github" then
+          (($v.github // "") | if type == "string" then . else "" end) as $g
+          | if $g | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$") then "https://github.com/" + $g else null end
+        else null end;
+      def find_repo_new($repos; $rec):
+        (($repos // []) | map(select(.slug != null and .slug == ($rec.repo_slug // null))) | .[0])
+        // (($repos // []) | map(select(.name == ($rec.repo_name // null))) | .[0]);
+      def find_repo_old($repos; $first_project; $s):
+        ($s.repo | nonempty_str) as $rp
+        | if $rp != null then
+            (($repos // []) | map(select(if .forge == "gitlab" then ._gitlab_url == $rp else ._github == $rp end)) | .[0])
+          else
+            (($repos // []) | map(select($first_project != null and .name == $first_project)) | .[0])
+          end;
+      ($policy // {}) as $p
+      | (if (($p.repositories | type) == "object") then
+          [ $p.repositories | to_entries[] |
+            (.key) as $name
+            | (.value | if type == "object" then . else {} end) as $v
+            | repo_forge($v) as $forge
+            | { name: (if ($name | type) == "string" then $name else "" end),
+                slug: repo_slug($v),
+                forge: $forge,
+                _github: (($v.github // null) | if (type == "string") and length > 0 then . else null end),
+                _gitlab_url: (if $forge == "gitlab" then repo_url($v; "gitlab") else null end),
+                path: (($v.path // "") | if type == "string" then . else "" end) }
+          ]
+        else [] end) as $repos
+      | ((($p.linear // {}) | if type == "object" then . else {} end).projects) as $projects_raw
+      | (if ($projects_raw | type) == "array" then ($projects_raw[0] // null) else null end) as $first_project
+      | reduce inputs as $r ({seen: {}, list: []};
+          if .seen[$r.key] then . else .seen[$r.key] = true | .list += [$r] end
+        )
+      | .list[]
+      | . as $rec
+      | ($rec.state // {}) as $s
+      | select((($s.stage // "") == "review") and ($s.reviewApproved == true))
+      | (if $rec.origin == "new" then find_repo_new($repos; $rec)
+         else find_repo_old($repos; $first_project; $s) end) as $repo
+      | [ $rec.key,
+          (($repo.path // "") | if type == "string" then . else "" end) ] | @tsv
+    ' 2>/dev/null) || head_reqs=""
+  fi
+  while IFS=$'\t' read -r hkey hpath; do
+    [ -n "$hkey" ] || continue
+    hhead=""
+    if [ -n "$hpath" ]; then
+      tilde='~'
+      if [ "$hpath" = "$tilde" ]; then
+        hpath="$HOME"
+      elif [ "${hpath%%/*}" = "$tilde" ]; then
+        hpath="$HOME/${hpath#*/}"
+      fi
+      hhead=$(read_local_branch_head "$hpath" "factory/$hkey" 2>/dev/null) || hhead=""
+    fi
+    if [ -z "$hhead" ]; then
+      lower=$(printf '%s' "$hkey" | tr 'A-Z' 'a-z')
+      for p in "$HOME"/orca/workspaces/*/"$lower"-*; do
+        [ -d "$p" ] || continue
+        hhead=$(read_local_branch_head "$p" "factory/$hkey" 2>/dev/null) || hhead=""
+        [ -n "$hhead" ] && break
+      done
+    fi
+    if [ -n "$hhead" ]; then
+      local_head_ndjson="${local_head_ndjson}$(jq -nc --arg key "$hkey" --arg head "$hhead" '{key: $key, head: $head}')"$'\n'
+    fi
+  done <<< "$head_reqs"
+fi
 
 ORCA_TIMEOUT="${FACTORY_STATUS_ORCA_TIMEOUT:-8}"
 case "$ORCA_TIMEOUT" in ''|*[!0-9]*) ORCA_TIMEOUT=8;; esac
@@ -658,7 +795,8 @@ if [ "$REMOTE" = 1 ]; then
               lastProgressAt: (if ($tsl | length) > 0 then ($tsl | sort | last) else null end),
               prNumber: ($s.prNumber | int_or_null),
               forge: ($rr.forge // null),
-              repo_id: ($rr._github // null) }
+              repo_id: ($rr._github // null),
+              need_head: ((($s.stage // "") == "review") and ($s.reviewApproved == true)) }
         )
       | map(select((.key | type) == "string" and (.key | test(KEY_RE))
                    and .prNumber != null and .forge == "github"
@@ -666,7 +804,7 @@ if [ "$REMOTE" = 1 ]; then
       | (map(select(.stage != "done" and .stage != "released")) | sort_by(.lastProgressAt // "") | reverse) as $active
       | (map(select(.stage == "done" or .stage == "released")) | sort_by(.lastProgressAt // "") | reverse) as $rest
       | ($active + $rest)[]
-      | [.key, .repo_id, (.prNumber | tostring)] | @tsv
+      | [.key, .repo_id, (.prNumber | tostring), (if .need_head then "1" else "0" end)] | @tsv
     ' 2>/dev/null) || forge_lookups=""
   fi
 
@@ -715,7 +853,7 @@ if [ "$REMOTE" = 1 ]; then
 
     if [ "$forge_load_failed" = 0 ]; then
       forge_lookup_n=0
-      while IFS=$'\t' read -r key repo_id num; do
+      while IFS=$'\t' read -r key repo_id num need_head; do
         [ -n "$key" ] || continue
         [ "$forge_lookup_n" -lt "$MAX_FORGE_LOOKUPS" ] || break
         forge_lookup_n=$((forge_lookup_n + 1))
@@ -733,6 +871,15 @@ if [ "$REMOTE" = 1 ]; then
         JOB_KIND+=("prchecks")
         JOB_KEY+=("$key")
         JOB_FILE+=("$cfile")
+        if [ "$need_head" = "1" ]; then
+          hfile="$ORCA_TMP/job_prhead_${forge_lookup_n}.out"
+          # shellcheck disable=SC2034 # bin/forge.sh's cr_* functions read FORGE at call time
+          ( FORGE=github; cr_view "$repo_id" "$num" headSha ) > "$hfile" 2>/dev/null &
+          JOB_PIDS+=("$!")
+          JOB_KIND+=("prhead")
+          JOB_KEY+=("$key")
+          JOB_FILE+=("$hfile")
+        fi
       done <<< "$forge_lookups"
     fi
 
@@ -740,6 +887,7 @@ if [ "$REMOTE" = 1 ]; then
 
     forge_view_ndjson=""
     forge_checks_ndjson=""
+    forge_head_ndjson=""
     for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do
       kind=${JOB_KIND[i]}
       key=${JOB_KEY[i]}
@@ -790,23 +938,45 @@ if [ "$REMOTE" = 1 ]; then
           fi
           forge_checks_ndjson="${forge_checks_ndjson}${row}"$'\n'
           ;;
+        prhead)
+          row=""
+          if [ "${JOB_STATUS[i]}" = "0" ] && [ -s "$file" ]; then
+            row=$(jq -c --arg key "$key" '
+              if type == "object" and ((.headSha | type) == "string") and (.headSha | length) > 0
+              then {key: $key, failed: false, head: .headSha}
+              else {key: $key, failed: true, head: null} end
+            ' "$file" 2>/dev/null) || row=""
+          fi
+          if [ -z "$row" ]; then
+            forge_failed=1
+            row=$(jq -nc --arg key "$key" '{key: $key, failed: true, head: null}')
+          elif printf '%s' "$row" | jq -e '.failed == true' >/dev/null 2>&1; then
+            forge_failed=1
+          fi
+          forge_head_ndjson="${forge_head_ndjson}${row}"$'\n'
+          ;;
       esac
     done
 
     if [ -n "$forge_lookups" ] && [ "$forge_load_failed" = 0 ]; then
       printf '%s' "$forge_view_ndjson" > "$ORCA_TMP/forge_view.ndjson"
       printf '%s' "$forge_checks_ndjson" > "$ORCA_TMP/forge_checks.ndjson"
+      printf '%s' "$forge_head_ndjson" > "$ORCA_TMP/forge_head.ndjson"
       if ! forge_ndjson=$(printf '%s\n' "$forge_lookups" | jq -Rc \
         --slurpfile view "$ORCA_TMP/forge_view.ndjson" \
-        --slurpfile checks "$ORCA_TMP/forge_checks.ndjson" '
+        --slurpfile checks "$ORCA_TMP/forge_checks.ndjson" \
+        --slurpfile heads "$ORCA_TMP/forge_head.ndjson" '
           split("\t")[0] as $key
           | select($key != "")
           | (($view | map(select(.key == $key)) | .[0]) // null) as $v
           | (($checks | map(select(.key == $key)) | .[0]) // null) as $c
+          | (($heads | map(select(.key == $key)) | .[0]) // null) as $h
           | { key: $key,
-              failed: ((if $v != null then $v.failed else true end) or (if $c != null then $c.failed else true end)),
+              failed: ((if $v != null then $v.failed else true end) or (if $c != null then $c.failed else true end)
+                       or (if $h != null then $h.failed else false end)),
               state: (if $v != null then ($v.state // null) else null end),
-              checks: (if $c != null then ($c.checks // null) else null end) }
+              checks: (if $c != null then ($c.checks // null) else null end),
+              head: (if $h != null then ($h.head // null) else null end) }
         ' 2>/dev/null); then
         forge_ndjson=""
         forge_failed=1
@@ -1287,6 +1457,7 @@ jq -n \
   --slurpfile linear_in <(printf '%s' "$linear_ndjson") \
   --slurpfile needs_in <(printf '%s' "$needs_ndjson") \
   --slurpfile forge_in <(printf '%s' "$forge_ndjson") \
+  --slurpfile local_heads_in <(printf '%s' "$local_head_ndjson") \
   --argjson sweeps_available "$sweeps_available_json" \
   --argjson remote "$REMOTE_JSON" \
   --argjson linear_failed "$linear_failed_json" \
@@ -1457,6 +1628,14 @@ def claim_out:
     | ($lmap[$key] // null) as $lin
     | ($pmap[$key] // null) as $prinfo
     | (if ($live_by_key | has($key)) then $live_by_key[$key] else null end) as $live
+    | ([ $local_heads_in[] | select(.key == $key) | .head ] | .[0] // null) as $local_head
+    | (if $prinfo != null and ($prinfo.head // null) != null then $prinfo.head else $local_head end) as $cur_head
+    | ($s.reviewPostedHead | if (type == "string") and length > 0 and (length <= 128)
+                              and test("^[A-Za-z0-9._-]+$") then . else null end) as $review_head
+    | (if $s.reviewApproved != true then false
+       elif $cur_head == null then true
+       elif $review_head != null and $review_head == $cur_head then true
+       else false end) as $review_fresh
     | (if $rec.origin == "new" then find_repo_new($repos; $rec)
        else find_repo_old($repos; $first_project; $s) end) as $repo
     | ($repo // {}) as $r
@@ -1541,7 +1720,7 @@ def claim_out:
          then {status: "waiting-reviews", reason: "bot review requested, no reply yet"}
        elif ($stage == "merge-queue" or $stage == "merging") and ($past | not)
          then {status: "merging", reason: (if $stage == "merge-queue" then "stage is merge-queue" else "stage is merging" end)}
-       elif $stage == "review" and $s.reviewApproved == true and $live != true and ($past | not)
+       elif $stage == "review" and $review_fresh and $live != true and ($past | not)
          then {status: "merging", reason: "review approved, waiting for the tests or the merge queue"}
        elif $worker_stage and $live == false and $dl.kind != "ci" and ($past | not) and $handing_over
          then {status: "working", reason: "handing over to the next worker"}

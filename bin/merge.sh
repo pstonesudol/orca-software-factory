@@ -236,6 +236,14 @@ wait_pre_merge_status() { # CONTEXT
 # pins to this value on both forges instead of reading the head again right before merging, which would leave a
 # gap for an unreviewed push to slip through between the last check and the merge call.
 VERIFIED_HEAD=""
+# record_review_head HEAD: when the factory review comment is accepted for HEAD (including a carried-over base-only
+# update), keep the claim's reviewPostedHead aligned so recover.sh and bin/status.sh see the same fresh approval.
+record_review_head() {
+  local cur
+  cur=$(jq -r '.reviewPostedHead // empty' "$(claim_dir "$K")/state.json" 2>/dev/null) || cur=""
+  [ "$cur" = "$1" ] && return 0
+  "$B/claimctl.sh" set-field "$K" reviewPostedHead "$1" >/dev/null 2>&1 || true
+}
 review_comment_ok() {
   local head ds line chead cdiff cverdict prc
   CARRY_REASON=""
@@ -249,10 +257,16 @@ review_comment_ok() {
   [ -n "$line" ] || return 1
   chead=$(echo "$line" | sed -n 's/.*head=\([0-9a-f]*\).*/\1/p'); cdiff=$(echo "$line" | sed -n 's/.*diff=\([0-9a-f]*\).*/\1/p'); cverdict=$(echo "$line" | sed -n 's/.*verdict=\([A-Z_]*\).*/\1/p')
   [ "$cverdict" = "APPROVED" ] || return 1
-  [ "$chead" = "$head" ] && return 0
+  if [ "$chead" = "$head" ]; then
+    record_review_head "$head"
+    return 0
+  fi
   if [ "$cdiff" = "$ds" ]; then
-    gh_try cr_comment "$R" "$PR" --body "<!-- factory-review:v1 head=$head diff=$cdiff verdict=APPROVED -->
-Review carried over to head \`${head:0:12}\`: the PR diff is unchanged since the approved review of \`${chead:0:12}\` (only a branch update was added). Authored by AI" && return 0
+    if gh_try cr_comment "$R" "$PR" --body "<!-- factory-review:v1 head=$head diff=$cdiff verdict=APPROVED -->
+Review carried over to head \`${head:0:12}\`: the PR diff is unchanged since the approved review of \`${chead:0:12}\` (only a branch update was added). Authored by AI"; then
+      record_review_head "$head"
+      return 0
+    fi
     return 3
   fi
   # The base branch may have moved since the review, changing the literal PR diff while the PR's own change is the same.
@@ -265,14 +279,20 @@ Review carried over to head \`${head:0:12}\`: the PR diff is unchanged since the
     *) return 1;; # mismatch or an unreachable old review head (force-push, rebase, 404): stale review, not an API retry
   esac
   if [ "${CARRY_CLEAN_MERGE:-0}" = 1 ]; then
-    gh_try cr_comment "$R" "$PR" --body "<!-- factory-review:v1 head=$head diff=$ds verdict=APPROVED -->
-Review carried over to head \`${head:0:12}\`: the new head is only a clean, automatic merge of the base branch into the approved head \`${chead:0:12}\`, with no new code. Authored by AI" || return 3
-    log "$K" merge "review kept: clean merge of the base branch, no new code"
-    return 0
+    if gh_try cr_comment "$R" "$PR" --body "<!-- factory-review:v1 head=$head diff=$ds verdict=APPROVED -->
+Review carried over to head \`${head:0:12}\`: the new head is only a clean, automatic merge of the base branch into the approved head \`${chead:0:12}\`, with no new code. Authored by AI"; then
+      record_review_head "$head"
+      log "$K" merge "review kept: clean merge of the base branch, no new code"
+      return 0
+    fi
+    return 3
   fi
   if [ -n "$PATCH_ID" ] && [ -n "$PATCH_SHAPE" ]; then
-    gh_try cr_comment "$R" "$PR" --body "<!-- factory-review:v1 head=$head diff=$ds verdict=APPROVED -->
-Review carried over to head \`${head:0:12}\`: the PR's own change has the same patch id, changed files and hunk structure, and base-window hunk positions, as the approved review of \`${chead:0:12}\` (only the base branch moved). Authored by AI" && return 0
+    if gh_try cr_comment "$R" "$PR" --body "<!-- factory-review:v1 head=$head diff=$ds verdict=APPROVED -->
+Review carried over to head \`${head:0:12}\`: the PR's own change has the same patch id, changed files and hunk structure, and base-window hunk positions, as the approved review of \`${chead:0:12}\` (only the base branch moved). Authored by AI"; then
+      record_review_head "$head"
+      return 0
+    fi
     return 3
   fi
   return 1
