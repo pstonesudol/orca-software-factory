@@ -22,6 +22,7 @@
 # the finished-ticket gate below, which releases only the claim lock and leaves the counter as it was. The hard cap is
 # checked before the fresh push and pending-CI exemptions, so a worker that keeps pushing or waiting on CI cannot
 # hold a slot forever.
+# awaiting-approval, onHold and reviewWaitUntil claims return before this gate, and CI wait limits and permanent CI
 # failures release regardless of the worker, so the DEV-547 guarantees stay intact.
 # A Done or Canceled ticket is left alone: the watchdog prints and logs one skip line and changes nothing, and an
 # unreadable, null or missing state fails closed the same way. The gate runs before the review-wait rerun and the
@@ -29,8 +30,8 @@
 # change; a healthy claim inside the stage limit makes no Linear read unless it carries reviewWaitUntil, because a
 # claim with reviewWaitUntil is read on every sweep even when its stage is fresh. The claim is left for cleanup/finish:
 # bin/cleanup.sh releases a finished ticket's claim when no other sweep finishes it, while bin/approvals.sh at
-# awaiting-approval and bin/recover.sh at the merge-queue stages or an accepted review approval finish a Done ticket
-# with a merged change request; a live worker on a finished ticket is left alone here rather than probed or stopped.
+# awaiting-approval and bin/recover.sh at the merge-queue stages, fix, or an accepted review approval finish a Done
+# ticket with a merged change request; a live worker on a finished ticket is left alone here rather than probed or stopped.
 # For every other claim, a startInProgress mark is still probed first on every release path in this file, including
 # the CI wait limit and permanent check failure paths, the one place they all go through, since a mark left by a
 # killed start is just as real there and must not be dropped blind. The mark is probed whatever the recorded
