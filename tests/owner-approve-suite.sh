@@ -1,0 +1,360 @@
+#!/bin/bash
+# tests/owner-approve-suite.sh [REPO_DIR]
+# Stub test suite for bin/owner-approve.sh, the dashboard.actions.approve switch and the contract docs.
+# Uses a fake HOME, a temporary template copy installed by setup/init.sh and stub gh and orca.
+# It never touches your real ~/.orca, your real gh or orca, or the network.
+D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-owner-approve-suite.XXXXXX") || exit 2
+. "$(dirname "$0")/portable.sh" || exit 2
+trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/home" "$T/stub" "$T/checkout" "$T/template/docs" "$T/template/policy" "$T/template/ofs"
+cat > "$T/stub/gh" <<'EOS'
+#!/bin/bash
+echo "gh $*" >> "$STUB_LOG"
+head_next() {
+  local n
+  n=$(cat "$STUB_HEAD_COUNTER" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STUB_HEAD_COUNTER"
+  echo "$n"
+}
+head_value() { # COUNT
+  if [ "$1" -gt 1 ] && [ -f "$STUB_HEAD_SECOND_FILE" ]; then cat "$STUB_HEAD_SECOND_FILE"; else cat "$STUB_HEAD_FILE"; fi
+}
+case "$*" in
+  "pr view "*"--json state,headRefOid"*)
+    n=$(head_next)
+    if [ "${STUB_VIEW_FAIL:-0}" = 1 ]; then echo "gh: simulated view failure" >&2; exit 1; fi
+    if [ "${STUB_VIEW_NONJSON:-0}" = 1 ]; then echo "not json"; exit 0; fi
+    printf '{"state":"%s","headSha":"%s"}\n' "${STUB_STATE:-open}" "$(head_value "$n")"
+    exit 0;;
+  "pr view "*"--json headRefOid"*)
+    n=$(head_next)
+    if [ "${STUB_SECOND_VIEW_FAIL:-0}" = 1 ]; then echo "gh: simulated second view failure" >&2; exit 1; fi
+    if [ "${STUB_SECOND_VIEW_NONJSON:-0}" = 1 ]; then echo "not json"; exit 0; fi
+    printf '{"headSha":"%s"}\n' "$(head_value "$n")"
+    exit 0;;
+  "pr view "*"--json labels"*)
+    if [ "${STUB_LABELS_FAIL:-0}" = 1 ]; then echo "gh: simulated labels failure" >&2; exit 1; fi
+    if [ "${STUB_LABELS_NONJSON:-0}" = 1 ]; then echo "not json"; exit 0; fi
+    printf '{"labels":%s}\n' "$(jq -Rn '[inputs]' < "$STUB_LABELS_FILE")"
+    exit 0;;
+  "pr diff "*)
+    if [ "${STUB_DIFF_FAIL:-0}" = 1 ]; then echo "gh: simulated diff failure" >&2; exit 1; fi
+    printf '%s\n' "${STUB_DIFF_TEXT:-diff --git a b}"
+    exit 0;;
+  "pr edit "*)
+    args="$*"
+    case "$args" in
+      *"--add-label "*)
+        if [ "${STUB_ADD_FAIL:-0}" = 1 ]; then echo "gh: simulated add failure" >&2; exit 1; fi
+        name=${args##*--add-label }
+        grep -qx -- "$name" "$STUB_LABELS_FILE" || printf '%s\n' "$name" >> "$STUB_LABELS_FILE"
+        exit 0;;
+      *"--remove-label "*)
+        if [ "${STUB_REMOVE_FAIL:-0}" = 1 ]; then echo "gh: simulated removal failure" >&2; exit 1; fi
+        name=${args##*--remove-label }
+        grep -vx -- "$name" "$STUB_LABELS_FILE" > "$STUB_LABELS_FILE.tmp" || true
+        mv "$STUB_LABELS_FILE.tmp" "$STUB_LABELS_FILE"
+        exit 0;;
+    esac
+    exit 99;;
+esac
+echo "unexpected gh $*" >&2
+exit 99
+EOS
+printf '#!/bin/bash\necho "orca $*" >> "$STUB_LOG"\necho stub\n' > "$T/stub/orca"
+chmod +x "$T/stub/gh" "$T/stub/orca"
+export PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
+for p in setup bin shim prechecks automations bots; do cp -R "$D/$p" "$T/template/$p" || exit 2; done
+cp -R "$D/ofs/scorers" "$T/template/ofs/scorers" || exit 2
+cp "$D/docs/PLAYBOOK.md" "$T/template/docs/PLAYBOOK.md" || exit 2
+cp -R "$D/docs/playbook" "$T/template/docs/playbook" || exit 2
+cp -R "$D/policy/." "$T/template/policy/" || exit 2
+cp "$D/VERSION" "$T/template/VERSION" || exit 2
+git -C "$T/template" init -q -b main || exit 2
+git -C "$T/template" add -A || exit 2
+git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm initial || exit 2
+export HOME="$T/home"
+SFT="$HOME/.orca/software-factory"
+env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/checkout" CHECKS_RE='^(build|test)' "$T/template/setup/init.sh" </dev/null >"$T/install.log" 2>&1 || { cat "$T/install.log" >&2; exit 2; }
+APP="$SFT/bin/owner-approve.sh"
+POLF="$SFT/intake-policy.json"
+HEAD="0123456789abcdef0123456789abcdef01234567"
+HEAD2="fedcba9876543210fedcba9876543210fedcba98"
+DIFF_TEXT='diff --git a b'
+DIFF_HASH=$(printf '%s\n' "$DIFF_TEXT" | shasum -a 256 | cut -c1-16)
+pass=0; fail=0
+ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+
+export STUB_LOG="$T/calls" STUB_HEAD_COUNTER="$T/head-count" STUB_HEAD_FILE="$T/head" \
+  STUB_HEAD_SECOND_FILE="$T/head2" STUB_LABELS_FILE="$T/labels" STUB_DIFF_TEXT="$DIFF_TEXT"
+SIGNALS="CLAUDECODE CLAUDE_CODE_ENTRYPOINT OPENCODE_SESSION_ID OPENCODE_BIN_PATH ORCA_SESSION_ID ORCA_TASK_ID ORCA_DISPATCH_ID ORCA_WORKER FACTORY_WORKER CI GITHUB_ACTIONS"
+
+jq '
+  .approvedByUser="2026-01-01" | .merge.approvedByUser="2026-01-01"
+  | .linear.excludedProjects=[] | .linear.excludedTitlePrefixes=["[TEST]"]
+  | .forbiddenProviders=["none"]
+  | .models |= with_entries(.value=["stub/a","stub/b"])
+  | .ideas.models |= with_entries(.value=["stub/a","stub/b"])
+  | .limits.maxConcurrentImplementations=3 | .limits.maxRemediationAttempts=3 | .limits.maxHeldClaims=10
+  | .merge.requiredCheckCount=2
+  | .repositories["Test App"].path="'"$T/checkout"'" | .repositories["Test App"].slug="test-app"
+  | .repositories["Test App"].team="ENG" | .repositories["Test App"].checksRe="^test"
+  | .repositories["Test App"].requiredCheckCount=1 | .repositories["Test App"].allowBotMerge=true
+  | .merge.allowBotMerge=true | .dashboard.actions.approve=true
+' "$POLF" > "$T/fill.json" && cat "$T/fill.json" > "$POLF" || exit 2
+cp -p "$POLF" "$T/base-policy.json"
+
+write_claim() { # [KEY]
+  local k=${1:-ENG-1}
+  mkdir -p "$SFT/state/claims/test-app/$k"
+  jq -n --arg k "$k" --arg h "$HEAD" --arg d "$DIFF_HASH" \
+    '{issue:$k,repo:"acme/test-app",stage:"awaiting-approval",prNumber:7,awaitingHead:$h,awaitingDiffSha:$d}' \
+    > "$SFT/state/claims/test-app/$k/state.json"
+}
+reset_run() {
+  : > "$STUB_LOG"
+  : > "$T/factory.log"
+  rm -f "$STUB_HEAD_COUNTER" "$STUB_HEAD_SECOND_FILE" "$T/head2" "$STUB_LABELS_FILE" "$T/labels.tmp"
+  cp -p "$T/base-policy.json" "$POLF"
+  printf '%s\n' "$HEAD" > "$STUB_HEAD_FILE"
+  printf '[]\n' > "$STUB_LABELS_FILE"
+  : > "$SFT/logs/factory.jsonl"
+  rm -rf "$SFT/state/claims/test-app"
+  write_claim ENG-1
+  export STUB_STATE=open STUB_VIEW_FAIL=0 STUB_VIEW_NONJSON=0 \
+    STUB_SECOND_VIEW_FAIL=0 STUB_SECOND_VIEW_NONJSON=0 \
+    STUB_LABELS_FAIL=0 STUB_LABELS_NONJSON=0 STUB_DIFF_FAIL=0 \
+    STUB_REMOVE_FAIL=0 STUB_ADD_FAIL=0 STUB_DIFF_TEXT="$DIFF_TEXT"
+}
+run_cmd() {
+  out=$(env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u OPENCODE_SESSION_ID -u OPENCODE_BIN_PATH \
+    -u ORCA_SESSION_ID -u ORCA_TASK_ID -u ORCA_DISPATCH_ID -u ORCA_WORKER -u FACTORY_WORKER \
+    -u CI -u GITHUB_ACTIONS GH_TRY_FAST=1 "$APP" "$@" 2>"$T/err"); rc=$?
+  err=$(cat "$T/err")
+}
+run_with_signal() { # SIGNAL ARGS...
+  local sig=$1; shift
+  local -a clears=()
+  local v
+  for v in $SIGNALS; do [ "$v" = "$sig" ] || clears+=(-u "$v"); done
+  out=$(env "${clears[@]}" "$sig=1" GH_TRY_FAST=1 "$APP" "$@" 2>"$T/err"); rc=$?
+  err=$(cat "$T/err")
+}
+one_json() { printf '%s' "$1" | jq -e -s 'length == 1 and (.[0] | type) == "object"' >/dev/null; }
+gh_calls() { grep -c '^gh ' "$STUB_LOG" 2>/dev/null || true; }
+label_writes() { grep -E '^gh pr edit .*--(add|remove)-label ' "$STUB_LOG" 2>/dev/null || true; }
+labels_has_approved() { grep -qx 'merge-approved' "$STUB_LABELS_FILE"; }
+policy_set() { jq "$1" "$T/base-policy.json" > "$POLF"; }
+claim_set() { jq "$1" "$SFT/state/claims/test-app/ENG-1/state.json" > "$T/claim.json" && cat "$T/claim.json" > "$SFT/state/claims/test-app/ENG-1/state.json"; }
+reset_run
+"$D/bin/validate-policy.sh" "$T/base-policy.json" >"$T/base-val" 2>&1; rc=$?
+ok "the test base policy passes validate-policy.sh with no FAIL" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/base-val'"
+
+echo "--- validator and example policy"
+val_case() { # FILTER
+  jq "$1" "$T/base-policy.json" > "$T/vcase.json"
+  "$D/bin/validate-policy.sh" "$T/vcase.json" > "$T/vcase.out" 2>&1
+  VRC=$?
+}
+val_case '.dashboard.actions.approve="yes"'
+ok "validator fails a string dashboard.actions.approve" "[ $VRC = 1 ] && grep -q '^FAIL  dashboard.actions.approve' '$T/vcase.out'"
+val_case '.dashboard.actions.approve=true'
+ok "validator accepts boolean dashboard.actions.approve true" "[ $VRC = 0 ] && ! grep -q '^FAIL' '$T/vcase.out'"
+val_case '.dashboard.actions.approve=false'
+ok "validator accepts boolean dashboard.actions.approve false" "[ $VRC = 0 ] && ! grep -q '^FAIL' '$T/vcase.out'"
+val_case 'del(.dashboard.actions.approve)'
+ok "validator accepts an absent dashboard.actions.approve" "[ $VRC = 0 ] && ! grep -q '^FAIL' '$T/vcase.out'"
+ok "the example policy ships dashboard.actions.approve false" "jq -e '.dashboard.actions.approve == false' '$D/policy/intake-policy.example.json' >/dev/null"
+
+echo "--- approved and already approved"
+reset_run
+cp -p "$SFT/state/claims/test-app/ENG-1/state.json" "$T/claim-before.json"
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+ok "approval exits 0 with one JSON object" "[ $rc = 0 ] && one_json \"\$out\""
+ok "approval reports approved true, changed false and labelLeftBehind false" "printf '%s' \"\$out\" | jq -e '.schemaVersion==1 and .ok==true and .approved==true and .changed==false and .code==\"approved\" and .labelLeftBehind==false' >/dev/null"
+ok "approval reports ticket, repository, pull request, head and diffSha" "printf '%s' \"\$out\" | jq -e --arg h '$HEAD' --arg d '$DIFF_HASH' '.ticket==\"ENG-1\" and .repository==\"acme/test-app\" and .pullRequest==7 and .head==\$h and .diffSha==\$d' >/dev/null"
+ok "approval added only the approval label once" "[ \"\$(grep -c -- '--add-label merge-approved' '$STUB_LOG')\" = 1 ] && [ -z \"\$(grep -F -- '--remove-label' '$STUB_LOG')\" ] && labels_has_approved"
+ok "approval records one factory log line with ticket, repository, pull request, head and diffSha" "[ \"\$(wc -l < '$SFT/logs/factory.jsonl' | tr -d ' ')\" = 1 ] && tail -n 1 '$SFT/logs/factory.jsonl' | jq -e --arg h '$HEAD' --arg d '$DIFF_HASH' '.stage==\"owner-approve\" and .issue==\"ENG-1\" and .ticket==\"ENG-1\" and .repository==\"acme/test-app\" and .pullRequest==7 and .head==\$h and .diffSha==\$d' >/dev/null"
+ok "approval writes no claim field and releases the claim lock" "cmp -s '$T/claim-before.json' '$SFT/state/claims/test-app/ENG-1/state.json' && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+ok "approval never merges and makes no forge write other than the label" "! grep -Eq '^gh pr merge|--auto' '$STUB_LOG' && ! grep -Eq '^gh pr (comment|review|edit .*--body)' '$STUB_LOG'"
+ok "the script names no approval sweep, merge script or auto-merge flag" "! grep -Fq 'approvals.sh' '$D/bin/owner-approve.sh' && ! grep -Fq 'merge.sh' '$D/bin/owner-approve.sh' && ! grep -Fq -- '--auto' '$D/bin/owner-approve.sh'"
+ok "the installed script is not a merge or approval script wrapper" "! grep -Eq '(^|[^a-z])bin/(approvals|merge|approval)\\.sh' '$D/bin/owner-approve.sh'"
+
+reset_run
+printf 'merge-approved\n' > "$STUB_LABELS_FILE"
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+ok "already approved exits 0 with code already-approved" "[ $rc = 0 ] && printf '%s' \"\$out\" | jq -e '.ok==true and .approved==true and .changed==false and .code==\"already-approved\" and .labelLeftBehind==false' >/dev/null"
+ok "already approved calls neither add nor remove" "[ -z \"\$(label_writes)\" ] && labels_has_approved"
+ok "already approved leaves the claim lock released" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+
+echo "--- refusals before any forge call"
+reset_run
+policy_set '.dashboard.actions.approve=false'
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+ok "switch off refuses with exit 4 switch-off" "[ $rc = 4 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.ok==false and .approved==false and .changed==false and .code==\"switch-off\" and .labelLeftBehind==false' >/dev/null"
+ok "switch off makes no forge call and leaves no label" "[ \"\$(gh_calls)\" = 0 ] && ! labels_has_approved"
+reset_run
+policy_set '.dashboard.actions.approve="true"'
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+ok "a string switch value refuses with switch-off" "[ $rc = 4 ] && printf '%s' \"\$out\" | jq -e '.code==\"switch-off\"' >/dev/null && [ \"\$(gh_calls)\" = 0 ]"
+
+reset_run
+claim_set '.stage="dev"'
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+ok "wrong stage refuses with exit 4 wrong-stage" "[ $rc = 4 ] && printf '%s' \"\$out\" | jq -e '.code==\"wrong-stage\" and .approved==false' >/dev/null && [ \"\$(gh_calls)\" = 0 ] && ! labels_has_approved"
+reset_run
+claim_set '.prNumber=8'
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+ok "wrong pull request number refuses with exit 4 wrong-pull-request" "[ $rc = 4 ] && printf '%s' \"\$out\" | jq -e '.code==\"wrong-pull-request\"' >/dev/null && [ \"\$(gh_calls)\" = 0 ] && ! labels_has_approved"
+reset_run
+claim_set '.repo="acme/other-app"'
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+ok "claim repository mismatch refuses with exit 4 wrong-repository" "[ $rc = 4 ] && printf '%s' \"\$out\" | jq -e '.code==\"wrong-repository\"' >/dev/null && [ \"\$(gh_calls)\" = 0 ] && ! labels_has_approved"
+reset_run
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json --repo no-such-repo
+ok "an unknown --repo slug refuses with exit 4 wrong-repository" "[ $rc = 4 ] && printf '%s' \"\$out\" | jq -e '.code==\"wrong-repository\"' >/dev/null && [ \"\$(gh_calls)\" = 0 ] && ! labels_has_approved"
+reset_run
+rm -rf "$SFT/state/claims/test-app"
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+ok "a missing claim refuses with exit 4 wrong-repository" "[ $rc = 4 ] && printf '%s' \"\$out\" | jq -e '.code==\"wrong-repository\"' >/dev/null && [ \"\$(gh_calls)\" = 0 ]"
+
+reset_run
+policy_set '.repositories["Test App"].allowBotMerge=false'
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+ok "a repository merged by hand refuses with exit 4 bot-merge-off" "[ $rc = 4 ] && printf '%s' \"\$out\" | jq -e '.code==\"bot-merge-off\" and .approved==false' >/dev/null && [ \"\$(gh_calls)\" = 0 ] && ! labels_has_approved"
+reset_run
+policy_set '.merge.allowBotMerge=false'
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+ok "global bot merging off also refuses with bot-merge-off" "[ $rc = 4 ] && printf '%s' \"\$out\" | jq -e '.code==\"bot-merge-off\"' >/dev/null && [ \"\$(gh_calls)\" = 0 ]"
+
+echo "--- changed head and changed diff"
+reset_run
+printf '%s\n' "$HEAD2" > "$STUB_HEAD_FILE"
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+ok "moved head refuses with exit 5 changed" "[ $rc = 5 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.ok==false and .approved==false and .changed==true and .code==\"changed\" and .labelLeftBehind==false' >/dev/null"
+ok "moved head adds no label and releases the lock" "[ -z \"\$(label_writes)\" ] && ! labels_has_approved && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+reset_run
+export STUB_DIFF_TEXT='diff --git a changed'
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+export STUB_DIFF_TEXT="$DIFF_TEXT"
+ok "changed diff refuses with exit 5 changed" "[ $rc = 5 ] && printf '%s' \"\$out\" | jq -e '.code==\"changed\" and .changed==true and .approved==false' >/dev/null"
+ok "changed diff adds no label" "[ -z \"\$(label_writes)\" ] && ! labels_has_approved"
+
+echo "--- changes and failures after the label"
+reset_run
+printf '%s\n' "$HEAD2" > "$T/head2"
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+ok "head moving after the label exits 5 changed" "[ $rc = 5 ] && printf '%s' \"\$out\" | jq -e '.code==\"changed\" and .changed==true and .approved==false and .labelLeftBehind==false' >/dev/null"
+ok "head moving after the label removes the label it added" "[ \"\$(grep -c -- '--add-label merge-approved' '$STUB_LOG')\" = 1 ] && [ \"\$(grep -c -- '--remove-label merge-approved' '$STUB_LOG')\" = 1 ] && ! labels_has_approved"
+ok "head moving after the label releases the lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+reset_run
+printf '%s\n' "$HEAD2" > "$T/head2"
+export STUB_REMOVE_FAIL=1
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+export STUB_REMOVE_FAIL=0
+ok "failing removal exits 7 label-left-behind" "[ $rc = 7 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.ok==false and .approved==false and .changed==false and .code==\"label-left-behind\" and .labelLeftBehind==true' >/dev/null"
+ok "label-left-behind message names label, repository and pull request and says remove by hand" "printf '%s' \"\$out\" | jq -e '.message | (contains(\"merge-approved\") and contains(\"acme/test-app\") and contains(\"7\") and contains(\"removed by hand\"))' >/dev/null"
+ok "label-left-behind leaves the label present and releases the lock" "labels_has_approved && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+
+reset_run
+export STUB_SECOND_VIEW_FAIL=1
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+export STUB_SECOND_VIEW_FAIL=0
+ok "an unreadable head after the label exits 6 and removes the label" "[ $rc = 6 ] && printf '%s' \"\$out\" | jq -e '.code==\"forge-unreadable\" and .approved==false and .labelLeftBehind==false' >/dev/null && [ \"\$(grep -c -- '--remove-label merge-approved' '$STUB_LOG')\" = 1 ] && ! labels_has_approved"
+reset_run
+export STUB_SECOND_VIEW_NONJSON=1
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+export STUB_SECOND_VIEW_NONJSON=0
+ok "a non-JSON head after the label exits 6 and removes the label" "[ $rc = 6 ] && printf '%s' \"\$out\" | jq -e '.code==\"forge-unreadable\" and .approved==false' >/dev/null && [ \"\$(grep -c -- '--remove-label merge-approved' '$STUB_LOG')\" = 1 ] && ! labels_has_approved"
+
+echo "--- unreadable forge answers never approve"
+reset_run
+export STUB_VIEW_FAIL=1
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+export STUB_VIEW_FAIL=0
+ok "a failing state read exits 6 with no label call" "[ $rc = 6 ] && printf '%s' \"\$out\" | jq -e '.code==\"forge-unreadable\" and .approved==false' >/dev/null && [ -z \"\$(label_writes)\" ] && ! labels_has_approved"
+reset_run
+export STUB_VIEW_NONJSON=1
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+export STUB_VIEW_NONJSON=0
+ok "a non-JSON state read exits 6 with no label call" "[ $rc = 6 ] && printf '%s' \"\$out\" | jq -e '.code==\"forge-unreadable\" and .approved==false' >/dev/null && [ -z \"\$(label_writes)\" ] && ! labels_has_approved"
+reset_run
+export STUB_DIFF_FAIL=1
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+export STUB_DIFF_FAIL=0
+ok "a failing diff read exits 6 with no label call" "[ $rc = 6 ] && printf '%s' \"\$out\" | jq -e '.code==\"forge-unreadable\" and .approved==false' >/dev/null && [ -z \"\$(label_writes)\" ] && ! labels_has_approved"
+reset_run
+export STUB_LABELS_FAIL=1
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+export STUB_LABELS_FAIL=0
+ok "a failing label read exits 6 with no label call" "[ $rc = 6 ] && printf '%s' \"\$out\" | jq -e '.code==\"forge-unreadable\" and .approved==false' >/dev/null && [ -z \"\$(label_writes)\" ] && ! labels_has_approved"
+reset_run
+export STUB_LABELS_NONJSON=1
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+export STUB_LABELS_NONJSON=0
+ok "a non-JSON label read exits 6 with no label call" "[ $rc = 6 ] && printf '%s' \"\$out\" | jq -e '.code==\"forge-unreadable\" and .approved==false' >/dev/null && [ -z \"\$(label_writes)\" ] && ! labels_has_approved"
+
+echo "--- merged and closed pull requests"
+reset_run
+export STUB_STATE=merged
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+export STUB_STATE=open
+ok "a merged pull request refuses with exit 4 pull-request-merged" "[ $rc = 4 ] && printf '%s' \"\$out\" | jq -e '.code==\"pull-request-merged\" and .approved==false' >/dev/null && [ -z \"\$(label_writes)\" ] && ! labels_has_approved"
+reset_run
+export STUB_STATE=closed
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+export STUB_STATE=open
+ok "a closed pull request refuses with exit 4 pull-request-closed" "[ $rc = 4 ] && printf '%s' \"\$out\" | jq -e '.code==\"pull-request-closed\" and .approved==false' >/dev/null && [ -z \"\$(label_writes)\" ] && ! labels_has_approved"
+
+echo "--- agent session refusal"
+for sig in $SIGNALS; do
+  reset_run
+  run_with_signal "$sig" ENG-1 --pr 7 --head "$HEAD" --json
+  ok "an agent session with $sig refuses with exit 4 agent-session and no forge call" "[ $rc = 4 ] && printf '%s' \"\$out\" | jq -e '.code==\"agent-session\" and .approved==false' >/dev/null && [ \"\$(gh_calls)\" = 0 ] && ! labels_has_approved"
+done
+
+echo "--- claim lock held"
+reset_run
+FACTORY_SF="$SFT" FACTORY_POLICY="$POLF" FACTORY_PROJECT="Test App" "$SFT/bin/lock.sh" acquire claim-test-app-ENG-1 other-owner 5
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+FACTORY_SF="$SFT" FACTORY_POLICY="$POLF" FACTORY_PROJECT="Test App" "$SFT/bin/lock.sh" release claim-test-app-ENG-1 other-owner
+ok "a held claim lock refuses with exit 4 claim-busy and no forge call" "[ $rc = 4 ] && printf '%s' \"\$out\" | jq -e '.code==\"claim-busy\" and .approved==false' >/dev/null && [ \"\$(gh_calls)\" = 0 ] && ! labels_has_approved"
+
+echo "--- argument validation"
+reset_run
+rc=0; out=$(env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u OPENCODE_SESSION_ID -u OPENCODE_BIN_PATH \
+  -u ORCA_SESSION_ID -u ORCA_TASK_ID -u ORCA_DISPATCH_ID -u ORCA_WORKER -u FACTORY_WORKER \
+  -u CI -u GITHUB_ACTIONS GH_TRY_FAST=1 "$APP" ENG-1 --pr 7 --head "$HEAD" 2>"$T/err") || rc=$?
+ok "missing --json exits 2 with usage on stderr and no stdout" "[ $rc = 2 ] && [ -z \"\$out\" ] && grep -q 'Usage:' '$T/err'"
+for bad_case in \
+  'badkey|--pr|7|--head|HEAD|--json' \
+  'ENG-1|--pr|abc|--head|HEAD|--json' \
+  'ENG-1|--pr|0|--head|HEAD|--json' \
+  'ENG-1|--pr|7|--head|xyz|--json' \
+  'ENG-1|--pr|7|--head|abc|--json' \
+  'ENG-1|--pr|7|--head|HEAD|--json|--bogus' \
+  'ENG-1|--pr|7|--pr|8|--head|HEAD|--json' \
+  'ENG-1|--pr|7|--head|HEAD|--json|--json'; do
+  IFS='|' read -ra parts <<< "$bad_case"
+  args=()
+  for p in "${parts[@]}"; do if [ "$p" = "HEAD" ]; then args+=("$HEAD"); else args+=("$p"); fi; done
+  run_cmd "${args[@]}"
+  ok "bad arguments '$bad_case' exit 2 with bad-arguments and usage" "[ $rc = 2 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"bad-arguments\" and .ok==false' >/dev/null && grep -q 'Usage:' '$T/err' && [ \"\$(gh_calls)\" = 0 ]"
+done
+
+echo "--- contract documents"
+DOC="$D/docs/OWNER-APPROVE-JSON.md"
+ok "docs/OWNER-APPROVE-JSON.md exists and links STATUS-JSON.md" "[ -f '$DOC' ] && grep -Fq '[STATUS-JSON.md](STATUS-JSON.md)' '$DOC'"
+for code in approved already-approved bad-arguments policy-unreadable claim-unreadable switch-off agent-session wrong-stage wrong-pull-request wrong-repository bot-merge-off pull-request-merged pull-request-closed claim-busy changed forge-unreadable label-left-behind; do
+  ok "the contract documents code $code" "grep -Fq -- '$code' '$DOC'"
+done
+for sig in $SIGNALS; do
+  ok "the contract names agent signal $sig" "grep -Fq -- '$sig' '$DOC'"
+done
+ok "the contract lists the log line fields and says what the signals cannot stop" "grep -Fq 'ticket' '$DOC' && grep -Fq 'repository' '$DOC' && grep -Fq 'pullRequest' '$DOC' && grep -Fq 'head' '$DOC' && grep -Fq 'diffSha' '$DOC' && grep -Fq 'cannot stop a bot that unsets the variables' '$DOC' && grep -Fq 'not proof that a person pressed it' '$DOC'"
+ok "docs/playbook/merge.md says bots must never run the command" "grep -Ei 'bots must never run .*owner-approve\\.sh' '$D/docs/playbook/merge.md' >/dev/null"
+ok "docs/guide/merge.md says bots must never run the command" "grep -Ei 'bots must never run .*owner-approve\\.sh' '$D/docs/guide/merge.md' >/dev/null"
+ok "docs/POLICY.md documents dashboard.actions.approve" "grep -Fq 'dashboard.actions.approve' '$D/docs/POLICY.md'"
+ok "docs/GLOSSARY.md documents dashboard.actions.approve" "grep -Fq 'dashboard.actions.approve' '$D/docs/GLOSSARY.md'"
+ok "docs/STATUS-JSON.md documents the owner-approve feature" "grep -Fq 'owner-approve' '$D/docs/STATUS-JSON.md'"
+
+echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
