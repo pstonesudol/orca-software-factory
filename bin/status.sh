@@ -763,14 +763,6 @@ if [ "$automations_ok" = 1 ]; then
   fi
 fi
 
-if [ -n "$questions_worker_pid" ]; then
-  wait "$questions_worker_pid" 2>/dev/null || true
-  if [ -f "$ORCA_TMP/questions_state" ]; then
-    qstate=$(cat "$ORCA_TMP/questions_state" 2>/dev/null) || qstate=""
-    IFS=$'\t' read -r questions_failed questions_bot_id <<< "$qstate"
-  fi
-fi
-
 linear_ndjson=""
 needs_ndjson=""
 forge_ndjson=""
@@ -1154,6 +1146,13 @@ orca_failed_json=false
 [ "$orca_failed" = 1 ] && orca_failed_json=true
 sweeps_available_json=false
 [ "$sweeps_available" = 1 ] && sweeps_available_json=true
+if [ -n "$questions_worker_pid" ]; then
+  wait "$questions_worker_pid" 2>/dev/null || true
+  if [ -f "$ORCA_TMP/questions_state" ]; then
+    qstate=$(cat "$ORCA_TMP/questions_state" 2>/dev/null) || qstate=""
+    IFS=$'\t' read -r questions_failed questions_bot_id <<< "$qstate"
+  fi
+fi
 questions_failed_json=false
 [ "$questions_failed" = 1 ] && questions_failed_json=true
 questions_cards_ndjson=""

@@ -62,6 +62,10 @@ case "$*" in
     if [ -f "$file" ]; then cat "$file"; exit 0; fi
     printf '{"ok":true,"result":{"botId":"%s","items":[]}}\n' "${STUB_Q_BOT_ID:-qtest-bot}"
     ;;
+  "linear list-issues --team "*" --label needs-human --state open --limit 50 --json")
+    if [ -n "${STUB_Q_NEEDS_SLEEP:-}" ]; then sleep "$STUB_Q_NEEDS_SLEEP"; fi
+    printf '%s\n' '{"ok":true,"result":{"issues":[]}}'
+    ;;
   "bot item show "*" --json")
     uid=$4
     [ "${STUB_Q_SHOW_FAIL:-0}" = "1" ] && exit 1
@@ -77,7 +81,7 @@ EOF
 chmod +x "$T/stub/orca"
 export STUB_LOG="$T/log/calls"
 export STUB_Q_DIR="$T/qresp"
-unset STUB_ORCA_AUTOMATIONS STUB_ORCA_RUNS_MAP STUB_ORCA_WORKER_MAP STUB_Q_LIST_FAIL STUB_Q_SHOW_FAIL STUB_Q_BOT_ID STUB_Q_WORKER_SLEEP STUB_Q_RUNS_SLEEP
+unset STUB_ORCA_AUTOMATIONS STUB_ORCA_RUNS_MAP STUB_ORCA_WORKER_MAP STUB_Q_LIST_FAIL STUB_Q_SHOW_FAIL STUB_Q_BOT_ID STUB_Q_WORKER_SLEEP STUB_Q_RUNS_SLEEP STUB_Q_NEEDS_SLEEP
 
 NOW_EPOCH=$(date -u +%s)
 iso_ago() { epoch_to_iso $((NOW_EPOCH - $1 * 60)); }
@@ -144,8 +148,9 @@ card_json() { # UID NUMBER TITLE QUESTION_JSON LINKS_JSON
 
 linear_link() { jq -nc --arg k "$1" '{kind:"url", ref:("https://linear.app/acme/issue/" + $k)}'; }
 
-run_sf() { # DIR
-  "$STATUS" --json --sf "$1" > "$T/log/out" 2> "$T/log/err"
+run_sf() { # DIR [EXTRA_ARGS...]
+  local dir=$1; shift
+  "$STATUS" --json --sf "$dir" "$@" > "$T/log/out" 2> "$T/log/err"
   RC=$?
 }
 
@@ -587,6 +592,22 @@ ok "overlap: worker-show, cursor page, show and automations runs were all called
 ok "overlap: hanging first round, card rounds and runs finish in under 6 seconds" "[ $elapsed -lt 6 ]"
 okj "overlap: the card is kept with null since because its show timed out" '.questions | length == 1 and .[0].number == 1 and .[0].since == null' "$T/log/out"
 okj "overlap: orca-questions stays ok after a timed-out show" '(.sources | map(select(.name == "orca-questions")) | .[0]) | (.state == "ok" and .message == null)' "$T/log/out"
+
+echo "--- 15. card reads overlap the --remote Linear round"
+new_fx
+jq '.linear.teams = ["Test Team"]' "$FX/intake-policy.json" > "$FX/policy.tmp" && mv "$FX/policy.tmp" "$FX/intake-policy.json"
+Q15=$(jq -nc '{eventId:"e15", gist:"Remote overlap question"}')
+C15=$(card_json ov2 1 "Remote overlap card" "$Q15" '[]')
+put_page1 "$(page_json qtest-bot "[$C15]")"
+mark_sleep show-ov2 10
+: > "$STUB_LOG"
+start_s=$(date +%s)
+STUB_Q_NEEDS_SLEEP=4 FACTORY_STATUS_QUESTIONS_TIMEOUT=2 FACTORY_STATUS_REMOTE_TIMEOUT=6 run_sf "$FX" --remote
+end_s=$(date +%s); elapsed=$((end_s - start_s))
+ok "remote overlap: exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+ok "remote overlap: Linear list-issues and card show were both called" "grep -q '^orca linear list-issues --team Test Team --label needs-human --state open --limit 50 --json$' '$STUB_LOG' && grep -q '^orca bot item show ov2 --json$' '$STUB_LOG'"
+ok "remote overlap: the remote Linear round overlaps the card worker and finishes under 5 seconds" "[ $elapsed -lt 5 ]"
+okj "remote overlap: the card is kept with null since and orca-questions stays ok" '(.questions | length == 1 and .[0].number == 1 and .[0].since == null) and ((.sources | map(select(.name == "orca-questions")) | .[0].state) == "ok")' "$T/log/out"
 
 echo
 echo "RESULT: $pass passed, $fail failed"
