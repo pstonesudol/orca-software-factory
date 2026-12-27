@@ -102,11 +102,13 @@ ok "doc explains waitingSince counts from ready for approval and includes time u
 ok "doc says unreadable mergeLine is null never empty" "grep -Fq '\`mergeLine: null\` means the line could not be read' '$DOC' && grep -Fq 'never an empty line' '$DOC'"
 ok "doc says places count per repository and several entries can be merging" "grep -Fq 'places restart at \`1\` for each repository' '$DOC' && grep -Fq 'several entries can be merging at once' '$DOC'"
 ok "doc says dead process entries are left out" "grep -Fq 'Entries of dead processes are left out' '$DOC'"
+ok "doc documents dashboard.actions.approve and links OWNER-APPROVE-JSON.md" "grep -Fq 'dashboard.actions.approve' '$DOC' && grep -Fq '[OWNER-APPROVE-JSON.md](OWNER-APPROVE-JSON.md)' '$DOC'"
 
 block_headings=(
   '### Top level'
   '### `factory`'
   '### `factory.intakePause`'
+  '### `actions`'
   '### `limits`'
   '### `repositories[]`'
   '### `claims[]` identity'
@@ -124,9 +126,10 @@ block_headings=(
   '### `sources[]`'
 )
 block_fields=(
-  'schemaVersion generatedAt features factory limits repositories claims ownerQueue mergeLine sweeps recent sources'
+  'schemaVersion generatedAt features actions factory limits repositories claims ownerQueue mergeLine sweeps recent sources'
   'enabled intakePause templateCommit version'
   'owner reason setAt expiresAt'
+  'approve'
   'slots slotsUsed held maxHeld stageTimeoutMinutes ciWaitMaxMinutes maxAttempts'
   'name slug forge url mergeMode'
   'issue title issueUrl kind repository'
@@ -167,12 +170,14 @@ for f in "${files[@]}"; do
   base="${f##*/}"
   ok "$base: valid JSON object" "jq -e 'type == \"object\"' '$f' >/dev/null"
   ok "$base: schemaVersion is 1" "jq -e '.schemaVersion == 1' '$f' >/dev/null"
-  ok "$base: features contains ticket-detail, merge-line, ticket-detail-remote and owner-approve" \
-    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"ticket-detail\") != null) and (index(\"merge-line\") != null) and (index(\"ticket-detail-remote\") != null) and (index(\"owner-approve\") != null))' '$f' >/dev/null"
+  ok "$base: features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve and actions" \
+    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"ticket-detail\") != null) and (index(\"merge-line\") != null) and (index(\"ticket-detail-remote\") != null) and (index(\"owner-approve\") != null) and (index(\"actions\") != null))' '$f' >/dev/null"
   ok "$base: all top-level blocks present and no extra top-level keys" \
-    "jq -e 'keys == [\"claims\",\"factory\",\"features\",\"generatedAt\",\"limits\",\"mergeLine\",\"ownerQueue\",\"recent\",\"repositories\",\"schemaVersion\",\"sources\",\"sweeps\"]' '$f' >/dev/null"
-  ok "$base: features is an array of strings containing merge-line" \
-    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"merge-line\") != null))' '$f' >/dev/null"
+    "jq -e 'keys == [\"actions\",\"claims\",\"factory\",\"features\",\"generatedAt\",\"limits\",\"mergeLine\",\"ownerQueue\",\"recent\",\"repositories\",\"schemaVersion\",\"sources\",\"sweeps\"]' '$f' >/dev/null"
+  ok "$base: features is an array of strings containing merge-line and actions" \
+    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"merge-line\") != null) and (index(\"actions\") != null))' '$f' >/dev/null"
+  ok "$base: actions is an object with exactly approve as a boolean" \
+    "jq -e '(.actions | type == \"object\" and keys == [\"approve\"] and (.approve | type == \"boolean\"))' '$f' >/dev/null"
   ok "$base: factory keys match documented set" \
     "jq -e '(.factory | type == \"object\" and (keys == [\"enabled\",\"intakePause\",\"templateCommit\",\"version\"]))' '$f' >/dev/null"
   ok "$base: limits keys match documented set" \
@@ -255,6 +260,7 @@ for f in "${files[@]}"; do
       def bool_or_null: . == null or type == \"boolean\";
       def str: type == \"string\";
       (.schemaVersion | type == \"number\" and . == 1) and
+      (.actions | type == \"object\" and (.approve | type == \"boolean\")) and
       (.factory | (.enabled | bool_or_null) and (.templateCommit | str_or_null) and (.version | str_or_null) and
         (.intakePause == null or (.intakePause | type == \"object\" and
           (.owner | str) and (.reason | str_or_null) and (.setAt | str_or_null) and (.expiresAt | str)))) and

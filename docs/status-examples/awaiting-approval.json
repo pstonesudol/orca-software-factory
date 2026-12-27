@@ -1,7 +1,8 @@
 {
   "schemaVersion": 1,
   "generatedAt": "2026-12-21T10:00:00Z",
-  "features": ["ticket-detail", "merge-line", "ticket-detail-remote", "owner-approve"],
+  "features": ["ticket-detail", "merge-line", "ticket-detail-remote", "owner-approve", "actions"],
+  "actions": {"approve": true},
   "factory": {
     "enabled": true,
     "intakePause": null,

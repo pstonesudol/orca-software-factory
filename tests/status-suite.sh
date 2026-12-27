@@ -128,9 +128,10 @@ run_sf() { # DIR [EXTRA_ARGS...]
 
 check_shape() { # LABEL FILE
   local L=$1 F=$2
-  okj "$L: valid JSON object with the exact twelve top-level keys" 'type == "object" and keys == ["claims","factory","features","generatedAt","limits","mergeLine","ownerQueue","recent","repositories","schemaVersion","sources","sweeps"]' "$F"
+  okj "$L: valid JSON object with the exact thirteen top-level keys" 'type == "object" and keys == ["actions","claims","factory","features","generatedAt","limits","mergeLine","ownerQueue","recent","repositories","schemaVersion","sources","sweeps"]' "$F"
   okj "$L: schemaVersion is 1" '.schemaVersion == 1' "$F"
-  okj "$L: features contains ticket-detail, merge-line, ticket-detail-remote and owner-approve" '.features | type == "array" and all(.[]; type == "string") and (index("ticket-detail") != null) and (index("merge-line") != null) and (index("ticket-detail-remote") != null) and (index("owner-approve") != null)' "$F"
+  okj "$L: features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve and actions" '.features | type == "array" and all(.[]; type == "string") and (index("ticket-detail") != null) and (index("merge-line") != null) and (index("ticket-detail-remote") != null) and (index("owner-approve") != null) and (index("actions") != null)' "$F"
+  okj "$L: actions keys match documented set and approve is boolean" '(.actions | type == "object" and keys == ["approve"]) and (.actions.approve | type == "boolean")' "$F"
   okj "$L: mergeLine is null or rows match documented keys" '(.mergeLine == null) or (.mergeLine | type == "array" and all(.[]; type == "object" and keys == ["issue","place","pr","repository","status","waitingSince"]))' "$F"
   okj "$L: factory keys match documented set" '(.factory | type == "object" and keys == ["enabled","intakePause","templateCommit","version"])' "$F"
   okj "$L: limits keys match documented set" '(.limits | type == "object" and keys == ["ciWaitMaxMinutes","held","maxAttempts","maxHeld","slots","slotsUsed","stageTimeoutMinutes"])' "$F"
@@ -201,6 +202,53 @@ ok "minimal install snapshot is byte-identical before and after status" "[ '$min
 ok "minimal install: no file or directory was created" "[ \"\$(find '$MINFX' -mindepth 1 | wc -l | tr -d ' ')\" = 1 ] && [ -f '$MINFX/intake-policy.json' ]"
 ok "minimal install: no gh or glab call, only read-only orca reads" "! grep -Eq '^(gh|glab) ' '$STUB_LOG' && ! grep '^orca ' '$STUB_LOG' | grep -Ev '^orca (automations list --json|automations runs --id [A-Za-z0-9_.:-]+ --limit 1 --json|orchestration worker-show --dispatch [A-Za-z0-9_.:-]+ --json --full)$' | grep -q . && grep -q '^orca automations list --json$' '$STUB_LOG'"
 okj "minimal install: empty claims, ownerQueue and recent with factory-files ok" '.claims == [] and .ownerQueue == [] and .recent == [] and .sources[0].state == "ok"' "$T/log/out"
+
+echo "--- 2b. dashboard actions.approve switch"
+new_fx '.dashboard.actions.approve=true'
+before_actions=$(snapshot "$FX")
+run_sf "$FX"
+after_actions=$(snapshot "$FX")
+okj "actions.approve is true when the policy switch is JSON true and owner-approve.sh exists" '.actions.approve == true' "$T/log/out"
+ok "status run with actions.approve true changes no fixture file" "[ '$before_actions' = '$after_actions' ]"
+
+for pair in \
+  'a JSON false|.dashboard.actions.approve=false' \
+  'a missing dashboard key|del(.dashboard)' \
+  'a non-object dashboard|.dashboard="off"' \
+  'a non-object actions|.dashboard.actions="on"' \
+  'a missing approve key|.dashboard.actions={}' \
+  'a string approve value|.dashboard.actions.approve="true"' \
+  'a numeric approve value|.dashboard.actions.approve=1' \
+  'a null approve value|.dashboard.actions.approve=null'; do
+  IFS='|' read -r label filter <<< "$pair"
+  new_fx "$filter"
+  run_sf "$FX"
+  okj "actions.approve is false for $label" '.actions.approve == false' "$T/log/out"
+  ok "actions.approve false for $label still exits 0" "[ $RC = 0 ]"
+done
+
+new_fx '.dashboard.actions.approve=true'
+printf '{ not json\n' > "$FX/intake-policy.json"
+run_sf "$FX"
+okj "unreadable policy keeps actions.approve false" '.actions.approve == false and .repositories == null and .claims == null and .ownerQueue == null' "$T/log/out"
+okj "unreadable policy keeps factory-files failed with the fixed message" '.sources | map(select(.name == "factory-files")) | .[0].state == "failed" and .[0].message == "factory files read failed"' "$T/log/out"
+ok "unreadable policy still exits 0" "[ $RC = 0 ]"
+
+MISSINGACT="$T/missing-install-actions"
+mkdir -p "$MISSINGACT"
+run_sf "$MISSINGACT"
+okj "missing policy gives actions.approve false with factories unchanged" '.actions.approve == false and .repositories == null and .claims == null and (.sources | map(select(.name == "factory-files")) | .[0].state == "failed")' "$T/log/out"
+
+new_fx '.dashboard.actions.approve=true'
+BINCOPY="$T/bin-with-approve"
+rm -rf "$BINCOPY"; cp -R "$D/bin" "$BINCOPY"
+"$BINCOPY/status.sh" --json --sf "$FX" > "$T/log/out" 2> "$T/log/err"; RC=$?
+okj "copied bin directory with owner-approve.sh present reports actions.approve true" '.actions.approve == true' "$T/log/out"
+BINCOPY_NO="$T/bin-without-approve"
+rm -rf "$BINCOPY_NO"; cp -R "$D/bin" "$BINCOPY_NO"; rm -f "$BINCOPY_NO/owner-approve.sh"
+"$BINCOPY_NO/status.sh" --json --sf "$FX" > "$T/log/out" 2> "$T/log/err"; RC=$?
+ok "status with owner-approve.sh missing exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+okj "missing owner-approve.sh sibling reports actions.approve false even when the switch is true" '.actions.approve == false' "$T/log/out"
 
 echo "--- 3 and 4. documented key sets and source rows"
 okj "sources has one row each for factory-files, orca, linear and forge in order" '.sources | map(.name) == ["factory-files","orca","linear","forge"]' "$T/log/out"

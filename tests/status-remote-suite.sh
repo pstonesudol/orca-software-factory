@@ -133,9 +133,10 @@ run_local() { # DIR
 
 check_shape() { # LABEL FILE
   local L=$1 F=$2
-  okj "$L: valid JSON object with the exact twelve top-level keys" 'type == "object" and keys == ["claims","factory","features","generatedAt","limits","mergeLine","ownerQueue","recent","repositories","schemaVersion","sources","sweeps"]' "$F"
+  okj "$L: valid JSON object with the exact thirteen top-level keys" 'type == "object" and keys == ["actions","claims","factory","features","generatedAt","limits","mergeLine","ownerQueue","recent","repositories","schemaVersion","sources","sweeps"]' "$F"
   okj "$L: schemaVersion is 1" '.schemaVersion == 1' "$F"
-  okj "$L: features contains ticket-detail, merge-line, ticket-detail-remote and owner-approve" '.features | type == "array" and all(.[]; type == "string") and (index("ticket-detail") != null) and (index("merge-line") != null) and (index("ticket-detail-remote") != null) and (index("owner-approve") != null)' "$F"
+  okj "$L: features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve and actions" '.features | type == "array" and all(.[]; type == "string") and (index("ticket-detail") != null) and (index("merge-line") != null) and (index("ticket-detail-remote") != null) and (index("owner-approve") != null) and (index("actions") != null)' "$F"
+  okj "$L: actions keys match documented set and approve is boolean" '(.actions | type == "object" and keys == ["approve"]) and (.actions.approve | type == "boolean")' "$F"
   okj "$L: mergeLine is null or rows match documented keys" '(.mergeLine == null) or (.mergeLine | type == "array" and all(.[]; type == "object" and keys == ["issue","place","pr","repository","status","waitingSince"]))' "$F"
   okj "$L: factory keys match documented set" '(.factory | type == "object" and keys == ["enabled","intakePause","templateCommit","version"])' "$F"
   okj "$L: limits keys match documented set" '(.limits | type == "object" and keys == ["ciWaitMaxMinutes","held","maxAttempts","maxHeld","slots","slotsUsed","stageTimeoutMinutes"])' "$F"
@@ -184,8 +185,10 @@ run_remote "$FX"
 ok "--json --remote exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
 check_shape "remote" "$T/log/out"
 remote_features=$(jq -c '.features' "$T/log/out")
-ok "remote mode features contains ticket-detail, merge-line, ticket-detail-remote and owner-approve" "[ '$remote_features' = '[\"ticket-detail\",\"merge-line\",\"ticket-detail-remote\",\"owner-approve\"]' ]"
+remote_actions=$(jq -c '.actions' "$T/log/out")
+ok "remote mode features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve and actions" "[ '$remote_features' = '[\"ticket-detail\",\"merge-line\",\"ticket-detail-remote\",\"owner-approve\",\"actions\"]' ]"
 okj "features sits after generatedAt" '[keys_unsorted[]] | index("features") == (index("generatedAt") + 1)' "$T/log/out"
+okj "actions follows features" '[keys_unsorted[]] | index("actions") == (index("features") + 1)' "$T/log/out"
 okj "linear and forge sources are ok with readAt equal to generatedAt" '.generatedAt as $g | (.sources | map(select(.name == "linear")) | .[0]) as $l | (.sources | map(select(.name == "forge")) | .[0]) as $f | ($l.state == "ok" and $l.readAt == $g and $l.message == null) and ($f.state == "ok" and $f.readAt == $g and $f.message == null)' "$T/log/out"
 okj "titles and issue URLs fill from the Linear reads" '.claims | (map(select(.issue == "ENG-1"))[0] | .title == "First remote ticket" and .issueUrl == "https://linear.app/acme/issue/ENG-1") and (map(select(.issue == "ENG-4"))[0] | .title == "Fourth remote ticket" and .issueUrl == "https://linear.app/acme/issue/ENG-4")' "$T/log/out"
 okj "pr.state maps merged, closed, draft and open" '.claims | map({key: .issue, value: .pr.state}) | from_entries as $s | $s["ENG-1"] == "merged" and $s["ENG-2"] == "closed" and $s["ENG-3"] == "draft" and $s["ENG-4"] == "open"' "$T/log/out"
@@ -196,6 +199,7 @@ ok "remote calls Linear issue once per claim and forge view and checks once per 
 run_local "$FX"
 ok "plain --json exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
 ok "plain --json features matches remote mode" "[ \"\$(jq -c '.features' '$T/log/out')\" = '$remote_features' ]"
+ok "plain --json actions matches remote mode" "[ \"\$(jq -c '.actions' '$T/log/out')\" = '$remote_actions' ]"
 ok "plain --json makes no gh, glab or Linear call" "! grep -Eq '^(gh|glab) ' '$STUB_LOG' && ! grep -q '^orca linear ' '$STUB_LOG'"
 okj "plain --json keeps titles and URLs null and sources not-requested" '.claims | all(.[]; .title == null and .issueUrl == null and .pr.state == null and .pr.checks == null)' "$T/log/out"
 okj "plain --json keeps linear and forge not-requested with null readAt" '.sources | map(select(.name == "linear" or .name == "forge")) | all(.[]; .state == "not-requested" and .readAt == null and .message == "remote not requested")' "$T/log/out"
