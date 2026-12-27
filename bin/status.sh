@@ -345,6 +345,15 @@ case "$MAX_LINEAR_LOOKUPS" in ''|*[!0-9]*) MAX_LINEAR_LOOKUPS=40;; esac
 MAX_FORGE_LOOKUPS="${FACTORY_STATUS_MAX_FORGE_LOOKUPS:-20}"
 case "$MAX_FORGE_LOOKUPS" in ''|*[!0-9]*) MAX_FORGE_LOOKUPS=20;; esac
 [ "$MAX_FORGE_LOOKUPS" -gt 0 ] 2>/dev/null || MAX_FORGE_LOOKUPS=20
+MAX_QUESTION_PAGES="${FACTORY_STATUS_MAX_QUESTION_PAGES:-5}"
+case "$MAX_QUESTION_PAGES" in ''|*[!0-9]*) MAX_QUESTION_PAGES=5;; esac
+[ "$MAX_QUESTION_PAGES" -gt 0 ] 2>/dev/null || MAX_QUESTION_PAGES=5
+MAX_QUESTION_LOOKUPS="${FACTORY_STATUS_MAX_QUESTION_LOOKUPS:-25}"
+case "$MAX_QUESTION_LOOKUPS" in ''|*[!0-9]*) MAX_QUESTION_LOOKUPS=25;; esac
+[ "$MAX_QUESTION_LOOKUPS" -gt 0 ] 2>/dev/null || MAX_QUESTION_LOOKUPS=25
+QUESTIONS_TIMEOUT="${FACTORY_STATUS_QUESTIONS_TIMEOUT:-6}"
+case "$QUESTIONS_TIMEOUT" in ''|*[!0-9]*) QUESTIONS_TIMEOUT=6;; esac
+[ "$QUESTIONS_TIMEOUT" -gt 0 ] 2>/dev/null || QUESTIONS_TIMEOUT=6
 
 TMPBASE="${TMPDIR:-/tmp}"
 TMPBASE="${TMPBASE%/}"
@@ -390,6 +399,26 @@ wait_round() { # TIMEOUT_SECONDS
   done
 }
 
+question_page_meta() { # FILE
+  jq -sr '
+    def CURSOR: "^[A-Za-z0-9:_.-]{1,128}$";
+    if length != 1 then error("shape")
+    else .[0]
+      | if type != "object" or .ok != true or ((.result | type) != "object") then error("shape")
+        elif ((.result.botId | type) != "string") or ((.result.botId | length) == 0)
+             or ((.result.botId | test("^[A-Za-z0-9_.:-]{1,64}$")) | not) then error("botid")
+        elif ((.result.items | type) != "array") then error("items")
+        else
+          (if (.result | has("nextCursor")) and (.result.nextCursor != null) then
+             if ((.result.nextCursor | type) == "string") and (.result.nextCursor | test(CURSOR)) then .result.nextCursor
+             else error("cursor") end
+           else "" end) as $cursor
+          | [ .result.botId, $cursor ] | @tsv
+        end
+    end
+  ' "$1" 2>/dev/null
+}
+
 claim_lookups=""
 if [ -n "$claims_ndjson" ]; then
   claim_lookups=$(printf '%s' "$claims_ndjson" | jq -nr '
@@ -414,6 +443,12 @@ automations_ok=0
 sweeps_available=0
 sweeps_out_ndjson=""
 sweep_base_file=""
+questions_failed=1
+questions_bot_id=""
+questions_cards_file=""
+questions_times_file=""
+questions_round1_status=1
+questions_round1_file=""
 
 JOB_PIDS=()
 JOB_KIND=()
@@ -426,6 +461,15 @@ if [ -n "$ORCA_TMP" ]; then
   JOB_KIND+=("auto")
   JOB_KEY+=("")
   JOB_FILE+=("$ORCA_TMP/job_auto.out")
+  questions_cards_file="$ORCA_TMP/questions_cards.ndjson"
+  questions_times_file="$ORCA_TMP/questions_times.ndjson"
+  : > "$questions_cards_file"
+  : > "$questions_times_file"
+  orca bot item list --bot "Factory Lead" --status needs-you --limit 50 --json > "$ORCA_TMP/job_questions_1.out" 2>/dev/null &
+  JOB_PIDS+=("$!")
+  JOB_KIND+=("questions")
+  JOB_KEY+=("1")
+  JOB_FILE+=("$ORCA_TMP/job_questions_1.out")
 fi
 
 worker_lookups=0
@@ -541,9 +585,113 @@ for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do
       if [ "$wfailed" = 1 ]; then orca_failed=1; completed_at=""; fi
       worker_ndjson="${worker_ndjson}$(jq -nc --arg key "${JOB_KEY[i]}" --argjson live "$live" --arg completed "$completed_at" '{key: $key, live: $live, completedAt: (if $completed == "" then null else $completed end)}')"$'\n'
       ;;
+    questions)
+      questions_round1_status=${JOB_STATUS[i]}
+      questions_round1_file=${JOB_FILE[i]}
+      ;;
   esac
 done
 
+questions_worker_pid=""
+if [ -n "$ORCA_TMP" ] && [ "$questions_round1_status" = "0" ] && [ -s "$questions_round1_file" ] && [ -n "$questions_cards_file" ]; then
+  (
+    q_failed=1
+    q_bot_id=""
+    qmeta=$(question_page_meta "$questions_round1_file") || qmeta=""
+    if [ -n "$qmeta" ]; then
+      IFS=$'\t' read -r qbot qcursor <<< "$qmeta"
+      if [ -n "$qbot" ] && jq -c '.result.items[] | select(type == "object") | {uid, number, title, question, links, createdAt}' "$questions_round1_file" >> "$questions_cards_file" 2>/dev/null; then
+        q_bot_id=$qbot
+        q_deadline=$((SECONDS + QUESTIONS_TIMEOUT))
+        q_pages=1
+        q_seen_cursors=""
+        q_chain_ok=1
+        while [ -n "$qcursor" ]; do
+          if [ "$q_pages" -ge "$MAX_QUESTION_PAGES" ]; then q_chain_ok=0; break; fi
+          case "$q_seen_cursors" in *"|$qcursor|"*) q_chain_ok=0; break;; esac
+          q_seen_cursors="${q_seen_cursors}|${qcursor}|"
+          q_pages=$((q_pages + 1))
+          qrem=$((q_deadline - SECONDS))
+          [ "$qrem" -ge 0 ] || qrem=0
+          qpage_file="$ORCA_TMP/job_questions_page_${q_pages}.out"
+          JOB_PIDS=()
+          JOB_KIND=()
+          JOB_KEY=()
+          JOB_FILE=()
+          orca bot item list --bot "Factory Lead" --status needs-you --limit 50 --json --cursor "$qcursor" > "$qpage_file" 2>/dev/null &
+          JOB_PIDS+=("$!")
+          JOB_KIND+=("qpage")
+          JOB_KEY+=("$q_pages")
+          JOB_FILE+=("$qpage_file")
+          wait_round "$qrem"
+          if [ "${JOB_STATUS[0]}" != "0" ] || [ ! -s "$qpage_file" ]; then q_chain_ok=0; break; fi
+          qmeta=$(question_page_meta "$qpage_file") || qmeta=""
+          if [ -z "$qmeta" ]; then q_chain_ok=0; break; fi
+          IFS=$'\t' read -r qbot qcursor <<< "$qmeta"
+          if [ "$qbot" != "$q_bot_id" ]; then q_chain_ok=0; break; fi
+          if ! jq -c '.result.items[] | select(type == "object") | {uid, number, title, question, links, createdAt}' "$qpage_file" >> "$questions_cards_file" 2>/dev/null; then q_chain_ok=0; break; fi
+        done
+        if [ "$q_chain_ok" = 1 ]; then
+          q_failed=0
+          q_lookups=$(jq -sr --argjson cap "$MAX_QUESTION_LOOKUPS" '
+            def safe_id: (type == "string") and (length > 0) and (length <= 128) and test("^[A-Za-z0-9_.:-]+$");
+            map(select((.question | type) == "object"
+                       and (.uid | safe_id)
+                       and (.question.eventId | safe_id)))
+            | to_entries
+            | sort_by([
+                (if (.value.createdAt | type) == "number" and .value.createdAt >= 0 then 0 else 1 end),
+                (if (.value.createdAt | type) == "number" and .value.createdAt >= 0 then .value.createdAt else 0 end),
+                .key
+              ])
+            | map(.value)
+            | .[0:$cap]
+            | .[]
+            | [ .uid, .question.eventId ] | @tsv
+          ' "$questions_cards_file" 2>/dev/null) || q_lookups=""
+          if [ -n "$q_lookups" ]; then
+            JOB_PIDS=()
+            JOB_KIND=()
+            JOB_KEY=()
+            JOB_FILE=()
+            q_show_n=0
+            while IFS=$'\t' read -r quid qevent; do
+              [ -n "$quid" ] || continue
+              q_show_n=$((q_show_n + 1))
+              qshow_file="$ORCA_TMP/job_questions_show_${q_show_n}.out"
+              orca bot item show "$quid" --json > "$qshow_file" 2>/dev/null &
+              JOB_PIDS+=("$!")
+              JOB_KIND+=("qshow")
+              JOB_KEY+=("${quid}"$'\t'"${qevent}")
+              JOB_FILE+=("$qshow_file")
+            done <<< "$q_lookups"
+            if [ ${#JOB_PIDS[@]} -gt 0 ]; then
+              qrem=$((q_deadline - SECONDS))
+              [ "$qrem" -ge 0 ] || qrem=0
+              wait_round "$qrem"
+              for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do
+                [ "${JOB_STATUS[i]}" = "0" ] || continue
+                [ -s "${JOB_FILE[i]}" ] || continue
+                quid=${JOB_KEY[i]%%$'\t'*}
+                qevent=${JOB_KEY[i]#*$'\t'}
+                qrow=$(jq -c --arg uid "$quid" --arg eid "$qevent" '
+                  def ms: if (type == "number") and . == floor and . >= 0 then . else null end;
+                  if type != "object" or .ok != true or ((.result | type) != "object") or ((.result.events | type) != "array") then error("shape")
+                  else (.result.events | map(select(type == "object" and .id == $eid)) | .[0] // null) as $ev
+                    | if $ev != null and ($ev.at | ms) != null then {uid: $uid, eventId: $eid, at: ($ev.at | ms)} else empty end
+                  end
+                ' "${JOB_FILE[i]}" 2>/dev/null) || qrow=""
+                [ -z "$qrow" ] || printf '%s\n' "$qrow" >> "$questions_times_file"
+              done
+            fi
+          fi
+        fi
+      fi
+    fi
+    printf '%s\t%s\n' "$q_failed" "$q_bot_id" > "$ORCA_TMP/questions_state"
+  ) &
+  questions_worker_pid=$!
+fi
 if [ "$automations_ok" = 1 ]; then
   JOB_PIDS=()
   JOB_KIND=()
@@ -998,6 +1146,23 @@ orca_failed_json=false
 [ "$orca_failed" = 1 ] && orca_failed_json=true
 sweeps_available_json=false
 [ "$sweeps_available" = 1 ] && sweeps_available_json=true
+if [ -n "$questions_worker_pid" ]; then
+  wait "$questions_worker_pid" 2>/dev/null || true
+  if [ -f "$ORCA_TMP/questions_state" ]; then
+    qstate=$(cat "$ORCA_TMP/questions_state" 2>/dev/null) || qstate=""
+    IFS=$'\t' read -r questions_failed questions_bot_id <<< "$qstate"
+  fi
+fi
+questions_failed_json=false
+[ "$questions_failed" = 1 ] && questions_failed_json=true
+questions_cards_ndjson=""
+if [ -n "$questions_cards_file" ] && [ -f "$questions_cards_file" ]; then
+  questions_cards_ndjson=$(cat "$questions_cards_file" 2>/dev/null) || questions_cards_ndjson=""
+fi
+questions_times_ndjson=""
+if [ -n "$questions_times_file" ] && [ -f "$questions_times_file" ]; then
+  questions_times_ndjson=$(cat "$questions_times_file" 2>/dev/null) || questions_times_ndjson=""
+fi
 
 # mergeLine: read the merge queue and the merge-queue lock holder without writing anything.
 # Rows carry status, issue, repository, pr, waitingSince and an internal _waitingFallback flag.
@@ -1464,6 +1629,8 @@ jq -n \
   --slurpfile needs_in <(printf '%s' "$needs_ndjson") \
   --slurpfile forge_in <(printf '%s' "$forge_ndjson") \
   --slurpfile local_heads_in <(printf '%s' "$local_head_ndjson") \
+  --slurpfile questions_cards <(printf '%s' "$questions_cards_ndjson") \
+  --slurpfile question_times <(printf '%s' "$questions_times_ndjson") \
   --argjson sweeps_available "$sweeps_available_json" \
   --argjson remote "$REMOTE_JSON" \
   --argjson linear_failed "$linear_failed_json" \
@@ -1472,6 +1639,8 @@ jq -n \
   --argjson log_failed "$log_failed_json" \
   --argjson claims_failed "$claims_failed_json" \
   --argjson orca_failed "$orca_failed_json" \
+  --argjson questions_failed "$questions_failed_json" \
+  --arg questions_bot_id "$questions_bot_id" \
   --argjson merge_line "$merge_line_json" \
 '
 def TS: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$";
@@ -1491,6 +1660,78 @@ def strip_paths($home):
   | (if ($home | length) > 0 then split($home) | join("") else . end);
 def iso_of: if . == null then null else (try todateiso8601 catch null) end;
 def ms_iso: if (type == "number") and . >= 0 then (try ((. / 1000) | floor | todateiso8601) catch null) else null end;
+def pos_int_or_null: if (type == "number") and . == floor and . >= 1 then . else null end;
+def q_regex_escape: gsub("(?<c>[\\\\.^$|?*+(){}\\[\\]])"; "\\" + .c);
+def q_path_giveback:
+  def closes_unopened($open; $close):
+    endswith($close) and ((split($close) | length) > (split($open) | length));
+  def walk_back($acc):
+    ((capture("(?<t>[.,;:!?]+)$") | .t) // null) as $t
+    | if $t != null then .[:-($t | length)] | walk_back($t + $acc)
+      elif closes_unopened("("; ")") or closes_unopened("["; "]") or closes_unopened("{"; "}")
+      then .[-1:] as $c | .[:-1] | walk_back($c + $acc)
+      else $acc end;
+  walk_back("");
+def strip_question_paths($home):
+  "(?:\\\\[ ]|[^\\s\"\u0027`<>/])" as $ch
+  | "[\\p{Lu}0-9]\($ch)*(?<![.,;:!?)\\]}])" as $word
+  | "(?:\($ch)*/|\($word)(?:[ ]\($word)){1,2}/)*\($ch)*" as $rest
+  | "(?:Users|home|var|private|tmp|opt|etc|root|Volumes|Applications|usr|mnt|srv|Library|workspace)" as $roots
+  | (if ($home | test("^/[^\\s/]")) then "|" + ($home | sub("/+$"; "") | q_regex_escape) else "" end) as $home_root
+  | gsub("(?<p>(?:file://(?:localhost)?|(?<![A-Za-z0-9./])(?<![A-Za-z0-9./]_))(?:/\($roots)\($home_root))/\($rest))"; .p | q_path_giveback)
+  | (if ($home | length) > 0 then split($home) | join("") else . end);
+def clean_question_text($home; $max):
+  if type == "string" then
+    (gsub("[[:cntrl:]]+"; " ") | strip_question_paths($home) | .[0:$max])
+  else "" end;
+def clean_optional_question_text($home; $max):
+  clean_question_text($home; $max) as $t
+  | if ($t | length) == 0 then null else $t end;
+def q_linear_key:
+  if (type == "string") then
+    (try (match("^https://linear\\.app/[A-Za-z0-9._~%-]+/issue/([A-Za-z0-9]+-[0-9]+)") | .captures[0].string) catch null)
+  else null end;
+def q_pr_ref:
+  if (type == "string") then
+    (try (
+      if test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+$") then
+        capture("^(?<owner>[A-Za-z0-9_.-]+)/(?<reponame>[A-Za-z0-9_.-]+)#(?<prnum>[0-9]+)$")
+      elif test("^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+") then
+        capture("^https://github\\.com/(?<owner>[A-Za-z0-9_.-]+)/(?<reponame>[A-Za-z0-9_.-]+)/pull/(?<prnum>[0-9]+)")
+      else null end
+    ) catch null)
+    | if . == null then null
+      else {owner: (.owner | ascii_downcase), repo: (.reponame | ascii_downcase), num: (.prnum | tonumber)} end
+  else null end;
+def repo_id_parts:
+  if (type == "string") and test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$") then
+    (split("/") | {owner: (.[0] | ascii_downcase), repo: (.[1] | ascii_downcase)})
+  elif (type == "string") and test("^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/|$)") then
+    (try (capture("^https://github\\.com/(?<owner>[A-Za-z0-9_.-]+)/(?<reponame>[A-Za-z0-9_.-]+)(/|$)")
+      | {owner: (.owner | ascii_downcase), repo: (.reponame | ascii_downcase)}) catch null)
+  else null end;
+def q_dispatch_ref:
+  if (type == "string") and test("^ctx_[A-Za-z0-9]{1,64}$") then . else null end;
+def q_issue($item; $claims; $claims_failed):
+  (($item.links // []) | if type == "array" then . else [] end) as $links
+  | ([ $links[] | select(type == "object" and .kind == "url") | (.ref | q_linear_key) | select(. != null) ] | unique) as $lkeys
+  | if ($lkeys | length) >= 1 then
+      (if ($lkeys | length) == 1 then $lkeys[0] else null end)
+    elif $claims_failed then null
+    else
+      ([ $links[] | select(type == "object" and .kind == "pr") | (.ref | q_pr_ref) | select(. != null)
+         | . as $r
+         | $claims[] | select(.pr == $r.num and .owner != null and .repo != null
+             and .owner == $r.owner and .repo == $r.repo) | .key ] | unique) as $pkeys
+      | if ($pkeys | length) >= 1 then
+          (if ($pkeys | length) == 1 then $pkeys[0] else null end)
+        else
+          ([ $links[] | select(type == "object" and .kind == "dispatch") | (.ref | q_dispatch_ref) | select(. != null)
+             | . as $r
+             | $claims[] | select(.dispatch != null and .dispatch == $r) | .key ] | unique) as $dkeys
+          | if ($dkeys | length) == 1 then $dkeys[0] else null end
+        end
+    end;
 
 def repo_slug($v):
   ($v.slug // ((if (($v.forge // "github") == "gitlab") then ($v.project // "") else ($v.github // "") end)
@@ -1771,6 +2012,11 @@ def claim_out:
        else ([$workspaces_in[] | select(.key == $key and .repo == ($r._repo_name // ""))] | .[0].name // null)
        end) as $ws_name
     | ($s.prNumber | int_or_null) as $pr_number
+    | ([ $s.repo,
+         (if $pr_number != null and $r.forge == "github" and ($r.url // null) != null
+          then $r.url + "/pull/" + ($pr_number | tostring) else null end),
+         ($r._github // null)
+       ] | map(repo_id_parts) | map(select(. != null)) | .[0] // null) as $claim_repo
     | {
         issue: $key,
         title: (if $lin != null then ($lin.title // null) else null end),
@@ -1823,7 +2069,10 @@ def claim_out:
         _onHold: $on_hold,
         _noBlockers: $no_blockers,
         _awaitingSince: ($s.awaitingSince | ts),
-        _reviewPostedAt: ($s.reviewPostedAt | ts)
+        _reviewPostedAt: ($s.reviewPostedAt | ts),
+        _dispatchId: ($s.dispatchId | if (type == "string") and test("^[A-Za-z0-9_.:-]{1,64}$") then . else null end),
+        _repoOwner: ($claim_repo.owner // null),
+        _repoName: ($claim_repo.repo // null)
       }
   )) as $all_claims
 | ($claims_in | map(
@@ -1883,10 +2132,44 @@ def claim_out:
 | ($log_lines | sort_by([.time, .i]) | reverse | .[0:20]
    | map({time: .time, issue: .issue, type: .type, stage: .stage})) as $recent_list
 | (($policy == null) or $log_failed or $claims_failed) as $sf_failed
+| ($all_claims | map({
+    key: .issue,
+    pr: .pr.number,
+    owner: ._repoOwner,
+    repo: ._repoName,
+    dispatch: ._dispatchId
+  })) as $qclaims
+| (if $questions_failed then null else
+    ([ $questions_cards[] | select(type == "object") | . as $item
+       | ($item.number | pos_int_or_null) as $num
+       | select($num != null)
+       | (($item.question // {}) | if type == "object" then . else {} end) as $q
+       | (if (($q.decisions | type) == "array") and (($q.decisions | length) > 0)
+             and (($q.decisions[0] | type) == "object")
+             and (($q.decisions[0].question | type) == "string")
+             and (($q.decisions[0].question | length) > 0)
+          then $q.decisions[0].question
+          elif (($q.gist | type) == "string") and (($q.gist | length) > 0) then $q.gist
+          else null end | if . == null then null else clean_optional_question_text($home; 500) end) as $text
+       | (if (($q.decisions | type) == "array") and (($q.decisions | length) > 0)
+          then ($q.decisions | length) else 1 end) as $ask_count
+       | (if (($q.eventId | type) == "string") and (($q.eventId | length) > 0)
+          then ([ $question_times[] | select(type == "object" and .uid == $item.uid and .eventId == $q.eventId) | .at ] | .[0] // null)
+          else null end | ms_iso) as $since
+       | {
+           botId: $questions_bot_id,
+           number: $num,
+           title: ($item.title | clean_question_text($home; 200)),
+           text: $text,
+           askCount: $ask_count,
+           issue: q_issue($item; $qclaims; $claims_failed),
+           since: $since
+         }
+     ] | sort_by(if .since != null then [0, .since, .number] else [1, "", .number] end)) end) as $questions_out
 | {
     schemaVersion: 1,
     generatedAt: $now,
-    features: ["ticket-detail", "merge-line", "ticket-detail-remote", "owner-approve"],
+    features: ["ticket-detail", "merge-line", "ticket-detail-remote", "owner-approve", "questions"],
     factory: {
       enabled: (if $pok and ($p.enabled | type) == "boolean" then $p.enabled else null end),
       intakePause: $intake_pause_out,
@@ -1911,6 +2194,7 @@ def claim_out:
     repositories: (if $pok then ($repos | map({name: .name, slug: .slug, forge: .forge, url: .url, mergeMode: .mergeMode})) else null end),
     claims: (if $pok and ($claims_failed | not) then ($shown | map(claim_out)) else null end),
     ownerQueue: (if $pok and ($claims_failed | not) then $queue else null end),
+    questions: $questions_out,
     mergeLine: (if $merge_line == null then null else
       ($merge_line | to_entries | map(
         . as $e
@@ -1944,6 +2228,10 @@ def claim_out:
        state: (if $orca_failed then "failed" else "ok" end),
        readAt: $now,
        message: (if $orca_failed then "orca not reachable" else null end)},
+      {name: "orca-questions",
+       state: (if $questions_failed then "failed" else "ok" end),
+       readAt: $now,
+       message: (if $questions_failed then "orca questions read failed" else null end)},
       {name: "linear",
        state: (if $remote then (if $linear_failed then "failed" else "ok" end) else "not-requested" end),
        readAt: (if $remote then $now else null end),

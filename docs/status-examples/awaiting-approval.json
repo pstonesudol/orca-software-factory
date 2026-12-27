@@ -1,7 +1,13 @@
 {
   "schemaVersion": 1,
   "generatedAt": "2026-12-21T10:00:00Z",
-  "features": ["ticket-detail", "merge-line", "ticket-detail-remote", "owner-approve"],
+  "features": [
+    "ticket-detail",
+    "merge-line",
+    "ticket-detail-remote",
+    "owner-approve",
+    "questions"
+  ],
   "factory": {
     "enabled": true,
     "intakePause": null,
@@ -142,6 +148,26 @@
       "url": "https://linear.app/acme/issue/ENG-151"
     }
   ],
+  "questions": [
+    {
+      "botId": "acme-question-bot",
+      "number": 12,
+      "title": "Should a shared wishlist link expire?",
+      "text": "Should a shared wishlist link expire after 30 days?",
+      "askCount": 1,
+      "issue": "ENG-150",
+      "since": "2026-12-21T09:30:00Z"
+    },
+    {
+      "botId": "acme-question-bot",
+      "number": 14,
+      "title": "Which refund currency should apply?",
+      "text": "Which currency should a canceled subscription refund use?",
+      "askCount": 2,
+      "issue": "ENG-151",
+      "since": "2026-12-21T09:40:00Z"
+    }
+  ],
   "mergeLine": [],
   "sweeps": [
     {
@@ -210,6 +236,12 @@
     },
     {
       "name": "orca",
+      "state": "ok",
+      "readAt": "2026-12-21T10:00:00Z",
+      "message": null
+    },
+    {
+      "name": "orca-questions",
       "state": "ok",
       "readAt": "2026-12-21T10:00:00Z",
       "message": null
