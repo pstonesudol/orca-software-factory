@@ -245,10 +245,10 @@ ok "macOS report job posts success or failure for the tests macOS context on the
 ok "macOS report job maps every shard result and never treats a skipped run as success" 'grep -Fq "RESULT: \${{ needs.suites.result }}" "$T/mac-report.yml" && grep -Fq "if [ \"\$RESULT\" = \"success\" ]; then" "$T/mac-report.yml"'
 
 echo "--- ci-macos.yml time limits and report rules"
-ok "macOS suites job keeps the 40 minute job limit" '[ "$(grep -c -E "^    timeout-minutes:" "$T/mac-suites.yml")" = 1 ] && grep -Fxq "    timeout-minutes: 40" "$T/mac-suites.yml"'
+ok "macOS suites job keeps the 55 minute job limit" '[ "$(grep -c -E "^    timeout-minutes:" "$T/mac-suites.yml")" = 1 ] && grep -Fxq "    timeout-minutes: 55" "$T/mac-suites.yml"'
 mac_shard_block="$(awk '/^      - name: Test suites shard$/ { inside = 1; next } inside && /^      - / { exit } inside { print }' "$T/mac-suites.yml")"
 mac_shard_timeout="$(printf "%s\n" "$mac_shard_block" | sed -n 's/^        timeout-minutes: \([0-9][0-9]*\)$/\1/p')"
-ok "the shard step has its own time limit below the job limit and at least 35 minutes" '[ -n "$mac_shard_timeout" ] && [ "$(printf "%s\n" "$mac_shard_block" | grep -c -E "^        timeout-minutes:")" = 1 ] && [ "$mac_shard_timeout" -ge 35 ] && [ "$mac_shard_timeout" -lt 40 ]'
+ok "the shard step has its own time limit below the job limit and at least 50 minutes" '[ -n "$mac_shard_timeout" ] && [ "$(printf "%s\n" "$mac_shard_block" | grep -c -E "^        timeout-minutes:")" = 1 ] && [ "$mac_shard_timeout" -ge 50 ] && [ "$mac_shard_timeout" -lt 55 ]'
 ok "a shard that runs out of time fails the job instead of being cancelled, with no job or step continue-on-error" '! grep -Eq "^[[:space:]]*continue-on-error:" "$T/mac-suites.yml"'
 
 mac_report_if="$(sed -n 's/^    if: "\(.*\)"$/\1/p' "$T/mac-report.yml")"
@@ -344,7 +344,7 @@ ok "report description for failure names both a failure and the time limit" 'rep
 ok "report description for success stays macOS suites passed" 'report_desc_ok success success "macOS suites passed"'
 ok "report description for an empty result maps to did not run" 'report_desc_ok "" failure "macOS suites did not run"'
 
-ok "merge.sh pre-merge comment names the 40 minute shard timeout and not 20" 'grep -Fq "40 minute shard timeout" "$D/bin/merge.sh" && ! grep -Fq "20 minute shard timeout" "$D/bin/merge.sh"'
+ok "merge.sh pre-merge comment names the 55 minute job limit and not the old 40" 'grep -Fq "55 minute job limit" "$D/bin/merge.sh" && ! grep -Fq "40 minute shard timeout" "$D/bin/merge.sh"'
 
 status_jobs=""
 for j in $mac_jobs; do
