@@ -238,11 +238,19 @@ wait_pre_merge_status() { # CONTEXT
 VERIFIED_HEAD=""
 # record_review_head HEAD: when the factory review comment is accepted for HEAD (including a carried-over base-only
 # update), keep the claim's reviewPostedHead aligned so recover.sh and bin/status.sh see the same fresh approval.
+# Also record the local branch head at that moment in reviewPostedLocalHead, so plain status.sh --json can tell an
+# unchanged local ref is behind the forge head until that local ref moves.
 record_review_head() {
-  local cur
+  local cur lhead
   cur=$(jq -r '.reviewPostedHead // empty' "$(claim_dir "$K")/state.json" 2>/dev/null) || cur=""
   [ "$cur" = "$1" ] && return 0
+  lhead=$(local_branch_head "${CHECKOUT:-}" "factory/$K" 2>/dev/null) || lhead=""
   "$B/claimctl.sh" set-field "$K" reviewPostedHead "$1" >/dev/null 2>&1 || true
+  if [ -n "$lhead" ]; then
+    "$B/claimctl.sh" set-field "$K" reviewPostedLocalHead "$lhead" >/dev/null 2>&1 || true
+  else
+    "$B/claimctl.sh" set-field "$K" reviewPostedLocalHead null >/dev/null 2>&1 || true
+  fi
 }
 review_comment_ok() {
   local head ds line chead cdiff cverdict prc

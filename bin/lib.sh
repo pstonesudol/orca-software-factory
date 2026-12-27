@@ -35,6 +35,14 @@ iso_to_epoch() {
 progress_since() { jq -r '[.heartbeatAt, .stageStartedAt, .updatedAt, .startedAt] | map(select(. != null)) | sort | last // empty' "$1"; }
 # Newest of stageStartedAt, updatedAt, startedAt: progress that is not a heartbeat.
 progress_since_no_heartbeat() { jq -r '[.stageStartedAt, .updatedAt, .startedAt] | map(select(. != null)) | sort | last // empty' "$1"; }
+# local_branch_head REPO_DIR BRANCH: print the commit id of refs/heads/BRANCH in REPO_DIR when readable, else nothing.
+local_branch_head() {
+  local repo=$1 branch=$2 head
+  [ -n "$repo" ] && [ -d "$repo" ] || return 1
+  head=$(git -C "$repo" rev-parse --verify -q "refs/heads/$branch^{commit}" 2>/dev/null) || return 1
+  [ -n "$head" ] || return 1
+  printf '%s\n' "$head"
+}
 # Kind of hold on a claim: none, overlap-pr, overlap-issue, blocker, waiting-pr, waiting-issue, or owner.
 hold_kind() {
   local k

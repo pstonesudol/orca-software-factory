@@ -373,11 +373,15 @@ mk ENG-131; jq -nc --arg t "$(ago 5)" '{issue:"ENG-131",repo:"acme/test-app",sta
 mk ENG-132; jq -nc --arg t "$(ago 5)" '{issue:"ENG-132",repo:"acme/test-app",stage:"review",reviewApproved:true,reviewPostedHead:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",stageStartedAt:$t,dispatchId:"disp-132",prNumber:132}' > "$FX/state/claims/test-app/ENG-132/state.json"
 mk ENG-133; jq -nc --arg t "$(ago 5)" '{issue:"ENG-133",repo:"acme/test-app",stage:"review",reviewApproved:true,stageStartedAt:$t,dispatchId:"disp-133",prNumber:133}' > "$FX/state/claims/test-app/ENG-133/state.json"
 mk ENG-134; jq -nc --arg t "$(ago 5)" '{issue:"ENG-134",repo:"acme/test-app",stage:"review",reviewApproved:true,reviewPostedHead:null,stageStartedAt:$t,dispatchId:"disp-134",prNumber:134}' > "$FX/state/claims/test-app/ENG-134/state.json"
+mk ENG-135; jq -nc --arg t "$(ago 5)" '{issue:"ENG-135",repo:"acme/test-app",stage:"review",reviewApproved:true,reviewPostedHead:"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",reviewPostedLocalHead:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",stageStartedAt:$t,dispatchId:"disp-135",prNumber:135}' > "$FX/state/claims/test-app/ENG-135/state.json"
+mk ENG-136; jq -nc --arg t "$(ago 5)" '{issue:"ENG-136",repo:"acme/test-app",stage:"review",reviewApproved:true,reviewPostedHead:"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",reviewPostedLocalHead:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",stageStartedAt:$t,dispatchId:"disp-136",prNumber:136}' > "$FX/state/claims/test-app/ENG-136/state.json"
 printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' > "$T/localco/.git/refs/heads/factory/ENG-130"
 printf 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$T/localco/.git/refs/heads/factory/ENG-131"
 printf 'cccccccccccccccccccccccccccccccccccccccc\n' > "$T/localco/.git/refs/heads/factory/ENG-133"
 printf 'dddddddddddddddddddddddddddddddddddddddd\n' > "$T/localco/.git/refs/heads/factory/ENG-134"
-FRESH_WORKER_MAP=$(jq -nc '["disp-130","disp-131","disp-132","disp-133","disp-134"] | map({key:.,value:{ok:true,result:{stage:"settled"}}}) | from_entries')
+printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' > "$T/localco/.git/refs/heads/factory/ENG-135"
+printf 'ffffffffffffffffffffffffffffffffffffffff\n' > "$T/localco/.git/refs/heads/factory/ENG-136"
+FRESH_WORKER_MAP=$(jq -nc '["disp-130","disp-131","disp-132","disp-133","disp-134","disp-135","disp-136"] | map({key:.,value:{ok:true,result:{stage:"settled"}}}) | from_entries')
 : > "$STUB_LOG"
 STUB_ORCA_WORKER_MAP="$FRESH_WORKER_MAP" run_sf "$FX"
 ok "approved review freshness fixture exits 0" "[ $RC = 0 ]"
@@ -386,6 +390,8 @@ okj "stale recorded head different from the local ref is not merging" '.claims |
 okj "unknown head falls back to the recorded approval and reports merging" '.claims | any(.[]; .issue == "ENG-132" and .status == "merging" and .statusReason == "review approved, waiting for the tests or the merge queue")' "$T/log/out"
 okj "known head with missing reviewPostedHead is not merging" '.claims | any(.[]; .issue == "ENG-133" and .status != "merging" and .status == "stuck" and .review.approved == true)' "$T/log/out"
 okj "known head with null reviewPostedHead is not merging" '.claims | any(.[]; .issue == "ENG-134" and .status != "merging" and .status == "stuck" and .review.approved == true)' "$T/log/out"
+okj "forge-only recorded head with unchanged local ref reports merging" '.claims | any(.[]; .issue == "ENG-135" and .status == "merging" and .statusReason == "review approved, waiting for the tests or the merge queue" and .review.approved == true and .worker.live == false)' "$T/log/out"
+okj "forge-only recorded head with moved local ref is stale and not merging" '.claims | any(.[]; .issue == "ENG-136" and .status != "merging" and .status == "stuck" and .statusReason == "worker stage with no live worker" and .review.approved == true)' "$T/log/out"
 ok "plain --json with a local ref reads no forge or network client" "! grep -Eq '^(gh|glab) ' '$STUB_LOG'"
 
 new_fx '.repositories["Test App"].allowBotMerge = false'

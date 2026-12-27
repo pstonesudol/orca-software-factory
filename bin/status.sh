@@ -1635,9 +1635,15 @@ def claim_out:
     | ($pmap[$key] // null) as $prinfo
     | (if ($live_by_key | has($key)) then $live_by_key[$key] else null end) as $live
     | ([ $local_heads_in[] | select(.key == $key) | .head ] | .[0] // null) as $local_head
-    | (if $prinfo != null and ($prinfo.head // null) != null then $prinfo.head else $local_head end) as $cur_head
     | ($s.reviewPostedHead | if (type == "string") and length > 0 and (length <= 128)
                               and test("^[A-Za-z0-9._-]+$") then . else null end) as $review_head
+    | ($s.reviewPostedLocalHead | if (type == "string") and length > 0 and (length <= 128)
+                              and test("^[A-Za-z0-9._-]+$") then . else null end) as $review_local_head
+    | (if $prinfo != null and ($prinfo.head // null) != null then $prinfo.head
+       elif $local_head != null and $review_head != null and $review_local_head != null
+            and $local_head == $review_local_head and $local_head != $review_head
+       then $review_head
+       else $local_head end) as $cur_head
     | (if $s.reviewApproved != true then false
        elif $cur_head == null then true
        elif $review_head != null and $review_head == $cur_head then true
