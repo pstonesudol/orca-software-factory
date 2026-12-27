@@ -592,93 +592,99 @@ for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do
   esac
 done
 
+questions_worker_pid=""
 if [ -n "$ORCA_TMP" ] && [ "$questions_round1_status" = "0" ] && [ -s "$questions_round1_file" ] && [ -n "$questions_cards_file" ]; then
-  qmeta=$(question_page_meta "$questions_round1_file") || qmeta=""
-  if [ -n "$qmeta" ]; then
-    IFS=$'\t' read -r qbot qcursor <<< "$qmeta"
-    if [ -n "$qbot" ] && jq -c '.result.items[] | select(type == "object") | {uid, number, title, question, links}' "$questions_round1_file" >> "$questions_cards_file" 2>/dev/null; then
-      questions_bot_id=$qbot
-      q_deadline=$((SECONDS + QUESTIONS_TIMEOUT))
-      q_pages=1
-      q_seen_cursors=""
-      q_chain_ok=1
-      while [ -n "$qcursor" ]; do
-        if [ "$q_pages" -ge "$MAX_QUESTION_PAGES" ]; then q_chain_ok=0; break; fi
-        case "$q_seen_cursors" in *"|$qcursor|"*) break;; esac
-        q_seen_cursors="${q_seen_cursors}|${qcursor}|"
-        q_pages=$((q_pages + 1))
-        qrem=$((q_deadline - SECONDS))
-        [ "$qrem" -ge 0 ] || qrem=0
-        qpage_file="$ORCA_TMP/job_questions_page_${q_pages}.out"
-        JOB_PIDS=()
-        JOB_KIND=()
-        JOB_KEY=()
-        JOB_FILE=()
-        orca bot item list --bot "Factory Lead" --status needs-you --limit 50 --json --cursor "$qcursor" > "$qpage_file" 2>/dev/null &
-        JOB_PIDS+=("$!")
-        JOB_KIND+=("qpage")
-        JOB_KEY+=("$q_pages")
-        JOB_FILE+=("$qpage_file")
-        wait_round "$qrem"
-        if [ "${JOB_STATUS[0]}" != "0" ] || [ ! -s "$qpage_file" ]; then q_chain_ok=0; break; fi
-        qmeta=$(question_page_meta "$qpage_file") || qmeta=""
-        if [ -z "$qmeta" ]; then q_chain_ok=0; break; fi
-        IFS=$'\t' read -r qbot qcursor <<< "$qmeta"
-        if [ "$qbot" != "$questions_bot_id" ]; then q_chain_ok=0; break; fi
-        if ! jq -c '.result.items[] | select(type == "object") | {uid, number, title, question, links}' "$qpage_file" >> "$questions_cards_file" 2>/dev/null; then q_chain_ok=0; break; fi
-      done
-      if [ "$q_chain_ok" = 1 ]; then
-        questions_failed=0
-        q_lookups=$(jq -sr --argjson cap "$MAX_QUESTION_LOOKUPS" '
-          def safe_id: (type == "string") and (length > 0) and (length <= 128) and test("^[A-Za-z0-9_.:-]+$");
-          map(select((.question | type) == "object"
-                     and (.uid | safe_id)
-                     and (.question.eventId | safe_id)))
-          | .[0:$cap]
-          | .[]
-          | [ .uid, .question.eventId ] | @tsv
-        ' "$questions_cards_file" 2>/dev/null) || q_lookups=""
-        if [ -n "$q_lookups" ]; then
+  (
+    q_failed=1
+    q_bot_id=""
+    qmeta=$(question_page_meta "$questions_round1_file") || qmeta=""
+    if [ -n "$qmeta" ]; then
+      IFS=$'\t' read -r qbot qcursor <<< "$qmeta"
+      if [ -n "$qbot" ] && jq -c '.result.items[] | select(type == "object") | {uid, number, title, question, links}' "$questions_round1_file" >> "$questions_cards_file" 2>/dev/null; then
+        q_bot_id=$qbot
+        q_deadline=$((SECONDS + QUESTIONS_TIMEOUT))
+        q_pages=1
+        q_seen_cursors=""
+        q_chain_ok=1
+        while [ -n "$qcursor" ]; do
+          if [ "$q_pages" -ge "$MAX_QUESTION_PAGES" ]; then q_chain_ok=0; break; fi
+          case "$q_seen_cursors" in *"|$qcursor|"*) break;; esac
+          q_seen_cursors="${q_seen_cursors}|${qcursor}|"
+          q_pages=$((q_pages + 1))
+          qrem=$((q_deadline - SECONDS))
+          [ "$qrem" -ge 0 ] || qrem=0
+          qpage_file="$ORCA_TMP/job_questions_page_${q_pages}.out"
           JOB_PIDS=()
           JOB_KIND=()
           JOB_KEY=()
           JOB_FILE=()
-          q_show_n=0
-          while IFS=$'\t' read -r quid qevent; do
-            [ -n "$quid" ] || continue
-            q_show_n=$((q_show_n + 1))
-            qshow_file="$ORCA_TMP/job_questions_show_${q_show_n}.out"
-            orca bot item show "$quid" --json > "$qshow_file" 2>/dev/null &
-            JOB_PIDS+=("$!")
-            JOB_KIND+=("qshow")
-            JOB_KEY+=("${quid}"$'\t'"${qevent}")
-            JOB_FILE+=("$qshow_file")
-          done <<< "$q_lookups"
-          if [ ${#JOB_PIDS[@]} -gt 0 ]; then
-            qrem=$((q_deadline - SECONDS))
-            [ "$qrem" -ge 0 ] || qrem=0
-            wait_round "$qrem"
-            for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do
-              [ "${JOB_STATUS[i]}" = "0" ] || continue
-              [ -s "${JOB_FILE[i]}" ] || continue
-              quid=${JOB_KEY[i]%%$'\t'*}
-              qevent=${JOB_KEY[i]#*$'\t'}
-              qrow=$(jq -c --arg uid "$quid" --arg eid "$qevent" '
-                def ms: if (type == "number") and . == floor and . >= 0 then . else null end;
-                if type != "object" or .ok != true or ((.result | type) != "object") or ((.result.events | type) != "array") then error("shape")
-                else (.result.events | map(select(type == "object" and .id == $eid)) | .[0] // null) as $ev
-                  | if $ev != null and ($ev.at | ms) != null then {uid: $uid, eventId: $eid, at: ($ev.at | ms)} else empty end
-                end
-              ' "${JOB_FILE[i]}" 2>/dev/null) || qrow=""
-              [ -z "$qrow" ] || printf '%s\n' "$qrow" >> "$questions_times_file"
-            done
+          orca bot item list --bot "Factory Lead" --status needs-you --limit 50 --json --cursor "$qcursor" > "$qpage_file" 2>/dev/null &
+          JOB_PIDS+=("$!")
+          JOB_KIND+=("qpage")
+          JOB_KEY+=("$q_pages")
+          JOB_FILE+=("$qpage_file")
+          wait_round "$qrem"
+          if [ "${JOB_STATUS[0]}" != "0" ] || [ ! -s "$qpage_file" ]; then q_chain_ok=0; break; fi
+          qmeta=$(question_page_meta "$qpage_file") || qmeta=""
+          if [ -z "$qmeta" ]; then q_chain_ok=0; break; fi
+          IFS=$'\t' read -r qbot qcursor <<< "$qmeta"
+          if [ "$qbot" != "$q_bot_id" ]; then q_chain_ok=0; break; fi
+          if ! jq -c '.result.items[] | select(type == "object") | {uid, number, title, question, links}' "$qpage_file" >> "$questions_cards_file" 2>/dev/null; then q_chain_ok=0; break; fi
+        done
+        if [ "$q_chain_ok" = 1 ]; then
+          q_failed=0
+          q_lookups=$(jq -sr --argjson cap "$MAX_QUESTION_LOOKUPS" '
+            def safe_id: (type == "string") and (length > 0) and (length <= 128) and test("^[A-Za-z0-9_.:-]+$");
+            map(select((.question | type) == "object"
+                       and (.uid | safe_id)
+                       and (.question.eventId | safe_id)))
+            | .[0:$cap]
+            | .[]
+            | [ .uid, .question.eventId ] | @tsv
+          ' "$questions_cards_file" 2>/dev/null) || q_lookups=""
+          if [ -n "$q_lookups" ]; then
+            JOB_PIDS=()
+            JOB_KIND=()
+            JOB_KEY=()
+            JOB_FILE=()
+            q_show_n=0
+            while IFS=$'\t' read -r quid qevent; do
+              [ -n "$quid" ] || continue
+              q_show_n=$((q_show_n + 1))
+              qshow_file="$ORCA_TMP/job_questions_show_${q_show_n}.out"
+              orca bot item show "$quid" --json > "$qshow_file" 2>/dev/null &
+              JOB_PIDS+=("$!")
+              JOB_KIND+=("qshow")
+              JOB_KEY+=("${quid}"$'\t'"${qevent}")
+              JOB_FILE+=("$qshow_file")
+            done <<< "$q_lookups"
+            if [ ${#JOB_PIDS[@]} -gt 0 ]; then
+              qrem=$((q_deadline - SECONDS))
+              [ "$qrem" -ge 0 ] || qrem=0
+              wait_round "$qrem"
+              for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do
+                [ "${JOB_STATUS[i]}" = "0" ] || continue
+                [ -s "${JOB_FILE[i]}" ] || continue
+                quid=${JOB_KEY[i]%%$'\t'*}
+                qevent=${JOB_KEY[i]#*$'\t'}
+                qrow=$(jq -c --arg uid "$quid" --arg eid "$qevent" '
+                  def ms: if (type == "number") and . == floor and . >= 0 then . else null end;
+                  if type != "object" or .ok != true or ((.result | type) != "object") or ((.result.events | type) != "array") then error("shape")
+                  else (.result.events | map(select(type == "object" and .id == $eid)) | .[0] // null) as $ev
+                    | if $ev != null and ($ev.at | ms) != null then {uid: $uid, eventId: $eid, at: ($ev.at | ms)} else empty end
+                  end
+                ' "${JOB_FILE[i]}" 2>/dev/null) || qrow=""
+                [ -z "$qrow" ] || printf '%s\n' "$qrow" >> "$questions_times_file"
+              done
+            fi
           fi
         fi
       fi
     fi
-  fi
+    printf '%s\t%s\n' "$q_failed" "$q_bot_id" > "$ORCA_TMP/questions_state"
+  ) &
+  questions_worker_pid=$!
 fi
-
 if [ "$automations_ok" = 1 ]; then
   JOB_PIDS=()
   JOB_KIND=()
@@ -747,6 +753,14 @@ if [ "$automations_ok" = 1 ]; then
     sweeps_out_ndjson=""
     sweeps_available=0
     orca_failed=1
+  fi
+fi
+
+if [ -n "$questions_worker_pid" ]; then
+  wait "$questions_worker_pid" 2>/dev/null || true
+  if [ -f "$ORCA_TMP/questions_state" ]; then
+    qstate=$(cat "$ORCA_TMP/questions_state" 2>/dev/null) || qstate=""
+    IFS=$'\t' read -r questions_failed questions_bot_id <<< "$qstate"
   fi
 fi
 

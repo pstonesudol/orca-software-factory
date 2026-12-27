@@ -29,6 +29,7 @@ case "$*" in
     ;;
   "automations runs --id "*" --limit 1 --json")
     id=$4
+    if [ -n "${STUB_Q_RUNS_SLEEP:-}" ]; then sleep "$STUB_Q_RUNS_SLEEP"; fi
     if [ -n "${STUB_ORCA_RUNS_MAP:-}" ]; then
       resp=$(printf '%s' "$STUB_ORCA_RUNS_MAP" | jq -c --arg id "$id" '.[$id] // empty' 2>/dev/null)
       if [ -n "$resp" ]; then printf '{"ok":true,"result":{"runs":%s}}\n' "$resp"; exit 0; fi
@@ -37,6 +38,7 @@ case "$*" in
     ;;
   "orchestration worker-show --dispatch "*" --json --full")
     disp=$4
+    if [ -n "${STUB_Q_WORKER_SLEEP:-}" ]; then sleep "$STUB_Q_WORKER_SLEEP"; fi
     if [ -n "${STUB_ORCA_WORKER_MAP:-}" ]; then
       resp=$(printf '%s' "$STUB_ORCA_WORKER_MAP" | jq -c --arg d "$disp" '.[$d] // empty' 2>/dev/null)
       if [ -n "$resp" ]; then
@@ -75,7 +77,7 @@ EOF
 chmod +x "$T/stub/orca"
 export STUB_LOG="$T/log/calls"
 export STUB_Q_DIR="$T/qresp"
-unset STUB_ORCA_AUTOMATIONS STUB_ORCA_RUNS_MAP STUB_ORCA_WORKER_MAP STUB_Q_LIST_FAIL STUB_Q_SHOW_FAIL STUB_Q_BOT_ID
+unset STUB_ORCA_AUTOMATIONS STUB_ORCA_RUNS_MAP STUB_ORCA_WORKER_MAP STUB_Q_LIST_FAIL STUB_Q_SHOW_FAIL STUB_Q_BOT_ID STUB_Q_WORKER_SLEEP STUB_Q_RUNS_SLEEP
 
 NOW_EPOCH=$(date -u +%s)
 iso_ago() { epoch_to_iso $((NOW_EPOCH - $1 * 60)); }
@@ -531,6 +533,26 @@ ok "read-only fixture exits 0" "[ $RC = 0 ]"
 ok "read-only fixture makes list and show calls" "grep -q '^orca bot item list --bot Factory Lead --status needs-you --limit 50 --json$' '$STUB_LOG' && grep -q '^orca bot item show ro1 --json$' '$STUB_LOG'"
 ok "only allowed read-only Orca calls appear in the log" "! grep -Ev '^orca (automations list --json|automations runs --id [A-Za-z0-9_.:-]+ --limit 1 --json|orchestration worker-show --dispatch [A-Za-z0-9_.:-]+ --json --full|bot item list --bot Factory Lead --status needs-you --limit 50 --json( --cursor [A-Za-z0-9:_.-]+)?|bot item show [A-Za-z0-9_.:-]+ --json)$' '$STUB_LOG' | grep -q ."
 ok "no write-side orca bot item command appears" "! grep -Eq '^orca bot item (add|set|link|remove|delete|archive)' '$STUB_LOG'"
+
+echo "--- 14. card reads overlap the other Orca reads"
+new_fx
+mkdir -p "$FX/state/claims/test-app/ENG-940"
+jq -nc --arg t "$(iso_ago 5)" '{issue:"ENG-940", repo:"acme/test-app", stage:"dev", stageStartedAt:$t, dispatchId:"disp-940"}' > "$FX/state/claims/test-app/ENG-940/state.json"
+AUTOS_F2=$(jq -nc --argjson ms "$(( (NOW_EPOCH - 120) * 1000 ))" '{ok:true,result:{automations:[{id:"q-intake",name:"Factory intake sweep",enabled:true,lastRunAt:$ms}]}}')
+Q14=$(jq -nc '{eventId:"e14", gist:"Overlap question"}')
+C14=$(card_json ov1 1 "Overlap card" "$Q14" '[]')
+put_page1 "$(page_json qtest-bot "[$C14]" c2)"
+put_cursor c2 "$(page_json qtest-bot '[]')"
+mark_sleep cursor-c2 1
+mark_sleep show-ov1 10
+start_s=$(date +%s)
+STUB_Q_WORKER_SLEEP=10 STUB_Q_RUNS_SLEEP=10 STUB_ORCA_AUTOMATIONS="$AUTOS_F2" FACTORY_STATUS_ORCA_TIMEOUT=2 FACTORY_STATUS_QUESTIONS_TIMEOUT=2 run_sf "$FX"
+end_s=$(date +%s); elapsed=$((end_s - start_s))
+ok "overlap: exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+ok "overlap: worker-show, cursor page, show and automations runs were all called" "grep -q '^orca orchestration worker-show --dispatch disp-940 --json --full$' '$STUB_LOG' && grep -q '^orca bot item list --bot Factory Lead --status needs-you --limit 50 --json --cursor c2$' '$STUB_LOG' && grep -q '^orca bot item show ov1 --json$' '$STUB_LOG' && grep -q '^orca automations runs --id q-intake --limit 1 --json$' '$STUB_LOG'"
+ok "overlap: hanging first round, card rounds and runs finish in under 6 seconds" "[ $elapsed -lt 6 ]"
+okj "overlap: the card is kept with null since because its show timed out" '.questions | length == 1 and .[0].number == 1 and .[0].since == null' "$T/log/out"
+okj "overlap: orca-questions stays ok after a timed-out show" '(.sources | map(select(.name == "orca-questions")) | .[0]) | (.state == "ok" and .message == null)' "$T/log/out"
 
 echo
 echo "RESULT: $pass passed, $fail failed"
