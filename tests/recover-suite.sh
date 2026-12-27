@@ -703,6 +703,18 @@ ok "at the clash limit recover releases the claim with needs-human and names lim
 ok "the clash limit release posts one needs-human label and comment naming limits.maxClashRounds" "[ \$(grep -c 'orca linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'orca linear comment add ENG-1.*limits.maxClashRounds' '$STUB_LOG'"
 ok "the clash limit release starts no merge and adds no attempt" "! grep -q 'merge-stub' '$STUB_LOG' && jq -e '.attempts==0 and .clashRounds==10' '$F' >/dev/null"
 
+# F10: the real-problem limit release names the limit and the used count, also in the dry run.
+merge_claim 3 0 '.checksGreenHead=null | del(.checksGreenHead)'
+run_recover_env
+ok "at the attempts limit recover releases the claim with needs-human and names limits.maxRemediationAttempts" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-741' && jq -e '.stage==\"released\" and ((.factoryReleaseReason // \"\") | contains(\"3 of 3 repair rounds for real problems used (limits.maxRemediationAttempts)\"))' '$F' >/dev/null"
+ok "the attempts limit release comment and label name the limit and used count" "[ \$(grep -c 'orca linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'orca linear comment add ENG-1.*3 of 3 repair rounds for real problems used (limits.maxRemediationAttempts)' '$STUB_LOG'"
+ok "the attempts limit release starts no merge" "! grep -q 'merge-stub' '$STUB_LOG'"
+merge_claim 3 0 '.checksGreenHead=null | del(.checksGreenHead)'
+cp "$F" "$T/attempts-limit-before-dry"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env "${RECOVER_ENV[@]}" "$SFT/bin/recover.sh" --dry > "$T/log/recover-741" 2>&1; rc=$?
+ok "the dry run at the attempts limit names limits.maxRemediationAttempts and the used count" "[ $rc = 0 ] && grep -q 'WOULD release ENG-1 with needs-human: 3 of 3 repair rounds for real problems used (limits.maxRemediationAttempts)' '$T/log/recover-741' && cmp -s '$T/attempts-limit-before-dry' '$F' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+
 # F1: a conflicting pull request is left to remediate.sh, which applies the clash limit and asks the owner.
 merge_claim 3 0
 run_recover_env STUB_PR_MERGEABLE=conflict
@@ -718,6 +730,26 @@ cp "$F" "$T/conflict-before-dry"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 env "${RECOVER_ENV[@]}" STUB_PR_MERGEABLE=conflict "$SFT/bin/recover.sh" --dry > "$T/log/recover-741" 2>&1; rc=$?
 ok "a dry run on a conflicting pull request prints the remediate skip and changes nothing" "[ $rc = 0 ] && grep -q 'remediate.sh handles the conflict' '$T/log/recover-741' && cmp -s '$T/conflict-before-dry' '$F' && ! grep -q 'merge-stub' '$STUB_LOG' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+# F1: an approved claim still at stage review with a conflicting PR is also left to remediate.sh.
+review_conflict_claim() { # ATTEMPTS
+  rm -rf "$SFT/state/claims/test-app/ENG-1"
+  "$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+  "$SFT/bin/claimctl.sh" set-stage ENG-1 review
+  F="$SFT/state/claims/test-app/ENG-1/state.json"
+  jq --argjson a "$1" '.reviewApproved=true | .reviewPostedHead="newhead" | .prNumber=5 | .attempts=$a | .clashRounds=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+  "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
+}
+review_conflict_claim 3
+run_recover_env STUB_PR_MERGEABLE=conflict
+ok "a stage review approved claim with a conflict at three used attempts is left to remediate.sh with no counter change and no release" "[ $rc = 0 ] && grep -q 'remediate.sh handles the conflict' '$T/log/recover-741' && grep -q 'PR 5 conflicts with the base branch, remediate.sh handles the conflict' '$SFT/logs/factory.jsonl' && ! grep -q 'merge-stub' '$STUB_LOG' && ! grep -q 'orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'orca linear label add\|orca linear comment add' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==0 and .stage==\"review\"' '$F' >/dev/null"
+review_conflict_claim 0
+run_recover_env STUB_PR_MERGEABLE=conflict
+ok "a stage review approved claim with a conflict below the attempt limit is left to remediate.sh with no counter change" "[ $rc = 0 ] && grep -q 'remediate.sh handles the conflict' '$T/log/recover-741' && ! grep -q 'merge-stub' '$STUB_LOG' && ! grep -q 'orca orchestration worker-start' '$STUB_LOG' && jq -e '.attempts==0 and .clashRounds==0 and .stage==\"review\"' '$F' >/dev/null"
+review_conflict_claim 3
+cp "$F" "$T/review-conflict-before-dry"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env "${RECOVER_ENV[@]}" STUB_PR_MERGEABLE=conflict "$SFT/bin/recover.sh" --dry > "$T/log/recover-741" 2>&1; rc=$?
+ok "a dry run on a stage review approved conflicting claim prints the remediate skip and changes nothing" "[ $rc = 0 ] && grep -q 'remediate.sh handles the conflict' '$T/log/recover-741' && cmp -s '$T/review-conflict-before-dry' '$F' && ! grep -q 'merge-stub' '$STUB_LOG' && [ ! -s '$SFT/logs/factory.jsonl' ]"
 merge_claim 0 0
 run_recover_env STUB_PR_MERGEABLE=unknown
 ok "an unknown mergeable state keeps the proven clash path" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && jq -e '.attempts==0 and .clashRounds==1' '$F' >/dev/null"

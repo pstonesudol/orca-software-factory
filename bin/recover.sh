@@ -9,8 +9,8 @@
 #   stage review with a stale reviewApproved for an earlier head : unapproved, the review is relaunched
 #     unless a live merge or remediation still holds the pr-<N> lock (a recorded approval with a PR always
 #     defers to a held lock, matching head or not)
-#   attempts >= limits.maxRemediationAttempts : released with needs-human
-#   base branch clash repair rounds >= limits.maxClashRounds : released with needs-human, naming that limit
+#   attempts >= limits.maxRemediationAttempts : released with needs-human, naming that limit and round count
+#   base branch clash repair rounds >= limits.maxClashRounds : released with needs-human, naming that limit and round count
 #   a handed-back owner ask (needs-human removed from the Linear ticket) : owner ask fields cleared, attempts and clashRounds reset to 0, resume as today
 # Reset = comment, issue back to $RESET_STATE, claim released (intake may claim it again and reuses the worktree).
 # The chat that relaunches a stage receives its worker_done mail and continues the pipeline per PLAYBOOK.md.
@@ -287,7 +287,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
   if [ "$MERGED_EXCEPTION" = 0 ] && [ -n "$MPR" ] && [ -n "$MPRJ" ] \
     && [ "$(printf '%s\n' "$MPRJ" | jq -r '.state // empty' 2>/dev/null)" = open ] \
     && [ "$(printf '%s\n' "$MPRJ" | jq -r '.mergeable // empty' 2>/dev/null)" = conflict ]; then
-    case "$STAGE" in
+    case "$MSTAGE" in
       ci-wait|pr-maintenance|merge-queue|merging)
         echo "skip $K: PR $MPR conflicts with the base branch, remediate.sh handles the conflict"
         [ "$DRY" = 1 ] || log "$K" recover "PR $MPR conflicts with the base branch, remediate.sh handles the conflict"
@@ -331,7 +331,8 @@ for K in $("$SF/bin/claimctl.sh" active); do
       fi
       continue
     fi
-    if [ $DRY = 1 ]; then echo "WOULD release $K with needs-human: $A recovery attempts used"; unlock_claim; else reset_claim "$K" "no live worker after $A recovery attempts" needs-human; unlock_claim; echo "released $K (needs-human)"; fi; continue; fi
+    if [ $DRY = 1 ]; then echo "WOULD release $K with needs-human: $ROUND_USED of $ROUND_MAX repair rounds for real problems used ($ROUND_LIMIT_KEY)"
+    else reset_claim "$K" "no live worker after $ROUND_USED of $ROUND_MAX repair rounds for real problems used ($ROUND_LIMIT_KEY)" needs-human; unlock_claim; echo "released $K (needs-human)"; fi; continue; fi
   case $MSTAGE in
    claimed|triage|architect|spec|dev|qa)
      NS=$(stage_of_role "$STAGE")

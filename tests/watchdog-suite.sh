@@ -374,7 +374,7 @@ jq '.attempts=3' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_OLD" \
   "$SFT/bin/recover.sh" --dry > "$T/log/recover-ci-overdue" 2>&1
-ok "recover still releases at the cap once the CI wait bound is exceeded" "grep -q 'WOULD release ENG-1 with needs-human: 3 recovery attempts used' '$T/log/recover-ci-overdue' && ! grep -q 'waiting on CI' '$T/log/recover-ci-overdue'"
+ok "recover still releases at the cap once the CI wait bound is exceeded" "grep -q 'WOULD release ENG-1 with needs-human: 3 of 3 repair rounds for real problems used (limits.maxRemediationAttempts)' '$T/log/recover-ci-overdue' && ! grep -q 'waiting on CI' '$T/log/recover-ci-overdue'"
 
 echo "--- DEV-584: a live, active worker is not stopped"
 OLD240=$(utc_ago 240 M)
