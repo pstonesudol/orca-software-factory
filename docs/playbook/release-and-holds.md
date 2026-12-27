@@ -27,6 +27,9 @@ It prints one JSON object with `round`, `questions`, the matched `ownerOnlyTopic
   Record the completed round and outcome on the claim with `bin/claimctl.sh set-field`: `heldAnsweredBy architect`, `heldOutcome released` and `heldRound 1`.
 - `nextStep` `escalate` (exit 3), on round 2 or any owner-only match: do not ask the Architect again.
   Create the Needs-you item instead with `orca bot item add --title '<plain-words ticket title>' --done-means '<what the owner decides>'`, then `orca bot item set <n> --status needs-you --comment '<questions and partial answers>' --ask '<question?>' [--option '<choice>']`, one `--ask` per open question, attaching the Architect's earlier answer from `previousAnswer` when there was one.
+  The Factory Lead links the Linear ticket to every card about one ticket with `orca bot item link <n> '<Linear issue URL>'`.
+  One card carries exactly one Linear ticket link.
+  Without that link the status report shows the question with a null ticket key.
   Record `heldAnsweredBy owner` and `heldOutcome escalated` on the claim and write the same `logs/factory.jsonl` line with the ticket, the round, who answered and the outcome.
   When the owner answers, post the answer on the Linear ticket ending with "Authored by AI", store the posted answer text in `heldAnswer` with `bin/claimctl.sh set-json <KEY> heldAnswer "$(jq -Rs . <file>)"`, then set `heldOutcome released` with `bin/claimctl.sh set-field`, keeping `heldAnsweredBy owner`, before removing `needs-human` so intake claims the ticket again, and write the same `logs/factory.jsonl` line with the ticket, the round, who answered and the outcome.
   The same rules apply: never use `set-field` for `heldAnswer` because it turns an answer such as `true` or `5` into a non-string, each answer restates its question briefly, and a later round is appended to the existing text under a round heading, never written over it.
