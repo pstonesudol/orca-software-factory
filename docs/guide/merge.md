@@ -122,6 +122,7 @@ It is off by default with `"batch": {"enabled": false, "maxSize": 5}` under `mer
 The optional `checksRe` and `requiredCheckCount` keys inside a batch object override the repository's own values for the batch run only, for repositories whose required checks include contexts that only a pull request can report.
 Batching is GitHub only and GitLab logs one line and never batches.
 Every pull request still needs its own review, passing checks, no unresolved review threads, no changes-requested review, no blocking label, recorded review approval, the owner's approval signal and matching approval diff fingerprints before it enters a batch.
+A candidate whose claim carries a live or unreadable `startInProgress` mark is left out of the batch without touching the claim, and before any kept claim moves to stage merging the same check discards the batch so no claim moves with a live or unreadable mark; an interrupted or stopped batch also leaves the claim of a member it cannot reset to merge-queue unchanged for the next sweep.
 Its merge state must also be `clean` or `behind`, with `unknown` retried a few times first; any other state leaves the candidate out for the single path and logs the state.
 A failed, empty or malformed read of the ticket's labels from Linear is an API error to retry, never "no blocking label", in both the batch and the single merge path.
 A batch starts only while the base branch is reported as `loose` by `cr_base_strict`.
