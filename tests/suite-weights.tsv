@@ -1,88 +1,92 @@
 # Suite weights in seconds, used by scripts/shard-suites.sh to balance CI shards.
-# 71 rows timed from the extracted job logs of CI run 52073596747 (pull_request, factory/DEV-658, head 212fe185; suites 1, 3 and 4 completed, suites 2 completed through idea-suite before its job was cancelled at the 20 minute limit).
-# Run URL: https://github.com/pstonesudol/orca-software-factory/actions/runs/52073596747
-# Run completed (UTC): 2026-12-27
-# The 10 rows for suites scheduled after the cutoff in suites 2 (affected-suites, approval-sweep, glossary, merge-metrics, overlap-switch, pin-actions, post-merge-check, review-comment, roles-diagram, shim) were not timed by this run and keep their prior value from CI run 51974117251 on main (completed 2026-12-26).
+# Rebuilt from two CI runs on pull request 153 (factory/DEV-658, pull_request event): most rows (75) from the
+# extracted job logs of run 52081494835 (head 4ee5e8f8; suites 1, 2 and 3 completed, suites 4 completed through
+# review-comment-suite before its job was cancelled at the 20 minute limit); where that run has no timing, the
+# row instead comes from the earlier run 52073596747 (head 212fe185; brew-formula-suite) or, for the 5 rows
+# neither run ever reached (affected-suites, pin-actions, review-comment, roles-diagram, shim), from the last
+# successful push run on main, 51974117251 (completed 2026-12-26).
+# Run URLs: https://github.com/pstonesudol/orca-software-factory/actions/runs/52081494835 and
+#           https://github.com/pstonesudol/orca-software-factory/actions/runs/52073596747
 # Format: <suite-name><TAB><seconds>. A suite with no row gets the default weight of 60.
 # Regenerate: scripts/refresh-suite-weights.sh --run <a successful push run on main>
 affected-suites-suite	2
-approval-suite	35
-approval-sweep-suite	8
-backup-worktree-suite	7
+approval-suite	28
+approval-sweep-suite	9
+backup-worktree-suite	9
 brew-formula-suite	1
 changelog-suite	1
-claimctl-suite	39
-cleanup-suite	472
+claimctl-suite	42
+cleanup-suite	409
 docker-ok-suite	14
 docs-sentences-suite	2
-docs-split-suite	5
-doctor-suite	81
-event-guard-suite	7
-findings-suite	45
-finish-suite	69
+docs-split-suite	4
+doctor-suite	57
+event-guard-suite	6
+findings-suite	50
+finish-suite	76
 forge-gitlab-cwd-suite	1
-forge-gitlab-flow-suite	45
+forge-gitlab-flow-suite	36
 forge-gitlab-suite	7
-forge-suite	42
-gitlab-mergeability-suite	22
-glossary-suite	6
-held-answer-suite	12
-idea-revise-suite	23
-idea-suite	23
-install-fix-suite	314
-intake-pause-suite	31
-merge-metrics-suite	10
-merge-queue-suite	145
-merge-suite	462
-mergeability-suite	19
+forge-suite	27
+gitlab-mergeability-suite	17
+glossary-suite	5
+held-answer-suite	11
+idea-revise-suite	21
+idea-suite	25
+install-fix-suite	300
+intake-pause-suite	29
+merge-metrics-suite	9
+merge-queue-suite	97
+merge-suite	361
+mergeability-suite	20
 nodash-suite	1
-orca-factory-suite	61
-overlap-suite	27
+orca-factory-suite	56
+overlap-suite	34
 overlap-switch-suite	3
-owner-approve-suite	16
-owner-pause-suite	8
+owner-approve-suite	13
+owner-pause-suite	6
 pin-actions-suite	1
-policy-doc-suite	18
-post-merge-check-suite	14
+policy-doc-suite	19
+post-merge-check-suite	15
 pr-checks-suite	1
 pr-labels-suite	1
-pr-merged-event-suite	14
-pr-shots-suite	19
-precheck-health-suite	196
-precheck-ideas-suite	7
-precheck-intake-suite	22
+pr-merged-event-suite	11
+pr-shots-suite	15
+precheck-health-suite	155
+precheck-ideas-suite	5
+precheck-intake-suite	19
 readme-bots-suite	1
-recover-suite	164
-release-holds-suite	90
-release-suite	11
-remediate-suite	274
-report-suite	200
-resolve-threads-suite	22
+recover-suite	145
+release-holds-suite	73
+release-suite	10
+remediate-suite	317
+report-suite	141
+resolve-threads-suite	18
 review-comment-suite	5
-review-rules-suite	9
-review-suite	112
+review-rules-suite	8
+review-suite	133
 roles-diagram-suite	1
-run-suite	56
+run-suite	57
 score-failures-suite	1
-score-pr-suite	9
+score-pr-suite	11
 score-summary-suite	1
-settings-suite	19
-setup-suite	122
+settings-suite	17
+setup-suite	145
 shard-suites-suite	1
 shim-suite	1
 skip-suite	121
-stage-suite	12
+stage-suite	8
 status-contract-suite	1
 status-remote-suite	5
-status-suite	41
-stub-suite	25
+status-suite	34
+stub-suite	20
 suite-weights-suite	2
-ticket-detail-remote-suite	12
-ticket-detail-suite	6
-two-repo-suite	29
-update-suite	77
-upgrade-suite	247
-version-suite	38
-watch-suite	6
-watchdog-suite	85
+ticket-detail-remote-suite	13
+ticket-detail-suite	5
+two-repo-suite	26
+update-suite	59
+upgrade-suite	302
+version-suite	28
+watch-suite	5
+watchdog-suite	67
 worker-report-suite	1
