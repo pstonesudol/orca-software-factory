@@ -111,9 +111,9 @@ verify_common() { # [ready]: "ready" skips only the allowBotMerge check (global 
        or ((.result.issue.labels | type) != "array")
        or any(.result.issue.labels[]; (type != "object") or ((.name | type) != "string"))
     then error("malformed issue labels")
-    else [.result.issue.labels[].name] | join(",") end
+    else (.result.issue.labels[] | .name) end
   ' 2>/dev/null) || api_error "could not parse the labels of $K from Linear"
-  if printf '%s\n' "$labels" | grep -qE '(^|,)(needs-human|security)(,|$)'; then fail "blocking label on $K"; fi
+  if printf '%s\n' "$labels" | grep -qE 'needs-human|security'; then fail "blocking label on $K"; fi
   if [ "$1" = ready ]; then jq -e '.enabled==true' "$POL" >/dev/null || fail "policy is disabled"
   else
     jq -e '.enabled==true' "$POL" >/dev/null || fail "policy is disabled"

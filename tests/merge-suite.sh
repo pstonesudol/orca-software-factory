@@ -1960,6 +1960,9 @@ ok "readable labels with no blocking label pass and reach DRY_MERGE" "[ $rc = 0 
 fresh_claim
 rc=$(GH_TRY_FAST=1 STUB_TICKET_LABELS=needs-human run)
 ok "a readable blocking label still fails as needs human (exit 2) and never merges" "[ $rc = 2 ] && grep -q 'blocking label on ENG-1' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+fresh_claim
+rc=$(GH_TRY_FAST=1 STUB_TICKET_LABELS=security-review run)
+ok "a label only containing security still fails as needs human (exit 2) and never merges" "[ $rc = 2 ] && grep -q 'blocking label on ENG-1' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
 unset STUB_APPROVED
 
 ok "merge.sh sources the shared bin/merge-verify.sh with verify_common and review_comment_ok" "grep -q 'merge-verify.sh' '$D/bin/merge.sh' && grep -q 'verify_common()' '$D/bin/merge-verify.sh' && grep -q 'review_comment_ok()' '$D/bin/merge-verify.sh'"
