@@ -1569,7 +1569,9 @@ ok "a conflict with pending required checks counts as a clash round" "[ $rc = 0 
 
 # Conflict plus review findings: findings affect classification only and never trigger a round alone.
 set_review_rounds() { # PR FINDINGS_JSON [ROUNDS_JSON]
-  jq --argjson pr "$1" --argjson f "$2" --argjson r "${3:-[{\"round\":1,\"verdict\":\"CHANGES_REQUESTED\"}]}" \
+  local r=$3
+  [ -n "$r" ] || r='[{"round":1,"verdict":"CHANGES_REQUESTED"}]'
+  jq --argjson pr "$1" --argjson f "$2" --argjson r "$r" \
     '.reviewRounds={pr:$pr,stop:false,ownerQuestionAt:null,findings:$f,rounds:$r}' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 }
 claim released 3
@@ -1577,7 +1579,7 @@ set_review_rounds 5 '[{"id":"F1","blocking":true,"status":"open"}]'
 prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
 rc=$(STUB_UNRESOLVED_THREADS=0 run)
 ok "a conflict plus an open blocking finding at attempts 3 asks the owner and starts no worker" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && [ \$(grep -c 'linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && jq -e '.ownerAskedAt != null and .attempts==3 and (.clashRounds // 0)==0' '$F' >/dev/null"
-ok "the open finding stays out of the owner question and names limits.maxRemediationAttempts" "grep -q 'limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG' && grep -q 'blocker a conflict with the base branch' '$STUB_LOG' && ! grep -q 'review finding' '$T/log/out'"
+ok "the open finding stays out of the owner question and names limits.maxRemediationAttempts" "grep -q 'blocked by a conflict with the base branch and limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG' && grep -q 'left with the owner: limits.maxRemediationAttempts (3 of 3 fix rounds used), blocker: a conflict with the base branch' '$SFT/logs/factory.jsonl' && ! grep -q 'review finding' '$STUB_LOG' '$T/log/out' '$SFT/logs/factory.jsonl'"
 claim released 0
 set_review_rounds 5 '[{"id":"F1","blocking":true,"status":"open"}]'
 prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
