@@ -487,6 +487,13 @@ env STUB_RULES_JSON='[{"type":"required_status_checks","parameters":{"strict_req
 ok "validate-policy WARNs when batching is enabled and the base branch still requires up to date branches" "[ $rc = 0 ] && grep -q '^WARN  .*batching is enabled but base branch main still requires branches to be up to date' '$T/log/batch-warn'"
 env STUB_RULES_JSON='[]' STUB_PROTECTION_FAIL=1 "$V" "$T/batch-warn" >"$T/log/batch-nwarn" 2>&1; rc=$?
 ok "validate-policy does not warn about the base rule when it is not strict" "[ $rc = 0 ] && ! grep -q 'batching is enabled but base branch' '$T/log/batch-nwarn'"
+: > "$STUB_LOG"
+"$V" "$T/batch-warn" --offline >"$T/log/batch-offline" 2>&1; rc=$?
+ok "validate-policy --offline skips the base rule probe, records no gh call and says the rule was not checked because of offline mode" "[ $rc = 0 ] && [ ! -s '$STUB_LOG' ] && ! grep -q 'batching is enabled but base branch' '$T/log/batch-offline' && grep -q 'base branch main rule was not checked because of offline mode' '$T/log/batch-offline'"
+jq '.merge.batch={enabled:true,maxSize:2} | del(.repositories["Second App"].batch)' "$T/policy.before-batch" > "$T/batch-offline-pol"
+cp "$T/batch-offline-pol" "$P"
+rc=$(doc --offline)
+ok "doctor --offline with batching enabled records no gh call and says the rule was not checked because of offline mode" "[ $rc = 0 ] && [ ! -s '$STUB_LOG' ] && grep -q 'base branch main rule was not checked because of offline mode' '$T/log/doc.out'"
 cp "$T/policy.before-batch" "$P"
 batch_line() { awk -v p="== Project: $1" '$0==p{f=1;next} f&&/^      batch: /{print;exit}' "$T/log/doc.out"; }
 strict_line() { awk -v p="== Project: $1" '$0==p{f=1;next} f&&/^      base branch /{print;exit}' "$T/log/doc.out"; }

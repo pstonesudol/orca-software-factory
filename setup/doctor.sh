@@ -120,7 +120,11 @@ LEFT=$(grep -rhoE '<(Project Name|TEAM|repo|github-owner|path-to-checkout|linear
 
 echo "== 3. Policy"
 if [ -x "$HERE/validate-policy.sh" ]; then
-  VP=$("$HERE/validate-policy.sh" "$P" 2>&1); vrc=$?
+  if [ "$OFFLINE" = 1 ]; then
+    VP=$("$HERE/validate-policy.sh" "$P" --offline 2>&1); vrc=$?
+  else
+    VP=$("$HERE/validate-policy.sh" "$P" 2>&1); vrc=$?
+  fi
   echo "$VP" | grep -E '^(FAIL|WARN)' | sed 's/^/  /'
   echo "$VP" | tail -1 | sed 's/^/  /'
   [ $vrc = 0 ] && ok "policy passes validate-policy.sh (see warnings above)" || bad "policy fails validate-policy.sh"

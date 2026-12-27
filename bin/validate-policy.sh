@@ -1,12 +1,20 @@
 #!/bin/bash
-# bin/validate-policy.sh [POLICY_JSON]
+# bin/validate-policy.sh [POLICY_JSON] [--offline]
 # Structural check of intake-policy.json (default: ~/.orca/software-factory/intake-policy.json). Read only: it writes nothing and
-# needs only bash and jq; when merge.batch is enabled it also asks gh about the base branch rule, read only. Prints one PASS,
-# WARN or FAIL line per check and a summary.
+# needs only bash and jq; when merge.batch is enabled it also asks gh about the base branch rule, read only, unless --offline is
+# given, which skips that probe and says in one WARN line per checked repository that the rule was not checked because of offline
+# mode. Prints one PASS, WARN or FAIL line per check and a summary.
 # Exit 0 = no FAIL (WARN is allowed), 1 = at least one FAIL, 2 = the file cannot be read or is not JSON.
 # WARN is used for things that are normal before you have filled the policy in (unfilled <placeholders>), FAIL for settings that would
 # make the factory misbehave (wrong types, a project with no repository entry, onlyIssues as a string, and so on).
-P="${1:-$HOME/.orca/software-factory/intake-policy.json}"
+OFFLINE=0; P=""
+for arg in "$@"; do
+  case "$arg" in
+    --offline) OFFLINE=1;;
+    *) P="$arg";;
+  esac
+done
+P="${P:-$HOME/.orca/software-factory/intake-policy.json}"
 VDIR="$(cd "$(dirname "$0")" && pwd)"
 command -v jq >/dev/null 2>&1 || { echo "validate-policy: jq not found in PATH" >&2; exit 2; }
 [ -r "$P" ] || { echo "validate-policy: cannot read $P" >&2; exit 2; }
@@ -156,7 +164,10 @@ while IFS= read -r PROJ; do
   B_REPO=$(jq -r --arg p "$PROJ" '.repositories[$p].github // empty' "$P" 2>/dev/null)
   B_BASE=$(jq -r --arg p "$PROJ" '.repositories[$p].baseBranch // "main"' "$P" 2>/dev/null)
   B_STRICT=unknown
-  if [ "$B_FORGE" = github ] && [ -n "$B_REPO" ] && command -v gh >/dev/null 2>&1; then
+  if [ "$OFFLINE" = 1 ]; then
+    echo "WARN  $PROJ: base branch $B_BASE rule was not checked because of offline mode"
+    warn=$((warn+1))
+  elif [ "$B_FORGE" = github ] && [ -n "$B_REPO" ] && command -v gh >/dev/null 2>&1; then
     B_STRICT=$(batch_warn_strict "$B_REPO" "$B_BASE")
   fi
   if [ "$B_STRICT" = strict ]; then
