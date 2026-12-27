@@ -150,7 +150,7 @@ handback_check() { # KEY FILE DRY
     return 1
   fi
   if jq '.attempts=0 | .clashRounds=0
-      | del(.clashCountedHead, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .ownerAskLimitKey, .factoryReleaseReason)
+      | del(.clashCountedHead, .lastFixRoundKind, .lastFixRoundDispatch, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .ownerAskLimitKey, .factoryReleaseReason)
     ' "$file" > "$file.tmp.$$"; then
     if mv "$file.tmp.$$" "$file"; then
       rm -rf "$(dirname "$file")/pending-updates"
@@ -192,6 +192,28 @@ rounds_used() {
   value=$(jq -r --arg f "$field" '.[$f] // 0' "$file" 2>/dev/null) || value=0
   case "$value" in ''|*[!0-9]*) value=0;; esac
   printf '%s\n' "$value"
+}
+# last_fix_round_kind FILE: the kind recorded for the last applied fix start (lastFixRoundKind),
+# reading a missing or unknown record as real. bin/run.sh clears the record on every new fix
+# start and bin/claimctl.sh and handback_check clear it where the counters reset, so a record
+# left from an earlier start never stands for a later one.
+last_fix_round_kind() {
+  local file=$1 kind
+  kind=$(jq -r 'if (.lastFixRoundKind // "") == "clash" then "clash" else "real" end' "$file" 2>/dev/null) || kind=real
+  printf '%s\n' "$kind"
+}
+# finished_fix_round_kind FILE: clash only when the claim records a clash lastFixRoundKind for
+# the fix dispatch currently recorded on it (lastFixRoundDispatch equals dispatchId and
+# dispatchStage is fix); otherwise real, so a fix started another way or an older claim without
+# the record counts as real.
+finished_fix_round_kind() {
+  local file=$1 kind
+  kind=$(last_fix_round_kind "$file")
+  if [ "$kind" = clash ] && jq -e '(.dispatchId // "") != "" and (.dispatchStage // "") == "fix" and (.lastFixRoundDispatch // "") == .dispatchId' "$file" >/dev/null 2>&1; then
+    printf 'clash\n'
+  else
+    printf 'real\n'
+  fi
 }
 # round_budget_ok FILE KIND [EXTRA_USED]: 0 when a round of KIND may start, 1 when its own limit is
 # reached. A real round is gated only by limits.maxRemediationAttempts, a clash round only by
@@ -742,7 +764,7 @@ add_stale_dispatch() { # KEY DISPATCH
     '(((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end) + [$d]) | unique) as $ids
      | .staleDispatchIds = $ids | del(.staleDispatchId)' "$F" > "$F.tmp.$$" 2>/dev/null && mv "$F.tmp.$$" "$F"
 }
-# apply_fix_start_update KEY STAGE: apply, once, the round and review bookkeeping a confirmed fix
+# apply_fix_start_update KEY STAGE [DISPATCH]: apply, once, the round and review bookkeeping a confirmed fix
 # start would have recorded (one clashRounds round for a clash start, one attempts round for a real
 # one, and the stale-review and changes-requested fields), read from the claim's fixStartPending
 # field, but only when STAGE (the stage actually being confirmed or adopted) is fix: that field is
@@ -750,16 +772,21 @@ add_stale_dispatch() { # KEY DISPATCH
 # start instead would charge a round and write review records that belong to a different, unrelated
 # fix attempt. fixStartPending.roundKind says whether the start is a clash or a real round; it adds
 # to clashRounds for a clash and to attempts for a real one, never both. A pending record without a
-# round kind (an older claim) counts as a real round, so it adds to attempts. For any other STAGE a
-# leftover field is dropped instead, never applied. bin/remediate.sh writes fixStartPending before
-# calling bin/run.sh for a fix worker, so the same bookkeeping can be applied here too when
-# recover.sh, remediate.sh, watchdog.sh or run.sh later adopts a live fix-stage worker found for a
-# startInProgress mark instead of bin/remediate.sh's own confirmed-start path; either way an adopted
-# start ends with the same claim as a normal one. A no-op (returns 0) when there is nothing pending.
-# Deletes the field once applied (or dropped), so it is never applied twice. The caller must already
-# hold the per-ticket claim lock. Never exits.
-apply_fix_start_update() { # KEY STAGE
-  local key=$1 stage=$2 f
+# round kind (an older claim) counts as a real round, so it adds to attempts. The applied start also
+# records its kind in lastFixRoundKind, with lastFixRoundDispatch set to the dispatch recorded for
+# this start (DISPATCH when given, the claim's current dispatchId otherwise), so a finished clash
+# round can use the clash limit and counter. bin/run.sh clears that record on every new fix start so
+# a kind left from an earlier start never stands for a later one, and a fix started another way or
+# an older claim without the record counts as real. For any other STAGE a leftover field is dropped
+# instead, never applied. bin/remediate.sh writes fixStartPending before calling bin/run.sh for a
+# fix worker, so the same bookkeeping can be applied here too when recover.sh, remediate.sh,
+# watchdog.sh or run.sh later adopts a live fix-stage worker found for a startInProgress mark
+# instead of bin/remediate.sh's own confirmed-start path; either way an adopted start ends with the
+# same claim as a normal one. A no-op (returns 0) when there is nothing pending. Deletes the field
+# once applied (or dropped), so it is never applied twice. The caller must already hold the
+# per-ticket claim lock. Never exits.
+apply_fix_start_update() { # KEY STAGE [DISPATCH]
+  local key=$1 stage=$2 disp=${3:-} f
   f="$(claim_dir "$key")/state.json"
   [ -f "$f" ] || return 0
   jq -e '(.fixStartPending | type) == "object"' "$f" >/dev/null 2>&1 || return 0
@@ -767,12 +794,17 @@ apply_fix_start_update() { # KEY STAGE
     jq 'del(.fixStartPending)' "$f" > "$f.tmp.$$" 2>/dev/null && mv "$f.tmp.$$" "$f"
     return 0
   fi
-  jq '
+  if [ -z "$disp" ]; then
+    disp=$(jq -r '.dispatchId // empty' "$f" 2>/dev/null) || disp=""
+  fi
+  jq --arg disp "$disp" '
     .fixStartPending as $p
     | (if (($p.roundKind // $p.kind // "real") == "clash") then "clash" else "real" end) as $kind
     | (if $kind == "clash"
        then .clashRounds = ((.clashRounds // 0) + ($p.attemptsDelta // $p.clashRoundsDelta // 1))
        else .attempts = ((.attempts // 0) + ($p.attemptsDelta // 1)) end)
+    | .lastFixRoundKind = $kind
+    | (if $disp != "" then .lastFixRoundDispatch = $disp else del(.lastFixRoundDispatch) end)
     | (if ($p.staleReviewPending // false) == true
        then .staleReviewPending = true
           | .pendingStaleReviewHead = ($p.pendingStaleReviewHead // null)

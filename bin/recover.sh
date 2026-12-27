@@ -6,8 +6,9 @@
 #   starts nothing and changes nothing; no mark, or a worker gone with no trace, clears the mark and acts as below.
 #   stage claimed..review : relaunch that stage's worker (idempotent stages), attempts+1
 #   stage ci-wait/pr-maintenance/merge-queue/merging : PR merged -> finish.sh; PR open -> rerun merge.sh in background; no PR -> reset
-#   stage fix : PR merged -> finish.sh; PR open -> hand to bin/remediate.sh (it decides the next step: restarts the
-#     fix worker, waits on CI, continues the merge queue or starts a review, or reports a blocker it cannot fix;
+#   stage fix : PR merged -> finish.sh; PR readable and open -> hand to bin/remediate.sh before any round limit
+#     is applied, whatever its mergeable state (bin/remediate.sh applies the limits; it decides the next step: restarts
+#     the fix worker, waits on CI, continues the merge queue or starts a review, or reports a blocker it cannot fix;
 #     no attempt is charged here and no merge is rerun); closed or no PR -> reset
 #   stage review, reviewRoute bot, no botReplyAt : bot review running inside stageRouting.botReplyTimeoutMinutes -> skip
 #     and use no attempt; past the timeout -> fall back to the worker route once. Decided before the attempt cap.
@@ -17,10 +18,12 @@
 #     unless a live merge or remediation still holds the pr-<N> lock (a recorded approval with a PR always
 #     defers to a held lock, matching head or not)
 #   attempts >= limits.maxRemediationAttempts : released with needs-human, naming that limit and round count, recording
-#     the owner ask fields once the comment is posted so a later remediate.sh sweep does not ask again
+#     the owner ask fields once the comment is posted so a later remediate.sh sweep does not ask again (a stage fix
+#     claim with a readable open PR is handed to bin/remediate.sh before this limit)
 #   base branch clash repair rounds >= limits.maxClashRounds : released with needs-human, naming that limit and round count,
 #     recording the owner ask fields the same way
-#   a handed-back owner ask (needs-human removed from the Linear ticket) : owner ask fields cleared, attempts and clashRounds reset to 0, resume as today
+#   a handed-back owner ask (needs-human removed from the Linear ticket) : owner ask fields cleared, attempts and clashRounds
+#     reset to 0, the last fix round record cleared, resume as today
 # Reset = comment, issue back to $RESET_STATE, claim released (intake may claim it again and reuses the worktree).
 # The chat that relaunches a stage receives its worker_done mail and continues the pipeline per PLAYBOOK.md.
 . "$(dirname "$0")/lib.sh"
@@ -179,6 +182,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
   STALE_REVIEW_IGNORED=0
   CI_CLAIM_SNAPSHOT=""
   F="$(claim_dir "$K")/state.json"; STAGE=$(jq -r .stage "$F"); D=$(jq -r '.dispatchId // empty' "$F"); A=$(jq -r '.attempts // 0' "$F")
+  LAST_FIX_KIND=$(last_fix_round_kind "$F")
   SINCE=$(progress_since "$F"); AGE=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE") ) / 60 ))
   SINCE_NOHB=$(progress_since_no_heartbeat "$F"); SINCE_NOHB=${SINCE_NOHB:-$SINCE}
   AGE_NOHB=$(( ( $(now_epoch) - $(iso_to_epoch "$SINCE_NOHB") ) / 60 ))
@@ -354,7 +358,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
   case "$SF_START_PROBE" in
     live)
       if [ $DRY = 1 ]; then echo "WOULD adopt $K at $SF_START_PROBE_STAGE: live dispatch $SF_START_PROBE_DISPATCH found for a start in progress"; unlock_claim; continue; fi
-      apply_fix_start_update "$K" "$SF_START_PROBE_STAGE"
+      apply_fix_start_update "$K" "$SF_START_PROBE_STAGE" "$SF_START_PROBE_DISPATCH"
       if "$SF/bin/claimctl.sh" set-stage "$K" "$SF_START_PROBE_STAGE" "$SF_START_PROBE_DISPATCH"; then
         log "$K" recover "adopted dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE start in progress; no second worker started"
         echo "skip $K: adopted dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE start in progress; no second worker started"
@@ -369,16 +373,27 @@ for K in $("$SF/bin/claimctl.sh" active); do
       echo "skip $K: start in progress at stage $STAGE and Orca could not be read; starting nothing"
       unlock_claim; continue;;
   esac
+  # A claim at stage fix with a readable open pull request goes to bin/remediate.sh before any round limit is
+  # applied, whatever its mergeable state: bin/remediate.sh applies the limits. The start mark probe above runs
+  # first. A merged, closed, missing or unreadable pull request keeps the path below; the dry run prints the
+  # same hand-over and changes nothing.
+  if [ "$MERGED_EXCEPTION" = 0 ] && [ "$STAGE" = "fix" ] && [ -n "$MPR" ] && [ -n "$MPRJ" ] \
+    && [ "$(printf '%s\n' "$MPRJ" | jq -r '.state // empty' 2>/dev/null)" = open ]; then
+    if [ $DRY = 1 ]; then echo "WOULD hand $K at stage fix to bin/remediate.sh (PR $MPR)"; else
+      log "$K" recover "stage fix, PR $MPR handed to bin/remediate.sh (it decides the next step)"
+      echo "skip $K: stage fix, PR $MPR is owned by bin/remediate.sh (it decides the next step: restart the fix worker, wait on CI, continue the merge queue, start a review, or report a blocker it cannot fix)"
+    fi
+    unlock_claim; continue
+  fi
   # An open pull request that conflicts with the base branch is repaired by bin/remediate.sh, which applies the
   # clash round limit and asks the owner. recover.sh must not spend a round, rerun merge.sh or release the claim
-  # for it, even when its counters are used up. A claim at stage fix with an open pull request that conflicts is
-  # skipped the same way, so bin/remediate.sh decides it instead of the attempt limit releasing it here. An
-  # unknown or unreadable mergeable state keeps the path below.
+  # for it, even when its counters are used up. A claim at stage fix with a readable open pull request was handed
+  # over above, whatever its mergeable state. An unknown or unreadable mergeable state keeps the path below.
   if [ "$MERGED_EXCEPTION" = 0 ] && [ -n "$MPR" ] && [ -n "$MPRJ" ] \
     && [ "$(printf '%s\n' "$MPRJ" | jq -r '.state // empty' 2>/dev/null)" = open ] \
     && [ "$(printf '%s\n' "$MPRJ" | jq -r '.mergeable // empty' 2>/dev/null)" = conflict ]; then
     case "$MSTAGE" in
-      ci-wait|pr-maintenance|merge-queue|merging|fix)
+      ci-wait|pr-maintenance|merge-queue|merging)
         echo "skip $K: PR $MPR conflicts with the base branch, remediate.sh handles the conflict"
         [ "$DRY" = 1 ] || log "$K" recover "PR $MPR conflicts with the base branch, remediate.sh handles the conflict"
         unlock_claim; continue;;
@@ -411,6 +426,34 @@ for K in $("$SF/bin/claimctl.sh" active); do
             if [ "$REVIEW_THREADS" -gt 0 ] || [ "$CR_UNHANDLED" = 1 ]; then
               ROUND_KIND=real
             else
+              ROUND_KIND=clash
+            fi
+          fi
+        fi;;
+    esac
+  fi
+  # A merge rerun that continues a finished clash fix (an approved review, or a merge retry) uses the
+  # same clash counter and limit while the required checks are readable and none is failing. A red or
+  # unreadable check stays a real-problem round, and so does a claim without the recorded kind.
+  if [ "$MERGED_EXCEPTION" = 0 ] && [ "$ROUND_KIND" = real ] && [ "$LAST_FIX_KIND" = clash ] \
+    && [ -n "$MPR" ] && [ -n "$MPRJ" ] && [ "$(printf '%s\n' "$MPRJ" | jq -r '.state // empty' 2>/dev/null)" = open ]; then
+    case "$MSTAGE" in
+      ci-wait|pr-maintenance|merge-queue|merging)
+        CONT_RC=0
+        review_blockers_read "$F" "$MPR" || CONT_RC=$?
+        if [ "$CONT_RC" -ne 0 ]; then
+          if [ "$CONT_RC" = 2 ]; then CONT_WHAT="the unresolved review threads"; else CONT_WHAT="the changes-requested reviews"; fi
+          echo "skip $K: could not read $CONT_WHAT of PR $MPR"
+          [ "$DRY" = 1 ] || log "$K" recover "could not read $CONT_WHAT of PR $MPR, skipping"
+          unlock_claim; continue
+        fi
+        if [ "$REVIEW_THREADS" -eq 0 ] && [ "$CR_UNHANDLED" = 0 ]; then
+          CUR_HEAD=$(printf '%s\n' "$MPRJ" | jq -r '.headSha // empty' 2>/dev/null) || CUR_HEAD=""
+          if ! review_rounds_real "$F" "$MPR" "$CUR_HEAD"; then
+            CONT_RAW=$(retry cr_checks "$REPO_GH" "$MPR" 2>/dev/null); CONT_CHK_RC=$?
+            if [ "$CONT_CHK_RC" -eq 0 ] && printf '%s' "$CONT_RAW" | jq -e 'type=="array"' >/dev/null 2>&1 \
+              && CONT_LINES=$(printf '%s' "$CONT_RAW" | checks_by_name 2>/dev/null) \
+              && ! printf '%s\n' "$CONT_LINES" | grep -q $'^fail\t'; then
               ROUND_KIND=clash
             fi
           fi

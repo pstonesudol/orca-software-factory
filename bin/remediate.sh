@@ -11,15 +11,23 @@
 # (its dispatch settled successfully, and either every then-open finding carries a fresh answer or the dispatch
 # completed after the posted review) or never had anything of this head to address, with nobody moving it on, so
 # it continues the merge queue (an approval recorded for the current head) or starts a review worker (no such
-# approval), the same way bin/recover.sh does for those cases, under the same real-problem round cap as the fix
-# path itself (a review start that fails clearly still charges one attempt).
+# approval), the same way bin/recover.sh does for those cases, using the limit and counter of the round that just
+# finished: a clash round moves on within limits.maxClashRounds and clashRounds, a real-problem round within
+# limits.maxRemediationAttempts and attempts (a review start or bot review request that fails clearly still charges
+# the counter of that round, and the owner question names the matching limit).
 # Failing checks stay ignored at every other stage, as today. The start counts one round against
 # limits.maxRemediationAttempts for a real problem, or against limits.maxClashRounds when the base branch conflict
 # is the only blocker and the round is clash-only: not when the claim's review record has an open blocking finding
 # for this pull request while its latest recorded round is not APPROVED, or is malformed, and not when the required
-# checks fail without proof of a base-only update. A conflict together with failing required checks at stage fix is a
-# real-problem round unless base_clash_proof proves a base-only update, and a conflict together with unaddressed
-# factory review findings is a real-problem round. Blocker detection is
+# checks fail without proof of a base-only update. At stage fix without a conflict, failing required checks as the
+# only blocker are likewise a clash round only when base_clash_proof proves the base-only update caused them and
+# the review record allows a clash round; otherwise they are a real-problem round, also when a read fails, and any
+# other blocker next to them makes the round real. A conflict together with failing required checks at stage fix is
+# a real-problem round unless base_clash_proof proves a base-only update, and a conflict together with unaddressed
+# factory review findings is a real-problem round. The confirmed or adopted fix start records its round kind on the
+# claim in lastFixRoundKind and its dispatch in lastFixRoundDispatch, and bin/run.sh clears that record on every new
+# fix start so an older kind never stands for a later start and a hand-started fix or older claim counts as real.
+# Blocker detection is
 # read-only (clear-approval.sh --dry); the real review/approval clear runs only after the round cap and pr-<N> lock are
 # settled, and a clear persists staleReviewPending so a later sweep (for example after approvals.sh already ran the
 # clear) still sees the stale blocker; it is cleared only once the PR head moves past the head and PR recorded at
@@ -132,6 +140,11 @@ write_pending_update() { # KEY JSON: journal a post-start claim update without h
   if ! printf '%s\n' "$json" > "$tmp"; then rm -f "$tmp"; return 1; fi
   target="$dir/update-$(basename "$tmp").json"
   if ! mv "$tmp" "$target"; then rm -f "$tmp"; return 1; fi
+}
+increment_round_counter() { # FILE KIND: add one round of KIND to the claim's matching counter
+  local f=$1 kind=$2 field
+  field=$(round_counter_field "$kind")
+  jq --arg f "$field" '.[$f]=((.[$f]//0)+1)' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
 }
 set_label_removal_record() { # KEY FIELD VALUE [PR_OR_NULL] [PRS_JSON_OR_NULL]: record a pending factory label removal, journaling if the claim lock is busy
   local k=$1 field=$2 value=$3 pr=${4-} prs=${5-} locked=0 update rc=0
@@ -616,7 +629,7 @@ while [ "$i" -lt "$COUNT" ]; do
         echo "WOULD adopt $K PR $PR at $ADOPT_STAGE: live dispatch $SF_START_PROBE_DISPATCH found for a start in progress"
         unlock_claim; continue
       fi
-      apply_fix_start_update "$K" "$ADOPT_STAGE"
+      apply_fix_start_update "$K" "$ADOPT_STAGE" "$SF_START_PROBE_DISPATCH"
       if "$SF/bin/claimctl.sh" set-stage "$K" "$ADOPT_STAGE" "$SF_START_PROBE_DISPATCH"; then
         log "$K" remediate "adopted dispatch $SF_START_PROBE_DISPATCH for stage $ADOPT_STAGE start in progress at PR $PR; no second worker started"
         echo "skip $K PR $PR: adopted dispatch $SF_START_PROBE_DISPATCH for stage $ADOPT_STAGE start in progress; no second worker started"
@@ -927,10 +940,18 @@ while [ "$i" -lt "$COUNT" ]; do
       log "$K" remediate "stage fix: waiting on CI for PR $PR ($CHECKS_RUNNING_COUNT checks running), no fixable blocker"
       unlock_claim; continue
     fi
-    # A finished fix that nobody can move on to review or merge needs the same attempt cap as the
-    # fix path itself, or a claim stuck here (a review start that keeps failing, say) retries forever
-    # instead of ever reaching the owner.
-    if ! round_budget_ok "$F" real "$PENDING_ATTEMPTS"; then
+    # A finished fix that nobody can move on to review or merge uses the limit and counter of the
+    # round that just finished: a clash round moves on within limits.maxClashRounds and clashRounds,
+    # a real-problem round, a hand-started fix or an older claim without the record, within
+    # limits.maxRemediationAttempts and attempts. A claim stuck here (a review start that keeps
+    # failing, say) still reaches the owner instead of retrying forever.
+    FINISHED_ROUND_KIND=$(finished_fix_round_kind "$F")
+    if [ "$FINISHED_ROUND_KIND" = clash ]; then
+      FINISHED_EXTRA=$PENDING_CLASH
+    else
+      FINISHED_EXTRA=$PENDING_ATTEMPTS
+    fi
+    if ! round_budget_ok "$F" "$FINISHED_ROUND_KIND" "$FINISHED_EXTRA"; then
       ask_owner "$K" "$PR" "a finished fix that could not be moved on to review or merge" "$ROUND_LIMIT_KEY" "$ROUND_USED" "$ROUND_MAX"
       unlock_claim; continue
     fi
@@ -954,7 +975,7 @@ while [ "$i" -lt "$COUNT" ]; do
         echo "WOULD continue the merge queue for $K: PR $PR has no fixable blocker and is approved for the current head"
         unlock_claim; continue
       fi
-      jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+      increment_round_counter "$F" "$FINISHED_ROUND_KIND"
       unlock_claim
       nohup "$SF/bin/merge.sh" "$K" "$PR" "$PT (#$PR)" > "$SF/logs/merge-$K.log" 2>&1 &
       log "$K" remediate "stage fix finished with no blocker and the review approved for the current head; continuing the merge queue for PR $PR (log logs/merge-$K.log)"
@@ -1001,7 +1022,7 @@ while [ "$i" -lt "$COUNT" ]; do
           # directly so it cannot retry forever.
           lock_claim "$K" || true
           if [ "$CLAIM_LOCKED" = 1 ]; then
-            jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+            increment_round_counter "$F" "$FINISHED_ROUND_KIND"
             "$SF/bin/claimctl.sh" unlock "$K"
           fi
           echo "failed to request a bot review for $K PR $PR after a finished fix"
@@ -1052,7 +1073,7 @@ while [ "$i" -lt "$COUNT" ]; do
       # carries nothing pending to drop, so charge the attempt directly so it cannot retry forever.
       lock_claim "$K" || true
       if [ "$CLAIM_LOCKED" = 1 ]; then
-        jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+        increment_round_counter "$F" "$FINISHED_ROUND_KIND"
         "$SF/bin/claimctl.sh" unlock "$K"
       fi
       echo "failed to start a review worker for $K PR $PR after a finished fix"
@@ -1064,10 +1085,13 @@ while [ "$i" -lt "$COUNT" ]; do
     continue
   fi
   BLOCKER_DESC=$(IFS='; '; echo "${BLOCKERS[*]}")
-  # A round is a base branch clash round only when the base branch conflict is the sole blocker, the claim's review
-  # record is readable with no open blocking finding for this pull request still outstanding (a latest APPROVED
-  # round supersedes earlier open findings), and the required checks are not failing (or a failed or unreadable read
-  # is proven to come from a base-only update). Pending checks are not a failure.
+  # A round is a base branch clash round only when the base branch conflict (or, at stage fix without a
+  # conflict, failing required checks alone) is the sole blocker, the claim's review record is readable with
+  # no open blocking finding for this pull request still outstanding (a latest APPROVED round supersedes
+  # earlier open findings), and the required checks are not failing (or a failed or unreadable read is proven
+  # to come from a base-only update). Pending checks are not a failure. Failing required checks alone are a
+  # clash round only when base_clash_proof proves the base-only update caused them and the review record
+  # allows it; otherwise they are a real-problem round, also when a read fails.
   ROUND_KIND=real
   if [ "$HAS_CLASH" = 1 ] && [ "$HAS_NON_CLASH" = 0 ]; then
     REVIEW_HEAD=${ROW_HEAD:-$PR_HEAD}
@@ -1085,6 +1109,11 @@ while [ "$i" -lt "$COUNT" ]; do
       if [ "$CHK_FAIL" = 1 ]; then
         if base_clash_proof "$K" "$PR"; then ROUND_KIND=clash; else ROUND_KIND=real; fi
       fi
+    fi
+  elif [ "$HAS_CLASH" = 0 ] && [ "$HAS_NON_CLASH" = 0 ] && [ -n "$CHECKS_FAILED_NAMES" ]; then
+    REVIEW_HEAD=${ROW_HEAD:-$PR_HEAD}
+    if ! review_rounds_real "$F" "$PR" "$REVIEW_HEAD" && base_clash_proof "$K" "$PR"; then
+      ROUND_KIND=clash
     fi
   fi
   if [ "$ROUND_KIND" = clash ]; then
@@ -1327,6 +1356,8 @@ while [ "$i" -lt "$COUNT" ]; do
   # the worker (or another script) just wrote to the same state.json. apply_fix_start_update reads and
   # applies the fixStartPending field recorded on the claim before run.sh was called, the same helper
   # used when a later sweep adopts this same start instead, so either way it ends with the same claim.
+  # It also records the round kind of this start in lastFixRoundKind with lastFixRoundDispatch, the
+  # record a finished clash round reads to use the clash limit and counter.
   lock_claim "$K" || true
   ATTEMPT_RC=1
   if [ "$CLAIM_LOCKED" = 1 ]; then
@@ -1338,9 +1369,16 @@ while [ "$i" -lt "$COUNT" ]; do
     # lock after run.sh returns (or the locked write fails). Never rewrite state.json without the lock: journal the
     # same fixStartPending effect in a separate place, reconciled under the lock before the next start, and
     # neutralize the field itself so a later reconcile cannot apply it a second time. The journal delta field
-    # carries the same round kind (clashRoundsDelta for a clash, attemptsDelta for a real round).
-    UPDATE_JSON=$(printf '%s' "$FIX_START_PENDING_JSON" | jq -c --arg df "$(round_delta_field "$ROUND_KIND")" '
-      {($df): (.attemptsDelta // 1), roundKind: (.roundKind // "real"), set: (del(.attemptsDelta, .clashRoundsDelta, .priorDispatchId, .roundKind) + {fixStartPending:null, factoryReleaseReason:null})}
+    # carries the same round kind (clashRoundsDelta for a clash, attemptsDelta for a real round), and its set
+    # writes the same lastFixRoundKind and lastFixRoundDispatch record as apply_fix_start_update.
+    START_DISPATCH=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || START_DISPATCH=""
+    UPDATE_JSON=$(printf '%s' "$FIX_START_PENDING_JSON" | jq -c --arg df "$(round_delta_field "$ROUND_KIND")" --arg disp "$START_DISPATCH" '
+      . as $p
+      | {($df): ($p.attemptsDelta // 1), roundKind: ($p.roundKind // "real"),
+         set: (del(.attemptsDelta, .clashRoundsDelta, .priorDispatchId, .roundKind)
+               + {fixStartPending:null, factoryReleaseReason:null,
+                  lastFixRoundKind: ($p.roundKind // "real"),
+                  lastFixRoundDispatch: (if $disp != "" then $disp else null end)})}
     ')
     if write_pending_update "$K" "$UPDATE_JSON"; then ATTEMPT_RC=0; fi
   fi
