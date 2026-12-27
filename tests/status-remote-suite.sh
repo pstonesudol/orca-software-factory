@@ -132,7 +132,7 @@ check_shape() { # LABEL FILE
   local L=$1 F=$2
   okj "$L: valid JSON object with the exact twelve top-level keys" 'type == "object" and keys == ["claims","factory","features","generatedAt","limits","mergeLine","ownerQueue","recent","repositories","schemaVersion","sources","sweeps"]' "$F"
   okj "$L: schemaVersion is 1" '.schemaVersion == 1' "$F"
-  okj "$L: features contains ticket-detail, merge-line and ticket-detail-remote" '.features | type == "array" and all(.[]; type == "string") and (index("ticket-detail") != null) and (index("merge-line") != null) and (index("ticket-detail-remote") != null)' "$F"
+  okj "$L: features contains ticket-detail, merge-line, ticket-detail-remote and owner-approve" '.features | type == "array" and all(.[]; type == "string") and (index("ticket-detail") != null) and (index("merge-line") != null) and (index("ticket-detail-remote") != null) and (index("owner-approve") != null)' "$F"
   okj "$L: mergeLine is null or rows match documented keys" '(.mergeLine == null) or (.mergeLine | type == "array" and all(.[]; type == "object" and keys == ["issue","place","pr","repository","status","waitingSince"]))' "$F"
   okj "$L: factory keys match documented set" '(.factory | type == "object" and keys == ["enabled","intakePause","templateCommit"])' "$F"
   okj "$L: limits keys match documented set" '(.limits | type == "object" and keys == ["ciWaitMaxMinutes","held","maxAttempts","maxHeld","slots","slotsUsed","stageTimeoutMinutes"])' "$F"
@@ -181,7 +181,7 @@ run_remote "$FX"
 ok "--json --remote exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
 check_shape "remote" "$T/log/out"
 remote_features=$(jq -c '.features' "$T/log/out")
-ok "remote mode features contains ticket-detail, merge-line and ticket-detail-remote" "[ '$remote_features' = '[\"ticket-detail\",\"merge-line\",\"ticket-detail-remote\"]' ]"
+ok "remote mode features contains ticket-detail, merge-line, ticket-detail-remote and owner-approve" "[ '$remote_features' = '[\"ticket-detail\",\"merge-line\",\"ticket-detail-remote\",\"owner-approve\"]' ]"
 okj "features sits after generatedAt" '[keys_unsorted[]] | index("features") == (index("generatedAt") + 1)' "$T/log/out"
 okj "linear and forge sources are ok with readAt equal to generatedAt" '.generatedAt as $g | (.sources | map(select(.name == "linear")) | .[0]) as $l | (.sources | map(select(.name == "forge")) | .[0]) as $f | ($l.state == "ok" and $l.readAt == $g and $l.message == null) and ($f.state == "ok" and $f.readAt == $g and $f.message == null)' "$T/log/out"
 okj "titles and issue URLs fill from the Linear reads" '.claims | (map(select(.issue == "ENG-1"))[0] | .title == "First remote ticket" and .issueUrl == "https://linear.app/acme/issue/ENG-1") and (map(select(.issue == "ENG-4"))[0] | .title == "Fourth remote ticket" and .issueUrl == "https://linear.app/acme/issue/ENG-4")' "$T/log/out"
