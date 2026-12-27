@@ -359,8 +359,10 @@ cat > "$SF/bin/merge.sh" <<'EOS'
 lock=free
 [ -d "$HOME/.orca/software-factory/state/locks/merge-queue-test-app" ] && lock=held
 [ -d "$HOME/.orca/software-factory/state/locks/merge-queue" ] && lock=held
-echo "single $1 $2 $3 lock=$lock" >> "$STUB_LOG.single"
+# Mark the single start before logging its line so wait_for_lines cannot observe the line before the marker exists;
+# a previous test's background launch then cannot leave a late marker in the next test's reset fixture.
 : > "$STUB_CTRL/single-started-$1"
+echo "single $1 $2 $3 lock=$lock" >> "$STUB_LOG.single"
 exit 0
 EOS
 chmod +x "$SF/bin/finish.sh" "$SF/bin/merge.sh"
