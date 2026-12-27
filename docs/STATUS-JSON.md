@@ -6,7 +6,7 @@ This document defines the output of `bin/status.sh --json`, the read-only status
 
 `bin/status.sh --json` implements version 1 of this contract. The example files under `docs/status-examples/` are invented outputs of that contract.
 
-The command is read only. It reads factory files under `~/.orca/software-factory` (policy, claims and logs), local Orca workspace, worker and automation listings, and on `--json --remote` also Linear titles and labels and forge check results. It writes nothing, starts no worker, stops no worker, changes no label, and merges nothing. Without `--remote` it makes no network call and runs no git command; to check an approved review it may read the local branch ref file `refs/heads/factory/<KEY>` directly from the repository checkout named by policy or a matching local Orca workspace when that file is readable.
+The command is read only. It reads factory files under `~/.orca/software-factory` (policy, claims and logs), local Orca workspace, worker and automation listings, the Factory Lead's `needs-you` cards and their per-card `orca bot item show` asked times, and on `--json --remote` also Linear titles and labels and forge check results. It writes nothing, starts no worker, stops no worker, changes no label, and merges nothing. Without `--remote` it makes no network call and runs no git command; to check an approved review it may read the local branch ref file `refs/heads/factory/<KEY>` directly from the repository checkout named by policy or a matching local Orca workspace when that file is readable.
 
 A consumer that cannot run the command must report that the status command is missing. It must not read `~/.orca/software-factory` internals directly or infer status from internal files.
 
@@ -25,11 +25,11 @@ The `Mode` column in the field reference uses `both` for fields filled in `--jso
 
 ## Current implementation
 
-The current implementation fills the `factory-files` source from the policy, claim state and `logs/factory.jsonl` tail under `~/.orca/software-factory`, and reads local Orca in `--json` with read-only calls to fill `claims[].worker.live`, `claims[].workspace.name` and the five `sweeps[]` rows. The per-claim worker lookup calls `orca orchestration worker-show --dispatch <id> --json --full` so it can read the dispatch finish time, and accepts both the full and concise response shapes. The `orca` source reports `ok` or `failed` with `readAt` equal to `generatedAt`; a failed or timed-out Orca read marks it `failed` with message `orca not reachable` and keeps the partial data that was read, while the command still exits 0. `claims[].workspace.name` comes from the workspace directory lookup under `~/orca/workspaces/<repo>/` matched on the lowercased issue key, so it still fills when Orca is closed.
+The current implementation fills the `factory-files` source from the policy, claim state and `logs/factory.jsonl` tail under `~/.orca/software-factory`, and reads local Orca in `--json` with read-only calls to fill `claims[].worker.live`, `claims[].workspace.name` and the five `sweeps[]` rows. The per-claim worker lookup calls `orca orchestration worker-show --dispatch <id> --json --full` so it can read the dispatch finish time, and accepts both the full and concise response shapes. The `orca` source reports `ok` or `failed` with `readAt` equal to `generatedAt`; a failed or timed-out Orca read marks it `failed` with message `orca not reachable` and keeps the partial data that was read, while the command still exits 0. Independently of the `orca` source, the command reads the Factory Lead's `needs-you` cards with `orca bot item list --bot "Factory Lead" --status needs-you --limit 50 --json`, follows up to `FACTORY_STATUS_MAX_QUESTION_PAGES` (default 5) pages and reads at most `FACTORY_STATUS_MAX_QUESTION_LOOKUPS` (default 25) per-card `orca bot item show <uid> --json` asked-time lookups inside the `FACTORY_STATUS_QUESTIONS_TIMEOUT` (default 6 seconds) budget, with the later card rounds overlapping the `orca automations runs` round and, in `--remote` mode, the Linear and forge round, the card worker being awaited only just before the final `jq`; these fill `questions` and the `orca-questions` source row only and never change the `orca` row, `claims`, `sweeps` or the exit code. `claims[].workspace.name` comes from the workspace directory lookup under `~/orca/workspaces/<repo>/` matched on the lowercased issue key, so it still fills when Orca is closed.
 
 With `--remote`, Linear titles and URLs fill `claims[].title`, `claims[].issueUrl`, `ownerQueue[].title` and `ownerQueue[].url`, open `needs-human` Linear tickets add `ownerQueue` rows (including tickets with no claim), and GitHub pull request state and check summaries fill `claims[].pr.state` and `claims[].pr.checks` through the read-only forge layer. For a claim at stage `review` with `reviewApproved` true, `--remote` also reads the current pull request head sha through the read-only forge layer so rule 9b can compare it with `reviewPostedHead`. Linear and the forge are read independently: either one can fail or time out while the other keeps its data, only its own `sources[]` row becomes `failed` with `linear read failed` or `github checks read failed`, and the command still exits 0. A GitLab repository claim keeps `pr.state` and `pr.checks` null even with `--remote`, because GitLab pipeline state is not read yet. The pull request head push time is not read yet either, so the `--json` timing fallback still applies in `--remote`. Per-claim lookup caps (`FACTORY_STATUS_MAX_LINEAR_LOOKUPS`, default 40, and `FACTORY_STATUS_MAX_FORGE_LOOKUPS`, default 20) leave further claims with null Linear and pull request fields. Without `--remote`, the `linear` and `forge` sources stay `not-requested`, `claims[].title`, `claims[].issueUrl`, `ownerQueue[].title` and `ownerQueue[].url` are `null`, and `claims[].pr.state` and `claims[].pr.checks` are `null`.
 
-With Linear available on `--remote`, rules 2, 3 and 4 decide released claims: a closed ticket is `done`, an open ticket with `needs-human` is `needs-you-gave-up`, and an open ticket without `needs-human` is `requeued`. Without `--remote`, or when Linear fails, a released claim keeps `status`, `statusReason`, `needsOwner` and `ownerAction` null. With worker liveness available, rule 10's worker stage clause (a worker stage with no live worker is `stuck`), rule 11 for a live worker stage past 70 percent of its limit (`at-risk`) and rule 12 (`working` with reason `worker live`) are decidable. A worker stage whose liveness could not be read keeps a null `status` rather than guessing. A worker stage waiting on pending checks within the CI limit is decidable from local files: rule 10's CI exemption applies, so it reports `at-risk` past 70 percent of the CI limit and `working` otherwise. `ownerQueue` carries `needs-human` rows from Linear plus the locally decidable `approve-merge` and `decision` rows.
+With Linear available on `--remote`, rules 2, 3 and 4 decide released claims: a closed ticket is `done`, an open ticket with `needs-human` is `needs-you-gave-up`, and an open ticket without `needs-human` is `requeued`. Without `--remote`, or when Linear fails, a released claim keeps `status`, `statusReason`, `needsOwner` and `ownerAction` null. With worker liveness available, rule 10's worker stage clause (a worker stage with no live worker is `stuck`), rule 11 for a live worker stage past 70 percent of its limit (`at-risk`) and rule 12 (`working` with reason `worker live`) are decidable. A worker stage whose liveness could not be read keeps a null `status` rather than guessing. A worker stage waiting on pending checks within the CI limit is decidable from local files: rule 10's CI exemption applies, so it reports `at-risk` past 70 percent of the CI limit and `working` otherwise. `ownerQueue` carries `needs-human` rows from Linear plus the locally decidable `approve-merge` and `decision` rows. Open Orca cards are listed in `questions` instead and never change `ownerQueue`, `needsOwner`, `ownerAction` or `claims`.
 
 ## Versioning
 
@@ -54,7 +54,7 @@ An unknown value is `null`, never a guess and never an empty string.
 
 - A scalar the command could not determine is `null`.
 - A list that could not be read is `null`.
-- `[]` means the list was read successfully and is empty, except that `ownerQueue` can be `[]` or partial when Linear or Orca is unavailable; see `ownerQueue` rules.
+- `[]` means the list was read successfully and is empty, except that `ownerQueue` can be `[]` or partial when Linear is unavailable; see `ownerQueue` rules.
 - A failed source is never rendered as "nothing to do". `claims` is `null` only when the claims source could not be read; `claims: []` means the claims were read and there are none. In `--remote` mode a `linear` or `forge` failure can accompany a valid empty `claims` list, so consumers must inspect `sources[]` before showing an empty state and report the failed source alongside any partial data.
 - A claim `status` is `null` when a rule needed to compute it depends on a source that is `failed` or `not-requested` and the available data cannot decide the rule. In particular, a released claim needs Linear to decide between `needs-you-gave-up`, `done` and `requeued`, so its `status` is `null` when Linear is not available. A source that is `failed` or `not-requested` never falls through to a later rule that would guess.
 - When `bin/status.sh` is missing, the consumer says the command is missing and does not read internal files instead.
@@ -69,12 +69,14 @@ Each row names the field, its JSON type, its meaning, the mode that fills it, an
 | -- | -- | -- | -- | -- |
 | `schemaVersion` | integer | Contract version, currently `1` | both | Never null |
 | `generatedAt` | string time | When the command generated the output | both | Never null |
-| `features` | array of strings | Feature flags supported by the installed factory, currently `ticket-detail`, `merge-line`, `ticket-detail-remote` and `owner-approve`; `merge-line` is present when `mergeLine` is present; `owner-approve` is present when `bin/owner-approve.sh` exists and is described in [OWNER-APPROVE-JSON.md](OWNER-APPROVE-JSON.md); a missing field means an older factory, so treat it as empty | both | Never null |
+| `features` | array of strings | Feature flags supported by the installed factory, currently `ticket-detail`, `merge-line`, `ticket-detail-remote`, `owner-approve` and `questions`, plus `actions`; `merge-line` is present when `mergeLine` is present; `owner-approve` is present when `bin/owner-approve.sh` exists and is described in [OWNER-APPROVE-JSON.md](OWNER-APPROVE-JSON.md); `actions` is present when the report carries the `actions` object; `questions` is present when the report carries the `questions` list; a missing field means an older factory, so treat it as empty | both | Never null |
+| `actions` | object | Dashboard action availability block | both | Never null; individual fields are never null |
 | `factory` | object | Factory settings block | both | Never null; individual fields may be null |
 | `limits` | object | Policy limits block | both | Never null; individual fields may be null |
 | `repositories` | array of objects or null | Configured repositories | both | Policy could not be read |
 | `claims` | array of objects or null | One entry per claim `state.json` under `state/claims`: every active claim, plus at most the 50 most recently updated `done` and `released` claims, newest first by `lastProgressAt` | both | Claims could not be read |
-| `ownerQueue` | array of objects or null | Tickets waiting on the owner, one row per ticket; can be empty or partial when Linear or Orca is unavailable (see `ownerQueue` rules) | both | Claims could not be read |
+| `ownerQueue` | array of objects or null | Tickets waiting on the owner, one row per ticket; can be empty or partial when Linear is unavailable (see `ownerQueue` rules) | both | Policy or claims could not be read |
+| `questions` | array of objects or null | The Factory Lead's open `needs-you` cards, oldest first (see `questions[]` and `questions rules`) | both | The open questions could not be read |
 | `mergeLine` | array of objects or null | Live merge lines per repository: each repository's merging pull request first, then its live waiting pull requests in queue order, grouped by repository slug (see `mergeLine[]`) | both | Merge line could not be read, for example a malformed entry, an unreadable queue or lock directory, an unparsable lock owner or a missing queue library |
 | `sweeps` | array of objects or null | The five factory automations and their last run | both | Orca could not be read |
 | `recent` | array of objects or null | Newest entries from the tail of `logs/factory.jsonl`, at most 20, newest first | both | Logs could not be read |
@@ -105,6 +107,23 @@ Origin: `state/intake-pause.json`, written by `bin/intake-pause.sh` and the owne
 | `reason` | string or null | Pause reason from `reason`, control characters replaced by a space, any `/Users/` or local home directory path removed, and capped at 200 characters | both | Missing, non-string or empty after cleaning |
 | `setAt` | string time or null | When the pause was set, from `setAt` | both | Missing or malformed |
 | `expiresAt` | string time | When the pause ends, from `expiresAt`, strictly after `generatedAt` | both | Never null when `intakePause` is an object |
+
+### `actions`
+
+Origin: `intake-policy.json` `dashboard.actions.approve` plus the presence of `bin/owner-approve.sh` beside `bin/status.sh`.
+
+| Field | Type | Meaning | Mode | Null meaning |
+| -- | -- | -- | -- | -- |
+| `approve` | boolean | Whether the dashboard may offer the Approve button, which still goes through `bin/owner-approve.sh` as described in [OWNER-APPROVE-JSON.md](OWNER-APPROVE-JSON.md) | both | Never null |
+
+`approve` is `true` only when the policy value `dashboard.actions.approve` is the JSON boolean `true` and `bin/owner-approve.sh` exists beside `bin/status.sh`.
+Any other value, including the string `"true"` or the number `1`, a missing key, a missing or malformed `dashboard` or `actions` object, a missing `bin/owner-approve.sh`, or an unreadable policy gives `false`.
+`approve` is never null.
+
+`actions` is additive under version 1.
+A consumer treats a missing `actions` object as all false.
+With a readable policy that has a `repositories` map and with `bin/owner-approve.sh` present, `bin/status.sh` applies the same switch rule as `bin/owner-approve.sh`, so a `false` here predicts its `switch-off` refusal.
+Otherwise the answer can differ: an unreadable policy makes `bin/owner-approve.sh` answer `policy-unreadable`, a missing `bin/owner-approve.sh` leaves nothing to answer, and a valid policy object without a `repositories` map is reported here as `approve: false` even when the switch is true, while `bin/owner-approve.sh` reads only the switch and does not require the map.
 
 ### `limits`
 
@@ -269,7 +288,7 @@ The line reflects live merge processes and does not have to agree with `claims[]
 
 ### `ownerQueue[]`
 
-Origin: claims in `awaiting-approval`, local Orca items awaiting an owner reply, and the Linear `needs-human` label on an open ticket.
+Origin: claims in `awaiting-approval`, claims parked on an owner hold, and the Linear `needs-human` label on an open ticket.
 
 | Field | Type | Meaning | Mode | Null meaning |
 | -- | -- | -- | -- | -- |
@@ -277,7 +296,21 @@ Origin: claims in `awaiting-approval`, local Orca items awaiting an owner reply,
 | `issue` | string | Ticket key, unique across the queue | both | Never null |
 | `title` | string or null | Linear issue title | --remote | Not fetched, Linear failed or ticket not found |
 | `since` | string time or null | When the item entered the queue | both | Entry time unknown |
-| `url` | string or null | Link to the ticket or Orca item | both | Linear failed or not requested and no item link |
+| `url` | string or null | Link to the Linear ticket | both | Linear failed or not requested, or the ticket has no URL |
+
+### `questions[]`
+
+Origin: the Factory Lead's `needs-you` cards from `orca bot item list --bot "Factory Lead" --status needs-you --limit 50 --json` and the per-card asked time from `orca bot item show <uid> --json`.
+
+| Field | Type | Meaning | Mode | Null meaning |
+| -- | -- | -- | -- | -- |
+| `botId` | string | Bot id from the card list `result.botId` | both | Never null when a row is present |
+| `number` | integer | Card number `item.number`, a positive integer | both | Never null when a row is present; a card without one is left out |
+| `title` | string | Card title `item.title`, control characters collapsed, paths removed and capped at 200 characters; an empty string when missing, non-string or empty after cleaning | both | Never null |
+| `text` | string or null | First question `question.decisions[0].question` when it is a non-empty string, otherwise `question.gist`, cleaned the same way and capped at 500 characters | both | The card has no usable question text |
+| `askCount` | integer | Length of `question.decisions` when it is a non-empty array, otherwise `1`; never below `1` | both | Never null |
+| `issue` | string or null | Ticket key matched from the card's own links in the order Linear issue, pull request of the claim, current worker of the claim (see `questions rules`) | both | No link matched or links conflict at the matching level |
+| `since` | string time or null | Time of the event whose id equals `question.eventId`, from `orca bot item show <uid> --json`, converted to UTC | both | Asked time could not be read, the card has no `question.eventId`, or the lookup cap was reached |
 
 ### `sweeps[]`
 
@@ -309,7 +342,7 @@ Origin: each read the command performs.
 
 | Field | Type | Meaning | Mode | Null meaning |
 | -- | -- | -- | -- | -- |
-| `name` | string | `factory-files`, `orca`, `linear` or `forge` | both | Never null |
+| `name` | string | `factory-files`, `orca`, `orca-questions`, `linear` or `forge` | both | Never null |
 | `state` | string | `ok`, `failed` or `not-requested` | both | Never null |
 | `readAt` | string time or null | When the source was read or attempted | both | State is `not-requested` or the read never started |
 | `message` | string or null | Short fixed phrase from the closed list in `sources[] rules` | both | State is `ok` |
@@ -346,7 +379,7 @@ The status rules below are the contract, built from the factory code and settled
 | 3 | Done | `done` | Released, Linear is `ok`, and the ticket is closed | A closed ticket is finished and inactive regardless of its labels |
 | 4 | Requeued | `requeued` | Released, Linear is `ok`, ticket still open, and it does not carry `needs-human` | A released claim is not finished while its ticket is still open; for example `bin/recover.sh` resets a claim with no pull request and returns the issue to Todo with no label so intake can claim it again |
 | 5 | Needs you: approve merge | `needs-you-approve-merge` | Stage is `awaiting-approval` | `bin/merge.sh` stops at `awaiting-approval` until the owner approves with the effective label or command, or merges the pull request by hand when bot merging is off (`mergeMode` `never`, where `bin/approvals.sh` ignores the label and command) |
-| 6 | Needs you: decision | `needs-you-decision` | On hold with no overlap, blocker or recorded wait: `overlapPr`, `overlapIssue` and `blockerIssue` all null, and `waitingForPr` and `waitingForIssue` also null | `onHold: true` with none of those five reason fields (`hold_kind` `owner` in `bin/lib.sh`); an Orca item asks the owner a question |
+| 6 | Needs you: decision | `needs-you-decision` | On hold with no overlap, blocker or recorded wait: `overlapPr`, `overlapIssue` and `blockerIssue` all null, and `waitingForPr` and `waitingForIssue` also null | `onHold: true` with none of those five reason fields (`hold_kind` `owner` in `bin/lib.sh`) |
 | 7 | Waiting: other work | `waiting-other-work` | On hold with an overlap or blocker recorded | `onHold: true` with `overlapPr` or `overlapIssue` non-null from `bin/overlap.sh`, or `blockerIssue` non-null for a ticket dependency hold (`hold_kind` `overlap-pr`, `overlap-issue` or `blocker` in `bin/lib.sh`) |
 | 7b | Waiting: other work | `waiting-other-work` | On hold with a recorded wait for another pull request or ticket: no overlap or blocker field is set, and `waitingForPr` or `waitingForIssue` is non-null | `onHold: true` with `waitingForPr` or `waitingForIssue` set by hand (`hold_kind` `waiting-pr` or `waiting-issue` in `bin/lib.sh`); `blockedBy` names what the hold waits for only while `onHold` is true, and `bin/release-holds.sh`, `bin/watchdog.sh` and `bin/recover.sh` never lift, time out or relaunch it, so the owner or Factory Lead resumes it by hand and the resume deletes `waitingForPr` and `waitingForIssue` |
 | 8 | Waiting: reviews | `waiting-reviews` | Review wait still running, or bot review requested with no reply yet and still inside the bot reply timeout | `reviewWaitUntil` is in the future, or stage `review` has `reviewRoute` `bot` with no `botReplyAt` and `now` is before `botSentAt` plus the bot reply timeout (`bot_reply_timeout` in `bin/lib.sh`); past that deadline `bin/recover.sh` falls the claim back to `worker-fallback` instead of leaving it waiting |
@@ -388,7 +421,7 @@ The thresholds are a starting proposal, not a fixed constant. In the measured ru
 | `at-risk` | `past 70 percent of the stage time limit` or `past 70 percent of the CI wait limit` |
 | `working` | `worker live`, `active claim, no earlier rule matched` or `handing over to the next worker` |
 
-`needsOwner` is true for `needs-you-gave-up`, `needs-you-approve-merge` and `needs-you-decision`, and false otherwise.
+`needsOwner` is true for `needs-you-gave-up`, `needs-you-approve-merge` and `needs-you-decision`, and false otherwise. It is computed from `claims[].status` alone, so no Orca card sets it and the new `questions` list never changes it.
 
 ## The three traps
 
@@ -411,7 +444,7 @@ Running checks can extend the wait to `limits.ciWaitMaxMinutes`, which is 60 min
 Sources:
 
 - `needs-human`: an open Linear ticket with the `needs-human` label, whether or not it has a released claim. This includes ops-only child tickets created by `bin/idea-split.sh`, which adds `needs-human` so intake never claims them.
-- `decision`: an Orca item waiting for an owner reply, or a claim parked on `onHold: true` with none of `overlapPr`, `overlapIssue`, `blockerIssue`, `waitingForPr` or `waitingForIssue` (`hold_kind` `owner` in `bin/lib.sh`). A recorded wait with `waitingForPr` or `waitingForIssue` is not a `decision` and does not appear in `ownerQueue`.
+- `decision`: a claim parked on `onHold: true` with none of `overlapPr`, `overlapIssue`, `blockerIssue`, `waitingForPr` or `waitingForIssue` (`hold_kind` `owner` in `bin/lib.sh`). A recorded wait with `waitingForPr` or `waitingForIssue` is not a `decision` and does not appear in `ownerQueue`.
 - `approve-merge`: a claim in stage `awaiting-approval`.
 
 When more than one source points at the same ticket, keep one row and choose `type` by this precedence, first match wins:
@@ -420,16 +453,27 @@ When more than one source points at the same ticket, keep one row and choose `ty
 2. `decision`
 3. `approve-merge`
 
-Rows are de-duplicated by `issue`. `title` and `url` are null when Linear was not requested or failed; the row is still present when a local source such as `awaiting-approval` or an Orca item reports it. A failed Linear source is not evidence that no ticket carries the `needs-human` label.
+Rows are de-duplicated by `issue`. `title` and `url` are null when Linear was not requested or failed; the row is still present when a local source such as a claim in `awaiting-approval` or on an owner hold reports it. A failed Linear source is not evidence that no ticket carries the `needs-human` label.
 
-`ownerQueue` can be `[]` or partial when Linear is `failed` or `not-requested`, or when Orca is `failed`. Local claims still contribute rows that do not need those sources. A consumer must check `sources[]` before treating `[]` as no owner work; for this list, `[]` means the command emitted no rows, not that every contributing source was read successfully.
+`ownerQueue` can be `[]` or partial when Linear is `failed` or `not-requested`. Local claims still contribute rows that do not need Linear. A consumer must check `sources[]` before treating `[]` as no owner work; for this list, `[]` means the command emitted no rows, not that every contributing source was read successfully.
+
+## `questions` rules
+
+`questions` lists the Factory Lead's open `needs-you` cards, oldest first by `since` and then by `number` ascending, with rows whose `since` is null last ordered by `number`. It is `null` when the cards cannot be read and `[]` when the read succeeded and no card is open. A failed, timed-out, non-`ok` or wrong-shaped page read, an unusable `botId`, an invalid `nextCursor`, a repeated `nextCursor`, or a cursor still left after `FACTORY_STATUS_MAX_QUESTION_PAGES` pages makes the list `null` and sets `sources[]` `orca-questions` to `failed` with message `orca questions read failed`; a truncated list is never emitted as a complete one. A failed, timed-out or wrong-shaped `orca bot item show <uid> --json`, a card without a matching event id, and a card past `FACTORY_STATUS_MAX_QUESTION_LOOKUPS` leave only that card's `since` null while `orca-questions` stays `ok`. When more cards need a lookup than `FACTORY_STATUS_MAX_QUESTION_LOOKUPS` allows, the cards with the oldest numeric `createdAt` timestamp from the list are looked up first, and cards without a numeric `createdAt` follow in list order, so the newest cards past the cap keep `since` null instead of hiding older cards.
+
+The command reads page 1 with `orca bot item list --bot "Factory Lead" --status needs-you --limit 50 --json` in the same parallel round as the other Orca reads, runs the later card rounds up to `FACTORY_STATUS_MAX_QUESTION_PAGES` (default 5) pages together with the `orca automations runs` round and, in `--remote` mode, alongside the Linear and forge round so they never add a serial round to the Orca or remote reads, waits for the card worker only just before the final `jq`, treats a repeated cursor as an incomplete read, and reads asked times in one parallel round of `orca bot item show <uid> --json` for at most `FACTORY_STATUS_MAX_QUESTION_LOOKUPS` (default 25) cards inside the shared `FACTORY_STATUS_QUESTIONS_TIMEOUT` (default 6 seconds) budget. The slowest local path is therefore the first round of at most 8 seconds plus the longer of the 8 second automations runs round and the 6 second questions budget, 16 seconds with the defaults and local work, inside the 20 second plugin limit.
+
+A card's `issue` is matched only through the card's own links, level by level; the first level that resolves wins, and a conflict at that level gives `null` without falling through. Level 1 is Linear links (`kind` `url` matching `^https://linear\.app/[A-Za-z0-9._~%-]+/issue/([A-Za-z0-9]+-[0-9]+)`), where one distinct ticket key wins and two or more give `null`. Level 2 is pull request links (`kind` `pr` with ref `<owner>/<repo>#<n>` or a GitHub pull request URL), matched against claims whose pull request number is `<n>` and whose own owner and repository equal the link's owner and `<repo>` case-insensitively (taken from the claim's pull request URL or its repository, never the policy slug); one distinct claim key wins and two or more give `null`. Level 3 is worker links (`kind` `dispatch` with ref matching `^ctx_[A-Za-z0-9]{1,64}$`), matched against the claims' current `dispatchId`; one distinct claim key wins and two or more give `null`. A level that needs claims gives `null` when the claims read failed.
+
+An open Orca card is reported in `questions` only: it is never an `ownerQueue` row, never sets `needsOwner` and never changes `ownerAction`. The read fills `questions` and the `orca-questions` source row only and never changes the `orca` row, `claims`, `sweeps` or the exit code. Title and text carry no control characters or filesystem paths from `$HOME`, `/Users`, `/home`, `/var`, `/private`, `/tmp` and other standard roots, and no answer options, comments, attachments or chat ids. Path cleaning starts where one of those roots, or `$HOME` when the home folder lies elsewhere, begins at a word boundary, after `:`, `=`, an opening bracket, a quote, a backtick or a Markdown `_` or `*`, or after a `file://` or `file://localhost` prefix, which is removed together with its path. From there everything up to the next whitespace, quote, backtick or angle bracket belongs to the path and is removed, whatever the characters are: hidden names such as `.ssh` and `.env`, `..`, dots, commas and brackets inside a name, and non-ASCII letters. Only trailing sentence punctuation (`.`, `,`, `;`, `:`, `!`, `?`) and a closing bracket that was not opened inside the path are given back, so `(/tmp/a(1).txt).` leaves `().` and prose after a comma or other punctuation is kept. A space ends the path with two exceptions: a space escaped with a backslash, and a directory name of two or three words that each start with a capital letter or digit, do not end in punctuation and are followed by `/`, as in `/Users/alice/My Project/.env`. Web links, including ones that contain `/home/` or `/tmp/`, relative paths such as `docs/guide.md` and slash words such as `and/or`, `A/B` and `24/7` are unchanged. Known limits: a path with an unescaped space in its last name, or in a directory name that is lowercase or longer than three words, is removed only up to the space. Two or three capitalised or numbered words directly after a path that has no punctuation behind it are removed with it when the last one contains a slash, as in `/tmp/Cache 24/7`. Text glued to a path without whitespace is removed with it, including Markdown markers and characters such as `…` or `|`. A `~/` path is not treated as a path, and a bare root such as `/tmp` with nothing after it is kept. The local home folder path is also removed wherever else it appears, even inside a web link. `title` is always a string, empty only when nothing usable remains after cleaning.
 
 ## `sources[]` rules
 
-`sources[]` always has one row for each of `factory-files`, `orca`, `linear` and `forge`.
+`sources[]` always has one row for each of `factory-files`, `orca`, `orca-questions`, `linear` and `forge`.
 
 - `factory-files`: policy, claims and logs under `~/.orca/software-factory`. Read in both modes.
 - `orca`: local Orca workspace, worker and automation listings. Read in both modes.
+- `orca-questions`: the Factory Lead's `needs-you` cards and per-card asked-time lookup. Read in both modes.
 - `linear`: Linear titles, labels and issue state. Read only with `--remote`; otherwise state is `not-requested`.
 - `forge`: GitHub checks or GitLab pipeline state. Read only with `--remote`; otherwise state is `not-requested`.
 
@@ -437,6 +481,7 @@ Rows are de-duplicated by `issue`. `title` and `url` are null when Linear was no
 
 - `factory files read failed`
 - `orca not reachable`
+- `orca questions read failed`
 - `linear read failed`
 - `github checks read failed`
 - `gitlab checks read failed`

@@ -102,11 +102,31 @@ ok "doc explains waitingSince counts from ready for approval and includes time u
 ok "doc says unreadable mergeLine is null never empty" "grep -Fq '\`mergeLine: null\` means the line could not be read' '$DOC' && grep -Fq 'never an empty line' '$DOC'"
 ok "doc says places count per repository and several entries can be merging" "grep -Fq 'places restart at \`1\` for each repository' '$DOC' && grep -Fq 'several entries can be merging at once' '$DOC'"
 ok "doc says dead process entries are left out" "grep -Fq 'Entries of dead processes are left out' '$DOC'"
+ok "doc documents dashboard.actions.approve and links OWNER-APPROVE-JSON.md" "grep -Fq 'dashboard.actions.approve' '$DOC' && grep -Fq '[OWNER-APPROVE-JSON.md](OWNER-APPROVE-JSON.md)' '$DOC'"
+
+echo "--- contract document questions and ownerQueue corrections"
+ok "doc removes the Orca item claim from ownerQueue" "! grep -Fq 'Orca item' '$DOC'"
+ok "doc does not tie ownerQueue availability to Orca" "! grep -Fq 'when Linear or Orca is unavailable' '$DOC'"
+ok "doc drops the Orca failed clause from ownerQueue partials" "! grep -Fq 'or when Orca is \`failed\`' '$DOC'"
+ok "doc removes the Orca question evidence from rule 6" "! grep -Fq 'an Orca item asks the owner a question' '$DOC'"
+ok "doc removes the Orca item link from the ownerQueue url row" "! grep -Fq 'and no item link' '$DOC'"
+ok "doc names claims on an owner hold in ownerQueue origin" "grep -Fq 'claims parked on an owner hold' '$DOC'"
+ok "doc names the owner hold in ownerQueue decision rows and de-duplication" "grep -Fq 'a claim parked on \`onHold: true\`' '$DOC' && grep -Fq 'a claim in \`awaiting-approval\` or on an owner hold reports it' '$DOC'"
+ok "doc says ownerQueue rows can be partial on failed Linear only" "grep -Fq '\`ownerQueue\` can be \`[]\` or partial when Linear is \`failed\` or \`not-requested\`' '$DOC' && grep -Fq 'Local claims still contribute rows that do not need Linear' '$DOC'"
+ok "doc computes needsOwner from claims[].status alone" "grep -Fq 'It is computed from \`claims[].status\` alone' '$DOC'"
+ok "doc documents the questions[] and questions rules headings" "grep -Fq '### \`questions[]\`' '$DOC' && grep -Fq '## \`questions\` rules' '$DOC'"
+ok "doc documents the questions fields" "grep -Fq '| \`botId\` |' '$DOC' && grep -Fq '| \`since\` |' '$DOC'"
+ok "doc names questions in the feature list" "grep -Fq '\`ticket-detail\`, \`merge-line\`, \`ticket-detail-remote\`, \`owner-approve\` and \`questions\`' '$DOC'"
+ok "doc lists orca-questions in sources" "grep -Fq '\`factory-files\`, \`orca\`, \`orca-questions\`, \`linear\` or \`forge\`' '$DOC' && grep -Fq '\`factory-files\`, \`orca\`, \`orca-questions\`, \`linear\` and \`forge\`' '$DOC'"
+ok "doc lists the orca questions failure message" "grep -Fq '\`orca questions read failed\`' '$DOC'"
+ok "doc says an open Orca card is reported in questions only" "grep -Fq 'An open Orca card is reported in \`questions\` only' '$DOC' && grep -Fq 'never an \`ownerQueue\` row' '$DOC'"
+ok "doc treats a repeated cursor as an incomplete read" "grep -Fq 'a repeated \`nextCursor\`' '$DOC' && grep -Fq 'treats a repeated cursor as an incomplete read' '$DOC'"
 
 block_headings=(
   '### Top level'
   '### `factory`'
   '### `factory.intakePause`'
+  '### `actions`'
   '### `limits`'
   '### `repositories[]`'
   '### `claims[]` identity'
@@ -119,14 +139,16 @@ block_headings=(
   '### `claims[].workspace`'
   '### `mergeLine[]`'
   '### `ownerQueue[]`'
+  '### `questions[]`'
   '### `sweeps[]`'
   '### `recent[]`'
   '### `sources[]`'
 )
 block_fields=(
-  'schemaVersion generatedAt features factory limits repositories claims ownerQueue mergeLine sweeps recent sources'
+  'schemaVersion generatedAt features actions factory limits repositories claims ownerQueue questions mergeLine sweeps recent sources'
   'enabled intakePause templateCommit version'
   'owner reason setAt expiresAt'
+  'approve'
   'slots slotsUsed held maxHeld stageTimeoutMinutes ciWaitMaxMinutes maxAttempts'
   'name slug forge url mergeMode'
   'issue title issueUrl kind repository'
@@ -139,6 +161,7 @@ block_fields=(
   'name branch'
   'place status issue repository pr waitingSince'
   'type issue title since url'
+  'botId number title text askCount issue since'
   'name enabled lastRunAt lastStatus'
   'time issue type stage'
   'name state readAt message'
@@ -167,12 +190,20 @@ for f in "${files[@]}"; do
   base="${f##*/}"
   ok "$base: valid JSON object" "jq -e 'type == \"object\"' '$f' >/dev/null"
   ok "$base: schemaVersion is 1" "jq -e '.schemaVersion == 1' '$f' >/dev/null"
-  ok "$base: features contains ticket-detail, merge-line, ticket-detail-remote and owner-approve" \
-    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"ticket-detail\") != null) and (index(\"merge-line\") != null) and (index(\"ticket-detail-remote\") != null) and (index(\"owner-approve\") != null))' '$f' >/dev/null"
+  ok "$base: features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve, questions and actions" \
+    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"ticket-detail\") != null) and (index(\"merge-line\") != null) and (index(\"ticket-detail-remote\") != null) and (index(\"owner-approve\") != null) and (index(\"questions\") != null) and (index(\"actions\") != null))' '$f' >/dev/null"
   ok "$base: all top-level blocks present and no extra top-level keys" \
-    "jq -e 'keys == [\"claims\",\"factory\",\"features\",\"generatedAt\",\"limits\",\"mergeLine\",\"ownerQueue\",\"recent\",\"repositories\",\"schemaVersion\",\"sources\",\"sweeps\"]' '$f' >/dev/null"
+    "jq -e 'keys == [\"actions\",\"claims\",\"factory\",\"features\",\"generatedAt\",\"limits\",\"mergeLine\",\"ownerQueue\",\"questions\",\"recent\",\"repositories\",\"schemaVersion\",\"sources\",\"sweeps\"]' '$f' >/dev/null"
+  ok "$base: questions sits between ownerQueue and mergeLine" \
+    "jq -e 'keys_unsorted == [\"schemaVersion\",\"generatedAt\",\"features\",\"actions\",\"factory\",\"limits\",\"repositories\",\"claims\",\"ownerQueue\",\"questions\",\"mergeLine\",\"sweeps\",\"recent\",\"sources\"]' '$f' >/dev/null"
+  ok "$base: actions follows features" \
+    "jq -e '[keys_unsorted[]] | index(\"actions\") == (index(\"features\") + 1)' '$f' >/dev/null"
   ok "$base: features is an array of strings containing merge-line" \
     "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"merge-line\") != null))' '$f' >/dev/null"
+  ok "$base: features is an array of strings containing merge-line and actions" \
+    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"merge-line\") != null) and (index(\"actions\") != null))' '$f' >/dev/null"
+  ok "$base: actions is an object with exactly approve as a boolean" \
+    "jq -e '(.actions | type == \"object\" and keys == [\"approve\"] and (.approve | type == \"boolean\"))' '$f' >/dev/null"
   ok "$base: factory keys match documented set" \
     "jq -e '(.factory | type == \"object\" and (keys == [\"enabled\",\"intakePause\",\"templateCommit\",\"version\"]))' '$f' >/dev/null"
   ok "$base: limits keys match documented set" \
@@ -195,6 +226,29 @@ for f in "${files[@]}"; do
     "jq -e '(.mergeLine == null) or (.mergeLine | type == \"array\" and all(.[]; type == \"object\" and (keys == [\"issue\",\"place\",\"pr\",\"repository\",\"status\",\"waitingSince\"])))' '$f' >/dev/null"
   ok "$base: ownerQueue rows match documented keys" \
     "jq -e '(.ownerQueue == null) or (.ownerQueue | type == \"array\" and all(.[]; type == \"object\" and (keys == [\"issue\",\"since\",\"title\",\"type\",\"url\"])))' '$f' >/dev/null"
+  ok "$base: questions rows match documented keys" \
+    "jq -e '(.questions == null) or (.questions | type == \"array\" and all(.[]; type == \"object\" and (keys == [\"askCount\",\"botId\",\"issue\",\"number\",\"since\",\"text\",\"title\"])))' '$f' >/dev/null"
+  ok "$base: questions fields have documented types and limits" \
+    "jq -e '
+      def str_or_null: . == null or type == \"string\";
+      (.questions == null) or (.questions | type == \"array\" and all(.[];
+        (.botId | type == \"string\" and length > 0 and length <= 64 and test(\"^[A-Za-z0-9_.:-]{1,64}\$\")) and
+        (.number | type == \"number\" and . == floor and . >= 1) and
+        (.title | type == \"string\" and length <= 200) and
+        (.text | str_or_null) and ((.text == null) or (.text | length <= 500)) and
+        (.askCount | type == \"number\" and . == floor and . >= 1) and
+        (.issue | str_or_null) and
+        (.since == null or (.since | type == \"string\" and test(\"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\$\")))
+      ))' '$f' >/dev/null"
+  ok "$base: questions botId and number pairs are unique" \
+    "jq -e '((.questions // []) | map([.botId,.number]) | length) == ((.questions // []) | map([.botId,.number]) | unique | length)' '$f' >/dev/null"
+  ok "$base: questions are oldest first with null since rows last" \
+    "jq -e '
+      (.questions // []) as \$q |
+      \$q == ((\$q | map(select(.since != null)) | sort_by([.since, .number])) + (\$q | map(select(.since == null)) | sort_by(.number)))
+    ' '$f' >/dev/null"
+  ok "$base: questions carry no control characters or absolute paths" \
+    "jq -e '(.questions // []) | all(.[]; ((.title // \"\") + (.text // \"\") | test(\"[[:cntrl:]]\") | not) and (((.title // \"\") + (.text // \"\")) | contains(\"/Users/\") | not))' '$f' >/dev/null"
   ok "$base: sweeps rows match documented keys" \
     "jq -e '(.sweeps == null) or (.sweeps | type == \"array\" and all(.[]; type == \"object\" and (keys == [\"enabled\",\"lastRunAt\",\"lastStatus\",\"name\"])))' '$f' >/dev/null"
   ok "$base: recent rows match documented keys" \
@@ -210,6 +264,7 @@ for f in "${files[@]}"; do
         (.startedAt | ts_ok) and (.stageStartedAt | ts_ok) and (.lastProgressAt | ts_ok) and
         (.waitingSince | ts_ok) and (.timeoutAt | ts_ok) and (.review.waitUntil | ts_ok))) and
       ((.ownerQueue // []) | all(.[]; (.since | ts_ok))) and
+      ((.questions // []) | all(.[]; (.since | ts_ok))) and
       ((.mergeLine // []) | all(.[]; (.waitingSince | ts_ok))) and
       ((.sweeps // []) | all(.[]; (.lastRunAt | ts_ok))) and
       ((.recent // []) | all(.[]; (.time | ts_ok))) and
@@ -219,11 +274,13 @@ for f in "${files[@]}"; do
   ok "$base: sources state is in closed list" \
     "jq -e '[.sources[]?.state] | all(.[]; . == \"ok\" or . == \"failed\" or . == \"not-requested\")' '$f' >/dev/null"
   ok "$base: sources name is in closed list" \
-    "jq -e '[.sources[]?.name] | all(.[]; . == \"factory-files\" or . == \"orca\" or . == \"linear\" or . == \"forge\")' '$f' >/dev/null"
+    "jq -e '[.sources[]?.name] | all(.[]; . == \"factory-files\" or . == \"orca\" or . == \"orca-questions\" or . == \"linear\" or . == \"forge\")' '$f' >/dev/null"
+  ok "$base: sources name is the closed set in order" \
+    "jq -e '(.sources | map(.name)) == [\"factory-files\",\"orca\",\"orca-questions\",\"linear\",\"forge\"]' '$f' >/dev/null"
   ok "$base: sources message is null when ok and otherwise a fixed phrase" \
     "jq -e '(.sources // []) | all(.[];
       (if .state == \"ok\" then .message == null
-       else (.message == null or .message == \"factory files read failed\" or .message == \"orca not reachable\" or .message == \"linear read failed\" or .message == \"github checks read failed\" or .message == \"gitlab checks read failed\" or .message == \"remote not requested\") end))' '$f' >/dev/null"
+       else (.message == null or .message == \"factory files read failed\" or .message == \"orca not reachable\" or .message == \"orca questions read failed\" or .message == \"linear read failed\" or .message == \"github checks read failed\" or .message == \"gitlab checks read failed\" or .message == \"remote not requested\") end))' '$f' >/dev/null"
   ok "$base: claim stage is null or in known stage list" \
     "jq -e '(.claims // []) | all(.[]; (.stage == null) or (.stage as \$v | [\"claimed\",\"triage\",\"architect\",\"spec\",\"dev\",\"qa\",\"review\",\"fix\",\"ci-wait\",\"pr-maintenance\",\"merge-queue\",\"merging\",\"awaiting-approval\",\"done\",\"released\",\"idea-design\",\"idea-criteria\"] | index(\$v) != null))' '$f' >/dev/null"
   ok "$base: claim status is null or in closed list" \
@@ -255,6 +312,7 @@ for f in "${files[@]}"; do
       def bool_or_null: . == null or type == \"boolean\";
       def str: type == \"string\";
       (.schemaVersion | type == \"number\" and . == 1) and
+      (.actions | type == \"object\" and (.approve | type == \"boolean\")) and
       (.factory | (.enabled | bool_or_null) and (.templateCommit | str_or_null) and (.version | str_or_null) and
         (.intakePause == null or (.intakePause | type == \"object\" and
           (.owner | str) and (.reason | str_or_null) and (.setAt | str_or_null) and (.expiresAt | str)))) and
@@ -278,6 +336,10 @@ for f in "${files[@]}"; do
         (.workspace | (.name | str_or_null) and (.branch | str_or_null))))) and
       (.ownerQueue == null or (.ownerQueue | all(.[];
         (.type | str) and (.issue | str) and (.title | str_or_null) and (.url | str_or_null)))) and
+      (.questions == null or (.questions | all(.[];
+        (.botId | str) and (.number | int_or_null) and
+        (.title | str) and (.text | str_or_null) and
+        (.askCount | int_or_null) and (.issue | str_or_null) and (.since | str_or_null)))) and
       (.mergeLine == null or (.mergeLine | all(.[];
         ((.place | type) == \"number\" and .place == (.place | floor) and .place >= 1) and
         (.status | type == \"string\" and (. == \"merging\" or . == \"waiting\")) and
@@ -410,5 +472,11 @@ ok "exactly one example carries a live intakePause object" \
   "[ \"\$(jq -s '[.[] | select(.factory.intakePause != null and (.factory.intakePause | type) == \"object\")] | length' '$EX'/*.json)\" = 1 ]"
 ok "nothing-active.json carries the live owner pause" \
   "jq -e '.factory.intakePause.owner == \"owner\" and .factory.intakePause.reason == \"owner paused new work\" and (.factory.intakePause.setAt | type) == \"string\" and (.factory.intakePause.expiresAt | type) == \"string\"' '$EX/nothing-active.json' >/dev/null"
+ok "awaiting-approval.json has open question rows" \
+  "jq -e '(.questions | type == \"array\" and length > 0 and all(.[]; .since != null and .issue != null))' '$EX/awaiting-approval.json' >/dev/null"
+ok "on-hold.json has open question rows including a null ticket and null since" \
+  "jq -e '(.questions | type == \"array\" and length > 0 and any(.[]; .issue == null and .since == null))' '$EX/on-hold.json' >/dev/null"
+ok "failed-source.json has questions null and the orca-questions source failed" \
+  "jq -e '.questions == null and any(.sources[]; .name == \"orca-questions\" and .state == \"failed\" and .message == \"orca questions read failed\")' '$EX/failed-source.json' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ "$fail" = 0 ]

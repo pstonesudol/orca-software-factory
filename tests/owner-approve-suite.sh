@@ -438,6 +438,56 @@ for bad_case in \
   ok "bad arguments '$bad_case' exit 2 with bad-arguments and usage" "[ $rc = 2 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"bad-arguments\" and .ok==false' >/dev/null && grep -q 'Usage:' '$T/err' && [ \"\$(gh_calls)\" = 0 ]"
 done
 
+echo "--- switch agreement with status.sh"
+switch_case() { # LABEL EXPECTED POLICY_FILTER
+  local label=$1 expected=$2 filter=$3
+  reset_run
+  policy_set "$filter"
+  "$SFT/bin/status.sh" --json --sf "$SFT" > "$T/status-out" 2>"$T/status-err"; src=$?
+  run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+  local status_approve owner_code
+  status_approve=$(jq -r '.actions.approve' "$T/status-out" 2>/dev/null || echo missing)
+  owner_code=$(printf '%s' "$out" | jq -r '.code // empty' 2>/dev/null || echo missing)
+  ok "status.sh exits 0 for $label" "[ $src = 0 ]"
+  ok "status.sh reports actions.approve $expected for $label" "[ '$status_approve' = '$expected' ]"
+  if [ "$expected" = true ]; then
+    ok "owner-approve.sh succeeds rather than refusing for $label" "[ $rc = 0 ] && [ '$owner_code' = approved ]"
+  else
+    ok "owner-approve.sh refuses and never approves for $label" "[ $rc != 0 ] && [ '$owner_code' != approved ]"
+  fi
+  if [ "$owner_code" != policy-unreadable ]; then
+    if [ "$status_approve" = true ]; then
+      ok "status.sh actions.approve true agrees with owner-approve.sh proceeding past the switch for $label" "[ '$owner_code' != switch-off ]"
+    else
+      ok "status.sh actions.approve false agrees with owner-approve.sh switch-off answer for $label" "[ '$owner_code' = switch-off ]"
+    fi
+  fi
+}
+
+switch_case "boolean true" true '.dashboard.actions.approve=true'
+switch_case "boolean false" false '.dashboard.actions.approve=false'
+switch_case "absent key" false 'del(.dashboard.actions.approve)'
+switch_case "string true" false '.dashboard.actions.approve="true"'
+switch_case "non-object dashboard" false '.dashboard="off"'
+switch_case "non-object actions" false '.dashboard.actions="on"'
+
+reset_run
+printf '{not json\n' > "$POLF"
+"$SFT/bin/status.sh" --json --sf "$SFT" > "$T/status-out" 2>"$T/status-err"; src=$?
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+status_approve=$(jq -r '.actions.approve' "$T/status-out" 2>/dev/null || echo missing)
+owner_code=$(printf '%s' "$out" | jq -r '.code // empty' 2>/dev/null || echo missing)
+ok "status.sh exits 0 for an unreadable policy" "[ $src = 0 ]"
+ok "status.sh reports actions.approve false for an unreadable policy" "[ '$status_approve' = false ]"
+ok "owner-approve.sh reports policy-unreadable and never approves for an unreadable policy" "[ $rc = 3 ] && [ '$owner_code' = policy-unreadable ]"
+ok "status.sh is never true when owner-approve.sh does not reach the switch for an unreadable policy" "[ '$status_approve' = false ]"
+reset_run
+
+for guard in '.dashboard | type) == "object"' '.dashboard.actions | type) == "object"' '.dashboard.actions.approve == true'; do
+  ok "owner-approve.sh switch filter contains $guard" "grep -Fq -- '$guard' '$D/bin/owner-approve.sh'"
+  ok "status.sh approve clause contains $guard" "grep -Fq -- '$guard' '$D/bin/status.sh'"
+done
+
 echo "--- contract documents"
 DOC="$D/docs/OWNER-APPROVE-JSON.md"
 ok "docs/OWNER-APPROVE-JSON.md exists and links STATUS-JSON.md" "[ -f '$DOC' ] && grep -Fq '[STATUS-JSON.md](STATUS-JSON.md)' '$DOC'"

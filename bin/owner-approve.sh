@@ -209,6 +209,7 @@ resolve_repo() { # SLUG -> prints the repository policy key, or nothing
   jq -r --arg slug "$1" "$filter" "$POL" 2>/dev/null
 }
 
+# The switch rule twins the actions.approve clause in bin/status.sh; keep the pair in step.
 approve_enabled() {
   jq -e 'if (.dashboard | type) == "object" then
       if (.dashboard.actions | type) == "object" then (.dashboard.actions.approve == true) else false end
