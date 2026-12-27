@@ -83,6 +83,11 @@ if [ -f "$MANIFEST_FILE" ]; then
   template_commit=$(jq -r 'if (.templateCommit | type) == "string" and .templateCommit != "unknown" and (.templateCommit | length) > 0 and (.templateCommit | test("^[A-Za-z0-9._-]+$")) then .templateCommit else "" end' "$MANIFEST_FILE" 2>/dev/null) || template_commit=""
 fi
 
+template_version=""
+if [ -f "$MANIFEST_FILE" ]; then
+  template_version=$(jq -r 'if (.version | type) == "string" and (.version | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and (.version | length) <= 32 then .version else "" end' "$MANIFEST_FILE" 2>/dev/null) || template_version=""
+fi
+
 log_failed=0
 log_tail=""
 if [ -e "$LOG_FILE" ]; then
@@ -1279,6 +1284,7 @@ jq -n \
   --argjson policy "$policy_json" \
   --argjson intake_pause "$intake_pause_json" \
   --arg template_commit "$template_commit" \
+  --arg template_version "$template_version" \
   --arg home "$HOME" \
   --slurpfile claims_in <(printf '%s' "$claims_ndjson") \
   --slurpfile workers_in <(printf '%s' "$worker_ndjson") \
@@ -1691,7 +1697,8 @@ def claim_out:
     factory: {
       enabled: (if $pok and ($p.enabled | type) == "boolean" then $p.enabled else null end),
       intakePause: $intake_pause_out,
-      templateCommit: (if $template_commit == "" then null else $template_commit end)
+      templateCommit: (if $template_commit == "" then null else $template_commit end),
+      version: (if $template_version == "" then null else $template_version end)
     },
     limits: (if $pok then
       {
