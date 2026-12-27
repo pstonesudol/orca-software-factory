@@ -96,7 +96,9 @@
 #     statuses on SHA (all pages, newest status per status context); a failed read of either is a failed read
 #   cr_commit_tree REPO SHA -> the git tree sha of the commit SHA
 #   cr_base_strict REPO BRANCH -> strict, loose or unknown: whether the base branch still requires branches to be up
-#     to date, read from both the rulesets endpoint and classic branch protection; an unreadable answer is unknown
+#     to date, read from both the rulesets endpoint and classic branch protection; strict on either wins, rules are loose
+#     only for a readable array without strict, protection is loose only for a readable non-strict object or a 404 whose
+#     message is "Branch not protected", and every other error including a plain 404 is unknown
 #   cr_create_branch REPO BRANCH SHA -> creates refs/heads/BRANCH at SHA
 #   cr_delete_branch REPO BRANCH -> deletes refs/heads/BRANCH
 #   cr_merge_into REPO BRANCH HEAD_SHA MESSAGE -> prints merged, uptodate or conflict: merges HEAD_SHA into BRANCH

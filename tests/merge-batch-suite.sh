@@ -92,6 +92,12 @@ case "$*" in
     fi
     if [ -n "$JQEXPR" ]; then printf '%s' "$raw" | jq -c "$JQEXPR"; else printf '%s\n' "$raw"; fi
     exit 0;;
+  "api repos/acme/test-app/commits/"*"/statuses?per_page=100 --paginate --jq "*)
+    rest=${2#repos/acme/test-app/commits/}; sha=${rest%%/statuses*}
+    if [ -f "$(cpath "statuses-fail-$sha")" ]; then echo "gh: HTTP 500" >&2; exit 1; fi
+    if [ -f "$(cpath "statuses-$sha.json")" ]; then raw=$(cat "$(cpath "statuses-$sha.json")"); else raw='[]'; fi
+    if [ -n "$JQEXPR" ]; then printf '%s' "$raw" | jq -c "$JQEXPR"; else printf '%s\n' "$raw"; fi
+    exit 0;;
   "api repos/acme/test-app/commits/"*"/status")
     rest=${2#repos/acme/test-app/commits/}; sha=${rest%/status}
     st="${STUB_COMMIT_STATUS:-success}"
@@ -100,6 +106,8 @@ case "$*" in
     exit 0;;
   "api repos/acme/test-app/commits/"*" --jq .commit.tree.sha")
     sha=${2#repos/acme/test-app/commits/}
+    if [ -f "$(cpath fail-main-tree-after-merge)" ] && [ -f "$(cpath merged-flag)" ] && [ "$sha" = "$(cat "$(cpath main-tip)")" ]; then echo "gh: server error" >&2; exit 1; fi
+    if [ -f "$(cpath fail-batch-tree-after-merge)" ] && [ -f "$(cpath merged-flag)" ] && [ "$sha" = "$STUB_BUILD_TIP" ]; then echo "gh: server error" >&2; exit 1; fi
     if [ -f "$(cpath "tree-$(safe "$sha")")" ]; then
       cat "$(cpath "tree-$(safe "$sha")")"
     elif [ -f "$(cpath merged-flag)" ] && [ "$sha" = "$(cat "$(cpath main-tip)")" ]; then
@@ -111,6 +119,7 @@ case "$*" in
   "api repos/acme/test-app/branches/"*" --jq .commit.sha")
     branch=${2#repos/acme/test-app/branches/}
     if [ "$branch" = main ]; then
+      if [ -f "$(cpath fail-main-tip-after-merge)" ] && [ -f "$(cpath merged-flag)" ]; then echo "gh: server error" >&2; exit 1; fi
       if [ -f "$(cpath main-tip)" ]; then cat "$(cpath main-tip)"; else echo "$STUB_BASE_TIP"; fi
     elif [ -f "$(cpath "branch-$(safe "$branch")")" ]; then
       cat "$(cpath "branch-$(safe "$branch")")"
@@ -165,7 +174,16 @@ Review recorded for $head. Authored by AI"
     st=$(printf '%s' "$st" | tr 'a-z' 'A-Z')
     labels=$(cat "$(cpath "pr-$num.labels")" 2>/dev/null || echo '["merge-approved"]')
     mergeable=$(cat "$(cpath "pr-$num.mergeable")" 2>/dev/null || echo clean)
-    if [ "$mergeable" = conflict ]; then MSS=DIRTY; else MSS=CLEAN; fi
+    MRG=MERGEABLE
+    case "$mergeable" in
+      conflict) MSS=DIRTY; MRG=CONFLICT;;
+      behind) MSS=BEHIND;;
+      blocked) MSS=BLOCKED;;
+      unstable) MSS=UNSTABLE;;
+      draft) MSS=DRAFT;;
+      unknown) MSS=UNKNOWN; MRG=UNKNOWN;;
+      *) MSS=CLEAN;;
+    esac
     checks=$(cat "$(cpath "pr-$num.checks")" 2>/dev/null || echo '[{"name":"build","conclusion":"SUCCESS","status":"COMPLETED","startedAt":"2026-01-01T00:00:00Z"},{"name":"test","conclusion":"SUCCESS","status":"COMPLETED","startedAt":"2026-01-01T00:00:00Z"}]')
     labels_obj=$(printf '%s' "$labels" | jq -c '[.[] | {name:.}]')
     merge_obj='null'
@@ -173,14 +191,20 @@ Review recorded for $head. Authored by AI"
       msha=$(cat "$(cpath "pr-$num.merge-sha")" 2>/dev/null || echo "d00000000000000000000000000000000000000$num")
       merge_obj='{"oid":"'"$msha"'"}'
     fi
-    raw=$(jq -cn --argjson num "$num" --arg st "$st" --arg head "$head" --argjson labels "$labels_obj" --arg mss "$MSS" --argjson checks "$checks" --argjson mc "$merge_obj" \
-      '{number:$num,state:$st,title:"t",body:"",headRefName:"factory/feature",headRefOid:$head,baseRefName:"main",labels:$labels,mergeStateStatus:$mss,mergeable:"MERGEABLE",mergedAt:null,createdAt:"2026-01-01T00:00:00Z",mergeCommit:$mc,files:[],statusCheckRollup:$checks}')
+    raw=$(jq -cn --argjson num "$num" --arg st "$st" --arg head "$head" --argjson labels "$labels_obj" --arg mss "$MSS" --arg mrg "$MRG" --argjson checks "$checks" --argjson mc "$merge_obj" \
+      '{number:$num,state:$st,title:"t",body:"",headRefName:"factory/feature",headRefOid:$head,baseRefName:"main",labels:$labels,mergeStateStatus:$mss,mergeable:$mrg,mergedAt:null,createdAt:"2026-01-01T00:00:00Z",mergeCommit:$mc,files:[],statusCheckRollup:$checks}')
     if [ -n "$JQEXPR" ]; then printf '%s' "$raw" | jq -c "$JQEXPR"; else printf '%s\n' "$raw"; fi
     exit 0;;
   "pr merge "*)
     echo "$*" >> "$STUB_LOG.merges"
     num=$3
     if [ -f "$(cpath "refuse-merge-$num")" ]; then
+      if [ -f "$(cpath "merged-despite-refuse-$num")" ]; then
+        printf 'merged' > "$(cpath "pr-$num.state")"
+        printf 'd%039d' "$num" > "$(cpath "pr-$num.merge-sha")"
+        touch "$(cpath merged-flag)"
+        printf '%s' "$STUB_MERGED_TIP" > "$(cpath main-tip)"
+      fi
       echo "gh: pull request merge refused" >&2; exit 1
     fi
     printf 'merged' > "$(cpath "pr-$num.state")"
@@ -201,6 +225,9 @@ echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
   "linear issue")
     key=$3
+    if [ -f "$STUB_CTRL/linear-$key.fail" ]; then echo "simulated linear read failure" >&2; exit 1; fi
+    if [ -f "$STUB_CTRL/linear-$key.raw" ]; then cat "$STUB_CTRL/linear-$key.raw"; exit 0; fi
+    if [ -f "$STUB_CTRL/linear-$key.empty" ]; then exit 0; fi
     if [ -f "$STUB_CTRL/linear-$key.labels" ]; then labels=$(cat "$STUB_CTRL/linear-$key.labels"); else labels='[]'; fi
     jq -nc --arg k "$key" --argjson l "$labels" '{result:{issue:{identifier:$k,title:"Test",state:{name:"In Progress"},labels:($l|map({name:.})),description:"Test"}}}'
     exit 0;;
@@ -222,29 +249,42 @@ git -C "$T/co" config user.name Test
 printf 'base\n' > "$T/co/README.md"
 git -C "$T/co" add -A
 git -C "$T/co" commit -qm initial
+git init -q --bare "$T/origin.git"
+git -C "$T/co" remote add origin "$T/origin.git"
+git -C "$T/co" push -q -u origin main
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=ws CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)$' "$D/setup/init.sh" </dev/null > "$T/init.log" 2>&1 || { cat "$T/init.log"; exit 2; }
 SF="$HOME/.orca/software-factory"; P="$SF/intake-policy.json"
 jq '.enabled=true | .merge.allowBotMerge=true | .merge.mode="onApproval" | .merge.batch={enabled:true,maxSize:5} | .repositories["Test App"].allowBotMerge=true | .repositories["Test App"].preMergeStatus=""' "$P" > "$T/p" && mv "$T/p" "$P"
 cp "$P" "$T/policy.base"
 cat > "$SF/bin/finish.sh" <<'EOS'
 #!/bin/bash
-echo "finish $1 $2" >> "$STUB_LOG.finish"
+if [ -f "$STUB_CTRL/single-started-$1" ]; then
+  echo "single-finish $1 $2" >> "$STUB_LOG.singlefinish"
+else
+  echo "finish $1 $2" >> "$STUB_LOG.finish"
+fi
 exit 0
 EOS
 cat > "$SF/bin/merge.sh" <<'EOS'
 #!/bin/bash
-echo "single $1 $2 $3" >> "$STUB_LOG.single"
+lock=free
+[ -d "$HOME/.orca/software-factory/state/locks/merge-queue-test-app" ] && lock=held
+[ -d "$HOME/.orca/software-factory/state/locks/merge-queue" ] && lock=held
+echo "single $1 $2 $3 lock=$lock" >> "$STUB_LOG.single"
+: > "$STUB_CTRL/single-started-$1"
 exit 0
 EOS
 chmod +x "$SF/bin/finish.sh" "$SF/bin/merge.sh"
 
 reset_all() {
   rm -rf "$STUB_CTRL"; mkdir -p "$STUB_CTRL"
-  rm -f "$STUB_LOG" "$STUB_LOG.merges" "$STUB_LOG.finish" "$STUB_LOG.single" "$STUB_LOG.refs" "$STUB_LOG.mi" "$STUB_LOG.bad"
+  rm -f "$STUB_LOG" "$STUB_LOG.merges" "$STUB_LOG.finish" "$STUB_LOG.single" "$STUB_LOG.singlefinish" "$STUB_LOG.refs" "$STUB_LOG.mi" "$STUB_LOG.bad"
+  rm -f "$STUB_CTRL"/single-started-* 2>/dev/null || true
   rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app"
   find "$SF/state/locks" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
   find "$SF/state/merge-queue" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
   cp "$T/policy.base" "$P"
+  : > "$SF/logs/factory.jsonl"
   printf '%s' "$BASE_TIP" > "$STUB_CTRL/main-tip"
   : > "$T/candidates"
 }
@@ -321,7 +361,7 @@ echo "--- a conflicting pull request is left out and the rest of the batch conti
 reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
 cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
 printf '%s' "$H2" > "$STUB_CTRL/conflict-head"
-rc=$(run_mb); ok "batch with a conflicting candidate still exits 0" "[ $rc = 0 ]"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 1; ok "batch with a conflicting candidate still exits 0" "[ $rc = 0 ]"
 ok "the conflicting pull request is not merged while the other two are" "[ \$(wc -l < '$STUB_LOG.merges' | tr -d ' ') = 2 ] && ! grep -q '^pr merge 6 ' '$STUB_LOG.merges' && grep -q '^pr merge 5 ' '$STUB_LOG.merges' && grep -q '^pr merge 7 ' '$STUB_LOG.merges'"
 ok "only the two merged tickets are finished" "[ \$(wc -l < '$STUB_LOG.finish' | tr -d ' ') = 2 ] && ! grep -q 'ENG-2' '$STUB_LOG.finish'"
 ok "the conflicting pull request is logged as left out" "grep -q 'PR 6 conflicts, left out' '$T/out'"
@@ -362,7 +402,7 @@ exclude_case() { # NAME SETUP_FN
   reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
   cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
   $setup
-  rc=$(run_mb)
+  rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 1
   ok "$name: batch still exits 0 with the two valid candidates" "[ $rc = 0 ]"
   ok "$name: the excluded candidate is never merged" "[ \$(wc -l < '$STUB_LOG.merges' | tr -d ' ') = 2 ] && ! grep -q '^pr merge 6 ' '$STUB_LOG.merges' && grep -q '^pr merge 5 ' '$STUB_LOG.merges' && grep -q '^pr merge 7 ' '$STUB_LOG.merges'"
   ok "$name: the excluded candidate is not finished by the batch" "! grep -q 'ENG-2' '$STUB_LOG.finish'"
@@ -517,7 +557,7 @@ echo "--- ordering by approval label time and the maxSize cap"
 reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z 2026-01-01T03:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:00:00Z 2026-01-01T01:00:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:00:00Z 2026-01-01T02:00:00Z
 cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
 jq '.merge.batch.maxSize=2' "$P" > "$T/p" && mv "$T/p" "$P"
-rc=$(run_mb); ok "maxSize 2 caps the batch and it still exits 0" "[ $rc = 0 ]"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 1; ok "maxSize 2 caps the batch and it still exits 0" "[ $rc = 0 ]"
 ok "the two oldest approvals by label event time are merged in order" "[ \"\$(awk '{print \$3}' '$STUB_LOG.merges' | tr '\\n' ' ')\" = '6 7 ' ]"
 ok "the candidate over the cap is left for the single path and not finished" "! grep -q 'ENG-1' '$STUB_LOG.finish' && grep -q 'ENG-2' '$STUB_LOG.finish' && grep -q 'ENG-3' '$STUB_LOG.finish'"
 ok "branches, locks and queue entries are cleaned up after the cap" "refs_cleaned && locks_free"
@@ -531,5 +571,185 @@ reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2"
 cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
 jq '.repositories["Test App"].preMergeStatus="tests macOS"' "$P" > "$T/p" && mv "$T/p" "$P"
 rc=$(run_mb); ok "preMergeStatus pass on the batch sha lets both merge" "[ $rc = 0 ] && grep -q 'commits/$BUILD_TIP/status' '$STUB_LOG' && [ \$(wc -l < '$STUB_LOG.merges' | tr -d ' ') = 2 ] && refs_cleaned && locks_free"
+
+
+echo "--- F2: the batch check wait reads commit statuses of the batch sha too"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+jq '.repositories["Test App"].checksRe="^(build|ci/ext)$" | .repositories["Test App"].requiredCheckCount=1' "$P" > "$T/p" && mv "$T/p" "$P"
+printf '%s' '{"total_count":1,"check_runs":[{"name":"build","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+printf '[{"context":"ci/ext","state":"failure","created_at":"2026-01-01T00:02:00Z"}]' > "$STUB_CTRL/statuses-$BUILD_TIP.json"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 3
+ok "F2 a failing commit status matching checksRe discards the batch" "[ $rc = 9 ] && [ ! -s '$STUB_LOG.merges' ] && grep -q 'CI failed.*ci/ext=fail' '$T/out'"
+ok "F2 the failed batch still falls back to all three single merges" "[ \$(wc -l < '$STUB_LOG.single') = 3 ] && refs_cleaned && locks_free"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+jq '.repositories["Test App"].checksRe="^(build|ci/ext)$" | .repositories["Test App"].requiredCheckCount=1' "$P" > "$T/p" && mv "$T/p" "$P"
+printf '%s' '{"total_count":1,"check_runs":[{"name":"build","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+printf '[{"context":"ci/ext","state":"pending","created_at":"2026-01-01T00:02:00Z"}]' > "$STUB_CTRL/statuses-$BUILD_TIP.json"
+cat > "$STUB_CTRL/hook-after-checks" <<'EOF'
+#!/bin/bash
+c=$(cat "$STUB_CTRL/status-polls" 2>/dev/null || echo 0); c=$((c+1)); echo "$c" > "$STUB_CTRL/status-polls"
+if [ "$c" -lt 2 ]; then cp "$STUB_CTRL/hook-after-checks.ran" "$STUB_CTRL/hook-after-checks"; fi
+if [ "$c" -ge 2 ]; then printf '[{"context":"ci/ext","state":"success","created_at":"2026-01-01T00:05:00Z"}]' > "$STUB_CTRL/statuses-$STUB_BUILD_TIP.json"; fi
+EOF
+rc=$(run_mb)
+ok "F2 a pending commit status keeps the wait going until it passes, then all three merge" "[ $rc = 0 ] && [ \$(wc -l < '$STUB_LOG.merges') = 3 ] && [ \$(cat '$STUB_CTRL/status-polls') = 2 ] && [ \$(grep -c 'commits/$BUILD_TIP/statuses' '$STUB_LOG') -ge 2 ]"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+jq '.repositories["Test App"].checksRe="^(build|ci/ext)$" | .repositories["Test App"].requiredCheckCount=1' "$P" > "$T/p" && mv "$T/p" "$P"
+printf '%s' '{"total_count":1,"check_runs":[{"name":"build","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+: > "$STUB_CTRL/statuses-fail-$BUILD_TIP"
+rc=$(run_mb FACTORY_CI_POLL_SECONDS=300); wait_for_lines "$STUB_LOG.single" 3
+ok "F2 a failed commit status read does not pass the batch" "[ $rc = 9 ] && [ ! -s '$STUB_LOG.merges' ] && grep -q 'batch checks failed: CI timeout' '$T/out'"
+
+echo "--- F5: merge state gate accepts only clean and behind"
+f5_drop_case() {
+  local state=$1 rc
+  reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+  cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+  printf '%s' "$state" > "$STUB_CTRL/pr-6.mergeable"
+  rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 1
+  ok "F5 $state candidate is dropped with the state in the output and log" "[ $rc = 0 ] && grep -q 'merge state is not clean: $state' '$T/out' && grep -q 'merge state is not clean: $state' '$SF/logs/factory.jsonl'"
+  ok "F5 $state candidate is not merged while the other two merge" "[ \$(wc -l < '$STUB_LOG.merges') = 2 ] && ! grep -q '^pr merge 6 ' '$STUB_LOG.merges' && grep -q '^pr merge 5 ' '$STUB_LOG.merges' && grep -q '^pr merge 7 ' '$STUB_LOG.merges'"
+  ok "F5 $state candidate is launched once on the single path after locks are released" "grep -q '^single ENG-2 6 .* lock=free$' '$STUB_LOG.single' && [ \$(wc -l < '$STUB_LOG.single') = 1 ] && locks_free"
+}
+f5_drop_case unstable
+f5_drop_case blocked
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+printf 'behind' > "$STUB_CTRL/pr-6.mergeable"
+rc=$(run_mb)
+ok "F5 a behind candidate is accepted and all three merge" "[ $rc = 0 ] && [ \$(wc -l < '$STUB_LOG.merges') = 3 ] && [ ! -e '$STUB_LOG.single' ] && ! grep -q 'merge state is not clean' '$T/out'"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+printf 'unknown' > "$STUB_CTRL/pr-6.mergeable"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 1
+ok "F5 an unknown merge state is retried six times then dropped" "[ $rc = 0 ] && [ \$(grep -c 'pr view 6 .*--json mergeStateStatus,mergeable' '$STUB_LOG') = 6 ] && grep -q 'merge state is not clean: unknown' '$T/out'"
+recheck_setup
+cat > "$STUB_CTRL/hook-after-checks" <<'EOF'
+#!/bin/bash
+printf 'unstable' > "$STUB_CTRL/pr-6.mergeable"
+EOF
+rc=$(run_mb); recheck_assert "a merge state that becomes unstable during the wait" "merge state is not clean: unstable"
+
+echo "--- F3/F10: merge refusals of the first, second and last of three pull requests"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+: > "$STUB_CTRL/refuse-merge-5"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 3
+ok "F10 refusal of the first of three exits 9 with none merged and no NEEDS HUMAN" "[ $rc = 9 ] && [ ! -s '$STUB_LOG.finish' ] && ! grep -q 'NEEDS HUMAN' '$T/out' && grep -q 'batch merge stopped at PR 5' '$T/out'"
+ok "F10 refusal of the first starts the single path once for all three" "[ \$(wc -l < '$STUB_LOG.single') = 3 ] && grep -q '^single ENG-1 5 ' '$STUB_LOG.single' && grep -q '^single ENG-2 6 ' '$STUB_LOG.single' && grep -q '^single ENG-3 7 ' '$STUB_LOG.single'"
+ok "F10 refusal of the first cleans refs and releases locks" "refs_cleaned && locks_free"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+: > "$STUB_CTRL/refuse-merge-6"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 2
+ok "F10 refusal of the second of three exits 2 and reports NEEDS HUMAN in output and log" "[ $rc = 2 ] && grep -q 'NEEDS HUMAN: ENG-1 PR 5 merged in a partial batch' '$T/out' && grep -q 'NEEDS HUMAN' '$SF/logs/factory.jsonl' && grep -q 'only part of the tested group was merged' '$T/out' && grep -q 'combination on main was not tested' '$T/out'"
+ok "F10 refusal of the second finishes only the merged ticket and comments once for it" "[ \$(wc -l < '$STUB_LOG.finish') = 1 ] && grep -q '^finish ENG-1 5$' '$STUB_LOG.finish' && [ \$(grep -c 'orca linear comment add' '$STUB_LOG') = 1 ] && grep -q 'orca linear comment add ENG-1 ' '$STUB_LOG' && ! grep -q 'orca linear comment add ENG-2 ' '$STUB_LOG'"
+ok "F10 refusal of the second starts the single path only for the two unmerged pull requests" "[ \$(wc -l < '$STUB_LOG.single') = 2 ] && grep -q '^single ENG-2 6 ' '$STUB_LOG.single' && grep -q '^single ENG-3 7 ' '$STUB_LOG.single' && ! grep -q '^single ENG-1 ' '$STUB_LOG.single'"
+ok "F10 refusal of the second cleans refs and releases locks" "refs_cleaned && locks_free"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+: > "$STUB_CTRL/refuse-merge-7"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 1
+ok "F10 refusal of the last of three exits 2 and reports NEEDS HUMAN per merged ticket" "[ $rc = 2 ] && grep -q 'NEEDS HUMAN: ENG-1 PR 5' '$T/out' && grep -q 'NEEDS HUMAN: ENG-2 PR 6' '$T/out' && ! grep -q 'NEEDS HUMAN: ENG-3' '$T/out'"
+ok "F10 refusal of the last finishes the two merged tickets and comments once each" "[ \$(wc -l < '$STUB_LOG.finish') = 2 ] && grep -q '^finish ENG-1 5$' '$STUB_LOG.finish' && grep -q '^finish ENG-2 6$' '$STUB_LOG.finish' && [ \$(grep -c 'orca linear comment add' '$STUB_LOG') = 2 ] && grep -q 'orca linear comment add ENG-1 ' '$STUB_LOG' && grep -q 'orca linear comment add ENG-2 ' '$STUB_LOG'"
+ok "F10 refusal of the last starts the single path only for the last pull request" "[ \$(wc -l < '$STUB_LOG.single') = 1 ] && grep -q '^single ENG-3 7 ' '$STUB_LOG.single' && ! grep -q '^single ENG-1 ' '$STUB_LOG.single' && ! grep -q '^single ENG-2 ' '$STUB_LOG.single'"
+ok "F10 refusal of the last cleans refs and releases locks" "refs_cleaned && locks_free"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+: > "$STUB_CTRL/refuse-merge-6"; : > "$STUB_CTRL/merged-despite-refuse-6"
+rc=$(run_mb)
+ok "F3 a refused merge call whose pull request is merged after all is counted as merged and the batch continues" "[ $rc = 0 ] && [ \$(wc -l < '$STUB_LOG.merges') = 3 ] && [ \$(wc -l < '$STUB_LOG.finish') = 3 ] && ! grep -q 'NEEDS HUMAN' '$T/out' && [ ! -e '$STUB_LOG.single' ] && refs_cleaned && locks_free"
+
+echo "--- F4: unreadable tree after the merges reports NEEDS HUMAN, finishes all tickets and exits 2"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+: > "$STUB_CTRL/fail-main-tip-after-merge"
+rc=$(run_mb)
+ok "F4 unreadable base tip after merges exits 2 with NEEDS HUMAN and finishes all three" "[ $rc = 2 ] && [ \$(wc -l < '$STUB_LOG.finish') = 3 ] && grep -q 'NEEDS HUMAN' '$T/out' && grep -q 'comparison of main with the tested batch branch could not be made' '$T/out' && grep -q 'could not be made' '$SF/logs/factory.jsonl' && [ \$(grep -c 'orca linear comment add' '$STUB_LOG') = 3 ] && refs_cleaned && locks_free"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+: > "$STUB_CTRL/fail-main-tree-after-merge"
+rc=$(run_mb)
+ok "F4 unreadable main tree after merges exits 2 with NEEDS HUMAN and finishes all three" "[ $rc = 2 ] && [ \$(wc -l < '$STUB_LOG.finish') = 3 ] && grep -q 'NEEDS HUMAN' '$T/out' && grep -q 'comparison of main with the tested batch branch could not be made' '$T/out' && [ \$(grep -c 'orca linear comment add' '$STUB_LOG') = 3 ] && refs_cleaned && locks_free"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+: > "$STUB_CTRL/fail-batch-tree-after-merge"
+rc=$(run_mb)
+ok "F4 unreadable tested batch tree after merges also reports NEEDS HUMAN, finishes all three and exits 2" "[ $rc = 2 ] && [ \$(wc -l < '$STUB_LOG.finish') = 3 ] && grep -q 'NEEDS HUMAN' '$T/out' && grep -q 'could not be made' '$T/out' && [ \$(grep -c 'orca linear comment add' '$STUB_LOG') = 3 ] && refs_cleaned && locks_free"
+
+echo "--- F7: dropped candidates start once on the single path after the queue lock is released; busy candidates are left alone"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+printf '%s' "$H2" > "$STUB_CTRL/conflict-head"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 1
+ok "F7 a conflicting dropped candidate starts once on the single path after the queue lock is released" "[ $rc = 0 ] && grep -q '^single ENG-2 6 .* lock=free$' '$STUB_LOG.single' && [ \$(wc -l < '$STUB_LOG.single') = 1 ] && locks_free"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+printf '[{"name":"build","conclusion":"FAILURE","status":"COMPLETED","startedAt":"2026-01-01T00:00:00Z"},{"name":"test","conclusion":"SUCCESS","status":"COMPLETED","startedAt":"2026-01-01T00:00:00Z"}]' > "$STUB_CTRL/pr-6.checks"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 1
+ok "F7 a verification-failed dropped candidate starts once on the single path after locks are released" "[ $rc = 0 ] && grep -q '^single ENG-2 6 .* lock=free$' '$STUB_LOG.single' && [ \$(wc -l < '$STUB_LOG.single') = 1 ] && [ \$(wc -l < '$STUB_LOG.merges') = 2 ] && locks_free"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+jq '.merge.batch.maxSize=2' "$P" > "$T/p" && mv "$T/p" "$P"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 1
+ok "F7 an over maxSize dropped candidate starts once on the single path after locks are released" "[ $rc = 0 ] && grep -q '^single ENG-3 7 .* lock=free$' '$STUB_LOG.single' && [ \$(wc -l < '$STUB_LOG.single') = 1 ] && locks_free"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+"$SF/bin/lock.sh" acquire pr-6 other-owner 90 >/dev/null 2>&1
+rc=$(run_mb)
+"$SF/bin/lock.sh" release pr-6 other-owner >/dev/null 2>&1
+ok "F7 a busy candidate is left alone and never started on the single path" "[ $rc = 0 ] && [ \$(wc -l < '$STUB_LOG.merges') = 2 ] && ! grep -q '^pr merge 6 ' '$STUB_LOG.merges' && [ ! -e '$STUB_LOG.single' ] && locks_free"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+printf '[{"name":"build","conclusion":"FAILURE","status":"COMPLETED","startedAt":"2026-01-01T00:00:00Z"},{"name":"test","conclusion":"SUCCESS","status":"COMPLETED","startedAt":"2026-01-01T00:00:00Z"}]' > "$STUB_CTRL/pr-6.checks"
+rc=$(run_mb)
+ok "F7 exit 8 starts no dropped candidate itself so the caller never launches one twice" "[ $rc = 8 ] && [ ! -e '$STUB_LOG.single' ] && [ ! -e '$STUB_LOG.refs' ] && locks_free"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+printf '%s' "$H2" > "$STUB_CTRL/conflict-head"; : > "$STUB_CTRL/refuse-merge-7"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 2
+ok "F7 a dropped candidate and an unmerged kept candidate each start once with no duplicate" "[ $rc = 2 ] && [ \$(wc -l < '$STUB_LOG.single') = 2 ] && grep -q '^single ENG-2 6 ' '$STUB_LOG.single' && grep -q '^single ENG-3 7 ' '$STUB_LOG.single' && ! grep -q '^single ENG-1 ' '$STUB_LOG.single' && [ \$(wc -l < '$STUB_LOG.finish') = 1 ] && [ \$(grep -c 'orca linear comment add' '$STUB_LOG') = 1 ] && refs_cleaned && locks_free"
+
+echo "--- F11: unreadable Linear labels in the batch are API errors, never no blocking label"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+: > "$STUB_CTRL/linear-ENG-2.fail"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 1
+ok "F11 a failed label read drops the candidate with an API error, never treats it as no blocking label" "[ $rc = 0 ] && grep -q 'could not read the labels of ENG-2 from Linear' '$T/out' && [ \$(wc -l < '$STUB_LOG.merges') = 2 ] && ! grep -q '^pr merge 6 ' '$STUB_LOG.merges'"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+printf '%s' '{"result":{"issue":{"identifier":"ENG-2"}}}' > "$STUB_CTRL/linear-ENG-2.raw"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 1
+ok "F11 a malformed label answer drops the candidate with a parse API error" "[ $rc = 0 ] && grep -q 'could not parse the labels of ENG-2 from Linear' '$T/out' && [ \$(wc -l < '$STUB_LOG.merges') = 2 ] && ! grep -q '^pr merge 6 ' '$STUB_LOG.merges'"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+: > "$STUB_CTRL/linear-ENG-2.empty"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 1
+ok "F11 an empty label answer drops the candidate with an API error" "[ $rc = 0 ] && grep -q 'the answer was empty' '$T/out' && [ \$(wc -l < '$STUB_LOG.merges') = 2 ] && ! grep -q '^pr merge 6 ' '$STUB_LOG.merges'"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+printf '[]' > "$STUB_CTRL/linear-ENG-2.labels"
+rc=$(run_mb)
+ok "F11 readable labels with no blocking label stay in the batch" "[ $rc = 0 ] && [ \$(wc -l < '$STUB_LOG.merges') = 3 ] && [ ! -e '$STUB_LOG.single' ]"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+printf '["needs-human"]' > "$STUB_CTRL/linear-ENG-2.labels"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 1
+ok "F11 a blocking label still drops the candidate" "[ $rc = 0 ] && grep -q 'blocking label on ENG-2' '$T/out' && [ \$(wc -l < '$STUB_LOG.merges') = 2 ] && ! grep -q '^pr merge 6 ' '$STUB_LOG.merges'"
+recheck_setup
+cat > "$STUB_CTRL/hook-after-checks" <<'EOF'
+#!/bin/bash
+: > "$STUB_CTRL/linear-ENG-2.fail"
+EOF
+rc=$(run_mb)
+ok "F11 a failed label read during re-verification exits 6 and merges nothing" "[ $rc = 6 ] && [ ! -s '$STUB_LOG.merges' ] && grep -q 'could not read the labels of ENG-2 from Linear' '$T/out' && refs_cleaned && locks_free && [ ! -e '$STUB_LOG.single' ]"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
