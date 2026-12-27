@@ -41,9 +41,10 @@ jobs:
     if: "github.event.label.name == 'ci: macos' || github.event_name == 'push'"
     needs: [pending]
     runs-on: macos-latest
-    # Shard 3 runs 17 suites and needs more than 20 minutes on macos-latest. This job limit is the backstop; the shard
-    # step owns the test time limit (35 minutes) and the remaining 5 minutes stay as margin for checkout and syntax check.
-    timeout-minutes: 40
+    # With the merge-batch suites, each of the four groups takes 27 to 36 minutes on macos-latest (group 4 took
+    # 35.4 minutes in run 52152559222). This job limit is the backstop; the shard step owns the test time limit
+    # (50 minutes) and the remaining 5 minutes stay as margin for checkout and syntax check.
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
@@ -59,7 +60,7 @@ jobs:
           for f in setup/*.sh tests/*.sh prechecks/*.sh bin/*.sh shim/* scripts/*.sh automations/*.sh docs/assets/*.sh; do bash -n "$f"; done
       - name: Test suites shard
         # A step time limit fails the step, so the job fails instead of being cancelled and the report job can post it.
-        timeout-minutes: 35
+        timeout-minutes: 50
         env:
           SHARD: ${{ matrix.shard }}
         run: |
