@@ -402,6 +402,26 @@ new_fx '.limits.maxClashRounds = 2.5'
 run_sf "$FX"
 okj "clash limits: a fractional policy value reports the enforced default 10" '.limits.maxClashRounds == 10' "$T/log/out"
 
+echo "--- 9c. real-problem round limit mirrors the enforced default"
+new_fx '.limits.maxRemediationAttempts = 5'
+run_sf "$FX"
+okj "attempt limits: policy maxRemediationAttempts is reported" '.limits.maxAttempts == 5' "$T/log/out"
+new_fx 'del(.limits.maxRemediationAttempts)'
+run_sf "$FX"
+okj "attempt limits: a missing policy key reports the default 3" '.limits.maxAttempts == 3' "$T/log/out"
+new_fx '.limits.maxRemediationAttempts = 0'
+run_sf "$FX"
+okj "attempt limits: a zero policy value reports the enforced default 3" '.limits.maxAttempts == 3' "$T/log/out"
+new_fx '.limits.maxRemediationAttempts = -2'
+run_sf "$FX"
+okj "attempt limits: a negative policy value reports the enforced default 3" '.limits.maxAttempts == 3' "$T/log/out"
+new_fx '.limits.maxRemediationAttempts = "many"'
+run_sf "$FX"
+okj "attempt limits: a non-integer policy value reports the enforced default 3" '.limits.maxAttempts == 3' "$T/log/out"
+new_fx '.limits.maxRemediationAttempts = 2.5'
+run_sf "$FX"
+okj "attempt limits: a fractional policy value reports the enforced default 3" '.limits.maxAttempts == 3' "$T/log/out"
+
 echo "--- 10. order and caps"
 new_fx
 mkdir -p "$FX/state/claims/test-app" "$FX/logs"

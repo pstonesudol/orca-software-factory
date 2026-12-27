@@ -118,7 +118,7 @@ Origin: `intake-policy.json` `limits` and the active claim summary.
 | `maxHeld` | integer or null | Policy `limits.maxHeldClaims` | both | Policy unreadable |
 | `stageTimeoutMinutes` | integer or null | Policy `limits.stageTimeoutMinutes`, default 45 | both | Policy unreadable |
 | `ciWaitMaxMinutes` | integer or null | Policy `limits.ciWaitMaxMinutes`, default 60 | both | Policy unreadable |
-| `maxAttempts` | integer or null | Policy `limits.maxRemediationAttempts`, default 3 | both | Policy unreadable |
+| `maxAttempts` | integer or null | Policy `limits.maxRemediationAttempts` when it is a whole number of at least 1, otherwise 3 (missing, non-integer or 0 also gives 3) | both | Policy unreadable |
 | `maxClashRounds` | integer or null | Policy `limits.maxClashRounds` when it is a whole number of at least 1, otherwise 10 (missing, non-integer or 0 also gives 10) | both | Policy unreadable |
 
 ### `repositories[]`
