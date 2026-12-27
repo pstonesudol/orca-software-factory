@@ -506,52 +506,104 @@ ok "cleaning: no /Users/, /home/, /var/folders/ or HOME path appears anywhere in
 ok "cleaning: no control character escape appears in the title or text" "! grep -Eq '\\\\[tnr]' '$T/log/out'"
 
 echo "--- 11b. path cleaning keeps prose, links and slash words"
-new_fx
-CASES=(
-  'Should /etc/hosts be edited, or should we use A/B testing?|Should  be edited, or should we use A/B testing?'
-  'Delete /tmp/cache, then keep the old API and/or add v2?|Delete , then keep the old API and/or add v2?'
-  'Open file:///Users/alice/secret/key.pem now?|Open file:// now?'
-  'See log:/home/alice/run.log|See log:'
-  '/Users/alice/My Project/secret.txt|'
-  'Ask about /Users/alice/My Project/secret.txt now?|Ask about  now?'
-  'Run /tmp/a; then /home/b? Stored at /var/c. Done.|Run ; then ? Stored at . Done.'
-  'Ask /etc/hosts?|Ask ?'
-  'Stored at /tmp/cache.|Stored at .'
-  'key=/home/alice/key.pem|key='
-  'Open (/tmp/cache) now|Open () now'
-  "Run '/tmp/cache' now|Run '' now"
-  'Run "/tmp/cache" now|Run "" now'
-  'Run `/tmp/cache` now|Run `` now'
-  'See https://github.com/acme/app/pull/1 now|See https://github.com/acme/app/pull/1 now'
-  'See https://github.com/acme/app/tmp/secret now|See https://github.com/acme/app/tmp/secret now'
-  'See https://github.com/acme/app/home/alice now|See https://github.com/acme/app/home/alice now'
-  'Use and/or and A/B and 24/7 now|Use and/or and A/B and 24/7 now'
-  'Check /tmp/a then use 24/7 with A/B and/or|Check  then use 24/7 with A/B and/or'
-  'Ask /etc/hosts and/or A/B 24/7 still|Ask  and/or A/B 24/7 still'
-  'Open file:///home/alice/run.log, ok|Open file://, ok'
-)
-ITEMS11B=""
-idx=0
-for row in "${CASES[@]}"; do
-  idx=$((idx+1))
-  input=${row%%|*}
-  card11b=$(jq -nc --arg uid "t11b-$idx" --argjson num "$idx" --arg in "$input" --arg e "e11b-$idx" '{uid:$uid, number:$num, title:$in, question:{eventId:$e, decisions:[{question:$in}]}, links:[]}')
-  if [ -n "$ITEMS11B" ]; then ITEMS11B="$ITEMS11B,$card11b"; else ITEMS11B="$card11b"; fi
-done
-put_page1 "$(page_json qtest-bot "[$ITEMS11B]")"
-for n in $(seq 1 "$idx"); do put_show "t11b-$n" "$(show_json "e11b-$n" "$(ms_ago 20)")"; done
-run_sf "$FX"
-idx=0
-for row in "${CASES[@]}"; do
-  idx=$((idx+1))
-  input=${row%%|*}
-  expected=${row#*|}
-  if jq -e --arg exp "$expected" --argjson num "$idx" '.questions | map(select(.number == $num))[0] | if ($exp | length) == 0 then (.title == "" and .text == null) else (.title == $exp and .text == $exp) end' "$T/log/out" >/dev/null 2>&1; then
-    echo "PASS  path cleaning table row $idx: $input"; pass=$((pass+1))
-  else
-    echo "FAIL  path cleaning table row $idx: $input"; fail=$((fail+1))
-  fi
-done
+# One table of input|full expected output, checked against both title and text.
+# An empty expected value means the title is "" and the text is null.
+run_path_table() { # LABEL HOME_VALUE TABLE_FILE
+  local label=$1 home=$2 table=$3 items="" idx=0 input expected card row
+  new_fx
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    idx=$((idx+1))
+    input=${row%%|*}
+    card=$(jq -nc --arg uid "tp-$idx" --argjson num "$idx" --arg in "$input" --arg e "ep-$idx" '{uid:$uid, number:$num, title:$in, question:{eventId:$e, decisions:[{question:$in}]}, links:[]}')
+    if [ -n "$items" ]; then items="$items,$card"; else items="$card"; fi
+  done < "$table"
+  put_page1 "$(page_json qtest-bot "[$items]")"
+  HOME="$home" FACTORY_STATUS_MAX_QUESTION_LOOKUPS=1 run_sf "$FX"
+  idx=0
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    idx=$((idx+1))
+    input=${row%%|*}
+    expected=${row#*|}
+    if jq -e --arg exp "$expected" --argjson num "$idx" '.questions | map(select(.number == $num))[0] | if ($exp | length) == 0 then (.title == "" and .text == null) else (.title == $exp and .text == $exp) end' "$T/log/out" >/dev/null 2>&1; then
+      echo "PASS  $label row $idx: $input"; pass=$((pass+1))
+    else
+      echo "FAIL  $label row $idx: $input"; fail=$((fail+1))
+    fi
+  done < "$table"
+}
+
+# Home folder under a standard root.
+cat > "$T/paths-standard.txt" <<'TABLE'
+Should /etc/hosts be edited, or should we use A/B testing?|Should  be edited, or should we use A/B testing?
+Delete /tmp/cache, then keep the old API and/or add v2?|Delete , then keep the old API and/or add v2?
+Open file:///Users/alice/secret/key.pem now?|Open  now?
+See log:/home/alice/run.log|See log:
+/Users/alice/My Project/secret.txt|
+Ask about /Users/alice/My Project/secret.txt now?|Ask about  now?
+Run /tmp/a; then /home/b? Stored at /var/c. Done.|Run ; then ? Stored at . Done.
+Ask /etc/hosts?|Ask ?
+Stored at /tmp/cache.|Stored at .
+key=/home/alice/key.pem|key=
+Open (/tmp/cache) now|Open () now
+Run '/tmp/cache' now|Run '' now
+Run "/tmp/cache" now|Run "" now
+Run `/tmp/cache` now|Run `` now
+See https://github.com/acme/app/pull/1 now|See https://github.com/acme/app/pull/1 now
+See https://github.com/acme/app/tmp/secret now|See https://github.com/acme/app/tmp/secret now
+See https://github.com/acme/app/home/alice now|See https://github.com/acme/app/home/alice now
+Use and/or and A/B and 24/7 now|Use and/or and A/B and 24/7 now
+Check /tmp/a then use 24/7 with A/B and/or|Check  then use 24/7 with A/B and/or
+Ask /etc/hosts and/or A/B 24/7 still|Ask  and/or A/B 24/7 still
+Open file:///home/alice/run.log, ok|Open , ok
+/Users/alice/.ssh/id_rsa|
+Edit /Users/alice/.orca/software-factory/policy.json now?|Edit  now?
+/Users/alice/Code/repo/.env|
+file:///Users/alice/.aws/credentials|
+/tmp/../etc/passwd|
+/Users/alice/foo(1)/secret.txt|
+The key is in /Users/alice/.ssh/id_rsa.|The key is in .
+Open (/Users/alice/.ssh/config) now|Open () now
+Is it (see /tmp/foo(1)/a.txt)?|Is it (see )?
+Copy /tmp/a.txt to /home/bob/.cache/b.txt today|Copy  to  today
+Delete /tmp/cache.d, then keep docs/guide.md and/or drop it?|Delete , then keep docs/guide.md and/or drop it?
+/Users/alice/My Project/.env|
+Read /Users/alice/My Project/.git/config now|Read  now
+Read /Users/alice/Büro/ünïcode.txt now|Read  now
+/home/алиса/файл.txt|
+Save in /tmp/a,b/c.txt please|Save in  please
+See https://example.com/home/alice/.ssh/x and https://example.com/tmp/a.b now|See https://example.com/home/alice/.ssh/x and https://example.com/tmp/a.b now
+Docs at https://example.com/Users/bob/file.txt, ok?|Docs at https://example.com/Users/bob/file.txt, ok?
+Open file://localhost/Users/alice/.env now|Open  now
+Use [the log](/tmp/run.log) or [/tmp/b]|Use [the log]() or []
+Read /tmp/My\ Dir/a\ b.txt, ok|Read , ok
+See _/tmp/it_ and **/tmp/bold**|See _ and **
+Keep my_dir/tmp/x and a.b/c(d)/e and ../tmp/y|Keep my_dir/tmp/x and a.b/c(d)/e and ../tmp/y
+Reply by 12/31, or 1/2?|Reply by 12/31, or 1/2?
+Use /tmp/A. Then B/C testing|Use . Then B/C testing
+Check /tmp/Cache, Then A/B testing|Check , Then A/B testing
+Check /tmp/Cache; Then A/B testing|Check ; Then A/B testing
+Check /tmp/Cache: Then A/B testing|Check : Then A/B testing
+Check (/tmp/Cache) Then A/B testing|Check () Then A/B testing
+Is /tmp/x?! Or /tmp/y...|Is ?! Or ...
+PATH=/usr/bin:/bin:/opt/homebrew/bin done|PATH= done
+See http://localhost:3000/tmp/x and s3://bucket/home/alice/key|See http://localhost:3000/tmp/x and s3://bucket/home/alice/key
+TABLE
+run_path_table "path cleaning table" /Users/alice "$T/paths-standard.txt"
+ok "path cleaning table: no path piece is left anywhere in the output" "! grep -Eq 'id_rsa|policy\\.json|credentials|passwd|\\.env|key\\.pem|run\\.log|secret\\.txt' '$T/log/out'"
+
+# Home folder outside the standard roots: removed through \$HOME, with the rest of the path.
+cat > "$T/paths-home.txt" <<'TABLE'
+/data/alice/.ssh/id_rsa|
+Edit /data/alice/My Project/.env, then stop|Edit , then stop
+Kept in /data/alice now|Kept in  now
+Open file:///data/alice/notes(1).txt.|Open .
+Other /data/alicia/file stays|Other /data/alicia/file stays
+Read /srv/x.txt and /data/alice/Büro/ü.txt, ok?|Read  and , ok?
+TABLE
+run_path_table "path cleaning table (other home)" /data/alice "$T/paths-home.txt"
+ok "path cleaning table (other home): no home path piece is left in the output" "! grep -Eq '/data/alice/|id_rsa|notes|\\.env' '$T/log/out'"
 
 echo "--- 12. failed, timed-out and capped show lookups"
 new_fx
