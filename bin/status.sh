@@ -1668,20 +1668,20 @@ def q_pr_ref:
   if (type == "string") then
     (try (
       if test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+$") then
-        capture("^(?<owner>[A-Za-z0-9_.-]+)/(?<repo>[A-Za-z0-9_.-]+)#(?<prnum>[0-9]+)$")
+        capture("^(?<owner>[A-Za-z0-9_.-]+)/(?<reponame>[A-Za-z0-9_.-]+)#(?<prnum>[0-9]+)$")
       elif test("^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+") then
-        capture("^https://github\\.com/(?<owner>[A-Za-z0-9_.-]+)/(?<repo>[A-Za-z0-9_.-]+)/pull/(?<prnum>[0-9]+)")
+        capture("^https://github\\.com/(?<owner>[A-Za-z0-9_.-]+)/(?<reponame>[A-Za-z0-9_.-]+)/pull/(?<prnum>[0-9]+)")
       else null end
     ) catch null)
     | if . == null then null
-      else {owner: (.owner | ascii_downcase), repo: (.repo | ascii_downcase), num: (.prnum | tonumber)} end
+      else {owner: (.owner | ascii_downcase), repo: (.reponame | ascii_downcase), num: (.prnum | tonumber)} end
   else null end;
 def repo_id_parts:
   if (type == "string") and test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$") then
     (split("/") | {owner: (.[0] | ascii_downcase), repo: (.[1] | ascii_downcase)})
   elif (type == "string") and test("^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/|$)") then
-    (try (capture("^https://github\\.com/(?<owner>[A-Za-z0-9_.-]+)/(?<repo>[A-Za-z0-9_.-]+)(/|$)")
-      | {owner: (.owner | ascii_downcase), repo: (.repo | ascii_downcase)}) catch null)
+    (try (capture("^https://github\\.com/(?<owner>[A-Za-z0-9_.-]+)/(?<reponame>[A-Za-z0-9_.-]+)(/|$)")
+      | {owner: (.owner | ascii_downcase), repo: (.reponame | ascii_downcase)}) catch null)
   else null end;
 def q_dispatch_ref:
   if (type == "string") and test("^ctx_[A-Za-z0-9]{1,64}$") then . else null end;
