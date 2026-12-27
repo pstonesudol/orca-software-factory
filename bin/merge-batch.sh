@@ -368,6 +368,10 @@ retry cr_create_branch "$R" "$TEST_BRANCH" "$BUILD_TIP" >/dev/null 2>&1 || api_e
 CREATED_TEST=1
 BATCH_SHA=$BUILD_TIP
 
+# Save the normal repository check values before the batch override replaces them: the complete re-verification of
+# each pull request's own head after the wait must still use these normal values.
+NORMAL_CHECKS_RE="$CHECKS_RE"
+NORMAL_REQUIRED_COUNT="$REQUIRED_COUNT"
 OV_RE=$(printf '%s' "$BATCH_JSON" | jq -r 'if (.checksRe|type)=="string" and (.checksRe|length)>0 then .checksRe else empty end' 2>/dev/null)
 # shellcheck disable=SC2034 # read by checks_by_name from bin/lib.sh
 [ -n "$OV_RE" ] && CHECKS_RE="$OV_RE"
@@ -504,10 +508,35 @@ if [ -n "$PMS_CTX" ]; then
   fi
 fi
 
-# Re-read the base tip, every candidate's head and every approval signal; any change discards the batch.
-NEW_BASE=$(retry cr_branch_tip "$R" "$BASE_BRANCH" 2>/dev/null) || api_error "could not re-read the tip of $BASE_BRANCH"
-[[ "$NEW_BASE" =~ ^[0-9a-f]+$ ]] || api_error "could not re-read the tip of $BASE_BRANCH"
-[ "$NEW_BASE" = "$BASE_TIP" ] || discard_batch "$BASE_BRANCH moved from ${BASE_TIP:0:12} to ${NEW_BASE:0:12}"
+# After the checks and any preMergeStatus passed, run the complete verification again for every kept candidate. A
+# failed condition discards the batch; a forge API error merges nothing and exits 6. The pull request's own head is
+# checked with the normal repository values even when the batch override was used for the batch commit above, and
+# the verified head must still equal the head recorded before the batch was built.
+for idx in "${ACTIVE[@]}"; do
+  [ "${C_KEPT[$idx]:-0}" = 1 ] || continue
+  k=${C_KEYS[$idx]}; pr=${C_PRS[$idx]}; want=${C_HEADS[$idx]}
+  vout=$( (
+    # shellcheck disable=SC2034 # read by checks_by_name and checks_ok from bin/lib.sh
+    CHECKS_RE="$NORMAL_CHECKS_RE"
+    # shellcheck disable=SC2034 # read by checks_by_name and checks_ok from bin/lib.sh
+    REQUIRED_COUNT="$NORMAL_REQUIRED_COUNT"
+    fail() { echo "$1"; exit 2; }
+    api_error() { echo "$1"; exit 6; }
+    verify_candidate "$k" "$pr"
+  ) 2>&1 ); vrc=$?
+  vreason=$(printf '%s' "$vout" | tr '\n' ' ' | sed 's/[[:space:]]*$//' | cut -c1-240)
+  if [ "$vrc" -eq 6 ]; then
+    api_error "batch re-verification could not read PR $pr: $vreason"
+  elif [ "$vrc" -ne 0 ]; then
+    discard_batch "re-verification failed for PR $pr: $vreason"
+  fi
+  vhead=$(printf '%s\n' "$vout" | tail -n 1 | tr -d '\r')
+  [[ "$vhead" =~ ^[0-9a-f]+$ ]] || api_error "batch re-verification returned no verified head for PR $pr"
+  [ "$vhead" = "$want" ] || discard_batch "PR $pr head moved from ${want:0:12} to ${vhead:0:12}"
+done
+
+# Re-read every candidate's head and approval signal, then the base tip last, directly before the first merge; any
+# change discards the batch.
 for idx in "${ACTIVE[@]}"; do
   [ "${C_KEPT[$idx]:-0}" = 1 ] || continue
   k=${C_KEYS[$idx]}; pr=${C_PRS[$idx]}
@@ -517,6 +546,9 @@ for idx in "${ACTIVE[@]}"; do
   [ "$cur" = "${C_HEADS[$idx]}" ] || discard_batch "PR $pr head moved from ${C_HEADS[$idx]:0:12} to ${cur:0:12}"
   "$B/approval.sh" "$k" "$pr" >/dev/null || discard_batch "approval signal disappeared for PR $pr"
 done
+NEW_BASE=$(retry cr_branch_tip "$R" "$BASE_BRANCH" 2>/dev/null) || api_error "could not re-read the tip of $BASE_BRANCH"
+[[ "$NEW_BASE" =~ ^[0-9a-f]+$ ]] || api_error "could not re-read the tip of $BASE_BRANCH"
+[ "$NEW_BASE" = "$BASE_TIP" ] || discard_batch "$BASE_BRANCH moved from ${BASE_TIP:0:12} to ${NEW_BASE:0:12}"
 
 for idx in "${ACTIVE[@]}"; do
   [ "${C_KEPT[$idx]:-0}" = 1 ] || continue
