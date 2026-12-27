@@ -1511,6 +1511,22 @@ jq '.attempts=3 | .clashRounds=1 | .prNumber=5 | .lastFixRoundKind="clash" | .la
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_PR_STATE=open STUB_PR_MERGEABLE=clean STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' "$SFT/bin/recover.sh" > "$T/log/recover-clash-red-real" 2>&1; rc=$?
 ok "a red check after a clash fix that is not proven from the base update stays a real-problem round and asks the owner at attempts 3" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-clash-red-real' && ! grep -q 'merge-stub' '$STUB_LOG' && jq -e '.stage==\"released\" and .attempts==3 and .clashRounds==1 and ((.factoryReleaseReason // \"\") | contains(\"limits.maxRemediationAttempts\"))' '$F' >/dev/null"
+
+echo "--- DEV-741: a green continuation after a clash fix is not skipped by clashCountedHead"
+merge_claim 0 1 '.lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-done" | .clashCountedHead="newhead"'
+run_recover_env 'STUB_CHECKS_JSON=[{"name":"build","state":"pass"}]'
+ok "a green continuation with the head in clashCountedHead restarts merge and counts one clash round" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && ! grep -q 'still red' '$T/log/recover-741' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==0 and .clashRounds==2 and .stage==\"merging\"' '$F' >/dev/null"
+merge_claim 3 1 '.lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-done" | .clashCountedHead="newhead"'
+run_recover_env 'STUB_CHECKS_JSON=[{"name":"build","state":"pass"}]'
+ok "a green continuation with the head in clashCountedHead at attempts 3 restarts merge and leaves attempts unchanged" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && ! grep -q 'still red\|released' '$T/log/recover-741' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==2 and .stage==\"merging\"' '$F' >/dev/null && ! grep -q 'orca linear label add\|orca linear comment add' '$STUB_LOG'"
+merge_claim 3 1 '.lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-done" | .clashCountedHead="newhead"'
+cp "$F" "$T/clash-counted-green-dry-before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env "${RECOVER_ENV[@]}" 'STUB_CHECKS_JSON=[{"name":"build","state":"pass"}]' "$SFT/bin/recover.sh" --dry > "$T/log/recover-741" 2>&1; rc=$?
+ok "the dry run on a green continuation with the head in clashCountedHead would rerun merge and changes nothing" "[ $rc = 0 ] && grep -q 'WOULD rerun merge queue for ENG-1 PR 5' '$T/log/recover-741' && ! grep -q 'still red\|WOULD release' '$T/log/recover-741' && cmp -s '$T/clash-counted-green-dry-before' '$F' && ! grep -q 'merge-stub' '$STUB_LOG' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+merge_claim 0 1 '.lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-done" | .clashCountedHead="newhead"'
+run_recover_env
+ok "the same head with a proven red check is still skipped without a clash count" "[ $rc = 0 ] && ! grep -q 'merge-stub' '$STUB_LOG' && grep -q 'needs a fix round with bin/run.sh ENG-1 fix' '$T/log/recover-741' && grep -q 'still red after a base branch clash round' '$T/log/recover-741' && jq -e '.attempts==0 and .clashRounds==1 and .clashCountedHead==\"newhead\" and .stage==\"merging\"' '$F' >/dev/null"
 cp "$T/merge.real3" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
