@@ -397,25 +397,29 @@ case "$STRICTNESS" in
   *) fail8 "batching off: $BASE_BRANCH could not be read";;
 esac
 
-# Lock each candidate without waiting. A busy candidate is dropped, never waited for.
+# Lock each candidate without waiting. A busy candidate is dropped, never waited for. Each flag is set before the
+# call so a signal that arrives while the call runs still finds it in teardown, and cleared only when the call
+# certainly took nothing; every release is owner checked, so releasing a lock this run does not hold changes nothing.
 i=0
 while [ "$i" -lt "$N" ]; do
   k=${C_KEYS[$i]}; pr=${C_PRS[$i]}; co=${C_CLAIM_OWNER[$i]}; po=${C_PR_OWNER[$i]}
+  C_LOCK[$i]=1
   CLAIM_LOCK_OWNER="$co" "$B/claimctl.sh" lock "$k" >/dev/null 2>&1; lrc=$?
   if [ "$lrc" -ne 0 ]; then
+    C_LOCK[$i]=0
     echo "batch: drop $k PR $pr: claim busy"
     log "$k" merge "batch: claim busy, dropped from batch"
     i=$((i+1)); continue
   fi
-  C_LOCK[$i]=1
+  C_PRLOCK[$i]=1
   if ! "$B/lock.sh" acquire "pr-$pr" "$po" 90 >/dev/null 2>&1; then
+    C_PRLOCK[$i]=0
     echo "batch: drop $k PR $pr: PR is locked"
     log "$k" merge "batch: PR $pr is locked, dropped from batch"
     "$B/claimctl.sh" unlock "$k" "$co" >/dev/null 2>&1 || true
     C_LOCK[$i]=0
     i=$((i+1)); continue
   fi
-  C_PRLOCK[$i]=1
   C_KEPT[$i]=1
   i=$((i+1))
 done
@@ -553,12 +557,14 @@ LEAD_KEY=${C_KEYS[$LEAD_IDX]}; LEAD_PR=${C_PRS[$LEAD_IDX]}
 LEAD_ID=$(mq_id "$LEAD_KEY" "$LEAD_PR")
 QUEUE_LOCK_OWNER="merge-$LEAD_KEY-pr$LEAD_PR-$$"
 
-# Register every batched pull request with the advisory merge queue and wait for this repository's queue lock.
+# Register every batched pull request with the advisory merge queue and wait for this repository's queue lock. The
+# queue entry flag is set before mq_register so a signal during the write still removes the entry; a failed register
+# that certainly wrote nothing clears it again.
 for idx in "${ACTIVE[@]}"; do
   k=${C_KEYS[$idx]}; pr=${C_PRS[$idx]}
   since=$(jq -r '.awaitingSince // .reviewPostedAt // .stageStartedAt // empty' "$(claim_dir "$k")/state.json" 2>/dev/null)
-  mq_register "$k" "$pr" "$since"
   C_MQ[$idx]=1
+  mq_register "$k" "$pr" "$since" || C_MQ[$idx]=0
   C_READY[$idx]="$MQ_REGISTERED_READY"
 done
 LEAD_READY=${C_READY[$LEAD_IDX]}
@@ -620,8 +626,11 @@ batch_take_queue_lock() {
   if mq_in_grace || batch_wake_gap 0; then
     return 2
   fi
-  "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 90 >/dev/null 2>&1 || return 1
   HAVE_Q=1
+  if ! "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 90 >/dev/null 2>&1; then
+    HAVE_Q=0
+    return 1
+  fi
   if mq_in_grace || batch_wake_gap 0; then
     "$B/lock.sh" release merge-queue "$QUEUE_LOCK_OWNER" >/dev/null 2>&1 || true
     HAVE_Q=0
@@ -672,10 +681,13 @@ mq_status_merging "$LEAD_KEY" "$LEAD_PR" 2>/dev/null || true
 BASE_TIP=$(retry cr_branch_tip "$R" "$BASE_BRANCH" 2>/dev/null) || api_error "could not read the tip of $BASE_BRANCH"
 [[ "$BASE_TIP" =~ ^[0-9a-f]+$ ]] || api_error "could not read the tip of $BASE_BRANCH"
 EPOCH=$(now_epoch)
-BUILD_BRANCH="factory/batch-build/$PROJECT_SLUG-$EPOCH"
-TEST_BRANCH="factory/batch/$PROJECT_SLUG-$EPOCH"
-retry cr_create_branch "$R" "$BUILD_BRANCH" "$BASE_TIP" >/dev/null 2>&1 || api_error "could not create $BUILD_BRANCH"
+BUILD_BRANCH="factory/batch-build/$PROJECT_SLUG-$EPOCH-$$"
+TEST_BRANCH="factory/batch/$PROJECT_SLUG-$EPOCH-$$"
+# Set each branch flag before its create call and never clear it after a failed create: teardown then tries the
+# delete, and a branch that does not exist counts as clean. The branch names carry this process id so a delete can
+# never hit another run's branch.
 CREATED_BUILD=1
+retry cr_create_branch "$R" "$BUILD_BRANCH" "$BASE_TIP" >/dev/null 2>&1 || api_error "could not create $BUILD_BRANCH"
 
 for idx in "${ACTIVE[@]}"; do
   [ "${C_KEPT[$idx]:-0}" = 1 ] || continue
@@ -703,8 +715,9 @@ done
 
 BUILD_TIP=$(retry cr_branch_tip "$R" "$BUILD_BRANCH" 2>/dev/null) || api_error "could not read the tip of $BUILD_BRANCH"
 [[ "$BUILD_TIP" =~ ^[0-9a-f]+$ ]] || api_error "could not read the tip of $BUILD_BRANCH"
-retry cr_create_branch "$R" "$TEST_BRANCH" "$BUILD_TIP" >/dev/null 2>&1 || api_error "could not create $TEST_BRANCH"
 CREATED_TEST=1
+retry cr_create_branch "$R" "$TEST_BRANCH" "$BUILD_TIP" >/dev/null 2>&1 || api_error "could not create $TEST_BRANCH"
+
 BATCH_SHA=$BUILD_TIP
 
 # Save the normal repository check values before the batch override replaces them: the complete re-verification of
