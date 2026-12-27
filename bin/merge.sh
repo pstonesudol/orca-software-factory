@@ -671,14 +671,29 @@ if ! mq_record_turn "$MQ_SELF_ID" "$PR" "$MQ_READY_SINCE"; then
 fi
 mq_status_merging "$K" "$PR"
 "$B/claimctl.sh" set-stage "$K" merging
+# Read the head before and after the pre-update CI wait. Record it only when both reads succeed and name the same head,
+# so a push during the wait is never recorded as tested green; otherwise clear any older green head. A failed read here
+# is not a merge error.
+PRE_WAIT_HEAD=""
+POST_WAIT_HEAD=""
+if PRE_WAIT_JSON=$(cr_view "$R" "$PR" headSha 2>/dev/null); then
+  PRE_WAIT_HEAD=$(printf '%s' "$PRE_WAIT_JSON" | jq -r '.headSha // empty' 2>/dev/null) || PRE_WAIT_HEAD=""
+fi
 wait_ci || fail "CI not green before update: $WAIT_CI_MSG"
+if POST_WAIT_JSON=$(cr_view "$R" "$PR" headSha 2>/dev/null); then
+  POST_WAIT_HEAD=$(printf '%s' "$POST_WAIT_JSON" | jq -r '.headSha // empty' 2>/dev/null) || POST_WAIT_HEAD=""
+fi
 # Record the head whose required checks were green just before any branch update, so recover.sh can later prove
 # that a failed check after an automatic base-only update came from another merge (base_clash_proof).
-if GREEN_JSON=$(cr_view "$R" "$PR" headSha 2>/dev/null); then
-  GREEN_HEAD=$(printf '%s' "$GREEN_JSON" | jq -r '.headSha // empty' 2>/dev/null) || GREEN_HEAD=""
-  if [ -n "$GREEN_HEAD" ]; then
-    "$B/claimctl.sh" set-field "$K" checksGreenHead "$GREEN_HEAD"
-    "$B/claimctl.sh" set-field "$K" checksGreenAt "$(date -u +%FT%TZ)"
+if [ -n "$PRE_WAIT_HEAD" ] && [ "$PRE_WAIT_HEAD" = "$POST_WAIT_HEAD" ]; then
+  "$B/claimctl.sh" set-field "$K" checksGreenHead "$PRE_WAIT_HEAD"
+  "$B/claimctl.sh" set-field "$K" checksGreenAt "$(date -u +%FT%TZ)"
+else
+  CLEAR_F="$(claim_dir "$K")/state.json"
+  if jq 'del(.checksGreenHead, .checksGreenAt)' "$CLEAR_F" > "$CLEAR_F.tmp.$$" && mv "$CLEAR_F.tmp.$$" "$CLEAR_F"; then
+    :
+  else
+    rm -f "$CLEAR_F.tmp.$$"
   fi
 fi
 MST=$(merge_state_pr "$R" "$PR")
