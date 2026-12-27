@@ -506,15 +506,26 @@ ok "doctor shows a per-repository batch on with maxSize" "[ $rc = 0 ] && [ \"\$(
 jq '.repositories["Second App"].batch={enabled:false,maxSize:3}' "$P" > "$T/pol" && mv "$T/pol" "$P"
 rc=$(doc --offline)
 ok "doctor shows a per-repository batch off (repository)" "[ $rc = 0 ] && [ \"\$(batch_line 'Second App')\" = '      batch: off (repository)' ]"
-jq '.merge.batch={enabled:"yes",maxSize:5}' "$P" > "$T/pol" && mv "$T/pol" "$P"
+jq '.merge.batch={enabled:"yes",maxSize:5} | del(.repositories["Second App"].batch)' "$P" > "$T/pol" && mv "$T/pol" "$P"
 rc=$(doc --offline)
-ok "doctor shows off (invalid value) for an invalid batch object" "[ $rc = 1 ] && [ \"\$(batch_line 'Test App')\" = '      batch: off (invalid value)' ]"
+ok "doctor shows off (invalid value) for a non-boolean batch.enabled" "[ $rc = 1 ] && [ \"\$(batch_line 'Test App')\" = '      batch: off (invalid value)' ]"
+jq '.merge.batch="on" | del(.repositories["Second App"].batch)' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows off (invalid value) for a non-object batch setting" "[ $rc = 1 ] && [ \"\$(batch_line 'Test App')\" = '      batch: off (invalid value)' ]"
 jq '.merge.batch={enabled:true} | del(.repositories["Second App"].batch)' "$P" > "$T/pol" && mv "$T/pol" "$P"
 rc=$(doc --offline)
 ok "doctor shows batch on with the fallback maxSize 5 and says it is the fallback when maxSize is missing" "[ \"\$(batch_line 'Test App')\" = '      batch: on (maxSize 5, fallback)' ] && [ \"\$(batch_line 'Second App')\" = '      batch: on (maxSize 5, fallback)' ]"
-jq '.merge.batch={enabled:true,maxSize:1} | del(.repositories["Second App"].batch)' "$P" > "$T/pol" && mv "$T/pol" "$P"
+for bad_max in 1 2.5 '"5"'; do
+  jq ".merge.batch={enabled:true,maxSize:$bad_max} | del(.repositories[\"Second App\"].batch)" "$P" > "$T/pol" && mv "$T/pol" "$P"
+  rc=$(doc --offline)
+  ok "doctor shows enabled batch with invalid maxSize $bad_max as on with the fallback 5 and says the policy maxSize is invalid and ignored" "[ $rc = 1 ] && [ \"\$(batch_line 'Test App')\" = '      batch: on (maxSize 5, fallback; policy maxSize invalid and ignored)' ] && [ \"\$(batch_line 'Second App')\" = '      batch: on (maxSize 5, fallback; policy maxSize invalid and ignored)' ]"
+done
+cp "$SFT/bin/lib.sh" "$T/lib.sh.bak"
+printf 'false\n' > "$SFT/bin/lib.sh"
+jq '.merge.batch={enabled:true,maxSize:5} | del(.repositories["Second App"].batch)' "$P" > "$T/pol" && mv "$T/pol" "$P"
 rc=$(doc --offline)
-ok "doctor keeps a present but invalid maxSize reported as invalid" "[ $rc = 1 ] && [ \"\$(batch_line 'Test App')\" = '      batch: off (invalid value)' ]"
+ok "doctor says the batch maxSize could not be read when the bin/lib.sh helper cannot be run" "[ \"\$(batch_line 'Test App')\" = '      batch: on (maxSize could not be read)' ] && [ \"\$(batch_line 'Second App')\" = '      batch: on (maxSize could not be read)' ]"
+cp "$T/lib.sh.bak" "$SFT/bin/lib.sh"
 cp "$T/policy.before-batch" "$P"
 jq '.repositories["Test App"].batch={enabled:true,maxSize:2} | del(.merge.batch) | .repositories["Second App"].requiredCheckCount=1 | .repositories["Third App"].requiredCheckCount=1' "$P" > "$T/pol" && mv "$T/pol" "$P"
 rc=$(STUB_RULES_JSON='[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true}}]' doc)

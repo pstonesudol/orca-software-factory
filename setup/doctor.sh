@@ -29,7 +29,7 @@ batch_size_info() { # CONFIG_JSON
     bash -c '. "$1/bin/lib.sh" >/dev/null 2>&1 || exit 1; batch_max_size "$2"' _ "$SF" "$1" 2>/dev/null) || out=""
   case "$out" in
     *" set"|*" missing"|*" invalid") printf '%s\n' "$out";;
-    *) printf '5 missing\n';;
+    *) printf '? unreadable\n';;
   esac
 }
 
@@ -253,7 +253,8 @@ while IFS= read -r PROJ; do
     case "$BATCH_MAX" in
       *" set") BATCH_DISP="on (maxSize ${BATCH_MAX%% *})";;
       *" missing") BATCH_DISP="on (maxSize ${BATCH_MAX%% *}, fallback)";;
-      *) BATCH_DISP="off (invalid value)";;
+      *" invalid") BATCH_DISP="on (maxSize ${BATCH_MAX%% *}, fallback; policy maxSize invalid and ignored)";;
+      *) BATCH_DISP="on (maxSize could not be read)";;
     esac
   fi
   echo "      batch: $BATCH_DISP"
