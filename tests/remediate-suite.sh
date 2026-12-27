@@ -1660,6 +1660,65 @@ rc=$(STUB_UNRESOLVED_THREADS=0 run)
 ok "a stage review claim with a conflict and no worker starts a fix worker as a clash round" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==0 and .clashRounds==1 and .stage==\"fix\"' '$F' >/dev/null"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
+# Review round history built with the real findings.sh record and check commands, so the fixture has the real shape.
+printf 'FINDING 1 [blocking]: Keep the public API stable\n' > "$T/f-family.md"
+printf 'F1: not fixed - left for a follow-up\n' > "$T/f-family-report.md"
+: > "$T/f-approved.md"
+
+claim released 3
+rc=0; "$SFT/bin/findings.sh" record ENG-1 5 CHANGES_REQUESTED "$T/f-family.md" oldhead >/dev/null 2>&1 || rc=$?
+ok "findings fixture: all three review commands record changes requested, answer not fixed and approve" "[ $rc = 0 ] && jq -e '.reviewRounds.rounds[0].verdict==\"CHANGES_REQUESTED\" and .reviewRounds.findings[0].status==\"open\" and .reviewRounds.findings[0].blocking==true' '$F' >/dev/null"
+rc=0; "$SFT/bin/findings.sh" check ENG-1 "$T/f-family-report.md" >/dev/null 2>&1 || rc=$?
+ok "findings fixture: not fixed keeps the blocking finding open" "[ $rc = 0 ] && jq -e '.reviewRounds.findings[0].status==\"open\" and (.reviewRounds.findings[0].answer|startswith(\"not fixed -\"))' '$F' >/dev/null"
+rc=0; "$SFT/bin/findings.sh" record ENG-1 5 APPROVED "$T/f-approved.md" newhead >/dev/null 2>&1 || rc=$?
+ok "findings fixture: APPROVED appends a latest approved round without closing the open finding" "[ $rc = 0 ] && jq -e '.reviewRounds.rounds[-1].verdict==\"APPROVED\" and .reviewRounds.findings[0].status==\"open\"' '$F' >/dev/null"
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "a conflict after changes requested, not fixed and APPROVED at attempts 3 starts a fix worker and raises clashRounds only" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==3 and .clashRounds==1' '$F' >/dev/null"
+ok "the approved-round conflict asks no owner question" "! grep -q 'linear comment add ENG-1' '$STUB_LOG' && ! grep -q 'linear label add ENG-1 --label needs-human' '$STUB_LOG'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+claim released 3
+"$SFT/bin/findings.sh" record ENG-1 5 CHANGES_REQUESTED "$T/f-family.md" oldhead >/dev/null 2>&1
+"$SFT/bin/findings.sh" check ENG-1 "$T/f-family-report.md" >/dev/null 2>&1
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "without the APPROVED round the same conflict at attempts 3 asks the owner and starts no worker" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && [ \$(grep -c 'linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && jq -e '.ownerAskedAt != null and .attempts==3 and (.clashRounds // 0)==0' '$F' >/dev/null"
+ok "the outstanding finding conflict asks under limits.maxRemediationAttempts" "grep -q 'limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG'"
+
+claim released 0
+set_review_rounds 5 '[{"id":"F1","blocking":true,"status":"open"}]' '[{"round":1,"verdict":"APPROVED"}]'
+jq '.reviewRounds.findings="unreadable"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "a malformed review record whose last round is APPROVED counts as a real-problem round" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null && grep -q 'round 1 of 3, real-problem round, limit limits.maxRemediationAttempts' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+matrix_bad=0; matrix_cases=0
+for verdict in APPROVED CHANGES_REQUESTED none; do
+  for status in open closed; do
+    for blocking in true false; do
+      case "$verdict" in
+        APPROVED) rounds='[{"round":1,"verdict":"CHANGES_REQUESTED"},{"round":2,"verdict":"APPROVED"}]';;
+        CHANGES_REQUESTED) rounds='[{"round":1,"verdict":"CHANGES_REQUESTED"}]';;
+        none) rounds='[]';;
+      esac
+      jq -n --argjson rounds "$rounds" --arg status "$status" --argjson blocking "$blocking" \
+        '{reviewRounds:{pr:5,stop:false,ownerQuestionAt:null,findings:[{id:"F1",blocking:$blocking,status:$status}],rounds:$rounds}}' > "$T/matrix.json"
+      expect=clash
+      [ "$verdict" = APPROVED ] || { [ "$status" = open ] && [ "$blocking" = true ] && expect=real; }
+      got=clash
+      ( export FACTORY_DEFER_PROJECT=1; . "$SFT/bin/lib.sh"; review_rounds_real "$T/matrix.json" 5 ) && got=real
+      matrix_cases=$((matrix_cases+1))
+      if [ "$got" != "$expect" ]; then
+        matrix_bad=$((matrix_bad+1))
+        echo "  matrix mismatch: verdict=$verdict status=$status blocking=$blocking expected=$expect got=$got"
+      fi
+    done
+  done
+done
+ok "all 12 last verdict, finding status and blocking combinations follow the review round rule" "[ $matrix_cases = 12 ] && [ $matrix_bad = 0 ]"
+
 cp "$T/pol.before-741" "$SFT/intake-policy.json"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
