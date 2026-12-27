@@ -1,7 +1,11 @@
 {
   "schemaVersion": 1,
   "generatedAt": "2026-12-21T10:00:00Z",
-  "features": ["ticket-detail", "merge-line", "ticket-detail-remote"],
+  "features": [
+    "ticket-detail",
+    "merge-line",
+    "ticket-detail-remote"
+  ],
   "factory": {
     "enabled": true,
     "intakePause": null,
@@ -11,7 +15,7 @@
   "limits": {
     "slots": 3,
     "slotsUsed": 0,
-    "held": 3,
+    "held": 4,
     "maxHeld": 10,
     "stageTimeoutMinutes": 45,
     "ciWaitMaxMinutes": 60,
@@ -167,6 +171,51 @@
       "workspace": {
         "name": "ENG-142",
         "branch": "factory/ENG-142"
+      },
+      "clashRounds": 0
+    },
+    {
+      "issue": "ENG-143",
+      "title": "Add invoice reminder schedule",
+      "issueUrl": "https://linear.app/acme/issue/ENG-143",
+      "kind": "impl",
+      "repository": "storefront",
+      "stage": "dev",
+      "status": "waiting-other-work",
+      "statusReason": "on hold, waiting for a recorded pull request or ticket",
+      "needsOwner": false,
+      "ownerAction": null,
+      "attempts": 0,
+      "skipped": [],
+      "startedAt": "2026-12-21T09:38:00Z",
+      "stageStartedAt": "2026-12-21T09:43:00Z",
+      "lastProgressAt": "2026-12-21T09:44:00Z",
+      "waitingSince": "2026-12-21T09:43:00Z",
+      "timeoutAt": null,
+      "blockedBy": {
+        "pr": 144,
+        "issue": null
+      },
+      "review": {
+        "route": null,
+        "verdict": null,
+        "approved": null,
+        "waitUntil": null
+      },
+      "pr": {
+        "number": null,
+        "url": null,
+        "state": null,
+        "checks": null
+      },
+      "worker": {
+        "role": "developer",
+        "live": false,
+        "model": "acme/model-a"
+      },
+      "workspace": {
+        "name": "ENG-143",
+        "branch": "factory/ENG-143"
       },
       "clashRounds": 0
     }

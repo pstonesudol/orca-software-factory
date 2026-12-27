@@ -241,7 +241,7 @@ emit() { # FIELD VALUE: the one writer for every dynamic value in the draft
       printf '| %s | %s | %s | %s |\n' "$a1" "$a2" "$a3" "$a4" >> "$DRAFT";;
     hold_count)
       k="${value%% *}"; val="${value#* }"
-      case "$k" in overlap-pr|overlap-issue|blocker|owner) ;; *) k="<unknown>";; esac
+      case "$k" in overlap-pr|overlap-issue|blocker|waiting-pr|waiting-issue|owner) ;; *) k="<unknown>";; esac
       if is_int "$val"; then out="$val"; else out="<unknown>"; fi
       printf 'hold kind %s: %s\n' "$k" "$out" >> "$DRAFT";;
     claims)
@@ -630,6 +630,8 @@ else
         overlapPr: (.overlapPr // null),
         overlapIssue: (.overlapIssue // null),
         blockerIssue: (.blockerIssue // null),
+        waitingForPr: (.waitingForPr // null),
+        waitingForIssue: (.waitingForIssue // null),
         repo: (if (.repo|type)=="string" then .repo else "" end)
       } end
     ' "$1" 2>/dev/null)
@@ -673,6 +675,8 @@ else
       elif .overlapPr != null then "overlap-pr"
       elif .overlapIssue != null then "overlap-issue"
       elif .blockerIssue != null then "blocker"
+      elif .waitingForPr != null then "waiting-pr"
+      elif .waitingForIssue != null then "waiting-issue"
       else "owner" end;
     [ inputs | select(type=="object") |
       (.stage // "") as $st |
@@ -692,7 +696,7 @@ else
   else
     emit claims ok
     printf '%s\n' "| stage | kind | active | held |" "| --- | --- | --- | --- |" >> "$DRAFT"
-    h_overlap_pr=0; h_overlap_issue=0; h_blocker=0; h_owner=0; claim_total_val=0
+    h_overlap_pr=0; h_overlap_issue=0; h_blocker=0; h_waiting_pr=0; h_waiting_issue=0; h_owner=0; claim_total_val=0
     # TOTAL is deferred to after every ROW line instead of emitted as soon as it is read, so
     # "live claims: N" never lands between the table header and its first row (layout fix).
     while IFS=$'\t' read -r tag a b c d; do
@@ -704,6 +708,8 @@ else
             overlap-pr) h_overlap_pr="$b";;
             overlap-issue) h_overlap_issue="$b";;
             blocker) h_blocker="$b";;
+            waiting-pr) h_waiting_pr="$b";;
+            waiting-issue) h_waiting_issue="$b";;
             owner) h_owner="$b";;
           esac;;
       esac
@@ -712,6 +718,8 @@ else
     emit hold_count "overlap-pr $h_overlap_pr"
     emit hold_count "overlap-issue $h_overlap_issue"
     emit hold_count "blocker $h_blocker"
+    emit hold_count "waiting-pr $h_waiting_pr"
+    emit hold_count "waiting-issue $h_waiting_issue"
     emit hold_count "owner $h_owner"
   fi
   if [ "$CLAIM_BAD" -gt 0 ]; then printf 'unreadable claims: %s\n' "$CLAIM_BAD" >> "$DRAFT"; fi

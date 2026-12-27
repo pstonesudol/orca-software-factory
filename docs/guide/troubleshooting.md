@@ -58,8 +58,9 @@ Stop and ask the owner if the precheck exits 2, if the ticket needs a label or p
 
 **Confirm:** Run `bin/claimctl.sh show <KEY>` to read the stage, `stageStartedAt`, `onHold`, `attempts` and `dispatchId`, and run `bin/watchdog.sh --dry` to see what the watchdog would do.
 **Fix:** First find out why it is waiting from the Confirm commands, then wait for the health sweep to act, and do not run `bin/watchdog.sh` or `bin/recover.sh` by hand.
-These waits are not stalls: stage `awaiting-approval` does not time out, an `onHold` claim with `overlapPr`, `overlapIssue` or `blockerIssue` waits for its blocker and is released by `bin/release-holds.sh`, and pending CI time does not count toward `limits.stageTimeoutMinutes` up to `limits.ciWaitMaxMinutes`.
-An `onHold` claim with none of those three fields is parked on an owner decision, so wait for the owner.
+These waits are not stalls: stage `awaiting-approval` does not time out, an `onHold` claim with `overlapPr`, `overlapIssue` or `blockerIssue` waits for its blocker and is released by `bin/release-holds.sh`, an `onHold` claim with `waitingForPr` or `waitingForIssue` is a recorded wait that nothing lifts automatically and is resumed by hand with `onHold false` after the work it waits for, clearing `waitingForPr` and `waitingForIssue`, and pending CI time does not count toward `limits.stageTimeoutMinutes` up to `limits.ciWaitMaxMinutes`.
+An `onHold` claim with none of those five fields is parked on an owner decision, so wait for the owner.
+A claim at stage `review` whose review is approved and that has no live worker is waiting for the tests or its turn in the merge queue, reported as `merging` with reason `review approved, waiting for the tests or the merge queue`, and only becomes `stuck` past its time limit.
 **Stop and ask:** Stop and ask the owner before running `bin/watchdog.sh` or `bin/recover.sh` by hand: they act across all projects even with the master switch off and can stop a worker, release the claim, add `needs-human`, move the Linear ticket and relaunch paid workers, and a relaunch started from a terminal has no chat to receive its `worker_done`.
 Stop and ask the owner before changing any limit, before releasing a claim by hand, and if someone else may have set a hold on purpose.
 

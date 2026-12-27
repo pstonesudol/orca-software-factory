@@ -305,12 +305,24 @@ mk ENG-112; jq -nc --arg t "$(ago 40)" '{issue:"ENG-112",repo:"acme/test-app",st
 mk ENG-113; jq -nc --arg t "$(ago 5)" '{issue:"ENG-113",repo:"acme/test-app",stage:"dev",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-113/state.json"
 REL_TS=$(ago 5)
 mk ENG-114; jq -nc --arg t "$(ago 15)" --arg r "$REL_TS" '{issue:"ENG-114",repo:"acme/test-app",stage:"released",stageStartedAt:$t,releasedAt:$r}' > "$FX/state/claims/test-app/ENG-114/state.json"
+mk ENG-115; jq -nc --arg t "$(ago 4)" '{issue:"ENG-115",repo:"acme/test-app",stage:"dev",onHold:true,waitingForPr:144,stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-115/state.json"
+mk ENG-116; jq -nc --arg t "$(ago 4)" '{issue:"ENG-116",repo:"acme/test-app",stage:"spec",onHold:true,waitingForIssue:"ENG-271",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-116/state.json"
+mk ENG-117; jq -nc --arg t "$(ago 5)" --arg r "$(ago 3)" '{issue:"ENG-117",repo:"acme/test-app",stage:"review",reviewRoute:"bot",botSentAt:$t,botReplyAt:$r,reviewApproved:true,stageStartedAt:$t,dispatchId:"disp-approved-bot"}' > "$FX/state/claims/test-app/ENG-117/state.json"
+mk ENG-118; jq -nc --arg t "$(ago 5)" '{issue:"ENG-118",repo:"acme/test-app",stage:"review",reviewApproved:true,stageStartedAt:$t,dispatchId:"disp-approved-worker"}' > "$FX/state/claims/test-app/ENG-118/state.json"
+mk ENG-119; jq -nc --arg t "$(ago 60)" --arg r "$(ago 58)" '{issue:"ENG-119",repo:"acme/test-app",stage:"review",reviewRoute:"bot",botSentAt:$t,botReplyAt:$r,reviewApproved:true,stageStartedAt:$t,dispatchId:"disp-approved-past"}' > "$FX/state/claims/test-app/ENG-119/state.json"
+mk ENG-120; jq -nc --arg t "$(ago 5)" '{issue:"ENG-120",repo:"acme/test-app",stage:"review",reviewApproved:false,stageStartedAt:$t,dispatchId:"disp-review-live"}' > "$FX/state/claims/test-app/ENG-120/state.json"
 mkdir -p "$FX/logs"
 {
   printf '{"time":"%s","event":"worker_start","issue":"ENG-113","stage":"dev","model":"acme/model-old","result":"SECRET_RESULT"}\n' "$(ago 6)"
   printf '{"time":"%s","event":"worker_start","issue":"ENG-113","stage":"dev","model":"acme/model-zzz","result":"SECRET_RESULT"}\n' "$(ago 4)"
 } > "$FX/logs/factory.jsonl"
-run_sf "$FX"
+WLMAP_RULES=$(jq -nc '{
+  "disp-approved-bot": {ok:true,result:{stage:"settled"}},
+  "disp-approved-worker": {ok:true,result:{stage:"settled"}},
+  "disp-approved-past": {ok:true,result:{stage:"settled"}},
+  "disp-review-live": {ok:true,result:{stage:"running"}}
+}')
+STUB_ORCA_WORKER_MAP="$WLMAP_RULES" run_sf "$FX"
 ok "status rules fixture exits 0" "[ $RC = 0 ]"
 check_shape "status rules" "$T/log/out"
 okj "stage done gives done / stage is done" '.claims | any(.[]; .issue == "ENG-101" and .stage == "done" and .status == "done" and .statusReason == "stage is done" and .needsOwner == false)' "$T/log/out"
@@ -332,10 +344,55 @@ okj "ci-wait with recent ciWaitStartedAt gives working against 60 minutes, not 4
 okj "dev inside its limit gives null status, reason, needsOwner and ownerAction" '.claims | any(.[]; .issue == "ENG-113" and .status == null and .statusReason == null and .needsOwner == null and .ownerAction == null and (.timeoutAt | type) == "string")' "$T/log/out"
 okj "worker.model uses newest worker_start log line" '.claims | any(.[]; .issue == "ENG-113" and .worker.model == "acme/model-zzz")' "$T/log/out"
 okj "released claim gives null status, reason, needsOwner and ownerAction" "(.claims | any(.[]; .issue == \"ENG-114\" and .status == null and .statusReason == null and .needsOwner == null and .ownerAction == null and .waitingSince == \"$REL_TS\"))" "$T/log/out"
+okj "waitingForPr hold gives waiting-other-work with recorded wait reason, blockedBy.pr and waitingSince" '.claims | any(.[]; .issue == "ENG-115" and .status == "waiting-other-work" and .statusReason == "on hold, waiting for a recorded pull request or ticket" and .needsOwner == false and .blockedBy.pr == 144 and .blockedBy.issue == null and .waitingSince == .stageStartedAt)' "$T/log/out"
+okj "waitingForIssue hold gives waiting-other-work with recorded wait reason, blockedBy.issue and waitingSince" '.claims | any(.[]; .issue == "ENG-116" and .status == "waiting-other-work" and .statusReason == "on hold, waiting for a recorded pull request or ticket" and .needsOwner == false and .blockedBy.pr == null and .blockedBy.issue == "ENG-271" and .waitingSince == .stageStartedAt)' "$T/log/out"
+okj "approved bot review with no live worker gives merging with approved review reason" '.claims | any(.[]; .issue == "ENG-117" and .status == "merging" and .statusReason == "review approved, waiting for the tests or the merge queue" and .needsOwner == false and .worker.live == false and .review.approved == true and .review.route == "bot" and .waitingSince == .stageStartedAt)' "$T/log/out"
+okj "approved worker review with no live worker gives merging with approved review reason" '.claims | any(.[]; .issue == "ENG-118" and .status == "merging" and .statusReason == "review approved, waiting for the tests or the merge queue" and .needsOwner == false and .worker.live == false and .worker.role == "code-reviewer" and .review.approved == true and .waitingSince == .stageStartedAt)' "$T/log/out"
+okj "approved review past its time limit still gives stuck" '.claims | any(.[]; .issue == "ENG-119" and .status == "stuck" and .statusReason == "past the time limit" and .worker.live == false and .review.approved == true)' "$T/log/out"
+okj "live worker at stage review still gives working with worker live and code-reviewer role" '.claims | any(.[]; .issue == "ENG-120" and .status == "working" and .statusReason == "worker live" and .worker.live == true and .worker.role == "code-reviewer")' "$T/log/out"
 ok "status rules: no raw result log text appears" "! grep -Fq 'SECRET_RESULT' '$T/log/out'"
 okj "ownerQueue has approve-merge since awaitingSince and decision since stageStartedAt" "(.ownerQueue | map({type: .type, issue: .issue, since: .since, title: .title, url: .url}) == [{\"type\":\"approve-merge\",\"issue\":\"ENG-102\",\"since\":\"$(ago 8)\",\"title\":null,\"url\":null},{\"type\":\"decision\",\"issue\":\"ENG-103\",\"since\":\"$(ago 4)\",\"title\":null,\"url\":null}])" "$T/log/out"
+okj "recorded wait holds are absent from ownerQueue while the bare hold is present" '(.ownerQueue | map(.issue) | index("ENG-103")) != null and (.ownerQueue | map(.issue) | index("ENG-115")) == null and (.ownerQueue | map(.issue) | index("ENG-116")) == null' "$T/log/out"
 okj "ownerQueue rows are unique by issue" '((.ownerQueue | map(.issue) | length) == (.ownerQueue | map(.issue) | unique | length))' "$T/log/out"
-okj "limits slotsUsed and held count only active unheld/held implementation claims" '.limits.slotsUsed == 9 and .limits.held == 3' "$T/log/out"
+okj "limits slotsUsed and held count only active unheld/held implementation claims" '.limits.slotsUsed == 13 and .limits.held == 5' "$T/log/out"
+
+echo "--- 8b. recorded wait fields on a claim that is not on hold never fill blockedBy"
+new_fx
+mkdir -p "$FX/state/claims/test-app"
+mk ENG-121; jq -nc --arg t "$(ago 4)" '{issue:"ENG-121",repo:"acme/test-app",stage:"dev",onHold:false,waitingForPr:144,waitingForIssue:"ENG-271",stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-121/state.json"
+run_sf "$FX"
+ok "stale recorded wait fields with onHold false: status exits 0" "[ $RC = 0 ]"
+okj "resumed claim with stale wait fields reports no blockedBy and is not waiting-other-work" '.claims | any(.[]; .issue == "ENG-121" and .blockedBy.pr == null and .blockedBy.issue == null and .status != "waiting-other-work")' "$T/log/out"
+
+echo "--- 8c. approved review freshness uses a known local head and keeps unknown heads on the recorded approval"
+mkdir -p "$T/localco/.git/refs/heads/factory"
+new_fx ".repositories[\"Test App\"].path = \"$T/localco\""
+mkdir -p "$FX/state/claims/test-app"
+mk ENG-130; jq -nc --arg t "$(ago 5)" '{issue:"ENG-130",repo:"acme/test-app",stage:"review",reviewApproved:true,reviewPostedHead:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",stageStartedAt:$t,dispatchId:"disp-130",prNumber:130}' > "$FX/state/claims/test-app/ENG-130/state.json"
+mk ENG-131; jq -nc --arg t "$(ago 5)" '{issue:"ENG-131",repo:"acme/test-app",stage:"review",reviewApproved:true,reviewPostedHead:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",stageStartedAt:$t,dispatchId:"disp-131",prNumber:131}' > "$FX/state/claims/test-app/ENG-131/state.json"
+mk ENG-132; jq -nc --arg t "$(ago 5)" '{issue:"ENG-132",repo:"acme/test-app",stage:"review",reviewApproved:true,reviewPostedHead:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",stageStartedAt:$t,dispatchId:"disp-132",prNumber:132}' > "$FX/state/claims/test-app/ENG-132/state.json"
+mk ENG-133; jq -nc --arg t "$(ago 5)" '{issue:"ENG-133",repo:"acme/test-app",stage:"review",reviewApproved:true,stageStartedAt:$t,dispatchId:"disp-133",prNumber:133}' > "$FX/state/claims/test-app/ENG-133/state.json"
+mk ENG-134; jq -nc --arg t "$(ago 5)" '{issue:"ENG-134",repo:"acme/test-app",stage:"review",reviewApproved:true,reviewPostedHead:null,stageStartedAt:$t,dispatchId:"disp-134",prNumber:134}' > "$FX/state/claims/test-app/ENG-134/state.json"
+mk ENG-135; jq -nc --arg t "$(ago 5)" '{issue:"ENG-135",repo:"acme/test-app",stage:"review",reviewApproved:true,reviewPostedHead:"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",reviewPostedLocalHead:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",stageStartedAt:$t,dispatchId:"disp-135",prNumber:135}' > "$FX/state/claims/test-app/ENG-135/state.json"
+mk ENG-136; jq -nc --arg t "$(ago 5)" '{issue:"ENG-136",repo:"acme/test-app",stage:"review",reviewApproved:true,reviewPostedHead:"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",reviewPostedLocalHead:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",stageStartedAt:$t,dispatchId:"disp-136",prNumber:136}' > "$FX/state/claims/test-app/ENG-136/state.json"
+printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' > "$T/localco/.git/refs/heads/factory/ENG-130"
+printf 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$T/localco/.git/refs/heads/factory/ENG-131"
+printf 'cccccccccccccccccccccccccccccccccccccccc\n' > "$T/localco/.git/refs/heads/factory/ENG-133"
+printf 'dddddddddddddddddddddddddddddddddddddddd\n' > "$T/localco/.git/refs/heads/factory/ENG-134"
+printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' > "$T/localco/.git/refs/heads/factory/ENG-135"
+printf 'ffffffffffffffffffffffffffffffffffffffff\n' > "$T/localco/.git/refs/heads/factory/ENG-136"
+FRESH_WORKER_MAP=$(jq -nc '["disp-130","disp-131","disp-132","disp-133","disp-134","disp-135","disp-136"] | map({key:.,value:{ok:true,result:{stage:"settled"}}}) | from_entries')
+: > "$STUB_LOG"
+STUB_ORCA_WORKER_MAP="$FRESH_WORKER_MAP" run_sf "$FX"
+ok "approved review freshness fixture exits 0" "[ $RC = 0 ]"
+okj "fresh recorded head equal to the local ref reports merging" '.claims | any(.[]; .issue == "ENG-130" and .status == "merging" and .statusReason == "review approved, waiting for the tests or the merge queue" and .review.approved == true and .worker.live == false)' "$T/log/out"
+okj "stale recorded head different from the local ref is not merging" '.claims | any(.[]; .issue == "ENG-131" and .status != "merging" and .status == "stuck" and .statusReason == "worker stage with no live worker" and .review.approved == true)' "$T/log/out"
+okj "unknown head falls back to the recorded approval and reports merging" '.claims | any(.[]; .issue == "ENG-132" and .status == "merging" and .statusReason == "review approved, waiting for the tests or the merge queue")' "$T/log/out"
+okj "known head with missing reviewPostedHead is not merging" '.claims | any(.[]; .issue == "ENG-133" and .status != "merging" and .status == "stuck" and .review.approved == true)' "$T/log/out"
+okj "known head with null reviewPostedHead is not merging" '.claims | any(.[]; .issue == "ENG-134" and .status != "merging" and .status == "stuck" and .review.approved == true)' "$T/log/out"
+okj "forge-only recorded head with unchanged local ref reports merging" '.claims | any(.[]; .issue == "ENG-135" and .status == "merging" and .statusReason == "review approved, waiting for the tests or the merge queue" and .review.approved == true and .worker.live == false)' "$T/log/out"
+okj "forge-only recorded head with moved local ref is stale and not merging" '.claims | any(.[]; .issue == "ENG-136" and .status != "merging" and .status == "stuck" and .statusReason == "worker stage with no live worker" and .review.approved == true)' "$T/log/out"
+ok "plain --json with a local ref reads no forge or network client" "! grep -Eq '^(gh|glab) ' '$STUB_LOG'"
 
 new_fx '.repositories["Test App"].allowBotMerge = false'
 mkdir -p "$FX/state/claims/test-app/ENG-120"
