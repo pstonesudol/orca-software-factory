@@ -145,7 +145,7 @@ case $cmd in
                | del(.staleDispatchId, .dispatchStage)
                | .kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
                | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .skipped, .skipReasons, .factoryReleaseReason, .factoryLabelRemovalTicketPending, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .ownerAskLimitKey)
-               | (if $reset==1 then .attempts=0 | .clashRounds=0 else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
+               | (if $reset==1 then .attempts=0 | .clashRounds=0 | del(.clashCountedHead) else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
               [ -z "$JOURNAL_BACKUP" ] || rm -rf "$JOURNAL_BACKUP"
               [ "$RESET" = 1 ] && rm -rf "$D/pending-updates"
               RC=0

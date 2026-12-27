@@ -542,6 +542,7 @@ for sig in ownerAskedAt ownerAskLabelPending factoryReleaseReason; do
   "$SFT/bin/claimctl.sh" claim "$K" || exit 1
   "$SFT/bin/claimctl.sh" set-field "$K" attempts 3
   "$SFT/bin/claimctl.sh" set-field "$K" clashRounds 2
+  "$SFT/bin/claimctl.sh" set-field "$K" clashCountedHead "oldhead"
   "$SFT/bin/claimctl.sh" set-field "$K" ownerAskedAt "2026-01-02T03:04:05Z"
   "$SFT/bin/claimctl.sh" set-field "$K" ownerAskBlocker "1 unresolved review thread(s)"
   "$SFT/bin/claimctl.sh" set-field "$K" ownerAskLabelPending true
@@ -554,7 +555,7 @@ for sig in ownerAskedAt ownerAskLabelPending factoryReleaseReason; do
   "$SFT/bin/claimctl.sh" release "$K" released
   if [ "$sig" = factoryReleaseReason ]; then "$SFT/bin/claimctl.sh" set-field "$K" factoryReleaseReason "stage review made no progress"; fi
   rc=0; "$SFT/bin/claimctl.sh" claim "$K" > "$T/log/claim-$K" 2>&1 || rc=$?
-  ok "re-claim with $sig exits 0 and resets attempts and clashRounds to 0" "[ $rc = 0 ] && jq -e '.stage==\"claimed\" and .attempts==0 and .clashRounds==0' '$(state "$K")' >/dev/null"
+  ok "re-claim with $sig exits 0 and resets attempts, clashRounds and clashCountedHead to 0" "[ $rc = 0 ] && jq -e '.stage==\"claimed\" and .attempts==0 and .clashRounds==0 and (has(\"clashCountedHead\")|not)' '$(state "$K")' >/dev/null"
   ok "re-claim with $sig clears the four ownerAsk fields" "jq -e '(has(\"ownerAskedAt\")|not) and (has(\"ownerAskBlocker\")|not) and (has(\"ownerAskLabelPending\")|not) and (has(\"ownerAskCommentPending\")|not)' '$(state "$K")' >/dev/null"
 done
 
