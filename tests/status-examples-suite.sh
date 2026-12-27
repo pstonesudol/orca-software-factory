@@ -380,6 +380,17 @@ ok "run C remote with failing sources prints valid JSON" "jq -e 'type == \"objec
 ok "run B fills remote-only fields the local run leaves null" "jq -e '(.claims | any(.[]; (.title | type) == \"string\" and (.issueUrl | type) == \"string\")) and (.claims | any(.[]; (.pr.state | type) == \"string\" and (.pr.checks | type) == \"string\"))' '$T/log/run-b.json' >/dev/null 2>&1"
 ok "run C reports failed linear and forge sources with messages" "jq -e '(.sources | any(.[]; .name == \"linear\" and .state == \"failed\" and .message == \"linear read failed\")) and (.sources | any(.[]; .name == \"forge\" and .state == \"failed\" and .message == \"github checks read failed\"))' '$T/log/run-c.json' >/dev/null 2>&1"
 
+stub_unexpected() { # LOG_FILE
+  grep '^UNEXPECTED ' "$1" 2>/dev/null || true
+}
+unexpected=$(stub_unexpected "$STUB_LOG")
+if [ -z "$unexpected" ]; then
+  ok "stub calls in all runs include no UNEXPECTED lines" "true"
+else
+  ok "stub calls in all runs include no UNEXPECTED lines" "false"
+  printf '%s\n' "$unexpected" | sed 's/^/      /'
+fi
+
 for run in a b c; do
   if jq -e 'type == "object"' "$T/log/run-$run.json" >/dev/null 2>&1; then
     jq -c -f "$T/shape.jq" "$T/log/run-$run.json" > "$T/shape-$run.json" 2>/dev/null || printf '{"types":{},"keysets":{}}\n' > "$T/shape-$run.json"
@@ -502,6 +513,16 @@ else
   selftest_pass "a documented nested nullable field set to null" '.factory.enabled = null'
   selftest_pass "a documented top-level nullable field set to null" '.ownerQueue = null'
   selftest_pass "a documented nullable field given a non-null value of its documented type" '.claims[0].pr.number = 321'
+fi
+
+echo "--- 5. self-test of unexpected stub call detection"
+unexpected_log="$T/log/selftest-unexpected"
+: > "$unexpected_log"
+STUB_LOG="$unexpected_log" "$T/stub/gh" issue list >/dev/null 2>&1 || true
+if [ -n "$(stub_unexpected "$unexpected_log")" ]; then
+  ok "self-test: an unexpected stub call is detected in the call log" "true"
+else
+  ok "self-test: an unexpected stub call is detected in the call log" "false"
 fi
 
 echo
