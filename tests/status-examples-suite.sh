@@ -44,6 +44,9 @@ if [ "$JSONFIELDS" = "state,isDraft" ]; then
 elif [ "$JSONFIELDS" = "statusCheckRollup" ]; then
   if [ "${STUB_GH_FAIL_CHECKS:-0}" = "1" ] || [ "${STUB_GH_FAIL_ALL:-0}" = "1" ]; then echo "stub checks failure" >&2; exit 1; fi
   raw=$(printf '%s' "$entry" | jq -c '{statusCheckRollup: (.statusCheckRollup // [])}')
+elif [ "$JSONFIELDS" = "headRefOid" ]; then
+  if [ "${STUB_GH_FAIL_HEAD:-0}" = "1" ] || [ "${STUB_GH_FAIL_ALL:-0}" = "1" ]; then echo "stub head failure" >&2; exit 1; fi
+  raw=$(printf '%s' "$entry" | jq -c '{headRefOid: (.headSha // null)}')
 else
   echo "UNEXPECTED gh $*" >> "$STUB_LOG"; exit 99
 fi
@@ -124,7 +127,7 @@ chmod +x "$T/stub/"*
 export STUB_LOG="$T/log/calls"
 unset STUB_ORCA_AUTOMATIONS STUB_ORCA_WORKER_MAP STUB_ORCA_RUNS_MAP
 unset STUB_LINEAR_ISSUES STUB_NEEDS_MAP STUB_PR_MAP STUB_LINEAR_FAIL
-unset STUB_GH_FAIL_VIEW STUB_GH_FAIL_CHECKS STUB_GH_FAIL_ALL STUB_GH_SLEEP
+unset STUB_GH_FAIL_VIEW STUB_GH_FAIL_CHECKS STUB_GH_FAIL_HEAD STUB_GH_FAIL_ALL STUB_GH_SLEEP
 
 NOW_EPOCH=$(date -u +%s)
 ago() { epoch_to_iso $((NOW_EPOCH - $1 * 60)); }
@@ -253,7 +256,7 @@ STUB_PR_MAP=$(jq -nc '{
   "example-org/lumen-billing#102": {state: "OPEN", isDraft: false, statusCheckRollup: [{name: "build", conclusion: "SUCCESS"}]},
   "example-org/lumen-storefront#106": {state: "OPEN", isDraft: false, statusCheckRollup: [{name: "build", conclusion: "FAILURE"}]},
   "example-org/lumen-storefront#7": {state: "OPEN", isDraft: false, statusCheckRollup: [{name: "build", conclusion: "SUCCESS"}]},
-  "example-org/lumen-storefront#108": {state: "OPEN", isDraft: false, statusCheckRollup: [{name: "build", conclusion: null, status: "IN_PROGRESS"}]},
+  "example-org/lumen-storefront#108": {state: "OPEN", isDraft: false, headSha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", statusCheckRollup: [{name: "build", conclusion: null, status: "IN_PROGRESS"}]},
   "example-org/lumen-billing#109": {state: "CLOSED", isDraft: false, statusCheckRollup: []}
 }')
 export STUB_ORCA_AUTOMATIONS STUB_ORCA_RUNS_MAP STUB_ORCA_WORKER_MAP
