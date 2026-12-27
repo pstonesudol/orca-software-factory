@@ -64,6 +64,9 @@ When a pr-maintenance fix or other automatic push changes the PR or MR's own cod
 `bin/merge.sh`'s own void path at the approval re-check uses the same single-call swap.
 A push that leaves the PR or MR's own change unchanged, whether only a branch update was added or only the base branch moved, keeps both the review and the approval.
 Bots never add `merge-approved` and never post a comment that is only the approval command.
+The owner can also record approval from the dashboard through `bin/owner-approve.sh`, which is off unless `dashboard.actions.approve` is true.
+That command only adds the `merge-approved` label after checking the switch, the claim and the head and diff the dashboard showed, and it never merges.
+Bots must never run `bin/owner-approve.sh`.
 
 ### Waiting for automated reviews (`merge.reviewWait`)
 

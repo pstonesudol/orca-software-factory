@@ -115,7 +115,7 @@ ok "doc says ownerQueue rows can be partial on failed Linear only" "grep -Fq '\`
 ok "doc computes needsOwner from claims[].status alone" "grep -Fq 'It is computed from \`claims[].status\` alone' '$DOC'"
 ok "doc documents the questions[] and questions rules headings" "grep -Fq '### \`questions[]\`' '$DOC' && grep -Fq '## \`questions\` rules' '$DOC'"
 ok "doc documents the questions fields" "grep -Fq '| \`botId\` |' '$DOC' && grep -Fq '| \`since\` |' '$DOC'"
-ok "doc names questions in the feature list" "grep -Fq '\`ticket-detail\`, \`merge-line\`, \`ticket-detail-remote\` and \`questions\`' '$DOC'"
+ok "doc names questions in the feature list" "grep -Fq '\`ticket-detail\`, \`merge-line\`, \`ticket-detail-remote\`, \`owner-approve\` and \`questions\`' '$DOC'"
 ok "doc lists orca-questions in sources" "grep -Fq '\`factory-files\`, \`orca\`, \`orca-questions\`, \`linear\` or \`forge\`' '$DOC' && grep -Fq '\`factory-files\`, \`orca\`, \`orca-questions\`, \`linear\` and \`forge\`' '$DOC'"
 ok "doc lists the orca questions failure message" "grep -Fq '\`orca questions read failed\`' '$DOC'"
 ok "doc says an open Orca card is reported in questions only" "grep -Fq 'An open Orca card is reported in \`questions\` only' '$DOC' && grep -Fq 'never an \`ownerQueue\` row' '$DOC'"
@@ -187,8 +187,8 @@ for f in "${files[@]}"; do
   base="${f##*/}"
   ok "$base: valid JSON object" "jq -e 'type == \"object\"' '$f' >/dev/null"
   ok "$base: schemaVersion is 1" "jq -e '.schemaVersion == 1' '$f' >/dev/null"
-  ok "$base: features contains ticket-detail, merge-line, ticket-detail-remote and questions" \
-    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"ticket-detail\") != null) and (index(\"merge-line\") != null) and (index(\"ticket-detail-remote\") != null) and (index(\"questions\") != null))' '$f' >/dev/null"
+  ok "$base: features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve and questions" \
+    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"ticket-detail\") != null) and (index(\"merge-line\") != null) and (index(\"ticket-detail-remote\") != null) and (index(\"owner-approve\") != null) and (index(\"questions\") != null))' '$f' >/dev/null"
   ok "$base: all top-level blocks present and no extra top-level keys" \
     "jq -e 'keys == [\"claims\",\"factory\",\"features\",\"generatedAt\",\"limits\",\"mergeLine\",\"ownerQueue\",\"questions\",\"recent\",\"repositories\",\"schemaVersion\",\"sources\",\"sweeps\"]' '$f' >/dev/null"
   ok "$base: questions sits between ownerQueue and mergeLine" \

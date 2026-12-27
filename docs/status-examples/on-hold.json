@@ -5,6 +5,7 @@
     "ticket-detail",
     "merge-line",
     "ticket-detail-remote",
+    "owner-approve",
     "questions"
   ],
   "factory": {
