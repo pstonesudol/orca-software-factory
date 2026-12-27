@@ -19,7 +19,9 @@ echo "gh $*" >> "$STUB_LOG"
 if [ "$1 $2" = "auth status" ]; then exit 0; fi
 if [ "$1" = pr ] && [ "$2" = view ]; then
   case " $* " in
-    *" --json state "*) echo '{"state":"open"}'; exit 0;;
+    *" --json state "*)
+      if [ -n "${STUB_STATE_FAIL_PR:-}" ] && [ "$3" = "$STUB_STATE_FAIL_PR" ]; then echo "gh: simulated view failure" >&2; exit 1; fi
+      echo '{"state":"open"}'; exit 0;;
     *" --json labels "*)
       if [ "${STUB_LABELS_FAIL:-0}" = 1 ]; then echo "gh: simulated labels read failure" >&2; exit 1; fi
       repo="$5"
@@ -237,6 +239,11 @@ EOS
 cat > "$SF/bin/approval.sh" <<'EOS'
 #!/bin/bash
 echo "approval $*" >> "$STUB_LOG"
+if [ -n "${STUB_APPROVAL_BLOCK:-}" ] && [ "$1" = "$STUB_APPROVAL_BLOCK" ]; then
+  : > "$STUB_APPROVAL_BLOCK_STARTED"
+  i=0
+  while [ ! -f "$STUB_APPROVAL_BLOCK_RELEASE" ] && [ $i -lt 200 ]; do /bin/sleep 0.05; i=$((i+1)); done
+fi
 echo "label merge-approved"
 exit 0
 EOS
@@ -293,5 +300,36 @@ batch_claims; : > "$STUB_LOG"
 STUB_MERGE_BATCH_RC=8 GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" > "$T/abatch8" 2>&1 </dev/null
 wait_for_log 2 '^single-merge '
 ok "a batch exit 8 falls back to both single merges and finishes" "grep -q '^merge-batch' '$STUB_LOG' && [ \"\$(grep -c '^single-merge ' '$STUB_LOG')\" = 2 ] && wait_for_log 2 '^finish ' && grep -q '^single-merge ENG-1 5 One (#5)\$' '$STUB_LOG' && grep -q '^single-merge ENG-2 6 Two (#6)\$' '$STUB_LOG'"
+
+echo "--- F6: approvals.sh launches approved claims without loss when a later read fails"
+batch_claims; jq '.merge.batch.enabled=false' "$P" > "$T/pb" && mv "$T/pb" "$P"; : > "$STUB_LOG"
+f6rc=0
+STUB_STATE_FAIL_PR=6 GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" > "$T/af6off" 2>&1 </dev/null || f6rc=$?
+wait_for_log 1 '^single-merge ENG-1 5 One (#5)$'; /bin/sleep 0.2
+ok "F6 switch off: first approved claim is launched before the second cr_view fails" "[ $f6rc = 2 ] && grep -q '^single-merge ENG-1 5 One (#5)$' '$STUB_LOG' && [ \"\$(grep -c '^single-merge ' '$STUB_LOG')\" = 1 ] && ! grep -q '^merge-batch' '$STUB_LOG'"
+batch_claims; cp "$T/policy.base" "$P"
+jq '.merge.batch={enabled:true,maxSize:5} | .repositories["Test App"].allowBotMerge=true' "$P" > "$T/pb" && mv "$T/pb" "$P"; : > "$STUB_LOG"
+f6rc=0
+STUB_STATE_FAIL_PR=6 GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" > "$T/af6on" 2>&1 </dev/null || f6rc=$?
+wait_for_log 1 '^single-merge ENG-1 5 One (#5)$'; /bin/sleep 0.2
+ok "F6 switch on: the collected first claim is launched on the single path when the second cr_view fails" "[ $f6rc = 2 ] && grep -q '^single-merge ENG-1 5 One (#5)$' '$STUB_LOG' && [ \"\$(grep -c '^single-merge ' '$STUB_LOG')\" = 1 ] && ! grep -q '^merge-batch' '$STUB_LOG'"
+batch_claims; jq '.merge.batch.enabled=false' "$P" > "$T/pb" && mv "$T/pb" "$P"; : > "$STUB_LOG"
+f6rc=0
+STUB_STATE_FAIL_PR=6 GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" --dry > "$T/af6dry" 2>&1 </dev/null || f6rc=$?
+/bin/sleep 0.2
+ok "F6 dry run starts nothing even after an approved claim when the next read fails" "[ $f6rc = 2 ] && ! grep -q '^single-merge' '$STUB_LOG' && ! grep -q '^merge-batch' '$STUB_LOG'"
+batch_claims; cp "$T/policy.base" "$P"
+jq '.merge.batch={enabled:true,maxSize:5} | .repositories["Test App"].allowBotMerge=true' "$P" > "$T/pb" && mv "$T/pb" "$P"; : > "$STUB_LOG"
+rm -f "$T/block-started" "$T/block-release"
+f6rc=0
+STUB_APPROVAL_BLOCK=ENG-2 STUB_APPROVAL_BLOCK_STARTED="$T/block-started" STUB_APPROVAL_BLOCK_RELEASE="$T/block-release" GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" > "$T/af6sig" 2>&1 </dev/null &
+f6pid=$!
+i=0; while [ $i -lt 400 ] && [ ! -f "$T/block-started" ]; do /bin/sleep 0.05; i=$((i+1)); done
+kill -TERM "$f6pid" 2>/dev/null || true
+: > "$T/block-release"
+wait "$f6pid" || f6rc=$?
+wait_for_log 1 '^single-merge ENG-1 5 One (#5)$'; /bin/sleep 0.2
+ok "F6 a signal after a claim was collected launches the collected claim once on the single path" "[ $f6rc = 143 ] && grep -q '^single-merge ENG-1 5 One (#5)$' '$STUB_LOG' && [ \"\$(grep -c '^single-merge ' '$STUB_LOG')\" = 1 ] && ! grep -q '^merge-batch' '$STUB_LOG'"
+cp "$T/policy.base" "$P"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

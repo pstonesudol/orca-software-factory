@@ -18,7 +18,36 @@ fi
 FOUND=0
 LOCK_HELD=0
 APP_N=0
-APP_K=(); APP_PR=(); APP_SUBJ=(); APP_HOW=()
+APP_K=(); APP_PR=(); APP_SUBJ=(); APP_HOW=(); APP_LAUNCHED=()
+BATCH_LAUNCHED=0
+# True only when batching could apply to this repository at all: GitHub and a valid enabled batch switch. When it cannot,
+# every approved claim is launched at once inside the loop exactly as before batching existed.
+BATCH_POSSIBLE=0
+if [ "$FORGE" = github ] && batch_enabled; then BATCH_POSSIBLE=1; fi
+launch_collected() {
+  local i
+  [ "$DRY" = 1 ] && return 0
+  i=0
+  while [ $i -lt $APP_N ]; do
+    if [ "${APP_LAUNCHED[$i]:-0}" != 1 ]; then
+      APP_LAUNCHED[$i]=1
+      launch_single_merge "${APP_K[$i]}" "${APP_PR[$i]}" "${APP_SUBJ[$i]}"
+    fi
+    i=$((i+1))
+  done
+  return 0
+}
+approvals_on_exit() {
+  local rc=$?
+  if [ "$DRY" = 0 ] && [ "$BATCH_LAUNCHED" = 0 ]; then launch_collected; fi
+  return "$rc"
+}
+# Every exit after a claim was collected, including an error exit or a signal, starts what was collected on the single
+# path; when the batch was launched it owns those candidates, so nothing is launched twice.
+trap approvals_on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 unlock_claim() { # release the per-ticket lock held for the current claim, once
   [ "$LOCK_HELD" = 1 ] || return 0
   "$SF/bin/claimctl.sh" unlock "$K"
@@ -68,13 +97,17 @@ for K in $("$SF/bin/claimctl.sh" active); do
   HOW=$("$SF/bin/approval.sh" "$K" "$PR"); ARC=$?
   if [ "$ARC" -eq 0 ]; then
     if [ $DRY = 1 ]; then
-      APP_K[$APP_N]=$K; APP_PR[$APP_N]=$PR; APP_SUBJ[$APP_N]=$SUBJ; APP_HOW[$APP_N]=$HOW; APP_N=$((APP_N+1))
+      APP_K[$APP_N]=$K; APP_PR[$APP_N]=$PR; APP_SUBJ[$APP_N]=$SUBJ; APP_HOW[$APP_N]=$HOW; APP_LAUNCHED[$APP_N]=0; APP_N=$((APP_N+1))
       unlock_claim; continue
     fi
     echo "approved $K PR $PR via $HOW"; log "$K" approvals "approval signal ($HOW) on PR $PR, merging"
     "$SF/bin/claimctl.sh" set-stage "$K" merge-queue
     unlock_claim
-    APP_K[$APP_N]=$K; APP_PR[$APP_N]=$PR; APP_SUBJ[$APP_N]=$SUBJ; APP_HOW[$APP_N]=$HOW; APP_N=$((APP_N+1))
+    if [ "$BATCH_POSSIBLE" = 0 ]; then
+      launch_single_merge "$K" "$PR" "$SUBJ"
+    else
+      APP_K[$APP_N]=$K; APP_PR[$APP_N]=$PR; APP_SUBJ[$APP_N]=$SUBJ; APP_HOW[$APP_N]=$HOW; APP_LAUNCHED[$APP_N]=0; APP_N=$((APP_N+1))
+    fi
   elif [ "$ARC" -eq 1 ]; then
     echo "waiting $K PR $PR since $SINCE"; unlock_claim
   else
@@ -145,11 +178,8 @@ if [ "$BATCH_LAUNCH" = 1 ]; then
       rm -f "$OFS_BATCH_LIST" "$OFS_BATCH_FALLBACK"
       exit "$rc"
     ' > "$BATCH_LOG" 2>&1 &
+  BATCH_LAUNCHED=1
   exit 0
 fi
-i=0
-while [ $i -lt $APP_N ]; do
-  launch_single_merge "${APP_K[$i]}" "${APP_PR[$i]}" "${APP_SUBJ[$i]}"
-  i=$((i+1))
-done
+launch_collected
 exit 0
