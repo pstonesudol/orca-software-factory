@@ -876,6 +876,8 @@ mkdir_lock() {
 }
 
 . "$(dirname "${BASH_SOURCE[0]}")/projects.sh" || exit 2
+# shellcheck source=bin/checks.sh
+. "$(dirname "${BASH_SOURCE[0]}")/checks.sh" || exit 2
 # claimctl.sh active --summary with no project selector sums each repository's summary
 # into one global line: implementation slots and limits.maxHeldClaims are shared.
 # With FACTORY_PROJECT set the single-project line is unchanged.
@@ -1564,47 +1566,6 @@ claim_skip_list() { # KEY FILE
     resolve_skip_list
     SF_SKIP_KEY=$key
   fi
-}
-# checks_by_name: reads cr_checks JSON on stdin and prints one line per distinct check name matching CHECKS_RE as
-# "<state><TAB><name>", sorted by name. A name is pending while any run of that name is pending; otherwise the state
-# of the newest started run by at. An older failure followed by a newer pass is a pass and an older pass that finished
-# late cannot hide a newer failure. Runs without an ordering timestamp (null, absent, or the zero timestamp) cannot be
-# ordered, so a mix of terminal states among them fails closed: fail when any run failed, otherwise other, never a pass
-# picked by list position. Equal timestamped runs with conflicting states fail closed the same way, while runs that all
-# agree keep that state. Printing the closed state first lets callers detect fail with an anchored grep even when a
-# check name contains spaces, commas or "=".
-checks_by_name() {
-  jq -r --arg re "$CHECKS_RE" '
-    def at_key: (.at // "") | if . == "0001-01-01T00:00:00Z" then "" else . end;
-    def closed_state($runs):
-      ($runs | map({state: .state, key: at_key})) as $r
-      | ($r | map(.state) | unique) as $states
-      | if ($states | length) == 1 then $states[0]
-        elif ($r | any(.key == "")) then
-          (if ($states | index("fail")) != null then "fail" else "other" end)
-        else
-          ($r | max_by(.key)) as $newest
-          | if ($r | map(select(.key == $newest.key)) | map(.state) | unique | length) > 1 then
-              (if ($states | index("fail")) != null then "fail" else "other" end)
-            else $newest.state end
-        end;
-    [.[] | select(.name | test($re))]
-    | sort_by(.name)
-    | group_by(.name)[]
-    | . as $runs
-    | (if ($runs | any(.state == "pending" and (.queued != true))) then "pending"
-       elif ($runs | any(.state == "pending")) then "queued"
-       else closed_state($runs) end) as $state
-    | "\($state)\t\(.[0].name)"'
-}
-# checks_ok LINES: green when every per-name line from checks_by_name is pass and at least requiredCheckCount names
-# exist. FACTORY_ALLOW_NO_CHECKS=1 keeps its escape hatch for an empty list and for a shortfall; an empty list without
-# it fails.
-checks_ok() { # LINES
-  local lines=$1 need=$REQUIRED_COUNT
-  if [ -z "$lines" ]; then [ "$FACTORY_ALLOW_NO_CHECKS" = 1 ]; return; fi
-  [ "$(printf '%s\n' "$lines" | wc -l | tr -d ' ')" -ge "$need" ] || [ "$FACTORY_ALLOW_NO_CHECKS" = 1 ] || return 1
-  ! printf '%s\n' "$lines" | grep -qv $'^pass\t'
 }
 # checks_queued_wait LINES: true only when every unfinished required check is waiting for a machine: at least one line
 # is queued and no line is pending (actively running) or other (stuck terminal). A pure queue wait freezes wait_ci's
