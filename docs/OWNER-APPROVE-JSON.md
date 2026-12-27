@@ -150,9 +150,18 @@ The agent session signals are environment variables that an agent harness sets a
 
 - `CLAUDECODE`
 - `CLAUDE_CODE_ENTRYPOINT`
+- `CLAUDE_CODE`
+- `CLAUDE_CODE_IS_COWORK`
 - `OPENCODE_SESSION_ID`
 - `OPENCODE_BIN_PATH`
+- `OPENCODE`
+- `AGENT`
+- `AI_AGENT`
+- `CODEX_SANDBOX`
+- `CODEX_CI`
+- `CODEX_THREAD_ID`
 - `ORCA_SESSION_ID`
+- `ORCA_AGENT_SESSION_ID`
 - `ORCA_TASK_ID`
 - `ORCA_DISPATCH_ID`
 - `ORCA_WORKER`

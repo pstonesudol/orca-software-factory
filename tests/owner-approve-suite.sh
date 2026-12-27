@@ -86,7 +86,7 @@ ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1
 
 export STUB_LOG="$T/calls" STUB_HEAD_COUNTER="$T/head-count" STUB_HEAD_FILE="$T/head" \
   STUB_HEAD_SECOND_FILE="$T/head2" STUB_LABELS_FILE="$T/labels" STUB_DIFF_TEXT="$DIFF_TEXT"
-SIGNALS="CLAUDECODE CLAUDE_CODE_ENTRYPOINT OPENCODE_SESSION_ID OPENCODE_BIN_PATH ORCA_SESSION_ID ORCA_TASK_ID ORCA_DISPATCH_ID ORCA_WORKER FACTORY_WORKER CI GITHUB_ACTIONS"
+SIGNALS="CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE CLAUDE_CODE_IS_COWORK OPENCODE_SESSION_ID OPENCODE_BIN_PATH OPENCODE AGENT AI_AGENT CODEX_SANDBOX CODEX_CI CODEX_THREAD_ID ORCA_SESSION_ID ORCA_AGENT_SESSION_ID ORCA_TASK_ID ORCA_DISPATCH_ID ORCA_WORKER FACTORY_WORKER CI GITHUB_ACTIONS"
 
 jq '
   .approvedByUser="2026-01-01" | .merge.approvedByUser="2026-01-01"
@@ -126,8 +126,10 @@ reset_run() {
     STUB_REMOVE_FAIL=0 STUB_ADD_FAIL=0 STUB_DIFF_TEXT="$DIFF_TEXT"
 }
 run_cmd() {
-  out=$(env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u OPENCODE_SESSION_ID -u OPENCODE_BIN_PATH \
-    -u ORCA_SESSION_ID -u ORCA_TASK_ID -u ORCA_DISPATCH_ID -u ORCA_WORKER -u FACTORY_WORKER \
+  out=$(env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE -u CLAUDE_CODE_IS_COWORK \
+    -u OPENCODE_SESSION_ID -u OPENCODE_BIN_PATH -u OPENCODE -u AGENT -u AI_AGENT \
+    -u CODEX_SANDBOX -u CODEX_CI -u CODEX_THREAD_ID \
+    -u ORCA_SESSION_ID -u ORCA_AGENT_SESSION_ID -u ORCA_TASK_ID -u ORCA_DISPATCH_ID -u ORCA_WORKER -u FACTORY_WORKER \
     -u CI -u GITHUB_ACTIONS GH_TRY_FAST=1 "$APP" "$@" 2>"$T/err"); rc=$?
   # shellcheck disable=SC2034 # used inside eval'd ok assertions
   err=$(cat "$T/err")
@@ -313,6 +315,12 @@ for sig in $SIGNALS; do
   run_with_signal "$sig" ENG-1 --pr 7 --head "$HEAD" --json
   ok "an agent session with $sig refuses with exit 4 agent-session and no forge call" "[ $rc = 4 ] && printf '%s' \"\$out\" | jq -e '.code==\"agent-session\" and .approved==false' >/dev/null && [ \"\$(gh_calls)\" = 0 ] && ! labels_has_approved"
 done
+reset_run
+clear_args=()
+for v in $SIGNALS; do clear_args+=(-u "$v"); done
+out=$(env "${clear_args[@]}" CODEX_THREAD_ID=thread-1 CODEX_SANDBOX=1 AI_AGENT=codex ORCA_AGENT_SESSION_ID=session-1 GH_TRY_FAST=1 "$APP" ENG-1 --pr 7 --head "$HEAD" --json 2>"$T/err"); rc=$?
+err=$(cat "$T/err")
+ok "a Codex agent session with CODEX_THREAD_ID, CODEX_SANDBOX, AI_AGENT=codex and ORCA_AGENT_SESSION_ID refuses with exit 4 and no forge call" "[ $rc = 4 ] && printf '%s' \"\$out\" | jq -e '.code==\"agent-session\" and .approved==false' >/dev/null && [ \"\$(gh_calls)\" = 0 ] && ! labels_has_approved"
 
 echo "--- claim lock held"
 reset_run
@@ -324,8 +332,10 @@ ok "a held claim lock refuses with exit 4 claim-busy and no forge call" "[ $rc =
 echo "--- argument validation"
 reset_run
 # shellcheck disable=SC2034 # used by the ok assertion below
-out=$(env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u OPENCODE_SESSION_ID -u OPENCODE_BIN_PATH \
-  -u ORCA_SESSION_ID -u ORCA_TASK_ID -u ORCA_DISPATCH_ID -u ORCA_WORKER -u FACTORY_WORKER \
+out=$(env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE -u CLAUDE_CODE_IS_COWORK \
+  -u OPENCODE_SESSION_ID -u OPENCODE_BIN_PATH -u OPENCODE -u AGENT -u AI_AGENT \
+  -u CODEX_SANDBOX -u CODEX_CI -u CODEX_THREAD_ID \
+  -u ORCA_SESSION_ID -u ORCA_AGENT_SESSION_ID -u ORCA_TASK_ID -u ORCA_DISPATCH_ID -u ORCA_WORKER -u FACTORY_WORKER \
   -u CI -u GITHUB_ACTIONS GH_TRY_FAST=1 "$APP" ENG-1 --pr 7 --head "$HEAD" 2>"$T/err"); rc=$?
 ok "missing --json exits 2 with usage on stderr and no stdout" "[ $rc = 2 ] && [ -z \"\$out\" ] && grep -q 'Usage:' '$T/err'"
 for bad_case in \
