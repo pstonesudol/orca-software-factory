@@ -333,6 +333,9 @@ echo "--- batch merge forge functions (DEV-585)"
 : > "$STUB_LOG"
 OUT=$(run 'cr_create_branch acme/repo factory/batch/test-app-1 basetip000'); rc=$?
 ok "cr_create_branch posts the ref and sha and prints nothing" "[ $rc = 0 ] && [ -z \"\$OUT\" ] && grep -q 'api -X POST repos/acme/repo/git/refs -f ref=refs/heads/factory/batch/test-app-1 -f sha=basetip000' '$STUB_LOG'"
+: > "$STUB_LOG"
+rc=0; bash -c ". '$D/bin/forge.sh'; cr_create_branch acme/repo '' basetip000" >/dev/null 2>"$T/err" || rc=$?
+ok "cr_create_branch refuses an empty branch name without calling gh" "[ $rc = 2 ] && [ ! -s '$STUB_LOG' ] && grep -q 'empty branch name' '$T/err'"
 OUT=$(run 'cr_delete_branch acme/repo factory/batch/test-app-1'); rc=$?
 ok "cr_delete_branch deletes the branch ref" "[ $rc = 0 ] && grep -q 'api -X DELETE repos/acme/repo/git/refs/heads/factory/batch/test-app-1' '$STUB_LOG'"
 OUT=$(run 'cr_merge_into acme/repo main head1 msg'); rc=$?

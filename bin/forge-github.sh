@@ -414,6 +414,10 @@ forge_github_squash_merge() { # REPO NUM SUBJECT BODY EXPECTED_HEAD_SHA
 
 # ---- batch merge support ----
 forge_github_create_branch() { # REPO BRANCH SHA
+  if [ -z "${2:-}" ]; then
+    echo "forge-github: refusing to create a branch with an empty branch name" >&2
+    return 2
+  fi
   gh api -X POST "repos/$1/git/refs" -f ref="refs/heads/$2" -f sha="$3" >/dev/null
 }
 
