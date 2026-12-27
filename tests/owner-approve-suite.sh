@@ -252,6 +252,24 @@ policy_set '.merge.allowBotMerge=false'
 run_cmd ENG-1 --pr 7 --head "$HEAD" --json
 ok "global bot merging off also refuses with bot-merge-off" "[ $rc = 4 ] && printf '%s' \"\$out\" | jq -e '.code==\"bot-merge-off\"' >/dev/null && [ \"\$(gh_calls)\" = 0 ]"
 
+echo "--- unreadable policy and claim"
+reset_run
+printf '{not json\n' > "$POLF"
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+ok "an unreadable policy refuses with exit 3 policy-unreadable and no forge call" "[ $rc = 3 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.ok==false and .approved==false and .changed==false and .code==\"policy-unreadable\" and .labelLeftBehind==false' >/dev/null && [ \"\$(gh_calls)\" = 0 ] && ! labels_has_approved"
+reset_run
+rm -f "$POLF"
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+ok "a missing policy refuses with exit 3 policy-unreadable and no forge call" "[ $rc = 3 ] && printf '%s' \"\$out\" | jq -e '.code==\"policy-unreadable\" and .approved==false' >/dev/null && [ \"\$(gh_calls)\" = 0 ] && ! labels_has_approved"
+reset_run
+printf '{not json\n' > "$SFT/state/claims/test-app/ENG-1/state.json"
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+ok "an unreadable claim refuses with exit 3 claim-unreadable and no forge call" "[ $rc = 3 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.ok==false and .approved==false and .changed==false and .code==\"claim-unreadable\" and .labelLeftBehind==false' >/dev/null && [ \"\$(gh_calls)\" = 0 ] && ! labels_has_approved"
+reset_run
+printf '[]\n' > "$SFT/state/claims/test-app/ENG-1/state.json"
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+ok "a non-object claim refuses with exit 3 claim-unreadable and no forge call" "[ $rc = 3 ] && printf '%s' \"\$out\" | jq -e '.code==\"claim-unreadable\" and .approved==false' >/dev/null && [ \"\$(gh_calls)\" = 0 ] && ! labels_has_approved"
+
 echo "--- changed head and changed diff"
 reset_run
 printf '%s\n' "$HEAD2" > "$STUB_HEAD_FILE"
