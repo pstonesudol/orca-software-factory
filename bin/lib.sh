@@ -1249,6 +1249,16 @@ batch_enabled() {
   [ -n "$cfg" ] && [ "$cfg" != null ] || return 1
   printf '%s' "$cfg" | jq -e 'type=="object" and .enabled==true' >/dev/null 2>&1
 }
+# batch_max_size CONFIG_JSON: print "<size> <status>" for a merge.batch object, the effective limit used by
+# bin/merge-batch.sh: a valid integer maxSize at least 2 is "<n> set"; a missing maxSize is "5 missing"; any
+# present but invalid value is "5 invalid". Both missing and invalid use the fallback of 5.
+batch_max_size() {
+  local cfg=${1:-} size status
+  size=$(printf '%s' "$cfg" | jq -r 'if (.maxSize|type)=="number" and .maxSize>=2 and .maxSize==(.maxSize|floor) then (.maxSize|floor|tostring) else empty end' 2>/dev/null)
+  if [ -n "$size" ]; then printf '%s set\n' "$size"; return 0; fi
+  status=$(printf '%s' "$cfg" | jq -r 'if type=="object" and has("maxSize") then "invalid" else "missing" end' 2>/dev/null) || status="missing"
+  printf '5 %s\n' "${status:-missing}"
+}
 # single_merge_command KEY PR SUBJECT: prints the shell command that runs merge.sh and then finish.sh, safely quoted.
 single_merge_command() {
   local cmd

@@ -260,12 +260,13 @@ if ! printf '%s' "$BATCH_JSON" | jq -e '.enabled==true' >/dev/null 2>&1; then
 fi
 [ "$FORGE" = github ] || fail8 "batching off: GitLab is not batched"
 allow_bot_merge || fail8 "batching off: bots may not merge"
-MAX_SIZE=$(printf '%s' "$BATCH_JSON" | jq -r 'if (.maxSize|type)=="number" and .maxSize>=2 and .maxSize==(.maxSize|floor) then (.maxSize|floor|tostring) else empty end' 2>/dev/null)
-if [ -z "$MAX_SIZE" ]; then
-  RAW_MAX=$(printf '%s' "$BATCH_JSON" | jq -r '.maxSize // "missing" | if type=="string" then . else tojson end' 2>/dev/null)
-  echo "batch: ignored merge.batch.maxSize: $RAW_MAX; using 5"
-  log "" merge-batch "ignored merge.batch.maxSize: $RAW_MAX; using 5"
-  MAX_SIZE=5
+BATCH_MAX_INFO=$(batch_max_size "$BATCH_JSON")
+MAX_SIZE=${BATCH_MAX_INFO%% *}
+BATCH_MAX_STATUS=${BATCH_MAX_INFO#* }
+if [ "$BATCH_MAX_STATUS" != set ]; then
+  RAW_MAX=$(printf '%s' "$BATCH_JSON" | jq -r 'if has("maxSize") then (.maxSize | if type=="string" then . else tojson end) else "missing" end' 2>/dev/null)
+  echo "batch: ignored merge.batch.maxSize: $RAW_MAX; using $MAX_SIZE"
+  log "" merge-batch "ignored merge.batch.maxSize: $RAW_MAX; using $MAX_SIZE"
 fi
 
 STRICTNESS=$(retry cr_base_strict "$R" "$BASE_BRANCH" 2>/dev/null) || STRICTNESS=unknown

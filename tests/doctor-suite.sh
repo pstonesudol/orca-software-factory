@@ -509,6 +509,12 @@ ok "doctor shows a per-repository batch off (repository)" "[ $rc = 0 ] && [ \"\$
 jq '.merge.batch={enabled:"yes",maxSize:5}' "$P" > "$T/pol" && mv "$T/pol" "$P"
 rc=$(doc --offline)
 ok "doctor shows off (invalid value) for an invalid batch object" "[ $rc = 1 ] && [ \"\$(batch_line 'Test App')\" = '      batch: off (invalid value)' ]"
+jq '.merge.batch={enabled:true} | del(.repositories["Second App"].batch)' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows batch on with the fallback maxSize 5 and says it is the fallback when maxSize is missing" "[ \"\$(batch_line 'Test App')\" = '      batch: on (maxSize 5, fallback)' ] && [ \"\$(batch_line 'Second App')\" = '      batch: on (maxSize 5, fallback)' ]"
+jq '.merge.batch={enabled:true,maxSize:1} | del(.repositories["Second App"].batch)' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor keeps a present but invalid maxSize reported as invalid" "[ $rc = 1 ] && [ \"\$(batch_line 'Test App')\" = '      batch: off (invalid value)' ]"
 cp "$T/policy.before-batch" "$P"
 jq '.repositories["Test App"].batch={enabled:true,maxSize:2} | del(.merge.batch) | .repositories["Second App"].requiredCheckCount=1 | .repositories["Third App"].requiredCheckCount=1' "$P" > "$T/pol" && mv "$T/pol" "$P"
 rc=$(STUB_RULES_JSON='[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true}}]' doc)

@@ -22,6 +22,16 @@ hint() { echo "      -> $1"; }
 FORGE_READONLY=1
 [ -r "$SF/bin/forge.sh" ] && . "$SF/bin/forge.sh"
 ro_orca() { case "$1 $2" in "--version "*|"linear list-issues"|"linear team"|"repo list"|"bot list"|"automations list"|"worktree list") orca "$@";; *) echo "doctor: blocked orca call: $*" >&2; return 99;; esac; }
+# Read a merge.batch config through the installed bin/lib.sh helper bin/merge-batch.sh also uses.
+batch_size_info() { # CONFIG_JSON
+  local out
+  out=$(FACTORY_READONLY=1 FACTORY_DEFER_PROJECT=1 FACTORY_SF="$SF" FACTORY_POLICY="$P" \
+    bash -c '. "$1/bin/lib.sh" >/dev/null 2>&1 || exit 1; batch_max_size "$2"' _ "$SF" "$1" 2>/dev/null) || out=""
+  case "$out" in
+    *" set"|*" missing"|*" invalid") printf '%s\n' "$out";;
+    *) printf '5 missing\n';;
+  esac
+}
 
 command -v jq >/dev/null 2>&1 || { echo "doctor: jq not installed; cannot even read the policy to see which forges are in use. Stopping."; echo "RESULT: $pass passed, $warn warnings, $fail failed"; exit 1; }
 # Which forges any repository actually uses, read before "== 1. Tools" so gh and glab are checked only when needed:
@@ -230,19 +240,22 @@ while IFS= read -r PROJ; do
   ' "$P" 2>/dev/null)
   echo "      overlap: $OV"
   field() { jq -r --arg p "$PROJ" ". as \$policy | .repositories[\$p] | $1" "$P"; }
-  BATCH_REPO=$(field '.batch // empty' 2>/dev/null)
-  BATCH_GLOBAL=$(jq -r '.merge.batch // empty' "$P" 2>/dev/null)
-  BATCH_DISP=$(jq -rn --argjson rb "${BATCH_REPO:-null}" --argjson gb "${BATCH_GLOBAL:-null}" '
-    if $rb != null then
-      (if ($rb|type)!="object" then "off (invalid value)"
-       elif ($rb.enabled|type)!="boolean" or ($rb.maxSize|type)!="number" or ($rb.maxSize<2) or ($rb.maxSize != ($rb.maxSize|floor)) then "off (invalid value)"
-       elif $rb.enabled then "on (maxSize \($rb.maxSize))" else "off (repository)" end)
-    else
-      (if $gb == null then "off (global)"
-       elif ($gb|type)!="object" then "off (invalid value)"
-       elif ($gb.enabled|type)!="boolean" or ($gb.maxSize|type)!="number" or ($gb.maxSize<2) or ($gb.maxSize != ($gb.maxSize|floor)) then "off (invalid value)"
-       elif $gb.enabled then "on (maxSize \($gb.maxSize))" else "off (global)" end)
-    end' 2>/dev/null)
+  BATCH_CFG=$(jq -c --arg p "$PROJ" '(.repositories[$p].batch // .merge.batch // null)' "$P" 2>/dev/null)
+  BATCH_FROM=$(jq -r --arg p "$PROJ" 'if ((.repositories[$p].batch // null) != null) then "repository" else "global" end' "$P" 2>/dev/null)
+  BATCH_DISP=$(jq -rn --arg k "${BATCH_FROM:-global}" --argjson cfg "${BATCH_CFG:-null}" '
+    if $cfg == null then "off (global)"
+    elif ($cfg|type)!="object" then "off (invalid value)"
+    elif ($cfg.enabled|type)!="boolean" then "off (invalid value)"
+    elif ($cfg.enabled|not) then (if $k=="repository" then "off (repository)" else "off (global)" end)
+    else "on" end' 2>/dev/null)
+  if [ "$BATCH_DISP" = on ]; then
+    BATCH_MAX=$(batch_size_info "$BATCH_CFG")
+    case "$BATCH_MAX" in
+      *" set") BATCH_DISP="on (maxSize ${BATCH_MAX%% *})";;
+      *" missing") BATCH_DISP="on (maxSize ${BATCH_MAX%% *}, fallback)";;
+      *) BATCH_DISP="off (invalid value)";;
+    esac
+  fi
   echo "      batch: $BATCH_DISP"
   TEAM=$(field '.team // $policy.linear.teams[0]')
   CO=$(field '.path // empty'); BASE=$(field '.baseBranch // empty')
