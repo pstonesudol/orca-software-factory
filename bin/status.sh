@@ -1414,7 +1414,7 @@ def claim_out:
 | (if ($l | has("stageTimeoutMinutes")) then ($l.stageTimeoutMinutes | int_or_null) else 45 end) as $stage_timeout
 | (if ($l | has("ciWaitMaxMinutes")) then ($l.ciWaitMaxMinutes | int_or_null) else 60 end) as $ci_max
 | (if ($l | has("maxRemediationAttempts")) then ($l.maxRemediationAttempts | int_or_null) else 3 end) as $max_attempts
-| (if ($l | has("maxClashRounds")) then ($l.maxClashRounds | int_or_null) else 10 end) as $max_clash
+| (if ($l | has("maxClashRounds")) then ($l.maxClashRounds as $m | if ($m | type) == "number" and $m == ($m | floor) and $m >= 1 then $m else 10 end) else 10 end) as $max_clash
 | (($routing.botReplyTimeoutMinutes // 10) as $t
    | if ($t | type) == "number" and $t == ($t | floor) and $t >= 3 and $t <= 30 then $t else 10 end) as $bot_timeout
 | (($approval.approvedLabel // "merge-approved") | if type == "string" and length > 0 then . else "merge-approved" end) as $approval_label

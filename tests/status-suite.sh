@@ -388,7 +388,16 @@ run_sf "$FX"
 okj "clash limits: a missing policy key reports the default 10" '.limits.maxClashRounds == 10' "$T/log/out"
 new_fx '.limits.maxClashRounds = "many"'
 run_sf "$FX"
-okj "clash limits: a non-integer policy value reports null" '.limits.maxClashRounds == null' "$T/log/out"
+okj "clash limits: a non-integer policy value reports the enforced default 10" '.limits.maxClashRounds == 10' "$T/log/out"
+new_fx '.limits.maxClashRounds = 0'
+run_sf "$FX"
+okj "clash limits: a zero policy value reports the enforced default 10" '.limits.maxClashRounds == 10' "$T/log/out"
+new_fx '.limits.maxClashRounds = -3'
+run_sf "$FX"
+okj "clash limits: a negative policy value reports the enforced default 10" '.limits.maxClashRounds == 10' "$T/log/out"
+new_fx '.limits.maxClashRounds = 2.5'
+run_sf "$FX"
+okj "clash limits: a fractional policy value reports the enforced default 10" '.limits.maxClashRounds == 10' "$T/log/out"
 
 echo "--- 10. order and caps"
 new_fx
