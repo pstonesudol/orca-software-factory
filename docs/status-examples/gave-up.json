@@ -5,7 +5,8 @@
   "factory": {
     "enabled": true,
     "intakePause": null,
-    "templateCommit": "a1b2c3d4e5f6"
+    "templateCommit": "a1b2c3d4e5f6",
+    "version": "0.1.0"
   },
   "limits": {
     "slots": 3,
