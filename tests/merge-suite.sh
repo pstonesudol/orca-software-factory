@@ -621,7 +621,10 @@ cat > "$T/stub/orca" <<'EOS'
 #!/bin/bash
 echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
-  "linear issue") if [ -n "${STUB_TICKET_LABELS:-}" ]; then jq -cn --arg l "$STUB_TICKET_LABELS" '{result:{issue:{identifier:"ENG-1",title:"Test",state:{name:"Done"},labels:($l|split(",")|map({name:.})),description:"Test ticket"},comments:[]}}'; else echo '{"result":{"issue":{"identifier":"ENG-1","title":"Test","state":{"name":"Done"},"labels":[],"description":"Test ticket"},"comments":[]}}'; fi;;
+  "linear issue")
+    if [ "${STUB_TICKET_FAIL:-0}" = 1 ]; then echo "simulated linear read failure" >&2; exit 1; fi
+    if [ "${STUB_TICKET_RAW_SET:-0}" = 1 ]; then printf '%s' "${STUB_TICKET_RAW:-}"; exit 0; fi
+    if [ -n "${STUB_TICKET_LABELS:-}" ]; then jq -cn --arg l "$STUB_TICKET_LABELS" '{result:{issue:{identifier:"ENG-1",title:"Test",state:{name:"Done"},labels:($l|split(",")|map({name:.})),description:"Test ticket"},comments:[]}}'; else echo '{"result":{"issue":{"identifier":"ENG-1","title":"Test","state":{"name":"Done"},"labels":[],"description":"Test ticket"},"comments":[]}}'; fi;;
   "worktree create")
     shift 2; _repo=""; _name=""; _branch=""
     while [ $# -gt 0 ]; do case "$1" in --repo) _repo=${2#name:};; --name) _name=$2;; --branch) _branch=$2;; esac; shift; done
@@ -722,7 +725,7 @@ ok "bot merging on: same stop, but asks for the owner's merge approval" "[ $rc =
 echo "--- per-repository allowBotMerge"
 cp "$SF/intake-policy.json" "$T/policy.before-repo-allow"
 set_repo_pol() { jq "$1" "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"; }
-fresh_claim() { echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"; unset STUB_APPROVED STUB_TICKET_LABELS STUB_ON_UPDATE_BRANCH; rm -f "$STUB_HEAD_FILE"; : > "$SF/logs/factory.jsonl"; }
+fresh_claim() { echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"; unset STUB_APPROVED STUB_TICKET_LABELS STUB_TICKET_FAIL STUB_TICKET_RAW_SET STUB_TICKET_RAW STUB_ON_UPDATE_BRANCH; rm -f "$STUB_HEAD_FILE"; : > "$SF/logs/factory.jsonl"; }
 
 # missing repository value follows the global switch
 set_repo_pol 'del(.repositories["Test App"].allowBotMerge) | .merge.allowBotMerge=true | .merge.mode="onApproval"'
@@ -1970,5 +1973,30 @@ rc=$(GH_TRY_FAST=1 STUB_DIFF=changed STUB_REVIEW_HEAD="$E2E_DIRTY" STUB_REVIEW_D
 ok "DEV-614 e2e: hand-resolved merge head still voids approval, exit 5, no merge" "[ $rc = 5 ] && [ ! -e '$STUB_LOG.merge' ] && grep -q -- '--remove-label merge-approved' '$STUB_LOG' && grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG'"
 ok "DEV-614 e2e: hand-resolved merge head logs approval voided (patch id differs)" "grep -q 'approval voided: PR diff changed (patch id differs)' '$SF/logs/factory.jsonl' && grep -q 'reason: patch id differs' '$STUB_LOG' && ! grep -q 'approval kept: clean merge' '$SF/logs/factory.jsonl'"
 unset STUB_APPROVED
+
+echo "--- F11: a failed, empty or malformed ticket label read is an API error, never no blocking label"
+set_repo_pol '.enabled=true | .merge.allowBotMerge=true | .merge.mode="onApproval" | del(.merge.reviewWait) | del(.repositories["Test App"].preMergeStatus, .repositories["Test App"].preMergeStatusLabel) | .repositories["Test App"].checksRe="^(build|test)" | .repositories["Test App"].requiredCheckCount=2'
+export STUB_APPROVED=1
+fresh_claim
+rc=$(GH_TRY_FAST=1 STUB_TICKET_FAIL=1 run)
+ok "failed label read is an API error (exit 6), never no blocking label and never merges" "[ $rc = 6 ] && grep -q 'could not read the labels of ENG-1 from Linear' '$T/out' && ! grep -q 'blocking label' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+fresh_claim
+rc=$(GH_TRY_FAST=1 STUB_TICKET_RAW_SET=1 STUB_TICKET_RAW='{"result":{"issue":{"identifier":"ENG-1"}}}' run)
+ok "malformed label answer (missing labels) is an API error (exit 6), never no blocking label and never merges" "[ $rc = 6 ] && grep -q 'could not parse the labels of ENG-1 from Linear' '$T/out' && ! grep -q 'blocking label' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+fresh_claim
+rc=$(GH_TRY_FAST=1 STUB_TICKET_RAW_SET=1 STUB_TICKET_RAW='' run)
+ok "empty label answer is an API error (exit 6), never no blocking label and never merges" "[ $rc = 6 ] && grep -q 'labels of ENG-1 from Linear' '$T/out' && ! grep -q 'blocking label' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+fresh_claim
+rc=$(GH_TRY_FAST=1 STUB_TICKET_LABELS=auto-merge-ok DRY_MERGE=1 run)
+ok "readable labels with no blocking label pass and reach DRY_MERGE" "[ $rc = 0 ] && grep -q 'DRY_MERGE' '$T/out'"
+fresh_claim
+rc=$(GH_TRY_FAST=1 STUB_TICKET_LABELS=needs-human run)
+ok "a readable blocking label still fails as needs human (exit 2) and never merges" "[ $rc = 2 ] && grep -q 'blocking label on ENG-1' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+fresh_claim
+rc=$(GH_TRY_FAST=1 STUB_TICKET_LABELS=security-review run)
+ok "a label only containing security still fails as needs human (exit 2) and never merges" "[ $rc = 2 ] && grep -q 'blocking label on ENG-1' '$T/out' && [ ! -e '$STUB_LOG.merge' ]"
+unset STUB_APPROVED
+
+ok "merge.sh sources the shared bin/merge-verify.sh with verify_common and review_comment_ok" "grep -q 'merge-verify.sh' '$D/bin/merge.sh' && grep -q 'verify_common()' '$D/bin/merge-verify.sh' && grep -q 'review_comment_ok()' '$D/bin/merge-verify.sh'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

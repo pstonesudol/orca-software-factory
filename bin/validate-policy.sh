@@ -1,11 +1,21 @@
 #!/bin/bash
-# bin/validate-policy.sh [POLICY_JSON]
-# Structural check of intake-policy.json (default: ~/.orca/software-factory/intake-policy.json). Read only: it writes nothing, makes no
-# network call and needs only bash and jq. Prints one PASS, WARN or FAIL line per check and a summary.
+# bin/validate-policy.sh [POLICY_JSON] [--offline]
+# Structural check of intake-policy.json (default: ~/.orca/software-factory/intake-policy.json). Read only: it writes nothing and
+# needs only bash and jq; when merge.batch is enabled it also asks gh about the base branch rule, read only, unless --offline is
+# given, which skips that probe and says in one WARN line per checked repository that the rule was not checked because of offline
+# mode. Prints one PASS, WARN or FAIL line per check and a summary.
 # Exit 0 = no FAIL (WARN is allowed), 1 = at least one FAIL, 2 = the file cannot be read or is not JSON.
 # WARN is used for things that are normal before you have filled the policy in (unfilled <placeholders>), FAIL for settings that would
 # make the factory misbehave (wrong types, a project with no repository entry, onlyIssues as a string, and so on).
-P="${1:-$HOME/.orca/software-factory/intake-policy.json}"
+OFFLINE=0; P=""
+for arg in "$@"; do
+  case "$arg" in
+    --offline) OFFLINE=1;;
+    *) P="$arg";;
+  esac
+done
+P="${P:-$HOME/.orca/software-factory/intake-policy.json}"
+VDIR="$(cd "$(dirname "$0")" && pwd)"
 command -v jq >/dev/null 2>&1 || { echo "validate-policy: jq not found in PATH" >&2; exit 2; }
 [ -r "$P" ] || { echo "validate-policy: cannot read $P" >&2; exit 2; }
 jq -e . "$P" >/dev/null 2>&1 || { echo "FAIL  not valid JSON: $P"; exit 2; }
@@ -84,6 +94,7 @@ while IFS= read -r project; do
   chk FAIL "$project: stages.skip is a list of only triage and spec" "$prefix"'(((.stages // {})|has("skip")|not) or (.stages.skip|'"$SKIP_OK"'))'
   chk FAIL "$project: stages.skip names no protected stage" "$prefix"'(((.stages // {})|has("skip")|not) or (.stages.skip|all(.[]; (.=="architect" or .=="dev" or .=="qa" or .=="review" or .=="fix")|not)))'
   chk FAIL "$project: optional overlap is an object" "$prefix"'(has("overlap")|not) or (.overlap|type=="object")'
+  chk FAIL "$project: optional batch has boolean enabled, integer maxSize at least 2, optional checksRe and requiredCheckCount" "$prefix"'((has("batch")|not) or (((.batch|type)=="object") and (.batch.enabled|type=="boolean") and (.batch.maxSize|(type=="number" and .>=2 and .==floor)) and ((.batch|has("checksRe")|not) or (.batch.checksRe|(type=="string" and length>0))) and ((.batch|has("requiredCheckCount")|not) or (.batch.requiredCheckCount|(type=="number" and .>=1 and .==floor)))))'
   chk FAIL "$project: optional overlap.enabled is true or false" "$prefix"'(.overlap|type)!="object" or ((.overlap|has("enabled")|not) or (.overlap.enabled|type=="boolean"))'
 done < <(jq -c '.repositories|keys_unsorted[]' "$P" 2>/dev/null)
 chk FAIL "stages.skip, when present, is a list of only triage and spec" '((.stages // {})|has("skip")|not) or (.stages.skip|'"$SKIP_OK"')'
@@ -105,6 +116,8 @@ chk FAIL "optional merge.reviewWait, if present, has checks, bots and a positive
   (((.merge // {})|has("reviewWait")|not) or ((.merge.reviewWait|type=="object") and (.merge.reviewWait.checks|'"$STRS"') and (.merge.reviewWait.bots|'"$STRS"') and (.merge.reviewWait.maxMinutes|(type=="number" and .>=1 and .==floor))))'
 chk FAIL "optional merge.queue, if present, has a positive integer maxPassOvers" '
   (((.merge // {})|has("queue")|not) or (((.merge.queue|type)=="object") and (.merge.queue.maxPassOvers|(type=="number" and .>=1 and .==floor))))'
+chk FAIL "optional merge.batch, if present, is an object with boolean enabled, integer maxSize at least 2, optional checksRe and requiredCheckCount" '
+  (((.merge // {})|has("batch")|not) or (((.merge.batch|type)=="object") and (.merge.batch.enabled|type=="boolean") and (.merge.batch.maxSize|(type=="number" and .>=2 and .==floor)) and ((.merge.batch|has("checksRe")|not) or (.merge.batch.checksRe|(type=="string" and length>0))) and ((.merge.batch|has("requiredCheckCount")|not) or (.merge.batch.requiredCheckCount|(type=="number" and .>=1 and .==floor)))))'
 chk FAIL "merge.requires is a non-empty list" '.merge.requires|(type=="array" and length>0)'
 chk FAIL "watch, when present, has enabled true or false" '(has("watch")|not) or ((.watch|type=="object") and ((.watch|has("enabled")|not) or (.watch.enabled|type=="boolean")))'
 chk FAIL "watch.label, when present, is a non-empty label name with no comma or control character" '(.watch|type)!="object" or ((.watch|has("label")|not) or (.watch.label|type=="string" and length>0 and test("[^[:space:]]") and (test(",")|not) and (test("[[:cntrl:]]")|not)))'
@@ -139,6 +152,31 @@ chk WARN "approvedByUser is a date, not a placeholder" '.approvedByUser|('"$PH"'
 chk WARN "forbiddenProviders is filled in" '.forbiddenProviders|(type=="array" and all(.[]; ('"$PH"'|not)))'
 chk WARN "linear.excludedProjects has no placeholder" '.linear.excludedProjects|(type=="array" and all(.[]; ('"$PH"'|not)))'
 chk WARN "linear.excludedTitlePrefixes has no placeholder" '.linear.excludedTitlePrefixes|(type=="array" and all(.[]; (startswith("[TEST] or")|not)))'
+# Warn when batching is enabled for a repository whose base branch still requires up to date branches.
+batch_warn_strict() { # REPO BRANCH -> prints strict, loose or unknown (read only best effort, through the forge layer)
+  local repo=$1 branch=$2 out
+  out=$( ( # shellcheck disable=SC2034 # read by the sourced forge layer
+    FORGE=github; . "$VDIR/forge.sh" >/dev/null 2>&1 || exit 1; cr_base_strict "$repo" "$branch" 2>/dev/null ) ) || out=""
+  case "$out" in strict|loose|unknown) printf '%s\n' "$out";; *) echo unknown;; esac
+}
+while IFS= read -r PROJ; do
+  BATCH_ON=$(jq -r --arg p "$PROJ" 'if ((.repositories[$p].batch // .merge.batch // null) | type) == "object" and ((.repositories[$p].batch // .merge.batch // null) | .enabled) == true then "yes" else "no" end' "$P" 2>/dev/null)
+  [ "$BATCH_ON" = yes ] || continue
+  B_FORGE=$(jq -r --arg p "$PROJ" '.repositories[$p].forge // "github"' "$P" 2>/dev/null)
+  B_REPO=$(jq -r --arg p "$PROJ" '.repositories[$p].github // empty' "$P" 2>/dev/null)
+  B_BASE=$(jq -r --arg p "$PROJ" '.repositories[$p].baseBranch // "main"' "$P" 2>/dev/null)
+  B_STRICT=unknown
+  if [ "$OFFLINE" = 1 ]; then
+    echo "WARN  $PROJ: base branch $B_BASE rule was not checked because of offline mode"
+    warn=$((warn+1))
+  elif [ "$B_FORGE" = github ] && [ -n "$B_REPO" ] && command -v gh >/dev/null 2>&1; then
+    B_STRICT=$(batch_warn_strict "$B_REPO" "$B_BASE")
+  fi
+  if [ "$B_STRICT" = strict ]; then
+    echo "WARN  $PROJ: batching is enabled but base branch $B_BASE still requires branches to be up to date"
+    warn=$((warn+1))
+  fi
+done < <(jq -r '.repositories|keys_unsorted[]' "$P" 2>/dev/null)
 chk FAIL "heldAnswers, when present, is an object" '(has("heldAnswers")|not) or (.heldAnswers|type=="object")'
 chk FAIL "heldAnswers.ownerOnlyTopics, when present, is a non-empty list of plain lowercase words" '(has("heldAnswers")|not) or ((.heldAnswers|type)=="object" and ((.heldAnswers|has("ownerOnlyTopics")|not) or (.heldAnswers.ownerOnlyTopics|type=="array" and length>0 and all(.[]; type=="string" and test("^[a-z][a-z-]*$")))))'
 chk FAIL "scoring.enabled, when present, is true or false" '(.scoring // {}) | (has("enabled")|not) or (.enabled|type=="boolean")'

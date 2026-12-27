@@ -1554,6 +1554,38 @@ ensure_label() { # REPO NAME COLOR DESCRIPTION
 }
 approval_label() { jq -r '.merge.approval.approvedLabel // "merge-approved"' "$POL"; }
 awaiting_label() { jq -r '.merge.approval.awaitingLabel // "awaiting-merge-approval"' "$POL"; }
+# Effective merge.batch configuration for the current repository as JSON (repository override wins whole object), or empty.
+batch_config() { repo_value '.batch // $policy.merge.batch // empty'; }
+# True only when the effective merge.batch object has enabled true.
+batch_enabled() {
+  local cfg
+  cfg=$(batch_config 2>/dev/null) || return 1
+  [ -n "$cfg" ] && [ "$cfg" != null ] || return 1
+  printf '%s' "$cfg" | jq -e 'type=="object" and .enabled==true' >/dev/null 2>&1
+}
+# batch_max_size CONFIG_JSON: print "<size> <status>" for a merge.batch object, the effective limit used by
+# bin/merge-batch.sh: a valid integer maxSize at least 2 is "<n> set"; a missing maxSize is "5 missing"; any
+# present but invalid value is "5 invalid". Both missing and invalid use the fallback of 5.
+batch_max_size() {
+  local cfg=${1:-} size status
+  size=$(printf '%s' "$cfg" | jq -r 'if (.maxSize|type)=="number" and .maxSize>=2 and .maxSize==(.maxSize|floor) then (.maxSize|floor|tostring) else empty end' 2>/dev/null)
+  if [ -n "$size" ]; then printf '%s set\n' "$size"; return 0; fi
+  status=$(printf '%s' "$cfg" | jq -r 'if type=="object" and has("maxSize") then "invalid" else "missing" end' 2>/dev/null) || status="missing"
+  printf '5 %s\n' "${status:-missing}"
+}
+# single_merge_command KEY PR SUBJECT: prints the shell command that runs merge.sh and then finish.sh, safely quoted.
+single_merge_command() {
+  local cmd
+  cmd="$(printf '%q ' "$SF/bin/merge.sh" "$1" "$2" "$3")&& $(printf '%q ' "$SF/bin/finish.sh" "$1" "$2")"
+  printf '%s\n' "$cmd"
+}
+# launch_single_merge KEY PR SUBJECT [LOG]: starts the normal single-path merge and finish in the background, as approvals.sh does.
+launch_single_merge() {
+  local k=$1 pr=$2 subj=$3 log=${4:-} cmd
+  [ -n "$log" ] || log="$SF/logs/approve-$k.log"
+  cmd=$(single_merge_command "$k" "$pr" "$subj")
+  nohup bash -c "$cmd" > "$log" 2>&1 &
+}
 # Watch settings (DEV-197). Every key is optional and an unusable value falls back
 # to the documented default, recorded in logs/factory.jsonl. validate-policy.sh is
 # the loud gate for a bad value; lib.sh never exits on one because every script

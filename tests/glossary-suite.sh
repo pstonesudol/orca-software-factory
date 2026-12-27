@@ -69,8 +69,16 @@ repositories.<project>.prTitleRule
 repositories.<project>.prScreenshots
 repositories.<project>.allowBotMergeLocked
 repositories.<project>.reviewWait
+repositories.<project>.batch
+repositories.<project>.batch.enabled
+repositories.<project>.batch.maxSize
+repositories.<project>.batch.checksRe
+repositories.<project>.batch.requiredCheckCount
 repositories.<project>.overlap.enabled
 repositories.<project>.approval.command
+merge.batch
+merge.batch.checksRe
+merge.batch.requiredCheckCount
 merge.reviewWait
 merge.ciTotalWaitMaxMinutes
 merge.queue.maxPassOvers

@@ -1439,6 +1439,26 @@ run_ml "$FX"
 okj "per-repository holder without an entry takes its repository from the lock and merges at place 1" '.mergeLine == [{"place":1,"status":"merging","issue":"ENG-740","repository":"test-app","pr":240,"waitingSince":null}]' "$T/log/out"
 
 new_fx
+jq '.repositories["Billing App"] = {github:"acme/billing",slug:"billing",mergeMode:"onApproval",allowBotMerge:true}' "$FX/intake-policy.json" > "$T/pol" && mv "$T/pol" "$FX/intake-policy.json"
+ml_entry "$FX" test-app-141 ENG-701 141 "$ml_p1" merging "2026-12-21T13:10:00Z"
+ml_entry "$FX" test-app-142 ENG-702 142 "$ml_p1" waiting "2026-12-21T13:09:00Z"
+ml_entry "$FX" test-app-143 ENG-703 143 "$ml_p1" waiting "2026-12-21T13:08:00Z"
+ml_lock_repo "$FX" test-app "merge-ENG-701-pr141-$ml_p1"
+ml_entry "$FX" billing-182 ENG-782 182 "$ml_p2" waiting "2026-12-21T13:02:00Z"
+ml_lock_repo "$FX" billing "merge-ENG-782-pr182-$ml_p2"
+ml_ps "$ml_p1" "bash /factory/bin/merge-batch.sh" "$ml_p2" "bash /factory/bin/merge.sh ENG-782 182 Title"
+run_ml "$FX"
+okj "running batch keeps mergeLine non-null with the lead merging, its other members in the line and the second repository line kept" '.mergeLine == [{"place":1,"status":"merging","issue":"ENG-782","repository":"billing","pr":182,"waitingSince":"2026-12-21T13:02:00Z"},{"place":1,"status":"merging","issue":"ENG-701","repository":"test-app","pr":141,"waitingSince":"2026-12-21T13:10:00Z"},{"place":2,"status":"waiting","issue":"ENG-703","repository":"test-app","pr":143,"waitingSince":"2026-12-21T13:08:00Z"},{"place":3,"status":"waiting","issue":"ENG-702","repository":"test-app","pr":142,"waitingSince":"2026-12-21T13:09:00Z"}]' "$T/log/out"
+
+new_fx
+ml_entry "$FX" test-app-144 ENG-704 144 "$ml_p1" merging "2026-12-21T13:10:00Z"
+ml_entry "$FX" test-app-145 ENG-705 145 "$ml_p2" waiting "2026-12-21T13:09:00Z"
+ml_lock_repo "$FX" test-app "merge-ENG-704-pr144-$ml_p1"
+ml_ps "$ml_p1" "/bin/sleep 30" "$ml_p2" "/bin/sleep 30"
+run_ml "$FX"
+okj "reused process number running another command leaves a batch holder and its members out" '.mergeLine == []' "$T/log/out"
+
+new_fx
 mkdir -p "$FX/state/locks/merge-queue-test-app"
 chmod 000 "$FX/state/locks/merge-queue-test-app"
 run_ml "$FX"
