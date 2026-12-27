@@ -204,6 +204,20 @@ ok "recover.sh does not relaunch an onHold claim" "! grep -q 'resumed ENG-1 at d
 ok "recover.sh names the blocker for a blocker hold" "[ $rc = 0 ] && grep -q 'skip ENG-1: waiting for DEV-9 (bin/release-holds.sh handles it)' '$T/log/recover-blocker-hold'"
 ok "recover.sh does not relaunch a blocker-held claim" "! grep -q 'resumed ENG-1' '$T/log/recover-blocker-hold' && ! grep -q 'worker-start' '$STUB_LOG'"
 
+"$SFT/bin/claimctl.sh" set-field ENG-1 onHold true
+"$SFT/bin/claimctl.sh" set-field ENG-1 waitingForPr 144
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-wait-pr" 2>&1; rc=$?
+ok "recover.sh names a recorded PR wait with no recovery and no automatic release" "[ $rc = 0 ] && grep -q 'skip ENG-1: parked waiting for PR 144 (no recovery, no automatic release)' '$T/log/recover-wait-pr' && ! grep -q 'bin/release-holds.sh handles it' '$T/log/recover-wait-pr'"
+ok "recover.sh does not relaunch a recorded PR wait" "! grep -q 'resumed ENG-1' '$T/log/recover-wait-pr' && ! grep -q 'worker-start' '$STUB_LOG'"
+
+"$SFT/bin/claimctl.sh" set-field ENG-1 onHold true
+"$SFT/bin/claimctl.sh" set-field ENG-1 waitingForIssue DEV-9
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-wait-issue" 2>&1; rc=$?
+ok "recover.sh names a recorded ticket wait with no recovery and no automatic release" "[ $rc = 0 ] && grep -q 'skip ENG-1: parked waiting for DEV-9 (no recovery, no automatic release)' '$T/log/recover-wait-issue' && ! grep -q 'bin/release-holds.sh handles it' '$T/log/recover-wait-issue'"
+ok "recover.sh does not relaunch a recorded ticket wait" "! grep -q 'resumed ENG-1' '$T/log/recover-wait-issue' && ! grep -q 'worker-start' '$STUB_LOG'"
+
 # Clearing onHold after a 120 minute park (default 45 minute limit) refreshes progress at the same time.
 OLD=$(utc_ago 120 M)
 jq --arg o "$OLD" '.stage="dev" | .stageStartedAt=$o | .updatedAt=$o | .startedAt=$o | .onHold=true' "$F" > "$F.tmp" && mv "$F.tmp" "$F"

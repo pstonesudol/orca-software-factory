@@ -491,7 +491,12 @@ while [ "$i" -lt "$COUNT" ]; do
     fi
   fi
   if [ "$(jq -r '.onHold // false' "$F")" = "true" ]; then
-    echo "report $K PR $PR: parked on an owner decision"; unlock_claim; continue
+    case "$(hold_kind "$F")" in
+      owner) echo "report $K PR $PR: parked on an owner decision";;
+      waiting-pr|waiting-issue) echo "report $K PR $PR: parked waiting for $(hold_label "$F") (no automatic release)";;
+      *) echo "report $K PR $PR: parked waiting for $(hold_label "$F")";;
+    esac
+    unlock_claim; continue
   fi
   UNANSWERED_Q=$(jq -r '(. as $s | ($s.heldQuestions // []) as $q | (($q | type) == "array" and ($q | length) > 0 and (($s.heldAnswer // "") == "")))' "$F" 2>/dev/null)
   if [ "$UNANSWERED_Q" = true ]; then

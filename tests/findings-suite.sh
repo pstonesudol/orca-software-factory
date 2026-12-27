@@ -177,6 +177,76 @@ ok "resume: logs the resume" "grep -q 'review rounds resumed' '$SF/logs/factory.
 rc=0; "$SF/bin/run.sh" ENG-5 fix stub/model "$T/extra.md" > "$T/run-resume.out" 2>&1 || rc=$?
 ok "run.sh fix after resume: starts one worker and exits 0" "[ $rc = 0 ] && grep -q '\"s\":\"fix\"' '$T/run-resume.out' && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ]"
 
+echo "--- 5b. a recorded wait cleared on resume and at the round limit parks as a real owner decision"
+claim ENG-25 fix
+"$SF/bin/claimctl.sh" set-field ENG-25 repo acme/test-app
+"$SF/bin/claimctl.sh" set-field ENG-25 onHold true
+"$SF/bin/claimctl.sh" set-field ENG-25 waitingForPr 144
+"$SF/bin/claimctl.sh" set-field ENG-25 waitingForIssue ENG-271
+rc=0; "$SF/bin/status.sh" --json --sf "$SF" > "$T/st25-parked.json" 2>/dev/null || rc=$?
+ok "recorded wait parked: status exits 0" "[ $rc = 0 ]"
+ok "recorded wait parked: reports waiting-other-work with blockedBy naming the wait" "jq -e '.claims | any(.[]; .issue == \"ENG-25\" and .status == \"waiting-other-work\" and .blockedBy.pr == 144 and .blockedBy.issue == \"ENG-271\")' '$T/st25-parked.json' >/dev/null"
+"$SF/bin/claimctl.sh" set-field ENG-25 onHold false
+ok "claimctl resume clears waitingForPr and waitingForIssue" "jq -e '.onHold==false and ((.waitingForPr // null)==null) and ((.waitingForIssue // null)==null)' '$SF/state/claims/test-app/ENG-25/state.json' >/dev/null"
+rc=0; "$SF/bin/status.sh" --json --sf "$SF" > "$T/st25-resumed.json" 2>/dev/null || rc=$?
+ok "resumed claim: status exits 0" "[ $rc = 0 ]"
+ok "a resumed claim reports no blockedBy" "jq -e '.claims | any(.[]; .issue == \"ENG-25\" and .blockedBy.pr == null and .blockedBy.issue == null)' '$T/st25-resumed.json' >/dev/null"
+printf 'FINDING 1 [blocking]: First round finding after resume\n' > "$T/r25-1.md"
+printf 'FINDING 1 [blocking]: Second round finding after resume\n' > "$T/r25-2.md"
+printf 'FINDING 1 [blocking]: Third round finding after resume\n' > "$T/r25-3.md"
+"$SF/bin/findings.sh" record ENG-25 90 CHANGES_REQUESTED "$T/r25-1.md" aaaa125 >/dev/null 2>&1
+"$SF/bin/findings.sh" record ENG-25 90 CHANGES_REQUESTED "$T/r25-2.md" bbbb125 >/dev/null 2>&1
+"$SF/bin/findings.sh" record ENG-25 90 CHANGES_REQUESTED "$T/r25-3.md" cccc125 >/dev/null 2>&1
+ok "round limit stop after a resumed recorded wait parks as a bare owner hold" "jq -e '.onHold==true and ((.waitingForPr // null)==null) and ((.waitingForIssue // null)==null)' '$SF/state/claims/test-app/ENG-25/state.json' >/dev/null"
+rc=0; "$SF/bin/status.sh" --json --sf "$SF" > "$T/st25-stopped.json" 2>/dev/null || rc=$?
+ok "round limit stop: status exits 0" "[ $rc = 0 ]"
+ok "round limit stop after a resumed wait shows needs-you-decision" "jq -e '.claims | any(.[]; .issue == \"ENG-25\" and .status == \"needs-you-decision\" and .statusReason == \"on hold, no overlap or blocker recorded\" and .needsOwner == true and .blockedBy.pr == null and .blockedBy.issue == null)' '$T/st25-stopped.json' >/dev/null"
+ok "round limit stop after a resumed wait appears in ownerQueue as a decision" "jq -e '.ownerQueue | any(.[]; .issue == \"ENG-25\" and .type == \"decision\")' '$T/st25-stopped.json' >/dev/null"
+
+echo "--- 5c. findings.sh record clears stale recorded wait fields when the round limit parks the claim"
+claim ENG-26 fix
+"$SF/bin/claimctl.sh" set-field ENG-26 repo acme/test-app
+jq '.onHold=false | .waitingForPr=144 | .waitingForIssue="ENG-271"' "$SF/state/claims/test-app/ENG-26/state.json" > "$T/eng26-stale.json" && mv "$T/eng26-stale.json" "$SF/state/claims/test-app/ENG-26/state.json"
+printf 'FINDING 1 [blocking]: Stale wait round one\n' > "$T/r26-1.md"
+printf 'FINDING 1 [blocking]: Stale wait round two\n' > "$T/r26-2.md"
+printf 'FINDING 1 [blocking]: Stale wait round three\n' > "$T/r26-3.md"
+"$SF/bin/findings.sh" record ENG-26 91 CHANGES_REQUESTED "$T/r26-1.md" aaaa126 >/dev/null 2>&1
+"$SF/bin/findings.sh" record ENG-26 91 CHANGES_REQUESTED "$T/r26-2.md" bbbb126 >/dev/null 2>&1
+"$SF/bin/findings.sh" record ENG-26 91 CHANGES_REQUESTED "$T/r26-3.md" cccc126 >/dev/null 2>&1
+ok "round limit park clears stale waitingForPr and waitingForIssue" "jq -e '.onHold==true and ((.waitingForPr // null)==null) and ((.waitingForIssue // null)==null)' '$SF/state/claims/test-app/ENG-26/state.json' >/dev/null"
+rc=0; "$SF/bin/status.sh" --json --sf "$SF" > "$T/st26-stopped.json" 2>/dev/null || rc=$?
+ok "stale wait cleared at round limit: status exits 0" "[ $rc = 0 ]"
+ok "stale wait cleared at round limit shows needs-you-decision and a decision row" "jq -e '(.claims | any(.[]; .issue == \"ENG-26\" and .status == \"needs-you-decision\" and .blockedBy.pr == null and .blockedBy.issue == null)) and (.ownerQueue | any(.[]; .issue == \"ENG-26\" and .type == \"decision\"))' '$T/st26-stopped.json' >/dev/null"
+
+echo "--- 5d. findings.sh resume clears recorded wait fields"
+claim ENG-27 fix
+printf 'FINDING 1 [blocking]: Resume wait round one\n' > "$T/r27-1.md"
+printf 'FINDING 1 [blocking]: Resume wait round two\n' > "$T/r27-2.md"
+printf 'FINDING 1 [blocking]: Resume wait round three\n' > "$T/r27-3.md"
+"$SF/bin/findings.sh" record ENG-27 92 CHANGES_REQUESTED "$T/r27-1.md" aaaa127 >/dev/null 2>&1
+"$SF/bin/findings.sh" record ENG-27 92 CHANGES_REQUESTED "$T/r27-2.md" bbbb127 >/dev/null 2>&1
+"$SF/bin/findings.sh" record ENG-27 92 CHANGES_REQUESTED "$T/r27-3.md" cccc127 >/dev/null 2>&1
+"$SF/bin/claimctl.sh" set-field ENG-27 waitingForPr 144
+"$SF/bin/claimctl.sh" set-field ENG-27 waitingForIssue DEV-271
+rc=0; "$SF/bin/findings.sh" resume ENG-27 > "$T/resume27.out" 2>&1 || rc=$?
+ok "findings.sh resume exits 0 and clears waitingForPr and waitingForIssue" "[ $rc = 0 ] && jq -e '.onHold==false and ((.waitingForPr // null)==null) and ((.waitingForIssue // null)==null)' '$SF/state/claims/test-app/ENG-27/state.json' >/dev/null"
+
+echo "--- 5e. a late round-limit stop on an already held recorded wait turns it into an owner decision"
+claim ENG-28 fix
+"$SF/bin/claimctl.sh" set-field ENG-28 repo acme/test-app
+"$SF/bin/claimctl.sh" set-field ENG-28 onHold true
+"$SF/bin/claimctl.sh" set-field ENG-28 waitingForPr 144
+printf 'FINDING 1 [blocking]: Held wait round one\n' > "$T/r28-1.md"
+printf 'FINDING 1 [blocking]: Held wait round two\n' > "$T/r28-2.md"
+printf 'FINDING 1 [blocking]: Held wait round three\n' > "$T/r28-3.md"
+"$SF/bin/findings.sh" record ENG-28 93 CHANGES_REQUESTED "$T/r28-1.md" aaaa128 >/dev/null 2>&1
+"$SF/bin/findings.sh" record ENG-28 93 CHANGES_REQUESTED "$T/r28-2.md" bbbb128 >/dev/null 2>&1
+"$SF/bin/findings.sh" record ENG-28 93 CHANGES_REQUESTED "$T/r28-3.md" cccc128 >/dev/null 2>&1
+ok "late round-limit stop on a held wait clears waitingForPr and keeps onHold true" "jq -e '.onHold==true and ((.waitingForPr // null)==null) and ((.waitingForIssue // null)==null) and .reviewRounds.stop==true' '$SF/state/claims/test-app/ENG-28/state.json' >/dev/null"
+rc=0; "$SF/bin/status.sh" --json --sf "$SF" > "$T/st28-stopped.json" 2>/dev/null || rc=$?
+ok "late round-limit stop on a held wait: status exits 0" "[ $rc = 0 ]"
+ok "late round-limit stop on a held wait shows needs-you-decision and a decision row" "jq -e '(.claims | any(.[]; .issue == \"ENG-28\" and .status == \"needs-you-decision\" and .blockedBy.pr == null and .blockedBy.issue == null)) and (.ownerQueue | any(.[]; .issue == \"ENG-28\" and .type == \"decision\"))' '$T/st28-stopped.json' >/dev/null"
+
 echo "--- 6. the round and finding count are logged per verdict"
 claim ENG-6 review
 : > "$SF/logs/factory.jsonl"
