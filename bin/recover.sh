@@ -381,7 +381,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
      PRJ="$MPRJ"
      if [ -z "$PRJ" ]; then
        if [ $DRY = 1 ]; then echo "WOULD reset $K: stage $STAGE but no PR exists"; unlock_claim; else reset_claim "$K" "stage $STAGE but no pull request exists"; unlock_claim; echo "reset $K"; fi; continue; fi
-     PR=$MPR; PS=$(echo "$PRJ" | jq -r .state); PT=$(echo "$PRJ" | jq -r .title)
+     PR=$MPR; PS=$(echo "$PRJ" | jq -r .state); PT=$(echo "$PRJ" | jq -r '.title // empty')
      if [ "$PS" = "merged" ]; then
        if [ $DRY = 1 ]; then echo "WOULD finish $K: PR $PR already merged";
        else
@@ -394,6 +394,11 @@ for K in $("$SF/bin/claimctl.sh" active); do
          if [ $DRY = 1 ]; then echo "WOULD hand $K at stage fix to bin/remediate.sh (PR $PR)"; else
            log "$K" recover "stage fix, PR $PR handed to bin/remediate.sh (it decides the next step)"
            echo "skip $K: stage fix, PR $PR is owned by bin/remediate.sh (it decides the next step: restart the fix worker, wait on CI, continue the merge queue, start a review, or report a blocker it cannot fix)"
+         fi
+       elif [ -z "$PT" ]; then
+         if [ $DRY = 1 ]; then echo "WOULD skip $K: could not read the title of PR $PR, not continuing the merge queue"; else
+           echo "skip $K: could not read the title of PR $PR, not continuing the merge queue"
+           log "$K" recover "could not read the title of PR $PR to continue the merge queue, skipping"
          fi
        elif [ $DRY = 1 ]; then echo "WOULD rerun merge queue for $K PR $PR"; else
          jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"

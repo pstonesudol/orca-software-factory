@@ -18,7 +18,7 @@ case "$*" in
   "auth status") echo "Logged in"; exit 0;;
   "pr list "*)
     [ "${STUB_PR_LIST_EMPTY:-0}" = 1 ] && { printf '[]\n'; exit 0; }
-    printf '[{"number":5,"state":"%s","title":"fix: recover","headSha":"%s"}]\n' "${STUB_PR_STATE:-open}" "${STUB_PR_HEAD:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"; exit 0;;
+    printf '[{"number":5,"state":"%s","title":"%s","headSha":"%s"}]\n' "${STUB_PR_STATE:-open}" "${STUB_PR_TITLE-fix: recover}" "${STUB_PR_HEAD:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"; exit 0;;
   *"statusCheckRollup"*)
     printf '%s\n' "${STUB_CHECKS_JSON:-[]}"; exit 0;;
   api\ repos/*activity*)
@@ -369,6 +369,12 @@ cp "$F" "$T/approved-before-dry"
 ok "approved review --dry would rerun the merge queue" "[ $rc = 0 ] && grep -q 'WOULD rerun merge queue for ENG-1 PR 5' '$T/log/recover-approved-dry'"
 ok "approved review --dry does not resume review or start a worker" "! grep -q 'WOULD resume ENG-1' '$T/log/recover-approved-dry' && ! grep -q 'orca orchestration worker-start' '$STUB_LOG'"
 ok "approved review --dry leaves the claim unchanged" "cmp -s '$T/approved-before-dry' '$F'"
+
+cp "$F" "$T/approved-before-notitle"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_PR_TITLE="" "$SFT/bin/recover.sh" > "$T/log/recover-approved-notitle" 2>&1; rc=$?
+ok "approved review with an unreadable pull request title: skips instead of continuing the merge queue with nothing readable in the subject" "[ $rc = 0 ] && grep -q 'skip ENG-1: could not read the title of PR 5, not continuing the merge queue' '$T/log/recover-approved-notitle' && ! grep -q 'restarted merge for ENG-1' '$T/log/recover-approved-notitle' && ! grep -q 'orca orchestration worker-start' '$STUB_LOG'"
+ok "approved review with an unreadable pull request title: the claim is unchanged" "cmp -s '$T/approved-before-notitle' '$F'"
 
 jq '.botSentAt="2020-01-01T00:00:00Z" | del(.botReplyAt) | .reviewApproved=true | .reviewRoute="bot" | .attempts=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 cp "$F" "$T/approved-past-window-before-dry"

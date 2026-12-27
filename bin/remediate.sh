@@ -711,8 +711,8 @@ while [ "$i" -lt "$COUNT" ]; do
       "$SF/bin/claimctl.sh" set-field "$K" pendingStaleReviewPr null
     fi
   fi
-  # Blockers, cheapest and most specific first. Failing CI is never a trigger here (bin/recover.sh and the ci_failed
-  # event already own it); it is not read at all.
+  # Blockers, cheapest and most specific first; failing CI is read further down, but only at stage fix
+  # (bin/recover.sh and the ci_failed event own it at every other stage).
   BLOCKERS=()
   THR=$(retry cr_unresolved_threads "$REPO_GH" "$PR" 2>/dev/null); THRRC=$?
   if [ $THRRC -ne 0 ] || ! [[ "$THR" =~ ^[0-9]+$ ]]; then
@@ -780,20 +780,39 @@ while [ "$i" -lt "$COUNT" ]; do
   fi
   # Failing required checks are a fixable blocker only at stage fix with no live worker (every other
   # stage still leaves CI failures alone, as today: bin/recover.sh and the ci_failed event own them there).
+  # Judged through checks_by_name/checks_ok (bin/checks.sh), the same per-name, newest-run-wins rule
+  # bin/merge.sh and bin/merge-queue.sh already judge CI through, instead of tallying raw rows here: a raw
+  # tally counts every row regardless of CHECKS_RE, and an older failed run next to a newer passing one on
+  # the same name as two separate rows, so a check that failed and then passed on a rerun, or one that is
+  # not required at all, could start a fix worker with nothing to fix.
+  # "other" (conflicting or unordered runs for one name that checks_by_name cannot resolve to a single
+  # state) is read as settled-but-not-green, the same as ticket-detail.sh's own ready read, since
+  # remediate.sh is about to spend a real fix attempt on whatever it decides; "pending" and "queued" are
+  # both still running, the same as bin/merge.sh's own wait.
   CHECKS_FAILED_NAMES=""
   CHECKS_RUNNING_COUNT=0
   CHECKS_READ_FAILED=0
   if [ "$STAGE" = fix ]; then
-    CHECKS_RAW=$(retry cr_checks "$REPO_GH" "$PR" 2>/dev/null); CHECKS_RC=$?
-    if [ "$CHECKS_RC" -eq 3 ]; then
-      CHECKS_FAILED_NAMES="the pipeline ended with no required check able to make progress"
-    elif [ "$CHECKS_RC" -ne 0 ] || ! printf '%s' "$CHECKS_RAW" | jq -e 'type=="array"' >/dev/null 2>&1; then
+    if [ -z "$CHECKS_RE" ] || [[ ! "$REQUIRED_COUNT" =~ ^[1-9][0-9]*$ ]]; then
       CHECKS_READ_FAILED=1
     else
-      CHECKS_FAILED_NAMES=$(printf '%s' "$CHECKS_RAW" | jq -r '[.[] | select((.state // "") == "fail") | (.name // "unnamed check")] | join(", ")' 2>/dev/null) || CHECKS_READ_FAILED=1
-      if [ "$CHECKS_READ_FAILED" = 0 ]; then
-        CHECKS_RUNNING_COUNT=$(printf '%s' "$CHECKS_RAW" | jq '[.[] | select((.state // "") == "pending")] | length' 2>/dev/null) || CHECKS_READ_FAILED=1
-        [[ "$CHECKS_RUNNING_COUNT" =~ ^[0-9]+$ ]] || CHECKS_READ_FAILED=1
+      CHECKS_RAW=$(retry cr_checks "$REPO_GH" "$PR" 2>/dev/null); CHECKS_RC=$?
+      if [ "$CHECKS_RC" -eq 3 ]; then
+        CHECKS_FAILED_NAMES="the pipeline ended with no required check able to make progress"
+      elif [ "$CHECKS_RC" -ne 0 ] || ! printf '%s' "$CHECKS_RAW" | jq -e 'type=="array"' >/dev/null 2>&1; then
+        CHECKS_READ_FAILED=1
+      else
+        CHECKS_LINES=$(printf '%s' "$CHECKS_RAW" | checks_by_name) || CHECKS_READ_FAILED=1
+        if [ "$CHECKS_READ_FAILED" = 0 ]; then
+          CHECKS_FAILED_NAMES=$(printf '%s\n' "$CHECKS_LINES" | awk -F'\t' '$1=="fail" || $1=="other"{print $2}' | paste -sd', ' - 2>/dev/null) || CHECKS_READ_FAILED=1
+        fi
+        if [ "$CHECKS_READ_FAILED" = 0 ] && [ -z "$CHECKS_FAILED_NAMES" ] && ! checks_ok "$CHECKS_LINES"; then
+          CHECKS_RUNNING_COUNT=$(printf '%s\n' "$CHECKS_LINES" | awk -F'\t' '$1=="pending" || $1=="queued"' | wc -l | tr -d ' ')
+          if [ "$CHECKS_RUNNING_COUNT" = 0 ]; then
+            CHECKS_SEEN=$(printf '%s\n' "$CHECKS_LINES" | grep -c . || true)
+            CHECKS_RUNNING_COUNT=$(( REQUIRED_COUNT > CHECKS_SEEN ? REQUIRED_COUNT - CHECKS_SEEN : 1 ))
+          fi
+        fi
       fi
     fi
     if [ "$CHECKS_READ_FAILED" = 1 ]; then

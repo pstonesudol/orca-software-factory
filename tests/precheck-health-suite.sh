@@ -931,6 +931,23 @@ healthy
 run STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"fail"}]'
 ok "a failing check exits 0" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
 
+# DEV-658 PR 153 (F20): judged through checks_by_name, the same per-name, newest-run-wins, checksRe-filtered rule
+# bin/remediate.sh now judges stage fix through, so the two scripts agree: a rerun that recovered a failed check
+# must not wake the sweep for nothing, and a check that is not required at all must not either.
+healthy
+run STUB_CHECKS_JSON='[{"name":"build","state":"fail","at":"2020-01-01T00:00:00Z"},{"name":"build","state":"pass","at":"2020-01-02T00:00:00Z"}]'
+ok "F20: fail then pass for one name (a rerun recovered) exits 1, agreeing with bin/remediate.sh" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+healthy
+run STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"lint","state":"fail"}]'
+ok "F20: a failing check that is not required (does not match checksRe) exits 1, agreeing with bin/remediate.sh" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+# "other" (conflicting or unordered runs checks_by_name cannot resolve to one state) must wake the sweep the same
+# way a literal fail does, the same read bin/remediate.sh now gives it.
+healthy
+run STUB_CHECKS_JSON='[{"name":"build","state":"other"}]'
+ok "F20: other exits 0, agreeing with bin/remediate.sh" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
 healthy
 run STUB_THREADS=1
 ok "one unresolved review thread exits 0" "[ $rc = 0 ] && [ ! -s '$T/err' ]"

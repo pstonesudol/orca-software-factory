@@ -59,6 +59,7 @@ fi
 # shellcheck disable=SC2034 # read by the sourced forge layer
 FORGE_READONLY=1   # this precheck only ever lists pull requests; refuse any forge write by mistake
 . "$SF/bin/forge.sh" || err "cannot load forge.sh"
+. "$SF/bin/checks.sh" || err "cannot load checks.sh"
 NAMES=$(policy_projects) || err "cannot list repositories"
 [ -n "$NAMES" ] || exit 1
 jq -e '[.repositories[]|(.forge//"github")]|index("github")!=null' "$P" >/dev/null 2>&1 && { command -v gh >/dev/null 2>&1 || err "gh not found in PATH ($PATH)"; }
@@ -257,6 +258,10 @@ while IFS= read -r FACTORY_PROJECT; do
     REPO=$(repo_value '.github // empty'); TOOL='gh'; CRN='pr'
   fi
   [ -n "$REPO" ] || err "missing github for $FACTORY_PROJECT"
+  # shellcheck disable=SC2034 # read by checks_by_name/checks_ok below, the same CI judgment bin/remediate.sh uses
+  CHECKS_RE=$(repo_value '.checksRe // empty')
+  # shellcheck disable=SC2034 # read by checks_ok below
+  REQUIRED_COUNT=$(repo_value '.requiredCheckCount // $policy.merge.requiredCheckCount // 2')
   LIST_LIMIT=100
   if [ "$FORGE" = gitlab ]; then
     # forge_gitlab_list treats --limit as a single-page cap, not a total count: omit it so every page of open
@@ -438,11 +443,21 @@ while IFS= read -r FACTORY_PROJECT; do
       fi
     else
       [ $RC -eq 0 ] || { MSG=$(head -c 300 "$ERRF" | tr '\n' ' '); err "cr_checks failed for $REPO#$NUM (exit $RC): $MSG"; }
-      FAIL=$(printf '%s\n' "$CHECKS" | jq -r 'if type=="array" then any(.[]; (.state // "") == "fail") else error("not an array") end' 2>"$ERRF") || err "cannot parse checks for $REPO#$NUM: $(head -c 300 "$ERRF")"
+      printf '%s\n' "$CHECKS" | jq -e 'type=="array"' >/dev/null 2>"$ERRF" || err "cannot parse checks for $REPO#$NUM: $(head -c 300 "$ERRF")"
+      [ -n "$CHECKS_RE" ] && [[ "$REQUIRED_COUNT" =~ ^[1-9][0-9]*$ ]] || err "missing or invalid repository CI configuration for $REPO"
+      # Judged through checks_by_name (bin/checks.sh), the same per-name, newest-run-wins, CHECKS_RE-filtered rule
+      # bin/remediate.sh now judges stage fix through, instead of a raw any-row tally: a raw tally counted every row
+      # regardless of CHECKS_RE and an older failed run next to a newer passing one on the same name as two separate
+      # rows, so it could wake the sweep for a check that already recovered on a rerun, or one that is not required
+      # at all, while bin/remediate.sh itself would find no fixable blocker.
+      # "other" (conflicting or unordered runs checks_by_name cannot resolve to one state) counts as failing here
+      # too, matching bin/remediate.sh's own read.
+      CHECKS_LINES=$(printf '%s\n' "$CHECKS" | checks_by_name) || err "cannot judge checks for $REPO#$NUM"
+      if printf '%s\n' "$CHECKS_LINES" | grep -qE $'^(fail|other)\t'; then FAIL=true; fi
     fi
     if [ "$FAIL" = true ]; then
-      # Failing CI is not a blocker bin/remediate.sh acts on, so a factory-parked needs-human pull request keeps
-      # checking its other blockers instead of waking on CI alone.
+      # Failing CI is not a blocker bin/remediate.sh acts on at every stage but fix, so a factory-parked needs-human
+      # pull request keeps checking its other blockers instead of waking on CI alone.
       if [ "$PR_NEEDS_HUMAN" != 1 ]; then
         if [ -n "$CS" ] && factory_parked_held "$KEY" "$CS" "$NUM"; then i=$((i+1)); continue; fi
         exit 0

@@ -176,7 +176,7 @@ git -C "$T/co" push -q origin main
 
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null > "$T/log/init" 2>&1; rc=$?
 ok "install exits 0" "[ $rc = 0 ]"
-jq '.enabled=true | .models |= with_entries(.value=["stub/a","stub/b"]) | .limits.maxRemediationAttempts=2' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+jq '.enabled=true | .models |= with_entries(.value=["stub/a","stub/b"]) | .limits.maxRemediationAttempts=2 | .repositories["Test App"].requiredCheckCount=1' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 F="$SFT/state/claims/test-app/ENG-1/state.json"
 mkdir -p "$HOME/orca/workspaces/test-app/eng-1-work"
 
@@ -1553,6 +1553,68 @@ cp "$F" "$T/f2e.before"
 rc=$(STUB_CHECKS_FAIL=1 run)
 ok "F2e: checks unreadable: skip with a reason and change nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'skip ENG-1 PR 5: could not read the required checks' '$T/log/out' && cmp -s '$F' '$T/f2e.before'"
 
+echo "--- DEV-658 PR 153 (F20): checks are judged through checks_by_name/checks_ok, the same per-name newest-run-wins rule bin/merge.sh and bin/merge-queue.sh already use"
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"fail","at":"2020-01-01T00:00:00Z"},{"name":"build","state":"pass","at":"2020-01-02T00:00:00Z"}]' run)
+ok "F20: fail then pass for one name (a rerun recovered) is not a blocker, starts no fix worker" "[ $rc = 0 ] && ! grep -q 'failing required checks' '$T/log/out' && jq -e '.stage==\"review\" and .attempts==0' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass","at":"2020-01-01T00:00:00Z"},{"name":"build","state":"fail","at":"2020-01-02T00:00:00Z"}]' run)
+ok "F20: pass then fail for one name (a rerun regressed) is a fixable blocker, starts one fix worker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && grep -q 'failing required checks: build' '$SFT/tmp/ENG-1-fix.md' && jq -e '.attempts==1' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"lint","state":"fail"}]' run)
+ok "F20: a failed check that is not required (does not match checksRe) is not a blocker, starts no fix worker" "[ $rc = 0 ] && ! grep -q 'failing required checks' '$T/log/out' && jq -e '.stage==\"review\" and .attempts==0' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$F" "$T/f20-queued.before"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pending","queued":true}]' run)
+ok "F20: queued waits on CI and says so, changes nothing, starts no fix worker" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'waiting on CI' '$T/log/out' && cmp -s '$F' '$T/f20-queued.before'"
+
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"other"}]' run)
+ok "F20: other (conflicting or unordered runs checks_by_name cannot resolve) is read as settled but not green, a fixable blocker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && grep -q 'failing required checks: build' '$SFT/tmp/ENG-1-fix.md' && jq -e '.attempts==1' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$F" "$T/f20-none.before"
+rc=$(STUB_CHECKS_JSON='[]' run)
+ok "F20: no matching check yet waits on CI and says so, starts no fix worker, no review and no merge" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'waiting on CI' '$T/log/out' && cmp -s '$F' '$T/f20-none.before'"
+
+jq '.repositories["Test App"].requiredCheckCount=2' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$F" "$T/f20-tooFew.before"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' run)
+ok "F20: fewer check names than required (right after a push) waits on CI and says so, starts no fix worker" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'waiting on CI' '$T/log/out' && cmp -s '$F' '$T/f20-tooFew.before'"
+jq '.repositories["Test App"].requiredCheckCount=1' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+jq 'del(.repositories["Test App"].checksRe)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+cp "$F" "$T/f20-noconfig.before"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' run)
+ok "F20: a missing or invalid repository CI configuration fails closed, skips with a reason and changes nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'skip ENG-1 PR 5: could not read the required checks' '$T/log/out' && cmp -s '$F' '$T/f20-noconfig.before'"
+jq '.repositories["Test App"].checksRe="^(build|test)"' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
 echo "--- DEV-658 (F2d): no blocker, checks passed, approved for the current head: continues the merge queue"
 claim fix 0
 H40=$(printf 'a%.0s' {1..40})
@@ -1685,7 +1747,7 @@ jq --argjson rr "$(f17_rounds "[$F17_FINDING_ANSWERED]" "[$F17_ROUND_1]")" \
   '.dispatchId="disp-f17-bot" | .dispatchStage="fix" | .reviewApproved=false | .reviewPostedHead="def456" | .reviewRounds=$rr' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 rm -f "$STUB_LINEAR_LABELS_FILE"
 prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
-rc=$(STUB_WORKER_SHOW_STATE=succeeded run)
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_WORKER_SHOW_STATE=succeeded run)
 ok "F17 bot route sweep 1: a finished fix (every open finding answered) requests a bot review instead of restarting it" "[ $rc = 0 ] && grep -qF 'review-stage.sh args: start ENG-1 5' '$STUB_LOG' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'requested bot review for ENG-1 PR 5' '$T/log/out' && jq -e '.attempts==0 and .stage==\"fix\" and .dispatchId==\"disp-f17-bot\"' '$F' >/dev/null"
 jq --arg n "$(date -u +%FT%TZ)" '.stage="review" | .reviewRoute="bot" | .botSentAt=$n | del(.reviewPostedHead, .reviewPostedAt) | .reviewApproved=false' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 cp "$F" "$T/f17-bot-sweep2.before"
@@ -1701,7 +1763,7 @@ jq --argjson rr "$(f17_rounds "[$F17_FINDING_ANSWERED]" "[$F17_ROUND_1]")" \
   '.dispatchId="disp-f17-worker" | .dispatchStage="fix" | .reviewApproved=false | .reviewPostedHead="def456" | .reviewRounds=$rr' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 rm -f "$STUB_LINEAR_LABELS_FILE"
 prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
-rc=$(STUB_WORKER_SHOW_STATE=succeeded run)
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_WORKER_SHOW_STATE=succeeded run)
 ok "F17 worker route sweep 1: a finished fix starts a review worker instead of restarting it, no attempt charged" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"review\" and .attempts==0' '$F' >/dev/null"
 rc=$(STUB_WORKER_SHOW_STATE=succeeded STUB_WORKER_LIVE=1 run)
 ok "F17 worker route sweep 2: the review worker already in flight is left running, no fix restart and no attempt charged" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'is live or its status could not be confirmed' '$T/log/out' && jq -e '.attempts==0 and .stage==\"review\"' '$F' >/dev/null"
@@ -1737,7 +1799,7 @@ jq --argjson rr "$(f17_rounds "[$F17_UNANSWERED]" "[$F17_ROUND_1]")" \
   '.dispatchId="disp-f17-after" | .dispatchStage="fix" | .reviewApproved=false | .reviewPostedHead="def456" | .reviewPostedAt="2020-02-01T00:00:00Z" | .reviewRounds=$rr' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 rm -f "$STUB_LINEAR_LABELS_FILE"
 prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
-rc=$(STUB_WORKER_SHOW_STATE=succeeded STUB_WORKER_SHOW_COMPLETED="2020-02-02T00:00:00Z" run)
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_WORKER_SHOW_STATE=succeeded STUB_WORKER_SHOW_COMPLETED="2020-02-02T00:00:00Z" run)
 ok "F17: completed after the review, null answers: finished, goes to review with no fix start and no attempt charged" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"review\" and .attempts==0' '$F' >/dev/null && ! grep -q 'unaddressed factory review findings for the current head' '$T/log/out'"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
