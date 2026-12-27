@@ -354,9 +354,21 @@ C8S2=$(card_json s2 2 "Repeat two" "$Q8" "[$(linear_link ENG-822)]")
 put_page1 "$(page_json qtest-bot "[$C8S1]" c2)"
 put_cursor c2 "$(page_json qtest-bot "[$C8S2]" c2)"
 run_sf "$FX"
-okj "repeated cursor: chain stops and both pages are kept" '.questions | map(.number) == [1,2]' "$T/log/out"
-okj "repeated cursor: orca-questions stays ok" '.sources | map(select(.name == "orca-questions")) | .[0].state == "ok"' "$T/log/out"
+okj "repeated cursor: questions is null" '.questions == null' "$T/log/out"
+okj "repeated cursor: orca-questions is failed with the fixed message" '(.sources | map(select(.name == "orca-questions")) | .[0]) | (.state == "failed" and .message == "orca questions read failed")' "$T/log/out"
 ok "repeated cursor: the repeated page is not read again" "[ \$(grep -c '^orca bot item list ' '$STUB_LOG') = 2 ]"
+ok "repeated cursor: exit code is still 0" "[ $RC = 0 ]"
+
+new_fx
+put_show s1 "$(show_json e8 "$(ms_ago 20)")"
+PAGE8IGNORE=$(page_json qtest-bot "[$C8S1]" c2)
+put_page1 "$PAGE8IGNORE"
+put_cursor c2 "$PAGE8IGNORE"
+run_sf "$FX"
+okj "ignored cursor: page 1 repeated as page 2 gives questions null" '.questions == null' "$T/log/out"
+okj "ignored cursor: orca-questions is failed with the fixed message" '(.sources | map(select(.name == "orca-questions")) | .[0]) | (.state == "failed" and .message == "orca questions read failed")' "$T/log/out"
+ok "ignored cursor: the page is not read a third time" "[ \$(grep -c '^orca bot item list ' '$STUB_LOG') = 2 ]"
+ok "ignored cursor: exit code is still 0" "[ $RC = 0 ]"
 
 echo "--- 9. matching order and fallbacks"
 new_fx

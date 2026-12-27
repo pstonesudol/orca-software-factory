@@ -119,6 +119,7 @@ ok "doc names questions in the feature list" "grep -Fq '\`ticket-detail\`, \`mer
 ok "doc lists orca-questions in sources" "grep -Fq '\`factory-files\`, \`orca\`, \`orca-questions\`, \`linear\` or \`forge\`' '$DOC' && grep -Fq '\`factory-files\`, \`orca\`, \`orca-questions\`, \`linear\` and \`forge\`' '$DOC'"
 ok "doc lists the orca questions failure message" "grep -Fq '\`orca questions read failed\`' '$DOC'"
 ok "doc says an open Orca card is reported in questions only" "grep -Fq 'An open Orca card is reported in \`questions\` only' '$DOC' && grep -Fq 'never an \`ownerQueue\` row' '$DOC'"
+ok "doc treats a repeated cursor as an incomplete read" "grep -Fq 'a repeated \`nextCursor\`' '$DOC' && grep -Fq 'treats a repeated cursor as an incomplete read' '$DOC'"
 
 block_headings=(
   '### Top level'

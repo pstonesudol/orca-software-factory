@@ -608,7 +608,7 @@ if [ -n "$ORCA_TMP" ] && [ "$questions_round1_status" = "0" ] && [ -s "$question
         q_chain_ok=1
         while [ -n "$qcursor" ]; do
           if [ "$q_pages" -ge "$MAX_QUESTION_PAGES" ]; then q_chain_ok=0; break; fi
-          case "$q_seen_cursors" in *"|$qcursor|"*) break;; esac
+          case "$q_seen_cursors" in *"|$qcursor|"*) q_chain_ok=0; break;; esac
           q_seen_cursors="${q_seen_cursors}|${qcursor}|"
           q_pages=$((q_pages + 1))
           qrem=$((q_deadline - SECONDS))
