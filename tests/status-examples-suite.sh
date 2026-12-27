@@ -89,6 +89,23 @@ case "$*" in
     fi
     printf '%s\n' '{"ok":true,"result":{"stage":"running"}}'
     ;;
+  "bot item list --bot Factory Lead --status needs-you --limit 50 --json")
+    if [ "${STUB_ORCA_QUESTIONS_FAIL:-0}" = "1" ]; then exit 1; fi
+    if [ -n "${STUB_ORCA_QUESTIONS:-}" ]; then
+      printf '%s\n' "$STUB_ORCA_QUESTIONS"
+    else
+      printf '%s\n' '{"ok":true,"result":{"botId":"factory-lead","items":[]}}'
+    fi
+    ;;
+  "bot item show "*" --json")
+    uid=$4
+    if [ "${STUB_ORCA_QUESTIONS_FAIL:-0}" = "1" ]; then exit 1; fi
+    if [ -n "${STUB_ORCA_QUESTION_SHOWS:-}" ]; then
+      resp=$(printf '%s' "$STUB_ORCA_QUESTION_SHOWS" | jq -c --arg u "$uid" '.[$u] // empty' 2>/dev/null)
+      if [ -n "$resp" ]; then printf '%s\n' "$resp"; exit 0; fi
+    fi
+    printf '%s\n' '{"ok":true,"result":{"item":{},"events":[]}}'
+    ;;
   "linear issue "*" --json")
     if [ "${STUB_LINEAR_FAIL:-0}" = "1" ]; then exit 1; fi
     key=$3
@@ -126,6 +143,7 @@ STUB
 chmod +x "$T/stub/"*
 export STUB_LOG="$T/log/calls"
 unset STUB_ORCA_AUTOMATIONS STUB_ORCA_WORKER_MAP STUB_ORCA_RUNS_MAP
+unset STUB_ORCA_QUESTIONS STUB_ORCA_QUESTION_SHOWS STUB_ORCA_QUESTIONS_FAIL
 unset STUB_LINEAR_ISSUES STUB_NEEDS_MAP STUB_PR_MAP STUB_LINEAR_FAIL
 unset STUB_GH_FAIL_VIEW STUB_GH_FAIL_CHECKS STUB_GH_FAIL_HEAD STUB_GH_FAIL_ALL STUB_GH_SLEEP
 
@@ -251,6 +269,29 @@ STUB_NEEDS_MAP=$(jq -nc '{
     {identifier: "FX-190", title: "Check the archived export", url: "https://linear.app/lumen/issue/FX-190", project: null, labels: [{name: "needs-human"}]}
   ]
 }')
+ASK1_MS=$(((NOW_EPOCH - 12 * 60) * 1000))
+ASK2_MS=$(((NOW_EPOCH - 8 * 60) * 1000))
+STUB_ORCA_QUESTIONS=$(jq -nc --argjson c1 "$ASK1_MS" --argjson c2 "$ASK2_MS" '{
+  ok: true,
+  result: {
+    botId: "factory-lead",
+    items: [
+      {uid: "question-fx-101", number: 3, title: "Should the preview check gate the release?",
+       question: {eventId: "evt-fx-101", gist: "Should the preview check gate the release?",
+         decisions: [{question: "Should the preview check gate the release?"}]},
+       links: [{kind: "url", ref: "https://linear.app/lumen/issue/FX-101"}], createdAt: $c1},
+      {uid: "question-fx-102", number: 4, title: "Which default should the export use?",
+       question: {eventId: "evt-fx-102", gist: "Which default should the export use?",
+         decisions: [{question: "Which currency should the export default to?"},
+                     {question: "Which format should the export default to?"}]},
+       links: [{kind: "url", ref: "https://linear.app/lumen/issue/FX-102"}], createdAt: $c2}
+    ]
+  }
+}')
+STUB_ORCA_QUESTION_SHOWS=$(jq -nc --argjson a1 "$ASK1_MS" --argjson a2 "$ASK2_MS" '{
+  "question-fx-101": {ok: true, result: {item: {}, events: [{id: "evt-fx-101", kind: "commented", at: $a1}]}},
+  "question-fx-102": {ok: true, result: {item: {}, events: [{id: "evt-fx-102", kind: "commented", at: $a2}]}}
+}')
 STUB_PR_MAP=$(jq -nc '{
   "example-org/lumen-storefront#101": {state: "OPEN", isDraft: false, statusCheckRollup: [{name: "build", conclusion: "SUCCESS"}, {name: "test", conclusion: "SUCCESS"}]},
   "example-org/lumen-billing#102": {state: "OPEN", isDraft: false, statusCheckRollup: [{name: "build", conclusion: "SUCCESS"}]},
@@ -260,6 +301,7 @@ STUB_PR_MAP=$(jq -nc '{
   "example-org/lumen-billing#109": {state: "CLOSED", isDraft: false, statusCheckRollup: []}
 }')
 export STUB_ORCA_AUTOMATIONS STUB_ORCA_RUNS_MAP STUB_ORCA_WORKER_MAP
+export STUB_ORCA_QUESTIONS STUB_ORCA_QUESTION_SHOWS
 export STUB_LINEAR_ISSUES STUB_NEEDS_MAP STUB_PR_MAP
 
 cat > "$T/shape.jq" <<'JQ'
@@ -409,13 +451,15 @@ ok "run B remote exits 0" "[ $rc = 0 ]"
 ok "run B remote stderr is empty" "[ ! -s '$T/log/run-b.err' ]"
 ok "run B remote prints valid JSON" "jq -e 'type == \"object\"' '$T/log/run-b.json' >/dev/null 2>&1"
 
-STUB_LINEAR_FAIL=1 STUB_GH_FAIL_ALL=1 "$STATUS" --json --remote --sf "$FX" > "$T/log/run-c.json" 2> "$T/log/run-c.err"; rc=$?
+STUB_LINEAR_FAIL=1 STUB_GH_FAIL_ALL=1 STUB_ORCA_QUESTIONS_FAIL=1 "$STATUS" --json --remote --sf "$FX" > "$T/log/run-c.json" 2> "$T/log/run-c.err"; rc=$?
 ok "run C remote with failing sources exits 0" "[ $rc = 0 ]"
 ok "run C remote with failing sources stderr is empty" "[ ! -s '$T/log/run-c.err' ]"
 ok "run C remote with failing sources prints valid JSON" "jq -e 'type == \"object\"' '$T/log/run-c.json' >/dev/null 2>&1"
 
+ok "run A local fills a non-empty questions list with documented row fields" "jq -e '.questions | type == \"array\" and length == 2 and all(.[]; (keys | sort) == [\"askCount\",\"botId\",\"issue\",\"number\",\"since\",\"text\",\"title\"] and (.botId | type) == \"string\" and (.number | type) == \"number\" and (.title | type) == \"string\" and (.text | type) == \"string\" and (.askCount | type) == \"number\" and (.issue | type) == \"string\" and (.since | type) == \"string\" and .askCount >= 1)' '$T/log/run-a.json' >/dev/null 2>&1"
 ok "run B fills remote-only fields the local run leaves null" "jq -e '(.claims | any(.[]; (.title | type) == \"string\" and (.issueUrl | type) == \"string\")) and (.claims | any(.[]; (.pr.state | type) == \"string\" and (.pr.checks | type) == \"string\"))' '$T/log/run-b.json' >/dev/null 2>&1"
 ok "run C reports failed linear and forge sources with messages" "jq -e '(.sources | any(.[]; .name == \"linear\" and .state == \"failed\" and .message == \"linear read failed\")) and (.sources | any(.[]; .name == \"forge\" and .state == \"failed\" and .message == \"github checks read failed\"))' '$T/log/run-c.json' >/dev/null 2>&1"
+ok "run C reports the unreadable questions cards as null with a failed source message" "jq -e '.questions == null and (.sources | any(.[]; .name == \"orca-questions\" and .state == \"failed\" and .message == \"orca questions read failed\"))' '$T/log/run-c.json' >/dev/null 2>&1"
 
 stub_unexpected() { # LOG_FILE
   grep '^UNEXPECTED ' "$1" 2>/dev/null || true
