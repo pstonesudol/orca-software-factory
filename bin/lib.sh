@@ -35,16 +35,26 @@ iso_to_epoch() {
 progress_since() { jq -r '[.heartbeatAt, .stageStartedAt, .updatedAt, .startedAt] | map(select(. != null)) | sort | last // empty' "$1"; }
 # Newest of stageStartedAt, updatedAt, startedAt: progress that is not a heartbeat.
 progress_since_no_heartbeat() { jq -r '[.stageStartedAt, .updatedAt, .startedAt] | map(select(. != null)) | sort | last // empty' "$1"; }
-# Kind of hold on a claim: none, overlap-pr, overlap-issue, blocker, or owner.
+# local_branch_head REPO_DIR BRANCH: print the commit id of refs/heads/BRANCH in REPO_DIR when readable, else nothing.
+local_branch_head() {
+  local repo=$1 branch=$2 head
+  [ -n "$repo" ] && [ -d "$repo" ] || return 1
+  head=$(git -C "$repo" rev-parse --verify -q "refs/heads/$branch^{commit}" 2>/dev/null) || return 1
+  [ -n "$head" ] || return 1
+  printf '%s\n' "$head"
+}
+# Kind of hold on a claim: none, overlap-pr, overlap-issue, blocker, waiting-pr, waiting-issue, or owner.
 hold_kind() {
   local k
   k=$(jq -r 'if .onHold != true then "none"
     elif (.overlapPr // null) != null then "overlap-pr"
     elif (.overlapIssue // null) != null then "overlap-issue"
     elif (.blockerIssue // null) != null then "blocker"
+    elif (.waitingForPr // null) != null then "waiting-pr"
+    elif (.waitingForIssue // null) != null then "waiting-issue"
     else "owner" end' "$1" 2>/dev/null) || k=""
   case "$k" in
-    none|overlap-pr|overlap-issue|blocker|owner) printf '%s\n' "$k";;
+    none|overlap-pr|overlap-issue|blocker|waiting-pr|waiting-issue|owner) printf '%s\n' "$k";;
     *) printf 'none\n';;
   esac
 }
@@ -53,6 +63,8 @@ hold_label() {
   jq -r 'if (.overlapPr // null) != null then "PR \(.overlapPr)"
     elif (.overlapIssue // null) != null then (.overlapIssue|tostring)
     elif (.blockerIssue // null) != null then (.blockerIssue|tostring)
+    elif (.waitingForPr // null) != null then "PR \(.waitingForPr)"
+    elif (.waitingForIssue // null) != null then (.waitingForIssue|tostring)
     else "an owner decision" end' "$1" 2>/dev/null
 }
 # True when a claim shows it was left with the owner: ownerAskedAt is set, the

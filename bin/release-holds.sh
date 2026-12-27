@@ -11,7 +11,9 @@
 # left active at stage fix for bin/remediate.sh, which decides the next step itself (restarts the fix worker, waits
 # on CI, continues the merge queue, starts a review, or reports a blocker it cannot fix).
 # A blocker hold is never cleared before this decision runs, so a failed or interrupted release cannot leave an
-# owner-decision hold behind. An owner-decision hold (onHold true with none of those three fields) is never touched.
+# owner-decision hold behind. An owner-decision hold (onHold true with none of those three fields) is never touched,
+# and a recorded wait (onHold true with waitingForPr or waitingForIssue) is never lifted either: it is parked with no
+# automatic release so the owner or Factory Lead resumes it by hand.
 # A failed worker start is reported and logged, its claim lock is released, and the claim is left active at its new
 # stage with the hold already cleared for bin/recover.sh on the next sweep (stage fix is handled by bin/remediate.sh).
 # An unknown start result (bin/run.sh exit 7 or an exit by signal, 128 or higher) keeps the claim active with nothing
@@ -83,6 +85,10 @@ for K in $ACTIVE; do
   if [ "$KIND" = "none" ]; then unlock_claim; continue; fi
   FOUND=1
   if [ "$KIND" = "owner" ]; then echo "ok $K: parked on an owner decision"; unlock_claim; continue; fi
+  if [ "$KIND" = "waiting-pr" ] || [ "$KIND" = "waiting-issue" ]; then
+    echo "ok $K: parked waiting for $(hold_label "$F") (no automatic release)"
+    unlock_claim; continue
+  fi
   LABEL=$(hold_label "$F")
   STAGE=$(jq -r '.stage // empty' "$F")
   BKEY=""

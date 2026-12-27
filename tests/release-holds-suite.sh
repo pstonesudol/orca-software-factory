@@ -163,6 +163,20 @@ run_release
 ok "an owner decision hold is never released" "[ \$rc = 0 ] && cmp -s '$(state_file)' '$T/before.json' && grep -q 'ok DEV-254: parked on an owner decision' '$T/out'"
 ok "owner decision hold makes no forge or Linear call and starts nothing" "[ ! -s '$STUB_LOG' ] && [ \$(worker_count) = 0 ] && [ \$(release_log_count) = 0 ]"
 
+defaults; new_claim; reset_comments; clear_logs
+set_field onHold true; set_field waitingForPr 144
+cp "$(state_file)" "$T/before.json"
+run_release STUB_PR_STATES='{"144":"merged"}'
+ok "a recorded waitingForPr hold is never released even when the PR settles" "[ \$rc = 0 ] && cmp -s '$(state_file)' '$T/before.json' && grep -q 'ok DEV-254: parked waiting for PR 144 (no automatic release)' '$T/out'"
+ok "waitingForPr hold makes no forge or Linear call, starts nothing and logs no release line" "[ ! -s '$STUB_LOG' ] && [ \$(worker_count) = 0 ] && [ \$(release_log_count) = 0 ]"
+
+defaults; new_claim; reset_comments; clear_logs
+set_field onHold true; set_field waitingForIssue DEV-271
+cp "$(state_file)" "$T/before.json"
+run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
+ok "a recorded waitingForIssue hold is never released even when the ticket is Done" "[ \$rc = 0 ] && cmp -s '$(state_file)' '$T/before.json' && grep -q 'ok DEV-254: parked waiting for DEV-271 (no automatic release)' '$T/out'"
+ok "waitingForIssue hold makes no forge or Linear call, starts nothing and logs no release line" "[ ! -s '$STUB_LOG' ] && [ \$(worker_count) = 0 ] && [ \$(release_log_count) = 0 ]"
+
 defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
 set_field onHold true; set_field overlapIssue DEV-255; set_field overlapFiles bin/merge.sh
 run_release
@@ -715,6 +729,7 @@ summary_check() { # NAME EXPECT_WD EXPECT_RC [FIELD VALUE]...
   ok "$name watchdog names the blocker and never times out" "grep -qF '$exp_w' '$T/wd' && ! grep -q 'WOULD release DEV-254' '$T/wd'"
   case "$exp_w" in
     *"parked on owner decision"*) ok "$name recover keeps the owner decision hold" "grep -qF '$exp_r' '$T/rc' && ! grep -q 'WOULD resume DEV-254' '$T/rc' && ! grep -q 'WOULD reset DEV-254' '$T/rc' && ! grep -q 'WOULD release DEV-254' '$T/rc'";;
+    *"no automatic release"*) ok "$name recover names the recorded wait and never relaunches" "grep -qF '$exp_r' '$T/rc' && ! grep -q 'parked on owner decision' '$T/wd' && ! grep -q 'parked on owner decision' '$T/rc' && ! grep -q 'bin/release-holds.sh handles it' '$T/rc' && ! grep -q 'WOULD resume DEV-254' '$T/rc' && ! grep -q 'WOULD reset DEV-254' '$T/rc' && ! grep -q 'WOULD release DEV-254' '$T/rc'";;
     *) ok "$name recover names the blocker and never relaunches" "grep -qF '$exp_r' '$T/rc' && ! grep -q 'parked on owner decision' '$T/wd' && ! grep -q 'parked on owner decision' '$T/rc' && ! grep -q 'WOULD resume DEV-254' '$T/rc' && ! grep -q 'WOULD reset DEV-254' '$T/rc' && ! grep -q 'WOULD release DEV-254' '$T/rc'";;
   esac
 }
@@ -722,6 +737,8 @@ summary_check "overlap PR hold" "ok DEV-254: waiting for PR 19 (no timeout)" "sk
 summary_check "overlap ticket hold" "ok DEV-254: waiting for DEV-255 (no timeout)" "skip DEV-254: waiting for DEV-255 (bin/release-holds.sh handles it)" overlapIssue DEV-255 overlapFiles bin/merge.sh
 summary_check "blocker ticket hold" "ok DEV-254: waiting for DEV-271 (no timeout)" "skip DEV-254: waiting for DEV-271 (bin/release-holds.sh handles it)" blockerIssue DEV-271
 summary_check "owner decision hold" "ok DEV-254: parked on owner decision (no timeout)" "skip DEV-254: parked on owner decision (no recovery)"
+summary_check "recorded PR wait hold" "ok DEV-254: parked waiting for PR 19 (no timeout, no automatic release)" "skip DEV-254: parked waiting for PR 19 (no recovery, no automatic release)" waitingForPr 19
+summary_check "recorded ticket wait hold" "ok DEV-254: parked waiting for DEV-271 (no timeout, no automatic release)" "skip DEV-254: parked waiting for DEV-271 (no recovery, no automatic release)" waitingForIssue DEV-271
 
 defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
 set_field onHold true; set_field overlapPr 19; set_field overlapFiles bin/merge.sh

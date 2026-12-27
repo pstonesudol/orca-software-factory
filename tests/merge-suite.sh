@@ -1936,10 +1936,12 @@ e2e_park() {
 rc=$(e2e_park)
 ok "DEV-614 e2e: park records the approved head as awaitingHead" "[ $rc = 5 ] && jq -e --arg h '$E2E_OLD' '.stage==\"awaiting-approval\" and .awaitingHead==\$h' '$ST' >/dev/null"
 E2E_DIFF=$(jq -r '.awaitingDiffSha' "$ST"); E2E_PID=$(jq -r '.awaitingPatchId' "$ST"); E2E_SHAPE=$(jq -r '.awaitingPatchShape' "$ST"); E2E_SINCE=$(jq -r '.awaitingSince' "$ST")
+git -C "$T/co" branch -f factory/ENG-1 "$E2E_OLD"
 export STUB_APPROVED=1
 rc=$(GH_TRY_FAST=1 STUB_DIFF=changed STUB_REVIEW_HEAD="$E2E_OLD" STUB_REVIEW_DIFF=same STUB_OLD_HEAD="$E2E_OLD" STUB_UPDATE_HEAD="$E2E_NEW" STUB_COMPARE_OLD=shift-a STUB_COMPARE_NEW=changed run)
 ok "DEV-614 e2e: clean base merge keeps review and approval and merges" "[ $rc = 0 ] && [ -e '$STUB_LOG.merge' ] && jq -e '.stage!=\"awaiting-approval\"' '$ST' >/dev/null"
 ok "DEV-614 e2e: the carried review comment names the clean automatic base merge with no new code" "grep -q 'factory-review:v1 head=$E2E_NEW' '$STUB_LOG' && grep -q 'clean, automatic merge of the base branch' '$STUB_LOG' && grep -q 'with no new code' '$STUB_LOG'"
+ok "DEV-614 e2e: the carried review records reviewPostedHead and the superseded local head" "jq -e --arg h '$E2E_NEW' --arg l '$E2E_OLD' '.reviewPostedHead==\$h and .reviewPostedLocalHead==\$l' '$ST' >/dev/null"
 ok "DEV-614 e2e: kept approval leaves merge-approved untouched and posts no void comment" "! grep -q -- '--remove-label merge-approved' '$STUB_LOG' && ! grep -q -- '--add-label awaiting-merge-approval' '$STUB_LOG' && ! grep -q 'earlier approval is void' '$STUB_LOG' && ! grep -q 'own code changed after the review' '$STUB_LOG'"
 ok "DEV-614 e2e: the awaiting baseline is not rewritten on a clean-merge keep" "jq -e --arg d '$E2E_DIFF' --arg h '$E2E_OLD' --arg p '$E2E_PID' --arg sh '$E2E_SHAPE' --arg s '$E2E_SINCE' '.awaitingDiffSha==\$d and .awaitingHead==\$h and .awaitingPatchId==\$p and .awaitingPatchShape==\$sh and .awaitingSince==\$s' '$ST' >/dev/null"
 ok "DEV-614 e2e: log and output name the clean base merge keep reason" "grep -q 'approval kept: clean merge of the base branch, no new code' '$SF/logs/factory.jsonl' && grep -q 'approval kept: clean merge of the base branch, no new code' '$T/out'"

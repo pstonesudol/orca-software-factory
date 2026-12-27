@@ -164,6 +164,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
   HK=$(hold_kind "$F")
   if [ "$HK" != "none" ]; then
     if [ "$HK" = "owner" ]; then echo "skip $K: parked on owner decision (no recovery)"
+    elif [ "$HK" = "waiting-pr" ] || [ "$HK" = "waiting-issue" ]; then echo "skip $K: parked waiting for $(hold_label "$F") (no recovery, no automatic release)"
     else echo "skip $K: waiting for $(hold_label "$F") (bin/release-holds.sh handles it)"; fi
     unlock_claim; continue
   fi
