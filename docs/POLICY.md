@@ -5,6 +5,7 @@ This page is the key-by-key reference for the installed `~/.orca/software-factor
 [docs/GLOSSARY.md](GLOSSARY.md) keeps the one-line summary of every setting a user can change.
 
 `setup/validate-policy.sh` is a small wrapper that runs `bin/validate-policy.sh`, which holds the structural check: it prints PASS, WARN or FAIL for each rule, and exit 0 means no FAIL.
+`bin/validate-policy.sh --offline`, passed through by `setup/validate-policy.sh` and used by `setup/doctor.sh --offline`, skips the base branch rule probe and prints one WARN line per batch-enabled repository that the rule was not checked because of offline mode.
 
 The example policy is `policy/intake-policy.example.json`.
 
