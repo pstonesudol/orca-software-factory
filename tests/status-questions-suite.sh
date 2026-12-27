@@ -384,7 +384,7 @@ jq -nc --arg t "$(iso_ago 10)" '{issue:"ENG-820",repo:"acme/test-app",stage:"dev
 jq -nc --arg t "$(iso_ago 10)" '{issue:"ENG-821",repo:"acme/test-app",stage:"dev",stageStartedAt:$t,dispatchId:"ctx_ccc"}' > "$FX/state/claims/test-app/ENG-821/state.json"
 L9E=$(jq -nc '[{kind:"url",ref:"https://linear.app/acme/issue/ENG-820"}]')
 C9E=$(card_json m9e 1 "Linear link without claims" "$Q9" "$L9E")
-L9F=$(jq -nc '[{kind:"pr",ref:"acme/test-app#20"}]')
+L9F=$(jq -nc '[{"kind":"pr","ref":"acme/test-app#20"}]')
 C9F=$(card_json m9f 2 "PR link needs claims" "$Q9" "$L9F")
 L9G=$(jq -nc '[{kind:"dispatch",ref:"ctx_ccc"}]')
 C9G=$(card_json m9g 3 "Dispatch link needs claims" "$Q9" "$L9G")
@@ -399,6 +399,41 @@ okj "claims failed: a Linear link still resolves" '.questions | map(select(.numb
 okj "claims failed: a PR link needing claims gives null" '.questions | map(select(.number == 2))[0].issue == null' "$T/log/out"
 okj "claims failed: a dispatch link needing claims gives null" '.questions | map(select(.number == 3))[0].issue == null' "$T/log/out"
 okj "claims failed: the factory-files source is failed" '.sources | map(select(.name == "factory-files")) | .[0].state == "failed"' "$T/log/out"
+
+echo "--- 9b. pull request owner and custom policy slug"
+new_fx
+mkdir -p "$FX/state/claims/test-app/ENG-840"
+jq -nc --arg t "$(iso_ago 10)" '{issue:"ENG-840",repo:"acme/test-app",stage:"dev",stageStartedAt:$t,prNumber:10,dispatchId:"ctx_owner"}' > "$FX/state/claims/test-app/ENG-840/state.json"
+Q9B=$(jq -nc '{eventId:"e9b", gist:"Owner match"}')
+C9H=$(card_json m9h 1 "Other owner ref" "$Q9B" '[{"kind":"pr","ref":"otherorg/test-app#10"}]')
+C9I=$(card_json m9i 2 "Other owner URL" "$Q9B" '[{"kind":"pr","ref":"https://github.com/otherorg/test-app/pull/10"}]')
+C9J=$(card_json m9j 3 "Same owner ref" "$Q9B" '[{"kind":"pr","ref":"acme/test-app#10"}]')
+C9K=$(card_json m9k 4 "Same owner URL" "$Q9B" '[{"kind":"pr","ref":"https://github.com/Acme/Test-App/pull/10"}]')
+put_page1 "$(page_json qtest-bot "[$C9H,$C9I,$C9J,$C9K]")"
+for uid in m9h m9i m9j m9k; do put_show "$uid" "$(show_json e9b "$(ms_ago 15)")"; done
+run_sf "$FX"
+okj "PR owner: another owner with the same repository name gets a null issue by ref" '.questions | map(select(.number == 1))[0].issue == null' "$T/log/out"
+okj "PR owner: another owner with the same repository name gets a null issue by URL" '.questions | map(select(.number == 2))[0].issue == null' "$T/log/out"
+okj "PR owner: the claim's own owner and repository matches by ref" '.questions | map(select(.number == 3))[0].issue == "ENG-840"' "$T/log/out"
+okj "PR owner: the claim's own owner and repository matches by URL case-insensitively" '.questions | map(select(.number == 4))[0].issue == "ENG-840"' "$T/log/out"
+
+new_fx
+jq '.repositories["Test App"].slug = "app"' "$FX/intake-policy.json" > "$FX/pol.tmp" && mv "$FX/pol.tmp" "$FX/intake-policy.json"
+mkdir -p "$FX/state/claims/app/ENG-850" "$FX/state/claims/app/ENG-851"
+jq -nc --arg t "$(iso_ago 10)" '{issue:"ENG-850",repo:"acme/test-app",stage:"dev",stageStartedAt:$t,prNumber:20}' > "$FX/state/claims/app/ENG-850/state.json"
+jq -nc --arg t "$(iso_ago 10)" '{issue:"ENG-851",stage:"dev",stageStartedAt:$t,prNumber:21}' > "$FX/state/claims/app/ENG-851/state.json"
+C9L=$(card_json m9l 1 "Custom slug ref" "$Q9B" '[{"kind":"pr","ref":"acme/test-app#20"}]')
+C9M=$(card_json m9m 2 "Custom slug URL" "$Q9B" '[{"kind":"pr","ref":"https://github.com/acme/test-app/pull/20"}]')
+C9N=$(card_json m9n 3 "Custom slug fallback ref" "$Q9B" '[{"kind":"pr","ref":"acme/test-app#21"}]')
+C9O=$(card_json m9o 4 "Custom slug other owner" "$Q9B" '[{"kind":"pr","ref":"otherorg/test-app#20"}]')
+put_page1 "$(page_json qtest-bot "[$C9L,$C9M,$C9N,$C9O]")"
+for uid in m9l m9m m9n m9o; do put_show "$uid" "$(show_json e9b "$(ms_ago 15)")"; done
+run_sf "$FX"
+ok "custom slug: claim repository is the policy slug app" "jq -e '.claims | map(select(.issue == \"ENG-850\"))[0].repository == \"app\"' '$T/log/out' >/dev/null"
+okj "custom slug: own PR ref matches although the policy slug differs" '.questions | map(select(.number == 1))[0].issue == "ENG-850"' "$T/log/out"
+okj "custom slug: own PR URL matches although the policy slug differs" '.questions | map(select(.number == 2))[0].issue == "ENG-850"' "$T/log/out"
+okj "custom slug: own repository fallback without state repo still matches" '.questions | map(select(.number == 3))[0].issue == "ENG-851"' "$T/log/out"
+okj "custom slug: another owner still gives a null issue" '.questions | map(select(.number == 4))[0].issue == null' "$T/log/out"
 
 echo "--- 10. askCount, gist and null text"
 new_fx

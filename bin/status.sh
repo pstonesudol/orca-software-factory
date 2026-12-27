@@ -1654,12 +1654,20 @@ def q_pr_ref:
   if (type == "string") then
     (try (
       if test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+$") then
-        capture("^[A-Za-z0-9_.-]+/(?<slug>[A-Za-z0-9_.-]+)#(?<prnum>[0-9]+)$")
+        capture("^(?<owner>[A-Za-z0-9_.-]+)/(?<repo>[A-Za-z0-9_.-]+)#(?<prnum>[0-9]+)$")
       elif test("^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+") then
-        capture("^https://github\\.com/[A-Za-z0-9_.-]+/(?<slug>[A-Za-z0-9_.-]+)/pull/(?<prnum>[0-9]+)")
+        capture("^https://github\\.com/(?<owner>[A-Za-z0-9_.-]+)/(?<repo>[A-Za-z0-9_.-]+)/pull/(?<prnum>[0-9]+)")
       else null end
     ) catch null)
-    | if . == null then null else {repo: (.slug | ascii_downcase), num: (.prnum | tonumber)} end
+    | if . == null then null
+      else {owner: (.owner | ascii_downcase), repo: (.repo | ascii_downcase), num: (.prnum | tonumber)} end
+  else null end;
+def repo_id_parts:
+  if (type == "string") and test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$") then
+    (split("/") | {owner: (.[0] | ascii_downcase), repo: (.[1] | ascii_downcase)})
+  elif (type == "string") and test("^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/|$)") then
+    (try (capture("^https://github\\.com/(?<owner>[A-Za-z0-9_.-]+)/(?<repo>[A-Za-z0-9_.-]+)(/|$)")
+      | {owner: (.owner | ascii_downcase), repo: (.repo | ascii_downcase)}) catch null)
   else null end;
 def q_dispatch_ref:
   if (type == "string") and test("^ctx_[A-Za-z0-9]{1,64}$") then . else null end;
@@ -1672,7 +1680,8 @@ def q_issue($item; $claims; $claims_failed):
     else
       ([ $links[] | select(type == "object" and .kind == "pr") | (.ref | q_pr_ref) | select(. != null)
          | . as $r
-         | $claims[] | select(.pr == $r.num and .repo != null and .repo == $r.repo) | .key ] | unique) as $pkeys
+         | $claims[] | select(.pr == $r.num and .owner != null and .repo != null
+             and .owner == $r.owner and .repo == $r.repo) | .key ] | unique) as $pkeys
       | if ($pkeys | length) >= 1 then
           (if ($pkeys | length) == 1 then $pkeys[0] else null end)
         else
@@ -1961,6 +1970,11 @@ def claim_out:
        else ([$workspaces_in[] | select(.key == $key and .repo == ($r._repo_name // ""))] | .[0].name // null)
        end) as $ws_name
     | ($s.prNumber | int_or_null) as $pr_number
+    | ([ $s.repo,
+         (if $pr_number != null and $r.forge == "github" and ($r.url // null) != null
+          then $r.url + "/pull/" + ($pr_number | tostring) else null end),
+         ($r._github // null)
+       ] | map(repo_id_parts) | map(select(. != null)) | .[0] // null) as $claim_repo
     | {
         issue: $key,
         title: (if $lin != null then ($lin.title // null) else null end),
@@ -2013,7 +2027,9 @@ def claim_out:
         _noBlockers: $no_blockers,
         _awaitingSince: ($s.awaitingSince | ts),
         _reviewPostedAt: ($s.reviewPostedAt | ts),
-        _dispatchId: ($s.dispatchId | if (type == "string") and test("^[A-Za-z0-9_.:-]{1,64}$") then . else null end)
+        _dispatchId: ($s.dispatchId | if (type == "string") and test("^[A-Za-z0-9_.:-]{1,64}$") then . else null end),
+        _repoOwner: ($claim_repo.owner // null),
+        _repoName: ($claim_repo.repo // null)
       }
   )) as $all_claims
 | ($claims_in | map(
@@ -2076,7 +2092,8 @@ def claim_out:
 | ($all_claims | map({
     key: .issue,
     pr: .pr.number,
-    repo: (if (.repository | type) == "string" then (.repository | ascii_downcase) else null end),
+    owner: ._repoOwner,
+    repo: ._repoName,
     dispatch: ._dispatchId
   })) as $qclaims
 | (if $questions_failed then null else
