@@ -1,10 +1,15 @@
 #!/bin/bash
 # merge-batch.sh: merge two or more approved pull requests of one repository with one CI run.
 # Reads one candidate per line on stdin as KEY<TAB>PR<TAB>SUBJECT. Exit codes: 0 all merged, 2 needs human (tree mismatch,
-# unreadable tree after the merges, or only part of the tested group merged), 3 merge queue busy, 6 forge API error
-# (retry next sweep), 8 not applicable (caller uses today's single path), 9 none merged or batch discarded and the single
-# path started for the candidates (skipped when FACTORY_BATCH_NO_FALLBACK=1). Dropped candidates start on the single path
-# after locks are released on exits 0, 2 and 9, never on exit 8.
+# unreadable tree after the merges, a member whose merge state is unknown after the merge call, or only part of the tested
+# group merged), 3 merge queue busy, 6 forge API error (retry next sweep), 8 not applicable (caller uses today's single
+# path), 9 none merged or batch discarded and the single path started for the candidates (skipped when
+# FACTORY_BATCH_NO_FALLBACK=1). An unknown member is never called open or not merged and never starts on the single path: it
+# gets one NEEDS HUMAN output line, log line and Linear comment, leaves its claim for bin/recover.sh on a later sweep, and
+# the batch exits 2; the signal path shares that handling. A refused merge is retried once when the pull request is open
+# with an unchanged head and the base tip is still what this batch left there; a signal after every member merged runs the
+# same tree comparison once and keeps the signal exit code. Dropped candidates start on the single path after locks are
+# released on exits 0, 2 and 9, never on exit 8.
 # Test hooks: GH_TRY_FAST=1 skips sleeps, FACTORY_CI_POLL_SECONDS overrides the 30 second check poll interval,
 # FACTORY_MERGE_QUEUE_WAIT_MINUTES bounds the wait for the merge queue lock, FACTORY_BATCH_NO_FALLBACK=1 skips single relaunches.
 . "$(dirname "$0")/lib.sh"
@@ -17,10 +22,12 @@ B="$SF/bin"; R="$REPO_GH"
 HAVE_Q=0; CREATED_BUILD=0; CREATED_TEST=0
 BUILD_BRANCH=""; TEST_BRANCH=""; BATCH_SHA=""; BASE_TIP=""; CI_ERR_FILE=""
 MERGING_STARTED=0; BATCH_REPORTED=0; SIGNAL_RC=""
+SIGNAL_KEPT_N=0; SIGNAL_MERGED_N=0
+TREE_ERR=""; NEW_TIP=""; MAIN_TREE=""; BATCH_TREE=""; TREE_READ_DONE=0; TREE_REPORTED=0; TREE_RESULT_RC=0
 QUEUE_LOCK_OWNER=""
 N=0
 C_KEYS=(); C_PRS=(); C_SUBJS=(); C_HEADS=(); C_READY=()
-C_KEPT=(); C_LOCK=(); C_PRLOCK=(); C_MQ=(); C_MERGED=(); C_DROPPED=(); C_SIGNAL_STATE=()
+C_KEPT=(); C_LOCK=(); C_PRLOCK=(); C_MQ=(); C_MERGED=(); C_DROPPED=(); C_SIGNAL_STATE=(); C_UNKNOWN=()
 C_CLAIM_OWNER=(); C_PR_OWNER=()
 ACTIVE=()
 BATCH_JSON=""
@@ -66,12 +73,16 @@ teardown_all() {
 }
 
 cleanup() {
-  local rc=$?
+  local rc=$? signal_report=0
   trap - EXIT INT TERM HUP
+  if [ -n "$SIGNAL_RC" ] && [ "$MERGING_STARTED" = 1 ] && [ "$BATCH_REPORTED" != 1 ]; then
+    signal_report=1
+    signal_prepare
+  fi
   teardown_all
   rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" 2>/dev/null || true
-  if [ -n "$SIGNAL_RC" ] && [ "$MERGING_STARTED" = 1 ] && [ "$BATCH_REPORTED" != 1 ]; then
-    signal_partial_report || true
+  if [ "$signal_report" = 1 ]; then
+    signal_finish || true
   fi
   exit "$rc"
 }
@@ -127,7 +138,7 @@ launch_fallbacks() {
   [ "${FACTORY_BATCH_NO_FALLBACK:-0}" = 1 ] && return 0
   i=0
   while [ "$i" -lt "$N" ]; do
-    if [ "${C_KEPT[$i]:-0}" = 1 ] && [ "${C_MERGED[$i]:-0}" != 1 ]; then
+    if [ "${C_KEPT[$i]:-0}" = 1 ] && [ "${C_MERGED[$i]:-0}" != 1 ] && [ "${C_UNKNOWN[$i]:-0}" != 1 ]; then
       k=${C_KEYS[$i]}; pr=${C_PRS[$i]}; subj=${C_SUBJS[$i]}
       launch_single_merge "$k" "$pr" "$subj"
     fi
@@ -179,20 +190,111 @@ report_partial_merged() {
   return 0
 }
 
-# signal_partial_report: called from cleanup on INT, TERM or HUP once the merge loop has started. Reads the real
-# state of every kept member; a member whose state cannot be read is named as unknown, never merged or open. When
-# only part of the tested group merged it gives the same partial-batch NEEDS HUMAN report and single Linear comment
-# as the STOPPED path, finishes the merged tickets and starts the confirmed open ones on the single path. It reports
-# nothing when none or all merged. The caller keeps the signal's exit code.
-signal_partial_report() {
-  local i k pr out st kept=0 merged_n=0
+# read_member PR: print "state|mergeCommitSha|headSha" when the pull request view is readable, else nothing.
+read_member() {
+  local pr=$1 out
+  out=$(retry cr_view "$R" "$pr" state,mergeCommitSha,headSha 2>/dev/null) || return 1
+  printf '%s' "$out" | jq -r 'if type=="object" and ((.state // "")|type)=="string" and (.state|length)>0 then (.state|ascii_downcase) + "|" + ((.mergeCommitSha // "")|tostring) + "|" + ((.headSha // "")|tostring) else empty end' 2>/dev/null
+}
+# member_field VIEW POS: print one "|" separated field of a read_member view.
+member_field() {
+  local rv=$1 pos=$2 rest
+  case "$pos" in
+    1) printf '%s' "${rv%%|*}";;
+    2) rest=${rv#*|}; printf '%s' "${rest%%|*}";;
+    3) rest=${rv#*|}; printf '%s' "${rest#*|}";;
+  esac
+}
+# report_unknown_member INDEX: one NEEDS HUMAN output line, one log line and one Linear comment naming the member
+# whose merge state could not be read as unknown, never as open or not merged. Shared by the merge loop and signal path.
+report_unknown_member() {
+  local i=$1 k=${C_KEYS[$1]} pr=${C_PRS[$1]}
+  C_UNKNOWN[$i]=1
+  BATCH_REPORTED=1
+  echo "NEEDS HUMAN: batch: $k PR $pr state unknown: could not read the merge state; base branch $BASE_BRANCH may hold an untested part of the tested group"
+  log "$k" merge "NEEDS HUMAN: batch: PR $pr state unknown: could not read the merge state; base branch $BASE_BRANCH may hold an untested part of the tested group"
+  retry orca linear comment add "$k" --body "Factory: PR $pr state unknown: could not read its merge state after the batch merge call, so base branch $BASE_BRANCH may hold an untested part of the tested group. The ticket is left for recovery on a later sweep; a human should check $BASE_BRANCH. Authored by AI" >/dev/null 2>&1 || true
+}
+# read_batch_trees: read the new base tip and the tested batch tree. Call before teardown_all deletes the temporary
+# test branch. Sets TREE_ERR, MAIN_TREE and BATCH_TREE.
+read_batch_trees() {
+  TREE_ERR=""
+  NEW_TIP=$(retry cr_branch_tip "$R" "$BASE_BRANCH" 2>/dev/null) || NEW_TIP=""
+  if [[ ! "$NEW_TIP" =~ ^[0-9a-f]+$ ]]; then
+    TREE_ERR="could not read the tip of $BASE_BRANCH after the batch merges"
+    MAIN_TREE=""
+  else
+    MAIN_TREE=$(retry cr_commit_tree "$R" "$NEW_TIP" 2>/dev/null) || MAIN_TREE=""
+    [ -n "$MAIN_TREE" ] || TREE_ERR="could not read the tree of $NEW_TIP"
+  fi
+  BATCH_TREE=$(retry cr_commit_tree "$R" "$BATCH_SHA" 2>/dev/null) || BATCH_TREE=""
+  if [ -z "$TREE_ERR" ] && [ -z "$BATCH_TREE" ]; then
+    TREE_ERR="could not read the tree of $TEST_BRANCH"
+  fi
+}
+# report_batch_tree: after teardown_all, compare the saved trees once, finish the merged tickets, report NEEDS HUMAN
+# and one Linear comment per ticket on a difference or unreadable tree, and start dropped candidates. Returns 0 when
+# the trees match and 2 otherwise.
+report_batch_tree() {
+  local i k pr
+  if [ "${TREE_REPORTED:-0}" = 1 ]; then return "$TREE_RESULT_RC"; fi
+  TREE_REPORTED=1
+  BATCH_REPORTED=1
+  if [ -z "$TREE_ERR" ] && [ "$MAIN_TREE" = "$BATCH_TREE" ]; then
+    i=0
+    while [ "$i" -lt "$N" ]; do
+      if [ "${C_KEPT[$i]:-0}" = 1 ]; then
+        "$B/finish.sh" "${C_KEYS[$i]}" "${C_PRS[$i]}" || true
+      fi
+      i=$((i+1))
+    done
+    launch_dropped
+    log "" merge-batch "batch merged ${#ACTIVE[@]} pull requests on $BASE_BRANCH, tree $MAIN_TREE matches the tested batch"
+    TREE_RESULT_RC=0
+    return 0
+  fi
+  i=0
+  while [ "$i" -lt "$N" ]; do
+    if [ "${C_KEPT[$i]:-0}" = 1 ]; then
+      k=${C_KEYS[$i]}; pr=${C_PRS[$i]}
+      if [ -n "$TREE_ERR" ]; then
+        echo "NEEDS HUMAN: $k PR $pr merged in a batch but the comparison of $BASE_BRANCH with the tested batch branch could not be made: $TREE_ERR"
+        log "$k" merge "NEEDS HUMAN: batch merged PR $pr but the comparison of $BASE_BRANCH with the tested batch branch could not be made: $TREE_ERR"
+        retry orca linear comment add "$k" --body "Factory: PR $pr merged in a batch, but the comparison of the files on $BASE_BRANCH with the tested batch branch could not be made ($TREE_ERR). The ticket is finished; a human should check $BASE_BRANCH. Authored by AI" >/dev/null 2>&1 || true
+      else
+        echo "NEEDS HUMAN: $k PR $pr merged in a batch but $BASE_BRANCH tree $MAIN_TREE differs from the tested batch tree $BATCH_TREE"
+        log "$k" merge "NEEDS HUMAN: batch merged PR $pr but $BASE_BRANCH tree $MAIN_TREE differs from tested batch tree $BATCH_TREE"
+        retry orca linear comment add "$k" --body "Factory: PR $pr merged in a batch, but the files on $BASE_BRANCH ($MAIN_TREE) no longer match the tested batch branch ($BATCH_TREE). The ticket is finished; a human should check $BASE_BRANCH. Authored by AI" >/dev/null 2>&1 || true
+      fi
+    fi
+    i=$((i+1))
+  done
+  i=0
+  while [ "$i" -lt "$N" ]; do
+    if [ "${C_KEPT[$i]:-0}" = 1 ]; then
+      "$B/finish.sh" "${C_KEYS[$i]}" "${C_PRS[$i]}" || true
+    fi
+    i=$((i+1))
+  done
+  launch_dropped
+  TREE_RESULT_RC=2
+  return 2
+}
+# signal_prepare: called from cleanup on INT, TERM or HUP once the merge loop has started, before the temporary
+# branches are deleted and the locks released. Reads the real state of every kept member: merged, open, closed or
+# unknown (never merged or open when unreadable). Reports nothing by itself; signal_finish does the reporting after
+# teardown released the locks.
+signal_prepare() {
+  local i k pr rv st kept=0 merged_n=0
   i=0
   while [ "$i" -lt "$N" ]; do
     if [ "${C_KEPT[$i]:-0}" = 1 ]; then
       kept=$((kept+1))
+      C_MERGED[$i]=0
+      C_UNKNOWN[$i]=0
       k=${C_KEYS[$i]}; pr=${C_PRS[$i]}
-      out=$(retry cr_view "$R" "$pr" state,mergeCommitSha 2>/dev/null) || out=""
-      st=$(printf '%s' "$out" | jq -r '.state // empty' 2>/dev/null) || st=""
+      rv=$(read_member "$pr") || rv=""
+      st=$(member_field "$rv" 1)
       case "$st" in
         merged) C_SIGNAL_STATE[$i]=merged; C_MERGED[$i]=1; merged_n=$((merged_n+1));;
         open) C_SIGNAL_STATE[$i]=open;;
@@ -202,16 +304,36 @@ signal_partial_report() {
     fi
     i=$((i+1))
   done
+  SIGNAL_KEPT_N=$kept
+  SIGNAL_MERGED_N=$merged_n
+  if [ "$kept" -gt 0 ] && [ "$merged_n" -ge "$kept" ]; then
+    if [ "${TREE_READ_DONE:-0}" != 1 ]; then
+      read_batch_trees
+      TREE_READ_DONE=1
+    fi
+  fi
+}
+# signal_finish: after teardown, reports every unknown member through the shared handler, gives the existing partial
+# report and finish for merged members when only part of the tested group merged, starts confirmed open members on the
+# single path and leaves unknown members for recovery. Reports nothing when none merged and none is unknown.
+signal_finish() {
+  local i k kept=${SIGNAL_KEPT_N:-0} merged_n=${SIGNAL_MERGED_N:-0} has_unknown=0
   i=0
   while [ "$i" -lt "$N" ]; do
     if [ "${C_KEPT[$i]:-0}" = 1 ] && [ "${C_SIGNAL_STATE[$i]:-}" = unknown ]; then
-      k=${C_KEYS[$i]}; pr=${C_PRS[$i]}
-      echo "batch: $k PR $pr state unknown: could not read the merge state"
-      log "$k" merge-batch "batch: PR $pr state unknown: could not read the merge state"
+      has_unknown=1
+      report_unknown_member "$i"
     fi
     i=$((i+1))
   done
-  if [ "$merged_n" -lt 1 ] || [ "$merged_n" -ge "$kept" ]; then
+  if [ "$merged_n" -lt 1 ] && [ "$has_unknown" = 0 ]; then
+    return 0
+  fi
+  if [ "$merged_n" -ge 1 ] && [ "$merged_n" -lt "$kept" ]; then
+    report_partial_merged
+  fi
+  if [ "$merged_n" -ge 1 ] && [ "$merged_n" -ge "$kept" ]; then
+    report_batch_tree || true
     return 0
   fi
   i=0
@@ -223,7 +345,6 @@ signal_partial_report() {
     fi
     i=$((i+1))
   done
-  report_partial_merged
   if [ "${FACTORY_BATCH_NO_FALLBACK:-0}" != 1 ]; then
     i=0
     while [ "$i" -lt "$N" ]; do
@@ -242,7 +363,7 @@ while IFS=$'\t' read -r k pr subj || [ -n "$k" ]; do
   [ -n "$k" ] || continue
   [ -n "$pr" ] || continue
   C_KEYS[$N]=$k; C_PRS[$N]=$pr; C_SUBJS[$N]=$subj
-  C_HEADS[$N]=""; C_KEPT[$N]=0; C_LOCK[$N]=0; C_PRLOCK[$N]=0; C_MQ[$N]=0; C_MERGED[$N]=0; C_DROPPED[$N]=0
+  C_HEADS[$N]=""; C_KEPT[$N]=0; C_LOCK[$N]=0; C_PRLOCK[$N]=0; C_MQ[$N]=0; C_MERGED[$N]=0; C_DROPPED[$N]=0; C_UNKNOWN[$N]=0
   C_CLAIM_OWNER[$N]="batch-$k-claim-$$"
   C_PR_OWNER[$N]="batch-$k-pr$pr-$$"
   N=$((N+1))
@@ -776,51 +897,92 @@ for idx in "${ACTIVE[@]}"; do
 done
 
 STOPPED=0
+STOP_UNKNOWN=0
 MERGING_STARTED=1
+LAST_BASE_TIP=$BASE_TIP
 for idx in "${ACTIVE[@]}"; do
   [ "${C_KEPT[$idx]:-0}" = 1 ] || continue
   k=${C_KEYS[$idx]}; pr=${C_PRS[$idx]}; head=${C_HEADS[$idx]}; subj=${C_SUBJS[$idx]}
-  MERGE_OUT=$(cr_squash_merge "$R" "$pr" "$subj" "Authored by AI" "$head" 2>&1); MERGE_RC=$?
-  if [ -n "$MERGE_OUT" ]; then printf '%s\n' "$MERGE_OUT"; fi
-  MERGE_DONE=0
-  if [ "$MERGE_RC" -ne 0 ]; then
-    mvh=""
-    hv=$(retry cr_view "$R" "$pr" headSha 2>/dev/null) || hv=""
-    mvh=$(printf '%s' "$hv" | jq -r '.headSha // empty' 2>/dev/null)
-    if [ -n "$mvh" ] && [ "$mvh" != "$head" ]; then
-      echo "batch merge stopped at PR $pr: head moved from ${head:0:12} to ${mvh:0:12}"
-      log "$k" merge "batch merge stopped: PR $pr head moved from ${head:0:12} to ${mvh:0:12}"
+  MERGE_ATTEMPT=1
+  MERGE_DONE=0; MERGE_STATE=""; MERGED_SHA=""
+  while :; do
+    MERGE_OUT=$(cr_squash_merge "$R" "$pr" "$subj" "Authored by AI" "$head" 2>&1); MERGE_RC=$?
+    if [ -n "$MERGE_OUT" ]; then printf '%s\n' "$MERGE_OUT"; fi
+    if [ "$MERGE_RC" -ne 0 ]; then
+      RV=$(read_member "$pr") || RV=""
+      if [ -z "$RV" ]; then
+        MERGE_STATE=unknown
+      else
+        rv_state=$(member_field "$RV" 1); rv_sha=$(member_field "$RV" 2); rv_head=$(member_field "$RV" 3)
+        case "$rv_state" in
+          merged)
+            MERGE_DONE=1; MERGE_STATE=merged; MERGED_SHA=$rv_sha
+            log "$k" merge "PR $pr squash merged $rv_sha (batch ${TEST_BRANCH}, merged after the merge call returned)"
+            ;;
+          open|closed)
+            if [ -n "$rv_head" ] && [ "$rv_head" != "$head" ]; then
+              MERGE_STATE="$rv_state"
+              echo "batch merge stopped at PR $pr: head moved from ${head:0:12} to ${rv_head:0:12}"
+              log "$k" merge "batch merge stopped: PR $pr head moved from ${head:0:12} to ${rv_head:0:12}"
+            elif [ "$MERGE_ATTEMPT" -lt 2 ] && [ "$rv_state" = open ] && [ -n "$rv_head" ] && [ "$rv_head" = "$head" ] && [ -n "$LAST_BASE_TIP" ]; then
+              CUR_BASE_TIP=$(retry cr_branch_tip "$R" "$BASE_BRANCH" 2>/dev/null) || CUR_BASE_TIP=""
+              if [ -n "$CUR_BASE_TIP" ] && [ "$CUR_BASE_TIP" = "$LAST_BASE_TIP" ]; then
+                [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 5
+                MERGE_ATTEMPT=$((MERGE_ATTEMPT+1))
+                continue
+              fi
+              MERGE_STATE="$rv_state"
+              echo "batch merge stopped at PR $pr: merge call exit $MERGE_RC: ${MERGE_OUT:-no output}"
+              log "$k" merge "batch merge stopped: PR $pr merge call refused (exit $MERGE_RC)"
+            else
+              MERGE_STATE="$rv_state"
+              echo "batch merge stopped at PR $pr: merge call exit $MERGE_RC: ${MERGE_OUT:-no output}"
+              log "$k" merge "batch merge stopped: PR $pr merge call refused (exit $MERGE_RC)"
+            fi
+            ;;
+          *) MERGE_STATE=unknown;;
+        esac
+      fi
+      break
     else
-      echo "batch merge stopped at PR $pr: merge call exit $MERGE_RC: ${MERGE_OUT:-no output}"
-      log "$k" merge "batch merge stopped: PR $pr merge call refused (exit $MERGE_RC)"
+      OUT=""
+      for _ in 1 2 3 4 5 6; do
+        RV=$(read_member "$pr") || RV=""
+        rv_state=$(member_field "$RV" 1); rv_sha=$(member_field "$RV" 2)
+        OUT="$rv_state $rv_sha"
+        case "$OUT" in merged*) break;; esac
+        sleep 5
+      done
+      if [ "${OUT%% *}" != merged ]; then
+        RV=$(read_member "$pr") || RV=""
+        if [ -z "$RV" ]; then
+          MERGE_STATE=unknown
+        else
+          rv_state=$(member_field "$RV" 1); rv_sha=$(member_field "$RV" 2); rv_head=$(member_field "$RV" 3)
+          case "$rv_state" in
+            merged) MERGE_DONE=1; MERGE_STATE=merged; MERGED_SHA=$rv_sha; OUT="merged $rv_sha";;
+            open|closed)
+              MERGE_STATE="$rv_state"
+              echo "batch merge stopped at PR $pr: merge did not complete: $rv_state"
+              log "$k" merge "batch merge stopped: PR $pr merge did not complete: $rv_state"
+              ;;
+            *) MERGE_STATE=unknown;;
+          esac
+        fi
+      else
+        MERGE_DONE=1; MERGE_STATE=merged; MERGED_SHA=${OUT#merged }
+      fi
+      break
     fi
-  else
-    OUT=""
-    for _ in 1 2 3 4 5 6; do
-      OUT=$(retry cr_view "$R" "$pr" state,mergeCommitSha 2>/dev/null | jq -r '.state+" "+(.mergeCommitSha//"")' 2>/dev/null)
-      case "$OUT" in merged*) break;; esac
-      sleep 5
-    done
-    case "$OUT" in
-      merged*) MERGE_DONE=1;;
-      *)
-        echo "batch merge stopped at PR $pr: merge did not complete: $OUT"
-        log "$k" merge "batch merge stopped: PR $pr merge did not complete: $OUT"
-        ;;
-    esac
-  fi
-  if [ "$MERGE_DONE" != 1 ]; then
-    # Re-read the pull request whose merge call failed or did not complete: if it is merged after all, count it.
-    OUT=$(retry cr_view "$R" "$pr" state,mergeCommitSha 2>/dev/null | jq -r '.state+" "+(.mergeCommitSha//"")' 2>/dev/null)
-    case "$OUT" in
-      merged*)
-        MERGE_DONE=1
-        log "$k" merge "PR $pr squash merged ${OUT#merged } (batch ${TEST_BRANCH}, merged after the merge call returned)"
-        ;;
-    esac
+  done
+  if [ "$MERGE_STATE" = unknown ]; then
+    C_UNKNOWN[$idx]=1
+    STOPPED=1; STOP_UNKNOWN=1
+    break
   fi
   if [ "$MERGE_DONE" = 1 ]; then
     C_MERGED[$idx]=1
+    if [ -n "$MERGED_SHA" ]; then LAST_BASE_TIP="$MERGED_SHA"; else LAST_BASE_TIP=""; fi
     if [ "$MERGE_RC" -eq 0 ]; then
       log "$k" merge "PR $pr squash merged ${OUT#merged } (batch ${TEST_BRANCH})"
     fi
@@ -829,7 +991,6 @@ for idx in "${ACTIVE[@]}"; do
     break
   fi
 done
-
 if [ "$STOPPED" = 1 ]; then
   MERGED_COUNT=0; KEPT_TOTAL=0
   i=0
@@ -843,12 +1004,27 @@ if [ "$STOPPED" = 1 ]; then
   teardown_all
   i=0
   while [ "$i" -lt "$N" ]; do
-    if [ "${C_KEPT[$i]:-0}" = 1 ] && [ "${C_MERGED[$i]:-0}" != 1 ]; then
+    if [ "${C_KEPT[$i]:-0}" = 1 ] && [ "${C_MERGED[$i]:-0}" != 1 ] && [ "${C_UNKNOWN[$i]:-0}" != 1 ]; then
       "$B/claimctl.sh" set-stage "${C_KEYS[$i]}" merge-queue >/dev/null 2>&1 || true
       log "${C_KEYS[$i]}" merge "batch stopped before these PRs merged; falling back to single merge"
     fi
     i=$((i+1))
   done
+  if [ "$STOP_UNKNOWN" = 1 ]; then
+    if [ "$MERGED_COUNT" -ge 1 ]; then
+      report_partial_merged
+    fi
+    i=0
+    while [ "$i" -lt "$N" ]; do
+      if [ "${C_KEPT[$i]:-0}" = 1 ] && [ "${C_UNKNOWN[$i]:-0}" = 1 ]; then
+        report_unknown_member "$i"
+      fi
+      i=$((i+1))
+    done
+    launch_fallbacks
+    launch_dropped
+    exit 2
+  fi
   if [ "$MERGED_COUNT" -ge 1 ] && [ "$MERGED_COUNT" -lt "$KEPT_TOTAL" ]; then
     report_partial_merged
     launch_fallbacks
@@ -867,56 +1043,8 @@ if [ "$STOPPED" = 1 ]; then
   exit 9
 fi
 
-TREE_ERR=""
-NEW_TIP=$(retry cr_branch_tip "$R" "$BASE_BRANCH" 2>/dev/null) || NEW_TIP=""
-if [[ ! "$NEW_TIP" =~ ^[0-9a-f]+$ ]]; then
-  TREE_ERR="could not read the tip of $BASE_BRANCH after the batch merges"
-  MAIN_TREE=""
-else
-  MAIN_TREE=$(retry cr_commit_tree "$R" "$NEW_TIP" 2>/dev/null) || MAIN_TREE=""
-  [ -n "$MAIN_TREE" ] || TREE_ERR="could not read the tree of $NEW_TIP"
-fi
-BATCH_TREE=$(retry cr_commit_tree "$R" "$BATCH_SHA" 2>/dev/null) || BATCH_TREE=""
-if [ -z "$TREE_ERR" ] && [ -z "$BATCH_TREE" ]; then
-  TREE_ERR="could not read the tree of $TEST_BRANCH"
-fi
+read_batch_trees
+TREE_READ_DONE=1
 teardown_all
-
-if [ -z "$TREE_ERR" ] && [ "$MAIN_TREE" = "$BATCH_TREE" ]; then
-  i=0
-  while [ "$i" -lt "$N" ]; do
-    if [ "${C_KEPT[$i]:-0}" = 1 ]; then
-      "$B/finish.sh" "${C_KEYS[$i]}" "${C_PRS[$i]}" || true
-    fi
-    i=$((i+1))
-  done
-  launch_dropped
-  log "" merge-batch "batch merged ${#ACTIVE[@]} pull requests on $BASE_BRANCH, tree $MAIN_TREE matches the tested batch"
-  exit 0
-fi
-
-i=0
-while [ "$i" -lt "$N" ]; do
-  if [ "${C_KEPT[$i]:-0}" = 1 ]; then
-    k=${C_KEYS[$i]}; pr=${C_PRS[$i]}
-    if [ -n "$TREE_ERR" ]; then
-      echo "NEEDS HUMAN: $k PR $pr merged in a batch but the comparison of $BASE_BRANCH with the tested batch branch could not be made: $TREE_ERR"
-      log "$k" merge "NEEDS HUMAN: batch merged PR $pr but the comparison of $BASE_BRANCH with the tested batch branch could not be made: $TREE_ERR"
-      retry orca linear comment add "$k" --body "Factory: PR $pr merged in a batch, but the comparison of the files on $BASE_BRANCH with the tested batch branch could not be made ($TREE_ERR). The ticket is finished; a human should check $BASE_BRANCH. Authored by AI" >/dev/null 2>&1 || true
-    else
-      echo "NEEDS HUMAN: $k PR $pr merged in a batch but $BASE_BRANCH tree $MAIN_TREE differs from the tested batch tree $BATCH_TREE"
-      log "$k" merge "NEEDS HUMAN: batch merged PR $pr but $BASE_BRANCH tree $MAIN_TREE differs from tested batch tree $BATCH_TREE"
-      retry orca linear comment add "$k" --body "Factory: PR $pr merged in a batch, but the files on $BASE_BRANCH ($MAIN_TREE) no longer match the tested batch branch ($BATCH_TREE). The ticket is finished; a human should check $BASE_BRANCH. Authored by AI" >/dev/null 2>&1 || true
-    fi
-  fi
-  i=$((i+1))
-done
-i=0
-while [ "$i" -lt "$N" ]; do
-  if [ "${C_KEPT[$i]:-0}" = 1 ]; then
-    "$B/finish.sh" "${C_KEYS[$i]}" "${C_PRS[$i]}" || true
-  fi
-  i=$((i+1))
-done
-launch_dropped
-exit 2
+report_batch_tree
+exit $?

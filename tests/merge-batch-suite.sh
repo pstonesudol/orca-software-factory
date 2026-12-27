@@ -209,19 +209,34 @@ Review recorded for $head. Authored by AI"
       echo "signalled TERM before merging PR $num" >&2
       exit 1
     fi
+    if [ -f "$(cpath "refuse-once-$num")" ]; then
+      rm -f "$(cpath "refuse-once-$num")"
+      if [ -f "$(cpath "move-main-on-refuse-$num")" ]; then printf '%s' 'e000000000000000000000000000000000000001' > "$(cpath main-tip)"; fi
+      if [ -f "$(cpath "fail-view-after-refuse-$num")" ]; then : > "$(cpath "fail-view-$num")"; fi
+      echo "gh: pull request merge refused" >&2; exit 1
+    fi
     if [ -f "$(cpath "refuse-merge-$num")" ]; then
       if [ -f "$(cpath "merged-despite-refuse-$num")" ]; then
         printf 'merged' > "$(cpath "pr-$num.state")"
         printf 'd%039d' "$num" > "$(cpath "pr-$num.merge-sha")"
         touch "$(cpath merged-flag)"
-        printf '%s' "$STUB_MERGED_TIP" > "$(cpath main-tip)"
+        printf 'd%039d' "$num" > "$(cpath main-tip)"
       fi
+      if [ -f "$(cpath "move-main-on-refuse-$num")" ]; then printf '%s' 'e000000000000000000000000000000000000001' > "$(cpath main-tip)"; fi
+      if [ -f "$(cpath "fail-view-after-refuse-$num")" ]; then : > "$(cpath "fail-view-$num")"; fi
       echo "gh: pull request merge refused" >&2; exit 1
     fi
     printf 'merged' > "$(cpath "pr-$num.state")"
     printf 'd%039d' "$num" > "$(cpath "pr-$num.merge-sha")"
     touch "$(cpath merged-flag)"
-    printf '%s' "$STUB_MERGED_TIP" > "$(cpath main-tip)"
+    printf 'd%039d' "$num" > "$(cpath "main-tip")"
+    if [ -f "$(cpath "fail-view-after-merge-$num")" ]; then : > "$(cpath "fail-view-$num")"; fi
+    if [ -f "$(cpath "merge-signal-after-$num")" ]; then
+      rm -f "$(cpath "merge-signal-after-$num")"
+      kill -TERM "$STUB_BATCH_PID" 2>/dev/null || true
+      echo "signalled TERM after merging PR $num" >&2
+      exit 0
+    fi
     echo "Merged pull request #$num"
     exit 0;;
   "pr edit "*|"pr comment "*|"label create "*|"label list "*)
@@ -323,7 +338,7 @@ run_mb() { # [env assignments...]
 }
 run_mb_signal() {
   local rc=0
-  env GH_TRY_FAST=1 FACTORY_BATCH_NO_FALLBACK=1 bash -c 'STUB_BATCH_PID=$$; export STUB_BATCH_PID; exec "$1/bin/merge-batch.sh"' _ "$SF" < "$T/candidates" > "$T/out" 2>&1 || rc=$?
+  env GH_TRY_FAST=1 FACTORY_BATCH_NO_FALLBACK=1 "$@" bash -c 'STUB_BATCH_PID=$$; export STUB_BATCH_PID; exec "$1/bin/merge-batch.sh"' _ "$SF" < "$T/candidates" > "$T/out" 2>&1 || rc=$?
   echo "$rc"
 }
 # wait_for_lines FILE N: wait up to 5s for N lines
@@ -659,6 +674,35 @@ printf 'unstable' > "$STUB_CTRL/pr-6.mergeable"
 EOF
 rc=$(run_mb); recheck_assert "a merge state that becomes unstable during the wait" "merge state is not clean: unstable"
 
+echo "--- F12: an unreadable merge state after a merge call is named unknown, never open or not merged"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+: > "$STUB_CTRL/fail-view-after-merge-5"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 2
+ok "F12 successful merge call then failing reads exits 2 and names PR 5 unknown" "[ $rc = 2 ] && grep -q 'NEEDS HUMAN: batch: ENG-1 PR 5 state unknown' '$T/out' && grep -q 'state unknown' '$SF/logs/factory.jsonl' && grep -q 'base branch main may hold an untested part of the tested group' '$T/out'"
+ok "F12 unknown PR 5 gets one Linear comment and is never called open or not merged" "[ \$(grep -c 'orca linear comment add ENG-1 ' '$STUB_LOG') = 1 ] && ! grep -Eq 'ENG-1 PR 5 (merged|open)|merge did not complete|merge call exit' '$T/out'"
+ok "F12 unknown PR 5 is not started on the single path while the untried open PRs are" "[ \$(wc -l < '$STUB_LOG.single' | tr -d ' ') = 2 ] && grep -q '^single ENG-2 6 ' '$STUB_LOG.single' && grep -q '^single ENG-3 7 ' '$STUB_LOG.single' && ! grep -q '^single ENG-1 ' '$STUB_LOG.single' && refs_cleaned && locks_free"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+: > "$STUB_CTRL/refuse-merge-5"; : > "$STUB_CTRL/fail-view-after-refuse-5"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 1
+ok "F12 failed merge call then failing reads exits 2, names PR 5 unknown and posts one comment" "[ $rc = 2 ] && grep -q 'NEEDS HUMAN: batch: ENG-1 PR 5 state unknown' '$T/out' && [ \$(grep -c 'orca linear comment add' '$STUB_LOG') = 1 ] && grep -q 'orca linear comment add ENG-1 ' '$STUB_LOG' && ! grep -q 'ENG-1 PR 5 open' '$T/out' && ! grep -q 'merge call exit' '$T/out'"
+ok "F12 failed merge call with unreadable state is not started on the single path and exits 2 never 9" "[ \$(wc -l < '$STUB_LOG.single' | tr -d ' ') = 1 ] && grep -q '^single ENG-2 6 ' '$STUB_LOG.single' && ! grep -q '^single ENG-1 ' '$STUB_LOG.single' && refs_cleaned && locks_free"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+: > "$STUB_CTRL/fail-view-after-merge-6"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 1
+ok "F12 unknown second member with the first merged gives the partial report and an unknown report" "[ $rc = 2 ] && grep -q 'NEEDS HUMAN: batch: ENG-2 PR 6 state unknown' '$T/out' && grep -q 'NEEDS HUMAN: ENG-1 PR 5 merged in a partial batch' '$T/out' && [ \$(grep -c 'orca linear comment add' '$STUB_LOG') = 2 ] && grep -q 'orca linear comment add ENG-1 ' '$STUB_LOG' && grep -q 'orca linear comment add ENG-2 ' '$STUB_LOG' && [ \$(wc -l < '$STUB_LOG.finish' | tr -d ' ') = 1 ] && grep -q '^finish ENG-1 5$' '$STUB_LOG.finish'"
+ok "F12 unknown second member is not started and only the untried open PR 7 starts on the single path" "[ \$(wc -l < '$STUB_LOG.single' | tr -d ' ') = 1 ] && grep -q '^single ENG-3 7 ' '$STUB_LOG.single' && ! grep -q '^single ENG-1 ' '$STUB_LOG.single' && ! grep -q '^single ENG-2 ' '$STUB_LOG.single' && refs_cleaned && locks_free"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+: > "$STUB_CTRL/refuse-merge-6"; : > "$STUB_CTRL/fail-view-after-refuse-6"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 1
+ok "F12 failed merge call with failing reads after an earlier merge gives both reports and exit 2" "[ $rc = 2 ] && grep -q 'NEEDS HUMAN: ENG-1 PR 5 merged in a partial batch' '$T/out' && grep -q 'NEEDS HUMAN: batch: ENG-2 PR 6 state unknown' '$T/out' && [ \$(grep -c 'orca linear comment add' '$STUB_LOG') = 2 ] && [ \$(wc -l < '$STUB_LOG.finish' | tr -d ' ') = 1 ] && [ \$(wc -l < '$STUB_LOG.single' | tr -d ' ') = 1 ] && grep -q '^single ENG-3 7 ' '$STUB_LOG.single' && refs_cleaned && locks_free"
+
 echo "--- F3/F10: merge refusals of the first, second and last of three pull requests"
 reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
 cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
@@ -809,6 +853,51 @@ reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2"
 cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
 : > "$STUB_CTRL/merge-signal-6"; : > "$STUB_CTRL/merge-signal-6.unknown"
 rc=$(run_mb_signal)
-ok "an unreadable member state after a partial signal is named unknown, never merged or open" "[ $rc = 143 ] && grep -q 'batch: ENG-2 PR 6 state unknown' '$T/out' && ! grep -Eq 'ENG-2 PR 6 (merged|open)' '$T/out' && [ \$(grep -c 'orca linear comment add' '$STUB_LOG') = 1 ] && grep -q 'orca linear comment add ENG-1 ' '$STUB_LOG'"
+ok "an unreadable member state after a partial signal is named unknown, never merged or open" "[ $rc = 143 ] && grep -q 'batch: ENG-2 PR 6 state unknown' '$T/out' && ! grep -Eq 'ENG-2 PR 6 (merged|open)' '$T/out' && [ \$(grep -c 'orca linear comment add' '$STUB_LOG') = 2 ] && grep -q 'orca linear comment add ENG-1 ' '$STUB_LOG' && grep -q 'orca linear comment add ENG-2 ' '$STUB_LOG' && grep -q 'base branch main may hold an untested part of the tested group' '$T/out'"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+: > "$STUB_CTRL/merge-signal-5"; : > "$STUB_CTRL/merge-signal-5.unknown"
+rc=$(run_mb_signal)
+ok "a signal with an unknown member and none known merged still reports the unknown member once" "[ $rc = 143 ] && grep -q 'NEEDS HUMAN: batch: ENG-1 PR 5 state unknown' '$T/out' && [ \$(grep -c 'orca linear comment add' '$STUB_LOG') = 1 ] && grep -q 'orca linear comment add ENG-1 ' '$STUB_LOG' && grep -q 'base branch main may hold an untested part of the tested group' '$T/out' && [ ! -e '$STUB_LOG.finish' ] && refs_cleaned && locks_free"
+
+echo "--- F13: a signal after the last merge runs the tree comparison once and keeps the signal exit code"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+: > "$STUB_CTRL/merge-signal-after-6"
+rc=$(run_mb_signal)
+ok "TERM after the last merge with equal trees exits 143 and finishes both tickets" "[ $rc = 143 ] && [ \$(wc -l < '$STUB_LOG.finish' | tr -d ' ') = 2 ] && grep -q '^finish ENG-1 5$' '$STUB_LOG.finish' && grep -q '^finish ENG-2 6$' '$STUB_LOG.finish'"
+ok "TERM after the last merge with equal trees logs the matching tree comparison and reports no NEEDS HUMAN" "grep -q 'tree tree-ok matches the tested batch' '$SF/logs/factory.jsonl' && ! grep -q 'NEEDS HUMAN' '$T/out' && ! grep -q 'orca linear comment add' '$STUB_LOG' && refs_cleaned && locks_free"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+: > "$STUB_CTRL/merge-signal-after-6"
+rc=$(run_mb_signal STUB_MAIN_TREE=tree-different)
+ok "TERM after the last merge with different trees exits 143, reports NEEDS HUMAN and comments for both" "[ $rc = 143 ] && [ \$(grep -c 'NEEDS HUMAN: .* differs from the tested batch tree' '$T/out') = 2 ] && [ \$(grep -c 'orca linear comment add' '$STUB_LOG') = 2 ] && grep -q 'orca linear comment add ENG-1 ' '$STUB_LOG' && grep -q 'orca linear comment add ENG-2 ' '$STUB_LOG' && [ \$(wc -l < '$STUB_LOG.finish' | tr -d ' ') = 2 ] && refs_cleaned && locks_free"
+
+echo "--- F14: one retry of a refused merge"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+: > "$STUB_CTRL/refuse-once-6"
+rc=$(run_mb)
+ok "F14 one refusal on the second member then success completes the group with exit 0" "[ $rc = 0 ] && [ \$(wc -l < '$STUB_LOG.merges' | tr -d ' ') = 4 ] && [ \$(grep -c '^pr merge 6 ' '$STUB_LOG.merges') = 2 ] && [ \$(grep -c -- '--match-head-commit $H2' '$STUB_LOG.merges') = 2 ] && [ \$(wc -l < '$STUB_LOG.finish' | tr -d ' ') = 3 ] && ! grep -q 'NEEDS HUMAN' '$T/out' && [ ! -e '$STUB_LOG.single' ] && refs_cleaned && locks_free"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+: > "$STUB_CTRL/refuse-once-5"
+rc=$(run_mb)
+ok "F14 one refusal on the first member then success completes the group with exit 0" "[ $rc = 0 ] && [ \$(wc -l < '$STUB_LOG.merges' | tr -d ' ') = 3 ] && [ \$(grep -c '^pr merge 5 ' '$STUB_LOG.merges') = 2 ] && [ \$(grep -c -- '--match-head-commit $H1' '$STUB_LOG.merges') = 2 ] && [ \$(wc -l < '$STUB_LOG.finish' | tr -d ' ') = 2 ] && ! grep -q 'NEEDS HUMAN' '$T/out' && [ ! -e '$STUB_LOG.single' ] && refs_cleaned && locks_free"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+: > "$STUB_CTRL/refuse-merge-6"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 2
+ok "F14 two refusals stop after the second call and never try a third" "[ $rc = 2 ] && [ \$(grep -c '^pr merge 6 ' '$STUB_LOG.merges') = 2 ] && ! grep -q '^pr merge 7 ' '$STUB_LOG.merges' && grep -q 'NEEDS HUMAN: ENG-1 PR 5 merged in a partial batch' '$T/out' && [ \$(grep -c 'orca linear comment add' '$STUB_LOG') = 1 ] && [ \$(wc -l < '$STUB_LOG.single' | tr -d ' ') = 2 ] && refs_cleaned && locks_free"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+: > "$STUB_CTRL/refuse-merge-5"; : > "$STUB_CTRL/move-main-on-refuse-5"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 3
+ok "F14 a refusal after the base tip moved is not retried" "[ $rc = 9 ] && [ \$(grep -c '^pr merge 5 ' '$STUB_LOG.merges') = 1 ] && [ \$(wc -l < '$STUB_LOG.single' | tr -d ' ') = 3 ] && ! grep -q '^pr merge 6 ' '$STUB_LOG.merges' && refs_cleaned && locks_free"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
