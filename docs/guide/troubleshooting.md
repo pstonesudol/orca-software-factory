@@ -56,8 +56,11 @@ Stop and ask the owner if the precheck exits 2, if the ticket needs a label or p
 
 ### A ticket has been in one step for hours
 
-**Confirm:** Run `bin/claimctl.sh show <KEY>` to read the stage, `stageStartedAt`, `onHold`, `attempts` and `dispatchId`, and run `bin/watchdog.sh --dry` to see what the watchdog would do.
+**Confirm:** Run `bin/claimctl.sh show <KEY>` to read the stage, `stageStartedAt`, `onHold`, `attempts`, `dispatchId` and `startInProgress`, and run `bin/watchdog.sh --dry` to see what the watchdog would do.
 **Fix:** First find out why it is waiting from the Confirm commands, then wait for the health sweep to act, and do not run `bin/watchdog.sh` or `bin/recover.sh` by hand.
+A claim showing `startInProgress` is parked because a worker start was killed before its dispatch was recorded and Orca could not be read to check for a live worker; it starts no second worker while Orca cannot be read, and the claim is kept past its ordinary stage timeout, not handed to the owner until `limits.workerHardCapMinutes` (180 by default, well past `limits.stageTimeoutMinutes`) passes with the mark still unreadable, at which point `bin/watchdog.sh` releases it with `needs-human`.
+A mark with no usable `stage` field is treated the same way (unreadable, starting nothing).
+`bin/run.sh` itself probes for an existing mark before writing its own, so retrying it by hand right after a kill, before the next sweep, cannot start a second worker either.
 These waits are not stalls: stage `awaiting-approval` does not time out, an `onHold` claim with `overlapPr`, `overlapIssue` or `blockerIssue` waits for its blocker and is released by `bin/release-holds.sh`, an `onHold` claim with `waitingForPr` or `waitingForIssue` is a recorded wait that nothing lifts automatically and is resumed by hand with `onHold false` after the work it waits for, clearing `waitingForPr` and `waitingForIssue`, and pending CI time does not count toward `limits.stageTimeoutMinutes` up to `limits.ciWaitMaxMinutes`.
 An `onHold` claim with none of those five fields is parked on an owner decision, so wait for the owner.
 A claim at stage `review` whose review is approved and that has no live worker is waiting for the tests or its turn in the merge queue, reported as `merging` with reason `review approved, waiting for the tests or the merge queue`, and only becomes `stuck` past its time limit.
