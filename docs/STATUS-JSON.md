@@ -69,7 +69,7 @@ Each row names the field, its JSON type, its meaning, the mode that fills it, an
 | -- | -- | -- | -- | -- |
 | `schemaVersion` | integer | Contract version, currently `1` | both | Never null |
 | `generatedAt` | string time | When the command generated the output | both | Never null |
-| `features` | array of strings | Feature flags supported by the installed factory, currently `ticket-detail` and `merge-line`; `merge-line` is present when `mergeLine` is present; a missing field means an older factory, so treat it as empty | both | Never null |
+| `features` | array of strings | Feature flags supported by the installed factory, currently `ticket-detail`, `merge-line` and `ticket-detail-remote`; `merge-line` is present when `mergeLine` is present; a missing field means an older factory, so treat it as empty | both | Never null |
 | `factory` | object | Factory settings block | both | Never null; individual fields may be null |
 | `limits` | object | Policy limits block | both | Never null; individual fields may be null |
 | `repositories` | array of objects or null | Configured repositories | both | Policy could not be read |
@@ -89,6 +89,9 @@ Origin: `intake-policy.json`, the install manifest and `state/intake-pause.json`
 | `enabled` | boolean or null | Policy `enabled` master switch | both | Policy unreadable or value missing or invalid |
 | `intakePause` | object or null | Live pause of new work, with `owner`, `reason`, `setAt` and `expiresAt` | both | No live pause, or the pause file is missing, invalid or unreadable |
 | `templateCommit` | string or null | Commit of the installed factory template | both | No install manifest or commit unknown |
+| `version` | string or null | Installed factory template version, `X.Y.Z` from the install manifest | both | No install manifest, or the recorded version is missing or invalid |
+
+`version` is additive under version `1`. It is read from `version` in `snapshot/manifest.json`, is reported only when it is an `X.Y.Z` value, and is `null` otherwise, including while an interrupted upgrade has not advanced the recorded version.
 
 ### `factory.intakePause`
 

@@ -95,6 +95,7 @@ ok "doc explains the letter suffix keeps the first numbering valid" "grep -Fq 'A
 ok "doc documents waitingForPr and waitingForIssue in claims[].blockedBy" "grep -Fq '\`waitingForPr\`' '$DOC' && grep -Fq '\`waitingForIssue\`' '$DOC' && grep -Fq 'from \`overlapPr\` or, when that is null, \`waitingForPr\`' '$DOC' && grep -Fq 'or from \`waitingForIssue\` when both are null' '$DOC'"
 ok "doc extends the needs-you-decision row to all five reason fields" "grep -Fq '\`overlapPr\`, \`overlapIssue\` and \`blockerIssue\` all null, and \`waitingForPr\` and \`waitingForIssue\` also null' '$DOC'"
 ok "doc maps a really running review to its reviewer" "grep -Fq 'A review that is really running still shows the reviewer' '$DOC' && grep -Fq '\`worker.role\` \`code-reviewer\`' '$DOC'"
+ok "doc names snapshot/manifest.json as the origin of factory.version" "grep -Fq 'read from \`version\` in \`snapshot/manifest.json\`' '$DOC'"
 ok "doc states place is the order as things stand now" "grep -Fq 'the order as things stand now' '$DOC'"
 ok "doc tells consumers to use status not place to tell what is merging" "grep -Fq 'use \`status\`, not \`place\`, to tell what is merging' '$DOC'"
 ok "doc explains waitingSince counts from ready for approval and includes time until approval" "grep -Fq 'became ready for approval' '$DOC' && grep -Fq 'includes the time until the owner approved' '$DOC'"
@@ -124,7 +125,7 @@ block_headings=(
 )
 block_fields=(
   'schemaVersion generatedAt features factory limits repositories claims ownerQueue mergeLine sweeps recent sources'
-  'enabled intakePause templateCommit'
+  'enabled intakePause templateCommit version'
   'owner reason setAt expiresAt'
   'slots slotsUsed held maxHeld stageTimeoutMinutes ciWaitMaxMinutes maxAttempts'
   'name slug forge url mergeMode'
@@ -166,14 +167,14 @@ for f in "${files[@]}"; do
   base="${f##*/}"
   ok "$base: valid JSON object" "jq -e 'type == \"object\"' '$f' >/dev/null"
   ok "$base: schemaVersion is 1" "jq -e '.schemaVersion == 1' '$f' >/dev/null"
-  ok "$base: features contains ticket-detail and merge-line" \
-    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"ticket-detail\") != null) and (index(\"merge-line\") != null))' '$f' >/dev/null"
+  ok "$base: features contains ticket-detail, merge-line and ticket-detail-remote" \
+    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"ticket-detail\") != null) and (index(\"merge-line\") != null) and (index(\"ticket-detail-remote\") != null))' '$f' >/dev/null"
   ok "$base: all top-level blocks present and no extra top-level keys" \
     "jq -e 'keys == [\"claims\",\"factory\",\"features\",\"generatedAt\",\"limits\",\"mergeLine\",\"ownerQueue\",\"recent\",\"repositories\",\"schemaVersion\",\"sources\",\"sweeps\"]' '$f' >/dev/null"
   ok "$base: features is an array of strings containing merge-line" \
     "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"merge-line\") != null))' '$f' >/dev/null"
   ok "$base: factory keys match documented set" \
-    "jq -e '(.factory | type == \"object\" and (keys == [\"enabled\",\"intakePause\",\"templateCommit\"]))' '$f' >/dev/null"
+    "jq -e '(.factory | type == \"object\" and (keys == [\"enabled\",\"intakePause\",\"templateCommit\",\"version\"]))' '$f' >/dev/null"
   ok "$base: limits keys match documented set" \
     "jq -e '(.limits | type == \"object\" and (keys == [\"ciWaitMaxMinutes\",\"held\",\"maxAttempts\",\"maxHeld\",\"slots\",\"slotsUsed\",\"stageTimeoutMinutes\"]))' '$f' >/dev/null"
   ok "$base: repository rows match documented keys" \
@@ -254,7 +255,7 @@ for f in "${files[@]}"; do
       def bool_or_null: . == null or type == \"boolean\";
       def str: type == \"string\";
       (.schemaVersion | type == \"number\" and . == 1) and
-      (.factory | (.enabled | bool_or_null) and (.templateCommit | str_or_null) and
+      (.factory | (.enabled | bool_or_null) and (.templateCommit | str_or_null) and (.version | str_or_null) and
         (.intakePause == null or (.intakePause | type == \"object\" and
           (.owner | str) and (.reason | str_or_null) and (.setAt | str_or_null) and (.expiresAt | str)))) and
       (.limits | (.slots | int_or_null) and (.slotsUsed | int_or_null) and (.held | int_or_null) and

@@ -156,16 +156,29 @@ policy() { jq -r "$1" "$POL"; }
 # Minutes to wait for the Code Reviewer bot: stageRouting.botReplyTimeoutMinutes when it is a whole
 # number from 3 to 30, otherwise 10 (missing, non-numeric or out of range).
 bot_reply_timeout() { policy '(.stageRouting.botReplyTimeoutMinutes // 10) as $t | if ($t|type)=="number" and $t==($t|floor) and $t>=3 and $t<=30 then $t else 10 end'; }
+# True (0) when worker-show JSON says the dispatch no longer exists: ok false with error.code
+# dispatch_not_found, the response real worker-show writes before exiting 1 for a gone worker.
+worker_show_missing() { # JSON
+  [ -n "$1" ] || return 1
+  printf '%s' "$1" | jq -e '.ok == false and .error.code == "dispatch_not_found"' >/dev/null 2>&1
+}
 # Read one worker through worker-show --json --full and fill the WORKER_* variables from both
 # the full shape (worker.state/stage, projection.stage.detail/activity, projection.resource.terminalState)
 # and the concise shape. Succeeds (0) only when worker-show returns JSON with .ok true; a failed,
-# empty or unreadable status query never reports a worker state.
+# empty or unreadable status query never reports a worker state. Sets WORKER_GONE=1 when
+# worker_show_missing recognises a confirmed gone worker, so callers can tell gone from unreadable.
 worker_show_fields() { # DISPATCH
-  local o line
+  local o line rc=0
   WORKER_STATE=""; WORKER_STAGE=""; WORKER_DETAIL=""; WORKER_ACTIVITY=""
   WORKER_TERMINAL=""; WORKER_LIVENESS=""; WORKER_UPDATED=""; WORKER_COMPLETED=""; WORKER_PROGRESS=""
+  WORKER_GONE=0
   [ -n "$1" ] || return 1
-  o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || return 1
+  o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || rc=$?
+  if [ -n "$o" ] && worker_show_missing "$o"; then
+    WORKER_GONE=1
+    return 1
+  fi
+  [ "$rc" -eq 0 ] || return 1
   [ -n "$o" ] || return 1
   printf '%s' "$o" | jq -e '.ok == true and (.result | type == "object")' >/dev/null 2>&1 || return 1
   line=$(printf '%s' "$o" | jq -r '
@@ -516,7 +529,7 @@ worker_probe() { # DISPATCH
   o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || rc=$?
   # worker-show exits 1 for a missing dispatch, with error.code dispatch_not_found in the JSON.
   # Read that response before rejecting a non-zero exit: a missing worker is gone, not unreadable.
-  if [ "$rc" -ne 0 ] && printf '%s' "$o" | jq -e '.ok == false and .error.code == "dispatch_not_found"' >/dev/null 2>&1; then
+  if [ "$rc" -ne 0 ] && worker_show_missing "$o"; then
     WORKER_STATUS=exited
     return 0
   fi
@@ -725,6 +738,8 @@ mkdir_lock() {
 }
 
 . "$(dirname "${BASH_SOURCE[0]}")/projects.sh" || exit 2
+# shellcheck source=bin/checks.sh
+. "$(dirname "${BASH_SOURCE[0]}")/checks.sh" || exit 2
 # claimctl.sh active --summary with no project selector sums each repository's summary
 # into one global line: implementation slots and limits.maxHeldClaims are shared.
 # With FACTORY_PROJECT set the single-project line is unchanged.
@@ -1413,47 +1428,6 @@ claim_skip_list() { # KEY FILE
     resolve_skip_list
     SF_SKIP_KEY=$key
   fi
-}
-# checks_by_name: reads cr_checks JSON on stdin and prints one line per distinct check name matching CHECKS_RE as
-# "<state><TAB><name>", sorted by name. A name is pending while any run of that name is pending; otherwise the state
-# of the newest started run by at. An older failure followed by a newer pass is a pass and an older pass that finished
-# late cannot hide a newer failure. Runs without an ordering timestamp (null, absent, or the zero timestamp) cannot be
-# ordered, so a mix of terminal states among them fails closed: fail when any run failed, otherwise other, never a pass
-# picked by list position. Equal timestamped runs with conflicting states fail closed the same way, while runs that all
-# agree keep that state. Printing the closed state first lets callers detect fail with an anchored grep even when a
-# check name contains spaces, commas or "=".
-checks_by_name() {
-  jq -r --arg re "$CHECKS_RE" '
-    def at_key: (.at // "") | if . == "0001-01-01T00:00:00Z" then "" else . end;
-    def closed_state($runs):
-      ($runs | map({state: .state, key: at_key})) as $r
-      | ($r | map(.state) | unique) as $states
-      | if ($states | length) == 1 then $states[0]
-        elif ($r | any(.key == "")) then
-          (if ($states | index("fail")) != null then "fail" else "other" end)
-        else
-          ($r | max_by(.key)) as $newest
-          | if ($r | map(select(.key == $newest.key)) | map(.state) | unique | length) > 1 then
-              (if ($states | index("fail")) != null then "fail" else "other" end)
-            else $newest.state end
-        end;
-    [.[] | select(.name | test($re))]
-    | sort_by(.name)
-    | group_by(.name)[]
-    | . as $runs
-    | (if ($runs | any(.state == "pending" and (.queued != true))) then "pending"
-       elif ($runs | any(.state == "pending")) then "queued"
-       else closed_state($runs) end) as $state
-    | "\($state)\t\(.[0].name)"'
-}
-# checks_ok LINES: green when every per-name line from checks_by_name is pass and at least requiredCheckCount names
-# exist. FACTORY_ALLOW_NO_CHECKS=1 keeps its escape hatch for an empty list and for a shortfall; an empty list without
-# it fails.
-checks_ok() { # LINES
-  local lines=$1 need=$REQUIRED_COUNT
-  if [ -z "$lines" ]; then [ "$FACTORY_ALLOW_NO_CHECKS" = 1 ]; return; fi
-  [ "$(printf '%s\n' "$lines" | wc -l | tr -d ' ')" -ge "$need" ] || [ "$FACTORY_ALLOW_NO_CHECKS" = 1 ] || return 1
-  ! printf '%s\n' "$lines" | grep -qv $'^pass\t'
 }
 # checks_queued_wait LINES: true only when every unfinished required check is waiting for a machine: at least one line
 # is queued and no line is pending (actively running) or other (stuck terminal). A pure queue wait freezes wait_ci's
