@@ -363,8 +363,12 @@ signal_finish() {
   while [ "$i" -lt "$N" ]; do
     if [ "${C_KEPT[$i]:-0}" = 1 ] && [ "${C_SIGNAL_STATE[$i]:-}" = open ]; then
       k=${C_KEYS[$i]}
-      "$B/claimctl.sh" set-stage "$k" merge-queue >/dev/null 2>&1 || true
-      log "$k" merge "batch stopped before these PRs merged; falling back to single merge"
+      if start_mark_guard "$k" merge-batch; then
+        "$B/claimctl.sh" set-stage "$k" merge-queue >/dev/null 2>&1 || true
+        log "$k" merge "batch stopped before these PRs merged; falling back to single merge"
+      else
+        log "$k" merge "batch stopped before these PRs merged; start in progress, leaving the claim for the next sweep"
+      fi
     fi
     i=$((i+1))
   done
@@ -509,6 +513,9 @@ while [ "$i" -lt "$N" ]; do
     vout=$( (
       fail() { echo "batch: drop $K PR $PR: $1"; exit 2; }
       api_error() { echo "batch: drop $K PR $PR: $1"; exit 6; }
+      # A live or unreadable startInProgress mark means a start is already under way for this claim;
+      # leave it out of the batch without touching the claim, like any other candidate that cannot join.
+      start_mark_guard "$k" merge-batch || fail "start in progress for PR $pr"
       verify_candidate "$k" "$pr"
     ) 2>&1 ); vrc=$?
     vhead=$(printf '%s\n' "$vout" | tail -n 1 | tr -d '\r')
@@ -948,6 +955,12 @@ NEW_BASE=$(retry cr_branch_tip "$R" "$BASE_BRANCH" 2>/dev/null) || api_error "co
 [[ "$NEW_BASE" =~ ^[0-9a-f]+$ ]] || api_error "could not re-read the tip of $BASE_BRANCH"
 [ "$NEW_BASE" = "$BASE_TIP" ] || discard_batch "$BASE_BRANCH moved from ${BASE_TIP:0:12} to ${NEW_BASE:0:12}"
 
+# Check every kept claim for a startInProgress mark before any of them moves to stage merging: set-stage drops the
+# mark unconditionally, so a live or unreadable mark must discard the batch before anything is touched.
+for idx in "${ACTIVE[@]}"; do
+  [ "${C_KEPT[$idx]:-0}" = 1 ] || continue
+  start_mark_guard "${C_KEYS[$idx]}" merge-batch || discard_batch "start in progress for PR ${C_PRS[$idx]}"
+done
 for idx in "${ACTIVE[@]}"; do
   [ "${C_KEPT[$idx]:-0}" = 1 ] || continue
   "$B/claimctl.sh" set-stage "${C_KEYS[$idx]}" merging >/dev/null 2>&1 || true
@@ -1062,8 +1075,13 @@ if [ "$STOPPED" = 1 ]; then
   i=0
   while [ "$i" -lt "$N" ]; do
     if [ "${C_KEPT[$i]:-0}" = 1 ] && [ "${C_MERGED[$i]:-0}" != 1 ] && [ "${C_UNKNOWN[$i]:-0}" != 1 ]; then
-      "$B/claimctl.sh" set-stage "${C_KEYS[$i]}" merge-queue >/dev/null 2>&1 || true
-      log "${C_KEYS[$i]}" merge "batch stopped before these PRs merged; falling back to single merge"
+      k=${C_KEYS[$i]}
+      if start_mark_guard "$k" merge-batch; then
+        "$B/claimctl.sh" set-stage "$k" merge-queue >/dev/null 2>&1 || true
+        log "$k" merge "batch stopped before these PRs merged; falling back to single merge"
+      else
+        log "$k" merge "batch stopped before these PRs merged; start in progress, leaving the claim for the next sweep"
+      fi
     fi
     i=$((i+1))
   done
