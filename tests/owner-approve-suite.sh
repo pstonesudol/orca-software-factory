@@ -10,6 +10,17 @@ mkdir -p "$T/home" "$T/stub" "$T/checkout" "$T/template/docs" "$T/template/polic
 cat > "$T/stub/gh" <<'EOS'
 #!/bin/bash
 echo "gh $*" >> "$STUB_LOG"
+signal_script() { # SIG
+  local sig=$1 pid=$PPID args
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
+    args=$(ps -o args= -p "$pid" 2>/dev/null || true)
+    case "$args" in
+      *owner-approve.sh*) kill -s "$sig" "$pid" 2>/dev/null || true; return 0;;
+    esac
+    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+  done
+  return 1
+}
 head_next() {
   local n
   n=$(cat "$STUB_HEAD_COUNTER" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STUB_HEAD_COUNTER"
@@ -35,6 +46,7 @@ case "$*" in
     if [ "${STUB_LABELS_FAIL:-0}" = 1 ] || { [ "${STUB_LABELS_FAIL_AFTER_ADD:-0}" = 1 ] && [ -f "$STUB_ADD_ATTEMPTED_FILE" ]; }; then echo "gh: simulated labels failure" >&2; exit 1; fi
     if [ "${STUB_LABELS_NONJSON:-0}" = 1 ]; then echo "not json"; exit 0; fi
     printf '{"labels":%s}\n' "$(jq -Rn '[inputs]' < "$STUB_LABELS_FILE")"
+    if [ -n "${STUB_SIGNAL_ON_LABELS:-}" ]; then signal_script "$STUB_SIGNAL_ON_LABELS" || true; fi
     exit 0;;
   "pr diff "*)
     if [ "${STUB_DIFF_FAIL:-0}" = 1 ]; then echo "gh: simulated diff failure" >&2; exit 1; fi
@@ -54,6 +66,7 @@ case "$*" in
         fi
         name=${args##*--add-label }
         grep -qx -- "$name" "$STUB_LABELS_FILE" || printf '%s\n' "$name" >> "$STUB_LABELS_FILE"
+        if [ -n "${STUB_SIGNAL_AFTER_ADD:-}" ]; then signal_script "$STUB_SIGNAL_AFTER_ADD" || true; fi
         exit 0;;
       *"--remove-label "*)
         if [ "${STUB_REMOVE_FAIL:-0}" = 1 ]; then echo "gh: simulated removal failure" >&2; exit 1; fi
@@ -131,7 +144,8 @@ reset_run() {
   export STUB_STATE=open STUB_VIEW_FAIL=0 STUB_VIEW_NONJSON=0 \
     STUB_SECOND_VIEW_FAIL=0 STUB_SECOND_VIEW_NONJSON=0 \
     STUB_LABELS_FAIL=0 STUB_LABELS_FAIL_AFTER_ADD=0 STUB_LABELS_NONJSON=0 STUB_DIFF_FAIL=0 \
-    STUB_REMOVE_FAIL=0 STUB_ADD_FAIL=0 STUB_ADD_FAIL_APPLIED=0 STUB_DIFF_TEXT="$DIFF_TEXT"
+    STUB_REMOVE_FAIL=0 STUB_ADD_FAIL=0 STUB_ADD_FAIL_APPLIED=0 STUB_DIFF_TEXT="$DIFF_TEXT" \
+    STUB_SIGNAL_AFTER_ADD= STUB_SIGNAL_ON_LABELS=
 }
 run_cmd() {
   out=$(env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE -u CLAUDE_CODE_IS_COWORK \
@@ -297,6 +311,31 @@ export STUB_ADD_FAIL=1 STUB_LABELS_FAIL_AFTER_ADD=1
 run_cmd ENG-1 --pr 7 --head "$HEAD" --json
 export STUB_ADD_FAIL=0 STUB_LABELS_FAIL_AFTER_ADD=0
 ok "an unknown label add with unreadable labels removes the label and exits 6" "[ $rc = 6 ] && printf '%s' \"\$out\" | jq -e '.code==\"forge-unreadable\" and .approved==false and .labelLeftBehind==false' >/dev/null && [ \"\$(grep -c -- '--remove-label merge-approved' '$STUB_LOG')\" = 1 ] && ! labels_has_approved"
+
+echo "--- signals after the label"
+for sig in TERM INT HUP; do
+  case "$sig" in
+    TERM) want_rc=143;;
+    INT) want_rc=130;;
+    HUP) want_rc=129;;
+  esac
+  reset_run
+  export STUB_SIGNAL_AFTER_ADD=$sig
+  run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+  export STUB_SIGNAL_AFTER_ADD=
+  ok "a $sig signal after the label exits $want_rc, removes the label this run added and releases the lock" "[ $rc = $want_rc ] && [ \"\$(grep -c -- '--remove-label merge-approved' '$STUB_LOG')\" = 1 ] && ! labels_has_approved && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+done
+reset_run
+export STUB_SIGNAL_AFTER_ADD=TERM STUB_REMOVE_FAIL=1
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+export STUB_SIGNAL_AFTER_ADD= STUB_REMOVE_FAIL=0
+ok "a signal after the label whose removal fails exits 7 label-left-behind" "[ $rc = 7 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"label-left-behind\" and .approved==false and .labelLeftBehind==true' >/dev/null && labels_has_approved && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+reset_run
+printf 'merge-approved\n' > "$STUB_LABELS_FILE"
+export STUB_SIGNAL_ON_LABELS=TERM
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+export STUB_SIGNAL_ON_LABELS=
+ok "a TERM signal before the add exits 143, leaves a label that was already there and releases the lock" "[ $rc = 143 ] && labels_has_approved && [ -z \"\$(grep -F -- '--remove-label' '$STUB_LOG')\" ] && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
 
 echo "--- unreadable forge answers never approve"
 reset_run

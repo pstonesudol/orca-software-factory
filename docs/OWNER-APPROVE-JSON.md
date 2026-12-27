@@ -113,6 +113,7 @@ Example refusal answer:
 
 The command never removes a label that was already present when it read the labels; `already-approved` adds and removes nothing.
 The claim lock is released on exit by a trap.
+A `TERM`, `INT` or `HUP` signal also removes the label if this run may have added it, and still releases the claim lock; if removal fails, the command answers `label-left-behind`.
 
 ## Exit codes and codes
 

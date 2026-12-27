@@ -8,6 +8,7 @@
 # shellcheck disable=SC2034 # read by bin/lib.sh when sourced
 FACTORY_DEFER_PROJECT=1
 export FACTORY_DEFER_PROJECT
+exec 3>&1 4>&2
 
 KEY=""
 PR_ARG=""
@@ -118,8 +119,8 @@ emit_answer() { # EXIT CODE MESSAGE APPROVED CHANGED LABEL_LEFT_BEHIND
      head:(if $head == "" then null else $head end),
      diffSha:(if $diff == "" then null else $diff end),
      labelLeftBehind:$left}
-  '
-  printf '%s\n' "$msg" >&2
+  ' >&3
+  printf '%s\n' "$msg" >&4
   exit "$ec"
 }
 
@@ -156,6 +157,10 @@ LABEL=""
 LABEL_MAYBE_ADDED=0
 
 cleanup() {
+  if [ "${LABEL_MAYBE_ADDED:-0}" = 1 ] && [ -n "${LABEL:-}" ] && [ -n "${REPO_GH:-}" ]; then
+    LABEL_MAYBE_ADDED=0
+    gh_try cr_label_remove "$REPO_GH" "$PR" "$LABEL" >/dev/null 2>&1 || true
+  fi
   if [ "${LOCK_HELD:-0}" = 1 ]; then
     FACTORY_SF="$SF" FACTORY_POLICY="$POL" FACTORY_PROJECT="$FACTORY_PROJECT" FACTORY_DEFER_PROJECT=0 \
       "$SF/bin/claimctl.sh" unlock "$KEY" "$LOCK_OWNER" >/dev/null 2>&1 || true
@@ -164,6 +169,20 @@ cleanup() {
   rm -f "$GH_TRY_FILE" "${TMP:-}/ghtry-$$.err" 2>/dev/null || true
 }
 trap cleanup EXIT
+signal_exit() { # CODE
+  local code=$1
+  trap '' TERM INT HUP
+  if [ "${LABEL_MAYBE_ADDED:-0}" = 1 ] && [ -n "${LABEL:-}" ] && [ -n "${REPO_GH:-}" ]; then
+    LABEL_MAYBE_ADDED=0
+    if ! gh_try cr_label_remove "$REPO_GH" "$PR" "$LABEL" >/dev/null 2>&1; then
+      emit_answer 7 label-left-behind "The label $LABEL was left on $REPO_GH pull request $PR and must be removed by hand." false false true
+    fi
+  fi
+  exit "$code"
+}
+trap 'signal_exit 143' TERM
+trap 'signal_exit 130' INT
+trap 'signal_exit 129' HUP
 
 policy_readable() {
   [ -f "$POL" ] && [ -r "$POL" ] || return 1
