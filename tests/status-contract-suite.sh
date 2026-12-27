@@ -89,6 +89,12 @@ ok "doc includes blockerIssue in blockedBy.issue" "grep -Fq 'from \`overlapIssue
 ok "doc bounds the bot review wait by the bot reply deadline" "grep -Fq 'still inside the bot reply timeout' '$DOC' && grep -Fq 'bot_reply_timeout' '$DOC'"
 ok "doc lets merge-queue and merging reach stuck after their deadline" "grep -Fq 'not past its time limit' '$DOC' && grep -Fq 'these stages are not exempt from timing out' '$DOC'"
 ok "doc states rule 10's CI and fresh-push exemptions are not proposals" "grep -Fq 'are not proposals' '$DOC'"
+ok "doc adds rule 7b for a recorded wait hold" "grep -Fq '| 7b |' '$DOC' && grep -Fq 'on hold, waiting for a recorded pull request or ticket' '$DOC'"
+ok "doc adds rule 9b for an approved review waiting for tests or merge" "grep -Fq '| 9b |' '$DOC' && grep -Fq 'review approved, waiting for the tests or the merge queue' '$DOC'"
+ok "doc explains the letter suffix keeps the first numbering valid" "grep -Fq 'A letter suffix marks a rule added after the first numbering' '$DOC' && grep -Fq 'the existing numbers 1 to 12 and every reference to them stay valid' '$DOC'"
+ok "doc documents waitingForPr and waitingForIssue in claims[].blockedBy" "grep -Fq '\`waitingForPr\`' '$DOC' && grep -Fq '\`waitingForIssue\`' '$DOC' && grep -Fq 'from \`overlapPr\` or, when that is null, \`waitingForPr\`' '$DOC' && grep -Fq 'or from \`waitingForIssue\` when both are null' '$DOC'"
+ok "doc extends the needs-you-decision row to all five reason fields" "grep -Fq '\`overlapPr\`, \`overlapIssue\` and \`blockerIssue\` all null, and \`waitingForPr\` and \`waitingForIssue\` also null' '$DOC'"
+ok "doc maps a really running review to its reviewer" "grep -Fq 'A review that is really running still shows the reviewer' '$DOC' && grep -Fq '\`worker.role\` \`code-reviewer\`' '$DOC'"
 ok "doc names snapshot/manifest.json as the origin of factory.version" "grep -Fq 'read from \`version\` in \`snapshot/manifest.json\`' '$DOC'"
 ok "doc states place is the order as things stand now" "grep -Fq 'the order as things stand now' '$DOC'"
 ok "doc tells consumers to use status not place to tell what is merging" "grep -Fq 'use \`status\`, not \`place\`, to tell what is merging' '$DOC'"
@@ -161,8 +167,8 @@ for f in "${files[@]}"; do
   base="${f##*/}"
   ok "$base: valid JSON object" "jq -e 'type == \"object\"' '$f' >/dev/null"
   ok "$base: schemaVersion is 1" "jq -e '.schemaVersion == 1' '$f' >/dev/null"
-  ok "$base: features contains ticket-detail, merge-line and ticket-detail-remote" \
-    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"ticket-detail\") != null) and (index(\"merge-line\") != null) and (index(\"ticket-detail-remote\") != null))' '$f' >/dev/null"
+  ok "$base: features contains ticket-detail, merge-line, ticket-detail-remote and owner-approve" \
+    "jq -e '(.features | type == \"array\" and all(.[]; type == \"string\") and (index(\"ticket-detail\") != null) and (index(\"merge-line\") != null) and (index(\"ticket-detail-remote\") != null) and (index(\"owner-approve\") != null))' '$f' >/dev/null"
   ok "$base: all top-level blocks present and no extra top-level keys" \
     "jq -e 'keys == [\"claims\",\"factory\",\"features\",\"generatedAt\",\"limits\",\"mergeLine\",\"ownerQueue\",\"recent\",\"repositories\",\"schemaVersion\",\"sources\",\"sweeps\"]' '$f' >/dev/null"
   ok "$base: features is an array of strings containing merge-line" \
@@ -338,9 +344,9 @@ for f in "${files[@]}"; do
         elif \$s == \"requeued\" then \$r == \"requeued, ticket open without needs-human label\"
         elif \$s == \"needs-you-approve-merge\" then \$r == \"stage is awaiting-approval\"
         elif \$s == \"needs-you-decision\" then \$r == \"on hold, no overlap or blocker recorded\"
-        elif \$s == \"waiting-other-work\" then \$r == \"on hold, overlap or blocker recorded\"
+        elif \$s == \"waiting-other-work\" then (\$r == \"on hold, overlap or blocker recorded\" or \$r == \"on hold, waiting for a recorded pull request or ticket\")
         elif \$s == \"waiting-reviews\" then (\$r == \"review wait still running\" or \$r == \"bot review requested, no reply yet\")
-        elif \$s == \"merging\" then (\$r == \"stage is merge-queue\" or \$r == \"stage is merging\")
+        elif \$s == \"merging\" then (\$r == \"stage is merge-queue\" or \$r == \"stage is merging\" or \$r == \"review approved, waiting for the tests or the merge queue\")
         elif \$s == \"stuck\" then (\$r == \"worker stage with no live worker\" or \$r == \"past the time limit\")
         elif \$s == \"at-risk\" then (\$r == \"past 70 percent of the stage time limit\" or \$r == \"past 70 percent of the CI wait limit\")
         elif \$s == \"working\" then (\$r == \"worker live\" or \$r == \"active claim, no earlier rule matched\" or \$r == \"handing over to the next worker\")
@@ -381,6 +387,10 @@ ok "on-hold.json has a waiting-other-work claim blocked by a file overlap" \
   "jq -e 'any(.claims[]; .status == \"waiting-other-work\" and .blockedBy.pr != null)' '$EX/on-hold.json' >/dev/null"
 ok "on-hold.json has a waiting-other-work claim blocked by a ticket dependency" \
   "jq -e 'any(.claims[]; .status == \"waiting-other-work\" and .blockedBy.pr == null and .blockedBy.issue != null)' '$EX/on-hold.json' >/dev/null"
+ok "on-hold.json has a recorded wait claim with the new reason and blockedBy.pr set" \
+  "jq -e 'any(.claims[]; .status == \"waiting-other-work\" and .statusReason == \"on hold, waiting for a recorded pull request or ticket\" and .blockedBy.pr != null and .needsOwner == false)' '$EX/on-hold.json' >/dev/null"
+ok "working.json has an approved review waiting for tests or merge" \
+  "jq -e 'any(.claims[]; .stage == \"review\" and .review.approved == true and .worker.live == false and .status == \"merging\" and .statusReason == \"review approved, waiting for the tests or the merge queue\")' '$EX/working.json' >/dev/null"
 ok "awaiting-approval.json has a needs-you-approve-merge claim" \
   "jq -e 'any(.claims[]; .status == \"needs-you-approve-merge\")' '$EX/awaiting-approval.json' >/dev/null"
 ok "awaiting-approval.json has a needs-you-approve-merge claim on an auto repository" \
