@@ -456,7 +456,11 @@ switch_case() { # LABEL EXPECTED POLICY_FILTER
     ok "owner-approve.sh refuses and never approves for $label" "[ $rc != 0 ] && [ '$owner_code' != approved ]"
   fi
   if [ "$owner_code" != policy-unreadable ]; then
-    ok "status.sh actions.approve agrees with owner-approve.sh switch-off answer for $label" "[ ( '$status_approve' = true && '$owner_code' != switch-off ) || ( '$status_approve' = false && '$owner_code' = switch-off ) ]"
+    if [ "$status_approve" = true ]; then
+      ok "status.sh actions.approve true agrees with owner-approve.sh proceeding past the switch for $label" "[ '$owner_code' != switch-off ]"
+    else
+      ok "status.sh actions.approve false agrees with owner-approve.sh switch-off answer for $label" "[ '$owner_code' = switch-off ]"
+    fi
   fi
 }
 
