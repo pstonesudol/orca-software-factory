@@ -2704,20 +2704,19 @@ failing_checks_claim() { # ATTEMPTS CLASH [PROOF_BASE]
   printf 'merge-approved\n' > "$STUB_LABELS_FILE"
   prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
 }
-PROOF_ENV=(STUB_COMPARE_OK=1 STUB_GREEN_HEAD=greenhead STUB_NEW_HEAD=def456 STUB_OLD_DIFF='diff --git a b' STUB_NEW_DIFF='diff --git a b' STUB_HEAD_SHA=def456)
 
 failing_checks_claim 3 0 1
-rc=$(env "${PROOF_ENV[@]}" STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' STUB_UNRESOLVED_THREADS=0 run)
+rc=$(STUB_COMPARE_OK=1 STUB_GREEN_HEAD=greenhead STUB_NEW_HEAD=def456 STUB_OLD_DIFF='diff --git a b' STUB_NEW_DIFF='diff --git a b' STUB_HEAD_SHA=def456 STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' STUB_UNRESOLVED_THREADS=0 run)
 ok "F15 proven failing checks with attempts 3 start a fix worker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && ! grep -q 'linear comment add ENG-1' '$STUB_LOG'"
 ok "F15 proven failing checks raise clashRounds only and record the clash round kind" "jq -e '.attempts==3 and .clashRounds==1 and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-1\"' '$F' >/dev/null && grep -q 'round 1 of 10, clash round, limit limits.maxClashRounds' '$SFT/logs/factory.jsonl'"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
 failing_checks_claim 3 0 0
-rc=$(env "${PROOF_ENV[@]}" STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' STUB_UNRESOLVED_THREADS=0 run)
+rc=$(STUB_COMPARE_OK=1 STUB_GREEN_HEAD=greenhead STUB_NEW_HEAD=def456 STUB_OLD_DIFF='diff --git a b' STUB_NEW_DIFF='diff --git a b' STUB_HEAD_SHA=def456 STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' STUB_UNRESOLVED_THREADS=0 run)
 ok "F15 unproven failing checks with attempts 3 ask the owner under limits.maxRemediationAttempts and start no worker" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG' && jq -e '.ownerAskedAt != null and .attempts==3 and (.clashRounds // 0)==0' '$F' >/dev/null"
 
 failing_checks_claim 2 0 1
-rc=$(env "${PROOF_ENV[@]}" STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' STUB_UNRESOLVED_THREADS=1 run)
+rc=$(STUB_COMPARE_OK=1 STUB_GREEN_HEAD=greenhead STUB_NEW_HEAD=def456 STUB_OLD_DIFF='diff --git a b' STUB_NEW_DIFF='diff --git a b' STUB_HEAD_SHA=def456 STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' STUB_UNRESOLVED_THREADS=1 run)
 ok "F15 proven failing checks plus an open review thread are a real-problem round" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==3 and (.clashRounds // 0)==0 and .lastFixRoundKind==\"real\"' '$F' >/dev/null && grep -q 'unresolved review thread' '$SFT/tmp/ENG-1-fix.md'"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
