@@ -1661,8 +1661,24 @@ def strip_paths($home):
 def iso_of: if . == null then null else (try todateiso8601 catch null) end;
 def ms_iso: if (type == "number") and . >= 0 then (try ((. / 1000) | floor | todateiso8601) catch null) else null end;
 def pos_int_or_null: if (type == "number") and . == floor and . >= 1 then . else null end;
+def q_regex_escape: gsub("(?<c>[\\\\.^$|?*+(){}\\[\\]])"; "\\" + .c);
+def q_path_giveback:
+  def closes_unopened($open; $close):
+    endswith($close) and ((split($close) | length) > (split($open) | length));
+  def walk_back($acc):
+    ((capture("(?<t>[.,;:!?]+)$") | .t) // null) as $t
+    | if $t != null then .[:-($t | length)] | walk_back($t + $acc)
+      elif closes_unopened("("; ")") or closes_unopened("["; "]") or closes_unopened("{"; "}")
+      then .[-1:] as $c | .[:-1] | walk_back($c + $acc)
+      else $acc end;
+  walk_back("");
 def strip_question_paths($home):
-  gsub("(?:(?<=file://)|(?<![A-Za-z0-9_./]))/(?:Users|home|var|private|tmp|opt|etc|root|Volumes|Applications|usr|mnt|srv|Library|workspace)/(?:(?:[A-Za-z0-9_~@%+-]+(?:\\.[A-Za-z0-9_~@%+-]+)*|[A-Z0-9][A-Za-z0-9_~@%+-]*(?:\\.[A-Za-z0-9_~@%+-]+)*(?:[ ][A-Z0-9][A-Za-z0-9_~@%+-]*(?:\\.[A-Za-z0-9_~@%+-]+)*){1,2})/)*(?:[A-Za-z0-9_~@%+-]+(?:\\.[A-Za-z0-9_~@%+-]+)*)?"; "")
+  "(?:\\\\[ ]|[^\\s\"\u0027`<>/])" as $ch
+  | "[\\p{Lu}0-9]\($ch)*(?<![.,;:!?)\\]}])" as $word
+  | "(?:\($ch)*/|\($word)(?:[ ]\($word)){1,2}/)*\($ch)*" as $rest
+  | "(?:Users|home|var|private|tmp|opt|etc|root|Volumes|Applications|usr|mnt|srv|Library|workspace)" as $roots
+  | (if ($home | test("^/[^\\s/]")) then "|" + ($home | sub("/+$"; "") | q_regex_escape) else "" end) as $home_root
+  | gsub("(?<p>(?:file://(?:localhost)?|(?<![A-Za-z0-9./])(?<![A-Za-z0-9./]_))(?:/\($roots)\($home_root))/\($rest))"; .p | q_path_giveback)
   | (if ($home | length) > 0 then split($home) | join("") else . end);
 def clean_question_text($home; $max):
   if type == "string" then
