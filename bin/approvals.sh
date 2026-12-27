@@ -94,6 +94,10 @@ for K in $("$SF/bin/claimctl.sh" active); do
        [ "$FRC" = 5 ] && echo "skip $K: finish busy (per-ticket claim lock held); retry next sweep"
      fi; continue;;
    closed) if [ $DRY = 1 ]; then echo "WOULD release $K: PR $PR closed"; unlock_claim; else
+       # Same race as the merge-approved branch below (bin/remediate.sh starting a fix worker without
+       # moving this claim off awaiting-approval first, or a manual bin/run.sh retry): probe before the
+       # release call drops a live or unreadable mark blind.
+       start_mark_guard "$K" approvals || { unlock_claim; continue; }
        REASON="PR $PR was closed without merging while waiting for approval"
        retry orca linear label add "$K" --label needs-human >/dev/null 2>&1
        retry orca linear comment add "$K" --body "Factory: $REASON. The claim is released. Authored by AI" >/dev/null 2>&1
@@ -122,6 +126,12 @@ for K in $("$SF/bin/claimctl.sh" active); do
       fi
       unlock_claim; continue
     fi
+    # bin/remediate.sh can start a fix worker for this claim without moving it off awaiting-approval first (its
+    # blocker scan runs for any open pull request regardless of claim stage), and a manual or Factory Lead retry of
+    # bin/run.sh can land on it too; the set-stage call below drops a startInProgress mark unconditionally, the same
+    # release-without-a-probe gap bin/merge.sh and bin/review-stage.sh start already guard against, so probe it
+    # first and leave the claim untouched while the mark is live or unreadable instead of dropping it blind.
+    start_mark_guard "$K" approvals || { unlock_claim; continue; }
     echo "approved $K PR $PR via $HOW"; log "$K" approvals "approval signal ($HOW) on PR $PR, merging"
     "$SF/bin/claimctl.sh" set-stage "$K" merge-queue
     unlock_claim

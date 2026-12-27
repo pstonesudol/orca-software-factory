@@ -120,6 +120,7 @@ job_block tests > "$T/job-tests.yml"
 ok "suites job declares shard matrix [1, 2, 3, 4] matching the planner default" 'grep -Fq "shard: [1, 2, 3, 4]" "$T/job-suites.yml"'
 ok "ci.yml uses macOS only for the formula job" '[ "$(grep -v "^#" "$ci" | grep -i macos)" = "    runs-on: macos-latest" ]'
 ok "suites job runs on plain ubuntu-latest" '[ "$(grep -E "^    runs-on:" "$T/job-suites.yml")" = "    runs-on: ubuntu-latest" ]'
+ok "suites job keeps the 30 minute job limit" '[ "$(grep -c -E "^    timeout-minutes:" "$T/job-suites.yml")" = 1 ] && grep -Fxq "    timeout-minutes: 30" "$T/job-suites.yml"'
 ok "formula job runs on plain macos-latest" '[ "$(grep -E "^    runs-on:" "$T/job-formula.yml")" = "    runs-on: macos-latest" ]'
 ok "tests job runs on plain ubuntu-latest" '[ "$(grep -E "^    runs-on:" "$T/job-tests.yml")" = "    runs-on: ubuntu-latest" ]'
 ok "CI runs on pull requests and on push to main and factory/batch/** only" 'grep -Eq "^  pull_request:$" "$ci" && [ "$(grep -A1 -E "^  push:$" "$ci" | tail -n 1)" = "    branches: [main, '"'"'factory/batch/**'"'"']" ]'

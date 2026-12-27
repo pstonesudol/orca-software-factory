@@ -1904,7 +1904,7 @@ set_pr_list DEV-703 '[{"number":703,"state":"merged"}]'
 run_cleanup_659
 ok "Done plus merged at dev releases its claim without bin/finish.sh" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^released claim DEV-703 (ticket Done)$' && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/DEV-703/state.json' >/dev/null && ! grep -qE '^orca linear (label|comment|status set) ' '$STUB_LOG' && ! jq -s -e 'any(.[]; .stage==\"finish\")' '$SF/logs/factory.jsonl' >/dev/null"
 
-for pair in claimed:730 triage:731 architect:732 spec:733 dev:734 qa:735 fix:736 review:737; do
+for pair in claimed:730 triage:731 architect:732 spec:733 dev:734 qa:735 review:737; do
   st=${pair%%:*}; n=${pair##*:}; key="DEV-$n"
   reset_fixtures
   set_claim "$key" "$st"
@@ -1934,7 +1934,7 @@ claim_before DEV-704
 run_cleanup_659
 ok "Done ticket whose change request read fails is kept fail-closed" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^kept claim DEV-704: cannot read change request #704 state$' && claim_same DEV-704"
 
-for pair in ci-wait:750 pr-maintenance:751 merge-queue:752 merging:753; do
+for pair in ci-wait:750 pr-maintenance:751 merge-queue:752 merging:753 fix:759; do
   st=${pair%%:*}; n=${pair##*:}; key="DEV-$n"
   reset_fixtures
   set_claim_fresh "$key" "$st"

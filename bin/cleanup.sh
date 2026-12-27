@@ -15,7 +15,7 @@
 # --pending, and a confirmed gone worker (dispatch_not_found) does not keep the claim.
 # It also closes the claim of a finished Linear ticket (Done or Canceled). A Done ticket with a merged change
 # request is left alone only when another sweep really finishes it: stage awaiting-approval (bin/approvals.sh), the
-# merge stages ci-wait, pr-maintenance, merge-queue and merging (bin/recover.sh), or stage review with
+# merge stages ci-wait, pr-maintenance, merge-queue, merging and fix (bin/recover.sh), or stage review with
 # reviewApproved true for the current change request head (bin/recover.sh). The merge stages and approved review are
 # left to bin/recover.sh only while it reaches its merged exception: not on hold, no reviewWaitUntil (even a past
 # one), and progress within limits.stageTimeoutMinutes by progress_since; otherwise cleanup releases the claim
@@ -740,8 +740,10 @@ assess_finished_claim_locked() { # KEY
             fi
           fi
         fi;;
-      ci-wait|pr-maintenance|merge-queue|merging)
-        # bin/recover.sh finishes these stages when the newest change request on the branch is merged.
+      ci-wait|pr-maintenance|merge-queue|merging|fix)
+        # bin/recover.sh finishes these stages, fix included, when the newest change request on the branch is
+        # merged: at fix an open pull request is handed to bin/remediate.sh instead, but a merged one is still
+        # finished here, the same as the other merge-queue stages.
         CRS=$(cr_list "$REPO_GH" number,state --head "factory/$K" --state all 2>/dev/null); CRC=$?
         if [ $CRC -ne 0 ] || ! printf '%s\n' "$CRS" | jq -e 'type == "array"' >/dev/null 2>&1; then
           FC_DECISION=keep; FC_REASON="cannot read change requests for factory/$K"
