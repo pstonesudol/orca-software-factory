@@ -18,6 +18,9 @@
 . "$(dirname "$0")/diff-checks.sh" || exit 2
 . "$(dirname "$0")/approval-diff.sh" || exit 2
 DRY=0; [ "$1" = "--dry" ] && DRY=1
+# Remove the temporary files approval-diff.sh writes for every exit path. recover.sh registers no other EXIT trap.
+cleanup_tmp() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; }
+trap cleanup_tmp EXIT
 LIMIT=$(policy '.limits.stageTimeoutMinutes // 45')
 # shellcheck disable=SC2034 # read by ci_wait_info in lib.sh
 CI_WAIT_MAX=$(policy '.limits.ciWaitMaxMinutes // 60')
@@ -175,7 +178,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
   # claim whose earlier stages used up the attempts is never released mid-merge.
   if [ "$NEED_LIST" = 1 ]; then
     MPRC=0
-    MPRAW=$(cr_list "$REPO_GH" number,state,title,headSha --head "factory/$K" --state all) || MPRC=$?
+    MPRAW=$(cr_list "$REPO_GH" number,state,title,headSha,mergeable --head "factory/$K" --state all) || MPRC=$?
     if [ "$MPRC" -ne 0 ]; then
       echo "skip $K: cannot read pull requests for factory/$K"
       log "$K" recover "cannot read pull requests for factory/$K"
@@ -278,16 +281,43 @@ for K in $("$SF/bin/claimctl.sh" active); do
     if [ "$DRY" = 1 ]; then unlock_claim; continue; fi
     A=$(jq -r '.attempts // 0' "$F")
   fi
+  # An open pull request that conflicts with the base branch is repaired by bin/remediate.sh, which applies the
+  # clash round limit and asks the owner. recover.sh must not spend a round, rerun merge.sh or release the claim
+  # for it, even when its counters are used up. An unknown or unreadable mergeable state keeps the path below.
+  if [ "$MERGED_EXCEPTION" = 0 ] && [ -n "$MPR" ] && [ -n "$MPRJ" ] \
+    && [ "$(printf '%s\n' "$MPRJ" | jq -r '.state // empty' 2>/dev/null)" = open ] \
+    && [ "$(printf '%s\n' "$MPRJ" | jq -r '.mergeable // empty' 2>/dev/null)" = conflict ]; then
+    case "$STAGE" in
+      ci-wait|pr-maintenance|merge-queue|merging)
+        echo "skip $K: PR $MPR conflicts with the base branch, remediate.sh handles the conflict"
+        [ "$DRY" = 1 ] || log "$K" recover "PR $MPR conflicts with the base branch, remediate.sh handles the conflict"
+        unlock_claim; continue;;
+    esac
+  fi
   # Only the merge stage rerun for an open pull request can be a base branch clash round, and only when
   # base_clash_proof proves the failed check came from a base-only update. Everything else is a real round.
   ROUND_KIND=real
+  PROOF_HEAD=""
   if [ "$MERGED_EXCEPTION" = 0 ]; then
     case "$MSTAGE" in
       ci-wait|pr-maintenance|merge-queue|merging)
         if [ -n "$MPR" ] && [ -n "$MPRJ" ] && [ "$(printf '%s\n' "$MPRJ" | jq -r '.state // empty' 2>/dev/null)" = open ] && base_clash_proof "$K" "$MPR"; then
           ROUND_KIND=clash
+          PROOF_HEAD=${BASE_CLASH_HEAD:-}
         fi;;
     esac
+  fi
+  # A proven red check head is counted as a clash round at most once: the same head still red on a later sweep
+  # needs a fix round, so recover.sh neither counts again nor reruns merge.sh for it.
+  if [ "$ROUND_KIND" = clash ]; then
+    CUR_HEAD=${PROOF_HEAD:-}
+    if [ -z "$CUR_HEAD" ]; then CUR_HEAD=$(printf '%s\n' "$MPRJ" | jq -r '.headSha // empty' 2>/dev/null) || CUR_HEAD=""; fi
+    COUNTED_HEAD=$(jq -r '.clashCountedHead // empty' "$F" 2>/dev/null) || COUNTED_HEAD=""
+    if [ -n "$CUR_HEAD" ] && [ "$COUNTED_HEAD" = "$CUR_HEAD" ]; then
+      echo "skip $K: PR $MPR head ${CUR_HEAD:0:7} is still red after a base branch clash round, this head needs a fix round with bin/run.sh $K fix"
+      [ "$DRY" = 1 ] || log "$K" recover "PR $MPR head ${CUR_HEAD:0:7} is still red after a base branch clash round, this head needs a fix round with bin/run.sh $K fix"
+      unlock_claim; continue
+    fi
   fi
   if [ "$MERGED_EXCEPTION" = 0 ] && ! round_budget_ok "$F" "$ROUND_KIND"; then
     if [ "$ROUND_KIND" = clash ]; then
@@ -337,7 +367,9 @@ for K in $("$SF/bin/claimctl.sh" active); do
      elif [ "$PS" = "open" ]; then
        if [ $DRY = 1 ]; then echo "WOULD rerun merge queue for $K PR $PR"; else
          ROUND_FIELD=$(round_counter_field "$ROUND_KIND")
-         jq --arg f "$ROUND_FIELD" '.[$f]=((.[$f]//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+         jq --arg f "$ROUND_FIELD" --arg kind "$ROUND_KIND" --arg h "${PROOF_HEAD:-}" '
+           .[$f]=((.[$f]//0)+1)
+           | (if $kind=="clash" and $h != "" then .clashCountedHead=$h else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
          unlock_claim
          nohup "$SF/bin/merge.sh" "$K" "$PR" "$PT (#$PR)" > "$SF/logs/merge-$K.log" 2>&1 &
          log "$K" recover "merge queue restarted for PR $PR (log logs/merge-$K.log)"; echo "restarted merge for $K PR $PR"; fi

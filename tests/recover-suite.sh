@@ -18,7 +18,7 @@ case "$*" in
   "auth status") echo "Logged in"; exit 0;;
   "pr list "*)
     [ "${STUB_PR_LIST_EMPTY:-0}" = 1 ] && { printf '[]\n'; exit 0; }
-    printf '[{"number":5,"state":"%s","title":"fix: recover","headSha":"%s"}]\n' "${STUB_PR_STATE:-open}" "${STUB_PR_HEAD:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"; exit 0;;
+    printf '[{"number":5,"state":"%s","title":"fix: recover","headSha":"%s","mergeable":"%s"}]\n' "${STUB_PR_STATE:-open}" "${STUB_PR_HEAD:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}" "${STUB_PR_MERGEABLE:-clean}"; exit 0;;
   *"statusCheckRollup"*)
     printf '%s\n' "${STUB_CHECKS_JSON:-[]}"; exit 0;;
   api\ repos/*activity*)
@@ -35,7 +35,12 @@ case "$*" in
       *) printf 'diff --git a b\n';;
     esac; exit 0;;
   "api repos/"*"/compare/"*"--jq .merge_base_commit.sha"*)
-    echo "${STUB_MERGE_BASE:-mb}"; exit 0;;
+    [ "${STUB_MERGE_BASE_FAIL:-0}" = 1 ] && { echo "stub merge base failure" >&2; exit 1; }
+    case "$*" in
+      *"compare/main...${STUB_GREEN_HEAD:-greenhead}"*) printf '%s\n' "${STUB_GREEN_MB-greenmb}";;
+      *"compare/main...${STUB_NEW_HEAD:-newhead}"*) printf '%s\n' "${STUB_NEW_MB-newmb}";;
+      *) printf '%s\n' "${STUB_MERGE_BASE:-mb}";;
+    esac; exit 0;;
   "pr view "*)
     printf '{"state":"%s","headSha":"%s"}\n' "${STUB_PR_STATE:-open}" "${STUB_PR_HEAD:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"; exit 0;;
 esac
@@ -697,6 +702,49 @@ run_recover_env
 ok "at the clash limit recover releases the claim with needs-human and names limits.maxClashRounds" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-741' && jq -e '.stage==\"released\" and ((.factoryReleaseReason // \"\") | contains(\"limits.maxClashRounds\"))' '$F' >/dev/null"
 ok "the clash limit release posts one needs-human label and comment naming limits.maxClashRounds" "[ \$(grep -c 'orca linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'orca linear comment add ENG-1.*limits.maxClashRounds' '$STUB_LOG'"
 ok "the clash limit release starts no merge and adds no attempt" "! grep -q 'merge-stub' '$STUB_LOG' && jq -e '.attempts==0 and .clashRounds==10' '$F' >/dev/null"
+
+# F1: a conflicting pull request is left to remediate.sh, which applies the clash limit and asks the owner.
+merge_claim 3 0
+run_recover_env STUB_PR_MERGEABLE=conflict
+ok "a conflicting pull request at three used attempts is left to remediate.sh with no counter change and no release" "[ $rc = 0 ] && grep -q 'remediate.sh handles the conflict' '$T/log/recover-741' && grep -q 'PR 5 conflicts with the base branch, remediate.sh handles the conflict' '$SFT/logs/factory.jsonl' && ! grep -q 'merge-stub' '$STUB_LOG' && ! grep -q 'orca linear label add\|orca linear comment add' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==0 and .stage==\"merging\"' '$F' >/dev/null"
+merge_claim 0 0
+run_recover_env STUB_PR_MERGEABLE=conflict
+ok "a conflicting pull request below the attempt limit is left to remediate.sh with no counter change" "[ $rc = 0 ] && grep -q 'remediate.sh handles the conflict' '$T/log/recover-741' && ! grep -q 'merge-stub' '$STUB_LOG' && jq -e '.attempts==0 and .clashRounds==0 and .stage==\"merging\"' '$F' >/dev/null"
+merge_claim 0 10
+run_recover_env STUB_PR_MERGEABLE=conflict
+ok "a conflicting pull request at the clash limit is not released by recover" "[ $rc = 0 ] && grep -q 'remediate.sh handles the conflict' '$T/log/recover-741' && ! grep -q 'released' '$T/log/recover-741' && jq -e '.stage==\"merging\" and .clashRounds==10' '$F' >/dev/null"
+merge_claim 3 0
+cp "$F" "$T/conflict-before-dry"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env "${RECOVER_ENV[@]}" STUB_PR_MERGEABLE=conflict "$SFT/bin/recover.sh" --dry > "$T/log/recover-741" 2>&1; rc=$?
+ok "a dry run on a conflicting pull request prints the remediate skip and changes nothing" "[ $rc = 0 ] && grep -q 'remediate.sh handles the conflict' '$T/log/recover-741' && cmp -s '$T/conflict-before-dry' '$F' && ! grep -q 'merge-stub' '$STUB_LOG' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+merge_claim 0 0
+run_recover_env STUB_PR_MERGEABLE=unknown
+ok "an unknown mergeable state keeps the proven clash path" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && jq -e '.attempts==0 and .clashRounds==1' '$F' >/dev/null"
+
+# F3: a proven red check head counts one clash round at most once; a new head may count again.
+merge_claim 0 0
+run_recover_env
+ok "the first proven red check sweep counts the head once and starts merge" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && jq -e '.clashRounds==1 and .clashCountedHead==\"newhead\"' '$F' >/dev/null"
+run_recover_env
+ok "a later sweep on the same still-red head does not count again or restart merge" "[ $rc = 0 ] && ! grep -q 'merge-stub' '$STUB_LOG' && jq -e '.clashRounds==1 and .attempts==0' '$F' >/dev/null"
+ok "the same-head sweep prints and logs that this head needs a fix round with bin/run.sh ENG-1 fix" "grep -q 'needs a fix round with bin/run.sh ENG-1 fix' '$T/log/recover-741' && grep -q 'needs a fix round with bin/run.sh ENG-1 fix' '$SFT/logs/factory.jsonl'"
+run_recover_env STUB_PR_HEAD=thirdhead STUB_NEW_HEAD=thirdhead
+ok "a new head may count a clash round again" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && jq -e '.clashRounds==2 and .clashCountedHead==\"thirdhead\"' '$F' >/dev/null"
+
+# F4: the merge base with the base branch must differ between the green head and the current head.
+merge_claim 0 0
+run_recover_env STUB_GREEN_MB=mb STUB_NEW_MB=mb
+ok "an unmoved base with a failed check counts as a real attempt" "[ $rc = 0 ] && jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null"
+merge_claim 0 0
+run_recover_env STUB_NEW_MB=
+ok "an empty merge base counts as a real attempt" "[ $rc = 0 ] && jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null"
+merge_claim 0 0
+run_recover_env STUB_MERGE_BASE_FAIL=1
+ok "an unreadable merge base counts as a real attempt" "[ $rc = 0 ] && jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null"
+
+# F6: approval-diff.sh temporary files are removed on every recover.sh exit.
+ok "no approval-diff temporary files are left in the factory tmp folder" "[ -z \"\$(find '$SFT/tmp' -maxdepth 1 \\( -name 'ghtry-*' -o -name 'cmp-*' \\) 2>/dev/null)\" ]"
 
 cp "$T/merge.real" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
 
