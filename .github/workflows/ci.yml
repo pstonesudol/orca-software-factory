@@ -19,13 +19,14 @@ jobs:
   suites:
     name: suites ${{ matrix.shard }}
     runs-on: ubuntu-latest
-    # The shard plan (tests/suite-weights.tsv) balances to roughly 1000 seconds a shard, and the hosted runners
-    # vary by about 20 percent run to run, so 20 minutes was cutting off an otherwise-passing slow shard.
+    # The shard plan (tests/suite-weights.tsv) balances to roughly 800 to 900 seconds a group with the refreshed
+    # file, and the hosted runners vary by about 20 percent run to run, so 20 minutes was cutting off an
+    # otherwise-passing slow group.
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -39,7 +40,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           set -eo pipefail
-          plan="$(bash scripts/shard-suites.sh --shards 4 "$SHARD")"
+          plan="$(bash scripts/shard-suites.sh --shards 5 "$SHARD")"
           if [ -z "$plan" ]; then
             echo "no test suites planned for shard $SHARD" >&2
             exit 1
@@ -107,7 +108,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify suite shard coverage
-        run: bash scripts/shard-suites.sh --shards 4 --verify
+        run: bash scripts/shard-suites.sh --shards 5 --verify
       - name: Check upstream job results
         env:
           RESULTS: ${{ join(needs.*.result, ',') }}

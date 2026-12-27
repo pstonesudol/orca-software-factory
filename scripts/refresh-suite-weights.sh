@@ -15,7 +15,7 @@ export LC_ALL=C
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEFAULT_WEIGHT=60
-SHARDS=4
+SHARDS=5
 DIR="$ROOT/tests"
 OUT=""
 LOGS=""
@@ -401,7 +401,7 @@ NEW="$WORK/suite-weights.tsv"
   printf '# Run URL: %s\n' "$RUN_URL"
   printf '# Run completed (UTC): %s\n' "$COMPLETED_DATE"
   printf '# Format: <suite-name><TAB><seconds>. A suite with no row gets the default weight of %s.\n' "$DEFAULT_WEIGHT"
-  printf '# Regenerate: scripts/refresh-suite-weights.sh --run %s\n' "$RUN_ID"
+  printf '# Regenerate: scripts/refresh-suite-weights.sh --run %s --shards %s\n' "$RUN_ID" "$SHARDS"
   cat "$WORK/rows.sorted" || true
 } > "$NEW"
 

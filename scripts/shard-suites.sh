@@ -12,7 +12,7 @@ export LC_ALL=C
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEFAULT_WEIGHT=60
-SHARDS=4
+SHARDS=5
 DIR="$ROOT/tests"
 WEIGHTS=""
 MODE=index
@@ -25,7 +25,7 @@ Usage: shard-suites.sh [--shards N] [--dir DIR] [--weights FILE] INDEX
        shard-suites.sh [--shards N] [--dir DIR] [--weights FILE] --plan
        shard-suites.sh [--shards N] [--dir DIR] [--weights FILE] --verify
 
-Defaults: --shards 4, --dir <repo root>/tests, --weights <dir>/suite-weights.tsv.
+Defaults: --shards 5, --dir <repo root>/tests, --weights <dir>/suite-weights.tsv.
 A suite with no row in the weights file gets a default weight of 60 seconds.
 EOF
 }
