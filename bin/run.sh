@@ -78,18 +78,7 @@ if { [ "$S" = fix ] || [ "$S" = review ]; } && jq -e '.reviewRounds.stop == true
 fi
 W=$(worktree_of "$K"); [ -n "$W" ] || { echo "no worktree for $K" >&2; exit 1; }
 F=$("$SF/bin/stage.sh" "$K" "$S" "$X") || exit 1
-# A new review worker is a fresh review of the current head even when that head was already
-# reviewed (for example after a fix round that changed no code), so clear the posted-review
-# marker the bot start route also clears. Restore it if the worker fails to start.
 RP_CLEARED=0
-if [ "$S" = review ]; then
-  CS="$(claim_dir "$K")/state.json"
-  if [ -f "$CS" ] && [ -n "$(jq -r '.reviewPostedHead // empty' "$CS" 2>/dev/null)" ]; then
-    PRIOR_RP=$(jq -c '{reviewPostedHead, reviewPostedAt} | with_entries(select(.value != null))' "$CS")
-    jq 'del(.reviewPostedHead, .reviewPostedAt)' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS" && RP_CLEARED=1
-    log "$K" review "new review worker started: cleared reviewPostedHead so the head is reviewed again"
-  fi
-fi
 case $S in
   qa|fix)
     st=$("$SF/bin/docker-ok.sh" 2>/dev/null) || true
@@ -135,13 +124,26 @@ if ! "$SF/bin/claimctl.sh" set-json "$K" startInProgress "$(jq -nc --arg s "$S" 
   log "$K" "$S" "could not record a start mark, starting no worker"
   exit 1
 fi
+# A new review worker is a fresh review of the current head even when that head was already
+# reviewed (for example after a fix round that changed no code), so clear the posted-review
+# marker the bot start route also clears. Cleared only here, after the mark probe and the mark
+# write have both gone through: every earlier exit above (a live or unreadable mark, or a failed
+# mark write) starts no worker and must leave these two fields exactly as it found them, which
+# moving the clear past them guarantees instead of relying on each one to restore it. Restore it
+# if the worker fails to start, on every exit between here and a confirmed start.
+CS="$(claim_dir "$K")/state.json"
+if [ "$S" = review ] && [ -f "$CS" ] && [ -n "$(jq -r '.reviewPostedHead // empty' "$CS" 2>/dev/null)" ]; then
+  PRIOR_RP=$(jq -c '{reviewPostedHead, reviewPostedAt} | with_entries(select(.value != null))' "$CS")
+  jq 'del(.reviewPostedHead, .reviewPostedAt)' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS" && RP_CLEARED=1
+  log "$K" review "new review worker started: cleared reviewPostedHead so the head is reviewed again"
+fi
 STARTED=0
 for CAND in "${CANDIDATES[@]}"; do
   AGENT_ARGS=()
   while IFS= read -r ARG; do
     AGENT_ARGS[${#AGENT_ARGS[@]}]="$ARG"
   done < <(worker_agent_args "$CAND")
-  ERR=$(mktemp "$TMP/worker-start-err.XXXXXX") || exit 1
+  ERR=$(mktemp "$TMP/worker-start-err.XXXXXX") || { [ "$RP_CLEARED" = 1 ] && { jq --argjson p "$PRIOR_RP" '. + $p' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS"; }; exit 1; }
   OUT=$(orca orchestration worker-start --worktree "path:$W" "${AGENT_ARGS[@]}" --spec-file "$F" --for exit --timeout-ms 1800000 --json 2>"$ERR"); RC=$?
   STDERR=$(cat "$ERR" 2>/dev/null); rm -f "$ERR"
   D=$(start_dispatch_id "$OUT")

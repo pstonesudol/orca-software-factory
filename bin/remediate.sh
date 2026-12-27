@@ -785,11 +785,13 @@ while [ "$i" -lt "$COUNT" ]; do
   # tally counts every row regardless of CHECKS_RE, and an older failed run next to a newer passing one on
   # the same name as two separate rows, so a check that failed and then passed on a rerun, or one that is
   # not required at all, could start a fix worker with nothing to fix.
-  # "other" (conflicting or unordered runs for one name that checks_by_name cannot resolve to a single
-  # state) is read as settled-but-not-green, the same as ticket-detail.sh's own ready read, since
-  # remediate.sh is about to spend a real fix attempt on whatever it decides; "pending" and "queued" are
-  # both still running, the same as bin/merge.sh's own wait.
+  # Only "fail" is a fixable blocker: bin/forge-github.sh maps SKIPPED, NEUTRAL, ACTION_REQUIRED and STALE
+  # to "other", and bin/forge-gitlab.sh maps a manual or skipped job to it the same way, none of them
+  # something a fix worker can repair, and "other" also covers conflicting or unordered runs checks_by_name
+  # cannot resolve to one state; a fix worker started for "other" alone would have nothing to fix. "pending"
+  # and "queued" are both still running, the same as bin/merge.sh's own wait.
   CHECKS_FAILED_NAMES=""
+  CHECKS_OTHER_NAMES=""
   CHECKS_RUNNING_COUNT=0
   CHECKS_READ_FAILED=0
   if [ "$STAGE" = fix ]; then
@@ -804,9 +806,12 @@ while [ "$i" -lt "$COUNT" ]; do
       else
         CHECKS_LINES=$(printf '%s' "$CHECKS_RAW" | checks_by_name) || CHECKS_READ_FAILED=1
         if [ "$CHECKS_READ_FAILED" = 0 ]; then
-          CHECKS_FAILED_NAMES=$(printf '%s\n' "$CHECKS_LINES" | awk -F'\t' '$1=="fail" || $1=="other"{if (n++) printf ", "; printf "%s", $2} END{print ""}' 2>/dev/null) || CHECKS_READ_FAILED=1
+          CHECKS_FAILED_NAMES=$(printf '%s\n' "$CHECKS_LINES" | awk -F'\t' '$1=="fail"{if (n++) printf ", "; printf "%s", $2} END{print ""}' 2>/dev/null) || CHECKS_READ_FAILED=1
         fi
-        if [ "$CHECKS_READ_FAILED" = 0 ] && [ -z "$CHECKS_FAILED_NAMES" ] && ! checks_ok "$CHECKS_LINES"; then
+        if [ "$CHECKS_READ_FAILED" = 0 ]; then
+          CHECKS_OTHER_NAMES=$(printf '%s\n' "$CHECKS_LINES" | awk -F'\t' '$1=="other"{if (n++) printf ", "; printf "%s", $2} END{print ""}' 2>/dev/null) || CHECKS_READ_FAILED=1
+        fi
+        if [ "$CHECKS_READ_FAILED" = 0 ] && [ -z "$CHECKS_FAILED_NAMES" ] && [ -z "$CHECKS_OTHER_NAMES" ] && ! checks_ok "$CHECKS_LINES"; then
           CHECKS_RUNNING_COUNT=$(printf '%s\n' "$CHECKS_LINES" | awk -F'\t' '$1=="pending" || $1=="queued"' | wc -l | tr -d ' ')
           if [ "$CHECKS_RUNNING_COUNT" = 0 ]; then
             CHECKS_SEEN=$(printf '%s\n' "$CHECKS_LINES" | grep -c . || true)
@@ -895,6 +900,11 @@ while [ "$i" -lt "$COUNT" ]; do
   if [ "${#BLOCKERS[@]}" -eq 0 ]; then
     if [ "$STAGE" != fix ]; then
       echo "report $K PR $PR: no fixable blocker"; unlock_claim; continue
+    fi
+    if [ -n "$CHECKS_OTHER_NAMES" ]; then
+      echo "skip $K PR $PR: required checks ended without a pass or a failure ($CHECKS_OTHER_NAMES), no fixable blocker"
+      log "$K" remediate "stage fix: required checks for PR $PR ended without a pass or a failure ($CHECKS_OTHER_NAMES), no fixable blocker"
+      unlock_claim; continue
     fi
     if [ "$CHECKS_RUNNING_COUNT" -gt 0 ]; then
       echo "skip $K PR $PR: waiting on CI ($CHECKS_RUNNING_COUNT checks running), no fixable blocker"

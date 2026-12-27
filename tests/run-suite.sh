@@ -754,6 +754,65 @@ ok "a TERM-killed real run.sh process dies" "[ $DIED = 1 ]"
 ok "a TERM-killed real run.sh keeps the start mark and records no dispatch" "jq -e --arg w \"$WT309\" '.startInProgress.stage==\"dev\" and .startInProgress.worktree==\$w and (has(\"dispatchId\")|not)' '$F309' >/dev/null"
 ok "a TERM-killed real run.sh releases the per-ticket claim lock" "[ ! -d '$SFT/state/locks/claim-test-app-ENG-309' ]"
 
+echo "--- DEV-658 PR 153 (RUN-MARKER): reviewPostedHead/reviewPostedAt are not cleared on an exit that starts no worker"
+new_claim ENG-320
+F320="$SFT/state/claims/test-app/ENG-320/state.json"
+WT320="$HOME/orca/workspaces/test-app/eng-320-wt"
+"$SFT/bin/claimctl.sh" set-stage ENG-320 review
+"$SFT/bin/claimctl.sh" set-field ENG-320 reviewApproved true
+"$SFT/bin/claimctl.sh" set-field ENG-320 reviewPostedHead aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+"$SFT/bin/claimctl.sh" set-field ENG-320 reviewPostedAt 2026-01-01T00:00:00Z
+"$SFT/bin/claimctl.sh" set-json ENG-320 startInProgress "$(jq -nc --arg s review --arg w "$WT320" --arg at "2026-12-25T17:00:00Z" --arg by run-ENG-320-1 '{stage:$s,worktree:$w,at:$at,by:$by}')"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(jq -nc --arg w "repo-id::${WT320}" '{ok:true,result:{workers:[{workspace:$w,liveness:"live",dispatchId:"disp-eng320-live",terminalState:"active"}],scope:{source:"all"},nextCursor:null}}')"
+rc=0; STUB_WORKER_LIST="$STUB_WORKER_LIST" "$SFT/bin/run.sh" ENG-320 review claude/claude-sonnet-5-6 > "$T/run320.out" 2>&1 || rc=$?
+ok "RUN-MARKER: a live existing mark exits 5 and starts no worker" "[ $rc = 5 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+ok "RUN-MARKER: a live existing mark leaves reviewPostedHead and reviewPostedAt unchanged" "jq -e '.reviewPostedHead==\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" and .reviewPostedAt==\"2026-01-01T00:00:00Z\" and .reviewApproved==true' '$F320' >/dev/null"
+
+new_claim ENG-321
+F321="$SFT/state/claims/test-app/ENG-321/state.json"
+"$SFT/bin/claimctl.sh" set-stage ENG-321 review
+"$SFT/bin/claimctl.sh" set-field ENG-321 reviewApproved true
+"$SFT/bin/claimctl.sh" set-field ENG-321 reviewPostedHead aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+"$SFT/bin/claimctl.sh" set-field ENG-321 reviewPostedAt 2026-01-01T00:00:00Z
+"$SFT/bin/claimctl.sh" set-json ENG-321 startInProgress "$(jq -nc --arg s review --arg w "$HOME/orca/workspaces/test-app/eng-321-wt" --arg at "2026-12-25T17:00:00Z" --arg by run-ENG-321-1 '{stage:$s,worktree:$w,at:$at,by:$by}')"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_WORKER_LIST_RAW='not json' "$SFT/bin/run.sh" ENG-321 review claude/claude-sonnet-5-6 > "$T/run321.out" 2>&1 || rc=$?
+ok "RUN-MARKER: an unreadable worker list exits 5 and starts no worker" "[ $rc = 5 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+ok "RUN-MARKER: an unreadable worker list leaves reviewPostedHead and reviewPostedAt unchanged" "jq -e '.reviewPostedHead==\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" and .reviewPostedAt==\"2026-01-01T00:00:00Z\" and .reviewApproved==true' '$F321' >/dev/null"
+
+new_claim ENG-322
+F322="$SFT/state/claims/test-app/ENG-322/state.json"
+"$SFT/bin/claimctl.sh" set-stage ENG-322 review
+"$SFT/bin/claimctl.sh" set-field ENG-322 reviewApproved true
+"$SFT/bin/claimctl.sh" set-field ENG-322 reviewPostedHead aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+"$SFT/bin/claimctl.sh" set-field ENG-322 reviewPostedAt 2026-01-01T00:00:00Z
+cp "$SFT/bin/claimctl.sh" "$SFT/bin/claimctl.sh.real"
+cat > "$SFT/bin/claimctl.sh" <<'EOS'
+#!/bin/bash
+if [ "$1" = set-json ] && [ "$2" = ENG-322 ] && [ "$3" = startInProgress ]; then
+  exit 1
+fi
+exec "$(dirname "$0")/claimctl.sh.real" "$@"
+EOS
+chmod +x "$SFT/bin/claimctl.sh"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-322 review claude/claude-sonnet-5-6 > "$T/run322.out" 2>&1 || rc=$?
+cp "$SFT/bin/claimctl.sh.real" "$SFT/bin/claimctl.sh"; chmod +x "$SFT/bin/claimctl.sh"; rm -f "$SFT/bin/claimctl.sh.real"
+ok "RUN-MARKER: a failed mark write exits 1 and starts no worker" "[ $rc = 1 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+ok "RUN-MARKER: a failed mark write leaves reviewPostedHead and reviewPostedAt unchanged" "jq -e '.reviewPostedHead==\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" and .reviewPostedAt==\"2026-01-01T00:00:00Z\" and .reviewApproved==true' '$F322' >/dev/null"
+
+new_claim ENG-323
+F323="$SFT/state/claims/test-app/ENG-323/state.json"
+"$SFT/bin/claimctl.sh" set-stage ENG-323 review
+"$SFT/bin/claimctl.sh" set-field ENG-323 reviewApproved true
+"$SFT/bin/claimctl.sh" set-field ENG-323 reviewPostedHead aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+"$SFT/bin/claimctl.sh" set-field ENG-323 reviewPostedAt 2026-01-01T00:00:00Z
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-323 review claude/claude-sonnet-5-6 > "$T/run323.out" 2>&1 || rc=$?
+ok "RUN-MARKER: a successful start exits 0" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ]"
+ok "RUN-MARKER: a successful start clears reviewPostedHead and reviewPostedAt" "jq -e '(has(\"reviewPostedHead\")|not) and (has(\"reviewPostedAt\")|not) and .reviewApproved==false' '$F323' >/dev/null"
+
 # 12. DEV-669: starting a stage worker records the model that actually started on the claim.
 new_claim ENG-240
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"

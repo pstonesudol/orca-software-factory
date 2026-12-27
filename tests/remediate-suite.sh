@@ -1593,8 +1593,31 @@ ok "F20: queued waits on CI and says so, changes nothing, starts no fix worker" 
 claim fix 0
 rm -f "$STUB_LINEAR_LABELS_FILE"
 prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
-rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"other"}]' run)
-ok "F20: other (conflicting or unordered runs checks_by_name cannot resolve) is read as settled but not green, a fixable blocker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && grep -q 'failing required checks: build' '$SFT/tmp/ENG-1-fix.md' && jq -e '.attempts==1' '$F' >/dev/null"
+cp "$F" "$T/f20-other-pass.before"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"other"}]' run)
+ok "FINDING 1 PR 153: a SKIPPED/NEUTRAL/ACTION_REQUIRED/STALE result (state other) beside a pass is not a fixable blocker, starts no fix worker and changes nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'required checks for PR 5 ended without a pass or a failure (test)' '$SFT/logs/factory.jsonl' && cmp -s '$F' '$T/f20-other-pass.before'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"fail"},{"name":"test","state":"other"}]' run)
+ok "FINDING 1 PR 153: other beside a fail still starts the fix, naming only the failed check" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && grep -qF 'failing required checks: build.' '$SFT/tmp/ENG-1-fix.md' && jq -e '.attempts==1' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_CHECKS_JSON='[{"name":"build","state":"other"}]' run)
+ok "FINDING 1 PR 153: other beside another blocker (an unresolved thread) still starts the fix for that blocker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && grep -q 'unresolved review thread' '$SFT/tmp/ENG-1-fix.md' && jq -e '.attempts==1' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$F" "$T/f20-conflicting.before"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"build","state":"other"}]' run)
+ok "FINDING 1 PR 153: conflicting runs with no failure (checks_by_name itself resolves to other) waits, is not a fixable blocker, changes nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'required checks for PR 5 ended without a pass or a failure (build)' '$SFT/logs/factory.jsonl' && cmp -s '$F' '$T/f20-conflicting.before'"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
 claim fix 0

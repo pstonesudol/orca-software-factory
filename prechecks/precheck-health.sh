@@ -450,10 +450,11 @@ while IFS= read -r FACTORY_PROJECT; do
       # regardless of CHECKS_RE and an older failed run next to a newer passing one on the same name as two separate
       # rows, so it could wake the sweep for a check that already recovered on a rerun, or one that is not required
       # at all, while bin/remediate.sh itself would find no fixable blocker.
-      # "other" (conflicting or unordered runs checks_by_name cannot resolve to one state) counts as failing here
-      # too, matching bin/remediate.sh's own read.
+      # Only "fail" wakes the sweep, matching bin/remediate.sh's own read: "other" also covers SKIPPED, NEUTRAL,
+      # ACTION_REQUIRED and STALE on GitHub and a manual or skipped job on GitLab, none of them something a fix
+      # worker can repair, so "other" alone must not wake the sweep for nothing.
       CHECKS_LINES=$(printf '%s\n' "$CHECKS" | checks_by_name) || err "cannot judge checks for $REPO#$NUM"
-      if printf '%s\n' "$CHECKS_LINES" | grep -qE $'^(fail|other)\t'; then FAIL=true; fi
+      if printf '%s\n' "$CHECKS_LINES" | grep -qE $'^fail\t'; then FAIL=true; fi
     fi
     if [ "$FAIL" = true ]; then
       # Failing CI is not a blocker bin/remediate.sh acts on at every stage but fix, so a factory-parked needs-human

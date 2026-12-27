@@ -942,11 +942,28 @@ healthy
 run STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"lint","state":"fail"}]'
 ok "F20: a failing check that is not required (does not match checksRe) exits 1, agreeing with bin/remediate.sh" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
 
-# "other" (conflicting or unordered runs checks_by_name cannot resolve to one state) must wake the sweep the same
-# way a literal fail does, the same read bin/remediate.sh now gives it.
+# FINDING 1 PR 153: "other" (SKIPPED, NEUTRAL, ACTION_REQUIRED or STALE on GitHub, a manual or skipped job on
+# GitLab, or conflicting or unordered runs checks_by_name cannot resolve to one state) is not something a fix
+# worker can repair, so only "fail" wakes the sweep, the same read bin/remediate.sh now gives it.
 healthy
 run STUB_CHECKS_JSON='[{"name":"build","state":"other"}]'
-ok "F20: other exits 0, agreeing with bin/remediate.sh" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+ok "FINDING 1 PR 153: other alone exits 1, agreeing with bin/remediate.sh" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+healthy
+run STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"other"}]'
+ok "FINDING 1 PR 153: other beside a pass exits 1, agreeing with bin/remediate.sh" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+healthy
+run STUB_CHECKS_JSON='[{"name":"build","state":"fail"},{"name":"test","state":"other"}]'
+ok "FINDING 1 PR 153: other beside a fail still exits 0, agreeing with bin/remediate.sh" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+healthy
+run STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"build","state":"other"}]'
+ok "FINDING 1 PR 153: conflicting runs with no failure (resolves to other) exits 1, agreeing with bin/remediate.sh" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+healthy
+run STUB_CHECKS_JSON='[{"name":"build","state":"other"}]' STUB_THREADS=1
+ok "FINDING 1 PR 153: other beside another blocker (an unresolved thread) still exits 0 for the thread" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'graphql' '$STUB_LOG'"
 
 healthy
 run STUB_THREADS=1
