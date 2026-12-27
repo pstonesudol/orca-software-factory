@@ -1,7 +1,14 @@
 {
   "schemaVersion": 1,
   "generatedAt": "2026-12-21T10:00:00Z",
-  "features": ["ticket-detail", "merge-line", "ticket-detail-remote", "owner-approve", "actions"],
+  "features": [
+    "ticket-detail",
+    "merge-line",
+    "ticket-detail-remote",
+    "owner-approve",
+    "questions",
+    "actions"
+  ],
   "actions": {"approve": false},
   "factory": {
     "enabled": true,
@@ -221,6 +228,26 @@
       "url": "https://linear.app/acme/issue/ENG-140"
     }
   ],
+  "questions": [
+    {
+      "botId": "acme-question-bot",
+      "number": 21,
+      "title": "Should invoice totals round per line?",
+      "text": "Should invoice totals round per line or per invoice?",
+      "askCount": 3,
+      "issue": "ENG-140",
+      "since": "2026-12-21T09:35:00Z"
+    },
+    {
+      "botId": "acme-question-bot",
+      "number": 22,
+      "title": "Which currency should the dashboard default to?",
+      "text": "Which currency should new invoices default to?",
+      "askCount": 1,
+      "issue": null,
+      "since": null
+    }
+  ],
   "mergeLine": [],
   "sweeps": [
     {
@@ -289,6 +316,12 @@
     },
     {
       "name": "orca",
+      "state": "ok",
+      "readAt": "2026-12-21T10:00:00Z",
+      "message": null
+    },
+    {
+      "name": "orca-questions",
       "state": "ok",
       "readAt": "2026-12-21T10:00:00Z",
       "message": null
