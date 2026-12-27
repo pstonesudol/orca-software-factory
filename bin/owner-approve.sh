@@ -153,6 +153,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 R=""
 PR=$PR_ARG
 LABEL=""
+LABEL_MAYBE_ADDED=0
 
 cleanup() {
   if [ "${LOCK_HELD:-0}" = 1 ]; then
@@ -298,16 +299,28 @@ if jq -e --arg l "$LABEL" '[.labels[]] | index($l) != null' "$GH_TRY_FILE" >/dev
   emit_answer 0 already-approved "The pull request already has the approval label." true false false
 fi
 
-if ! gh_try cr_label_add "$REPO_GH" "$PR" "$LABEL" >&2; then
-  emit_answer 6 forge-unreadable "The approval label could not be added to the pull request."
-fi
-
 remove_approval_label() {
   if gh_try cr_label_remove "$REPO_GH" "$PR" "$LABEL" >&2; then
+    LABEL_MAYBE_ADDED=0
     return 0
   fi
+  LABEL_MAYBE_ADDED=0
   emit_answer 7 label-left-behind "The label $LABEL was left on $REPO_GH pull request $PR and must be removed by hand." false false true
 }
+
+LABEL_MAYBE_ADDED=1
+if ! gh_try cr_label_add "$REPO_GH" "$PR" "$LABEL" >&2; then
+  # A failed add may still have applied the label on the forge. Re-read the
+  # labels; unless they read back cleanly without the label, remove it.
+  if gh_try cr_view "$REPO_GH" "$PR" labels >&2 \
+    && jq -e 'type == "object" and (.labels | type) == "array" and all(.labels[]; type == "string")' "$GH_TRY_FILE" >/dev/null 2>&1 \
+    && ! jq -e --arg l "$LABEL" '[.labels[]] | index($l) != null' "$GH_TRY_FILE" >/dev/null 2>&1; then
+    LABEL_MAYBE_ADDED=0
+  else
+    remove_approval_label
+  fi
+  emit_answer 6 forge-unreadable "The approval label could not be added to the pull request."
+fi
 
 SECOND_HEAD=""
 if ! gh_try cr_view "$REPO_GH" "$PR" headSha >&2; then
@@ -325,6 +338,7 @@ if [ "$SECOND_HEAD" != "$LIVE_HEAD" ]; then
   emit_answer 5 changed "The pull request head moved after the approval label was added." false true false
 fi
 
+LABEL_MAYBE_ADDED=0
 EXTRA=$(jq -nc --arg ticket "$KEY" --arg repo "$REPO_GH" --argjson pr "$PR" \
   --arg head "$LIVE_HEAD" --arg diff "$DIFF_SHA" \
   '{ticket:$ticket,repository:$repo,pullRequest:$pr,head:$head,diffSha:$diff}')

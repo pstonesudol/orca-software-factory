@@ -32,7 +32,7 @@ case "$*" in
     printf '{"headSha":"%s"}\n' "$(head_value "$n")"
     exit 0;;
   "pr view "*"--json labels"*)
-    if [ "${STUB_LABELS_FAIL:-0}" = 1 ]; then echo "gh: simulated labels failure" >&2; exit 1; fi
+    if [ "${STUB_LABELS_FAIL:-0}" = 1 ] || { [ "${STUB_LABELS_FAIL_AFTER_ADD:-0}" = 1 ] && [ -f "$STUB_ADD_ATTEMPTED_FILE" ]; }; then echo "gh: simulated labels failure" >&2; exit 1; fi
     if [ "${STUB_LABELS_NONJSON:-0}" = 1 ]; then echo "not json"; exit 0; fi
     printf '{"labels":%s}\n' "$(jq -Rn '[inputs]' < "$STUB_LABELS_FILE")"
     exit 0;;
@@ -44,7 +44,14 @@ case "$*" in
     args="$*"
     case "$args" in
       *"--add-label "*)
-        if [ "${STUB_ADD_FAIL:-0}" = 1 ]; then echo "gh: simulated add failure" >&2; exit 1; fi
+        [ -n "${STUB_ADD_ATTEMPTED_FILE:-}" ] && : > "$STUB_ADD_ATTEMPTED_FILE"
+        if [ "${STUB_ADD_FAIL:-0}" = 1 ]; then
+          if [ "${STUB_ADD_FAIL_APPLIED:-0}" = 1 ]; then
+            name=${args##*--add-label }
+            grep -qx -- "$name" "$STUB_LABELS_FILE" || printf '%s\n' "$name" >> "$STUB_LABELS_FILE"
+          fi
+          echo "gh: simulated add failure" >&2; exit 1
+        fi
         name=${args##*--add-label }
         grep -qx -- "$name" "$STUB_LABELS_FILE" || printf '%s\n' "$name" >> "$STUB_LABELS_FILE"
         exit 0;;
@@ -85,7 +92,8 @@ pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
 
 export STUB_LOG="$T/calls" STUB_HEAD_COUNTER="$T/head-count" STUB_HEAD_FILE="$T/head" \
-  STUB_HEAD_SECOND_FILE="$T/head2" STUB_LABELS_FILE="$T/labels" STUB_DIFF_TEXT="$DIFF_TEXT"
+  STUB_HEAD_SECOND_FILE="$T/head2" STUB_LABELS_FILE="$T/labels" STUB_DIFF_TEXT="$DIFF_TEXT" \
+  STUB_ADD_ATTEMPTED_FILE="$T/add-attempted"
 SIGNALS="CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE CLAUDE_CODE_IS_COWORK OPENCODE_SESSION_ID OPENCODE_BIN_PATH OPENCODE AGENT AI_AGENT CODEX_SANDBOX CODEX_CI CODEX_THREAD_ID ORCA_SESSION_ID ORCA_AGENT_SESSION_ID ORCA_TASK_ID ORCA_DISPATCH_ID ORCA_WORKER FACTORY_WORKER CI GITHUB_ACTIONS"
 
 jq '
@@ -113,7 +121,7 @@ write_claim() { # [KEY]
 reset_run() {
   : > "$STUB_LOG"
   : > "$T/factory.log"
-  rm -f "$STUB_HEAD_COUNTER" "$STUB_HEAD_SECOND_FILE" "$T/head2" "$STUB_LABELS_FILE" "$T/labels.tmp"
+  rm -f "$STUB_HEAD_COUNTER" "$STUB_HEAD_SECOND_FILE" "$T/head2" "$STUB_LABELS_FILE" "$T/labels.tmp" "$STUB_ADD_ATTEMPTED_FILE"
   cp -p "$T/base-policy.json" "$POLF"
   printf '%s\n' "$HEAD" > "$STUB_HEAD_FILE"
   printf '[]\n' > "$STUB_LABELS_FILE"
@@ -122,8 +130,8 @@ reset_run() {
   write_claim ENG-1
   export STUB_STATE=open STUB_VIEW_FAIL=0 STUB_VIEW_NONJSON=0 \
     STUB_SECOND_VIEW_FAIL=0 STUB_SECOND_VIEW_NONJSON=0 \
-    STUB_LABELS_FAIL=0 STUB_LABELS_NONJSON=0 STUB_DIFF_FAIL=0 \
-    STUB_REMOVE_FAIL=0 STUB_ADD_FAIL=0 STUB_DIFF_TEXT="$DIFF_TEXT"
+    STUB_LABELS_FAIL=0 STUB_LABELS_FAIL_AFTER_ADD=0 STUB_LABELS_NONJSON=0 STUB_DIFF_FAIL=0 \
+    STUB_REMOVE_FAIL=0 STUB_ADD_FAIL=0 STUB_ADD_FAIL_APPLIED=0 STUB_DIFF_TEXT="$DIFF_TEXT"
 }
 run_cmd() {
   out=$(env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE -u CLAUDE_CODE_IS_COWORK \
@@ -269,6 +277,26 @@ export STUB_SECOND_VIEW_NONJSON=1
 run_cmd ENG-1 --pr 7 --head "$HEAD" --json
 export STUB_SECOND_VIEW_NONJSON=0
 ok "a non-JSON head after the label exits 6 and removes the label" "[ $rc = 6 ] && printf '%s' \"\$out\" | jq -e '.code==\"forge-unreadable\" and .approved==false' >/dev/null && [ \"\$(grep -c -- '--remove-label merge-approved' '$STUB_LOG')\" = 1 ] && ! labels_has_approved"
+reset_run
+export STUB_ADD_FAIL=1
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+export STUB_ADD_FAIL=0
+ok "a failed label add re-reads the labels and exits 6 with no label left" "[ $rc = 6 ] && printf '%s' \"\$out\" | jq -e '.code==\"forge-unreadable\" and .approved==false and .labelLeftBehind==false' >/dev/null && ! labels_has_approved && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+reset_run
+export STUB_ADD_FAIL=1 STUB_ADD_FAIL_APPLIED=1
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+export STUB_ADD_FAIL=0 STUB_ADD_FAIL_APPLIED=0
+ok "a failed label add that applied the label anyway removes it and exits 6" "[ $rc = 6 ] && printf '%s' \"\$out\" | jq -e '.code==\"forge-unreadable\" and .approved==false and .labelLeftBehind==false' >/dev/null && [ \"\$(grep -c -- '--remove-label merge-approved' '$STUB_LOG')\" = 1 ] && ! labels_has_approved && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+reset_run
+export STUB_ADD_FAIL=1 STUB_ADD_FAIL_APPLIED=1 STUB_REMOVE_FAIL=1
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+export STUB_ADD_FAIL=0 STUB_ADD_FAIL_APPLIED=0 STUB_REMOVE_FAIL=0
+ok "a failed label add whose label cannot be removed exits 7 label-left-behind" "[ $rc = 7 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"label-left-behind\" and .approved==false and .labelLeftBehind==true' >/dev/null && labels_has_approved && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+reset_run
+export STUB_ADD_FAIL=1 STUB_LABELS_FAIL_AFTER_ADD=1
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+export STUB_ADD_FAIL=0 STUB_LABELS_FAIL_AFTER_ADD=0
+ok "an unknown label add with unreadable labels removes the label and exits 6" "[ $rc = 6 ] && printf '%s' \"\$out\" | jq -e '.code==\"forge-unreadable\" and .approved==false and .labelLeftBehind==false' >/dev/null && [ \"\$(grep -c -- '--remove-label merge-approved' '$STUB_LOG')\" = 1 ] && ! labels_has_approved"
 
 echo "--- unreadable forge answers never approve"
 reset_run

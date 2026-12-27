@@ -105,11 +105,13 @@ Example refusal answer:
 7. Read the live diff hash the same way `bin/merge.sh` and `bin/clear-approval.sh` compute it. If the live head differs from `--head` or the claim's `awaitingHead`, or the diff hash differs from the claim's `awaitingDiffSha`, answer `changed` and add no label.
 8. Read the labels. If the approval label is already present, answer `already-approved` and add and remove nothing.
 9. Add the approval label with one forge call (`approve` adds the label; the awaiting label is left in place).
+   If the add fails, read the labels again. If they read back without the label, nothing is left behind; if the label is present or the labels cannot be read, remove the label before answering `forge-unreadable`, and answer `label-left-behind` if removal fails.
 10. Read the head again. If it moved, remove the label and answer `changed`.
 11. If the second head read fails or cannot be parsed, remove the label and answer `forge-unreadable`. An unreadable forge answer never approves.
 12. If removing the label fails, answer `label-left-behind` and name the label, repository and pull request in the message, which says the label must be removed by hand.
 13. On a new approval, write one line to `logs/factory.jsonl` with stage `owner-approve` and extra fields `ticket`, `repository`, `pullRequest`, `head` and `diffSha`.
 
+The command never removes a label that was already present when it read the labels; `already-approved` adds and removes nothing.
 The claim lock is released on exit by a trap.
 
 ## Exit codes and codes
