@@ -1430,10 +1430,11 @@ single_merge_command() {
 }
 # launch_single_merge KEY PR SUBJECT [LOG]: starts the normal single-path merge and finish in the background, as approvals.sh does.
 launch_single_merge() {
-  local k=$1 pr=$2 subj=$3 log=${4:-} cmd
+  local k=$1 pr=$2 subj=$3 log=${4:-}
   [ -n "$log" ] || log="$SF/logs/approve-$k.log"
-  cmd=$(single_merge_command "$k" "$pr" "$subj")
-  nohup bash -c "$cmd" > "$log" 2>&1 &
+  # Pass the title (and every other value) as an argument to a fixed command string, never inside it: the title is
+  # untrusted text and may hold quotes, dollar signs or shell syntax, so it must never be parsed as code.
+  nohup bash -c '"$1/bin/merge.sh" "$2" "$3" "$4" && "$1/bin/finish.sh" "$2" "$3"' sf-merge-then-finish "$SF" "$k" "$pr" "$subj" > "$log" 2>&1 &
 }
 # Watch settings (DEV-197). Every key is optional and an unusable value falls back
 # to the documented default, recorded in logs/factory.jsonl. validate-policy.sh is
