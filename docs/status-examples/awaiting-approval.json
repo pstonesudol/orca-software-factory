@@ -6,8 +6,8 @@
     "merge-line",
     "ticket-detail-remote",
     "owner-approve",
-    "questions",
-    "actions"
+    "actions",
+    "questions"
   ],
   "actions": {"approve": true},
   "factory": {
