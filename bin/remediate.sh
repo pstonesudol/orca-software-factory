@@ -39,6 +39,9 @@
 . "$(dirname "$0")/diff-checks.sh" || exit 2
 . "$(dirname "$0")/approval-diff.sh" || exit 2
 DRY=0; [ "$1" = "--dry" ] && DRY=1
+# Remove the temporary files approval-diff.sh writes for every exit path. remediate.sh registers no other EXIT trap.
+cleanup_tmp() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"; }
+trap cleanup_tmp EXIT
 FIX_MODEL=$(policy '.models["pr-maintenance"][0]')
 CLAIM_STATE=$(policy '.linear.claimState // "In Progress"')
 LOCK_HELD=0
@@ -644,7 +647,10 @@ while [ "$i" -lt "$COUNT" ]; do
     fi
   fi
   # Blockers, cheapest and most specific first. Failing CI is never a trigger here (bin/recover.sh and the ci_failed
-  # event already own it); it is not read at all.
+  # event already own it). When the base branch conflict is the only blocker, the required checks are read for
+  # classification only: a failed required check or an unreadable read makes the round a real-problem round unless
+  # base_clash_proof proves a base-only update caused it, pending checks are not a failure, and a failed check never
+  # becomes a blocker or a trigger on its own.
   BLOCKERS=()
   HAS_CLASH=0
   HAS_NON_CLASH=0
@@ -724,9 +730,25 @@ while [ "$i" -lt "$COUNT" ]; do
     echo "report $K PR $PR: no fixable blocker"; unlock_claim; continue
   fi
   BLOCKER_DESC=$(IFS='; '; echo "${BLOCKERS[*]}")
-  # A round is a base branch clash round only when the base branch conflict is the sole blocker.
+  # A round is a base branch clash round only when the base branch conflict is the sole blocker and the required
+  # checks are not failing (or a failed or unreadable read is proven to come from a base-only update). Pending checks
+  # are not a failure.
   ROUND_KIND=real
-  if [ "$HAS_CLASH" = 1 ] && [ "$HAS_NON_CLASH" = 0 ]; then ROUND_KIND=clash; fi
+  if [ "$HAS_CLASH" = 1 ] && [ "$HAS_NON_CLASH" = 0 ]; then
+    ROUND_KIND=clash
+    CHK_RAW=""; CHK_RC=0; CHK_FAIL=0
+    CHK_RAW=$(retry cr_checks "$REPO_GH" "$PR" 2>/dev/null) || CHK_RC=$?
+    if [ "$CHK_RC" -ne 0 ] || ! printf '%s' "$CHK_RAW" | jq -e 'type=="array"' >/dev/null 2>&1; then
+      CHK_FAIL=1
+    elif ! CHK_LINES=$(printf '%s' "$CHK_RAW" | checks_by_name 2>/dev/null); then
+      CHK_FAIL=1
+    elif printf '%s\n' "$CHK_LINES" | grep -q $'^fail\t'; then
+      CHK_FAIL=1
+    fi
+    if [ "$CHK_FAIL" = 1 ]; then
+      if base_clash_proof "$K" "$PR"; then ROUND_KIND=clash; else ROUND_KIND=real; fi
+    fi
+  fi
   if [ "$ROUND_KIND" = clash ]; then
     ROUND_EXTRA=$PENDING_CLASH
     ROUND_WORD="clash round"

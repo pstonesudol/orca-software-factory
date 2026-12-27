@@ -44,6 +44,11 @@ case "$*" in
     printf '{"labels":%s}\n' "$(jq -Rn '[inputs]' < "$lf")"
     exit 0;;
   *"--json headRefOid"*) printf '{"headSha":"%s"}\n' "${STUB_HEAD_SHA:-def456}"; exit 0;;
+  *"--json statusCheckRollup"*)
+    [ "${STUB_CHECKS_FAIL:-0}" = 1 ] && { echo "gh: simulated checks read failure" >&2; exit 1; }
+    if [ -n "${STUB_CHECKS_JSON:-}" ]; then printf '%s\n' "$STUB_CHECKS_JSON"
+    else printf '[{"name":"build","state":"pass"},{"name":"test","state":"pass"}]\n'; fi
+    exit 0;;
   "pr diff"*) echo "${STUB_DIFF_TEXT:-diff --git a b}"; exit 0;;
   "api repos/"*"/compare/"*) exit 1;;
   "api repos/"*"/issues/"*"/comments"*)
@@ -1515,11 +1520,11 @@ ok "the reconciled clash journal is cleared" "! find '$SFT/state/claims/test-app
 
 # Hand back resets both counters.
 claim released 3
-jq '.clashRounds=4 | .ownerAskedAt="2020-01-01T00:00:00Z" | .ownerAskBlocker="a conflict with the base branch" | .ownerAskLabelPending=false | .ownerAskCommentPending=false | .factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+jq '.clashRounds=4 | .clashCountedHead="oldhead" | .ownerAskedAt="2020-01-01T00:00:00Z" | .ownerAskBlocker="a conflict with the base branch" | .ownerAskLabelPending=false | .ownerAskCommentPending=false | .factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 rm -f "$STUB_LINEAR_LABELS_FILE"
 prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 rc=$(STUB_UNRESOLVED_THREADS=0 run)
-ok "an owner hand back resets both attempts and clashRounds to 0" "[ $rc = 0 ] && jq -e '.attempts==0 and .clashRounds==0 and (has(\"ownerAskedAt\")|not)' '$F' >/dev/null"
+ok "an owner hand back resets both attempts and clashRounds to 0 and clears clashCountedHead" "[ $rc = 0 ] && jq -e '.attempts==0 and .clashRounds==0 and (has(\"clashCountedHead\")|not) and (has(\"ownerAskedAt\")|not)' '$F' >/dev/null"
 
 # Custom policy value and fallback for a bad value.
 jq '.limits.maxClashRounds=5' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
@@ -1540,6 +1545,28 @@ jq '.clashRounds=10' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
 rc=$(STUB_UNRESOLVED_THREADS=0 run)
 ok "a bad limits.maxClashRounds value reaches the default clash limit at 10" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'limits.maxClashRounds (10 of 10 base branch repair rounds used)' '$STUB_LOG'"
+# A conflict as the only blocker reads the required checks for classification only.
+claim released 3
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_CHECKS_JSON='[{"name":"build","state":"fail"},{"name":"test","state":"pass"}]' run)
+ok "a conflict plus a failed required check with attempts 3 asks the owner and starts no worker" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && [ \$(grep -c 'linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && jq -e '.ownerAskedAt != null and .attempts==3 and (.clashRounds // 0)==0' '$F' >/dev/null"
+ok "the failed check is classified as real without becoming a blocker" "grep -q 'left with the owner: limits.maxRemediationAttempts (3 of 3 fix rounds used), blocker: a conflict with the base branch' '$SFT/logs/factory.jsonl' && ! grep -q 'failed check' '$SFT/logs/factory.jsonl'"
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_CHECKS_FAIL=1 run)
+ok "a conflict plus an unreadable checks read counts as a real-problem round" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null && grep -q 'round 1 of 3, real-problem round, limit limits.maxRemediationAttempts' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"pass"}]' run)
+ok "a conflict with green required checks counts as a clash round" "[ $rc = 0 ] && jq -e '.attempts==0 and .clashRounds==1' '$F' >/dev/null && grep -q 'round 1 of 10, clash round, limit limits.maxClashRounds' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_CHECKS_JSON='[{"name":"build","state":"pending"},{"name":"test","state":"pass"}]' run)
+ok "a conflict with pending required checks counts as a clash round" "[ $rc = 0 ] && jq -e '.attempts==0 and .clashRounds==1' '$F' >/dev/null && grep -q 'round 1 of 10, clash round, limit limits.maxClashRounds' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
 cp "$T/pol.before-741" "$SFT/intake-policy.json"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
