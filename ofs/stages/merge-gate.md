@@ -1,4 +1,4 @@
-Run bin/merge.sh <KEY> <PR> "<title> (#<PR>)" in the background. It merges one PR at a time (lock state/locks/merge-queue): update branch, wait for the required checks on the new head (policy merge.requiredCheckCount), re-check every rule, squash merge, verify the final state. It retries transient GitHub errors.
+Run bin/merge.sh <KEY> <PR> "<title> (#<PR>)" in the background. It merges one PR at a time per repository (lock state/locks/merge-queue-<slug>): update branch, wait for the required checks on the new head (policy merge.requiredCheckCount), re-check every rule, squash merge, verify the final state. It retries transient GitHub errors.
 
 Merge only if intake-policy.json enabled and merge.allowBotMerge are true and every merge.requires condition holds on the CURRENT head: required checks pass, the PR carries a review comment with verdict APPROVED for the latest head, no unresolved review threads, no changes-requested review still standing from any reviewer other than the factory account, no conflicts, no needs-human or security label. Squash only. Never enable auto-merge, never bypass branch protection, never push to main.
 

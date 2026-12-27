@@ -1,0 +1,680 @@
+#!/bin/bash
+# ticket-detail.sh KEY --json [--repo SLUG] [--sf DIR]
+# Read-only detail output for one factory claim, following docs/TICKET-DETAIL-JSON.md.
+# Reads the policy, one claim state.json, logs/factory.jsonl and read-only local Orca worker
+# listings. It never writes factory files, never calls git, and removes its scratch directory
+# on exit.
+set -uo pipefail
+if [ "${FACTORY_TICKET_DETAIL_EXTRA_PATH+set}" = "set" ]; then
+  [ -z "$FACTORY_TICKET_DETAIL_EXTRA_PATH" ] || export PATH="$PATH:$FACTORY_TICKET_DETAIL_EXTRA_PATH"
+else
+  export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/Applications/Orca.app/Contents/Resources/bin"
+fi
+
+SF="${FACTORY_SF:-$HOME/.orca/software-factory}"
+JSON=0
+KEY=""
+REPO_FILTER=""
+
+usage() { echo "usage: ticket-detail.sh KEY --json [--repo SLUG] [--sf DIR]"; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --json) JSON=1; shift;;
+    --repo)
+      [ $# -ge 2 ] || { usage >&2; exit 2; }
+      REPO_FILTER="$2"; shift 2;;
+    --repo=*)
+      REPO_FILTER="${1#--repo=}"
+      [ -n "$REPO_FILTER" ] || { usage >&2; exit 2; }
+      shift;;
+    --sf)
+      [ $# -ge 2 ] || { usage >&2; exit 2; }
+      SF="$2"; shift 2;;
+    --sf=*)
+      SF="${1#--sf=}"
+      [ -n "$SF" ] || { usage >&2; exit 2; }
+      shift;;
+    --remote)
+      usage >&2
+      exit 2;;
+    -h|--help)
+      usage
+      echo "Prints version 1 ticket detail JSON for one factory claim without changing anything."
+      echo "Requires --json. Optional --repo SLUG selects one repository when a key exists in more than one."
+      exit 0;;
+    -*)
+      usage >&2
+      exit 2;;
+    *)
+      [ -z "$KEY" ] || { usage >&2; exit 2; }
+      KEY="$1"
+      shift;;
+  esac
+done
+
+[ "$JSON" = 1 ] || { usage >&2; exit 2; }
+[[ "$KEY" =~ ^[A-Za-z0-9]+-[0-9]+$ ]] || { usage >&2; exit 2; }
+if [ -n "$REPO_FILTER" ]; then
+  [[ "$REPO_FILTER" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || { usage >&2; exit 2; }
+fi
+command -v jq >/dev/null 2>&1 || { echo "ticket-detail.sh: jq is not installed" >&2; exit 1; }
+
+NOW=$(date -u +%FT%TZ)
+POLICY_FILE="$SF/intake-policy.json"
+LOG_FILE="$SF/logs/factory.jsonl"
+CLAIMS_ROOT="$SF/state/claims"
+SCRIPT_DIR=$(dirname "$0")
+# shellcheck disable=SC2034 # read by sourced bin/projects.sh helpers
+POL="$POLICY_FILE"
+# shellcheck source=bin/projects.sh
+. "$SCRIPT_DIR/projects.sh" 2>/dev/null || true
+
+emit_failure() { # CODE MESSAGE REPOSITORIES_JSON
+  jq -n --arg now "$NOW" --arg code "$1" --arg msg "$2" --argjson repos "$3" '
+    {schemaVersion: 1, generatedAt: $now,
+     error: {code: $code, message: $msg, repositories: $repos}}
+  '
+  echo "$2" >&2
+}
+
+fail_unreadable() {
+  local msg="factory files could not be read"
+  emit_failure "factory-unreadable" "$msg" "null"
+  exit 1
+}
+
+TMPBASE="${TMPDIR:-/tmp}"
+TMPBASE="${TMPBASE%/}"
+WORK_TMP=$(mktemp -d "$TMPBASE/ofs-ticket-detail.XXXXXX" 2>/dev/null) || WORK_TMP=""
+if [ -n "$WORK_TMP" ]; then
+  trap 'rm -rf "${WORK_TMP:-}"' EXIT
+fi
+if [ -z "$WORK_TMP" ]; then
+  fail_unreadable
+fi
+
+if [ ! -f "$POLICY_FILE" ] || [ ! -r "$POLICY_FILE" ] || ! policy_json=$(jq -ce 'select(type == "object" and (.repositories | type) == "object")' "$POLICY_FILE" 2>/dev/null) || [ -z "$policy_json" ]; then
+  fail_unreadable
+fi
+
+repos_json=$(printf '%s' "$policy_json" | jq -c '
+  def SLUG: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$";
+  def repo_slug($v):
+    ($v.slug // ((if (($v.forge // "github") == "gitlab") then ($v.project // "") else ($v.github // "") end)
+      | if type == "string" then (split("/") | last // "" | ascii_downcase) else "" end))
+    | if (type == "string") and length > 0 and test(SLUG) then . else null end;
+  def repo_forge($v):
+    ($v.forge // "github") | if (type == "string") and length > 0 then . else null end;
+  def repo_url($v; $forge):
+    if $forge == "gitlab" then
+      (($v.host // "gitlab.com") | if type == "string" then . else "" end) as $h
+      | (($v.project // "") | if type == "string" then . else "" end) as $pr
+      | if ($h | test("^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$")) and ($pr | test("^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$"))
+        then "https://" + $h + "/" + $pr else null end
+    elif $forge == "github" then
+      (($v.github // "") | if type == "string" then . else "" end) as $g
+      | if $g | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$") then "https://github.com/" + $g else null end
+    else null end;
+  [ .repositories | to_entries[] |
+    (.key) as $name
+    | (.value | if type == "object" then . else {} end) as $v
+    | repo_forge($v) as $forge
+    | {name: $name,
+       slug: repo_slug($v),
+       forge: $forge,
+       github: (($v.github // null) | if type == "string" and length > 0 then . else null end),
+       gitlab_url: (if $forge == "gitlab" then repo_url($v; "gitlab") else null end)}
+  ]
+') || fail_unreadable
+[ -n "$repos_json" ] || fail_unreadable
+
+first_project=$(printf '%s' "$policy_json" | jq -r '
+  ((.linear // {}) | if type == "object" then . else {} end) as $lin
+  | ($lin.projects // null)
+  | if type == "array" and length > 0 and (.[0] | type) == "string" then .[0] else "" end
+' 2>/dev/null) || first_project=""
+
+# Claim lookup in both layouts.
+if [ -e "$SF/state" ] && { [ ! -d "$SF/state" ] || [ ! -r "$SF/state" ] || [ ! -x "$SF/state" ]; }; then
+  fail_unreadable
+fi
+if [ -e "$CLAIMS_ROOT" ] && { [ ! -d "$CLAIMS_ROOT" ] || [ ! -r "$CLAIMS_ROOT" ] || [ ! -x "$CLAIMS_ROOT" ]; }; then
+  fail_unreadable
+fi
+
+claims_ndjson=""
+if [ -d "$CLAIMS_ROOT" ]; then
+  shopt -s nullglob
+  for d in "$CLAIMS_ROOT"/*/; do
+    [ -d "$d" ] || continue
+    name=${d%/}
+    name=${name##*/}
+    [[ "$name" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || continue
+    repo_name=$(printf '%s' "$repos_json" | jq -r --arg slug "$name" '
+      [ .[] | select(.slug != null and .slug == $slug) ] | .[0].name // empty
+    ' 2>/dev/null) || repo_name=""
+    [ -n "$repo_name" ] || continue
+    if [ ! -r "$d" ] || [ ! -x "$d" ]; then
+      fail_unreadable
+    fi
+    kd="$d$KEY"
+    [ -d "$kd" ] || continue
+    if [ ! -r "$kd" ] || [ ! -x "$kd" ]; then
+      fail_unreadable
+    fi
+    f="$kd/state.json"
+    [ -e "$f" ] || continue
+    if [ ! -f "$f" ] || [ ! -r "$f" ]; then
+      fail_unreadable
+    fi
+    state_json=$(jq -ce 'select(type == "object")' "$f" 2>/dev/null) || fail_unreadable
+    printf '%s\n' "$state_json" > "$WORK_TMP/state.json"
+    rec=$(jq -nc --arg key "$KEY" --arg repo_key "$repo_name" --arg repo_slug "$name" --arg origin new --slurpfile state "$WORK_TMP/state.json" '
+      {key: $key, repo_key: $repo_key, repo_slug: $repo_slug, origin: $origin, state: $state[0]}
+    ' 2>/dev/null) || fail_unreadable
+    claims_ndjson="${claims_ndjson}${rec}"$'\n'
+  done
+
+  old="$CLAIMS_ROOT/$KEY"
+  if [ -e "$old" ]; then
+    if [ ! -d "$old" ] || [ ! -r "$old" ] || [ ! -x "$old" ]; then
+      fail_unreadable
+    fi
+    f="$old/state.json"
+    if [ -e "$f" ]; then
+      if [ ! -f "$f" ] || [ ! -r "$f" ]; then
+        fail_unreadable
+      fi
+      state_json=$(jq -ce 'select(type == "object")' "$f" 2>/dev/null) || fail_unreadable
+      repo_val=$(printf '%s' "$state_json" | jq -r 'if (.repo | type) == "string" then .repo else "" end' 2>/dev/null) || repo_val=""
+      old_repo=$(printf '%s' "$repos_json" | jq -c --arg repo "$repo_val" --arg first "$first_project" '
+        . as $repos
+        | if ($repo | length) > 0 then
+            ($repos | map(select(if .forge == "gitlab" then .gitlab_url == $repo else .github == $repo end)) | .[0] // null)
+          else
+            ($repos | map(select(($first | length) > 0 and .name == $first)) | .[0] // null)
+          end
+      ' 2>/dev/null) || old_repo="null"
+      if [ -n "$old_repo" ] && [ "$old_repo" != "null" ]; then
+        repo_name=$(printf '%s' "$old_repo" | jq -r '.name // empty' 2>/dev/null) || repo_name=""
+        repo_slug=$(printf '%s' "$old_repo" | jq -r '.slug // empty' 2>/dev/null) || repo_slug=""
+        printf '%s\n' "$state_json" > "$WORK_TMP/state.json"
+        rec=$(jq -nc --arg key "$KEY" --arg repo_key "$repo_name" --arg repo_slug "$repo_slug" --arg origin old --slurpfile state "$WORK_TMP/state.json" '
+          {key: $key, repo_key: $repo_key, repo_slug: $repo_slug, origin: $origin, state: $state[0]}
+        ' 2>/dev/null) || fail_unreadable
+        claims_ndjson="${claims_ndjson}${rec}"$'\n'
+      fi
+    fi
+  fi
+  shopt -u nullglob
+fi
+
+matches_json=$(printf '%s' "$claims_ndjson" | jq -sc --arg repo_filter "$REPO_FILTER" '
+  . as $all
+  | ($all | map(select(.origin == "new"))) as $new
+  | ($new | map(.repo_key)) as $new_keys
+  | ($new + ($all | map(select(.origin == "old" and ((.repo_key as $k | $new_keys | index($k)) == null))))) as $merged
+  | (if $repo_filter != "" then ($merged | map(select(.repo_slug == $repo_filter))) else $merged end)
+' 2>/dev/null) || fail_unreadable
+[ -n "$matches_json" ] || matches_json="[]"
+
+match_count=$(printf '%s' "$matches_json" | jq -r 'length' 2>/dev/null) || match_count=0
+if [ "$match_count" = "0" ]; then
+  msg="no factory claim for $KEY"
+  emit_failure "not-found" "$msg" "null"
+  exit 3
+fi
+if [ "$match_count" != "1" ]; then
+  msg="multiple factory claims for $KEY"
+  slugs=$(printf '%s' "$matches_json" | jq -c '[.[].repo_slug | select(. != null)] | unique' 2>/dev/null) || slugs="[]"
+  emit_failure "ambiguous" "$msg" "$slugs"
+  exit 4
+fi
+
+claim_json=$(printf '%s' "$matches_json" | jq -c '.[0].state' 2>/dev/null) || fail_unreadable
+claim_repo_key=$(printf '%s' "$matches_json" | jq -r '.[0].repo_key // empty' 2>/dev/null) || claim_repo_key=""
+claim_repo_slug=$(printf '%s' "$matches_json" | jq -r '.[0].repo_slug // empty' 2>/dev/null) || claim_repo_slug=""
+
+# Map Linear project names on log lines to policy repository keys, as repository_key does.
+verified_json=$({ verified_projects 2>/dev/null || true; } | jq -sc '.' 2>/dev/null) || verified_json="[]"
+[ -n "$verified_json" ] || verified_json="[]"
+project_map=$(jq -cn --argjson policy "$policy_json" --argjson verified "$verified_json" '
+  ($policy.linear // {}) as $lin
+  | ($lin.excludedProjects // [] | if type == "array" then . else [] end) as $excl
+  | ($policy.repositories | to_entries
+      | map(select((.value | type) == "object")
+        | .key as $k | select(($excl | index($k)) == null)
+        | {key: .key, value: .key})
+      | from_entries) as $pmap
+  | ($verified
+      | if type == "array" then . else [] end
+      | map(select(type == "object"
+          and (.name | type) == "string" and (.name | length) > 0
+          and ((.name | test("[[:cntrl:]]")) | not)
+          and (.repository | type) == "string" and (.repository | length) > 0
+          and (.repository as $r | ($policy.repositories | has($r)))))
+      | group_by(.name)
+      | map(select(length == 1) | {key: .[0].name, value: .[0].repository})
+      | from_entries) as $vmap
+  | ($vmap + $pmap)
+') || project_map="{}"
+[ -n "$project_map" ] || project_map="{}"
+
+# Read the whole log, not a tail.
+log_unreadable=0
+log_missing=0
+log_empty=0
+log_parsed="{}"
+if [ -e "$SF/logs" ] && { [ ! -d "$SF/logs" ] || [ ! -r "$SF/logs" ] || [ ! -x "$SF/logs" ]; }; then
+  log_unreadable=1
+elif [ ! -e "$LOG_FILE" ]; then
+  log_missing=1
+elif [ ! -f "$LOG_FILE" ] || [ ! -r "$LOG_FILE" ]; then
+  log_unreadable=1
+else
+  if [ ! -s "$LOG_FILE" ] || ! LC_ALL=C grep -q '[^[:space:]]' "$LOG_FILE" 2>/dev/null; then
+    log_empty=1
+  fi
+  if ! log_parsed=$(jq -Rn --arg key "$KEY" --argjson pmap "$project_map" '
+    def TS: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$";
+    [inputs] as $raws
+    | [ $raws[] | {raw: ., parsed: (try fromjson catch null)} ] as $all
+    | [ $all[] | .parsed | select(type == "object")
+        | select((.time | type) == "string") | select(.time | test(TS)) | .time ] as $times
+    | {
+        bad_key: ([ $all[] | select((.parsed | type) != "object")
+                    | select(.raw | test("(^|[^A-Za-z0-9_-])" + $key + "([^A-Za-z0-9_-]|$)")) ] | length > 0),
+        oldest: (if ($times | length) > 0 then ($times | min) else null end),
+        key_lines: [
+          $all | to_entries[] | .key as $i | .value.parsed
+          | select(type == "object")
+          | select(.issue == $key)
+          | .project as $p
+          | (if ($p | type) == "string" and ($p | length) > 0
+                 and (($p | test("[[:cntrl:]]")) | not)
+                 and ($pmap | has($p))
+             then $p else null end) as $proj
+          | {
+              i: $i,
+              time: (if (.time | type) == "string" and (.time | test(TS)) then .time else null end),
+              event: (if (.event | type) == "string" then .event else null end),
+              stage: (if (.stage | type) == "string" then .stage else null end),
+              model: (if (.model | type) == "string" then .model else null end),
+              dispatch: (if (.dispatch | type) == "string" then .dispatch else null end),
+              project: $proj,
+              resolved: (if $proj != null then $pmap[$proj] else null end)
+            }
+        ]
+      }
+  ' < "$LOG_FILE" 2>/dev/null); then
+    log_unreadable=1
+    log_parsed="{}"
+  fi
+fi
+
+printf '%s\n' "$claim_json" > "$WORK_TMP/claim.json"
+printf '%s\n' "$log_parsed" > "$WORK_TMP/log.json"
+prep_json=$(jq -cn --slurpfile claim "$WORK_TMP/claim.json" --slurpfile log "$WORK_TMP/log.json" --arg repo_key "$claim_repo_key" '
+  def TS: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$";
+  def SLUG: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$";
+  def id_str: if (type == "string") and length >= 1 and length <= 64 and test("^[A-Za-z0-9_.:-]+$") then . else null end;
+  def stage_str: if (type == "string") and length <= 64 and test(SLUG) then . else null end;
+  def model_str: if (type == "string") and length <= 128 and (contains("..") | not) and (contains("/Users/") | not) and test("^[A-Za-z0-9][A-Za-z0-9._:-]*(/[A-Za-z0-9][A-Za-z0-9._:-]*)*$") then . else null end;
+  def ts_str: if (type == "string") and test(TS) then . else null end;
+  def role_of($stage):
+    if $stage == "claimed" or $stage == "triage" then "triage"
+    elif $stage == "architect" or $stage == "idea-design" then "architect"
+    elif $stage == "spec" or $stage == "idea-criteria" then "spec-validator"
+    elif $stage == "dev" then "developer"
+    elif $stage == "qa" then "qa-validator"
+    elif $stage == "review" then "code-reviewer"
+    elif $stage == "fix" or $stage == "pr-maintenance" then "pr-maintenance"
+    elif $stage == "score" then "judge"
+    else null end;
+  ($claim[0] // {}) as $c
+  | ($log[0] // {}) as $lg
+  | ($c.stage | stage_str) as $claim_stage
+  | [ ($lg.key_lines // [])[]
+      | select(.event == "worker_start")
+      | select(.resolved == $repo_key)
+      | {
+          dispatchId: (.dispatch | id_str),
+          stage: (.stage | stage_str),
+          model: (.model | model_str),
+          startedAt: (.time | ts_str),
+          source: "log",
+          _i: .i
+        }
+      | .role = role_of(.stage)
+      | .running = null
+    ] as $log_raw
+  | ($log_raw
+      | map(. + {_g: (if .dispatchId != null then .dispatchId else "~" + (._i | tostring) end)})
+      | sort_by([(.startedAt // ""), ._i])
+      | reduce .[] as $s ({}; .[$s._g] = $s)
+      | [ .[] ]
+    ) as $log_rows
+  | ([ $log_rows[] | .dispatchId | select(. != null) ]) as $log_ids
+  | ($c.dispatchId | if type == "string" and length > 0 then . else null end) as $current_raw
+  | ([ ($c.dispatchId), ($c.stoppedDispatchId),
+       (if ($c.staleDispatchIds | type) == "array" then $c.staleDispatchIds[] else empty end),
+       ($c.staleDispatchId) ]
+      | map(select(type == "string" and length > 0))
+      | reduce .[] as $id ({seen: {}, list: []};
+          if .seen[$id] then . else .seen[$id] = true | .list += [$id] end)
+      | .list
+    ) as $claim_raw_ids
+  | ([ $claim_raw_ids[] | select(. != $current_raw) ]) as $other_raw_ids
+  | (if ($c.dispatchStage | type) == "string" then ($c.dispatchStage | stage_str) else null end) as $disp_stage
+  | (if $current_raw != null then ($current_raw | id_str) else null end) as $current_id
+  | (if $current_id != null and (($log_ids | index($current_id)) == null) then
+      [{dispatchId: $current_id, role: role_of($disp_stage), stage: $disp_stage,
+        model: null, startedAt: null, running: null, source: "claim", _i: -1, _current: true}]
+     else [] end) as $current_claims
+  | ($other_raw_ids
+      | map(. as $r | {raw: $r, id: ($r | id_str)})
+      | map(. as $x | select($x.id != null and (($log_ids | index($x.id)) == null)))
+      | reduce .[] as $x ({seen: {}, list: []};
+          if .seen[$x.id] then . else .seen[$x.id] = true | .list += [$x.id] end)
+      | .list
+      | map({dispatchId: ., role: null, stage: null, model: null,
+             startedAt: null, running: null, source: "claim", _i: -1, _current: false})
+    ) as $other_claims
+  | ($log_rows | sort_by([(.startedAt // ""), ._i]) | reverse) as $sorted_log
+  | ($current_claims + $sorted_log + $other_claims) as $ordered
+  | ($ordered | length) as $total
+  | ($ordered[0:100]) as $shown
+  | ([ $shown[] | .dispatchId | select(. != null) ]
+      | reduce .[] as $id ({seen: {}, list: []};
+          if .seen[$id] then . else .seen[$id] = true | .list += [$id] end)
+      | .list
+    ) as $lookup_ids
+  | {
+      sessions: ($shown | map(del(._i, ._g, ._current))),
+      sessionsOmitted: ($total - ($shown | length)),
+      lookup_ids: $lookup_ids,
+      claim_raw_ids: $claim_raw_ids,
+      log_dispatch_ids: ($log_ids | unique),
+      log_session_count: ($log_rows | length),
+      log_unresolved: (($lg.key_lines // []) | any(.[]; .resolved == null)),
+      claim_started_at: ($c.startedAt | ts_str),
+      claim_stage: $claim_stage
+    }
+' 2>/dev/null) || prep_json=""
+[ -n "$prep_json" ] || prep_json='{"sessions":[],"sessionsOmitted":0,"lookup_ids":[],"claim_raw_ids":[],"log_dispatch_ids":[],"log_session_count":0,"log_unresolved":false,"claim_started_at":null,"claim_stage":null}'
+printf '%s\n' "$prep_json" > "$WORK_TMP/prep.json"
+
+ORCA_TIMEOUT="${FACTORY_TICKET_DETAIL_ORCA_TIMEOUT:-8}"
+case "$ORCA_TIMEOUT" in ''|*[!0-9]*) ORCA_TIMEOUT=8;; esac
+[ "$ORCA_TIMEOUT" -gt 0 ] 2>/dev/null || ORCA_TIMEOUT=8
+MAX_WORKER_LOOKUPS="${FACTORY_TICKET_DETAIL_MAX_WORKER_LOOKUPS:-40}"
+case "$MAX_WORKER_LOOKUPS" in ''|*[!0-9]*) MAX_WORKER_LOOKUPS=40;; esac
+
+JOB_PIDS=()
+JOB_IDS=()
+JOB_FILES=()
+JOB_STATUS=()
+
+wait_round() { # TIMEOUT_SECONDS
+  local timeout=$1 i pid alive deadline
+  JOB_STATUS=()
+  for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do JOB_STATUS[i]=-1; done
+  deadline=$((SECONDS + timeout))
+  while :; do
+    alive=0
+    for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do
+      [ "${JOB_STATUS[i]}" = "-1" ] || continue
+      pid=${JOB_PIDS[$i]}
+      if kill -0 "$pid" 2>/dev/null; then
+        alive=1
+      else
+        if wait "$pid" 2>/dev/null; then JOB_STATUS[i]=0; else JOB_STATUS[i]=$?; fi
+      fi
+    done
+    [ "$alive" = 0 ] && break
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do
+        [ "${JOB_STATUS[i]}" = "-1" ] || continue
+        pid=${JOB_PIDS[$i]}
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        JOB_STATUS[i]=124
+      done
+      break
+    fi
+    sleep 0.05
+  done
+}
+
+session_count=$(printf '%s' "$prep_json" | jq -r '.sessions | length' 2>/dev/null) || session_count=0
+orca_failed=0
+if [ -n "$WORK_TMP" ] && [ "$session_count" -gt 0 ]; then
+  lookup_n=0
+  while IFS= read -r dispatch; do
+    [ -n "$dispatch" ] || continue
+    [ "$lookup_n" -lt "$MAX_WORKER_LOOKUPS" ] || break
+    lookup_n=$((lookup_n + 1))
+    wfile="$WORK_TMP/job_w${lookup_n}.out"
+    orca orchestration worker-show --dispatch "$dispatch" --json > "$wfile" 2>/dev/null &
+    JOB_PIDS+=("$!")
+    JOB_IDS+=("$dispatch")
+    JOB_FILES+=("$wfile")
+  done < <(printf '%s' "$prep_json" | jq -r '.lookup_ids[]' 2>/dev/null)
+fi
+if [ -z "$WORK_TMP" ] && [ "$session_count" -gt 0 ]; then
+  orca_failed=1
+fi
+if [ "${#JOB_PIDS[@]}" -gt 0 ]; then
+  wait_round "$ORCA_TIMEOUT"
+fi
+
+running_ndjson=""
+for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do
+  val="unknown"
+  if [ "${JOB_STATUS[i]}" = "124" ]; then
+    orca_failed=1
+  elif [ -s "${JOB_FILES[i]}" ]; then
+    rawval=$(jq -r '
+      def state_settled: type == "string" and (. == "succeeded" or . == "failed" or . == "stopped" or . == "abandoned");
+      def stage_settled: type == "string" and (. == "settled" or . == "process_stopped" or . == "released");
+      if type != "object" then "bad"
+      elif .ok == true then
+        (if ((.result? | type) == "object")
+            and (((.result.state // null) | state_settled) or ((.result.stage // null) | stage_settled))
+         then "no" else "yes" end)
+      elif .ok == false and (.error | type) == "object" and .error.code == "dispatch_not_found" then "no"
+      else "bad" end
+    ' "${JOB_FILES[i]}" 2>/dev/null) || rawval="bad"
+    case "$rawval" in
+      yes|no) val="$rawval";;
+      *) val="unknown"; orca_failed=1;;
+    esac
+  else
+    orca_failed=1
+  fi
+  running_ndjson="${running_ndjson}$(jq -nc --arg d "${JOB_IDS[i]}" --arg r "$val" '{d: $d, running: $r}')"$'\n'
+done
+
+running_map=$(printf '%s' "$running_ndjson" | jq -sc 'map({key: .d, value: .running}) | from_entries' 2>/dev/null) || running_map="{}"
+[ -n "$running_map" ] || running_map="{}"
+
+log_missing_json=false
+[ "$log_missing" = 1 ] && log_missing_json=true
+log_empty_json=false
+[ "$log_empty" = 1 ] && log_empty_json=true
+log_unreadable_json=false
+[ "$log_unreadable" = 1 ] && log_unreadable_json=true
+orca_failed_json=false
+[ "$orca_failed" = 1 ] && orca_failed_json=true
+
+if ! jq -n \
+  --arg now "$NOW" \
+  --arg key "$KEY" \
+  --arg repo_slug "$claim_repo_slug" \
+  --slurpfile claim "$WORK_TMP/claim.json" \
+  --slurpfile log "$WORK_TMP/log.json" \
+  --slurpfile prep "$WORK_TMP/prep.json" \
+  --argjson running_map "$running_map" \
+  --argjson log_missing "$log_missing_json" \
+  --argjson log_empty "$log_empty_json" \
+  --argjson log_unreadable "$log_unreadable_json" \
+  --argjson orca_failed "$orca_failed_json" \
+'
+def TS: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$";
+def SLUG: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$";
+def id_str: if (type == "string") and length >= 1 and length <= 64 and test("^[A-Za-z0-9_.:-]+$") then . else null end;
+def stage_str: if (type == "string") and length <= 64 and test(SLUG) then . else null end;
+def ts_str: if (type == "string") and test(TS) then . else null end;
+def head_str: if (type == "string") and test("^[0-9a-fA-F]{7,64}$") then . else null end;
+def int_or_null: if (type == "number") and . == floor then . else null end;
+def nonneg_int: if (type == "number") and . == floor and . >= 0 then . else null end;
+def text_field:
+  if type == "string" then
+    (gsub("[[:cntrl:]]+"; " ")
+     | gsub("(?<=/)Application Support(?!\\w)"; "Application\u0001Support")
+     | gsub("(?:/Users/|/home/|/private/|/var/|/tmp/|~/)[^[:space:],;:()\"<>]*"; "[path]")
+     | gsub("\u0001"; " ")) as $s
+    | {value: (if ($s | length) > 2000 then $s[0:2000] else $s end),
+       shortened: (($s | length) > 2000)}
+  else {value: null, shortened: false} end;
+($claim[0] // {}) as $c
+| ($log[0] // {}) as $lg
+| ($prep[0] // {}) as $p
+| ($c.stage | stage_str) as $stage
+| (if $c.kind == "idea" or $stage == "idea-design" or $stage == "idea-criteria" then "idea" else "impl" end) as $kind
+| (if ($c.reviewRounds == null) then
+     {malformed: false, review: null}
+   elif ($c.reviewRounds | type) != "object" then
+     {malformed: true, review: null}
+   elif (($c.reviewRounds.rounds | type) != "array")
+        or (($c.reviewRounds | has("findings")) and (($c.reviewRounds.findings | type) != "array")) then
+     {malformed: true, review: null}
+   else
+     ($c.reviewRounds.findings // []) as $findings_in
+     | ($c.reviewRounds.rounds | to_entries | map(
+         .key as $idx | .value as $r
+         | (if ($r | type) == "object" then $r else {} end) as $ro
+         | {
+             round: ($ro.round | nonneg_int),
+             verdict: (if $ro.verdict == "APPROVED" then "approved"
+                       elif $ro.verdict == "CHANGES_REQUESTED" then "changes-requested"
+                       else null end),
+             head: ($ro.head | head_str),
+             at: ($ro.at | ts_str),
+             count: ($ro.count | nonneg_int),
+             blocking: ($ro.blocking | nonneg_int),
+             new: ($ro.new | nonneg_int),
+             repeated: ($ro.repeated | nonneg_int),
+             _idx: $idx
+           }
+       ) | sort_by([(.round // 999999999), (.at // ""), ._idx])) as $rounds_all
+     | ($rounds_all | length) as $rounds_total
+     | ($rounds_all | if length > 50 then .[length - 50:length] else . end) as $rounds_shown
+     | ($findings_in | to_entries | map(
+         .key as $idx | .value as $f
+         | (if ($f | type) == "object" then $f else {} end) as $fo
+         | ($fo.text | text_field) as $tf
+         | ($fo.answer | text_field) as $af
+         | ($fo.note | text_field) as $nf
+         | {
+             id: ($fo.id | id_str),
+             blocking: (if ($fo.blocking | type) == "boolean" then $fo.blocking else null end),
+             status: (if $fo.status == "open" or $fo.status == "closed" then $fo.status else null end),
+             text: $tf.value,
+             textShortened: $tf.shortened,
+             answer: $af.value,
+             answerShortened: $af.shortened,
+             note: $nf.value,
+             noteShortened: $nf.shortened,
+             firstRound: ($fo.firstRound | nonneg_int),
+             lastRound: ($fo.lastRound | nonneg_int),
+             _idx: $idx,
+             _open: ($fo.status == "open")
+           }
+       )) as $findings_all
+     | ([ $findings_all[] | select(._open) ]) as $open_findings
+     | ([ $findings_all[] | select(._open | not) ]) as $closed_findings
+     | (($open_findings + $closed_findings)[0:100]) as $findings_picked
+     | {
+         malformed: false,
+         review: (if ($rounds_total == 0) then null else
+           {
+             pr: ($c.reviewRounds.pr | int_or_null),
+             stopped: ($c.reviewRounds.stop == true),
+             rounds: ($rounds_shown | map(del(._idx))),
+             roundsOmitted: ($rounds_total - ($rounds_shown | length)),
+             findings: ($findings_picked | sort_by(._idx) | map(del(._idx, ._open))),
+             findingsOmitted: (($findings_all | length) - ($findings_picked | length))
+           } end)
+       }
+   end) as $rv
+| ($p.sessions | map(
+    . as $s
+    | {
+        dispatchId: $s.dispatchId,
+        role: $s.role,
+        stage: $s.stage,
+        model: $s.model,
+        startedAt: $s.startedAt,
+        running: (if $s.dispatchId != null and ($running_map | has($s.dispatchId)) then $running_map[$s.dispatchId] else "unknown" end),
+        source: $s.source
+      }
+  )) as $sessions_out
+| (if $log_unreadable then
+     {state: "unknown", message: "session log could not be read"}
+   else
+     (($p.claim_stage == "claimed")
+      and (($p.claim_raw_ids | length) == 0)
+      and ($p.log_session_count == 0)
+      and (($lg.bad_key // false) | not)
+      and (($p.log_unresolved // false) | not)) as $new_claim
+     | (if $new_claim then false else
+          (([ $p.claim_raw_ids[]
+              | select(. as $id | (($p.log_dispatch_ids | index($id)) == null)) ] | length) > 0)
+          or ($p.claim_started_at == null)
+          or (($lg.oldest // null) != null and $p.claim_started_at != null and ($p.claim_started_at < $lg.oldest))
+          or (($lg.bad_key // false) == true)
+          or (($p.log_unresolved // false) == true)
+          or $log_missing
+          or $log_empty
+        end) as $incomplete
+     | if $incomplete then
+         {state: "incomplete", message: "older sessions not recorded"}
+       else
+         {state: "complete", message: null}
+       end
+   end) as $history
+| {
+    schemaVersion: 1,
+    generatedAt: $now,
+    error: null,
+    issue: $key,
+    repository: (if $repo_slug == "" then null else $repo_slug end),
+    kind: $kind,
+    stage: $stage,
+    sessions: $sessions_out,
+    sessionsOmitted: $p.sessionsOmitted,
+    sessionHistory: $history,
+    review: $rv.review,
+    sources: [
+      {name: "factory-files",
+       state: (if $rv.malformed then "failed" else "ok" end),
+       readAt: $now,
+       message: (if $rv.malformed then "factory files read failed" else null end)},
+      {name: "factory-log",
+       state: (if $log_unreadable then "failed" else "ok" end),
+       readAt: $now,
+       message: (if $log_unreadable then "session log could not be read" else null end)},
+      {name: "orca",
+       state: (if ($sessions_out | length) == 0 then "not-requested"
+               elif $orca_failed then "failed" else "ok" end),
+       readAt: (if ($sessions_out | length) == 0 then null else $now end),
+       message: (if ($sessions_out | length) == 0 then "not requested"
+                 elif $orca_failed then "orca not reachable" else null end)}
+    ]
+  }
+' > "$WORK_TMP/result.json" 2>/dev/null; then
+  fail_unreadable
+fi
+cat "$WORK_TMP/result.json"

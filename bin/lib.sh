@@ -152,16 +152,29 @@ policy() { jq -r "$1" "$POL"; }
 # Minutes to wait for the Code Reviewer bot: stageRouting.botReplyTimeoutMinutes when it is a whole
 # number from 3 to 30, otherwise 10 (missing, non-numeric or out of range).
 bot_reply_timeout() { policy '(.stageRouting.botReplyTimeoutMinutes // 10) as $t | if ($t|type)=="number" and $t==($t|floor) and $t>=3 and $t<=30 then $t else 10 end'; }
+# True (0) when worker-show JSON says the dispatch no longer exists: ok false with error.code
+# dispatch_not_found, the response real worker-show writes before exiting 1 for a gone worker.
+worker_show_missing() { # JSON
+  [ -n "$1" ] || return 1
+  printf '%s' "$1" | jq -e '.ok == false and .error.code == "dispatch_not_found"' >/dev/null 2>&1
+}
 # Read one worker through worker-show --json --full and fill the WORKER_* variables from both
 # the full shape (worker.state/stage, projection.stage.detail/activity, projection.resource.terminalState)
 # and the concise shape. Succeeds (0) only when worker-show returns JSON with .ok true; a failed,
-# empty or unreadable status query never reports a worker state.
+# empty or unreadable status query never reports a worker state. Sets WORKER_GONE=1 when
+# worker_show_missing recognises a confirmed gone worker, so callers can tell gone from unreadable.
 worker_show_fields() { # DISPATCH
-  local o line
+  local o line rc=0
   WORKER_STATE=""; WORKER_STAGE=""; WORKER_DETAIL=""; WORKER_ACTIVITY=""
   WORKER_TERMINAL=""; WORKER_LIVENESS=""; WORKER_UPDATED=""; WORKER_COMPLETED=""; WORKER_PROGRESS=""
+  WORKER_GONE=0
   [ -n "$1" ] || return 1
-  o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || return 1
+  o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || rc=$?
+  if [ -n "$o" ] && worker_show_missing "$o"; then
+    WORKER_GONE=1
+    return 1
+  fi
+  [ "$rc" -eq 0 ] || return 1
   [ -n "$o" ] || return 1
   printf '%s' "$o" | jq -e '.ok == true and (.result | type == "object")' >/dev/null 2>&1 || return 1
   line=$(printf '%s' "$o" | jq -r '
@@ -282,6 +295,46 @@ start_mark_probe() { # KEY
 worker_settled() { # DISPATCH -> 0 only if confirmed settled
   worker_show_fields "$1" || return 1
   worker_state_settled
+}
+# 0 a worker is running for KEY, 1 none, 2 unreadable. Check the current dispatch and every
+# stranded dispatch id (staleDispatchIds and the legacy single staleDispatchId); an id equal to
+# stoppedDispatchId is already stopped. Any unreadable status fails closed. Shared by
+# bin/cleanup.sh and bin/finish.sh so both scripts gate a workspace or branch removal that
+# rests on tree identity rather than ancestry on the same running-worker check.
+claim_worker_running() { # KEY
+  local F STOPPED IDS D
+  F="$(claim_dir "$1")/state.json"
+  [ -e "$F" ] || return 1
+  [ -f "$F" ] || return 2
+  STOPPED=$(jq -r '.stoppedDispatchId // empty' "$F" 2>/dev/null) || return 2
+  IDS=$(jq -r '
+    [(.dispatchId // ""), (.staleDispatchId // "")]
+    + (if (.staleDispatchIds // null) == null then []
+       elif (.staleDispatchIds | type) == "array" then .staleDispatchIds
+       else error("malformed staleDispatchIds") end)
+    | map(select(type == "string" and . != "")) | unique | .[]' "$F" 2>/dev/null) || return 2
+  while IFS= read -r D; do
+    [ -n "$D" ] || continue
+    [ "$STOPPED" != "$D" ] || continue
+    worker_show_fields "$D" || return 2
+    if ! worker_state_settled; then return 0; fi
+  done <<< "$IDS"
+  return 1
+}
+# 0 an open change request exists on factory/KEY, 1 none, 2 the change request list for that
+# branch could not be read or parsed. Same read and open-state test bin/cleanup.sh uses for its
+# own change request check, shared here so bin/finish.sh can reuse it for a removal that rests
+# on tree identity rather than ancestry.
+change_request_open() { # KEY
+  local key=$1 crs rc open
+  crs=$(cr_list "$REPO_GH" number,state --head "factory/$key" --state all 2>/dev/null); rc=$?
+  if [ $rc -ne 0 ] || ! printf '%s\n' "$crs" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    return 2
+  fi
+  open=$(printf '%s\n' "$crs" | jq -r '[.[] | select(((.state // "") | ascii_downcase) == "open")] | length' 2>/dev/null)
+  [ -n "$open" ] || return 2
+  [ "$open" = "0" ] && return 1
+  return 0
 }
 # Normalize the timestamp shapes Orca returns (a space or T separator, optional fractional
 # seconds and trailing Z) to %Y-%m-%dT%H:%M:%SZ and parse it as UTC epoch seconds.
@@ -606,7 +659,7 @@ worker_probe() { # DISPATCH
   o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || rc=$?
   # worker-show exits 1 for a missing dispatch, with error.code dispatch_not_found in the JSON.
   # Read that response before rejecting a non-zero exit: a missing worker is gone, not unreadable.
-  if [ "$rc" -ne 0 ] && printf '%s' "$o" | jq -e '.ok == false and .error.code == "dispatch_not_found"' >/dev/null 2>&1; then
+  if [ "$rc" -ne 0 ] && worker_show_missing "$o"; then
     WORKER_STATUS=exited
     return 0
   fi
@@ -800,6 +853,12 @@ start_outcome_note() {
 lock_dir() {
   if [[ "$1" =~ ^pr-[0-9]+$ ]]; then
     printf '%s/pr-%s-%s\n' "$LOCKS" "$PROJECT_SLUG" "${1#pr-}"
+  elif [ "$1" = merge-queue ]; then
+    if [ -z "${PROJECT_SLUG:-}" ]; then
+      echo "Set FACTORY_PROJECT to select the repository for the merge-queue lock" >&2
+      return 2
+    fi
+    printf '%s/merge-queue-%s\n' "$LOCKS" "$PROJECT_SLUG"
   else
     printf '%s/%s\n' "$LOCKS" "$1"
   fi
@@ -843,7 +902,10 @@ claim_summary_sweep() {
   exit "$rc"
 }
 case "${0##*/}" in
-  lock.sh) [[ "${2:-}" =~ ^pr-[0-9]+$ ]] || return 0;; # Global locks need no project.
+  lock.sh)
+    # Only per-repository logical names need a project; show-dir judges an on-disk directory name directly.
+    [ "${1:-}" = show-dir ] && return 0
+    [[ "${2:-}" =~ ^(pr-[0-9]+|merge-queue)$ ]] || return 0;;
   approvals.sh|release-holds.sh|recover.sh|watchdog.sh|remediate.sh|idea-list.sh) sweep_projects "$@";;
   cleanup.sh)
     for _sf_arg in "$@"; do
@@ -1213,35 +1275,69 @@ branch_is_merged() { # TIP HEAD_SHA [READ_ONLY]
   git -C "$CHECKOUT" fetch -q origin "$head" >/dev/null 2>&1 || true
   git -C "$CHECKOUT" merge-base --is-ancestor "$tip" "$head" >/dev/null 2>&1
 }
-branch_is_merged_readonly() { # TIP HEAD_SHA
-  local tip=$1 head=$2 tmp objects url base rc=1 entry key val
+# Create a throwaway bare git dir that alternates to the checkout's objects, carry over the
+# same transport and credential config keys, fetch HEAD_SHA, and print the directory path.
+# The caller removes the directory. Returns 1 without printing on setup failure.
+proof_fetch_gitdir() { # HEAD_SHA
+  local head=$1 tmp objects url base entry key val
+  [ -n "$head" ] || return 1
   base=${TMP:-${TMPDIR:-/tmp}}; base=${base%/}
   if [ ! -d "$base" ] || [ ! -w "$base" ]; then base=${TMPDIR:-/tmp}; base=${base%/}; fi
   tmp=$(mktemp -d "$base/ofs-merge-proof.XXXXXX") || return 1
   objects=$(git -C "$CHECKOUT" rev-parse --path-format=absolute --git-path objects 2>/dev/null) || { rm -rf "$tmp"; return 1; }
   url=$(git -C "$CHECKOUT" remote get-url origin 2>/dev/null) || { rm -rf "$tmp"; return 1; }
-  if git init -q --bare "$tmp" >/dev/null 2>&1 \
+  if ! { git init -q --bare "$tmp" >/dev/null 2>&1 \
      && printf '%s\n' "$objects" > "$tmp/objects/info/alternates" 2>/dev/null \
-     && git -C "$CHECKOUT" config --local --null --list > "$tmp/local-config" 2>/dev/null; then
-    # The throwaway --git-dir does not read the checkout's local config, so carry over the
-    # transport and authentication settings the fetch would otherwise lose.
-    while IFS= read -r -d '' entry; do
-      case "$entry" in
-        *$'\n'*) key=${entry%%$'\n'*}; val=${entry#*$'\n'};;
-        *) key=$entry; val=;;
-      esac
-      case "$key" in
-        core.sshcommand|core.askpass|core.gitproxy|core.sshvariant|credential.*|http.*|url.*|remote.*.proxy|remote.*.proxyauthmethod|protocol.*)
-          git --git-dir="$tmp" config --local --add "$key" "$val" >/dev/null 2>&1 || true;;
-      esac
-    done < "$tmp/local-config"
-    rm -f "$tmp/local-config"
-    ( cd "$CHECKOUT" 2>/dev/null && git --git-dir="$tmp" fetch -q "$url" "$head" >/dev/null 2>&1 ) || true
-    git --git-dir="$tmp" merge-base --is-ancestor "$tip" "$head" >/dev/null 2>&1
-    rc=$?
+     && git -C "$CHECKOUT" config --local --null --list > "$tmp/local-config" 2>/dev/null; }; then
+    rm -rf "$tmp"
+    return 1
   fi
+  # The throwaway --git-dir does not read the checkout's local config, so carry over the
+  # transport and authentication settings the fetch would otherwise lose.
+  while IFS= read -r -d '' entry; do
+    case "$entry" in
+      *$'\n'*) key=${entry%%$'\n'*}; val=${entry#*$'\n'};;
+      *) key=$entry; val=;;
+    esac
+    case "$key" in
+      core.sshcommand|core.askpass|core.gitproxy|core.sshvariant|credential.*|http.*|url.*|remote.*.proxy|remote.*.proxyauthmethod|protocol.*)
+        git --git-dir="$tmp" config --local --add "$key" "$val" >/dev/null 2>&1 || true;;
+    esac
+  done < "$tmp/local-config"
+  rm -f "$tmp/local-config"
+  ( cd "$CHECKOUT" 2>/dev/null && git --git-dir="$tmp" fetch -q "$url" "$head" >/dev/null 2>&1 ) || true
+  printf '%s\n' "$tmp"
+  return 0
+}
+branch_is_merged_readonly() { # TIP HEAD_SHA
+  local tip=$1 head=$2 tmp rc
+  tmp=$(proof_fetch_gitdir "$head") || return 1
+  git --git-dir="$tmp" merge-base --is-ancestor "$tip" "$head" >/dev/null 2>&1
+  rc=$?
   rm -rf "$tmp"
   return $rc
+}
+# True when TIP and HEAD_SHA resolve to the same tree object id in the checkout's object
+# store, so their committed files are byte-identical even when HEAD_SHA is missing locally.
+# READ_ONLY=1 proves a missing head through proof_fetch_gitdir without touching the
+# checkout; a real run fetches the head. Any unresolved object returns 1, so callers hold.
+trees_identical() { # TIP HEAD_SHA [READ_ONLY]
+  local tip=$1 head=$2 read_only=${3:-0} tip_tree head_tree tmp
+  [ -n "$tip" ] && [ -n "$head" ] || return 1
+  tip_tree=$(git -C "$CHECKOUT" rev-parse --verify -q "$tip^{tree}" 2>/dev/null) || return 1
+  [ -n "$tip_tree" ] || return 1
+  if git -C "$CHECKOUT" cat-file -e "$head^{commit}" 2>/dev/null; then
+    head_tree=$(git -C "$CHECKOUT" rev-parse --verify -q "$head^{tree}" 2>/dev/null) || return 1
+  elif [ "$read_only" = 1 ]; then
+    tmp=$(proof_fetch_gitdir "$head") || return 1
+    head_tree=$(git --git-dir="$tmp" rev-parse --verify -q "$head^{tree}" 2>/dev/null) || head_tree=""
+    rm -rf "$tmp"
+    [ -n "$head_tree" ] || return 1
+  else
+    git -C "$CHECKOUT" fetch -q origin "$head" >/dev/null 2>&1 || true
+    head_tree=$(git -C "$CHECKOUT" rev-parse --verify -q "$head^{tree}" 2>/dev/null) || return 1
+  fi
+  [ -n "$head_tree" ] && [ "$tip_tree" = "$head_tree" ]
 }
 
 # Merge mode for one ticket: policy merge.mode (auto or onApproval, default auto), overridden per ticket by the Linear

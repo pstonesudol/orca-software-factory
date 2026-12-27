@@ -18,18 +18,27 @@
 # projection.stage.backgroundWait is treated as active even when its last observation is old, so a long background
 # command is not mistaken for silence; the hard cap still releases it. Activity "done" counts as finished only when the
 # dispatch is also completed or failed; otherwise the silence limit applies. An unreadable worker status keeps the
-# claim for one sweep and releases on the next, and a sweep that skips the probe clears the stale retry counter. The
-# hard cap is checked before the fresh push and pending-CI exemptions, so a worker that keeps pushing or waiting on
-# CI cannot hold a slot forever.
-# awaiting-approval, onHold and reviewWaitUntil claims return before this gate, and CI wait limits and permanent CI
-# failures release regardless of the worker's own activity, so the DEV-547 guarantees stay intact; a startInProgress
-# mark is still probed first on every release path in this file, including those two, the one place they all go
-# through, since a mark left by a killed start is just as real there and must not be dropped blind. The mark is
-# probed whatever the recorded dispatch's own state (empty, settled, live, or unreadable): Orca's liveness verdict
-# tracks the terminal, not the task, so a recorded worker whose turn ended can still read "live" while a second,
-# genuinely new worker the mark is actually waiting for runs beside it; start_mark_probe leaves every dispatch the
-# claim already names out of its own search, so the recorded dispatch is never mistaken for the mark's worker and
-# never stands in the way of finding the real one.
+# claim for one sweep and releases on the next, and a sweep that skips the probe clears the stale retry counter except
+# the finished-ticket gate below, which releases only the claim lock and leaves the counter as it was. The hard cap is
+# checked before the fresh push and pending-CI exemptions, so a worker that keeps pushing or waiting on CI cannot
+# hold a slot forever.
+# failures release regardless of the worker, so the DEV-547 guarantees stay intact.
+# A Done or Canceled ticket is left alone: the watchdog prints and logs one skip line and changes nothing, and an
+# unreadable, null or missing state fails closed the same way. The gate runs before the review-wait rerun and the
+# stage timeout, so a finished ticket costs one Linear read and no forge read, worker probe, stop, heartbeat or claim
+# change; a healthy claim inside the stage limit makes no Linear read unless it carries reviewWaitUntil, because a
+# claim with reviewWaitUntil is read on every sweep even when its stage is fresh. The claim is left for cleanup/finish:
+# bin/cleanup.sh releases a finished ticket's claim when no other sweep finishes it, while bin/approvals.sh at
+# awaiting-approval and bin/recover.sh at the merge-queue stages or an accepted review approval finish a Done ticket
+# with a merged change request; a live worker on a finished ticket is left alone here rather than probed or stopped.
+# For every other claim, a startInProgress mark is still probed first on every release path in this file, including
+# the CI wait limit and permanent check failure paths, the one place they all go through, since a mark left by a
+# killed start is just as real there and must not be dropped blind. The mark is probed whatever the recorded
+# dispatch's own state (empty, settled, live, or unreadable): Orca's liveness verdict tracks the terminal, not the
+# task, so a recorded worker whose turn ended can still read "live" while a second, genuinely new worker the mark is
+# actually waiting for runs beside it; start_mark_probe leaves every dispatch the claim already names out of its own
+# search, so the recorded dispatch is never mistaken for the mark's worker and never stands in the way of finding
+# the real one.
 . "$(dirname "$0")/lib.sh"
 DRY=0; [ "$1" = "--dry" ] && DRY=1
 LIMIT=$(policy '.limits.stageTimeoutMinutes // 45')
@@ -191,6 +200,11 @@ worker_gate() { # K F STAGE IDLE_AGE DRY
 LOCK_HELD=0
 READ_FAILED=0
 PROBED=0
+unlock_claim_lock_only() { # release the per-ticket lock without probe-counter maintenance
+  [ "$LOCK_HELD" = 1 ] || return 0
+  "$SF/bin/claimctl.sh" unlock "$K"
+  LOCK_HELD=0
+}
 unlock_claim() { # release the per-ticket lock held for the current claim, once
   [ "$LOCK_HELD" = 1 ] || return 0
   # A sweep that never probed the worker breaks the chain of unreadable probes, so the next
@@ -209,9 +223,10 @@ unlock_claim() { # release the per-ticket lock held for the current claim, once
       fi
     fi
   fi
-  "$SF/bin/claimctl.sh" unlock "$K"
-  LOCK_HELD=0
+  unlock_claim_lock_only
 }
+ERRF=$(mktemp "${TMPDIR:-/tmp}/watchdog-err.XXXXXX" 2>/dev/null) || ERRF="$TMP/watchdog-err.$$"
+trap 'rm -f "$ERRF"' EXIT
 for K in $("$SF/bin/claimctl.sh" active all); do
   "$SF/bin/claimctl.sh" lock "$K"; rc=$?
   if [ $rc -ne 0 ]; then
@@ -234,6 +249,30 @@ for K in $("$SF/bin/claimctl.sh" active all); do
     unlock_claim; continue
   fi
   RWU=$(jq -r '.reviewWaitUntil // empty' "$F")
+  if [ "$AGE_NOHB" -gt "$LIMIT" ] || { [ -n "$RWU" ] && [[ "$RWU" =~ ^[0-9]+$ ]]; }; then
+    : > "$ERRF"
+    if OUT=$(retry orca linear issue "$K" --json 2>"$ERRF"); then
+      TSTATE=$(printf '%s\n' "$OUT" | jq -r '(.result.issue.state | if type=="object" then . else {name:.} end) as $s
+        | if ((($s.type // "") | tostring | ascii_downcase) == "canceled") or (($s.name // "") == "Canceled") then "Canceled"
+          elif (($s.name // "") == "Done") then "Done"
+          else (($s.name // "") | tostring) end' 2>/dev/null)
+    else
+      TSTATE=""
+    fi
+    case "$TSTATE" in
+      Done|Canceled)
+        echo "skip $K: ticket is $TSTATE, leaving the claim for cleanup/finish"
+        [ $DRY = 1 ] || log "$K" watchdog "skip: ticket is $TSTATE, leaving the claim for cleanup/finish"
+        unlock_claim_lock_only; continue;;
+      ""|null)
+        REASON="cannot read Linear issue $K"
+        DETAIL=$(head -n 1 "$ERRF" 2>/dev/null | tr -d '\r' | cut -c1-200)
+        [ -n "$DETAIL" ] || DETAIL="unreadable state"
+        echo "skip $K: $REASON ($DETAIL)"
+        [ $DRY = 1 ] || log "$K" watchdog "skip: $REASON ($DETAIL)"
+        unlock_claim_lock_only; continue;;
+    esac
+  fi
   if [ -n "$RWU" ] && [[ "$RWU" =~ ^[0-9]+$ ]]; then
     NOW=$(now_epoch)
     RWPR=$(jq -r '.prNumber // empty' "$F"); RWS=$(jq -r '.mergeSubject // empty' "$F")

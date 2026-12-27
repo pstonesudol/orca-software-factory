@@ -89,12 +89,18 @@ rc=0; FACTORY_PROJECT="App Two" "$B/event-guard.sh" pr 7 > "$T/guard" || rc=$?
 [ "$rc" = 10 ] && grep -q 'held by second' "$T/guard" || exit 1
 FACTORY_PROJECT="App Two" "$B/lock.sh" release pr-7
 FACTORY_PROJECT="App Two" "$B/event-guard.sh" pr 7
-for name in merge-queue e2e; do
-  FACTORY_PROJECT="App One" "$B/lock.sh" acquire "$name" first
-  if FACTORY_PROJECT="App Two" "$B/lock.sh" acquire "$name" second; then exit 1; fi
-  "$B/lock.sh" release "$name"
-done
-echo "PASS  PR locks and event guards are isolated while merge and e2e locks remain global"
+FACTORY_PROJECT="App One" "$B/lock.sh" acquire e2e first
+if FACTORY_PROJECT="App Two" "$B/lock.sh" acquire e2e second; then exit 1; fi
+"$B/lock.sh" release e2e
+FACTORY_PROJECT="App One" "$B/lock.sh" acquire merge-queue first
+FACTORY_PROJECT="App Two" "$B/lock.sh" acquire merge-queue second
+if FACTORY_PROJECT="App One" "$B/lock.sh" acquire merge-queue third; then exit 1; fi
+[ -d "$SF/state/locks/merge-queue-one" ] && [ -d "$SF/state/locks/merge-queue-custom" ]
+FACTORY_PROJECT="App One" "$B/lock.sh" release merge-queue first
+[ ! -d "$SF/state/locks/merge-queue-one" ] && [ -d "$SF/state/locks/merge-queue-custom" ]
+FACTORY_PROJECT="App Two" "$B/lock.sh" release merge-queue second
+[ ! -d "$SF/state/locks/merge-queue-custom" ]
+echo "PASS  PR locks and event guards are isolated, e2e remains global and each repository has its own merge lock"
 C="$B/claimctl.sh"
 if "$C" claim ENG-1 2>/dev/null; then exit 1; fi
 for project in "App One" "App Two"; do

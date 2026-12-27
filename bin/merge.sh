@@ -6,7 +6,7 @@
 #                 comments on the PR and the Linear issue, claim stage "awaiting-approval" (exit 5). The owner approves with the PR
 #                 label merge-approved or a PR comment that is exactly /merge. bin/approvals.sh sees the signal and reruns this
 #                 script, which then re-verifies every condition on the latest head, updates the branch, re-tests and merges.
-# Merge queue: one PR at a time under the global merge-queue lock; per-PR lock so only one remediator or merger touches a PR.
+# Merge queue: one PR at a time per repository under its merge-queue lock (state/locks/merge-queue-<slug>); per-PR lock so only one remediator or merger touches a PR.
 # With merge.allowBotMerge false, or the repository's own allowBotMerge false, the onApproval stop still happens but says
 # the PR is ready for the owner to merge by hand (nothing ever merges it).
 # Exit: 0 merged, 2 needs human, 3 PR locked by someone else, 4 conflicts, 5 awaiting approval, 6 GitHub API error (retried next sweep),
@@ -58,9 +58,9 @@ fail() { clear_review_wait; echo "$1"; log "$K" merge "NEEDS HUMAN: $1"; exit ${
 # An API or network error is not a failed merge rule: log it without NEEDS HUMAN, release the locks (EXIT trap) and exit 6. The
 # claim keeps its stage, so approvals.sh (stage awaiting-approval) or recover.sh (stage merging) runs merge.sh again on the next sweep.
 api_error() { clear_review_wait; echo "api error, will retry on next sweep: $1"; log "$K" merge "api error, will retry on next sweep: $1"; exit 6; }
-# Refresh every held lock in each wait round: the claim, merge-queue and PR locks have stale ages for crash recovery, so a
-# long CI wait, the macOS run or an extended merge queue wait must keep renewing since instead of expiring. A stale claim
-# lock would let the watchdog take the claim over and release it at its worker hard cap while this merge is still waiting.
+# Refresh every held lock in each wait round: the claim, this repository's merge-queue-<slug> and PR locks have stale ages
+# for crash recovery, so a long CI wait, the macOS run or an extended merge queue wait must keep renewing since instead of
+# expiring. A stale claim lock would let the watchdog take the claim over and release it at its worker hard cap while this merge is still waiting.
 refresh_locks() {
   "$B/lock.sh" refresh "claim-$PROJECT_SLUG-$K" "$CLAIM_LOCK_OWNER" || api_error "lost lock claim-$PROJECT_SLUG-$K (owner $CLAIM_LOCK_OWNER)"
   "$B/lock.sh" refresh "pr-$PR" "$PR_LOCK_OWNER" || api_error "lost lock pr-$PR (owner $PR_LOCK_OWNER)"
@@ -567,9 +567,9 @@ fi
 "$B/claimctl.sh" set-stage "$K" merge-queue
 # Wait longer than one holder can hold the queue: two wait_ci total budgets (60 minutes each by default), the branch
 # update grace minute, the default 180 minute preMergeStatus wait and the 5 minute unstable merge-state retry add up to
-# about 305 minutes, so the bound is 330 minutes. refresh_locks renews the claim, PR and merge-queue locks in this loop
-# too, so the watchdog cannot take the claim over and release it at its hard cap while the merge still waits for the
-# queue. The merge-queue lock's 90
+# about 305 minutes, so the bound is 330 minutes. refresh_locks renews the claim, PR and merge-queue-<slug> locks in this
+# loop too, so the watchdog cannot take the claim over and release it at its hard cap while the merge still waits for the
+# queue. The merge-queue-<slug> lock's 90
 # minute stale age is only for crash recovery: every wait round refreshes it well within that age, including each
 # 180 minute preMergeStatus wait, so it cannot expire during a live merge.
 MQ_READY_SINCE=$(jq -r '.awaitingSince // .reviewPostedAt // .stageStartedAt // empty' "$(claim_dir "$K")/state.json" 2>/dev/null)
@@ -585,10 +585,12 @@ MQ_REFRESH_SEC=${MQ_REFRESH_SEC:-60}
 [[ "$MQ_REFRESH_SEC" =~ ^[0-9]+$ ]] || MQ_REFRESH_SEC=60
 MQ_LAST_REFRESH=0
 end=$(( $(now_epoch) + MQ_WAIT_MIN*60 ))
-# mq_wake_gap pushes end out to now + the wake grace window + one more waiting round whenever it detects a newly
-# armed own gap (a sleep or stall longer than the gap threshold), so this deadline cannot fire in the very round the
-# grace window opens, while the lock is still free. It never moves on a later round of the same grace window, and it
-# never moves for a waiter that only sees the shared marker from a peer's gap without a gap of its own.
+# mq_wake_gap pushes end out to now + the wake grace window + one worst case waiting round (mq_gap_seconds, the
+# gap threshold) + 20 seconds whenever it detects a newly armed own gap (a sleep or stall longer than the gap
+# threshold), so this deadline cannot fire in the very round the grace window opens, while the lock is still free,
+# and an 80 second or slower forced refresh right after waking still fits before the deadline. It never moves on a
+# later round of the same grace window, and it never moves for a waiter that only sees the shared marker from a peer's
+# gap without a gap of its own.
 # queue_refresh_tick: refresh this waiter's forge facts at most every MQ_REFRESH_SEC and leave at once on a conflict.
 queue_refresh_tick() {
   local now state
@@ -600,33 +602,44 @@ queue_refresh_tick() {
     [ "$state" = conflict ] && fail "merge conflicts with $BASE_BRANCH, remediation needed" 4
   fi
 }
-# mq_wake_gap: run the one gap check; when it fires, reset the refresh timer, push the deadline out so the grace
-# window plus one more waiting round always fits before it, and log the wake once. Returns 0 on a gap. The deadline
-# only moves here, on a newly detected own gap, never on a later round of the same grace window, so a waiter that
-# merely sees the shared marker from a peer's gap never extends its own deadline.
+# mq_wake_gap [RESET]: run the one gap check; when it fires, reset the refresh timer, push the deadline out so the
+# grace window plus one worst case round always fits before it (230 seconds with the defaults: 60 + 150 + 20), and
+# log the wake once. Returns 0 on a gap. The deadline only moves here, on a newly detected own gap, never on a later
+# round of the same grace window, so a waiter that merely sees the shared marker from a peer's gap never extends its
+# own deadline. A waiter whose own refreshes are always slow arms at most FACTORY_MERGE_QUEUE_MAX_WAKE_WINDOWS windows
+# in a row (default 3), after which mq_wake_check returns 1 and the waiter resumes the normal path. RESET (passed
+# through to mq_wake_check, default 1) must be 0 at every call in the wait loop except the last one right before the
+# deadline test: that is the only call made after this round's own refresh has had the chance to run, so it is the
+# only one allowed to clear a reached cap back to 0 on a gap free round; every earlier call in the same round, and
+# every call inside take_queue_lock, passes 0 so a quiet moment before this round's own (possibly slow) refresh runs
+# cannot clear a cap reached on an earlier round and let the pattern hold off a lock attempt all over again, whatever
+# MQ_REFRESH_SEC is and however many peers are waiting. Even that final call will not clear the cap when an earlier
+# RESET 0 call in the same round already absorbed a capped gap, so a slow round with a held lock cannot reset the cap
+# and start a fresh run of windows and deadline extensions.
 mq_wake_gap() {
-  if mq_wake_check "$K" "$PR"; then
+  local reset=${1:-1}
+  if mq_wake_check "$K" "$PR" "$reset"; then
     MQ_LAST_REFRESH=0
     local room
-    room=$(( $(now_epoch) + $(mq_wake_grace_seconds) + 20 ))
+    room=$(( $(now_epoch) + $(mq_wake_grace_seconds) + $(mq_gap_seconds) + 20 ))
     [ "$room" -gt "$end" ] && end=$room
     log "$K" merge "merge queue wake after a gap, holding the order for one waiting round"
     return 0
   fi
   return 1
 }
-# take_queue_lock: take the merge-queue lock only when neither a shared or local grace window nor the gap check just
+# take_queue_lock: take this repository's merge-queue lock only when neither a shared or local grace window nor the gap check just
 # before it holds this waiter off, then check once more right after acquisition; a grace window or gap seen after taking
 # it releases our own lock and leaves this waiter waiting. In grace this neither logs a wake nor rewrites or re-arms the
 # marker, so windows cannot chain. Keeps HAVE_Q set while the lock is held. Returns 0 with the lock held, 2 when held
-# off by a gap or grace and 1 when another process holds it.
+# off by a gap or grace and 1 when another process holds it. Both gap checks pass RESET 0: see mq_wake_gap.
 take_queue_lock() {
-  if mq_in_grace || mq_wake_gap; then
+  if mq_in_grace || mq_wake_gap 0; then
     return 2
   fi
   "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 90 || return 1
   HAVE_Q=1
-  if mq_in_grace || mq_wake_gap; then
+  if mq_in_grace || mq_wake_gap 0; then
     "$B/lock.sh" release merge-queue "$QUEUE_LOCK_OWNER" >/dev/null 2>&1 || true
     HAVE_Q=0
     return 2
@@ -636,13 +649,13 @@ take_queue_lock() {
 while :; do
   refresh_locks
   "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
-  mq_wake_gap || true
+  mq_wake_gap 0 || true
   mq_touch "$K" "$PR" 2>/dev/null || true
   if mq_in_grace; then
     # After a sleep or a long stall, hold the order for one waiting round so sleeping peers can refresh before we prune
     # them or take the lone waiter fast path. A conflict found by the refresh still leaves at once with exit 4.
     queue_refresh_tick
-  elif mq_wake_gap; then
+  elif mq_wake_gap 0; then
     # A gap found right before the prune skips the prune and every lock attempt in this round.
     queue_refresh_tick
   else
@@ -663,6 +676,13 @@ while :; do
       fi
     fi
   fi
+  # Check once more right before the deadline test, so a sleep that fell inside this round's refresh is still
+  # noticed and extends the deadline whatever branch the round took (a fresh peer marker or mq_next picking a peer).
+  # This is the one call in the loop left at the default RESET 1: it runs after this round's own refresh, if any, so
+  # a gap free result here may clear a cap reached on an earlier round, except when an earlier RESET 0 check in this
+  # same round already saw and consumed a capped gap; mq_wake_check remembers that and keeps the cap until a genuinely
+  # gap free round.
+  mq_wake_gap || true
   [ "$(now_epoch)" -ge "$end" ] && fail "merge queue wait timeout"
   sleep 20
 done
