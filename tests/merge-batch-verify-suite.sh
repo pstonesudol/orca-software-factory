@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2034
 # tests/merge-batch-verify-suite.sh [REPO_DIR]
 # Candidate verification gates: merge state clean or behind, unknown member state after a merge call, unreadable Linear labels, merge queue order, and a signal after the last merge.
 # Stubbed suite for bin/merge-batch.sh; uses the shared stubs and fixture in tests/merge-batch-lib.sh.

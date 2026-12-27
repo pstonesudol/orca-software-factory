@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2034
 # tests/merge-batch-merge-suite.sh [REPO_DIR]
 # Merge call outcomes: refusals of the first, second and last member, unreadable trees after the merges, dropped candidates starting once on the single path, and one refused merge retry.
 # Stubbed suite for bin/merge-batch.sh; uses the shared stubs and fixture in tests/merge-batch-lib.sh.

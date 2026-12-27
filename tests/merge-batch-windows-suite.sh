@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2034
 # tests/merge-batch-windows-suite.sh [REPO_DIR]
 # Interruption and create/acquire/delete windows, cleanup, exit 8 fallbacks, tree mismatch, ordering and maxSize, preMergeStatus, commit status waits and signal during the merges.
 # Stubbed suite for bin/merge-batch.sh; uses the shared stubs and fixture in tests/merge-batch-lib.sh.

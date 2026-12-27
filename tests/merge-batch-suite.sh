@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2034
 # tests/merge-batch-suite.sh [REPO_DIR]
 # Core batch acceptance criteria: one check wait for three ready pull requests, a failing batch falls back to single merges, conflicts are left out, base or head changes discard the batch, unapproved or failing candidates never enter, re-verification catches changes during the wait, and F19 build merge retries keep only the last attempt result.
 # Stubbed suite for bin/merge-batch.sh; uses the shared stubs and fixture in tests/merge-batch-lib.sh.
