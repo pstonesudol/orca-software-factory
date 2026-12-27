@@ -147,6 +147,7 @@ Review recorded for $head. Authored by AI"
     exit 0;;
   "api graphql "*)
     num=$(printf '%s' "$*" | sed -n 's/.*pullRequest(number:\([0-9][0-9]*\)).*/\1/p')
+    if [ -n "$num" ] && [ -f "$(cpath "fail-graphql-$num")" ]; then echo "gh: HTTP 500" >&2; exit 1; fi
     if [ -n "$num" ] && [ -f "$(cpath "unresolved-$num")" ]; then cat "$(cpath "unresolved-$num")"
     elif [ -f "$(cpath unresolved)" ]; then cat "$(cpath unresolved)"
     else echo 0; fi
@@ -380,6 +381,71 @@ exclude_case "with a red check" red_check
 exclude_case "with an unresolved review thread" open_thread
 exclude_case "with a changes-requested review" changes_requested
 exclude_case "with a blocking label" blocking_label
+
+echo "--- re-verification after the wait discards the batch when a merge condition changes during the wait"
+recheck_setup() {
+  reset_all
+  add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+  cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+}
+recheck_assert() { # NAME EXPECTED_LOG
+  local name=$1 expect=$2
+  ok "$name: batch discarded with exit 9 and the reason logged" "[ $rc = 9 ] && grep -q -F '$expect' '$T/out'"
+  ok "$name: nothing is merged" "[ ! -s '$STUB_LOG.merges' ]"
+  ok "$name: both temporary branches are gone and locks released" "refs_cleaned && locks_free"
+  wait_for_lines "$STUB_LOG.single" 3; ok "$name: the single path handles all three pull requests" "[ \$(wc -l < '$STUB_LOG.single' | tr -d ' ') = 3 ]"
+}
+
+recheck_setup
+cat > "$STUB_CTRL/hook-after-checks" <<'EOF'
+#!/bin/bash
+echo 1 > "$STUB_CTRL/unresolved-6"
+EOF
+rc=$(run_mb); recheck_assert "an unresolved review thread that appears during the wait" "unresolved review threads: 1"
+
+recheck_setup
+cat > "$STUB_CTRL/hook-after-checks" <<'EOF'
+#!/bin/bash
+printf '[{"id":1,"user":{"login":"alice","type":"User"},"state":"CHANGES_REQUESTED","submitted_at":"2026-01-01T00:00:00Z","commit_id":"%s"}]' "$(cat "$STUB_CTRL/pr-6.head")" > "$STUB_CTRL/reviews-6.json"
+EOF
+rc=$(run_mb); recheck_assert "a CHANGES_REQUESTED review that appears during the wait" "changes requested by alice"
+
+recheck_setup
+cat > "$STUB_CTRL/hook-after-checks" <<'EOF'
+#!/bin/bash
+printf '["needs-human"]' > "$STUB_CTRL/linear-ENG-2.labels"
+EOF
+rc=$(run_mb); recheck_assert "a needs-human label that appears during the wait" "blocking label on ENG-2"
+
+recheck_setup
+cat > "$STUB_CTRL/hook-after-checks" <<'EOF'
+#!/bin/bash
+p="$HOME/.orca/software-factory/intake-policy.json"
+jq '.repositories["Test App"].allowBotMerge=false' "$p" > "$p.t" && mv "$p.t" "$p"
+EOF
+rc=$(run_mb); recheck_assert "allowBotMerge switched off during the wait" "policy forbids merge"
+
+recheck_setup
+jq '.merge.batch.checksRe="^batchcheck$" | .merge.batch.requiredCheckCount=1' "$P" > "$T/p" && mv "$T/p" "$P"
+printf '%s' '{"total_count":1,"check_runs":[{"name":"batchcheck","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+cat > "$STUB_CTRL/hook-after-checks" <<'EOF'
+#!/bin/bash
+printf '%s' '[{"name":"batchcheck","conclusion":"SUCCESS","status":"COMPLETED","startedAt":"2026-01-01T00:00:00Z"},{"name":"build","conclusion":"SUCCESS","status":"COMPLETED","startedAt":"2026-01-01T00:00:00Z"},{"name":"test","conclusion":"FAILURE","status":"COMPLETED","startedAt":"2026-01-01T00:00:00Z"}]' > "$STUB_CTRL/pr-6.checks"
+EOF
+rc=$(run_mb); recheck_assert "a batch checksRe override keeps the pull request's own checks on the normal values" "CI not green on PR 6"
+ok "the batch checks passed under the override before re-verification discarded" "! grep -q 'batch checks failed' '$T/out'"
+
+echo "--- a forge API error during re-verification merges nothing and exits 6"
+recheck_setup
+cat > "$STUB_CTRL/hook-after-checks" <<'EOF'
+#!/bin/bash
+: > "$STUB_CTRL/fail-graphql-6"
+EOF
+rc=$(run_mb)
+ok "API error during re-verification exits 6" "[ $rc = 6 ]"
+ok "API error merges nothing" "[ ! -s '$STUB_LOG.merges' ]"
+ok "API error deletes both branches and releases locks" "refs_cleaned && locks_free"
+ok "API error does not start the single path" "[ ! -e '$STUB_LOG.single' ]"
 
 echo "--- an interrupted run leaves no temporary branch and no held claim, pr or queue lock"
 reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
