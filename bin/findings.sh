@@ -221,7 +221,7 @@ case "$CMD" in
       .stop = true | .ownerQuestionAt = $now
     else . end
     )
-    | (if .reviewRounds.stop == true and (.reviewRounds.ownerQuestionAt // "") == $now and .onHold != true
+    | (if .reviewRounds.stop == true and (.reviewRounds.ownerQuestionAt // "") == $now
        then .onHold = true | .updatedAt = $now
             | del(.overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue)
        else . end)

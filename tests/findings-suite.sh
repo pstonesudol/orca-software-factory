@@ -231,6 +231,22 @@ printf 'FINDING 1 [blocking]: Resume wait round three\n' > "$T/r27-3.md"
 rc=0; "$SF/bin/findings.sh" resume ENG-27 > "$T/resume27.out" 2>&1 || rc=$?
 ok "findings.sh resume exits 0 and clears waitingForPr and waitingForIssue" "[ $rc = 0 ] && jq -e '.onHold==false and ((.waitingForPr // null)==null) and ((.waitingForIssue // null)==null)' '$SF/state/claims/test-app/ENG-27/state.json' >/dev/null"
 
+echo "--- 5e. a late round-limit stop on an already held recorded wait turns it into an owner decision"
+claim ENG-28 fix
+"$SF/bin/claimctl.sh" set-field ENG-28 repo acme/test-app
+"$SF/bin/claimctl.sh" set-field ENG-28 onHold true
+"$SF/bin/claimctl.sh" set-field ENG-28 waitingForPr 144
+printf 'FINDING 1 [blocking]: Held wait round one\n' > "$T/r28-1.md"
+printf 'FINDING 1 [blocking]: Held wait round two\n' > "$T/r28-2.md"
+printf 'FINDING 1 [blocking]: Held wait round three\n' > "$T/r28-3.md"
+"$SF/bin/findings.sh" record ENG-28 93 CHANGES_REQUESTED "$T/r28-1.md" aaaa128 >/dev/null 2>&1
+"$SF/bin/findings.sh" record ENG-28 93 CHANGES_REQUESTED "$T/r28-2.md" bbbb128 >/dev/null 2>&1
+"$SF/bin/findings.sh" record ENG-28 93 CHANGES_REQUESTED "$T/r28-3.md" cccc128 >/dev/null 2>&1
+ok "late round-limit stop on a held wait clears waitingForPr and keeps onHold true" "jq -e '.onHold==true and ((.waitingForPr // null)==null) and ((.waitingForIssue // null)==null) and .reviewRounds.stop==true' '$SF/state/claims/test-app/ENG-28/state.json' >/dev/null"
+rc=0; "$SF/bin/status.sh" --json --sf "$SF" > "$T/st28-stopped.json" 2>/dev/null || rc=$?
+ok "late round-limit stop on a held wait: status exits 0" "[ $rc = 0 ]"
+ok "late round-limit stop on a held wait shows needs-you-decision and a decision row" "jq -e '(.claims | any(.[]; .issue == \"ENG-28\" and .status == \"needs-you-decision\" and .blockedBy.pr == null and .blockedBy.issue == null)) and (.ownerQueue | any(.[]; .issue == \"ENG-28\" and .type == \"decision\"))' '$T/st28-stopped.json' >/dev/null"
+
 echo "--- 6. the round and finding count are logged per verdict"
 claim ENG-6 review
 : > "$SF/logs/factory.jsonl"
