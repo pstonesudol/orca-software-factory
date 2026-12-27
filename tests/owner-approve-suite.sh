@@ -145,7 +145,7 @@ reset_run() {
     STUB_SECOND_VIEW_FAIL=0 STUB_SECOND_VIEW_NONJSON=0 \
     STUB_LABELS_FAIL=0 STUB_LABELS_FAIL_AFTER_ADD=0 STUB_LABELS_NONJSON=0 STUB_DIFF_FAIL=0 \
     STUB_REMOVE_FAIL=0 STUB_ADD_FAIL=0 STUB_ADD_FAIL_APPLIED=0 STUB_DIFF_TEXT="$DIFF_TEXT" \
-    STUB_SIGNAL_AFTER_ADD= STUB_SIGNAL_ON_LABELS=
+    STUB_SIGNAL_AFTER_ADD='' STUB_SIGNAL_ON_LABELS=''
 }
 run_cmd() {
   out=$(env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE -u CLAUDE_CODE_IS_COWORK \
@@ -340,19 +340,19 @@ for sig in TERM INT HUP; do
   reset_run
   export STUB_SIGNAL_AFTER_ADD=$sig
   run_cmd ENG-1 --pr 7 --head "$HEAD" --json
-  export STUB_SIGNAL_AFTER_ADD=
+  export STUB_SIGNAL_AFTER_ADD=''
   ok "a $sig signal after the label exits $want_rc, removes the label this run added and releases the lock" "[ $rc = $want_rc ] && [ \"\$(grep -c -- '--remove-label merge-approved' '$STUB_LOG')\" = 1 ] && ! labels_has_approved && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
 done
 reset_run
 export STUB_SIGNAL_AFTER_ADD=TERM STUB_REMOVE_FAIL=1
 run_cmd ENG-1 --pr 7 --head "$HEAD" --json
-export STUB_SIGNAL_AFTER_ADD= STUB_REMOVE_FAIL=0
+export STUB_SIGNAL_AFTER_ADD='' STUB_REMOVE_FAIL=0
 ok "a signal after the label whose removal fails exits 7 label-left-behind" "[ $rc = 7 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"label-left-behind\" and .approved==false and .labelLeftBehind==true' >/dev/null && labels_has_approved && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
 reset_run
 printf 'merge-approved\n' > "$STUB_LABELS_FILE"
 export STUB_SIGNAL_ON_LABELS=TERM
 run_cmd ENG-1 --pr 7 --head "$HEAD" --json
-export STUB_SIGNAL_ON_LABELS=
+export STUB_SIGNAL_ON_LABELS=''
 ok "a TERM signal before the add exits 143, leaves a label that was already there and releases the lock" "[ $rc = 143 ] && labels_has_approved && [ -z \"\$(grep -F -- '--remove-label' '$STUB_LOG')\" ] && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
 
 echo "--- unreadable forge answers never approve"
@@ -404,7 +404,6 @@ reset_run
 clear_args=()
 for v in $SIGNALS; do clear_args+=(-u "$v"); done
 out=$(env "${clear_args[@]}" CODEX_THREAD_ID=thread-1 CODEX_SANDBOX=1 AI_AGENT=codex ORCA_AGENT_SESSION_ID=session-1 GH_TRY_FAST=1 "$APP" ENG-1 --pr 7 --head "$HEAD" --json 2>"$T/err"); rc=$?
-err=$(cat "$T/err")
 ok "a Codex agent session with CODEX_THREAD_ID, CODEX_SANDBOX, AI_AGENT=codex and ORCA_AGENT_SESSION_ID refuses with exit 4 and no forge call" "[ $rc = 4 ] && printf '%s' \"\$out\" | jq -e '.code==\"agent-session\" and .approved==false' >/dev/null && [ \"\$(gh_calls)\" = 0 ] && ! labels_has_approved"
 
 echo "--- claim lock held"
