@@ -100,6 +100,8 @@ case "$*" in
     echo '{"ref":"refs/heads/factory/batch/test-app-1","object":{"sha":"basetip000"}}'; exit 0;;
   "api -X DELETE repos/acme/repo/git/refs/heads/"*)
     echo "WRITE-CALLED" >> "$STUB_LOG.write"
+    [ "${STUB_DELETE_BRANCH_MISSING:-0}" = 1 ] && { echo "gh: Reference does not exist (HTTP 422)" >&2; exit 1; }
+    [ "${STUB_DELETE_BRANCH_FAIL:-0}" = 1 ] && { echo "gh: HTTP 500" >&2; exit 1; }
     exit 0;;
   "api -X POST repos/acme/repo/merges "*)
     echo "WRITE-CALLED" >> "$STUB_LOG.write"
@@ -338,6 +340,10 @@ rc=0; bash -c ". '$D/bin/forge.sh'; cr_create_branch acme/repo '' basetip000" >/
 ok "cr_create_branch refuses an empty branch name without calling gh" "[ $rc = 2 ] && [ ! -s '$STUB_LOG' ] && grep -q 'empty branch name' '$T/err'"
 OUT=$(run 'cr_delete_branch acme/repo factory/batch/test-app-1'); rc=$?
 ok "cr_delete_branch deletes the branch ref" "[ $rc = 0 ] && grep -q 'api -X DELETE repos/acme/repo/git/refs/heads/factory/batch/test-app-1' '$STUB_LOG'"
+OUT=$(STUB_DELETE_BRANCH_MISSING=1 run 'cr_delete_branch acme/repo factory/batch/test-app-gone'); rc=$?
+ok "cr_delete_branch treats a missing ref as already deleted" "[ $rc = 0 ]"
+OUT=$(STUB_DELETE_BRANCH_FAIL=1 run 'cr_delete_branch acme/repo factory/batch/test-app-1'); rc=$?
+ok "cr_delete_branch still fails on another error" "[ $rc -ne 0 ] && grep -q 'could not delete branch factory/batch/test-app-1' '$T/err'"
 OUT=$(run 'cr_merge_into acme/repo main head1 msg'); rc=$?
 ok "cr_merge_into prints merged on a created merge" "[ $rc = 0 ] && [ \"\$OUT\" = merged ] && grep -q 'api -X POST repos/acme/repo/merges -f base=main -f head=head1 -f commit_message=msg' '$STUB_LOG'"
 OUT=$(STUB_MERGE_INTO_MODE=uptodate run 'cr_merge_into acme/repo main head1 msg'); rc=$?

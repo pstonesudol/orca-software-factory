@@ -2,7 +2,7 @@
 # tests/merge-batch-suite.sh [REPO_DIR]
 # Stubbed suite for bin/merge-batch.sh and the batch merge acceptance criteria: three ready pull requests merge with one
 # check wait, a failing batch falls back to single merges, conflicts are left out, main or head changes discard the batch,
-# unapproved or failing candidates never enter, interruption and cleanup leave no branch or lock, switch off/GitLab/single/
+# unapproved or failing candidates never enter, interruption and cleanup leave no branch or lock, F16/F17 create and acquire windows, lost create replies and branch delete retries, switch off/GitLab/single/
 # strict/unknown exit 8 unchanged, tree mismatch exits 2, ordering and maxSize cap, and a bad maxSize falls back to 5.
 # Uses stub gh and orca in a fake HOME and never touches the real tools or network.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-merge-batch-suite.XXXXXX") || exit 2
@@ -52,12 +52,49 @@ case "$*" in
       shift
     done
     branch=${ref#refs/heads/}
+    if [ -f "$(cpath "branch-$(safe "$branch")")" ]; then
+      echo "gh: Reference already exists (HTTP 422)" >&2
+      exit 1
+    fi
     printf '%s' "$sha" > "$(cpath "branch-$(safe "$branch")")"
     echo "create $branch $sha" >> "$STUB_LOG.refs"
+    case "$branch" in
+      factory/batch-build/*) bhook=hook-term-build-create;;
+      factory/batch/*) bhook=hook-term-test-create;;
+      *) bhook="";;
+    esac
+    if [ -n "$bhook" ] && [ -f "$(cpath "$bhook")" ]; then
+      rm -f "$(cpath "$bhook")"
+      kill -TERM "$STUB_BATCH_PID" 2>/dev/null || true
+      echo "signalled TERM during create of $branch" >&2
+    fi
+    lhook=""
+    if [ -f "$(cpath hook-lost-create-reply)" ]; then lhook=hook-lost-create-reply; fi
+    case "$branch" in
+      factory/batch/*) [ -f "$(cpath hook-lost-create-test-reply)" ] && lhook=hook-lost-create-test-reply;;
+    esac
+    if [ -n "$lhook" ]; then
+      rm -f "$(cpath "$lhook")"
+      echo "gh: HTTP 502 Bad Gateway" >&2
+      exit 1
+    fi
     echo '{"ref":"'"$ref"'","object":{"sha":"'"$sha"'"}}'
     exit 0;;
   "api -X DELETE repos/acme/test-app/git/refs/heads/"*)
     branch=${4#repos/acme/test-app/git/refs/heads/}
+    if [ -f "$(cpath fail-delete-once)" ]; then
+      rm -f "$(cpath fail-delete-once)"
+      echo "gh: HTTP 502 Bad Gateway" >&2
+      exit 1
+    fi
+    case "$branch" in
+      factory/batch/*) [ -f "$(cpath fail-delete-test)" ] && { echo "gh: HTTP 502 Bad Gateway" >&2; exit 1; };;
+      factory/batch-build/*) [ -f "$(cpath fail-delete-build)" ] && { echo "gh: HTTP 502 Bad Gateway" >&2; exit 1; };;
+    esac
+    if [ ! -f "$(cpath "branch-$(safe "$branch")")" ]; then
+      echo "gh: Reference does not exist (HTTP 422)" >&2
+      exit 1
+    fi
     rm -f "$(cpath "branch-$(safe "$branch")")"
     echo "delete $branch" >> "$STUB_LOG.refs"
     exit 0;;
@@ -301,6 +338,21 @@ echo "single $1 $2 $3 lock=$lock" >> "$STUB_LOG.single"
 exit 0
 EOS
 chmod +x "$SF/bin/finish.sh" "$SF/bin/merge.sh"
+# Wrap the installed lock.sh so a test can signal the batch right after a named acquire returns, during the call's
+# window, without changing bin/lock.sh. Without a matching hook file the wrapper just runs the real script.
+mv "$SF/bin/lock.sh" "$SF/bin/lock.sh.real"
+cat > "$SF/bin/lock.sh" <<'EOS'
+#!/bin/bash
+d=$(cd "$(dirname "$0")" && pwd)
+if [ "${1:-}" = acquire ] && [ -n "${STUB_BATCH_PID:-}" ] && [ -n "${STUB_CTRL:-}" ] && [ -f "$STUB_CTRL/hook-term-lock-${2:-}" ]; then
+  rm -f "$STUB_CTRL/hook-term-lock-${2:-}"
+  "$d/lock.sh.real" "$@"; rc=$?
+  kill -TERM "$STUB_BATCH_PID" 2>/dev/null || true
+  exit $rc
+fi
+exec "$d/lock.sh.real" "$@"
+EOS
+chmod +x "$SF/bin/lock.sh"
 
 reset_all() {
   rm -rf "$STUB_CTRL"; mkdir -p "$STUB_CTRL"
@@ -358,6 +410,12 @@ refs_cleaned() {
   created=$(grep -c '^create ' "$STUB_LOG.refs" 2>/dev/null || echo 0)
   deleted=$(grep -c '^delete ' "$STUB_LOG.refs" 2>/dev/null || echo 0)
   [ "$created" -ge 2 ] && [ "$created" = "$deleted" ] && grep -q '^create factory/batch-build/' "$STUB_LOG.refs" && grep -q '^create factory/batch/' "$STUB_LOG.refs" && grep -q '^delete factory/batch-build/' "$STUB_LOG.refs" && grep -q '^delete factory/batch/' "$STUB_LOG.refs"
+}
+branch_files_left() {
+  find "$STUB_CTRL" -maxdepth 1 -name 'branch-factory_batch*' 2>/dev/null | wc -l | tr -d ' '
+}
+locks_free_except() { # LOCK_DIR_NAME_TO_KEEP
+  [ -z "$(find "$SF/state/locks" -mindepth 1 -maxdepth 1 ! -name "$1" 2>/dev/null)" ] && [ -z "$(find "$SF/state/merge-queue" -mindepth 1 -name '*.json' 2>/dev/null)" ]
 }
 H1=1000000000000000000000000000000000000001
 H2=2000000000000000000000000000000000000002
@@ -546,6 +604,112 @@ ok "status --json during the running batch reports a non-null mergeLine with the
 ok "the interrupted run exits nonzero and leaves both branches deleted" "[ $irc -ne 0 ] && refs_cleaned"
 ok "the interrupted run leaves no lock or queue entry" "locks_free"
 ok "the interrupted run merged nothing" "[ ! -s '$STUB_LOG.merges' ]"
+
+echo "--- F16: lock.sh release and claimctl.sh unlock with a wrong owner change nothing"
+reset_all
+"$SF/bin/lock.sh" acquire pr-6 other-owner 90 >/dev/null 2>&1
+rrc=0; "$SF/bin/lock.sh" release pr-6 batch-owner >/dev/null 2>&1 || rrc=$?
+ok "F16 lock.sh release with a wrong owner returns nonzero and leaves the lock untouched" "[ $rrc -ne 0 ] && [ \"\$(jq -r '.owner // empty' '$SF/state/locks/pr-test-app-6/owner.json' 2>/dev/null)\" = other-owner ]"
+CLAIM_LOCK_OWNER=other-owner "$SF/bin/claimctl.sh" lock ENG-1 >/dev/null 2>&1
+urc=0; "$SF/bin/claimctl.sh" unlock ENG-1 batch-owner >/dev/null 2>&1 || urc=$?
+ok "F16 claimctl.sh unlock with a wrong owner returns nonzero and leaves the claim lock untouched" "[ $urc -ne 0 ] && [ \"\$(jq -r '.owner // empty' '$SF/state/locks/claim-test-app-ENG-1/owner.json' 2>/dev/null)\" = other-owner ]"
+
+echo "--- F16: TERM during each branch create and lock acquire window leaves nothing of this run held"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+"$SF/bin/lock.sh" acquire pr-7 other-owner 90 >/dev/null 2>&1
+: > "$STUB_CTRL/hook-term-build-create"
+rc=$(run_mb_signal)
+ok "F16 TERM during the build branch create exits 143" "[ $rc = 143 ]"
+ok "F16 TERM during the build branch create deletes the build branch" "[ \$(branch_files_left) = 0 ] && grep -q '^create factory/batch-build/' '$STUB_LOG.refs' && grep -q '^delete factory/batch-build/' '$STUB_LOG.refs'"
+ok "F16 TERM during the build branch create releases the batch locks and leaves the other lock untouched" "locks_free_except pr-test-app-7 && [ \"\$(jq -r '.owner // empty' '$SF/state/locks/pr-test-app-7/owner.json' 2>/dev/null)\" = other-owner ]"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+"$SF/bin/lock.sh" acquire pr-7 other-owner 90 >/dev/null 2>&1
+: > "$STUB_CTRL/hook-term-test-create"
+rc=$(run_mb_signal)
+ok "F16 TERM during the test branch create exits 143" "[ $rc = 143 ]"
+ok "F16 TERM during the test branch create deletes both temporary branches" "[ \$(branch_files_left) = 0 ] && refs_cleaned"
+ok "F16 TERM during the test branch create releases the batch locks and leaves the other lock untouched" "locks_free_except pr-test-app-7 && [ \"\$(jq -r '.owner // empty' '$SF/state/locks/pr-test-app-7/owner.json' 2>/dev/null)\" = other-owner ]"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+"$SF/bin/lock.sh" acquire pr-7 other-owner 90 >/dev/null 2>&1
+: > "$STUB_CTRL/hook-term-lock-merge-queue"
+rc=$(run_mb_signal)
+ok "F16 TERM during the queue lock acquire exits 143" "[ $rc = 143 ]"
+ok "F16 TERM during the queue lock acquire leaves no temporary branch and no held queue lock" "[ \$(branch_files_left) = 0 ] && [ ! -d '$SF/state/locks/merge-queue-test-app' ]"
+ok "F16 TERM during the queue lock acquire releases the batch locks and leaves the other lock untouched" "locks_free_except pr-test-app-7 && [ \"\$(jq -r '.owner // empty' '$SF/state/locks/pr-test-app-7/owner.json' 2>/dev/null)\" = other-owner ]"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+"$SF/bin/lock.sh" acquire pr-7 other-owner 90 >/dev/null 2>&1
+: > "$STUB_CTRL/hook-term-lock-pr-5"
+rc=$(run_mb_signal)
+ok "F16 TERM during a pull request lock acquire exits 143" "[ $rc = 143 ]"
+ok "F16 TERM during a pull request lock acquire leaves no temporary branch and no held lock of this run" "[ \$(branch_files_left) = 0 ] && locks_free_except pr-test-app-7 && [ ! -d '$SF/state/locks/pr-test-app-5' ]"
+ok "F16 TERM during a pull request lock acquire leaves the other lock untouched" "[ \"\$(jq -r '.owner // empty' '$SF/state/locks/pr-test-app-7/owner.json' 2>/dev/null)\" = other-owner ]"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+"$SF/bin/lock.sh" acquire claim-test-app-ENG-2 other-owner 90 >/dev/null 2>&1
+: > "$STUB_CTRL/hook-term-lock-claim-test-app-ENG-1"
+rc=$(run_mb_signal)
+ok "F16 TERM during a claim lock acquire exits 143" "[ $rc = 143 ]"
+ok "F16 TERM during a claim lock acquire leaves no temporary branch and no held lock of this run" "[ \$(branch_files_left) = 0 ] && locks_free_except claim-test-app-ENG-2 && [ ! -d '$SF/state/locks/claim-test-app-ENG-1' ]"
+ok "F16 TERM during a claim lock acquire leaves the other lock untouched" "[ \"\$(jq -r '.owner // empty' '$SF/state/locks/claim-test-app-ENG-2/owner.json' 2>/dev/null)\" = other-owner ]"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+"$SF/bin/lock.sh" acquire pr-5 other-owner 90 >/dev/null 2>&1
+: > "$STUB_CTRL/hook-term-lock-pr-5"
+rc=$(run_mb_signal)
+ok "F16 TERM during a refused pull request lock acquire exits 143 and leaves the other owner's lock untouched" "[ $rc = 143 ] && [ \"\$(jq -r '.owner // empty' '$SF/state/locks/pr-test-app-5/owner.json' 2>/dev/null)\" = other-owner ] && locks_free_except pr-test-app-5 && [ \$(branch_files_left) = 0 ]"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+CLAIM_LOCK_OWNER=other-owner "$SF/bin/claimctl.sh" lock ENG-1 >/dev/null 2>&1
+: > "$STUB_CTRL/hook-term-lock-claim-test-app-ENG-1"
+rc=$(run_mb_signal)
+ok "F16 TERM during a refused claim lock acquire exits 143 and leaves the other owner's lock untouched" "[ $rc = 143 ] && [ \"\$(jq -r '.owner // empty' '$SF/state/locks/claim-test-app-ENG-1/owner.json' 2>/dev/null)\" = other-owner ] && locks_free_except claim-test-app-ENG-1 && [ \$(branch_files_left) = 0 ]"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+"$SF/bin/lock.sh" acquire merge-queue other-owner 90 >/dev/null 2>&1
+: > "$STUB_CTRL/hook-term-lock-merge-queue"
+rc=$(run_mb_signal)
+ok "F16 TERM during a refused queue lock acquire exits 143 and leaves the other owner's lock untouched" "[ $rc = 143 ] && [ \"\$(jq -r '.owner // empty' '$SF/state/locks/merge-queue-test-app/owner.json' 2>/dev/null)\" = other-owner ] && locks_free_except merge-queue-test-app && [ \$(branch_files_left) = 0 ]"
+
+echo "--- F16: a branch create whose reply is lost exits 6 and deletes the branch"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+: > "$STUB_CTRL/hook-lost-create-reply"
+rc=$(run_mb)
+ok "F16 a lost reply on the build branch create exits 6 and deletes the build branch" "[ $rc = 6 ] && [ \$(branch_files_left) = 0 ] && grep -q '^create factory/batch-build/' '$STUB_LOG.refs' && grep -q '^delete factory/batch-build/' '$STUB_LOG.refs' && ! grep -q '^create factory/batch/' '$STUB_LOG.refs' && locks_free"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+: > "$STUB_CTRL/hook-lost-create-test-reply"
+rc=$(run_mb)
+ok "F16 a lost reply on the test branch create exits 6 and deletes both temporary branches" "[ $rc = 6 ] && [ \$(branch_files_left) = 0 ] && refs_cleaned && locks_free"
+
+echo "--- F17: a failed temporary branch delete is retried, and a delete that keeps failing is reported once"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+: > "$STUB_CTRL/fail-delete-once"
+rc=$(run_mb)
+ok "F17 one failed delete then success retries and leaves both branches deleted with exit 0" "[ $rc = 0 ] && [ \$(branch_files_left) = 0 ] && refs_cleaned && [ \$(grep -c 'api -X DELETE repos/acme/test-app/git/refs/heads/factory/batch' '$STUB_LOG') = 3 ] && ! grep -q 'cleanup.sh removes it later' '$T/out' && ! grep -q 'cleanup.sh removes it later' '$SF/logs/factory.jsonl'"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+: > "$STUB_CTRL/fail-delete-test"
+rc=$(run_mb)
+tbranch=$(awk '$1=="create" && $2 ~ /^factory\/batch\// {print $2; exit}' "$STUB_LOG.refs")
+tbranch_file="$STUB_CTRL/branch-$(printf '%s' "$tbranch" | tr '/' '_')"
+ok "F17 a delete that keeps failing leaves the exit code unchanged and prints one line naming the branch" "[ $rc = 0 ] && [ -n '$tbranch' ] && [ \$(grep -c \"could not delete temporary branch $tbranch; bin/cleanup.sh removes it later\" '$T/out') = 1 ] && [ \$(grep -c 'could not delete temporary branch' '$T/out') = 1 ]"
+ok "F17 the failing branch delete logs one line naming the branch" "[ \$(grep -c \"could not delete temporary branch $tbranch; bin/cleanup.sh removes it later\" '$SF/logs/factory.jsonl') = 1 ]"
+ok "F17 the failed delete is retried four times, leaves that branch for cleanup and still deletes the other" "[ -f '$tbranch_file' ] && ! grep -q '^delete $tbranch\$' '$STUB_LOG.refs' && grep -q '^delete factory/batch-build/' '$STUB_LOG.refs' && [ \$(grep -c \"api -X DELETE repos/acme/test-app/git/refs/heads/$tbranch\" '$STUB_LOG') = 4 ]"
 
 echo "--- cleanup.sh removes an orphan batch branch when the repository queue lock is free"
 git -C "$T/co" branch factory/batch/test-app-orphan >/dev/null 2>&1
