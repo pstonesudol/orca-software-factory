@@ -1798,7 +1798,7 @@ cp "$SF/bin/lock.sh" "$SF/bin/lock.sh.real"
 cat > "$SF/bin/lock.sh" <<'EOS'
 #!/bin/bash
 if [ "$1" = acquire ] && [ "$2" = merge-queue ]; then
-  echo "acquire $*" >> "$HOME/lock-calls"
+  echo "lock-call $*" >> "$HOME/lock-calls"
   echo "simulated unreadable lock state" >&2
   exit 2
 fi
@@ -1807,7 +1807,7 @@ EOS
 chmod +x "$SF/bin/lock.sh"
 : > "$HOME/lock-calls"
 run_cleanup
-ok "an unreadable merge-queue lock state (exit 2) deletes and lists no orphan batch branch" "[ $rc = 0 ] && git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/batch/test-app-4 && ! printf '%s\n' '$out' | grep -q 'test-app-4' && ! grep -q 'test-app-4' '$SF/logs/factory.jsonl' && grep -q '^acquire merge-queue' '$HOME/lock-calls'"
+ok "an unreadable merge-queue lock state (exit 2) deletes and lists no orphan batch branch" "[ $rc = 0 ] && git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/batch/test-app-4 && ! printf '%s\n' '$out' | grep -q 'test-app-4' && ! grep -q 'test-app-4' '$SF/logs/factory.jsonl' && grep -q '^lock-call acquire merge-queue' '$HOME/lock-calls'"
 : > "$HOME/lock-calls"
 run_cleanup --dry
 ok "a dry run takes no merge-queue lock and still lists the orphan branch without deleting it" "[ $rc = 0 ] && [ ! -s '$HOME/lock-calls' ] && printf '%s\n' '$out' | grep -q '^WOULD delete orphan branch factory/batch/test-app-4\$' && git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/batch/test-app-4 && ! grep -q 'test-app-4' '$SF/logs/factory.jsonl'"
