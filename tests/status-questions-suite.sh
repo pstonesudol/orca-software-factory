@@ -542,6 +542,20 @@ ok "capped lookups: exits 0 and makes two show calls" "[ $RC = 0 ] && [ \$(grep 
 okj "capped lookups: only the cards past the cap have null since" '.questions | length == 3 and (map(select(.number == 1))[0].since != null) and (map(select(.number == 2))[0].since != null) and (map(select(.number == 3))[0].since == null)' "$T/log/out"
 okj "capped lookups: orca-questions stays ok" '(.sources | map(select(.name == "orca-questions")) | .[0]) | (.state == "ok" and .message == null)' "$T/log/out"
 
+new_fx
+ITEMS27=""
+for n in $(seq 1 27); do
+  card27=$(card_json "c27-$n" "$n" "Cap card $n" "$Q12" '[]' | jq -c --argjson created "$(( (NOW_EPOCH - n * 60) * 1000 ))" '. + {createdAt: $created}')
+  if [ -n "$ITEMS27" ]; then ITEMS27="$ITEMS27,$card27"; else ITEMS27="$card27"; fi
+done
+put_page1 "$(page_json qtest-bot "[$ITEMS27]")"
+for n in $(seq 1 27); do put_show "c27-$n" "$(show_json e12 "$(ms_ago "$n")")"; done
+: > "$STUB_LOG"
+run_sf "$FX"
+ok "default lookup cap: exits 0 and makes 25 show calls for 27 cards" "[ $RC = 0 ] && [ \$(grep -c '^orca bot item show ' '$STUB_LOG') = 25 ]"
+okj "default lookup cap: oldest cards are looked up first and the newest two keep null since" '.questions | length == 27 and .[0].number == 27 and .[0].since == "'"$(iso_ago 27)"'" and (map(select(.number == 1))[0].since == null) and (map(select(.number == 2))[0].since == null) and .[-1].number == 2 and .[-2].number == 1' "$T/log/out"
+ok "default lookup cap: newest cards c27-1 and c27-2 are not looked up" "! grep -Eq '^orca bot item show c27-(1|2) --json$' '$STUB_LOG' && grep -q '^orca bot item show c27-27 --json$' '$STUB_LOG'"
+
 echo "--- 13. only read-only Orca calls"
 new_fx
 mkdir -p "$FX/state/claims/test-app/ENG-830"

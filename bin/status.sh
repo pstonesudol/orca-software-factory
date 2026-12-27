@@ -600,7 +600,7 @@ if [ -n "$ORCA_TMP" ] && [ "$questions_round1_status" = "0" ] && [ -s "$question
     qmeta=$(question_page_meta "$questions_round1_file") || qmeta=""
     if [ -n "$qmeta" ]; then
       IFS=$'\t' read -r qbot qcursor <<< "$qmeta"
-      if [ -n "$qbot" ] && jq -c '.result.items[] | select(type == "object") | {uid, number, title, question, links}' "$questions_round1_file" >> "$questions_cards_file" 2>/dev/null; then
+      if [ -n "$qbot" ] && jq -c '.result.items[] | select(type == "object") | {uid, number, title, question, links, createdAt}' "$questions_round1_file" >> "$questions_cards_file" 2>/dev/null; then
         q_bot_id=$qbot
         q_deadline=$((SECONDS + QUESTIONS_TIMEOUT))
         q_pages=1
@@ -629,7 +629,7 @@ if [ -n "$ORCA_TMP" ] && [ "$questions_round1_status" = "0" ] && [ -s "$question
           if [ -z "$qmeta" ]; then q_chain_ok=0; break; fi
           IFS=$'\t' read -r qbot qcursor <<< "$qmeta"
           if [ "$qbot" != "$q_bot_id" ]; then q_chain_ok=0; break; fi
-          if ! jq -c '.result.items[] | select(type == "object") | {uid, number, title, question, links}' "$qpage_file" >> "$questions_cards_file" 2>/dev/null; then q_chain_ok=0; break; fi
+          if ! jq -c '.result.items[] | select(type == "object") | {uid, number, title, question, links, createdAt}' "$qpage_file" >> "$questions_cards_file" 2>/dev/null; then q_chain_ok=0; break; fi
         done
         if [ "$q_chain_ok" = 1 ]; then
           q_failed=0
@@ -638,6 +638,13 @@ if [ -n "$ORCA_TMP" ] && [ "$questions_round1_status" = "0" ] && [ -s "$question
             map(select((.question | type) == "object"
                        and (.uid | safe_id)
                        and (.question.eventId | safe_id)))
+            | to_entries
+            | sort_by([
+                (if (.value.createdAt | type) == "number" and .value.createdAt >= 0 then 0 else 1 end),
+                (if (.value.createdAt | type) == "number" and .value.createdAt >= 0 then .value.createdAt else 0 end),
+                .key
+              ])
+            | map(.value)
             | .[0:$cap]
             | .[]
             | [ .uid, .question.eventId ] | @tsv
