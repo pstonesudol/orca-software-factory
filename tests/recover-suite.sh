@@ -700,6 +700,38 @@ merge_claim 0 0
 run_recover_env STUB_COMPARE_FAIL=1
 ok "when the base-only compare is unreadable the merge rerun counts a real attempt" "[ $rc = 0 ] && jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null"
 
+# A proven base clash still counts as real when the claim's review record holds an open blocking finding
+# and its latest recorded round is not APPROVED.
+set_review_rounds() { # PR FINDINGS_JSON ROUNDS_JSON
+  jq --argjson pr "$1" --argjson f "$2" --argjson r "$3" \
+    '.reviewRounds={pr:$pr,stop:false,ownerQuestionAt:null,findings:$f,rounds:$r}' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+}
+merge_claim 3 0
+set_review_rounds 5 '[{"id":"F1","blocking":true,"status":"open"}]' '[{"round":1,"verdict":"CHANGES_REQUESTED"}]'
+run_recover_env
+ok "a proven base clash with an open blocking finding at three used attempts releases to the owner" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-741' && ! grep -q 'restarted merge' '$T/log/recover-741' && ! grep -q 'merge-stub' '$STUB_LOG' && jq -e '.stage==\"released\" and .attempts==3 and (.clashRounds // 0)==0 and ((.factoryReleaseReason // \"\") | contains(\"3 of 3 repair rounds for real problems used (limits.maxRemediationAttempts)\"))' '$F' >/dev/null"
+ok "the open finding release posts one needs-human label and comment naming limits.maxRemediationAttempts" "[ \$(grep -c 'orca linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'orca linear comment add ENG-1.*limits.maxRemediationAttempts' '$STUB_LOG'"
+merge_claim 1 0
+set_review_rounds 5 '[{"id":"F1","blocking":true,"status":"open"}]' '[{"round":1,"verdict":"CHANGES_REQUESTED"}]'
+run_recover_env
+ok "a proven base clash with an open blocking finding below the attempts limit increments attempts only" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && jq -e '.attempts==2 and (.clashRounds // 0)==0' '$F' >/dev/null"
+merge_claim 3 0
+set_review_rounds 5 '[{"id":"F1","blocking":true,"status":"open"}]' '[{"round":1,"verdict":"CHANGES_REQUESTED"},{"round":2,"verdict":"APPROVED"}]'
+run_recover_env
+ok "a latest APPROVED round with older open findings keeps the proven base clash clash-only" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && ! grep -q 'released ENG-1' '$T/log/recover-741' && jq -e '.attempts==3 and .clashRounds==1' '$F' >/dev/null && ! grep -q 'orca linear label add\|orca linear comment add' '$STUB_LOG'"
+merge_claim 3 0
+set_review_rounds 5 '[{"id":"F1","blocking":true,"status":"open"}]' '[{"round":1,"verdict":"CHANGES_REQUESTED"}]'
+cp "$F" "$T/open-finding-before-dry"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env "${RECOVER_ENV[@]}" "$SFT/bin/recover.sh" --dry > "$T/log/recover-741" 2>&1; rc=$?
+ok "the dry run at three used attempts with an open blocking finding names limits.maxRemediationAttempts and changes nothing" "[ $rc = 0 ] && grep -q 'WOULD release ENG-1 with needs-human: 3 of 3 repair rounds for real problems used (limits.maxRemediationAttempts)' '$T/log/recover-741' && ! grep -q 'merge-stub' '$STUB_LOG' && cmp -s '$T/open-finding-before-dry' '$F' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+merge_claim 3 0
+set_review_rounds 5 '[{"id":"F1","blocking":true,"status":"open"}]' '[{"round":1,"verdict":"CHANGES_REQUESTED"},{"round":2,"verdict":"APPROVED"}]'
+cp "$F" "$T/approved-clash-before-dry"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env "${RECOVER_ENV[@]}" "$SFT/bin/recover.sh" --dry > "$T/log/recover-741" 2>&1; rc=$?
+ok "the dry run with a latest APPROVED round would rerun merge as a clash round and changes nothing" "[ $rc = 0 ] && grep -q 'WOULD rerun merge queue for ENG-1 PR 5' '$T/log/recover-741' && ! grep -q 'WOULD release' '$T/log/recover-741' && ! grep -q 'merge-stub' '$STUB_LOG' && cmp -s '$T/approved-clash-before-dry' '$F' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+
 # A dead stage worker restart still counts an attempt, never a clash round.
 rm -rf "$SFT/state/claims/test-app/ENG-1"
 "$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
