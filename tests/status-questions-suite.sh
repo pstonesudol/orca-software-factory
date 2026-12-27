@@ -505,6 +505,54 @@ okj "cleaning: var and home paths inside text are removed" '.questions | map(sel
 ok "cleaning: no /Users/, /home/, /var/folders/ or HOME path appears anywhere in the output" "! grep -Fq '/Users/' '$T/log/out' && ! grep -Fq '/home/' '$T/log/out' && ! grep -Fq '/var/folders/' '$T/log/out' && ! grep -Fq 'Project/secret' '$T/log/out' && ! grep -Fq '$HOME' '$T/log/out'"
 ok "cleaning: no control character escape appears in the title or text" "! grep -Eq '\\\\[tnr]' '$T/log/out'"
 
+echo "--- 11b. path cleaning keeps prose, links and slash words"
+new_fx
+CASES=(
+  'Should /etc/hosts be edited, or should we use A/B testing?|Should  be edited, or should we use A/B testing?'
+  'Delete /tmp/cache, then keep the old API and/or add v2?|Delete , then keep the old API and/or add v2?'
+  'Open file:///Users/alice/secret/key.pem now?|Open file:// now?'
+  'See log:/home/alice/run.log|See log:'
+  '/Users/alice/My Project/secret.txt|'
+  'Ask about /Users/alice/My Project/secret.txt now?|Ask about  now?'
+  'Run /tmp/a; then /home/b? Stored at /var/c. Done.|Run ; then ? Stored at . Done.'
+  'Ask /etc/hosts?|Ask ?'
+  'Stored at /tmp/cache.|Stored at .'
+  'key=/home/alice/key.pem|key='
+  'Open (/tmp/cache) now|Open () now'
+  "Run '/tmp/cache' now|Run '' now"
+  'Run "/tmp/cache" now|Run "" now'
+  'Run `/tmp/cache` now|Run `` now'
+  'See https://github.com/acme/app/pull/1 now|See https://github.com/acme/app/pull/1 now'
+  'See https://github.com/acme/app/tmp/secret now|See https://github.com/acme/app/tmp/secret now'
+  'See https://github.com/acme/app/home/alice now|See https://github.com/acme/app/home/alice now'
+  'Use and/or and A/B and 24/7 now|Use and/or and A/B and 24/7 now'
+  'Check /tmp/a then use 24/7 with A/B and/or|Check  then use 24/7 with A/B and/or'
+  'Ask /etc/hosts and/or A/B 24/7 still|Ask  and/or A/B 24/7 still'
+  'Open file:///home/alice/run.log, ok|Open file://, ok'
+)
+ITEMS11B=""
+idx=0
+for row in "${CASES[@]}"; do
+  idx=$((idx+1))
+  input=${row%%|*}
+  card11b=$(jq -nc --arg uid "t11b-$idx" --argjson num "$idx" --arg in "$input" --arg e "e11b-$idx" '{uid:$uid, number:$num, title:$in, question:{eventId:$e, decisions:[{question:$in}]}, links:[]}')
+  if [ -n "$ITEMS11B" ]; then ITEMS11B="$ITEMS11B,$card11b"; else ITEMS11B="$card11b"; fi
+done
+put_page1 "$(page_json qtest-bot "[$ITEMS11B]")"
+for n in $(seq 1 "$idx"); do put_show "t11b-$n" "$(show_json "e11b-$n" "$(ms_ago 20)")"; done
+run_sf "$FX"
+idx=0
+for row in "${CASES[@]}"; do
+  idx=$((idx+1))
+  input=${row%%|*}
+  expected=${row#*|}
+  if jq -e --arg exp "$expected" --argjson num "$idx" '.questions | map(select(.number == $num))[0] | if ($exp | length) == 0 then (.title == "" and .text == null) else (.title == $exp and .text == $exp) end' "$T/log/out" >/dev/null 2>&1; then
+    echo "PASS  path cleaning table row $idx: $input"; pass=$((pass+1))
+  else
+    echo "FAIL  path cleaning table row $idx: $input"; fail=$((fail+1))
+  fi
+done
+
 echo "--- 12. failed, timed-out and capped show lookups"
 new_fx
 Q12=$(jq -nc '{eventId:"e12", gist:"Show lookup"}')
