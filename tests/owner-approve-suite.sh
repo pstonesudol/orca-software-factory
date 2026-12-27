@@ -129,6 +129,7 @@ run_cmd() {
   out=$(env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u OPENCODE_SESSION_ID -u OPENCODE_BIN_PATH \
     -u ORCA_SESSION_ID -u ORCA_TASK_ID -u ORCA_DISPATCH_ID -u ORCA_WORKER -u FACTORY_WORKER \
     -u CI -u GITHUB_ACTIONS GH_TRY_FAST=1 "$APP" "$@" 2>"$T/err"); rc=$?
+  # shellcheck disable=SC2034 # used inside eval'd ok assertions
   err=$(cat "$T/err")
 }
 run_with_signal() { # SIGNAL ARGS...
@@ -137,6 +138,7 @@ run_with_signal() { # SIGNAL ARGS...
   local v
   for v in $SIGNALS; do [ "$v" = "$sig" ] || clears+=(-u "$v"); done
   out=$(env "${clears[@]}" "$sig=1" GH_TRY_FAST=1 "$APP" "$@" 2>"$T/err"); rc=$?
+  # shellcheck disable=SC2034 # used inside eval'd ok assertions
   err=$(cat "$T/err")
 }
 one_json() { printf '%s' "$1" | jq -e -s 'length == 1 and (.[0] | type) == "object"' >/dev/null; }
@@ -321,9 +323,10 @@ ok "a held claim lock refuses with exit 4 claim-busy and no forge call" "[ $rc =
 
 echo "--- argument validation"
 reset_run
-rc=0; out=$(env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u OPENCODE_SESSION_ID -u OPENCODE_BIN_PATH \
+# shellcheck disable=SC2034 # used by the ok assertion below
+out=$(env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u OPENCODE_SESSION_ID -u OPENCODE_BIN_PATH \
   -u ORCA_SESSION_ID -u ORCA_TASK_ID -u ORCA_DISPATCH_ID -u ORCA_WORKER -u FACTORY_WORKER \
-  -u CI -u GITHUB_ACTIONS GH_TRY_FAST=1 "$APP" ENG-1 --pr 7 --head "$HEAD" 2>"$T/err") || rc=$?
+  -u CI -u GITHUB_ACTIONS GH_TRY_FAST=1 "$APP" ENG-1 --pr 7 --head "$HEAD" 2>"$T/err"); rc=$?
 ok "missing --json exits 2 with usage on stderr and no stdout" "[ $rc = 2 ] && [ -z \"\$out\" ] && grep -q 'Usage:' '$T/err'"
 for bad_case in \
   'badkey|--pr|7|--head|HEAD|--json' \
