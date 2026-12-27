@@ -267,6 +267,20 @@ prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 rc=$(STUB_UNRESOLVED_THREADS=1 run)
 ok "onHold true starts nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
 
+echo "--- 8b: a recorded wait is named in the sweep output, not called an owner decision"
+claim released 0
+jq '.onHold=true | .waitingForPr=144' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "recorded wait sweep exits 0 and starts no worker" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "recorded wait sweep names PR 144 and is not called an owner decision" "grep -q 'report ENG-1 PR 5: parked waiting for PR 144 (no automatic release)' '$T/log/out' && ! grep -q 'parked on an owner decision' '$T/log/out'"
+
+claim released 0
+jq '.onHold=true' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "bare owner hold is still reported as parked on an owner decision" "[ $rc = 0 ] && grep -q 'report ENG-1 PR 5: parked on an owner decision' '$T/log/out'"
+
 claim released 0
 echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
 prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
