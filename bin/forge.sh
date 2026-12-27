@@ -92,7 +92,8 @@
 #     change request. Used by bin/merge.sh to fingerprint a change request's own diff against the base branch directly.
 #   cr_merge_base REPO BASE HEAD -> the merge-base commit sha of BASE and HEAD on stdout
 #   cr_branch_tip REPO BRANCH -> the current head commit sha of BRANCH on stdout
-#   cr_commit_checks REPO SHA -> array of {name,state,queued,at}, normalised like cr_checks, for all check runs on SHA
+#   cr_commit_checks REPO SHA -> array of {name,state,queued,at}, normalised like cr_checks, for all check runs and commit
+#     statuses on SHA (all pages, newest status per status context); a failed read of either is a failed read
 #   cr_commit_tree REPO SHA -> the git tree sha of the commit SHA
 #   cr_base_strict REPO BRANCH -> strict, loose or unknown: whether the base branch still requires branches to be up
 #     to date, read from both the rulesets endpoint and classic branch protection; an unreadable answer is unknown

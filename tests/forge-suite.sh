@@ -88,11 +88,11 @@ case "$*" in
     [ "$STUB_BRANCH_TIP_FAIL" = 1 ] && { echo "stub branch tip failure" >&2; exit 1; }
     echo "${STUB_BRANCH_TIP_SHA:-basetip000}"; exit 0;;
   "api repos/acme/repo/rules/branches/main")
-    [ "${STUB_RULES_FAIL:-0}" = 1 ] && { echo "stub rules failure" >&2; exit 1; }
+    [ "${STUB_RULES_FAIL:-0}" = 1 ] && { echo "${STUB_RULES_FAIL_TEXT:-stub rules failure}" >&2; exit 1; }
     if [ -n "${STUB_RULES_JSON:-}" ]; then printf '%s\n' "$STUB_RULES_JSON"; else echo "[]"; fi
     exit 0;;
   "api repos/acme/repo/branches/main/protection")
-    [ "${STUB_PROTECTION_FAIL:-0}" = 1 ] && { echo "stub protection failure" >&2; exit 1; }
+    [ "${STUB_PROTECTION_FAIL:-0}" = 1 ] && { echo "${STUB_PROTECTION_FAIL_TEXT:-stub protection failure}" >&2; exit 1; }
     if [ -n "${STUB_PROTECTION_JSON:-}" ]; then printf '%s\n' "$STUB_PROTECTION_JSON"; else echo '{"required_status_checks":{"strict":false}}'; fi
     exit 0;;
   "api -X POST repos/acme/repo/git/refs "*)
@@ -110,9 +110,15 @@ case "$*" in
       *) echo '{"sha":"mergedsha"}'; exit 0;;
     esac;;
   "api repos/acme/repo/commits/abc123/check-runs?per_page=100 --paginate --jq "*)
+    [ "${STUB_COMMIT_CHECKS_FAIL:-0}" = 1 ] && { echo "stub commit check-runs failure" >&2; exit 1; }
     CRJ="$STUB_COMMIT_CHECKS_RAW"
     [ -n "$CRJ" ] || CRJ='{"total_count":2,"check_runs":[{"name":"build","status":"completed","conclusion":"SUCCESS","started_at":"2026-01-01T00:00:00Z"},{"name":"test","status":"queued","conclusion":null,"started_at":null,"created_at":"2026-01-01T00:00:05Z"}]}' 
     printf '%s' "$CRJ" | jq -c "$JQEXPR"; exit 0;;
+  "api repos/acme/repo/commits/abc123/statuses?per_page=100 --paginate --jq "*)
+    [ "${STUB_COMMIT_STATUSES_FAIL:-0}" = 1 ] && { echo "stub commit statuses failure" >&2; exit 1; }
+    SRJ="$STUB_COMMIT_STATUSES_RAW"
+    [ -n "$SRJ" ] || SRJ='[]'
+    printf '%s' "$SRJ" | jq -c "$JQEXPR"; exit 0;;
   "api repos/acme/repo/commits/abc123 --jq .commit.tree.sha")
     [ "${STUB_COMMIT_TREE_FAIL:-0}" = 1 ] && { echo "stub commit tree failure" >&2; exit 1; }
     echo "${STUB_COMMIT_TREE_SHA:-tree123}"; exit 0;;
@@ -339,8 +345,14 @@ OUT=$(STUB_MERGE_INTO_MODE=error run 'cr_merge_into acme/repo main head1 msg' 2>
 ok "cr_merge_into returns nonzero on any other API failure" "[ $rc -ne 0 ] && grep -q 'forge-github: could not merge head1 into main' '$T/err'"
 OUT=$(run 'cr_commit_checks acme/repo abc123'); rc=$?
 ok "cr_commit_checks normalises check runs into name, state, queued and at" "[ $rc = 0 ] && echo \"\$OUT\" | jq -e 'length==2 and .[0].name==\"build\" and .[0].state==\"pass\" and .[0].queued==false and .[0].at==\"2026-01-01T00:00:00Z\" and .[1].name==\"test\" and .[1].state==\"pending\" and .[1].queued==true and .[1].at==\"2026-01-01T00:00:05Z\"' >/dev/null"
-OUT=$(STUB_COMMIT_CHECKS_RAW='{"total_count":4,"check_runs":[{"name":"bad","status":"completed","conclusion":"FAILURE"},{"name":"cancelled","status":"completed","conclusion":"CANCELLED"},{"name":"odd","status":"completed","conclusion":"ACTION_REQUIRED"},{"name":"running","status":"in_progress","conclusion":null}]}' run 'cr_commit_checks acme/repo abc123')
+OUT=$(STUB_COMMIT_CHECKS_RAW='{"total_count":4,"check_runs":[{"name":"bad","status":"completed","conclusion":"FAILURE"},{"name":"cancelled","status":"completed","conclusion":"CANCELLED"},{"name":"odd","status":"completed","conclusion":"ACTION_REQUIRED"},{"name":"running","status":"in_progress","conclusion":null}]}' STUB_COMMIT_STATUSES_RAW='[]' run 'cr_commit_checks acme/repo abc123')
 ok "cr_commit_checks buckets failure, cancelled, other and running like cr_checks" "echo \"\$OUT\" | jq -e '.[0].state==\"fail\" and .[1].state==\"fail\" and .[2].state==\"other\" and .[3].state==\"pending\" and .[3].queued==false' >/dev/null"
+OUT=$(STUB_COMMIT_CHECKS_RAW='{"total_count":1,"check_runs":[{"name":"build","status":"completed","conclusion":"SUCCESS","started_at":"2026-01-01T00:00:00Z"}]}' STUB_COMMIT_STATUSES_RAW='[{"context":"ci/ext","state":"failure","created_at":"2026-01-01T00:02:00Z"},{"context":"ci/ext","state":"success","created_at":"2026-01-01T00:01:00Z"},{"context":"other","state":"pending","created_at":"2026-01-01T00:03:00Z"}]' run 'cr_commit_checks acme/repo abc123'); rc=$?
+ok "cr_commit_checks includes commit statuses, newest per context, normalised like cr_checks, and reads every page" "[ $rc = 0 ] && echo \"\$OUT\" | jq -e 'length==3 and ([.[]|select(.name==\"ci/ext\")][0].state==\"fail\") and ([.[]|select(.name==\"ci/ext\")][0].queued==false) and ([.[]|select(.name==\"ci/ext\")][0].at==\"2026-01-01T00:02:00Z\") and ([.[]|select(.name==\"other\")][0].state==\"pending\")' >/dev/null && grep -q 'commits/abc123/statuses?per_page=100 --paginate' '$STUB_LOG'"
+rc=0; STUB_COMMIT_CHECKS_RAW='{"total_count":0,"check_runs":[]}' STUB_COMMIT_STATUSES_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_commit_checks acme/repo abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "cr_commit_checks propagates a failed commit status read instead of returning the check runs alone" "[ $rc -ne 0 ]"
+rc=0; STUB_COMMIT_CHECKS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_commit_checks acme/repo abc123" >/dev/null 2>"$T/err" || rc=$?
+ok "cr_commit_checks propagates a failed check-runs read" "[ $rc -ne 0 ]"
 OUT=$(run 'cr_commit_tree acme/repo abc123')
 ok "cr_commit_tree prints the commit tree sha" "[ \"\$OUT\" = tree123 ]"
 OUT=$(STUB_RULES_JSON='[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true}}]' STUB_PROTECTION_FAIL=1 run 'cr_base_strict acme/repo main')
@@ -351,6 +363,12 @@ OUT=$(STUB_RULES_JSON='[]' STUB_PROTECTION_JSON='{"required_status_checks":{"str
 ok "cr_base_strict reports loose when both endpoints are readable and not strict" "[ \"\$OUT\" = loose ]"
 OUT=$(STUB_RULES_FAIL=1 STUB_PROTECTION_JSON='{"required_status_checks":{"strict":false}}' run 'cr_base_strict acme/repo main')
 ok "cr_base_strict reports unknown when a rule answer is unreadable" "[ \"\$OUT\" = unknown ]"
+OUT=$(STUB_RULES_JSON='[]' STUB_PROTECTION_FAIL=1 STUB_PROTECTION_FAIL_TEXT='gh: Not Found (HTTP 404)' run 'cr_base_strict acme/repo main')
+ok "cr_base_strict treats a plain 404 Not Found on protection with empty rules as unknown" "[ \"\$OUT\" = unknown ]"
+OUT=$(STUB_RULES_JSON='[]' STUB_PROTECTION_FAIL=1 STUB_PROTECTION_FAIL_TEXT='gh: Branch not protected (HTTP 404)' run 'cr_base_strict acme/repo main')
+ok "cr_base_strict treats a Branch not protected 404 on protection with readable rules as loose" "[ \"\$OUT\" = loose ]"
+OUT=$(STUB_RULES_FAIL=1 STUB_RULES_FAIL_TEXT='gh: Not Found (HTTP 404)' STUB_PROTECTION_JSON='{"required_status_checks":{"strict":false}}' run 'cr_base_strict acme/repo main')
+ok "cr_base_strict treats a 404 on the rules endpoint as unknown" "[ \"\$OUT\" = unknown ]"
 for op in cr_create_branch cr_delete_branch cr_merge_into cr_commit_checks cr_commit_tree cr_base_strict; do
   case "$op" in
     cr_commit_checks|cr_commit_tree|cr_base_strict) args="acme/repo abc123" ;;

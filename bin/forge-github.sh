@@ -433,9 +433,9 @@ forge_github_merge_into() { # REPO BRANCH HEAD_SHA MESSAGE -> merged|uptodate|co
   return 1
 }
 
-forge_github_commit_checks() { # REPO SHA -> [{name,state,queued,at}]
-  local out rc
-  out=$(gh api "repos/$1/commits/$2/check-runs?per_page=100" --paginate --jq \
+forge_github_commit_checks() { # REPO SHA -> [{name,state,queued,at}] for check runs and commit statuses combined
+  local runs_raw runs_json statuses_raw statuses_json rc
+  runs_raw=$(gh api "repos/$1/commits/$2/check-runs?per_page=100" --paginate --jq \
     '.check_runs[] | {name: (.name // "?"), state: (([.conclusion, .status] | map(select(. != null and . != "")) | .[0] | if . == null then "" else ascii_upcase end) as $v |
       if $v=="SUCCESS" then "pass"
       elif ($v=="FAILURE" or $v=="CANCELLED" or $v=="TIMED_OUT" or $v=="ERROR") then "fail"
@@ -443,7 +443,25 @@ forge_github_commit_checks() { # REPO SHA -> [{name,state,queued,at}]
       else "other" end), queued: (([.conclusion, .status] | map(select(. != null and . != "")) | .[0] | if . == null then "" else ascii_upcase end) as $v | $v=="QUEUED" or $v=="REQUESTED"), at: ([.started_at, .created_at] | map(select(. != null and . != "" and . != "0001-01-01T00:00:00Z")) | first // null)}')
   rc=$?
   [ $rc -eq 0 ] || return $rc
-  printf '%s\n' "$out" | jq -s '.'
+  runs_json=$(printf '%s\n' "$runs_raw" | jq -s '.') || return 1
+  # A commit status is a separate GitHub mechanism from a check run (cr_checks reads both through statusCheckRollup), so
+  # the batch check wait must read the statuses of the same sha too. Read every page, keep the newest status per context
+  # (the list endpoint is reverse chronological, but sort by time as well and break ties by that order), and normalise
+  # each status like a check entry. A failed read on either endpoint fails the whole call instead of returning only the
+  # other list or an empty one.
+  statuses_raw=$(gh api "repos/$1/commits/$2/statuses?per_page=100" --paginate --jq \
+    '.[] | {name: (.context // "?"), state: (.state // ""), at: ([.created_at, .updated_at] | map(select(. != null and . != "" and . != "0001-01-01T00:00:00Z")) | first // null)}')
+  rc=$?
+  [ $rc -eq 0 ] || return $rc
+  statuses_json=$(printf '%s\n' "$statuses_raw" | jq -s '
+    [reverse[] | {name, state: (.state|ascii_downcase), at}]
+    | sort_by([.name, (.at // "")])
+    | group_by(.name)
+    | map(last | {name, state: (if .state=="success" then "pass"
+        elif (.state=="failure" or .state=="error") then "fail"
+        elif .state=="pending" then "pending"
+        else "other" end), queued: false, at})') || return 1
+  jq -n --argjson r "$runs_json" --argjson s "$statuses_json" '$r + $s'
 }
 
 forge_github_commit_tree() { # REPO SHA
@@ -463,9 +481,8 @@ forge_github_base_strict() { # REPO BRANCH -> strict|loose|unknown
     else
       rules_state=unknown
     fi
-  elif printf '%s' "$rules_out" | grep -qE 'HTTP 404|404 Not Found|Not Found'; then
-    rules_state=loose
   else
+    # The rules endpoint has no "no rules here" 404: every error, including a 404, leaves the rule unreadable.
     rules_state=unknown
   fi
   prot_out=$(gh api "repos/$repo/branches/$branch/protection" 2>&1); prot_rc=$?
@@ -477,7 +494,10 @@ forge_github_base_strict() { # REPO BRANCH -> strict|loose|unknown
     else
       prot_state=unknown
     fi
-  elif printf '%s' "$prot_out" | grep -qE 'HTTP 404|404 Not Found|Branch not protected'; then
+  elif printf '%s' "$prot_out" | grep -q 'Branch not protected' && printf '%s' "$prot_out" | grep -q '404'; then
+    # Classic protection is loose only for GitHub's explicit "Branch not protected" 404. A plain 404 "Not Found"
+    # can also mean the token cannot read protection (for example a write-only account on a strict branch), so it
+    # stays unknown and keeps batching off.
     prot_state=loose
   else
     prot_state=unknown
