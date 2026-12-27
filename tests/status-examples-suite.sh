@@ -2,9 +2,10 @@
 # tests/status-examples-suite.sh [REPO_DIR]
 # Runs bin/status.sh --json on invented fixtures, with and without --remote against stubs,
 # unions the real field names and types from three runs into one reference shape and checks
-# every docs/status-examples/*.json file against it. A missing, extra or wrongly typed field
-# fails; different values and documented null values do not. Also self-tests the comparison
-# and the reference self-check with mutated copies in the work directory.
+# every docs/status-examples/*.json file against it. Each example must hold exactly one JSON
+# document whose root is an object. A missing, extra or wrongly typed field fails; different
+# values and documented null values do not. Also self-tests the comparison and the reference
+# self-check with mutated copies in the work directory.
 # Uses a fake HOME, stub gh, glab, orca and ps on PATH. Never touches real ~/.orca, Linear,
 # a forge or the network.
 set -uo pipefail
@@ -328,8 +329,21 @@ cat > "$T/compare.jq" <<'JQ'
 JQ
 
 compare_example() { # FILE
-  local file=$1 base
+  local file=$1 base docs root
   base=${file##*/}
+  if ! docs=$(jq -s 'length' "$file" 2>/dev/null); then
+    printf '%s: invalid JSON\n' "$base"
+    return 1
+  fi
+  if [ "$docs" != 1 ]; then
+    printf '%s: expected exactly one JSON document, found %s\n' "$base" "$docs"
+    return 1
+  fi
+  root=$(jq -r 'type' "$file" 2>/dev/null) || root=unreadable
+  if [ "$root" != "object" ]; then
+    printf '%s: root must be a JSON object, got %s\n' "$base" "$root"
+    return 1
+  fi
   if ! jq -c -f "$T/shape.jq" "$file" > "$T/cmp-shape.json" 2>/dev/null; then
     printf '%s: invalid JSON\n' "$base"
     return 1
@@ -350,14 +364,25 @@ compare_example() { # FILE
 check_reference() { # SHAPE_FILE
   local f=$1 base
   base=${f##*/}
-  jq -r --arg file "$base" '
-    ( [ .keysets | to_entries[] | select((.value | length) != 1)
-        | "\($file): reference keysets at \(if .key == "" then "<root>" else .key end) have \(.value | length) key lists, expected exactly one" ] )
-    +
-    ( [ .types | to_entries[] | select((.value | map(select(. != "null")) | length) == 0)
-        | "\($file): reference path \(.key) is null in every run (types=\(.value | tojson))" ] )
-    | .[]
-  ' "$f" 2>/dev/null
+  if ! jq -r --arg file "$base" '
+    if type != "object" then
+      "\($file): reference shape is not a JSON object"
+    elif ((.types | type) != "object") or ((.keysets | type) != "object") then
+      "\($file): reference shape is missing types or keysets"
+    elif (.keysets | has("")) | not then
+      "\($file): reference shape has no root keyset"
+    else
+      ( [ .keysets | to_entries[] | select((.value | length) != 1)
+          | "\($file): reference keysets at \(if .key == "" then "<root>" else .key end) have \(.value | length) key lists, expected exactly one" ] )
+      +
+      ( [ .types | to_entries[] | select((.value | map(select(. != "null")) | length) == 0)
+          | "\($file): reference path \(.key) is null in every run (types=\(.value | tojson))" ] )
+      | .[]
+    end
+  ' "$f" 2>/dev/null; then
+    printf '%s: reference shape is not valid JSON\n' "$base"
+    return 1
+  fi
 }
 
 echo "--- 1. three real runs on the invented fixture"
@@ -502,6 +527,11 @@ else
     fi
   }
   ok "nullable path list is derived from STATUS-JSON.md" "jq -e 'index(\"claims[].title\") != null and index(\"factory.enabled\") != null and index(\"ownerQueue\") != null and index(\"schemaVersion\") == null and index(\"factory\") == null and index(\"claims[].issue\") == null' '$T/nullable-paths.json' >/dev/null 2>&1"
+  selftest_fail "an array root" '[]' '^selftest\.json: root must be a JSON object, got array$'
+  selftest_fail "a null root" 'null' '^selftest\.json: root must be a JSON object, got null$'
+  selftest_fail "a scalar root" '42' '^selftest\.json: root must be a JSON object, got number$'
+  selftest_fail "an empty file" 'empty' '^selftest\.json: expected exactly one JSON document, found 0$'
+  selftest_fail "two JSON documents" '., .' '^selftest\.json: expected exactly one JSON document, found 2$'
   selftest_fail "a field deleted from one claim row" 'del(.claims[0].title)' 'claims\[\]'
   selftest_fail "an undocumented field added to one claim row" '.claims[0].undocumentedField = "x"' 'undocumentedField'
   selftest_fail "a string field changed to a number" '.claims[0].title = 12345' 'claims\[\]\.title'
