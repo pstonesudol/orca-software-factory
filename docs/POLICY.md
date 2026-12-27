@@ -29,6 +29,7 @@ Keys can differ between the shipped example value and the fallback a script uses
 | Key | Type | Default | What it does | Read by | Validated |
 | --- | --- | --- | --- | --- | --- |
 | `dashboard.actions.settings` | boolean | `false` | Lets the dashboard change settings through `bin/settings.sh set`; any value other than the JSON boolean `true` keeps changes off. | `bin/settings.sh`, `setup/validate-policy.sh` | yes |
+| `dashboard.actions.approve` | boolean | `false` | Lets the dashboard record the owner's approval through `bin/owner-approve.sh`, which adds the approval label to one pull request after checking the claim and the head and diff shown; any value other than the JSON boolean `true` keeps the command off. | `bin/owner-approve.sh`, `bin/validate-policy.sh` | yes |
 
 ## stages
 

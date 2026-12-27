@@ -5,7 +5,8 @@
   "prScreenshots": "off",
   "dashboard": {
     "actions": {
-      "settings": false
+      "settings": false,
+      "approve": false
     }
   },
   "stages": {
