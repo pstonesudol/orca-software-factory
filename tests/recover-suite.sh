@@ -18,7 +18,16 @@ case "$*" in
   "auth status") echo "Logged in"; exit 0;;
   "pr list "*)
     [ "${STUB_PR_LIST_EMPTY:-0}" = 1 ] && { printf '[]\n'; exit 0; }
-    printf '[{"number":5,"state":"%s","title":"fix: recover","headSha":"%s","mergeable":"%s"}]\n' "${STUB_PR_STATE:-open}" "${STUB_PR_HEAD:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}" "${STUB_PR_MERGEABLE:-clean}"; exit 0;;
+    printf '[{"number":5,"state":"%s","title":"fix: recover","headBranch":"factory/ENG-1","labels":%s,"headSha":"%s","mergeable":"%s"}]\n' "${STUB_PR_STATE:-open}" "${STUB_PR_LABELS_JSON:-[]}" "${STUB_PR_HEAD:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}" "${STUB_PR_MERGEABLE:-clean}"; exit 0;;
+  "api graphql"*)
+    [ "${STUB_THREADS_FAIL:-0}" = 1 ] && { echo "gh: simulated graphql failure" >&2; exit 1; }
+    echo "${STUB_UNRESOLVED_THREADS:-0}"; exit 0;;
+  "api "*"/pulls/"*"/reviews "*)
+    [ "${STUB_REVIEWS_FAIL:-0}" = 1 ] && { echo "gh: simulated reviews failure" >&2; exit 1; }
+    if [ -n "${STUB_LATEST_REVIEWS_JSON:-}" ]; then
+      printf '%s' "$STUB_LATEST_REVIEWS_JSON" | jq -c '.[] | {login, state, at: (.at // "2026-01-01T00:00:00Z")}'
+    fi
+    exit 0;;
   *"statusCheckRollup"*)
     printf '%s\n' "${STUB_CHECKS_JSON:-[]}"; exit 0;;
   api\ repos/*activity*)
@@ -62,6 +71,12 @@ case "$1 $2" in
     esac
     printf '{"result":{"issue":{"identifier":"ENG-1","title":"Recover the claim","description":"A worktree must exist before the dev worker starts.","labels":%s%s},"comments":[],"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false},"comments":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}\n' "$LBL" "$STATE_JSON";;
   "linear status set") echo "Set $4 to ${6:-Done}";;
+  "linear label")
+    [ "${STUB_LINEAR_LABEL_FAIL:-0}" = 1 ] && exit 1
+    exit 0;;
+  "linear comment")
+    [ "${STUB_LINEAR_COMMENT_FAIL:-0}" = 1 ] && exit 1
+    exit 0;;
   "worktree create") mkdir -p "$HOME/orca/workspaces/test-app/eng-1-recovered";;
   "orchestration worker-start") echo '{"ok":true,"result":{"dispatchId":"disp-1"}}';;
 esac
@@ -760,6 +775,76 @@ cp "$F" "$T/attempts-limit-before-dry"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 env "${RECOVER_ENV[@]}" "$SFT/bin/recover.sh" --dry > "$T/log/recover-741" 2>&1; rc=$?
 ok "the dry run at the attempts limit names limits.maxRemediationAttempts and the used count" "[ $rc = 0 ] && grep -q 'WOULD release ENG-1 with needs-human: 3 of 3 repair rounds for real problems used (limits.maxRemediationAttempts)' '$T/log/recover-741' && cmp -s '$T/attempts-limit-before-dry' '$F' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+
+# F11: a round limit release records the same owner ask fields as ask_owner, only after the comment was posted.
+merge_claim 0 10
+run_recover_env
+ok "the clash limit release records the owner ask fields once the comment was posted" "jq -e '.ownerAskLimitKey==\"limits.maxClashRounds\" and .ownerAskedAt != null and .ownerAskLabelPending==false and .ownerAskCommentPending==false and ((.ownerAskBlocker // \"\") | contains(\"limits.maxClashRounds\"))' '$F' >/dev/null"
+merge_claim 3 0 '.checksGreenHead=null | del(.checksGreenHead)'
+run_recover_env
+ok "the attempts limit release records the owner ask fields once the comment was posted" "jq -e '.ownerAskLimitKey==\"limits.maxRemediationAttempts\" and .ownerAskedAt != null and .ownerAskLabelPending==false and .ownerAskCommentPending==false and ((.ownerAskBlocker // \"\") | contains(\"limits.maxRemediationAttempts\"))' '$F' >/dev/null"
+merge_claim 0 10
+run_recover_env STUB_LINEAR_COMMENT_FAIL=1
+ok "a failed needs-human comment leaves the owner ask fields unset" "[ $rc = 0 ] && jq -e '.stage==\"released\" and (.ownerAskedAt // \"\") == \"\" and (.ownerAskLimitKey // \"\") == \"\" and (.ownerAskLabelPending // null) == null and (.ownerAskCommentPending // null) == null' '$F' >/dev/null"
+
+for lim in clash attempts; do
+  lim_name=$lim
+  rm -f "$STUB_LINEAR_LABELS_FILE"
+  if [ "$lim" = clash ]; then
+    merge_claim 0 10
+  else
+    merge_claim 3 0 '.checksGreenHead=null | del(.checksGreenHead)'
+  fi
+  run_recover_env
+  echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+  STUB_PR_MERGEABLE=conflict STUB_UNRESOLVED_THREADS=0 STUB_PR_STATE=open GH_TRY_FAST=1 "$SFT/bin/remediate.sh" > "$T/log/remediate-741" 2>&1; rrc=$?
+  ok "after the $lim_name limit release remediate on a conflict asks the owner no second time" "[ $rrc = 0 ] && grep -q 'already with the owner' '$T/log/remediate-741' && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+  rm -f "$STUB_LINEAR_LABELS_FILE"
+  STUB_PR_MERGEABLE=clean STUB_UNRESOLVED_THREADS=0 STUB_PR_STATE=open GH_TRY_FAST=1 "$SFT/bin/remediate.sh" > "$T/log/remediate-handback-741" 2>&1; rrc=$?
+  ok "after the owner removes needs-human for the $lim_name limit the counters and ask fields clear as today" "[ $rrc = 0 ] && grep -q 'no fixable blocker' '$T/log/remediate-handback-741' && jq -e '.attempts==0 and .clashRounds==0 and (has(\"ownerAskedAt\")|not) and (has(\"ownerAskBlocker\")|not) and (has(\"ownerAskLabelPending\")|not) and (has(\"ownerAskCommentPending\")|not) and (has(\"ownerAskLimitKey\")|not) and (has(\"factoryReleaseReason\")|not)' '$F' >/dev/null"
+done
+
+# F12: the forge blockers bin/remediate.sh acts on make a proven base clash round a real-problem round.
+merge_claim 3 0
+run_recover_env STUB_UNRESOLVED_THREADS=1
+ok "a proven base clash with an unresolved review thread at three used attempts releases to the owner" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-741' && ! grep -q 'restarted merge' '$T/log/recover-741' && ! grep -q 'merge-stub' '$STUB_LOG' && jq -e '.stage==\"released\" and .attempts==3 and .clashRounds==0 and ((.factoryReleaseReason // \"\") | contains(\"3 of 3 repair rounds for real problems used (limits.maxRemediationAttempts)\"))' '$F' >/dev/null"
+ok "the unresolved thread release posts one needs-human label and comment and starts no merge" "[ \$(grep -c 'orca linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && ! grep -q 'merge-stub' '$STUB_LOG'"
+merge_claim 1 0
+run_recover_env STUB_UNRESOLVED_THREADS=1
+ok "a proven base clash with an unresolved review thread below the attempts limit increments attempts only" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && jq -e '.attempts==2 and .clashRounds==0 and .stage==\"merging\"' '$F' >/dev/null"
+merge_claim 3 0
+run_recover_env STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot
+ok "a proven base clash with a changes-requested review at three used attempts releases to the owner" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-741' && ! grep -q 'restarted merge' '$T/log/recover-741' && ! grep -q 'merge-stub' '$STUB_LOG' && jq -e '.stage==\"released\" and .attempts==3 and .clashRounds==0 and ((.factoryReleaseReason // \"\") | contains(\"limits.maxRemediationAttempts\"))' '$F' >/dev/null"
+merge_claim 1 0
+run_recover_env STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot
+ok "a proven base clash with a changes-requested review below the attempts limit increments attempts only" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && jq -e '.attempts==2 and .clashRounds==0 and .stage==\"merging\"' '$F' >/dev/null"
+merge_claim 0 0
+cp "$F" "$T/thread-read-before"
+run_recover_env STUB_THREADS_FAIL=1
+ok "a failed unresolved review thread read skips the claim and changes nothing" "[ $rc = 0 ] && grep -q 'could not read the unresolved review threads' '$T/log/recover-741' && grep -q 'could not read the unresolved review threads of PR 5, skipping' '$SFT/logs/factory.jsonl' && ! grep -q 'merge-stub' '$STUB_LOG' && ! grep -q 'orca linear label add\|orca linear comment add' '$STUB_LOG' && cmp -s '$T/thread-read-before' '$F'"
+merge_claim 0 0
+cp "$F" "$T/reviews-read-before"
+run_recover_env STUB_REVIEWS_FAIL=1
+ok "a failed changes-requested review read skips the claim and changes nothing" "[ $rc = 0 ] && grep -q 'could not read the changes-requested reviews' '$T/log/recover-741' && grep -q 'could not read the changes-requested reviews of PR 5, skipping' '$SFT/logs/factory.jsonl' && ! grep -q 'merge-stub' '$STUB_LOG' && ! grep -q 'orca linear label add\|orca linear comment add' '$STUB_LOG' && cmp -s '$T/reviews-read-before' '$F'"
+merge_claim 1 0
+run_recover_env STUB_UNRESOLVED_THREADS=0
+ok "a proven base clash with no thread and no review stays clash-only" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && jq -e '.attempts==1 and .clashRounds==1 and .stage==\"merging\"' '$F' >/dev/null"
+
+merge_claim 3 0
+cp "$F" "$T/thread-dry-before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env "${RECOVER_ENV[@]}" STUB_UNRESOLVED_THREADS=1 "$SFT/bin/recover.sh" --dry > "$T/log/recover-741" 2>&1; rc=$?
+ok "the dry run at three used attempts with an unresolved review thread names limits.maxRemediationAttempts and changes nothing" "[ $rc = 0 ] && grep -q 'WOULD release ENG-1 with needs-human: 3 of 3 repair rounds for real problems used (limits.maxRemediationAttempts)' '$T/log/recover-741' && ! grep -q 'merge-stub' '$STUB_LOG' && cmp -s '$T/thread-dry-before' '$F' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+merge_claim 3 0
+cp "$F" "$T/review-dry-before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env "${RECOVER_ENV[@]}" STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot "$SFT/bin/recover.sh" --dry > "$T/log/recover-741" 2>&1; rc=$?
+ok "the dry run at three used attempts with a changes-requested review names limits.maxRemediationAttempts and changes nothing" "[ $rc = 0 ] && grep -q 'WOULD release ENG-1 with needs-human: 3 of 3 repair rounds for real problems used (limits.maxRemediationAttempts)' '$T/log/recover-741' && ! grep -q 'merge-stub' '$STUB_LOG' && cmp -s '$T/review-dry-before' '$F' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+merge_claim 1 0
+cp "$F" "$T/thread-below-dry-before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env "${RECOVER_ENV[@]}" STUB_UNRESOLVED_THREADS=1 "$SFT/bin/recover.sh" --dry > "$T/log/recover-741" 2>&1; rc=$?
+ok "the dry run below the attempts limit with an unresolved review thread would rerun merge and changes nothing" "[ $rc = 0 ] && grep -q 'WOULD rerun merge queue for ENG-1 PR 5' '$T/log/recover-741' && ! grep -q 'merge-stub' '$STUB_LOG' && cmp -s '$T/thread-below-dry-before' '$F' && [ ! -s '$SFT/logs/factory.jsonl' ]"
 
 # F1: a conflicting pull request is left to remediate.sh, which applies the clash limit and asks the owner.
 merge_claim 3 0

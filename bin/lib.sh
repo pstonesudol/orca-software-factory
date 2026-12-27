@@ -246,6 +246,37 @@ review_rounds_real() { # FILE PR [HEAD]
   ' "$file" 2>/dev/null) || verdict=real
   [ "$verdict" = "real" ]
 }
+# review_blockers_read FILE PR [HANDLED_CR_OVERRIDE]: read the forge blockers bin/remediate.sh acts on for PR:
+# unresolved review threads and an outstanding changes-requested review from someone other than the factory account.
+# Sets REVIEW_THREADS, CR_UNHANDLED, CR_BLOCKED_BY and CR_TOKENS. HANDLED_CR_OVERRIDE, when non-empty, replaces the
+# claim's handledChangesRequested list. Returns 0 when both reads succeed, 2 when the unresolved threads cannot be
+# read and 3 when the latest reviews or the signed-in account cannot be read.
+review_blockers_read() { # FILE PR [HANDLED_CR_OVERRIDE]
+  local file=$1 pr=$2 handled_override=${3:-} thr thrrc revs revrc me cr_json handled_cr cr_rev cr_token
+  REVIEW_THREADS=0; CR_UNHANDLED=0; CR_BLOCKED_BY=""; CR_TOKENS=""
+  thr=$(retry cr_unresolved_threads "$REPO_GH" "$pr" 2>/dev/null); thrrc=$?
+  if [ "$thrrc" -ne 0 ] || ! [[ "$thr" =~ ^[0-9]+$ ]]; then return 2; fi
+  REVIEW_THREADS=$thr
+  revs=$(retry cr_latest_reviews "$REPO_GH" "$pr" 2>/dev/null); revrc=$?
+  [ "$revrc" -eq 0 ] || return 3
+  [ -z "$revs" ] && return 0
+  if ! printf '%s' "$revs" | jq -e 'type=="array"' >/dev/null 2>&1; then return 3; fi
+  if [ "$(printf '%s' "$revs" | jq 'length' 2>/dev/null)" = 0 ]; then return 0; fi
+  me=$(retry cr_whoami "$REPO_GH" 2>/dev/null) || return 3
+  [ -n "$me" ] || return 3
+  cr_json=$(printf '%s' "$revs" | jq -c --arg me "$me" '[.[] | select(.state=="CHANGES_REQUESTED" and .login!=$me)] | sort_by(.login, (.at // ""), (.id // ""))' 2>/dev/null) || return 3
+  CR_BLOCKED_BY=$(printf '%s' "$cr_json" | jq -r 'map(.login) | unique | join(", ")' 2>/dev/null) || return 3
+  if [ -n "$CR_BLOCKED_BY" ]; then
+    if [ -n "$handled_override" ]; then handled_cr="$handled_override"; else handled_cr=$(jq -r '.handledChangesRequested // empty' "$file" 2>/dev/null); fi
+    while IFS= read -r cr_rev; do
+      [ -n "$cr_rev" ] || continue
+      cr_token=$(printf '%s' "$cr_rev" | jq -c '{login, state, at: (.at // ""), id: (.id // "")}' | shasum -a 256 | cut -c1-16)
+      CR_TOKENS="$CR_TOKENS $cr_token"
+      case " $handled_cr " in *" $cr_token "*) ;; *) CR_UNHANDLED=1;; esac
+    done < <(printf '%s' "$cr_json" | jq -c '.[]')
+  fi
+  return 0
+}
 # True (0) when worker-show JSON says the dispatch no longer exists: ok false with error.code
 # dispatch_not_found, the response real worker-show writes before exiting 1 for a gone worker.
 worker_show_missing() { # JSON

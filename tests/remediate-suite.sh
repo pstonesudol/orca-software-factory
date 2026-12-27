@@ -28,6 +28,7 @@ case "$*" in
     [ "${STUB_THREADS_FAIL:-0}" = 1 ] && { echo "gh: simulated graphql failure" >&2; exit 1; }
     echo "${STUB_UNRESOLVED_THREADS:-0}"; exit 0;;
   "api "*"/pulls/"*"/reviews "*)
+    [ "${STUB_REVIEWS_FAIL:-0}" = 1 ] && { echo "gh: simulated reviews failure" >&2; exit 1; }
     # Mirrors the real gh --jq filter: one JSON object per line per review, nothing at all when there are none.
     if [ -n "$STUB_LATEST_REVIEWS_JSON" ]; then
       printf '%s' "$STUB_LATEST_REVIEWS_JSON" | jq -c '.[] | {login, state, at: (.at // "2026-01-01T00:00:00Z")}'
@@ -1720,5 +1721,59 @@ done
 ok "all 12 last verdict, finding status and blocking combinations follow the review round rule" "[ $matrix_cases = 12 ] && [ $matrix_bad = 0 ]"
 
 cp "$T/pol.before-741" "$SFT/intake-policy.json"
+
+echo "--- 53: DEV-741 F12 forge review blockers keep a conflict round real and read failures skip"
+# A conflict plus an unresolved thread at one used attempt (limit 2) starts a worker and charges attempts only.
+claim released 1
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "a conflict plus an unresolved thread at one used attempt starts a worker and charges attempts only" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==2 and (.clashRounds // 0)==0' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+# The same at the attempts limit asks the owner once and leaves clashRounds unchanged.
+claim released 2
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "a conflict plus an unresolved thread at the attempts limit asks the owner once and leaves clashRounds unchanged" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && jq -e '(.clashRounds // 0)==0 and .attempts==2 and .ownerAskedAt != null' '$F' >/dev/null"
+
+# A conflict plus a changes-requested review at one used attempt starts a worker and charges attempts only.
+claim released 1
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot run)
+ok "a conflict plus a changes-requested review at one used attempt starts a worker and charges attempts only" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==2 and (.clashRounds // 0)==0' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+claim released 2
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot run)
+ok "a conflict plus a changes-requested review at the attempts limit asks the owner once and leaves clashRounds unchanged" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && jq -e '(.clashRounds // 0)==0 and .attempts==2 and .ownerAskedAt != null' '$F' >/dev/null"
+
+# A failed read of either forge blocker skips the claim and changes nothing.
+claim released 1
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+cp "$F" "$T/reviews-fail-before"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_REVIEWS_FAIL=1 run)
+ok "a failed latest reviews read skips the claim and changes nothing" "[ $rc = 0 ] && grep -q 'could not read the changes-requested reviews' '$T/log/out' && grep -q 'could not read the changes-requested reviews of PR 5, skipping' '$SFT/logs/factory.jsonl' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'linear comment add' '$STUB_LOG' && cmp -s '$F' '$T/reviews-fail-before'"
+claim released 1
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+cp "$F" "$T/threads-fail-before"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_THREADS_FAIL=1 run)
+ok "a failed unresolved threads read skips the claim and changes nothing" "[ $rc = 0 ] && grep -q 'could not read the unresolved review threads' '$T/log/out' && grep -q 'could not read the unresolved review threads of PR 5, skipping' '$SFT/logs/factory.jsonl' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'linear comment add' '$STUB_LOG' && cmp -s '$F' '$T/threads-fail-before'"
+
+# No thread and no review stays a clash round.
+claim released 0
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "a conflict with no thread and no review stays clash-only" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==0 and .clashRounds==1' '$F' >/dev/null && grep -q 'round 1 of 10, clash round, limit limits.maxClashRounds' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+# Dry runs for each blocker kind report the same owner question and start nothing.
+claim released 2
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run_dry)
+ok "the dry run with a conflict and an unresolved thread at the attempts limit asks under limits.maxRemediationAttempts" "[ $rc = 0 ] && grep -q 'WOULD ask the owner for ENG-1: limits.maxRemediationAttempts (2 of 2 fix rounds used), blocker: 1 unresolved review thread(s);a conflict with the base branch' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+claim released 2
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot run_dry)
+ok "the dry run with a conflict and a changes-requested review at the attempts limit asks under limits.maxRemediationAttempts" "[ $rc = 0 ] && grep -q 'WOULD ask the owner for ENG-1: limits.maxRemediationAttempts (2 of 2 fix rounds used), blocker: changes requested by alice;a conflict with the base branch' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

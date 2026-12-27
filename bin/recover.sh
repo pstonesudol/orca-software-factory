@@ -9,8 +9,10 @@
 #   stage review with a stale reviewApproved for an earlier head : unapproved, the review is relaunched
 #     unless a live merge or remediation still holds the pr-<N> lock (a recorded approval with a PR always
 #     defers to a held lock, matching head or not)
-#   attempts >= limits.maxRemediationAttempts : released with needs-human, naming that limit and round count
-#   base branch clash repair rounds >= limits.maxClashRounds : released with needs-human, naming that limit and round count
+#   attempts >= limits.maxRemediationAttempts : released with needs-human, naming that limit and round count, recording
+#     the owner ask fields once the comment is posted so a later remediate.sh sweep does not ask again
+#   base branch clash repair rounds >= limits.maxClashRounds : released with needs-human, naming that limit and round count,
+#     recording the owner ask fields the same way
 #   a handed-back owner ask (needs-human removed from the Linear ticket) : owner ask fields cleared, attempts and clashRounds reset to 0, resume as today
 # Reset = comment, issue back to $RESET_STATE, claim released (intake may claim it again and reuses the worktree).
 # The chat that relaunches a stage receives its worker_done mail and continues the pipeline per PLAYBOOK.md.
@@ -30,17 +32,31 @@ live() { worker_live "$1"; }
 pr_locked() { # PR -> 0 if a live merge/remediation holds the pr-PR lock
   "$SF/bin/lock.sh" show "pr-$1" >/dev/null 2>&1
 }
-reset_claim() { # KEY REASON [needs-human]
-  local K=$1 REL=""
+reset_claim() { # KEY REASON [needs-human] [ASK_LIMIT_KEY]
+  local K=$1 REL="" ASK_LIMIT_KEY=${4:-} LABEL_OK=0 COMMENT_OK=0
   if [ "$3" = "needs-human" ]; then
-    retry orca linear label add "$K" --label needs-human >/dev/null 2>&1
+    if retry orca linear label add "$K" --label needs-human >/dev/null 2>&1; then LABEL_OK=1; fi
     REL=$2
   fi
-  retry orca linear comment add "$K" --body "Factory recovery: $2. The claim is released and the issue is back in $RESET_STATE. Authored by AI" >/dev/null 2>&1
+  if retry orca linear comment add "$K" --body "Factory recovery: $2. The claim is released and the issue is back in $RESET_STATE. Authored by AI" >/dev/null 2>&1; then COMMENT_OK=1; fi
   retry orca linear status set "$K" --to "$RESET_STATE" >/dev/null 2>&1
   if [ -n "$REL" ]; then "$SF/bin/claimctl.sh" release "$K" released "$REL"
   else "$SF/bin/claimctl.sh" release "$K" released; fi
   log "$K" recover "reset: $2"
+  # A release at a round limit is an owner ask: record the same fields ask_owner sets in bin/remediate.sh,
+  # but only once the needs-human comment was really posted, so a later sweep does not ask for the same limit
+  # and a failed notification still lets a later sweep ask. The hand-back check clears these fields.
+  if [ -n "$REL" ] && [ -n "$ASK_LIMIT_KEY" ] && [ "$COMMENT_OK" = 1 ]; then
+    "$SF/bin/claimctl.sh" set-field "$K" ownerAskBlocker "$2"
+    "$SF/bin/claimctl.sh" set-field "$K" ownerAskLimitKey "$ASK_LIMIT_KEY"
+    "$SF/bin/claimctl.sh" set-field "$K" ownerAskCommentPending false
+    if [ "$LABEL_OK" = 1 ]; then
+      "$SF/bin/claimctl.sh" set-field "$K" ownerAskLabelPending false
+      "$SF/bin/claimctl.sh" set-field "$K" ownerAskedAt "$(date -u +%FT%TZ)"
+    else
+      "$SF/bin/claimctl.sh" set-field "$K" ownerAskLabelPending true
+    fi
+  fi
 }
 LOCK_HELD=0
 READ_FAILED=0
@@ -296,8 +312,11 @@ for K in $("$SF/bin/claimctl.sh" active); do
     esac
   fi
   # Only the merge stage rerun for an open pull request can be a base branch clash round, and only when
-  # base_clash_proof proves the failed check came from a base-only update and the claim's review record
-  # leaves the round clash-only (review_rounds_real, as bin/remediate.sh reads it). Everything else is a real round.
+  # base_clash_proof proves the failed check came from a base-only update, the claim's review record
+  # leaves the round clash-only (review_rounds_real, as bin/remediate.sh reads it), and the forge review
+  # blockers bin/remediate.sh acts on (review_blockers_read) find no unresolved review thread and no
+  # outstanding changes-requested review. Everything else is a real round; an unreadable blocker read
+  # skips this claim for the sweep without changing it.
   ROUND_KIND=real
   PROOF_HEAD=""
   if [ "$MERGED_EXCEPTION" = 0 ]; then
@@ -308,7 +327,19 @@ for K in $("$SF/bin/claimctl.sh" active); do
           CUR_HEAD=$(printf '%s\n' "$MPRJ" | jq -r '.headSha // empty' 2>/dev/null) || CUR_HEAD=""
           [ -n "$CUR_HEAD" ] || CUR_HEAD=$PROOF_HEAD
           if ! review_rounds_real "$F" "$MPR" "$CUR_HEAD"; then
-            ROUND_KIND=clash
+            RB_RC=0
+            review_blockers_read "$F" "$MPR" || RB_RC=$?
+            if [ "$RB_RC" -ne 0 ]; then
+              if [ "$RB_RC" = 2 ]; then RB_WHAT="the unresolved review threads"; else RB_WHAT="the changes-requested reviews"; fi
+              echo "skip $K: could not read $RB_WHAT of PR $MPR"
+              [ "$DRY" = 1 ] || log "$K" recover "could not read $RB_WHAT of PR $MPR, skipping"
+              unlock_claim; continue
+            fi
+            if [ "$REVIEW_THREADS" -gt 0 ] || [ "$CR_UNHANDLED" = 1 ]; then
+              ROUND_KIND=real
+            else
+              ROUND_KIND=clash
+            fi
           fi
         fi;;
     esac
@@ -331,14 +362,14 @@ for K in $("$SF/bin/claimctl.sh" active); do
         echo "WOULD release $K with needs-human: $ROUND_USED of $ROUND_MAX base branch repair rounds used ($ROUND_LIMIT_KEY)"
         unlock_claim
       else
-        reset_claim "$K" "no live worker after $ROUND_USED of $ROUND_MAX base branch repair rounds used ($ROUND_LIMIT_KEY)" needs-human
+        reset_claim "$K" "no live worker after $ROUND_USED of $ROUND_MAX base branch repair rounds used ($ROUND_LIMIT_KEY)" needs-human "$ROUND_LIMIT_KEY"
         unlock_claim
         echo "released $K (needs-human)"
       fi
       continue
     fi
     if [ $DRY = 1 ]; then echo "WOULD release $K with needs-human: $ROUND_USED of $ROUND_MAX repair rounds for real problems used ($ROUND_LIMIT_KEY)"; unlock_claim
-    else reset_claim "$K" "no live worker after $ROUND_USED of $ROUND_MAX repair rounds for real problems used ($ROUND_LIMIT_KEY)" needs-human; unlock_claim; echo "released $K (needs-human)"; fi; continue; fi
+    else reset_claim "$K" "no live worker after $ROUND_USED of $ROUND_MAX repair rounds for real problems used ($ROUND_LIMIT_KEY)" needs-human "$ROUND_LIMIT_KEY"; unlock_claim; echo "released $K (needs-human)"; fi; continue; fi
   case $MSTAGE in
    claimed|triage|architect|spec|dev|qa)
      NS=$(stage_of_role "$STAGE")

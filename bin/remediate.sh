@@ -665,42 +665,22 @@ while [ "$i" -lt "$COUNT" ]; do
   BLOCKERS=()
   HAS_CLASH=0
   HAS_NON_CLASH=0
-  THR=$(retry cr_unresolved_threads "$REPO_GH" "$PR" 2>/dev/null); THRRC=$?
-  if [ $THRRC -ne 0 ] || ! [[ "$THR" =~ ^[0-9]+$ ]]; then
-    echo "skip $K PR $PR: could not read the unresolved review threads"
-    log "$K" remediate "could not read the unresolved review threads of PR $PR, skipping"
+  RB_RC=0
+  review_blockers_read "$F" "$PR" "$PENDING_HANDLED_CR" || RB_RC=$?
+  if [ "$RB_RC" -ne 0 ]; then
+    if [ "$RB_RC" = 2 ]; then RB_WHAT="the unresolved review threads"; else RB_WHAT="the changes-requested reviews"; fi
+    echo "skip $K PR $PR: could not read $RB_WHAT"
+    log "$K" remediate "could not read $RB_WHAT of PR $PR, skipping"
     unlock_claim; continue
   fi
-  if [ "$THR" -gt 0 ]; then
-    BLOCKERS+=("$THR unresolved review thread(s)")
+  if [ "$REVIEW_THREADS" -gt 0 ]; then
+    BLOCKERS+=("$REVIEW_THREADS unresolved review thread(s)")
     HAS_NON_CLASH=1
   fi
   MERGEABLE=$(printf '%s' "$ROW" | jq -r '.mergeable // empty')
   if [ "$MERGEABLE" = conflict ]; then
     BLOCKERS+=("a conflict with the base branch")
     HAS_CLASH=1
-  fi
-  REVS=$(retry cr_latest_reviews "$REPO_GH" "$PR" 2>/dev/null)
-  CR_BLOCKED_BY=""; CR_TOKENS=""; HANDLED_CR=""; CR_UNHANDLED=0
-  if [ -n "$REVS" ] && [ "$REVS" != "[]" ] && printf '%s' "$REVS" | jq -e 'type=="array"' >/dev/null 2>&1; then
-    ME=$(retry cr_whoami "$REPO_GH" 2>/dev/null)
-    if [ -n "$ME" ]; then
-      CR_JSON=$(printf '%s' "$REVS" | jq -c --arg me "$ME" '[.[] | select(.state=="CHANGES_REQUESTED" and .login!=$me)] | sort_by(.login, (.at // ""), (.id // ""))')
-      CR_BLOCKED_BY=$(printf '%s' "$CR_JSON" | jq -r 'map(.login) | unique | join(", ")')
-      if [ -n "$CR_BLOCKED_BY" ]; then
-        if [ -n "$PENDING_HANDLED_CR" ]; then
-          HANDLED_CR="$PENDING_HANDLED_CR"
-        else
-          HANDLED_CR=$(jq -r '.handledChangesRequested // empty' "$F")
-        fi
-        while IFS= read -r CR_REV; do
-          [ -n "$CR_REV" ] || continue
-          CR_TOKEN=$(printf '%s' "$CR_REV" | jq -c '{login, state, at: (.at // ""), id: (.id // "")}' | shasum -a 256 | cut -c1-16)
-          CR_TOKENS="$CR_TOKENS $CR_TOKEN"
-          case " $HANDLED_CR " in *" $CR_TOKEN "*) ;; *) CR_UNHANDLED=1;; esac
-        done < <(printf '%s' "$CR_JSON" | jq -c '.[]')
-      fi
-    fi
   fi
   if [ "$CR_UNHANDLED" = 1 ]; then
     BLOCKERS+=("changes requested by $CR_BLOCKED_BY")
