@@ -32,7 +32,9 @@ for a in "$@"; do
   [ "$prev" = "--json" ] && JSONFIELDS="$a"
   prev="$a"
 done
-if [ "$1 $2" != "pr view" ]; then echo "UNEXPECTED gh $*" >> "$STUB_LOG"; exit 99; fi
+if [ "$1 $2" != "pr view" ] || [ $# -ne 9 ] || [ "$4" != "-R" ] || [ "$6" != "--json" ] || [ "$8" != "--jq" ] || [ -z "$5" ] || [ -z "$9" ] || ! [[ "$3" =~ ^[0-9]+$ ]]; then
+  echo "UNEXPECTED gh $*" >> "$STUB_LOG"; exit 99
+fi
 num=$3; repo=$5; key="$repo#$num"
 entry=$(printf '%s' "${STUB_PR_MAP:-}" | jq -c --arg k "$key" '.[$k] // empty' 2>/dev/null)
 [ -n "$entry" ] || entry='{"state":"OPEN","isDraft":false,"statusCheckRollup":[]}'
@@ -50,7 +52,8 @@ STUB
 cat > "$T/stub/glab" <<'STUB'
 #!/bin/bash
 echo "glab $*" >> "$STUB_LOG"
-exit 0
+echo "UNEXPECTED glab $*" >> "$STUB_LOG"
+exit 99
 STUB
 cat > "$T/stub/orca" <<'STUB'
 #!/bin/bash
@@ -103,13 +106,19 @@ case "$*" in
     printf '%s\n' '{"result":{"issues":[]}}'
     ;;
   "linear "*) echo "UNEXPECTED orca $*" >> "$STUB_LOG"; exit 99;;
+  *) echo "UNEXPECTED orca $*" >> "$STUB_LOG"; exit 99;;
 esac
-exit 0
 STUB
 cat > "$T/stub/ps" <<'STUB'
 #!/bin/bash
 # The merge line liveness check reads a process command line; answer as the fixture holder.
-printf '/bin/bash /factory/bin/merge.sh FX-107 7\n'
+echo "ps $*" >> "$STUB_LOG"
+if [ $# -eq 4 ] && [ "$1" = "-p" ] && [[ "$2" =~ ^[1-9][0-9]*$ ]] && [ "$3" = "-o" ] && [ "$4" = "command=" ]; then
+  printf '/bin/bash /factory/bin/merge.sh FX-107 7\n'
+else
+  echo "UNEXPECTED ps $*" >> "$STUB_LOG"
+  exit 99
+fi
 STUB
 chmod +x "$T/stub/"*
 export STUB_LOG="$T/log/calls"
@@ -547,12 +556,27 @@ fi
 
 echo "--- 5. self-test of unexpected stub call detection"
 unexpected_log="$T/log/selftest-unexpected"
+check_unexpected_stub() { # NAME PATH PATTERN ARGS...
+  local name=$1 stub=$2 pat=$3
+  shift 3
+  : > "$unexpected_log"
+  STUB_LOG="$unexpected_log" "$stub" "$@" >/dev/null 2>&1 || true
+  if grep -q "$pat" "$unexpected_log" 2>/dev/null; then
+    ok "self-test: $name is detected in the call log" "true"
+  else
+    ok "self-test: $name is detected in the call log" "false"
+  fi
+}
+check_unexpected_stub "an unexpected gh call" "$T/stub/gh" '^UNEXPECTED gh ' issue list
+check_unexpected_stub "an unexpected glab call" "$T/stub/glab" '^UNEXPECTED glab ' mr view 1
+check_unexpected_stub "an unexpected orca call outside linear" "$T/stub/orca" '^UNEXPECTED orca ' worktree list --json
+check_unexpected_stub "an unexpected ps call" "$T/stub/ps" '^UNEXPECTED ps ' aux
 : > "$unexpected_log"
-STUB_LOG="$unexpected_log" "$T/stub/gh" issue list >/dev/null 2>&1 || true
-if [ -n "$(stub_unexpected "$unexpected_log")" ]; then
-  ok "self-test: an unexpected stub call is detected in the call log" "true"
+STUB_LOG="$unexpected_log" "$T/stub/orca" automations list --json >/dev/null 2>&1 || true
+if [ -z "$(stub_unexpected "$unexpected_log")" ]; then
+  ok "self-test: an expected orca call outside linear logs no UNEXPECTED" "true"
 else
-  ok "self-test: an unexpected stub call is detected in the call log" "false"
+  ok "self-test: an expected orca call outside linear logs no UNEXPECTED" "false"
 fi
 
 echo
