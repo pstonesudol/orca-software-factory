@@ -318,6 +318,15 @@ f6rc=0
 STUB_STATE_FAIL_PR=6 GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" --dry > "$T/af6dry" 2>&1 </dev/null || f6rc=$?
 /bin/sleep 0.2
 ok "F6 dry run starts nothing even after an approved claim when the next read fails" "[ $f6rc = 2 ] && ! grep -q '^single-merge' '$STUB_LOG' && ! grep -q '^merge-batch' '$STUB_LOG'"
+batch_claims; jq '.merge.batch.enabled=false' "$P" > "$T/pb" && mv "$T/pb" "$P"; : > "$STUB_LOG"
+f20rc=0
+STUB_STATE_FAIL_PR=6 GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" --dry > "$T/af20off" 2>&1 </dev/null || f20rc=$?
+ok "F20 dry with the batch switch off prints WOULD merge for ENG-1 before the ENG-2 read fails and exits 2" "[ $f20rc = 2 ] && grep -q 'WOULD merge ENG-1 PR 5: approved via label merge-approved' '$T/af20off' && ! grep -q 'WOULD merge ENG-2' '$T/af20off'"
+batch_claims; cp "$T/policy.base" "$P"
+jq '.merge.batch={enabled:true,maxSize:5} | .repositories["Test App"].allowBotMerge=true' "$P" > "$T/pb" && mv "$T/pb" "$P"; : > "$STUB_LOG"
+f20rc=0
+STUB_STATE_FAIL_PR=6 GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" --dry > "$T/af20on" 2>&1 </dev/null || f20rc=$?
+ok "F20 dry with batching on still prints what was found for ENG-1 before the ENG-2 read fails and exits 2" "[ $f20rc = 2 ] && grep -q 'WOULD merge ENG-1 PR 5: approved via label merge-approved' '$T/af20on' && ! grep -q 'WOULD merge ENG-2' '$T/af20on' && ! grep -q '^merge-batch' '$STUB_LOG'"
 batch_claims; cp "$T/policy.base" "$P"
 jq '.merge.batch={enabled:true,maxSize:5} | .repositories["Test App"].allowBotMerge=true' "$P" > "$T/pb" && mv "$T/pb" "$P"; : > "$STUB_LOG"
 rm -f "$T/block-started" "$T/block-release"

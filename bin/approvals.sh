@@ -20,6 +20,7 @@ LOCK_HELD=0
 APP_N=0
 APP_K=(); APP_PR=(); APP_SUBJ=(); APP_HOW=(); APP_LAUNCHED=()
 BATCH_LAUNCHED=0
+DRY_PRINTED=0
 # True only when batching could apply to this repository at all: GitHub and a valid enabled batch switch. When it cannot,
 # every approved claim is launched at once inside the loop exactly as before batching existed.
 BATCH_POSSIBLE=0
@@ -37,13 +38,30 @@ launch_collected() {
   done
   return 0
 }
+# dry_print_collected: in a dry run print one WOULD merge line per collected approved claim, at most once. Used after
+# the loop for the final plan and by the EXIT trap so a later read failure still prints what was found before it.
+dry_print_collected() {
+  local i
+  [ "$DRY" = 1 ] && [ "$DRY_PRINTED" = 0 ] || return 0
+  [ "$APP_N" -gt 0 ] || return 0
+  i=0
+  while [ $i -lt $APP_N ]; do
+    echo "WOULD merge ${APP_K[$i]} PR ${APP_PR[$i]}: approved via ${APP_HOW[$i]}"
+    i=$((i+1))
+  done
+  DRY_PRINTED=1
+  return 0
+}
 approvals_on_exit() {
   local rc=$?
-  if [ "$DRY" = 0 ] && [ "$BATCH_LAUNCHED" = 0 ]; then launch_collected; fi
+  if [ "$DRY" = 1 ]; then dry_print_collected
+  elif [ "$BATCH_LAUNCHED" = 0 ]; then launch_collected
+  fi
   return "$rc"
 }
 # Every exit after a claim was collected, including an error exit or a signal, starts what was collected on the single
-# path; when the batch was launched it owns those candidates, so nothing is launched twice.
+# path; when the batch was launched it owns those candidates, so nothing is launched twice. In a dry run the same exit
+# prints what was collected before the failure instead of losing it.
 trap approvals_on_exit EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -97,7 +115,11 @@ for K in $("$SF/bin/claimctl.sh" active); do
   HOW=$("$SF/bin/approval.sh" "$K" "$PR"); ARC=$?
   if [ "$ARC" -eq 0 ]; then
     if [ $DRY = 1 ]; then
-      APP_K[$APP_N]=$K; APP_PR[$APP_N]=$PR; APP_SUBJ[$APP_N]=$SUBJ; APP_HOW[$APP_N]=$HOW; APP_LAUNCHED[$APP_N]=0; APP_N=$((APP_N+1))
+      if [ "$BATCH_POSSIBLE" = 0 ]; then
+        echo "WOULD merge $K PR $PR: approved via $HOW"
+      else
+        APP_K[$APP_N]=$K; APP_PR[$APP_N]=$PR; APP_SUBJ[$APP_N]=$SUBJ; APP_HOW[$APP_N]=$HOW; APP_LAUNCHED[$APP_N]=0; APP_N=$((APP_N+1))
+      fi
       unlock_claim; continue
     fi
     echo "approved $K PR $PR via $HOW"; log "$K" approvals "approval signal ($HOW) on PR $PR, merging"
@@ -140,12 +162,9 @@ if [ $DRY = 1 ]; then
       i=$((i+1))
     done
     echo "WOULD batch merge $APP_N candidates via $SF/bin/merge-batch.sh: $NAMES"
+    DRY_PRINTED=1
   else
-    i=0
-    while [ $i -lt $APP_N ]; do
-      echo "WOULD merge ${APP_K[$i]} PR ${APP_PR[$i]}: approved via ${APP_HOW[$i]}"
-      i=$((i+1))
-    done
+    dry_print_collected
   fi
   exit 0
 fi
