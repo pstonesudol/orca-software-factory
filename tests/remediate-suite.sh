@@ -1774,6 +1774,6 @@ ok "the dry run with a conflict and an unresolved thread at the attempts limit a
 claim released 2
 prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
 rc=$(STUB_UNRESOLVED_THREADS=0 STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot run_dry)
-ok "the dry run with a conflict and a changes-requested review at the attempts limit asks under limits.maxRemediationAttempts" "[ $rc = 0 ] && grep -q 'WOULD ask the owner for ENG-1: limits.maxRemediationAttempts (2 of 2 fix rounds used), blocker: changes requested by alice;a conflict with the base branch' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+ok "the dry run with a conflict and a changes-requested review at the attempts limit asks under limits.maxRemediationAttempts" "[ $rc = 0 ] && grep -q 'WOULD ask the owner for ENG-1: limits.maxRemediationAttempts (2 of 2 fix rounds used), blocker: a conflict with the base branch;changes requested by alice' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
