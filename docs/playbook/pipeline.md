@@ -80,6 +80,7 @@ When the third CHANGES_REQUESTED arrives (limits.maxReviewRounds, default 3), re
 A failed backup leaves the worktree and branch in place; any failed step logs REMOVAL FAILED and labels the ticket needs-human, and the ticket stays Done.
 When scoring is enabled for this repository, finish.sh also starts the scorer in the background after the ticket is Done; its result never changes the merge, ticket, label or PR.
 bin/pr.sh and bin/finish.sh exit 5 when the per-ticket claim lock is busy: nothing was pushed, opened or marked Done, so retry on the next sweep instead of continuing.
+bin/pr.sh also exits 7 when a start may already be in progress for the claim (its startInProgress mark reads live or could not be read against Orca): nothing is pushed, opened or touched on the claim either, so retry on the next sweep once that start resolves.
 Before the PR, verify the worker's claims yourself (git diff --stat origin/<baseBranch>...HEAD, git status).
 Compare against origin/<baseBranch>, never the stale local base.
 Escalate to the escalation model once if a stage fails twice.

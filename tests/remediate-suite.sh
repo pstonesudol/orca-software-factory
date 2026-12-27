@@ -143,8 +143,20 @@ case "$1 $2" in
     # running in the background, which is what stops a second pull request on the same ticket from
     # also starting a worker in the same sweep.
     [ "${STUB_WORKER_SHOW_FAIL:-0}" = 1 ] && exit 1
+    if [ -n "${STUB_WORKER_SHOW_FAIL_AFTER:-}" ]; then
+      cnt_file="$STUB_FAIL_ONCE_DIR/worker-show-calls"
+      n=$(( $(cat "$cnt_file" 2>/dev/null || echo 0) + 1 ))
+      echo "$n" > "$cnt_file"
+      [ "$n" -gt "$STUB_WORKER_SHOW_FAIL_AFTER" ] && exit 1
+    fi
     if [ "${STUB_WORKER_LIVE:-0}" = 1 ] || { [ -n "$STUB_WORKER_STARTED_FILE" ] && [ -f "$STUB_WORKER_STARTED_FILE" ]; }; then
       echo '{"ok":true,"result":{"stage":"running"}}'
+    elif [ -n "${STUB_WORKER_SHOW_STATE:-}" ]; then
+      if [ -n "${STUB_WORKER_SHOW_COMPLETED:-}" ]; then
+        printf '{"ok":true,"result":{"stage":"settled","state":"%s","dispatch":{"completedAt":"%s"}}}\n' "$STUB_WORKER_SHOW_STATE" "$STUB_WORKER_SHOW_COMPLETED"
+      else
+        printf '{"ok":true,"result":{"stage":"settled","state":"%s"}}\n' "$STUB_WORKER_SHOW_STATE"
+      fi
     else
       echo '{"ok":true,"result":{"stage":"settled"}}'
     fi
@@ -1657,6 +1669,127 @@ rm -f "$STUB_LINEAR_LABELS_FILE"
 prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 rc=$(STUB_UNRESOLVED_THREADS=0 run)
 ok "F15: a reviewPostedHead for an earlier head is not a blocker, since the PR moved on since" "[ $rc = 0 ] && ! grep -q 'unaddressed factory review findings' '$T/log/out' && grep -q 'no fixable blocker' '$T/log/out'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+f17_rounds() { # FINDINGS_JSON_ARRAY ROUNDS_JSON_ARRAY -> the reviewRounds object
+  jq -nc --argjson f "$1" --argjson r "$2" '{pr:5,stop:false,ownerQuestionAt:null,findings:$f,rounds:$r}'
+}
+F17_FINDING_ANSWERED=$(jq -nc '{id:"F1",blocking:true,text:"f one",note:null,whyMissed:null,firstRound:1,lastRound:1,status:"open",answer:"not fixed - out of scope",rounds:[1]}')
+F17_ROUND_1=$(jq -nc '{round:1,verdict:"CHANGES_REQUESTED",head:"def456",at:"2020-01-01T00:00:00Z",count:1,blocking:1,new:1,repeated:0,ids:["F1"]}')
+
+echo "--- DEV-658 PR 153 (F17): a finished fix on an unchanged head goes to review with no fix start and no attempt charged (bot route, two sweeps)"
+jq '.stageRouting.codeReviewer="bot"' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+rs_stub 0
+claim fix 0
+jq --argjson rr "$(f17_rounds "[$F17_FINDING_ANSWERED]" "[$F17_ROUND_1]")" \
+  '.dispatchId="disp-f17-bot" | .dispatchStage="fix" | .reviewApproved=false | .reviewPostedHead="def456" | .reviewRounds=$rr' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_WORKER_SHOW_STATE=succeeded run)
+ok "F17 bot route sweep 1: a finished fix (every open finding answered) requests a bot review instead of restarting it" "[ $rc = 0 ] && grep -qF 'review-stage.sh args: start ENG-1 5' '$STUB_LOG' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'requested bot review for ENG-1 PR 5' '$T/log/out' && jq -e '.attempts==0 and .stage==\"fix\" and .dispatchId==\"disp-f17-bot\"' '$F' >/dev/null"
+jq --arg n "$(date -u +%FT%TZ)" '.stage="review" | .reviewRoute="bot" | .botSentAt=$n | del(.reviewPostedHead, .reviewPostedAt) | .reviewApproved=false' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+cp "$F" "$T/f17-bot-sweep2.before"
+rc=$(STUB_WORKER_SHOW_STATE=succeeded run)
+ok "F17 bot route sweep 2: the bot review already in flight is left running, no fix restart and no attempt charged" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'bot review running' '$T/log/out' && cmp -s '$F' '$T/f17-bot-sweep2.before'"
+cp "$T/review-stage.sh.real" "$SFT/bin/review-stage.sh"; chmod +x "$SFT/bin/review-stage.sh"
+jq 'del(.stageRouting.codeReviewer)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-658 PR 153 (F17): a finished fix on an unchanged head goes to review with no fix start and no attempt charged (worker route, two sweeps)"
+claim fix 0
+jq --argjson rr "$(f17_rounds "[$F17_FINDING_ANSWERED]" "[$F17_ROUND_1]")" \
+  '.dispatchId="disp-f17-worker" | .dispatchStage="fix" | .reviewApproved=false | .reviewPostedHead="def456" | .reviewRounds=$rr' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_WORKER_SHOW_STATE=succeeded run)
+ok "F17 worker route sweep 1: a finished fix starts a review worker instead of restarting it, no attempt charged" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"review\" and .attempts==0' '$F' >/dev/null"
+rc=$(STUB_WORKER_SHOW_STATE=succeeded STUB_WORKER_LIVE=1 run)
+ok "F17 worker route sweep 2: the review worker already in flight is left running, no fix restart and no attempt charged" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'is live or its status could not be confirmed' '$T/log/out' && jq -e '.attempts==0 and .stage==\"review\"' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-658 PR 153 (F17): a dead fix at stage fix (not only at stage review) starts again"
+claim fix 0
+F17_UNANSWERED=$(jq -nc '{id:"F1",blocking:true,text:"f one",note:null,whyMissed:null,firstRound:1,lastRound:1,status:"open",answer:null,rounds:[1]}')
+jq --argjson rr "$(f17_rounds "[$F17_UNANSWERED]" "[$F17_ROUND_1]")" \
+  '.dispatchId="disp-f17-dead" | .dispatchStage="fix" | .reviewApproved=false | .reviewPostedHead="def456" | .reviewRounds=$rr' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_WORKER_SHOW_STATE=failed run)
+ok "F17: a fix dispatch that settled failed is a dead fix, restarts it" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .attempts==1' '$F' >/dev/null && grep -q 'unaddressed factory review findings for the current head' '$T/log/out'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-658 PR 153 (F17): a stale answer left on a finding this round never touched does not make a dead fix look finished"
+claim fix 0
+F17_STALE=$(jq -nc '{id:"F1",blocking:false,text:"an older finding not restated this round",note:null,whyMissed:null,firstRound:1,lastRound:1,status:"open",answer:"not fixed - deferred",rounds:[1]}')
+F17_FRESH_UNANSWERED=$(jq -nc '{id:"F2",blocking:true,text:"a new finding this round",note:null,whyMissed:null,firstRound:2,lastRound:2,status:"open",answer:null,rounds:[2]}')
+F17_ROUND_2=$(jq -nc '{round:2,verdict:"CHANGES_REQUESTED",head:"def456",at:"2020-01-02T00:00:00Z",count:1,blocking:1,new:1,repeated:0,ids:["F2"]}')
+jq --argjson rr "$(f17_rounds "[$F17_STALE, $F17_FRESH_UNANSWERED]" "[$F17_ROUND_1, $F17_ROUND_2]")" \
+  '.dispatchId="disp-f17-stale" | .dispatchStage="fix" | .reviewApproved=false | .reviewPostedHead="def456" | .reviewPostedAt="2020-01-03T00:00:00Z" | .reviewRounds=$rr' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_WORKER_SHOW_STATE=succeeded STUB_WORKER_SHOW_COMPLETED="2020-01-02T12:00:00Z" run)
+ok "F17: a succeeded fix dispatch with one still-unanswered finding this round is not finished, restarts the fix" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .attempts==1' '$F' >/dev/null && grep -q 'unaddressed factory review findings for the current head' '$T/log/out'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-658 PR 153 (F17): a succeeded fix dispatch that completed after the posted review is finished even with null answers (the Factory Lead chat never ran bin/findings.sh check)"
+claim fix 0
+jq --argjson rr "$(f17_rounds "[$F17_UNANSWERED]" "[$F17_ROUND_1]")" \
+  '.dispatchId="disp-f17-after" | .dispatchStage="fix" | .reviewApproved=false | .reviewPostedHead="def456" | .reviewPostedAt="2020-02-01T00:00:00Z" | .reviewRounds=$rr' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_WORKER_SHOW_STATE=succeeded STUB_WORKER_SHOW_COMPLETED="2020-02-02T00:00:00Z" run)
+ok "F17: completed after the review, null answers: finished, goes to review with no fix start and no attempt charged" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"review\" and .attempts==0' '$F' >/dev/null && ! grep -q 'unaddressed factory review findings for the current head' '$T/log/out'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-658 PR 153 (F17): a succeeded fix dispatch that completed before the posted review is an earlier, unrelated run with null answers, restarts the fix"
+claim fix 0
+jq --argjson rr "$(f17_rounds "[$F17_UNANSWERED]" "[$F17_ROUND_1]")" \
+  '.dispatchId="disp-f17-before" | .dispatchStage="fix" | .reviewApproved=false | .reviewPostedHead="def456" | .reviewPostedAt="2020-02-01T00:00:00Z" | .reviewRounds=$rr' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_WORKER_SHOW_STATE=succeeded STUB_WORKER_SHOW_COMPLETED="2020-01-15T00:00:00Z" run)
+ok "F17: completed before the review, null answers: an earlier dispatch, restarts the fix" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .attempts==1' '$F' >/dev/null && grep -q 'unaddressed factory review findings for the current head' '$T/log/out'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-658 PR 153 (F17): a missing completion time with null answers changes nothing and charges nothing, retried next sweep"
+claim fix 0
+jq --argjson rr "$(f17_rounds "[$F17_UNANSWERED]" "[$F17_ROUND_1]")" \
+  '.dispatchId="disp-f17-notime" | .dispatchStage="fix" | .reviewApproved=false | .reviewPostedHead="def456" | .reviewPostedAt="2020-02-01T00:00:00Z" | .reviewRounds=$rr' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$F" "$T/f17-notime.before"
+rc=$(STUB_WORKER_SHOW_STATE=succeeded run)
+ok "F17: a succeeded dispatch with no readable completion time and null answers skips, starts no worker and changes nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'skip ENG-1 PR 5: could not confirm whether fix dispatch disp-f17-notime finished before or after the posted review' '$T/log/out' && cmp -s '$F' '$T/f17-notime.before'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-658 PR 153 (F17): an unreadable fix dispatch outcome changes nothing and charges nothing, retried next sweep"
+claim fix 0
+jq --argjson rr "$(f17_rounds "[$F17_FINDING_ANSWERED]" "[$F17_ROUND_1]")" \
+  '.dispatchId="disp-f17-unreadable" | .dispatchStage="fix" | .reviewApproved=false | .reviewPostedHead="def456" | .reviewRounds=$rr' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$F" "$T/f17-unreadable.before"
+rc=$(STUB_WORKER_SHOW_FAIL_AFTER=1 run)
+ok "F17: an unreadable dispatch outcome skips, starts no worker and changes nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'skip ENG-1 PR 5: could not confirm the outcome of fix dispatch disp-f17-unreadable' '$T/log/out' && cmp -s '$F' '$T/f17-unreadable.before'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-658 PR 153 (F17): the claim at stage review with a review just posted still starts a fix as normal"
+claim review 0
+jq --argjson rr "$(f17_rounds "[$F17_UNANSWERED]" "[$F17_ROUND_1]")" '.reviewApproved=false | .reviewPostedHead="def456" | .reviewRounds=$rr' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "F17: a review just posted for the current head (no fix attempted yet) is unaffected, still starts a fix worker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .attempts==1' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-658 PR 153 (F17): the blocker has no business at any other stage, so it is limited to stage fix and review"
+claim awaiting-approval 0
+jq --argjson rr "$(f17_rounds "[$F17_FINDING_ANSWERED]" "[$F17_ROUND_1]")" '.reviewApproved=false | .reviewPostedHead="def456" | .reviewRounds=$rr' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+cp "$F" "$T/f17-other-stage.before"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "F17: stage awaiting-approval with the same reviewApproved/reviewPostedHead pattern is not read as this blocker, no fix start, claim unchanged" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'unaddressed factory review findings' '$T/log/out' && grep -q 'no fixable blocker' '$T/log/out' && cmp -s '$F' '$T/f17-other-stage.before'"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
 echo "--- DEV-658 (F9): a finished fix at the attempts cap approved for the current head asks the owner instead of continuing the merge queue"

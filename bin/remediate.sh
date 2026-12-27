@@ -2,12 +2,17 @@
 # remediate.sh [--dry]   Deterministic pull request remediation. Walks the open factory/<KEY> pull requests of the
 # current project and, for each one whose only blocker is fixable (an unresolved review thread, a conflict with the
 # base branch, a changes-requested review from someone other than the factory account, a stale factory review or
-# owner approval after a head change, or, at stage fix only, failing required checks) and that has no live worker
-# and no pr-<N> lock, starts one pr-maintenance fix worker under the pr-<N> lock. At stage fix with no live worker
-# and no blocker at all, a claim whose checks are still pending waits and says so; one whose checks passed had its
-# fix already finished with nobody moving it on, so it continues the merge queue (an approval recorded for the
-# current head) or starts a review worker (no such approval), the same way bin/recover.sh does for those cases,
-# under the same attempts cap as the fix path itself (a review start that fails clearly still charges one attempt).
+# owner approval after a head change, unaddressed factory review findings for the current head at stage fix or
+# review only (a fix that died before pushing, or a confirmed fix dispatch whose outcome, findings answers and
+# completion time against the posted review time together cannot confirm it finished), or, at stage fix only,
+# failing required checks) and that has no live worker and no pr-<N> lock, starts one pr-maintenance fix worker
+# under the pr-<N> lock. At stage fix with no live worker and no blocker at all, including the unaddressed-findings
+# one, a claim whose checks are still pending waits and says so; one whose checks passed is then confirmed finished
+# (its dispatch settled successfully, and either every then-open finding carries a fresh answer or the dispatch
+# completed after the posted review) or never had anything of this head to address, with nobody moving it on, so
+# it continues the merge queue (an approval recorded for the current head) or starts a review worker (no such
+# approval), the same way bin/recover.sh does for those cases, under the same attempts cap as the fix path itself
+# (a review start that fails clearly still charges one attempt).
 # Failing checks stay ignored at every other stage, as today. The start counts one round against
 # limits.maxRemediationAttempts. Blocker detection is
 # read-only (clear-approval.sh --dry); the real review/approval clear runs only after the round cap and pr-<N> lock are
@@ -810,8 +815,63 @@ while [ "$i" -lt "$COUNT" ]; do
     unlock_claim; continue
   fi
   RPHEAD_UNADDRESSED=$(jq -r '.reviewPostedHead // empty' "$F")
-  if [ "$(jq -r '.reviewApproved // false' "$F")" = false ] && [ -n "$RPHEAD_UNADDRESSED" ] && [ "$RPHEAD_UNADDRESSED" = "$CUR_HEAD" ]; then
-    BLOCKERS+=("unaddressed factory review findings for the current head")
+  # Only stage fix or review can show this exact pattern honestly (a fix that died before pushing,
+  # or a finished fix nobody moved on): any other stage reading it would mean something else went
+  # wrong, and yanking a merge-queue claim back to fix on that reading would do more harm than good.
+  if { [ "$STAGE" = fix ] || [ "$STAGE" = review ]; } && [ "$(jq -r '.reviewApproved // false' "$F")" = false ] && [ -n "$RPHEAD_UNADDRESSED" ] && [ "$RPHEAD_UNADDRESSED" = "$CUR_HEAD" ]; then
+    # A finished fix (every then-open finding answered through bin/findings.sh check, whatever the
+    # answers were, even "not fixed - <why>" with nothing pushed) must go on to a re-review, not be
+    # mistaken for a fix that died before pushing: both leave the head unchanged, so only the
+    # claim's own recorded fix dispatch and its confirmed outcome tell them apart, never the head
+    # alone. dispatchStage names the stage the claim's own dispatchId was actually started for,
+    # which can still read review, or an earlier fix, when this round's own fix start was killed
+    # before it recorded its own dispatch, so a settled outcome only counts here when dispatchStage
+    # also reads fix. bin/findings.sh record resets a finding's answer to null every time it reopens
+    # or repeats it, and check only ever writes a real answer for every then-open finding in one
+    # atomic pass, never a partial one, so requiring every currently open finding to carry a
+    # non-null answer can never be fooled by one stale answer left on a finding this round never
+    # touched: a finding this round actually opened or reopened still reads null until check runs.
+    # check is a separate, later step that the chat starting the fix dispatch does not always reach
+    # (it can end before anyone runs it), so an answered set is sufficient but not required: a
+    # succeeded dispatch that completed after this round's review was posted (reviewPostedAt) has
+    # finished for it either way, answers recorded or not, since nothing else could have run since;
+    # one that completed at or before that time is an earlier, unrelated dispatch, so only fresh
+    # answers count there, same as before.
+    FIX_FINISHED=0; TIME_UNKNOWN=0
+    if [ "$STAGE" = fix ] && [ -n "$D" ] && [ "$(jq -r '.dispatchStage // empty' "$F")" = fix ]; then
+      if ! worker_show_fields "$D"; then
+        echo "skip $K PR $PR: could not confirm the outcome of fix dispatch $D"
+        log "$K" remediate "could not confirm the outcome of fix dispatch $D for PR $PR, skipping"
+        unlock_claim; continue
+      fi
+      if [ "$WORKER_STATE" = succeeded ]; then
+        OPEN_UNANSWERED=1
+        if jq -e '(.reviewRounds|type)=="object" and (.reviewRounds.findings|type)=="array"' "$F" >/dev/null 2>&1; then
+          OPEN_UNANSWERED=$(jq -r '[.reviewRounds.findings[] | select(.status == "open" and ((.answer // null) == null))] | length' "$F" 2>/dev/null)
+          [[ "$OPEN_UNANSWERED" =~ ^[0-9]+$ ]] || OPEN_UNANSWERED=1
+        fi
+        if [ "$OPEN_UNANSWERED" = 0 ]; then
+          FIX_FINISHED=1
+        else
+          RPAT=$(jq -r '.reviewPostedAt // empty' "$F")
+          WC_EPOCH=$(ts_to_epoch "$WORKER_COMPLETED" 2>/dev/null) || WC_EPOCH=""
+          RP_EPOCH=$(ts_to_epoch "$RPAT" 2>/dev/null) || RP_EPOCH=""
+          if [ -n "$WC_EPOCH" ] && [ -n "$RP_EPOCH" ]; then
+            [ "$WC_EPOCH" -gt "$RP_EPOCH" ] && FIX_FINISHED=1
+          else
+            TIME_UNKNOWN=1
+          fi
+        fi
+      fi
+    fi
+    if [ "$TIME_UNKNOWN" = 1 ]; then
+      echo "skip $K PR $PR: could not confirm whether fix dispatch $D finished before or after the posted review"
+      log "$K" remediate "could not confirm whether fix dispatch $D for PR $PR finished before or after the posted review, skipping"
+      unlock_claim; continue
+    fi
+    if [ "$FIX_FINISHED" = 0 ]; then
+      BLOCKERS+=("unaddressed factory review findings for the current head")
+    fi
   fi
   if [ "${#BLOCKERS[@]}" -eq 0 ]; then
     if [ "$STAGE" != fix ]; then
