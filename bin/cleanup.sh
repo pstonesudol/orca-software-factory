@@ -488,34 +488,60 @@ assess_workspace_locked() { # NAME DIR KEY -> sets WS_DECISION (remove|hold|erro
   return 0
 }
 
-orphan_batch_branches() { # print leftover factory/batch/* and factory/batch-build/* branches, local or on origin
-  {
-    git -C "$CHECKOUT" for-each-ref --format='%(refname:short)' refs/heads/factory/batch refs/heads/factory/batch-build 2>/dev/null
-    git -C "$CHECKOUT" ls-remote --heads origin 'refs/heads/factory/batch/*' 'refs/heads/factory/batch-build/*' 2>/dev/null | awk '{print $2}' | sed 's#^refs/heads/##'
-  } | sed '/^$/d' | LC_ALL=C sort -u
+list_orphan_batch_refs() { # sets ORPHAN_LOCAL_REFS and ORPHAN_REMOTE_REFS, or ORPHAN_LIST_ERROR and returns 1
+  local raw
+  ORPHAN_LOCAL_REFS=""; ORPHAN_REMOTE_REFS=""; ORPHAN_LIST_ERROR=""
+  ORPHAN_LOCAL_REFS=$(git -C "$CHECKOUT" for-each-ref --format='%(refname:short)' refs/heads/factory/batch refs/heads/factory/batch-build 2>/dev/null) || {
+    ORPHAN_LOCAL_REFS=""
+    ORPHAN_LIST_ERROR="git for-each-ref failed"
+    return 1
+  }
+  raw=$(git -C "$CHECKOUT" ls-remote --heads origin 'refs/heads/factory/batch/*' 'refs/heads/factory/batch-build/*' 2>/dev/null) || {
+    ORPHAN_LOCAL_REFS=""
+    ORPHAN_REMOTE_REFS=""
+    ORPHAN_LIST_ERROR="git ls-remote failed"
+    return 1
+  }
+  ORPHAN_REMOTE_REFS=$(printf '%s\n' "$raw" | awk '{print $2}' | sed 's#^refs/heads/##')
+  return 0
 }
 
-cleanup_orphan_batch_refs() {
-  local local_refs remote_refs branch had ok rc
-  # Delete only when lock.sh show merge-queue exits exactly 1 (lock free). Exit 0 means held;
-  # any other exit means the lock state is unreadable and counts as held, as in idle_dispatch_due.
-  rc=0
-  "$LOCK_BIN" show merge-queue >/dev/null 2>&1 || rc=$?
-  [ "$rc" = 1 ] || return 0
-  local_refs=$(git -C "$CHECKOUT" for-each-ref --format='%(refname:short)' refs/heads/factory/batch refs/heads/factory/batch-build 2>/dev/null)
-  remote_refs=$(git -C "$CHECKOUT" ls-remote --heads origin 'refs/heads/factory/batch/*' 'refs/heads/factory/batch-build/*' 2>/dev/null | awk '{print $2}' | sed 's#^refs/heads/##')
+report_orphan_list_failure() {
+  local msg="cleanup: leftover batch branches could not be listed: $ORPHAN_LIST_ERROR"
+  echo "$msg"
+  [ "$DRY" = 1 ] || log "" cleanup "leftover batch branches could not be listed: $ORPHAN_LIST_ERROR"
+}
+
+cleanup_orphan_batch_refs() (
+  local branch had ok all_refs owner
+  if [ "$DRY" = 1 ]; then
+    # A dry run takes no lock and deletes nothing.
+    if ! list_orphan_batch_refs; then report_orphan_list_failure; exit 0; fi
+    all_refs=$(printf '%s\n%s\n' "$ORPHAN_LOCAL_REFS" "$ORPHAN_REMOTE_REFS" | sed '/^$/d' | LC_ALL=C sort -u)
+    while IFS= read -r branch; do
+      [ -n "$branch" ] || continue
+      echo "WOULD delete orphan branch $branch"
+    done <<< "$all_refs"
+    exit 0
+  fi
+  owner="cleanup-orphan-$$"
+  # Take the repository's merge-queue lock without waiting, hold it while listing and deleting, release it on every
+  # exit, and delete nothing when another process (a batch) already holds it.
+  "$LOCK_BIN" acquire merge-queue "$owner" 90 >/dev/null 2>&1 || exit 0
+  trap '"$LOCK_BIN" release merge-queue "$owner" >/dev/null 2>&1 || true' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  if ! list_orphan_batch_refs; then report_orphan_list_failure; exit 0; fi
+  all_refs=$(printf '%s\n%s\n' "$ORPHAN_LOCAL_REFS" "$ORPHAN_REMOTE_REFS" | sed '/^$/d' | LC_ALL=C sort -u)
   while IFS= read -r branch; do
     [ -n "$branch" ] || continue
-    if [ "$DRY" = 1 ]; then
-      echo "WOULD delete orphan branch $branch"
-      continue
-    fi
     had=0; ok=1
-    if [ -n "$local_refs" ] && printf '%s\n' "$local_refs" | grep -qxF -- "$branch"; then
+    if [ -n "$ORPHAN_LOCAL_REFS" ] && printf '%s\n' "$ORPHAN_LOCAL_REFS" | grep -qxF -- "$branch"; then
       had=1
       git -C "$CHECKOUT" branch -D "$branch" >/dev/null 2>&1 || ok=0
     fi
-    if [ -n "$remote_refs" ] && printf '%s\n' "$remote_refs" | grep -qxF -- "$branch"; then
+    if [ -n "$ORPHAN_REMOTE_REFS" ] && printf '%s\n' "$ORPHAN_REMOTE_REFS" | grep -qxF -- "$branch"; then
       had=1
       git -C "$CHECKOUT" push --quiet origin ":refs/heads/$branch" >/dev/null 2>&1 || ok=0
     fi
@@ -527,8 +553,9 @@ cleanup_orphan_batch_refs() {
       echo "kept orphan branch $branch (deletion failed)"
       log "" cleanup "kept orphan branch $branch (deletion failed)"
     fi
-  done < <(orphan_batch_branches)
-}
+  done <<< "$all_refs"
+  exit 0
+)
 
 # True (0) when bin/recover.sh will reach its merged exception for this Done claim and finish it: the claim is
 # not on hold, carries no reviewWaitUntil (even a past one makes recover skip early) and its last progress
