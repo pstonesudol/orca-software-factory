@@ -1782,16 +1782,44 @@ run_cleanup
 ok "cleanup deletes orphan batch and build branches on origin and locally and logs each deletion" "[ $rc = 0 ] && ! git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/batch/test-app-1 && ! git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/batch-build/test-app-1 && ! git -C '$CO' show-ref --verify --quiet refs/heads/factory/batch/test-app-local && printf '%s\n' '$out' | grep -q '^deleted orphan branch factory/batch/test-app-1\$' && printf '%s\n' '$out' | grep -q '^deleted orphan branch factory/batch-build/test-app-1\$' && grep -q 'deleted orphan branch factory/batch/test-app-local' '$SF/logs/factory.jsonl'"
 reset_fixtures
 git -C "$T/origin.git" update-ref refs/heads/factory/batch/test-app-2 "$MAIN_SHA"
-FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" acquire merge-queue cleanup-holder 90 >/dev/null 2>&1
+FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" acquire merge-queue merge-batch-DEV-585 90 >/dev/null 2>&1
 FACTORY_PROJECT="Test App" run_cleanup
-FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" release merge-queue cleanup-holder >/dev/null 2>&1
-ok "cleanup keeps an orphan batch branch while the repository merge queue lock is held" "[ $rc = 0 ] && git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/batch/test-app-2 && ! printf '%s\n' '$out' | grep -q 'test-app-2'"
+ok "cleanup keeps an orphan batch branch while the per repository merge-queue-test-app lock is held by a batch" "[ $rc = 0 ] && [ -d '$SF/state/locks/merge-queue-test-app' ] && jq -e '.owner==\"merge-batch-DEV-585\"' '$SF/state/locks/merge-queue-test-app/owner.json' >/dev/null && git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/batch/test-app-2 && ! printf '%s\n' '$out' | grep -q 'test-app-2'"
+FACTORY_PROJECT="Test App" "$SF/bin/lock.sh" release merge-queue merge-batch-DEV-585 >/dev/null 2>&1
 FACTORY_PROJECT="Test App" run_cleanup
 ok "cleanup deletes the orphan once the merge queue lock is free" "[ $rc = 0 ] && ! git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/batch/test-app-2 && printf '%s\n' '$out' | grep -q '^deleted orphan branch factory/batch/test-app-2\$'"
 git -C "$T/origin.git" update-ref refs/heads/factory/batch/test-app-3 "$MAIN_SHA"
 FACTORY_PROJECT="Test App" run_cleanup --dry
 ok "cleanup --dry reports an orphan branch without deleting it" "[ $rc = 0 ] && printf '%s\n' '$out' | grep -q '^WOULD delete orphan branch factory/batch/test-app-3\$' && git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/batch/test-app-3"
 git -C "$T/origin.git" update-ref -d refs/heads/factory/batch/test-app-3
+reset_fixtures
+git -C "$T/origin.git" update-ref refs/heads/factory/batch/test-app-4 "$MAIN_SHA"
+cp "$SF/bin/lock.sh" "$SF/bin/lock.sh.real"
+cat > "$SF/bin/lock.sh" <<'EOS'
+#!/bin/bash
+if [ "$1" = show ] && [ "$2" = merge-queue ]; then
+  echo "simulated unreadable lock state" >&2
+  exit 2
+fi
+exec "$(dirname "$0")/lock.sh.real" "$@"
+EOS
+chmod +x "$SF/bin/lock.sh"
+run_cleanup
+ok "an unreadable merge-queue lock state (exit 2) deletes and lists no orphan batch branch" "[ $rc = 0 ] && git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/batch/test-app-4 && ! printf '%s\n' '$out' | grep -q 'test-app-4' && ! grep -q 'test-app-4' '$SF/logs/factory.jsonl'"
+run_cleanup --dry
+ok "an unreadable merge-queue lock state (exit 2) under --dry lists no orphan batch branch" "[ $rc = 0 ] && git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/batch/test-app-4 && ! printf '%s\n' '$out' | grep -q 'test-app-4' && ! grep -q 'test-app-4' '$SF/logs/factory.jsonl'"
+mv "$SF/bin/lock.sh.real" "$SF/bin/lock.sh"
+git -C "$T/origin.git" update-ref -d refs/heads/factory/batch/test-app-4
+reset_fixtures
+rm -rf "$SF/state/locks/merge-queue"
+mkdir -p "$SF/state/locks/merge-queue"
+printf '{"owner":"legacy-merge-holder","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SF/state/locks/merge-queue/owner.json"
+git -C "$T/origin.git" update-ref refs/heads/factory/batch/test-app-5 "$MAIN_SHA"
+run_cleanup
+ok "cleanup keeps an orphan batch branch while the legacy shared merge-queue lock is held" "[ $rc = 0 ] && [ -d '$SF/state/locks/merge-queue' ] && git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/batch/test-app-5 && ! printf '%s\n' '$out' | grep -q 'test-app-5'"
+rm -rf "$SF/state/locks/merge-queue"
+run_cleanup
+ok "cleanup deletes the orphan once the legacy merge-queue lock is gone" "[ $rc = 0 ] && ! git -C '$T/origin.git' show-ref --verify --quiet refs/heads/factory/batch/test-app-5 && printf '%s\n' '$out' | grep -q '^deleted orphan branch factory/batch/test-app-5\$'"
 echo "--- DEV-659: cleanup closes a finished ticket's claim"
 export GH_TRY_FAST=1
 DEV659_LOG="$T/dev659-calls.log"; : > "$DEV659_LOG"
