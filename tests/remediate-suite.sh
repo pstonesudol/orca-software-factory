@@ -172,8 +172,8 @@ claim() { # STAGE [ATTEMPTS]
 prlist() { # JSON (array of entries)
   printf '%s\n' "$1" > "$T/prlist.json"
 }
-entry() { # NUMBER BRANCH LABELS_JSON MERGEABLE
-  jq -nc --argjson n "$1" --arg b "$2" --argjson l "$3" --arg m "$4" '{number:$n,headBranch:$b,labels:$l,mergeable:$m,title:"t"}'
+entry() { # NUMBER BRANCH LABELS_JSON MERGEABLE [HEAD]
+  jq -nc --argjson n "$1" --arg b "$2" --argjson l "$3" --arg m "$4" --arg h "${5:-}" '{number:$n,headBranch:$b,labels:$l,mergeable:$m,title:"t"} + (if $h != "" then {headSha:$h} else {} end)'
 }
 reset_env() {
   : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"; : > "$STUB_COMMENTS_FILE"
@@ -1565,6 +1565,83 @@ claim released 0
 prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
 rc=$(STUB_UNRESOLVED_THREADS=0 STUB_CHECKS_JSON='[{"name":"build","state":"pending"},{"name":"test","state":"pass"}]' run)
 ok "a conflict with pending required checks counts as a clash round" "[ $rc = 0 ] && jq -e '.attempts==0 and .clashRounds==1' '$F' >/dev/null && grep -q 'round 1 of 10, clash round, limit limits.maxClashRounds' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+# Conflict plus review findings: findings affect classification only and never trigger a round alone.
+set_review_rounds() { # PR FINDINGS_JSON [ROUNDS_JSON]
+  jq --argjson pr "$1" --argjson f "$2" --argjson r "${3:-[{\"round\":1,\"verdict\":\"CHANGES_REQUESTED\"}]}" \
+    '.reviewRounds={pr:$pr,stop:false,ownerQuestionAt:null,findings:$f,rounds:$r}' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+}
+claim released 3
+set_review_rounds 5 '[{"id":"F1","blocking":true,"status":"open"}]'
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "a conflict plus an open blocking finding at attempts 3 asks the owner and starts no worker" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && [ \$(grep -c 'linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && jq -e '.ownerAskedAt != null and .attempts==3 and (.clashRounds // 0)==0' '$F' >/dev/null"
+ok "the open finding stays out of the owner question and names limits.maxRemediationAttempts" "grep -q 'limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG' && grep -q 'blocker a conflict with the base branch' '$STUB_LOG' && ! grep -q 'review finding' '$T/log/out'"
+claim released 0
+set_review_rounds 5 '[{"id":"F1","blocking":true,"status":"open"}]'
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "a conflict plus an open blocking finding below attempts 3 starts a worker and raises attempts only" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null && grep -q 'round 1 of 3, real-problem round, limit limits.maxRemediationAttempts' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+claim released 0
+set_review_rounds 5 '[{"id":"F1","blocking":true,"status":"closed"}]'
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "a conflict plus only closed findings counts as a clash round" "[ $rc = 0 ] && jq -e '.attempts==0 and .clashRounds==1' '$F' >/dev/null && grep -q 'round 1 of 10, clash round, limit limits.maxClashRounds' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+claim released 0
+set_review_rounds 5 '[{"id":"F1","blocking":false,"status":"open"}]'
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "a conflict plus only open non-blocking findings counts as a clash round" "[ $rc = 0 ] && jq -e '.attempts==0 and .clashRounds==1' '$F' >/dev/null && grep -q 'round 1 of 10, clash round, limit limits.maxClashRounds' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+claim released 0
+set_review_rounds 6 '[{"id":"F1","blocking":true,"status":"open"}]'
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "open blocking findings of another pull request are ignored and the round counts as clash" "[ $rc = 0 ] && jq -e '.attempts==0 and .clashRounds==1' '$F' >/dev/null && grep -q 'round 1 of 10, clash round, limit limits.maxClashRounds' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+claim released 0
+jq '.reviewRounds="not an object"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "malformed reviewRounds counts as a real-problem round" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null && grep -q 'round 1 of 3, real-problem round, limit limits.maxRemediationAttempts' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+claim released 0
+set_review_rounds 5 '[]' '"bad rounds"'
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "reviewRounds with a malformed rounds list counts as a real-problem round" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+claim released 0
+set_review_rounds 5 '[]' '[{"round":1,"verdict":"CHANGES_REQUESTED"}]'
+jq 'del(.reviewRounds.findings) | .reviewApproved=false | .reviewPostedHead="oldhead"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict oldhead)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "a changes-requested last round whose findings cannot be read counts as a real-problem round" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+claim released 0
+jq '.reviewApproved=false | .reviewPostedHead="oldhead"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict oldhead)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "an older claim without reviewRounds counts a factory CHANGES_REQUESTED verdict on the current head as real" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null && grep -q 'round 1 of 3, real-problem round, limit limits.maxRemediationAttempts' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+claim released 0
+jq '.reviewApproved=false | .reviewPostedHead="oldhead"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict otherhead)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "an older claim factory verdict for another head still counts as a clash round" "[ $rc = 0 ] && jq -e '.attempts==0 and .clashRounds==1' '$F' >/dev/null && grep -q 'round 1 of 10, clash round, limit limits.maxClashRounds' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+claim released 0
+set_review_rounds 5 '[{"id":"F1","blocking":true,"status":"open"}]'
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "an open blocking finding alone starts no worker and asks no owner question" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'linear comment add' '$STUB_LOG' && jq -e '.attempts==0 and (.clashRounds // 0)==0' '$F' >/dev/null && grep -q 'report ENG-1 PR 5: no fixable blocker' '$T/log/out'"
+claim review 0
+prlist "[$(entry 5 factory/ENG-1 '[]' conflict)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "a stage review claim with a conflict and no worker starts a fix worker as a clash round" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==0 and .clashRounds==1 and .stage==\"fix\"' '$F' >/dev/null"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
 cp "$T/pol.before-741" "$SFT/intake-policy.json"

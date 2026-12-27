@@ -3,7 +3,10 @@
 # current project and, for each one whose only blocker is fixable (an unresolved review thread, a conflict with the
 # base branch, a changes-requested review from someone other than the factory account, or a stale factory review or
 # owner approval after a head change) and that has no live worker and no pr-<N> lock, starts one pr-maintenance fix
-# worker under the pr-<N> lock. The start counts one round against limits.maxRemediationAttempts. Blocker detection is
+# worker under the pr-<N> lock. The start counts one round against limits.maxRemediationAttempts for a real problem,
+# or against limits.maxClashRounds when the base branch conflict is the only blocker and the round is clash-only: not
+# when the claim's review record has an open blocking finding for this pull request or is malformed, and not when the
+# required checks fail without proof of a base-only update. Blocker detection is
 # read-only (clear-approval.sh --dry); the real review/approval clear runs only after the round cap and pr-<N> lock are
 # settled, and a clear persists staleReviewPending so a later sweep (for example after approvals.sh already ran the
 # clear) still sees the stale blocker; it is cleared only once the PR head moves past the head and PR recorded at
@@ -290,9 +293,9 @@ LIST_RC=0
 if [ "$FORGE" = gitlab ]; then
   # forge_gitlab_list treats --limit as a single-page cap, not a total count: omit it so every page of open
   # merge requests is read, the same split prechecks/precheck-health.sh uses.
-  RAW=$(retry cr_list "$REPO_GH" number,headBranch,labels,mergeable,title --state open 2>"$LIST_ERR") || LIST_RC=$?
+  RAW=$(retry cr_list "$REPO_GH" number,headBranch,labels,mergeable,title,headSha --state open 2>"$LIST_ERR") || LIST_RC=$?
 else
-  RAW=$(retry cr_list "$REPO_GH" number,headBranch,labels,mergeable,title --state open --limit 100 2>"$LIST_ERR") || LIST_RC=$?
+  RAW=$(retry cr_list "$REPO_GH" number,headBranch,labels,mergeable,title,headSha --state open --limit 100 2>"$LIST_ERR") || LIST_RC=$?
 fi
 LIST_ERR_TEXT=$(cat "$LIST_ERR" 2>/dev/null)
 rm -f "$LIST_ERR"
@@ -317,6 +320,7 @@ i=0
 while [ "$i" -lt "$COUNT" ]; do
   ROW=$(printf '%s' "$RAW" | jq -c --argjson i "$i" '.[$i]')
   i=$((i+1))
+  ROW_HEAD=$(printf '%s' "$ROW" | jq -r 'if (.headSha | type) == "string" then .headSha else "" end' 2>/dev/null) || ROW_HEAD=""
   BR=$(printf '%s' "$ROW" | jq -r '.headBranch // empty')
   case "$BR" in factory/*) ;; *) continue;; esac
   K=${BR#factory/}
@@ -647,10 +651,11 @@ while [ "$i" -lt "$COUNT" ]; do
     fi
   fi
   # Blockers, cheapest and most specific first. Failing CI is never a trigger here (bin/recover.sh and the ci_failed
-  # event already own it). When the base branch conflict is the only blocker, the required checks are read for
-  # classification only: a failed required check or an unreadable read makes the round a real-problem round unless
-  # base_clash_proof proves a base-only update caused it, pending checks are not a failure, and a failed check never
-  # becomes a blocker or a trigger on its own.
+  # event already own it). When the base branch conflict is the only blocker, the round is a real-problem round when
+  # review_rounds_real finds an open blocking review finding for this pull request or a malformed review record. It is
+  # also real when the required checks fail or cannot be read, unless base_clash_proof proves a base-only update
+  # caused it. Pending checks are not a failure, and neither an open review finding nor a failed check ever becomes a
+  # blocker or a trigger on its own.
   BLOCKERS=()
   HAS_CLASH=0
   HAS_NON_CLASH=0
@@ -730,23 +735,27 @@ while [ "$i" -lt "$COUNT" ]; do
     echo "report $K PR $PR: no fixable blocker"; unlock_claim; continue
   fi
   BLOCKER_DESC=$(IFS='; '; echo "${BLOCKERS[*]}")
-  # A round is a base branch clash round only when the base branch conflict is the sole blocker and the required
-  # checks are not failing (or a failed or unreadable read is proven to come from a base-only update). Pending checks
-  # are not a failure.
+  # A round is a base branch clash round only when the base branch conflict is the sole blocker, the claim's review
+  # record holds no open blocking finding for this pull request and can be read, and the required checks are not
+  # failing (or a failed or unreadable read is proven to come from a base-only update). Pending checks are not a
+  # failure.
   ROUND_KIND=real
   if [ "$HAS_CLASH" = 1 ] && [ "$HAS_NON_CLASH" = 0 ]; then
-    ROUND_KIND=clash
-    CHK_RAW=""; CHK_RC=0; CHK_FAIL=0
-    CHK_RAW=$(retry cr_checks "$REPO_GH" "$PR" 2>/dev/null) || CHK_RC=$?
-    if [ "$CHK_RC" -ne 0 ] || ! printf '%s' "$CHK_RAW" | jq -e 'type=="array"' >/dev/null 2>&1; then
-      CHK_FAIL=1
-    elif ! CHK_LINES=$(printf '%s' "$CHK_RAW" | checks_by_name 2>/dev/null); then
-      CHK_FAIL=1
-    elif printf '%s\n' "$CHK_LINES" | grep -q $'^fail\t'; then
-      CHK_FAIL=1
-    fi
-    if [ "$CHK_FAIL" = 1 ]; then
-      if base_clash_proof "$K" "$PR"; then ROUND_KIND=clash; else ROUND_KIND=real; fi
+    REVIEW_HEAD=${ROW_HEAD:-$PR_HEAD}
+    if ! review_rounds_real "$F" "$PR" "$REVIEW_HEAD"; then
+      ROUND_KIND=clash
+      CHK_RAW=""; CHK_RC=0; CHK_FAIL=0
+      CHK_RAW=$(retry cr_checks "$REPO_GH" "$PR" 2>/dev/null) || CHK_RC=$?
+      if [ "$CHK_RC" -ne 0 ] || ! printf '%s' "$CHK_RAW" | jq -e 'type=="array"' >/dev/null 2>&1; then
+        CHK_FAIL=1
+      elif ! CHK_LINES=$(printf '%s' "$CHK_RAW" | checks_by_name 2>/dev/null); then
+        CHK_FAIL=1
+      elif printf '%s\n' "$CHK_LINES" | grep -q $'^fail\t'; then
+        CHK_FAIL=1
+      fi
+      if [ "$CHK_FAIL" = 1 ]; then
+        if base_clash_proof "$K" "$PR"; then ROUND_KIND=clash; else ROUND_KIND=real; fi
+      fi
     fi
   fi
   if [ "$ROUND_KIND" = clash ]; then

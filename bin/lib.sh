@@ -204,6 +204,32 @@ round_budget_ok() { # FILE KIND [EXTRA_USED]
   ROUND_MAX=$max
   [ "$used" -lt "$max" ]
 }
+# review_rounds_real FILE PR [HEAD]: 0 when the claim's review record makes a base branch conflict
+# count as a real-problem round, 1 when the conflict can be a clash-only round. For PR, a recorded
+# finding with status open and blocking true makes the round real. A malformed review record, or a
+# missing or unreadable findings list, also counts as real; closed findings and open non-blocking
+# findings do not. A claim without reviewRounds keeps the earlier behaviour, except that a recorded
+# factory CHANGES_REQUESTED verdict on the current HEAD (reviewApproved false and reviewPostedHead
+# equal to HEAD) counts as real when HEAD is known.
+review_rounds_real() { # FILE PR [HEAD]
+  local file=$1 pr=$2 head=${3:-} verdict
+  verdict=$(jq -r --arg pr "$pr" --arg head "$head" '
+    def valid_finding: type == "object" and (.status | type) == "string" and (.blocking | type) == "boolean";
+    def valid_round: type == "object" and (.verdict | type) == "string";
+    if (has("reviewRounds") | not) or (.reviewRounds == null) then
+      (if $head != "" and (.reviewApproved == false) and ((.reviewPostedHead // "") == $head)
+       then "real" else "clash" end)
+    elif (.reviewRounds | type) != "object" then "real"
+    elif ((.reviewRounds.pr // "") | tostring) != $pr then "clash"
+    elif ((.reviewRounds.rounds | type) != "array") then "real"
+    elif ((.reviewRounds.findings | type) != "array") then "real"
+    elif ((.reviewRounds.findings | all(valid_finding)) | not) then "real"
+    elif ((.reviewRounds.rounds | all(valid_round)) | not) then "real"
+    elif (.reviewRounds.findings | any(.status == "open" and .blocking == true)) then "real"
+    else "clash" end
+  ' "$file" 2>/dev/null) || verdict=real
+  [ "$verdict" = "real" ]
+}
 # True (0) when worker-show JSON says the dispatch no longer exists: ok false with error.code
 # dispatch_not_found, the response real worker-show writes before exiting 1 for a gone worker.
 worker_show_missing() { # JSON
