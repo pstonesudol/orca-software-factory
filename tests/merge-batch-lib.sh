@@ -358,6 +358,7 @@ cat > "$SF/bin/finish.sh" <<'EOS'
 #!/bin/bash
 if [ -f "$STUB_CTRL/single-started-$1" ]; then
   echo "single-finish $1 $2" >> "$STUB_LOG.singlefinish"
+  rm -f "$STUB_CTRL/single-started-$1"
 else
   echo "finish $1 $2" >> "$STUB_LOG.finish"
 fi
@@ -392,6 +393,15 @@ EOS
 chmod +x "$SF/bin/lock.sh"
 
 reset_all() {
+  local i=0 pending f
+  while [ $i -lt 200 ]; do
+    pending=0
+    for f in "$STUB_CTRL"/single-started-*; do
+      [ -e "$f" ] && pending=1
+    done
+    [ "$pending" = 0 ] && break
+    /bin/sleep 0.05; i=$((i+1))
+  done
   rm -rf "$STUB_CTRL"; mkdir -p "$STUB_CTRL"
   rm -f "$STUB_LOG" "$STUB_LOG.merges" "$STUB_LOG.finish" "$STUB_LOG.single" "$STUB_LOG.singlefinish" "$STUB_LOG.refs" "$STUB_LOG.mi" "$STUB_LOG.bad"
   rm -f "$STUB_CTRL"/single-started-* 2>/dev/null || true
