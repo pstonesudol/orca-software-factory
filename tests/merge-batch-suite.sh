@@ -108,6 +108,15 @@ case "$*" in
       esac
       shift
     done
+    if [ -f "$(cpath merges-fail-always)" ]; then
+      echo "gh: HTTP 502 Bad Gateway" >&2
+      exit 1
+    fi
+    if [ -f "$(cpath merges-fail-once)" ]; then
+      rm -f "$(cpath merges-fail-once)"
+      echo "gh: HTTP 502 Bad Gateway" >&2
+      exit 1
+    fi
     if [ -f "$(cpath conflict-head)" ] && [ "$(cat "$(cpath conflict-head)")" = "$head" ]; then
       echo "gh: Merge conflict (HTTP 409)" >&2
       exit 1
@@ -1063,5 +1072,26 @@ cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
 : > "$STUB_CTRL/refuse-merge-5"; : > "$STUB_CTRL/move-main-on-refuse-5"
 rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 3
 ok "F14 a refusal after the base tip moved is not retried" "[ $rc = 9 ] && [ \$(grep -c '^pr merge 5 ' '$STUB_LOG.merges') = 1 ] && [ \$(wc -l < '$STUB_LOG.single' | tr -d ' ') = 3 ] && ! grep -q '^pr merge 6 ' '$STUB_LOG.merges' && refs_cleaned && locks_free"
+
+echo "--- F19: a build merge retry keeps only the last attempt result and stderr never leaks into a success"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+: > "$STUB_CTRL/merges-fail-once"
+rc=$(run_mb)
+ok "F19 one failed merges call then merged completes the batch with exit 0" "[ $rc = 0 ] && [ \$(wc -l < '$STUB_LOG.merges' | tr -d ' ') = 3 ] && [ \$(wc -l < '$STUB_LOG.finish' | tr -d ' ') = 3 ] && [ ! -e '$STUB_LOG.single' ] && ! grep -q 'unexpected cr_merge_into' '$T/out' && refs_cleaned && locks_free"
+ok "F19 the failed attempt is retried and its stderr is not part of the merged result" "[ \$(grep -c 'api -X POST repos/acme/test-app/merges' '$STUB_LOG') = 4 ] && [ \$(grep -c -- '-f head=$H1' '$STUB_LOG') = 2 ] && ! grep -q 'HTTP 502' '$T/out'"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+: > "$STUB_CTRL/merges-fail-once"; printf '%s' "$H1" > "$STUB_CTRL/conflict-head"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 1
+ok "F19 one failed merges call then conflict leaves PR 5 out and merges the other two" "[ $rc = 0 ] && [ \$(wc -l < '$STUB_LOG.merges' | tr -d ' ') = 2 ] && ! grep -q '^pr merge 5 ' '$STUB_LOG.merges' && grep -q 'batch: PR 5 conflicts, left out' '$T/out' && ! grep -q 'unexpected cr_merge_into' '$T/out' && refs_cleaned && locks_free"
+ok "F19 the failed attempt is retried once for the conflict result and the PR 5 retry returns conflict" "[ \$(grep -c -- '-f head=$H1' '$STUB_LOG') = 2 ] && [ \$(grep -c 'api -X POST repos/acme/test-app/merges' '$STUB_LOG') = 4 ] && ! grep -q 'HTTP 502' '$T/out'"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+: > "$STUB_CTRL/merges-fail-always"
+rc=$(run_mb)
+ok "F19 every merges call failing exits 6, retries four times and keeps the error text in the output and log" "[ $rc = 6 ] && [ \$(grep -c -- '-f head=$H1' '$STUB_LOG') = 4 ] && grep -q 'could not merge PR 5 into' '$T/out' && grep -q 'HTTP 502 Bad Gateway' '$T/out' && grep -q 'HTTP 502 Bad Gateway' '$SF/logs/factory.jsonl' && [ ! -s '$STUB_LOG.merges' ] && [ \$(branch_files_left) = 0 ] && grep -q '^delete factory/batch-build/' '$STUB_LOG.refs' && ! grep -q '^create factory/batch/' '$STUB_LOG.refs' && locks_free"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

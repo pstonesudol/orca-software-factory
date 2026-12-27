@@ -20,7 +20,8 @@
 
 B="$SF/bin"; R="$REPO_GH"
 HAVE_Q=0; CREATED_BUILD=0; CREATED_TEST=0; BUILD_DELETE_REPORTED=0; TEST_DELETE_REPORTED=0
-BUILD_BRANCH=""; TEST_BRANCH=""; BATCH_SHA=""; BASE_TIP=""; CI_ERR_FILE=""
+BUILD_BRANCH=""; TEST_BRANCH=""; BATCH_SHA=""; BASE_TIP=""; CI_ERR_FILE=""; MERGE_ERR_FILE=""
+BUILD_MERGE_OUT=""; BUILD_MERGE_ERR=""
 MERGING_STARTED=0; BATCH_REPORTED=0; SIGNAL_RC=""
 SIGNAL_KEPT_N=0; SIGNAL_MERGED_N=0
 TREE_ERR=""; NEW_TIP=""; MAIN_TREE=""; BATCH_TREE=""; TREE_READ_DONE=0; TREE_REPORTED=0; TREE_RESULT_RC=0
@@ -102,7 +103,7 @@ cleanup() {
     signal_prepare
   fi
   teardown_all
-  rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" 2>/dev/null || true
+  rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" "$MERGE_ERR_FILE" 2>/dev/null || true
   if [ "$signal_report" = 1 ]; then
     signal_finish || true
   fi
@@ -710,13 +711,34 @@ TEST_BRANCH="factory/batch/$PROJECT_SLUG-$EPOCH-$$"
 # never hit another run's branch.
 CREATED_BUILD=1
 retry cr_create_branch "$R" "$BUILD_BRANCH" "$BASE_TIP" >/dev/null 2>&1 || api_error "could not create $BUILD_BRANCH"
+MERGE_ERR_FILE=$(mktemp "${TMPDIR:-/tmp}/merge-batch-build-merge.XXXXXX") || api_error "could not create a temporary file"
+# merge_into_build_branch BRANCH HEAD KEY PR: merge one candidate into the temporary build branch with the same
+# four-attempt retry as bin/lib.sh retry (no wait on exit 3, a wait between attempts). Capture standard output only,
+# keep only the last attempt's result in BUILD_MERGE_OUT, and keep the last attempt's error text in BUILD_MERGE_ERR
+# so a temporary failure followed by success cannot contaminate the result that is compared below.
+merge_into_build_branch() {
+  local branch=$1 head=$2 k=$3 pr=$4 n=0 rc
+  BUILD_MERGE_OUT=""; BUILD_MERGE_ERR=""
+  while :; do
+    : > "$MERGE_ERR_FILE"
+    BUILD_MERGE_OUT=$(cr_merge_into "$R" "$branch" "$head" "Batch build: merge PR $pr ($k)" 2>"$MERGE_ERR_FILE"); rc=$?
+    if [ "$rc" -eq 0 ]; then BUILD_MERGE_ERR=""; return 0; fi
+    BUILD_MERGE_ERR=$(cat "$MERGE_ERR_FILE" 2>/dev/null)
+    [ "$rc" -eq 3 ] && return 3
+    n=$((n+1)); [ "$n" -ge 4 ] && return 1
+    [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 5
+  done
+}
 
 for idx in "${ACTIVE[@]}"; do
   [ "${C_KEPT[$idx]:-0}" = 1 ] || continue
   k=${C_KEYS[$idx]}; pr=${C_PRS[$idx]}; head=${C_HEADS[$idx]}
-  if ! mout=$(retry cr_merge_into "$R" "$BUILD_BRANCH" "$head" "Batch build: merge PR $pr ($k)" 2>&1); then
-    api_error "could not merge PR $pr into $BUILD_BRANCH: $mout"
+  if ! merge_into_build_branch "$BUILD_BRANCH" "$head" "$k" "$pr"; then
+    merr=$BUILD_MERGE_OUT
+    [ -n "$BUILD_MERGE_ERR" ] && merr="${merr:+$merr; }$BUILD_MERGE_ERR"
+    api_error "could not merge PR $pr into $BUILD_BRANCH: $merr"
   fi
+  mout=$BUILD_MERGE_OUT
   case "$mout" in
     merged|uptodate) ;;
     conflict)
