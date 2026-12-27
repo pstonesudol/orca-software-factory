@@ -230,6 +230,16 @@ for K in $ACTIVE; do
       fi
       unlock_claim; continue
     fi
+    # A manual or Factory Lead retry of bin/run.sh (which does not check onHold itself) can leave a
+    # startInProgress mark on an on-hold claim, the only way one gets there at all, since the automated
+    # sweeps that would otherwise start a worker all skip an on-hold claim; the set-stage call below
+    # drops that mark unconditionally, the same gap bin/merge.sh and bin/review-stage.sh start already
+    # guard against. Probe it first, before touching onHold or blockerIssue, the same as merge.sh
+    # probes before anything else: a live or unreadable mark must leave the whole hold untouched, not
+    # just the stage.
+    if [ -n "$NEXT" ]; then
+      start_mark_guard "$K" release-holds || { unlock_claim; continue; }
+    fi
     # Clear onHold first so an interrupted clear cannot leave onHold true with no
     # blocker field, which hold_kind would read as an owner-decision hold.
     if ! "$SF/bin/claimctl.sh" set-field "$K" onHold false; then
@@ -299,6 +309,10 @@ for K in $ACTIVE; do
   "$SF/bin/overlap.sh" "$K" >/dev/null 2>"$ERRF"; GRC=$?
   case "$GRC" in
     0)
+      # Same mark check as the blocker-hold branch above, and for the same reason: probe before
+      # touching onHold, blockerIssue or anything else, since the set-stage call below always runs
+      # in this branch and would otherwise drop a live or unreadable mark blind.
+      start_mark_guard "$K" release-holds || { unlock_claim; continue; }
       if [ "$KIND" = "blocker" ]; then
         # overlap.sh leaves a blocker hold alone on exit 0. Lift onHold before clearing
         # blockerIssue so a failure between the calls can never produce an owner hold.

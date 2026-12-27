@@ -793,6 +793,21 @@ while [ "$i" -lt "$COUNT" ]; do
     fi
     [ -n "$CHECKS_FAILED_NAMES" ] && BLOCKERS+=("failing required checks: $CHECKS_FAILED_NAMES")
   fi
+  # A factory review's CHANGES_REQUESTED findings are posted as a plain PR comment, never a forge review state or a
+  # thread, so a fix started for them that died before pushing (killed before recording its own dispatch, or clearly
+  # failed) leaves no other blocker here: the head is unchanged from the one reviewPostedHead and reviewApproved
+  # false already name, so the fix was never really addressed. Comparing the current head against those two claim
+  # fields (no push since that verdict) catches it without an extra review thread or review-state read.
+  CUR_HEAD=$(retry cr_view "$REPO_GH" "$PR" headSha 2>/dev/null | jq -r '.headSha // empty' 2>/dev/null)
+  if [ -z "$CUR_HEAD" ]; then
+    echo "skip $K PR $PR: could not read the PR head"
+    log "$K" remediate "could not read the head of PR $PR, skipping"
+    unlock_claim; continue
+  fi
+  RPHEAD_UNADDRESSED=$(jq -r '.reviewPostedHead // empty' "$F")
+  if [ "$(jq -r '.reviewApproved // false' "$F")" = false ] && [ -n "$RPHEAD_UNADDRESSED" ] && [ "$RPHEAD_UNADDRESSED" = "$CUR_HEAD" ]; then
+    BLOCKERS+=("unaddressed factory review findings for the current head")
+  fi
   if [ "${#BLOCKERS[@]}" -eq 0 ]; then
     if [ "$STAGE" != fix ]; then
       echo "report $K PR $PR: no fixable blocker"; unlock_claim; continue
@@ -817,14 +832,15 @@ while [ "$i" -lt "$COUNT" ]; do
     if "$SF/bin/lock.sh" show "pr-$PR" >/dev/null 2>&1; then
       echo "report $K PR $PR: the pr-$PR lock is held"; unlock_claim; continue
     fi
-    CUR_HEAD=$(retry cr_view "$REPO_GH" "$PR" headSha 2>/dev/null | jq -r '.headSha // empty' 2>/dev/null)
-    if [ -z "$CUR_HEAD" ]; then
-      echo "skip $K PR $PR: could not read the PR head"
-      log "$K" remediate "could not read the head of PR $PR to decide the next step after a finished fix, skipping"
-      unlock_claim; continue
-    fi
+    # CUR_HEAD was already read above, before the unaddressed-findings blocker check, and reused here.
     RPHEAD=$(jq -r '.reviewPostedHead // empty' "$F")
     if [ "$(jq -r '.reviewApproved // false' "$F")" = true ] && [ -n "$RPHEAD" ] && [ "$RPHEAD" = "$CUR_HEAD" ]; then
+      PT=$(printf '%s' "$ROW" | jq -r '.title // empty')
+      if [ -z "$PT" ]; then
+        echo "skip $K PR $PR: could not read the pull request title, not continuing the merge queue"
+        log "$K" remediate "could not read the title of PR $PR to continue the merge queue after a finished fix, skipping"
+        unlock_claim; continue
+      fi
       if [ "$DRY" = 1 ]; then
         echo "WOULD continue the merge queue for $K: PR $PR has no fixable blocker and is approved for the current head"
         unlock_claim; continue
@@ -835,6 +851,54 @@ while [ "$i" -lt "$COUNT" ]; do
       log "$K" remediate "stage fix finished with no blocker and the review approved for the current head; continuing the merge queue for PR $PR (log logs/merge-$K.log)"
       echo "continued merge queue for $K PR $PR: review already approved for the current head"
       continue
+    fi
+    # The route comes from the same policy key the initial post-push review request and
+    # bin/recover.sh's own review relaunch read; a bot-routed request is a message, not a
+    # worker, so it needs no capacity slot, and bin/recover.sh's existing botReplyTimeoutMinutes
+    # fallback (stage review, reviewRoute bot, no botReplyAt) already covers a bot that never
+    # answers, the same as any other bot-routed review, once review-stage.sh start records
+    # reviewRoute and moves the claim to stage review below.
+    if [ "$(policy '.stageRouting.codeReviewer // "worker"')" = bot ]; then
+      if [ "$DRY" = 1 ]; then
+        echo "WOULD request a bot review for $K: PR $PR has no fixable blocker and no approval for the current head"
+        unlock_claim; continue
+      fi
+      unlock_claim
+      "$SF/bin/review-stage.sh" start "$K" "$PR"; RSC=$?
+      case "$RSC" in
+        0)
+          log "$K" remediate "stage fix finished with no blocker and no current approval; requested a bot review for PR $PR"
+          echo "requested bot review for $K PR $PR: fix finished with no blocker"
+          continue;;
+        2)
+          echo "skip $K PR $PR: bot review refused, PR conflicts with $BASE_BRANCH; retry next sweep"
+          log "$K" remediate "bot review refused for PR $PR after a finished fix: conflicts with $BASE_BRANCH, retrying next sweep"
+          continue;;
+        5)
+          echo "skip $K PR $PR: bot review busy (per-ticket claim lock held); retry next sweep"
+          continue;;
+        6)
+          "$SF/bin/claimctl.sh" set-field "$K" onHold true
+          log "$K" remediate "bot review at the review round limit after a finished fix; no request sent (owner question open)"
+          echo "skip $K PR $PR: bot review at the review round limit (owner question open); retry after bin/findings.sh resume $K"
+          continue;;
+        7)
+          echo "skip $K PR $PR: bot review start result unknown (a start may already be in progress); leaving the claim active for the next sweep"
+          log "$K" remediate "bot review start mark in progress for PR $PR after a finished fix; leaving the claim active"
+          continue;;
+        *)
+          # A clear failure (including a failed send): no request was sent, but unlike run.sh's own
+          # fix-start bookkeeping this path carries nothing pending to drop, so charge the attempt
+          # directly so it cannot retry forever.
+          lock_claim "$K" || true
+          if [ "$CLAIM_LOCKED" = 1 ]; then
+            jq '.attempts=((.attempts//0)+1)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+            "$SF/bin/claimctl.sh" unlock "$K"
+          fi
+          echo "failed to request a bot review for $K PR $PR after a finished fix"
+          log "$K" remediate "failed to request a bot review for PR $PR after a finished fix"
+          continue;;
+      esac
     fi
     if [ "$DRY" = 1 ]; then
       echo "WOULD move $K to stage review: PR $PR has no fixable blocker and no approval for the current head"

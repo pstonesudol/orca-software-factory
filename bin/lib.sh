@@ -290,6 +290,27 @@ start_mark_probe() { # KEY
   esac
   return 0
 }
+# Shared guard for a caller whose own claimctl.sh set-stage or release would otherwise drop a
+# startInProgress mark unconditionally (the same gap bin/merge.sh and bin/review-stage.sh start
+# already guard against on their own): probe the mark first and print and log one line when it is
+# live or unreadable, leaving SF_START_PROBE (and SF_START_PROBE_DISPATCH/STAGE on live) set for the
+# caller same as a direct start_mark_probe call. Returns 0 clear to proceed, 1 live, 2 unreadable;
+# the caller decides what "not touching the claim" means for it (exit, or continue a claim loop).
+start_mark_guard() { # KEY CALLER_STAGE
+  local key=$1 caller=$2
+  start_mark_probe "$key"
+  case "$SF_START_PROBE" in
+    live)
+      echo "start in progress for $key (live dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE); not touching the claim, retry next sweep"
+      log "$key" "$caller" "start in progress (live dispatch $SF_START_PROBE_DISPATCH for stage $SF_START_PROBE_STAGE); not touching the claim"
+      return 1;;
+    unreadable)
+      echo "start in progress for $key and Orca could not be read; not touching the claim, retry next sweep"
+      log "$key" "$caller" "start in progress and Orca could not be read; not touching the claim"
+      return 2;;
+  esac
+  return 0
+}
 # True only when worker-show succeeds and reports a settled worker. A failed, timed-out or
 # unreadable status query is not confirmation that the worker stopped.
 worker_settled() { # DISPATCH -> 0 only if confirmed settled

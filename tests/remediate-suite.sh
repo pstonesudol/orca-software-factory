@@ -44,6 +44,7 @@ case "$*" in
     printf '{"labels":%s}\n' "$(jq -Rn '[inputs]' < "$lf")"
     exit 0;;
   *"--json headRefOid"*) printf '{"headSha":"%s"}\n' "${STUB_HEAD_SHA:-def456}"; exit 0;;
+  *"--json state "*) printf '{"state":"%s"}\n' "${STUB_PR_STATE:-open}"; exit 0;;
   *"--json statusCheckRollup"*)
     [ "${STUB_CHECKS_FAIL:-0}" = 1 ] && exit 1
     printf '%s\n' "${STUB_CHECKS_JSON:-[]}"; exit 0;;
@@ -1535,6 +1536,35 @@ prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA="$H40" run)
 ok "F2d approved: continues the merge queue and starts no worker" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'continued merge queue for ENG-1 PR 5' '$T/log/out'"
 ok "F2d approved: charges an attempt the way bin/recover.sh does for an approved review" "jq -e '.attempts==1 and .stage==\"fix\"' '$F' >/dev/null"
+# F2d approved backgrounds a real bin/merge.sh with nohup; wait for it to finish and release the claim lock
+# it takes itself, so the next test's own lock acquisition is never seen as busy by a race with it.
+for _i in $(seq 1 50); do "$SFT/bin/claimctl.sh" lock ENG-1 >/dev/null 2>&1 && { "$SFT/bin/claimctl.sh" unlock ENG-1 >/dev/null 2>&1; break; }; sleep 0.1; done
+
+echo "--- DEV-658 PR 153 (F13): the pull request title is read from the PR row and passed to bin/merge.sh exactly"
+claim fix 0
+jq --arg h "$H40" '.reviewApproved=true | .reviewPostedHead=$h' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(jq -nc --argjson n 5 --arg b factory/ENG-1 --argjson l '[]' --arg m clean --arg t 'fix: the actual pull request title' '{number:$n,headBranch:$b,labels:$l,mergeable:$m,title:$t}')]"
+cp "$SFT/bin/merge.sh" "$T/merge.sh.real"
+cat > "$SFT/bin/merge.sh" <<'EOS'
+#!/bin/bash
+printf '%s\n' "merge.sh args: $*" >> "$STUB_LOG"
+exit 0
+EOS
+chmod +x "$SFT/bin/merge.sh"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA="$H40" run)
+sleep 0.2
+cp "$T/merge.sh.real" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
+ok "F13: merge.sh is started with the exact PR row title as the squash subject" "[ $rc = 0 ] && grep -qF \"merge.sh args: ENG-1 5 fix: the actual pull request title (#5)\" '$STUB_LOG' && jq -e '.attempts==1 and .stage==\"fix\"' '$F' >/dev/null"
+
+echo "--- DEV-658 PR 153 (F13): an unreadable pull request title skips instead of starting bin/merge.sh with a blank subject"
+claim fix 0
+jq --arg h "$H40" '.reviewApproved=true | .reviewPostedHead=$h' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(jq -nc --argjson n 5 --arg b factory/ENG-1 --argjson l '[]' --arg m clean '{number:$n,headBranch:$b,labels:$l,mergeable:$m,title:null}')]"
+cp "$F" "$T/f13-title.before"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA="$H40" run)
+ok "F13: an unreadable title skips, starts no merge.sh and changes nothing" "[ $rc = 0 ] && grep -q 'skip ENG-1 PR 5: could not read the pull request title, not continuing the merge queue' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && cmp -s '$F' '$T/f13-title.before'"
 sleep 0.3
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
@@ -1545,6 +1575,75 @@ prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' run)
 ok "F2d no approval: starts a review worker and moves the claim to stage review" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"review\"' '$F' >/dev/null"
 ok "F2d no approval: the fix attempt is not charged" "jq -e '.attempts==0' '$F' >/dev/null"
+
+echo "--- DEV-658 PR 153 (F14): the finished-fix review start uses stageRouting.codeReviewer, bot route"
+jq '.stageRouting.codeReviewer="bot"' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+cp "$SFT/bin/review-stage.sh" "$T/review-stage.sh.real"
+rs_stub() { # EXIT_CODE
+  cat > "$SFT/bin/review-stage.sh" <<EOS
+#!/bin/bash
+printf '%s\n' "review-stage.sh args: \$*" >> "\$STUB_LOG"
+exit $1
+EOS
+  chmod +x "$SFT/bin/review-stage.sh"
+}
+rs_stub 0
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' run)
+ok "F14 bot route exit 0: requests a bot review via review-stage.sh start, starts no worker and charges no attempt" "[ $rc = 0 ] && grep -qF 'review-stage.sh args: start ENG-1 5' '$STUB_LOG' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'requested bot review for ENG-1 PR 5' '$T/log/out' && jq -e '.attempts==0 and .stage==\"fix\"' '$F' >/dev/null"
+rs_stub 2
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' run)
+ok "F14 bot route exit 2 (conflict): skips, retries next sweep, charges no attempt" "[ $rc = 0 ] && grep -q 'skip ENG-1 PR 5: bot review refused, PR conflicts with' '$T/log/out' && jq -e '.attempts==0 and .stage==\"fix\"' '$F' >/dev/null"
+rs_stub 5
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' run)
+ok "F14 bot route exit 5 (busy): skips, retries next sweep, charges no attempt" "[ $rc = 0 ] && grep -q 'skip ENG-1 PR 5: bot review busy' '$T/log/out' && jq -e '.attempts==0 and .stage==\"fix\"' '$F' >/dev/null"
+rs_stub 6
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' run)
+ok "F14 bot route exit 6 (review round limit): parks onHold, like the worker route, charges no attempt" "[ $rc = 0 ] && grep -q 'bot review at the review round limit' '$T/log/out' && jq -e '.onHold==true and .attempts==0 and .stage==\"fix\"' '$F' >/dev/null"
+rs_stub 7
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' run)
+ok "F14 bot route exit 7 (start mark in progress): leaves the claim active, charges no attempt" "[ $rc = 0 ] && grep -q 'bot review start result unknown' '$T/log/out' && jq -e '.attempts==0 and .stage==\"fix\"' '$F' >/dev/null"
+rs_stub 1
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' run)
+ok "F14 bot route exit 1 (clear failure): charges one attempt, the same as a failed worker review start" "[ $rc = 0 ] && grep -q 'failed to request a bot review for ENG-1 PR 5' '$T/log/out' && jq -e '.attempts==1 and .stage==\"fix\"' '$F' >/dev/null"
+cp "$T/review-stage.sh.real" "$SFT/bin/review-stage.sh"; chmod +x "$SFT/bin/review-stage.sh"
+jq 'del(.stageRouting.codeReviewer)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-658 PR 153 (F15): a fix that died before pushing restarts the fix instead of a new review of the unchanged head"
+claim review 0
+jq '.reviewApproved=false | .reviewPostedHead="def456"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "F15: unaddressed factory review findings for the unchanged head is a fixable blocker, starts a fix worker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .attempts==1' '$F' >/dev/null && grep -q 'unaddressed factory review findings for the current head' '$T/log/out'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-658 PR 153 (F15): a reviewPostedHead left over from before a later push is not treated as unaddressed"
+claim review 0
+jq '.reviewApproved=false | .reviewPostedHead="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 run)
+ok "F15: a reviewPostedHead for an earlier head is not a blocker, since the PR moved on since" "[ $rc = 0 ] && ! grep -q 'unaddressed factory review findings' '$T/log/out' && grep -q 'no fixable blocker' '$T/log/out'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
 echo "--- DEV-658 (F9): a finished fix at the attempts cap approved for the current head asks the owner instead of continuing the merge queue"
 claim fix 2
@@ -1907,5 +2006,20 @@ for outcome in live unreadable none; do
   fi
   ok "$outcome --dry: prints the WOULD line, leaves the claim byte-for-byte unchanged and starts nothing" "[ $rc = 0 ] && grep -qF '$expected' '$T/log/out' && cmp -s '$F' '$T/rem-dry-$outcome.before' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && ! grep -q '\"event\":\"worker_start\"' '$SFT/logs/factory.jsonl'"
 done
+
+echo "--- DEV-658 PR 153 (B1): bin/approvals.sh probes the mark before set-stage merge-queue; a live worker survives both sweeps with no second worker started"
+claim awaiting-approval 0
+jq '.prNumber=5 | .mergeSubject="fix: thing (#5)" | .repo="acme/test-app"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/claimctl.sh" set-json ENG-1 startInProgress "$(jq -nc --arg s fix --arg w "$WT" --arg at "2026-12-25T17:00:00Z" --arg by run-ENG-1-1 '{stage:$s,worktree:$w,at:$at,by:$by}')"
+printf 'merge-approved\n' > "$STUB_LABELS_FILE"
+jq '.merge.allowBotMerge=true' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+reset_env
+STUB_PR_STATE=open STUB_WORKER_LIST="$(rem_list "[$(rem_row "repo-id::${WT}" live disp-b1-live)]")" GH_TRY_FAST=1 "$SFT/bin/approvals.sh" > "$T/log/approvals-out" 2>&1; ARC2=$?
+ok "B1: approvals.sh probes the mark and leaves the claim untouched while it is live, no worker-start" "[ $ARC2 = 0 ] && grep -q 'start in progress for ENG-1 (live dispatch disp-b1-live for stage fix); not touching the claim' '$T/log/approvals-out' && jq -e '.stage==\"awaiting-approval\" and .startInProgress.stage==\"fix\" and (has(\"dispatchId\")|not)' '$F' >/dev/null && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_WORKER_LIST="$(rem_list "[$(rem_row "repo-id::${WT}" live disp-b1-live)]")" run)
+ok "B1: remediate.sh then adopts the same live worker under stage fix instead of starting a second one, no worker-start" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and .dispatchId==\"disp-b1-live\" and (has(\"startInProgress\")|not)' '$F' >/dev/null && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+jq '.merge.allowBotMerge=false' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

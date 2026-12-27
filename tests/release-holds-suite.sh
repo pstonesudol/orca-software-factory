@@ -68,6 +68,11 @@ case "$1 $2" in
   "orchestration worker-start")
     echo '{"ok":true,"result":{"dispatchId":"disp-1"}}'
     exit 0;;
+  "orchestration worker-list")
+    [ "${STUB_WORKER_LIST_FAIL:-0}" = 1 ] && exit 1
+    if [ -n "${STUB_WORKER_LIST_RAW:-}" ]; then printf '%s\n' "$STUB_WORKER_LIST_RAW"; exit 0; fi
+    if [ -n "${STUB_WORKER_LIST:-}" ]; then printf '%s\n' "$STUB_WORKER_LIST"; exit 0; fi
+    printf '{"ok":true,"result":{"workers":[],"scope":{"source":"all"},"nextCursor":null}}\n'; exit 0;;
 esac
 exit 99
 EOS
@@ -164,6 +169,18 @@ run_release
 ok "overlapIssue hold with no active blocking claim is released and starts the developer" "[ \$rc = 0 ] && jq -e '.onHold==false and .overlapIssue==null and .overlapFiles==null and .stage==\"dev\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 1 ] && ! grep -q '^orca linear issue DEV-255 ' '$STUB_LOG'"
 ok "overlapIssue absence release logs one release-holds line" "[ \$(release_log_count) = 1 ]"
 
+echo "--- DEV-658 PR 153 (B1): the overlap-gate set-stage also probes a startInProgress mark first"
+defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
+WT="$HOME/orca/workspaces/test-app/dev-254-test"
+"$SF/bin/claimctl.sh" set-json DEV-254 startInProgress "$(jq -nc --arg s fix --arg w "$WT" --arg at "2026-12-25T17:00:00Z" --arg by run-DEV-254-1 '{stage:$s,worktree:$w,at:$at,by:$by}')"
+set_field onHold true; set_field overlapIssue DEV-255; set_field overlapFiles bin/merge.sh
+cp "$(state_file)" "$T/before.json"
+rh_row() { jq -nc --arg w "$1" --arg l "$2" --arg d "$3" '{workspace:$w,liveness:$l,dispatchId:$d,terminalState:"active"}'; }
+rh_list() { jq -nc --argjson rows "$1" '{ok:true,result:{workers:$rows,scope:{source:"all"},nextCursor:null}}'; }
+run_release STUB_WORKER_LIST="$(rh_list "[$(rh_row "repo-id::${WT}" live disp-rh2-live)]")"
+ok "a live mark at the overlap-gate release: the mark survives and the claim stays at its old stage with no worker started" "[ \$rc = 0 ] && [ \$(worker_count) = 0 ] && grep -q 'start in progress for DEV-254 (live dispatch disp-rh2-live for stage fix); not touching the claim' '$T/out' && jq -e '.stage==\"spec\" and .startInProgress.stage==\"fix\" and .startInProgress.worktree==\"'\"$WT\"'\"' '$(state_file)' >/dev/null"
+"$SF/bin/claimctl.sh" set-field DEV-254 startInProgress null
+
 defaults; new_claim; reset_comments; write_plan 'bin/merge.sh'; clear_logs
 add_claim DEV-255 dev
 set_field onHold true; set_field overlapIssue DEV-255; set_field overlapFiles bin/merge.sh
@@ -185,6 +202,21 @@ set_field onHold true; set_field blockerIssue DEV-271
 run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}'
 ok "blockerIssue Done at triage with no plan resumes at the next stage and starts one worker" "[ \$rc = 0 ] && jq -e '.onHold==false and (.blockerIssue // null)==null and .stage==\"architect\"' '$(state_file)' >/dev/null && [ \$(worker_count) = 1 ] && grep -q '^orca orchestration worker-start .*--model stub/a ' '$STUB_LOG'"
 ok "blockerIssue no-plan release logs one release-holds line naming the next stage" "[ \$(release_log_count) = 1 ] && grep -q 'next stage architect' '$SF/logs/factory.jsonl'"
+
+echo "--- DEV-658 PR 153 (B1): the next-stage set-stage probes a startInProgress mark first (bin/claimctl.sh set-stage deletes it unconditionally)"
+defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
+"$SF/bin/claimctl.sh" set-stage DEV-254 triage
+WT="$HOME/orca/workspaces/test-app/dev-254-test"
+"$SF/bin/claimctl.sh" set-json DEV-254 startInProgress "$(jq -nc --arg s fix --arg w "$WT" --arg at "2026-12-25T17:00:00Z" --arg by run-DEV-254-1 '{stage:$s,worktree:$w,at:$at,by:$by}')"
+set_field onHold true; set_field blockerIssue DEV-271
+cp "$(state_file)" "$T/before.json"
+rh_row() { jq -nc --arg w "$1" --arg l "$2" --arg d "$3" '{workspace:$w,liveness:$l,dispatchId:$d,terminalState:"active"}'; }
+rh_list() { jq -nc --argjson rows "$1" '{ok:true,result:{workers:$rows,scope:{source:"all"},nextCursor:null}}'; }
+run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}' STUB_WORKER_LIST="$(rh_list "[$(rh_row "repo-id::${WT}" live disp-rh1-live)]")"
+ok "a live mark at the no-plan next-stage release: the claim, including the hold, is left untouched and no worker starts" "[ \$rc = 0 ] && cmp -s '$(state_file)' '$T/before.json' && [ \$(worker_count) = 0 ] && grep -q 'start in progress for DEV-254 (live dispatch disp-rh1-live for stage fix); not touching the claim' '$T/out'"
+run_release STUB_LINEAR_STATES='{"DEV-271":"Done"}' STUB_WORKER_LIST_RAW='not json'
+ok "an unreadable mark at the no-plan next-stage release: the claim is also left untouched and no worker starts" "[ \$rc = 0 ] && cmp -s '$(state_file)' '$T/before.json' && [ \$(worker_count) = 0 ] && grep -q 'start in progress for DEV-254 and Orca could not be read; not touching the claim' '$T/out'"
+"$SF/bin/claimctl.sh" set-field DEV-254 startInProgress null
 
 defaults; new_claim; reset_comments; rm -rf "$HOME/orca/workspaces/test-app/dev-254-test"; mkdir -p "$HOME/orca/workspaces/test-app/dev-254-test"; clear_logs
 "$SF/bin/claimctl.sh" set-stage DEV-254 fix
