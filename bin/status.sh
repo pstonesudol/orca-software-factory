@@ -1655,9 +1655,12 @@ def strip_paths($home):
 def iso_of: if . == null then null else (try todateiso8601 catch null) end;
 def ms_iso: if (type == "number") and . >= 0 then (try ((. / 1000) | floor | todateiso8601) catch null) else null end;
 def pos_int_or_null: if (type == "number") and . == floor and . >= 1 then . else null end;
+def strip_question_paths($home):
+  gsub("(?<![A-Za-z0-9_.:/])/(?:Users|home|var|private|tmp|opt|etc|root|Volumes|Applications|usr|mnt|srv|Library|workspace)/(?:(?:[^[:space:]/]+[[:space:]]+)*[^[:space:]/]+/)*[^[:space:]/]*"; "")
+  | (if ($home | length) > 0 then split($home) | join("") else . end);
 def clean_question_text($home; $max):
   if type == "string" then
-    (gsub("[[:cntrl:]]+"; " ") | strip_paths($home) | .[0:$max])
+    (gsub("[[:cntrl:]]+"; " ") | strip_question_paths($home) | .[0:$max])
   else "" end;
 def clean_optional_question_text($home; $max):
   clean_question_text($home; $max) as $t

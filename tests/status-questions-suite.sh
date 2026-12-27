@@ -481,15 +481,23 @@ Q11B=$(jq -nc --arg t "$LONG_TEXT" '{eventId:"e11b", decisions:[{question:$t}]}'
 C11B=$(jq -nc --arg title "$LONG_TITLE" --argjson q "$Q11B" '{uid:"c11b", number:2, title:$title, question:$q, links:[]}')
 Q11C=$(jq -nc '{eventId:"e11c", decisions:[{question:"/Users/carol/private/file"}], gist:"ok"}')
 C11C=$(jq -nc --argjson q "$Q11C" '{uid:"c11c", number:3, title:"/Users/carol/private/file", question:$q, links:[]}')
-put_page1 "$(page_json qtest-bot "[$C11A,$C11B,$C11C]")"
-put_show c11a "$(show_json e11a "$(ms_ago 30)")"
-put_show c11b "$(show_json e11b "$(ms_ago 20)")"
-put_show c11c "$(show_json e11c "$(ms_ago 10)")"
+Q11D=$(jq -nc '{eventId:"e11d", decisions:[{question:"/home/alice/key"}], gist:"ok"}')
+C11D=$(jq -nc --argjson q "$Q11D" '{uid:"c11d", number:4, title:"/var/folders/x/repo", question:$q, links:[]}')
+Q11E=$(jq -nc '{eventId:"e11e", decisions:[{question:"Ask /var/folders/x/repo and /home/alice/key now"}], gist:"ok"}')
+C11E=$(jq -nc --argjson q "$Q11E" '{uid:"c11e", number:5, title:"/Users/alice/My Project/secret.txt", question:$q, links:[]}')
+put_page1 "$(page_json qtest-bot "[$C11A,$C11B,$C11C,$C11D,$C11E]")"
+put_show c11a "$(show_json e11a "$(ms_ago 50)")"
+put_show c11b "$(show_json e11b "$(ms_ago 40)")"
+put_show c11c "$(show_json e11c "$(ms_ago 30)")"
+put_show c11d "$(show_json e11d "$(ms_ago 20)")"
+put_show c11e "$(show_json e11e "$(ms_ago 10)")"
 run_sf "$FX"
 okj "cleaning: control characters become spaces and paths are stripped" '.questions | map(select(.number == 1))[0] | (.title | startswith("Line One Two")) and (.title | contains("Tail")) and (.title | test("[[:cntrl:]]") | not) and (.title | contains("/Users/") | not) and (.text | startswith("Text one Two")) and (.text | test("[[:cntrl:]]") | not)' "$T/log/out"
 okj "cleaning: long title caps at 200 and long text caps at 500" '.questions | map(select(.number == 2))[0] | (.title | length == 200) and (.text | length == 500)' "$T/log/out"
 okj "cleaning: a path-only title becomes an empty string and a path-only text becomes null" '.questions | map(select(.number == 3))[0] | .title == "" and .text == null' "$T/log/out"
-ok "cleaning: no /Users/ or HOME path appears anywhere in the output" "! grep -Fq '/Users/' '$T/log/out' && ! grep -Fq '$HOME' '$T/log/out'"
+okj "cleaning: var, home and spaced Users paths are removed" '.questions | map(select(.number == 4))[0] | .title == "" and .text == null' "$T/log/out"
+okj "cleaning: var and home paths inside text are removed" '.questions | map(select(.number == 5))[0] | .title == "" and (.text | contains("/var/") | not) and (.text | contains("/home/") | not) and (.text | contains("Project") | not) and (.text | contains("now"))' "$T/log/out"
+ok "cleaning: no /Users/, /home/, /var/folders/ or HOME path appears anywhere in the output" "! grep -Fq '/Users/' '$T/log/out' && ! grep -Fq '/home/' '$T/log/out' && ! grep -Fq '/var/folders/' '$T/log/out' && ! grep -Fq 'Project/secret' '$T/log/out' && ! grep -Fq '$HOME' '$T/log/out'"
 ok "cleaning: no control character escape appears in the title or text" "! grep -Eq '\\\\[tnr]' '$T/log/out'"
 
 echo "--- 12. failed, timed-out and capped show lookups"
