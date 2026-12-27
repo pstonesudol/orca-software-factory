@@ -132,7 +132,7 @@ check_shape() { # LABEL FILE
   okj "$L: schemaVersion is 1" '.schemaVersion == 1' "$F"
   okj "$L: features contains ticket-detail, merge-line and ticket-detail-remote" '.features | type == "array" and all(.[]; type == "string") and (index("ticket-detail") != null) and (index("merge-line") != null) and (index("ticket-detail-remote") != null)' "$F"
   okj "$L: mergeLine is null or rows match documented keys" '(.mergeLine == null) or (.mergeLine | type == "array" and all(.[]; type == "object" and keys == ["issue","place","pr","repository","status","waitingSince"]))' "$F"
-  okj "$L: factory keys match documented set" '(.factory | type == "object" and keys == ["enabled","intakePause","templateCommit"])' "$F"
+  okj "$L: factory keys match documented set" '(.factory | type == "object" and keys == ["enabled","intakePause","templateCommit","version"])' "$F"
   okj "$L: limits keys match documented set" '(.limits | type == "object" and keys == ["ciWaitMaxMinutes","held","maxAttempts","maxHeld","slots","slotsUsed","stageTimeoutMinutes"])' "$F"
   okj "$L: repository rows match documented keys" '(.repositories == null) or (.repositories | type == "array" and all(.[]; type == "object" and keys == ["forge","mergeMode","name","slug","url"]))' "$F"
   okj "$L: claim rows match documented keys" '(.claims == null) or (.claims | type == "array" and all(.[]; type == "object" and keys == ["attempts","blockedBy","issue","issueUrl","kind","lastProgressAt","needsOwner","ownerAction","pr","repository","review","skipped","stage","stageStartedAt","startedAt","status","statusReason","timeoutAt","title","waitingSince","worker","workspace"]))' "$F"
@@ -180,6 +180,8 @@ okj "fresh install: recent is empty" '.recent == []' "$T/log/out"
 okj "fresh install: sweeps is five rows with null fields when no automation is listed" '.sweeps | type == "array" and length == 5 and map(.name) == ["intake-sweep","health-sweep","idea-sweep","approval-sweep","score-summary-sweep"] and all(.[]; .enabled == null and .lastRunAt == null and .lastStatus == null)' "$T/log/out"
 okj "fresh install: factory-files source is ok with null message" '.sources | map(select(.name == "factory-files")) | .[0].state == "ok" and .[0].message == null' "$T/log/out"
 okj "fresh install: schemaVersion is 1 and factory has templateCommit" '.schemaVersion == 1 and (.factory.templateCommit | type) == "string" and (.factory.templateCommit | length) > 0' "$T/log/out"
+CLONE_VERSION=$(sed -n 1p "$D/VERSION")
+okj "fresh install: factory.version equals the clone VERSION" ".factory.version == \"$CLONE_VERSION\"" "$T/log/out"
 ok "fresh install: no gh or glab call, only read-only orca reads" "! grep -Eq '^(gh|glab) ' '$STUB_LOG' && ! grep '^orca ' '$STUB_LOG' | grep -Ev '^orca (automations list --json|automations runs --id [A-Za-z0-9_.:-]+ --limit 1 --json|orchestration worker-show --dispatch [A-Za-z0-9_.:-]+ --json --full)$' | grep -q . && grep -q '^orca automations list --json$' '$STUB_LOG'"
 
 echo "--- 2. changes nothing"
@@ -237,7 +239,7 @@ okj "new-folder fallback fixture keeps factory-files ok" '.sources[0].state == "
 echo "--- 6. backups are ignored"
 new_fx '.enabled = true'
 mkdir -p "$FX/snapshot" "$FX/backups/init-20250101" "$FX/backups/upgrade-20250101/state/claims/ENG-901" "$FX/backups/workspace-20250101/state/claims/test-app/ENG-902" "$FX/state/claims/test-app/ENG-10"
-printf '{"templateCommit":"maincommit"}\n' > "$FX/snapshot/manifest.json"
+printf '{"templateCommit":"maincommit","version":"1.2.3"}\n' > "$FX/snapshot/manifest.json"
 jq -nc '{enabled:false,linear:{projects:["Backup App"]},repositories:{"Backup App":{github:"acme/backup",slug:"backup"}}}' > "$FX/backups/init-20250101/intake-policy.json"
 jq -nc '{issue:"ENG-901",repo:"acme/test-app",stage:"dev"}' > "$FX/backups/upgrade-20250101/state/claims/ENG-901/state.json"
 jq -nc '{issue:"ENG-902",repo:"acme/backup",stage:"dev"}' > "$FX/backups/workspace-20250101/state/claims/test-app/ENG-902/state.json"
@@ -246,6 +248,7 @@ run_sf "$FX"
 okj "backups ignored: only the real claim appears" '(.claims | map(.issue)) == ["ENG-10"]' "$T/log/out"
 okj "backups ignored: main policy enabled and repository are used" '.factory.enabled == true and (.repositories | map(.name)) == ["Test App"]' "$T/log/out"
 okj "backups ignored: main manifest templateCommit is used" '.factory.templateCommit == "maincommit"' "$T/log/out"
+okj "backups ignored: main manifest version is used" '.factory.version == "1.2.3"' "$T/log/out"
 ok "backups ignored: no backup ticket key appears anywhere in the output" "! grep -Eq 'ENG-90[12]|Backup App|acme/backup' '$T/log/out'"
 
 echo "--- 7. bad input is skipped, not fatal"
@@ -1358,6 +1361,75 @@ jq -nc --arg o "$LONG_OWNER" --arg r "$LONG_REASON" --arg s "$(ago 2)" --arg e "
 run_sf "$FX"
 okj "owner and reason are cleaned and capped at 200 characters" "(.factory.intakePause.owner | length == 200) and (.factory.intakePause.owner | startswith(\"own er\")) and (.factory.intakePause.owner | test(\"[[:cntrl:]]\") | not) and (.factory.intakePause.reason | length == 200) and (.factory.intakePause.reason | startswith(\"a b c\")) and (.factory.intakePause.reason | test(\"[[:cntrl:]]\") | not)" "$T/log/out"
 ok "pause reason output carries no /Users/ or HOME path" "! grep -Fq '/Users/' '$T/log/out' && ! grep -Fq '$HOME' '$T/log/out'"
+
+echo "--- 28. manifest version"
+new_fx
+mkdir -p "$FX/snapshot"
+printf '{"version":"2.3.4"}\n' > "$FX/snapshot/manifest.json"
+run_sf "$FX"
+okj "manifest version 2.3.4 is reported" '.factory.version == "2.3.4"' "$T/log/out"
+ok "manifest version 2.3.4 exits 0" "[ $RC = 0 ]"
+
+new_fx
+mkdir -p "$FX/snapshot"
+printf '{"templateCommit":"abc"}\n' > "$FX/snapshot/manifest.json"
+run_sf "$FX"
+okj "manifest with no version key reports null" '.factory.version == null' "$T/log/out"
+ok "manifest with no version key exits 0" "[ $RC = 0 ]"
+
+new_fx
+mkdir -p "$FX/snapshot"
+printf '{"version":""}\n' > "$FX/snapshot/manifest.json"
+run_sf "$FX"
+okj "manifest with empty version reports null" '.factory.version == null' "$T/log/out"
+ok "manifest with empty version exits 0" "[ $RC = 0 ]"
+
+new_fx
+mkdir -p "$FX/snapshot"
+printf '{"version":"not-a-version"}\n' > "$FX/snapshot/manifest.json"
+run_sf "$FX"
+okj "manifest with malformed version reports null" '.factory.version == null' "$T/log/out"
+ok "manifest with malformed version exits 0" "[ $RC = 0 ]"
+
+new_fx
+mkdir -p "$FX/snapshot"
+printf '{"version":"v1.2.3"}\n' > "$FX/snapshot/manifest.json"
+run_sf "$FX"
+okj "manifest with prefixed version v1.2.3 reports null" '.factory.version == null' "$T/log/out"
+ok "manifest with prefixed version v1.2.3 exits 0" "[ $RC = 0 ]"
+
+new_fx
+mkdir -p "$FX/snapshot"
+printf '{"version":"1.2.3-rc1"}\n' > "$FX/snapshot/manifest.json"
+run_sf "$FX"
+okj "manifest with suffixed version 1.2.3-rc1 reports null" '.factory.version == null' "$T/log/out"
+ok "manifest with suffixed version 1.2.3-rc1 exits 0" "[ $RC = 0 ]"
+
+new_fx
+mkdir -p "$FX/snapshot"
+printf '{"version":"123456789012345678901234567890.1.2"}\n' > "$FX/snapshot/manifest.json"
+run_sf "$FX"
+okj "manifest with over-length X.Y.Z version reports null" '.factory.version == null' "$T/log/out"
+ok "manifest with over-length X.Y.Z version exits 0" "[ $RC = 0 ]"
+
+new_fx
+mkdir -p "$FX/snapshot"
+printf '{"version":2}\n' > "$FX/snapshot/manifest.json"
+run_sf "$FX"
+okj "manifest with non-string version reports null" '.factory.version == null' "$T/log/out"
+ok "manifest with non-string version exits 0" "[ $RC = 0 ]"
+
+new_fx
+mkdir -p "$FX/snapshot"
+printf '{ not json\n' > "$FX/snapshot/manifest.json"
+run_sf "$FX"
+okj "invalid manifest JSON reports null and factory-files stays ok" '.factory.version == null and .sources[0].state == "ok" and .sources[0].message == null' "$T/log/out"
+ok "invalid manifest JSON exits 0" "[ $RC = 0 ]"
+
+new_fx
+run_sf "$FX"
+okj "no manifest reports null" '.factory.version == null' "$T/log/out"
+ok "no manifest exits 0" "[ $RC = 0 ]"
 
 echo
 echo "RESULT: $pass passed, $fail failed"
