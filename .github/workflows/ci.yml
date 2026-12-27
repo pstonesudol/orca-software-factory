@@ -19,7 +19,7 @@ jobs:
   suites:
     name: suites ${{ matrix.shard }}
     runs-on: ubuntu-latest
-    # The shard plan (tests/suite-weights.tsv) balances to roughly 800 to 900 seconds a group with the refreshed
+    # The shard plan (tests/suite-weights.tsv) balances to roughly 770 seconds a group with the refreshed
     # file, and the hosted runners vary by about 20 percent run to run, so 20 minutes was cutting off an
     # otherwise-passing slow group.
     timeout-minutes: 30
