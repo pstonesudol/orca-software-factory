@@ -692,13 +692,16 @@ forge_gitlab_list_review_threads() { # REPO NUM
   [ $rc -eq 0 ] || { echo "forge-gitlab: could not read the discussion authors of merge request $2" >&2; return 1; }
   ids=$(printf '%s' "$ids" | tr '\n' ' ')
   bots=$(_gl_bot_ids "$ids") || { echo "forge-gitlab: could not confirm the discussion authors of merge request $2" >&2; return 1; }
-  out=$(printf '%s' "$raw" | jq -c --argjson bots "$bots" '[.[] | select(any(.notes[]; .resolvable == true)) | {
+  out=$(printf '%s' "$raw" | jq -c --argjson bots "$bots" --arg repo "$1" --arg num "$2" '[.[] | select(any(.notes[]; .resolvable == true)) | {
     id,
     author: (.notes[0].author.username // null),
     authorIsBot: (((.notes[0].author.id // null) as $aid | ($aid != null) and (($bots | index($aid|tostring)) != null))),
     isResolved: ([.notes[] | select(.resolvable == true) | (.resolved // false)] | all),
     path: (.notes[0].position.new_path // .notes[0].position.old_path // null),
     line: (.notes[0].position.new_line // .notes[0].position.old_line // null),
+    url: (if (.notes[0].id // null) != null then ($repo + "/-/merge_requests/" + $num + "#note_" + (.notes[0].id | tostring)) else null end),
+    body: (.notes[0].body // null),
+    createdAt: (.notes[0].created_at // null),
     repliesOk: true,
     replies: [.notes[1:][] | {
       author: (.author.username // null),

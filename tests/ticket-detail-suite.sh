@@ -102,15 +102,16 @@ snapshot() { # DIR
 
 check_shape() { # LABEL FILE
   local L=$1 F=$2
-  okj "$L: valid JSON object with exact top-level keys" 'type == "object" and keys == ["error","generatedAt","issue","kind","repository","review","schemaVersion","sessionHistory","sessions","sessionsOmitted","sources","stage"]' "$F"
+  okj "$L: valid JSON object with exact top-level keys" 'type == "object" and keys == ["error","generatedAt","issue","kind","remote","repository","review","schemaVersion","sessionHistory","sessions","sessionsOmitted","sources","stage"]' "$F"
   okj "$L: schemaVersion 1 and error null" '.schemaVersion == 1 and .error == null' "$F"
+  okj "$L: remote is null without --remote" '.remote == null' "$F"
   okj "$L: issue is a key string and kind is impl or idea" '(.issue | type == "string" and test("^[A-Za-z0-9]+-[0-9]+$")) and (.kind == "impl" or .kind == "idea")' "$F"
   okj "$L: sessions rows match documented keys" '.sessions | type == "array" and all(.[]; type == "object" and keys == ["dispatchId","model","role","running","source","stage","startedAt"])' "$F"
   okj "$L: sessionHistory keys match documented set" '.sessionHistory | type == "object" and keys == ["message","state"]' "$F"
   okj "$L: review is null or has documented keys" '.review == null or (.review | type == "object" and keys == ["findings","findingsOmitted","pr","rounds","roundsOmitted","stopped"])' "$F"
   okj "$L: review rounds match documented keys" '.review == null or (.review.rounds | type == "array" and all(.[]; type == "object" and keys == ["at","blocking","count","head","new","repeated","round","verdict"]))' "$F"
   okj "$L: review findings match documented keys" '.review == null or (.review.findings | type == "array" and all(.[]; type == "object" and keys == ["answer","answerShortened","blocking","firstRound","id","lastRound","note","noteShortened","status","text","textShortened"]))' "$F"
-  okj "$L: sources rows match documented keys and order" '.sources | type == "array" and map(.name) == ["factory-files","factory-log","orca"] and all(.[]; keys == ["message","name","readAt","state"])' "$F"
+  okj "$L: sources rows match documented keys and order" '.sources | type == "array" and map(.name) == ["factory-files","factory-log","orca","forge"] and all(.[]; keys == ["message","name","readAt","state"])' "$F"
   okj "$L: every timestamp is null or UTC YYYY-MM-DDTHH:MM:SSZ" '
     def tsok: . == null or (type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"));
     (.generatedAt | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) and
@@ -383,7 +384,7 @@ arg_case "missing --json exits 2 with usage and no JSON" ENG-20 --sf "$FX"
 arg_case "bad key exits 2 with usage and no JSON" "bad_key" --json --sf "$FX"
 arg_case "bad key chars exit 2 with usage and no JSON" "../ENG-1" --json --sf "$FX"
 arg_case "bad slug exits 2 with usage and no JSON" ENG-20 --json --repo "../bad" --sf "$FX"
-arg_case "--remote exits 2 with usage and no JSON" ENG-20 --json --remote --sf "$FX"
+arg_case "--remote without --json exits 2 with usage and no JSON" ENG-20 --remote --sf "$FX"
 arg_case "missing key exits 2 with usage and no JSON" --json --sf "$FX"
 arg_case "two keys exit 2 with usage and no JSON" ENG-20 ENG-21 --json --sf "$FX"
 arg_case "unknown option exits 2 with usage and no JSON" ENG-20 --json --bogus --sf "$FX"
@@ -400,6 +401,7 @@ ok "read-only: exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
 ok "read-only: fixture tree is byte-identical before and after" "[ '$before' = '$after' ]"
 ok "read-only: scratch directory is removed on exit" "[ -z \"\$(find '$T/scratchbase' -mindepth 1 -maxdepth 1 -name 'ofs-ticket-detail.*' 2>/dev/null)\" ]"
 ok "read-only: only worker-show orca calls are made" "grep -Eq '^orca orchestration worker-show --dispatch disp-40 --json$' '$STUB_LOG' && ! grep -Eq '^(gh|glab) ' '$STUB_LOG'"
+okj "plain --json keeps remote null and the forge source not-requested" '.remote == null and (.sources | map(select(.name == "forge"))[0] | .state == "not-requested" and .readAt == null and .message == "not requested")' "$T/log/out"
 
 echo "--- 13. contract document"
 DOC="$D/docs/TICKET-DETAIL-JSON.md"

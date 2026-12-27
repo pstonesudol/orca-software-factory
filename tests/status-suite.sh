@@ -130,7 +130,7 @@ check_shape() { # LABEL FILE
   local L=$1 F=$2
   okj "$L: valid JSON object with the exact twelve top-level keys" 'type == "object" and keys == ["claims","factory","features","generatedAt","limits","mergeLine","ownerQueue","recent","repositories","schemaVersion","sources","sweeps"]' "$F"
   okj "$L: schemaVersion is 1" '.schemaVersion == 1' "$F"
-  okj "$L: features contains ticket-detail and merge-line" '.features | type == "array" and all(.[]; type == "string") and (index("ticket-detail") != null) and (index("merge-line") != null)' "$F"
+  okj "$L: features contains ticket-detail, merge-line and ticket-detail-remote" '.features | type == "array" and all(.[]; type == "string") and (index("ticket-detail") != null) and (index("merge-line") != null) and (index("ticket-detail-remote") != null)' "$F"
   okj "$L: mergeLine is null or rows match documented keys" '(.mergeLine == null) or (.mergeLine | type == "array" and all(.[]; type == "object" and keys == ["issue","place","pr","repository","status","waitingSince"]))' "$F"
   okj "$L: factory keys match documented set" '(.factory | type == "object" and keys == ["enabled","intakePause","templateCommit"])' "$F"
   okj "$L: limits keys match documented set" '(.limits | type == "object" and keys == ["ciWaitMaxMinutes","held","maxAttempts","maxHeld","slots","slotsUsed","stageTimeoutMinutes"])' "$F"

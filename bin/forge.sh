@@ -61,9 +61,11 @@
 #   cr_head_pushed REPO NUMBER -> ISO-8601 timestamp when the PR's current head was pushed (GitHub repository activity;
 #     callers fall back to first observation when it cannot be read). On GitLab prints nothing.
 #   cr_unresolved_threads REPO NUMBER -> a plain integer (GitLab calls the equivalent "unresolved discussions")
-#   cr_list_review_threads REPO NUMBER -> an array of {id, author, authorIsBot, isResolved, path, line, repliesOk,
-#     replies}, oldest first, where author, authorIsBot, path and line come from the thread's first comment; path and
-#     line are null when the forge does not report them (an outdated or file-less thread). replies is every comment on
+#   cr_list_review_threads REPO NUMBER -> an array of {id, author, authorIsBot, isResolved, path, line, url, body,
+#     createdAt, repliesOk, replies}, oldest first, where author, authorIsBot, path, line, url, body and createdAt come
+#     from the thread's first comment; url is a link to that comment on the forge (null when the forge does not report
+#     one), body is the untrusted comment text (null when absent), createdAt is ISO-8601 or null, and path
+#     and line are null when the forge does not report them (an outdated or file-less thread). replies is every comment on
 #     the thread after the first, each {author, authorIsBot, body}; repliesOk is false when they could not all be read
 #     (a failed read, or more reply pages than were fetched), and a caller must never resolve a thread on that partial
 #     data. On GitHub every reviewThreads page is read and a truncated or unparseable page fails the whole read; a
