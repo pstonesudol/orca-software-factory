@@ -1,7 +1,9 @@
 #!/bin/bash
 # pr.sh ISSUE "conventional title (KEY)" bodyfile   push branch factory/KEY and open the PR
 # Exit 0 PR opened; exit 2 refused because the branch conflicts with the base (nothing pushed or opened);
-# exit 5 the per-ticket claim lock is busy (nothing was pushed or opened, retry next sweep); other nonzero = failure.
+# exit 5 the per-ticket claim lock is busy (nothing was pushed or opened, retry next sweep); exit 7 a start may
+# already be in progress for this claim (its startInProgress mark is live or could not be read against Orca), so
+# nothing is touched here either; retry on the next sweep once that start resolves. Other nonzero = failure.
 . "$(dirname "$0")/lib.sh"
 K=$1; T=$2; B=$3
 "$SF/bin/claimctl.sh" lock "$K"; rc=$?
@@ -9,6 +11,14 @@ if [ $rc -ne 0 ]; then
   [ $rc -eq 1 ] || exit $rc
   echo "claim busy: $K"; exit 5
 fi
+trap '"$SF/bin/claimctl.sh" unlock "$K"' EXIT
+# bin/remediate.sh can start a fix worker for this claim without moving it off its own stage first (its blocker
+# scan runs for any open pull request regardless of claim stage), and a manual or Factory Lead retry of bin/run.sh
+# can land on this same claim between its own probe and this process actually acquiring the claim lock above; the
+# set-stage call below drops a startInProgress mark unconditionally, the same release-without-a-probe gap
+# bin/merge.sh and bin/review-stage.sh start already guard against, so probe it first, before anything else.
+start_mark_guard "$K" pr || exit 7
+trap - EXIT
 NF=""; SHOT_TMP=""; SHOT_ERR=""; CREATE_ERR=""; LIST_ERR=""
 cleanup() {
   [ -n "$NF" ] && rm -f "$NF"

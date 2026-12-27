@@ -16,12 +16,18 @@
 # it returns exit 0 as soon as the worker is "ready" (the dispatch is observed) while the worker keeps running in
 # the background. --timeout-ms 1800000 is only the maximum wait for that "ready" state, not the worker's task time,
 # and the --for flag is a message-id link that does not change the return timing.
-# Exit 0 worker started; exit 5 the per-ticket claim lock is busy (no worker was started, retry next sweep);
+# Before writing its own startInProgress mark, run.sh probes for one this claim may already carry (left by a run.sh
+# that was killed before it recorded a dispatch): a live worker found for it is adopted (recorded on the claim) and
+# exit 5 is returned without starting anything, the same as an unreadable probe; only a mark-free claim goes on. A
+# failed mark write also starts nothing and exits 1, so a start is never attempted with no mark to show for it.
+# Exit 0 worker started; exit 5 the per-ticket claim lock is busy, or a start-in-progress mark already names a
+# live or unreadable worker (no worker was started, retry next sweep);
 # exit 6 for stage fix or review when the claim's reviewRounds.stop is true (review round limit reached, no worker
 # was started, owner question at tmp/<KEY>-review-rounds-question.md);
 # exit 7 the worker start result is unknown and a worker may be running (no other model was started; any recorded
-# dispatch is kept at the stage so it counts as an active claim); other nonzero = clear failure (no worker was
-# started, retry next sweep).
+# dispatch is kept at the stage so it counts as an active claim); an exit of 128 or higher (killed by a signal) is
+# read by its callers as the same unknown start result, because run.sh died before it could report or record
+# anything; other nonzero = clear failure (no worker was started, retry next sweep).
 . "$(dirname "$0")/lib.sh"
 K=$1; S=$2; M=$3; X=$4
 HANDOVER_OWNER="${RUN_SH_LOCK_OWNER:-}"
@@ -72,18 +78,7 @@ if { [ "$S" = fix ] || [ "$S" = review ]; } && jq -e '.reviewRounds.stop == true
 fi
 W=$(worktree_of "$K"); [ -n "$W" ] || { echo "no worktree for $K" >&2; exit 1; }
 F=$("$SF/bin/stage.sh" "$K" "$S" "$X") || exit 1
-# A new review worker is a fresh review of the current head even when that head was already
-# reviewed (for example after a fix round that changed no code), so clear the posted-review
-# marker the bot start route also clears. Restore it if the worker fails to start.
 RP_CLEARED=0
-if [ "$S" = review ]; then
-  CS="$(claim_dir "$K")/state.json"
-  if [ -f "$CS" ] && [ -n "$(jq -r '.reviewPostedHead // empty' "$CS" 2>/dev/null)" ]; then
-    PRIOR_RP=$(jq -c '{reviewPostedHead, reviewPostedAt} | with_entries(select(.value != null))' "$CS")
-    jq 'del(.reviewPostedHead, .reviewPostedAt)' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS" && RP_CLEARED=1
-    log "$K" review "new review worker started: cleared reviewPostedHead so the head is reviewed again"
-  fi
-fi
 case $S in
   qa|fix)
     st=$("$SF/bin/docker-ok.sh" 2>/dev/null) || true
@@ -102,13 +97,53 @@ CANDIDATES=()
 while IFS= read -r CAND; do
   [ -n "$CAND" ] && CANDIDATES[${#CANDIDATES[@]}]="$CAND"
 done < <(model_candidates "$(stage_role "$S")" "$M")
+# Probe for a mark this same claim may already carry, before writing a fresh one: a manual or
+# Factory Lead retry run right after a killed run.sh, before the next sweep resolves it, must not
+# start a second worker. A live worker is adopted (recorded on the claim) and nothing is started;
+# an unreadable probe starts nothing either. Both return exit 5, which every caller already treats
+# as "nothing started, claim stays, retry next sweep". Only a mark-free claim goes on to start one.
+start_mark_probe "$K"
+case "$SF_START_PROBE" in
+  live)
+    echo "claim busy: $K (dispatch $SF_START_PROBE_DISPATCH already running for stage $SF_START_PROBE_STAGE)"
+    log "$K" "$S" "claim busy: dispatch $SF_START_PROBE_DISPATCH already running for stage $SF_START_PROBE_STAGE start in progress, recorded on the claim"
+    apply_fix_start_update "$K" "$SF_START_PROBE_STAGE"
+    "$SF/bin/claimctl.sh" set-stage "$K" "$SF_START_PROBE_STAGE" "$SF_START_PROBE_DISPATCH" >/dev/null 2>&1 || true
+    exit 5;;
+  unreadable)
+    echo "claim busy: $K (a start is already in progress and Orca could not be read)"
+    log "$K" "$S" "claim busy: a start is already in progress and Orca could not be read"
+    exit 5;;
+esac
+# Record that a worker start is under way before any candidate can start a worker. Both the
+# per-ticket claim lock and the start-<slug>-<KEY> lock are held, and one mark covers every
+# candidate because they all use the same worktree. An unknown result with no dispatch id
+# keeps this mark for a later sweep to resolve against Orca; set-stage and release drop it.
+if ! "$SF/bin/claimctl.sh" set-json "$K" startInProgress "$(jq -nc --arg s "$S" --arg w "$W" --arg at "$(date -u +%FT%TZ)" --arg by "run-${K}-$$" '{stage:$s,worktree:$w,at:$at,by:$by}')"; then
+  echo "could not record a start mark for $K, starting no worker" >&2
+  log "$K" "$S" "could not record a start mark, starting no worker"
+  exit 1
+fi
+# A new review worker is a fresh review of the current head even when that head was already
+# reviewed (for example after a fix round that changed no code), so clear the posted-review
+# marker the bot start route also clears. Cleared only here, after the mark probe and the mark
+# write have both gone through: every earlier exit above (a live or unreadable mark, or a failed
+# mark write) starts no worker and must leave these two fields exactly as it found them, which
+# moving the clear past them guarantees instead of relying on each one to restore it. Restore it
+# if the worker fails to start, on every exit between here and a confirmed start.
+CS="$(claim_dir "$K")/state.json"
+if [ "$S" = review ] && [ -f "$CS" ] && [ -n "$(jq -r '.reviewPostedHead // empty' "$CS" 2>/dev/null)" ]; then
+  PRIOR_RP=$(jq -c '{reviewPostedHead, reviewPostedAt} | with_entries(select(.value != null))' "$CS")
+  jq 'del(.reviewPostedHead, .reviewPostedAt)' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS" && RP_CLEARED=1
+  log "$K" review "new review worker started: cleared reviewPostedHead so the head is reviewed again"
+fi
 STARTED=0
 for CAND in "${CANDIDATES[@]}"; do
   AGENT_ARGS=()
   while IFS= read -r ARG; do
     AGENT_ARGS[${#AGENT_ARGS[@]}]="$ARG"
   done < <(worker_agent_args "$CAND")
-  ERR=$(mktemp "$TMP/worker-start-err.XXXXXX") || exit 1
+  ERR=$(mktemp "$TMP/worker-start-err.XXXXXX") || { [ "$RP_CLEARED" = 1 ] && { jq --argjson p "$PRIOR_RP" '. + $p' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS"; }; exit 1; }
   OUT=$(orca orchestration worker-start --worktree "path:$W" "${AGENT_ARGS[@]}" --spec-file "$F" --for exit --timeout-ms 1800000 --json 2>"$ERR"); RC=$?
   STDERR=$(cat "$ERR" 2>/dev/null); rm -f "$ERR"
   D=$(start_dispatch_id "$OUT")
@@ -141,6 +176,7 @@ for CAND in "${CANDIDATES[@]}"; do
 done
 if [ "$STARTED" != 1 ]; then
   log "$K" "$S" "worker start FAILED"
+  "$SF/bin/claimctl.sh" set-field "$K" startInProgress null
   if [ "$RP_CLEARED" = 1 ]; then
     jq --argjson p "$PRIOR_RP" '. + $p' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS"
   fi

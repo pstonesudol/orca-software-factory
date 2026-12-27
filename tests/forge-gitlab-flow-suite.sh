@@ -106,7 +106,14 @@ EOS
 cat > "$T/stub/orca" <<'EOS'
 #!/bin/bash
 echo "orca $*" >> "$STUB_LOG"
-case "$1 $2" in "linear issue") echo '{"result":{"issue":{"identifier":"ENG-9","labels":[]}}}';; esac
+case "$1 $2" in
+  "linear issue") echo '{"result":{"issue":{"identifier":"ENG-9","labels":[]}}}';;
+  "orchestration worker-list")
+    [ "${STUB_WORKER_LIST_FAIL:-0}" = 1 ] && exit 1
+    if [ -n "${STUB_WORKER_LIST_RAW:-}" ]; then printf '%s\n' "$STUB_WORKER_LIST_RAW"; exit 0; fi
+    if [ -n "${STUB_WORKER_LIST:-}" ]; then printf '%s\n' "$STUB_WORKER_LIST"; exit 0; fi
+    printf '{"ok":true,"result":{"workers":[],"scope":{"source":"all"},"nextCursor":null}}\n'; exit 0;;
+esac
 exit 0
 EOS
 chmod +x "$T/stub/"*
@@ -760,5 +767,22 @@ CMD2=$(
   approval_cmd
 )
 ok "commandByForge.gitlab does not leak into the GitHub repository in the same policy" "[ \"\$CMD2\" = /merge ]"
+
+echo "--- DEV-658 PR 153 (B1): bin/pr.sh probes a startInProgress mark before touching the claim"
+mkdir -p "$SF/state/claims/widgets/ENG-20"
+echo '{"issue":"ENG-20","stage":"dev"}' > "$SF/state/claims/widgets/ENG-20/state.json"
+WT20="$HOME/orca/workspaces/widgets/eng-20-test"
+mkdir -p "$WT20"
+FACTORY_PROJECT=Widgets "$SF/bin/claimctl.sh" set-json ENG-20 startInProgress "$(jq -nc --arg s dev --arg w "$WT20" --arg at "2026-12-25T17:00:00Z" --arg by run-ENG-20-1 '{stage:$s,worktree:$w,at:$at,by:$by}')"
+cp "$SF/state/claims/widgets/ENG-20/state.json" "$T/eng20.before"
+: > "$STUB_LOG"
+BADLOG_BEFORE=$(wc -l < "$STUB_LOG.bad" 2>/dev/null || echo 0)
+FACTORY_PROJECT=Widgets STUB_WORKER_LIST="$(jq -nc --arg w "repo-id::${WT20}" '{ok:true,result:{workers:[{workspace:$w,liveness:"live",dispatchId:"disp-pr-live",terminalState:"active"}],scope:{source:"all"},nextCursor:null}}')" \
+  "$SF/bin/pr.sh" ENG-20 "feat: widgets (ENG-20)" <(echo body) > "$T/pr20.out" 2>&1; rc20=$?
+BADLOG_AFTER=$(wc -l < "$STUB_LOG.bad" 2>/dev/null || echo 0)
+ok "a live mark: bin/pr.sh exits 7, touches neither the claim nor the forge" "[ \$rc20 = 7 ] && grep -q 'start in progress for ENG-20 (live dispatch disp-pr-live for stage dev); not touching the claim' '$T/pr20.out' && cmp -s '$SF/state/claims/widgets/ENG-20/state.json' '$T/eng20.before' && ! grep -q 'merge_requests -X POST' '$STUB_LOG' && [ \$BADLOG_AFTER -eq \$BADLOG_BEFORE ]"
+: > "$STUB_LOG"
+FACTORY_PROJECT=Widgets STUB_WORKER_LIST_RAW='not json' "$SF/bin/pr.sh" ENG-20 "feat: widgets (ENG-20)" <(echo body) > "$T/pr20b.out" 2>&1; rc20b=$?
+ok "an unreadable mark: bin/pr.sh also exits 7, touches neither the claim nor the forge" "[ \$rc20b = 7 ] && grep -q 'start in progress for ENG-20 and Orca could not be read; not touching the claim' '$T/pr20b.out' && cmp -s '$SF/state/claims/widgets/ENG-20/state.json' '$T/eng20.before' && ! grep -q 'merge_requests -X POST' '$STUB_LOG'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
