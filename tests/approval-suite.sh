@@ -544,8 +544,8 @@ sed -n '3p' "$T/merge.argv" > "$T/merge.third"
 ok "DEV-764: a plain title still reaches merge.sh unchanged and runs finish.sh" "[ $rc = 0 ] && [ $w = 0 ] && [ \"\$(wc -l < '$T/merge.argv' | tr -d ' ')\" = 3 ] && cmp -s '$T/merge.third' '$T/plain-title' && [ \"\$(wc -l < '$T/finish.argv' | tr -d ' ')\" = 2 ] && ! grep -qiE 'syntax error|unexpected EOF' '$SF/logs/approve-ENG-1.log'"
 
 BAD_C_OUT=$(grep -nE '(^|[^[:alnum:]_])(bash|sh)[[:space:]]+-c[[:space:]]*"' "$D"/bin/*.sh 2>/dev/null); BAD_C_RC=$?
-ok "DEV-764: no script in bin/ passes a double quoted command string to bash -c or sh -c" "[ $BAD_C_RC -ne 0 ]"
-[ $BAD_C_RC -ne 0 ] || printf '%s\n' "$BAD_C_OUT"
+ok "DEV-764: no script in bin/ passes a double quoted command string to bash -c or sh -c" "[ $BAD_C_RC -eq 1 ]"
+[ $BAD_C_RC -eq 1 ] || printf '%s\n' "$BAD_C_OUT"
 
 mv "$T/merge.real" "$SF/bin/merge.sh"; chmod +x "$SF/bin/merge.sh"
 mv "$T/finish.real" "$SF/bin/finish.sh"; chmod +x "$SF/bin/finish.sh"
