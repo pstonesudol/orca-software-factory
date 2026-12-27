@@ -288,7 +288,7 @@ Origin: the Factory Lead's `needs-you` cards from `orca bot item list --bot "Fac
 | -- | -- | -- | -- | -- |
 | `botId` | string | Bot id from the card list `result.botId` | both | Never null when a row is present |
 | `number` | integer | Card number `item.number`, a positive integer | both | Never null when a row is present; a card without one is left out |
-| `title` | string or null | Card title `item.title`, control characters collapsed, `$HOME` and `/Users/...` paths removed and capped at 200 characters | both | Missing, non-string or empty after cleaning |
+| `title` | string | Card title `item.title`, control characters collapsed, paths removed and capped at 200 characters; an empty string when missing, non-string or empty after cleaning | both | Never null |
 | `text` | string or null | First question `question.decisions[0].question` when it is a non-empty string, otherwise `question.gist`, cleaned the same way and capped at 500 characters | both | The card has no usable question text |
 | `askCount` | integer | Length of `question.decisions` when it is a non-empty array, otherwise `1`; never below `1` | both | Never null |
 | `issue` | string or null | Ticket key matched from the card's own links in the order Linear issue, pull request of the claim, current worker of the claim (see `questions rules`) | both | No link matched or links conflict at the matching level |
@@ -447,7 +447,7 @@ The command reads page 1 with `orca bot item list --bot "Factory Lead" --status 
 
 A card's `issue` is matched only through the card's own links, level by level; the first level that resolves wins, and a conflict at that level gives `null` without falling through. Level 1 is Linear links (`kind` `url` matching `^https://linear\.app/[A-Za-z0-9._~%-]+/issue/([A-Za-z0-9]+-[0-9]+)`), where one distinct ticket key wins and two or more give `null`. Level 2 is pull request links (`kind` `pr` with ref `<owner>/<repo>#<n>` or a GitHub pull request URL), matched against claims whose pull request number is `<n>` and whose own owner and repository equal the link's owner and `<repo>` case-insensitively (taken from the claim's pull request URL or its repository, never the policy slug); one distinct claim key wins and two or more give `null`. Level 3 is worker links (`kind` `dispatch` with ref matching `^ctx_[A-Za-z0-9]{1,64}$`), matched against the claims' current `dispatchId`; one distinct claim key wins and two or more give `null`. A level that needs claims gives `null` when the claims read failed.
 
-An open Orca card is reported in `questions` only: it is never an `ownerQueue` row, never sets `needsOwner` and never changes `ownerAction`. The read fills `questions` and the `orca-questions` source row only and never changes the `orca` row, `claims`, `sweeps` or the exit code. Title and text carry no control characters, `$HOME` or `/Users/...` path, answer options, comments, attachments or chat ids.
+An open Orca card is reported in `questions` only: it is never an `ownerQueue` row, never sets `needsOwner` and never changes `ownerAction`. The read fills `questions` and the `orca-questions` source row only and never changes the `orca` row, `claims`, `sweeps` or the exit code. Title and text carry no control characters or filesystem paths from `$HOME`, `/Users`, `/home`, `/var`, `/private`, `/tmp` and other standard roots, and no answer options, comments, attachments or chat ids. `title` is always a string, empty only when nothing usable remains after cleaning.
 
 ## `sources[]` rules
 

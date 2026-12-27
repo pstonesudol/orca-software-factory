@@ -225,7 +225,7 @@ for f in "${files[@]}"; do
       (.questions == null) or (.questions | type == \"array\" and all(.[];
         (.botId | type == \"string\" and length > 0 and length <= 64 and test(\"^[A-Za-z0-9_.:-]{1,64}\$\")) and
         (.number | type == \"number\" and . == floor and . >= 1) and
-        (.title | str_or_null) and ((.title == null) or (.title | length <= 200)) and
+        (.title | type == \"string\" and length <= 200) and
         (.text | str_or_null) and ((.text == null) or (.text | length <= 500)) and
         (.askCount | type == \"number\" and . == floor and . >= 1) and
         (.issue | str_or_null) and
@@ -328,7 +328,7 @@ for f in "${files[@]}"; do
         (.type | str) and (.issue | str) and (.title | str_or_null) and (.url | str_or_null)))) and
       (.questions == null or (.questions | all(.[];
         (.botId | str) and (.number | int_or_null) and
-        (.title | str_or_null) and (.text | str_or_null) and
+        (.title | str) and (.text | str_or_null) and
         (.askCount | int_or_null) and (.issue | str_or_null) and (.since | str_or_null)))) and
       (.mergeLine == null or (.mergeLine | all(.[];
         ((.place | type) == \"number\" and .place == (.place | floor) and .place >= 1) and

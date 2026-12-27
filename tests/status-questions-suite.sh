@@ -488,7 +488,7 @@ put_show c11c "$(show_json e11c "$(ms_ago 10)")"
 run_sf "$FX"
 okj "cleaning: control characters become spaces and paths are stripped" '.questions | map(select(.number == 1))[0] | (.title | startswith("Line One Two")) and (.title | contains("Tail")) and (.title | test("[[:cntrl:]]") | not) and (.title | contains("/Users/") | not) and (.text | startswith("Text one Two")) and (.text | test("[[:cntrl:]]") | not)' "$T/log/out"
 okj "cleaning: long title caps at 200 and long text caps at 500" '.questions | map(select(.number == 2))[0] | (.title | length == 200) and (.text | length == 500)' "$T/log/out"
-okj "cleaning: a title or text that is only a path becomes null" '.questions | map(select(.number == 3))[0] | .title == null and .text == null' "$T/log/out"
+okj "cleaning: a path-only title becomes an empty string and a path-only text becomes null" '.questions | map(select(.number == 3))[0] | .title == "" and .text == null' "$T/log/out"
 ok "cleaning: no /Users/ or HOME path appears anywhere in the output" "! grep -Fq '/Users/' '$T/log/out' && ! grep -Fq '$HOME' '$T/log/out'"
 ok "cleaning: no control character escape appears in the title or text" "! grep -Eq '\\\\[tnr]' '$T/log/out'"
 

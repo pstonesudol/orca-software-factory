@@ -1657,9 +1657,11 @@ def ms_iso: if (type == "number") and . >= 0 then (try ((. / 1000) | floor | tod
 def pos_int_or_null: if (type == "number") and . == floor and . >= 1 then . else null end;
 def clean_question_text($home; $max):
   if type == "string" then
-    (gsub("[[:cntrl:]]+"; " ") | strip_paths($home) | .[0:$max]) as $t
-    | if ($t | length) == 0 then null else $t end
-  else null end;
+    (gsub("[[:cntrl:]]+"; " ") | strip_paths($home) | .[0:$max])
+  else "" end;
+def clean_optional_question_text($home; $max):
+  clean_question_text($home; $max) as $t
+  | if ($t | length) == 0 then null else $t end;
 def q_linear_key:
   if (type == "string") then
     (try (match("^https://linear\\.app/[A-Za-z0-9._~%-]+/issue/([A-Za-z0-9]+-[0-9]+)") | .captures[0].string) catch null)
@@ -2121,7 +2123,7 @@ def claim_out:
              and (($q.decisions[0].question | length) > 0)
           then $q.decisions[0].question
           elif (($q.gist | type) == "string") and (($q.gist | length) > 0) then $q.gist
-          else null end | if . == null then null else clean_question_text($home; 500) end) as $text
+          else null end | if . == null then null else clean_optional_question_text($home; 500) end) as $text
        | (if (($q.decisions | type) == "array") and (($q.decisions | length) > 0)
           then ($q.decisions | length) else 1 end) as $ask_count
        | (if (($q.eventId | type) == "string") and (($q.eventId | length) > 0)
