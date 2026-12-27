@@ -212,6 +212,24 @@ printf '%s' "$JOBS_JSON" | jq -e '.jobs | type == "array"' >/dev/null 2>&1 \
 printf '%s' "$JOBS_JSON" | jq -r '.jobs[] | [.name, (.conclusion // "null")] | @tsv' > "$WORK/jobs" 2>/dev/null \
   || fail_data "could not parse the jobs of run $RUN_ID"
 
+# Refuse a run with a "suites <n>" job above --shards, so no group's timings are silently dropped.
+while IFS="$TAB" read -r jname jconcl; do
+  case "$jname" in
+    "suites "*)
+      extra_num="${jname#suites }"
+      case "$extra_num" in
+        ''|*[!0-9]*) ;;
+        *)
+          extra_num=$((10#$extra_num))
+          if [ "$extra_num" -gt "$SHARDS" ]; then
+            fail_data "run $RUN_ID has job '$jname' but --shards $SHARDS was given; use --shards $extra_num"
+          fi
+          ;;
+      esac
+      ;;
+  esac
+done < "$WORK/jobs"
+
 n=1
 while [ "$n" -le "$SHARDS" ]; do
   found=0
