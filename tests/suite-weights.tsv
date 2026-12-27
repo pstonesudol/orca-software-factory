@@ -1,92 +1,99 @@
 # Suite weights in seconds, used by scripts/shard-suites.sh to balance CI shards.
-# Rebuilt from two CI runs on pull request 153 (factory/DEV-658, pull_request event): most rows (75) from the
-# extracted job logs of run 52081494835 (head 4ee5e8f8; suites 1, 2 and 3 completed, suites 4 completed through
-# review-comment-suite before its job was cancelled at the 20 minute limit); where that run has no timing, the
-# row instead comes from the earlier run 52073596747 (head 212fe185; brew-formula-suite) or, for the 5 rows
-# neither run ever reached (affected-suites, pin-actions, review-comment, roles-diagram, shim), from the last
-# successful push run on main, 51974117251 (completed 2026-12-26).
+# Rebuilt by averaging two CI runs of pull request 153 (factory/DEV-658, pull_request event) for every suite
+# that finished in both: run 52073596747 (head 212fe185, completed) and run 52081494835 (head 4ee5e8f8;
+# suites 1 to 3 completed, suites 4 cancelled at the 20 minute limit after finishing review-comment-suite).
+# 71 rows are that average; 4 rows (approval-sweep, glossary, merge-metrics, overlap-switch) only exist in
+# run 52081494835, since they were added to this branch after run 52073596747 ran, so use that run alone;
+# brew-formula-suite only exists in run 52073596747 (it ran after the cutoff point in run 52081494835's
+# shard 4), so uses that run alone; the 5 rows neither run ever reached (affected-suites, pin-actions,
+# review-comment, roles-diagram, shim; all four of this pull request's suite-adding commits landed in
+# shards that put them after the point either run stopped recording) keep the last successful push run on
+# main, 51974117251 (completed 2026-12-26). remediate-suite and recover-suite are also a plain average of
+# the two runs (296s and 154s): a round of shortening work on this pull request (the F13 flaky-wait fix and
+# removing fixed sleeps) was measured locally and did not show a reliable wall-time improvement outside
+# normal run-to-run noise, so no separate scaling factor is applied to these two rows beyond the average.
 # Run URLs: https://github.com/pstonesudol/orca-software-factory/actions/runs/52081494835 and
 #           https://github.com/pstonesudol/orca-software-factory/actions/runs/52073596747
 # Format: <suite-name><TAB><seconds>. A suite with no row gets the default weight of 60.
 # Regenerate: scripts/refresh-suite-weights.sh --run <a successful push run on main>
 affected-suites-suite	2
-approval-suite	28
+approval-suite	32
 approval-sweep-suite	9
-backup-worktree-suite	9
+backup-worktree-suite	8
 brew-formula-suite	1
 changelog-suite	1
-claimctl-suite	42
-cleanup-suite	409
+claimctl-suite	40
+cleanup-suite	440
 docker-ok-suite	14
 docs-sentences-suite	2
 docs-split-suite	4
-doctor-suite	57
+doctor-suite	69
 event-guard-suite	6
-findings-suite	50
-finish-suite	76
+findings-suite	48
+finish-suite	72
 forge-gitlab-cwd-suite	1
-forge-gitlab-flow-suite	36
+forge-gitlab-flow-suite	40
 forge-gitlab-suite	7
-forge-suite	27
-gitlab-mergeability-suite	17
+forge-suite	34
+gitlab-mergeability-suite	20
 glossary-suite	5
-held-answer-suite	11
-idea-revise-suite	21
-idea-suite	25
-install-fix-suite	300
-intake-pause-suite	29
+held-answer-suite	12
+idea-revise-suite	22
+idea-suite	24
+install-fix-suite	307
+intake-pause-suite	30
 merge-metrics-suite	9
-merge-queue-suite	97
-merge-suite	361
+merge-queue-suite	121
+merge-suite	412
 mergeability-suite	20
 nodash-suite	1
-orca-factory-suite	56
-overlap-suite	34
+orca-factory-suite	58
+overlap-suite	30
 overlap-switch-suite	3
-owner-approve-suite	13
-owner-pause-suite	6
+owner-approve-suite	14
+owner-pause-suite	7
 pin-actions-suite	1
-policy-doc-suite	19
-post-merge-check-suite	15
+policy-doc-suite	18
+post-merge-check-suite	12
 pr-checks-suite	1
 pr-labels-suite	1
-pr-merged-event-suite	11
-pr-shots-suite	15
-precheck-health-suite	155
-precheck-ideas-suite	5
-precheck-intake-suite	19
+pr-merged-event-suite	12
+pr-shots-suite	17
+precheck-health-suite	176
+precheck-ideas-suite	6
+precheck-intake-suite	20
 readme-bots-suite	1
-recover-suite	145
-release-holds-suite	73
+recover-suite	154
+release-holds-suite	82
 release-suite	10
-remediate-suite	317
-report-suite	141
-resolve-threads-suite	18
+remediate-suite	296
+report-suite	170
+resolve-threads-suite	20
 review-comment-suite	5
 review-rules-suite	8
-review-suite	133
+review-suite	122
 roles-diagram-suite	1
-run-suite	57
+run-suite	56
 score-failures-suite	1
-score-pr-suite	11
+score-pr-suite	10
 score-summary-suite	1
-settings-suite	17
-setup-suite	145
+settings-suite	18
+setup-suite	134
 shard-suites-suite	1
 shim-suite	1
 skip-suite	121
-stage-suite	8
+stage-suite	10
 status-contract-suite	1
 status-remote-suite	5
-status-suite	34
-stub-suite	20
+status-suite	38
+stub-suite	22
 suite-weights-suite	2
-ticket-detail-remote-suite	13
-ticket-detail-suite	5
-two-repo-suite	26
-update-suite	59
-upgrade-suite	302
-version-suite	28
-watch-suite	5
-watchdog-suite	67
+ticket-detail-remote-suite	12
+ticket-detail-suite	6
+two-repo-suite	28
+update-suite	68
+upgrade-suite	274
+version-suite	33
+watch-suite	6
+watchdog-suite	76
 worker-report-suite	1
