@@ -37,6 +37,9 @@ if [ "$JSONFIELDS" = "state,isDraft" ]; then
 elif [ "$JSONFIELDS" = "statusCheckRollup" ]; then
   if [ "${STUB_GH_FAIL_CHECKS:-0}" = "1" ] || [ "${STUB_GH_FAIL_ALL:-0}" = "1" ]; then echo "stub checks failure" >&2; exit 1; fi
   raw=$(printf '%s' "$entry" | jq -c '{statusCheckRollup: (.statusCheckRollup // [])}')
+elif [ "$JSONFIELDS" = "headRefOid" ]; then
+  if [ "${STUB_GH_FAIL_HEAD:-0}" = "1" ] || [ "${STUB_GH_FAIL_ALL:-0}" = "1" ]; then echo "stub head failure" >&2; exit 1; fi
+  raw=$(printf '%s' "$entry" | jq -c '{headRefOid: (.headSha // null)}')
 else
   echo "UNEXPECTED gh $*" >> "$STUB_LOG"; exit 99
 fi
@@ -134,7 +137,7 @@ check_shape() { # LABEL FILE
   okj "$L: schemaVersion is 1" '.schemaVersion == 1' "$F"
   okj "$L: features contains ticket-detail, merge-line, ticket-detail-remote and owner-approve" '.features | type == "array" and all(.[]; type == "string") and (index("ticket-detail") != null) and (index("merge-line") != null) and (index("ticket-detail-remote") != null) and (index("owner-approve") != null)' "$F"
   okj "$L: mergeLine is null or rows match documented keys" '(.mergeLine == null) or (.mergeLine | type == "array" and all(.[]; type == "object" and keys == ["issue","place","pr","repository","status","waitingSince"]))' "$F"
-  okj "$L: factory keys match documented set" '(.factory | type == "object" and keys == ["enabled","intakePause","templateCommit"])' "$F"
+  okj "$L: factory keys match documented set" '(.factory | type == "object" and keys == ["enabled","intakePause","templateCommit","version"])' "$F"
   okj "$L: limits keys match documented set" '(.limits | type == "object" and keys == ["ciWaitMaxMinutes","held","maxAttempts","maxHeld","slots","slotsUsed","stageTimeoutMinutes"])' "$F"
   okj "$L: repository rows match documented keys" '(.repositories == null) or (.repositories | type == "array" and all(.[]; type == "object" and keys == ["forge","mergeMode","name","slug","url"]))' "$F"
   okj "$L: claim rows match documented keys" '(.claims == null) or (.claims | type == "array" and all(.[]; type == "object" and keys == ["attempts","blockedBy","issue","issueUrl","kind","lastProgressAt","needsOwner","ownerAction","pr","repository","review","skipped","stage","stageStartedAt","startedAt","status","statusReason","timeoutAt","title","waitingSince","worker","workspace"]))' "$F"
@@ -301,6 +304,26 @@ ok "GitLab claim remote run exits 0" "[ $RC = 0 ]"
 okj "GitLab claim keeps pr.state and pr.checks null" '.claims | any(.[]; .issue == "ENG-30" and .title == "GitLab ticket" and .pr.number == 30 and .pr.url == null and .pr.state == null and .pr.checks == null)' "$T/log/out"
 ok "GitLab claim triggers no glab or gh call" "! grep -q '^glab ' '$STUB_LOG' && ! grep -q '^gh ' '$STUB_LOG'"
 okj "GitLab claim leaves forge source ok because nothing was read" '.sources | map(select(.name == "forge"))[0] | .state == "ok" and .message == null' "$T/log/out"
+
+echo "--- 11b. approved review freshness uses the remote head when known"
+new_fx
+mk_claim test-app ENG-50 "$(jq -nc --arg t "$(ago 5)" '{issue:"ENG-50",repo:"acme/test-app",stage:"review",reviewApproved:true,reviewPostedHead:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",stageStartedAt:$t,prNumber:50}')"
+mk_claim test-app ENG-51 "$(jq -nc --arg t "$(ago 5)" '{issue:"ENG-51",repo:"acme/test-app",stage:"review",reviewApproved:true,reviewPostedHead:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",stageStartedAt:$t,prNumber:51}')"
+mk_claim test-app ENG-52 "$(jq -nc --arg t "$(ago 5)" '{issue:"ENG-52",repo:"acme/test-app",stage:"review",reviewApproved:true,stageStartedAt:$t,prNumber:52}')"
+mk_claim test-app ENG-53 "$(jq -nc --arg t "$(ago 5)" '{issue:"ENG-53",repo:"acme/test-app",stage:"review",reviewApproved:true,reviewPostedHead:"dddddddddddddddddddddddddddddddddddddddd",stageStartedAt:$t,prNumber:53}')"
+STUB_PR_MAP=$(jq -nc '{
+  "acme/test-app#50": {state:"OPEN", isDraft:false, headSha:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", statusCheckRollup:[]},
+  "acme/test-app#51": {state:"OPEN", isDraft:false, headSha:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", statusCheckRollup:[]},
+  "acme/test-app#52": {state:"OPEN", isDraft:false, headSha:"cccccccccccccccccccccccccccccccccccccccc", statusCheckRollup:[]},
+  "acme/test-app#53": {state:"OPEN", isDraft:false, statusCheckRollup:[]}
+}')
+run_remote "$FX"
+ok "remote approved review freshness fixture exits 0" "[ $RC = 0 ]"
+okj "remote fresh head equal to reviewPostedHead reports merging" '.claims | any(.[]; .issue == "ENG-50" and .status == "merging" and .statusReason == "review approved, waiting for the tests or the merge queue")' "$T/log/out"
+okj "remote stale head different from reviewPostedHead is not merging" '.claims | any(.[]; .issue == "ENG-51" and .status != "merging" and .review.approved == true)' "$T/log/out"
+okj "remote known head with missing reviewPostedHead is not merging" '.claims | any(.[]; .issue == "ENG-52" and .status != "merging" and .review.approved == true)' "$T/log/out"
+okj "remote head that cannot be read falls back to the recorded approval and reports merging" '.claims | any(.[]; .issue == "ENG-53" and .status == "merging" and .statusReason == "review approved, waiting for the tests or the merge queue")' "$T/log/out"
+okj "remote head read failure marks the forge source failed" '.sources | map(select(.name == "forge"))[0].state == "failed"' "$T/log/out"
 
 echo "--- 12. privacy and title sanitizing"
 new_fx

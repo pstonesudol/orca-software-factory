@@ -86,8 +86,19 @@ if [ "$REVIEW_APPROVED" = "true" ]; then
         log "$K" clear-approval "failed to post the new-review notice on PR $PR; will retry next sweep"
       fi
     fi
-  elif [ "$REVIEW_STATE" = "same" ] && [ "${REVIEW_CLEAN_MERGE:-0}" = 1 ] && [ "$DRY" = 0 ]; then
-    log "$K" clear-approval "review kept: clean merge of the base branch, no new code"
+  elif [ "$REVIEW_STATE" = "same" ] && [ "$DRY" = 0 ]; then
+    RP_HEAD=$(jq -r '.reviewPostedHead // empty' "$F" 2>/dev/null) || RP_HEAD=""
+    if [ "$RP_HEAD" != "$CUR_HEAD" ]; then
+      LOCAL_RP_HEAD=$(local_branch_head "${CHECKOUT:-}" "factory/$K" 2>/dev/null) || LOCAL_RP_HEAD=""
+      "$SF/bin/claimctl.sh" set-field "$K" reviewPostedHead "$CUR_HEAD"
+      if [ -n "$LOCAL_RP_HEAD" ]; then
+        "$SF/bin/claimctl.sh" set-field "$K" reviewPostedLocalHead "$LOCAL_RP_HEAD"
+      else
+        "$SF/bin/claimctl.sh" set-field "$K" reviewPostedLocalHead null
+      fi
+      log "$K" clear-approval "review kept: recorded reviewPostedHead updated to ${CUR_HEAD:0:7}"
+    fi
+    [ "${REVIEW_CLEAN_MERGE:-0}" = 1 ] && log "$K" clear-approval "review kept: clean merge of the base branch, no new code"
   fi
 elif [ "$REVIEW_APPROVED" = "false" ] && [ "$RV_PENDING" = "true" ]; then
   if [ "$DRY" = 1 ]; then

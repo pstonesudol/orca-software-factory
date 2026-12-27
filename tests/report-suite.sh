@@ -130,7 +130,7 @@ ok "the report names the repository count and per-repository allowlisted fields 
 ok "stages.skip is emitted with known names" "grep -q '^stages.skip: triage\$' '$T/base.md' && grep -q '^stages.skip count: 1\$' '$T/base.md'"
 ok "models and ideas.models are emitted when safe" "grep -q '^models.developer: stub/model-a, stub/model-b\$' '$T/base.md' && grep -q '^ideas.models.design: stub/model-c, stub/model-d\$' '$T/base.md'"
 ok "the claim table has each seeded stage with active and held counts" "grep -q '^| develop | impl | 1 | 0 |\$' '$T/base.md' && grep -q '^| qa | impl | 0 | 1 |\$' '$T/base.md' && grep -q '^| code-review | impl | 0 | 1 |\$' '$T/base.md' && grep -q '^| open-pr | impl | 0 | 1 |\$' '$T/base.md' && grep -q '^| idea-design | idea | 1 | 0 |\$' '$T/base.md'"
-ok "hold kinds are counted the same way as bin/lib.sh hold_kind" "grep -q '^hold kind overlap-pr: 1\$' '$T/base.md' && grep -q '^hold kind overlap-issue: 0\$' '$T/base.md' && grep -q '^hold kind blocker: 1\$' '$T/base.md' && grep -q '^hold kind owner: 1\$' '$T/base.md'"
+ok "hold kinds are counted the same way as bin/lib.sh hold_kind" "grep -q '^hold kind overlap-pr: 1\$' '$T/base.md' && grep -q '^hold kind overlap-issue: 0\$' '$T/base.md' && grep -q '^hold kind blocker: 1\$' '$T/base.md' && grep -q '^hold kind waiting-pr: 0\$' '$T/base.md' && grep -q '^hold kind waiting-issue: 0\$' '$T/base.md' && grep -q '^hold kind owner: 1\$' '$T/base.md'"
 ok "recent errors show time, stage and category without raw result text" "grep -q '^log lines: 5\$' '$T/base.md' && grep -q '^error entries in window: 4\$' '$T/base.md' && grep -q '| $T4 | cleanup | removal-failed |' '$T/base.md' && grep -q '| $T1 | develop | worker-start-failed |' '$T/base.md' && grep -q '| $T2 | qa | merge-blocked |' '$T/base.md' && grep -q '| $T3 | code-review | model-failed |' '$T/base.md'"
 ok "the output has no em dashes or en dashes" "! grep -q \"\$(printf '\\342\\200\\224')\" '$T/base.md' && ! grep -q \"\$(printf '\\342\\200\\223')\" '$T/base.md'"
 ok "error rows are newest first" "awk '/^\\| 20/{print; exit}' '$T/base.md' | grep -qF '$T4'"
@@ -624,14 +624,19 @@ mkclaim_raw WT-overlapissue-bool  '{"stage":"develop","kind":"impl","onHold":tru
 mkclaim_raw WT-blocker-num        '{"stage":"develop","kind":"impl","onHold":true,"blockerIssue":42}'
 mkclaim_raw WT-repo-list          '{"stage":"develop","kind":"impl","repo":["acme/x"]}'
 mkclaim_raw WT-good-held          '{"stage":"qa","kind":"impl","onHold":true,"overlapPr":5}'
+mkclaim_raw WT-wait-pr            '{"stage":"develop","kind":"impl","onHold":true,"waitingForPr":144}'
+mkclaim_raw WT-wait-issue         '{"stage":"develop","kind":"impl","onHold":true,"waitingForIssue":"ZZQ-271"}'
+mkclaim_raw WT-waiting-pr-obj     '{"stage":"develop","kind":"impl","onHold":true,"waitingForPr":{"a":1}}'
+mkclaim_raw WT-waiting-issue-bool '{"stage":"develop","kind":"impl","onHold":true,"waitingForIssue":true}'
 rc=0; bash "$REPORT" --sf "$WT_SF" --out "$T/wrongtype.md" > "$T/wrongtype.out" 2> "$T/wrongtype.err" || rc=$?
 ok "a wrongly typed field anywhere in a claim record never aborts the aggregation" "[ $rc = 0 ]"
 ok "claims: ok, not unreadable, when every record is at least valid JSON holding an object" "grep -qx 'claims: ok' '$T/wrongtype.md'"
 ok "the one genuinely valid held claim next to all the damaged ones is still counted" "grep -q '^| qa | impl | 0 | 1 |\$' '$T/wrongtype.md'"
 ok "a claim whose stage is not a string is still one live claim, shown as <unknown>, never dropped" "grep -q '^| <unknown> | impl | 5 | 0 |\$' '$T/wrongtype.md'"
-ok "the other damaged records (kind, onHold, overlap, blocker, repo of the wrong type) are still live and counted" "grep -q '^| develop | impl | 5 | 3 |\$' '$T/wrongtype.md'"
-ok "hold kinds still classify correctly from wrongly typed overlap and blocker values" "grep -q '^hold kind overlap-pr: 2\$' '$T/wrongtype.md' && grep -q '^hold kind overlap-issue: 1\$' '$T/wrongtype.md' && grep -q '^hold kind blocker: 1\$' '$T/wrongtype.md'"
-ok "the total live claim count adds every damaged record plus the valid one" "grep -q '^live claims: 14\$' '$T/wrongtype.md'"
+ok "the other damaged records (kind, onHold, overlap, blocker, repo of the wrong type) are still live and counted" "grep -q '^| develop | impl | 5 | 7 |\$' '$T/wrongtype.md'"
+ok "hold kinds still classify correctly from wrongly typed overlap, blocker and recorded wait values" "grep -q '^hold kind overlap-pr: 2\$' '$T/wrongtype.md' && grep -q '^hold kind overlap-issue: 1\$' '$T/wrongtype.md' && grep -q '^hold kind blocker: 1\$' '$T/wrongtype.md' && grep -q '^hold kind waiting-pr: 2\$' '$T/wrongtype.md' && grep -q '^hold kind waiting-issue: 2\$' '$T/wrongtype.md'"
+ok "a recorded wait is not counted under hold kind owner" "grep -q '^hold kind owner: 0\$' '$T/wrongtype.md' && ! grep -q '^hold kind owner: [1-9]' '$T/wrongtype.md'"
+ok "the total live claim count adds every damaged record plus the valid one" "grep -q '^live claims: 18\$' '$T/wrongtype.md'"
 unset -f mkclaim_raw
 
 echo "--- a claim file that is not valid JSON or not an object is counted, never dropped in silence (PR review)"
