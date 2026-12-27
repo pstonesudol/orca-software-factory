@@ -496,8 +496,12 @@ orphan_batch_branches() { # print leftover factory/batch/* and factory/batch-bui
 }
 
 cleanup_orphan_batch_refs() {
-  local local_refs remote_refs branch had ok
-  "$LOCK_BIN" show merge-queue >/dev/null 2>&1 && return 0
+  local local_refs remote_refs branch had ok rc
+  # Delete only when lock.sh show merge-queue exits exactly 1 (lock free). Exit 0 means held;
+  # any other exit means the lock state is unreadable and counts as held, as in idle_dispatch_due.
+  rc=0
+  "$LOCK_BIN" show merge-queue >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 1 ] || return 0
   local_refs=$(git -C "$CHECKOUT" for-each-ref --format='%(refname:short)' refs/heads/factory/batch refs/heads/factory/batch-build 2>/dev/null)
   remote_refs=$(git -C "$CHECKOUT" ls-remote --heads origin 'refs/heads/factory/batch/*' 'refs/heads/factory/batch-build/*' 2>/dev/null | awk '{print $2}' | sed 's#^refs/heads/##')
   while IFS= read -r branch; do
