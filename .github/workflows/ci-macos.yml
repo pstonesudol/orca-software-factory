@@ -5,6 +5,8 @@ name: CI macOS
 on:
   pull_request:
     types: [labeled]
+  push:
+    branches: ['factory/batch/**']
 permissions:
   contents: read
 concurrency:
@@ -16,7 +18,7 @@ jobs:
   pending:
     name: macOS pending
     # A run cancelled by a newer run for the same pull request must not post over that newer run's status.
-    if: "!cancelled() && github.event.label.name == 'ci: macos'"
+    if: "!cancelled() && (github.event.label.name == 'ci: macos' || github.event_name == 'push')"
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -26,7 +28,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           gh api "repos/$REPO/statuses/$HEAD_SHA" \
@@ -36,12 +38,13 @@ jobs:
             -f target_url="$RUN_URL"
   suites:
     name: macOS suites ${{ matrix.shard }}
-    if: "github.event.label.name == 'ci: macos'"
+    if: "github.event.label.name == 'ci: macos' || github.event_name == 'push'"
     needs: [pending]
     runs-on: macos-latest
-    # Shard 3 runs 17 suites and needs more than 20 minutes on macos-latest. This job limit is the backstop; the shard
-    # step owns the test time limit (35 minutes) and the remaining 5 minutes stay as margin for checkout and syntax check.
-    timeout-minutes: 40
+    # With the merge-batch suites, each of the four groups takes 27 to 36 minutes on macos-latest (group 4 took
+    # 35.4 minutes in run 52152559222). This job limit is the backstop; the shard step owns the test time limit
+    # (50 minutes) and the remaining 5 minutes stay as margin for checkout and syntax check.
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
@@ -49,7 +52,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Syntax check every script
         run: |
@@ -57,7 +60,7 @@ jobs:
           for f in setup/*.sh tests/*.sh prechecks/*.sh bin/*.sh shim/* scripts/*.sh automations/*.sh docs/assets/*.sh; do bash -n "$f"; done
       - name: Test suites shard
         # A step time limit fails the step, so the job fails instead of being cancelled and the report job can post it.
-        timeout-minutes: 35
+        timeout-minutes: 50
         env:
           SHARD: ${{ matrix.shard }}
         run: |
@@ -78,7 +81,7 @@ jobs:
     name: macOS report
     # Never report for a cancelled run: a relabel on the same head cancels the earlier run through the concurrency
     # group, and that cancelled run must not post a false failure over the newer run's pending status.
-    if: "!cancelled() && needs.suites.result != 'cancelled' && github.event.label.name == 'ci: macos'"
+    if: "!cancelled() && needs.suites.result != 'cancelled' && (github.event.label.name == 'ci: macos' || github.event_name == 'push')"
     needs: [suites]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -89,7 +92,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           RESULT: ${{ needs.suites.result }}
         run: |

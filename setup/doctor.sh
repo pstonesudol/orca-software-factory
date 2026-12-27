@@ -22,6 +22,16 @@ hint() { echo "      -> $1"; }
 FORGE_READONLY=1
 [ -r "$SF/bin/forge.sh" ] && . "$SF/bin/forge.sh"
 ro_orca() { case "$1 $2" in "--version "*|"linear list-issues"|"linear team"|"repo list"|"bot list"|"automations list"|"worktree list") orca "$@";; *) echo "doctor: blocked orca call: $*" >&2; return 99;; esac; }
+# Read a merge.batch config through the installed bin/lib.sh helper bin/merge-batch.sh also uses.
+batch_size_info() { # CONFIG_JSON
+  local out
+  out=$(FACTORY_READONLY=1 FACTORY_DEFER_PROJECT=1 FACTORY_SF="$SF" FACTORY_POLICY="$P" \
+    bash -c '. "$1/bin/lib.sh" >/dev/null 2>&1 || exit 1; batch_max_size "$2"' _ "$SF" "$1" 2>/dev/null) || out=""
+  case "$out" in
+    *" set"|*" missing"|*" invalid") printf '%s\n' "$out";;
+    *) printf '? unreadable\n';;
+  esac
+}
 
 command -v jq >/dev/null 2>&1 || { echo "doctor: jq not installed; cannot even read the policy to see which forges are in use. Stopping."; echo "RESULT: $pass passed, $warn warnings, $fail failed"; exit 1; }
 # Which forges any repository actually uses, read before "== 1. Tools" so gh and glab are checked only when needed:
@@ -104,7 +114,7 @@ else
     fi
   fi
 fi
-for f in bin/lib.sh bin/projects.sh bin/forge.sh bin/forge-github.sh bin/forge-gitlab.sh bin/diff-checks.sh bin/checks.sh bin/merge.sh bin/claimctl.sh bin/run.sh bin/docker-ok.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh bin/release-holds.sh bin/remediate.sh \
+for f in bin/lib.sh bin/projects.sh bin/forge.sh bin/forge-github.sh bin/forge-gitlab.sh bin/diff-checks.sh bin/checks.sh bin/merge.sh bin/merge-verify.sh bin/merge-batch.sh bin/claimctl.sh bin/run.sh bin/docker-ok.sh bin/watchdog.sh bin/recover.sh bin/approvals.sh bin/release-holds.sh bin/remediate.sh \
   bin/blockers.sh bin/idea-plan-check.sh bin/idea-project-prepare.sh bin/idea-project-record.sh bin/idea-project-verify.sh \
   precheck-intake.sh precheck-health.sh precheck-ideas.sh precheck-approvals.sh PLAYBOOK.md intake-policy.json; do
   [ -f "$SF/$f" ] && ok "$f exists" || bad "$f is missing"
@@ -120,7 +130,11 @@ LEFT=$(grep -rhoE '<(Project Name|TEAM|repo|github-owner|path-to-checkout|linear
 
 echo "== 3. Policy"
 if [ -x "$HERE/validate-policy.sh" ]; then
-  VP=$("$HERE/validate-policy.sh" "$P" 2>&1); vrc=$?
+  if [ "$OFFLINE" = 1 ]; then
+    VP=$("$HERE/validate-policy.sh" "$P" --offline 2>&1); vrc=$?
+  else
+    VP=$("$HERE/validate-policy.sh" "$P" 2>&1); vrc=$?
+  fi
   echo "$VP" | grep -E '^(FAIL|WARN)' | sed 's/^/  /'
   echo "$VP" | tail -1 | sed 's/^/  /'
   [ $vrc = 0 ] && ok "policy passes validate-policy.sh (see warnings above)" || bad "policy fails validate-policy.sh"
@@ -226,6 +240,24 @@ while IFS= read -r PROJ; do
   ' "$P" 2>/dev/null)
   echo "      overlap: $OV"
   field() { jq -r --arg p "$PROJ" ". as \$policy | .repositories[\$p] | $1" "$P"; }
+  BATCH_CFG=$(jq -c --arg p "$PROJ" '(.repositories[$p].batch // .merge.batch // null)' "$P" 2>/dev/null)
+  BATCH_FROM=$(jq -r --arg p "$PROJ" 'if ((.repositories[$p].batch // null) != null) then "repository" else "global" end' "$P" 2>/dev/null)
+  BATCH_DISP=$(jq -rn --arg k "${BATCH_FROM:-global}" --argjson cfg "${BATCH_CFG:-null}" '
+    if $cfg == null then "off (global)"
+    elif ($cfg|type)!="object" then "off (invalid value)"
+    elif ($cfg.enabled|type)!="boolean" then "off (invalid value)"
+    elif ($cfg.enabled|not) then (if $k=="repository" then "off (repository)" else "off (global)" end)
+    else "on" end' 2>/dev/null)
+  if [ "$BATCH_DISP" = on ]; then
+    BATCH_MAX=$(batch_size_info "$BATCH_CFG")
+    case "$BATCH_MAX" in
+      *" set") BATCH_DISP="on (maxSize ${BATCH_MAX%% *})";;
+      *" missing") BATCH_DISP="on (maxSize ${BATCH_MAX%% *}, fallback)";;
+      *" invalid") BATCH_DISP="on (maxSize ${BATCH_MAX%% *}, fallback; policy maxSize invalid and ignored)";;
+      *) BATCH_DISP="on (maxSize could not be read)";;
+    esac
+  fi
+  echo "      batch: $BATCH_DISP"
   TEAM=$(field '.team // $policy.linear.teams[0]')
   CO=$(field '.path // empty'); BASE=$(field '.baseBranch // empty')
   CO="${CO/#\~/$HOME}"; REQN=$(field '.requiredCheckCount // $policy.merge.requiredCheckCount // 2')
@@ -245,6 +277,15 @@ while IFS= read -r PROJ; do
   else
     REPO=$(field '.github // empty')
   fi
+  if [ "$OFFLINE" = 1 ]; then
+    BATCH_STRICT="unknown (offline)"
+  elif [ "$FORGE" = github ] && [ -n "$REPO" ]; then
+    BATCH_STRICT=$(cr_base_strict "$REPO" "$BASE" 2>/dev/null) || BATCH_STRICT=unknown
+    [ -n "$BATCH_STRICT" ] || BATCH_STRICT=unknown
+  else
+    BATCH_STRICT=unknown
+  fi
+  echo "      base branch $BASE: up to date rule $BATCH_STRICT"
 echo "== 4. Local checkout"
 if [ -n "${CO:-}" ]; then
   [ -d "$CO" ] && ok "checkout folder exists: $CO" || bad "checkout folder not found: $CO"

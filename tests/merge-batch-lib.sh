@@ -1,0 +1,502 @@
+#!/bin/bash
+# tests/merge-batch-lib.sh [not a suite; sourced by tests/merge-batch*-suite.sh]
+# Shared stubs, fixture, assertions and helpers for the merge-batch suite files. Each suite sets D to the repository root
+# and sources this file, so every tests/merge-batch*-suite.sh file can run on its own.
+T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-merge-batch-suite.XXXXXX") || exit 2
+T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/home" "$T/stub" "$T/co" "$T/ctrl"
+export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
+export STUB_LOG="$T/calls" STUB_CTRL="$T/ctrl"
+pass=0; fail=0
+ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
+
+BASE_TIP="a000000000000000000000000000000000000001"
+BUILD_TIP="b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+MERGED_TIP="c000000000000000000000000000000000000001"
+export STUB_BASE_TIP="$BASE_TIP" STUB_BUILD_TIP="$BUILD_TIP" STUB_MERGED_TIP="$MERGED_TIP"
+
+cat > "$T/stub/gh" <<'EOS'
+#!/bin/bash
+echo "gh $*" >> "$STUB_LOG"
+JQEXPR=""; FIELDS=""; prev=""; fields_next=0
+for a in "$@"; do
+  if [ "$prev" = "--jq" ]; then JQEXPR="$a"; fi
+  if [ "$fields_next" = 1 ]; then FIELDS="$a"; fields_next=0; fi
+  if [ "$a" = "--json" ]; then fields_next=1; fi
+  prev="$a"
+done
+cpath() { # name
+  printf '%s/%s\n' "$STUB_CTRL" "$1"
+}
+safe() { printf '%s' "$1" | tr '/' '_'; }
+case "$*" in
+  "api repos/acme/test-app/rules/branches/"*)
+    [ -f "$(cpath rules-fail)" ] && { echo "gh: HTTP 500" >&2; exit 1; }
+    if [ -f "$(cpath rules.json)" ]; then cat "$(cpath rules.json)"; else echo '[]'; fi
+    exit 0;;
+  "api repos/acme/test-app/branches/"*"/protection")
+    [ -f "$(cpath protection-fail)" ] && { echo "gh: HTTP 500" >&2; exit 1; }
+    if [ -f "$(cpath protection.json)" ]; then cat "$(cpath protection.json)"; else echo "gh: Branch not protected (HTTP 404)" >&2; exit 1; fi
+    exit 0;;
+  "api -X POST repos/acme/test-app/git/refs "*)
+    ref=""; sha=""
+    shift 4
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        ref=*) ref=${1#ref=};;
+        sha=*) sha=${1#sha=};;
+      esac
+      shift
+    done
+    branch=${ref#refs/heads/}
+    if [ -f "$(cpath "branch-$(safe "$branch")")" ]; then
+      echo "gh: Reference already exists (HTTP 422)" >&2
+      exit 1
+    fi
+    printf '%s' "$sha" > "$(cpath "branch-$(safe "$branch")")"
+    echo "create $branch $sha" >> "$STUB_LOG.refs"
+    case "$branch" in
+      factory/batch-build/*) bhook=hook-term-build-create;;
+      factory/batch/*) bhook=hook-term-test-create;;
+      *) bhook="";;
+    esac
+    if [ -n "$bhook" ] && [ -f "$(cpath "$bhook")" ]; then
+      rm -f "$(cpath "$bhook")"
+      kill -TERM "$STUB_BATCH_PID" 2>/dev/null || true
+      echo "signalled TERM during create of $branch" >&2
+    fi
+    lhook=""
+    if [ -f "$(cpath hook-lost-create-reply)" ]; then lhook=hook-lost-create-reply; fi
+    case "$branch" in
+      factory/batch/*) [ -f "$(cpath hook-lost-create-test-reply)" ] && lhook=hook-lost-create-test-reply;;
+    esac
+    if [ -n "$lhook" ]; then
+      rm -f "$(cpath "$lhook")"
+      echo "gh: HTTP 502 Bad Gateway" >&2
+      exit 1
+    fi
+    echo '{"ref":"'"$ref"'","object":{"sha":"'"$sha"'"}}'
+    exit 0;;
+  "api -X DELETE repos/acme/test-app/git/refs/heads/"*)
+    branch=${4#repos/acme/test-app/git/refs/heads/}
+    if [ -f "$(cpath fail-delete-once)" ]; then
+      rm -f "$(cpath fail-delete-once)"
+      echo "gh: HTTP 502 Bad Gateway" >&2
+      exit 1
+    fi
+    case "$branch" in
+      factory/batch/*) [ -f "$(cpath fail-delete-test)" ] && { echo "gh: HTTP 502 Bad Gateway" >&2; exit 1; };;
+      factory/batch-build/*) [ -f "$(cpath fail-delete-build)" ] && { echo "gh: HTTP 502 Bad Gateway" >&2; exit 1; };;
+    esac
+    if [ ! -f "$(cpath "branch-$(safe "$branch")")" ]; then
+      echo "gh: Reference does not exist (HTTP 422)" >&2
+      exit 1
+    fi
+    rm -f "$(cpath "branch-$(safe "$branch")")"
+    echo "delete $branch" >> "$STUB_LOG.refs"
+    exit 0;;
+  "api -X POST repos/acme/test-app/merges "*)
+    base=""; head=""
+    shift 4
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        base=*) base=${1#base=};;
+        head=*) head=${1#head=};;
+      esac
+      shift
+    done
+    if [ -f "$(cpath merges-fail-always)" ]; then
+      echo "gh: HTTP 502 Bad Gateway" >&2
+      exit 1
+    fi
+    if [ -f "$(cpath merges-fail-once)" ]; then
+      rm -f "$(cpath merges-fail-once)"
+      echo "gh: HTTP 502 Bad Gateway" >&2
+      exit 1
+    fi
+    if [ -f "$(cpath conflict-head)" ] && [ "$(cat "$(cpath conflict-head)")" = "$head" ]; then
+      echo "gh: Merge conflict (HTTP 409)" >&2
+      exit 1
+    fi
+    printf '%s' "$STUB_BUILD_TIP" > "$(cpath "branch-$(safe "$base")")"
+    echo "merge-into $base $head" >> "$STUB_LOG.mi"
+    echo '{"sha":"'"$STUB_BUILD_TIP"'"}'
+    exit 0;;
+  "api repos/acme/test-app/commits/"*"/check-runs?per_page=100 --paginate --jq "*)
+    rest=${2#repos/acme/test-app/commits/}; sha=${rest%%/check-runs*}
+    if [ -f "$(cpath "checks-$sha.json")" ]; then
+      raw=$(cat "$(cpath "checks-$sha.json")")
+    else
+      raw='{"total_count":2,"check_runs":[{"name":"build","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"},{"name":"test","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}'
+    fi
+    if [ -f "$(cpath hook-after-checks)" ]; then
+      mv "$(cpath hook-after-checks)" "$(cpath hook-after-checks.ran)"
+      bash "$(cpath hook-after-checks.ran)" >/dev/null 2>&1 || true
+    fi
+    if [ -n "$JQEXPR" ]; then printf '%s' "$raw" | jq -c "$JQEXPR"; else printf '%s\n' "$raw"; fi
+    exit 0;;
+  "api repos/acme/test-app/commits/"*"/statuses?per_page=100 --paginate --jq "*)
+    rest=${2#repos/acme/test-app/commits/}; sha=${rest%%/statuses*}
+    if [ -f "$(cpath "statuses-fail-$sha")" ]; then echo "gh: HTTP 500" >&2; exit 1; fi
+    if [ -f "$(cpath "statuses-$sha.json")" ]; then raw=$(cat "$(cpath "statuses-$sha.json")"); else raw='[]'; fi
+    if [ -n "$JQEXPR" ]; then printf '%s' "$raw" | jq -c "$JQEXPR"; else printf '%s\n' "$raw"; fi
+    exit 0;;
+  "api repos/acme/test-app/commits/"*"/status")
+    rest=${2#repos/acme/test-app/commits/}; sha=${rest%/status}
+    st="${STUB_COMMIT_STATUS:-success}"
+    [ -f "$(cpath status-$sha)" ] && st=$(cat "$(cpath status-$sha)")
+    printf '{"state":"%s","statuses":[{"context":"tests macOS","state":"%s"}]}\n' "$st" "$st"
+    exit 0;;
+  "api repos/acme/test-app/commits/"*" --jq .commit.tree.sha")
+    sha=${2#repos/acme/test-app/commits/}
+    if [ -f "$(cpath fail-main-tree-after-merge)" ] && [ -f "$(cpath merged-flag)" ] && [ "$sha" = "$(cat "$(cpath main-tip)")" ]; then echo "gh: server error" >&2; exit 1; fi
+    if [ -f "$(cpath fail-batch-tree-after-merge)" ] && [ -f "$(cpath merged-flag)" ] && [ "$sha" = "$STUB_BUILD_TIP" ]; then echo "gh: server error" >&2; exit 1; fi
+    if [ -f "$(cpath "tree-$(safe "$sha")")" ]; then
+      cat "$(cpath "tree-$(safe "$sha")")"
+    elif [ -f "$(cpath merged-flag)" ] && [ "$sha" = "$(cat "$(cpath main-tip)")" ]; then
+      echo "${STUB_MAIN_TREE:-tree-ok}"
+    else
+      echo "${STUB_BATCH_TREE:-tree-ok}"
+    fi
+    exit 0;;
+  "api repos/acme/test-app/branches/"*" --jq .commit.sha")
+    branch=${2#repos/acme/test-app/branches/}
+    if [ "$branch" = main ]; then
+      if [ -f "$(cpath fail-main-tip-after-merge)" ] && [ -f "$(cpath merged-flag)" ]; then echo "gh: server error" >&2; exit 1; fi
+      if [ -f "$(cpath main-tip)" ]; then cat "$(cpath main-tip)"; else echo "$STUB_BASE_TIP"; fi
+    elif [ -f "$(cpath "branch-$(safe "$branch")")" ]; then
+      cat "$(cpath "branch-$(safe "$branch")")"
+    else
+      echo "$STUB_BASE_TIP"
+    fi
+    exit 0;;
+  "api repos/acme/test-app/issues/"*"/events --paginate --jq "*)
+    num=${2#repos/acme/test-app/issues/}; num=${num%%/events*}
+    if [ -f "$(cpath "events-$num.json")" ]; then
+      jq -c "$JQEXPR" "$(cpath "events-$num.json")"
+    fi
+    exit 0;;
+  "api repos/acme/test-app/pulls/"*"/reviews --paginate --jq "*)
+    num=${2#repos/acme/test-app/pulls/}; num=${num%%/reviews*}
+    f="$(cpath "reviews-$num.json")"
+    [ -f "$f" ] || f="$(cpath reviews-default.json)"
+    [ -f "$f" ] || exit 0
+    jq -c "$JQEXPR" "$f"
+    exit 0;;
+  "api repos/acme/test-app/issues/"*"/comments --paginate --jq "*)
+    num=${2#repos/acme/test-app/issues/}; num=${num%%/comments*}
+    [ -f "$(cpath "pr-$num.noreview")" ] && exit 0
+    head=$(cat "$(cpath "pr-$num.head")" 2>/dev/null)
+    hash=$(cat "$(cpath "pr-$num.hash")" 2>/dev/null || shasum -a 256 < "$(cpath "pr-$num.diff")" | cut -c1-16)
+    verdict=$(cat "$(cpath "pr-$num.verdict")" 2>/dev/null || echo APPROVED)
+    printf '{"id":1,"author":"owner","authorIsBot":false,"body":"<!-- factory-review:v1 head=%s diff=%s verdict=%s -->\\nReview recorded for %s. Authored by AI","createdAt":"2026-01-01T00:00:00Z"}\n' "$head" "$hash" "$verdict" "$head"
+    exit 0;;
+  "api graphql "*)
+    num=$(printf '%s' "$*" | sed -n 's/.*pullRequest(number:\([0-9][0-9]*\)).*/\1/p')
+    if [ -n "$num" ] && [ -f "$(cpath "fail-graphql-$num")" ]; then echo "gh: HTTP 500" >&2; exit 1; fi
+    if [ -n "$num" ] && [ -f "$(cpath "unresolved-$num")" ]; then cat "$(cpath "unresolved-$num")"
+    elif [ -f "$(cpath unresolved)" ]; then cat "$(cpath unresolved)"
+    else echo 0; fi
+    exit 0;;
+  "api user"*)
+    echo factory-bot; exit 0;;
+  "pr diff "*)
+    num=$3
+    cat "$(cpath "pr-$num.diff")"
+    exit 0;;
+  "pr view "*)
+    num=$3
+    if [ -f "$(cpath "fail-view-$num")" ]; then echo "gh: server error" >&2; exit 1; fi
+    head=$(cat "$(cpath "pr-$num.head")" 2>/dev/null || echo "$STUB_BASE_TIP")
+    st=$(cat "$(cpath "pr-$num.state")" 2>/dev/null || echo open)
+    st=$(printf '%s' "$st" | tr 'a-z' 'A-Z')
+    labels=$(cat "$(cpath "pr-$num.labels")" 2>/dev/null || echo '["merge-approved"]')
+    mergeable=$(cat "$(cpath "pr-$num.mergeable")" 2>/dev/null || echo clean)
+    MRG=MERGEABLE
+    case "$mergeable" in
+      conflict) MSS=DIRTY; MRG=CONFLICT;;
+      behind) MSS=BEHIND;;
+      blocked) MSS=BLOCKED;;
+      unstable) MSS=UNSTABLE;;
+      draft) MSS=DRAFT;;
+      unknown) MSS=UNKNOWN; MRG=UNKNOWN;;
+      *) MSS=CLEAN;;
+    esac
+    checks=$(cat "$(cpath "pr-$num.checks")" 2>/dev/null || echo '[{"name":"build","conclusion":"SUCCESS","status":"COMPLETED","startedAt":"2026-01-01T00:00:00Z"},{"name":"test","conclusion":"SUCCESS","status":"COMPLETED","startedAt":"2026-01-01T00:00:00Z"}]')
+    # Answer the fixed view expressions directly and keep jq only for the richer check rollup expression. Starting jq
+    # three times for every pull request view was the bulk of the stub time.
+    case "$JQEXPR" in
+      '{"headSha":.headRefOid}')
+        printf '{"headSha":"%s"}\n' "$head"; exit 0;;
+      '{"labels":[.labels[].name]}')
+        printf '{"labels":%s}\n' "$labels"; exit 0;;
+      '{"baseBranch":.baseRefName}')
+        printf '{"baseBranch":"main"}\n'; exit 0;;
+      '{"mergeable":'*)
+        printf '{"mergeable":"%s"}\n' "$mergeable"; exit 0;;
+      '{"state":(.state|ascii_downcase),"mergeCommitSha":(.mergeCommit.oid // null),"headSha":.headRefOid}')
+        st_lc=$(printf '%s' "$st" | tr 'A-Z' 'a-z')
+        if [ "$st" = MERGED ]; then
+          msha=$(cat "$(cpath "pr-$num.merge-sha")" 2>/dev/null || echo "d00000000000000000000000000000000000000$num")
+          mc="\"$msha\""
+        else mc=null; fi
+        printf '{"state":"%s","mergeCommitSha":%s,"headSha":"%s"}\n' "$st_lc" "$mc" "$head"; exit 0;;
+    esac
+    labels_obj='[]'
+    if [ "$labels" = '["merge-approved"]' ]; then labels_obj='[{"name":"merge-approved"}]'
+    elif [ "$labels" = '["needs-human"]' ]; then labels_obj='[{"name":"needs-human"}]'
+    elif [ "$labels" != '[]' ]; then labels_obj=$(printf '%s' "$labels" | jq -c '[.[] | {name:.}]'); fi
+    merge_obj='null'
+    if [ "$st" = MERGED ]; then
+      msha=$(cat "$(cpath "pr-$num.merge-sha")" 2>/dev/null || echo "d00000000000000000000000000000000000000$num")
+      merge_obj='{"oid":"'"$msha"'"}'
+    fi
+    raw='{"number":'"$num"',"state":"'"$st"'","title":"t","body":"","headRefName":"factory/feature","headRefOid":"'"$head"'","baseRefName":"main","labels":'"$labels_obj"',"mergeStateStatus":"'"$MSS"'","mergeable":"'"$MRG"'","mergedAt":null,"createdAt":"2026-01-01T00:00:00Z","mergeCommit":'"$merge_obj"',"files":[],"statusCheckRollup":'"$checks"'}'
+    if [ -n "$JQEXPR" ]; then printf '%s' "$raw" | jq -c "$JQEXPR"; else printf '%s\n' "$raw"; fi
+    exit 0;;
+  "pr merge "*)
+    echo "$*" >> "$STUB_LOG.merges"
+    num=$3
+    if [ -f "$(cpath "merge-signal-$num")" ]; then
+      rm -f "$(cpath "merge-signal-$num")"
+      if [ -f "$(cpath "merge-signal-$num.unknown")" ]; then
+        rm -f "$(cpath "merge-signal-$num.unknown")"
+        : > "$(cpath "fail-view-$num")"
+      fi
+      kill -TERM "$STUB_BATCH_PID" 2>/dev/null || true
+      echo "signalled TERM before merging PR $num" >&2
+      exit 1
+    fi
+    if [ -f "$(cpath "refuse-once-$num")" ]; then
+      rm -f "$(cpath "refuse-once-$num")"
+      if [ -f "$(cpath "move-main-on-refuse-$num")" ]; then printf '%s' 'e000000000000000000000000000000000000001' > "$(cpath main-tip)"; fi
+      if [ -f "$(cpath "fail-view-after-refuse-$num")" ]; then : > "$(cpath "fail-view-$num")"; fi
+      echo "gh: pull request merge refused" >&2; exit 1
+    fi
+    if [ -f "$(cpath "refuse-merge-$num")" ]; then
+      if [ -f "$(cpath "merged-despite-refuse-$num")" ]; then
+        printf 'merged' > "$(cpath "pr-$num.state")"
+        printf 'd%039d' "$num" > "$(cpath "pr-$num.merge-sha")"
+        touch "$(cpath merged-flag)"
+        printf 'd%039d' "$num" > "$(cpath main-tip)"
+      fi
+      if [ -f "$(cpath "move-main-on-refuse-$num")" ]; then printf '%s' 'e000000000000000000000000000000000000001' > "$(cpath main-tip)"; fi
+      if [ -f "$(cpath "fail-view-after-refuse-$num")" ]; then : > "$(cpath "fail-view-$num")"; fi
+      echo "gh: pull request merge refused" >&2; exit 1
+    fi
+    printf 'merged' > "$(cpath "pr-$num.state")"
+    printf 'd%039d' "$num" > "$(cpath "pr-$num.merge-sha")"
+    touch "$(cpath merged-flag)"
+    printf 'd%039d' "$num" > "$(cpath "main-tip")"
+    if [ -f "$(cpath "hook-after-merge-$num")" ]; then
+      mv "$(cpath "hook-after-merge-$num")" "$(cpath "hook-after-merge-$num.ran")"
+      bash "$(cpath "hook-after-merge-$num.ran")" >/dev/null 2>&1 || true
+    fi
+    if [ -f "$(cpath "fail-view-after-merge-$num")" ]; then : > "$(cpath "fail-view-$num")"; fi
+    if [ -f "$(cpath "merge-signal-after-$num")" ]; then
+      rm -f "$(cpath "merge-signal-after-$num")"
+      kill -TERM "$STUB_BATCH_PID" 2>/dev/null || true
+      echo "signalled TERM after merging PR $num" >&2
+      exit 0
+    fi
+    echo "Merged pull request #$num"
+    exit 0;;
+  "pr edit "*|"pr comment "*|"label create "*|"label list "*)
+    exit 0;;
+esac
+echo "UNEXPECTED gh $*" >> "$STUB_LOG.bad"
+exit 99
+EOS
+cat > "$T/stub/orca" <<'EOS'
+#!/bin/bash
+echo "orca $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "linear issue")
+    key=$3
+    if [ -f "$STUB_CTRL/linear-$key.fail" ]; then echo "simulated linear read failure" >&2; exit 1; fi
+    if [ -f "$STUB_CTRL/linear-$key.raw" ]; then cat "$STUB_CTRL/linear-$key.raw"; exit 0; fi
+    if [ -f "$STUB_CTRL/linear-$key.empty" ]; then exit 0; fi
+    if [ -f "$STUB_CTRL/linear-$key.labels" ]; then labels=$(cat "$STUB_CTRL/linear-$key.labels"); else labels='[]'; fi
+    case "$labels" in
+      '[]') labels_obj='[]';;
+      '[\"'*'\"]') lname=${labels#'[\"'}; lname=${lname%'\"]'}; labels_obj='[{"name":"'"$lname"'"}]';;
+      *) labels_obj=$(printf '%s' "$labels" | jq -c 'map({name:.})');;
+    esac
+    printf '{"result":{"issue":{"identifier":"%s","title":"Test","state":{"name":"In Progress"},"labels":%s,"description":"Test"}}}\n' "$key" "$labels_obj"
+    exit 0;;
+  "linear comment"*) echo "commented"; exit 0;;
+  "linear status"*) echo "Set $3 to ${5:-Done}"; exit 0;;
+  "orchestration worker-list")
+    [ "${STUB_WORKER_LIST_FAIL:-0}" = 1 ] && exit 1
+    if [ -n "${STUB_WORKER_LIST_RAW:-}" ]; then printf '%s\n' "$STUB_WORKER_LIST_RAW"; exit 0; fi
+    if [ -n "${STUB_WORKER_LIST:-}" ]; then printf '%s\n' "$STUB_WORKER_LIST"; exit 0; fi
+    printf '{"ok":true,"result":{"workers":[],"scope":{"source":"all"},"nextCursor":null}}\n'; exit 0;;
+esac
+exit 0
+EOS
+cat > "$T/stub/sleep" <<'EOS'
+#!/bin/bash
+echo "sleep $*" >> "$STUB_LOG"
+exit 0
+EOS
+chmod +x "$T/stub/"*
+
+git init -q -b main "$T/co"
+git -C "$T/co" config user.email test@example.com
+git -C "$T/co" config user.name Test
+printf 'base\n' > "$T/co/README.md"
+git -C "$T/co" add -A
+git -C "$T/co" commit -qm initial
+git init -q --bare "$T/origin.git"
+git -C "$T/co" remote add origin "$T/origin.git"
+git -C "$T/co" push -q -u origin main
+env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=ws CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)$' "$D/setup/init.sh" </dev/null > "$T/init.log" 2>&1 || { cat "$T/init.log"; exit 2; }
+SF="$HOME/.orca/software-factory"; P="$SF/intake-policy.json"
+jq '.enabled=true | .merge.allowBotMerge=true | .merge.mode="onApproval" | .merge.batch={enabled:true,maxSize:5} | .repositories["Test App"].allowBotMerge=true | .repositories["Test App"].preMergeStatus=""' "$P" > "$T/p" && mv "$T/p" "$P"
+cp "$P" "$T/policy.base"
+cat > "$SF/bin/finish.sh" <<'EOS'
+#!/bin/bash
+if [ -f "$STUB_CTRL/single-started-$1" ]; then
+  echo "single-finish $1 $2" >> "$STUB_LOG.singlefinish"
+  rm -f "$STUB_CTRL/single-started-$1"
+else
+  echo "finish $1 $2" >> "$STUB_LOG.finish"
+fi
+exit 0
+EOS
+cat > "$SF/bin/merge.sh" <<'EOS'
+#!/bin/bash
+lock=free
+[ -d "$HOME/.orca/software-factory/state/locks/merge-queue-test-app" ] && lock=held
+[ -d "$HOME/.orca/software-factory/state/locks/merge-queue" ] && lock=held
+# Mark the single start before logging its line so wait_for_lines cannot observe the line before the marker exists;
+# a previous test's background launch then cannot leave a late marker in the next test's reset fixture.
+: > "$STUB_CTRL/single-started-$1"
+echo "single $1 $2 $3 lock=$lock" >> "$STUB_LOG.single"
+exit 0
+EOS
+chmod +x "$SF/bin/finish.sh" "$SF/bin/merge.sh"
+# Wrap the installed lock.sh so a test can signal the batch right after a named acquire returns, during the call's
+# window, without changing bin/lock.sh. Without a matching hook file the wrapper just runs the real script.
+mv "$SF/bin/lock.sh" "$SF/bin/lock.sh.real"
+cat > "$SF/bin/lock.sh" <<'EOS'
+#!/bin/bash
+d=$(cd "$(dirname "$0")" && pwd)
+if [ "${1:-}" = acquire ] && [ -n "${STUB_BATCH_PID:-}" ] && [ -n "${STUB_CTRL:-}" ] && [ -f "$STUB_CTRL/hook-term-lock-${2:-}" ]; then
+  rm -f "$STUB_CTRL/hook-term-lock-${2:-}"
+  "$d/lock.sh.real" "$@"; rc=$?
+  kill -TERM "$STUB_BATCH_PID" 2>/dev/null || true
+  exit $rc
+fi
+exec "$d/lock.sh.real" "$@"
+EOS
+chmod +x "$SF/bin/lock.sh"
+
+reset_all() {
+  local i=0 pending f
+  while [ $i -lt 200 ]; do
+    pending=0
+    for f in "$STUB_CTRL"/single-started-*; do
+      [ -e "$f" ] && pending=1
+    done
+    [ "$pending" = 0 ] && break
+    /bin/sleep 0.05; i=$((i+1))
+  done
+  rm -rf "$STUB_CTRL"; mkdir -p "$STUB_CTRL"
+  rm -f "$STUB_LOG" "$STUB_LOG.merges" "$STUB_LOG.finish" "$STUB_LOG.single" "$STUB_LOG.singlefinish" "$STUB_LOG.refs" "$STUB_LOG.mi" "$STUB_LOG.bad"
+  rm -f "$STUB_CTRL"/single-started-* 2>/dev/null || true
+  rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app"
+  find "$SF/state/locks" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+  find "$SF/state/merge-queue" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+  cp "$T/policy.base" "$P"
+  : > "$SF/logs/factory.jsonl"
+  printf '%s' "$BASE_TIP" > "$STUB_CTRL/main-tip"
+  : > "$T/candidates"
+}
+# add_claim KEY PR HEAD SINCE [LABEL_AT]
+# The fixture diff and its approval fingerprint depend only on the key; compute each known key once instead of
+# starting shasum and jq on every reset and add_claim call.
+DIFF_HASH_ENG1=$(printf 'diff --git a/ENG-1 b/ENG-1\n+change ENG-1\n' | shasum -a 256 | cut -c1-16)
+DIFF_HASH_ENG2=$(printf 'diff --git a/ENG-2 b/ENG-2\n+change ENG-2\n' | shasum -a 256 | cut -c1-16)
+DIFF_HASH_ENG3=$(printf 'diff --git a/ENG-3 b/ENG-3\n+change ENG-3\n' | shasum -a 256 | cut -c1-16)
+# add_claim KEY PR HEAD SINCE [LABEL_AT]
+add_claim() {
+  local key=$1 pr=$2 head=$3 since=$4 label_at=${5:-} hash
+  mkdir -p "$SF/state/claims/test-app/$key"
+  printf 'diff --git a/%s b/%s\n+change %s\n' "$key" "$key" "$key" > "$STUB_CTRL/pr-$pr.diff"
+  case "$key" in
+    ENG-1) hash=$DIFF_HASH_ENG1;;
+    ENG-2) hash=$DIFF_HASH_ENG2;;
+    ENG-3) hash=$DIFF_HASH_ENG3;;
+    *) hash=$(shasum -a 256 < "$STUB_CTRL/pr-$pr.diff" | cut -c1-16);;
+  esac
+  printf '%s' "$hash" > "$STUB_CTRL/pr-$pr.hash"
+  printf '{"issue":"%s","repo":"acme/test-app","stage":"merge-queue","prNumber":%s,"reviewApproved":true,"awaitingSince":"%s","awaitingDiffSha":"%s","awaitingPatchId":"pid%s","awaitingPatchShape":"shape%s","awaitingHead":"%s"}\n' \
+    "$key" "$pr" "$since" "$hash" "$pr" "$pr" "$head" > "$SF/state/claims/test-app/$key/state.json"
+  printf '%s' "$head" > "$STUB_CTRL/pr-$pr.head"
+  printf 'open' > "$STUB_CTRL/pr-$pr.state"
+  printf '["merge-approved"]' > "$STUB_CTRL/pr-$pr.labels"
+  printf 'clean' > "$STUB_CTRL/pr-$pr.mergeable"
+  if [ -n "$label_at" ]; then
+    printf '[{"event":"labeled","label":{"name":"merge-approved"},"created_at":"%s"}]\n' "$label_at" > "$STUB_CTRL/events-$pr.json"
+  fi
+}
+cand() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$T/candidates"; }
+run_mb() { # [env assignments...]
+  local rc=0
+  env GH_TRY_FAST=1 "$@" "$SF/bin/merge-batch.sh" < "$T/candidates" > "$T/out" 2>&1 || rc=$?
+  echo "$rc"
+}
+run_mb_signal() {
+  local rc=0
+  env GH_TRY_FAST=1 FACTORY_BATCH_NO_FALLBACK=1 "$@" bash -c 'STUB_BATCH_PID=$$; export STUB_BATCH_PID; exec "$1/bin/merge-batch.sh"' _ "$SF" < "$T/candidates" > "$T/out" 2>&1 || rc=$?
+  echo "$rc"
+}
+# wait_for_lines FILE N: wait up to 5s for N lines
+wait_for_lines() {
+  local f=$1 n=$2 i=0 c=0
+  while [ $i -lt 600 ]; do
+    if [ -f "$f" ]; then c=$(wc -l < "$f" | tr -d ' '); [ "$c" -ge "$n" ] && return 0; fi
+    /bin/sleep 0.05; i=$((i+1))
+  done
+  return 1
+}
+locks_free() {
+  [ -z "$(find "$SF/state/locks" -mindepth 1 -maxdepth 1 2>/dev/null)" ] && [ -z "$(find "$SF/state/merge-queue" -mindepth 1 -name '*.json' 2>/dev/null)" ]
+}
+refs_cleaned() {
+  local created deleted
+  created=$(grep -c '^create ' "$STUB_LOG.refs" 2>/dev/null || echo 0)
+  deleted=$(grep -c '^delete ' "$STUB_LOG.refs" 2>/dev/null || echo 0)
+  [ "$created" -ge 2 ] && [ "$created" = "$deleted" ] && grep -q '^create factory/batch-build/' "$STUB_LOG.refs" && grep -q '^create factory/batch/' "$STUB_LOG.refs" && grep -q '^delete factory/batch-build/' "$STUB_LOG.refs" && grep -q '^delete factory/batch/' "$STUB_LOG.refs"
+}
+branch_files_left() {
+  find "$STUB_CTRL" -maxdepth 1 -name 'branch-factory_batch*' 2>/dev/null | wc -l | tr -d ' '
+}
+locks_free_except() { # LOCK_DIR_NAME_TO_KEEP
+  [ -z "$(find "$SF/state/locks" -mindepth 1 -maxdepth 1 ! -name "$1" 2>/dev/null)" ] && [ -z "$(find "$SF/state/merge-queue" -mindepth 1 -name '*.json' 2>/dev/null)" ]
+}
+H1=1000000000000000000000000000000000000001
+H2=2000000000000000000000000000000000000002
+H3=3000000000000000000000000000000000000003
+
+
+# recheck_setup / recheck_assert: fixture and four assertions shared by the re-verification cases in several suite files.
+recheck_setup() {
+  reset_all
+  add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+  cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+}
+recheck_assert() { # NAME EXPECTED_LOG
+  local name=$1 expect=$2
+  ok "$name: batch discarded with exit 9 and the reason logged" "[ $rc = 9 ] && grep -q -F '$expect' '$T/out'"
+  ok "$name: nothing is merged" "[ ! -s '$STUB_LOG.merges' ]"
+  ok "$name: both temporary branches are gone and locks released" "refs_cleaned && locks_free"
+  wait_for_lines "$STUB_LOG.single" 3; ok "$name: the single path handles all three pull requests" "[ \$(wc -l < '$STUB_LOG.single' | tr -d ' ') = 3 ]"
+}
+
+# finish_suite: print the suite result line and exit with its status.
+finish_suite() {
+  echo; echo "RESULT: $pass passed, $fail failed"
+  [ "$fail" = 0 ]
+}

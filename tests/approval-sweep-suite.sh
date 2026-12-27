@@ -19,6 +19,9 @@ echo "gh $*" >> "$STUB_LOG"
 if [ "$1 $2" = "auth status" ]; then exit 0; fi
 if [ "$1" = pr ] && [ "$2" = view ]; then
   case " $* " in
+    *" --json state "*)
+      if [ -n "${STUB_STATE_FAIL_PR:-}" ] && [ "$3" = "$STUB_STATE_FAIL_PR" ]; then echo "gh: simulated view failure" >&2; exit 1; fi
+      echo '{"state":"open"}'; exit 0;;
     *" --json labels "*)
       if [ "${STUB_LABELS_FAIL:-0}" = 1 ]; then echo "gh: simulated labels read failure" >&2; exit 1; fi
       repo="$5"
@@ -28,6 +31,14 @@ if [ "$1" = pr ] && [ "$2" = view ]; then
         echo '{"labels":'"${STUB_LABELS_JSON:-[]}"'}'
       fi
       exit 0;;
+  esac
+fi
+if [ "$1" = api ]; then
+  case "$2" in
+    repos/*/rules/branches/*)
+      if [ "${STUB_RULES_STRICT:-0}" = 1 ]; then echo '[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true}}]'; else echo '[]'; fi
+      exit 0;;
+    repos/*/branches/*/protection) echo '{"required_status_checks":{"strict":false}}'; exit 0;;
   esac
 fi
 if [ "$1" = api ] && [ "$2" = user ]; then
@@ -216,5 +227,118 @@ approval_cmd2=$(grep -F 'Factory approval sweep' "$STUB_LOG")
 neutral_ok=0
 if printf '%s\n' "$approval_cmd2" | grep -qF 'Factory approval sweep' && ! printf '%s\n' "$approval_cmd2" | grep -qi 'openchamber'; then neutral_ok=1; fi
 ok "created approval automation command names no excluded project or owner/repo" "[ $neutral_ok = 1 ]"
+
+echo "--- DEV-585: approvals.sh dispatches one batch, falls back on exit 8 and keeps --dry read only"
+cp "$SF/bin/clear-approval.sh" "$T/clear.real"
+cp "$SF/bin/approval.sh" "$T/approval.real"
+cat > "$SF/bin/clear-approval.sh" <<'EOS'
+#!/bin/bash
+echo "clear $*" >> "$STUB_LOG"
+exit 0
+EOS
+cat > "$SF/bin/approval.sh" <<'EOS'
+#!/bin/bash
+echo "approval $*" >> "$STUB_LOG"
+if [ -n "${STUB_APPROVAL_BLOCK:-}" ] && [ "$1" = "$STUB_APPROVAL_BLOCK" ]; then
+  : > "$STUB_APPROVAL_BLOCK_STARTED"
+  i=0
+  while [ ! -f "$STUB_APPROVAL_BLOCK_RELEASE" ] && [ $i -lt 200 ]; do /bin/sleep 0.05; i=$((i+1)); done
+fi
+echo "label merge-approved"
+exit 0
+EOS
+cat > "$SF/bin/merge-batch.sh" <<'EOS'
+#!/bin/bash
+echo "merge-batch $*" >> "$STUB_LOG"
+while IFS= read -r line; do echo "input $line" >> "$STUB_LOG"; done
+exit "${STUB_MERGE_BATCH_RC:-0}"
+EOS
+cat > "$SF/bin/merge.sh" <<'EOS'
+#!/bin/bash
+echo "single-merge $*" >> "$STUB_LOG"
+exit 0
+EOS
+cat > "$SF/bin/finish.sh" <<'EOS'
+#!/bin/bash
+echo "finish $*" >> "$STUB_LOG"
+exit 0
+EOS
+chmod +x "$SF/bin/clear-approval.sh" "$SF/bin/approval.sh" "$SF/bin/merge-batch.sh" "$SF/bin/merge.sh" "$SF/bin/finish.sh"
+batch_claims() {
+  rm -rf "$SF/state/claims"; mkdir -p "$SF/state/claims/test-app/ENG-1" "$SF/state/claims/test-app/ENG-2"
+  printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","stage":"awaiting-approval","prNumber":5,"mergeSubject":"One (#5)","awaitingSince":"2026-01-01T00:00:00Z"}' > "$SF/state/claims/test-app/ENG-1/state.json"
+  printf '%s\n' '{"issue":"ENG-2","repo":"acme/test-app","stage":"awaiting-approval","prNumber":6,"mergeSubject":"Two (#6)","awaitingSince":"2026-01-01T00:01:00Z"}' > "$SF/state/claims/test-app/ENG-2/state.json"
+}
+wait_for_log() { # N PATTERN
+  local i=0 c=0
+  while [ $i -lt 200 ]; do
+    c=$(grep -c "$2" "$STUB_LOG" 2>/dev/null || true)
+    [ "$c" -ge "$1" ] && return 0
+    /bin/sleep 0.05; i=$((i+1))
+  done
+  return 1
+}
+cp "$T/policy.base" "$P"
+jq '.merge.batch={enabled:true,maxSize:5} | .repositories["Test App"].allowBotMerge=true' "$P" > "$T/pb" && mv "$T/pb" "$P"
+batch_claims; : > "$STUB_LOG"
+GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" --dry > "$T/adry" 2>&1 </dev/null
+ok "approvals.sh --dry with batching on and two approved claims prints one batch plan and launches nothing" "grep -q 'WOULD batch merge 2 candidates via .*merge-batch.sh: ENG-1 PR 5, ENG-2 PR 6' '$T/adry' && ! grep -q '^merge-batch' '$STUB_LOG' && ! grep -q '^single-merge' '$STUB_LOG'"
+rm -rf "$SF/state/claims/test-app/ENG-2"; : > "$STUB_LOG"
+GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" --dry > "$T/adry1" 2>&1 </dev/null
+ok "approvals.sh --dry with one approved claim keeps the single merge plan" "grep -q 'WOULD merge ENG-1 PR 5: approved via label merge-approved' '$T/adry1' && ! grep -q 'WOULD batch merge' '$T/adry1' && ! grep -q '^merge-batch' '$STUB_LOG'"
+batch_claims; jq '.merge.batch.enabled=false' "$P" > "$T/pb" && mv "$T/pb" "$P"; : > "$STUB_LOG"
+GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" --dry > "$T/adryoff" 2>&1 </dev/null
+ok "approvals.sh --dry with the batch switch off lists two single merges" "grep -q 'WOULD merge ENG-1 PR 5' '$T/adryoff' && grep -q 'WOULD merge ENG-2 PR 6' '$T/adryoff' && ! grep -q 'WOULD batch merge' '$T/adryoff'"
+batch_claims; jq '.merge.batch={enabled:true,maxSize:5}' "$P" > "$T/pb" && mv "$T/pb" "$P"; : > "$STUB_LOG"
+STUB_RULES_STRICT=1 GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" --dry > "$T/adrystrict" 2>&1 </dev/null
+ok "approvals.sh --dry with a strict base branch reports batching off and plans single merges" "grep -q 'batching off: main still requires branches to be up to date' '$T/adrystrict' && grep -q 'WOULD merge ENG-1 PR 5' '$T/adrystrict' && ! grep -q 'WOULD batch merge' '$T/adrystrict'"
+batch_claims; : > "$STUB_LOG"
+STUB_MERGE_BATCH_RC=0 GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" > "$T/abatch" 2>&1 </dev/null
+wait_for_log 3 'input ENG-'
+ok "two approved claims launch one background merge-batch.sh carrying both candidates and no per-PR merge" "grep -q '^merge-batch' '$STUB_LOG' && [ \"\$(grep -c '^merge-batch' '$STUB_LOG')\" = 1 ] && grep -q '^input ENG-1	5	One (#5)\$' '$STUB_LOG' && grep -q '^input ENG-2	6	Two (#6)\$' '$STUB_LOG' && ! grep -q '^single-merge' '$STUB_LOG'"
+batch_claims; : > "$STUB_LOG"
+STUB_MERGE_BATCH_RC=8 GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" > "$T/abatch8" 2>&1 </dev/null
+wait_for_log 2 '^single-merge '
+ok "a batch exit 8 falls back to both single merges and finishes" "grep -q '^merge-batch' '$STUB_LOG' && [ \"\$(grep -c '^single-merge ' '$STUB_LOG')\" = 2 ] && wait_for_log 2 '^finish ' && grep -q '^single-merge ENG-1 5 One (#5)\$' '$STUB_LOG' && grep -q '^single-merge ENG-2 6 Two (#6)\$' '$STUB_LOG'"
+
+echo "--- F6: approvals.sh launches approved claims without loss when a later read fails"
+batch_claims; jq '.merge.batch.enabled=false' "$P" > "$T/pb" && mv "$T/pb" "$P"; : > "$STUB_LOG"
+f6rc=0
+STUB_STATE_FAIL_PR=6 GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" > "$T/af6off" 2>&1 </dev/null || f6rc=$?
+wait_for_log 1 '^single-merge ENG-1 5 One (#5)$'; /bin/sleep 0.2
+ok "F6 switch off: first approved claim is launched before the second cr_view fails" "[ $f6rc = 2 ] && grep -q '^single-merge ENG-1 5 One (#5)$' '$STUB_LOG' && [ \"\$(grep -c '^single-merge ' '$STUB_LOG')\" = 1 ] && ! grep -q '^merge-batch' '$STUB_LOG'"
+batch_claims; cp "$T/policy.base" "$P"
+jq '.merge.batch={enabled:true,maxSize:5} | .repositories["Test App"].allowBotMerge=true' "$P" > "$T/pb" && mv "$T/pb" "$P"; : > "$STUB_LOG"
+f6rc=0
+STUB_STATE_FAIL_PR=6 GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" > "$T/af6on" 2>&1 </dev/null || f6rc=$?
+wait_for_log 1 '^single-merge ENG-1 5 One (#5)$'; /bin/sleep 0.2
+ok "F6 switch on: the collected first claim is launched on the single path when the second cr_view fails" "[ $f6rc = 2 ] && grep -q '^single-merge ENG-1 5 One (#5)$' '$STUB_LOG' && [ \"\$(grep -c '^single-merge ' '$STUB_LOG')\" = 1 ] && ! grep -q '^merge-batch' '$STUB_LOG'"
+batch_claims; jq '.merge.batch.enabled=false' "$P" > "$T/pb" && mv "$T/pb" "$P"; : > "$STUB_LOG"
+f6rc=0
+STUB_STATE_FAIL_PR=6 GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" --dry > "$T/af6dry" 2>&1 </dev/null || f6rc=$?
+/bin/sleep 0.2
+ok "F6 dry run starts nothing even after an approved claim when the next read fails" "[ $f6rc = 2 ] && ! grep -q '^single-merge' '$STUB_LOG' && ! grep -q '^merge-batch' '$STUB_LOG'"
+batch_claims; jq '.merge.batch.enabled=false' "$P" > "$T/pb" && mv "$T/pb" "$P"; : > "$STUB_LOG"
+f20rc=0
+STUB_STATE_FAIL_PR=6 GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" --dry > "$T/af20off" 2>&1 </dev/null || f20rc=$?
+ok "F20 dry with the batch switch off prints WOULD merge for ENG-1 before the ENG-2 read fails and exits 2" "[ $f20rc = 2 ] && grep -q 'WOULD merge ENG-1 PR 5: approved via label merge-approved' '$T/af20off' && ! grep -q 'WOULD merge ENG-2' '$T/af20off'"
+batch_claims; cp "$T/policy.base" "$P"
+jq '.merge.batch={enabled:true,maxSize:5} | .repositories["Test App"].allowBotMerge=true' "$P" > "$T/pb" && mv "$T/pb" "$P"; : > "$STUB_LOG"
+f20rc=0
+STUB_STATE_FAIL_PR=6 GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" --dry > "$T/af20on" 2>&1 </dev/null || f20rc=$?
+ok "F20 dry with batching on still prints what was found for ENG-1 before the ENG-2 read fails and exits 2" "[ $f20rc = 2 ] && grep -q 'WOULD merge ENG-1 PR 5: approved via label merge-approved' '$T/af20on' && ! grep -q 'WOULD merge ENG-2' '$T/af20on' && ! grep -q '^merge-batch' '$STUB_LOG'"
+batch_claims; cp "$T/policy.base" "$P"
+jq '.merge.batch={enabled:true,maxSize:5} | .repositories["Test App"].allowBotMerge=true' "$P" > "$T/pb" && mv "$T/pb" "$P"; : > "$STUB_LOG"
+rm -f "$T/block-started" "$T/block-release"
+f6rc=0
+STUB_APPROVAL_BLOCK=ENG-2 STUB_APPROVAL_BLOCK_STARTED="$T/block-started" STUB_APPROVAL_BLOCK_RELEASE="$T/block-release" GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" > "$T/af6sig" 2>&1 </dev/null &
+f6pid=$!
+i=0; while [ $i -lt 400 ] && [ ! -f "$T/block-started" ]; do /bin/sleep 0.05; i=$((i+1)); done
+kill -TERM "$f6pid" 2>/dev/null || true
+: > "$T/block-release"
+wait "$f6pid" || f6rc=$?
+wait_for_log 1 '^single-merge ENG-1 5 One (#5)$'; /bin/sleep 0.2
+ok "F6 a signal after a claim was collected launches the collected claim once on the single path" "[ $f6rc = 143 ] && grep -q '^single-merge ENG-1 5 One (#5)$' '$STUB_LOG' && [ \"\$(grep -c '^single-merge ' '$STUB_LOG')\" = 1 ] && ! grep -q '^merge-batch' '$STUB_LOG'"
+cp "$T/policy.base" "$P"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

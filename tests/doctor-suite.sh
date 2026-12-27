@@ -18,6 +18,11 @@ case "$1 $2" in
   "auth status") [ "$STUB_NOAUTH" = 1 ] && exit 1; echo "Logged in"; exit 0;;
   "repo view") echo '{"defaultBranch":"main","permission":"'"$(printf '%s' "${STUB_PERM:-WRITE}" | tr 'A-Z' 'a-z')"'"}'; exit 0;;
   "pr list") echo '[{"number":7}]'; exit 0;;
+  "api "*) case "$2" in
+      repos/*/rules/branches/*) if [ -n "${STUB_RULES_JSON:-}" ]; then printf '%s\n' "$STUB_RULES_JSON"; else echo '[]'; fi; exit 0;;
+      repos/*/branches/*/protection) if [ "${STUB_PROTECTION_FAIL:-0}" = 1 ]; then echo 'gh: HTTP 500' >&2; exit 1; fi; if [ -n "${STUB_PROTECTION_JSON:-}" ]; then printf '%s\n' "$STUB_PROTECTION_JSON"; else echo '{"required_status_checks":{"strict":false}}'; fi; exit 0;;
+      *) echo "UNEXPECTED gh $*" >> "$STUB_LOG.bad"; exit 99;;
+    esac;;
   "pr view") first=1; printf '['; for c in ${STUB_CHECKS:-build test optional-lint}; do [ $first = 1 ] || printf ','; first=0; printf '{"name":"%s","state":"pass"}' "$c"; done; printf ']\n'; exit 0;;
 esac
 echo "UNEXPECTED gh $*" >> "$STUB_LOG.bad"; exit 99
@@ -462,5 +467,69 @@ echo "Server Version: stub"
 exit 0
 EOF
 chmod +x "$T/stub/docker"
+
+echo "--- DEV-585: validate-policy.sh and doctor.sh cover merge.batch"
+P="$SFT/intake-policy.json"
+cp "$P" "$T/policy.before-batch"
+jq '.merge.batch={enabled:false,maxSize:5}' "$P" > "$T/pol" && mv "$T/pol" "$P"
+"$V" "$P" >"$T/log/batch-ok" 2>&1; rc=$?
+ok "a valid merge.batch validates" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/batch-ok' && grep -q '^PASS  optional merge.batch' '$T/log/batch-ok'"
+jq '.merge.batch={enabled:false,maxSize:5,checksRe:"^(tests|PR title)$",requiredCheckCount:1}' "$P" > "$T/pol" && mv "$T/pol" "$P"
+"$V" "$P" >"$T/log/batch-ok2" 2>&1; rc=$?
+ok "merge.batch accepts optional checksRe and requiredCheckCount" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/log/batch-ok2'"
+for bad in '.merge.batch="on"' '.merge.batch={enabled:"yes",maxSize:5}' '.merge.batch={enabled:true,maxSize:1}' '.merge.batch={enabled:true,maxSize:2.5}' '.merge.batch={enabled:true,maxSize:5,checksRe:""}' '.merge.batch={enabled:true,maxSize:5,checksRe:7}' '.merge.batch={enabled:true,maxSize:5,requiredCheckCount:0}' '.repositories["Second App"].batch={enabled:true,maxSize:1}'; do
+  jq "$bad" "$T/policy.before-batch" > "$T/batch-bad" 2>/dev/null || continue
+  "$V" "$T/batch-bad" >"$T/log/batch-bad" 2>&1; rc=$?
+  ok "validate-policy FAILs on $bad" "[ $rc = 1 ] && grep -q '^FAIL' '$T/log/batch-bad' && grep -qi 'batch' '$T/log/batch-bad'"
+done
+jq '.merge.batch={enabled:true,maxSize:2} | del(.repositories["Second App"].batch)' "$T/policy.before-batch" > "$T/batch-warn" 2>/dev/null || jq '.merge.batch={enabled:true,maxSize:2}' "$T/policy.before-batch" > "$T/batch-warn"
+env STUB_RULES_JSON='[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true}}]' "$V" "$T/batch-warn" >"$T/log/batch-warn" 2>&1; rc=$?
+ok "validate-policy WARNs when batching is enabled and the base branch still requires up to date branches" "[ $rc = 0 ] && grep -q '^WARN  .*batching is enabled but base branch main still requires branches to be up to date' '$T/log/batch-warn'"
+env STUB_RULES_JSON='[]' STUB_PROTECTION_FAIL=1 "$V" "$T/batch-warn" >"$T/log/batch-nwarn" 2>&1; rc=$?
+ok "validate-policy does not warn about the base rule when it is not strict" "[ $rc = 0 ] && ! grep -q 'batching is enabled but base branch' '$T/log/batch-nwarn'"
+: > "$STUB_LOG"
+"$V" "$T/batch-warn" --offline >"$T/log/batch-offline" 2>&1; rc=$?
+ok "validate-policy --offline skips the base rule probe, records no gh call and says the rule was not checked because of offline mode" "[ $rc = 0 ] && [ ! -s '$STUB_LOG' ] && ! grep -q 'batching is enabled but base branch' '$T/log/batch-offline' && grep -q 'base branch main rule was not checked because of offline mode' '$T/log/batch-offline'"
+jq '.merge.batch={enabled:true,maxSize:2} | del(.repositories["Second App"].batch)' "$T/policy.before-batch" > "$T/batch-offline-pol"
+cp "$T/batch-offline-pol" "$P"
+rc=$(doc --offline)
+ok "doctor --offline with batching enabled records no gh call and says the rule was not checked because of offline mode" "[ $rc = 0 ] && [ ! -s '$STUB_LOG' ] && grep -q 'base branch main rule was not checked because of offline mode' '$T/log/doc.out'"
+cp "$T/policy.before-batch" "$P"
+batch_line() { awk -v p="== Project: $1" '$0==p{f=1;next} f&&/^      batch: /{print;exit}' "$T/log/doc.out"; }
+strict_line() { awk -v p="== Project: $1" '$0==p{f=1;next} f&&/^      base branch /{print;exit}' "$T/log/doc.out"; }
+jq '.merge.batch={enabled:false,maxSize:5}' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows batch off (global) and an offline unknown base rule" "[ $rc = 0 ] && [ \"\$(batch_line 'Test App')\" = '      batch: off (global)' ] && [ \"\$(strict_line 'Test App')\" = '      base branch main: up to date rule unknown (offline)' ]"
+jq '.merge.batch={enabled:false,maxSize:5} | .repositories["Second App"].batch={enabled:true,maxSize:3}' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows a per-repository batch on with maxSize" "[ $rc = 0 ] && [ \"\$(batch_line 'Test App')\" = '      batch: off (global)' ] && [ \"\$(batch_line 'Second App')\" = '      batch: on (maxSize 3)' ]"
+jq '.repositories["Second App"].batch={enabled:false,maxSize:3}' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows a per-repository batch off (repository)" "[ $rc = 0 ] && [ \"\$(batch_line 'Second App')\" = '      batch: off (repository)' ]"
+jq '.merge.batch={enabled:"yes",maxSize:5} | del(.repositories["Second App"].batch)' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows off (invalid value) for a non-boolean batch.enabled" "[ $rc = 1 ] && [ \"\$(batch_line 'Test App')\" = '      batch: off (invalid value)' ]"
+jq '.merge.batch="on" | del(.repositories["Second App"].batch)' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows off (invalid value) for a non-object batch setting" "[ $rc = 1 ] && [ \"\$(batch_line 'Test App')\" = '      batch: off (invalid value)' ]"
+jq '.merge.batch={enabled:true} | del(.repositories["Second App"].batch)' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor shows batch on with the fallback maxSize 5 and says it is the fallback when maxSize is missing" "[ \"\$(batch_line 'Test App')\" = '      batch: on (maxSize 5, fallback)' ] && [ \"\$(batch_line 'Second App')\" = '      batch: on (maxSize 5, fallback)' ]"
+for bad_max in 1 2.5 '"5"'; do
+  jq ".merge.batch={enabled:true,maxSize:$bad_max} | del(.repositories[\"Second App\"].batch)" "$P" > "$T/pol" && mv "$T/pol" "$P"
+  rc=$(doc --offline)
+  ok "doctor shows enabled batch with invalid maxSize $bad_max as on with the fallback 5 and says the policy maxSize is invalid and ignored" "[ $rc = 1 ] && [ \"\$(batch_line 'Test App')\" = '      batch: on (maxSize 5, fallback; policy maxSize invalid and ignored)' ] && [ \"\$(batch_line 'Second App')\" = '      batch: on (maxSize 5, fallback; policy maxSize invalid and ignored)' ]"
+done
+cp "$SFT/bin/lib.sh" "$T/lib.sh.bak"
+printf 'false\n' > "$SFT/bin/lib.sh"
+jq '.merge.batch={enabled:true,maxSize:5} | del(.repositories["Second App"].batch)' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(doc --offline)
+ok "doctor says the batch maxSize could not be read when the bin/lib.sh helper cannot be run" "[ \"\$(batch_line 'Test App')\" = '      batch: on (maxSize could not be read)' ] && [ \"\$(batch_line 'Second App')\" = '      batch: on (maxSize could not be read)' ]"
+cp "$T/lib.sh.bak" "$SFT/bin/lib.sh"
+cp "$T/policy.before-batch" "$P"
+jq '.repositories["Test App"].batch={enabled:true,maxSize:2} | del(.merge.batch) | .repositories["Second App"].requiredCheckCount=1 | .repositories["Third App"].requiredCheckCount=1' "$P" > "$T/pol" && mv "$T/pol" "$P"
+rc=$(STUB_RULES_JSON='[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true}}]' doc)
+ok "doctor prints the strict state of the base branch online" "[ $rc = 0 ] && [ \"\$(strict_line 'Test App')\" = '      base branch main: up to date rule strict' ] && [ \"\$(batch_line 'Test App')\" = '      batch: on (maxSize 2)' ]"
+cp "$T/policy.before-batch" "$P"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

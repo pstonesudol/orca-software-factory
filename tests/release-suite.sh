@@ -208,7 +208,38 @@ echo "--- tag-creation guard"
 tag_rule_hits() { # FILE
   local f="$1" out
   out=$(
-    grep -nE '(^|[^[:alnum:]_])git([[:space:]]+[^[:space:]]+)*[[:space:]]+tag([^[:alnum:]_]|$)|git([[:space:]]+[^[:space:]]+)*[[:space:]]+push([^[:alnum:]_]|$).*(--tags|--follow-tags|refs/tags|[^[:alnum:]_]v([0-9*$]|\{)|\$\{?(TAG|RELEASE_TAG|TAG_NAME)([^[:alnum:]_]|$))|(^|[^[:alnum:]_])gh[[:space:]]+api.*git/refs' "$f"
+    grep -nE '(^|[^[:alnum:]_])git([[:space:]]+[^[:space:]]+)*[[:space:]]+tag([^[:alnum:]_]|$)|git([[:space:]]+[^[:space:]]+)*[[:space:]]+push([^[:alnum:]_]|$).*(--tags|--follow-tags|refs/tags|[^[:alnum:]_]v([0-9*$]|\{)|\$\{?(TAG|RELEASE_TAG|TAG_NAME)([^[:alnum:]_]|$))' "$f"
+    awk '
+      function is_branch_ref(line,   n, toks, i, tok, p, rest, pre, vcount, val, gstart) {
+        vcount = 0; val = ""
+        n = split(line, toks, /[ \t]+/)
+        for (i = 1; i <= n; i++) {
+          tok = toks[i]
+          gsub(/["\047]/, "", tok)
+          p = 0; rest = tok
+          while (match(rest, /ref=/)) {
+            pre = (RSTART > 1) ? substr(rest, RSTART - 1, 1) : ""
+            if (pre == "" || pre !~ /[A-Za-z0-9_]/) { p = RSTART; break }
+            rest = substr(rest, RSTART + 4)
+          }
+          if (p > 0) { vcount++; val = substr(tok, p + 4); continue }
+          if (tok ~ /git\/refs\//) {
+            gstart = index(tok, "git/")
+            val = substr(tok, gstart + 4)
+            sub(/[?#].*$/, "", val)
+            vcount++
+          }
+        }
+        return (vcount == 1 && val ~ /^refs\/heads\//)
+      }
+      /(^|[^A-Za-z0-9_])gh[ \t]+api.*git\/refs/ {
+        line = $0
+        if (line ~ /refs\/tags/) { print NR ":" line; next }
+        tmp = line
+        if (gsub(/refs\//, "", tmp) != 1) { print NR ":" line; next }
+        if (!is_branch_ref(line)) print NR ":" line
+      }
+    ' "$f"
     grep -nE '(^|[^[:alnum:]_])gh[[:space:]]+release[[:space:]]+create([^[:alnum:]_]|$)' "$f" | grep -v -- '--verify-tag'
   )
   [ -n "$out" ] || return 1
@@ -237,7 +268,25 @@ tag_rule_hits "$T/rule-ghrel-ok.txt" > "$T/rule-ghrel-ok.hit" 2>&1; rc=$?
 ok "guard allows gh release create with --verify-tag" "[ $rc -ne 0 ] && [ ! -s '$T/rule-ghrel-ok.hit' ]"
 printf '%s\n' 'gh api repos/o/r/git/refs -f ref=refs/tags/v1' > "$T/rule-ghapi.txt"
 tag_rule_hits "$T/rule-ghapi.txt" > "$T/rule-ghapi.hit" 2>&1; rc=$?
-ok "guard detects creating a ref through gh api" "[ $rc = 0 ] && [ -s '$T/rule-ghapi.hit' ]"
+ok "guard detects creating a tag ref through gh api with refs/tags" "[ $rc = 0 ] && [ -s '$T/rule-ghapi.hit' ]"
+printf '%s\n' 'gh api -X POST "repos/o/r/git/refs" -f ref="refs/heads/factory/batch/test-app-1" -f sha="abc"' > "$T/rule-ghapi-heads.txt"
+tag_rule_hits "$T/rule-ghapi-heads.txt" > "$T/rule-ghapi-heads.hit" 2>&1; rc=$?
+ok "guard allows creating a branch ref through gh api with the literal refs/heads/ form" "[ $rc -ne 0 ] && [ ! -s '$T/rule-ghapi-heads.hit' ]"
+printf '%s\n' 'gh api -X DELETE "repos/o/r/git/refs/heads/factory/batch/test-app-1"' > "$T/rule-ghapi-delheads.txt"
+tag_rule_hits "$T/rule-ghapi-delheads.txt" > "$T/rule-ghapi-delheads.hit" 2>&1; rc=$?
+ok "guard allows deleting a branch ref through gh api at the literal refs/heads/ path" "[ $rc -ne 0 ] && [ ! -s '$T/rule-ghapi-delheads.hit' ]"
+printf '%s\n' 'gh api repos/o/r/git/refs -f ref="$REF"' > "$T/rule-ghapi-refvar.txt"
+tag_rule_hits "$T/rule-ghapi-refvar.txt" > "$T/rule-ghapi-refvar.hit" 2>&1; rc=$?
+ok "guard catches a gh api ref that is only a variable" "[ $rc = 0 ] && [ -s '$T/rule-ghapi-refvar.hit' ]"
+printf '%s\n' 'gh api repos/o/r/git/refs -f ref=refs/heads/factory/x -f ref=refs/tags/v1' > "$T/rule-ghapi-both.txt"
+tag_rule_hits "$T/rule-ghapi-both.txt" > "$T/rule-ghapi-both.hit" 2>&1; rc=$?
+ok "guard catches a gh api line with both refs/heads/ and refs/tags" "[ $rc = 0 ] && [ -s '$T/rule-ghapi-both.hit' ]"
+printf '%s\n' 'gh api repos/o/r/git/refs -f ref=refs/heads/factory/x -f ref=refs/heads/factory/y' > "$T/rule-ghapi-two.txt"
+tag_rule_hits "$T/rule-ghapi-two.txt" > "$T/rule-ghapi-two.hit" 2>&1; rc=$?
+ok "guard catches a gh api line with more than one ref value" "[ $rc = 0 ] && [ -s '$T/rule-ghapi-two.hit' ]"
+printf '%s\n' 'gh api -X PATCH repos/o/r/git/refs/tags/v1 -f sha=abc123' > "$T/rule-ghapi-patch.txt"
+tag_rule_hits "$T/rule-ghapi-patch.txt" > "$T/rule-ghapi-patch.hit" 2>&1; rc=$?
+ok "guard catches the update form with a tag path" "[ $rc = 0 ] && [ -s '$T/rule-ghapi-patch.hit' ]"
 printf '%s\n' 'git push origin main' > "$T/rule-branch.txt"
 tag_rule_hits "$T/rule-branch.txt" > "$T/rule-branch.hit" 2>&1; rc=$?
 ok "guard allows pushing a branch" "[ $rc -ne 0 ] && [ ! -s '$T/rule-branch.hit' ]"
