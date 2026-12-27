@@ -992,3 +992,11 @@ forge_gitlab_squash_merge() { # REPO NUM SUBJECT BODY EXPECTED_HEAD_SHA
   printf '%s' "$out" | jq -r '"state: \(.state), merge commit: \(.merge_commit_sha // "none")"'
   return 0
 }
+
+# ---- batch merge support (GitLab is never batched) ----
+forge_gitlab_create_branch() { echo "forge-gitlab: cr_create_branch is not supported on GitLab" >&2; return "$FG_UNSUPPORTED"; }
+forge_gitlab_delete_branch() { echo "forge-gitlab: cr_delete_branch is not supported on GitLab" >&2; return "$FG_UNSUPPORTED"; }
+forge_gitlab_merge_into() { echo "forge-gitlab: cr_merge_into is not supported on GitLab" >&2; return "$FG_UNSUPPORTED"; }
+forge_gitlab_commit_checks() { echo "forge-gitlab: cr_commit_checks is not supported on GitLab" >&2; return "$FG_UNSUPPORTED"; }
+forge_gitlab_commit_tree() { echo "forge-gitlab: cr_commit_tree is not supported on GitLab" >&2; return "$FG_UNSUPPORTED"; }
+forge_gitlab_base_strict() { echo "forge-gitlab: cr_base_strict is not supported on GitLab" >&2; return "$FG_UNSUPPORTED"; }

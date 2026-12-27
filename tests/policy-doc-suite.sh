@@ -36,6 +36,14 @@ repositories.<project>.reviewWait
 repositories.<project>.reviewWait.checks
 repositories.<project>.reviewWait.bots
 repositories.<project>.reviewWait.maxMinutes
+repositories.<project>.batch
+repositories.<project>.batch.enabled
+repositories.<project>.batch.maxSize
+repositories.<project>.batch.checksRe
+repositories.<project>.batch.requiredCheckCount
+merge.batch
+merge.batch.checksRe
+merge.batch.requiredCheckCount
 repositories.<project>.overlap.enabled
 repositories.<project>.approval.command
 merge.reviewWait

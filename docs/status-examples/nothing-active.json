@@ -6,8 +6,10 @@
     "merge-line",
     "ticket-detail-remote",
     "owner-approve",
+    "actions",
     "questions"
   ],
+  "actions": {"approve": false},
   "factory": {
     "enabled": true,
     "intakePause": {

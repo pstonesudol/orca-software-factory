@@ -7,6 +7,7 @@ This is the single glossary for the Software Factory. It defines every project t
 | Term | Meaning | More |
 | --- | --- | --- |
 | architect | The stage where the Architect writes the plan and acceptance criteria to FACTORY_PLAN.md for the Developer to follow. | [Pipeline per issue](PLAYBOOK.md#pipeline-per-issue-one-worker-per-stage-same-worktree) |
+| batch merge | An opt-in GitHub-only path that tests two or more approved pull requests of one repository once on a temporary batch branch and then squash merges each separately, keeping one commit per ticket and falling back to single merges on any failure or change. | [Batch merges](guide/merge.md#batch-merges-mergebatch) |
 | bot | A standing role in Orca, with its own chat and its own model setting. | [Meet the bots](../README.md#meet-the-bots) |
 | checkout | The local clone of the repository at the path in the repository's path setting. | [Run the installer](../setup/INSTALL.md#2-run-the-installer) |
 | claim | The factory's record that it has taken a ticket and which stage that ticket is in. | [Claim](PLAYBOOK.md#claim-atomic-dedup) |
@@ -110,6 +111,11 @@ A setting is anything a user is expected to change without changing how the fact
 | `merge.approval.ticketLabels.forceApproval` | The ticket label that forces onApproval mode and wins when both ticket labels are present. | `merge-approval-required` | `~/.orca/software-factory/intake-policy.json` |
 | `merge.approval.ticketLabels.forceAuto` | The ticket label that forces auto mode when forceApproval is absent. | `auto-merge-ok` | `~/.orca/software-factory/intake-policy.json` |
 | `merge.approvedByUser` | The date the owner approved bot merging; setup/validate-policy.sh warns while it is a placeholder when bots may merge. Validated by setup/validate-policy.sh only and not enforced by any factory script. | `<yyyy-mm-dd, only when allowBotMerge is true>` | `~/.orca/software-factory/intake-policy.json` |
+| `merge.batch` | Optional object that turns on batch merging of approved pull requests for repositories without their own batch object; off when absent. | unset (off) | `~/.orca/software-factory/intake-policy.json` |
+| `merge.batch.enabled` | Turns batch merging on for the effective global batch object; ineffective while the base branch requires up to date branches. | `false` | `~/.orca/software-factory/intake-policy.json` |
+| `merge.batch.maxSize` | Most approved pull requests one batch takes, at least 2; missing or invalid values fall back to 5. | `5` | `~/.orca/software-factory/intake-policy.json` |
+| `merge.batch.checksRe` | Optional required check regex used only for the batch branch check wait. | repository checksRe | `~/.orca/software-factory/intake-policy.json` |
+| `merge.batch.requiredCheckCount` | Optional required check count used only for the batch branch check wait. | repository requiredCheckCount | `~/.orca/software-factory/intake-policy.json` |
 | `merge.ciTotalWaitMaxMinutes` | Optional total minute limit on the merge queue's wait for required CI checks, including time jobs spend queued; missing or invalid values fall back to 60 and setup/validate-policy.sh warns when it exceeds limits.ciWaitMaxMinutes. | `60` | `~/.orca/software-factory/intake-policy.json` |
 | `merge.humanApprovalRequired` | A leftover flag from an earlier approval design; merge.mode and merge.allowBotMerge control approval now. No script reads this. | `true` | `~/.orca/software-factory/intake-policy.json` |
 | `merge.method` | The merge method; setup/validate-policy.sh requires squash and the forge layer always squash merges. Validated by setup/validate-policy.sh only and not enforced by any factory script. | `squash` | `~/.orca/software-factory/intake-policy.json` |
@@ -138,6 +144,11 @@ A setting is anything a user is expected to change without changing how the fact
 | `reconciliation.intakeEveryMinutes` | A minute interval between intake sweeps in the original design; changing it does not change the sweep schedule, because the Orca automation sets it. No script reads this. | `15` | `~/.orca/software-factory/intake-policy.json` |
 | `repositories.<project>.allowBotMerge` | Per-repository bot merge switch; a missing value follows merge.allowBotMerge and both must allow a merge. | `false` | `~/.orca/software-factory/intake-policy.json` |
 | `repositories.<project>.allowBotMergeLocked` | Stops bin/settings.sh from changing this repository's allowBotMerge while true; requires an explicit allowBotMerge false on the same repository. | `false` | `~/.orca/software-factory/intake-policy.json` |
+| `repositories.<project>.batch` | Per-repository batch merge settings; replaces the whole global merge.batch object when present. | follows `merge.batch` | `~/.orca/software-factory/intake-policy.json` |
+| `repositories.<project>.batch.enabled` | Turns batch merging on or off for this repository when its batch object is present. | follows the batch object | `~/.orca/software-factory/intake-policy.json` |
+| `repositories.<project>.batch.maxSize` | Most approved pull requests one batch takes for this repository, at least 2; missing or invalid values fall back to 5. | follows the batch object | `~/.orca/software-factory/intake-policy.json` |
+| `repositories.<project>.batch.checksRe` | Optional required check regex used only for this repository's batch branch check wait. | repository checksRe | `~/.orca/software-factory/intake-policy.json` |
+| `repositories.<project>.batch.requiredCheckCount` | Optional required check count used only for this repository's batch branch check wait. | repository requiredCheckCount | `~/.orca/software-factory/intake-policy.json` |
 | `repositories.<project>.approval.command` | Optional per-repository approval comment command, checked before the per-forge and global commands. | follows `merge.approval.commandByForge` then `merge.approval.command` | `~/.orca/software-factory/intake-policy.json` |
 | `repositories.<project>.baseBranch` | The base branch the factory branches from, diffs against and merges into. | `main` | `~/.orca/software-factory/intake-policy.json` |
 | `repositories.<project>.checksRe` | The regex of CI check names the merge queue waits for; every matching check must pass. | `<CHECKS_RE>` | `~/.orca/software-factory/intake-policy.json` |

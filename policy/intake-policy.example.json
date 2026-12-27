@@ -178,6 +178,10 @@
         "forceApproval": "merge-approval-required",
         "forceAuto": "auto-merge-ok"
       }
+    },
+    "batch": {
+      "enabled": false,
+      "maxSize": 5
     }
   },
   "watch": {

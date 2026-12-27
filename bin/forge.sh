@@ -92,6 +92,16 @@
 #     change request. Used by bin/merge.sh to fingerprint a change request's own diff against the base branch directly.
 #   cr_merge_base REPO BASE HEAD -> the merge-base commit sha of BASE and HEAD on stdout
 #   cr_branch_tip REPO BRANCH -> the current head commit sha of BRANCH on stdout
+#   cr_commit_checks REPO SHA -> array of {name,state,queued,at}, normalised like cr_checks, for all check runs and commit
+#     statuses on SHA (all pages, newest status per status context); a failed read of either is a failed read
+#   cr_commit_tree REPO SHA -> the git tree sha of the commit SHA
+#   cr_base_strict REPO BRANCH -> strict, loose or unknown: whether the base branch still requires branches to be up
+#     to date, read from both the rulesets endpoint and classic branch protection; strict on either wins, rules are loose
+#     only for a readable array without strict, protection is loose only for a readable non-strict object or a 404 whose
+#     message is "Branch not protected", and every other error including a plain 404 is unknown
+#   cr_create_branch REPO BRANCH SHA -> creates refs/heads/BRANCH at SHA
+#   cr_delete_branch REPO BRANCH -> deletes refs/heads/BRANCH
+#   cr_merge_into REPO BRANCH HEAD_SHA MESSAGE -> prints merged, uptodate or conflict: merges HEAD_SHA into BRANCH
 #   cr_compare_files REPO FROM TO -> newline-separated changed file paths between FROM and TO (merge-base relative)
 #   cr_create REPO BASE HEAD TITLE BODYFILE -> the change request URL on stdout
 #   cr_set_title_body REPO NUMBER TITLE BODYFILE -> replaces an existing change request's title and body
@@ -118,7 +128,8 @@
 #   cr_compare_files, cr_list_comments, cr_list_reviews, cr_head_pushed, cr_unresolved_threads, cr_list_review_threads,
 #   cr_latest_reviews, cr_label_list, cr_repo_info, cr_auth_check, cr_whoami, cr_pr_commits, cr_ci_runs, cr_label_events.
 # Write: cr_create, cr_set_title_body, cr_comment, cr_label_create, cr_label_add, cr_label_remove, cr_label_swap,
-#   cr_update_from_base, cr_squash_merge, cr_resolve_thread. FORGE_READONLY=1 makes every write function print a message and return 99
+#   cr_update_from_base, cr_squash_merge, cr_resolve_thread, cr_create_branch, cr_delete_branch, cr_merge_into.
+#   FORGE_READONLY=1 makes every write function print a message and return 99
 #   instead of acting (bin/score-pr.sh, setup/doctor.sh and prechecks/precheck-health.sh set this).
 FORGE="${FORGE:-github}"
 # shellcheck disable=SC2034 # read by bin/forge-gitlab.sh and bin/resolve-threads.sh, sourced/run after this file
@@ -186,6 +197,9 @@ cr_whoami()               { _fg_dispatch whoami "$@"; }
 cr_pr_commits()           { _fg_dispatch pr_commits "$@"; }
 cr_ci_runs()              { _fg_dispatch ci_runs "$@"; }
 cr_label_events()         { _fg_dispatch label_events "$@"; }
+cr_commit_checks()        { _fg_dispatch commit_checks "$@"; }
+cr_commit_tree()          { _fg_dispatch commit_tree "$@"; }
+cr_base_strict()          { _fg_dispatch base_strict "$@"; }
 cr_create()               { _fg_dispatch_w create "$@"; }
 cr_set_title_body()       { _fg_dispatch_w set_title_body "$@"; }
 cr_comment()              { _fg_dispatch_w comment "$@"; }
@@ -196,3 +210,6 @@ cr_label_swap()           { _fg_dispatch_w label_swap "$@"; }
 cr_update_from_base()    { _fg_dispatch_w update_from_base "$@"; }
 cr_squash_merge()        { _fg_dispatch_w squash_merge "$@"; }
 cr_resolve_thread()      { _fg_dispatch_w resolve_thread "$@"; }
+cr_create_branch()       { _fg_dispatch_w create_branch "$@"; }
+cr_delete_branch()       { _fg_dispatch_w delete_branch "$@"; }
+cr_merge_into()          { _fg_dispatch_w merge_into "$@"; }

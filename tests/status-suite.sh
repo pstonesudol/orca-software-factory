@@ -137,9 +137,11 @@ run_sf() { # DIR [EXTRA_ARGS...]
 
 check_shape() { # LABEL FILE
   local L=$1 F=$2
-  okj "$L: valid JSON object with the exact thirteen top-level keys" 'type == "object" and keys == ["claims","factory","features","generatedAt","limits","mergeLine","ownerQueue","questions","recent","repositories","schemaVersion","sources","sweeps"]' "$F"
+  okj "$L: valid JSON object with the exact fourteen top-level keys" 'type == "object" and keys == ["actions","claims","factory","features","generatedAt","limits","mergeLine","ownerQueue","questions","recent","repositories","schemaVersion","sources","sweeps"]' "$F"
   okj "$L: schemaVersion is 1" '.schemaVersion == 1' "$F"
+  okj "$L: features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve, questions and actions" '.features | type == "array" and all(.[]; type == "string") and (index("ticket-detail") != null) and (index("merge-line") != null) and (index("ticket-detail-remote") != null) and (index("owner-approve") != null) and (index("questions") != null) and (index("actions") != null)' "$F"
   okj "$L: features contains ticket-detail, merge-line, ticket-detail-remote, owner-approve and questions" '.features | type == "array" and all(.[]; type == "string") and (index("ticket-detail") != null) and (index("merge-line") != null) and (index("ticket-detail-remote") != null) and (index("owner-approve") != null) and (index("questions") != null)' "$F"
+  okj "$L: actions keys match documented set and approve is boolean" '(.actions | type == "object" and keys == ["approve"]) and (.actions.approve | type == "boolean")' "$F"
   okj "$L: mergeLine is null or rows match documented keys" '(.mergeLine == null) or (.mergeLine | type == "array" and all(.[]; type == "object" and keys == ["issue","place","pr","repository","status","waitingSince"]))' "$F"
   okj "$L: factory keys match documented set" '(.factory | type == "object" and keys == ["enabled","intakePause","templateCommit","version"])' "$F"
   okj "$L: limits keys match documented set" '(.limits | type == "object" and keys == ["ciWaitMaxMinutes","held","maxAttempts","maxHeld","slots","slotsUsed","stageTimeoutMinutes"])' "$F"
@@ -212,6 +214,54 @@ ok "minimal install snapshot is byte-identical before and after status" "[ '$min
 ok "minimal install: no file or directory was created" "[ \"\$(find '$MINFX' -mindepth 1 | wc -l | tr -d ' ')\" = 1 ] && [ -f '$MINFX/intake-policy.json' ]"
 ok "minimal install: no gh or glab call, only read-only orca reads" "! grep -Eq '^(gh|glab) ' '$STUB_LOG' && ! grep '^orca ' '$STUB_LOG' | grep -Ev '^orca (automations list --json|automations runs --id [A-Za-z0-9_.:-]+ --limit 1 --json|orchestration worker-show --dispatch [A-Za-z0-9_.:-]+ --json --full|bot item list --bot Factory Lead --status needs-you --limit 50 --json( --cursor [A-Za-z0-9:_.-]+)?|bot item show [A-Za-z0-9_.:-]+ --json)$' | grep -q . && grep -q '^orca automations list --json$' '$STUB_LOG'"
 okj "minimal install: empty claims, ownerQueue and recent with factory-files ok" '.claims == [] and .ownerQueue == [] and .recent == [] and .sources[0].state == "ok"' "$T/log/out"
+
+echo "--- 2b. dashboard actions.approve switch"
+new_fx '.dashboard.actions.approve=true'
+before_actions=$(snapshot "$FX")
+run_sf "$FX"
+after_actions=$(snapshot "$FX")
+okj "actions.approve is true when the policy switch is JSON true and owner-approve.sh exists" '.actions.approve == true' "$T/log/out"
+ok "status run with actions.approve true changes no fixture file" "[ '$before_actions' = '$after_actions' ]"
+
+for pair in \
+  'a JSON false|.dashboard.actions.approve=false' \
+  'a missing dashboard key|del(.dashboard)' \
+  'a non-object dashboard|.dashboard="off"' \
+  'a dashboard object with no actions object|.dashboard={}' \
+  'a non-object actions|.dashboard.actions="on"' \
+  'a missing approve key|.dashboard.actions={}' \
+  'a string approve value|.dashboard.actions.approve="true"' \
+  'a numeric approve value|.dashboard.actions.approve=1' \
+  'a null approve value|.dashboard.actions.approve=null'; do
+  IFS='|' read -r label filter <<< "$pair"
+  new_fx "$filter"
+  run_sf "$FX"
+  okj "actions.approve is false for $label" '.actions.approve == false' "$T/log/out"
+  ok "actions.approve false for $label still exits 0" "[ $RC = 0 ]"
+done
+
+new_fx '.dashboard.actions.approve=true'
+printf '{ not json\n' > "$FX/intake-policy.json"
+run_sf "$FX"
+okj "unreadable policy keeps actions.approve false" '.actions.approve == false and .repositories == null and .claims == null and .ownerQueue == null' "$T/log/out"
+okj "unreadable policy keeps factory-files failed with the fixed message" '.sources | map(select(.name == "factory-files")) | .[0].state == "failed" and .[0].message == "factory files read failed"' "$T/log/out"
+ok "unreadable policy still exits 0" "[ $RC = 0 ]"
+
+MISSINGACT="$T/missing-install-actions"
+mkdir -p "$MISSINGACT"
+run_sf "$MISSINGACT"
+okj "missing policy gives actions.approve false with factories unchanged" '.actions.approve == false and .repositories == null and .claims == null and (.sources | map(select(.name == "factory-files")) | .[0].state == "failed")' "$T/log/out"
+
+new_fx '.dashboard.actions.approve=true'
+BINCOPY="$T/bin-with-approve"
+rm -rf "$BINCOPY"; cp -R "$D/bin" "$BINCOPY"
+"$BINCOPY/status.sh" --json --sf "$FX" > "$T/log/out" 2> "$T/log/err"; RC=$?
+okj "copied bin directory with owner-approve.sh present reports actions.approve true" '.actions.approve == true' "$T/log/out"
+BINCOPY_NO="$T/bin-without-approve"
+rm -rf "$BINCOPY_NO"; cp -R "$D/bin" "$BINCOPY_NO"; rm -f "$BINCOPY_NO/owner-approve.sh"
+"$BINCOPY_NO/status.sh" --json --sf "$FX" > "$T/log/out" 2> "$T/log/err"; RC=$?
+ok "status with owner-approve.sh missing exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
+okj "missing owner-approve.sh sibling reports actions.approve false even when the switch is true" '.actions.approve == false' "$T/log/out"
 
 echo "--- 3 and 4. documented key sets and source rows"
 okj "sources has one row each for factory-files, orca, orca-questions, linear and forge in order" '.sources | map(.name) == ["factory-files","orca","orca-questions","linear","forge"]' "$T/log/out"
@@ -1342,6 +1392,26 @@ ml_ps "$ml_p1" "bash /factory/bin/merge.sh ENG-740 240 Title"
 ml_lock_repo "$FX" test-app "merge-ENG-740-pr240-$ml_p1"
 run_ml "$FX"
 okj "per-repository holder without an entry takes its repository from the lock and merges at place 1" '.mergeLine == [{"place":1,"status":"merging","issue":"ENG-740","repository":"test-app","pr":240,"waitingSince":null}]' "$T/log/out"
+
+new_fx
+jq '.repositories["Billing App"] = {github:"acme/billing",slug:"billing",mergeMode:"onApproval",allowBotMerge:true}' "$FX/intake-policy.json" > "$T/pol" && mv "$T/pol" "$FX/intake-policy.json"
+ml_entry "$FX" test-app-141 ENG-701 141 "$ml_p1" merging "2026-12-21T13:10:00Z"
+ml_entry "$FX" test-app-142 ENG-702 142 "$ml_p1" waiting "2026-12-21T13:09:00Z"
+ml_entry "$FX" test-app-143 ENG-703 143 "$ml_p1" waiting "2026-12-21T13:08:00Z"
+ml_lock_repo "$FX" test-app "merge-ENG-701-pr141-$ml_p1"
+ml_entry "$FX" billing-182 ENG-782 182 "$ml_p2" waiting "2026-12-21T13:02:00Z"
+ml_lock_repo "$FX" billing "merge-ENG-782-pr182-$ml_p2"
+ml_ps "$ml_p1" "bash /factory/bin/merge-batch.sh" "$ml_p2" "bash /factory/bin/merge.sh ENG-782 182 Title"
+run_ml "$FX"
+okj "running batch keeps mergeLine non-null with the lead merging, its other members in the line and the second repository line kept" '.mergeLine == [{"place":1,"status":"merging","issue":"ENG-782","repository":"billing","pr":182,"waitingSince":"2026-12-21T13:02:00Z"},{"place":1,"status":"merging","issue":"ENG-701","repository":"test-app","pr":141,"waitingSince":"2026-12-21T13:10:00Z"},{"place":2,"status":"waiting","issue":"ENG-703","repository":"test-app","pr":143,"waitingSince":"2026-12-21T13:08:00Z"},{"place":3,"status":"waiting","issue":"ENG-702","repository":"test-app","pr":142,"waitingSince":"2026-12-21T13:09:00Z"}]' "$T/log/out"
+
+new_fx
+ml_entry "$FX" test-app-144 ENG-704 144 "$ml_p1" merging "2026-12-21T13:10:00Z"
+ml_entry "$FX" test-app-145 ENG-705 145 "$ml_p2" waiting "2026-12-21T13:09:00Z"
+ml_lock_repo "$FX" test-app "merge-ENG-704-pr144-$ml_p1"
+ml_ps "$ml_p1" "/bin/sleep 30" "$ml_p2" "/bin/sleep 30"
+run_ml "$FX"
+okj "reused process number running another command leaves a batch holder and its members out" '.mergeLine == []' "$T/log/out"
 
 new_fx
 mkdir -p "$FX/state/locks/merge-queue-test-app"

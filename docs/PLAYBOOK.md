@@ -50,6 +50,10 @@ See [playbook/merge.md](playbook/merge.md#merge-mode-and-owner-approval).
 
 See [playbook/merge.md](playbook/merge.md#merge-queue-and-rule).
 
+## Batch merges
+
+See [playbook/merge.md](playbook/merge.md#batch-merges).
+
 ## Locks (state/locks)
 
 See [playbook/locks-and-ports.md](playbook/locks-and-ports.md#locks-statelocks).
