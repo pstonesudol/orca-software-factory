@@ -169,6 +169,7 @@ Review recorded for $head. Authored by AI"
     exit 0;;
   "pr view "*)
     num=$3
+    if [ -f "$(cpath "fail-view-$num")" ]; then echo "gh: server error" >&2; exit 1; fi
     head=$(cat "$(cpath "pr-$num.head")" 2>/dev/null || echo "$STUB_BASE_TIP")
     st=$(cat "$(cpath "pr-$num.state")" 2>/dev/null || echo open)
     st=$(printf '%s' "$st" | tr 'a-z' 'A-Z')
@@ -198,6 +199,16 @@ Review recorded for $head. Authored by AI"
   "pr merge "*)
     echo "$*" >> "$STUB_LOG.merges"
     num=$3
+    if [ -f "$(cpath "merge-signal-$num")" ]; then
+      rm -f "$(cpath "merge-signal-$num")"
+      if [ -f "$(cpath "merge-signal-$num.unknown")" ]; then
+        rm -f "$(cpath "merge-signal-$num.unknown")"
+        : > "$(cpath "fail-view-$num")"
+      fi
+      kill -TERM "$STUB_BATCH_PID" 2>/dev/null || true
+      echo "signalled TERM before merging PR $num" >&2
+      exit 1
+    fi
     if [ -f "$(cpath "refuse-merge-$num")" ]; then
       if [ -f "$(cpath "merged-despite-refuse-$num")" ]; then
         printf 'merged' > "$(cpath "pr-$num.state")"
@@ -310,6 +321,11 @@ run_mb() { # [env assignments...]
   env GH_TRY_FAST=1 "$@" "$SF/bin/merge-batch.sh" < "$T/candidates" > "$T/out" 2>&1 || rc=$?
   echo "$rc"
 }
+run_mb_signal() {
+  local rc=0
+  env GH_TRY_FAST=1 FACTORY_BATCH_NO_FALLBACK=1 bash -c 'STUB_BATCH_PID=$$; export STUB_BATCH_PID; exec "$1/bin/merge-batch.sh"' _ "$SF" < "$T/candidates" > "$T/out" 2>&1 || rc=$?
+  echo "$rc"
+}
 # wait_for_lines FILE N: wait up to 5s for N lines
 wait_for_lines() {
   local f=$1 n=$2 i=0 c=0
@@ -345,6 +361,7 @@ ok "all three tickets are finished" "[ \$(wc -l < '$STUB_LOG.finish' | tr -d ' '
 ok "both temporary branches are deleted" "refs_cleaned"
 ok "no claim, pr or merge-queue lock or queue entry remains" "locks_free"
 ok "no single-path fallback ran on success" "[ ! -e '$STUB_LOG.single' ]"
+ok "one merge queue turn is recorded for the batch lead" "[ \$(wc -l < '$SF/state/merge-queue/turns' | tr -d ' ') = 1 ] && jq -e '.seq==1 and .id==\"test-app-5\" and .pr==5 and .readySince==\"2026-01-01T00:00:00Z\" and .repo==\"acme/test-app\"' '$SF/state/merge-queue/turns' >/dev/null"
 
 echo "--- a failing batch merges nothing, deletes both refs and relaunches the single path for all three"
 reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
@@ -500,10 +517,17 @@ env GH_TRY_FAST=1 "$SF/bin/merge-batch.sh" < "$T/candidates" > "$T/out" 2>&1 &
 mbpid=$!
 i=0; while [ $i -lt 600 ] && [ ! -f "$STUB_CTRL/mid-batch" ]; do /bin/sleep 0.05; i=$((i+1)); done
 mid_created=$(grep -c '^create ' "$STUB_LOG.refs" 2>/dev/null || echo 0)
+mid_owner=$(jq -r '.owner // empty' "$SF/state/locks/merge-queue-test-app/owner.json" 2>/dev/null)
+mid_pid=${mid_owner##*-}
+mid_pids=$(jq -r '.pid' "$SF"/state/merge-queue/test-app-*.json 2>/dev/null | sort -u | tr '\n' ' ')
+env PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin" "$SF/bin/status.sh" --json --sf "$SF" > "$T/status-mid.json" 2>/dev/null || true
 kill -TERM "$mbpid" 2>/dev/null || true
 : > "$STUB_CTRL/release"
 wait "$mbpid"; irc=$?
 ok "the batch had created both branches and held locks before interruption" "[ $mid_created = 2 ] && grep -q '^create factory/batch/' '$STUB_LOG.refs'"
+ok "the running batch holds the merge queue lock with the normal owner form naming the lead and its PID" "printf '%s\n' '$mid_owner' | grep -Eq '^merge-ENG-1-pr5-[0-9]+\$'"
+ok "the running batch's queue entries all carry the batch PID" "[ -n '$mid_pid' ] && [ '$mid_pids' = '$mid_pid ' ]"
+ok "status --json during the running batch reports a non-null mergeLine with the lead merging and the other members in the line" "jq -e '.mergeLine != null and (.mergeLine | map(select(.status==\"merging\" and .pr==5)) | length)==1 and (.mergeLine | map(select(.pr==6)) | length)==1 and (.mergeLine | map(select(.pr==7)) | length)==1' '$T/status-mid.json' >/dev/null"
 ok "the interrupted run exits nonzero and leaves both branches deleted" "[ $irc -ne 0 ] && refs_cleaned"
 ok "the interrupted run leaves no lock or queue entry" "locks_free"
 ok "the interrupted run merged nothing" "[ ! -s '$STUB_LOG.merges' ]"
@@ -751,5 +775,40 @@ cat > "$STUB_CTRL/hook-after-checks" <<'EOF'
 EOF
 rc=$(run_mb)
 ok "F11 a failed label read during re-verification exits 6 and merges nothing" "[ $rc = 6 ] && [ ! -s '$STUB_LOG.merges' ] && grep -q 'could not read the labels of ENG-2 from Linear' '$T/out' && refs_cleaned && locks_free && [ ! -e '$STUB_LOG.single' ]"
+
+echo "--- the merge queue order is respected: an older waiter with used-up pass-overs goes first"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+mkdir -p "$SF/state/merge-queue"
+jq -nc --arg now "$(date -u +%FT%TZ)" '{id:"test-app-4",status:"waiting",repo:"acme/test-app",project:"Test App",key:"ENG-4",pr:4,pid:999999,readySince:"2025-12-31T00:00:00Z",testState:"pass",mergeState:"clean",seqAtWait:0,updatedAt:$now}' > "$SF/state/merge-queue/test-app-4.json"
+for i in 1 2 3; do
+  jq -nc --argjson seq "$i" --arg id "test-app-$((10 + i))" --argjson pr "$((10 + i))" --arg ready "2026-01-01T00:00:0${i}Z" '{seq:$seq,id:$id,pr:$pr,readySince:$ready,repo:"acme/test-app"}' >> "$SF/state/merge-queue/turns"
+done
+rc=$(run_mb FACTORY_MERGE_QUEUE_WAIT_MINUTES=0)
+ok "an older waiter with used-up pass-overs goes first: the batch leaves the free lock alone and times out" "[ $rc = 3 ] && grep -q 'merge queue busy' '$T/out' && [ ! -d '$SF/state/locks/merge-queue-test-app' ] && [ ! -s '$STUB_LOG.merges' ] && [ -e '$SF/state/merge-queue/test-app-4.json' ]"
+ok "no turn is recorded by a batch that never took the lock" "[ \$(wc -l < '$SF/state/merge-queue/turns' | tr -d ' ') = 3 ]"
+
+echo "--- a signal during the merges reports a partial batch once and keeps the exit code"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+: > "$STUB_CTRL/merge-signal-6"
+rc=$(run_mb_signal)
+ok "TERM after the first of two merges exits 143" "[ $rc = 143 ]"
+ok "TERM after the first of two merges reports NEEDS HUMAN once for the merged pull request" "[ \$(grep -c 'NEEDS HUMAN: ENG-1 PR 5 merged in a partial batch' '$T/out') = 1 ] && ! grep -q 'NEEDS HUMAN: ENG-2' '$T/out'"
+ok "the signal partial report posts one Linear comment for the merged ticket" "[ \$(grep -c 'orca linear comment add' '$STUB_LOG') = 1 ] && grep -q 'orca linear comment add ENG-1 ' '$STUB_LOG' && ! grep -q 'orca linear comment add ENG-2 ' '$STUB_LOG'"
+ok "the signal partial report finishes the merged ticket and not the open one" "[ \$(wc -l < '$STUB_LOG.finish' | tr -d ' ') = 1 ] && grep -q '^finish ENG-1 5$' '$STUB_LOG.finish'"
+ok "the interrupted partial batch deletes both branches and releases every lock" "refs_cleaned && locks_free"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+: > "$STUB_CTRL/merge-signal-5"
+rc=$(run_mb_signal)
+ok "TERM before any merge exits 143 and reports nothing" "[ $rc = 143 ] && ! grep -q 'NEEDS HUMAN' '$T/out' && ! grep -q 'orca linear comment add' '$STUB_LOG' && [ ! -e '$STUB_LOG.finish' ] && refs_cleaned && locks_free"
+
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+: > "$STUB_CTRL/merge-signal-6"; : > "$STUB_CTRL/merge-signal-6.unknown"
+rc=$(run_mb_signal)
+ok "an unreadable member state after a partial signal is named unknown, never merged or open" "[ $rc = 143 ] && grep -q 'batch: ENG-2 PR 6 state unknown' '$T/out' && ! grep -Eq 'ENG-2 PR 6 (merged|open)' '$T/out' && [ \$(grep -c 'orca linear comment add' '$STUB_LOG') = 1 ] && grep -q 'orca linear comment add ENG-1 ' '$STUB_LOG'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

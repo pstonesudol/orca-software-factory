@@ -60,9 +60,11 @@ mq_lock_holder() {
 }
 
 # _mq_process_alive PID KEY PR: 0 when PID is alive and its command line contains merge.sh KEY PR
-# followed by a space or the end of the line, 1 when the process is gone or another process owns the PID,
-# and 2 when the process exists but its command line could not be read after one retry. Never prints
-# the command line, because it carries the pull request title.
+# followed by a space or the end of the line, or when its command line is a running merge-batch.sh
+# (the batch holds the merge queue lock and publishes entries for all its members under its own PID),
+# 1 when the process is gone or another process owns the PID, and 2 when the process exists but its
+# command line could not be read after one retry. Never prints the command line, because it carries
+# the pull request title.
 _mq_process_alive() {
   local pid=$1 key=$2 pr=$3 cmd
   [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 2
@@ -76,13 +78,14 @@ _mq_process_alive() {
   fi
   case "$cmd" in
     *"merge.sh $key $pr "*|*"merge.sh $key $pr") return 0;;
+    merge-batch.sh|merge-batch.sh" "*|*" merge-batch.sh"|*" merge-batch.sh "*|*"/merge-batch.sh"|*"/merge-batch.sh "*) return 0;;
     *) return 1;;
   esac
 }
 
-# mq_entry_alive ID: 0 when the entry's process is alive and its command line is merge.sh KEY PR,
-# 1 when the process is dead or the PID was reused by another command, 2 when liveness cannot be
-# determined. updatedAt is deliberately not used.
+# mq_entry_alive ID: 0 when the entry's process is alive and its command line is merge.sh KEY PR
+# or a running merge-batch.sh under the entry's own PID, 1 when the process is dead or the PID was
+# reused by another command, 2 when liveness cannot be determined. updatedAt is deliberately not used.
 mq_entry_alive() {
   local id=$1 f fields pid key pr
   f=$(_mq_entry_file "$id")

@@ -787,6 +787,15 @@ printf '%s\n' "$(jq -nc --arg p "$live_pid" '{($p): "/bin/sleep 30"}')" > "$STUB
 alive_call test-app-44
 rc=$?
 ok "unit: mq_entry_alive is false for a reused process number with another command line" "[ $rc = 1 ]"
+alive_entry test-app-46 ENG-46 46 "$live_pid"
+printf '%s\n' "$(jq -nc --arg p "$live_pid" '{($p): "/bin/bash /factory/bin/merge-batch.sh"}')" > "$STUB_PS_FILE"
+alive_call test-app-46
+rc=$?
+ok "unit: mq_entry_alive is true for a live pid running merge-batch.sh under the entry's pid" "[ $rc = 0 ]"
+printf '%s\n' "$(jq -nc --arg p "$live_pid" '{($p): "/bin/bash /factory/bin/merge-batch.sh.old"}')" > "$STUB_PS_FILE"
+alive_call test-app-46
+rc=$?
+ok "unit: mq_entry_alive is false for a reused pid whose command line only contains a similar name" "[ $rc = 1 ]"
 alive_entry test-app-45 ENG-45 45 "$live_pid"
 : > "$STUB_PS_FILE"
 : > "$T/pscount"

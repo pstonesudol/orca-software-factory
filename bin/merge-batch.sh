@@ -16,10 +16,11 @@
 B="$SF/bin"; R="$REPO_GH"
 HAVE_Q=0; CREATED_BUILD=0; CREATED_TEST=0
 BUILD_BRANCH=""; TEST_BRANCH=""; BATCH_SHA=""; BASE_TIP=""; CI_ERR_FILE=""
-QUEUE_LOCK_OWNER="batch-queue-$$"
+MERGING_STARTED=0; BATCH_REPORTED=0; SIGNAL_RC=""
+QUEUE_LOCK_OWNER=""
 N=0
-C_KEYS=(); C_PRS=(); C_SUBJS=(); C_HEADS=()
-C_KEPT=(); C_LOCK=(); C_PRLOCK=(); C_MQ=(); C_MERGED=(); C_DROPPED=()
+C_KEYS=(); C_PRS=(); C_SUBJS=(); C_HEADS=(); C_READY=()
+C_KEPT=(); C_LOCK=(); C_PRLOCK=(); C_MQ=(); C_MERGED=(); C_DROPPED=(); C_SIGNAL_STATE=()
 C_CLAIM_OWNER=(); C_PR_OWNER=()
 ACTIVE=()
 BATCH_JSON=""
@@ -69,12 +70,15 @@ cleanup() {
   trap - EXIT INT TERM HUP
   teardown_all
   rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$CI_ERR_FILE" 2>/dev/null || true
+  if [ -n "$SIGNAL_RC" ] && [ "$MERGING_STARTED" = 1 ] && [ "$BATCH_REPORTED" != 1 ]; then
+    signal_partial_report || true
+  fi
   exit "$rc"
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
+trap 'SIGNAL_RC=130; exit 130' INT
+trap 'SIGNAL_RC=143; exit 143' TERM
+trap 'SIGNAL_RC=129; exit 129' HUP
 
 fail8() { echo "$1"; log "" merge-batch "$1"; exit 8; }
 api_error() { echo "api error, will retry on next sweep: $1"; log "" merge-batch "api error, will retry on next sweep: $1"; exit 6; }
@@ -147,6 +151,90 @@ launch_dropped() {
     fi
     i=$((i+1))
   done
+  return 0
+}
+
+# report_partial_merged: give the partial-batch NEEDS HUMAN output, log line and single Linear comment for every
+# member already recorded as merged, then finish those tickets. Sets BATCH_REPORTED so a signal never reports twice.
+report_partial_merged() {
+  local i k pr
+  BATCH_REPORTED=1
+  i=0
+  while [ "$i" -lt "$N" ]; do
+    if [ "${C_MERGED[$i]:-0}" = 1 ]; then
+      k=${C_KEYS[$i]}; pr=${C_PRS[$i]}
+      echo "NEEDS HUMAN: $k PR $pr merged in a partial batch: only part of the tested group was merged, so this combination on $BASE_BRANCH was not tested"
+      log "$k" merge "NEEDS HUMAN: batch merged PR $pr but only part of the tested group was merged, so this combination on $BASE_BRANCH was not tested"
+      retry orca linear comment add "$k" --body "Factory: PR $pr was merged in a batch, but only part of the tested group was merged, so this combination on $BASE_BRANCH was not tested. The ticket is finished; the remaining pull requests are tested again by the single merge path, and a human should check $BASE_BRANCH. Authored by AI" >/dev/null 2>&1 || true
+    fi
+    i=$((i+1))
+  done
+  i=0
+  while [ "$i" -lt "$N" ]; do
+    if [ "${C_MERGED[$i]:-0}" = 1 ]; then
+      "$B/finish.sh" "${C_KEYS[$i]}" "${C_PRS[$i]}" || true
+    fi
+    i=$((i+1))
+  done
+  return 0
+}
+
+# signal_partial_report: called from cleanup on INT, TERM or HUP once the merge loop has started. Reads the real
+# state of every kept member; a member whose state cannot be read is named as unknown, never merged or open. When
+# only part of the tested group merged it gives the same partial-batch NEEDS HUMAN report and single Linear comment
+# as the STOPPED path, finishes the merged tickets and starts the confirmed open ones on the single path. It reports
+# nothing when none or all merged. The caller keeps the signal's exit code.
+signal_partial_report() {
+  local i k pr out st kept=0 merged_n=0
+  i=0
+  while [ "$i" -lt "$N" ]; do
+    if [ "${C_KEPT[$i]:-0}" = 1 ]; then
+      kept=$((kept+1))
+      k=${C_KEYS[$i]}; pr=${C_PRS[$i]}
+      out=$(retry cr_view "$R" "$pr" state,mergeCommitSha 2>/dev/null) || out=""
+      st=$(printf '%s' "$out" | jq -r '.state // empty' 2>/dev/null) || st=""
+      case "$st" in
+        merged) C_SIGNAL_STATE[$i]=merged; C_MERGED[$i]=1; merged_n=$((merged_n+1));;
+        open) C_SIGNAL_STATE[$i]=open;;
+        closed) C_SIGNAL_STATE[$i]=closed;;
+        *) C_SIGNAL_STATE[$i]=unknown;;
+      esac
+    fi
+    i=$((i+1))
+  done
+  i=0
+  while [ "$i" -lt "$N" ]; do
+    if [ "${C_KEPT[$i]:-0}" = 1 ] && [ "${C_SIGNAL_STATE[$i]:-}" = unknown ]; then
+      k=${C_KEYS[$i]}; pr=${C_PRS[$i]}
+      echo "batch: $k PR $pr state unknown: could not read the merge state"
+      log "$k" merge-batch "batch: PR $pr state unknown: could not read the merge state"
+    fi
+    i=$((i+1))
+  done
+  if [ "$merged_n" -lt 1 ] || [ "$merged_n" -ge "$kept" ]; then
+    return 0
+  fi
+  i=0
+  while [ "$i" -lt "$N" ]; do
+    if [ "${C_KEPT[$i]:-0}" = 1 ] && [ "${C_SIGNAL_STATE[$i]:-}" = open ]; then
+      k=${C_KEYS[$i]}
+      "$B/claimctl.sh" set-stage "$k" merge-queue >/dev/null 2>&1 || true
+      log "$k" merge "batch stopped before these PRs merged; falling back to single merge"
+    fi
+    i=$((i+1))
+  done
+  report_partial_merged
+  if [ "${FACTORY_BATCH_NO_FALLBACK:-0}" != 1 ]; then
+    i=0
+    while [ "$i" -lt "$N" ]; do
+      if [ "${C_KEPT[$i]:-0}" = 1 ] && [ "${C_SIGNAL_STATE[$i]:-}" = open ]; then
+        k=${C_KEYS[$i]}; pr=${C_PRS[$i]}; subj=${C_SUBJS[$i]}
+        launch_single_merge "$k" "$pr" "$subj"
+      fi
+      i=$((i+1))
+    done
+  fi
+  launch_dropped
   return 0
 }
 
@@ -335,25 +423,118 @@ done
 ACTIVE=("${FINAL_ACTIVE[@]}")
 [ "${#ACTIVE[@]}" -ge 2 ] || fail8 "batching off: fewer than two candidates remain after maxSize"
 
+# The merge queue lock keeps the normal owner form merge-<KEY>-pr<PR>-<PID>, naming the first pull
+# request of the batch as the lead and this batch process's PID, so status.sh and every other reader
+# of the owner name understand it. If the lead is dropped later the lock keeps its name until the end.
+LEAD_IDX=${ACTIVE[0]}
+LEAD_KEY=${C_KEYS[$LEAD_IDX]}; LEAD_PR=${C_PRS[$LEAD_IDX]}
+LEAD_ID=$(mq_id "$LEAD_KEY" "$LEAD_PR")
+QUEUE_LOCK_OWNER="merge-$LEAD_KEY-pr$LEAD_PR-$$"
+
 # Register every batched pull request with the advisory merge queue and wait for this repository's queue lock.
 for idx in "${ACTIVE[@]}"; do
   k=${C_KEYS[$idx]}; pr=${C_PRS[$idx]}
   since=$(jq -r '.awaitingSince // .reviewPostedAt // .stageStartedAt // empty' "$(claim_dir "$k")/state.json" 2>/dev/null)
   mq_register "$k" "$pr" "$since"
   C_MQ[$idx]=1
+  C_READY[$idx]="$MQ_REGISTERED_READY"
 done
+LEAD_READY=${C_READY[$LEAD_IDX]}
+# Resolve merge.queue.maxPassOvers once in this process (logging a bad value at most once); mq_next inherits the value.
+# shellcheck disable=SC2034 # read by mq_next in the command-substitution subshells below
+MQ_MAX_PASS_OVERS=$(mq_max_pass_overs)
 MQ_WAIT_MIN=${FACTORY_MERGE_QUEUE_WAIT_MINUTES:-330}
 [[ "$MQ_WAIT_MIN" =~ ^[0-9]+$ ]] || MQ_WAIT_MIN=330
+MQ_REFRESH_SEC=${MQ_REFRESH_SEC:-60}
+[[ "$MQ_REFRESH_SEC" =~ ^[0-9]+$ ]] || MQ_REFRESH_SEC=60
+MQ_LAST_REFRESH=0
 end=$(( $(now_epoch) + MQ_WAIT_MIN*60 ))
+
+# batch_is_own_id ID: true when ID is the queue entry of one of this batch's active pull requests.
+batch_is_own_id() {
+  local id=$1 idx own
+  [ -n "$id" ] || return 1
+  for idx in "${ACTIVE[@]}"; do
+    own=$(mq_id "${C_KEYS[$idx]}" "${C_PRS[$idx]}")
+    [ "$own" = "$id" ] && return 0
+  done
+  return 1
+}
+
+# batch_live_peers: ids of live waiting entries of this repository that are not members of this batch.
+batch_live_peers() {
+  local id
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    batch_is_own_id "$id" && continue
+    printf '%s\n' "$id"
+  done < <(mq_live_others "$LEAD_KEY" "$LEAD_PR")
+}
+
+batch_refresh_tick() {
+  local idx now
+  now=$(now_epoch)
+  if [ $(( now - MQ_LAST_REFRESH )) -ge "$MQ_REFRESH_SEC" ]; then
+    for idx in "${ACTIVE[@]}"; do
+      mq_refresh "${C_KEYS[$idx]}" "${C_PRS[$idx]}" 2>/dev/null || true
+    done
+    MQ_LAST_REFRESH=$(now_epoch)
+  fi
+}
+
+batch_wake_gap() {
+  local reset=${1:-1} room
+  if mq_wake_check "$LEAD_KEY" "$LEAD_PR" "$reset"; then
+    MQ_LAST_REFRESH=0
+    room=$(( $(now_epoch) + $(mq_wake_grace_seconds) + $(mq_gap_seconds) + 20 ))
+    [ "$room" -gt "$end" ] && end=$room
+    log "" merge-batch "merge queue wake after a gap, holding the order for one waiting round"
+    return 0
+  fi
+  return 1
+}
+
+batch_take_queue_lock() {
+  if mq_in_grace || batch_wake_gap 0; then
+    return 2
+  fi
+  "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 90 >/dev/null 2>&1 || return 1
+  HAVE_Q=1
+  if mq_in_grace || batch_wake_gap 0; then
+    "$B/lock.sh" release merge-queue "$QUEUE_LOCK_OWNER" >/dev/null 2>&1 || true
+    HAVE_Q=0
+    return 2
+  fi
+  return 0
+}
+
+qrc=0
 while :; do
   refresh_all_locks || api_error "lost a batch lock while waiting for the merge queue"
   for idx in "${ACTIVE[@]}"; do
     mq_touch "${C_KEYS[$idx]}" "${C_PRS[$idx]}" 2>/dev/null || true
   done
-  if "$B/lock.sh" acquire merge-queue "$QUEUE_LOCK_OWNER" 90 >/dev/null 2>&1; then
-    HAVE_Q=1
-    break
+  batch_wake_gap 0 || true
+  if mq_in_grace; then
+    batch_refresh_tick
+  elif batch_wake_gap 0; then
+    batch_refresh_tick
+  else
+    mq_prune 2>/dev/null || true
+    if [ -z "$(batch_live_peers)" ]; then
+      batch_take_queue_lock; qrc=$?
+      if [ "$qrc" = 0 ]; then break; fi
+      batch_refresh_tick
+    else
+      batch_refresh_tick
+      if batch_is_own_id "$(mq_next)"; then
+        batch_take_queue_lock; qrc=$?
+        if [ "$qrc" = 0 ]; then break; fi
+        if [ "$qrc" = 2 ]; then batch_refresh_tick; fi
+      fi
+    fi
   fi
+  batch_wake_gap || true
   if [ "$(now_epoch)" -ge "$end" ]; then
     echo "merge queue busy"
     log "" merge-batch "batch: merge queue busy, retry next sweep"
@@ -361,9 +542,10 @@ while :; do
   fi
   [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 20
 done
-for idx in "${ACTIVE[@]}"; do
-  mq_status_merging "${C_KEYS[$idx]}" "${C_PRS[$idx]}" 2>/dev/null || true
-done
+if ! mq_record_turn "$LEAD_ID" "$LEAD_PR" "$LEAD_READY"; then
+  log "$LEAD_KEY" merge-batch "could not record merge queue turn"
+fi
+mq_status_merging "$LEAD_KEY" "$LEAD_PR" 2>/dev/null || true
 
 BASE_TIP=$(retry cr_branch_tip "$R" "$BASE_BRANCH" 2>/dev/null) || api_error "could not read the tip of $BASE_BRANCH"
 [[ "$BASE_TIP" =~ ^[0-9a-f]+$ ]] || api_error "could not read the tip of $BASE_BRANCH"
@@ -593,6 +775,7 @@ for idx in "${ACTIVE[@]}"; do
 done
 
 STOPPED=0
+MERGING_STARTED=1
 for idx in "${ACTIVE[@]}"; do
   [ "${C_KEPT[$idx]:-0}" = 1 ] || continue
   k=${C_KEYS[$idx]}; pr=${C_PRS[$idx]}; head=${C_HEADS[$idx]}; subj=${C_SUBJS[$idx]}
@@ -666,23 +849,7 @@ if [ "$STOPPED" = 1 ]; then
     i=$((i+1))
   done
   if [ "$MERGED_COUNT" -ge 1 ] && [ "$MERGED_COUNT" -lt "$KEPT_TOTAL" ]; then
-    i=0
-    while [ "$i" -lt "$N" ]; do
-      if [ "${C_MERGED[$i]:-0}" = 1 ]; then
-        k=${C_KEYS[$i]}; pr=${C_PRS[$i]}
-        echo "NEEDS HUMAN: $k PR $pr merged in a partial batch: only part of the tested group was merged, so this combination on $BASE_BRANCH was not tested"
-        log "$k" merge "NEEDS HUMAN: batch merged PR $pr but only part of the tested group was merged, so this combination on $BASE_BRANCH was not tested"
-        retry orca linear comment add "$k" --body "Factory: PR $pr was merged in a batch, but only part of the tested group was merged, so this combination on $BASE_BRANCH was not tested. The ticket is finished; the remaining pull requests are tested again by the single merge path, and a human should check $BASE_BRANCH. Authored by AI" >/dev/null 2>&1 || true
-      fi
-      i=$((i+1))
-    done
-    i=0
-    while [ "$i" -lt "$N" ]; do
-      if [ "${C_MERGED[$i]:-0}" = 1 ]; then
-        "$B/finish.sh" "${C_KEYS[$i]}" "${C_PRS[$i]}" || true
-      fi
-      i=$((i+1))
-    done
+    report_partial_merged
     launch_fallbacks
     launch_dropped
     exit 2
