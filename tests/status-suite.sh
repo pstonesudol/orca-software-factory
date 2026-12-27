@@ -227,6 +227,7 @@ for pair in \
   'a JSON false|.dashboard.actions.approve=false' \
   'a missing dashboard key|del(.dashboard)' \
   'a non-object dashboard|.dashboard="off"' \
+  'a dashboard object with no actions object|.dashboard={}' \
   'a non-object actions|.dashboard.actions="on"' \
   'a missing approve key|.dashboard.actions={}' \
   'a string approve value|.dashboard.actions.approve="true"' \
