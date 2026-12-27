@@ -19,7 +19,7 @@
 . "$(dirname "$0")/merge-verify.sh" || exit 2
 
 B="$SF/bin"; R="$REPO_GH"
-HAVE_Q=0; CREATED_BUILD=0; CREATED_TEST=0
+HAVE_Q=0; CREATED_BUILD=0; CREATED_TEST=0; BUILD_DELETE_REPORTED=0; TEST_DELETE_REPORTED=0
 BUILD_BRANCH=""; TEST_BRANCH=""; BATCH_SHA=""; BASE_TIP=""; CI_ERR_FILE=""
 MERGING_STARTED=0; BATCH_REPORTED=0; SIGNAL_RC=""
 SIGNAL_KEPT_N=0; SIGNAL_MERGED_N=0
@@ -34,15 +34,37 @@ BATCH_JSON=""
 WAIT_CI_MSG=""
 BATCH_FAIL_MSG=""
 
+# delete_temp_branch BRANCH: retry the delete with the normal retry helper and return 0 when the branch is gone
+# (deleted, or confirmed missing by the forge). The caller clears its creation flag only on 0.
+delete_temp_branch() { # BRANCH
+  local branch=$1
+  [ -n "$branch" ] || return 0
+  retry cr_delete_branch "$R" "$branch" >/dev/null 2>&1
+}
+# warn_temp_branch_left BRANCH: one output line and one log line naming a temporary branch that could not be deleted.
+# The caller keeps its creation flag set and marks the branch reported so a later teardown call does not repeat it.
+warn_temp_branch_left() { # BRANCH
+  echo "merge-batch: could not delete temporary branch $1; bin/cleanup.sh removes it later"
+  log "" merge-batch "could not delete temporary branch $1; bin/cleanup.sh removes it later"
+}
+
 teardown_all() {
   local i k pr
-  if [ "$CREATED_TEST" = 1 ] && [ -n "$TEST_BRANCH" ]; then
-    cr_delete_branch "$R" "$TEST_BRANCH" >/dev/null 2>&1 || true
-    CREATED_TEST=0
+  if [ "$CREATED_TEST" = 1 ] && [ -n "$TEST_BRANCH" ] && [ "$TEST_DELETE_REPORTED" = 0 ]; then
+    if delete_temp_branch "$TEST_BRANCH"; then
+      CREATED_TEST=0
+    else
+      TEST_DELETE_REPORTED=1
+      warn_temp_branch_left "$TEST_BRANCH"
+    fi
   fi
-  if [ "$CREATED_BUILD" = 1 ] && [ -n "$BUILD_BRANCH" ]; then
-    cr_delete_branch "$R" "$BUILD_BRANCH" >/dev/null 2>&1 || true
-    CREATED_BUILD=0
+  if [ "$CREATED_BUILD" = 1 ] && [ -n "$BUILD_BRANCH" ] && [ "$BUILD_DELETE_REPORTED" = 0 ]; then
+    if delete_temp_branch "$BUILD_BRANCH"; then
+      CREATED_BUILD=0
+    else
+      BUILD_DELETE_REPORTED=1
+      warn_temp_branch_left "$BUILD_BRANCH"
+    fi
   fi
   i=0
   while [ "$i" -lt "$N" ]; do

@@ -421,8 +421,18 @@ forge_github_create_branch() { # REPO BRANCH SHA
   gh api -X POST "repos/$1/git/refs" -f ref="refs/heads/$2" -f sha="$3" >/dev/null
 }
 
+# Deleting a branch that is already gone counts as success, so a failed create or a delete whose reply was lost can
+# be cleaned up without a false error. Only GitHub's explicit missing ref answers (404 or Reference does not exist)
+# are treated that way; a protected or otherwise refused delete still fails.
 forge_github_delete_branch() { # REPO BRANCH
-  gh api -X DELETE "repos/$1/git/refs/heads/$2" >/dev/null
+  local out rc
+  out=$(gh api -X DELETE "repos/$1/git/refs/heads/$2" 2>&1); rc=$?
+  [ $rc -eq 0 ] && return 0
+  if printf '%s' "$out" | grep -qE 'Reference does not exist|HTTP 404|Not Found'; then
+    return 0
+  fi
+  echo "forge-github: could not delete branch $2: $out" >&2
+  return $rc
 }
 
 forge_github_merge_into() { # REPO BRANCH HEAD_SHA MESSAGE -> merged|uptodate|conflict
