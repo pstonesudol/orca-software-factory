@@ -804,7 +804,7 @@ while [ "$i" -lt "$COUNT" ]; do
       else
         CHECKS_LINES=$(printf '%s' "$CHECKS_RAW" | checks_by_name) || CHECKS_READ_FAILED=1
         if [ "$CHECKS_READ_FAILED" = 0 ]; then
-          CHECKS_FAILED_NAMES=$(printf '%s\n' "$CHECKS_LINES" | awk -F'\t' '$1=="fail" || $1=="other"{print $2}' | paste -sd', ' - 2>/dev/null) || CHECKS_READ_FAILED=1
+          CHECKS_FAILED_NAMES=$(printf '%s\n' "$CHECKS_LINES" | awk -F'\t' '$1=="fail" || $1=="other"{if (n++) printf ", "; printf "%s", $2} END{print ""}' 2>/dev/null) || CHECKS_READ_FAILED=1
         fi
         if [ "$CHECKS_READ_FAILED" = 0 ] && [ -z "$CHECKS_FAILED_NAMES" ] && ! checks_ok "$CHECKS_LINES"; then
           CHECKS_RUNNING_COUNT=$(printf '%s\n' "$CHECKS_LINES" | awk -F'\t' '$1=="pending" || $1=="queued"' | wc -l | tr -d ' ')

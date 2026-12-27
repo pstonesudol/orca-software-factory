@@ -1530,6 +1530,14 @@ ok "F2b: the blocker file names the failed check" "grep -q 'failing required che
 ok "F2b: the attempt is charged" "jq -e '.attempts==1' '$F' >/dev/null"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
+echo "--- DEV-658 PR 153 (GitHub review thread PRRT_kwDOWSLb787JQqb4): three failing check names, one with a space, are joined with a real \", \", not paste's cycling delimiters"
+claim fix 0
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"fail"},{"name":"test suite 1","state":"fail"},{"name":"test2","state":"fail"}]' run)
+ok "FIXED-THREAD PRRT_kwDOWSLb787JQqb4: the blocker file names all three failed checks joined with a real comma-space, not paste -sd cycling between a comma and a space" "[ $rc = 0 ] && grep -qF 'failing required checks: build, test suite 1, test2' '$SFT/tmp/ENG-1-fix.md'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
 echo "--- DEV-658 (F2): failing checks stay ignored at every other stage"
 claim ci-wait 0
 rm -f "$STUB_LINEAR_LABELS_FILE"
