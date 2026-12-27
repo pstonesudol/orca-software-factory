@@ -461,12 +461,13 @@ for K in $("$SF/bin/claimctl.sh" active); do
     esac
   fi
   # A proven red check head is counted as a clash round at most once: the same head still red on a later sweep
-  # needs a fix round, so recover.sh neither counts again nor reruns merge.sh for it.
-  if [ "$ROUND_KIND" = clash ]; then
-    CUR_HEAD=${PROOF_HEAD:-}
-    if [ -z "$CUR_HEAD" ]; then CUR_HEAD=$(printf '%s\n' "$MPRJ" | jq -r '.headSha // empty' 2>/dev/null) || CUR_HEAD=""; fi
+  # needs a fix round, so recover.sh neither counts again nor reruns merge.sh for it. That skip applies only when
+  # this sweep proved the red check through base_clash_proof (PROOF_HEAD): a merge rerun that continues a finished
+  # clash fix with checks not failing has no proof head and counts one clash round and restarts merge.sh.
+  if [ "$ROUND_KIND" = clash ] && [ -n "$PROOF_HEAD" ]; then
+    CUR_HEAD=$PROOF_HEAD
     COUNTED_HEAD=$(jq -r '.clashCountedHead // empty' "$F" 2>/dev/null) || COUNTED_HEAD=""
-    if [ -n "$CUR_HEAD" ] && [ "$COUNTED_HEAD" = "$CUR_HEAD" ]; then
+    if [ "$COUNTED_HEAD" = "$CUR_HEAD" ]; then
       echo "skip $K: PR $MPR head ${CUR_HEAD:0:7} is still red after a base branch clash round, this head needs a fix round with bin/run.sh $K fix"
       [ "$DRY" = 1 ] || log "$K" recover "PR $MPR head ${CUR_HEAD:0:7} is still red after a base branch clash round, this head needs a fix round with bin/run.sh $K fix"
       unlock_claim; continue
