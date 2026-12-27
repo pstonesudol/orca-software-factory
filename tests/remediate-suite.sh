@@ -1655,9 +1655,13 @@ prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA="$H40" run)
 ok "F2d approved: continues the merge queue and starts no worker" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'continued merge queue for ENG-1 PR 5' '$T/log/out'"
 ok "F2d approved: charges an attempt the way bin/recover.sh does for an approved review" "jq -e '.attempts==1 and .stage==\"fix\"' '$F' >/dev/null"
-# F2d approved backgrounds a real bin/merge.sh with nohup; wait for it to finish and release the claim lock
-# it takes itself, so the next test's own lock acquisition is never seen as busy by a race with it.
-for _i in $(seq 1 50); do "$SFT/bin/claimctl.sh" lock ENG-1 >/dev/null 2>&1 && { "$SFT/bin/claimctl.sh" unlock ENG-1 >/dev/null 2>&1; break; }; sleep 0.1; done
+# F2d approved backgrounds a real bin/merge.sh with nohup; wait for it to finish and release both the
+# claim lock and the pr-5 lock it takes itself (the claim lock alone can release first, with pr-5 held
+# longer while merge.sh works), so a later test's own pr-5 busy check is never seen busy by a race with it.
+for _i in $(seq 1 50); do
+  "$SFT/bin/claimctl.sh" lock ENG-1 >/dev/null 2>&1 && { "$SFT/bin/claimctl.sh" unlock ENG-1 >/dev/null 2>&1; "$SFT/bin/lock.sh" show pr-5 >/dev/null 2>&1 || break; }
+  sleep 0.02
+done
 
 echo "--- DEV-658 PR 153 (F13): the pull request title is read from the PR row and passed to bin/merge.sh exactly"
 claim fix 0
@@ -1672,7 +1676,7 @@ exit 0
 EOS
 chmod +x "$SFT/bin/merge.sh"
 rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA="$H40" run)
-sleep 0.2
+for _i in $(seq 1 50); do grep -qF "merge.sh args: ENG-1 5" "$STUB_LOG" 2>/dev/null && break; sleep 0.02; done
 cp "$T/merge.sh.real" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
 ok "F13: merge.sh is started with the exact PR row title as the squash subject" "[ $rc = 0 ] && grep -qF \"merge.sh args: ENG-1 5 fix: the actual pull request title (#5)\" '$STUB_LOG' && jq -e '.attempts==1 and .stage==\"fix\"' '$F' >/dev/null"
 
@@ -1684,7 +1688,6 @@ prlist "[$(jq -nc --argjson n 5 --arg b factory/ENG-1 --argjson l '[]' --arg m c
 cp "$F" "$T/f13-title.before"
 rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA="$H40" run)
 ok "F13: an unreadable title skips, starts no merge.sh and changes nothing" "[ $rc = 0 ] && grep -q 'skip ENG-1 PR 5: could not read the pull request title, not continuing the merge queue' '$T/log/out' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && cmp -s '$F' '$T/f13-title.before'"
-sleep 0.3
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
 echo "--- DEV-658 (F2d): no blocker, checks passed, no approval for the current head: starts a review worker"
@@ -1951,7 +1954,7 @@ exit 7
 EOS
 chmod +x "$SFT/bin/merge.sh"
 rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA="$H40" run)
-sleep 0.3
+for _i in $(seq 1 50); do jq -e '(.reviewWaitUntil|type)=="number"' "$F" >/dev/null 2>&1 && break; sleep 0.02; done
 ok "sweep 1: continues the merge queue and the stand-in merge.sh sets reviewWaitUntil" "[ $rc = 0 ] && grep -q 'continued merge queue for ENG-1 PR 5' '$T/log/out' && jq -e '(.reviewWaitUntil|type)==\"number\" and .attempts==1' '$F' >/dev/null"
 rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA="$H40" run)
 ok "sweep 2: reviewWaitUntil skips the claim before the cap, charges no attempt, reruns no merge" "[ $rc = 0 ] && grep -q 'skip ENG-1 PR 5: waiting for automated reviews' '$T/log/out' && ! grep -q 'continued merge queue' '$T/log/out' && jq -e '.attempts==1' '$F' >/dev/null"
@@ -2025,7 +2028,7 @@ cp "$SFT/bin/merge.sh" "$T/merge.sh.real"
 printf '#!/bin/bash\nexit 0\n' > "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
 # shellcheck disable=SC2034 # REC_OUT is read by the eval'd ok() assertions below
 REC_OUT=$(PATH="$T/recstub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin" STUB_WORKER_LIST='{"ok":true,"result":{"workers":[],"scope":{"source":"all"},"nextCursor":null}}' GH_TRY_FAST=1 "$SFT/bin/recover.sh" 2>&1)
-sleep 0.3
+for _i in $(seq 1 50); do "$SFT/bin/lock.sh" show pr-5 >/dev/null 2>&1 || break; sleep 0.02; done
 cp "$T/merge.sh.real" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
 ok "ci-wait none: recover.sh clears the mark and the pending field, then reruns the merge queue" "printf '%s\n' \"\$REC_OUT\" | grep -q 'restarted merge for ENG-1 PR 5' && jq -e '.stage==\"ci-wait\" and .attempts==1 and (has(\"startInProgress\")|not) and (has(\"fixStartPending\")|not)' '$F' >/dev/null"
 rc=$(STUB_UNRESOLVED_THREADS=1 run)
