@@ -11,6 +11,9 @@ That stage holds a concurrency slot and the watchdog and recovery never time it 
 The bots push as the owner, so a GitHub PR Approve is impossible, and GitLab's own approval feature is not used either.
 The approval signal is the owner adding the merge-approved label, or the owner commenting exactly merge.approval.command on the PR or MR (conversation comment, written after it entered awaiting-approval): `/merge` by default on GitHub, a plain word such as `factory-approve` by default on GitLab, because `/merge` is a GitLab quick action that would merge the request by itself.
 Bots must never add merge-approved and never post a comment whose whole body is that command.
+The owner can also record approval from the dashboard through `bin/owner-approve.sh`, which is off unless `dashboard.actions.approve` is true.
+That command only records the `merge-approved` label after checking the switch, the claim and the head and diff the dashboard showed; it never merges.
+Bots must never run `bin/owner-approve.sh`.
 Every intake sweep, health sweep, github.review_comment event and the approval sweep starts with bin/approvals.sh.
 The intake sweep and the health sweep also run bin/release-holds.sh right after it, so a claim whose blocker already settled frees its implementation slot before either sweep counts them; the review_comment event and the approval sweep do not run it.
 The approval sweep runs every minute behind precheck-approvals.sh, which wakes the AI only when a claim in awaiting-approval in a covered repository has an approval signal that approvals.sh would accept: it is read only, skips excluded projects by project key and by owner/repo (or GitLab project path), and never wakes for a repository where allowBotMerge is false.
