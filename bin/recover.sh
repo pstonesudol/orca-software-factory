@@ -296,15 +296,20 @@ for K in $("$SF/bin/claimctl.sh" active); do
     esac
   fi
   # Only the merge stage rerun for an open pull request can be a base branch clash round, and only when
-  # base_clash_proof proves the failed check came from a base-only update. Everything else is a real round.
+  # base_clash_proof proves the failed check came from a base-only update and the claim's review record
+  # leaves the round clash-only (review_rounds_real, as bin/remediate.sh reads it). Everything else is a real round.
   ROUND_KIND=real
   PROOF_HEAD=""
   if [ "$MERGED_EXCEPTION" = 0 ]; then
     case "$MSTAGE" in
       ci-wait|pr-maintenance|merge-queue|merging)
         if [ -n "$MPR" ] && [ -n "$MPRJ" ] && [ "$(printf '%s\n' "$MPRJ" | jq -r '.state // empty' 2>/dev/null)" = open ] && base_clash_proof "$K" "$MPR"; then
-          ROUND_KIND=clash
           PROOF_HEAD=${BASE_CLASH_HEAD:-}
+          CUR_HEAD=$(printf '%s\n' "$MPRJ" | jq -r '.headSha // empty' 2>/dev/null) || CUR_HEAD=""
+          [ -n "$CUR_HEAD" ] || CUR_HEAD=$PROOF_HEAD
+          if ! review_rounds_real "$F" "$MPR" "$CUR_HEAD"; then
+            ROUND_KIND=clash
+          fi
         fi;;
     esac
   fi
