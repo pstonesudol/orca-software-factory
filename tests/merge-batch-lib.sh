@@ -288,6 +288,10 @@ case "$*" in
     printf 'd%039d' "$num" > "$(cpath "pr-$num.merge-sha")"
     touch "$(cpath merged-flag)"
     printf 'd%039d' "$num" > "$(cpath "main-tip")"
+    if [ -f "$(cpath "hook-after-merge-$num")" ]; then
+      mv "$(cpath "hook-after-merge-$num")" "$(cpath "hook-after-merge-$num.ran")"
+      bash "$(cpath "hook-after-merge-$num.ran")" >/dev/null 2>&1 || true
+    fi
     if [ -f "$(cpath "fail-view-after-merge-$num")" ]; then : > "$(cpath "fail-view-$num")"; fi
     if [ -f "$(cpath "merge-signal-after-$num")" ]; then
       rm -f "$(cpath "merge-signal-after-$num")"
@@ -322,6 +326,11 @@ case "$1 $2" in
     exit 0;;
   "linear comment"*) echo "commented"; exit 0;;
   "linear status"*) echo "Set $3 to ${5:-Done}"; exit 0;;
+  "orchestration worker-list")
+    [ "${STUB_WORKER_LIST_FAIL:-0}" = 1 ] && exit 1
+    if [ -n "${STUB_WORKER_LIST_RAW:-}" ]; then printf '%s\n' "$STUB_WORKER_LIST_RAW"; exit 0; fi
+    if [ -n "${STUB_WORKER_LIST:-}" ]; then printf '%s\n' "$STUB_WORKER_LIST"; exit 0; fi
+    printf '{"ok":true,"result":{"workers":[],"scope":{"source":"all"},"nextCursor":null}}\n'; exit 0;;
 esac
 exit 0
 EOS

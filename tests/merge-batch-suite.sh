@@ -97,6 +97,77 @@ exclude_case "with an unresolved review thread" open_thread
 exclude_case "with a changes-requested review" changes_requested
 exclude_case "with a blocking label" blocking_label
 
+echo "--- DEV-658: an approved claim with a live start mark is not put into a batch and its claim does not change"
+mark_claim() { # KEY
+  local key=$1 f="$SF/state/claims/test-app/$1/state.json" wt
+  wt="$HOME/orca/workspaces/test-app/$(printf '%s' "$key" | tr 'A-Z' 'a-z')-mark"
+  jq --arg w "$wt" '.startInProgress={stage:"fix",worktree:$w,at:"2026-12-25T17:00:00Z",by:"run-'"$key"'-1"}' "$f" > "$T/mark.tmp" && mv "$T/mark.tmp" "$f"
+}
+mark_wt() { printf '%s' "$HOME/orca/workspaces/test-app/$(printf '%s' "$1" | tr 'A-Z' 'a-z')-mark"; }
+mark_list() { jq -nc --arg w "repo-id::$(mark_wt "$1")" --arg d "$2" '{ok:true,result:{workers:[{workspace:$w,liveness:"live",dispatchId:$d,terminalState:"active"}],scope:{source:"all"},nextCursor:null}}'; }
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+mark_claim ENG-2
+cp "$SF/state/claims/test-app/ENG-2/state.json" "$T/mark-live.before"
+rc=$(run_mb STUB_WORKER_LIST="$(mark_list ENG-2 disp-mb-live)"); wait_for_lines "$STUB_LOG.single" 1
+ok "a live mark: the approved claim is left out and the other two merge" "[ $rc = 0 ] && [ \$(wc -l < '$STUB_LOG.merges' | tr -d ' ') = 2 ] && ! grep -q '^pr merge 6 ' '$STUB_LOG.merges' && grep -q '^pr merge 5 ' '$STUB_LOG.merges' && grep -q '^pr merge 7 ' '$STUB_LOG.merges'"
+ok "a live mark: the claim state is unchanged with its mark intact" "cmp -s '$SF/state/claims/test-app/ENG-2/state.json' '$T/mark-live.before' && jq -e '.stage==\"merge-queue\" and .startInProgress.stage==\"fix\"' '$SF/state/claims/test-app/ENG-2/state.json' >/dev/null"
+ok "a live mark: the guard refusal is printed and logged and the single path handles the dropped candidate" "grep -q 'start in progress for ENG-2 (live dispatch disp-mb-live for stage fix); not touching the claim' '$T/out' && grep -q 'start in progress (live dispatch disp-mb-live for stage fix); not touching the claim' '$SF/logs/factory.jsonl' && grep -q '^single ENG-2 6 ' '$STUB_LOG.single' && [ \$(wc -l < '$STUB_LOG.single' | tr -d ' ') = 1 ] && refs_cleaned && locks_free"
+
+echo "--- DEV-658: an approved claim with an unreadable start mark is not put into a batch and its claim does not change"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+mark_claim ENG-2
+cp "$SF/state/claims/test-app/ENG-2/state.json" "$T/mark-unreadable.before"
+rc=$(run_mb STUB_WORKER_LIST_RAW='not json'); wait_for_lines "$STUB_LOG.single" 1
+ok "an unreadable mark: the approved claim is left out and the other two merge" "[ $rc = 0 ] && [ \$(wc -l < '$STUB_LOG.merges' | tr -d ' ') = 2 ] && ! grep -q '^pr merge 6 ' '$STUB_LOG.merges' && grep -q '^pr merge 5 ' '$STUB_LOG.merges' && grep -q '^pr merge 7 ' '$STUB_LOG.merges'"
+ok "an unreadable mark: the claim state is unchanged with its mark intact" "cmp -s '$SF/state/claims/test-app/ENG-2/state.json' '$T/mark-unreadable.before' && jq -e '.stage==\"merge-queue\" and .startInProgress.stage==\"fix\"' '$SF/state/claims/test-app/ENG-2/state.json' >/dev/null"
+ok "an unreadable mark: the guard refusal is printed and logged and the single path handles the dropped candidate" "grep -q 'start in progress for ENG-2 and Orca could not be read; not touching the claim' '$T/out' && grep -q 'start in progress and Orca could not be read; not touching the claim' '$SF/logs/factory.jsonl' && grep -q '^single ENG-2 6 ' '$STUB_LOG.single' && [ \$(wc -l < '$STUB_LOG.single' | tr -d ' ') = 1 ] && refs_cleaned && locks_free"
+
+echo "--- DEV-658: a start mark before set-stage merging discards the batch and leaves every claim unchanged"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+WT2="$(mark_wt ENG-2)"
+cat > "$STUB_CTRL/hook-after-checks" <<EOF
+#!/bin/bash
+f="\$HOME/.orca/software-factory/state/claims/test-app/ENG-2/state.json"
+jq --arg w '$WT2' '.startInProgress={stage:"fix",worktree:\$w,at:"2026-12-25T17:00:00Z",by:"run-ENG-2-1"}' "\$f" > "\$f.t" && mv "\$f.t" "\$f"
+EOF
+rc=$(run_mb STUB_WORKER_LIST="$(mark_list ENG-2 disp-mb-pre)"); wait_for_lines "$STUB_LOG.single" 3
+ok "a mark before the merge stage: the batch is discarded with exit 9 and nothing merges" "[ $rc = 9 ] && [ ! -s '$STUB_LOG.merges' ] && refs_cleaned && locks_free"
+ok "a mark before the merge stage: the claim stays at stage merge-queue with its mark intact" "jq -e '.stage==\"merge-queue\" and .startInProgress.stage==\"fix\"' '$SF/state/claims/test-app/ENG-2/state.json' >/dev/null && jq -e '.stage==\"merge-queue\"' '$SF/state/claims/test-app/ENG-1/state.json' >/dev/null"
+ok "a mark before the merge stage: the guard and discard are logged and the single path handles all three" "grep -q 'start in progress for ENG-2 (live dispatch disp-mb-pre for stage fix); not touching the claim' '$T/out' && grep -q 'batch discarded: start in progress for PR 6' '$T/out' && [ \$(wc -l < '$STUB_LOG.single' | tr -d ' ') = 3 ]"
+
+echo "--- DEV-658: a start mark on a member left unmerged after a refusal keeps its claim unchanged"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z; add_claim ENG-3 7 "$H3" 2026-01-01T00:02:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"; cand ENG-3 7 "Three (#7)"
+WT3="$(mark_wt ENG-3)"
+cat > "$STUB_CTRL/hook-after-merge-5" <<EOF
+#!/bin/bash
+f="\$HOME/.orca/software-factory/state/claims/test-app/ENG-3/state.json"
+jq --arg w '$WT3' '.startInProgress={stage:"fix",worktree:\$w,at:"2026-12-25T17:00:00Z",by:"run-ENG-3-1"}' "\$f" > "\$f.t" && mv "\$f.t" "\$f"
+EOF
+: > "$STUB_CTRL/refuse-merge-6"
+rc=$(run_mb STUB_WORKER_LIST="$(mark_list ENG-3 disp-mb-stop)"); wait_for_lines "$STUB_LOG.single" 2
+ok "a mark after a refusal: exit 2 and the single path starts for the two unmerged pull requests" "[ $rc = 2 ] && [ \$(wc -l < '$STUB_LOG.single' | tr -d ' ') = 2 ] && grep -q '^single ENG-2 6 ' '$STUB_LOG.single' && grep -q '^single ENG-3 7 ' '$STUB_LOG.single' && refs_cleaned && locks_free"
+ok "a mark after a refusal: ENG-3 stays at stage merging with its mark intact while ENG-2 resets to merge-queue" "jq -e '.stage==\"merging\" and .startInProgress.stage==\"fix\"' '$SF/state/claims/test-app/ENG-3/state.json' >/dev/null && jq -e '.stage==\"merge-queue\" and (.startInProgress // null)==null' '$SF/state/claims/test-app/ENG-2/state.json' >/dev/null"
+ok "a mark after a refusal: the guard refusal is printed and logged" "grep -q 'start in progress for ENG-3 (live dispatch disp-mb-stop for stage fix); not touching the claim' '$T/out' && grep -q 'batch stopped before these PRs merged; start in progress, leaving the claim for the next sweep' '$SF/logs/factory.jsonl'"
+
+echo "--- DEV-658: a start mark on an open member at a signal keeps its claim unchanged"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+WT2S="$(mark_wt ENG-2)"
+cat > "$STUB_CTRL/hook-after-merge-5" <<EOF
+#!/bin/bash
+f="\$HOME/.orca/software-factory/state/claims/test-app/ENG-2/state.json"
+jq --arg w '$WT2S' '.startInProgress={stage:"fix",worktree:\$w,at:"2026-12-25T17:00:00Z",by:"run-ENG-2-1"}' "\$f" > "\$f.t" && mv "\$f.t" "\$f"
+EOF
+: > "$STUB_CTRL/merge-signal-6"
+rc=$(run_mb_signal STUB_WORKER_LIST="$(mark_list ENG-2 disp-mb-sig)")
+ok "a mark at a signal: the signal exit code is kept and the merged ticket is finished" "[ $rc = 143 ] && [ \$(wc -l < '$STUB_LOG.finish' | tr -d ' ') = 1 ] && grep -q '^finish ENG-1 5$' '$STUB_LOG.finish' && refs_cleaned && locks_free"
+ok "a mark at a signal: ENG-2 stays at stage merging with its mark intact" "jq -e '.stage==\"merging\" and .startInProgress.stage==\"fix\"' '$SF/state/claims/test-app/ENG-2/state.json' >/dev/null"
+ok "a mark at a signal: the guard refusal is printed and logged" "grep -q 'start in progress for ENG-2 (live dispatch disp-mb-sig for stage fix); not touching the claim' '$T/out' && grep -q 'batch stopped before these PRs merged; start in progress, leaving the claim for the next sweep' '$SF/logs/factory.jsonl'"
+
 echo "--- re-verification after the wait discards the batch when a merge condition changes during the wait"
 
 recheck_setup
