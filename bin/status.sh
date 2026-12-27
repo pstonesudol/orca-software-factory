@@ -115,6 +115,10 @@ policy_json="null"
 if [ -f "$POLICY_FILE" ] && jq -e 'type == "object" and (.repositories | type) == "object"' "$POLICY_FILE" >/dev/null 2>&1; then
   policy_json=$(jq -c . "$POLICY_FILE" 2>/dev/null) || policy_json="null"
 fi
+# The dashboard approve action is offered only when its switch is on and the sibling script exists.
+# The switch rule twins approve_enabled() in bin/owner-approve.sh; keep the pair in step.
+approve_script_json=false
+[ -f "$STATUS_DIR/owner-approve.sh" ] && approve_script_json=true
 
 intake_pause_json="null"
 if [ -f "$PAUSE_FILE" ] && [ -r "$PAUSE_FILE" ]; then
@@ -1617,6 +1621,7 @@ jq -n \
   --argjson handover_grace "$HANDOVER_GRACE_SECONDS" \
   --argjson handover_slack "$HANDOVER_CLOCK_SLACK_SECONDS" \
   --argjson policy "$policy_json" \
+  --argjson approve_script "$approve_script_json" \
   --argjson intake_pause "$intake_pause_json" \
   --arg template_commit "$template_commit" \
   --arg template_version "$template_version" \
@@ -2169,7 +2174,14 @@ def claim_out:
 | {
     schemaVersion: 1,
     generatedAt: $now,
-    features: ["ticket-detail", "merge-line", "ticket-detail-remote", "owner-approve", "questions"],
+    features: ["ticket-detail", "merge-line", "ticket-detail-remote", "owner-approve", "actions", "questions"],
+    actions: {
+      approve: (if $pok and $approve_script
+                   and (($p.dashboard | type) == "object")
+                   and (($p.dashboard.actions | type) == "object")
+                   and ($p.dashboard.actions.approve == true)
+                then true else false end)
+    },
     factory: {
       enabled: (if $pok and ($p.enabled | type) == "boolean" then $p.enabled else null end),
       intakePause: $intake_pause_out,

@@ -69,7 +69,8 @@ Each row names the field, its JSON type, its meaning, the mode that fills it, an
 | -- | -- | -- | -- | -- |
 | `schemaVersion` | integer | Contract version, currently `1` | both | Never null |
 | `generatedAt` | string time | When the command generated the output | both | Never null |
-| `features` | array of strings | Feature flags supported by the installed factory, currently `ticket-detail`, `merge-line`, `ticket-detail-remote`, `owner-approve` and `questions`; `merge-line` is present when `mergeLine` is present; `owner-approve` is present when `bin/owner-approve.sh` exists and is described in [OWNER-APPROVE-JSON.md](OWNER-APPROVE-JSON.md); a missing field means an older factory, so treat it as empty | both | Never null |
+| `features` | array of strings | Feature flags supported by the installed factory, currently `ticket-detail`, `merge-line`, `ticket-detail-remote`, `owner-approve` and `questions`, plus `actions`; `merge-line` is present when `mergeLine` is present; `owner-approve` is present when `bin/owner-approve.sh` exists and is described in [OWNER-APPROVE-JSON.md](OWNER-APPROVE-JSON.md); `actions` is present when the report carries the `actions` object; `questions` is present when the report carries the `questions` list; a missing field means an older factory, so treat it as empty | both | Never null |
+| `actions` | object | Dashboard action availability block | both | Never null; individual fields are never null |
 | `factory` | object | Factory settings block | both | Never null; individual fields may be null |
 | `limits` | object | Policy limits block | both | Never null; individual fields may be null |
 | `repositories` | array of objects or null | Configured repositories | both | Policy could not be read |
@@ -106,6 +107,23 @@ Origin: `state/intake-pause.json`, written by `bin/intake-pause.sh` and the owne
 | `reason` | string or null | Pause reason from `reason`, control characters replaced by a space, any `/Users/` or local home directory path removed, and capped at 200 characters | both | Missing, non-string or empty after cleaning |
 | `setAt` | string time or null | When the pause was set, from `setAt` | both | Missing or malformed |
 | `expiresAt` | string time | When the pause ends, from `expiresAt`, strictly after `generatedAt` | both | Never null when `intakePause` is an object |
+
+### `actions`
+
+Origin: `intake-policy.json` `dashboard.actions.approve` plus the presence of `bin/owner-approve.sh` beside `bin/status.sh`.
+
+| Field | Type | Meaning | Mode | Null meaning |
+| -- | -- | -- | -- | -- |
+| `approve` | boolean | Whether the dashboard may offer the Approve button, which still goes through `bin/owner-approve.sh` as described in [OWNER-APPROVE-JSON.md](OWNER-APPROVE-JSON.md) | both | Never null |
+
+`approve` is `true` only when the policy value `dashboard.actions.approve` is the JSON boolean `true` and `bin/owner-approve.sh` exists beside `bin/status.sh`.
+Any other value, including the string `"true"` or the number `1`, a missing key, a missing or malformed `dashboard` or `actions` object, a missing `bin/owner-approve.sh`, or an unreadable policy gives `false`.
+`approve` is never null.
+
+`actions` is additive under version 1.
+A consumer treats a missing `actions` object as all false.
+With a readable policy that has a `repositories` map and with `bin/owner-approve.sh` present, `bin/status.sh` applies the same switch rule as `bin/owner-approve.sh`, so a `false` here predicts its `switch-off` refusal.
+Otherwise the answer can differ: an unreadable policy makes `bin/owner-approve.sh` answer `policy-unreadable`, a missing `bin/owner-approve.sh` leaves nothing to answer, and a valid policy object without a `repositories` map is reported here as `approve: false` even when the switch is true, while `bin/owner-approve.sh` reads only the switch and does not require the map.
 
 ### `limits`
 
