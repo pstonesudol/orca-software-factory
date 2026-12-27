@@ -9,7 +9,7 @@
     "version": "0.1.0"
   },
   "limits": {
-    "slots": 3,
+    "slots": 4,
     "slotsUsed": 4,
     "held": 0,
     "maxHeld": 10,
