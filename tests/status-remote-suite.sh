@@ -82,6 +82,15 @@ case "$*" in
     fi
     printf '%s\n' '{"result":{"issues":[]}}'
     ;;
+  "bot item list --bot Factory Lead --status needs-you --limit 50 --json")
+    printf '%s\n' '{"ok":true,"result":{"botId":"remote-bot","items":[]}}'
+    ;;
+  "bot item list --bot Factory Lead --status needs-you --limit 50 --json --cursor "*)
+    printf '%s\n' '{"ok":true,"result":{"botId":"remote-bot","items":[]}}'
+    ;;
+  "bot item show "*" --json")
+    printf '%s\n' '{"ok":true,"result":{"item":{},"events":[]}}'
+    ;;
   "linear "*) echo "UNEXPECTED orca $*" >> "$STUB_LOG"; exit 99;;
 esac
 exit 0
@@ -133,9 +142,9 @@ run_local() { # DIR
 
 check_shape() { # LABEL FILE
   local L=$1 F=$2
-  okj "$L: valid JSON object with the exact twelve top-level keys" 'type == "object" and keys == ["claims","factory","features","generatedAt","limits","mergeLine","ownerQueue","recent","repositories","schemaVersion","sources","sweeps"]' "$F"
+  okj "$L: valid JSON object with the exact thirteen top-level keys" 'type == "object" and keys == ["claims","factory","features","generatedAt","limits","mergeLine","ownerQueue","questions","recent","repositories","schemaVersion","sources","sweeps"]' "$F"
   okj "$L: schemaVersion is 1" '.schemaVersion == 1' "$F"
-  okj "$L: features contains ticket-detail, merge-line and ticket-detail-remote" '.features | type == "array" and all(.[]; type == "string") and (index("ticket-detail") != null) and (index("merge-line") != null) and (index("ticket-detail-remote") != null)' "$F"
+  okj "$L: features contains ticket-detail, merge-line, ticket-detail-remote and questions" '.features | type == "array" and all(.[]; type == "string") and (index("ticket-detail") != null) and (index("merge-line") != null) and (index("ticket-detail-remote") != null) and (index("questions") != null)' "$F"
   okj "$L: mergeLine is null or rows match documented keys" '(.mergeLine == null) or (.mergeLine | type == "array" and all(.[]; type == "object" and keys == ["issue","place","pr","repository","status","waitingSince"]))' "$F"
   okj "$L: factory keys match documented set" '(.factory | type == "object" and keys == ["enabled","intakePause","templateCommit","version"])' "$F"
   okj "$L: limits keys match documented set" '(.limits | type == "object" and keys == ["ciWaitMaxMinutes","held","maxAttempts","maxHeld","slots","slotsUsed","stageTimeoutMinutes"])' "$F"
@@ -143,6 +152,7 @@ check_shape() { # LABEL FILE
   okj "$L: claim rows match documented keys" '(.claims == null) or (.claims | type == "array" and all(.[]; type == "object" and keys == ["attempts","blockedBy","issue","issueUrl","kind","lastProgressAt","needsOwner","ownerAction","pr","repository","review","skipped","stage","stageStartedAt","startedAt","status","statusReason","timeoutAt","title","waitingSince","worker","workspace"]))' "$F"
   okj "$L: blockedBy, review, pr, worker and workspace keys match documented sets" '(.claims == null) or (.claims | all(.[]; (.blockedBy | keys == ["issue","pr"]) and (.review | keys == ["approved","route","verdict","waitUntil"]) and (.pr | keys == ["checks","number","state","url"]) and (.worker | keys == ["live","model","role"]) and (.workspace | keys == ["branch","name"])))' "$F"
   okj "$L: ownerQueue rows match documented keys" '(.ownerQueue == null) or (.ownerQueue | type == "array" and all(.[]; type == "object" and keys == ["issue","since","title","type","url"]))' "$F"
+  okj "$L: questions rows match documented keys" '(.questions == null) or (.questions | type == "array" and all(.[]; type == "object" and keys == ["askCount","botId","issue","number","since","text","title"]))' "$F"
   okj "$L: sweeps rows match documented keys" '(.sweeps == null) or (.sweeps | type == "array" and length == 5 and all(.[]; type == "object" and keys == ["enabled","lastRunAt","lastStatus","name"]))' "$F"
   okj "$L: recent rows match documented keys" '(.recent == null) or (.recent | type == "array" and all(.[]; type == "object" and keys == ["issue","stage","time","type"]))' "$F"
   okj "$L: sources rows match documented keys" '(.sources | type == "array" and all(.[]; type == "object" and keys == ["message","name","readAt","state"]))' "$F"
@@ -184,7 +194,7 @@ run_remote "$FX"
 ok "--json --remote exits 0 with empty stderr" "[ $RC = 0 ] && [ ! -s '$T/log/err' ]"
 check_shape "remote" "$T/log/out"
 remote_features=$(jq -c '.features' "$T/log/out")
-ok "remote mode features contains ticket-detail, merge-line and ticket-detail-remote" "[ '$remote_features' = '[\"ticket-detail\",\"merge-line\",\"ticket-detail-remote\"]' ]"
+ok "remote mode features contains ticket-detail, merge-line, ticket-detail-remote and questions" "[ '$remote_features' = '[\"ticket-detail\",\"merge-line\",\"ticket-detail-remote\",\"questions\"]' ]"
 okj "features sits after generatedAt" '[keys_unsorted[]] | index("features") == (index("generatedAt") + 1)' "$T/log/out"
 okj "linear and forge sources are ok with readAt equal to generatedAt" '.generatedAt as $g | (.sources | map(select(.name == "linear")) | .[0]) as $l | (.sources | map(select(.name == "forge")) | .[0]) as $f | ($l.state == "ok" and $l.readAt == $g and $l.message == null) and ($f.state == "ok" and $f.readAt == $g and $f.message == null)' "$T/log/out"
 okj "titles and issue URLs fill from the Linear reads" '.claims | (map(select(.issue == "ENG-1"))[0] | .title == "First remote ticket" and .issueUrl == "https://linear.app/acme/issue/ENG-1") and (map(select(.issue == "ENG-4"))[0] | .title == "Fourth remote ticket" and .issueUrl == "https://linear.app/acme/issue/ENG-4")' "$T/log/out"

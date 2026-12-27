@@ -63,6 +63,15 @@ case "$*" in
     fi
     printf '%s\n' '{"ok":true,"result":{"stage":"running"}}'
     ;;
+  "bot item list --bot Factory Lead --status needs-you --limit 50 --json")
+    printf '%s\n' '{"ok":true,"result":{"botId":"test-bot","items":[]}}'
+    ;;
+  "bot item list --bot Factory Lead --status needs-you --limit 50 --json --cursor "*)
+    printf '%s\n' '{"ok":true,"result":{"botId":"test-bot","items":[]}}'
+    ;;
+  "bot item show "*" --json")
+    printf '%s\n' '{"ok":true,"result":{"item":{},"events":[]}}'
+    ;;
 esac
 exit 0
 EOF
@@ -128,9 +137,9 @@ run_sf() { # DIR [EXTRA_ARGS...]
 
 check_shape() { # LABEL FILE
   local L=$1 F=$2
-  okj "$L: valid JSON object with the exact twelve top-level keys" 'type == "object" and keys == ["claims","factory","features","generatedAt","limits","mergeLine","ownerQueue","recent","repositories","schemaVersion","sources","sweeps"]' "$F"
+  okj "$L: valid JSON object with the exact thirteen top-level keys" 'type == "object" and keys == ["claims","factory","features","generatedAt","limits","mergeLine","ownerQueue","questions","recent","repositories","schemaVersion","sources","sweeps"]' "$F"
   okj "$L: schemaVersion is 1" '.schemaVersion == 1' "$F"
-  okj "$L: features contains ticket-detail, merge-line and ticket-detail-remote" '.features | type == "array" and all(.[]; type == "string") and (index("ticket-detail") != null) and (index("merge-line") != null) and (index("ticket-detail-remote") != null)' "$F"
+  okj "$L: features contains ticket-detail, merge-line, ticket-detail-remote and questions" '.features | type == "array" and all(.[]; type == "string") and (index("ticket-detail") != null) and (index("merge-line") != null) and (index("ticket-detail-remote") != null) and (index("questions") != null)' "$F"
   okj "$L: mergeLine is null or rows match documented keys" '(.mergeLine == null) or (.mergeLine | type == "array" and all(.[]; type == "object" and keys == ["issue","place","pr","repository","status","waitingSince"]))' "$F"
   okj "$L: factory keys match documented set" '(.factory | type == "object" and keys == ["enabled","intakePause","templateCommit","version"])' "$F"
   okj "$L: limits keys match documented set" '(.limits | type == "object" and keys == ["ciWaitMaxMinutes","held","maxAttempts","maxHeld","slots","slotsUsed","stageTimeoutMinutes"])' "$F"
@@ -142,6 +151,7 @@ check_shape() { # LABEL FILE
   okj "$L: worker keys match documented set" '(.claims == null) or (.claims | all(.[]; (.worker | type == "object" and keys == ["live","model","role"])))' "$F"
   okj "$L: workspace keys match documented set" '(.claims == null) or (.claims | all(.[]; (.workspace | type == "object" and keys == ["branch","name"])))' "$F"
   okj "$L: ownerQueue rows match documented keys" '(.ownerQueue == null) or (.ownerQueue | type == "array" and all(.[]; type == "object" and keys == ["issue","since","title","type","url"]))' "$F"
+  okj "$L: questions rows match documented keys" '(.questions == null) or (.questions | type == "array" and all(.[]; type == "object" and keys == ["askCount","botId","issue","number","since","text","title"]))' "$F"
   okj "$L: sweeps rows match documented keys" '(.sweeps == null) or (.sweeps | type == "array" and length == 5 and all(.[]; type == "object" and keys == ["enabled","lastRunAt","lastStatus","name"]))' "$F"
   okj "$L: recent rows match documented keys" '(.recent == null) or (.recent | type == "array" and all(.[]; type == "object" and keys == ["issue","stage","time","type"]))' "$F"
   okj "$L: sources rows match documented keys" '(.sources | type == "array" and all(.[]; type == "object" and keys == ["message","name","readAt","state"]))' "$F"
@@ -152,6 +162,7 @@ check_shape() { # LABEL FILE
       (.startedAt | tsok) and (.stageStartedAt | tsok) and (.lastProgressAt | tsok) and
       (.waitingSince | tsok) and (.timeoutAt | tsok) and (.review.waitUntil | tsok))) and
     ((.ownerQueue // []) | all(.[]; (.since | tsok))) and
+    ((.questions // []) | all(.[]; (.since | tsok))) and
     ((.mergeLine // []) | all(.[]; (.waitingSince | tsok))) and
     ((.sweeps // []) | all(.[]; (.lastRunAt | tsok))) and
     ((.recent // []) | all(.[]; (.time | tsok))) and
@@ -182,7 +193,7 @@ okj "fresh install: factory-files source is ok with null message" '.sources | ma
 okj "fresh install: schemaVersion is 1 and factory has templateCommit" '.schemaVersion == 1 and (.factory.templateCommit | type) == "string" and (.factory.templateCommit | length) > 0' "$T/log/out"
 CLONE_VERSION=$(sed -n 1p "$D/VERSION")
 okj "fresh install: factory.version equals the clone VERSION" ".factory.version == \"$CLONE_VERSION\"" "$T/log/out"
-ok "fresh install: no gh or glab call, only read-only orca reads" "! grep -Eq '^(gh|glab) ' '$STUB_LOG' && ! grep '^orca ' '$STUB_LOG' | grep -Ev '^orca (automations list --json|automations runs --id [A-Za-z0-9_.:-]+ --limit 1 --json|orchestration worker-show --dispatch [A-Za-z0-9_.:-]+ --json --full)$' | grep -q . && grep -q '^orca automations list --json$' '$STUB_LOG'"
+ok "fresh install: no gh or glab call, only read-only orca reads" "! grep -Eq '^(gh|glab) ' '$STUB_LOG' && ! grep '^orca ' '$STUB_LOG' | grep -Ev '^orca (automations list --json|automations runs --id [A-Za-z0-9_.:-]+ --limit 1 --json|orchestration worker-show --dispatch [A-Za-z0-9_.:-]+ --json --full|bot item list --bot Factory Lead --status needs-you --limit 50 --json( --cursor [A-Za-z0-9:_.-]+)?|bot item show [A-Za-z0-9_.:-]+ --json)$' | grep -q . && grep -q '^orca automations list --json$' '$STUB_LOG'"
 
 echo "--- 2. changes nothing"
 before=$(snapshot "$HOME")
@@ -199,14 +210,14 @@ min_after=$(snapshot "$MINFX")
 ok "minimal install with no claims, logs, tmp or locks exits 0" "[ $RC = 0 ]"
 ok "minimal install snapshot is byte-identical before and after status" "[ '$min_before' = '$min_after' ]"
 ok "minimal install: no file or directory was created" "[ \"\$(find '$MINFX' -mindepth 1 | wc -l | tr -d ' ')\" = 1 ] && [ -f '$MINFX/intake-policy.json' ]"
-ok "minimal install: no gh or glab call, only read-only orca reads" "! grep -Eq '^(gh|glab) ' '$STUB_LOG' && ! grep '^orca ' '$STUB_LOG' | grep -Ev '^orca (automations list --json|automations runs --id [A-Za-z0-9_.:-]+ --limit 1 --json|orchestration worker-show --dispatch [A-Za-z0-9_.:-]+ --json --full)$' | grep -q . && grep -q '^orca automations list --json$' '$STUB_LOG'"
+ok "minimal install: no gh or glab call, only read-only orca reads" "! grep -Eq '^(gh|glab) ' '$STUB_LOG' && ! grep '^orca ' '$STUB_LOG' | grep -Ev '^orca (automations list --json|automations runs --id [A-Za-z0-9_.:-]+ --limit 1 --json|orchestration worker-show --dispatch [A-Za-z0-9_.:-]+ --json --full|bot item list --bot Factory Lead --status needs-you --limit 50 --json( --cursor [A-Za-z0-9:_.-]+)?|bot item show [A-Za-z0-9_.:-]+ --json)$' | grep -q . && grep -q '^orca automations list --json$' '$STUB_LOG'"
 okj "minimal install: empty claims, ownerQueue and recent with factory-files ok" '.claims == [] and .ownerQueue == [] and .recent == [] and .sources[0].state == "ok"' "$T/log/out"
 
 echo "--- 3 and 4. documented key sets and source rows"
-okj "sources has one row each for factory-files, orca, linear and forge in order" '.sources | map(.name) == ["factory-files","orca","linear","forge"]' "$T/log/out"
-okj "orca is ok with a readAt; linear and forge are not-requested with null readAt" '(.sources | map(select(.name == "orca")) | .[0]) as $o | (.sources | map(select(.name == "linear" or .name == "forge")) | all(.[]; .state == "not-requested" and .readAt == null)) and $o.state == "ok" and ($o.readAt | type) == "string" and $o.message == null' "$T/log/out"
-okj "orca message is null and linear and forge say remote not requested" '.sources | map(select(.name != "factory-files")) | map(.message) == [null,"remote not requested","remote not requested"]' "$T/log/out"
-okj "all source messages are null or from the closed list" '.sources | all(.[]; .message == null or (.message as $m | ["factory files read failed","orca not reachable","linear read failed","github checks read failed","gitlab checks read failed","remote not requested"] | index($m) != null))' "$T/log/out"
+okj "sources has one row each for factory-files, orca, orca-questions, linear and forge in order" '.sources | map(.name) == ["factory-files","orca","orca-questions","linear","forge"]' "$T/log/out"
+okj "orca and orca-questions are ok with a readAt; linear and forge are not-requested with null readAt" '(.sources | map(select(.name == "orca" or .name == "orca-questions")) | all(.[]; .state == "ok" and (.readAt | type) == "string" and .message == null)) and (.sources | map(select(.name == "linear" or .name == "forge")) | all(.[]; .state == "not-requested" and .readAt == null))' "$T/log/out"
+okj "orca message is null and linear and forge say remote not requested" '.sources | map(select(.name != "factory-files")) | map(.message) == [null,null,"remote not requested","remote not requested"]' "$T/log/out"
+okj "all source messages are null or from the closed list" '.sources | all(.[]; .message == null or (.message as $m | ["factory files read failed","orca not reachable","orca questions read failed","linear read failed","github checks read failed","gitlab checks read failed","remote not requested"] | index($m) != null))' "$T/log/out"
 
 echo "--- 5. old and new claim folders"
 new_fx
@@ -948,7 +959,7 @@ STUB_ORCA_AUTOMATIONS="$AUTOS_RO" STUB_ORCA_RUNS_MAP="$RUNS_RO" STUB_ORCA_WORKER
 after_home=$(snapshot "$HOME")
 after_ro=$(snapshot "$FX")
 ok "read only Orca run exits 0" "[ $RC = 0 ]"
-ok "read only Orca run calls all three read-only subcommands" "grep -q '^orca automations list --json$' '$STUB_LOG' && grep -q '^orca orchestration worker-show --dispatch disp-610 --json --full$' '$STUB_LOG' && grep -q '^orca automations runs --id ro-auto --limit 1 --json$' '$STUB_LOG'"
+ok "read only Orca run calls all read-only subcommands" "grep -q '^orca automations list --json$' '$STUB_LOG' && grep -q '^orca orchestration worker-show --dispatch disp-610 --json --full$' '$STUB_LOG' && grep -q '^orca automations runs --id ro-auto --limit 1 --json$' '$STUB_LOG' && grep -q '^orca bot item list --bot Factory Lead --status needs-you --limit 50 --json$' '$STUB_LOG'"
 ok "HOME snapshot is byte-identical across an Orca-reading status run" "[ '$before_home' = '$after_home' ]"
 ok "fixture snapshot is byte-identical across an Orca-reading status run" "[ '$before_ro' = '$after_ro' ]"
 SCRATCH="$T/scratchdir"
