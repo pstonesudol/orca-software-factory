@@ -116,9 +116,14 @@ Origin: `intake-policy.json` `dashboard.actions.approve` plus the presence of `b
 | -- | -- | -- | -- | -- |
 | `approve` | boolean | Whether the dashboard may offer the Approve button, which still goes through `bin/owner-approve.sh` as described in [OWNER-APPROVE-JSON.md](OWNER-APPROVE-JSON.md) | both | Never null |
 
-`approve` is `true` only when the policy value `dashboard.actions.approve` is the JSON boolean `true` and `bin/owner-approve.sh` exists beside `bin/status.sh`. Any other value, including the string `"true"` or the number `1`, a missing key, a missing or malformed `dashboard` or `actions` object, a missing `bin/owner-approve.sh`, or an unreadable policy gives `false`. `approve` is never null.
+`approve` is `true` only when the policy value `dashboard.actions.approve` is the JSON boolean `true` and `bin/owner-approve.sh` exists beside `bin/status.sh`.
+Any other value, including the string `"true"` or the number `1`, a missing key, a missing or malformed `dashboard` or `actions` object, a missing `bin/owner-approve.sh`, or an unreadable policy gives `false`.
+`approve` is never null.
 
-`actions` is additive under version 1. A consumer treats a missing `actions` object as all false. `bin/owner-approve.sh` applies the same switch rule, so a `false` here predicts its `switch-off` refusal. A valid policy object without a `repositories` map is reported here as `approve: false`, because the status report treats a policy without that map as unreadable, while `bin/owner-approve.sh` reads only the switch and does not require the map.
+`actions` is additive under version 1.
+A consumer treats a missing `actions` object as all false.
+With a readable policy that has a `repositories` map and with `bin/owner-approve.sh` present, `bin/status.sh` applies the same switch rule as `bin/owner-approve.sh`, so a `false` here predicts its `switch-off` refusal.
+Otherwise the answer can differ: an unreadable policy makes `bin/owner-approve.sh` answer `policy-unreadable`, a missing `bin/owner-approve.sh` leaves nothing to answer, and a valid policy object without a `repositories` map is reported here as `approve: false` even when the switch is true, while `bin/owner-approve.sh` reads only the switch and does not require the map.
 
 ### `limits`
 
