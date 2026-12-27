@@ -217,12 +217,14 @@ round_budget_ok() { # FILE KIND [EXTRA_USED]
   [ "$used" -lt "$max" ]
 }
 # review_rounds_real FILE PR [HEAD]: 0 when the claim's review record makes a base branch conflict
-# count as a real-problem round, 1 when the conflict can be a clash-only round. For PR, a recorded
-# finding with status open and blocking true makes the round real. A malformed review record, or a
-# missing or unreadable findings list, also counts as real; closed findings and open non-blocking
-# findings do not. A claim without reviewRounds keeps the earlier behaviour, except that a recorded
-# factory CHANGES_REQUESTED verdict on the current HEAD (reviewApproved false and reviewPostedHead
-# equal to HEAD) counts as real when HEAD is known.
+# count as a real-problem round, 1 when the conflict can be a clash-only round. For PR, a malformed
+# or unreadable review record stays real, and another pull request's record stays a clash. An empty
+# rounds list with an open blocking finding stays real; when the last recorded round is APPROVED,
+# earlier open findings are superseded and the round is a clash. Otherwise a finding with status
+# open and blocking true makes the round real; closed findings and open non-blocking findings do
+# not. A claim without reviewRounds keeps the earlier behaviour, except that a recorded factory
+# CHANGES_REQUESTED verdict on the current HEAD (reviewApproved false and reviewPostedHead equal to
+# HEAD) counts as real when HEAD is known.
 review_rounds_real() { # FILE PR [HEAD]
   local file=$1 pr=$2 head=${3:-} verdict
   verdict=$(jq -r --arg pr "$pr" --arg head "$head" '
@@ -237,6 +239,8 @@ review_rounds_real() { # FILE PR [HEAD]
     elif ((.reviewRounds.findings | type) != "array") then "real"
     elif ((.reviewRounds.findings | all(valid_finding)) | not) then "real"
     elif ((.reviewRounds.rounds | all(valid_round)) | not) then "real"
+    elif ((.reviewRounds.rounds | length) == 0) and (.reviewRounds.findings | any(.status == "open" and .blocking == true)) then "real"
+    elif ((.reviewRounds.rounds | length) > 0) and (.reviewRounds.rounds[-1].verdict == "APPROVED") then "clash"
     elif (.reviewRounds.findings | any(.status == "open" and .blocking == true)) then "real"
     else "clash" end
   ' "$file" 2>/dev/null) || verdict=real

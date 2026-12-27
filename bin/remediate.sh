@@ -5,8 +5,8 @@
 # owner approval after a head change) and that has no live worker and no pr-<N> lock, starts one pr-maintenance fix
 # worker under the pr-<N> lock. The start counts one round against limits.maxRemediationAttempts for a real problem,
 # or against limits.maxClashRounds when the base branch conflict is the only blocker and the round is clash-only: not
-# when the claim's review record has an open blocking finding for this pull request or is malformed, and not when the
-# required checks fail without proof of a base-only update. Blocker detection is
+# when the claim's review record has an open blocking finding for this pull request while its latest recorded round is
+# not APPROVED, or is malformed, and not when the required checks fail without proof of a base-only update. Blocker detection is
 # read-only (clear-approval.sh --dry); the real review/approval clear runs only after the round cap and pr-<N> lock are
 # settled, and a clear persists staleReviewPending so a later sweep (for example after approvals.sh already ran the
 # clear) still sees the stale blocker; it is cleared only once the PR head moves past the head and PR recorded at
@@ -657,7 +657,8 @@ while [ "$i" -lt "$COUNT" ]; do
   fi
   # Blockers, cheapest and most specific first. Failing CI is never a trigger here (bin/recover.sh and the ci_failed
   # event already own it). When the base branch conflict is the only blocker, the round is a real-problem round when
-  # review_rounds_real finds an open blocking review finding for this pull request or a malformed review record. It is
+  # review_rounds_real finds a malformed review record, or an open blocking review finding for this pull request
+  # while the latest recorded round is not APPROVED. It is
   # also real when the required checks fail or cannot be read, unless base_clash_proof proves a base-only update
   # caused it. Pending checks are not a failure, and neither an open review finding nor a failed check ever becomes a
   # blocker or a trigger on its own.
@@ -741,9 +742,9 @@ while [ "$i" -lt "$COUNT" ]; do
   fi
   BLOCKER_DESC=$(IFS='; '; echo "${BLOCKERS[*]}")
   # A round is a base branch clash round only when the base branch conflict is the sole blocker, the claim's review
-  # record holds no open blocking finding for this pull request and can be read, and the required checks are not
-  # failing (or a failed or unreadable read is proven to come from a base-only update). Pending checks are not a
-  # failure.
+  # record is readable with no open blocking finding for this pull request still outstanding (a latest APPROVED
+  # round supersedes earlier open findings), and the required checks are not failing (or a failed or unreadable read
+  # is proven to come from a base-only update). Pending checks are not a failure.
   ROUND_KIND=real
   if [ "$HAS_CLASH" = 1 ] && [ "$HAS_NON_CLASH" = 0 ]; then
     REVIEW_HEAD=${ROW_HEAD:-$PR_HEAD}
