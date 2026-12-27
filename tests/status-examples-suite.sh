@@ -17,6 +17,7 @@ mkdir -p "$T/home" "$T/stub" "$T/log"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
 STATUS="$D/bin/status.sh"
 EX="$D/docs/status-examples"
+DOC="$D/docs/STATUS-JSON.md"
 pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
 
@@ -269,12 +270,48 @@ def keysets($p):
 }
 JQ
 
+# Documented nullable paths are derived from the field tables in docs/STATUS-JSON.md:
+# a row is nullable when its Type column ends in " or null". Section headings name the
+# path prefix for that table ("### Top level" is the root, backticked headings are paths).
+awk -F'|' '
+  /^### / {
+    h = $0
+    sub(/^### /, "", h)
+    if (h == "Top level") {
+      prefix = ""
+    } else if (h ~ /^`/) {
+      sub(/^`/, "", h)
+      sub(/`.*/, "", h)
+      prefix = h
+    } else {
+      prefix = ""
+    }
+    next
+  }
+  /^\| `/ {
+    field = $2; type = $3
+    gsub(/^ +| +$/, "", field)
+    gsub(/^ +| +$/, "", type)
+    gsub(/`/, "", field)
+    if (type ~ / or null$/) {
+      if (prefix == "") print field
+      else print prefix "." field
+    }
+  }
+' "$DOC" > "$T/nullable-paths.txt"
+jq -R -s 'split("\n") | map(select(length > 0))' "$T/nullable-paths.txt" > "$T/nullable-paths.json"
+
 cat > "$T/compare.jq" <<'JQ'
-($ex[0]) as $e | ($ref[0]) as $r |
+($ex[0]) as $e | ($ref[0]) as $r | ($nullable[0]) as $n |
 (
   [ $e.types | keys[] as $p
     | select(($r.types | has($p)) | not)
     | "\($file): \($p) example=\($e.types[$p] | tojson) reference=missing" ]
+  +
+  [ $e.types | keys[] as $p
+    | select(($e.types[$p] | index("null")) != null)
+    | select(($n | index($p)) == null)
+    | "\($file): \($p) example=\($e.types[$p] | tojson) reference=\($r.types[$p] // [] | tojson) null is not documented as nullable" ]
   +
   [ $e.types | keys[] as $p
     | select(($r.types | has($p))
@@ -298,6 +335,7 @@ compare_example() { # FILE
     return 1
   fi
   if ! jq -rn --arg file "$base" --slurpfile ref "$T/ref-shape.json" --slurpfile ex "$T/cmp-shape.json" \
+      --slurpfile nullable "$T/nullable-paths.json" \
       -f "$T/compare.jq" > "$T/cmp-problems.txt" 2>/dev/null; then
     printf '%s: comparison failed\n' "$base"
     return 1
@@ -452,11 +490,17 @@ else
       sed 's/^/      /' "$T/selftest.out" 2>/dev/null
     fi
   }
+  ok "nullable path list is derived from STATUS-JSON.md" "jq -e 'index(\"claims[].title\") != null and index(\"factory.enabled\") != null and index(\"ownerQueue\") != null and index(\"schemaVersion\") == null and index(\"factory\") == null and index(\"claims[].issue\") == null' '$T/nullable-paths.json' >/dev/null 2>&1"
   selftest_fail "a field deleted from one claim row" 'del(.claims[0].title)' 'claims\[\]'
   selftest_fail "an undocumented field added to one claim row" '.claims[0].undocumentedField = "x"' 'undocumentedField'
   selftest_fail "a string field changed to a number" '.claims[0].title = 12345' 'claims\[\]\.title'
+  selftest_fail "an undocumented null in claims[0].issue" '.claims[0].issue = null' 'claims\[\]\.issue'
+  selftest_fail "an undocumented null in schemaVersion" '.schemaVersion = null' '^selftest.json: schemaVersion '
+  selftest_fail "an undocumented null in factory" '.factory = null' '^selftest.json: factory '
   selftest_pass "only values changed" '.claims[0].issue = "FX-999" | .claims[0].title = "Another invented title" | .generatedAt = "2026-01-02T03:04:05Z"'
   selftest_pass "a documented nullable field set to null" '.claims[0].title = null'
+  selftest_pass "a documented nested nullable field set to null" '.factory.enabled = null'
+  selftest_pass "a documented top-level nullable field set to null" '.ownerQueue = null'
   selftest_pass "a documented nullable field given a non-null value of its documented type" '.claims[0].pr.number = 321'
 fi
 
