@@ -53,7 +53,7 @@ Review carried over to head \`${head:0:12}\`: the PR's own change has the same p
 }
 # Conditions that do not depend on the branch being up to date (merge.requires, minus CI and merge state).
 verify_common() { # [ready]: "ready" skips only the allowBotMerge check (global and repository), for the first pass that parks the PR as green and reviewed
-  local un="" base revs me blocked
+  local un="" base revs me blocked lj labels
   gh_try cr_view "$R" "$PR" baseBranch || api_error "could not read PR base"
   base=$(jq -r .baseBranch < "$GH_TRY_FILE")
   [ "$base" = "$BASE_BRANCH" ] || fail "PR base is not $BASE_BRANCH"
@@ -73,7 +73,19 @@ verify_common() { # [ready]: "ready" skips only the allowBotMerge check (global 
     blocked=$(printf '%s' "$revs" | jq -r --arg me "$me" '[.[] | select(.state=="CHANGES_REQUESTED" and .login!=$me) | .login] | unique | join(", ")')
     [ -z "$blocked" ] || fail "changes requested by $blocked"
   fi
-  retry orca linear issue "$K" --json | jq -r '[.result.issue.labels[].name]|join(",")' | grep -q -E 'needs-human|security' && fail "blocking label on $K"
+  # Read the ticket labels without a pipeline: a failed, empty or malformed Linear answer is an API error to retry,
+  # never "no blocking label". This applies to bin/merge.sh as well as the batch verification.
+  lj=$(retry orca linear issue "$K" --json 2>/dev/null) || api_error "could not read the labels of $K from Linear after 3 attempts"
+  [ -n "$lj" ] || api_error "could not read the labels of $K from Linear: the answer was empty"
+  labels=$(printf '%s\n' "$lj" | jq -r '
+    if ((.result | type) != "object")
+       or ((.result.issue | type) != "object")
+       or ((.result.issue.labels | type) != "array")
+       or any(.result.issue.labels[]; (type != "object") or ((.name | type) != "string"))
+    then error("malformed issue labels")
+    else [.result.issue.labels[].name] | join(",") end
+  ' 2>/dev/null) || api_error "could not parse the labels of $K from Linear"
+  if printf '%s\n' "$labels" | grep -qE '(^|,)(needs-human|security)(,|$)'; then fail "blocking label on $K"; fi
   if [ "$1" = ready ]; then jq -e '.enabled==true' "$POL" >/dev/null || fail "policy is disabled"
   else
     jq -e '.enabled==true' "$POL" >/dev/null || fail "policy is disabled"
