@@ -75,7 +75,9 @@ for K in $("$SF/bin/claimctl.sh" active); do
     echo "approved $K PR $PR via $HOW"; log "$K" approvals "approval signal ($HOW) on PR $PR, merging"
     "$SF/bin/claimctl.sh" set-stage "$K" merge-queue
     unlock_claim
-    nohup bash -c "'$SF/bin/merge.sh' '$K' '$PR' '$SUBJ' && '$SF/bin/finish.sh' '$K' '$PR'" > "$SF/logs/approve-$K.log" 2>&1 &
+    # Pass the title (and every other value) as an argument to a fixed command string, never inside it: the title is
+    # untrusted text and may hold quotes, dollar signs or shell syntax, so it must never be parsed as code.
+    nohup bash -c '"$1/bin/merge.sh" "$2" "$3" "$4" && "$1/bin/finish.sh" "$2" "$3"' sf-merge-then-finish "$SF" "$K" "$PR" "$SUBJ" > "$SF/logs/approve-$K.log" 2>&1 &
   elif [ "$ARC" -eq 1 ]; then
     echo "waiting $K PR $PR since $SINCE"; unlock_claim
   else

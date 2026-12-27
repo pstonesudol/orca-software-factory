@@ -468,4 +468,87 @@ rc=$(STUB_HAS_APPROVED=1 STUB_DIFF=changed STUB_OLD_HEAD="$AP_OLD" STUB_COMPARE_
 ok "DEV-614: --dry clean merge with objects missing locally still keeps via a throwaway git dir" "[ $rc = 0 ] && ! grep -q 'WOULD clear' '$T/out' && grep -q 'approval kept: clean merge of the base branch, no new code' '$T/out'"
 ok "DEV-614: --dry clean merge leaves the checkout refs and object store untouched" "[ \"\$(ap_snap '$APG/dryco')\" = '$DRY_SNAP_BEFORE' ] && [ \"\$(git -C '$APG/dryco' rev-parse refs/remotes/origin/main)\" = '$DRY_MAIN_REF' ] && ! git -C '$APG/dryco' cat-file -e \"$AP_CLEAN^{commit}\" 2>/dev/null && ! git -C '$APG/dryco' cat-file -e \"$AP_OLD^{commit}\" 2>/dev/null"
 
+echo "--- DEV-764: a hostile pull request title"
+set_policy() { jq "$1" "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"; }
+wait_for() { local i=0 max=${2:-50}; while [ "$i" -lt "$max" ]; do eval "$1" && return 0; i=$((i+1)); sleep 0.2; done; return 1; }
+DEV764_OLD_ALLOW=$(jq -r '.merge.allowBotMerge' "$SF/intake-policy.json")
+set_policy '.merge.allowBotMerge=true'
+cp "$SF/bin/merge.sh" "$T/merge.real"
+cp "$SF/bin/finish.sh" "$T/finish.real"
+cat > "$SF/bin/merge.sh" <<'EOS'
+#!/bin/bash
+: > "$DEV764_MERGE_ARGV"
+for a in "$@"; do printf '%s\n' "$a" >> "$DEV764_MERGE_ARGV"; done
+: > "$DEV764_MERGE_ARGV.done"
+exit "${DEV764_MERGE_RC:-0}"
+EOS
+cat > "$SF/bin/finish.sh" <<'EOS'
+#!/bin/bash
+: > "$DEV764_FINISH_ARGV"
+for a in "$@"; do printf '%s\n' "$a" >> "$DEV764_FINISH_ARGV"; done
+: > "$DEV764_FINISH_ARGV.done"
+exit "${DEV764_FINISH_RC:-0}"
+EOS
+chmod +x "$SF/bin/merge.sh" "$SF/bin/finish.sh"
+HOSTILE_TITLE="list the owner's \"open\" questions \$(touch $T/CANARY1) \`touch $T/CANARY2\` \$HOME; rm -rf $T/CANARY3"
+printf '%s\n' "$HOSTILE_TITLE" > "$T/hostile-title"
+PLAIN_TITLE='A plain title (#5)'
+printf '%s\n' "$PLAIN_TITLE" > "$T/plain-title"
+claim_subj() { # HEAD DIFF_SHA PATCH_ID PATCH_SHAPE SUBJECT
+  claim "$1" "$2" "$3" "$4"
+  jq --arg s "$5" '. + {mergeSubject:$s}' "$ST" > "$ST.tmp" && mv "$ST.tmp" "$ST"
+}
+dev764_reset() {
+  rm -f "$T/merge.argv" "$T/merge.argv.done" "$T/finish.argv" "$T/finish.argv.done" \
+    "$T/CANARY1" "$T/CANARY2" "$T/CANARY3" "$SF/logs/approve-ENG-1.log"
+  : > "$STUB_LOG"; rm -f "$STUB_LABELS_FILE" "$STUB_REMOVE_COUNT"
+  echo abc123 > "$STUB_HEAD_FILE"
+}
+dev764_run() { # SUBJECT DRY MERGE_RC
+  local dry=$2 mrc=${3:-0} rc=0
+  dev764_reset
+  claim_subj abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE" "$1"
+  if [ "$dry" = 1 ]; then
+    STUB_HAS_APPROVED=1 STUB_DIFF=same GH_TRY_FAST=1 FACTORY_PROJECT="Test App" \
+      DEV764_MERGE_ARGV="$T/merge.argv" DEV764_FINISH_ARGV="$T/finish.argv" DEV764_MERGE_RC="$mrc" \
+      "$SF/bin/approvals.sh" --dry > "$T/out" 2>&1 </dev/null || rc=$?
+  else
+    STUB_HAS_APPROVED=1 STUB_DIFF=same GH_TRY_FAST=1 FACTORY_PROJECT="Test App" \
+      DEV764_MERGE_ARGV="$T/merge.argv" DEV764_FINISH_ARGV="$T/finish.argv" DEV764_MERGE_RC="$mrc" \
+      "$SF/bin/approvals.sh" > "$T/out" 2>&1 </dev/null || rc=$?
+  fi
+  return "$rc"
+}
+
+dev764_run "$HOSTILE_TITLE" 0 0; rc=$?
+wait_for "[ -f '$T/merge.argv.done' ]"; w=$?
+ok "DEV-764: the background merge starts with a hostile title and logs no syntax error" "[ $rc = 0 ] && [ $w = 0 ] && [ -f '$SF/logs/approve-ENG-1.log' ] && ! grep -qiE 'syntax error|unexpected EOF' '$SF/logs/approve-ENG-1.log'"
+sed -n '3p' "$T/merge.argv" > "$T/merge.third"
+ok "DEV-764: merge.sh receives exactly three arguments and the title byte for byte" "[ \"\$(wc -l < '$T/merge.argv' | tr -d ' ')\" = 3 ] && cmp -s '$T/merge.third' '$T/hostile-title'"
+ok "DEV-764: no command in the hostile title ran and the literal text is preserved" "[ ! -e '$T/CANARY1' ] && [ ! -e '$T/CANARY2' ] && [ ! -e '$T/CANARY3' ] && grep -Fq '\$(touch ' '$T/merge.argv' && grep -Fq '\`touch ' '$T/merge.argv' && grep -Fq '\$HOME' '$T/merge.argv' && grep -Fq 'rm -rf ' '$T/merge.argv'"
+wait_for "[ -f '$T/finish.argv.done' ]"; w=$?
+ok "DEV-764: finish.sh runs after a successful merge with the key and PR number and nothing else" "[ $w = 0 ] && [ \"\$(wc -l < '$T/finish.argv' | tr -d ' ')\" = 2 ] && [ \"\$(sed -n '1p' '$T/finish.argv')\" = 'ENG-1' ] && [ \"\$(sed -n '2p' '$T/finish.argv')\" = '5' ]"
+
+dev764_run "$HOSTILE_TITLE" 0 1; rc=$?
+wait_for "[ -f '$T/merge.argv.done' ]"; w=$?
+sleep 0.5
+ok "DEV-764: finish.sh does not run when merge.sh exits nonzero" "[ $rc = 0 ] && [ $w = 0 ] && [ ! -e '$T/finish.argv.done' ] && [ ! -e '$T/finish.argv' ]"
+
+dev764_run "$HOSTILE_TITLE" 1 0; rc=$?
+sleep 0.5
+ok "DEV-764: the dry sweep starts no merge or finish with the hostile title" "[ $rc = 0 ] && grep -q 'WOULD merge ENG-1 PR 5' '$T/out' && [ ! -e '$T/merge.argv' ] && [ ! -e '$T/merge.argv.done' ] && [ ! -e '$T/finish.argv' ] && [ ! -e '$SF/logs/approve-ENG-1.log' ]"
+
+dev764_run "$PLAIN_TITLE" 0 0; rc=$?
+wait_for "[ -f '$T/finish.argv.done' ]"; w=$?
+sed -n '3p' "$T/merge.argv" > "$T/merge.third"
+ok "DEV-764: a plain title still reaches merge.sh unchanged and runs finish.sh" "[ $rc = 0 ] && [ $w = 0 ] && [ \"\$(wc -l < '$T/merge.argv' | tr -d ' ')\" = 3 ] && cmp -s '$T/merge.third' '$T/plain-title' && [ \"\$(wc -l < '$T/finish.argv' | tr -d ' ')\" = 2 ] && ! grep -qiE 'syntax error|unexpected EOF' '$SF/logs/approve-ENG-1.log'"
+
+BAD_C_OUT=$(grep -nE '(^|[^[:alnum:]_])(bash|sh)[[:space:]]+-c[[:space:]]*"' "$D"/bin/*.sh 2>/dev/null); BAD_C_RC=$?
+ok "DEV-764: no script in bin/ passes a double quoted command string to bash -c or sh -c" "[ $BAD_C_RC -ne 0 ]"
+[ $BAD_C_RC -ne 0 ] || printf '%s\n' "$BAD_C_OUT"
+
+mv "$T/merge.real" "$SF/bin/merge.sh"; chmod +x "$SF/bin/merge.sh"
+mv "$T/finish.real" "$SF/bin/finish.sh"; chmod +x "$SF/bin/finish.sh"
+set_policy ".merge.allowBotMerge=$DEV764_OLD_ALLOW"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
