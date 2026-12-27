@@ -199,6 +199,31 @@ open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"cle
 run STUB_THREADS=1
 ok "an unresolved thread on a factory pull request exits 0" "[ $rc = 0 ] && grep -q 'graphql' '$STUB_LOG'"
 
+defaults; claim_record ENG-4 "fix"
+open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"fail"}]\n' > "$T/checks-4.json"
+run
+ok "DEV-658 (F2b): a failing check on a stage fix pull request still wakes the sweep" "[ $rc = 0 ]"
+
+defaults; claim_record ENG-4 "fix"
+open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-4.json"
+run
+ok "DEV-658 (F2d): a green stage fix pull request with no other blocker wakes the sweep" "[ $rc = 0 ]"
+
+defaults; claim ENG-4 '{"issue":"ENG-4","repo":"acme/test-app","stage":"fix","ownerAskedAt":"2020-01-01T00:00:00Z"}'
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-4.json"
+run
+ok "DEV-658 (F9): a green stage fix pull request already with the owner (ownerAskedAt set, ticket still needs-human) stays quiet" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+defaults; claim_record ENG-4 "review"
+open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"pass"}]\n' > "$T/checks-4.json"
+run
+ok "a green stage review pull request with no blocker is quiet (the new wake is stage fix only)" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
 # A stale claim makes the real watchdog --dry print WOULD release.
 defaults
 claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"dev","stageStartedAt":"2020-01-01T00:00:00Z","updatedAt":"2020-01-01T00:00:00Z"}'
@@ -905,6 +930,40 @@ ok "mergeable unknown exits 0" "[ $rc = 0 ] && [ ! -s '$T/err' ] && ! grep -q 's
 healthy
 run STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"fail"}]'
 ok "a failing check exits 0" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+# DEV-658 PR 153 (F20): judged through checks_by_name, the same per-name, newest-run-wins, checksRe-filtered rule
+# bin/remediate.sh now judges stage fix through, so the two scripts agree: a rerun that recovered a failed check
+# must not wake the sweep for nothing, and a check that is not required at all must not either.
+healthy
+run STUB_CHECKS_JSON='[{"name":"build","state":"fail","at":"2020-01-01T00:00:00Z"},{"name":"build","state":"pass","at":"2020-01-02T00:00:00Z"}]'
+ok "F20: fail then pass for one name (a rerun recovered) exits 1, agreeing with bin/remediate.sh" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+healthy
+run STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"lint","state":"fail"}]'
+ok "F20: a failing check that is not required (does not match checksRe) exits 1, agreeing with bin/remediate.sh" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+# FINDING 1 PR 153: "other" (SKIPPED, NEUTRAL, ACTION_REQUIRED or STALE on GitHub, a manual or skipped job on
+# GitLab, or conflicting or unordered runs checks_by_name cannot resolve to one state) is not something a fix
+# worker can repair, so only "fail" wakes the sweep, the same read bin/remediate.sh now gives it.
+healthy
+run STUB_CHECKS_JSON='[{"name":"build","state":"other"}]'
+ok "FINDING 1 PR 153: other alone exits 1, agreeing with bin/remediate.sh" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+healthy
+run STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"test","state":"other"}]'
+ok "FINDING 1 PR 153: other beside a pass exits 1, agreeing with bin/remediate.sh" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+healthy
+run STUB_CHECKS_JSON='[{"name":"build","state":"fail"},{"name":"test","state":"other"}]'
+ok "FINDING 1 PR 153: other beside a fail still exits 0, agreeing with bin/remediate.sh" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
+
+healthy
+run STUB_CHECKS_JSON='[{"name":"build","state":"pass"},{"name":"build","state":"other"}]'
+ok "FINDING 1 PR 153: conflicting runs with no failure (resolves to other) exits 1, agreeing with bin/remediate.sh" "[ $rc = 1 ] && [ ! -s '$T/err' ]"
+
+healthy
+run STUB_CHECKS_JSON='[{"name":"build","state":"other"}]' STUB_THREADS=1
+ok "FINDING 1 PR 153: other beside another blocker (an unresolved thread) still exits 0 for the thread" "[ $rc = 0 ] && [ ! -s '$T/err' ] && grep -q 'graphql' '$STUB_LOG'"
 
 healthy
 run STUB_THREADS=1

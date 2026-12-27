@@ -19,7 +19,9 @@ jobs:
   suites:
     name: suites ${{ matrix.shard }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The shard plan (tests/suite-weights.tsv) balances to roughly 1000 seconds a shard, and the hosted runners
+    # vary by about 20 percent run to run, so 20 minutes was cutting off an otherwise-passing slow shard.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:

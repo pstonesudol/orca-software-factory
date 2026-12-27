@@ -55,7 +55,7 @@ case "$*" in
     lbl_init
     printf '{"labels":%s}\n' "$(jq -Rn '[inputs]' < "$STUB_LABELS_FILE")"
     exit 0;;
-  *"--json state "*) echo '{"state":"open"}'; exit 0;;
+  *"--json state "*) printf '{"state":"%s"}\n' "${STUB_PR_STATE:-open}"; exit 0;;
   *"--json headRefOid"*)
     if [ "${STUB_HEAD_READ_FAIL:-0}" = 1 ]; then echo "gh: simulated head read failure" >&2; exit 1; fi
     echo "{\"headSha\":\"$(gh_head)\"}"; exit 0;;
@@ -137,6 +137,13 @@ EOS
 cat > "$T/stub/orca" <<'EOS'
 #!/bin/bash
 echo "orca $*" >> "$STUB_LOG"
+case "$1 $2" in
+  "orchestration worker-list")
+    [ "${STUB_WORKER_LIST_FAIL:-0}" = 1 ] && exit 1
+    if [ -n "${STUB_WORKER_LIST_RAW:-}" ]; then printf '%s\n' "$STUB_WORKER_LIST_RAW"; exit 0; fi
+    if [ -n "${STUB_WORKER_LIST:-}" ]; then printf '%s\n' "$STUB_WORKER_LIST"; exit 0; fi
+    printf '{"ok":true,"result":{"workers":[],"scope":{"source":"all"},"nextCursor":null}}\n'; exit 0;;
+esac
 echo '{"result":{"issue":{"identifier":"ENG-1","title":"Test","labels":[]}}}'
 exit 0
 EOS
@@ -366,6 +373,18 @@ claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"; clear_review; echo def456 > 
 rc=0
 STUB_HAS_APPROVED=1 STUB_LABELS_FAIL=1 GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" --dry > "$T/out" 2>&1 </dev/null || rc=$?
 ok "approvals.sh --dry exits 2 when clear-approval --dry cannot read labels" "[ $rc = 2 ] && grep -q 'simulated labels read failure' '$T/out' && grep -q 'approval cleanup failed for ENG-1 PR 5 (exit 2)' '$T/out' && ! grep -q 'waiting for manual merge' '$T/out'"
+
+echo "--- DEV-658 PR 153 (B1): approvals.sh probes the mark before releasing a claim whose pull request was closed"
+claim abc123 "$SAME_SHA" "$SAME_PID" "$SAME_SHAPE"
+WT="$T/co-worktree-mark"
+"$SF/bin/claimctl.sh" set-json ENG-1 startInProgress "$(jq -nc --arg s fix --arg w "$WT" --arg at "2026-12-25T17:00:00Z" --arg by run-ENG-1-1 '{stage:$s,worktree:$w,at:$at,by:$by}')"
+: > "$STUB_LOG"
+STUB_PR_STATE=closed STUB_WORKER_LIST="$(jq -nc --arg w "repo-id::${WT}" '{ok:true,result:{workers:[{workspace:$w,liveness:"live",dispatchId:"disp-closed-live",terminalState:"active"}],scope:{source:"all"},nextCursor:null}}')" GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" > "$T/out" 2>&1 </dev/null; rc=$?
+ok "a live mark on a closed PR's claim: left untouched instead of released blind, no needs-human label" "[ $rc = 0 ] && grep -q 'start in progress for ENG-1 (live dispatch disp-closed-live for stage fix); not touching the claim' '$T/out' && jq -e '.stage==\"awaiting-approval\" and .startInProgress.stage==\"fix\"' '$ST' >/dev/null && ! grep -q 'orca linear label add' '$STUB_LOG'"
+: > "$STUB_LOG"
+STUB_PR_STATE=closed STUB_WORKER_LIST_RAW='not json' GH_TRY_FAST=1 FACTORY_PROJECT="Test App" "$SF/bin/approvals.sh" > "$T/out" 2>&1 </dev/null; rc=$?
+ok "an unreadable mark on a closed PR's claim: also left untouched, no needs-human label" "[ $rc = 0 ] && grep -q 'start in progress for ENG-1 and Orca could not be read; not touching the claim' '$T/out' && jq -e '.stage==\"awaiting-approval\" and .startInProgress.stage==\"fix\"' '$ST' >/dev/null && ! grep -q 'orca linear label add' '$STUB_LOG'"
+"$SF/bin/claimctl.sh" set-field ENG-1 startInProgress null
 
 echo "--- DEV-614: a clean base merge keeps the review and approval"
 APG="$T/gitproof"; mkdir -p "$APG"

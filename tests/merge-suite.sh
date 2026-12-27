@@ -651,6 +651,9 @@ case "$1 $2" in
       git -C "$STUB_REPO_DIR" branch -D "$(basename "$_p")" >/dev/null 2>&1 || true
     fi;;
   "orchestration worker-start") echo '{"result":{"dispatchId":"stub-dispatch-1"}}';;
+  "orchestration worker-list")
+    if [ -n "${STUB_WORKER_LIST:-}" ]; then printf '%s\n' "$STUB_WORKER_LIST"; exit 0; fi
+    printf '{"ok":true,"result":{"workers":[],"scope":{"source":"all"},"nextCursor":null}}\n';;
   "orchestration worker-read")
     if [ "${STUB_JUDGE_BLOCK:-0}" = 1 ]; then echo '{"result":{"transcript":{"messages":[]}}}'
     elif [ "${STUB_BAD_JUDGE:-0}" = 1 ]; then echo '{"result":{"transcript":{"messages":[{"role":"assistant","blocks":[{"type":"text","text":"No score line here."}]}]}}}'
@@ -673,6 +676,17 @@ jq '.enabled=true' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-po
 # the stub diff hash must match what bin/lib.sh or merge.sh computes; the review comment line is rebuilt from the real hash below
 mkdir -p "$SF/state/claims/test-app/ENG-1"; echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"
 run() { : > "$STUB_LOG"; : > "$STUB_LABEL_REMOVED"; : > "$STUB_LABEL_ADDED"; rm -f "$STUB_LOG.merge" "$STUB_HEAD_COUNTER" "$STUB_CHECKS_COUNTER" "$STUB_COMMENTS_COUNTER"; "$SF/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/out" 2>&1 </dev/null; echo $?; }
+
+# DEV-658: a start killed before it recorded its dispatch leaves a live mark, so merge.sh stops without touching the claim.
+WT_MARK="$HOME/orca/workspaces/test-app/eng-1-wt"
+mkdir -p "$WT_MARK"
+jq --arg w "$WT_MARK" '.startInProgress={stage:"fix",worktree:$w,at:"2026-12-25T17:00:00Z",by:"run-ENG-1-1"}' "$SF/state/claims/test-app/ENG-1/state.json" > "$T/eng1-mark.json" && mv "$T/eng1-mark.json" "$SF/state/claims/test-app/ENG-1/state.json"
+cp "$SF/state/claims/test-app/ENG-1/state.json" "$T/eng1-mark.before"
+rc=$(STUB_WORKER_LIST="$(jq -nc --arg w "$WT_MARK" '{ok:true,result:{workers:[{workspace:$w,liveness:"live",dispatchId:"disp-mark-1",terminalState:"active"}],scope:{source:"all"},nextCursor:null}}')" run)
+ok "a live mark: merge.sh exits 8 and does not touch the claim" "[ $rc = 8 ] && cmp -s '$SF/state/claims/test-app/ENG-1/state.json' '$T/eng1-mark.before'"
+ok "a live mark: no merge call is made and the stop is logged" "[ ! -e '$STUB_LOG.merge' ] && grep -q 'start in progress (live dispatch disp-mark-1 for stage fix); not touching the claim' '$SF/logs/factory.jsonl'"
+echo '{"issue":"ENG-1","stage":"review","reviewApproved":true}' > "$SF/state/claims/test-app/ENG-1/state.json"
+
 rc=$(STUB_NOREVIEW=1 run)
 ok "no factory review comment: still fails (needs human)" "[ $rc = 2 ] && grep -q 'no factory review comment' '$T/out'"
 ok "bot merging off, no review: the failure is the review, not the policy" "! grep -q 'policy forbids merge' '$T/out'"
