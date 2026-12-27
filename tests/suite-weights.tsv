@@ -1,17 +1,23 @@
 # Suite weights in seconds, used by scripts/shard-suites.sh to balance CI shards.
 # Rebuilt by averaging two CI runs of pull request 153 (factory/DEV-658, pull_request event) for every suite
-# that finished in both: run 52073596747 (head 212fe185, completed) and run 52081494835 (head 4ee5e8f8;
-# suites 1 to 3 completed, suites 4 cancelled at the 20 minute limit after finishing review-comment-suite).
-# 71 rows are that average; 4 rows (approval-sweep, glossary, merge-metrics, overlap-switch) only exist in
-# run 52081494835, since they were added to this branch after run 52073596747 ran, so use that run alone;
-# brew-formula-suite only exists in run 52073596747 (it ran after the cutoff point in run 52081494835's
-# shard 4), so uses that run alone; the 5 rows neither run ever reached (affected-suites, pin-actions,
-# review-comment, roles-diagram, shim; all four of this pull request's suite-adding commits landed in
-# shards that put them after the point either run stopped recording) keep the last successful push run on
-# main, 51974117251 (completed 2026-12-26). remediate-suite and recover-suite are also a plain average of
-# the two runs (296s and 154s): a round of shortening work on this pull request (the F13 flaky-wait fix and
-# removing fixed sleeps) was measured locally and did not show a reliable wall-time improvement outside
-# normal run-to-run noise, so no separate scaling factor is applied to these two rows beyond the average.
+# that has a complete time in both: run 52073596747 (head 212fe185) and run 52081494835 (head 4ee5e8f8).
+# Both runs had one shard cancelled at the (now raised) suites job limit: run 52073596747's suites 2 job was
+# cancelled mid tests/post-merge-check-suite.sh, so that suite and the nine after it in its shard's order
+# never ran in that run; run 52081494835's suites 4 job was cancelled just after tests/review-comment-suite.sh
+# started, so that suite has no complete time there either. This pull request adds no suite: all ten of
+# those rows (and every other row) already exist on main; they are missing from one run or the other only
+# because of that run's own cancellation, not because this branch added them.
+# 70 rows are the average of both runs; 5 rows (approval-sweep, glossary, merge-metrics, overlap-switch,
+# post-merge-check) only have a complete time in run 52081494835 (either cut off by run 52073596747's
+# cancellation, or, for post-merge-check, the suite whose own run was cut short there), so use that run
+# alone; brew-formula-suite only has a complete time in run 52073596747 (it falls after run 52081494835's
+# own cancellation point), so uses that run alone; the remaining 5 rows (affected-suites, pin-actions,
+# review-comment, roles-diagram, shim) have no complete time in either run, so keep the last successful
+# push run on main, 51974117251 (completed 2026-12-26). remediate-suite and recover-suite are also a plain
+# average of the two runs (296s and 154s): a round of shortening work on this pull request (the F13
+# flaky-wait fix and removing fixed sleeps in tests/remediate-suite.sh) was measured locally and did not
+# show a reliable wall-time improvement outside normal run-to-run noise, so no separate scaling factor is
+# applied to either row beyond the average.
 # Run URLs: https://github.com/pstonesudol/orca-software-factory/actions/runs/52081494835 and
 #           https://github.com/pstonesudol/orca-software-factory/actions/runs/52073596747
 # Format: <suite-name><TAB><seconds>. A suite with no row gets the default weight of 60.
@@ -54,7 +60,7 @@ owner-approve-suite	14
 owner-pause-suite	7
 pin-actions-suite	1
 policy-doc-suite	18
-post-merge-check-suite	12
+post-merge-check-suite	15
 pr-checks-suite	1
 pr-labels-suite	1
 pr-merged-event-suite	12
