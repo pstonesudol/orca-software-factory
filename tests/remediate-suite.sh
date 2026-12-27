@@ -52,6 +52,25 @@ case "$*" in
     else printf '[{"name":"build","state":"pass"},{"name":"test","state":"pass"}]\n'; fi
     exit 0;;
   "pr diff"*) echo "${STUB_DIFF_TEXT:-diff --git a b}"; exit 0;;
+  "api -H"*"compare/"*)
+    [ "${STUB_COMPARE_OK:-0}" = 1 ] || exit 1
+    case "$*" in
+      *"compare/main...${STUB_GREEN_HEAD:-greenhead}"*) printf '%s\n' "${STUB_OLD_DIFF:-diff --git a b}";;
+      *"compare/main...${STUB_NEW_HEAD:-def456}"*) printf '%s\n' "${STUB_NEW_DIFF:-diff --git a b}";;
+      *) printf '%s\n' "${STUB_BASE_DIFF:-diff --git a b}";;
+    esac
+    exit 0;;
+  "api repos/"*"/compare/"*"--jq .merge_base_commit.sha"*)
+    [ "${STUB_COMPARE_OK:-0}" = 1 ] || exit 1
+    case "$*" in
+      *"compare/main...${STUB_GREEN_HEAD:-greenhead}"*) printf '%s\n' "${STUB_GREEN_MB:-greenmb}";;
+      *"compare/main...${STUB_NEW_HEAD:-def456}"*) printf '%s\n' "${STUB_NEW_MB:-newmb}";;
+      *) printf '%s\n' "${STUB_MERGE_BASE:-mb}";;
+    esac
+    exit 0;;
+  "api repos/"*"/compare/"*"--jq .files"*)
+    [ "${STUB_COMPARE_OK:-0}" = 1 ] || exit 1
+    exit 0;;
   "api repos/"*"/compare/"*) exit 1;;
   "api repos/"*"/issues/"*"/comments"*)
     [ -n "${STUB_COMMENTS_FILE:-}" ] && [ -f "$STUB_COMMENTS_FILE" ] && cat "$STUB_COMMENTS_FILE"
@@ -1603,6 +1622,7 @@ rc=$(STUB_UNRESOLVED_THREADS=0 run)
 cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
 "$SFT/bin/lock.sh" release "claim-test-app-ENG-1"
 ok "a busy claim lock journals clashRoundsDelta without touching attempts" "[ $rc = 0 ] && grep -rq '\"clashRoundsDelta\":1' '$SFT/state/claims/test-app/ENG-1/pending-updates' && jq -e '(.attempts // 0)==0 and (.clashRounds // 0)==0' '$F' >/dev/null"
+ok "a busy claim lock journal also carries lastFixRoundKind for the clash round" "grep -rq '\"lastFixRoundKind\":\"clash\"' '$SFT/state/claims/test-app/ENG-1/pending-updates'"
 rc=$(STUB_UNRESOLVED_THREADS=0 run)
 ok "the next sweep folds the journaled clash round into clashRounds" "[ $rc = 0 ] && jq -e '.clashRounds==1 and (.attempts // 0)==0' '$F' >/dev/null"
 ok "the reconciled clash journal is cleared" "! find '$SFT/state/claims/test-app/ENG-1/pending-updates' -name '*.json' 2>/dev/null | grep -q ."
@@ -1610,11 +1630,12 @@ ok "the reconciled clash journal is cleared" "! find '$SFT/state/claims/test-app
 
 # Hand back resets both counters.
 claim released 3
-jq '.clashRounds=4 | .clashCountedHead="oldhead" | .ownerAskedAt="2020-01-01T00:00:00Z" | .ownerAskBlocker="a conflict with the base branch" | .ownerAskLabelPending=false | .ownerAskCommentPending=false | .factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+jq '.clashRounds=4 | .clashCountedHead="oldhead" | .lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-old" | .ownerAskedAt="2020-01-01T00:00:00Z" | .ownerAskBlocker="a conflict with the base branch" | .ownerAskLabelPending=false | .ownerAskCommentPending=false | .factoryReleaseReason="stage review made no progress"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 rm -f "$STUB_LINEAR_LABELS_FILE"
 prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 rc=$(STUB_UNRESOLVED_THREADS=0 run)
 ok "an owner hand back resets both attempts and clashRounds to 0 and clears clashCountedHead" "[ $rc = 0 ] && jq -e '.attempts==0 and .clashRounds==0 and (has(\"clashCountedHead\")|not) and (has(\"ownerAskedAt\")|not)' '$F' >/dev/null"
+ok "an owner hand back clears the last fix round record" "jq -e '(has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
 
 # Custom policy value and fallback for a bad value.
 jq '.limits.maxClashRounds=5' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
@@ -2594,6 +2615,110 @@ prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 rc=$(STUB_UNRESOLVED_THREADS=0 STUB_WORKER_LIST="$(rem_list "[$(rem_row "repo-id::${WT}" live disp-b1-live)]")" run)
 ok "B1: remediate.sh then adopts the same live worker under stage fix instead of starting a second one, no worker-start" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and .dispatchId==\"disp-b1-live\" and (has(\"startInProgress\")|not)' '$F' >/dev/null && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
 jq '.merge.allowBotMerge=false' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-741 F14: a clash fix that finished with attempts 3 and clashRounds 1 moves on to review or merge without the real-problem limit"
+jq '.limits.maxRemediationAttempts=3 | .limits.maxClashRounds=10 | .stageRouting.codeReviewer="worker" | .repositories["Test App"].requiredCheckCount=1' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+finish_clash_claim() { # REVIEW_APPROVED [HEAD]
+  claim fix 3
+  jq --argjson ap "${1:-false}" --arg h "${2:-}" '
+    .clashRounds=1 | .dispatchId="disp-clash-done" | .dispatchStage="fix" |
+    .lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-done" |
+    .reviewApproved=$ap |
+    (if $h != "" then .reviewPostedHead=$h else del(.reviewPostedHead) end)
+  ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  rm -f "$STUB_LINEAR_LABELS_FILE"
+}
+run_recover_then_remediate_finished_clash() { # REVIEW_APPROVED [HEAD]
+  finish_clash_claim "$1" "${2:-}"
+  NOW=$(date -u +%FT%TZ)
+  jq --arg n "$NOW" '.stageStartedAt=$n | .updatedAt=$n | .startedAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+  reset_env
+  # shellcheck disable=SC2034 # REC_OUT is read by the eval'd ok() assertions below
+  REC_OUT=$(PATH="$T/recstub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin" GH_TRY_FAST=1 "$SFT/bin/recover.sh" 2>&1)
+  rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 run)
+}
+
+cp "$SFT/bin/merge.sh" "$T/merge.sh.real2"
+cat > "$SFT/bin/merge.sh" <<'EOS'
+#!/bin/bash
+printf '%s\n' "merge-stub $*" >> "$STUB_LOG"
+exit 0
+EOS
+chmod +x "$SFT/bin/merge.sh"
+run_recover_then_remediate_finished_clash true def456
+for _i in $(seq 1 50); do grep -q 'merge-stub ENG-1 5' "$STUB_LOG" 2>/dev/null && break; sleep 0.02; done
+cp "$T/merge.sh.real2" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
+ok "F14 recover then remediate, review approved: recover hands the stage fix claim to remediate without releasing it or asking the owner" "printf '%s\n' \"\$REC_OUT\" | grep -q 'stage fix, PR 5 is owned by bin/remediate.sh' && ! printf '%s\n' \"\$REC_OUT\" | grep -q 'released ENG-1' && ! printf '%s\n' \"\$REC_OUT\" | grep -q 'WOULD release'"
+ok "F14 recover then remediate, review approved: continues the merge queue with no needs-human and attempts still 3" "[ $rc = 0 ] && grep -q 'continued merge queue for ENG-1 PR 5' '$T/log/out' && ! grep -q 'linear comment add ENG-1' '$STUB_LOG' && ! grep -q 'linear label add ENG-1 --label needs-human' '$STUB_LOG' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==2 and .stage==\"fix\"' '$F' >/dev/null"
+
+run_recover_then_remediate_finished_clash false
+ok "F14 recover then remediate, no approval: recover hands the stage fix claim to remediate without releasing it or asking the owner" "printf '%s\n' \"\$REC_OUT\" | grep -q 'stage fix, PR 5 is owned by bin/remediate.sh' && ! printf '%s\n' \"\$REC_OUT\" | grep -q 'released ENG-1' && ! printf '%s\n' \"\$REC_OUT\" | grep -q 'WOULD release'"
+ok "F14 recover then remediate, no approval: starts the review worker with no needs-human and attempts still 3" "[ $rc = 0 ] && grep -q 'moved ENG-1 to stage review' '$T/log/out' && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && ! grep -q 'linear comment add ENG-1' '$STUB_LOG' && ! grep -q 'linear label add ENG-1 --label needs-human' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==1 and .stage==\"review\"' '$F' >/dev/null"
+
+finish_clash_claim false
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+cp "$SFT/bin/run.sh" "$T/run.sh.real"
+printf '#!/bin/bash\nexit 1\n' > "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 run)
+cp "$T/run.sh.real" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+ok "F14 a failed review start after a finished clash round raises clashRounds and leaves attempts at 3" "[ $rc = 0 ] && grep -q 'failed to start a review worker for ENG-1 PR 5 after a finished fix' '$T/log/out' && jq -e '.attempts==3 and .clashRounds==2 and .stage==\"fix\"' '$F' >/dev/null"
+
+jq '.clashRounds=10' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 run)
+ok "F14 at limits.maxClashRounds a finished clash round asks the owner once and starts no worker" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && [ \$(grep -c 'linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && jq -e '.ownerAskedAt != null and .attempts==3 and .clashRounds==10' '$F' >/dev/null"
+ok "F14 the finished clash round owner question names limits.maxClashRounds and the used count" "grep -q 'limits.maxClashRounds (10 of 10 base branch repair rounds used)' '$STUB_LOG' && grep -q 'left with the owner: limits.maxClashRounds (10 of 10 base branch repair rounds used)' '$SFT/logs/factory.jsonl'"
+
+claim fix 3
+jq '.clashRounds=1 | .dispatchId="disp-real" | .dispatchStage="fix" | .lastFixRoundKind="real" | .lastFixRoundDispatch="disp-real"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 run)
+ok "F14 the same finished state after a real round still asks the owner under limits.maxRemediationAttempts" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG' && jq -e '.ownerAskedAt != null and .attempts==3 and .clashRounds==1' '$F' >/dev/null"
+
+claim fix 3
+jq '.clashRounds=1 | .dispatchId="disp-manual" | .dispatchStage="fix" | .lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-old-clash"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 run)
+ok "F14 a clash record from an earlier start followed by a fix without a record counts as real and asks the owner" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG' && jq -e '.ownerAskedAt != null and .attempts==3 and .clashRounds==1' '$F' >/dev/null"
+
+claim fix 3
+jq '.clashRounds=1 | .dispatchId="disp-manual-2" | .dispatchStage="fix"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 run)
+ok "F14 an older claim without the round record counts as real" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG' && jq -e '.ownerAskedAt != null and .attempts==3 and .clashRounds==1' '$F' >/dev/null"
+
+echo "--- DEV-741 F15: failing required checks alone at stage fix count as a clash round only with base_clash_proof and a clash-allowing review record"
+failing_checks_claim() { # ATTEMPTS CLASH [PROOF_BASE]
+  claim fix "$1"
+  jq --argjson c "${2:-0}" --argjson p "${3:-0}" '
+    .clashRounds=$c | .dispatchId="disp-old" | .dispatchStage="fix" |
+    (if $p == 1 then .awaitingSince="2026-01-01T00:00:00Z" | .awaitingHead="greenhead" | .checksGreenHead="greenhead" | .checksGreenAt="2026-01-01T00:00:00Z" else . end)
+  ' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  rm -f "$STUB_LINEAR_LABELS_FILE"
+  printf 'merge-approved\n' > "$STUB_LABELS_FILE"
+  prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+}
+PROOF_ENV=(STUB_COMPARE_OK=1 STUB_GREEN_HEAD=greenhead STUB_NEW_HEAD=def456 STUB_OLD_DIFF='diff --git a b' STUB_NEW_DIFF='diff --git a b' STUB_HEAD_SHA=def456)
+
+failing_checks_claim 3 0 1
+rc=$(env "${PROOF_ENV[@]}" STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' STUB_UNRESOLVED_THREADS=0 run)
+ok "F15 proven failing checks with attempts 3 start a fix worker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && ! grep -q 'linear comment add ENG-1' '$STUB_LOG'"
+ok "F15 proven failing checks raise clashRounds only and record the clash round kind" "jq -e '.attempts==3 and .clashRounds==1 and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-1\"' '$F' >/dev/null && grep -q 'round 1 of 10, clash round, limit limits.maxClashRounds' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+failing_checks_claim 3 0 0
+rc=$(env "${PROOF_ENV[@]}" STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' STUB_UNRESOLVED_THREADS=0 run)
+ok "F15 unproven failing checks with attempts 3 ask the owner under limits.maxRemediationAttempts and start no worker" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG' && jq -e '.ownerAskedAt != null and .attempts==3 and (.clashRounds // 0)==0' '$F' >/dev/null"
+
+failing_checks_claim 2 0 1
+rc=$(env "${PROOF_ENV[@]}" STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' STUB_UNRESOLVED_THREADS=1 run)
+ok "F15 proven failing checks plus an open review thread are a real-problem round" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==3 and (.clashRounds // 0)==0 and .lastFixRoundKind==\"real\"' '$F' >/dev/null && grep -q 'unresolved review thread' '$SFT/tmp/ENG-1-fix.md'"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
