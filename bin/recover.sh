@@ -331,7 +331,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
       fi
       continue
     fi
-    if [ $DRY = 1 ]; then echo "WOULD release $K with needs-human: $ROUND_USED of $ROUND_MAX repair rounds for real problems used ($ROUND_LIMIT_KEY)"
+    if [ $DRY = 1 ]; then echo "WOULD release $K with needs-human: $ROUND_USED of $ROUND_MAX repair rounds for real problems used ($ROUND_LIMIT_KEY)"; unlock_claim
     else reset_claim "$K" "no live worker after $ROUND_USED of $ROUND_MAX repair rounds for real problems used ($ROUND_LIMIT_KEY)" needs-human; unlock_claim; echo "released $K (needs-human)"; fi; continue; fi
   case $MSTAGE in
    claimed|triage|architect|spec|dev|qa)
