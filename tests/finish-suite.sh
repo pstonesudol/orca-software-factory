@@ -107,7 +107,7 @@ esac
 exit 0
 EOS
 chmod +x "$T/stub/"*
-export STUB_LOG="$T/calls" SCORE_STUB_LOG="$T/score-calls" SCORE_STUB_STARTED="$T/score-started" STUB_COMMENTS="$T/linear-comments"
+export STUB_LOG="$T/calls" SCORE_STUB_LOG="$T/score-calls" SCORE_STUB_STARTED="$T/score-started" SCORE_SIGINT_FILE="$T/score-sigint" STUB_COMMENTS="$T/linear-comments"
 : > "$STUB_COMMENTS"
 
 git init -q -b main "$T/co"
@@ -131,6 +131,7 @@ ok "finish.sh leaves the held claim lock in place" "[ -d '$CLOCK' ]"
 cp "$SF/bin/score-pr.sh" "$T/real-score-pr.sh"
 cat > "$SF/bin/score-pr.sh" <<'EOS'
 #!/bin/bash
+trap -p INT > "$SCORE_SIGINT_FILE"
 echo "score-pr $*" >> "$SCORE_STUB_LOG"
 echo "$$" >> "$SCORE_STUB_STARTED"
 if [ -n "${SCORE_STUB_ERR:-}" ]; then echo "score-pr: $SCORE_STUB_ERR" >&2; fi
@@ -143,7 +144,7 @@ chmod +x "$SF/bin/score-pr.sh"
 set_policy() { jq "$1" "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"; }
 wait_for() { local i=0 max=${2:-50}; while [ "$i" -lt "$max" ]; do eval "$1" && return 0; i=$((i+1)); sleep 0.2; done; return 1; }
 run_finish() {
-  : > "$STUB_LOG"; : > "$SCORE_STUB_LOG"; rm -f "$SCORE_STUB_STARTED"; : > "$SF/logs/factory.jsonl"
+  : > "$STUB_LOG"; : > "$SCORE_STUB_LOG"; rm -f "$SCORE_STUB_STARTED" "$SCORE_SIGINT_FILE"; : > "$SF/logs/factory.jsonl"
   env "$@" "$SF/bin/finish.sh" ENG-1 5 > "$T/out" 2>&1
 }
 
@@ -165,6 +166,7 @@ run_finish; rc=$?
 wait_for "grep -q '^score-pr 5\$' '$SCORE_STUB_LOG'"; w=$?
 ok "enabled and listed: finish starts the scorer once with PR 5" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ \"\$(cat '$SCORE_STUB_LOG')\" = 'score-pr 5' ]"
 ok "finish logs that the scorer started in the background" "grep -q 'scorer started in background for PR 5' '$SF/logs/factory.jsonl'"
+ok "the scorer finish.sh starts does not have SIGINT ignored" "[ -f '$SCORE_SIGINT_FILE' ] && ! grep -q \"trap -- '' SIGINT\" '$SCORE_SIGINT_FILE'"
 
 echo "--- running finish twice"
 : > "$STUB_LOG"; : > "$SCORE_STUB_LOG"; rm -f "$SCORE_STUB_STARTED"; : > "$SF/logs/factory.jsonl"; rm -f "$SF/logs/scores.jsonl"
