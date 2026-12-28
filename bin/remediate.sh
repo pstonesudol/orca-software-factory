@@ -141,8 +141,8 @@ write_pending_update() { # KEY JSON: journal a post-start claim update without h
   target="$dir/update-$(basename "$tmp").json"
   if ! mv "$tmp" "$target"; then rm -f "$tmp"; return 1; fi
 }
-increment_round_counter() { # FILE KIND [CLEAR_CLASH_HEAD]: count one finished round through the shared helper
-  count_round "$1" "$2" "${3:-0}"
+increment_round_counter() { # FILE KIND [CLEAR_CLASH_HEAD] [SPEND_RECORD]: count one round through the shared helper
+  count_round "$1" "$2" "${3:-0}" "" "${4:-1}"
 }
 clear_stale_clash_approval() { # KEY PR: real clear under the pr-PR lock for a stale clash review, judged by its result
   local k=$1 pr=$2 ap f after_approved after_labels
@@ -1089,7 +1089,7 @@ while [ "$i" -lt "$COUNT" ]; do
           # directly so it cannot retry forever.
           lock_claim "$K" || true
           if [ "$CLAIM_LOCKED" = 1 ]; then
-            increment_round_counter "$F" "$FINISHED_ROUND_KIND" 0
+            increment_round_counter "$F" "$FINISHED_ROUND_KIND" 0 0
             "$SF/bin/claimctl.sh" unlock "$K"
           fi
           echo "failed to request a bot review for $K PR $PR after a finished fix"
@@ -1143,7 +1143,7 @@ while [ "$i" -lt "$COUNT" ]; do
       # carries nothing pending to drop, so charge the attempt directly so it cannot retry forever.
       lock_claim "$K" || true
       if [ "$CLAIM_LOCKED" = 1 ]; then
-        increment_round_counter "$F" "$FINISHED_ROUND_KIND" 0
+        increment_round_counter "$F" "$FINISHED_ROUND_KIND" 0 0
         "$SF/bin/claimctl.sh" unlock "$K"
       fi
       echo "failed to start a review worker for $K PR $PR after a finished fix"

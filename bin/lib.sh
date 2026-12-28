@@ -228,18 +228,21 @@ hand_clash_round() { # FILE REPO HEAD
   mb=$(retry cr_merge_base "$repo" "$counted" "$head" 2>/dev/null) || return 1
   [ -n "$mb" ] && [ "$mb" = "$counted" ]
 }
-# count_round FILE KIND [CLEAR_CLASH_HEAD] [CLASH_HEAD]: count one round of KIND in the claim's
-# matching counter and spend the finished round record (lastFixRoundKind and lastFixRoundDispatch)
-# in the same atomic write, so no later sweep can count that finished round again. When CLASH_HEAD
-# is non-empty on a clash round, record it in clashCountedHead; a real round, or CLEAR_CLASH_HEAD=1,
-# removes clashCountedHead so an old proof never covers a later unrelated fix.
-count_round() { # FILE KIND [CLEAR_CLASH_HEAD] [CLASH_HEAD]
-  local file=$1 kind=${2:-real} clear=${3:-0} head=${4:-} field
+# count_round FILE KIND [CLEAR_CLASH_HEAD] [CLASH_HEAD] [SPEND_RECORD]: count one round of KIND in
+# the claim's matching counter in one atomic write. Unless SPEND_RECORD=0, spend the finished round
+# record (lastFixRoundKind and lastFixRoundDispatch) in that same write, so no later sweep can count
+# that finished round again; a failed-start retry charge keeps the record so the same finished round
+# still knows its kind on the next sweep. When CLASH_HEAD is non-empty on a clash round, record it in
+# clashCountedHead; a real round, or CLEAR_CLASH_HEAD=1, removes clashCountedHead so an old proof
+# never covers a later unrelated fix.
+count_round() { # FILE KIND [CLEAR_CLASH_HEAD] [CLASH_HEAD] [SPEND_RECORD]
+  local file=$1 kind=${2:-real} clear=${3:-0} head=${4:-} spend=${5:-1} field
   field=$(round_counter_field "$kind")
   [[ "$clear" =~ ^[01]$ ]] || clear=0
-  jq --arg f "$field" --arg k "$kind" --arg h "$head" --argjson clear "$clear" '
+  [[ "$spend" =~ ^[01]$ ]] || spend=1
+  jq --arg f "$field" --arg k "$kind" --arg h "$head" --argjson clear "$clear" --argjson spend "$spend" '
     .[$f]=((.[$f]//0)+1)
-    | del(.lastFixRoundKind, .lastFixRoundDispatch)
+    | (if $spend == 1 then del(.lastFixRoundKind, .lastFixRoundDispatch) else . end)
     | (if $k == "clash" and $h != "" then .clashCountedHead=$h
        elif ($k == "real" or $clear == 1) then del(.clashCountedHead)
        else . end)
