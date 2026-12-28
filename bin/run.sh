@@ -23,7 +23,8 @@
 # Exit 0 worker started; exit 5 the per-ticket claim lock is busy, or a start-in-progress mark already names a
 # live or unreadable worker (no worker was started, retry next sweep);
 # exit 6 for stage fix or review when the claim's reviewRounds.stop is true (review round limit reached, no worker
-# was started, owner question at tmp/<KEY>-review-rounds-question.md);
+# was started, owner question at tmp/<KEY>-review-rounds-question.md), or when a direct eligible extra review
+# round has used up limits.autoExtraReviewRounds (the same stop is recorded and question written, no worker started);
 # exit 7 the worker start result is unknown and a worker may be running (no other model was started; any recorded
 # dispatch is kept at the stage so it counts as an active claim); an exit of 128 or higher (killed by a signal) is
 # read by its callers as the same unknown start result, because run.sh died before it could report or record
@@ -144,6 +145,16 @@ if [ "$S" = fix ]; then
       J_PR=$(claim_pr_number "$J_F")
       if [[ "$J_PR" =~ ^[0-9]+$ ]]; then
         if review_extra_round_eligible "$J_F" "$J_PR"; then
+          if ! round_budget_ok "$J_F" review 0; then
+            # limits.autoExtraReviewRounds is used up: record the same stop and owner question as
+            # the other review round stops before any claim write or worker start, then exit 6.
+            if ! "$SF/bin/findings.sh" stop "$K" "$J_PR" budget "$ROUND_USED"; then
+              echo "could not record the review stop for $K, starting no worker" >&2
+              log "$K" fix "could not record the review stop, starting no worker"
+              exit 1
+            fi
+            exit 6
+          fi
           RUN_DIRECT_FIX_KIND=review
           RUN_DIRECT_FIX_COUNT_ROUND=1
           RUN_DIRECT_FIX_PRIOR=$(jq -r '.dispatchId // empty' "$J_F" 2>/dev/null) || RUN_DIRECT_FIX_PRIOR=""

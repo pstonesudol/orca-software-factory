@@ -4,6 +4,7 @@
 #             check KEY REPORT_FILE
 #             digest KEY [PR]
 #             resume KEY
+#             stop KEY PR [REASON] [EXTRA_USED]
 #
 # Tracks code review findings per pull request on the claim under .reviewRounds.
 # record   parses marked FINDING lines, allocates stable ids, appends a round, and prints a
@@ -31,6 +32,11 @@
 # digest   renders every round and every finding with its latest answer.
 # resume   clears stop, ownerQuestionAt, stopReason and ownerChoice, sets resumedAtRound and resets
 #          extraReviewRounds after the owner answers.
+# stop     records an owner stop for KEY on PR with REASON (default budget), setting stop,
+#          ownerQuestionAt, stopReason and onHold in one rewrite, then writes the owner question,
+#          logs review_rounds_stop and prints the STOP line through write_review_stop, the
+#          same as a record stop. Used by bin/run.sh when an eligible extra review round has used up
+#          limits.autoExtraReviewRounds. Does nothing when the claim is already stopped.
 # record, check and resume rewrite state.json with one jq edit per call so related fields
 # (reviewRounds and onHold) change together. claimctl set-json updates one field at a time and
 # would split that atomic update, so these paths keep the single rewrite. worker-finish calls
@@ -504,6 +510,37 @@ case "$CMD" in
     else . end) | .extraReviewRounds=0 | .extraReviewRetries=0' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F" || { rm -f "$F.tmp.$$"; exit 1; }
   log "$K" review "review rounds resumed after owner answer"
   echo "resumed $K"
+  exit 0;;
+ stop)
+  PR=${3:-}; REASON=${4:-budget}; EXTRA_USED_ARG=${5:-}
+  [ -f "$F" ] || { echo "no claim $K" >&2; exit 1; }
+  [ -n "$PR" ] || PR=$(claim_pr_number "$F")
+  LIMIT=$(max_review_rounds)
+  AUTO=$(auto_extra_review_rounds)
+  NOW=$(date -u +%FT%TZ)
+  OLD_STOP=$(jq -r '.reviewRounds.stop // false' "$F" 2>/dev/null) || OLD_STOP=false
+  OLD_OQ=$(jq -r '.reviewRounds.ownerQuestionAt // empty' "$F" 2>/dev/null) || OLD_OQ=""
+  jq --arg now "$NOW" --arg reason "$REASON" '
+    if (.reviewRounds|type)=="object" and .reviewRounds.stop != true and (.reviewRounds.ownerQuestionAt // null)==null then
+      .reviewRounds.stop = true
+      | .reviewRounds.ownerQuestionAt = $now
+      | .reviewRounds.stopReason = $reason
+      | .onHold = true
+      | .updatedAt = $now
+      | del(.overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue)
+    else . end' "$F" > "$F.tmp.$$" || { rm -f "$F.tmp.$$"; exit 1; }
+  mv "$F.tmp.$$" "$F" || { rm -f "$F.tmp.$$"; exit 1; }
+  NEW_OQ=$(jq -r '.reviewRounds.ownerQuestionAt // empty' "$F" 2>/dev/null) || NEW_OQ=""
+  if [ "$OLD_STOP" != true ] && [ -z "$OLD_OQ" ] && [ "$NEW_OQ" = "$NOW" ]; then
+    CHANGES=$(jq -r '[.reviewRounds.rounds[]? | select(.verdict=="CHANGES_REQUESTED")] | length' "$F" 2>/dev/null) || CHANGES=0
+    if [[ "$EXTRA_USED_ARG" =~ ^[0-9]+$ ]]; then
+      EXTRA_USED=$EXTRA_USED_ARG
+    else
+      EXTRA_USED=$(( CHANGES > LIMIT ? CHANGES - LIMIT : 0 ))
+      [ "$EXTRA_USED" -le "$AUTO" ] || EXTRA_USED=$AUTO
+    fi
+    write_review_stop "$K" "$PR" "$CHANGES" "$LIMIT" "$AUTO" "$EXTRA_USED"
+  fi
   exit 0;;
  *)
   echo "usage: findings.sh record|open|check|digest|resume ..." >&2
