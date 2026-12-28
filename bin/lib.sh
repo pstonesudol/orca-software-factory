@@ -305,6 +305,20 @@ worker_show_missing() { # JSON
   [ -n "$1" ] || return 1
   printf '%s' "$1" | jq -e '.ok == false and .error.code == "dispatch_not_found"' >/dev/null 2>&1
 }
+# One-shot reuse slot for worker_show_fields, filled by worker_probe_chain when the watchdog has
+# already read the latest dispatch in a handover chain, so a release that follows does not spend
+# one more worker-show call on the same dispatch. Cleared between claims and once the gate reuses
+# the chain probe, so refreshed reads on the stop path still reach Orca as they did before.
+SF_WS_REUSE_DISPATCH=""
+SF_WS_REUSE_JSON=""
+SF_WS_REUSE_RC=0
+SF_WS_REUSE_LEFT=0
+worker_show_reuse_clear() {
+  SF_WS_REUSE_DISPATCH=""
+  SF_WS_REUSE_JSON=""
+  SF_WS_REUSE_RC=0
+  SF_WS_REUSE_LEFT=0
+}
 # Read one worker through worker-show --json --full and fill the WORKER_* variables from both
 # the full shape (worker.state/stage, projection.stage.detail/activity, projection.resource.terminalState)
 # and the concise shape. Succeeds (0) only when worker-show returns JSON with .ok true; a failed,
@@ -317,7 +331,13 @@ worker_show_fields() { # DISPATCH
   WORKER_HANDED_ON=""
   WORKER_GONE=0
   [ -n "$1" ] || return 1
-  o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || rc=$?
+  if [ "$SF_WS_REUSE_LEFT" = 1 ] && [ "$SF_WS_REUSE_DISPATCH" = "$1" ]; then
+    SF_WS_REUSE_LEFT=0
+    o=$SF_WS_REUSE_JSON
+    rc=$SF_WS_REUSE_RC
+  else
+    o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || rc=$?
+  fi
   if [ -n "$o" ] && worker_show_missing "$o"; then
     WORKER_GONE=1
     return 1
@@ -385,21 +405,25 @@ worker_chain_fields() { # DISPATCH
 # WORKER_ACTIVITY, WORKER_SILENT_MIN, WORKER_BG_WAIT and WORKER_DISPATCH_STATUS for the latest
 # dispatch and SF_CHAIN_DISPATCH set to it. Same return codes as worker_chain_fields. Never exits.
 worker_probe_chain() { # DISPATCH
-  local D=$1 VISITED="" HOPS=0
+  local D=$1 VISITED="" HOPS=0 RC=0
   SF_CHAIN_DISPATCH=$1
   SF_CHAIN_HOPS=0
   while [ -n "$D" ]; do
-    case " $VISITED " in *" $D "*) return 2;; esac
+    case " $VISITED " in *" $D "*) RC=2; break;; esac
     VISITED="$VISITED $D"
     SF_CHAIN_DISPATCH=$D
-    if ! worker_probe "$D"; then return 1; fi
-    [ -n "$WORKER_HANDED_ON" ] || return 0
+    if ! worker_probe "$D"; then RC=1; break; fi
+    [ -n "$WORKER_HANDED_ON" ] || break
     HOPS=$((HOPS + 1))
     SF_CHAIN_HOPS=$HOPS
-    [ "$HOPS" -le "$SF_HANDOVER_MAX_STEPS" ] || return 2
+    if [ "$HOPS" -gt "$SF_HANDOVER_MAX_STEPS" ]; then RC=2; break; fi
     D=$WORKER_HANDED_ON
   done
-  return 0
+  SF_WS_REUSE_DISPATCH=$SF_CHAIN_DISPATCH
+  SF_WS_REUSE_JSON=$WORKER_RAW_JSON
+  SF_WS_REUSE_RC=$WORKER_RAW_RC
+  SF_WS_REUSE_LEFT=1
+  return "$RC"
 }
 # Judge the latest dispatch in DISPATCH's handover chain. Returns 0 when the latest worker is
 # live, 1 when it is confirmed settled (or there is no dispatch), and 2 when the chain could not
@@ -414,11 +438,13 @@ worker_live_chain() { # DISPATCH
   return 0
 }
 # Record the latest dispatch id NEW on the claim when it still records OLD, under the caller's
-# per-ticket claim lock. Prints and logs one line, or prints a WOULD line and writes nothing when
+# per-ticket claim lock. Writes dispatchId and, in the same write, moves lastFixRoundDispatch from
+# OLD to NEW when it still names OLD, so a handed-on fix round is not later read as real because
+# the two ids differ. Prints and logs one line, or prints a WOULD line and writes nothing when
 # DRY is 1. Deliberately does not use set-stage: a handed-on dispatch owns no terminal of its own,
 # and the stage the worker was started for does not change across a handover. Never exits.
 claim_follow_dispatch() { # KEY OLD NEW DRY
-  local K=$1 OLD=$2 NEW=$3 DRY=${4:-0} F CUR STAGE
+  local K=$1 OLD=$2 NEW=$3 DRY=${4:-0} F CUR STAGE TMP
   [ -n "$NEW" ] || return 0
   [ "$NEW" != "$OLD" ] || return 0
   F="$(claim_dir "$K")/state.json"
@@ -430,7 +456,14 @@ claim_follow_dispatch() { # KEY OLD NEW DRY
     echo "WOULD record dispatch $NEW on $K for stage $STAGE (worker $OLD handed on)"
     return 0
   fi
-  "$SF/bin/claimctl.sh" set-field "$K" dispatchId "$NEW" || return 1
+  TMP="$F.tmp.$$"
+  if ! jq --arg old "$OLD" --arg new "$NEW" '
+    .dispatchId = $new
+    | (if (.lastFixRoundDispatch // "") == $old then .lastFixRoundDispatch = $new else . end)
+  ' "$F" > "$TMP" 2>/dev/null || ! mv "$TMP" "$F"; then
+    rm -f "$TMP"
+    return 1
+  fi
   echo "followed $K: worker $OLD handed on to $NEW, recorded dispatch $NEW for stage $STAGE"
   log "$K" worker "followed handover from $OLD to $NEW, recorded dispatch $NEW for stage $STAGE"
   return 0
@@ -923,9 +956,11 @@ clear_fix_start_update() { # KEY
 worker_probe() { # DISPATCH
   WORKER_STATUS=gone; WORKER_ACTIVITY=unknown; WORKER_SILENT_MIN=; WORKER_BG_WAIT=0; WORKER_DISPATCH_STATUS=
   WORKER_HANDED_ON=""
+  WORKER_RAW_JSON=""; WORKER_RAW_RC=0
   [ -n "$1" ] || return 1
   local o rc=0 parsed status activity silent dstatus bgwait handed now_ms
   o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || rc=$?
+  WORKER_RAW_JSON=$o; WORKER_RAW_RC=$rc
   # worker-show exits 1 for a missing dispatch, with error.code dispatch_not_found in the JSON.
   # Read that response before rejecting a non-zero exit: a missing worker is gone, not unreadable.
   if [ "$rc" -ne 0 ] && worker_show_missing "$o"; then

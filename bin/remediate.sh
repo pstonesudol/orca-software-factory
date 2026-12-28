@@ -622,6 +622,11 @@ while [ "$i" -lt "$COUNT" ]; do
       claim_follow_dispatch "$K" "$D" "${SF_CHAIN_DISPATCH:-$D}" "$DRY"
       echo "report $K PR $PR: worker $D is live or its status could not be confirmed"; unlock_claim; continue
     fi
+    if [ "$WLC_RC" = 1 ] && [ "${WORKER_GONE:-0}" = 1 ]; then
+      # Keep the behaviour from before handedOnTo: a dispatch Orca reports as not found is never
+      # treated as confirmed settled here, so no second fix worker starts for it.
+      echo "report $K PR $PR: worker $D is live or its status could not be confirmed"; unlock_claim; continue
+    fi
     if [ "$WLC_RC" = 2 ]; then
       echo "report $K PR $PR: worker $D is live or its status could not be confirmed (chain could not be read)"
       log "$K" remediate "worker $D chain could not be read (failed read, loop or hop cap), skipping PR $PR"
@@ -900,7 +905,8 @@ while [ "$i" -lt "$COUNT" ]; do
     # answers count there, same as before.
     FIX_FINISHED=0; TIME_UNKNOWN=0
     if [ "$STAGE" = fix ] && [ -n "$D" ] && [ "$(jq -r '.dispatchStage // empty' "$F")" = fix ]; then
-      if ! worker_show_fields "$D"; then
+      worker_chain_fields "$D"; CF_RC=$?
+      if [ "$CF_RC" != 0 ] || [ "${WORKER_GONE:-0}" = 1 ]; then
         echo "skip $K PR $PR: could not confirm the outcome of fix dispatch $D"
         log "$K" remediate "could not confirm the outcome of fix dispatch $D for PR $PR, skipping"
         unlock_claim; continue

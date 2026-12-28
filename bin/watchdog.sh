@@ -79,6 +79,7 @@ resolve_start_mark() { # K F STAGE IDLE_AGE DRY [CI_PATH]
   GATE_REASON=
   RESOLVED_PROBED=0
   RESOLVED_PROBED_D=""
+  worker_show_reuse_clear
   RESOLVED_D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null)
   jq -e '(.startInProgress | type) == "object"' "$F" >/dev/null 2>&1 && HAS_MARK=1
   if [ "$HAS_MARK" = 1 ]; then
@@ -108,10 +109,12 @@ resolve_start_mark() { # K F STAGE IDLE_AGE DRY [CI_PATH]
   if [ -n "$RESOLVED_D" ] && [ "$MARK_REPLACED" = 0 ] \
     && ! { [ "$DRY" = 1 ] && { [ "$AGE_NOHB" -gt "$WORKER_HARD_CAP" ] || [ "$CI_PATH" = 1 ]; }; }; then
     worker_probe_chain "$RESOLVED_D"; CRC=$?
-    if [ "$CRC" = 2 ] || { [ "$CRC" = 1 ] && [ "${SF_CHAIN_HOPS:-0}" -gt 0 ]; }; then
+    if [ "$CRC" != 0 ]; then
+      # A failed read (even of the recorded dispatch itself), a loop or the hop cap all count as
+      # an unreadable chain: keep the claim until the hard cap instead of releasing blind.
       CHAIN_UNREADABLE=1
       PROBED=1
-    elif [ "$CRC" = 0 ]; then
+    else
       if [ "$WORKER_STATUS" = live ] && [ -n "$SF_CHAIN_DISPATCH" ]; then
         if [ "$SF_CHAIN_DISPATCH" != "$RESOLVED_D" ]; then
           claim_follow_dispatch "$K" "$RESOLVED_D" "$SF_CHAIN_DISPATCH" "$DRY"
@@ -121,17 +124,11 @@ resolve_start_mark() { # K F STAGE IDLE_AGE DRY [CI_PATH]
       RESOLVED_PROBED=1
       RESOLVED_PROBED_D=$RESOLVED_D
       PROBED=1
-    else
-      # A failed first read has no handover to follow: let the gate judge it as it does today,
-      # using the unreadable result already read without a second worker-show call.
-      RESOLVED_PROBED=1
-      RESOLVED_PROBED_D=$RESOLVED_D
-      PROBED=1
     fi
   fi
   if [ "$AGE_NOHB" -gt "$WORKER_HARD_CAP" ]; then
     if [ "$CHAIN_UNREADABLE" = 1 ]; then
-      REASON="stage $S worker chain for $RESOLVED_D could not be read, ran ${AGE_NOHB}m past the ${WORKER_HARD_CAP}m hard cap; check for a running worker"
+      REASON="stage $S worker chain for $RESOLVED_D could not be read, ran ${AGE_NOHB}m, past the ${WORKER_HARD_CAP}m hard cap; check for a running worker"
     elif [ "$MARK_UNREADABLE" = 1 ]; then
       # Past the hard cap, release with needs-human as today: the mark alone cannot prove a worker
       # is still running, and the reason names the mark so a person checks for one themselves.
@@ -168,7 +165,9 @@ worker_gate() { # K F STAGE IDLE_AGE DRY
   [ -n "$D" ] || return 0
   PROBED=1
   if [ "$RESOLVED_PROBED" = 1 ] && [ "${RESOLVED_PROBED_D:-}" = "$D" ]; then
-    :
+    # The chain probe already answered for this dispatch; a release that follows still reads
+    # worker-show on its own path exactly as before, so no reply is reused twice.
+    worker_show_reuse_clear
   else
     worker_probe "$D"
   fi
