@@ -82,7 +82,7 @@ case "$1 $2" in
     if [ -e "$STUB_CTRL/linear/$key.fail" ] || [ -e "$STUB_CTRL/linear_fail" ]; then echo "simulated linear read failure" >&2; exit 1; fi
     if [ -f "$STUB_CTRL/linear/$key.raw" ]; then cat "$STUB_CTRL/linear/$key.raw"; exit 0; fi
     st=$(cat "$STUB_CTRL/linear/$key" 2>/dev/null); [ -n "$st" ] || st="In Progress"
-    jq -nc --arg k "$key" --arg s "$st" '{result:{issue:{identifier:$k,state:{name:$s}}}}'
+    printf '{"result":{"issue":{"identifier":"%s","state":{"name":"%s"}}}}\n' "$key" "$st"
     exit 0;;
   "orchestration worker-show")
     shift 2; d=""

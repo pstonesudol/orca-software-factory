@@ -2,7 +2,7 @@
 # tests/portable-suite.sh [REPO_DIR]
 # Direct coverage for the helpers in tests/portable.sh: wait_for, copy_tree and git_init_fast.
 # Uses throwaway directories and never touches the real environment.
-D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-portable-suite.XXXXXX") || exit 2
+T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-portable-suite.XXXXXX") || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
 . "$(dirname "$0")/portable.sh" || exit 2
 pass=0; fail=0

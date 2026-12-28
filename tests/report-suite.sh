@@ -46,7 +46,7 @@ EOF
 chmod +x "$T/stub/"* || exit 2
 
 # Checkout outside HOME, linked at the private path seeded in the policy.
-git init -q -b main "$T/co" || exit 2
+git_init_fast "$T/co" || exit 2
 git -C "$T/co" remote add origin https://github.com/privco/secret-repo-xyz.git || exit 2
 mkdir -p "$HOME/Code"
 ln -s "$T/co" "$HOME/Code/secret-repo-xyz" || exit 2
@@ -188,7 +188,7 @@ echo "--- degraded modes"
 rc=0; bash "$REPORT" --sf "$T/no-such-sf" --out "$T/deg-nosf.md" > "$T/deg-nosf.out" 2>&1 || rc=$?
 ok "no install folder: exit 0 and names the missing parts" "[ $rc = 0 ] && grep -q '^snapshot: missing\$' '$T/deg-nosf.md' && grep -q '^policy: missing\$' '$T/deg-nosf.md' && grep -q '^logs: missing\$' '$T/deg-nosf.md' && grep -q '^claims: missing\$' '$T/deg-nosf.md'"
 ok "the missing install folder message from doctor is allowlisted and copied verbatim" "grep -qF 'install folder does not exist' '$T/deg-nosf.md'"
-ALT="$T/alt-sf"; cp -R "$SF" "$ALT" || exit 2
+ALT="$T/alt-sf"; copy_tree "$SF" "$ALT" || exit 2
 rm -rf "$ALT/snapshot"
 rc=0; bash "$REPORT" --sf "$ALT" --out "$T/deg-nosnap.md" > "$T/deg-nosnap.out" 2>&1 || rc=$?
 ok "install without a snapshot: exit 0 and says snapshot missing" "[ $rc = 0 ] && grep -q '^snapshot: missing\$' '$T/deg-nosnap.md' && grep -q '^installed version: missing\$' '$T/deg-nosnap.md'"
@@ -263,7 +263,7 @@ ok "the unknown model roles are only counted" "grep -q '^unknown policy settings
 mv "$T/policy.keep-role" "$P" || exit 2
 
 echo "--- a legacy flat claim is ignored once its owning repository has its own scoped claim (PR review)"
-git init -q -b main "$T/mixed-co" || exit 2
+git_init_fast "$T/mixed-co" || exit 2
 git -C "$T/mixed-co" -c user.email=factory@example.com -c user.name="Software Factory" commit -q --allow-empty -m init
 git init -q --bare -b main "$T/mixed-origin.git" || exit 2
 git -C "$T/mixed-co" remote add origin "$T/mixed-origin.git" || exit 2

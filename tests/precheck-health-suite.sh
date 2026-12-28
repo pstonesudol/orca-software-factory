@@ -5,6 +5,7 @@
 # head), approval signals and pending cleanup wake it; broken reads and dry runs exit 2.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-precheck-health.XXXXXX") || exit 2
 T=$(cd "$T" && pwd); export T; trap 'rm -rf "$T"' EXIT
+. "$(dirname "$0")/portable.sh" || exit 2
 mkdir -p "$T/home" "$T/stub" "$T/co"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin" STUB_LOG="$T/calls" STUB_LINEAR_LABELS_FILE="$T/linear-labels.json"
 pass=0; fail=0
@@ -81,7 +82,7 @@ case "$1 $2" in
     if [ -n "${STUB_LINEAR_RAW:-}" ]; then printf '%s\n' "$STUB_LINEAR_RAW"; exit 0; fi
     labels="${STUB_LINEAR_LABELS_JSON:-[]}"
     if [ -n "${STUB_LINEAR_LABELS_FILE:-}" ] && [ -f "$STUB_LINEAR_LABELS_FILE" ]; then labels=$(cat "$STUB_LINEAR_LABELS_FILE"); fi
-    jq -cn --arg k "$3" --argjson labels "$labels" '{ok:true,result:{issue:{identifier:$k,labels:$labels,state:{name:"In Progress"}}}}' || exit 1
+    printf '{"ok":true,"result":{"issue":{"identifier":"%s","labels":%s,"state":{"name":"In Progress"}}}}\n' "$3" "$labels" || exit 1
     exit 0;;
 esac
 exit 99
@@ -112,7 +113,7 @@ esac
 echo "unexpected glab $*" >&2; exit 99
 EOS
 chmod +x "$T/stub/"*
-git init -q -b main "$T/co"
+git_init_fast "$T/co"
 env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=ws CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null > "$T/init.log" 2>&1 || { cat "$T/init.log"; exit 1; }
 SF="$HOME/.orca/software-factory"; P="$SF/intake-policy.json"
 jq '.enabled=true' "$P" > "$T/policy.base" && cp "$T/policy.base" "$P"
@@ -139,8 +140,7 @@ claim_record() { # KEY STAGE
 }
 claims_reset() { rm -rf "$SF/state/claims/test-app"; }
 factory_pr() { # [LABELS_JSON] [MERGEABLE]
-  jq -cn --argjson labels "${1:-[]}" --arg m "${2:-clean}" \
-    '[{number:7,headBranch:"factory/ENG-1",labels:$labels,mergeable:$m}]'
+  printf '[{"number":7,"headBranch":"factory/ENG-1","labels":%s,"mergeable":"%s"}]\n' "${1:-[]}" "${2:-clean}"
 }
 healthy() { # green, clean, thread free, recent head and a claim directory that is not active
   defaults; claims_reset; claim_record ENG-1 "done"

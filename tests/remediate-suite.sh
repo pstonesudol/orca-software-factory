@@ -7,6 +7,7 @@
 # pipeline-owned stages start nothing; the sweep never starts a second worker for the same pull request in one run.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-remediate-suite.XXXXXX") || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
+. "$(dirname "$0")/portable.sh" || exit 2
 mkdir -p "$T/home" "$T/stub" "$T/log"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
 SFT="$HOME/.orca/software-factory"; pass=0; fail=0
@@ -168,7 +169,7 @@ chmod +x "$T/stub/"*
 export STUB_LOG="$T/log/calls" STUB_LABELS_FILE="$T/labels" STUB_PRLIST_FILE="$T/prlist.json" STUB_LINEAR_LABELS_FILE="$T/linear-labels.json" STUB_WORKER_STARTED_FILE="$T/worker-started" STUB_COMMENTS_FILE="$T/comments" STUB_FAIL_ONCE_DIR="$T/once"
 mkdir -p "$STUB_FAIL_ONCE_DIR"
 
-git init -q -b main "$T/co"
+git_init_fast "$T/co"
 git -C "$T/co" -c user.email=factory@example.com -c user.name="Software Factory" commit -q --allow-empty -m init
 git init -q --bare -b main "$T/origin.git"
 git -C "$T/co" remote add origin "$T/origin.git"
@@ -191,7 +192,7 @@ prlist() { # JSON (array of entries)
   printf '%s\n' "$1" > "$T/prlist.json"
 }
 entry() { # NUMBER BRANCH LABELS_JSON MERGEABLE
-  jq -nc --argjson n "$1" --arg b "$2" --argjson l "$3" --arg m "$4" '{number:$n,headBranch:$b,labels:$l,mergeable:$m,title:"t"}'
+  printf '{"number":%s,"headBranch":"%s","labels":%s,"mergeable":"%s","title":"t"}\n' "$1" "$2" "$3" "$4"
 }
 reset_env() {
   : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"; : > "$STUB_COMMENTS_FILE"
