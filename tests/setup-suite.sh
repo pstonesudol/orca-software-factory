@@ -350,11 +350,20 @@ if os.WIFEXITED(status):
     sys.exit(os.WEXITSTATUS(status))
 sys.exit(1)
 PY
+run_setup_sf() { # OUT SF_DIR ARGS...
+  local out=$1 sf=$2; shift 2
+  ( cd "$T" && env HOME="$CASEHOME" "$D/setup/setup.sh" --sf "$sf" "$@" ) </dev/null > "$out" 2>&1
+  echo $?
+}
+run_setup_pty_sf() { # OUT ANSWERS_FILE SF_DIR ARGS...
+  local out=$1 ans=$2 sf=$3; shift 3
+  mkdir -p "$T/pyhome"
+  ( cd "$T" && env HOME="$T/pyhome" CHILD_HOME="$CASEHOME" python3 "$T/pty_run.py" "$out" "$ans" "$D/setup/setup.sh" --sf "$sf" "$@" )
+  echo $?
+}
 run_setup_pty() { # OUT ANSWERS_FILE ARGS...
   local out=$1 ans=$2; shift 2
-  mkdir -p "$T/pyhome"
-  ( cd "$T" && env HOME="$T/pyhome" CHILD_HOME="$CASEHOME" python3 "$T/pty_run.py" "$out" "$ans" "$D/setup/setup.sh" --sf "$SFT" "$@" )
-  echo $?
+  run_setup_pty_sf "$out" "$ans" "$SFT" "$@"
 }
 run_setup_file() { # OUT INPUT_FILE ARGS...
   local out=$1 input=$2; shift 2
@@ -1166,6 +1175,26 @@ cp -R "$SFT" "$T/other-sf"
 ( cd "$T" && env HOME="$CASEHOME" "$D/setup/setup.sh" --sf "$T/other-sf" --yes --offline ) </dev/null > "$T/dryother.out" 2>&1; rc=$?
 ok "first dry run with --sf pointing elsewhere is unknown, names the reason and runs none of the scripts" '[ "$rc" = 1 ] && grep -q "^6\. First dry run: unknown" "$T/dryother.out" && grep -q "skipped: --sf is .*not \$HOME/.orca/software-factory" "$T/dryother.out" && [ ! -s "$DRYRUN_FIX/called" ] && [ ! -e "$T/other-sf/state/setup.json" ] && policy_same && allowed_calls'
 
+echo "--- scratch --sf guard for models and automations"
+new_home scratchyes; steps123_done; set_policy_models
+cp -R "$SFT" "$T/scratch-yes-sf"
+rc=$(run_setup_sf "$T/scratchyes.out" "$T/scratch-yes-sf" --yes --offline)
+ok "scratch --sf with --yes sets no real bot, creates no real sweep and runs no dry-run script" '[ "$rc" = 1 ] && no_write_calls && no_state_file && [ ! -e "$T/scratch-yes-sf/state/setup.json" ] && [ ! -s "$DRYRUN_FIX/called" ] && policy_same && allowed_calls'
+ok "scratch --sf with --yes shows steps 4 and 5 unknown and says why in plain words" 'grep -q "^4\. Models: unknown" "$T/scratchyes.out" && grep -q "^5\. Automations: unknown" "$T/scratchyes.out" && grep -qF "skipped: --sf is $T/scratch-yes-sf, not \$HOME/.orca/software-factory, so setup would change the real bots in Orca; nothing was set" "$T/scratchyes.out" && grep -qF "skipped: --sf is $T/scratch-yes-sf, not \$HOME/.orca/software-factory, so setup would create live sweeps in Orca; nothing was created" "$T/scratchyes.out"'
+
+new_home scratchdry; steps123_done; set_policy_models
+cp -R "$SFT" "$T/scratch-dry-sf"
+rc=$(run_setup_sf "$T/scratchdry.out" "$T/scratch-dry-sf" --dry-run --offline)
+ok "scratch --sf dry run makes no write call and prints no would-run model or sweep lines" '[ "$rc" = 1 ] && no_write_calls && [ ! -e "$T/scratch-dry-sf/state/setup.json" ] && ! grep -q "dry run: would run orca bot set" "$T/scratchdry.out" && ! grep -q "dry run: would run orca automations create" "$T/scratchdry.out" && [ ! -s "$DRYRUN_FIX/called" ] && policy_same && allowed_calls'
+ok "scratch --sf dry run shows steps 4 and 5 unknown with the reason" 'grep -q "^4\. Models: unknown" "$T/scratchdry.out" && grep -q "^5\. Automations: unknown" "$T/scratchdry.out" && grep -qF "skipped: --sf is $T/scratch-dry-sf, not \$HOME/.orca/software-factory" "$T/scratchdry.out"'
+
+new_home scratchpty; steps123_done; set_policy_models
+cp -R "$SFT" "$T/scratch-pty-sf"
+printf 'y\ny\ny\ny\n' > "$T/scratchpty.ans"
+rc=$(run_setup_pty_sf "$T/scratchpty.out" "$T/scratchpty.ans" "$T/scratch-pty-sf" --offline)
+ok "scratch --sf on a terminal never asks the models or automations questions and makes no write call" '[ "$rc" = 1 ] && ! grep -q "Set the agent and model" "$T/scratchpty.out" && ! grep -q "Create the .* scheduled sweep" "$T/scratchpty.out" && no_write_calls && no_state_file && [ ! -e "$T/scratch-pty-sf/state/setup.json" ] && [ ! -s "$DRYRUN_FIX/called" ] && policy_same && allowed_calls'
+ok "scratch --sf on a terminal shows steps 4 and 5 unknown with the reason" 'grep -q "^4\. Models: unknown" "$T/scratchpty.out" && grep -q "^5\. Automations: unknown" "$T/scratchpty.out" && grep -qF "skipped: --sf is $T/scratch-pty-sf, not \$HOME/.orca/software-factory" "$T/scratchpty.out"'
+
 new_home drymissing; steps123_done; write_all_automations
 chmod -x "$SFT/bin/recover.sh"
 rc=$(run_setup "$T/drymissing.out" --yes --offline)
@@ -1197,6 +1226,35 @@ rc=$(run_setup "$T/dryrunnew.out" --dry-run --offline)
 tree_stat "$CASEHOME" > "$T/dryrunnew.after"
 ok "dry run prints seven numbered steps and the three new dry run lines with exact commands" '[ "$rc" = 1 ] && [ "$(grep -c "^[1-7]\. " "$T/dryrunnew.out")" = 7 ] && grep -q "^4\. Models: unknown" "$T/dryrunnew.out" && grep -q "^5\. Automations: not done" "$T/dryrunnew.out" && grep -q "^6\. First dry run: not done" "$T/dryrunnew.out" && grep -q "dry run: would run orca bot set for 9 bot(s)" "$T/dryrunnew.out" && grep -q "dry run: would run: orca bot set --bot \"Factory Lead\" --agent opencode --model opencode-go/deepseek-v4.1-flash" "$T/dryrunnew.out" && grep -q "dry run: would run orca automations create for: Factory intake sweep, Factory health sweep, Factory idea sweep, Factory approval sweep, Factory score summary" "$T/dryrunnew.out" && grep -q "dry run: would run: bash bin/watchdog.sh --dry, bash bin/recover.sh --dry, bash precheck-intake.sh" "$T/dryrunnew.out"'
 ok "dry run makes no write call, runs no script, creates no state and changes nothing under HOME" 'no_write_calls && [ ! -s "$DRYRUN_FIX/called" ] && no_state_file && cmp -s "$T/dryrunnew.before" "$T/dryrunnew.after" && policy_same && allowed_calls'
+
+echo "--- unusable state file guard"
+new_home stateinvalid; steps123_done; set_policy_models
+mkdir -p "$SFT/state"
+printf '%s\n' 'not json at all' > "$SFT/state/setup.json"
+cp "$SFT/state/setup.json" "$T/stateinvalid.before"
+rc=$(run_setup "$T/stateinvalid.out" --yes --offline)
+ok "an invalid state file stays byte for byte, names its path and next step, and shows steps 4 to 6 unknown" '[ "$rc" = 1 ] && cmp -s "$T/stateinvalid.before" "$SFT/state/setup.json" && grep -qF "cannot use state file $SFT/state/setup.json" "$T/stateinvalid.out" && grep -qF "it is not valid JSON" "$T/stateinvalid.out" && grep -qF "next: make $SFT/state/setup.json a readable JSON object" "$T/stateinvalid.out" && grep -q "^4\. Models: unknown" "$T/stateinvalid.out" && grep -q "^5\. Automations: unknown" "$T/stateinvalid.out" && grep -q "^6\. First dry run: unknown" "$T/stateinvalid.out"'
+ok "an invalid state file runs no bot set, no sweep create and no dry-run script" 'no_write_calls && [ ! -s "$DRYRUN_FIX/called" ] && policy_same && allowed_calls && ! find "$SFT/state" -name ".setup.json.*" | grep -q . && [ "$(find "$SFT/state" -type f | wc -l | tr -d " ")" = 1 ]'
+
+new_home statetrunc; steps123_done; set_policy_models
+mkdir -p "$SFT/state"
+printf '%s\n' '{"version":1,"models":{"architect":{"agent":"opencode","model":"old-model","at":"2026-01-01T00:00:00Z"}},"automations":{"Factory intake sweep":{"at":"2026-01-01T00:00:00Z"}},"dryRun":{"at":"2026-01-01T00:00:00Z","result":"pass","watchdog":0,"recover":0,"precheckIntake":1}' > "$SFT/state/setup.json"
+cp "$SFT/state/setup.json" "$T/statetrunc.before"
+rc=$(run_setup "$T/statetrunc.out" --yes --offline)
+ok "a truncated state file stays byte for byte, names its path and next step, and shows steps 4 to 6 unknown" '[ "$rc" = 1 ] && cmp -s "$T/statetrunc.before" "$SFT/state/setup.json" && grep -qF "cannot use state file $SFT/state/setup.json" "$T/statetrunc.out" && grep -qF "it is not valid JSON" "$T/statetrunc.out" && grep -qF "next: make $SFT/state/setup.json a readable JSON object" "$T/statetrunc.out" && grep -q "^4\. Models: unknown" "$T/statetrunc.out" && grep -q "^5\. Automations: unknown" "$T/statetrunc.out" && grep -q "^6\. First dry run: unknown" "$T/statetrunc.out"'
+ok "a truncated state file runs no bot set, no sweep create and no dry-run script" 'no_write_calls && [ ! -s "$DRYRUN_FIX/called" ] && policy_same && allowed_calls && ! find "$SFT/state" -name ".setup.json.*" | grep -q . && [ "$(find "$SFT/state" -type f | wc -l | tr -d " ")" = 1 ]'
+
+if [ "$(id -u)" != 0 ]; then
+  new_home stateunreadable; steps123_done; set_policy_models
+  mkdir -p "$SFT/state"
+  printf '%s\n' '{"version":1,"dryRun":{"at":"2026-01-01T00:00:00Z","result":"pass","watchdog":0,"recover":0,"precheckIntake":1}}' > "$SFT/state/setup.json"
+  cp "$SFT/state/setup.json" "$T/stateunreadable.before"
+  chmod 000 "$SFT/state/setup.json"
+  rc=$(run_setup "$T/stateunreadable.out" --yes --offline)
+  chmod 644 "$SFT/state/setup.json"
+  ok "an unreadable state file stays byte for byte, names its path and next step, and shows steps 4 to 6 unknown" '[ "$rc" = 1 ] && cmp -s "$T/stateunreadable.before" "$SFT/state/setup.json" && grep -qF "cannot use state file $SFT/state/setup.json" "$T/stateunreadable.out" && grep -qF "it is not a readable regular file" "$T/stateunreadable.out" && grep -qF "next: make $SFT/state/setup.json a readable JSON object" "$T/stateunreadable.out" && grep -q "^4\. Models: unknown" "$T/stateunreadable.out" && grep -q "^5\. Automations: unknown" "$T/stateunreadable.out" && grep -q "^6\. First dry run: unknown" "$T/stateunreadable.out"'
+  ok "an unreadable state file runs no bot set, no sweep create and no dry-run script" 'no_write_calls && [ ! -s "$DRYRUN_FIX/called" ] && policy_same && allowed_calls && ! find "$SFT/state" -name ".setup.json.*" | grep -q . && [ "$(find "$SFT/state" -type f | wc -l | tr -d " ")" = 1 ]'
+fi
 
 new_home dryfulldone; dashboard_ready; set_policy_models
 run_setup "$T/dryfulldone-seed.out" --yes --offline >/dev/null

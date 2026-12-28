@@ -191,11 +191,36 @@ backup_soul() { # FILE FOLDER -> copy to backups/setup-<stamp>/<folder>/SOUL.md,
 }
 
 # ---- shared state, policy and agent/model helpers ----
+bare_sf_default() { [ "${SF%/}" = "${HOME%/}/.orca/software-factory" ]; }
 STATE_FILE="$SF/state/setup.json"
+STATE_BAD=0; STATE_REASON=""
 state_timestamp() { date -u +%FT%TZ; }
-read_state() { # print the recorded state object, or {} when missing or invalid
+check_state_file() { # sets STATE_BAD and STATE_REASON; a missing file counts as empty
+  STATE_BAD=0; STATE_REASON=""
+  if [ -L "$STATE_FILE" ]; then
+    STATE_BAD=1; STATE_REASON="it is a symlink, so setup will not read or write through it"
+    return 0
+  fi
+  if [ ! -e "$STATE_FILE" ]; then
+    return 0
+  fi
+  if [ ! -f "$STATE_FILE" ] || [ ! -r "$STATE_FILE" ]; then
+    STATE_BAD=1; STATE_REASON="it is not a readable regular file"
+    return 0
+  fi
+  if ! jq -e 'type == "object"' "$STATE_FILE" >/dev/null 2>&1; then
+    if jq -e . "$STATE_FILE" >/dev/null 2>&1; then
+      STATE_BAD=1; STATE_REASON="it is valid JSON but not a JSON object"
+    else
+      STATE_BAD=1; STATE_REASON="it is not valid JSON"
+    fi
+    return 0
+  fi
+  return 0
+}
+read_state() { # print the recorded state object; {} when missing; never rewrites or repairs the file
   local out
-  if [ -L "$STATE_FILE" ] || [ ! -f "$STATE_FILE" ] || [ ! -r "$STATE_FILE" ]; then
+  if [ "$STATE_BAD" = 1 ] || [ -L "$STATE_FILE" ] || [ ! -f "$STATE_FILE" ] || [ ! -r "$STATE_FILE" ]; then
     printf '{}\n'
     return 0
   fi
@@ -209,6 +234,8 @@ read_state() { # print the recorded state object, or {} when missing or invalid
 write_state_key() { # JQ_PATH JSON_VALUE
   local path=$1 val=$2 base merged tmp newmode
   [ "$DRY" = 1 ] && return 1
+  check_state_file
+  [ "$STATE_BAD" = 1 ] && return 1
   if [ -L "$STATE_FILE" ] || [ -L "$SF/state" ]; then return 1; fi
   mkdir -p "$SF/state" || return 1
   base=$(read_state) || base='{}'
@@ -887,6 +914,16 @@ eval_models() {
   local role key count first=1 entry agent model rec has agent_rec model_rec state
   MODELS_ROWS=""; MODELS_SETTABLE=""
   MODELS_UNKNOWN_ROLES=""; MODELS_UNFILLED_KEYS=""; MODELS_STALE_ROLES=""; MODELS_MISSING_RECORDS=""
+  if ! bare_sf_default; then
+    MODELS_STATUS="unknown"
+    MODELS_NEXT="run setup against ~/.orca/software-factory to set the bot models"
+    return 0
+  fi
+  if [ "$STATE_BAD" = 1 ]; then
+    MODELS_STATUS="unknown"
+    MODELS_NEXT="fix or move ${STATE_FILE}, then run setup again"
+    return 0
+  fi
   for role in "Factory Lead" "Architect" "Spec Validator" "Developer" "QA Validator" "PR Maintenance" "Code Reviewer" "Lightweight Triage" "Complex Escalation"; do
     key=$(policy_key_for_role "$role") || continue
     count="0"
@@ -975,6 +1012,18 @@ run_step_models() {
   local role key agent model out rc val do_set=0 n_set
   MODELS_FAILED=""
   eval_models
+  if ! bare_sf_default; then
+    echo "   skipped: --sf is ${SF}, not \$HOME/.orca/software-factory, so setup would change the real bots in Orca; nothing was set"
+    echo "4. Models: ${MODELS_STATUS}"
+    echo "   next: ${MODELS_NEXT}"
+    return 0
+  fi
+  if [ "$STATE_BAD" = 1 ]; then
+    echo "   unknown: state file ${STATE_FILE} cannot be used (${STATE_REASON}); setup will not rewrite it and nothing was set"
+    echo "4. Models: ${MODELS_STATUS}"
+    echo "   next: ${MODELS_NEXT}"
+    return 0
+  fi
   print_models_detail
   n_set=$(printf '%s\n' "$MODELS_SETTABLE" | grep -c . || true)
   if [ "$DRY" = 1 ]; then
@@ -1045,6 +1094,16 @@ read_automations() {
 eval_automations() {
   local name trigger pre prompt_rel
   AUT_MISSING=""
+  if ! bare_sf_default; then
+    AUT_STATUS="unknown"
+    AUT_NEXT="run setup against ~/.orca/software-factory to create the scheduled sweeps"
+    return 0
+  fi
+  if [ "$STATE_BAD" = 1 ]; then
+    AUT_STATUS="unknown"
+    AUT_NEXT="fix or move ${STATE_FILE}, then run setup again"
+    return 0
+  fi
   if [ "$AUT_OK" != 1 ]; then
     AUT_STATUS="unknown"; AUT_NEXT="check the Orca CLI and automations list, then run setup again"
     return 0
@@ -1079,6 +1138,20 @@ print_automations_detail() {
 }
 run_step_automations() {
   local name trigger pre prompt_rel prompt_path pre_path prompt_text out rc val names_list do_create=0 refused=0 attempted=0 lead_count n
+  if ! bare_sf_default; then
+    eval_automations
+    echo "   skipped: --sf is ${SF}, not \$HOME/.orca/software-factory, so setup would create live sweeps in Orca; nothing was created"
+    echo "5. Automations: ${AUT_STATUS}"
+    echo "   next: ${AUT_NEXT}"
+    return 0
+  fi
+  if [ "$STATE_BAD" = 1 ]; then
+    eval_automations
+    echo "   unknown: state file ${STATE_FILE} cannot be used (${STATE_REASON}); setup will not rewrite it and nothing was created"
+    echo "5. Automations: ${AUT_STATUS}"
+    echo "   next: ${AUT_NEXT}"
+    return 0
+  fi
   read_automations || true
   eval_automations
   print_automations_detail
@@ -1164,13 +1237,17 @@ run_step_automations() {
 }
 
 # ---- step 6: first dry run ----
-bare_sf_default() { [ "${SF%/}" = "${HOME%/}/.orca/software-factory" ]; }
 eval_first_dry_run() {
   local result reason
   DRY_BAD_SCRIPTS=""
   if ! bare_sf_default; then
     DRY_STATUS="unknown"
     DRY_NEXT="run setup against ~/.orca/software-factory to run the first dry run"
+    return 0
+  fi
+  if [ "$STATE_BAD" = 1 ]; then
+    DRY_STATUS="unknown"
+    DRY_NEXT="fix or move ${STATE_FILE}, then run setup again"
     return 0
   fi
   if [ ! -f "$SF/bin/watchdog.sh" ] || [ ! -x "$SF/bin/watchdog.sh" ]; then
@@ -1200,6 +1277,8 @@ run_step_first_dry_run() {
   eval_first_dry_run
   if ! bare_sf_default; then
     echo "   skipped: --sf is ${SF}, not \$HOME/.orca/software-factory, so the installed dry-run scripts would read the wrong install; nothing was run"
+  elif [ "$STATE_BAD" = 1 ]; then
+    echo "   unknown: state file ${STATE_FILE} cannot be used (${STATE_REASON}); setup will not rewrite it and nothing was run"
   elif [ -n "$DRY_BAD_SCRIPTS" ]; then
     while IFS='|' read -r label reason path; do
       [ -n "$label" ] || continue
@@ -1207,10 +1286,10 @@ run_step_first_dry_run() {
     done <<< "$DRY_BAD_SCRIPTS"
   fi
   if [ "$DRY" = 1 ]; then
-    if bare_sf_default; then
+    if bare_sf_default && [ "$STATE_BAD" != 1 ]; then
       echo "   dry run: would run: bash bin/watchdog.sh --dry, bash bin/recover.sh --dry, bash precheck-intake.sh"
     fi
-  elif bare_sf_default && [ "$DRY_STATUS" != "done" ]; then
+  elif bare_sf_default && [ "$STATE_BAD" != 1 ] && [ "$DRY_STATUS" != "done" ]; then
     if [ "$YES" = 1 ]; then
       do_run=1
     elif can_prompt; then
@@ -1368,6 +1447,12 @@ run_step_dashboard() {
 }
 
 echo "orca-factory setup: $SF"
+check_state_file
+if [ "$STATE_BAD" = 1 ]; then
+  echo "setup: cannot use state file ${STATE_FILE}: ${STATE_REASON}."
+  echo "   setup will not rewrite that file and will not set bot models, create scheduled sweeps or run the first dry run while it is unusable."
+  echo "   next: make ${STATE_FILE} a readable JSON object (or move it aside), then run setup again."
+fi
 if TEAMS=$(jq -r '[.repositories[]? | .team | select(type == "string" and length > 0)] | unique[]' "$P" 2>/dev/null); then
   TEAMS_OK=1
 else
