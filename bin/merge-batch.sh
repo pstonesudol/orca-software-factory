@@ -36,6 +36,7 @@ WAIT_CI_MSG=""
 BATCH_FAIL_MSG=""
 BATCH_FAIL_SIDE=""
 BATCH_PM_DONE=0
+BATCH_PM_RUN=""
 BATCH_CANCEL_PM=0
 BATCH_PMS_GATED=0
 
@@ -797,8 +798,8 @@ CI_ERR_FILE=$(mktemp "${TMPDIR:-/tmp}/merge-batch-checks.XXXXXX") || api_error "
 wait_batch_gates() {
   local poll active_budget total_budget active=0 total=0 total_minutes last_queued=0
   local s="" rc out lasterr="" ci_done=0
-  local gated=0 mac_done=1 ctx="${PMS_CTX:-}" wait_min=0 rounds=0 round=0 st
-  WAIT_CI_MSG=""; BATCH_FAIL_MSG=""; BATCH_FAIL_SIDE=""; BATCH_CANCEL_PM=0; BATCH_PM_DONE=0
+  local gated=0 mac_done=1 ctx="${PMS_CTX:-}" wait_min=0 rounds=0 round=0 st detail url run_id
+  WAIT_CI_MSG=""; BATCH_FAIL_MSG=""; BATCH_FAIL_SIDE=""; BATCH_CANCEL_PM=0; BATCH_PM_DONE=0; BATCH_PM_RUN=""
   poll=${FACTORY_CI_POLL_SECONDS:-30}
   [[ "$poll" =~ ^[1-9][0-9]*$ ]] || poll=30
   active_budget=$(( 40 * 60 / poll ))
@@ -870,8 +871,10 @@ wait_batch_gates() {
     fi
     if [ "$gated" = 1 ] && [ "$mac_done" = 0 ]; then
       round=$((round+1))
-      st=$(retry cr_commit_status "$R" "$BATCH_SHA" "$ctx" 2>/dev/null); rc=$?
+      detail=$(retry cr_commit_status_detail "$R" "$BATCH_SHA" "$ctx" 2>/dev/null); rc=$?
       [ "$rc" -eq 0 ] || api_error "could not read commit status $ctx on ${BATCH_SHA:0:12}"
+      st=$(printf '%s\n' "$detail" | sed -n '1p')
+      url=$(printf '%s\n' "$detail" | sed -n '2p')
       case "$st" in
         pass)
           BATCH_PM_DONE=1; mac_done=1
@@ -880,7 +883,14 @@ wait_batch_gates() {
           BATCH_FAIL_MSG="preMergeStatus $ctx failed on ${BATCH_SHA:0:12}"
           BATCH_FAIL_SIDE=pm
           return 1;;
-        pending|none) ;;
+        pending)
+          # Record the run id as soon as the status names the run started for this batch commit, so a later run that
+          # replaced it behind the status is never cancelled as this batch's own.
+          if [ -z "${BATCH_PM_RUN:-}" ] && [ -n "$url" ]; then
+            run_id=$(pre_merge_run_id "$url") || run_id=""
+            [[ "$run_id" =~ ^[0-9]+$ ]] && BATCH_PM_RUN="$run_id"
+          fi;;
+        none) ;;
         *)
           api_error "could not read commit status $ctx on ${BATCH_SHA:0:12} (unexpected state $st)";;
       esac
@@ -900,7 +910,7 @@ batch_check_failed() { # REASON
   echo "batch checks failed: $reason"
   log "" merge-batch "batch checks failed on ${BATCH_SHA:0:12}: $reason"
   if [ "${BATCH_CANCEL_PM:-0}" = 1 ] && [ -n "${PMS_CTX:-}" ]; then
-    cancel_pre_merge_run "" "$R" "$BATCH_SHA" "$PMS_CTX" cancel_wait_refresh
+    cancel_pre_merge_run "" "$R" "$BATCH_SHA" "$PMS_CTX" cancel_wait_refresh "" "$BATCH_PM_RUN"
     BATCH_CANCEL_PM=0
   fi
   teardown_all

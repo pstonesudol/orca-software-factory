@@ -126,7 +126,7 @@ wait_gates() { # [CONTEXT]
   local poll active_budget total_budget active=0 total=0 total_minutes last_queued=0
   local s="" rc lasterr="" ci_done=0
   local mac_done=1 wait_min=0 pm_rounds=0 pm_round=0 restart_after=1 pending_streak=0 restarts=0
-  local label sha st head="${PM_WAIT_HEAD:-}"
+  local label sha st detail url run_id cur_run_id head="${PM_WAIT_HEAD:-}"
   WAIT_CI_MSG=""; GATE_FAIL_SIDE=""
   poll=${FACTORY_CI_POLL_SECONDS:-30}
   [[ "$poll" =~ ^[1-9][0-9]*$ ]] || poll=30
@@ -195,8 +195,10 @@ wait_gates() { # [CONTEXT]
     fi
     if [ "$gated" = 1 ] && [ "$mac_done" = 0 ]; then
       pm_round=$((pm_round+1))
-      st=$(retry cr_commit_status "$R" "$head" "$ctx"); rc=$?
+      detail=$(retry cr_commit_status_detail "$R" "$head" "$ctx"); rc=$?
       [ $rc -eq 0 ] || { PM_MSG="could not read commit status $ctx on ${head:0:12}"; echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 6; }
+      st=$(printf '%s\n' "$detail" | sed -n '1p')
+      url=$(printf '%s\n' "$detail" | sed -n '2p')
       case "$st" in
         pass)
           PM_HEAD="$head"; PM_DONE=1; mac_done=1
@@ -206,6 +208,15 @@ wait_gates() { # [CONTEXT]
           PM_MSG="preMergeStatus $ctx failed on ${head:0:12}"; echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 1;;
         pending)
           PM_STARTED=1
+          # Record the run id as soon as the status names the new run this merge requested, ignoring the cancelled run
+          # a new label replaced, so a later label added by the owner that swaps in another run is never cancelled as
+          # ours. Once recorded, a different run behind the status does not overwrite it.
+          if [ "${PM_STARTED_HERE:-0}" = 1 ] && [ -z "${PM_RUN_ID:-}" ] && [ -n "$url" ]; then
+            run_id=$(pre_merge_run_id "$url") || run_id=""
+            if [[ "$run_id" =~ ^[0-9]+$ ]] && [ "$run_id" != "${PM_REPLACED_RUN:-}" ]; then
+              PM_RUN_ID="$run_id"
+            fi
+          fi
           pending_streak=$((pending_streak + 1))
           if [ "$pending_streak" -ge "$restart_after" ] && [ "$restarts" -lt 1 ]; then
             restarts=$((restarts + 1)); pending_streak=0
@@ -214,6 +225,14 @@ wait_gates() { # [CONTEXT]
             echo "preMergeStatus $ctx: status stayed pending, restarting run on ${head:0:12}"
             start_pre_merge_run "$ctx" "$label" "$head"; rc=$?
             [ $rc -eq 0 ] || { GATE_FAIL_SIDE=pm; return "$rc"; }
+            cur_run_id=""
+            if [ -n "$url" ]; then cur_run_id=$(pre_merge_run_id "$url") || cur_run_id=""; fi
+            if [[ "$cur_run_id" =~ ^[0-9]+$ ]] && [ "$cur_run_id" != "${PM_REPLACED_RUN:-}" ]; then
+              PM_REPLACED_RUN="$cur_run_id"
+            fi
+            PM_RUN_ID=""
+            PM_STARTED_HERE=1
+            PM_RUN_HEAD="$head"
           fi;;
         none) pending_streak=0;;
         *) PM_MSG="could not read commit status $ctx on ${head:0:12} (unexpected state $st)"; echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 6;;
@@ -249,6 +268,7 @@ PM_STARTED_HERE=0
 PM_RUN_HEAD=""
 PM_WAIT_HEAD=""
 PM_REPLACED_RUN=""
+PM_RUN_ID=""
 PM_DONE=0
 start_pre_merge_run() { # CONTEXT LABEL HEAD
   local ctx=$1 label=$2 head=$3
@@ -264,7 +284,7 @@ start_pre_merge_run() { # CONTEXT LABEL HEAD
 }
 request_pre_merge_status() { # CONTEXT
   local ctx=$1 head detail st url rc label run_id rs
-  PM_MSG=""; PM_HEAD=""; PM_STARTED=0; PM_STARTED_HERE=0; PM_RUN_HEAD=""; PM_WAIT_HEAD=""; PM_REPLACED_RUN=""; PM_DONE=0
+  PM_MSG=""; PM_HEAD=""; PM_STARTED=0; PM_STARTED_HERE=0; PM_RUN_HEAD=""; PM_WAIT_HEAD=""; PM_REPLACED_RUN=""; PM_RUN_ID=""; PM_DONE=0
   gh_try cr_view "$R" "$PR" headSha || { PM_MSG="could not read head sha of PR $PR for preMergeStatus $ctx"; return 6; }
   head=$(jq -r .headSha < "$GH_TRY_FILE"); [ -n "$head" ] && [ "$head" != null ] || { PM_MSG="could not read head sha of PR $PR for preMergeStatus $ctx"; return 6; }
   PM_WAIT_HEAD="$head"
@@ -716,7 +736,7 @@ if [ "$wrc" -ne 0 ]; then
   # Cancel a macOS run this merge started only on the Linux failure path, and only while it is still pending on the
   # exact head being gated. A run that was already pending, a run on another commit and an ungated merge are left alone.
   if [ "$PMS_GATED" = 1 ] && [ "$PM_STARTED_HERE" = 1 ] && [ "$PM_DONE" != 1 ] && [ "$PM_RUN_HEAD" = "$PM_WAIT_HEAD" ]; then
-    cancel_pre_merge_run "$K" "$R" "$PM_RUN_HEAD" "$PMS_CTX" cancel_wait_refresh "$PM_REPLACED_RUN"
+    cancel_pre_merge_run "$K" "$R" "$PM_RUN_HEAD" "$PMS_CTX" cancel_wait_refresh "$PM_REPLACED_RUN" "$PM_RUN_ID"
   fi
   if [ "$wrc" -eq 6 ]; then api_error "$WAIT_CI_MSG"; fi
   fail "CI not green after update-branch: $WAIT_CI_MSG"

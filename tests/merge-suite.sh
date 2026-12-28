@@ -1719,6 +1719,13 @@ rm -f "$T/updated" "$T/updated.count" "$T/macos-count"
 fresh_claim
 rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_LABELS_PRE='["ci: macos"]' STUB_MACOS_STATUS=pending STUB_MACOS_COUNTER="$T/macos-count" STUB_MACOS_TARGET_URL='https://github.com/acme/test-app/actions/runs/424242' STUB_MACOS_REPLACEMENT_URL='https://github.com/acme/test-app/actions/runs/777777' STUB_MACOS_URL_SWITCH_AFTER=2 STUB_RUN_STATE=cancelled STUB_ON_UPDATE_BRANCH="$T/mark-updated.sh" STUB_CHECKS_UPDATE_MARKER="$T/updated" STUB_CHECKS_AFTER_UPDATE_FAIL_FROM=1 run)
 ok "F1+F2: a replaced cancelled run url is ignored and only the new run is cancelled once its url appears" "[ $rc = 2 ] && grep -q 'was cancelled, starting a new run' '$T/out' && grep -q 'CI not green after update-branch: CI failed' '$T/out' && [ \"\$(wc -l < '$STUB_LOG.cancel' | tr -d ' ')\" = 1 ] && grep -qx '777777' '$STUB_LOG.cancel' && ! grep -qx '424242' '$STUB_LOG.cancel' && grep -q 'preMergeStatus tests macOS: cancelled run 777777' '$T/out' && [ \"\$(grep -c -- '--add-label ci: macos' '$STUB_LOG')\" = 1 ] && [ \"\$(grep -c -- '--remove-label ci: macos' '$STUB_LOG')\" = 1 ]"
+
+# Finding B: the run recorded for this merge is replaced by another run on the same head while Linux is still running.
+# Linux then fails: only the recorded run could be cancelled, so the replacement is left alone with one log line.
+rm -f "$T/updated" "$T/updated.count" "$T/macos-count"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=pending STUB_MACOS_NONE_READS=1 STUB_MACOS_COUNTER="$T/macos-count" STUB_MACOS_TARGET_URL='https://github.com/acme/test-app/actions/runs/424242' STUB_MACOS_REPLACEMENT_URL='https://github.com/acme/test-app/actions/runs/777777' STUB_MACOS_URL_SWITCH_AFTER=2 STUB_ON_UPDATE_BRANCH="$T/mark-updated.sh" STUB_CHECKS_UPDATE_MARKER="$T/updated" STUB_CHECKS_AFTER_UPDATE_PENDING=1 STUB_CHECKS_AFTER_UPDATE_FAIL_FROM=2 run)
+ok "B: a replacement run on the same head is not cancelled after Linux fails and one line says so" "[ $rc = 2 ] && grep -q 'CI not green after update-branch: CI failed' '$T/out' && [ ! -e '$STUB_LOG.merge' ] && [ ! -s '$STUB_LOG.cancel' ] && [ \"\$(grep -c 'is not the run 424242 this merge started, leaving it alone' '$T/out')\" = 1 ] && [ \"\$(grep -c 'leaving it alone' '$T/out')\" = 1 ]"
 rm -f "$T/macos-count"
 
 # A failed cancel is logged and never changes the exit code.

@@ -1513,18 +1513,20 @@ confirm_pre_merge_status() { # REPO SHA CONTEXT
     *) echo "preMergeStatus $ctx: unexpected commit status state $st on ${sha:0:12} before merging"; return 6;;
   esac
 }
-# cancel_pre_merge_run KEY REPO SHA CONTEXT [REFRESH_FN] [IGNORE_RUN_ID]: cancel a macOS run this merge started for
-# CONTEXT on the exact SHA. Reads the newest status target url for that context on that sha, parses the run id out of
-# .../actions/runs/<id>, and cancels that run. When no url has been posted yet, or the url still names IGNORE_RUN_ID (the
-# cancelled run a new label replaced), it waits a short bounded time for the pending job to post the new run url, calling
-# REFRESH_FN before each wait round so the locks and claim stay renewed, then gives up with one log line. Every missing
-# url, unparseable url or failed call is logged in one line and echoed without changing the exit code, so the merge still
-# ends as needs human for the failed Linux checks.
-cancel_pre_merge_run() { # KEY REPO SHA CONTEXT [REFRESH_FN] [IGNORE_RUN_ID]
-  local key=$1 repo=$2 sha=$3 ctx=$4 refresh=${5:-} ignore_id=${6:-} url run_id msg wait_rounds=12 wait_seconds=5 attempt=0
+# cancel_pre_merge_run KEY REPO SHA CONTEXT [REFRESH_FN] [IGNORE_RUN_ID] [OWNED_RUN_ID]: cancel a macOS run this merge
+# started for CONTEXT on the exact SHA. OWNED_RUN_ID is the run id recorded from the status target url as soon as it
+# could be tied to this merge's own request; when it is set, only that run is cancelled, and when the newest status
+# names another run, no run url or an unparseable one, ownership cannot be proven and one log line is emitted leaving
+# the run alone. When OWNED_RUN_ID is not known yet, it waits a short bounded time for the pending job to post a new run
+# url that is not IGNORE_RUN_ID (the cancelled run a new label replaced), calling REFRESH_FN before each wait round so
+# the locks and claim stay renewed, and treats that first new run as the one tied to this merge's request. Every
+# missing url, unparseable url or failed call is logged in one line and echoed without changing the exit code, so the
+# merge still ends as needs human for the failed Linux checks.
+cancel_pre_merge_run() { # KEY REPO SHA CONTEXT [REFRESH_FN] [IGNORE_RUN_ID] [OWNED_RUN_ID]
+  local key=$1 repo=$2 sha=$3 ctx=$4 refresh=${5:-} ignore_id=${6:-} owned_id=${7:-} url run_id msg wait_rounds=12 wait_seconds=5 attempt=0
   [[ "${FACTORY_CANCEL_URL_WAIT_ROUNDS:-}" =~ ^[1-9][0-9]*$ ]] && wait_rounds=$FACTORY_CANCEL_URL_WAIT_ROUNDS
   [[ "${FACTORY_CANCEL_URL_POLL_SECONDS:-}" =~ ^[1-9][0-9]*$ ]] && wait_seconds=$FACTORY_CANCEL_URL_POLL_SECONDS
-  while :; do
+  if [ -n "$owned_id" ]; then
     if ! url=$(retry cr_commit_status_url "$repo" "$sha" "$ctx" 2>/dev/null); then
       msg="preMergeStatus $ctx: could not read the status target url to cancel a run on ${sha:0:12}, leaving it alone"
       log "$key" merge "$msg"; echo "$msg"; return 0
@@ -1532,20 +1534,39 @@ cancel_pre_merge_run() { # KEY REPO SHA CONTEXT [REFRESH_FN] [IGNORE_RUN_ID]
     run_id=""
     if [ -n "$url" ]; then
       run_id=$(pre_merge_run_id "$url") || run_id=""
-      if ! [[ "$run_id" =~ ^[0-9]+$ ]]; then
-        msg="preMergeStatus $ctx: could not parse a run id from $url on ${sha:0:12}, leaving it alone"
-        log "$key" merge "$msg"; echo "$msg"; return 0
-      fi
-      if [ -z "$ignore_id" ] || [ "$run_id" != "$ignore_id" ]; then break; fi
     fi
-    if [ "$attempt" -ge "$wait_rounds" ]; then
-      msg="preMergeStatus $ctx: no run url posted yet on ${sha:0:12}, leaving any run alone"
+    if ! [[ "$run_id" =~ ^[0-9]+$ ]]; then
+      msg="preMergeStatus $ctx: status on ${sha:0:12} does not name the run $owned_id this merge started, leaving it alone"
       log "$key" merge "$msg"; echo "$msg"; return 0
     fi
-    attempt=$((attempt + 1))
-    [ -z "$refresh" ] || "$refresh"
-    [ "${GH_TRY_FAST:-0}" = 1 ] || sleep "$wait_seconds"
-  done
+    if [ "$run_id" != "$owned_id" ]; then
+      msg="preMergeStatus $ctx: run $run_id on ${sha:0:12} is not the run $owned_id this merge started, leaving it alone"
+      log "$key" merge "$msg"; echo "$msg"; return 0
+    fi
+  else
+    while :; do
+      if ! url=$(retry cr_commit_status_url "$repo" "$sha" "$ctx" 2>/dev/null); then
+        msg="preMergeStatus $ctx: could not read the status target url to cancel a run on ${sha:0:12}, leaving it alone"
+        log "$key" merge "$msg"; echo "$msg"; return 0
+      fi
+      run_id=""
+      if [ -n "$url" ]; then
+        run_id=$(pre_merge_run_id "$url") || run_id=""
+        if ! [[ "$run_id" =~ ^[0-9]+$ ]]; then
+          msg="preMergeStatus $ctx: could not parse a run id from $url on ${sha:0:12}, leaving it alone"
+          log "$key" merge "$msg"; echo "$msg"; return 0
+        fi
+        if [ -z "$ignore_id" ] || [ "$run_id" != "$ignore_id" ]; then break; fi
+      fi
+      if [ "$attempt" -ge "$wait_rounds" ]; then
+        msg="preMergeStatus $ctx: no run url posted yet on ${sha:0:12}, leaving any run alone"
+        log "$key" merge "$msg"; echo "$msg"; return 0
+      fi
+      attempt=$((attempt + 1))
+      [ -z "$refresh" ] || "$refresh"
+      [ "${GH_TRY_FAST:-0}" = 1 ] || sleep "$wait_seconds"
+    done
+  fi
   if cr_cancel_run "$repo" "$run_id" >/dev/null 2>&1; then
     msg="preMergeStatus $ctx: cancelled run $run_id on ${sha:0:12}"
   else
