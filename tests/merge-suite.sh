@@ -911,6 +911,16 @@ ok "a failed partial worktree create still logs a failure and starts no judge" "
 
 # own_pgid PID: the process group id of PID, trimmed for BSD and GNU ps.
 own_pgid() { ps -o pgid= -p "$1" 2>/dev/null | tr -d '[:space:]'; }
+# sigint_can_be_trapped: succeeds when a subshell can install its own INT trap, which proves this suite did not inherit
+# SIGINT ignored (a signal ignored at shell startup cannot be trapped, and trap -p prints nothing on bash 3.2).
+sigint_can_be_trapped() {
+  local seen
+  seen=$( ( trap ':' INT 2>/dev/null; trap -p INT 2>/dev/null ) )
+  case "$seen" in
+    *"trap -- ':' SIGINT"*) return 0;;
+    *) return 1;;
+  esac
+}
 # wait_signalled PID LABEL [MAX_ROUNDS]: wait up to MAX_ROUNDS tenths of a second (default 600, 60 seconds) for PID to stop,
 # print its exit status through wait, or fail one case clearly, kill its process group when it leads one, reap it and
 # return non-zero so no process is left behind.
@@ -981,7 +991,13 @@ STUB_JUDGE_BLOCK=1 FACTORY_POLICY="$T/scoring" "$SF/bin/score-pr.sh" 5 --only sc
 spid=$!
 set +m
 int_case_jc=1
-if [ "$(own_pgid "$spid")" = "$(own_pgid "$$")" ]; then
+if ! sigint_can_be_trapped; then
+  echo "FAIL  SIGINT: this suite inherited SIGINT ignored, so the scorer cannot receive it"
+  fail=$((fail+1))
+  int_case_jc=0
+  kill -KILL "$spid" 2>/dev/null
+  wait "$spid" 2>/dev/null
+elif [ "$(own_pgid "$spid")" = "$(own_pgid "$$")" ]; then
   echo "FAIL  SIGINT: the scorer would ignore SIGINT because job control did not take effect"
   fail=$((fail+1))
   int_case_jc=0
