@@ -40,7 +40,8 @@
 # same removals as a real sweep; no claim file is written. A live working worker on a finished ticket is left
 # until its turn ends, then the idle path or the next sweep releases the claim.
 # Exit codes for the sweep: 0 ran (held items are normal), 1 a backup or removal failed, 2 a setup failure.
-# --dry and --pending are read-only: skip the running record and keep it skipped in every child script.
+# --dry and --pending are read-only: write no running record (also in children), but still check the
+# replacement marker and wait or restart like any script, because only lock.sh show and show-dir skip it.
 case " $* " in
   *" --dry "*|*" --pending "*)
     FACTORY_RUNNING_RECORD=none

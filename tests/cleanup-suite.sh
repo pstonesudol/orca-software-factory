@@ -528,6 +528,31 @@ make_detached_ws score-test-app-105-1050 || exit 2
 run_cleanup --pending
 ok "pending exits 1 when the scoring leftover is young" "[ $rc = 1 ] && [ ! -s '$STUB_LOG' ]"
 
+echo "--- F7: cleanup --dry and --pending write no record but check the replacement marker"
+for arg in --dry --pending; do
+  reset_fixtures
+  jq -nc --arg owner "orca-factory-update:999" --arg setAt "$(date -u +%FT%TZ)" --arg target "$SF" \
+    '{owner:$owner,setAt:$setAt,target:$target}' > "$SF/state/replacing.json"
+  rm -f "$SF/state/running"/*.json
+  out=$(FACTORY_RESTART_COUNT=2 "$CLEANUP" "$arg" 2>&1); rc=$?
+  ok "cleanup $arg is stopped with exit 75 while the replacement marker is live" "[ $rc = 75 ] && printf '%s\n' '$out' | grep -q 'files at .* are still being replaced'"
+  ok "cleanup $arg writes no running record while blocked" "[ -z \"\$(find '$SF/state/running' -maxdepth 1 -type f -name '*.json' -print 2>/dev/null)\" ]"
+  ok "cleanup $arg leaves the replacement marker alone" "[ -f '$SF/state/replacing.json' ]"
+  rm -f "$SF/state/replacing.json"
+done
+reset_fixtures
+jq -nc --arg owner "orca-factory-update:999" --arg setAt "$(date -u +%FT%TZ)" --arg target "$SF" \
+  '{owner:$owner,setAt:$setAt,target:$target}' > "$SF/state/replacing.json"
+( sleep 0.5; rm -f "$SF/state/replacing.json" ) &
+remover=$!
+"$CLEANUP" --dry >"$T/cleanup-marker-wait.out" 2>&1 &
+pid=$!
+sleep 0.2
+ok "cleanup --dry waits for the marker and restarts after it clears" "kill -0 '$pid' 2>/dev/null && [ ! -s '$T/cleanup-marker-wait.out' ]"
+wait "$pid"; rc=$?
+wait "$remover" 2>/dev/null || true
+ok "cleanup --dry finishes with exit 0 after the marker clears and leaves no running record" "[ $rc = 0 ] && [ -z \"\$(find '$SF/state/running' -maxdepth 1 -type f -name '*.json' -print 2>/dev/null)\" ]"
+
 echo "--- AC11: precheck-health wakes on pending cleanup"
 reset_fixtures
 jq '.enabled=true' "$SF/intake-policy.json" > "$SF/intake-policy.json.tmp" && mv "$SF/intake-policy.json.tmp" "$SF/intake-policy.json"
