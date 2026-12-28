@@ -156,7 +156,11 @@ wait_gates() { # [CONTEXT]
       gh_try cr_view "$R" "$PR" headSha || { PM_MSG="could not read head sha of PR $PR while waiting for $ctx"; echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 6; }
       sha=$(jq -r .headSha < "$GH_TRY_FILE"); [ -n "$sha" ] && [ "$sha" != null ] || { PM_MSG="could not read head sha of PR $PR while waiting for $ctx"; echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 6; }
       if [ "$sha" != "$head" ]; then
-        PM_MSG="PR $PR head moved from ${head:0:12} to ${sha:0:12} while waiting for $ctx"
+        if [ "$mac_done" = 1 ]; then
+          PM_MSG="PR $PR's head moved after preMergeStatus $ctx passed on ${head:0:12} (now ${sha:0:12}), not merging"
+        else
+          PM_MSG="PR $PR head moved from ${head:0:12} to ${sha:0:12} while waiting for $ctx"
+        fi
         echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 6
       fi
     fi
@@ -244,6 +248,7 @@ PM_STARTED=0
 PM_STARTED_HERE=0
 PM_RUN_HEAD=""
 PM_WAIT_HEAD=""
+PM_REPLACED_RUN=""
 PM_DONE=0
 start_pre_merge_run() { # CONTEXT LABEL HEAD
   local ctx=$1 label=$2 head=$3
@@ -259,7 +264,7 @@ start_pre_merge_run() { # CONTEXT LABEL HEAD
 }
 request_pre_merge_status() { # CONTEXT
   local ctx=$1 head detail st url rc label run_id rs
-  PM_MSG=""; PM_HEAD=""; PM_STARTED=0; PM_STARTED_HERE=0; PM_RUN_HEAD=""; PM_WAIT_HEAD=""; PM_DONE=0
+  PM_MSG=""; PM_HEAD=""; PM_STARTED=0; PM_STARTED_HERE=0; PM_RUN_HEAD=""; PM_WAIT_HEAD=""; PM_REPLACED_RUN=""; PM_DONE=0
   gh_try cr_view "$R" "$PR" headSha || { PM_MSG="could not read head sha of PR $PR for preMergeStatus $ctx"; return 6; }
   head=$(jq -r .headSha < "$GH_TRY_FILE"); [ -n "$head" ] && [ "$head" != null ] || { PM_MSG="could not read head sha of PR $PR for preMergeStatus $ctx"; return 6; }
   PM_WAIT_HEAD="$head"
@@ -289,6 +294,7 @@ request_pre_merge_status() { # CONTEXT
           [ $rc -eq 0 ] || return "$rc"
           PM_STARTED_HERE=1
           PM_RUN_HEAD="$head"
+          PM_REPLACED_RUN="$run_id"
           return 0
         fi
       fi
@@ -710,7 +716,7 @@ if [ "$wrc" -ne 0 ]; then
   # Cancel a macOS run this merge started only on the Linux failure path, and only while it is still pending on the
   # exact head being gated. A run that was already pending, a run on another commit and an ungated merge are left alone.
   if [ "$PMS_GATED" = 1 ] && [ "$PM_STARTED_HERE" = 1 ] && [ "$PM_DONE" != 1 ] && [ "$PM_RUN_HEAD" = "$PM_WAIT_HEAD" ]; then
-    cancel_pre_merge_run "$K" "$R" "$PM_RUN_HEAD" "$PMS_CTX" cancel_wait_refresh
+    cancel_pre_merge_run "$K" "$R" "$PM_RUN_HEAD" "$PMS_CTX" cancel_wait_refresh "$PM_REPLACED_RUN"
   fi
   if [ "$wrc" -eq 6 ]; then api_error "$WAIT_CI_MSG"; fi
   fail "CI not green after update-branch: $WAIT_CI_MSG"

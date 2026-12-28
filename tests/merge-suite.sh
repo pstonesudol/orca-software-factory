@@ -590,6 +590,7 @@ case "$*" in
     fi
     if [ -n "${STUB_MACOS_MOVE_HEAD:-}" ] && [ "$cnt" = "${STUB_MACOS_MOVE_AFTER:-1}" ]; then echo "$STUB_MACOS_MOVE_HEAD" > "$STUB_HEAD_FILE"; fi
     url="${STUB_MACOS_TARGET_URL:-}"
+    if [ -n "${STUB_MACOS_URL_SWITCH_AFTER:-}" ] && [ -n "$cnt" ] && [ "$cnt" -gt "$STUB_MACOS_URL_SWITCH_AFTER" ]; then url="${STUB_MACOS_REPLACEMENT_URL:-$url}"; fi
     if [ -n "$url" ] && [ -n "${STUB_MACOS_URL_AFTER_READS:-}" ] && [ -n "$cnt" ] && [ "$cnt" -le "$STUB_MACOS_URL_AFTER_READS" ]; then url=""; fi
     ctxs='[]'
     if [ -n "$st" ] && [ "$reqsha" = "${STUB_MACOS_STATUS_SHA:-abc123}" ]; then
@@ -1711,6 +1712,14 @@ rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=pending STUB_MA
 ok "F2: Linux failure waits for the run url, refreshes locks and claim each round, then cancels the run once" "[ $rc = 2 ] && grep -q 'CI not green after update-branch: CI failed' '$T/out' && [ ! -e '$STUB_LOG.merge' ] && [ \"\$(wc -l < '$STUB_LOG.cancel' | tr -d ' ')\" = 1 ] && grep -qx '424242' '$STUB_LOG.cancel' && grep -q 'preMergeStatus tests macOS: cancelled run 424242' '$T/out' && [ \"\$(cat '$T/macos-count')\" -ge 3 ] && [ -s '$T/lock-since' ] && ! grep -qx '2020-01-01T00:00:00Z' '$T/lock-since' && [ -s '$T/claim-lock-since' ] && ! grep -qx '2020-01-01T00:00:00Z' '$T/claim-lock-since'"
 rm -f "$T/lock-since" "$T/claim-lock-since"
 
+# F1+F2: a merge that replaced a cancelled run and then sees Linux fail before the new url is posted ignores the old
+# cancelled run url and cancels only the new run once its url appears on the same commit.
+rm -f "$T/updated" "$T/updated.count" "$T/macos-count"
+fresh_claim
+rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_LABELS_PRE='["ci: macos"]' STUB_MACOS_STATUS=pending STUB_MACOS_COUNTER="$T/macos-count" STUB_MACOS_TARGET_URL='https://github.com/acme/test-app/actions/runs/424242' STUB_MACOS_REPLACEMENT_URL='https://github.com/acme/test-app/actions/runs/777777' STUB_MACOS_URL_SWITCH_AFTER=2 STUB_RUN_STATE=cancelled STUB_ON_UPDATE_BRANCH="$T/mark-updated.sh" STUB_CHECKS_UPDATE_MARKER="$T/updated" STUB_CHECKS_AFTER_UPDATE_FAIL_FROM=1 run)
+ok "F1+F2: a replaced cancelled run url is ignored and only the new run is cancelled once its url appears" "[ $rc = 2 ] && grep -q 'was cancelled, starting a new run' '$T/out' && grep -q 'CI not green after update-branch: CI failed' '$T/out' && [ \"\$(wc -l < '$STUB_LOG.cancel' | tr -d ' ')\" = 1 ] && grep -qx '777777' '$STUB_LOG.cancel' && ! grep -qx '424242' '$STUB_LOG.cancel' && grep -q 'preMergeStatus tests macOS: cancelled run 777777' '$T/out' && [ \"\$(grep -c -- '--add-label ci: macos' '$STUB_LOG')\" = 1 ] && [ \"\$(grep -c -- '--remove-label ci: macos' '$STUB_LOG')\" = 1 ]"
+rm -f "$T/macos-count"
+
 # A failed cancel is logged and never changes the exit code.
 rm -f "$T/updated" "$T/updated.count" "$T/macos-count"
 fresh_claim
@@ -1757,10 +1766,10 @@ ok "macOS status pending on arrival: new in-flight line, no label added or remov
 rm -f "$T/updated" "$T/updated.count" "$T/macos-count"
 fresh_claim
 rc=$(DRY_MERGE=1 STUB_APPROVED=1 GH_TRY_FAST=1 STUB_MACOS_STATUS=success STUB_MACOS_COUNTER="$T/macos-count" STUB_ON_UPDATE_BRANCH="$T/mark-updated.sh" STUB_CHECKS_UPDATE_MARKER="$T/updated" STUB_CHECKS_AFTER_UPDATE_PENDING=1 STUB_CHECKS_AFTER_UPDATE_FAIL_FROM=2 STUB_HEAD_MOVE_AFTER=4 STUB_HEAD_MOVED_TO=def456 run)
-ok "F3: moved head while waiting for Linux after the macOS status passed exits 6, not CI failed" "[ $rc = 6 ] && grep -q 'head moved from abc123 to def456 while waiting for tests macOS' '$T/out' && ! grep -q 'CI failed' '$T/out' && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'DRY_MERGE' '$T/out'"
+ok "F3: moved head while waiting for Linux after the macOS status passed exits 6, not CI failed" "[ $rc = 6 ] && grep -q \"head moved after preMergeStatus tests macOS passed on abc123 (now def456)\" '$T/out' && ! grep -q 'CI failed' '$T/out' && [ ! -e '$STUB_LOG.merge' ] && ! grep -q 'DRY_MERGE' '$T/out'"
 rm -f "$T/macos-count"
 
-unset STUB_MACOS_STATUS STUB_MACOS_STATUS_SHA STUB_MACOS_CONTEXT STUB_MACOS_PENDING_READS STUB_MACOS_NONE_READS STUB_MACOS_COUNTER STUB_MACOS_MOVE_HEAD STUB_MACOS_MOVE_AFTER STUB_MACOS_AGE_LOCK_AT STUB_MACOS_LOCK_SEEN STUB_MACOS_LOCK_SEEN_AT STUB_MACOS_AGE_CLAIM_LOCK_AT STUB_MACOS_CLAIM_LOCK_SEEN STUB_MACOS_CLAIM_LOCK_SEEN_AT STUB_MACOS_TARGET_URL STUB_LABELS_PRE STUB_REVIEW_HEAD STUB_MERGEABLE STUB_MERGEABLE_COUNTER STUB_MERGEABLE_UNSTABLE_READS STUB_MERGEABLE_UNSTABLE_FROM STUB_CHECKS_UPDATE_MARKER STUB_CHECKS_AFTER_UPDATE_PENDING STUB_CHECKS_AFTER_UPDATE_FAIL_FROM STUB_CANCEL_FAIL
+unset STUB_MACOS_STATUS STUB_MACOS_STATUS_SHA STUB_MACOS_CONTEXT STUB_MACOS_PENDING_READS STUB_MACOS_NONE_READS STUB_MACOS_COUNTER STUB_MACOS_MOVE_HEAD STUB_MACOS_MOVE_AFTER STUB_MACOS_AGE_LOCK_AT STUB_MACOS_LOCK_SEEN STUB_MACOS_LOCK_SEEN_AT STUB_MACOS_AGE_CLAIM_LOCK_AT STUB_MACOS_CLAIM_LOCK_SEEN STUB_MACOS_CLAIM_LOCK_SEEN_AT STUB_MACOS_TARGET_URL STUB_MACOS_URL_AFTER_READS STUB_MACOS_URL_SWITCH_AFTER STUB_MACOS_REPLACEMENT_URL STUB_RUN_STATE STUB_RUN_STATE_FAIL STUB_LABELS_PRE STUB_REVIEW_HEAD STUB_MERGEABLE STUB_MERGEABLE_COUNTER STUB_MERGEABLE_UNSTABLE_READS STUB_MERGEABLE_UNSTABLE_FROM STUB_CHECKS_UPDATE_MARKER STUB_CHECKS_AFTER_UPDATE_PENDING STUB_CHECKS_AFTER_UPDATE_FAIL_FROM STUB_CANCEL_FAIL
 echo "--- DEV-591: distinct check names, newest run per name"
 set_check_policy() { jq --arg re "$1" --argjson n "$2" '.repositories["Test App"].checksRe=$re | .repositories["Test App"].requiredCheckCount=$n' "$SF/intake-policy.json" > "$T/p" && mv "$T/p" "$SF/intake-policy.json"; }
 checks_lines() { FACTORY_CHECKS_RE="$1" bash -c '. "$1/bin/lib.sh"; checks_by_name' _ "$SF" <<< "$2"; }
