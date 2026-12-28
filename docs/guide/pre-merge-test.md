@@ -9,6 +9,7 @@ Most websites do not need this extra test, and enabling it makes every merge slo
 Your project must already have such a test in its GitHub or GitLab project, and the factory never creates one.
 The factory itself runs only on macOS, as `CONTRIBUTING.md` and section 1 of `setup/INSTALL.md` say, so Windows here means a Windows test job in your project's own CI, not a Windows factory.
 GitLab repositories skip the gate because their merge requests do not use these commit statuses.
+With batch merging on, `bin/merge-batch.sh` pushes a `factory/batch/**` branch without a pull request and waits for the status on that commit, so the example workflows below also run on a push to those branches.
 
 ## The three policy keys
 
@@ -33,40 +34,42 @@ name: Extra macOS test before merge
 on:
   pull_request:
     types: [labeled]
+  push:
+    branches: ['factory/batch/**']
 permissions:
   contents: read
 jobs:
   pending:
-    if: "github.event.label.name == 'ci: macos'"
+    if: "!cancelled() && (github.event.label.name == 'ci: macos' || github.event_name == 'push')"
     runs-on: ubuntu-latest
     permissions:
       statuses: write
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - run: gh api "repos/$REPO/statuses/$HEAD_SHA" -f state=pending -f context="tests macOS"
   test:
     needs: [pending]
-    if: "github.event.label.name == 'ci: macos'"
+    if: "github.event.label.name == 'ci: macos' || github.event_name == 'push'"
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@<40-character-commit-sha>
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - run: ./scripts/test-macos.sh
   report:
     needs: [test]
-    if: "!cancelled() && github.event.label.name == 'ci: macos'"
+    if: "!cancelled() && needs.test.result != 'cancelled' && (github.event.label.name == 'ci: macos' || github.event_name == 'push')"
     runs-on: ubuntu-latest
     permissions:
       statuses: write
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       RESULT: ${{ needs.test.result }}
     steps:
       - run: |
@@ -86,6 +89,8 @@ name: Extra Windows test before merge
 on:
   pull_request:
     types: [labeled]
+  push:
+    branches: ['factory/batch/**']
 permissions:
   contents: read
 defaults:
@@ -93,36 +98,36 @@ defaults:
     shell: bash
 jobs:
   pending:
-    if: "github.event.label.name == 'ci: windows'"
+    if: "!cancelled() && (github.event.label.name == 'ci: windows' || github.event_name == 'push')"
     runs-on: ubuntu-latest
     permissions:
       statuses: write
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - run: gh api "repos/$REPO/statuses/$HEAD_SHA" -f state=pending -f context="tests Windows"
   test:
     needs: [pending]
-    if: "github.event.label.name == 'ci: windows'"
+    if: "github.event.label.name == 'ci: windows' || github.event_name == 'push'"
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@<40-character-commit-sha>
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - run: ./scripts/test-windows.sh
   report:
     needs: [test]
-    if: "!cancelled() && github.event.label.name == 'ci: windows'"
+    if: "!cancelled() && needs.test.result != 'cancelled' && (github.event.label.name == 'ci: windows' || github.event_name == 'push')"
     runs-on: ubuntu-latest
     permissions:
       statuses: write
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       RESULT: ${{ needs.test.result }}
     steps:
       - run: |
