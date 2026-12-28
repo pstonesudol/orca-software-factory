@@ -403,16 +403,21 @@ worker_chain_fields() { # DISPATCH
 }
 # Follow result.handedOnTo from DISPATCH using worker_probe for each hop, leaving WORKER_STATUS,
 # WORKER_ACTIVITY, WORKER_SILENT_MIN, WORKER_BG_WAIT and WORKER_DISPATCH_STATUS for the latest
-# dispatch and SF_CHAIN_DISPATCH set to it. Same return codes as worker_chain_fields. Never exits.
+# dispatch and SF_CHAIN_DISPATCH set to it. Returns 0 when the latest reply was readable (live,
+# exited, or ok true with unknown liveness), 1 when a call failed or its reply could not be
+# parsed, and 2 when an id repeats or the hop cap is passed. A readable reply whose liveness is
+# unknown still follows handedOnTo when present; on the latest dispatch the unknown status is
+# left to the caller's existing workerProbeFails path. Never exits.
 worker_probe_chain() { # DISPATCH
-  local D=$1 VISITED="" HOPS=0 RC=0
+  local D=$1 VISITED="" HOPS=0 RC=0 PRC=0
   SF_CHAIN_DISPATCH=$1
   SF_CHAIN_HOPS=0
   while [ -n "$D" ]; do
     case " $VISITED " in *" $D "*) RC=2; break;; esac
     VISITED="$VISITED $D"
     SF_CHAIN_DISPATCH=$D
-    if ! worker_probe "$D"; then RC=1; break; fi
+    worker_probe "$D"; PRC=$?
+    if [ "$PRC" != 0 ] && [ "${WORKER_PROBE_READABLE:-0}" != 1 ]; then RC=1; break; fi
     [ -n "$WORKER_HANDED_ON" ] || break
     HOPS=$((HOPS + 1))
     SF_CHAIN_HOPS=$HOPS
@@ -438,13 +443,16 @@ worker_live_chain() { # DISPATCH
   return 0
 }
 # Record the latest dispatch id NEW on the claim when it still records OLD, under the caller's
-# per-ticket claim lock. Writes dispatchId and, in the same write, moves lastFixRoundDispatch from
-# OLD to NEW when it still names OLD, so a handed-on fix round is not later read as real because
-# the two ids differ. Prints and logs one line, or prints a WOULD line and writes nothing when
-# DRY is 1. Deliberately does not use set-stage: a handed-on dispatch owns no terminal of its own,
-# and the stage the worker was started for does not change across a handover. Never exits.
+# per-ticket claim lock. Writes dispatchId and, in the same write, moves lastFixRoundDispatch and
+# fixStartPending.priorDispatchId from OLD to NEW when either still names OLD, so a handed-on fix
+# round is not later read as real and a pending fix start is not charged when the claim has
+# already moved to the handed-on dispatch; pending-updates journal entries that name OLD as
+# lastFixRoundDispatch move too. Prints and logs one line, or prints a WOULD line and writes
+# nothing when DRY is 1. Deliberately does not use set-stage: a handed-on dispatch owns no
+# terminal of its own, and the stage the worker was started for does not change across a
+# handover. Never exits.
 claim_follow_dispatch() { # KEY OLD NEW DRY
-  local K=$1 OLD=$2 NEW=$3 DRY=${4:-0} F CUR STAGE TMP
+  local K=$1 OLD=$2 NEW=$3 DRY=${4:-0} F CUR STAGE TMP PDIR J TMPJ
   [ -n "$NEW" ] || return 0
   [ "$NEW" != "$OLD" ] || return 0
   F="$(claim_dir "$K")/state.json"
@@ -460,9 +468,27 @@ claim_follow_dispatch() { # KEY OLD NEW DRY
   if ! jq --arg old "$OLD" --arg new "$NEW" '
     .dispatchId = $new
     | (if (.lastFixRoundDispatch // "") == $old then .lastFixRoundDispatch = $new else . end)
+    | (if (.fixStartPending | type) == "object" and ((.fixStartPending.priorDispatchId // "") == $old)
+       then .fixStartPending.priorDispatchId = $new else . end)
   ' "$F" > "$TMP" 2>/dev/null || ! mv "$TMP" "$F"; then
     rm -f "$TMP"
     return 1
+  fi
+  PDIR="$(claim_dir "$K")/pending-updates"
+  if [ -d "$PDIR" ]; then
+    for J in "$PDIR"/*.json; do
+      [ -f "$J" ] || continue
+      jq -e --arg old "$OLD" '(.set | type) == "object" and ((.set.lastFixRoundDispatch // "") == $old)' "$J" >/dev/null 2>&1 || continue
+      TMPJ="$J.tmp.$$"
+      if jq --arg old "$OLD" --arg new "$NEW" '
+        if (.set | type) == "object" and ((.set.lastFixRoundDispatch // "") == $old)
+        then .set.lastFixRoundDispatch = $new else . end
+      ' "$J" > "$TMPJ" 2>/dev/null && mv "$TMPJ" "$J"; then
+        :
+      else
+        rm -f "$TMPJ"
+      fi
+    done
   fi
   echo "followed $K: worker $OLD handed on to $NEW, recorded dispatch $NEW for stage $STAGE"
   log "$K" worker "followed handover from $OLD to $NEW, recorded dispatch $NEW for stage $STAGE"
@@ -952,26 +978,30 @@ clear_fix_start_update() { # KEY
 #   WORKER_BG_WAIT         1 when projection.stage.backgroundWait is a well formed non-empty wait, 0 otherwise
 #   WORKER_DISPATCH_STATUS the dispatch status word (dispatched, completed, failed), or empty when absent/unreadable
 #   WORKER_HANDED_ON       result.handedOnTo, or empty when null or absent
+#   WORKER_PROBE_READABLE  1 when worker-show returned parseable JSON with ok true (live, exited or
+#                          unknown liveness), 0 when the call failed or its reply could not be parsed
 # Returns 0 only when the probe was readable (live or exited), 1 otherwise. Never exits.
 worker_probe() { # DISPATCH
   WORKER_STATUS=gone; WORKER_ACTIVITY=unknown; WORKER_SILENT_MIN=; WORKER_BG_WAIT=0; WORKER_DISPATCH_STATUS=
   WORKER_HANDED_ON=""
+  WORKER_PROBE_READABLE=0
   WORKER_RAW_JSON=""; WORKER_RAW_RC=0
   [ -n "$1" ] || return 1
-  local o rc=0 parsed status activity silent dstatus bgwait handed now_ms
+  local o rc=0 parsed status activity silent dstatus bgwait handed readable now_ms
   o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || rc=$?
   WORKER_RAW_JSON=$o; WORKER_RAW_RC=$rc
   # worker-show exits 1 for a missing dispatch, with error.code dispatch_not_found in the JSON.
   # Read that response before rejecting a non-zero exit: a missing worker is gone, not unreadable.
   if [ "$rc" -ne 0 ] && worker_show_missing "$o"; then
     WORKER_STATUS=exited
+    WORKER_PROBE_READABLE=1
     return 0
   fi
   if [ "$rc" -ne 0 ]; then WORKER_STATUS=unknown; return 1; fi
   now_ms=$(( $(now_epoch) * 1000 ))
   parsed=$(printf '%s' "$o" | jq -r --argjson now "$now_ms" '
-    if .ok == false and .error.code == "dispatch_not_found" then "exited\tunknown\t-\t-\t-\t-"
-    elif .ok != true then "unknown\tunknown\t-\t-\t-\t-"
+    if .ok == false and .error.code == "dispatch_not_found" then "exited\tunknown\t-\t-\t-\t-\t1"
+    elif .ok != true then "unknown\tunknown\t-\t-\t-\t-\t0"
     else
       ((.result.projection.liveness.verdict // (if (.result.liveness|type)=="object" then .result.liveness.verdict else .result.liveness end) // "") | if type=="string" then . else "" end) as $v
       | ((.result.projection.stage.activity // .result.activity // "") | if type=="string" then . else "" end) as $a
@@ -989,11 +1019,11 @@ worker_probe() { # DISPATCH
                   and (($bw.commands | map(select((type == "string") and (length > 0))) | length) > 0))
                  or ((($bw.since|type) == "number") and ($bw.since > 0))))
            then "1" else "0" end) as $bg
-      | [$st, $act, (if $sil == "" then "-" else ($sil|tostring) end), (if $ds == "" then "-" else $ds end), $bg, (if $ho == "" then "-" else $ho end)] | @tsv
+      | [$st, $act, (if $sil == "" then "-" else ($sil|tostring) end), (if $ds == "" then "-" else $ds end), $bg, (if $ho == "" then "-" else $ho end), "1"] | @tsv
     end' 2>/dev/null) || { WORKER_STATUS=unknown; return 1; }
   [ -n "$parsed" ] || { WORKER_STATUS=unknown; return 1; }
   # Empty fields carry "-" because bash read with a whitespace IFS collapses consecutive tabs.
-  IFS=$'\t' read -r status activity silent dstatus bgwait handed <<< "$parsed"
+  IFS=$'\t' read -r status activity silent dstatus bgwait handed readable <<< "$parsed"
   [ "$silent" = "-" ] && silent=""
   [ "$dstatus" = "-" ] && dstatus=""
   [ "$handed" = "-" ] && handed=""
@@ -1003,6 +1033,7 @@ worker_probe() { # DISPATCH
   WORKER_BG_WAIT=${bgwait:-0}
   WORKER_DISPATCH_STATUS=$dstatus
   WORKER_HANDED_ON=$handed
+  WORKER_PROBE_READABLE=${readable:-0}
   case "$WORKER_STATUS" in
     live|exited) return 0;;
     *) WORKER_STATUS=unknown; return 1;;
