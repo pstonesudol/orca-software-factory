@@ -16,12 +16,16 @@
 #          (limits.maxReviewRounds, default 3) with limits.autoExtraReviewRounds (default 0) extra
 #          rounds it either stops with a reason (budget, owner-choice or not-converging), sets stop,
 #          writes one owner question to tmp/<KEY>-review-rounds-question.md, logs review_rounds_stop
-#          and prints a STOP line, or starts an extra review round without stopping.
+#          and prints a STOP line, or starts an extra review round without stopping. With
+#          limits.autoExtraReviewRounds above 0 an owner-choice marker stops and asks at any round,
+#          while with the key missing or 0 the question keeps the earlier text with no reason line.
 # open     prints the open findings block for a fix prompt (finding text is untrusted data).
 # check    exits 0 when the report answers every open finding id with F<id>: fixed - ...,
 #          F<id>: not fixed - ... or F<id>: owner choice - ... and records the answers; exits 3 and
-#          prints UNANSWERED: ... otherwise; exits 2 when the report file is missing. The Factory Lead
-#          runs this gate on the fix report before requesting the next review
+#          prints UNANSWERED: ... otherwise; exits 2 when the report file is missing. With
+#          limits.autoExtraReviewRounds above 0 an owner choice answer stops the claim at once,
+#          writes the question and logs review_rounds_stop, before another review is requested. The
+#          Factory Lead runs this gate on the fix report before requesting the next review
 #          (docs/playbook/pipeline.md); the report arrives as worker mail, so no script boundary
 #          invokes check automatically.
 # digest   renders every round and every finding with its latest answer.
@@ -78,6 +82,32 @@ stop_reason_sentence() {
       printf '%s' "Reason: the same finding is still blocking after two fix rounds ($ids)"
       ;;
   esac
+}
+
+# write_review_stop KEY PR CHANGES LIMIT AUTO EXTRA_USED: write the owner question for the stop
+# already recorded on the claim, log review_rounds_stop and print the STOP line. The reason sentence
+# is added only when limits.autoExtraReviewRounds is above 0, so with the key missing or 0 the
+# question text stays exactly as before.
+write_review_stop() {
+  local key=$1 pr=$2 changes=$3 limit=$4 auto=$5 extra_used=$6 file question reason reason_base round extra
+  file="$(claim_dir "$key")/state.json"
+  reason=$(jq -r '.reviewRounds.stopReason // empty' "$file" 2>/dev/null) || reason=""
+  round=$(jq -r '.reviewRounds.rounds[-1].round // 0' "$file" 2>/dev/null) || round=0
+  question="$TMP/$key-review-rounds-question.md"
+  reason_base=$(stop_reason_sentence "$key" "$reason")
+  {
+    echo "Owner question for $key on pull request #$pr: the code review reached the review round limit ($changes CHANGES_REQUESTED rounds, limit $limit). No further fix round starts until the owner answers. After the answer, start one more fix round with bin/findings.sh resume $key."
+    if [ "$auto" -gt 0 ] && [ -n "$reason_base" ]; then
+      echo "$reason_base, after $changes changes-requested rounds of $limit plus $auto extra."
+    fi
+    echo
+    render_digest "$key" "$pr"
+  } > "$question.tmp.$$" && mv "$question.tmp.$$" "$question"
+  extra=$(jq -nc --arg pr "$pr" --argjson round "$round" --argjson cr "$changes" \
+    --arg reason "$reason" --argjson auto "$auto" --argjson used "$extra_used" \
+    '{event:"review_rounds_stop",pr:($pr | if test("^[0-9]+$") then tonumber else . end),round:$round,changesRequested:$cr,reason:$reason,autoExtraRounds:$auto,extraUsed:$used}')
+  log "$key" review "review round limit reached: owner question raised" "$extra"
+  echo "STOP: $key is at the review round limit, owner question written to $question"
 }
 
 render_digest() { # KEY [PR]
@@ -280,7 +310,7 @@ case "$CMD" in
     ([ $rounds[] | select(.verdict == "CHANGES_REQUESTED") ] | length) as $cr |
     ($rr + {pr: ($pr | if test("^[0-9]+$") then tonumber else . end),
             findings: $res.findings, rounds: $rounds}) |
-    if $verdict == "CHANGES_REQUESTED" and $cr >= $limit and .ownerQuestionAt == null then
+    if $verdict == "CHANGES_REQUESTED" and .ownerQuestionAt == null then
       (.resumedAtRound // 0) as $resumed |
       ([ $rounds[] | select(.verdict == "CHANGES_REQUESTED" and .round > $resumed) | .round ]) as $cr_rounds |
       ([ .findings[] | select(.status == "open" and ((.ownerChoice // "") | length) > 0) ] | length) as $choice_count |
@@ -288,13 +318,15 @@ case "$CMD" in
            (((.rounds // []) | map(select(. as $rn | ($cr_rounds | index($rn)) != null)) | unique | length) >= 3)) ] | length) as $nc_count |
       if $cr >= ($limit + $auto) then
         .stop = true | .ownerQuestionAt = $now | .stopReason = "budget"
-      elif $choice_count > 0 then
+      elif $auto > 0 and $choice_count > 0 then
         .stop = true | .ownerQuestionAt = $now | .stopReason = "owner-choice"
-      elif $nc_count > 0 then
+      elif $cr >= $limit and $nc_count > 0 then
         .stop = true | .ownerQuestionAt = $now | .stopReason = "not-converging"
-      else
+      elif $cr >= $limit then
         .stop = false | .stopReason = null
-      end
+      elif .stop != true then
+        .stopReason = null
+      else . end
     elif .stop != true then
       .stopReason = null
     else . end
@@ -311,26 +343,11 @@ case "$CMD" in
   ROUND=$(jq -r '.reviewRounds.rounds[-1].round' "$F")
   OQ=$(jq -r '.reviewRounds.ownerQuestionAt // empty' "$F")
   STOP_FLAG=$(jq -r '.reviewRounds.stop // false' "$F")
-  STOP_REASON=$(jq -r '.reviewRounds.stopReason // empty' "$F")
   EXTRA_USED=0
   if [ -z "$OLD_OQ" ] && [ -n "$OQ" ] && [ "$OQ" = "$NOW" ] && [ "$V" = CHANGES_REQUESTED ]; then
     EXTRA_USED=$(( CHANGES > LIMIT ? CHANGES - LIMIT : 0 ))
     [ "$EXTRA_USED" -le "$AUTO" ] || EXTRA_USED=$AUTO
-    QUESTION="$TMP/$K-review-rounds-question.md"
-    REASON_BASE=$(stop_reason_sentence "$K" "$STOP_REASON")
-    {
-      echo "Owner question for $K on pull request #$PR: the code review reached the review round limit ($CHANGES CHANGES_REQUESTED rounds, limit $LIMIT). No further fix round starts until the owner answers. After the answer, start one more fix round with bin/findings.sh resume $K."
-      if [ -n "$REASON_BASE" ]; then
-        echo "$REASON_BASE, after $CHANGES changes-requested rounds of $LIMIT plus $AUTO extra."
-      fi
-      echo
-      render_digest "$K" "$PR"
-    } > "$QUESTION.tmp.$$" && mv "$QUESTION.tmp.$$" "$QUESTION"
-    EXTRA=$(jq -nc --arg pr "$PR" --argjson round "$ROUND" --argjson cr "$CHANGES" \
-      --arg reason "$STOP_REASON" --argjson auto "$AUTO" --argjson used "$EXTRA_USED" \
-      '{event:"review_rounds_stop",pr:($pr | if test("^[0-9]+$") then tonumber else . end),round:$round,changesRequested:$cr,reason:$reason,autoExtraRounds:$auto,extraUsed:$used}')
-    log "$K" review "review round limit reached: owner question raised" "$EXTRA"
-    echo "STOP: $K is at the review round limit, owner question written to $QUESTION"
+    write_review_stop "$K" "$PR" "$CHANGES" "$LIMIT" "$AUTO" "$EXTRA_USED"
   elif [ "$V" = CHANGES_REQUESTED ] && [ "$STOP_FLAG" != true ] && [ -z "$OQ" ] && [ "$CHANGES" -ge "$LIMIT" ] && [ "$AUTO" -gt 0 ]; then
     EXTRA_USED=$(( CHANGES - LIMIT + 1 ))
     [ "$EXTRA_USED" -le "$AUTO" ] || EXTRA_USED=$AUTO
@@ -424,7 +441,11 @@ case "$CMD" in
   ANSJSON=$(jq -sc '.' "$ANSJSONL")
   rm -f "$ANSJSONL"
   OPENJSON=$(printf '%s\n' "$OPEN_IDS" | jq -R 'select(length>0)' | jq -sc '.')
-  jq --argjson answers "$ANSJSON" --argjson open "$OPENJSON" '
+  LIMIT=$(max_review_rounds)
+  AUTO=$(auto_extra_review_rounds)
+  NOW=$(date -u +%FT%TZ)
+  OLD_OQ=$(jq -r '.reviewRounds.ownerQuestionAt // empty' "$F" 2>/dev/null) || OLD_OQ=""
+  jq --argjson answers "$ANSJSON" --argjson open "$OPENJSON" --arg now "$NOW" --argjson auto "$AUTO" '
     .reviewRounds.findings |= map(
       . as $f |
       if (($open | index($f.id)) != null) then
@@ -439,7 +460,24 @@ case "$CMD" in
           end)
         end
       else . end
-    )' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F" || { rm -f "$F.tmp.$$"; exit 1; }
+    )
+    | (if $auto > 0 and (.reviewRounds.stop != true) and ((.reviewRounds.ownerQuestionAt // null) == null)
+          and (any($answers[]; .kind == "owner-choice" and (.id as $cid | ($open | index($cid)) != null)))
+       then .reviewRounds.stop = true | .reviewRounds.ownerQuestionAt = $now
+            | .reviewRounds.stopReason = "owner-choice"
+       else . end)
+    | (if .reviewRounds.stop == true and (.reviewRounds.ownerQuestionAt // "") == $now
+       then .onHold = true | .updatedAt = $now
+            | del(.overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue)
+       else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F" || { rm -f "$F.tmp.$$"; exit 1; }
+  OQ=$(jq -r '.reviewRounds.ownerQuestionAt // empty' "$F" 2>/dev/null) || OQ=""
+  if [ -z "$OLD_OQ" ] && [ -n "$OQ" ] && [ "$OQ" = "$NOW" ]; then
+    CHANGES=$(jq -r '[.reviewRounds.rounds[]? | select(.verdict=="CHANGES_REQUESTED")] | length' "$F")
+    EXTRA_USED=$(( CHANGES > LIMIT ? CHANGES - LIMIT : 0 ))
+    [ "$EXTRA_USED" -le "$AUTO" ] || EXTRA_USED=$AUTO
+    PR=$(jq -r '.reviewRounds.pr // empty' "$F" 2>/dev/null) || PR=""
+    write_review_stop "$K" "$PR" "$CHANGES" "$LIMIT" "$AUTO" "$EXTRA_USED"
+  fi
   exit 0;;
  digest)
   render_digest "$K" "${3:-}"
