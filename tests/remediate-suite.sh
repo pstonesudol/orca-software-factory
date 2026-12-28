@@ -149,6 +149,8 @@ case "$1 $2" in
     echo "{\"result\":{\"issue\":{\"identifier\":\"ENG-1\",\"title\":\"Fix the thing that needs fixing\",\"description\":\"A description long enough to pass bin/stage.sh's own text length check for the fix stage spec.\",\"labels\":$(cat "${STUB_LINEAR_LABELS_FILE:-/dev/null}" 2>/dev/null || echo '[]'),$STATE_JSON}}}"
     exit 0;;
   "worktree create") mkdir -p "$HOME/orca/workspaces/test-app/eng-1-work"; exit 0;;
+  "orchestration send") echo '{"ok":true,"result":{"messageId":"msg-1","chatId":"chat-1"}}'; exit 0;;
+  "bot chats") echo '{"ok":true,"result":{"chats":[]}}'; exit 0;;
   "orchestration worker-start")
     if [ -n "${STUB_WORKER_START_RAW:-}" ]; then printf '%s\n' "$STUB_WORKER_START_RAW"; exit "${STUB_WORKER_START_RC:-1}"; fi
     [ -n "$STUB_WORKER_STARTED_FILE" ] && touch "$STUB_WORKER_STARTED_FILE"
@@ -2737,6 +2739,16 @@ stale_clash_claim() { # EXTRA_JQ
   printf 'merge-approved\n' > "$STUB_LABELS_FILE"
   prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
 }
+post_review_verdict() { # ROUTE: post the real factory review verdict for head def456
+  local route=$1 pfx="verdict-$1"
+  printf 'No findings.\n' > "$T/$pfx-review.md"
+  printf 'QA: PASS\nAC1: verified\n' > "$T/$pfx-qa.md"
+  STUB_HEAD_SHA=def456 STUB_DIFF_TEXT='diff --git a b' "$SFT/bin/review-comment.sh" ENG-1 5 APPROVED "$T/$pfx-review.md" "$T/$pfx-qa.md" stub/a qa-model > "$T/log/$pfx.out" 2>&1
+  if [ "$route" = bot ]; then
+    "$SFT/bin/claimctl.sh" set-field ENG-1 botReplyAt "$(date -u +%FT%TZ)"
+    "$SFT/bin/claimctl.sh" set-field ENG-1 botVerdict APPROVED
+  fi
+}
 
 stale_clash_claim
 rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
@@ -2886,9 +2898,8 @@ rm -f "$STUB_LINEAR_LABELS_FILE"
 prlist "[$(entry 5 factory/ENG-1 '[]' clean def456 | jq -c '. + {state:"open"}')]"
 rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
 ok "F1: a clash repair with a changed diff starts a review and keeps lastFixRoundKind and lastFixRoundDispatch while spending only clashCountedHead" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && grep -q 'moved ENG-1 to stage review' '$T/log/out' && jq -e '.stage==\"review\" and .attempts==3 and .clashRounds==1 and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-clash-done\" and (has(\"clashCountedHead\")|not)' '$F' >/dev/null"
-NOW=$(date -u +%FT%TZ)
-jq --arg n "$NOW" '.reviewApproved=true | .reviewPostedHead="def456" | .staleReviewPending=false |
-    .stageStartedAt=$n | .updatedAt=$n | .startedAt=$n | .heartbeatAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+post_review_verdict worker
+ok "F1: the real review verdict approves the current head and clears the stale review flag" "jq -e '.reviewApproved==true and .reviewPostedHead==\"def456\" and .staleReviewPending==false' '$F' >/dev/null"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
 cp "$SFT/bin/merge.sh" "$T/merge.sh.real-f1-seq"
 cat > "$SFT/bin/merge.sh" <<'EOS'
@@ -2913,9 +2924,7 @@ hand_clash_claim
 prlist "[$(entry 5 factory/ENG-1 '[]' clean def456 | jq -c '. + {state:"open"}')]"
 rc=$(STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
 ok "F1 hand: a proven hand start writes the clash round record with the fix dispatch in the write that spends clashCountedHead" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && grep -q 'moved ENG-1 to stage review' '$T/log/out' && ! grep -q 'orca linear comment add' '$STUB_LOG' && jq -e '.stage==\"review\" and .attempts==3 and .clashRounds==1 and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and (has(\"clashCountedHead\")|not)' '$F' >/dev/null"
-NOW=$(date -u +%FT%TZ)
-jq --arg n "$NOW" '.reviewApproved=true | .reviewPostedHead="def456" | .staleReviewPending=false |
-    .stageStartedAt=$n | .updatedAt=$n | .startedAt=$n | .heartbeatAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+post_review_verdict worker
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
 cp "$SFT/bin/merge.sh" "$T/merge.sh.real-f1-hand"
 cat > "$SFT/bin/merge.sh" <<'EOS'
@@ -2969,12 +2978,6 @@ matrix_run() { # START: one remediate sweep with the merge-base stub the row nee
     *) run;;
   esac
 }
-matrix_mark_approved() {
-  NOW=$(date -u +%FT%TZ)
-  jq --arg n "$NOW" '.reviewApproved=true | .reviewPostedHead="def456" | .staleReviewPending=false |
-      .stageStartedAt=$n | .updatedAt=$n | .startedAt=$n | .heartbeatAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
-  "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
-}
 matrix_wait_merge() {
   for _i in $(seq 1 50); do grep -q 'merge-stub ENG-1 5' "$STUB_LOG" 2>/dev/null && break; sleep 0.02; done
 }
@@ -2987,50 +2990,188 @@ exit 0
 EOS
 chmod +x "$SFT/bin/merge.sh"
 cp "$SFT/bin/run.sh" "$T/run.sh.real-matrix"
+cp "$SFT/bin/review-stage.sh" "$T/review-stage.sh.real-matrix"
 
-for row in remediate-clash remediate-real proven-hand unproven-hand; do
-  case "$row" in remediate-clash|proven-hand) kind=clash;; *) kind=real;; esac
-  matrix_reset_claim "$row"
-  cp "$F" "$T/matrix-busy-before"
-  printf '#!/bin/bash\nexit 5\n' > "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
-  rc=$(matrix_run "$row")
-  cp "$T/run.sh.real-matrix" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
-  ok "$row / review start busy: no counter moves (total 0), no record, proof or proof spend changes" "[ $rc = 0 ] && grep -q 'stage review busy' '$T/log/out' && ! grep -q 'orca linear comment add\|orca linear label add' '$STUB_LOG' && cmp -s '$F' '$T/matrix-busy-before'"
+for route in worker bot; do
+  if [ "$route" = bot ]; then
+    jq '.stageRouting.codeReviewer="bot"' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+  else
+    jq 'del(.stageRouting.codeReviewer)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+  fi
+  for row in remediate-clash remediate-real proven-hand unproven-hand; do
+    tag="$route/$row"
+    case "$row" in remediate-clash|proven-hand) kind=clash;; *) kind=real;; esac
+    matrix_reset_claim "$row"
+    cp "$F" "$T/matrix-busy-before"
+    if [ "$route" = bot ]; then
+      printf '#!/bin/bash\nexit 5\n' > "$SFT/bin/review-stage.sh"; chmod +x "$SFT/bin/review-stage.sh"
+    else
+      printf '#!/bin/bash\nexit 5\n' > "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+    fi
+    rc=$(matrix_run "$row")
+    if [ "$route" = bot ]; then
+      cp "$T/review-stage.sh.real-matrix" "$SFT/bin/review-stage.sh"; chmod +x "$SFT/bin/review-stage.sh"
+    else
+      cp "$T/run.sh.real-matrix" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+    fi
+    if [ "$route" = bot ]; then
+      ok "$tag / review start busy: no counter moves (total 0), no record, proof or proof spend changes" "[ $rc = 0 ] && grep -q 'bot review busy' '$T/log/out' && ! grep -q 'orca linear comment add\|orca linear label add' '$STUB_LOG' && cmp -s '$F' '$T/matrix-busy-before'"
+    else
+      ok "$tag / review start busy: no counter moves (total 0), no record, proof or proof spend changes" "[ $rc = 0 ] && grep -q 'stage review busy' '$T/log/out' && ! grep -q 'orca linear comment add\|orca linear label add' '$STUB_LOG' && cmp -s '$F' '$T/matrix-busy-before'"
+    fi
 
-  rc=$(matrix_run "$row")
-  ok "$row / review started: no counter moves (total 0), one review worker, no owner question" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && grep -q 'moved ENG-1 to stage review' '$T/log/out' && ! grep -q 'orca linear comment add' '$STUB_LOG' && jq -e '.stage==\"review\" and .attempts==1 and .clashRounds==1' '$F' >/dev/null"
-  case "$row" in
-    remediate-clash)
-      ok "$row / review started: keeps the recorded clash round and spends clashCountedHead" "jq -e '.lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-clash-done\" and (has(\"clashCountedHead\")|not)' '$F' >/dev/null";;
-    remediate-real)
-      ok "$row / review started: keeps the recorded real round" "jq -e '.lastFixRoundKind==\"real\" and .lastFixRoundDispatch==\"disp-real-done\" and (has(\"clashCountedHead\")|not)' '$F' >/dev/null";;
-    proven-hand)
-      ok "$row / review started: writes the clash round record with the fix dispatch and spends clashCountedHead" "jq -e '.lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and (has(\"clashCountedHead\")|not)' '$F' >/dev/null && grep -q 'hand-started clash round for PR 5' '$SFT/logs/factory.jsonl'";;
-    unproven-hand)
-      ok "$row / review started: writes no clash record and spends clashCountedHead" "jq -e '(has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not) and (has(\"clashCountedHead\")|not)' '$F' >/dev/null && ! grep -q 'hand-started clash round for PR 5' '$SFT/logs/factory.jsonl'";;
-  esac
-  matrix_mark_approved
-  ok "$row / approved: no counter moves (total 0) before the merge rerun" "jq -e '.reviewApproved==true and .attempts==1 and .clashRounds==1' '$F' >/dev/null"
-  reset_env
-  STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/matrix-recover" 2>&1
-  if [ "$kind" = clash ]; then
-    ok "$row / recover runs before merge.sh: clashRounds +1 (total 1), attempts unchanged, record spent" "grep -q 'restarted merge for ENG-1 PR 5' '$T/log/matrix-recover' && ! grep -q 'released ENG-1' '$T/log/matrix-recover' && jq -e '.attempts==1 and .clashRounds==2 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
-  else
-    ok "$row / recover runs before merge.sh: attempts +1 (total 1), clashRounds unchanged, record spent" "grep -q 'restarted merge for ENG-1 PR 5' '$T/log/matrix-recover' && ! grep -q 'released ENG-1' '$T/log/matrix-recover' && jq -e '.attempts==2 and .clashRounds==1 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
-  fi
-  matrix_wait_merge
-  ok "$row / recover runs before merge.sh: merge.sh started" "grep -q 'merge-stub ENG-1 5' '$STUB_LOG'"
-  reset_env
-  STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/matrix-recover-2" 2>&1
-  rc2=$?
-  matrix_wait_merge
-  if [ "$kind" = clash ]; then
-    ok "$row / merge.sh killed and rerun: attempts +1 (total 1), clashRounds unchanged" "[ $rc2 = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/matrix-recover-2' && ! grep -q 'released ENG-1' '$T/log/matrix-recover-2' && jq -e '.attempts==2 and .clashRounds==2' '$F' >/dev/null && grep -q 'merge-stub ENG-1 5' '$STUB_LOG'"
-  else
-    ok "$row / merge.sh killed and rerun: attempts +1 (total 1), clashRounds unchanged" "[ $rc2 = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/matrix-recover-2' && ! grep -q 'released ENG-1' '$T/log/matrix-recover-2' && jq -e '.attempts==3 and .clashRounds==1' '$F' >/dev/null && grep -q 'merge-stub ENG-1 5' '$STUB_LOG'"
-  fi
+    rc=$(matrix_run "$row")
+    if [ "$route" = bot ]; then
+      ok "$tag / review started: no counter moves (total 0), one bot review request, no owner question" "[ $rc = 0 ] && grep -q 'requested bot review for ENG-1 PR 5' '$T/log/out' && grep -q '^orca orchestration send ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'orca linear comment add' '$STUB_LOG' && jq -e '.stage==\"review\" and .reviewRoute==\"bot\" and .attempts==1 and .clashRounds==1' '$F' >/dev/null"
+    else
+      ok "$tag / review started: no counter moves (total 0), one review worker, no owner question" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && grep -q 'moved ENG-1 to stage review' '$T/log/out' && ! grep -q 'orca linear comment add' '$STUB_LOG' && jq -e '.stage==\"review\" and .attempts==1 and .clashRounds==1' '$F' >/dev/null"
+    fi
+    case "$row" in
+      remediate-clash)
+        ok "$tag / review started: keeps the recorded clash round and spends clashCountedHead" "jq -e '.lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-clash-done\" and (has(\"clashCountedHead\")|not)' '$F' >/dev/null";;
+      remediate-real)
+        ok "$tag / review started: keeps the recorded real round" "jq -e '.lastFixRoundKind==\"real\" and .lastFixRoundDispatch==\"disp-real-done\" and (has(\"clashCountedHead\")|not)' '$F' >/dev/null";;
+      proven-hand)
+        ok "$tag / review started: writes the clash round record with the fix dispatch and spends clashCountedHead" "jq -e '.lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and (has(\"clashCountedHead\")|not)' '$F' >/dev/null && grep -q 'hand-started clash round for PR 5' '$SFT/logs/factory.jsonl'";;
+      unproven-hand)
+        ok "$tag / review started: writes no clash record and spends clashCountedHead" "jq -e '(has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not) and (has(\"clashCountedHead\")|not)' '$F' >/dev/null && ! grep -q 'hand-started clash round for PR 5' '$SFT/logs/factory.jsonl'";;
+    esac
+    post_review_verdict "$route"
+    ok "$tag / approved: no counter moves (total 0) before the merge rerun" "jq -e '.reviewApproved==true and .reviewPostedHead==\"def456\" and .attempts==1 and .clashRounds==1' '$F' >/dev/null"
+    reset_env
+    STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/matrix-recover" 2>&1
+    if [ "$kind" = clash ]; then
+      ok "$tag / recover runs before merge.sh: clashRounds +1 (total 1), attempts unchanged, record spent" "grep -q 'restarted merge for ENG-1 PR 5' '$T/log/matrix-recover' && ! grep -q 'released ENG-1' '$T/log/matrix-recover' && jq -e '.attempts==1 and .clashRounds==2 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
+    else
+      ok "$tag / recover runs before merge.sh: attempts +1 (total 1), clashRounds unchanged, record spent" "grep -q 'restarted merge for ENG-1 PR 5' '$T/log/matrix-recover' && ! grep -q 'released ENG-1' '$T/log/matrix-recover' && jq -e '.attempts==2 and .clashRounds==1 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
+    fi
+    matrix_wait_merge
+    ok "$tag / recover runs before merge.sh: merge.sh started" "grep -q 'merge-stub ENG-1 5' '$STUB_LOG'"
+    reset_env
+    STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/matrix-recover-2" 2>&1
+    rc2=$?
+    matrix_wait_merge
+    if [ "$kind" = clash ]; then
+      ok "$tag / merge.sh killed and rerun: attempts +1 (total 1), clashRounds unchanged" "[ $rc2 = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/matrix-recover-2' && ! grep -q 'released ENG-1' '$T/log/matrix-recover-2' && jq -e '.attempts==2 and .clashRounds==2' '$F' >/dev/null && grep -q 'merge-stub ENG-1 5' '$STUB_LOG'"
+    else
+      ok "$tag / merge.sh killed and rerun: attempts +1 (total 1), clashRounds unchanged" "[ $rc2 = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/matrix-recover-2' && ! grep -q 'released ENG-1' '$T/log/matrix-recover-2' && jq -e '.attempts==3 and .clashRounds==1' '$F' >/dev/null && grep -q 'merge-stub ENG-1 5' '$STUB_LOG'"
+    fi
+  done
 done
+jq 'del(.stageRouting.codeReviewer)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 cp "$T/merge.sh.real-matrix" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
+cp "$T/review-stage.sh.real-matrix" "$SFT/bin/review-stage.sh"; chmod +x "$SFT/bin/review-stage.sh"
+
+echo "--- DEV-757 review round 2 F11: a started clash review waits for its verdict on both routes"
+f11_route_sweeps() { # ROUTE ATTEMPTS
+  local route=$1 att=$2
+  local tag="$1 attempts $att" n
+  if [ "$route" = bot ]; then
+    jq '.stageRouting.codeReviewer="bot"' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+  else
+    jq 'del(.stageRouting.codeReviewer)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+  fi
+  stale_clash_claim
+  jq --argjson a "$att" '.attempts=$a' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  prlist "[$(entry 5 factory/ENG-1 '[]' clean def456 | jq -c '. + {state:"open"}')]"
+  rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+  if [ "$route" = bot ]; then
+    ok "$tag sweep 1: starts one bot review for the new head with no owner question" "[ $rc = 0 ] && grep -q 'requested bot review for ENG-1 PR 5' '$T/log/out' && grep -q '^orca orchestration send ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'orca linear comment add\|orca linear label add' '$STUB_LOG'"
+  else
+    ok "$tag sweep 1: starts one review worker for the new head with no owner question" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && grep -q 'moved ENG-1 to stage review' '$T/log/out' && ! grep -q 'orca linear comment add\|orca linear label add' '$STUB_LOG'"
+  fi
+  ok "$tag sweep 1: leaves attempts and clashRounds alone and records the review-start head" "jq -e --argjson a '$att' '.stage==\"review\" and .attempts==\$a and .clashRounds==1 and .staleReviewPending==true and .staleReviewStartedHead==\"def456\"' '$F' >/dev/null"
+  for n in 2 3; do
+    rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+    ok "$tag sweep $n: nothing is asked, started or counted" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q '^orca orchestration send ' '$STUB_LOG' && ! grep -q 'orca linear comment add' '$STUB_LOG' && ! grep -q 'orca linear label add' '$STUB_LOG' && jq -e --argjson a '$att' '.attempts==\$a and .clashRounds==1 and .stage==\"review\"' '$F' >/dev/null"
+    ok "$tag sweep $n: prints exactly one skip line" "[ \$(grep -c '^skip ENG-1 PR 5: ' '$T/log/out') = 1 ]"
+  done
+  if [ "$route" = bot ]; then
+    jq 'del(.stageRouting.codeReviewer)' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+  fi
+}
+for route in worker bot; do
+  for att in 1 3; do f11_route_sweeps "$route" "$att"; done
+done
+
+echo "--- DEV-757 review round 2 F11: a new head after the started review and a stale approval with no running review stay real blockers"
+stale_clash_claim
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456 | jq -c '. + {state:"open"}')]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+prlist "[$(entry 5 factory/ENG-1 '[]' clean ccc333 | jq -c '. + {state:"open"}')]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=ccc333 STUB_UNRESOLVED_THREADS=0 run)
+ok "F11 new head after the review started: still a real blocker and the owner is asked at attempts 3" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==1 and .ownerAskedAt != null and .stage==\"review\"' '$F' >/dev/null"
+
+claim review 3
+jq '.prNumber=5 | .clashRounds=1 | .reviewApproved=false | .staleReviewPending=true |
+    .awaitingDiffSha="oldsha0000000000" | .dispatchId="disp-old" | .dispatchStage="fix" |
+    .lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-old"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+printf 'merge-approved\n' > "$STUB_LABELS_FILE"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456 | jq -c '. + {state:"open"}')]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+ok "F11 a stale approval with no running review stays a real blocker and asks the owner at attempts 3" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==1 and .ownerAskedAt != null' '$F' >/dev/null"
+
+echo "--- DEV-757 review fixes A2: a busy claim lock after a good review start journals the clash record and recovery folds it"
+hand_clash_claim
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456 | jq -c '. + {state:"open"}')]"
+cp "$SFT/bin/run.sh" "$T/run.sh.real-a2"
+cat > "$SFT/bin/run.sh" <<'EOS'
+#!/bin/bash
+"$HOME/.orca/software-factory/bin/run.sh.real-a2" "$@" || exit $?
+"$HOME/.orca/software-factory/bin/claimctl.sh" lock ENG-1
+exit 0
+EOS
+# The wrapper needs the real run.sh inside the software factory bin dir.
+mv "$T/run.sh.real-a2" "$SFT/bin/run.sh.real-a2"
+chmod +x "$SFT/bin/run.sh"
+rc=$(STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+"$SFT/bin/lock.sh" release "claim-test-app-ENG-1" >/dev/null 2>&1 || true
+mv "$SFT/bin/run.sh.real-a2" "$T/run.sh.real-a2"; cp "$T/run.sh.real-a2" "$SFT/bin/run.sh"; chmod +x "$SFT/bin/run.sh"
+ok "A2 busy lock after a good review start journals the clash record, proof spend and review-start head" "[ $rc = 0 ] && grep -q 'moved ENG-1 to stage review' '$T/log/out' && [ \$(grep -rl '\"lastFixRoundKind\":\"clash\"' '$SFT/state/claims/test-app/ENG-1/pending-updates' 2>/dev/null | wc -l | tr -d ' ') -ge 1 ] && jq -e '.stage==\"review\" and .attempts==3 and .clashRounds==1 and .clashCountedHead==\"oldhead\"' '$F' >/dev/null"
+post_review_verdict worker
+ok "A2 the real verdict approves the head while the journal still waits" "jq -e '.reviewApproved==true and .reviewPostedHead==\"def456\"' '$F' >/dev/null"
+cp "$SFT/bin/merge.sh" "$T/merge.sh.real-a2"
+cat > "$SFT/bin/merge.sh" <<'EOS'
+#!/bin/bash
+printf '%s\n' "merge-stub $*" >> "$STUB_LOG"
+exit 0
+EOS
+chmod +x "$SFT/bin/merge.sh"
+reset_env
+STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-a2" 2>&1; rrc=$?
+for _i in $(seq 1 50); do grep -q 'merge-stub ENG-1 5' "$STUB_LOG" 2>/dev/null && break; sleep 0.02; done
+cp "$T/merge.sh.real-a2" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
+ok "A2 recovery folds the journal and counts the rerun as a clash round instead of releasing at attempts 3" "[ $rrc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-a2' && ! grep -q 'released ENG-1' '$T/log/recover-a2' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==2 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not) and (has(\"clashCountedHead\")|not)' '$F' >/dev/null"
+ok "A2 the folded journal is cleared" "! find '$SFT/state/claims/test-app/ENG-1/pending-updates' -name '*.json' 2>/dev/null | grep -q ."
+
+echo "--- DEV-757 review fixes A1: a direct merge run spends the clash record so the later rerun counts in attempts"
+claim fix 0
+jq '.clashRounds=1 | .prNumber=5 | .dispatchId="disp-clash-done" | .dispatchStage="fix" |
+    .lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-done" |
+    .reviewApproved=false | .clashCountedHead="oldhead" |
+    .awaitingDiffSha="oldsha0000000000"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+printf 'merge-approved\n' > "$STUB_LABELS_FILE"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456 | jq -c '. + {state:"open"}')]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+ok "A1 setup: the clash repair starts a review and keeps the clash record" "[ $rc = 0 ] && grep -q 'moved ENG-1 to stage review' '$T/log/out' && jq -e '.stage==\"review\" and .attempts==0 and .clashRounds==1 and .lastFixRoundKind==\"clash\"' '$F' >/dev/null"
+post_review_verdict worker
+reset_env
+STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1 DRY_MERGE=1 "$SFT/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/log/direct-merge-a1" 2>&1 || true
+ok "A1 a direct merge run counts the clash round and spends the clash record at start" "jq -e '.attempts==0 and .clashRounds==2 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
+cp "$SFT/bin/merge.sh" "$T/merge.sh.real-a1"
+cat > "$SFT/bin/merge.sh" <<'EOS'
+#!/bin/bash
+printf '%s\n' "merge-stub $*" >> "$STUB_LOG"
+exit 0
+EOS
+chmod +x "$SFT/bin/merge.sh"
+reset_env
+STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-a1" 2>&1; rrc=$?
+for _i in $(seq 1 50); do grep -q 'merge-stub ENG-1 5' "$STUB_LOG" 2>/dev/null && break; sleep 0.02; done
+cp "$T/merge.sh.real-a1" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
+ok "A1 the later rerun after the direct merge counts in attempts and does not count clashRounds twice" "[ $rrc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-a1' && ! grep -q 'released ENG-1' '$T/log/recover-a1' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==1 and .clashRounds==2' '$F' >/dev/null"
 
 echo "--- DEV-757 round 3 F10: a new owner approval after a busy start is accepted; an old approval is not"
 cp "$SFT/bin/run.sh" "$T/run.sh.real-f10"

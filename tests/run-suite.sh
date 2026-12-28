@@ -880,5 +880,13 @@ hand_fix_claim ENG-251 oldhead '.fixStartPending={roundKind:"clash",attemptsDelt
 F251="$SFT/state/claims/test-app/ENG-251/state.json"
 rc=0; STUB_PR_HEAD=newhead "$SFT/bin/run.sh" ENG-251 fix stub/a > "$T/run251.out" 2>&1 || rc=$?
 ok "F3: a fix start by bin/remediate.sh keeps its own rule and leaves clashCountedHead for its pending bookkeeping" "[ $rc = 0 ] && jq -e '.clashCountedHead==\"oldhead\" and (.fixStartPending | type)==\"object\"' '$F251' >/dev/null"
+hand_fix_claim ENG-252 oldhead
+F252="$SFT/state/claims/test-app/ENG-252/state.json"
+rc=0; STUB_PR_HEAD=newhead WORKER_UNKNOWN_MODELS="stub/a" "$SFT/bin/run.sh" ENG-252 fix stub/a > "$T/run252.out" 2>&1 || rc=$?
+ok "F3 A3: an unknown hand-started fix start with no dispatch keeps the removed clashCountedHead removed" "[ $rc = 7 ] && jq -e '.stage==\"fix\" and (has(\"clashCountedHead\")|not) and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F252' >/dev/null"
+hand_fix_claim ENG-253 oldhead
+F253="$SFT/state/claims/test-app/ENG-253/state.json"
+rc=0; STUB_PR_HEAD=newhead WORKER_FAIL_MODELS="stub/a stub/b" "$SFT/bin/run.sh" ENG-253 fix stub/a > "$T/run253.out" 2>&1 || rc=$?
+ok "F3 A3: a proven failed hand-started fix start still restores the removed clashCountedHead" "[ $rc = 1 ] && jq -e '.stage==\"fix\" and .clashCountedHead==\"oldhead\"' '$F253' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
