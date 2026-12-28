@@ -2814,6 +2814,7 @@ rm -f "$STUB_LINEAR_LABELS_FILE"
 prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
 rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_LINEAR_COMMENT_FAIL=1 run)
 ok "DEV-759 F2: a failed first delivery records ownerAskKind review-retry with the comment still pending and no ownerAskedAt" "[ $rc = 0 ] && jq -e '.ownerAskKind==\"review-retry\" and .ownerAskCommentPending==true and .ownerAskLabelPending==false and (.ownerAskedAt // null)==null' '$F' >/dev/null"
+# shellcheck disable=SC2034 # read by the ok eval string below
 FIRST_RETRY_TEXT=$(grep '^orca linear comment add ENG-1' "$STUB_LOG" | head -1)
 echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
 rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 run)
@@ -2830,6 +2831,13 @@ dev759_claim_with_findings review 3 0
 prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 rc=$(STUB_UNRESOLVED_THREADS=0 STUB_WORKER_START_RAW='{"ok":false,"error":{"message":"clear start failure"}}' STUB_WORKER_START_RC=1 run)
 ok "DEV-759 F3: a proven failed review start clears pending and charges no counter" "[ $rc = 0 ] && jq -e '.attempts==3 and (.extraReviewRounds // 0)==0 and (has(\"fixStartPending\")|not) and (has(\"lastFixRoundKind\")|not)' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+dev759_claim_with_findings review 0 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_WORKER_START_RAW='{"ok":false,"result":{"dispatchId":"disp-review-unknown","state":"outcome_unknown","failedStage":"turn_start","lastError":"start outcome not observed"}}' STUB_WORKER_START_RC=1 run)
+ok "DEV-759 F3: an unknown review start leaves the review fixStartPending with no charge yet" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and .dispatchId==\"disp-review-unknown\" and .fixStartPending.roundKind==\"review\" and (.extraReviewRounds // 0)==0 and .attempts==0' '$F' >/dev/null"
+bash -c '. "$1/bin/lib.sh"; apply_fix_start_update ENG-1 fix disp-review-unknown; apply_fix_start_update ENG-1 fix disp-review-unknown' _ "$SFT" >/dev/null 2>&1
+ok "DEV-759 F3: adoption of the unknown review start charges extraReviewRounds once and removes the pending record" "jq -e '.lastFixRoundKind==\"review\" and .lastFixRoundDispatch==\"disp-review-unknown\" and .extraReviewRounds==1 and .attempts==0 and (has(\"fixStartPending\")|not)' '$F' >/dev/null"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
 echo "--- DEV-759 F6: a review round needs an open factory finding from the latest changes-requested review"

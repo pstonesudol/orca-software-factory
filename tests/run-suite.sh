@@ -924,6 +924,32 @@ jq '.staleReviewPending=true' "$F255" > "$F255.tmp.$$" && mv "$F255.tmp.$$" "$F2
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; "$SFT/bin/run.sh" ENG-255 fix stub/a > "$T/run255.out" 2>&1 || rc=$?
 ok "DEV-759 F1 ENG-255: a stale review marker next to the findings keeps the round normal" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and (has(\"lastFixRoundKind\")|not) and (.extraReviewRounds // 0)==0' '$F255' >/dev/null"
+
+echo "--- DEV-759 F3: an unknown direct extra review start records pending so adoption counts it once"
+new_claim ENG-256
+F256="$SFT/state/claims/test-app/ENG-256/state.json"
+eligible_review_record "$F256" 4
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_UNKNOWN_MODELS="stub/a" "$SFT/bin/run.sh" ENG-256 fix stub/a > "$T/run256.out" 2>&1 || rc=$?
+ok "DEV-759 F3 ENG-256: unknown start without a dispatch exits 7 and leaves a review fixStartPending, charging nothing yet" "[ $rc = 7 ] && jq -e '.fixStartPending.roundKind==\"review\" and .fixStartPending.attemptsDelta==1 and (.extraReviewRounds // 0)==0 and .startInProgress.stage==\"fix\"' '$F256' >/dev/null"
+WT256="$HOME/orca/workspaces/test-app/eng-256-wt"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_WORKER_LIST="$(jq -nc --arg w "repo-id::${WT256}" '{ok:true,result:{workers:[{workspace:$w,liveness:"live",dispatchId:"disp-direct-adopt"}],scope:{source:"all"},nextCursor:null}}')" "$SFT/bin/run.sh" ENG-256 fix stub/a > "$T/run256-adopt.out" 2>&1 || rc=$?
+ok "DEV-759 F3 ENG-256: a later adoption applies the pending review bookkeeping once and starts no second worker" "[ $rc = 5 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e '.stage==\"fix\" and .dispatchId==\"disp-direct-adopt\" and .lastFixRoundKind==\"review\" and .lastFixRoundDispatch==\"disp-direct-adopt\" and .extraReviewRounds==1 and ((.attempts // 0)==0) and (has(\"fixStartPending\")|not) and (has(\"startInProgress\")|not)' '$F256' >/dev/null"
+
+new_claim ENG-257
+F257="$SFT/state/claims/test-app/ENG-257/state.json"
+eligible_review_record "$F257" 4
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_FAIL_MODELS="stub/a stub/b" "$SFT/bin/run.sh" ENG-257 fix stub/a > "$T/run257.out" 2>&1 || rc=$?
+ok "DEV-759 F3 ENG-257: a proven failed direct extra review start clears its pending record and counts nothing" "[ $rc = 1 ] && jq -e '(has(\"fixStartPending\")|not) and (.extraReviewRounds // 0)==0 and (has(\"lastFixRoundKind\")|not)' '$F257' >/dev/null"
+
+new_claim ENG-258
+F258="$SFT/state/claims/test-app/ENG-258/state.json"
+eligible_review_record "$F258" 4
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; WORKER_OUTCOME_UNKNOWN_RECEIPT_MODELS="stub/a" "$SFT/bin/run.sh" ENG-258 fix stub/a > "$T/run258.out" 2>&1 || rc=$?
+ok "DEV-759 F3 ENG-258: unknown start with a dispatch keeps the review pending record and charges nothing until adoption" "[ $rc = 7 ] && jq -e '.stage==\"fix\" and .dispatchId==\"disp-unknown-1\" and .fixStartPending.roundKind==\"review\" and (.extraReviewRounds // 0)==0' '$F258' >/dev/null"
 cp "$T/pol.before-f2" "$SFT/intake-policy.json"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
