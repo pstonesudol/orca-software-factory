@@ -121,12 +121,29 @@ req() {
 # failed (ci or pm) and is set on every failure return so the caller can pick the right message and failure path.
 WAIT_CI_MSG=""
 GATE_FAIL_SIDE=""
+# check_gate_head CONTEXT MAC_DONE HEAD: re-read the PR head while waiting for the preMergeStatus context. Returns 0 when
+# the head is still HEAD, and 6 (with PM_MSG printed and GATE_FAIL_SIDE=pm) when it moved or could not be read, so a
+# moved head always wins over a Linux check result that may belong to the old or the new head.
+check_gate_head() { # CONTEXT MAC_DONE HEAD
+  local ctx=$1 mac_done=$2 head=$3 sha
+  gh_try cr_view "$R" "$PR" headSha || { PM_MSG="could not read head sha of PR $PR while waiting for $ctx"; echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 6; }
+  sha=$(jq -r .headSha < "$GH_TRY_FILE"); [ -n "$sha" ] && [ "$sha" != null ] || { PM_MSG="could not read head sha of PR $PR while waiting for $ctx"; echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 6; }
+  if [ "$sha" != "$head" ]; then
+    if [ "$mac_done" = 1 ]; then
+      PM_MSG="PR $PR's head moved after preMergeStatus $ctx passed on ${head:0:12} (now ${sha:0:12}), not merging"
+    else
+      PM_MSG="PR $PR head moved from ${head:0:12} to ${sha:0:12} while waiting for $ctx"
+    fi
+    echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 6
+  fi
+  return 0
+}
 wait_gates() { # [CONTEXT]
   local ctx=${1:-} gated=0
   local poll active_budget total_budget active=0 total=0 total_minutes last_queued=0
   local s="" rc lasterr="" ci_done=0
   local mac_done=1 wait_min=0 pm_rounds=0 pm_round=0 restart_after=1 pending_streak=0 restarts=0
-  local label sha st detail url run_id cur_run_id head="${PM_WAIT_HEAD:-}"
+  local label st detail url run_id cur_run_id head="${PM_WAIT_HEAD:-}"
   WAIT_CI_MSG=""; GATE_FAIL_SIDE=""
   poll=${FACTORY_CI_POLL_SECONDS:-30}
   [[ "$poll" =~ ^[1-9][0-9]*$ ]] || poll=30
@@ -153,25 +170,24 @@ wait_gates() { # [CONTEXT]
     if [ "$gated" = 1 ]; then
       # Read the head on every gated round, including while only the Linux side is still pending after the macOS
       # status already passed, so a moved head ends as exit 6 instead of a CI failure on stale results.
-      gh_try cr_view "$R" "$PR" headSha || { PM_MSG="could not read head sha of PR $PR while waiting for $ctx"; echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 6; }
-      sha=$(jq -r .headSha < "$GH_TRY_FILE"); [ -n "$sha" ] && [ "$sha" != null ] || { PM_MSG="could not read head sha of PR $PR while waiting for $ctx"; echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 6; }
-      if [ "$sha" != "$head" ]; then
-        if [ "$mac_done" = 1 ]; then
-          PM_MSG="PR $PR's head moved after preMergeStatus $ctx passed on ${head:0:12} (now ${sha:0:12}), not merging"
-        else
-          PM_MSG="PR $PR head moved from ${head:0:12} to ${sha:0:12} while waiting for $ctx"
-        fi
-        echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 6
-      fi
+      check_gate_head "$ctx" "$mac_done" "$head" || return 6
     fi
     if [ "$ci_done" = 0 ]; then
       total=$((total+1))
       s=$(req); rc=$?
       if [ $rc -ne 0 ]; then
         active=$((active+1)); last_queued=0; lasterr=$(cat "$CI_ERR_FILE" 2>/dev/null)
-        if [ $rc -eq 3 ]; then WAIT_CI_MSG="CI error: $lasterr"; echo "$WAIT_CI_MSG"; GATE_FAIL_SIDE=ci; return 1; fi
+        if [ $rc -eq 3 ]; then
+          # A Linux failure read while the head may have moved in the same poll names neither the old nor the new
+          # head reliably: re-read the head first so exit 6 wins over a CI error for a moved head.
+          if [ "$gated" = 1 ]; then check_gate_head "$ctx" "$mac_done" "$head" || return 6; fi
+          WAIT_CI_MSG="CI error: $lasterr"; echo "$WAIT_CI_MSG"; GATE_FAIL_SIDE=ci; return 1
+        fi
       else
-        if printf '%s\n' "$s" | grep -q $'^fail\t'; then WAIT_CI_MSG="CI failed: $(checks_brief "$s")"; echo "$WAIT_CI_MSG"; GATE_FAIL_SIDE=ci; return 1; fi
+        if printf '%s\n' "$s" | grep -q $'^fail\t'; then
+          if [ "$gated" = 1 ]; then check_gate_head "$ctx" "$mac_done" "$head" || return 6; fi
+          WAIT_CI_MSG="CI failed: $(checks_brief "$s")"; echo "$WAIT_CI_MSG"; GATE_FAIL_SIDE=ci; return 1
+        fi
         if checks_ok "$s"; then
           ci_done=1
         elif checks_queued_wait "$s"; then
@@ -181,6 +197,7 @@ wait_gates() { # [CONTEXT]
         fi
       fi
       if [ "$ci_done" = 0 ] && { [ "$active" -ge "$active_budget" ] || [ "$total" -ge "$total_budget" ]; }; then
+        if [ "$gated" = 1 ]; then check_gate_head "$ctx" "$mac_done" "$head" || return 6; fi
         if [ "$active" -ge "$active_budget" ]; then
           if [ -n "$s" ]; then WAIT_CI_MSG="CI timeout: $(checks_brief "$s")"; else WAIT_CI_MSG="CI timeout, last error: $lasterr"; fi
         elif [ "$last_queued" = 1 ]; then
