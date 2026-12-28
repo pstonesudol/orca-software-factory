@@ -15,6 +15,10 @@ cat > "$T/stub/gh" <<'EOF'
 echo "gh $*" >> "$STUB_LOG"
 case "$*" in
   "auth status") echo "Logged in"; exit 0;;
+  "pr list "*)
+    [ "${STUB_PR_LIST_FAIL:-0}" = 1 ] && { echo "gh: simulated pull request list failure" >&2; exit 1; }
+    [ "${STUB_PR_LIST_EMPTY:-0}" = 1 ] && { printf '[]\n'; exit 0; }
+    printf '[{"number":%s,"state":"open"}]\n' "${STUB_PR_LIST_NUMBER:-5}"; exit 0;;
   *"--json headRefOid"*)
     [ "${STUB_PR_HEAD_FAIL:-0}" = 1 ] && { echo "gh: simulated head read failure" >&2; exit 1; }
     printf '{"headSha":"%s"}\n' "${STUB_PR_HEAD:-head1}"; exit 0;;
@@ -855,7 +859,7 @@ hand_fix_claim() { # KEY HEAD_PRESENT [EXTRA_JQ]
   new_claim "$key"
   "$SFT/bin/claimctl.sh" set-stage "$key" fix
   local cf="$SFT/state/claims/test-app/$key/state.json"
-  jq --arg h "$proof" '.prNumber=5 | .clashCountedHead=$h | .lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-old"' "$cf" > "$cf.tmp" && mv "$cf.tmp" "$cf"
+  jq --arg h "$proof" '.clashCountedHead=$h | .lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-old"' "$cf" > "$cf.tmp" && mv "$cf.tmp" "$cf"
   if [ -n "$extra" ]; then
     jq "$extra" "$cf" > "$cf.tmp" && mv "$cf.tmp" "$cf"
   fi
@@ -888,5 +892,23 @@ hand_fix_claim ENG-253 oldhead
 F253="$SFT/state/claims/test-app/ENG-253/state.json"
 rc=0; STUB_PR_HEAD=newhead WORKER_FAIL_MODELS="stub/a stub/b" "$SFT/bin/run.sh" ENG-253 fix stub/a > "$T/run253.out" 2>&1 || rc=$?
 ok "F3 A3: a proven failed hand-started fix start still restores the removed clashCountedHead" "[ $rc = 1 ] && jq -e '.stage==\"fix\" and .clashCountedHead==\"oldhead\"' '$F253' >/dev/null"
+hand_fix_claim ENG-254 oldhead
+F254="$SFT/state/claims/test-app/ENG-254/state.json"
+: > "$STUB_LOG"
+rc=0; STUB_PR_HEAD=oldhead "$SFT/bin/run.sh" ENG-254 fix stub/a > "$T/run254.out" 2>&1 || rc=$?
+ok "F12: a hand-started fix with no prNumber finds the PR by branch factory/ENG-254 and keeps the proof" "[ $rc = 0 ] && grep -q '^gh pr list .*--json number,state .*--head factory/ENG-254 ' '$STUB_LOG' && grep -q '^gh pr view 5 .*--json headRefOid' '$STUB_LOG' && jq -e '.stage==\"fix\" and .clashCountedHead==\"oldhead\"' '$F254' >/dev/null"
+hand_fix_claim ENG-255 oldhead '.reviewRounds={pr:7,stop:false,ownerQuestionAt:null,findings:[],rounds:[]}'
+F255="$SFT/state/claims/test-app/ENG-255/state.json"
+: > "$STUB_LOG"
+rc=0; STUB_PR_HEAD=oldhead STUB_PR_LIST_EMPTY=1 "$SFT/bin/run.sh" ENG-255 fix stub/a > "$T/run255.out" 2>&1 || rc=$?
+ok "F12: a hand-started fix with neither prNumber nor branch list takes the first recorded review PR and keeps the proof" "[ $rc = 0 ] && grep -q '^gh pr view 7 .*--json headRefOid' '$STUB_LOG' && ! grep -q '^gh pr view 5 ' '$STUB_LOG' && ! grep -q '^gh pr list .*--json number,state' '$STUB_LOG' && jq -e '.stage==\"fix\" and .clashCountedHead==\"oldhead\"' '$F255' >/dev/null"
+hand_fix_claim ENG-256 oldhead
+F256="$SFT/state/claims/test-app/ENG-256/state.json"
+rc=0; STUB_PR_HEAD=oldhead STUB_PR_LIST_EMPTY=1 "$SFT/bin/run.sh" ENG-256 fix stub/a > "$T/run256.out" 2>&1 || rc=$?
+ok "F12: a hand-started fix with no PR number from any source removes clashCountedHead" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and (has(\"clashCountedHead\")|not)' '$F256' >/dev/null"
+hand_fix_claim ENG-257 oldhead
+F257="$SFT/state/claims/test-app/ENG-257/state.json"
+rc=0; STUB_PR_HEAD=oldhead STUB_PR_LIST_FAIL=1 GH_TRY_FAST=1 "$SFT/bin/run.sh" ENG-257 fix stub/a > "$T/run257.out" 2>&1 || rc=$?
+ok "F12: a hand-started fix whose branch list cannot be read removes clashCountedHead" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and (has(\"clashCountedHead\")|not)' '$F257' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

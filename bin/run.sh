@@ -155,6 +155,13 @@ if [ "$S" = fix ]; then
     if [ "$HAND_FIX" = 1 ] && [ "$FIX_PROOF_HAD" = 1 ]; then
       COUNTED_HEAD=$(jq -r 'if (.clashCountedHead | type) == "string" then .clashCountedHead else "" end' "$CLR_F" 2>/dev/null) || COUNTED_HEAD=""
       PR_NUM=$(jq -r '.prNumber // empty' "$CLR_F" 2>/dev/null) || PR_NUM=""
+      if ! [[ "$PR_NUM" =~ ^[0-9]+$ ]]; then
+        PR_NUM=$(jq -r '.reviewRounds.pr // empty' "$CLR_F" 2>/dev/null) || PR_NUM=""
+      fi
+      if ! [[ "$PR_NUM" =~ ^[0-9]+$ ]]; then
+        PR_LIST=$(retry cr_list "$REPO_GH" number,state --head "factory/$K" --state open 2>/dev/null) || PR_LIST=""
+        PR_NUM=$(printf '%s' "$PR_LIST" | jq -r 'if type=="array" then (.[0].number // empty) else empty end' 2>/dev/null) || PR_NUM=""
+      fi
       CUR_PR_HEAD=""
       if [[ "$PR_NUM" =~ ^[0-9]+$ ]]; then
         CUR_PR_HEAD=$(retry cr_view "$REPO_GH" "$PR_NUM" headSha 2>/dev/null | jq -r '.headSha // empty' 2>/dev/null) || CUR_PR_HEAD=""
