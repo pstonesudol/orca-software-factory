@@ -43,21 +43,34 @@ if command -v shasum >/dev/null 2>&1; then SHA="shasum -a 256"
 elif command -v sha256sum >/dev/null 2>&1; then SHA="sha256sum"
 else echo "missing required command: shasum or sha256sum" >&2; exit 2
 fi
-for p in setup bin shim prechecks automations bots; do cp -R "$D/$p" "$T/template/$p" || exit 2; done
-cp -R "$D/ofs/scorers" "$T/template/ofs/scorers" || exit 2
+for p in setup bin shim prechecks automations bots; do copy_tree "$D/$p" "$T/template/$p" || exit 2; done
+copy_tree "$D/ofs/scorers" "$T/template/ofs/scorers" || exit 2
 cp "$D/docs/PLAYBOOK.md" "$T/template/docs/PLAYBOOK.md" || exit 2
-cp -R "$D/docs/playbook" "$T/template/docs/playbook" || exit 2
-cp -R "$D/policy/." "$T/template/policy/" || exit 2
+copy_tree "$D/docs/playbook" "$T/template/docs/playbook" || exit 2
+copy_tree "$D/policy/." "$T/template/policy/" || exit 2
 cp "$D/VERSION" "$T/template/VERSION" || exit 2
-git -C "$T/template" init -q -b main || exit 2
+git_init_fast "$T/template" || exit 2
 git -C "$T/template" add -A || exit 2
 git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm initial || exit 2
+BASE_SHA=$(git -C "$T/template" rev-parse HEAD)
 
 pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
-fresh() { export HOME="$T/$1"; rm -rf "$HOME"; mkdir -p "$HOME"; SFT="$HOME/.orca/software-factory"; }
+fresh() {
+  export HOME="$T/$1"; rm -rf "$HOME"; mkdir -p "$HOME"; SFT="$HOME/.orca/software-factory"
+  git -C "$T/template" reset -q --hard "$BASE_SHA" && git -C "$T/template" clean -fdq || exit 2
+}
 base() { env PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/checkout" CHECKS_RE='^(build|test)' "$@"; }
-install() { base "$T/template/setup/init.sh" </dev/null >"$T/install.log" 2>&1 || { cat "$T/install.log" >&2; return 1; }; }
+BASEHOME="$T/base-home"
+install() {
+  if [ ! -d "$BASEHOME" ]; then
+    base "$T/template/setup/init.sh" </dev/null >"$T/install.log" 2>&1 || { cat "$T/install.log" >&2; return 1; }
+    copy_tree "$HOME" "$BASEHOME" || return 1
+  else
+    rm -rf "$HOME"
+    copy_tree "$BASEHOME" "$HOME" || return 1
+  fi
+}
 upgrade() { "$T/template/setup/init.sh" upgrade "$@" </dev/null; }
 snap() { tree_stat "$HOME" | awk '$1 != "./.orca/software-factory/state/locks"' | $SHA | cut -c1-16; }
 commit() { git -C "$T/template" add -A && git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm "$1"; }

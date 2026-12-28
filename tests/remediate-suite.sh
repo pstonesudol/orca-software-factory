@@ -42,7 +42,7 @@ case "$*" in
       "pr view 5 "*) [ -n "${STUB_PR_5_LABELS_FILE:-}" ] && lf="$STUB_PR_5_LABELS_FILE";;
       "pr view 6 "*) [ -n "${STUB_PR_6_LABELS_FILE:-}" ] && lf="$STUB_PR_6_LABELS_FILE";;
     esac
-    printf '{"labels":%s}\n' "$(jq -Rn '[inputs]' < "$lf")"
+    if [ -s "$lf" ]; then printf '{"labels":%s}\n' "$(jq -Rn '[inputs]' < "$lf")"; else printf '{"labels":[]}\n'; fi
     exit 0;;
   *"--json headRefOid"*) printf '{"headSha":"%s"}\n' "${STUB_HEAD_SHA:-def456}"; exit 0;;
   *"--json state "*) printf '{"state":"%s"}\n' "${STUB_PR_STATE:-open}"; exit 0;;
