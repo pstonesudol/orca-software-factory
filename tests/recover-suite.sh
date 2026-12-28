@@ -1527,6 +1527,26 @@ ok "the dry run on a green continuation with the head in clashCountedHead would 
 merge_claim 0 1 '.lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-done" | .clashCountedHead="newhead"'
 run_recover_env
 ok "the same head with a proven red check is still skipped without a clash count" "[ $rc = 0 ] && ! grep -q 'merge-stub' '$STUB_LOG' && grep -q 'needs a fix round with bin/run.sh ENG-1 fix' '$T/log/recover-741' && grep -q 'still red after a base branch clash round' '$T/log/recover-741' && jq -e '.attempts==0 and .clashRounds==1 and .clashCountedHead==\"newhead\" and .stage==\"merging\"' '$F' >/dev/null"
+echo "--- DEV-759 F3: recover continues the review or merge step of a finished extra round on the review counter"
+jq '.limits.maxRemediationAttempts=3 | .limits.autoExtraReviewRounds=6' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+mkdir -p "$WT"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 review
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq '.attempts=3 | .extraReviewRounds=1 | .prNumber=5 | .reviewApproved=false |
+    .lastFixRoundKind="review" | .lastFixRoundDispatch="disp-review-done" |
+    .dispatchId="disp-dead-review" | .dispatchStage="review"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_PR_STATE=open STUB_PR_MERGEABLE=clean STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' "$SFT/bin/recover.sh" > "$T/log/recover-review-round-review" 2>&1; rc=$?
+ok "DEV-759 F3: a lost review worker after a finished extra round resumes review on extraReviewRounds and leaves attempts at 3" "[ $rc = 0 ] && grep -q 'resumed ENG-1 at review' '$T/log/recover-review-round-review' && ! grep -q 'released' '$T/log/recover-review-round-review' && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.attempts==3 and .extraReviewRounds==2 and .stage==\"review\"' '$F' >/dev/null"
+merge_claim 3 0 '.extraReviewRounds=1 | .lastFixRoundKind="review" | .lastFixRoundDispatch="disp-review-done"'
+run_recover_env 'STUB_CHECKS_JSON=[{"name":"build","state":"pass"}]'
+ok "DEV-759 F3: a lost merge.sh process after a finished extra round restarts merge on extraReviewRounds and leaves attempts at 3" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && ! grep -q 'released' '$T/log/recover-741' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==3 and .extraReviewRounds==2 and .stage==\"merging\"' '$F' >/dev/null && ! grep -q 'orca linear label add\|orca linear comment add' '$STUB_LOG'"
+merge_claim 3 0 '.extraReviewRounds=7 | .lastFixRoundKind="review" | .lastFixRoundDispatch="disp-review-done"'
+run_recover_env 'STUB_CHECKS_JSON=[{"name":"build","state":"pass"}]'
+ok "DEV-759 F3: a review round past the extra budget is released naming limits.autoExtraReviewRounds, never limits.maxRemediationAttempts" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-741' && ! grep -q 'merge-stub' '$STUB_LOG' && jq -e '.stage==\"released\" and .attempts==3 and ((.factoryReleaseReason // \"\") | contains(\"limits.autoExtraReviewRounds\"))' '$F' >/dev/null"
 cp "$T/merge.real3" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
