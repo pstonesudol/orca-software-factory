@@ -221,7 +221,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
   # A fresh heartbeat can hide a stale stage from the deferral above. Keep the same bounded pending-CI and fresh-push
   # exemptions watchdog.sh applies, so recovery does not release or relaunch a claim that is only waiting on CI.
   if [ "$AGE_NOHB" -gt "$LIMIT" ]; then
-    CPR=$(jq -r '.prNumber // empty | select(type=="number")' "$F" 2>/dev/null)
+    CPR=$(claim_pr_number "$F")
     if ! [[ "$CPR" =~ ^[0-9]+$ ]]; then
       CLRC=0
       CPL=$(retry cr_list "$REPO_GH" number,state --head "factory/$K" --state open 2>/dev/null) || CLRC=$?
@@ -490,7 +490,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
           RV_PR=$MPR; RV_STAGE_OK=1
         fi;;
       review)
-        RV_PR=$(jq -r '.prNumber // empty' "$F" 2>/dev/null) || RV_PR=""
+        RV_PR=$(claim_pr_number "$F")
         [[ "$RV_PR" =~ ^[0-9]+$ ]] && RV_STAGE_OK=1;;
     esac
     if [ "$RV_STAGE_OK" = 1 ]; then

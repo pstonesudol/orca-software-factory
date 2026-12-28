@@ -141,7 +141,7 @@ if [ "$S" = fix ]; then
     J_AUTO=$(max_auto_extra_review_rounds 2>/dev/null) || J_AUTO=0
     [[ "$J_AUTO" =~ ^[0-9]+$ ]] || J_AUTO=0
     if [ "$J_AUTO" -gt 0 ]; then
-      J_PR=$(jq -r 'if (.prNumber // "") != "" then .prNumber else (.reviewRounds.pr // "") end | tostring' "$J_F" 2>/dev/null) || J_PR=""
+      J_PR=$(claim_pr_number "$J_F")
       if [[ "$J_PR" =~ ^[0-9]+$ ]]; then
         if review_extra_round_eligible "$J_F" "$J_PR"; then
           RUN_DIRECT_FIX_KIND=review

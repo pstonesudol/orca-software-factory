@@ -177,6 +177,21 @@ max_clash_rounds() { policy '(.limits.maxClashRounds // 10) as $m | if ($m|type)
 # Extra review round limit: limits.autoExtraReviewRounds when it is a whole number of at least 0,
 # otherwise 0 (missing, negative, fractional, non-numeric, boolean or null).
 max_auto_extra_review_rounds() { policy '(.limits.autoExtraReviewRounds // 0) as $m | if ($m|type)=="number" and $m==($m|floor) and $m>=0 then $m else 0 end'; }
+# claim_pr_number FILE: the claim's pull request number, from .prNumber and then .reviewRounds.pr
+# when the value is digits only; prints nothing when neither holds digits so callers keep their
+# own fallback. bin/merge.sh writes .prNumber, while bin/findings.sh record writes .reviewRounds.pr
+# at review, before any merge stage has run.
+claim_pr_number() { # FILE
+  local file=$1 pr
+  pr=$(jq -r '
+    def digits: if type == "number" and . >= 0 and . == floor then tostring
+                elif type == "string" and test("^[0-9]+$") then .
+                else "" end;
+    ((.prNumber // null) | digits) as $a
+    | if $a != "" then $a else (((.reviewRounds.pr // null) | digits)) end
+  ' "$file" 2>/dev/null) || pr=""
+  printf '%s\n' "$pr"
+}
 # early_owner_choice_stop FILE: 0 when the claim stopped on an owner choice below limits.maxReviewRounds
 # while limits.autoExtraReviewRounds is above 0, so the owner question and STOP line use neutral wording.
 early_owner_choice_stop() { # FILE
