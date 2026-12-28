@@ -170,12 +170,15 @@ clear_stale_clash_approval() { # KEY PR: real clear under the pr-PR lock for a s
   [ "$STAGE" = fix ] && "$SF/bin/claimctl.sh" set-field "$k" staleReviewPending true
   return 0
 }
-clear_round_start_record() { # KEY: spend the finished round record and clash proof once the next stage really started
+clear_round_start_record() { # KEY: spend only the clash proof once the next stage really started
   local k=$1 f
   lock_claim "$k" || true
   if [ "$CLAIM_LOCKED" = 1 ]; then
     f="$(claim_dir "$k")/state.json"
-    jq 'del(.clashCountedHead, .lastFixRoundKind, .lastFixRoundDispatch)' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
+    # Keep lastFixRoundKind and lastFixRoundDispatch until the merge rerun that continues this repair
+    # counts the round and spends them in the same write (count_round), so an approved review that
+    # follows a clash repair still counts clashRounds instead of attempts.
+    jq 'del(.clashCountedHead)' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
     "$SF/bin/claimctl.sh" unlock "$k"
     CLAIM_LOCKED=0
   fi
