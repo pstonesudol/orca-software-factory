@@ -270,7 +270,7 @@ read_batch_trees() {
 # and one Linear comment per ticket on a difference or unreadable tree, and start dropped candidates. Returns 0 when
 # the trees match and 2 otherwise.
 report_batch_tree() {
-  local i k pr
+  local i k pr merged_n=0
   if [ "${TREE_REPORTED:-0}" = 1 ]; then return "$TREE_RESULT_RC"; fi
   TREE_REPORTED=1
   BATCH_REPORTED=1
@@ -283,7 +283,13 @@ report_batch_tree() {
       i=$((i+1))
     done
     launch_dropped
-    log "" merge-batch "batch merged ${#ACTIVE[@]} pull requests on $BASE_BRANCH, tree $MAIN_TREE matches the tested batch"
+    merged_n=0
+    i=0
+    while [ "$i" -lt "$N" ]; do
+      [ "${C_MERGED[$i]:-0}" = 1 ] && merged_n=$((merged_n+1))
+      i=$((i+1))
+    done
+    log "" merge-batch "batch merged $merged_n pull requests on $BASE_BRANCH, tree $MAIN_TREE matches the tested batch"
     TREE_RESULT_RC=0
     return 0
   fi
@@ -471,7 +477,7 @@ done
 
 # Verify every candidate against its latest head. Each runs in a subshell whose fail/api_error drop only that candidate.
 verify_candidate() { # KEY PR (runs in a subshell with its own fail/api_error)
-  local K=$1 PR=$2 F want want_pid want_shape want_head prc cur_head ck crc lines st st_raw unknown_reads
+  local K=$1 PR=$2 F want want_pid want_shape want_head prc cur_head ck crc lines st st_raw unknown_reads arc
   F="$(claim_dir "$K")/state.json"
   [ "$(jq -r '.reviewApproved // false' "$F" 2>/dev/null)" = "true" ] || fail "code review approval is not recorded on the claim (claimctl.sh set-field $K reviewApproved true)"
   ck=$(retry cr_checks "$R" "$PR" 2>/dev/null); crc=$?
@@ -494,7 +500,13 @@ verify_candidate() { # KEY PR (runs in a subshell with its own fail/api_error)
     esac
   done
   verify_common
-  "$B/approval.sh" "$K" "$PR" >/dev/null || fail "no owner approval signal for PR $PR"
+  "$B/approval.sh" "$K" "$PR" >/dev/null
+  arc=$?
+  case "$arc" in
+    0) ;;
+    1) fail "no owner approval signal for PR $PR";;
+    *) api_error "could not read the owner approval signal for PR $PR";;
+  esac
   diff_sha_checked || api_error "could not read the diff of PR $PR"
   want=$(jq -r '.awaitingDiffSha // empty' "$F" 2>/dev/null)
   want_pid=$(jq -r '.awaitingPatchId // empty' "$F" 2>/dev/null)
@@ -1008,7 +1020,13 @@ for idx in "${ACTIVE[@]}"; do
   cur=$(printf '%s' "$hv" | jq -r '.headSha // empty' 2>/dev/null)
   [ -n "$cur" ] || api_error "could not read the head of PR $pr"
   [ "$cur" = "${C_HEADS[$idx]}" ] || discard_batch "PR $pr head moved from ${C_HEADS[$idx]:0:12} to ${cur:0:12}"
-  "$B/approval.sh" "$k" "$pr" >/dev/null || discard_batch "approval signal disappeared for PR $pr"
+  "$B/approval.sh" "$k" "$pr" >/dev/null
+  arc=$?
+  case "$arc" in
+    0) ;;
+    1) discard_batch "approval signal disappeared for PR $pr";;
+    *) api_error "could not read the owner approval signal for PR $pr";;
+  esac
 done
 NEW_BASE=$(retry cr_branch_tip "$R" "$BASE_BRANCH" 2>/dev/null) || api_error "could not re-read the tip of $BASE_BRANCH"
 [[ "$NEW_BASE" =~ ^[0-9a-f]+$ ]] || api_error "could not re-read the tip of $BASE_BRANCH"

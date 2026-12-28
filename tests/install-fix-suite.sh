@@ -3,6 +3,7 @@
 # Stub suite for bin/install-fix.sh. Uses a fake HOME, a temporary template repository, and stub gh, orca and git.
 # It never touches your real ~/.orca, gh, orca, git config or network. Exit 0 only if every test passes.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-install-fix-suite.XXXXXX") || exit 2
+. "$(dirname "$0")/portable.sh" || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/stub" "$T/checkout" "$T/template/docs" "$T/template/tests"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
@@ -64,9 +65,9 @@ chmod +x "$T/stub/"*
 export STUB_GH_LOG="$T/gh.log" STUB_ORCA_LOG="$T/orca.log" STUB_GIT_LOG="$T/git.log"
 unset STUB_LABELS STUB_PR_JSON STUB_ATTACHMENTS
 
-for p in setup bin shim prechecks automations bots ofs policy; do cp -R "$D/$p" "$T/template/$p" || exit 2; done
+for p in setup bin shim prechecks automations bots ofs policy; do copy_tree "$D/$p" "$T/template/$p" || exit 2; done
 cp "$D/docs/PLAYBOOK.md" "$T/template/docs/PLAYBOOK.md" || exit 2
-cp -R "$D/docs/playbook" "$T/template/docs/playbook" || exit 2
+copy_tree "$D/docs/playbook" "$T/template/docs/playbook" || exit 2
 cp "$D/VERSION" "$T/template/VERSION" || exit 2
 cat > "$T/template/tests/pass-suite.sh" <<'EOF'
 #!/bin/bash
@@ -74,7 +75,7 @@ echo "PASS  template test suite"
 exit 0
 EOF
 chmod +x "$T/template/tests/pass-suite.sh"
-git -C "$T/template" init -q -b main || exit 2
+git_init_fast "$T/template" || exit 2
 git -C "$T/template" remote add origin https://github.com/acme/template.git || exit 2
 git -C "$T/template" add -A || exit 2
 git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm initial || exit 2
@@ -84,8 +85,8 @@ install_base() {
     CHECKOUT_PATH="$T/checkout" CHECKS_RE='^(build|test)' "$T/template/setup/init.sh" </dev/null > "$T/init.log" 2>&1
 }
 install_base || { cat "$T/init.log" >&2; exit 2; }
-cp -R "$HOME" "$T/basehome" || exit 2
-reset_home() { rm -rf "$HOME"; cp -R "$T/basehome" "$HOME" || exit 2; }
+copy_tree "$HOME" "$T/basehome" || exit 2
+reset_home() { rm -rf "$HOME"; copy_tree "$T/basehome" "$HOME" || exit 2; }
 reset_home
 
 # The PR branch changes bin/merge.sh. Main later gets an unrelated bin/lib.sh change and a squash commit for the fix,
