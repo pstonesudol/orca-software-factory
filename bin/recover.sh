@@ -407,6 +407,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
   # skips this claim for the sweep without changing it.
   ROUND_KIND=real
   PROOF_HEAD=""
+  CLASH_CONTINUATION=0
   if [ "$MERGED_EXCEPTION" = 0 ]; then
     case "$MSTAGE" in
       ci-wait|pr-maintenance|merge-queue|merging)
@@ -455,6 +456,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
               && CONT_LINES=$(printf '%s' "$CONT_RAW" | checks_by_name 2>/dev/null) \
               && ! printf '%s\n' "$CONT_LINES" | grep -q $'^fail\t'; then
               ROUND_KIND=clash
+              CLASH_CONTINUATION=1
             fi
           fi
         fi;;
@@ -473,7 +475,23 @@ for K in $("$SF/bin/claimctl.sh" active); do
       unlock_claim; continue
     fi
   fi
-  if [ "$MERGED_EXCEPTION" = 0 ] && ! round_budget_ok "$F" "$ROUND_KIND"; then
+  BUDGET_OK=1
+  round_budget_ok "$F" "$ROUND_KIND" || BUDGET_OK=0
+  # GitHub sometimes has not worked out yet whether an open pull request can be merged. Never release a
+  # merge-stage claim at a round limit while its merge state is unknown: skip this sweep, changing nothing,
+  # and log the skip on every sweep so a state that stays unknown is visible. Only the literal unknown value
+  # qualifies; an empty or missing field keeps the existing release path.
+  if [ "$MERGED_EXCEPTION" = 0 ] && [ "$BUDGET_OK" = 0 ] && [ -n "$MPR" ] && [ -n "$MPRJ" ] \
+    && [ "$(printf '%s\n' "$MPRJ" | jq -r '.state // empty' 2>/dev/null)" = open ] \
+    && [ "$(printf '%s\n' "$MPRJ" | jq -r '.mergeable // empty' 2>/dev/null)" = unknown ]; then
+    case "$MSTAGE" in
+      ci-wait|pr-maintenance|merge-queue|merging)
+        echo "skip $K: PR $MPR merge state is not known yet, not released at $ROUND_USED of $ROUND_MAX rounds ($ROUND_LIMIT_KEY); retry next sweep"
+        [ "$DRY" = 1 ] || log "$K" recover "PR $MPR merge state is not known yet, not released at $ROUND_USED of $ROUND_MAX rounds ($ROUND_LIMIT_KEY); retry next sweep"
+        unlock_claim; continue;;
+    esac
+  fi
+  if [ "$MERGED_EXCEPTION" = 0 ] && [ "$BUDGET_OK" = 0 ]; then
     if [ "$ROUND_KIND" = clash ]; then
       if [ $DRY = 1 ]; then
         echo "WOULD release $K with needs-human: $ROUND_USED of $ROUND_MAX base branch repair rounds used ($ROUND_LIMIT_KEY)"
@@ -540,9 +558,10 @@ for K in $("$SF/bin/claimctl.sh" active); do
          fi
        elif [ $DRY = 1 ]; then echo "WOULD rerun merge queue for $K PR $PR"; else
          ROUND_FIELD=$(round_counter_field "$ROUND_KIND")
-         jq --arg f "$ROUND_FIELD" --arg kind "$ROUND_KIND" --arg h "${PROOF_HEAD:-}" '
+         jq --arg f "$ROUND_FIELD" --arg kind "$ROUND_KIND" --arg h "${PROOF_HEAD:-}" --arg cont "$CLASH_CONTINUATION" '
            .[$f]=((.[$f]//0)+1)
-           | (if $kind=="clash" and $h != "" then .clashCountedHead=$h else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+           | (if $kind=="clash" and $h != "" then .clashCountedHead=$h else . end)
+           | (if $cont=="1" then del(.lastFixRoundKind, .lastFixRoundDispatch) else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
          unlock_claim
          nohup "$SF/bin/merge.sh" "$K" "$PR" "$PT (#$PR)" > "$SF/logs/merge-$K.log" 2>&1 &
          log "$K" recover "merge queue restarted for PR $PR (log logs/merge-$K.log)"; echo "restarted merge for $K PR $PR"; fi
