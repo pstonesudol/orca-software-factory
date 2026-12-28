@@ -449,6 +449,16 @@ echo "--- cr_commit_status is unsupported on GitLab and says so"
 rc=0; OUT=$(bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_commit_status $REPO abc123 'tests macOS'" 2>"$T/err") || rc=$?
 ok "cr_commit_status exits nonzero with a clear stderr message on GitLab" "[ $rc -ne 0 ] && [ -z \"\$OUT\" ] && grep -q 'commit status contexts are not supported on GitLab' '$T/err'"
 
+echo "--- DEV-765: cr_commit_status_url, cr_commit_status_detail, cr_run_state and cr_cancel_run are unsupported on GitLab and say so"
+rc=0; OUT=$(bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_commit_status_url $REPO abc123 'tests macOS'" 2>"$T/err") || rc=$?
+ok "cr_commit_status_url exits nonzero with a clear stderr message on GitLab and prints nothing" "[ $rc -ne 0 ] && [ -z \"\$OUT\" ] && grep -q 'commit status contexts are not supported on GitLab' '$T/err'"
+rc=0; OUT=$(bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_commit_status_detail $REPO abc123 'tests macOS'" 2>"$T/err") || rc=$?
+ok "cr_commit_status_detail exits nonzero with a clear stderr message on GitLab and prints nothing" "[ $rc -ne 0 ] && [ -z \"\$OUT\" ] && grep -q 'commit status contexts are not supported on GitLab' '$T/err'"
+rc=0; OUT=$(bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_run_state $REPO 4242" 2>"$T/err") || rc=$?
+ok "cr_run_state exits FG_UNSUPPORTED with a clear stderr message on GitLab and prints nothing" "[ $rc -eq 5 ] && [ -z \"\$OUT\" ] && grep -q 'not supported on GitLab' '$T/err'"
+rc=0; OUT=$(bash -c "FORGE=gitlab; . '$D/bin/forge.sh'; cr_cancel_run $REPO 4242" 2>"$T/err") || rc=$?
+ok "cr_cancel_run exits FG_UNSUPPORTED with a clear stderr message on GitLab and prints nothing" "[ $rc -eq 5 ] && [ -z \"\$OUT\" ] && grep -q 'not supported on GitLab' '$T/err'"
+
 echo "--- cr_label_list, cr_repo_info (permission from access_level), cr_auth_check, cr_whoami (per host)"
 OUT=$(run "cr_label_list $REPO")
 ok "cr_label_list returns label names" "[ \"\$OUT\" = bug ]"

@@ -17,9 +17,10 @@
 # an exited, missing or silent worker is stopped and released. A live worker with activity "working" and a non-empty
 # projection.stage.backgroundWait is treated as active even when its last observation is old, so a long background
 # command is not mistaken for silence; the hard cap still releases it. Activity "done" counts as finished only when the
-# dispatch is also completed or failed; otherwise the silence limit applies. An unreadable worker status keeps the
-# claim for one sweep and releases on the next, and a sweep that skips the probe clears the stale retry counter except
-# the finished-ticket gate below, which releases only the claim lock and leaves the counter as it was. The hard cap is
+# dispatch is also completed or failed; otherwise the silence limit applies. A readable worker status whose liveness
+# is unknown keeps the claim for one sweep and releases on the next, while a worker chain that cannot be read keeps
+# the claim unchanged until the hard cap releases it, and a sweep that skips the probe clears the stale retry counter
+# except the finished-ticket gate below, which releases only the claim lock and leaves the counter as it was. The hard cap is
 # checked before the fresh push and pending-CI exemptions, so a worker that keeps pushing or waiting on CI cannot
 # hold a slot forever.
 # awaiting-approval, onHold and reviewWaitUntil claims return before this gate, and CI wait limits and permanent CI
@@ -71,35 +72,81 @@ release_needs_human() { # KEY REASON
 # new one sitting beside it; Orca's liveness verdict tracks the terminal, not the task, so a recorded worker whose
 # turn ended can still read "live" while its mark-born successor is the one actually in question. Sets GATE_REASON
 # when it already decided the release reason itself (the hard cap).
+# Also follows result.handedOnTo to the latest dispatch on every path, including --dry: a latest dispatch that is
+# not confirmed exited is recorded on the claim and becomes RESOLVED_D for the rest of the decision, while an
+# unreadable chain keeps the claim unchanged until the hard cap releases it.
 # Returns 0 to let the caller decide what happens next (RESOLVED_D names the dispatch to use for the rest of the
 # decision, adopted or already on the claim, empty when there is none), 1 to keep the claim (already printed and
 # logged), 2 to release it now (GATE_REASON already set).
 resolve_start_mark() { # K F STAGE IDLE_AGE DRY
-  local K=$1 F=$2 S=$3 N=$4 DRY=$5 REASON MARK_STAGE MARK_UNREADABLE=0 HAS_MARK=0
+  local K=$1 F=$2 S=$3 N=$4 DRY=$5 REASON MARK_STAGE MARK_UNREADABLE=0 HAS_MARK=0 MARK_REPLACED=0 CHAIN_UNREADABLE=0 CRC=0 RECORDED_D
   GATE_REASON=
+  RESOLVED_PROBED=0
+  RESOLVED_PROBED_D=""
+  worker_show_reuse_clear
   RESOLVED_D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null)
+  RECORDED_D=$RESOLVED_D
   jq -e '(.startInProgress | type) == "object"' "$F" >/dev/null 2>&1 && HAS_MARK=1
   if [ "$HAS_MARK" = 1 ]; then
     start_mark_probe "$K"
     if [ "$SF_START_PROBE" = live ]; then
-      RESOLVED_D=$SF_START_PROBE_DISPATCH
-      MARK_STAGE=$SF_START_PROBE_STAGE
-      if [ "$DRY" = 1 ]; then
-        echo "WOULD adopt $K: live dispatch $RESOLVED_D for stage $MARK_STAGE start in progress"
+      if [ -n "$RECORDED_D" ] && [ "$RECORDED_D" != "$SF_START_PROBE_DISPATCH" ] \
+        && worker_chain_has_later "$RECORDED_D" "$SF_START_PROBE_DISPATCH"; then
+        # The probe found a later step of the recorded dispatch's handover chain, not a new
+        # start for the mark: the chain block below records that dispatch only, charging no
+        # attempt and leaving the stage time untouched.
+        :
       else
-        apply_fix_start_update "$K" "$MARK_STAGE" "$RESOLVED_D"
-        "$SF/bin/claimctl.sh" set-stage "$K" "$MARK_STAGE" "$RESOLVED_D" >/dev/null 2>&1 || true
-        log "$K" watchdog "adopted live dispatch $RESOLVED_D for stage $MARK_STAGE start in progress"
-        echo "adopted $K: live dispatch $RESOLVED_D for stage $MARK_STAGE start in progress"
+        RESOLVED_D=$SF_START_PROBE_DISPATCH
+        MARK_STAGE=$SF_START_PROBE_STAGE
+        MARK_REPLACED=1
+        if [ "$DRY" = 1 ]; then
+          echo "WOULD adopt $K: live dispatch $RESOLVED_D for stage $MARK_STAGE start in progress"
+        else
+          apply_fix_start_update "$K" "$MARK_STAGE" "$RESOLVED_D"
+          "$SF/bin/claimctl.sh" set-stage "$K" "$MARK_STAGE" "$RESOLVED_D" >/dev/null 2>&1 || true
+          log "$K" watchdog "adopted live dispatch $RESOLVED_D for stage $MARK_STAGE start in progress"
+          echo "adopted $K: live dispatch $RESOLVED_D for stage $MARK_STAGE start in progress"
+        fi
+        PROBED=1
       fi
-      PROBED=1
     elif [ "$SF_START_PROBE" = unreadable ]; then
       MARK_UNREADABLE=1
       PROBED=1
     fi
   fi
+  # Follow result.handedOnTo from the recorded dispatch to the latest one before the hard cap or
+  # gate decides anything, on every path including --dry and the CI release path, so a dry sweep
+  # prints exactly what the real sweep would do. When the latest dispatch is not confirmed exited
+  # (live or readable with unknown liveness) it is recorded on the claim and becomes the release
+  # and stop target, so a dispatch that may still run is never left unnamed.
+  if [ -n "$RESOLVED_D" ] && [ "$MARK_REPLACED" = 0 ]; then
+    worker_probe_chain "$RESOLVED_D"; CRC=$?
+    if [ "$CRC" != 0 ]; then
+      # A failed read (even of the recorded dispatch itself), a loop or the hop cap all count as
+      # an unreadable chain: keep the claim until the hard cap instead of releasing blind.
+      CHAIN_UNREADABLE=1
+      PROBED=1
+    else
+      if [ "$WORKER_STATUS" != exited ] && [ -n "$SF_CHAIN_DISPATCH" ]; then
+        if [ "$SF_CHAIN_DISPATCH" != "$RESOLVED_D" ]; then
+          claim_follow_dispatch "$K" "$RESOLVED_D" "$SF_CHAIN_DISPATCH" "$DRY"
+        fi
+        RESOLVED_D=$SF_CHAIN_DISPATCH
+      fi
+      RESOLVED_PROBED=1
+      RESOLVED_PROBED_D=$RESOLVED_D
+      PROBED=1
+    fi
+  fi
   if [ "$AGE_NOHB" -gt "$WORKER_HARD_CAP" ]; then
-    if [ "$MARK_UNREADABLE" = 1 ]; then
+    if [ "$CHAIN_UNREADABLE" = 1 ]; then
+      if [ -n "${SF_CHAIN_DISPATCH:-}" ] && [ "$SF_CHAIN_DISPATCH" != "$RESOLVED_D" ]; then
+        REASON="stage $S worker chain for $RESOLVED_D (last known dispatch $SF_CHAIN_DISPATCH) could not be read, ran ${AGE_NOHB}m, past the ${WORKER_HARD_CAP}m hard cap; check for a running worker"
+      else
+        REASON="stage $S worker chain for $RESOLVED_D could not be read, ran ${AGE_NOHB}m, past the ${WORKER_HARD_CAP}m hard cap; check for a running worker"
+      fi
+    elif [ "$MARK_UNREADABLE" = 1 ]; then
       # Past the hard cap, release with needs-human as today: the mark alone cannot prove a worker
       # is still running, and the reason names the mark so a person checks for one themselves.
       REASON="stage $S start in progress and Orca could not be read, ran ${AGE_NOHB}m past the ${WORKER_HARD_CAP}m hard cap; check for a running worker"
@@ -109,6 +156,12 @@ resolve_start_mark() { # K F STAGE IDLE_AGE DRY
     log "$K" watchdog "$REASON"
     GATE_REASON="$REASON"
     return 2
+  fi
+  if [ "$CHAIN_UNREADABLE" = 1 ]; then
+    REASON="stage $S idle ${N}m but the worker chain for $RESOLVED_D could not be read, not released"
+    echo "ok $K: $REASON"
+    log "$K" watchdog "$REASON"
+    return 1
   fi
   if [ "$MARK_UNREADABLE" = 1 ]; then
     REASON="stage $S idle ${N}m but a start is in progress and Orca could not be read, not released"
@@ -128,7 +181,13 @@ worker_gate() { # K F STAGE IDLE_AGE DRY
   D=$RESOLVED_D
   [ -n "$D" ] || return 0
   PROBED=1
-  worker_probe "$D"
+  if [ "$RESOLVED_PROBED" = 1 ] && [ "${RESOLVED_PROBED_D:-}" = "$D" ]; then
+    # The chain probe already answered for this dispatch; a release that follows still reads
+    # worker-show on its own path exactly as before, so no reply is reused twice.
+    worker_show_reuse_clear
+  else
+    worker_probe "$D"
+  fi
   if [ "$WORKER_STATUS" = exited ]; then
     log "$K" watchdog "worker $D has exited"
     return 0

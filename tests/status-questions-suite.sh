@@ -625,12 +625,13 @@ okj "failed shows: orca-questions stays ok" '(.sources | map(select(.name == "or
 
 new_fx
 put_show s12a "$(show_json e12 "$(ms_ago 30)")"
-mark_sleep show-s12b 5
+mark_sleep show-s12a 1
+mark_sleep show-s12b 20
 put_page1 "$(page_json qtest-bot "[$C12A,$C12B]")"
 start_s=$(date +%s)
-FACTORY_STATUS_QUESTIONS_TIMEOUT=1 run_sf "$FX"
+FACTORY_STATUS_QUESTIONS_TIMEOUT=4 run_sf "$FX"
 end_s=$(date +%s); elapsed=$((end_s - start_s))
-ok "timed-out show: finishes under 4 seconds and exits 0" "[ $RC = 0 ] && [ $elapsed -lt 4 ]"
+ok "timed-out show: returns before the slow lookup ends and exits 0" "[ $RC = 0 ] && [ $elapsed -lt 12 ]"
 okj "timed-out show: only the timed-out card has null since and the source stays ok" '.questions as $q | ($q | length == 2) and (($q | map(select(.number == 1))[0].since) != null) and (($q | map(select(.number == 2))[0].since) == null) and ((.sources | map(select(.name == "orca-questions")) | .[0].state) == "ok")' "$T/log/out"
 
 new_fx
