@@ -2805,6 +2805,20 @@ rc=$(STUB_UNRESOLVED_THREADS=0 run)
 ok "DEV-759: an exhausted extraReviewRounds asks the owner naming limits.autoExtraReviewRounds and starts no worker" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && [ \$(grep -c 'linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && jq -e '.ownerAskedAt != null and .attempts==0 and .extraReviewRounds==6' '$F' >/dev/null && grep -q 'limits.autoExtraReviewRounds (6 of 6 extra review rounds used)' '$STUB_LOG' && grep -q 'left with the owner: limits.autoExtraReviewRounds (6 of 6 extra review rounds used)' '$SFT/logs/factory.jsonl'"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
+echo "--- DEV-759 F16: a person's change request next to open findings stays a real-problem round"
+jq '.limits.maxRemediationAttempts=3 | .limits.maxClashRounds=10 | .limits.autoExtraReviewRounds=6 | .stageRouting.codeReviewer="worker" | .repositories["Test App"].requiredCheckCount=1' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+dev759_claim_with_findings review 3 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot run)
+ok "DEV-759 F16: a person's change request next to open findings asks the owner under limits.maxRemediationAttempts at attempts 3 and starts no worker" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG' && jq -e '.ownerAskedAt != null and .attempts==3 and (.extraReviewRounds // 0)==0' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+dev759_claim_with_findings review 0 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot run)
+ok "DEV-759 F16: a person's change request next to open findings charges attempts and not extraReviewRounds" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .attempts==1 and (.extraReviewRounds // 0)==0 and .lastFixRoundKind==\"real\"' '$F' >/dev/null && grep -q 'real-problem round, limit limits.maxRemediationAttempts' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
 echo "--- DEV-759 F1: a failing or unreadable check at stage review is never an extra review round"
 jq '.limits.maxRemediationAttempts=3 | .limits.autoExtraReviewRounds=6 | .stageRouting.codeReviewer="worker" | .repositories["Test App"].requiredCheckCount=1' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
 dev759_claim_with_findings review 3 0

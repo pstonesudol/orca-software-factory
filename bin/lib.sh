@@ -238,8 +238,9 @@ review_extra_round_record_ok() { # FILE PR [LIMIT]
 }
 # review_extra_round_eligible FILE PR [LIMIT] [HANDLED_CR]: 0 when an extra review round may
 # start: limits.autoExtraReviewRounds is above 0, the claim's review record for PR allows it,
-# and no non-review blocker is present: no unresolved review thread, no conflict with the base
-# branch, no stale factory review or owner approval, and no failing or unreadable required
+# and no non-review blocker is present: no unresolved review thread, no outstanding
+# changes-requested review from someone other than the factory account, no conflict with the
+# base branch, no stale factory review or owner approval, and no failing or unreadable required
 # checks. Any blocker read that cannot be read counts as a non-review blocker. With the key
 # missing or 0 this makes no forge calls. bin/remediate.sh and bin/run.sh both call this
 # judgement so they always agree.
@@ -253,6 +254,7 @@ review_extra_round_eligible() { # FILE PR [LIMIT] [HANDLED_CR]
   jq -e '.staleReviewPending != true' "$file" >/dev/null 2>&1 || return 1
   review_blockers_read "$file" "$pr" "$handled" || return 1
   [ "$REVIEW_THREADS" -eq 0 ] || return 1
+  [ "$CR_UNHANDLED" -eq 0 ] || return 1
   raw=$(retry cr_view "$REPO_GH" "$pr" mergeable 2>/dev/null) || return 1
   mergeable=$(printf '%s' "$raw" | jq -r '.mergeable // empty' 2>/dev/null) || return 1
   case "$mergeable" in ''|unknown|conflict) return 1;; esac

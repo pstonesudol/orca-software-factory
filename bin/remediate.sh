@@ -847,6 +847,7 @@ while [ "$i" -lt "$COUNT" ]; do
     BLOCKERS+=("changes requested by $CR_BLOCKED_BY")
     HAS_NON_CLASH=1
     HAS_REVIEW=1
+    HAS_NON_REVIEW=1
   fi
   # Always detect with --dry: never let blocker detection mutate PR labels or the claim before the round cap, the
   # pr-N lock and a successful start are decided. A marker persisted by an earlier real clear (for example

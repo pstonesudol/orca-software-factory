@@ -916,6 +916,13 @@ run_fix_not_review ENG-251 STUB_MERGEABLE=conflict
 run_fix_not_review ENG-252 STUB_CHECKS_FAIL=1
 run_fix_not_review ENG-253 STUB_MERGEABLE_FAIL=1
 run_fix_not_review ENG-254 STUB_UNRESOLVED_THREADS=1
+new_claim ENG-324
+F324="$SFT/state/claims/test-app/ENG-324/state.json"
+eligible_review_record "$F324" 4
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot "$SFT/bin/run.sh" ENG-324 fix stub/a > "$T/run324.out" 2>&1 || rc=$?
+ok "DEV-759 F16: a person's change request next to open findings keeps a hand-started fix real and charges attempts, not extraReviewRounds" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .lastFixRoundKind==\"real\" and .attempts==1 and (.extraReviewRounds // 0)==0' '$F324' >/dev/null"
+
 new_claim ENG-255
 F255="$SFT/state/claims/test-app/ENG-255/state.json"
 eligible_review_record "$F255" 4
