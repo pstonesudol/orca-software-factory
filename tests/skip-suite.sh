@@ -4,6 +4,7 @@
 # claim, the stage order helpers, and that a hand-edited protected name is dropped and logged.
 D="${1:-$(cd "$(dirname "$0")/.." && pwd)}"; T=$(mktemp -d "${TMPDIR:-/tmp}/ofs-skip-suite.XXXXXX") || exit 2
 T=$(cd "$T" && pwd); trap 'rm -rf "$T"' EXIT
+. "$(dirname "$0")/portable.sh" || exit 2
 mkdir -p "$T/home" "$T/stub" "$T/co" "$T/log"
 export HOME="$T/home" PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
 SFT="$HOME/.orca/software-factory"; B="$SFT/bin"; P="$SFT/intake-policy.json"; pass=0; fail=0
@@ -41,7 +42,7 @@ EOF
 chmod +x "$T/stub/"*
 export STUB_LOG="$T/log/calls"
 
-git init -q -b main "$T/co"
+git_init_fast "$T/co"
 git -C "$T/co" -c user.email=factory@example.com -c user.name="Software Factory" commit -q --allow-empty -m init
 
 PROJECT_NAME="Test App" GITHUB_REPO=acme/test-app TEAM=ENG LINEAR_WORKSPACE=acme-ws CHECKOUT_PATH="$T/co" CHECKS_RE='^(build|test)' "$D/setup/init.sh" </dev/null > "$T/log/init" 2>&1
