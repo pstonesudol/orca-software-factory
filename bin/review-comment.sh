@@ -46,5 +46,7 @@ EXTRA=$(jq -nc --arg pr "$PR" --arg v "$V" --argjson round "$ROUND" --argjson fi
 "$SF/bin/claimctl.sh" set-field "$K" staleReviewPending false
 "$SF/bin/claimctl.sh" set-field "$K" pendingStaleReviewHead null
 "$SF/bin/claimctl.sh" set-field "$K" pendingStaleReviewPr null
+"$SF/bin/claimctl.sh" set-field "$K" staleReviewStartedHead null
+"$SF/bin/claimctl.sh" set-field "$K" staleReviewStartedPr null
 log "$K" review-comment "review and QA comment posted on PR $PR, verdict $V, head ${HEAD:0:7}, round $ROUND, findings $FINDINGS ($BLOCKING blocking, $NEW new, $REPEATED repeated)" "$EXTRA"
 echo "posted on PR $PR (head ${HEAD:0:7}, verdict $V)"

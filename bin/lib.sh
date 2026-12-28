@@ -75,8 +75,9 @@ owner_ask_signal() { # FILE -> 0 when the claim had been left with the owner
     or (.ownerAskLabelPending == false)
     or ((.factoryReleaseReason // "") != "")' "$1" >/dev/null 2>&1
 }
-# fold_pending_updates DIR FILE: fold journaled post-start updates (attemptsDelta, clashRoundsDelta and set fields)
-# from DIR/*.json into FILE, then remove the journal files. Caller holds the claim lock.
+# fold_pending_updates DIR FILE: fold journaled post-start updates (attemptsDelta, clashRoundsDelta, set
+# fields and del field names) from DIR/*.json into FILE, then remove the journal files. Caller holds the
+# claim lock.
 fold_pending_updates() { # DIR FILE
   local dir=$1 file=$2
   [ -d "$dir" ] || return 0
@@ -87,7 +88,9 @@ fold_pending_updates() { # DIR FILE
       | (.[1:] | map(.attemptsDelta // 0) | add // 0) as $delta
       | (.[1:] | map(.clashRoundsDelta // 0) | add // 0) as $clash_delta
       | (.[1:] | map(.set // {}) | add // {}) as $sets
-      | ($s | .attempts = ((.attempts // 0) + $delta) | .clashRounds = ((.clashRounds // 0) + $clash_delta)) + $sets
+      | (.[1:] | map(.del // []) | add // []) as $dels
+      | (($s | .attempts = ((.attempts // 0) + $delta) | .clashRounds = ((.clashRounds // 0) + $clash_delta)) + $sets)
+      | reduce $dels[] as $k (.; del(.[$k]))
     ' "$file" "${files[@]}" > "$file.tmp.$$" && mv "$file.tmp.$$" "$file"; then
     rm -f "${files[@]}"
     return 0

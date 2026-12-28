@@ -349,6 +349,18 @@ for K in $("$SF/bin/claimctl.sh" active); do
     if [ "$DRY" = 1 ]; then unlock_claim; continue; fi
     A=$(jq -r '.attempts // 0' "$F")
   fi
+  # Reconcile journaled claim updates under the held claim lock before reading the round record or
+  # counters below, so a write journaled while another process held the lock (a busy clear, a busy
+  # round-record spend) still decides this sweep's round kind. The dry run never changes the claim.
+  if [ "$DRY" = 0 ]; then
+    if ! fold_pending_updates "$(dirname "$F")/pending-updates" "$F"; then
+      echo "skip $K: could not reconcile journaled claim updates"
+      log "$K" recover "could not reconcile journaled claim updates, skipping"
+      unlock_claim; continue
+    fi
+    LAST_FIX_KIND=$(last_fix_round_kind "$F")
+    A=$(jq -r '.attempts // 0' "$F")
+  fi
   # A start killed before it recorded its dispatch leaves startInProgress on the claim. Resolve it
   # once here, before any conflict skip or round limit can release or skip the claim: a skip or
   # release drops the mark, which would lose track of a worker that may still be running. This
