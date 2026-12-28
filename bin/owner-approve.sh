@@ -146,15 +146,18 @@ if [ -n "$SF_ARG" ]; then
   export FACTORY_SF
 fi
 HERE=$(cd "$(dirname "$0")" && pwd)
-# Record this running script for installs, but never wait, restart or exit 75 here: the arguments were
-# already parsed and shifted and the caller is owed the JSON contract in docs/OWNER-APPROVE-JSON.md.
-# The residual risk is a human command colliding with the few seconds of file replacement.
+# Record this running script for installs and check the replacement marker once. Children must never
+# inherit record-only: they need their own normal marker check and record. Keep this variable unexported
+# even when the parent environment exported it.
 FACTORY_RUNNING_RECORD=record-only
-export FACTORY_RUNNING_RECORD
+export -n FACTORY_RUNNING_RECORD 2>/dev/null || true
 # shellcheck source=bin/lib.sh
 . "$HERE/lib.sh"
 # shellcheck source=bin/approval-diff.sh
 . "$HERE/approval-diff.sh"
+if [ "${_FACTORY_UPDATE_RUNNING:-0}" = 1 ]; then
+  emit_answer 4 update-running "An update is running. Try again in a minute."
+fi
 
 R=""
 PR=$PR_ARG
@@ -162,6 +165,7 @@ LABEL=""
 LABEL_MAYBE_ADDED=0
 
 cleanup() {
+  _factory_running_cleanup
   if [ "${LABEL_MAYBE_ADDED:-0}" = 1 ] && [ -n "${LABEL:-}" ] && [ -n "${REPO_GH:-}" ]; then
     LABEL_MAYBE_ADDED=0
     gh_try cr_label_remove "$REPO_GH" "$PR" "$LABEL" >/dev/null 2>&1 || true
@@ -177,6 +181,7 @@ trap cleanup EXIT
 signal_exit() { # CODE
   local code=$1
   trap '' TERM INT HUP
+  _factory_running_cleanup
   if [ "${LABEL_MAYBE_ADDED:-0}" = 1 ] && [ -n "${LABEL:-}" ] && [ -n "${REPO_GH:-}" ]; then
     LABEL_MAYBE_ADDED=0
     if ! gh_try cr_label_remove "$REPO_GH" "$PR" "$LABEL" >/dev/null 2>&1; then
