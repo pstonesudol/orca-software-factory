@@ -611,8 +611,9 @@ rm -rf "$CASEHOME/.orca/bots"; mkdir -p "$CASEHOME/.orca/bots/folder-3"
 find "$CASEHOME" | sort > "$T/unread.before"
 rc=$(run_setup "$T/unread.out" --yes --offline)
 find "$CASEHOME" | sort > "$T/unread.after"
+grep -vF "$SFT/state/setup.json" "$T/unread.after" > "$T/unread.after.nostate"
 ok "failing reads show unknown, never not done" "[ $rc = 1 ] && grep -q '^1\\. Labels: unknown' '$T/unread.out' && grep -q '^2\\. Bots: unknown' '$T/unread.out' && grep -q '^3\\. Bot instructions: unknown' '$T/unread.out' && ! grep -qE '^[123]\\. (Labels|Bots|Bot instructions): not done' '$T/unread.out'"
-ok "failing reads create nothing" "cmp -s '$T/unread.before' '$T/unread.after' && policy_same && allowed_calls"
+ok "failing reads create nothing, set no bot and only the dry run pass is recorded" "cmp -s '$T/unread.before' '$T/unread.after.nostate' && [ \"\$(state_json '.dryRun.result')\" = pass ] && no_write_calls && policy_same && allowed_calls"
 
 echo "--- unreachable Orca server"
 new_home unreachable; write_all_labels
@@ -622,8 +623,9 @@ all_folders id-lead
 find "$CASEHOME" | sort > "$T/unreachable.before"
 rc=$(run_setup "$T/unreachable.out" --yes --offline)
 find "$CASEHOME" | sort > "$T/unreachable.after"
+grep -vF "$SFT/state/setup.json" "$T/unreachable.after" > "$T/unreachable.after.nostate"
 ok "an unreachable Orca server makes Bots and Bot instructions unknown, not missing or leftover" "[ $rc = 1 ] && grep -q '^2\\. Bots: unknown' '$T/unreachable.out' && grep -q '^3\\. Bot instructions: unknown' '$T/unreachable.out' && ! grep -q 'missing bots' '$T/unreachable.out' && ! grep -q 'leftover' '$T/unreachable.out' && ! grep -qE '^[23]\\. (Bots|Bot instructions): not done' '$T/unreachable.out'"
-ok "an unreachable Orca server is named as the reason and changes nothing" "grep -q 'unreachable' '$T/unreachable.out' && cmp -s '$T/unreachable.before' '$T/unreachable.after' && policy_same && allowed_calls && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
+ok "an unreachable Orca server is named as the reason and changes nothing but the dry run record" "grep -q 'unreachable' '$T/unreachable.out' && cmp -s '$T/unreachable.before' '$T/unreachable.after.nostate' && [ \"\$(state_json '.dryRun.result')\" = pass ] && no_write_calls && policy_same && allowed_calls && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
 
 echo "--- failed jq or awk gives unknown, never missing or no duplicates"
 new_home jqlabels; write_all_labels; write_all_bots; all_folders id-lead
@@ -865,7 +867,8 @@ find "$CASEHOME" | sort > "$T/symsoul.before"
 rc=$(run_setup "$T/symsoul.out" --yes --offline)
 ok "live and dangling SOUL.md symlinks are reported and listed as remaining" "[ $rc = 1 ] && grep -q 'Developer: SOUL.md is a symlink at .*folder-3/SOUL.md; never written' '$T/symsoul.out' && grep -q 'QA Validator: SOUL.md is a symlink at .*folder-4/SOUL.md; never written' '$T/symsoul.out' && grep -q '^3\\. Bot instructions: not done' '$T/symsoul.out' && grep -q -- '- Developer: SOUL.md is a symlink' '$T/symsoul.out'"
 ok "live SOUL.md symlink target is unchanged and dangling target is not created" "grep -qx 'outside target' '$T/outside-soul' && [ ! -e '$T/no-such-target' ] && [ -L '$CASEHOME/.orca/bots/folder-3/SOUL.md' ] && [ -L '$CASEHOME/.orca/bots/folder-4/SOUL.md' ]"
-ok "symlinked SOUL.md makes no backup and leaves the tree unchanged" "! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1 && find '$CASEHOME' | sort | cmp -s - '$T/symsoul.before'"
+find "$CASEHOME" | sort | grep -vF "$SFT/state/setup.json" > "$T/symsoul.after.nostate"
+ok "symlinked SOUL.md makes no backup and leaves the bot tree unchanged apart from the state record" "! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1 && cmp -s '$T/symsoul.after.nostate' '$T/symsoul.before' && [ \"\$(state_json '.automations | length')\" = 5 ] && policy_same && allowed_calls"
 
 new_home symfolder; write_all_labels; write_all_bots
 mkdir -p "$T/outside-bot"
@@ -890,8 +893,9 @@ printf 'unreadable soul\n' > "$CASEHOME/.orca/bots/folder-4/SOUL.md"
 find "$CASEHOME" | sort > "$T/badjson.before"
 rc=$(run_setup "$T/badjson.out" --yes --offline)
 find "$CASEHOME" | sort > "$T/badjson.after"
+grep -vF "$SFT/state/setup.json" "$T/badjson.after" > "$T/badjson.after.nostate"
 ok "invalid and unreadable bot.json make step 3 unknown and name both folders" "[ $rc = 1 ] && grep -q '^3\\. Bot instructions: unknown' '$T/badjson.out' && grep -q 'bot folder folder-3: unknown (bot.json is not valid JSON; never written)' '$T/badjson.out' && grep -q 'bot folder folder-4: unknown (no readable bot.json; never written)' '$T/badjson.out'"
-ok "invalid and unreadable bot.json folders are left untouched, listed remaining and create no backup" "cmp -s '$T/badjson.before' '$T/badjson.after' && grep -qx 'bad json soul' '$CASEHOME/.orca/bots/folder-3/SOUL.md' && grep -qx 'unreadable soul' '$CASEHOME/.orca/bots/folder-4/SOUL.md' && grep -q -- '- bot folder folder-3: unknown' '$T/badjson.out' && grep -q -- '- bot folder folder-4: unknown' '$T/badjson.out' && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
+ok "invalid and unreadable bot.json folders are left untouched, listed remaining and create no backup" "cmp -s '$T/badjson.before' '$T/badjson.after.nostate' && grep -qx 'bad json soul' '$CASEHOME/.orca/bots/folder-3/SOUL.md' && grep -qx 'unreadable soul' '$CASEHOME/.orca/bots/folder-4/SOUL.md' && grep -q -- '- bot folder folder-3: unknown' '$T/badjson.out' && grep -q -- '- bot folder folder-4: unknown' '$T/badjson.out' && [ \"\$(state_json '.automations | length')\" = 5 ] && ! ls -d '$SFT'/backups/setup-* >/dev/null 2>&1"
 
 echo "--- architect placeholder fills and keeps other changes"
 new_home phfill; write_all_labels; write_all_bots; all_folders
