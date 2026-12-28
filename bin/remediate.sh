@@ -141,30 +141,44 @@ write_pending_update() { # KEY JSON: journal a post-start claim update without h
   target="$dir/update-$(basename "$tmp").json"
   if ! mv "$tmp" "$target"; then rm -f "$tmp"; return 1; fi
 }
-increment_round_counter() { # FILE KIND [CLEAR_HAND_CLASH]: add one round of KIND to the claim's matching counter
-  local f=$1 kind=$2 clear=${3:-0} field
-  field=$(round_counter_field "$kind")
-  jq --arg f "$field" --argjson clear "$clear" '
-    .[$f]=((.[$f]//0)+1)
-    | (if $clear == 1 then del(.clashCountedHead) else . end)
-  ' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
+increment_round_counter() { # FILE KIND [CLEAR_CLASH_HEAD]: count one finished round through the shared helper
+  count_round "$1" "$2" "${3:-0}"
 }
-clear_stale_clash_approval() { # KEY PR: real clear under the pr-PR lock for a stale clash review, keeping the blocker for stage fix
-  local k=$1 pr=$2 rc=0
+clear_stale_clash_approval() { # KEY PR: real clear under the pr-PR lock for a stale clash review, judged by its result
+  local k=$1 pr=$2 ap f after_approved after_labels
   if ! "$SF/bin/lock.sh" acquire "pr-$pr" "fix-$k" 90; then
     echo "skip $k PR $pr: could not acquire the pr-$pr lock"
     log "$k" remediate "could not acquire the pr-$pr lock for PR $pr, skipping"
     return 1
   fi
-  "$SF/bin/clear-approval.sh" "$k" "$pr" >/dev/null 2>&1 || rc=$?
+  "$SF/bin/clear-approval.sh" "$k" "$pr" >/dev/null 2>&1 || true
+  ap=$(approval_label)
+  f="$(claim_dir "$k")/state.json"
+  after_approved=$(jq -r 'if has("reviewApproved") then (.reviewApproved | tostring) else "false" end' "$f" 2>/dev/null) || after_approved=""
+  after_labels=$(retry cr_view "$REPO_GH" "$pr" labels 2>/dev/null) || after_labels=""
   "$SF/bin/lock.sh" release "pr-$pr"
-  if [ "$rc" != 0 ]; then
-    echo "skip $k PR $pr: could not clear the stale review or approval state"
-    log "$k" remediate "could not clear the stale review or approval state of PR $pr, skipping"
+  # A real clear-approval.sh always exits 0, so confirm the result by reading the claim and the label
+  # again: the recorded review must not still be approved and merge-approved must be gone. A failed
+  # read or a label still present means the clear did not land; leave the blocker for the next sweep.
+  if [ -z "$after_approved" ] || [ "$after_approved" = true ] \
+    || ! printf '%s' "$after_labels" | jq -e '(.labels | type) == "array"' >/dev/null 2>&1 \
+    || printf '%s' "$after_labels" | jq -e --arg n "$ap" '[.labels[]?] | index($n)' >/dev/null 2>&1; then
+    echo "skip $k PR $pr: could not confirm the stale review or approval state was cleared"
+    log "$k" remediate "could not confirm the stale review or approval state of PR $pr was cleared, skipping"
     return 1
   fi
   [ "$STAGE" = fix ] && "$SF/bin/claimctl.sh" set-field "$k" staleReviewPending true
   return 0
+}
+clear_round_start_record() { # KEY: spend the finished round record and clash proof once the next stage really started
+  local k=$1 f
+  lock_claim "$k" || true
+  if [ "$CLAIM_LOCKED" = 1 ]; then
+    f="$(claim_dir "$k")/state.json"
+    jq 'del(.clashCountedHead, .lastFixRoundKind, .lastFixRoundDispatch)' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
+    "$SF/bin/claimctl.sh" unlock "$k"
+    CLAIM_LOCKED=0
+  fi
 }
 set_label_removal_record() { # KEY FIELD VALUE [PR_OR_NULL] [PRS_JSON_OR_NULL]: record a pending factory label removal, journaling if the claim lock is busy
   local k=$1 field=$2 value=$3 pr=${4-} prs=${5-} locked=0 update rc=0
@@ -953,11 +967,15 @@ while [ "$i" -lt "$COUNT" ]; do
   # the clash counter through the finished-fix path instead of asking the owner at the real-problem limit.
   # Any other stale case keeps today's real-problem classification.
   if [ "$HAS_STALE" = 1 ]; then
-    if [ "$STAGE" = fix ] && [ "$(finished_fix_round_kind "$F")" = clash ] && ! review_rounds_real "$F" "$PR" "$CUR_HEAD"; then
-      if [ "${#BLOCKERS[@]}" -eq 1 ]; then
-        BLOCKERS=()
-        STALE_CLASH_REVIEW=1
+    STALE_CLASH_ROUND=0
+    if [ "$STAGE" = fix ] && ! review_rounds_real "$F" "$PR" "$CUR_HEAD"; then
+      if [ "$(finished_fix_round_kind "$F")" = clash ] || hand_clash_round "$F" "$REPO_GH" "$CUR_HEAD"; then
+        STALE_CLASH_ROUND=1
       fi
+    fi
+    if [ "$STALE_CLASH_ROUND" = 1 ] && [ "${#BLOCKERS[@]}" -eq 1 ]; then
+      BLOCKERS=()
+      STALE_CLASH_REVIEW=1
     else
       HAS_NON_CLASH=1
     fi
@@ -982,11 +1000,9 @@ while [ "$i" -lt "$COUNT" ]; do
     # limits.maxRemediationAttempts and attempts. A claim stuck here (a review start that keeps
     # failing, say) still reaches the owner instead of retrying forever.
     FINISHED_ROUND_KIND=$(finished_fix_round_kind "$F")
-    HAND_CLASH=0
     if [ "$FINISHED_ROUND_KIND" = real ] && hand_clash_round "$F" "$REPO_GH" "$CUR_HEAD" \
       && ! review_rounds_real "$F" "$PR" "$CUR_HEAD"; then
       FINISHED_ROUND_KIND=clash
-      HAND_CLASH=1
       log "$K" remediate "hand-started clash round for PR $PR: head $CUR_HEAD is recorded in clashCountedHead"
     fi
     if [ "$FINISHED_ROUND_KIND" = clash ]; then
@@ -995,6 +1011,10 @@ while [ "$i" -lt "$COUNT" ]; do
       FINISHED_EXTRA=$PENDING_ATTEMPTS
     fi
     if ! round_budget_ok "$F" "$FINISHED_ROUND_KIND" "$FINISHED_EXTRA"; then
+      # Clear a lone stale approval before asking the owner, the same as the blocker path does.
+      if [ "$DRY" = 0 ] && [ "$STALE_CLASH_REVIEW" = 1 ]; then
+        clear_stale_clash_approval "$K" "$PR" || true
+      fi
       ask_owner "$K" "$PR" "a finished fix that could not be moved on to review or merge" "$ROUND_LIMIT_KEY" "$ROUND_USED" "$ROUND_MAX"
       unlock_claim; continue
     fi
@@ -1018,7 +1038,7 @@ while [ "$i" -lt "$COUNT" ]; do
         echo "WOULD continue the merge queue for $K: PR $PR has no fixable blocker and is approved for the current head"
         unlock_claim; continue
       fi
-      increment_round_counter "$F" "$FINISHED_ROUND_KIND" "$HAND_CLASH"
+      increment_round_counter "$F" "$FINISHED_ROUND_KIND" 1
       unlock_claim
       nohup "$SF/bin/merge.sh" "$K" "$PR" "$PT (#$PR)" > "$SF/logs/merge-$K.log" 2>&1 &
       log "$K" remediate "stage fix finished with no blocker and the review approved for the current head; continuing the merge queue for PR $PR (log logs/merge-$K.log)"
@@ -1039,13 +1059,11 @@ while [ "$i" -lt "$COUNT" ]; do
       if [ "$STALE_CLASH_REVIEW" = 1 ]; then
         if ! clear_stale_clash_approval "$K" "$PR"; then unlock_claim; continue; fi
       fi
-      if [ "$HAND_CLASH" = 1 ]; then
-        jq 'del(.clashCountedHead)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
-      fi
       unlock_claim
       "$SF/bin/review-stage.sh" start "$K" "$PR"; RSC=$?
       case "$RSC" in
         0)
+          clear_round_start_record "$K"
           log "$K" remediate "stage fix finished with no blocker and no current approval; requested a bot review for PR $PR"
           echo "requested bot review for $K PR $PR: fix finished with no blocker"
           continue;;
@@ -1071,7 +1089,7 @@ while [ "$i" -lt "$COUNT" ]; do
           # directly so it cannot retry forever.
           lock_claim "$K" || true
           if [ "$CLAIM_LOCKED" = 1 ]; then
-            increment_round_counter "$F" "$FINISHED_ROUND_KIND" "$HAND_CLASH"
+            increment_round_counter "$F" "$FINISHED_ROUND_KIND" 0
             "$SF/bin/claimctl.sh" unlock "$K"
           fi
           echo "failed to request a bot review for $K PR $PR after a finished fix"
@@ -1097,9 +1115,6 @@ while [ "$i" -lt "$COUNT" ]; do
     REVIEW_MODEL=$(jq -r --arg r "$REVIEW_ROLE" '.models[$r][0]' "$POL")
     if [ "$STALE_CLASH_REVIEW" = 1 ]; then
       if ! clear_stale_clash_approval "$K" "$PR"; then unlock_claim; continue; fi
-    fi
-    if [ "$HAND_CLASH" = 1 ]; then
-      jq 'del(.clashCountedHead)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
     fi
     unlock_claim
     "$SF/bin/run.sh" "$K" review "$REVIEW_MODEL"; RRC=$?
@@ -1128,13 +1143,14 @@ while [ "$i" -lt "$COUNT" ]; do
       # carries nothing pending to drop, so charge the attempt directly so it cannot retry forever.
       lock_claim "$K" || true
       if [ "$CLAIM_LOCKED" = 1 ]; then
-        increment_round_counter "$F" "$FINISHED_ROUND_KIND" "$HAND_CLASH"
+        increment_round_counter "$F" "$FINISHED_ROUND_KIND" 0
         "$SF/bin/claimctl.sh" unlock "$K"
       fi
       echo "failed to start a review worker for $K PR $PR after a finished fix"
       log "$K" remediate "failed to start a review worker for PR $PR after a finished fix"
       continue
     fi
+    clear_round_start_record "$K"
     log "$K" remediate "stage fix finished with no blocker and no current approval; moved to stage review for PR $PR"
     echo "moved $K to stage review: PR $PR fix finished with no blocker"
     continue
@@ -1433,7 +1449,8 @@ while [ "$i" -lt "$COUNT" ]; do
          set: (del(.attemptsDelta, .clashRoundsDelta, .priorDispatchId, .roundKind)
                + {fixStartPending:null, factoryReleaseReason:null,
                   lastFixRoundKind: ($p.roundKind // "real"),
-                  lastFixRoundDispatch: (if $disp != "" then $disp else null end)})}
+                  lastFixRoundDispatch: (if $disp != "" then $disp else null end)}
+               + (if ($p.roundKind // "real") == "clash" then {} else {clashCountedHead:null} end))}
     ')
     if write_pending_update "$K" "$UPDATE_JSON"; then ATTEMPT_RC=0; fi
   fi

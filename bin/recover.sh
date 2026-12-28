@@ -407,7 +407,6 @@ for K in $("$SF/bin/claimctl.sh" active); do
   # skips this claim for the sweep without changing it.
   ROUND_KIND=real
   PROOF_HEAD=""
-  CLASH_CONTINUATION=0
   if [ "$MERGED_EXCEPTION" = 0 ]; then
     case "$MSTAGE" in
       ci-wait|pr-maintenance|merge-queue|merging)
@@ -456,7 +455,6 @@ for K in $("$SF/bin/claimctl.sh" active); do
               && CONT_LINES=$(printf '%s' "$CONT_RAW" | checks_by_name 2>/dev/null) \
               && ! printf '%s\n' "$CONT_LINES" | grep -q $'^fail\t'; then
               ROUND_KIND=clash
-              CLASH_CONTINUATION=1
             fi
           fi
         fi;;
@@ -557,11 +555,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
            log "$K" recover "could not read the title of PR $PR to continue the merge queue, skipping"
          fi
        elif [ $DRY = 1 ]; then echo "WOULD rerun merge queue for $K PR $PR"; else
-         ROUND_FIELD=$(round_counter_field "$ROUND_KIND")
-         jq --arg f "$ROUND_FIELD" --arg kind "$ROUND_KIND" --arg h "${PROOF_HEAD:-}" --arg cont "$CLASH_CONTINUATION" '
-           .[$f]=((.[$f]//0)+1)
-           | (if $kind=="clash" and $h != "" then .clashCountedHead=$h else . end)
-           | (if $cont=="1" then del(.lastFixRoundKind, .lastFixRoundDispatch) else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+         count_round "$F" "$ROUND_KIND" 0 "${PROOF_HEAD:-}"
          unlock_claim
          nohup "$SF/bin/merge.sh" "$K" "$PR" "$PT (#$PR)" > "$SF/logs/merge-$K.log" 2>&1 &
          log "$K" recover "merge queue restarted for PR $PR (log logs/merge-$K.log)"; echo "restarted merge for $K PR $PR"; fi

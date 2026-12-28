@@ -228,6 +228,23 @@ hand_clash_round() { # FILE REPO HEAD
   mb=$(retry cr_merge_base "$repo" "$counted" "$head" 2>/dev/null) || return 1
   [ -n "$mb" ] && [ "$mb" = "$counted" ]
 }
+# count_round FILE KIND [CLEAR_CLASH_HEAD] [CLASH_HEAD]: count one round of KIND in the claim's
+# matching counter and spend the finished round record (lastFixRoundKind and lastFixRoundDispatch)
+# in the same atomic write, so no later sweep can count that finished round again. When CLASH_HEAD
+# is non-empty on a clash round, record it in clashCountedHead; a real round, or CLEAR_CLASH_HEAD=1,
+# removes clashCountedHead so an old proof never covers a later unrelated fix.
+count_round() { # FILE KIND [CLEAR_CLASH_HEAD] [CLASH_HEAD]
+  local file=$1 kind=${2:-real} clear=${3:-0} head=${4:-} field
+  field=$(round_counter_field "$kind")
+  [[ "$clear" =~ ^[01]$ ]] || clear=0
+  jq --arg f "$field" --arg k "$kind" --arg h "$head" --argjson clear "$clear" '
+    .[$f]=((.[$f]//0)+1)
+    | del(.lastFixRoundKind, .lastFixRoundDispatch)
+    | (if $k == "clash" and $h != "" then .clashCountedHead=$h
+       elif ($k == "real" or $clear == 1) then del(.clashCountedHead)
+       else . end)
+  ' "$file" > "$file.tmp.$$" && mv "$file.tmp.$$" "$file"
+}
 # round_budget_ok FILE KIND [EXTRA_USED]: 0 when a round of KIND may start, 1 when its own limit is
 # reached. A real round is gated only by limits.maxRemediationAttempts, a clash round only by
 # limits.maxClashRounds. Sets ROUND_LIMIT_KEY, ROUND_USED and ROUND_MAX for the caller.
@@ -818,6 +835,7 @@ apply_fix_start_update() { # KEY STAGE [DISPATCH]
        else .attempts = ((.attempts // 0) + ($p.attemptsDelta // 1)) end)
     | .lastFixRoundKind = $kind
     | (if $disp != "" then .lastFixRoundDispatch = $disp else del(.lastFixRoundDispatch) end)
+    | (if $kind == "real" then del(.clashCountedHead) else . end)
     | (if ($p.staleReviewPending // false) == true
        then .staleReviewPending = true
           | .pendingStaleReviewHead = ($p.pendingStaleReviewHead // null)
