@@ -737,6 +737,50 @@ printf 'FINDING 1 [blocking]: Same finding never fixed\n' > "$T/r43-3.md"
 rc=0; out=$("$SF/bin/findings.sh" record ENG-43 143 CHANGES_REQUESTED "$T/r43-3.md" c143 2>&1) || rc=$?
 ok "DEV-759 not-converging: the same blocking finding in three changes-requested rounds stops with budget left and names the reason and finding id" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -q '^STOP: ' && jq -e '.reviewRounds.stop==true and .reviewRounds.stopReason==\"not-converging\" and .onHold==true' '$SF/state/claims/test-app/ENG-43/state.json' >/dev/null && grep -q '^Reason: the same finding is still blocking after two fix rounds (F1), after 3 changes-requested rounds of 3 plus 6 extra.\$' '$SF/tmp/ENG-43-review-rounds-question.md'"
 
+echo "--- DEV-759 F17: not-converging counts only changes-requested rounds where the finding was blocking"
+jq '.limits.maxReviewRounds=3 | .limits.autoExtraReviewRounds=6' "$SF/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SF/intake-policy.json"
+claim ENG-72 review
+: > "$SF/logs/factory.jsonl"
+cat > "$T/r72-1.md" <<'EOF'
+FINDING 1 [non-blocking]: Flaky finding that comes back
+FINDING 2 [blocking]: Blocking finding one
+EOF
+cat > "$T/r72-2.md" <<'EOF'
+FINDING 1 [non-blocking]: Flaky finding that comes back
+FINDING 2 [blocking]: Blocking finding two
+EOF
+cat > "$T/r72-3.md" <<'EOF'
+FINDING 1 [blocking]: Flaky finding that comes back
+FINDING 2 [blocking]: Blocking finding three
+EOF
+"$SF/bin/findings.sh" record ENG-72 172 CHANGES_REQUESTED "$T/r72-1.md" a172 >/dev/null 2>&1
+"$SF/bin/findings.sh" record ENG-72 172 CHANGES_REQUESTED "$T/r72-2.md" b172 >/dev/null 2>&1
+rc=0; out=$("$SF/bin/findings.sh" record ENG-72 172 CHANGES_REQUESTED "$T/r72-3.md" c172 2>&1) || rc=$?
+ok "DEV-759 F17: a finding blocking only in the third review does not stop as not-converging; the extra round starts" "[ $rc = 0 ] && ! printf '%s\n' \"\$out\" | grep -q '^STOP: ' && jq -e '.reviewRounds.stop==false and (.reviewRounds.stopReason // null)==null and ([.reviewRounds.findings[] | select(.id==\"F1\") | .blockingRounds]==[[3]]) and ([.reviewRounds.findings[] | select(.id==\"F1\") | .rounds]==[[1,2,3]])' '$SF/state/claims/test-app/ENG-72/state.json' >/dev/null && printf '%s\n' \"\$out\" | grep -q 'changesRequested=3 extraReviewRounds=1/6$'"
+
+claim ENG-73 review
+: > "$SF/logs/factory.jsonl"
+printf 'FINDING 1 [blocking]: Comes back blocking\n' > "$T/r73-b.md"
+printf 'FINDING 1 [non-blocking]: Comes back blocking\n' > "$T/r73-n.md"
+"$SF/bin/findings.sh" record ENG-73 173 CHANGES_REQUESTED "$T/r73-b.md" a173 >/dev/null 2>&1
+"$SF/bin/findings.sh" record ENG-73 173 CHANGES_REQUESTED "$T/r73-n.md" b173 >/dev/null 2>&1
+rc=0; out=$("$SF/bin/findings.sh" record ENG-73 173 CHANGES_REQUESTED "$T/r73-b.md" c173 2>&1) || rc=$?
+ok "DEV-759 F17: two blocking changes-requested rounds do not stop even with a non-blocking round between" "[ $rc = 0 ] && ! printf '%s\n' \"\$out\" | grep -q '^STOP: ' && jq -e '.reviewRounds.stop==false and ([.reviewRounds.findings[] | select(.id==\"F1\") | .blockingRounds]==[[1,3]])' '$SF/state/claims/test-app/ENG-73/state.json' >/dev/null"
+"$SF/bin/findings.sh" record ENG-73 173 CHANGES_REQUESTED "$T/r73-n.md" d173 >/dev/null 2>&1
+rc=0; out=$("$SF/bin/findings.sh" record ENG-73 173 CHANGES_REQUESTED "$T/r73-b.md" e173 2>&1) || rc=$?
+ok "DEV-759 F17: a third blocking changes-requested round stops as not-converging even when the rounds do not follow each other" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -q '^STOP: ' && jq -e '.reviewRounds.stop==true and .reviewRounds.stopReason==\"not-converging\" and .onHold==true' '$SF/state/claims/test-app/ENG-73/state.json' >/dev/null && grep -q '^Reason: the same finding is still blocking after two fix rounds (F1), after 5 changes-requested rounds of 3 plus 6 extra.$' '$SF/tmp/ENG-73-review-rounds-question.md'"
+
+echo "--- DEV-759 F18: not-converging stops after three blocking reviews even before limits.maxReviewRounds is reached"
+jq '.limits.maxReviewRounds=5 | .limits.autoExtraReviewRounds=6' "$SF/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SF/intake-policy.json"
+claim ENG-74 review
+: > "$SF/logs/factory.jsonl"
+printf 'FINDING 1 [blocking]: Early not converging finding\n' > "$T/r74.md"
+"$SF/bin/findings.sh" record ENG-74 174 CHANGES_REQUESTED "$T/r74.md" a174 >/dev/null 2>&1
+"$SF/bin/findings.sh" record ENG-74 174 CHANGES_REQUESTED "$T/r74.md" b174 >/dev/null 2>&1
+rc=0; out=$("$SF/bin/findings.sh" record ENG-74 174 CHANGES_REQUESTED "$T/r74.md" c174 2>&1) || rc=$?
+ok "DEV-759 F18: with limits.maxReviewRounds 5 the third blocking changes-requested review stops and asks as not-converging" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -q '^STOP: ' && jq -e '.reviewRounds.stop==true and .reviewRounds.stopReason==\"not-converging\" and .onHold==true and ([.reviewRounds.rounds[] | select(.verdict==\"CHANGES_REQUESTED\")] | length)==3' '$SF/state/claims/test-app/ENG-74/state.json' >/dev/null && grep -q '^Reason: the same finding is still blocking after two fix rounds (F1), after 3 changes-requested rounds of 5 plus 6 extra.$' '$SF/tmp/ENG-74-review-rounds-question.md' && ! grep -q 'reached the review round limit' '$SF/tmp/ENG-74-review-rounds-question.md'"
+jq '.limits.maxReviewRounds=3 | .limits.autoExtraReviewRounds=6' "$SF/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SF/intake-policy.json"
+
 claim ENG-44 review
 : > "$SF/logs/factory.jsonl"
 printf 'FINDING 1 [blocking]: First normal finding\n' > "$T/r44-1.md"

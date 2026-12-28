@@ -192,12 +192,13 @@ claim_pr_number() { # FILE
   ' "$file" 2>/dev/null) || pr=""
   printf '%s\n' "$pr"
 }
-# early_owner_choice_stop FILE: 0 when the claim stopped on an owner choice below limits.maxReviewRounds
-# while limits.autoExtraReviewRounds is above 0, so the owner question and STOP line use neutral wording.
+# early_owner_choice_stop FILE: 0 when the claim stopped on an owner choice or a finding that is not
+# converging below limits.maxReviewRounds while limits.autoExtraReviewRounds is above 0, so the owner
+# question and STOP line use neutral wording.
 early_owner_choice_stop() { # FILE
   local file=$1 reason cr limit auto
   reason=$(jq -r '.reviewRounds.stopReason // empty' "$file" 2>/dev/null) || return 1
-  [ "$reason" = owner-choice ] || return 1
+  [ "$reason" = owner-choice ] || [ "$reason" = not-converging ] || return 1
   auto=$(max_auto_extra_review_rounds 2>/dev/null) || auto=0
   [[ "$auto" =~ ^[0-9]+$ ]] || auto=0
   [ "$auto" -gt 0 ] || return 1

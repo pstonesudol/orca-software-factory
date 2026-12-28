@@ -82,7 +82,8 @@ stop_reason_sentence() {
       ids=$(jq -r --argjson resumed "${resumed:-0}" '
         ([ .reviewRounds.rounds[]? | select(.verdict == "CHANGES_REQUESTED" and .round > $resumed) | .round ]) as $crr
         | [ .reviewRounds.findings[]? | select(.status == "open" and .blocking == true and
-            (((.rounds // []) | map(select(. as $rn | ($crr | index($rn)) != null)) | unique | length) >= 3)) | .id ]
+            ((((if ((.blockingRounds // null) | type) == "array" then .blockingRounds else (.rounds // []) end)
+              | map(select(. as $rn | ($crr | index($rn)) != null)) | unique | length)) >= 3)) | .id ]
         | join(", ")' "$file" 2>/dev/null) || ids=""
       [ -n "$ids" ] || ids="unknown"
       printf '%s' "Reason: the same finding is still blocking after two fix rounds ($ids)"
@@ -278,7 +279,10 @@ case "$CMD" in
       (if $ref != null then ($st.findings | map(.id) | index($ref.id)) else null end) as $ridx |
       ($st.findings | map(.text | norm) | index($f.norm)) as $idx |
       if $ridx != null then
-        .findings = ($st.findings | .[$ridx] = (.[$ridx] |
+        .findings = ($st.findings | .[$ridx] as $old | .[$ridx] = ($old |
+          .blockingRounds = ((((if (($old.blockingRounds // null) | type) == "array" then $old.blockingRounds
+                                 elif $old.blocking == true then ($old.rounds // []) else [] end)
+                                + (if $f.blocking then [$r] else [] end))) | unique) |
           .blocking = $f.blocking |
           .lastRound = $r |
           .status = "open" |
@@ -290,7 +294,10 @@ case "$CMD" in
         | .repeatedCount += 1
         | .ids += [$st.findings[$ridx].id]
       elif $idx != null then
-        .findings = ($st.findings | .[$idx] = (.[$idx] |
+        .findings = ($st.findings | .[$idx] as $old | .[$idx] = ($old |
+          .blockingRounds = ((((if (($old.blockingRounds // null) | type) == "array" then $old.blockingRounds
+                                 elif $old.blocking == true then ($old.rounds // []) else [] end)
+                                + (if $f.blocking then [$r] else [] end))) | unique) |
           .blocking = $f.blocking |
           .lastRound = $r |
           .status = "open" |
@@ -310,7 +317,8 @@ case "$CMD" in
                                       whyMissed: ($f.whyMissed // null),
                                       ownerChoice: ($f.ownerChoice // null),
                                       firstRound: $r, lastRound: $r, status: "open",
-                                      answer: null, rounds: [$r]}])
+                                      answer: null, rounds: [$r],
+                                      blockingRounds: (if $f.blocking then [$r] else [] end)}])
         | .newCount += 1
         | .maxId = $n
         | .ids += [$fid]
@@ -328,12 +336,13 @@ case "$CMD" in
       ([ $rounds[] | select(.verdict == "CHANGES_REQUESTED" and .round > $resumed) | .round ]) as $cr_rounds |
       ([ .findings[] | select(.status == "open" and ((.ownerChoice // "") | length) > 0) ] | length) as $choice_count |
       ([ .findings[] | select(.status == "open" and .blocking == true and
-           (((.rounds // []) | map(select(. as $rn | ($cr_rounds | index($rn)) != null)) | unique | length) >= 3)) ] | length) as $nc_count |
+           ((((if ((.blockingRounds // null) | type) == "array" then .blockingRounds else (.rounds // []) end)
+             | map(select(. as $rn | ($cr_rounds | index($rn)) != null)) | unique | length)) >= 3)) ] | length) as $nc_count |
       if $cr >= ($limit + $auto) then
         .stop = true | .ownerQuestionAt = $now | .stopReason = "budget"
       elif $auto > 0 and $choice_count > 0 then
         .stop = true | .ownerQuestionAt = $now | .stopReason = "owner-choice"
-      elif $cr >= $limit and $nc_count > 0 then
+      elif $auto > 0 and $nc_count > 0 then
         .stop = true | .ownerQuestionAt = $now | .stopReason = "not-converging"
       elif $cr >= $limit then
         .stop = false | .stopReason = null
