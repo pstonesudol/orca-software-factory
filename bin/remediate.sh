@@ -151,6 +151,20 @@ increment_round_counter() { # FILE KIND: add one round of KIND to the claim's ma
   field=$(round_counter_field "$kind")
   jq --arg f "$field" '.[$f]=((.[$f]//0)+1)' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
 }
+increment_review_retry() { # FILE: add one extraReviewRetries continuation retry
+  local f=$1
+  jq '.extraReviewRetries=((.extraReviewRetries//0)+1)' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
+}
+review_continuation_budget_ok() { # FILE: 0 when extraReviewRetries is below limits.maxRemediationAttempts
+  local file=$1 retries max
+  retries=$(jq -r '.extraReviewRetries // 0' "$file" 2>/dev/null) || retries=0
+  case "$retries" in ''|*[!0-9]*) retries=0;; esac
+  max=$(max_remediation_attempts)
+  ROUND_LIMIT_KEY=limits.maxRemediationAttempts
+  ROUND_USED=$retries
+  ROUND_MAX=$max
+  [ "$retries" -lt "$max" ]
+}
 set_label_removal_record() { # KEY FIELD VALUE [PR_OR_NULL] [PRS_JSON_OR_NULL]: record a pending factory label removal, journaling if the claim lock is busy
   local k=$1 field=$2 value=$3 pr=${4-} prs=${5-} locked=0 update rc=0
   for _try in 1 2 3; do
@@ -280,8 +294,9 @@ reconcile_pending_updates() { # KEY: under the held claim lock, compute pending 
 # The blocker text is persisted (ownerAskBlocker) and the limit key (ownerAskLimitKey) so a later sweep that only needs
 # to retry a pending notification names the same limit without redoing blocker detection.
 ask_owner() {
-  local k=$1 pr=$2 blocker=$3 limit_key=$4 used=$5 max=$6 url lp cp label limit_desc
-  if [ "$limit_key" = limits.maxClashRounds ]; then label="base branch repair rounds"
+  local k=$1 pr=$2 blocker=$3 limit_key=$4 used=$5 max=$6 label_override=${7:-} url lp cp label limit_desc
+  if [ -n "$label_override" ]; then label=$label_override
+  elif [ "$limit_key" = limits.maxClashRounds ]; then label="base branch repair rounds"
   elif [ "$limit_key" = limits.autoExtraReviewRounds ]; then label="extra review rounds"
   else label="fix rounds"; fi
   limit_desc="$limit_key ($used of $max $label used)"
@@ -983,11 +998,10 @@ while [ "$i" -lt "$COUNT" ]; do
     fi
     if [ "$FINISHED_ROUND_KIND" = review ]; then
       # A finished extra review round always goes on to its review, also the last one of the
-      # budget: only a further changes-requested review stops and asks (F2). A review start that
-      # already failed past the budget still reaches the owner instead of retrying forever.
-      round_budget_ok "$F" "$FINISHED_ROUND_KIND" "$FINISHED_EXTRA" || true
-      if [ "$ROUND_USED" -gt "$ROUND_MAX" ]; then
-        ask_owner "$K" "$PR" "a finished fix that could not be moved on to review or merge" "$ROUND_LIMIT_KEY" "$ROUND_USED" "$ROUND_MAX"
+      # budget: only continuation retries that already reached limits.maxRemediationAttempts
+      # stop and ask the owner, naming retries rather than used up extra review rounds (F3).
+      if ! review_continuation_budget_ok "$F"; then
+        ask_owner "$K" "$PR" "a finished fix that could not be moved on to review or merge" "$ROUND_LIMIT_KEY" "$ROUND_USED" "$ROUND_MAX" "extra review round retries"
         unlock_claim; continue
       fi
     elif ! round_budget_ok "$F" "$FINISHED_ROUND_KIND" "$FINISHED_EXTRA"; then
@@ -1014,7 +1028,7 @@ while [ "$i" -lt "$COUNT" ]; do
         echo "WOULD continue the merge queue for $K: PR $PR has no fixable blocker and is approved for the current head"
         unlock_claim; continue
       fi
-      increment_round_counter "$F" "$FINISHED_ROUND_KIND"
+      if [ "$FINISHED_ROUND_KIND" = review ]; then increment_review_retry "$F"; else increment_round_counter "$F" "$FINISHED_ROUND_KIND"; fi
       unlock_claim
       nohup "$SF/bin/merge.sh" "$K" "$PR" "$PT (#$PR)" > "$SF/logs/merge-$K.log" 2>&1 &
       log "$K" remediate "stage fix finished with no blocker and the review approved for the current head; continuing the merge queue for PR $PR (log logs/merge-$K.log)"
@@ -1061,7 +1075,7 @@ while [ "$i" -lt "$COUNT" ]; do
           # directly so it cannot retry forever.
           lock_claim "$K" || true
           if [ "$CLAIM_LOCKED" = 1 ]; then
-            increment_round_counter "$F" "$FINISHED_ROUND_KIND"
+            if [ "$FINISHED_ROUND_KIND" = review ]; then increment_review_retry "$F"; else increment_round_counter "$F" "$FINISHED_ROUND_KIND"; fi
             "$SF/bin/claimctl.sh" unlock "$K"
           fi
           echo "failed to request a bot review for $K PR $PR after a finished fix"
@@ -1112,7 +1126,7 @@ while [ "$i" -lt "$COUNT" ]; do
       # carries nothing pending to drop, so charge the attempt directly so it cannot retry forever.
       lock_claim "$K" || true
       if [ "$CLAIM_LOCKED" = 1 ]; then
-        increment_round_counter "$F" "$FINISHED_ROUND_KIND"
+        if [ "$FINISHED_ROUND_KIND" = review ]; then increment_review_retry "$F"; else increment_round_counter "$F" "$FINISHED_ROUND_KIND"; fi
         "$SF/bin/claimctl.sh" unlock "$K"
       fi
       echo "failed to start a review worker for $K PR $PR after a finished fix"

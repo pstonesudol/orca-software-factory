@@ -2795,6 +2795,14 @@ rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 r
 ok "DEV-759 F2: at extraReviewRounds 6 of 6 a finished extra round moves on to review with no owner ask" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && ! grep -q 'linear comment add ENG-1' '$STUB_LOG' && ! grep -q 'linear label add ENG-1 --label needs-human' '$STUB_LOG' && grep -q 'moved ENG-1 to stage review' '$T/log/out' && jq -e '.stage==\"review\" and .attempts==3 and .extraReviewRounds==6 and (.ownerAskedAt // null)==null' '$F' >/dev/null"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
+claim fix 3
+jq '.extraReviewRounds=6 | .extraReviewRetries=3 | .dispatchId="disp-review-done" | .dispatchStage="fix" | .lastFixRoundKind="review" | .lastFixRoundDispatch="disp-review-done" | .reviewApproved=false | del(.reviewPostedHead, .reviewPostedAt)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 run)
+ok "DEV-759 F3: at extraReviewRetries 3 of 3 a finished extra round asks the owner naming retries and limits.maxRemediationAttempts, not used up review rounds" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'limits.maxRemediationAttempts (3 of 3 extra review round retries used)' '$STUB_LOG' && jq -e '.ownerAskedAt != null and .extraReviewRounds==6 and .extraReviewRetries==3' '$F' >/dev/null && ! grep -q 'extra review rounds used' '$STUB_LOG'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
 echo "--- DEV-759 F6: a review round needs an open factory finding from the latest changes-requested review"
 make_review_record_after_approved() {
   jq '
