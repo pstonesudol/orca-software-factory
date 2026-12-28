@@ -57,6 +57,14 @@
 #   cr_commit_status_url REPO SHA CONTEXT -> the newest status's target url for that context on that exact commit sha,
 #     empty when there is none. Used by bin/lib.sh's cancel_pre_merge_run to identify the run a merge started. GitLab
 #     has no commit status contexts and returns 1 with the same message shape as cr_commit_status.
+#   cr_commit_status_detail REPO SHA CONTEXT -> two lines: the newest state of a commit status context on that exact
+#     commit sha (pass, fail, pending or none, the same values as cr_commit_status) and the newest status's target url
+#     (empty when none). Used by bin/merge.sh's request step to read the state and the run url from one status response.
+#     GitLab has no commit status contexts and returns 1 with the same message shape as cr_commit_status.
+#   cr_run_state REPO RUN_ID -> cancelled, completed or live from the GitHub Actions workflow run: cancelled when its
+#     conclusion is cancelled, completed for any other completed run, live while it has not completed. Used by
+#     bin/merge.sh to tell a pending status whose run this factory cancelled from a live run. GitLab exits
+#     FG_UNSUPPORTED with a clear message.
 #   cr_cancel_run REPO RUN_ID -> cancels that GitHub Actions workflow run. Used by bin/lib.sh's cancel_pre_merge_run
 #     on the Linux failure path. GitLab exits FG_UNSUPPORTED with a clear message.
 #   cr_list_comments REPO NUMBER -> array of {id, author, authorIsBot, body, createdAt}. On GitLab these are the merge
@@ -129,7 +137,8 @@
 # GitLab repository, and bin/forge-gitlab.sh neutralises a leading "/" in every line of every comment and description it
 # posts, so quoted text can never be mistaken for a quick action either.
 #
-# Read only: cr_view, cr_list, cr_checks, cr_commit_status, cr_commit_status_url, cr_diff, cr_compare_diff, cr_merge_base,
+# Read only: cr_view, cr_list, cr_checks, cr_commit_status, cr_commit_status_url, cr_commit_status_detail, cr_run_state,
+#   cr_diff, cr_compare_diff, cr_merge_base,
 #   cr_branch_tip, cr_compare_files, cr_list_comments, cr_list_reviews, cr_head_pushed, cr_unresolved_threads,
 #   cr_list_review_threads, cr_latest_reviews, cr_label_list, cr_repo_info, cr_auth_check, cr_whoami, cr_pr_commits,
 #   cr_ci_runs, cr_label_events.
@@ -187,6 +196,8 @@ cr_list()                { _fg_dispatch list "$@"; }
 cr_checks()               { _fg_dispatch checks "$@"; }
 cr_commit_status()        { _fg_dispatch commit_status "$@"; }
 cr_commit_status_url()    { _fg_dispatch commit_status_url "$@"; }
+cr_commit_status_detail() { _fg_dispatch commit_status_detail "$@"; }
+cr_run_state()            { _fg_dispatch run_state "$@"; }
 cr_diff()                { _fg_dispatch diff "$@"; }
 cr_compare_diff()        { _fg_dispatch compare_diff "$@"; }
 cr_merge_base()           { _fg_dispatch merge_base "$@"; }

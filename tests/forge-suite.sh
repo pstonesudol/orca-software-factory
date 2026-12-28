@@ -184,6 +184,10 @@ case "$*" in
     echo "WRITE-CALLED" >> "$STUB_LOG.write"
     if [ -n "${STUB_MERGE_OUT:-}" ]; then printf '%s\n' "$STUB_MERGE_OUT" >&2; fi
     exit "${STUB_MERGE_RC:-0}";;
+  "api repos/acme/repo/actions/runs/4242")
+    [ "${STUB_RUN_STATE_FAIL:-0}" = 1 ] && { echo "stub run state failure" >&2; exit 1; }
+    printf '{"status":"%s","conclusion":%s}\n' "${STUB_RUN_STATE_STATUS:-in_progress}" "${STUB_RUN_CONCLUSION:-null}"
+    exit 0;;
   "api -X POST repos/acme/repo/actions/runs/"*"/cancel")
     echo "WRITE-CALLED" >> "$STUB_LOG.write"
     [ "${STUB_CANCEL_RUN_FAIL:-0}" = 1 ] && { echo "stub cancel failure" >&2; exit 1; }
@@ -263,6 +267,20 @@ OUT=$(STUB_COMMIT_STATUS_STATUSES_RAW='[{"context":"tests macOS","state":"succes
 ok "cr_commit_status_url returns empty when the newest status has no target url" "[ -z \"\$OUT\" ]"
 rc=0; STUB_COMMIT_STATUS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_commit_status_url acme/repo abc123 x" >/dev/null 2>"$T/err" || rc=$?
 ok "cr_commit_status_url propagates a failed gh call" "[ $rc -ne 0 ]"
+OUT=$(STUB_COMMIT_STATUS_STATUSES_RAW='[{"context":"tests macOS","state":"pending","target_url":"https://github.com/acme/repo/actions/runs/111"},{"context":"tests macOS","state":"pending","target_url":"https://github.com/acme/repo/actions/runs/222"},{"context":"other","state":"success","target_url":"https://github.com/acme/repo/actions/runs/333"}]' run 'cr_commit_status_detail acme/repo abc123 "tests macOS"')
+ok "cr_commit_status_detail returns the newest state and target url from one status read" "[ \"\$(printf '%s\n' \"\$OUT\" | sed -n '1p')\" = pending ] && [ \"\$(printf '%s\n' \"\$OUT\" | sed -n '2p')\" = 'https://github.com/acme/repo/actions/runs/222' ] && [ \"\$(grep -c '^gh api repos/acme/repo/commits/abc123/status' '$STUB_LOG')\" = 1 ]"
+OUT=$(run 'cr_commit_status_detail acme/repo abc123 "missing"')
+ok "cr_commit_status_detail returns none and an empty url when the context has no status" "[ \"\$(printf '%s\n' \"\$OUT\" | sed -n '1p')\" = none ] && [ -z \"\$(printf '%s\n' \"\$OUT\" | sed -n '2p')\" ]"
+rc=0; STUB_COMMIT_STATUS_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_commit_status_detail acme/repo abc123 x" >/dev/null 2>"$T/err" || rc=$?
+ok "cr_commit_status_detail propagates a failed gh call" "[ $rc -ne 0 ]"
+OUT=$(STUB_RUN_STATE_STATUS=in_progress run 'cr_run_state acme/repo 4242')
+ok "cr_run_state reports a workflow run that has not completed as live" "[ \"\$OUT\" = live ] && grep -q '^gh api repos/acme/repo/actions/runs/4242' '$STUB_LOG'"
+OUT=$(STUB_RUN_STATE_STATUS=completed STUB_RUN_CONCLUSION='"cancelled"' run 'cr_run_state acme/repo 4242')
+ok "cr_run_state reports a completed run concluded cancelled as cancelled" "[ \"\$OUT\" = cancelled ]"
+OUT=$(STUB_RUN_STATE_STATUS=completed STUB_RUN_CONCLUSION='"success"' run 'cr_run_state acme/repo 4242')
+ok "cr_run_state reports another completed run as completed" "[ \"\$OUT\" = completed ]"
+rc=0; STUB_RUN_STATE_FAIL=1 bash -c ". '$D/bin/forge.sh'; cr_run_state acme/repo 4242" >/dev/null 2>"$T/err" || rc=$?
+ok "cr_run_state propagates a failed gh call" "[ $rc -ne 0 ]"
 rm -f "$STUB_LOG.write"
 OUT=$(run 'cr_cancel_run acme/repo 4242')
 ok "cr_cancel_run posts to the cancel endpoint" "[ -e '$STUB_LOG.write' ] && grep -q '^gh api -X POST repos/acme/repo/actions/runs/4242/cancel' '$STUB_LOG'"

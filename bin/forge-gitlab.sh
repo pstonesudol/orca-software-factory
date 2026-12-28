@@ -654,6 +654,16 @@ forge_gitlab_commit_status_url() { # REPO SHA CONTEXT -> unsupported
   return 1
 }
 
+forge_gitlab_commit_status_detail() { # REPO SHA CONTEXT -> unsupported
+  echo "forge-gitlab: commit status contexts are not supported on GitLab (cr_commit_status_detail)" >&2
+  return 1
+}
+
+forge_gitlab_run_state() { # REPO RUN_ID -> unsupported
+  echo "forge-gitlab: reading a workflow run state is not supported on GitLab (cr_run_state)" >&2
+  return "$FG_UNSUPPORTED"
+}
+
 forge_gitlab_cancel_run() { # REPO RUN_ID -> unsupported
   echo "forge-gitlab: cancelling workflow runs is not supported on GitLab (cr_cancel_run)" >&2
   return "$FG_UNSUPPORTED"

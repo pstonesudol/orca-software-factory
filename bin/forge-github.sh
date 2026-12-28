@@ -145,6 +145,31 @@ forge_github_commit_status_url() { # REPO SHA CONTEXT -> newest status target ur
   printf '%s\n' "$out"
 }
 
+forge_github_commit_status_detail() { # REPO SHA CONTEXT -> state on line 1, target url on line 2
+  local raw rc out
+  raw=$(gh api "repos/$1/commits/$2/status"); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  out=$(printf '%s' "$raw" | jq -r --arg c "$3" '
+    ([.statuses[]? | select(.context == $c)] | last) as $s |
+    (if $s == null then "none"
+     elif $s.state == "success" then "pass"
+     elif ($s.state == "failure" or $s.state == "error") then "fail"
+     else "pending" end),
+    (($s.target_url // "") | tostring)') || return 1
+  printf '%s\n' "$out"
+}
+
+forge_github_run_state() { # REPO RUN_ID -> cancelled|completed|live
+  local raw rc out
+  raw=$(gh api "repos/$1/actions/runs/$2"); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  out=$(printf '%s' "$raw" | jq -r '
+    if (.conclusion // "") == "cancelled" then "cancelled"
+    elif (.status // "") == "completed" then "completed"
+    else "live" end') || return 1
+  printf '%s\n' "$out"
+}
+
 forge_github_compare_diff() { # REPO BASE HEAD -> raw unified diff of BASE...HEAD, merge-base relative (three-dot compare)
   # PR 19 discussion r4941172543 asked whether this has the same permanent-vs-transient ambiguity as
   # forge_gitlab_compare_diff (bin/forge-gitlab.sh). It does not: this endpoint, requested with the diff media type,
