@@ -149,7 +149,10 @@ mk_claim ENG-POLL dev
 env HOME="$HOME" SF_TARGET="$SFT" "$T/template/setup/update.sh" --yes --offline --timeout-minutes 0.02 --poll-seconds 3 </dev/null >"$T/poll.out" 2>&1 &
 pid=$!
 i=0; while ! grep -q 'waiting for running work: ENG-POLL' "$T/poll.out" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done
-wait_for 20 grep -q 'gave up after 0.02 minutes' "$T/poll.out"
+# Remove the claim after update.sh's deadline (0.02 minutes rounds to 1 second) has passed,
+# but before its 3 second poll can end, without waiting for the "gave up" result.
+poll_remove=$(( $(date -u +%s) + 2 ))
+while [ "$(date -u +%s)" -lt "$poll_remove" ]; do sleep 0.05; done
 rm_claim ENG-POLL
 wait "$pid"; r=$?
 ok "a poll longer than the timeout gives up instead of upgrading after the deadline" "[ $r = 1 ] && grep -q 'gave up after 0.02 minutes' '$T/poll.out'"
