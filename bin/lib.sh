@@ -44,9 +44,11 @@ iso_to_epoch() {
 # the replacement marker when no record could be written, and prints one warning when its record cannot
 # be written but still runs. The liveness check in setup/lib-running.sh uses the recorded process start
 # time read with fixed LC_ALL=C and TZ=UTC0, so a dead process or a reused pid does not block even when
-# the record file is left behind. An EXIT trap removes the record when the script has no EXIT trap of its
-# own; scripts with their own trap are best effort and never relied on. When more than 200 records are
-# present on start, the script removes records whose process is proven gone using one ps call.
+# the record file is left behind; a pid missing from a partial ps reply, a failed or empty ps, a refused
+# kill -0 and any unclear answer count as alive. An EXIT trap removes the record when the script has no
+# EXIT trap of its own; scripts with their own trap are best effort and never relied on. When more than
+# 200 records are present on start, the script lists them first and then removes those whose process is
+# proven gone using one ps call.
 _FACTORY_RUNNING_FILE=""
 _FACTORY_UPDATE_RUNNING=0
 _FACTORY_SCRIPT_PATH=""
@@ -86,6 +88,35 @@ _factory_record_warning() {
   [ "${FACTORY_RESTART_COUNT:-0}" = 0 ] || return 0
   echo "warning: factory script ${0##*/} could not write its running record in $RUNNING_DIR; an install may not wait for it" >&2
 }
+# Shared liveness rule for running script records, kept word for word identical in bin/lib.sh and setup/lib-running.sh.
+# A record is proven dead only when ps succeeded and either ps clearly lists the pid with another start
+# time (a reused pid), or ps has no row for the pid and kill -0 clearly reports no such process. A pid
+# missing from a partial ps reply, a failed or empty ps, a refused kill -0 and any unclear answer all
+# count as alive so a record is never deleted without proof. Accept only plain digits as a pid before
+# using it in a variable name.
+_factory_running_pid_plain() { # VALUE: 0 when VALUE is plain digits only
+  case "$1" in ''|*[!0-9]*) return 1;; esac
+  return 0
+}
+_factory_running_pid_gone() { # PID: 0 only when kill -0 clearly says there is no such process
+  local err rc=0
+  _factory_running_pid_plain "$1" || return 1
+  err=$(LC_ALL=C kill -0 "$1" 2>&1) || rc=$?
+  [ "$rc" = 0 ] && return 1
+  case "$err" in
+    *"No such process"*|*"no such process"*) return 0;;
+  esac
+  return 1
+}
+_factory_running_record_dead() { # PID REC_START PS_OK LIVE_START: 0 only when the record is proven dead
+  _factory_running_pid_plain "$1" || return 1
+  [ "${3:-0}" = 1 ] || return 1
+  if [ -n "$4" ]; then
+    [ "$4" != "$2" ] && return 0
+    return 1
+  fi
+  _factory_running_pid_gone "$1"
+}
 _factory_ps_load() { # one ps call for every running process; sets _FACTORY_PS_OK and _FACTORY_PSTART_<pid>
   local raw rc=0 line pid start
   [ "${_FACTORY_PS_LOADED:-0}" = 1 ] && return 0
@@ -105,7 +136,7 @@ _factory_ps_load() { # one ps call for every running process; sets _FACTORY_PS_O
     while :; do
       case "$start" in *[[:space:]]) start=${start%[[:space:]]};; *) break;; esac
     done
-    case "$pid" in ''|*[!0-9]*) continue;; esac
+    _factory_running_pid_plain "$pid" || continue
     [ -n "$start" ] || continue
     eval "_FACTORY_PSTART_${pid}=\$start"
   done <<< "$raw"
@@ -121,12 +152,19 @@ _factory_running_many() { # 0 when more than 200 record files exist
   return 1
 }
 _factory_prune_running() {
-  local f parsed rec_pid rec_start live ndead=0
-  local dead=()
-  _factory_ps_load
-  [ "${_FACTORY_PS_OK:-0}" = 1 ] || return 0
+  local f parsed rec_pid rec_start live ndead=0 nfiles=0
+  local dead=() files=()
+  # List the records before calling ps: a script that starts in between is not in this list and keeps
+  # its record, and ps is called after listing so a live recorded pid is in the reply when ps sees it.
   for f in "$RUNNING_DIR"/*.json; do
     [ -f "$f" ] && [ -r "$f" ] || continue
+    files[$nfiles]="$f"
+    nfiles=$((nfiles+1))
+  done
+  [ "$nfiles" -gt 0 ] || return 0
+  _factory_ps_load
+  [ "${_FACTORY_PS_OK:-0}" = 1 ] || return 0
+  for f in "${files[@]}"; do
     parsed=$(jq -r '
       select(type == "object"
         and (.pid | type) == "number" and .pid == (.pid | floor) and .pid > 0
@@ -138,8 +176,9 @@ _factory_prune_running() {
     [ -n "$parsed" ] || continue
     rec_pid=${parsed%%$'\t'*}
     rec_start=${parsed#*$'\t'}
+    _factory_running_pid_plain "$rec_pid" || continue
     eval "live=\${_FACTORY_PSTART_${rec_pid}:-}"
-    if [ -z "$live" ] || [ "$live" != "$rec_start" ]; then
+    if _factory_running_record_dead "$rec_pid" "$rec_start" "${_FACTORY_PS_OK:-0}" "$live"; then
       dead[$ndead]="$f"
       ndead=$((ndead+1))
     fi

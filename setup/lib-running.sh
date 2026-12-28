@@ -8,16 +8,18 @@
 #   WORKER_NAMES           active claims the scripts mode does not wait for, space separated
 #   PARKED_NAMES           parked claims, space separated
 # scan_running_work TARGET [TEMPLATE_ROOT] [PRUNE] takes a third argument PRUNE (default 1); 0 never
-# deletes dead records, which dry runs use. Records are read with one ps call per scan. A failed or
-# empty ps blocks a record while kill -0 still finds its pid and removes nothing.
+# deletes dead records, which dry runs use. A scan lists records first and then reads processes with one
+# ps call. A failed or empty ps removes nothing and blocks a record while kill -0 still finds its pid or
+# refuses; a pid missing from a partial ps reply is not proof of death and blocks while kill -0 finds it.
 #
 # Scripts mode needs readable bin/lib.sh in TARGET and TEMPLATE_ROOT with equal FACTORY_COMPAT_CHAT and
 # FACTORY_COMPAT_RECORDS numbers, read with grep and sed and never by sourcing either file. In scripts mode
 # RUNNING_NAMES holds live recorded scripts from state/running plus every lock checked below, and active
-# claims are only reported in WORKER_NAMES. A record counts only while the recorded pid is alive and its
-# process start time matches; a dead process or a reused pid is pruned. An unreadable or malformed record
-# blocks and is named with its path. A scan reads processes with one ps call; a failed or empty ps removes
-# nothing. running_record_selftest writes and removes a test record in state/running for installers.
+# claims are only reported in WORKER_NAMES. A record is pruned only when ps succeeded and either ps lists
+# its pid with another start time (a reused pid) or ps has no row and kill -0 clearly reports no such
+# process; a missing pid in a partial ps reply counts as alive. An unreadable or malformed record blocks
+# and is named with its path. running_record_selftest writes and removes a test record in state/running
+# for installers.
 #
 # Strict mode is today's full wait: a claim is running when it is active and either not parked (onHold or
 # awaiting-approval) or has a live worker: a current dispatchId not recorded stopped whose worker-show state
@@ -174,6 +176,35 @@ _scan_choose_mode() { # TARGET TEMPLATE_ROOT: sets RUNNING_MODE and RUNNING_FALL
   RUNNING_MODE=scripts
 }
 
+# Shared liveness rule for running script records, kept word for word identical in bin/lib.sh and setup/lib-running.sh.
+# A record is proven dead only when ps succeeded and either ps clearly lists the pid with another start
+# time (a reused pid), or ps has no row for the pid and kill -0 clearly reports no such process. A pid
+# missing from a partial ps reply, a failed or empty ps, a refused kill -0 and any unclear answer all
+# count as alive so a record is never deleted without proof. Accept only plain digits as a pid before
+# using it in a variable name.
+_factory_running_pid_plain() { # VALUE: 0 when VALUE is plain digits only
+  case "$1" in ''|*[!0-9]*) return 1;; esac
+  return 0
+}
+_factory_running_pid_gone() { # PID: 0 only when kill -0 clearly says there is no such process
+  local err rc=0
+  _factory_running_pid_plain "$1" || return 1
+  err=$(LC_ALL=C kill -0 "$1" 2>&1) || rc=$?
+  [ "$rc" = 0 ] && return 1
+  case "$err" in
+    *"No such process"*|*"no such process"*) return 0;;
+  esac
+  return 1
+}
+_factory_running_record_dead() { # PID REC_START PS_OK LIVE_START: 0 only when the record is proven dead
+  _factory_running_pid_plain "$1" || return 1
+  [ "${3:-0}" = 1 ] || return 1
+  if [ -n "$4" ]; then
+    [ "$4" != "$2" ] && return 0
+    return 1
+  fi
+  _factory_running_pid_gone "$1"
+}
 _scan_ps_load() { # one ps call for the whole scan; sets SCAN_PS_OK and SCAN_PSTART_<pid>
   local raw rc=0 line pid start
   SCAN_PS_OK=0
@@ -189,7 +220,7 @@ _scan_ps_load() { # one ps call for the whole scan; sets SCAN_PS_OK and SCAN_PST
     while :; do
       case "$start" in *[[:space:]]) start=${start%[[:space:]]};; *) break;; esac
     done
-    case "$pid" in ''|*[!0-9]*) continue;; esac
+    _factory_running_pid_plain "$pid" || continue
     [ -n "$start" ] || continue
     eval "SCAN_PSTART_${pid}=\$start"
   done <<< "$raw"
@@ -251,19 +282,23 @@ _scan_running_records() { # TARGET PRUNE: appends live script names and blocks u
       names+="$file"$'\n'
       continue
     fi
-    if [ "$SCAN_PS_OK" != 1 ]; then
-      # A failed or empty ps is not proof of death: block while kill -0 finds the pid and remove nothing.
-      if kill -0 "$rec_pid" 2>/dev/null; then
-        names+="$file"$'\n'
-      fi
+    if ! _factory_running_pid_plain "$rec_pid"; then
+      names+="$file"$'\n'
       continue
     fi
     eval "live_start=\${SCAN_PSTART_${rec_pid}:-}"
-    if [ -z "$live_start" ] || [ "$live_start" != "$rec_start" ]; then
+    if _factory_running_record_dead "$rec_pid" "$rec_start" "${SCAN_PS_OK:-0}" "$live_start"; then
       if [ "$prune" = 1 ]; then
         dead[$ndead]="$file"
         ndead=$((ndead+1))
       fi
+      continue
+    fi
+    if [ "$SCAN_PS_OK" != 1 ]; then
+      # A failed or empty ps removes nothing; a pid kill -0 clearly reports gone is not alive either,
+      # and any other answer blocks and names the record path.
+      if _factory_running_pid_gone "$rec_pid"; then continue; fi
+      names+="$file"$'\n'
       continue
     fi
     names+="$rec_script"$'\n'
