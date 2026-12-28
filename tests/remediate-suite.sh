@@ -2721,13 +2721,13 @@ ok "F15 proven failing checks plus an open review thread are a real-problem roun
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
 echo "--- DEV-757: a stale review after a finished clash round starts a new review on the clash counter"
-cp "$SFT/bin/clear-approval.sh" "$T/clear-approval.real"
-cat > "$SFT/bin/clear-approval.sh" <<EOS
+cp "$SFT/bin/clear-approval.sh" "$SFT/bin/clear-approval.sh.real"
+cat > "$SFT/bin/clear-approval.sh" <<'EOS'
 #!/bin/bash
-if [ "\$1" != "--dry" ]; then
-  printf 'clear-approval lock %s args %s\n' "\$("\$HOME/.orca/software-factory/bin/lock.sh" show pr-5 2>/dev/null || true)" "\$*" >> "\$STUB_LOG"
+if [ "$1" != "--dry" ]; then
+  printf 'clear-approval lock %s args %s\n' "$("$HOME/.orca/software-factory/bin/lock.sh" show pr-5 2>/dev/null || true)" "$*" >> "$STUB_LOG"
 fi
-exec bash "$T/clear-approval.real" "\$@"
+exec bash "$HOME/.orca/software-factory/bin/clear-approval.sh.real" "$@"
 EOS
 chmod +x "$SFT/bin/clear-approval.sh"
 
@@ -2760,7 +2760,7 @@ cp "$F" "$T/stale-clash-dry-before"
 cp "$STUB_LABELS_FILE" "$T/stale-clash-dry-labels-before"
 rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run_dry)
 ok "the dry run on a stale clash review prints the WOULD review line and changes nothing" "[ $rc = 0 ] && grep -q 'WOULD move ENG-1 to stage review' '$T/log/out' && ! grep -q '^clear-approval lock' '$STUB_LOG' && cmp -s '$F' '$T/stale-clash-dry-before' && cmp -s '$STUB_LABELS_FILE' '$T/stale-clash-dry-labels-before' && [ ! -s '$SFT/logs/factory.jsonl' ]"
-cp "$T/clear-approval.real" "$SFT/bin/clear-approval.sh"; chmod +x "$SFT/bin/clear-approval.sh"
+cp "$SFT/bin/clear-approval.sh.real" "$SFT/bin/clear-approval.sh"; chmod +x "$SFT/bin/clear-approval.sh"; rm -f "$SFT/bin/clear-approval.sh.real"
 
 echo "--- DEV-757: a hand-started fix after a proven clash is a clash round when it finishes"
 hand_clash_claim() { # EXTRA_JQ
