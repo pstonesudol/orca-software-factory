@@ -10,18 +10,23 @@
 #          one line summary; a repeated finding matches by text or by an explicit F<id>: reference
 #          that names an existing finding (the stored text is kept and the note after the colon is
 #          stored separately, so text like "F1 ..." is a new finding), only indented lines continue
-#          a finding so trailing prose is not appended to it, and any line containing FINDING that
-#          does not parse as a finding logs a warning; on the Nth CHANGES_REQUESTED
-#          (limits.maxReviewRounds, default 3) it sets stop, writes one owner question to
-#          tmp/<KEY>-review-rounds-question.md, logs review_rounds_stop and prints a STOP line.
+#          a finding so trailing prose is not appended to it, an owner-choice: line is stored
+#          separately as ownerChoice and does not end the finding, and any line containing FINDING
+#          that does not parse as a finding logs a warning; on the Nth CHANGES_REQUESTED
+#          (limits.maxReviewRounds, default 3) with limits.autoExtraReviewRounds (default 0) extra
+#          rounds it either stops with a reason (budget, owner-choice or not-converging), sets stop,
+#          writes one owner question to tmp/<KEY>-review-rounds-question.md, logs review_rounds_stop
+#          and prints a STOP line, or starts an extra review round without stopping.
 # open     prints the open findings block for a fix prompt (finding text is untrusted data).
-# check    exits 0 when the report answers every open finding id with F<id>: fixed - ... or
-#          F<id>: not fixed - ... and records the answers; exits 3 and prints UNANSWERED: ...
-#          otherwise; exits 2 when the report file is missing. The Factory Lead runs this gate
-#          on the fix report before requesting the next review (docs/playbook/pipeline.md); the report
-#          arrives as worker mail, so no script boundary invokes check automatically.
+# check    exits 0 when the report answers every open finding id with F<id>: fixed - ...,
+#          F<id>: not fixed - ... or F<id>: owner choice - ... and records the answers; exits 3 and
+#          prints UNANSWERED: ... otherwise; exits 2 when the report file is missing. The Factory Lead
+#          runs this gate on the fix report before requesting the next review
+#          (docs/playbook/pipeline.md); the report arrives as worker mail, so no script boundary
+#          invokes check automatically.
 # digest   renders every round and every finding with its latest answer.
-# resume   clears stop and ownerQuestionAt after the owner answers.
+# resume   clears stop, ownerQuestionAt, stopReason and ownerChoice, sets resumedAtRound and resets
+#          extraReviewRounds after the owner answers.
 # record, check and resume rewrite state.json with one jq edit per call so related fields
 # (reviewRounds and onHold) change together. claimctl set-json updates one field at a time and
 # would split that atomic update, so these paths keep the single rewrite. worker-finish calls
@@ -37,6 +42,42 @@ max_review_rounds() {
   n=$(policy '(.limits.maxReviewRounds // 3) as $n | if ($n|type)=="number" and $n==($n|floor) then (if $n < 1 then 1 else $n end) else 3 end' 2>/dev/null) || n=3
   [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] || n=3
   printf '%s\n' "$n"
+}
+
+# Read limits.autoExtraReviewRounds with the policy helper, defaulting to 0 and clamping anything
+# that is not a whole number of at least 0 to 0.
+auto_extra_review_rounds() {
+  local n
+  n=$(policy '(.limits.autoExtraReviewRounds // 0) as $n | if ($n|type)=="number" and $n==($n|floor) and $n>=0 then $n else 0 end' 2>/dev/null) || n=0
+  [[ "$n" =~ ^[0-9]+$ ]] || n=0
+  printf '%s\n' "$n"
+}
+
+# stop_reason_sentence KEY REASON: the plain-word sentence naming why the loop stopped, without
+# the trailing rounds count; empty when the reason is unknown.
+stop_reason_sentence() {
+  local key=$1 reason=$2 file ids resumed
+  file="$(claim_dir "$key")/state.json"
+  case "$reason" in
+    budget)
+      printf '%s' "Reason: the extra review round budget is used up (limits.autoExtraReviewRounds)"
+      ;;
+    owner-choice)
+      ids=$(jq -r '.reviewRounds.findings[]? | select(.status == "open" and ((.ownerChoice // "") | length) > 0) | "\(.id): \(.ownerChoice)"' "$file" 2>/dev/null | paste -sd '|' - | sed 's/|/, /g')
+      [ -n "$ids" ] || ids="a finding"
+      printf '%s' "Reason: a finding needs an owner choice ($ids)"
+      ;;
+    not-converging)
+      resumed=$(jq -r '.reviewRounds.resumedAtRound // 0' "$file" 2>/dev/null) || resumed=0
+      ids=$(jq -r --argjson resumed "${resumed:-0}" '
+        ([ .reviewRounds.rounds[]? | select(.verdict == "CHANGES_REQUESTED" and .round > $resumed) | .round ]) as $crr
+        | [ .reviewRounds.findings[]? | select(.status == "open" and .blocking == true and
+            (((.rounds // []) | map(select(. as $rn | ($crr | index($rn)) != null)) | unique | length) >= 3)) | .id ]
+        | join(", ")' "$file" 2>/dev/null) || ids=""
+      [ -n "$ids" ] || ids="unknown"
+      printf '%s' "Reason: the same finding is still blocking after two fix rounds ($ids)"
+      ;;
+  esac
 }
 
 render_digest() { # KEY [PR]
@@ -67,21 +108,25 @@ case "$CMD" in
   [ -f "$F" ] || { echo "no claim $K" >&2; exit 1; }
   [ -f "$FF" ] || { echo "findings file missing: $FF" >&2; exit 1; }
   LIMIT=$(max_review_rounds)
+  AUTO=$(auto_extra_review_rounds)
   NOW=$(date -u +%FT%TZ)
   OLD_OQ=$(jq -r --arg pr "$PR" '
     if (.reviewRounds|type)=="object" and ((.reviewRounds.pr // "")|tostring) == $pr
     then (.reviewRounds.ownerQuestionAt // "") else "" end' "$F" 2>/dev/null) || OLD_OQ=""
   PARSED="$TMP/findings-parse-$K-$$.jsonl"
   : > "$PARSED" || exit 1
-  CUR_ACTIVE=0; CUR_BLOCKING=false; CUR_TEXT=""; CUR_HAS_WHY=0; CUR_WHY=""
+  CUR_ACTIVE=0; CUR_BLOCKING=false; CUR_TEXT=""; CUR_HAS_WHY=0; CUR_WHY=""; CUR_HAS_CHOICE=0; CUR_CHOICE=""
   emit_finding() {
     [ "$CUR_ACTIVE" = 1 ] || return 0
     jq -nc --argjson blocking "$CUR_BLOCKING" --arg text "$CUR_TEXT" \
       --argjson has_why "$CUR_HAS_WHY" --arg why "$CUR_WHY" \
-      '{blocking:$blocking,text:$text} + (if $has_why == 1 then {whyMissed:$why} else {} end)' >> "$PARSED"
+      --argjson has_choice "$CUR_HAS_CHOICE" --arg choice "$CUR_CHOICE" \
+      '{blocking:$blocking,text:$text}
+       + (if $has_why == 1 then {whyMissed:$why} else {} end)
+       + (if $has_choice == 1 then {ownerChoice:$choice} else {} end)' >> "$PARSED"
   }
   reset_finding() {
-    CUR_ACTIVE=0; CUR_BLOCKING=false; CUR_TEXT=""; CUR_HAS_WHY=0; CUR_WHY=""
+    CUR_ACTIVE=0; CUR_BLOCKING=false; CUR_TEXT=""; CUR_HAS_WHY=0; CUR_WHY=""; CUR_HAS_CHOICE=0; CUR_CHOICE=""
   }
   NEAR_MISS=()
   LN=0
@@ -97,10 +142,10 @@ case "$CMD" in
       CUR_TEXT=${BASH_REMATCH[5]}
       CUR_TEXT=$(printf '%s' "$CUR_TEXT" | sed -E 's/[[:space:]]+$//')
       if [ "$kind" = blocking ]; then CUR_BLOCKING=true; else CUR_BLOCKING=false; fi
-      CUR_ACTIVE=1; CUR_HAS_WHY=0; CUR_WHY=""
+      CUR_ACTIVE=1; CUR_HAS_WHY=0; CUR_WHY=""; CUR_HAS_CHOICE=0; CUR_CHOICE=""
     else
       # Any line that mentions FINDING but did not parse as a finding is a near-miss marker.
-      if [[ "$line" == *FINDING* ]] && [[ ! "$line" =~ ^(REVIEW|HEAD|MODEL): ]] && [[ ! "$norm" =~ ^[Ww][Hh][Yy]-[Mm][Ii][Ss][Ss][Ee][Dd]: ]]; then
+      if [[ "$line" == *FINDING* ]] && [[ ! "$line" =~ ^(REVIEW|HEAD|MODEL): ]] && [[ ! "$norm" =~ ^[Ww][Hh][Yy]-[Mm][Ii][Ss][Ss][Ee][Dd]: ]] && [[ ! "$norm" =~ ^[Oo][Ww][Nn][Ee][Rr]-[Cc][Hh][Oo][Ii][Cc][Ee]: ]]; then
         NEAR_MISS+=("line $LN: $line")
       fi
       if [ -z "$line" ]; then
@@ -116,6 +161,10 @@ case "$CMD" in
           CUR_WHY=$(printf '%s' "${BASH_REMATCH[1]}" | sed -E 's/[[:space:]]+$//')
           emit_finding || { rm -f "$PARSED"; exit 1; }
           reset_finding
+        elif [[ "$norm" =~ ^[Oo][Ww][Nn][Ee][Rr]-[Cc][Hh][Oo][Ii][Cc][Ee]:[[:space:]]*(.*)$ ]]; then
+          # Store owner-choice separately without ending the finding or adding it to its text.
+          CUR_HAS_CHOICE=1
+          CUR_CHOICE=$(printf '%s' "${BASH_REMATCH[1]}" | sed -E 's/[[:space:]]+$//')
         elif [[ "$raw" =~ ^[[:space:]] ]]; then
           if [ -n "$CUR_TEXT" ]; then
             CUR_TEXT="$CUR_TEXT $line"
@@ -150,7 +199,7 @@ case "$CMD" in
     fi
   fi
   jq --arg pr "$PR" --arg verdict "$V" --arg head "$HEAD" --arg now "$NOW" \
-     --argjson findings "$FINDINGS" --argjson limit "$LIMIT" '
+     --argjson findings "$FINDINGS" --argjson limit "$LIMIT" --argjson auto "$AUTO" '
     def norm: ascii_downcase | gsub("\\s+"; " ") | gsub("^ +| +$"; "");
     def parse_ref:
       (.text | capture("^F(?<n>[0-9]+):(?<tail>.*)$") // null) as $m
@@ -161,9 +210,11 @@ case "$CMD" in
     .reviewRounds = (
     ($findings | map(. + {norm: (.text | norm)})) as $inc |
     (if (.reviewRounds|type)=="object" and ((.reviewRounds.pr // "")|tostring) == $pr
-     then .reviewRounds
+     then (.reviewRounds + {stopReason: (.reviewRounds.stopReason // null),
+                            resumedAtRound: (.reviewRounds.resumedAtRound // 0)})
      else {pr: ($pr | if test("^[0-9]+$") then tonumber else . end), stop: false,
-           ownerQuestionAt: null, findings: [], rounds: []}
+           stopReason: null, ownerQuestionAt: null, resumedAtRound: 0,
+           findings: [], rounds: []}
      end) as $rr |
     ($rr.rounds | length) as $prevRounds |
     ($prevRounds + 1) as $r |
@@ -182,6 +233,7 @@ case "$CMD" in
           .answer = null |
           .note = (if ($ref.rest | length) > 0 then $ref.rest else null end) |
           .whyMissed = ($f.whyMissed // null) |
+          .ownerChoice = (if ($f.ownerChoice // null) != null then $f.ownerChoice else (.ownerChoice // null) end) |
           .rounds = (((.rounds // []) + [$r]) | unique)))
         | .repeatedCount += 1
         | .ids += [$st.findings[$ridx].id]
@@ -194,6 +246,7 @@ case "$CMD" in
           .text = $f.text |
           .note = null |
           .whyMissed = ($f.whyMissed // null) |
+          .ownerChoice = (if ($f.ownerChoice // null) != null then $f.ownerChoice else (.ownerChoice // null) end) |
           .rounds = (((.rounds // []) + [$r]) | unique)))
         | .repeatedCount += 1
         | .ids += [$st.findings[$idx].id]
@@ -203,6 +256,7 @@ case "$CMD" in
         .findings = ($st.findings + [{id: $fid, blocking: $f.blocking, text: $f.text,
                                       note: null,
                                       whyMissed: ($f.whyMissed // null),
+                                      ownerChoice: ($f.ownerChoice // null),
                                       firstRound: $r, lastRound: $r, status: "open",
                                       answer: null, rounds: [$r]}])
         | .newCount += 1
@@ -218,7 +272,22 @@ case "$CMD" in
     ($rr + {pr: ($pr | if test("^[0-9]+$") then tonumber else . end),
             findings: $res.findings, rounds: $rounds}) |
     if $verdict == "CHANGES_REQUESTED" and $cr >= $limit and .ownerQuestionAt == null then
-      .stop = true | .ownerQuestionAt = $now
+      (.resumedAtRound // 0) as $resumed |
+      ([ $rounds[] | select(.verdict == "CHANGES_REQUESTED" and .round > $resumed) | .round ]) as $cr_rounds |
+      ([ .findings[] | select(.status == "open" and ((.ownerChoice // "") | length) > 0) ] | length) as $choice_count |
+      ([ .findings[] | select(.status == "open" and .blocking == true and
+           (((.rounds // []) | map(select(. as $rn | ($cr_rounds | index($rn)) != null)) | unique | length) >= 3)) ] | length) as $nc_count |
+      if $cr >= ($limit + $auto) then
+        .stop = true | .ownerQuestionAt = $now | .stopReason = "budget"
+      elif $choice_count > 0 then
+        .stop = true | .ownerQuestionAt = $now | .stopReason = "owner-choice"
+      elif $nc_count > 0 then
+        .stop = true | .ownerQuestionAt = $now | .stopReason = "not-converging"
+      else
+        .stop = false | .stopReason = null
+      end
+    elif .stop != true then
+      .stopReason = null
     else . end
     )
     | (if .reviewRounds.stop == true and (.reviewRounds.ownerQuestionAt // "") == $now
@@ -232,19 +301,42 @@ case "$CMD" in
   REPEATED=$(jq -r '.reviewRounds.rounds[-1].repeated' "$F")
   ROUND=$(jq -r '.reviewRounds.rounds[-1].round' "$F")
   OQ=$(jq -r '.reviewRounds.ownerQuestionAt // empty' "$F")
+  STOP_FLAG=$(jq -r '.reviewRounds.stop // false' "$F")
+  STOP_REASON=$(jq -r '.reviewRounds.stopReason // empty' "$F")
+  NEW_STOP=0
+  EXTRA_USED=0
   if [ -z "$OLD_OQ" ] && [ -n "$OQ" ] && [ "$OQ" = "$NOW" ] && [ "$V" = CHANGES_REQUESTED ]; then
+    NEW_STOP=1
+    EXTRA_USED=$(( CHANGES > LIMIT ? CHANGES - LIMIT : 0 ))
+    [ "$EXTRA_USED" -le "$AUTO" ] || EXTRA_USED=$AUTO
     QUESTION="$TMP/$K-review-rounds-question.md"
+    REASON_BASE=$(stop_reason_sentence "$K" "$STOP_REASON")
     {
       echo "Owner question for $K on pull request #$PR: the code review reached the review round limit ($CHANGES CHANGES_REQUESTED rounds, limit $LIMIT). No further fix round starts until the owner answers. After the answer, start one more fix round with bin/findings.sh resume $K."
+      if [ -n "$REASON_BASE" ]; then
+        echo "$REASON_BASE, after $CHANGES changes-requested rounds of $LIMIT plus $AUTO extra."
+      fi
       echo
       render_digest "$K" "$PR"
     } > "$QUESTION.tmp.$$" && mv "$QUESTION.tmp.$$" "$QUESTION"
     EXTRA=$(jq -nc --arg pr "$PR" --argjson round "$ROUND" --argjson cr "$CHANGES" \
-      '{event:"review_rounds_stop",pr:($pr | if test("^[0-9]+$") then tonumber else . end),round:$round,changesRequested:$cr}')
+      --arg reason "$STOP_REASON" --argjson auto "$AUTO" --argjson used "$EXTRA_USED" \
+      '{event:"review_rounds_stop",pr:($pr | if test("^[0-9]+$") then tonumber else . end),round:$round,changesRequested:$cr,reason:$reason,autoExtraRounds:$auto,extraUsed:$used}')
     log "$K" review "review round limit reached: owner question raised" "$EXTRA"
     echo "STOP: $K is at the review round limit, owner question written to $QUESTION"
+  elif [ "$V" = CHANGES_REQUESTED ] && [ "$STOP_FLAG" != true ] && [ -z "$OQ" ] && [ "$CHANGES" -ge "$LIMIT" ] && [ "$AUTO" -gt 0 ]; then
+    EXTRA_USED=$(( CHANGES - LIMIT + 1 ))
+    [ "$EXTRA_USED" -le "$AUTO" ] || EXTRA_USED=$AUTO
+    EXTRA=$(jq -nc --arg pr "$PR" --argjson round "$ROUND" --argjson cr "$CHANGES" \
+      --argjson auto "$AUTO" --argjson used "$EXTRA_USED" \
+      '{event:"review_extra_round",pr:($pr | if test("^[0-9]+$") then tonumber else . end),round:$round,changesRequested:$cr,autoExtraRounds:$auto,extraUsed:$used}')
+    log "$K" review "review round limit reached: extra review round $EXTRA_USED of $AUTO starts without asking the owner" "$EXTRA"
   fi
-  echo "round=$ROUND findings=$COUNT blocking=$BLOCKING new=$NEW repeated=$REPEATED changesRequested=$CHANGES"
+  if [ "$AUTO" -gt 0 ]; then
+    echo "round=$ROUND findings=$COUNT blocking=$BLOCKING new=$NEW repeated=$REPEATED changesRequested=$CHANGES extraReviewRounds=$EXTRA_USED/$AUTO"
+  else
+    echo "round=$ROUND findings=$COUNT blocking=$BLOCKING new=$NEW repeated=$REPEATED changesRequested=$CHANGES"
+  fi
   exit 0;;
  open)
   [ -f "$F" ] || exit 0
@@ -264,6 +356,7 @@ case "$CMD" in
   echo "Answer every listed finding id in your report, one line per finding id, in exactly one of these shapes:"
   echo "F<id>: fixed - <what changed>"
   echo "F<id>: not fixed - <why>"
+  echo "F<id>: owner choice - <why the owner must decide>"
   exit 0;;
  check)
   REPORT=${3:-}
@@ -281,7 +374,7 @@ case "$CMD" in
       sub(/\r$/, "", line)
       sub(/^[ \t]+/, "", line)
       sub(/^[-*][ \t]+/, "", line)
-      if (line !~ /^F[0-9]+:[ \t]*(fixed|not fixed)[ \t]*-[ \t]*[^ \t]/) next
+      if (line !~ /^F[0-9]+:[ \t]*(fixed|not fixed|owner choice)[ \t]*-[ \t]*[^ \t]/) next
       id=line
       sub(/^F/, "", id)
       sub(/:.*/, "", id)
@@ -291,9 +384,12 @@ case "$CMD" in
       if (rest ~ /^fixed[ \t]*-/) {
         kind="fixed"
         sub(/^fixed[ \t]*-[ \t]*/, "", rest)
-      } else {
+      } else if (rest ~ /^not fixed[ \t]*-/) {
         kind="not-fixed"
         sub(/^not fixed[ \t]*-[ \t]*/, "", rest)
+      } else {
+        kind="owner-choice"
+        sub(/^owner choice[ \t]*-[ \t]*/, "", rest)
       }
       sub(/[ \t]+$/, "", rest)
       if (rest == "") next
@@ -327,9 +423,13 @@ case "$CMD" in
       if (($open | index($f.id)) != null) then
         ($answers | map(select(.id == $f.id)) | last) as $a |
         if $a == null then . else
-          .answer = (if $a.kind == "fixed" then "fixed - " + $a.text
-                     else "not fixed - " + $a.text end)
-          | .status = (if $a.kind == "fixed" then "closed" else "open" end)
+          (if $a.kind == "fixed" then
+            .answer = "fixed - " + $a.text | .status = "closed" | .ownerChoice = null
+          elif $a.kind == "not-fixed" then
+            .answer = "not fixed - " + $a.text | .status = "open"
+          else
+            .answer = "owner choice - " + $a.text | .status = "open" | .ownerChoice = $a.text
+          end)
         end
       else . end
     )' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F" || { rm -f "$F.tmp.$$"; exit 1; }
@@ -340,11 +440,16 @@ case "$CMD" in
  resume)
   [ -f "$F" ] || { echo "no claim $K" >&2; exit 1; }
   jq --arg n "$(date -u +%FT%TZ)" '
-    if (.reviewRounds|type)=="object" then
+    (if (.reviewRounds|type)=="object" then
       .reviewRounds.stop=false | .reviewRounds.ownerQuestionAt=null |
+      .reviewRounds.stopReason=null |
+      .reviewRounds.resumedAtRound = (((.reviewRounds.rounds // []) | if type=="array" then length else 0 end)) |
+      (if (.reviewRounds.findings|type)=="array"
+       then .reviewRounds.findings |= map(if type=="object" then . + {ownerChoice: null} else . end)
+       else . end) |
       del(.waitingForPr, .waitingForIssue) |
       (if .onHold == true then .onHold=false | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt) else . end)
-    else . end' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F" || { rm -f "$F.tmp.$$"; exit 1; }
+    else . end) | .extraReviewRounds=0' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F" || { rm -f "$F.tmp.$$"; exit 1; }
   log "$K" review "review rounds resumed after owner answer"
   echo "resumed $K"
   exit 0;;

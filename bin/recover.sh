@@ -22,8 +22,8 @@
 #     claim with a readable open PR is handed to bin/remediate.sh before this limit)
 #   base branch clash repair rounds >= limits.maxClashRounds : released with needs-human, naming that limit and round count,
 #     recording the owner ask fields the same way
-#   a handed-back owner ask (needs-human removed from the Linear ticket) : owner ask fields cleared, attempts and clashRounds
-#     reset to 0, the last fix round record cleared, resume as today
+#   a handed-back owner ask (needs-human removed from the Linear ticket) : owner ask fields cleared, attempts, clashRounds
+#     and extraReviewRounds reset to 0, the last fix round record cleared, resume as today
 # Reset = comment, issue back to $RESET_STATE, claim released (intake may claim it again and reuses the worktree).
 # The chat that relaunches a stage receives its worker_done mail and continues the pipeline per PLAYBOOK.md.
 . "$(dirname "$0")/lib.sh"

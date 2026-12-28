@@ -75,8 +75,8 @@ owner_ask_signal() { # FILE -> 0 when the claim had been left with the owner
     or (.ownerAskLabelPending == false)
     or ((.factoryReleaseReason // "") != "")' "$1" >/dev/null 2>&1
 }
-# fold_pending_updates DIR FILE: fold journaled post-start updates (attemptsDelta, clashRoundsDelta and set fields)
-# from DIR/*.json into FILE, then remove the journal files. Caller holds the claim lock.
+# fold_pending_updates DIR FILE: fold journaled post-start updates (attemptsDelta, clashRoundsDelta,
+# extraReviewRoundsDelta and set fields) from DIR/*.json into FILE, then remove the journal files. Caller holds the claim lock.
 fold_pending_updates() { # DIR FILE
   local dir=$1 file=$2
   [ -d "$dir" ] || return 0
@@ -86,8 +86,11 @@ fold_pending_updates() { # DIR FILE
       .[0] as $s
       | (.[1:] | map(.attemptsDelta // 0) | add // 0) as $delta
       | (.[1:] | map(.clashRoundsDelta // 0) | add // 0) as $clash_delta
+      | (.[1:] | map(.extraReviewRoundsDelta // 0) | add // 0) as $review_delta
       | (.[1:] | map(.set // {}) | add // {}) as $sets
-      | ($s | .attempts = ((.attempts // 0) + $delta) | .clashRounds = ((.clashRounds // 0) + $clash_delta)) + $sets
+      | ($s | .attempts = ((.attempts // 0) + $delta)
+            | .clashRounds = ((.clashRounds // 0) + $clash_delta)
+            | .extraReviewRounds = ((.extraReviewRounds // 0) + $review_delta)) + $sets
     ' "$file" "${files[@]}" > "$file.tmp.$$" && mv "$file.tmp.$$" "$file"; then
     rm -f "${files[@]}"
     return 0
@@ -118,7 +121,7 @@ linear_issue_labels() { # JSON
 # an owner ask whose label delivery is not still pending, and caches the labels
 # in SF_HANDBACK_LABELS / SF_HANDBACK_LABELS_KEY for the caller. With DRY=1 it
 # only prints the WOULD line and changes nothing. Otherwise it clears the five
-# owner ask fields and resets attempts and clashRounds to 0 in one write.
+# owner ask fields and resets attempts, clashRounds and extraReviewRounds to 0 in one write.
 handback_check() { # KEY FILE DRY
   local key=$1 file=$2 dry=${3:-0} out labels state
   if jq -e '.ownerAskLabelPending == true' "$file" >/dev/null 2>&1; then return 1; fi
@@ -149,7 +152,7 @@ handback_check() { # KEY FILE DRY
   if ! fold_pending_updates "$(dirname "$file")/pending-updates" "$file"; then
     return 1
   fi
-  if jq '.attempts=0 | .clashRounds=0
+  if jq '.attempts=0 | .clashRounds=0 | .extraReviewRounds=0
       | del(.clashCountedHead, .lastFixRoundKind, .lastFixRoundDispatch, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .ownerAskLimitKey, .factoryReleaseReason)
     ' "$file" > "$file.tmp.$$"; then
     if mv "$file.tmp.$$" "$file"; then
@@ -171,10 +174,14 @@ max_remediation_attempts() { policy '(.limits.maxRemediationAttempts // 3) as $m
 # Base branch clash repair limit: limits.maxClashRounds when it is a whole number of at least 1,
 # otherwise 10 (missing, non-numeric, fractional or below 1).
 max_clash_rounds() { policy '(.limits.maxClashRounds // 10) as $m | if ($m|type)=="number" and $m==($m|floor) and $m>=1 then $m else 10 end'; }
-# round_counter_field KIND: claim field holding the count for a round kind (real or clash).
+# Extra review round limit: limits.autoExtraReviewRounds when it is a whole number of at least 0,
+# otherwise 0 (missing, negative, fractional, non-numeric, boolean or null).
+max_auto_extra_review_rounds() { policy '(.limits.autoExtraReviewRounds // 0) as $m | if ($m|type)=="number" and $m==($m|floor) and $m>=0 then $m else 0 end'; }
+# round_counter_field KIND: claim field holding the count for a round kind (real, clash or review).
 round_counter_field() {
   case "$1" in
     clash) echo clashRounds;;
+    review) echo extraReviewRounds;;
     *) echo attempts;;
   esac
 }
@@ -182,6 +189,7 @@ round_counter_field() {
 round_delta_field() {
   case "$1" in
     clash) echo clashRoundsDelta;;
+    review) echo extraReviewRoundsDelta;;
     *) echo attemptsDelta;;
   esac
 }
@@ -199,25 +207,26 @@ rounds_used() {
 # left from an earlier start never stands for a later one.
 last_fix_round_kind() {
   local file=$1 kind
-  kind=$(jq -r 'if (.lastFixRoundKind // "") == "clash" then "clash" else "real" end' "$file" 2>/dev/null) || kind=real
+  kind=$(jq -r 'if (.lastFixRoundKind // "") == "clash" then "clash" elif (.lastFixRoundKind // "") == "review" then "review" else "real" end' "$file" 2>/dev/null) || kind=real
   printf '%s\n' "$kind"
 }
-# finished_fix_round_kind FILE: clash only when the claim records a clash lastFixRoundKind for
+# finished_fix_round_kind FILE: clash or review only when the claim records that lastFixRoundKind for
 # the fix dispatch currently recorded on it (lastFixRoundDispatch equals dispatchId and
 # dispatchStage is fix); otherwise real, so a fix started another way or an older claim without
 # the record counts as real.
 finished_fix_round_kind() {
   local file=$1 kind
   kind=$(last_fix_round_kind "$file")
-  if [ "$kind" = clash ] && jq -e '(.dispatchId // "") != "" and (.dispatchStage // "") == "fix" and (.lastFixRoundDispatch // "") == .dispatchId' "$file" >/dev/null 2>&1; then
-    printf 'clash\n'
+  if { [ "$kind" = clash ] || [ "$kind" = review ]; } && jq -e '(.dispatchId // "") != "" and (.dispatchStage // "") == "fix" and (.lastFixRoundDispatch // "") == .dispatchId' "$file" >/dev/null 2>&1; then
+    printf '%s\n' "$kind"
   else
     printf 'real\n'
   fi
 }
 # round_budget_ok FILE KIND [EXTRA_USED]: 0 when a round of KIND may start, 1 when its own limit is
 # reached. A real round is gated only by limits.maxRemediationAttempts, a clash round only by
-# limits.maxClashRounds. Sets ROUND_LIMIT_KEY, ROUND_USED and ROUND_MAX for the caller.
+# limits.maxClashRounds, a review round only by limits.autoExtraReviewRounds. Sets ROUND_LIMIT_KEY,
+# ROUND_USED and ROUND_MAX for the caller.
 round_budget_ok() { # FILE KIND [EXTRA_USED]
   local file=$1 kind=${2:-real} extra=${3:-0} used max key
   [[ "$extra" =~ ^[0-9]+$ ]] || extra=0
@@ -226,6 +235,9 @@ round_budget_ok() { # FILE KIND [EXTRA_USED]
   if [ "$kind" = clash ]; then
     key=limits.maxClashRounds
     max=$(max_clash_rounds)
+  elif [ "$kind" = review ]; then
+    key=limits.autoExtraReviewRounds
+    max=$(max_auto_extra_review_rounds)
   else
     key=limits.maxRemediationAttempts
     max=$(max_remediation_attempts)
@@ -765,17 +777,18 @@ add_stale_dispatch() { # KEY DISPATCH
      | .staleDispatchIds = $ids | del(.staleDispatchId)' "$F" > "$F.tmp.$$" 2>/dev/null && mv "$F.tmp.$$" "$F"
 }
 # apply_fix_start_update KEY STAGE [DISPATCH]: apply, once, the round and review bookkeeping a confirmed fix
-# start would have recorded (one clashRounds round for a clash start, one attempts round for a real
-# one, and the stale-review and changes-requested fields), read from the claim's fixStartPending
-# field, but only when STAGE (the stage actually being confirmed or adopted) is fix: that field is
-# bin/remediate.sh's own bookkeeping for a fix start, and applying it to an adopted dev, qa or review
-# start instead would charge a round and write review records that belong to a different, unrelated
-# fix attempt. fixStartPending.roundKind says whether the start is a clash or a real round; it adds
-# to clashRounds for a clash and to attempts for a real one, never both. A pending record without a
-# round kind (an older claim) counts as a real round, so it adds to attempts. The applied start also
-# records its kind in lastFixRoundKind, with lastFixRoundDispatch set to the dispatch recorded for
-# this start (DISPATCH when given, the claim's current dispatchId otherwise), so a finished clash
-# round can use the clash limit and counter. bin/run.sh clears that record on every new fix start so
+# start would have recorded (one clashRounds round for a clash start, one extraReviewRounds round for
+# a review start, one attempts round for a real one, and the stale-review and changes-requested
+# fields), read from the claim's fixStartPending field, but only when STAGE (the stage actually being
+# confirmed or adopted) is fix: that field is bin/remediate.sh's own bookkeeping for a fix start, and
+# applying it to an adopted dev, qa or review start instead would charge a round and write review
+# records that belong to a different, unrelated fix attempt. fixStartPending.roundKind says whether
+# the start is a clash, review or real round; it adds to clashRounds for a clash, to
+# extraReviewRounds for a review round and to attempts for a real one, never more than one counter. A
+# pending record without a round kind (an older claim) counts as a real round, so it adds to
+# attempts. The applied start also records its kind in lastFixRoundKind, with lastFixRoundDispatch
+# set to the dispatch recorded for this start (DISPATCH when given, the claim's current dispatchId
+# otherwise), so a finished clash or review round can use its own limit and counter. bin/run.sh clears that record on every new fix start so
 # a kind left from an earlier start never stands for a later one, and a fix started another way or
 # an older claim without the record counts as real. For any other STAGE a leftover field is dropped
 # instead, never applied. bin/remediate.sh writes fixStartPending before calling bin/run.sh for a
@@ -799,9 +812,12 @@ apply_fix_start_update() { # KEY STAGE [DISPATCH]
   fi
   jq --arg disp "$disp" '
     .fixStartPending as $p
-    | (if (($p.roundKind // $p.kind // "real") == "clash") then "clash" else "real" end) as $kind
+    | (($p.roundKind // $p.kind // "real")) as $rk
+    | (if $rk == "clash" then "clash" elif $rk == "review" then "review" else "real" end) as $kind
     | (if $kind == "clash"
        then .clashRounds = ((.clashRounds // 0) + ($p.attemptsDelta // $p.clashRoundsDelta // 1))
+       elif $kind == "review"
+       then .extraReviewRounds = ((.extraReviewRounds // 0) + ($p.attemptsDelta // $p.extraReviewRoundsDelta // 1))
        else .attempts = ((.attempts // 0) + ($p.attemptsDelta // 1)) end)
     | .lastFixRoundKind = $kind
     | (if $disp != "" then .lastFixRoundDispatch = $disp else del(.lastFixRoundDispatch) end)

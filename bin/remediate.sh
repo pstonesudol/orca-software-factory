@@ -12,11 +12,13 @@
 # completed after the posted review) or never had anything of this head to address, with nobody moving it on, so
 # it continues the merge queue (an approval recorded for the current head) or starts a review worker (no such
 # approval), the same way bin/recover.sh does for those cases, using the limit and counter of the round that just
-# finished: a clash round moves on within limits.maxClashRounds and clashRounds, a real-problem round within
+# finished: a clash round moves on within limits.maxClashRounds and clashRounds, an extra review round within
+# limits.autoExtraReviewRounds and extraReviewRounds, a real-problem round within
 # limits.maxRemediationAttempts and attempts (a review start or bot review request that fails clearly still charges
 # the counter of that round, and the owner question names the matching limit).
 # Failing checks stay ignored at every other stage, as today. The start counts one round against
-# limits.maxRemediationAttempts for a real problem, or against limits.maxClashRounds when the base branch conflict
+# limits.maxRemediationAttempts for a real problem, against limits.autoExtraReviewRounds when only open review
+# findings block and the extra budget is above 0 with the review record past limits.maxReviewRounds, or against limits.maxClashRounds when the base branch conflict
 # is the only blocker and the round is clash-only: not when the claim's review record has an open blocking finding
 # for this pull request while its latest recorded round is not APPROVED, or is malformed, and not when the required
 # checks fail without proof of a base-only update. At stage fix without a conflict, failing required checks as the
@@ -69,6 +71,8 @@ cleanup_tmp() { rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$TMP/cmp-old-$$.diff" 
 trap cleanup_tmp EXIT
 FIX_MODEL=$(policy '.models["pr-maintenance"][0]')
 CLAIM_STATE=$(policy '.linear.claimState // "In Progress"')
+REVIEW_ROUND_LIMIT=$(policy '(.limits.maxReviewRounds // 3) as $n | if ($n|type)=="number" and $n==($n|floor) then (if $n < 1 then 1 else $n end) else 3 end' 2>/dev/null) || REVIEW_ROUND_LIMIT=3
+[[ "$REVIEW_ROUND_LIMIT" =~ ^[0-9]+$ ]] && [ "$REVIEW_ROUND_LIMIT" -ge 1 ] || REVIEW_ROUND_LIMIT=3
 LOCK_HELD=0
 CAP_LOCK_HELD=0
 CAP_OWNER=""
@@ -76,6 +80,7 @@ CAP_ACTIVE=""
 CAP_MAX=""
 PENDING_ATTEMPTS=0
 PENDING_CLASH=0
+PENDING_REVIEW=0
 K=""
 release_capacity() { # release the global capacity reservation held for the current claim, once
   [ "$CAP_LOCK_HELD" = 1 ] || return 0
@@ -255,6 +260,17 @@ stale_record_complete() { # KEY PR: factory review approved for the current head
   rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"
   [ "$ok" = 1 ]
 }
+review_extra_round_eligible() { # FILE PR: readable review record for PR with stop false and at least limits.maxReviewRounds changes-requested rounds
+  local file=$1 pr=$2
+  jq -e --arg pr "$pr" --argjson limit "$REVIEW_ROUND_LIMIT" '
+    (.reviewRounds|type)=="object"
+    and ((.reviewRounds.pr // "")|tostring) == $pr
+    and (.reviewRounds.stop == false)
+    and ((.reviewRounds.rounds|type)=="array")
+    and (.reviewRounds.rounds | all(type == "object" and (.verdict|type) == "string"))
+    and ([.reviewRounds.rounds[] | select(.verdict == "CHANGES_REQUESTED")] | length >= $limit)
+  ' "$file" >/dev/null 2>&1
+}
 reconcile_pending_updates() { # KEY: under the held claim lock, compute pending attempts in dry mode or fold them
   local k=$1 dir
   dir="$(claim_dir "$k")/pending-updates"
@@ -264,6 +280,7 @@ reconcile_pending_updates() { # KEY: under the held claim lock, compute pending 
     [ -e "${files[0]}" ] || return 0
     PENDING_ATTEMPTS=$(jq -s 'map(.attemptsDelta // 0) | add // 0' "${files[@]}" 2>/dev/null) || PENDING_ATTEMPTS=0
     PENDING_CLASH=$(jq -s 'map(.clashRoundsDelta // 0) | add // 0' "${files[@]}" 2>/dev/null) || PENDING_CLASH=0
+    PENDING_REVIEW=$(jq -s 'map(.extraReviewRoundsDelta // 0) | add // 0' "${files[@]}" 2>/dev/null) || PENDING_REVIEW=0
     return 0
   fi
   fold_pending_updates "$dir" "$F"
@@ -275,7 +292,9 @@ reconcile_pending_updates() { # KEY: under the held claim lock, compute pending 
 # to retry a pending notification names the same limit without redoing blocker detection.
 ask_owner() {
   local k=$1 pr=$2 blocker=$3 limit_key=$4 used=$5 max=$6 url lp cp label limit_desc
-  if [ "$limit_key" = limits.maxClashRounds ]; then label="base branch repair rounds"; else label="fix rounds"; fi
+  if [ "$limit_key" = limits.maxClashRounds ]; then label="base branch repair rounds"
+  elif [ "$limit_key" = limits.autoExtraReviewRounds ]; then label="extra review rounds"
+  else label="fix rounds"; fi
   limit_desc="$limit_key ($used of $max $label used)"
   if [ "$DRY" = 1 ]; then echo "WOULD ask the owner for $k: $limit_desc, blocker: $blocker"; return 0; fi
   # Once the ticket is handed to the owner the Linear needs-human label belongs to the owner ask, not to an earlier
@@ -375,6 +394,7 @@ while [ "$i" -lt "$COUNT" ]; do
   LOCK_HELD=1
   PENDING_ATTEMPTS=0
   PENDING_CLASH=0
+  PENDING_REVIEW=0
   if ! reconcile_pending_updates "$K"; then
     echo "skip $K PR $PR: could not reconcile pending fix updates"
     log "$K" remediate "could not reconcile pending fix updates for PR $PR, skipping"
@@ -612,6 +632,7 @@ while [ "$i" -lt "$COUNT" ]; do
     FACTORY_RELEASE_REASON=""
     PENDING_ATTEMPTS=0
     PENDING_CLASH=0
+    PENDING_REVIEW=0
   elif [ -n "$(jq -r '.ownerAskedAt // empty' "$F")" ]; then
     echo "report $K PR $PR: already with the owner"; unlock_claim; continue
   fi
@@ -661,8 +682,12 @@ while [ "$i" -lt "$COUNT" ]; do
     # ticket label is read below: once the label is on, that read alone would hold the ticket forever
     # without ever finishing the comment. Still never starts a worker for a held ticket.
     PENDING_LIMIT_KEY=$(jq -r '.ownerAskLimitKey // "limits.maxRemediationAttempts"' "$F" 2>/dev/null)
-    if [ "$PENDING_LIMIT_KEY" = limits.maxClashRounds ]; then PENDING_KIND=clash; else PENDING_KIND=real; fi
-    if [ "$PENDING_KIND" = clash ]; then PENDING_EXTRA=$PENDING_CLASH; else PENDING_EXTRA=$PENDING_ATTEMPTS; fi
+    if [ "$PENDING_LIMIT_KEY" = limits.maxClashRounds ]; then PENDING_KIND=clash
+    elif [ "$PENDING_LIMIT_KEY" = limits.autoExtraReviewRounds ]; then PENDING_KIND=review
+    else PENDING_KIND=real; fi
+    if [ "$PENDING_KIND" = clash ]; then PENDING_EXTRA=$PENDING_CLASH
+    elif [ "$PENDING_KIND" = review ]; then PENDING_EXTRA=$PENDING_REVIEW
+    else PENDING_EXTRA=$PENDING_ATTEMPTS; fi
     round_budget_ok "$F" "$PENDING_KIND" "$PENDING_EXTRA" || true
     ask_owner "$K" "$PR" "$(jq -r '.ownerAskBlocker // empty' "$F")" "$ROUND_LIMIT_KEY" "$ROUND_USED" "$ROUND_MAX"
     unlock_claim; continue
@@ -754,6 +779,8 @@ while [ "$i" -lt "$COUNT" ]; do
   BLOCKERS=()
   HAS_CLASH=0
   HAS_NON_CLASH=0
+  HAS_REVIEW=0
+  HAS_NON_REVIEW=0
   RB_RC=0
   review_blockers_read "$F" "$PR" "$PENDING_HANDLED_CR" || RB_RC=$?
   if [ "$RB_RC" -ne 0 ]; then
@@ -765,15 +792,18 @@ while [ "$i" -lt "$COUNT" ]; do
   if [ "$REVIEW_THREADS" -gt 0 ]; then
     BLOCKERS+=("$REVIEW_THREADS unresolved review thread(s)")
     HAS_NON_CLASH=1
+    HAS_REVIEW=1
   fi
   MERGEABLE=$(printf '%s' "$ROW" | jq -r '.mergeable // empty')
   if [ "$MERGEABLE" = conflict ]; then
     BLOCKERS+=("a conflict with the base branch")
     HAS_CLASH=1
+    HAS_NON_REVIEW=1
   fi
   if [ "$CR_UNHANDLED" = 1 ]; then
     BLOCKERS+=("changes requested by $CR_BLOCKED_BY")
     HAS_NON_CLASH=1
+    HAS_REVIEW=1
   fi
   # Always detect with --dry: never let blocker detection mutate PR labels or the claim before the round cap, the
   # pr-N lock and a successful start are decided. A marker persisted by an earlier real clear (for example
@@ -805,6 +835,7 @@ while [ "$i" -lt "$COUNT" ]; do
     BLOCKERS+=("a stale factory review or owner approval after a head change")
     STALE_INVOLVED=1
     HAS_NON_CLASH=1
+    HAS_NON_REVIEW=1
   fi
   # Failing required checks are a fixable blocker only at stage fix with no live worker (every other
   # stage still leaves CI failures alone, as today: bin/recover.sh and the ci_failed event own them there).
@@ -853,7 +884,10 @@ while [ "$i" -lt "$COUNT" ]; do
       log "$K" remediate "could not read the required checks of PR $PR, skipping"
       unlock_claim; continue
     fi
-    [ -n "$CHECKS_FAILED_NAMES" ] && BLOCKERS+=("failing required checks: $CHECKS_FAILED_NAMES")
+    if [ -n "$CHECKS_FAILED_NAMES" ]; then
+      BLOCKERS+=("failing required checks: $CHECKS_FAILED_NAMES")
+      HAS_NON_REVIEW=1
+    fi
   fi
   # A factory review's CHANGES_REQUESTED findings are posted as a plain PR comment, never a forge review state or a
   # thread, so a fix started for them that died before pushing (killed before recording its own dispatch, or clearly
@@ -924,6 +958,7 @@ while [ "$i" -lt "$COUNT" ]; do
     if [ "$FIX_FINISHED" = 0 ]; then
       BLOCKERS+=("unaddressed factory review findings for the current head")
       HAS_NON_CLASH=1
+      HAS_REVIEW=1
     fi
   fi
   if [ "${#BLOCKERS[@]}" -eq 0 ]; then
@@ -948,6 +983,8 @@ while [ "$i" -lt "$COUNT" ]; do
     FINISHED_ROUND_KIND=$(finished_fix_round_kind "$F")
     if [ "$FINISHED_ROUND_KIND" = clash ]; then
       FINISHED_EXTRA=$PENDING_CLASH
+    elif [ "$FINISHED_ROUND_KIND" = review ]; then
+      FINISHED_EXTRA=$PENDING_REVIEW
     else
       FINISHED_EXTRA=$PENDING_ATTEMPTS
     fi
@@ -1116,9 +1153,20 @@ while [ "$i" -lt "$COUNT" ]; do
       ROUND_KIND=clash
     fi
   fi
+  # An extra review round runs only for open review findings with no other real blocker, when the
+  # extra budget is above 0 and the claim's review record for this pull request is readable with stop
+  # false and at least limits.maxReviewRounds changes-requested rounds. It charges extraReviewRounds
+  # and is neither charged to nor stopped by limits.maxRemediationAttempts.
+  if [ "$ROUND_KIND" = real ] && [ "$HAS_REVIEW" = 1 ] && [ "$HAS_NON_REVIEW" = 0 ] \
+    && [ "$(max_auto_extra_review_rounds)" -gt 0 ] && review_extra_round_eligible "$F" "$PR"; then
+    ROUND_KIND=review
+  fi
   if [ "$ROUND_KIND" = clash ]; then
     ROUND_EXTRA=$PENDING_CLASH
     ROUND_WORD="clash round"
+  elif [ "$ROUND_KIND" = review ]; then
+    ROUND_EXTRA=$PENDING_REVIEW
+    ROUND_WORD="extra review round"
   else
     ROUND_EXTRA=$PENDING_ATTEMPTS
     ROUND_WORD="real-problem round"
