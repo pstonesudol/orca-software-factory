@@ -141,7 +141,11 @@ resolve_start_mark() { # K F STAGE IDLE_AGE DRY
   fi
   if [ "$AGE_NOHB" -gt "$WORKER_HARD_CAP" ]; then
     if [ "$CHAIN_UNREADABLE" = 1 ]; then
-      REASON="stage $S worker chain for $RESOLVED_D could not be read, ran ${AGE_NOHB}m, past the ${WORKER_HARD_CAP}m hard cap; check for a running worker"
+      if [ -n "${SF_CHAIN_DISPATCH:-}" ] && [ "$SF_CHAIN_DISPATCH" != "$RESOLVED_D" ]; then
+        REASON="stage $S worker chain for $RESOLVED_D (last known dispatch $SF_CHAIN_DISPATCH) could not be read, ran ${AGE_NOHB}m, past the ${WORKER_HARD_CAP}m hard cap; check for a running worker"
+      else
+        REASON="stage $S worker chain for $RESOLVED_D could not be read, ran ${AGE_NOHB}m, past the ${WORKER_HARD_CAP}m hard cap; check for a running worker"
+      fi
     elif [ "$MARK_UNREADABLE" = 1 ]; then
       # Past the hard cap, release with needs-human as today: the mark alone cannot prove a worker
       # is still running, and the reason names the mark so a person checks for one themselves.

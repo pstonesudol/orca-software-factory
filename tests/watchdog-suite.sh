@@ -1161,6 +1161,11 @@ state dev "$HO_PAST" "$HO_PAST" "$HO_PAST"; set_dispatch disp-1
 STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_LIVE="disp-2" "$SFT/bin/watchdog.sh" > "$T/log/wd-ho-cap" 2>&1; rc=$?
 ok "watchdog live handover past the hard cap: still released and stops the latest worker" "[ $rc = 0 ] && grep -q '^released ENG-1: stage dev idle .*ran [0-9]*m, past the ${HO_CAP}m hard cap' '$T/log/wd-ho-cap' && grep -q '^orca orchestration worker-stop --dispatch disp-2 ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-stop --dispatch disp-1 ' '$STUB_LOG' && jq -e '.stage==\"released\" and .dispatchId==\"disp-2\"' '$F' >/dev/null"
 
+state dev "$HO_PAST" "$HO_PAST" "$HO_PAST"; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" STUB_WORKER_SHOW_FAIL_IDS="disp-2" "$SFT/bin/watchdog.sh" > "$T/log/wd-ho-unread-cap" 2>&1; rc=$?
+ok "watchdog unreadable handover past the hard cap: released, and the reason names the recorded and last known dispatch" "[ $rc = 0 ] && grep -q '^released ENG-1: stage dev idle .*stage dev worker chain for disp-1 (last known dispatch disp-2) could not be read, ran [0-9]*m, past the ${HO_CAP}m hard cap' '$T/log/wd-ho-unread-cap' && grep -q 'stage dev worker chain for disp-1 (last known dispatch disp-2) could not be read' '$SFT/logs/factory.jsonl' && jq -e '.stage==\"released\"' '$F' >/dev/null"
+
 ho_wd_claim disp-1
 cp "$F" "$T/wd-ho-dry.before"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
