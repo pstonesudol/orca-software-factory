@@ -15,10 +15,10 @@
 # legacy shared state/locks/merge-queue directory only while the per-repository directory is absent, the
 # same rule bin/lock.sh show uses. With no SLUG it reads the legacy shared directory.
 # Prints one compact JSON object {"issue":"...","pr":N,"pid":N} and returns 0 when the owner parses.
-# Returns 1 when there is no lock directory, or the lock is ownerless and older than the acquisition grace
-# period, which means nobody is merging. Returns 2 when the state cannot be determined: unreadable lock
-# directory, owner missing or unreadable inside the grace window, or an owner that does not match
-# merge-<KEY>-pr<PR>-<PID>.
+# Returns 1 when there is no lock directory, when the lock is ownerless and older than the acquisition grace
+# period, or when the owner is the cleanup owner cleanup-orphan-<PID>, which means nobody is merging. Returns 2
+# when the state cannot be determined: unreadable lock directory, owner missing or unreadable inside the grace
+# window, or an owner that matches neither merge-<KEY>-pr<PR>-<PID> nor cleanup-orphan-<PID>.
 mq_lock_holder() {
   local slug=${1:-} legacy="$SF/state/locks/merge-queue" d f owner grace mtime now
   if [ -n "$slug" ]; then
@@ -48,6 +48,9 @@ mq_lock_holder() {
         jq -cn --arg issue "${BASH_REMATCH[1]}" --arg pr "${BASH_REMATCH[2]}" --arg pid "${BASH_REMATCH[3]}" \
           '{issue:$issue, pr:($pr|tonumber), pid:($pid|tonumber)}'
         return 0
+      fi
+      if [[ "$owner" =~ ^cleanup-orphan-[0-9]+$ ]]; then
+        return 1
       fi
       return 2
     fi

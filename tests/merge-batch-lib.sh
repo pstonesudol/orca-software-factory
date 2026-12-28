@@ -391,6 +391,30 @@ fi
 exec "$d/lock.sh.real" "$@"
 EOS
 chmod +x "$SF/bin/lock.sh"
+# Wrap the installed approval.sh so a test can make the Nth call for a pull request fail as a read error (exit 2)
+# without changing bin/approval.sh. With no flag file the wrapper counts nothing and just runs the real script.
+mv "$SF/bin/approval.sh" "$SF/bin/approval.sh.real"
+cat > "$SF/bin/approval.sh" <<'EOS'
+#!/bin/bash
+d=$(cd "$(dirname "$0")" && pwd)
+pr=${2:-}
+if [ -n "${STUB_CTRL:-}" ] && [ -f "$STUB_CTRL/approval-exit2-$pr" ]; then
+  nfile="$STUB_CTRL/approval-calls-$pr"
+  n=0
+  [ -f "$nfile" ] && n=$(cat "$nfile" 2>/dev/null)
+  case "$n" in ''|*[!0-9]*) n=0;; esac
+  n=$((n + 1))
+  printf '%s' "$n" > "$nfile"
+  limit=$(cat "$STUB_CTRL/approval-exit2-$pr" 2>/dev/null)
+  case "$limit" in ''|*[!0-9]*) limit=0;; esac
+  if [ "$n" -gt "$limit" ]; then
+    echo "approval.sh: simulated failed read for PR $pr" >&2
+    exit 2
+  fi
+fi
+exec "$d/approval.sh.real" "$@"
+EOS
+chmod +x "$SF/bin/approval.sh"
 
 reset_all() {
   local i=0 pending f
