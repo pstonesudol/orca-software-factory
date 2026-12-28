@@ -208,7 +208,7 @@ for psmode in fail empty; do
 done
 kill "$pspid" 2>/dev/null; wait "$pspid" 2>/dev/null || true
 rm -f "$SFT/state/running"/*.json
-printf '%s\n' '{"pid":999999,"startedAt":"Thu Jan  1 00:00:00 1970","script":"dead-ps.sh","at":"x"}' > "$SFT/state/running/deadps.json"
+printf '%s\n' '{"pid":5000011,"startedAt":"Thu Jan  1 00:00:00 1970","script":"dead-ps.sh","at":"x"}' > "$SFT/state/running/deadps.json"
 names=$(PATH="$T/psfailbin:$PATH" bash -c '. "$1/setup/lib-running.sh"; scan_running_work "$2" "$3"; printf "%s" "$RUNNING_NAMES"' _ "$D" "$SFT" "$D")
 ok "a failed ps removes no dead record either and does not name it" "[ -f '$SFT/state/running/deadps.json' ] && ! printf '%s\n' '$names' | grep -q 'dead-ps.sh'"
 rm -f "$SFT/state/running/deadps.json"
@@ -267,7 +267,7 @@ EOF
 chmod +x "$T/pscountbin/ps"
 rm -f "$SFT/state/running"/*.json "$T/pscount.log"
 for i in 1 2 3 4 5; do
-  printf '{"pid":%d,"startedAt":"Thu Jan  1 00:00:00 1970","script":"dead%d.sh","at":"x"}\n' $((60000+i)) "$i" > "$SFT/state/running/dead$i.json"
+  printf '{"pid":%d,"startedAt":"Thu Jan  1 00:00:00 1970","script":"dead%d.sh","at":"x"}\n' $((5000000+i)) "$i" > "$SFT/state/running/dead$i.json"
 done
 PS_COUNT_LOG="$T/pscount.log" PATH="$T/pscountbin:$PATH" bash -c '. "$1/setup/lib-running.sh"; scan_running_work "$2" "$3"' _ "$D" "$SFT" "$D"
 ok "a scan with five records calls ps once" "[ \"\$(wc -l < '$T/pscount.log' | tr -d ' ')\" = 1 ]"
@@ -278,7 +278,7 @@ rm -f "$SFT/state/running"/*.json
 sleep 30 & omitp=$!
 omitstart=$(proc_start "$omitp")
 write_record "$SFT" "$omitp" "$omitstart" "partial-ps.sh"
-printf '%s\n' '{"pid":999994,"startedAt":"Thu Jan  1 00:00:00 1970","script":"gone-partial.sh","at":"x"}' > "$SFT/state/running/gone-partial.json"
+printf '%s\n' '{"pid":5000012,"startedAt":"Thu Jan  1 00:00:00 1970","script":"gone-partial.sh","at":"x"}' > "$SFT/state/running/gone-partial.json"
 mkdir -p "$T/psomitbin"
 cat > "$T/psomitbin/ps" <<EOF
 #!/bin/bash
@@ -289,7 +289,7 @@ names=$(PATH="$T/psomitbin:$PATH" bash -c '. "$1/setup/lib-running.sh"; scan_run
 ok "a live pid missing from a partial ps reply blocks the scan and is named by script" "printf '%s\n' '$names' | tr ' ' '\n' | grep -qx 'partial-ps.sh'"
 ok "a live pid missing from a partial ps reply keeps its record in the scan" "[ -f '$SFT/state/running/$omitp.json' ]"
 ok "a proven dead record is still pruned by the partial ps scan" "[ ! -e '$SFT/state/running/gone-partial.json' ]"
-printf '%s\n' '{"pid":999993,"startedAt":"Thu Jan  1 00:00:00 1970","script":"gone-prune.sh","at":"x"}' > "$SFT/state/running/gone-prune.json"
+printf '%s\n' '{"pid":5000013,"startedAt":"Thu Jan  1 00:00:00 1970","script":"gone-prune.sh","at":"x"}' > "$SFT/state/running/gone-prune.json"
 FACTORY_SF="$SFT" PATH="$T/psomitbin:$PATH" bash -c '. "$1/bin/lib.sh"; _factory_prune_running' _ "$SFT"
 ok "a live pid missing from a partial ps reply keeps its record in the start-time prune" "[ -f '$SFT/state/running/$omitp.json' ]"
 ok "the start-time prune still removes a proven dead record under the same partial ps reply" "[ ! -e '$SFT/state/running/gone-prune.json' ]"
@@ -316,14 +316,14 @@ fi
 exit \$rc
 EOF
 chmod +x "$T/psracebin/ps"
-printf '%s\n' '{"pid":999992,"startedAt":"Thu Jan  1 00:00:00 1970","script":"listed-before.sh","at":"x"}' > "$SFT/state/running/listed-before.json"
+printf '%s\n' '{"pid":5000014,"startedAt":"Thu Jan  1 00:00:00 1970","script":"listed-before.sh","at":"x"}' > "$SFT/state/running/listed-before.json"
 FACTORY_SF="$SFT" PATH="$T/psracebin:$PATH" bash -c '. "$1/bin/lib.sh"; _factory_prune_running' _ "$SFT"
 racepid=$(cat "$T/psrace.pid" 2>/dev/null || true)
 ok "a record written between listing and ps keeps its record in the start-time prune" "[ -n '$racepid' ] && [ -f '$SFT/state/running/$racepid.json' ]"
 ok "the record listed before ps is still judged and pruned by the start-time prune" "[ ! -e '$SFT/state/running/listed-before.json' ]"
 kill "$racepid" 2>/dev/null; wait "$racepid" 2>/dev/null || true
 rm -f "$SFT/state/running"/*.json "$T/psrace.done" "$T/psrace.pid"
-printf '%s\n' '{"pid":999991,"startedAt":"Thu Jan  1 00:00:00 1970","script":"listed-before.sh","at":"x"}' > "$SFT/state/running/listed-before.json"
+printf '%s\n' '{"pid":5000015,"startedAt":"Thu Jan  1 00:00:00 1970","script":"listed-before.sh","at":"x"}' > "$SFT/state/running/listed-before.json"
 names=$(PATH="$T/psracebin:$PATH" bash -c '. "$1/setup/lib-running.sh"; scan_running_work "$2" "$3"; printf "%s" "$RUNNING_NAMES"' _ "$D" "$SFT" "$D")
 racepid=$(cat "$T/psrace.pid" 2>/dev/null || true)
 ok "a record written between listing and ps keeps its record in the scan" "[ -n '$racepid' ] && [ -f '$SFT/state/running/$racepid.json' ]"
@@ -356,7 +356,7 @@ rm -f "$SFT/state/running"/*.json
 i=0
 while [ "$i" -lt 300 ]; do
   i=$((i+1))
-  printf '{"pid":%d,"startedAt":"Thu Jan  1 00:00:00 1970","script":"dead%d.sh","at":"x"}\n' $((70000+i)) "$i" > "$SFT/state/running/dead300-$i.json"
+  printf '{"pid":%d,"startedAt":"Thu Jan  1 00:00:00 1970","script":"dead%d.sh","at":"x"}\n' $((5010000+i)) "$i" > "$SFT/state/running/dead300-$i.json"
 done
 t0=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
 scan "$SFT" "$D"
@@ -366,7 +366,7 @@ ok "a scan of 300 dead records finishes under a generous limit (took ${elapsed}s
 ok "the scan of 300 dead records prunes all of them and names none" "[ -z '$SCAN_RUNNING' ] && [ -z \"\$(find '$SFT/state/running' -maxdepth 1 -type f -name '*.json' -print)\" ]"
 
 echo "--- a scan told not to prune deletes nothing"
-printf '%s\n' '{"pid":999997,"startedAt":"Thu Jan  1 00:00:00 1970","script":"keep-dry.sh","at":"x"}' > "$SFT/state/running/keep-dry.json"
+printf '%s\n' '{"pid":5000016,"startedAt":"Thu Jan  1 00:00:00 1970","script":"keep-dry.sh","at":"x"}' > "$SFT/state/running/keep-dry.json"
 names=$(bash -c '. "$1/setup/lib-running.sh"; scan_running_work "$2" "$3" 0; printf "%s" "$RUNNING_NAMES"' _ "$D" "$SFT" "$D")
 ok "a no-prune scan leaves a dead record alone and does not name it" "[ -f '$SFT/state/running/keep-dry.json' ] && [ -z '$names' ]"
 rm -f "$SFT/state/running/keep-dry.json"
@@ -376,7 +376,7 @@ rm -f "$SFT/state/running"/*.json "$T/start-prune.log" "$T/start-prune.body"
 i=0
 while [ "$i" -lt 205 ]; do
   i=$((i+1))
-  printf '{"pid":%d,"startedAt":"Thu Jan  1 00:00:00 1970","script":"old-dead.sh","at":"x"}\n' $((80000+i)) > "$SFT/state/running/start-prune-$i.json"
+  printf '{"pid":%d,"startedAt":"Thu Jan  1 00:00:00 1970","script":"old-dead.sh","at":"x"}\n' $((5020000+i)) > "$SFT/state/running/start-prune-$i.json"
 done
 sleep 30 & livep=$!
 lstart=$(proc_start "$livep")
@@ -390,7 +390,7 @@ for psmode in fail empty; do
   i=0
   while [ "$i" -lt 205 ]; do
     i=$((i+1))
-    printf '{"pid":%d,"startedAt":"Thu Jan  1 00:00:00 1970","script":"old-dead.sh","at":"x"}\n' $((81000+i)) > "$SFT/state/running/start-prune-$i.json"
+    printf '{"pid":%d,"startedAt":"Thu Jan  1 00:00:00 1970","script":"old-dead.sh","at":"x"}\n' $((5030000+i)) > "$SFT/state/running/start-prune-$i.json"
   done
   PATH="$T/ps${psmode}bin:$PATH" FACTORY_SF="$SFT" BODY_LOG="$T/start-prune.body" "$T/body-script.sh" >/dev/null 2>"$T/start-prune.err"; spr_rc=$?
   ok "a $psmode ps at script start removes no records" "[ $spr_rc = 0 ] && [ \"\$(find '$SFT/state/running' -maxdepth 1 -type f -name '*.json' | wc -l | tr -d ' ')\" = 205 ]"
@@ -463,13 +463,13 @@ kill "$ns_pid" 2>/dev/null; wait "$ns_pid" 2>/dev/null || true
 
 echo "--- a dead record without a start time does not block and is pruned, while a live one still blocks"
 rm -f "$SFT/state/running"/*.json
-printf '%s\n' '{"pid":999996,"script":"dead-nostart.sh","at":"x"}' > "$SFT/state/running/999996.json"
+printf '%s\n' '{"pid":5000017,"script":"dead-nostart.sh","at":"x"}' > "$SFT/state/running/5000017.json"
 scan "$SFT" "$D"
-ok "a dead record without a start time does not block and is pruned" "[ -z '$SCAN_RUNNING' ] && [ ! -e '$SFT/state/running/999996.json' ]"
-printf '%s\n' '{"pid":999995,"script":"dead-nostart-dry.sh","at":"x"}' > "$SFT/state/running/999995.json"
+ok "a dead record without a start time does not block and is pruned" "[ -z '$SCAN_RUNNING' ] && [ ! -e '$SFT/state/running/5000017.json' ]"
+printf '%s\n' '{"pid":5000018,"script":"dead-nostart-dry.sh","at":"x"}' > "$SFT/state/running/5000018.json"
 dry_names=$(bash -c '. "$1/setup/lib-running.sh"; scan_running_work "$2" "$3" 0; printf "%s" "$RUNNING_NAMES"' _ "$D" "$SFT" "$D")
-ok "a dry scan ignores a dead record without a start time and leaves the file in place" "[ -z '$dry_names' ] && [ -f '$SFT/state/running/999995.json' ]"
-rm -f "$SFT/state/running/999995.json" "$ns_rec"
+ok "a dry scan ignores a dead record without a start time and leaves the file in place" "[ -z '$dry_names' ] && [ -f '$SFT/state/running/5000018.json' ]"
+rm -f "$SFT/state/running/5000018.json" "$ns_rec"
 
 echo "--- an unlistable state/running folder fails closed instead of looking empty"
 rm -f "$SFT/state/running"/*.json
