@@ -281,15 +281,13 @@ pm_table_case() { # NAME EXISTING STATUS_MODE LABEL_MODE RC EXPECTED_STATUS EXPE
     SF_TARGET="$target" base "$D/setup/init.sh" </dev/null >/dev/null 2>&1 || true
     jq '.repositories["Test App"] += {preMergeStatus:"tests Old", preMergeStatusLabel:"ci: old", preMergeStatusWaitMinutes:300}' "$target/intake-policy.json" > "$target.pol.tmp" && mv "$target.pol.tmp" "$target/intake-policy.json"
   fi
+  [ "$s_mode" = unset ] && eargs+=(-u PRE_MERGE_STATUS)
+  [ "$l_mode" = unset ] && eargs+=(-u PRE_MERGE_STATUS_LABEL)
   case "$s_mode" in
-    unset) eargs+=(-u PRE_MERGE_STATUS);;
     empty) eargs+=(PRE_MERGE_STATUS=);;
     given) eargs+=(PRE_MERGE_STATUS='tests New');;
   esac
-  case "$l_mode" in
-    unset) eargs+=(-u PRE_MERGE_STATUS_LABEL);;
-    given) eargs+=(PRE_MERGE_STATUS_LABEL='ci: new');;
-  esac
+  [ "$l_mode" = given ] && eargs+=(PRE_MERGE_STATUS_LABEL='ci: new')
   if [ "$exist" = yes ]; then
     cp "$target/intake-policy.json" "$before"
     SF_TARGET="$target" base env "${eargs[@]}" "$D/setup/init.sh" --force </dev/null >"$out" 2>&1; rc=$?
