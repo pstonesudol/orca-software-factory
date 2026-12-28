@@ -108,6 +108,7 @@ CURRENT_REPO=""
 CURRENT_PR=$PR_ARG
 
 emit_answer() { # EXIT CODE MESSAGE APPROVED CHANGED LABEL_LEFT_BEHIND
+  trap '' TERM INT HUP
   local ec=$1 code=$2 msg=$3 approved=${4:-false} changed=${5:-false} left=${6:-false}
   jq -nc --arg code "$code" --arg msg "$msg" --arg ticket "$KEY" \
     --arg repo "$CURRENT_REPO" --arg head "$CURRENT_HEAD" --arg diff "$CURRENT_DIFF" \
@@ -158,6 +159,7 @@ LABEL=""
 LABEL_MAYBE_ADDED=0
 
 cleanup() {
+  trap '' TERM INT HUP
   if [ "${LABEL_MAYBE_ADDED:-0}" = 1 ] && [ -n "${LABEL:-}" ] && [ -n "${REPO_GH:-}" ]; then
     LABEL_MAYBE_ADDED=0
     gh_try cr_label_remove "$REPO_GH" "$PR" "$LABEL" >/dev/null 2>&1 || true

@@ -115,6 +115,7 @@ The command never removes a label that was already present when it read the labe
 The claim lock is released on exit by a trap.
 A `TERM`, `INT` or `HUP` signal stops the command with an `interrupted` answer on stdout like any other answer: it removes the label if this run may have added it, and still releases the claim lock even when the signal arrives while the lock is being taken. If removal fails, the command answers `label-left-behind` with exit 7.
 Once the approval is final (the label was added and the head was read back unchanged), `TERM`, `INT` and `HUP` are ignored: the command answers `approved` with exit 0 and leaves the label on the pull request, so the answer, the exit code and the label always agree.
+`TERM`, `INT` and `HUP` are also ignored at the start of writing an answer and of the exit cleanup, so stdout always holds exactly one JSON object and the claim lock is still released.
 
 ## Exit codes and codes
 

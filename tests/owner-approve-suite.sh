@@ -403,6 +403,17 @@ for sig in TERM INT HUP; do
   ok "a $sig signal during the approval log after the label is verified leaves the label on the pull request and releases the lock" "labels_has_approved && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
 done
 
+echo "--- stop signals while an answer is being written"
+for sig in TERM INT HUP; do
+  reset_run
+  printf '%s\n' "$HEAD2" > "$STUB_HEAD_FILE"
+  export STUB_SIGNAL_ON_ANSWER=$sig
+  run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+  export STUB_SIGNAL_ON_ANSWER=''
+  ok "a $sig signal while an answer is being written exits 5 with one changed JSON" "[ $rc = 5 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"changed\" and .ok==false and .approved==false and .changed==true and .labelLeftBehind==false' >/dev/null"
+  ok "a $sig signal while an answer is being written adds no label and releases the lock" "! labels_has_approved && [ -z \"\$(label_writes)\" ] && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+done
+
 reset_run
 printf 'merge-approved\n' > "$STUB_LABELS_FILE"
 export STUB_SIGNAL_ON_LABELS=TERM
@@ -523,6 +534,16 @@ ok "a TERM signal while taking another run's claim lock exits 143 with one inter
 ok "a stop signal during a failed claim lock acquisition leaves another run's lock and owner untouched" "[ -d '$LOCK_DIR' ] && [ \"\$(jq -r '.owner // empty' '$LOCK_DIR/owner.json' 2>/dev/null)\" = other-owner ] && [ \"\$(gh_calls)\" = 0 ]"
 FACTORY_SF="$SFT" FACTORY_POLICY="$POLF" FACTORY_PROJECT="Test App" "$SFT/bin/lock.sh" release claim-test-app-ENG-1 other-owner
 
+echo "--- stop signal during cleanup"
+for sig in TERM INT HUP; do
+  reset_run
+  printf '%s\n' "$HEAD2" > "$STUB_HEAD_FILE"
+  export STUB_SIGNAL_ON_UNLOCK=$sig
+  run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+  export STUB_SIGNAL_ON_UNLOCK=''
+  ok "a $sig signal during cleanup after a changed answer exits 5 with one changed JSON" "[ $rc = 5 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"changed\" and .ok==false and .approved==false and .changed==true and .labelLeftBehind==false' >/dev/null"
+  ok "a $sig signal during cleanup after a changed answer leaves no label and releases the lock" "! labels_has_approved && [ -z \"\$(label_writes)\" ] && [ ! -d '$LOCK_DIR' ]"
+done
 cp -p "$SFT/bin/claimctl-real.sh" "$SFT/bin/claimctl.sh"
 rm -f "$SFT/bin/claimctl-real.sh"
 
