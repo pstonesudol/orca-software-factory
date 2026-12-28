@@ -16,7 +16,7 @@ REAL_JQ=$(command -v jq)
 pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
 
-proc_start() { ps -o lstart= -p "$1" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'; }
+proc_start() { LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'; }
 write_record() { # SFT PID STARTED SCRIPT
   jq -nc --argjson pid "$2" --arg startedAt "$3" --arg script "$4" --arg at "$(date -u +%FT%TZ)" \
     '{pid:$pid,startedAt:$startedAt,script:$script,at:$at}' > "$1/state/running/$2.json"
@@ -85,7 +85,7 @@ hpid=$!
 wait_for_file "$T/start1" 100
 rec="$SFT/state/running/$hpid.json"
 ok "a record file appears for the running script" "[ -f '$rec' ]"
-ok "the record holds the pid, process start time, script name and a timestamp" "jq -e --argjson pid '$hpid' --arg started \"\$(ps -o lstart= -p '$hpid' | sed 's/^[[:space:]]*//; s/[[:space:]]*\$//')\" '.pid==\$pid and .startedAt==\$started and .script==\"hold-script.sh\" and (.at|type)==\"string\" and (.at|length)>0' '$rec' >/dev/null 2>&1"
+ok "the record holds the pid, process start time, script name and a timestamp" "jq -e --argjson pid '$hpid' --arg started \"\$(LC_ALL=C TZ=UTC0 ps -o lstart= -p '$hpid' | sed 's/^[[:space:]]*//; s/[[:space:]]*\$//')\" '.pid==\$pid and .startedAt==\$started and .script==\"hold-script.sh\" and (.at|type)==\"string\" and (.at|length)>0' '$rec' >/dev/null 2>&1"
 wait "$hpid"; rc=$?
 ok "the script exits cleanly" "[ $rc = 0 ]"
 ok "the record is gone after a normal exit" "[ ! -e '$rec' ]"
@@ -169,6 +169,36 @@ for lock in merge-queue merge-queue-test-app pr-12 e2e settings claim-test-app-E
   rm -rf "$SFT/state/locks/$lock"
 done
 
+echo "--- process start time is read with fixed LC_ALL=C and TZ=UTC0 on both sides"
+rm -f "$SFT/state/running"/*.json "$T/start-tz"
+TZ=America/New_York LC_ALL=en_US.UTF-8 FACTORY_SF="$SFT" STARTED_MARK="$T/start-tz" HOLD_SECONDS=30 "$T/hold-script.sh" >/dev/null 2>&1 &
+tz_pid=$!
+wait_for_file "$T/start-tz" 100
+tz_rec=""
+if [ -f "$SFT/state/running/$tz_pid.json" ]; then tz_rec="$SFT/state/running/$tz_pid.json"; fi
+tz_names=$(env TZ=Asia/Tokyo LC_ALL=C bash -c '. "$1/setup/lib-running.sh"; scan_running_work "$2" "$3"; printf "%s" "$RUNNING_NAMES"' _ "$D" "$SFT" "$D")
+ok "a record written under one TZ and locale is still read live by a scan under another" "printf '%s\n' '$tz_names' | tr ' ' '\n' | grep -qx 'hold-script.sh'"
+ok "the live record written under a different TZ and locale is not pruned" "[ -n '$tz_rec' ] && [ -f '$tz_rec' ]"
+kill "$tz_pid" 2>/dev/null; wait "$tz_pid" 2>/dev/null || true
+rm -f "$SFT/state/running"/*.json
+
+echo "--- an empty or failed ps is not proof of death when kill -0 still finds the pid"
+rm -f "$SFT/state/running"/*.json
+sleep 30 & pspid=$!
+pstart=$(proc_start "$pspid")
+write_record "$SFT" "$pspid" "$pstart" "ps-fail.sh"
+mkdir -p "$T/psfailbin" "$T/psemptybin"
+printf '#!/bin/bash\nexit 1\n' > "$T/psfailbin/ps"
+printf '#!/bin/bash\nexit 0\n' > "$T/psemptybin/ps"
+chmod +x "$T/psfailbin/ps" "$T/psemptybin/ps"
+for psmode in fail empty; do
+  names=$(PATH="$T/ps${psmode}bin:$PATH" bash -c '. "$1/setup/lib-running.sh"; scan_running_work "$2" "$3"; printf "%s" "$RUNNING_NAMES"' _ "$D" "$SFT" "$D")
+  ok "a $psmode ps blocks the scan and names the record path while kill -0 finds the pid" "printf '%s\n' '$names' | tr ' ' '\n' | grep -qxF '$SFT/state/running/$pspid.json'"
+  ok "a $psmode ps does not prune that record" "[ -f '$SFT/state/running/$pspid.json' ]"
+done
+kill "$pspid" 2>/dev/null; wait "$pspid" 2>/dev/null || true
+rm -f "$SFT/state/running"/*.json
+
 echo "--- marker order A: marker set first, script waits, restarts and runs its body once"
 rm -f "$SFT/state/running"/*.json "$SFT/state/replacing.json" "$T/body-a.log"
 write_marker "$SFT"
@@ -185,6 +215,24 @@ wait "$remover" 2>/dev/null || true
 ok "the script restarts after the marker clears and exits 0" "[ $rc = 0 ]"
 ok "the script body ran exactly once" "[ \"\$(wc -l < '$T/body-a.log' | tr -d ' ')\" = 1 ]"
 ok "no record is left after the restarted script finishes" "wait_no_running_files '$SFT' 20"
+
+echo "--- the marker is still checked when no running record could be written"
+rm -f "$SFT/state/running"/*.json "$SFT/state/replacing.json" "$T/body-norec.log"
+chmod 555 "$SFT/state/running"
+write_marker "$SFT"
+( sleep 0.8; rm -f "$SFT/state/replacing.json" ) &
+remover2=$!
+FACTORY_SF="$SFT" BODY_LOG="$T/body-norec.log" "$T/body-script.sh" >/dev/null 2>&1 &
+norec_pid=$!
+sleep 0.4
+ok "a script with no record file is still alive while the marker is set" "kill -0 '$norec_pid' 2>/dev/null"
+ok "a script with no record file runs no body while the marker is set" "[ ! -s '$T/body-norec.log' ]"
+ok "no running record file was created in the unwritable folder" "[ -z \"\$(find '$SFT/state/running' -maxdepth 1 -type f -name '*.json' -print 2>/dev/null)\" ]"
+wait "$norec_pid"; norec_rc=$?
+wait "$remover2" 2>/dev/null || true
+chmod 755 "$SFT/state/running"
+ok "the script without a record restarts after the marker clears and runs its body once" "[ $norec_rc = 0 ] && [ \"\$(wc -l < '$T/body-norec.log' | tr -d ' ')\" = 1 ]"
+rm -f "$SFT/state/replacing.json" "$SFT/state/running"/*.json
 
 echo "--- marker order A timeout exits 75 without running the body"
 rm -f "$SFT/state/running"/*.json "$SFT/state/replacing.json" "$T/body-timeout.log"
@@ -330,9 +378,9 @@ chmod +x "$ISFT/bin/lock.sh"
 cp "$ISFT/bin/merge.sh" "$T/orderb.merge.before"
 SF_TARGET="$ISFT" "$TPL/setup/init.sh" upgrade </dev/null > "$T/orderb.out" 2>&1; rc=$?
 if [ -f "$T/orderb.pid" ]; then ok "the background script is still alive after the upgrade" "kill -0 \$(cat '$T/orderb.pid') 2>/dev/null"; kill "$(cat "$T/orderb.pid")" 2>/dev/null || true; fi
-if [ "$rc" = 0 ]; then cat "$T/orderb.out" >&2; fi
+if [ "$rc" != 3 ]; then cat "$T/orderb.out" >&2; fi
 ok "the first scan lock query started the background script" "[ -f '$T/orderb.triggered' ] && [ -f '$T/orderb.recorded' ]"
-ok "an install whose second scan sees a newly recorded script refuses" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/orderb.out' && grep -q 'order-b-script.sh' '$T/orderb.out'"
+ok "an install whose second scan sees a newly recorded script refuses with its own refusal exit code" "[ $rc = 3 ] && grep -q 'refusing: running work found' '$T/orderb.out' && grep -q 'order-b-script.sh' '$T/orderb.out'"
 ok "the refusal withdraws the replacement marker" "[ ! -e '$ISFT/state/replacing.json' ]"
 ok "the refusal replaces no file" "cmp -s '$T/orderb.merge.before' '$ISFT/bin/merge.sh' && ! grep -q 'ORDER B TEMPLATE CHANGE' '$ISFT/bin/merge.sh'"
 ok "the install lock is released after the refusal" "[ ! -d '$ISFT/state/locks/install' ]"

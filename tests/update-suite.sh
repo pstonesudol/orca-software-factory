@@ -67,7 +67,7 @@ mk_record() { # SCRIPT: start a live process and write its running record in SFT
   sleep 60 &
   REC_PID=$!
   local st
-  st=$(ps -o lstart= -p "$REC_PID" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  st=$(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$REC_PID" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
   mkdir -p "$SFT/state/running"
   jq -nc --argjson pid "$REC_PID" --arg startedAt "$st" --arg script "$1" --arg at "$(date -u +%FT%TZ)" \
     '{pid:$pid,startedAt:$startedAt,script:$script,at:$at}' > "$SFT/state/running/$REC_PID.json"
@@ -260,7 +260,7 @@ if [ "\${1:-}" = "acquire" ] && [ "\${2:-}" = "install" ]; then
     : > "$T/gap.used"
     sleep 60 &
     spid=\$!
-    started=\$(ps -o lstart= -p "\$spid" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*\$//')
+    started=\$(LC_ALL=C TZ=UTC0 ps -o lstart= -p "\$spid" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*\$//')
     mkdir -p "$SFT/state/running"
     jq -nc --argjson pid "\$spid" --arg startedAt "\$started" --arg script "gap.sh" --arg at "\$(date -u +%FT%TZ)" \\
       '{pid:\$pid,startedAt:\$startedAt,script:\$script,at:\$at}' > "$SFT/state/running/\$spid.json"
@@ -415,7 +415,6 @@ run_upgrade_interrupt() { # SIG LABEL
 if [ "\${1:-}" = "upgrade" ] && [ "\${2:-}" != "--dry-run" ]; then
   printf '%s\n' '# PARTIAL UPGRADE' >> "$SFT/bin/merge.sh"
   printf '%s\n' '# PARTIAL UPGRADE' >> "$SFT/snapshot/bin/merge.sh"
-  printf '{"owner":1,"setAt":"%s","target":"%s"}\n' "\$(date -u +%FT%TZ)" "$SFT" > "$SFT/state/replacing.json"
   : > "$T/upgrade.started-$label"
   exec sleep 30
 fi
@@ -452,7 +451,6 @@ cat > "$T/template/setup/init.sh" <<EOF
 #!/bin/bash
 if [ "\${1:-}" = "upgrade" ] && [ "\${2:-}" != "--dry-run" ]; then
   printf '%s\n' '# PARTIAL UPGRADE' >> "$SFT/bin/merge.sh"
-  printf '{"owner":1,"setAt":"%s","target":"%s"}\n' "\$(date -u +%FT%TZ)" "$SFT" > "$SFT/state/replacing.json"
   for b in "$SFT"/backups/update-*; do [ -f "\$b/bin/merge.sh" ] && chmod 000 "\$b/bin/merge.sh"; done
   : > "$T/restore.started"
   exec sleep 30
@@ -466,13 +464,92 @@ if wait_for_file "$T/restore.started" 600; then
   kill -TERM "$pid" 2>/dev/null || true
   wait "$pid"; r=$?
   ok "a failed restore is reported clearly with the backup path and rollback command" "[ $r != 0 ] && grep -q 'automatic restore failed' '$T/restorefail.out' && grep -q '^Backup: .*/backups/update-' '$T/restorefail.out' && [ \$(grep -c '^Rollback: cp -pR ' '$T/restorefail.out') = 1 ]"
-  ok "a failed restore still clears the pause, releases the lock and removes the marker" "[ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ] && [ ! -e '$SFT/state/replacing.json' ]"
+  ok "a failed restore clears the pause and releases the lock but keeps the marker for rollback" "[ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ] && [ -f '$SFT/state/replacing.json' ] && jq -e '.owner|startswith(\"orca-factory-update:\")' '$SFT/state/replacing.json' >/dev/null 2>&1"
 else
   echo "FAIL  a failed restore during interruption started the stub upgrade"
   fail=$((fail+1))
   kill -KILL "$pid" 2>/dev/null
   wait "$pid" 2>/dev/null
 fi
+
+echo "--- a script started during restore waits for the marker and sees only restored files"
+reset_template
+fresh hrestorescript
+append_template bin/merge.sh '# UPDATE RESTORE SCRIPT MARKER' "template restore script change"
+cp "$T/template/setup/init.sh" "$T/template/setup/init.real.sh"
+cat > "$T/template/setup/init.sh" <<EOF
+#!/bin/bash
+if [ "\${1:-}" = "upgrade" ] && [ "\${2:-}" != "--dry-run" ]; then
+  printf '%s\n' '# PARTIAL UPGRADE' >> "$SFT/bin/merge.sh"
+  : > "$T/restorescript.started"
+  exec sleep 30
+fi
+exec bash "$T/template/setup/init.real.sh" "\$@"
+EOF
+chmod +x "$T/template/setup/init.sh"
+cat > "$T/restore-body.sh" <<'EOF'
+#!/bin/bash
+. "$FACTORY_SF/bin/lib.sh"
+printf 'BODY\n' >> "$RESTORE_LOG"
+cat "$FACTORY_SF/bin/merge.sh" >> "$RESTORE_LOG"
+EOF
+chmod +x "$T/restore-body.sh"
+mkdir -p "$T/restorecp"
+cat > "$T/restorecp/cp" <<EOF
+#!/bin/bash
+case "\${2:-}" in
+  *"/backups/update-"*)
+    if [ ! -f "$T/restorecp.used" ]; then
+      : > "$T/restorecp.used"
+      if [ -f "$SFT/state/replacing.json" ]; then printf 'present\n' > "$T/marker.during.restore"; else printf 'absent\n' > "$T/marker.during.restore"; fi
+      FACTORY_SF="$SFT" RESTORE_LOG="$T/restore-body.log" "$T/restore-body.sh" >/dev/null 2>&1 &
+      sleep 0.5
+    fi;;
+esac
+exec /bin/cp "\$@"
+EOF
+chmod +x "$T/restorecp/cp"
+cp "$SFT/bin/merge.sh" "$T/merge.restorescript.before"
+perl -e '$SIG{INT}="DEFAULT"; $SIG{TERM}="DEFAULT"; exec @ARGV' env PATH="$T/restorecp:$PATH" HOME="$HOME" SF_TARGET="$SFT" "$T/template/setup/update.sh" --yes --offline --timeout-minutes 2 --poll-seconds 1 </dev/null >"$T/restorescript.out" 2>&1 &
+pid=$!
+wait_for_file "$T/restorescript.started" 600 || true
+kill -TERM "$pid" 2>/dev/null || true
+wait "$pid"; r=$?
+mv "$T/template/setup/init.real.sh" "$T/template/setup/init.sh"
+ok "the replacement marker is present while update restores files" "[ -f '$T/marker.during.restore' ] && [ \"\$(cat '$T/marker.during.restore')\" = present ]"
+wait_for_file "$T/restore-body.log" 100 || true
+ok "a script started during restore waits and runs only after the restored files are back" "[ -f '$T/restore-body.log' ] && [ \"\$(sed -n '1p' '$T/restore-body.log')\" = BODY ] && sed -n '2,\$p' '$T/restore-body.log' | cmp -s - '$T/merge.restorescript.before' && ! grep -q 'PARTIAL UPGRADE' '$T/restore-body.log'"
+ok "the failed update restores the live file and removes the marker after the restore" "cmp -s '$T/merge.restorescript.before' '$SFT/bin/merge.sh' && [ ! -e '$SFT/state/replacing.json' ]"
+
+echo "--- an init refusal before replacing makes update wait and retry within its deadline"
+reset_template
+fresh hretry
+append_template bin/merge.sh '# UPDATE RETRY MARKER' "template retry change"
+cp "$T/template/setup/init.sh" "$T/template/setup/init.real.sh"
+cat > "$T/template/setup/init.sh" <<'EOF'
+#!/bin/bash
+SFT="${SF_TARGET:-$HOME/.orca/software-factory}"
+REAL="$(cd "$(dirname "$0")" && pwd)/init.real.sh"
+if [ "${1:-}" = "upgrade" ] && [ "${2:-}" != "--dry-run" ] && [ ! -f "$F6_DONE" ]; then
+  sleep 60 &
+  spid=$!
+  st=$(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$spid" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  mkdir -p "$SFT/state/running"
+  jq -nc --argjson pid "$spid" --arg startedAt "$st" --arg script "late.sh" --arg at "$(date -u +%FT%TZ)" \
+    '{pid:$pid,startedAt:$startedAt,script:$script,at:$at}' > "$SFT/state/running/$spid.json"
+  : > "$F6_DONE"
+  ( sleep 1; kill "$spid" 2>/dev/null; rm -f "$SFT/state/running/$spid.json" ) &
+fi
+exec bash "$REAL" "$@"
+EOF
+chmod +x "$T/template/setup/init.sh"
+export F6_DONE="$T/f6.done"
+run_update retry.out --yes --offline --timeout-minutes 2 --poll-seconds 1; r=$rc
+unset F6_DONE
+mv "$T/template/setup/init.real.sh" "$T/template/setup/init.sh"
+if [ "$r" != 0 ]; then cat "$T/retry.out" >&2; fi
+ok "update waits for the work named by init's refusal and then upgrades" "[ $r = 0 ] && grep -q 'UPDATE RETRY MARKER' '$SFT/bin/merge.sh' && grep -q 'upgrade refused before replacing files' '$T/retry.out' && grep -q 'late.sh' '$T/retry.out' && grep -q 'waited for: .*late.sh' '$T/retry.out'"
+ok "the retry clears the marker, pause and install lock" "[ ! -e '$SFT/state/replacing.json' ] && [ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ]"
 
 echo "--- bad options"
 run_update opt.out --bogus; r=$rc

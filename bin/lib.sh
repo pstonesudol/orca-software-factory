@@ -40,14 +40,27 @@ iso_to_epoch() {
 # Running script record and replacement marker (DEV-773). Every script that sources lib.sh records
 # itself in state/running/<pid>.json before its body runs, so setup/init.sh upgrade can wait for
 # running factory scripts instead of for worker claims. FACTORY_READONLY=1, FACTORY_RUNNING_RECORD=none
-# and a shell whose $0 is not a readable script file write no record. The liveness check in
-# setup/lib-running.sh uses the recorded process start time, so a dead process or a reused pid does
-# not block even when the record file is left behind. An EXIT trap removes the record when the script
-# has no EXIT trap of its own; scripts with their own trap are best effort and never relied on.
+# and a shell whose $0 is not a readable script file write no record. A script still checks the
+# replacement marker when no record could be written. The liveness check in setup/lib-running.sh uses
+# the recorded process start time read with fixed LC_ALL=C and TZ=UTC0, so a dead process or a reused
+# pid does not block even when the record file is left behind. An EXIT trap removes the record when the
+# script has no EXIT trap of its own; scripts with their own trap are best effort and never relied on.
 _FACTORY_RUNNING_FILE=""
+_FACTORY_UPDATE_RUNNING=0
 _factory_running_cleanup() {
   [ -n "${_FACTORY_RUNNING_FILE:-}" ] || return 0
   rm -f "$_FACTORY_RUNNING_FILE" 2>/dev/null || true
+  _FACTORY_RUNNING_FILE=""
+}
+_factory_process_start() { # PID: one fixed format for writer and scanner regardless of caller TZ or locale
+  LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+}
+_factory_skip_marker() { # ARG1: only the read-only lock queries answer during file replacement
+  [ "${_FACTORY_QUERY_ONLY:-0}" = 1 ] && return 0
+  case "${0##*/}:${1:-}" in
+    lock.sh:show|lock.sh:show-dir) return 0;;
+  esac
+  return 1
 }
 _factory_marker_live() { # 0 when state/replacing.json is a live replacement marker
   local set_at ep now age
@@ -65,7 +78,7 @@ _factory_running_record() {
   [ "${FACTORY_READONLY:-0}" = 1 ] && return 0
   [ "${FACTORY_RUNNING_RECORD:-record}" = none ] && return 0
   [ -n "${0:-}" ] && [ -f "$0" ] && [ -r "$0" ] || return 0
-  started=$(ps -o lstart= -p "$$" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  started=$(_factory_process_start "$$")
   [ -n "$started" ] || return 0
   mkdir -p "$RUNNING_DIR" 2>/dev/null || return 0
   tmp="$RUNNING_DIR/.$$.json.$$"
@@ -82,13 +95,16 @@ _factory_running_record() {
 }
 _factory_marker_wait() {
   local deadline now
-  [ -n "${_FACTORY_RUNNING_FILE:-}" ] || return 0
-  # record-only (bin/owner-approve.sh) records itself but never waits, restarts or exits 75: it already
-  # parsed and shifted its arguments and owes the caller the JSON contract in docs/OWNER-APPROVE-JSON.md.
-  [ "${FACTORY_RUNNING_RECORD:-record}" = record-only ] && return 0
+  if _factory_skip_marker "${1:-}"; then return 0; fi
   _factory_marker_live || return 0
   _factory_running_cleanup
-  _FACTORY_RUNNING_FILE=""
+  # record-only (bin/owner-approve.sh) checks the marker once and reports a normal JSON error instead of
+  # waiting, restarting or exiting 75: it already parsed and shifted its arguments and owes the caller
+  # the contract in docs/OWNER-APPROVE-JSON.md.
+  if [ "${FACTORY_RUNNING_RECORD:-record}" = record-only ]; then
+    _FACTORY_UPDATE_RUNNING=1
+    return 0
+  fi
   if [ "${FACTORY_RESTART_COUNT:-0}" -ge 2 ]; then
     echo "factory script ${0##*/} cannot start: files at $SF are still being replaced after two restarts; retry after the install finishes" >&2
     exit 75
@@ -102,8 +118,11 @@ _factory_marker_wait() {
     fi
     sleep 0.2 2>/dev/null || sleep 1
   done
-  export FACTORY_RESTART_COUNT=$(( ${FACTORY_RESTART_COUNT:-0} + 1 ))
-  exec "$0" "$@"
+  if [ -n "${0:-}" ] && [ -f "$0" ] && [ -r "$0" ]; then
+    export FACTORY_RESTART_COUNT=$(( ${FACTORY_RESTART_COUNT:-0} + 1 ))
+    exec "$0" "$@"
+  fi
+  return 0
 }
 _factory_running_record
 _factory_marker_wait "$@"

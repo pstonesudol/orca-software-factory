@@ -322,13 +322,13 @@ install
 append_line bin/merge.sh '# TEMPLATE LIVE SCRIPT CHANGE' "template live script change"
 cp "$SFT/bin/merge.sh" "$T/merge23.before"
 sleep 30 & rpid=$!
-rstart=$(ps -o lstart= -p "$rpid" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+rstart=$(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$rpid" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
 jq -nc --argjson pid "$rpid" --arg startedAt "$rstart" --arg script "merge.sh" --arg at "$(date -u +%FT%TZ)" \
   '{pid:$pid,startedAt:$startedAt,script:$script,at:$at}' > "$SFT/state/running/$rpid.json"
 S0=$(snap)
 upgrade >"$T/u23" 2>&1; rc=$?
 kill "$rpid" 2>/dev/null; wait "$rpid" 2>/dev/null || true
-ok "a live recorded script refuses upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u23' && grep -q 'merge.sh' '$T/u23'"
+ok "a live recorded script refuses upgrade and is named" "[ $rc = 3 ] && grep -q 'refusing: running work found' '$T/u23' && grep -q 'merge.sh' '$T/u23'"
 ok "the recorded script refusal changes no file in home" "[ \"\$(snap)\" = '$S0' ] && cmp '$T/merge23.before' '$SFT/bin/merge.sh'"
 ok "the recorded script refusal leaves no replacement marker" "[ ! -e '$SFT/state/replacing.json' ]"
 
@@ -342,12 +342,12 @@ append_line bin/merge.sh '# TEMPLATE STRICT FALLBACK CHANGE' "template strict fa
 cp "$SFT/bin/merge.sh" "$T/merge24.before"
 S0=$(snap)
 upgrade >"$T/u24" 2>&1; rc=$?
-ok "a missing installed compat number uses the strict wait, names the claim and says why" "[ $rc = 1 ] && grep -q 'running work scan mode: strict' '$T/u24' && grep -q 'fallback reason: FACTORY_COMPAT_CHAT is missing in installed' '$T/u24' && grep -q 'refusing: running work found' '$T/u24' && grep -q 'ENG-24' '$T/u24'"
+ok "a missing installed compat number uses the strict wait, names the claim and says why" "[ $rc = 3 ] && grep -q 'running work scan mode: strict' '$T/u24' && grep -q 'fallback reason: FACTORY_COMPAT_CHAT is missing in installed' '$T/u24' && grep -q 'refusing: running work found' '$T/u24' && grep -q 'ENG-24' '$T/u24'"
 ok "the strict fallback refusal changes no file in home" "[ \"\$(snap)\" = '$S0' ] && cmp '$T/merge24.before' '$SFT/bin/merge.sh'"
 cp "$T/template/bin/lib.sh" "$SFT/bin/lib.sh"
 sed 's/^FACTORY_COMPAT_RECORDS=.*/FACTORY_COMPAT_RECORDS=2/' "$SFT/bin/lib.sh" > "$T/lib24b.tmp" && cp "$T/lib24b.tmp" "$SFT/bin/lib.sh"
 upgrade >"$T/u24b" 2>&1; rc=$?
-ok "a different installed records number uses the strict wait and says why" "[ $rc = 1 ] && grep -q 'running work scan mode: strict' '$T/u24b' && grep -q 'fallback reason: FACTORY_COMPAT_RECORDS differs' '$T/u24b' && grep -q 'refusing: running work found' '$T/u24b' && grep -q 'ENG-24' '$T/u24b'"
+ok "a different installed records number uses the strict wait and says why" "[ $rc = 3 ] && grep -q 'running work scan mode: strict' '$T/u24b' && grep -q 'fallback reason: FACTORY_COMPAT_RECORDS differs' '$T/u24b' && grep -q 'refusing: running work found' '$T/u24b' && grep -q 'ENG-24' '$T/u24b'"
 
 echo "--- held merge-queue, e2e and pr locks block"
 fresh h18
@@ -356,34 +356,34 @@ append_line bin/merge.sh '# TEMPLATE LOCK CHANGE' "template lock change"
 cp "$SFT/bin/merge.sh" "$T/merge18.before"
 FACTORY_PROJECT="Test App" "$SFT/bin/lock.sh" acquire merge-queue blocker 90 || exit 2
 upgrade >"$T/u18a" 2>&1; rc=$?
-ok "a held merge-queue lock blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18a' && grep -q 'merge-queue-test-app' '$T/u18a'"
+ok "a held merge-queue lock blocks upgrade and is named" "[ $rc = 3 ] && grep -q 'refusing: running work found' '$T/u18a' && grep -q 'merge-queue-test-app' '$T/u18a'"
 FACTORY_PROJECT="Test App" "$SFT/bin/lock.sh" release merge-queue blocker
 mkdir -p "$SFT/state/locks/merge-queue"
 printf '{"owner":"blocker","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/state/locks/merge-queue/owner.json"
 upgrade >"$T/u18legacy" 2>&1; rc=$?
-ok "a held bare legacy merge-queue lock directory blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18legacy' && grep -q 'merge-queue' '$T/u18legacy'"
+ok "a held bare legacy merge-queue lock directory blocks upgrade and is named" "[ $rc = 3 ] && grep -q 'refusing: running work found' '$T/u18legacy' && grep -q 'merge-queue' '$T/u18legacy'"
 rm -rf "$SFT/state/locks/merge-queue"
 "$SFT/bin/lock.sh" acquire e2e blocker 90 || exit 2
 upgrade >"$T/u18b" 2>&1; rc=$?
-ok "a held e2e lock blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18b' && grep -q 'e2e' '$T/u18b'"
+ok "a held e2e lock blocks upgrade and is named" "[ $rc = 3 ] && grep -q 'refusing: running work found' '$T/u18b' && grep -q 'e2e' '$T/u18b'"
 "$SFT/bin/lock.sh" release e2e blocker
 "$SFT/bin/lock.sh" acquire settings blocker 90 || exit 2
 upgrade >"$T/u18g" 2>&1; rc=$?
-ok "a held settings lock blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18g' && grep -q 'settings' '$T/u18g'"
+ok "a held settings lock blocks upgrade and is named" "[ $rc = 3 ] && grep -q 'refusing: running work found' '$T/u18g' && grep -q 'settings' '$T/u18g'"
 "$SFT/bin/lock.sh" release settings blocker
 "$SFT/bin/lock.sh" acquire pr-12 blocker 90 || exit 2
 upgrade >"$T/u18c" 2>&1; rc=$?
-ok "a held per-PR lock blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18c' && grep -q 'pr-test-app-12' '$T/u18c'"
+ok "a held per-PR lock blocks upgrade and is named" "[ $rc = 3 ] && grep -q 'refusing: running work found' '$T/u18c' && grep -q 'pr-test-app-12' '$T/u18c'"
 "$SFT/bin/lock.sh" release pr-12 blocker
 mkdir -p "$SFT/state/locks/pr-12"
 printf '{"owner":"blocker","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/state/locks/pr-12/owner.json"
 upgrade >"$T/u18d" 2>&1; rc=$?
-ok "a held literal pr-12 lock directory blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18d' && grep -q 'pr-12' '$T/u18d'"
+ok "a held literal pr-12 lock directory blocks upgrade and is named" "[ $rc = 3 ] && grep -q 'refusing: running work found' '$T/u18d' && grep -q 'pr-12' '$T/u18d'"
 rm -rf "$SFT/state/locks/pr-12"
 "$SFT/bin/lock.sh" acquire claim-test-app-ENG-LOCK holder 90 || exit 2
 upgrade >"$T/u18f" 2>&1; rc=$?
 "$SFT/bin/lock.sh" release claim-test-app-ENG-LOCK holder
-ok "a held per-ticket claim lock blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18f' && grep -q 'claim-test-app-ENG-LOCK' '$T/u18f'"
+ok "a held per-ticket claim lock blocks upgrade and is named" "[ $rc = 3 ] && grep -q 'refusing: running work found' '$T/u18f' && grep -q 'claim-test-app-ENG-LOCK' '$T/u18f'"
 "$SFT/bin/lock.sh" acquire pr-13 stale-owner 90 || exit 2
 printf '{"owner":"stale-owner","since":"2000-01-01T00:00:00Z"}\n' > "$SFT/state/locks/pr-test-app-13/owner.json"
 mkdir -p "$SFT/state/locks/pr-12"
@@ -400,7 +400,7 @@ upgrade >"$T/u18i" 2>&1; rc=$?
 ok "a settings lock older than 5 minutes is stale and does not block upgrade" "[ $rc = 0 ] && grep -q 'TEMPLATE LOCK CHANGE' '$SFT/bin/merge.sh'"
 printf '{"owner":"young-owner","since":"%s"}\n' "$(utc_ago 4 M)" > "$SFT/state/locks/settings/owner.json"
 upgrade >"$T/u18j" 2>&1; rc=$?
-ok "a settings lock younger than 5 minutes blocks upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u18j' && grep -q 'settings' '$T/u18j'"
+ok "a settings lock younger than 5 minutes blocks upgrade and is named" "[ $rc = 3 ] && grep -q 'refusing: running work found' '$T/u18j' && grep -q 'settings' '$T/u18j'"
 rm -rf "$SFT/state/locks/pr-12" "$SFT/state/locks/pr-test-app-13" "$SFT/state/locks/settings"
 
 echo "--- legacy and per-repository merge locks block with no project selected"
@@ -416,7 +416,7 @@ printf '{"owner":"legacy-holder","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/s
 legacy_names=$(scan_running_names)
 ok "a held legacy merge-queue directory blocks the running work scan with no project selected" "[ '$legacy_names' = merge-queue ]"
 upgrade >"$T/u21legacy" 2>&1; rc=$?
-ok "a held legacy merge-queue directory blocks upgrade with no project selected and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u21legacy' && grep -q 'merge-queue' '$T/u21legacy'"
+ok "a held legacy merge-queue directory blocks upgrade with no project selected and is named" "[ $rc = 3 ] && grep -q 'refusing: running work found' '$T/u21legacy' && grep -q 'merge-queue' '$T/u21legacy'"
 ok "legacy merge-queue refusal changes no file" "cmp '$T/merge21.before' '$SFT/bin/merge.sh'"
 mkdir -p "$SFT/state/locks/merge-queue-test-app"
 printf '{"owner":"repo-holder","since":"%s"}\n' "$(date -u +%FT%TZ)" > "$SFT/state/locks/merge-queue-test-app/owner.json"
@@ -426,7 +426,7 @@ rm -rf "$SFT/state/locks/merge-queue"
 slug_names=$(scan_running_names)
 ok "a held merge-queue-<slug> directory blocks the running work scan with no project selected" "[ '$slug_names' = merge-queue-test-app ]"
 upgrade >"$T/u21slug" 2>&1; rc=$?
-ok "a held merge-queue-<slug> directory blocks upgrade with no project selected and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u21slug' && grep -q 'merge-queue-test-app' '$T/u21slug'"
+ok "a held merge-queue-<slug> directory blocks upgrade with no project selected and is named" "[ $rc = 3 ] && grep -q 'refusing: running work found' '$T/u21slug' && grep -q 'merge-queue-test-app' '$T/u21slug'"
 rm -rf "$SFT/state/locks/merge-queue-test-app"
 mkdir -p "$SFT/state/locks/merge-queue"
 printf '{"owner":"stale-holder","since":"2000-01-01T00:00:00Z"}\n' > "$SFT/state/locks/merge-queue/owner.json"
@@ -528,6 +528,75 @@ ok "upgrade with a syntax error after merge prints Version not advanced" "grep -
 cp "$D/bin/merge.sh" "$T/template/bin/merge.sh"
 git -C "$T/template" add -A && git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm "reset merge after syntax error case"
 
+echo "--- TERM during standalone replacement restores the files already replaced and removes the marker"
+fresh htermreplace
+install
+append_line bin/approvals.sh '# TEMPLATE TERM REPLACE APPROVALS' "template term replace approvals"
+append_line bin/merge.sh '# TEMPLATE TERM REPLACE MERGE' "template term replace merge"
+cp "$SFT/bin/approvals.sh" "$T/approvals.term.before"
+cp "$SFT/bin/merge.sh" "$T/merge.term.before"
+cp "$SFT/snapshot/bin/approvals.sh" "$T/snapapprovals.term.before"
+cp "$SFT/snapshot/bin/merge.sh" "$T/snapmerge.term.before"
+cp "$SFT/snapshot/manifest.json" "$T/manifest.term.before"
+mkdir -p "$T/slowmergecp"
+cat > "$T/slowmergecp/cp" <<'EOF'
+#!/bin/bash
+case "$*" in *"/.merge.sh.tmp."*) : > "$TERM_REPLACE_STARTED"; sleep 0.5;; esac
+exec /bin/cp "$@"
+EOF
+chmod +x "$T/slowmergecp/cp"
+TERM_REPLACE_STARTED="$T/termreplace.started" PATH="$T/slowmergecp:$PATH" "$T/template/setup/init.sh" upgrade </dev/null >"$T/utermrep" 2>&1 &
+pid=$!
+i=0; while [ ! -f "$T/termreplace.started" ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done
+if [ -f "$T/termreplace.started" ]; then
+  kill -TERM "$pid" 2>/dev/null || true
+  wait "$pid"; r=$?
+  ok "TERM during replacement exits nonzero and restores already replaced live and snapshot files" "[ $r != 0 ] && cmp -s '$T/approvals.term.before' '$SFT/bin/approvals.sh' && cmp -s '$T/merge.term.before' '$SFT/bin/merge.sh' && cmp -s '$T/snapapprovals.term.before' '$SFT/snapshot/bin/approvals.sh' && cmp -s '$T/snapmerge.term.before' '$SFT/snapshot/bin/merge.sh' && ! grep -q 'TEMPLATE TERM REPLACE' '$SFT/bin/approvals.sh'"
+  ok "TERM during replacement removes the marker and releases the install lock" "[ ! -e '$SFT/state/replacing.json' ] && [ ! -d '$SFT/state/locks/install' ]"
+else
+  echo "FAIL  TERM during replacement reached the merge replace"
+  fail=$((fail+1)); kill -KILL "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+fi
+
+echo "--- a failed replace partway through restores the files already replaced"
+fresh hfailpart
+install
+append_line bin/approvals.sh '# TEMPLATE FAIL PART APPROVALS' "template fail part approvals"
+append_line bin/merge.sh '# TEMPLATE FAIL PART MERGE' "template fail part merge"
+cp "$SFT/bin/approvals.sh" "$T/approvals.part.before"
+cp "$SFT/bin/merge.sh" "$T/merge.part.before"
+cp "$SFT/snapshot/bin/approvals.sh" "$T/snapapprovals.part.before"
+mkdir -p "$T/failpartcp"
+cat > "$T/failpartcp/cp" <<'EOF'
+#!/bin/bash
+case "$*" in *"/.merge.sh.tmp."*) echo "simulated merge replace failure" >&2; exit 1;; esac
+exec /bin/cp "$@"
+EOF
+chmod +x "$T/failpartcp/cp"
+PATH="$T/failpartcp:$PATH" "$T/template/setup/init.sh" upgrade </dev/null >"$T/ufailpart" 2>&1; r=$?
+ok "a failed replace partway through exits nonzero and restores the earlier file" "[ $r != 0 ] && cmp -s '$T/approvals.part.before' '$SFT/bin/approvals.sh' && cmp -s '$T/merge.part.before' '$SFT/bin/merge.sh' && cmp -s '$T/snapapprovals.part.before' '$SFT/snapshot/bin/approvals.sh' && ! grep -q 'TEMPLATE FAIL PART' '$SFT/bin/approvals.sh'"
+ok "a failed replace partway through removes the marker and releases the install lock" "[ ! -e '$SFT/state/replacing.json' ] && [ ! -d '$SFT/state/locks/install' ]"
+
+echo "--- a failed standalone restore keeps the marker and prints the rollback command"
+fresh hrestorefailstand
+install
+append_line bin/approvals.sh '# TEMPLATE STAND RESTORE APPROVALS' "template stand restore approvals"
+append_line bin/merge.sh '# TEMPLATE STAND RESTORE MERGE' "template stand restore merge"
+cp "$SFT/bin/approvals.sh" "$T/approvals.stand.before"
+mkdir -p "$T/standrestorecp"
+cat > "$T/standrestorecp/cp" <<'EOF'
+#!/bin/bash
+case "$*" in
+  *"/.merge.sh.tmp."*) echo "simulated merge replace failure" >&2; exit 1;;
+  *".approvals.sh.restore."*) echo "simulated restore failure" >&2; exit 1;;
+esac
+exec /bin/cp "$@"
+EOF
+chmod +x "$T/standrestorecp/cp"
+PATH="$T/standrestorecp:$PATH" "$T/template/setup/init.sh" upgrade </dev/null >"$T/ustandrestore" 2>&1; r=$?
+ok "a failed standalone restore reports the failure, backup path and rollback command" "[ $r != 0 ] && grep -q 'automatic restore failed' '$T/ustandrestore' && grep -q '^Backup: ' '$T/ustandrestore' && [ \$(grep -c '^Rollback: ' '$T/ustandrestore') = 1 ]"
+ok "a failed standalone restore keeps the marker and releases the install lock" "[ -f '$SFT/state/replacing.json' ] && jq -e '.owner|startswith(\"orca-factory-upgrade:\")' '$SFT/state/replacing.json' >/dev/null 2>&1 && [ ! -d '$SFT/state/locks/install' ]"
+
 echo "--- standalone upgrade holds the install lock through scan and releases it"
 fresh hb1
 install
@@ -592,7 +661,7 @@ ALTSFT="$T/hb6-alt"
 append_line bin/merge.sh '# TEMPLATE ALT TARGET CHANGE' "template alt target change"
 FACTORY_PROJECT="Test App" FACTORY_SF="$ALTSFT" "$ALTSFT/bin/lock.sh" acquire merge-queue blocker 90 || exit 2
 env SF_TARGET="$ALTSFT" "$T/template/setup/init.sh" upgrade </dev/null >"$T/ub6" 2>&1; rc=$?
-ok "standalone upgrade finds a held lock in the SF_TARGET installation" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/ub6' && grep -q 'merge-queue-test-app' '$T/ub6'"
+ok "standalone upgrade finds a held lock in the SF_TARGET installation" "[ $rc = 3 ] && grep -q 'refusing: running work found' '$T/ub6' && grep -q 'merge-queue-test-app' '$T/ub6'"
 ok "standalone upgrade lock operations do not touch the default HOME factory" "[ ! -d '$HOME/.orca/software-factory' ]"
 FACTORY_PROJECT="Test App" FACTORY_SF="$ALTSFT" "$ALTSFT/bin/lock.sh" release merge-queue blocker
 

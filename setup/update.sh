@@ -8,8 +8,9 @@
 #   --reason TEXT          reason recorded in the intake pause (default: orca-factory update)
 #   --yes                  confirm the install without a terminal (required for a non-interactive real run)
 #   --offline              pass --offline to setup/doctor.sh
-# The command pauses intake with its own owner and expiry, holds the install lock for the upgrade, restores
-# the backup on a failed upgrade, and clears its own pause on exit, interruption or failure.
+# The command pauses intake with its own owner and expiry, holds the install lock for the upgrade, owns the
+# replacement marker across the upgrade and any restore, restores the backup on a failed upgrade, retries when
+# the child refused before replacing anything, and clears its own pause on exit, interruption or failure.
 set -u
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 . "$HERE/setup/lib-running.sh" || { echo "missing setup/lib-running.sh next to setup/update.sh" >&2; exit 1; }
@@ -17,10 +18,12 @@ TARGET="${SF_TARGET:-$HOME/.orca/software-factory}"
 DRY=0; TIMEOUT_MIN=120; POLL_SECONDS=30; REASON="orca-factory update"; YES=0; OFFLINE=0
 LOCK_BIN="$TARGET/bin/lock.sh"
 OWNER="orca-factory-update:$$"
+MARKER_OWNER="$OWNER"
+MARKER_SET=0
 LOCK_HELD=0; LOCK_FALLBACK=0; PAUSE_SET=0
 UPGRADE_STARTED=0; UPGRADE_OK=0; RESTORE_DONE=0; UPGRADE_PID=""; UP_OUT_FILE=""
 
-usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1; shift;;
@@ -206,6 +209,13 @@ pause_set() { # MINUTES
 }
 clear_pause_own() {
   local pfile="$TARGET/state/intake-pause.json" owner
+  if [ -f "$TARGET/state/replacing.json" ]; then
+    # The installed scripts refuse to start while the marker is live, so clear our own pause directly.
+    [ -f "$pfile" ] || return 0
+    owner=$(jq -r 'if (.owner|type)=="string" then .owner else "" end' "$pfile" 2>/dev/null) || owner=""
+    if [ "$owner" = "$OWNER" ]; then rm -f "$pfile" 2>/dev/null || true; fi
+    return 0
+  fi
   if [ -x "$TARGET/bin/intake-pause.sh" ]; then
     FACTORY_SF="$TARGET" "$TARGET/bin/intake-pause.sh" clear "$OWNER" >/dev/null 2>&1 || true
     return 0
@@ -255,11 +265,22 @@ release_lock() {
   [ "${LOCK_HELD:-0}" = 1 ] || return 0
   if [ "${LOCK_FALLBACK:-0}" = 1 ]; then
     rm -rf "$TARGET/state/locks/install"
-  elif [ -x "$LOCK_BIN" ]; then
+  elif [ -x "$LOCK_BIN" ] && [ ! -f "$TARGET/state/replacing.json" ]; then
     FACTORY_READONLY=1 FACTORY_SF="$TARGET" "$LOCK_BIN" release install "$OWNER" >/dev/null 2>&1 || true
+  else
+    rm -rf "$TARGET/state/locks/install" 2>/dev/null || true
   fi
   LOCK_HELD=0
   LOCK_FALLBACK=0
+}
+refresh_update_marker() {
+  [ "${MARKER_SET:-0}" = 1 ] || return 0
+  replacing_marker_set "$TARGET" "$MARKER_OWNER" >/dev/null 2>&1 || true
+}
+remove_update_marker() {
+  [ "${MARKER_SET:-0}" = 1 ] || return 0
+  rm -f "$TARGET/state/replacing.json" 2>/dev/null || true
+  MARKER_SET=0
 }
 cleanup() {
   local rc=$? i=0
@@ -280,15 +301,18 @@ cleanup() {
       wait "$UPGRADE_PID" 2>/dev/null || true
       UPGRADE_PID=""
     fi
-    # Remove a marker left behind when the upgrade child was killed before its own trap ran.
-    # Restore the files first so a script waiting on the marker never starts against a partial set.
+    # Keep the update's own marker across the whole restore, then remove it only after the files are
+    # back. If the restore fails the marker stays so no script starts on the partly restored files.
     echo "update: upgrade did not finish; restoring the backup" >&2
     if [ -n "${BK:-}" ] && restore_backup; then
       echo "update: restored the live factory from $BK" >&2
+      remove_update_marker
     else
       echo "update: automatic restore failed; run the rollback command below" >&2
+      if [ "${MARKER_SET:-0}" = 1 ]; then
+        echo "update: the replacement marker stays at $TARGET/state/replacing.json until the rollback is complete" >&2
+      fi
     fi
-    rm -f "$TARGET/state/replacing.json" 2>/dev/null || true
     RESTORE_DONE=1
     echo "Backup: $BK"
     echo "Rollback: $ROLLBACK_CMD"
@@ -372,96 +396,132 @@ while :; do
   LOCK_HELD=1
   deadline_passed && give_up ""
   scan_running_work "$TARGET" "$HERE"
-  if [ -z "$RUNNING_NAMES" ]; then
-    deadline_passed && give_up ""
-    break
+  if [ -n "$RUNNING_NAMES" ]; then
+    WAITED_ANY=1
+    add_waited "$RUNNING_NAMES"
+    echo "running work appeared before the install lock was taken: $RUNNING_NAMES; waiting"
+    release_lock
+    continue
   fi
-  WAITED_ANY=1
-  add_waited "$RUNNING_NAMES"
-  echo "running work appeared before the install lock was taken: $RUNNING_NAMES; waiting"
-  release_lock
-done
-if ! pause_is_live; then
-  echo "update: intake pause is no longer live; refusing to start the upgrade" >&2
-  exit 1
-fi
+  deadline_passed && give_up ""
+  if ! pause_is_live; then
+    echo "update: intake pause is no longer live; refusing to start the upgrade" >&2
+    exit 1
+  fi
 
-# ---- 7. Back up every file the dry run named, plus the snapshot manifest ----
-if [ "$WAITED_ANY" = 1 ]; then
-  PLAN_OUT=$(fdry_plan) || true
-fi
-PLAN_FILES=$(plan_files_from "$PLAN_OUT")
-STAMP=$(date -u +%Y%m%dT%H%M%SZ)
-BK="$TARGET/backups/update-$STAMP"
-base_bk="$BK"; n=1
-while [ -e "$BK" ]; do BK="$base_bk-$n"; n=$((n+1)); done
-if ! mkdir -p "$BK"; then
-  echo "update: could not create backup folder $BK" >&2
-  exit 1
-fi
-: > "$BK/added.txt" || { echo "update: could not write $BK/added.txt" >&2; exit 1; }
-backup_rel() { # REL relative to TARGET
-  local rel=$1
-  if [ -f "$TARGET/$rel" ]; then
-    mkdir -p "$BK/$(dirname "$rel")" || return 1
-    cp -p "$TARGET/$rel" "$BK/$rel" || return 1
-  else
-    printf '%s\n' "$rel" >> "$BK/added.txt" || return 1
+  # ---- 7. Back up every file the dry run named, plus the snapshot manifest ----
+  if [ "$WAITED_ANY" = 1 ]; then
+    PLAN_OUT=$(fdry_plan) || true
   fi
-  return 0
-}
-while IFS= read -r rel; do
-  [ -n "$rel" ] || continue
-  backup_rel "$rel" || { echo "update: failed to back up $rel" >&2; exit 1; }
-  backup_rel "snapshot/$rel" || { echo "update: failed to back up snapshot/$rel" >&2; exit 1; }
-done <<< "$PLAN_FILES"
-sort -u "$BK/added.txt" -o "$BK/added.txt" || true
-mkdir -p "$BK/snapshot" || { echo "update: could not create backup snapshot folder" >&2; exit 1; }
-cp -p "$TARGET/snapshot/manifest.json" "$BK/snapshot/manifest.json" || {
-  echo "update: failed to back up snapshot/manifest.json" >&2
-  exit 1
-}
-ADDED_DELETE=""
-while IFS= read -r rel; do
-  [ -n "$rel" ] || continue
-  ADDED_DELETE="$ADDED_DELETE $(printf '%q' "$TARGET/$rel")"
-done < "$BK/added.txt"
-ROLLBACK_CMD="cp -pR $(printf '%q' "$BK")/. $(printf '%q' "$TARGET")/ && rm -f $(printf '%q' "$TARGET/added.txt")$ADDED_DELETE"
-restore_backup() {
-  local rel
-  ( cd "$BK" && find . -type f ! -name added.txt -print ) | while IFS= read -r p; do
-    rel=${p#./}
-    mkdir -p "$TARGET/$(dirname "$rel")" || exit 1
-    cp -p "$BK/$rel" "$TARGET/$rel" || exit 1
-  done || return 1
+  PLAN_FILES=$(plan_files_from "$PLAN_OUT")
+  STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+  BK="$TARGET/backups/update-$STAMP"
+  base_bk="$BK"; n=1
+  while [ -e "$BK" ]; do BK="$base_bk-$n"; n=$((n+1)); done
+  if ! mkdir -p "$BK"; then
+    echo "update: could not create backup folder $BK" >&2
+    exit 1
+  fi
+  : > "$BK/added.txt" || { echo "update: could not write $BK/added.txt" >&2; exit 1; }
+  backup_rel() { # REL relative to TARGET
+    local rel=$1
+    if [ -f "$TARGET/$rel" ]; then
+      mkdir -p "$BK/$(dirname "$rel")" || return 1
+      cp -p "$TARGET/$rel" "$BK/$rel" || return 1
+    else
+      printf '%s\n' "$rel" >> "$BK/added.txt" || return 1
+    fi
+    return 0
+  }
   while IFS= read -r rel; do
     [ -n "$rel" ] || continue
-    rm -f "$TARGET/$rel" || return 1
+    backup_rel "$rel" || { echo "update: failed to back up $rel" >&2; exit 1; }
+    backup_rel "snapshot/$rel" || { echo "update: failed to back up snapshot/$rel" >&2; exit 1; }
+  done <<< "$PLAN_FILES"
+  sort -u "$BK/added.txt" -o "$BK/added.txt" || true
+  mkdir -p "$BK/snapshot" || { echo "update: could not create backup snapshot folder" >&2; exit 1; }
+  cp -p "$TARGET/snapshot/manifest.json" "$BK/snapshot/manifest.json" || {
+    echo "update: failed to back up snapshot/manifest.json" >&2
+    exit 1
+  }
+  ADDED_DELETE=""
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    ADDED_DELETE="$ADDED_DELETE $(printf '%q' "$TARGET/$rel")"
   done < "$BK/added.txt"
-  return 0
-}
+  ROLLBACK_CMD="cp -pR $(printf '%q' "$BK")/. $(printf '%q' "$TARGET")/ && rm -f $(printf '%q' "$TARGET/added.txt")$ADDED_DELETE"
+  restore_backup() {
+    local rel rc=0 dir tmp
+    ( cd "$BK" && find . -type f ! -name added.txt -print ) | while IFS= read -r p; do
+      rel=${p#./}
+      refresh_update_marker
+      dir=$(dirname "$TARGET/$rel")
+      mkdir -p "$dir" || exit 1
+      tmp=$(mktemp "$dir/.$(basename "$rel").restore.XXXXXX") || exit 1
+      if cp -p "$BK/$rel" "$tmp" && mv -f "$tmp" "$TARGET/$rel"; then :; else rm -f "$tmp"; exit 1; fi
+    done || rc=1
+    [ "$rc" = 0 ] || return 1
+    while IFS= read -r rel; do
+      [ -n "$rel" ] || continue
+      refresh_update_marker
+      rm -f "$TARGET/$rel" || return 1
+    done < "$BK/added.txt"
+    return 0
+  }
 
-# ---- 8. Upgrade, restoring the backup on failure or interruption ----
-if deadline_passed; then give_up ""; fi
-if ! pause_is_live; then
-  echo "update: intake pause is no longer live; refusing to start the upgrade" >&2
-  exit 1
-fi
-UP_OUT_FILE=$(mktemp "${TMPDIR:-/tmp}/sf-update-out.XXXXXX") || { echo "update: could not create a temporary output file" >&2; exit 1; }
-UPGRADE_STARTED=1
-SF_TARGET="$TARGET" SF_UPGRADE_INSTALL_LOCK_OWNER="$OWNER" bash "$HERE/setup/init.sh" upgrade > "$UP_OUT_FILE" 2>&1 &
-UPGRADE_PID=$!
-UP_RC=0
-wait "$UPGRADE_PID" || UP_RC=$?
-UPGRADE_PID=""
-if [ "$UP_RC" = 0 ]; then UPGRADE_OK=1; fi
-UP_OUT=$(cat "$UP_OUT_FILE" 2>/dev/null)
-rm -f "$UP_OUT_FILE"; UP_OUT_FILE=""
-printf '%s\n' "$UP_OUT"
-if [ "$UP_RC" != 0 ]; then
+  # ---- 8. Upgrade, restoring the backup on failure or interruption ----
+  if deadline_passed; then give_up ""; fi
+  if ! pause_is_live; then
+    echo "update: intake pause is no longer live; refusing to start the upgrade" >&2
+    exit 1
+  fi
+  UP_OUT_FILE=$(mktemp "${TMPDIR:-/tmp}/sf-update-out.XXXXXX") || { echo "update: could not create a temporary output file" >&2; exit 1; }
+  if ! replacing_marker_set "$TARGET" "$MARKER_OWNER"; then
+    echo "update: could not set the replacement marker at $TARGET/state/replacing.json" >&2
+    exit 1
+  fi
+  MARKER_SET=1
+  UPGRADE_STARTED=1
+  SF_TARGET="$TARGET" SF_UPGRADE_INSTALL_LOCK_OWNER="$OWNER" SF_UPGRADE_MARKER_OWNER="$MARKER_OWNER" \
+    bash "$HERE/setup/init.sh" upgrade > "$UP_OUT_FILE" 2>&1 &
+  UPGRADE_PID=$!
+  UP_RC=0
+  wait "$UPGRADE_PID" || UP_RC=$?
+  UPGRADE_PID=""
+  UP_OUT=$(cat "$UP_OUT_FILE" 2>/dev/null)
+  rm -f "$UP_OUT_FILE"; UP_OUT_FILE=""
+  printf '%s\n' "$UP_OUT"
+  if [ "$UP_RC" = 0 ]; then
+    UPGRADE_OK=1
+    remove_update_marker
+    break
+  fi
+  if [ "$UP_RC" = 3 ]; then
+    # init.sh refused before replacing anything: restore nothing, release the lock, wait and retry.
+    remove_update_marker
+    UPGRADE_STARTED=0
+    UPGRADE_OK=0
+    NAMES=$(printf '%s\n' "$UP_OUT" | sed -n 's/^refusing: running work found; upgrade will not run while work is running: //p' | tail -n 1)
+    if [ -n "$NAMES" ]; then
+      WAITED_ANY=1
+      add_waited "$NAMES"
+      echo "update: upgrade refused before replacing files; waiting for: $NAMES"
+      if [ "$NAMES" != "$LAST_NAMES" ]; then
+        echo "waiting for running work: $NAMES"
+        LAST_NAMES=$NAMES
+      fi
+    else
+      echo "update: upgrade refused before replacing files; waiting and retrying"
+    fi
+    if [ -n "${BK:-}" ]; then rm -rf "$BK" 2>/dev/null || true; fi
+    BK=""; ROLLBACK_CMD=""
+    release_lock
+    if deadline_passed; then give_up "$NAMES"; fi
+    continue
+  fi
   echo "update: upgrade failed (exit $UP_RC)" >&2
   exit 1
-fi
+done
 
 # ---- 9. Doctor ----
 if [ "$OFFLINE" = 1 ]; then

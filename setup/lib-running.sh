@@ -170,8 +170,15 @@ _scan_choose_mode() { # TARGET TEMPLATE_ROOT: sets RUNNING_MODE and RUNNING_FALL
   RUNNING_MODE=scripts
 }
 
+_scan_process_start() { # PID: sets SCAN_PROCESS_START and returns the ps status; fixed LC_ALL=C and TZ=UTC0 like bin/lib.sh
+  local raw rc=0
+  raw=$(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null) || rc=$?
+  SCAN_PROCESS_START=$(printf '%s' "$raw" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  return "$rc"
+}
+
 _scan_running_records() { # TARGET: appends live script names and blocks unreadable records
-  local target=$1 dir f parsed rec_pid rec_start rec_script live_start rest
+  local target=$1 dir f parsed rec_pid rec_start rec_script live_start rest ps_rc kill_err
   local names="" nullglob_was=0
   dir="$target/state/running"
   [ -d "$dir" ] || return 0
@@ -196,8 +203,23 @@ _scan_running_records() { # TARGET: appends live script names and blocks unreada
     rest=${parsed#*$'\t'}
     rec_start=${rest%%$'\t'*}
     rec_script=${rest#*$'\t'}
-    live_start=$(ps -o lstart= -p "$rec_pid" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-    if [ -z "$live_start" ] || [ "$live_start" != "$rec_start" ]; then
+    ps_rc=0
+    _scan_process_start "$rec_pid" || ps_rc=$?
+    live_start=$SCAN_PROCESS_START
+    if [ "$ps_rc" != 0 ] || [ -z "$live_start" ]; then
+      # An empty or failed ps is not proof of death. Block and name the record while kill -0 finds the pid
+      # or its state is unclear; prune only when kill -0 confirms there is no such process.
+      if kill -0 "$rec_pid" 2>/dev/null; then
+        names+="$f"$'\n'
+        continue
+      fi
+      kill_err=$( (LC_ALL=C kill -0 "$rec_pid") 2>&1 || true )
+      case "$kill_err" in
+        *"No such process"*) rm -f "$f" 2>/dev/null || true; continue;;
+        *) names+="$f"$'\n'; continue;;
+      esac
+    fi
+    if [ "$live_start" != "$rec_start" ]; then
       rm -f "$f" 2>/dev/null || true
       continue
     fi
@@ -205,6 +227,45 @@ _scan_running_records() { # TARGET: appends live script names and blocks unreada
   done
   if [ "$nullglob_was" = 0 ]; then shopt -u nullglob; fi
   _SCAN_RECORD_NAMES="$names"
+}
+
+_marker_owner_of() { # FILE
+  jq -r 'if (.owner | type) == "string" then .owner elif (.owner | type) == "number" then (.owner | tostring) else "" end' "$1" 2>/dev/null
+}
+replacing_marker_set() { # TARGET OWNER
+  local target=$1 owner=$2 tmp
+  mkdir -p "$target/state" || return 1
+  tmp=$(mktemp "$target/state/.replacing.json.XXXXXX") || return 1
+  if jq -nc --arg owner "$owner" --arg setAt "$(date -u +%FT%TZ)" --arg target "$target" \
+    '{owner:$owner,setAt:$setAt,target:$target}' > "$tmp" && mv -f "$tmp" "$target/state/replacing.json"; then
+    return 0
+  fi
+  rm -f "$tmp" 2>/dev/null || true
+  return 1
+}
+replacing_marker_refresh() { # TARGET OWNER: rewrite setAt for the owner's own live marker
+  local target=$1 owner=$2 file current tmp
+  file="$target/state/replacing.json"
+  [ -f "$file" ] || return 1
+  current=$(_marker_owner_of "$file") || return 1
+  [ -n "$current" ] || return 1
+  if [ -n "$owner" ] && [ "$current" != "$owner" ]; then return 1; fi
+  tmp=$(mktemp "$target/state/.replacing.json.XXXXXX") || return 1
+  if jq -nc --arg owner "$current" --arg setAt "$(date -u +%FT%TZ)" --arg target "$target" \
+    '{owner:$owner,setAt:$setAt,target:$target}' > "$tmp" && mv -f "$tmp" "$file"; then
+    return 0
+  fi
+  rm -f "$tmp" 2>/dev/null || true
+  return 1
+}
+replacing_marker_remove_own() { # TARGET OWNER: remove the marker only when it names this owner
+  local target=$1 owner=$2 file current
+  file="$target/state/replacing.json"
+  [ -e "$file" ] || return 0
+  current=$(_marker_owner_of "$file") || current=""
+  if [ -n "$owner" ] && [ "$current" != "$owner" ]; then return 1; fi
+  rm -f "$file" 2>/dev/null || return 1
+  return 0
 }
 
 scan_running_work() { # TARGET [TEMPLATE_ROOT]

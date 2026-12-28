@@ -285,10 +285,16 @@ ok "unknown command prints nothing on stdout" "[ ! -s '$T/unk.out' ]"
 
 echo "--- safety rules through the wrapper"
 H_CLAIM="$T/h-claim"; copy_home "$H1" "$H_CLAIM"; SFT_CLAIM="$H_CLAIM/.orca/software-factory"
-mkdir -p "$SFT_CLAIM/state/claims/DEV-1"
+mkdir -p "$SFT_CLAIM/state/claims/DEV-1" "$SFT_CLAIM/state/running"
 printf '%s\n' '{"issue":"DEV-1","repo":"acme/test-app","owner":"factory-lead","startedAt":"2026-01-01T00:00:00Z","attempts":0,"stage":"dev","stageStartedAt":"2026-01-01T00:00:00Z"}' > "$SFT_CLAIM/state/claims/DEV-1/state.json"
+sleep 60 & claim_rp=$!
+claim_st=$(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$claim_rp" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+jq -nc --argjson pid "$claim_rp" --arg startedAt "$claim_st" --arg script "active.sh" --arg at "$(date -u +%FT%TZ)" \
+  '{pid:$pid,startedAt:$startedAt,script:$script,at:$at}' > "$SFT_CLAIM/state/running/$claim_rp.json"
 run_as "$H_CLAIM" app "$WRAP" upgrade </dev/null > "$T/claim.out" 2>&1; rc=$?
-ok "upgrade refuses with exit 1 while a claim is active" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/claim.out' && grep -q 'DEV-1' '$T/claim.out'"
+kill "$claim_rp" 2>/dev/null; wait "$claim_rp" 2>/dev/null || true
+rm -f "$SFT_CLAIM/state/running/$claim_rp.json"
+ok "upgrade refuses with exit 3 while a factory script is running" "[ $rc = 3 ] && grep -q 'refusing: running work found' '$T/claim.out' && grep -q 'active.sh' '$T/claim.out'"
 H_UP="$T/h-up"; copy_home "$H1" "$H_UP"; SFT_UP="$H_UP/.orca/software-factory"
 cp "$SFT_UP/intake-policy.json" "$T/policy.before"
 run_as "$H_UP" app "$T/tpl2/setup/orca-factory.sh" upgrade </dev/null > "$T/up.out" 2>&1; rc=$?

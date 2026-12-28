@@ -22,8 +22,11 @@
 #          upgrade waits only for running factory scripts recorded in state/running and for held merge-queue,
 #          merge-queue-<slug>, per-PR, e2e, settings, claim, start and capacity locks, not for workers in claims.
 #          An older installed bin/lib.sh or different compatibility numbers uses the old full wait and says why.
-#          A short state/replacing.json marker is set for the file replacement; a script starting then waits and restarts.
-#          The install lock is held from the scan through replacement. With no snapshot it only reports differences and exits nonzero.
+#          A short state/replacing.json marker with its owner is set for the file replacement and refreshed while replacing or restoring;
+#          a script starting then waits and restarts. An interrupted or partially failed standalone upgrade restores the files it had
+#          already replaced and only then removes the marker; conflicts at a normal finish keep the clean upgrades. A failed restore
+#          keeps the marker and prints the rollback command. The install lock is held from the scan through replacement. With no
+#          snapshot it only reports differences and exits nonzero. Exit code 3 means it refused before replacing anything because running work was found.
 # Options: --dry-run (print the plan, write nothing), --force (replace an existing install, old files go to backups/).
 set -u
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -31,7 +34,7 @@ TARGET="${SF_TARGET:-$HOME/.orca/software-factory}"
 SNAP="$TARGET/snapshot"
 POLICY="$TARGET/intake-policy.json"
 DRY=0; FORCE=0; ADD=0; UPGRADE=0
-usage() { sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
     add-repo) ADD=1;;
@@ -148,27 +151,85 @@ if [ "$UPGRADE" = 1 ]; then
   INSTALL_LOCK_OWNER="orca-factory-upgrade:$$"
   LOCK_BIN="$TARGET/bin/lock.sh"
   REPLACING_MARKER="$TARGET/state/replacing.json"
-  MARKER_SET=0
-  remove_replacing_marker() {
-    [ "$MARKER_SET" = 1 ] || return 0
-    rm -f "$REPLACING_MARKER" 2>/dev/null || true
-    MARKER_SET=0
+  MARKER_OWNER="${SF_UPGRADE_MARKER_OWNER:-orca-factory-upgrade:$$}"
+  MARKER_FROM_PARENT=0
+  if [ -n "${SF_UPGRADE_MARKER_OWNER:-}" ]; then MARKER_FROM_PARENT=1; fi
+  STANDALONE_RESTORE=1
+  if [ "$MARKER_FROM_PARENT" = 1 ]; then STANDALONE_RESTORE=0; fi
+  UPGRADE_NORMAL=0
+  REPLACE_STARTED=0
+  RESTORE_FILES=""
+  RESTORE_ADDED=""
+  ROLLBACK_BACKUP=""
+  ROLLBACK_CMD=""
+  ACTIVE_TMP=""
+  KEEP_WORK=0
+  refresh_replacing_marker() {
+    replacing_marker_refresh "$TARGET" "$MARKER_OWNER" >/dev/null 2>&1 || true
   }
-  set_replacing_marker() {
-    local tmp
-    mkdir -p "$TARGET/state" || return 1
-    tmp=$(mktemp "$TARGET/state/.replacing.json.XXXXXX") || return 1
-    if jq -nc --argjson owner "$$" --arg setAt "$(date -u +%FT%TZ)" --arg target "$TARGET" \
-      '{owner:$owner,setAt:$setAt,target:$target}' > "$tmp" && mv -f "$tmp" "$REPLACING_MARKER"; then
-      MARKER_SET=1
-      return 0
+  remove_replacing_marker_own() {
+    [ "$MARKER_FROM_PARENT" = 0 ] || return 0
+    if replacing_marker_remove_own "$TARGET" "$MARKER_OWNER"; then
+          return 0
     fi
-    rm -f "$tmp"
     return 1
+  }
+  restore_track() { # REL relative to TARGET, before any change to it
+    [ "$STANDALONE_RESTORE" = 1 ] || return 0
+    local rel=$1 src="$TARGET/$1" dst="$RESTORE_FILES/$1"
+    if [ -f "$src" ]; then
+      [ -f "$dst" ] && return 0
+      mkdir -p "$(dirname "$dst")" || return 1
+      cp -p "$src" "$dst" || return 1
+    else
+      grep -qxF "$rel" "$RESTORE_ADDED" 2>/dev/null && return 0
+      printf '%s\n' "$rel" >> "$RESTORE_ADDED" || return 1
+    fi
+  }
+  restore_standalone_changes() {
+    [ "$STANDALONE_RESTORE" = 1 ] || return 0
+    local rel rc=0 dir tmp
+    if [ -n "${RESTORE_FILES:-}" ] && [ -d "$RESTORE_FILES" ]; then
+      ( cd "$RESTORE_FILES" && find . -type f -print ) | while IFS= read -r rel; do
+        rel=${rel#./}
+        refresh_replacing_marker
+        dir=$(dirname "$TARGET/$rel")
+        mkdir -p "$dir" || exit 1
+        tmp=$(mktemp "$dir/.$(basename "$rel").restore.XXXXXX") || exit 1
+        if cp -p "$RESTORE_FILES/$rel" "$tmp" && mv -f "$tmp" "$TARGET/$rel"; then :; else rm -f "$tmp"; exit 1; fi
+      done || rc=1
+    fi
+    if [ "$rc" = 0 ] && [ -n "${RESTORE_ADDED:-}" ] && [ -f "$RESTORE_ADDED" ]; then
+      while IFS= read -r rel; do
+        [ -n "$rel" ] || continue
+        refresh_replacing_marker
+        rm -f "$TARGET/$rel" || rc=1
+      done < "$RESTORE_ADDED"
+    fi
+    return "$rc"
+  }
+  make_restore_rollback() {
+    local stamp base dest n=1 added_delete="" rel
+    stamp=${STAMP:-$(date -u +%Y%m%dT%H%M%SZ)}
+    base="$TARGET/backups/upgrade-$stamp-restore"
+    dest="$base"
+    while [ -e "$dest" ]; do dest="$base-$n"; n=$((n+1)); done
+    mkdir -p "$dest/files" || return 1
+    if [ -d "${RESTORE_FILES:-}" ]; then cp -pR "$RESTORE_FILES"/. "$dest/files"/ || return 1; fi
+    : > "$dest/added.txt" || return 1
+    if [ -f "${RESTORE_ADDED:-}" ]; then cp -p "$RESTORE_ADDED" "$dest/added.txt" || return 1; fi
+    ROLLBACK_BACKUP=$dest
+    while IFS= read -r rel; do
+      [ -n "$rel" ] || continue
+      added_delete="$added_delete $(printf '%q' "$TARGET/$rel")"
+    done < "$dest/added.txt"
+    ROLLBACK_CMD="cp -pR $(printf '%q' "$dest/files")/. $(printf '%q' "$TARGET")/"
+    if [ -n "$added_delete" ]; then ROLLBACK_CMD="$ROLLBACK_CMD && rm -f$added_delete"; fi
+    return 0
   }
   release_install_lock() {
     [ "$INSTALL_LOCK_HELD_BY_US" = 1 ] || return 0
-    if [ -x "$LOCK_BIN" ]; then
+    if [ -x "$LOCK_BIN" ] && [ ! -f "$REPLACING_MARKER" ]; then
       FACTORY_READONLY=1 FACTORY_SF="$TARGET" "$LOCK_BIN" release install "$INSTALL_LOCK_OWNER" >/dev/null 2>&1 || true
     else
       rm -rf "$TARGET/state/locks/install" 2>/dev/null || true
@@ -177,9 +238,33 @@ if [ "$UPGRADE" = 1 ]; then
   }
   cleanup_upgrade() {
     local rc=$?
-    trap - EXIT INT TERM
-    remove_replacing_marker
-    [ -z "${WORK:-}" ] || rm -rf "$WORK"
+    trap - EXIT INT TERM HUP
+    trap '' INT TERM HUP
+    if [ "$UPGRADE_NORMAL" = 1 ]; then
+      remove_replacing_marker_own || true
+    elif [ "$MARKER_FROM_PARENT" = 0 ]; then
+      if [ "$REPLACE_STARTED" = 1 ] && [ -n "${RESTORE_FILES:-}" ]; then
+        if restore_standalone_changes; then
+          echo "upgrade: restored the files replaced before the interruption" >&2
+          remove_replacing_marker_own || true
+        else
+          echo "upgrade: automatic restore failed; run the rollback command below" >&2
+          if make_restore_rollback; then
+            echo "Backup: $ROLLBACK_BACKUP"
+            echo "Rollback: $ROLLBACK_CMD"
+          else
+            echo "Backup: ${RESTORE_FILES:-none}"
+            echo "Rollback: restore the files in ${RESTORE_FILES:-the restore folder} into $TARGET by hand"
+            KEEP_WORK=1
+          fi
+          # Keep the replacement marker so no script starts while the files are partly restored.
+        fi
+      else
+        remove_replacing_marker_own || true
+      fi
+    fi
+    [ -n "${ACTIVE_TMP:-}" ] && rm -f "$ACTIVE_TMP" 2>/dev/null
+    if [ "${KEEP_WORK:-0}" != 1 ]; then [ -z "${WORK:-}" ] || rm -rf "$WORK"; fi
     release_install_lock
     exit "$rc"
   }
@@ -237,7 +322,7 @@ if [ "$UPGRADE" = 1 ]; then
   fi
   if [ -n "$RUNNING" ] && ! { [ "${SF_UPGRADE_IGNORE_RUNNING:-0}" = 1 ] && [ "$DRY" = 1 ]; }; then
     echo "refusing: running work found; upgrade will not run while work is running: $RUNNING" >&2
-    exit 1
+    exit 3
   fi
   if [ -n "$PARKED_SKIPPED" ]; then
     echo "note: parked claim(s) skipped (no live worker): $PARKED_SKIPPED" >&2
@@ -248,21 +333,32 @@ if [ "$UPGRADE" = 1 ]; then
 
   # Set the replacement marker only for the real file replacement, then scan again: a script that
   # recorded itself before the marker is caught here and the marker is withdrawn before any file moves.
+  # Under setup/update.sh the parent owns the marker; this child refreshes it and never removes it.
   if [ "$DRY" = 0 ] && [ "$MISSING_SNAP" = 0 ]; then
-    if ! set_replacing_marker; then
-      echo "refusing: could not set the replacement marker at $REPLACING_MARKER" >&2
-      exit 1
+    if [ "$MARKER_FROM_PARENT" = 1 ]; then
+      if ! replacing_marker_refresh "$TARGET" "$MARKER_OWNER"; then
+        echo "refusing: parent replacement marker at $REPLACING_MARKER is missing or unreadable" >&2
+        exit 1
+      fi
+    else
+      if ! replacing_marker_set "$TARGET" "$MARKER_OWNER"; then
+        echo "refusing: could not set the replacement marker at $REPLACING_MARKER" >&2
+        exit 1
+      fi
     fi
     scan_running_work "$TARGET" "$HERE"
     if [ -n "$RUNNING_NAMES" ]; then
-      remove_replacing_marker
+      remove_replacing_marker_own || true
       echo "refusing: running work found; upgrade will not run while work is running: $RUNNING_NAMES" >&2
-      exit 1
+      exit 3
     fi
   fi
 
   WORK=$(mktemp -d "${TMPDIR:-/tmp}/sf-upgrade.XXXXXX") || exit 1
   CAND="$WORK/candidate"; MERGED="$WORK/merged"; EMPTY="$WORK/empty"
+  RESTORE_FILES="$WORK/restore-files"; RESTORE_ADDED="$WORK/restore-added.txt"
+  mkdir -p "$RESTORE_FILES" || exit 1
+  : > "$RESTORE_ADDED" || exit 1
   : > "$EMPTY"
   STAMP=$(date -u +%Y%m%dT%H%M%SZ); BKUP="$TARGET/backups/upgrade-$STAMP"; BKUP_READY=0
   CHANGED=0; REFRESHED=0; CONFLICTS=0; DIFFS=0; BAD=0
@@ -272,14 +368,16 @@ if [ "$UPGRADE" = 1 ]; then
     dir=$(dirname "$dst")
     mkdir -p "$dir" || return 1
     tmp=$(mktemp "$dir/.$(basename "$dst").tmp.XXXXXX") || return 1
-    if cp "$src" "$tmp" && chmod "$mode" "$tmp" && mv "$tmp" "$dst"; then return 0; fi
-    rm -f "$tmp"; return 1
+    ACTIVE_TMP=$tmp
+    if cp "$src" "$tmp" && chmod "$mode" "$tmp" && mv "$tmp" "$dst"; then ACTIVE_TMP=""; return 0; fi
+    rm -f "$tmp"; ACTIVE_TMP=""; return 1
   }
 
   upgrade_one() { # SRC REL [exe]
     local src="$1" rel="$2" exe="${3:-}" local_f="$TARGET/$2" base_f="$SNAP/$2" in_local in_base rc summary had_local base_bk n mode
     # SF_UPGRADE_ALLOW is set only by bin/install-fix.sh: process just the selected rows of the staged template.
     if [ -n "${SF_UPGRADE_ALLOW+x}" ] && ! printf '%s\n' "$SF_UPGRADE_ALLOW" | grep -qxF "$rel"; then return 0; fi
+    refresh_replacing_marker
     had_local=0
     rm -f "$CAND" || exit 1
     if [ "$exe" = exe ]; then
@@ -325,6 +423,9 @@ if [ "$UPGRADE" = 1 ]; then
         REFRESHED=$((REFRESHED+1))
         return 0
       fi
+      restore_track "snapshot/$rel" || exit 1
+      REPLACE_STARTED=1
+      refresh_replacing_marker
       replace_atomic "$CAND" "$SNAP/$rel" "$mode" || exit 1
       REFRESHED=$((REFRESHED+1))
       echo "SNAPSHOT $rel (installed file already matches the new template; snapshot refreshed)"
@@ -346,7 +447,12 @@ if [ "$UPGRADE" = 1 ]; then
       mkdir -p "$BKUP/$(dirname "$rel")" || exit 1
       cp -p "$local_f" "$BKUP/$rel" || exit 1
     fi
+    restore_track "$rel" || exit 1
+    restore_track "snapshot/$rel" || exit 1
+    REPLACE_STARTED=1
+    refresh_replacing_marker
     replace_atomic "$MERGED" "$TARGET/$rel" "$mode" || exit 1
+    refresh_replacing_marker
     replace_atomic "$CAND" "$SNAP/$rel" "$mode" || exit 1
     CHANGED=$((CHANGED+1))
     if [ "$had_local" = 1 ]; then
@@ -367,15 +473,16 @@ if [ "$UPGRADE" = 1 ]; then
   upgrade_one automations/create-automations.sh prompts/create-automations.sh exe
   for d in "$HERE"/ofs/scorers/*/; do [ -d "$d" ] || continue; n=$(basename "$d"); upgrade_one "ofs/scorers/$n/scorer.md" "scorers/$n/scorer.md"; done
   for d in "$HERE"/bots/*/; do [ -d "$d" ] || continue; n=$(basename "$d"); upgrade_one "bots/$n/SOUL.md" "bots-rendered/$n/SOUL.md"; done
-  remove_replacing_marker
 
   if [ "$MISSING_SNAP" = 1 ]; then
     echo "No install snapshot at $SNAP: nothing was overwritten ($DIFFS differing file(s) reported)."
     echo "Run setup/init.sh --force to reinstall from this template (back up your policy first)." >&2
+    UPGRADE_NORMAL=1
     exit 1
   fi
   if [ "$DRY" = 1 ]; then
     echo "dry run: $CHANGED file(s) would change, $REFRESHED snapshot(s) would refresh, $CONFLICTS conflict(s); nothing written."
+    UPGRADE_NORMAL=1
     [ "$BAD" = 0 ] || exit 1
     exit 0
   fi
@@ -398,6 +505,7 @@ if [ "$UPGRADE" = 1 ]; then
     INCOMPLETE_VERSION="$NEW_VERSION"
   fi
   if [ "$CHANGED" -gt 0 ] || [ "$REFRESHED" -gt 0 ] || [ "$RECORD_VERSION" != "$PREV_VERSION" ] || [ "$INCOMPLETE_VERSION" != "$PREV_INCOMPLETE" ]; then
+    restore_track "snapshot/manifest.json" || exit 1
     write_manifest "$RECORD_VERSION" "$INCOMPLETE_VERSION" || { echo "failed to rebuild $SNAP/manifest.json" >&2; exit 1; }
   fi
   echo "Upgrade summary: $CHANGED file(s) upgraded, $REFRESHED snapshot(s) refreshed, $CONFLICTS conflict(s). The policy was not changed."
@@ -416,6 +524,7 @@ if [ "$UPGRADE" = 1 ]; then
       echo "Version not advanced: the upgrade finished with problems; the install still records ${PREV_VERSION:-unknown}."
     fi
   fi
+  UPGRADE_NORMAL=1
   [ "$BAD" = 0 ] || { echo "upgrade finished with problems, see above" >&2; exit 1; }
   exit 0
 fi
