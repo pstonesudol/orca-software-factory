@@ -245,6 +245,25 @@ RB=$(sed -n 's/^Rollback: //p' "$T/fail.out" | tail -1)
 ok "the printed restore command restores the same files and removes added ones" "cmp -s '$T/merge.fail.before' '$SFT/bin/merge.sh' && [ ! -e '$SFT/bin/brand-new.sh' ] && cmp -s '$T/manifest.fail.before' '$SFT/snapshot/manifest.json'"
 ok "a failed upgrade clears the pause, releases the lock and leaves policy bytes unchanged" "[ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ] && cmp -s '$T/pol.fail.before' '$SFT/intake-policy.json'"
 
+echo "--- a failed safety backup refuses before touching live or snapshot files"
+reset_template
+fresh hbackupfail
+append_template bin/merge.sh '# UPDATE BACKUP FAIL MARKER' "template backup fail change"
+cp "$SFT/bin/merge.sh" "$T/merge.bf.before"
+cp "$SFT/snapshot/bin/merge.sh" "$T/snapmerge.bf.before"
+cp "$SFT/snapshot/manifest.json" "$T/manifest.bf.before"
+mkdir -p "$T/backupfailcp"
+cat > "$T/backupfailcp/cp" <<'EOF'
+#!/bin/bash
+case "$*" in *"/backups/update-"*) echo "simulated backup copy failure" >&2; exit 1;; esac
+exec /bin/cp "$@"
+EOF
+chmod +x "$T/backupfailcp/cp"
+PATH="$T/backupfailcp:$PATH" env HOME="$HOME" SF_TARGET="$SFT" "$T/template/setup/update.sh" --yes --offline --timeout-minutes 1 --poll-seconds 1 </dev/null >"$T/bf.out" 2>&1; r=$?
+ok "a failed backup exits 1 and says which file could not be backed up" "[ $r = 1 ] && grep -q 'failed to back up' '$T/bf.out'"
+ok "a failed backup leaves live and snapshot files unchanged" "cmp -s '$T/merge.bf.before' '$SFT/bin/merge.sh' && cmp -s '$T/snapmerge.bf.before' '$SFT/snapshot/bin/merge.sh' && cmp -s '$T/manifest.bf.before' '$SFT/snapshot/manifest.json'"
+ok "a failed backup removes the pause, takes no marker and releases the lock" "[ ! -e '$SFT/state/intake-pause.json' ] && [ ! -e '$SFT/state/replacing.json' ] && [ ! -d '$SFT/state/locks/install' ]"
+
 echo "--- the install lock is held while the upgrade runs"
 reset_template
 fresh hlock

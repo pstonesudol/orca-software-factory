@@ -716,6 +716,25 @@ ok "standalone upgrade finds a held lock in the SF_TARGET installation" "[ $rc =
 ok "standalone upgrade lock operations do not touch the default HOME factory" "[ ! -d '$HOME/.orca/software-factory' ]"
 FACTORY_PROJECT="Test App" FACTORY_SF="$ALTSFT" "$ALTSFT/bin/lock.sh" release merge-queue blocker
 
+echo "--- standalone rollback deletes files added before a later replace failed"
+fresh haddfail
+install
+printf '%s\n' '#!/bin/bash' 'echo brand new' > "$T/template/bin/brand-new.sh"
+chmod +x "$T/template/bin/brand-new.sh"
+append_line bin/merge.sh '# TEMPLATE ADD THEN FAIL MERGE' "template add then fail merge"
+mkdir -p "$T/addfailcp"
+cat > "$T/addfailcp/cp" <<'EOF'
+#!/bin/bash
+case "$*" in *"/.merge.sh.tmp."*) echo "simulated merge replace failure" >&2; exit 1;; esac
+exec /bin/cp "$@"
+EOF
+chmod +x "$T/addfailcp/cp"
+PATH="$T/addfailcp:$PATH" "$T/template/setup/init.sh" upgrade </dev/null >"$T/uaddfail" 2>&1; r=$?
+ok "a failed replace after an added file deletes the added live and snapshot files" "[ $r != 0 ] && [ ! -e '$SFT/bin/brand-new.sh' ] && [ ! -e '$SFT/snapshot/bin/brand-new.sh' ] && ! grep -q 'TEMPLATE ADD THEN FAIL MERGE' '$SFT/bin/merge.sh'"
+ok "the failed replace after an added file removes the marker and releases the lock" "[ ! -e '$SFT/state/replacing.json' ] && [ ! -d '$SFT/state/locks/install' ]"
+rm -f "$T/template/bin/brand-new.sh"
+git -C "$T/template" add -A && git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm "remove brand-new after added rollback case"
+
 echo "--- scan restores the nullglob setting"
 mkdir -p "$T/empty-target"
 rc=0; bash -c '. "$1/setup/lib-running.sh"; shopt -u nullglob; scan_running_work "$2"; shopt -q nullglob && exit 1; exit 0' _ "$T/template" "$T/empty-target" || rc=$?
