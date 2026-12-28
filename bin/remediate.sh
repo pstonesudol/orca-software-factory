@@ -145,7 +145,7 @@ increment_round_counter() { # FILE KIND [CLEAR_CLASH_HEAD] [SPEND_RECORD]: count
   count_round "$1" "$2" "${3:-0}" "" "${4:-1}"
 }
 clear_stale_clash_approval() { # KEY PR: real clear under the pr-PR lock for a stale clash review, judged by its result
-  local k=$1 pr=$2 ap f after_approved after_labels
+  local k=$1 pr=$2 ap f after_approved after_labels dry_out dry_rc label_present
   if ! "$SF/bin/lock.sh" acquire "pr-$pr" "fix-$k" 90; then
     echo "skip $k PR $pr: could not acquire the pr-$pr lock"
     log "$k" remediate "could not acquire the pr-$pr lock for PR $pr, skipping"
@@ -156,13 +156,29 @@ clear_stale_clash_approval() { # KEY PR: real clear under the pr-PR lock for a s
   f="$(claim_dir "$k")/state.json"
   after_approved=$(jq -r 'if has("reviewApproved") then (.reviewApproved | tostring) else "false" end' "$f" 2>/dev/null) || after_approved=""
   after_labels=$(retry cr_view "$REPO_GH" "$pr" labels 2>/dev/null) || after_labels=""
+  label_present=0
+  if printf '%s' "$after_labels" | jq -e '(.labels | type) == "array"' >/dev/null 2>&1 \
+    && printf '%s' "$after_labels" | jq -e --arg n "$ap" '[.labels[]?] | index($n)' >/dev/null 2>&1; then
+    label_present=1
+  fi
+  dry_rc=0; dry_out=""
+  # A merge-approved label that is still there can be a fresh owner approval added after the real
+  # clear, or an old approval the clear failed to remove. Accept it only when the dry run succeeds
+  # and reports nothing left to void or clear; a stale or unreadable state stays a skip.
+  if [ "$label_present" = 1 ]; then
+    dry_out=$("$SF/bin/clear-approval.sh" --dry "$k" "$pr" 2>&1) || dry_rc=$?
+  fi
   "$SF/bin/lock.sh" release "pr-$pr"
   # A real clear-approval.sh always exits 0, so confirm the result by reading the claim and the label
-  # again: the recorded review must not still be approved and merge-approved must be gone. A failed
-  # read or a label still present means the clear did not land; leave the blocker for the next sweep.
+  # again: the recorded review must not still be approved and the labels must be readable.
   if [ -z "$after_approved" ] || [ "$after_approved" = true ] \
-    || ! printf '%s' "$after_labels" | jq -e '(.labels | type) == "array"' >/dev/null 2>&1 \
-    || printf '%s' "$after_labels" | jq -e --arg n "$ap" '[.labels[]?] | index($n)' >/dev/null 2>&1; then
+    || ! printf '%s' "$after_labels" | jq -e '(.labels | type) == "array"' >/dev/null 2>&1; then
+    echo "skip $k PR $pr: could not confirm the stale review or approval state was cleared"
+    log "$k" remediate "could not confirm the stale review or approval state of PR $pr was cleared, skipping"
+    return 1
+  fi
+  if [ "$label_present" = 1 ] \
+    && { [ "$dry_rc" != 0 ] || printf '%s\n' "$dry_out" | grep -qE '^WOULD (void|clear) '; }; then
     echo "skip $k PR $pr: could not confirm the stale review or approval state was cleared"
     log "$k" remediate "could not confirm the stale review or approval state of PR $pr was cleared, skipping"
     return 1
@@ -170,15 +186,25 @@ clear_stale_clash_approval() { # KEY PR: real clear under the pr-PR lock for a s
   [ "$STAGE" = fix ] && "$SF/bin/claimctl.sh" set-field "$k" staleReviewPending true
   return 0
 }
-clear_round_start_record() { # KEY: spend only the clash proof once the next stage really started
-  local k=$1 f
+clear_round_start_record() { # KEY [WRITE_CLASH_RECORD] [FIX_DISPATCH]: spend the clash proof once the next stage really started
+  local k=$1 write_clash=${2:-0} disp=${3:-} f
   lock_claim "$k" || true
   if [ "$CLAIM_LOCKED" = 1 ]; then
     f="$(claim_dir "$k")/state.json"
     # Keep lastFixRoundKind and lastFixRoundDispatch until the merge rerun that continues this repair
     # counts the round and spends them in the same write (count_round), so an approved review that
-    # follows a clash repair still counts clashRounds instead of attempts.
-    jq 'del(.clashCountedHead)' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
+    # follows a clash repair still counts clashRounds instead of attempts. A proven hand-started clash
+    # round had no record yet, so write the same record in this write that spends clashCountedHead,
+    # with the fix dispatch the round was started for.
+    if [ "$write_clash" = 1 ]; then
+      jq --arg disp "$disp" '
+        del(.clashCountedHead)
+        | .lastFixRoundKind="clash"
+        | (if $disp != "" then .lastFixRoundDispatch=$disp else del(.lastFixRoundDispatch) end)
+      ' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
+    else
+      jq 'del(.clashCountedHead)' "$f" > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
+    fi
     "$SF/bin/claimctl.sh" unlock "$k"
     CLAIM_LOCKED=0
   fi
@@ -1003,9 +1029,13 @@ while [ "$i" -lt "$COUNT" ]; do
     # limits.maxRemediationAttempts and attempts. A claim stuck here (a review start that keeps
     # failing, say) still reaches the owner instead of retrying forever.
     FINISHED_ROUND_KIND=$(finished_fix_round_kind "$F")
+    HAND_CLASH_ROUND=0
+    HAND_CLASH_DISPATCH=""
     if [ "$FINISHED_ROUND_KIND" = real ] && hand_clash_round "$F" "$REPO_GH" "$CUR_HEAD" \
       && ! review_rounds_real "$F" "$PR" "$CUR_HEAD"; then
       FINISHED_ROUND_KIND=clash
+      HAND_CLASH_ROUND=1
+      HAND_CLASH_DISPATCH=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || HAND_CLASH_DISPATCH=""
       log "$K" remediate "hand-started clash round for PR $PR: head $CUR_HEAD is recorded in clashCountedHead"
     fi
     if [ "$FINISHED_ROUND_KIND" = clash ]; then
@@ -1066,7 +1096,7 @@ while [ "$i" -lt "$COUNT" ]; do
       "$SF/bin/review-stage.sh" start "$K" "$PR"; RSC=$?
       case "$RSC" in
         0)
-          clear_round_start_record "$K"
+          clear_round_start_record "$K" "$HAND_CLASH_ROUND" "$HAND_CLASH_DISPATCH"
           log "$K" remediate "stage fix finished with no blocker and no current approval; requested a bot review for PR $PR"
           echo "requested bot review for $K PR $PR: fix finished with no blocker"
           continue;;
@@ -1153,7 +1183,7 @@ while [ "$i" -lt "$COUNT" ]; do
       log "$K" remediate "failed to start a review worker for PR $PR after a finished fix"
       continue
     fi
-    clear_round_start_record "$K"
+    clear_round_start_record "$K" "$HAND_CLASH_ROUND" "$HAND_CLASH_DISPATCH"
     log "$K" remediate "stage fix finished with no blocker and no current approval; moved to stage review for PR $PR"
     echo "moved $K to stage review: PR $PR fix finished with no blocker"
     continue
