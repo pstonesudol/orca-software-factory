@@ -2,9 +2,9 @@
 # cleanup.sh [--dry] [--pending]
 # Remove finished factory workspaces (merged-done or canceled-clean) after backing up uncommitted files,
 # and remove stale scoring leftovers whose scorer lock is not held and that are older than the age threshold.
-# --dry prints the same decisions and changes nothing, remembering planned claim releases in memory so the
-# workspace pass sees the released stage and prints the same removals as a real sweep without writing a claim.
-# --pending is the read-only gate used by the health precheck: exit 0 when a workspace cleanup would actually
+# --dry prints the same decisions and changes no claim and no workspace, remembering planned claim releases in
+# memory so the workspace pass sees the released stage and prints the same removals as a real sweep without writing a claim.
+# --pending is the gate used by the health precheck (it changes no claim and no workspace): exit 0 when a workspace cleanup would actually
 # remove, an aged unlocked scoring leftover exists, a finished ticket's claim is due to be released or a
 # finished ticket's live idle current or stranded worker needs the idle path (no first idle observation yet, a
 # recorded observation that must be reset to newer progress, or a due stop), 1 when nothing is pending, 2 on its
@@ -40,13 +40,8 @@
 # same removals as a real sweep; no claim file is written. A live working worker on a finished ticket is left
 # until its turn ends, then the idle path or the next sweep releases the claim.
 # Exit codes for the sweep: 0 ran (held items are normal), 1 a backup or removal failed, 2 a setup failure.
-# --dry and --pending are read-only: write no running record (also in children), but still check the
-# replacement marker and wait or restart like any script, because only lock.sh show and show-dir skip it.
-case " $* " in
-  *" --dry "*|*" --pending "*)
-    FACTORY_RUNNING_RECORD=none
-    export FACTORY_RUNNING_RECORD;;
-esac
+# --dry and --pending write a running record like every other script. Only FACTORY_READONLY=1 and
+# lock.sh show/show-dir write no running record; every script checks the replacement marker and waits or restarts.
 . "$(dirname "$0")/lib.sh"
 # shellcheck disable=SC2034 # read by bin/forge.sh's cr_* functions at call time
 FORGE_READONLY=1   # this script only reads the forge; workspace removal is local through orca
@@ -843,7 +838,7 @@ process_workspace() { # NAME DIR
     *) hold_item "$name" "$WS_REASON" ;;
   esac
   cleanup_release_lock
-  trap - EXIT
+  trap _factory_running_cleanup EXIT
   return 0
 }
 
@@ -1138,7 +1133,7 @@ process_idle_worker() { # KEY [FIN_STATE]
         fi
       fi
       cleanup_release_lock
-      trap - EXIT
+      trap _factory_running_cleanup EXIT
       return 0
     fi
     FIN=""
@@ -1158,7 +1153,7 @@ process_idle_worker() { # KEY [FIN_STATE]
     echo "skipped idle stop for $K: claim was released"
     [ "$DRY" = 1 ] || log "$K" worker "skipped idle stop: claim was released"
     cleanup_release_lock
-    trap - EXIT
+    trap _factory_running_cleanup EXIT
     return 0
   fi
   D2=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || D2=""
@@ -1167,12 +1162,12 @@ process_idle_worker() { # KEY [FIN_STATE]
     echo "skipped idle stop for $K: dispatch changed from $D to ${D2:-none}"
     [ "$DRY" = 1 ] || log "$K" worker "skipped idle stop for $D: dispatch changed to ${D2:-none}"
     cleanup_release_lock
-    trap - EXIT
+    trap _factory_running_cleanup EXIT
     return 0
   fi
   if [ -z "$D2" ] || [ "$STOPPED2" = "$D2" ]; then
     cleanup_release_lock
-    trap - EXIT
+    trap _factory_running_cleanup EXIT
     return 0
   fi
   IDLE_LIVE_D=""
@@ -1208,7 +1203,7 @@ process_idle_worker() { # KEY [FIN_STATE]
     idle_observe_live "$K" "$D2"
   fi
   cleanup_release_lock
-  trap - EXIT
+  trap _factory_running_cleanup EXIT
   return 0
 }
 
@@ -1297,13 +1292,13 @@ retry_stale_dispatch() { # KEY
     fi
   done <<< "$ids"
   cleanup_release_lock
-  trap - EXIT
+  trap _factory_running_cleanup EXIT
   return 0
 }
 
 # Close the claim of a finished ticket under the per-ticket claim lock. The assessor makes the decision;
 # this actor only reports it (and logs the unreadable keeps), releases the claim with no Linear write
-# on a real sweep, or changes nothing under --dry. A busy lock prints a kept line and leaves the claim; an
+# on a real sweep, or changes no claim under --dry. A busy lock prints a kept line and leaves the claim; an
 # assessor keep decided before the ticket read prints nothing because the ticket is not known to be finished.
 process_finished_claim() { # KEY
   local K=$1 F RD SD
@@ -1354,7 +1349,7 @@ process_finished_claim() { # KEY
       fi;;
   esac
   cleanup_release_lock
-  trap - EXIT
+  trap _factory_running_cleanup EXIT
   return 0
 }
 
@@ -1378,7 +1373,7 @@ check_pending() {
       trap cleanup_release_lock EXIT
       assess_workspace_locked "$name" "$W" "$key"
       cleanup_release_lock
-      trap - EXIT
+      trap _factory_running_cleanup EXIT
       case "$WS_DECISION" in
         remove) return 0 ;;
         error)
@@ -1416,7 +1411,7 @@ check_pending() {
     trap cleanup_release_lock EXIT
     assess_finished_claim_locked "$CKEY"
     cleanup_release_lock
-    trap - EXIT
+    trap _factory_running_cleanup EXIT
     [ "$FC_DECISION" = "release" ] && return 0
     [ "$FC_IDLE_PENDING" = "1" ] && return 0
   done
