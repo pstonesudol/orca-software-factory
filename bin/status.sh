@@ -1802,7 +1802,7 @@ def by_time_desc: sort_by(.lastProgressAt // "") | reverse;
 
 def claim_out:
   {issue, title, issueUrl, kind, repository, stage, status, statusReason, needsOwner,
-   ownerAction, attempts, skipped, startedAt, stageStartedAt, lastProgressAt, waitingSince,
+   ownerAction, attempts, clashRounds, skipped, startedAt, stageStartedAt, lastProgressAt, waitingSince,
    timeoutAt, blockedBy, review, pr, worker, workspace};
 
 ($policy != null) as $pok
@@ -1836,7 +1836,8 @@ def claim_out:
 | ($l.maxHeldClaims | int_or_null) as $maxheld
 | (if ($l | has("stageTimeoutMinutes")) then ($l.stageTimeoutMinutes | int_or_null) else 45 end) as $stage_timeout
 | (if ($l | has("ciWaitMaxMinutes")) then ($l.ciWaitMaxMinutes | int_or_null) else 60 end) as $ci_max
-| (if ($l | has("maxRemediationAttempts")) then ($l.maxRemediationAttempts | int_or_null) else 3 end) as $max_attempts
+| (($l.maxRemediationAttempts // 3) as $m | if ($m | type) == "number" and $m == ($m | floor) and $m >= 1 then $m else 3 end) as $max_attempts
+| (if ($l | has("maxClashRounds")) then ($l.maxClashRounds as $m | if ($m | type) == "number" and $m == ($m | floor) and $m >= 1 then $m else 10 end) else 10 end) as $max_clash
 | (($routing.botReplyTimeoutMinutes // 10) as $t
    | if ($t | type) == "number" and $t == ($t | floor) and $t >= 3 and $t <= 30 then $t else 10 end) as $bot_timeout
 | (($approval.approvedLabel // "merge-approved") | if type == "string" and length > 0 then . else "merge-approved" end) as $approval_label
@@ -2033,6 +2034,7 @@ def claim_out:
         needsOwner: $needs_owner,
         ownerAction: $owner_action,
         attempts: ($s.attempts | int_or_null),
+        clashRounds: (if ($s | has("clashRounds")) then ($s.clashRounds | int_or_null) else 0 end),
         skipped: $skipped,
         startedAt: $started,
         stageStartedAt: $stage_started,
@@ -2194,11 +2196,12 @@ def claim_out:
         maxHeld: $maxheld,
         stageTimeoutMinutes: $stage_timeout,
         ciWaitMaxMinutes: $ci_max,
-        maxAttempts: $max_attempts
+        maxAttempts: $max_attempts,
+        maxClashRounds: $max_clash
       }
     else
       {slots: null, slotsUsed: null, held: null, maxHeld: null,
-       stageTimeoutMinutes: null, ciWaitMaxMinutes: null, maxAttempts: null}
+       stageTimeoutMinutes: null, ciWaitMaxMinutes: null, maxAttempts: null, maxClashRounds: null}
     end),
     repositories: (if $pok then ($repos | map({name: .name, slug: .slug, forge: .forge, url: .url, mergeMode: .mergeMode})) else null end),
     claims: (if $pok and ($claims_failed | not) then ($shown | map(claim_out)) else null end),
