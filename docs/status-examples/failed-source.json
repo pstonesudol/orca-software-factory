@@ -23,7 +23,8 @@
     "maxHeld": 10,
     "stageTimeoutMinutes": 45,
     "ciWaitMaxMinutes": 60,
-    "maxAttempts": 3
+    "maxAttempts": 3,
+    "maxClashRounds": 10
   },
   "repositories": [
     {
@@ -84,7 +85,8 @@
       "workspace": {
         "name": "ENG-170",
         "branch": "factory/ENG-170"
-      }
+      },
+      "clashRounds": 0
     },
     {
       "issue": "ENG-171",
@@ -128,7 +130,8 @@
       "workspace": {
         "name": "ENG-171",
         "branch": "factory/ENG-171"
-      }
+      },
+      "clashRounds": 0
     }
   ],
   "ownerQueue": [

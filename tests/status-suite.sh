@@ -144,9 +144,9 @@ check_shape() { # LABEL FILE
   okj "$L: actions keys match documented set and approve is boolean" '(.actions | type == "object" and keys == ["approve"]) and (.actions.approve | type == "boolean")' "$F"
   okj "$L: mergeLine is null or rows match documented keys" '(.mergeLine == null) or (.mergeLine | type == "array" and all(.[]; type == "object" and keys == ["issue","place","pr","repository","status","waitingSince"]))' "$F"
   okj "$L: factory keys match documented set" '(.factory | type == "object" and keys == ["enabled","intakePause","templateCommit","version"])' "$F"
-  okj "$L: limits keys match documented set" '(.limits | type == "object" and keys == ["ciWaitMaxMinutes","held","maxAttempts","maxHeld","slots","slotsUsed","stageTimeoutMinutes"])' "$F"
+  okj "$L: limits keys match documented set" '(.limits | type == "object" and keys == ["ciWaitMaxMinutes","held","maxAttempts","maxClashRounds","maxHeld","slots","slotsUsed","stageTimeoutMinutes"])' "$F"
   okj "$L: repository rows match documented keys" '(.repositories == null) or (.repositories | type == "array" and all(.[]; type == "object" and keys == ["forge","mergeMode","name","slug","url"]))' "$F"
-  okj "$L: claim rows match documented keys" '(.claims == null) or (.claims | type == "array" and all(.[]; type == "object" and keys == ["attempts","blockedBy","issue","issueUrl","kind","lastProgressAt","needsOwner","ownerAction","pr","repository","review","skipped","stage","stageStartedAt","startedAt","status","statusReason","timeoutAt","title","waitingSince","worker","workspace"]))' "$F"
+  okj "$L: claim rows match documented keys" '(.claims == null) or (.claims | type == "array" and all(.[]; type == "object" and keys == ["attempts","blockedBy","clashRounds","issue","issueUrl","kind","lastProgressAt","needsOwner","ownerAction","pr","repository","review","skipped","stage","stageStartedAt","startedAt","status","statusReason","timeoutAt","title","waitingSince","worker","workspace"]))' "$F"
   okj "$L: blockedBy keys match documented set" '(.claims == null) or (.claims | all(.[]; (.blockedBy | type == "object" and keys == ["issue","pr"])))' "$F"
   okj "$L: review keys match documented set" '(.claims == null) or (.claims | all(.[]; (.review | type == "object" and keys == ["approved","route","verdict","waitUntil"])))' "$F"
   okj "$L: pr keys match documented set" '(.claims == null) or (.claims | all(.[]; (.pr | type == "object" and keys == ["checks","number","state","url"])))' "$F"
@@ -494,6 +494,51 @@ okj "global allowBotMerge false turns every repository mergeMode into never" '.r
 jq '.merge.allowBotMerge = "yes"' "$FX/intake-policy.json" > "$FX/pol.tmp" && mv "$FX/pol.tmp" "$FX/intake-policy.json"
 run_sf "$FX"
 okj "non-boolean global allowBotMerge fail-safe turns every mergeMode into never" '.repositories | all(.[]; .mergeMode == "never")' "$T/log/out"
+
+echo "--- 9b. clash round limit and claim clashRounds fields"
+new_fx '.limits.maxClashRounds = 7'
+mkdir -p "$FX/state/claims/test-app/ENG-210" "$FX/state/claims/test-app/ENG-211"
+jq -nc --arg t "$(ago 5)" '{issue:"ENG-210",repo:"acme/test-app",stage:"dev",attempts:2,clashRounds:4,stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-210/state.json"
+jq -nc --arg t "$(ago 4)" '{issue:"ENG-211",repo:"acme/test-app",stage:"dev",attempts:1,stageStartedAt:$t}' > "$FX/state/claims/test-app/ENG-211/state.json"
+run_sf "$FX"
+okj "clash limits: policy maxClashRounds is reported" '.limits.maxClashRounds == 7' "$T/log/out"
+okj "clash limits: recorded clashRounds is reported per claim" '.claims | any(.[]; .issue == "ENG-210" and .attempts == 2 and .clashRounds == 4)' "$T/log/out"
+okj "clash limits: a claim without clashRounds reports 0 and keeps its attempts" '.claims | any(.[]; .issue == "ENG-211" and .attempts == 1 and .clashRounds == 0)' "$T/log/out"
+new_fx
+run_sf "$FX"
+okj "clash limits: a missing policy key reports the default 10" '.limits.maxClashRounds == 10' "$T/log/out"
+new_fx '.limits.maxClashRounds = "many"'
+run_sf "$FX"
+okj "clash limits: a non-integer policy value reports the enforced default 10" '.limits.maxClashRounds == 10' "$T/log/out"
+new_fx '.limits.maxClashRounds = 0'
+run_sf "$FX"
+okj "clash limits: a zero policy value reports the enforced default 10" '.limits.maxClashRounds == 10' "$T/log/out"
+new_fx '.limits.maxClashRounds = -3'
+run_sf "$FX"
+okj "clash limits: a negative policy value reports the enforced default 10" '.limits.maxClashRounds == 10' "$T/log/out"
+new_fx '.limits.maxClashRounds = 2.5'
+run_sf "$FX"
+okj "clash limits: a fractional policy value reports the enforced default 10" '.limits.maxClashRounds == 10' "$T/log/out"
+
+echo "--- 9c. real-problem round limit mirrors the enforced default"
+new_fx '.limits.maxRemediationAttempts = 5'
+run_sf "$FX"
+okj "attempt limits: policy maxRemediationAttempts is reported" '.limits.maxAttempts == 5' "$T/log/out"
+new_fx 'del(.limits.maxRemediationAttempts)'
+run_sf "$FX"
+okj "attempt limits: a missing policy key reports the default 3" '.limits.maxAttempts == 3' "$T/log/out"
+new_fx '.limits.maxRemediationAttempts = 0'
+run_sf "$FX"
+okj "attempt limits: a zero policy value reports the enforced default 3" '.limits.maxAttempts == 3' "$T/log/out"
+new_fx '.limits.maxRemediationAttempts = -2'
+run_sf "$FX"
+okj "attempt limits: a negative policy value reports the enforced default 3" '.limits.maxAttempts == 3' "$T/log/out"
+new_fx '.limits.maxRemediationAttempts = "many"'
+run_sf "$FX"
+okj "attempt limits: a non-integer policy value reports the enforced default 3" '.limits.maxAttempts == 3' "$T/log/out"
+new_fx '.limits.maxRemediationAttempts = 2.5'
+run_sf "$FX"
+okj "attempt limits: a fractional policy value reports the enforced default 3" '.limits.maxAttempts == 3' "$T/log/out"
 
 echo "--- 10. order and caps"
 new_fx

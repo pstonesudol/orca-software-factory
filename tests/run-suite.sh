@@ -835,4 +835,15 @@ rc=0; WORKER_UNKNOWN_MODELS="stub/a" "$SFT/bin/run.sh" ENG-245 dev stub/a > "$T/
 ok "stage model: an unknown dev start records no stage model field" "[ $rc = 7 ] && jq -e 'has(\"devModel\")|not' '$SFT/state/claims/test-app/ENG-245/state.json' >/dev/null"
 ok "stage model: a review start records no devModel (that route keeps botModel)" "jq -e 'has(\"devModel\")|not' '$F230' >/dev/null"
 
+echo "--- DEV-741: a hand-started fix clears the record of an earlier fix round kind"
+new_claim ENG-246
+F246="$SFT/state/claims/test-app/ENG-246/state.json"
+"$SFT/bin/claimctl.sh" set-stage ENG-246 fix
+"$SFT/bin/claimctl.sh" set-field ENG-246 lastFixRoundKind clash
+"$SFT/bin/claimctl.sh" set-field ENG-246 lastFixRoundDispatch disp-old-clash
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-246 fix stub/a > "$T/run246.out" 2>&1 || rc=$?
+ok "run.sh fix exits 0 and starts one worker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ]"
+ok "a new fix start clears any earlier lastFixRoundKind and lastFixRoundDispatch record" "jq -e '.stage==\"fix\" and .dispatchId==\"disp-run-1\" and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F246' >/dev/null"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
