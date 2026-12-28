@@ -44,8 +44,8 @@ live() { worker_live "$1"; }
 pr_locked() { # PR -> 0 if a live merge/remediation holds the pr-PR lock
   "$SF/bin/lock.sh" show "pr-$1" >/dev/null 2>&1
 }
-reset_claim() { # KEY REASON [needs-human] [ASK_LIMIT_KEY]
-  local K=$1 REL="" ASK_LIMIT_KEY=${4:-} LABEL_OK=0 COMMENT_OK=0
+reset_claim() { # KEY REASON [needs-human] [ASK_LIMIT_KEY] [ASK_KIND]
+  local K=$1 REL="" ASK_LIMIT_KEY=${4:-} ASK_KIND=${5:-} LABEL_OK=0 COMMENT_OK=0
   if [ "$3" = "needs-human" ]; then
     if retry orca linear label add "$K" --label needs-human >/dev/null 2>&1; then LABEL_OK=1; fi
     REL=$2
@@ -55,12 +55,20 @@ reset_claim() { # KEY REASON [needs-human] [ASK_LIMIT_KEY]
   if [ -n "$REL" ]; then "$SF/bin/claimctl.sh" release "$K" released "$REL"
   else "$SF/bin/claimctl.sh" release "$K" released; fi
   log "$K" recover "reset: $2"
+  if [ -n "$ASK_LIMIT_KEY" ] && [ -z "$ASK_KIND" ]; then
+    case "$ASK_LIMIT_KEY" in
+      limits.maxClashRounds) ASK_KIND=clash;;
+      limits.autoExtraReviewRounds) ASK_KIND=review;;
+      *) ASK_KIND=real;;
+    esac
+  fi
   # A release at a round limit is an owner ask: record the same fields ask_owner sets in bin/remediate.sh,
   # but only once the needs-human comment was really posted, so a later sweep does not ask for the same limit
   # and a failed notification still lets a later sweep ask. The hand-back check clears these fields.
   if [ -n "$REL" ] && [ -n "$ASK_LIMIT_KEY" ] && [ "$COMMENT_OK" = 1 ]; then
     "$SF/bin/claimctl.sh" set-field "$K" ownerAskBlocker "$2"
     "$SF/bin/claimctl.sh" set-field "$K" ownerAskLimitKey "$ASK_LIMIT_KEY"
+    "$SF/bin/claimctl.sh" set-field "$K" ownerAskKind "$ASK_KIND"
     "$SF/bin/claimctl.sh" set-field "$K" ownerAskCommentPending false
     if [ "$LABEL_OK" = 1 ]; then
       "$SF/bin/claimctl.sh" set-field "$K" ownerAskLabelPending false
@@ -540,7 +548,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
         echo "WOULD release $K with needs-human: $ROUND_USED of $ROUND_MAX extra review round retries used ($ROUND_LIMIT_KEY)"
         unlock_claim
       else
-        reset_claim "$K" "no live worker after $ROUND_USED of $ROUND_MAX extra review round retries used ($ROUND_LIMIT_KEY)" needs-human "$ROUND_LIMIT_KEY"
+        reset_claim "$K" "no live worker after $ROUND_USED of $ROUND_MAX extra review round retries used ($ROUND_LIMIT_KEY)" needs-human "$ROUND_LIMIT_KEY" review-retry
         unlock_claim
         echo "released $K (needs-human)"
       fi

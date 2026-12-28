@@ -2807,6 +2807,31 @@ rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 r
 ok "DEV-759 F3: at extraReviewRetries 3 of 3 a finished extra round asks the owner naming retries and limits.maxRemediationAttempts, not used up review rounds" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'limits.maxRemediationAttempts (3 of 3 extra review round retries used)' '$STUB_LOG' && jq -e '.ownerAskedAt != null and .extraReviewRounds==6 and .extraReviewRetries==3' '$F' >/dev/null && ! grep -q 'extra review rounds used' '$STUB_LOG'"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
+echo "--- DEV-759 F2: a failed first owner ask keeps its round kind and text on retry"
+claim fix 3
+jq '.extraReviewRounds=6 | .extraReviewRetries=3 | .dispatchId="disp-review-done" | .dispatchStage="fix" | .lastFixRoundKind="review" | .lastFixRoundDispatch="disp-review-done" | .reviewApproved=false | del(.reviewPostedHead, .reviewPostedAt)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_LINEAR_COMMENT_FAIL=1 run)
+ok "DEV-759 F2: a failed first delivery records ownerAskKind review-retry with the comment still pending and no ownerAskedAt" "[ $rc = 0 ] && jq -e '.ownerAskKind==\"review-retry\" and .ownerAskCommentPending==true and .ownerAskLabelPending==false and (.ownerAskedAt // null)==null' '$F' >/dev/null"
+FIRST_RETRY_TEXT=$(grep '^orca linear comment add ENG-1' "$STUB_LOG" | head -1)
+echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 run)
+ok "DEV-759 F2: the retry sends the same extra review round retries text as the first try, not 0 of 3 fix rounds" "[ $rc = 0 ] && jq -e '.ownerAskedAt != null and .ownerAskKind==\"review-retry\"' '$F' >/dev/null && [ -n \"\$FIRST_RETRY_TEXT\" ] && [ \"\$(grep '^orca linear comment add ENG-1' '$STUB_LOG' | head -1)\" = \"\$FIRST_RETRY_TEXT\" ] && grep -q 'limits.maxRemediationAttempts (3 of 3 extra review round retries used)' '$STUB_LOG' && ! grep -q '0 of 3 fix rounds used' '$STUB_LOG'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+echo "--- DEV-759 F1/F3: an open thread is a non-review blocker and a proven failed review start charges nothing"
+dev759_claim_with_findings review 0 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 run)
+ok "DEV-759 F1: an unresolved review thread next to the findings keeps the round real and charges attempts" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .attempts==1 and (.extraReviewRounds // 0)==0 and .lastFixRoundKind==\"real\"' '$F' >/dev/null && grep -q 'real-problem round, limit limits.maxRemediationAttempts' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+dev759_claim_with_findings review 3 0
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=0 STUB_WORKER_START_RAW='{"ok":false,"error":{"message":"clear start failure"}}' STUB_WORKER_START_RC=1 run)
+ok "DEV-759 F3: a proven failed review start clears pending and charges no counter" "[ $rc = 0 ] && jq -e '.attempts==3 and (.extraReviewRounds // 0)==0 and (has(\"fixStartPending\")|not) and (has(\"lastFixRoundKind\")|not)' '$F' >/dev/null"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
 echo "--- DEV-759 F6: a review round needs an open factory finding from the latest changes-requested review"
 make_review_record_after_approved() {
   jq '

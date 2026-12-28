@@ -153,7 +153,7 @@ handback_check() { # KEY FILE DRY
     return 1
   fi
   if jq '.attempts=0 | .clashRounds=0 | .extraReviewRounds=0 | .extraReviewRetries=0
-      | del(.clashCountedHead, .lastFixRoundKind, .lastFixRoundDispatch, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .ownerAskLimitKey, .factoryReleaseReason)
+      | del(.clashCountedHead, .lastFixRoundKind, .lastFixRoundDispatch, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .ownerAskLimitKey, .ownerAskKind, .factoryReleaseReason)
     ' "$file" > "$file.tmp.$$"; then
     if mv "$file.tmp.$$" "$file"; then
       rm -rf "$(dirname "$file")/pending-updates"

@@ -288,17 +288,28 @@ reconcile_pending_updates() { # KEY: under the held claim lock, compute pending 
   fi
   fold_pending_updates "$dir" "$F"
 }
-# ask_owner KEY PR BLOCKER LIMIT_KEY USED MAX
+# ask_owner KEY PR BLOCKER LIMIT_KEY USED MAX [KIND]
 # Record the escalation as complete only after both Linear notifications succeed. Each write keeps its own pending
 # flag, so a temporary Linear outage retries the unfinished part on the next sweep without a duplicate label or comment.
-# The blocker text is persisted (ownerAskBlocker) and the limit key (ownerAskLimitKey) so a later sweep that only needs
-# to retry a pending notification names the same limit without redoing blocker detection.
+# The blocker text is persisted (ownerAskBlocker), the limit key (ownerAskLimitKey) and the round kind (ownerAskKind)
+# so a later sweep that only needs to retry a pending notification sends the same text and names the same limit and
+# counter without redoing blocker detection. KIND is real, clash, review or review-retry; a caller without KIND uses
+# the limit key mapping.
 ask_owner() {
-  local k=$1 pr=$2 blocker=$3 limit_key=$4 used=$5 max=$6 label_override=${7:-} url lp cp label limit_desc
-  if [ -n "$label_override" ]; then label=$label_override
-  elif [ "$limit_key" = limits.maxClashRounds ]; then label="base branch repair rounds"
-  elif [ "$limit_key" = limits.autoExtraReviewRounds ]; then label="extra review rounds"
-  else label="fix rounds"; fi
+  local k=$1 pr=$2 blocker=$3 limit_key=$4 used=$5 max=$6 kind=${7:-} url lp cp label limit_desc
+  if [ -z "$kind" ]; then
+    case "$limit_key" in
+      limits.maxClashRounds) kind=clash;;
+      limits.autoExtraReviewRounds) kind=review;;
+      *) kind=real;;
+    esac
+  fi
+  case "$kind" in
+    clash) label="base branch repair rounds";;
+    review) label="extra review rounds";;
+    review-retry) label="extra review round retries";;
+    *) label="fix rounds";;
+  esac
   limit_desc="$limit_key ($used of $max $label used)"
   if [ "$DRY" = 1 ]; then echo "WOULD ask the owner for $k: $limit_desc, blocker: $blocker"; return 0; fi
   # Once the ticket is handed to the owner the Linear needs-human label belongs to the owner ask, not to an earlier
@@ -310,6 +321,7 @@ ask_owner() {
   fi
   "$SF/bin/claimctl.sh" set-field "$k" ownerAskBlocker "$blocker"
   "$SF/bin/claimctl.sh" set-field "$k" ownerAskLimitKey "$limit_key"
+  "$SF/bin/claimctl.sh" set-field "$k" ownerAskKind "$kind"
   url=$(change_request_url "$pr")
   lp=$(jq -r 'if has("ownerAskLabelPending") then (.ownerAskLabelPending|tostring) else "true" end' "$F")
   cp=$(jq -r 'if has("ownerAskCommentPending") then (.ownerAskCommentPending|tostring) else "true" end' "$F")
@@ -686,14 +698,26 @@ while [ "$i" -lt "$COUNT" ]; do
     # ticket label is read below: once the label is on, that read alone would hold the ticket forever
     # without ever finishing the comment. Still never starts a worker for a held ticket.
     PENDING_LIMIT_KEY=$(jq -r '.ownerAskLimitKey // "limits.maxRemediationAttempts"' "$F" 2>/dev/null)
-    if [ "$PENDING_LIMIT_KEY" = limits.maxClashRounds ]; then PENDING_KIND=clash
-    elif [ "$PENDING_LIMIT_KEY" = limits.autoExtraReviewRounds ]; then PENDING_KIND=review
-    else PENDING_KIND=real; fi
-    if [ "$PENDING_KIND" = clash ]; then PENDING_EXTRA=$PENDING_CLASH
-    elif [ "$PENDING_KIND" = review ]; then PENDING_EXTRA=$PENDING_REVIEW
-    else PENDING_EXTRA=$PENDING_ATTEMPTS; fi
-    round_budget_ok "$F" "$PENDING_KIND" "$PENDING_EXTRA" || true
-    ask_owner "$K" "$PR" "$(jq -r '.ownerAskBlocker // empty' "$F")" "$ROUND_LIMIT_KEY" "$ROUND_USED" "$ROUND_MAX"
+    PENDING_KIND=$(jq -r '.ownerAskKind // empty' "$F" 2>/dev/null) || PENDING_KIND=""
+    if [ "$PENDING_KIND" != clash ] && [ "$PENDING_KIND" != review ] && [ "$PENDING_KIND" != review-retry ] && [ "$PENDING_KIND" != real ]; then
+      if [ "$PENDING_LIMIT_KEY" = limits.maxClashRounds ]; then PENDING_KIND=clash
+      elif [ "$PENDING_LIMIT_KEY" = limits.autoExtraReviewRounds ]; then PENDING_KIND=review
+      else PENDING_KIND=real; fi
+    fi
+    if [ "$PENDING_KIND" = clash ]; then
+      PENDING_EXTRA=$PENDING_CLASH
+      round_budget_ok "$F" clash "$PENDING_EXTRA" || true
+    elif [ "$PENDING_KIND" = review ]; then
+      PENDING_EXTRA=$PENDING_REVIEW
+      round_budget_ok "$F" review "$PENDING_EXTRA" || true
+    elif [ "$PENDING_KIND" = review-retry ]; then
+      PENDING_EXTRA=$PENDING_REVIEW
+      review_continuation_budget_ok "$F" || true
+    else
+      PENDING_EXTRA=$PENDING_ATTEMPTS
+      round_budget_ok "$F" real "$PENDING_EXTRA" || true
+    fi
+    ask_owner "$K" "$PR" "$(jq -r '.ownerAskBlocker // empty' "$F")" "$ROUND_LIMIT_KEY" "$ROUND_USED" "$ROUND_MAX" "$PENDING_KIND"
     unlock_claim; continue
   fi
   if [ "$PR_NEEDS_HUMAN" = 1 ] && [ -z "$FACTORY_RELEASE_REASON" ] && [ "$PENDING_PR_MATCH" != 1 ]; then
@@ -1002,11 +1026,11 @@ while [ "$i" -lt "$COUNT" ]; do
       # budget: only continuation retries that already reached limits.maxRemediationAttempts
       # stop and ask the owner, naming retries rather than used up extra review rounds (F3).
       if ! review_continuation_budget_ok "$F"; then
-        ask_owner "$K" "$PR" "a finished fix that could not be moved on to review or merge" "$ROUND_LIMIT_KEY" "$ROUND_USED" "$ROUND_MAX" "extra review round retries"
+        ask_owner "$K" "$PR" "a finished fix that could not be moved on to review or merge" "$ROUND_LIMIT_KEY" "$ROUND_USED" "$ROUND_MAX" "review-retry"
         unlock_claim; continue
       fi
     elif ! round_budget_ok "$F" "$FINISHED_ROUND_KIND" "$FINISHED_EXTRA"; then
-      ask_owner "$K" "$PR" "a finished fix that could not be moved on to review or merge" "$ROUND_LIMIT_KEY" "$ROUND_USED" "$ROUND_MAX"
+      ask_owner "$K" "$PR" "a finished fix that could not be moved on to review or merge" "$ROUND_LIMIT_KEY" "$ROUND_USED" "$ROUND_MAX" "$FINISHED_ROUND_KIND"
       unlock_claim; continue
     fi
     # No blocker and checks passed: the fix already finished but nobody moved the claim on. If the
@@ -1201,7 +1225,7 @@ while [ "$i" -lt "$COUNT" ]; do
       # the pending flag ourselves or the stale blocker is lost for good.
       [ "$STAGE" = fix ] && "$SF/bin/claimctl.sh" set-field "$K" staleReviewPending true
     fi
-    ask_owner "$K" "$PR" "$BLOCKER_DESC" "$ROUND_LIMIT_KEY" "$ROUND_USED" "$ROUND_MAX"
+    ask_owner "$K" "$PR" "$BLOCKER_DESC" "$ROUND_LIMIT_KEY" "$ROUND_USED" "$ROUND_MAX" "$ROUND_KIND"
     unlock_claim; continue
   fi
   ROUND=$((ROUND_USED+1))

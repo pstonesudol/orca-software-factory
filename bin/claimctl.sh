@@ -144,7 +144,7 @@ case $cmd in
                | (if ($stale | length) > 0 then .staleDispatchIds = $stale else del(.staleDispatchIds) end)
                | del(.staleDispatchId, .dispatchStage)
                | .kind="impl" | .stage="claimed" | .stageStartedAt=$n | .updatedAt=$n
-               | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .skipped, .skipReasons, .factoryReleaseReason, .factoryLabelRemovalTicketPending, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .ownerAskLimitKey, .startInProgress, .fixStartPending, .lastFixRoundKind, .lastFixRoundDispatch)
+               | del(.heartbeatAt, .dispatchId, .releasedAt, .onHold, .overlapPr, .overlapIssue, .blockerIssue, .waitingForPr, .waitingForIssue, .stoppedDispatchId, .workerStoppedAt, .ciWaitStartedAt, .ciWaitHead, .workerProbeFails, .skipped, .skipReasons, .factoryReleaseReason, .factoryLabelRemovalTicketPending, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .ownerAskLimitKey, .ownerAskKind, .startInProgress, .fixStartPending, .lastFixRoundKind, .lastFixRoundDispatch)
                | (if $reset==1 then .attempts=0 | .clashRounds=0 | .extraReviewRounds=0 | .extraReviewRetries=0 | del(.clashCountedHead) else . end)' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"; then
               [ -z "$JOURNAL_BACKUP" ] || rm -rf "$JOURNAL_BACKUP"
               [ "$RESET" = 1 ] && rm -rf "$D/pending-updates"
