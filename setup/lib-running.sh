@@ -1,11 +1,24 @@
 #!/bin/bash
 # setup/lib-running.sh: shared running work scan for setup/init.sh upgrade and setup/update.sh.
-# shellcheck disable=SC2034 # RUNNING_NAMES and PARKED_NAMES are read by the caller after sourcing
-# scan_running_work TARGET sets RUNNING_NAMES and PARKED_NAMES, space separated.
-# A claim is running when it is active and either not parked (onHold or awaiting-approval) or has a
-# live worker: a current dispatchId not recorded stopped whose worker-show state is not settled, or
-# any pending staleDispatchIds or staleDispatchId entry whose worker is not settled. A finished
-# worker does not block, but an unreadable or unknown worker state counts as live so the scan fails
+# shellcheck disable=SC2034 # RUNNING_NAMES, WORKER_NAMES, PARKED_NAMES, RUNNING_MODE and RUNNING_FALLBACK_REASON are read by the caller after sourcing
+# scan_running_work TARGET [TEMPLATE_ROOT] sets:
+#   RUNNING_MODE           scripts or strict
+#   RUNNING_FALLBACK_REASON why strict mode was chosen (empty in scripts mode)
+#   RUNNING_NAMES          what the install waits for, space separated
+#   WORKER_NAMES           active claims the scripts mode does not wait for, space separated
+#   PARKED_NAMES           parked claims, space separated
+#
+# Scripts mode needs readable bin/lib.sh in TARGET and TEMPLATE_ROOT with equal FACTORY_COMPAT_CHAT and
+# FACTORY_COMPAT_RECORDS numbers, read with grep and sed and never by sourcing either file. In scripts mode
+# RUNNING_NAMES holds live recorded scripts from state/running plus every lock checked below, and active
+# claims are only reported in WORKER_NAMES. A record counts only while the recorded pid is alive and its
+# process start time matches; a dead process or a reused pid is pruned. An unreadable or malformed record
+# blocks and is named with its path.
+#
+# Strict mode is today's full wait: a claim is running when it is active and either not parked (onHold or
+# awaiting-approval) or has a live worker: a current dispatchId not recorded stopped whose worker-show state
+# is not settled, or any pending staleDispatchIds or staleDispatchId entry whose worker is not settled. A
+# finished worker does not block, but an unreadable or unknown worker state counts as live so the scan fails
 # closed. Lock directories use lock.sh show-dir when installed so each on-disk name is judged
 # directly without selecting a project and stale locks do not block; directory existence is only the
 # fallback for an install without lock.sh. Any lock.sh exit other than 0 held or 1 not held counts as
@@ -49,19 +62,20 @@ _scan_literal_pr_held() { # DIR: lock.sh show rules for a legacy literal pr-<N> 
 
 _scan_lock_show() { # TARGET NAME [MAX_AGE_MIN]: 0 held or unreadable, 1 only when lock.sh says not held
   local target=$1 name=$2 max=${3:-} out rc=0
+  # FACTORY_READONLY=1 keeps this read-only query from recording itself or waiting on a replacement marker.
   if [ -n "$max" ]; then
-    out=$(FACTORY_SF="$target" "$target/bin/lock.sh" show-dir "$name" "$max" 2>/dev/null) || rc=$?
+    out=$(FACTORY_READONLY=1 FACTORY_SF="$target" "$target/bin/lock.sh" show-dir "$name" "$max" 2>/dev/null) || rc=$?
   else
-    out=$(FACTORY_SF="$target" "$target/bin/lock.sh" show-dir "$name" 2>/dev/null) || rc=$?
+    out=$(FACTORY_READONLY=1 FACTORY_SF="$target" "$target/bin/lock.sh" show-dir "$name" 2>/dev/null) || rc=$?
   fi
   # An older installed lock.sh does not know show-dir and exits 0 with no output. A literal ./NAME path
   # makes show use the on-disk directory directly without selecting a project on both old and new lock.sh.
   if [ "$rc" = 0 ] && [ -z "$out" ]; then
     rc=0
     if [ -n "$max" ]; then
-      out=$(FACTORY_SF="$target" "$target/bin/lock.sh" show "./$name" "$max" 2>/dev/null) || rc=$?
+      out=$(FACTORY_READONLY=1 FACTORY_SF="$target" "$target/bin/lock.sh" show "./$name" "$max" 2>/dev/null) || rc=$?
     else
-      out=$(FACTORY_SF="$target" "$target/bin/lock.sh" show "./$name" 2>/dev/null) || rc=$?
+      out=$(FACTORY_READONLY=1 FACTORY_SF="$target" "$target/bin/lock.sh" show "./$name" 2>/dev/null) || rc=$?
     fi
   fi
   case "$rc" in
@@ -107,10 +121,99 @@ _scan_worker_settled() { # DISPATCH: 0 only when worker-show confirms a settled 
   return 1
 }
 
-scan_running_work() { # TARGET
-  local target=$1 f stage onhold dispatch stopped stale_ids sid parked live_worker d name names skipped
+_scan_compat_value() { # FILE NAME: print the number; 1 when missing, 2 when not a whole number
+  local file=$1 name=$2 value
+  if ! grep -qE "^${name}=[0-9]+\$" "$file" 2>/dev/null; then
+    if grep -qE "^${name}=" "$file" 2>/dev/null; then return 2; fi
+    return 1
+  fi
+  value=$(grep -m1 -E "^${name}=[0-9]+\$" "$file" 2>/dev/null | sed "s/^${name}=//")
+  [ -n "$value" ] || return 2
+  printf '%s\n' "$value"
+}
+
+_scan_choose_mode() { # TARGET TEMPLATE_ROOT: sets RUNNING_MODE and RUNNING_FALLBACK_REASON
+  local target=$1 tpl=$2 tlib tlib2 tc cc tr cr rc
+  RUNNING_MODE=strict
+  RUNNING_FALLBACK_REASON=""
+  if [ -z "$tpl" ]; then RUNNING_FALLBACK_REASON="no template root given"; return 0; fi
+  tlib="$target/bin/lib.sh"
+  tlib2="$tpl/bin/lib.sh"
+  if [ ! -f "$tlib" ] || [ ! -r "$tlib" ]; then
+    RUNNING_FALLBACK_REASON="installed bin/lib.sh is missing or unreadable"
+    return 0
+  fi
+  if [ ! -f "$tlib2" ] || [ ! -r "$tlib2" ]; then
+    RUNNING_FALLBACK_REASON="template root $tpl has no readable bin/lib.sh"
+    return 0
+  fi
+  tc=$(_scan_compat_value "$tlib" FACTORY_COMPAT_CHAT); rc=$?
+  if [ "$rc" = 1 ]; then RUNNING_FALLBACK_REASON="FACTORY_COMPAT_CHAT is missing in installed bin/lib.sh"; return 0; fi
+  if [ "$rc" != 0 ]; then RUNNING_FALLBACK_REASON="FACTORY_COMPAT_CHAT is not a whole number in installed bin/lib.sh"; return 0; fi
+  cc=$(_scan_compat_value "$tlib2" FACTORY_COMPAT_CHAT); rc=$?
+  if [ "$rc" = 1 ]; then RUNNING_FALLBACK_REASON="FACTORY_COMPAT_CHAT is missing in template bin/lib.sh"; return 0; fi
+  if [ "$rc" != 0 ]; then RUNNING_FALLBACK_REASON="FACTORY_COMPAT_CHAT is not a whole number in template bin/lib.sh"; return 0; fi
+  if [ "$tc" != "$cc" ]; then
+    RUNNING_FALLBACK_REASON="FACTORY_COMPAT_CHAT differs (installed $tc, template $cc)"
+    return 0
+  fi
+  tr=$(_scan_compat_value "$tlib" FACTORY_COMPAT_RECORDS); rc=$?
+  if [ "$rc" = 1 ]; then RUNNING_FALLBACK_REASON="FACTORY_COMPAT_RECORDS is missing in installed bin/lib.sh"; return 0; fi
+  if [ "$rc" != 0 ]; then RUNNING_FALLBACK_REASON="FACTORY_COMPAT_RECORDS is not a whole number in installed bin/lib.sh"; return 0; fi
+  cr=$(_scan_compat_value "$tlib2" FACTORY_COMPAT_RECORDS); rc=$?
+  if [ "$rc" = 1 ]; then RUNNING_FALLBACK_REASON="FACTORY_COMPAT_RECORDS is missing in template bin/lib.sh"; return 0; fi
+  if [ "$rc" != 0 ]; then RUNNING_FALLBACK_REASON="FACTORY_COMPAT_RECORDS is not a whole number in template bin/lib.sh"; return 0; fi
+  if [ "$tr" != "$cr" ]; then
+    RUNNING_FALLBACK_REASON="FACTORY_COMPAT_RECORDS differs (installed $tr, template $cr)"
+    return 0
+  fi
+  RUNNING_MODE=scripts
+}
+
+_scan_running_records() { # TARGET: appends live script names and blocks unreadable records
+  local target=$1 dir f parsed rec_pid rec_start rec_script live_start rest
+  local names="" nullglob_was=0
+  dir="$target/state/running"
+  [ -d "$dir" ] || return 0
+  if shopt -q nullglob; then nullglob_was=1; fi
+  shopt -s nullglob
+  for f in "$dir"/*.json; do
+    [ -e "$f" ] || continue
+    if [ ! -f "$f" ] || [ ! -r "$f" ]; then
+      names+="$f"$'\n'
+      continue
+    fi
+    parsed=$(jq -r '
+      select(type == "object"
+        and (.pid | type) == "number" and .pid == (.pid | floor) and .pid > 0
+        and (.startedAt | type) == "string" and (.startedAt | length) > 0
+        and (.script | type) == "string" and (.script | length) > 0
+        and (.at | type) == "string")
+      | [.pid, .startedAt, .script] | @tsv
+    ' "$f" 2>/dev/null) || { names+="$f"$'\n'; continue; }
+    [ -n "$parsed" ] || { names+="$f"$'\n'; continue; }
+    rec_pid=${parsed%%$'\t'*}
+    rest=${parsed#*$'\t'}
+    rec_start=${rest%%$'\t'*}
+    rec_script=${rest#*$'\t'}
+    live_start=$(ps -o lstart= -p "$rec_pid" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+    if [ -z "$live_start" ] || [ "$live_start" != "$rec_start" ]; then
+      rm -f "$f" 2>/dev/null || true
+      continue
+    fi
+    names+="$rec_script"$'\n'
+  done
+  if [ "$nullglob_was" = 0 ]; then shopt -u nullglob; fi
+  _SCAN_RECORD_NAMES="$names"
+}
+
+scan_running_work() { # TARGET [TEMPLATE_ROOT]
+  local target=$1 template_root=${2:-} f stage onhold dispatch stopped stale_ids sid parked live_worker d name names workers skipped
   local nullglob_was=0
-  names=""; skipped=""
+  names=""; workers=""; skipped=""
+  _SCAN_RECORD_NAMES=""
+  RUNNING_NAMES=""; WORKER_NAMES=""; PARKED_NAMES=""
+  _scan_choose_mode "$target" "$template_root"
   if shopt -q nullglob; then nullglob_was=1; fi
   if [ -d "$target/state/claims" ]; then
     while IFS= read -r f; do
@@ -118,16 +221,20 @@ scan_running_work() { # TARGET
       d=${f%/state.json}
       name=${d##*/}
       if ! stage=$(jq -r '.stage // ""' "$f" 2>/dev/null); then
-        names+="$name"$'\n'
+        if [ "$RUNNING_MODE" = scripts ]; then workers+="$name"$'\n'; else names+="$name"$'\n'; fi
         continue
       fi
       case "$stage" in done|released|"") continue;; esac
       onhold=$(jq -r '.onHold == true' "$f" 2>/dev/null) || onhold=false
+      parked=0
+      if [ "$onhold" = true ] || [ "$stage" = awaiting-approval ]; then parked=1; fi
+      if [ "$RUNNING_MODE" = scripts ]; then
+        if [ "$parked" = 0 ]; then workers+="$name"$'\n'; else skipped+="$name"$'\n'; fi
+        continue
+      fi
       dispatch=$(jq -r '.dispatchId // ""' "$f" 2>/dev/null) || dispatch=""
       stopped=$(jq -r '.stoppedDispatchId // ""' "$f" 2>/dev/null) || stopped=""
       stale_ids=$(jq -r '(((.staleDispatchIds // []) + (if (.staleDispatchId? // "") != "" then [.staleDispatchId] else [] end)) | map(select(type == "string" and length > 0)) | unique) | .[]' "$f" 2>/dev/null) || stale_ids=""
-      parked=0
-      if [ "$onhold" = true ] || [ "$stage" = awaiting-approval ]; then parked=1; fi
       live_worker=0
       if [ -n "$dispatch" ] && [ "$stopped" != "$dispatch" ]; then
         if ! _scan_worker_settled "$dispatch"; then live_worker=1; fi
@@ -144,6 +251,10 @@ scan_running_work() { # TARGET
         skipped+="$name"$'\n'
       fi
     done < <(find "$target/state/claims" -type f -name state.json -print 2>/dev/null | sort)
+  fi
+  if [ "$RUNNING_MODE" = scripts ]; then
+    _scan_running_records "$target"
+    names+="$_SCAN_RECORD_NAMES"
   fi
   if _scan_lock_held "$target" e2e; then names+="e2e"$'\n'; fi
   if _scan_lock_held "$target" settings; then names+="settings"$'\n'; fi
@@ -166,5 +277,6 @@ scan_running_work() { # TARGET
   if [ "$nullglob_was" = 0 ]; then shopt -u nullglob; fi
 
   RUNNING_NAMES=$(printf '%s' "$names" | tr '\n' ' ' | sed 's/ *$//')
+  WORKER_NAMES=$(printf '%s' "$workers" | tr '\n' ' ' | sed 's/ *$//')
   PARKED_NAMES=$(printf '%s' "$skipped" | tr '\n' ' ' | sed 's/ *$//')
 }

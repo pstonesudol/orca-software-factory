@@ -19,10 +19,11 @@
 # upgrade: refresh an existing install from this template using snapshot/ as the three-way merge base.
 #          Replaced files are backed up to backups/upgrade-<timestamp>/ first. Local edits that merge cleanly
 #          are kept; conflicting files are left unchanged and reported. The policy is never changed, and
-#          upgrade refuses while work is running: an active claim with a live worker, an unparked active claim,
-#          or a held merge-queue-<slug> (or legacy merge-queue), e2e, settings or per-PR lock. A parked claim with no live worker (onHold or
-#          awaiting-approval) does not block. The install lock is held from the scan through replacement.
-#          With no snapshot it only reports differences and exits nonzero.
+#          upgrade waits only for running factory scripts recorded in state/running and for held merge-queue,
+#          merge-queue-<slug>, per-PR, e2e, settings, claim, start and capacity locks, not for workers in claims.
+#          An older installed bin/lib.sh or different compatibility numbers uses the old full wait and says why.
+#          A short state/replacing.json marker is set for the file replacement; a script starting then waits and restarts.
+#          The install lock is held from the scan through replacement. With no snapshot it only reports differences and exits nonzero.
 # Options: --dry-run (print the plan, write nothing), --force (replace an existing install, old files go to backups/).
 set -u
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -30,7 +31,7 @@ TARGET="${SF_TARGET:-$HOME/.orca/software-factory}"
 SNAP="$TARGET/snapshot"
 POLICY="$TARGET/intake-policy.json"
 DRY=0; FORCE=0; ADD=0; UPGRADE=0
-usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
     add-repo) ADD=1;;
@@ -146,10 +147,29 @@ if [ "$UPGRADE" = 1 ]; then
   INSTALL_LOCK_HELD_BY_US=0
   INSTALL_LOCK_OWNER="orca-factory-upgrade:$$"
   LOCK_BIN="$TARGET/bin/lock.sh"
+  REPLACING_MARKER="$TARGET/state/replacing.json"
+  MARKER_SET=0
+  remove_replacing_marker() {
+    [ "$MARKER_SET" = 1 ] || return 0
+    rm -f "$REPLACING_MARKER" 2>/dev/null || true
+    MARKER_SET=0
+  }
+  set_replacing_marker() {
+    local tmp
+    mkdir -p "$TARGET/state" || return 1
+    tmp=$(mktemp "$TARGET/state/.replacing.json.XXXXXX") || return 1
+    if jq -nc --argjson owner "$$" --arg setAt "$(date -u +%FT%TZ)" --arg target "$TARGET" \
+      '{owner:$owner,setAt:$setAt,target:$target}' > "$tmp" && mv -f "$tmp" "$REPLACING_MARKER"; then
+      MARKER_SET=1
+      return 0
+    fi
+    rm -f "$tmp"
+    return 1
+  }
   release_install_lock() {
     [ "$INSTALL_LOCK_HELD_BY_US" = 1 ] || return 0
     if [ -x "$LOCK_BIN" ]; then
-      FACTORY_SF="$TARGET" "$LOCK_BIN" release install "$INSTALL_LOCK_OWNER" >/dev/null 2>&1 || true
+      FACTORY_READONLY=1 FACTORY_SF="$TARGET" "$LOCK_BIN" release install "$INSTALL_LOCK_OWNER" >/dev/null 2>&1 || true
     else
       rm -rf "$TARGET/state/locks/install" 2>/dev/null || true
     fi
@@ -158,6 +178,7 @@ if [ "$UPGRADE" = 1 ]; then
   cleanup_upgrade() {
     local rc=$?
     trap - EXIT INT TERM
+    remove_replacing_marker
     [ -z "${WORK:-}" ] || rm -rf "$WORK"
     release_install_lock
     exit "$rc"
@@ -166,7 +187,7 @@ if [ "$UPGRADE" = 1 ]; then
     local held=""
     if [ -n "${SF_UPGRADE_INSTALL_LOCK_OWNER:-}" ]; then
       if [ -x "$LOCK_BIN" ]; then
-        held=$(FACTORY_SF="$TARGET" "$LOCK_BIN" show install 2>/dev/null) || { echo "refusing: caller does not hold the install lock" >&2; return 1; }
+        held=$(FACTORY_READONLY=1 FACTORY_SF="$TARGET" "$LOCK_BIN" show install 2>/dev/null) || { echo "refusing: caller does not hold the install lock" >&2; return 1; }
       else
         held=$(jq -r '.owner // empty' "$TARGET/state/locks/install/owner.json" 2>/dev/null || true)
       fi
@@ -174,11 +195,11 @@ if [ "$UPGRADE" = 1 ]; then
       return 0
     fi
     if [ -x "$LOCK_BIN" ]; then
-      if FACTORY_SF="$TARGET" "$LOCK_BIN" acquire install "$INSTALL_LOCK_OWNER" >/dev/null 2>&1; then
+      if FACTORY_READONLY=1 FACTORY_SF="$TARGET" "$LOCK_BIN" acquire install "$INSTALL_LOCK_OWNER" >/dev/null 2>&1; then
         INSTALL_LOCK_HELD_BY_US=1
         return 0
       fi
-      held=$(FACTORY_SF="$TARGET" "$LOCK_BIN" show install 2>/dev/null || true)
+      held=$(FACTORY_READONLY=1 FACTORY_SF="$TARGET" "$LOCK_BIN" show install 2>/dev/null || true)
       echo "refusing: lock install is held by ${held:-unknown}" >&2
       return 1
     fi
@@ -200,12 +221,20 @@ if [ "$UPGRADE" = 1 ]; then
   fi
 
   # Scan every claim directory directly instead of going through claimctl.sh: its "active" sweep
-  # skips repositories listed in linear.excludedProjects, which could let an upgrade replace
-  # shared scripts while a claim in an excluded repository is still running. A parked claim
-  # (onHold or awaiting-approval) with no live worker does not block; running merges do.
-  scan_running_work "$TARGET"
+  # skips repositories listed in linear.excludedProjects. This template checkout is the second
+  # argument so matching compatibility numbers select the scripts mode that waits only for running
+  # factory scripts and locks; otherwise the scan keeps the old full wait and prints why.
+  scan_running_work "$TARGET" "$HERE"
+  echo "upgrade: running work scan mode: ${RUNNING_MODE:-strict}"
+  if [ -n "${RUNNING_FALLBACK_REASON:-}" ]; then
+    echo "upgrade: fallback reason: $RUNNING_FALLBACK_REASON"
+  fi
   RUNNING="$RUNNING_NAMES"
+  WORKERS="${WORKER_NAMES:-}"
   PARKED_SKIPPED="$PARKED_NAMES"
+  if [ -n "$WORKERS" ]; then
+    echo "note: active claim(s) not waited for: $WORKERS"
+  fi
   if [ -n "$RUNNING" ] && ! { [ "${SF_UPGRADE_IGNORE_RUNNING:-0}" = 1 ] && [ "$DRY" = 1 ]; }; then
     echo "refusing: running work found; upgrade will not run while work is running: $RUNNING" >&2
     exit 1
@@ -216,6 +245,21 @@ if [ "$UPGRADE" = 1 ]; then
 
   MISSING_SNAP=0
   if [ ! -d "$SNAP" ] || [ ! -f "$SNAP/manifest.json" ]; then MISSING_SNAP=1; fi
+
+  # Set the replacement marker only for the real file replacement, then scan again: a script that
+  # recorded itself before the marker is caught here and the marker is withdrawn before any file moves.
+  if [ "$DRY" = 0 ] && [ "$MISSING_SNAP" = 0 ]; then
+    if ! set_replacing_marker; then
+      echo "refusing: could not set the replacement marker at $REPLACING_MARKER" >&2
+      exit 1
+    fi
+    scan_running_work "$TARGET" "$HERE"
+    if [ -n "$RUNNING_NAMES" ]; then
+      remove_replacing_marker
+      echo "refusing: running work found; upgrade will not run while work is running: $RUNNING_NAMES" >&2
+      exit 1
+    fi
+  fi
 
   WORK=$(mktemp -d "${TMPDIR:-/tmp}/sf-upgrade.XXXXXX") || exit 1
   CAND="$WORK/candidate"; MERGED="$WORK/merged"; EMPTY="$WORK/empty"
@@ -323,6 +367,7 @@ if [ "$UPGRADE" = 1 ]; then
   upgrade_one automations/create-automations.sh prompts/create-automations.sh exe
   for d in "$HERE"/ofs/scorers/*/; do [ -d "$d" ] || continue; n=$(basename "$d"); upgrade_one "ofs/scorers/$n/scorer.md" "scorers/$n/scorer.md"; done
   for d in "$HERE"/bots/*/; do [ -d "$d" ] || continue; n=$(basename "$d"); upgrade_one "bots/$n/SOUL.md" "bots-rendered/$n/SOUL.md"; done
+  remove_replacing_marker
 
   if [ "$MISSING_SNAP" = 1 ]; then
     echo "No install snapshot at $SNAP: nothing was overwritten ($DIFFS differing file(s) reported)."
@@ -457,7 +502,7 @@ fi
 
 # ---- install ----
 STAMP=$(date -u +%Y%m%dT%H%M%SZ); BK="$TARGET/backups/init-$STAMP"
-mkdir -p "$TARGET"/{bin,shim,state/claims,state/locks,logs,tmp,prompts,scorers,bots-rendered,backups}
+mkdir -p "$TARGET"/{bin,shim,state/claims,state/locks,state/running,logs,tmp,prompts,scorers,bots-rendered,backups}
 keep() { [ -e "$1" ] && { mkdir -p "$BK/$(dirname "${1#$TARGET/}")"; mv "$1" "$BK/${1#$TARGET/}"; }; return 0; }
 keep "$SNAP"
 snap() { # REL_PATH - mirror the just-installed file into the snapshot

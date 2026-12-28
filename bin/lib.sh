@@ -1,6 +1,12 @@
 #!/bin/bash
 # shellcheck disable=SC2034
 # Shared helpers for the Software Factory scripts. Source this file.
+# Compatibility numbers for the running work scan in setup/lib-running.sh (DEV-773).
+# FACTORY_COMPAT_CHAT covers chat commands and playbook wording; FACTORY_COMPAT_RECORDS covers
+# shared record formats. The installer waits only for running scripts and locks when these numbers
+# match the template, and falls back to the full wait when they differ or are missing.
+FACTORY_COMPAT_CHAT=1
+FACTORY_COMPAT_RECORDS=1
 SF="${FACTORY_SF:-$HOME/.orca/software-factory}"
 POL="${FACTORY_POLICY:-$SF/intake-policy.json}"
 # gh and orca run through shims that rewrite em dashes and en dashes in posted text (comments, PRs, tickets, bot messages).
@@ -8,8 +14,10 @@ case ":$PATH:" in *":$SF/shim:"*) ;; *) export PATH="$SF/shim:$PATH";; esac
 CLAIM_ROOT="$SF/state/claims"
 LOCKS="$SF/state/locks"
 TMP="$SF/tmp"
+RUNNING_DIR="$SF/state/running"
+REPLACING_FILE="$SF/state/replacing.json"
 # FACTORY_READONLY=1 skips folder creation so read-only checks (setup/doctor.sh) can source this file.
-[ "${FACTORY_READONLY:-0}" = 1 ] || mkdir -p "$LOCKS" "$TMP" "$SF/logs"
+[ "${FACTORY_READONLY:-0}" = 1 ] || mkdir -p "$LOCKS" "$TMP" "$RUNNING_DIR" "$SF/logs"
 log() { # log ISSUE STAGE RESULT [EXTRA_JSON_OBJECT]
   jq -nc --arg t "$(date -u +%FT%TZ)" --arg i "$1" --arg s "$2" --arg r "$3" --arg p "${FACTORY_PROJECT:-}" --arg x "${4:-}" \
     '{time:$t,project:$p,issue:(if $i=="" then null else $i end),stage:$s,result:$r} + (if $x=="" then {} else ($x|fromjson? // {}) end)' >> "$SF/logs/factory.jsonl"
@@ -29,6 +37,76 @@ iso_to_epoch() {
   [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 1
   date -u -d "$1" +%s 2>/dev/null
 }
+# Running script record and replacement marker (DEV-773). Every script that sources lib.sh records
+# itself in state/running/<pid>.json before its body runs, so setup/init.sh upgrade can wait for
+# running factory scripts instead of for worker claims. FACTORY_READONLY=1, FACTORY_RUNNING_RECORD=none
+# and a shell whose $0 is not a readable script file write no record. The liveness check in
+# setup/lib-running.sh uses the recorded process start time, so a dead process or a reused pid does
+# not block even when the record file is left behind. An EXIT trap removes the record when the script
+# has no EXIT trap of its own; scripts with their own trap are best effort and never relied on.
+_FACTORY_RUNNING_FILE=""
+_factory_running_cleanup() {
+  [ -n "${_FACTORY_RUNNING_FILE:-}" ] || return 0
+  rm -f "$_FACTORY_RUNNING_FILE" 2>/dev/null || true
+}
+_factory_marker_live() { # 0 when state/replacing.json is a live replacement marker
+  local set_at ep now age
+  [ -f "$REPLACING_FILE" ] && [ -r "$REPLACING_FILE" ] || return 1
+  set_at=$(jq -r 'if (.setAt | type) == "string" then .setAt else "" end' "$REPLACING_FILE" 2>/dev/null) || return 1
+  [ -n "$set_at" ] || return 1
+  ep=$(iso_to_epoch "$set_at" 2>/dev/null) || return 1
+  case "$ep" in ''|*[!0-9]*) return 1;; esac
+  now=$(now_epoch)
+  age=$(( now - ep ))
+  [ "$age" -le 600 ]
+}
+_factory_running_record() {
+  local started tmp
+  [ "${FACTORY_READONLY:-0}" = 1 ] && return 0
+  [ "${FACTORY_RUNNING_RECORD:-record}" = none ] && return 0
+  [ -n "${0:-}" ] && [ -f "$0" ] && [ -r "$0" ] || return 0
+  started=$(ps -o lstart= -p "$$" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  [ -n "$started" ] || return 0
+  mkdir -p "$RUNNING_DIR" 2>/dev/null || return 0
+  tmp="$RUNNING_DIR/.$$.json.$$"
+  if jq -nc --argjson pid "$$" --arg startedAt "$started" --arg script "${0##*/}" --arg at "$(date -u +%FT%TZ)" \
+    '{pid:$pid,startedAt:$startedAt,script:$script,at:$at}' > "$tmp" 2>/dev/null \
+    && mv -f "$tmp" "$RUNNING_DIR/$$.json" 2>/dev/null; then
+    _FACTORY_RUNNING_FILE="$RUNNING_DIR/$$.json"
+  else
+    rm -f "$tmp" 2>/dev/null || true
+  fi
+  if [ -z "$(trap -p EXIT 2>/dev/null)" ]; then
+    trap '_factory_running_cleanup' EXIT
+  fi
+}
+_factory_marker_wait() {
+  local deadline now
+  [ -n "${_FACTORY_RUNNING_FILE:-}" ] || return 0
+  # record-only (bin/owner-approve.sh) records itself but never waits, restarts or exits 75: it already
+  # parsed and shifted its arguments and owes the caller the JSON contract in docs/OWNER-APPROVE-JSON.md.
+  [ "${FACTORY_RUNNING_RECORD:-record}" = record-only ] && return 0
+  _factory_marker_live || return 0
+  _factory_running_cleanup
+  _FACTORY_RUNNING_FILE=""
+  if [ "${FACTORY_RESTART_COUNT:-0}" -ge 2 ]; then
+    echo "factory script ${0##*/} cannot start: files at $SF are still being replaced after two restarts; retry after the install finishes" >&2
+    exit 75
+  fi
+  deadline=$(( $(now_epoch) + 60 ))
+  while _factory_marker_live; do
+    now=$(now_epoch)
+    if [ "$now" -ge "$deadline" ]; then
+      echo "factory script ${0##*/} cannot start: files at $SF are being replaced (state/replacing.json); retry after the install finishes" >&2
+      exit 75
+    fi
+    sleep 0.2 2>/dev/null || sleep 1
+  done
+  export FACTORY_RESTART_COUNT=$(( ${FACTORY_RESTART_COUNT:-0} + 1 ))
+  exec "$0" "$@"
+}
+_factory_running_record
+_factory_marker_wait "$@"
 # Newest of heartbeatAt, stageStartedAt, updatedAt, startedAt. A stage change is progress
 # by itself, and merge.sh writes heartbeatAt while it waits on CI, so count from whichever
 # is newer. ISO-8601 UTC timestamps sort chronologically as strings.

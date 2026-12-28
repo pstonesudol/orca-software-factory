@@ -75,16 +75,23 @@ plan_files_from() { # PLAN_OUT
 
 # ---- 2. Plan ----
 PLAN_OUT=$(fdry_plan) || true
-scan_running_work "$TARGET"
+scan_running_work "$TARGET" "$HERE"
 INITIAL_RUNNING="$RUNNING_NAMES"
 WAITED_ANY=0
 WAITED_NAMES=""
 if [ "$DRY" = 1 ]; then
   echo "update dry run: target $TARGET"
+  echo "update dry run: running work scan mode: ${RUNNING_MODE:-strict}"
+  if [ -n "${RUNNING_FALLBACK_REASON:-}" ]; then
+    echo "update dry run: fallback reason: $RUNNING_FALLBACK_REASON"
+  fi
   if [ -n "$RUNNING_NAMES" ]; then
     echo "update dry run: would wait for: $RUNNING_NAMES"
   else
     echo "update dry run: would wait for: nothing running"
+  fi
+  if [ -n "${WORKER_NAMES:-}" ]; then
+    echo "update dry run: active claims not waited for: $WORKER_NAMES"
   fi
   if [ -n "$PARKED_NAMES" ]; then
     echo "update dry run: parked claims skipped: $PARKED_NAMES"
@@ -93,6 +100,13 @@ if [ "$DRY" = 1 ]; then
   if [ -n "$PLAN_OUT" ]; then printf '%s\n' "$PLAN_OUT"; fi
   echo "update dry run: nothing written, no pause set, no lock taken"
   exit 0
+fi
+echo "update: running work scan mode: ${RUNNING_MODE:-strict}"
+if [ -n "${RUNNING_FALLBACK_REASON:-}" ]; then
+  echo "update: fallback reason: $RUNNING_FALLBACK_REASON"
+fi
+if [ -n "${WORKER_NAMES:-}" ]; then
+  echo "update: active claims not waited for: $WORKER_NAMES"
 fi
 if [ -n "$INITIAL_RUNNING" ]; then WAITED_NAMES="$INITIAL_RUNNING"; WAITED_ANY=1; fi
 
@@ -105,7 +119,7 @@ pause_lock_acquire() { # used only when the install predates bin/intake-pause.sh
   mkdir -p "$TARGET/state/locks" || return 1
   while [ "$i" -lt 100 ]; do
     if [ -x "$LOCK_BIN" ]; then
-      if FACTORY_SF="$TARGET" "$LOCK_BIN" acquire "$PAUSE_LOCK_NAME" "$PAUSE_LOCK_OWNER" 5 >/dev/null 2>&1; then
+      if FACTORY_READONLY=1 FACTORY_SF="$TARGET" "$LOCK_BIN" acquire "$PAUSE_LOCK_NAME" "$PAUSE_LOCK_OWNER" 5 >/dev/null 2>&1; then
         PAUSE_LOCK_HELD=1
         return 0
       fi
@@ -131,7 +145,7 @@ pause_lock_acquire() { # used only when the install predates bin/intake-pause.sh
 pause_lock_release() {
   [ "$PAUSE_LOCK_HELD" = 1 ] || return 0
   if [ -x "$LOCK_BIN" ]; then
-    FACTORY_SF="$TARGET" "$LOCK_BIN" release "$PAUSE_LOCK_NAME" "$PAUSE_LOCK_OWNER" >/dev/null 2>&1 || true
+    FACTORY_READONLY=1 FACTORY_SF="$TARGET" "$LOCK_BIN" release "$PAUSE_LOCK_NAME" "$PAUSE_LOCK_OWNER" >/dev/null 2>&1 || true
   else
     rm -rf "$TARGET/state/locks/$PAUSE_LOCK_NAME" 2>/dev/null || true
   fi
@@ -242,7 +256,7 @@ release_lock() {
   if [ "${LOCK_FALLBACK:-0}" = 1 ]; then
     rm -rf "$TARGET/state/locks/install"
   elif [ -x "$LOCK_BIN" ]; then
-    FACTORY_SF="$TARGET" "$LOCK_BIN" release install "$OWNER" >/dev/null 2>&1 || true
+    FACTORY_READONLY=1 FACTORY_SF="$TARGET" "$LOCK_BIN" release install "$OWNER" >/dev/null 2>&1 || true
   fi
   LOCK_HELD=0
   LOCK_FALLBACK=0
@@ -266,12 +280,15 @@ cleanup() {
       wait "$UPGRADE_PID" 2>/dev/null || true
       UPGRADE_PID=""
     fi
+    # Remove a marker left behind when the upgrade child was killed before its own trap ran.
+    # Restore the files first so a script waiting on the marker never starts against a partial set.
     echo "update: upgrade did not finish; restoring the backup" >&2
     if [ -n "${BK:-}" ] && restore_backup; then
       echo "update: restored the live factory from $BK" >&2
     else
       echo "update: automatic restore failed; run the rollback command below" >&2
     fi
+    rm -f "$TARGET/state/replacing.json" 2>/dev/null || true
     RESTORE_DONE=1
     echo "Backup: $BK"
     echo "Rollback: $ROLLBACK_CMD"
@@ -310,7 +327,7 @@ add_waited() {
 acquire_lock() {
   LOCK_FALLBACK=0
   if [ -x "$LOCK_BIN" ]; then
-    FACTORY_SF="$TARGET" "$LOCK_BIN" acquire install "$OWNER" >/dev/null 2>&1
+    FACTORY_READONLY=1 FACTORY_SF="$TARGET" "$LOCK_BIN" acquire install "$OWNER" >/dev/null 2>&1
     return $?
   fi
   local lockdir="$TARGET/state/locks/install"
@@ -327,7 +344,7 @@ acquire_lock() {
 }
 while :; do
   while :; do
-    scan_running_work "$TARGET"
+    scan_running_work "$TARGET" "$HERE"
     if [ -z "$RUNNING_NAMES" ]; then
       deadline_passed && give_up ""
       break
@@ -348,13 +365,13 @@ while :; do
   done
   deadline_passed && give_up ""
   if ! acquire_lock; then
-    HELD=$(FACTORY_SF="$TARGET" "$LOCK_BIN" show install 2>/dev/null || true)
+    HELD=$(FACTORY_READONLY=1 FACTORY_SF="$TARGET" "$LOCK_BIN" show install 2>/dev/null || true)
     echo "update: could not acquire the install lock (held by ${HELD:-unknown})" >&2
     exit 1
   fi
   LOCK_HELD=1
   deadline_passed && give_up ""
-  scan_running_work "$TARGET"
+  scan_running_work "$TARGET" "$HERE"
   if [ -z "$RUNNING_NAMES" ]; then
     deadline_passed && give_up ""
     break

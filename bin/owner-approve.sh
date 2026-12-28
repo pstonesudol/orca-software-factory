@@ -146,6 +146,11 @@ if [ -n "$SF_ARG" ]; then
   export FACTORY_SF
 fi
 HERE=$(cd "$(dirname "$0")" && pwd)
+# Record this running script for installs, but never wait, restart or exit 75 here: the arguments were
+# already parsed and shifted and the caller is owed the JSON contract in docs/OWNER-APPROVE-JSON.md.
+# The residual risk is a human command colliding with the few seconds of file replacement.
+FACTORY_RUNNING_RECORD=record-only
+export FACTORY_RUNNING_RECORD
 # shellcheck source=bin/lib.sh
 . "$HERE/lib.sh"
 # shellcheck source=bin/approval-diff.sh
