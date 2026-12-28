@@ -19,14 +19,14 @@ The file is written to a temp file in the same directory and renamed into place,
 The record is removed on normal exit through an `EXIT` trap that is installed only when the script has no `EXIT` trap of its own; 32 scripts set their own trap, so removal is best effort and correctness never depends on it.
 The liveness rule is what makes that safe: a record only counts when `ps` still reports the pid and its start time matches the recorded one, so a finished process and a reused pid both stop counting without any cleanup.
 
-Four cases skip recording, but they still check the replacement marker:
+Only two cases skip recording, but they still check the replacement marker:
 
 * `FACTORY_READONLY=1`, as the ticket requires. This already covers `bin/merge-metrics.sh`, the `bash -c` child calls in `setup/doctor.sh`, and the sub-calls `bin/status.sh` makes.
 * `$0` is not a readable file, which is how the suites and ad hoc shells source `lib.sh` (`bash -c '. lib.sh; ...'`). Recording there would write records for shells the installer can never wait on.
-* `FACTORY_RUNNING_RECORD=none`, the explicit opt out. `bin/cleanup.sh --dry` and `--pending` export it so they write no record, but they still wait on or restart from the marker like every other script.
-* The record could not be written, for example because `ps` failed or `state/running` is not writable. The marker check does not depend on the record file, so the script still waits instead of running through a replacement.
 
-`state/running` is added to the `mkdir -p` line `lib.sh` already runs, and to the folders a fresh install creates, so the folder exists before any read only command can change its mtime.
+Every other script records itself, including `bin/cleanup.sh --dry` and `--pending`, which change no claim and no workspace. A script whose record cannot be written still runs, prints one warning and still checks the marker. When only the process start time is missing the record is written without `startedAt` so the scan blocks on it as an unreadable record. When a script starts and finds more than 200 records it removes those whose process is proven gone with one `ps` call.
+
+`state/running` is added to the `mkdir -p` line `lib.sh` already runs, and to the folders a fresh install creates, so the folder exists before any read only command can change its mtime. Before an install starts, `setup/update.sh` and `setup/init.sh upgrade` write and remove a test record in `state/running`; if that fails they refuse and say why.
 
 ### 2. The replacement marker
 
@@ -34,11 +34,11 @@ Four cases skip recording, but they still check the replacement marker:
 Whoever replaces files owns the marker from before the first replaced file until the files are complete or restored.
 It is set only around the real replacement and restore, and it is ignored once `setAt` is older than 10 minutes so a leftover marker can never block forever. A script that hits a live leftover marker exits 75 with a clear message after 60 seconds or two restarts.
 
-Installer order (`setup/init.sh upgrade`): hold the install lock, scan, set the marker, scan again, and withdraw the marker and refuse (exit code 3) when the second scan finds anything running. Replace files while refreshing the marker. Remove the marker only on a normal finish. A standalone upgrade that is interrupted or fails partway through replacing restores the files already replaced (both live and snapshot copies, and removes added files) while keeping the marker live, then removes its own marker only after the restore succeeds. A normal finish with conflicts keeps the clean upgrades and removes the marker. If a restore fails, the marker stays and the upgrade prints a persistent backup path and rollback command.
+Installer order (`setup/init.sh upgrade`): test `state/running`, hold the install lock, scan, set the marker, scan again, and withdraw the marker and refuse (exit code 3) when the second scan finds anything running. Replace files while refreshing the marker. Remove the marker only on a normal finish. Before any file is replaced its safety copy is written to a temporary name outside the restore set, compared with the source and renamed into the restore set; a safety copy that fails stops before that file is touched. A standalone upgrade that is interrupted or fails partway through replacing restores only the files recorded as replaced (both live and snapshot copies, and removes added files) while keeping the marker live, then removes its own marker only after the restore succeeds. A normal finish with conflicts keeps the clean upgrades and removes the marker. If a restore fails, the marker stays, the message says scripts ignore it after 10 minutes, and the upgrade prints a persistent backup path and rollback command which removes the marker as its last step.
 
-`setup/update.sh` sets its own marker before it starts the `setup/init.sh upgrade` child, passes its owner so the child refreshes the parent marker but never removes it, and keeps the marker until the child finishes or its backup is restored. On interruption or a failed upgrade, update restores its backup while the marker remains set, refreshing `setAt` as it copies files; only after a successful restore does it remove the marker. If the restore fails it keeps the marker and prints the rollback command. When init exits 3 because running work appeared before replacing, update restores nothing, removes its marker, releases the lock, waits and retries within its normal deadline.
+`setup/update.sh` tests `state/running`, sets its own marker before it starts the `setup/init.sh upgrade` child, passes its owner so the child refreshes the parent marker but never removes it, and keeps the marker until the child finishes or its backup is restored. On interruption or a failed upgrade, update restores its backup while the marker remains set, refreshing `setAt` as it copies files and comparing each restored copy with its backup source before renaming it into place; only after a successful restore does it remove the marker. If the restore fails it keeps the marker, says scripts ignore it after 10 minutes, and prints the rollback command which removes the marker as its last step. When init exits 3 because running work appeared before replacing, update restores nothing, removes its marker, releases the lock, waits and retries within its normal deadline.
 
-Script order (`bin/lib.sh`): write the record, then read the marker. When a live marker is found the script removes its own record, polls for up to 60 seconds, and then either restarts itself from the beginning with `exec "$0" "$@"` or exits 75 with a clear message naming the install. The marker check also runs when the record could not be written. Only the read-only lock queries `bin/lock.sh show` and `show-dir` skip the marker; every other script checks it, including `bin/cleanup.sh --dry` and `--pending`, which write no record but do wait and restart.
+Script order (`bin/lib.sh`): write the record, then read the marker. When a live marker is found the script removes its own record, polls for up to 60 seconds, and then either restarts itself from the beginning through a path with a slash, also when it was started by its bare name, or exits 75 with a clear message naming the install when a restart is not possible. The marker check also runs when the record could not be written. Only the read-only lock queries `bin/lock.sh show` and `show-dir` skip the marker; every other script checks it, including `bin/cleanup.sh --dry` and `--pending`, which write a record and change no claim and no workspace.
 
 The two orders give mutual exclusion because each side writes its own file first and reads the other side's second: the installer cannot miss a record written before its marker, and a script cannot miss a marker set before its record.
 At most one side proceeds in every interleaving, and when both withdraw the script simply restarts after the install.
@@ -49,7 +49,7 @@ Restarting is safe by default because the scripts that source `lib.sh` do so bef
 
 ### 3. Second scan in `setup/lib-running.sh`
 
-`scan_running_work TARGET [TEMPLATE_ROOT]` gains a mode.
+`scan_running_work TARGET [TEMPLATE_ROOT] [PRUNE]` gains a mode; PRUNE 0 is used by dry runs and never deletes a record.
 
 * Scripts mode blocks on live records in `state/running` and on every lock it checks today: `merge-queue`, `merge-queue-<slug>`, `pr-<N>`, `e2e`, `settings`, `claim-*`, `start-*` and `capacity`, with the same ages and the same fail closed `lock.sh` handling. Active claims are no longer a blocking input; they are reported in a new `WORKER_NAMES` variable so the installer can say what it is not waiting for.
 * Strict mode is exactly today's behaviour, including the claim rule.
@@ -58,7 +58,7 @@ The mode is chosen from two numbers declared near the top of `bin/lib.sh`, `FACT
 Scripts mode needs both files readable and both numbers equal. A missing number, an unparseable one, a mismatch or no template root at all gives strict mode, and `RUNNING_MODE` plus `RUNNING_FALLBACK_REASON` carry the reason to the caller, which prints it.
 Numbers live in `lib.sh` rather than a new installed file because that is where the record format is implemented and it adds nothing to the install listing. DEV-776 replaces them with the per family `release.json`.
 
-An unreadable record blocks and is named with its path, the same fail closed rule the claim and lock scans already use. An empty or failed `ps` is not proof of death: while `kill -0` still finds the pid or its state is unclear, the scan blocks and names the record path and does not prune it. Records are pruned only when they parse and the process is provably dead or its pid is shown reused, so an unreadable record is never silently removed.
+An unreadable record or one without a start time blocks and is named with its path, the same fail closed rule the claim and lock scans already use. A scan reads all processes with one `ps` call. An empty or failed `ps` is not proof of death: while `kill -0` still finds the pid the scan blocks and names the record path, and it removes nothing. Records are pruned only when `ps` succeeded, they parse and the process is provably dead or its pid is shown reused, so an unreadable record is never silently removed; dry runs take PRUNE 0 and delete nothing. A scan of 300 dead records finishes in under a second without load.
 
 ### 4. Scripts that change shared records without loading `lib.sh`
 
@@ -70,7 +70,7 @@ Out of scope by decision: `bin/install-fix.sh` keeps its strict refusal, which D
 
 ### 5. `setup/update.sh`
 
-It passes its own checkout as the template root, prints the mode and any fallback reason in both the dry run and the real run, keeps naming what it waits for, sets and owns the replacement marker across the upgrade and any restore, and retries within its deadline when init refuses before replacing anything because running work appeared.
+It passes its own checkout as the template root, prints the mode and any fallback reason in both the dry run and the real run, keeps naming what it waits for, tests a record in `state/running` before starting, sets and owns the replacement marker across the upgrade and any restore, and retries within its deadline when init refuses before replacing anything because running work appeared. Dry runs delete no running record.
 
 ## Files to change
 
@@ -99,23 +99,25 @@ tests/orca-factory-suite.sh
 New suite `tests/running-record-suite.sh`, stubbed and offline like the rest:
 
 * A record appears with pid, process start time and script name while a script runs, and is gone after a normal exit.
-* `FACTORY_READONLY=1`, a `bash -c` source and `FACTORY_RUNNING_RECORD=none` write no record.
+* `FACTORY_READONLY=1` and a `bash -c` source write no record; `FACTORY_RUNNING_RECORD=none` no longer opts out.
 * A live record blocks the scan and is named; a dead pid does not; a record with the right pid and a different start time (a reused pid) does not; an unreadable record does and is named with its path.
 * Marker order A: the marker is set first, the script then records, sees it, removes its record, and restarts when the marker clears inside 60 seconds or exits 75 when it does not. No step of the script body runs twice.
 * Marker order B: the script records first, the installer sets the marker, its second scan sees the record, and it withdraws the marker and replaces no file.
 * A flapping marker ends in exit 75 after the restart cap, not a loop.
 * A record written under one timezone and locale is still live to a scan under another.
-* A failed or empty `ps` blocks and names the path while `kill -0` finds the pid, without pruning the record.
-* A script with no record file still waits on and restarts from a live marker.
+* A failed or empty `ps` blocks and names the path while `kill -0` finds the pid, without pruning records; one `ps` call serves five records; a scan of 300 dead records finishes under a generous limit and prunes them; a no-prune scan deletes nothing.
+* A script with no record file still waits on and restarts from a live marker, prints one warning and checks the marker even when its record cannot be written; a missing start time writes a record without `startedAt` that blocks the scan.
+* Marker order A with a bare-name script restarts through a path with a slash, and a script that cannot restart exits 75, never 0.
+* Script start with more than 200 records prunes proven-dead ones with one `ps` call and keeps live ones; a failed or empty `ps` at start removes nothing.
 * Compat: both numbers equal gives scripts mode; a missing installed number, a missing installed `lib.sh`, a differing number and a missing template root each give strict mode with the reason printed.
 * Scripts mode still blocks on each of `merge-queue`, `merge-queue-<slug>`, `pr-<N>`, `e2e`, `settings`, `claim-*`, `start-*` and `capacity`.
 * `scan_running_work` leaves `nullglob` as it found it, the invariant the existing suite checks.
 
-`tests/upgrade-suite.sh`: a claim with a live worker and nothing recorded lets `setup/init.sh upgrade` through while the claim `state.json` stays byte identical; a recorded live script refuses with exit code 3 and is named; the marker is gone after a successful upgrade and after a refusal; TERM during replacement and a failed replace partway through restore the already replaced files and remove the marker; a failed restore keeps the marker and prints the rollback command.
+`tests/upgrade-suite.sh`: a claim with a live worker and nothing recorded lets `setup/init.sh upgrade` through while the claim `state.json` stays byte identical; a recorded live script refuses with exit code 3 and is named; the marker is gone after a successful upgrade and after a refusal; TERM during replacement and a failed replace partway through restore the already replaced files and remove the marker; a safety copy that writes part of a file and fails leaves the untouched live file and the earlier replaced file byte for byte unchanged; a failed restore keeps the marker, says scripts ignore it after 10 minutes and its rollback command restores the file and removes the marker as its last step; an unwritable `state/running` makes standalone upgrade refuse with the reason; a dry run deletes no dead running record.
 
-`tests/update-suite.sh`: the dry run prints the mode and the fallback reason; a recorded live script is waited for and named, and the wait ends when the record goes; a target without the compat numbers prints the strict fallback reason and still waits the old way; a script started during restore waits for the marker and sees only restored files; a failed restore keeps the marker; an init refusal before replacing makes update wait and retry.
+`tests/update-suite.sh`: the dry run prints the mode and the fallback reason, deletes no dead running record and writes nothing; a recorded live script is waited for and named, and the wait ends when the record goes; a target without the compat numbers prints the strict fallback reason and still waits the old way; a script started during restore waits for the marker and sees only restored files; a failed restore keeps the marker, says scripts ignore it after 10 minutes and its rollback command removes the marker as its last step; an unwritable `state/running` makes update refuse with the reason before pausing or changing anything; an init refusal before replacing makes update wait and retry.
 
-`tests/owner-approve-suite.sh`: a live marker returns the `update-running` JSON error without changing anything, its record is removed, and a child does not inherit `record-only`. `tests/cleanup-suite.sh`: `--dry` and `--pending` write no record but wait on and restart from the marker.
+`tests/owner-approve-suite.sh`: a live marker returns the `update-running` JSON error without changing anything, its record is removed, and a child does not inherit `record-only`. `tests/cleanup-suite.sh`: `--dry` and `--pending` write a running record like every other script, remove it on exit, and wait on and restart from the marker.
 
 `tests/suite-weights.tsv` is not edited; the new suite takes the default weight of 60 seconds.
 
@@ -139,7 +141,7 @@ There are no e2e specs and no UI in this repository, so there are no screenshot 
 ## Watch outs for the dev stage
 
 * Several suites assert that a command changes nothing by hashing the state tree (`tests/doctor-suite.sh`, `tests/report-suite.sh`, `tests/status-suite.sh`, `tests/status-remote-suite.sh`, `tests/setup-suite.sh`, `tests/merge-metrics-suite.sh`, `tests/stub-suite.sh`). None of those entry points sources `bin/lib.sh` at top level today, which is why the read only rules above must stay exactly as written; check each of these suites still passes.
-* Scripts and suites must work with macOS bash 3.2 and BSD tools and with GNU tools. Use `iso_to_epoch` from `bin/lib.sh` and the helpers in `tests/portable.sh`. `ps -o lstart= -p <pid>` works on both and is the only new external call.
+* Scripts and suites must work with macOS bash 3.2 and BSD tools and with GNU tools. Use `iso_to_epoch` from `bin/lib.sh` and the helpers in `tests/portable.sh`. `ps -eo pid=,lstart=` for scans and `ps -o lstart= -p <pid>` for a single script work on both.
 * Exit 75 matches the existing `bin/lock.sh` wait timeout, so no new convention is introduced.
 * The install that brings this change in still waits the old way, because the installed side has no compat numbers yet. The gain starts with the next install.
 
