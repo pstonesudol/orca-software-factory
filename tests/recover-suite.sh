@@ -112,7 +112,7 @@ chmod +x "$T/stub/"*
 export STUB_LOG="$T/log/calls" STUB_LINEAR_LABELS_FILE="$T/linear-labels.json"
 
 # A real checkout with a local bare origin so recover.sh's fetch succeeds without the network.
-git init -q -b main "$T/co"
+git_init_fast "$T/co"
 git -C "$T/co" -c user.email=factory@example.com -c user.name="Software Factory" commit -q --allow-empty -m init
 git init -q --bare -b main "$T/origin.git"
 git -C "$T/co" remote add origin "$T/origin.git"
