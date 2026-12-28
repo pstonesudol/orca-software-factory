@@ -36,6 +36,8 @@ export STUB_LOG="$T/stub.log"
 
 REAL="$D/tests/suite-weights.tsv"
 REAL_BEFORE=$(cksum "$REAL")
+REAL_MAC="$D/tests/suite-weights-macos.tsv"
+REAL_MAC_BEFORE=$(cksum "$REAL_MAC" 2>/dev/null || true)
 
 # Fixture suite directory and five shard logs. Expected seconds: alpha 5 (4.6 rounded),
 # beta 1 (sub-second), delta 1 (sub-second), epsilon 30, eta 2, gamma 13 (12.5 rounded),
@@ -80,6 +82,41 @@ printf '%s\t%s\n' \
   theta-suite 5 \
   zeta-suite 1 > "$T/expected-rows.tsv"
 
+mkdir -p "$T/tests-macos" "$T/fixture-macos/logs"
+for s in alpha beta gamma delta epsilon; do
+  : > "$T/tests-macos/$s-suite.sh"
+done
+cat > "$T/fixture-macos/logs/0_macOS report.txt" <<'EOF'
+2026-12-28T10:00:00.0000000Z macOS report noise
+EOF
+cat > "$T/fixture-macos/logs/1_macOS suites 1.txt" <<'EOF'
+2026-12-28T10:00:00.0000000Z ==> tests/alpha-suite.sh
+2026-12-28T10:00:10.0000000Z PASS alpha
+2026-12-28T10:00:10.0000000Z <== tests/alpha-suite.sh exit=0 seconds=17
+2026-12-28T10:00:11.0000000Z ==> tests/beta-suite.sh
+2026-12-28T10:00:20.0000000Z PASS beta
+2026-12-28T10:00:20.0000000Z <== tests/beta-suite.sh exit=0 seconds=3
+EOF
+cat > "$T/fixture-macos/logs/2_macOS suites 2.txt" <<'EOF'
+2026-12-28T10:00:00.0000000Z ==> tests/gamma-suite.sh
+2026-12-28T10:00:02.0000000Z PASS gamma
+2026-12-28T10:00:02.0000000Z <== tests/gamma-suite.sh exit=0 seconds=13
+EOF
+cat > "$T/fixture-macos/logs/3_macOS suites 3.txt" <<'EOF'
+2026-12-28T10:00:00.0000000Z ==> tests/delta-suite.sh
+2026-12-28T10:00:30.0000000Z PASS delta
+EOF
+cat > "$T/fixture-macos/logs/4_macOS suites 4.txt" <<'EOF'
+2026-12-28T10:00:00.0000000Z ==> tests/epsilon-suite.sh
+2026-12-28T10:00:07.0000000Z PASS epsilon
+EOF
+printf '%s\t%s\n' \
+  alpha-suite 17 \
+  beta-suite 3 \
+  delta-suite 30 \
+  epsilon-suite 7 \
+  gamma-suite 13 > "$T/expected-macos-rows.tsv"
+
 cat > "$T/run-ok.json" <<'EOF'
 {
   "id": 12345,
@@ -115,6 +152,33 @@ jq '.jobs |= map(select(.name != "suites 4"))' "$T/jobs-ok.json" > "$T/jobs-miss
 jq '.jobs |= map(select(.name != "suites 5"))' "$T/jobs-ok.json" > "$T/jobs-four.json"
 jq '(.jobs[] | select(.name == "suites 2")) .conclusion = "failure"' "$T/jobs-ok.json" > "$T/jobs-failure.json"
 jq '(.jobs[] | select(.name == "suites 3")) .conclusion = "skipped"' "$T/jobs-ok.json" > "$T/jobs-skipped.json"
+cat > "$T/run-macos.json" <<'EOF'
+{
+  "id": 12345,
+  "status": "completed",
+  "conclusion": "success",
+  "head_branch": "factory/DEV-770",
+  "event": "pull_request",
+  "head_repository": {"full_name": "acme/test-app"},
+  "path": ".github/workflows/ci-macos.yml",
+  "html_url": "https://github.com/acme/test-app/actions/runs/12345",
+  "created_at": "2026-12-28T09:55:00Z",
+  "updated_at": "2026-12-28T10:05:00Z"
+}
+EOF
+jq '.event = "push"' "$T/run-macos.json" > "$T/run-macos-push.json"
+jq '.event = "workflow_dispatch"' "$T/run-macos.json" > "$T/run-macos-dispatch.json"
+cat > "$T/jobs-macos.json" <<'EOF'
+{"jobs": [
+  {"name": "macOS pending", "conclusion": "success"},
+  {"name": "macOS suites 1", "conclusion": "success"},
+  {"name": "macOS suites 2", "conclusion": "success"},
+  {"name": "macOS suites 3", "conclusion": "success"},
+  {"name": "macOS suites 4", "conclusion": "success"},
+  {"name": "macOS report", "conclusion": "success"}
+]}
+EOF
+jq '.jobs += [{"name": "macOS suites 5", "conclusion": "success"}]' "$T/jobs-macos.json" > "$T/jobs-macos-five.json"
 printf 'previous contents\n' > "$T/sentinel.tsv"
 
 export STUB_RUN_JSON="$T/run-ok.json" STUB_JOBS_JSON="$T/jobs-ok.json"
@@ -298,6 +362,37 @@ ok "the five shard listings include tests/suite-weights-suite.sh exactly once" "
 bash "$D/scripts/shard-suites.sh" --shards 5 --verify >/dev/null 2>&1
 ok "shard coverage verifies with the new suite included" "[ $? = 0 ]"
 
+echo "--- macOS workflow weights"
+MAC_TESTS="$T/tests-macos"
+MAC_LOGS="$T/fixture-macos/logs"
+MAC_DEFAULT="$MAC_TESTS/suite-weights-macos.tsv"
+rm -f "$MAC_DEFAULT"
+STUB_RUN_JSON="$T/run-macos.json" STUB_JOBS_JSON="$T/jobs-macos.json" refresh --workflow macos --run 12345 --repo acme/test-app --dir "$MAC_TESTS" --logs "$MAC_LOGS" --branch factory/DEV-770
+ok "macOS pull_request run with explicit --branch exits 0" "[ $RC = 0 ]"
+ok "macOS mode writes suite-weights-macos.tsv in --dir by default" "[ -f '$MAC_DEFAULT' ]"
+ok "completion line seconds win over marker gaps and both kinds count each suite once" "grep -v '^#' '$MAC_DEFAULT' > '$T/actual-macos.tsv' && cmp -s '$T/actual-macos.tsv' '$T/expected-macos-rows.tsv'"
+ok "macOS markers-only logs still produce weights" "[ \"\$(row_val delta-suite '$MAC_DEFAULT')\" = 30 ] && [ \"\$(row_val epsilon-suite '$MAC_DEFAULT')\" = 7 ]"
+ok "macOS header names the workflow and branch and the regenerate line includes --workflow macos --branch" "grep -q 'macOS' '$MAC_DEFAULT' && grep -q 'factory/DEV-770' '$MAC_DEFAULT' && grep -q -- '--workflow macos --run 12345 --branch factory/DEV-770 --shards 4' '$MAC_DEFAULT'"
+ok "macOS mode defaults to four shards" "grep -q -- '--shards 4' '$MAC_DEFAULT'"
+
+OUT_MAC_PUSH="$T/out/mac-push.tsv"
+STUB_RUN_JSON="$T/run-macos-push.json" STUB_JOBS_JSON="$T/jobs-macos.json" refresh --workflow macos --run 12345 --repo acme/test-app --dir "$MAC_TESTS" --logs "$MAC_LOGS" --branch factory/DEV-770 --out "$OUT_MAC_PUSH"
+ok "macOS mode accepts a push run on the given branch" "[ $RC = 0 ] && cmp -s '$MAC_DEFAULT' '$OUT_MAC_PUSH'"
+
+echo "--- macOS mode rejects unusable runs and inputs"
+copy_sentinel
+STUB_RUN_JSON="$T/run-ok.json" STUB_JOBS_JSON="$T/jobs-macos.json" refresh --workflow macos --run 12345 --repo acme/test-app --dir "$MAC_TESTS" --logs "$MAC_LOGS" --branch main --out "$T/out/target.tsv"
+ok "macOS mode rejects a ci.yml run and leaves the target alone" "[ $RC = 2 ] && unchanged && grep -q 'ci-macos.yml' '$T/err.txt'"
+copy_sentinel
+STUB_RUN_JSON="$T/run-macos-dispatch.json" STUB_JOBS_JSON="$T/jobs-macos.json" refresh --workflow macos --run 12345 --repo acme/test-app --dir "$MAC_TESTS" --logs "$MAC_LOGS" --branch factory/DEV-770 --out "$T/out/target.tsv"
+ok "macOS mode rejects an unexpected event and leaves the target alone" "[ $RC = 2 ] && unchanged && grep -q 'workflow_dispatch' '$T/err.txt'"
+copy_sentinel
+STUB_RUN_JSON="$T/run-macos.json" STUB_JOBS_JSON="$T/jobs-macos.json" refresh --workflow macos --run 12345 --repo acme/test-app --dir "$MAC_TESTS" --logs "$MAC_LOGS" --out "$T/out/target.tsv"
+ok "macOS mode without --branch is a usage error and leaves the target alone" "[ $RC = 1 ] && unchanged && grep -q -- '--branch' '$T/err.txt'"
+copy_sentinel
+STUB_RUN_JSON="$T/run-macos.json" STUB_JOBS_JSON="$T/jobs-macos-five.json" refresh --workflow macos --run 12345 --repo acme/test-app --dir "$MAC_TESTS" --logs "$MAC_LOGS" --branch factory/DEV-770 --out "$T/out/target.tsv"
+ok "macOS mode refuses a fifth group when four shards are requested" "[ $RC = 3 ] && unchanged && grep -q 'macOS suites 5' '$T/err.txt' && grep -q -- '--shards 5' '$T/err.txt'"
+
 echo "--- acceptance: docs and stage prompts say not to edit the weights file"
 for doc in CONTRIBUTING.md docs/playbook/pipeline.md ofs/stages/develop.md ofs/stages/remediate.md bin/stage.sh; do
   ok "$doc says a pull request must not edit tests/suite-weights.tsv and names the refresh script" "grep -q 'must not edit' '$D/$doc' && grep -q 'tests/suite-weights.tsv' '$D/$doc' && grep -q 'scripts/refresh-suite-weights.sh' '$D/$doc'"
@@ -312,7 +407,11 @@ LC_ALL=C grep -q "$EM" "$D/tests/suite-weights-suite.sh" && HAS_DASH=1
 LC_ALL=C grep -q "$EN" "$D/tests/suite-weights-suite.sh" && HAS_DASH=1
 ok "the new script and new suite contain no em or en dash" "[ $HAS_DASH = 0 ]"
 
+ok "CONTRIBUTING.md names tests/suite-weights-macos.tsv in a must-not-edit sentence" "grep 'must not edit' '$D/CONTRIBUTING.md' | grep -q 'tests/suite-weights-macos.tsv'"
+
 REAL_AFTER=$(cksum "$REAL")
 ok "the real tests/suite-weights.tsv checksum is unchanged" "[ '$REAL_BEFORE' = '$REAL_AFTER' ]"
+REAL_MAC_AFTER=$(cksum "$REAL_MAC")
+ok "the real tests/suite-weights-macos.tsv checksum is unchanged" "[ -n '$REAL_MAC_BEFORE' ] && [ '$REAL_MAC_BEFORE' = '$REAL_MAC_AFTER' ]"
 
 echo; echo "RESULT: $pass passed, $fail failed, $skips skipped"; [ $fail = 0 ]

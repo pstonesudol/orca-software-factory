@@ -68,6 +68,14 @@ plan="$(bash scripts/shard-suites.sh --shards 5 2)" && [ -n "$plan" ] && failed=
 
 `bash scripts/shard-suites.sh --plan` prints the shard split with its total weights, and `bash scripts/shard-suites.sh --shards 5 --verify` checks that the shards cover every `tests/*-suite.sh` exactly once. A suite that is not yet listed in `tests/suite-weights.tsv` gets the default weight of 60 seconds and is still assigned to a shard. A pull request must not edit `tests/suite-weights.tsv`; a suite with no row gets the default weight of 60 seconds, and the file is refreshed separately from a finished CI run on `main` with `scripts/refresh-suite-weights.sh --run <run-id>`.
 
+The macOS workflow runs two suites at a time in each group through `scripts/run-suites.sh` with a 25 minute limit per suite, and each group is weighted from macOS specific timings. To run one macOS group locally, for example shard 4 of 4:
+
+```bash
+bash scripts/run-suites.sh --shards 4 --jobs 2 --weights tests/suite-weights-macos.tsv 4
+```
+
+`scripts/refresh-suite-weights.sh --workflow macos --run <run-id> --branch <branch>` refreshes `tests/suite-weights-macos.tsv` separately from a finished `CI macOS` run; name the branch explicitly because macOS runs happen on labeled pull requests and `factory/batch` pushes rather than on `main`. A pull request must not edit `tests/suite-weights-macos.tsv`.
+
 The test suites under `tests/` use stubs and temporary directories; they do not call GitHub, GitLab, Linear or Orca live.
 
 ## Commits and pull requests
