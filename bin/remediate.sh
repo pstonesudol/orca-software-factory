@@ -190,6 +190,17 @@ clear_stale_clash_approval() { # KEY PR: real clear under the pr-PR lock for a s
   fi
   return 0
 }
+write_hand_clash_start_record() { # FILE FIX_DISPATCH: record the hand-started clash kind before the review start, keeping the proof
+  local f=$1 disp=$2 tmp="$1.tmp.$$"
+  if jq --arg disp "$disp" '
+    .lastFixRoundKind="clash"
+    | (if $disp != "" then .lastFixRoundDispatch=$disp else del(.lastFixRoundDispatch) end)
+  ' "$f" > "$tmp" && mv "$tmp" "$f"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
 clear_round_start_record() { # KEY [WRITE_CLASH_RECORD] [FIX_DISPATCH] [REVIEW_HEAD] [PR]: spend the clash proof once the next stage really started
   local k=$1 write_clash=${2:-0} disp=${3:-} head=${4:-} pr=${5:-} f update
   lock_claim "$k" || true
@@ -198,9 +209,10 @@ clear_round_start_record() { # KEY [WRITE_CLASH_RECORD] [FIX_DISPATCH] [REVIEW_H
     # Keep lastFixRoundKind and lastFixRoundDispatch until the merge rerun that continues this repair
     # counts the round and spends them in the same write (count_round), so an approved review that
     # follows a clash repair still counts clashRounds instead of attempts. A proven hand-started clash
-    # round had no record yet, so write the same record in this write that spends clashCountedHead,
-    # with the fix dispatch the round was started for. Record the head the review just started for so
-    # a later sweep waits for its verdict instead of judging the stale flag a blocker again.
+    # round already recorded that same record just before its review start, with the proof still
+    # kept, so this write spends clashCountedHead once the start is confirmed and keeps the record.
+    # Record the head the review just started for so a later sweep waits for its verdict instead of
+    # judging the stale flag a blocker again.
     if [ "$write_clash" = 1 ]; then
       jq --arg disp "$disp" --arg sh "$head" --arg spr "$pr" '
         del(.clashCountedHead)
@@ -1165,6 +1177,11 @@ while [ "$i" -lt "$COUNT" ]; do
       if [ "$STALE_CLASH_REVIEW" = 1 ]; then
         if ! clear_stale_clash_approval "$K" "$PR"; then unlock_claim; continue; fi
       fi
+      if [ "$HAND_CLASH_ROUND" = 1 ] && ! write_hand_clash_start_record "$F" "$HAND_CLASH_DISPATCH"; then
+        echo "skip $K PR $PR: could not record the hand-started clash round before requesting a bot review; retry next sweep"
+        log "$K" remediate "could not record the hand-started clash round for PR $PR before requesting a bot review; retry next sweep"
+        unlock_claim; continue
+      fi
       unlock_claim
       "$SF/bin/review-stage.sh" start "$K" "$PR"; RSC=$?
       case "$RSC" in
@@ -1190,6 +1207,11 @@ while [ "$i" -lt "$COUNT" ]; do
           log "$K" remediate "bot review start mark in progress for PR $PR after a finished fix; leaving the claim active"
           continue;;
         *)
+          if start_rc_unknown "$RSC"; then
+            echo "skip $K PR $PR: bot review start result unknown (killed by signal, exit $RSC; a request may have been sent); leaving the claim active for the next sweep"
+            log "$K" remediate "bot review start result unknown for PR $PR after a finished fix (killed by signal, exit $RSC; a request may have been sent); leaving the claim active"
+            continue
+          fi
           # A clear failure (including a failed send): no request was sent, but unlike run.sh's own
           # fix-start bookkeeping this path carries nothing pending to drop, so charge the attempt
           # directly so it cannot retry forever.
@@ -1221,6 +1243,11 @@ while [ "$i" -lt "$COUNT" ]; do
     REVIEW_MODEL=$(jq -r --arg r "$REVIEW_ROLE" '.models[$r][0]' "$POL")
     if [ "$STALE_CLASH_REVIEW" = 1 ]; then
       if ! clear_stale_clash_approval "$K" "$PR"; then unlock_claim; continue; fi
+    fi
+    if [ "$HAND_CLASH_ROUND" = 1 ] && ! write_hand_clash_start_record "$F" "$HAND_CLASH_DISPATCH"; then
+      echo "skip $K PR $PR: could not record the hand-started clash round before starting a review worker; retry next sweep"
+      log "$K" remediate "could not record the hand-started clash round for PR $PR before starting a review worker; retry next sweep"
+      unlock_claim; continue
     fi
     unlock_claim
     "$SF/bin/run.sh" "$K" review "$REVIEW_MODEL"; RRC=$?
