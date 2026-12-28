@@ -31,7 +31,7 @@ TARGET="${SF_TARGET:-$HOME/.orca/software-factory}"
 SNAP="$TARGET/snapshot"
 POLICY="$TARGET/intake-policy.json"
 DRY=0; FORCE=0; ADD=0; UPGRADE=0
-usage() { sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
     add-repo) ADD=1;;
