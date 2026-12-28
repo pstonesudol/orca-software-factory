@@ -526,6 +526,10 @@ cleanup_orphan_batch_refs() (
     done <<< "$all_refs"
     exit 0
   fi
+  # Gate on a read-only listing so a sweep with no leftover batch ref takes no merge-queue lock. A failed gate
+  # listing is reported and exits without the lock, exactly as before.
+  if ! list_orphan_batch_refs; then report_orphan_list_failure; exit 0; fi
+  if [ -z "$ORPHAN_LOCAL_REFS" ] && [ -z "$ORPHAN_REMOTE_REFS" ]; then exit 0; fi
   owner="cleanup-orphan-$$"
   # Take the repository's merge-queue lock without waiting, hold it while listing and deleting, release it on every
   # exit, and delete nothing when another process (a batch) already holds it.

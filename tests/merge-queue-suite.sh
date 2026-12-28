@@ -683,6 +683,24 @@ out=$(mq_lock_holder); rc=$?
 ok "unit: mq_lock_holder cannot tell for an owner that does not match the pattern" "[ $rc = 2 ] && [ -z \"\$out\" ]"
 lreset
 mkdir -p "$lockdir"
+printf '{"owner":"cleanup-orphan-12345","since":"2026-01-01T00:00:00Z"}\n' > "$lockdir/owner.json"
+out=$(mq_lock_holder); rc=$?
+ok "unit: mq_lock_holder says nobody for the cleanup owner" "[ $rc = 1 ] && [ -z \"\$out\" ]"
+rm -rf "$SF/state/locks/merge-queue-test-app"
+mkdir -p "$SF/state/locks/merge-queue-test-app"
+printf '{"owner":"cleanup-orphan-12345","since":"2026-01-01T00:00:00Z"}\n' > "$SF/state/locks/merge-queue-test-app/owner.json"
+out=$(mq_lock_holder test-app); rc=$?
+ok "unit: mq_lock_holder with a repository slug says nobody for the cleanup owner" "[ $rc = 1 ] && [ -z \"\$out\" ]"
+rm -rf "$SF/state/locks/merge-queue-test-app"
+for badowner in cleanup-orphan- cleanup-orphan-abc; do
+  lreset
+  mkdir -p "$lockdir"
+  printf '{"owner":"%s","since":"2026-01-01T00:00:00Z"}\n' "$badowner" > "$lockdir/owner.json"
+  out=$(mq_lock_holder); rc=$?
+  ok "unit: mq_lock_holder cannot tell for cleanup owner near miss $badowner" "[ $rc = 2 ] && [ -z \"\$out\" ]"
+done
+lreset
+mkdir -p "$lockdir"
 printf '{"owner":"merge-DEV-643-pr141-81855","since":"2026-01-01T00:00:00Z"}\n' > "$lockdir/owner.json"
 out=$(mq_lock_holder); rc=$?
 ok "unit: mq_lock_holder parses issue, pr and pid from the owner" "[ $rc = 0 ] && [ \"\$out\" = '{\"issue\":\"DEV-643\",\"pr\":141,\"pid\":81855}' ]"
