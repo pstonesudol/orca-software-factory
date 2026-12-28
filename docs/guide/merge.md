@@ -23,6 +23,7 @@ A repository set to false still builds, reviews and readies the PR, then stops a
 A PR merged by hand in a forbidden repository still finishes its ticket.
 With bot merging off, `bin/merge.sh` never starts the optional `preMergeStatus` run (it never adds the label), so once `tests macOS` is required the owner must add the `ci: macos` label to the pull request by hand before merging.
 Setting `preMergeStatus` in the running policy and adding `tests macOS` to the required checks in branch protection are both owner actions, not part of the example policy.
+See [the pre-merge test guide](pre-merge-test.md) for the optional extra Mac or Windows test, the policy keys and example workflows.
 
 Rebuild it with `bash docs/assets/build-merge-approval.sh` (Node 20.11+, npm, jq; pins openflowkit 0.3.0).
 It regenerates the three SVGs from docs/assets/src/merge-approval.ofk.

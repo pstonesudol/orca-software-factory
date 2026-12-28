@@ -30,6 +30,15 @@ The installer takes six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, 
 - The installer will not overwrite an existing `intake-policy.json`. Use `--force` to replace an install; old files are moved to `backups/init-<timestamp>/`.
 - It never touches your Orca bot folders. Rendered SOUL.md files are in `~/.orca/software-factory/bots-rendered/`.
 
+### Extra test on a Mac or Windows before merging
+
+The installer also asks one optional question: does this project need an extra test on a Mac or Windows computer before merging?
+The normal answer is no, and answering no or pressing Enter leaves the policy exactly as it is today.
+The question makes every merge slower because the factory waits for that extra test run before it merges, and most websites do not need it.
+Your project must already have such a test on its forge, and the factory never creates one.
+When you answer yes, the installer writes `PRE_MERGE_STATUS` (the commit status name) and `PRE_MERGE_STATUS_LABEL` (the pull request label that starts the test, default `ci: macos`) into that project's block only, and it leaves any existing choice in place when you reinstall with `--force`.
+See [the pre-merge test guide](../docs/guide/pre-merge-test.md) for the policy keys and small example workflows for macOS and Windows.
+
 ### The `orca-factory` command
 
 `setup/orca-factory.sh` is one entry point for the setup scripts. It has nine subcommands:
