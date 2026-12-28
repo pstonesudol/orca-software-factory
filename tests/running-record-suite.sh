@@ -230,6 +230,84 @@ PS_COUNT_LOG="$T/pscount.log" PATH="$T/pscountbin:$PATH" bash -c '. "$1/setup/li
 ok "a scan with five records calls ps once" "[ \"\$(wc -l < '$T/pscount.log' | tr -d ' ')\" = 1 ]"
 ok "the scan removes the dead records" "[ -z \"\$(find '$SFT/state/running' -maxdepth 1 -type f -name '*.json' -print)\" ]"
 
+echo "--- a live pid missing from a partial ps reply keeps its record in both places and blocks the scan"
+rm -f "$SFT/state/running"/*.json
+sleep 30 & omitp=$!
+omitstart=$(proc_start "$omitp")
+write_record "$SFT" "$omitp" "$omitstart" "partial-ps.sh"
+printf '%s\n' '{"pid":999994,"startedAt":"Thu Jan  1 00:00:00 1970","script":"gone-partial.sh","at":"x"}' > "$SFT/state/running/gone-partial.json"
+mkdir -p "$T/psomitbin"
+cat > "$T/psomitbin/ps" <<EOF
+#!/bin/bash
+"$REAL_PS" "\$@" | awk -v p="$omitp" '\$1 != p'
+EOF
+chmod +x "$T/psomitbin/ps"
+names=$(PATH="$T/psomitbin:$PATH" bash -c '. "$1/setup/lib-running.sh"; scan_running_work "$2" "$3"; printf "%s" "$RUNNING_NAMES"' _ "$D" "$SFT" "$D")
+ok "a live pid missing from a partial ps reply blocks the scan and is named by script" "printf '%s\n' '$names' | tr ' ' '\n' | grep -qx 'partial-ps.sh'"
+ok "a live pid missing from a partial ps reply keeps its record in the scan" "[ -f '$SFT/state/running/$omitp.json' ]"
+ok "a proven dead record is still pruned by the partial ps scan" "[ ! -e '$SFT/state/running/gone-partial.json' ]"
+printf '%s\n' '{"pid":999993,"startedAt":"Thu Jan  1 00:00:00 1970","script":"gone-prune.sh","at":"x"}' > "$SFT/state/running/gone-prune.json"
+FACTORY_SF="$SFT" PATH="$T/psomitbin:$PATH" bash -c '. "$1/bin/lib.sh"; _factory_prune_running' _ "$SFT"
+ok "a live pid missing from a partial ps reply keeps its record in the start-time prune" "[ -f '$SFT/state/running/$omitp.json' ]"
+ok "the start-time prune still removes a proven dead record under the same partial ps reply" "[ ! -e '$SFT/state/running/gone-prune.json' ]"
+names=$(PATH="$T/psomitbin:$PATH" bash -c 'kill() { echo "bash: kill: (123) - Operation not permitted" >&2; return 1; }; . "$1/setup/lib-running.sh"; scan_running_work "$2" "$3"; printf "%s" "$RUNNING_NAMES"' _ "$D" "$SFT" "$D")
+ok "a refused kill -0 for a pid missing from ps still blocks the scan" "printf '%s\n' '$names' | tr ' ' '\n' | grep -qx 'partial-ps.sh'"
+ok "a refused kill -0 keeps the record" "[ -f '$SFT/state/running/$omitp.json' ]"
+kill "$omitp" 2>/dev/null; wait "$omitp" 2>/dev/null || true
+
+echo "--- a record written between listing and ps keeps its record in both places"
+rm -f "$SFT/state/running"/*.json "$T/psrace.done" "$T/psrace.pid"
+mkdir -p "$T/psracebin"
+cat > "$T/psracebin/ps" <<EOF
+#!/bin/bash
+"$REAL_PS" "\$@"
+rc=\$?
+if [ ! -f "$T/psrace.done" ]; then
+  : > "$T/psrace.done"
+  sleep 30 &
+  np=\$!
+  nc=\$(LC_ALL=C TZ=UTC0 "$REAL_PS" -o lstart= -p "\$np" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*\$//')
+  printf '{"pid":%s,"startedAt":"%s","script":"started-between.sh","at":"x"}\n' "\$np" "\$nc" > "$SFT/state/running/\$np.json"
+  printf '%s\n' "\$np" > "$T/psrace.pid"
+fi
+exit \$rc
+EOF
+chmod +x "$T/psracebin/ps"
+printf '%s\n' '{"pid":999992,"startedAt":"Thu Jan  1 00:00:00 1970","script":"listed-before.sh","at":"x"}' > "$SFT/state/running/listed-before.json"
+FACTORY_SF="$SFT" PATH="$T/psracebin:$PATH" bash -c '. "$1/bin/lib.sh"; _factory_prune_running' _ "$SFT"
+racepid=$(cat "$T/psrace.pid" 2>/dev/null || true)
+ok "a record written between listing and ps keeps its record in the start-time prune" "[ -n '$racepid' ] && [ -f '$SFT/state/running/$racepid.json' ]"
+ok "the record listed before ps is still judged and pruned by the start-time prune" "[ ! -e '$SFT/state/running/listed-before.json' ]"
+kill "$racepid" 2>/dev/null; wait "$racepid" 2>/dev/null || true
+rm -f "$SFT/state/running"/*.json "$T/psrace.done" "$T/psrace.pid"
+printf '%s\n' '{"pid":999991,"startedAt":"Thu Jan  1 00:00:00 1970","script":"listed-before.sh","at":"x"}' > "$SFT/state/running/listed-before.json"
+names=$(PATH="$T/psracebin:$PATH" bash -c '. "$1/setup/lib-running.sh"; scan_running_work "$2" "$3"; printf "%s" "$RUNNING_NAMES"' _ "$D" "$SFT" "$D")
+racepid=$(cat "$T/psrace.pid" 2>/dev/null || true)
+ok "a record written between listing and ps keeps its record in the scan" "[ -n '$racepid' ] && [ -f '$SFT/state/running/$racepid.json' ]"
+ok "the record listed before ps is still judged and pruned by the scan" "[ ! -e '$SFT/state/running/listed-before.json' ]"
+kill "$racepid" 2>/dev/null; wait "$racepid" 2>/dev/null || true
+rm -f "$SFT/state/running"/*.json
+
+echo "--- the start-time prune still removes a proven dead pid and a reused pid"
+sleep 0.05 & dp2=$!; wait "$dp2" 2>/dev/null || true
+write_record "$SFT" "$dp2" "Thu Jan  1 00:00:00 1970" "dead-prune.sh"
+sleep 30 & rp2=$!
+write_record "$SFT" "$rp2" "Thu Jan  1 00:00:00 1970" "reused-prune.sh"
+FACTORY_SF="$SFT" bash -c '. "$1/bin/lib.sh"; _factory_prune_running' _ "$SFT"
+ok "the start-time prune removes a proven dead record" "[ ! -e '$SFT/state/running/$dp2.json' ]"
+ok "the start-time prune removes a record whose live pid has another start time" "[ ! -e '$SFT/state/running/$rp2.json' ]"
+kill "$rp2" 2>/dev/null; wait "$rp2" 2>/dev/null || true
+
+echo "--- a pid that is not plain digits is never used in a variable name and never pruned"
+rm -f "$SFT/state/running"/*.json
+printf '%s\n' '{"pid":1E+30,"startedAt":"x","script":"weird.sh","at":"x"}' > "$SFT/state/running/weird-pid.json"
+names=$(bash -c '. "$1/setup/lib-running.sh"; scan_running_work "$2" "$3"; printf "%s" "$RUNNING_NAMES"' _ "$D" "$SFT" "$D")
+ok "a record with a non-integer pid blocks the scan and is named with its path" "printf '%s\n' '$names' | tr ' ' '\n' | grep -qxF '$SFT/state/running/weird-pid.json'"
+ok "a record with a non-integer pid is not pruned by the scan" "[ -f '$SFT/state/running/weird-pid.json' ]"
+FACTORY_SF="$SFT" bash -c '. "$1/bin/lib.sh"; _factory_prune_running' _ "$SFT"
+ok "a record with a non-integer pid is not pruned by the start-time prune" "[ -f '$SFT/state/running/weird-pid.json' ]"
+rm -f "$SFT/state/running"/*.json
+
 echo "--- a scan of 300 dead records finishes quickly and prunes them"
 rm -f "$SFT/state/running"/*.json
 i=0
