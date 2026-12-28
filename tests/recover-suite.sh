@@ -1615,4 +1615,37 @@ cp "$HC" "$T/ho-dry.before"
 STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_LIVE="disp-2" "$SFT/bin/recover.sh" --dry > "$T/log/recover-ho-dry" 2>&1; rc=$?
 ok "handover live --dry prints a WOULD line and writes nothing" "[ $rc = 0 ] && grep -q 'WOULD record dispatch disp-2 on ENG-1' '$T/log/recover-ho-dry' && cmp -s '$HC' '$T/ho-dry.before' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
 
+echo "--- DEV-756: a successful hand-back at the attempt limit resumes instead of releasing"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 merging
+"$SFT/bin/claimctl.sh" set-field ENG-1 attempts 3
+"$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskedAt "2026-01-02T03:04:05Z"
+"$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskBlocker "3 of 3 repair rounds for real problems used"
+"$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskLabelPending false
+"$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskCommentPending false
+"$SFT/bin/claimctl.sh" set-field ENG-1 factoryReleaseReason "stage merging made no progress"
+"$SFT/bin/claimctl.sh" set-field ENG-1 prNumber 5
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
+HB="$SFT/state/claims/test-app/ENG-1/state.json"
+printf '[]\n' > "$STUB_LINEAR_LABELS_FILE"
+cp "$HB" "$T/handback-merge.before"
+cp "$SFT/bin/merge.sh" "$T/merge.real-handback"
+cat > "$SFT/bin/merge.sh" <<'EOS'
+#!/bin/bash
+echo "merge-stub $*" >> "$STUB_LOG"
+exit 0
+EOS
+chmod +x "$SFT/bin/merge.sh"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" --dry > "$T/log/recover-handback-merge-dry" 2>&1; rc=$?
+ok "hand-back at stage merging --dry prints only the resume line and no release line" "[ $rc = 0 ] && [ \$(wc -l < '$T/log/recover-handback-merge-dry' | tr -d ' ') = 1 ] && grep -q 'WOULD resume ENG-1: handed back by the owner (needs-human removed)' '$T/log/recover-handback-merge-dry' && ! grep -q 'WOULD release' '$T/log/recover-handback-merge-dry'"
+ok "hand-back at stage merging --dry changes nothing and starts no merge" "cmp -s '$HB' '$T/handback-merge.before' && ! grep -q 'merge-stub' '$STUB_LOG'"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-handback-merge" 2>&1; rc=$?
+ok "hand-back at stage merging resumes the claim and does not release it" "[ $rc = 0 ] && ! grep -q 'released ENG-1 (needs-human)' '$T/log/recover-handback-merge' && grep -q 'resumed: handed back by the owner (needs-human removed), attempts reset to 0' '$SFT/logs/factory.jsonl' && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-handback-merge' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG'"
+ok "hand-back at stage merging resets attempts and clears the owner ask fields on the claim" "jq -e '.stage==\"merging\" and .attempts==0 and (has(\"ownerAskedAt\")|not) and (has(\"factoryReleaseReason\")|not)' '$HB' >/dev/null && ! grep -q 'orca linear label add ENG-1 --label needs-human' '$STUB_LOG'"
+cp "$T/merge.real-handback" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

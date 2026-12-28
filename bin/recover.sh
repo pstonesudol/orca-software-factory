@@ -329,7 +329,8 @@ for K in $("$SF/bin/claimctl.sh" active); do
   if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$BOTWAIT" = 1 ]; then echo "skip $K: bot review running (${BOTAGE} of ${BOTTO} minutes)"; unlock_claim; continue; fi
   HANDBACK_RC=1
   if [ "$CHAIN_UNREADABLE" = 0 ]; then
-    handback_check "$K" "$F" "$DRY" || HANDBACK_RC=$?
+    handback_check "$K" "$F" "$DRY"
+    HANDBACK_RC=$?
   fi
   if [ "$HANDBACK_RC" = 2 ]; then
     echo "skip $K: could not read the Linear labels or state of $K"
