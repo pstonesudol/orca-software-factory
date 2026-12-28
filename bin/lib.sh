@@ -192,25 +192,16 @@ early_owner_choice_stop() { # FILE
   [[ "$limit" =~ ^[0-9]+$ ]] && [ "$limit" -ge 1 ] || limit=3
   [ "$cr" -lt "$limit" ]
 }
-# review_extra_round_eligible FILE PR [LIMIT] [HANDLED_CR]: 0 when an extra review round may
-# start: limits.autoExtraReviewRounds is above 0, the claim's review record for PR allows it
-# (readable, stop false, at least LIMIT changes-requested rounds, latest round changes-requested
-# and an open finding from that latest round; LIMIT defaults to limits.maxReviewRounds), and no
-# non-review blocker is present: no unresolved review thread, no conflict with the base branch,
-# no stale factory review or owner approval, and no failing or unreadable required checks. Any
-# blocker read that cannot be read counts as a non-review blocker. With the key missing or 0
-# this makes no forge calls. bin/remediate.sh and bin/run.sh both call this judgement so they
-# always agree.
-review_extra_round_eligible() { # FILE PR [LIMIT] [HANDLED_CR]
-  local file=$1 pr=$2 limit=${3:-} handled=${4:-} auto key raw rc lines mergeable ca_out ca_rc
-  auto=$(max_auto_extra_review_rounds 2>/dev/null) || auto=0
-  [[ "$auto" =~ ^[0-9]+$ ]] || auto=0
-  [ "$auto" -gt 0 ] || return 1
+# review_extra_round_record_ok FILE PR [LIMIT]: 0 when the claim's review record for PR allows
+# an extra review round: readable, stop false, at least LIMIT changes-requested rounds, latest
+# round changes-requested and an open finding from that latest round (LIMIT defaults to
+# limits.maxReviewRounds). Reads the claim only, never the forge.
+review_extra_round_record_ok() { # FILE PR [LIMIT]
+  local file=$1 pr=$2 limit=${3:-}
   if [ -z "$limit" ]; then
     limit=$(policy '(.limits.maxReviewRounds // 3) as $n | if ($n|type)=="number" and $n==($n|floor) then (if $n < 1 then 1 else $n end) else 3 end' 2>/dev/null) || limit=3
     [[ "$limit" =~ ^[0-9]+$ ]] && [ "$limit" -ge 1 ] || limit=3
   fi
-  key=$(basename "$(dirname "$file")")
   jq -e --arg pr "$pr" --argjson limit "$limit" '
     (.reviewRounds|type)=="object"
     and ((.reviewRounds.pr // "")|tostring) == $pr
@@ -228,7 +219,22 @@ review_extra_round_eligible() { # FILE PR [LIMIT] [HANDLED_CR]
                     elif .lastRound != null then .lastRound == $latest
                     elif .firstRound != null then .firstRound == $latest
                     else true end)))
-  ' "$file" >/dev/null 2>&1 || return 1
+  ' "$file" >/dev/null 2>&1
+}
+# review_extra_round_eligible FILE PR [LIMIT] [HANDLED_CR]: 0 when an extra review round may
+# start: limits.autoExtraReviewRounds is above 0, the claim's review record for PR allows it,
+# and no non-review blocker is present: no unresolved review thread, no conflict with the base
+# branch, no stale factory review or owner approval, and no failing or unreadable required
+# checks. Any blocker read that cannot be read counts as a non-review blocker. With the key
+# missing or 0 this makes no forge calls. bin/remediate.sh and bin/run.sh both call this
+# judgement so they always agree.
+review_extra_round_eligible() { # FILE PR [LIMIT] [HANDLED_CR]
+  local file=$1 pr=$2 limit=${3:-} handled=${4:-} auto key raw rc lines mergeable ca_out ca_rc
+  auto=$(max_auto_extra_review_rounds 2>/dev/null) || auto=0
+  [[ "$auto" =~ ^[0-9]+$ ]] || auto=0
+  [ "$auto" -gt 0 ] || return 1
+  review_extra_round_record_ok "$file" "$pr" "$limit" || return 1
+  key=$(basename "$(dirname "$file")")
   jq -e '.staleReviewPending != true' "$file" >/dev/null 2>&1 || return 1
   review_blockers_read "$file" "$pr" "$handled" || return 1
   [ "$REVIEW_THREADS" -eq 0 ] || return 1

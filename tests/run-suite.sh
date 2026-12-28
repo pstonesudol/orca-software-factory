@@ -910,7 +910,7 @@ run_fix_not_review() { # KEY ENV...
   eligible_review_record "$f" 4
   : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
   rc=0; env "$@" "$SFT/bin/run.sh" "$k" fix stub/a > "$T/run-$k.out" 2>&1 || rc=$?
-  ok "DEV-759 F1 $k: a normal round starts one worker and charges no extraReviewRounds or review kind" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and (has(\"lastFixRoundKind\")|not) and (.extraReviewRounds // 0)==0' '$f' >/dev/null"
+  ok "DEV-759 F1 $k: a normal round starts one worker, charges attempts and no extraReviewRounds" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .lastFixRoundKind==\"real\" and .lastFixRoundDispatch==\"disp-run-1\" and .attempts==1 and (.extraReviewRounds // 0)==0' '$f' >/dev/null"
 }
 run_fix_not_review ENG-250 STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]'
 run_fix_not_review ENG-251 STUB_MERGEABLE=conflict
@@ -923,7 +923,25 @@ eligible_review_record "$F255" 4
 jq '.staleReviewPending=true' "$F255" > "$F255.tmp.$$" && mv "$F255.tmp.$$" "$F255"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; "$SFT/bin/run.sh" ENG-255 fix stub/a > "$T/run255.out" 2>&1 || rc=$?
-ok "DEV-759 F1 ENG-255: a stale review marker next to the findings keeps the round normal" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and (has(\"lastFixRoundKind\")|not) and (.extraReviewRounds // 0)==0' '$F255' >/dev/null"
+ok "DEV-759 F1 ENG-255: a stale review marker next to the findings keeps the round normal" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .lastFixRoundKind==\"real\" and .attempts==1 and (.extraReviewRounds // 0)==0' '$F255' >/dev/null"
+
+new_claim ENG-259
+F259="$SFT/state/claims/test-app/ENG-259/state.json"
+eligible_review_record "$F259" 4
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' WORKER_UNKNOWN_MODELS="stub/a" "$SFT/bin/run.sh" ENG-259 fix stub/a > "$T/run259.out" 2>&1 || rc=$?
+ok "DEV-759 F1/F3 ENG-259: unknown direct real round leaves a real fixStartPending and charges nothing yet" "[ $rc = 7 ] && jq -e '.fixStartPending.roundKind==\"real\" and (.attempts // 0)==0 and (.extraReviewRounds // 0)==0' '$F259' >/dev/null"
+WT259="$HOME/orca/workspaces/test-app/eng-259-wt"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_WORKER_LIST="$(jq -nc --arg w "repo-id::${WT259}" '{ok:true,result:{workers:[{workspace:$w,liveness:"live",dispatchId:"disp-real-adopt"}],scope:{source:"all"},nextCursor:null}}')" "$SFT/bin/run.sh" ENG-259 fix stub/a > "$T/run259-adopt.out" 2>&1 || rc=$?
+ok "DEV-759 F1/F3 ENG-259: adoption charges attempts once, not extraReviewRounds, like remediate" "[ $rc = 5 ] && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e '.dispatchId==\"disp-real-adopt\" and .lastFixRoundKind==\"real\" and .attempts==1 and (.extraReviewRounds // 0)==0 and (has(\"fixStartPending\")|not)' '$F259' >/dev/null"
+
+new_claim ENG-260
+F260="$SFT/state/claims/test-app/ENG-260/state.json"
+eligible_review_record "$F260" 4
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; STUB_MERGEABLE=conflict WORKER_FAIL_MODELS="stub/a stub/b" "$SFT/bin/run.sh" ENG-260 fix stub/a > "$T/run260.out" 2>&1 || rc=$?
+ok "DEV-759 F1/F3 ENG-260: a proven failed normal round clears pending and charges nothing" "[ $rc = 1 ] && jq -e '(.attempts // 0)==0 and (.extraReviewRounds // 0)==0 and (has(\"fixStartPending\")|not) and (has(\"lastFixRoundKind\")|not)' '$F260' >/dev/null"
 
 echo "--- DEV-759 F3: an unknown direct extra review start records pending so adoption counts it once"
 new_claim ENG-256
