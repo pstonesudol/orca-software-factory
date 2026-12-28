@@ -88,6 +88,17 @@ case "$SF_START_PROBE" in
     exit 8;;
 esac
 [ -n "$CHECKS_RE" ] && [[ "$REQUIRED_COUNT" =~ ^[1-9][0-9]*$ ]] || fail "missing or invalid repository CI configuration"
+# A merge run started directly (not by recover.sh or remediate.sh, which already counted and spent the
+# record before launching this script) still continues a finished clash repair while the claim carries
+# lastFixRoundKind clash: charge that clash round and spend the fix round record here, in one write
+# under the claim lock already held. A later rerun then reads no record and counts a real-problem round.
+MERGE_F="$(claim_dir "$K")/state.json"
+if [ -f "$MERGE_F" ] && [ "$(last_fix_round_kind "$MERGE_F")" = clash ]; then
+  case "$(jq -r '.stage // empty' "$MERGE_F" 2>/dev/null)" in
+    review|ci-wait|pr-maintenance|merge-queue|merging|awaiting-approval)
+      count_round "$MERGE_F" clash 0 "" 1 "" || true;;
+  esac
+fi
 # CI_ERR_FILE: cr_checks's own stderr for the most recent req() call, as a real file, never a variable req() sets:
 # req() is normally called as "s=$(req)", a command substitution, which runs the whole function in a subshell, so any
 # plain variable assignment inside it (the previous round's $CI_ERR) is thrown away the instant the subshell exits and
