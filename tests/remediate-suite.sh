@@ -2910,6 +2910,7 @@ ok "F1: a second rerun with another cause after the spent record counts in attem
 
 echo "--- DEV-757 round 3 F1: a proven hand-started clash review keeps counting as a clash round after approval"
 hand_clash_claim
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456 | jq -c '. + {state:"open"}')]"
 rc=$(STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
 ok "F1 hand: a proven hand start writes the clash round record with the fix dispatch in the write that spends clashCountedHead" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && grep -q 'moved ENG-1 to stage review' '$T/log/out' && ! grep -q 'orca linear comment add' '$STUB_LOG' && jq -e '.stage==\"review\" and .attempts==3 and .clashRounds==1 and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-hand\" and (has(\"clashCountedHead\")|not)' '$F' >/dev/null"
 NOW=$(date -u +%FT%TZ)
@@ -2973,8 +2974,6 @@ matrix_mark_approved() {
   jq --arg n "$NOW" '.reviewApproved=true | .reviewPostedHead="def456" | .staleReviewPending=false |
       .stageStartedAt=$n | .updatedAt=$n | .startedAt=$n | .heartbeatAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
   "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
-  reset_env
-  STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/matrix-recover" 2>&1
 }
 matrix_wait_merge() {
   for _i in $(seq 1 50); do grep -q 'merge-stub ENG-1 5' "$STUB_LOG" 2>/dev/null && break; sleep 0.02; done
@@ -3012,6 +3011,8 @@ for row in remediate-clash remediate-real proven-hand unproven-hand; do
   esac
   matrix_mark_approved
   ok "$row / approved: no counter moves (total 0) before the merge rerun" "jq -e '.reviewApproved==true and .attempts==1 and .clashRounds==1' '$F' >/dev/null"
+  reset_env
+  STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/matrix-recover" 2>&1
   if [ "$kind" = clash ]; then
     ok "$row / recover runs before merge.sh: clashRounds +1 (total 1), attempts unchanged, record spent" "grep -q 'restarted merge for ENG-1 PR 5' '$T/log/matrix-recover' && ! grep -q 'released ENG-1' '$T/log/matrix-recover' && jq -e '.attempts==1 and .clashRounds==2 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
   else
