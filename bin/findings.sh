@@ -312,10 +312,8 @@ case "$CMD" in
   OQ=$(jq -r '.reviewRounds.ownerQuestionAt // empty' "$F")
   STOP_FLAG=$(jq -r '.reviewRounds.stop // false' "$F")
   STOP_REASON=$(jq -r '.reviewRounds.stopReason // empty' "$F")
-  NEW_STOP=0
   EXTRA_USED=0
   if [ -z "$OLD_OQ" ] && [ -n "$OQ" ] && [ "$OQ" = "$NOW" ] && [ "$V" = CHANGES_REQUESTED ]; then
-    NEW_STOP=1
     EXTRA_USED=$(( CHANGES > LIMIT ? CHANGES - LIMIT : 0 ))
     [ "$EXTRA_USED" -le "$AUTO" ] || EXTRA_USED=$AUTO
     QUESTION="$TMP/$K-review-rounds-question.md"
