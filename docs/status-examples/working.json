@@ -23,7 +23,8 @@
     "maxHeld": 10,
     "stageTimeoutMinutes": 45,
     "ciWaitMaxMinutes": 60,
-    "maxAttempts": 3
+    "maxAttempts": 3,
+    "maxClashRounds": 10
   },
   "repositories": [
     {
@@ -84,7 +85,8 @@
       "workspace": {
         "name": "ENG-101",
         "branch": "factory/ENG-101"
-      }
+      },
+      "clashRounds": 0
     },
     {
       "issue": "ENG-104",
@@ -128,7 +130,8 @@
       "workspace": {
         "name": "ENG-104",
         "branch": "factory/ENG-104"
-      }
+      },
+      "clashRounds": 0
     },
     {
       "issue": "ENG-105",
@@ -172,7 +175,8 @@
       "workspace": {
         "name": "ENG-105",
         "branch": "factory/ENG-105"
-      }
+      },
+      "clashRounds": 0
     },
     {
       "issue": "ENG-106",
@@ -216,7 +220,8 @@
       "workspace": {
         "name": "ENG-106",
         "branch": "factory/ENG-106"
-      }
+      },
+      "clashRounds": 0
     }
   ],
   "ownerQueue": [],

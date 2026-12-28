@@ -149,10 +149,10 @@ block_fields=(
   'enabled intakePause templateCommit version'
   'owner reason setAt expiresAt'
   'approve'
-  'slots slotsUsed held maxHeld stageTimeoutMinutes ciWaitMaxMinutes maxAttempts'
+  'slots slotsUsed held maxHeld stageTimeoutMinutes ciWaitMaxMinutes maxAttempts maxClashRounds'
   'name slug forge url mergeMode'
   'issue title issueUrl kind repository'
-  'stage status statusReason needsOwner ownerAction attempts skipped'
+  'stage status statusReason needsOwner ownerAction attempts clashRounds skipped'
   'startedAt stageStartedAt lastProgressAt waitingSince timeoutAt'
   'pr issue'
   'route verdict approved waitUntil'
@@ -207,11 +207,11 @@ for f in "${files[@]}"; do
   ok "$base: factory keys match documented set" \
     "jq -e '(.factory | type == \"object\" and (keys == [\"enabled\",\"intakePause\",\"templateCommit\",\"version\"]))' '$f' >/dev/null"
   ok "$base: limits keys match documented set" \
-    "jq -e '(.limits | type == \"object\" and (keys == [\"ciWaitMaxMinutes\",\"held\",\"maxAttempts\",\"maxHeld\",\"slots\",\"slotsUsed\",\"stageTimeoutMinutes\"]))' '$f' >/dev/null"
+    "jq -e '(.limits | type == \"object\" and (keys == [\"ciWaitMaxMinutes\",\"held\",\"maxAttempts\",\"maxClashRounds\",\"maxHeld\",\"slots\",\"slotsUsed\",\"stageTimeoutMinutes\"]))' '$f' >/dev/null"
   ok "$base: repository rows match documented keys" \
     "jq -e '(.repositories == null) or (.repositories | type == \"array\" and all(.[]; type == \"object\" and (keys == [\"forge\",\"mergeMode\",\"name\",\"slug\",\"url\"])))' '$f' >/dev/null"
   ok "$base: claim rows match documented keys" \
-    "jq -e '(.claims == null) or (.claims | type == \"array\" and all(.[]; type == \"object\" and (keys == [\"attempts\",\"blockedBy\",\"issue\",\"issueUrl\",\"kind\",\"lastProgressAt\",\"needsOwner\",\"ownerAction\",\"pr\",\"repository\",\"review\",\"skipped\",\"stage\",\"stageStartedAt\",\"startedAt\",\"status\",\"statusReason\",\"timeoutAt\",\"title\",\"waitingSince\",\"worker\",\"workspace\"])))' '$f' >/dev/null"
+    "jq -e '(.claims == null) or (.claims | type == \"array\" and all(.[]; type == \"object\" and (keys == [\"attempts\",\"blockedBy\",\"clashRounds\",\"issue\",\"issueUrl\",\"kind\",\"lastProgressAt\",\"needsOwner\",\"ownerAction\",\"pr\",\"repository\",\"review\",\"skipped\",\"stage\",\"stageStartedAt\",\"startedAt\",\"status\",\"statusReason\",\"timeoutAt\",\"title\",\"waitingSince\",\"worker\",\"workspace\"])))' '$f' >/dev/null"
   ok "$base: claim blockedBy keys match documented set" \
     "jq -e '(.claims == null) or (.claims | all(.[]; (.blockedBy | type == \"object\" and (keys == [\"issue\",\"pr\"]))))' '$f' >/dev/null"
   ok "$base: claim review keys match documented set" \
@@ -318,7 +318,8 @@ for f in "${files[@]}"; do
           (.owner | str) and (.reason | str_or_null) and (.setAt | str_or_null) and (.expiresAt | str)))) and
       (.limits | (.slots | int_or_null) and (.slotsUsed | int_or_null) and (.held | int_or_null) and
         (.maxHeld | int_or_null) and (.stageTimeoutMinutes | int_or_null) and
-        (.ciWaitMaxMinutes | int_or_null) and (.maxAttempts | int_or_null)) and
+        (.ciWaitMaxMinutes | int_or_null) and (.maxAttempts | int_or_null) and
+        (.maxClashRounds | int_or_null)) and
       (.repositories == null or (.repositories | all(.[];
         (.name | str) and (.slug | str_or_null) and (.forge | str_or_null) and
         (.url | str_or_null) and (.mergeMode | str_or_null)))) and
@@ -328,6 +329,7 @@ for f in "${files[@]}"; do
         (.stage | str_or_null) and (.status | str_or_null) and (.statusReason | str_or_null) and
         (.needsOwner | bool_or_null) and (.ownerAction | str_or_null) and
         (.attempts | int_or_null) and
+        (.clashRounds | int_or_null) and
         (.skipped == null or (.skipped | type == \"array\" and all(.[]; type == \"string\"))) and
         (.blockedBy | (.pr | int_or_null) and (.issue | str_or_null)) and
         (.review | (.route | str_or_null) and (.verdict | str_or_null) and (.approved | bool_or_null)) and

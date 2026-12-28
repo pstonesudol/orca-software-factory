@@ -126,6 +126,7 @@ ok "the report names the doctor mode, exit code and RESULT counts" "grep -q '^do
 ok "the report has per-section doctor counts" "grep -qE '^- 1\\. Tools: [0-9]+ pass, [0-9]+ warn, [0-9]+ fail\$' '$T/base.md' && grep -qE '^- 2\\. Install files: [0-9]+ pass, [0-9]+ warn, [0-9]+ fail\$' '$T/base.md' && grep -qE '^- 3\\. Policy: [0-9]+ pass, [0-9]+ warn, [0-9]+ fail\$' '$T/base.md'"
 ok "a non-allowlisted doctor finding is counted, not copied" "grep -qE '^- [0-9]+ other findings? in 8\\. Bot folders\$' '$T/base.md'"
 ok "the report names the policy switches and limits" "grep -q '^enabled: false\$' '$T/base.md' && grep -q '^mode: hybrid\$' '$T/base.md' && grep -q '^merge.allowBotMerge: false\$' '$T/base.md' && grep -q '^limits.maxConcurrentImplementations: 1\$' '$T/base.md' && grep -q '^limits.maxHeldClaims: 10\$' '$T/base.md' && grep -q '^limits.stageTimeoutMinutes: ' '$T/base.md' && grep -q '^reconciliation.healthEveryMinutes: 60\$' '$T/base.md'"
+ok "the report names limits.maxClashRounds instead of counting it as unknown" "grep -q '^limits.maxClashRounds: 10\$' '$T/base.md' && ! grep -q '^unknown policy settings:' '$T/base.md'"
 ok "the report names the repository count and per-repository allowlisted fields only" "grep -q '^repositories: 1\$' '$T/base.md' && grep -q '^repository 1 forge: github\$' '$T/base.md' && grep -q '^repository 1 allowBotMerge: false\$' '$T/base.md' && grep -q '^repository 1 requiredCheckCount: 2\$' '$T/base.md' && grep -q '^repository 1 preMergeStatus: set\$' '$T/base.md' && grep -q '^repository 1 stages.skip: spec\$' '$T/base.md'"
 ok "stages.skip is emitted with known names" "grep -q '^stages.skip: triage\$' '$T/base.md' && grep -q '^stages.skip count: 1\$' '$T/base.md'"
 ok "models and ideas.models are emitted when safe" "grep -q '^models.developer: stub/model-a, stub/model-b\$' '$T/base.md' && grep -q '^ideas.models.design: stub/model-c, stub/model-d\$' '$T/base.md'"
@@ -515,6 +516,7 @@ ord_lines=(
   "fix|fix worker fix-12 finished"
   "fix|fix worker fix-13 finished cleanly"
   "fix|fix worker started for PR 13: blocker 1 unresolved review thread(s), round 2 of 3"
+  "fix|fix worker started for PR 14: blocker a conflict with the base branch, round 1 of 10, clash round, limit limits.maxClashRounds"
   "watchdog|rechecking automated reviews, rerunning merge for PR 14 (deadline 1700000000 pinned on the claim)"
 )
 fail_lines=(
