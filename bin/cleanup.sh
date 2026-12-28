@@ -40,6 +40,12 @@
 # same removals as a real sweep; no claim file is written. A live working worker on a finished ticket is left
 # until its turn ends, then the idle path or the next sweep releases the claim.
 # Exit codes for the sweep: 0 ran (held items are normal), 1 a backup or removal failed, 2 a setup failure.
+# --dry and --pending are read-only: skip the running record and keep it skipped in every child script.
+case " $* " in
+  *" --dry "*|*" --pending "*)
+    FACTORY_RUNNING_RECORD=none
+    export FACTORY_RUNNING_RECORD;;
+esac
 . "$(dirname "$0")/lib.sh"
 # shellcheck disable=SC2034 # read by bin/forge.sh's cr_* functions at call time
 FORGE_READONLY=1   # this script only reads the forge; workspace removal is local through orca
