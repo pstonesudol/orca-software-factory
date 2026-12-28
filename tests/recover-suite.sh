@@ -1586,15 +1586,22 @@ handover_claim disp-1 "2026-01-02T03:04:05Z"
 cp "$HC" "$T/ho-loop.before"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_HANDOVER_MAP="disp-1=disp-2 disp-2=disp-1" "$SFT/bin/recover.sh" > "$T/log/recover-ho-loop" 2>&1; rc=$?
-ok "handover loop: exits 2, starts nothing, releases nothing and leaves the claim byte for byte unchanged" "[ $rc = 2 ] && cmp -s '$HC' '$T/ho-loop.before' && ! grep -q '^orca orchestration worker-start\|^orca orchestration worker-stop\|^orca orchestration worker-release' '$STUB_LOG' && ! grep -q '^orca linear label\|^orca linear comment\|^orca linear status set' '$STUB_LOG'"
+ok "handover loop: exits 0, starts nothing, releases nothing and leaves the claim byte for byte unchanged" "[ $rc = 0 ] && cmp -s '$HC' '$T/ho-loop.before' && ! grep -q '^orca orchestration worker-start\|^orca orchestration worker-stop\|^orca orchestration worker-release' '$STUB_LOG' && ! grep -q '^orca linear label\|^orca linear comment\|^orca linear status set' '$STUB_LOG'"
 ok "handover loop: says the chain could not be read in one printed line and one logged line" "grep -q 'skip ENG-1: worker disp-1 chain could not be read, not released' '$T/log/recover-ho-loop' && grep -q 'worker disp-1 chain could not be read' '$SFT/logs/factory.jsonl'"
 
 handover_claim disp-1 "2026-01-02T03:04:05Z"
 cp "$HC" "$T/ho-unread.before"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_HANDOVER_MAP="disp-1=disp-2" STUB_WORKER_SHOW_FAIL_IDS="disp-2" "$SFT/bin/recover.sh" > "$T/log/recover-ho-unread" 2>&1; rc=$?
-ok "handover unreadable reply: exits 2, starts nothing, releases nothing and leaves the claim byte for byte unchanged" "[ $rc = 2 ] && cmp -s '$HC' '$T/ho-unread.before' && ! grep -q '^orca orchestration worker-start\|^orca orchestration worker-stop\|^orca orchestration worker-release' '$STUB_LOG' && ! grep -q '^orca linear label\|^orca linear comment\|^orca linear status set' '$STUB_LOG'"
+ok "handover unreadable reply: exits 0, starts nothing, releases nothing and leaves the claim byte for byte unchanged" "[ $rc = 0 ] && cmp -s '$HC' '$T/ho-unread.before' && ! grep -q '^orca orchestration worker-start\|^orca orchestration worker-stop\|^orca orchestration worker-release' '$STUB_LOG' && ! grep -q '^orca linear label\|^orca linear comment\|^orca linear status set' '$STUB_LOG'"
 ok "handover unreadable reply: says the chain could not be read in one printed line and one logged line" "grep -q 'skip ENG-1: worker disp-1 chain could not be read, not released' '$T/log/recover-ho-unread' && grep -q 'worker disp-1 chain could not be read' '$SFT/logs/factory.jsonl'"
+
+for st in Done Canceled; do
+  handover_claim disp-1 "2026-01-02T03:04:05Z"
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  STUB_WORKER_SHOW_FAIL_IDS="disp-1" STUB_LINEAR_STATE="$st" "$SFT/bin/recover.sh" > "$T/log/recover-ho-finished-$st" 2>&1; rc=$?
+  ok "$st ticket with an unreadable chain still reaches the ticket state rule: skip line, exit 0, no worker started or released" "[ $rc = 0 ] && grep -q 'skip ENG-1: ticket is $st, leaving the claim for cleanup/finish' '$T/log/recover-ho-finished-$st' && ! grep -q '^orca orchestration worker-start\|^orca orchestration worker-stop\|^orca orchestration worker-release' '$STUB_LOG' && ! grep -q '^orca linear label\|^orca linear comment\|^orca linear status set' '$STUB_LOG'"
+done
 
 handover_claim disp-solo "2026-01-02T03:04:05Z"
 jq '.startedAt="2026-01-02T03:04:05Z"' "$HC" > "$HC.tmp" && mv "$HC.tmp" "$HC"

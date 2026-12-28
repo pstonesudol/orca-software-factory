@@ -182,6 +182,7 @@ for K in $("$SF/bin/claimctl.sh" active); do
   LOCK_HELD=1
   MERGED_EXCEPTION=0
   STALE_REVIEW_IGNORED=0
+  CHAIN_UNREADABLE=0
   CI_CLAIM_SNAPSHOT=""
   F="$(claim_dir "$K")/state.json"; STAGE=$(jq -r .stage "$F"); D=$(jq -r '.dispatchId // empty' "$F"); A=$(jq -r '.attempts // 0' "$F")
   LAST_FIX_KIND=$(last_fix_round_kind "$F")
@@ -202,10 +203,12 @@ for K in $("$SF/bin/claimctl.sh" active); do
   if [ -n "$(jq -r '.reviewWaitUntil // empty' "$F")" ]; then echo "skip $K: waiting for automated reviews (the watchdog handles it)"; unlock_claim; continue; fi
   live "$D"; LIVE_RC=$?
   if [ "$LIVE_RC" = 2 ]; then
+    # An unreadable chain is a kept claim, not a failed read of the run: print and log the keep and
+    # continue with the other claims. It still reaches the ticket-state gate below, so a Done or
+    # Canceled ticket is handled by its own rule (including the merged exception) rather than kept here.
     echo "skip $K: worker $D chain could not be read, not released"
     log "$K" recover "worker $D chain could not be read (failed read, loop or hop cap), not released"
-    READ_FAILED=1
-    unlock_claim; continue
+    CHAIN_UNREADABLE=1
   fi
   if [ "$LIVE_RC" = 0 ]; then
     LATEST_D=${SF_CHAIN_DISPATCH:-$D}
@@ -217,10 +220,10 @@ for K in $("$SF/bin/claimctl.sh" active); do
     fi
     unlock_claim; continue
   fi
-  if [ "$AGE" -gt "$LIMIT" ]; then echo "skip $K: idle ${AGE}m, the watchdog handles it"; unlock_claim; continue; fi
+  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$AGE" -gt "$LIMIT" ]; then echo "skip $K: idle ${AGE}m, the watchdog handles it"; unlock_claim; continue; fi
   # A fresh heartbeat can hide a stale stage from the deferral above. Keep the same bounded pending-CI and fresh-push
   # exemptions watchdog.sh applies, so recovery does not release or relaunch a claim that is only waiting on CI.
-  if [ "$AGE_NOHB" -gt "$LIMIT" ]; then
+  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$AGE_NOHB" -gt "$LIMIT" ]; then
     CPR=$(jq -r '.prNumber // empty | select(type=="number")' "$F" 2>/dev/null)
     if ! [[ "$CPR" =~ ^[0-9]+$ ]]; then
       CLRC=0
@@ -311,21 +314,23 @@ for K in $("$SF/bin/claimctl.sh" active); do
    ci-wait|pr-maintenance|merge-queue|merging|fix) LOCKCHECK=1;;
    *) [ "$REVIEW_APPROVAL_RECORDED" = 1 ] && LOCKCHECK=1;;
   esac
-  if [ "$LOCKCHECK" = 1 ] && [ -n "$MPR" ] && pr_locked "$MPR"; then
+  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$LOCKCHECK" = 1 ] && [ -n "$MPR" ] && pr_locked "$MPR"; then
     echo "skip $K: PR $MPR is held by a live merge or remediation (stage $STAGE)"; unlock_claim; continue
   fi
   # A bot review inside its reply window is healthy work in flight: the bot is running and no
   # worker will start for it, so this is decided before the attempt cap. Otherwise a claim whose
   # earlier stages used up the attempts is released as needs-human in the middle of a good review.
   BOTWAIT=0 # 1 = bot review in flight and inside the window, 2 = past the window, 0 = not the bot-wait case
-  if [ "$REVIEW_APPROVED" = 0 ] && [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] && [ -z "$(jq -r '.botReplyAt // empty' "$F")" ]; then
+  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$REVIEW_APPROVED" = 0 ] && [ "$STAGE" = "review" ] && [ "$(jq -r '.reviewRoute // empty' "$F")" = "bot" ] && [ -z "$(jq -r '.botReplyAt // empty' "$F")" ]; then
     BOTTO=$(bot_reply_timeout); BOTS=$(jq -r '.botSentAt // empty' "$F")
     if [ -n "$BOTS" ]; then BOTAGE=$(( ( $(now_epoch) - $(iso_to_epoch "$BOTS") ) / 60 )); else BOTAGE=$BOTTO; fi
     if [ "$BOTAGE" -lt "$BOTTO" ]; then BOTWAIT=1; else BOTWAIT=2; fi
   fi
-  if [ "$BOTWAIT" = 1 ]; then echo "skip $K: bot review running (${BOTAGE} of ${BOTTO} minutes)"; unlock_claim; continue; fi
-  HANDBACK_RC=0
-  handback_check "$K" "$F" "$DRY" || HANDBACK_RC=$?
+  if [ "$CHAIN_UNREADABLE" = 0 ] && [ "$BOTWAIT" = 1 ]; then echo "skip $K: bot review running (${BOTAGE} of ${BOTTO} minutes)"; unlock_claim; continue; fi
+  HANDBACK_RC=1
+  if [ "$CHAIN_UNREADABLE" = 0 ]; then
+    handback_check "$K" "$F" "$DRY" || HANDBACK_RC=$?
+  fi
   if [ "$HANDBACK_RC" = 2 ]; then
     echo "skip $K: could not read the Linear labels or state of $K"
     log "$K" recover "could not read the Linear labels or state of $K, skipping"
@@ -360,6 +365,11 @@ for K in $("$SF/bin/claimctl.sh" active); do
       [ "$DRY" = 1 ] || log "$K" recover "could not read the Linear state of $K, skipping"
       unlock_claim; continue;;
   esac
+  if [ "$CHAIN_UNREADABLE" = 1 ] && [ "$MERGED_EXCEPTION" = 0 ]; then
+    # The chain keep was already printed and logged above; a finished ticket has now had its own
+    # say, and a Done merge-stage ticket with a merged pull request still falls through to finish.
+    unlock_claim; continue
+  fi
   if [ "$STALE_REVIEW_IGNORED" = 1 ]; then
     log "$K" recover "stale review approval ignored: reviewed head ${RPHEAD:-none}, current head ${CUR_HEAD:0:7}"
   fi

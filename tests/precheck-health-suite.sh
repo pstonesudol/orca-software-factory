@@ -70,6 +70,9 @@ cat > "$T/stub/orca" <<'EOS'
 echo "orca $*" >> "$STUB_LOG"
 case "$1 $2" in
   "orchestration worker-show")
+    d=""; shift 2
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    case " ${STUB_WORKER_SHOW_FAIL_IDS:-} " in *" $d "*) echo "orca: simulated worker-show failure for $d" >&2; exit 1;; esac
     if [ -n "${STUB_WORKER_JSON:-}" ]; then printf '%s\n' "$STUB_WORKER_JSON"; else
       if [ "${STUB_WORKER_DOWN:-0}" = 1 ]; then echo '{"ok":true,"result":{"stage":"settled"}}';
       else echo '{"ok":true,"result":{"stage":"running"}}'; fi
@@ -122,7 +125,7 @@ defaults() {
   rm -rf "$SF/state/claims/test-app"; mkdir -p "$SF/state/claims/test-app"
   rm -f "$T"/checks-*.json "$T"/checks-*.fail
   rm -f "$SF/logs/factory.jsonl" "$SF/state/score-failures-reported.json"
-  unset STUB_LIST_FAIL STUB_CHECKS_FAIL STUB_LABELS_FAIL STUB_WHOAMI_FAIL STUB_COMMENTS_FAIL STUB_THREADS_FAIL STUB_ACTIVITY_FAIL STUB_PUSHED_FAIL STUB_STATE_FAIL STUB_WORKER_DOWN STUB_WORKER_RC STUB_WORKER_JSON STUB_PUSHED_AT STUB_HEAD_FAIL STUB_REVIEWS_FAIL STUB_LATEST_REVIEWS_JSON STUB_LINEAR_FAIL STUB_LINEAR_LABELS_JSON STUB_LINEAR_RAW STUB_PR_5_LABELS_JSON STUB_PR_6_LABELS_JSON
+  unset STUB_LIST_FAIL STUB_CHECKS_FAIL STUB_LABELS_FAIL STUB_WHOAMI_FAIL STUB_COMMENTS_FAIL STUB_THREADS_FAIL STUB_ACTIVITY_FAIL STUB_PUSHED_FAIL STUB_STATE_FAIL STUB_WORKER_DOWN STUB_WORKER_RC STUB_WORKER_JSON STUB_WORKER_SHOW_FAIL_IDS STUB_PUSHED_AT STUB_HEAD_FAIL STUB_REVIEWS_FAIL STUB_LATEST_REVIEWS_JSON STUB_LINEAR_FAIL STUB_LINEAR_LABELS_JSON STUB_LINEAR_RAW STUB_PR_5_LABELS_JSON STUB_PR_6_LABELS_JSON
   rm -f "$STUB_LINEAR_LABELS_FILE"
   export STUB_PR_LIST_JSON='[]' STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_THREADS=0
   STUB_PUSHED_AT="$(ago 600)"; export STUB_HEAD_SHA=abc123 STUB_PUSHED_AT
@@ -230,15 +233,36 @@ claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"dev","stageStarted
 run
 ok "a stale claim that makes watchdog --dry print WOULD release exits 0" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
 
-# A stale claim whose worker chain cannot be read is kept until the hard cap, and the health
-# precheck does not wake for it before the cap.
+# A stale claim whose worker chain cannot be read is a normal kept claim until the hard cap: its
+# dry run exits 0 and logs its line, and the health precheck does not wake for it before the cap.
 defaults
 claim ENG-18 '{"issue":"ENG-18","repo":"acme/test-app","stage":"dev","dispatchId":"disp-down","stageStartedAt":"'"$(ago 7200)"'","updatedAt":"'"$(ago 7200)"'"}'
 cp "$SF/state/claims/test-app/ENG-18/state.json" "$T/eng-18-before.json"
 run STUB_WORKER_RC=1
-ok "a stale claim whose worker chain cannot be read does not wake the health precheck before the hard cap" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh): recover.sh --dry failed (exit 2)' '$T/err' && grep -q 'worker disp-down chain could not be read, not released' '$T/err' && cmp -s '$T/eng-18-before.json' '$SF/state/claims/test-app/ENG-18/state.json'"
+ok "a stale claim whose worker chain cannot be read does not wake the health precheck before the hard cap" "[ $rc = 1 ] && [ ! -s '$T/err' ] && grep -q 'worker disp-down chain could not be read (failed read, loop or hop cap), not released' '$SF/logs/factory.jsonl' && cmp -s '$T/eng-18-before.json' '$SF/state/claims/test-app/ENG-18/state.json'"
 env STUB_WORKER_RC=1 GH_TRY_FAST=1 "$SF/bin/watchdog.sh" > "$T/wd-unreadable" 2>&1; rc_wd=$?
 ok "the real sweep keeps the unreadable chain claim unchanged before the hard cap" "[ $rc_wd = 0 ] && grep -q 'ok ENG-18: stage dev idle [0-9]*m but the worker chain for disp-down could not be read, not released' '$T/wd-unreadable' && jq -e '.stage==\"dev\" and (has(\"workerProbeFails\") | not)' '$SF/state/claims/test-app/ENG-18/state.json' >/dev/null"
+
+# An unreadable chain next to a claim that needs a resume still lets the health precheck wake for
+# the second claim, and the unreadable claim stays unchanged.
+defaults
+claim ENG-18 '{"issue":"ENG-18","repo":"acme/test-app","stage":"dev","dispatchId":"disp-down","stageStartedAt":"'"$(ago 7200)"'","updatedAt":"'"$(ago 7200)"'"}'
+claim ENG-30 '{"issue":"ENG-30","repo":"acme/test-app","stage":"dev","dispatchId":"disp-resume","stageStartedAt":"'"$(ago 600)"'","updatedAt":"'"$(ago 600)"'"}'
+cp "$SF/state/claims/test-app/ENG-18/state.json" "$T/eng-18-before-resume.json"
+cp "$SF/state/claims/test-app/ENG-30/state.json" "$T/eng-30-before-resume.json"
+run STUB_WORKER_SHOW_FAIL_IDS="disp-down" STUB_WORKER_JSON='{"ok":true,"result":{"stage":"settled","state":"succeeded","worker":{"state":"succeeded","stage":"settled"},"projection":{"stage":{"detail":"settled"},"liveness":{"verdict":"exited"}}}}'
+ok "an unreadable chain next to a claim that needs a resume still wakes the health precheck" "[ $rc = 0 ] && [ ! -s '$T/err' ] && cmp -s '$T/eng-18-before-resume.json' '$SF/state/claims/test-app/ENG-18/state.json' && cmp -s '$T/eng-30-before-resume.json' '$SF/state/claims/test-app/ENG-30/state.json'"
+
+# An unreadable chain next to a pull request with failing checks still lets the health precheck wake
+# for the pull request.
+defaults
+claim ENG-18 '{"issue":"ENG-18","repo":"acme/test-app","stage":"dev","dispatchId":"disp-down","stageStartedAt":"'"$(ago 7200)"'","updatedAt":"'"$(ago 7200)"'"}'
+claim ENG-4 '{"issue":"ENG-4","repo":"acme/test-app","stage":"done"}'
+cp "$SF/state/claims/test-app/ENG-18/state.json" "$T/eng-18-before-pr.json"
+open_prs '[{"number":4,"headBranch":"factory/ENG-4","labels":[],"mergeable":"clean"}]'
+printf '[{"name":"build","state":"fail"}]\n' > "$T/checks-4.json"
+run STUB_WORKER_SHOW_FAIL_IDS="disp-down"
+ok "an unreadable chain next to a pull request with failing checks still wakes the health precheck" "[ $rc = 0 ] && [ ! -s '$T/err' ] && cmp -s '$T/eng-18-before-pr.json' '$SF/state/claims/test-app/ENG-18/state.json'"
 
 # Past the hard cap the unreadable chain claim is released, so the health precheck wakes.
 defaults
