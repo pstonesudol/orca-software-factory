@@ -985,7 +985,16 @@ ok "a sweep that skips before the rerun leaves the clash fix round record in pla
 
 merge_claim 0 1 '.lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-done" | .clashCountedHead="newhead" | .checksGreenHead=null | del(.checksGreenHead)'
 run_recover_env
-ok "a real merge rerun spends the clash fix record and removes clashCountedHead" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==1 and .clashRounds==1 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not) and (has(\"clashCountedHead\")|not)' '$F' >/dev/null"
+ok "a real merge rerun on the recorded head spends the clash fix record and keeps clashCountedHead" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==1 and .clashRounds==1 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not) and .clashCountedHead==\"newhead\"' '$F' >/dev/null"
+
+echo "--- DEV-757 review round 2 F2: a real merge rerun keeps clashCountedHead only on the recorded head"
+merge_claim 0 0
+run_recover_env
+ok "F2 setup: a proven red check records the head in clashCountedHead" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && jq -e '.attempts==0 and .clashRounds==1 and .clashCountedHead==\"newhead\"' '$F' >/dev/null"
+run_recover_env STUB_COMPARE_FAIL=1
+ok "F2: a real merge rerun on the head recorded in clashCountedHead keeps the proof" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==1 and .clashRounds==1 and .clashCountedHead==\"newhead\"' '$F' >/dev/null"
+run_recover_env STUB_COMPARE_FAIL=1 STUB_PR_HEAD=nexthead STUB_NEW_HEAD=nexthead
+ok "F2: a real merge rerun on any other head removes clashCountedHead" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==2 and .clashRounds==1 and (has(\"clashCountedHead\")|not)' '$F' >/dev/null"
 
 # F6: approval-diff.sh temporary files are removed on every recover.sh exit.
 ok "no approval-diff temporary files are left in the factory tmp folder" "[ -z \"\$(find '$SFT/tmp' -maxdepth 1 \\( -name 'ghtry-*' -o -name 'cmp-*' \\) 2>/dev/null)\" ]"

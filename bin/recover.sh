@@ -555,7 +555,8 @@ for K in $("$SF/bin/claimctl.sh" active); do
            log "$K" recover "could not read the title of PR $PR to continue the merge queue, skipping"
          fi
        elif [ $DRY = 1 ]; then echo "WOULD rerun merge queue for $K PR $PR"; else
-         count_round "$F" "$ROUND_KIND" 0 "${PROOF_HEAD:-}"
+         CUR_HEAD=$(printf '%s\n' "$PRJ" | jq -r '.headSha // empty' 2>/dev/null) || CUR_HEAD=""
+         count_round "$F" "$ROUND_KIND" 0 "${PROOF_HEAD:-}" 1 "$CUR_HEAD"
          unlock_claim
          nohup "$SF/bin/merge.sh" "$K" "$PR" "$PT (#$PR)" > "$SF/logs/merge-$K.log" 2>&1 &
          log "$K" recover "merge queue restarted for PR $PR (log logs/merge-$K.log)"; echo "restarted merge for $K PR $PR"; fi
