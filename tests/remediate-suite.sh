@@ -2777,7 +2777,7 @@ cp "$SFT/bin/clear-approval.sh.real" "$SFT/bin/clear-approval.sh"; chmod +x "$SF
 echo "--- DEV-757: a hand-started fix after a proven clash is a clash round when it finishes"
 hand_clash_claim() { # EXTRA_JQ
   claim fix 3
-  jq '.clashRounds=1 | .prNumber=5 | .dispatchId="disp-hand" | .dispatchStage="fix" |
+  jq '.clashRounds=1 | .dispatchId="disp-hand" | .dispatchStage="fix" |
       .reviewApproved=false | .clashCountedHead="oldhead"'"${1:+ | }${1:-}" "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
   : > "$STUB_LABELS_FILE"
   rm -f "$STUB_LINEAR_LABELS_FILE"
@@ -2958,15 +2958,15 @@ matrix_reset_claim() { # START
   claim fix 1
   case "$1" in
     remediate-clash)
-      jq '.prNumber=5 | .clashRounds=1 | .dispatchId="disp-clash-done" | .dispatchStage="fix" |
+      jq '.clashRounds=1 | .dispatchId="disp-clash-done" | .dispatchStage="fix" |
           .lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-done" |
           .reviewApproved=false' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
     remediate-real)
-      jq '.prNumber=5 | .clashRounds=1 | .dispatchId="disp-real-done" | .dispatchStage="fix" |
+      jq '.clashRounds=1 | .dispatchId="disp-real-done" | .dispatchStage="fix" |
           .lastFixRoundKind="real" | .lastFixRoundDispatch="disp-real-done" |
           .reviewApproved=false' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
     proven-hand|unproven-hand)
-      jq '.prNumber=5 | .clashRounds=1 | .dispatchId="disp-hand" | .dispatchStage="fix" |
+      jq '.clashRounds=1 | .dispatchId="disp-hand" | .dispatchStage="fix" |
           .reviewApproved=false | .clashCountedHead="oldhead"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F";;
   esac
   prlist "[$(entry 5 factory/ENG-1 '[]' clean def456 | jq -c '. + {state:"open"}')]"
@@ -3220,5 +3220,66 @@ for row in remediate-real unproven-hand; do
   rc=$(STUB_COMPARE_OK=1 STUB_MERGE_BASE=othersha STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
   ok "$row / new owner approval while waiting: the stale approval is not accepted, the owner is asked under limits.maxRemediationAttempts and no counter moves" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG' && ! grep -qx merge-approved '$STUB_LABELS_FILE' && jq -e '.attempts==3 and .clashRounds==1 and .ownerAskedAt != null and .stage==\"fix\"' '$F' >/dev/null"
 done
+
+echo "--- DEV-757: real scripts on one claim in auto mode, never parked, count only clashRounds once per round"
+jq '.enabled=true | .merge.mode="auto" | .merge.allowBotMerge=false |
+    .models |= with_entries(.value=["stub/a","stub/b"]) |
+    .limits.maxRemediationAttempts=3 | .limits.maxClashRounds=10 |
+    .stageRouting.codeReviewer="worker" | .repositories["Test App"].requiredCheckCount=1' \
+  "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+it_reset() { : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"; rm -f "$STUB_WORKER_STARTED_FILE"; }
+it_wait_merge() {
+  local i=0
+  while [ "$i" -lt 200 ]; do
+    if grep -q 'NEEDS HUMAN: CI failed' "$SFT/logs/factory.jsonl" 2>/dev/null && ! "$SFT/bin/lock.sh" show pr-5 >/dev/null 2>&1; then break; fi
+    /bin/sleep 0.05; i=$((i+1))
+  done
+  /bin/sleep 0.05
+}
+claim review 3
+jq '.awaitingSince="2020-01-01T00:00:00Z" | .awaitingHead="greenhead" | .checksGreenHead="greenhead"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LABELS_FILE"; printf 'merge-approved\n' > "$STUB_LABELS_FILE"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456 | jq -c '. + {state:"open"}')]"
+printf 'No findings.\n' > "$T/it-review.md"
+printf 'QA: PASS\nAC1: verified\n' > "$T/it-qa.md"
+it_reset
+STUB_HEAD_SHA=def456 STUB_DIFF_TEXT='diff --git a b' "$SFT/bin/review-comment.sh" ENG-1 5 APPROVED "$T/it-review.md" "$T/it-qa.md" stub/a qa-model > "$T/log/it-approve1" 2>&1
+ok "real scripts setup: the real review comment approves the pull request at the current head" "jq -e '.attempts==3 and .reviewApproved==true and .reviewPostedHead==\"def456\" and (.reviewRounds.pr==5)' '$F' >/dev/null"
+it_reset
+IT_ENV=(STUB_COMPARE_OK=1 STUB_GREEN_HEAD=greenhead STUB_NEW_HEAD=def456
+  STUB_OLD_DIFF='diff --git a b' STUB_NEW_DIFF='diff --git a b' STUB_MERGE_BASE=def456
+  STUB_HEAD_SHA=def456 STUB_DIFF_TEXT='diff --git a b' STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1
+  'STUB_CHECKS_JSON=[{"name":"build","state":"fail"}]')
+it_rc=0
+env "${IT_ENV[@]}" "$SFT/bin/merge.sh" ENG-1 5 "Test (#5)" > "$T/log/it-merge1" 2>&1 || it_rc=$?
+ok "real scripts: merge.sh stops on a red required check without parking or writing prNumber" "[ $it_rc = 2 ] && grep -q 'CI failed' '$T/log/it-merge1' && jq -e '(.stage!=\"awaiting-approval\") and (has(\"prNumber\")|not) and (.onHold // false)==false' '$F' >/dev/null"
+it_reset
+env "${IT_ENV[@]}" "$SFT/bin/recover.sh" > "$T/log/it-recover1" 2>&1; it_rc=$?
+it_wait_merge
+ok "real scripts: recover proves the base-only failure, records the head and counts one clash round with no owner question" "[ $it_rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/it-recover1' && ! grep -q 'released ENG-1\|linear comment add\|linear label add ENG-1 --label needs-human' '$T/log/it-recover1' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==1 and .clashCountedHead==\"def456\" and (has(\"lastFixRoundKind\")|not) and (.ownerAskedAt // null)==null and (has(\"prNumber\")|not)' '$F' >/dev/null"
+it_reset
+STUB_HEAD_SHA=def456 STUB_DIFF_TEXT='diff --git a b' STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1 "$SFT/bin/run.sh" ENG-1 fix stub/a > "$T/log/it-handfix" 2>&1; it_rc=$?
+ok "real scripts: the hand-started fix keeps the recorded clash proof without a prNumber field" "[ $it_rc = 0 ] && jq -e '.stage==\"fix\" and .dispatchId==\"disp-1\" and .dispatchStage==\"fix\" and .clashCountedHead==\"def456\" and (has(\"prNumber\")|not)' '$F' >/dev/null"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean fix456 | jq -c '. + {state:"open"}')]"
+IT_ENV2=(STUB_COMPARE_OK=1 STUB_GREEN_HEAD=greenhead STUB_NEW_HEAD=fix456
+  STUB_OLD_DIFF='diff --git a b' STUB_NEW_DIFF='diff --git a c' STUB_MERGE_BASE=def456
+  STUB_HEAD_SHA=fix456 STUB_DIFF_TEXT='diff --git a c' STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1
+  STUB_WORKER_SHOW_STATE=succeeded
+  'STUB_CHECKS_JSON=[{"name":"build","state":"pass"}]')
+it_reset
+env "${IT_ENV2[@]}" "$SFT/bin/remediate.sh" > "$T/log/it-sweep" 2>&1; it_rc=$?
+ok "real scripts: the finished hand fix leaves a stale review and the sweep starts a new review on the clash counter with no owner question" "[ $it_rc = 0 ] && grep -q 'moved ENG-1 to stage review' '$T/log/it-sweep' && ! grep -q 'linear comment add\|linear label add ENG-1 --label needs-human' '$STUB_LOG' && jq -e '.stage==\"review\" and .attempts==3 and .clashRounds==1 and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-1\" and (has(\"clashCountedHead\")|not) and (.ownerAskedAt // null)==null' '$F' >/dev/null && grep -q 'review void' '$SFT/logs/factory.jsonl'"
+it_reset
+STUB_HEAD_SHA=fix456 STUB_DIFF_TEXT='diff --git a c' "$SFT/bin/review-comment.sh" ENG-1 5 APPROVED "$T/it-review.md" "$T/it-qa.md" stub/a qa-model > "$T/log/it-approve2" 2>&1
+ok "real scripts: the fresh review comment approves the new head" "jq -e '.reviewApproved==true and .reviewPostedHead==\"fix456\" and .attempts==3 and .clashRounds==1 and (.staleReviewPending // false)==false' '$F' >/dev/null"
+IT_ENV3=(STUB_COMPARE_OK=1 STUB_GREEN_HEAD=greenhead STUB_NEW_HEAD=fix456
+  STUB_OLD_DIFF='diff --git a b' STUB_NEW_DIFF='diff --git a b' STUB_MERGE_BASE=def456
+  STUB_HEAD_SHA=fix456 STUB_DIFF_TEXT='diff --git a c' STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1
+  'STUB_CHECKS_JSON=[{"name":"build","state":"fail"}]')
+it_reset
+env "${IT_ENV3[@]}" "$SFT/bin/recover.sh" > "$T/log/it-recover2" 2>&1; it_rc=$?
+it_wait_merge
+ok "real scripts: the final recover counts one more clash round, asks nothing and leaves attempts at 3" "[ $it_rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/it-recover2' && ! grep -q 'released ENG-1\|linear comment add\|linear label add ENG-1 --label needs-human' '$T/log/it-recover2' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==2 and .clashCountedHead==\"fix456\" and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not) and (.ownerAskedAt // null)==null' '$F' >/dev/null"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
