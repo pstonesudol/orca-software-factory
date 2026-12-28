@@ -85,7 +85,7 @@ jq '.enabled=true | .models |= with_entries(.value=["stub/a","stub/b"])' "$SFT/i
 # 3. Fresh claim keeps the existing behavior.
 rc=0; "$SFT/bin/claimctl.sh" claim ENG-1 > "$T/log/claim-fresh" 2>&1 || rc=$?
 ok "claim on a fresh key exits 0" "[ $rc = 0 ]"
-ok "fresh claim records attempts 0 as a number and stage claimed" "jq -e '(.attempts|type)==\"number\" and .attempts==0 and .stage==\"claimed\"' '$(state ENG-1)' >/dev/null"
+ok "fresh claim records attempts 0 and clashRounds 0 as numbers and stage claimed" "jq -e '(.attempts|type)==\"number\" and .attempts==0 and (.clashRounds|type)==\"number\" and .clashRounds==0 and .stage==\"claimed\"' '$(state ENG-1)' >/dev/null"
 
 # 1. set-field stores integers as JSON numbers.
 "$SFT/bin/claimctl.sh" set-field ENG-1 attempts 3
@@ -563,6 +563,10 @@ for sig in ownerAskedAt ownerAskLabelPending factoryReleaseReason; do
   esac
   "$SFT/bin/claimctl.sh" claim "$K" || exit 1
   "$SFT/bin/claimctl.sh" set-field "$K" attempts 3
+  "$SFT/bin/claimctl.sh" set-field "$K" clashRounds 2
+  "$SFT/bin/claimctl.sh" set-field "$K" clashCountedHead "oldhead"
+  "$SFT/bin/claimctl.sh" set-field "$K" lastFixRoundKind clash
+  "$SFT/bin/claimctl.sh" set-field "$K" lastFixRoundDispatch old-dispatch
   "$SFT/bin/claimctl.sh" set-field "$K" ownerAskedAt "2026-01-02T03:04:05Z"
   "$SFT/bin/claimctl.sh" set-field "$K" ownerAskBlocker "1 unresolved review thread(s)"
   "$SFT/bin/claimctl.sh" set-field "$K" ownerAskLabelPending true
@@ -575,18 +579,20 @@ for sig in ownerAskedAt ownerAskLabelPending factoryReleaseReason; do
   "$SFT/bin/claimctl.sh" release "$K" released
   if [ "$sig" = factoryReleaseReason ]; then "$SFT/bin/claimctl.sh" set-field "$K" factoryReleaseReason "stage review made no progress"; fi
   rc=0; "$SFT/bin/claimctl.sh" claim "$K" > "$T/log/claim-$K" 2>&1 || rc=$?
-  ok "re-claim with $sig exits 0 and resets attempts to 0" "[ $rc = 0 ] && jq -e '.stage==\"claimed\" and .attempts==0' '$(state "$K")' >/dev/null"
+  ok "re-claim with $sig exits 0 and resets attempts, clashRounds and clashCountedHead to 0" "[ $rc = 0 ] && jq -e '.stage==\"claimed\" and .attempts==0 and .clashRounds==0 and (has(\"clashCountedHead\")|not)' '$(state "$K")' >/dev/null"
+  ok "re-claim with $sig clears the last fix round record" "jq -e '(has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$(state "$K")' >/dev/null"
   ok "re-claim with $sig clears the four ownerAsk fields" "jq -e '(has(\"ownerAskedAt\")|not) and (has(\"ownerAskBlocker\")|not) and (has(\"ownerAskLabelPending\")|not) and (has(\"ownerAskCommentPending\")|not)' '$(state "$K")' >/dev/null"
 done
 
 "$SFT/bin/claimctl.sh" claim ENG-53 || exit 1
 "$SFT/bin/claimctl.sh" set-field ENG-53 attempts 3
+"$SFT/bin/claimctl.sh" set-field ENG-53 clashRounds 4
 "$SFT/bin/claimctl.sh" set-field ENG-53 ownerAskedAt "2026-01-02T03:04:05Z"
 mkdir -p "$SFT/state/claims/test-app/ENG-53/pending-updates"
 printf '{"attemptsDelta":1,"set":{"staleReviewPending":true,"pendingChangesRequested":"tok-old"}}\n' > "$SFT/state/claims/test-app/ENG-53/pending-updates/update-old.json"
 "$SFT/bin/claimctl.sh" release ENG-53 released
 rc=0; "$SFT/bin/claimctl.sh" claim ENG-53 > "$T/log/claim-ENG-53" 2>&1 || rc=$?
-ok "a resetting re-claim folds the pending-updates journal before resetting attempts" "[ $rc = 0 ] && jq -e '.attempts==0 and .staleReviewPending==true and .pendingChangesRequested==\"tok-old\"' '$(state ENG-53)' >/dev/null"
+ok "a resetting re-claim folds the pending-updates journal before resetting attempts" "[ $rc = 0 ] && jq -e '.attempts==0 and .clashRounds==0 and .staleReviewPending==true and .pendingChangesRequested==\"tok-old\"' '$(state ENG-53)' >/dev/null"
 ok "a resetting re-claim removes the folded pending-updates journal" "[ ! -d '$SFT/state/claims/test-app/ENG-53/pending-updates' ]"
 
 "$SFT/bin/claimctl.sh" claim ENG-54 || exit 1

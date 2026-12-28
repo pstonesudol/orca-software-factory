@@ -18,11 +18,38 @@ case "$*" in
   "auth status") echo "Logged in"; exit 0;;
   "pr list "*)
     [ "${STUB_PR_LIST_EMPTY:-0}" = 1 ] && { printf '[]\n'; exit 0; }
-    printf '[{"number":5,"state":"%s","title":"%s","headSha":"%s"}]\n' "${STUB_PR_STATE:-open}" "${STUB_PR_TITLE-fix: recover}" "${STUB_PR_HEAD:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"; exit 0;;
+    printf '[{"number":5,"state":"%s","title":"%s","headBranch":"factory/ENG-1","labels":%s,"headSha":"%s","mergeable":"%s"}]\n' "${STUB_PR_STATE:-open}" "${STUB_PR_TITLE-fix: recover}" "${STUB_PR_LABELS_JSON:-[]}" "${STUB_PR_HEAD:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}" "${STUB_PR_MERGEABLE:-clean}"; exit 0;;
+  "api graphql"*)
+    [ "${STUB_THREADS_FAIL:-0}" = 1 ] && { echo "gh: simulated graphql failure" >&2; exit 1; }
+    echo "${STUB_UNRESOLVED_THREADS:-0}"; exit 0;;
+  "api "*"/pulls/"*"/reviews "*)
+    [ "${STUB_REVIEWS_FAIL:-0}" = 1 ] && { echo "gh: simulated reviews failure" >&2; exit 1; }
+    if [ -n "${STUB_LATEST_REVIEWS_JSON:-}" ]; then
+      printf '%s' "$STUB_LATEST_REVIEWS_JSON" | jq -c '.[] | {login, state, at: (.at // "2026-01-01T00:00:00Z")}'
+    fi
+    exit 0;;
   *"statusCheckRollup"*)
     printf '%s\n' "${STUB_CHECKS_JSON:-[]}"; exit 0;;
   api\ repos/*activity*)
     printf '%s\n' "${STUB_PUSHED_AT:-}"; exit 0;;
+  "pr view "*"--json labels"*)
+    if [ "${STUB_APPROVED:-0}" = 1 ]; then printf '{"labels":["merge-approved"]}\n'; else printf '{"labels":[]}\n'; fi; exit 0;;
+  "api user "*)
+    echo "${STUB_WHOAMI:-factory-bot}"; exit 0;;
+  "api -H"*"compare/"*)
+    if [ "${STUB_COMPARE_FAIL:-0}" = 1 ]; then echo "stub compare failure" >&2; exit 1; fi
+    case "$*" in
+      *"compare/main...${STUB_GREEN_HEAD:-greenhead}"*) printf '%s\n' "${STUB_OLD_DIFF:-diff --git a b}";;
+      *"compare/main...${STUB_NEW_HEAD:-newhead}"*) printf '%s\n' "${STUB_NEW_DIFF:-diff --git a b}";;
+      *) printf 'diff --git a b\n';;
+    esac; exit 0;;
+  "api repos/"*"/compare/"*"--jq .merge_base_commit.sha"*)
+    [ "${STUB_MERGE_BASE_FAIL:-0}" = 1 ] && { echo "stub merge base failure" >&2; exit 1; }
+    case "$*" in
+      *"compare/main...${STUB_GREEN_HEAD:-greenhead}"*) printf '%s\n' "${STUB_GREEN_MB-greenmb}";;
+      *"compare/main...${STUB_NEW_HEAD:-newhead}"*) printf '%s\n' "${STUB_NEW_MB-newmb}";;
+      *) printf '%s\n' "${STUB_MERGE_BASE:-mb}";;
+    esac; exit 0;;
   "pr view "*)
     printf '{"state":"%s","headSha":"%s"}\n' "${STUB_PR_STATE:-open}" "${STUB_PR_HEAD:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"; exit 0;;
 esac
@@ -44,6 +71,12 @@ case "$1 $2" in
     esac
     printf '{"result":{"issue":{"identifier":"ENG-1","title":"Recover the claim","description":"A worktree must exist before the dev worker starts.","labels":%s%s},"comments":[],"relations":[],"meta":{"partial":false,"includeErrors":[],"sections":{"relations":{"returned":0,"cap":100,"capReached":false,"hasMore":false},"comments":{"returned":0,"cap":100,"capReached":false,"hasMore":false}}}}}\n' "$LBL" "$STATE_JSON";;
   "linear status set") echo "Set $4 to ${6:-Done}";;
+  "linear label")
+    [ "${STUB_LINEAR_LABEL_FAIL:-0}" = 1 ] && exit 1
+    exit 0;;
+  "linear comment")
+    [ "${STUB_LINEAR_COMMENT_FAIL:-0}" = 1 ] && exit 1
+    exit 0;;
   "worktree create") mkdir -p "$HOME/orca/workspaces/test-app/eng-1-recovered";;
   "orchestration worker-start") echo '{"ok":true,"result":{"dispatchId":"disp-1"}}';;
   "orchestration worker-list")
@@ -452,9 +485,11 @@ ok "recover.sh clears the owner ask fields and resets attempts to 0" "jq -e '.at
 ok "recover.sh removes the hand-back pending-updates journal so attempts stays reset" "[ ! -d '$SFT/state/claims/test-app/ENG-1/pending-updates' ]"
 
 echo "--- DEV-601: a claim still carrying needs-human is released at the attempt limit as today"
+# Stage merging, not stage fix: a stage fix claim with a readable open PR is now handed to bin/remediate.sh
+# before the attempt limit, so this keeps the owner-held release check on a merge-stage claim.
 rm -rf "$SFT/state/claims/test-app/ENG-1"
 "$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
-"$SFT/bin/claimctl.sh" set-stage ENG-1 fix
+"$SFT/bin/claimctl.sh" set-stage ENG-1 merging
 "$SFT/bin/claimctl.sh" set-field ENG-1 attempts 3
 "$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskedAt "2026-01-02T03:04:05Z"
 "$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskLabelPending false
@@ -666,6 +701,250 @@ cp "$F" "$T/claim-ci-finished.before"
 STUB_LINEAR_STATE=Done STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$OLD" GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-ci-finished" 2>&1; rc=$?
 ok "a finished ticket past the age bound is skipped as finished" "[ $rc = 0 ] && grep -q 'skip ENG-1: ticket is Done, leaving the claim for cleanup/finish' '$T/log/recover-ci-finished' && [ \$(wc -l < '$SFT/logs/factory.jsonl' | tr -d ' ') = 1 ]"
 ok "a finished ticket keeps its CI wait fields untouched" "cmp -s '$F' '$T/claim-ci-finished.before' && ! grep -q 'orca linear label' '$STUB_LOG' && ! grep -q 'orca linear status set' '$STUB_LOG' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+echo "--- DEV-741: merge stage recovery counts a proven base clash round separately from real attempts"
+# Replace merge.sh with a stub that only records its start so the increment assertions do not race the real merge.
+cp "$SFT/bin/merge.sh" "$T/merge.real"
+cat > "$SFT/bin/merge.sh" <<'EOS'
+#!/bin/bash
+echo "merge-stub $*" >> "$STUB_LOG"
+exit 0
+EOS
+chmod +x "$SFT/bin/merge.sh"
+merge_claim() { # ATTEMPTS CLASH [EXTRA_JQ]
+  rm -rf "$SFT/state/claims/test-app/ENG-1"
+  "$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+  "$SFT/bin/claimctl.sh" set-stage ENG-1 merging
+  F="$SFT/state/claims/test-app/ENG-1/state.json"
+  jq --argjson a "$1" --argjson c "$2" '.attempts=$a | .clashRounds=$c | .prNumber=5 |
+    .awaitingSince="2026-01-01T00:00:00Z" | .awaitingHead="greenhead" | .checksGreenHead="greenhead" |
+    .checksGreenAt="2026-01-01T00:00:00Z"'"${3:+ | }${3:-}" "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+  "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
+}
+RECOVER_ENV=(
+  STUB_APPROVED=1 STUB_PR_HEAD=newhead STUB_GREEN_HEAD=greenhead STUB_NEW_HEAD=newhead
+  'STUB_OLD_DIFF=diff --git a b' 'STUB_NEW_DIFF=diff --git a b'
+  'STUB_CHECKS_JSON=[{"name":"build","state":"fail"},{"name":"test","state":"pass"}]'
+  GH_TRY_FAST=1
+)
+run_recover_env() {
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  env "${RECOVER_ENV[@]}" "$@" "$SFT/bin/recover.sh" > "$T/log/recover-741" 2>&1; rc=$?
+}
+
+merge_claim 3 0
+run_recover_env
+ok "a proven base clash at three used attempts restarts merge with no release" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && ! grep -q 'released ENG-1' '$T/log/recover-741'"
+ok "the proven base clash round increments clashRounds and leaves attempts unchanged" "jq -e '.attempts==3 and .clashRounds==1 and .stage==\"merging\"' '$F' >/dev/null"
+ok "a proven base clash does not add a needs-human label or recovery comment" "! grep -q 'orca linear label add' '$STUB_LOG' && ! grep -q 'orca linear comment add' '$STUB_LOG'"
+
+merge_claim 0 0 '.checksGreenHead=null | del(.checksGreenHead)'
+run_recover_env
+ok "without a recorded checksGreenHead the merge rerun counts a real attempt" "[ $rc = 0 ] && jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null"
+
+merge_claim 0 0
+run_recover_env 'STUB_NEW_DIFF=diff --git a c'
+ok "when the pull request own change moved the merge rerun counts a real attempt" "[ $rc = 0 ] && jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null"
+
+merge_claim 0 0
+run_recover_env STUB_COMPARE_FAIL=1
+ok "when the base-only compare is unreadable the merge rerun counts a real attempt" "[ $rc = 0 ] && jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null"
+
+# A proven base clash still counts as real when the claim's review record holds an open blocking finding
+# and its latest recorded round is not APPROVED.
+set_review_rounds() { # PR FINDINGS_JSON ROUNDS_JSON
+  jq --argjson pr "$1" --argjson f "$2" --argjson r "$3" \
+    '.reviewRounds={pr:$pr,stop:false,ownerQuestionAt:null,findings:$f,rounds:$r}' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+}
+merge_claim 3 0
+set_review_rounds 5 '[{"id":"F1","blocking":true,"status":"open"}]' '[{"round":1,"verdict":"CHANGES_REQUESTED"}]'
+run_recover_env
+ok "a proven base clash with an open blocking finding at three used attempts releases to the owner" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-741' && ! grep -q 'restarted merge' '$T/log/recover-741' && ! grep -q 'merge-stub' '$STUB_LOG' && jq -e '.stage==\"released\" and .attempts==3 and (.clashRounds // 0)==0 and ((.factoryReleaseReason // \"\") | contains(\"3 of 3 repair rounds for real problems used (limits.maxRemediationAttempts)\"))' '$F' >/dev/null"
+ok "the open finding release posts one needs-human label and comment naming limits.maxRemediationAttempts" "[ \$(grep -c 'orca linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'orca linear comment add ENG-1.*limits.maxRemediationAttempts' '$STUB_LOG'"
+merge_claim 1 0
+set_review_rounds 5 '[{"id":"F1","blocking":true,"status":"open"}]' '[{"round":1,"verdict":"CHANGES_REQUESTED"}]'
+run_recover_env
+ok "a proven base clash with an open blocking finding below the attempts limit increments attempts only" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && jq -e '.attempts==2 and (.clashRounds // 0)==0' '$F' >/dev/null"
+merge_claim 3 0
+set_review_rounds 5 '[{"id":"F1","blocking":true,"status":"open"}]' '[{"round":1,"verdict":"CHANGES_REQUESTED"},{"round":2,"verdict":"APPROVED"}]'
+run_recover_env
+ok "a latest APPROVED round with older open findings keeps the proven base clash clash-only" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && ! grep -q 'released ENG-1' '$T/log/recover-741' && jq -e '.attempts==3 and .clashRounds==1' '$F' >/dev/null && ! grep -q 'orca linear label add\|orca linear comment add' '$STUB_LOG'"
+merge_claim 3 0
+set_review_rounds 5 '[{"id":"F1","blocking":true,"status":"open"}]' '[{"round":1,"verdict":"CHANGES_REQUESTED"}]'
+cp "$F" "$T/open-finding-before-dry"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env "${RECOVER_ENV[@]}" "$SFT/bin/recover.sh" --dry > "$T/log/recover-741" 2>&1; rc=$?
+ok "the dry run at three used attempts with an open blocking finding names limits.maxRemediationAttempts and changes nothing" "[ $rc = 0 ] && grep -q 'WOULD release ENG-1 with needs-human: 3 of 3 repair rounds for real problems used (limits.maxRemediationAttempts)' '$T/log/recover-741' && ! grep -q 'merge-stub' '$STUB_LOG' && cmp -s '$T/open-finding-before-dry' '$F' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+merge_claim 3 0
+set_review_rounds 5 '[{"id":"F1","blocking":true,"status":"open"}]' '[{"round":1,"verdict":"CHANGES_REQUESTED"},{"round":2,"verdict":"APPROVED"}]'
+cp "$F" "$T/approved-clash-before-dry"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env "${RECOVER_ENV[@]}" "$SFT/bin/recover.sh" --dry > "$T/log/recover-741" 2>&1; rc=$?
+ok "the dry run with a latest APPROVED round would rerun merge as a clash round and changes nothing" "[ $rc = 0 ] && grep -q 'WOULD rerun merge queue for ENG-1 PR 5' '$T/log/recover-741' && ! grep -q 'WOULD release' '$T/log/recover-741' && ! grep -q 'merge-stub' '$STUB_LOG' && cmp -s '$T/approved-clash-before-dry' '$F' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+
+# A dead stage worker restart still counts an attempt, never a clash round.
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 dev
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq '.attempts=0 | .clashRounds=0 | .awaitingHead="greenhead" | .checksGreenHead="greenhead" | .prNumber=5' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+: > "$STUB_LOG"
+env "${RECOVER_ENV[@]}" "$SFT/bin/recover.sh" > "$T/log/recover-741-dev" 2>&1; rc=$?
+ok "a dead stage worker restart still counts a real attempt and not a clash round" "[ $rc = 0 ] && grep -q 'resumed ENG-1 at dev' '$T/log/recover-741-dev' && jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null"
+
+# The clash limit releases with needs-human and the reason names limits.maxClashRounds.
+merge_claim 0 10
+run_recover_env
+ok "at the clash limit recover releases the claim with needs-human and names limits.maxClashRounds" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-741' && jq -e '.stage==\"released\" and ((.factoryReleaseReason // \"\") | contains(\"limits.maxClashRounds\"))' '$F' >/dev/null"
+ok "the clash limit release posts one needs-human label and comment naming limits.maxClashRounds" "[ \$(grep -c 'orca linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'orca linear comment add ENG-1.*limits.maxClashRounds' '$STUB_LOG'"
+ok "the clash limit release starts no merge and adds no attempt" "! grep -q 'merge-stub' '$STUB_LOG' && jq -e '.attempts==0 and .clashRounds==10' '$F' >/dev/null"
+
+# F10: the real-problem limit release names the limit and the used count, also in the dry run.
+merge_claim 3 0 '.checksGreenHead=null | del(.checksGreenHead)'
+run_recover_env
+ok "at the attempts limit recover releases the claim with needs-human and names limits.maxRemediationAttempts" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-741' && jq -e '.stage==\"released\" and ((.factoryReleaseReason // \"\") | contains(\"3 of 3 repair rounds for real problems used (limits.maxRemediationAttempts)\"))' '$F' >/dev/null"
+ok "the attempts limit release comment and label name the limit and used count" "[ \$(grep -c 'orca linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'orca linear comment add ENG-1.*3 of 3 repair rounds for real problems used (limits.maxRemediationAttempts)' '$STUB_LOG'"
+ok "the attempts limit release starts no merge" "! grep -q 'merge-stub' '$STUB_LOG'"
+merge_claim 3 0 '.checksGreenHead=null | del(.checksGreenHead)'
+cp "$F" "$T/attempts-limit-before-dry"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env "${RECOVER_ENV[@]}" "$SFT/bin/recover.sh" --dry > "$T/log/recover-741" 2>&1; rc=$?
+ok "the dry run at the attempts limit names limits.maxRemediationAttempts and the used count" "[ $rc = 0 ] && grep -q 'WOULD release ENG-1 with needs-human: 3 of 3 repair rounds for real problems used (limits.maxRemediationAttempts)' '$T/log/recover-741' && cmp -s '$T/attempts-limit-before-dry' '$F' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+
+# F11: a round limit release records the same owner ask fields as ask_owner, only after the comment was posted.
+merge_claim 0 10
+run_recover_env
+ok "the clash limit release records the owner ask fields once the comment was posted" "jq -e '.ownerAskLimitKey==\"limits.maxClashRounds\" and .ownerAskedAt != null and .ownerAskLabelPending==false and .ownerAskCommentPending==false and ((.ownerAskBlocker // \"\") | contains(\"limits.maxClashRounds\"))' '$F' >/dev/null"
+merge_claim 3 0 '.checksGreenHead=null | del(.checksGreenHead)'
+run_recover_env
+ok "the attempts limit release records the owner ask fields once the comment was posted" "jq -e '.ownerAskLimitKey==\"limits.maxRemediationAttempts\" and .ownerAskedAt != null and .ownerAskLabelPending==false and .ownerAskCommentPending==false and ((.ownerAskBlocker // \"\") | contains(\"limits.maxRemediationAttempts\"))' '$F' >/dev/null"
+merge_claim 0 10
+run_recover_env STUB_LINEAR_COMMENT_FAIL=1
+ok "a failed needs-human comment leaves the owner ask fields unset" "[ $rc = 0 ] && jq -e '.stage==\"released\" and (.ownerAskedAt // \"\") == \"\" and (.ownerAskLimitKey // \"\") == \"\" and (.ownerAskLabelPending // null) == null and (.ownerAskCommentPending // null) == null' '$F' >/dev/null"
+
+for lim in clash attempts; do
+  lim_name=$lim
+  rm -f "$STUB_LINEAR_LABELS_FILE"
+  if [ "$lim" = clash ]; then
+    merge_claim 0 10
+  else
+    merge_claim 3 0 '.checksGreenHead=null | del(.checksGreenHead)'
+  fi
+  run_recover_env
+  echo '[{"name":"needs-human"}]' > "$STUB_LINEAR_LABELS_FILE"
+  STUB_PR_MERGEABLE=conflict STUB_UNRESOLVED_THREADS=0 STUB_PR_STATE=open GH_TRY_FAST=1 "$SFT/bin/remediate.sh" > "$T/log/remediate-741" 2>&1; rrc=$?
+  ok "after the $lim_name limit release remediate on a conflict asks the owner no second time" "[ $rrc = 0 ] && grep -q 'already with the owner' '$T/log/remediate-741' && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+  rm -f "$STUB_LINEAR_LABELS_FILE"
+  STUB_PR_MERGEABLE=clean STUB_UNRESOLVED_THREADS=0 STUB_PR_STATE=open GH_TRY_FAST=1 "$SFT/bin/remediate.sh" > "$T/log/remediate-handback-741" 2>&1; rrc=$?
+  ok "after the owner removes needs-human for the $lim_name limit the counters and ask fields clear as today" "[ $rrc = 0 ] && grep -q 'no fixable blocker' '$T/log/remediate-handback-741' && jq -e '.attempts==0 and .clashRounds==0 and (has(\"ownerAskedAt\")|not) and (has(\"ownerAskBlocker\")|not) and (has(\"ownerAskLabelPending\")|not) and (has(\"ownerAskCommentPending\")|not) and (has(\"ownerAskLimitKey\")|not) and (has(\"factoryReleaseReason\")|not)' '$F' >/dev/null"
+done
+
+# F12: the forge blockers bin/remediate.sh acts on make a proven base clash round a real-problem round.
+merge_claim 3 0
+run_recover_env STUB_UNRESOLVED_THREADS=1
+ok "a proven base clash with an unresolved review thread at three used attempts releases to the owner" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-741' && ! grep -q 'restarted merge' '$T/log/recover-741' && ! grep -q 'merge-stub' '$STUB_LOG' && jq -e '.stage==\"released\" and .attempts==3 and .clashRounds==0 and ((.factoryReleaseReason // \"\") | contains(\"3 of 3 repair rounds for real problems used (limits.maxRemediationAttempts)\"))' '$F' >/dev/null"
+ok "the unresolved thread release posts one needs-human label and comment and starts no merge" "[ \$(grep -c 'orca linear label add ENG-1 --label needs-human' '$STUB_LOG') = 1 ] && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && ! grep -q 'merge-stub' '$STUB_LOG'"
+merge_claim 1 0
+run_recover_env STUB_UNRESOLVED_THREADS=1
+ok "a proven base clash with an unresolved review thread below the attempts limit increments attempts only" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && jq -e '.attempts==2 and .clashRounds==0 and .stage==\"merging\"' '$F' >/dev/null"
+merge_claim 3 0
+run_recover_env STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot
+ok "a proven base clash with a changes-requested review at three used attempts releases to the owner" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-741' && ! grep -q 'restarted merge' '$T/log/recover-741' && ! grep -q 'merge-stub' '$STUB_LOG' && jq -e '.stage==\"released\" and .attempts==3 and .clashRounds==0 and ((.factoryReleaseReason // \"\") | contains(\"limits.maxRemediationAttempts\"))' '$F' >/dev/null"
+merge_claim 1 0
+run_recover_env STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot
+ok "a proven base clash with a changes-requested review below the attempts limit increments attempts only" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && jq -e '.attempts==2 and .clashRounds==0 and .stage==\"merging\"' '$F' >/dev/null"
+merge_claim 0 0
+cp "$F" "$T/thread-read-before"
+run_recover_env STUB_THREADS_FAIL=1
+ok "a failed unresolved review thread read skips the claim and changes nothing" "[ $rc = 0 ] && grep -q 'could not read the unresolved review threads' '$T/log/recover-741' && grep -q 'could not read the unresolved review threads of PR 5, skipping' '$SFT/logs/factory.jsonl' && ! grep -q 'merge-stub' '$STUB_LOG' && ! grep -q 'orca linear label add\|orca linear comment add' '$STUB_LOG' && cmp -s '$T/thread-read-before' '$F'"
+merge_claim 0 0
+cp "$F" "$T/reviews-read-before"
+run_recover_env STUB_REVIEWS_FAIL=1
+ok "a failed changes-requested review read skips the claim and changes nothing" "[ $rc = 0 ] && grep -q 'could not read the changes-requested reviews' '$T/log/recover-741' && grep -q 'could not read the changes-requested reviews of PR 5, skipping' '$SFT/logs/factory.jsonl' && ! grep -q 'merge-stub' '$STUB_LOG' && ! grep -q 'orca linear label add\|orca linear comment add' '$STUB_LOG' && cmp -s '$T/reviews-read-before' '$F'"
+merge_claim 1 0
+run_recover_env STUB_UNRESOLVED_THREADS=0
+ok "a proven base clash with no thread and no review stays clash-only" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && jq -e '.attempts==1 and .clashRounds==1 and .stage==\"merging\"' '$F' >/dev/null"
+
+merge_claim 3 0
+cp "$F" "$T/thread-dry-before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env "${RECOVER_ENV[@]}" STUB_UNRESOLVED_THREADS=1 "$SFT/bin/recover.sh" --dry > "$T/log/recover-741" 2>&1; rc=$?
+ok "the dry run at three used attempts with an unresolved review thread names limits.maxRemediationAttempts and changes nothing" "[ $rc = 0 ] && grep -q 'WOULD release ENG-1 with needs-human: 3 of 3 repair rounds for real problems used (limits.maxRemediationAttempts)' '$T/log/recover-741' && ! grep -q 'merge-stub' '$STUB_LOG' && cmp -s '$T/thread-dry-before' '$F' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+merge_claim 3 0
+cp "$F" "$T/review-dry-before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env "${RECOVER_ENV[@]}" STUB_LATEST_REVIEWS_JSON='[{"login":"alice","state":"CHANGES_REQUESTED"}]' STUB_WHOAMI=factory-bot "$SFT/bin/recover.sh" --dry > "$T/log/recover-741" 2>&1; rc=$?
+ok "the dry run at three used attempts with a changes-requested review names limits.maxRemediationAttempts and changes nothing" "[ $rc = 0 ] && grep -q 'WOULD release ENG-1 with needs-human: 3 of 3 repair rounds for real problems used (limits.maxRemediationAttempts)' '$T/log/recover-741' && ! grep -q 'merge-stub' '$STUB_LOG' && cmp -s '$T/review-dry-before' '$F' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+merge_claim 1 0
+cp "$F" "$T/thread-below-dry-before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env "${RECOVER_ENV[@]}" STUB_UNRESOLVED_THREADS=1 "$SFT/bin/recover.sh" --dry > "$T/log/recover-741" 2>&1; rc=$?
+ok "the dry run below the attempts limit with an unresolved review thread would rerun merge and changes nothing" "[ $rc = 0 ] && grep -q 'WOULD rerun merge queue for ENG-1 PR 5' '$T/log/recover-741' && ! grep -q 'merge-stub' '$STUB_LOG' && cmp -s '$T/thread-below-dry-before' '$F' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+
+# F1: a conflicting pull request is left to remediate.sh, which applies the clash limit and asks the owner.
+merge_claim 3 0
+run_recover_env STUB_PR_MERGEABLE=conflict
+ok "a conflicting pull request at three used attempts is left to remediate.sh with no counter change and no release" "[ $rc = 0 ] && grep -q 'remediate.sh handles the conflict' '$T/log/recover-741' && grep -q 'PR 5 conflicts with the base branch, remediate.sh handles the conflict' '$SFT/logs/factory.jsonl' && ! grep -q 'merge-stub' '$STUB_LOG' && ! grep -q 'orca linear label add\|orca linear comment add' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==0 and .stage==\"merging\"' '$F' >/dev/null"
+merge_claim 0 0
+run_recover_env STUB_PR_MERGEABLE=conflict
+ok "a conflicting pull request below the attempt limit is left to remediate.sh with no counter change" "[ $rc = 0 ] && grep -q 'remediate.sh handles the conflict' '$T/log/recover-741' && ! grep -q 'merge-stub' '$STUB_LOG' && jq -e '.attempts==0 and .clashRounds==0 and .stage==\"merging\"' '$F' >/dev/null"
+merge_claim 0 10
+run_recover_env STUB_PR_MERGEABLE=conflict
+ok "a conflicting pull request at the clash limit is not released by recover" "[ $rc = 0 ] && grep -q 'remediate.sh handles the conflict' '$T/log/recover-741' && ! grep -q 'released' '$T/log/recover-741' && jq -e '.stage==\"merging\" and .clashRounds==10' '$F' >/dev/null"
+merge_claim 3 0
+cp "$F" "$T/conflict-before-dry"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env "${RECOVER_ENV[@]}" STUB_PR_MERGEABLE=conflict "$SFT/bin/recover.sh" --dry > "$T/log/recover-741" 2>&1; rc=$?
+ok "a dry run on a conflicting pull request prints the remediate skip and changes nothing" "[ $rc = 0 ] && grep -q 'remediate.sh handles the conflict' '$T/log/recover-741' && cmp -s '$T/conflict-before-dry' '$F' && ! grep -q 'merge-stub' '$STUB_LOG' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+# F1: an approved claim still at stage review with a conflicting PR is also left to remediate.sh.
+review_conflict_claim() { # ATTEMPTS
+  rm -rf "$SFT/state/claims/test-app/ENG-1"
+  "$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+  "$SFT/bin/claimctl.sh" set-stage ENG-1 review
+  F="$SFT/state/claims/test-app/ENG-1/state.json"
+  jq --argjson a "$1" '.reviewApproved=true | .reviewPostedHead="newhead" | .prNumber=5 | .attempts=$a | .clashRounds=0 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+  "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
+}
+review_conflict_claim 3
+run_recover_env STUB_PR_MERGEABLE=conflict
+ok "a stage review approved claim with a conflict at three used attempts is left to remediate.sh with no counter change and no release" "[ $rc = 0 ] && grep -q 'remediate.sh handles the conflict' '$T/log/recover-741' && grep -q 'PR 5 conflicts with the base branch, remediate.sh handles the conflict' '$SFT/logs/factory.jsonl' && ! grep -q 'merge-stub' '$STUB_LOG' && ! grep -q 'orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'orca linear label add\|orca linear comment add' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==0 and .stage==\"review\"' '$F' >/dev/null"
+review_conflict_claim 0
+run_recover_env STUB_PR_MERGEABLE=conflict
+ok "a stage review approved claim with a conflict below the attempt limit is left to remediate.sh with no counter change" "[ $rc = 0 ] && grep -q 'remediate.sh handles the conflict' '$T/log/recover-741' && ! grep -q 'merge-stub' '$STUB_LOG' && ! grep -q 'orca orchestration worker-start' '$STUB_LOG' && jq -e '.attempts==0 and .clashRounds==0 and .stage==\"review\"' '$F' >/dev/null"
+review_conflict_claim 3
+cp "$F" "$T/review-conflict-before-dry"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env "${RECOVER_ENV[@]}" STUB_PR_MERGEABLE=conflict "$SFT/bin/recover.sh" --dry > "$T/log/recover-741" 2>&1; rc=$?
+ok "a dry run on a stage review approved conflicting claim prints the remediate skip and changes nothing" "[ $rc = 0 ] && grep -q 'remediate.sh handles the conflict' '$T/log/recover-741' && cmp -s '$T/review-conflict-before-dry' '$F' && ! grep -q 'merge-stub' '$STUB_LOG' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+merge_claim 0 0
+run_recover_env STUB_PR_MERGEABLE=unknown
+ok "an unknown mergeable state keeps the proven clash path" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && jq -e '.attempts==0 and .clashRounds==1' '$F' >/dev/null"
+
+# F3: a proven red check head counts one clash round at most once; a new head may count again.
+merge_claim 0 0
+run_recover_env
+ok "the first proven red check sweep counts the head once and starts merge" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && jq -e '.clashRounds==1 and .clashCountedHead==\"newhead\"' '$F' >/dev/null"
+run_recover_env
+ok "a later sweep on the same still-red head does not count again or restart merge" "[ $rc = 0 ] && ! grep -q 'merge-stub' '$STUB_LOG' && jq -e '.clashRounds==1 and .attempts==0' '$F' >/dev/null"
+ok "the same-head sweep prints and logs that this head needs a fix round with bin/run.sh ENG-1 fix" "grep -q 'needs a fix round with bin/run.sh ENG-1 fix' '$T/log/recover-741' && grep -q 'needs a fix round with bin/run.sh ENG-1 fix' '$SFT/logs/factory.jsonl'"
+run_recover_env STUB_PR_HEAD=thirdhead STUB_NEW_HEAD=thirdhead
+ok "a new head may count a clash round again" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && jq -e '.clashRounds==2 and .clashCountedHead==\"thirdhead\"' '$F' >/dev/null"
+
+# F4: the merge base with the base branch must differ between the green head and the current head.
+merge_claim 0 0
+run_recover_env STUB_GREEN_MB=mb STUB_NEW_MB=mb
+ok "an unmoved base with a failed check counts as a real attempt" "[ $rc = 0 ] && jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null"
+merge_claim 0 0
+run_recover_env STUB_NEW_MB=
+ok "an empty merge base counts as a real attempt" "[ $rc = 0 ] && jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null"
+merge_claim 0 0
+run_recover_env STUB_MERGE_BASE_FAIL=1
+ok "an unreadable merge base counts as a real attempt" "[ $rc = 0 ] && jq -e '.attempts==1 and (.clashRounds // 0)==0' '$F' >/dev/null"
+
+# F6: approval-diff.sh temporary files are removed on every recover.sh exit.
+ok "no approval-diff temporary files are left in the factory tmp folder" "[ -z \"\$(find '$SFT/tmp' -maxdepth 1 \\( -name 'ghtry-*' -o -name 'cmp-*' \\) 2>/dev/null)\" ]"
+
+cp "$T/merge.real" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
 
 echo "--- DEV-658: start_rc_unknown covers exit 7, signal exits 128 and above, and rejects other values"
 for v in 0 1 5 7 128 143 junk; do
@@ -1121,5 +1400,133 @@ rm -rf "$SFT/state/claims/test-app/ENG-1"
 STUB_WORKER_LIST="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-recovered-known), $(marker_row "repo-id::${WT}" live disp-recovered-new)]")" \
   "$SFT/bin/recover.sh" > "$T/log/recover-two-row" 2>&1; rc=$?
 ok "recover.sh: the recorded dispatchId is excluded from the mark's search even though it reads live, the other live row is adopted, no second worker started" "[ $rc = 0 ] && grep -q 'adopted dispatch disp-recovered-new for stage dev start in progress; no second worker started' '$SFT/logs/factory.jsonl' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG' && jq -e '.stage==\"dev\" and .dispatchId==\"disp-recovered-new\" and (has(\"startInProgress\")|not)' '$F' >/dev/null"
+
+echo "--- DEV-741: adopted fix starts charge only their round kind, a legacy pending record counts as attempts, and a conflict never blocks a live mark"
+mkdir -p "$WT"
+adopt_fix_claim() { # PENDING_JSON ATTEMPTS CLASH CLAIM_STAGE
+  rm -rf "$SFT/state/claims/test-app/ENG-1"
+  "$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+  "$SFT/bin/claimctl.sh" set-stage ENG-1 "$4"
+  F="$SFT/state/claims/test-app/ENG-1/state.json"
+  jq --argjson a "$2" --argjson c "$3" '.attempts=$a | .clashRounds=$c | .prNumber=5 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+  "$SFT/bin/claimctl.sh" set-json ENG-1 fixStartPending "$1"
+  "$SFT/bin/claimctl.sh" set-json ENG-1 startInProgress "$(jq -nc --arg w "$WT" --arg at "2026-12-25T17:00:00Z" '{stage:"fix",worktree:$w,at:$at}')"
+  "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
+}
+
+adopt_fix_claim '{"roundKind":"clash","attemptsDelta":1,"staleReviewPending":false}' 2 1 fix
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-adopt-clash)]")" STUB_PR_STATE=open \
+  "$SFT/bin/recover.sh" > "$T/log/recover-adopt-clash" 2>&1; rc=$?
+ok "a clash fix start adopted by recover.sh adopts the live worker and raises clashRounds once, leaving attempts alone" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and .dispatchId==\"disp-adopt-clash\" and .attempts==2 and .clashRounds==2 and (has(\"fixStartPending\")|not) and (has(\"startInProgress\")|not)' '$F' >/dev/null && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_PR_STATE=open "$SFT/bin/recover.sh" > "$T/log/recover-adopt-clash-2" 2>&1; rc=$?
+ok "a second sweep does not apply the clash fix start bookkeeping again" "[ $rc = 0 ] && jq -e '.attempts==2 and .clashRounds==2 and (has(\"fixStartPending\")|not)' '$F' >/dev/null"
+
+adopt_fix_claim '{"roundKind":"real","attemptsDelta":1,"staleReviewPending":false}' 1 2 fix
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-adopt-real)]")" STUB_PR_STATE=open \
+  "$SFT/bin/recover.sh" > "$T/log/recover-adopt-real" 2>&1; rc=$?
+ok "a real fix start adopted by recover.sh raises attempts once, leaving clashRounds alone" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and .dispatchId==\"disp-adopt-real\" and .attempts==2 and .clashRounds==2 and (has(\"fixStartPending\")|not)' '$F' >/dev/null && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+
+adopt_fix_claim '{"attemptsDelta":1,"staleReviewPending":false}' 1 2 fix
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-adopt-legacy)]")" STUB_PR_STATE=open \
+  "$SFT/bin/recover.sh" > "$T/log/recover-adopt-legacy" 2>&1; rc=$?
+ok "a pending fix start record without a round kind counts as a real-problem attempt" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and .dispatchId==\"disp-adopt-legacy\" and .attempts==2 and .clashRounds==2 and (has(\"fixStartPending\")|not)' '$F' >/dev/null"
+
+adopt_fix_claim '{"roundKind":"clash","attemptsDelta":1,"staleReviewPending":false}' 1 0 merging
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_PR_STATE=open STUB_PR_MERGEABLE=conflict STUB_WORKER_LIST="$(marker_list "[$(marker_row "repo-id::${WT}" live disp-adopt-conflict)]")" \
+  "$SFT/bin/recover.sh" > "$T/log/recover-adopt-conflict" 2>&1; rc=$?
+ok "a live start mark is adopted even when the open pull request conflicts with the base branch" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and .dispatchId==\"disp-adopt-conflict\" and .attempts==1 and .clashRounds==1 and (has(\"startInProgress\")|not)' '$F' >/dev/null && ! grep -q 'remediate.sh handles the conflict' '$T/log/recover-adopt-conflict' && ! grep -q '^orca orchestration worker-start ' '$STUB_LOG'"
+
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 fix
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq '.attempts=3 | .clashRounds=0 | .prNumber=5 | del(.dispatchId)' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_PR_STATE=open STUB_PR_MERGEABLE=conflict "$SFT/bin/recover.sh" > "$T/log/recover-fix-conflict-limit" 2>&1; rc=$?
+ok "a stage fix claim at the attempt limit with a conflicting pull request is handed to remediate.sh before the round limit, not released or skipped for a conflict" "[ $rc = 0 ] && grep -q 'stage fix, PR 5 is owned by bin/remediate.sh' '$T/log/recover-fix-conflict-limit' && grep -q 'stage fix, PR 5 handed to bin/remediate.sh' '$SFT/logs/factory.jsonl' && jq -e '.stage==\"fix\" and .attempts==3 and (has(\"releasedAt\")|not) and (has(\"factoryReleaseReason\")|not)' '$F' >/dev/null && ! grep -q 'orca linear label add\|orca linear comment add\|^orca orchestration worker-start ' '$STUB_LOG' && ! grep -q 'remediate.sh handles the conflict' '$T/log/recover-fix-conflict-limit'"
+
+echo "--- DEV-741 F14: a stage fix claim with a finished clash round and attempts 3 is handed to remediate before any limit"
+fix_finished_clash_claim() {
+  rm -rf "$SFT/state/claims/test-app/ENG-1"
+  "$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+  "$SFT/bin/claimctl.sh" set-stage ENG-1 fix
+  F="$SFT/state/claims/test-app/ENG-1/state.json"
+  jq '.attempts=3 | .clashRounds=1 | .prNumber=5 | .dispatchId="disp-clash-done" | .dispatchStage="fix" |
+      .lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-done" | .reviewApproved=false' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+  "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
+}
+for mg in clean unknown; do
+  fix_finished_clash_claim
+  cp "$F" "$T/fix-clash-$mg.before"
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  STUB_PR_STATE=open STUB_PR_MERGEABLE="$mg" "$SFT/bin/recover.sh" > "$T/log/recover-fix-clash-$mg" 2>&1; rc=$?
+  ok "stage fix finished clash, mergeable $mg: handed to remediate with nothing released, asked or changed" "[ $rc = 0 ] && grep -q 'stage fix, PR 5 is owned by bin/remediate.sh' '$T/log/recover-fix-clash-$mg' && grep -q 'stage fix, PR 5 handed to bin/remediate.sh' '$SFT/logs/factory.jsonl' && ! grep -q 'released\|linear label add\|linear comment add\|^orca orchestration worker-start\|merge.sh' '$T/log/recover-fix-clash-$mg' '$STUB_LOG' && cmp -s '$F' '$T/fix-clash-$mg.before'"
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  STUB_PR_STATE=open STUB_PR_MERGEABLE="$mg" "$SFT/bin/recover.sh" --dry > "$T/log/recover-fix-clash-$mg-dry" 2>&1; rc=$?
+  ok "stage fix finished clash, mergeable $mg --dry: WOULD hand to remediate, changes nothing" "[ $rc = 0 ] && grep -q 'WOULD hand ENG-1 at stage fix to bin/remediate.sh (PR 5)' '$T/log/recover-fix-clash-$mg-dry' && ! grep -q 'WOULD release\|linear label add\|linear comment add\|^orca orchestration worker-start\|merge.sh' '$T/log/recover-fix-clash-$mg-dry' '$STUB_LOG' && cmp -s '$F' '$T/fix-clash-$mg.before' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+done
+
+echo "--- DEV-741 F14: a merge continuation after a clash fix uses the clash counter at attempts 3"
+cp "$SFT/bin/merge.sh" "$T/merge.real3"
+cat > "$SFT/bin/merge.sh" <<'EOS'
+#!/bin/bash
+printf '%s\n' "merge-stub $*" >> "$STUB_LOG"
+exit 0
+EOS
+chmod +x "$SFT/bin/merge.sh"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 review
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq '.attempts=3 | .clashRounds=1 | .prNumber=5 | .reviewApproved=true | .reviewPostedHead="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" |
+    .dispatchId="disp-review" | .dispatchStage="review" | .lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-done"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_PR_STATE=open STUB_PR_MERGEABLE=clean STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' "$SFT/bin/recover.sh" > "$T/log/recover-clash-review-approved" 2>&1; rc=$?
+ok "review approved after a clash fix at attempts 3 restarts merge using clashRounds, not attempts" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-clash-review-approved' && ! grep -q 'released' '$T/log/recover-clash-review-approved' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==2' '$F' >/dev/null && ! grep -q 'orca linear label add\|orca linear comment add' '$STUB_LOG'"
+
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 merging
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq '.attempts=3 | .clashRounds=1 | .prNumber=5 | .lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-done" |
+    .dispatchId="disp-clash-done" | .dispatchStage="fix"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_PR_STATE=open STUB_PR_MERGEABLE=clean STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' "$SFT/bin/recover.sh" > "$T/log/recover-clash-merge-restart" 2>&1; rc=$?
+ok "a merge restart after a clash fix at attempts 3 uses clashRounds and restarts merge" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-clash-merge-restart' && ! grep -q 'released' '$T/log/recover-clash-merge-restart' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==2' '$F' >/dev/null"
+
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 merging
+F="$SFT/state/claims/test-app/ENG-1/state.json"
+jq '.attempts=3 | .clashRounds=1 | .prNumber=5 | .lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-done" |
+    .dispatchId="disp-clash-done" | .dispatchStage="fix"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_PR_STATE=open STUB_PR_MERGEABLE=clean STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' "$SFT/bin/recover.sh" > "$T/log/recover-clash-red-real" 2>&1; rc=$?
+ok "a red check after a clash fix that is not proven from the base update stays a real-problem round and asks the owner at attempts 3" "[ $rc = 0 ] && grep -q 'released ENG-1 (needs-human)' '$T/log/recover-clash-red-real' && ! grep -q 'merge-stub' '$STUB_LOG' && jq -e '.stage==\"released\" and .attempts==3 and .clashRounds==1 and ((.factoryReleaseReason // \"\") | contains(\"limits.maxRemediationAttempts\"))' '$F' >/dev/null"
+
+echo "--- DEV-741: a green continuation after a clash fix is not skipped by clashCountedHead"
+merge_claim 0 1 '.lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-done" | .clashCountedHead="newhead"'
+run_recover_env 'STUB_CHECKS_JSON=[{"name":"build","state":"pass"}]'
+ok "a green continuation with the head in clashCountedHead restarts merge and counts one clash round" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && ! grep -q 'still red' '$T/log/recover-741' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==0 and .clashRounds==2 and .stage==\"merging\"' '$F' >/dev/null"
+merge_claim 3 1 '.lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-done" | .clashCountedHead="newhead"'
+run_recover_env 'STUB_CHECKS_JSON=[{"name":"build","state":"pass"}]'
+ok "a green continuation with the head in clashCountedHead at attempts 3 restarts merge and leaves attempts unchanged" "[ $rc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-741' && ! grep -q 'still red\|released' '$T/log/recover-741' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==2 and .stage==\"merging\"' '$F' >/dev/null && ! grep -q 'orca linear label add\|orca linear comment add' '$STUB_LOG'"
+merge_claim 3 1 '.lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-done" | .clashCountedHead="newhead"'
+cp "$F" "$T/clash-counted-green-dry-before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env "${RECOVER_ENV[@]}" 'STUB_CHECKS_JSON=[{"name":"build","state":"pass"}]' "$SFT/bin/recover.sh" --dry > "$T/log/recover-741" 2>&1; rc=$?
+ok "the dry run on a green continuation with the head in clashCountedHead would rerun merge and changes nothing" "[ $rc = 0 ] && grep -q 'WOULD rerun merge queue for ENG-1 PR 5' '$T/log/recover-741' && ! grep -q 'still red\|WOULD release' '$T/log/recover-741' && cmp -s '$T/clash-counted-green-dry-before' '$F' && ! grep -q 'merge-stub' '$STUB_LOG' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+merge_claim 0 1 '.lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-done" | .clashCountedHead="newhead"'
+run_recover_env
+ok "the same head with a proven red check is still skipped without a clash count" "[ $rc = 0 ] && ! grep -q 'merge-stub' '$STUB_LOG' && grep -q 'needs a fix round with bin/run.sh ENG-1 fix' '$T/log/recover-741' && grep -q 'still red after a base branch clash round' '$T/log/recover-741' && jq -e '.attempts==0 and .clashRounds==1 and .clashCountedHead==\"newhead\" and .stage==\"merging\"' '$F' >/dev/null"
+cp "$T/merge.real3" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

@@ -23,7 +23,8 @@
     "maxHeld": 10,
     "stageTimeoutMinutes": 45,
     "ciWaitMaxMinutes": 60,
-    "maxAttempts": 3
+    "maxAttempts": 3,
+    "maxClashRounds": 10
   },
   "repositories": [
     {
@@ -84,7 +85,8 @@
       "workspace": {
         "name": "ENG-102",
         "branch": "factory/ENG-102"
-      }
+      },
+      "clashRounds": 0
     }
   ],
   "ownerQueue": [],

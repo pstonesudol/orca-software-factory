@@ -107,7 +107,7 @@ case "$SF_START_PROBE" in
   live)
     echo "claim busy: $K (dispatch $SF_START_PROBE_DISPATCH already running for stage $SF_START_PROBE_STAGE)"
     log "$K" "$S" "claim busy: dispatch $SF_START_PROBE_DISPATCH already running for stage $SF_START_PROBE_STAGE start in progress, recorded on the claim"
-    apply_fix_start_update "$K" "$SF_START_PROBE_STAGE"
+    apply_fix_start_update "$K" "$SF_START_PROBE_STAGE" "$SF_START_PROBE_DISPATCH"
     "$SF/bin/claimctl.sh" set-stage "$K" "$SF_START_PROBE_STAGE" "$SF_START_PROBE_DISPATCH" >/dev/null 2>&1 || true
     exit 5;;
   unreadable)
@@ -119,6 +119,16 @@ esac
 # per-ticket claim lock and the start-<slug>-<KEY> lock are held, and one mark covers every
 # candidate because they all use the same worktree. An unknown result with no dispatch id
 # keeps this mark for a later sweep to resolve against Orca; set-stage and release drop it.
+# A new fix start clears the record of an earlier fix round's kind before this start, so a
+# finished fix never reads a kind left from an earlier start and a fix started by hand without
+# bin/remediate.sh's pending bookkeeping counts as a real-problem round; the confirmed or adopted
+# start writes this start's own record through apply_fix_start_update or the journal file.
+if [ "$S" = fix ]; then
+  CLR_F="$(claim_dir "$K")/state.json"
+  if [ -f "$CLR_F" ] && jq -e 'has("lastFixRoundKind") or has("lastFixRoundDispatch")' "$CLR_F" >/dev/null 2>&1; then
+    jq 'del(.lastFixRoundKind, .lastFixRoundDispatch)' "$CLR_F" > "$CLR_F.tmp.$$" && mv "$CLR_F.tmp.$$" "$CLR_F"
+  fi
+fi
 if ! "$SF/bin/claimctl.sh" set-json "$K" startInProgress "$(jq -nc --arg s "$S" --arg w "$W" --arg at "$(date -u +%FT%TZ)" --arg by "run-${K}-$$" '{stage:$s,worktree:$w,at:$at,by:$by}')"; then
   echo "could not record a start mark for $K, starting no worker" >&2
   log "$K" "$S" "could not record a start mark, starting no worker"
