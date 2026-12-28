@@ -104,6 +104,28 @@ if awk -v m="$max_shard" -v s="$max_suite" -v t="$total_weight" 'BEGIN { limit =
 fi
 ok "heaviest shard is no more than max(heaviest suite, 1.35 * total / 5)" '[ "$balanced" = 1 ]'
 
+echo "--- macOS weights coverage and balance"
+if [ -f "$D/tests/suite-weights-macos.tsv" ]; then
+  if bash "$PLANNER" --shards 4 --weights "$D/tests/suite-weights-macos.tsv" --verify > "$T/verify-macos.out" 2>&1; then verify_macos=0; else verify_macos=$?; fi
+  ok "shard-suites.sh --shards 4 --verify passes with the macOS weights" '[ "$verify_macos" = 0 ]'
+  mac_union="$(for i in 1 2 3 4; do bash "$PLANNER" --shards 4 --weights "$D/tests/suite-weights-macos.tsv" "$i"; done | sort)"
+  mac_union_count="$(printf '%s\n' "$mac_union" | wc -l | tr -d ' ')"
+  mac_union_unique="$(printf '%s\n' "$mac_union" | sort -u | wc -l | tr -d ' ')"
+  ok "the four macOS groups cover every tests/*-suite.sh exactly once" '[ "$mac_union" = "$real_expected" ] && [ "$mac_union_count" = "$mac_union_unique" ]'
+  mac_plan="$(bash "$PLANNER" --shards 4 --weights "$D/tests/suite-weights-macos.tsv" --plan)"
+  mac_max_shard="$(printf '%s\n' "$mac_plan" | sed -n "s/^shard [0-9][0-9]*: total \\([0-9][0-9]*\\)s\$/\\1/p" | sort -nr | head -n 1)"
+  mac_total="$(printf '%s\n' "$mac_plan" | sed -n "s/^shard [0-9][0-9]*: total \\([0-9][0-9]*\\)s\$/\\1/p" | awk "{ s += \$1 } END { print s + 0 }")"
+  mac_max_suite="$(awk -F '\t' '!/^[[:space:]]*#/ && NF >= 2 { v = $2; gsub(/[[:space:]]/, "", v); if (v ~ /^[0-9]+$/ && v > m) m = v } END { print m + 0 }' "$D/tests/suite-weights-macos.tsv")"
+  mac_balanced=0
+  if awk -v m="$mac_max_shard" -v s="$mac_max_suite" -v t="$mac_total" 'BEGIN { limit = 1.35 * t / 4; if (s > limit) limit = s; exit !(m > 0 && m <= limit) }'; then
+    mac_balanced=1
+  fi
+  ok "heaviest macOS group is no more than max(heaviest suite, 1.35 * total / 4)" '[ "$mac_balanced" = 1 ]'
+else
+  fail=$((fail + 1))
+  echo "FAIL  tests/suite-weights-macos.tsv is missing"
+fi
+
 echo "--- edge cases"
 fixture_expected="$(printf '%s\n' "$fixture"/*-suite.sh | sort)"
 fixture_union="$(bash "$PLANNER" --shards 1 --dir "$fixture" 1 | sort)"
@@ -243,7 +265,8 @@ ok "macOS suites job declares shard matrix [1, 2, 3, 4]" 'grep -Fq "shard: [1, 2
 ok "macOS suites job keeps fail-fast false" 'grep -Fxq "      fail-fast: false" "$T/mac-suites.yml"'
 ok "macOS suites job checks out the pull request head sha or the push sha explicitly" 'grep -Fq "ref: \${{ github.event.pull_request.head.sha || github.sha }}" "$T/mac-suites.yml"'
 ok "macOS suites job passes the shard through env SHARD, not run interpolation" 'grep -Fq "SHARD: \${{ matrix.shard }}" "$T/mac-suites.yml" && ! grep -Eq "^ *(run:|- run:).*matrix\.shard" "$T/mac-suites.yml"'
-ok "macOS suites job runs the shard loop from shard-suites.sh with four shards" 'grep -Fq "scripts/shard-suites.sh --shards 4" "$T/mac-suites.yml"'
+ok "macOS suites job runs run-suites.sh with four shards, two jobs and the macOS weights" 'grep -Fq "scripts/run-suites.sh --shards 4" "$T/mac-suites.yml" && grep -Fq -- "--jobs 2" "$T/mac-suites.yml" && grep -Fq -- "--weights tests/suite-weights-macos.tsv" "$T/mac-suites.yml"'
+ok "ci-macos.yml declares no workflow_dispatch" '! grep -Eq "workflow_dispatch" "$mac"'
 mac_syntax_line="$(grep -n -E "^      - name: Syntax check every script$" "$T/mac-suites.yml" | head -n 1 | cut -d: -f1)"
 mac_shard_line="$(grep -n -E "^      - name: Test suites shard$" "$T/mac-suites.yml" | head -n 1 | cut -d: -f1)"
 ok "macOS suites job runs the syntax check before the shard loop" '[ -n "$mac_syntax_line" ] && [ -n "$mac_shard_line" ] && [ "$mac_syntax_line" -lt "$mac_shard_line" ]'
