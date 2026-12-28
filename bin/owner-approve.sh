@@ -4,7 +4,8 @@
 # after proving from the claim that the pull request is the one the dashboard showed.
 # It only records the label; it never merges. See docs/OWNER-APPROVE-JSON.md.
 # Exit codes: 0 approved, 2 bad arguments, 3 unreadable policy or claim,
-# 4 refused, 5 changed, 6 forge unreadable, 7 label left behind.
+# 4 refused, 5 changed, 6 forge unreadable, 7 label left behind,
+# 129, 130, 143 interrupted by HUP, INT or TERM.
 # shellcheck disable=SC2034 # read by bin/lib.sh when sourced
 FACTORY_DEFER_PROJECT=1
 export FACTORY_DEFER_PROJECT
@@ -169,8 +170,8 @@ cleanup() {
   rm -f "$GH_TRY_FILE" "${TMP:-}/ghtry-$$.err" 2>/dev/null || true
 }
 trap cleanup EXIT
-signal_exit() { # CODE
-  local code=$1
+signal_exit() { # SIGNAL CODE
+  local sig=$1 code=$2
   trap '' TERM INT HUP
   if [ "${LABEL_MAYBE_ADDED:-0}" = 1 ] && [ -n "${LABEL:-}" ] && [ -n "${REPO_GH:-}" ]; then
     LABEL_MAYBE_ADDED=0
@@ -178,11 +179,11 @@ signal_exit() { # CODE
       emit_answer 7 label-left-behind "The label $LABEL was left on $REPO_GH pull request $PR and must be removed by hand." false false true
     fi
   fi
-  exit "$code"
+  emit_answer "$code" interrupted "The command was stopped by SIG$sig before it finished; no approval was recorded."
 }
-trap 'signal_exit 143' TERM
-trap 'signal_exit 130' INT
-trap 'signal_exit 129' HUP
+trap 'signal_exit TERM 143' TERM
+trap 'signal_exit INT 130' INT
+trap 'signal_exit HUP 129' HUP
 
 policy_readable() {
   [ -f "$POL" ] && [ -r "$POL" ] || return 1

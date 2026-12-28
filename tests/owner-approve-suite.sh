@@ -343,6 +343,7 @@ for sig in TERM INT HUP; do
   run_cmd ENG-1 --pr 7 --head "$HEAD" --json
   export STUB_SIGNAL_AFTER_ADD=''
   ok "a $sig signal after the label exits $want_rc, removes the label this run added and releases the lock" "[ $rc = $want_rc ] && [ \"\$(grep -c -- '--remove-label merge-approved' '$STUB_LOG')\" = 1 ] && ! labels_has_approved && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+  ok "a $sig signal after the label prints one JSON interrupted answer" "one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"interrupted\" and .ok==false and .approved==false and .changed==false and .labelLeftBehind==false' >/dev/null"
 done
 reset_run
 export STUB_SIGNAL_AFTER_ADD=TERM STUB_REMOVE_FAIL=1
@@ -355,6 +356,7 @@ export STUB_SIGNAL_ON_LABELS=TERM
 run_cmd ENG-1 --pr 7 --head "$HEAD" --json
 export STUB_SIGNAL_ON_LABELS=''
 ok "a TERM signal before the add exits 143, leaves a label that was already there and releases the lock" "[ $rc = 143 ] && labels_has_approved && [ -z \"\$(grep -F -- '--remove-label' '$STUB_LOG')\" ] && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+ok "a TERM signal before the add prints one JSON interrupted answer" "one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"interrupted\" and .ok==false and .approved==false and .labelLeftBehind==false' >/dev/null"
 
 echo "--- unreadable forge answers never approve"
 reset_run
@@ -551,9 +553,14 @@ done
 echo "--- contract documents"
 DOC="$D/docs/OWNER-APPROVE-JSON.md"
 ok "docs/OWNER-APPROVE-JSON.md exists and links STATUS-JSON.md" "[ -f '$DOC' ] && grep -Fq '[STATUS-JSON.md](STATUS-JSON.md)' '$DOC'"
-for code in approved already-approved bad-arguments policy-unreadable claim-unreadable switch-off agent-session wrong-stage wrong-pull-request wrong-repository bot-merge-off pull-request-merged pull-request-closed claim-busy changed forge-unreadable label-left-behind; do
+for code in approved already-approved bad-arguments policy-unreadable claim-unreadable switch-off agent-session wrong-stage wrong-pull-request wrong-repository bot-merge-off pull-request-merged pull-request-closed claim-busy changed forge-unreadable label-left-behind interrupted; do
   ok "the contract documents code $code" "grep -Fq -- '$code' '$DOC'"
 done
+for ec in 143 130 129; do
+  ok "the contract lists exit code $ec with interrupted" "grep -Eq '\\| $ec \\|[^|]*interrupted' '$DOC'"
+done
+ok "the contract says --head must be a full lowercase commit" "grep -Fq 'must be a full lowercase commit' '$DOC'"
+ok "the contract says a short or uppercase --head is refused" "grep -Fq 'short or uppercase commit is refused' '$DOC'"
 for sig in $SIGNALS; do
   ok "the contract names agent signal $sig" "grep -Fq -- '$sig' '$DOC'"
 done

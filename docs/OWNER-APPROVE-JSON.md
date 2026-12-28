@@ -113,7 +113,7 @@ Example refusal answer:
 
 The command never removes a label that was already present when it read the labels; `already-approved` adds and removes nothing.
 The claim lock is released on exit by a trap.
-A `TERM`, `INT` or `HUP` signal also removes the label if this run may have added it, and still releases the claim lock; if removal fails, the command answers `label-left-behind`.
+A `TERM`, `INT` or `HUP` signal stops the command with an `interrupted` answer on stdout like any other answer: it removes the label if this run may have added it, and still releases the claim lock even when the signal arrives while the lock is being taken. If removal fails, the command answers `label-left-behind` with exit 7.
 
 ## Exit codes and codes
 
@@ -126,10 +126,13 @@ A `TERM`, `INT` or `HUP` signal also removes the label if this run may have adde
 | 5 | `changed` (head moved, diff changed, or head moved just after the label) |
 | 6 | `forge-unreadable` |
 | 7 | `label-left-behind` |
+| 129 | `interrupted` |
+| 130 | `interrupted` |
+| 143 | `interrupted` |
 
 - `approved`: the label was added and the head did not move. The approval sweep will pick it up.
 - `already-approved`: the label was already on the pull request; nothing was added or removed.
-- `bad-arguments`: missing `--json`, a bad key, a non-numeric `--pr`, a malformed `--head`, an unknown flag or a repeated argument.
+- `bad-arguments`: missing `--json`, a bad key, a non-numeric `--pr`, a malformed, short or uppercase `--head`, an unknown flag or a repeated argument.
 - `policy-unreadable`: the policy file is missing, unreadable or not valid JSON.
 - `claim-unreadable`: the claim file cannot be read or is not valid JSON.
 - `switch-off`: `dashboard.actions.approve` is not the JSON boolean `true`.
@@ -144,6 +147,7 @@ A `TERM`, `INT` or `HUP` signal also removes the label if this run may have adde
 - `changed`: the live head or diff no longer matches the claim baseline, or the head moved just after the label was added. Any label added by this command has been removed unless the answer is `label-left-behind`.
 - `forge-unreadable`: a forge read failed or returned an answer that could not be parsed, or the label could not be added. Any label added before the failure has been removed unless the answer is `label-left-behind`.
 - `label-left-behind`: the label could not be removed after a failure or a moved head. The message names the label, repository and pull request and says the label must be removed by hand.
+- `interrupted`: the command was stopped by `HUP` (129), `INT` (130) or `TERM` (143). It records no approval. Any label this run added was removed first unless the answer is `label-left-behind`, and the claim lock is released.
 
 No refused or changed answer leaves the approval label behind, except `label-left-behind`, which reports that removal failed.
 
