@@ -118,9 +118,11 @@ _factory_running_record_dead() { # PID REC_START PS_OK LIVE_START: 0 only when t
   _factory_running_pid_gone "$1"
 }
 _factory_ps_load() { # one ps call for every running process; sets _FACTORY_PS_OK and _FACTORY_PSTART_<pid>
-  local raw rc=0 line pid start
+  local raw rc=0 line pid start v
   [ "${_FACTORY_PS_LOADED:-0}" = 1 ] && return 0
   _FACTORY_PS_LOADED=1
+  # Clear the previous load's start times before the ps call, even when this ps call fails or is empty.
+  for v in "${!_FACTORY_PSTART_@}"; do unset "$v"; done
   _FACTORY_PS_OK=0
   _FACTORY_PS_RAW=""
   raw=$(LC_ALL=C TZ=UTC0 ps -eo pid=,lstart= 2>/dev/null) || rc=$?

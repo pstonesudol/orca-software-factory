@@ -206,7 +206,10 @@ _factory_running_record_dead() { # PID REC_START PS_OK LIVE_START: 0 only when t
   _factory_running_pid_gone "$1"
 }
 _scan_ps_load() { # one ps call for the whole scan; sets SCAN_PS_OK and SCAN_PSTART_<pid>
-  local raw rc=0 line pid start
+  local raw rc=0 line pid start v
+  # Clear the previous load's start times before the ps call, even when this ps call fails or is empty,
+  # so a pid that ended between two scans in one shell never keeps its old start time.
+  for v in "${!SCAN_PSTART_@}"; do unset "$v"; done
   SCAN_PS_OK=0
   raw=$(LC_ALL=C TZ=UTC0 ps -eo pid=,lstart= 2>/dev/null) || rc=$?
   [ "$rc" = 0 ] && [ -n "$raw" ] || return 0
