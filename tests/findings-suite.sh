@@ -814,10 +814,29 @@ FINDING 1 [blocking]: First owner choice finding
 FINDING 2 [blocking]: Second owner choice finding
   owner-choice: whether FINDING line closes now
   why-missed: missed earlier
+FINDING 3 [blocking]: Third owner choice finding
+  why-missed: checked later
+  owner-choice: policy choice for the owner
+  trailing prose after why-missed stays out
 EOF
 rc=0; out=$("$SF/bin/findings.sh" record ENG-49 149 CHANGES_REQUESTED "$T/r49.md" a149 2>"$T/r49.err") || rc=$?
 ok "DEV-759 parser: owner-choice is stored separately, does not end the finding and is kept out of its text" "[ $rc = 0 ] && jq -e '.reviewRounds.findings[0].text==\"First owner choice finding more detail stays in the finding text\" and .reviewRounds.findings[0].ownerChoice==\"scope must be chosen by owner\" and (.reviewRounds.findings[0].text|test(\"owner-choice\")|not)' '$SF/state/claims/test-app/ENG-49/state.json' >/dev/null"
-ok "DEV-759 parser: a finding carrying both owner-choice and why-missed records both and no near-miss warning is raised" "jq -e '.reviewRounds.findings[1].text==\"Second owner choice finding\" and .reviewRounds.findings[1].ownerChoice==\"whether FINDING line closes now\" and .reviewRounds.findings[1].whyMissed==\"missed earlier\"' '$SF/state/claims/test-app/ENG-49/state.json' >/dev/null && [ ! -s '$T/r49.err' ] && ! grep -q 'did not parse' '$SF/logs/factory.jsonl'"
+ok "DEV-759 parser: a finding carrying both owner-choice and why-missed records both in either order and no near-miss warning is raised" "jq -e '.reviewRounds.findings[1].text==\"Second owner choice finding\" and .reviewRounds.findings[1].ownerChoice==\"whether FINDING line closes now\" and .reviewRounds.findings[1].whyMissed==\"missed earlier\" and .reviewRounds.findings[2].text==\"Third owner choice finding\" and .reviewRounds.findings[2].ownerChoice==\"policy choice for the owner\" and .reviewRounds.findings[2].whyMissed==\"checked later\"' '$SF/state/claims/test-app/ENG-49/state.json' >/dev/null && [ ! -s '$T/r49.err' ] && ! grep -q 'did not parse' '$SF/logs/factory.jsonl'"
+
+inv_n=0
+for inv in '-1' '1.5' '"six"' 'true' 'null'; do
+  inv_n=$((inv_n + 1))
+  inv_key="ENG-$((49 + inv_n))"
+  jq ".limits.autoExtraReviewRounds=$inv" "$SF/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SF/intake-policy.json"
+  claim "$inv_key" review
+  printf 'FINDING 1 [blocking]: Invalid value round one\n' > "$T/r50-$inv_n-1.md"
+  printf 'FINDING 1 [blocking]: Invalid value round two\n' > "$T/r50-$inv_n-2.md"
+  printf 'FINDING 1 [blocking]: Invalid value round three\n' > "$T/r50-$inv_n-3.md"
+  "$SF/bin/findings.sh" record "$inv_key" 150 CHANGES_REQUESTED "$T/r50-$inv_n-1.md" a150 >/dev/null 2>&1
+  "$SF/bin/findings.sh" record "$inv_key" 150 CHANGES_REQUESTED "$T/r50-$inv_n-2.md" b150 >/dev/null 2>&1
+  rc=0; out=$("$SF/bin/findings.sh" record "$inv_key" 150 CHANGES_REQUESTED "$T/r50-$inv_n-3.md" c150 2>&1) || rc=$?
+  ok "DEV-759 invalid value $inv is read as 0 and the third changes-requested review stops with the budget reason" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -q '^STOP: ' && jq -e '.reviewRounds.stop==true and .reviewRounds.stopReason==\"budget\" and .onHold==true' '$SF/state/claims/test-app/$inv_key/state.json' >/dev/null"
+done
 
 cp "$T/policy.before-759" "$SF/intake-policy.json"
 
