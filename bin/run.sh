@@ -126,8 +126,9 @@ esac
 # For a fix started by hand, the same write keeps clashCountedHead only when the pull request's
 # current head is exactly that recorded head; when the head differs or cannot be read it removes
 # the proof so the round is real. A start by bin/remediate.sh keeps its own rule (its pending
-# bookkeeping removes the proof for a real round and keeps it for a clash round). A failed start
-# restores the proof to what it was before the write.
+# bookkeeping removes the proof for a real round and keeps it for a clash round). A proven failed
+# start restores the proof to what it was before the write; an unknown start result keeps the
+# removed proof removed because a worker may be running.
 FIX_PROOF_CHANGED=0; FIX_PROOF_HAD=0; FIX_PROOF_JSON=null; CLR_F=""
 restore_fix_proof() {
   [ "${FIX_PROOF_CHANGED:-0}" = 1 ] || return 0
@@ -219,7 +220,6 @@ for CAND in "${CANDIDATES[@]}"; do
     fi
     [ -n "$NOTE" ] && EXTRA="${EXTRA:+$EXTRA; }$NOTE"
     log "$K" "$S" "worker start result unknown for model $CAND: $REASON${EXTRA:+; $EXTRA}; starting no other model"
-    [ -z "$D" ] && restore_fix_proof
     if [ "$RP_CLEARED" = 1 ]; then
       jq --argjson p "$PRIOR_RP" '. + $p' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS"
     fi
