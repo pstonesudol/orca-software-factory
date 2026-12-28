@@ -27,7 +27,7 @@ bin/owner-approve.sh KEY --pr N --head SHA --json [--repo SLUG] [--sf DIR]
 
 - `KEY` must match `^[A-Za-z0-9]+-[0-9]+$`.
 - `N` must be a positive whole number.
-- `SHA` must be 7 to 64 hexadecimal characters.
+- `SHA` must be a full lowercase commit, 40 or 64 hexadecimal characters. A short or uppercase commit is refused with `bad-arguments`, because the check compares it against the live head.
 - `--json` is required and must appear once.
 - `--repo SLUG` selects the repository by its slug, resolved the same way as `resolve_repo` in `bin/settings.sh`; with one repository in the policy it may be omitted.
 - `--sf DIR` selects the factory folder, defaulting to `~/.orca/software-factory`.

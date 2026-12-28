@@ -99,6 +99,7 @@ APP="$SFT/bin/owner-approve.sh"
 POLF="$SFT/intake-policy.json"
 HEAD="0123456789abcdef0123456789abcdef01234567"
 HEAD2="fedcba9876543210fedcba9876543210fedcba98"
+HEAD64="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 DIFF_TEXT='diff --git a b'
 DIFF_HASH=$(printf '%s\n' "$DIFF_TEXT" | shasum -a 256 | cut -c1-16)
 pass=0; fail=0
@@ -428,15 +429,29 @@ for bad_case in \
   'ENG-1|--pr|0|--head|HEAD|--json' \
   'ENG-1|--pr|7|--head|xyz|--json' \
   'ENG-1|--pr|7|--head|abc|--json' \
+  'ENG-1|--pr|7|--head|SHORTHEAD|--json' \
+  'ENG-1|--pr|7|--head|UPPERHEAD|--json' \
   'ENG-1|--pr|7|--head|HEAD|--json|--bogus' \
   'ENG-1|--pr|7|--pr|8|--head|HEAD|--json' \
   'ENG-1|--pr|7|--head|HEAD|--json|--json'; do
   IFS='|' read -ra parts <<< "$bad_case"
   args=()
-  for p in "${parts[@]}"; do if [ "$p" = "HEAD" ]; then args+=("$HEAD"); else args+=("$p"); fi; done
+  for p in "${parts[@]}"; do
+    case "$p" in
+      HEAD) args+=("$HEAD");;
+      SHORTHEAD) args+=("${HEAD:0:7}");;
+      UPPERHEAD) args+=("$(printf '%s' "$HEAD" | tr 'a-f' 'A-F')");;
+      *) args+=("$p");;
+    esac
+  done
   run_cmd "${args[@]}"
   ok "bad arguments '$bad_case' exit 2 with bad-arguments and usage" "[ $rc = 2 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"bad-arguments\" and .ok==false' >/dev/null && grep -q 'Usage:' '$T/err' && [ \"\$(gh_calls)\" = 0 ]"
 done
+reset_run
+printf '%s\n' "$HEAD64" > "$STUB_HEAD_FILE"
+claim_set '.awaitingHead="'"$HEAD64"'"'
+run_cmd ENG-1 --pr 7 --head "$HEAD64" --json
+ok "a 64 character lowercase head is still accepted and approved" "[ $rc = 0 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e --arg h '$HEAD64' '.code==\"approved\" and .approved==true and .head==\$h' >/dev/null"
 
 echo "--- switch agreement with status.sh"
 switch_case() { # LABEL EXPECTED POLICY_FILTER

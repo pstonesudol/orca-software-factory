@@ -90,8 +90,8 @@ if [ "$HAVE_PR" != 1 ] || [[ ! "$PR_INPUT" =~ ^[1-9][0-9]*$ ]]; then
   bad_arguments "--pr must be a positive whole number."
 fi
 PR_ARG=$PR_INPUT
-if [ "$HAVE_HEAD" != 1 ] || [[ ! "$HEAD_ARG" =~ ^[0-9a-fA-F]{7,64}$ ]]; then
-  bad_arguments "--head must be 7 to 64 hex characters."
+if [ "$HAVE_HEAD" != 1 ] || { [[ ! "$HEAD_ARG" =~ ^[0-9a-f]{40}$ ]] && [[ ! "$HEAD_ARG" =~ ^[0-9a-f]{64}$ ]]; }; then
+  bad_arguments "--head must be a full lowercase commit (40 or 64 hexadecimal characters)."
 fi
 if [ "$HAVE_REPO" = 1 ] && [[ ! "$REPO_ARG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
   bad_arguments "--repo must be a repository slug."
