@@ -51,6 +51,20 @@ case "$*" in
       printf '%s\n' "$c" > "$STUB_LOG.ws-count"
       if [ "$c" -gt "$WATCHDOG_WORKER_FAIL_AFTER" ]; then echo 'simulated worker-show failure' >&2; exit 1; fi
     fi
+    case " ${STUB_WORKER_SHOW_FAIL_IDS:-} " in *" $d "*) echo "simulated worker-show failure for $d" >&2; exit 1;; esac
+    for pair in ${STUB_HANDOVER_MAP:-}; do
+      if [ "${pair%%=*}" = "$d" ]; then
+        to=${pair#*=}
+        printf '{"ok":true,"result":{"stage":"settled","state":"succeeded","worker":{"state":"succeeded","stage":"settled"},"dispatch":{"status":"completed"},"projection":{"stage":{"detail":"settled"},"liveness":{"verdict":"exited"}},"handedOnTo":"%s"}}\n' "$to"
+        exit 0
+      fi
+    done
+    case " ${STUB_HANDOVER_LIVE:-} " in
+      *" $d "*)
+        now_ms=$(( $(date +%s) * 1000 ))
+        printf '{"ok":true,"result":{"stage":"running","dispatch":{"status":"dispatched"},"worker":{"state":"running","stage":"running"},"projection":{"stage":{"detail":"running","activity":"working"},"liveness":{"verdict":"live"},"evidence":{"lastObservedAt":%s}}}}\n' "$now_ms"
+        exit 0;;
+    esac
     if [ "$d" = disp-old-settled ]; then
       # A recorded dispatch that already settled before a later, killed-before-recording start
       # left its own mark: always exited here, regardless of STUB_WORKER_JSON, which answers for
@@ -1091,5 +1105,56 @@ mark_claim_with_dispatch dev "$OLD" disp-old-settled
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_LINEAR_STATE=Done STUB_WORKER_LIST="$(mark_list "[$(mark_row live disp-mark-on-done-ticket)]")" "$SFT/bin/watchdog.sh" > "$T/log/watchdog-mark-on-done-ticket" 2>&1; rc=$?
 ok "a marked claim whose ticket is Done: skip line, exit 0, the mark and claim are left exactly as they were, no worker-list or worker-show call" "[ $rc = 0 ] && grep -q '^skip ENG-1: ticket is Done, leaving the claim for cleanup/finish$' '$T/log/watchdog-mark-on-done-ticket' && ! grep -q 'orca orchestration worker-list' '$STUB_LOG' && ! grep -q 'orca orchestration worker-show' '$STUB_LOG' && ! grep -q 'adopted live dispatch' '$SFT/logs/factory.jsonl' && jq -e '.stage==\"dev\" and .dispatchId==\"disp-old-settled\" and .startInProgress.stage==\"dev\"' '$F' >/dev/null"
+
+
+echo "--- DEV-756: follow handedOnTo before the watchdog release decision"
+set_default_limits
+HO_OLD=$(utc_ago 120 M)
+HO_CAP=$(jq -r '.limits.workerHardCapMinutes // 180' "$SFT/intake-policy.json")
+HO_PAST=$(utc_ago $((HO_CAP + 20)) M)
+ho_wd_claim() { # DISPATCH
+  state dev "$HO_OLD" "$HO_OLD" "$HO_OLD"
+  set_dispatch "$1"
+}
+
+ho_wd_claim disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_LIVE="disp-2" "$SFT/bin/watchdog.sh" > "$T/log/wd-ho-live" 2>&1; rc=$?
+ok "watchdog live handover: kept, no stop or release, claim records disp-2" "[ $rc = 0 ] && grep -q 'ok ENG-1: stage dev idle [0-9]*m but worker disp-2 is live and active [0-9]*m ago, not released' '$T/log/wd-ho-live' && ! grep -q '^released ENG-1' '$T/log/wd-ho-live' && ! grep -q '^orca orchestration worker-stop\|^orca orchestration worker-release\|needs-human' '$STUB_LOG' && grep -q 'followed handover from disp-1 to disp-2' '$SFT/logs/factory.jsonl' && jq -e '.stage==\"dev\" and .dispatchId==\"disp-2\"' '$F' >/dev/null"
+
+ho_wd_claim disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2 disp-2=disp-3" STUB_HANDOVER_LIVE="disp-3" "$SFT/bin/watchdog.sh" > "$T/log/wd-ho-two" 2>&1; rc=$?
+ok "watchdog two handovers to a live worker: kept and claim records disp-3" "[ $rc = 0 ] && grep -q 'ok ENG-1: stage dev idle [0-9]*m but worker disp-3 is live and active' '$T/log/wd-ho-two' && ! grep -q '^released ENG-1' '$T/log/wd-ho-two' && ! grep -q '^orca orchestration worker-stop\|needs-human' '$STUB_LOG' && grep -q 'followed handover from disp-1 to disp-3' '$SFT/logs/factory.jsonl' && jq -e '.stage==\"dev\" and .dispatchId==\"disp-3\"' '$F' >/dev/null"
+
+ho_wd_claim disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-ho-settled" 2>&1; rc=$?
+ok "watchdog settled last worker: released as today" "[ $rc = 0 ] && grep -q '^released ENG-1: stage dev idle [0-9]*m' '$T/log/wd-ho-settled' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\" and .dispatchId==\"disp-1\"' '$F' >/dev/null && ! grep -q 'followed handover' '$SFT/logs/factory.jsonl'"
+
+ho_wd_claim disp-1
+cp "$F" "$T/wd-ho-loop.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2 disp-2=disp-1" "$SFT/bin/watchdog.sh" > "$T/log/wd-ho-loop" 2>&1; rc=$?
+ok "watchdog handover loop: keeps the claim unchanged, nothing released or stopped" "[ $rc = 0 ] && cmp -s '$F' '$T/wd-ho-loop.before' && ! grep -q '^orca orchestration worker-stop\|^orca orchestration worker-release\|needs-human' '$STUB_LOG' && grep -q 'ok ENG-1: stage dev idle [0-9]*m but the worker chain for disp-1 could not be read, not released' '$T/log/wd-ho-loop'"
+ok "watchdog handover loop: logged line says the chain could not be read" "grep -q 'worker chain for disp-1 could not be read' '$SFT/logs/factory.jsonl'"
+
+ho_wd_claim disp-1
+cp "$F" "$T/wd-ho-unread.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" STUB_WORKER_SHOW_FAIL_IDS="disp-2" "$SFT/bin/watchdog.sh" > "$T/log/wd-ho-unread" 2>&1; rc=$?
+ok "watchdog handover unreadable reply: keeps the claim unchanged, nothing released or stopped" "[ $rc = 0 ] && cmp -s '$F' '$T/wd-ho-unread.before' && ! grep -q '^orca orchestration worker-stop\|^orca orchestration worker-release\|needs-human' '$STUB_LOG' && grep -q 'ok ENG-1: stage dev idle [0-9]*m but the worker chain for disp-1 could not be read, not released' '$T/log/wd-ho-unread'"
+ok "watchdog handover unreadable reply: logged line says the chain could not be read" "grep -q 'worker chain for disp-1 could not be read' '$SFT/logs/factory.jsonl'"
+
+state dev "$HO_PAST" "$HO_PAST" "$HO_PAST"; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_LIVE="disp-2" "$SFT/bin/watchdog.sh" > "$T/log/wd-ho-cap" 2>&1; rc=$?
+ok "watchdog live handover past the hard cap: still released and stops the latest worker" "[ $rc = 0 ] && grep -q '^released ENG-1: stage dev idle .*ran [0-9]*m, past the ${HO_CAP}m hard cap' '$T/log/wd-ho-cap' && grep -q '^orca orchestration worker-stop --dispatch disp-2 ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-stop --dispatch disp-1 ' '$STUB_LOG' && jq -e '.stage==\"released\" and .dispatchId==\"disp-2\"' '$F' >/dev/null"
+
+ho_wd_claim disp-1
+cp "$F" "$T/wd-ho-dry.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_LIVE="disp-2" "$SFT/bin/watchdog.sh" --dry > "$T/log/wd-ho-dry" 2>&1; rc=$?
+ok "watchdog live handover --dry prints a WOULD line and writes nothing" "[ $rc = 0 ] && grep -q 'WOULD record dispatch disp-2 on ENG-1' '$T/log/wd-ho-dry' && cmp -s '$F' '$T/wd-ho-dry.before' && ! grep -q '^orca orchestration worker-stop\|^orca orchestration worker-release' '$STUB_LOG' && ! grep -q 'WOULD release' '$T/log/wd-ho-dry'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

@@ -164,6 +164,9 @@ case "$1 $2" in
     # A dispatch this run just started has not settled yet, the same as the real worker: it is still
     # running in the background, which is what stops a second pull request on the same ticket from
     # also starting a worker in the same sweep.
+    d=""; shift 2
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    case " ${STUB_WORKER_SHOW_FAIL_IDS:-} " in *" $d "*) echo "simulated worker-show failure for $d" >&2; exit 1;; esac
     [ "${STUB_WORKER_SHOW_FAIL:-0}" = 1 ] && exit 1
     if [ -n "${STUB_WORKER_SHOW_FAIL_AFTER:-}" ]; then
       cnt_file="$STUB_FAIL_ONCE_DIR/worker-show-calls"
@@ -171,6 +174,19 @@ case "$1 $2" in
       echo "$n" > "$cnt_file"
       [ "$n" -gt "$STUB_WORKER_SHOW_FAIL_AFTER" ] && exit 1
     fi
+    for pair in ${STUB_HANDOVER_MAP:-}; do
+      if [ "${pair%%=*}" = "$d" ]; then
+        to=${pair#*=}
+        printf '{"ok":true,"result":{"stage":"settled","state":"succeeded","worker":{"state":"succeeded","stage":"settled"},"projection":{"stage":{"detail":"settled"},"liveness":{"verdict":"exited"}},"handedOnTo":"%s"}}\n' "$to"
+        exit 0
+      fi
+    done
+    case " ${STUB_HANDOVER_LIVE:-} " in
+      *" $d "*)
+        now_ms=$(( $(date +%s) * 1000 ))
+        printf '{"ok":true,"result":{"stage":"running","dispatch":{"status":"dispatched"},"worker":{"state":"running","stage":"running"},"projection":{"stage":{"detail":"running","activity":"working"},"liveness":{"verdict":"live"},"evidence":{"lastObservedAt":%s}}}}\n' "$now_ms"
+        exit 0;;
+    esac
     if [ "${STUB_WORKER_LIVE:-0}" = 1 ] || { [ -n "$STUB_WORKER_STARTED_FILE" ] && [ -f "$STUB_WORKER_STARTED_FILE" ]; }; then
       echo '{"ok":true,"result":{"stage":"running"}}'
     elif [ -n "${STUB_WORKER_SHOW_STATE:-}" ]; then
@@ -2334,6 +2350,10 @@ cat > "$T/recstub/orca" <<'EOS'
 echo "recorca $*" >> "$STUB_LOG"
 case "$1 $2" in
   "linear issue") echo '{"result":{"issue":{"identifier":"ENG-1","title":"Fix the thing that needs fixing","labels":[],"state":{"name":"In Progress"}}}}';;
+  "orchestration worker-show")
+    d=""; shift 2
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    echo '{"ok":true,"result":{"stage":"settled"}}';;
   "orchestration worker-list")
     if [ -n "${STUB_WORKER_LIST:-}" ]; then printf '%s\n' "$STUB_WORKER_LIST"; exit 0; fi
     if [ "${STUB_WORKER_LIST_RAW+set}" = set ]; then printf '%s\n' "$STUB_WORKER_LIST_RAW"; exit 0; fi
@@ -2719,5 +2739,43 @@ failing_checks_claim 2 0 1
 rc=$(STUB_COMPARE_OK=1 STUB_GREEN_HEAD=greenhead STUB_NEW_HEAD=def456 STUB_OLD_DIFF='diff --git a b' STUB_NEW_DIFF='diff --git a b' STUB_HEAD_SHA=def456 STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]' STUB_UNRESOLVED_THREADS=1 run)
 ok "F15 proven failing checks plus an open review thread are a real-problem round" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==3 and (.clashRounds // 0)==0 and .lastFixRoundKind==\"real\"' '$F' >/dev/null && grep -q 'unresolved review thread' '$SFT/tmp/ENG-1-fix.md'"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+
+echo "--- DEV-756: follow handedOnTo before starting a fix worker"
+ho_rem_claim() { # DISPATCH
+  claim released 0
+  jq --arg d "$1" '.dispatchId=$d | .dispatchStage="fix" | .attempts=2 |
+    .stageStartedAt="2026-01-02T03:04:05Z" | .updatedAt="2026-01-02T03:04:06Z" |
+    .staleDispatchIds=["disp-old-stale"]' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+}
+rem_claim_snapshot() { jq -c '{stage,dispatchStage,attempts,stageStartedAt,updatedAt,staleDispatchIds}' "$F"; }
+
+ho_rem_claim disp-1
+jq --arg w "$HOME/orca/workspaces/test-app/eng-1-work" '.startInProgress={stage:"fix",worktree:$w,at:"2026-01-02T03:04:05Z",by:"run-ENG-1-1"}' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+rem_claim_snapshot > "$T/rem-ho-live.before"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+: > "$SFT/logs/factory.jsonl"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_LIVE="disp-2" run)
+rem_claim_snapshot > "$T/rem-ho-live.after"
+ok "remediate live handover: no fix start, no start_mark_probe call, claim records disp-2" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q 'orca orchestration worker-list' '$STUB_LOG' && grep -q 'report ENG-1 PR 5: worker disp-1 is live or its status could not be confirmed' '$T/log/out' && grep -q 'followed handover from disp-1 to disp-2' '$SFT/logs/factory.jsonl' && [ \"\$(jq -r .dispatchId '$F')\" = disp-2 ] && cmp -s '$T/rem-ho-live.before' '$T/rem-ho-live.after' && jq -e '(.startInProgress.stage // \"\") == \"fix\"' '$F' >/dev/null"
+
+ho_rem_claim disp-1
+cp "$F" "$T/rem-ho-dry.before"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_LIVE="disp-2" run_dry)
+ok "remediate live handover --dry prints a WOULD line and writes nothing" "[ $rc = 0 ] && grep -q 'WOULD record dispatch disp-2 on ENG-1' '$T/log/out' && cmp -s '$F' '$T/rem-ho-dry.before' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+ho_rem_claim disp-1
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_HANDOVER_MAP="disp-1=disp-2" run)
+ok "remediate settled last worker: starts one fix worker as today" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .attempts==3' '$F' >/dev/null && ! grep -q 'chain could not be read\|followed handover' '$T/log/out' '$SFT/logs/factory.jsonl'"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+
+ho_rem_claim disp-1
+cp "$F" "$T/rem-ho-unread.before"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_HANDOVER_MAP="disp-1=disp-2" STUB_WORKER_SHOW_FAIL_IDS="disp-2" run)
+ok "remediate unreadable chain: keeps the skip, claim unchanged, starts nothing" "[ $rc = 0 ] && cmp -s '$F' '$T/rem-ho-unread.before' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'report ENG-1 PR 5: worker disp-1 chain could not be read, skipping' '$T/log/out'"
+ok "remediate unreadable chain: one logged line says so" "grep -q 'worker disp-1 chain could not be read' '$SFT/logs/factory.jsonl'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

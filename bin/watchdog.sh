@@ -74,9 +74,11 @@ release_needs_human() { # KEY REASON
 # Returns 0 to let the caller decide what happens next (RESOLVED_D names the dispatch to use for the rest of the
 # decision, adopted or already on the claim, empty when there is none), 1 to keep the claim (already printed and
 # logged), 2 to release it now (GATE_REASON already set).
-resolve_start_mark() { # K F STAGE IDLE_AGE DRY
-  local K=$1 F=$2 S=$3 N=$4 DRY=$5 REASON MARK_STAGE MARK_UNREADABLE=0 HAS_MARK=0
+resolve_start_mark() { # K F STAGE IDLE_AGE DRY [CI_PATH]
+  local K=$1 F=$2 S=$3 N=$4 DRY=$5 CI_PATH=${6:-0} REASON MARK_STAGE MARK_UNREADABLE=0 HAS_MARK=0 MARK_REPLACED=0 CHAIN_UNREADABLE=0 CRC=0
   GATE_REASON=
+  RESOLVED_PROBED=0
+  RESOLVED_PROBED_D=""
   RESOLVED_D=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null)
   jq -e '(.startInProgress | type) == "object"' "$F" >/dev/null 2>&1 && HAS_MARK=1
   if [ "$HAS_MARK" = 1 ]; then
@@ -84,6 +86,7 @@ resolve_start_mark() { # K F STAGE IDLE_AGE DRY
     if [ "$SF_START_PROBE" = live ]; then
       RESOLVED_D=$SF_START_PROBE_DISPATCH
       MARK_STAGE=$SF_START_PROBE_STAGE
+      MARK_REPLACED=1
       if [ "$DRY" = 1 ]; then
         echo "WOULD adopt $K: live dispatch $RESOLVED_D for stage $MARK_STAGE start in progress"
       else
@@ -98,8 +101,38 @@ resolve_start_mark() { # K F STAGE IDLE_AGE DRY
       PROBED=1
     fi
   fi
+  # Follow result.handedOnTo from the recorded dispatch to the latest one before the hard cap or
+  # gate decides anything, so a handed-on live worker is recorded and treated as the running one.
+  # A dry sweep already past the hard cap, or on a CI release path that ignores the worker, keeps
+  # its no-probe release line as before.
+  if [ -n "$RESOLVED_D" ] && [ "$MARK_REPLACED" = 0 ] \
+    && ! { [ "$DRY" = 1 ] && { [ "$AGE_NOHB" -gt "$WORKER_HARD_CAP" ] || [ "$CI_PATH" = 1 ]; }; }; then
+    worker_probe_chain "$RESOLVED_D"; CRC=$?
+    if [ "$CRC" = 2 ] || { [ "$CRC" = 1 ] && [ "${SF_CHAIN_HOPS:-0}" -gt 0 ]; }; then
+      CHAIN_UNREADABLE=1
+      PROBED=1
+    elif [ "$CRC" = 0 ]; then
+      if [ "$WORKER_STATUS" = live ] && [ -n "$SF_CHAIN_DISPATCH" ]; then
+        if [ "$SF_CHAIN_DISPATCH" != "$RESOLVED_D" ]; then
+          claim_follow_dispatch "$K" "$RESOLVED_D" "$SF_CHAIN_DISPATCH" "$DRY"
+        fi
+        RESOLVED_D=$SF_CHAIN_DISPATCH
+      fi
+      RESOLVED_PROBED=1
+      RESOLVED_PROBED_D=$RESOLVED_D
+      PROBED=1
+    else
+      # A failed first read has no handover to follow: let the gate judge it as it does today,
+      # using the unreadable result already read without a second worker-show call.
+      RESOLVED_PROBED=1
+      RESOLVED_PROBED_D=$RESOLVED_D
+      PROBED=1
+    fi
+  fi
   if [ "$AGE_NOHB" -gt "$WORKER_HARD_CAP" ]; then
-    if [ "$MARK_UNREADABLE" = 1 ]; then
+    if [ "$CHAIN_UNREADABLE" = 1 ]; then
+      REASON="stage $S worker chain for $RESOLVED_D could not be read, ran ${AGE_NOHB}m past the ${WORKER_HARD_CAP}m hard cap; check for a running worker"
+    elif [ "$MARK_UNREADABLE" = 1 ]; then
       # Past the hard cap, release with needs-human as today: the mark alone cannot prove a worker
       # is still running, and the reason names the mark so a person checks for one themselves.
       REASON="stage $S start in progress and Orca could not be read, ran ${AGE_NOHB}m past the ${WORKER_HARD_CAP}m hard cap; check for a running worker"
@@ -109,6 +142,12 @@ resolve_start_mark() { # K F STAGE IDLE_AGE DRY
     log "$K" watchdog "$REASON"
     GATE_REASON="$REASON"
     return 2
+  fi
+  if [ "$CHAIN_UNREADABLE" = 1 ]; then
+    REASON="stage $S idle ${N}m but the worker chain for $RESOLVED_D could not be read, not released"
+    echo "ok $K: $REASON"
+    log "$K" watchdog "$REASON"
+    return 1
   fi
   if [ "$MARK_UNREADABLE" = 1 ]; then
     REASON="stage $S idle ${N}m but a start is in progress and Orca could not be read, not released"
@@ -128,7 +167,11 @@ worker_gate() { # K F STAGE IDLE_AGE DRY
   D=$RESOLVED_D
   [ -n "$D" ] || return 0
   PROBED=1
-  worker_probe "$D"
+  if [ "$RESOLVED_PROBED" = 1 ] && [ "${RESOLVED_PROBED_D:-}" = "$D" ]; then
+    :
+  else
+    worker_probe "$D"
+  fi
   if [ "$WORKER_STATUS" = exited ]; then
     log "$K" watchdog "worker $D has exited"
     return 0
@@ -368,7 +411,7 @@ for K in $("$SF/bin/claimctl.sh" active all); do
         # The CI wait limit and a permanent check failure release regardless of the worker's own activity, on
         # purpose, so worker_gate's activity checks are skipped here; resolve_start_mark is not, since a mark left
         # by a killed start is just as real on this path and the release below must not drop it blind.
-        resolve_start_mark "$K" "$F" "$STAGE" "$IDLE_AGE" "$DRY"; MRC=$?
+        resolve_start_mark "$K" "$F" "$STAGE" "$IDLE_AGE" "$DRY" 1; MRC=$?
         [ "$MRC" = 1 ] && { unlock_claim; continue; }
       elif ! worker_gate "$K" "$F" "$STAGE" "$IDLE_AGE" "$DRY"; then
         unlock_claim; continue

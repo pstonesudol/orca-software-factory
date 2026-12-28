@@ -38,7 +38,9 @@ LIMIT=$(policy '.limits.stageTimeoutMinutes // 45')
 CI_WAIT_MAX=$(policy '.limits.ciWaitMaxMinutes // 60')
 role_of() { stage_role "$1"; }
 stage_of_role() { case $1 in claimed|triage) echo triage;; *) echo $1;; esac; }
-live() { worker_live "$1"; }
+# live DISPATCH: judge the latest dispatch in the handover chain. 0 live, 1 settled or none,
+# 2 the chain could not be read (failed read, loop or hop cap). SF_CHAIN_DISPATCH names the latest.
+live() { worker_live_chain "$1"; }
 pr_locked() { # PR -> 0 if a live merge/remediation holds the pr-PR lock
   "$SF/bin/lock.sh" show "pr-$1" >/dev/null 2>&1
 }
@@ -198,7 +200,23 @@ for K in $("$SF/bin/claimctl.sh" active); do
   # the reviews settled, or to park on timeout, with the deadline pinned per head); recover must not rerun merge.sh,
   # burn an attempt or release it as needs-human.
   if [ -n "$(jq -r '.reviewWaitUntil // empty' "$F")" ]; then echo "skip $K: waiting for automated reviews (the watchdog handles it)"; unlock_claim; continue; fi
-  if live "$D"; then echo "skip $K: worker $D alive in stage $STAGE"; unlock_claim; continue; fi
+  live "$D"; LIVE_RC=$?
+  if [ "$LIVE_RC" = 2 ]; then
+    echo "skip $K: worker $D chain could not be read, not released"
+    log "$K" recover "worker $D chain could not be read (failed read, loop or hop cap), not released"
+    READ_FAILED=1
+    unlock_claim; continue
+  fi
+  if [ "$LIVE_RC" = 0 ]; then
+    LATEST_D=${SF_CHAIN_DISPATCH:-$D}
+    claim_follow_dispatch "$K" "$D" "$LATEST_D" "$DRY"
+    if [ "$LATEST_D" != "$D" ]; then
+      echo "skip $K: worker $LATEST_D alive in stage $STAGE (dispatch $D handed on)"
+    else
+      echo "skip $K: worker $D alive in stage $STAGE"
+    fi
+    unlock_claim; continue
+  fi
   if [ "$AGE" -gt "$LIMIT" ]; then echo "skip $K: idle ${AGE}m, the watchdog handles it"; unlock_claim; continue; fi
   # A fresh heartbeat can hide a stale stage from the deferral above. Keep the same bounded pending-CI and fresh-push
   # exemptions watchdog.sh applies, so recovery does not release or relaunch a claim that is only waiting on CI.

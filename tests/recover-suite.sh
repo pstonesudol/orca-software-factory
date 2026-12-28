@@ -78,6 +78,25 @@ case "$1 $2" in
     [ "${STUB_LINEAR_COMMENT_FAIL:-0}" = 1 ] && exit 1
     exit 0;;
   "worktree create") mkdir -p "$HOME/orca/workspaces/test-app/eng-1-recovered";;
+  "orchestration worker-show")
+    d=""; shift 2
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    case " ${STUB_WORKER_SHOW_FAIL_IDS:-} " in *" $d "*) echo "simulated worker-show failure for $d" >&2; exit 1;; esac
+    [ "${STUB_WORKER_SHOW_FAIL:-0}" = 1 ] && exit 1
+    for pair in ${STUB_HANDOVER_MAP:-}; do
+      if [ "${pair%%=*}" = "$d" ]; then
+        to=${pair#*=}
+        printf '{"ok":true,"result":{"stage":"settled","state":"succeeded","worker":{"state":"succeeded","stage":"settled"},"projection":{"stage":{"detail":"settled"},"liveness":{"verdict":"exited"}},"handedOnTo":"%s"}}\n' "$to"
+        exit 0
+      fi
+    done
+    case " ${STUB_HANDOVER_LIVE:-} " in
+      *" $d "*)
+        now_ms=$(( $(date +%s) * 1000 ))
+        printf '{"ok":true,"result":{"stage":"running","dispatch":{"status":"dispatched"},"worker":{"state":"running","stage":"running"},"projection":{"stage":{"detail":"running","activity":"working"},"liveness":{"verdict":"live"},"evidence":{"lastObservedAt":%s}}}}\n' "$now_ms"
+        exit 0;;
+    esac
+    echo '{"ok":true,"result":{"stage":"settled"}}';;
   "orchestration worker-start") echo '{"ok":true,"result":{"dispatchId":"disp-1"}}';;
   "orchestration worker-list")
     echo "worker-list-env ${ORCA_AGENT_SESSION_ID:-unset}" >> "$STUB_LOG"
@@ -1528,5 +1547,65 @@ merge_claim 0 1 '.lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-d
 run_recover_env
 ok "the same head with a proven red check is still skipped without a clash count" "[ $rc = 0 ] && ! grep -q 'merge-stub' '$STUB_LOG' && grep -q 'needs a fix round with bin/run.sh ENG-1 fix' '$T/log/recover-741' && grep -q 'still red after a base branch clash round' '$T/log/recover-741' && jq -e '.attempts==0 and .clashRounds==1 and .clashCountedHead==\"newhead\" and .stage==\"merging\"' '$F' >/dev/null"
 cp "$T/merge.real3" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
+
+
+echo "--- DEV-756: follow handedOnTo before treating a worker as finished"
+HC="$SFT/state/claims/test-app/ENG-1/state.json"
+handover_claim() { # DISPATCH [AT]
+  local d=$1 at=${2:-$(date -u +%FT%TZ)}
+  rm -rf "$SFT/state/claims/test-app/ENG-1"
+  "$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+  "$SFT/bin/claimctl.sh" set-stage ENG-1 dev >/dev/null
+  jq --arg d "$d" --arg at "$at" '
+    .dispatchId=$d | .dispatchStage="dev" | .attempts=2 |
+    .stageStartedAt=$at | .updatedAt=$at | .staleDispatchIds=["disp-old-stale"]' "$HC" > "$HC.tmp" && mv "$HC.tmp" "$HC"
+}
+claim_snapshot() { jq -c '{stage,dispatchStage,attempts,stageStartedAt,updatedAt,staleDispatchIds}' "$HC"; }
+
+handover_claim disp-1 "2026-01-02T03:04:05Z"
+claim_snapshot > "$T/ho1.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_LIVE="disp-2" "$SFT/bin/recover.sh" > "$T/log/recover-ho1" 2>&1; rc=$?
+ok "handover live: exits 0, skips, starts nothing and stops nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q '^orca orchestration worker-stop\|^orca orchestration worker-release' '$STUB_LOG' && ! grep -q 'released ENG-1' '$T/log/recover-ho1'"
+ok "handover live: the printed skip line names the latest dispatch" "grep -q 'skip ENG-1: worker disp-2 alive in stage dev (dispatch disp-1 handed on)' '$T/log/recover-ho1'"
+ok "handover live: the follow is printed and logged once" "grep -q 'followed ENG-1: worker disp-1 handed on to disp-2' '$T/log/recover-ho1' && grep -q 'followed handover from disp-1 to disp-2' '$SFT/logs/factory.jsonl'"
+claim_snapshot > "$T/ho1.after"
+ok "handover live: the claim records disp-2 and keeps stage, dispatchStage, attempts, stageStartedAt, updatedAt and staleDispatchIds" "[ \"\$(jq -r .dispatchId '$HC')\" = disp-2 ] && cmp -s '$T/ho1.before' '$T/ho1.after'"
+
+handover_claim disp-1 "2026-01-02T03:04:05Z"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2 disp-2=disp-3" STUB_HANDOVER_LIVE="disp-3" "$SFT/bin/recover.sh" > "$T/log/recover-ho2" 2>&1; rc=$?
+ok "two handovers to a live worker: skips, starts nothing and records disp-3" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'skip ENG-1: worker disp-3 alive in stage dev (dispatch disp-1 handed on)' '$T/log/recover-ho2' && grep -q 'followed handover from disp-1 to disp-3' '$SFT/logs/factory.jsonl' && [ \"\$(jq -r .dispatchId '$HC')\" = disp-3 ]"
+
+handover_claim disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" "$SFT/bin/recover.sh" > "$T/log/recover-ho-settled" 2>&1; rc=$?
+ok "settled last worker: recover resumes the stage as today with one worker-start" "[ $rc = 0 ] && grep -q 'resumed ENG-1 at dev' '$T/log/recover-ho-settled' && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'followed handover\|handed on' '$T/log/recover-ho-settled' && ! grep -q 'followed handover' '$SFT/logs/factory.jsonl'"
+
+handover_claim disp-1 "2026-01-02T03:04:05Z"
+cp "$HC" "$T/ho-loop.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2 disp-2=disp-1" "$SFT/bin/recover.sh" > "$T/log/recover-ho-loop" 2>&1; rc=$?
+ok "handover loop: exits 2, starts nothing, releases nothing and leaves the claim byte for byte unchanged" "[ $rc = 2 ] && cmp -s '$HC' '$T/ho-loop.before' && ! grep -q '^orca orchestration worker-start\|^orca orchestration worker-stop\|^orca orchestration worker-release' '$STUB_LOG' && ! grep -q '^orca linear label\|^orca linear comment\|^orca linear status set' '$STUB_LOG'"
+ok "handover loop: says the chain could not be read in one printed line and one logged line" "grep -q 'skip ENG-1: worker disp-1 chain could not be read, not released' '$T/log/recover-ho-loop' && grep -q 'worker disp-1 chain could not be read' '$SFT/logs/factory.jsonl'"
+
+handover_claim disp-1 "2026-01-02T03:04:05Z"
+cp "$HC" "$T/ho-unread.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" STUB_WORKER_SHOW_FAIL_IDS="disp-2" "$SFT/bin/recover.sh" > "$T/log/recover-ho-unread" 2>&1; rc=$?
+ok "handover unreadable reply: exits 2, starts nothing, releases nothing and leaves the claim byte for byte unchanged" "[ $rc = 2 ] && cmp -s '$HC' '$T/ho-unread.before' && ! grep -q '^orca orchestration worker-start\|^orca orchestration worker-stop\|^orca orchestration worker-release' '$STUB_LOG' && ! grep -q '^orca linear label\|^orca linear comment\|^orca linear status set' '$STUB_LOG'"
+ok "handover unreadable reply: says the chain could not be read in one printed line and one logged line" "grep -q 'skip ENG-1: worker disp-1 chain could not be read, not released' '$T/log/recover-ho-unread' && grep -q 'worker disp-1 chain could not be read' '$SFT/logs/factory.jsonl'"
+
+handover_claim disp-solo
+jq '.attempts=0' "$HC" > "$HC.tmp" && mv "$HC.tmp" "$HC"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-ho-none" 2>&1; rc=$?
+ok "no handover: recover makes exactly one worker-show call, the same as before" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-show ' '$STUB_LOG') = 1 ] && grep -q '^orca orchestration worker-show --dispatch disp-solo ' '$STUB_LOG'"
+
+handover_claim disp-1 "2026-01-02T03:04:05Z"
+cp "$HC" "$T/ho-dry.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_LIVE="disp-2" "$SFT/bin/recover.sh" --dry > "$T/log/recover-ho-dry" 2>&1; rc=$?
+ok "handover live --dry prints a WOULD line and writes nothing" "[ $rc = 0 ] && grep -q 'WOULD record dispatch disp-2 on ENG-1' '$T/log/recover-ho-dry' && cmp -s '$HC' '$T/ho-dry.before' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

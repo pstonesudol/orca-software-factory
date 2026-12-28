@@ -314,6 +314,7 @@ worker_show_fields() { # DISPATCH
   local o line rc=0
   WORKER_STATE=""; WORKER_STAGE=""; WORKER_DETAIL=""; WORKER_ACTIVITY=""
   WORKER_TERMINAL=""; WORKER_LIVENESS=""; WORKER_UPDATED=""; WORKER_COMPLETED=""; WORKER_PROGRESS=""
+  WORKER_HANDED_ON=""
   WORKER_GONE=0
   [ -n "$1" ] || return 1
   o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || rc=$?
@@ -333,9 +334,10 @@ worker_show_fields() { # DISPATCH
       (.result.projection.liveness.verdict // .result.liveness // ""),
       (.result.worker.updatedAt // ""),
       (.result.dispatch.completedAt // ""),
-      (.result.dispatch.progressUpdatedAt // "")
+      (.result.dispatch.progressUpdatedAt // ""),
+      (.result.handedOnTo // "")
     ] | map(if . == null then "" else tostring end) | join("|")' 2>/dev/null) || return 1
-  IFS='|' read -r WORKER_STATE WORKER_STAGE WORKER_DETAIL WORKER_ACTIVITY WORKER_TERMINAL WORKER_LIVENESS WORKER_UPDATED WORKER_COMPLETED WORKER_PROGRESS <<< "$line"
+  IFS='|' read -r WORKER_STATE WORKER_STAGE WORKER_DETAIL WORKER_ACTIVITY WORKER_TERMINAL WORKER_LIVENESS WORKER_UPDATED WORKER_COMPLETED WORKER_PROGRESS WORKER_HANDED_ON <<< "$line"
   return 0
 }
 # True when the values from worker_show_fields describe a settled worker. Real Orca reports
@@ -351,6 +353,87 @@ worker_state_settled() {
 worker_live() { # DISPATCH -> 0 if worker is still running
   worker_show_fields "$1" || return 1
   ! worker_state_settled
+}
+# Cap on handedOnTo hops a chain reader follows, so a loop cannot hang a sweep.
+SF_HANDOVER_MAX_STEPS=${SF_HANDOVER_MAX_STEPS:-5}
+# Follow result.handedOnTo from DISPATCH to the latest dispatch, using worker_show_fields for each
+# hop and keeping a space-separated list of ids already visited. Sets SF_CHAIN_DISPATCH to the
+# last id read and leaves the WORKER_* variables describing it. Returns 0 when the latest dispatch
+# was read (a confirmed-gone dispatch ends the walk as a terminal one), 1 when a read failed, and
+# 2 when an id repeats or the hop cap is passed. Never exits.
+worker_chain_fields() { # DISPATCH
+  local D=$1 VISITED="" HOPS=0 rc
+  SF_CHAIN_DISPATCH=$1
+  SF_CHAIN_HOPS=0
+  while [ -n "$D" ]; do
+    case " $VISITED " in *" $D "*) return 2;; esac
+    VISITED="$VISITED $D"
+    SF_CHAIN_DISPATCH=$D
+    if ! worker_show_fields "$D"; then
+      if [ "$WORKER_GONE" = 1 ]; then return 0; fi
+      return 1
+    fi
+    [ -n "$WORKER_HANDED_ON" ] || return 0
+    HOPS=$((HOPS + 1))
+    SF_CHAIN_HOPS=$HOPS
+    [ "$HOPS" -le "$SF_HANDOVER_MAX_STEPS" ] || return 2
+    D=$WORKER_HANDED_ON
+  done
+  return 0
+}
+# Follow result.handedOnTo from DISPATCH using worker_probe for each hop, leaving WORKER_STATUS,
+# WORKER_ACTIVITY, WORKER_SILENT_MIN, WORKER_BG_WAIT and WORKER_DISPATCH_STATUS for the latest
+# dispatch and SF_CHAIN_DISPATCH set to it. Same return codes as worker_chain_fields. Never exits.
+worker_probe_chain() { # DISPATCH
+  local D=$1 VISITED="" HOPS=0
+  SF_CHAIN_DISPATCH=$1
+  SF_CHAIN_HOPS=0
+  while [ -n "$D" ]; do
+    case " $VISITED " in *" $D "*) return 2;; esac
+    VISITED="$VISITED $D"
+    SF_CHAIN_DISPATCH=$D
+    if ! worker_probe "$D"; then return 1; fi
+    [ -n "$WORKER_HANDED_ON" ] || return 0
+    HOPS=$((HOPS + 1))
+    SF_CHAIN_HOPS=$HOPS
+    [ "$HOPS" -le "$SF_HANDOVER_MAX_STEPS" ] || return 2
+    D=$WORKER_HANDED_ON
+  done
+  return 0
+}
+# Judge the latest dispatch in DISPATCH's handover chain. Returns 0 when the latest worker is
+# live, 1 when it is confirmed settled (or there is no dispatch), and 2 when the chain could not
+# be read (a failed read, a loop or the hop cap). Never exits.
+worker_live_chain() { # DISPATCH
+  local rc
+  [ -n "$1" ] || return 1
+  worker_chain_fields "$1"; rc=$?
+  [ "$rc" = 0 ] || return 2
+  if [ "$WORKER_GONE" = 1 ]; then return 1; fi
+  if worker_state_settled; then return 1; fi
+  return 0
+}
+# Record the latest dispatch id NEW on the claim when it still records OLD, under the caller's
+# per-ticket claim lock. Prints and logs one line, or prints a WOULD line and writes nothing when
+# DRY is 1. Deliberately does not use set-stage: a handed-on dispatch owns no terminal of its own,
+# and the stage the worker was started for does not change across a handover. Never exits.
+claim_follow_dispatch() { # KEY OLD NEW DRY
+  local K=$1 OLD=$2 NEW=$3 DRY=${4:-0} F CUR STAGE
+  [ -n "$NEW" ] || return 0
+  [ "$NEW" != "$OLD" ] || return 0
+  F="$(claim_dir "$K")/state.json"
+  [ -f "$F" ] || return 1
+  CUR=$(jq -r '.dispatchId // empty' "$F" 2>/dev/null) || return 1
+  [ "$CUR" = "$OLD" ] || return 0
+  STAGE=$(jq -r '.stage // ""' "$F" 2>/dev/null)
+  if [ "$DRY" = 1 ]; then
+    echo "WOULD record dispatch $NEW on $K for stage $STAGE (worker $OLD handed on)"
+    return 0
+  fi
+  "$SF/bin/claimctl.sh" set-field "$K" dispatchId "$NEW" || return 1
+  echo "followed $K: worker $OLD handed on to $NEW, recorded dispatch $NEW for stage $STAGE"
+  log "$K" worker "followed handover from $OLD to $NEW, recorded dispatch $NEW for stage $STAGE"
+  return 0
 }
 # start_mark_probe KEY: resolve a claim's startInProgress mark against Orca. Sets
 # SF_START_PROBE to live, none or unreadable, SF_START_PROBE_DISPATCH to the live
@@ -835,11 +918,13 @@ clear_fix_start_update() { # KEY
 #   WORKER_SILENT_MIN      whole minutes since evidence.lastObservedAt, or empty when absent/unreadable
 #   WORKER_BG_WAIT         1 when projection.stage.backgroundWait is a well formed non-empty wait, 0 otherwise
 #   WORKER_DISPATCH_STATUS the dispatch status word (dispatched, completed, failed), or empty when absent/unreadable
+#   WORKER_HANDED_ON       result.handedOnTo, or empty when null or absent
 # Returns 0 only when the probe was readable (live or exited), 1 otherwise. Never exits.
 worker_probe() { # DISPATCH
   WORKER_STATUS=gone; WORKER_ACTIVITY=unknown; WORKER_SILENT_MIN=; WORKER_BG_WAIT=0; WORKER_DISPATCH_STATUS=
+  WORKER_HANDED_ON=""
   [ -n "$1" ] || return 1
-  local o rc=0 parsed status activity silent dstatus bgwait now_ms
+  local o rc=0 parsed status activity silent dstatus bgwait handed now_ms
   o=$(orca orchestration worker-show --dispatch "$1" --json --full 2>/dev/null) || rc=$?
   # worker-show exits 1 for a missing dispatch, with error.code dispatch_not_found in the JSON.
   # Read that response before rejecting a non-zero exit: a missing worker is gone, not unreadable.
@@ -850,14 +935,15 @@ worker_probe() { # DISPATCH
   if [ "$rc" -ne 0 ]; then WORKER_STATUS=unknown; return 1; fi
   now_ms=$(( $(now_epoch) * 1000 ))
   parsed=$(printf '%s' "$o" | jq -r --argjson now "$now_ms" '
-    if .ok == false and .error.code == "dispatch_not_found" then "exited\tunknown\t-\t-\t-"
-    elif .ok != true then "unknown\tunknown\t-\t-\t-"
+    if .ok == false and .error.code == "dispatch_not_found" then "exited\tunknown\t-\t-\t-\t-"
+    elif .ok != true then "unknown\tunknown\t-\t-\t-\t-"
     else
       ((.result.projection.liveness.verdict // (if (.result.liveness|type)=="object" then .result.liveness.verdict else .result.liveness end) // "") | if type=="string" then . else "" end) as $v
       | ((.result.projection.stage.activity // .result.activity // "") | if type=="string" then . else "" end) as $a
       | (.result.projection.evidence.lastObservedAt) as $obs
       | ((.result.dispatch.status // "") | if type=="string" then . else "" end) as $ds
       | (.result.projection.stage.backgroundWait) as $bw
+      | ((.result.handedOnTo // "") | if type=="string" then . else "" end) as $ho
       | (if $v == "live" then "live"
          elif ($v == "exited" or $v == "stopped" or $v == "settled" or $v == "dead" or $v == "gone") then "exited"
          else "unknown" end) as $st
@@ -868,18 +954,20 @@ worker_probe() { # DISPATCH
                   and (($bw.commands | map(select((type == "string") and (length > 0))) | length) > 0))
                  or ((($bw.since|type) == "number") and ($bw.since > 0))))
            then "1" else "0" end) as $bg
-      | [$st, $act, (if $sil == "" then "-" else ($sil|tostring) end), (if $ds == "" then "-" else $ds end), $bg] | @tsv
+      | [$st, $act, (if $sil == "" then "-" else ($sil|tostring) end), (if $ds == "" then "-" else $ds end), $bg, (if $ho == "" then "-" else $ho end)] | @tsv
     end' 2>/dev/null) || { WORKER_STATUS=unknown; return 1; }
   [ -n "$parsed" ] || { WORKER_STATUS=unknown; return 1; }
   # Empty fields carry "-" because bash read with a whitespace IFS collapses consecutive tabs.
-  IFS=$'\t' read -r status activity silent dstatus bgwait <<< "$parsed"
+  IFS=$'\t' read -r status activity silent dstatus bgwait handed <<< "$parsed"
   [ "$silent" = "-" ] && silent=""
   [ "$dstatus" = "-" ] && dstatus=""
+  [ "$handed" = "-" ] && handed=""
   WORKER_STATUS=${status:-unknown}
   WORKER_ACTIVITY=${activity:-unknown}
   WORKER_SILENT_MIN=$silent
   WORKER_BG_WAIT=${bgwait:-0}
   WORKER_DISPATCH_STATUS=$dstatus
+  WORKER_HANDED_ON=$handed
   case "$WORKER_STATUS" in
     live|exited) return 0;;
     *) WORKER_STATUS=unknown; return 1;;

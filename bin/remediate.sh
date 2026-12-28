@@ -616,8 +616,17 @@ while [ "$i" -lt "$COUNT" ]; do
     echo "report $K PR $PR: already with the owner"; unlock_claim; continue
   fi
   D=$(jq -r '.dispatchId // empty' "$F")
-  if [ -n "$D" ] && ! worker_settled "$D"; then
-    echo "report $K PR $PR: worker $D is live or its status could not be confirmed"; unlock_claim; continue
+  if [ -n "$D" ]; then
+    worker_live_chain "$D"; WLC_RC=$?
+    if [ "$WLC_RC" = 0 ]; then
+      claim_follow_dispatch "$K" "$D" "${SF_CHAIN_DISPATCH:-$D}" "$DRY"
+      echo "report $K PR $PR: worker $D is live or its status could not be confirmed"; unlock_claim; continue
+    fi
+    if [ "$WLC_RC" = 2 ]; then
+      echo "report $K PR $PR: worker $D chain could not be read, skipping"
+      log "$K" remediate "worker $D chain could not be read (failed read, loop or hop cap), skipping PR $PR"
+      unlock_claim; continue
+    fi
   fi
   # Resolve a start-in-progress mark before taking the per-PR lock or starting anything: adopt a
   # live worker, wait while Orca cannot be read, or clear the mark and continue when none is there.
