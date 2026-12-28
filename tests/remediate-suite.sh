@@ -2824,6 +2824,30 @@ rc=$(STUB_UNRESOLVED_THREADS=1 STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_L
 ok "F2 handover leaves lastFixRoundDispatch alone when it names a different dispatch" "[ $rc = 0 ] && [ \"\$(jq -r .dispatchId '$F')\" = disp-2 ] && [ \"\$(jq -r .lastFixRoundDispatch '$F')\" = disp-other ]"
 
 ho_rem_claim disp-1
+jq '.stage="fix" | .attempts=0 | .fixStartPending={roundKind:"real",attemptsDelta:1,priorDispatchId:"disp-1"}' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+GH_TRY_FAST=1 STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_LIVE="disp-2" "$SFT/bin/recover.sh" > "$T/log/rem-f2-recover" 2>&1; rc=$?
+ok "F2 recover follows the handover and moves fixStartPending.priorDispatchId in the same write" "[ $rc = 0 ] && [ \"\$(jq -r .dispatchId '$F')\" = disp-2 ] && [ \"\$(jq -r .fixStartPending.priorDispatchId '$F')\" = disp-2 ] && [ \"\$(jq -r .attempts '$F')\" = 0 ]"
+rc=$(STUB_UNRESOLVED_THREADS=1 STUB_HANDOVER_LIVE="disp-2" run)
+ok "F2 the next remediate drops the pending fix start without charging an attempt" "[ $rc = 0 ] && jq -e '.dispatchId==\"disp-2\" and .attempts==0 and .stage==\"fix\" and (has(\"fixStartPending\")|not)' '$F' >/dev/null && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+ho_rem_claim disp-1
+jq '.stage="fix" | .fixStartPending={roundKind:"real",attemptsDelta:1,priorDispatchId:"disp-other"}' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+GH_TRY_FAST=1 STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_LIVE="disp-2" "$SFT/bin/recover.sh" > "$T/log/rem-f2-recover-other" 2>&1; rc=$?
+ok "F2 handover leaves fixStartPending.priorDispatchId alone when it names a different dispatch" "[ $rc = 0 ] && [ \"\$(jq -r .dispatchId '$F')\" = disp-2 ] && [ \"\$(jq -r .fixStartPending.priorDispatchId '$F')\" = disp-other ]"
+
+ho_rem_claim disp-1
+jq '.stage="fix"' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
+mkdir -p "$(dirname "$F")/pending-updates"
+printf '{"attemptsDelta":1,"set":{"lastFixRoundDispatch":"disp-1","staleReviewPending":false}}\n' > "$(dirname "$F")/pending-updates/update-f2.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+GH_TRY_FAST=1 STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_LIVE="disp-2" "$SFT/bin/recover.sh" > "$T/log/rem-f2-recover-journal" 2>&1; rc=$?
+ok "F2 handover moves a journaled lastFixRoundDispatch from disp-1 to disp-2" "[ $rc = 0 ] && [ \"\$(jq -r .dispatchId '$F')\" = disp-2 ] && [ \"\$(jq -r '.set.lastFixRoundDispatch' '$(dirname "$F")/pending-updates/update-f2.json')\" = disp-2 ]"
+rm -rf "$(dirname "$F")/pending-updates"
+
+ho_rem_claim disp-1
 jq '.attempts=0' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 rc=$(STUB_UNRESOLVED_THREADS=1 run)

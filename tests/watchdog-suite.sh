@@ -55,7 +55,12 @@ case "$*" in
     for pair in ${STUB_HANDOVER_MAP:-}; do
       if [ "${pair%%=*}" = "$d" ]; then
         to=${pair#*=}
-        printf '{"ok":true,"result":{"stage":"settled","state":"succeeded","worker":{"state":"succeeded","stage":"settled"},"dispatch":{"status":"completed"},"projection":{"stage":{"detail":"settled"},"liveness":{"verdict":"exited"}},"handedOnTo":"%s"}}\n' "$to"
+        case " ${STUB_HANDOVER_UNKNOWN:-} " in
+          *" $d "*)
+            printf '{"ok":true,"result":{"stage":"running","dispatch":{"status":"dispatched"},"worker":{"state":"running","stage":"running"},"projection":{"stage":{"detail":"running","activity":"working"},"liveness":{"verdict":"unknown"}},"handedOnTo":"%s"}}\n' "$to";;
+          *)
+            printf '{"ok":true,"result":{"stage":"settled","state":"succeeded","worker":{"state":"succeeded","stage":"settled"},"dispatch":{"status":"completed"},"projection":{"stage":{"detail":"settled"},"liveness":{"verdict":"exited"}},"handedOnTo":"%s"}}\n' "$to";;
+        esac
         exit 0
       fi
     done
@@ -540,11 +545,11 @@ ok "failed read (first sweep): exit 0, claim active, no counter written, one pri
 STUB_WORKER_RC=1 "$SFT/bin/watchdog.sh" > "$T/log/watchdog-probefail-2" 2>&1
 ok "failed read (second sweep): still kept, not released before the hard cap" "grep -q 'ok ENG-1: stage dev idle [0-9]*m but the worker chain for disp-1 could not be read, not released' '$T/log/watchdog-probefail-2' && ! grep -q '^released ENG-1' '$T/log/watchdog-probefail-2' && ! grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"dev\"' '$F' >/dev/null"
 
-# 6b. Ok true with liveness unknown is an unreadable chain; live with null lastObservedAt takes the first-try path.
+# 6b. Ok true with liveness unknown and live with null lastObservedAt take the same first-try path.
 state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_JSON=$(worker_json unknown unknown "$OBS2") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-live-unknown" 2>&1
-ok "unknown liveness verdict: unreadable chain keeps the claim without writing a counter" "grep -q 'ok ENG-1: stage dev idle [0-9]*m but the worker chain for disp-1 could not be read, not released' '$T/log/watchdog-live-unknown' && jq -e '.stage==\"dev\" and (has(\"workerProbeFails\")|not)' '$F' >/dev/null"
+ok "unknown liveness verdict: first sweep keeps the claim and records one attempt" "grep -q 'skip ENG-1: .*status could not be read, not released' '$T/log/watchdog-live-unknown' && jq -e '.workerProbeFails==1 and .stage==\"dev\"' '$F' >/dev/null"
 state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_JSON=$(worker_json live working null) "$SFT/bin/watchdog.sh" > "$T/log/watchdog-null-observed" 2>&1
@@ -1183,6 +1188,17 @@ state dev "$HO_PAST" "$HO_PAST" "$HO_PAST"; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_SHOW_FAIL_IDS="disp-1" "$SFT/bin/watchdog.sh" > "$T/log/wd-f1-cap" 2>&1; rc=$?
 ok "F1 first read fails past the hard cap: hard cap still releases and stops disp-1" "[ $rc = 0 ] && grep -q '^released ENG-1: stage dev idle .*ran [0-9]*m, past the ${HO_CAP}m hard cap' '$T/log/wd-f1-cap' && grep -q '^orca orchestration worker-stop --dispatch disp-1 ' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null"
+
+ho_wd_claim disp-1
+cp "$F" "$T/wd-f1-unparseable.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON='not json' "$SFT/bin/watchdog.sh" > "$T/log/wd-f1-unparseable" 2>&1; rc=$?
+ok "F1 unparseable reply is an unreadable chain: kept, claim unchanged, nothing stopped or released" "[ $rc = 0 ] && cmp -s '$F' '$T/wd-f1-unparseable.before' && ! grep -q '^orca orchestration worker-stop\|^orca orchestration worker-release\|needs-human' '$STUB_LOG' && grep -q 'ok ENG-1: stage dev idle [0-9]*m but the worker chain for disp-1 could not be read, not released' '$T/log/wd-f1-unparseable'"
+
+ho_wd_claim disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_UNKNOWN="disp-1" STUB_HANDOVER_LIVE="disp-2" "$SFT/bin/watchdog.sh" > "$T/log/wd-f1-unknown-handover" 2>&1; rc=$?
+ok "F1 unknown liveness with handedOnTo: follows to live disp-2, records it, keeps the claim and uses no counter" "[ $rc = 0 ] && grep -q 'ok ENG-1: stage dev idle [0-9]*m but worker disp-2 is live and active [0-9]*m ago, not released' '$T/log/wd-f1-unknown-handover' && ! grep -q '^released ENG-1' '$T/log/wd-f1-unknown-handover' && grep -q 'followed handover from disp-1 to disp-2' '$SFT/logs/factory.jsonl' && jq -e '.stage==\"dev\" and .dispatchId==\"disp-2\" and (has(\"workerProbeFails\")|not)' '$F' >/dev/null && ! grep -q '^orca orchestration worker-stop\|^orca orchestration worker-release\|needs-human' '$STUB_LOG'"
 
 echo "--- DEV-756 F4: no extra worker-show call for a claim without a handover"
 ho_wd_claim disp-1
