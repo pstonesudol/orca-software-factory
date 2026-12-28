@@ -78,6 +78,25 @@ case "$1 $2" in
     [ "${STUB_LINEAR_COMMENT_FAIL:-0}" = 1 ] && exit 1
     exit 0;;
   "worktree create") mkdir -p "$HOME/orca/workspaces/test-app/eng-1-recovered";;
+  "orchestration worker-show")
+    d=""; shift 2
+    while [ $# -gt 0 ]; do case "$1" in --dispatch) d=$2; shift;; esac; shift; done
+    case " ${STUB_WORKER_SHOW_FAIL_IDS:-} " in *" $d "*) echo "simulated worker-show failure for $d" >&2; exit 1;; esac
+    [ "${STUB_WORKER_SHOW_FAIL:-0}" = 1 ] && exit 1
+    for pair in ${STUB_HANDOVER_MAP:-}; do
+      if [ "${pair%%=*}" = "$d" ]; then
+        to=${pair#*=}
+        printf '{"ok":true,"result":{"stage":"settled","state":"succeeded","worker":{"state":"succeeded","stage":"settled"},"projection":{"stage":{"detail":"settled"},"liveness":{"verdict":"exited"}},"handedOnTo":"%s"}}\n' "$to"
+        exit 0
+      fi
+    done
+    case " ${STUB_HANDOVER_LIVE:-} " in
+      *" $d "*)
+        now_ms=$(( $(date +%s) * 1000 ))
+        printf '{"ok":true,"result":{"stage":"running","dispatch":{"status":"dispatched"},"worker":{"state":"running","stage":"running"},"projection":{"stage":{"detail":"running","activity":"working"},"liveness":{"verdict":"live"},"evidence":{"lastObservedAt":%s}}}}\n' "$now_ms"
+        exit 0;;
+    esac
+    echo '{"ok":true,"result":{"stage":"settled"}}';;
   "orchestration worker-start") echo '{"ok":true,"result":{"dispatchId":"disp-1"}}';;
   "orchestration worker-list")
     echo "worker-list-env ${ORCA_AGENT_SESSION_ID:-unset}" >> "$STUB_LOG"
@@ -1583,5 +1602,121 @@ merge_claim 0 1 '.lastFixRoundKind="clash" | .lastFixRoundDispatch="disp-clash-d
 run_recover_env
 ok "the same head with a proven red check is still skipped without a clash count" "[ $rc = 0 ] && ! grep -q 'merge-stub' '$STUB_LOG' && grep -q 'needs a fix round with bin/run.sh ENG-1 fix' '$T/log/recover-741' && grep -q 'still red after a base branch clash round' '$T/log/recover-741' && jq -e '.attempts==0 and .clashRounds==1 and .clashCountedHead==\"newhead\" and .stage==\"merging\"' '$F' >/dev/null"
 cp "$T/merge.real3" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
+
+
+echo "--- DEV-756: follow handedOnTo before treating a worker as finished"
+HC="$SFT/state/claims/test-app/ENG-1/state.json"
+handover_claim() { # DISPATCH [AT]
+  local d=$1 at=${2:-$(date -u +%FT%TZ)}
+  rm -rf "$SFT/state/claims/test-app/ENG-1"
+  "$SFT/bin/claimctl.sh" claim ENG-1 >/dev/null || exit 1
+  "$SFT/bin/claimctl.sh" set-stage ENG-1 dev >/dev/null
+  jq --arg d "$d" --arg at "$at" '
+    .dispatchId=$d | .dispatchStage="dev" | .attempts=2 |
+    .stageStartedAt=$at | .updatedAt=$at | .staleDispatchIds=["disp-old-stale"]' "$HC" > "$HC.tmp" && mv "$HC.tmp" "$HC"
+}
+claim_snapshot() { jq -c '{stage,dispatchStage,attempts,stageStartedAt,updatedAt,staleDispatchIds}' "$HC"; }
+
+handover_claim disp-1 "2026-01-02T03:04:05Z"
+claim_snapshot > "$T/ho1.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_LIVE="disp-2" "$SFT/bin/recover.sh" > "$T/log/recover-ho1" 2>&1; rc=$?
+ok "handover live: exits 0, skips, starts nothing and stops nothing" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && ! grep -q '^orca orchestration worker-stop\|^orca orchestration worker-release' '$STUB_LOG' && ! grep -q 'released ENG-1' '$T/log/recover-ho1'"
+ok "handover live: the printed skip line names the latest dispatch" "grep -q 'skip ENG-1: worker disp-2 alive in stage dev (dispatch disp-1 handed on)' '$T/log/recover-ho1'"
+ok "handover live: the follow is printed and logged once" "grep -q 'followed ENG-1: worker disp-1 handed on to disp-2' '$T/log/recover-ho1' && grep -q 'followed handover from disp-1 to disp-2' '$SFT/logs/factory.jsonl'"
+claim_snapshot > "$T/ho1.after"
+ok "handover live: the claim records disp-2 and keeps stage, dispatchStage, attempts, stageStartedAt, updatedAt and staleDispatchIds" "[ \"\$(jq -r .dispatchId '$HC')\" = disp-2 ] && cmp -s '$T/ho1.before' '$T/ho1.after'"
+
+handover_claim disp-1 "2026-01-02T03:04:05Z"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2 disp-2=disp-3" STUB_HANDOVER_LIVE="disp-3" "$SFT/bin/recover.sh" > "$T/log/recover-ho2" 2>&1; rc=$?
+ok "two handovers to a live worker: skips, starts nothing and records disp-3" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && grep -q 'skip ENG-1: worker disp-3 alive in stage dev (dispatch disp-1 handed on)' '$T/log/recover-ho2' && grep -q 'followed handover from disp-1 to disp-3' '$SFT/logs/factory.jsonl' && [ \"\$(jq -r .dispatchId '$HC')\" = disp-3 ]"
+
+handover_claim disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" "$SFT/bin/recover.sh" > "$T/log/recover-ho-settled" 2>&1; rc=$?
+ok "settled last worker: recover resumes the stage as today with one worker-start" "[ $rc = 0 ] && grep -q 'resumed ENG-1 at dev' '$T/log/recover-ho-settled' && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && ! grep -q 'followed handover\|handed on' '$T/log/recover-ho-settled' && ! grep -q 'followed handover' '$SFT/logs/factory.jsonl'"
+
+handover_claim disp-1 "2026-01-02T03:04:05Z"
+cp "$HC" "$T/ho-loop.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2 disp-2=disp-1" "$SFT/bin/recover.sh" > "$T/log/recover-ho-loop" 2>&1; rc=$?
+ok "handover loop: exits 0, starts nothing, releases nothing and leaves the claim byte for byte unchanged" "[ $rc = 0 ] && cmp -s '$HC' '$T/ho-loop.before' && ! grep -q '^orca orchestration worker-start\|^orca orchestration worker-stop\|^orca orchestration worker-release' '$STUB_LOG' && ! grep -q '^orca linear label\|^orca linear comment\|^orca linear status set' '$STUB_LOG'"
+ok "handover loop: says the chain could not be read in one printed line and one logged line" "grep -q 'skip ENG-1: worker disp-1 chain could not be read, not released' '$T/log/recover-ho-loop' && grep -q 'worker disp-1 chain could not be read' '$SFT/logs/factory.jsonl'"
+
+handover_claim disp-1 "2026-01-02T03:04:05Z"
+cp "$HC" "$T/ho-unread.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" STUB_WORKER_SHOW_FAIL_IDS="disp-2" "$SFT/bin/recover.sh" > "$T/log/recover-ho-unread" 2>&1; rc=$?
+ok "handover unreadable reply: exits 0, starts nothing, releases nothing and leaves the claim byte for byte unchanged" "[ $rc = 0 ] && cmp -s '$HC' '$T/ho-unread.before' && ! grep -q '^orca orchestration worker-start\|^orca orchestration worker-stop\|^orca orchestration worker-release' '$STUB_LOG' && ! grep -q '^orca linear label\|^orca linear comment\|^orca linear status set' '$STUB_LOG'"
+ok "handover unreadable reply: says the chain could not be read in one printed line and one logged line" "grep -q 'skip ENG-1: worker disp-1 chain could not be read, not released' '$T/log/recover-ho-unread' && grep -q 'worker disp-1 chain could not be read' '$SFT/logs/factory.jsonl'"
+
+for st in Done Canceled; do
+  handover_claim disp-1 "2026-01-02T03:04:05Z"
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  STUB_WORKER_SHOW_FAIL_IDS="disp-1" STUB_LINEAR_STATE="$st" "$SFT/bin/recover.sh" > "$T/log/recover-ho-finished-$st" 2>&1; rc=$?
+  ok "$st ticket with an unreadable chain still reaches the ticket state rule: skip line, exit 0, no worker started or released" "[ $rc = 0 ] && grep -q 'skip ENG-1: ticket is $st, leaving the claim for cleanup/finish' '$T/log/recover-ho-finished-$st' && ! grep -q '^orca orchestration worker-start\|^orca orchestration worker-stop\|^orca orchestration worker-release' '$STUB_LOG' && ! grep -q '^orca linear label\|^orca linear comment\|^orca linear status set' '$STUB_LOG'"
+done
+
+handover_claim disp-solo "2026-01-02T03:04:05Z"
+jq '.startedAt="2026-01-02T03:04:05Z"' "$HC" > "$HC.tmp" && mv "$HC.tmp" "$HC"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-ho-none" 2>&1; rc=$?
+ok "no handover: recover makes exactly one worker-show call, the same as before" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-show ' '$STUB_LOG') = 1 ] && grep -q '^orca orchestration worker-show --dispatch disp-solo ' '$STUB_LOG'"
+
+handover_claim disp-1 "2026-01-02T03:04:05Z"
+cp "$HC" "$T/ho-dry.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_LIVE="disp-2" "$SFT/bin/recover.sh" --dry > "$T/log/recover-ho-dry" 2>&1; rc=$?
+ok "handover live --dry prints a WOULD line and writes nothing" "[ $rc = 0 ] && grep -q 'WOULD record dispatch disp-2 on ENG-1' '$T/log/recover-ho-dry' && cmp -s '$HC' '$T/ho-dry.before' && ! grep -q '^orca orchestration worker-start' '$STUB_LOG'"
+
+echo "--- DEV-756 F15: an unreadable chain still respects a held pr-<N> lock"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 merging
+"$SFT/bin/claimctl.sh" set-field ENG-1 attempts 3
+"$SFT/bin/claimctl.sh" set-field ENG-1 dispatchId disp-1
+F15F="$SFT/state/claims/test-app/ENG-1/state.json"
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
+"$SFT/bin/lock.sh" acquire pr-5 "merge-ENG-1" 90
+cp "$F15F" "$T/f15-lock.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_LINEAR_STATE=Done STUB_PR_STATE=merged STUB_WORKER_SHOW_FAIL_IDS="disp-1" GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-f15-lock" 2>&1; rc=$?
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
+ok "unreadable chain with a held PR lock: waits and prints the held-lock skip" "[ $rc = 0 ] && grep -q 'skip ENG-1: PR 5 is held by a live merge or remediation (stage merging)' '$T/log/recover-f15-lock'"
+ok "unreadable chain with a held PR lock: changes nothing, starts nothing and does not finish" "cmp -s '$F15F' '$T/f15-lock.before' && ! grep -q 'ENG-1 done\|^orca orchestration worker-start\|^orca orchestration worker-stop\|^orca orchestration worker-release' '$T/log/recover-f15-lock' '$STUB_LOG' && ! grep -q '^orca linear label\|^orca linear comment\|^orca linear status set' '$STUB_LOG'"
+
+echo "--- DEV-756: a successful hand-back at the attempt limit resumes instead of releasing"
+rm -rf "$SFT/state/claims/test-app/ENG-1"
+"$SFT/bin/claimctl.sh" claim ENG-1 || exit 1
+"$SFT/bin/claimctl.sh" set-stage ENG-1 merging
+"$SFT/bin/claimctl.sh" set-field ENG-1 attempts 3
+"$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskedAt "2026-01-02T03:04:05Z"
+"$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskBlocker "3 of 3 repair rounds for real problems used"
+"$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskLabelPending false
+"$SFT/bin/claimctl.sh" set-field ENG-1 ownerAskCommentPending false
+"$SFT/bin/claimctl.sh" set-field ENG-1 factoryReleaseReason "stage merging made no progress"
+"$SFT/bin/claimctl.sh" set-field ENG-1 prNumber 5
+"$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1 || true
+HB="$SFT/state/claims/test-app/ENG-1/state.json"
+printf '[]\n' > "$STUB_LINEAR_LABELS_FILE"
+cp "$HB" "$T/handback-merge.before"
+cp "$SFT/bin/merge.sh" "$T/merge.real-handback"
+cat > "$SFT/bin/merge.sh" <<'EOS'
+#!/bin/bash
+echo "merge-stub $*" >> "$STUB_LOG"
+exit 0
+EOS
+chmod +x "$SFT/bin/merge.sh"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" --dry > "$T/log/recover-handback-merge-dry" 2>&1; rc=$?
+ok "hand-back at stage merging --dry prints only the resume line and no release line" "[ $rc = 0 ] && [ \$(wc -l < '$T/log/recover-handback-merge-dry' | tr -d ' ') = 1 ] && grep -q 'WOULD resume ENG-1: handed back by the owner (needs-human removed)' '$T/log/recover-handback-merge-dry' && ! grep -q 'WOULD release' '$T/log/recover-handback-merge-dry'"
+ok "hand-back at stage merging --dry changes nothing and starts no merge" "cmp -s '$HB' '$T/handback-merge.before' && ! grep -q 'merge-stub' '$STUB_LOG'"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+"$SFT/bin/recover.sh" > "$T/log/recover-handback-merge" 2>&1; rc=$?
+ok "hand-back at stage merging resumes the claim and does not release it" "[ $rc = 0 ] && ! grep -q 'released ENG-1 (needs-human)' '$T/log/recover-handback-merge' && grep -q 'resumed: handed back by the owner (needs-human removed), attempts reset to 0' '$SFT/logs/factory.jsonl' && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-handback-merge' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG'"
+ok "hand-back at stage merging resets attempts, clears the owner ask fields and counts the restarted merge round" "jq -e '.stage==\"merging\" and .attempts==1 and (has(\"ownerAskedAt\")|not) and (has(\"factoryReleaseReason\")|not)' '$HB' >/dev/null && ! grep -q 'orca linear label add ENG-1 --label needs-human' '$STUB_LOG'"
+cp "$T/merge.real-handback" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
+rm -f "$STUB_LINEAR_LABELS_FILE"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
