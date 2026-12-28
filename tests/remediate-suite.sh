@@ -51,6 +51,10 @@ case "$*" in
     if [ -n "${STUB_CHECKS_JSON:-}" ]; then printf '%s\n' "$STUB_CHECKS_JSON"
     else printf '[{"name":"build","state":"pass"},{"name":"test","state":"pass"}]\n'; fi
     exit 0;;
+  *"--json mergeStateStatus,mergeable"*)
+    [ "${STUB_MERGEABLE_FAIL:-0}" = 1 ] && { echo "gh: simulated mergeable read failure" >&2; exit 1; }
+    printf '{"mergeable":"%s"}\n' "${STUB_MERGEABLE:-clean}"
+    exit 0;;
   "pr diff"*) echo "${STUB_DIFF_TEXT:-diff --git a b}"; exit 0;;
   "api -H"*"compare/"*)
     [ "${STUB_COMPARE_OK:-0}" = 1 ] || exit 1

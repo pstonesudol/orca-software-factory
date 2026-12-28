@@ -797,6 +797,7 @@ while [ "$i" -lt "$COUNT" ]; do
     BLOCKERS+=("$REVIEW_THREADS unresolved review thread(s)")
     HAS_NON_CLASH=1
     HAS_REVIEW=1
+    HAS_NON_REVIEW=1
   fi
   MERGEABLE=$(printf '%s' "$ROW" | jq -r '.mergeable // empty')
   if [ "$MERGEABLE" = conflict ]; then
@@ -1170,11 +1171,11 @@ while [ "$i" -lt "$COUNT" ]; do
     fi
   fi
   # An extra review round runs only for open review findings with no other real blocker, when the
-  # extra budget is above 0 and the claim's review record for this pull request is readable with stop
-  # false and at least limits.maxReviewRounds changes-requested rounds. It charges extraReviewRounds
-  # and is neither charged to nor stopped by limits.maxRemediationAttempts.
+  # extra budget is above 0 and the shared judgement in bin/lib.sh allows it (same function
+  # bin/run.sh uses for a hand start). It charges extraReviewRounds and is neither charged to nor
+  # stopped by limits.maxRemediationAttempts.
   if [ "$ROUND_KIND" = real ] && [ "$HAS_REVIEW" = 1 ] && [ "$HAS_NON_REVIEW" = 0 ] \
-    && [ "$(max_auto_extra_review_rounds)" -gt 0 ] && review_extra_round_eligible "$F" "$PR" "$REVIEW_ROUND_LIMIT"; then
+    && review_extra_round_eligible "$F" "$PR" "$REVIEW_ROUND_LIMIT" "$PENDING_HANDLED_CR"; then
     ROUND_KIND=review
   fi
   if [ "$ROUND_KIND" = clash ]; then

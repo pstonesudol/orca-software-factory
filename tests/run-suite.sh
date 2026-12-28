@@ -15,6 +15,27 @@ cat > "$T/stub/gh" <<'EOF'
 echo "gh $*" >> "$STUB_LOG"
 case "$*" in
   "auth status") echo "Logged in"; exit 0;;
+  "api user "*) echo "${STUB_WHOAMI:-factory-bot}"; exit 0;;
+  "api graphql"*)
+    [ "${STUB_THREADS_FAIL:-0}" = 1 ] && exit 1
+    echo "${STUB_UNRESOLVED_THREADS:-0}"; exit 0;;
+  "api "*"/pulls/"*"/reviews "*)
+    [ "${STUB_REVIEWS_FAIL:-0}" = 1 ] && exit 1
+    if [ -n "${STUB_LATEST_REVIEWS_JSON:-}" ]; then
+      printf '%s' "$STUB_LATEST_REVIEWS_JSON" | jq -c '.[] | {login, state, at: (.at // "2026-01-01T00:00:00Z")}'
+    fi
+    exit 0;;
+  *"--json mergeStateStatus,mergeable"*)
+    [ "${STUB_MERGEABLE_FAIL:-0}" = 1 ] && exit 1
+    printf '{"mergeable":"%s"}\n' "${STUB_MERGEABLE:-clean}"; exit 0;;
+  *"--json statusCheckRollup"*)
+    [ "${STUB_CHECKS_FAIL:-0}" = 1 ] && exit 1
+    if [ -n "${STUB_CHECKS_JSON:-}" ]; then printf '%s\n' "$STUB_CHECKS_JSON"
+    else printf '[{"name":"build","state":"pass"}]\n'; fi
+    exit 0;;
+  *"--json headRefOid"*) printf '{"headSha":"%s"}\n' "${STUB_HEAD_SHA:-def456}"; exit 0;;
+  *"--json labels "*) printf '{"labels":[]}\n'; exit 0;;
+  "pr diff"*) echo "${STUB_DIFF_TEXT:-diff --git a b}"; exit 0;;
 esac
 exit 0
 EOF
@@ -878,6 +899,31 @@ eligible_review_record "$F249" 4
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 rc=0; "$SFT/bin/run.sh" ENG-249 fix stub/a > "$T/run249.out" 2>&1 || rc=$?
 ok "DEV-759 F2: with the key missing or 0 a run.sh fix start stays real and nothing changes" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and (has(\"lastFixRoundKind\")|not) and (.extraReviewRounds // 0)==0' '$F249' >/dev/null"
+ok "DEV-759 F1: with the key missing or 0 run.sh makes no extra forge calls" "! grep -q 'mergeStateStatus,mergeable\\|statusCheckRollup\\|/reviews \\|pr diff\\|--json labels' '$STUB_LOG'"
+
+echo "--- DEV-759 F1: a hand-started fix is an extra review round only when the review is the only blocker"
+jq '.limits.autoExtraReviewRounds=6 | .limits.maxReviewRounds=3' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+run_fix_not_review() { # KEY ENV...
+  local k=$1 f; shift
+  new_claim "$k"
+  f="$SFT/state/claims/test-app/$k/state.json"
+  eligible_review_record "$f" 4
+  : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+  rc=0; env "$@" "$SFT/bin/run.sh" "$k" fix stub/a > "$T/run-$k.out" 2>&1 || rc=$?
+  ok "DEV-759 F1 $k: a normal round starts one worker and charges no extraReviewRounds or review kind" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and (has(\"lastFixRoundKind\")|not) and (.extraReviewRounds // 0)==0' '$f' >/dev/null"
+}
+run_fix_not_review ENG-250 STUB_CHECKS_JSON='[{"name":"build","state":"fail"}]'
+run_fix_not_review ENG-251 STUB_MERGEABLE=conflict
+run_fix_not_review ENG-252 STUB_CHECKS_FAIL=1
+run_fix_not_review ENG-253 STUB_MERGEABLE_FAIL=1
+run_fix_not_review ENG-254 STUB_UNRESOLVED_THREADS=1
+new_claim ENG-255
+F255="$SFT/state/claims/test-app/ENG-255/state.json"
+eligible_review_record "$F255" 4
+jq '.staleReviewPending=true' "$F255" > "$F255.tmp.$$" && mv "$F255.tmp.$$" "$F255"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-255 fix stub/a > "$T/run255.out" 2>&1 || rc=$?
+ok "DEV-759 F1 ENG-255: a stale review marker next to the findings keeps the round normal" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and (has(\"lastFixRoundKind\")|not) and (.extraReviewRounds // 0)==0' '$F255' >/dev/null"
 cp "$T/pol.before-f2" "$SFT/intake-policy.json"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

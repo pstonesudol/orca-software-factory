@@ -192,15 +192,25 @@ early_owner_choice_stop() { # FILE
   [[ "$limit" =~ ^[0-9]+$ ]] && [ "$limit" -ge 1 ] || limit=3
   [ "$cr" -lt "$limit" ]
 }
-# review_extra_round_eligible FILE PR [LIMIT]: 0 when the claim's review record for PR allows an extra
-# review round: readable, stop false, at least LIMIT changes-requested rounds (LIMIT defaults to
-# limits.maxReviewRounds), latest round changes-requested and an open finding from that latest round.
-review_extra_round_eligible() { # FILE PR [LIMIT]
-  local file=$1 pr=$2 limit=${3:-}
+# review_extra_round_eligible FILE PR [LIMIT] [HANDLED_CR]: 0 when an extra review round may
+# start: limits.autoExtraReviewRounds is above 0, the claim's review record for PR allows it
+# (readable, stop false, at least LIMIT changes-requested rounds, latest round changes-requested
+# and an open finding from that latest round; LIMIT defaults to limits.maxReviewRounds), and no
+# non-review blocker is present: no unresolved review thread, no conflict with the base branch,
+# no stale factory review or owner approval, and no failing or unreadable required checks. Any
+# blocker read that cannot be read counts as a non-review blocker. With the key missing or 0
+# this makes no forge calls. bin/remediate.sh and bin/run.sh both call this judgement so they
+# always agree.
+review_extra_round_eligible() { # FILE PR [LIMIT] [HANDLED_CR]
+  local file=$1 pr=$2 limit=${3:-} handled=${4:-} auto key raw rc lines mergeable ca_out ca_rc
+  auto=$(max_auto_extra_review_rounds 2>/dev/null) || auto=0
+  [[ "$auto" =~ ^[0-9]+$ ]] || auto=0
+  [ "$auto" -gt 0 ] || return 1
   if [ -z "$limit" ]; then
     limit=$(policy '(.limits.maxReviewRounds // 3) as $n | if ($n|type)=="number" and $n==($n|floor) then (if $n < 1 then 1 else $n end) else 3 end' 2>/dev/null) || limit=3
     [[ "$limit" =~ ^[0-9]+$ ]] && [ "$limit" -ge 1 ] || limit=3
   fi
+  key=$(basename "$(dirname "$file")")
   jq -e --arg pr "$pr" --argjson limit "$limit" '
     (.reviewRounds|type)=="object"
     and ((.reviewRounds.pr // "")|tostring) == $pr
@@ -218,7 +228,23 @@ review_extra_round_eligible() { # FILE PR [LIMIT]
                     elif .lastRound != null then .lastRound == $latest
                     elif .firstRound != null then .firstRound == $latest
                     else true end)))
-  ' "$file" >/dev/null 2>&1
+  ' "$file" >/dev/null 2>&1 || return 1
+  jq -e '.staleReviewPending != true' "$file" >/dev/null 2>&1 || return 1
+  review_blockers_read "$file" "$pr" "$handled" || return 1
+  [ "$REVIEW_THREADS" -eq 0 ] || return 1
+  raw=$(retry cr_view "$REPO_GH" "$pr" mergeable 2>/dev/null) || return 1
+  mergeable=$(printf '%s' "$raw" | jq -r '.mergeable // empty' 2>/dev/null) || return 1
+  case "$mergeable" in ''|unknown|conflict) return 1;; esac
+  [ -n "$CHECKS_RE" ] && [[ "$REQUIRED_COUNT" =~ ^[1-9][0-9]*$ ]] || return 1
+  raw=$(retry cr_checks "$REPO_GH" "$pr" 2>/dev/null); rc=$?
+  [ "$rc" -eq 0 ] || return 1
+  printf '%s' "$raw" | jq -e 'type=="array"' >/dev/null 2>&1 || return 1
+  lines=$(printf '%s' "$raw" | checks_by_name 2>/dev/null) || return 1
+  if printf '%s\n' "$lines" | grep -q $'^fail\t'; then return 1; fi
+  ca_out=$("$SF/bin/clear-approval.sh" --dry "$key" "$pr" 2>&1); ca_rc=$?
+  [ "$ca_rc" -eq 0 ] || return 1
+  if printf '%s\n' "$ca_out" | grep -qE '^WOULD (void|clear) '; then return 1; fi
+  return 0
 }
 # round_counter_field KIND: claim field holding the count for a round kind (real, clash or review).
 round_counter_field() {
