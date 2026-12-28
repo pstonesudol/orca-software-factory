@@ -876,6 +876,19 @@ printf 'F1: owner choice - choose the scope\n' > "$T/report64.md"
 rc=0; out=$("$SF/bin/findings.sh" check ENG-64 "$T/report64.md" 2>&1) || rc=$?
 ok "DEV-759 F4: with the key missing a fix report owner choice does not stop check and only records the choice" "[ $rc = 0 ] && jq -e '.reviewRounds.findings[0].ownerChoice==\"choose the scope\" and .reviewRounds.findings[0].status==\"open\" and .reviewRounds.stop==false' '$SF/state/claims/test-app/ENG-64/state.json' >/dev/null && [ ! -e '$SF/tmp/ENG-64-review-rounds-question.md' ]"
 
+claim ENG-65 review
+printf 'FINDING 1 [blocking]: Prompt marker finding\n' > "$T/r65-1.md"
+"$SF/bin/findings.sh" record ENG-65 165 CHANGES_REQUESTED "$T/r65-1.md" a165 >/dev/null 2>&1
+printf 'Extra instructions for the fix.\n' > "$T/extra65.md"
+rc=0; SPEC65=$("$SF/bin/stage.sh" ENG-65 review 2>"$T/err65") || rc=$?
+rcf=0; FIXSPEC65=$("$SF/bin/stage.sh" ENG-65 fix "$T/extra65.md" 2>"$T/err65f") || rcf=$?
+export STUB_BODY="$T/review-request-body-65.md"
+rcb=0; "$SF/bin/review-stage.sh" start ENG-65 165 > "$T/start65.out" 2>&1 || rcb=$?
+unset STUB_BODY
+GUIDE='If a finding needs an owner decision about scope, behaviour, policy or cost, add a continuation line indented by two spaces in exactly this shape: owner-choice: <what the owner must decide>. A finding without that line means no owner choice; with limits.autoExtraReviewRounds above 0 such a finding stops and asks the owner at any round, while an APPROVED review never stops.'
+ok "DEV-759 F1: worker reviewer, bot review request and fix worker prompts all explain the owner-choice marker with the same exact shape" "[ $rc = 0 ] && [ $rcf = 0 ] && [ $rcb = 0 ] && grep -qF \"\$GUIDE\" '$SPEC65' && grep -qF \"\$GUIDE\" '$STUB_BODY' && grep -qF \"\$GUIDE\" '$FIXSPEC65'"
+ok "DEV-759 F1: fix prompt self-check lists all three allowed answer shapes, not the old two-shape list" "grep -q 'Self-check before reporting:.*F<id>: fixed - <what changed>; F<id>: not fixed - <why>; or F<id>: owner choice - <what the owner must decide>' '$FIXSPEC65' && ! grep -q 'F<id>: fixed - <what changed> or F<id>: not fixed - <why>' '$FIXSPEC65' && grep -qF 'F<id>: owner choice - <what the owner must decide>' '$FIXSPEC65'"
+
 inv_n=0
 for inv in '-1' '1.5' '"six"' 'true' 'null'; do
   inv_n=$((inv_n + 1))
