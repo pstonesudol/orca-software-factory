@@ -414,6 +414,51 @@ run_cmd ENG-1 --pr 7 --head "$HEAD" --json
 FACTORY_SF="$SFT" FACTORY_POLICY="$POLF" FACTORY_PROJECT="Test App" "$SFT/bin/lock.sh" release claim-test-app-ENG-1 other-owner
 ok "a held claim lock refuses with exit 4 claim-busy and no forge call" "[ $rc = 4 ] && printf '%s' \"\$out\" | jq -e '.code==\"claim-busy\" and .approved==false' >/dev/null && [ \"\$(gh_calls)\" = 0 ] && ! labels_has_approved"
 
+echo "--- stop signal while taking the claim lock"
+cp -p "$SFT/bin/claimctl.sh" "$SFT/bin/claimctl-real.sh"
+cat > "$SFT/bin/claimctl.sh" <<'EOS'
+#!/bin/bash
+"$(dirname "$0")/claimctl-real.sh" "$@"
+st=$?
+if [ "${1:-}" = lock ] && [ -n "${STUB_SIGNAL_ON_LOCK:-}" ]; then
+  pid=$PPID
+  args=""
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
+    args=$(ps -o args= -p "$pid" 2>/dev/null || true)
+    case "$args" in
+      *owner-approve.sh*) kill -s "$STUB_SIGNAL_ON_LOCK" "$pid" 2>/dev/null || true; break;;
+    esac
+    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+  done
+fi
+exit "$st"
+EOS
+chmod +x "$SFT/bin/claimctl.sh"
+LOCK_DIR="$SFT/state/locks/claim-test-app-ENG-1"
+for sig in TERM INT HUP; do
+  case "$sig" in
+    TERM) want_rc=143;;
+    INT) want_rc=130;;
+    HUP) want_rc=129;;
+  esac
+  reset_run
+  rm -rf "$LOCK_DIR"
+  export STUB_SIGNAL_ON_LOCK=$sig
+  run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+  export STUB_SIGNAL_ON_LOCK=''
+  ok "a $sig signal while taking the claim lock exits $want_rc with one interrupted answer and no lock left" "[ $rc = $want_rc ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"interrupted\" and .ok==false and .approved==false and .changed==false and .labelLeftBehind==false' >/dev/null && [ ! -d '$LOCK_DIR' ] && [ \"\$(gh_calls)\" = 0 ]"
+done
+reset_run
+FACTORY_SF="$SFT" FACTORY_POLICY="$POLF" FACTORY_PROJECT="Test App" "$SFT/bin/lock.sh" acquire claim-test-app-ENG-1 other-owner 5
+export STUB_SIGNAL_ON_LOCK=TERM
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+export STUB_SIGNAL_ON_LOCK=''
+ok "a TERM signal while taking another run's claim lock exits 143 with one interrupted answer" "[ $rc = 143 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"interrupted\" and .ok==false and .approved==false' >/dev/null"
+ok "a stop signal during a failed claim lock acquisition leaves another run's lock and owner untouched" "[ -d '$LOCK_DIR' ] && [ \"\$(jq -r '.owner // empty' '$LOCK_DIR/owner.json' 2>/dev/null)\" = other-owner ] && [ \"\$(gh_calls)\" = 0 ]"
+FACTORY_SF="$SFT" FACTORY_POLICY="$POLF" FACTORY_PROJECT="Test App" "$SFT/bin/lock.sh" release claim-test-app-ENG-1 other-owner
+cp -p "$SFT/bin/claimctl-real.sh" "$SFT/bin/claimctl.sh"
+rm -f "$SFT/bin/claimctl-real.sh"
+
 echo "--- argument validation"
 reset_run
 # shellcheck disable=SC2034 # used by the ok assertion below

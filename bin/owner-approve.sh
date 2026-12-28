@@ -273,11 +273,14 @@ allow_bot_merge || emit_answer 4 bot-merge-off "Bot merging is off for this repo
 LOCK_OWNER="owner-approve-$$"
 CLAIM_LOCK_OWNER="$LOCK_OWNER"
 export CLAIM_LOCK_OWNER
-LOCK_HELD=0
+# Mark the lock as held before taking it: a stop signal that lands while claimctl
+# is acquiring would otherwise leave the lock behind until it counts as stale. The
+# unlock below is owner guarded, so a mark cleared late never releases another run's lock.
+LOCK_HELD=1
 if ! claimctl_run lock "$KEY" >/dev/null 2>&1; then
+  LOCK_HELD=0
   emit_answer 4 claim-busy "The claim lock is held by another process."
 fi
-LOCK_HELD=1
 
 check_claim_for_approval
 AWAIT_HEAD=$C_AWAIT_HEAD
