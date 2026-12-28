@@ -26,9 +26,11 @@ retry orca linear comment add "$K" --body "Merged: $(change_request_url "$PR") (
 if jq -e '.scoring.enabled==true' "$POL" >/dev/null 2>&1 \
    && jq -e --arg k "$REPOSITORY_KEY" '((.scoring.repositories // []) | index($k)!=null)' "$POL" >/dev/null 2>&1; then
   # Detach fully: setsid puts the scorer in its own session so a caller's SIGHUP or process-group kill does not take it down;
-  # plain nohup is the fallback where setsid is unavailable. The wrapper stays alive to log failures, including SIGKILL
-  # (exit 137). score-pr.sh logs a structured score_failed event for SIGTERM/SIGINT (143/130), so only add a fallback line
-  # when the interrupted child left no such event.
+  # plain nohup is the fallback where setsid is unavailable. The launch runs in a subshell with job control enabled because
+  # a background job of a shell without job control inherits SIGINT ignored, which would make the scorer's INT trap a silent
+  # no-op. The wrapper stays alive to log failures, including SIGKILL (exit 137). score-pr.sh logs a structured score_failed
+  # event for SIGTERM (143) and, with SIGINT deliverable, SIGINT (130), so only add a fallback line when the interrupted child
+  # left no such event.
   # Each child's output is also captured in its own temp file for cause extraction and teed to the shared logs/score-pr.log,
   # so another overlapping scorer's output can never be mistaken for this run's failure reason.
   # On an unexpected exit the scorer's EXIT trap did not run, so release its lock here; safe because the child has exited.
@@ -80,9 +82,9 @@ if jq -e '.scoring.enabled==true' "$POL" >/dev/null 2>&1 \
   export -f score_bg score_failed_count log
   export SF PR K PROJECT_SLUG
   if command -v setsid >/dev/null 2>&1; then
-    setsid nohup bash -c score_bg </dev/null >> "$SF/logs/score-pr.log" 2>&1 &
+    ( set -m; setsid nohup bash -c score_bg </dev/null >> "$SF/logs/score-pr.log" 2>&1 & )
   else
-    nohup bash -c score_bg </dev/null >> "$SF/logs/score-pr.log" 2>&1 &
+    ( set -m; nohup bash -c score_bg </dev/null >> "$SF/logs/score-pr.log" 2>&1 & )
   fi
   log "$K" finish "scorer started in background for PR $PR"
 fi
