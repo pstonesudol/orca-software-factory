@@ -82,7 +82,7 @@ case "$1 $2" in
     if [ -e "$STUB_CTRL/linear/$key.fail" ] || [ -e "$STUB_CTRL/linear_fail" ]; then echo "simulated linear read failure" >&2; exit 1; fi
     if [ -f "$STUB_CTRL/linear/$key.raw" ]; then cat "$STUB_CTRL/linear/$key.raw"; exit 0; fi
     st=$(cat "$STUB_CTRL/linear/$key" 2>/dev/null); [ -n "$st" ] || st="In Progress"
-    jq -nc --arg k "$key" --arg s "$st" '{result:{issue:{identifier:$k,state:{name:$s}}}}'
+    printf '{"result":{"issue":{"identifier":"%s","state":{"name":"%s"}}}}\n' "$key" "$st"
     exit 0;;
   "orchestration worker-show")
     shift 2; d=""
@@ -143,7 +143,7 @@ chmod +x "$T/stub/"*
 WORKSPACES="$HOME/orca/workspaces/test-app"
 CO="$WORKSPACES/dev-99-main"
 mkdir -p "$CO"
-git init -q -b main "$CO" || exit 2
+git_init_fast "$CO" || exit 2
 git -C "$CO" config user.name Test
 git -C "$CO" config user.email test@example.com
 mkdir -p "$CO/src"
@@ -300,7 +300,7 @@ snap_git() { # REPO_DIR -> fingerprint of its .git directory, including objects 
 make_remote_head() { # BRANCH REF -> bonus commit on top of branch, pushed only to origin, prints the sha
   local branch=$1 ref=$2 maker sha
   maker=$(mktemp -d "$T/remote.XXXXXX") || return 1
-  git init -q "$maker" || { rm -rf "$maker"; return 1; }
+  git_init_fast "$maker" || { rm -rf "$maker"; return 1; }
   git -C "$maker" config user.name Test
   git -C "$maker" config user.email test@example.com
   git -C "$maker" fetch -q "$CO" "refs/heads/$branch" || { rm -rf "$maker"; return 1; }
@@ -638,7 +638,7 @@ echo "--- AC16: two-project pending aggregation, evidence ownership and health p
 OTHER_WORKSPACES="$HOME/orca/workspaces/other-app"
 OTHER_CO="$OTHER_WORKSPACES/dev-199-main"
 mkdir -p "$OTHER_CO/src"
-git init -q -b main "$OTHER_CO" || exit 2
+git_init_fast "$OTHER_CO" || exit 2
 git -C "$OTHER_CO" config user.name Test
 git -C "$OTHER_CO" config user.email test@example.com
 printf 'other\n' > "$OTHER_CO/README.md"

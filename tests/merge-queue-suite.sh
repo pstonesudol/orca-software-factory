@@ -437,6 +437,7 @@ FACTORY_MERGE_QUEUE_WAKE_GRACE_SECONDS=bad
 ok "unit: a non-numeric wake grace value falls back to 60" "[ \"\$(_mq_wake_grace_seconds)\" = 60 ]"
 FACTORY_MERGE_QUEUE_WAKE_GRACE_SECONDS=0
 ok "unit: a zero wake grace value falls back to 60" "[ \"\$(_mq_wake_grace_seconds)\" = 60 ]"
+# shellcheck disable=SC2034
 FACTORY_MERGE_QUEUE_WAKE_GRACE_SECONDS=-5
 ok "unit: a negative wake grace value falls back to 60" "[ \"\$(_mq_wake_grace_seconds)\" = 60 ]"
 unset FACTORY_MERGE_QUEUE_WAKE_GRACE_SECONDS
@@ -446,6 +447,7 @@ FACTORY_MERGE_QUEUE_ENTRY_STALE_MINUTES=4
 ok "unit: mq_gap_seconds follows a custom stale limit and matches _mq_gap_seconds" "[ \"\$(mq_gap_seconds)\" = \"\$(_mq_gap_seconds)\" ] && [ \"\$(mq_gap_seconds)\" = 120 ]"
 unset FACTORY_MERGE_QUEUE_ENTRY_STALE_MINUTES
 
+# shellcheck disable=SC2034
 FACTORY_MERGE_QUEUE_MAX_WAKE_WINDOWS=1
 ok "unit: FACTORY_MERGE_QUEUE_MAX_WAKE_WINDOWS is honoured when set to a small value" "[ \"\$(mq_max_wake_windows)\" = 1 ]"
 FACTORY_MERGE_QUEUE_MAX_WAKE_WINDOWS=0
@@ -473,6 +475,7 @@ _mq_mem_set test-app-5 LASTROUND $(( now - 200 )); r4=0; mq_wake_check test-app-
 ok "unit: a fourth consecutive gap arms nothing, writes no new marker and leaves mq_in_grace false" "[ $r4 = 1 ] && [ \"\$(cat '$QDIR/wake')\" = '$marker' ] && ! mq_in_grace"
 
 qreset
+# shellcheck disable=SC2034
 FACTORY_MERGE_QUEUE_MAX_WAKE_WINDOWS=1
 entry test-app-5 5 "2026-01-01T00:00:00Z" pass clean 0 waiting
 now=$(date -u +%s)
@@ -499,6 +502,7 @@ _mq_mem_set test-app-5 LASTROUND $(( now2 - 200 )); r5=0; mq_wake_check test-app
 ok "unit: a real gap after a gap free round arms a window again" "[ $r5 = 0 ] && [ \"\$(_mq_mem_get test-app-5 WINDOWS)\" = 1 ] && [ -s '$QDIR/wake' ] && mq_in_grace"
 
 qreset
+# shellcheck disable=SC2034
 FACTORY_MERGE_QUEUE_MAX_WAKE_WINDOWS=1
 entry test-app-5 5 "2026-01-01T00:00:00Z" pass clean 0 waiting
 now=$(date -u +%s)
@@ -838,6 +842,7 @@ ok "unit: mq_refresh does not create a missing entry before the forge reads" "[ 
 
 echo "--- unit: a sleep inside a refresh with the network still failing after waking keeps the entry fresh (F1)"
 qreset
+# shellcheck disable=SC2034
 FACTORY_MERGE_QUEUE_ENTRY_STALE_MINUTES=1
 entry test-app-5 5 "2026-01-01T00:00:00Z" pass clean 0 waiting "$(nowiso)"
 f1_before=$(date -u +%s)

@@ -30,6 +30,7 @@
 # this script itself: its own forge calls go through FORGE_READONLY (set below, enforced in bin/forge.sh) and its own orca calls
 # through the allow-list wrapper orr, which both refuse anything but reads. This script never comments on a PR or ticket, never
 # changes labels or status, never merges.
+# Stop signal: SIGTERM always stops the scorer; SIGINT stops it only when the parent did not start it with SIGINT ignored.
 # Test hooks: --dry builds the evidence and judge specs and prints the plan, starting no worker and writing no score.
 . "$(dirname "$0")/lib.sh"
 # shellcheck disable=SC2034 # bin/forge.sh's cr_* functions read FORGE_READONLY at call time
@@ -81,6 +82,10 @@ score_stopped() { # score_stopped SIGNAL EXIT_CODE
 }
 trap 'score_stopped TERM 143' TERM
 trap 'score_stopped INT 130' INT
+# A signal ignored when the shell started cannot be trapped, so in that case the INT trap above did not install.
+case "$(trap -p INT)" in
+  ''|"trap -- '' SIGINT"*) echo "score-pr: this run was started with SIGINT ignored, so SIGINT cannot stop it; SIGTERM is the stop signal" >&2;;
+esac
 
 # ---- evidence (read only) ----
 META=$(retry cr_view "$R" "$PR" number,title,body,state,headBranch,headSha,baseBranch,mergedAt,mergeCommitSha,files) || die "cannot read PR $PR"

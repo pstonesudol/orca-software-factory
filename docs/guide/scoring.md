@@ -16,6 +16,8 @@ Every score line names the repository in a `repo` field.
 A per-repository, per-PR lock and a per-rubric check of `scores.jsonl` keep a repeated finish from scoring the same rubric twice on a PR, while a later run can still fill in a missing rubric.
 If one scorer has no usable judge, that scorer is recorded as failed with its reason in `logs/factory.jsonl` and writes no score line, while the other scorers still run.
 A failing or stopped scorer is logged to `logs/factory.jsonl` (and its output goes to `logs/score-pr.log`) and changes no merge result, ticket, label or pull request.
+SIGTERM always stops the scorer.
+SIGINT stops the scorer only when the parent did not start it with SIGINT ignored.
 The health sweep runs `bin/score-failures.sh` and reports every merged pull request whose scoring failed, with the reason, once per pull request; the health precheck wakes for a new failure and stays quiet for one already reported.
 There is still no scheduled scorer sweep, and old pull requests are not scored automatically.
 
