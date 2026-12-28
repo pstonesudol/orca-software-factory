@@ -17,9 +17,10 @@
 # an exited, missing or silent worker is stopped and released. A live worker with activity "working" and a non-empty
 # projection.stage.backgroundWait is treated as active even when its last observation is old, so a long background
 # command is not mistaken for silence; the hard cap still releases it. Activity "done" counts as finished only when the
-# dispatch is also completed or failed; otherwise the silence limit applies. An unreadable worker status keeps the
-# claim for one sweep and releases on the next, and a sweep that skips the probe clears the stale retry counter except
-# the finished-ticket gate below, which releases only the claim lock and leaves the counter as it was. The hard cap is
+# dispatch is also completed or failed; otherwise the silence limit applies. A readable worker status whose liveness
+# is unknown keeps the claim for one sweep and releases on the next, while a worker chain that cannot be read keeps
+# the claim unchanged until the hard cap releases it, and a sweep that skips the probe clears the stale retry counter
+# except the finished-ticket gate below, which releases only the claim lock and leaves the counter as it was. The hard cap is
 # checked before the fresh push and pending-CI exemptions, so a worker that keeps pushing or waiting on CI cannot
 # hold a slot forever.
 # awaiting-approval, onHold and reviewWaitUntil claims return before this gate, and CI wait limits and permanent CI
@@ -71,11 +72,14 @@ release_needs_human() { # KEY REASON
 # new one sitting beside it; Orca's liveness verdict tracks the terminal, not the task, so a recorded worker whose
 # turn ended can still read "live" while its mark-born successor is the one actually in question. Sets GATE_REASON
 # when it already decided the release reason itself (the hard cap).
+# Also follows result.handedOnTo to the latest dispatch on every path, including --dry: a latest dispatch that is
+# not confirmed exited is recorded on the claim and becomes RESOLVED_D for the rest of the decision, while an
+# unreadable chain keeps the claim unchanged until the hard cap releases it.
 # Returns 0 to let the caller decide what happens next (RESOLVED_D names the dispatch to use for the rest of the
 # decision, adopted or already on the claim, empty when there is none), 1 to keep the claim (already printed and
 # logged), 2 to release it now (GATE_REASON already set).
-resolve_start_mark() { # K F STAGE IDLE_AGE DRY [CI_PATH]
-  local K=$1 F=$2 S=$3 N=$4 DRY=$5 CI_PATH=${6:-0} REASON MARK_STAGE MARK_UNREADABLE=0 HAS_MARK=0 MARK_REPLACED=0 CHAIN_UNREADABLE=0 CRC=0
+resolve_start_mark() { # K F STAGE IDLE_AGE DRY
+  local K=$1 F=$2 S=$3 N=$4 DRY=$5 REASON MARK_STAGE MARK_UNREADABLE=0 HAS_MARK=0 MARK_REPLACED=0 CHAIN_UNREADABLE=0 CRC=0
   GATE_REASON=
   RESOLVED_PROBED=0
   RESOLVED_PROBED_D=""
@@ -103,11 +107,11 @@ resolve_start_mark() { # K F STAGE IDLE_AGE DRY [CI_PATH]
     fi
   fi
   # Follow result.handedOnTo from the recorded dispatch to the latest one before the hard cap or
-  # gate decides anything, so a handed-on live worker is recorded and treated as the running one.
-  # A dry sweep already past the hard cap, or on a CI release path that ignores the worker, keeps
-  # its no-probe release line as before.
-  if [ -n "$RESOLVED_D" ] && [ "$MARK_REPLACED" = 0 ] \
-    && ! { [ "$DRY" = 1 ] && { [ "$AGE_NOHB" -gt "$WORKER_HARD_CAP" ] || [ "$CI_PATH" = 1 ]; }; }; then
+  # gate decides anything, on every path including --dry and the CI release path, so a dry sweep
+  # prints exactly what the real sweep would do. When the latest dispatch is not confirmed exited
+  # (live or readable with unknown liveness) it is recorded on the claim and becomes the release
+  # and stop target, so a dispatch that may still run is never left unnamed.
+  if [ -n "$RESOLVED_D" ] && [ "$MARK_REPLACED" = 0 ]; then
     worker_probe_chain "$RESOLVED_D"; CRC=$?
     if [ "$CRC" != 0 ]; then
       # A failed read (even of the recorded dispatch itself), a loop or the hop cap all count as
@@ -115,7 +119,7 @@ resolve_start_mark() { # K F STAGE IDLE_AGE DRY [CI_PATH]
       CHAIN_UNREADABLE=1
       PROBED=1
     else
-      if [ "$WORKER_STATUS" = live ] && [ -n "$SF_CHAIN_DISPATCH" ]; then
+      if [ "$WORKER_STATUS" != exited ] && [ -n "$SF_CHAIN_DISPATCH" ]; then
         if [ "$SF_CHAIN_DISPATCH" != "$RESOLVED_D" ]; then
           claim_follow_dispatch "$K" "$RESOLVED_D" "$SF_CHAIN_DISPATCH" "$DRY"
         fi
@@ -410,7 +414,7 @@ for K in $("$SF/bin/claimctl.sh" active all); do
         # The CI wait limit and a permanent check failure release regardless of the worker's own activity, on
         # purpose, so worker_gate's activity checks are skipped here; resolve_start_mark is not, since a mark left
         # by a killed start is just as real on this path and the release below must not drop it blind.
-        resolve_start_mark "$K" "$F" "$STAGE" "$IDLE_AGE" "$DRY" 1; MRC=$?
+        resolve_start_mark "$K" "$F" "$STAGE" "$IDLE_AGE" "$DRY"; MRC=$?
         [ "$MRC" = 1 ] && { unlock_claim; continue; }
       elif ! worker_gate "$K" "$F" "$STAGE" "$IDLE_AGE" "$DRY"; then
         unlock_claim; continue
