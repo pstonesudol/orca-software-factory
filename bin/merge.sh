@@ -754,6 +754,14 @@ gh_try cr_view "$R" "$PR" headSha || api_error "could not re-read PR $PR's head 
 RECHECKED_HEAD=$(jq -r .headSha < "$GH_TRY_FILE")
 [ -n "$RECHECKED_HEAD" ] && [ "$RECHECKED_HEAD" != null ] || api_error "could not read PR $PR's head before the final check: the answer was empty"
 [ "$RECHECKED_HEAD" = "$VERIFIED_HEAD" ] || api_error "PR $PR's head moved after the last check (was ${VERIFIED_HEAD:0:12}, now ${RECHECKED_HEAD:0:12}), not merging"
+# With a preMergeStatus gate, confirm the status is still a pass on the exact commit being merged after both sides
+# finished. A pass read early while the Linux checks were still running is not remembered as final: a later failed,
+# pending, missing or unreadable status on this commit must never merge.
+if [ "$PMS_GATED" = 1 ]; then
+  pm_final=$(confirm_pre_merge_status "$R" "$VERIFIED_HEAD" "$PMS_CTX"); pm_final_rc=$?
+  if [ "$pm_final_rc" -eq 6 ]; then api_error "$pm_final"; fi
+  [ "$pm_final_rc" -eq 0 ] || fail "$pm_final"
+fi
 RS=$(req); rrc=$?
 if [ $rrc -eq 0 ]; then
   checks_ok "$RS" || api_error "CI is no longer green on PR $PR before merging: $(checks_brief "$RS")"

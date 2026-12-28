@@ -950,6 +950,17 @@ if ! wait_batch_gates; then
   fi
   batch_check_failed "$WAIT_CI_MSG"
 fi
+# Once both sides finished, read the configured status again on the exact batch commit about to be merged. An early
+# pass remembered while the Linux checks were still running must not hide a later failed, pending, missing or unreadable
+# status on that same commit.
+if [ "$BATCH_PMS_GATED" = 1 ]; then
+  pm_final=$(confirm_pre_merge_status "$R" "$BATCH_SHA" "$PMS_CTX"); pm_final_rc=$?
+  if [ "$pm_final_rc" -eq 6 ]; then api_error "$pm_final"; fi
+  if [ "$pm_final_rc" -ne 0 ]; then
+    BATCH_FAIL_SIDE=pm
+    batch_check_failed "$pm_final"
+  fi
+fi
 
 # After the checks and any preMergeStatus passed, run the complete verification again for every kept candidate. A
 # failed condition discards the batch; a forge API error merges nothing and exits 6. The pull request's own head is

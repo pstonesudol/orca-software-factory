@@ -204,6 +204,26 @@ cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
 jq '.repositories["Test App"].preMergeStatus="tests macOS"' "$P" > "$T/p" && mv "$T/p" "$P"
 rc=$(run_mb); ok "preMergeStatus pass on the batch sha lets both merge" "[ $rc = 0 ] && grep -q 'commits/$BUILD_TIP/status' '$STUB_LOG' && [ \$(wc -l < '$STUB_LOG.merges' | tr -d ' ') = 2 ] && refs_cleaned && locks_free"
 
+echo "--- Finding A: an early macOS pass on the batch commit is read again after both sides finish"
+reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
+cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"
+jq '.repositories["Test App"].preMergeStatus="tests macOS"' "$P" > "$T/p" && mv "$T/p" "$P"
+printf 'success' > "$STUB_CTRL/status-$BUILD_TIP"
+printf '%s' '{"total_count":2,"check_runs":[{"name":"build","status":"in_progress","conclusion":null},{"name":"test","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+cat > "$STUB_CTRL/hook-after-checks" <<EOF
+#!/bin/bash
+n=\$(cat "$STUB_CTRL/hook-count" 2>/dev/null || echo 0); n=\$((n+1)); echo "\$n" > "$STUB_CTRL/hook-count"
+cp "\$0" "$STUB_CTRL/hook-after-checks"
+if [ "\$n" -ge 2 ]; then
+  printf 'failure' > "$STUB_CTRL/status-$BUILD_TIP"
+  printf '%s' '{"total_count":2,"check_runs":[{"name":"build","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"},{"name":"test","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z"}]}' > "$STUB_CTRL/checks-$BUILD_TIP.json"
+fi
+EOF
+chmod +x "$STUB_CTRL/hook-after-checks"
+rc=$(run_mb); wait_for_lines "$STUB_LOG.single" 2
+ok "Finding A batch: early macOS pass then failure on the batch commit while Linux runs exits 9, names the macOS side and merges nothing" "[ $rc = 9 ] && grep -q 'preMergeStatus tests macOS failed on ${BUILD_TIP:0:12} before merging' '$T/out' && [ ! -s '$STUB_LOG.merges' ] && [ \$(wc -l < '$STUB_LOG.single' | tr -d ' ') = 2 ] && [ ! -s '$STUB_LOG.cancel' ] && refs_cleaned && locks_free"
+ok "Finding A batch: the batch status was read again after the early pass and the Linux checks finished" "[ \$(grep -c 'commits/$BUILD_TIP/status\$' '$STUB_LOG') -ge 2 ]"
+
 echo "--- DEV-765: batch Linux failure with macOS pending ends the wait at once and cancels the batch run once"
 reset_all; add_claim ENG-1 5 "$H1" 2026-01-01T00:00:00Z; add_claim ENG-2 6 "$H2" 2026-01-01T00:01:00Z
 cand ENG-1 5 "One (#5)"; cand ENG-2 6 "Two (#6)"

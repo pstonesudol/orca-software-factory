@@ -1493,6 +1493,26 @@ pre_merge_run_id() { # URL
   [[ "$run_id" =~ ^[0-9]+$ ]] || return 1
   printf '%s\n' "$run_id"
 }
+# confirm_pre_merge_status REPO SHA CONTEXT: re-read the configured commit status on the exact SHA about to be merged
+# after both the Linux checks and the macOS side finished, and require a pass. A failed, pending or missing status
+# prints a message naming the macOS context and returns 1; an unreadable or unexpected status prints a message and
+# returns 6; only pass returns 0. Both bin/merge.sh and bin/merge-batch.sh call this so an early pass remembered while
+# the Linux checks were still running cannot hide a later pending or failed status on that same commit.
+confirm_pre_merge_status() { # REPO SHA CONTEXT
+  local repo=$1 sha=$2 ctx=$3 st rc
+  st=$(retry cr_commit_status "$repo" "$sha" "$ctx" 2>/dev/null); rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "preMergeStatus $ctx: could not read commit status on ${sha:0:12} before merging"
+    return 6
+  fi
+  case "$st" in
+    pass) return 0;;
+    fail) echo "preMergeStatus $ctx failed on ${sha:0:12} before merging"; return 1;;
+    pending) echo "preMergeStatus $ctx is still pending on ${sha:0:12} before merging"; return 1;;
+    none) echo "preMergeStatus $ctx is missing on ${sha:0:12} before merging"; return 1;;
+    *) echo "preMergeStatus $ctx: unexpected commit status state $st on ${sha:0:12} before merging"; return 6;;
+  esac
+}
 # cancel_pre_merge_run KEY REPO SHA CONTEXT [REFRESH_FN] [IGNORE_RUN_ID]: cancel a macOS run this merge started for
 # CONTEXT on the exact SHA. Reads the newest status target url for that context on that sha, parses the run id out of
 # .../actions/runs/<id>, and cancels that run. When no url has been posted yet, or the url still names IGNORE_RUN_ID (the
