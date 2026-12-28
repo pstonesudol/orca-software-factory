@@ -110,11 +110,18 @@ req() {
   [ $rc -eq 0 ] || return $rc
   printf '%s' "$out" | checks_by_name
 }
-# WAIT_CI_MSG: the reason the most recent wait_ci call failed, for the caller's own fail/api_error message; set on
-# every return (success or failure) so a caller never has to call req() a second time just to redisplay it.
+# WAIT_CI_MSG: the Linux required-check reason from the most recent wait_gates call, for the caller's own fail or
+# api_error message; PM_MSG is the matching reason for the macOS preMergeStatus side. GATE_FAIL_SIDE names which side
+# failed (ci or pm) and is set on every failure return so the caller can pick the right message and failure path.
 WAIT_CI_MSG=""
-wait_ci() {
-  local s rc lasterr="" poll active_budget total_budget active=0 total=0 total_minutes last_queued=0
+GATE_FAIL_SIDE=""
+wait_gates() { # [CONTEXT]
+  local ctx=${1:-} gated=0
+  local poll active_budget total_budget active=0 total=0 total_minutes last_queued=0
+  local s="" rc lasterr="" ci_done=0
+  local mac_done=1 wait_min=0 pm_rounds=0 pm_round=0 restart_after=1 pending_streak=0 restarts=0
+  local label sha st head="${PM_WAIT_HEAD:-}"
+  WAIT_CI_MSG=""; GATE_FAIL_SIDE=""
   poll=${FACTORY_CI_POLL_SECONDS:-30}
   [[ "$poll" =~ ^[1-9][0-9]*$ ]] || poll=30
   active_budget=$(( 40 * 60 / poll ))
@@ -123,34 +130,98 @@ wait_ci() {
   [ "$total_budget" -ge $((active_budget + 1)) ] || total_budget=$((active_budget + 1))
   total_minutes=$(( total_budget * poll / 60 ))
   [ "$total_minutes" -ge 1 ] || total_minutes=1
-  while [ "$active" -lt "$active_budget" ] && [ "$total" -lt "$total_budget" ]; do
-    total=$((total+1))
+  if [ -n "$ctx" ]; then
+    gated=1
+    mac_done=0
+    [ "${PM_DONE:-0}" = 1 ] && mac_done=1
+    wait_min=$(pre_merge_status_wait_minutes)
+    pm_rounds=$(( wait_min * 2 ))
+    [ "$pm_rounds" -ge 1 ] || pm_rounds=1
+    restart_after=$(( pm_rounds / 2 ))
+    [ "$restart_after" -ge 1 ] || restart_after=1
+  fi
+  while :; do
+    [ "$ci_done" = 1 ] && [ "$mac_done" = 1 ] && return 0
     refresh_locks
-    s=$(req); rc=$?
     "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
-    if [ $rc -ne 0 ]; then
-      active=$((active+1))
-      last_queued=0
-      lasterr=$(cat "$CI_ERR_FILE" 2>/dev/null)
-      if [ $rc -eq 3 ]; then WAIT_CI_MSG="CI error: $lasterr"; echo "$WAIT_CI_MSG"; return 1; fi
-      [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 30; continue
+    if [ "$gated" = 1 ] && [ "$mac_done" = 0 ]; then
+      gh_try cr_view "$R" "$PR" headSha || { PM_MSG="could not read head sha of PR $PR while waiting for $ctx"; echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 6; }
+      sha=$(jq -r .headSha < "$GH_TRY_FILE"); [ -n "$sha" ] && [ "$sha" != null ] || { PM_MSG="could not read head sha of PR $PR while waiting for $ctx"; echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 6; }
+      if [ "$sha" != "$head" ]; then
+        PM_MSG="PR $PR head moved from ${head:0:12} to ${sha:0:12} while waiting for $ctx"
+        echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 6
+      fi
     fi
-    if printf '%s\n' "$s" | grep -q $'^fail\t'; then WAIT_CI_MSG="CI failed: $(checks_brief "$s")"; echo "$WAIT_CI_MSG"; return 1; fi
-    checks_ok "$s" && { WAIT_CI_MSG=""; return 0; }
-    if checks_queued_wait "$s"; then last_queued=1; else active=$((active+1)); last_queued=0; fi
+    if [ "$ci_done" = 0 ]; then
+      total=$((total+1))
+      s=$(req); rc=$?
+      if [ $rc -ne 0 ]; then
+        active=$((active+1)); last_queued=0; lasterr=$(cat "$CI_ERR_FILE" 2>/dev/null)
+        if [ $rc -eq 3 ]; then WAIT_CI_MSG="CI error: $lasterr"; echo "$WAIT_CI_MSG"; GATE_FAIL_SIDE=ci; return 1; fi
+      else
+        if printf '%s\n' "$s" | grep -q $'^fail\t'; then WAIT_CI_MSG="CI failed: $(checks_brief "$s")"; echo "$WAIT_CI_MSG"; GATE_FAIL_SIDE=ci; return 1; fi
+        if checks_ok "$s"; then
+          ci_done=1
+        elif checks_queued_wait "$s"; then
+          last_queued=1
+        else
+          active=$((active+1)); last_queued=0
+        fi
+      fi
+      if [ "$ci_done" = 0 ] && { [ "$active" -ge "$active_budget" ] || [ "$total" -ge "$total_budget" ]; }; then
+        if [ "$active" -ge "$active_budget" ]; then
+          if [ -n "$s" ]; then WAIT_CI_MSG="CI timeout: $(checks_brief "$s")"; else WAIT_CI_MSG="CI timeout, last error: $lasterr"; fi
+        elif [ "$last_queued" = 1 ]; then
+          WAIT_CI_MSG="CI queue timeout after $total_minutes minutes: required jobs never got a machine: $(checks_brief "$s")"
+        elif [ -n "$s" ]; then
+          WAIT_CI_MSG="CI timeout: $(checks_brief "$s")"
+        else
+          WAIT_CI_MSG="CI timeout, last error: $lasterr"
+        fi
+        echo "$WAIT_CI_MSG"; GATE_FAIL_SIDE=ci; return 1
+      fi
+    fi
+    if [ "$gated" = 1 ] && [ "$mac_done" = 0 ]; then
+      pm_round=$((pm_round+1))
+      st=$(retry cr_commit_status "$R" "$head" "$ctx"); rc=$?
+      [ $rc -eq 0 ] || { PM_MSG="could not read commit status $ctx on ${head:0:12}"; echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 6; }
+      case "$st" in
+        pass)
+          PM_HEAD="$head"; PM_DONE=1; mac_done=1
+          log "$K" merge "preMergeStatus $ctx passed on ${head:0:12}"
+          echo "preMergeStatus $ctx passed on ${head:0:12}";;
+        fail)
+          PM_MSG="preMergeStatus $ctx failed on ${head:0:12}"; echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 1;;
+        pending)
+          PM_STARTED=1
+          pending_streak=$((pending_streak + 1))
+          if [ "$pending_streak" -ge "$restart_after" ] && [ "$restarts" -lt 1 ]; then
+            restarts=$((restarts + 1)); pending_streak=0
+            label=$(pre_merge_status_label)
+            log "$K" merge "preMergeStatus $ctx: status stayed pending on ${head:0:12}, restarting run with label $label"
+            echo "preMergeStatus $ctx: status stayed pending, restarting run on ${head:0:12}"
+            start_pre_merge_run "$ctx" "$label" "$head"; rc=$?
+            [ $rc -eq 0 ] || { GATE_FAIL_SIDE=pm; return "$rc"; }
+          fi;;
+        none) pending_streak=0;;
+        *) PM_MSG="could not read commit status $ctx on ${head:0:12} (unexpected state $st)"; echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 6;;
+      esac
+      if [ "$mac_done" = 0 ]; then
+        if [ "${PM_STARTED:-0}" = 0 ] && [ "$pm_round" -ge 11 ]; then
+          PM_MSG="preMergeStatus $ctx: no run reported within 5 minutes on ${head:0:12}"
+          echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 1
+        fi
+        if [ "$pm_round" -ge "$pm_rounds" ]; then
+          PM_MSG="preMergeStatus $ctx timed out after ${wait_min} minutes on ${head:0:12}"
+          echo "$PM_MSG"; GATE_FAIL_SIDE=pm; return 1
+        fi
+      fi
+    fi
+    [ "$ci_done" = 1 ] && [ "$mac_done" = 1 ] && return 0
     [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 30
   done
-  if [ "$active" -ge "$active_budget" ]; then
-    if [ -n "$s" ]; then WAIT_CI_MSG="CI timeout: $(checks_brief "$s")"; else WAIT_CI_MSG="CI timeout, last error: $lasterr"; fi
-  elif [ "$last_queued" = 1 ]; then
-    WAIT_CI_MSG="CI queue timeout after $total_minutes minutes: required jobs never got a machine: $(checks_brief "$s")"
-  elif [ -n "$s" ]; then
-    WAIT_CI_MSG="CI timeout: $(checks_brief "$s")"
-  else
-    WAIT_CI_MSG="CI timeout, last error: $lasterr"
-  fi
-  echo "$WAIT_CI_MSG"; return 1
 }
+wait_ci() { wait_gates ""; }
 # Optional repository setting preMergeStatus: the commit status context that must pass on the exact commit being merged,
 # started by labeling the pull request with preMergeStatusLabel (default ci: macos). Absent or empty means no gate, so
 # repositories without it merge exactly as before. Returns 0 pass, 1 needs human (PM_MSG names the reason), 6 API error
@@ -161,6 +232,11 @@ wait_ci() {
 # because a run whose report job failed to post leaves the status pending forever; the total wait still bounds the retry.
 PM_MSG=""
 PM_HEAD=""
+PM_STARTED=0
+PM_STARTED_HERE=0
+PM_RUN_HEAD=""
+PM_WAIT_HEAD=""
+PM_DONE=0
 start_pre_merge_run() { # CONTEXT LABEL HEAD
   local ctx=$1 label=$2 head=$3
   ensure_label "$R" "$label" 1D76DB "Software Factory: run the full macOS suites on this pull request"
@@ -173,77 +249,38 @@ start_pre_merge_run() { # CONTEXT LABEL HEAD
   echo "preMergeStatus $ctx: requested run on ${head:0:12}"
   return 0
 }
-wait_pre_merge_status() { # CONTEXT
-  local ctx=$1 head sha st rc round started=0 label wait_min rounds restart_after pending_streak=0 restarts=0
-  PM_MSG=""
+request_pre_merge_status() { # CONTEXT
+  local ctx=$1 head st rc label
+  PM_MSG=""; PM_HEAD=""; PM_STARTED=0; PM_STARTED_HERE=0; PM_RUN_HEAD=""; PM_WAIT_HEAD=""; PM_DONE=0
   gh_try cr_view "$R" "$PR" headSha || { PM_MSG="could not read head sha of PR $PR for preMergeStatus $ctx"; return 6; }
   head=$(jq -r .headSha < "$GH_TRY_FILE"); [ -n "$head" ] && [ "$head" != null ] || { PM_MSG="could not read head sha of PR $PR for preMergeStatus $ctx"; return 6; }
+  PM_WAIT_HEAD="$head"
   st=$(retry cr_commit_status "$R" "$head" "$ctx"); rc=$?
   [ $rc -eq 0 ] || { PM_MSG="could not read commit status $ctx on ${head:0:12}"; echo "$PM_MSG"; return 6; }
   case "$st" in
     pass)
-      PM_HEAD="$head"
+      PM_HEAD="$head"; PM_DONE=1
       log "$K" merge "preMergeStatus $ctx already passed on ${head:0:12}"
       echo "preMergeStatus $ctx already passed on ${head:0:12}"
+      return 0;;
+    pending)
+      PM_STARTED=1
+      log "$K" merge "preMergeStatus $ctx: run already in flight on ${head:0:12}"
+      echo "preMergeStatus $ctx: run already in flight on ${head:0:12}"
+      return 0;;
+    none)
+      label=$(pre_merge_status_label)
+      start_pre_merge_run "$ctx" "$label" "$head"; rc=$?
+      [ $rc -eq 0 ] || return "$rc"
+      PM_STARTED_HERE=1
+      PM_RUN_HEAD="$head"
       return 0;;
     fail)
       PM_MSG="preMergeStatus $ctx failed on ${head:0:12}"
       echo "$PM_MSG"; return 1;;
-    pending) started=1;;
-    none)
-      label=$(pre_merge_status_label)
-      start_pre_merge_run "$ctx" "$label" "$head"; rc=$?
-      [ $rc -eq 0 ] || return "$rc";;
     *)
       PM_MSG="could not read commit status $ctx on ${head:0:12} (unexpected state $st)"; return 6;;
   esac
-  wait_min=$(pre_merge_status_wait_minutes)
-  rounds=$(( wait_min * 2 ))
-  restart_after=$(( rounds / 2 ))
-  [ "$restart_after" -ge 1 ] || restart_after=1
-  for round in $(seq 1 "$rounds"); do
-    refresh_locks
-    "$B/claimctl.sh" heartbeat "$K" 2>/dev/null
-    gh_try cr_view "$R" "$PR" headSha || { PM_MSG="could not read head sha of PR $PR while waiting for $ctx"; return 6; }
-    sha=$(jq -r .headSha < "$GH_TRY_FILE"); [ -n "$sha" ] && [ "$sha" != null ] || { PM_MSG="could not read head sha of PR $PR while waiting for $ctx"; return 6; }
-    if [ "$sha" != "$head" ]; then
-      PM_MSG="PR $PR head moved from ${head:0:12} to ${sha:0:12} while waiting for $ctx"
-      echo "$PM_MSG"; return 6
-    fi
-    st=$(retry cr_commit_status "$R" "$head" "$ctx"); rc=$?
-    [ $rc -eq 0 ] || { PM_MSG="could not read commit status $ctx on ${head:0:12}"; echo "$PM_MSG"; return 6; }
-    case "$st" in
-      pass)
-        PM_HEAD="$head"
-        log "$K" merge "preMergeStatus $ctx passed on ${head:0:12}"
-        echo "preMergeStatus $ctx passed on ${head:0:12}"
-        return 0;;
-      fail)
-        PM_MSG="preMergeStatus $ctx failed on ${head:0:12}"
-        echo "$PM_MSG"; return 1;;
-      pending)
-        started=1
-        pending_streak=$((pending_streak + 1))
-        if [ "$pending_streak" -ge "$restart_after" ] && [ "$restarts" -lt 1 ]; then
-          restarts=$((restarts + 1))
-          pending_streak=0
-          label=$(pre_merge_status_label)
-          log "$K" merge "preMergeStatus $ctx: status stayed pending on ${head:0:12}, restarting run with label $label"
-          echo "preMergeStatus $ctx: status stayed pending, restarting run on ${head:0:12}"
-          start_pre_merge_run "$ctx" "$label" "$head"; rc=$?
-          [ $rc -eq 0 ] || return "$rc"
-        fi;;
-      none) pending_streak=0;;
-      *) PM_MSG="could not read commit status $ctx on ${head:0:12} (unexpected state $st)"; echo "$PM_MSG"; return 6;;
-    esac
-    if [ "$started" = 0 ] && [ "$round" -ge 11 ]; then
-      PM_MSG="preMergeStatus $ctx: no run reported within 5 minutes on ${head:0:12}"
-      echo "$PM_MSG"; return 1
-    fi
-    [ "${GH_TRY_FAST:-0}" = 1 ] || sleep 30
-  done
-  PM_MSG="preMergeStatus $ctx timed out after ${wait_min} minutes on ${head:0:12}"
-  echo "$PM_MSG"; return 1
 }
 # bot_finished_by_comment BOT HEAD COMMENTS_JSON PUSHED_EPOCH: prints completed or usage-limit and returns 0 when the
 # listed bot counts as done from its conversation comments, returns 1 otherwise. Any comment authored by the bot whose
@@ -621,7 +658,6 @@ case "$MST" in
     echo "update from base: skipped, PR $PR is already up to date with $BASE_BRANCH"
     log "$K" merge "update from base: skipped, PR $PR is already up to date with $BASE_BRANCH";;
 esac
-wait_ci || fail "CI not green after update-branch: $WAIT_CI_MSG"
 PMS_CTX=$(pre_merge_status)
 PMS_GATED=0
 if [ -n "$PMS_CTX" ]; then
@@ -632,11 +668,25 @@ if [ -n "$PMS_CTX" ]; then
     # Check reviews, unresolved threads, changes requested and blocking labels before starting the gated run, so an
     # unapproved pull request never requests the gated macOS suite run. The later verify_common still runs after the gate.
     verify_common
-    wait_pre_merge_status "$PMS_CTX"; pm_rc=$?
+    request_pre_merge_status "$PMS_CTX"; pm_rc=$?
     if [ "$pm_rc" -eq 6 ]; then api_error "$PM_MSG"; fi
     [ "$pm_rc" -eq 0 ] || fail "$PM_MSG"
     PMS_GATED=1
   fi
+fi
+if [ "$PMS_GATED" = 1 ]; then wait_gates "$PMS_CTX"; else wait_gates ""; fi; wrc=$?
+if [ "$wrc" -ne 0 ]; then
+  if [ "$GATE_FAIL_SIDE" = pm ]; then
+    if [ "$wrc" -eq 6 ]; then api_error "$PM_MSG"; fi
+    fail "$PM_MSG"
+  fi
+  # Cancel a macOS run this merge started only on the Linux failure path, and only while it is still pending on the
+  # exact head being gated. A run that was already pending, a run on another commit and an ungated merge are left alone.
+  if [ "$PMS_GATED" = 1 ] && [ "$PM_STARTED_HERE" = 1 ] && [ "$PM_DONE" != 1 ] && [ "$PM_RUN_HEAD" = "$PM_WAIT_HEAD" ]; then
+    cancel_pre_merge_run "$K" "$R" "$PM_RUN_HEAD" "$PMS_CTX"
+  fi
+  if [ "$wrc" -eq 6 ]; then api_error "$WAIT_CI_MSG"; fi
+  fail "CI not green after update-branch: $WAIT_CI_MSG"
 fi
 # A pending non-required check run (the ci-macos.yml report job finishing right after it posts tests macOS=success)
 # makes GitHub report mergeStateStatus UNSTABLE, which forge-github.sh maps to "unstable", until that run completes.

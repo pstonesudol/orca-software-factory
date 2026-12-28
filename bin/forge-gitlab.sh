@@ -649,6 +649,16 @@ forge_gitlab_commit_status() { # REPO SHA CONTEXT -> unsupported; bin/merge.sh s
   return 1
 }
 
+forge_gitlab_commit_status_url() { # REPO SHA CONTEXT -> unsupported
+  echo "forge-gitlab: commit status contexts are not supported on GitLab (cr_commit_status_url)" >&2
+  return 1
+}
+
+forge_gitlab_cancel_run() { # REPO RUN_ID -> unsupported
+  echo "forge-gitlab: cancelling workflow runs is not supported on GitLab (cr_cancel_run)" >&2
+  return "$FG_UNSUPPORTED"
+}
+
 forge_gitlab_unresolved_threads() { # REPO NUM -> integer
   _gl_split "$1"
   local raw rc out

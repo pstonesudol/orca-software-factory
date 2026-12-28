@@ -137,6 +137,14 @@ forge_github_commit_status() { # REPO SHA CONTEXT -> pass|fail|pending|none
 
 forge_github_diff() { gh pr diff "$2" -R "$1"; }
 
+forge_github_commit_status_url() { # REPO SHA CONTEXT -> newest status target url for context, empty when none
+  local raw rc out
+  raw=$(gh api "repos/$1/commits/$2/status"); rc=$?
+  [ $rc -eq 0 ] || return $rc
+  out=$(printf '%s' "$raw" | jq -r --arg c "$3" '([.statuses[]? | select(.context == $c) | .target_url] | last) // empty') || return 1
+  printf '%s\n' "$out"
+}
+
 forge_github_compare_diff() { # REPO BASE HEAD -> raw unified diff of BASE...HEAD, merge-base relative (three-dot compare)
   # PR 19 discussion r4941172543 asked whether this has the same permanent-vs-transient ambiguity as
   # forge_gitlab_compare_diff (bin/forge-gitlab.sh). It does not: this endpoint, requested with the diff media type,
@@ -433,6 +441,10 @@ forge_github_delete_branch() { # REPO BRANCH
   fi
   echo "forge-github: could not delete branch $2: $out" >&2
   return $rc
+}
+
+forge_github_cancel_run() { # REPO RUN_ID
+  gh api -X POST "repos/$1/actions/runs/$2/cancel" >/dev/null
 }
 
 forge_github_merge_into() { # REPO BRANCH HEAD_SHA MESSAGE -> merged|uptodate|conflict

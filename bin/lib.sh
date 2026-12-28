@@ -1483,6 +1483,35 @@ review_wait() { repo_value '.reviewWait // $policy.merge.reviewWait // empty'; }
 pre_merge_status() { repo_value '.preMergeStatus // empty'; }
 pre_merge_status_label() { repo_value '.preMergeStatusLabel | if type=="string" and length>0 then . else "ci: macos" end'; }
 pre_merge_status_wait_minutes() { repo_value '.preMergeStatusWaitMinutes | if type=="number" and .>=1 and .==floor then . else 180 end'; }
+# cancel_pre_merge_run KEY REPO SHA CONTEXT: cancel a macOS run this merge started for CONTEXT on the exact SHA. Reads
+# the newest status target url for that context on that sha, parses the run id out of .../actions/runs/<id>, and
+# cancels that run. Every missing url, unparseable url or failed call is logged in one line and echoed without changing
+# the exit code, so the merge still ends as needs human for the failed Linux checks.
+cancel_pre_merge_run() { # KEY REPO SHA CONTEXT
+  local key=$1 repo=$2 sha=$3 ctx=$4 url run_id msg
+  if ! url=$(retry cr_commit_status_url "$repo" "$sha" "$ctx" 2>/dev/null); then
+    msg="preMergeStatus $ctx: could not read the status target url to cancel a run on ${sha:0:12}, leaving it alone"
+    log "$key" merge "$msg"; echo "$msg"; return 0
+  fi
+  if [ -z "$url" ]; then
+    msg="preMergeStatus $ctx: no run url posted yet on ${sha:0:12}, leaving any run alone"
+    log "$key" merge "$msg"; echo "$msg"; return 0
+  fi
+  case "$url" in
+    */actions/runs/*) run_id=${url##*/actions/runs/}; run_id=${run_id%%[/?#]*};;
+    *) run_id="";;
+  esac
+  if ! [[ "$run_id" =~ ^[0-9]+$ ]]; then
+    msg="preMergeStatus $ctx: could not parse a run id from $url on ${sha:0:12}, leaving it alone"
+    log "$key" merge "$msg"; echo "$msg"; return 0
+  fi
+  if cr_cancel_run "$repo" "$run_id" >/dev/null 2>&1; then
+    msg="preMergeStatus $ctx: cancelled run $run_id on ${sha:0:12}"
+  else
+    msg="preMergeStatus $ctx: could not cancel run $run_id on ${sha:0:12}, leaving it alone"
+  fi
+  log "$key" merge "$msg"; echo "$msg"; return 0
+}
 # The default approval command is per forge: GitLab's "/merge" note is a built-in quick action that merges on its own,
 # so a GitLab repository without an explicit command falls back to a plain word instead of GitHub's "/merge" default.
 # The command can be overridden per repository (repositories[name].approval.command), per forge
