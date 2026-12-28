@@ -273,6 +273,64 @@ jq '.repositories["Test App"] += {preMergeStatus:"tests Old", preMergeStatusLabe
 SF_TARGET="$T/home/pm15" base env PRE_MERGE_STATUS='' "$D/setup/init.sh" --force </dev/null >"$T/pm15.out" 2>&1; rc=$?
 ok "--force with an empty environment value names the removed old status and removes its wait" "[ $rc = 0 ] && grep -q 'removing the extra test setting already in the policy for Test App: tests Old (removed because PRE_MERGE_STATUS is empty)' '$T/pm15.out' && jq -e '.repositories[\"Test App\"] | (has(\"preMergeStatus\") or has(\"preMergeStatusLabel\") or has(\"preMergeStatusWaitMinutes\")) | not' '$T/home/pm15/intake-policy.json' >/dev/null"
 
+pm_table_case() { # NAME EXISTING STATUS_MODE LABEL_MODE RC EXPECTED_STATUS EXPECTED_LABEL EXPECTED_WAIT EXPECTED_LINE
+  local name="$1" exist="$2" s_mode="$3" l_mode="$4" exp_rc="$5" exp_status="$6" exp_label="$7" exp_wait="$8" exp_line="$9"
+  local target="$T/home/pmt-$name" out="$T/pmt-$name.out" before="$T/pmt-$name.before" rc=0 polok=0
+  local -a eargs=()
+  if [ "$exist" = yes ]; then
+    SF_TARGET="$target" base "$D/setup/init.sh" </dev/null >/dev/null 2>&1 || true
+    jq '.repositories["Test App"] += {preMergeStatus:"tests Old", preMergeStatusLabel:"ci: old", preMergeStatusWaitMinutes:300}' "$target/intake-policy.json" > "$target.pol.tmp" && mv "$target.pol.tmp" "$target/intake-policy.json"
+  fi
+  case "$s_mode" in
+    unset) eargs+=(-u PRE_MERGE_STATUS);;
+    empty) eargs+=(PRE_MERGE_STATUS=);;
+    given) eargs+=(PRE_MERGE_STATUS='tests New');;
+  esac
+  case "$l_mode" in
+    unset) eargs+=(-u PRE_MERGE_STATUS_LABEL);;
+    given) eargs+=(PRE_MERGE_STATUS_LABEL='ci: new');;
+  esac
+  if [ "$exist" = yes ]; then
+    cp "$target/intake-policy.json" "$before"
+    SF_TARGET="$target" base env "${eargs[@]}" "$D/setup/init.sh" --force </dev/null >"$out" 2>&1; rc=$?
+  else
+    SF_TARGET="$target" base env "${eargs[@]}" "$D/setup/init.sh" </dev/null >"$out" 2>&1; rc=$?
+  fi
+  if [ "$exp_rc" = 1 ]; then
+    if [ "$exist" = yes ]; then
+      cmp -s "$before" "$target/intake-policy.json" && polok=1
+    else
+      [ ! -e "$target" ] && polok=1
+    fi
+  elif [ "$exp_status" = none ]; then
+    jq -e '.repositories["Test App"] | (has("preMergeStatus") or has("preMergeStatusLabel") or has("preMergeStatusWaitMinutes")) | not' "$target/intake-policy.json" >/dev/null 2>&1 && polok=1
+  else
+    jq -e --arg s "$exp_status" --arg l "$exp_label" --arg w "$exp_wait" '
+      .repositories["Test App"] as $r
+      | $r.preMergeStatus == $s and $r.preMergeStatusLabel == $l
+        and (if $w == "none" then ($r | has("preMergeStatusWaitMinutes") | not) else $r.preMergeStatusWaitMinutes == ($w | tonumber) end)
+    ' "$target/intake-policy.json" >/dev/null 2>&1 && polok=1
+  fi
+  ok "extra test table: $name (rc $exp_rc, line and policy)" "[ $rc = $exp_rc ] && [ $polok = 1 ] && grep -qF '$exp_line' '$out'"
+}
+pm_table_case fresh-unset-unset no unset unset 0 none none none 'Extra test before merging: none (most projects)'
+pm_table_case fresh-label-only no unset given 1 '' '' '' 'PRE_MERGE_STATUS is needed too'
+pm_table_case fresh-empty-unset no empty unset 0 none none none 'Extra test before merging: none (most projects)'
+pm_table_case fresh-empty-given no empty given 1 '' '' '' 'a label cannot be kept without a commit status'
+pm_table_case fresh-given-unset no given unset 0 'tests New' 'ci: macos' none 'Extra test before merging: tests New, started by the pull request label ci: macos (wait 180 minutes by default)'
+pm_table_case fresh-given-given no given given 0 'tests New' 'ci: new' none 'Extra test before merging: tests New, started by the pull request label ci: new (wait 180 minutes by default)'
+pm_table_case existing-unset-unset yes unset unset 0 'tests Old' 'ci: old' 300 'keeping the extra test setting already in the policy for Test App: tests Old'
+pm_table_case existing-unset-given yes unset given 0 'tests Old' 'ci: new' 300 'changing the pull request label of the extra test setting already in the policy for Test App: ci: old (changed to ci: new); keeping the commit status tests Old'
+pm_table_case existing-empty-unset yes empty unset 0 none none none 'removing the extra test setting already in the policy for Test App: tests Old (removed because PRE_MERGE_STATUS is empty)'
+pm_table_case existing-empty-given yes empty given 1 '' '' '' 'a label cannot be kept without a commit status'
+pm_table_case existing-given-unset yes given unset 0 'tests New' 'ci: old' 300 'replacing the extra test setting already in the policy for Test App: tests Old (replaced by tests New), keeping the pull request label ci: old'
+pm_table_case existing-given-given yes given given 0 'tests New' 'ci: new' 300 'replacing the extra test setting already in the policy for Test App: tests Old (replaced by tests New), pull request label ci: old (replaced by ci: new)'
+
+SF_TARGET="$T/home/pm9b" base "$D/setup/init.sh" </dev/null >/dev/null 2>&1
+cp "$T/home/pm9b/intake-policy.json" "$T/pm9b.before"
+SF_TARGET="$T/home/pm9b" base env PROJECT_NAME="Web App" GITHUB_REPO=acme/web TEAM=WEB CHECKS_RE='^test\.unit$' PRE_MERGE_STATUS_LABEL='ci: new' "$D/setup/init.sh" add-repo </dev/null >"$T/pm9b.out" 2>&1; rc=$?
+ok "add-repo with the label only stops before anything is written" "[ $rc = 1 ] && grep -q 'PRE_MERGE_STATUS is needed too' '$T/pm9b.out' && cmp -s '$T/pm9b.before' '$T/home/pm9b/intake-policy.json'"
+
 bash "$D/setup/validate-policy.sh" "$T/home/pm7/intake-policy.json" --offline >"$T/pm11.out" 2>&1; rc=$?
 ok "policy written with an extra test passes validate-policy.sh" "[ $rc = 0 ] && ! grep -q '^FAIL' '$T/pm11.out'"
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
