@@ -19,7 +19,7 @@
    A failed Linux check waits a short bounded time for the macOS run url to be posted, refreshing locks and the claim, before it cancels the run this merge started.
    `bin/merge-batch.sh` waits for the required checks and `preMergeStatus` on the batch commit in the same combined loop and cancels its batch run with the same bounded url wait when the Linux checks fail.
    After the gate passes, a transient `unstable` merge state from a non-required check still finishing is retried briefly before the merge gives up; a repository without `preMergeStatus` still fails on `unstable` immediately.
-   A failed or cancelled `tests macOS` status on a head is sticky: `bin/merge.sh` stops for the owner and never relabels on failure, so the owner must rerun the `CI macOS` workflow on that head or remove and re-add the `ci: macos` label to start a fresh run.
+   A failed `tests macOS` status on a head is sticky: `bin/merge.sh` stops for the owner and never relabels on failure, so the owner must rerun the `CI macOS` workflow on that head or remove and re-add the `ci: macos` label to start a fresh run.
    In `onApproval` mode it stops first and waits for the owner (see Merge modes in [guide/merge.md](merge.md)).
 6. **Review record**: the factory pushes as the owner and cannot approve its own PR, so `bin/review-comment.sh` (called by `bin/review-stage.sh worker-finish` on the worker route and by `bin/review-stage.sh finish` on the bot route) posts the code reviewer verdict, findings and QA evidence on the PR as a comment ending with "Authored by AI".
    `bin/merge.sh` refuses to merge a PR without that comment for the latest head (a pure branch update carries it over).
