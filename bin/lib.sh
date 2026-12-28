@@ -215,6 +215,19 @@ finished_fix_round_kind() {
     printf 'real\n'
   fi
 }
+# hand_clash_round FILE REPO HEAD: 0 only for a hand-started fix after a proven clash, that is a claim
+# with neither lastFixRoundKind nor lastFixRoundDispatch recorded, a non-empty string clashCountedHead,
+# and a current head that is clashCountedHead or descends from it (one read-only merge-base compare).
+# Any unreadable or mismatching read returns 1, so an unproven case stays a real-problem round.
+hand_clash_round() { # FILE REPO HEAD
+  local file=$1 repo=$2 head=${3:-} counted mb
+  [ -n "$head" ] || return 1
+  jq -e '((.lastFixRoundKind // "") == "") and ((.lastFixRoundDispatch // "") == "")' "$file" >/dev/null 2>&1 || return 1
+  counted=$(jq -r 'if (.clashCountedHead | type) == "string" then .clashCountedHead else "" end' "$file" 2>/dev/null) || return 1
+  [ -n "$counted" ] || return 1
+  mb=$(retry cr_merge_base "$repo" "$counted" "$head" 2>/dev/null) || return 1
+  [ -n "$mb" ] && [ "$mb" = "$counted" ]
+}
 # round_budget_ok FILE KIND [EXTRA_USED]: 0 when a round of KIND may start, 1 when its own limit is
 # reached. A real round is gated only by limits.maxRemediationAttempts, a clash round only by
 # limits.maxClashRounds. Sets ROUND_LIMIT_KEY, ROUND_USED and ROUND_MAX for the caller.

@@ -2720,4 +2720,86 @@ rc=$(STUB_COMPARE_OK=1 STUB_GREEN_HEAD=greenhead STUB_NEW_HEAD=def456 STUB_OLD_D
 ok "F15 proven failing checks plus an open review thread are a real-problem round" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.attempts==3 and (.clashRounds // 0)==0 and .lastFixRoundKind==\"real\"' '$F' >/dev/null && grep -q 'unresolved review thread' '$SFT/tmp/ENG-1-fix.md'"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
+echo "--- DEV-757: a stale review after a finished clash round starts a new review on the clash counter"
+cp "$SFT/bin/clear-approval.sh" "$T/clear-approval.real"
+cat > "$SFT/bin/clear-approval.sh" <<EOS
+#!/bin/bash
+if [ "\$1" != "--dry" ]; then
+  printf 'clear-approval lock %s args %s\n' "\$("\$HOME/.orca/software-factory/bin/lock.sh" show pr-5 2>/dev/null || true)" "\$*" >> "\$STUB_LOG"
+fi
+exec bash "$T/clear-approval.real" "\$@"
+EOS
+chmod +x "$SFT/bin/clear-approval.sh"
+
+stale_clash_claim() { # EXTRA_JQ
+  finish_clash_claim false
+  jq '.prNumber=5 | .awaitingDiffSha="oldsha0000000000"'"${1:+ | }${1:-}" "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  printf 'merge-approved\n' > "$STUB_LABELS_FILE"
+  prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+}
+
+stale_clash_claim
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+ok "a stale review after a finished clash round starts a review worker, asks no owner question and leaves attempts at 3" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && grep -q 'moved ENG-1 to stage review' '$T/log/out' && ! grep -q 'orca linear comment add' '$STUB_LOG' && ! grep -q 'orca linear label add ENG-1 --label needs-human' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==1 and .staleReviewPending==true' '$F' >/dev/null"
+ok "the real clear-approval.sh ran once under the pr-5 lock and released it" "[ \$(grep -c '^clear-approval lock fix-ENG-1 args ENG-1 5$' '$STUB_LOG') = 1 ] && ! '$SFT/bin/lock.sh' show pr-5 >/dev/null 2>&1 && ! grep -qx merge-approved '$STUB_LABELS_FILE'"
+
+stale_clash_claim '.lastFixRoundKind="real"'
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+ok "the same stale review after a recorded real round still asks the owner under limits.maxRemediationAttempts" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG' && jq -e '.ownerAskedAt != null and .attempts==3 and .clashRounds==1' '$F' >/dev/null"
+
+stale_clash_claim '.reviewRounds={pr:5,stop:false,ownerQuestionAt:null,findings:[{"id":"F1","blocking":true,"status":"open"}],rounds:[{"round":1,"verdict":"CHANGES_REQUESTED"}]}'
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+ok "the same stale review with an open blocking finding is still a real-problem round and asks the owner" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG' && jq -e '.ownerAskedAt != null and .attempts==3 and .clashRounds==1' '$F' >/dev/null"
+
+stale_clash_claim
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=1 run)
+ok "a stale review together with an unresolved review thread is still a real-problem round and asks the owner" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG' && jq -e '.ownerAskedAt != null and .attempts==3 and .clashRounds==1' '$F' >/dev/null"
+
+stale_clash_claim
+cp "$F" "$T/stale-clash-dry-before"
+cp "$STUB_LABELS_FILE" "$T/stale-clash-dry-labels-before"
+rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run_dry)
+ok "the dry run on a stale clash review prints the WOULD review line and changes nothing" "[ $rc = 0 ] && grep -q 'WOULD move ENG-1 to stage review' '$T/log/out' && ! grep -q '^clear-approval lock' '$STUB_LOG' && cmp -s '$F' '$T/stale-clash-dry-before' && cmp -s '$STUB_LABELS_FILE' '$T/stale-clash-dry-labels-before' && [ ! -s '$SFT/logs/factory.jsonl' ]"
+cp "$T/clear-approval.real" "$SFT/bin/clear-approval.sh"; chmod +x "$SFT/bin/clear-approval.sh"
+
+echo "--- DEV-757: a hand-started fix after a proven clash is a clash round when it finishes"
+hand_clash_claim() { # EXTRA_JQ
+  claim fix 3
+  jq '.clashRounds=1 | .prNumber=5 | .dispatchId="disp-hand" | .dispatchStage="fix" |
+      .reviewApproved=false | .clashCountedHead="oldhead"'"${1:+ | }${1:-}" "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  : > "$STUB_LABELS_FILE"
+  rm -f "$STUB_LINEAR_LABELS_FILE"
+  prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+}
+
+hand_clash_claim
+rc=$(STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+ok "a hand-started fix for a head recorded in clashCountedHead starts a review, asks nothing and keeps attempts at 3" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && grep -q 'moved ENG-1 to stage review' '$T/log/out' && ! grep -q 'orca linear comment add' '$STUB_LOG' && ! grep -q 'orca linear label add ENG-1 --label needs-human' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==1 and (has(\"clashCountedHead\")|not)' '$F' >/dev/null"
+ok "the hand-started clash round is logged for the audit trail" "grep -q 'hand-started clash round for PR 5' '$SFT/logs/factory.jsonl'"
+
+hand_clash_claim
+rc=$(STUB_COMPARE_OK=1 STUB_MERGE_BASE=othersha STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+ok "a hand-started fix with a mismatching merge base stays real and asks the owner under limits.maxRemediationAttempts" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG' && jq -e '.ownerAskedAt != null and .attempts==3 and .clashCountedHead==\"oldhead\"' '$F' >/dev/null"
+
+hand_clash_claim
+rc=$(STUB_COMPARE_OK=0 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+ok "a hand-started fix whose merge base read fails stays real and asks the owner" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG' && jq -e '.ownerAskedAt != null and .attempts==3 and .clashCountedHead==\"oldhead\"' '$F' >/dev/null"
+
+hand_clash_claim '.lastFixRoundKind="real" | .lastFixRoundDispatch="disp-real" | .dispatchId="disp-real"'
+rc=$(STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+ok "a hand-started looking fix with a recorded real round stays real and asks the owner" "[ $rc = 0 ] && ! grep -q '^orca orchestration worker-start' '$STUB_LOG' && [ \$(grep -c 'orca linear comment add ENG-1' '$STUB_LOG') = 1 ] && grep -q 'limits.maxRemediationAttempts (3 of 3 fix rounds used)' '$STUB_LOG' && jq -e '.ownerAskedAt != null and .attempts==3 and .clashRounds==1' '$F' >/dev/null"
+
+hand_clash_claim '.reviewApproved=true | .reviewPostedHead="def456"'
+cp "$SFT/bin/merge.sh" "$T/merge.sh.real4"
+cat > "$SFT/bin/merge.sh" <<'EOS'
+#!/bin/bash
+printf '%s\n' "merge-stub $*" >> "$STUB_LOG"
+exit 0
+EOS
+chmod +x "$SFT/bin/merge.sh"
+rc=$(STUB_COMPARE_OK=1 STUB_MERGE_BASE=oldhead STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
+for _i in $(seq 1 50); do grep -q 'merge-stub ENG-1 5' "$STUB_LOG" 2>/dev/null && break; sleep 0.02; done
+cp "$T/merge.sh.real4" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
+ok "an approved-for-the-current-head hand-started clash variant continues the merge queue and clears clashCountedHead with the clash round" "[ $rc = 0 ] && grep -q 'continued merge queue for ENG-1 PR 5' '$T/log/out' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==2 and (has(\"clashCountedHead\")|not)' '$F' >/dev/null"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
