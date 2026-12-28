@@ -23,6 +23,57 @@ tree_stat() { # DIR -> one "name size mtime" line per path under DIR, sorted by 
   (cd "$1" 2>/dev/null && find . -print0 | sort -z | xargs -0 "${STAT_SNAP[@]}" 2>/dev/null)
 }
 
+# wait_for TIMEOUT_SECONDS COMMAND...: poll COMMAND every 50ms until it succeeds or the timeout passes.
+# Returns 0 as soon as the command succeeds and 1 once the timeout has passed.
+wait_for() {
+  local timeout="$1" now deadline
+  shift
+  now=$(date +%s)
+  deadline=$((now + timeout))
+  while :; do
+    "$@" && return 0
+    now=$(date +%s)
+    [ "$now" -ge "$deadline" ] && return 1
+    sleep 0.05
+  done
+}
+
+# copy_tree SRC DST: copy SRC to DST with copy on write when the file system offers it, else plain cp -R.
+# The copy path is probed once per run and cached in COPY_TREE_MODE so a fallback is not probed per call.
+COPY_TREE_MODE=""
+_copy_tree_probe() {
+  local d
+  d=$(mktemp -d "${TMPDIR:-/tmp}/ofs-copy-tree.XXXXXX") || { COPY_TREE_MODE=plain; return 0; }
+  mkdir -p "$d/src"
+  : > "$d/src/f"
+  if cp -Rc "$d/src" "$d/a" 2>/dev/null && cmp -s "$d/src/f" "$d/a/f"; then
+    COPY_TREE_MODE=clone
+  elif cp -R --reflink=auto "$d/src" "$d/b" 2>/dev/null && cmp -s "$d/src/f" "$d/b/f"; then
+    COPY_TREE_MODE=reflink
+  else
+    COPY_TREE_MODE=plain
+  fi
+  rm -rf "$d"
+}
+copy_tree() { # SRC DST
+  [ -n "$COPY_TREE_MODE" ] || _copy_tree_probe
+  case "$COPY_TREE_MODE" in
+    clone) cp -Rc "$1" "$2" ;;
+    reflink) cp -R --reflink=auto "$1" "$2" ;;
+    *) cp -R "$1" "$2" ;;
+  esac
+}
+
+# git_init_fast DIR [BRANCH]: initialise a throwaway repository on BRANCH without copying sample hooks.
+# Bash 3.2 safe; falls back to symbolic-ref on a git that rejects -b.
+git_init_fast() {
+  local dir="$1" branch="${2:-main}"
+  if git init -q --template= -b "$branch" "$dir" 2>/dev/null; then return 0; fi
+  rm -rf "$dir"
+  git init -q --template= "$dir" || return 1
+  git -C "$dir" symbolic-ref HEAD "refs/heads/$branch"
+}
+
 # Linux images can ship gh in /usr/bin, so PATH=/usr/bin:/bin does not hide a real gh the way it does on macOS.
 system_tools_without_gh() { # DIR -> fill DIR with links to every /usr/bin and /bin tool except gh, for use as a minimal PATH
   mkdir -p "$1"
