@@ -308,7 +308,7 @@ _scan_running_records() { # TARGET PRUNE: appends live script names and blocks u
       names+="$file"$'\n'
       continue
     fi
-    [ "$rec_start" = "-" ] && rec_start=""
+    if [ "$rec_start" = "-" ]; then rec_start=""; fi
     eval "live_start=\${SCAN_PSTART_${rec_pid}:-}"
     if _factory_running_record_dead "$rec_pid" "$rec_start" "${SCAN_PS_OK:-0}" "$live_start"; then
       if [ "$prune" = 1 ]; then

@@ -182,7 +182,7 @@ _factory_prune_running() {
     [ -n "$parsed" ] || continue
     rec_pid=${parsed%%$'\t'*}
     rec_start=${parsed#*$'\t'}
-    [ "$rec_start" = "-" ] && rec_start=""
+    if [ "$rec_start" = "-" ]; then rec_start=""; fi
     _factory_running_pid_plain "$rec_pid" || continue
     eval "live=\${_FACTORY_PSTART_${rec_pid}:-}"
     if _factory_running_record_dead "$rec_pid" "$rec_start" "${_FACTORY_PS_OK:-0}" "$live"; then
