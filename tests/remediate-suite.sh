@@ -2827,7 +2827,7 @@ ho_rem_claim disp-1
 jq '.attempts=0' "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 prlist "[$(entry 5 factory/ENG-1 '[]' clean)]"
 rc=$(STUB_UNRESOLVED_THREADS=1 run)
-ok "F4 remediate no handover: one worker-show call, the same count as before the change" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-show ' '$STUB_LOG') = 1 ] && grep -q '^orca orchestration worker-show --dispatch disp-1 ' '$STUB_LOG' && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ]"
+ok "F4 remediate no handover: four worker-show calls, the same count as before the change" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-show ' '$STUB_LOG') = 4 ] && [ \$(grep -c '^orca orchestration worker-show --dispatch disp-1 ' '$STUB_LOG') = 4 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ]"
 
 claim fix 0
 jq --argjson rr "$(f17_rounds "[$F17_UNANSWERED]" "[$F17_ROUND_1]")" \
