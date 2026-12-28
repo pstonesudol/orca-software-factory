@@ -13,6 +13,8 @@ chmod +x "$T/stub/gh" "$T/stub/orca"
 export PATH="$T/stub:$PATH"
 REAL_DATE=$(command -v date)
 REAL_JQ=$(command -v jq)
+# Fixed dead record pids are above Linux's maximum pid (4194304) and macOS's (99999),
+# so no process can ever hold them.
 pass=0; fail=0
 ok() { if eval "$2"; then echo "PASS  $1"; pass=$((pass+1)); else echo "FAIL  $1"; fail=$((fail+1)); fi; }
 
@@ -363,6 +365,11 @@ scan "$SFT" "$D"
 t1=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
 elapsed=$(awk -v a="$t0" -v b="$t1" 'BEGIN { printf "%.3f", b-a }')
 ok "a scan of 300 dead records finishes under a generous limit (took ${elapsed}s)" "awk -v e='$elapsed' 'BEGIN { exit !(e < 10) }'"
+left_records=$(find "$SFT/state/running" -maxdepth 1 -type f -name '*.json' -print | sort | tr '\n' ' ')
+if [ -n "$SCAN_RUNNING" ] || [ -n "$left_records" ]; then
+  echo "diagnostic: remaining record names: ${left_records:-none}"
+  echo "diagnostic: SCAN_RUNNING: ${SCAN_RUNNING:-<empty>}"
+fi
 ok "the scan of 300 dead records prunes all of them and names none" "[ -z '$SCAN_RUNNING' ] && [ -z \"\$(find '$SFT/state/running' -maxdepth 1 -type f -name '*.json' -print)\" ]"
 
 echo "--- a scan told not to prune deletes nothing"
