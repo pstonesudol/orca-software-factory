@@ -230,18 +230,39 @@ claim ENG-1 '{"issue":"ENG-1","repo":"acme/test-app","stage":"dev","stageStarted
 run
 ok "a stale claim that makes watchdog --dry print WOULD release exits 0" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
 
-# A stale claim whose worker status cannot be read wakes the health sweep on the dry first failure,
-# so a real sweep records the attempt instead of every precheck repeating the first try.
+# A stale claim whose worker chain cannot be read is kept until the hard cap, and the health
+# precheck does not wake for it before the cap.
 defaults
 claim ENG-18 '{"issue":"ENG-18","repo":"acme/test-app","stage":"dev","dispatchId":"disp-down","stageStartedAt":"'"$(ago 7200)"'","updatedAt":"'"$(ago 7200)"'"}'
+cp "$SF/state/claims/test-app/ENG-18/state.json" "$T/eng-18-before.json"
 run STUB_WORKER_RC=1
-ok "a stale claim whose worker status cannot be read wakes the health sweep" "[ $rc = 0 ] && [ ! -s '$T/err' ] && jq -e 'has(\"workerProbeFails\") | not' '$SF/state/claims/test-app/ENG-18/state.json' >/dev/null"
+ok "a stale claim whose worker chain cannot be read does not wake the health precheck before the hard cap" "[ $rc = 2 ] && grep -q 'PRECHECK ERROR (precheck-health.sh): recover.sh --dry failed (exit 2)' '$T/err' && grep -q 'worker disp-down chain could not be read, not released' '$T/err' && cmp -s '$T/eng-18-before.json' '$SF/state/claims/test-app/ENG-18/state.json'"
 env STUB_WORKER_RC=1 GH_TRY_FAST=1 "$SF/bin/watchdog.sh" > "$T/wd-unreadable" 2>&1; rc_wd=$?
-ok "the real sweep records one worker probe failure and keeps the claim" "[ $rc_wd = 0 ] && jq -e '.workerProbeFails==1 and .stage==\"dev\"' '$SF/state/claims/test-app/ENG-18/state.json' >/dev/null"
+ok "the real sweep keeps the unreadable chain claim unchanged before the hard cap" "[ $rc_wd = 0 ] && grep -q 'ok ENG-18: stage dev idle [0-9]*m but the worker chain for disp-down could not be read, not released' '$T/wd-unreadable' && jq -e '.stage==\"dev\" and (has(\"workerProbeFails\") | not)' '$SF/state/claims/test-app/ENG-18/state.json' >/dev/null"
+
+# Past the hard cap the unreadable chain claim is released, so the health precheck wakes.
+defaults
+claim ENG-18 '{"issue":"ENG-18","repo":"acme/test-app","stage":"dev","dispatchId":"disp-down","stageStartedAt":"'"$(ago 11400)"'","updatedAt":"'"$(ago 11400)"'"}'
 run STUB_WORKER_RC=1
+ok "a stale claim whose worker chain cannot be read wakes the health sweep past the hard cap" "[ $rc = 0 ] && [ ! -s '$T/err' ] && jq -e 'has(\"workerProbeFails\") | not' '$SF/state/claims/test-app/ENG-18/state.json' >/dev/null"
+env STUB_WORKER_RC=1 GH_TRY_FAST=1 "$SF/bin/watchdog.sh" --dry > "$T/wd-unreadable-cap-dry" 2>&1
+ok "past the hard cap the dry sweep would release the unreadable chain claim with the cap reason" "grep -q 'WOULD release ENG-18: stage dev idle [0-9]*m (limit 45m; stage dev worker chain for disp-down could not be read, ran [0-9]*m, past the 180m hard cap; check for a running worker)' '$T/wd-unreadable-cap-dry'"
+
+# A readable reply whose liveness is unknown keeps the one-sweep retry and still wakes the health
+# sweep on both the retry and the release sweep.
+defaults
+claim ENG-21 '{"issue":"ENG-21","repo":"acme/test-app","stage":"dev","dispatchId":"disp-unknown-json","stageStartedAt":"'"$(ago 7200)"'","updatedAt":"'"$(ago 7200)"'"}'
+WUNKNOWN=$(jq -nc '{ok:true,result:{stage:"running",dispatch:{status:"dispatched"},worker:{state:"running",stage:"running"},projection:{stage:{detail:"running",activity:"working"},liveness:{verdict:"unknown"}}}}')
+run STUB_WORKER_JSON="$WUNKNOWN"
+ok "a readable unknown-liveness reply wakes the health sweep on the retry dry run" "[ $rc = 0 ] && [ ! -s '$T/err' ] && jq -e 'has(\"workerProbeFails\") | not' '$SF/state/claims/test-app/ENG-21/state.json' >/dev/null"
+env STUB_WORKER_JSON="$WUNKNOWN" GH_TRY_FAST=1 "$SF/bin/watchdog.sh" > "$T/wd-unknown-1" 2>&1; rc_wd=$?
+ok "the real sweep records one worker probe failure and keeps the claim" "[ $rc_wd = 0 ] && grep -q 'skip ENG-21: stage dev idle [0-9]*m but worker disp-unknown-json status could not be read, not released' '$T/wd-unknown-1' && jq -e '.workerProbeFails==1 and .stage==\"dev\"' '$SF/state/claims/test-app/ENG-21/state.json' >/dev/null"
+run STUB_WORKER_JSON="$WUNKNOWN"
 ok "the next health sweep wakes again to release the claim" "[ $rc = 0 ] && [ ! -s '$T/err' ]"
-env STUB_WORKER_RC=1 GH_TRY_FAST=1 "$SF/bin/watchdog.sh" --dry > "$T/wd-unreadable-dry" 2>&1
-ok "the next sweep would release the unreadable claim with its probe reason" "grep -q 'WOULD release ENG-18: stage dev idle [0-9]*m (limit 45m; worker disp-down status could not be read)' '$T/wd-unreadable-dry'"
+env STUB_WORKER_JSON="$WUNKNOWN" GH_TRY_FAST=1 "$SF/bin/watchdog.sh" --dry > "$T/wd-unknown-dry" 2>&1
+ok "the next sweep would release the unknown-liveness claim with its probe reason" "grep -q 'WOULD release ENG-21: stage dev idle [0-9]*m (limit 45m; worker disp-unknown-json status could not be read)' '$T/wd-unknown-dry'"
+env STUB_WORKER_JSON="$WUNKNOWN" GH_TRY_FAST=1 "$SF/bin/watchdog.sh" > "$T/wd-unknown-2" 2>&1; rc_wd=$?
+ok "the real release sweep releases the unknown-liveness claim with needs-human" "[ $rc_wd = 0 ] && jq -e '.stage==\"released\"' '$SF/state/claims/test-app/ENG-21/state.json' >/dev/null && grep -q 'needs-human' '$STUB_LOG'"
 
 # A stale worker probe failure that a healthy dry probe would clear wakes the health sweep, read only.
 defaults
