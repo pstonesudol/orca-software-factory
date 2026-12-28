@@ -477,6 +477,11 @@ if [ -n "${PRE_MERGE_STATUS+x}" ]; then
     valid_pm_value "$PM_LABEL" "pull request label" 50 || exit 1
     if [ "$PM_HAS_EXISTING" = 1 ]; then
       echo "replacing the extra test setting already in the policy for $PROJECT_NAME: $EXISTING_PM (replaced by $PM_STATUS)"
+      if [ -n "$EXISTING_PMW" ]; then
+        PM_WAIT="$EXISTING_PMW"
+        PM_WRITE_WAIT=1
+        PM_WAIT_NOTE=""
+      fi
     fi
     PM_CHOSEN=1
   fi
