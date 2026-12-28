@@ -260,27 +260,6 @@ stale_record_complete() { # KEY PR: factory review approved for the current head
   rm -f "$GH_TRY_FILE" "$TMP/ghtry-$$.err" "$TMP/cmp-old-$$.diff" "$TMP/cmp-new-$$.diff" "$TMP/cmp-base-$$.txt" "$TMP/cmp-base-$$.diff"
   [ "$ok" = 1 ]
 }
-review_extra_round_eligible() { # FILE PR: readable review record for PR with stop false, at least limits.maxReviewRounds changes-requested rounds, latest round changes-requested and an open factory finding from it
-  local file=$1 pr=$2
-  jq -e --arg pr "$pr" --argjson limit "$REVIEW_ROUND_LIMIT" '
-    (.reviewRounds|type)=="object"
-    and ((.reviewRounds.pr // "")|tostring) == $pr
-    and (.reviewRounds.stop == false)
-    and ((.reviewRounds.rounds|type)=="array")
-    and (.reviewRounds.rounds | length > 0)
-    and (.reviewRounds.rounds | all(type == "object" and (.verdict|type) == "string"))
-    and ([.reviewRounds.rounds[] | select(.verdict == "CHANGES_REQUESTED")] | length >= $limit)
-    and (.reviewRounds.rounds[-1].verdict == "CHANGES_REQUESTED")
-    and ((.reviewRounds.findings|type)=="array")
-    and (([.reviewRounds.rounds[] | select(.verdict == "CHANGES_REQUESTED")] | last | .round) as $latest
-         | any(.reviewRounds.findings[]; type == "object" and .status == "open"
-               and (if (((.rounds // []) | type) == "array") and (((.rounds // []) | length) > 0) then
-                      (((.rounds // []) | index($latest)) != null) or .lastRound == $latest
-                    elif .lastRound != null then .lastRound == $latest
-                    elif .firstRound != null then .firstRound == $latest
-                    else true end)))
-  ' "$file" >/dev/null 2>&1
-}
 reconcile_pending_updates() { # KEY: under the held claim lock, compute pending attempts in dry mode or fold them
   local k=$1 dir
   dir="$(claim_dir "$k")/pending-updates"
@@ -1181,7 +1160,7 @@ while [ "$i" -lt "$COUNT" ]; do
   # false and at least limits.maxReviewRounds changes-requested rounds. It charges extraReviewRounds
   # and is neither charged to nor stopped by limits.maxRemediationAttempts.
   if [ "$ROUND_KIND" = real ] && [ "$HAS_REVIEW" = 1 ] && [ "$HAS_NON_REVIEW" = 0 ] \
-    && [ "$(max_auto_extra_review_rounds)" -gt 0 ] && review_extra_round_eligible "$F" "$PR"; then
+    && [ "$(max_auto_extra_review_rounds)" -gt 0 ] && review_extra_round_eligible "$F" "$PR" "$REVIEW_ROUND_LIMIT"; then
     ROUND_KIND=review
   fi
   if [ "$ROUND_KIND" = clash ]; then
@@ -1449,7 +1428,8 @@ while [ "$i" -lt "$COUNT" ]; do
          set: (del(.attemptsDelta, .clashRoundsDelta, .priorDispatchId, .roundKind)
                + {fixStartPending:null, factoryReleaseReason:null,
                   lastFixRoundKind: ($p.roundKind // "real"),
-                  lastFixRoundDispatch: (if $disp != "" then $disp else null end)})}
+                  lastFixRoundDispatch: (if $disp != "" then $disp else null end)}
+               + (if ($p.roundKind // "real") == "review" then {extraReviewRetries: 0} else {} end))}
     ')
     if write_pending_update "$K" "$UPDATE_JSON"; then ATTEMPT_RC=0; fi
   fi

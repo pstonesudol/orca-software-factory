@@ -846,4 +846,38 @@ rc=0; "$SFT/bin/run.sh" ENG-246 fix stub/a > "$T/run246.out" 2>&1 || rc=$?
 ok "run.sh fix exits 0 and starts one worker" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ]"
 ok "a new fix start clears any earlier lastFixRoundKind and lastFixRoundDispatch record" "jq -e '.stage==\"fix\" and .dispatchId==\"disp-run-1\" and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F246' >/dev/null"
 
+echo "--- DEV-759 F2: a hand-started fix records the review kind for an eligible extra round"
+cp "$SFT/intake-policy.json" "$T/pol.before-f2"
+jq '.limits.autoExtraReviewRounds=6 | .limits.maxReviewRounds=3' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+eligible_review_record() { # STATE_FILE ROUNDS
+  jq --argjson n "$2" '
+    .prNumber=5 |
+    .reviewRounds={
+      pr:5, stop:false, stopReason:null, ownerQuestionAt:null, resumedAtRound:0,
+      findings:[{id:"F1",blocking:true,text:"open finding",note:null,whyMissed:null,ownerChoice:null,firstRound:1,lastRound:$n,status:"open",answer:null,rounds:([range(1; $n+1)])}],
+      rounds:([range(1; $n+1) | {round:.,verdict:"CHANGES_REQUESTED",head:"h",at:"2020-01-01T00:00:00Z",count:1,blocking:1,new:1,repeated:0,ids:["F1"]}])
+    }
+  ' "$1" > "$1.tmp.$$" && mv "$1.tmp.$$" "$1"
+}
+new_claim ENG-247
+F247="$SFT/state/claims/test-app/ENG-247/state.json"
+eligible_review_record "$F247" 4
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-247 fix stub/a > "$T/run247.out" 2>&1 || rc=$?
+ok "DEV-759 F2: an eligible run.sh fix start records lastFixRoundKind review with its dispatch and charges extraReviewRounds" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start ' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .dispatchId==\"disp-run-1\" and .lastFixRoundKind==\"review\" and .lastFixRoundDispatch==\"disp-run-1\" and .extraReviewRounds==1 and .extraReviewRetries==0 and ((.attempts // 0)==0)' '$F247' >/dev/null"
+new_claim ENG-248
+F248="$SFT/state/claims/test-app/ENG-248/state.json"
+eligible_review_record "$F248" 2
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-248 fix stub/a > "$T/run248.out" 2>&1 || rc=$?
+ok "DEV-759 F2: an ineligible run.sh fix start stays real and charges no extraReviewRounds" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and (has(\"lastFixRoundKind\")|not) and (.extraReviewRounds // 0)==0' '$F248' >/dev/null"
+jq '.limits.autoExtraReviewRounds=0' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+new_claim ENG-249
+F249="$SFT/state/claims/test-app/ENG-249/state.json"
+eligible_review_record "$F249" 4
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+rc=0; "$SFT/bin/run.sh" ENG-249 fix stub/a > "$T/run249.out" 2>&1 || rc=$?
+ok "DEV-759 F2: with the key missing or 0 a run.sh fix start stays real and nothing changes" "[ $rc = 0 ] && jq -e '.stage==\"fix\" and (has(\"lastFixRoundKind\")|not) and (.extraReviewRounds // 0)==0' '$F249' >/dev/null"
+cp "$T/pol.before-f2" "$SFT/intake-policy.json"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]

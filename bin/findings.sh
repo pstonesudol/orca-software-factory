@@ -67,7 +67,7 @@ stop_reason_sentence() {
       printf '%s' "Reason: the extra review round budget is used up (limits.autoExtraReviewRounds)"
       ;;
     owner-choice)
-      ids=$(jq -r '.reviewRounds.findings[]? | select(.status == "open" and ((.ownerChoice // "") | length) > 0) | "\(.id): \(.ownerChoice)"' "$file" 2>/dev/null | paste -sd '|' - | sed 's/|/, /g')
+      ids=$(jq -r '[ .reviewRounds.findings[]? | select(.status == "open" and ((.ownerChoice // "") | length) > 0) | "\(.id): \(.ownerChoice)" ] | join(", ")' "$file" 2>/dev/null) || ids=""
       [ -n "$ids" ] || ids="a finding"
       printf '%s' "Reason: a finding needs an owner choice ($ids)"
       ;;
@@ -89,14 +89,21 @@ stop_reason_sentence() {
 # is added only when limits.autoExtraReviewRounds is above 0, so with the key missing or 0 the
 # question text stays exactly as before.
 write_review_stop() {
-  local key=$1 pr=$2 changes=$3 limit=$4 auto=$5 extra_used=$6 file question reason reason_base round extra
+  local key=$1 pr=$2 changes=$3 limit=$4 auto=$5 extra_used=$6 file question reason reason_base round extra first stop_line
   file="$(claim_dir "$key")/state.json"
   reason=$(jq -r '.reviewRounds.stopReason // empty' "$file" 2>/dev/null) || reason=""
   round=$(jq -r '.reviewRounds.rounds[-1].round // 0' "$file" 2>/dev/null) || round=0
   question="$TMP/$key-review-rounds-question.md"
   reason_base=$(stop_reason_sentence "$key" "$reason")
+  if early_owner_choice_stop "$file"; then
+    first="Owner question for $key on pull request #$pr: the code review stopped for an owner decision ($changes CHANGES_REQUESTED rounds, limit $limit). No further fix round starts until the owner answers. After the answer, start one more fix round with bin/findings.sh resume $key."
+    stop_line="STOP: $key stopped for an owner decision, owner question written to $question"
+  else
+    first="Owner question for $key on pull request #$pr: the code review reached the review round limit ($changes CHANGES_REQUESTED rounds, limit $limit). No further fix round starts until the owner answers. After the answer, start one more fix round with bin/findings.sh resume $key."
+    stop_line="STOP: $key is at the review round limit, owner question written to $question"
+  fi
   {
-    echo "Owner question for $key on pull request #$pr: the code review reached the review round limit ($changes CHANGES_REQUESTED rounds, limit $limit). No further fix round starts until the owner answers. After the answer, start one more fix round with bin/findings.sh resume $key."
+    echo "$first"
     if [ "$auto" -gt 0 ] && [ -n "$reason_base" ]; then
       echo "$reason_base, after $changes changes-requested rounds of $limit plus $auto extra."
     fi
@@ -107,7 +114,7 @@ write_review_stop() {
     --arg reason "$reason" --argjson auto "$auto" --argjson used "$extra_used" \
     '{event:"review_rounds_stop",pr:($pr | if test("^[0-9]+$") then tonumber else . end),round:$round,changesRequested:$cr,reason:$reason,autoExtraRounds:$auto,extraUsed:$used}')
   log "$key" review "review round limit reached: owner question raised" "$extra"
-  echo "STOP: $key is at the review round limit, owner question written to $question"
+  echo "$stop_line"
 }
 
 render_digest() { # KEY [PR]
@@ -272,7 +279,7 @@ case "$CMD" in
           .answer = null |
           .note = (if ($ref.rest | length) > 0 then $ref.rest else null end) |
           .whyMissed = ($f.whyMissed // null) |
-          .ownerChoice = (if ($f.ownerChoice // null) != null then $f.ownerChoice else (.ownerChoice // null) end) |
+          .ownerChoice = ($f.ownerChoice // null) |
           .rounds = (((.rounds // []) + [$r]) | unique)))
         | .repeatedCount += 1
         | .ids += [$st.findings[$ridx].id]
@@ -285,7 +292,7 @@ case "$CMD" in
           .text = $f.text |
           .note = null |
           .whyMissed = ($f.whyMissed // null) |
-          .ownerChoice = (if ($f.ownerChoice // null) != null then $f.ownerChoice else (.ownerChoice // null) end) |
+          .ownerChoice = ($f.ownerChoice // null) |
           .rounds = (((.rounds // []) + [$r]) | unique)))
         | .repeatedCount += 1
         | .ids += [$st.findings[$idx].id]
@@ -494,7 +501,7 @@ case "$CMD" in
        else . end) |
       del(.waitingForPr, .waitingForIssue) |
       (if .onHold == true then .onHold=false | .stageStartedAt=$n | .updatedAt=$n | del(.heartbeatAt) else . end)
-    else . end) | .extraReviewRounds=0' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F" || { rm -f "$F.tmp.$$"; exit 1; }
+    else . end) | .extraReviewRounds=0 | .extraReviewRetries=0' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F" || { rm -f "$F.tmp.$$"; exit 1; }
   log "$K" review "review rounds resumed after owner answer"
   echo "resumed $K"
   exit 0;;

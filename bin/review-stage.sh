@@ -111,8 +111,13 @@ case $CMD in
       "$SF/bin/claimctl.sh" set-field "$K" onHold true
     fi
     QF="$TMP/$K-review-rounds-question.md"
-    echo "STOP: $K is at the review round limit, no review requested (question: $QF)"
-    log "$K" review "STOP: $K is at the review round limit, no review requested (question: $QF)"
+    if early_owner_choice_stop "$F"; then
+      RS_LINE="STOP: $K stopped for an owner decision, no review requested (question: $QF)"
+    else
+      RS_LINE="STOP: $K is at the review round limit, no review requested (question: $QF)"
+    fi
+    echo "$RS_LINE"
+    log "$K" review "$RS_LINE"
     exit 6
   fi
   MST_INFO=$(merge_state_pr_detail "$REPO_GH" "$PR")

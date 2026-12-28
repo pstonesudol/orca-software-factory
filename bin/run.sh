@@ -72,8 +72,14 @@ if { [ "$S" = fix ] || [ "$S" = review ]; } && jq -e '.reviewRounds.stop == true
     "$SF/bin/claimctl.sh" set-field "$K" onHold true
   fi
   QF="$TMP/$K-review-rounds-question.md"
-  echo "STOP: $K is at the review round limit, no $S worker started (question: $QF)"
-  log "$K" "$S" "STOP: $K is at the review round limit, no $S worker started (question: $QF)"
+  RS_FILE="$(claim_dir "$K")/state.json"
+  if early_owner_choice_stop "$RS_FILE"; then
+    RS_LINE="STOP: $K stopped for an owner decision, no $S worker started (question: $QF)"
+  else
+    RS_LINE="STOP: $K is at the review round limit, no $S worker started (question: $QF)"
+  fi
+  echo "$RS_LINE"
+  log "$K" "$S" "$RS_LINE"
   exit 6
 fi
 W=$(worktree_of "$K"); [ -n "$W" ] || { echo "no worktree for $K" >&2; exit 1; }
@@ -123,6 +129,37 @@ esac
 # finished fix never reads a kind left from an earlier start and a fix started by hand without
 # bin/remediate.sh's pending bookkeeping counts as a real-problem round; the confirmed or adopted
 # start writes this start's own record through apply_fix_start_update or the journal file.
+# Judge whether a direct bin/run.sh fix start is an eligible extra review round before touching
+# the claim, using the same shared eligibility test as bin/remediate.sh; a claim already carrying
+# bin/remediate.sh's pending bookkeeping is charged by that pending record instead.
+RUN_DIRECT_FIX_KIND=real
+if [ "$S" = fix ]; then
+  J_F="$(claim_dir "$K")/state.json"
+  if [ -f "$J_F" ] && ! jq -e '(.fixStartPending | type) == "object"' "$J_F" >/dev/null 2>&1; then
+    J_AUTO=$(max_auto_extra_review_rounds 2>/dev/null) || J_AUTO=0
+    [[ "$J_AUTO" =~ ^[0-9]+$ ]] || J_AUTO=0
+    if [ "$J_AUTO" -gt 0 ]; then
+      J_PR=$(jq -r 'if (.prNumber // "") != "" then .prNumber else (.reviewRounds.pr // "") end | tostring' "$J_F" 2>/dev/null) || J_PR=""
+      if [[ "$J_PR" =~ ^[0-9]+$ ]] && review_extra_round_eligible "$J_F" "$J_PR"; then
+        RUN_DIRECT_FIX_KIND=review
+      fi
+    fi
+  fi
+fi
+record_direct_review_fix() { # DISPATCH
+  local fd
+  [ "$S" = fix ] && [ "$RUN_DIRECT_FIX_KIND" = review ] || return 0
+  fd="$(claim_dir "$K")/state.json"
+  [ -f "$fd" ] || return 0
+  if jq --arg d "${1:-}" '
+      .lastFixRoundKind="review"
+      | (if $d != "" then .lastFixRoundDispatch=$d else del(.lastFixRoundDispatch) end)
+      | .extraReviewRounds=((.extraReviewRounds//0)+1)
+      | .extraReviewRetries=0
+    ' "$fd" > "$fd.tmp.$$" && mv "$fd.tmp.$$" "$fd"; then
+    log "$K" fix "started an eligible extra review round through bin/run.sh fix, charging extraReviewRounds and not attempts"
+  fi
+}
 if [ "$S" = fix ]; then
   CLR_F="$(claim_dir "$K")/state.json"
   if [ -f "$CLR_F" ] && jq -e 'has("lastFixRoundKind") or has("lastFixRoundDispatch")' "$CLR_F" >/dev/null 2>&1; then
@@ -172,6 +209,7 @@ for CAND in "${CANDIDATES[@]}"; do
     if [ -n "$D" ]; then
       REL_REASON=$(jq -r '.factoryReleaseReason // empty' "$(claim_dir "$K")/state.json" 2>/dev/null) || REL_REASON=""
       "$SF/bin/claimctl.sh" set-stage "$K" "$S" "$D"
+      record_direct_review_fix "$D"
       if [ -n "$REL_REASON" ]; then "$SF/bin/claimctl.sh" set-field "$K" factoryReleaseReason "$REL_REASON"; fi
       EXTRA="dispatch $D recorded on the claim"
     fi
@@ -195,6 +233,7 @@ fi
 # A new review request on the worker route clears any earlier approval until this review records its own verdict.
 [ "$S" = "review" ] && "$SF/bin/claimctl.sh" set-field "$K" reviewApproved false
 "$SF/bin/claimctl.sh" set-stage "$K" "$S" "$D"
+record_direct_review_fix "$D"
 MF=$(stage_model_field "$S")
 [ -z "$MF" ] || "$SF/bin/claimctl.sh" set-field "$K" "$MF" "$M"
 C=$(echo "$OUT" | jq -r '(.result.cost // .result.usage.cost // empty) | tostring' 2>/dev/null)

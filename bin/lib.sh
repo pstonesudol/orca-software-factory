@@ -152,7 +152,7 @@ handback_check() { # KEY FILE DRY
   if ! fold_pending_updates "$(dirname "$file")/pending-updates" "$file"; then
     return 1
   fi
-  if jq '.attempts=0 | .clashRounds=0 | .extraReviewRounds=0
+  if jq '.attempts=0 | .clashRounds=0 | .extraReviewRounds=0 | .extraReviewRetries=0
       | del(.clashCountedHead, .lastFixRoundKind, .lastFixRoundDispatch, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .ownerAskLimitKey, .factoryReleaseReason)
     ' "$file" > "$file.tmp.$$"; then
     if mv "$file.tmp.$$" "$file"; then
@@ -177,6 +177,49 @@ max_clash_rounds() { policy '(.limits.maxClashRounds // 10) as $m | if ($m|type)
 # Extra review round limit: limits.autoExtraReviewRounds when it is a whole number of at least 0,
 # otherwise 0 (missing, negative, fractional, non-numeric, boolean or null).
 max_auto_extra_review_rounds() { policy '(.limits.autoExtraReviewRounds // 0) as $m | if ($m|type)=="number" and $m==($m|floor) and $m>=0 then $m else 0 end'; }
+# early_owner_choice_stop FILE: 0 when the claim stopped on an owner choice below limits.maxReviewRounds
+# while limits.autoExtraReviewRounds is above 0, so the owner question and STOP line use neutral wording.
+early_owner_choice_stop() { # FILE
+  local file=$1 reason cr limit auto
+  reason=$(jq -r '.reviewRounds.stopReason // empty' "$file" 2>/dev/null) || return 1
+  [ "$reason" = owner-choice ] || return 1
+  auto=$(max_auto_extra_review_rounds 2>/dev/null) || auto=0
+  [[ "$auto" =~ ^[0-9]+$ ]] || auto=0
+  [ "$auto" -gt 0 ] || return 1
+  cr=$(jq -r '[.reviewRounds.rounds[]? | select(.verdict == "CHANGES_REQUESTED")] | length' "$file" 2>/dev/null) || return 1
+  [[ "$cr" =~ ^[0-9]+$ ]] || return 1
+  limit=$(policy '(.limits.maxReviewRounds // 3) as $n | if ($n|type)=="number" and $n==($n|floor) then (if $n < 1 then 1 else $n end) else 3 end' 2>/dev/null) || limit=3
+  [[ "$limit" =~ ^[0-9]+$ ]] && [ "$limit" -ge 1 ] || limit=3
+  [ "$cr" -lt "$limit" ]
+}
+# review_extra_round_eligible FILE PR [LIMIT]: 0 when the claim's review record for PR allows an extra
+# review round: readable, stop false, at least LIMIT changes-requested rounds (LIMIT defaults to
+# limits.maxReviewRounds), latest round changes-requested and an open finding from that latest round.
+review_extra_round_eligible() { # FILE PR [LIMIT]
+  local file=$1 pr=$2 limit=${3:-}
+  if [ -z "$limit" ]; then
+    limit=$(policy '(.limits.maxReviewRounds // 3) as $n | if ($n|type)=="number" and $n==($n|floor) then (if $n < 1 then 1 else $n end) else 3 end' 2>/dev/null) || limit=3
+    [[ "$limit" =~ ^[0-9]+$ ]] && [ "$limit" -ge 1 ] || limit=3
+  fi
+  jq -e --arg pr "$pr" --argjson limit "$limit" '
+    (.reviewRounds|type)=="object"
+    and ((.reviewRounds.pr // "")|tostring) == $pr
+    and (.reviewRounds.stop == false)
+    and ((.reviewRounds.rounds|type)=="array")
+    and (.reviewRounds.rounds | length > 0)
+    and (.reviewRounds.rounds | all(type == "object" and (.verdict|type) == "string"))
+    and ([.reviewRounds.rounds[] | select(.verdict == "CHANGES_REQUESTED")] | length >= $limit)
+    and (.reviewRounds.rounds[-1].verdict == "CHANGES_REQUESTED")
+    and ((.reviewRounds.findings|type)=="array")
+    and (([.reviewRounds.rounds[] | select(.verdict == "CHANGES_REQUESTED")] | last | .round) as $latest
+         | any(.reviewRounds.findings[]; type == "object" and .status == "open"
+               and (if (((.rounds // []) | type) == "array") and (((.rounds // []) | length) > 0) then
+                      (((.rounds // []) | index($latest)) != null) or .lastRound == $latest
+                    elif .lastRound != null then .lastRound == $latest
+                    elif .firstRound != null then .firstRound == $latest
+                    else true end)))
+  ' "$file" >/dev/null 2>&1
+}
 # round_counter_field KIND: claim field holding the count for a round kind (real, clash or review).
 round_counter_field() {
   case "$1" in
@@ -820,6 +863,7 @@ apply_fix_start_update() { # KEY STAGE [DISPATCH]
        then .extraReviewRounds = ((.extraReviewRounds // 0) + ($p.attemptsDelta // $p.extraReviewRoundsDelta // 1))
        else .attempts = ((.attempts // 0) + ($p.attemptsDelta // 1)) end)
     | .lastFixRoundKind = $kind
+    | (if $kind == "review" then .extraReviewRetries = 0 else . end)
     | (if $disp != "" then .lastFixRoundDispatch = $disp else del(.lastFixRoundDispatch) end)
     | (if ($p.staleReviewPending // false) == true
        then .staleReviewPending = true

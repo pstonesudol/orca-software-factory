@@ -829,6 +829,9 @@ FINDING 1 [blocking]: Early choice finding
 EOF
 rc=0; out=$("$SF/bin/findings.sh" record ENG-60 160 CHANGES_REQUESTED "$T/r60-1.md" a160 2>&1) || rc=$?
 ok "DEV-759 F4: with the key above 0 an owner-choice marker stops and asks at round 1 before the round limit" "[ $rc = 0 ] && printf '%s\n' \"\$out\" | grep -q '^STOP: ' && jq -e '.reviewRounds.stop==true and .reviewRounds.stopReason==\"owner-choice\" and .onHold==true and ([.reviewRounds.rounds[] | select(.verdict==\"CHANGES_REQUESTED\")] | length)==1' '$SF/state/claims/test-app/ENG-60/state.json' >/dev/null && grep -q '^Reason: a finding needs an owner choice (F1: pick the allowed scope), after 1 changes-requested rounds of 3 plus 6 extra.\$' '$SF/tmp/ENG-60-review-rounds-question.md'"
+ok "DEV-759 F4: an owner-choice stop below the round limit uses a neutral first sentence and STOP line, keeping the reason line" "grep -q '^Owner question for ENG-60 on pull request #160: the code review stopped for an owner decision (1 CHANGES_REQUESTED rounds, limit 3). No further fix round starts until the owner answers. After the answer, start one more fix round with bin/findings.sh resume ENG-60.\$' '$SF/tmp/ENG-60-review-rounds-question.md' && ! grep -q 'reached the review round limit' '$SF/tmp/ENG-60-review-rounds-question.md' && printf '%s\n' \"\$out\" | grep -q '^STOP: ENG-60 stopped for an owner decision, owner question written to ' && ! printf '%s\n' \"\$out\" | grep -q 'at the review round limit'"
+rc_run=0; out_run=$("$SF/bin/run.sh" ENG-60 fix stub/model "$T/extra.md" 2>&1) || rc_run=$?
+ok "DEV-759 F4: run.sh stop line is neutral for the same owner-choice stop" "[ $rc_run = 6 ] && printf '%s\n' \"\$out_run\" | grep -q '^STOP: ENG-60 stopped for an owner decision, no fix worker started' && ! printf '%s\n' \"\$out_run\" | grep -q 'at the review round limit'"
 
 claim ENG-61 review
 : > "$SF/logs/factory.jsonl"
@@ -882,12 +885,39 @@ printf 'FINDING 1 [blocking]: Prompt marker finding\n' > "$T/r65-1.md"
 printf 'Extra instructions for the fix.\n' > "$T/extra65.md"
 rc=0; SPEC65=$("$SF/bin/stage.sh" ENG-65 review 2>"$T/err65") || rc=$?
 rcf=0; FIXSPEC65=$("$SF/bin/stage.sh" ENG-65 fix "$T/extra65.md" 2>"$T/err65f") || rcf=$?
-export STUB_BODY="$T/review-request-body-65.md"
+BODY65="$T/review-request-body-65.md"
+export STUB_BODY="$BODY65"
 rcb=0; "$SF/bin/review-stage.sh" start ENG-65 165 > "$T/start65.out" 2>&1 || rcb=$?
 unset STUB_BODY
 GUIDE='If a finding needs an owner decision about scope, behaviour, policy or cost, add a continuation line indented by two spaces in exactly this shape: owner-choice: <what the owner must decide>. A finding without that line means no owner choice; with limits.autoExtraReviewRounds above 0 such a finding stops and asks the owner at any round, while an APPROVED review never stops.'
-ok "DEV-759 F1: worker reviewer, bot review request and fix worker prompts all explain the owner-choice marker with the same exact shape" "[ $rc = 0 ] && [ $rcf = 0 ] && [ $rcb = 0 ] && grep -qF \"\$GUIDE\" '$SPEC65' && grep -qF \"\$GUIDE\" '$STUB_BODY' && grep -qF \"\$GUIDE\" '$FIXSPEC65'"
+ok "DEV-759 F1: worker reviewer, bot review request and fix worker prompts all explain the owner-choice marker with the same exact shape" "[ $rc = 0 ] && [ $rcf = 0 ] && [ $rcb = 0 ] && [ -s '$BODY65' ] && grep -qF \"\$GUIDE\" '$SPEC65' && grep -qF \"\$GUIDE\" '$BODY65' && grep -qF \"\$GUIDE\" '$FIXSPEC65'"
 ok "DEV-759 F1: fix prompt self-check lists all three allowed answer shapes, not the old two-shape list" "grep -q 'Self-check before reporting:.*F<id>: fixed - <what changed>; F<id>: not fixed - <why>; or F<id>: owner choice - <what the owner must decide>' '$FIXSPEC65' && ! grep -q 'F<id>: fixed - <what changed> or F<id>: not fixed - <why>' '$FIXSPEC65' && grep -qF 'F<id>: owner choice - <what the owner must decide>' '$FIXSPEC65'"
+
+claim ENG-66 review
+: > "$SF/logs/factory.jsonl"
+jq '.limits.autoExtraReviewRounds=6' "$SF/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SF/intake-policy.json"
+cat > "$T/r66-1.md" <<'EOF'
+REVIEW: APPROVED
+FINDING 1 [non-blocking]: Pick a display name
+  owner-choice: pick a name
+EOF
+cat > "$T/r66-2.md" <<'EOF'
+FINDING 1 [non-blocking]: Pick a display name
+FINDING 2 [blocking]: Ordinary bug that needs a fix
+EOF
+"$SF/bin/findings.sh" record ENG-66 166 APPROVED "$T/r66-1.md" a166 >/dev/null 2>&1
+rc=0; out=$("$SF/bin/findings.sh" record ENG-66 166 CHANGES_REQUESTED "$T/r66-2.md" b166 2>&1) || rc=$?
+ok "DEV-759 F5: a repeated finding takes the marker of its newest line, so a line without the marker means no owner choice" "[ $rc = 0 ] && ! printf '%s\n' \"\$out\" | grep -q '^STOP: ' && jq -e '.reviewRounds.stop==false and (.onHold // false)==false and (.reviewRounds.findings[0].ownerChoice // null)==null and .reviewRounds.findings[0].rounds==[1,2] and .reviewRounds.findings[1].ownerChoice==null' '$SF/state/claims/test-app/ENG-66/state.json' >/dev/null"
+
+claim ENG-67 review
+: > "$SF/logs/factory.jsonl"
+jq '.limits.autoExtraReviewRounds=6' "$SF/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SF/intake-policy.json"
+cat > "$T/r67-1.md" <<'EOF'
+FINDING 1 [blocking]: Choose the output format
+  owner-choice: allow json|yaml output
+EOF
+rc=0; out=$("$SF/bin/findings.sh" record ENG-67 167 CHANGES_REQUESTED "$T/r67-1.md" a167 2>&1) || rc=$?
+ok "DEV-759 F6: stop_reason_sentence joins ids in jq and leaves a pipe in the owner's text unchanged" "[ $rc = 0 ] && grep -qF 'Reason: a finding needs an owner choice (F1: allow json|yaml output), after 1 changes-requested rounds of 3 plus 6 extra.' '$SF/tmp/ENG-67-review-rounds-question.md' && ! grep -qF 'allow json, yaml output' '$SF/tmp/ENG-67-review-rounds-question.md'"
 
 inv_n=0
 for inv in '-1' '1.5' '"six"' 'true' 'null'; do

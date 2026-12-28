@@ -2841,4 +2841,29 @@ rc=$(STUB_UNRESOLVED_THREADS=1 STUB_HEAD_SHA=def456 run)
 ok "DEV-759 F6: a latest changes-requested review with no open factory finding does not qualify as an extra review round" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && jq -e '.stage==\"fix\" and .attempts==1 and (.extraReviewRounds // 0)==0 and .lastFixRoundKind==\"real\"' '$F' >/dev/null"
 "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
 
+echo "--- DEV-759 F3: one lost review worker does not spend the six extra review fix rounds"
+jq '.limits.maxRemediationAttempts=3 | .limits.maxClashRounds=10 | .limits.autoExtraReviewRounds=6 | .limits.maxReviewRounds=3 | .stageRouting.codeReviewer="worker" | .repositories["Test App"].requiredCheckCount=1' "$SFT/intake-policy.json" > "$T/pol" && mv "$T/pol" "$SFT/intake-policy.json"
+dev759_claim_with_findings review 3 1
+NOW_F3=$(date -u +%FT%TZ)
+jq --arg n "$NOW_F3" '.prNumber=5 | .lastFixRoundKind="review" | .lastFixRoundDispatch="disp-review-done" | .dispatchId="disp-dead-review" | .dispatchStage="review" | .stageStartedAt=$n | .updatedAt=$n' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+rm -f "$STUB_LINEAR_LABELS_FILE"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+reset_env
+rc=0; GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-f3-six" 2>&1 || rc=$?
+ok "DEV-759 F3: recover relaunches the lost review worker on extraReviewRetries and leaves extraReviewRounds at 1" "[ $rc = 0 ] && grep -q 'resumed ENG-1 at review' '$T/log/recover-f3-six' && jq -e '.stage==\"review\" and .extraReviewRounds==1 and .extraReviewRetries==1 and .attempts==3' '$F' >/dev/null"
+f3_ok=1; f3_starts=0
+for _i in 2 3 4 5 6; do
+  jq '.stage="review" | del(.dispatchId, .dispatchStage, .lastFixRoundKind, .lastFixRoundDispatch, .ownerAskedAt, .ownerAskBlocker, .ownerAskLabelPending, .ownerAskCommentPending, .ownerAskLimitKey, .factoryReleaseReason) | .reviewApproved=false | .reviewPostedHead="def456"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+  "$SFT/bin/lock.sh" release pr-5 >/dev/null 2>&1
+  rm -f "$STUB_LINEAR_LABELS_FILE"
+  prlist "[$(entry 5 factory/ENG-1 '[]' clean def456)]"
+  rc=$(STUB_UNRESOLVED_THREADS=0 run)
+  if [ "$rc" = 0 ] && [ "$(grep -c '^orca orchestration worker-start' "$STUB_LOG")" = 1 ] && jq -e '.stage=="fix" and .extraReviewRetries==0' "$F" >/dev/null; then
+    f3_starts=$((f3_starts+1))
+  else
+    f3_ok=0
+  fi
+done
+ok "DEV-759 F3: with the key at 6 and one lost review worker, all six extra review fix rounds start and none asks the owner" "[ $f3_ok = 1 ] && [ $f3_starts = 5 ] && jq -e '.extraReviewRounds==6 and .extraReviewRetries==0 and (.ownerAskedAt // null)==null' '$F' >/dev/null && ! grep -q 'linear comment add ENG-1' '$STUB_LOG'"
+
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
