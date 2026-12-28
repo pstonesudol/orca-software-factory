@@ -23,16 +23,25 @@ tree_stat() { # DIR -> one "name size mtime" line per path under DIR, sorted by 
   (cd "$1" 2>/dev/null && find . -print0 | sort -z | xargs -0 "${STAT_SNAP[@]}" 2>/dev/null)
 }
 
+# _now_ms: milliseconds since the epoch, so wait_for never ends a timeout early through whole-second rounding.
+_now_ms() {
+  local ms
+  ms=$(perl -MTime::HiRes=time -e 'printf "%d\n", time() * 1000' 2>/dev/null) || ms=""
+  case "$ms" in
+    ''|*[!0-9]*) ms=$(($(date +%s) * 1000)) ;;
+  esac
+  printf '%s\n' "$ms"
+}
+
 # wait_for TIMEOUT_SECONDS COMMAND...: poll COMMAND every 50ms until it succeeds or the timeout passes.
-# Returns 0 as soon as the command succeeds and 1 once the timeout has passed.
+# Returns 0 as soon as the command succeeds and 1 once the timeout has passed, never earlier than requested.
 wait_for() {
   local timeout="$1" now deadline
   shift
-  now=$(date +%s)
-  deadline=$((now + timeout))
+  deadline=$(( $(_now_ms) + timeout * 1000 ))
   while :; do
     "$@" && return 0
-    now=$(date +%s)
+    now=$(_now_ms)
     [ "$now" -ge "$deadline" ] && return 1
     sleep 0.05
   done
@@ -65,11 +74,10 @@ copy_tree() { # SRC DST
 }
 
 # git_init_fast DIR [BRANCH]: initialise a throwaway repository on BRANCH without copying sample hooks.
-# Bash 3.2 safe; falls back to symbolic-ref on a git that rejects -b.
+# Bash 3.2 safe; falls back to symbolic-ref in place on a git that rejects -b and never deletes DIR.
 git_init_fast() {
   local dir="$1" branch="${2:-main}"
   if git init -q --template= -b "$branch" "$dir" 2>/dev/null; then return 0; fi
-  rm -rf "$dir"
   git init -q --template= "$dir" || return 1
   git -C "$dir" symbolic-ref HEAD "refs/heads/$branch"
 }

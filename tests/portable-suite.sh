@@ -13,10 +13,10 @@ start=$(date +%s)
 wait_for 10 true; rc=$?
 elapsed=$(( $(date +%s) - start ))
 ok "wait_for returns 0 as soon as the command holds" "[ $rc = 0 ] && [ $elapsed -le 1 ]"
-start=$(date +%s)
+start=$(_now_ms)
 wait_for 1 false; rc=$?
-elapsed=$(( $(date +%s) - start ))
-ok "wait_for returns 1 after the timeout when the command never holds" "[ $rc = 1 ] && [ $elapsed -le 3 ]"
+elapsed=$(( $(_now_ms) - start ))
+ok "wait_for returns 1 after the timeout when the command never holds" "[ $rc = 1 ] && [ $elapsed -ge 1000 ] && [ $elapsed -le 3000 ]"
 ( sleep 0.2; : > "$T/marker" ) &
 waiter=$!
 wait_for 10 test -f "$T/marker"; rc=$?
@@ -63,5 +63,18 @@ printf 'x\n' > "$T/repo2/f"
 git -C "$T/repo2" add -A
 git -C "$T/repo2" -c user.name=Test -c user.email=test@example.com commit -qm init || exit 2
 ok "git_init_fast creates a usable repository that can commit" "[ -n \"\$(git -C '$T/repo2' rev-parse HEAD)\" ]"
+
+# Still works when a git older than 2.28 rejects -b, and leaves the fixture files in place.
+mkdir -p "$T/gitstub" "$T/filled"
+printf 'keep me\n' > "$T/filled/keep.txt"
+real_git=$(command -v git)
+cat > "$T/gitstub/git" <<EOF
+#!/bin/bash
+for a in "\$@"; do [ "\$a" = "-b" ] && exit 129; done
+exec "$real_git" "\$@"
+EOF
+chmod +x "$T/gitstub/git"
+PATH="$T/gitstub:$PATH" bash -c '. "$1"; git_init_fast "$2" main' _ "$(dirname "$0")/portable.sh" "$T/filled"; rc=$?
+ok "git_init_fast falls back in place when git rejects -b and keeps the files" "[ $rc = 0 ] && [ \"\$(cat '$T/filled/keep.txt')\" = 'keep me' ] && [ \"\$(git -C '$T/filled' symbolic-ref --short HEAD)\" = main ]"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
