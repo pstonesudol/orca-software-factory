@@ -911,7 +911,7 @@ policy_key_for_role() {
   esac
 }
 eval_models() {
-  local role key count first=1 entry agent model rec has agent_rec model_rec state
+  local role key count bot_id entry agent model rec has agent_rec model_rec rec_bot state
   MODELS_ROWS=""; MODELS_SETTABLE=""
   MODELS_UNKNOWN_ROLES=""; MODELS_UNFILLED_KEYS=""; MODELS_STALE_ROLES=""; MODELS_MISSING_RECORDS=""
   if ! bare_sf_default; then
@@ -926,44 +926,51 @@ eval_models() {
   fi
   for role in "Factory Lead" "Architect" "Spec Validator" "Developer" "QA Validator" "PR Maintenance" "Code Reviewer" "Lightweight Triage" "Complex Escalation"; do
     key=$(policy_key_for_role "$role") || continue
-    count="0"
+    count="0"; bot_id=""
     if [ "$BOTS_OK" = 1 ]; then
       count=$(printf '%s\n' "$BOT_ROWS" | awk -F '\t' -v n="$role" '$2 == n { c++ } END { print c + 0 }') || count="err"
+      if [ "$count" = 1 ]; then
+        bot_id=$(printf '%s\n' "$BOT_ROWS" | awk -F '\t' -v n="$role" '$2 == n { print $1; exit }') || bot_id=""
+      fi
     fi
-    if [ "$BOTS_OK" != 1 ] || [ "$count" != 1 ]; then
+    if [ "$BOTS_OK" != 1 ] || [ "$count" != 1 ] || [ -z "$bot_id" ]; then
       MODELS_UNKNOWN_ROLES="${MODELS_UNKNOWN_ROLES}${role}"$'\n'
-      MODELS_ROWS="${MODELS_ROWS}bot_unknown|${role}|${key}||||"$'\n'
+      MODELS_ROWS="${MODELS_ROWS}bot_unknown|${role}|${key}|||||"$'\n'
       continue
     fi
     if ! entry=$(policy_model "$key"); then
       MODELS_UNFILLED_KEYS="${MODELS_UNFILLED_KEYS}${key}"$'\n'
-      MODELS_ROWS="${MODELS_ROWS}unfilled|${role}|${key}||||"$'\n'
+      MODELS_ROWS="${MODELS_ROWS}unfilled|${role}|${key}|||||"$'\n'
       continue
     fi
     agent_for_model "$entry"; agent="$AFM_AGENT"; model="$AFM_MODEL"
     rec=$(read_state | jq -c --arg k "$key" '.models[$k] // null' 2>/dev/null) || rec="null"
     has=$(printf '%s' "$rec" | jq -r 'if type == "object" and (.agent | type) == "string" and (.model | type) == "string" and ((.agent | length) > 0) and ((.model | length) > 0) then "yes" else "no" end' 2>/dev/null) || has="no"
-    if [ "$has" != yes ]; then
+    rec_bot=$(printf '%s' "$rec" | jq -r 'if type == "object" and (.botId | type) == "string" then .botId else empty end' 2>/dev/null) || rec_bot=""
+    agent_rec=""; model_rec=""
+    if [ "$has" = yes ]; then
+      agent_rec=$(printf '%s' "$rec" | jq -r '.agent' 2>/dev/null) || agent_rec=""
+      model_rec=$(printf '%s' "$rec" | jq -r '.model' 2>/dev/null) || model_rec=""
+    fi
+    if [ "$has" != yes ] || [ -z "$rec_bot" ] || [ "$rec_bot" != "$bot_id" ]; then
       if printf '%s\n' "$MODELS_FAILED" | grep -qxF -- "$role"; then
         state="failed"
         MODELS_STALE_ROLES="${MODELS_STALE_ROLES}${role}"$'\n'
-        MODELS_ROWS="${MODELS_ROWS}${state}|${role}|${key}|${agent}|${model}||"$'\n'
+        MODELS_ROWS="${MODELS_ROWS}${state}|${role}|${key}|${agent}|${model}|${agent_rec}|${model_rec}|${rec_bot}|${bot_id}"$'\n'
       else
         state="record_unknown"
         MODELS_MISSING_RECORDS="${MODELS_MISSING_RECORDS}${role}"$'\n'
-        MODELS_SETTABLE="${MODELS_SETTABLE}${role}|${key}|${agent}|${model}"$'\n'
-        MODELS_ROWS="${MODELS_ROWS}${state}|${role}|${key}|${agent}|${model}||"$'\n'
+        MODELS_SETTABLE="${MODELS_SETTABLE}${role}|${key}|${agent}|${model}|${bot_id}"$'\n'
+        MODELS_ROWS="${MODELS_ROWS}${state}|${role}|${key}|${agent}|${model}|${agent_rec}|${model_rec}|${rec_bot}|${bot_id}"$'\n'
       fi
       continue
     fi
-    agent_rec=$(printf '%s' "$rec" | jq -r '.agent' 2>/dev/null) || agent_rec=""
-    model_rec=$(printf '%s' "$rec" | jq -r '.model' 2>/dev/null) || model_rec=""
     if [ "$agent_rec" = "$agent" ] && [ "$model_rec" = "$model" ]; then
-      MODELS_ROWS="${MODELS_ROWS}done|${role}|${key}|${agent}|${model}|${agent_rec}|${model_rec}"$'\n'
+      MODELS_ROWS="${MODELS_ROWS}done|${role}|${key}|${agent}|${model}|${agent_rec}|${model_rec}|${rec_bot}|${bot_id}"$'\n'
     else
       MODELS_STALE_ROLES="${MODELS_STALE_ROLES}${role}"$'\n'
-      MODELS_SETTABLE="${MODELS_SETTABLE}${role}|${key}|${agent}|${model}"$'\n'
-      MODELS_ROWS="${MODELS_ROWS}stale|${role}|${key}|${agent}|${model}|${agent_rec}|${model_rec}"$'\n'
+      MODELS_SETTABLE="${MODELS_SETTABLE}${role}|${key}|${agent}|${model}|${bot_id}"$'\n'
+      MODELS_ROWS="${MODELS_ROWS}stale|${role}|${key}|${agent}|${model}|${agent_rec}|${model_rec}|${rec_bot}|${bot_id}"$'\n'
     fi
   done
   if [ -n "$MODELS_UNKNOWN_ROLES" ] || [ -n "$MODELS_MISSING_RECORDS" ]; then
@@ -994,14 +1001,19 @@ eval_models() {
   fi
 }
 print_models_detail() {
-  local state role key agent model rec_agent rec_model
-  while IFS='|' read -r state role key agent model rec_agent rec_model; do
+  local state role key agent model rec_agent rec_model rec_bot bot_id
+  while IFS='|' read -r state role key agent model rec_agent rec_model rec_bot bot_id; do
     [ -n "$role" ] || continue
     case "$state" in
       bot_unknown) echo "   ${role}: unknown (bot is missing or duplicated in orca bot list; fix step 2 first)";;
       unfilled) echo "   ${role}: not done (models.${key} is not filled in intake-policy.json)";;
       done) echo "   ${role}: done (agent ${agent}, model ${model})";;
-      record_unknown) echo "   ${role}: unknown (no record in state/setup.json; policy asks for agent ${agent}, model ${model})";;
+      record_unknown)
+        if [ -n "$rec_bot" ]; then
+          echo "   ${role}: unknown (record is for bot id ${rec_bot}; orca bot list has bot id ${bot_id}; policy asks for agent ${agent}, model ${model})"
+        else
+          echo "   ${role}: unknown (no record with a bot id in state/setup.json; policy asks for agent ${agent}, model ${model})"
+        fi;;
       failed) echo "   ${role}: not done (orca bot set failed; policy asks for agent ${agent}, model ${model})";;
       stale) echo "   ${role}: not done (record has agent ${rec_agent}, model ${rec_model}; policy asks for agent ${agent}, model ${model})";;
     esac
@@ -1009,7 +1021,7 @@ print_models_detail() {
   echo "   Installer: manual choice: the Installer has no models entry in the policy; set its agent and model by hand, see docs/guide/bot-setup.md"
 }
 run_step_models() {
-  local role key agent model out rc val do_set=0 n_set
+  local role key agent model bot_id out rc val do_set=0 n_set
   MODELS_FAILED=""
   eval_models
   if ! bare_sf_default; then
@@ -1028,7 +1040,7 @@ run_step_models() {
   n_set=$(printf '%s\n' "$MODELS_SETTABLE" | grep -c . || true)
   if [ "$DRY" = 1 ]; then
     echo "   dry run: would run orca bot set for ${n_set} bot(s)"
-    while IFS='|' read -r role key agent model; do
+    while IFS='|' read -r role key agent model bot_id; do
       [ -n "$role" ] || continue
       echo "   dry run: would run: orca bot set --bot \"${role}\" --agent ${agent} --model ${model}"
     done <<< "$MODELS_SETTABLE"
@@ -1041,12 +1053,12 @@ run_step_models() {
       echo "   not setting bot models without a terminal or --yes"
     fi
     if [ "$do_set" = 1 ]; then
-      while IFS='|' read -r role key agent model; do
+      while IFS='|' read -r role key agent model bot_id; do
         [ -n "$role" ] || continue
         out=$(rw_orca bot set --bot "$role" --agent "$agent" --model "$model" 2>&1 </dev/null); rc=$?
         if [ "$rc" = 0 ]; then
           [ -z "$out" ] || printf '%s\n' "$out"
-          val=$(jq -nc --arg a "$agent" --arg m "$model" --arg t "$(state_timestamp)" '{agent:$a, model:$m, at:$t}') || val=""
+          val=$(jq -nc --arg b "$bot_id" --arg a "$agent" --arg m "$model" --arg t "$(state_timestamp)" '{botId:$b, agent:$a, model:$m, at:$t}') || val=""
           if [ -n "$val" ] && write_state_key "models[\"${key}\"]" "$val"; then
             echo "   set ${role}: agent ${agent}, model ${model}"
           else

@@ -1077,7 +1077,7 @@ new_home modelsok; dashboard_ready; set_policy_models
 rc=$(run_setup "$T/modelsok.out" --yes --offline)
 ok "models --yes sets all nine non-Installer bots with exact arguments in role order" '[ "$(grep -c "^orca bot set " "$STUB_LOG")" = 9 ] && [ "$(grep "^orca bot set " "$STUB_LOG" | sed -n 1p)" = "orca bot set --bot Factory Lead --agent opencode --model opencode-go/deepseek-v4.1-flash" ] && [ "$(grep "^orca bot set " "$STUB_LOG" | sed -n 4p)" = "orca bot set --bot Developer --agent opencode --model opencode-go/deepseek-v4.1-flash" ] && [ "$(grep "^orca bot set " "$STUB_LOG" | sed -n 9p)" = "orca bot set --bot Complex Escalation --agent opencode --model opencode-go/deepseek-v4.1-flash" ] && ! grep -q "^orca bot set --bot Installer " "$STUB_LOG"'
 ok "models --yes lists the Installer as a manual choice and ends step 4 done" 'grep -q "Installer: manual choice: the Installer has no models entry in the policy; set its agent and model by hand, see docs/guide/bot-setup.md" "$T/modelsok.out" && grep -q "^4\. Models: done" "$T/modelsok.out" && grep -q "   next: none" "$T/modelsok.out"'
-ok "models --yes records nine entries with agent, model and UTC time in state/setup.json" '[ "$(state_json ".models | length")" = 9 ] && [ "$(state_json ".models[\"developer\"].agent")" = opencode ] && [ "$(state_json ".models[\"developer\"].model")" = opencode-go/deepseek-v4.1-flash ] && printf "%s" "$(state_json ".models[\"developer\"].at")" | grep -qE "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" && [ "$(state_json ".version")" = 1 ]'
+ok "models --yes records nine entries with bot id, agent, model and UTC time in state/setup.json" '[ "$(state_json ".models | length")" = 9 ] && [ "$(state_json ".models[\"developer\"].botId")" = id-dev ] && [ "$(state_json ".models[\"developer\"].agent")" = opencode ] && [ "$(state_json ".models[\"developer\"].model")" = opencode-go/deepseek-v4.1-flash ] && printf "%s" "$(state_json ".models[\"developer\"].at")" | grep -qE "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" && [ "$(state_json ".version")" = 1 ]'
 ok "models state file gets the new-file mode, leaves no temp file and keeps the policy byte-identical" '[ "$(file_mode "$SFT/state/setup.json")" = "$expected_new_mode" ] && ! find "$SFT/state" -name ".setup.json.*" | grep -q . && policy_same && allowed_calls'
 
 new_home modelclaude; dashboard_ready; set_policy_models code-reviewer
@@ -1090,7 +1090,7 @@ run_setup "$T/modelrerun1.out" --yes --offline >/dev/null
 cp "$SFT/state/setup.json" "$T/modelrerun.state"
 : > "$STUB_LOG"
 rc=$(run_setup "$T/modelrerun2.out" --offline)
-ok "models rerun prints step 4 done, calls no bot set and leaves state byte-identical" 'grep -q "^4\. Models: done" "$T/modelrerun2.out" && no_bot_set_calls && cmp -s "$T/modelrerun.state" "$SFT/state/setup.json" && policy_same && allowed_calls'
+ok "models rerun with the same bot id prints step 4 done, calls no bot set and leaves state byte-identical" 'grep -q "^4\. Models: done" "$T/modelrerun2.out" && [ "$(state_json ".models[\"developer\"].botId")" = id-dev ] && no_bot_set_calls && cmp -s "$T/modelrerun.state" "$SFT/state/setup.json" && policy_same && allowed_calls'
 
 new_home modelchange; dashboard_ready; set_policy_models
 run_setup "$T/modelchange1.out" --yes --offline >/dev/null
@@ -1113,6 +1113,24 @@ new_home modelmissing; dashboard_ready; set_policy_models
 make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[0]}" "${BOT_SPECS[1]}" "${BOT_SPECS[2]}" "${BOT_SPECS[4]}" "${BOT_SPECS[5]}" "${BOT_SPECS[6]}" "${BOT_SPECS[7]}" "${BOT_SPECS[8]}" "${BOT_SPECS[9]}"
 rc=$(run_setup "$T/modelmissing.out" --yes --offline)
 ok "a bot missing from orca bot list is unknown, never set and points at step 2" 'grep -q "^4\. Models: unknown" "$T/modelmissing.out" && grep -q "Developer: unknown (bot is missing or duplicated in orca bot list; fix step 2 first)" "$T/modelmissing.out" && ! grep -q "^orca bot set --bot Developer " "$STUB_LOG" && grep -q "   next: fix step 2 (Bots) so exactly one bot exists for each role, then run setup again" "$T/modelmissing.out" && [ "$(state_json ".models[\"developer\"] // \"missing\"")" = missing ] && policy_same && allowed_calls'
+
+new_home modelnewid; dashboard_ready; set_policy_models
+run_setup "$T/modelnewid1.out" --yes --offline >/dev/null
+: > "$STUB_LOG"
+make_bots_json "$STUB_BOT_JSON" "${BOT_SPECS[0]}" "${BOT_SPECS[1]}" "${BOT_SPECS[2]}" "id-dev-new|Developer" "${BOT_SPECS[4]}" "${BOT_SPECS[5]}" "${BOT_SPECS[6]}" "${BOT_SPECS[7]}" "${BOT_SPECS[8]}" "${BOT_SPECS[9]}"
+rc=$(run_setup "$T/modelnewid2.out" --offline)
+ok "a model record for another bot id shows unknown and sets nothing without --yes" '[ "$rc" = 1 ] && grep -q "^4\. Models: unknown" "$T/modelnewid2.out" && grep -q "Developer: unknown (record is for bot id id-dev; orca bot list has bot id id-dev-new" "$T/modelnewid2.out" && no_bot_set_calls && [ "$(state_json ".models[\"developer\"].botId")" = id-dev ]'
+rc=$(run_setup "$T/modelnewid3.out" --yes --offline)
+ok "a changed bot id with --yes sets that bot again and records the new id" '[ "$(grep -c "^orca bot set " "$STUB_LOG")" = 1 ] && grep -qx "orca bot set --bot Developer --agent opencode --model opencode-go/deepseek-v4.1-flash" "$STUB_LOG" && grep -q "^4\. Models: done" "$T/modelnewid3.out" && [ "$(state_json ".models[\"developer\"].botId")" = id-dev-new ] && [ "$(state_json ".models[\"architect\"].botId")" = id-arch ] && policy_same && allowed_calls'
+
+new_home modelnoid; dashboard_ready; set_policy_models
+run_setup "$T/modelnoid1.out" --yes --offline >/dev/null
+jq 'del(.models.developer.botId)' "$SFT/state/setup.json" > "$T/modelnoid.state" && mv "$T/modelnoid.state" "$SFT/state/setup.json"
+: > "$STUB_LOG"
+rc=$(run_setup "$T/modelnoid2.out" --offline)
+ok "a model record without a bot id shows unknown and sets nothing without --yes" '[ "$rc" = 1 ] && grep -q "^4\. Models: unknown" "$T/modelnoid2.out" && grep -q "Developer: unknown (no record with a bot id in state/setup.json" "$T/modelnoid2.out" && no_bot_set_calls && [ "$(state_json ".models[\"developer\"].botId // \"missing\"")" = missing ]'
+rc=$(run_setup "$T/modelnoid3.out" --yes --offline)
+ok "a record without a bot id with --yes sets that bot again and records the id" '[ "$(grep -c "^orca bot set " "$STUB_LOG")" = 1 ] && grep -qx "orca bot set --bot Developer --agent opencode --model opencode-go/deepseek-v4.1-flash" "$STUB_LOG" && grep -q "^4\. Models: done" "$T/modelnoid3.out" && [ "$(state_json ".models[\"developer\"].botId")" = id-dev ] && policy_same && allowed_calls'
 
 echo "--- automations step (step 5)"
 new_home autosall; ready_no_models
