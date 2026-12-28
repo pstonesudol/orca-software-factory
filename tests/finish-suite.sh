@@ -131,6 +131,7 @@ ok "finish.sh leaves the held claim lock in place" "[ -d '$CLOCK' ]"
 cp "$SF/bin/score-pr.sh" "$T/real-score-pr.sh"
 cat > "$SF/bin/score-pr.sh" <<'EOS'
 #!/bin/bash
+trap 'exit 42' INT
 trap -p INT > "$SCORE_SIGINT_FILE"
 echo "score-pr $*" >> "$SCORE_STUB_LOG"
 echo "$$" >> "$SCORE_STUB_STARTED"
@@ -166,7 +167,7 @@ run_finish; rc=$?
 wait_for "grep -q '^score-pr 5\$' '$SCORE_STUB_LOG'"; w=$?
 ok "enabled and listed: finish starts the scorer once with PR 5" "[ $rc = 0 ] && [ $w = 0 ] && grep -q 'ENG-1 done' '$T/out' && [ \"\$(cat '$SCORE_STUB_LOG')\" = 'score-pr 5' ]"
 ok "finish logs that the scorer started in the background" "grep -q 'scorer started in background for PR 5' '$SF/logs/factory.jsonl'"
-ok "the scorer finish.sh starts does not have SIGINT ignored" "[ -f '$SCORE_SIGINT_FILE' ] && ! grep -q \"trap -- '' SIGINT\" '$SCORE_SIGINT_FILE'"
+ok "the scorer finish.sh starts does not have SIGINT ignored" "[ -f '$SCORE_SIGINT_FILE' ] && grep -qF \"trap -- 'exit 42' SIGINT\" '$SCORE_SIGINT_FILE'"
 
 echo "--- running finish twice"
 : > "$STUB_LOG"; : > "$SCORE_STUB_LOG"; rm -f "$SCORE_STUB_STARTED"; : > "$SF/logs/factory.jsonl"; rm -f "$SF/logs/scores.jsonl"
