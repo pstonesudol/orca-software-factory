@@ -39,14 +39,41 @@ iso_to_epoch() {
 }
 # Running script record and replacement marker (DEV-773). Every script that sources lib.sh records
 # itself in state/running/<pid>.json before its body runs, so setup/init.sh upgrade can wait for
-# running factory scripts instead of for worker claims. FACTORY_READONLY=1, FACTORY_RUNNING_RECORD=none
-# and a shell whose $0 is not a readable script file write no record. A script still checks the
-# replacement marker when no record could be written. The liveness check in setup/lib-running.sh uses
-# the recorded process start time read with fixed LC_ALL=C and TZ=UTC0, so a dead process or a reused
-# pid does not block even when the record file is left behind. An EXIT trap removes the record when the
-# script has no EXIT trap of its own; scripts with their own trap are best effort and never relied on.
+# running factory scripts instead of for worker claims. Only FACTORY_READONLY=1 and lock.sh show/show-dir
+# write no record. A shell whose $0 is not a readable script file also writes none. A script still checks
+# the replacement marker when no record could be written, and prints one warning when its record cannot
+# be written but still runs. The liveness check in setup/lib-running.sh uses the recorded process start
+# time read with fixed LC_ALL=C and TZ=UTC0, so a dead process or a reused pid does not block even when
+# the record file is left behind. An EXIT trap removes the record when the script has no EXIT trap of its
+# own; scripts with their own trap are best effort and never relied on. When more than 200 records are
+# present on start, the script removes records whose process is proven gone using one ps call.
 _FACTORY_RUNNING_FILE=""
 _FACTORY_UPDATE_RUNNING=0
+_FACTORY_SCRIPT_PATH=""
+_FACTORY_SKIP_PRUNE=0
+_FACTORY_PS_LOADED=0
+_FACTORY_PS_OK=0
+_FACTORY_PS_RAW=""
+case " $* " in
+  *" --dry "*|*" --dry-run "*|*" --pending "*) _FACTORY_SKIP_PRUNE=1;;
+esac
+_factory_script_path_init() {
+  local p=${0:-} d b
+  _FACTORY_SCRIPT_PATH=""
+  [ -n "$p" ] || return 0
+  case "$p" in
+    /*) _FACTORY_SCRIPT_PATH="$p";;
+    */*)
+      d=${p%/*}; b=${p##*/}
+      [ -n "$d" ] || d=/
+      d=$(cd "$d" 2>/dev/null && pwd) || return 0
+      _FACTORY_SCRIPT_PATH="${d%/}/$b";;
+    *)
+      [ -f "./$p" ] || return 0
+      _FACTORY_SCRIPT_PATH="${PWD%/}/$p";;
+  esac
+}
+_factory_script_path_init
 _factory_running_cleanup() {
   [ -n "${_FACTORY_RUNNING_FILE:-}" ] || return 0
   rm -f "$_FACTORY_RUNNING_FILE" 2>/dev/null || true
@@ -54,6 +81,112 @@ _factory_running_cleanup() {
 }
 _factory_process_start() { # PID: one fixed format for writer and scanner regardless of caller TZ or locale
   LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+}
+_factory_record_warning() {
+  [ "${FACTORY_RESTART_COUNT:-0}" = 0 ] || return 0
+  echo "warning: factory script ${0##*/} could not write its running record in $RUNNING_DIR; an install may not wait for it" >&2
+}
+_factory_ps_load() { # one ps call for every running process; sets _FACTORY_PS_OK and _FACTORY_PSTART_<pid>
+  local raw rc=0 line pid start
+  [ "${_FACTORY_PS_LOADED:-0}" = 1 ] && return 0
+  _FACTORY_PS_LOADED=1
+  _FACTORY_PS_OK=0
+  _FACTORY_PS_RAW=""
+  raw=$(LC_ALL=C TZ=UTC0 ps -eo pid=,lstart= 2>/dev/null) || rc=$?
+  [ "$rc" = 0 ] && [ -n "$raw" ] || return 0
+  _FACTORY_PS_OK=1
+  _FACTORY_PS_RAW="$raw"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    line=${line#"${line%%[![:space:]]*}"}
+    pid=${line%%[[:space:]]*}
+    start=${line#"$pid"}
+    start=${start#"${start%%[![:space:]]*}"}
+    while :; do
+      case "$start" in *[[:space:]]) start=${start%[[:space:]]};; *) break;; esac
+    done
+    case "$pid" in ''|*[!0-9]*) continue;; esac
+    [ -n "$start" ] || continue
+    eval "_FACTORY_PSTART_${pid}=\$start"
+  done <<< "$raw"
+  return 0
+}
+_factory_running_many() { # 0 when more than 200 record files exist
+  local f n=0
+  for f in "$RUNNING_DIR"/*.json; do
+    [ -e "$f" ] || continue
+    n=$((n+1))
+    [ "$n" -gt 200 ] && return 0
+  done
+  return 1
+}
+_factory_prune_running() {
+  local f parsed rec_pid rec_start live ndead=0
+  local dead=()
+  _factory_ps_load
+  [ "${_FACTORY_PS_OK:-0}" = 1 ] || return 0
+  for f in "$RUNNING_DIR"/*.json; do
+    [ -f "$f" ] && [ -r "$f" ] || continue
+    parsed=$(jq -r '
+      select(type == "object"
+        and (.pid | type) == "number" and .pid == (.pid | floor) and .pid > 0
+        and (.startedAt | type) == "string" and (.startedAt | length) > 0
+        and (.script | type) == "string" and (.script | length) > 0
+        and (.at | type) == "string")
+      | [.pid, .startedAt] | @tsv
+    ' "$f" 2>/dev/null) || continue
+    [ -n "$parsed" ] || continue
+    rec_pid=${parsed%%$'\t'*}
+    rec_start=${parsed#*$'\t'}
+    eval "live=\${_FACTORY_PSTART_${rec_pid}:-}"
+    if [ -z "$live" ] || [ "$live" != "$rec_start" ]; then
+      dead[$ndead]="$f"
+      ndead=$((ndead+1))
+    fi
+  done
+  if [ "$ndead" -gt 0 ]; then rm -f "${dead[@]}" 2>/dev/null || true; fi
+}
+_factory_running_record() {
+  local started tmp script_f
+  [ "${FACTORY_READONLY:-0}" = 1 ] && return 0
+  [ -n "${_FACTORY_SCRIPT_PATH:-}" ] && [ -f "$_FACTORY_SCRIPT_PATH" ] && [ -r "$_FACTORY_SCRIPT_PATH" ] || return 0
+  if [ "${_FACTORY_SKIP_PRUNE:-0}" != 1 ] && _factory_running_many; then
+    _factory_prune_running
+  fi
+  started=""
+  if [ "${_FACTORY_PS_LOADED:-0}" = 1 ]; then
+    if [ "${_FACTORY_PS_OK:-0}" = 1 ]; then
+      eval "started=\${_FACTORY_PSTART_$$:-}"
+    fi
+  else
+    started=$(_factory_process_start "$$")
+  fi
+  mkdir -p "$RUNNING_DIR" 2>/dev/null || { _factory_record_warning; return 0; }
+  tmp="$RUNNING_DIR/.$$.json.$$"
+  script_f=${0##*/}
+  if [ -n "$started" ]; then
+    if { jq -nc --argjson pid "$$" --arg startedAt "$started" --arg script "$script_f" --arg at "$(date -u +%FT%TZ)" \
+      '{pid:$pid,startedAt:$startedAt,script:$script,at:$at}' > "$tmp"; } 2>/dev/null \
+      && mv -f "$tmp" "$RUNNING_DIR/$$.json" 2>/dev/null; then
+      _FACTORY_RUNNING_FILE="$RUNNING_DIR/$$.json"
+    else
+      rm -f "$tmp" 2>/dev/null || true
+      _factory_record_warning
+    fi
+  else
+    # Without the process start time the record still blocks the scan, which treats it as unreadable.
+    if { jq -nc --argjson pid "$$" --arg script "$script_f" --arg at "$(date -u +%FT%TZ)" \
+      '{pid:$pid,script:$script,at:$at}' > "$tmp"; } 2>/dev/null \
+      && mv -f "$tmp" "$RUNNING_DIR/$$.json" 2>/dev/null; then
+      _FACTORY_RUNNING_FILE="$RUNNING_DIR/$$.json"
+    else
+      rm -f "$tmp" 2>/dev/null || true
+      _factory_record_warning
+    fi
+  fi
+  if [ -z "$(trap -p EXIT 2>/dev/null)" ]; then
+    trap '_factory_running_cleanup' EXIT
+  fi
 }
 _factory_skip_marker() { # ARG1: only the read-only lock queries answer during file replacement
   [ "${_FACTORY_QUERY_ONLY:-0}" = 1 ] && return 0
@@ -73,28 +206,8 @@ _factory_marker_live() { # 0 when state/replacing.json is a live replacement mar
   age=$(( now - ep ))
   [ "$age" -le 600 ]
 }
-_factory_running_record() {
-  local started tmp
-  [ "${FACTORY_READONLY:-0}" = 1 ] && return 0
-  [ "${FACTORY_RUNNING_RECORD:-record}" = none ] && return 0
-  [ -n "${0:-}" ] && [ -f "$0" ] && [ -r "$0" ] || return 0
-  started=$(_factory_process_start "$$")
-  [ -n "$started" ] || return 0
-  mkdir -p "$RUNNING_DIR" 2>/dev/null || return 0
-  tmp="$RUNNING_DIR/.$$.json.$$"
-  if jq -nc --argjson pid "$$" --arg startedAt "$started" --arg script "${0##*/}" --arg at "$(date -u +%FT%TZ)" \
-    '{pid:$pid,startedAt:$startedAt,script:$script,at:$at}' > "$tmp" 2>/dev/null \
-    && mv -f "$tmp" "$RUNNING_DIR/$$.json" 2>/dev/null; then
-    _FACTORY_RUNNING_FILE="$RUNNING_DIR/$$.json"
-  else
-    rm -f "$tmp" 2>/dev/null || true
-  fi
-  if [ -z "$(trap -p EXIT 2>/dev/null)" ]; then
-    trap '_factory_running_cleanup' EXIT
-  fi
-}
 _factory_marker_wait() {
-  local deadline now
+  local deadline now restart_path
   if _factory_skip_marker "${1:-}"; then return 0; fi
   _factory_marker_live || return 0
   _factory_running_cleanup
@@ -118,11 +231,18 @@ _factory_marker_wait() {
     fi
     sleep 0.2 2>/dev/null || sleep 1
   done
-  if [ -n "${0:-}" ] && [ -f "$0" ] && [ -r "$0" ]; then
-    export FACTORY_RESTART_COUNT=$(( ${FACTORY_RESTART_COUNT:-0} + 1 ))
-    exec "$0" "$@"
+  # Restart through a path with a slash, even when the script was started by its bare name. When no
+  # restart is possible, exit 75 instead of continuing or returning success.
+  restart_path="$_FACTORY_SCRIPT_PATH"
+  if [ -z "$restart_path" ] || [ ! -f "$restart_path" ] || [ ! -r "$restart_path" ]; then
+    echo "factory script ${0##*/} cannot start: files at $SF are being replaced and the script cannot restart itself; retry after the install finishes" >&2
+    exit 75
   fi
-  return 0
+  export FACTORY_RESTART_COUNT=$(( ${FACTORY_RESTART_COUNT:-0} + 1 ))
+  if [ -x "$restart_path" ]; then
+    exec "$restart_path" "$@" || { echo "factory script ${0##*/} cannot restart after files were replaced; retry after the install finishes" >&2; exit 75; }
+  fi
+  exec /bin/bash "$restart_path" "$@" || { echo "factory script ${0##*/} cannot restart after files were replaced; retry after the install finishes" >&2; exit 75; }
 }
 _factory_running_record
 _factory_marker_wait "$@"

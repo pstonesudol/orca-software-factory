@@ -8,9 +8,12 @@
 #   --reason TEXT          reason recorded in the intake pause (default: orca-factory update)
 #   --yes                  confirm the install without a terminal (required for a non-interactive real run)
 #   --offline              pass --offline to setup/doctor.sh
-# The command pauses intake with its own owner and expiry, holds the install lock for the upgrade, owns the
-# replacement marker across the upgrade and any restore, restores the backup on a failed upgrade, retries when
-# the child refused before replacing anything, and clears its own pause on exit, interruption or failure.
+# The command pauses intake with its own owner and expiry, tests that a running record can be written in
+# state/running, holds the install lock for the upgrade, owns the replacement marker across the upgrade and any
+# restore, restores the backup on a failed upgrade, retries when the child refused before replacing anything,
+# and clears its own pause on exit, interruption or failure. A failed restore keeps the marker, says scripts
+# ignore it after 10 minutes and prints the rollback command, which removes the marker as its last step. A dry
+# run writes and deletes nothing.
 set -u
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 . "$HERE/setup/lib-running.sh" || { echo "missing setup/lib-running.sh next to setup/update.sh" >&2; exit 1; }
@@ -78,7 +81,8 @@ plan_files_from() { # PLAN_OUT
 
 # ---- 2. Plan ----
 PLAN_OUT=$(fdry_plan) || true
-scan_running_work "$TARGET" "$HERE"
+if [ "$DRY" = 1 ]; then SCAN_PRUNE=0; else SCAN_PRUNE=1; fi
+scan_running_work "$TARGET" "$HERE" "$SCAN_PRUNE"
 INITIAL_RUNNING="$RUNNING_NAMES"
 WAITED_ANY=0
 WAITED_NAMES=""
@@ -103,6 +107,10 @@ if [ "$DRY" = 1 ]; then
   if [ -n "$PLAN_OUT" ]; then printf '%s\n' "$PLAN_OUT"; fi
   echo "update dry run: nothing written, no pause set, no lock taken"
   exit 0
+fi
+if ! running_record_selftest "$TARGET"; then
+  echo "update: refusing: cannot write and remove a test running record in $TARGET/state/running; running scripts could not record themselves and the install would not wait for them" >&2
+  exit 1
 fi
 echo "update: running work scan mode: ${RUNNING_MODE:-strict}"
 if [ -n "${RUNNING_FALLBACK_REASON:-}" ]; then
@@ -310,7 +318,7 @@ cleanup() {
     else
       echo "update: automatic restore failed; run the rollback command below" >&2
       if [ "${MARKER_SET:-0}" = 1 ]; then
-        echo "update: the replacement marker stays at $TARGET/state/replacing.json until the rollback is complete" >&2
+        echo "update: the replacement marker stays at $TARGET/state/replacing.json; scripts ignore it after 10 minutes, so run the rollback command now" >&2
       fi
     fi
     RESTORE_DONE=1
@@ -449,7 +457,7 @@ while :; do
     [ -n "$rel" ] || continue
     ADDED_DELETE="$ADDED_DELETE $(printf '%q' "$TARGET/$rel")"
   done < "$BK/added.txt"
-  ROLLBACK_CMD="cp -pR $(printf '%q' "$BK")/. $(printf '%q' "$TARGET")/ && rm -f $(printf '%q' "$TARGET/added.txt")$ADDED_DELETE"
+  ROLLBACK_CMD="cp -pR $(printf '%q' "$BK")/. $(printf '%q' "$TARGET")/ && rm -f $(printf '%q' "$TARGET/added.txt")$ADDED_DELETE && rm -f $(printf '%q' "$TARGET/state/replacing.json")"
   restore_backup() {
     local rel rc=0 dir tmp
     ( cd "$BK" && find . -type f ! -name added.txt -print ) | while IFS= read -r p; do
@@ -458,7 +466,7 @@ while :; do
       dir=$(dirname "$TARGET/$rel")
       mkdir -p "$dir" || exit 1
       tmp=$(mktemp "$dir/.$(basename "$rel").restore.XXXXXX") || exit 1
-      if cp -p "$BK/$rel" "$tmp" && mv -f "$tmp" "$TARGET/$rel"; then :; else rm -f "$tmp"; exit 1; fi
+      if cp -p "$BK/$rel" "$tmp" && cmp -s "$BK/$rel" "$tmp" && mv -f "$tmp" "$TARGET/$rel"; then :; else rm -f "$tmp"; exit 1; fi
     done || rc=1
     [ "$rc" = 0 ] || return 1
     while IFS= read -r rel; do

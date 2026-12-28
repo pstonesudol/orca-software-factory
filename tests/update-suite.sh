@@ -94,6 +94,7 @@ fresh hdry
 append_template bin/merge.sh '# UPDATE DRY MARKER' "template dry change"
 mk_claim ENG-DRY dev
 mk_record dry.sh; dry_rec_pid=$REC_PID
+printf '%s\n' '{"pid":999999,"startedAt":"Thu Jan  1 00:00:00 1970","script":"dead-dry.sh","at":"x"}' > "$SFT/state/running/999999.json"
 cp "$SFT/intake-policy.json" "$T/pol.dry.before"
 S0=$(tree_stat "$HOME" | shasum | cut -c1-16)
 run_update dry.out --dry-run --offline; r=$rc
@@ -102,12 +103,29 @@ ok "dry run prints scripts mode and names the live recorded script it would wait
 ok "dry run reports the active claim as not waited for" "grep -q 'active claims not waited for: ENG-DRY' '$T/dry.out'"
 ok "dry run shows what the upgrade would change" "grep -q 'WOULD UPGRADE bin/merge.sh' '$T/dry.out' && grep -q 'nothing written' '$T/dry.out'"
 ok "dry run writes no file, sets no pause and takes no lock" "[ \"\$(tree_stat \"\$HOME\" | shasum | cut -c1-16)\" = '$S0' ] && [ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ] && cmp -s '$T/pol.dry.before' '$SFT/intake-policy.json'"
+ok "dry run deletes no dead running record" "[ -f '$SFT/state/running/999999.json' ] && ! grep -q 'dead-dry.sh' '$T/dry.out'"
+rm -f "$SFT/state/running/999999.json"
 rm_record "$dry_rec_pid"
 
 echo "--- a real run without a terminal and without --yes is refused"
 run_update noyes.out --offline; r=$rc
 ok "no terminal and no --yes exits 1 with the reason" "[ $r = 1 ] && grep -q 'run in a terminal or pass --yes' '$T/noyes.out'"
 ok "the refused run sets no pause, takes no lock and changes no file" "[ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ] && ! grep -q 'UPDATE DRY MARKER' '$SFT/bin/merge.sh' && ! ls -d '$SFT'/backups/update-* >/dev/null 2>&1"
+
+if [ "$(id -u)" != 0 ]; then
+echo "--- an install refuses when state/running cannot take a test record"
+reset_template
+fresh hselftest
+append_template bin/merge.sh '# UPDATE SELFTEST MARKER' "template selftest change"
+cp "$SFT/bin/merge.sh" "$T/merge.selftest.before"
+chmod 555 "$SFT/state/running"
+run_update selftest.out --yes --offline --timeout-minutes 1 --poll-seconds 1; r=$rc
+ok "update refuses and says why when state/running is unwritable" "[ $r = 1 ] && grep -q 'cannot write and remove a test running record' '$T/selftest.out' && grep -q 'state/running' '$T/selftest.out'"
+ok "the refused install sets no pause or marker, takes no lock and changes no file" "[ ! -e '$SFT/state/intake-pause.json' ] && [ ! -e '$SFT/state/replacing.json' ] && [ ! -d '$SFT/state/locks/install' ] && cmp -s '$T/merge.selftest.before' '$SFT/bin/merge.sh'"
+chmod 755 "$SFT/state/running"
+run_update selftestok.out --yes --offline --timeout-minutes 1 --poll-seconds 1; r=$rc
+ok "a writable state/running lets the install start and leaves no test record" "[ $r = 0 ] && grep -q 'UPDATE SELFTEST MARKER' '$SFT/bin/merge.sh' && [ -z \"\$(find '$SFT/state/running' -maxdepth 1 -name '.write-test*' -print)\" ]"
+fi
 
 echo "--- parked and awaiting-approval claims do not block"
 reset_template
@@ -464,7 +482,12 @@ if wait_for_file "$T/restore.started" 600; then
   kill -TERM "$pid" 2>/dev/null || true
   wait "$pid"; r=$?
   ok "a failed restore is reported clearly with the backup path and rollback command" "[ $r != 0 ] && grep -q 'automatic restore failed' '$T/restorefail.out' && grep -q '^Backup: .*/backups/update-' '$T/restorefail.out' && [ \$(grep -c '^Rollback: cp -pR ' '$T/restorefail.out') = 1 ]"
+  ok "a failed restore says the marker is ignored after 10 minutes" "grep -q 'scripts ignore it after 10 minutes' '$T/restorefail.out'"
   ok "a failed restore clears the pause and releases the lock but keeps the marker for rollback" "[ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ] && [ -f '$SFT/state/replacing.json' ] && jq -e '.owner|startswith(\"orca-factory-update:\")' '$SFT/state/replacing.json' >/dev/null 2>&1"
+  for b in "$SFT"/backups/update-*; do [ -d "$b" ] && chmod -R u+rw "$b" 2>/dev/null || true; done
+  UPDATE_RB=$(sed -n 's/^Rollback: //p' "$T/restorefail.out" | tail -n 1)
+  eval "$UPDATE_RB"; rb_rc=$?
+  ok "the update rollback command removes the marker as its last step" "[ $rb_rc = 0 ] && [ ! -e '$SFT/state/replacing.json' ] && ! grep -q 'PARTIAL UPGRADE' '$SFT/bin/merge.sh'"
 else
   echo "FAIL  a failed restore during interruption started the stub upgrade"
   fail=$((fail+1))

@@ -7,13 +7,17 @@
 #   RUNNING_NAMES          what the install waits for, space separated
 #   WORKER_NAMES           active claims the scripts mode does not wait for, space separated
 #   PARKED_NAMES           parked claims, space separated
+# scan_running_work TARGET [TEMPLATE_ROOT] [PRUNE] takes a third argument PRUNE (default 1); 0 never
+# deletes dead records, which dry runs use. Records are read with one ps call per scan. A failed or
+# empty ps blocks a record while kill -0 still finds its pid and removes nothing.
 #
 # Scripts mode needs readable bin/lib.sh in TARGET and TEMPLATE_ROOT with equal FACTORY_COMPAT_CHAT and
 # FACTORY_COMPAT_RECORDS numbers, read with grep and sed and never by sourcing either file. In scripts mode
 # RUNNING_NAMES holds live recorded scripts from state/running plus every lock checked below, and active
 # claims are only reported in WORKER_NAMES. A record counts only while the recorded pid is alive and its
 # process start time matches; a dead process or a reused pid is pruned. An unreadable or malformed record
-# blocks and is named with its path.
+# blocks and is named with its path. A scan reads processes with one ps call; a failed or empty ps removes
+# nothing. running_record_selftest writes and removes a test record in state/running for installers.
 #
 # Strict mode is today's full wait: a claim is running when it is active and either not parked (onHold or
 # awaiting-approval) or has a live worker: a current dispatchId not recorded stopped whose worker-show state
@@ -170,61 +174,101 @@ _scan_choose_mode() { # TARGET TEMPLATE_ROOT: sets RUNNING_MODE and RUNNING_FALL
   RUNNING_MODE=scripts
 }
 
-_scan_process_start() { # PID: sets SCAN_PROCESS_START and returns the ps status; fixed LC_ALL=C and TZ=UTC0 like bin/lib.sh
-  local raw rc=0
-  raw=$(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null) || rc=$?
-  SCAN_PROCESS_START=$(printf '%s' "$raw" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-  return "$rc"
+_scan_ps_load() { # one ps call for the whole scan; sets SCAN_PS_OK and SCAN_PSTART_<pid>
+  local raw rc=0 line pid start
+  SCAN_PS_OK=0
+  raw=$(LC_ALL=C TZ=UTC0 ps -eo pid=,lstart= 2>/dev/null) || rc=$?
+  [ "$rc" = 0 ] && [ -n "$raw" ] || return 0
+  SCAN_PS_OK=1
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    line=${line#"${line%%[![:space:]]*}"}
+    pid=${line%%[[:space:]]*}
+    start=${line#"$pid"}
+    start=${start#"${start%%[![:space:]]*}"}
+    while :; do
+      case "$start" in *[[:space:]]) start=${start%[[:space:]]};; *) break;; esac
+    done
+    case "$pid" in ''|*[!0-9]*) continue;; esac
+    [ -n "$start" ] || continue
+    eval "SCAN_PSTART_${pid}=\$start"
+  done <<< "$raw"
+  return 0
 }
 
-_scan_running_records() { # TARGET: appends live script names and blocks unreadable records
-  local target=$1 dir f parsed rec_pid rec_start rec_script live_start rest ps_rc kill_err
-  local names="" nullglob_was=0
+_scan_running_records() { # TARGET PRUNE: appends live script names and blocks unreadable records
+  local target=$1 prune=${2:-1} dir f fpath parsed kind file rec_pid rec_start rec_script live_start
+  local names="" nullglob_was=0 nread=0 i=0 out ndead=0 batch_rc=0 nfiles=0
+  local filter dead=()
   dir="$target/state/running"
   [ -d "$dir" ] || return 0
   if shopt -q nullglob; then nullglob_was=1; fi
   shopt -s nullglob
+  local readable=()
   for f in "$dir"/*.json; do
     [ -e "$f" ] || continue
     if [ ! -f "$f" ] || [ ! -r "$f" ]; then
       names+="$f"$'\n'
       continue
     fi
-    parsed=$(jq -r '
-      select(type == "object"
+    readable[$nread]="$f"
+    nread=$((nread+1))
+  done
+  filter='
+    if (type == "object"
         and (.pid | type) == "number" and .pid == (.pid | floor) and .pid > 0
         and (.startedAt | type) == "string" and (.startedAt | length) > 0
         and (.script | type) == "string" and (.script | length) > 0
-        and (.at | type) == "string")
-      | [.pid, .startedAt, .script] | @tsv
-    ' "$f" 2>/dev/null) || { names+="$f"$'\n'; continue; }
-    [ -n "$parsed" ] || { names+="$f"$'\n'; continue; }
-    rec_pid=${parsed%%$'\t'*}
-    rest=${parsed#*$'\t'}
-    rec_start=${rest%%$'\t'*}
-    rec_script=${rest#*$'\t'}
-    ps_rc=0
-    _scan_process_start "$rec_pid" || ps_rc=$?
-    live_start=$SCAN_PROCESS_START
-    if [ "$ps_rc" != 0 ] || [ -z "$live_start" ]; then
-      # An empty or failed ps is not proof of death. Block and name the record while kill -0 finds the pid
-      # or its state is unclear; prune only when kill -0 confirms there is no such process.
-      if kill -0 "$rec_pid" 2>/dev/null; then
-        names+="$f"$'\n'
-        continue
-      fi
-      kill_err=$( (LC_ALL=C kill -0 "$rec_pid") 2>&1 || true )
-      case "$kill_err" in
-        *"No such process"*) rm -f "$f" 2>/dev/null || true; continue;;
-        *) names+="$f"$'\n'; continue;;
-      esac
+        and (.at | type) == "string") then
+      ["F", input_filename, (.pid | tostring), .startedAt, .script] | @tsv
+    else
+      ["B", input_filename] | @tsv
+    end
+  '
+  parsed=""
+  if [ "$nread" -gt 0 ]; then
+    _scan_ps_load
+    parsed=$(jq -r "$filter" "${readable[@]}" 2>/dev/null)
+    batch_rc=$?
+    nfiles=0
+    if [ "$batch_rc" = 0 ]; then
+      nfiles=$(printf '%s\n' "$parsed" | awk -F'\t' 'NF { seen[$2] = 1 } END { n = 0; for (k in seen) n++; print n }')
     fi
-    if [ "$live_start" != "$rec_start" ]; then
-      rm -f "$f" 2>/dev/null || true
+    if [ "$batch_rc" != 0 ] || [ "$nfiles" != "$nread" ]; then
+      parsed=""
+      while [ "$i" -lt "$nread" ]; do
+        fpath=${readable[$i]}
+        out=$(jq -r "$filter" "$fpath" 2>/dev/null) || out=""
+        [ -n "$out" ] || out=$(printf 'B\t%s' "$fpath")
+        parsed+="$out"$'\n'
+        i=$((i+1))
+      done
+    fi
+  fi
+  while IFS=$'\t' read -r kind file rec_pid rec_start rec_script; do
+    [ -n "$kind" ] || continue
+    if [ "$kind" = B ]; then
+      names+="$file"$'\n'
+      continue
+    fi
+    if [ "$SCAN_PS_OK" != 1 ]; then
+      # A failed or empty ps is not proof of death: block while kill -0 finds the pid and remove nothing.
+      if kill -0 "$rec_pid" 2>/dev/null; then
+        names+="$file"$'\n'
+      fi
+      continue
+    fi
+    eval "live_start=\${SCAN_PSTART_${rec_pid}:-}"
+    if [ -z "$live_start" ] || [ "$live_start" != "$rec_start" ]; then
+      if [ "$prune" = 1 ]; then
+        dead[$ndead]="$file"
+        ndead=$((ndead+1))
+      fi
       continue
     fi
     names+="$rec_script"$'\n'
-  done
+  done <<< "$parsed"
+  if [ "$ndead" -gt 0 ]; then rm -f "${dead[@]}" 2>/dev/null || true; fi
   if [ "$nullglob_was" = 0 ]; then shopt -u nullglob; fi
   _SCAN_RECORD_NAMES="$names"
 }
@@ -268,8 +312,22 @@ replacing_marker_remove_own() { # TARGET OWNER: remove the marker only when it n
   return 0
 }
 
-scan_running_work() { # TARGET [TEMPLATE_ROOT]
-  local target=$1 template_root=${2:-} f stage onhold dispatch stopped stale_ids sid parked live_worker d name names workers skipped
+running_record_selftest() { # TARGET: 0 when a test record can be written and removed in state/running
+  local target=$1 dir="$1/state/running" tmp final
+  mkdir -p "$dir" 2>/dev/null || return 1
+  tmp="$dir/.write-test.$$.tmp"
+  final="$dir/.write-test.$$.json"
+  if printf '{"pid":%s,"startedAt":"test","script":".write-test","at":"%s"}\n' "$$" "$(date -u +%FT%TZ)" > "$tmp" 2>/dev/null \
+    && mv -f "$tmp" "$final" 2>/dev/null \
+    && rm -f "$final" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$tmp" "$final" 2>/dev/null || true
+  return 1
+}
+
+scan_running_work() { # TARGET [TEMPLATE_ROOT] [PRUNE]
+  local target=$1 template_root=${2:-} prune=${3:-1} f stage onhold dispatch stopped stale_ids sid parked live_worker d name names workers skipped
   local nullglob_was=0
   names=""; workers=""; skipped=""
   _SCAN_RECORD_NAMES=""
@@ -314,7 +372,7 @@ scan_running_work() { # TARGET [TEMPLATE_ROOT]
     done < <(find "$target/state/claims" -type f -name state.json -print 2>/dev/null | sort)
   fi
   if [ "$RUNNING_MODE" = scripts ]; then
-    _scan_running_records "$target"
+    _scan_running_records "$target" "$prune"
     names+="$_SCAN_RECORD_NAMES"
   fi
   if _scan_lock_held "$target" e2e; then names+="e2e"$'\n'; fi

@@ -474,10 +474,13 @@ cp "$SFT/snapshot/manifest.json" "$T/manifest6.before"
 installed_version6=$(jq -r .version "$SFT/snapshot/manifest.json")
 printf '0.3.0\n' > "$T/template/VERSION"
 append_line bin/merge.sh '# TEMPLATE DRY RUN CHANGE' "template dry run change"
+printf '%s\n' '{"pid":999998,"startedAt":"Thu Jan  1 00:00:00 1970","script":"dead-upgrade-dry.sh","at":"x"}' > "$SFT/state/running/999998.json"
 S0=$(snap)
 upgrade --dry-run >"$T/u6" 2>&1; rc=$?
 ok "dry run exits 0 and lists the changed file" "[ $rc = 0 ] && grep -q 'WOULD UPGRADE bin/merge.sh' '$T/u6' && grep -q 'nothing written' '$T/u6'"
 ok "dry run changes no file in home" "[ \"\$(snap)\" = '$S0' ] && cmp '$T/merge6.before' '$SFT/bin/merge.sh' && cmp '$T/manifest6.before' '$SFT/snapshot/manifest.json'"
+ok "dry run deletes no dead running record" "[ -f '$SFT/state/running/999998.json' ] && ! grep -q 'dead-upgrade-dry.sh' '$T/u6'"
+rm -f "$SFT/state/running/999998.json"
 ok "dry run leaves the recorded version unchanged" "[ -n '$installed_version6' ] && [ \"\$(jq -r .version '$SFT/snapshot/manifest.json')\" = '$installed_version6' ] && [ '$installed_version6' != 0.3.0 ]"
 ok "dry run makes no backup" "[ -z \"\$(ls '$SFT/backups' 2>/dev/null)\" ]"
 ok "dry run policy untouched" "cmp '$T/pol6.before' '$SFT/intake-policy.json'"
@@ -577,6 +580,35 @@ PATH="$T/failpartcp:$PATH" "$T/template/setup/init.sh" upgrade </dev/null >"$T/u
 ok "a failed replace partway through exits nonzero and restores the earlier file" "[ $r != 0 ] && cmp -s '$T/approvals.part.before' '$SFT/bin/approvals.sh' && cmp -s '$T/merge.part.before' '$SFT/bin/merge.sh' && cmp -s '$T/snapapprovals.part.before' '$SFT/snapshot/bin/approvals.sh' && ! grep -q 'TEMPLATE FAIL PART' '$SFT/bin/approvals.sh'"
 ok "a failed replace partway through removes the marker and releases the install lock" "[ ! -e '$SFT/state/replacing.json' ] && [ ! -d '$SFT/state/locks/install' ]"
 
+echo "--- a failed safety copy partway through never puts a partial copy over a live file"
+fresh hsafetycopy
+install
+append_line bin/approvals.sh '# TEMPLATE SAFETY COPY APPROVALS' "template safety copy approvals"
+append_line bin/merge.sh '# TEMPLATE SAFETY COPY MERGE' "template safety copy merge"
+rm -rf "$T/live.before"; mkdir -p "$T/live.before"
+( cd "$SFT" && cp -R bin shim snapshot playbook prompts scorers bots-rendered "$T/live.before/" && cp PLAYBOOK.md intake-policy.json precheck-*.sh "$T/live.before/" ) || exit 2
+mkdir -p "$T/safetycopycp"
+cat > "$T/safetycopycp/cp" <<'EOF'
+#!/bin/bash
+dest=""
+for a in "$@"; do dest=$a; done
+case "$dest" in
+  *"/.restore-files.merge.sh."*)
+    : > "$SAFETY_COPY_TRIGGERED"
+    dd if="$2" of="$dest" bs=100 count=1 2>/dev/null
+    echo "simulated safety copy failure after 100 bytes" >&2
+    exit 1;;
+esac
+exec /bin/cp "$@"
+EOF
+chmod +x "$T/safetycopycp/cp"
+PATH="$T/safetycopycp:$PATH" SAFETY_COPY_TRIGGERED="$T/safetycopy.triggered" "$T/template/setup/init.sh" upgrade </dev/null >"$T/usafetycopy" 2>&1; r=$?
+ok "a failed safety copy partway through exits nonzero and was simulated" "[ $r != 0 ] && [ -f '$T/safetycopy.triggered' ]"
+ok "a failed safety copy restores the earlier replaced file and leaves the untouched merge.sh intact" "cmp -s '$T/live.before/bin/approvals.sh' '$SFT/bin/approvals.sh' && cmp -s '$T/live.before/bin/merge.sh' '$SFT/bin/merge.sh' && ! grep -q 'TEMPLATE SAFETY COPY' '$SFT/bin/approvals.sh' && ! grep -q 'TEMPLATE SAFETY COPY' '$SFT/bin/merge.sh'"
+ok "a failed safety copy leaves every live directory byte for byte unchanged" "diff -r '$T/live.before/bin' '$SFT/bin' >/dev/null && diff -r '$T/live.before/snapshot' '$SFT/snapshot' >/dev/null && diff -r '$T/live.before/shim' '$SFT/shim' >/dev/null && diff -r '$T/live.before/playbook' '$SFT/playbook' >/dev/null && diff -r '$T/live.before/prompts' '$SFT/prompts' >/dev/null && diff -r '$T/live.before/scorers' '$SFT/scorers' >/dev/null && diff -r '$T/live.before/bots-rendered' '$SFT/bots-rendered' >/dev/null && cmp -s '$T/live.before/PLAYBOOK.md' '$SFT/PLAYBOOK.md' && cmp -s '$T/live.before/intake-policy.json' '$SFT/intake-policy.json'"
+ok "a failed safety copy leaves every installed precheck byte for byte unchanged" "for f in '$T/live.before'/precheck-*.sh; do cmp -s \"\$f\" '$SFT/'\"\$(basename \"\$f\")\" || exit 1; done"
+ok "a failed safety copy removes the marker and releases the install lock" "[ ! -e '$SFT/state/replacing.json' ] && [ ! -d '$SFT/state/locks/install' ]"
+
 echo "--- a failed standalone restore keeps the marker and prints the rollback command"
 fresh hrestorefailstand
 install
@@ -595,7 +627,26 @@ EOF
 chmod +x "$T/standrestorecp/cp"
 PATH="$T/standrestorecp:$PATH" "$T/template/setup/init.sh" upgrade </dev/null >"$T/ustandrestore" 2>&1; r=$?
 ok "a failed standalone restore reports the failure, backup path and rollback command" "[ $r != 0 ] && grep -q 'automatic restore failed' '$T/ustandrestore' && grep -q '^Backup: ' '$T/ustandrestore' && [ \$(grep -c '^Rollback: ' '$T/ustandrestore') = 1 ]"
+ok "a failed standalone restore says the marker is ignored after 10 minutes" "grep -q 'scripts ignore it after 10 minutes' '$T/ustandrestore'"
 ok "a failed standalone restore keeps the marker and releases the install lock" "[ -f '$SFT/state/replacing.json' ] && jq -e '.owner|startswith(\"orca-factory-upgrade:\")' '$SFT/state/replacing.json' >/dev/null 2>&1 && [ ! -d '$SFT/state/locks/install' ]"
+STAND_RB=$(sed -n 's/^Rollback: //p' "$T/ustandrestore" | tail -n 1)
+eval "$STAND_RB"; rb_rc=$?
+ok "the standalone rollback command restores the file and removes the marker as its last step" "[ $rb_rc = 0 ] && cmp -s '$T/approvals.stand.before' '$SFT/bin/approvals.sh' && [ ! -e '$SFT/state/replacing.json' ]"
+
+if [ "$(id -u)" != 0 ]; then
+echo "--- standalone upgrade refuses when state/running cannot take a test record"
+fresh hselftest
+install
+append_line bin/merge.sh '# TEMPLATE SELFTEST CHANGE' "template selftest change"
+cp "$SFT/bin/merge.sh" "$T/merge.standselftest.before"
+chmod 555 "$SFT/state/running"
+upgrade >"$T/uhselftest" 2>&1; r=$?
+ok "standalone upgrade refuses and says why when state/running is unwritable" "[ $r != 0 ] && grep -q 'cannot write and remove a test running record' '$T/uhselftest' && grep -q 'state/running' '$T/uhselftest'"
+ok "the refused standalone upgrade keeps the file, releases the lock and leaves no marker" "cmp -s '$T/merge.standselftest.before' '$SFT/bin/merge.sh' && [ ! -d '$SFT/state/locks/install' ] && [ ! -e '$SFT/state/replacing.json' ]"
+chmod 755 "$SFT/state/running"
+upgrade >"$T/uhselftestok" 2>&1; r=$?
+ok "a writable state/running lets the standalone upgrade run and leaves no test record" "[ $r = 0 ] && grep -q 'TEMPLATE SELFTEST CHANGE' '$SFT/bin/merge.sh' && [ -z \"\$(find '$SFT/state/running' -maxdepth 1 -name '.write-test*' -print)\" ]"
+fi
 
 echo "--- standalone upgrade holds the install lock through scan and releases it"
 fresh hb1

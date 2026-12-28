@@ -90,15 +90,12 @@ wait "$hpid"; rc=$?
 ok "the script exits cleanly" "[ $rc = 0 ]"
 ok "the record is gone after a normal exit" "[ ! -e '$rec' ]"
 
-echo "--- readonly, bash -c source and explicit opt out write no record"
-for mode in readonly none shell; do
+echo "--- readonly and bash -c source write no record, and FACTORY_RUNNING_RECORD=none no longer opts out"
+for mode in readonly shell; do
   rm -f "$SFT/state/running"/*.json "$T/mark-$mode"
   case "$mode" in
     readonly)
       FACTORY_READONLY=1 FACTORY_SF="$SFT" STARTED_MARK="$T/mark-$mode" HOLD_SECONDS=1 "$T/hold-script.sh" >/dev/null 2>&1 &
-      pid=$!;;
-    none)
-      FACTORY_RUNNING_RECORD=none FACTORY_SF="$SFT" STARTED_MARK="$T/mark-$mode" HOLD_SECONDS=1 "$T/hold-script.sh" >/dev/null 2>&1 &
       pid=$!;;
     shell)
       FACTORY_SF="$SFT" STARTED_MARK="$T/mark-$mode" bash -c '. "$FACTORY_SF/bin/lib.sh"; : > "$STARTED_MARK"; sleep 1' >/dev/null 2>&1 &
@@ -109,6 +106,14 @@ for mode in readonly none shell; do
   ok "$mode writes no running record" "[ '$n' = 0 ]"
   wait "$pid" 2>/dev/null || true
 done
+rm -f "$SFT/state/running"/*.json "$T/mark-none-recorded"
+FACTORY_RUNNING_RECORD=none FACTORY_SF="$SFT" STARTED_MARK="$T/mark-none-recorded" HOLD_SECONDS=1 "$T/hold-script.sh" >/dev/null 2>&1 &
+none_pid=$!
+wait_for_file "$T/mark-none-recorded" 100
+ok "FACTORY_RUNNING_RECORD=none writes a record like every other script" "[ -f '$SFT/state/running/$none_pid.json' ]"
+wait "$none_pid" 2>/dev/null || true
+ok "the record is removed after exit" "wait_no_running_files '$SFT' 20"
+rm -f "$SFT/state/running"/*.json
 
 echo "--- live, dead, reused and unreadable records"
 rm -f "$SFT/state/running"/*.json
@@ -138,6 +143,11 @@ scan "$SFT" "$D"
 ok "a malformed record blocks and is named with its path" "printf '%s\n' '$SCAN_RUNNING' | tr ' ' '\n' | grep -qxF '$SFT/state/running/bad.json'"
 ok "a malformed record is never removed by the scan" "[ -f '$SFT/state/running/bad.json' ]"
 rm -f "$SFT/state/running/bad.json"
+: > "$SFT/state/running/empty.json"
+scan "$SFT" "$D"
+ok "an empty record file blocks and is named with its path" "printf '%s\n' '$SCAN_RUNNING' | tr ' ' '\n' | grep -qxF '$SFT/state/running/empty.json'"
+ok "an empty record is never removed by the scan" "[ -f '$SFT/state/running/empty.json' ]"
+rm -f "$SFT/state/running/empty.json"
 if [ "$(id -u)" != 0 ]; then
   printf '%s\n' '{"pid":1,"startedAt":"x","script":"x","at":"x"}' > "$SFT/state/running/unreadable.json"
   chmod 000 "$SFT/state/running/unreadable.json"
@@ -198,6 +208,73 @@ for psmode in fail empty; do
 done
 kill "$pspid" 2>/dev/null; wait "$pspid" 2>/dev/null || true
 rm -f "$SFT/state/running"/*.json
+printf '%s\n' '{"pid":999999,"startedAt":"Thu Jan  1 00:00:00 1970","script":"dead-ps.sh","at":"x"}' > "$SFT/state/running/deadps.json"
+names=$(PATH="$T/psfailbin:$PATH" bash -c '. "$1/setup/lib-running.sh"; scan_running_work "$2" "$3"; printf "%s" "$RUNNING_NAMES"' _ "$D" "$SFT" "$D")
+ok "a failed ps removes no dead record either and does not name it" "[ -f '$SFT/state/running/deadps.json' ] && ! printf '%s\n' '$names' | grep -q 'dead-ps.sh'"
+rm -f "$SFT/state/running/deadps.json"
+
+echo "--- one ps call per scan"
+REAL_PS=$(command -v ps)
+mkdir -p "$T/pscountbin"
+cat > "$T/pscountbin/ps" <<EOF
+#!/bin/bash
+printf 'call\n' >> "\$PS_COUNT_LOG"
+exec "$REAL_PS" "\$@"
+EOF
+chmod +x "$T/pscountbin/ps"
+rm -f "$SFT/state/running"/*.json "$T/pscount.log"
+for i in 1 2 3 4 5; do
+  printf '{"pid":%d,"startedAt":"Thu Jan  1 00:00:00 1970","script":"dead%d.sh","at":"x"}\n' $((60000+i)) "$i" > "$SFT/state/running/dead$i.json"
+done
+PS_COUNT_LOG="$T/pscount.log" PATH="$T/pscountbin:$PATH" bash -c '. "$1/setup/lib-running.sh"; scan_running_work "$2" "$3"' _ "$D" "$SFT" "$D"
+ok "a scan with five records calls ps once" "[ \"\$(wc -l < '$T/pscount.log' | tr -d ' ')\" = 1 ]"
+ok "the scan removes the dead records" "[ -z \"\$(find '$SFT/state/running' -maxdepth 1 -type f -name '*.json' -print)\" ]"
+
+echo "--- a scan of 300 dead records finishes quickly and prunes them"
+rm -f "$SFT/state/running"/*.json
+i=0
+while [ "$i" -lt 300 ]; do
+  i=$((i+1))
+  printf '{"pid":%d,"startedAt":"Thu Jan  1 00:00:00 1970","script":"dead%d.sh","at":"x"}\n' $((70000+i)) "$i" > "$SFT/state/running/dead300-$i.json"
+done
+t0=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
+scan "$SFT" "$D"
+t1=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
+elapsed=$(awk -v a="$t0" -v b="$t1" 'BEGIN { printf "%.3f", b-a }')
+ok "a scan of 300 dead records finishes under a generous limit (took ${elapsed}s)" "awk -v e='$elapsed' 'BEGIN { exit !(e < 10) }'"
+ok "the scan of 300 dead records prunes all of them and names none" "[ -z '$SCAN_RUNNING' ] && [ -z \"\$(find '$SFT/state/running' -maxdepth 1 -type f -name '*.json' -print)\" ]"
+
+echo "--- a scan told not to prune deletes nothing"
+printf '%s\n' '{"pid":999997,"startedAt":"Thu Jan  1 00:00:00 1970","script":"keep-dry.sh","at":"x"}' > "$SFT/state/running/keep-dry.json"
+names=$(bash -c '. "$1/setup/lib-running.sh"; scan_running_work "$2" "$3" 0; printf "%s" "$RUNNING_NAMES"' _ "$D" "$SFT" "$D")
+ok "a no-prune scan leaves a dead record alone and does not name it" "[ -f '$SFT/state/running/keep-dry.json' ] && [ -z '$names' ]"
+rm -f "$SFT/state/running/keep-dry.json"
+
+echo "--- when more than 200 records exist, script start prunes proven-dead ones with one ps call"
+rm -f "$SFT/state/running"/*.json "$T/start-prune.log" "$T/start-prune.body"
+i=0
+while [ "$i" -lt 205 ]; do
+  i=$((i+1))
+  printf '{"pid":%d,"startedAt":"Thu Jan  1 00:00:00 1970","script":"old-dead.sh","at":"x"}\n' $((80000+i)) > "$SFT/state/running/start-prune-$i.json"
+done
+sleep 30 & livep=$!
+lstart=$(proc_start "$livep")
+write_record "$SFT" "$livep" "$lstart" "live-keep.sh"
+PS_COUNT_LOG="$T/start-prune.log" PATH="$T/pscountbin:$PATH" FACTORY_SF="$SFT" BODY_LOG="$T/start-prune.body" "$T/body-script.sh" >/dev/null 2>"$T/start-prune.err"; spr_rc=$?
+ok "script start prunes the dead records and keeps a live one" "[ $spr_rc = 0 ] && [ -f '$SFT/state/running/$livep.json' ] && [ \"\$(find '$SFT/state/running' -maxdepth 1 -type f -name '*.json' | wc -l | tr -d ' ')\" = 1 ] && ! find '$SFT/state/running' -name 'start-prune-*' | grep -q ."
+ok "startup pruning with more than 200 records uses one ps call" "[ \"\$(wc -l < '$T/start-prune.log' | tr -d ' ')\" = 1 ]"
+kill "$livep" 2>/dev/null; wait "$livep" 2>/dev/null || true
+rm -f "$SFT/state/running"/*.json
+for psmode in fail empty; do
+  i=0
+  while [ "$i" -lt 205 ]; do
+    i=$((i+1))
+    printf '{"pid":%d,"startedAt":"Thu Jan  1 00:00:00 1970","script":"old-dead.sh","at":"x"}\n' $((81000+i)) > "$SFT/state/running/start-prune-$i.json"
+  done
+  PATH="$T/ps${psmode}bin:$PATH" FACTORY_SF="$SFT" BODY_LOG="$T/start-prune.body" "$T/body-script.sh" >/dev/null 2>"$T/start-prune.err"; spr_rc=$?
+  ok "a $psmode ps at script start removes no records" "[ $spr_rc = 0 ] && [ \"\$(find '$SFT/state/running' -maxdepth 1 -type f -name '*.json' | wc -l | tr -d ' ')\" = 205 ]"
+  rm -f "$SFT/state/running"/*.json
+done
 
 echo "--- marker order A: marker set first, script waits, restarts and runs its body once"
 rm -f "$SFT/state/running"/*.json "$SFT/state/replacing.json" "$T/body-a.log"
@@ -222,7 +299,7 @@ chmod 555 "$SFT/state/running"
 write_marker "$SFT"
 ( sleep 0.8; rm -f "$SFT/state/replacing.json" ) &
 remover2=$!
-FACTORY_SF="$SFT" BODY_LOG="$T/body-norec.log" "$T/body-script.sh" >/dev/null 2>&1 &
+FACTORY_SF="$SFT" BODY_LOG="$T/body-norec.log" "$T/body-script.sh" >/dev/null 2>"$T/norec.err" &
 norec_pid=$!
 sleep 0.4
 ok "a script with no record file is still alive while the marker is set" "kill -0 '$norec_pid' 2>/dev/null"
@@ -232,7 +309,37 @@ wait "$norec_pid"; norec_rc=$?
 wait "$remover2" 2>/dev/null || true
 chmod 755 "$SFT/state/running"
 ok "the script without a record restarts after the marker clears and runs its body once" "[ $norec_rc = 0 ] && [ \"\$(wc -l < '$T/body-norec.log' | tr -d ' ')\" = 1 ]"
+ok "a script whose record cannot be written prints one warning" "[ \"\$(grep -c '^warning: factory script body-script.sh could not write its running record' '$T/norec.err')\" = 1 ]"
 rm -f "$SFT/state/replacing.json" "$SFT/state/running"/*.json
+
+echo "--- a script whose record cannot be written runs and prints one warning without a marker"
+chmod 555 "$SFT/state/running"
+rm -f "$T/body-warn.log" "$T/warn.err"
+FACTORY_SF="$SFT" BODY_LOG="$T/body-warn.log" "$T/body-script.sh" >/dev/null 2>"$T/warn.err"; warn_rc=$?
+chmod 755 "$SFT/state/running"
+ok "a script with no record runs its body and exits 0" "[ $warn_rc = 0 ] && [ \"\$(wc -l < '$T/body-warn.log' | tr -d ' ')\" = 1 ]"
+ok "a script with no record prints exactly one warning naming state/running" "[ \"\$(grep -c '^warning: factory script body-script.sh could not write its running record in .*state/running' '$T/warn.err')\" = 1 ] && [ \"\$(wc -l < '$T/warn.err' | tr -d ' ')\" = 1 ]"
+
+echo "--- a missing process start time still writes a record without startedAt and the scan blocks on it"
+REAL_PS=$(command -v ps)
+mkdir -p "$T/nostartbin"
+cat > "$T/nostartbin/ps" <<EOF
+#!/bin/bash
+case " \$* " in *" lstart= "*) exit 0;; esac
+exec "$REAL_PS" "\$@"
+EOF
+chmod +x "$T/nostartbin/ps"
+rm -f "$SFT/state/running"/*.json "$T/start-nostart"
+PATH="$T/nostartbin:$PATH" FACTORY_SF="$SFT" STARTED_MARK="$T/start-nostart" HOLD_SECONDS=2 "$T/hold-script.sh" >/dev/null 2>"$T/nostart.err" &
+ns_pid=$!
+wait_for_file "$T/start-nostart" 100
+ns_rec="$SFT/state/running/$ns_pid.json"
+ok "a missing process start time still writes a record without startedAt" "[ -f '$ns_rec' ] && jq -e --argjson pid '$ns_pid' '.pid==\$pid and (has(\"startedAt\")|not) and .script==\"hold-script.sh\"' '$ns_rec' >/dev/null"
+scan "$SFT" "$D"
+ok "the record without a start time blocks the scan and is named with its path" "printf '%s\n' '$SCAN_RUNNING' | tr ' ' '\n' | grep -qxF '$ns_rec'"
+ok "the record without a start time is not pruned" "[ -f '$ns_rec' ]"
+kill "$ns_pid" 2>/dev/null; wait "$ns_pid" 2>/dev/null || true
+rm -f "$ns_rec"
 
 echo "--- marker order A timeout exits 75 without running the body"
 rm -f "$SFT/state/running"/*.json "$SFT/state/replacing.json" "$T/body-timeout.log"
@@ -286,6 +393,28 @@ write_marker "$SFT" "$(utc_ago 11 M)"
 FACTORY_SF="$SFT" BODY_LOG="$T/body-old.log" "$T/body-script.sh" > "$T/old.out" 2>&1; rc=$?
 ok "an old marker does not wait, fail or block the script body" "[ $rc = 0 ] && [ \"\$(wc -l < '$T/body-old.log' | tr -d ' ')\" = 1 ]"
 rm -f "$SFT/state/replacing.json"
+
+echo "--- a script started by its bare name restarts through a path after the marker clears"
+rm -f "$SFT/state/running"/*.json "$SFT/state/replacing.json" "$T/bare-body.log"
+mkdir -p "$T/bare"
+cp "$T/body-script.sh" "$T/bare/bare-body.sh"
+chmod +x "$T/bare/bare-body.sh"
+write_marker "$SFT"
+( sleep 0.8; rm -f "$SFT/state/replacing.json" ) &
+bare_rm=$!
+( cd "$T/bare" && FACTORY_SF="$SFT" BODY_LOG="$T/bare-body.log" bash bare-body.sh ) >"$T/bare.out" 2>&1; bare_rc=$?
+wait "$bare_rm" 2>/dev/null || true
+ok "a bare-name script restarts after the marker clears, exits 0 and runs its body once" "[ $bare_rc = 0 ] && [ \"\$(wc -l < '$T/bare-body.log' 2>/dev/null | tr -d ' ')\" = 1 ] && ! grep -q 'not found' '$T/bare.out'"
+ok "the bare-name restart leaves no running record" "wait_no_running_files '$SFT' 20"
+
+echo "--- a script that cannot restart after the marker clears exits 75, never 0"
+rm -f "$SFT/state/running"/*.json "$SFT/state/replacing.json" "$T/bare-shell.log"
+write_marker "$SFT"
+( sleep 0.5; rm -f "$SFT/state/replacing.json" ) &
+shell_rm=$!
+FACTORY_SF="$SFT" BODY_LOG="$T/bare-shell.log" bash -c '. "$FACTORY_SF/bin/lib.sh"; printf "body\n" >> "$BODY_LOG"' >"$T/norestart.out" 2>&1; norestart_rc=$?
+wait "$shell_rm" 2>/dev/null || true
+ok "a marker with no restart path exits 75 and runs no body" "[ $norestart_rc = 75 ] && grep -q 'cannot restart' '$T/norestart.out' && [ ! -s '$T/bare-shell.log' ]"
 
 echo "--- lock.sh show and show-dir answer during replacement without a record; acquire is still stopped"
 rm -f "$SFT/state/running"/*.json "$SFT/state/replacing.json"
