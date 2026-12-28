@@ -51,6 +51,30 @@ case "$*" in
       printf '%s\n' "$c" > "$STUB_LOG.ws-count"
       if [ "$c" -gt "$WATCHDOG_WORKER_FAIL_AFTER" ]; then echo 'simulated worker-show failure' >&2; exit 1; fi
     fi
+    case " ${STUB_WORKER_SHOW_FAIL_IDS:-} " in *" $d "*) echo "simulated worker-show failure for $d" >&2; exit 1;; esac
+    for pair in ${STUB_HANDOVER_MAP:-}; do
+      if [ "${pair%%=*}" = "$d" ]; then
+        to=${pair#*=}
+        case " ${STUB_HANDOVER_UNKNOWN:-} " in
+          *" $d "*)
+            printf '{"ok":true,"result":{"stage":"running","dispatch":{"status":"dispatched"},"worker":{"state":"running","stage":"running"},"projection":{"stage":{"detail":"running","activity":"working"},"liveness":{"verdict":"unknown"}},"handedOnTo":"%s"}}\n' "$to";;
+          *)
+            printf '{"ok":true,"result":{"stage":"settled","state":"succeeded","worker":{"state":"succeeded","stage":"settled"},"dispatch":{"status":"completed"},"projection":{"stage":{"detail":"settled"},"liveness":{"verdict":"exited"}},"handedOnTo":"%s"}}\n' "$to";;
+        esac
+        exit 0
+      fi
+    done
+    case " ${STUB_HANDOVER_UNKNOWN_IDS:-} " in
+      *" $d "*)
+        printf '{"ok":true,"result":{"stage":"running","dispatch":{"status":"dispatched"},"worker":{"state":"running","stage":"running"},"projection":{"stage":{"detail":"running","activity":"working"},"liveness":{"verdict":"unknown"}}}}\n'
+        exit 0;;
+    esac
+    case " ${STUB_HANDOVER_LIVE:-} " in
+      *" $d "*)
+        now_ms=$(( $(date +%s) * 1000 ))
+        printf '{"ok":true,"result":{"stage":"running","dispatch":{"status":"dispatched"},"worker":{"state":"running","stage":"running"},"projection":{"stage":{"detail":"running","activity":"working"},"liveness":{"verdict":"live"},"evidence":{"lastObservedAt":%s}}}}\n' "$now_ms"
+        exit 0;;
+    esac
     if [ "$d" = disp-old-settled ]; then
       # A recorded dispatch that already settled before a later, killed-before-recording start
       # left its own mark: always exited here, regardless of STUB_WORKER_JSON, which answers for
@@ -508,23 +532,23 @@ ok "live silent worker: stopped and released, log names the silence" "grep -q 'l
 state dev "$OLD240" "$OLD240" "$OLD240"; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_JSON=$(worker_json live working "$OBS1") "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-hardcap-dry" 2>&1
-ok "past hard cap: decided before any worker probe" "grep -q 'WOULD release ENG-1: stage dev idle .*ran 24[0-9]m, past the 180m hard cap' '$T/log/watchdog-hardcap-dry' && ! grep -q 'worker-show' '$STUB_LOG'"
+ok "past hard cap (dry): reads the chain and WOULD release with the cap reason" "grep -q 'WOULD release ENG-1: stage dev idle .*ran 24[0-9]m, past the 180m hard cap' '$T/log/watchdog-hardcap-dry' && grep -q 'orca orchestration worker-show --dispatch disp-1' '$STUB_LOG'"
 state dev "$OLD240" "$OLD240" "$OLD240"; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_JSON=$(worker_json live working "$OBS1") "$SFT/bin/watchdog.sh" > "$T/log/watchdog-hardcap" 2>&1
 ok "past hard cap: live active worker is stopped and released, line names the cap" "grep -q 'ran 24[0-9]m, past the 180m hard cap' '$T/log/watchdog-hardcap' && grep -q 'ran 24[0-9]m, past the 180m hard cap' '$SFT/logs/factory.jsonl' && grep -q 'orca orchestration worker-stop --dispatch disp-1' '$STUB_LOG' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null"
 
-# 6. Probe failure: first sweep keeps the claim and records one attempt, second releases; dry writes nothing.
+# 6. A failed read of the recorded dispatch is an unreadable chain: keeps the claim until the hard cap; dry writes nothing.
 state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_RC=1 "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-probefail-dry" 2>&1
-ok "probe failure (dry): WOULD keep line wakes the health sweep, no counter written, not released" "grep -q 'WOULD keep ENG-1: stage dev idle [0-9]*m but worker disp-1 status could not be read, not released' '$T/log/watchdog-probefail-dry' && ! grep -q 'WOULD release' '$T/log/watchdog-probefail-dry' && jq -e 'has(\"workerProbeFails\") | not' '$F' >/dev/null && '$C' active all | grep -qx ENG-1"
+ok "failed read (dry): chain could not be read line, no counter written, not released" "grep -q 'ok ENG-1: stage dev idle [0-9]*m but the worker chain for disp-1 could not be read, not released' '$T/log/watchdog-probefail-dry' && ! grep -q 'WOULD release' '$T/log/watchdog-probefail-dry' && jq -e 'has(\"workerProbeFails\") | not' '$F' >/dev/null && '$C' active all | grep -qx ENG-1"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_RC=1 "$SFT/bin/watchdog.sh" > "$T/log/watchdog-probefail-1" 2>&1; rc=$?
-ok "probe failure (first sweep): skip, counter 1, exit 0, claim active" "[ $rc = 0 ] && grep -q 'skip ENG-1: stage dev idle [0-9]*m but worker disp-1 status could not be read, not released' '$T/log/watchdog-probefail-1' && jq -e '.workerProbeFails==1 and .stage==\"dev\"' '$F' >/dev/null && '$C' active all | grep -qx ENG-1 && ! grep -q 'needs-human' '$STUB_LOG'"
+ok "failed read (first sweep): exit 0, claim active, no counter written, one printed and logged line" "[ $rc = 0 ] && grep -q 'ok ENG-1: stage dev idle [0-9]*m but the worker chain for disp-1 could not be read, not released' '$T/log/watchdog-probefail-1' && [ \$(grep -c 'worker chain for disp-1 could not be read' '$SFT/logs/factory.jsonl') = 1 ] && jq -e '.stage==\"dev\" and (has(\"workerProbeFails\")|not)' '$F' >/dev/null && '$C' active all | grep -qx ENG-1 && ! grep -q 'needs-human' '$STUB_LOG'"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_RC=1 "$SFT/bin/watchdog.sh" > "$T/log/watchdog-probefail-2" 2>&1
-ok "probe failure (second sweep): released with needs-human" "grep -q '^released ENG-1: stage dev idle' '$T/log/watchdog-probefail-2' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null"
+ok "failed read (second sweep): still kept, not released before the hard cap" "grep -q 'ok ENG-1: stage dev idle [0-9]*m but the worker chain for disp-1 could not be read, not released' '$T/log/watchdog-probefail-2' && ! grep -q '^released ENG-1' '$T/log/watchdog-probefail-2' && ! grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"dev\"' '$F' >/dev/null"
 
 # 6b. Ok true with liveness unknown and live with null lastObservedAt take the same first-try path.
 state dev "$OLD" "$OLD" "$OLD"; set_dispatch disp-1
@@ -624,7 +648,7 @@ jq --arg o "$OLD" '.stage="dev" | .stageStartedAt=$o | .updatedAt=$o | .startedA
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_RC=1 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_PUSHED_AT="$PUSHED_OLD" \
   "$SFT/bin/watchdog.sh" > "$T/log/watchdog-probefail-after-skip" 2>&1
-ok "after a skipped probe, one unreadable probe keeps the claim instead of releasing" "grep -q 'skip ENG-1: stage dev idle [0-9]*m but worker disp-1 status could not be read, not released' '$T/log/watchdog-probefail-after-skip' && ! grep -q '^released' '$T/log/watchdog-probefail-after-skip' && jq -e '.workerProbeFails==1 and .stage==\"dev\"' '$F' >/dev/null && ! grep -q 'needs-human' '$STUB_LOG'"
+ok "after a skipped probe, one unreadable chain keeps the claim instead of releasing" "grep -q 'ok ENG-1: stage dev idle [0-9]*m but the worker chain for disp-1 could not be read, not released' '$T/log/watchdog-probefail-after-skip' && ! grep -q '^released' '$T/log/watchdog-probefail-after-skip' && jq -e '(.workerProbeFails // 0)==0 and .stage==\"dev\"' '$F' >/dev/null && ! grep -q 'needs-human' '$STUB_LOG'"
 
 # 11. CI paths ignore the live worker: pending past ciWaitMaxMinutes still releases, and permanent failure and fresh push are unchanged.
 state qa "$OLD" "$OLD" "$OLD"; set_pr 5; set_dispatch disp-1
@@ -636,7 +660,7 @@ state qa "$OLD" "$OLD" "$OLD"; set_pr 5; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_JSON=$(worker_json live working "$OBS2") STUB_CHECKS_RC=3 STUB_PUSHED_AT="$PUSHED_OLD" \
   "$SFT/bin/watchdog.sh" --dry > "$T/log/watchdog-live-ci-permanent" 2>&1
-ok "permanent CI failure releases despite a live active worker" "grep -q 'WOULD release ENG-1: stage qa idle' '$T/log/watchdog-live-ci-permanent' && ! grep -q 'worker-show' '$STUB_LOG'"
+ok "permanent CI failure releases despite a live active worker and dry reads the chain" "grep -q 'WOULD release ENG-1: stage qa idle' '$T/log/watchdog-live-ci-permanent' && grep -q 'orca orchestration worker-show --dispatch disp-1' '$STUB_LOG' && ! grep -q 'live and active' '$T/log/watchdog-live-ci-permanent'"
 state qa "$OLD" "$OLD" "$OLD"; set_pr 5; set_dispatch disp-1
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_WORKER_JSON=$(worker_json live working "$OBS2") STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_PUSHED_AT="$PUSHED_RECENT" \
@@ -712,11 +736,11 @@ jq '.dispatchId="disp-settled"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/watchdog-worker-settled" 2>&1
 ok "a stalled settled worker has its open terminal released instead of a worker-stop" "grep -q '^orca orchestration worker-release --dispatch disp-settled ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-stop ' '$STUB_LOG' && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-settled\"' '$F' >/dev/null"
-state qa "$OLD" "$OLD" "$OLD"
-jq '.dispatchId="disp-unreadable" | .workerProbeFails=1' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+state qa "$OLD240" "$OLD240" "$OLD240"
+jq '.dispatchId="disp-unreadable"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 WATCHDOG_WORKER_MODE=none "$SFT/bin/watchdog.sh" > "$T/log/watchdog-worker-unreadable" 2>&1
-ok "a stalled worker whose status is unreadable still gets worker-stop on watchdog release" "grep -q '^orca orchestration worker-stop --dispatch disp-unreadable ' '$STUB_LOG' && [ \"\$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG')\" = 1 ] && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-unreadable\"' '$F' >/dev/null && grep -q 'stopped worker disp-unreadable (watchdog released the claim)' '$SFT/logs/factory.jsonl'"
+ok "a stalled worker whose status is unreadable still gets worker-stop on watchdog release past the hard cap" "grep -q '^orca orchestration worker-stop --dispatch disp-unreadable ' '$STUB_LOG' && [ \"\$(grep -c '^orca orchestration worker-stop ' '$STUB_LOG')\" = 1 ] && jq -e '.stage==\"released\" and .stoppedDispatchId==\"disp-unreadable\"' '$F' >/dev/null && grep -q 'stopped worker disp-unreadable (watchdog released the claim)' '$SFT/logs/factory.jsonl'"
 
 echo "--- DEV-571: an unreadable refreshed worker-show still attempts the stop on watchdog release"
 rm -f "$STUB_LOG.ws-count"
@@ -1091,5 +1115,222 @@ mark_claim_with_dispatch dev "$OLD" disp-old-settled
 : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
 STUB_LINEAR_STATE=Done STUB_WORKER_LIST="$(mark_list "[$(mark_row live disp-mark-on-done-ticket)]")" "$SFT/bin/watchdog.sh" > "$T/log/watchdog-mark-on-done-ticket" 2>&1; rc=$?
 ok "a marked claim whose ticket is Done: skip line, exit 0, the mark and claim are left exactly as they were, no worker-list or worker-show call" "[ $rc = 0 ] && grep -q '^skip ENG-1: ticket is Done, leaving the claim for cleanup/finish$' '$T/log/watchdog-mark-on-done-ticket' && ! grep -q 'orca orchestration worker-list' '$STUB_LOG' && ! grep -q 'orca orchestration worker-show' '$STUB_LOG' && ! grep -q 'adopted live dispatch' '$SFT/logs/factory.jsonl' && jq -e '.stage==\"dev\" and .dispatchId==\"disp-old-settled\" and .startInProgress.stage==\"dev\"' '$F' >/dev/null"
+
+
+echo "--- DEV-756: follow handedOnTo before the watchdog release decision"
+set_default_limits
+HO_OLD=$(utc_ago 120 M)
+HO_CAP=$(jq -r '.limits.workerHardCapMinutes // 180' "$SFT/intake-policy.json")
+HO_PAST=$(utc_ago $((HO_CAP + 20)) M)
+ho_wd_claim() { # DISPATCH
+  state dev "$HO_OLD" "$HO_OLD" "$HO_OLD"
+  set_dispatch "$1"
+}
+
+ho_wd_claim disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_LIVE="disp-2" "$SFT/bin/watchdog.sh" > "$T/log/wd-ho-live" 2>&1; rc=$?
+ok "watchdog live handover: kept, no stop or release, claim records disp-2" "[ $rc = 0 ] && grep -q 'ok ENG-1: stage dev idle [0-9]*m but worker disp-2 is live and active [0-9]*m ago, not released' '$T/log/wd-ho-live' && ! grep -q '^released ENG-1' '$T/log/wd-ho-live' && ! grep -q '^orca orchestration worker-stop\|^orca orchestration worker-release\|needs-human' '$STUB_LOG' && grep -q 'followed handover from disp-1 to disp-2' '$SFT/logs/factory.jsonl' && jq -e '.stage==\"dev\" and .dispatchId==\"disp-2\"' '$F' >/dev/null"
+
+ho_wd_claim disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2 disp-2=disp-3" STUB_HANDOVER_LIVE="disp-3" "$SFT/bin/watchdog.sh" > "$T/log/wd-ho-two" 2>&1; rc=$?
+ok "watchdog two handovers to a live worker: kept and claim records disp-3" "[ $rc = 0 ] && grep -q 'ok ENG-1: stage dev idle [0-9]*m but worker disp-3 is live and active' '$T/log/wd-ho-two' && ! grep -q '^released ENG-1' '$T/log/wd-ho-two' && ! grep -q '^orca orchestration worker-stop\|needs-human' '$STUB_LOG' && grep -q 'followed handover from disp-1 to disp-3' '$SFT/logs/factory.jsonl' && jq -e '.stage==\"dev\" and .dispatchId==\"disp-3\"' '$F' >/dev/null"
+
+ho_wd_claim disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-ho-settled" 2>&1; rc=$?
+ok "watchdog settled last worker: released as today" "[ $rc = 0 ] && grep -q '^released ENG-1: stage dev idle [0-9]*m' '$T/log/wd-ho-settled' && grep -q 'needs-human' '$STUB_LOG' && jq -e '.stage==\"released\" and .dispatchId==\"disp-1\"' '$F' >/dev/null && ! grep -q 'followed handover' '$SFT/logs/factory.jsonl'"
+
+ho_wd_claim disp-1
+cp "$F" "$T/wd-ho-loop.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2 disp-2=disp-1" "$SFT/bin/watchdog.sh" > "$T/log/wd-ho-loop" 2>&1; rc=$?
+ok "watchdog handover loop: keeps the claim unchanged, nothing released or stopped" "[ $rc = 0 ] && cmp -s '$F' '$T/wd-ho-loop.before' && ! grep -q '^orca orchestration worker-stop\|^orca orchestration worker-release\|needs-human' '$STUB_LOG' && grep -q 'ok ENG-1: stage dev idle [0-9]*m but the worker chain for disp-1 could not be read, not released' '$T/log/wd-ho-loop'"
+ok "watchdog handover loop: logged line says the chain could not be read" "grep -q 'worker chain for disp-1 could not be read' '$SFT/logs/factory.jsonl'"
+
+ho_wd_claim disp-1
+cp "$F" "$T/wd-ho-unread.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" STUB_WORKER_SHOW_FAIL_IDS="disp-2" "$SFT/bin/watchdog.sh" > "$T/log/wd-ho-unread" 2>&1; rc=$?
+ok "watchdog handover unreadable reply: keeps the claim unchanged, nothing released or stopped" "[ $rc = 0 ] && cmp -s '$F' '$T/wd-ho-unread.before' && ! grep -q '^orca orchestration worker-stop\|^orca orchestration worker-release\|needs-human' '$STUB_LOG' && grep -q 'ok ENG-1: stage dev idle [0-9]*m but the worker chain for disp-1 could not be read, not released' '$T/log/wd-ho-unread'"
+ok "watchdog handover unreadable reply: logged line says the chain could not be read" "grep -q 'worker chain for disp-1 could not be read' '$SFT/logs/factory.jsonl'"
+
+state dev "$HO_PAST" "$HO_PAST" "$HO_PAST"; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_LIVE="disp-2" "$SFT/bin/watchdog.sh" > "$T/log/wd-ho-cap" 2>&1; rc=$?
+ok "watchdog live handover past the hard cap: still released and stops the latest worker" "[ $rc = 0 ] && grep -q '^released ENG-1: stage dev idle .*ran [0-9]*m, past the ${HO_CAP}m hard cap' '$T/log/wd-ho-cap' && grep -q '^orca orchestration worker-stop --dispatch disp-2 ' '$STUB_LOG' && ! grep -q '^orca orchestration worker-stop --dispatch disp-1 ' '$STUB_LOG' && jq -e '.stage==\"released\" and .dispatchId==\"disp-2\"' '$F' >/dev/null"
+
+state dev "$HO_PAST" "$HO_PAST" "$HO_PAST"; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" STUB_WORKER_SHOW_FAIL_IDS="disp-2" "$SFT/bin/watchdog.sh" > "$T/log/wd-ho-unread-cap" 2>&1; rc=$?
+ok "watchdog unreadable handover past the hard cap: released, and the reason names the recorded and last known dispatch" "[ $rc = 0 ] && grep -q '^released ENG-1: stage dev idle .*stage dev worker chain for disp-1 (last known dispatch disp-2) could not be read, ran [0-9]*m, past the ${HO_CAP}m hard cap' '$T/log/wd-ho-unread-cap' && grep -q 'stage dev worker chain for disp-1 (last known dispatch disp-2) could not be read' '$SFT/logs/factory.jsonl' && jq -e '.stage==\"released\"' '$F' >/dev/null"
+
+ho_wd_claim disp-1
+cp "$F" "$T/wd-ho-dry.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_LIVE="disp-2" "$SFT/bin/watchdog.sh" --dry > "$T/log/wd-ho-dry" 2>&1; rc=$?
+ok "watchdog live handover --dry prints a WOULD line and writes nothing" "[ $rc = 0 ] && grep -q 'WOULD record dispatch disp-2 on ENG-1' '$T/log/wd-ho-dry' && cmp -s '$F' '$T/wd-ho-dry.before' && ! grep -q '^orca orchestration worker-stop\|^orca orchestration worker-release' '$STUB_LOG' && ! grep -q 'WOULD release' '$T/log/wd-ho-dry'"
+
+echo "--- DEV-756 F14: a mark probe hit that is a later step of the recorded chain is recorded only"
+F14_OLD="$HO_OLD"
+state fix "$F14_OLD" "" "$F14_OLD"
+set_dispatch disp-1
+"$C" set-json ENG-1 startInProgress "$(jq -nc --arg s fix --arg w "$WT" --arg at "2026-12-25T17:00:00Z" --arg by "run-ENG-1-1" '{stage:$s,worktree:$w,at:$at,by:$by}')"
+jq '.attempts=2 | .stageStartedAt=$t | .updatedAt=$t' --arg t "$F14_OLD" "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_LIST="$(mark_list "[$(mark_row live disp-2)]")" \
+  STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_LIVE="disp-2" \
+  "$SFT/bin/watchdog.sh" > "$T/log/wd-f14-mark-chain" 2>&1; rc=$?
+ok "F14 mark probe hit later in the recorded chain: records disp-2 only, no adoption, no attempt and no stage reset" "[ $rc = 0 ] && [ \"\$(jq -r .dispatchId '$F')\" = disp-2 ] && [ \"\$(jq -r .attempts '$F')\" = 2 ] && [ \"\$(jq -r .stageStartedAt '$F')\" = '$F14_OLD' ] && [ \"\$(jq -r .stage '$F')\" = fix ] && jq -e '.startInProgress.stage==\"fix\"' '$F' >/dev/null && ! grep -q 'adopted live dispatch\|WOULD adopt' '$T/log/wd-f14-mark-chain' '$SFT/logs/factory.jsonl' && grep -q 'followed handover from disp-1 to disp-2' '$SFT/logs/factory.jsonl' && ! grep -q '^orca orchestration worker-stop\|^orca orchestration worker-release\|^orca orchestration worker-start\|needs-human' '$STUB_LOG'"
+ok "F14 mark probe hit later in the recorded chain: the chain block keeps the claim as a live worker" "grep -q 'ok ENG-1: stage fix idle [0-9]*m but worker disp-2 is live and active' '$T/log/wd-f14-mark-chain'"
+
+echo "--- DEV-756 F1: a failed first read of the recorded dispatch is an unreadable chain"
+ho_wd_claim disp-1
+cp "$F" "$T/wd-f1-fail.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_SHOW_FAIL_IDS="disp-1" "$SFT/bin/watchdog.sh" > "$T/log/wd-f1-fail" 2>&1; rc=$?
+ok "F1 first read fails on the stage timeout path: kept, nothing stopped or released, claim unchanged" "[ $rc = 0 ] && cmp -s '$F' '$T/wd-f1-fail.before' && ! grep -q '^orca orchestration worker-stop\|^orca orchestration worker-release\|needs-human' '$STUB_LOG' && grep -q 'ok ENG-1: stage dev idle [0-9]*m but the worker chain for disp-1 could not be read, not released' '$T/log/wd-f1-fail'"
+ok "F1 first read fails: one logged line says the chain could not be read" "[ \$(grep -c 'worker chain for disp-1 could not be read' '$SFT/logs/factory.jsonl') = 1 ]"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_SHOW_FAIL_IDS="disp-1" "$SFT/bin/watchdog.sh" > "$T/log/wd-f1-fail-2" 2>&1; rc=$?
+ok "F1 first read fails again on the next sweep: still kept before the hard cap" "[ $rc = 0 ] && cmp -s '$F' '$T/wd-f1-fail.before' && ! grep -q '^released ENG-1' '$T/log/wd-f1-fail-2' && ! grep -q 'needs-human' '$STUB_LOG'"
+
+state qa "$OLD" "$OLD" "$OLD"; set_pr 5; set_dispatch disp-1
+cp "$F" "$T/wd-f1-ci.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_SHOW_FAIL_IDS="disp-1" STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/watchdog.sh" > "$T/log/wd-f1-ci" 2>&1; rc=$?
+ok "F1 first read fails on the CI wait limit path: kept, nothing stopped or released" "[ $rc = 0 ] && jq -e '.stage==\"qa\" and .dispatchId==\"disp-1\" and (has(\"stoppedDispatchId\")|not) and .attempts==0' '$F' >/dev/null && ! grep -q '^orca orchestration worker-stop\|^orca orchestration worker-release\|needs-human' '$STUB_LOG' && grep -q 'ok ENG-1: stage qa idle [0-9]*m but the worker chain for disp-1 could not be read, not released' '$T/log/wd-f1-ci'"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_SHOW_FAIL_IDS="disp-1" STUB_CHECKS_RC=3 STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/watchdog.sh" > "$T/log/wd-f1-permanent" 2>&1; rc=$?
+ok "F1 first read fails on the permanent check failure path: kept, nothing stopped or released" "[ $rc = 0 ] && jq -e '.stage==\"qa\" and .dispatchId==\"disp-1\" and (has(\"stoppedDispatchId\")|not) and .attempts==0' '$F' >/dev/null && ! grep -q '^orca orchestration worker-stop\|^orca orchestration worker-release\|needs-human' '$STUB_LOG' && grep -q 'ok ENG-1: stage qa idle [0-9]*m but the worker chain for disp-1 could not be read, not released' '$T/log/wd-f1-permanent'"
+
+state dev "$HO_PAST" "$HO_PAST" "$HO_PAST"; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_SHOW_FAIL_IDS="disp-1" "$SFT/bin/watchdog.sh" > "$T/log/wd-f1-cap" 2>&1; rc=$?
+ok "F1 first read fails past the hard cap: hard cap still releases and stops disp-1" "[ $rc = 0 ] && grep -q '^released ENG-1: stage dev idle .*ran [0-9]*m, past the ${HO_CAP}m hard cap' '$T/log/wd-f1-cap' && grep -q '^orca orchestration worker-stop --dispatch disp-1 ' '$STUB_LOG' && jq -e '.stage==\"released\"' '$F' >/dev/null"
+
+ho_wd_claim disp-1
+cp "$F" "$T/wd-f1-unparseable.before"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON='not json' "$SFT/bin/watchdog.sh" > "$T/log/wd-f1-unparseable" 2>&1; rc=$?
+ok "F1 unparseable reply is an unreadable chain: kept, claim unchanged, nothing stopped or released" "[ $rc = 0 ] && cmp -s '$F' '$T/wd-f1-unparseable.before' && ! grep -q '^orca orchestration worker-stop\|^orca orchestration worker-release\|needs-human' '$STUB_LOG' && grep -q 'ok ENG-1: stage dev idle [0-9]*m but the worker chain for disp-1 could not be read, not released' '$T/log/wd-f1-unparseable'"
+
+ho_wd_claim disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_UNKNOWN="disp-1" STUB_HANDOVER_LIVE="disp-2" "$SFT/bin/watchdog.sh" > "$T/log/wd-f1-unknown-handover" 2>&1; rc=$?
+ok "F1 unknown liveness with handedOnTo: follows to live disp-2, records it, keeps the claim and uses no counter" "[ $rc = 0 ] && grep -q 'ok ENG-1: stage dev idle [0-9]*m but worker disp-2 is live and active [0-9]*m ago, not released' '$T/log/wd-f1-unknown-handover' && ! grep -q '^released ENG-1' '$T/log/wd-f1-unknown-handover' && grep -q 'followed handover from disp-1 to disp-2' '$SFT/logs/factory.jsonl' && jq -e '.stage==\"dev\" and .dispatchId==\"disp-2\" and (has(\"workerProbeFails\")|not)' '$F' >/dev/null && ! grep -q '^orca orchestration worker-stop\|^orca orchestration worker-release\|needs-human' '$STUB_LOG'"
+
+echo "--- DEV-756 F10: a latest dispatch with unknown liveness is recorded and is the release and stop target"
+ho_wd_claim disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_UNKNOWN_IDS="disp-2" "$SFT/bin/watchdog.sh" > "$T/log/wd-f10-1" 2>&1; rc=$?
+ok "F10 unknown-liveness handover sweep 1: keeps the claim, records disp-2 and records one retry" "[ $rc = 0 ] && grep -q 'skip ENG-1: stage dev idle [0-9]*m but worker disp-2 status could not be read, not released' '$T/log/wd-f10-1' && grep -q 'followed handover from disp-1 to disp-2' '$SFT/logs/factory.jsonl' && jq -e '.stage==\"dev\" and .dispatchId==\"disp-2\" and .workerProbeFails==1' '$F' >/dev/null && ! grep -q '^orca orchestration worker-stop\|needs-human' '$STUB_LOG'"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_UNKNOWN_IDS="disp-2" "$SFT/bin/watchdog.sh" > "$T/log/wd-f10-2" 2>&1; rc=$?
+ok "F10 unknown-liveness handover sweep 2: releases and stops disp-2, never disp-1" "[ $rc = 0 ] && grep -q '^released ENG-1: stage dev idle [0-9]*m (worker disp-2 status could not be read)' '$T/log/wd-f10-2' && grep -q '^orca orchestration worker-stop --dispatch disp-2 ' '$STUB_LOG' && ! grep -q 'orca orchestration worker-stop --dispatch disp-1 ' '$STUB_LOG' && jq -e '.stage==\"released\" and .dispatchId==\"disp-2\" and .stoppedDispatchId==\"disp-2\"' '$F' >/dev/null"
+
+echo "--- DEV-756 F11: --dry reads the chain on every path and matches the real sweep"
+normalize_wd() { sed -E -e 's/stage (dev|qa) idle [0-9]+m/stage \1 idle Nm/g' -e 's/live and active [0-9]+m ago/live and active Nm ago/g' "$1"; }
+dry_as_real_wd() {
+  sed -E \
+    -e 's/^(WOULD release .* idle [0-9]+m) \(limit [0-9]+m\)$/\1/' \
+    -e 's/^(WOULD release .* idle [0-9]+m) \(limit [0-9]+m; (.*)\)$/\1 (\2)/' \
+    -e 's/^WOULD record dispatch ([^ ]+) on ([^ ]+) for stage ([^ ]+) \(worker ([^ ]+) handed on\)$/followed \2: worker \4 handed on to \1, recorded dispatch \1 for stage \3/' \
+    -e 's/^WOULD release /released /' \
+    -e 's/^WOULD keep (.*) \(retrying next sweep\)$/skip \1/' \
+    "$1" | sed -E -e 's/stage (dev|qa) idle [0-9]+m/stage \1 idle Nm/g' -e 's/live and active [0-9]+m ago/live and active Nm ago/g'
+}
+f11_ci_base() {
+  state qa "$HO_OLD" "$HO_OLD" "$HO_OLD"
+  set_pr 5
+  set_dispatch disp-1
+  cp "$F" "$T/wd-f11-base.json"
+}
+F11_CI_CHECKS='[{"name":"build","state":"pending"}]'
+
+# Failed call on the CI release path: both keep the unreadable chain claim unchanged; --dry reads disp-1.
+f11_ci_base
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env STUB_CHECKS_JSON="$F11_CI_CHECKS" STUB_PUSHED_AT="$PUSHED_OLD" STUB_WORKER_SHOW_FAIL_IDS="disp-1" \
+  "$SFT/bin/watchdog.sh" --dry > "$T/log/wd-f11-fail-dry" 2>&1; rc=$?
+ok "F11 failed call on the CI release path --dry reads the chain, keeps the claim and writes nothing" "[ $rc = 0 ] && grep -q '^orca orchestration worker-show --dispatch disp-1 ' '$STUB_LOG' && grep -q 'ok ENG-1: stage qa idle [0-9]*m but the worker chain for disp-1 could not be read, not released' '$T/log/wd-f11-fail-dry' && ! grep -q 'WOULD release' '$T/log/wd-f11-fail-dry' && cmp -s '$F' '$T/wd-f11-base.json'"
+cp "$T/wd-f11-base.json" "$F"; : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env STUB_CHECKS_JSON="$F11_CI_CHECKS" STUB_PUSHED_AT="$PUSHED_OLD" STUB_WORKER_SHOW_FAIL_IDS="disp-1" \
+  "$SFT/bin/watchdog.sh" > "$T/log/wd-f11-fail-real" 2>&1; rc=$?
+ok "F11 failed call on the CI release path dry and real agree and the real sweep keeps the claim unreleased" "[ $rc = 0 ] && diff -u <(dry_as_real_wd '$T/log/wd-f11-fail-dry') <(normalize_wd '$T/log/wd-f11-fail-real') >/dev/null && jq -e '.stage==\"qa\" and .dispatchId==\"disp-1\" and (has(\"stoppedDispatchId\")|not) and (has(\"workerProbeFails\")|not)' '$F' >/dev/null && ! grep -q '^orca orchestration worker-stop\|^orca orchestration worker-release\|needs-human' '$STUB_LOG'"
+
+# Live handed-on worker on the CI release path: both read the chain, print the record, and release/stop disp-2.
+f11_ci_base
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env STUB_CHECKS_JSON="$F11_CI_CHECKS" STUB_PUSHED_AT="$PUSHED_OLD" STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_LIVE="disp-2" \
+  "$SFT/bin/watchdog.sh" --dry > "$T/log/wd-f11-live-dry" 2>&1; rc=$?
+ok "F11 live handed-on worker on the CI release path --dry reads the chain, prints WOULD record and WOULD release, and writes nothing" "[ $rc = 0 ] && grep -q '^orca orchestration worker-show --dispatch disp-1 ' '$STUB_LOG' && grep -q '^orca orchestration worker-show --dispatch disp-2 ' '$STUB_LOG' && grep -q 'WOULD record dispatch disp-2 on ENG-1 for stage qa (worker disp-1 handed on)' '$T/log/wd-f11-live-dry' && grep -q 'WOULD release ENG-1: stage qa idle [0-9]*m (limit 45m)' '$T/log/wd-f11-live-dry' && cmp -s '$F' '$T/wd-f11-base.json' && ! grep -q '^orca orchestration worker-stop' '$STUB_LOG'"
+cp "$T/wd-f11-base.json" "$F"; : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env STUB_CHECKS_JSON="$F11_CI_CHECKS" STUB_PUSHED_AT="$PUSHED_OLD" STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_LIVE="disp-2" \
+  "$SFT/bin/watchdog.sh" > "$T/log/wd-f11-live-real" 2>&1; rc=$?
+ok "F11 live handed-on worker on the CI release path dry and real agree and the real sweep releases and stops disp-2" "[ $rc = 0 ] && diff -u <(dry_as_real_wd '$T/log/wd-f11-live-dry') <(normalize_wd '$T/log/wd-f11-live-real') >/dev/null && jq -e '.stage==\"released\" and .dispatchId==\"disp-2\" and .stoppedDispatchId==\"disp-2\"' '$F' >/dev/null && grep -q '^orca orchestration worker-stop --dispatch disp-2 ' '$STUB_LOG' && ! grep -q 'worker-stop --dispatch disp-1 ' '$STUB_LOG'"
+
+# Settled handed-on worker on the CI release path: both read the chain to disp-2 and release disp-1 as today.
+f11_ci_base
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env STUB_CHECKS_JSON="$F11_CI_CHECKS" STUB_PUSHED_AT="$PUSHED_OLD" STUB_HANDOVER_MAP="disp-1=disp-2" WATCHDOG_WORKER_MODE=settled \
+  "$SFT/bin/watchdog.sh" --dry > "$T/log/wd-f11-settled-dry" 2>&1; rc=$?
+ok "F11 settled handed-on worker on the CI release path --dry reads the chain to disp-2 and WOULD release disp-1" "[ $rc = 0 ] && grep -q '^orca orchestration worker-show --dispatch disp-1 ' '$STUB_LOG' && grep -q '^orca orchestration worker-show --dispatch disp-2 ' '$STUB_LOG' && grep -q 'WOULD release ENG-1: stage qa idle [0-9]*m (limit 45m)' '$T/log/wd-f11-settled-dry' && ! grep -q 'WOULD record' '$T/log/wd-f11-settled-dry' && cmp -s '$F' '$T/wd-f11-base.json'"
+cp "$T/wd-f11-base.json" "$F"; : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env STUB_CHECKS_JSON="$F11_CI_CHECKS" STUB_PUSHED_AT="$PUSHED_OLD" STUB_HANDOVER_MAP="disp-1=disp-2" WATCHDOG_WORKER_MODE=settled \
+  "$SFT/bin/watchdog.sh" > "$T/log/wd-f11-settled-real" 2>&1; rc=$?
+ok "F11 settled handed-on worker on the CI release path dry and real agree and the real sweep releases disp-1" "[ $rc = 0 ] && diff -u <(dry_as_real_wd '$T/log/wd-f11-settled-dry') <(normalize_wd '$T/log/wd-f11-settled-real') >/dev/null && jq -e '.stage==\"released\" and .dispatchId==\"disp-1\"' '$F' >/dev/null && grep -q '^orca orchestration worker-release --dispatch disp-1 ' '$STUB_LOG' && ! grep -q 'orca orchestration worker-\(stop\|release\) --dispatch disp-2 ' '$STUB_LOG'"
+
+# Unknown liveness on the CI release path: both read the chain, record disp-2, and release/stop disp-2.
+f11_ci_base
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env STUB_CHECKS_JSON="$F11_CI_CHECKS" STUB_PUSHED_AT="$PUSHED_OLD" STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_UNKNOWN_IDS="disp-2" \
+  "$SFT/bin/watchdog.sh" --dry > "$T/log/wd-f11-unknown-dry" 2>&1; rc=$?
+ok "F11 unknown liveness on the CI release path --dry reads the chain, prints WOULD record and WOULD release, and writes nothing" "[ $rc = 0 ] && grep -q 'WOULD record dispatch disp-2 on ENG-1 for stage qa (worker disp-1 handed on)' '$T/log/wd-f11-unknown-dry' && grep -q 'WOULD release ENG-1: stage qa idle [0-9]*m (limit 45m)' '$T/log/wd-f11-unknown-dry' && cmp -s '$F' '$T/wd-f11-base.json'"
+cp "$T/wd-f11-base.json" "$F"; : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+env STUB_CHECKS_JSON="$F11_CI_CHECKS" STUB_PUSHED_AT="$PUSHED_OLD" STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_UNKNOWN_IDS="disp-2" \
+  "$SFT/bin/watchdog.sh" > "$T/log/wd-f11-unknown-real" 2>&1; rc=$?
+ok "F11 unknown liveness on the CI release path dry and real agree and the real sweep releases and stops disp-2" "[ $rc = 0 ] && diff -u <(dry_as_real_wd '$T/log/wd-f11-unknown-dry') <(normalize_wd '$T/log/wd-f11-unknown-real') >/dev/null && jq -e '.stage==\"released\" and .dispatchId==\"disp-2\" and .stoppedDispatchId==\"disp-2\" and (has(\"workerProbeFails\")|not)' '$F' >/dev/null && grep -q '^orca orchestration worker-stop --dispatch disp-2 ' '$STUB_LOG' && ! grep -q 'worker-stop --dispatch disp-1 ' '$STUB_LOG'"
+
+# Unknown liveness on the ordinary timeout path: both agree on the keep, then the next dry agrees with the release sweep.
+ho_wd_claim disp-1
+cp "$F" "$T/wd-f11-unknown-base.json"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_UNKNOWN_IDS="disp-2" "$SFT/bin/watchdog.sh" --dry > "$T/log/wd-f11-unknown-dry2" 2>&1; rc=$?
+ok "F11 unknown liveness on the ordinary timeout path --dry reads the chain, prints WOULD record and WOULD keep, and writes nothing" "[ $rc = 0 ] && grep -q 'WOULD record dispatch disp-2 on ENG-1 for stage dev (worker disp-1 handed on)' '$T/log/wd-f11-unknown-dry2' && grep -q 'WOULD keep ENG-1: stage dev idle [0-9]*m but worker disp-2 status could not be read, not released (retrying next sweep)' '$T/log/wd-f11-unknown-dry2' && cmp -s '$F' '$T/wd-f11-unknown-base.json'"
+cp "$T/wd-f11-unknown-base.json" "$F"; : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_MAP="disp-1=disp-2" STUB_HANDOVER_UNKNOWN_IDS="disp-2" "$SFT/bin/watchdog.sh" > "$T/log/wd-f11-unknown-real2" 2>&1; rc=$?
+ok "F11 unknown liveness on the ordinary timeout path dry and real agree and the real sweep records disp-2 and the retry" "[ $rc = 0 ] && diff -u <(dry_as_real_wd '$T/log/wd-f11-unknown-dry2') <(normalize_wd '$T/log/wd-f11-unknown-real2') >/dev/null && jq -e '.stage==\"dev\" and .dispatchId==\"disp-2\" and .workerProbeFails==1' '$F' >/dev/null"
+cp "$F" "$T/wd-f11-unknown-kept.json"; : > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_UNKNOWN_IDS="disp-2" "$SFT/bin/watchdog.sh" --dry > "$T/log/wd-f11-unknown-dry3" 2>&1; rc=$?
+ok "F11 unknown liveness next dry matches the real release sweep and writes nothing" "[ $rc = 0 ] && grep -q 'WOULD release ENG-1: stage dev idle [0-9]*m (limit 45m; worker disp-2 status could not be read)' '$T/log/wd-f11-unknown-dry3' && cmp -s '$F' '$T/wd-f11-unknown-kept.json'"
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_HANDOVER_UNKNOWN_IDS="disp-2" "$SFT/bin/watchdog.sh" > "$T/log/wd-f11-unknown-real3" 2>&1; rc=$?
+ok "F11 unknown liveness next real sweep releases disp-2 and agrees with that dry run" "[ $rc = 0 ] && diff -u <(dry_as_real_wd '$T/log/wd-f11-unknown-dry3') <(normalize_wd '$T/log/wd-f11-unknown-real3') >/dev/null && jq -e '.stage==\"released\" and .dispatchId==\"disp-2\" and .stoppedDispatchId==\"disp-2\"' '$F' >/dev/null && grep -q '^orca orchestration worker-stop --dispatch disp-2 ' '$STUB_LOG' && ! grep -q 'worker-stop --dispatch disp-1 ' '$STUB_LOG'"
+
+echo "--- DEV-756 F4: no extra worker-show call for a claim without a handover"
+ho_wd_claim disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-f4-timeout" 2>&1; rc=$?
+ok "F4 ordinary timeout, settled worker, no handover: four calls as before (chain read replaces gate read, stop path unchanged)" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-show ' '$STUB_LOG') = 4 ] && grep -q '^released ENG-1: stage dev idle' '$T/log/wd-f4-timeout'"
+
+state dev "$HO_PAST" "$HO_PAST" "$HO_PAST"; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=settled "$SFT/bin/watchdog.sh" > "$T/log/wd-f4-cap" 2>&1; rc=$?
+ok "F4 hard cap, settled worker, no handover: three calls as before, no extra probe" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-show ' '$STUB_LOG') = 3 ] && grep -q '^released ENG-1: stage dev idle .*ran [0-9]*m, past the ${HO_CAP}m hard cap' '$T/log/wd-f4-cap'"
+
+state qa "$OLD" "$OLD" "$OLD"; set_pr 5; set_dispatch disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+WATCHDOG_WORKER_MODE=settled STUB_CHECKS_JSON='[{"name":"build","state":"pending"}]' STUB_PUSHED_AT="$PUSHED_OLD" \
+  "$SFT/bin/watchdog.sh" > "$T/log/wd-f4-ci" 2>&1; rc=$?
+ok "F4 CI release path, settled worker, no handover: same three calls as before, no extra probe" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-show ' '$STUB_LOG') = 3 ] && grep -q '^released ENG-1: stage qa idle' '$T/log/wd-f4-ci'"
+
+ho_wd_claim disp-1
+: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+STUB_WORKER_JSON=$(worker_json live working "$OBS2") "$SFT/bin/watchdog.sh" > "$T/log/wd-f4-live" 2>&1; rc=$?
+ok "F4 ordinary timeout, live active worker, no handover: one worker-show call as before" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-show ' '$STUB_LOG') = 1 ] && grep -q 'ok ENG-1: stage dev idle .*live and active' '$T/log/wd-f4-live'"
 
 echo; echo "RESULT: $pass passed, $fail failed"; [ $fail = 0 ]
