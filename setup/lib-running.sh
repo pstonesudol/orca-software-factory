@@ -7,6 +7,10 @@
 #   RUNNING_NAMES          what the install waits for, space separated
 #   WORKER_NAMES           active claims the scripts mode does not wait for, space separated
 #   PARKED_NAMES           parked claims, space separated
+# replacing_marker_set and replacing_marker_remove_own bump state/replacing-generation as well as writing
+# or removing state/replacing.json, so a script whose record publication overlapped a completed
+# replacement sees the changed generation after its record and restarts.
+#
 # scan_running_work TARGET [TEMPLATE_ROOT] [PRUNE] takes a third argument PRUNE (default 1); 0 never
 # deletes dead records, which dry runs use. A scan lists records first and then reads processes with one
 # ps call. A failed or empty ps removes nothing and blocks a record while kill -0 still finds its pid or
@@ -339,13 +343,34 @@ _scan_running_records() { # TARGET PRUNE: appends live script names and blocks u
 _marker_owner_of() { # FILE
   jq -r 'if (.owner | type) == "string" then .owner elif (.owner | type) == "number" then (.owner | tostring) else "" end' "$1" 2>/dev/null
 }
+# The replacement generation persists after the short marker is removed, so a script whose start
+# overlapped a completed replacement restarts instead of continuing with the library it loaded first.
+replacing_generation_bump() { # TARGET
+  local target=$1 file="$1/state/replacing-generation" tmp cur next
+  mkdir -p "$target/state" || return 1
+  cur=$(cat "$file" 2>/dev/null) || cur=0
+  case "$cur" in ''|*[!0-9]*) cur=0;; esac
+  next=$((cur + 1))
+  tmp=$(mktemp "$target/state/.replacing-generation.XXXXXX") || return 1
+  if printf '%s\n' "$next" > "$tmp" && mv -f "$tmp" "$file"; then
+    return 0
+  fi
+  rm -f "$tmp" 2>/dev/null || true
+  return 1
+}
+replacing_generation_bump_command() { # TARGET: shell snippet for a printed rollback command
+  local file="$1/state/replacing-generation"
+  printf '%s' "{ _sf_gen=\$(cat $(printf '%q' "$file") 2>/dev/null || printf 0); case \"\$_sf_gen\" in ''|*[!0-9]*) _sf_gen=0;; esac; printf '%s\\n' \$((_sf_gen + 1)) > $(printf '%q' "$file"); }"
+}
 replacing_marker_set() { # TARGET OWNER
   local target=$1 owner=$2 tmp
   mkdir -p "$target/state" || return 1
   tmp=$(mktemp "$target/state/.replacing.json.XXXXXX") || return 1
   if jq -nc --arg owner "$owner" --arg setAt "$(date -u +%FT%TZ)" --arg target "$target" \
     '{owner:$owner,setAt:$setAt,target:$target}' > "$tmp" && mv -f "$tmp" "$target/state/replacing.json"; then
-    return 0
+    if replacing_generation_bump "$target"; then return 0; fi
+    rm -f "$target/state/replacing.json" 2>/dev/null || true
+    return 1
   fi
   rm -f "$tmp" 2>/dev/null || true
   return 1
@@ -371,6 +396,9 @@ replacing_marker_remove_own() { # TARGET OWNER: remove the marker only when it n
   [ -e "$file" ] || return 0
   current=$(_marker_owner_of "$file") || current=""
   if [ -n "$owner" ] && [ "$current" != "$owner" ]; then return 1; fi
+  # Bump before removing the marker: a script that reads the new value still sees the live marker,
+  # and a script that sees no marker also sees the changed value and restarts.
+  replacing_generation_bump "$target" || return 1
   rm -f "$file" 2>/dev/null || return 1
   return 0
 }

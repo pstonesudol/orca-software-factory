@@ -287,8 +287,9 @@ refresh_update_marker() {
 }
 remove_update_marker() {
   [ "${MARKER_SET:-0}" = 1 ] || return 0
-  rm -f "$TARGET/state/replacing.json" 2>/dev/null || true
+  if ! replacing_marker_remove_own "$TARGET" "$MARKER_OWNER"; then return 1; fi
   MARKER_SET=0
+  return 0
 }
 cleanup() {
   local rc=$? i=0
@@ -314,7 +315,7 @@ cleanup() {
     echo "update: upgrade did not finish; restoring the backup" >&2
     if [ -n "${BK:-}" ] && restore_backup; then
       echo "update: restored the live factory from $BK" >&2
-      remove_update_marker
+      remove_update_marker || true
     else
       echo "update: automatic restore failed; run the rollback command below" >&2
       if [ "${MARKER_SET:-0}" = 1 ]; then
@@ -457,7 +458,7 @@ while :; do
     [ -n "$rel" ] || continue
     ADDED_DELETE="$ADDED_DELETE $(printf '%q' "$TARGET/$rel")"
   done < "$BK/added.txt"
-  ROLLBACK_CMD="cp -pR $(printf '%q' "$BK")/. $(printf '%q' "$TARGET")/ && rm -f $(printf '%q' "$TARGET/added.txt")$ADDED_DELETE && rm -f $(printf '%q' "$TARGET/state/replacing.json")"
+  ROLLBACK_CMD="cp -pR $(printf '%q' "$BK")/. $(printf '%q' "$TARGET")/ && rm -f $(printf '%q' "$TARGET/added.txt")$ADDED_DELETE && $(replacing_generation_bump_command "$TARGET") && rm -f $(printf '%q' "$TARGET/state/replacing.json")"
   restore_backup() {
     local rel rc=0 dir tmp
     ( cd "$BK" && find . -type f ! -name added.txt -print ) | while IFS= read -r p; do
@@ -501,12 +502,15 @@ while :; do
   printf '%s\n' "$UP_OUT"
   if [ "$UP_RC" = 0 ]; then
     UPGRADE_OK=1
-    remove_update_marker
+    if ! remove_update_marker; then
+      echo "update: could not clear the replacement marker at $TARGET/state/replacing.json" >&2
+      exit 1
+    fi
     break
   fi
   if [ "$UP_RC" = 3 ]; then
     # init.sh refused before replacing anything: restore nothing, release the lock, wait and retry.
-    remove_update_marker
+    remove_update_marker || exit 1
     UPGRADE_STARTED=0
     UPGRADE_OK=0
     NAMES=$(printf '%s\n' "$UP_OUT" | sed -n 's/^refusing: running work found; upgrade will not run while work is running: //p' | tail -n 1)

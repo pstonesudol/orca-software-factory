@@ -240,7 +240,7 @@ if [ "$UPGRADE" = 1 ]; then
     done < "$dest/added.txt"
     ROLLBACK_CMD="cp -pR $(printf '%q' "$dest/files")/. $(printf '%q' "$TARGET")/"
     if [ -n "$added_delete" ]; then ROLLBACK_CMD="$ROLLBACK_CMD && rm -f$added_delete"; fi
-    ROLLBACK_CMD="$ROLLBACK_CMD && rm -f $(printf '%q' "$REPLACING_MARKER")"
+    ROLLBACK_CMD="$ROLLBACK_CMD && $(replacing_generation_bump_command "$TARGET") && rm -f $(printf '%q' "$REPLACING_MARKER")"
     return 0
   }
   release_install_lock() {

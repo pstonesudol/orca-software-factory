@@ -16,6 +16,21 @@ LOCKS="$SF/state/locks"
 TMP="$SF/tmp"
 RUNNING_DIR="$SF/state/running"
 REPLACING_FILE="$SF/state/replacing.json"
+REPLACING_GENERATION_FILE="$SF/state/replacing-generation"
+# Capture the replacement generation before any startup work, including startup pruning, so a
+# replacement that finishes before this script publishes its running record is still detected.
+_factory_generation_token() {
+  local v
+  if [ -r "$REPLACING_GENERATION_FILE" ]; then
+    IFS= read -r v < "$REPLACING_GENERATION_FILE" || v=""
+    printf 'value:%s' "$v"
+  elif [ -e "$REPLACING_GENERATION_FILE" ]; then
+    printf 'unreadable'
+  else
+    printf 'missing'
+  fi
+}
+_FACTORY_GENERATION_START=$(_factory_generation_token)
 # FACTORY_READONLY=1 skips folder creation so read-only checks (setup/doctor.sh) can source this file.
 [ "${FACTORY_READONLY:-0}" = 1 ] || mkdir -p "$LOCKS" "$TMP" "$RUNNING_DIR" "$SF/logs"
 log() { # log ISSUE STAGE RESULT [EXTRA_JSON_OBJECT]
@@ -41,8 +56,10 @@ iso_to_epoch() {
 # itself in state/running/<pid>.json before its body runs, so setup/init.sh upgrade can wait for
 # running factory scripts instead of for worker claims. Only FACTORY_READONLY=1 and lock.sh show/show-dir
 # write no record. A shell whose $0 is not a readable script file also writes none. A script still checks
-# the replacement marker when no record could be written, and prints one warning when its record cannot
-# be written but still runs. The liveness check in setup/lib-running.sh uses the recorded process start
+# the replacement marker and the replacement generation it captured before starting its record work; if
+# either changed it removes its record, waits for the marker and restarts, so a replacement that finishes
+# while the script was still preparing its record is not missed. It prints one warning when its record
+# cannot be written but still runs. The liveness check in setup/lib-running.sh uses the recorded process start
 # time read with fixed LC_ALL=C and TZ=UTC0, so a dead process or a reused pid does not block even when
 # the record file is left behind; a pid missing from a partial ps reply, a failed or empty ps, a refused
 # kill -0 and any unclear answer count as alive. An EXIT trap removes the record when the script has no
@@ -254,13 +271,14 @@ _factory_marker_live() { # 0 when state/replacing.json is a live replacement mar
   [ "$age" -le 600 ]
 }
 _factory_marker_wait() {
-  local deadline now restart_path
+  local deadline now restart_path generation_now
   if _factory_skip_marker "${1:-}"; then return 0; fi
-  _factory_marker_live || return 0
+  generation_now=$(_factory_generation_token)
+  if ! _factory_marker_live && [ "$generation_now" = "${_FACTORY_GENERATION_START:-}" ]; then return 0; fi
   _factory_running_cleanup
-  # record-only (bin/owner-approve.sh) checks the marker once and reports a normal JSON error instead of
-  # waiting, restarting or exiting 75: it already parsed and shifted its arguments and owes the caller
-  # the contract in docs/OWNER-APPROVE-JSON.md.
+  # record-only (bin/owner-approve.sh and bin/settings.sh) checks the marker and generation once and
+  # reports a normal JSON error instead of waiting, restarting or exiting 75: it already owes the caller
+  # a JSON contract in docs/OWNER-APPROVE-JSON.md or docs/SETTINGS-JSON.md.
   if [ "${FACTORY_RUNNING_RECORD:-record}" = record-only ]; then
     _FACTORY_UPDATE_RUNNING=1
     return 0
