@@ -39,7 +39,7 @@ The installer takes six required values (`PROJECT_NAME`, `GITHUB_REPO`, `TEAM`, 
 - `upgrade` runs `setup/init.sh upgrade`.
 - `update` runs `setup/update.sh`: pauses intake, waits for running work, upgrades, runs doctor and turns intake back on.
 - `doctor` runs `setup/doctor.sh`.
-- `setup` runs `setup/setup.sh`: guided first-time setup for labels, bots and bot instructions (see [section 2c](#2c-guided-setup)).
+- `setup` runs `setup/setup.sh`: guided first-time setup for labels, bots, bot instructions, models, automations and the first dry run (see [section 2c](#2c-guided-setup)).
 - `report` runs `setup/report.sh`: writes one local bug report file with allowlisted facts about this machine and install, and uploads nothing.
 - `version` shows the version of the command and of the installed factory.
 - `help` shows the usage text.
@@ -96,8 +96,7 @@ setup/init.sh upgrade
 ## 2c. Guided setup
 
 After `orca-factory install`, run `orca-factory setup` to walk through what is left in seven numbered steps: labels, bots, bot instructions, models, automations, the first dry run and the optional dashboard.
-Each step shows `done`, `not done`, `unknown` or `skipped` from the real state, and the command can be stopped and run again at any time because it keeps no state of its own.
-Steps 4 to 6 are shown as not done with the guide page to follow; setting models, creating automations and running the first dry run are a follow-up.
+Each step shows `done`, `not done`, `unknown` or `skipped` from the real state, and the command can be stopped and run again at any time because its record lives in `state/setup.json` under the install folder.
 
 - Labels: lists the exact missing names per Linear team and where to create them in Linear (Team settings, Labels); it never creates a label and never asks for a Linear token.
 - Bots: lists the missing bots by name and purpose and the manual steps; it never calls `orca bot create`, reports a duplicate name and never fixes it, and checks the result with `orca bot list`.
@@ -111,6 +110,16 @@ Steps 4 to 6 are shown as not done with the guide page to follow; setting models
   A previously missing file gets the normal new-file mode, 0666 with the umask applied, not the temporary file's 0600.
   A symlinked `SOUL.md` or bot folder, live or dangling, is reported and never written through, and an unreadable or invalid `bot.json` makes step 3 `unknown`.
   A folder under `~/.orca/bots/` with no `bot.json` is named in a short note and skipped; it never makes step 3 `unknown` by itself.
+- Models: after a yes, each existing Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage and Complex Escalation bot gets its agent and model from the first entry of its `models.<role>` policy list with `orca bot set`, using `--agent claude --model <model>` for a `claude/<model>` entry and `--agent opencode --model <id>` for every other entry.
+  A successful set is recorded in `state/setup.json`; the step is done when every record equals the current policy value, unknown when a record is missing or a bot is missing or duplicated in `orca bot list`, and not done when a policy entry is unfilled or placeholder or a record is stale.
+  The Installer has no policy entry, is skipped and listed as a manual choice; setup prints a per-bot line for each bot and names the exact agent and model in a dry run, and one failing `orca bot set` is reported with its exit code while the other bots are still set.
+- Automations: after a yes, setup reads `orca automations list --json`, matches the five scheduled sweeps (Factory intake sweep, Factory health sweep, Factory idea sweep, Factory approval sweep and Factory score summary) by exact name, and creates only the missing ones with `orca automations create` using the trigger, precheck and prompt from `automations/create-automations.sh`.
+  An existing name is never created again, a deleted automation shows as missing again even with a state record, and each successful create is recorded in `state/setup.json`.
+  Setup refuses to create when there is no single Factory Lead bot, skips a sweep whose prompt file is unreadable or whose precheck file is missing, and lists the event automations and the GitLab webhook as manual choices in the Orca UI; it never creates an event automation and never reads or writes a webhook URL.
+- First dry run: after a yes, setup runs `bin/watchdog.sh --dry`, `bin/recover.sh --dry` and `precheck-intake.sh` from the install folder with stdin from `/dev/null`, always all three in order.
+  Exit 0 passes for the first two and exit 0 or 1 passes for the precheck; any other exit fails, the output of each command is printed unchanged above its result line, and a pass records `dryRun` with `"result": "pass"` and the three exit codes in `state/setup.json`.
+  A failure records nothing and prints the next step; a missing or non-executable script is reported as a fail with its path, and `--sf` pointing away from `~/.orca/software-factory` makes the step unknown and runs nothing because the installed scripts resolve their own install folder.
+  A dry run of setup prints the commands it would run and runs none of them.
 - `<factory-lead-bot-id>`: when exactly one Factory Lead exists and the Architect `SOUL.md` still holds the placeholder, step 3 is not done.
   If the file equals the rendered template apart from that placeholder, a terminal yes or `--yes` fills the id, with a backup.
   If it has other content as well, setup shows a diff and asks at a terminal before replacing only the placeholder, with a backup; `--yes` never changes that file and without a terminal it is left and listed as remaining.
@@ -133,7 +142,7 @@ Steps 4 to 6 are shown as not done with the guide page to follow; setting models
 
 Exit 0 means every step is done and `setup/doctor.sh` passes, 1 means anything is left (including an unknown status or a `setup/doctor.sh` FAIL), and 2 means a usage error or an unreadable install.
 A failed read inside a step is shown as `unknown` and never as missing.
-The command never sets `enabled` to true, never turns on merging, never changes `intake-policy.json`, and writes nothing outside `~/.orca/bots/<folder>/SOUL.md` (never through a symlink) and `backups/setup-<timestamp>/`.
+The command never sets `enabled` to true, never turns on merging, never changes `intake-policy.json`, and writes nothing outside `~/.orca/bots/<folder>/SOUL.md` (never through a symlink), `backups/setup-<timestamp>/` and `state/setup.json`.
 
 ## 3. Edit the policy
 
@@ -181,7 +190,7 @@ Enable `ideas.enabled` for the idea sweep. On `spec-ready` choose `approve-split
 
 Create ten Orca bots: Factory Lead, Architect, Spec Validator, Developer, QA Validator, PR Maintenance, Code Reviewer, Lightweight Triage, Complex Escalation and Installer. `bin/run.sh` decides per policy entry: an entry written as `claude/<model>` starts in Claude Code with `--agent claude --model <model>` (the `claude/` prefix stripped), and every other entry starts through OpenCode with `--agent opencode --model <id>`. See [guide/bot-setup.md](../docs/guide/bot-setup.md#bot-setup-one-time-manual) for which agent and model to set on each bot, the mixed-list rule, the commands, and the pitfalls found in practice. Copy each rendered `SOUL.md` from `~/.orca/software-factory/bots-rendered/` into its bot folder under `~/.orca/bots/`, and set each bot's agent and model with the commands in that guide. Put the Factory Lead's bot id into the Architect SOUL.md where it says `<factory-lead-bot-id>`. Set `FACTORY_LEAD_BOT_ID` at install time only when the id is already known; otherwise, after creating the bots, replace `<factory-lead-bot-id>` by hand in the Architect SOUL.md under `~/.orca/bots/`.
 
-For a quicker route, run `orca-factory setup` (see [section 2c](#2c-guided-setup)): it lists the missing bots by name and purpose, then checks and fills each rendered `SOUL.md` in the bot folder matched by the id in `bot.json`.
+For a quicker route, run `orca-factory setup` (see [section 2c](#2c-guided-setup)): it lists the missing bots by name and purpose, checks and fills each rendered `SOUL.md` in the bot folder matched by the id in `bot.json`, and can set each bot's agent and model from the policy after a yes.
 
 The default is that bots never merge, which needs nothing from you. If your global agent instructions also say agents must never merge a pull request, that stays true. Only add a narrow carve-out (see `docs/guide/merge.md`, "Merge mode choices") if you decide to let the factory merge.
 
@@ -199,7 +208,7 @@ Each install needs the owner's approval on its Linear ticket: the owner adds the
 
 Review `~/.orca/software-factory/prompts/create-automations.sh`, then run its commands from `~/.orca/software-factory/`. The scheduled sweeps (intake, health, idea, approval and the weekly score summary) can be created from the CLI. The four event automations (CI failed, review comment, issue created, issue moved) were scoped in the Orca UI, and the exact CLI scope syntax is not verified, so create those in the UI.
 
-For a quicker route, run `orca-factory setup` (see [section 2c](#2c-guided-setup)): it shows the automations step as not done with this guide to follow, and ends with `setup/doctor.sh` and a plain list of what is left.
+For a quicker route, run `orca-factory setup` (see [section 2c](#2c-guided-setup)): it creates the missing scheduled sweeps by exact name after a yes, lists the event automations as manual, and ends with `setup/doctor.sh` and a plain list of what is left.
 
 ## 7. Dry runs, then one ticket
 
@@ -208,6 +217,8 @@ For a quicker route, run `orca-factory setup` (see [section 2c](#2c-guided-setup
 3. Make a throwaway ticket whose title starts with `[FACTORY E2E TEST]` and list that prefix in `linear.excludedTitlePrefixes`.
 4. Pick one small, self-contained ticket, set `linear.onlyIssues` to it, set `enabled` to true, and watch it through. With `merge.allowBotMerge` false the factory reports the pull request as ready and you merge it by hand; the `merge-approved` label or `/merge` comment works only once bot merging is switched on (see [guide/merge.md](../docs/guide/merge.md#merge-mode-choices)).
 5. Clear `onlyIssues` only after that works. Consider `auto` merge mode much later, if ever; `auto` also needs `merge.allowBotMerge` true.
+
+For a quicker route, run `orca-factory setup` (see [section 2c](#2c-guided-setup)): it runs `bin/watchdog.sh --dry`, `bin/recover.sh --dry` and `precheck-intake.sh` after a yes and records a pass in `state/setup.json`.
 
 ## 8. If something goes wrong
 
