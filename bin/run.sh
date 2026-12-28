@@ -123,13 +123,55 @@ esac
 # finished fix never reads a kind left from an earlier start and a fix started by hand without
 # bin/remediate.sh's pending bookkeeping counts as a real-problem round; the confirmed or adopted
 # start writes this start's own record through apply_fix_start_update or the journal file.
+# For a fix started by hand, the same write keeps clashCountedHead only when the pull request's
+# current head is exactly that recorded head; when the head differs or cannot be read it removes
+# the proof so the round is real. A start by bin/remediate.sh keeps its own rule (its pending
+# bookkeeping removes the proof for a real round and keeps it for a clash round). A failed start
+# restores the proof to what it was before the write.
+FIX_PROOF_CHANGED=0; FIX_PROOF_HAD=0; FIX_PROOF_JSON=null; CLR_F=""
+restore_fix_proof() {
+  [ "${FIX_PROOF_CHANGED:-0}" = 1 ] || return 0
+  [ -n "${CLR_F:-}" ] && [ -f "$CLR_F" ] || return 0
+  if [ "$FIX_PROOF_HAD" = 1 ]; then
+    jq --argjson v "$FIX_PROOF_JSON" '.clashCountedHead=$v' "$CLR_F" > "$CLR_F.tmp.$$" && mv "$CLR_F.tmp.$$" "$CLR_F" || true
+  else
+    jq 'del(.clashCountedHead)' "$CLR_F" > "$CLR_F.tmp.$$" && mv "$CLR_F.tmp.$$" "$CLR_F" || true
+  fi
+  FIX_PROOF_CHANGED=0
+}
 if [ "$S" = fix ]; then
   CLR_F="$(claim_dir "$K")/state.json"
-  if [ -f "$CLR_F" ] && jq -e 'has("lastFixRoundKind") or has("lastFixRoundDispatch")' "$CLR_F" >/dev/null 2>&1; then
-    jq 'del(.lastFixRoundKind, .lastFixRoundDispatch)' "$CLR_F" > "$CLR_F.tmp.$$" && mv "$CLR_F.tmp.$$" "$CLR_F"
+  if [ -f "$CLR_F" ]; then
+    if jq -e 'has("clashCountedHead")' "$CLR_F" >/dev/null 2>&1; then
+      FIX_PROOF_HAD=1
+      FIX_PROOF_JSON=$(jq -c '.clashCountedHead' "$CLR_F" 2>/dev/null) || FIX_PROOF_JSON=null
+    fi
+    HAND_FIX=1
+    if jq -e '(.fixStartPending | type) == "object"' "$CLR_F" >/dev/null 2>&1; then HAND_FIX=0; fi
+    NEED_CLEAR=0
+    if jq -e 'has("lastFixRoundKind") or has("lastFixRoundDispatch")' "$CLR_F" >/dev/null 2>&1; then NEED_CLEAR=1; fi
+    REMOVE_PROOF=0
+    if [ "$HAND_FIX" = 1 ] && [ "$FIX_PROOF_HAD" = 1 ]; then
+      COUNTED_HEAD=$(jq -r 'if (.clashCountedHead | type) == "string" then .clashCountedHead else "" end' "$CLR_F" 2>/dev/null) || COUNTED_HEAD=""
+      PR_NUM=$(jq -r '.prNumber // empty' "$CLR_F" 2>/dev/null) || PR_NUM=""
+      CUR_PR_HEAD=""
+      if [[ "$PR_NUM" =~ ^[0-9]+$ ]]; then
+        CUR_PR_HEAD=$(retry cr_view "$REPO_GH" "$PR_NUM" headSha 2>/dev/null | jq -r '.headSha // empty' 2>/dev/null) || CUR_PR_HEAD=""
+      fi
+      if [ -z "$COUNTED_HEAD" ] || [ -z "$CUR_PR_HEAD" ] || [ "$CUR_PR_HEAD" != "$COUNTED_HEAD" ]; then REMOVE_PROOF=1; fi
+    fi
+    if [ "$NEED_CLEAR" = 1 ] || [ "$REMOVE_PROOF" = 1 ]; then
+      if [ "$REMOVE_PROOF" = 1 ]; then
+        jq 'del(.lastFixRoundKind, .lastFixRoundDispatch, .clashCountedHead)' "$CLR_F" > "$CLR_F.tmp.$$" && mv "$CLR_F.tmp.$$" "$CLR_F"
+        FIX_PROOF_CHANGED=1
+      else
+        jq 'del(.lastFixRoundKind, .lastFixRoundDispatch)' "$CLR_F" > "$CLR_F.tmp.$$" && mv "$CLR_F.tmp.$$" "$CLR_F"
+      fi
+    fi
   fi
 fi
 if ! "$SF/bin/claimctl.sh" set-json "$K" startInProgress "$(jq -nc --arg s "$S" --arg w "$W" --arg at "$(date -u +%FT%TZ)" --arg by "run-${K}-$$" '{stage:$s,worktree:$w,at:$at,by:$by}')"; then
+  restore_fix_proof
   echo "could not record a start mark for $K, starting no worker" >&2
   log "$K" "$S" "could not record a start mark, starting no worker"
   exit 1
@@ -153,7 +195,7 @@ for CAND in "${CANDIDATES[@]}"; do
   while IFS= read -r ARG; do
     AGENT_ARGS[${#AGENT_ARGS[@]}]="$ARG"
   done < <(worker_agent_args "$CAND")
-  ERR=$(mktemp "$TMP/worker-start-err.XXXXXX") || { [ "$RP_CLEARED" = 1 ] && { jq --argjson p "$PRIOR_RP" '. + $p' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS"; }; exit 1; }
+  ERR=$(mktemp "$TMP/worker-start-err.XXXXXX") || { restore_fix_proof; [ "$RP_CLEARED" = 1 ] && { jq --argjson p "$PRIOR_RP" '. + $p' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS"; }; exit 1; }
   OUT=$(orca orchestration worker-start --worktree "path:$W" "${AGENT_ARGS[@]}" --spec-file "$F" --for exit --timeout-ms 1800000 --json 2>"$ERR"); RC=$?
   STDERR=$(cat "$ERR" 2>/dev/null); rm -f "$ERR"
   D=$(start_dispatch_id "$OUT")
@@ -177,6 +219,7 @@ for CAND in "${CANDIDATES[@]}"; do
     fi
     [ -n "$NOTE" ] && EXTRA="${EXTRA:+$EXTRA; }$NOTE"
     log "$K" "$S" "worker start result unknown for model $CAND: $REASON${EXTRA:+; $EXTRA}; starting no other model"
+    [ -z "$D" ] && restore_fix_proof
     if [ "$RP_CLEARED" = 1 ]; then
       jq --argjson p "$PRIOR_RP" '. + $p' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS"
     fi
@@ -187,6 +230,7 @@ done
 if [ "$STARTED" != 1 ]; then
   log "$K" "$S" "worker start FAILED"
   "$SF/bin/claimctl.sh" set-field "$K" startInProgress null
+  restore_fix_proof
   if [ "$RP_CLEARED" = 1 ]; then
     jq --argjson p "$PRIOR_RP" '. + $p' "$CS" > "$CS.tmp.$$" && mv "$CS.tmp.$$" "$CS"
   fi
