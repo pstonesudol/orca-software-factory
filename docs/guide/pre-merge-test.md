@@ -6,7 +6,7 @@ An optional pre-merge test is a commit status that must pass on the exact commit
 When a repository sets `preMergeStatus`, the factory waits for that status and adds the pull request label in `preMergeStatusLabel` so the test workflow starts on the current head.
 The factory removes that label first when it is already there, then adds it again, and it waits for the status to pass.
 Most websites do not need this extra test, and enabling it makes every merge slower because the merge waits for the extra run.
-Your project must already have such a test on its forge, and the factory never creates one.
+Your project must already have such a test in its GitHub or GitLab project, and the factory never creates one.
 The factory itself runs only on macOS, as `CONTRIBUTING.md` and section 1 of `setup/INSTALL.md` say, so Windows here means a Windows test job in your project's own CI, not a Windows factory.
 GitLab repositories skip the gate because their merge requests do not use these commit statuses.
 
@@ -25,6 +25,7 @@ The default wait is 180 minutes, and you can change it in the policy after setup
 ## Example macOS workflow
 
 Save this as `.github/workflows/pre-merge-macos.yml` and set `preMergeStatus` to `tests macOS`.
+The `test` job runs pull request code with read only permissions, and the separate `pending` and `report` jobs are the only ones allowed to post the commit status.
 The `actions/checkout` step is pinned by commit SHA, and you should replace the placeholder with a real 40 character commit SHA and pin every other action the same way.
 
 ```yaml
@@ -34,44 +35,50 @@ on:
     types: [labeled]
 permissions:
   contents: read
-  statuses: write
 jobs:
-  macos:
-    if: github.event.label.name == 'ci: macos'
+  pending:
+    if: "github.event.label.name == 'ci: macos'"
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - run: gh api "repos/$REPO/statuses/$HEAD_SHA" -f state=pending -f context="tests macOS"
+  test:
+    needs: [pending]
+    if: "github.event.label.name == 'ci: macos'"
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@<40-character-commit-sha>
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - name: Post pending status
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          gh api "repos/$REPO/statuses/$HEAD_SHA" \
-            -f state=pending \
-            -f context="tests macOS"
-      - name: Run the macOS test
-        run: ./scripts/test-macos.sh
-      - name: Post commit status
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          RESULT: ${{ job.status }}
-        run: |
+      - run: ./scripts/test-macos.sh
+  report:
+    needs: [test]
+    if: "!cancelled() && github.event.label.name == 'ci: macos'"
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      RESULT: ${{ needs.test.result }}
+    steps:
+      - run: |
           if [ "$RESULT" = "success" ]; then state=success; else state=failure; fi
-          gh api "repos/$REPO/statuses/$HEAD_SHA" \
-            -f state="$state" \
-            -f context="tests macOS"
+          gh api "repos/$REPO/statuses/$HEAD_SHA" -f state="$state" -f context="tests macOS"
 ```
 
 ## Example Windows workflow
 
 Save this as `.github/workflows/pre-merge-windows.yml` and set `preMergeStatus` to `tests Windows` and `preMergeStatusLabel` to `ci: windows`.
+This example sets `defaults.run.shell: bash`, so every step runs in bash on the Windows runner.
+The `test` job runs pull request code with read only permissions, and the separate `pending` and `report` jobs post the commit status.
 The `actions/checkout` step is pinned by commit SHA here too, and replace the placeholder with a real 40 character commit SHA and pin every other action the same way.
 
 ```yaml
@@ -81,39 +88,46 @@ on:
     types: [labeled]
 permissions:
   contents: read
-  statuses: write
+defaults:
+  run:
+    shell: bash
 jobs:
-  windows:
-    if: github.event.label.name == 'ci: windows'
+  pending:
+    if: "github.event.label.name == 'ci: windows'"
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - run: gh api "repos/$REPO/statuses/$HEAD_SHA" -f state=pending -f context="tests Windows"
+  test:
+    needs: [pending]
+    if: "github.event.label.name == 'ci: windows'"
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@<40-character-commit-sha>
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - name: Post pending status
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          gh api "repos/$REPO/statuses/$HEAD_SHA" \
-            -f state=pending \
-            -f context="tests Windows"
-      - name: Run the Windows test
-        run: ./scripts/test-windows.sh
-      - name: Post commit status
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          RESULT: ${{ job.status }}
-        run: |
+      - run: ./scripts/test-windows.sh
+  report:
+    needs: [test]
+    if: "!cancelled() && github.event.label.name == 'ci: windows'"
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      RESULT: ${{ needs.test.result }}
+    steps:
+      - run: |
           if [ "$RESULT" = "success" ]; then state=success; else state=failure; fi
-          gh api "repos/$REPO/statuses/$HEAD_SHA" \
-            -f state="$state" \
-            -f context="tests Windows"
+          gh api "repos/$REPO/statuses/$HEAD_SHA" -f state="$state" -f context="tests Windows"
 ```
 
 ## Labels and bot merging
