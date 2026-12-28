@@ -4,7 +4,8 @@
 # after proving from the claim that the pull request is the one the dashboard showed.
 # It only records the label; it never merges. See docs/OWNER-APPROVE-JSON.md.
 # Exit codes: 0 approved, 2 bad arguments, 3 unreadable policy or claim,
-# 4 refused, 5 changed, 6 forge unreadable, 7 label left behind.
+# 4 refused, 5 changed, 6 forge unreadable, 7 label left behind,
+# 129, 130, 143 interrupted by HUP, INT or TERM.
 # shellcheck disable=SC2034 # read by bin/lib.sh when sourced
 FACTORY_DEFER_PROJECT=1
 export FACTORY_DEFER_PROJECT
@@ -90,8 +91,8 @@ if [ "$HAVE_PR" != 1 ] || [[ ! "$PR_INPUT" =~ ^[1-9][0-9]*$ ]]; then
   bad_arguments "--pr must be a positive whole number."
 fi
 PR_ARG=$PR_INPUT
-if [ "$HAVE_HEAD" != 1 ] || [[ ! "$HEAD_ARG" =~ ^[0-9a-fA-F]{7,64}$ ]]; then
-  bad_arguments "--head must be 7 to 64 hex characters."
+if [ "$HAVE_HEAD" != 1 ] || { [[ ! "$HEAD_ARG" =~ ^[0-9a-f]{40}$ ]] && [[ ! "$HEAD_ARG" =~ ^[0-9a-f]{64}$ ]]; }; then
+  bad_arguments "--head must be a full lowercase commit (40 or 64 hexadecimal characters)."
 fi
 if [ "$HAVE_REPO" = 1 ] && [[ ! "$REPO_ARG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
   bad_arguments "--repo must be a repository slug."
@@ -107,6 +108,7 @@ CURRENT_REPO=""
 CURRENT_PR=$PR_ARG
 
 emit_answer() { # EXIT CODE MESSAGE APPROVED CHANGED LABEL_LEFT_BEHIND
+  trap '' TERM INT HUP
   local ec=$1 code=$2 msg=$3 approved=${4:-false} changed=${5:-false} left=${6:-false}
   jq -nc --arg code "$code" --arg msg "$msg" --arg ticket "$KEY" \
     --arg repo "$CURRENT_REPO" --arg head "$CURRENT_HEAD" --arg diff "$CURRENT_DIFF" \
@@ -123,6 +125,24 @@ emit_answer() { # EXIT CODE MESSAGE APPROVED CHANGED LABEL_LEFT_BEHIND
   printf '%s\n' "$msg" >&4
   exit "$ec"
 }
+
+signal_exit() { # SIGNAL CODE
+  local sig=$1 code=$2
+  trap '' TERM INT HUP
+  if declare -F _factory_running_cleanup >/dev/null 2>&1; then _factory_running_cleanup; fi
+  if [ "${LABEL_MAYBE_ADDED:-0}" = 1 ] && [ -n "${LABEL:-}" ] && [ -n "${REPO_GH:-}" ]; then
+    LABEL_MAYBE_ADDED=0
+    if ! gh_try cr_label_remove "$REPO_GH" "$PR" "$LABEL" >/dev/null 2>&1; then
+      emit_answer 7 label-left-behind "The label $LABEL was left on $REPO_GH pull request $PR and must be removed by hand." false false true
+    fi
+  fi
+  emit_answer "$code" interrupted "The command was stopped by SIG$sig before it finished; no approval was recorded."
+}
+# Install the stop signal traps before the policy and shared helper scripts are read,
+# so a signal can always print a JSON answer with what is available here.
+trap 'signal_exit TERM 143' TERM
+trap 'signal_exit INT 130' INT
+trap 'signal_exit HUP 129' HUP
 
 agent_session_detected() {
   local v val
@@ -165,7 +185,8 @@ LABEL=""
 LABEL_MAYBE_ADDED=0
 
 cleanup() {
-  _factory_running_cleanup
+  trap '' TERM INT HUP
+  if declare -F _factory_running_cleanup >/dev/null 2>&1; then _factory_running_cleanup; fi
   if [ "${LABEL_MAYBE_ADDED:-0}" = 1 ] && [ -n "${LABEL:-}" ] && [ -n "${REPO_GH:-}" ]; then
     LABEL_MAYBE_ADDED=0
     gh_try cr_label_remove "$REPO_GH" "$PR" "$LABEL" >/dev/null 2>&1 || true
@@ -178,21 +199,6 @@ cleanup() {
   rm -f "$GH_TRY_FILE" "${TMP:-}/ghtry-$$.err" 2>/dev/null || true
 }
 trap cleanup EXIT
-signal_exit() { # CODE
-  local code=$1
-  trap '' TERM INT HUP
-  _factory_running_cleanup
-  if [ "${LABEL_MAYBE_ADDED:-0}" = 1 ] && [ -n "${LABEL:-}" ] && [ -n "${REPO_GH:-}" ]; then
-    LABEL_MAYBE_ADDED=0
-    if ! gh_try cr_label_remove "$REPO_GH" "$PR" "$LABEL" >/dev/null 2>&1; then
-      emit_answer 7 label-left-behind "The label $LABEL was left on $REPO_GH pull request $PR and must be removed by hand." false false true
-    fi
-  fi
-  exit "$code"
-}
-trap 'signal_exit 143' TERM
-trap 'signal_exit 130' INT
-trap 'signal_exit 129' HUP
 
 policy_readable() {
   [ -f "$POL" ] && [ -r "$POL" ] || return 1
@@ -283,11 +289,14 @@ allow_bot_merge || emit_answer 4 bot-merge-off "Bot merging is off for this repo
 LOCK_OWNER="owner-approve-$$"
 CLAIM_LOCK_OWNER="$LOCK_OWNER"
 export CLAIM_LOCK_OWNER
-LOCK_HELD=0
+# Mark the lock as held before taking it: a stop signal that lands while claimctl
+# is acquiring would otherwise leave the lock behind until it counts as stale. The
+# unlock below is owner guarded, so a mark cleared late never releases another run's lock.
+LOCK_HELD=1
 if ! claimctl_run lock "$KEY" >/dev/null 2>&1; then
+  LOCK_HELD=0
   emit_answer 4 claim-busy "The claim lock is held by another process."
 fi
-LOCK_HELD=1
 
 check_claim_for_approval
 AWAIT_HEAD=$C_AWAIT_HEAD
@@ -368,6 +377,10 @@ if [ "$SECOND_HEAD" != "$LIVE_HEAD" ]; then
   emit_answer 5 changed "The pull request head moved after the approval label was added." false true false
 fi
 
+# The approval is final: the label is on the pull request and the head did not
+# move. Ignore stop signals from this point so the answer, the exit code and the
+# label always agree.
+trap '' TERM INT HUP
 LABEL_MAYBE_ADDED=0
 EXTRA=$(jq -nc --arg ticket "$KEY" --arg repo "$REPO_GH" --argjson pr "$PR" \
   --arg head "$LIVE_HEAD" --arg diff "$DIFF_SHA" \

@@ -83,6 +83,40 @@ EOS
 printf '#!/bin/bash\necho "orca $*" >> "$STUB_LOG"\necho stub\n' > "$T/stub/orca"
 chmod +x "$T/stub/gh" "$T/stub/orca"
 export PATH="$T/stub:/usr/bin:/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
+REAL_JQ=$(command -v jq) || { echo "jq is required" >&2; exit 2; }
+export STUB_REAL_JQ="$REAL_JQ"
+cat > "$T/stub/signal_owner" <<'EOS'
+#!/bin/bash
+# Send SIG to the outermost ancestor running owner-approve.sh.
+sig=$1 target="" pid=$PPID
+while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
+  args=$(ps -o args= -p "$pid" 2>/dev/null || true)
+  case "$args" in
+    *owner-approve.sh*) target=$pid;;
+  esac
+  pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+done
+[ -n "$target" ] || exit 1
+kill -s "$sig" "$target" 2>/dev/null || exit 1
+EOS
+cat > "$T/stub/jq" <<'EOS'
+#!/bin/bash
+# Wrap jq to send a stop signal at a chosen owner-approve.sh step.
+sig="" prev=""
+for a in "$@"; do
+  if [ "$prev" = "--arg" ]; then
+    case "$a" in
+      code) [ -n "${STUB_SIGNAL_ON_ANSWER:-}" ] && sig=$STUB_SIGNAL_ON_ANSWER;;
+      diff) [ -n "${STUB_SIGNAL_ON_EXTRA:-}" ] && sig=$STUB_SIGNAL_ON_EXTRA;;
+      t) [ -n "${STUB_SIGNAL_ON_LOG:-}" ] && sig=$STUB_SIGNAL_ON_LOG;;
+    esac
+  fi
+  prev=$a
+done
+if [ -n "$sig" ]; then "$(dirname "$0")/signal_owner" "$sig" || true; fi
+exec "$STUB_REAL_JQ" "$@"
+EOS
+chmod +x "$T/stub/signal_owner" "$T/stub/jq"
 for p in setup bin shim prechecks automations bots; do cp -R "$D/$p" "$T/template/$p" || exit 2; done
 cp -R "$D/ofs/scorers" "$T/template/ofs/scorers" || exit 2
 cp "$D/docs/PLAYBOOK.md" "$T/template/docs/PLAYBOOK.md" || exit 2
@@ -99,6 +133,7 @@ APP="$SFT/bin/owner-approve.sh"
 POLF="$SFT/intake-policy.json"
 HEAD="0123456789abcdef0123456789abcdef01234567"
 HEAD2="fedcba9876543210fedcba9876543210fedcba98"
+HEAD64="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 DIFF_TEXT='diff --git a b'
 DIFF_HASH=$(printf '%s\n' "$DIFF_TEXT" | shasum -a 256 | cut -c1-16)
 pass=0; fail=0
@@ -146,7 +181,9 @@ reset_run() {
     STUB_SECOND_VIEW_FAIL=0 STUB_SECOND_VIEW_NONJSON=0 \
     STUB_LABELS_FAIL=0 STUB_LABELS_FAIL_AFTER_ADD=0 STUB_LABELS_NONJSON=0 STUB_DIFF_FAIL=0 \
     STUB_REMOVE_FAIL=0 STUB_ADD_FAIL=0 STUB_ADD_FAIL_APPLIED=0 STUB_DIFF_TEXT="$DIFF_TEXT" \
-    STUB_SIGNAL_AFTER_ADD='' STUB_SIGNAL_ON_LABELS=''
+    STUB_SIGNAL_AFTER_ADD='' STUB_SIGNAL_ON_LABELS='' \
+    STUB_SIGNAL_ON_ANSWER='' STUB_SIGNAL_ON_EXTRA='' STUB_SIGNAL_ON_LOG='' \
+    STUB_SIGNAL_ON_UNLOCK='' STUB_SIGNAL_ON_SOURCE='' STUB_SIGNAL_ON_SOURCE_SIGNAL=''
 }
 run_cmd() {
   out=$(env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE -u CLAUDE_CODE_IS_COWORK \
@@ -373,18 +410,48 @@ for sig in TERM INT HUP; do
   run_cmd ENG-1 --pr 7 --head "$HEAD" --json
   export STUB_SIGNAL_AFTER_ADD=''
   ok "a $sig signal after the label exits $want_rc, removes the label this run added and releases the lock" "[ $rc = $want_rc ] && [ \"\$(grep -c -- '--remove-label merge-approved' '$STUB_LOG')\" = 1 ] && ! labels_has_approved && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+  ok "a $sig signal after the label prints one JSON interrupted answer" "one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"interrupted\" and .ok==false and .approved==false and .changed==false and .labelLeftBehind==false' >/dev/null"
 done
 reset_run
 export STUB_SIGNAL_AFTER_ADD=TERM STUB_REMOVE_FAIL=1
 run_cmd ENG-1 --pr 7 --head "$HEAD" --json
 export STUB_SIGNAL_AFTER_ADD='' STUB_REMOVE_FAIL=0
 ok "a signal after the label whose removal fails exits 7 label-left-behind" "[ $rc = 7 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"label-left-behind\" and .approved==false and .labelLeftBehind==true' >/dev/null && labels_has_approved && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+
+echo "--- stop signals after the approval is final"
+for sig in TERM INT HUP; do
+  reset_run
+  export STUB_SIGNAL_ON_EXTRA=$sig
+  run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+  export STUB_SIGNAL_ON_EXTRA=''
+  ok "a $sig signal during the extra work after the label is verified still exits 0 approved with one JSON" "[ $rc = 0 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"approved\" and .ok==true and .approved==true and .changed==false and .labelLeftBehind==false' >/dev/null"
+  ok "a $sig signal during the extra work after the label is verified leaves the label on the pull request and releases the lock" "labels_has_approved && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+  reset_run
+  export STUB_SIGNAL_ON_LOG=$sig
+  run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+  export STUB_SIGNAL_ON_LOG=''
+  ok "a $sig signal during the approval log after the label is verified still exits 0 approved with one JSON" "[ $rc = 0 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"approved\" and .ok==true and .approved==true and .changed==false and .labelLeftBehind==false' >/dev/null"
+  ok "a $sig signal during the approval log after the label is verified leaves the label on the pull request and releases the lock" "labels_has_approved && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+done
+
+echo "--- stop signals while an answer is being written"
+for sig in TERM INT HUP; do
+  reset_run
+  printf '%s\n' "$HEAD2" > "$STUB_HEAD_FILE"
+  export STUB_SIGNAL_ON_ANSWER=$sig
+  run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+  export STUB_SIGNAL_ON_ANSWER=''
+  ok "a $sig signal while an answer is being written exits 5 with one changed JSON" "[ $rc = 5 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"changed\" and .ok==false and .approved==false and .changed==true and .labelLeftBehind==false' >/dev/null"
+  ok "a $sig signal while an answer is being written adds no label and releases the lock" "! labels_has_approved && [ -z \"\$(label_writes)\" ] && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+done
+
 reset_run
 printf 'merge-approved\n' > "$STUB_LABELS_FILE"
 export STUB_SIGNAL_ON_LABELS=TERM
 run_cmd ENG-1 --pr 7 --head "$HEAD" --json
 export STUB_SIGNAL_ON_LABELS=''
 ok "a TERM signal before the add exits 143, leaves a label that was already there and releases the lock" "[ $rc = 143 ] && labels_has_approved && [ -z \"\$(grep -F -- '--remove-label' '$STUB_LOG')\" ] && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+ok "a TERM signal before the add prints one JSON interrupted answer" "one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"interrupted\" and .ok==false and .approved==false and .labelLeftBehind==false' >/dev/null"
 
 echo "--- unreadable forge answers never approve"
 reset_run
@@ -444,6 +511,96 @@ run_cmd ENG-1 --pr 7 --head "$HEAD" --json
 FACTORY_SF="$SFT" FACTORY_POLICY="$POLF" FACTORY_PROJECT="Test App" "$SFT/bin/lock.sh" release claim-test-app-ENG-1 other-owner
 ok "a held claim lock refuses with exit 4 claim-busy and no forge call" "[ $rc = 4 ] && printf '%s' \"\$out\" | jq -e '.code==\"claim-busy\" and .approved==false' >/dev/null && [ \"\$(gh_calls)\" = 0 ] && ! labels_has_approved"
 
+echo "--- stop signal while taking the claim lock"
+cp -p "$SFT/bin/claimctl.sh" "$SFT/bin/claimctl-real.sh"
+cat > "$SFT/bin/claimctl.sh" <<'EOS'
+#!/bin/bash
+if [ "${1:-}" = unlock ] && [ -n "${STUB_SIGNAL_ON_UNLOCK:-}" ]; then
+  pid=$PPID
+  args=""
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
+    args=$(ps -o args= -p "$pid" 2>/dev/null || true)
+    case "$args" in
+      *owner-approve.sh*) kill -s "$STUB_SIGNAL_ON_UNLOCK" "$pid" 2>/dev/null || true; break;;
+    esac
+    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+  done
+fi
+"$(dirname "$0")/claimctl-real.sh" "$@"
+st=$?
+if [ "${1:-}" = lock ] && [ -n "${STUB_SIGNAL_ON_LOCK:-}" ]; then
+  pid=$PPID
+  args=""
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
+    args=$(ps -o args= -p "$pid" 2>/dev/null || true)
+    case "$args" in
+      *owner-approve.sh*) kill -s "$STUB_SIGNAL_ON_LOCK" "$pid" 2>/dev/null || true; break;;
+    esac
+    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+  done
+fi
+exit "$st"
+EOS
+chmod +x "$SFT/bin/claimctl.sh"
+LOCK_DIR="$SFT/state/locks/claim-test-app-ENG-1"
+for sig in TERM INT HUP; do
+  case "$sig" in
+    TERM) want_rc=143;;
+    INT) want_rc=130;;
+    HUP) want_rc=129;;
+  esac
+  reset_run
+  rm -rf "$LOCK_DIR"
+  export STUB_SIGNAL_ON_LOCK=$sig
+  run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+  export STUB_SIGNAL_ON_LOCK=''
+  ok "a $sig signal while taking the claim lock exits $want_rc with one interrupted answer and no lock left" "[ $rc = $want_rc ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"interrupted\" and .ok==false and .approved==false and .changed==false and .labelLeftBehind==false' >/dev/null && [ ! -d '$LOCK_DIR' ] && [ \"\$(gh_calls)\" = 0 ]"
+done
+reset_run
+FACTORY_SF="$SFT" FACTORY_POLICY="$POLF" FACTORY_PROJECT="Test App" "$SFT/bin/lock.sh" acquire claim-test-app-ENG-1 other-owner 5
+export STUB_SIGNAL_ON_LOCK=TERM
+run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+export STUB_SIGNAL_ON_LOCK=''
+ok "a TERM signal while taking another run's claim lock exits 143 with one interrupted answer" "[ $rc = 143 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"interrupted\" and .ok==false and .approved==false' >/dev/null"
+ok "a stop signal during a failed claim lock acquisition leaves another run's lock and owner untouched" "[ -d '$LOCK_DIR' ] && [ \"\$(jq -r '.owner // empty' '$LOCK_DIR/owner.json' 2>/dev/null)\" = other-owner ] && [ \"\$(gh_calls)\" = 0 ]"
+FACTORY_SF="$SFT" FACTORY_POLICY="$POLF" FACTORY_PROJECT="Test App" "$SFT/bin/lock.sh" release claim-test-app-ENG-1 other-owner
+
+echo "--- stop signal during cleanup"
+for sig in TERM INT HUP; do
+  reset_run
+  printf '%s\n' "$HEAD2" > "$STUB_HEAD_FILE"
+  export STUB_SIGNAL_ON_UNLOCK=$sig
+  run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+  export STUB_SIGNAL_ON_UNLOCK=''
+  ok "a $sig signal during cleanup after a changed answer exits 5 with one changed JSON" "[ $rc = 5 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"changed\" and .ok==false and .approved==false and .changed==true and .labelLeftBehind==false' >/dev/null"
+  ok "a $sig signal during cleanup after a changed answer leaves no label and releases the lock" "! labels_has_approved && [ -z \"\$(label_writes)\" ] && [ ! -d '$LOCK_DIR' ]"
+done
+cp -p "$SFT/bin/claimctl-real.sh" "$SFT/bin/claimctl.sh"
+rm -f "$SFT/bin/claimctl-real.sh"
+
+echo "--- stop signals while the shared helper scripts are sourced"
+for src in lib.sh approval-diff.sh; do
+  cp -p "$SFT/bin/$src" "$SFT/bin/$src.orig"
+  {
+    printf '%s\n' 'if [ "${STUB_SIGNAL_ON_SOURCE:-}" = "'"$src"'" ]; then kill -s "${STUB_SIGNAL_ON_SOURCE_SIGNAL:?}" $$; fi'
+    cat "$SFT/bin/$src.orig"
+  } > "$SFT/bin/$src"
+  for sig in TERM INT HUP; do
+    case "$sig" in
+      TERM) want_rc=143;;
+      INT) want_rc=130;;
+      HUP) want_rc=129;;
+    esac
+    reset_run
+    export STUB_SIGNAL_ON_SOURCE=$src STUB_SIGNAL_ON_SOURCE_SIGNAL=$sig
+    run_cmd ENG-1 --pr 7 --head "$HEAD" --json
+    export STUB_SIGNAL_ON_SOURCE='' STUB_SIGNAL_ON_SOURCE_SIGNAL=''
+    ok "a $sig signal while $src is being sourced exits $want_rc with one interrupted answer and no label or lock" "[ $rc = $want_rc ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"interrupted\" and .ok==false and .approved==false and .changed==false and .labelLeftBehind==false' >/dev/null && ! labels_has_approved && [ ! -d '$SFT/state/locks/claim-test-app-ENG-1' ]"
+  done
+  cp -p "$SFT/bin/$src.orig" "$SFT/bin/$src"
+  rm -f "$SFT/bin/$src.orig"
+done
+
 echo "--- argument validation"
 reset_run
 # shellcheck disable=SC2034 # used by the ok assertion below
@@ -459,15 +616,29 @@ for bad_case in \
   'ENG-1|--pr|0|--head|HEAD|--json' \
   'ENG-1|--pr|7|--head|xyz|--json' \
   'ENG-1|--pr|7|--head|abc|--json' \
+  'ENG-1|--pr|7|--head|SHORTHEAD|--json' \
+  'ENG-1|--pr|7|--head|UPPERHEAD|--json' \
   'ENG-1|--pr|7|--head|HEAD|--json|--bogus' \
   'ENG-1|--pr|7|--pr|8|--head|HEAD|--json' \
   'ENG-1|--pr|7|--head|HEAD|--json|--json'; do
   IFS='|' read -ra parts <<< "$bad_case"
   args=()
-  for p in "${parts[@]}"; do if [ "$p" = "HEAD" ]; then args+=("$HEAD"); else args+=("$p"); fi; done
+  for p in "${parts[@]}"; do
+    case "$p" in
+      HEAD) args+=("$HEAD");;
+      SHORTHEAD) args+=("${HEAD:0:7}");;
+      UPPERHEAD) args+=("$(printf '%s' "$HEAD" | tr 'a-f' 'A-F')");;
+      *) args+=("$p");;
+    esac
+  done
   run_cmd "${args[@]}"
   ok "bad arguments '$bad_case' exit 2 with bad-arguments and usage" "[ $rc = 2 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e '.code==\"bad-arguments\" and .ok==false' >/dev/null && grep -q 'Usage:' '$T/err' && [ \"\$(gh_calls)\" = 0 ]"
 done
+reset_run
+printf '%s\n' "$HEAD64" > "$STUB_HEAD_FILE"
+claim_set '.awaitingHead="'"$HEAD64"'"'
+run_cmd ENG-1 --pr 7 --head "$HEAD64" --json
+ok "a 64 character lowercase head is still accepted and approved" "[ $rc = 0 ] && one_json \"\$out\" && printf '%s' \"\$out\" | jq -e --arg h '$HEAD64' '.code==\"approved\" and .approved==true and .head==\$h' >/dev/null"
 
 echo "--- switch agreement with status.sh"
 switch_case() { # LABEL EXPECTED POLICY_FILTER
@@ -522,9 +693,17 @@ done
 echo "--- contract documents"
 DOC="$D/docs/OWNER-APPROVE-JSON.md"
 ok "docs/OWNER-APPROVE-JSON.md exists and links STATUS-JSON.md" "[ -f '$DOC' ] && grep -Fq '[STATUS-JSON.md](STATUS-JSON.md)' '$DOC'"
-for code in approved already-approved bad-arguments policy-unreadable claim-unreadable switch-off agent-session wrong-stage wrong-pull-request wrong-repository bot-merge-off pull-request-merged pull-request-closed claim-busy changed forge-unreadable label-left-behind; do
+for code in approved already-approved bad-arguments policy-unreadable claim-unreadable switch-off agent-session wrong-stage wrong-pull-request wrong-repository bot-merge-off pull-request-merged pull-request-closed claim-busy changed forge-unreadable label-left-behind interrupted; do
   ok "the contract documents code $code" "grep -Fq -- '$code' '$DOC'"
 done
+for ec in 143 130 129; do
+  ok "the contract lists exit code $ec with interrupted" "grep -Eq '\\| $ec \\|[^|]*interrupted' '$DOC'"
+done
+ok "the contract says --head must be a full lowercase commit" "grep -Fq 'must be a full lowercase commit' '$DOC'"
+ok "the contract says a short or uppercase --head is refused" "grep -Fq 'short or uppercase commit is refused' '$DOC'"
+ok "the contract says signals are ignored once the approval is final" "grep -Fq 'Once the approval is final' '$DOC' && grep -Fq 'TERM\`, \`INT\` and \`HUP\` are ignored' '$DOC'"
+ok "the contract says signals are ignored while writing an answer and during cleanup" "grep -Fq 'at the start of writing an answer and of the exit cleanup' '$DOC'"
+ok "the contract says the traps are installed before the helper scripts are sourced" "grep -Fq 'traps are installed after argument validation' '$DOC' && grep -Fq 'before \`bin/lib.sh\` and \`bin/approval-diff.sh\` are sourced' '$DOC'"
 for sig in $SIGNALS; do
   ok "the contract names agent signal $sig" "grep -Fq -- '$sig' '$DOC'"
 done
