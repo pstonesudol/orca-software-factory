@@ -183,18 +183,21 @@ ok "missing snapshot overwrote nothing" "cmp '$T/merge4.before' '$SFT/bin/merge.
 ok "missing snapshot wrote no file in home" "[ \"\$(snap)\" = '$S0' ]"
 ok "missing snapshot policy untouched" "cmp '$T/pol4.before' '$SFT/intake-policy.json'"
 
-echo "--- active claim"
+echo "--- active claim with a live worker does not block"
 fresh h5
 install
 cp "$SFT/intake-policy.json" "$T/pol5.before"
 mkdir -p "$SFT/state/claims/test-app/ENG-1"
-printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","owner":"factory-lead","startedAt":"2026-01-01T00:00:00Z","attempts":0,"stage":"claimed","stageStartedAt":"2026-01-01T00:00:00Z"}' > "$SFT/state/claims/test-app/ENG-1/state.json"
+printf '%s\n' '{"issue":"ENG-1","repo":"acme/test-app","owner":"factory-lead","startedAt":"2026-01-01T00:00:00Z","attempts":0,"stage":"dev","stageStartedAt":"2026-01-01T00:00:00Z","dispatchId":"disp-live-1"}' > "$SFT/state/claims/test-app/ENG-1/state.json"
+cp "$SFT/state/claims/test-app/ENG-1/state.json" "$T/claim5.before"
 append_line bin/merge.sh '# TEMPLATE CLAIM CHANGE' "template claim change"
-S0=$(snap)
 upgrade >"$T/u5" 2>&1; rc=$?
-ok "active claim refuses upgrade" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u5' && grep -q 'ENG-1' '$T/u5'"
-ok "active claim changed no file or snapshot" "[ \"\$(snap)\" = '$S0' ]"
-ok "active claim policy untouched" "cmp '$T/pol5.before' '$SFT/intake-policy.json'"
+if [ "$rc" != 0 ]; then cat "$T/u5" >&2; fi
+ok "a claim with a live worker and no running script lets upgrade through" "[ $rc = 0 ] && grep -q 'TEMPLATE CLAIM CHANGE' '$SFT/bin/merge.sh'"
+ok "the upgrade reports scripts mode and does not wait for the claim" "grep -q 'running work scan mode: scripts' '$T/u5' && grep -q 'active claim(s) not waited for: ENG-1' '$T/u5'"
+ok "the claim state.json is byte identical after upgrade" "cmp '$T/claim5.before' '$SFT/state/claims/test-app/ENG-1/state.json'"
+ok "the upgrade leaves no replacement marker" "[ ! -e '$SFT/state/replacing.json' ]"
+ok "active claim upgrade policy untouched" "cmp '$T/pol5.before' '$SFT/intake-policy.json'"
 
 echo "--- active claim in another repository"
 fresh h9
@@ -202,15 +205,14 @@ install
 base env PROJECT_NAME="Other App" GITHUB_REPO=acme/other-app "$T/template/setup/init.sh" add-repo </dev/null >"$T/add9" 2>&1 || { cat "$T/add9" >&2; exit 2; }
 cp "$SFT/intake-policy.json" "$T/pol9.before"
 mkdir -p "$SFT/state/claims/other-app/ENG-2"
-printf '%s\n' '{"issue":"ENG-2","repo":"acme/other-app","owner":"factory-lead","startedAt":"2026-01-01T00:00:00Z","attempts":0,"stage":"claimed","stageStartedAt":"2026-01-01T00:00:00Z"}' > "$SFT/state/claims/other-app/ENG-2/state.json"
+printf '%s\n' '{"issue":"ENG-2","repo":"acme/other-app","owner":"factory-lead","startedAt":"2026-01-01T00:00:00Z","attempts":0,"stage":"dev","stageStartedAt":"2026-01-01T00:00:00Z","dispatchId":"disp-live-2"}' > "$SFT/state/claims/other-app/ENG-2/state.json"
+cp "$SFT/state/claims/other-app/ENG-2/state.json" "$T/claim9.before"
 append_line bin/merge.sh '# TEMPLATE OTHER REPO CLAIM CHANGE' "template other repo claim change"
-cp "$SFT/bin/merge.sh" "$T/merge9.before"
-cp "$SFT/snapshot/manifest.json" "$T/manifest9.before"
 mkdir -p "$SFT/state/claims/test-app"
-S0=$(snap)
 FACTORY_PROJECT="Test App" upgrade >"$T/u9" 2>&1; rc=$?
-ok "other repo active claim refuses upgrade even when FACTORY_PROJECT selects this repo" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u9' && grep -q 'ENG-2' '$T/u9'"
-ok "other repo claim refusal changes no file in home" "[ \"\$(snap)\" = '$S0' ] && cmp '$T/merge9.before' '$SFT/bin/merge.sh' && cmp '$T/manifest9.before' '$SFT/snapshot/manifest.json'"
+if [ "$rc" != 0 ]; then cat "$T/u9" >&2; fi
+ok "other repo active claim does not block upgrade even when FACTORY_PROJECT selects this repo" "[ $rc = 0 ] && grep -q 'TEMPLATE OTHER REPO CLAIM CHANGE' '$SFT/bin/merge.sh' && grep -q 'active claim(s) not waited for: ENG-2' '$T/u9'"
+ok "the other repo claim state.json is byte identical" "cmp '$T/claim9.before' '$SFT/state/claims/other-app/ENG-2/state.json'"
 ok "other repo claim policy untouched" "cmp '$T/pol9.before' '$SFT/intake-policy.json'"
 
 echo "--- active claim in an excluded repository"
@@ -220,14 +222,13 @@ base env PROJECT_NAME="Other App" GITHUB_REPO=acme/other-app "$T/template/setup/
 jq '.linear.excludedProjects = ["Other App"]' "$SFT/intake-policy.json" > "$T/pol11.tmp" && mv "$T/pol11.tmp" "$SFT/intake-policy.json"
 cp "$SFT/intake-policy.json" "$T/pol11.before"
 mkdir -p "$SFT/state/claims/other-app/ENG-3"
-printf '%s\n' '{"issue":"ENG-3","repo":"acme/other-app","owner":"factory-lead","startedAt":"2026-01-01T00:00:00Z","attempts":0,"stage":"claimed","stageStartedAt":"2026-01-01T00:00:00Z"}' > "$SFT/state/claims/other-app/ENG-3/state.json"
+printf '%s\n' '{"issue":"ENG-3","repo":"acme/other-app","owner":"factory-lead","startedAt":"2026-01-01T00:00:00Z","attempts":0,"stage":"dev","stageStartedAt":"2026-01-01T00:00:00Z","dispatchId":"disp-live-3"}' > "$SFT/state/claims/other-app/ENG-3/state.json"
+cp "$SFT/state/claims/other-app/ENG-3/state.json" "$T/claim11.before"
 append_line bin/merge.sh '# TEMPLATE EXCLUDED CLAIM CHANGE' "template excluded repo claim change"
-cp "$SFT/bin/merge.sh" "$T/merge11.before"
-cp "$SFT/snapshot/manifest.json" "$T/manifest11.before"
-S0=$(snap)
 upgrade >"$T/u11" 2>&1; rc=$?
-ok "active claim in an excluded repository refuses upgrade" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u11' && grep -q 'ENG-3' '$T/u11'"
-ok "excluded repo claim refusal changes no file in home" "[ \"\$(snap)\" = '$S0' ] && cmp '$T/merge11.before' '$SFT/bin/merge.sh' && cmp '$T/manifest11.before' '$SFT/snapshot/manifest.json'"
+if [ "$rc" != 0 ]; then cat "$T/u11" >&2; fi
+ok "active claim in an excluded repository does not block upgrade" "[ $rc = 0 ] && grep -q 'TEMPLATE EXCLUDED CLAIM CHANGE' '$SFT/bin/merge.sh' && grep -q 'active claim(s) not waited for: ENG-3' '$T/u11'"
+ok "excluded repo claim state.json is byte identical" "cmp '$T/claim11.before' '$SFT/state/claims/other-app/ENG-3/state.json'"
 ok "excluded repo claim policy untouched" "cmp '$T/pol11.before' '$SFT/intake-policy.json'"
 
 echo "--- parked and awaiting-approval claims do not block"
@@ -252,17 +253,17 @@ upgrade >"$T/u16" 2>&1; rc=$?
 ok "awaiting-approval claim with no live worker does not block upgrade" "[ $rc = 0 ] && grep -q 'TEMPLATE AWAITING CHANGE' '$SFT/bin/merge.sh'"
 ok "awaiting-approval claim that did not block is named in an informational line" "grep -q 'parked claim(s) skipped' '$T/u16' && grep -q 'ENG-16' '$T/u16'"
 
-echo "--- parked claim with a live worker blocks"
+echo "--- parked claim with a live worker does not block"
 fresh h17
 install
 mkdir -p "$SFT/state/claims/test-app/ENG-17"
 printf '%s\n' '{"issue":"ENG-17","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-17"}' > "$SFT/state/claims/test-app/ENG-17/state.json"
+cp "$SFT/state/claims/test-app/ENG-17/state.json" "$T/claim17.before"
 append_line bin/merge.sh '# TEMPLATE PARKED LIVE CHANGE' "template parked live change"
-cp "$SFT/bin/merge.sh" "$T/merge17.before"
-S0=$(snap)
 upgrade >"$T/u17" 2>&1; rc=$?
-ok "parked claim with a live dispatchId refuses upgrade and names it" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u17' && grep -q 'ENG-17' '$T/u17'"
-ok "parked live worker refusal changes no file" "cmp '$T/merge17.before' '$SFT/bin/merge.sh' && [ \"\$(snap)\" = '$S0' ]"
+if [ "$rc" != 0 ]; then cat "$T/u17" >&2; fi
+ok "parked claim with a live dispatchId does not block upgrade" "[ $rc = 0 ] && grep -q 'TEMPLATE PARKED LIVE CHANGE' '$SFT/bin/merge.sh'"
+ok "the parked live claim state.json is byte identical" "cmp '$T/claim17.before' '$SFT/state/claims/test-app/ENG-17/state.json'"
 
 echo "--- a stopped dispatch on a parked claim does not block"
 fresh h17b
@@ -273,17 +274,18 @@ append_line bin/merge.sh '# TEMPLATE PARKED STOPPED CHANGE' "template parked sto
 upgrade >"$T/u17b" 2>&1; rc=$?
 ok "parked claim whose worker is recorded stopped does not block upgrade" "[ $rc = 0 ] && grep -q 'TEMPLATE PARKED STOPPED CHANGE' '$SFT/bin/merge.sh'"
 
-echo "--- a pending stale dispatch on a parked claim blocks"
+echo "--- a pending stale dispatch on a parked claim does not block"
 fresh h17c
 install
 mkdir -p "$SFT/state/claims/test-app/ENG-17C"
 printf '%s\n' '{"issue":"ENG-17C","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-new","stoppedDispatchId":"disp-new","staleDispatchIds":["disp-old"]}' > "$SFT/state/claims/test-app/ENG-17C/state.json"
 append_line bin/merge.sh '# TEMPLATE STALE DISPATCH CHANGE' "template stale dispatch change"
 upgrade >"$T/u17c" 2>&1; rc=$?
-ok "parked claim with a pending staleDispatchIds worker refuses upgrade and names it" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u17c' && grep -q 'ENG-17C' '$T/u17c'"
+if [ "$rc" != 0 ]; then cat "$T/u17c" >&2; fi
+ok "parked claim with a pending staleDispatchIds worker does not block upgrade" "[ $rc = 0 ] && grep -q 'TEMPLATE STALE DISPATCH CHANGE' '$SFT/bin/merge.sh'"
 printf '%s\n' '{"issue":"ENG-17C","repo":"acme/test-app","stage":"spec","onHold":true,"staleDispatchId":"disp-ancient"}' > "$SFT/state/claims/test-app/ENG-17C/state.json"
 upgrade >"$T/u17d" 2>&1; rc=$?
-ok "parked claim with a pending singular staleDispatchId worker refuses upgrade" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u17d' && grep -q 'ENG-17C' '$T/u17d'"
+ok "parked claim with a pending singular staleDispatchId worker does not block upgrade" "[ $rc = 0 ]"
 rm -rf "$SFT/state/claims/test-app/ENG-17C"
 upgrade >"$T/u17e" 2>&1; rc=$?
 ok "after the stale dispatch is cleared the parked claim upgrade succeeds" "[ $rc = 0 ] && grep -q 'TEMPLATE STALE DISPATCH CHANGE' '$SFT/bin/merge.sh'"
@@ -298,21 +300,54 @@ upgrade >"$T/u19" 2>&1; rc=$?
 ok "parked claim with a finished unrecorded worker does not block upgrade" "[ $rc = 0 ] && grep -q 'TEMPLATE PARKED FINISHED CHANGE' '$SFT/bin/merge.sh'"
 ok "parked finished-worker claim is named in the informational line" "grep -q 'parked claim(s) skipped' '$T/u19' && grep -q 'ENG-19' '$T/u19'"
 
-echo "--- parked claim with unreadable or unknown worker state blocks"
+echo "--- parked claim with unreadable, unknown or live worker does not block in scripts mode"
 fresh h20
 install
 append_line bin/merge.sh '# TEMPLATE WORKER UNKNOWN CHANGE' "template worker unknown change"
 mkdir -p "$SFT/state/claims/test-app/ENG-20"
 printf '%s\n' '{"issue":"ENG-20","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-unreadable-20"}' > "$SFT/state/claims/test-app/ENG-20/state.json"
 upgrade >"$T/u20a" 2>&1; rc=$?
-ok "parked claim with an unreadable worker state refuses upgrade and names it" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u20a' && grep -q 'ENG-20' '$T/u20a'"
+if [ "$rc" != 0 ]; then cat "$T/u20a" >&2; fi
+ok "parked claim with an unreadable worker state does not block in scripts mode" "[ $rc = 0 ] && grep -q 'TEMPLATE WORKER UNKNOWN CHANGE' '$SFT/bin/merge.sh'"
 printf '%s\n' '{"issue":"ENG-20","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-unknown-20"}' > "$SFT/state/claims/test-app/ENG-20/state.json"
 upgrade >"$T/u20b" 2>&1; rc=$?
-ok "parked claim with an unknown worker state refuses upgrade and names it" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u20b' && grep -q 'ENG-20' '$T/u20b'"
+ok "parked claim with an unknown worker state does not block in scripts mode" "[ $rc = 0 ]"
 printf '%s\n' '{"issue":"ENG-20","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-live-20"}' > "$SFT/state/claims/test-app/ENG-20/state.json"
 upgrade >"$T/u20c" 2>&1; rc=$?
-ok "parked claim with a live worker refuses upgrade and names it" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u20c' && grep -q 'ENG-20' '$T/u20c'"
-ok "unreadable, unknown and live worker refusals change no file" "! grep -q 'TEMPLATE WORKER UNKNOWN CHANGE' '$SFT/bin/merge.sh'"
+ok "parked claim with a live worker does not block in scripts mode" "[ $rc = 0 ]"
+
+echo "--- a live recorded script refuses upgrade and is named"
+fresh h23
+install
+append_line bin/merge.sh '# TEMPLATE LIVE SCRIPT CHANGE' "template live script change"
+cp "$SFT/bin/merge.sh" "$T/merge23.before"
+sleep 30 & rpid=$!
+rstart=$(ps -o lstart= -p "$rpid" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+jq -nc --argjson pid "$rpid" --arg startedAt "$rstart" --arg script "merge.sh" --arg at "$(date -u +%FT%TZ)" \
+  '{pid:$pid,startedAt:$startedAt,script:$script,at:$at}' > "$SFT/state/running/$rpid.json"
+S0=$(snap)
+upgrade >"$T/u23" 2>&1; rc=$?
+kill "$rpid" 2>/dev/null; wait "$rpid" 2>/dev/null || true
+ok "a live recorded script refuses upgrade and is named" "[ $rc = 1 ] && grep -q 'refusing: running work found' '$T/u23' && grep -q 'merge.sh' '$T/u23'"
+ok "the recorded script refusal changes no file in home" "[ \"\$(snap)\" = '$S0' ] && cmp '$T/merge23.before' '$SFT/bin/merge.sh'"
+ok "the recorded script refusal leaves no replacement marker" "[ ! -e '$SFT/state/replacing.json' ]"
+
+echo "--- an install without running record compat uses the strict wait and says why"
+fresh h24
+install
+grep -v '^FACTORY_COMPAT_CHAT=' "$SFT/bin/lib.sh" > "$T/lib24.tmp" && cp "$T/lib24.tmp" "$SFT/bin/lib.sh"
+mkdir -p "$SFT/state/claims/test-app/ENG-24"
+printf '%s\n' '{"issue":"ENG-24","repo":"acme/test-app","stage":"dev","dispatchId":"disp-live-24"}' > "$SFT/state/claims/test-app/ENG-24/state.json"
+append_line bin/merge.sh '# TEMPLATE STRICT FALLBACK CHANGE' "template strict fallback change"
+cp "$SFT/bin/merge.sh" "$T/merge24.before"
+S0=$(snap)
+upgrade >"$T/u24" 2>&1; rc=$?
+ok "a missing installed compat number uses the strict wait, names the claim and says why" "[ $rc = 1 ] && grep -q 'running work scan mode: strict' '$T/u24' && grep -q 'fallback reason: FACTORY_COMPAT_CHAT is missing in installed' '$T/u24' && grep -q 'refusing: running work found' '$T/u24' && grep -q 'ENG-24' '$T/u24'"
+ok "the strict fallback refusal changes no file in home" "[ \"\$(snap)\" = '$S0' ] && cmp '$T/merge24.before' '$SFT/bin/merge.sh'"
+cp "$T/template/bin/lib.sh" "$SFT/bin/lib.sh"
+sed 's/^FACTORY_COMPAT_RECORDS=.*/FACTORY_COMPAT_RECORDS=2/' "$SFT/bin/lib.sh" > "$T/lib24b.tmp" && cp "$T/lib24b.tmp" "$SFT/bin/lib.sh"
+upgrade >"$T/u24b" 2>&1; rc=$?
+ok "a different installed records number uses the strict wait and says why" "[ $rc = 1 ] && grep -q 'running work scan mode: strict' '$T/u24b' && grep -q 'fallback reason: FACTORY_COMPAT_RECORDS differs' '$T/u24b' && grep -q 'refusing: running work found' '$T/u24b' && grep -q 'ENG-24' '$T/u24b'"
 
 echo "--- held merge-queue, e2e and pr locks block"
 fresh h18
@@ -526,6 +561,7 @@ cp "$D/bin/merge.sh" "$T/template/bin/merge.sh"
 git -C "$T/template" add -A && git -C "$T/template" -c user.name=Test -c user.email=test@example.com commit -qm "reset merge after lock failure case"
 fresh hb4
 install
+grep -v '^FACTORY_COMPAT_CHAT=' "$SFT/bin/lib.sh" > "$T/libhb4.tmp" && cp "$T/libhb4.tmp" "$SFT/bin/lib.sh"
 append_line bin/merge.sh '# TEMPLATE SIGNAL CHANGE' "template signal change"
 mkdir -p "$SFT/state/claims/test-app/ENG-B4"
 printf '%s\n' '{"issue":"ENG-B4","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-settled-b4"}' > "$SFT/state/claims/test-app/ENG-B4/state.json"
@@ -535,7 +571,7 @@ i=0; while [ ! -f "$T/hb4.started" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1
 ok "standalone upgrade holds the install lock before interruption" "[ -d '$SFT/state/locks/install' ] && [ -f '$T/hb4.started' ]"
 kill -TERM "$pid" 2>/dev/null || true
 wait "$pid"; rc=$?
-ok "an interrupted standalone upgrade releases its install lock and changes nothing" "[ $rc != 0 ] && [ ! -d '$SFT/state/locks/install' ] && ! grep -q 'TEMPLATE SIGNAL CHANGE' '$SFT/bin/merge.sh'"
+ok "an interrupted standalone upgrade releases its install lock and changes nothing" "[ $rc != 0 ] && [ ! -d '$SFT/state/locks/install' ] && ! grep -q 'TEMPLATE SIGNAL CHANGE' '$SFT/bin/merge.sh' && [ ! -e '$SFT/state/replacing.json' ]"
 
 echo "--- standalone upgrade accepts a caller that already holds the install lock"
 fresh hb5

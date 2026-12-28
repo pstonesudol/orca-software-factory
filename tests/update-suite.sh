@@ -63,6 +63,20 @@ mk_claim() { # KEY STAGE [EXTRA_JSON]
   printf '{"issue":"%s","repo":"acme/test-app","stage":"%s"%s}\n' "$1" "$2" "${3:+,$3}" > "$SFT/state/claims/test-app/$1/state.json"
 }
 rm_claim() { rm -rf "$SFT/state/claims/test-app/$1"; }
+mk_record() { # SCRIPT: start a live process and write its running record in SFT
+  sleep 60 &
+  REC_PID=$!
+  local st
+  st=$(ps -o lstart= -p "$REC_PID" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  mkdir -p "$SFT/state/running"
+  jq -nc --argjson pid "$REC_PID" --arg startedAt "$st" --arg script "$1" --arg at "$(date -u +%FT%TZ)" \
+    '{pid:$pid,startedAt:$startedAt,script:$script,at:$at}' > "$SFT/state/running/$REC_PID.json"
+}
+rm_record() { # PID
+  kill "$1" 2>/dev/null || true
+  wait "$1" 2>/dev/null || true
+  rm -f "$SFT/state/running/$1.json"
+}
 run_update() { # OUT_FILE ARGS...
   local out="$T/$1"; shift
   rc=0
@@ -79,13 +93,16 @@ reset_template
 fresh hdry
 append_template bin/merge.sh '# UPDATE DRY MARKER' "template dry change"
 mk_claim ENG-DRY dev
+mk_record dry.sh; dry_rec_pid=$REC_PID
 cp "$SFT/intake-policy.json" "$T/pol.dry.before"
 S0=$(tree_stat "$HOME" | shasum | cut -c1-16)
 run_update dry.out --dry-run --offline; r=$rc
 ok "dry run exits 0 without a terminal or --yes" "[ $r = 0 ]"
-ok "dry run names the running work it would wait for" "grep -q 'would wait for: ENG-DRY' '$T/dry.out' && grep -q 'would pause intake for' '$T/dry.out'"
+ok "dry run prints scripts mode and names the live recorded script it would wait for" "grep -q 'running work scan mode: scripts' '$T/dry.out' && grep -q 'would wait for: dry.sh' '$T/dry.out' && grep -q 'would pause intake for' '$T/dry.out'"
+ok "dry run reports the active claim as not waited for" "grep -q 'active claims not waited for: ENG-DRY' '$T/dry.out'"
 ok "dry run shows what the upgrade would change" "grep -q 'WOULD UPGRADE bin/merge.sh' '$T/dry.out' && grep -q 'nothing written' '$T/dry.out'"
 ok "dry run writes no file, sets no pause and takes no lock" "[ \"\$(tree_stat \"\$HOME\" | shasum | cut -c1-16)\" = '$S0' ] && [ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ] && cmp -s '$T/pol.dry.before' '$SFT/intake-policy.json'"
+rm_record "$dry_rec_pid"
 
 echo "--- a real run without a terminal and without --yes is refused"
 run_update noyes.out --offline; r=$rc
@@ -108,34 +125,35 @@ ok "the run reports the summary with doctor and intake back on" "grep -q 'Update
 ok "intake-policy.json bytes and enabled are unchanged" "cmp -s '$T/pol.park.before' '$SFT/intake-policy.json' && jq -e '.enabled == false' '$SFT/intake-policy.json' >/dev/null"
 ok "the pause file is gone after success and the install lock is released" "[ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ]"
 
-echo "--- waiting for running work keeps the pause, then upgrades and clears it"
+echo "--- waiting for a recorded live script keeps the pause, then upgrades and clears it"
 reset_template
 fresh hwait
 append_template bin/merge.sh '# UPDATE WAIT MARKER' "template wait change"
-mk_claim ENG-WAIT dev
+mk_record wait.sh; wait_rec_pid=$REC_PID
 env HOME="$HOME" SF_TARGET="$SFT" "$T/template/setup/update.sh" --yes --offline --timeout-minutes 2 --poll-seconds 1 </dev/null >"$T/wait.out" 2>&1 &
 pid=$!
 ok "pause file appears while running work is waited for" "wait_for_file '$SFT/state/intake-pause.json' 400"
 ok "the pause records our owner, reason and a live expiry" "jq -e '(.owner|startswith(\"orca-factory-update:\")) and .reason==\"orca-factory update\" and (.expiresAt|type)==\"string\"' '$SFT/state/intake-pause.json' >/dev/null"
 ok "the install lock is not taken while waiting" "[ ! -d '$SFT/state/locks/install' ]"
-rm_claim ENG-WAIT
+rm_record "$wait_rec_pid"
 wait "$pid"; r=$?
 ok "update succeeds once the running work finishes" "[ $r = 0 ] && grep -q 'UPDATE WAIT MARKER' '$SFT/bin/merge.sh'"
-ok "the wait names what it waited for in the output and summary" "grep -q 'waiting for running work: ENG-WAIT' '$T/wait.out' && grep -q 'waited for: ENG-WAIT' '$T/wait.out'"
-ok "the pause file is gone after success" "[ ! -e '$SFT/state/intake-pause.json' ]"
+ok "the wait names what it waited for in the output and summary" "grep -q 'waiting for running work: wait.sh' '$T/wait.out' && grep -q 'waited for: wait.sh' '$T/wait.out'"
+ok "the pause file is gone after success and the marker is gone" "[ ! -e '$SFT/state/intake-pause.json' ] && [ ! -e '$SFT/state/replacing.json' ]"
 ok "intake-policy.json enabled is still false and bytes unchanged" "jq -e '.enabled == false' '$SFT/intake-policy.json' >/dev/null"
 
 echo "--- with nil timeout the wait gives up, changes nothing and names the blocker"
 reset_template
 fresh htimeout
 append_template bin/merge.sh '# UPDATE TIMEOUT MARKER' "template timeout change"
-mk_claim ENG-TIMEOUT dev
+mk_record timeout.sh; timeout_rec_pid=$REC_PID
 cp "$SFT/intake-policy.json" "$T/pol.timeout.before"
 cp "$SFT/bin/merge.sh" "$T/merge.timeout.before"
 S1=$(tree_stat "$SFT/bin" "$SFT/snapshot" | shasum | cut -c1-16)
 S_CLAIMS=$(tree_stat "$SFT/state/claims" | shasum | cut -c1-16)
 run_update timeout.out --yes --offline --timeout-minutes 0 --poll-seconds 0; r=$rc
-ok "a timed out wait exits 1 and names the blocker" "[ $r = 1 ] && grep -q 'gave up after 0 minutes; still running: ENG-TIMEOUT' '$T/timeout.out'"
+rm_record "$timeout_rec_pid"
+ok "a timed out wait exits 1 and names the blocker" "[ $r = 1 ] && grep -q 'gave up after 0 minutes; still running: timeout.sh' '$T/timeout.out'"
 ok "a timed out wait changes no live or snapshot file" "cmp -s '$T/merge.timeout.before' '$SFT/bin/merge.sh' && [ \"\$(tree_stat \"\$SFT/bin\" \"\$SFT/snapshot\" | shasum | cut -c1-16)\" = '$S1' ]"
 ok "a timed out wait leaves the claims unchanged" "[ \"\$(tree_stat \"\$SFT/state/claims\" | shasum | cut -c1-16)\" = '$S_CLAIMS' ]"
 ok "a timed out wait makes no backup and clears the pause and lock" "! ls -d '$SFT'/backups/update-* >/dev/null 2>&1 && [ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ]"
@@ -145,12 +163,12 @@ echo "--- poll-seconds longer than the timeout never starts the upgrade"
 reset_template
 fresh hpoll
 append_template bin/merge.sh '# UPDATE POLL TIMEOUT MARKER' "template poll timeout change"
-mk_claim ENG-POLL dev
+mk_record poll.sh; poll_rec_pid=$REC_PID
 env HOME="$HOME" SF_TARGET="$SFT" "$T/template/setup/update.sh" --yes --offline --timeout-minutes 0.02 --poll-seconds 3 </dev/null >"$T/poll.out" 2>&1 &
 pid=$!
-i=0; while ! grep -q 'waiting for running work: ENG-POLL' "$T/poll.out" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+i=0; while ! grep -q 'waiting for running work: poll.sh' "$T/poll.out" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done
 sleep 1.5
-rm_claim ENG-POLL
+rm_record "$poll_rec_pid"
 wait "$pid"; r=$?
 ok "a poll longer than the timeout gives up instead of upgrading after the deadline" "[ $r = 1 ] && grep -q 'gave up after 0.02 minutes' '$T/poll.out'"
 ok "the timed out poll changed no file and made no backup" "! grep -q 'UPDATE POLL TIMEOUT MARKER' '$SFT/bin/merge.sh' && ! ls -d '$SFT'/backups/update-* >/dev/null 2>&1 && [ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ]"
@@ -159,15 +177,15 @@ echo "--- an expired pause stops the upgrade before it starts"
 reset_template
 fresh hexpired
 append_template bin/merge.sh '# UPDATE EXPIRED PAUSE MARKER' "template expired pause change"
-mk_claim ENG-EXP dev
+mk_record expire.sh; expire_rec_pid=$REC_PID
 env HOME="$HOME" SF_TARGET="$SFT" "$T/template/setup/update.sh" --yes --offline --timeout-minutes 5 --poll-seconds 1 </dev/null >"$T/expired.out" 2>&1 &
 pid=$!
 ok "pause appears before the expiry test swaps it" "wait_for_file '$SFT/state/intake-pause.json' 400"
-i=0; while ! grep -q 'waiting for running work: ENG-EXP' "$T/expired.out" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+i=0; while ! grep -q 'waiting for running work: expire.sh' "$T/expired.out" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done
 past=$(utc_ago 5 M)
 owner=$(jq -r '.owner // "unknown"' "$SFT/state/intake-pause.json")
 jq -nc --arg o "$owner" --arg t "$past" '{owner:$o,reason:"expired pause",setAt:$t,expiresAt:$t}' > "$SFT/state/intake-pause.json"
-rm_claim ENG-EXP
+rm_record "$expire_rec_pid"
 wait "$pid"; r=$?
 ok "an expired pause makes update exit 1 before the upgrade" "[ $r = 1 ] && grep -q 'intake pause is no longer live' '$T/expired.out'"
 ok "an expired pause leaves installed files unchanged with no backup" "! grep -q 'UPDATE EXPIRED PAUSE MARKER' '$SFT/bin/merge.sh' && ! ls -d '$SFT'/backups/update-* >/dev/null 2>&1 && [ ! -d '$SFT/state/locks/install' ]"
@@ -226,9 +244,13 @@ if [ "\${1:-}" = "acquire" ] && [ "\${2:-}" = "install" ]; then
   echo "acquire \${3:-}" >> "$T/lock.calls"
   if [ ! -f "$T/gap.used" ]; then
     : > "$T/gap.used"
-    mkdir -p "$SFT/state/claims/test-app/ENG-GAP"
-    printf '%s\n' '{"issue":"ENG-GAP","repo":"acme/test-app","stage":"dev"}' > "$SFT/state/claims/test-app/ENG-GAP/state.json"
-    ( sleep 1; rm -rf "$SFT/state/claims/test-app/ENG-GAP" ) &
+    sleep 60 &
+    spid=\$!
+    started=\$(ps -o lstart= -p "\$spid" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*\$//')
+    mkdir -p "$SFT/state/running"
+    jq -nc --argjson pid "\$spid" --arg startedAt "\$started" --arg script "gap.sh" --arg at "\$(date -u +%FT%TZ)" \\
+      '{pid:\$pid,startedAt:\$startedAt,script:\$script,at:\$at}' > "$SFT/state/running/\$spid.json"
+    ( sleep 1; kill "\$spid" 2>/dev/null; rm -f "$SFT/state/running/\$spid.json" ) &
   fi
 elif [ "\${1:-}" = "release" ]; then
   echo "release \${3:-}" >> "$T/lock.calls"
@@ -238,7 +260,7 @@ EOF
 chmod +x "$SFT/bin/lock.sh"
 run_update gap.out --yes --offline --timeout-minutes 2 --poll-seconds 1; r=$rc
 if [ "$r" != 0 ]; then cat "$T/gap.out" >&2; fi
-ok "running work found after taking the lock is reported and waited for" "[ $r = 0 ] && grep -q 'running work appeared before the install lock was taken: ENG-GAP' '$T/gap.out' && grep -q 'UPDATE GAP MARKER' '$SFT/bin/merge.sh'"
+ok "running work found after taking the lock is reported and waited for" "[ $r = 0 ] && grep -q 'running work appeared before the install lock was taken: gap.sh' '$T/gap.out' && grep -q 'UPDATE GAP MARKER' '$SFT/bin/merge.sh'"
 ok "the lock was released before it was taken again" "awk '/^acquire /{a++} /^release /{rel++} END{exit !(a>=2 && rel>=1)}' '$T/lock.calls'"
 ok "the lock is released and the pause is cleared after the second attempt" "[ ! -d '$SFT/state/locks/install' ] && [ ! -e '$SFT/state/intake-pause.json' ]"
 
@@ -265,13 +287,13 @@ run_update other1.out --yes --offline --timeout-minutes 1 --poll-seconds 1; r=$r
 ok "a pre-existing live pause owned by somebody else makes update refuse" "[ $r = 1 ] && grep -q 'other-owner' '$T/other1.out'"
 ok "the other owner pause and installed files are left alone" "cmp -s '$T/other.pause.before' '$SFT/state/intake-pause.json' && ! grep -q 'UPDATE OTHER MARKER' '$SFT/bin/merge.sh'"
 rm -f "$SFT/state/intake-pause.json"
-mk_claim ENG-SWAP dev
+mk_record swap.sh; swap_rec_pid=$REC_PID
 env HOME="$HOME" SF_TARGET="$SFT" "$T/template/setup/update.sh" --yes --offline --timeout-minutes 2 --poll-seconds 1 </dev/null >"$T/other2.out" 2>&1 &
 pid=$!
 ok "our pause appears before the swap" "wait_for_file '$SFT/state/intake-pause.json' 400"
 future=$(epoch_to_iso $(( $(date -u +%s) + 3600 )))
 printf '{"owner":"other-owner","reason":"hand pause","setAt":"%s","expiresAt":"%s"}\n' "$future" "$future" > "$SFT/state/intake-pause.json"
-rm_claim ENG-SWAP
+rm_record "$swap_rec_pid"
 wait "$pid"; r=$?
 ok "update finishing leaves a pause owned by somebody else alone" "[ $r = 0 ] && jq -e '.owner==\"other-owner\"' '$SFT/state/intake-pause.json' >/dev/null && grep -q 'UPDATE OTHER MARKER' '$SFT/bin/merge.sh'"
 
@@ -279,13 +301,14 @@ echo "--- SIGINT clears our pause and releases the lock"
 reset_template
 fresh hint
 append_template bin/merge.sh '# UPDATE INT MARKER' "template int change"
-mk_claim ENG-INT dev
+mk_record int.sh; int_rec_pid=$REC_PID
 perl -e '$SIG{INT}="DEFAULT"; exec @ARGV' env HOME="$HOME" SF_TARGET="$SFT" "$T/template/setup/update.sh" --yes --offline --timeout-minutes 2 --poll-seconds 1 </dev/null >"$T/int.out" 2>&1 &
 pid=$!
 ok "pause file appears before interruption" "wait_for_file '$SFT/state/intake-pause.json' 400"
 kill -INT "$pid"
 wait "$pid"; r=$?
-ok "interruption exits nonzero, clears the pause and changes no file" "[ $r != 0 ] && [ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ] && ! grep -q 'UPDATE INT MARKER' '$SFT/bin/merge.sh'"
+rm_record "$int_rec_pid"
+ok "interruption exits nonzero, clears the pause and changes no file" "[ $r != 0 ] && [ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ] && [ ! -e '$SFT/state/replacing.json' ] && ! grep -q 'UPDATE INT MARKER' '$SFT/bin/merge.sh'"
 
 echo "--- stale per-PR locks do not block, a held one is reported"
 reset_template
@@ -342,15 +365,18 @@ run_update unreadpause.out --yes --offline --timeout-minutes 1 --poll-seconds 1;
 chmod 644 "$SFT/state/intake-pause.json"
 ok "fallback pause setup refuses an unreadable pause and changes nothing" "[ $r = 1 ] && cmp -s '$T/unreadable-pause.before' '$SFT/state/intake-pause.json' && ! grep -q 'UPDATE UNREADABLE PAUSE MARKER' '$SFT/bin/merge.sh'"
 
-echo "--- a parked claim with a pending stale dispatch still blocks"
+echo "--- an install without compat numbers uses the strict wait and says why"
 reset_template
-fresh hstranded
-append_template bin/merge.sh '# UPDATE STRANDED MARKER' "template stranded change"
-mkdir -p "$SFT/state/claims/test-app/ENG-STRAND"
-printf '%s\n' '{"issue":"ENG-STRAND","repo":"acme/test-app","stage":"spec","onHold":true,"dispatchId":"disp-new","stoppedDispatchId":"disp-new","staleDispatchIds":["disp-old"]}' > "$SFT/state/claims/test-app/ENG-STRAND/state.json"
-run_update stranded.out --yes --offline --timeout-minutes 0 --poll-seconds 0; r=$rc
-ok "a parked claim with staleDispatchIds is waited for and named" "[ $r = 1 ] && grep -q 'still running: ENG-STRAND' '$T/stranded.out'"
-ok "a stranded parked claim blocks the upgrade with no file changed" "! grep -q 'UPDATE STRANDED MARKER' '$SFT/bin/merge.sh' && [ ! -e '$SFT/state/intake-pause.json' ]"
+fresh hstrict
+append_template bin/merge.sh '# UPDATE STRICT FALLBACK MARKER' "template strict fallback change"
+grep -v '^FACTORY_COMPAT_CHAT=' "$SFT/bin/lib.sh" > "$T/lib.strict.tmp" && cp "$T/lib.strict.tmp" "$SFT/bin/lib.sh"
+mkdir -p "$SFT/state/claims/test-app/ENG-STRICT"
+printf '%s\n' '{"issue":"ENG-STRICT","repo":"acme/test-app","stage":"dev","dispatchId":"disp-live-strict"}' > "$SFT/state/claims/test-app/ENG-STRICT/state.json"
+run_update strictdry.out --dry-run --offline; r=$rc
+ok "update dry run prints strict mode and the fallback reason" "[ $r = 0 ] && grep -q 'running work scan mode: strict' '$T/strictdry.out' && grep -q 'fallback reason: FACTORY_COMPAT_CHAT is missing in installed' '$T/strictdry.out'"
+run_update strictreal.out --yes --offline --timeout-minutes 0 --poll-seconds 0; r=$rc
+ok "the strict fallback real run prints the reason and waits the old way for the claim" "[ $r = 1 ] && grep -q 'running work scan mode: strict' '$T/strictreal.out' && grep -q 'fallback reason: FACTORY_COMPAT_CHAT is missing in installed' '$T/strictreal.out' && grep -q 'still running: ENG-STRICT' '$T/strictreal.out'"
+ok "the strict fallback refusal changes no file and clears the pause" "! grep -q 'UPDATE STRICT FALLBACK MARKER' '$SFT/bin/merge.sh' && [ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ]"
 
 echo "--- a held claim lock is named by update dry run"
 reset_template
@@ -375,6 +401,7 @@ run_upgrade_interrupt() { # SIG LABEL
 if [ "\${1:-}" = "upgrade" ] && [ "\${2:-}" != "--dry-run" ]; then
   printf '%s\n' '# PARTIAL UPGRADE' >> "$SFT/bin/merge.sh"
   printf '%s\n' '# PARTIAL UPGRADE' >> "$SFT/snapshot/bin/merge.sh"
+  printf '{"owner":1,"setAt":"%s","target":"%s"}\n' "\$(date -u +%FT%TZ)" "$SFT" > "$SFT/state/replacing.json"
   : > "$T/upgrade.started-$label"
   exec sleep 30
 fi
@@ -397,7 +424,7 @@ EOF
   wait "$pid"; local r=$?
   ok "$sig during the upgrade exits nonzero and restores live, snapshot and manifest" "[ $r != 0 ] && cmp -s '$T/merge.$label.before' '$SFT/bin/merge.sh' && cmp -s '$T/snapmerge.$label.before' '$SFT/snapshot/bin/merge.sh' && cmp -s '$T/manifest.$label.before' '$SFT/snapshot/manifest.json' && ! grep -q 'PARTIAL UPGRADE' '$SFT/bin/merge.sh'"
   ok "$sig during the upgrade prints the backup path and one restore command" "grep -q '^Backup: .*/backups/update-' '$T/$label.out' && [ \$(grep -c '^Rollback: cp -pR ' '$T/$label.out') = 1 ] && grep -q 'restored the live factory from' '$T/$label.out'"
-  ok "$sig during the upgrade clears the pause and releases the lock" "[ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ]"
+  ok "$sig during the upgrade clears the pause, releases the lock and removes the marker" "[ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ] && [ ! -e '$SFT/state/replacing.json' ]"
 }
 run_upgrade_interrupt INT upgradeint
 run_upgrade_interrupt TERM upgradeterm
@@ -411,6 +438,7 @@ cat > "$T/template/setup/init.sh" <<EOF
 #!/bin/bash
 if [ "\${1:-}" = "upgrade" ] && [ "\${2:-}" != "--dry-run" ]; then
   printf '%s\n' '# PARTIAL UPGRADE' >> "$SFT/bin/merge.sh"
+  printf '{"owner":1,"setAt":"%s","target":"%s"}\n' "\$(date -u +%FT%TZ)" "$SFT" > "$SFT/state/replacing.json"
   for b in "$SFT"/backups/update-*; do [ -f "\$b/bin/merge.sh" ] && chmod 000 "\$b/bin/merge.sh"; done
   : > "$T/restore.started"
   exec sleep 30
@@ -424,7 +452,7 @@ if wait_for_file "$T/restore.started" 600; then
   kill -TERM "$pid" 2>/dev/null || true
   wait "$pid"; r=$?
   ok "a failed restore is reported clearly with the backup path and rollback command" "[ $r != 0 ] && grep -q 'automatic restore failed' '$T/restorefail.out' && grep -q '^Backup: .*/backups/update-' '$T/restorefail.out' && [ \$(grep -c '^Rollback: cp -pR ' '$T/restorefail.out') = 1 ]"
-  ok "a failed restore still clears the pause and releases the lock" "[ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ]"
+  ok "a failed restore still clears the pause, releases the lock and removes the marker" "[ ! -e '$SFT/state/intake-pause.json' ] && [ ! -d '$SFT/state/locks/install' ] && [ ! -e '$SFT/state/replacing.json' ]"
 else
   echo "FAIL  a failed restore during interruption started the stub upgrade"
   fail=$((fail+1))
