@@ -2883,7 +2883,7 @@ jq '.clashRounds=1 | .prNumber=5 | .dispatchId="disp-clash-done" | .dispatchStag
     .awaitingDiffSha="oldsha0000000000"' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
 printf 'merge-approved\n' > "$STUB_LABELS_FILE"
 rm -f "$STUB_LINEAR_LABELS_FILE"
-prlist "[$(entry 5 factory/ENG-1 '[]' clean def456 | jq -c '. + {state:\"open\"}')]"
+prlist "[$(entry 5 factory/ENG-1 '[]' clean def456 | jq -c '. + {state:"open"}')]"
 rc=$(STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 run)
 ok "F1: a clash repair with a changed diff starts a review and keeps lastFixRoundKind and lastFixRoundDispatch while spending only clashCountedHead" "[ $rc = 0 ] && [ \$(grep -c '^orca orchestration worker-start' '$STUB_LOG') = 1 ] && grep -q 'moved ENG-1 to stage review' '$T/log/out' && jq -e '.stage==\"review\" and .attempts==3 and .clashRounds==1 and .lastFixRoundKind==\"clash\" and .lastFixRoundDispatch==\"disp-clash-done\" and (has(\"clashCountedHead\")|not)' '$F' >/dev/null"
 NOW=$(date -u +%FT%TZ)
@@ -2897,12 +2897,12 @@ printf '%s\n' "merge-stub $*" >> "$STUB_LOG"
 exit 0
 EOS
 chmod +x "$SFT/bin/merge.sh"
-: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+reset_env
 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-f1" 2>&1; rrc=$?
 for _i in $(seq 1 50); do grep -q 'merge-stub ENG-1 5' "$STUB_LOG" 2>/dev/null && break; sleep 0.02; done
 ok "F1: recover before merge.sh counts clashRounds and runs merge.sh without releasing at attempts 3" "[ $rrc = 0 ] && grep -q 'restarted merge for ENG-1 PR 5' '$T/log/recover-f1' && ! grep -q 'released ENG-1' '$T/log/recover-f1' && grep -q 'merge-stub ENG-1 5' '$STUB_LOG' && jq -e '.attempts==3 and .clashRounds==2 and (has(\"lastFixRoundKind\")|not) and (has(\"lastFixRoundDispatch\")|not)' '$F' >/dev/null"
 jq '.attempts=0' "$F" > "$F.tmp.$$" && mv "$F.tmp.$$" "$F"
-: > "$STUB_LOG"; : > "$SFT/logs/factory.jsonl"
+reset_env
 STUB_CHECKS_JSON='[{"name":"build","state":"pass"}]' STUB_HEAD_SHA=def456 STUB_UNRESOLVED_THREADS=0 GH_TRY_FAST=1 "$SFT/bin/recover.sh" > "$T/log/recover-f1-b" 2>&1; rrc2=$?
 for _i in $(seq 1 50); do grep -q 'merge-stub ENG-1 5' "$STUB_LOG" 2>/dev/null && break; sleep 0.02; done
 cp "$T/merge.sh.real-f1-seq" "$SFT/bin/merge.sh"; chmod +x "$SFT/bin/merge.sh"
